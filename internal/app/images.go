@@ -421,18 +421,18 @@ func (a *app) imageMenu(card ui.Element, it imageItem) {
 func (a *app) imagesPanel(cur *terminalInfo) ui.Element {
 	a.pollImages(cur)
 	v := &a.images
-	v.hover = ""
 	v.menuActive = false
 	a.imagesDrawn = true
 	return a.rightPanel(L().ImagesTitle(), func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if media.Supported(cur.Agent) && !v.poll.at.IsZero() && (len(v.made) > 0 || len(v.pasted) > 0) {
 			ui.Row().Style(s.Padding(0, 12, 12, 12), s.NoShrink(true)).Children(func() {
 				// 和文件栏的分段一样撑满栏宽
 				ui.Column().Style(s.Grow(1)).Children(func() {
-					if segmentedBadges(&v.tab, L().ImagesSource(), []int{v.madeAll, len(v.pasted)}, L().ImagesGeneratedTab(), L().ImagesPastedTab()) {
+					segmentedBadges(&v.tab, L().ImagesSource(), []int{v.madeAll, len(v.pasted)}, L().ImagesGeneratedTab(), L().ImagesPastedTab()).OnChange(func() {
 						v.tabSet = true
-					}
+						v.hover = ""
+						a.markDirty()
+					})
 				})
 			})
 		}
@@ -493,65 +493,72 @@ func mediaLabel(m locales.Messages, it media.Item) string {
 func (a *app) imageGroup(items []imageItem) {
 	v := &a.images
 	for _, it := range items {
-		label := L().ImagesImageLabel(mediaLabel(L(), it.Item))
-		if it.Video {
-			label = L().ImagesVideoLabel(mediaLabel(L(), it.Item))
+		item := it
+		label := L().ImagesImageLabel(mediaLabel(L(), item.Item))
+		if item.Video {
+			label = L().ImagesVideoLabel(mediaLabel(L(), item.Item))
 		}
-		card := ui.Column().Key(it.Key).Style(s.Gap(6), s.Padding(6), s.Radius(rCard)).Role(ui.RoleButton).Label(label)
+		card := ui.Column().Key(item.Key).Style(s.Gap(6), s.Padding(6), s.Radius(rCard)).Role(ui.RoleButton).Label(label)
 		selectedBg(card, false)
 		card.Children(func() {
-			if it.thumb != nil {
+			if item.thumb != nil {
 				// 竖的截图按比例缩到限高，居中放，不让一张占满整栏
-				w, h := it.thumb.Size()
+				w, h := item.thumb.Size()
 				dw := float32(244)
 				if dh := dw * float32(h) / float32(max(w, 1)); dh > thumbMaxH {
 					dw = dw * thumbMaxH / dh
 				}
 				ui.Row().Style(s.Justify(s.Center)).Children(func() {
 					ui.Box().Children(func() {
-						ui.Image(it.thumb).Style(s.Width(dw), s.Radius(rRow))
-						if it.Video {
+						ui.Image(item.thumb).Style(s.Width(dw), s.Radius(rRow))
+						if item.Video {
 							playBadge()
 						}
 					})
 				})
 			} else {
 				ui.Box().Style(s.Height(120), s.Radius(rRow), s.Background(s.Palette.Surface)).Children(func() {
-					if it.Video {
+					if item.Video {
 						playBadge()
 					}
 				})
 			}
 			ui.Row().Style(s.Gap(8), s.Padding(0, 2), s.Align(s.Center)).Children(func() {
-				ui.Text(mediaLabel(L(), it.Item)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1)).Tooltip(it.Source())
-				if !it.At.IsZero() {
+				ui.Text(mediaLabel(L(), item.Item)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1)).Tooltip(item.Source())
+				if !item.At.IsZero() {
 					ui.Spacer()
-					ui.Text(commitTime(L(), it.At)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					ui.Text(commitTime(L(), item.At)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				}
 			})
 		})
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if card.Hovered() {
-			v.hover = it.Key
-			a.loadBig(it)
-		}
+		card.OnHover(func(in bool) {
+			if in {
+				if v.hover != item.Key {
+					v.hover = item.Key
+					a.loadBig(item)
+					a.markDirty()
+				}
+			} else if v.hover == item.Key {
+				v.hover = ""
+				a.markDirty()
+			}
+		})
 		card.OnClick(func() {
-			a.openImage(it)
+			a.openImage(item)
+			a.markDirty()
 		})
 		// 滑入途中不能拖：卡片在不动的指针下面移动，mygo 会把这一下点击当成拖动（同 dragPath）
 		if a.panelShown >= 1 && !a.remoteHost() {
-			card.Drag(pathDrag{image: &it})
+			card.Drag(pathDrag{image: &item})
 		}
-		a.imageMenu(card, it)
+		a.imageMenu(card, item)
 	}
 }
 
 // playBadge 是盖在视频缩略图或视口正中的播放标记，深色圆底让它在亮暗画面上都看得见。
 func playBadge() {
-	c := ui.Current()
 	ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0), s.Align(s.Center), s.Justify(s.Center)).IgnoreInput(true).Children(func() {
-		// TODO(mygo 1.0): .Background(colors(c.Theme()).scrim) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Style(s.Width(36), s.Height(36), s.Radius(full(36)), s.Align(s.Center), s.Justify(s.Center), s.Background(colors(c.Theme()).scrim)).Children(func() {
+		ui.Box().Style(s.Width(36), s.Height(36), s.Radius(full(36)), s.Align(s.Center), s.Justify(s.Center), s.Background(func() s.Color { return colors(ui.Current().Theme()).scrim })).Children(func() {
 			ui.Icon(iconPlay).Style(s.FontSize(sz(22)), s.TextColor(white))
 		})
 	})
@@ -611,14 +618,11 @@ func (a *app) imagePreview(body ui.Element) {
 	}
 	floating(ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Right(8+panelWidth+8), s.Padding(8))).Children(func() {
 		anim := v.bigAnim
-		// TODO(mygo 1.0): .Width(cardW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Column().Style(s.Gap(4), s.Width(cardW), s.Align(s.Center)).Children(func() {
 			// 动图在外层的 Draw 里换帧，里面的图片画的就是这一帧
 			ui.Box().Draw(func(p *ui.Painter, r ui.Rect) { animate(p, anim) }).Children(func() {
-				// TODO(mygo 1.0): .Width(dw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Image(v.big).Style(s.Width(dw), s.Radius(rSmall)) // 外框内边距 8：12 - 8
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if v.bigInfo.w > 0 {
 				ui.Text(imageMetaText(v.bigInfo)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			}

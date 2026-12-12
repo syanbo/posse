@@ -35,12 +35,10 @@ func projectIconDir(home string) string { return projicon.Dir(home) }
 // projectGlyph 画项目行首的图标：优先文字/Emoji、自定义图片、选中的内置 Winkfold 头像，
 // 普通项目未自定义时按项目 ID 确定性分配内置 Winkfold 头像，草稿项目退回 def。
 func (a *app) projectGlyph(projectID string, pi projectIcon, def *ui.SVG) {
-	c := ui.Current()
 	if pi.Text != "" {
 		size := smallIcon()
 		// 一两个字放不进图标的方块时按比例缩小，不挤到旁边的名字上
-		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-		if w, _ := c.MeasureText(0, ui.Span{Text: pi.Text, Style: s.FontSize(size)}); w > iconSize {
+		if w, _ := measureSpans(0, ui.Span{Text: pi.Text, Style: s.FontSize(size)}); w > iconSize {
 			size *= iconSize / w
 		}
 		ui.Box().Style(s.Width(iconSize), s.Height(iconSize), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
@@ -49,9 +47,8 @@ func (a *app) projectGlyph(projectID string, pi projectIcon, def *ui.SVG) {
 		return
 	}
 	if pi.Image != "" {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if img := a.projectIconImage(pi.Image); img != nil {
-			ui.Image(img).Fit(ui.Contain).Style(s.Width(iconSize), s.Height(iconSize), s.Radius(rSmall), s.NoShrink(true))
+			ui.Image(func() ui.ImageSource { return img }).Fit(ui.Contain).Style(s.Width(iconSize), s.Height(iconSize), s.Radius(rSmall), s.NoShrink(true))
 			return
 		}
 	}
@@ -140,8 +137,7 @@ func rasterSVG(svg *ui.SVG, px int) *image.NRGBA {
 			})
 		}, px, px, 1)
 	}
-	// TODO(mygo 1.0): style.Color{…} literals are ignored by style attributes in 1.0 (unexported set flag): use s.RGB, s.RGBA or s.Hex
-	black, white := render(s.Color{A: 255}), render(s.Color{R: 255, G: 255, B: 255, A: 255})
+	black, white := render(s.RGB(0, 0, 0)), render(s.RGB(255, 255, 255))
 	out := image.NewNRGBA(image.Rect(0, 0, px, px))
 	for i := 0; i+3 < len(out.Pix) && i+3 < len(black.Pix); i += 4 {
 		k, w := black.Pix[i:i+3], white.Pix[i:i+3]
@@ -207,6 +203,7 @@ func iconErrorText(m locales.Messages, err error) string {
 func (a *app) editProjectIcon(p project) {
 	cur := a.projIcons[p.ID]
 	a.iconEdit = iconEditor{open: true, project: p, text: cur.Text, image: cur.Image, avatar: cur.Avatar}
+	a.markDirty()
 }
 
 // pickProjectIcon 让用户选一张图片导入成草稿；在后台调用，系统对话框会等用户选完。
@@ -229,6 +226,7 @@ func (a *app) pickProjectIcon(m locales.Messages, p project, displayName string)
 		case name != "":
 			os.Remove(filepath.Join(projectIconDir(a.home), name))
 		}
+		a.markDirty()
 	})
 }
 
@@ -282,100 +280,142 @@ func (a *app) pruneProjectIcons(ps []project) {
 
 // projectIconDialog 是右键项目或草稿行"更换图标…"打开的对话框：填文字或 emoji、选一张图片，或恢复默认图标。
 func (a *app) projectIconDialog() {
-	c := ui.Current()
-	e := &a.iconEdit
-	if !e.open {
-		return
+	isOpen := func() bool {
+		e := &a.iconEdit
+		if !e.open {
+			return false
+		}
+		if !a.request().canWrite() {
+			e.open = false
+			a.dropIconFile(e.image, e.project.ID)
+			return false
+		}
+		return true
 	}
-	t, m := c.Theme(), L()
-	displayName := a.projectTitle(m, e.project)
-	defaultIcon := a.projectDefaultIcon(e.project.ID)
-	cancel := func() {
-		e.open = false
-		a.dropIconFile(e.image, e.project.ID)
-	}
-	if !a.request().canWrite() {
-		cancel()
-		return
-	}
-	open := true
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&open, func() {
+	openSig := ui.NewSignal(isOpen())
+	ui.Watch(func() bool {
+		a.sigs.track()
+		return isOpen()
+	}, func(on, _ bool) {
+		if openSig.Peek() != on {
+			openSig.Set(on)
+		}
+	})
+	ui.Dialog(openSig, func(panel ui.Element) {
+		e := &a.iconEdit
+		cancel := func() {
+			e.open = false
+			a.dropIconFile(e.image, e.project.ID)
+			openSig.Set(false)
+			a.markDirty()
+		}
+		submit := func() {
+			e.open = false
+			pi := e.draft()
+			// 写了字时没用上的新图片删掉；存着的那张由 setProjectIcon 删
+			if pi.Image != e.image {
+				a.dropIconFile(e.image, e.project.ID)
+			}
+			a.setProjectIcon(e.project.ID, pi)
+			openSig.Set(false)
+			a.markDirty()
+		}
+		ui.Watch(openSig.Get, func(on, prev bool) {
+			if prev && !on && e.open {
+				cancel()
+			}
+		})
+		textSig := ui.NewSignal(e.text)
+		ui.Watch(func() string {
+			a.sigs.track()
+			return e.text
+		}, func(v, _ string) {
+			if textSig.Peek() != v {
+				textSig.Set(v)
+			}
+		})
+		ui.Watch(textSig.Get, func(v, _ string) {
+			if e.text != v {
+				e.text = v
+				a.markDirty()
+			}
+		})
 		ui.Column().Style(s.Width(420), s.Gap(12)).Children(func() {
+			m := L()
 			titleText(m.ProjectIconTitle(), fsTitle)
-			curRef := ""
-			if strings.TrimSpace(e.text) == "" && e.image == "" {
-				curRef = e.avatar
-			}
-			// 照侧栏项目行的样子预览（点击预览行同样可展开/收起内置头像）
-			// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			previewRow := ui.Row().Key("proj-icon-preview").Style(s.Height(sz(32)), s.Padding(0, navPad), s.Gap(8), s.Radius(rControl), s.Background(colors(t).fill), s.Align(s.Center)).Role(ui.RoleButton).Label(m.AvatarPresetChoose()).Tooltip(m.AvatarPresetChoose())
-			previewRow.Children(func() {
-				a.projectGlyph(e.project.ID, e.draft(), defaultIcon)
-				ui.Text(displayName).Style(s.FontSize(fsBody), s.SingleLine(true))
+			a.reactive(func() {
+				c := ui.Current()
+				t, m := c.Theme(), L()
+				displayName := a.projectTitle(m, e.project)
+				defaultIcon := a.projectDefaultIcon(e.project.ID)
+				curRef := ""
+				if strings.TrimSpace(e.text) == "" && e.image == "" {
+					curRef = e.avatar
+				}
+				// 照侧栏项目行的样子预览（点击预览行同样可展开/收起内置头像）
+				previewRow := ui.Row().Key("proj-icon-preview").Style(s.Height(sz(32)), s.Padding(0, navPad), s.Gap(8), s.Radius(rControl), s.Background(colors(t).fill), s.Align(s.Center)).Role(ui.RoleButton).Label(m.AvatarPresetChoose()).Tooltip(m.AvatarPresetChoose())
+				previewRow.Children(func() {
+					a.projectGlyph(e.project.ID, e.draft(), defaultIcon)
+					ui.Text(displayName).Style(s.FontSize(fsBody), s.SingleLine(true))
+				})
+				pressable(previewRow).OnClick(func() {
+					e.picker.toggle(curRef, winkfold.DefaultPackProject)
+					a.markDirty()
+				})
 			})
-			pressable(previewRow).OnClick(func() {
-				e.picker.toggle(curRef, winkfold.DefaultPackProject)
-			})
-			// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-			submitted := fieldInput(&e.text, m.ProjectIconTextPlaceholder()).AutoFocus().Submitted()
-			pickLabel := m.ProjectIconChooseImage()
-			if e.picking {
-				pickLabel = m.ProjectIconChoosing()
-			}
-			winkfoldActionBar(winkfoldActionOpts{
-				key:         "proj-icon",
-				picker:      &e.picker,
-				currentRef:  curRef,
-				defaultPack: winkfold.DefaultPackProject,
-				pickLabel:   pickLabel,
-				picking:     e.picking,
-				hasCustom:   e.draft() != (projectIcon{}),
-				resetLabel:  m.CommonResetToDefault(),
-				onRandom: func(ref string) {
+			in := fieldInputSig(textSig, m.ProjectIconTextPlaceholder()).OnSubmit(submit)
+			in.Element.AutoFocus()
+			a.reactive(func() {
+				m := L()
+				displayName := a.projectTitle(m, e.project)
+				curRef := ""
+				if strings.TrimSpace(e.text) == "" && e.image == "" {
+					curRef = e.avatar
+				}
+				pickLabel := m.ProjectIconChooseImage()
+				if e.picking {
+					pickLabel = m.ProjectIconChoosing()
+				}
+				winkfoldActionBar(winkfoldActionOpts{
+					key:         "proj-icon",
+					picker:      &e.picker,
+					currentRef:  curRef,
+					defaultPack: winkfold.DefaultPackProject,
+					pickLabel:   pickLabel,
+					picking:     e.picking,
+					hasCustom:   e.draft() != (projectIcon{}),
+					resetLabel:  m.CommonResetToDefault(),
+					onRandom: func(ref string) {
+						a.dropIconFile(e.image, e.project.ID)
+						e.image, e.text = "", ""
+						e.avatar = ref
+						a.markDirty()
+					},
+					onPickImage: func() {
+						e.picking = true
+						a.markDirty()
+						go a.pickProjectIcon(m, e.project, displayName)
+					},
+					onReset: func() {
+						a.dropIconFile(e.image, e.project.ID)
+						e.image, e.text, e.avatar = "", "", ""
+						a.markDirty()
+					},
+				})
+				winkfoldPickerPanel("proj-icon-wf", &e.picker, curRef, winkfold.DefaultPackProject, false, func(ref string) {
 					a.dropIconFile(e.image, e.project.ID)
 					e.image, e.text = "", ""
 					e.avatar = ref
-				},
-				onPickImage: func() {
-					e.picking = true
-					go a.pickProjectIcon(m, e.project, displayName)
-				},
-				onReset: func() {
-					a.dropIconFile(e.image, e.project.ID)
-					e.image, e.text, e.avatar = "", "", ""
-				},
-			})
-			winkfoldPickerPanel("proj-icon-wf", &e.picker, curRef, winkfold.DefaultPackProject, false, func(ref string) {
-				a.dropIconFile(e.image, e.project.ID)
-				e.image, e.text = "", ""
-				e.avatar = ref
+					a.markDirty()
+				})
 			})
 			ui.Text(m.ProjectIconCopyNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 			ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(8, 0, 0, 0)).Children(func() {
-				pressable(textButton(m.CommonCancel())).OnClick(func() {
-					cancel()
-				})
-				// TODO(mygo 1.0): this handler changes submitted, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-				pressable(accentButton(m.ProjectIconDone())).OnClick(func() {
-					submitted = true
-				})
+				pressable(textButton(m.CommonCancel())).OnClick(cancel)
+				pressable(accentButton(m.ProjectIconDone())).OnClick(submit)
 			})
-			if submitted {
-				e.open = false
-				pi := e.draft()
-				// 写了字时没用上的新图片删掉；存着的那张由 setProjectIcon 删
-				if pi.Image != e.image {
-					a.dropIconFile(e.image, e.project.ID)
-				}
-				a.setProjectIcon(e.project.ID, pi)
-			}
 		})
 	})
-	if !open && e.open {
-		cancel()
-	}
 }
 
 func (a *app) projectByID(id string) *project {

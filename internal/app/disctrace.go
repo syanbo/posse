@@ -58,8 +58,8 @@ type discExecTrace struct {
 const discTraceRefreshInterval = 2 * time.Second
 
 // execDurationText 把一轮执行的耗时格式化成紧凑等宽文字（如 18s、2m 15s、1h 05m）。
-// 进行中的轮次注册 c.After(time.Second) 让耗时随时间推进。
-func execDurationText(x discExec) string {
+// 进行中的轮次注册 c.After(time.Second, fn) 让耗时随时间推进。
+func execDurationText(x discExec, onTick ...func()) string {
 	c := ui.Current()
 	if x.StartedAt == nil {
 		return ""
@@ -69,8 +69,9 @@ func execDurationText(x discExec) string {
 		dur = x.EndedAt.Sub(*x.StartedAt)
 	} else if x.State == "starting" || x.State == "running" || x.State == "waiting" {
 		dur = time.Since(*x.StartedAt)
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(time.Second)
+		if len(onTick) > 0 && onTick[0] != nil {
+			c.After(time.Second, onTick[0])
+		}
 	} else {
 		return ""
 	}
@@ -106,7 +107,6 @@ func (a *app) discProgressLine(p discProgress) {
 			ui.Text(p.Phase).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Shrink(1))
 		}
 		if p.Subagents > 0 {
-			// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(m.DiscSubagents(p.Subagents)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.Accent), s.Padding(2, 6), s.Radius(rSmall), s.Background(colors(t).tint), s.NoShrink(true))
 		}
 	})
@@ -126,8 +126,6 @@ func (a *app) discLiveDraftBlock(execID, draft string) {
 	}
 	t := c.Theme()
 	p := colors(t)
-	// TODO(mygo 1.0): .Background(p.card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Key("draft-"+execID).Style(s.Padding(8, 12), s.Radius(rSmall), s.Background(p.card), s.BorderWidth(hairline), s.BorderColor(p.line), s.MinWidth(0)).Children(func() {
 		ui.Text(text).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Text), s.LineHeight(1.5)).Selectable()
 	})
@@ -169,25 +167,25 @@ func (a *app) discTraceToggleAt(x discExec, openKey string, open bool) {
 	if open {
 		arrow = iconDown
 	}
-	btn := ui.Row().Key("trace-btn-"+openKey).Style(s.Gap(2), s.Padding(2, 6), s.Radius(rSmall), s.Align(s.Center), s.NoShrink(true)).Role(ui.RoleButton)
-	bg := s.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if btn.Hovered() {
-		bg = colors(t).wash
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	btn.Background(btn.AnimateColor("bg", bg, hover))
+	btn := ui.Row().Key("trace-btn-"+openKey).Style(
+		s.Gap(2),
+		s.Padding(2, 6),
+		s.Radius(rSmall),
+		s.Align(s.Center),
+		s.NoShrink(true),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(colors(t).wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton)
 	pressable(btn)
 	btn.Children(func() {
 		ui.Text(label).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 		ui.Icon(arrow).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 	})
-	// TODO(mygo 1.0): this handler changes b.traceOpen, b.traceOpen[openKey], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	btn.OnClick(func() {
 		if b.d != nil {
 			// 展开或收起过程面板时保持当前位置不动，避免吸底把被点的行顶离鼠标。
-			b.d.list.HoldPlace()
+			b.d.holdPlace()
 		}
 		if b.traceOpen == nil {
 			b.traceOpen = map[string]bool{}
@@ -198,6 +196,7 @@ func (a *app) discTraceToggleAt(x discExec, openKey string, open bool) {
 			b.traceOpen[openKey] = true
 			a.loadDiscTrace(x.ID, true)
 		}
+		a.markDirty()
 	})
 }
 
@@ -214,20 +213,16 @@ func (a *app) discTracePanel(x discExec) {
 			a.loadDiscTrace(x.ID, false)
 		}
 		if active {
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(discTraceRefreshInterval)
+			c.After(discTraceRefreshInterval, a.markDirty)
 		}
 	}
 	ui.Row().Key("trace-panel-"+x.ID).Style(s.Gap(8), s.Padding(4, 0), s.MinWidth(0)).Children(func() {
-		// TODO(mygo 1.0): .Background(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Width(2), s.AlignSelf(s.Stretch), s.Radius(full(2)), s.Background(colors(t).line), s.NoShrink(true))
 		ui.Column().Style(s.Gap(4), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !has && b.traceBusy[x.ID] {
 				ui.Text(m.DiscTraceLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				return
 			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(tr.Summary.Events) == 0 {
 				ui.Text(m.DiscTraceEmpty()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				return
@@ -378,23 +373,17 @@ func (a *app) discPermCard(perm discPerm) {
 	p := colors(t)
 	b := &a.disc
 	busy := b.permBusy[perm.ID]
-	// TODO(mygo 1.0): .Background(soft(t, p.honey)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Key("perm-"+perm.ID).Style(s.Gap(8), s.Padding(8), s.Radius(rControl), s.Background(soft(t, p.honey)), s.Align(s.Stretch)).Children(func() {
-		// TODO(mygo 1.0): .Background(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Width(3), s.AlignSelf(s.Stretch), s.Radius(full(3)), s.Background(p.honey), s.NoShrink(true))
 		ui.Column().Style(s.Gap(6), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-				// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Icon(iconHexAlert).Style(s.FontSize(fsSmall), s.TextColor(p.honey), s.NoShrink(true))
-				// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(m.DiscPermRequired()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(p.honey), s.NoShrink(true))
 				if perm.Tool != "" {
-					// TODO(mygo 1.0): .Background(p.card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(perm.Tool).Style(s.FontSize(fsSmall), s.Font(monoFont), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Text), s.Padding(2, 6), s.Radius(rSmall), s.Background(p.card), s.SingleLine(true), s.NoShrink(true))
 				}
 			})
 			if strings.TrimSpace(perm.Summary) != "" {
-				// TODO(mygo 1.0): .Background(p.code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(s.Padding(6, 8), s.Radius(rSmall), s.Background(p.code)).Children(func() {
 					ui.Text(strings.TrimSpace(perm.Summary)).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.LineHeight(1.4), s.MaxLines(6)).Selectable()
 				})
@@ -405,6 +394,7 @@ func (a *app) discPermCard(perm discPerm) {
 						b.permBusy = map[string]bool{}
 					}
 					b.permBusy[perm.ID] = true
+					a.markDirty()
 					q := a.discussionRequest()
 					go func() {
 						_ = q.call("discussion.permission.decide", map[string]any{"permId": perm.ID, "behavior": behavior}, nil, 10*time.Second)
@@ -413,24 +403,24 @@ func (a *app) discPermCard(perm discPerm) {
 						q.refresh()
 					}()
 				}
-				// TODO(mygo 1.0): compactAccentButton no longer takes a context: give the key to the element it makes with .Key
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if pressable(compactAccentButton(m.DiscPermAllow()).Disabled(busy)).Clicked() && !busy {
-					decide("allow")
-				}
-				if perm.RuleLabel != "" {
-					// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
-					btn := compactButton(m.DiscPermAllowSession()).Disabled(busy).Tooltip(perm.RuleLabel)
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if pressable(btn).Clicked() && !busy {
-						decide("allow_session")
+				pressable(compactAccentButton(m.DiscPermAllow()).Disabled(busy)).OnClick(func() {
+					if !busy {
+						decide("allow")
 					}
+				})
+				if perm.RuleLabel != "" {
+					btn := compactButton(m.DiscPermAllowSession()).Disabled(busy).Tooltip(perm.RuleLabel)
+					pressable(btn).OnClick(func() {
+						if !busy {
+							decide("allow_session")
+						}
+					})
 				}
-				// TODO(mygo 1.0): compactDangerButton no longer takes a context: give the key to the element it makes with .Key
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if pressable(compactDangerButton(m.DiscPermDeny()).Disabled(busy)).Clicked() && !busy {
-					decide("deny")
-				}
+				pressable(compactDangerButton(m.DiscPermDeny()).Disabled(busy)).OnClick(func() {
+					if !busy {
+						decide("deny")
+					}
+				})
 			})
 		})
 	})
@@ -462,7 +452,7 @@ func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
 	if mine && x.WorkspaceLabel != "" {
 		wsLabel = a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)
 	}
-	dur := execDurationText(x)
+	dur := execDurationText(x, a.markDirty)
 	if modelLabel == "" && wsLabel == "" && dur == "" && !traceable {
 		return
 	}
@@ -471,12 +461,10 @@ func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
 			wrote := false
 			sep := func() {
 				if wrote {
-					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text("·").Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
 				}
 				wrote = true
 			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if modelLabel != "" {
 				sep()
 				ui.Text(modelLabel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
@@ -484,12 +472,10 @@ func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
 			if wsLabel != "" {
 				sep()
 				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(1), s.MinWidth(0)).Children(func() {
-					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Icon(iconBranch).Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
 					ui.Text(wsLabel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Shrink(1), s.MinWidth(0))
 				})
 			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if dur != "" {
 				sep()
 				ui.Text(dur).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))

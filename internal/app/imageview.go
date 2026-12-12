@@ -135,47 +135,40 @@ func (d *fileDoc) zoomStep(in bool) {
 func (a *app) imageDocView(d *fileDoc) {
 	c := ui.Current()
 	v := &d.iv
-	if v.vw == 0 {
-		// 第一帧还不知道视口多大，顶栏的缩放比例要等画过一次再算
-		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-		c.AnimationFrame()
-	}
 	box := ui.Box().Key("img:"+d.path).Style(style.Grow(1), style.Overflow(style.ClipY))
 	switch {
 	case v.drag:
-		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
-		box.Cursor(style.CursorGrabbing)
+		box.Style(style.Cursor(style.CursorGrabbing))
 	case d.pannable():
-		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
-		box.Cursor(style.CursorGrab)
+		box.Style(style.Cursor(style.CursorGrab))
 	default:
-		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
-		box.Cursor(style.CursorDefault)
+		box.Style(style.Cursor(style.CursorDefault))
 	}
-	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
-	box.HandleInput(func(ev ui.InputEvent) bool {
-		// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
-		switch ev.Kind {
-		case ui.InputScroll:
-			if ev.Mods&ui.Cmd != 0 {
-				// 触控板一次滑动来很多小步，鼠标滚轮一格 40：按滑过的距离连续缩放
-				d.setZoom(d.curZoom()*float32(math.Exp(float64(-ev.DY)*0.005)), ev.X, ev.Y)
-				return true
-			}
-			if !d.pannable() {
-				return false
-			}
-			if v.zoom == 0 {
-				d.setZoom(d.curZoom(), v.vw/2, v.vh/2)
-			}
-			s := d.imageScale(v.zoom)
-			v.cx += ev.DX / s
-			v.cy += ev.DY / s
-			d.clampImage()
+	box.OnScroll(func(ev ui.ScrollEvent) bool {
+		if ev.Mods&ui.Cmd != 0 {
+			// 触控板一次滑动来很多小步，鼠标滚轮一格 40：按滑过的距离连续缩放
+			d.setZoom(d.curZoom()*float32(math.Exp(float64(-ev.DY)*0.005)), ev.X, ev.Y)
+			a.markDirty()
 			return true
-		case ui.InputPointerDown:
+		}
+		if !d.pannable() {
+			return false
+		}
+		if v.zoom == 0 {
+			d.setZoom(d.curZoom(), v.vw/2, v.vh/2)
+		}
+		s := d.imageScale(v.zoom)
+		v.cx += ev.DX / s
+		v.cy += ev.DY / s
+		d.clampImage()
+		box.Repaint()
+		return true
+	})
+	box.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
 			if ev.Button != 0 {
-				return false
+				return
 			}
 			if ev.Clicks == 2 {
 				fit := d.fitZoom()
@@ -187,40 +180,45 @@ func (a *app) imageDocView(d *fileDoc) {
 				default:
 					d.setZoom(0, 0, 0)
 				}
-				return true
+				a.markDirty()
+				return
 			}
 			if d.pannable() {
 				if v.zoom == 0 {
 					d.setZoom(d.curZoom(), v.vw/2, v.vh/2)
 				}
 				v.drag, v.lastX, v.lastY = true, ev.X, ev.Y
+				a.markDirty()
 			}
-			return true
-		case ui.InputPointerMove:
+		case ui.PointerMove:
 			if !v.drag {
-				return false
+				return
 			}
 			s := d.imageScale(d.curZoom())
 			v.cx -= (ev.X - v.lastX) / s
 			v.cy -= (ev.Y - v.lastY) / s
 			v.lastX, v.lastY = ev.X, ev.Y
 			d.clampImage()
-			return true
-		case ui.InputPointerUp:
+			box.Repaint()
+		case ui.PointerRelease, ui.PointerCancel:
 			if !v.drag {
-				return false
+				return
 			}
 			v.drag = false
-			return true
+			a.markDirty()
 		}
-		return false
 	})
 	checker := d.imgInfo.alpha && !a.state.ImageCheckerOff
 	dark := c.Theme().Dark
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		animate(p, d.anim)
+		wasZero := v.vw == 0
 		resized := r.W != v.vw || r.H != v.vh
 		v.vw, v.vh, v.dpr = r.W, r.H, p.Scale()
+		if wasZero && r.W > 0 {
+			// 第一帧拿到视口尺寸后刷新一次顶栏缩放比例
+			c.Post(a.markDirty)
+		}
 		if resized && v.zoom != 0 {
 			d.clampImage()
 		}
@@ -301,7 +299,6 @@ func (k *checkerCache) get(cols, rows int, on style.Color) *ui.Bitmap {
 func (a *app) imageBar(d *fileDoc) {
 	info := d.imgInfo
 	ui.Text(imageMetaText(info)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if an := d.anim; an != nil {
 		ui.Text(L().ImagesFrames(len(an.delays), fmt.Sprintf("%.1f", an.duration().Seconds()))).
 			Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
@@ -311,48 +308,57 @@ func (a *app) imageBar(d *fileDoc) {
 		}
 		pressable(iconButtonSized(ic, label, compactBox(), smallIcon())).OnClick(func() {
 			an.toggle()
+			a.markDirty()
 		})
 	}
 	if info.alpha {
 		on := !a.state.ImageCheckerOff
-		if toggleIconButton("img-checker", iconChecker, L().ImagesChecker(), on) {
+		toggleIconBox("img-checker", iconChecker, L().ImagesChecker(), on, compactBox(), fsBody, rRow).OnClick(func() {
 			a.state.ImageCheckerOff = on
 			a.saveState()
-		}
+			a.markDirty()
+		})
 	}
 	a.zoomMenuButton(d)
 }
 
 // zoomMenuButton 是图片与视频共用的缩放比例下拉按钮。
 func (a *app) zoomMenuButton(d *fileDoc) {
-	z := ui.Box().Key("img-zoom").Style(style.Height(sz(22)), style.MinWidth(48), style.Padding(0, 8), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
-		Role(ui.RoleButton).Label(L().ImagesZoom()).Tooltip(L().ImagesZoomTip(a.keyText("zoomIn"), a.keyText("zoomOut")))
-	bg := style.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if z.Hovered() {
-		bg = style.Palette.SurfaceHover
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	z.Background(z.AnimateColor("bg", bg, hover))
+	z := ui.Box().Key("img-zoom").Style(
+		style.Height(sz(22)),
+		style.MinWidth(48),
+		style.Padding(0, 8),
+		style.Radius(rSmall),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Cursor(style.CursorPointer),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(L().ImagesZoom()).Tooltip(L().ImagesZoomTip(a.keyText("zoomIn"), a.keyText("zoomOut")))
 	z.Children(func() {
 		ui.Textf("%d%%", int(math.Round(float64(d.curZoom()*100)))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"))
 	})
 	menuButton(z, func(m *popMenu) {
 		if m.Item(L().ImagesZoomToFit()).Keys(a.keyText("zoomReset")).Checked(d.iv.zoom == 0).Chosen() {
 			d.setZoom(0, 0, 0)
+			a.markDirty()
 		}
 		for _, p := range []float32{1, 2} {
 			if m.Item(fmt.Sprintf("%d%%", int(p*100))).Checked(d.iv.zoom == p).Chosen() {
 				d.setZoom(p, d.iv.vw/2, d.iv.vh/2)
+				a.markDirty()
 			}
 		}
 		m.Separator()
 		if m.Item(L().ImagesZoomIn()).Keys(a.keyText("zoomIn")).Chosen() {
 			d.zoomStep(true)
+			a.markDirty()
 		}
 		if m.Item(L().ImagesZoomOut()).Keys(a.keyText("zoomOut")).Chosen() {
 			d.zoomStep(false)
+			a.markDirty()
 		}
 	})
 }

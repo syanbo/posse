@@ -262,8 +262,7 @@ func (a *app) runUpdateCheck(manual bool, run func() (stagedVersion string, err 
 		u.mu.Unlock()
 		return
 	}
-	// TODO(mygo 1.0): due reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-	if !u.due(time.Now()) {
+	if !u.due(manual, time.Now()) {
 		u.mu.Unlock()
 		return
 	}
@@ -572,6 +571,7 @@ func (a *app) updateBar() {
 	dismiss := func() {
 		a.state.UpdateDismissed = v.version
 		a.saveState()
+		a.markDirty()
 	}
 	sideNotice(false, L().UpdateReadyTitle(v.version), L().UpdateUninterruptedNote(), dismiss, func() {
 		// 侧栏窄，按钮文字长的语言放不下一行时折到下一行
@@ -582,9 +582,11 @@ func (a *app) updateBar() {
 			}
 			b.OnClick(func() {
 				a.restartToUpdate(L())
+				a.markDirty()
 			})
 			pressable(textButton(L().UpdateReleaseNotesTitle())).OnClick(func() {
 				a.openAbout()
+				a.markDirty()
 			})
 		})
 	})
@@ -722,8 +724,7 @@ func (a *app) updateProgressPanel(v updateView) {
 		ariaLabel = title
 	default:
 		mode = updateBarIdle
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(time.Minute)
+		ui.OnCleanup(c.After(time.Minute, a.markDirty))
 		title = m.UpdateCurrentNote(agoInline(m, v.checkedAt))
 		ariaLabel = title
 	}
@@ -752,7 +753,6 @@ func (a *app) updateProgressPanel(v updateView) {
 	accent := style.Palette.Accent
 	dark := t.Dark
 
-	// TODO(mygo 1.0): .Background(p.code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Key("update-progress").
 		Style(style.Width(style.Percent(100)), style.Padding(12), style.Gap(8), style.Radius(rControl), style.Background(p.code)).
 		Children(func() {
@@ -856,6 +856,7 @@ func (a *app) updateCard(reason string, v updateView) {
 					}
 					b.OnClick(func() {
 						a.restartToUpdate(L())
+						a.markDirty()
 					})
 				}
 				b := pressable(textButton(L().UpdateCheckButton()))
@@ -883,7 +884,6 @@ func (a *app) updateCard(reason string, v updateView) {
 		if v.phase != updateReady {
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if notes := localNotes(v.notes, c.Locale()); notes != "" {
 			ui.Column().Style(style.Gap(4), style.Padding(4, 0, 0, 0)).Children(func() {
 				ui.Text(L().UpdateReleaseNotesTitle()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))

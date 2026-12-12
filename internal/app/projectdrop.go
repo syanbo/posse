@@ -14,49 +14,58 @@ import (
 // projectDrop 让侧栏的项目列表接住从访达拖来的文件夹：拖到上面时画一圈强调色的框，
 // 松手后问一句再加成项目。已经是项目的文件夹不再问，直接切到它的主工作区；拖来的文件不算。
 func (a *app) projectDrop(nav ui.Element) {
-	r := a.request()
-	// TODO(mygo 1.0): FileDragOver() is gone: use .OnFileDragOver(func(over bool) { … })
-	if nav.FileDragOver() && !a.remoteHost() && r.canWrite() {
-		accent := s.Palette.Accent
-		nav.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			p.Border(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, accent, 2, 8)
-		})
-	}
-	// TODO(mygo 1.0): DroppedFiles() is gone: use .OnFileDrop(func(files []string) { … })
-	paths := nav.DroppedFiles()
-	if len(paths) == 0 {
-		return
-	}
-	l := L()
-	if a.remoteHost() {
-		a.err = l.SidebarDropRemoteUnsupported()
-		return
-	}
-	if !r.mayWrite() {
-		return
-	}
-	var dirs []string
-	var known *project
-	for _, p := range paths {
-		if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
-			continue
+	dragOver := ui.NewSignal(false)
+	nav.OnFileDragOver(func(over bool) {
+		dragOver.Set(over && !a.remoteHost() && a.request().canWrite())
+		nav.Repaint()
+	})
+	nav.DrawOver(func(p *ui.Painter, rect ui.Rect) {
+		if !dragOver.Peek() {
+			return
 		}
-		if pr := a.projectAt(p); pr != nil {
-			known = pr
-			continue
+		p.Border(ui.Rect{X: rect.X + 1, Y: rect.Y + 1, W: rect.W - 2, H: rect.H - 2}, s.Palette.Accent, 2, 8)
+	})
+	nav.OnFileDrop(func(paths []string) {
+		dragOver.Set(false)
+		nav.Repaint()
+		if len(paths) == 0 {
+			return
 		}
-		dirs = append(dirs, p)
-	}
-	switch {
-	case len(dirs) == 0 && known != nil:
-		a.showProject(known.ID)
-	case len(dirs) == 0:
-		a.err = l.SidebarDropNotFolder()
-	case len(dirs) == 1:
-		a.confirm(l.SidebarDropProjectConfirm(shortPath(dirs[0])), l.SidebarDropProjectBody(), l.SidebarDropProjectAdd(), func() { r.addProjects(l, dirs) })
-	default:
-		a.confirm(l.SidebarDropProjectsConfirm(len(dirs)), l.SidebarDropProjectBody(), l.SidebarDropProjectAdd(), func() { r.addProjects(l, dirs) })
-	}
+		r := a.request()
+		l := L()
+		if a.remoteHost() {
+			a.err = l.SidebarDropRemoteUnsupported()
+			a.markDirty()
+			return
+		}
+		if !r.mayWrite() {
+			a.markDirty()
+			return
+		}
+		var dirs []string
+		var known *project
+		for _, p := range paths {
+			if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+				continue
+			}
+			if pr := a.projectAt(p); pr != nil {
+				known = pr
+				continue
+			}
+			dirs = append(dirs, p)
+		}
+		switch {
+		case len(dirs) == 0 && known != nil:
+			a.showProject(known.ID)
+		case len(dirs) == 0:
+			a.err = l.SidebarDropNotFolder()
+		case len(dirs) == 1:
+			a.confirm(l.SidebarDropProjectConfirm(shortPath(dirs[0])), l.SidebarDropProjectBody(), l.SidebarDropProjectAdd(), func() { r.addProjects(l, dirs) })
+		default:
+			a.confirm(l.SidebarDropProjectsConfirm(len(dirs)), l.SidebarDropProjectBody(), l.SidebarDropProjectAdd(), func() { r.addProjects(l, dirs) })
+		}
+		a.markDirty()
+	})
 }
 
 // addProjects 把几个文件夹依次加成项目，加好后切到第一个的主工作区；某个失败了报错，其余照加。

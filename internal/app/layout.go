@@ -1175,15 +1175,14 @@ func (a *app) columnMenu(lm locales.Messages, m *popMenu, w *workspace, key stri
 	}
 }
 
-// zoneAt 按指针在第 i 格内容上的位置算落点：靠哪条边（那一边长度的四分之一，最多 140）就在那一边拆出新的一格，
+// zoneAtPoint 按窗口坐标 at 在第 i 格内容上的位置算落点：靠哪条边（那一边长度的四分之一，最多 140）就在那一边拆出新的一格，
 // 几条边都够近时取最近的；中间是移进这格。
-func (a *app) zoneAt(e ui.Element, i int, key string) dropSide {
-	// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
-	x, y, in := e.PointerPosition()
-	if !in {
+func (a *app) zoneAtPoint(e ui.Element, at ui.Point, i int, key string) dropSide {
+	b := e.Bounds()
+	if b.W <= 0 || b.H <= 0 {
 		return sideNone
 	}
-	b := e.Bounds()
+	x, y := at.X-b.X, at.Y-b.Y
 	ex, ey := min(b.W/4, 140), min(b.H/4, 140)
 	best, dist := sideNone, float32(0)
 	for _, c := range []struct {
@@ -1197,7 +1196,7 @@ func (a *app) zoneAt(e ui.Element, i int, key string) dropSide {
 	if best != sideNone {
 		return best
 	}
-	if a.colOf(key) != i && a.cols[i].id != "" {
+	if a.colOf(key) != i && i < len(a.cols) && a.cols[i].id != "" {
 		return sideIn
 	}
 	return sideNone
@@ -1206,38 +1205,56 @@ func (a *app) zoneAt(e ui.Element, i int, key string) dropSide {
 // columnDrop 让一格的内容接住拖来的标签：拖着时盖一层强调色的淡底标出落点（拆出新的一格时是那半边），松手移过去。
 func (a *app) columnDrop(w *workspace, e ui.Element, i int) {
 	c := ui.Current()
-	// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if g, over := ui.DragOver[tabDrag](e); over && g.ws == w.ID {
-		if zone := a.zoneAt(e, i, g.key); zone != sideNone {
-			accent := style.Palette.Accent
-			fill := soft(c.Theme(), accent)
-			e.DrawOver(func(p *ui.Painter, r ui.Rect) {
-				switch zone {
-				case sideLeft:
-					r.W /= 2
-				case sideRight:
-					r.X += r.W / 2
-					r.W /= 2
-				case sideTop:
-					r.H /= 2
-				case sideBottom:
-					r.Y += r.H / 2
-					r.H /= 2
-				}
-				r = ui.Rect{X: r.X + 4, Y: r.Y + 4, W: r.W - 8, H: r.H - 8}
-				p.Fill(r, fill, rCard)
-				p.Border(r, accent, 1, rCard)
-			})
+	zoneSig := ui.NewSignal(sideNone)
+	accent := style.Palette.Accent
+	fill := soft(c.Theme(), accent)
+	e.OnDragOver(func(g tabDrag, over bool) {
+		if !over || g.ws != w.ID {
+			if zoneSig.Peek() != sideNone {
+				zoneSig.Set(sideNone)
+				e.Repaint()
+			}
 		}
-	}
-	// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if g, ok := ui.Drop[tabDrag](e); ok && g.ws == w.ID {
-		a.moveTab(w, g.key, i, a.zoneAt(e, i, g.key))
-		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-		c.AnimationFrame()
-	}
+	})
+	e.OnDragMove(func(g tabDrag, at ui.Point) {
+		if g.ws != w.ID {
+			return
+		}
+		z := a.zoneAtPoint(e, at, i, g.key)
+		if zoneSig.Peek() != z {
+			zoneSig.Set(z)
+			e.Repaint()
+		}
+	})
+	e.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		zone := zoneSig.Peek()
+		if zone == sideNone {
+			return
+		}
+		switch zone {
+		case sideLeft:
+			r.W /= 2
+		case sideRight:
+			r.X += r.W / 2
+			r.W /= 2
+		case sideTop:
+			r.H /= 2
+		case sideBottom:
+			r.Y += r.H / 2
+			r.H /= 2
+		}
+		r = ui.Rect{X: r.X + 4, Y: r.Y + 4, W: r.W - 8, H: r.H - 8}
+		p.Fill(r, fill, rCard)
+		p.Border(r, accent, 1, rCard)
+	})
+	e.OnDrop(func(g tabDrag, at ui.Point) {
+		zoneSig.Set(sideNone)
+		e.Repaint()
+		if g.ws == w.ID {
+			a.moveTab(w, g.key, i, a.zoneAtPoint(e, at, i, g.key))
+			a.markDirty()
+		}
+	})
 }
 
 // splitGripWidth 是分栏分隔线的透明拖拽热区宽度（围绕 hairline 居中对称分布）。
@@ -1341,32 +1358,24 @@ func (a *app) equalizeSplit(w *workspace, n *nodeView) {
 
 // columnsView 画主区域的分割树：每格是标签栏和下面的内容。
 func (a *app) columnsView(w *workspace) {
-	// 各格的内容区，按下时看按在哪格
-	var boxes []ui.Element
-	ui.Column().Key("cols:"+w.ID).Style(style.Grow(1), style.MinHeight(0)).Children(func() { a.nodeView(w, a.tree, &boxes) })
-	a.columnPressed(w, boxes)
+	ui.Column().Key("cols:"+w.ID).Style(style.Grow(1), style.MinHeight(0)).Children(func() { a.nodeView(w, a.tree) })
 }
 
 // nodeView 画分割树的一层：子节点按比例左右或上下排开，中间是可以拖的分隔线。
 // 拖分隔线时实时调整比例（不写盘，松手才写 ui.json），拖拽热区放在各格之后，避免被右/下侧分栏遮挡半边。
-func (a *app) nodeView(w *workspace, n *nodeView, boxes *[]ui.Element) {
+func (a *app) nodeView(w *workspace, n *nodeView) {
 	if n.cell >= 0 {
-		a.cellView(w, n.cell, boxes)
+		a.cellView(w, n.cell)
 		return
 	}
 	h := n.split == splitH
 	var box ui.Element
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if h {
 		box = ui.Row().Key("n-" + n.key)
 	} else {
 		box = ui.Column().Key("n-" + n.key)
 	}
-	// TODO(mygo 1.0): .AlignItems is an attribute now: put s.Align(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .MinHeight is an attribute now: put s.MinHeight(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-	box.Grow(1).MinWidth(0).MinHeight(0).AlignItems(style.Stretch)
+	box.Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Align(style.Stretch))
 	b := box.Bounds()
 	size := b.W
 	if !h {
@@ -1381,7 +1390,6 @@ func (a *app) nodeView(w *workspace, n *nodeView, boxes *[]ui.Element) {
 	// 分隔线各占 sep，算比例时去掉
 	size -= sep * float32(len(n.kids)-1)
 	box.Children(func() {
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for i, kid := range n.kids {
 			if i > 0 && sep > 0 {
 				if h {
@@ -1396,21 +1404,15 @@ func (a *app) nodeView(w *workspace, n *nodeView, boxes *[]ui.Element) {
 			} else {
 				e = ui.Column().Key("k-" + kid.key)
 			}
-			// TODO(mygo 1.0): .AlignItems is an attribute now: put s.Align(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .MinHeight is an attribute now: put s.MinHeight(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Basis is an attribute now: put s.Basis(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-			e.Grow(n.weight[i]).Shrink(1).Basis(0).MinWidth(0).MinHeight(0).AlignItems(style.Stretch).Children(func() {
-				a.nodeView(w, kid, boxes)
+			e.Style(style.Grow(n.weight[i]), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
+				a.nodeView(w, kid)
 			})
 		}
 		// 拖拽把手放在所有子格之后，盖在相邻两格上方，确保两侧热区对称可点
 		at := float32(0)
 		for i := 0; i < len(n.kids)-1; i++ {
 			at += n.weight[i] * max(size, 0)
-			a.splitGrip(w, box, n, i, at, size)
+			a.splitGrip(w, box, n, i, at, sep)
 			at += sep
 		}
 	})
@@ -1418,226 +1420,271 @@ func (a *app) nodeView(w *workspace, n *nodeView, boxes *[]ui.Element) {
 
 // splitGrip 是 n 层第 i 和第 i+1 个子节点之间的分隔线把手：实时拖动调比例、双击平分这一层。
 // KeepFocus 避免按住分隔线拖完后清空终端或编辑器的键盘焦点。
-func (a *app) splitGrip(w *workspace, box ui.Element, n *nodeView, i int, at, size float32) {
+func (a *app) splitGrip(w *workspace, box ui.Element, n *nodeView, i int, at, sep float32) {
 	key := gripKey(w.ID, n, i)
 	h := n.split == splitH
 	mid := at + hairline/2
 	grip := ui.Box().Key(key).KeepFocus()
 	if h {
-		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Left is an attribute now: put s.Left(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Bottom is an attribute now: put s.Bottom(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Top is an attribute now: put s.Top(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Absolute is an attribute now: put s.Position(s.Absolute) in the element's Style, given a signal or a function of the state
-		grip.Absolute().Top(0).Bottom(0).Left(mid - splitGripWidth/2).Width(splitGripWidth).Cursor(style.CursorResizeEW)
+		grip.Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(mid-splitGripWidth/2), style.Width(splitGripWidth), style.Cursor(style.CursorResizeEW))
 	} else {
-		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Top is an attribute now: put s.Top(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Right is an attribute now: put s.Right(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Left is an attribute now: put s.Left(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Absolute is an attribute now: put s.Position(s.Absolute) in the element's Style, given a signal or a function of the state
-		grip.Absolute().Left(0).Right(0).Top(mid - splitGripWidth/2).Height(splitGripWidth).Cursor(style.CursorResizeNS)
+		grip.Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(mid-splitGripWidth/2), style.Height(splitGripWidth), style.Cursor(style.CursorResizeNS))
 	}
-	// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
-	dx, dy, held := grip.Dragged()
-	// TODO(mygo 1.0): DoubleClicked() is gone: use .OnPointer and the event's click count
-	if grip.DoubleClicked() {
-		a.resizingSplit, a.splitGrab, a.splitDirty = "", 0, false
-		a.splitDbl = key
-		a.equalizeSplit(w, n)
-	} else if held {
-		// 双击平分的第二下按压尚未松手时，抑制同帧 Pass 1 或轻微晃动重新进入拖拽态
-		if a.splitDbl != key {
-			// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
-			px, py, _ := box.PointerPosition()
-			pos, move := px, dx
-			if !h {
-				pos, move = py, dy
+	hovered := ui.NewSignal(false)
+	grip.OnHover(func(in bool) {
+		hovered.Set(in)
+		grip.Repaint()
+	})
+	grip.OnPointer(func(ev ui.PointerEvent) {
+		bb := box.Bounds()
+		curSize := bb.W
+		pos := ev.Window.X - bb.X
+		if !h {
+			curSize = bb.H
+			pos = ev.Window.Y - bb.Y
+		}
+		curSize -= sep * float32(len(n.kids)-1)
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
 			}
-			if a.resizingSplit != key {
+			if ev.Clicks == 2 {
+				a.resizingSplit, a.splitGrab, a.splitDirty = "", 0, false
+				a.splitDbl = key
+				a.equalizeSplit(w, n)
+				a.markDirty()
+				return
+			}
+			if a.splitDbl != key {
 				a.resizingSplit = key
-				a.splitGrab = (pos - move) - at
+				a.splitGrab = pos - at
+				grip.Repaint()
 			}
-			if move != 0 && size > 0 {
+		case ui.PointerMove:
+			if a.resizingSplit == key && a.splitDbl != key && curSize > 0 {
 				delta := (pos - a.splitGrab) - at
 				if delta > 0.01 || delta < -0.01 {
-					if a.applySplitResize(w, n, i, delta, size, false) {
+					if a.applySplitResize(w, n, i, delta, curSize, false) {
 						a.splitDirty = true
+						a.markDirty()
 					}
 				}
 			}
-		}
-	} else {
-		if a.splitDbl == key {
-			a.splitDbl = ""
-		}
-		if a.resizingSplit == key {
-			a.resizingSplit, a.splitGrab = "", 0
-			if a.splitDirty {
-				a.splitDirty = false
-				a.saveState()
+		case ui.PointerRelease:
+			if a.splitDbl == key {
+				a.splitDbl = ""
+			}
+			if a.resizingSplit == key {
+				a.resizingSplit, a.splitGrab = "", 0
+				if a.splitDirty {
+					a.splitDirty = false
+					a.saveState()
+				}
+				grip.Repaint()
+				a.markDirty()
 			}
 		}
-	}
+	})
 	if a.resizingSplit == key || a.splitDbl == key {
 		a.gripDrawn = true
 	}
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if grip.Hovered() || a.resizingSplit == key {
-		accent := style.Palette.Accent
-		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-			if h {
-				pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
-			} else {
-				pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, accent, 0)
-			}
-		})
-	}
-}
-
-// cellView 画一格：标签栏和下面的内容。内容接住拖来的标签，按下时换焦点格。
-func (a *app) cellView(w *workspace, i int, boxes *[]ui.Element) {
-	c := ui.Current()
-	col := a.cols[i]
-	owner := a.windowOwner()
-	comfortable := normalizePaneDensity(owner.state.PaneDensity) == paneDensityComfortable
-	dimInactive := owner.state.InactivePaneDim && a.splitShown() && i != a.pane
-	t := c.Theme()
-	p := colors(t)
-	_, _, canvasBg := chromeColors(owner.state.ThemeMaterial)
-	ui.Column().Key("cell-"+col.id).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
-		a.columnStrip(w, i)
-		// 目录不在了：提示条在第一格的标签栏下面；空工作区页自己有这些按钮
-		if w.Missing && i == 0 && (a.splitShown() || col.active == filesTabID || isDocKey(col.active) || a.panes[0] != nil || a.parkedPreviewCol(w) == 0) {
-			a.missingBar(w)
+	accent := style.Palette.Accent
+	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if !hovered.Peek() && a.resizingSplit != key {
+			return
 		}
-		var body ui.Element
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if comfortable {
-			// TODO(mygo 1.0): .Background(canvasBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			outer := ui.Column().Key("body-pad").Style(style.Grow(1), style.MinHeight(0), style.Padding(8), style.Background(canvasBg))
-			outer.Children(func() {
-				borderCol := p.line
-				if a.splitShown() && i == a.pane {
-					borderCol = activePaneBorderColor(t)
-				}
-				// TODO(mygo 1.0): .Border(borderCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				body = ui.Column().Key("body").Style(style.Grow(1), style.MinHeight(0), style.Radius(rCard), style.Overflow(style.Clip), style.BorderWidth(hairline), style.BorderColor(borderCol))
-				if i < maxColumns {
-					body.Ref(&a.paneRef[i])
-				}
-				if b := body.Bounds(); i < maxColumns {
-					a.cellSize[i] = ui.Point{X: b.W, Y: b.H}
-				}
-				body.Children(func() { a.columnBody(w, i) })
-				if dimInactive {
-					veil := inactivePaneDimColor(t)
-					body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-						pt.Fill(r, veil, rCard)
-					})
-				}
-				a.columnDrop(w, body, i)
-			})
+		if h {
+			pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
 		} else {
-			// TODO(mygo 1.0): .Background(canvasBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			body = ui.Column().Key("body").Style(style.Grow(1), style.MinHeight(0), style.Background(canvasBg))
-			if i < maxColumns {
-				body.Ref(&a.paneRef[i])
-			}
-			if b := body.Bounds(); i < maxColumns {
-				a.cellSize[i] = ui.Point{X: b.W, Y: b.H}
-			}
-			body.Children(func() { a.columnBody(w, i) })
-			if dimInactive {
-				veil := inactivePaneDimColor(t)
-				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-					pt.Fill(r, veil, 0)
-				})
-			}
-			a.columnDrop(w, body, i)
+			pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, accent, 0)
 		}
-		*boxes = append(*boxes, body)
 	})
 }
 
-// columnPressed 在指针按在某一格的内容上时（点进它的终端、编辑器、预览）把焦点格换过去。
-// 按着看在哪一格，不看键盘焦点：拖标签松手、终端自己拿焦点这些不是用户点了那格。
-// 按在第 i 格时只有它不报"按在外面"，按在标签栏、侧栏时各格都报。
-func (a *app) columnPressed(w *workspace, boxes []ui.Element) {
-	if len(boxes) < 2 {
-		return
-	}
-	in, outside := -1, 0
-	for i, b := range boxes {
-		if b.PressedOutside() {
-			outside++
+// cellView 画一格：标签栏和下面的内容。内容接住拖来的标签，按下时换焦点格。
+func (a *app) cellView(w *workspace, i int) {
+	c := ui.Current()
+	wsID := w.ID
+	col := a.cols[i]
+	owner := a.windowOwner()
+	comfortable := normalizePaneDensity(owner.state.PaneDensity) == paneDensityComfortable
+	ui.Column().Key("cell-"+col.id).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+		a.reactive(func() {
+			curW := a.workspace(wsID)
+			if curW == nil || i >= len(a.cols) {
+				return
+			}
+			a.columnStrip(curW, i)
+			curCol := a.cols[i]
+			// 目录不在了：提示条在第一格的标签栏下面；空工作区页自己有这些按钮
+			if curW.Missing && i == 0 && (a.splitShown() || curCol.active == filesTabID || isDocKey(curCol.active) || a.panes[0] != nil || a.parkedPreviewCol(curW) == 0) {
+				a.missingBar(curW)
+			}
+		})
+		var body ui.Element
+		if comfortable {
+			outer := ui.Column().Key("body-pad").Style(
+				style.Grow(1),
+				style.MinHeight(0),
+				style.Padding(8),
+				style.Background(func() style.Color {
+					a.sigs.track()
+					_, _, canvasBg := chromeColors(a.windowOwner().state.ThemeMaterial)
+					return canvasBg
+				}),
+			)
+			outer.Children(func() {
+				body = ui.Column().Key("body").Style(
+					style.Grow(1),
+					style.MinHeight(0),
+					style.Radius(rCard),
+					style.Overflow(style.Clip),
+					style.BorderWidth(hairline),
+					style.BorderColor(func() style.Color {
+						a.sigs.track()
+						t := c.Theme()
+						if a.splitShown() && i == a.pane {
+							return activePaneBorderColor(t)
+						}
+						return colors(t).line
+					}),
+				)
+				if i < maxColumns {
+					body.Ref(&a.paneRef[i])
+				}
+				body.Children(func() { a.columnBody(w, i) })
+				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+					if i < maxColumns {
+						a.cellSize[i] = ui.Point{X: r.W, Y: r.H}
+					}
+					if a.windowOwner().state.InactivePaneDim && a.splitShown() && i != a.pane {
+						pt.Fill(r, inactivePaneDimColor(c.Theme()), rCard)
+					}
+				})
+				a.columnDrop(w, body, i)
+			})
 		} else {
-			in = i
+			body = ui.Column().Key("body").Style(
+				style.Grow(1),
+				style.MinHeight(0),
+				style.Background(func() style.Color {
+					a.sigs.track()
+					_, _, canvasBg := chromeColors(a.windowOwner().state.ThemeMaterial)
+					return canvasBg
+				}),
+			)
+			if i < maxColumns {
+				body.Ref(&a.paneRef[i])
+			}
+			body.Children(func() { a.columnBody(w, i) })
+			body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+				if i < maxColumns {
+					a.cellSize[i] = ui.Point{X: r.W, Y: r.H}
+				}
+				if a.windowOwner().state.InactivePaneDim && a.splitShown() && i != a.pane {
+					pt.Fill(r, inactivePaneDimColor(c.Theme()), 0)
+				}
+			})
+			a.columnDrop(w, body, i)
 		}
-	}
-	if outside == len(boxes)-1 && in >= 0 && in != a.pane {
-		a.focusColumn(w, in, false)
-	}
+		ui.Watch(a.sigs.track, func(_, _ uint64) {
+			body.Repaint()
+		})
+		body.OnPressInside(func() {
+			if curW := a.workspace(wsID); curW != nil && len(a.cols) >= 2 && i != a.pane {
+				a.focusColumn(curW, i, false)
+				a.markDirty()
+			}
+		})
+	})
 }
 
 // columnBody 画第 i 格的内容：休眠历史预览、选中的终端、文件，或空工作区。
 func (a *app) columnBody(w *workspace, i int) {
+	wsID := w.ID
 	if pt := a.previewingParked(w); pt != nil && i == a.parkedPreviewCol(w) {
-		a.parkedSessionPreview(w, *pt)
+		a.reactive(func() {
+			if curW := a.workspace(wsID); curW != nil {
+				if live := a.previewingParked(curW); live != nil {
+					a.parkedSessionPreview(curW, *live)
+				}
+			}
+		})
 		return
 	}
 	col := a.cols[i]
-	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case col.active == filesTabID:
-		a.filesEmpty()
+		a.reactive(func() { a.filesEmpty() })
 	case isDocKey(col.active):
-		v := a.filesFor(w)
-		d := a.docByKey(w, col.active)
-		if d == nil {
-			a.filesEmpty()
-			return
-		}
-		if d.kind == docLoading && !d.started {
-			d.started = true
-			a.loadDoc(d)
-		}
-		a.docFocusPane = i == a.pane
+		activeKey := col.active
 		// 能拿焦点：Markdown 预览、图片这些没有编辑器的，选中时（d.focus）也把键盘焦点从别格的终端拿过来
-		box := ui.Column().Key(col.active).Style(style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Background(style.Palette.Background)).Focusable()
+		box := ui.Column().Key(activeKey).Style(style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Background(style.Palette.Background)).Focusable()
 		box.Children(func() {
-			a.docArea(w, v, d, box)
+			a.reactive(func() {
+				curW := a.workspace(wsID)
+				if curW == nil {
+					return
+				}
+				v := a.filesFor(curW)
+				d := a.docByKey(curW, activeKey)
+				if d == nil {
+					a.filesEmpty()
+					return
+				}
+				if d.kind == docLoading && !d.started {
+					d.started = true
+					a.loadDoc(d)
+				}
+				a.docFocusPane = i == a.pane
+				a.docArea(curW, v, d, box)
+				if d.focus && i == a.pane {
+					d.focus = false
+					box.Focus()
+				}
+			})
 		})
-		if d.focus && i == a.pane {
-			d.focus = false
-			// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-			box.Focus()
-		}
 	default:
 		_, term := a.findTerminal(col.active)
 		if term == nil || i >= maxColumns || a.panes[i] == nil {
-			if a.remoteOffline() {
-				ui.Column().Key("pane-remote-offline").Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
-					a.remoteStatusCard(0)
-				})
-				return
-			}
-			if !a.splitShown() {
-				a.emptyWorkspace(w)
-				return
-			}
-			// 接入失败，下一帧再试；这一格先空着，别的格照常
-			ui.Box().Key("pane-empty").Style(style.Grow(1), style.Background(style.Palette.Background))
+			a.reactive(func() {
+				curW := a.workspace(wsID)
+				if curW == nil {
+					return
+				}
+				if a.remoteOffline() {
+					ui.Column().Key("pane-remote-offline").Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
+						a.remoteStatusCard(0)
+					})
+					return
+				}
+				if !a.splitShown() {
+					a.emptyWorkspace(curW)
+					return
+				}
+				// 接入失败，下一拍再试；这一格先空着，别的格照常
+				ui.Box().Key("pane-empty").Style(style.Grow(1), style.Background(style.Palette.Background))
+			})
 			return
 		}
-		if kind, label, held := a.terminalSizeHeld(i, term); held {
-			a.sizeHeldBar(term.ID, kind, label)
-		}
-		if term.DiscussionID != "" {
-			a.discTerminalBar(w, *term)
-		}
+		termID := term.ID
+		a.reactive(func() {
+			curW := a.workspace(wsID)
+			if curW == nil {
+				return
+			}
+			_, liveTerm := a.findTerminal(termID)
+			if liveTerm == nil {
+				return
+			}
+			if kind, label, held := a.terminalSizeHeld(i, liveTerm); held {
+				a.sizeHeldBar(liveTerm.ID, kind, label)
+			}
+			if liveTerm.DiscussionID != "" {
+				a.discTerminalBar(curW, *liveTerm)
+			}
+		})
 		a.termPane(i, term)
 	}
 }
@@ -1660,8 +1707,6 @@ func (a *app) columnStrip(w *workspace, i int) {
 	if corner {
 		right = iconBarPad()
 	}
-	// TODO(mygo 1.0): .Background(bandBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	seg := ui.Row().Key("strip").Style(style.Height(titleHeight()), style.NoShrink(true), style.Padding(0, right, 0, left), style.Gap(2), style.Align(style.Center), style.Background(bandBg), style.BorderColor(p.line), style.Overflow(style.Clip), style.BorderWidth(0, 0, hairline, 0))
 	if col.top {
 		seg.DragWindow()
@@ -1715,35 +1760,37 @@ func (a *app) columnStrip(w *workspace, i int) {
 				}
 			})
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !a.remoteOffline() {
 			ui.Row().Style(style.NoShrink(true), style.Height(titleHeight()), style.Align(style.Center)).Children(func() { a.newTerminalButton(w, i) })
 		}
 		// 标签后面的空处也接住拖来的标签：移进这一格
 		tail := ui.Box().Key("strip-tail").Style(style.Grow(1), style.AlignSelf(style.Stretch))
-		// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if g, over := ui.DragOver[tabDrag](tail); over && g.ws == w.ID && a.colOf(g.key) != i && col.id != "" {
-			accent := style.Palette.Accent
-			tail.DrawOver(func(p *ui.Painter, r ui.Rect) {
-				p.Fill(ui.Rect{X: r.X, Y: r.Y + 8, W: dropMarkWidth, H: r.H - 16}, accent, full(dropMarkWidth))
-			})
-		}
-		// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if g, ok := ui.Drop[tabDrag](tail); ok && g.ws == w.ID && a.colOf(g.key) != i {
-			a.moveTab(w, g.key, i, sideIn)
-			// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-			c.AnimationFrame()
-		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		tailOver := ui.NewSignal(false)
+		tail.OnDragOver(func(g tabDrag, over bool) {
+			tailOver.Set(over && g.ws == w.ID && a.colOf(g.key) != i && col.id != "")
+			tail.Repaint()
+		})
+		accent := style.Palette.Accent
+		tail.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if !tailOver.Peek() {
+				return
+			}
+			p.Fill(ui.Rect{X: r.X, Y: r.Y + 8, W: dropMarkWidth, H: r.H - 16}, accent, full(dropMarkWidth))
+		})
+		tail.OnDrop(func(g tabDrag, _ ui.Point) {
+			tailOver.Set(false)
+			tail.Repaint()
+			if g.ws == w.ID && a.colOf(g.key) != i {
+				a.moveTab(w, g.key, i, sideIn)
+				a.markDirty()
+			}
+		})
 		if corner {
 			ui.Row().Style(style.NoShrink(true), style.Gap(2), style.Align(style.Center)).Children(func() { a.tabBarButtons(w) })
 		}
 	})
 }
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 // tabScrollState 返回指定工作区分栏标签栏的横向滚动状态，按工作区与分栏 ID 隔离，切工作区不串位。
 func (a *app) tabScrollState(key string) *ui.ScrollState {
 	if a.tabScroll == nil {
@@ -1751,7 +1798,7 @@ func (a *app) tabScrollState(key string) *ui.ScrollState {
 	}
 	s := a.tabScroll[key]
 	if s == nil {
-		s = &ui.ScrollState{}
+		s = ui.NewScrollState()
 		a.tabScroll[key] = s
 	}
 	return s

@@ -585,27 +585,23 @@ func (a *app) larkBotEditor() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Text(m.LarkFieldName()).Style(style.FontSize(fsBody), style.NoShrink(true))
 			ui.Spacer()
-			// TODO(mygo 1.0): fieldInputSized no longer takes a context: give the key to the element it makes with .Key
-			fieldInputSized(&d.Name, m.LarkFieldName(), sz(280), sz(120))
+			fieldInputSized(&d.Name, m.LarkFieldName(), sz(280), sz(120)).OnChange(a.markDirty)
 		})
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Text(m.LarkFieldProfile()).Style(style.FontSize(fsBody), style.NoShrink(true))
 			ui.Spacer()
-			// TODO(mygo 1.0): fieldInputSized no longer takes a context: give the key to the element it makes with .Key
-			fieldInputSized(&d.Profile, m.LarkFieldProfile(), sz(280), sz(120))
+			fieldInputSized(&d.Profile, m.LarkFieldProfile(), sz(280), sz(120)).OnChange(a.markDirty)
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(a.lark.profiles) > 0 {
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 				for _, p := range a.lark.profiles {
 					prof := p
-					// TODO(mygo 1.0): this handler changes d.Profile, d.Name, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(textButton(prof.Name)).OnClick(func() {
 						d.Profile = prof.Name
 						if strings.TrimSpace(d.Name) == "" {
 							d.Name = prof.Name
 						}
+						a.markDirty()
 					})
 				}
 			})
@@ -614,7 +610,6 @@ func (a *app) larkBotEditor() {
 			a.pickLarkWorkspaceFolder(m, larkPickBot)
 		})
 		a.larkRoleRow("lark-f-roleid", false, &d.TargetBotID)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.TargetBotID != "" {
 			ui.Text(m.LarkRoleManagedHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		} else {
@@ -635,14 +630,14 @@ func (a *app) larkBotEditor() {
 				permIdx = 1
 			}
 			settingsRow(m.LarkFieldPermission(), func() {
-				// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
-				if segmented(&permIdx, m.LarkFieldPermission(), m.SettingsPermissionAsk(), m.SettingsPermissionSkip()) {
+				segmented(&permIdx, m.LarkFieldPermission(), m.SettingsPermissionAsk(), m.SettingsPermissionSkip()).OnChange(func() {
 					if permIdx == 1 {
 						d.PermissionMode = lark.PermSkip
 					} else {
 						d.PermissionMode = lark.PermAsk
 					}
-				}
+					a.markDirty()
+				})
 			})
 		}
 		trigIdx := 0
@@ -653,8 +648,7 @@ func (a *app) larkBotEditor() {
 			trigIdx = 2
 		}
 		settingsRow(m.LarkFieldTrigger(), func() {
-			// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
-			if segmented(&trigIdx, m.LarkFieldTrigger(), m.LarkTriggerSelf(), m.LarkTriggerAllowlist(), m.LarkTriggerGroup()) {
+			segmented(&trigIdx, m.LarkFieldTrigger(), m.LarkTriggerSelf(), m.LarkTriggerAllowlist(), m.LarkTriggerGroup()).OnChange(func() {
 				switch trigIdx {
 				case 1:
 					d.TriggerPolicy = lark.TriggerAllowlist
@@ -663,15 +657,14 @@ func (a *app) larkBotEditor() {
 				default:
 					d.TriggerPolicy = lark.TriggerSelf
 				}
-			}
+				a.markDirty()
+			})
 		})
 		if d.TriggerPolicy == lark.TriggerAllowlist {
 			a.larkAllowlistEditor("lark-f-allow", &d.AllowedUsers, &a.lark.botAllowInput, m.LarkAllowlistOwnerHint(), d.ID, "")
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.TriggerPolicy != "" && d.TriggerPolicy != lark.TriggerSelf {
 			if br := a.findGlobalRole(d.TargetBotID); br != nil && len(br.TrustedScripts) > 0 {
-				// TODO(mygo 1.0): .TextColor(colors(c.Theme()).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(m.LarkPublicTrustedScriptWarn()).Style(style.FontSize(fsSmall), style.TextColor(colors(c.Theme()).honey))
 			}
 		}
@@ -686,60 +679,60 @@ func (a *app) larkBotEditor() {
 			ctxIdx = 1
 		}
 		settingsRow(m.LarkFieldGroupContext(), func() {
-			// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
-			if segmented(&ctxIdx, m.LarkFieldGroupContext(),
-				m.LarkGroupContextOff(), m.LarkGroupContextCount(10), m.LarkGroupContextCount(20), m.LarkGroupContextCount(30)) {
+			segmented(&ctxIdx, m.LarkFieldGroupContext(),
+				m.LarkGroupContextOff(), m.LarkGroupContextCount(10), m.LarkGroupContextCount(20), m.LarkGroupContextCount(30)).OnChange(func() {
 				d.GroupContextCount = ctxCounts[ctxIdx]
-			}
+				a.markDirty()
+			})
 		})
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.TargetBotID == "" {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(m.LarkFieldRole()).Style(style.FontSize(fsBody), style.NoShrink(true))
 					ui.Text(m.LarkFieldRoleHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Shrink(1))
 					ui.Spacer()
-					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if strings.TrimSpace(d.Role) != "" && pressable(textButton(m.LarkClear())).Clicked() {
-						d.Role = ""
+					if strings.TrimSpace(d.Role) != "" {
+						pressable(textButton(m.LarkClear())).OnClick(func() {
+							d.Role = ""
+							a.markDirty()
+						})
 					}
 				})
-				// TODO(mygo 1.0): fieldArea no longer takes a context: give the key to the element it makes with .Key
-				fieldArea(&d.Role, m.LarkFieldRolePlaceholder(), sz(104))
+				fieldArea(&d.Role, m.LarkFieldRolePlaceholder(), sz(104)).OnChange(a.markDirty)
 			})
 		}
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Spacer()
-			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 			pressable(textButton(m.LarkCancel())).OnClick(func() {
 				a.closeLarkBotEditor()
+				a.markDirty()
 			})
 			valid := strings.TrimSpace(d.Profile) != ""
-			// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if valid && !a.lark.saving && !a.lark.botWSPicking && pressable(accentButton(m.LarkSave())).Clicked() {
-				addAllowlistIDs(&d.AllowedUsers, a.lark.botAllowInput)
-				a.lark.botAllowInput = ""
-				out := *d
-				out.AllowedUsers = append([]string(nil), d.AllowedUsers...)
-				if !a.lark.botModelDirty && !a.lark.botEffortDirty {
-					out.Model = a.lark.botOrigModel
-					out.Effort = a.lark.botOrigEffort
-				} else {
-					if a.lark.botModelMode == 1 {
-						out.Model = ""
+			if valid && !a.lark.saving && !a.lark.botWSPicking {
+				pressable(accentButton(m.LarkSave())).OnClick(func() {
+					addAllowlistIDs(&d.AllowedUsers, a.lark.botAllowInput)
+					a.lark.botAllowInput = ""
+					out := *d
+					out.AllowedUsers = append([]string(nil), d.AllowedUsers...)
+					if !a.lark.botModelDirty && !a.lark.botEffortDirty {
+						out.Model = a.lark.botOrigModel
+						out.Effort = a.lark.botOrigEffort
 					} else {
-						out.Model = strings.TrimSpace(a.lark.botModelText)
+						if a.lark.botModelMode == 1 {
+							out.Model = ""
+						} else {
+							out.Model = strings.TrimSpace(a.lark.botModelText)
+						}
+						if a.lark.botEffortMode == 1 {
+							out.Effort = ""
+						} else {
+							out.Effort = strings.ToLower(strings.TrimSpace(a.lark.botEffortText))
+						}
 					}
-					if a.lark.botEffortMode == 1 {
-						out.Effort = ""
-					} else {
-						out.Effort = strings.ToLower(strings.TrimSpace(a.lark.botEffortText))
-					}
-				}
-				a.saveLarkBot(out)
+					a.saveLarkBot(out)
+					a.markDirty()
+				})
 			}
 		})
 	})
@@ -747,7 +740,7 @@ func (a *app) larkBotEditor() {
 
 func (a *app) larkChatEditor() {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	l := &a.lark
 	d := &l.chatDraft
 	title := m.LarkAddChat()
@@ -765,28 +758,26 @@ func (a *app) larkChatEditor() {
 	_ = parentBot
 	settingsCard(title, "", func() {
 		// 1. 已加入飞书群一键选择器（免手抄 Chat ID）
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if l.chatEditIsNew {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(m.LarkChatPickLabel()).Style(style.FontSize(fsBody), style.NoShrink(true))
 					ui.Spacer()
-					// TODO(mygo 1.0): this handler changes l.chatShowManual, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(textButton(m.LarkChatManualToggle())).OnClick(func() {
 						l.chatShowManual = !l.chatShowManual
+						a.markDirty()
 					})
 				})
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Box().Style(style.Grow(1), style.Shrink(1)).Children(func() {
-						// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
-						fieldInput(&l.chatSearch, m.LarkChatSearchPlaceholder()).OnSubmit(func() {
+						fieldInput(&l.chatSearch, m.LarkChatSearchPlaceholder()).OnChange(a.markDirty).OnSubmit(func() {
 							a.loadLarkBotChats(l.chatBotID)
+							a.markDirty()
 						})
 					})
-					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(textButton(m.LarkChatSearchButton())).OnClick(func() {
 						a.loadLarkBotChats(l.chatBotID)
+						a.markDirty()
 					})
 				})
 				switch {
@@ -816,13 +807,10 @@ func (a *app) larkChatEditor() {
 							selected := d.ChatID == item.ChatID
 							var btn ui.Element
 							if selected {
-								// TODO(mygo 1.0): compactTintButton no longer takes a context: give the key to the element it makes with .Key
 								btn = compactTintButton(label)
 							} else {
-								// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
 								btn = compactButton(label)
 							}
-							// TODO(mygo 1.0): this handler changes d.ChatID, d.Name, l.chatNameAuto, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 							pressable(btn).OnClick(func() {
 								prevID := d.ChatID
 								d.ChatID = item.ChatID
@@ -833,6 +821,7 @@ func (a *app) larkChatEditor() {
 								if prevID != item.ChatID && (d.TriggerPolicy == lark.TriggerAllowlist || d.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist) {
 									a.loadLarkChatSenders(l.chatBotID, item.ChatID)
 								}
+								a.markDirty()
 							})
 						}
 					})
@@ -844,14 +833,12 @@ func (a *app) larkChatEditor() {
 		}
 
 		// 手动输入 Chat ID（新建时默认折叠兜底，编辑时只读/可见）
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if l.chatShowManual || !l.chatEditIsNew {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Text(m.LarkChatIDLabel()).Style(style.FontSize(fsBody), style.NoShrink(true))
 				ui.Spacer()
 				if l.chatEditIsNew {
-					// TODO(mygo 1.0): fieldInputSized no longer takes a context: give the key to the element it makes with .Key
-					fieldInputSized(&d.ChatID, "oc_…", sz(280), sz(120))
+					fieldInputSized(&d.ChatID, "oc_…", sz(280), sz(120)).OnChange(a.markDirty)
 				} else {
 					ui.Text(d.ChatID).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 				}
@@ -862,12 +849,10 @@ func (a *app) larkChatEditor() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Text(m.LarkFieldName()).Style(style.FontSize(fsBody), style.NoShrink(true))
 			ui.Spacer()
-			beforeName := d.Name
-			// TODO(mygo 1.0): fieldInputSized no longer takes a context: give the key to the element it makes with .Key
-			fieldInputSized(&d.Name, m.LarkChatNamePlaceholder(), sz(280), sz(120))
-			if d.Name != beforeName {
+			fieldInputSized(&d.Name, m.LarkChatNamePlaceholder(), sz(280), sz(120)).OnChange(func() {
 				l.chatNameAuto = strings.TrimSpace(d.Name) == ""
-			}
+				a.markDirty()
+			})
 		})
 
 		// 3. 绑定接待机器人（继承默认机器人或选定全局机器人）
@@ -888,9 +873,8 @@ func (a *app) larkChatEditor() {
 				nmIdx = 2
 			}
 			settingsRow(m.LarkChatNoMention(), func() {
-				// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
-				if segmented(&nmIdx, m.LarkChatNoMention(),
-					m.LarkGroupContextOff(), m.LarkChatNoMentionAll(), m.LarkChatNoMentionAllowlist()) {
+				segmented(&nmIdx, m.LarkChatNoMention(),
+					m.LarkGroupContextOff(), m.LarkChatNoMentionAll(), m.LarkChatNoMentionAllowlist()).OnChange(func() {
 					switch nmIdx {
 					case 1:
 						d.NoMention = true
@@ -905,9 +889,9 @@ func (a *app) larkChatEditor() {
 						d.NoMention = false
 						d.NoMentionPolicy = lark.NoMentionOff
 					}
-				}
+					a.markDirty()
+				})
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if d.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist {
 				ui.Text(m.LarkChatNoMentionAllowlistHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 				a.larkAllowlistEditor("lark-cf-nm-allow", &d.NoMentionAllowlist, &l.chatNoMentionInput, m.LarkAllowlistOwnerHint(), l.chatBotID, d.ChatID)
@@ -928,9 +912,8 @@ func (a *app) larkChatEditor() {
 				trigIdx = 3
 			}
 			settingsRow(m.LarkFieldTrigger(), func() {
-				// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
-				if segmented(&trigIdx, m.LarkFieldTrigger(),
-					m.LarkInherit(), m.LarkTriggerSelf(), m.LarkTriggerAllowlist(), m.LarkTriggerGroup()) {
+				segmented(&trigIdx, m.LarkFieldTrigger(),
+					m.LarkInherit(), m.LarkTriggerSelf(), m.LarkTriggerAllowlist(), m.LarkTriggerGroup()).OnChange(func() {
 					switch trigIdx {
 					case 1:
 						d.TriggerPolicy = lark.TriggerSelf
@@ -944,7 +927,8 @@ func (a *app) larkChatEditor() {
 					default:
 						d.TriggerPolicy = ""
 					}
-				}
+					a.markDirty()
+				})
 			})
 			if d.TriggerPolicy == lark.TriggerAllowlist {
 				a.larkAllowlistEditor("lark-cf-trig-allow", &d.AllowedUsers, &l.chatAllowInput, m.LarkAllowlistInheritHint(), l.chatBotID, d.ChatID)
@@ -958,15 +942,11 @@ func (a *app) larkChatEditor() {
 		if effBotID == "" {
 			effBotID = parentBot.TargetBotID
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist && (effTrig == "" || effTrig == lark.TriggerSelf) {
-			// TODO(mygo 1.0): .TextColor(colors(c.Theme()).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(m.LarkChatNoMentionSelfWarn()).Style(style.FontSize(fsSmall), style.TextColor(colors(c.Theme()).honey))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if effTrig != "" && effTrig != lark.TriggerSelf {
 			if cr := a.findGlobalRole(effBotID); cr != nil && len(cr.TrustedScripts) > 0 {
-				// TODO(mygo 1.0): .TextColor(colors(c.Theme()).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(m.LarkPublicTrustedScriptWarn()).Style(style.FontSize(fsSmall), style.TextColor(colors(c.Theme()).honey))
 			}
 		}
@@ -989,18 +969,17 @@ func (a *app) larkChatEditor() {
 				}
 			}
 			settingsRow(m.LarkFieldGroupContext(), func() {
-				// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
-				if segmented(&ctxIdx, m.LarkFieldGroupContext(),
-					m.LarkInherit(), m.LarkGroupContextOff(), m.LarkGroupContextCount(10), m.LarkGroupContextCount(20), m.LarkGroupContextCount(30)) {
+				segmented(&ctxIdx, m.LarkFieldGroupContext(),
+					m.LarkInherit(), m.LarkGroupContextOff(), m.LarkGroupContextCount(10), m.LarkGroupContextCount(20), m.LarkGroupContextCount(30)).OnChange(func() {
 					if ctxIdx == 0 {
 						d.GroupContextCount = nil
 					} else {
 						n := ctxCounts[ctxIdx-1]
 						d.GroupContextCount = &n
 					}
-				}
+					a.markDirty()
+				})
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if d.EffectiveNoMentionPolicy() == lark.NoMentionAll && d.GroupContextCount == nil {
 				ui.Text(m.LarkChatGroupContextNoMentionHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			}
@@ -1010,29 +989,30 @@ func (a *app) larkChatEditor() {
 
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Spacer()
-			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 			pressable(textButton(m.LarkCancel())).OnClick(func() {
 				a.closeLarkChatEditor()
+				a.markDirty()
 			})
 			valid := strings.TrimSpace(d.ChatID) != ""
-			// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if valid && !l.saving && !l.chatWSPicking && pressable(accentButton(m.LarkSave())).Clicked() {
-				// 路由绑定（Layer 2）统一引用全局角色与目标群聊，不再保存冗余的三态 Agent/Model/Effort/Role/Permission 覆写
-				addAllowlistIDs(&d.AllowedUsers, l.chatAllowInput)
-				l.chatAllowInput = ""
-				addAllowlistIDs(&d.NoMentionAllowlist, l.chatNoMentionInput)
-				l.chatNoMentionInput = ""
-				out := *d
-				out.GroupContextCount = cloneOptInt(d.GroupContextCount)
-				out.AllowedUsers = append([]string(nil), d.AllowedUsers...)
-				out.NoMentionAllowlist = append([]string(nil), d.NoMentionAllowlist...)
-				out.Agent = ""
-				out.Model = nil
-				out.Effort = nil
-				out.Role = nil
-				out.PermissionMode = ""
-				a.saveLarkChat(l.chatBotID, out, l.chatEditIsNew)
+			if valid && !l.saving && !l.chatWSPicking {
+				pressable(accentButton(m.LarkSave())).OnClick(func() {
+					// 路由绑定（Layer 2）统一引用全局角色与目标群聊，不再保存冗余的三态 Agent/Model/Effort/Role/Permission 覆写
+					addAllowlistIDs(&d.AllowedUsers, l.chatAllowInput)
+					l.chatAllowInput = ""
+					addAllowlistIDs(&d.NoMentionAllowlist, l.chatNoMentionInput)
+					l.chatNoMentionInput = ""
+					out := *d
+					out.GroupContextCount = cloneOptInt(d.GroupContextCount)
+					out.AllowedUsers = append([]string(nil), d.AllowedUsers...)
+					out.NoMentionAllowlist = append([]string(nil), d.NoMentionAllowlist...)
+					out.Agent = ""
+					out.Model = nil
+					out.Effort = nil
+					out.Role = nil
+					out.PermissionMode = ""
+					a.saveLarkChat(l.chatBotID, out, l.chatEditIsNew)
+					a.markDirty()
+				})
 			}
 		})
 	})
@@ -1104,13 +1084,11 @@ func (a *app) larkAllowlistEditor(key string, items *[]string, input *string, hi
 		}
 	}
 
-	// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.BorderWidth(hairline), style.BorderColor(colors(t).line)).Children(func() {
 		if hint != "" {
 			ui.Text(hint).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		}
 		// 已加入白名单的条目（点击即可移除）
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(*items) > 0 {
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 				cur := append([]string(nil), (*items)...)
@@ -1120,9 +1098,9 @@ func (a *app) larkAllowlistEditor(key string, items *[]string, input *string, hi
 					if s, ok := senderByID[itemID]; ok && s.Name != "" && s.Name != itemID {
 						label = s.Name + " (" + shortChatID(itemID) + ")"
 					}
-					// TODO(mygo 1.0): compactTintButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(compactTintButton(label + " ×")).OnClick(func() {
 						toggleAllowlistID(items, itemID)
+						a.markDirty()
 					})
 				}
 			})
@@ -1130,27 +1108,25 @@ func (a *app) larkAllowlistEditor(key string, items *[]string, input *string, hi
 		// 手动输入 ID + 添加按钮 + 可选「加载群成员」
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Box().Style(style.Grow(1), style.Shrink(1)).Children(func() {
-				// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
 				fieldInput(input, m.LarkAllowlistPlaceholder()).OnSubmit(func() {
 					addAllowlistIDs(items, *input)
 					*input = ""
+					a.markDirty()
 				})
 			})
-			// TODO(mygo 1.0): this handler changes *input, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 			pressable(textButton(m.LarkAllowlistAdd())).OnClick(func() {
 				addAllowlistIDs(items, *input)
 				*input = ""
+				a.markDirty()
 			})
 			if chatID != "" && botID != "" {
-				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(textButton(m.LarkAllowlistLoadSenders())).OnClick(func() {
 					a.loadLarkChatSenders(botID, chatID)
+					a.markDirty()
 				})
 			}
 		})
 		// 群成员与机器人候选列表（同高紧凑胶囊，选中高亮）
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if chatID != "" && l.chatSendersChatID == chatID {
 			switch {
 			case l.chatSendersLoading:
@@ -1171,10 +1147,7 @@ func (a *app) larkAllowlistEditor(key string, items *[]string, input *string, hi
 						if sender.SenderType == "app" || sender.SenderType == "bot" || strings.HasPrefix(sender.ID, "cli_") {
 							label += " · " + m.LarkAllowlistBotTag()
 						}
-						// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
-						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 						if selected {
-							// TODO(mygo 1.0): compactTintButton no longer takes a context: give the key to the element it makes with .Key
 							pressable(compactTintButton("✓ " + label)).OnClick(func() {
 								if slices.Contains(*items, sender.ID) {
 									toggleAllowlistID(items, sender.ID)
@@ -1182,9 +1155,13 @@ func (a *app) larkAllowlistEditor(key string, items *[]string, input *string, hi
 								if sender.AltID != "" && slices.Contains(*items, sender.AltID) {
 									toggleAllowlistID(items, sender.AltID)
 								}
+								a.markDirty()
 							})
-						} else if pressable(compactButton(label)).Clicked() {
-							toggleAllowlistID(items, sender.ID)
+						} else {
+							pressable(compactButton(label)).OnClick(func() {
+								toggleAllowlistID(items, sender.ID)
+								a.markDirty()
+							})
 						}
 					}
 				})
@@ -1230,8 +1207,7 @@ func (a *app) larkAgentModelRow(
 	modelMode *int, modelText *string, modelDirty *bool,
 	effortMode *int, effortText *string, effortDirty *bool,
 ) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	curAgent := *agentVal
 	normAgent := agent.NormalizeName(curAgent)
 	canInherit := isChat && (curAgent == "" || normAgent == agent.NormalizeName(parentAgent))
@@ -1341,26 +1317,24 @@ func (a *app) larkInheritedModelFields(
 	modelMode *int, modelText *string, modelDirty *bool,
 	effortMode *int, effortText *string, effortDirty *bool,
 ) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	mLabels := []string{m.LarkInherit(), m.LarkModelAgentDefault()}
 	mSel := mLabels[0]
 	if *modelMode == 1 {
 		mSel = mLabels[1]
 	}
 	settingsRow(m.LarkFieldModel(), func() {
-		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep mSel in a *ui.Signal and pass it
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if ui.Select(&mSel, mLabels).Key(keyPrefix + "-model").Changed() {
-			if mSel == mLabels[1] {
+		mSig := ui.NewSignal(mSel)
+		ui.Select(mSig, mLabels).Key(keyPrefix + "-model").OnChange(func() {
+			if mSig.Peek() == mLabels[1] {
 				*modelMode = 1
 			} else {
 				*modelMode = 0
 			}
 			*modelText = ""
 			*modelDirty = true
-		}
+			a.markDirty()
+		})
 	})
 	eLabels := []string{m.LarkInherit(), m.LarkModelAgentDefault()}
 	eSel := eLabels[0]
@@ -1369,18 +1343,17 @@ func (a *app) larkInheritedModelFields(
 	}
 	ui.Column().Style(style.Gap(2)).Children(func() {
 		settingsRow(m.LarkFieldEffort(), func() {
-			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep eSel in a *ui.Signal and pass it
-			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if ui.Select(&eSel, eLabels).Key(keyPrefix + "-effort").Changed() {
-				if eSel == eLabels[1] {
+			eSig := ui.NewSignal(eSel)
+			ui.Select(eSig, eLabels).Key(keyPrefix + "-effort").OnChange(func() {
+				if eSig.Peek() == eLabels[1] {
 					*effortMode = 1
 				} else {
 					*effortMode = 0
 				}
 				*effortText = ""
 				*effortDirty = true
-			}
+				a.markDirty()
+			})
 		})
 		ui.Text(m.LarkModelPinAgentHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 	})
@@ -1400,8 +1373,7 @@ type larkPickToken struct {
 }
 
 func (a *app) larkWorkspaceRow(key string, allowInherit bool, wsID *string, picking bool, wsErr string, onPick func()) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	choices := a.workspaceChoices(m, a.workspaces)
 	for i := range choices {
 		choices[i].value = choices[i].id
@@ -1418,16 +1390,19 @@ func (a *app) larkWorkspaceRow(key string, allowInherit bool, wsID *string, pick
 	ui.Column().Style(style.Gap(2)).Children(func() {
 		settingsRow(m.LarkFieldWorkspace(), func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				// TODO(mygo 1.0): chooseWorkspaceTitle no longer takes a context: give the key to the element it makes with .Key
-				if len(choices) > 0 && chooseWorkspaceTitle(&selected, choices) {
-					*wsID = selected
+				if len(choices) > 0 {
+					chooseWorkspaceTitle(&selected, choices, func() {
+						*wsID = selected
+						a.markDirty()
+					})
 				}
 				if canPick {
-					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if pressable(textButton(m.LarkChooseFolder())).Clicked() && !picking {
-						onPick()
-					}
+					pressable(textButton(m.LarkChooseFolder())).Disabled(picking).OnClick(func() {
+						if !picking {
+							onPick()
+							a.markDirty()
+						}
+					})
 				}
 			})
 		})

@@ -40,14 +40,13 @@ type scheduleLarkTarget struct {
 	Label   string `json:"label"`
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type schedulesView struct {
 	list        []scheduleInfo
 	sel         string
 	scroll      string
 	home        bool
 	detail      *scheduleDetail
-	listState   ui.ListState
+	listScroll  *ui.ScrollState
 	lastRunKey  map[string]string
 	unsupported bool
 	larkTargets []scheduleLarkTarget
@@ -546,24 +545,22 @@ func (a *app) scheduleSidebarItem() ui.Element {
 	}
 	item := a.navTile(taskBoardID, iconSchedule, L().SchedTitle(), badge)
 	if a.revealSel && a.selected == taskBoardID {
-		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
-		item.ScrollIntoView()
+		item.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		a.revealSel = false
 	}
 	return item
 }
 
 func (a *app) scheduleSidebar() {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	a.moduleHeader(a.moduleLabel(taskBoardID, m.SchedTitle()), func() {
 		if a.schedulesSupported() && a.request().canWrite() {
 			iconButton(iconPlus, m.SchedNewEllipsis()).OnClick(func() {
 				a.openScheduleDialog(nil)
+				a.markDirty()
 			})
 		}
 	})
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !a.schedulesSupported() {
 		ui.Text(m.SchedUnsupported()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 20))
 		return
@@ -597,27 +594,28 @@ func (a *app) stepSchedule(step int) {
 func (a *app) scheduleSidebarList() {
 	c := ui.Current()
 	t, m := c.Theme(), L()
-	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-	c.After(30 * time.Second)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	ui.OnCleanup(c.After(30*time.Second, a.markDirty))
 	if len(a.sched.list) == 0 {
 		ui.Text(m.SchedEmptyTitle()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 20))
 		return
 	}
+	if a.sched.listScroll == nil {
+		a.sched.listScroll = ui.NewScrollState()
+	}
+	list := ui.List(a.sched.list, func(sc scheduleInfo) string { return sc.ID }, func(sc scheduleInfo, _ ui.ListRow) {
+		a.scheduleRow(sc)
+	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0), style.Gap(4))
+	list.TrackScroll(a.sched.listScroll)
+	fadeEdges(list.Element, a.sched.listScroll, colors(t).side)
 	if a.sched.scroll != "" {
 		for i, sc := range a.sched.list {
 			if sc.ID == a.sched.scroll {
-				a.sched.listState.ScrollIntoView(i)
+				list.ScrollTo(i, 0)
 				break
 			}
 		}
 		a.sched.scroll = ""
 	}
-	a.sched.listState.Key = func(i int) any { return a.sched.list[i].ID }
-	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-	fadeEdges(ui.List(&a.sched.listState, len(a.sched.list), func(i int) {
-		a.scheduleRow(a.sched.list[i])
-	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0), style.Gap(4)), &a.sched.listState, colors(t).side)
 }
 
 func (a *app) scheduleRow(sc scheduleInfo) {
@@ -634,7 +632,6 @@ func (a *app) scheduleRow(sc scheduleInfo) {
 				ui.Text(sc.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
 				ui.Spacer()
 				if sc.UnreadCount > 0 {
-					// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(fmt.Sprint(sc.UnreadCount)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.FontFeatures("tnum"), style.TextColor(colors(t).honey), style.NoShrink(true))
 				}
 			})
@@ -656,13 +653,12 @@ func (a *app) scheduleRow(sc scheduleInfo) {
 	})
 	row.OnClick(func() {
 		a.selectSchedule(sc.ID)
+		a.markDirty()
 	})
 }
 
 func (a *app) scheduleBoard() {
-	c := ui.Current()
 	m := L()
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !a.schedulesSupported() {
 		a.setWantedSchedule("")
 		a.band(func() {
@@ -709,9 +705,11 @@ func (a *app) scheduleBoard() {
 			})
 			iconButton(iconPencil, m.SchedEdit()).OnClick(func() {
 				a.openScheduleDialog(sel)
+				a.markDirty()
 			})
 			iconButton(iconTrash, m.SchedDelete()).OnClick(func() {
 				a.askDeleteSchedule(m, *sel)
+				a.markDirty()
 			})
 		}
 		a.closeBoardButton()
@@ -722,23 +720,26 @@ func (a *app) scheduleBoard() {
 		return
 	}
 	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(pageGap)).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if sel != nil && !a.sched.home {
 			ui.ScrollView().Style(style.Grow(1)).Children(func() { a.scheduleDetailView(*sel) })
 			return
 		}
 		a.scheduleOverviewCard()
 	})
-	if a.sched.editing || a.confirming {
-		return
-	}
-	// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
-	switch {
-	case c.Shortcut(0, ui.KeyDown):
+	ui.Shortcut(0, ui.KeyDown, func() {
+		if a.sched.editing || a.confirming {
+			return
+		}
 		a.stepSchedule(1)
-	case c.Shortcut(0, ui.KeyUp):
+		a.markDirty()
+	})
+	ui.Shortcut(0, ui.KeyUp, func() {
+		if a.sched.editing || a.confirming {
+			return
+		}
 		a.stepSchedule(-1)
-	}
+		a.markDirty()
+	})
 }
 
 func (a *app) scheduleUnsupportedBoard() {
@@ -768,6 +769,7 @@ func (a *app) scheduleEmptyBoard() {
 			if a.request().canWrite() {
 				pressable(accentButton(m.SchedNewEllipsis())).OnClick(func() {
 					a.openScheduleDialog(nil)
+					a.markDirty()
 				})
 			}
 		})
@@ -804,7 +806,6 @@ func (a *app) scheduleDetailView(sc scheduleInfo) {
 					scheduleAgentTile(sc.Agent, smallIcon())
 					ui.Text(scheduleAgentLabel(m, sc.Agent)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
 					if sc.RoleName != "" {
-						// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(colors(t).wash), style.NoShrink(true)).Children(func() {
 							ui.Text(sc.RoleName).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 						})
@@ -844,13 +845,11 @@ func (a *app) scheduleDetailView(sc scheduleInfo) {
 					ui.Text(m.SchedMetaTimeout(max(1, sc.TimeoutSec/60), sc.GraceMinutes)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 				})
 				if sc.PrecheckCmd != "" {
-					// TODO(mygo 1.0): .Background(colors(t).code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Box().Style(style.Background(colors(t).code), style.Radius(rRow), style.Padding(8, 12)).Children(func() {
 						ui.Text(sc.PrecheckCmd).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted)).Selectable()
 					})
 				}
 				if sc.Agent == store.ScheduleAgentShell {
-					// TODO(mygo 1.0): .Background(colors(t).code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Box().Style(style.Background(colors(t).code), style.Radius(rRow), style.Padding(8, 12)).Children(func() {
 						ui.Text(sc.Prompt).Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.5)).Selectable()
 					})
@@ -911,19 +910,15 @@ func (a *app) scheduleRunCard(sc scheduleInfo, run store.ScheduleRun) {
 	t, m := c.Theme(), L()
 	lbl, col := scheduleRunStatus(m, t, run.Status)
 	wsID, termID := a.scheduleRunTarget(sc, run)
-	// TODO(mygo 1.0): .Background(colors(t).code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Key(run.ID).Style(style.Background(colors(t).code), style.Radius(rControl), style.Padding(12), style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			if run.Unread {
 				dot := sz(6)
-				// TODO(mygo 1.0): .Background(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Width(dot), style.Height(dot), style.Radius(full(dot)), style.Background(colors(t).honey), style.NoShrink(true))
 			}
-			// TODO(mygo 1.0): .TextColor(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(lbl).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.TextColor(col))
 			ui.Text(m.SchedRunAt(run.ScheduledAt.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 			ui.Text(run.TriggerKind).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if run.StartedAt != nil && run.EndedAt != nil && !run.EndedAt.Before(*run.StartedAt) {
 				dur := run.EndedAt.Sub(*run.StartedAt).Truncate(time.Second)
 				ui.Text(dur.String()).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
@@ -935,14 +930,15 @@ func (a *app) scheduleRunCard(sc scheduleInfo, run store.ScheduleRun) {
 						a.setScheduleRunUnread(sc.ID, run.ID, false)
 					}
 					a.openTerminal(wsID, termID)
+					a.markDirty()
 				})
 			} else if wsID != "" {
-				// TODO(mygo 1.0): this handler changes a.selected, a.revealSel, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 				pressable(textButton(m.SchedOpenWorkspace())).OnClick(func() {
 					if run.Unread && a.request().canWrite() {
 						a.setScheduleRunUnread(sc.ID, run.ID, false)
 					}
 					a.selected, a.revealSel = wsID, true
+					a.markDirty()
 				})
 			}
 			if a.request().canWrite() {
@@ -1036,12 +1032,10 @@ func scheduleRunStatus(m locales.Messages, t *ui.Theme, status string) (string, 
 // --- 新建 / 编辑对话框
 
 func (a *app) scheduleDialog() {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	s := &a.sched
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep s.editing in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&s.editing, func() {
+	openSig := ptrSignal(&s.editing, a.markDirty)
+	ui.Dialog(openSig, func(panel ui.Element) {
 		ui.Column().Style(style.Width(520), style.Gap(12)).Children(func() {
 			heading := m.SchedNewTitle()
 			if s.editID != "" {
@@ -1050,7 +1044,7 @@ func (a *app) scheduleDialog() {
 			titleText(heading, fsTitle)
 
 			chooseWorkspaceTitle(&s.fWorkspace, a.workspaceChoices(m, a.workspaces))
-			fieldInput(&s.fName, m.SchedFieldName()).AutoFocus()
+			fieldInput(&s.fName, m.SchedFieldName()).OnChange(a.markDirty).AutoFocus()
 
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 				for _, p := range []struct {
@@ -1062,18 +1056,18 @@ func (a *app) scheduleDialog() {
 					{m.SchedPresetWeekdays(), "0 9 * * 1-5"},
 					{m.SchedPresetWeekly(), "0 9 * * 1"},
 				} {
-					// TODO(mygo 1.0): this handler changes s.fExpr, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					expr := p.expr
 					pressable(textButton(p.label)).OnClick(func() {
-						s.fExpr = p.expr
+						s.fExpr = expr
+						a.markDirty()
 					})
 				}
 			})
 			ui.Row().Style(style.Gap(8)).Children(func() {
-				fieldInput(&s.fExpr, m.SchedFieldCron()).Style(style.Basis(0), style.MinWidth(0), style.Grow(1))
-				fieldInput(&s.fTimezone, m.SchedFieldTimezone()).Style(style.Basis(0), style.MinWidth(0), style.Grow(1))
+				fieldInput(&s.fExpr, m.SchedFieldCron()).OnChange(a.markDirty).Style(style.Basis(0), style.MinWidth(0), style.Grow(1))
+				fieldInput(&s.fTimezone, m.SchedFieldTimezone()).OnChange(a.markDirty).Style(style.Basis(0), style.MinWidth(0), style.Grow(1))
 			})
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if a == a.windowOwner() {
 				owner := a.rolesOwner()
 				var availRoles []store.Bot
@@ -1105,10 +1099,12 @@ func (a *app) scheduleDialog() {
 								if rl := a.findGlobalRole(roleID); rl != nil && rl.Agent != "" {
 									s.fAgent = rl.Agent
 								}
+								a.markDirty()
 							},
 						})
 						if roleEscaped {
 							s.editing = true
+							openSig.Set(true)
 						}
 						if boundRole != nil {
 							ui.Text(m.SchedRoleInheritedHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
@@ -1140,44 +1136,43 @@ func (a *app) scheduleDialog() {
 						agLeads[i] = func() { agentIcon(name, smallIcon()) }
 					}
 				}
-				if segmentedIcons(&agIdx, m.TasksAssignTo(), 8, agLeads, agLabels...) {
+				segmentedIcons(&agIdx, m.TasksAssignTo(), 8, agLeads, agLabels...).OnChange(func() {
 					s.fAgent = choices[agIdx]
 					if s.fAgent != store.ScheduleAgentShell && s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
 						s.fPerm = 1
 					}
-				}
+					a.markDirty()
+				})
 				isShell = s.fAgent == store.ScheduleAgentShell
 			}
-			segmented(&s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting())
+			segmented(&s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting()).OnChange(a.markDirty)
 			if !isShell && s.fBotID == "" {
 				if agent.SupportsHardReadOnly(s.fAgent) {
-					segmented(&s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip())
+					segmented(&s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip()).OnChange(a.markDirty)
 				} else {
 					// 不支持硬只读的引擎（如 Grok）不展示只读项，避免提交必败组合
 					if s.fPerm == 0 {
 						s.fPerm = 1
 					}
 					pIdx := s.fPerm - 1
-					if segmented(&pIdx, m.SchedPermLabel(), m.SchedPermAsk(), m.SchedPermSkip()) {
+					segmented(&pIdx, m.SchedPermLabel(), m.SchedPermAsk(), m.SchedPermSkip()).OnChange(func() {
 						s.fPerm = pIdx + 1
-					}
+						a.markDirty()
+					})
 				}
 			}
 
-			fieldInput(&s.fPrecheck, m.SchedFieldPrecheck())
+			fieldInput(&s.fPrecheck, m.SchedFieldPrecheck()).OnChange(a.markDirty)
 			promptHint := m.SchedFieldPrompt()
 			if isShell {
 				promptHint = m.SchedFieldScript()
 			}
-			fieldArea(&s.fPrompt, promptHint, 112)
+			fieldArea(&s.fPrompt, promptHint, 112).OnChange(a.markDirty)
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !isShell {
 				ui.Row().Style(style.Gap(16), style.Wrap(true)).Children(func() {
-					// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep s.fUseMemory in a *ui.Signal and pass it
-					ui.Checkbox(&s.fUseMemory, m.SchedUseMemory()).Key("sched-mem")
-					// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep s.fNotifyMobile in a *ui.Signal and pass it
-					ui.Checkbox(&s.fNotifyMobile, m.SchedNotifyMobile()).Key("sched-mob")
+					ui.Checkbox(ptrSignal(&s.fUseMemory, a.markDirty), m.SchedUseMemory()).Key("sched-mem")
+					ui.Checkbox(ptrSignal(&s.fNotifyMobile, a.markDirty), m.SchedNotifyMobile()).Key("sched-mob")
 				})
 			}
 
@@ -1190,37 +1185,43 @@ func (a *app) scheduleDialog() {
 				if s.fLarkTarget >= len(opts) {
 					s.fLarkTarget = 0
 				}
-				segmented(&s.fLarkTarget, m.SchedLarkTarget(), opts...)
+				segmented(&s.fLarkTarget, m.SchedLarkTarget(), opts...).OnChange(a.markDirty)
 			}
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.editID == "" {
 				ui.Text(m.SchedSavePausedHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			}
 
 			ready := !s.submitting && a.request().canWrite() && (s.editID != "" || a.workspaceByLabel(s.fWorkspace) != nil) && strings.TrimSpace(s.fName) != "" && strings.TrimSpace(s.fExpr) != "" && strings.TrimSpace(s.fPrompt) != ""
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
-				// TODO(mygo 1.0): this handler changes s.editing, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					s.editing = false
+					openSig.Set(false)
+					a.markDirty()
 				})
 				if s.editID == "" {
 					btnPaused := textButton(m.SchedSavePaused()).Disabled(!ready)
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if pressable(btnPaused).Clicked() && ready {
-						a.submitScheduleDialog(false)
-					}
+					pressable(btnPaused).OnClick(func() {
+						if ready {
+							a.submitScheduleDialog(false)
+							a.markDirty()
+						}
+					})
 					btnTest := accentButton(m.SchedSaveAndTest()).Disabled(!ready)
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if pressable(btnTest).Clicked() && ready {
-						a.submitScheduleDialog(true)
-					}
+					pressable(btnTest).OnClick(func() {
+						if ready {
+							a.submitScheduleDialog(true)
+							a.markDirty()
+						}
+					})
 				} else {
 					btnSave := accentButton(m.CommonSave()).Disabled(!ready)
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if pressable(btnSave).Clicked() && ready {
-						a.submitScheduleDialog(false)
-					}
+					pressable(btnSave).OnClick(func() {
+						if ready {
+							a.submitScheduleDialog(false)
+							a.markDirty()
+						}
+					})
 				}
 			})
 		})

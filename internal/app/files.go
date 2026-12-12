@@ -97,8 +97,6 @@ type fileDocument struct {
 	views    []*fileDoc // 只有拆出额外的视图时才登记，从此跟踪仍然打开的视图。
 }
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
-// TODO(mygo 1.0): ui.Ref is gone: a ui.Element lasts as long as the element; keep it with .Ref(&el)
 type fileDoc struct {
 	*fileDocument
 	viewID int // 普通标签沿用路径键，额外拆出的视图有独立的键。
@@ -120,7 +118,7 @@ type fileDoc struct {
 	gotoSpan [2]int
 	shown    int  // 编辑器建过几帧：第一帧还没有尺寸，跳行要等到第二帧
 	focus    bool // 下一帧把焦点给编辑器
-	edRef    ui.Ref
+	edRef    ui.Element
 	// diff 不为空时这是一个 diff 标签页，path 是 diffKey；comp 不为空时是分支比较，path 是 compareKey；hist 不为空时是历史会话标签
 	diff *diffDoc
 	comp *compareDoc
@@ -243,7 +241,6 @@ func (d *fileDoc) isModified() bool {
 	return d.modified
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // fileSearch 是文件标签左栏的全文检索。
 type fileSearch struct {
 	request    appRequest
@@ -256,7 +253,7 @@ type fileSearch struct {
 	truncated  bool
 	err        string
 	badRegex   bool // err 是正则编译的报错，显示时加上说明
-	list       ui.ListState
+	scroll     ui.ScrollState
 	focus      bool // 下一帧把焦点给检索框
 	showFilter bool
 }
@@ -296,8 +293,6 @@ type searchRow struct {
 	count  int // 文件行：这个文件里的命中数
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
-// TODO(mygo 1.0): ui.Ref is gone: a ui.Element lasts as long as the element; keep it with .Ref(&el)
 // filesView 是一个工作区的文件标签。
 type filesView struct {
 	push       *pushState
@@ -310,11 +305,11 @@ type filesView struct {
 	root       string
 	// realRoot 是 root 解析过软链的路径。工作区是指向仓库子目录的软链时，仓库根目录只能照 git 给的真实路径写，
 	// 文件路径要在两种写法之间换算（realPath、shownPath）
-	realRoot string
-	tree     *files.Tree
-	treeList ui.ListState
-	recent   []string // 最近打开的文件（绝对路径，新的在前），随处搜索查询为空时先列
-	treeRef  ui.Ref
+	realRoot   string
+	tree       *files.Tree
+	treeScroll ui.ScrollState
+	recent     []string // 最近打开的文件（绝对路径，新的在前），随处搜索查询为空时先列
+	treeRef    ui.Element
 	// treeSel 是文件树里点选的那一行（文件或目录），⇧⌘F 按它限定目录；当前文件换了（treeSelCur 不再是它）就不算，
 	// 改为高亮当前文件
 	treeSel    string
@@ -344,7 +339,6 @@ type filesView struct {
 	logOpening   bool // openLog 排在 withRepos 后面、还没开
 	// 日志浮层里选的是"操作记录"标签（gitconsole.go）；consoleLast、consoleDone 记上次看到的最后一条，变了才滚到底
 	console     bool
-	consoleList ui.ListState
 	consoleLast any
 	consoleDone bool
 	git         *gitState // 当前仓库，见 repos.go
@@ -900,7 +894,7 @@ func (a *app) openDocFrom(w *workspace, path string, line int, span [2]int, prev
 	if line > 0 {
 		// 跳到某一行（检索结果、路径:行号）要看源码，Markdown 也切到编辑器
 		d.gotoLine, d.gotoSpan, d.preview = line, span, false
-		d.mdScroll.X, d.mdScroll.Y = 0, 0 // 再切回预览时从头看，不回到跳行之前读到的地方
+		d.mdScroll.ScrollTo(0, 0) // 再切回预览时从头看，不回到跳行之前读到的地方
 	}
 	if v.root != "" && v.tree != nil && strings.HasPrefix(path, v.root+string(filepath.Separator)) {
 		a.loadDirs(v, v.tree.Reveal(path))
@@ -1612,10 +1606,19 @@ func (a *app) saveUnsaved(m locales.Messages, u *unsavedAsk, done func(bool)) {
 
 // unsavedDialog 画 askUnsaved 的对话框。
 func (a *app) unsavedDialog() {
-	open := a.unsaved != nil
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&open, func() {
+	if a.unsaved == nil {
+		return
+	}
+	openSig := ui.NewSignal(true)
+	ui.Watch(openSig.Get, func(open, _ bool) {
+		if !open && a.unsaved != nil {
+			// 点外面或按 Esc
+			a.unsaved = nil
+			a.windowOwner().quitting.Store(false)
+			a.markDirty()
+		}
+	})
+	ui.Dialog(openSig, func(_ ui.Element) {
 		u := a.unsaved
 		if u == nil {
 			return
@@ -1637,18 +1640,22 @@ func (a *app) unsavedDialog() {
 			}
 			ui.Text(body).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			ui.Row().Style(style.Gap(8), style.Padding(8, 0, 0, 0)).Children(func() {
-				// TODO(mygo 1.0): this handler changes a.unsaved, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 				pressable(textButton(m.FilesDontSave())).OnClick(func() {
 					a.unsaved = nil
+					openSig.Set(false)
 					u.then()
+					a.markDirty()
 				})
 				ui.Spacer()
 				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					a.unsaved = nil
+					openSig.Set(false)
 					a.windowOwner().quitting.Store(false)
+					a.markDirty()
 				})
 				pressable(accentButton(m.CommonSave())).OnClick(func() {
 					a.unsaved = nil
+					openSig.Set(false)
 					a.saveUnsaved(m, u, func(saved bool) {
 						if a.unsavedSeq != u.seq {
 							return
@@ -1659,15 +1666,11 @@ func (a *app) unsavedDialog() {
 							a.windowOwner().quitting.Store(false)
 						}
 					})
+					a.markDirty()
 				})
 			})
 		})
 	})
-	if !open && a.unsaved != nil {
-		// 点外面或按 Esc
-		a.unsaved = nil
-		a.windowOwner().quitting.Store(false)
-	}
 }
 
 // update 把 fn 交给界面线程执行。测试里没有窗口，先排着，下一帧开头执行（runPending）。

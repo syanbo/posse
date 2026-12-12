@@ -550,11 +550,10 @@ func (a *app) roleAvatarView(preview ui.ImageSource, avatarRef, seed, name strin
 	if img == nil && avatarRef != "" && !winkfold.ValidRef(avatarRef) {
 		img = a.roleAvatarImage(avatarRef)
 	}
-	// TODO(mygo 1.0): .Background(bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	box := ui.Box().Style(s.Width(size), s.Height(size), s.Radius(full(size)), s.Background(bg), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
 	if img != nil {
 		return box.Children(func() {
-			ui.Image(img).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(full(size)))
+			ui.Image(func() ui.ImageSource { return img }).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(full(size)))
 		})
 	}
 	it := winkfold.Resolve(avatarRef, winkfold.DefaultPackBot, cmp.Or(seed, name))
@@ -586,9 +585,7 @@ func rolePermBadge(m locales.Messages, perm string) {
 	case store.BotPermSkip:
 		label, bg, fg = m.BotsPermSkip(), p.fill, s.Palette.TextMuted
 	}
-	// TODO(mygo 1.0): .Background(bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(s.Padding(2, 6), s.Radius(rSmall), s.Background(bg), s.NoShrink(true)).Children(func() {
-		// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(label).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(fg), s.SingleLine(true))
 	})
 }
@@ -598,15 +595,14 @@ func (a *app) rolesErrorBanner(m locales.Messages) {
 	t := c.Theme()
 	ui.Row().Style(s.Padding(8, 12), s.Gap(8), s.Radius(rControl), s.Background(soft(t, s.Palette.Danger)), s.Align(s.Center)).Children(func() {
 		ui.Text(a.roles.err).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Danger), s.Grow(1), s.Shrink(1))
-		// TODO(mygo 1.0): this handler changes a.roles.err, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-		// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 		pressable(textButton(m.CommonRetry())).Disabled(a.roles.loading).OnClick(func() {
 			a.roles.err = ""
 			a.loadRoles()
+			a.markDirty()
 		})
-		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
 		iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall).OnClick(func() {
 			a.roles.err = ""
+			a.markDirty()
 		})
 	})
 }
@@ -622,13 +618,13 @@ func (a *app) rolesEmptyState(m locales.Messages) {
 			ui.Text(m.BotsEmptyNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.TextAlign(s.Center))
 		})
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
 			pressable(accentButton(m.BotsImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).OnClick(func() {
 				owner.importRolePresets(m)
+				owner.markDirty()
 			})
-			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 			pressable(textButton(m.BotsNew())).Disabled(owner.roles.form.busy).OnClick(func() {
 				owner.startNewRoleDraftInWindow()
+				owner.markDirty()
 			})
 		})
 	})
@@ -644,7 +640,7 @@ func (a *app) workspaceLabel(m locales.Messages, w workspace) string {
 
 func roleSelectDot(selected bool) {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
+	p := colors(c.Theme())
 	szDot := iconSize
 	if selected {
 		ui.Box().Style(s.Width(szDot), s.Height(szDot), s.Radius(full(szDot)), s.Background(s.Palette.Accent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
@@ -652,7 +648,6 @@ func roleSelectDot(selected bool) {
 		})
 		return
 	}
-	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(s.Width(szDot), s.Height(szDot), s.Radius(full(szDot)), s.Background(s.Transparent), s.BorderWidth(hairline), s.BorderColor(p.line), s.NoShrink(true))
 }
 

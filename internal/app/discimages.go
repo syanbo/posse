@@ -178,25 +178,20 @@ func (v *discThumbs) evict() {
 func (a *app) discImage(key, abs string) {
 	c := ui.Current()
 	t := c.Theme()
-	// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	box := ui.Box().Key(key).Style(s.Radius(rControl), s.Background(colors(t).fill), s.NoShrink(true)).Role(ui.RoleButton).Label(filepath.Base(abs))
 	// 位置是上一帧的：刚出现的还没排版，约一帧再看；消息区被挤成零高度时什么都看不见，不解也不约
 	r, view := box.Bounds(), a.disc.view
 	if r.W == 0 {
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(30 * time.Millisecond)
+		c.After(30*time.Millisecond, a.markDirty)
 	}
 	want := r.W > 0 && view.H > 0 && r.Y+r.H >= view.Y-discThumbMargin && r.Y <= view.Y+view.H+discThumbMargin
 	bm, w, h := a.discThumb(abs, want)
 	if w == 0 {
 		w, h = float32(discThumbBox)*0.6, float32(discThumbBox)*0.45
 	}
-	// TODO(mygo 1.0): .Size is an attribute now: put s.Width(…), s.Height(…) in the element's Style, given a signal or a function of the state
-	box.Size(w, h)
+	box.Style(s.Width(w), s.Height(h))
 	box.Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if bm != nil {
-			// TODO(mygo 1.0): .Size(w) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Image(bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rControl))
 		}
 		// 截图常是和消息底色一样的白底或黑底，用纯黑/纯白 10% 细边稳固边界
@@ -204,6 +199,7 @@ func (a *app) discImage(key, abs string) {
 	})
 	box.OnClick(func() {
 		a.openDiscImage(abs)
+		a.markDirty()
 	})
 	a.discImageMenu(box, abs)
 }
@@ -341,11 +337,11 @@ func (a *app) discImageDialog() {
 	}
 	t, m := c.Theme(), L()
 	abs := v.path
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep v.open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	panel := ui.Modal(&v.open, func() {
-		// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
-		ww, wh := c.Size()
+	openSig := ptrSignal(&v.open, a.markDirty)
+	ui.Dialog(openSig, func(panel ui.Element) {
+		panel.Style(s.Padding(12), s.Gap(8))
+		winSz := c.Size().Get()
+		ww, wh := winSz.Width, winSz.Height
 		maxW, maxH := max(ww-96, 160), max(wh-96-sz(28)-8-24, 120)
 		w, h := float32(discThumbBox), float32(discThumbBox)*0.75
 		if v.bm != nil {
@@ -354,10 +350,8 @@ func (a *app) discImageDialog() {
 		if k := min(maxW/max(w, 1), maxH/max(h, 1)); k < 1 {
 			w, h = w*k, h*k
 		}
-		// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		img := ui.Box().Key("disc-view").Style(s.Width(w), s.Height(h), s.Radius(rSmall), s.Background(colors(t).fill), s.Align(s.Center), s.Justify(s.Center)).Label(filepath.Base(abs))
 		img.Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if v.bm != nil {
 				ui.Image(v.bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rSmall))
 			}
@@ -365,9 +359,7 @@ func (a *app) discImageDialog() {
 		a.discImageMenu(img, abs)
 		ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Width(max(w, 320))).Children(func() {
 			ui.Text(filepath.Base(abs)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if v.size.X > 0 {
-				// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Textf("%d × %d", v.size.X, v.size.Y).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(colors(t).faint), s.NoShrink(true), s.Margin(0, 0, 0, 4))
 			}
 			ui.Spacer()
@@ -385,7 +377,4 @@ func (a *app) discImageDialog() {
 			})
 		})
 	})
-	// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-	panel.Padding(12).Gap(8)
 }

@@ -146,14 +146,12 @@ func (a *app) personAvatar(sha, seed, name string, size float32) {
 		winkfoldAvatarImage(it, size, full(size))
 		return
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if img := a.avatarImage(sha); img != nil {
-		ui.Image(img).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(full(size)), s.NoShrink(true))
+		ui.Image(func() ui.ImageSource { return img }).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(full(size)), s.NoShrink(true))
 		return
 	}
 	if sha != "" {
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(3 * time.Second)
+		ui.OnCleanup(c.After(3*time.Second, a.markDirty))
 	}
 	winkfoldAvatarImage(winkfold.Default(winkfold.DefaultPackPerson, cmp.Or(seed, name)), size, full(size))
 }
@@ -161,14 +159,13 @@ func (a *app) personAvatar(sha, seed, name string, size float32) {
 // profileSettings 是设置页「个人资料」：头像（预览、换、去掉）和名字，保存后各讨论一起更新。
 func (a *app) profileSettings() {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	p := &a.profile
 	if p.due(5 * time.Second) {
 		a.loadProfile()
 	}
 	if len(p.info.Pending) > 0 {
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(5 * time.Second)
+		ui.OnCleanup(c.After(5*time.Second, a.markDirty))
 	}
 	settingsCard(m.SettingsProfileTitle(), m.SettingsProfileNote(), func() {
 		ui.Row().Style(s.Gap(16), s.Align(s.Center)).Children(func() {
@@ -181,11 +178,12 @@ func (a *app) profileSettings() {
 			}
 			winkfoldClickablePreview("profile-avatar-preview", full(size), m.AvatarPresetChoose(), p.saving, func() {
 				p.picker.toggle(curRef, winkfold.DefaultPackPerson)
+				a.markDirty()
 			}, func() {
-				// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				switch {
 				case p.preview != nil:
-					ui.Image(p.preview).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(full(size)), s.NoShrink(true))
+					preview := p.preview
+					ui.Image(func() ui.ImageSource { return preview }).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(full(size)), s.NoShrink(true))
 				case p.avatarRef != "":
 					a.personAvatar(p.avatarRef, seed, name, size)
 				case p.remove:
@@ -210,16 +208,18 @@ func (a *app) profileSettings() {
 					onRandom: func(ref string) {
 						p.avatarRef = ref
 						p.pick, p.preview, p.remove, p.err = "", nil, false, ""
+						a.markDirty()
 					},
 					onPickImage: func() {
 						p.picking = true
+						a.markDirty()
 						go a.pickAvatar(m)
 					},
 					onReset: func() {
 						p.pick, p.preview, p.avatarRef, p.remove = "", nil, "", true
+						a.markDirty()
 					},
 				})
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if p.preview != nil {
 					ui.Text(m.SettingsProfileCrop()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				}
@@ -232,35 +232,33 @@ func (a *app) profileSettings() {
 		winkfoldPickerPanel("profile-wf", &p.picker, curRef, winkfold.DefaultPackPerson, true, func(ref string) {
 			p.avatarRef = ref
 			p.pick, p.preview, p.remove, p.err = "", nil, false, ""
+			a.markDirty()
 		})
 		// 不用 settingsRow：窄的时候让输入框缩，标签不折成一字一行
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(m.SettingsProfileName()).Style(s.FontSize(fsBody), s.NoShrink(true))
 			ui.Spacer()
-			before := p.name
-			// TODO(mygo 1.0): fieldInputSized no longer takes a context: give the key to the element it makes with .Key
-			fieldInputSized(&p.name, m.SettingsProfileName(), sz(280), sz(120))
-			if p.name != before {
+			fieldInputSized(&p.name, m.SettingsProfileName(), sz(280), sz(120)).OnChange(func() {
 				p.edited = true
-			}
+				a.markDirty()
+			})
 		})
 		name := strings.TrimSpace(p.name)
 		dirty := p.loaded && (name != p.info.Name || p.pick != "" || (p.avatarRef != "" && p.avatarRef != p.info.Avatar) || p.remove && p.info.Avatar != "")
 		valid := name != "" && len([]rune(name)) <= 60
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Spacer()
-			// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if dirty && valid && !p.saving && pressable(accentButton(m.CommonSave())).Clicked() {
-				p.saving = true
-				go a.saveProfile(name, p.avatarRef, p.pick, p.remove)
+			if dirty && valid && !p.saving {
+				pressable(accentButton(m.CommonSave())).OnClick(func() {
+					p.saving = true
+					a.markDirty()
+					go a.saveProfile(name, p.avatarRef, p.pick, p.remove)
+				})
 			}
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if p.err != "" {
 			ui.Text(p.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 		}
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, r := range p.info.Pending {
 			reason := r.Reason
 			switch reason {

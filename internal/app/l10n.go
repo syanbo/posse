@@ -19,7 +19,7 @@ import (
 // 钟点按这一帧的时制（c.Region().HourCycle，跟系统「24 小时制」的开关）写，见 clockLocale。
 func L() locales.Messages {
 	c := ui.Current()
-	return locales.In(clockLocale(c.Locale(), c.Region().HourCycle))
+	return locales.In(clockLocale(c.Locale(), c.Region().Get().HourCycle))
 }
 
 // appHourCycle 是系统的时制（12 或 24），给没有 Context 的 appL 用；窗口建好前、单元测试里是 0，按 24 小时。
@@ -65,12 +65,11 @@ func (a *app) startLocale() {
 		a.installMenu()
 		if a.settings.win != nil {
 			a.settings.win.SetTitle(appL().SettingsTitle())
-			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
-			a.settings.win.Invalidate()
+			a.invalidateWin(a.settings.win)
 		}
 		if a.rolesWin.win != nil {
 			a.rolesWin.win.SetTitle(appL().BotsWindowTitle())
-			a.rolesWin.win.Invalidate()
+			a.invalidateWin(a.rolesWin.win)
 		}
 	})
 }
@@ -120,12 +119,13 @@ func (a *app) languageSettings() {
 		}
 	}
 	settingsCard(m.SettingsLanguageTitle(), "", func() {
-		if segmented(&sel, m.SettingsLanguageTitle(), labels...) {
+		segmented(&sel, m.SettingsLanguageTitle(), labels...).OnChange(func() {
 			tag := ""
 			if sel > 0 {
 				tag = langs[sel-1]
 			}
 			a.setLocale(tag)
-		}
+			a.markDirty()
+		})
 	})
 }

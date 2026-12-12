@@ -167,6 +167,7 @@ func (a *app) atKeys(k ui.TextKey, cands []atCandidate, at int, query string) bo
 	default:
 		return false
 	}
+	a.markDirty()
 	return true
 }
 
@@ -176,21 +177,16 @@ func (a *app) atPopup(d *discDetail, box ui.Element, cands []atCandidate, at int
 	t, m := c.Theme(), L()
 	b := &a.disc
 	hot := min(b.at.hot, len(cands)-1)
-	// TODO(mygo 1.0): .Bottom(box.Bounds().H + 6) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Bottom(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	panel := ui.Column().Key("at-popup").Style(s.Position(s.Absolute), s.Left(12), s.Bottom(box.Bounds().H+6), s.Width(sz(300)), s.Padding(6), s.Gap(2))
 	floating(panel).Children(func() {
 		for i, x := range cands {
-			row := ui.Row().Key(fmt.Sprint("at-", i)).Style(s.Gap(8), s.Padding(6, 8), s.Radius(rRow), s.Align(s.Center)).Role(ui.RoleButton)
-			bg := s.Transparent
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+			x := x
+			row := ui.Row().Key(fmt.Sprint("at-", i)).Style(s.Gap(8), s.Padding(6, 8), s.Radius(rRow), s.Align(s.Center), hoverColorTransition).Role(ui.RoleButton)
 			if i == hot {
-				bg = colors(t).tint
-			} else if row.Hovered() {
-				bg = colors(t).wash
+				row.Style(s.Background(colors(t).tint))
+			} else {
+				row.Style(s.Background(s.Transparent), s.Hover(s.Background(colors(t).wash)))
 			}
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-			row.Background(row.AnimateColor("bg", bg, hover))
 			row.Children(func() {
 				switch {
 				case x.member != nil:
@@ -210,35 +206,31 @@ func (a *app) atPopup(d *discDetail, box ui.Element, cands []atCandidate, at int
 					ui.Text(m.DiscAtOthersAgent(d.ownerName(x.member.Owner))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.NoShrink(true))
 				}
 			})
-			// TODO(mygo 1.0): this handler changes b.text, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			row.OnClick(func() {
 				b.text = a.pickAt(b.text, at, query, x)
+				a.markDirty()
 			})
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.writable() {
 			hline().Style(s.Margin(2, 4))
-			more := ui.Row().Key("at-open-role-modal").Style(s.Gap(8), s.Padding(6, 8), s.Radius(rRow), s.Align(s.Center)).Role(ui.RoleButton).Label(m.BotsModalBrowseOrNew())
-			moreBg := s.Transparent
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if more.Hovered() {
-				moreBg = colors(t).wash
-			}
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			more.Background(more.AnimateColor("bg", moreBg, hover))
+			more := ui.Row().Key("at-open-role-modal").Style(
+				s.Gap(8), s.Padding(6, 8), s.Radius(rRow), s.Align(s.Center),
+				s.Background(s.Transparent), s.Hover(s.Background(colors(t).wash)),
+				hoverColorTransition,
+			).Role(ui.RoleButton).Label(m.BotsModalBrowseOrNew())
 			more.Children(func() {
 				ui.Box().Style(s.Width(smallIcon()), s.Height(smallIcon()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 					ui.Icon(iconRole).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent))
 				})
 				ui.Text(m.BotsModalBrowseOrNew()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Accent), s.MaxLines(1), s.Shrink(1))
 			})
-			// TODO(mygo 1.0): this handler changes b.at, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			more.OnClick(func() {
 				r := []rune(b.text)
 				end := min(at+1+len([]rune(query)), len(r))
 				b.text = string(r[:at]) + string(r[end:])
 				b.at = atState{caretTo: at, skip: at + 1}
 				a.openDiscRoleRecipientsModal(d, activeMembers(d), m)
+				a.markDirty()
 			})
 		}
 	})
@@ -273,11 +265,9 @@ func accessSummary(m locales.Messages, d *discDetail, mem discMember) string {
 
 // memberAccessField 是成员表单里的「谁能 @ 它」：只有我、所有人、指定的人（勾选讨论里的人）。
 func (a *app) memberAccessField(d *discDetail, f *memberForm) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	ui.Column().Style(s.Gap(6)).Children(func() {
-		segmented(&f.access, m.DiscAccessLabel(), m.DiscAccessOnlyMe(), m.DiscAccessAll(), m.DiscAccessSome())
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		segmented(&f.access, m.DiscAccessLabel(), m.DiscAccessOnlyMe(), m.DiscAccessAll(), m.DiscAccessSome()).OnChange(a.markDirty)
 		if f.access == 2 {
 			if f.people == nil {
 				f.people = map[string]bool{}
@@ -289,12 +279,12 @@ func (a *app) memberAccessField(d *discDetail, f *memberForm) {
 						continue
 					}
 					some = true
-					on := f.people[p.FP]
-					// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
-					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-					if ui.Checkbox(&on, p.Name).Key("access-" + p.FP).Changed() {
-						f.people[p.FP] = on
-					}
+					fp := p.FP
+					onSig := ui.NewSignal(f.people[fp])
+					ui.Checkbox(onSig, p.Name).Key("access-" + fp).OnChange(func() {
+						f.people[fp] = onSig.Peek()
+						a.markDirty()
+					})
 				}
 			})
 			if !some {

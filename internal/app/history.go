@@ -132,7 +132,6 @@ func (d *historyDetail) visible(tools bool, hitSeq int) []transcriptItem {
 	return d.items
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // historyView 是历史页的状态。界面线程读写；req 和 want 由 mu 保护，供请求协程核对自己是否过期。
 type historyView struct {
 	query       string
@@ -159,14 +158,17 @@ type historyView struct {
 	detail        *historyDetail
 	detailReq     uint64 // 同一会话再次打开也只接收最后一次详情请求。
 	tools         bool   // 显示工具调用
-	list          ui.ListState
+	list          *ui.ScrollState
+	scrollToTop   bool
+	scrollRow     int
+	wantScrollRow bool
 	// resQuery、resAgent 是列表上这份结果对应的查询条件：新结果回来之前照旧显示它，
 	// 不至于一敲字就闪出"没有找到"；换了条件的结果回来时列表回到顶部
 	resQuery     string
 	resAgent     int
 	askedAt      time.Time // 最近一次请求发出（防抖结束）的时间
 	failed       string    // 最近一次请求的错误
-	messages     ui.ListState
+	messages     *ui.ScrollState
 	resumePicker *historyResumePicker
 
 	mu      sync.Mutex
@@ -290,7 +292,7 @@ func (h *historyView) want() (query string, agent int, req int) {
 
 // --- 数据
 
-func (h *historyView) showIndexing() bool {
+func (h *historyView) showIndexing(onDue func()) bool {
 	c := ui.Current()
 	if !h.status.Indexing || h.failed != "" {
 		return false
@@ -299,9 +301,8 @@ func (h *historyView) showIndexing() bool {
 		return true
 	}
 	if wait := time.Until(h.indexingSince.Add(400 * time.Millisecond)); wait > 0 {
-		if c != nil {
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(wait)
+		if c != nil && onDue != nil {
+			ui.OnCleanup(c.After(wait, onDue))
 		}
 		return false
 	}
@@ -309,8 +310,7 @@ func (h *historyView) showIndexing() bool {
 }
 
 func (h *historyView) syncBusy() bool {
-	// TODO(mygo 1.0): showIndexing reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-	return (h.syncRequest != nil && h.syncRequest.current()) || h.showIndexing()
+	return (h.syncRequest != nil && h.syncRequest.current()) || h.showIndexing(nil)
 }
 
 func (a *app) syncHistory() {
@@ -432,7 +432,7 @@ func (r appRequest) fetchHistoryMode(req int, staleOK bool) {
 		// 列表按会话 ID 保持滚动位置，定期刷新时有用；换了搜索词或筛选就该从第一条看起
 		if q := params["query"].(string); q != h.resQuery || agentIdx != h.resAgent {
 			h.resQuery, h.resAgent = q, agentIdx
-			h.list.ScrollTo(0, style.Start)
+			h.scrollToTop = true
 		}
 		if method == "history.list" {
 			h.setSessions(res.Sessions)
@@ -480,12 +480,13 @@ func (a *app) historyGroupSwitch() {
 	if a.state.HistoryByFolder {
 		sel = 1
 	}
-	if segmented(&sel, L().HistoryGroupBy(), L().HistoryGroupByTime(), L().HistoryGroupByFolder()) {
+	segmented(&sel, L().HistoryGroupBy(), L().HistoryGroupByTime(), L().HistoryGroupByFolder()).OnChange(func() {
 		a.state.HistoryByFolder = sel == 1
 		a.saveState()
 		a.setHistoryGrouping()
-		a.history.list.ScrollTo(0, style.Start)
-	}
+		a.history.scrollToTop = true
+		a.markDirty()
+	})
 }
 
 // releaseHistory 放掉历史页的列表和打开的会话；还在路上的请求作废。
@@ -502,8 +503,8 @@ func (a *app) releaseHistory() {
 	h.detail.closeImages()
 	h.sessions, h.groups, h.hits, h.detail = nil, nil, nil, nil
 	h.sel, h.loaded, h.placed, h.askedAt = "", false, false, time.Time{}
-	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
-	h.list, h.messages = ui.ListState{}, ui.ListState{}
+	h.list, h.messages = nil, nil
+	h.scrollToTop, h.wantScrollRow = false, false
 }
 
 func (a *app) setHistoryVisible(v bool) {
@@ -667,32 +668,38 @@ type historyResumePicker struct {
 }
 
 func (a *app) historyResumeDialog() {
-	c := ui.Current()
 	p := a.history.resumePicker
 	if p == nil {
 		return
 	}
-	open := p.request.canWrite()
-	m, t := L(), c.Theme()
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&open, func() {
+	if !p.request.canWrite() {
+		a.history.resumePicker = nil
+		return
+	}
+	m := L()
+	openSig := ui.NewSignal(true)
+	ui.Watch(openSig.Get, func(on, _ bool) {
+		if !on && a.history.resumePicker == p {
+			a.history.resumePicker = nil
+			a.markDirty()
+		}
+	})
+	ui.Dialog(openSig, func(panel ui.Element) {
 		ui.Column().Style(style.Width(sz(440)), style.Gap(12)).Children(func() {
 			titleText(m.HistoryChooseWorkspace(), fsTitle)
 			ui.ScrollView().Style(style.MaxHeight(sz(320))).Children(func() {
 				ui.Column().Style(style.Gap(4)).Children(func() {
 					any := false
-					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for _, w := range a.workspaces {
 						if w.Missing || a.isChat(w.ID) {
 							continue
 						}
 						any = true
+						ws := w
 						icon := func() { ui.Icon(iconFolder).Style(style.FontSize(iconSize), style.TextColor(style.Palette.TextMuted)) }
-						// TODO(mygo 1.0): this handler changes open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-						a.navRowAt("history-resume:"+w.ID, false, icon, a.workspaceTitle(m, &w), shortPath(w.Path), "", nil).OnClick(func() {
-							open = false
-							p.request.resumeSession(m, p.session, w.ID, p.onResumed)
+						a.navRowAt("history-resume:"+ws.ID, false, icon, a.workspaceTitle(m, &ws), shortPath(ws.Path), "", nil).OnClick(func() {
+							openSig.Set(false)
+							p.request.resumeSession(m, p.session, ws.ID, p.onResumed)
 						})
 					}
 					if !any {
@@ -702,14 +709,11 @@ func (a *app) historyResumeDialog() {
 			})
 			ui.Row().Style(style.Justify(style.End)).Children(func() {
 				pressable(textButton(m.CommonCancel())).OnClick(func() {
-					open = false
+					openSig.Set(false)
 				})
 			})
 		})
 	})
-	if !open {
-		a.history.resumePicker = nil
-	}
 }
 
 // ago 是会话最后使用的时间，写成"20 分钟前"；分档和 elapsed 一样。
@@ -745,11 +749,9 @@ func sessionMessageCount(m locales.Messages, n int) {
 
 // sessionMeta 是项目历史卡片上的消息数和最近用的模型与思考深度；常驻进程是旧版本时没有模型，只显示消息数。
 func sessionMeta(s history.Session) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.MinWidth(0)).Children(func() {
 		sessionMessageCount(m, s.Messages)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if label := sessionModelLabel(m, s); label != "" {
 			ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(sessionModelTip(m, s))
 		}
@@ -851,7 +853,6 @@ func sessionPreviewWidget(m locales.Messages, s history.Session, hit *history.Hi
 		if last == "" {
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if prev != "" && previewLineWeight(last) <= 24 {
 			ui.Text(prev).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.LineHeight(1.35), style.MinWidth(0))
 			ui.Text(last).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.LineHeight(1.35), style.MinWidth(0))
@@ -956,23 +957,21 @@ func handoffText(s history.Session) string {
 func (a *app) historySidebarItem() ui.Element {
 	item := a.navTile(historyBoardID, iconHistory, L().HistoryTitle(), nil)
 	if a.revealSel && a.selected == historyBoardID {
-		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
-		item.ScrollIntoView()
+		item.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		a.revealSel = false
 	}
 	return item
 }
 
 func (a *app) historyBoard() {
-	c := ui.Current()
 	h := &a.history
 	// 搜索框在侧栏里：侧栏收着时按搜索键先展开，下一帧侧栏画出来再聚焦
-	if a.pressed("historySearch") {
+	a.bindShortcut("historySearch", func() {
 		if a.state.SidebarHidden {
 			a.toggleSidebar()
 		}
 		h.focusSearch = true
-	}
+	})
 	a.band(func() {
 		label := L().HistoryTitle()
 		if h.sel != "" && h.detail != nil {
@@ -986,27 +985,25 @@ func (a *app) historyBoard() {
 	})
 	a.sessionDetail()
 	// 上下方向键换选中的会话；焦点在搜索框里、列表上或哪儿都不在时都管用
-	// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
-	switch {
-	case c.Shortcut(0, ui.KeyDown):
+	ui.Shortcut(0, ui.KeyDown, func() {
 		a.stepSession(1)
-	case c.Shortcut(0, ui.KeyUp):
+		a.markDirty()
+	})
+	ui.Shortcut(0, ui.KeyUp, func() {
 		a.stepSession(-1)
-	}
+		a.markDirty()
+	})
 }
 
 // historySidebar 是历史页的模块侧栏：标题行带按 agent 筛选，下面是搜索框、分组方式和会话列表。
 func (a *app) historySidebar() {
 	h := &a.history
 	m := L()
-	waiting := h.showWaiting()
-	showIdx := h.showIndexing()
+	waiting := h.showWaiting(a.markDirty)
+	showIdx := h.showIndexing(a.markDirty)
 	a.moduleHeader(a.moduleLabel(historyBoardID, m.HistoryTitle()), func() {
 		canSync := a.request().canWrite() && a.supportsTargetFeature("history.index.v1")
 		busy := (canSync && h.syncRequest != nil && h.syncRequest.current()) || showIdx || waiting
-		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if busy {
 			tip := m.HistoryIndexing()
 			progress := ""
@@ -1030,28 +1027,33 @@ func (a *app) historySidebar() {
 					hexSpinner(fsBody, style.Palette.TextMuted, tip)
 				})
 			})
-		} else if canSync && pressable(iconButtonSized(iconRefresh, m.HistorySync(), compactBox(), fsBody)).Clicked() {
-			a.syncHistory()
+		} else if canSync {
+			pressable(iconButtonSized(iconRefresh, m.HistorySync(), compactBox(), fsBody)).OnClick(func() {
+				a.syncHistory()
+				a.markDirty()
+			})
 		}
 		a.historyAgentMenu()
 	})
 	ui.Column().Style(style.Padding(0, iconBarPad(), 8, trafficLightX), style.Gap(8), style.NoShrink(true)).Children(func() {
 		// 系统搜索框的占位文字固定是英文 Search，这里用普通输入框
-		search := fieldInput(&h.query, m.HistorySearchPlaceholder(a.keyText("historySearch"))).Label(m.HistorySearchLabel())
+		search := fieldInput(&h.query, m.HistorySearchPlaceholder(a.keyText("historySearch")))
+		search.Element.Label(m.HistorySearchLabel())
 		if h.focusSearch {
 			h.focusSearch = false
-			// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-			search.Focus()
+			search.AutoFocus()
 		}
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-		changed := search.Changed()
-		// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-		if h.query != "" && search.Shortcut(0, ui.KeyEscape) {
-			h.query, changed = "", true
-		}
-		if changed {
+		search.OnChange(func() {
 			a.searchHistory(250 * time.Millisecond)
-		}
+			a.markDirty()
+		})
+		search.OnShortcut(0, ui.KeyEscape, func() {
+			if h.query != "" {
+				h.query = ""
+				a.searchHistory(250 * time.Millisecond)
+				a.markDirty()
+			}
+		})
 		a.historyGroupSwitch()
 	})
 	searching := h.resQuery != ""
@@ -1091,6 +1093,7 @@ func (a *app) historyAgentMenu() {
 			if item.Chosen() && h.agent != idx {
 				h.agent = idx
 				a.searchHistory(0)
+				a.markDirty()
 			}
 		}
 	})
@@ -1138,7 +1141,7 @@ func (a *app) stepSession(step int) {
 		return
 	}
 	a.selectSession(items[to].s, items[to].seq)
-	h.list.ScrollIntoView(items[to].row)
+	h.scrollRow, h.wantScrollRow = items[to].row, true
 }
 
 // historyTotals 是列表顶上的总计，跟着筛选走：平时是会话数、消息数和各 agent 的会话数；
@@ -1174,7 +1177,6 @@ func (a *app) historyTotals() {
 	ui.Column().Style(style.Padding(12, 20, 8, 20), style.Gap(8)).Children(func() {
 		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 			ui.Text(count).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if h.resAgent == 0 || h.resQuery != "" {
 				ui.Text(messages).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 			}
@@ -1183,7 +1185,6 @@ func (a *app) historyTotals() {
 			return
 		}
 		ui.Row().Style(style.Gap(12), style.Wrap(true)).Children(func() {
-			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, ag := range a.historyAgentOrder() {
 				n := byAgent[ag]
 				if n == 0 {
@@ -1213,24 +1214,27 @@ func (a *app) cwdLink(dir string) func() {
 	return func() {
 		b := ui.Row().Key("cwd").Style(style.Gap(4), style.Shrink(1))
 		local := !a.remoteHost()
+		hov := ui.NewSignal(false)
 		if local {
-			b.Role(ui.RoleButton).Label(L().CommonOpenInFinder()).Tooltip(L().HistoryOpenInFinderTip(dir))
+			b.Role(ui.RoleButton).Label(L().CommonOpenInFinder()).Tooltip(L().HistoryOpenInFinderTip(dir)).
+				OnHover(func(in bool) { hov.Set(in) }).
+				OnClick(func() {
+					if err := mygo.Shell.OpenPath(dir); err != nil {
+						a.err = errtext.Text(err)
+						a.markDirty()
+					}
+				})
 		}
-		color := style.Palette.TextMuted
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if local && b.Hovered() {
-			color = style.Palette.Accent
+		col := func() style.Color {
+			if local && hov.Get() {
+				return style.Palette.Accent
+			}
+			return style.Palette.TextMuted
 		}
 		b.Children(func() {
-			ui.Icon(iconFolder).Style(style.FontSize(fsBody), style.TextColor(color))
-			ui.Text(shortPath(dir)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(color), style.MaxLines(1), style.Shrink(1))
+			ui.Icon(iconFolder).Style(style.FontSize(fsBody), style.TextColor(col))
+			ui.Text(shortPath(dir)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(col), style.MaxLines(1), style.Shrink(1))
 		})
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if local && b.Clicked() {
-			if err := mygo.Shell.OpenPath(dir); err != nil {
-				a.err = errtext.Text(err)
-			}
-		}
 	}
 }
 
@@ -1251,15 +1255,14 @@ func contextMeta(d *historyDetail) func() {
 }
 
 // showWaiting 在请求超过 150ms 仍未返回时报告需要显示加载态，快的查询不闪。
-func (h *historyView) showWaiting() bool {
+func (h *historyView) showWaiting(onDue func()) bool {
 	c := ui.Current()
 	if !(h.pending() || (!h.loaded && !h.askedAt.IsZero())) || h.failed != "" {
 		return false
 	}
 	if wait := time.Until(h.askedAt.Add(150 * time.Millisecond)); wait > 0 {
-		if c != nil {
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(wait)
+		if c != nil && onDue != nil {
+			ui.OnCleanup(c.After(wait, onDue))
 		}
 		return false
 	}
@@ -1272,8 +1275,8 @@ func (a *app) historyNotice(searching bool) {
 	h := &a.history
 	var msg string
 	hasList := len(h.sessions) > 0 || len(h.hits) > 0
-	waiting := !hasList && h.showWaiting()
-	showIdx := !hasList && h.showIndexing()
+	waiting := !hasList && h.showWaiting(a.markDirty)
+	showIdx := !hasList && h.showIndexing(a.markDirty)
 	m := L()
 	switch {
 	case h.failed != "":
@@ -1308,18 +1311,17 @@ func (a *app) sessionList() {
 	// 按时间（dayGroup）或文件夹分组；默认只展开第一组，其余只列组标题和会话数
 	rows := h.groupRows()
 	// 列表里有"几分钟前"，界面不再每秒重建，自己约下一帧
-	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-	c.After(30 * time.Second)
-	h.list.Key = func(i int) any {
-		if r := rows[i]; r.session >= 0 {
+	ui.OnCleanup(c.After(30*time.Second, a.markDirty))
+	if h.list == nil {
+		h.list = ui.NewScrollState()
+	}
+	list := ui.List(rows, func(r historyRow) string {
+		if r.session >= 0 {
 			return sessionKey(h.rowSession(r))
 		}
-		return "group:" + rows[i].group
-	}
-	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-	fadeEdges(ui.List(&h.list, len(rows), func(i int) {
-		r := rows[i]
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		return "group:" + r.group
+	}, func(r historyRow, lr ui.ListRow) {
+		i := lr.Index()
 		if r.session >= 0 {
 			ui.Column().Children(func() {
 				if i > 0 && rows[i-1].session >= 0 {
@@ -1341,21 +1343,34 @@ func (a *app) sessionList() {
 			if open {
 				turn = 90
 			}
-			chev := ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-			// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-			// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.NewAnimated) or animate the element's style with ui.Animate(…) (see docs/ui/migration.md#animation)
-			chev.Rotate(chev.AnimateWith("turn", turn, 150*time.Millisecond, ui.EaseOut))
+			ui.Icon(iconChevron).Style(
+				style.FontSize(fsSmall),
+				style.TextColor(style.Palette.TextMuted),
+				style.Rotate(turn),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
+			)
 			ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(label)
 			ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		})
-		// TODO(mygo 1.0): this handler changes h.groupOpen, h.groupOpen[r.group], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		head.OnClick(func() {
 			if h.groupOpen == nil {
 				h.groupOpen = map[string]bool{}
 			}
 			h.groupOpen[r.group] = !open
+			a.markDirty()
 		})
-	}).Style(style.Grow(1), style.Padding(4, navEnd, 8, trafficLightX-navPad), style.Gap(2)), &h.list, colors(t).side)
+	}).Style(style.Grow(1), style.Padding(4, navEnd, 8, trafficLightX-navPad), style.Gap(2))
+	list.TrackScroll(h.list)
+	fadeEdges(list.Element, h.list, colors(t).side)
+	if h.scrollToTop {
+		list.ScrollTo(0, style.Start)
+		h.scrollToTop = false
+	} else if h.wantScrollRow {
+		if h.scrollRow >= 0 && h.scrollRow < len(rows) {
+			list.ScrollTo(h.scrollRow, 0)
+		}
+		h.wantScrollRow = false
+	}
 }
 
 // historyRow 是会话列表的一行：分组标题（session 为 -1）或一个会话。
@@ -1422,19 +1437,30 @@ func (a *app) hitList() {
 		a.historyEmpty(L().HistoryNoResults(h.resQuery), L().HistoryNoResultsBody())
 		return
 	}
-	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-	c.After(30 * time.Second)
-	h.list.Key = func(i int) any { return sessionKey(h.hits[i].Session) }
-	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-	fadeEdges(ui.List(&h.list, len(h.hits), func(i int) {
-		hit := h.hits[i]
+	ui.OnCleanup(c.After(30*time.Second, a.markDirty))
+	if h.list == nil {
+		h.list = ui.NewScrollState()
+	}
+	list := ui.List(h.hits, func(hit history.Hit) string { return sessionKey(hit.Session) }, func(hit history.Hit, lr ui.ListRow) {
+		i := lr.Index()
 		ui.Column().Children(func() {
 			if i > 0 {
 				hline().Style(style.Margin(0, navPad))
 			}
 			a.sessionRow(hit.Session, &hit, 0)
 		})
-	}).Style(style.Grow(1), style.Padding(8, navEnd, 8, trafficLightX-navPad), style.Gap(2)), &h.list, colors(c.Theme()).side)
+	}).Style(style.Grow(1), style.Padding(8, navEnd, 8, trafficLightX-navPad), style.Gap(2))
+	list.TrackScroll(h.list)
+	fadeEdges(list.Element, h.list, colors(c.Theme()).side)
+	if h.scrollToTop {
+		list.ScrollTo(0, style.Start)
+		h.scrollToTop = false
+	} else if h.wantScrollRow {
+		if h.scrollRow >= 0 && h.scrollRow < len(h.hits) {
+			list.ScrollTo(h.scrollRow, 0)
+		}
+		h.wantScrollRow = false
+	}
 }
 
 func (a *app) historyEmpty(title, body string) {
@@ -1445,24 +1471,23 @@ func (a *app) historyEmpty(title, body string) {
 }
 
 // hoverTrashOverlay 把删除按钮浮在卡片底行右侧并带左缘淡化渐变，悬停时不挤压模型名称也不引发文字跳动。
-func hoverTrashOverlay(baseBg, rowBg style.Color, tip string) bool {
-	clicked := false
-	solid := rowBg.Over(baseBg)
+func hoverTrashOverlay(baseBg, rowBg style.Color, tip string, onClick func()) {
 	ui.Row().Key("trash-over").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(0), style.Align(style.Center)).Children(func() {
 		ui.Box().Style(style.Width(20), style.Height(sz(20)), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 			fadeIn(p, r, baseBg, rowBg)
 		})
 		ui.Box().Style(style.Width(miniBox()), style.Height(sz(20)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+			t := p.Theme()
+			solid := t.Resolve(rowBg).Over(t.Resolve(baseBg))
 			p.Fill(r, solid, 0)
 		}).Children(func() {
-			// TODO(mygo 1.0): this handler changes clicked, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
 			iconButtonSized(iconTrash, tip, miniBox(), fsSmall).OnClick(func() {
-				clicked = true
+				if onClick != nil {
+					onClick()
+				}
 			})
 		})
 	})
-	return clicked
 }
 
 // sessionRow 是历史列表里的定高三段卡片：顶行图标/标题/时间，中间固定两行最新消息或命中摘要，底行目录/消息数/子会话折叠/模型与思考深度及悬停删除。
@@ -1474,12 +1499,12 @@ func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 	// 嵌套很深时给目录、模型和时间留出可读宽度。
 	indent := min(float32(depth)*treeIndent, a.sidebarWidth()/4)
 	// 不用 RoleButton 包裹整行，避免 macOS 无障碍树折叠内部的展开子会话与删除按钮。
-	// TODO(mygo 1.0): .Margin(indent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	row := ui.Row().Key(key).Style(style.Margin(0, 0, 0, indent), style.Padding(8, navPad), style.Gap(8), style.Radius(rControl), style.Align(style.Start)).Label(title)
-	rowBg := selectedColor(row, a.history.sel == key)
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	row.Background(rowBg)
-	childClicked, trashClicked := false, false
+	selected := a.history.sel == key
+	rowBg := selectedColor(row, selected)
+	selectedBg(row, selected)
+	rowHov := ui.NewSignal(false)
+	row.OnHover(func(in bool) { rowHov.Set(in) })
 	canWrite := a.request().canWrite()
 	row.Children(func() {
 		agentTip := agentTitle(s.Agent)
@@ -1501,69 +1526,76 @@ func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 						ui.Text(filepath.Base(shortPath(s.Cwd))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(s.Cwd)
 					}
 					sessionMessageCount(m, s.Messages)
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if hit == nil && len(s.Children) > 0 {
 						open := a.history.childOpen[key]
 						label := m.HistoryExpandChildren(len(s.Children))
 						if open {
 							label = m.HistoryCollapseChildren(len(s.Children))
 						}
-						btn := ui.Row().Key("kids").Style(style.Height(sz(18)), style.Padding(0, 4), style.Gap(2), style.Radius(rSmall), style.Align(style.Center), style.NoShrink(true)).Role(ui.RoleButton).Label(label).Tooltip(label)
-						bg := style.Transparent
-						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-						if btn.Hovered() {
-							bg = colors(t).wash
-						}
-						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-						// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-						btn.Background(btn.AnimateColor("bg", bg, hover))
+						btn := ui.Row().Key("kids").Style(
+							style.Height(sz(18)),
+							style.Padding(0, 4),
+							style.Gap(2),
+							style.Radius(rSmall),
+							style.Align(style.Center),
+							style.NoShrink(true),
+							style.Background(style.Transparent),
+							style.Hover(style.Background(colors(t).wash)),
+							hoverColorTransition,
+						).Role(ui.RoleButton).Label(label).Tooltip(label)
 						btn.Children(func() {
 							turn := float32(0)
 							if open {
 								turn = 90
 							}
-							chev := ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-							// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-							// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.NewAnimated) or animate the element's style with ui.Animate(…) (see docs/ui/migration.md#animation)
-							chev.Rotate(chev.AnimateWith("turn", turn, 150*time.Millisecond, ui.EaseOut))
+							ui.Icon(iconChevron).Style(
+								style.FontSize(fsSmall),
+								style.TextColor(style.Palette.TextMuted),
+								style.NoShrink(true),
+								style.Rotate(turn),
+								ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
+							)
 							ui.Text(fmt.Sprint(len(s.Children))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 						})
-						// TODO(mygo 1.0): this handler changes childClicked, a.history.childOpen, a.history.childOpen[key], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 						btn.OnClick(func() {
-							childClicked = true
 							if a.history.childOpen == nil {
 								a.history.childOpen = map[string]bool{}
 							}
 							a.history.childOpen[key] = !open
+							a.markDirty()
 						})
 					}
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if modelLabel := sessionModelLabel(m, s); modelLabel != "" {
 						ui.Text(modelLabel).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(sessionModelTip(m, s))
 					}
 				})
-				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-				if canWrite && row.Hovered() && slices.Contains(agent.Known, s.Agent) {
+				if canWrite && slices.Contains(agent.Known, s.Agent) {
 					tip := m.CommonMoveToTrash()
 					if history.IsCursorIDEChat(s.Path) {
 						tip = m.CommonDelete()
 					}
-					if hoverTrashOverlay(colors(t).side, rowBg, tip) {
-						trashClicked = true
-						a.trashListedSession(m, s)
-					}
+					ui.Show(rowHov.Get, func() {
+						hoverBg := rowBg
+						if !selected {
+							hoverBg = colors(t).wash
+						}
+						hoverTrashOverlay(colors(t).side, hoverBg, tip, func() {
+							a.trashListedSession(m, s)
+							a.markDirty()
+						})
+					})
 				}
 			})
 		})
 	})
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	if !childClicked && !trashClicked && row.Clicked() {
+	row.OnClick(func() {
 		// 已经选中的父卡片再次点击时直接切换子会话展开/收起
 		if hit == nil && len(s.Children) > 0 && a.history.sel == key {
 			if a.history.childOpen == nil {
 				a.history.childOpen = map[string]bool{}
 			}
 			a.history.childOpen[key] = !a.history.childOpen[key]
+			a.markDirty()
 			return
 		}
 		seq := -1
@@ -1571,7 +1603,8 @@ func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 			seq = hit.Seq
 		}
 		a.selectSession(s, seq)
-	}
+		a.markDirty()
+	})
 }
 
 // snippetText 显示命中摘要，命中的词用正文色加粗，其余是次要色。
@@ -1593,7 +1626,6 @@ func (a *app) sessionDetail() {
 	c := ui.Current()
 	t := c.Theme()
 	h := &a.history
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if h.sel == "" {
 		ui.Column().Style(style.Grow(1), style.Padding(pageGap), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			emptyCard().Style(style.MaxWidth(420), style.Padding(24), style.Gap(12)).Children(func() {
@@ -1613,16 +1645,17 @@ func (a *app) sessionDetail() {
 	if d == nil {
 		return
 	}
-	a.renderSessionDetail(d, &h.tools, &h.messages, &h.placed, h.hitSeq, h.resQuery, h.detailReq, nil, nil)
+	if h.messages == nil {
+		h.messages = ui.NewScrollState()
+	}
+	a.renderSessionDetail(d, &h.tools, h.messages, &h.placed, h.hitSeq, h.resQuery, h.detailReq, nil, nil)
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // renderSessionDetail 画会话详情的元信息、操作条与消息列表，供全局历史页和工作区历史标签共用。
-func (a *app) renderSessionDetail(d *historyDetail, tools *bool, list *ui.ListState, placed *bool, hitSeq int, query string, imageReq uint64, onSwitchTerminal, onResumed func()) {
+func (a *app) renderSessionDetail(d *historyDetail, tools *bool, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64, onSwitchTerminal, onResumed func()) {
 	c := ui.Current()
 	t := c.Theme()
 	s := d.Session
-	// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Style(style.Background(colors(t).card), style.Padding(12, cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
 		var model, cwd, branch func()
 		if label := sessionModelLabel(L(), s); label != "" {
@@ -1641,7 +1674,6 @@ func (a *app) renderSessionDetail(d *historyDetail, tools *bool, list *ui.ListSt
 		resumeCmd := resumeCommand(s)
 		canWrite := a.request().canWrite()
 		ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if d.Terminal != "" {
 				pressable(accentButton(L().HistorySwitchToTerminal())).OnClick(func() {
 					if w, _ := a.findTerminal(d.Terminal); w != nil {
@@ -1649,14 +1681,19 @@ func (a *app) renderSessionDetail(d *historyDetail, tools *bool, list *ui.ListSt
 							onSwitchTerminal()
 						}
 						a.openTerminal(w.ID, d.Terminal)
+						a.markDirty()
 					}
 				})
-			} else if canWrite && supported && !ide && pressable(accentButton(L().HistoryContinueInPosse())).Tooltip(resumeCmd).Clicked() {
-				a.resumeSessionWith(L(), s, onResumed)
+			} else if canWrite && supported && !ide {
+				pressable(accentButton(L().HistoryContinueInPosse())).Tooltip(resumeCmd).OnClick(func() {
+					a.resumeSessionWith(L(), s, onResumed)
+					a.markDirty()
+				})
 			}
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if supported && !ide && resumeCmd != "" && pressable(textButton(L().HistoryCopyResumeCommand())).Tooltip(resumeCmd).Clicked() {
-				c.WriteClipboard(resumeCmd)
+			if supported && !ide && resumeCmd != "" {
+				pressable(textButton(L().HistoryCopyResumeCommand())).Tooltip(resumeCmd).OnClick(func() {
+					c.WriteClipboard(resumeCmd)
+				})
 			}
 			pressable(textButton(L().HistoryCopyHandoff())).Tooltip(handoffText(s)).OnClick(func() {
 				c.WriteClipboard(handoffText(s))
@@ -1665,23 +1702,23 @@ func (a *app) renderSessionDetail(d *historyDetail, tools *bool, list *ui.ListSt
 			if ide {
 				label = L().CommonDelete()
 			}
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if canWrite && supported && pressable(textButton(label)).Clicked() {
-				a.askTrashSession(L(), d)
+			if canWrite && supported {
+				pressable(textButton(label)).OnClick(func() {
+					a.askTrashSession(L(), d)
+					a.markDirty()
+				})
 			}
 			ui.Row().Style(style.Grow(1), style.Justify(style.End)).Children(func() {
-				ui.Checkbox(tools, L().HistoryShowToolCalls())
+				ui.Checkbox(ptrSignal(tools, a.markDirty), L().HistoryShowToolCalls())
 			})
 		})
 	})
 	hline()
-	// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	a.renderTranscript(ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(colors(t).card)), d, *tools, list, placed, hitSeq, query, imageReq)
+	a.renderTranscript(ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(colors(t).card)), d, *tools, scroll, placed, hitSeq, query, imageReq)
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // 历史详情和固定休眠会话预览都把对话铺满主栏，共用同一套消息列表。
-func (a *app) renderTranscript(pane ui.Element, d *historyDetail, tools bool, list *ui.ListState, placed *bool, hitSeq int, query string, imageReq uint64) {
+func (a *app) renderTranscript(pane ui.Element, d *historyDetail, tools bool, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64) {
 	c := ui.Current()
 	t := c.Theme()
 	s := d.Session
@@ -1693,24 +1730,15 @@ func (a *app) renderTranscript(pane ui.Element, d *historyDetail, tools bool, li
 		return
 	}
 	ns := queryWords(query)
-	list.Key = func(i int) any { return [2]any{msgs[i].msg.Seq, msgs[i].tools != nil} }
-	if !*placed {
-		// 从搜索结果打开时定位到命中的消息，否则从第一句读起
-		*placed = true
-		list.ScrollTo(0, style.Start)
-		for i, it := range msgs {
-			if it.tools == nil && it.msg.Seq == hitSeq {
-				list.ScrollTo(i, style.Center)
-				break
-			}
-		}
+	type transcriptKey struct {
+		seq     int
+		isTools bool
 	}
-	// TODO(mygo 1.0): .Clip is an attribute now: put s.Overflow(s.Clip) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-	pane.Grow(1).Shrink(1).Clip().Children(func() {
-		transcript := ui.List(list, len(msgs), func(i int) {
-			it := msgs[i]
+	pane.Style(style.Grow(1), style.Shrink(1), style.Overflow(style.Clip)).Children(func() {
+		transcript := ui.List(msgs, func(it transcriptItem) transcriptKey {
+			return transcriptKey{it.msg.Seq, it.tools != nil}
+		}, func(it transcriptItem, lr ui.ListRow) {
+			i := lr.Index()
 			if it.tools != nil {
 				expanded := i+1 < len(msgs) && msgs[i+1].tools == nil && msgs[i+1].msg.Seq == it.tools[0].Seq
 				if it.msg.Role == "reasoning" {
@@ -1722,7 +1750,21 @@ func (a *app) renderTranscript(pane ui.Element, d *historyDetail, tools bool, li
 			}
 			a.messageViewOf(d, s, it.msg, ns, it.msg.Seq == hitSeq, imageReq)
 		}).Style(style.Grow(1), style.Padding(cardPad-8, 0, 32, 0), style.Gap(6)) // 第一条消息自身的上内边距为 8，两者合计 cardPad。
-		fadeEdges(transcript, list, colors(t).card)
+		if scroll != nil {
+			transcript.TrackScroll(scroll)
+		}
+		fadeEdges(transcript.Element, scroll, colors(t).card)
+		if !*placed {
+			// 从搜索结果打开时定位到命中的消息，否则从第一句读起
+			*placed = true
+			transcript.ScrollTo(0, style.Start)
+			for i, it := range msgs {
+				if it.tools == nil && it.msg.Seq == hitSeq {
+					transcript.ScrollTo(i, style.Center)
+					break
+				}
+			}
+		}
 	})
 }
 
@@ -1742,11 +1784,9 @@ func (a *app) thinkRun(d *historyDetail, run []history.Message, expanded bool) {
 		if open || expanded {
 			turn = 90
 		}
-		// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-		ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted)).Rotate(turn)
+		ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Rotate(turn))
 		ui.Text(L().HistoryRoleReasoning()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 	})
-	// TODO(mygo 1.0): this handler changes d.opened, d.opened[run[0].Seq], d.openedV, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	row.OnClick(func() {
 		if d.opened == nil {
 			d.opened = map[int]bool{}
@@ -1757,6 +1797,7 @@ func (a *app) thinkRun(d *historyDetail, run []history.Message, expanded bool) {
 			d.opened[run[0].Seq] = true
 		}
 		d.openedV++
+		a.markDirty()
 	})
 }
 
@@ -1771,11 +1812,9 @@ func (a *app) toolRun(d *historyDetail, run []history.Message, expanded bool) {
 			if open {
 				turn = 90
 			}
-			// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted)).Rotate(turn)
+			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Rotate(turn))
 			ui.Text(L().HistoryToolCalls(len(run))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		})
-		// TODO(mygo 1.0): this handler changes d.opened, d.opened[run[0].Seq], d.openedV, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		row.OnClick(func() {
 			if d.opened == nil {
 				d.opened = map[int]bool{}
@@ -1786,6 +1825,7 @@ func (a *app) toolRun(d *historyDetail, run []history.Message, expanded bool) {
 				d.opened[run[0].Seq] = true
 			}
 			d.openedV++
+			a.markDirty()
 		})
 		if !expanded {
 			a.subagentButtons(d.Session, run)
@@ -1802,13 +1842,13 @@ func (a *app) subagentButtons(parent history.Session, msgs []history.Message) {
 		}
 		seen[m.ChildPath] = true
 		child := history.Session{Agent: parent.Agent, ID: m.Child, Path: m.ChildPath}
-		// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 		pressable(textButton(L().HistoryOpenSubagent())).OnClick(func() {
 			if w := a.workspace(a.selected); w != nil {
 				a.openHistoryTab(w, child, nil, "", true)
 			} else {
 				a.selectSession(child, -1)
 			}
+			a.markDirty()
 		})
 	}
 }
@@ -1825,14 +1865,10 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 	box := ui.Column().Style(style.Margin(0, transcriptInset), style.Padding(8, 12), style.Gap(6), style.Radius(rCard))
 	switch {
 	case hit:
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		box.Background(soft(t, colors(t).honey))
+		box.Style(style.Background(soft(t, colors(t).honey)))
 	case m.Role == "user":
 		// 自己说的话靠右、强调色淡底，一眼和 agent 的回复分开
-		// TODO(mygo 1.0): .MaxWidth is an attribute now: put s.MaxWidth(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .AlignSelf is an attribute now: put s.AlignSelf(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		box.Background(colors(t).tint).AlignSelf(style.End).MaxWidth(a.transcriptWidth() * 0.8)
+		box.Style(style.Background(colors(t).tint), style.AlignSelf(style.End), style.MaxWidth(a.transcriptWidth()*0.8))
 	}
 	box.Children(func() {
 		ui.Row().Style(style.Gap(8)).Children(func() {
@@ -1854,7 +1890,6 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 				mdView{words: ns, size: a.mdSize(), imgs: a.historyImagesFor(d, s, imageReq)}.page(markdownOf(d, m))
 			})
 		default:
-			// TODO(mygo 1.0): .FontSize(a.mdSize()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			highlighted(text, ns).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
 		}
 	})
@@ -1877,7 +1912,6 @@ func markdownOf(d *historyDetail, m history.Message) []mdBlock {
 func highlighted(text string, words []string) ui.Element {
 	c := ui.Current()
 	marks := markRanges(text, words)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(marks) == 0 {
 		return ui.Text(text)
 	}

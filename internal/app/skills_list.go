@@ -12,6 +12,7 @@ import (
 
 // skillCatalogRow 是技能目录的一行：分组标题（skill 为 -1）或一个技能。
 type skillCatalogRow struct {
+	key   string
 	scope skills.Scope
 	count int
 	skill int
@@ -57,9 +58,11 @@ func (s *skillsView) toggleSkillGroup(sc skills.Scope) {
 
 func (a *app) skillCatalogList() {
 	s, m := &a.skills, L()
+	if s.listScroll == nil {
+		s.listScroll = ui.NewScrollState()
+	}
 	a.currentSkill()
 	list := s.shownSkills()
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(list) == 0 {
 		message := m.SkillsNoMatch()
 		if !s.loaded {
@@ -81,7 +84,7 @@ func (a *app) skillCatalogList() {
 			j++
 		}
 		headRow := len(rows)
-		rows = append(rows, skillCatalogRow{scope: group, count: j - i, skill: -1})
+		rows = append(rows, skillCatalogRow{key: "group:" + string(group), scope: group, count: j - i, skill: -1})
 		open := s.isSkillGroupOpen(group)
 		for k := i; k < j; k++ {
 			if list[k].Dir == s.sel {
@@ -94,51 +97,57 @@ func (a *app) skillCatalogList() {
 				curRow = len(rows)
 				curVis = len(visible)
 			}
-			rows = append(rows, skillCatalogRow{scope: group, skill: k})
+			rows = append(rows, skillCatalogRow{key: list[k].Dir, scope: group, skill: k})
 			visible = append(visible, k)
 		}
 		i = j
 	}
-	s.list.Key = func(i int) any {
-		if r := rows[i]; r.skill >= 0 {
-			return list[r.skill].Dir
-		}
-		return "group:" + string(rows[i].scope)
-	}
-	if s.reveal {
-		if curRow >= 0 {
-			s.list.ScrollIntoView(curRow)
-		} else if selGroupRow >= 0 {
-			s.list.ScrollIntoView(selGroupRow)
-		}
-		s.reveal = false
-	}
-	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-	ui.List(&s.list, len(rows), func(i int) {
-		r := rows[i]
+	lst := ui.List(rows, func(r skillCatalogRow) string { return r.key }, func(r skillCatalogRow, rh ui.ListRow) {
+		i := rh.Index()
 		if r.skill < 0 {
-			if skillGroupHeader(r.scope, scopeLabel(m, r.scope), r.count, s.isSkillGroupOpen(r.scope), i > 0) {
+			skillGroupHeader(r.scope, scopeLabel(m, r.scope), r.count, s.isSkillGroupOpen(r.scope), i > 0).OnClick(func() {
 				s.toggleSkillGroup(r.scope)
-			}
+				a.markDirty()
+			})
 			return
 		}
 		a.skillRow(list[r.skill], curRow == i && !s.issues)
-	}).Key("skill-catalog").
-		Style(style.Grow(1), style.MinHeight(0), style.Padding(4, navEnd, 8, trafficLightX-navPad), style.Gap(2)).Focusable().FocusRing(false).Label(m.SkillsListLabel())
+	})
+	lst.Style(style.Grow(1), style.MinHeight(0), style.Padding(4, navEnd, 8, trafficLightX-navPad), style.Gap(2)).Label(m.SkillsListLabel())
+	lst.Element.Key("skill-catalog").TrackScroll(s.listScroll).Focusable().FocusRing(false)
+	s.list = lst
+	if s.reveal {
+		if curRow >= 0 {
+			lst.ScrollTo(curRow, style.Alignment(0))
+		} else if selGroupRow >= 0 {
+			lst.ScrollTo(selGroupRow, style.Alignment(0))
+		}
+		s.reveal = false
+	}
 	if s.issues {
 		curVis = -1
 	}
-	switch {
-	case s.list.Shortcut(0, ui.KeyDown) && curVis+1 < len(visible):
-		curVis++
-	case s.list.Shortcut(0, ui.KeyUp) && curVis > 0:
-		curVis--
-	case s.list.Shortcut(0, ui.KeyEnter) && curVis >= 0:
-	default:
-		return
-	}
-	a.selectSkillDetail(list[visible[curVis]])
-	s.reveal = true
+	lst.Element.OnShortcut(0, ui.KeyDown, func() {
+		if curVis+1 < len(visible) {
+			a.selectSkillDetail(list[visible[curVis+1]])
+			s.reveal = true
+			a.markDirty()
+		}
+	})
+	lst.Element.OnShortcut(0, ui.KeyUp, func() {
+		if curVis > 0 {
+			a.selectSkillDetail(list[visible[curVis-1]])
+			s.reveal = true
+			a.markDirty()
+		}
+	})
+	lst.Element.OnShortcut(0, ui.KeyEnter, func() {
+		if curVis >= 0 && curVis < len(visible) {
+			a.selectSkillDetail(list[visible[curVis]])
+			s.reveal = true
+			a.markDirty()
+		}
+	})
 }
 
 func (a *app) skillRow(sk skills.Skill, selected bool) {
@@ -154,7 +163,6 @@ func (a *app) skillRow(sk skills.Skill, selected bool) {
 		}
 		manual := sk.Meta.ModelOff || sk.Meta.UserHidden
 		update := a.skills.updates.HasUpdate(sk)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if a.skills.stats != nil || manual || update {
 			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 				if update {
@@ -171,15 +179,14 @@ func (a *app) skillRow(sk skills.Skill, selected bool) {
 	})
 	row.OnClick(func() {
 		a.selectSkillDetail(sk)
+		a.markDirty()
 	})
 }
 
 func skillUseLine(st *history.SkillStat) {
 	c := ui.Current()
 	t, m := c.Theme(), L()
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st == nil || st.Count == 0 {
-		// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(m.SkillsNeverUsed()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
 		return
 	}

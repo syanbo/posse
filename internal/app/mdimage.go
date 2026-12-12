@@ -33,6 +33,7 @@ type mdImages struct {
 	cancel    context.CancelFunc
 	mu        sync.Mutex
 	m         map[string]*mdImgEntry
+	rev       *ui.Signal[uint64]
 	closed    chan struct{} // 文档关掉时关闭：排队等下载名额的图不再发请求
 	closeOnce sync.Once
 }
@@ -76,19 +77,21 @@ var mdFetching = make(chan struct{}, mdFetchSlots)
 
 func newMDImages(dir, root string) *mdImages {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &mdImages{dir: dir, root: root, ctx: ctx, cancel: cancel, m: map[string]*mdImgEntry{}, closed: make(chan struct{})}
+	return &mdImages{dir: dir, root: root, ctx: ctx, cancel: cancel, m: map[string]*mdImgEntry{}, rev: ui.NewSignal(uint64(0)), closed: make(chan struct{})}
 }
 
 // get 返回图片现在的样子，第一次问时在后台开始载入，载完重画。
 func (l *mdImages) get(src string) mdImgEntry {
 	c := ui.Current()
 	l.mu.Lock()
+	if l.rev == nil {
+		l.rev = ui.NewSignal(uint64(0))
+	}
+	rev := l.rev
 	e, ok := l.m[src]
 	if !ok {
 		e = &mdImgEntry{}
 		l.m[src] = e
-		// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-		services := c.Services()
 		go func() {
 			img, w, h, err := l.load(src)
 			l.mu.Lock()
@@ -98,11 +101,17 @@ func (l *mdImages) get(src string) mdImgEntry {
 			}
 			e.src, e.w, e.h, e.err, e.done = img, w, h, err, true
 			l.mu.Unlock()
-			services.Invalidate()
+			if c != nil {
+				c.Post(func() {
+					rev.Update(func(n uint64) uint64 { return n + 1 })
+					c.Root().Repaint()
+				})
+			}
 		}()
 	}
 	out := *e
 	l.mu.Unlock()
+	rev.Get()
 	return out
 }
 

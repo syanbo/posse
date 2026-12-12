@@ -69,7 +69,6 @@ type webInspectInfo struct {
 	VTop      float64           `json:"vTop"`
 }
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type webDevState struct {
 	open         bool
 	tab          int
@@ -85,8 +84,8 @@ type webDevState struct {
 	lastPullAt   time.Time
 	logs         []webLogEntry
 	failedNet    []webNetEntry
-	scroll       ui.ScrollState
-	elemScroll   ui.ScrollState
+	scroll       *ui.ScrollState
+	elemScroll   *ui.ScrollState
 	picking      bool
 	focusOverlay bool
 	pickBusy     bool
@@ -371,43 +370,46 @@ func (a *app) webInspectOverlay(wd *webDoc) {
 	t := c.Theme()
 	ov := ui.Box().Key("web-inspect-overlay").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.Cursor(style.CursorCrosshair)).Focusable()
 	if wd.dev.focusOverlay {
-		// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 		ov.Focus()
 		wd.dev.focusOverlay = false
 	}
-	b := ov.Bounds()
 	zoom := wd.effectiveZoom()
 	if zoom <= 0 {
 		zoom = 1
 	}
-	// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
-	if px, py, ok := ov.PointerPosition(); ok && b.W > 0 && b.H > 0 {
+	ov.OnPointerMove(func(px, py float32) {
 		// 仅在指针真实移动时重查，避免 250ms 轮询帧覆盖 ↑/↓ 切出的父子元素。
 		moved := !wd.dev.hasLastPick || math.Abs(float64(px-wd.dev.lastPickX)) >= 1 || math.Abs(float64(py-wd.dev.lastPickY)) >= 1
 		if moved && !wd.dev.pickBusy && (wd.dev.lastPickAt.IsZero() || time.Since(wd.dev.lastPickAt) >= 33*time.Millisecond) {
 			wd.dev.lastPickX, wd.dev.lastPickY, wd.dev.hasLastPick = px, py, true
-			cssX, cssY := webOverlayToCSS(float64(px-b.X), float64(py-b.Y), zoom, wd.dev.hoverInfo)
+			cssX, cssY := webOverlayToCSS(float64(px), float64(py), zoom, wd.dev.hoverInfo)
 			a.queryWebInspectAt(wd, cssX, cssY, false)
 		}
-	}
-	ov.OnClick(func() {
+	})
+	ov.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind != ui.PointerPress || ev.Button != 0 {
+			return
+		}
 		if wd.dev.hoverInfo != nil && wd.dev.hoverInfo.Found {
 			a.commitWebInspectCurrent(wd)
-		} else if px, py, ok := ov.PointerPosition(); ok {
-			cssX, cssY := webOverlayToCSS(float64(px-b.X), float64(py-b.Y), zoom, wd.dev.hoverInfo)
+		} else {
+			cssX, cssY := webOverlayToCSS(float64(ev.X), float64(ev.Y), zoom, wd.dev.hoverInfo)
 			a.commitWebInspectAt(wd, cssX, cssY)
 		}
+		a.markDirty()
 	})
-	// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-	if ov.Shortcut(0, ui.KeyEscape) {
+	ov.OnShortcut(0, ui.KeyEscape, func() {
 		a.stopWebInspect(wd)
-	}
-	if ov.Shortcut(0, ui.KeyUp) {
+		a.markDirty()
+	})
+	ov.OnShortcut(0, ui.KeyUp, func() {
 		a.stepWebInspect(wd, -1, false)
-	}
-	if ov.Shortcut(0, ui.KeyDown) {
+		a.markDirty()
+	})
+	ov.OnShortcut(0, ui.KeyDown, func() {
 		a.stepWebInspect(wd, 1, false)
-	}
+		a.markDirty()
+	})
 	if info := wd.dev.hoverInfo; info != nil && info.Found && info.Rect.W > 0 && info.Rect.H > 0 {
 		rel := webRectToOverlay(info.Rect, zoom, info)
 		accent := style.Palette.Accent
@@ -749,8 +751,9 @@ func (a *app) flushPendingWebPaste() {
 		}
 	}
 	if c != nil {
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(50 * time.Millisecond)
+		c.After(50*time.Millisecond, func() {
+			a.markDirty()
+		})
 	}
 }
 
@@ -876,96 +879,93 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
 	canSend := a.request().canWrite()
 	target := a.resolveWebTermTarget(w)
 
-	// TODO(mygo 1.0): .Height(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	panel := ui.Column().Key("web-dev-drawer").Style(style.Height(h), style.NoShrink(true), style.Background(colors(t).card), style.BorderColor(colors(t).line), style.BorderWidth(hairline, 0, 0, 0))
 	panel.Children(func() {
 		// 标题栏：分段切页 + 拾取准星 + 过滤/清空/发给终端 + 关闭。
-		// TODO(mygo 1.0): .Background(colors(t).band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Row().Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
-			tabChip := func(key, label string, active bool) bool {
-				b := ui.Box().Key(key).Style(style.Height(sz(22)), style.Padding(0, 8), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Role(ui.RoleButton)
-				bg, fg := style.Transparent, style.Palette.TextMuted
-				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-				if active {
-					bg, fg = colors(t).tint, style.Palette.Accent
-				} else if b.Hovered() {
-					bg, fg = style.Palette.SurfaceHover, style.Palette.Text
+			tabChip := func(key, label string, active bool, onClick func()) {
+				attrs := []style.Attr{
+					style.Height(sz(22)),
+					style.Padding(0, 8),
+					style.Radius(rSmall),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.NoShrink(true),
+					hoverColorTransition,
 				}
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-				b.Background(b.AnimateColor("bg", bg, hover))
-				b.Children(func() { ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(fg)) })
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				return b.Clicked()
+				if active {
+					attrs = append(attrs, style.Background(colors(t).tint), style.TextColor(style.Palette.Accent))
+				} else {
+					attrs = append(attrs, style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)))
+				}
+				b := ui.Box().Key(key).Style(attrs...).Role(ui.RoleButton)
+				b.Children(func() { ui.Text(label).Style(style.FontSize(fsSmall)) })
+				b.OnClick(func() {
+					onClick()
+					a.markDirty()
+				})
 			}
 			consoleLabel := m.WebDrawerConsole()
 			if wd.dev.errCount > 0 {
 				consoleLabel += " (" + strconv.Itoa(wd.dev.errCount) + ")"
 			}
-			if tabChip("wdev-tab-console", consoleLabel, wd.dev.tab == webDevTabConsole) {
+			tabChip("wdev-tab-console", consoleLabel, wd.dev.tab == webDevTabConsole, func() {
 				wd.dev.tab = webDevTabConsole
-			}
-			if tabChip("wdev-tab-elem", m.WebDrawerElement(), wd.dev.tab == webDevTabElement) {
+			})
+			tabChip("wdev-tab-elem", m.WebDrawerElement(), wd.dev.tab == webDevTabElement, func() {
 				wd.dev.tab = webDevTabElement
-			}
+			})
 			canInspect := wd.hasCommittedOnce && wd.failed == "" && !wd.crashed
-			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
 			pickBtn := iconButton(iconLocate, a.withKey(m.WebInspectPick(), "webInspect"))
 			if !canInspect && !wd.dev.picking {
-				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 				pickBtn.Style(ui.LiveOpacity(0.35))
 			}
 			if wd.dev.picking {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				pickBtn.Background(soft(t, style.Palette.Accent))
+				pickBtn.Style(style.Background(soft(t, style.Palette.Accent)))
 			}
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if pickBtn.Clicked() && (canInspect || wd.dev.picking) {
-				a.toggleWebInspect(wd)
-			}
+			pickBtn.OnClick(func() {
+				if canInspect || wd.dev.picking {
+					a.toggleWebInspect(wd)
+					a.markDirty()
+				}
+			})
 			ui.Box().Style(style.Grow(1))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if wd.dev.sentNotice != "" && time.Since(wd.dev.sentNoticeAt) < 3*time.Second {
-				// TODO(mygo 1.0): .TextColor(colors(t).sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(wd.dev.sentNotice).Style(style.FontSize(fsSmall), style.TextColor(colors(t).sage), style.NoShrink(true))
 			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if wd.dev.tab == webDevTabConsole {
-				if toggleChip(m.WebDrawerErrorsOnly(), m.WebDrawerErrorsOnly(), wd.dev.errorsOnly) {
+				toggleChip(m.WebDrawerErrorsOnly(), m.WebDrawerErrorsOnly(), wd.dev.errorsOnly).OnClick(func() {
 					wd.dev.errorsOnly = !wd.dev.errorsOnly
-				}
+					a.markDirty()
+				})
 				if canSend && wd.dev.errCount > 0 {
 					tip := m.WebSendNoTerm()
 					if target != nil {
 						tip = m.WebSendToTermTip(target.label)
 					}
-					// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					btn := ui.Box().Key("wdev-send-errs").Style(style.Height(sz(22)), style.Padding(0, 8), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(colors(t).tint)).Role(ui.RoleButton).Tooltip(tip)
 					if target == nil {
-						// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 						btn.Style(ui.LiveOpacity(0.45))
 					}
 					btn.Children(func() {
 						ui.Text(m.WebSendAllErrors()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent))
 					})
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if btn.Clicked() && target != nil {
-						a.sendWebContextToTerminal(w, wd, formatErrorsForAgent(wd.url, wd.dev.logs, wd.dev.failedNet), nil)
-					}
+					btn.OnClick(func() {
+						if target != nil {
+							a.sendWebContextToTerminal(w, wd, formatErrorsForAgent(wd.url, wd.dev.logs, wd.dev.failedNet), nil)
+							a.markDirty()
+						}
+					})
 				}
-				// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
 				iconButton(iconTrash, m.WebDrawerClear()).OnClick(func() {
 					a.clearWebDevLogs(wd)
+					a.markDirty()
 				})
 			}
-			// TODO(mygo 1.0): this handler changes wd.dev.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
 			iconButton(iconClose, m.CommonClose()).OnClick(func() {
 				wd.dev.open = false
 				a.stopWebInspect(wd)
+				a.markDirty()
 			})
 		})
 
@@ -977,21 +977,43 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
 
 		// 拖拽顶边调抽屉高度，松手持久化到 ui.json。
 		grip := ui.Box().Key("web-dev-grip").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(-3), style.Height(6), style.Cursor(style.CursorResizeNS))
-		// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
-		if _, dy, held := grip.Dragged(); held {
-			a.state.WebDrawerHeight = a.webDrawerHeight(availH) - dy
-			wd.dev.resizing = true
-		} else if wd.dev.resizing {
-			wd.dev.resizing = false
-			a.saveState()
-		}
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if grip.Hovered() || wd.dev.resizing {
-			accent := style.Palette.Accent
-			grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-				pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, accent, 0)
-			})
-		}
+		hovered := ui.NewSignal(false)
+		grip.OnHover(func(in bool) {
+			hovered.Set(in)
+			grip.Repaint()
+		})
+		var dragStartY, dragStartH float32
+		grip.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button != 0 {
+					return
+				}
+				dragStartY = ev.Window.Y
+				dragStartH = a.webDrawerHeight(availH)
+				wd.dev.resizing = true
+				grip.Repaint()
+			case ui.PointerMove:
+				if wd.dev.resizing {
+					a.state.WebDrawerHeight = dragStartH - (ev.Window.Y - dragStartY)
+					a.markDirty()
+				}
+			case ui.PointerRelease:
+				if wd.dev.resizing {
+					wd.dev.resizing = false
+					a.saveState()
+					grip.Repaint()
+					a.markDirty()
+				}
+			}
+		})
+		accent := style.Palette.Accent
+		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+			if !hovered.Peek() && !wd.dev.resizing {
+				return
+			}
+			pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, accent, 0)
+		})
 	})
 }
 
@@ -1034,8 +1056,12 @@ func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *
 		})
 		return
 	}
-	ui.ScrollView().Key("wdev-console-scroll").TrackScroll(&wd.dev.scroll).Style(style.Grow(1), style.Padding(4, 8), style.Gap(2)).Children(func() {
+	if wd.dev.scroll == nil {
+		wd.dev.scroll = ui.NewScrollState()
+	}
+	ui.ScrollView().Key("wdev-console-scroll").TrackScroll(wd.dev.scroll).Style(style.Grow(1), style.Padding(4, 8), style.Gap(2)).Children(func() {
 		for _, r := range rows {
+			r := r
 			fg := style.Palette.Text
 			badgeColor := style.Palette.TextMuted
 			if r.isErr {
@@ -1044,12 +1070,16 @@ func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *
 			} else if r.badge == "warn" {
 				badgeColor = colors(t).honey
 			}
-			line := ui.Row().Key("wdev-row-"+strconv.Itoa(r.seq)).Style(style.Padding(4, 6), style.Radius(rSmall), style.Gap(8), style.Align(style.Start))
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if line.Hovered() {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				line.Background(style.Palette.SurfaceHover)
-			}
+			line := ui.Row().Key("wdev-row-"+strconv.Itoa(r.seq)).Style(
+				style.Padding(4, 6),
+				style.Radius(rSmall),
+				style.Gap(8),
+				style.Align(style.Start),
+				style.Background(style.Transparent),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+			)
+			hovered := ui.NewSignal(false)
+			line.OnHover(func(in bool) { hovered.Set(in) })
 			line.Children(func() {
 				ui.Text(r.badge).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(badgeColor), style.NoShrink(true))
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(2)).Children(func() {
@@ -1058,18 +1088,17 @@ func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *
 						ui.Text(r.extra).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted)).Selectable()
 					}
 				})
-				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-				if canSend && target != nil && line.Hovered() {
+				ui.Show(func() bool { return canSend && target != nil && hovered.Get() }, func() {
 					tip := m.WebSendToTermTip(target.label)
-					// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
 					iconButton(iconTerminal, tip).OnClick(func() {
 						payload := fmt.Sprintf("[Web %s] %s\n%s", r.badge, wd.url, r.text)
 						if r.extra != "" {
 							payload += "\n" + r.extra
 						}
 						a.sendWebContextToTerminal(w, wd, payload, nil)
+						a.markDirty()
 					})
-				}
+				})
 			})
 		}
 	})
@@ -1079,7 +1108,6 @@ func (a *app) webDevElementBody(w *workspace, wd *webDoc, canSend bool, target *
 	c := ui.Current()
 	t := c.Theme()
 	m := L()
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if wd.dev.picking {
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(16), style.Gap(6)).Children(func() {
 			ui.Text(m.WebInspectHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
@@ -1087,35 +1115,40 @@ func (a *app) webDevElementBody(w *workspace, wd *webDoc, canSend bool, target *
 		return
 	}
 	info := wd.dev.picked
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if info == nil || !info.Found {
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(16), style.Gap(8)).Children(func() {
 			ui.Text(m.WebInspectEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			canInspect := wd.hasCommittedOnce && wd.failed == "" && !wd.crashed
 			btn := pressable(textButton(m.WebInspectPick()))
 			if !canInspect {
-				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 				btn.Style(ui.LiveOpacity(0.45))
 			}
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if btn.Clicked() && canInspect {
-				a.toggleWebInspect(wd)
-			}
+			btn.OnClick(func() {
+				if canInspect {
+					a.toggleWebInspect(wd)
+					a.markDirty()
+				}
+			})
 		})
 		return
 	}
-	ui.ScrollView().Key("wdev-elem-scroll").TrackScroll(&wd.dev.elemScroll).Style(style.Grow(1), style.Padding(8, 12), style.Gap(8)).Children(func() {
+	if wd.dev.elemScroll == nil {
+		wd.dev.elemScroll = ui.NewScrollState()
+	}
+	ui.ScrollView().Key("wdev-elem-scroll").TrackScroll(wd.dev.elemScroll).Style(style.Grow(1), style.Padding(8, 12), style.Gap(8)).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Text(info.Selector).Style(style.FontSize(fsCode), style.Font(monoFont), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1)).Selectable()
 			ui.Textf("%.0f×%.0f", info.Rect.W, info.Rect.H).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			if info.CanParent {
 				pressable(textButton(m.WebInspectParent())).OnClick(func() {
 					a.stepWebInspect(wd, -1, true)
+					a.markDirty()
 				})
 			}
 			if info.CanChild {
 				pressable(textButton(m.WebInspectChild())).OnClick(func() {
 					a.stepWebInspect(wd, 1, true)
+					a.markDirty()
 				})
 			}
 			if canSend {
@@ -1125,20 +1158,19 @@ func (a *app) webDevElementBody(w *workspace, wd *webDoc, canSend bool, target *
 				}
 				btn := pressable(accentButton(m.WebSendToTerm())).Tooltip(tip)
 				if target == nil {
-					// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 					btn.Style(ui.LiveOpacity(0.45))
 				}
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if btn.Clicked() && target != nil {
-					a.sendWebContextToTerminal(w, wd, formatElementForAgent(wd.url, info), wd.dev.pickedPNG)
-				}
+				btn.OnClick(func() {
+					if target != nil {
+						a.sendWebContextToTerminal(w, wd, formatElementForAgent(wd.url, info), wd.dev.pickedPNG)
+						a.markDirty()
+					}
+				})
 			}
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if info.Source != "" {
 			ui.Text(info.Source).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.Accent)).Selectable()
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(info.Styles) > 0 {
 			keys := make([]string, 0, len(info.Styles))
 			for k := range info.Styles {
@@ -1151,9 +1183,7 @@ func (a *app) webDevElementBody(w *workspace, wd *webDoc, canSend bool, target *
 				}
 			})
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if info.HTML != "" {
-			// TODO(mygo 1.0): .Background(colors(t).code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Padding(8), style.Radius(rRow), style.Background(colors(t).code)).Children(func() {
 				ui.Text(info.HTML).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.Text)).Selectable()
 			})

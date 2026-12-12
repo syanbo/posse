@@ -22,7 +22,6 @@ import (
 	"posse/locales"
 )
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 // 一个技能的文件标签只属于该技能。详情常驻，选中时 path 和 doc 为空。
 type skillReaderView struct {
 	root, path string
@@ -33,14 +32,13 @@ type skillReaderView struct {
 	stripWidth float32
 }
 
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 func (r *skillReaderView) tabScroll(dir string) *ui.ScrollState {
 	if r.scroll == nil {
 		r.scroll = map[string]*ui.ScrollState{}
 	}
 	s := r.scroll[dir]
 	if s == nil {
-		s = &ui.ScrollState{}
+		s = ui.NewScrollState()
 		r.scroll[dir] = s
 	}
 	return s
@@ -321,10 +319,11 @@ func (r *skillReaderView) modeAction(m locales.Messages) (*ui.SVG, string) {
 
 func (a *app) skillDocumentModeButton() {
 	r := &a.skills.reader
-	// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	if icon, label := r.modeAction(L()); icon != nil && iconButton(icon, label).Clicked() {
-		r.doc.preview = !r.doc.preview
+	if icon, label := r.modeAction(L()); icon != nil {
+		iconButton(icon, label).Key("skill-doc-mode").OnClick(func() {
+			r.doc.preview = !r.doc.preview
+			a.markDirty()
+		})
 	}
 }
 
@@ -360,7 +359,6 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 		ui.Text(note).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(cardPad)).Selectable()
 		return
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d.mdPreview() {
 		if d.mdImgs == nil {
 			d.mdImgs = newMDImages(filepath.Dir(d.path), sk.Dir)
@@ -373,17 +371,21 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 				if !ok {
 					return nil
 				}
-				return func() { a.openSkillLink(sk, rel) }
+				return func() {
+					a.openSkillLink(sk, rel)
+					a.markDirty()
+				}
 			}}
 			a.markdownFileView(d, scope, view)
 		})
 		return
 	}
-	d.ed.Font, d.ed.LineHeight, d.ed.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
+	f := a.editorFont()
+	d.ed.Font = editor.Font{Family: f.Family, Size: f.Size, Weight: f.Weight, Italic: f.Italic, Features: f.Features, Antialiased: f.Antialiased}
+	d.ed.LineHeight, d.ed.BoldWeight = a.state.EditorLineHeight, a.editorBoldWeight()
 	d.ed.Bindings = a.editorBindings()
 	d.ed.Theme = editorTheme(c.Theme().Dark)
-	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-	editor.View(c.Key("skill-source:"+d.path), &d.ed).Grow(1).MinWidth(0).MinHeight(0)
+	editor.View(&d.ed).Key("skill-source:"+d.path).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
 }
 
 func skillLinkPath(root, from, link string) (string, bool) {

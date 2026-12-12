@@ -228,20 +228,25 @@ func (a *app) dragPath(row ui.Element, path string) {
 
 // termDrop 让终端区接住从访达和文件栏拖来的文件，把路径贴进终端；拖到上面时画一圈强调色的框。
 func (a *app) termDrop(area ui.Element, v *termView, agent string) {
-	// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
-	_, inner := ui.DragOver[pathDrag](area)
-	// TODO(mygo 1.0): FileDragOver() is gone: use .OnFileDragOver(func(over bool) { … })
-	if (area.FileDragOver() || inner) && v.term != nil && !v.term.ReadOnly() {
-		accent := style.Palette.Accent
-		area.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			p.Border(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, accent, 2, 8)
-		})
-	}
-	// TODO(mygo 1.0): DroppedFiles() is gone: use .OnFileDrop(func(files []string) { … })
-	dropped := area.DroppedFiles()
-	// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if d, ok := ui.Drop[pathDrag](area); ok {
+	fileOver := ui.NewSignal(false)
+	innerOver := ui.NewSignal(false)
+	area.OnFileDragOver(func(over bool) {
+		fileOver.Set(over)
+		area.Repaint()
+	})
+	area.OnDragOver(func(_ pathDrag, over bool) {
+		innerOver.Set(over)
+		area.Repaint()
+	})
+	area.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if (!fileOver.Peek() && !innerOver.Peek()) || v.term == nil || v.term.ReadOnly() {
+			return
+		}
+		p.Border(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, style.Palette.Accent, 2, 8)
+	})
+	area.OnDrop(func(d pathDrag, _ ui.Point) {
+		innerOver.Set(false)
+		area.Repaint()
 		if !a.live(v) || v.term == nil || v.term.ReadOnly() {
 			return
 		}
@@ -250,17 +255,24 @@ func (a *app) termDrop(area ui.Element, v *termView, agent string) {
 				if a.live(v) && v.term != nil && !v.term.ReadOnly() {
 					sendPieces(v.term, dropPieces([]string{path}, agent))
 					a.focusTerm = true
+					a.markDirty()
 				}
 				return nil
 			})
 		} else if d.path != "" && d.hostID == a.viewID {
 			sendPieces(v.term, dropPieces([]string{d.path}, agent))
 			a.focusTerm = true
+			a.markDirty()
 		}
-	}
-	if len(dropped) > 0 {
-		a.pasteFiles(v, dropped, agent)
-	}
+	})
+	area.OnFileDrop(func(dropped []string) {
+		fileOver.Set(false)
+		area.Repaint()
+		if len(dropped) > 0 {
+			a.pasteFiles(v, dropped, agent)
+			a.markDirty()
+		}
+	})
 }
 
 // copiedFiles 是剪贴板里复制的文件：只有文件、或者文本只是这些文件的名字（访达复制文件时的样子）。

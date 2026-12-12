@@ -57,9 +57,9 @@ func (a *app) termFont() terminal.Font {
 		LineHeight: s.TermLineHeight, Antialiased: !s.TermSmooth}
 }
 
-func (a *app) editorFont() ui.Font {
+func (a *app) editorFont() editor.Font {
 	weight, _ := weightsOf(a.state.EditorWeight, 0)
-	return ui.Font{Family: fontStack(a.editorFamily, editorFontFamily), Size: a.editorSize, Weight: weight, Antialiased: !a.state.EditorSmooth}
+	return editor.Font{Family: fontStack(a.editorFamily, editorFontFamily), Size: a.editorSize, Weight: weight, Antialiased: !a.state.EditorSmooth}
 }
 
 // editorBoldWeight 是编辑器里 Markdown 标题、加粗用的字重（editor.State.BoldWeight）。
@@ -183,7 +183,7 @@ func (a *app) loadFonts() ([]ui.FontFamily, map[string]string, bool) {
 			systemFonts.list, systemFonts.labels, systemFonts.done = list, labels, true
 			systemFonts.mu.Unlock()
 			if a.win != nil {
-				a.win.Update(func() {})
+				a.update(func() {})
 			}
 		}()
 	})
@@ -200,13 +200,14 @@ func fontLabel(family string, labels map[string]string) string {
 	return family
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // fontPick 是一个字体选择按钮弹出的列表的状态。
 type fontPick struct {
-	open  bool
-	query string
-	hl    int // 方向键高亮的一行（fontRows 的下标），-1 是打开时还没定位到当前字体
-	list  ui.ListState
+	open        bool
+	query       string
+	hl          int // 方向键高亮的一行（fontRows 的下标），-1 是打开时还没定位到当前字体
+	needScroll  bool
+	scrollAlign style.Alignment
+	scroll      *ui.ScrollState
 }
 
 // fontRow 是字体列表的一行：分组标题（header 不为空）或一个字体，family 为空是"默认"；label 是显示的名字。
@@ -264,30 +265,29 @@ func (a *app) fontPicker(p *fontPick, current, label, fallback, defaultLabel str
 	t := c.Theme()
 	_, labels, _ := a.loadFonts()
 	name := cmp.Or(fontLabel(current, labels), defaultLabel)
-	b := ui.ButtonBase().Style(style.Height(sz(28)), style.Width(240), style.Padding(0, 8, 0, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).Label(label)
-	bg := colors(t).fill
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg = colors(t).wash
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.ButtonBase().Style(
+		style.Height(sz(28)),
+		style.Width(240),
+		style.Padding(0, 8, 0, 12),
+		style.Gap(6),
+		style.Radius(rControl),
+		style.Align(style.Center),
+		style.Background(colors(t).fill),
+		style.Hover(style.Background(colors(t).wash)),
+		hoverColorTransition,
+	).Label(label)
 	b.Children(func() {
-		// TODO(mygo 1.0): .Font(fontStack(current, fallback)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(name).Style(style.FontSize(fsBody), style.Font(fontStack(current, fallback)), style.SingleLine(true), style.Grow(1), style.Shrink(1))
 		ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 	})
-	// TODO(mygo 1.0): this handler changes p.open, p.query, p.hl, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-	pressable(b).OnClick(func() {
-		p.open = !p.open
-		p.query, p.hl = "", -1
+	openSig := ptrSignal(&p.open, func() {
+		a.markDirty()
 	})
-	if !p.open {
-		return
-	}
-	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep p.open in a *ui.Signal and pass it
-	ui.PopoverBase(b, &p.open, func(panel ui.Element) {
+	pressable(b).OnClick(func() {
+		p.query, p.hl = "", -1
+		openSig.Set(!p.open)
+	})
+	ui.PopoverBase(b, openSig, func(panel ui.Element) {
 		floating(panel).Style(style.Width(300), style.Padding(6), style.Gap(4))
 		panel.Children(func() { a.fontList(p, current, fallback, defaultLabel, pick) })
 	})
@@ -300,19 +300,11 @@ func (a *app) fontList(p *fontPick, current, fallback, defaultLabel string, pick
 	c := ui.Current()
 	t, m := c.Theme(), L()
 	all, labels, done := a.loadFonts()
-	// 先画搜索框：它在这一帧就改写 p.query，下面按新的搜索词列出来。最后一个字和回车常落在同一帧，
-	// 按旧词列的话回车会落在分组标题上
-	in := fieldInput(&p.query, m.FontsSearch()).AutoFocus()
 	rows := fontRows(m, all, labels, p.query, defaultLabel)
 	if !done {
 		rows = rows[:min(len(rows), 1)]
 	}
-	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-	switch {
-	case in.Changed():
-		p.hl = 0
-		p.list.ScrollTo(0, style.Start)
-	case p.hl < 0 && done:
+	if p.hl < 0 && done {
 		// 打开时高亮当前的字体，滚到列表中间
 		p.hl = 0
 		for i, r := range rows {
@@ -320,7 +312,8 @@ func (a *app) fontList(p *fontPick, current, fallback, defaultLabel string, pick
 				p.hl = i
 			}
 		}
-		p.list.ScrollTo(p.hl, style.Center)
+		p.needScroll = true
+		p.scrollAlign = style.Center
 	}
 	if done {
 		p.hl = nextFont(rows, min(max(p.hl, 0), max(len(rows)-1, 0)), 1)
@@ -330,26 +323,35 @@ func (a *app) fontList(p *fontPick, current, fallback, defaultLabel string, pick
 		if f != current {
 			pick(f)
 		}
+		a.markDirty()
 	}
 	move := func(d int) {
 		if i := nextFont(rows, p.hl+d, d); i >= 0 && i < len(rows) && rows[i].header == "" {
 			p.hl = i
-			p.list.ScrollIntoView(i)
+			p.needScroll = true
+			p.scrollAlign = 0
+			a.markDirty()
 		}
 	}
-	// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-	// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-	switch {
-	case in.Shortcut(0, ui.KeyDown):
-		move(1)
-	case in.Shortcut(0, ui.KeyUp):
-		move(-1)
-	case in.Shortcut(0, ui.KeyEscape):
+	in := fieldInput(&p.query, m.FontsSearch())
+	in.AutoFocus()
+	in.OnChange(func() {
+		p.hl = 0
+		p.needScroll = true
+		p.scrollAlign = style.Start
+		a.markDirty()
+	})
+	in.OnShortcut(0, ui.KeyDown, func() { move(1) })
+	in.OnShortcut(0, ui.KeyUp, func() { move(-1) })
+	in.OnShortcut(0, ui.KeyEscape, func() {
 		p.open = false
-	case in.Submitted() && p.hl >= 0 && p.hl < len(rows) && rows[p.hl].header == "":
-		choose(rows[p.hl].family)
-	}
-	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		a.markDirty()
+	})
+	in.OnSubmit(func() {
+		if p.hl >= 0 && p.hl < len(rows) && rows[p.hl].header == "" {
+			choose(rows[p.hl].family)
+		}
+	})
 	switch {
 	case !done:
 		ui.Text(m.FontsLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 12))
@@ -360,44 +362,49 @@ func (a *app) fontList(p *fontPick, current, fallback, defaultLabel string, pick
 		return
 	}
 	// 两百多个字体每个都要加载，只画看得见的几行（ui.List）；列表要有确定的高度才能只画看得见的
-	p.list.Key = func(i int) any { return rows[i] }
-	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-	// TODO(mygo 1.0): .Height(min(float32(len(rows))*(fontRowHeight()+2), 320)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.List(&p.list, len(rows), func(i int) {
-		r := rows[i]
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	if p.scroll == nil {
+		p.scroll = ui.NewScrollState()
+	}
+	list := ui.List(rows, func(r fontRow) fontRow { return r }, func(r fontRow, lr ui.ListRow) {
+		i := lr.Index()
 		if r.header != "" {
-			// TODO(mygo 1.0): .Height(fontRowHeight()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Row().Style(style.Height(fontRowHeight()), style.Padding(6, 12, 0, 12), style.Align(style.Center)).Children(func() {
 				ui.Text(r.header).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
 			})
 			return
 		}
 		label := r.label
-		// TODO(mygo 1.0): .Height(fontRowHeight()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		row := ui.Row().Style(style.Height(fontRowHeight()), style.Margin(2, 0, 0, 0), style.Padding(0, 12, 0, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).
-			Role(ui.RoleMenuItem).Label(label)
 		bg := style.Transparent
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if row.Hovered() || i == p.hl {
+		if i == p.hl {
 			bg = colors(t).wash
 		}
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-		row.Background(row.AnimateColor("bg", bg, hover))
+		row := ui.Row().Style(
+			style.Height(fontRowHeight()),
+			style.Margin(2, 0, 0, 0),
+			style.Padding(0, 12, 0, 8),
+			style.Gap(8),
+			style.Radius(rRow),
+			style.Align(style.Center),
+			style.Background(bg),
+			style.Hover(style.Background(colors(t).wash)),
+			hoverColorTransition,
+		).Role(ui.RoleMenuItem).Label(label)
 		row.Children(func() {
 			box := ui.Box().Style(style.Width(14), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if r.family == current {
 				box.Children(func() { ui.Icon(iconCheck).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Accent)) })
 			}
-			// TODO(mygo 1.0): .Font(fontStack(r.family, fallback)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(label).Style(style.FontSize(fsBody), style.Font(fontStack(r.family, fallback)), style.SingleLine(true), style.Grow(1), style.Shrink(1))
 		})
 		row.OnClick(func() {
 			choose(r.family)
 		})
-	}).Style(style.Height(min(float32(len(rows))*(fontRowHeight()+2), 320)), style.NoShrink(true)) // 每行上方留 2
+	}).RowHeight(fontRowHeight()+2).Style(style.Height(min(float32(len(rows))*(fontRowHeight()+2), 320)), style.NoShrink(true)) // 每行上方留 2
+	list.TrackScroll(p.scroll)
+	if p.needScroll && p.hl >= 0 && p.hl < len(rows) {
+		list.ScrollTo(p.hl, p.scrollAlign)
+		p.needScroll = false
+	}
 }
 
 // fontSizeStepper 是字号的"− 13 + 默认"一组按钮。
@@ -466,7 +473,6 @@ func (a *app) termPreviewContent() {
 	lineH := (m.Ascent + m.Descent + m.LineGap) * termLineHeightOf(a.state)
 	base := (lineH-(m.Ascent+m.Descent))/2 + m.Ascent
 	lines := termPreviewLines(L())
-	// TODO(mygo 1.0): .Height(lineH * float32(len(lines))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Box().Style(style.Height(lineH * float32(len(lines)))).Draw(func(p *ui.Painter, r ui.Rect) {
 		for i, line := range lines {
 			x := r.X
@@ -522,8 +528,7 @@ func (a *app) editorPreviewContent() {
 	}
 	a.editorDemo.Font, a.editorDemo.LineHeight, a.editorDemo.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
 	a.editorDemo.Theme = editorTheme(c.Theme().Dark)
-	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-	editor.View(c.Key("editor-preview"), a.editorDemo)
+	editor.View(a.editorDemo).Key("editor-preview")
 }
 
 // editorPreview 是一个只读的真编辑器，高亮、行号、行高都和文件标签里一样。

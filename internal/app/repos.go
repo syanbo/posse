@@ -48,10 +48,31 @@ type repoSet struct {
 	statAt   time.Time // 上次看工作区目录修改时间的时间
 	waiting  []func()  // 等第一次找完再做的事
 	// followDoc、followRepo 是 followRepo 上次看到的当前标签和它的仓库
-	followDoc  *fileDoc
-	followRepo *gitState
-	marks      map[string]byte
-	marksOf    []*gitx.Status // 合并 marks 时各仓库的状态
+	followDoc   *fileDoc
+	followRepo  *gitState
+	marks       map[string]byte
+	marksOf     []*gitx.Status // 合并 marks 时各仓库的状态
+	afterCancel func()
+	afterAt     time.Time
+}
+
+func (rs *repoSet) scheduleAfter(c *ui.Context, d time.Duration, fn func()) {
+	if c == nil {
+		return
+	}
+	at := time.Now().Add(d)
+	if rs.afterCancel != nil && !at.Before(rs.afterAt) {
+		return
+	}
+	if rs.afterCancel != nil {
+		rs.afterCancel()
+	}
+	rs.afterAt = at
+	rs.afterCancel = c.After(d, func() {
+		rs.afterCancel = nil
+		rs.afterAt = time.Time{}
+		fn()
+	})
 }
 
 // newGitStates 给新建的文件标签准备仓库状态：还没找过，v.git 先指向空的。
@@ -350,8 +371,7 @@ func (a *app) pollReposMode(v *filesView, background bool) {
 		if wait := pollEvery - time.Since(rs.scanAt); wait > 0 {
 			scanReady = false
 			if c != nil {
-				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-				c.After(wait)
+				rs.scheduleAfter(c, wait, a.markDirty)
 			}
 		}
 	}
@@ -364,8 +384,7 @@ func (a *app) pollReposMode(v *filesView, background bool) {
 			a.scanRepos(v)
 		}
 		if c != nil {
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(pollEvery)
+			rs.scheduleAfter(c, pollEvery, a.markDirty)
 		}
 		return
 	}
@@ -421,8 +440,7 @@ func (a *app) rescanDueEvery(v *filesView, pollEvery time.Duration) bool {
 		return true
 	} else {
 		if c != nil {
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(min(wait, pollEvery))
+			rs.scheduleAfter(c, min(wait, pollEvery), a.markDirty)
 		}
 	}
 	if a.remoteHost() {
@@ -737,17 +755,40 @@ func (a *app) setSingleRepo(projectID string, single bool) {
 	go r.call("project.set", map[string]any{"project": projectID, "singleRepo": single}, nil, 10*time.Second)
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // changesPage 是改动页自己的状态，多个仓库共用一份：提交信息对所有仓库，提交时各仓库分别提交。
 type changesPage struct {
-	list     ui.ListState
-	tab      int // 0 提交（文件改动），1 储藏（git stash），照 WebStorm 的提交工具窗口
-	stashLst ui.ListState
-	stash    *stashDetailView // 储藏分页当前选中储藏的下方改动视图，nil 表示未展开
-	message  string
-	amend    bool
-	amendMsg string // 勾"修改上一次提交"时自动填进来的信息
-	focusMsg bool   // 下一帧把焦点给提交信息（⌘K）
+	list          *ui.ScrollState
+	listEl        ui.Element
+	tab           int // 0 提交（文件改动），1 储藏（git stash），照 WebStorm 的提交工具窗口
+	stashLst      *ui.ScrollState
+	stashLstEl    ui.Element
+	consoleScroll *ui.ScrollState
+	stash         *stashDetailView // 储藏分页当前选中储藏的下方改动视图，nil 表示未展开
+	message       string
+	amend         bool
+	amendMsg      string // 勾"修改上一次提交"时自动填进来的信息
+	focusMsg      bool   // 下一帧把焦点给提交信息（⌘K）
+}
+
+func (ch *changesPage) ensureList() *ui.ScrollState {
+	if ch.list == nil {
+		ch.list = ui.NewScrollState()
+	}
+	return ch.list
+}
+
+func (ch *changesPage) ensureStashLst() *ui.ScrollState {
+	if ch.stashLst == nil {
+		ch.stashLst = ui.NewScrollState()
+	}
+	return ch.stashLst
+}
+
+func (ch *changesPage) ensureConsoleScroll() *ui.ScrollState {
+	if ch.consoleScroll == nil {
+		ch.consoleScroll = ui.NewScrollState()
+	}
+	return ch.consoleScroll
 }
 
 func (ch *changesPage) cancelStashRead() {
@@ -804,13 +845,17 @@ func (a *app) repoPicker(v *filesView) {
 	}
 	t := c.Theme()
 	name := v.repoName(v.git)
-	b := ui.Row().Key("repo-picker").Style(s.Height(sz(26)), s.Padding(0, 6, 0, 8), s.Gap(4), s.Radius(rRow), s.Align(s.Center), s.Shrink(1)).
-		Role(ui.RoleButton).Label(L().GitRepoPickerLabel(name))
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		b.Background(colors(t).wash)
-	}
+	b := ui.Row().Key("repo-picker").Style(
+		s.Height(sz(26)),
+		s.Padding(0, 6, 0, 8),
+		s.Gap(4),
+		s.Radius(rRow),
+		s.Align(s.Center),
+		s.Shrink(1),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(colors(t).wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(L().GitRepoPickerLabel(name))
 	b.Children(func() {
 		dirGlyph(filepath.Base(v.git.repo), fsBody)
 		ui.Text(name).Style(s.FontSize(fsSmall), s.SingleLine(true), s.Shrink(1))
@@ -820,6 +865,7 @@ func (a *app) repoPicker(v *filesView) {
 		for _, g := range v.repos.list {
 			if m.Item(v.repoName(g)).Checked(g == v.git).Chosen() {
 				a.useRepo(v, g)
+				a.markDirty()
 			}
 		}
 	})

@@ -24,7 +24,9 @@ func (a *app) logRefs(v *filesView, d *fileDoc) {
 		ld.refsOpen = map[string]bool{"local": true, "repos": true}
 	}
 	ui.Box().Style(style.Height(sz(40)), style.NoShrink(true), style.Padding(0, 8), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-		fieldInput(&ld.refQuery, L().LogFilterRefs())
+		in := fieldInput(&ld.refQuery, L().LogFilterRefs())
+		in.Element.Key("log-ref-filter")
+		in.OnChange(a.markDirty)
 	})
 	query := strings.ToLower(strings.TrimSpace(ld.refQuery))
 	match := func(name string) bool { return query == "" || strings.Contains(strings.ToLower(name), query) }
@@ -126,35 +128,39 @@ func (a *app) logRefs(v *filesView, d *fileDoc) {
 			ref("t:"+tag, tag, L().LogTag(tag), 1, gi, "refs/tags/"+tag, nil)
 		}
 	}
-	list := &ld.refList
-	list.Key = func(i int) any { return items[i].key }
-	ui.List(list, len(items), func(i int) {
-		it := items[i]
+	var list *ui.ListElement[refItem, string]
+	list = ui.List(items, func(it refItem) string { return it.key }, func(it refItem, _ ui.ListRow) {
 		cursor := it.key == ld.refCursor && list.FocusWithin()
 		if it.group != "" {
-			if a.refGroupAt(it, cursor) {
+			a.refGroupAt(it, cursor, func() {
 				ld.toggleGroup(it)
 				ld.refCursor = it.key
 				list.Focus()
-			}
+				a.markDirty()
+			})
 			return
 		}
 		if it.repo != nil {
-			if ok, _ := a.refRow(it, it.repo.repo == ld.root, cursor); ok {
+			a.refRow(it, it.repo.repo == ld.root, cursor, func(_ bool) {
 				a.useRepo(v, it.repo)
 				ld.refCursor = it.key
 				list.Focus()
-			}
+				a.markDirty()
+			})
 			return
 		}
-		if ok, add := a.refRow(it, picked(it.ref), cursor); ok {
+		a.refRow(it, picked(it.ref), cursor, func(add bool) {
 			pick(it.ref, add)
 			ld.refCursor = it.key
 			// 行是按钮、不拿焦点；焦点给列表，方向键才能接着用
 			list.Focus()
-		}
+			a.markDirty()
+		})
 	}).Style(style.Grow(1), style.Padding(0, 6, 12, 6))
-	a.refKeys(v, d, items)
+	list.Focusable()
+	list.TrackScroll(ld.ensureRefList())
+	ld.refListEl = list.Element
+	a.refKeys(v, d, list, items)
 }
 
 // refItem 是分支树的一行：组（group 非空）或一个分支、标签。
@@ -182,13 +188,15 @@ func (ld *logDoc) toggleGroup(it refItem) {
 
 // refKeys 是分支树的方向键，照 WebStorm 的树：↑↓ 换行，停在分支、标签上就只看它的提交；
 // → 展开组、在展开的组上进到第一项、在分支上到右边的提交列表；← 收起组、回到上一层组；回车在组上展开或收起，在分支上和单击一样：只看它，已经只看它时回到全部分支。
-func (a *app) refKeys(v *filesView, d *fileDoc, items []refItem) {
+func (a *app) refKeys(v *filesView, d *fileDoc, list *ui.ListElement[refItem, string], items []refItem) {
 	ld := d.log
-	list := &ld.refList
-	cur := slices.IndexFunc(items, func(it refItem) bool { return it.key == ld.refCursor })
-	if cur < 0 && len(ld.filter.Branches) > 0 {
-		// 还没用键盘走过（比如从提交列表按 ← 过来）：从正在看的那个分支起步
-		cur = slices.IndexFunc(items, func(it refItem) bool { return it.ref == ld.filter.Branches[0] })
+	curIdx := func() int {
+		cur := slices.IndexFunc(items, func(it refItem) bool { return it.key == ld.refCursor })
+		if cur < 0 && len(ld.filter.Branches) > 0 {
+			// 还没用键盘走过（比如从提交列表按 ← 过来）：从正在看的那个分支起步
+			cur = slices.IndexFunc(items, func(it refItem) bool { return it.ref == ld.filter.Branches[0] })
+		}
+		return cur
 	}
 	move := func(j int) {
 		if j < 0 || j >= len(items) {
@@ -196,55 +204,73 @@ func (a *app) refKeys(v *filesView, d *fileDoc, items []refItem) {
 		}
 		it := items[j]
 		ld.refCursor = it.key
-		list.ScrollIntoView(j)
+		list.ScrollTo(j, 0)
 		// 和分支一样，走到仓库上就换过去
 		if it.repo != nil && it.repo.repo != ld.root {
 			a.useRepo(v, it.repo)
+			a.markDirty()
 			return
 		}
 		if it.ref != "" && !(len(ld.filter.Branches) == 1 && ld.filter.Branches[0] == it.ref) {
 			ld.filter.Branches, ld.head = []string{it.ref}, false
 			a.loadLog(v, d, false)
 		}
+		a.markDirty()
 	}
-	switch {
-	case list.Shortcut(0, ui.KeyDown):
-		move(cur + 1)
-	case list.Shortcut(0, ui.KeyUp):
-		move(max(cur-1, 0))
-	case cur >= 0 && list.Shortcut(0, ui.KeyRight):
+	list.OnShortcut(0, ui.KeyDown, func() { move(curIdx() + 1) })
+	list.OnShortcut(0, ui.KeyUp, func() { move(max(curIdx()-1, 0)) })
+	list.OnShortcut(0, ui.KeyRight, func() {
+		cur := curIdx()
+		if cur < 0 {
+			return
+		}
 		it := items[cur]
 		switch {
 		case it.group != "" && !it.open:
 			ld.refsOpen[it.group] = true
+			a.markDirty()
 		case it.group != "":
 			if cur+1 < len(items) && items[cur+1].parent == cur {
 				move(cur + 1)
 			}
 		default:
 			ld.focusList = true
+			a.markDirty()
 		}
-	case cur >= 0 && list.Shortcut(0, ui.KeyLeft):
+	})
+	list.OnShortcut(0, ui.KeyLeft, func() {
+		cur := curIdx()
+		if cur < 0 {
+			return
+		}
 		it := items[cur]
 		switch {
 		// 筛选时各组都展开、收不起来，只回到上一层
 		case it.group != "" && it.open && !it.fixed:
 			ld.toggleGroup(it)
+			a.markDirty()
 		case it.parent >= 0:
 			ld.refCursor = items[it.parent].key
-			list.ScrollIntoView(it.parent)
+			list.ScrollTo(it.parent, 0)
+			a.markDirty()
 		}
-	// 收不起来的组上回车什么也不做，不接这个键
-	case cur >= 0 && !items[cur].fixed && list.Shortcut(0, ui.KeyEnter):
+	})
+	list.OnShortcut(0, ui.KeyEnter, func() {
+		cur := curIdx()
+		if cur < 0 || items[cur].fixed {
+			return
+		}
 		it := items[cur]
 		if it.group != "" {
 			ld.toggleGroup(it)
-			break
+			a.markDirty()
+			return
 		}
 		ld.refCursor = it.key
 		if it.repo != nil {
 			a.useRepo(v, it.repo)
-			break
+			a.markDirty()
+			return
 		}
 		if len(ld.filter.Branches) == 1 && ld.filter.Branches[0] == it.ref {
 			ld.filter.Branches, ld.head = nil, false
@@ -252,7 +278,8 @@ func (a *app) refKeys(v *filesView, d *fileDoc, items []refItem) {
 			ld.filter.Branches, ld.head = []string{it.ref}, false
 		}
 		a.loadLog(v, d, false)
-	}
+		a.markDirty()
+	})
 }
 
 // branchRef 是日志按分支筛选用的完整引用名：分支和标签同名时 git 会取标签。
@@ -283,9 +310,8 @@ func refMark(b gitx.Branch) func() {
 	}
 }
 
-// refGroupAt 是可以展开的一组，返回这一帧是否点了它；cursor 是键盘停在这一行。
-func (a *app) refGroupAt(it refItem, cursor bool) bool {
-	// TODO(mygo 1.0): .Padding(4 + float32(it.indent)*treeIndent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+// refGroupAt 是可以展开的一组；cursor 是键盘停在这一行。
+func (a *app) refGroupAt(it refItem, cursor bool, onClick func()) {
 	row := ui.Row().Key(it.key).Style(style.Height(sz(26)), style.Margin(2, 0, 0, 0), style.Padding(0, 8, 0, 4+float32(it.indent)*treeIndent), style.Gap(4), style.Radius(rRow), style.Align(style.Center)).
 		Role(ui.RoleButton).Label(it.label)
 	selectedBg(row, cursor)
@@ -300,13 +326,11 @@ func (a *app) refGroupAt(it refItem, cursor bool) bool {
 			ui.Text(strconv.Itoa(it.n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		}
 	})
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	return row.Clicked()
+	row.OnClick(onClick)
 }
 
-// refRow 是一个分支或标签，返回这一帧是否点了它；it.name 是读屏念的名字，带上种类免得和别处同名。
-func (a *app) refRow(it refItem, selected, cursor bool) (clicked, add bool) {
-	// TODO(mygo 1.0): .Padding(20 + float32(it.indent)*treeIndent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+// refRow 是一个分支或标签；it.name 是读屏念的名字，带上种类免得和别处同名。
+func (a *app) refRow(it refItem, selected, cursor bool, onClick func(add bool)) {
 	row := ui.Row().Key(it.key).Style(style.Height(sz(26)), style.Margin(2, 0, 0, 0), style.Padding(0, 8, 0, 20+float32(it.indent)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).
 		Role(ui.RoleButton).Label(it.name).Tooltip(it.label)
 	selectedBg(row, selected || cursor)
@@ -316,10 +340,7 @@ func (a *app) refRow(it refItem, selected, cursor bool) (clicked, add bool) {
 			it.mark()
 		}
 	})
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	if !row.Clicked() {
-		return false, false
-	}
-	// TODO(mygo 1.0): ClickModifiers is gone: in the element's .OnClick, ui.Current().Modifiers() returns the keys its click was made with
-	return true, row.ClickModifiers()&ui.Cmd != 0
+	row.OnClick(func() {
+		onClick(ui.Current().Modifiers()&ui.Cmd != 0)
+	})
 }

@@ -25,15 +25,15 @@ type mdLiveWideTableHit struct {
 	maxX     float32
 }
 
-// TODO(mygo 1.0): ui.Ref is gone: a ui.Element lasts as long as the element; keep it with .Ref(&el)
 // mdLiveView 保存单个文件标签页的 Markdown 实时编辑视图状态。
 type mdLiveView struct {
 	lines      ui.TextLines
-	ref        ui.Ref
+	ref        ui.Element
 	boxW       float32 // 缓存最近一次有效容器宽，切回标签首帧即对齐版心与滚动位置
 	checkboxes []mdLiveCheckboxHit
 	wideTables []mdLiveWideTableHit
 	// 鼠标按下期间冻结展开状态，避免 PointerDown 瞬间展开语法把文字推偏、造成误选或丢失复选框命中区。
+	pressed   bool
 	idleFocus bool
 	idleSel   [2]int
 	// 查找命中（复用 docFind）：当前文档所有命中区间 [start, end)（rune 偏移）。

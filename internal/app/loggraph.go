@@ -370,11 +370,8 @@ func (a *app) graphCell(v *filesView, d *fileDoc, i int) ui.Element {
 	m := graphSizes()
 	t := c.Theme()
 	g := ld.graph
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if g == nil || i >= len(g.rows) {
 		// 没有提交图（按作者、文字筛选）时只画点
-		// TODO(mygo 1.0): .Width(m.elem + m.gap) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Height(m.rowH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		return ui.Box().Style(style.Width(m.elem+m.gap), style.Height(m.rowH), style.NoShrink(true)).Draw(func(p *ui.Painter, rect ui.Rect) {
 			cx, cy := rect.X+m.elem/2, rect.Y+m.rowH/2
 			p.Fill(ui.Rect{X: cx - m.radius, Y: cy - m.radius, W: 2 * m.radius, H: 2 * m.radius}, laneColor(t, 0), m.radius)
@@ -384,17 +381,14 @@ func (a *app) graphCell(v *filesView, d *fileDoc, i int) ui.Element {
 	ci := ld.commits[i]
 	head := strings.HasPrefix(ci.Refs, "HEAD") || strings.Contains(ci.Refs, ", HEAD")
 	// 窗口窄时图和标题一起让，放不下的线裁掉（WebStorm 的图只在提交那一列里画），作者、时间列不被挤走；提交点总在
-	// TODO(mygo 1.0): .Width(g.widthPx(i)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .MinWidth(min(g.widthPx(i), float32(r.node+1)*m.elem+m.gap)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MinWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Height(m.rowH) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	box := ui.Box().Key("graph").Style(style.Width(g.widthPx(i)), style.MinWidth(min(g.widthPx(i), float32(r.node+1)*m.elem+m.gap)), style.Height(m.rowH), style.Shrink(1), style.Overflow(style.Clip))
 	hot := -1 // 悬停的箭头线
 	box.Children(func() {
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for n, l := range r.lines {
 			if !l.terminal {
 				continue
 			}
+			idx := n
 			x := float32(l.from)*m.elem + m.elem/2
 			y := float32(0)
 			if l.down {
@@ -406,15 +400,18 @@ func (a *app) graphCell(v *filesView, d *fileDoc, i int) ui.Element {
 				tc := ld.commits[k]
 				tip = L().LogGraphJumpTo(shortSubject(tc.Subject), tc.Author, commitStamp(L(), tc.Time))
 			}
-			// TODO(mygo 1.0): .Left(x - m.elem/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Size(m.elem) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			hit := ui.Box().Key(n).Style(style.Position(style.Absolute), style.Left(x-m.elem/2), style.Top(y), style.Width(m.elem), style.Height(m.rowH/2)).Role(ui.RoleButton).Label(tip).Tooltip(tip)
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if hit.Hovered() {
-				hot = n
-			}
+			hit := ui.Box().Key(idx).Style(style.Position(style.Absolute), style.Left(x-m.elem/2), style.Top(y), style.Width(m.elem), style.Height(m.rowH/2)).Role(ui.RoleButton).Label(tip).Tooltip(tip)
+			hit.OnHover(func(in bool) {
+				if in {
+					hot = idx
+				} else if hot == idx {
+					hot = -1
+				}
+				box.Repaint()
+			})
 			hit.OnClick(func() {
 				a.jumpToCommit(v, d, target)
+				a.markDirty()
 			})
 		}
 	})
@@ -517,7 +514,7 @@ func (a *app) jumpToCommit(v *filesView, d *fileDoc, hash string) {
 	if k := slices.IndexFunc(ld.commits, func(x gitx.CommitInfo) bool { return x.Hash == hash }); k >= 0 {
 		ld.jump = ""
 		a.selectCommit(ld.root, &ld.commit, ld.commits[k])
-		ld.list.ScrollTo(k, style.Center)
+		ld.scrollPending, ld.scrollTarget = true, k
 		ld.focusList = true
 		return
 	}

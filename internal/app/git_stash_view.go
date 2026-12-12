@@ -14,7 +14,6 @@ import (
 	"posse/internal/rpc"
 )
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // stashDetailView 是储藏分页下方展开的选中储藏改动清单（照 IDEA Stash 面板）：
 // 列出该储藏里的已跟踪改动和未跟踪文件（stash^3），点文件在 diff 标签对比。
 type stashDetailView struct {
@@ -32,7 +31,15 @@ type stashDetailView struct {
 	untrackedFolded map[string]bool
 	untrackedClosed bool
 	focusFiles      bool // 回车后在下栏列表本帧建好时再交焦点
-	list            ui.ListState
+	list            *ui.ScrollState
+	listEl          ui.Element
+}
+
+func (sd *stashDetailView) ensureList() *ui.ScrollState {
+	if sd.list == nil {
+		sd.list = ui.NewScrollState()
+	}
+	return sd.list
 }
 
 func (sd *stashDetailView) totalFiles() int {
@@ -282,28 +289,54 @@ func (a *app) stashSplit() float32 {
 }
 
 // stashGrip 是储藏列表与下方改动面板之间的分隔条，上下拖调比例，松手写 ui.json。
-func (a *app) stashGrip(total float32) {
-	c := ui.Current()
-	t := c.Theme()
+func (a *app) stashGrip(panes ui.Element, splitSig *ui.Signal[float32]) {
 	a.stashGripDrawn = true
 	const gripH = 5
 	grip := ui.Box().Key("stash-grip").Style(style.Height(gripH), style.NoShrink(true), style.Cursor(style.CursorResizeNS))
-	// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
-	if _, dy, held := grip.Dragged(); held && total > gripH {
-		room := total - gripH
-		least := min((sz(30)+sz(28)+8)/room, 0.5)
-		a.state.StashSplit = min(max(a.stashSplit()+dy/room, least), 1-least)
-		a.resizingStash = true
-	} else if a.resizingStash && !held {
-		a.resizingStash = false
-		a.saveState()
-	}
-	line, h := colors(t).line, float32(hairline)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if grip.Hovered() || a.resizingStash {
-		line, h = style.Palette.Accent, 2
-	}
+	var dragHeld, gripHot bool
+	var dragLastY float32
+	grip.OnHover(func(in bool) {
+		gripHot = in
+		grip.Repaint()
+	})
+	grip.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				dragHeld = true
+				dragLastY = ev.Window.Y
+				a.resizingStash = true
+				grip.Repaint()
+			}
+		case ui.PointerMove:
+			if dragHeld {
+				dy := ev.Window.Y - dragLastY
+				dragLastY = ev.Window.Y
+				total := panes.Bounds().H
+				if dy != 0 && total > gripH {
+					room := total - gripH
+					least := min((sz(30)+sz(28)+8)/room, 0.5)
+					s := min(max(a.stashSplit()+dy/room, least), 1-least)
+					a.state.StashSplit = s
+					splitSig.Set(s)
+				}
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if dragHeld {
+				dragHeld = false
+				if a.resizingStash {
+					a.resizingStash = false
+					a.saveState()
+				}
+				grip.Repaint()
+			}
+		}
+	})
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		line, h := colors(pt.Theme()).line, float32(hairline)
+		if gripHot || a.resizingStash {
+			line, h = pt.Theme().Accent, 2
+		}
 		pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-h)/2, W: r.W, H: h}, line, 0)
 	})
 }
@@ -350,83 +383,81 @@ func (a *app) stashTabView(w *workspace, v *filesView, g *gitState, stashes []ch
 		}
 	}
 	sd := ch.stash
+	splitSig := ui.NewSignal(a.stashSplit())
 	panes := ui.Column().Key("stash-panes").Style(style.Grow(1), style.Shrink(1))
 	panes.Children(func() {
 		top := ui.Column().Key("stash-top").Style(style.Shrink(1))
 		if sd != nil {
-			// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-			top.Height(0).Grow(a.stashSplit())
+			top.Style(style.Height(0), style.Grow(splitSig.Get))
 		} else {
-			// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-			top.Grow(1)
+			top.Style(style.Grow(1))
 		}
 		top.Children(func() {
-			ch.stashLst.Key = func(i int) any {
-				r := stashes[i]
-				return [2]any{r.g.repo, r.stash.Hash + ":" + r.stash.Ref}
-			}
-			// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-			ui.List(&ch.stashLst, len(stashes), func(i int) { a.stashRow(v, g, stashes[i].stash) }).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
-			a.stashListKeys(w, v, g, stashes)
+			list := ui.List(stashes, func(r changeRow) [2]string {
+				return [2]string{r.g.repo, r.stash.Hash + ":" + r.stash.Ref}
+			}, func(r changeRow, _ ui.ListRow) {
+				a.stashRow(v, g, r.stash)
+			}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
+			list.Focusable()
+			list.TrackScroll(ch.ensureStashLst())
+			ch.stashLstEl = list.Element
+			a.stashListKeys(w, v, g, list, stashes)
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if sd != nil {
-			a.stashGrip(panes.Bounds().H)
-			// TODO(mygo 1.0): .Grow(1 - a.stashSplit()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Grow(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Column().Key("stash-detail").Style(style.Height(0), style.Grow(1-a.stashSplit()), style.Shrink(1)).Children(func() {
+			a.stashGrip(panes, splitSig)
+			ui.Column().Key("stash-detail").Style(style.Height(0), style.Grow(func() float32 { return 1 - splitSig.Get() }), style.Shrink(1)).Children(func() {
 				a.stashDetailPane(w, v, g, sd)
 			})
 		}
 	})
 }
 
-func (a *app) stashListKeys(w *workspace, v *filesView, g *gitState, stashes []changeRow) {
-	list := &v.ch.stashLst
+func (a *app) stashListKeys(w *workspace, v *filesView, g *gitState, list *ui.ListElement[changeRow, [2]string], stashes []changeRow) {
 	if len(stashes) == 0 {
 		return
 	}
-	cur := -1
-	if v.ch.stash != nil {
-		if idx, ok := matchSelectedStash(stashes, v.ch.stash.stash); ok {
-			cur = idx
+	curIdx := func() int {
+		if v.ch.stash != nil {
+			if idx, ok := matchSelectedStash(stashes, v.ch.stash.stash); ok {
+				return idx
+			}
+		}
+		return -1
+	}
+	step := func(delta int) {
+		cur := curIdx()
+		j := cur + delta
+		if cur < 0 {
+			j = 0
+		}
+		if j >= 0 && j < len(stashes) {
+			a.selectStash(v, g, stashes[j].stash)
+			list.ScrollTo(j, 0)
+			list.Focus()
+			a.markDirty()
 		}
 	}
-	step := 0
-	switch {
-	case list.Shortcut(0, ui.KeyDown):
-		step = 1
-	case list.Shortcut(0, ui.KeyUp):
-		step = -1
-	case list.Shortcut(0, ui.KeyEscape):
+	list.OnShortcut(0, ui.KeyDown, func() { step(1) })
+	list.OnShortcut(0, ui.KeyUp, func() { step(-1) })
+	list.OnShortcut(0, ui.KeyEscape, func() {
 		if v.ch.stash != nil {
 			v.ch.clearStash()
+			a.markDirty()
 		}
-		return
-	case list.Shortcut(0, ui.KeyEnter):
+	})
+	list.OnShortcut(0, ui.KeyEnter, func() {
 		if sd := v.ch.stash; sd != nil && sd.loaded {
 			if specs := sd.diffSpecs(); len(specs) > 0 {
 				a.openDiff(w, specs[0], specs, true)
 				// 下方文件列表在本帧后面才构建，延到建完后消费焦点请求
 				sd.focusFiles = true
+				a.markDirty()
 			}
-		} else if cur >= 0 {
+		} else if cur := curIdx(); cur >= 0 {
 			a.selectStash(v, g, stashes[cur].stash)
+			a.markDirty()
 		}
-		return
-	}
-	if step == 0 {
-		return
-	}
-	j := cur + step
-	if cur < 0 {
-		j = 0
-	}
-	if j >= 0 && j < len(stashes) {
-		a.selectStash(v, g, stashes[j].stash)
-		list.ScrollIntoView(j)
-		list.Focus()
-	}
+	})
 }
 
 func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stashDetailView) {
@@ -437,14 +468,12 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 
 	ui.Row().Key("stash-detail-bar").Style(style.Height(sz(30)), style.NoShrink(true), style.Padding(0, 6, 0, 12), style.Gap(4), style.Align(style.Center)).Children(func() {
 		ui.Text(stashTitle(sd.stash.Message)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1)).Tooltip(sd.stash.Message)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if sd.loaded {
 			ui.Text(fmt.Sprint(sd.totalFiles())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		}
 		ui.Spacer()
 		if sd.loaded && len(specs) > 0 {
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-			pressable(iconButtonSized(iconDiff, lm.GitShowDiff(), compactBox(), smallIcon())).OnClick(func() {
+			pressable(iconButtonSized(iconDiff, lm.GitShowDiff(), compactBox(), smallIcon())).Key("stash-diff").OnClick(func() {
 				idx := 0
 				if v.cur != nil {
 					if i := slices.IndexFunc(specs, func(s diffSpec) bool { return v.cur.path == diffKey(s.abs(), s) }); i >= 0 {
@@ -452,19 +481,17 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 					}
 				}
 				a.openDiff(w, specs[idx], specs, true)
+				a.markDirty()
 			})
 		}
 		if sd.loaded && canToggleTree {
-			// TODO(mygo 1.0): this handler changes sd.untrackedClosed, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-			pressable(iconButtonSized(iconDown, lm.GitExpandAll(), compactBox(), smallIcon())).OnClick(func() {
+			pressable(iconButtonSized(iconDown, lm.GitExpandAll(), compactBox(), smallIcon())).Key("stash-expand").OnClick(func() {
 				clear(sd.folded)
 				clear(sd.untrackedFolded)
 				sd.untrackedClosed = false
+				a.markDirty()
 			})
-			// TODO(mygo 1.0): this handler changes sd.folded, sd.untrackedFolded, sd.folded[d], sd.untrackedFolded[d], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-			pressable(iconButtonSized(iconUp, lm.GitCollapseAll(), compactBox(), smallIcon())).OnClick(func() {
+			pressable(iconButtonSized(iconUp, lm.GitCollapseAll(), compactBox(), smallIcon())).Key("stash-collapse").OnClick(func() {
 				if sd.folded == nil {
 					sd.folded = map[string]bool{}
 				}
@@ -480,23 +507,25 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 				if len(sd.tracked) > 0 && len(sd.untracked) > 0 {
 					sd.untrackedClosed = true
 				}
+				a.markDirty()
 			})
 		}
-		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-		pressable(iconButtonSized(iconClose, lm.CommonClose(), compactBox(), smallIcon())).OnClick(func() {
+		pressable(iconButtonSized(iconClose, lm.CommonClose(), compactBox(), smallIcon())).Key("stash-close").OnClick(func() {
 			v.ch.clearStash()
+			a.markDirty()
 		})
 	})
 
-	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case sd.err != "":
 		ui.Column().Style(style.Padding(8, 12), style.Gap(6)).Children(func() {
 			ui.Text(sd.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if !sd.loading && pressable(textButton(lm.CommonRefresh())).Clicked() {
-				sd.err = ""
-				a.selectStash(v, g, sd.stash)
+			if !sd.loading {
+				pressable(textButton(lm.CommonRefresh())).OnClick(func() {
+					sd.err = ""
+					a.selectStash(v, g, sd.stash)
+					a.markDirty()
+				})
 			}
 		})
 		return
@@ -509,18 +538,19 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 	}
 
 	rows := stashDisplayRows(sd)
-	sd.list.Key = func(i int) any {
-		r := rows[i]
+	list := ui.List(rows, func(r stashDisplayRow) [3]any {
 		return [3]any{r.kind, r.untracked, r.path}
-	}
-	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-	ui.List(&sd.list, len(rows), func(i int) {
-		a.stashDetailRow(w, v, g, sd, rows[i], specs)
+	}, func(r stashDisplayRow, _ ui.ListRow) {
+		a.stashDetailRow(w, v, g, sd, r, specs)
 	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
-	if sd.focusFiles && sd.list.Focus() {
+	list.Focusable()
+	list.TrackScroll(sd.ensureList())
+	sd.listEl = list.Element
+	if sd.focusFiles {
+		list.Focus()
 		sd.focusFiles = false
 	}
-	a.stashFilesKeys(w, v, sd, rows, specs)
+	a.stashFilesKeys(w, v, list, rows, specs)
 }
 
 func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashDetailView, r stashDisplayRow, specs []diffSpec) {
@@ -537,17 +567,19 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 				turn = 0
 			}
 			ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-				chev := ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-				// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.NewAnimated) or animate the element's style with ui.Animate(…) (see docs/ui/migration.md#animation)
-				chev.Rotate(chev.AnimateWith("turn", turn, 150*time.Millisecond, ui.EaseOut))
+				ui.Icon(iconChevron).Style(
+					style.FontSize(fsSmall),
+					style.TextColor(style.Palette.TextMuted),
+					style.Rotate(turn),
+					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
+				)
 			})
 			ui.Text(title).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 			ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		})
-		// TODO(mygo 1.0): this handler changes sd.untrackedClosed, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		row.OnClick(func() {
 			sd.untrackedClosed = !sd.untrackedClosed
+			a.markDirty()
 		})
 		return
 
@@ -556,7 +588,6 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 		if r.untracked {
 			folded = sd.untrackedFolded
 		}
-		// TODO(mygo 1.0): .Padding(4 + float32(r.depth)*treeIndent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		row := ui.Row().Key(fmt.Sprint("dir:", r.untracked, ":", r.path)).Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4+float32(r.depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(r.path)
 		selectedBg(row, false)
 		row.Children(func() {
@@ -565,14 +596,18 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 				turn = 0
 			}
 			ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-				chev := ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				chev.Rotate(chev.AnimateWith("turn", turn, 150*time.Millisecond, ui.EaseOut))
+				ui.Icon(iconChevron).Style(
+					style.FontSize(fsSmall),
+					style.TextColor(style.Palette.TextMuted),
+					style.Rotate(turn),
+					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
+				)
 			})
 			treeDirLabel(r.name, r.count, r.path)
 		})
-		// TODO(mygo 1.0): this handler changes folded[r.path], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		row.OnClick(func() {
 			folded[r.path] = !folded[r.path]
+			a.markDirty()
 		})
 		return
 	}
@@ -581,35 +616,33 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 	spec := specs[r.specIdx]
 	key := diffKey(spec.abs(), spec)
 	selected := v.cur != nil && v.cur.path == key
-	// TODO(mygo 1.0): .Padding(4 + float32(r.depth)*treeIndent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	row := ui.Row().Key(fmt.Sprint("file:", r.untracked, ":", f.Path)).Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4+float32(r.depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(f.Path)
 	selectedBg(row, selected)
 	color := letterColor(f.Status)
 	row.Children(func() {
 		ui.Box().Style(style.Width(miniBox()), style.NoShrink(true))
 		changeGlyph(r.name, false, f.Status == 'D')
-		// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		name := ui.Text(r.name).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1), style.TextColor(color)).Tooltip(gitStatusTooltip(lm, f.Status, f.Orig, f.Path, true))
 		if f.Status == 'D' {
-			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Strikethrough is an attribute now: put s.Strikethrough(true) in the element's Style, given a signal or a function of the state
-			name.Strikethrough().TextColor(style.Palette.TextMuted)
+			name.Style(style.Strikethrough(true), style.TextColor(style.Palette.TextMuted))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if origin := gitRenameOrigin(lm, f.Orig, f.Path); origin != "" {
 			ui.Text(origin).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(sz(48)), style.Shrink(2)).Tooltip(gitRenamePath(f.Orig, f.Path))
 		}
 	})
 	row.OnClick(func() {
 		a.openDiff(w, spec, specs, true)
-		sd.list.Focus()
+		sd.listEl.Focus()
+		a.markDirty()
 	})
 	contextMenu(row, func(m *popMenu) {
 		if m.Item(lm.GitShowDiff()).Chosen() {
 			a.openDiff(w, spec, specs, true)
+			a.markDirty()
 		}
 		if !r.untracked && f.Status != 'D' && m.Item(lm.GitOpenFile()).Chosen() {
 			a.openFile(w, g.absPath(f.Path), 0, [2]int{})
+			a.markDirty()
 		}
 		m.Separator()
 		if m.Item(lm.CommonCopyPath()).Chosen() {
@@ -618,25 +651,27 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 	})
 }
 
-func (a *app) stashFilesKeys(w *workspace, v *filesView, sd *stashDetailView, rows []stashDisplayRow, specs []diffSpec) {
-	list := &sd.list
+func (a *app) stashFilesKeys(w *workspace, v *filesView, list *ui.ListElement[stashDisplayRow, [3]any], rows []stashDisplayRow, specs []diffSpec) {
 	var order []int
-	cur := -1
 	for i, r := range rows {
-		if r.kind != stashRowFile {
-			continue
+		if r.kind == stashRowFile {
+			order = append(order, i)
 		}
-		spec := specs[r.specIdx]
-		if v.cur != nil && v.cur.path == diffKey(spec.abs(), spec) {
-			cur = len(order)
-		}
-		order = append(order, i)
 	}
 	if len(order) == 0 {
 		return
 	}
-	switch {
-	case list.Shortcut(0, ui.KeyDown):
+	curIdx := func() int {
+		for idx, i := range order {
+			spec := specs[rows[i].specIdx]
+			if v.cur != nil && v.cur.path == diffKey(spec.abs(), spec) {
+				return idx
+			}
+		}
+		return -1
+	}
+	list.OnShortcut(0, ui.KeyDown, func() {
+		cur := curIdx()
 		j := cur + 1
 		if cur < 0 {
 			j = 0
@@ -644,10 +679,13 @@ func (a *app) stashFilesKeys(w *workspace, v *filesView, sd *stashDetailView, ro
 		if j < len(order) {
 			r := rows[order[j]]
 			a.openDiff(w, specs[r.specIdx], specs, true)
-			list.ScrollIntoView(order[j])
+			list.ScrollTo(order[j], 0)
 			list.Focus()
+			a.markDirty()
 		}
-	case list.Shortcut(0, ui.KeyUp):
+	})
+	list.OnShortcut(0, ui.KeyUp, func() {
+		cur := curIdx()
 		j := cur - 1
 		if cur < 0 {
 			j = len(order) - 1
@@ -655,10 +693,12 @@ func (a *app) stashFilesKeys(w *workspace, v *filesView, sd *stashDetailView, ro
 		if j >= 0 {
 			r := rows[order[j]]
 			a.openDiff(w, specs[r.specIdx], specs, true)
-			list.ScrollIntoView(order[j])
+			list.ScrollTo(order[j], 0)
 			list.Focus()
+			a.markDirty()
 		}
-	case list.Shortcut(0, ui.KeyLeft):
-		v.ch.stashLst.Focus()
-	}
+	})
+	list.OnShortcut(0, ui.KeyLeft, func() {
+		v.ch.stashLstEl.Focus()
+	})
 }

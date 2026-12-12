@@ -73,8 +73,10 @@ func (a *app) pollRelay() {
 		return
 	}
 	if wait := relayPoll - time.Since(r.loadedAt); wait > 0 {
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(wait)
+		ui.OnCleanup(c.After(wait, func() {
+			a.loadRelay()
+			a.markDirty()
+		}))
 		return
 	}
 	a.loadRelay()
@@ -87,6 +89,7 @@ func (a *app) useRelayCode(m locales.Messages, code string) {
 		return
 	}
 	r.busy, r.err = true, ""
+	a.markDirty()
 	go func() {
 		var st relayStatus
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -129,6 +132,7 @@ func (a *app) makeInvite(m locales.Messages, name string) {
 		return
 	}
 	r.busy, r.err, r.invite = true, "", ""
+	a.markDirty()
 	go func() {
 		var out struct {
 			Code string `json:"code"`
@@ -160,61 +164,64 @@ var relayStates = map[string]struct{ label, note func(locales.Messages) string }
 // mobileRelayCard 是「外网中转」：没配时贴邀请码，配了显示能不能用；管理员还能给别人生成邀请码。
 // 常驻进程是旧版、问不到状态时不显示。
 func (a *app) mobileRelayCard() {
-	c := ui.Current()
-	r := &a.mobile.relay
-	if !r.loaded {
-		if !r.old && !r.loading {
-			if wait := relayRetry - time.Since(r.loadedAt); wait > 0 {
-				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-				c.After(wait)
-			} else {
-				a.loadRelay()
+	a.reactive(func() {
+		c := ui.Current()
+		r := &a.mobile.relay
+		if !r.loaded {
+			if !r.old && !r.loading {
+				if wait := relayRetry - time.Since(r.loadedAt); wait > 0 {
+					ui.OnCleanup(c.After(wait, func() {
+						a.loadRelay()
+						a.markDirty()
+					}))
+				} else {
+					a.loadRelay()
+				}
 			}
+			return
 		}
-		return
-	}
-	a.pollRelay()
+		a.pollRelay()
 
-	st := r.st
-	state, known := relayStates[st.State]
-	card().Style(s.Padding(20)).Children(func() {
-		ui.Column().Style(s.Gap(12)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				title := L().RelayTitle()
-				if st.Configured && known {
-					title = L().RelayTitleState(state.label(L()))
-				}
-				cardTitle(title)
-				ui.Spacer()
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if st.Configured && pressable(textButton(L().CommonRemove())).Tooltip(L().RelayRemoveTip()).Clicked() {
-					a.removeRelay(L())
-				}
-			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if !st.Configured {
-				ui.Text(L().RelayNote()).
-					Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
+		st := r.st
+		state, known := relayStates[st.State]
+		card().Style(s.Padding(20)).Children(func() {
+			ui.Column().Style(s.Gap(12)).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Box().Style(s.Grow(1), s.Shrink(1)).Children(func() {
-						fieldInput(&r.code, L().RelayCodePlaceholder()).OnSubmit(func() {
+					title := L().RelayTitle()
+					if st.Configured && known {
+						title = L().RelayTitleState(state.label(L()))
+					}
+					cardTitle(title)
+					ui.Spacer()
+					if st.Configured {
+						pressable(textButton(L().CommonRemove())).Tooltip(L().RelayRemoveTip()).OnClick(func() {
+							a.removeRelay(L())
+						})
+					}
+				})
+				if !st.Configured {
+					ui.Text(L().RelayNote()).
+						Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Box().Style(s.Grow(1), s.Shrink(1)).Children(func() {
+							fieldInput(&r.code, L().RelayCodePlaceholder()).OnSubmit(func() {
+								a.useRelayCode(L(), r.code)
+							})
+						})
+						pressable(textButton(L().MobileUse())).OnClick(func() {
 							a.useRelayCode(L(), r.code)
 						})
 					})
-					pressable(textButton(L().MobileUse())).OnClick(func() {
-						a.useRelayCode(L(), r.code)
-					})
-				})
-			} else if known {
-				ui.Text(state.note(L())).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
-			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if r.err != "" {
-				ui.Text(r.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.45))
-			}
-			if st.Admin {
-				a.relayInviteRow()
-			}
+				} else if known {
+					ui.Text(state.note(L())).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
+				}
+				if r.err != "" {
+					ui.Text(r.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.45))
+				}
+				if st.Admin {
+					a.relayInviteRow()
+				}
+			})
 		})
 	})
 }
@@ -236,7 +243,6 @@ func (a *app) relayInviteRow() {
 				a.makeInvite(L(), r.name)
 			})
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if r.invite != "" {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Text(r.invite).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.Shrink(1))

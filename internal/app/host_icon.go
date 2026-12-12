@@ -164,21 +164,18 @@ func (a *app) pickHostIcon(m locales.Messages, home string, gen uint64, label st
 // hostTileGlyph 画左侧导航栏及编辑预览里的远端主机磁贴主体：
 // 支持自定义文字/Emoji、自定义图片、选中的内置 Winkfold 头像，未设置时按主机 ID 确定性分配内置头像。
 func (a *app) hostTileGlyph(h remote.Host, monogram string, fg s.Color) {
-	c := ui.Current()
 	if txt := strings.TrimSpace(h.Icon); txt != "" {
 		size := navigationIcon()
 		maxW := navigationBox() - 8
-		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-		if w, _ := c.MeasureText(0, ui.Span{Text: txt, Style: s.Of(s.FontSize(size), s.FontWeight(s.Weight(fwMedium)))}); w > maxW && w > 0 {
+		if w, _ := measureSpans(0, ui.Span{Text: txt, Style: s.Of(s.FontSize(size), s.FontWeight(s.Weight(fwMedium)))}); w > maxW && w > 0 {
 			size *= maxW / w
 		}
 		ui.Text(txt).Style(s.FontSize(size), s.FontWeight(s.Weight(fwMedium)), s.TextColor(fg), s.SingleLine(true))
 		return
 	}
 	if h.IconImage != "" {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if img := a.hostIconImage(h.IconImage); img != nil {
-			ui.Image(img).Fit(ui.Contain).Style(s.Width(navigationIcon()), s.Height(navigationIcon()), s.Radius(rSmall))
+			ui.Image(func() ui.ImageSource { return img }).Fit(ui.Contain).Style(s.Width(navigationIcon()), s.Height(navigationIcon()), s.Radius(rSmall))
 			return
 		}
 	}
@@ -188,11 +185,9 @@ func (a *app) hostTileGlyph(h remote.Host, monogram string, fg s.Color) {
 
 // hostMiniGlyph 画侧栏标题行主机标签里的小图标，与左侧导航栏自定义图标保持一致。
 func (a *app) hostMiniGlyph(h remote.Host) {
-	c := ui.Current()
 	if txt := strings.TrimSpace(h.Icon); txt != "" {
 		size := fsSmall
-		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-		if w, _ := c.MeasureText(0, ui.Span{Text: txt, Style: s.FontSize(size)}); w > fsSmall && w > 0 {
+		if w, _ := measureSpans(0, ui.Span{Text: txt, Style: s.FontSize(size)}); w > fsSmall && w > 0 {
 			size *= fsSmall / w
 		}
 		ui.Box().Style(s.Width(fsSmall), s.Height(fsSmall), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
@@ -201,9 +196,8 @@ func (a *app) hostMiniGlyph(h remote.Host) {
 		return
 	}
 	if h.IconImage != "" {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if img := a.hostIconImage(h.IconImage); img != nil {
-			ui.Image(img).Fit(ui.Contain).Style(s.Width(fsSmall), s.Height(fsSmall), s.Radius(rSmall), s.NoShrink(true))
+			ui.Image(func() ui.ImageSource { return img }).Fit(ui.Contain).Style(s.Width(fsSmall), s.Height(fsSmall), s.Radius(rSmall), s.NoShrink(true))
 			return
 		}
 	}

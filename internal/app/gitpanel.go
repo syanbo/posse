@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -22,7 +23,6 @@ import (
 func (a *app) changesView(w *workspace, v *filesView) {
 	g := v.git
 	ch := &v.ch
-	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case !v.repos.scanned:
 		if v.remote && v.repos.err != "" {
@@ -30,6 +30,7 @@ func (a *app) changesView(w *workspace, v *filesView) {
 				ui.Text(v.repos.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 				pressable(textButton(L().CommonRefresh())).Disabled(v.repos.scanning || !a.targetGitReady()).OnClick(func() {
 					a.scanTargetRepos(v)
+					a.markDirty()
 				})
 			})
 			return
@@ -48,7 +49,6 @@ func (a *app) changesView(w *workspace, v *filesView) {
 		return
 	}
 	a.changesHeader(w, v)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if v.repos.partial {
 		ui.Text(L().GitReposPartial()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(0, 16, 6, 16))
 	}
@@ -93,18 +93,17 @@ func (a *app) changesView(w *workspace, v *filesView) {
 		files = byDirRows(files)
 	}
 	ui.Row().Style(style.Gap(4), style.Padding(2, 12, 6, 12), style.Align(style.Center)).Children(func() {
-		changesTab(&ch.tab, 0, L().GitCommitButton(), v.changeCount())
-		changesTab(&ch.tab, 1, L().GitStash(), len(stashes))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		a.changesTab(&ch.tab, 0, L().GitCommitButton(), v.changeCount())
+		a.changesTab(&ch.tab, 1, L().GitStash(), len(stashes))
 		if ch.tab == 0 {
 			ui.Spacer()
-			if toggleIconButton("by-dir", iconFolder, L().GitGroupByDirectory(), a.state.ChangesByDir) {
+			gitToggleIconButton("by-dir", iconFolder, L().GitGroupByDirectory(), a.state.ChangesByDir, func() {
 				a.state.ChangesByDir = !a.state.ChangesByDir
 				a.saveState()
-			}
+				a.markDirty()
+			})
 		}
 	})
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ch.tab == 1 {
 		a.stashTabView(w, v, g, stashes)
 	} else if len(files) == 0 {
@@ -112,13 +111,15 @@ func (a *app) changesView(w *workspace, v *filesView) {
 			ui.Text(L().GitNoChanges()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
 		})
 	} else {
-		ch.list.Key = func(i int) any {
-			r := files[i]
+		list := ui.List(files, func(r changeRow) [6]any {
 			return [6]any{r.g.repo, r.repo, r.group, r.header, r.dir, r.entry.Path + r.stash.Ref + r.path}
-		}
-		// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-		ui.List(&ch.list, len(files), func(i int) { a.changeRow(w, v, files[i]) }).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
-		a.changesKeys(w, v, files)
+		}, func(r changeRow, _ ui.ListRow) {
+			a.changeRow(w, v, r)
+		}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
+		list.Focusable()
+		list.TrackScroll(ch.ensureList())
+		ch.listEl = list.Element
+		a.changesKeys(w, v, list, files)
 	}
 	// ⌘K 时在储藏分页上：切回提交分页，提交框才在
 	if ch.focusMsg {
@@ -132,92 +133,90 @@ func (a *app) changesView(w *workspace, v *filesView) {
 // changesKeys 是改动列表的键盘操作，照 WebStorm 的 Commit 工具窗口：焦点在列表里（点过一行）时
 // ↑↓ 换文件并在 diff 标签里预览，空格勾选、取消勾选，回车打开文件。冲突文件点开是编辑器，不在 ↑↓ 之列。
 // 多个仓库时 ↑↓ 跨仓库走。
-func (a *app) changesKeys(w *workspace, v *filesView, rows []changeRow) {
-	list := &v.ch.list
+func (a *app) changesKeys(w *workspace, v *filesView, list *ui.ListElement[changeRow, [6]any], rows []changeRow) {
 	var files []int
-	cur := -1
 	for i, r := range rows {
 		if r.header || r.dir || r.entry.Conflict {
 			continue
-		}
-		if v.cur != nil && v.cur.path == diffKey(r.g.absPath(r.entry.Path), changeSpec(r.g.repo, r.entry)) {
-			cur = len(files)
 		}
 		files = append(files, i)
 	}
 	if len(files) == 0 {
 		return
 	}
-	step := 0
-	switch {
-	case list.Shortcut(0, ui.KeyDown):
-		step = 1
-	case list.Shortcut(0, ui.KeyUp):
-		step = -1
+	curIdx := func() int {
+		for idx, i := range files {
+			r := rows[i]
+			if v.cur != nil && v.cur.path == diffKey(r.g.absPath(r.entry.Path), changeSpec(r.g.repo, r.entry)) {
+				return idx
+			}
+		}
+		return -1
 	}
-	if step != 0 {
-		j := cur + step
+	step := func(delta int) {
+		cur := curIdx()
+		j := cur + delta
 		if cur < 0 {
 			j = 0
 		}
 		if j >= 0 && j < len(files) {
 			r := rows[files[j]]
 			a.openDiff(w, changeSpec(r.g.repo, r.entry), nil, true)
-			list.ScrollIntoView(files[j])
+			list.ScrollTo(files[j], 0)
 			// 打开 diff 不该把焦点从列表拿走，接着按 ↑↓
 			list.Focus()
-		}
-		return
-	}
-	if cur < 0 {
-		return
-	}
-	r := rows[files[cur]]
-	e := r.entry
-	switch {
-	case a.pathsControls() && list.Shortcut(0, ui.KeySpace):
-		r.g.setPicked(e, !r.g.picked(e))
-	case list.Shortcut(0, ui.KeyEnter):
-		if statusLetter(e) != 'D' {
-			a.openFile(w, r.g.absPath(e.Path), 0, [2]int{})
+			a.markDirty()
 		}
 	}
+	list.OnShortcut(0, ui.KeyDown, func() { step(1) })
+	list.OnShortcut(0, ui.KeyUp, func() { step(-1) })
+	list.OnShortcut(0, ui.KeySpace, func() {
+		if !a.pathsControls() {
+			return
+		}
+		if cur := curIdx(); cur >= 0 {
+			r := rows[files[cur]]
+			r.g.setPicked(r.entry, !r.g.picked(r.entry))
+			a.markDirty()
+		}
+	})
+	list.OnShortcut(0, ui.KeyEnter, func() {
+		if cur := curIdx(); cur >= 0 {
+			r := rows[files[cur]]
+			if statusLetter(r.entry) != 'D' {
+				a.openFile(w, r.g.absPath(r.entry.Path), 0, [2]int{})
+				a.markDirty()
+			}
+		}
+	})
 }
 
 // changesTab 是改动页的一个分页：文字加个数，选中的垫一层填充底。
-func changesTab(sel *int, i int, label string, n int) {
+func (a *app) changesTab(sel *int, i int, label string, n int) {
 	c := ui.Current()
 	t := c.Theme()
 	active := *sel == i
 	row := ui.Row().Key(label).Style(style.Height(sz(26)), style.Padding(0, 12), style.Gap(4), style.Radius(rRow), style.Align(style.Center)).
 		Role(ui.RoleTab).Label(label).Checked(active)
-	bg := style.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case active:
-		bg = colors(t).fill
-	case row.Hovered():
-		bg = colors(t).wash
+	if active {
+		row.Style(style.Background(colors(t).fill), hoverColorTransition)
+	} else {
+		row.Style(style.Background(style.Transparent), style.Hover(style.Background(colors(t).wash)), hoverColorTransition)
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	row.Background(row.AnimateColor("bg", bg, hover))
 	row.Children(func() {
 		text := ui.Text(label).Style(style.FontSize(fsBody))
 		if active {
-			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
-			text.FontWeight(fwMedium)
+			text.Style(style.FontWeight(style.Weight(fwMedium)))
 		} else {
-			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-			text.TextColor(style.Palette.TextMuted)
+			text.Style(style.TextColor(style.Palette.TextMuted))
 		}
 		if n > 0 {
 			ui.Text(strconv.Itoa(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 		}
 	})
-	// TODO(mygo 1.0): this handler changes *sel, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	row.OnClick(func() {
 		*sel = i
+		a.markDirty()
 	})
 }
 
@@ -232,7 +231,6 @@ func (a *app) changesHeader(w *workspace, v *filesView) {
 	}
 	ui.Row().Style(style.Height(sz(30)), style.NoShrink(true), style.Padding(0, 6, 0, pad), style.Gap(4), style.Align(style.Center)).Children(func() {
 		a.repoPicker(v)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st == nil {
 			// 多个仓库时当前仓库还没读出状态（或读失败）：只这一处写，别的仓库的改动照常列
 			msg := L().CommonLoading()
@@ -255,17 +253,23 @@ func (a *app) changesHeader(w *workspace, v *filesView) {
 		}
 		pressable(iconButtonSized(iconGitLog, L().GitLogTitle(), buttonBox(), iconSize)).OnClick(func() {
 			a.openLog(w, "", "")
+			a.markDirty()
 		})
 		pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), buttonBox(), iconSize)).OnClick(func() {
 			a.rescanRepos(v)
+			a.markDirty()
 		})
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if a.pathsControls() && v.changeCount() > 0 && pressable(iconButtonSized(iconRollback, a.withKey(L().GitRollbackEllipsis(), "rollback"), buttonBox(), iconSize)).Clicked() {
-			a.openRollback(v)
+		if a.pathsControls() && v.changeCount() > 0 {
+			pressable(iconButtonSized(iconRollback, a.withKey(L().GitRollbackEllipsis(), "rollback"), buttonBox(), iconSize)).OnClick(func() {
+				a.openRollback(v)
+				a.markDirty()
+			})
 		}
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if a.pathsControls() && g.changeCount() > 0 && pressable(iconButtonSized(iconShelve, L().GitStashTip(), buttonBox(), iconSize)).Clicked() {
-			a.stashPush(L(), v, g)
+		if a.pathsControls() && g.changeCount() > 0 {
+			pressable(iconButtonSized(iconShelve, L().GitStashTip(), buttonBox(), iconSize)).OnClick(func() {
+				a.stashPush(L(), v, g)
+				a.markDirty()
+			})
 		}
 	})
 }
@@ -302,12 +306,14 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 	}
 	if r.header {
 		open := g.groupOpen(r.group)
-		// TODO(mygo 1.0): .Padding(groupHeadPad + repoIndent(v)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		head := ui.Row().Style(style.Height(sz(26)), style.Padding(6, 16, 0, groupHeadPad+repoIndent(v)), style.Gap(6), style.Align(style.Center))
 		head.Children(func() {
 			// 箭头在最左边，点它或组名展开收起
 			title := groupTitles[r.group](L())
-			disclosure(open, L().GitExpandGroup(title), L().GitCollapseGroup(title))
+			gitDisclosure(*open, L().GitExpandGroup(title), L().GitCollapseGroup(title), func() {
+				*open = !*open
+				a.markDirty()
+			})
 			// 改动和未跟踪的组标题能一键全选、全不选
 			if a.pathsControls() && (r.group == groupChanged || r.group == groupUntracked) {
 				var in []gitx.Entry
@@ -317,18 +323,19 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 					}
 				}
 				state := g.pickState(in)
-				if pickBox(fmt.Sprint("group-", r.group), title, state) {
+				pickBox(fmt.Sprint("group-", r.group), title, state, func() {
 					g.setPickedAll(in, state != pickAll)
-				}
+					a.markDirty()
+				})
 			}
 			row := ui.Row().Key("title").Style(style.Gap(6), style.Align(style.Center)).Role(ui.RoleButton).Label(title)
 			row.Children(func() {
 				ui.Text(title).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
 				ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 			})
-			// TODO(mygo 1.0): this handler changes *open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			row.OnClick(func() {
 				*open = !*open
+				a.markDirty()
 			})
 		})
 		return
@@ -369,7 +376,7 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 		showPick:  a.pathsControls() && !e.Conflict,
 		pickKey:   "pick",
 		pickState: state,
-		onPick:    func() { g.setPicked(e, state != pickAll) },
+		onPick:    func() { g.setPicked(e, state != pickAll); a.markDirty() },
 		stat:      stat,
 	})
 	if letter != 'D' {
@@ -383,8 +390,9 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 		} else {
 			a.openDiff(w, spec, nil, true)
 			// 行是按钮、不拿焦点；焦点给列表，↑↓ 才能接着换
-			v.ch.list.Focus()
+			v.ch.listEl.Focus()
 		}
+		a.markDirty()
 	})
 	contextMenu(row, func(m *popMenu) {
 		if letter != 'D' && m.Item(L().GitOpenFile()).Chosen() {
@@ -449,7 +457,8 @@ func (a *app) changeDirRow(v *filesView, r changeRow) {
 		folded:    folds,
 		showPick:  showPick,
 		pickState: state,
-		onPick:    func() { g.setPickedAll(r.files, state != pickAll) },
+		onPick:    func() { g.setPickedAll(r.files, state != pickAll); a.markDirty() },
+		onToggle:  a.markDirty,
 	})
 	contextMenu(row, func(m *popMenu) {
 		if a.pathsControls() && r.group != groupConflict {
@@ -498,7 +507,8 @@ func (a *app) stashRow(v *filesView, g *gitState, s gitx.Stash) {
 	})
 	row.OnClick(func() {
 		a.selectStash(v, g, s)
-		v.ch.stashLst.Focus()
+		v.ch.stashLstEl.Focus()
+		a.markDirty()
 	})
 	if !a.pathsControls() {
 		return
@@ -592,18 +602,23 @@ func (a *app) operationBanner(w *workspace, v *filesView, g *gitState) {
 		}
 		ui.Row().Style(style.Gap(6)).Children(func() {
 			cont := pressable(accentButton(m.CommonContinue()))
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if conflicts > 0 {
 				cont.Disabled(true)
-			} else if cont.Clicked() {
-				a.integrateProgress(m, w, v, g, rpc.GitIntegrateContinue, op)
+			} else {
+				cont.OnClick(func() {
+					a.integrateProgress(m, w, v, g, rpc.GitIntegrateContinue, op)
+					a.markDirty()
+				})
 			}
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if (op == "rebase" || op == "cherry-pick") && pressable(textButton(m.GitSkipCommit())).Clicked() {
-				a.integrateProgress(m, w, v, g, rpc.GitIntegrateSkip, op)
+			if op == "rebase" || op == "cherry-pick" {
+				pressable(textButton(m.GitSkipCommit())).OnClick(func() {
+					a.integrateProgress(m, w, v, g, rpc.GitIntegrateSkip, op)
+					a.markDirty()
+				})
 			}
 			pressable(textButton(m.GitAbort())).OnClick(func() {
 				a.integrateProgress(m, w, v, g, rpc.GitIntegrateAbort, op)
+				a.markDirty()
 			})
 		})
 	})
@@ -649,9 +664,9 @@ func (a *app) autostashBanner(v *filesView, g *gitState) {
 		bannerRepo(v, g)
 		ui.Row().Style(style.Gap(6), style.Align(style.Start)).Children(func() {
 			ui.Text(msg).Style(style.FontSize(fsSmall), style.LineHeight(1.45), style.Grow(1), style.Shrink(1))
-			// TODO(mygo 1.0): this handler changes g.autostash, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			iconButtonSized(iconClose, L().GitDismissHint(), compactBox(), smallIcon()).OnClick(func() {
 				g.autostash = ""
+				a.markDirty()
 			})
 		})
 		ui.Row().Style(style.Gap(6)).Children(func() {
@@ -662,15 +677,16 @@ func (a *app) autostashBanner(v *filesView, g *gitState) {
 				}
 				drop.OnClick(func() {
 					a.stashDrop(m, v, g, gitx.Stash{Hash: hash}, true)
+					a.markDirty()
 				})
 			}
-			// TODO(mygo 1.0): this handler changes v.ch.tab, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			pressable(textButton(L().GitViewStash())).OnClick(func() {
 				a.useRepo(v, g)
 				v.ch.tab = 1
 				if idx := slices.IndexFunc(g.stashes, func(s gitx.Stash) bool { return s.Hash == hash }); idx >= 0 {
 					a.selectStash(v, g, g.stashes[idx])
 				}
+				a.markDirty()
 			})
 		})
 	})
@@ -686,7 +702,6 @@ func repoIndent(v *filesView) float32 {
 
 // bannerRepo 是多个仓库时横幅开头的仓库名。
 func bannerRepo(v *filesView, g *gitState) {
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if v.multiRepo() {
 		ui.Text(v.repoName(g)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 	}
@@ -700,9 +715,10 @@ func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
 	name := v.repoName(g)
 	head := ui.Row().Style(style.Height(sz(28)), style.Padding(6, 12, 0, groupHeadPad), style.Gap(6), style.Align(style.Center))
 	head.Children(func() {
-		open := !g.closed
-		disclosure(&open, L().GitExpandGroup(name), L().GitCollapseGroup(name))
-		g.closed = !open
+		gitDisclosure(!g.closed, L().GitExpandGroup(name), L().GitCollapseGroup(name), func() {
+			g.closed = !g.closed
+			a.markDirty()
+		})
 		var in []gitx.Entry
 		for _, e := range g.status.Entries {
 			if !e.Conflict {
@@ -711,18 +727,19 @@ func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
 		}
 		if !a.remoteHost() && len(in) > 0 {
 			state := g.pickState(in)
-			if pickBox("repo:"+g.repo, name, state) {
+			pickBox("repo:"+g.repo, name, state, func() {
 				g.setPickedAll(in, state != pickAll)
-			}
+				a.markDirty()
+			})
 		}
 		row := ui.Row().Key("title").Style(style.Gap(6), style.Align(style.Center), style.Shrink(1)).Role(ui.RoleButton).Label(name)
 		row.Children(func() {
 			ui.Text(name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
 			ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		})
-		// TODO(mygo 1.0): this handler changes g.closed, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		row.OnClick(func() {
 			g.closed = !g.closed
+			a.markDirty()
 		})
 		ui.Spacer()
 		head := g.status.Head
@@ -809,35 +826,47 @@ func (a *app) commitBox(v *filesView) {
 	oneRepo := v.amendRepo() != nil
 	hline()
 	ui.Column().Style(style.NoShrink(true), style.Padding(12), style.Gap(8)).Children(func() {
-		msg := fieldArea(&ch.message, L().GitCommitMessage(), 58).Style(style.FontSize(fsBody))
+		msgSig := ptrSignal(&ch.message, nil)
+		msg := fieldAreaSig(msgSig, L().GitCommitMessage(), 58)
+		msg.Element.Key("commit-msg").Style(style.FontSize(fsBody))
 		if ch.focusMsg {
-			// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 			msg.Focus()
 			ch.focusMsg = false
 		}
-		// 英文的勾选项和按钮都长，一行放不下时按钮换到下一行、靠右
-		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Align(style.Center)).Children(func() {
-			amend := ch.amend
-			// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep amend in a *ui.Signal and pass it
-			box := ui.Checkbox(&amend, L().GitAmend())
-			// 上一次提交是一个仓库的：勾了几个仓库的文件时不能改
-			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-			if !oneRepo && !ch.amend {
-				box.Disabled(true).Tooltip(m.GitAmendOneRepo())
-			} else if box.Changed() {
-				a.setAmend(v, amend)
-			}
-			ui.Spacer()
-			btn := pressable(accentButton(label)).Tooltip(tip)
-			if strings.TrimSpace(ch.message) == "" {
-				btn.Tooltip(L().GitMessageRequired())
-			}
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if busy || len(targets) == 0 || strings.TrimSpace(ch.message) == "" || ch.amend && !oneRepo {
-				btn.Disabled(true)
-			} else if btn.Clicked() || a.pressedIn(msg, "sendMessage") {
+		canCommit := func() bool {
+			return !busy && len(targets) > 0 && strings.TrimSpace(msgSig.Get()) != "" && (!ch.amend || oneRepo)
+		}
+		a.bindShortcutIn(msg.Element, "sendMessage", func() {
+			if !busy && len(targets) > 0 && strings.TrimSpace(ch.message) != "" && (!ch.amend || oneRepo) {
 				a.commit(m, v)
 			}
+		})
+		// 英文的勾选项和按钮都长，一行放不下时按钮换到下一行、靠右
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+			amendSig := ui.NewSignal(ch.amend)
+			box := ui.Checkbox(amendSig, L().GitAmend())
+			// 上一次提交是一个仓库的：勾了几个仓库的文件时不能改
+			if !oneRepo && !ch.amend {
+				box.Disabled(true).Tooltip(m.GitAmendOneRepo())
+			} else {
+				box.OnChange(func() {
+					a.setAmend(v, amendSig.Peek())
+					a.markDirty()
+				})
+			}
+			ui.Spacer()
+			btn := pressable(accentButton(label)).Tooltip(func() string {
+				if strings.TrimSpace(msgSig.Get()) == "" {
+					return L().GitMessageRequired()
+				}
+				return tip
+			}).Disabled(func() bool { return !canCommit() })
+			btn.OnClick(func() {
+				if !busy && len(targets) > 0 && strings.TrimSpace(ch.message) != "" && (!ch.amend || oneRepo) {
+					a.commit(m, v)
+					a.markDirty()
+				}
+			})
 		})
 	})
 }
@@ -857,40 +886,37 @@ func (a *app) diffView(v *filesView, d *fileDoc) {
 	df.state.RenderHunkActions = nil
 	df.state.RenderHunkMark = nil
 	df.state.OldNumbersRight = true
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if writable && split {
 		df.state.RenderHunkMark = func(btn ui.Element, act *editor.DiffHunkActions) {
 			c := ui.Current()
 			t := c.Theme()
-			// TODO(mygo 1.0): .Justify is an attribute now: put s.Justify(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .AlignItems is an attribute now: put s.Align(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-			btn.Width(24).Radius(rSmall).AlignItems(style.Center).Justify(style.Center).Label(L().GitRollbackChange()).Tooltip(L().GitRollbackChange())
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if btn.Hovered() {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				btn.Background(colors(t).wash)
-			}
+			btn.Style(
+				style.Width(24),
+				style.Radius(rSmall),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Background(style.Transparent),
+				style.Hover(style.Background(colors(t).wash)),
+				hoverColorTransition,
+			).Label(L().GitRollbackChange()).Tooltip(L().GitRollbackChange())
 			btn.Children(func() {
 				ui.Icon(iconRevertHunk).Style(style.FontSize(iconSize), style.TextColor(style.Palette.TextMuted))
 			})
 			btn.OnClick(func() {
 				a.revertHunk(L(), v, d, act.Index)
+				a.markDirty()
 			})
 		}
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if writable {
 		df.state.RenderHunkActions = func(bar ui.Element, act *editor.DiffHunkActions) {
-			// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Row is an attribute now: put s.Direction(s.Horizontal) in the element's Style, given a signal or a function of the state
-			bar.Row().Gap(4)
+			bar.Style(style.Direction(style.Horizontal), style.Gap(4))
 			bar.Children(func() {
 				btn := ui.ButtonBase().Key("revert").Style(style.Padding(0, 8), style.Height(sz(20)), style.Radius(rSmall), style.Background(style.Palette.Surface)).Label(L().GitRollbackChange())
 				btn.Children(func() { ui.Text(L().GitRollback()).Style(style.FontSize(fsSmall)) })
 				btn.OnClick(func() {
 					a.revertHunk(L(), v, d, act.Index)
+					a.markDirty()
 				})
 			})
 		}
@@ -902,8 +928,8 @@ func (a *app) diffView(v *filesView, d *fileDoc) {
 	if df.state.Split == 0 {
 		df.state.Split = a.state.DiffSplit
 	}
-	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-	editor.DiffView(c.Key(d.path), &df.state).Grow(1)
+	df.state.Refresh()
+	editor.DiffView(&df.state).Key(d.path).Style(style.Grow(1))
 	if s := df.state.Split; !df.state.SplitDragging && s != 0 && s != a.state.DiffSplit {
 		a.state.DiffSplit = s
 		a.saveState()
@@ -912,8 +938,13 @@ func (a *app) diffView(v *filesView, d *fileDoc) {
 	if !df.jumped {
 		// 第一帧还没有尺寸，跳到改动要等排过版
 		if d.shown < 2 {
-			// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-			c.AnimationFrame()
+			cancel := afterUI(16*time.Millisecond, func() {
+				if !df.jumped {
+					diffJump(df)
+					a.markDirty()
+				}
+			})
+			ui.OnCleanup(cancel)
 		} else {
 			diffJump(df)
 		}
@@ -933,25 +964,22 @@ func groupTreeIndent() float32 { return groupHeadPad - 6 + treeIndent }
 func diffSeparator(sep ui.Element, s *editor.DiffSeparator) {
 	c := ui.Current()
 	t := c.Theme()
-	// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-	sep.Padding(4)
+	sep.Style(style.Padding(4))
 	sep.Children(func() {
-		// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Row().Style(style.Grow(1), style.AlignSelf(style.Stretch), style.Align(style.Center), style.Gap(2), style.Padding(0, 6), style.Radius(rRow), style.Background(colors(t).wash)).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.Lines == 0 {
 				ui.Text(s.Header).Style(style.Font(monoFont), style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 				return
 			}
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if !s.First && pressable(iconButtonSized(iconDown, L().GitExpandDown(), miniBox(), fsSmall)).Clicked() {
-				s.ExpandDown()
+			if !s.First {
+				pressable(iconButtonSized(iconDown, L().GitExpandDown(), miniBox(), fsSmall)).Key("exp-down").OnClick(func() {
+					s.ExpandDown()
+				})
 			}
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if !s.Last && pressable(iconButtonSized(iconUp, L().GitExpandUp(), miniBox(), fsSmall)).Clicked() {
-				s.ExpandUp()
+			if !s.Last {
+				pressable(iconButtonSized(iconUp, L().GitExpandUp(), miniBox(), fsSmall)).Key("exp-up").OnClick(func() {
+					s.ExpandUp()
+				})
 			}
 			b := ui.Box().Key("all").Style(style.Padding(2, 6), style.Radius(rSmall)).Role(ui.RoleButton).Label(L().GitExpandAll())
 			b.Children(func() {
@@ -971,9 +999,11 @@ func (a *app) diffBar(w *workspace, v *filesView, d *fileDoc) {
 		// 上一处、下一处放在最左边（照 WebStorm 的 diff 工具栏），到头了换到同一组的上一个、下一个文件
 		pressable(iconButtonSized(iconArrowUp, a.withKey(L().GitPreviousChange(), "prevChange"), buttonBox(), iconSize)).OnClick(func() {
 			a.stepDiff(L(), w, v, d, -1)
+			a.markDirty()
 		})
 		pressable(iconButtonSized(iconArrowDown, a.withKey(L().GitNextChange(), "nextChange"), buttonBox(), iconSize)).OnClick(func() {
 			a.stepDiff(L(), w, v, d, 1)
+			a.markDirty()
 		})
 		// 点路径弹出同一组的文件，在这个标签里换着看
 		group := diffGroup(v, df)
@@ -983,14 +1013,11 @@ func (a *app) diffBar(w *workspace, v *filesView, d *fileDoc) {
 		}
 		path := ui.Row().Key("diff-file").Style(style.Gap(4), style.Padding(2, 6), style.Radius(rSmall), style.Align(style.Center), style.Shrink(1)).
 			Role(ui.RoleButton).Label(L().GitSwitchFile()).Tooltip(pathTip)
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if path.Hovered() && len(group) > 1 {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			path.Background(style.Palette.SurfaceHover)
+		if len(group) > 1 {
+			path.Style(style.Background(style.Transparent), style.Hover(style.Background(style.Palette.SurfaceHover)), hoverColorTransition)
 		}
 		path.Children(func() {
 			ui.Text(gitDiffPath(df.orig, df.rel)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(group) > 1 {
 				ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			}
@@ -1023,19 +1050,17 @@ func (a *app) diffBar(w *workspace, v *filesView, d *fileDoc) {
 					}
 					if it.Chosen() {
 						a.openDiff(w, s, df.siblings, true)
+						a.markDirty()
 					}
 				}
 			})
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !df.plainChanges() {
 			ui.Text(df.tabLabel(L())).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Palette.Surface), style.NoShrink(true))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if base := df.worktreeBase; base != nil && base.file.Kind == "gitlink" && base.file.Dirty {
 			ui.Text(L().LogUncommitted()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.kind == docDiff {
 			n := len(df.state.Hunks())
 			var msg string
@@ -1051,28 +1076,36 @@ func (a *app) diffBar(w *workspace, v *filesView, d *fileDoc) {
 		// 排版和忽略空白只对文字的 diff 有用
 		if d.kind != docImageDiff {
 			split := df.state.Layout == editor.DiffSplit
-			if toggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split) {
-				if split {
+			gitToggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split, func() {
+				if df.state.Layout == editor.DiffSplit {
 					df.state.Layout = editor.DiffUnified
 				} else {
 					df.state.Layout = editor.DiffSplit
 				}
-			}
-			if toggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace) {
+				df.state.Refresh()
+				a.markDirty()
+			})
+			gitToggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace, func() {
 				a.toggleIgnoreSpace(d)
-			}
+				a.markDirty()
+			})
 		}
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if df.worktreeBase != nil && pressable(iconButtonSized(iconRefresh, L().CompareRefresh(), compactBox(), smallIcon())).Clicked() {
-			a.refreshWorktreeDiff(w, v, d)
+		if df.worktreeBase != nil {
+			pressable(iconButtonSized(iconRefresh, L().CompareRefresh(), compactBox(), smallIcon())).OnClick(func() {
+				a.refreshWorktreeDiff(w, v, d)
+				a.markDirty()
+			})
 		}
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if df.worktree() && a.pathsControls() && pressable(iconButtonSized(iconRollback, L().GitRollbackFile(), compactBox(), smallIcon())).Clicked() {
-			a.rollbackDiffFile(w, v, d)
+		if df.worktree() && a.pathsControls() {
+			pressable(iconButtonSized(iconRollback, L().GitRollbackFile(), compactBox(), smallIcon())).OnClick(func() {
+				a.rollbackDiffFile(w, v, d)
+				a.markDirty()
+			})
 		}
 		canOpen := df.worktreeBase == nil || df.worktreeBase.file.Kind == "file"
 		pressable(iconButtonSized(iconOpen, a.withKey(L().GitOpenInEditor(), "diffOpenFile"), compactBox(), smallIcon())).Disabled(!canOpen).OnClick(func() {
 			a.diffToEditor(w, v, d)
+			a.markDirty()
 		})
 	})
 }
@@ -1094,19 +1127,98 @@ func (a *app) diffToEditor(w *workspace, v *filesView, d *fileDoc) {
 func (a *app) gitShortcuts(w *workspace, v *filesView) {
 	d := v.cur
 	if d != nil && d.diff != nil {
-		switch {
-		case a.pressed("nextChange"):
-			a.stepDiff(L(), w, v, d, 1)
-		case a.pressed("prevChange"):
-			a.stepDiff(L(), w, v, d, -1)
-		case a.pressed("diffOpenFile"):
-			a.diffToEditor(w, v, d)
-		case a.pressed("rollback") && d.diff.worktree() && d.kind == docDiff:
-			if hunks := d.diff.state.Hunks(); d.diff.hunk < len(hunks) {
-				a.revertHunk(L(), v, d, d.diff.hunk)
-			}
+		a.bindShortcut("nextChange", func() { a.stepDiff(L(), w, v, d, 1) })
+		a.bindShortcut("prevChange", func() { a.stepDiff(L(), w, v, d, -1) })
+		a.bindShortcut("diffOpenFile", func() { a.diffToEditor(w, v, d) })
+		if d.diff.worktree() && d.kind == docDiff {
+			a.bindShortcut("rollback", func() {
+				if hunks := d.diff.state.Hunks(); d.diff.hunk < len(hunks) {
+					a.revertHunk(L(), v, d, d.diff.hunk)
+				}
+			})
 		}
 	}
+}
+
+// gitToggleChip 是 diff 工具栏里的小开关按钮（左右对照、忽略空白），开着时垫强调色淡底。
+func gitToggleChip(label, tip string, on bool, onClick func()) ui.Element {
+	c := ui.Current()
+	t := c.Theme()
+	b := ui.Box().Key("chip-"+label).Style(
+		style.Height(sz(22)),
+		style.Padding(0, 8),
+		style.Radius(rSmall),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(tip).Tooltip(tip).Checked(on)
+	if on {
+		b.Style(style.Background(colors(t).tint), style.TextColor(style.Palette.Accent))
+	} else {
+		b.Style(style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)))
+	}
+	b.Children(func() { ui.Text(label).Style(style.FontSize(fsSmall)) })
+	if onClick != nil {
+		b.OnClick(onClick)
+	}
+	return b
+}
+
+// gitToggleIconButton 是改动页的工具栏图标开关按钮，开着时垫强调色淡底。
+func gitToggleIconButton(key string, icon *ui.SVG, label string, on bool, onClick func()) ui.Element {
+	c := ui.Current()
+	t := c.Theme()
+	b := ui.Box().Key(key).Style(
+		style.Width(compactBox()),
+		style.Height(compactBox()),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label).Tooltip(label).Checked(on)
+	if on {
+		b.Style(style.Background(colors(t).tint), style.TextColor(style.Palette.Accent))
+	} else {
+		b.Style(style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)))
+	}
+	b.Children(func() { ui.Icon(icon).Style(style.FontSize(fsBody)) })
+	if onClick != nil {
+		b.OnClick(onClick)
+	}
+	return b
+}
+
+// gitDisclosure 是分组与目录行首的展开/收起箭头按钮。
+func gitDisclosure(open bool, expand, collapse string, onToggle func()) ui.Element {
+	label, turn := expand, float32(0)
+	if open {
+		label, turn = collapse, 90
+	}
+	b := ui.Box().Style(
+		style.Width(miniBox()),
+		style.Height(miniBox()),
+		style.Radius(rSmall),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Background(style.Transparent),
+		style.TextColor(style.Palette.TextMuted),
+		style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label).Tooltip(label)
+	b.Children(func() {
+		ui.Icon(iconChevron).Style(
+			style.FontSize(fsSmall),
+			style.Rotate(turn),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
+		)
+	})
+	if onToggle != nil {
+		b.OnClick(onToggle)
+	}
+	return b
 }
 
 const (
@@ -1146,31 +1258,28 @@ type changeDirRowOpts struct {
 	showPick  bool
 	pickState int
 	onPick    func()
+	onToggle  func()
 }
 
 // changeTreeDirRow 是改动列表与回滚对话框共用的目录行：整行悬停高亮、点击展开收起，
 // 左侧展开箭头与可选勾选框各自接住点击不误触整行。
 func changeTreeDirRow(o changeDirRowOpts) ui.Element {
-	// TODO(mygo 1.0): .Padding(o.indent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	row := ui.Row().Key(o.key).Style(style.Height(sz(28)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, o.indent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(o.path)
 	selectedBg(row, false)
-	row.Children(func() {
-		open := !o.folded[o.path]
-		disclosure(&open, L().GitExpandPath(o.path), L().GitCollapsePath(o.path))
-		if open == o.folded[o.path] {
-			o.folded[o.path] = !open
+	toggle := func() {
+		o.folded[o.path] = !o.folded[o.path]
+		if o.onToggle != nil {
+			o.onToggle()
 		}
+	}
+	row.Children(func() {
+		gitDisclosure(!o.folded[o.path], L().GitExpandPath(o.path), L().GitCollapsePath(o.path), toggle)
 		if o.showPick {
-			if pickBox("dir:"+o.path, o.path, o.pickState) && o.onPick != nil {
-				o.onPick()
-			}
+			pickBox("dir:"+o.path, o.path, o.pickState, o.onPick)
 		}
 		treeDirLabel(o.name, o.count, "")
 	})
-	// TODO(mygo 1.0): this handler changes o.folded[o.path], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-	row.OnClick(func() {
-		o.folded[o.path] = !o.folded[o.path]
-	})
+	row.OnClick(toggle)
 	return row
 }
 
@@ -1193,11 +1302,10 @@ type changeFileRowOpts struct {
 // 按状态着色的文件名、平铺目录路径、重命名来源与增删行数。
 func changeTreeFileRow(o changeFileRowOpts) ui.Element {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
+	p := colors(c.Theme())
 	e := o.entry
 	letter := statusLetter(e)
 	color := letterColor(letter)
-	// TODO(mygo 1.0): .Padding(o.indent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	row := ui.Row().Key(o.key).Style(style.Height(sz(28)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, o.indent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(o.label)
 	selectedBg(row, o.selected)
 	row.Children(func() {
@@ -1206,29 +1314,22 @@ func changeTreeFileRow(o changeFileRowOpts) ui.Element {
 			ui.Box().Style(style.Width(miniBox()), style.NoShrink(true))
 		}
 		if o.showPick {
-			if pickBox(o.pickKey, e.Path, o.pickState) && o.onPick != nil {
-				o.onPick()
-			}
+			pickBox(o.pickKey, e.Path, o.pickState, o.onPick)
 		}
 		changeGlyph(e.Path, e.IsDir(), letter == 'D')
-		// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		name := ui.Text(o.name).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1), style.TextColor(color)).Tooltip(gitStatusTooltip(L(), letter, e.Orig, e.Path, false))
 		if letter == 'D' {
-			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Strikethrough is an attribute now: put s.Strikethrough(true) in the element's Style, given a signal or a function of the state
-			name.Strikethrough().TextColor(style.Palette.TextMuted)
+			name.Style(style.Strikethrough(true), style.TextColor(style.Palette.TextMuted))
 		}
 		if dir := filepath.Dir(strings.TrimSuffix(e.Path, "/")); dir != "." && !o.tree {
 			ui.Text(dir).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(2))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if origin := gitRenameOrigin(L(), e.Orig, e.Path); origin != "" {
 			ui.Text(origin).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(sz(48)), style.Shrink(2)).Tooltip(gitRenamePath(e.Orig, e.Path))
 		}
 		ui.Spacer()
 		if o.stat != nil && !o.stat.Binary {
 			if o.stat.Added > 0 {
-				// TODO(mygo 1.0): .TextColor(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Textf("+%d", o.stat.Added).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(p.sage), style.NoShrink(true))
 			}
 			if o.stat.Deleted > 0 {
@@ -1239,19 +1340,20 @@ func changeTreeFileRow(o changeFileRowOpts) ui.Element {
 	return row
 }
 
-// pickBox 是改动列表里的勾选框：空框、勾上（强调色加对勾）、部分勾上（强调色加横线）。返回这一帧是否点了它。
-func pickBox(key, name string, state int) bool {
-	c := ui.Current()
-	t := c.Theme()
-	on := state == pickAll
-	// TODO(mygo 1.0): ui.CheckboxBase takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
-	box := ui.CheckboxBase(&on).Key("pick:"+key).Style(style.Width(14), style.Height(14), style.Radius(rSmall)).Label(L().GitPickLabel(name))
-	if state == pickSome {
-		// TODO(mygo 1.0): Mixed is .AccessMixed(v); a check box of three states is ui.CheckboxState(sig, label) with ui.CheckMixed
-		box.Mixed()
+// pickBox 是改动列表里的勾选框：空框、勾上（强调色加对勾）、部分勾上（强调色加横线）。
+func pickBox(key, name string, state int, onToggle func()) {
+	checkState := ui.CheckOff
+	switch state {
+	case pickAll:
+		checkState = ui.CheckOn
+	case pickSome:
+		checkState = ui.CheckMixed
 	}
-	accent, fg, line := style.Palette.Accent, style.Palette.AccentText, colors(t).faint
+	sig := ui.NewSignal(checkState)
+	box := ui.CheckboxStateBase(sig).Key("pick:"+key).Style(style.Width(14), style.Height(14), style.Radius(rSmall)).Label(L().GitPickLabel(name))
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		pt := p.Theme()
+		accent, fg, line := pt.Accent, pt.AccentText, colors(pt).faint
 		if state == pickNone {
 			p.Border(r, line, 1.2, 4)
 			return
@@ -1265,8 +1367,11 @@ func pickBox(key, name string, state int) bool {
 		path.MoveTo(r.X+3.5, r.Y+7.2).LineTo(r.X+6, r.Y+9.6).LineTo(r.X+10.5, r.Y+4.6)
 		p.StrokePath(&path, 1.6, fg)
 	})
-	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-	return box.Changed()
+	box.OnChange(func() {
+		if onToggle != nil {
+			onToggle()
+		}
+	})
 }
 
 // imageDiffView 是图片的 diff：左右两张图对照（照 WebStorm），各自标出版本、尺寸和文件大小；
@@ -1285,7 +1390,6 @@ func imageDiffView(d *fileDoc) {
 		oldLabel = m.GitImageBeforeRev(shortRev(m, df.oldRev))
 	}
 	ui.Row().Style(style.Grow(1), style.Align(style.Stretch)).Children(func() {
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for i, side := range df.images {
 			if i == 1 {
 				vline()
@@ -1299,7 +1403,6 @@ func imageDiffView(d *fileDoc) {
 					ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
 					switch {
 					case side.size < 0 && i == 0:
-						// TODO(mygo 1.0): .TextColor(colors(t).sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						ui.Text(L().GitNewFile()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).sage))
 					case side.size < 0:
 						ui.Text(L().GitDeleted()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
@@ -1328,8 +1431,6 @@ func imageDiffView(d *fileDoc) {
 								p.ImageRegion(ck.get(cols, rows, on), ui.Rect{}, ui.Rect{X: r.X, Y: r.Y, W: float32(cols * checkerTile), H: float32(rows * checkerTile)}, ui.ImageOptions{})
 							})
 						}).Children(func() {
-							// TODO(mygo 1.0): .MaxWidth(float32(w) / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-							// TODO(mygo 1.0): .MaxHeight(float32(h) / 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 							ui.Image(side.img).Fit(ui.Contain).Style(style.MaxWidth(float32(w)/2), style.MaxHeight(float32(h)/2), style.Shrink(1))
 						})
 					}

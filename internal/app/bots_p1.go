@@ -276,7 +276,7 @@ func (a *app) roleFormWorkspacePath(wsID string) string {
 func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := c.Theme(), colors(c.Theme())
+	p := colors(c.Theme())
 	owner.ensureRoleSkillOptions(owner.roleFormWorkspacePath(f.wsID))
 
 	ui.Column().Style(style.Gap(16)).Disabled(f.busy || f.aiBusy).Children(func() {
@@ -285,7 +285,6 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Text(m.BotsSkillsLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
 				ui.Spacer()
-				// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(m.BotsSkillsSelectedCount(len(f.skills))).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.FontFeatures("tnum"))
 			})
 
@@ -304,8 +303,7 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 			}
 
 			if len(opts) > 6 || f.skillSearch != "" {
-				// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
-				fieldInput(&f.skillSearch, m.BotsSkillsSearchPlaceholder())
+				fieldInput(&f.skillSearch, m.BotsSkillsSearchPlaceholder()).OnChange(owner.markDirty)
 			}
 
 			q := strings.ToLower(strings.TrimSpace(f.skillSearch))
@@ -318,9 +316,7 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 			}
 
 			if len(filtered) == 0 {
-				// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.fill)).Children(func() {
-					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(m.BotsSkillsEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
 				})
 			} else {
@@ -332,12 +328,9 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 						if mounted {
 							bg = p.tint
 						}
-						// TODO(mygo 1.0): .Background(bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						cell := ui.Row().Key("role-sk-"+opt.Name).Style(style.MinWidth(0), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(bg)).Role(ui.RoleCheckBox).Label(opt.Name).Checked(mounted).Disabled(atLimit).Focusable()
-						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-						if !mounted && !atLimit && cell.Hovered() {
-							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-							cell.Background(p.fillHi)
+						cell := ui.Row().Key("role-sk-"+opt.Name).Style(style.MinWidth(0), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(bg), hoverColorTransition).Role(ui.RoleCheckBox).Label(opt.Name).Checked(mounted).Disabled(atLimit).Focusable()
+						if !mounted && !atLimit {
+							cell.Style(style.Hover(style.Background(p.fillHi)))
 						}
 						cell.Children(func() {
 							roleSelectDot(mounted)
@@ -348,13 +341,13 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 								}
 							})
 						})
-						// TODO(mygo 1.0): this handler changes f.skills, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 						cell.OnClick(func() {
 							if mounted {
 								f.skills = slices.DeleteFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
 							} else if len(f.skills) < maxRoleSkillsUI {
 								f.skills = append(f.skills, opt.Name)
 							}
+							owner.markDirty()
 						})
 					}
 				})
@@ -362,63 +355,61 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 		})
 
 		// 2. 文件可写范围（仅非只读模式生效）
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if f.permIdx == 0 {
 			ui.Column().Style(style.Gap(4)).Children(func() {
 				ui.Text(m.BotsWritePathsLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-				// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.fill)).Children(func() {
-					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(m.BotsWritePathsReadOnlyHint()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
 				})
 			})
 		} else {
 			ui.Column().Style(style.Gap(6)).Children(func() {
-				roleChipListField(m, "role-wpath", m.BotsWritePathsLabel(), m.BotsWritePathsPlaceholder(), m.BotsWritePathsEmptyHint(), &f.writePaths, &f.newWritePath)
+				roleChipListField(m, "role-wpath", m.BotsWritePathsLabel(), m.BotsWritePathsPlaceholder(), m.BotsWritePathsEmptyHint(), &f.writePaths, &f.newWritePath, owner.markDirty)
 				hintCol := p.faint
 				if f.agent == "codex" || f.agent == "grok" {
 					hintCol = p.honey
 				}
-				// TODO(mygo 1.0): .TextColor(hintCol) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(m.BotsWritePathsEngineHint()).Style(style.FontSize(fsSmall), style.TextColor(hintCol), style.LineHeight(1.4))
 			})
 		}
 
 		// 3. 只读主机白名单 & 受信脚本（透出后端已有字段）
-		roleChipListField(m, "role-host", m.BotsReadOnlyHostsLabel(), m.BotsReadOnlyHostsPlaceholder(), "", &f.readOnlyHosts, &f.newHost)
-		roleChipListField(m, "role-script", m.BotsTrustedScriptsLabel(), m.BotsTrustedScriptsPlaceholder(), "", &f.trustedScripts, &f.newScript)
+		roleChipListField(m, "role-host", m.BotsReadOnlyHostsLabel(), m.BotsReadOnlyHostsPlaceholder(), "", &f.readOnlyHosts, &f.newHost, owner.markDirty)
+		roleChipListField(m, "role-script", m.BotsTrustedScriptsLabel(), m.BotsTrustedScriptsPlaceholder(), "", &f.trustedScripts, &f.newScript, owner.markDirty)
 	})
 }
 
-func roleChipListField(m locales.Messages, key, label, placeholder, emptyHint string, items *[]string, draft *string) {
+func roleChipListField(m locales.Messages, key, label, placeholder, emptyHint string, items *[]string, draft *string, onChange ...func()) {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
+	p := colors(c.Theme())
+	notify := func() {
+		for _, fn := range onChange {
+			if fn != nil {
+				fn()
+			}
+		}
+	}
 	ui.Column().Style(style.Gap(6)).Children(func() {
 		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(*items) > 0 {
 			ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 				for i, item := range *items {
 					idx := i
-					// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Row().Key(key+"-chip-"+item).Style(style.Padding(2, 4, 2, 8), style.Gap(4), style.Radius(rSmall), style.Background(p.fill), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Tooltip(item).Children(func() {
 						ui.Text(item).Style(style.FontSize(fsSmall), style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-						// TODO(mygo 1.0): this handler changes *items, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-						// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
 						iconButtonSized(iconClose, m.BotsChipRemove(), miniBox(), fsSmall).Style(style.NoShrink(true)).OnClick(func() {
 							*items = slices.Delete(*items, idx, idx+1)
+							notify()
 						})
 					})
 				}
 			})
 		} else if emptyHint != "" {
-			// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(emptyHint).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
 		}
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			var in ui.Element
+			var in *ui.TextInputElement
 			ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
 				in = fieldInput(draft, placeholder)
 			})
 			add := func() {
@@ -430,11 +421,12 @@ func roleChipListField(m locales.Messages, key, label, placeholder, emptyHint st
 					*items = append(*items, v)
 				}
 				*draft = ""
+				notify()
 			}
+			in.OnChange(notify)
 			in.OnSubmit(func() {
 				add()
 			})
-			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 			pressable(textButton(m.BotsChipAdd())).Disabled(strings.TrimSpace(*draft) == "").OnClick(func() {
 				add()
 			})

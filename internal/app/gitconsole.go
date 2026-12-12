@@ -511,21 +511,19 @@ func (a *app) consoleTab(w *workspace, v *filesView) {
 	row.Children(func() {
 		ui.Icon(iconOpLog).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Accent), style.NoShrink(true))
 		tabText(ui.Text(label).Style(style.FontSize(fsSmall), style.NoShrink(true)), v.console)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !v.console && a.projectConsoleErr(w.ProjectID, false) {
 			ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(style.Palette.Danger), style.NoShrink(true)).Label(L().GitConsoleFailedCommands()).Tooltip(L().GitConsoleFailedCommands())
 		}
 	})
-	// TODO(mygo 1.0): this handler changes v.console, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	row.OnClick(func() {
 		v.console = true
+		a.markDirty()
 	})
 }
 
 // gitConsole 是工作区所在项目的操作记录：最新的在最下面，有新命令时滚到底。
 func (a *app) gitConsole(w *workspace, v *filesView) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	a.projectConsoleErr(w.ProjectID, true)
 	runs := a.projectRuns(w.ProjectID)
 	ops := foldGitOps(groupGitRuns(runs))
@@ -547,34 +545,33 @@ func (a *app) gitConsole(w *workspace, v *filesView) {
 			Tooltip(L().GitConsoleInfo())
 		ui.Spacer()
 		// 只清这个项目的：记下时间，文件里的记录留给别的项目
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if len(ops) > 0 && pressable(iconButtonSized(iconTrash, L().GitConsoleClear(), compactBox(), smallIcon())).Clicked() {
-			runs, ops = nil, nil
-			if a.state.GitConsoleClearedAt == nil {
-				a.state.GitConsoleClearedAt = map[string]time.Time{}
-			}
-			a.state.GitConsoleClearedAt[w.ProjectID] = time.Now()
-			a.saveState()
+		if len(ops) > 0 {
+			pressable(iconButtonSized(iconTrash, L().GitConsoleClear(), compactBox(), smallIcon())).OnClick(func() {
+				if a.state.GitConsoleClearedAt == nil {
+					a.state.GitConsoleClearedAt = map[string]time.Time{}
+				}
+				a.state.GitConsoleClearedAt[w.ProjectID] = time.Now()
+				a.saveState()
+				a.markDirty()
+			})
 		}
 	})
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(updateOps) == 0 && len(branchOps) == 0 && len(stashOps) == 0 && len(historyOps) == 0 && (a.typedFetch() || len(targetOps) > 0) {
 		ui.Text(L().FetchConsoleScope()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 16))
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(ops) == 0 {
 		ui.Text(L().GitConsoleEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
 		return
 	}
-	v.consoleList.Key = func(i int) any { return ops[i].key() }
-	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-	ui.List(&v.consoleList, len(ops), func(i int) {
-		day := consoleDay(L(), ops[i].since)
+	list := ui.List(ops, func(op gitOpRecord) any { return op.key() }, func(op gitOpRecord, r ui.ListRow) {
+		i := r.Index()
+		day := consoleDay(L(), op.since)
 		if i > 0 && consoleDay(L(), ops[i-1].since) == day {
 			day = ""
 		}
-		a.gitOpRow(ops[i], day)
+		a.gitOpRow(op, day)
 	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
+	list.TrackScroll(v.ch.ensureConsoleScroll())
 	last := ops[len(ops)-1]
 	key, done := last.key(), last.target != nil && last.target.done
 	if last.workspaceMerge != nil {
@@ -601,7 +598,7 @@ func (a *app) gitConsole(w *workspace, v *filesView) {
 	}
 	if key != v.consoleLast || done != v.consoleDone {
 		v.consoleLast, v.consoleDone = key, done
-		v.consoleList.ScrollIntoView(len(ops) - 1)
+		list.ScrollTo(len(ops)-1, style.End)
 	}
 }
 
@@ -670,18 +667,14 @@ func (a *app) gitOpRow(op gitOpRecord, day string) {
 				case failed:
 					icon, tone, label = iconClose, style.Palette.Danger, L().CommonFailed()
 				}
-				// TODO(mygo 1.0): .Width(consoleIconW()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Width(consoleIconW()), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					// TODO(mygo 1.0): .TextColor(tone) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Icon(icon).Style(style.FontSize(smallIcon()), style.TextColor(tone)).Label(label).Tooltip(label)
 				})
 				ui.Text(consoleOpName(L(), op.name)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
 				if op.repeat > 1 {
-					// TODO(mygo 1.0): .Background(p.wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Textf("×%d", op.repeat).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Padding(0, 6), style.Radius(rSmall), style.Background(p.wash), style.NoShrink(true)).
 						Tooltip(L().GitConsoleRepeat(L().AppTimeSeconds(op.since.Local()), L().AppTimeSeconds(first.Start.Local()), op.repeat))
 				}
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if where := a.runWhere(first.Dir); where != "" {
 					ui.Text(where).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 				}
@@ -698,7 +691,6 @@ func (a *app) gitOpRow(op gitOpRecord, day string) {
 				ui.Text(L().AppTimeSeconds(first.Start.Local())).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true)).
 					Tooltip(L().GitConsoleDuration(took(last.Start.Add(last.Took).Sub(first.Start))))
 			})
-			// TODO(mygo 1.0): .Padding(consoleIconW() + 8) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Column().Style(style.Gap(4), style.Padding(0, 0, 0, consoleIconW()+8)).Children(func() {
 				for _, r := range op.runs {
 					if len(r.Args) > 0 {
@@ -752,8 +744,7 @@ func gitRunRow(r gitx.Run) {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			line := ui.Text(cmd).Style(style.FontSize(fsSmall), style.Font(monoFont), style.Shrink(1))
 			if r.Err != "" {
-				// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-				line.TextColor(style.Palette.Danger)
+				line.Style(style.TextColor(style.Palette.Danger))
 			}
 			ui.Spacer()
 			if r.Done && r.Took >= 100*time.Millisecond {
@@ -773,7 +764,6 @@ func gitRunRow(r gitx.Run) {
 				tone, bar = style.Palette.Danger, style.Palette.Danger
 			}
 			ui.Row().Style(style.Gap(8), style.Align(style.Stretch)).Children(func() {
-				// TODO(mygo 1.0): .Background(bar) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Width(2), style.NoShrink(true), style.Radius(full(2)), style.Background(bar))
 				ui.Text(out).Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.4), style.TextColor(tone), style.Grow(1), style.Shrink(1))
 			})

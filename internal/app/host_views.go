@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"github.com/egoist/mygo/ui"
+
 	"posse/internal/agent"
 	"posse/internal/client"
 	"posse/internal/remote"
@@ -63,6 +65,7 @@ type hostViews struct {
 	suspendedRemote *suspendedRemoteHost
 	all             map[string]*app
 	order           []string
+	activeSig       *ui.Signal[string]
 	active          atomic.Pointer[app]
 }
 
@@ -108,11 +111,39 @@ func (a *app) displayed() *app {
 	return a
 }
 
+func (v *hostViews) ensureActiveSig() *ui.Signal[string] {
+	if v.activeSig == nil {
+		id := localHostID
+		if cur := v.active.Load(); cur != nil && cur.viewID != "" {
+			id = cur.viewID
+		}
+		v.activeSig = ui.NewSignal(id)
+	}
+	return v.activeSig
+}
+
 func (v *hostViews) build() {
-	a := v.active.Load()
-	// TODO(mygo 1.0): build no longer takes a context: give the key to the element it makes with .Key
-	a.build()
-	v.local.dirtyCount.Store(int32(len(v.dirtyDocs())))
+	sig := v.ensureActiveSig()
+	ui.Watch(func() uint64 {
+		cur := v.active.Load()
+		if cur == nil {
+			return 0
+		}
+		return cur.sigs.track()
+	}, func(_, _ uint64) {
+		v.local.dirtyCount.Store(int32(len(v.dirtyDocs())))
+	})
+	ui.DynamicOn(sig.Get, func(id string) {
+		a := v.all[id]
+		if a == nil {
+			a = v.active.Load()
+		}
+		if a == nil {
+			return
+		}
+		a.build()
+		v.local.dirtyCount.Store(int32(len(v.dirtyDocs())))
+	})
 }
 
 // activate 选择工作区主机；进入本机设备页面只调用 show，不改变工作区返回目标。
@@ -203,6 +234,10 @@ func (v *hostViews) show(id string) bool {
 	next.pollForce.Store(true)
 	next.focused.Store(v.focused())
 	v.active.Store(next)
+	if v.activeSig != nil {
+		v.activeSig.Set(next.viewID)
+	}
+	next.markDirty()
 	v.local.syncScreenSaverTickFlag()
 	if next != v.local && v.local.hosts != nil {
 		v.local.hosts.resume(next.viewID)

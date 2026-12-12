@@ -338,8 +338,7 @@ func (a *app) cancelUpdate(m locales.Messages, s *targetUpdateOperation) {
 	}()
 }
 func (a *app) updateOperationState(s *targetUpdateOperation) {
-	c := ui.Current()
-	m, t := L(), c.Theme()
+	m := L()
 	text := s.what
 	switch {
 	case s.result != nil:
@@ -356,23 +355,22 @@ func (a *app) updateOperationState(s *targetUpdateOperation) {
 		text = m.FetchCancelRequested()
 	}
 	ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.result != nil && s.result.Started && s.result.Status != rpc.GitFetchSucceeded {
 		ui.Text(m.FetchPartial()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.err != "" {
 		ui.Text(s.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !s.done {
 		ui.Row().Style(style.Gap(4)).Children(func() {
 			ui.Button(m.FetchQuery()).Disabled(!a.targetGitReady() || s.checking || s.canceling).OnClick(func() {
 				a.queryUpdate(m, s)
+				a.markDirty()
 			})
 			r := a.request()
 			ui.Button(m.CommonCancel()).Disabled(!a.targetGitReady() || r.host != nil && !r.snapshot.Controlled || s.checking || s.canceling || !s.pending()).OnClick(func() {
 				a.cancelUpdate(m, s)
+				a.markDirty()
 			})
 		})
 	}
@@ -392,8 +390,7 @@ func (a *app) updateConsole(project string) []gitOpRecord {
 	return ops
 }
 func (a *app) updateConsoleRow(s *targetUpdateOperation, day string) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	ui.Column().Key(s.key()).Style(style.NoShrink(true)).Children(func() {
 		if day != "" {
 			ui.Text(day).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16, 4, 16))
@@ -407,7 +404,6 @@ func (a *app) updateConsoleRow(s *targetUpdateOperation, day string) {
 			})
 			ui.Text(s.params.Expected.Root).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 			a.updateOperationState(s)
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.result != nil {
 				if s.result.LogsTruncated {
 					ui.Text(m.FetchLogsTruncated()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))

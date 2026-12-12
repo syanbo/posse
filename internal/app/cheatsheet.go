@@ -110,7 +110,6 @@ func (a *app) cheatPanel(cur *terminalInfo) ui.Element {
 	sheet, ok := cheatsheet.For(cur.Agent, c.Locale())
 	m := L()
 	return a.rightPanel(m.CheatsheetTitle(), func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !ok {
 			ui.Column().Style(style.Padding(0, 12, 16, 12)).Children(func() {
 				usageNote(m.CheatsheetNoSheet(agentTitle(cur.Agent)))
@@ -120,16 +119,21 @@ func (a *app) cheatPanel(cur *terminalInfo) ui.Element {
 		q := strings.ToLower(strings.TrimSpace(v.query))
 		tab := min(max(a.state.CheatTab, 0), len(cheatTabs)-1)
 		ui.Column().Style(style.Padding(0, 12, 8, 12), style.Gap(8)).Children(func() {
-			fieldInputSized(&v.query, m.CheatsheetSearchPlaceholder(), 0, 0).Label(m.CheatsheetSearch())
+			fieldInputSized(&v.query, m.CheatsheetSearchPlaceholder(), 0, 0).OnChange(func() {
+				a.markDirty()
+			}).Element.Label(m.CheatsheetSearch())
 			a.cheatVersion(cur, sheet)
 			// 直接放在列里：被拉到和搜索框一样宽，各段平分
 			labels := make([]string, len(cheatTabs))
 			for i, f := range cheatTabs {
 				labels[i] = f(m)
 			}
-			if q == "" && segmentedTight(&tab, m.CheatsheetCategory(), labels...) {
-				a.state.CheatTab = tab
-				a.saveState()
+			if q == "" {
+				segmentedTight(&tab, m.CheatsheetCategory(), labels...).OnChange(func() {
+					a.state.CheatTab = tab
+					a.saveState()
+					a.markDirty()
+				})
 			}
 		})
 		ui.ScrollView().Style(style.Grow(1)).Children(func() {
@@ -153,7 +157,6 @@ func (a *app) cheatPanel(cur *terminalInfo) ui.Element {
 						usageNote(m.CheatsheetNoSkills(agentTitle(cur.Agent)))
 					}
 				}
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if sheet.Docs != "" && q == "" && tab == cheatCommands {
 					ui.Row().Style(style.Padding(0, 4)).Children(func() {
 						pressable(textButton(m.CheatsheetDocs())).OnClick(func() {
@@ -290,24 +293,21 @@ func (a *app) cheatRow(cur *terminalInfo, kind cheatsheet.Kind, it cheatsheet.It
 	}
 	row := ui.Column().Key(i).Style(style.Gap(4), style.Padding(8, 6), style.Radius(rRow))
 	if text != "" {
-		row.Role(ui.RoleButton).Label(L().CheatsheetInsertLabel(it.Name))
-		bg := style.Transparent
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if row.Hovered() {
-			bg = colors(t).wash
-		}
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-		row.Background(row.AnimateColor("bg", bg, hover))
+		row.Role(ui.RoleButton).Label(L().CheatsheetInsertLabel(it.Name)).Style(
+			style.Background(style.Transparent),
+			style.Hover(style.Background(colors(t).wash)),
+			hoverColorTransition,
+		).OnClick(func() {
+			a.insertIntoTerminal(L(), cur, text)
+			a.markDirty()
+		})
 	} else {
-		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
-		row.Cursor(style.CursorDefault)
+		row.Style(style.Cursor(style.CursorDefault))
 	}
 	row.Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			if kind == cheatsheet.KindKey {
 				// 不用 keyChip：它的底是 Surface，和面板几乎同色，深色下看不出是键帽
-				// TODO(mygo 1.0): .Background(colors(t).fillHi) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Padding(2, 8), style.Radius(rSmall), style.Background(colors(t).fillHi), style.NoShrink(true)).Children(func() {
 					ui.Text(it.Name).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"))
 				})
@@ -319,7 +319,6 @@ func (a *app) cheatRow(cur *terminalInfo, kind cheatsheet.Kind, it cheatsheet.It
 			}
 			ui.Text(it.Name).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(color), style.SingleLine(true), style.Shrink(1))
 			if it.Args != "" {
-				// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(it.Args).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(colors(t).faint), style.SingleLine(true), style.Shrink(1))
 			}
 		})
@@ -327,10 +326,6 @@ func (a *app) cheatRow(cur *terminalInfo, kind cheatsheet.Kind, it cheatsheet.It
 			ui.Text(it.Desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.4), style.MaxLines(2))
 		}
 	})
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	if text != "" && row.Clicked() {
-		a.insertIntoTerminal(L(), cur, text)
-	}
 }
 
 // insertIntoTerminal 把文字当键入发进终端（不回车），收起面板、把焦点还给这个终端：

@@ -26,7 +26,7 @@ func (a *app) sidebarGroupSwitch() {
 		if len(a.projects) == 0 && !on {
 			return
 		}
-		if toggleIconButton("sidebar-group", iconFilter, L().RunningFilterTip(), on) {
+		toggleIconButton("sidebar-group", iconFilter, L().RunningFilterTip(), on).OnClick(func() {
 			a.state.SidebarGroup = ""
 			if !on {
 				a.state.SidebarGroup = sidebarByStatus
@@ -35,7 +35,8 @@ func (a *app) sidebarGroupSwitch() {
 			a.runOrder = nil
 			a.revealSel = true
 			a.saveState()
-		}
+			a.markDirty()
+		})
 	})
 }
 

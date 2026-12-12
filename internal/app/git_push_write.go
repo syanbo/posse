@@ -345,27 +345,25 @@ func pushStatusText(m locales.Messages, s *targetPushOperation) string {
 }
 
 func (a *app) pushOperationState(s *targetPushOperation) {
-	c := ui.Current()
-	m, t := L(), c.Theme()
+	m := L()
 	text := pushStatusText(m, s)
 	ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.result != nil && s.result.Started && s.result.Status != rpc.GitFetchSucceeded {
 		ui.Text(m.PushPartial()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.err != "" {
 		ui.Text(s.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !s.done {
 		ui.Row().Style(style.Gap(4)).Children(func() {
 			ui.Button(m.FetchQuery()).Disabled(!a.targetGitReady() || s.checking || s.canceling).OnClick(func() {
 				a.queryPush(m, s)
+				a.markDirty()
 			})
 			r := a.request()
 			ui.Button(m.PushCancel()).Disabled(!a.targetGitReady() || r.host != nil && !r.snapshot.Controlled || s.checking || s.canceling || !s.pending()).OnClick(func() {
 				a.cancelPush(m, s)
+				a.markDirty()
 			})
 		})
 	}
@@ -373,14 +371,11 @@ func (a *app) pushOperationState(s *targetPushOperation) {
 
 // pushOperationBar 把进行中的推送状态放进对话框底部那一排，不在列表上面另起一行。
 func (a *app) pushOperationBar(s *targetPushOperation) {
-	c := ui.Current()
-	m, t := L(), c.Theme()
+	m := L()
 	ui.Text(pushStatusText(m, s)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.result != nil && s.result.Started && s.result.Status != rpc.GitFetchSucceeded {
 		ui.Text(m.PushPartial()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.err != "" {
 		ui.Text(s.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.SingleLine(true), style.Shrink(1))
 	}
@@ -390,9 +385,11 @@ func (a *app) pushOperationBar(s *targetPushOperation) {
 	r := a.request()
 	pressable(textButton(m.FetchQuery())).Disabled(!a.targetGitReady() || s.checking || s.canceling).OnClick(func() {
 		a.queryPush(m, s)
+		a.markDirty()
 	})
 	pressable(textButton(m.PushCancel())).Disabled(!a.targetGitReady() || r.host != nil && !r.snapshot.Controlled || s.checking || s.canceling || !s.pending()).OnClick(func() {
 		a.cancelPush(m, s)
+		a.markDirty()
 	})
 }
 
@@ -411,8 +408,7 @@ func (a *app) pushConsole(project string) []gitOpRecord {
 	return ops
 }
 func (a *app) pushConsoleRow(s *targetPushOperation, day string) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	ui.Column().Key(s.key()).Style(style.NoShrink(true)).Children(func() {
 		if day != "" {
 			ui.Text(day).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16, 4, 16))
@@ -426,7 +422,6 @@ func (a *app) pushConsoleRow(s *targetPushOperation, day string) {
 			})
 			ui.Text(s.params.Expected.Root).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 			a.pushOperationState(s)
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.result != nil {
 				if s.result.LogsTruncated {
 					ui.Text(m.FetchLogsTruncated()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))

@@ -249,44 +249,44 @@ func (a *app) memoryButton() {
 		total = a.daemon.FootprintKB
 	}
 	n := a.daemon.Running
-	b := ui.Row().Key("memory").Style(s.Height(sz(24)), s.Padding(0, chipPad), s.Gap(6), s.Radius(rRow), s.Align(s.Center)).
-		Role(ui.RoleButton).Label(L().MemoryButtonLabel(mb(total), n)).Tooltip(L().MemoryTip())
 	bg := s.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if m.open || b.Hovered() {
+	if m.open {
 		bg = colors(t).wash
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.Row().Key("memory").Style(
+		s.Height(sz(24)),
+		s.Padding(0, chipPad),
+		s.Gap(6),
+		s.Radius(rRow),
+		s.Align(s.Center),
+		s.Background(bg),
+		s.Hover(s.Background(colors(t).wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(L().MemoryButtonLabel(mb(total), n)).Tooltip(L().MemoryTip())
 	b.Children(func() {
 		ui.Icon(iconMemory).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		ui.Text(mb(total)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
-		// TODO(mygo 1.0): .Background(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Width(1), s.Height(12), s.Margin(0, 2), s.Background(colors(t).line))
 		ui.Icon(iconTerminal).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		ui.Text(fmt.Sprint(n)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
 	})
-	// TODO(mygo 1.0): this handler changes m.open, m.poll, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-	b.OnClick(func() {
-		m.open = !m.open
+	openSig := ptrSignal(&m.open, func() {
 		if !m.open {
 			a.cancelMemoryLoad()
 		} else {
 			m.poll = panelPoll{}
 		}
+		a.markDirty()
 	})
-	wasOpen := m.open
-	// TODO(mygo 1.0): ui.Popover takes a signal in 1.0, not a pointer: keep m.open in a *ui.Signal and pass it
-	ui.Popover(b, &m.open, func() {
+	b.OnClick(func() {
+		openSig.Set(!m.open)
+	})
+	ui.Popover(b, openSig, func(panel ui.Element) {
 		if m.poll.due(memRefresh) {
 			a.loadMemory()
 		}
 		a.memoryPanel()
 	})
-	if wasOpen && !m.open {
-		a.cancelMemoryLoad()
-	}
 }
 
 // memLine 是浮窗里的一行：名称和内存。level 0 是小节合计，1 是一项，2 是终端（缩进、次要色），3 是终端里的程序。
@@ -306,19 +306,14 @@ func memLine(key string, lead func(), label, value string, level int) ui.Element
 		v := ui.Text(value).Style(s.FontSize(fs), s.FontFeatures("tnum"), s.NoShrink(true))
 		switch level {
 		case 0:
-			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
-			l.FontWeight(fwMedium)
-			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
-			v.FontWeight(fwMedium)
+			l.Style(s.FontWeight(s.Weight(fwMedium)))
+			v.Style(s.FontWeight(s.Weight(fwMedium)))
 		case 2, 3:
-			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-			l.TextColor(s.Palette.TextMuted)
-			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-			v.TextColor(s.Palette.TextMuted)
+			l.Style(s.TextColor(s.Palette.TextMuted))
+			v.Style(s.TextColor(s.Palette.TextMuted))
 		}
 		if level == 3 {
-			// TODO(mygo 1.0): .Font is an attribute now: put s.Font(…) in the element's Style, given a signal or a function of the state
-			l.Font(monoFont)
+			l.Style(s.Font(monoFont))
 		}
 	})
 }
@@ -357,7 +352,6 @@ func remoteMemoryRows(res rpc.DaemonMemoryResult) []memWorkspace {
 func (a *app) memoryPanel() {
 	l := L()
 	m := &a.mem
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if a.remoteHost() {
 		host := a.hostName(l)
 		terms := m.terms
@@ -383,11 +377,10 @@ func (a *app) memoryPanel() {
 			if m.remoteErr != "" {
 				ui.Column().Style(s.Gap(6)).Children(func() {
 					ui.Text(m.remoteErr).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
-					// TODO(mygo 1.0): this handler changes m.remoteErr, m.poll.at, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(textButton(l.CommonRetry())).OnClick(func() {
 						m.remoteErr = ""
 						m.poll.at = time.Time{}
+						a.markDirty()
 					})
 				})
 				return
@@ -425,25 +418,20 @@ func (a *app) memoryTermRows(m *memView) {
 	t := c.Theme()
 	l := L()
 	ui.Column().Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if m.rows == nil {
 			memSection(l.MemoryTermPrograms(), "")
 			ui.Text(l.MemoryCounting()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(6, 0))
 			return
 		}
 		memSection(l.MemoryTermPrograms(), mb(m.terms))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(m.rows) == 0 {
 			ui.Text(l.MemoryNoTerminals()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(6, 0))
 			return
 		}
 		// 滚动区扩到 Popover 外框边缘让滚动条贴边，内容再缩回来对齐标题并与滚动条留出间距
 		edge := 8 + t.Space(1)
-		// TODO(mygo 1.0): .Margin(-edge) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.ScrollView().Style(s.MaxHeight(380), s.Margin(0, -edge)).Children(func() {
-			// TODO(mygo 1.0): .Padding(edge) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Column().Style(s.Gap(8), s.Padding(0, edge)).Children(func() {
-				// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				for _, r := range m.rows {
 					ui.Column().Key(r.id).Children(func() {
 						memLine("ws", func() {
@@ -471,13 +459,12 @@ func (a *app) memoryTermRows(m *memView) {
 								} else {
 									ui.Icon(iconTerminal).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 								}
-							}, name, mb(x.kb), 2).Role(ui.RoleButton).Style(s.Radius(rRow))
-							// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-							if row.Hovered() {
-								// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-								row.Background(colors(t).wash)
-							}
-							// TODO(mygo 1.0): this handler changes m.expanded, m.expanded[x.term.ID], m.poll.at, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+							}, name, mb(x.kb), 2).Role(ui.RoleButton).Style(
+								s.Radius(rRow),
+								s.Background(s.Transparent),
+								s.Hover(s.Background(colors(t).wash)),
+								hoverColorTransition,
+							)
 							row.OnClick(func() {
 								if m.expanded == nil {
 									m.expanded = map[string]bool{}
@@ -486,6 +473,7 @@ func (a *app) memoryTermRows(m *memView) {
 								if !open && x.procs == nil && !m.poll.busy {
 									m.poll.at = time.Time{} // 马上统计这个终端的明细
 								}
+								a.markDirty()
 							})
 							if a.request().canWrite() {
 								menuTerm := term
@@ -504,6 +492,7 @@ func (a *app) memoryTermRows(m *memView) {
 										if a.confirming {
 											m.open = false
 											a.cancelMemoryLoad()
+											a.markDirty()
 										}
 									}
 								})

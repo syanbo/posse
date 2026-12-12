@@ -16,7 +16,6 @@ import (
 	"posse/locales"
 )
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // rollbackDlg 是改动页的批量回滚，照 WebStorm 提交窗口的 Rollback：列出改动的文件，默认勾上提交时勾着的
 // （已跟踪的改动），新文件默认不勾。新文件（未跟踪的、刚加入 Git 的）只有勾了"删除新文件"才删磁盘上的，
 // 否则刚加入 Git 的移出暂存区、未跟踪的不动。
@@ -29,11 +28,18 @@ type rollbackDlg struct {
 	entries   []gitx.Entry
 	on        map[string]bool
 	delNew    bool
-	list      ui.ListState
+	list      *ui.ScrollState
 	folded    map[string]bool                  // 收起的目录，按 treeRow.path
 	statusFor *gitx.Status                     // entries 取自哪一次状态：状态变了（逐处回滚之后）跟着更新
 	detail    *fileDoc                         // diff 浮窗里看着的文件，不在文档区里
 	then      func(restored, removed []string) // 整个文件回滚成功后在界面线程上调用，参数是恢复和删掉的路径
+}
+
+func (r *rollbackDlg) ensureList() *ui.ScrollState {
+	if r.list == nil {
+		r.list = ui.NewScrollState()
+	}
+	return r.list
 }
 
 // treeRow 是改动文件树的一行：目录行的 files 是它下面所有文件在 paths 里的下标。
@@ -228,6 +234,7 @@ func (a *app) rollbackStep(m locales.Messages, dir int) {
 		df.hunk = next
 		df.state.GoToHunk(next)
 		df.state.Current = next + 1
+		df.state.Refresh()
 		return
 	}
 	var files []string
@@ -291,13 +298,12 @@ func (a *app) rollbackDialog() {
 	}
 	box := &a.rollbackBox
 	box.min[0] = ui.Rect{W: 420, H: 300}
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep r.open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	panel := ui.Modal(&r.open, func() {
+	openSig := ptrSignal(&r.open, a.markDirty)
+	ui.Dialog(openSig, func(panel ui.Element) {
+		box.apply(panel)
 		defer box.grips()
 		a.rollbackMain(t, g)
 	})
-	box.apply(panel)
 	if r.open && r.detail != nil {
 		a.rollbackDiffDialog()
 	}
@@ -307,16 +313,12 @@ func (a *app) rollbackMain(t *ui.Theme, g *gitState) {
 	r := &a.rollback
 	col := ui.Column().Style(style.Gap(8))
 	if !a.rollbackBox.sized() {
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-		col.Width(560)
+		col.Style(style.Width(560))
 	} else {
-		// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-		col.Grow(1).Shrink(1)
+		col.Style(style.Grow(1), style.Shrink(1))
 	}
 	col.Children(func() {
 		a.rollbackBox.title(L().RollbackTitle())
-		// TODO(mygo 1.0): .TextColor(t.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(L().RollbackNote()).Style(style.FontSize(fsBody), style.TextColor(t.TextMuted), style.LineHeight(1.45))
 		all := make([]int, len(r.entries))
 		for i := range all {
@@ -325,10 +327,10 @@ func (a *app) rollbackMain(t *ui.Theme, g *gitState) {
 		rows := rollbackTree(r.entries, r.folded)
 		ui.Row().Style(style.Height(sz(26)), style.Padding(0, 4, 0, 8), style.Gap(8), style.Align(style.Center)).Children(func() {
 			state := r.pickState(all)
-			if pickBox("all", L().CommonAll(), state) {
+			pickBox("all", L().CommonAll(), state, func() {
 				r.setPicked(all, state != pickAll)
-			}
-			// TODO(mygo 1.0): .TextColor(t.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				a.markDirty()
+			})
 			ui.Text(L().RollbackFileCount(len(r.entries))).Style(style.FontSize(fsSmall), style.TextColor(t.TextMuted))
 			ui.Spacer()
 			var dirs []string
@@ -340,72 +342,68 @@ func (a *app) rollbackMain(t *ui.Theme, g *gitState) {
 			if len(dirs) > 0 {
 				pressable(iconButtonSized(iconDown, L().GitExpandAll(), compactBox(), smallIcon())).OnClick(func() {
 					clear(r.folded)
+					a.markDirty()
 				})
-				// TODO(mygo 1.0): this handler changes r.folded[d], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 				pressable(iconButtonSized(iconUp, L().GitCollapseAll(), compactBox(), smallIcon())).OnClick(func() {
 					for _, d := range dirs {
 						r.folded[d] = true
 					}
+					a.markDirty()
 				})
 			}
 		})
-		// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		box := ui.Column().Style(style.Radius(rControl), style.Background(colors(t).fill))
 		if !a.rollbackBox.sized() {
-			// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-			box.Height(min(max(float32(len(rows))*(sz(28)+2)+8, 300), 420)) // 文件少时也留出一块，不显得局促
+			box.Style(style.Height(min(max(float32(len(rows))*(sz(28)+2)+8, 300), 420))) // 文件少时也留出一块，不显得局促
 		} else {
-			// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-			box.Grow(1).Shrink(1)
+			box.Style(style.Grow(1), style.Shrink(1))
 		}
 		box.Children(func() {
-			r.list.Key = func(i int) any { return rows[i].path }
-			// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-			ui.List(&r.list, len(rows), func(i int) {
-				a.rollbackRowView(g, rows[i])
+			list := ui.List(rows, func(row treeRow) string { return row.path }, func(row treeRow, _ ui.ListRow) {
+				a.rollbackRowView(g, row)
 			}).Style(style.Grow(1), style.Padding(4, 0))
+			list.TrackScroll(r.ensureList())
 		})
-		// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep r.delNew in a *ui.Signal and pass it
-		ui.Checkbox(&r.delNew, L().RollbackDeleteNew())
+		ui.Checkbox(ptrSignal(&r.delNew, a.markDirty), L().RollbackDeleteNew())
 		restore, remove, unstage, n := r.rollbackPaths()
 		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-			// TODO(mygo 1.0): this handler changes r.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			pressable(textButton(L().CommonCancel())).OnClick(func() {
 				r.open = false
+				a.markDirty()
 			})
 			verb := L().RollbackFilesButton(n)
 			btn := pressable(accentButton(verb))
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if n == 0 {
-				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 				btn.Style(ui.LiveOpacity(0.5))
-			} else if btn.Clicked() {
-				r.open = false
-				var done func()
-				if then := r.then; then != nil {
-					done = func() { then(restore, remove) }
-				}
-				if a.typedFetch() {
-					a.targetRollback(L(), *r, done)
-					return
-				}
-				a.gitDoThen(L(), r.g, L().GitRollback(), func(ctx context.Context, root string) error {
-					if len(restore) > 0 {
-						if err := gitx.Rollback(ctx, root, restore...); err != nil {
-							return err
+			} else {
+				btn.OnClick(func() {
+					r.open = false
+					a.markDirty()
+					var done func()
+					if then := r.then; then != nil {
+						done = func() { then(restore, remove) }
+					}
+					if a.typedFetch() {
+						a.targetRollback(L(), *r, done)
+						return
+					}
+					a.gitDoThen(L(), r.g, L().GitRollback(), func(ctx context.Context, root string) error {
+						if len(restore) > 0 {
+							if err := gitx.Rollback(ctx, root, restore...); err != nil {
+								return err
+							}
 						}
-					}
-					if len(unstage) > 0 {
-						if err := gitx.Unstage(ctx, root, unstage...); err != nil {
-							return err
+						if len(unstage) > 0 {
+							if err := gitx.Unstage(ctx, root, unstage...); err != nil {
+								return err
+							}
 						}
-					}
-					if len(remove) > 0 {
-						return gitx.RemoveNew(ctx, root, remove...)
-					}
-					return nil
-				}, done)
+						if len(remove) > 0 {
+							return gitx.RemoveNew(ctx, root, remove...)
+						}
+						return nil
+					}, done)
+				})
 			}
 		})
 	})
@@ -422,64 +420,66 @@ func (a *app) rollbackDiffDialog() {
 	_, listed := r.entry(df.rel)
 	box := &a.rollbackDiffBox
 	box.min[0] = ui.Rect{W: 600, H: 360}
-	open := true
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	panel := ui.Modal(&open, func() {
+	openSig := ui.NewSignal(true)
+	ui.Watch(openSig.Get, func(v, _ bool) {
+		if !v {
+			r.detail = nil
+			a.markDirty()
+		}
+	})
+	ui.Dialog(openSig, func(panel ui.Element) {
+		box.apply(panel)
 		defer box.grips()
-		switch {
-		case a.pressed("nextChange"):
-			a.rollbackStep(L(), 1)
-		case a.pressed("prevChange"):
-			a.rollbackStep(L(), -1)
-		case a.pressed("rollback") && d.kind == docDiff && listed:
-			if hunks := df.state.Hunks(); df.hunk < len(hunks) {
-				a.revertHunk(L(), r.v, d, df.hunk)
-			}
+		a.bindShortcut("nextChange", func() { a.rollbackStep(L(), 1) })
+		a.bindShortcut("prevChange", func() { a.rollbackStep(L(), -1) })
+		if d.kind == docDiff && listed {
+			a.bindShortcut("rollback", func() {
+				if hunks := df.state.Hunks(); df.hunk < len(hunks) {
+					a.revertHunk(L(), r.v, d, df.hunk)
+				}
+			})
 		}
 		col := ui.Column().Style(style.Gap(8))
 		if box.sized() {
-			// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-			col.Grow(1).Shrink(1)
+			col.Style(style.Grow(1), style.Shrink(1))
 		} else {
-			// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-			col.Width(1080).Height(640)
+			col.Style(style.Width(1080), style.Height(640))
 		}
 		col.Children(func() {
 			box.titleTooltip(gitDiffPath(df.orig, df.rel), gitRenamePath(df.orig, df.rel))
 			ui.Row().Style(style.Height(sz(28)), style.NoShrink(true), style.Gap(4), style.Align(style.Center)).Children(func() {
 				pressable(iconButtonSized(iconArrowUp, a.withKey(L().GitPreviousChange(), "prevChange"), buttonBox(), iconSize)).OnClick(func() {
 					a.rollbackStep(L(), -1)
+					a.markDirty()
 				})
 				pressable(iconButtonSized(iconArrowDown, a.withKey(L().GitNextChange(), "nextChange"), buttonBox(), iconSize)).OnClick(func() {
 					a.rollbackStep(L(), 1)
+					a.markDirty()
 				})
 				if d.kind == docDiff {
 					split := df.state.Layout == editor.DiffSplit
-					if toggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split) {
-						if split {
+					gitToggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split, func() {
+						if df.state.Layout == editor.DiffSplit {
 							df.state.Layout = editor.DiffUnified
 						} else {
 							df.state.Layout = editor.DiffSplit
 						}
-					}
-					if toggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace) {
+						df.state.Refresh()
+						a.markDirty()
+					})
+					gitToggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace, func() {
 						a.toggleIgnoreSpace(d)
-					}
+						a.markDirty()
+					})
 				}
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if listed {
-					on := r.on[df.rel]
-					// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
-					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-					if ui.Checkbox(&on, L().RollbackInclude()).Key("include").Style(style.Padding(0, 6)).Changed() {
-						r.on[df.rel] = !r.on[df.rel]
-					}
+					onSig := ui.NewSignal(r.on[df.rel])
+					ui.Checkbox(onSig, L().RollbackInclude()).Key("include").Style(style.Padding(0, 6)).OnChange(func() {
+						r.on[df.rel] = onSig.Peek()
+						a.markDirty()
+					})
 				}
 				ui.Spacer()
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if d.kind == docDiff && listed {
 					if n := len(df.state.Hunks()); n > 0 {
 						added, deleted := df.state.Stats()
@@ -491,16 +491,15 @@ func (a *app) rollbackDiffDialog() {
 					if df.hunk < len(df.state.Hunks()) {
 						pressable(textButton(L().GitRollbackHunk())).Tooltip(a.withKey(L().RollbackHunkTip(), "rollback")).OnClick(func() {
 							a.revertHunk(L(), r.v, d, df.hunk)
+							a.markDirty()
 						})
 					}
 				}
 			})
-			// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Radius(rControl), style.Background(colors(t).fill), style.Overflow(style.Clip)).Children(func() {
 				muted := func(msg string) {
 					ui.Text(msg).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(16))
 				}
-				// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				switch {
 				case !listed:
 					muted(L().RollbackFileClean())
@@ -521,10 +520,6 @@ func (a *app) rollbackDiffDialog() {
 			})
 		})
 	})
-	box.apply(panel)
-	if !open {
-		r.detail = nil
-	}
 }
 
 // rollbackRowView 复用改动列表的目录/文件行基础组件（changeTreeDirRow / changeTreeFileRow）：
@@ -544,7 +539,8 @@ func (a *app) rollbackRowView(g *gitState, row treeRow) {
 			folded:    r.folded,
 			showPick:  true,
 			pickState: state,
-			onPick:    func() { r.setPicked(row.files, state != pickAll) },
+			onPick:    func() { r.setPicked(row.files, state != pickAll); a.markDirty() },
+			onToggle:  a.markDirty,
 		})
 		return
 	}
@@ -568,12 +564,13 @@ func (a *app) rollbackRowView(g *gitState, row treeRow) {
 		showPick:  true,
 		pickKey:   "file",
 		pickState: state,
-		onPick:    func() { r.on[e.Path] = state != pickAll },
+		onPick:    func() { r.on[e.Path] = state != pickAll; a.markDirty() },
 		stat:      stat,
 	})
 	line.OnClick(func() {
 		if e, ok := r.entry(row.path); ok && (r.detail == nil || r.detail.diff.rel != row.path) {
 			a.rollbackShow(e, true)
+			a.markDirty()
 		}
 	})
 }

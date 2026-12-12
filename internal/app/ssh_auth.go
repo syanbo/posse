@@ -116,59 +116,66 @@ func (s *sshAuthentication) cancelPending(close bool) {
 }
 
 func (a *app) sshAuthDialog() {
-	s := a.windowOwner().sshAuth
-	if s == nil {
-		return
+	currentPrompt := func() *sshAuthPrompt {
+		if s := a.windowOwner().sshAuth; s != nil {
+			return s.current()
+		}
+		return nil
 	}
-	q := s.current()
-	if q == nil {
-		return
-	}
-	open := true
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&open, func() {
+	itemSig := ui.NewSignal(currentPrompt())
+	ui.Watch(func() *sshAuthPrompt {
+		a.sigs.track()
+		return currentPrompt()
+	}, func(cur, _ *sshAuthPrompt) {
+		if itemSig.Peek() != cur {
+			itemSig.Set(cur)
+		}
+	})
+	ui.DialogFor(itemSig, func(q *sshAuthPrompt, panel ui.Element) {
+		panel.Key(q)
+		s := a.windowOwner().sshAuth
+		submit := func() {
+			answer := q.value
+			if q.prompt.Confirm {
+				answer = "yes"
+			}
+			if s != nil {
+				s.finish(q, answer, nil)
+			}
+			q.value = ""
+			itemSig.Set(nil)
+			a.markDirty()
+		}
+		ui.Watch(itemSig.Get, func(cur, prev *sshAuthPrompt) {
+			if prev == q && cur == nil && s != nil && s.current() == q {
+				s.finish(q, "", context.Canceled)
+				q.value = ""
+				a.markDirty()
+			}
+		})
 		ui.Column().Style(style.Width(sshAuthWidth()), style.Gap(12)).Children(func() {
 			titleText(L().SshAuthTitle(q.host), fsTitle)
 			ui.Text(q.prompt.Text).Style(style.FontSize(fsBody), style.LineHeight(1.45))
-			var submitted bool
 			if !q.prompt.Confirm && !q.prompt.Notify {
-				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-				submitted = fieldInput(&q.value, "").Password(true).Label(L().SshAuthAnswer()).AutoFocus().Submitted()
+				in := fieldInput(&q.value, "").Password(true).OnSubmit(submit)
+				in.Element.Label(L().SshAuthAnswer()).AutoFocus()
 			}
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
 				cancel := confirmButton(pressable(textButton(L().CommonCancel())))
 				if q.prompt.Confirm || q.prompt.Notify {
 					cancel.AutoFocus()
 				}
-				// TODO(mygo 1.0): this handler changes open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 				cancel.OnClick(func() {
-					open = false
+					itemSig.Set(nil)
 				})
 				if !q.prompt.Notify {
 					verb := L().CommonContinue()
 					if q.prompt.Confirm {
 						verb = L().SshAuthTrust()
 					}
-					// TODO(mygo 1.0): this handler changes submitted, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					confirmButton(pressable(accentButton(verb))).OnClick(func() {
-						submitted = true
-					})
+					confirmButton(pressable(accentButton(verb))).OnClick(submit)
 				}
 			})
-			if open && submitted {
-				answer := q.value
-				if q.prompt.Confirm {
-					answer = "yes"
-				}
-				s.finish(q, answer, nil)
-				q.value = ""
-			}
 		})
-	}).Key(q)
-
-	if !open {
-		s.finish(q, "", context.Canceled)
-		q.value = ""
-	}
+	})
 }

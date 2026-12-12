@@ -23,7 +23,6 @@ import (
 //   - 和工作区比较：工作区（含没提交的改动）和那个分支不同的文件。
 // 点文件打开 diff，F7 在同一组文件之间跳。
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type compareDoc struct {
 	worktree                       *gitx.WorktreeComparison
 	read                           gitRead
@@ -45,14 +44,15 @@ type compareDoc struct {
 	anchor                         string      // ⇧ 点选范围的起点
 	queryOther                     string      // 两栏各自的搜索词，只筛这一栏显示的提交
 	queryCur                       string
-	list                           ui.ListState
+	list                           *ui.ScrollState
 	folded                         map[string]bool // 文件树里收起的目录
 	cursor                         string          // 和工作区比较时键盘停在的文件
-	listOther                      ui.ListState    // 只在 other 里的提交
-	listCur                        ui.ListState    // 只在 cur 里的提交
+	listOther                      *ui.ScrollState // 只在 other 里的提交
+	listOtherEl                    ui.Element
+	listCur                        *ui.ScrollState // 只在 cur 里的提交
+	listCurEl                      ui.Element
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // commitView 是选中的一个提交和它改的文件。
 type commitView struct {
 	diffBase *string
@@ -62,7 +62,7 @@ type commitView struct {
 	info     gitx.CommitInfo
 	files    []gitx.FileChange
 	err      string
-	list     ui.ListState
+	list     *ui.ScrollState
 	folded   map[string]bool // 文件树里收起的目录
 	focus    bool            // 在提交列表里按了 →：文件列表建出来时拿焦点
 	cursor   string          // 键盘停在的文件（diff 会挡住列表时才用）
@@ -445,7 +445,6 @@ func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
 	c := ui.Current()
 	t := c.Theme()
 	cd := d.comp
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if v.remote {
 		cd.drawn = true
 		a.resumeTargetCompare(v, d)
@@ -456,7 +455,6 @@ func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
 			ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 16))
 		}
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if cd.files {
 		specs := make([]diffSpec, len(cd.changes))
 		for i, f := range cd.changes {
@@ -468,9 +466,11 @@ func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
 		ui.Row().Style(style.Height(sz(36)), style.NoShrink(true), style.Padding(0, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Text(L().CompareWorkspaceFiles(cd.other, len(cd.changes))).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
 			ui.Spacer()
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if v.remote && pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), compactBox(), smallIcon())).Disabled(cd.loading).Clicked() {
-				a.loadCompare(v, d)
+			if v.remote {
+				pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), compactBox(), smallIcon())).Disabled(cd.loading).OnClick(func() {
+					a.loadCompare(v, d)
+					a.markDirty()
+				})
 			}
 		})
 		if v.remote && !cd.loaded {
@@ -488,31 +488,28 @@ func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
 		// 照 WebStorm：上下两栏，各是一边独有的提交
 		ui.Column().Style(style.Grow(1), style.Shrink(1)).Children(func() {
 			// 照 WebStorm 上下两栏默认各一半，拖中间的分隔条调比例，所有比较共用
-			split := a.compareSplit()
+			splitSig := ui.NewSignal(a.compareSplit())
 			panes := ui.Column().Key("compare-panes").Style(style.Grow(1), style.Shrink(1))
 			panes.Children(func() {
 				// 两边各一种颜色（照 WebStorm 的分支颜色）：标题里的分支名和提交的圆点同色，一眼分得出是哪边
-				// TODO(mygo 1.0): .Grow(split) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Grow(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Column().Style(style.Height(0), style.Grow(split), style.Shrink(1)).Children(func() {
-					a.commitPane(v, cd, &cd.listOther, &cd.queryOther, cd.other, cd.cur, cd.onlyOther, laneColor(t, 0), func() { a.compareActions(w, v, d) })
+				ui.Column().Style(style.Height(0), style.Grow(splitSig.Get), style.Shrink(1)).Children(func() {
+					a.commitPane(v, cd, &cd.listOther, &cd.listOtherEl, &cd.queryOther, cd.other, cd.cur, cd.onlyOther, laneColor(t, 0), func() { a.compareActions(w, v, d) })
 				})
-				a.compareGrip(panes.Bounds().H)
-				// TODO(mygo 1.0): .Grow(1 - split) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Grow(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Column().Style(style.Height(0), style.Grow(1-split), style.Shrink(1)).Children(func() {
-					a.commitPane(v, cd, &cd.listCur, &cd.queryCur, cd.cur, cd.other, cd.onlyCur, laneColor(t, 1), nil)
+				a.compareGrip(panes, splitSig)
+				ui.Column().Style(style.Height(0), style.Grow(func() float32 { return 1 - splitSig.Get() }), style.Shrink(1)).Children(func() {
+					a.commitPane(v, cd, &cd.listCur, &cd.listCurEl, &cd.queryCur, cd.cur, cd.other, cd.onlyCur, laneColor(t, 1), nil)
 				})
 			})
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if cd.commit != nil {
 			vline()
 			ui.Column().Style(style.Width(340), style.NoShrink(true)).Children(func() {
 				// ← 回到选中提交所在的那一栏
 				a.commitDetail(w, v, cd.commit, false, func() {
 					if slices.ContainsFunc(cd.onlyOther, func(x gitx.CommitInfo) bool { return x.Hash == cd.commit.info.Hash }) {
-						cd.listOther.Focus()
+						cd.listOtherEl.Focus()
 					} else {
-						cd.listCur.Focus()
+						cd.listCurEl.Focus()
 					}
 				})
 			})
@@ -528,30 +525,56 @@ func (a *app) compareSplit() float32 {
 	return 0.5
 }
 
-// compareGrip 是两栏之间的分隔条：看上去是一条细线，上下拖调比例，松手才写 ui.json。total 是两栏连同它的高度。
-func (a *app) compareGrip(total float32) {
-	c := ui.Current()
-	t := c.Theme()
+// compareGrip 是两栏之间的分隔条：看上去是一条细线，上下拖调比例，松手才写 ui.json。
+func (a *app) compareGrip(panes ui.Element, splitSig *ui.Signal[float32]) {
 	// 线只有一个物理像素，拖的地方留宽一些
 	const gripH = 5
 	grip := ui.Box().Key("compare-grip").Style(style.Height(gripH), style.NoShrink(true), style.Cursor(style.CursorResizeNS))
-	// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
-	if _, dy, held := grip.Dragged(); held && total > gripH {
-		room := total - gripH
-		// 每栏至少留出标题和一行提交
-		least := min((sz(42)+logRowH()+8)/room, 0.5)
-		a.state.CompareSplit = min(max(a.compareSplit()+dy/room, least), 1-least)
-		a.resizingCompare = true
-	} else if a.resizingCompare && !held {
-		a.resizingCompare = false
-		a.saveState()
-	}
-	line, h := colors(t).line, float32(hairline)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if grip.Hovered() || a.resizingCompare {
-		line, h = style.Palette.Accent, 2
-	}
+	var dragHeld, gripHot bool
+	var dragLastY float32
+	grip.OnHover(func(in bool) {
+		gripHot = in
+		grip.Repaint()
+	})
+	grip.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				dragHeld = true
+				dragLastY = ev.Window.Y
+				a.resizingCompare = true
+				grip.Repaint()
+			}
+		case ui.PointerMove:
+			if dragHeld {
+				dy := ev.Window.Y - dragLastY
+				dragLastY = ev.Window.Y
+				total := panes.Bounds().H
+				if dy != 0 && total > gripH {
+					room := total - gripH
+					// 每栏至少留出标题和一行提交
+					least := min((sz(42)+logRowH()+8)/room, 0.5)
+					s := min(max(a.compareSplit()+dy/room, least), 1-least)
+					a.state.CompareSplit = s
+					splitSig.Set(s)
+				}
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if dragHeld {
+				dragHeld = false
+				if a.resizingCompare {
+					a.resizingCompare = false
+					a.saveState()
+				}
+				grip.Repaint()
+			}
+		}
+	})
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		line, h := colors(pt.Theme()).line, float32(hairline)
+		if gripHot || a.resizingCompare {
+			line, h = pt.Theme().Accent, 2
+		}
 		pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-h)/2, W: r.W, H: h}, line, 0)
 	})
 }
@@ -561,11 +584,11 @@ func (a *app) compareActions(w *workspace, v *filesView, d *fileDoc) {
 	cd := d.comp
 	ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		a.comparePick(w, v, cd)
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … }) (left as it is: the if has an init, an else, or leaves the function)
-		if pressable(iconButtonSized(iconSwap, L().CompareSwap(), compactBox(), smallIcon())).Clicked() {
+		pressable(iconButtonSized(iconSwap, L().CompareSwap(), compactBox(), smallIcon())).OnClick(func() {
 			// 对调后的比较已经开着就切过去，不留两个同样的标签
 			if i := slices.IndexFunc(v.docs, func(x *fileDoc) bool { return x.path == compareKey(cd.root, cd.cur, cd.other, false) }); i >= 0 {
 				v.cur = v.docs[i]
+				a.markDirty()
 				return
 			}
 			if v.remote {
@@ -575,12 +598,15 @@ func (a *app) compareActions(w *workspace, v *filesView, d *fileDoc) {
 				cd.otherOID, cd.curOID = cd.curOID, cd.otherOID
 				cd.onlyOther, cd.onlyCur = cd.onlyCur, cd.onlyOther
 				cd.listOther, cd.listCur = cd.listCur, cd.listOther
+				cd.listOtherEl, cd.listCurEl = cd.listCurEl, cd.listOtherEl
 				cd.queryOther, cd.queryCur = cd.queryCur, cd.queryOther
 				d.path = compareKey(cd.root, cd.other, cd.cur, false)
 			}
-		}
+			a.markDirty()
+		})
 		pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), compactBox(), smallIcon())).OnClick(func() {
 			a.loadCompare(v, d)
+			a.markDirty()
 		})
 	})
 }
@@ -693,9 +719,8 @@ func matchCommit(ci gitx.CommitInfo, q string) bool {
 	return strings.Contains(strings.ToLower(ci.Subject), q) || strings.HasPrefix(ci.Hash, q) || strings.Contains(strings.ToLower(ci.Author), q)
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // commitPane 是一边独有的提交：标题说明是哪边，in 这个分支名和下面提交的圆点都是 lane 色。
-func (a *app) commitPane(v *filesView, cd *compareDoc, list *ui.ListState, query *string, in, notIn string, all []gitx.CommitInfo, lane style.Color, actions func()) {
+func (a *app) commitPane(v *filesView, cd *compareDoc, scroll **ui.ScrollState, listEl *ui.Element, query *string, in, notIn string, all []gitx.CommitInfo, lane style.Color, actions func()) {
 	c := ui.Current()
 	t := c.Theme()
 	p := colors(t)
@@ -714,12 +739,10 @@ func (a *app) commitPane(v *filesView, cd *compareDoc, list *ui.ListState, query
 		count = m.LogMoreCommitCount(len(all))
 	}
 	// 比较方向单独占一行，打开提交详情后也能辨认两侧分支。
-	// TODO(mygo 1.0): .Background(p.band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Style(style.Height(sz(28)), style.NoShrink(true), style.Padding(0, 16), style.Gap(8), style.Align(style.Center), style.Background(p.band)).Children(func() {
 		ui.Icon(iconBranch).Style(style.FontSize(fsBody), style.TextColor(lane), style.NoShrink(true))
 		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0), style.Overflow(style.Clip)).Tooltip(m.CompareOnlyIn(in, notIn)).Children(func() {
 			// 两个分支名换了字体和颜色：整句按语言取出来，在占位处切开，分支名单独画
-			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, part := range strings.Split(m.CompareOnlyIn("\x00in\x00", "\x00notIn\x00"), "\x00") {
 				switch part {
 				case "":
@@ -734,18 +757,16 @@ func (a *app) commitPane(v *filesView, cd *compareDoc, list *ui.ListState, query
 			}
 		})
 	})
-	// TODO(mygo 1.0): .Background(p.band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Style(style.Height(sz(42)), style.NoShrink(true), style.Padding(0, 16, 0, 8), style.Gap(8), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
-		// TODO(mygo 1.0): fieldInputSized no longer takes a context: give the key to the element it makes with .Key
-		fieldInputSized(query, m.CompareSearch(), 220, 100).Label(m.CompareSearchLabel(in))
+		searchIn := fieldInputSized(query, m.CompareSearch(), 220, 100)
+		searchIn.Element.Key("search-" + in).Label(m.CompareSearchLabel(in))
+		searchIn.OnChange(a.markDirty)
 		ui.Spacer()
 		ui.Text(count).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		if actions != nil {
 			actions()
 		}
 	})
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if more {
 		ui.Text(m.CompareLoadedLimit(len(all))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 16))
 	}
@@ -760,57 +781,57 @@ func (a *app) commitPane(v *filesView, cd *compareDoc, list *ui.ListState, query
 		ui.Text(L().CompareNoMatch()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
 		return
 	}
+	if *scroll == nil {
+		*scroll = ui.NewScrollState()
+	}
 	sel := cd.selected()
-	list.Key = func(i int) any { return commits[i].Hash }
-	ui.List(list, len(commits), func(i int) {
-		ci := commits[i]
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … }) (left as it is: the if has an init, an else, or leaves the function)
-		if row := commitRow(ci, slices.Contains(sel, ci.Hash), i == 0, i == len(commits)-1, lane); row.Clicked() {
-			// TODO(mygo 1.0): ClickModifiers is gone: in the element's .OnClick, ui.Current().Modifiers() returns the keys its click was made with
-			a.clickCommit(v, cd, all, commits, ci, row.ClickModifiers())
+	var list *ui.ListElement[gitx.CommitInfo, string]
+	list = ui.List(commits, func(ci gitx.CommitInfo) string { return ci.Hash }, func(ci gitx.CommitInfo, r ui.ListRow) {
+		i := r.Index()
+		row := commitRow(ci, slices.Contains(sel, ci.Hash), i == 0, i == len(commits)-1, lane)
+		row.OnClick(func() {
+			a.clickCommit(v, cd, all, commits, ci, ui.Current().Modifiers())
 			// 行是按钮、不拿焦点；焦点给列表，方向键才能接着用
 			list.Focus()
-		}
+			a.markDirty()
+		})
 	}).Style(style.Grow(1), style.Padding(4, 0, 8, 0))
+	list.Focusable()
+	list.TrackScroll(*scroll)
+	*listEl = list.Element
 	// ↑↓ 在这一栏里换选中的提交（只选一个），→ 到右边它改的文件
-	cur := -1
-	if cd.commit != nil {
-		cur = slices.IndexFunc(commits, func(x gitx.CommitInfo) bool { return x.Hash == cd.commit.info.Hash })
+	curIdx := func() int {
+		if cd.commit != nil {
+			return slices.IndexFunc(commits, func(x gitx.CommitInfo) bool { return x.Hash == cd.commit.info.Hash })
+		}
+		return -1
 	}
-	j := -1
-	switch {
-	case list.Shortcut(0, ui.KeyDown):
-		j = cur + 1
-	case list.Shortcut(0, ui.KeyUp):
-		j = max(cur-1, 0)
-	case cur >= 0 && list.Shortcut(0, ui.KeyRight):
-		cd.commit.focus = true
+	move := func(j int) {
+		cur := curIdx()
+		if j >= 0 && j < len(commits) && j != cur {
+			a.clickCommit(v, cd, all, commits, commits[j], 0)
+			list.ScrollTo(j, 0)
+			a.markDirty()
+		}
 	}
-	if j >= 0 && j < len(commits) && j != cur {
-		a.clickCommit(v, cd, all, commits, commits[j], 0)
-		list.ScrollIntoView(j)
-	}
+	list.OnShortcut(0, ui.KeyDown, func() { move(curIdx() + 1) })
+	list.OnShortcut(0, ui.KeyUp, func() { move(max(curIdx()-1, 0)) })
+	list.OnShortcut(0, ui.KeyRight, func() {
+		if curIdx() >= 0 && cd.commit != nil {
+			cd.commit.focus = true
+			a.markDirty()
+		}
+	})
 }
 
 // commitRow 是比较页的一个提交，和 Git 日志一个样子：左边一条线串起圆点，标题、分支和标签、作者、时间。
-// first、last 决定线从哪画到哪，lane 是线和圆点的颜色。返回这一行，调用方看它点没点。
+// first、last 决定线从哪画到哪，lane 是线和圆点的颜色。返回这一行，调用方挂 OnClick。
 func commitRow(ci gitx.CommitInfo, selected, first, last bool, lane style.Color) ui.Element {
-	c := ui.Current()
-	t := c.Theme()
 	row := ui.Row().Key(ci.Hash).Style(style.Height(logRowH()), style.Padding(0, 16, 0, 16), style.Gap(8), style.Align(style.Center)).Role(ui.RoleButton).Label(ci.Subject)
-	bg := style.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case selected:
-		bg = colors(t).tint
-	case row.Hovered():
-		bg = colors(t).wash
-	}
 	// 和日志的行一样内缩、圆角、上下留缝；行本身不缩，左边的线才连得上
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	bg = row.AnimateColor("bg", bg, hover)
+	bg := selectedColorAnim(row, selected)
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 1, W: r.W - 12, H: r.H - 2}, bg, rRow)
+		p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 1, W: r.W - 12, H: r.H - 2}, bg.Peek(), rRow)
 	})
 	row.Children(func() {
 		ui.Box().Style(style.Width(12), style.Height(logRowH()), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -831,7 +852,6 @@ func commitRow(ci gitx.CommitInfo, selected, first, last bool, lane style.Color)
 		refChips(ci.Refs)
 		// 作者按名字本身的宽度紧挨着时间，不占固定的一列，标题多显示一些；时间列靠右对齐，作者也就右对齐
 		ui.Text(ci.Author).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MaxWidth(authorW), style.NoShrink(true))
-		// TODO(mygo 1.0): .Width(commitTimeW()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(commitTime(L(), ci.Time)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(commitTimeW()), style.TextAlign(style.End), style.NoShrink(true)).Tooltip(commitStamp(L(), ci.Time))
 	})
 	return row
@@ -857,13 +877,11 @@ func commitTime(m locales.Messages, at time.Time) string {
 // commitTimeW 放得下 commitTime 最长的写法（"12月30日 23:59"、"Yesterday 23:59"）：按这一帧的语言和时制量，
 // 12 小时制多出的 PM、「下午」也放得下，至少 96。
 func commitTimeW() float32 {
-	c := ui.Current()
 	m := L()
 	at := time.Date(2026, 12, 30, 22, 58, 0, 0, time.Local) // 两位数的钟点，12 小时制是 10:58 PM
 	w := float32(96)
 	for _, s := range []string{m.AppTodayAt(at), m.AppYesterdayAt(at), m.AppDateTime(at)} {
-		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-		if tw, _ := c.MeasureText(0, ui.Span{Text: s, Style: style.FontSize(fsSmall)}); tw+2 > w {
+		if tw, _ := measureText(s, style.FontSize(fsSmall), 0); tw+2 > w {
 			w = float32(math.Ceil(float64(tw + 2)))
 		}
 	}
@@ -883,35 +901,34 @@ func (a *app) commitDetail(w *workspace, v *filesView, cv *commitView, live bool
 	ui.Column().Style(style.Padding(12, 16, 8, 16), style.Gap(4), style.NoShrink(true)).Children(func() {
 		ui.Text(ci.Subject).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.35)).Selectable()
 		ui.Text(ci.Hash[:10]+"  "+ci.Author+"  "+L().AppDigitsDateTime(ci.Time.Local().Format("2006-01-02"), ci.Time.Local())).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted)).Selectable()
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ci.Refs != "" {
 			ui.Text(ci.Refs).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		}
 	})
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if cv.err != "" {
 		ui.Text(cv.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if a.remoteHost() && !cv.loading && pressable(textButton(L().CommonRefresh())).Clicked() {
-			for _, d := range v.docs {
-				if d.comp != nil && d.comp.commit == cv {
-					a.loadTargetCompareCommit(v, d, cv.info)
-					break
+		if a.remoteHost() && !cv.loading {
+			pressable(textButton(L().CommonRefresh())).OnClick(func() {
+				for _, d := range v.docs {
+					if d.comp != nil && d.comp.commit == cv {
+						a.loadTargetCompareCommit(v, d, cv.info)
+						break
+					}
+					if d.blame != nil && d.blame.sel == cv {
+						a.loadTargetBlameCommit(v, d, cv.info)
+						break
+					}
 				}
-				if d.blame != nil && d.blame.sel == cv {
-					a.loadTargetBlameCommit(v, d, cv.info)
-					break
+				for _, d := range v.logs {
+					if d.log.commit == cv {
+						a.loadTargetCommit(v, d, cv.info)
+						break
+					}
 				}
-			}
-			for _, d := range v.logs {
-				if d.log.commit == cv {
-					a.loadTargetCommit(v, d, cv.info)
-					break
-				}
-			}
+				a.markDirty()
+			})
 		}
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if cv.files == nil {
 		if cv.err == "" {
 			ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 16))
@@ -933,24 +950,23 @@ func (a *app) tabDiffs(w *workspace, v *filesView, specs []diffSpec) (selected f
 	return selected, open
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // fileChangeList 是一组改了的文件，照 WebStorm 按目录排成树，点文件交给 open 打开它的 diff（参数是 files 的下标）。
 // 方向键见 fileListNav。
-func (a *app) fileChangeList(list *ui.ListState, folded *map[string]bool, files []gitx.FileChange, selected func(int) bool, open func(int), nav fileListNav) {
+func (a *app) fileChangeList(scroll **ui.ScrollState, folded *map[string]bool, files []gitx.FileChange, selected func(int) bool, open func(int), nav fileListNav) {
 	if *folded == nil {
 		*folded = map[string]bool{}
+	}
+	if *scroll == nil {
+		*scroll = ui.NewScrollState()
 	}
 	paths := make([]string, len(files))
 	for i, f := range files {
 		paths[i] = f.Path
 	}
 	rows := changeTree(paths, *folded)
-	list.Key = func(i int) any { return rows[i].path }
-	ui.List(list, len(rows), func(i int) {
-		r := rows[i]
-		// TODO(mygo 1.0): .Padding(4 + float32(r.depth)*treeIndent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	var list *ui.ListElement[treeRow, string]
+	list = ui.List(rows, func(r treeRow) string { return r.path }, func(r treeRow, _ ui.ListRow) {
 		row := ui.Row().Key(r.path).Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4+float32(r.depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if r.dir {
 			row.Role(ui.RoleButton).Label(r.path)
 			row.Children(func() {
@@ -960,16 +976,18 @@ func (a *app) fileChangeList(list *ui.ListState, folded *map[string]bool, files 
 					turn = 0
 				}
 				ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-					chev := ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-					// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-					// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.NewAnimated) or animate the element's style with ui.Animate(…) (see docs/ui/migration.md#animation)
-					chev.Rotate(chev.AnimateWith("turn", turn, 150*time.Millisecond, ui.EaseOut))
+					ui.Icon(iconChevron).Style(
+						style.FontSize(fsSmall),
+						style.TextColor(style.Palette.TextMuted),
+						style.Rotate(turn),
+						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
+					)
 				})
 				treeDirLabel(r.name, len(r.files), r.path)
 			})
-			// TODO(mygo 1.0): this handler changes (*folded)[r.path], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			row.OnClick(func() {
 				(*folded)[r.path] = !(*folded)[r.path]
+				a.markDirty()
 			})
 			return
 		}
@@ -981,19 +999,14 @@ func (a *app) fileChangeList(list *ui.ListState, folded *map[string]bool, files 
 			// 文件没有展开箭头，留出同样的宽度，和上一层目录名对齐
 			ui.Box().Style(style.Width(miniBox()), style.NoShrink(true))
 			changeGlyph(r.name, false, f.Status == 'D')
-			// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			name := ui.Text(r.name).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1), style.TextColor(color)).Tooltip(gitStatusTooltip(L(), f.Status, f.Orig, f.Path, true))
 			if f.Status == 'D' {
-				// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-				// TODO(mygo 1.0): .Strikethrough is an attribute now: put s.Strikethrough(true) in the element's Style, given a signal or a function of the state
-				name.Strikethrough().TextColor(style.Palette.TextMuted)
+				name.Style(style.Strikethrough(true), style.TextColor(style.Palette.TextMuted))
 			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if origin := gitRenameOrigin(L(), f.Orig, f.Path); origin != "" {
 				ui.Text(origin).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(sz(48)), style.Shrink(2)).Tooltip(gitRenamePath(f.Orig, f.Path))
 			}
 		})
-		// TODO(mygo 1.0): this handler changes *nav.cursor, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		row.OnClick(func() {
 			if nav.cursor != nil {
 				*nav.cursor = f.Path
@@ -1001,9 +1014,12 @@ func (a *app) fileChangeList(list *ui.ListState, folded *map[string]bool, files 
 			open(r.entry)
 			// 行是按钮、不拿焦点；焦点给列表，↑↓ 才能接着换
 			list.Focus()
+			a.markDirty()
 		})
 	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
-	nav.keys(list, rows, files, selected, open)
+	list.Focusable()
+	list.TrackScroll(*scroll)
+	nav.keys(a, list, rows, files, selected, open)
 }
 
 // fileListNav 是文件树的方向键，照 WebStorm：↑↓ 在展开着的文件之间换（跳过目录），← 交给 back。
@@ -1015,18 +1031,21 @@ type fileListNav struct {
 	back   func()
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
-func (nav fileListNav) keys(list *ui.ListState, rows []treeRow, files []gitx.FileChange, selected func(int) bool, open func(int)) {
+func (nav fileListNav) keys(a *app, list *ui.ListElement[treeRow, string], rows []treeRow, files []gitx.FileChange, selected func(int) bool, open func(int)) {
 	var order []int // 文件所在的行
-	cur := -1
 	for i, r := range rows {
-		if r.dir {
-			continue
+		if !r.dir {
+			order = append(order, i)
 		}
-		if nav.cursor != nil && *nav.cursor == files[r.entry].Path || nav.cursor == nil && selected(r.entry) {
-			cur = len(order)
+	}
+	curIdx := func() int {
+		for idx, i := range order {
+			r := rows[i]
+			if nav.cursor != nil && *nav.cursor == files[r.entry].Path || nav.cursor == nil && selected(r.entry) {
+				return idx
+			}
 		}
-		order = append(order, i)
+		return -1
 	}
 	pick := func(j int) {
 		r := rows[order[j]]
@@ -1035,32 +1054,43 @@ func (nav fileListNav) keys(list *ui.ListState, rows []treeRow, files []gitx.Fil
 		} else {
 			open(r.entry)
 		}
-		list.ScrollIntoView(order[j])
+		list.ScrollTo(order[j], 0)
 		// 打开 diff 不该把焦点从列表拿走，接着按 ↑↓
 		list.Focus()
+		a.markDirty()
 	}
-	if nav.focus != nil && *nav.focus && list.Focus() {
+	if nav.focus != nil && *nav.focus {
+		list.Focus()
 		*nav.focus = false
-		if cur < 0 && len(order) > 0 {
+		if curIdx() < 0 && len(order) > 0 {
 			pick(0)
 		}
-		return
 	}
-	switch {
-	case list.Shortcut(0, ui.KeyDown):
-		if j := cur + 1; j < len(order) {
+	list.OnShortcut(0, ui.KeyDown, func() {
+		if j := curIdx() + 1; j < len(order) {
 			pick(j)
 		}
-	case list.Shortcut(0, ui.KeyUp):
+	})
+	list.OnShortcut(0, ui.KeyUp, func() {
+		cur := curIdx()
 		if cur > 0 {
 			pick(cur - 1)
 		} else if cur < 0 && len(order) > 0 {
 			pick(0)
 		}
-	case nav.cursor != nil && cur >= 0 && list.Shortcut(0, ui.KeyEnter):
-		open(rows[order[cur]].entry)
-	case nav.back != nil && list.Shortcut(0, ui.KeyLeft):
-		nav.back()
+	})
+	if nav.cursor != nil {
+		list.OnShortcut(0, ui.KeyEnter, func() {
+			if cur := curIdx(); cur >= 0 {
+				open(rows[order[cur]].entry)
+				a.markDirty()
+			}
+		})
+	}
+	if nav.back != nil {
+		list.OnShortcut(0, ui.KeyLeft, func() {
+			nav.back()
+		})
 	}
 }
 
@@ -1277,23 +1307,32 @@ func (a *app) pushDialog() {
 	c := ui.Current()
 	t := c.Theme()
 	ps := a.push
-	if ps != nil && ps.remote {
+	if ps == nil {
+		return
+	}
+	if ps.remote {
 		a.resumeTargetPush(ps)
 	}
-	open := ps != nil
 	box := &a.pushBox
 	box.min = [2]ui.Rect{{W: 560, H: 300}, {W: 860, H: 420}}
 	box.mode = 0
-	if ps != nil && ps.detail != nil {
+	if ps.detail != nil {
 		box.mode = 1
 	}
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	panel := ui.Modal(&open, func() {
-		defer box.grips()
-		if ps == nil {
-			return
+	openSig := ui.NewSignal(true)
+	ui.Watch(openSig.Get, func(v, _ bool) {
+		if !v {
+			if ps.remote || !ps.pushing {
+				a.closePush(ps)
+				a.markDirty()
+			} else {
+				openSig.Set(true)
+			}
 		}
+	})
+	ui.Dialog(openSig, func(panel ui.Element) {
+		box.apply(panel)
+		defer box.grips()
 		w := a.workspace(ps.ws)
 		if w == nil {
 			a.closePush(ps)
@@ -1307,20 +1346,17 @@ func (a *app) pushDialog() {
 		}
 		dlg := ui.Column().Style(style.Gap(12))
 		if box.sized() {
-			// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-			dlg.Grow(1).Shrink(1)
+			dlg.Style(style.Grow(1), style.Shrink(1))
 		} else {
-			// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-			dlg.Width(width)
+			dlg.Style(style.Width(width))
 		}
 		dlg.Children(func() {
 			box.titleBar(L().ComparePushTitle(), func() {
 				pressable(iconButtonSized(iconClose, L().CommonClose(), compactBox(), smallIcon())).OnClick(func() {
 					a.closePush(ps)
+					a.markDirty()
 				})
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if ps.remote {
 				ui.Text(L().PushPreviewNotice()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.4))
 				if ps.err != "" {
@@ -1329,18 +1365,14 @@ func (a *app) pushDialog() {
 			}
 			body := ui.Row().Style(style.Gap(0), style.Align(style.Stretch))
 			if box.sized() {
-				// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-				// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-				body.Grow(1).Shrink(1)
+				body.Style(style.Grow(1), style.Shrink(1))
 			} else {
-				// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-				body.Height(height)
+				body.Style(style.Height(height))
 			}
 			body.Children(func() {
-				// TODO(mygo 1.0): .Width(paneWidth(a.state.PushListWidth, pushListPane)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Column().Style(style.Width(paneWidth(a.state.PushListWidth, pushListPane)), style.NoShrink(true)).Children(func() {
+				pushListW := paneWidthSig(&a.state.PushListWidth, pushListPane)
+				ui.Column().Style(style.Width(pushListW.Get), style.NoShrink(true)).Children(func() {
 					plan := ps.plan
-					// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					switch {
 					case !ps.loaded:
 						if ps.err == "" {
@@ -1353,26 +1385,21 @@ func (a *app) pushDialog() {
 					}
 					ui.Row().Style(style.Gap(6), style.Padding(2, 4, 8, 4)).Children(func() {
 						ui.Text(plan.Branch+" → "+plan.Remote+" : "+plan.RemoteBranch).Style(style.FontSize(fsCode), style.Font(monoFont), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
-						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 						if plan.NewBranch {
 							label := L().CompareNewBranch()
 							if ps.remote {
 								label = L().PushPreviewMissing()
 							}
-							// TODO(mygo 1.0): .TextColor(colors(t).sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 							ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(colors(t).sage), style.NoShrink(true))
 						}
 					})
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if ps.preview != nil && ps.preview.More {
 						ui.Text(L().LogMoreCommitCount(len(plan.Commits))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(0, 4, 4, 4))
 						ui.Text(L().PushPreviewLimit(len(plan.Commits))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(0, 4, 8, 4))
 					}
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if plan.Gone && !ps.remote {
 						ui.Text(L().ComparePushGone(plan.Remote, plan.RemoteBranch)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(0, 4, 8, 4), style.LineHeight(1.4))
 					}
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if len(plan.Commits) == 0 {
 						label := L().ComparePushEmpty()
 						if ps.remote {
@@ -1388,6 +1415,7 @@ func (a *app) pushDialog() {
 								commitRow(ci, ps.commit != nil && ps.commit.info.Hash == ci.Hash, i == 0, i == len(plan.Commits)-1, laneColor(t, 0)).OnClick(func() {
 									a.selectCommit(ps.root, &ps.commit, ci)
 									ps.clearDetail()
+									a.markDirty()
 								})
 							}
 						})
@@ -1396,15 +1424,11 @@ func (a *app) pushDialog() {
 				a.paneDivider("push-list-grip", &a.state.PushListWidth, pushListPane, 1)
 				files := ui.Column()
 				if ps.detail != nil {
-					// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-					// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-					files.Width(240).Shrink(0)
+					files.Style(style.Width(240), style.Shrink(0))
 				} else {
-					// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-					files.Grow(1)
+					files.Style(style.Grow(1))
 				}
 				files.Children(func() {
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if ps.commit == nil {
 						ui.Text(L().CompareSelectCommit()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
 						return
@@ -1414,15 +1438,15 @@ func (a *app) pushDialog() {
 						ui.Text(cv.info.Subject).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
 						ui.Text(cv.info.Hash[:10]+"  "+cv.info.Author).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 					})
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if cv.err != "" {
 						ui.Text(cv.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
-						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-						if ps.remote && pressable(textButton(L().CommonRefresh())).Disabled(cv.loading).Clicked() {
-							a.loadTargetPushCommit(ps, cv.info)
+						if ps.remote {
+							pressable(textButton(L().CommonRefresh())).Disabled(cv.loading).OnClick(func() {
+								a.loadTargetPushCommit(ps, cv.info)
+								a.markDirty()
+							})
 						}
 					}
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if cv.files == nil {
 						if cv.err == "" {
 							ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 16))
@@ -1437,11 +1461,12 @@ func (a *app) pushDialog() {
 				}
 			})
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep ps.tags in a *ui.Signal and pass it
-				ui.Checkbox(&ps.tags, L().ComparePushTags()).Disabled(ps.pushing)
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if ps.remote && pressable(textButton(L().CommonRefresh())).Disabled(ps.loading || ps.waiting).Clicked() {
-					a.loadTargetPush(ps)
+				ui.Checkbox(ptrSignal(&ps.tags, a.markDirty), L().ComparePushTags()).Disabled(ps.pushing)
+				if ps.remote {
+					pressable(textButton(L().CommonRefresh())).Disabled(ps.loading || ps.waiting).OnClick(func() {
+						a.loadTargetPush(ps)
+						a.markDirty()
+					})
 				}
 				if ps.remote {
 					if s := a.pushFor(ps.repository); s != nil {
@@ -1451,6 +1476,7 @@ func (a *app) pushDialog() {
 				ui.Spacer()
 				pressable(textButton(L().CommonCancel())).OnClick(func() {
 					a.closePush(ps)
+					a.markDirty()
 				})
 				ready := ps.loaded && ps.err == "" && (len(ps.plan.Commits) > 0 || ps.plan.NewBranch) && !ps.pushing
 				if ps.remote {
@@ -1463,27 +1489,25 @@ func (a *app) pushDialog() {
 					push.Disabled(true)
 				}
 				m := L()
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if ready && push.Clicked() {
-					a.doPush(m, v, ps, false)
-				}
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if ready && force.Clicked() {
-					if ps.remote {
-						a.startPush(m, ps, true)
-					} else {
-						a.confirm(m.CompareForcePushConfirm(ps.plan.Branch), m.CompareForcePushBody(ps.plan.Remote+"/"+ps.plan.RemoteBranch), m.CompareForcePush(), func() {
-							a.update(func() { a.doPush(m, v, ps, true) })
-						})
-					}
+				if ready {
+					push.OnClick(func() {
+						a.doPush(m, v, ps, false)
+						a.markDirty()
+					})
+					force.OnClick(func() {
+						if ps.remote {
+							a.startPush(m, ps, true)
+						} else {
+							a.confirm(m.CompareForcePushConfirm(ps.plan.Branch), m.CompareForcePushBody(ps.plan.Remote+"/"+ps.plan.RemoteBranch), m.CompareForcePush(), func() {
+								a.update(func() { a.doPush(m, v, ps, true) })
+							})
+						}
+						a.markDirty()
+					})
 				}
 			})
 		})
 	})
-	box.apply(panel)
-	if !open && ps != nil && (ps.remote || !ps.pushing) {
-		a.closePush(ps)
-	}
 }
 
 // pushShow 在对话框右边打开选中提交里第 i 个文件的 diff；排版和忽略空白沿用上一个，地方窄，默认上下合并。
@@ -1510,6 +1534,7 @@ func (a *app) pushStep(m locales.Messages, v *filesView, ps *pushState, dir int)
 		df.hunk = next
 		df.state.GoToHunk(next)
 		df.state.Current = next + 1
+		df.state.Refresh()
 		return
 	}
 	paths := make([]string, len(cv.files))
@@ -1539,23 +1564,19 @@ func (a *app) pushDetail(v *filesView, ps *pushState) {
 	t := c.Theme()
 	d := ps.detail
 	df := d.diff
-	switch {
-	case a.pressed("nextChange"):
-		a.pushStep(L(), v, ps, 1)
-	case a.pressed("prevChange"):
-		a.pushStep(L(), v, ps, -1)
-	}
-	// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	a.bindShortcut("nextChange", func() { a.pushStep(L(), v, ps, 1) })
+	a.bindShortcut("prevChange", func() { a.pushStep(L(), v, ps, -1) })
 	ui.Column().Style(style.Grow(1), style.Shrink(1), style.Margin(0, 0, 0, 12), style.Radius(rControl), style.Background(colors(t).fill), style.Overflow(style.Clip)).Children(func() {
 		ui.Row().Style(style.Height(sz(36)), style.NoShrink(true), style.Padding(0, 6, 0, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
 			pressable(iconButtonSized(iconArrowUp, a.withKey(L().GitPreviousChange(), "prevChange"), buttonBox(), iconSize)).OnClick(func() {
 				a.pushStep(L(), v, ps, -1)
+				a.markDirty()
 			})
 			pressable(iconButtonSized(iconArrowDown, a.withKey(L().GitNextChange(), "nextChange"), buttonBox(), iconSize)).OnClick(func() {
 				a.pushStep(L(), v, ps, 1)
+				a.markDirty()
 			})
 			ui.Text(gitDiffPath(df.orig, df.rel)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.Padding(0, 4)).Tooltip(gitRenamePath(df.orig, df.rel))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if d.kind == docDiff {
 				if n := len(df.state.Hunks()); n > 0 {
 					added, deleted := df.state.Stats()
@@ -1567,23 +1588,29 @@ func (a *app) pushDetail(v *filesView, ps *pushState) {
 			ui.Spacer()
 			if d.kind == docDiff {
 				split := df.state.Layout == editor.DiffSplit
-				if toggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split) {
-					if split {
+				gitToggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split, func() {
+					if df.state.Layout == editor.DiffSplit {
 						df.state.Layout = editor.DiffUnified
 					} else {
 						df.state.Layout = editor.DiffSplit
 					}
-				}
-				if toggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace) {
+					df.state.Refresh()
+					a.markDirty()
+				})
+				gitToggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace, func() {
 					a.toggleIgnoreSpace(d)
-				}
+					a.markDirty()
+				})
 			}
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if ps.remote && d.err != "" && pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), compactBox(), smallIcon())).Disabled(df.loading).Clicked() {
-				a.loadDiff(v, d)
+			if ps.remote && d.err != "" {
+				pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), compactBox(), smallIcon())).Disabled(df.loading).OnClick(func() {
+					a.loadDiff(v, d)
+					a.markDirty()
+				})
 			}
 			pressable(iconButtonSized(iconClose, L().CompareHideDiff(), compactBox(), smallIcon())).OnClick(func() {
 				ps.clearDetail()
+				a.markDirty()
 			})
 		})
 		if ps.detail == nil {
@@ -1594,7 +1621,6 @@ func (a *app) pushDetail(v *filesView, ps *pushState) {
 			muted := func(msg string) {
 				ui.Text(msg).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(16))
 			}
-			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch d.kind {
 			case docLoading:
 				muted(diffLoadingText(L(), df))

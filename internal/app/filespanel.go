@@ -248,11 +248,9 @@ func (a *app) filesTick(w *workspace) {
 // filesPanelButton 是开关文件栏的按钮：关着时在标签栏最右边，开着时在文件栏顶栏最右边，垫一层强调色淡底。
 func (a *app) filesPanelButton(w *workspace) {
 	c := ui.Current()
-	// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
-	b := iconButton(iconPanelRight, a.withKey(L().FilesPanelTitle(), "filesPanel"))
+	b := iconButton(iconPanelRight, a.withKey(L().FilesPanelTitle(), "filesPanel")).Key("files-panel-toggle")
 	if a.filesPanelOpen() {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		b.Background(colors(c.Theme()).tint)
+		b.Style(style.Background(colors(c.Theme()).tint))
 	}
 	b.OnClick(func() {
 		if a.filesPanelOpen() {
@@ -264,6 +262,7 @@ func (a *app) filesPanelButton(w *workspace) {
 		} else {
 			a.setFilesPanel(w.ProjectID, true)
 		}
+		a.markDirty()
 	})
 }
 
@@ -288,43 +287,45 @@ func (a *app) filesPanel(w *workspace, opacity float32) {
 	p := colors(c.Theme())
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	v := a.filesFor(w)
-	// TODO(mygo 1.0): .Width(a.filesPanelWidth()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(bandBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	col := ui.Column().Style(style.Width(a.filesPanelWidth()), style.NoShrink(true), style.Background(bandBg)).Ref(&a.filesPanelRef)
 	col.Children(func() {
 		// 右边距和标签栏一样，开关按钮打开前后不挪位置；复用 col 的单层 bandBg 避免玻璃材质叠加。
-		// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		head := ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Padding(0, 16, 0, 12), style.Gap(4), style.Align(style.Center), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).DragWindow()
 		head.Children(func() {
 			tabs := ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(4), style.Align(style.Center))
 			if opacity < 1 {
-				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 				tabs.Style(ui.LiveOpacity(opacity))
 			}
 			tabs.Children(func() {
 				tab := a.state.FilesPanelTab
-				if panelTab(iconHistory, L().FilesPanelHistoryTab(), tab == tabHistory) {
-					a.setFilesPanelTab(tabHistory)
-				}
-				if panelTab(iconFile, L().FilesPanelFilesTab(), tab == "") {
-					a.setFilesPanelTab("")
-				}
-				if panelTab(iconSkill, L().FilesPanelSkillsTab(), tab == tabSkills) {
-					a.setFilesPanelTab(tabSkills)
-				}
+				panelTab(iconHistory, L().FilesPanelHistoryTab(), tab == tabHistory).OnClick(func() {
+					if tab != tabHistory {
+						a.setFilesPanelTab(tabHistory)
+						a.markDirty()
+					}
+				})
+				panelTab(iconFile, L().FilesPanelFilesTab(), tab == "").OnClick(func() {
+					if tab != "" {
+						a.setFilesPanelTab("")
+						a.markDirty()
+					}
+				})
+				panelTab(iconSkill, L().FilesPanelSkillsTab(), tab == tabSkills).OnClick(func() {
+					if tab != tabSkills {
+						a.setFilesPanelTab(tabSkills)
+						a.markDirty()
+					}
+				})
 				ui.Spacer()
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if tab == "" && !w.Missing && v.side == sideFiles && !v.search.active() {
 					if a.remoteHost() {
 						disabled := v.transfer != nil || !a.request().saveAllowed()
 						wrap := ui.Box().Style(style.NoShrink(true)).Disabled(disabled)
 						if disabled {
-							// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 							wrap.Style(ui.LiveOpacity(0.5))
 						}
 						wrap.Children(func() {
-							// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
-							btn := iconButton(iconArrowUp, L().FilesUpload())
+							btn := iconButton(iconArrowUp, L().FilesUpload()).Key("files-upload")
 							if !disabled {
 								menuButton(btn, func(m *popMenu) {
 									if m.Item(L().FilesUpload()).Icon(iconFile).Chosen() {
@@ -340,21 +341,19 @@ func (a *app) filesPanel(w *workspace, opacity float32) {
 					// 没有能定位的文件时置灰：外面包一层先禁用，按钮里的悬停才不亮
 					wrap := ui.Box().Style(style.NoShrink(true))
 					if !revealable(v, v.cur) {
-						// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 						wrap.Disabled(true).Style(ui.LiveOpacity(0.5))
 					}
 					wrap.Children(func() {
-						// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
-						iconButton(iconLocate, a.withKey(L().FilesRevealCurrent(), "revealFile")).OnClick(func() {
+						iconButton(iconLocate, a.withKey(L().FilesRevealCurrent(), "revealFile")).Key("files-locate").OnClick(func() {
 							a.revealCurrent(w)
+							a.markDirty()
 						})
 					})
-					// TODO(mygo 1.0): this handler changes v.reveal, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
-					iconButton(iconCollapse, L().FilesCollapseAll()).OnClick(func() {
+					iconButton(iconCollapse, L().FilesCollapseAll()).Key("files-collapse").OnClick(func() {
 						v.tree.CollapseAll()
 						v.reveal = ""
 						a.saveFilesState(v)
+						a.markDirty()
 					})
 				}
 			})
@@ -363,11 +362,9 @@ func (a *app) filesPanel(w *workspace, opacity float32) {
 		})
 		body := ui.Column().Style(style.Grow(1), style.MinHeight(0))
 		if opacity < 1 {
-			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 			body.Style(ui.LiveOpacity(opacity))
 		}
 		body.Children(func() {
-			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case a.state.FilesPanelTab == tabHistory:
 				a.recentList(w)
@@ -385,26 +382,24 @@ func (a *app) filesPanel(w *workspace, opacity float32) {
 	})
 }
 
-// panelTab 是文件栏顶上的图标页签：选中的垫一层强调色淡底、图标用正文色。返回这一帧是否点了它。
-func panelTab(icon *ui.SVG, label string, active bool) bool {
+// panelTab 是文件栏顶上的图标页签：选中的垫一层强调色淡底、图标用正文色。
+func panelTab(icon *ui.SVG, label string, active bool) ui.Element {
 	c := ui.Current()
 	t := c.Theme()
-	b := ui.Box().Key("panel-tab-"+label).Style(style.Width(30), style.Height(28), style.Radius(rRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
+	b := ui.Box().Key("panel-tab-"+label).Style(style.Width(30), style.Height(28), style.Radius(rRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer)).
 		Role(ui.RoleTab).Label(label).Tooltip(label).Checked(active)
-	bg, fg := style.Transparent, style.Palette.TextMuted
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case active:
-		bg, fg = colors(t).tint, style.Palette.Text
-	case b.Hovered():
-		bg, fg = style.Palette.SurfaceHover, style.Palette.Text
+	if active {
+		b.Style(style.Background(colors(t).tint), style.TextColor(style.Palette.Text), hoverColorTransition)
+	} else {
+		b.Style(
+			style.Background(style.Transparent),
+			style.TextColor(style.Palette.TextMuted),
+			style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)),
+			hoverColorTransition,
+		)
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
-	b.Children(func() { ui.Icon(icon).Style(style.FontSize(iconSize), style.TextColor(fg)) })
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	return b.Clicked() && !active
+	b.Children(func() { ui.Icon(icon).Style(style.FontSize(iconSize)) })
+	return b
 }
 
 // filesSide 是文件栏"文件"页：上面一行分段切换文件、改动。文件页顶上是检索框，
@@ -414,10 +409,11 @@ func (a *app) filesSide(w *workspace, v *filesView) {
 		// 撑满栏宽：分段平分宽度，带计数的"改动"长一些的才放得下
 		ui.Column().Style(style.Grow(1)).Children(func() {
 			badges := []int{0, v.changeCount()}
-			segmentedBadges(&v.side, L().FilesPanelTitle(), badges, L().FilesPanelFilesTab(), L().FilesPanelChangesTab())
+			segmentedBadges(&v.side, L().FilesPanelTitle(), badges, L().FilesPanelFilesTab(), L().FilesPanelChangesTab()).OnChange(func() {
+				a.markDirty()
+			})
 		})
 	})
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if v.transfer != nil {
 		ui.Text(L().FilesTransferring(v.transfer.name)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 12))
 	}
@@ -428,24 +424,50 @@ func (a *app) filesSide(w *workspace, v *filesView) {
 	}
 }
 
+var filesPanelDragState struct {
+	startX float32
+	startW float32
+}
+
 // filesPanelGrip 是文件栏左边缘调宽的把手，松手才写 ui.json。
 func (a *app) filesPanelGrip() {
 	grip := ui.Box().Key("files-panel-grip").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(-3), style.Width(6), style.Cursor(style.CursorResizeEW))
-	// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
-	if dx, _, held := grip.Dragged(); held {
-		a.state.FilesPanelWidth = min(max(a.filesPanelWidth()-dx, filesPanelMin), filesPanelMax)
-		a.resizingPanel = true
-	} else if a.resizingPanel {
-		a.resizingPanel = false
-		a.saveState()
-	}
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if grip.Hovered() || a.resizingPanel {
-		accent := style.Palette.Accent
-		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-			pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
-		})
-	}
+	var hovered bool
+	grip.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Button != 0 {
+			return
+		}
+		switch ev.Kind {
+		case ui.PointerPress:
+			filesPanelDragState.startX = ev.Window.X
+			filesPanelDragState.startW = a.filesPanelWidth()
+			a.resizingPanel = true
+			grip.Repaint()
+		case ui.PointerMove:
+			if !a.resizingPanel {
+				return
+			}
+			a.state.FilesPanelWidth = min(max(filesPanelDragState.startW-(ev.Window.X-filesPanelDragState.startX), filesPanelMin), filesPanelMax)
+			a.markDirty()
+		case ui.PointerRelease, ui.PointerCancel:
+			if !a.resizingPanel {
+				return
+			}
+			a.state.FilesPanelWidth = min(max(filesPanelDragState.startW-(ev.Window.X-filesPanelDragState.startX), filesPanelMin), filesPanelMax)
+			a.resizingPanel = false
+			a.saveState()
+			a.markDirty()
+		}
+	})
+	grip.OnHover(func(in bool) {
+		hovered = in
+		grip.Repaint()
+	})
+	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if hovered || a.resizingPanel {
+			pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, style.Palette.Accent, 0)
+		}
+	})
 }
 
 type rightPanelDrag struct {
@@ -454,38 +476,38 @@ type rightPanelDrag struct {
 
 func (a *app) rightPanelGrip(drag *rightPanelDrag, width, maxWidth float32, preferred *float32) {
 	grip := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(width-splitGripWidth/2), style.Width(splitGripWidth), style.Cursor(style.CursorResizeEW)).KeepFocus()
-	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
-	grip.HandleInput(func(ev ui.InputEvent) bool {
+	var hovered bool
+	grip.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {
-			return false
+			return
 		}
-		// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
 		switch ev.Kind {
-		case ui.InputPointerDown:
+		case ui.PointerPress:
 			*drag = rightPanelDrag{start: width, width: width, grabX: ev.X}
-		case ui.InputPointerMove, ui.InputPointerUp:
+			a.markDirty()
+		case ui.PointerMove, ui.PointerRelease, ui.PointerCancel:
 			if drag.start == 0 {
-				return false
+				return
 			}
 			// 把手会跟着栏移动；用当前画出的宽度和最初抓住的位置算，松手前的最后一段也算进去。
 			drag.width = min(max(width+drag.grabX-ev.X, filesPanelMin), maxWidth)
-			if ev.Kind == ui.InputPointerUp {
+			if ev.Kind == ui.PointerRelease || ev.Kind == ui.PointerCancel {
 				if drag.width != drag.start {
 					*preferred = drag.width
 					a.saveState()
 				}
 				*drag = rightPanelDrag{}
 			}
-		default:
-			return false
+			a.markDirty()
 		}
-		return true
 	})
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if grip.Hovered() || drag.start != 0 {
-		accent := style.Palette.Accent
-		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-			pt.Fill(ui.Rect{X: r.X + r.W/2 - focusRing, Y: r.Y, W: 2 * focusRing, H: r.H}, accent, 0)
-		})
-	}
+	grip.OnHover(func(in bool) {
+		hovered = in
+		grip.Repaint()
+	})
+	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if hovered || drag.start != 0 {
+			pt.Fill(ui.Rect{X: r.X + r.W/2 - focusRing, Y: r.Y, W: 2 * focusRing, H: r.H}, style.Palette.Accent, 0)
+		}
+	})
 }

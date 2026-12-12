@@ -70,7 +70,7 @@ func (a *app) pollUsage(cur *terminalInfo) {
 			found = true
 			data, err = scanner.Scan()
 		}
-		a.win.Update(func() {
+		a.update(func() {
 			u := &a.usage
 			if u.version != version {
 				return
@@ -153,10 +153,11 @@ func (a *app) usageFilter() {
 	sel := int(a.usageMode())
 	m := L()
 	ui.Row().Style(style.Padding(0, 4)).Children(func() {
-		if segmented(&sel, m.UsageToolsFilter(), m.CommonAll(), m.UsageToolsSkillsMCP(), m.UsageToolsWeb()) {
+		segmented(&sel, m.UsageToolsFilter(), m.CommonAll(), m.UsageToolsSkillsMCP(), m.UsageToolsWeb()).OnChange(func() {
 			a.state.UsageSkillsOnly, a.state.UsageWebOnly = sel == int(usageSkills), sel == int(usageWeb)
 			a.saveState()
-		}
+			a.markDirty()
+		})
 	})
 }
 
@@ -229,7 +230,6 @@ func (a *app) usageSummary(u history.Usage, mode usageMode) {
 
 // usageCLI 是命令行程序的汇总，按来源分组。
 func (a *app) usageCLI(u history.Usage) {
-	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, g := range cliSources {
 		var items []history.CLIUsage
 		for _, it := range u.CLI {
@@ -254,16 +254,16 @@ func (a *app) usageCLI(u history.Usage) {
 func (a *app) usageChip(key string, icon *ui.SVG, color style.Color, name string, n int) {
 	c := ui.Current()
 	t := c.Theme()
-	b := ui.Row().Key(key).Style(style.Height(sz(22)), style.Padding(0, 8, 0, 6), style.Gap(4), style.Radius(full(sz(22))), style.Align(style.Center)).
-		Role(ui.RoleButton).Label(L().UsageToolsCopyLabel(name))
-	bg := colors(t).fill
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg = colors(t).wash
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.Row().Key(key).Style(
+		style.Height(sz(22)),
+		style.Padding(0, 8, 0, 6),
+		style.Gap(4),
+		style.Radius(full(sz(22))),
+		style.Align(style.Center),
+		style.Background(colors(t).fill),
+		style.Hover(style.Background(colors(t).wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(L().UsageToolsCopyLabel(name))
 	b.Children(func() {
 		ui.Icon(icon).Style(style.FontSize(fsSmall), style.TextColor(color), style.NoShrink(true))
 		ui.Text(name).Style(style.FontSize(fsSmall), style.Font(monoFont), style.SingleLine(true), style.MaxWidth(150))
@@ -348,7 +348,6 @@ func (a *app) usageTimeline(cur *terminalInfo, events []history.UsageEvent, mode
 	}
 	ui.Column().Style(style.Gap(0), style.Padding(6, 4, 0, 4)).Children(func() {
 		ui.Text(m.UsageToolsTimeline()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Padding(0, 0, 8, 0))
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for i, st := range steps {
 			color, kind, name := mcpColor(), st.ev.Server, st.ev.Tool
 			if st.ev.Failed {
@@ -395,17 +394,16 @@ func (a *app) usageTimeline(cur *terminalInfo, events []history.UsageEvent, mode
 				})
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(2), style.Padding(0, 0, 16, 0)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						nt := ui.Text(name).Style(style.FontSize(fsCode), style.Font(monoFont), style.SingleLine(true), style.Shrink(1)).
-							Role(ui.RoleButton).Label(m.UsageToolsCopyLabel(copied))
-						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-						if nt.Hovered() {
-							// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-							nt.TextColor(style.Palette.Accent)
-						}
+						nt := ui.Text(name).Style(
+							style.FontSize(fsCode),
+							style.Font(monoFont),
+							style.SingleLine(true),
+							style.Shrink(1),
+							style.Hover(style.TextColor(style.Palette.Accent)),
+						).Role(ui.RoleButton).Label(m.UsageToolsCopyLabel(copied))
 						instantTip(nt, tip)
 						nt.OnClick(func() {
-							// TODO(mygo 1.0): ClickModifiers is gone: in the element's .OnClick, ui.Current().Modifiers() returns the keys its click was made with
-							if st.ev.URL == "" || !a.openUsageURL(cur, st.ev.URL, nt.ClickModifiers()) {
+							if st.ev.URL == "" || !a.openUsageURL(cur, st.ev.URL, ui.Current().Modifiers()) {
 								a.copyName(copied)
 							}
 						})
@@ -431,22 +429,20 @@ func instantTip(e ui.Element, s string) {
 		return
 	}
 	e.Description(s)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if !e.Hovered() {
-		return
-	}
-
-	fill, text := style.Palette.Inverse, style.Palette.InverseText
-	if fill == style.Transparent {
-		fill = style.Palette.Text
-	}
-	if text == style.Transparent {
-		text = style.Palette.Background
-	}
-	ui.Overlay(func() {
-		// TODO(mygo 1.0): .AttachTo is not in 1.0: see docs/ui/migration.md
-		ui.Box().Style(style.Position(style.Absolute), style.Margin(0, 0, 6, 0), style.MaxWidth(320), style.Padding(4, 8), style.Radius(rRow), style.Background(fill), style.TextColor(text), style.FontSize(fsSmall)).PassThrough(true).Role(ui.RoleTooltip).AttachTo(e, style.AnchorTop, style.AnchorBottom).
-			Children(func() { ui.Text(s) })
+	hov := ui.NewSignal(false)
+	e.OnHover(func(in bool) { hov.Set(in) })
+	ui.Show(hov.Get, func() {
+		fill, text := style.Palette.Inverse, style.Palette.InverseText
+		if fill == style.Transparent {
+			fill = style.Palette.Text
+		}
+		if text == style.Transparent {
+			text = style.Palette.Background
+		}
+		ui.AttachTo(e, ui.Placement{Side: ui.SideTop, Align: style.Center, Offset: 6}, func(panel ui.Element) {
+			panel.Style(style.MaxWidth(320), style.Padding(4, 8), style.Radius(rRow), style.Background(fill), style.TextColor(text), style.FontSize(fsSmall)).PassThrough(true).Role(ui.RoleTooltip)
+			ui.Text(s)
+		})
 	})
 }
 

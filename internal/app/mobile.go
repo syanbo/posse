@@ -109,8 +109,7 @@ func (a *app) pollMobile() {
 		return
 	}
 	if wait := mobilePoll - time.Since(m.loadedAt); wait > 0 {
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(wait)
+		ui.OnCleanup(c.After(wait, a.markDirty))
 		return
 	}
 	a.startMobile(false, a.state.MobileAddress, a.state.MobileAddressBuiltIn, true)
@@ -306,7 +305,7 @@ func (a *app) mobileStatusChip() {
 		a.mobile.statusPopOpen = false
 		return
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	p, m := colors(c.Theme()), L()
 	dotColor := p.sage
 	textColor := style.Palette.TextMuted
 	var label, tip string
@@ -324,51 +323,53 @@ func (a *app) mobileStatusChip() {
 		tip = m.MobileOnlineTip(strings.Join(online, m.MobileListSeparator()))
 	}
 
-	b := ui.Row().Key("mobile-status-chip").Style(style.Height(sz(24)), style.Padding(0, chipPad), style.Gap(6), style.Radius(rRow), style.Align(style.Center), style.NoShrink(true)).Role(ui.RoleButton).Label(tip).Tooltip(tip)
 	bg := style.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if a.mobile.statusPopOpen || b.Hovered() {
+	if a.mobile.statusPopOpen {
 		bg = p.wash
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover)).Children(func() {
-		// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	b := ui.Row().Key("mobile-status-chip").Style(
+		style.Height(sz(24)),
+		style.Padding(0, chipPad),
+		style.Gap(6),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.NoShrink(true),
+		style.Background(bg),
+		style.Hover(style.Background(p.wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(tip).Tooltip(tip)
+	b.Children(func() {
 		ui.Box().Style(style.Width(7), style.Height(7), style.Radius(full(7)), style.Background(dotColor), style.NoShrink(true))
 		txt := ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(textColor), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()))
 		if viewer == "" && len(online) > 1 {
-			// TODO(mygo 1.0): .FontFeatures() is gone: s.Columns(…) or s.Rows(…) in the element's Style make it a grid
-			txt.FontFeatures("tnum")
+			txt.Style(style.FontFeatures("tnum"))
 		}
 	})
-	// TODO(mygo 1.0): this handler changes a.mobile.statusPopOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	openSig := ptrSignal(&a.mobile.statusPopOpen, a.markDirty)
 	b.OnClick(func() {
-		a.mobile.statusPopOpen = !a.mobile.statusPopOpen
+		openSig.Set(!a.mobile.statusPopOpen)
 	})
-	// TODO(mygo 1.0): ui.Popover takes a signal in 1.0, not a pointer: keep a.mobile.statusPopOpen in a *ui.Signal and pass it
-	ui.Popover(b, &a.mobile.statusPopOpen, func() {
+	ui.Popover(b, openSig, func(panel ui.Element) {
 		a.mobileStatusPopover()
 	})
 }
 
 func (a *app) mobileStatusPopover() {
 	c := ui.Current()
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	p, m := colors(c.Theme()), L()
 	online := a.daemon.MobileOnline
 	viewer := a.daemon.DeskViewer
 	ui.Column().Style(style.Width(sz(260)), style.Gap(8), style.Padding(12)).Children(func() {
 		titleText(m.MobileTitle(), fsTitle)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if viewer != "" {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(full(7)), style.Background(style.Palette.Accent), style.NoShrink(true))
 				ui.Text(m.MobileDeskViewing(viewer)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
 				canStop := !a.remoteHost() || a.request().canWrite()
 				if canStop {
-					// TODO(mygo 1.0): this handler changes a.mobile.statusPopOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(textButton(m.MobileDeskStop())).Tooltip(m.MobileDeskStopTip()).OnClick(func() {
 						a.mobile.statusPopOpen = false
+						a.markDirty()
 						if a.remoteHost() {
 							r := a.request()
 							go r.call("desk.stop", nil, nil, 10*time.Second)
@@ -382,12 +383,10 @@ func (a *app) mobileStatusPopover() {
 				hline()
 			}
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(online) > 0 {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				for i, name := range online {
 					ui.Row().Key("mobile-online-"+strconv.Itoa(i)).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						// TODO(mygo 1.0): .Background(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						ui.Box().Style(style.Width(7), style.Height(7), style.Radius(full(7)), style.Background(p.sage), style.NoShrink(true))
 						ui.Text(name).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						ui.Text(m.MobileConnected()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
@@ -396,21 +395,22 @@ func (a *app) mobileStatusPopover() {
 			})
 		}
 		hline()
-		manage := ui.Row().Key("mobile-pop-manage").Style(style.Padding(6, 6), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).
-			Role(ui.RoleButton).Label(m.MobileManageAction())
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if manage.Hovered() {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			manage.Background(p.wash)
-		}
+		manage := ui.Row().Key("mobile-pop-manage").Style(
+			style.Padding(6, 6),
+			style.Gap(6),
+			style.Radius(rControl),
+			style.Align(style.Center),
+			style.Background(style.Transparent),
+			style.Hover(style.Background(p.wash)),
+			hoverColorTransition,
+		).Role(ui.RoleButton).Label(m.MobileManageAction())
 		manage.Children(func() {
 			ui.Text(m.MobileManageAction()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1))
-			// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
 		})
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … }) (left as it is: the if has an init, an else, or leaves the function)
-		if manage.Clicked() {
+		manage.OnClick(func() {
 			a.mobile.statusPopOpen = false
+			a.markDirty()
 			if a.remoteHost() {
 				if h, ok := a.findSavedHost(a.viewID); ok {
 					a.openHostDialogTab(h, hostTabMobile)
@@ -418,7 +418,7 @@ func (a *app) mobileStatusPopover() {
 				}
 			}
 			a.openMobile()
-		}
+		})
 	})
 }
 
@@ -455,10 +455,8 @@ func (a *app) mobileDeskCard() {
 	card().Style(style.Padding(20)).Children(func() {
 		ui.Column().Style(style.Gap(12)).Children(func() {
 			cardTitle(L().MobileDeskTitle())
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if viewer != "" {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					// TODO(mygo 1.0): .Background(colors(t).sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Box().Style(style.Width(7), style.Height(7), style.Radius(full(7)), style.Background(colors(t).sage))
 					ui.Text(L().MobileDeskViewing(viewer)).Style(style.FontSize(fsBody), style.Grow(1))
 					pressable(textButton(L().MobileDeskStop())).Tooltip(L().MobileDeskStopTip()).OnClick(func() {
@@ -466,7 +464,6 @@ func (a *app) mobileDeskCard() {
 					})
 				})
 			}
-			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, p := range deskPrivacy {
 				if !slices.Contains(missing, p.key) {
 					continue
@@ -490,7 +487,6 @@ func (a *app) mobilePairCard() {
 		ui.Row().Style(style.Gap(24), style.Align(style.Start)).Children(func() {
 			box := ui.Box().Style(style.Width(208), style.Height(208), style.NoShrink(true), style.Radius(rCard), style.Background(white), style.Align(style.Center), style.Justify(style.Center))
 			box.Children(func() {
-				// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				switch {
 				case m.qr != nil:
 					ui.Image(m.qr).Style(style.Width(196), style.Height(196))
@@ -504,20 +500,18 @@ func (a *app) mobilePairCard() {
 					ui.Text(L().MobilePairNote()).
 						Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 				})
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if m.err != "" {
 					ui.Text(m.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.LineHeight(1.45))
 				}
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if m.endpoint != "" {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						pressable(textButton(L().MobileCopyCode())).Tooltip(L().MobileCopyCodeTip()).OnClick(func() {
 							c.WriteClipboard(m.code)
 						})
-						// TODO(mygo 1.0): this handler changes m.qr, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 						pressable(textButton(L().MobileNewCode())).Tooltip(L().MobileNewCodeTip()).OnClick(func() {
 							m.qr = nil
 							a.startMobile(true, a.state.MobileAddress, a.state.MobileAddressBuiltIn, false)
+							a.markDirty()
 						})
 					})
 				}
@@ -549,11 +543,9 @@ func (a *app) mobileDevices() {
 		ui.Row().Style(style.Padding(0, 8, 6, 8), style.Align(style.Center)).Children(func() {
 			cardTitle(L().MobilePairedTitle()).Style(style.Grow(1))
 			if len(phones) > 0 {
-				// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(strconv.Itoa(len(phones))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(colors(t).faint))
 			}
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(m.devices) == 0 {
 			ui.Text(L().MobileNoDevices()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(4, 8, 8, 8))
 			return
@@ -575,9 +567,9 @@ func (a *app) mobileDevices() {
 		}
 		row := ui.Row().Style(style.Padding(8, 8), style.Gap(12), style.Radius(rControl), style.Align(style.Center))
 		selectedBg(row, false)
-		// TODO(mygo 1.0): this handler changes m.othersOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		row.OnClick(func() {
 			m.othersOpen = !m.othersOpen
+			a.markDirty()
 		})
 		row.Children(func() {
 			tile(iconPhone, 32, colors(t).fill, style.Palette.TextMuted)
@@ -669,33 +661,41 @@ func (a *app) mobileAddressPicker() {
 				labels, addrs, builtIns = append(labels, st.MobileAddress), append(addrs, st.MobileAddress), append(builtIns, st.MobileAddressBuiltIn)
 			}
 			cur := labels[slices.Index(addrs, st.MobileAddress)]
-			sel := cur
+			selSig := ui.NewSignal(cur)
 			ui.Box().Style(style.Grow(1), style.Shrink(1)).Children(func() {
-				// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep sel in a *ui.Signal and pass it
-				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if ui.Select(&sel, labels).Changed() && sel != cur {
-					idx := slices.Index(labels, sel)
-					a.useMobileAddress(addrs[idx], builtIns[idx])
-				}
+				ui.Select(selSig, labels).OnChange(func() {
+					sel := selSig.Peek()
+					if sel != cur {
+						if idx := slices.Index(labels, sel); idx >= 0 {
+							a.useMobileAddress(addrs[idx], builtIns[idx])
+							a.markDirty()
+						}
+					}
+				})
 			})
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if slices.Contains(st.MobileAddresses, st.MobileAddress) && pressable(textButton(L().CommonRemove())).Tooltip(L().MobileAddressRemoveTip()).Clicked() {
-				a.removeMobileAddress(st.MobileAddress)
+			if slices.Contains(st.MobileAddresses, st.MobileAddress) {
+				pressable(textButton(L().CommonRemove())).Tooltip(L().MobileAddressRemoveTip()).OnClick(func() {
+					a.removeMobileAddress(st.MobileAddress)
+					a.markDirty()
+				})
 			}
 		})
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Box().Style(style.Grow(1), style.Shrink(1)).Children(func() {
 				in := fieldInput(&m.custom, L().MobileAddressCustom())
-				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-				if in.Submitted() && m.custom != "" {
+				in.OnSubmit(func() {
+					if m.custom != "" {
+						a.useMobileAddress(m.custom, false)
+						a.markDirty()
+					}
+				})
+			})
+			pressable(textButton(L().MobileUse())).OnClick(func() {
+				if m.custom != "" {
 					a.useMobileAddress(m.custom, false)
+					a.markDirty()
 				}
 			})
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if pressable(textButton(L().MobileUse())).Clicked() && m.custom != "" {
-				a.useMobileAddress(m.custom, false)
-			}
 		})
 		ui.Text(L().MobileAddressNote()).
 			Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))

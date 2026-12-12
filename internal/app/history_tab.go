@@ -16,7 +16,6 @@ import (
 	"posse/internal/rpc"
 )
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // historyDoc 是工作区顶部标签栏里打开的历史会话消息标签（挂在 fileDoc 上，属于虚拟文档）。
 type historyDoc struct {
 	session  history.Session // 未读出详情前用来显示标签名、图标和提示
@@ -26,7 +25,7 @@ type historyDoc struct {
 	err      string
 	detail   *historyDetail
 	tools    bool
-	messages ui.ListState
+	messages *ui.ScrollState
 	placed   bool
 	hitSeq   int
 	query    string
@@ -251,13 +250,10 @@ func (a *app) historyDocView(w *workspace, v *filesView, d *fileDoc) {
 			a.loadHistoryDoc(d, hd.detail != nil)
 		}
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if hd.detail == nil {
-		// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		pane := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(colors(t).card))
 		if hd.loading {
-			// TODO(mygo 1.0): .Center is an attribute now: put s.Align(s.Center), s.Justify(s.Center) in the element's Style, given a signal or a function of the state
-			pane.Center().Children(func() {
+			pane.Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				posseLoader(tileLarge(), style.Palette.Accent, c.Preferences().ReduceMotion)
 			})
 			return
@@ -275,7 +271,10 @@ func (a *app) historyDocView(w *workspace, v *filesView, d *fileDoc) {
 	closeTab := func() {
 		a.dropDoc(v, d)
 	}
-	a.renderSessionDetail(hd.detail, &hd.tools, &hd.messages, &hd.placed, hd.hitSeq, hd.query, hd.req, closeTab, closeTab)
+	if hd.messages == nil {
+		hd.messages = ui.NewScrollState()
+	}
+	a.renderSessionDetail(hd.detail, &hd.tools, hd.messages, &hd.placed, hd.hitSeq, hd.query, hd.req, closeTab, closeTab)
 }
 
 // activeHistoryKey 返回工作区当前激活的历史标签对应的会话键，用来同步右侧项目历史卡片选中态。

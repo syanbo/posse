@@ -369,17 +369,16 @@ func (a *app) videoBar(v *filesView, d *fileDoc) {
 	ui.Text(imageMetaText(d.imgInfo)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
 	a.zoomMenuButton(d)
 	if a.remoteHost() {
-		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-		pressable(iconButtonSized(iconOpen, L().FilesOpenCopy(), compactBox(), smallIcon())).Disabled(v == nil || v.transfer != nil).OnClick(func() {
+		pressable(iconButtonSized(iconOpen, L().FilesOpenCopy(), compactBox(), smallIcon())).Key("vid-open").Disabled(v == nil || v.transfer != nil).OnClick(func() {
 			a.chooseDownload(L(), v, d.path, true)
+			a.markDirty()
 		})
 		return
 	}
-	// TODO(mygo 1.0): this handler changes a.err, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-	// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-	pressable(iconButtonSized(iconOpen, L().FilesOpenWithDefaultApp(), compactBox(), smallIcon())).OnClick(func() {
+	pressable(iconButtonSized(iconOpen, L().FilesOpenWithDefaultApp(), compactBox(), smallIcon())).Key("vid-open").OnClick(func() {
 		if err := mygo.Shell.OpenPath(d.path); err != nil {
 			a.err = errtext.Text(err)
+			a.markDirty()
 		}
 	})
 }
@@ -396,72 +395,74 @@ func (a *app) videoDocView(d *fileDoc) {
 	v := &d.iv
 	vv := &d.vv
 	hasWin := a.win != nil
-	if v.vw == 0 {
-		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-		c.AnimationFrame()
-	}
 	if vp.wantPlay {
 		// 局部重绘只跑 Draw，不跑 build；在下一整秒/结尾边界兜底触发一次 build 刷新时间与按钮状态。
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(vp.nextBuildDelay())
+		cancel := c.After(vp.nextBuildDelay(), func() {
+			a.markDirty()
+		})
+		ui.OnCleanup(cancel)
 	}
 
 	root := ui.Column().Key("vid:"+docKey(d)).Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false)
 	if d.focus && (a.docFocusPane || a.skillFileActive()) {
-		// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 		root.Focus()
 		d.focus = false
 	}
-	// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-	switch {
-	case root.Shortcut(0, ui.KeySpace):
+	root.OnShortcut(0, ui.KeySpace, func() {
 		vp.togglePlay(hasWin)
-	case root.Shortcut(0, ui.KeyLeft):
+		a.markDirty()
+	})
+	root.OnShortcut(0, ui.KeyLeft, func() {
 		vp.seek(vp.pos-videoScrubStep, hasWin)
-	case root.Shortcut(0, ui.KeyRight):
+		a.markDirty()
+	})
+	root.OnShortcut(0, ui.KeyRight, func() {
 		vp.seek(vp.pos+videoScrubStep, hasWin)
-	case vp.info.HasAudio && root.Shortcut(0, ui.KeyM):
-		vp.toggleMute(hasWin)
+		a.markDirty()
+	})
+	if vp.info.HasAudio {
+		root.OnShortcut(0, ui.KeyM, func() {
+			vp.toggleMute(hasWin)
+			a.markDirty()
+		})
 	}
 
 	root.Children(func() {
 		stage := ui.Box().Key("vid-stage:"+docKey(d)).Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.ClipY))
 		switch {
 		case v.drag:
-			// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
-			stage.Cursor(style.CursorGrabbing)
+			stage.Style(style.Cursor(style.CursorGrabbing))
 		case d.pannable():
-			// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
-			stage.Cursor(style.CursorGrab)
+			stage.Style(style.Cursor(style.CursorGrab))
 		default:
-			// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
-			stage.Cursor(style.CursorDefault)
+			stage.Style(style.Cursor(style.CursorDefault))
 		}
-		// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
-		stage.HandleInput(func(ev ui.InputEvent) bool {
-			// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
-			switch ev.Kind {
-			case ui.InputScroll:
-				if ev.Mods&ui.Cmd != 0 {
-					d.setZoom(d.curZoom()*float32(math.Exp(float64(-ev.DY)*0.005)), ev.X, ev.Y)
-					return true
-				}
-				if !d.pannable() {
-					return false
-				}
-				if v.zoom == 0 {
-					d.setZoom(d.curZoom(), v.vw/2, v.vh/2)
-				}
-				s := d.imageScale(v.zoom)
-				v.cx += ev.DX / s
-				v.cy += ev.DY / s
-				d.clampImage()
+		stage.OnScroll(func(ev ui.ScrollEvent) bool {
+			if ev.Mods&ui.Cmd != 0 {
+				d.setZoom(d.curZoom()*float32(math.Exp(float64(-ev.DY)*0.005)), ev.X, ev.Y)
+				a.markDirty()
 				return true
-			case ui.InputPointerDown:
+			}
+			if !d.pannable() {
+				return false
+			}
+			if v.zoom == 0 {
+				d.setZoom(d.curZoom(), v.vw/2, v.vh/2)
+			}
+			s := d.imageScale(v.zoom)
+			v.cx += ev.DX / s
+			v.cy += ev.DY / s
+			d.clampImage()
+			stage.Repaint()
+			return true
+		})
+		stage.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
 				if ev.Button != 0 {
-					return false
+					return
 				}
-				d.focus = true
+				root.Focus()
 				if ev.Clicks == 2 {
 					vv.clickPending, vv.moved, v.drag = false, false, false
 					fit := d.fitZoom()
@@ -473,7 +474,8 @@ func (a *app) videoDocView(d *fileDoc) {
 					default:
 						d.setZoom(0, 0, 0)
 					}
-					return true
+					a.markDirty()
+					return
 				}
 				vv.clickPending, vv.downX, vv.downY, vv.moved = true, ev.X, ev.Y, false
 				if d.pannable() {
@@ -481,37 +483,43 @@ func (a *app) videoDocView(d *fileDoc) {
 						d.setZoom(d.curZoom(), v.vw/2, v.vh/2)
 					}
 					v.drag, v.lastX, v.lastY = true, ev.X, ev.Y
+					a.markDirty()
 				}
-				return true
-			case ui.InputPointerMove:
+			case ui.PointerMove:
 				if vv.clickPending && math.Hypot(float64(ev.X-vv.downX), float64(ev.Y-vv.downY)) > videoClickSlop {
 					vv.moved = true
 				}
 				if !v.drag {
-					return vv.clickPending
+					return
 				}
 				s := d.imageScale(d.curZoom())
 				v.cx -= (ev.X - v.lastX) / s
 				v.cy -= (ev.Y - v.lastY) / s
 				v.lastX, v.lastY = ev.X, ev.Y
 				d.clampImage()
-				return true
-			case ui.InputPointerUp:
-				wasClick := vv.clickPending && !vv.moved
+				stage.Repaint()
+			case ui.PointerRelease, ui.PointerCancel:
+				wasClick := ev.Kind == ui.PointerRelease && vv.clickPending && !vv.moved
 				wasDrag := v.drag
 				vv.clickPending, vv.moved, v.drag = false, false, false
 				if wasClick {
 					vp.togglePlay(hasWin)
-					return true
+					a.markDirty()
+					return
 				}
-				return wasDrag
+				if wasDrag {
+					a.markDirty()
+				}
 			}
-			return false
 		})
 		stage.Draw(func(p *ui.Painter, r ui.Rect) {
 			vp.step(a, p)
+			wasZero := v.vw == 0
 			resized := r.W != v.vw || r.H != v.vh
 			v.vw, v.vh, v.dpr = r.W, r.H, p.Scale()
+			if wasZero && r.W > 0 {
+				c.Post(a.markDirty)
+			}
 			if resized && v.zoom != 0 {
 				d.clampImage()
 			}
@@ -533,16 +541,14 @@ func (a *app) videoDocView(d *fileDoc) {
 		}
 
 		// 底部播放控制条：紧贴视口下方，不遮挡视频内容。
-		// TODO(mygo 1.0): .Background(colors(t).band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Row().Style(style.Height(sz(36)), style.NoShrink(true), style.Padding(0, 12), style.Gap(8), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(hairline, 0, 0, 0)).Children(func() {
 			playIcon, playLabel := iconPlay, L().ImagesPlay()
 			if vp.wantPlay {
 				playIcon, playLabel = iconPause, L().ImagesPause()
 			}
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-			pressable(iconButtonSized(playIcon, playLabel, compactBox(), smallIcon())).OnClick(func() {
+			pressable(iconButtonSized(playIcon, playLabel, compactBox(), smallIcon())).Key("vid-play").OnClick(func() {
 				vp.togglePlay(hasWin)
+				a.markDirty()
 			})
 
 			vp.shownSec = int(vp.pos / time.Second)
@@ -553,39 +559,44 @@ func (a *app) videoDocView(d *fileDoc) {
 			if bw := seekBar.Bounds().W; bw > 0 {
 				vv.trackW = bw
 			}
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			seekHovered := seekBar.Hovered()
-			seekBar.HandleInput(func(ev ui.InputEvent) bool {
+			var seekHovered bool
+			seekBar.OnHover(func(in bool) {
+				seekHovered = in
+				seekBar.Repaint()
+			})
+			seekBar.OnPointer(func(ev ui.PointerEvent) {
 				w := vv.trackW
 				switch ev.Kind {
-				case ui.InputPointerDown:
+				case ui.PointerPress:
 					if ev.Button != 0 {
-						return false
+						return
 					}
 					if !vv.scrubbing {
 						vv.scrubbing = true
 						vp.scrubCount++
 					}
 					vp.seekRatio(ev.X, w, hasWin)
-					return true
-				case ui.InputPointerMove:
+					seekBar.Repaint()
+					a.markDirty()
+				case ui.PointerMove:
 					if !vv.scrubbing {
-						return false
+						return
 					}
 					vp.seekRatio(ev.X, w, hasWin)
-					return true
-				case ui.InputPointerUp:
+					seekBar.Repaint()
+					a.markDirty()
+				case ui.PointerRelease, ui.PointerCancel:
 					if !vv.scrubbing {
-						return false
+						return
 					}
 					vv.scrubbing = false
 					if vp.scrubCount > 0 {
 						vp.scrubCount--
 					}
 					vp.seekRatio(ev.X, w, hasWin)
-					return true
+					seekBar.Repaint()
+					a.markDirty()
 				}
-				return false
 			})
 			trackColor, accentColor := colors(t).fill, style.Palette.Accent
 			seekBar.Draw(func(p *ui.Painter, r ui.Rect) {
@@ -609,16 +620,19 @@ func (a *app) videoDocView(d *fileDoc) {
 				}
 			})
 
-			sp := ui.Box().Key("vid-speed").Style(style.Height(sz(22)), style.MinWidth(38), style.Padding(0, 8), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
-				Role(ui.RoleButton).Label(L().VideoSpeed()).Tooltip(L().VideoSpeed())
-			spBg := style.Transparent
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if sp.Hovered() {
-				spBg = style.Palette.SurfaceHover
-			}
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-			sp.Background(sp.AnimateColor("bg", spBg, hover))
+			sp := ui.Box().Key("vid-speed").Style(
+				style.Height(sz(22)),
+				style.MinWidth(38),
+				style.Padding(0, 8),
+				style.Radius(rSmall),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.NoShrink(true),
+				style.Cursor(style.CursorPointer),
+				style.Background(style.Transparent),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+				hoverColorTransition,
+			).Role(ui.RoleButton).Label(L().VideoSpeed()).Tooltip(L().VideoSpeed())
 			sp.Children(func() {
 				ui.Text(formatVideoSpeed(vp.speed)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			})
@@ -626,21 +640,24 @@ func (a *app) videoDocView(d *fileDoc) {
 				for _, rate := range videoSpeeds {
 					if m.Item(formatVideoSpeed(rate)).Checked(vp.speed == rate).Chosen() {
 						vp.setSpeed(rate, hasWin)
+						a.markDirty()
 					}
 				}
 			})
 
-			if toggleIconButton("vid-loop", iconLoop, L().VideoLoop(), vp.loop) {
+			toggleIconBox("vid-loop", iconLoop, L().VideoLoop(), vp.loop, compactBox(), fsBody, rRow).OnClick(func() {
 				vp.toggleLoop()
-			}
+				a.markDirty()
+			})
 			if vp.info.HasAudio {
 				muteIcon, muteLabel := iconVolume, L().VideoMute()
 				if vp.muted {
 					muteIcon, muteLabel = iconMute, L().VideoUnmute()
 				}
-				if toggleIconButton("vid-mute", muteIcon, muteLabel, vp.muted) {
+				toggleIconBox("vid-mute", muteIcon, muteLabel, vp.muted, compactBox(), fsBody, rRow).OnClick(func() {
 					vp.toggleMute(hasWin)
-				}
+					a.markDirty()
+				})
 			}
 		})
 	})

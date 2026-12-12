@@ -74,7 +74,6 @@ func (a *app) baseRow(w *workspace, v *filesView) {
 	// 英文放不下时同步、合并按钮换到下一行、靠右
 	ui.Row().Style(s.MinHeight(sz(30)), s.NoShrink(true), s.Padding(0, 6, 0, 16), s.Gap(6), s.Wrap(true), s.Justify(s.End), s.Align(s.Center), s.AlignContent(s.Center)).Children(func() {
 		ui.Text(m.BranchRelativeTo(base)).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
-		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case !tr.baseOK:
 			if tr.baseErr == "" {
@@ -86,24 +85,23 @@ func (a *app) baseRow(w *workspace, v *filesView) {
 			baseBadge(iconFetch, incomingColor(t), d.Behind, m.BranchBaseNewTip(base, d.Behind))
 			baseBadge(iconPush, colors(t).sage, d.Ahead, m.BranchBaseAhead(d.Ahead, base))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(d.Conflicts) > 0 {
 			tip := m.BranchConflictFilesTip(strings.Join(d.Conflicts, "\n"))
 			ui.Text(m.BranchConflictCount(len(d.Conflicts))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.NoShrink(true)).Tooltip(tip)
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if tr.basePrediction == gitx.DivergenceUnavailable {
 			ui.Text(m.BranchPredictionUnavailable(tr.baseReason)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 		} else if tr.basePrediction == gitx.DivergenceCompleted && len(d.Conflicts) == 0 {
 			ui.Text(m.BranchPredictionClear()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if tr.baseErr != "" {
 			ui.Text(tr.baseErr).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 		}
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if v.remote && pressable(iconButtonSized(iconRefresh, m.BranchRefreshBase(), compactBox(), smallIcon())).Disabled(tr.poll.busy || !a.targetGitReady()).Clicked() {
-			a.loadTargetBase(w, v, v.git)
+		if v.remote {
+			pressable(iconButtonSized(iconRefresh, m.BranchRefreshBase(), compactBox(), smallIcon())).Disabled(tr.poll.busy || !a.targetGitReady()).OnClick(func() {
+				a.loadTargetBase(w, v, v.git)
+				a.markDirty()
+			})
 		}
 		ui.Spacer()
 		// 两个按钮放在一起，换行时一起换
@@ -113,9 +111,11 @@ func (a *app) baseRow(w *workspace, v *filesView) {
 				menuButton(sync, func(pm *popMenu) {
 					if pm.Item(m.BranchMergeFrom(base)).Chosen() {
 						a.syncBase(m, w, false)
+						a.markDirty()
 					}
 					if pm.Item(m.BranchRebaseOntoBase(base)).Chosen() {
 						a.syncBase(m, w, true)
+						a.markDirty()
 					}
 				})
 			}
@@ -123,6 +123,7 @@ func (a *app) baseRow(w *workspace, v *filesView) {
 				merge := pressable(smallButton(m.GitMerge()).Tooltip(m.BranchMergeToTip(base)))
 				merge.OnClick(func() {
 					a.askMergeWorkspace(m, w.ID)
+					a.markDirty()
 				})
 			}
 		})

@@ -353,6 +353,7 @@ func (a *app) recentAgentMenu(w *workspace) {
 				if strings.TrimSpace(r.query) != "" {
 					a.searchRecent(w, 0)
 				}
+				a.markDirty()
 			}
 		}
 	})
@@ -364,24 +365,28 @@ func (a *app) recentList(w *workspace) {
 	m := L()
 	a.pollRecent(w)
 	r := &a.recent
-	prevQuery := r.query
 	ui.Row().Style(style.Padding(8, 8, 4, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-			in, cleared := clearableField(&r.query, m.HistorySearchLabel())
-			in.Label(m.HistorySearchLabel())
-			if in.Shortcut(0, ui.KeyEscape) {
-				r.query = ""
-				cleared = true
-			}
-			if cleared {
+			in := clearableField(&r.query, m.HistorySearchLabel(), func() {
 				a.searchRecent(w, 0)
-			}
+				a.markDirty()
+			})
+			in.Element.Label(m.HistorySearchLabel())
+			in.OnChange(func() {
+				a.searchRecent(w, 180*time.Millisecond)
+				a.markDirty()
+			})
+			in.OnShortcut(0, ui.KeyEscape, func() {
+				if r.query != "" {
+					r.query = ""
+					a.searchRecent(w, 0)
+					a.markDirty()
+				}
+			})
 		})
 		a.recentAgentMenu(w)
 	})
-	if r.query != prevQuery {
-		a.searchRecent(w, 180*time.Millisecond)
-	} else if r.searchStale && strings.TrimSpace(r.query) != "" {
+	if r.searchStale && strings.TrimSpace(r.query) != "" {
 		a.searchRecent(w, 0)
 	}
 	q := strings.TrimSpace(r.query)
@@ -396,8 +401,7 @@ func (a *app) recentList(w *workspace) {
 				matched := r.resQuery == q && r.resAgent == r.agent
 				if r.searching && !matched {
 					if wait := time.Until(r.askedAt.Add(300 * time.Millisecond)); wait > 0 {
-						// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-						c.After(wait)
+						ui.OnCleanup(c.After(wait, a.markDirty))
 					} else {
 						usageNote(m.HistorySearching())
 						return
@@ -462,10 +466,11 @@ func (a *app) recentSessionCard(w *workspace, s history.Session, hit *history.Hi
 	key := sessionKey(s)
 	// 不用 RoleButton 包裹整行，避免 macOS 无障碍树折叠内部的继续和删除按钮。
 	row := ui.Row().Key(key).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Start)).Label(title)
-	rowBg := selectedColor(row, a.activeHistoryKey(w) == key)
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	row.Background(rowBg)
-	playClicked, trashClicked := false, false
+	selected := a.activeHistoryKey(w) == key
+	rowBg := selectedColor(row, selected)
+	selectedBg(row, selected)
+	rowHov := ui.NewSignal(false)
+	row.OnHover(func(in bool) { rowHov.Set(in) })
 	canWrite := a.request().canWrite()
 	row.Children(func() {
 		// 图标放在和标题行同高的格子里居中，和标题对齐
@@ -478,30 +483,29 @@ func (a *app) recentSessionCard(w *workspace, s history.Session, hit *history.Hi
 			ui.Row().Style(style.Height(sz(20)), style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Text(title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(title)
 				// 悬停时时间换成"继续"按钮（只读查看身份不显示写入口）
-				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if canWrite && row.Hovered() {
-					// TODO(mygo 1.0): this handler changes playClicked, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					pressable(playButton()).OnClick(func() {
-						playClicked = true
-						a.resumeSessionWith(m, s, func() {
-							a.closeHistoryDocsByKey(sessionKey(s))
-							if v := a.files[w.ID]; v != nil {
-								var previews []*fileDoc
-								for _, d := range v.docs {
-									if d.hist != nil && d.isPreview() {
-										previews = append(previews, d)
+				ui.Dynamic(func() {
+					if canWrite && rowHov.Get() {
+						pressable(playButton()).OnClick(func() {
+							a.resumeSessionWith(m, s, func() {
+								a.closeHistoryDocsByKey(sessionKey(s))
+								if v := a.files[w.ID]; v != nil {
+									var previews []*fileDoc
+									for _, d := range v.docs {
+										if d.hist != nil && d.isPreview() {
+											previews = append(previews, d)
+										}
+									}
+									for _, d := range previews {
+										a.dropDoc(v, d)
 									}
 								}
-								for _, d := range previews {
-									a.dropDoc(v, d)
-								}
-							}
+								a.markDirty()
+							})
 						})
-					})
-				} else {
-					ui.Text(ago(m, s.UpdatedAt)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true)).Tooltip(m.AppDateTime(s.UpdatedAt.Local()))
-				}
+					} else {
+						ui.Text(ago(m, s.UpdatedAt)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true)).Tooltip(m.AppDateTime(s.UpdatedAt.Local()))
+					}
+				})
 			})
 			var fb *recentPreview
 			if p, ok := a.recent.previews[key]; ok {
@@ -515,10 +519,17 @@ func (a *app) recentSessionCard(w *workspace, s history.Session, hit *history.Hi
 				if history.IsCursorIDEChat(s.Path) {
 					tip = m.CommonDelete()
 				}
-				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-				if canWrite && row.Hovered() && slices.Contains(agent.Known, s.Agent) && hoverTrashOverlay(colors(t).band, rowBg, tip) {
-					trashClicked = true
-					a.trashListedSession(m, s)
+				if canWrite && slices.Contains(agent.Known, s.Agent) {
+					ui.Show(rowHov.Get, func() {
+						hoverBg := rowBg
+						if !selected {
+							hoverBg = colors(t).wash
+						}
+						hoverTrashOverlay(colors(t).band, hoverBg, tip, func() {
+							a.trashListedSession(m, s)
+							a.markDirty()
+						})
+					})
 				}
 			})
 		})
@@ -530,26 +541,34 @@ func (a *app) recentSessionCard(w *workspace, s history.Session, hit *history.Hi
 				seq = hit.Seq
 			}
 			a.openSessionInHistoryBoard(s, seq)
+			a.markDirty()
 		}
 	})
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	if !playClicked && !trashClicked && row.Clicked() {
-		// TODO(mygo 1.0): DoubleClicked() is gone: use .OnPointer and the event's click count
-		a.openHistoryTab(w, s, hit, a.recent.resQuery, !row.DoubleClicked())
-	}
+	lastClicks := 1
+	row.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 0 {
+			lastClicks = ev.Clicks
+		}
+	})
+	row.OnClick(func() {
+		a.openHistoryTab(w, s, hit, a.recent.resQuery, lastClicks < 2)
+		a.markDirty()
+	})
 }
 
 // playButton 是卡片上"在 Posse 里继续"的小按钮：强调色底、白色播放图标，悬停时颜色加深。
 func playButton() ui.Element {
-	b := ui.Box().Style(style.Width(miniBox()+2), style.Height(miniBox()), style.Radius(rRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Label(L().RecentContinue()).Tooltip(L().RecentContinue()).Role(ui.RoleButton)
-	bg := style.Palette.Accent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg = style.Palette.AccentHover
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.Box().Style(
+		style.Width(miniBox()+2),
+		style.Height(miniBox()),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Background(style.Palette.Accent),
+		style.Hover(style.Background(style.Palette.AccentHover)),
+		hoverColorTransition,
+	).Label(L().RecentContinue()).Tooltip(L().RecentContinue()).Role(ui.RoleButton)
 	b.Children(func() { ui.Icon(iconPlay).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.AccentText)) })
 	return b
 }

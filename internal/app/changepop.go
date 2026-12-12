@@ -41,7 +41,6 @@ func (a *app) changePopup(w *workspace, v *filesView, d *fileDoc) {
 		last = ch.NewEnd - 1
 	}
 	t := c.Theme()
-	// TODO(mygo 1.0): .Top(d.ed.LineBottom(last) + 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	panel := floating(ui.Column().Key("change-pop").Style(s.Position(s.Absolute), s.Top(d.ed.LineBottom(last)+2), s.Left(36), s.Width(560), s.Padding(6), s.Gap(6)))
 	panel.Children(func() {
 		ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
@@ -51,6 +50,7 @@ func (a *app) changePopup(w *workspace, v *filesView, d *fileDoc) {
 				}
 				cp.index = i
 				d.ed.ScrollTo(chs[i].NewStart)
+				a.markDirty()
 			}
 			pressable(iconButtonSized(iconArrowUp, L().GitPreviousChange(), compactBox(), smallIcon())).OnClick(func() {
 				step(cp.index - 1)
@@ -59,37 +59,43 @@ func (a *app) changePopup(w *workspace, v *filesView, d *fileDoc) {
 				step(cp.index + 1)
 			})
 			ui.Text(L().GitChangePosition(cp.index+1, len(chs))).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.Padding(0, 6), s.NoShrink(true))
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if !d.ed.ReadOnly && pressable(iconButtonSized(iconRollback, a.withKey(L().GitRollbackHunk(), "editor.revertHunk"), compactBox(), smallIcon())).Clicked() {
-				d.ed.RevertChange(cp.index)
-				d.change = nil
+			if !d.ed.ReadOnly {
+				pressable(iconButtonSized(iconRollback, a.withKey(L().GitRollbackHunk(), "editor.revertHunk"), compactBox(), smallIcon())).OnClick(func() {
+					d.ed.RevertChange(cp.index)
+					d.change = nil
+					a.markDirty()
+				})
 			}
 			g, rel := v.relIn(d.path)
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if g != nil && pressable(iconButtonSized(iconDiff, L().GitShowDiff(), compactBox(), smallIcon())).Clicked() {
-				d.change = nil
-				a.openDiff(w, diffSpec{root: g.repo, rel: rel, oldRev: "HEAD"}, nil, true)
+			if g != nil {
+				pressable(iconButtonSized(iconDiff, L().GitShowDiff(), compactBox(), smallIcon())).OnClick(func() {
+					d.change = nil
+					a.openDiff(w, diffSpec{root: g.repo, rel: rel, oldRev: "HEAD"}, nil, true)
+					a.markDirty()
+				})
 			}
 			copyOld := pressable(iconButtonSized(iconCopy, L().GitCopyBefore(), compactBox(), smallIcon()))
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if ch.Old == "" {
 				copyOld.Disabled(true)
-			} else if copyOld.Clicked() {
-				c.WriteClipboard(ch.Old)
-				d.change = nil
+			} else {
+				oldText := ch.Old
+				copyOld.OnClick(func() {
+					c.WriteClipboard(oldText)
+					d.change = nil
+					a.markDirty()
+				})
 			}
 			if rel != "" && a.pathsControls() && a.request().mayWrite() {
 				a.commitChangeInput(v, d, cp, rel, ch)
 			}
-			// TODO(mygo 1.0): this handler changes d.change, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			pressable(iconButtonSized(iconClose, L().GitCloseEscape(), compactBox(), smallIcon())).OnClick(func() {
 				d.change = nil
+				a.markDirty()
 			})
 		})
 		// 改之前的内容：删掉或改掉的行，淡红底；只新增了行时说明一句
 		box := ui.Column().Style(s.Radius(rControl), s.Background(soft(t, s.Palette.Danger)), s.Padding(6, 12))
 		box.Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if ch.Old == "" {
 				ui.Text(L().GitAddedLines(ch.NewEnd-ch.NewStart)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				return
@@ -99,8 +105,6 @@ func (a *app) changePopup(w *workspace, v *filesView, d *fileDoc) {
 			if len(lines) > changePopMax {
 				more, lines = len(lines)-changePopMax, lines[:changePopMax]
 			}
-			// TODO(mygo 1.0): .FontSize(a.editorSize) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Font(fontStack(a.editorFamily, editorFontFamily)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(strings.Join(lines, "\n")).Style(s.FontSize(a.editorSize), s.Font(fontStack(a.editorFamily, editorFontFamily)), s.LineHeight(1.45)).Selectable()
 			if more > 0 {
 				ui.Text(L().GitMoreLines(more)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(4, 0, 0, 0))
@@ -108,13 +112,17 @@ func (a *app) changePopup(w *workspace, v *filesView, d *fileDoc) {
 		})
 	})
 	// 焦点还在编辑器里，Esc 在窗口这一级接（卡片开着时才注册，不抢编辑器平时的 Esc）
-	// TODO(mygo 1.0): PressedOutside() is gone: run the code in .OnPressOutside(func() { … })
-	outside := panel.PressedOutside() && cp.opened
+	panel.OnPressOutside(func() {
+		if cp.opened {
+			d.change = nil
+			a.markDirty()
+		}
+	})
 	cp.opened = true
-	// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
-	if outside || c.Shortcut(0, ui.KeyEscape) {
+	ui.Shortcut(0, ui.KeyEscape, func() {
 		d.change = nil
-	}
+		a.markDirty()
+	})
 }
 
 // commitChangeInput 是卡片里的"提交此更改"：写好提交信息回车，只把这一处提交上去，文件里别的改动不动。
@@ -146,24 +154,27 @@ func (a *app) commitChangeInput(v *filesView, d *fileDoc, cp *changePop, rel str
 			in.Disabled(true)
 			return
 		}
-		msg := strings.TrimSpace(cp.message)
-		// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-		if !in.Submitted() || msg == "" || g.pending(gitCommit) && !(a.typedFetch() && a.commitWritable(v, g)) {
-			return
-		}
-		content := changeContent(d.headBuf.String(), d.ed.Buffer.String(), ch)
-		m := L()
-		if a.typedFetch() {
-			a.targetCommitChange(m, v, d, cp, rel, []byte(content), msg)
-			return
-		}
-		a.gitDoKind(m, g, gitCommit, m.GitCommitButton(), func(ctx context.Context, root string) error {
-			return gitx.CommitChange(ctx, root, rel, []byte(content), msg)
-		}, func() {
-			if d.change == cp {
-				d.change = nil
+		in.OnSubmit(func() {
+			msg := strings.TrimSpace(cp.message)
+			if msg == "" || g.pending(gitCommit) && !(a.typedFetch() && a.commitWritable(v, g)) {
+				return
 			}
-			a.notify(m.GitChangeCommitted(msg), "", nil)
+			content := changeContent(d.headBuf.String(), d.ed.Buffer.String(), ch)
+			m := L()
+			if a.typedFetch() {
+				a.targetCommitChange(m, v, d, cp, rel, []byte(content), msg)
+				a.markDirty()
+				return
+			}
+			a.gitDoKind(m, g, gitCommit, m.GitCommitButton(), func(ctx context.Context, root string) error {
+				return gitx.CommitChange(ctx, root, rel, []byte(content), msg)
+			}, func() {
+				if d.change == cp {
+					d.change = nil
+				}
+				a.notify(m.GitChangeCommitted(msg), "", nil)
+			})
+			a.markDirty()
 		})
 	})
 }

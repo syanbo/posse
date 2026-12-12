@@ -41,10 +41,15 @@ type hostDetailState struct {
 	memExpanded    map[string]bool
 	copiedKey      string
 	copiedAt       time.Time
+	copyCancel     func()
 }
 
 func (a *app) cancelHostDetails() {
 	owner := a.windowOwner()
+	if owner.hostDlg.detail.copyCancel != nil {
+		owner.hostDlg.detail.copyCancel()
+		owner.hostDlg.detail.copyCancel = nil
+	}
 	if owner.hostDlg.detail.memCancel != nil {
 		owner.hostDlg.detail.memCancel()
 		owner.hostDlg.detail.memCancel = nil
@@ -250,7 +255,7 @@ func (a *app) reloadHostDetailMemory(owner *app, d *hostDialogState) {
 
 func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
 	c := ui.Current()
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	p, m := colors(c.Theme()), L()
 	h := d.editing
 	target, isActive, connected := a.detailTargetView(owner, h.ID)
 	connState := owner.remoteHostConnState(h.ID)
@@ -274,9 +279,7 @@ func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
 	if cands := monogramCandidates(h.Name); len(cands) > 0 {
 		mono = cands[0]
 	}
-	// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Key("host-overview-head").Style(style.Padding(12), style.Gap(12), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
-		// TODO(mygo 1.0): .Background(p.tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(style.Width(navigationBox()), style.Height(navigationBox()), style.NoShrink(true), style.Radius(rControl), style.Align(style.Center), style.Justify(style.Center), style.Background(p.tint)).Children(func() {
 			a.hostTileGlyph(h, mono, style.Palette.Accent)
 		})
@@ -285,7 +288,6 @@ func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
 			ui.Text(h.Target).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
 				dotColor, statusLabel := a.hostDetailStatusDisplay(m, target, isActive, connState)
-				// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Width(hostStatusDotInner()), style.Height(hostStatusDotInner()), style.Radius(full(hostStatusDotInner())), style.Background(dotColor), style.NoShrink(true))
 				ui.Text(statusLabel).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 			})
@@ -293,7 +295,6 @@ func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
 		a.hostOverviewPrimaryAction(owner, d, target, isActive, connected, connState)
 	})
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !isActive {
 		ui.Text(m.HostOverviewInactiveNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 	} else if !connected && (target == nil || !target.connecting) {
@@ -321,7 +322,7 @@ func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
 
 func (a *app) hostDetailStatusDisplay(m locales.Messages, target *app, isActive bool, st hostConnState) (style.Color, string) {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
+	p := colors(c.Theme())
 	switch st {
 	case hostConnOnline:
 		if isActive {
@@ -358,68 +359,64 @@ func (a *app) hostOverviewPrimaryAction(owner *app, d *hostDialogState, target *
 	h := d.editing
 	switch {
 	case !isActive:
-		// TODO(mygo 1.0): this handler changes d.detail.info, d.detail.mem, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-		// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 		pressable(textButton(m.HostSwitchHere())).OnClick(func() {
 			a.openHost(h)
 			d.detail.info, d.detail.mem = nil, nil
 			a.refreshHostDetails(owner, d)
+			a.markDirty()
 		})
 	case st == hostConnUpgrading:
 		if target != nil && target.upgradeCancel != nil {
-			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 			pressable(textButton(m.HostUpgradeCancelBtn())).OnClick(func() {
 				if owner.hosts != nil {
 					owner.hosts.cancelHostUpgrade(h.ID)
 				}
+				a.markDirty()
 			})
 		}
 	case st == hostConnConnecting:
-		// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 		pressable(textButton(m.HostCancelConnect())).OnClick(func() {
 			if owner.hosts != nil {
 				owner.hosts.disconnect(h.ID)
 			}
+			a.markDirty()
 		})
 	case !connected:
-		// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
 		pressable(accentButton(m.HostConnect())).OnClick(func() {
 			a.selectRemoteHost(h)
+			a.markDirty()
 		})
 	case target != nil && target.host != nil && !target.host.snapshot().Controlled:
 		snap := target.host.snapshot()
-		// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
 		pressable(accentButton(m.HostTake())).OnClick(func() {
 			target.takeHost(m, snap)
+			a.markDirty()
 		})
 	default:
-		// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 		pressable(textButton(m.HostDisconnect())).OnClick(func() {
 			if owner.hosts != nil {
 				owner.hosts.disconnect(h.ID)
 			}
+			a.markDirty()
 		})
 	}
 }
 
 func (a *app) hostOverviewServerSection(owner *app, d *hostDialogState, target *app, isActive, connected bool, info *rpc.RemoteInfo) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	ui.Row().Style(style.Align(style.Center)).Children(func() {
 		ui.Text(m.HostOverviewSectionServer()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Grow(1))
 		if isActive && connected && (target == nil || !target.upgrading.Load()) {
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
 			pressable(iconButtonSized(iconRefresh, m.CommonRefresh(), compactBox(), smallIcon())).OnClick(func() {
 				a.refreshHostDetails(owner, d)
+				a.markDirty()
 			})
 		}
 	})
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d.detail.loadingInfo && info == nil && (target == nil || target.daemon.Version == "") {
 		ui.Text(m.HostDetailLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		return
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d.detail.infoErr != "" {
 		ui.Text(d.detail.infoErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 	}
@@ -501,9 +498,8 @@ func (a *app) hostOverviewServerSection(owner *app, d *hostDialogState, target *
 
 func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target *app, info *rpc.RemoteInfo) {
 	c := ui.Current()
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	p, m := colors(c.Theme()), L()
 	ui.Text(m.HostOverviewSectionUpgrade()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if info == nil && d.detail.loadingInfo {
 		ui.Text(m.HostDetailLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		return
@@ -516,12 +512,10 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 		}
 		managed = info.Managed
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if edition != "" && edition != "headless" {
 		ui.Text(m.HostUpgradeFullAppNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 		return
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !managed || d.editing.Executable != "" {
 		ui.Text(m.HostUpgradeUnmanagedNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 		return
@@ -530,24 +524,21 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 	controlled := target.host != nil && target.host.snapshot().Controlled
 
 	ui.Column().Style(style.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if target.upgrading.Load() {
-			// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Column().Style(style.Padding(8, 12), style.Gap(8), style.Radius(rRow), style.Background(p.fill)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					if c.Preferences().ReduceMotion {
-						// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						ui.Icon(iconHexOutline).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.NoShrink(true))
 					} else {
 						hexSpinner(fsSmall, p.honey, target.upgradeStageText(m))
 					}
 					ui.Text(target.upgradeStageText(m)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
 					if target.upgradeCancel != nil {
-						// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 						pressable(textButton(m.HostUpgradeCancelBtn())).OnClick(func() {
 							if owner.hosts != nil {
 								owner.hosts.cancelHostUpgrade(d.editing.ID)
 							}
+							a.markDirty()
 						})
 					}
 				})
@@ -560,10 +551,8 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 					if pct > 100 {
 						pct = 100
 					}
-					// TODO(mygo 1.0): .Background(p.wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Box().Style(style.Height(barH), style.Radius(full(barH)), style.Background(p.wash), style.NoShrink(true)).Children(func() {
 						if pct > 0 {
-							// TODO(mygo 1.0): .WidthPercent(float32(max(pct, 3))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 							ui.Box().Style(style.Height(barH), style.Radius(full(barH)), style.Width(style.Percent(float32(max(pct, 3)))), style.Background(style.Palette.Accent))
 						}
 					})
@@ -577,7 +566,6 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 		if target.upgradeCheck != nil && (info == nil || target.upgradeCheckKey == "" || target.upgradeCheckKey == upgradeCheckIdentity(*info)) {
 			chk = target.upgradeCheck
 		}
-		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case target.upgradeChecking:
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -595,16 +583,13 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 					msg = m.HostUpgradeAvailableLocal(ver)
 				}
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					// TODO(mygo 1.0): .Background(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Box().Style(style.Width(hostStatusDotInner()), style.Height(hostStatusDotInner()), style.Radius(full(hostStatusDotInner())), style.Background(p.sage), style.NoShrink(true))
 					ui.Text(msg).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
 				})
 			case chk.DesktopTooOld:
-				// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(m.HostUpgradeDesktopTooOld(ver, chk.DesktopVersion)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(p.honey), style.LineHeight(1.5))
 			default:
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					// TODO(mygo 1.0): .Background(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Box().Style(style.Width(hostStatusDotInner()), style.Height(hostStatusDotInner()), style.Radius(full(hostStatusDotInner())), style.Background(p.sage), style.NoShrink(true))
 					ui.Text(m.HostUpgradeUpToDate()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 				})
@@ -613,21 +598,16 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 			ui.Text(m.HostUpgradeHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 		}
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if target.upgradeNotice != "" {
-			// TODO(mygo 1.0): .TextColor(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(target.upgradeNotice).Style(style.FontSize(fsSmall), style.TextColor(p.sage), style.LineHeight(1.5))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if target.upgradeCheckErr != "" {
 			ui.Text(target.upgradeCheckErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if target.upgradeErr != "" {
 			ui.Text(target.upgradeErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 		}
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !controlled {
 			ui.Text(m.HostUpgradeViewOnlyNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 			return
@@ -635,22 +615,20 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			checkDisabled := target.upgradeChecking || info == nil
-			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if pressable(textButton(m.HostUpgradeCheckBtn()).Disabled(checkDisabled)).Clicked() && !checkDisabled {
-				if owner.hosts != nil {
+			pressable(textButton(m.HostUpgradeCheckBtn()).Disabled(checkDisabled)).OnClick(func() {
+				if !checkDisabled && owner.hosts != nil {
 					owner.hosts.checkHostUpgrade(d.editing.ID, *info)
+					a.markDirty()
 				}
-			}
+			})
 			if chk != nil && chk.Available {
 				runDisabled := target.upgradeChecking
-				// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if pressable(accentButton(m.HostUpgradeRunBtn()).Disabled(runDisabled)).Clicked() && !runDisabled {
-					if owner.hosts != nil {
+				pressable(accentButton(m.HostUpgradeRunBtn()).Disabled(runDisabled)).OnClick(func() {
+					if !runDisabled && owner.hosts != nil {
 						owner.hosts.upgradeRemote(d.editing.ID)
+						a.markDirty()
 					}
-				}
+				})
 			}
 		})
 	})
@@ -669,13 +647,12 @@ func formatUpgradeVersion(version, commit string) string {
 
 func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, target *app) {
 	c := ui.Current()
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	p, m := colors(c.Theme()), L()
 	ui.Text(m.HostOverviewSectionResources()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
 	ui.Column().Style(style.Gap(6)).Children(func() {
 		hostDetailKV(m.HostResDaemonMem(), mb(target.daemon.FootprintKB), true)
 		total := max(target.daemon.Terminals, target.daemon.Running)
 		hostDetailKV(m.HostResTerminals(), m.HostResTerminalsCount(target.daemon.Running, total), true)
-		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case d.detail.memUnsupported:
 			ui.Text(m.HostResLegacyNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
@@ -686,7 +663,6 @@ func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, targe
 		case d.detail.mem != nil:
 			hostDetailKV(m.HostResTermsMem(), mb(d.detail.mem.TotalKB), true)
 			if len(d.detail.mem.Workspaces) > 0 {
-				// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Column().Style(style.Padding(6, 8), style.Gap(4), style.Radius(rRow), style.Background(p.fill)).Children(func() {
 					for _, ws := range d.detail.mem.Workspaces {
 						ui.Column().Key("dm-ws-" + ws.ID).Style(style.Gap(2)).Children(func() {
@@ -696,13 +672,18 @@ func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, targe
 								ui.Text(mb(ws.KB)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoShrink(true))
 							})
 							for _, term := range ws.Terminals {
+								term := term
 								open := d.detail.memExpanded[term.ID]
-								row := ui.Row().Key("dm-t-"+term.ID).Style(style.Height(sz(24)), style.Padding(0, 6), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(term.Title)
-								// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-								if row.Hovered() {
-									// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-									row.Background(p.wash)
-								}
+								row := ui.Row().Key("dm-t-"+term.ID).Style(
+									style.Height(sz(24)),
+									style.Padding(0, 6),
+									style.Gap(6),
+									style.Radius(rSmall),
+									style.Align(style.Center),
+									style.Background(style.Transparent),
+									style.Hover(style.Background(p.wash)),
+									hoverColorTransition,
+								).Role(ui.RoleButton).Label(term.Title)
 								row.Children(func() {
 									chev := iconChevron
 									if open {
@@ -721,7 +702,6 @@ func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, targe
 									ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
 									ui.Text(mb(term.KB)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 								})
-								// TODO(mygo 1.0): this handler changes d.detail.memExpanded, d.detail.memExpanded[term.ID], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 								row.OnClick(func() {
 									if d.detail.memExpanded == nil {
 										d.detail.memExpanded = map[string]bool{}
@@ -730,6 +710,7 @@ func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, targe
 									if !open && len(term.Procs) == 0 {
 										a.reloadHostDetailMemory(owner, d)
 									}
+									a.markDirty()
 								})
 								if open {
 									if len(term.Procs) == 0 && d.detail.loadingMem {
@@ -766,30 +747,32 @@ func hostDetailKV(label, value string, mono bool) {
 		ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Width(sz(88)), style.NoShrink(true))
 		v := ui.Text(value).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
 		if mono {
-			// TODO(mygo 1.0): .FontFeatures() is gone: s.Columns(…) or s.Rows(…) in the element's Style make it a grid
-			// TODO(mygo 1.0): .Font is an attribute now: put s.Font(…) in the element's Style, given a signal or a function of the state
-			v.Font(monoFont).FontFeatures("tnum")
+			v.Style(style.Font(monoFont), style.FontFeatures("tnum"))
 		}
 	})
 }
 
 func (a *app) hostDetailCopyRow(d *hostDialogState, key, label, value string) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 		ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Width(sz(88)), style.NoShrink(true))
 		ui.Text(value).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
 		tip := m.CommonCopyPath()
 		if d.detail.copiedKey == key && time.Since(d.detail.copiedAt) < 2*time.Second {
 			tip = m.HostDetailCopied()
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(2*time.Second - time.Since(d.detail.copiedAt))
 		}
-		// TODO(mygo 1.0): this handler changes d.detail.copiedKey, d.detail.copiedAt, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
 		pressable(iconButtonSized(iconCopy, tip, compactBox(), smallIcon())).OnClick(func() {
 			c.WriteClipboard(value)
 			d.detail.copiedKey, d.detail.copiedAt = key, time.Now()
+			if d.detail.copyCancel != nil {
+				d.detail.copyCancel()
+			}
+			d.detail.copyCancel = afterUI(2*time.Second, func() {
+				d.detail.copyCancel = nil
+				a.markDirty()
+			})
+			a.markDirty()
 		})
 	})
 }

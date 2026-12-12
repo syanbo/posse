@@ -443,8 +443,7 @@ func (a *app) workspaceMergeConsole(project string) []gitOpRecord {
 	return ops
 }
 func (a *app) workspaceMergeConsoleRow(s *targetWorkspaceMerge, day string) {
-	c := ui.Current()
-	m, t := L(), c.Theme()
+	m := L()
 	ui.Column().Key(s.key()).Style(style.Margin(2, 6), style.Padding(6, 8), style.Gap(4)).Children(func() {
 		if day != "" {
 			ui.Text(day).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
@@ -463,18 +462,18 @@ func (a *app) workspaceMergeConsoleRow(s *targetWorkspaceMerge, day string) {
 			text = m.FetchCancelRequested()
 		}
 		ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s.err != "" {
 			ui.Text(s.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !s.done {
 			ui.Row().Style(style.Gap(4)).Children(func() {
 				ui.Button(m.FetchQuery()).Disabled(!a.targetGitReady() || s.checking || s.canceling).OnClick(func() {
 					a.queryWorkspaceMerge(m, s)
+					a.markDirty()
 				})
 				ui.Button(m.CommonCancel()).Disabled(!a.pathsControls() || !s.pending() || s.checking || s.canceling).OnClick(func() {
 					a.cancelWorkspaceMerge(s)
+					a.markDirty()
 				})
 			})
 		}

@@ -36,11 +36,15 @@ const (
 )
 
 // mermaidSource 记用户切到源码的图（按源码），只在界面线程上用。
-var mermaidSource = map[string]bool{}
+var (
+	mermaidSource = map[string]bool{}
+	diagramRev    = ui.NewSignal(uint64(0))
+)
 
 // diagramOf 返回 src 画好的图，还没画好是 nil（这时开始画）。
 func diagramOf(src string) *diagram.Diagram {
 	c := ui.Current()
+	diagramRev.Get()
 	k := diagramKey{src, mermaidStyle(c.Theme())}
 	now := time.Now()
 	diagrams.Lock()
@@ -66,8 +70,6 @@ func diagramOf(src string) *diagram.Diagram {
 		}
 	}
 	diagrams.pending++
-	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-	svc := c.Services()
 	go func() {
 		d := diagram.Render(k.src, k.st)
 		diagrams.Lock()
@@ -76,7 +78,12 @@ func diagramOf(src string) *diagram.Diagram {
 		}
 		diagrams.pending--
 		diagrams.Unlock()
-		svc.Invalidate()
+		if c != nil {
+			c.Post(func() {
+				diagramRev.Update(func(n uint64) uint64 { return n + 1 })
+				c.Root().Repaint()
+			})
+		}
 	}()
 	return nil
 }
@@ -85,8 +92,6 @@ func diagramOf(src string) *diagram.Diagram {
 func diagramView(d *diagram.Diagram) {
 	w, h := d.Size()
 	ui.Column().Style(s.Align(s.Center), s.Padding(8, 12, 12, 12)).Children(func() {
-		// TODO(mygo 1.0): .MaxWidth(w) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .AspectRatio(w / h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.AspectRatio(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Width(s.Percent(100)), s.MaxWidth(w), s.AspectRatio(w/h)).Draw(d.Draw).Label(L().MarkdownMermaidLabel()).Unselectable()
 	})
 }

@@ -153,15 +153,13 @@ func guideEnd(d int, hasStatus bool) float32 {
 	return float32(d+1)*navIndent + navPad - guideRoom
 }
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // linkEnd 是侧栏里画出来的一行会话，跨工作区连线的一头：depth 是它的嵌套层数，hasStatus 是状态槽里有没有图形。
 type linkEnd struct {
-	row       *ui.Handle
+	row       ui.Element
 	depth     int
 	hasStatus bool
 }
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // remoteLinks 是多工作区项目里派到同一项目别的工作区的 worker：两头都在项目的工作区列表里，
 // 不画影子行，在列表左边对着项目图标中线的空当里竖着连过去，像一个「[」：最上一头圆角拐下、最下一头圆角拐出，中间的横着接上。
 // 一头没画出来（收在折起的派发方下面）就不连。
@@ -169,18 +167,14 @@ type remoteLinks struct {
 	order   []string            // 派发方，按侧栏里出现的先后
 	workers map[string][]string // 派发方 → worker
 	rows    map[string]linkEnd  // 这一帧画出来的会话行
-	handles map[string]*ui.Handle
+	handles map[string]ui.Element
 }
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
-// handle 是 key 这一行一直复用的 Handle，见 app.linkHandles。
-func (l *remoteLinks) handle(key string) *ui.Handle {
-	h := l.handles[key]
-	if h == nil {
-		h = new(ui.Handle)
-		l.handles[key] = h
+// bind 记录 key 对应的元素，供连线绘制与测试核对，见 app.linkHandles。
+func (l *remoteLinks) bind(key string, el ui.Element) {
+	if l.handles != nil {
+		l.handles[key] = el
 	}
-	return h
 }
 
 func (l *remoteLinks) link(coord, worker string) {
@@ -201,22 +195,19 @@ func (l *remoteLinks) row(id string, line ui.Element, depth int, hasStatus bool)
 	if l.rows == nil {
 		l.rows = map[string]linkEnd{}
 	}
-	h := l.handle(id)
-	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
-	line.Bind(h)
-	l.rows[id] = linkEnd{row: h, depth: depth, hasStatus: hasStatus}
+	l.bind(id, line)
+	l.rows[id] = linkEnd{row: line, depth: depth, hasStatus: hasStatus}
 }
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // linkHandleMap 是 app.linkHandles，没有时建一个。
-func (a *app) linkHandleMap() map[string]*ui.Handle {
+func (a *app) linkHandleMap() map[string]ui.Element {
 	if a.linkHandles == nil {
-		a.linkHandles = map[string]*ui.Handle{}
+		a.linkHandles = map[string]ui.Element{}
 	}
 	return a.linkHandles
 }
 
-// pruneLinkHandles 删掉已经不在的会话和项目的 Handle，工作区变了时调。
+// pruneLinkHandles 删掉已经不在的会话和项目的元素记录，工作区变了时调。
 func (a *app) pruneLinkHandles() {
 	if len(a.linkHandles) == 0 {
 		return
@@ -228,16 +219,14 @@ func (a *app) pruneLinkHandles() {
 			alive[t.ID] = true
 		}
 	}
-	// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
-	maps.DeleteFunc(a.linkHandles, func(k string, _ *ui.Handle) bool { return !alive[k] })
+	maps.DeleteFunc(a.linkHandles, func(k string, _ ui.Element) bool { return !alive[k] })
 }
 
 // linkLaneGap 是几个派发方各自的竖线之间的距离，靠左依次排开。
 const linkLaneGap = 5
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // draw 在工作区列表 list 画完子项后画连线，r 是列表的框。各行的位置按这一帧排好的框换算到列表里。
-func (l *remoteLinks) draw(p *ui.Painter, r ui.Rect, list ui.Handle, color s.Color) {
+func (l *remoteLinks) draw(p *ui.Painter, r ui.Rect, list ui.Element, color s.Color) {
 	origin := list.Bounds()
 	lane := snap(r.X + navPad + iconSize/2)
 	type end struct{ y, x float32 }

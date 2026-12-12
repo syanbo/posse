@@ -77,16 +77,11 @@ func (a *app) awakeButton() {
 		}
 	}
 	tip := awakeTip(L(), st)
-	b := ui.Row().Key("awake").Style(s.Height(sz(24)), s.Padding(0, chipPad), s.Gap(6), s.Radius(rRow), s.Align(s.Center)).
+	b := ui.Row().Key("awake").Style(s.Height(sz(24)), s.Padding(0, chipPad), s.Gap(6), s.Radius(rRow), s.Align(s.Center), s.Background(s.Transparent)).
 		Role(ui.RoleButton).Label(L().AwakeStatus(short)).Tooltip(tip)
-	bg := s.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() && st != nil {
-		bg = colors(t).wash
+	if st != nil {
+		b.Style(s.Hover(s.Background(colors(t).wash)), hoverColorTransition)
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
 	iconColor, textColor := s.Palette.TextMuted, s.Palette.TextMuted
 	if st != nil && st.Active {
 		iconColor = s.Palette.Accent

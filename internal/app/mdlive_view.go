@@ -90,6 +90,34 @@ func liveTopGap(doc *mdLiveDoc, li int, mt mdLiveMetrics) float32 {
 	return 0
 }
 
+// mdLiveText 是缓存的排版文本句柄（避免在业务包直接引用 mygo internal/text.Layout）。
+type mdLiveText struct {
+	w, h  float32
+	paint func(p *ui.Painter, x, y float32, c s.Color)
+}
+
+func shapeMDLiveText(text string, attr s.Attr, width float32) *mdLiveText {
+	l := ui.ShapeText(text, attr, width)
+	return &mdLiveText{
+		w: l.Width,
+		h: l.Height,
+		paint: func(p *ui.Painter, x, y float32, c s.Color) {
+			p.Text(l, x, y, c)
+		},
+	}
+}
+
+func shapeMDLiveRichText(spans []ui.Span, attr s.Attr, width float32) *mdLiveText {
+	l := ui.ShapeRichText(spans, attr, width)
+	return &mdLiveText{
+		w: l.Width,
+		h: l.Height,
+		paint: func(p *ui.Painter, x, y float32, c s.Color) {
+			p.TextSpans(l, spans, x, y, c)
+		},
+	}
+}
+
 // mdLiveFMLayout 缓存 Frontmatter 折叠态逐行排版结果，与 mdView 的属性列表保持一致。
 type mdLiveFMLayout struct {
 	keyW   float32
@@ -98,21 +126,19 @@ type mdLiveFMLayout struct {
 	totalH float32
 }
 
-// TODO(mygo 1.0): ui.TextLayout is gone: lay text out with ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and paint it with p.Text(l, x, y, color)
 type mdLiveFMRow struct {
 	indent float32
 	y      float32
-	key    *ui.TextLayout
-	val    *ui.TextLayout
+	key    *mdLiveText
+	val    *mdLiveText
 }
 
-// TODO(mygo 1.0): ui.TextLayout is gone: lay text out with ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and paint it with p.Text(l, x, y, color)
 // mdLiveTableLayout 缓存表格折叠态的列宽与逐格排版，用于计算折叠高度并在 DrawOver 绘制。
 type mdLiveTableLayout struct {
 	cols       int
 	colW       []float32
 	rowH       []float32
-	cells      [][]*ui.TextLayout
+	cells      [][]*mdLiveText
 	totalW     float32
 	totalH     float32
 	padX       float32
@@ -203,520 +229,569 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 
 	// 先构建 TextAreaBufferBase，拿到本帧焦点与选区，再叠加 TextRanges / TextGaps / TextBlocks。
 	wrap.Children(func() {
-		// TODO(mygo 1.0): .FontSize(mt.size) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .TrackLines() returns a ui.Reader[ui.TextLines] in 1.0: read it with Get in a Draw, and repaint as it changes (ui.Effect(func() { lines.Get(); gutter.Repaint() }))
-		el := ui.TextAreaBufferBase(d.liveBuf).
-			TrackLines(&lv.lines).Key("mdlive:"+d.path).
+		ta := ui.TextAreaBufferBase(d.liveBuf)
+		linesReader := ta.TrackLines()
+		ta.Element.Key("mdlive:"+d.path).
 			Style(s.Width(s.Fill), s.Height(s.Fill), s.FontSize(mt.size), s.LineHeight(1.5), s.Padding(20, padX, 32, padX)).
 			TrackScroll(&d.mdScroll).
 			Ref(&lv.ref).
 			FocusRing(false)
 
+		lv.lines = linesReader.Peek()
 		// 元素首次构建或切回重建时若滚动位置仍在顶部，把光标置回文首，避免 TextAreaBuffer 默认落在文末把页面滚离顶部。
-		if !lv.lines.Ready() && d.mdScroll.Y == 0 {
-			el.SetTextSelection(0, 0)
+		if !lv.lines.Ready() && d.mdScroll.Y() == 0 {
+			ta.SetTextSelection(0, 0)
 		}
 
-		// 若本帧 TextArea 内容因输入发生变化，立刻同步回 editor.Buffer 并重解析，避免样式滞后一帧。
-		if d.syncEditorFromLive() {
-			doc = d.ensureLiveDoc()
+		liveRev := ui.NewSignal(uint64(0))
+		bump := func() {
+			liveRev.Update(func(n uint64) uint64 { return n + 1 })
 		}
 
-		// 点击交互：先处理任务复选框原地翻转（复用上一帧绘制的复选框区，走 ReplaceText 保留撤销栈也不闪烁展开源码）；
-		// ⌘+点击链接记下坐标，待本帧维持未展开排版后用精确行宽校验再跳转。
-		var (
-			cmdClick   bool
-			cmdClickCX float32
-		)
-		// TODO(mygo 1.0): this handler changes doc, cmdClick, cmdClickCX, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-		el.OnClick(func() {
-			// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
-			px, py, _ := el.PointerPosition()
-			ox, oy, _ := lv.lines.ContentOrigin()
-			cx := px - ox
-			cy := py - oy + lv.lines.Scroll()
-			// TODO(mygo 1.0): ClickModifiers is gone: in the element's .OnClick, ui.Current().Modifiers() returns the keys its click was made with
-			if handleLiveCheckboxClick(d, doc, lv, cx, cy, el) {
-				if d.syncEditorFromLive() {
-					doc = d.ensureLiveDoc()
-				}
-			} else if el.ClickModifiers()&ui.Cmd != 0 {
-				cmdClick = true
-				cmdClickCX = cx
-			}
-		})
-
-		focused := el.Focused()
-		selStart, selEnd := el.TextSelection()
-		// 鼠标按下期间和 ⌘+点击当帧沿用按下前的焦点/选区，避免语法标记突然展开把正文推偏造成误选或行宽失真。
-		// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-		if el.Pressed() || cmdClick {
-			focused = lv.idleFocus
-			selStart, selEnd = lv.idleSel[0], lv.idleSel[1]
-		} else {
-			lv.idleFocus = focused
-			lv.idleSel = [2]int{selStart, selEnd}
-		}
-		selLineStart, selLineEnd := -1, -1
-		if focused && len(doc.lines) > 0 {
-			selLineStart = doc.lineAtRune(selStart)
-			selLineEnd = doc.lineAtRune(selEnd)
-		}
-
-		// 查找栏匹配（⌘F）：只要查找栏打开且有当前命中，即使焦点停在查找输入框里也保持该命中所在折叠块/链接展开高亮。
-		f.begin()
-		if f.open && f.query != "" {
-			lv.updateFindHits(d.liveBuf, f.query)
-			f.total = len(lv.findHits)
-		} else {
-			lv.findHits = lv.findHits[:0]
-		}
-		f.end()
-
-		findActive := false
-		var findHit [2]int
-		findLineStart, findLineEnd := -1, -1
-		if f.open && f.query != "" && f.n > 0 && f.cur < len(lv.findHits) && len(doc.lines) > 0 {
-			findHit = lv.findHits[f.cur]
-			findActive = true
-			findLineStart = doc.lineAtRune(findHit[0])
-			findLineEnd = doc.lineAtRune(max(findHit[0], findHit[1]-1))
-			if f.scroll {
-				f.scroll = false
-				el.SetTextSelection(findHit[0], findHit[1])
-				selStart, selEnd = findHit[0], findHit[1]
-				selLineStart, selLineEnd = findLineStart, findLineEnd
-			}
-		}
-
-		lineActive := func(li int) bool {
-			if focused && li >= selLineStart && li <= selLineEnd {
-				return true
-			}
-			return findActive && li >= findLineStart && li <= findLineEnd
-		}
-		blockActive := func(first, last int) bool {
-			if focused && selLineEnd >= first && selLineStart <= last {
-				return true
-			}
-			return findActive && findLineEnd >= first && findLineStart <= last
-		}
-		inlineActive := func(in mdLiveInline) bool {
-			if focused && selEnd >= in.start && selStart <= in.end {
-				return true
-			}
-			return findActive && findHit[1] >= in.start && findHit[0] <= in.end
-		}
-
-		// TODO(mygo 1.0): ui.TextGap is not in 1.0: see docs/ui/migration.md
-		// TODO(mygo 1.0): ui.TextBlock is not in 1.0: see docs/ui/migration.md
-		var (
+		type mdLiveFrame struct {
+			doc    *mdLiveDoc
 			ranges []ui.TextRange
 			gaps   []ui.TextGap
 			blocks []ui.TextBlock
 			folds  []mdLiveFoldDraw
 			cards  []mdLiveCardDraw
-		)
-
-		// 0. 块间空行折叠：未聚焦时把连续空行折成与预览一致的块间距（16em / 24em），文首文末空行折为 0；
-		// 光标落入或查找命中时立即取消折叠，恢复正常可编辑空行。
-		for li := 0; li < len(doc.lines); {
-			if doc.info[li].kind != liveLineNormal || !doc.info[li].blank {
-				li++
-				continue
-			}
-			b0 := li
-			for li+1 < len(doc.lines) && doc.info[li+1].kind == liveLineNormal && doc.info[li+1].blank {
-				li++
-			}
-			b1 := li
-			li++
-			if b0 == 0 && b1 == len(doc.lines)-1 {
-				continue
-			}
-			if blockActive(b0, b1) {
-				continue
-			}
-			h := float32(0)
-			if b0 > 0 && b1 < len(doc.lines)-1 {
-				h = mdLiveBlockGap(mt, doc.info[b0-1].kind, doc.info[b1+1].kind)
-			}
-			blocks = append(blocks, ui.TextBlock{First: b0, Last: b1, Height: h})
 		}
 
-		// 1. YAML Frontmatter（折叠态对齐预览的无框属性列表；聚焦时展开为源码编辑卡）
-		if doc.fmEndLine >= 0 {
-			if !blockActive(0, doc.fmEndLine) {
-				fm := layoutLiveFrontmatter(doc.fmFields, contentW, mt)
-				blocks = append(blocks, ui.TextBlock{First: 0, Last: doc.fmEndLine, Height: fm.totalH})
-				folds = append(folds, mdLiveFoldDraw{kind: foldFrontmatter, first: 0, last: doc.fmEndLine, height: fm.totalH, fm: fm})
+		state := ui.NewMemo(func() *mdLiveFrame {
+			liveRev.Get()
+			d.liveBuf.Edits()
+			if d.syncEditorFromLive() {
+				doc = d.ensureLiveDoc()
 			} else {
-				cards = append(cards, mdLiveCardDraw{first: 0, last: doc.fmEndLine, isFront: true})
-				for li := 0; li <= doc.fmEndLine; li++ {
-					l := doc.lines[li]
-					col := s.Palette.TextMuted
-					if li == 0 || li == doc.fmEndLine {
-						col = p.faint
+				doc = d.ensureLiveDoc()
+			}
+			curDoc := doc
+			if curDoc == nil {
+				return &mdLiveFrame{}
+			}
+
+			focused := ta.Element.Focused()
+			selStart, selEnd := ta.TextSelection()
+			// 鼠标按下期间沿用按下前的焦点/选区，避免语法标记突然展开把正文推偏造成误选或行宽失真。
+			if lv.pressed {
+				focused = lv.idleFocus
+				selStart, selEnd = lv.idleSel[0], lv.idleSel[1]
+			} else {
+				lv.idleFocus = focused
+				lv.idleSel = [2]int{selStart, selEnd}
+			}
+			selLineStart, selLineEnd := -1, -1
+			if focused && len(curDoc.lines) > 0 {
+				selLineStart = curDoc.lineAtRune(selStart)
+				selLineEnd = curDoc.lineAtRune(selEnd)
+			}
+
+			// 查找栏匹配（⌘F）：只要查找栏打开且有当前命中，即使焦点停在查找输入框里也保持该命中所在折叠块/链接展开高亮。
+			f.begin()
+			if f.open && f.query != "" {
+				lv.updateFindHits(d.liveBuf, f.query)
+				f.total = len(lv.findHits)
+			} else {
+				lv.findHits = lv.findHits[:0]
+			}
+			f.end()
+
+			findActive := false
+			var findHit [2]int
+			findLineStart, findLineEnd := -1, -1
+			if f.open && f.query != "" && f.n > 0 && f.cur < len(lv.findHits) && len(curDoc.lines) > 0 {
+				findHit = lv.findHits[f.cur]
+				findActive = true
+				findLineStart = curDoc.lineAtRune(findHit[0])
+				findLineEnd = curDoc.lineAtRune(max(findHit[0], findHit[1]-1))
+				if f.scroll {
+					f.scroll = false
+					ta.SetTextSelection(findHit[0], findHit[1])
+					selStart, selEnd = findHit[0], findHit[1]
+					selLineStart, selLineEnd = findLineStart, findLineEnd
+				}
+			}
+
+			lineActive := func(li int) bool {
+				if focused && li >= selLineStart && li <= selLineEnd {
+					return true
+				}
+				return findActive && li >= findLineStart && li <= findLineEnd
+			}
+			blockActive := func(first, last int) bool {
+				if focused && selLineEnd >= first && selLineStart <= last {
+					return true
+				}
+				return findActive && findLineEnd >= first && findLineStart <= last
+			}
+			inlineActive := func(in mdLiveInline) bool {
+				if focused && selEnd >= in.start && selStart <= in.end {
+					return true
+				}
+				return findActive && findHit[1] >= in.start && findHit[0] <= in.end
+			}
+
+			var (
+				ranges []ui.TextRange
+				gaps   []ui.TextGap
+				blocks []ui.TextBlock
+				folds  []mdLiveFoldDraw
+				cards  []mdLiveCardDraw
+			)
+
+			// 0. 块间空行折叠：未聚焦时把连续空行折成与预览一致的块间距（16em / 24em），文首文末空行折为 0；
+			// 光标落入或查找命中时立即取消折叠，恢复正常可编辑空行。
+			for li := 0; li < len(curDoc.lines); {
+				if curDoc.info[li].kind != liveLineNormal || !curDoc.info[li].blank {
+					li++
+					continue
+				}
+				b0 := li
+				for li+1 < len(curDoc.lines) && curDoc.info[li+1].kind == liveLineNormal && curDoc.info[li+1].blank {
+					li++
+				}
+				b1 := li
+				li++
+				if b0 == 0 && b1 == len(curDoc.lines)-1 {
+					continue
+				}
+				if blockActive(b0, b1) {
+					continue
+				}
+				h := float32(0)
+				if b0 > 0 && b1 < len(curDoc.lines)-1 {
+					h = mdLiveBlockGap(mt, curDoc.info[b0-1].kind, curDoc.info[b1+1].kind)
+				}
+				blocks = append(blocks, ui.TextBlock{First: b0, Last: b1, Height: h})
+			}
+
+			// 1. YAML Frontmatter（折叠态对齐预览的无框属性列表；聚焦时展开为源码编辑卡）
+			if curDoc.fmEndLine >= 0 {
+				if !blockActive(0, curDoc.fmEndLine) {
+					fm := layoutLiveFrontmatter(curDoc.fmFields, contentW, mt)
+					blocks = append(blocks, ui.TextBlock{First: 0, Last: curDoc.fmEndLine, Height: fm.totalH})
+					folds = append(folds, mdLiveFoldDraw{kind: foldFrontmatter, first: 0, last: curDoc.fmEndLine, height: fm.totalH, fm: fm})
+				} else {
+					cards = append(cards, mdLiveCardDraw{first: 0, last: curDoc.fmEndLine, isFront: true})
+					for li := 0; li <= curDoc.fmEndLine; li++ {
+						l := curDoc.lines[li]
+						col := s.Palette.TextMuted
+						if li == 0 || li == curDoc.fmEndLine {
+							col = p.faint
+						}
+						if l.runeEnd > l.runeStart {
+							ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Font: monoFont, Size: mt.monoSize, Color: col})
+						}
+						g := ui.TextGap{Line: li, Left: mt.codePadX, Right: mt.codePadX, LineHeight: 1.45}
+						if li == 0 {
+							g.Before = mt.codePadY
+						}
+						if li == curDoc.fmEndLine {
+							g.After = mt.codePadY
+						}
+						gaps = append(gaps, g)
 					}
-					if l.runeEnd > l.runeStart {
-						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Font: monoFont, Size: mt.monoSize, Color: col})
+				}
+			}
+
+			// 2. 围栏代码块与 Mermaid 图表
+			for fi := range curDoc.fences {
+				fc := &curDoc.fences[fi]
+				active := blockActive(fc.startLine, fc.endLine)
+				topGap := liveTopGap(curDoc, fc.startLine, mt)
+				if fc.isMermaid {
+					diag := diagramOf(fc.code)
+					if !active && diag != nil && diag.Err == "" {
+						dw, dh := diag.Size()
+						const padTop, padX, padBottom float32 = 8, 12, 12
+						availW := max(contentW-2*padX, 120)
+						scale := float32(1)
+						if dw > availW && dw > 0 {
+							scale = availW / dw
+						}
+						totalH := topGap + float32(math.Ceil(float64(dh*scale))) + padTop + padBottom
+						blocks = append(blocks, ui.TextBlock{First: fc.startLine, Last: fc.endLine, Height: totalH})
+						folds = append(folds, mdLiveFoldDraw{kind: foldMermaid, first: fc.startLine, last: fc.endLine, height: totalH, topGap: topGap, diag: diag})
+						continue
 					}
+					errMsg := ""
+					if diag != nil && diag.Err != "" {
+						errMsg = m.MarkdownDiagramFailed(errtext.Message(diag.Err))
+					}
+					cards = append(cards, mdLiveCardDraw{first: fc.startLine, last: fc.endLine, topGap: topGap, isCode: true, errMsg: errMsg})
+					appendCodeFenceStyle(curDoc, fc, true, errMsg != "", topGap, mt, t, p, edTheme, &ranges, &gaps, &blocks)
+					continue
+				}
+				cards = append(cards, mdLiveCardDraw{first: fc.startLine, last: fc.endLine, topGap: topGap, isCode: true})
+				appendCodeFenceStyle(curDoc, fc, active, false, topGap, mt, t, p, edTheme, &ranges, &gaps, &blocks)
+			}
+
+			// 3. GFM 表格（非焦点折叠为与预览一致的直角对齐表；焦点时同卡片切等宽源码，| 淡色、表头加粗）
+			textGen := ui.TextGeneration()
+			for ti := range curDoc.tables {
+				tbl := &curDoc.tables[ti]
+				topGap := liveTopGap(curDoc, tbl.startLine, mt)
+				if !blockActive(tbl.startLine, tbl.endLine) {
+					if tbl.cached == nil || tbl.cacheW != contentW || tbl.cacheSize != mt.size || tbl.cacheDark != t.Dark || tbl.cacheGen != textGen {
+						tbl.cached = layoutLiveTable(t, &tbl.block, contentW, mt)
+						tbl.cacheW, tbl.cacheSize, tbl.cacheDark, tbl.cacheGen = contentW, mt.size, t.Dark, textGen
+					}
+					tl := tbl.cached
+					totalH := topGap + tl.totalH
+					blocks = append(blocks, ui.TextBlock{First: tbl.startLine, Last: tbl.endLine, Height: totalH})
+					folds = append(folds, mdLiveFoldDraw{kind: foldTable, first: tbl.startLine, last: tbl.endLine, height: totalH, topGap: topGap, table: tl, tableBk: &tbl.block, tableIdx: ti})
+					continue
+				}
+				cards = append(cards, mdLiveCardDraw{first: tbl.startLine, last: tbl.endLine, topGap: topGap, isTable: true})
+				for li := tbl.startLine; li <= tbl.endLine; li++ {
+					l := curDoc.lines[li]
 					g := ui.TextGap{Line: li, Left: mt.codePadX, Right: mt.codePadX, LineHeight: 1.45}
-					if li == 0 {
-						g.Before = mt.codePadY
+					if li == tbl.startLine {
+						g.Before = topGap + mt.codePadY
 					}
-					if li == doc.fmEndLine {
+					if li == tbl.endLine {
 						g.After = mt.codePadY
 					}
 					gaps = append(gaps, g)
-				}
-			}
-		}
-
-		// 2. 围栏代码块与 Mermaid 图表
-		for fi := range doc.fences {
-			fc := &doc.fences[fi]
-			active := blockActive(fc.startLine, fc.endLine)
-			topGap := liveTopGap(doc, fc.startLine, mt)
-			if fc.isMermaid {
-				diag := diagramOf(fc.code)
-				if !active && diag != nil && diag.Err == "" {
-					dw, dh := diag.Size()
-					const padTop, padX, padBottom float32 = 8, 12, 12
-					availW := max(contentW-2*padX, 120)
-					scale := float32(1)
-					if dw > availW && dw > 0 {
-						scale = availW / dw
+					if l.runeEnd <= l.runeStart {
+						continue
 					}
-					totalH := topGap + float32(math.Ceil(float64(dh*scale))) + padTop + padBottom
-					blocks = append(blocks, ui.TextBlock{First: fc.startLine, Last: fc.endLine, Height: totalH})
-					folds = append(folds, mdLiveFoldDraw{kind: foldMermaid, first: fc.startLine, last: fc.endLine, height: totalH, topGap: topGap, diag: diag})
-					continue
-				}
-				errMsg := ""
-				if diag != nil && diag.Err != "" {
-					errMsg = m.MarkdownDiagramFailed(errtext.Message(diag.Err))
-				}
-				cards = append(cards, mdLiveCardDraw{first: fc.startLine, last: fc.endLine, topGap: topGap, isCode: true, errMsg: errMsg})
-				appendCodeFenceStyle(doc, fc, true, errMsg != "", topGap, mt, t, p, edTheme, &ranges, &gaps, &blocks)
-				continue
-			}
-			cards = append(cards, mdLiveCardDraw{first: fc.startLine, last: fc.endLine, topGap: topGap, isCode: true})
-			appendCodeFenceStyle(doc, fc, active, false, topGap, mt, t, p, edTheme, &ranges, &gaps, &blocks)
-		}
-
-		// 3. GFM 表格（非焦点折叠为与预览一致的直角对齐表；焦点时同卡片切等宽源码，| 淡色、表头加粗）
-		// TODO(mygo 1.0): ui.TextGeneration is not in 1.0: see docs/ui/migration.md
-		textGen := ui.TextGeneration()
-		for ti := range doc.tables {
-			tbl := &doc.tables[ti]
-			topGap := liveTopGap(doc, tbl.startLine, mt)
-			if !blockActive(tbl.startLine, tbl.endLine) {
-				if tbl.cached == nil || tbl.cacheW != contentW || tbl.cacheSize != mt.size || tbl.cacheDark != t.Dark || tbl.cacheGen != textGen {
-					tbl.cached = layoutLiveTable(t, &tbl.block, contentW, mt)
-					tbl.cacheW, tbl.cacheSize, tbl.cacheDark, tbl.cacheGen = contentW, mt.size, t.Dark, textGen
-				}
-				tl := tbl.cached
-				totalH := topGap + tl.totalH
-				blocks = append(blocks, ui.TextBlock{First: tbl.startLine, Last: tbl.endLine, Height: totalH})
-				folds = append(folds, mdLiveFoldDraw{kind: foldTable, first: tbl.startLine, last: tbl.endLine, height: totalH, topGap: topGap, table: tl, tableBk: &tbl.block, tableIdx: ti})
-				continue
-			}
-			cards = append(cards, mdLiveCardDraw{first: tbl.startLine, last: tbl.endLine, topGap: topGap, isTable: true})
-			for li := tbl.startLine; li <= tbl.endLine; li++ {
-				l := doc.lines[li]
-				g := ui.TextGap{Line: li, Left: mt.codePadX, Right: mt.codePadX, LineHeight: 1.45}
-				if li == tbl.startLine {
-					g.Before = topGap + mt.codePadY
-				}
-				if li == tbl.endLine {
-					g.After = mt.codePadY
-				}
-				gaps = append(gaps, g)
-				if l.runeEnd <= l.runeStart {
-					continue
-				}
-				base := ui.TextRange{Start: l.runeStart, End: l.runeEnd, Font: monoFont, Size: mt.monoSize}
-				switch li {
-				case tbl.startLine:
-					base.Weight = fwBold
-				case tbl.startLine + 1:
-					base.Color = p.faint
-				}
-				ranges = append(ranges, base)
-				if li != tbl.startLine+1 {
-					// 淡化竖线分隔符 |，保持表头与数据可读性
-					off := l.runeStart
-					for _, r := range l.text {
-						if r == '|' {
-							ranges = append(ranges, ui.TextRange{Start: off, End: off + 1, Color: p.faint, Weight: fwBody})
+					base := ui.TextRange{Start: l.runeStart, End: l.runeEnd, Font: monoFont, Size: mt.monoSize}
+					switch li {
+					case tbl.startLine:
+						base.Weight = s.Weight(fwBold)
+					case tbl.startLine + 1:
+						base.Color = p.faint
+					}
+					ranges = append(ranges, base)
+					if li != tbl.startLine+1 {
+						// 淡化竖线分隔符 |，保持表头与数据可读性
+						off := l.runeStart
+						for _, r := range l.text {
+							if r == '|' {
+								ranges = append(ranges, ui.TextRange{Start: off, End: off + 1, Color: p.faint, Weight: s.Weight(fwBody)})
+							}
+							off++
 						}
-						off++
 					}
 				}
 			}
-		}
 
-		// 4. 独立图片行
-		for ii := range doc.images {
-			im := doc.images[ii]
-			topGap := liveTopGap(doc, im.line, mt)
-			entry := imgs.get(im.img.src)
-			if !lineActive(im.line) && (entry.src != nil || !entry.done) {
-				ih := topGap + liveImageHeight(entry, contentW, mt)
-				blocks = append(blocks, ui.TextBlock{First: im.line, Last: im.line, Height: ih})
-				folds = append(folds, mdLiveFoldDraw{kind: foldImage, first: im.line, last: im.line, height: ih, topGap: topGap, img: entry, imgAlt: im.img.alt})
-				continue
-			}
-			if topGap > 0 {
-				gaps = append(gaps, ui.TextGap{Line: im.line, Before: topGap})
-			}
-			l := doc.lines[im.line]
-			if l.runeEnd > l.runeStart {
-				ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Font: monoFont, Size: mt.monoSize, Color: s.Palette.TextMuted})
-			}
-		}
-
-		// 5. 逐行处理标题、分割线、引用/Callout、列表/任务列表与行内语法
-		quoteStep := mt.em(4) + mt.gapEm(16)
-		for li := range doc.lines {
-			info := doc.info[li]
-			l := doc.lines[li]
-			switch info.kind {
-			case liveLineFrontmatter, liveLineFenceOpen, liveLineFenceBody, liveLineFenceClose, liveLineTable, liveLineImage:
-				continue
-			case liveLineNormal:
-				if !info.blank {
-					if topGap := liveTopGap(doc, li, mt); topGap > 0 {
-						gaps = append(gaps, ui.TextGap{Line: li, Before: topGap})
-					}
+			// 4. 独立图片行
+			for ii := range curDoc.images {
+				im := curDoc.images[ii]
+				topGap := liveTopGap(curDoc, im.line, mt)
+				entry := imgs.get(im.img.src)
+				if !lineActive(im.line) && (entry.src != nil || !entry.done) {
+					ih := topGap + liveImageHeight(entry, contentW, mt)
+					blocks = append(blocks, ui.TextBlock{First: im.line, Last: im.line, Height: ih})
+					folds = append(folds, mdLiveFoldDraw{kind: foldImage, first: im.line, last: im.line, height: ih, topGap: topGap, img: entry, imgAlt: im.img.alt})
+					continue
 				}
-			case liveLineRule:
-				topGap := liveTopGap(doc, li, mt)
-				if !lineActive(li) {
-					h := topGap + mt.em(4)
-					blocks = append(blocks, ui.TextBlock{First: li, Last: li, Height: h})
-					folds = append(folds, mdLiveFoldDraw{kind: foldRule, first: li, last: li, height: h, topGap: topGap})
-				} else if l.runeEnd > l.runeStart {
-					ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Color: p.faint})
-					if topGap > 0 {
-						gaps = append(gaps, ui.TextGap{Line: li, Before: topGap})
-					}
+				if topGap > 0 {
+					gaps = append(gaps, ui.TextGap{Line: im.line, Before: topGap})
 				}
-				continue
-			case liveLineHeading:
-				hSize := mt.headingSize(info.headingLevel)
-				// TextArea 的 LineHeight 基于正文基础字号计算，按标题倍率换算以对齐预览里 hSize * 1.25 的行高。
-				g := ui.TextGap{Line: li, Before: liveTopGap(doc, li, mt), LineHeight: 1.25 * hSize / mt.size}
-				if info.headingLevel <= 2 {
-					g.After = float32(math.Round(float64(hSize*0.3))) + hairline
-				}
+				l := curDoc.lines[im.line]
 				if l.runeEnd > l.runeStart {
-					r := ui.TextRange{Start: l.runeStart, End: l.runeEnd, Size: hSize, Weight: fwBold}
-					if info.headingLevel == 6 {
-						r.Color = s.Palette.TextMuted
-					}
-					ranges = append(ranges, r)
+					ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Font: monoFont, Size: mt.monoSize, Color: s.Palette.TextMuted})
 				}
-				if info.prefixRunes > 0 {
-					pEnd := min(l.runeStart+info.prefixRunes, l.runeEnd)
+			}
+
+			// 5. 逐行处理标题、分割线、引用/Callout、列表/任务列表与行内语法
+			quoteStep := mt.em(4) + mt.gapEm(16)
+			for li := range curDoc.lines {
+				info := curDoc.info[li]
+				l := curDoc.lines[li]
+				switch info.kind {
+				case liveLineFrontmatter, liveLineFenceOpen, liveLineFenceBody, liveLineFenceClose, liveLineTable, liveLineImage:
+					continue
+				case liveLineNormal:
+					if !info.blank {
+						if topGap := liveTopGap(curDoc, li, mt); topGap > 0 {
+							gaps = append(gaps, ui.TextGap{Line: li, Before: topGap})
+						}
+					}
+				case liveLineRule:
+					topGap := liveTopGap(curDoc, li, mt)
 					if !lineActive(li) {
-						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Hidden: true})
-					} else {
-						// Writer 风格：# 仅首行向左悬挂在版心左侧留白，折行正文保持左对齐且窄窗不越界
-						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Color: p.faint, Weight: fwBody, Size: hSize})
-						// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-						hang, _ := c.MeasureText(0, ui.Span{Text: info.prefixText, Style: s.Of(s.FontSize(hSize), s.FontWeight(s.Weight(fwBody)))})
-						g.FirstLineHang = clampHang(hang)
+						h := topGap + mt.em(4)
+						blocks = append(blocks, ui.TextBlock{First: li, Last: li, Height: h})
+						folds = append(folds, mdLiveFoldDraw{kind: foldRule, first: li, last: li, height: h, topGap: topGap})
+					} else if l.runeEnd > l.runeStart {
+						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Color: p.faint})
+						if topGap > 0 {
+							gaps = append(gaps, ui.TextGap{Line: li, Before: topGap})
+						}
 					}
-				}
-				gaps = append(gaps, g)
-			case liveLineQuote:
-				topGap := liveTopGap(doc, li, mt)
-				var g ui.TextGap
-				if info.quoteAlert != alertNone {
-					g = ui.TextGap{Line: li, Left: mt.em(4) + mt.gapEm(12), Right: mt.gapEm(12)}
-					if li == 0 || doc.info[li-1].kind != liveLineQuote || doc.info[li-1].quoteAlert != info.quoteAlert {
-						g.Before = topGap + mt.gapEm(8)
+					continue
+				case liveLineHeading:
+					hSize := mt.headingSize(info.headingLevel)
+					// TextArea 的 LineHeight 基于正文基础字号计算，按标题倍率换算以对齐预览里 hSize * 1.25 的行高。
+					g := ui.TextGap{Line: li, Before: liveTopGap(curDoc, li, mt), LineHeight: 1.25 * hSize / mt.size}
+					if info.headingLevel <= 2 {
+						g.After = float32(math.Round(float64(hSize*0.3))) + hairline
 					}
-					if li+1 >= len(doc.lines) || doc.info[li+1].kind != liveLineQuote || doc.info[li+1].quoteAlert != info.quoteAlert {
-						g.After = mt.gapEm(8)
+					if l.runeEnd > l.runeStart {
+						r := ui.TextRange{Start: l.runeStart, End: l.runeEnd, Size: hSize, Weight: s.Weight(fwBold)}
+						if info.headingLevel == 6 {
+							r.Color = s.Palette.TextMuted
+						}
+						ranges = append(ranges, r)
 					}
-				} else {
-					g = ui.TextGap{Line: li, Left: float32(info.quoteDepth) * quoteStep, Before: topGap}
-				}
-				if l.runeEnd > l.runeStart {
-					col := s.Palette.TextMuted
+					if info.prefixRunes > 0 {
+						pEnd := min(l.runeStart+info.prefixRunes, l.runeEnd)
+						if !lineActive(li) {
+							ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Hidden: true})
+						} else {
+							// Writer 风格：# 仅首行向左悬挂在版心左侧留白，折行正文保持左对齐且窄窗不越界
+							ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Color: p.faint, Weight: s.Weight(fwBody), Size: hSize})
+							hang, _ := measureSpans(0, ui.Span{Text: info.prefixText, Style: s.Of(s.FontSize(hSize), s.FontWeight(s.Weight(fwBody)))})
+							g.FirstLineHang = clampHang(hang)
+						}
+					}
+					gaps = append(gaps, g)
+				case liveLineQuote:
+					topGap := liveTopGap(curDoc, li, mt)
+					var g ui.TextGap
 					if info.quoteAlert != alertNone {
-						col = s.Palette.Text
-						if info.alertHeader {
-							col = alertColor(t, info.quoteAlert)
-							ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Color: col, Weight: fwBold})
+						g = ui.TextGap{Line: li, Left: mt.em(4) + mt.gapEm(12), Right: mt.gapEm(12)}
+						if li == 0 || curDoc.info[li-1].kind != liveLineQuote || curDoc.info[li-1].quoteAlert != info.quoteAlert {
+							g.Before = topGap + mt.gapEm(8)
+						}
+						if li+1 >= len(curDoc.lines) || curDoc.info[li+1].kind != liveLineQuote || curDoc.info[li+1].quoteAlert != info.quoteAlert {
+							g.After = mt.gapEm(8)
 						}
 					} else {
-						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Color: col})
+						g = ui.TextGap{Line: li, Left: float32(info.quoteDepth) * quoteStep, Before: topGap}
 					}
-				}
-				if info.prefixRunes > 0 {
-					pEnd := min(l.runeStart+info.prefixRunes, l.runeEnd)
-					if !lineActive(li) {
-						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Hidden: true})
-					} else {
-						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Color: p.faint})
-						hang, _ := c.MeasureText(0, ui.Span{Text: info.prefixText, Style: s.FontSize(mt.size)})
-						g.FirstLineHang = clampHang(hang)
+					if l.runeEnd > l.runeStart {
+						col := s.Palette.TextMuted
+						if info.quoteAlert != alertNone {
+							col = s.Palette.Text
+							if info.alertHeader {
+								col = alertColor(t, info.quoteAlert)
+								ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Color: col, Weight: s.Weight(fwBold)})
+							}
+						} else {
+							ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Color: col})
+						}
 					}
-				}
-				gaps = append(gaps, g)
-			case liveLineList:
-				indentPx := float32(info.listDepth) * mt.listColW
-				before := liveTopGap(doc, li, mt)
-				if before == 0 && li > 0 && doc.info[li-1].kind == liveLineList {
-					// 嵌套子列表紧接父项（与 mdView.item 对齐），同级或返回外层隔 4em。
-					if doc.info[li-1].listDepth >= info.listDepth {
-						before = mt.gapEm(4)
+					if info.prefixRunes > 0 {
+						pEnd := min(l.runeStart+info.prefixRunes, l.runeEnd)
+						if !lineActive(li) {
+							ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Hidden: true})
+						} else {
+							ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Color: p.faint})
+							hang, _ := measureSpans(0, ui.Span{Text: info.prefixText, Style: s.FontSize(mt.size)})
+							g.FirstLineHang = clampHang(hang)
+						}
 					}
-				}
-				g := ui.TextGap{Line: li, Left: indentPx, Before: before}
-				mStart := l.runeStart
-				mEnd := min(l.runeStart+info.listMarker, l.runeEnd)
-				if info.taskCheck != 0 {
-					// 只要光标没有直接落进 "- [ ] " 标记内部（且不在鼠标按下瞬间），就展示可点击的圆角复选框；
-					// Left 退到正文起点、FirstLineHang 向左挂出标记栏，确保多行折行与预览一致悬挂对齐。
-					// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-					caretInMarker := focused && !el.Pressed() && selStart >= mStart && selStart < mEnd && selEnd <= mEnd
-					if !caretInMarker && mEnd > mStart {
-						g.Left = indentPx + mt.listColW
-						g.FirstLineHang = mt.listColW
-						ranges = append(ranges, ui.TextRange{
-							Start:         mStart,
-							End:           mStart + 1,
-							ObjectWidth:   mt.listColW,
-							ObjectHeight:  mt.size * 0.85,
-							ObjectDescent: mt.size * 0.15,
-						})
-						if mEnd > mStart+1 {
-							ranges = append(ranges, ui.TextRange{Start: mStart + 1, End: mEnd, Hidden: true})
+					gaps = append(gaps, g)
+				case liveLineList:
+					indentPx := float32(info.listDepth) * mt.listColW
+					before := liveTopGap(curDoc, li, mt)
+					if before == 0 && li > 0 && curDoc.info[li-1].kind == liveLineList {
+						// 嵌套子列表紧接父项（与 mdView.item 对齐），同级或返回外层隔 4em。
+						if curDoc.info[li-1].listDepth >= info.listDepth {
+							before = mt.gapEm(4)
+						}
+					}
+					g := ui.TextGap{Line: li, Left: indentPx, Before: before}
+					mStart := l.runeStart
+					mEnd := min(l.runeStart+info.listMarker, l.runeEnd)
+					if info.taskCheck != 0 {
+						// 只要光标没有直接落进 "- [ ] " 标记内部（且不在鼠标按下瞬间），就展示可点击的圆角复选框；
+						// Left 退到正文起点、FirstLineHang 向左挂出标记栏，确保多行折行与预览一致悬挂对齐。
+						caretInMarker := focused && !lv.pressed && selStart >= mStart && selStart < mEnd && selEnd <= mEnd
+						if !caretInMarker && mEnd > mStart {
+							g.Left = indentPx + mt.listColW
+							g.FirstLineHang = mt.listColW
+							ranges = append(ranges, ui.TextRange{
+								Start:         mStart,
+								End:           mStart + 1,
+								ObjectWidth:   mt.listColW,
+								ObjectHeight:  mt.size * 0.85,
+								ObjectDescent: mt.size * 0.15,
+							})
+							if mEnd > mStart+1 {
+								ranges = append(ranges, ui.TextRange{Start: mStart + 1, End: mEnd, Hidden: true})
+							}
+						} else if mEnd > mStart {
+							ranges = append(ranges, ui.TextRange{Start: mStart, End: mEnd, Color: p.faint, Font: monoFont, Size: mt.monoSize})
+						}
+					} else if !info.listOrdered {
+						if !lineActive(li) && mEnd > mStart {
+							g.Left = indentPx + mt.listColW
+							g.FirstLineHang = mt.listColW
+							ranges = append(ranges, ui.TextRange{
+								Start:         mStart,
+								End:           mStart + 1,
+								ObjectWidth:   mt.listColW,
+								ObjectHeight:  mt.size * 0.8,
+								ObjectDescent: mt.size * 0.1,
+							})
+							if mEnd > mStart+1 {
+								ranges = append(ranges, ui.TextRange{Start: mStart + 1, End: mEnd, Hidden: true})
+							}
+						} else if mEnd > mStart {
+							ranges = append(ranges, ui.TextRange{Start: mStart, End: mEnd, Color: p.faint})
 						}
 					} else if mEnd > mStart {
-						ranges = append(ranges, ui.TextRange{Start: mStart, End: mEnd, Color: p.faint, Font: monoFont, Size: mt.monoSize})
+						if !lineActive(li) {
+							colW := orderedListColWidth(curDoc, li, mt)
+							g.Left = indentPx + colW
+							g.FirstLineHang = colW
+							ranges = append(ranges, ui.TextRange{
+								Start:         mStart,
+								End:           mStart + 1,
+								ObjectWidth:   colW,
+								ObjectHeight:  mt.size * 0.85,
+								ObjectDescent: mt.size * 0.15,
+							})
+							if mEnd > mStart+1 {
+								ranges = append(ranges, ui.TextRange{Start: mStart + 1, End: mEnd, Hidden: true})
+							}
+						} else {
+							numStart := min(l.runeStart+info.listIndent, mEnd)
+							if numStart > mStart {
+								ranges = append(ranges, ui.TextRange{Start: mStart, End: numStart, Hidden: true})
+							}
+							ranges = append(ranges, ui.TextRange{Start: numStart, End: mEnd, Color: s.Palette.TextMuted})
+						}
 					}
-				} else if !info.listOrdered {
-					if !lineActive(li) && mEnd > mStart {
-						g.Left = indentPx + mt.listColW
-						g.FirstLineHang = mt.listColW
-						ranges = append(ranges, ui.TextRange{
-							Start:         mStart,
-							End:           mStart + 1,
-							ObjectWidth:   mt.listColW,
-							ObjectHeight:  mt.size * 0.8,
-							ObjectDescent: mt.size * 0.1,
-						})
-						if mEnd > mStart+1 {
-							ranges = append(ranges, ui.TextRange{Start: mStart + 1, End: mEnd, Hidden: true})
+					gaps = append(gaps, g)
+				}
+
+				// 行内语法（Span 级精准展开，未命中的同行为渲染态）
+				for _, in := range curDoc.inlines[li] {
+					active := inlineActive(in)
+					if in.openEnd > in.start {
+						if active {
+							ranges = append(ranges, ui.TextRange{Start: in.start, End: in.openEnd, Color: p.faint})
+						} else {
+							ranges = append(ranges, ui.TextRange{Start: in.start, End: in.openEnd, Hidden: true})
 						}
-					} else if mEnd > mStart {
-						ranges = append(ranges, ui.TextRange{Start: mStart, End: mEnd, Color: p.faint})
 					}
-				} else if mEnd > mStart {
-					if !lineActive(li) {
-						colW := orderedListColWidth(doc, li, mt)
-						g.Left = indentPx + colW
-						g.FirstLineHang = colW
-						ranges = append(ranges, ui.TextRange{
-							Start:         mStart,
-							End:           mStart + 1,
-							ObjectWidth:   colW,
-							ObjectHeight:  mt.size * 0.85,
-							ObjectDescent: mt.size * 0.15,
-						})
-						if mEnd > mStart+1 {
-							ranges = append(ranges, ui.TextRange{Start: mStart + 1, End: mEnd, Hidden: true})
+					if in.closeStart < in.end {
+						if active {
+							ranges = append(ranges, ui.TextRange{Start: in.closeStart, End: in.end, Color: p.faint})
+						} else {
+							ranges = append(ranges, ui.TextRange{Start: in.closeStart, End: in.end, Hidden: true})
 						}
-					} else {
-						numStart := min(l.runeStart+info.listIndent, mEnd)
-						if numStart > mStart {
-							ranges = append(ranges, ui.TextRange{Start: mStart, End: numStart, Hidden: true})
+					}
+					if in.closeStart > in.openEnd {
+						r := ui.TextRange{Start: in.openEnd, End: in.closeStart}
+						switch in.kind {
+						case inlineCode:
+							codeSize := mt.monoSize
+							if info.kind == liveLineHeading {
+								codeSize = mt.headingSize(info.headingLevel) * 0.85
+							}
+							r.Font, r.Size, r.Background, r.Radius = monoFont, codeSize, codeBackground(t), rRow
+						case inlineBoldItalic:
+							r.Weight, r.Italic = s.Weight(fwBold), true
+						case inlineBold:
+							r.Weight = s.Weight(fwBold)
+						case inlineItalic:
+							r.Italic = true
+						case inlineStrike:
+							r.Strikethrough = true
+						case inlineLink, inlineWiki, inlineAutoLink:
+							r.Color, r.Underline = s.Palette.Accent, true
 						}
-						ranges = append(ranges, ui.TextRange{Start: numStart, End: mEnd, Color: s.Palette.TextMuted})
+						ranges = append(ranges, r)
 					}
 				}
-				gaps = append(gaps, g)
 			}
 
-			// 行内语法（Span 级精准展开，未命中的同行为渲染态）
-			for _, in := range doc.inlines[li] {
-				active := inlineActive(in)
-				if in.openEnd > in.start {
-					if active {
-						ranges = append(ranges, ui.TextRange{Start: in.start, End: in.openEnd, Color: p.faint})
-					} else {
-						ranges = append(ranges, ui.TextRange{Start: in.start, End: in.openEnd, Hidden: true})
+			// 查找命中高亮铺底
+			if f.open && len(lv.findHits) > 0 {
+				for i, hit := range lv.findHits {
+					bg := p.mark
+					if i == f.cur {
+						bg = p.markOn
 					}
-				}
-				if in.closeStart < in.end {
-					if active {
-						ranges = append(ranges, ui.TextRange{Start: in.closeStart, End: in.end, Color: p.faint})
-					} else {
-						ranges = append(ranges, ui.TextRange{Start: in.closeStart, End: in.end, Hidden: true})
-					}
-				}
-				if in.closeStart > in.openEnd {
-					r := ui.TextRange{Start: in.openEnd, End: in.closeStart}
-					switch in.kind {
-					case inlineCode:
-						codeSize := mt.monoSize
-						if info.kind == liveLineHeading {
-							codeSize = mt.headingSize(info.headingLevel) * 0.85
-						}
-						r.Font, r.Size, r.Background, r.Radius = monoFont, codeSize, codeBackground(t), rRow
-					case inlineBoldItalic:
-						r.Weight, r.Italic = fwBold, true
-					case inlineBold:
-						r.Weight = fwBold
-					case inlineItalic:
-						r.Italic = true
-					case inlineStrike:
-						r.Strikethrough = true
-					case inlineLink, inlineWiki, inlineAutoLink:
-						r.Color, r.Underline = s.Palette.Accent, true
-					}
-					ranges = append(ranges, r)
+					ranges = append(ranges, ui.TextRange{Start: hit[0], End: hit[1], Background: bg})
 				}
 			}
-		}
 
-		// 查找命中高亮铺底
-		if f.open && len(lv.findHits) > 0 {
-			for i, hit := range lv.findHits {
-				bg := p.mark
-				if i == f.cur {
-					bg = p.markOn
-				}
-				ranges = append(ranges, ui.TextRange{Start: hit[0], End: hit[1], Background: bg})
+			return &mdLiveFrame{
+				doc:    curDoc,
+				ranges: ranges,
+				gaps:   gaps,
+				blocks: blocks,
+				folds:  folds,
+				cards:  cards,
 			}
-		}
+		})
 
-		if len(ranges) > 0 {
-			el.TextRanges(ranges...)
-		}
-		if len(gaps) > 0 {
-			// TODO(mygo 1.0): .TextGaps is not in 1.0: see docs/ui/migration.md
-			el.TextGaps(gaps...)
-		}
-		if len(blocks) > 0 {
-			// TODO(mygo 1.0): .TextBlocks is not in 1.0: see docs/ui/migration.md
-			el.TextBlocks(blocks...)
-		}
-		if cmdClick {
-			a.handleLiveLinkClick(m, w, d, doc, lv, cmdClickCX, el)
-		}
+		ta.TextRanges(func() []ui.TextRange { return state.Get().ranges })
+		ta.TextGaps(func() []ui.TextGap { return state.Get().gaps })
+		ta.TextBlocks(func() []ui.TextBlock { return state.Get().blocks })
+
+		ta.OnChange(func() {
+			wasMod := d.modified
+			if d.syncEditorFromLive() {
+				bump()
+				if d.isModified() != wasMod {
+					a.markDirty()
+				}
+			} else {
+				bump()
+			}
+		})
+		ta.Element.OnFocus(func(bool) {
+			bump()
+		})
+		ui.Effect(func() {
+			state.Get()
+			linesReader.Get()
+			ta.Element.Repaint()
+		})
+
+		// 点击交互：追踪按下态与指针位置；点击复选框原地翻转（走 ReplaceText 保留撤销栈），⌘+点击链接校验行宽后跳转。
+		var lastPtrX, lastPtrY float32
+		ta.Element.OnPointer(func(ev ui.PointerEvent) {
+			lastPtrX, lastPtrY = ev.X, ev.Y
+			if ev.Button != 0 {
+				return
+			}
+			switch ev.Kind {
+			case ui.PointerPress:
+				lv.pressed = true
+				bump()
+			case ui.PointerRelease, ui.PointerCancel:
+				lv.pressed = false
+				c.Post(bump)
+			}
+		})
+		ta.Element.OnClick(func() {
+			curDoc := state.Peek().doc
+			if curDoc == nil {
+				return
+			}
+			lv.lines = linesReader.Peek()
+			ox, oy, _ := lv.lines.ContentOrigin()
+			cx := lastPtrX - ox
+			cy := lastPtrY - oy + lv.lines.Scroll()
+			if handleLiveCheckboxClick(d, curDoc, lv, cx, cy, ta) {
+				wasMod := d.modified
+				d.syncEditorFromLive()
+				bump()
+				if d.isModified() != wasMod {
+					a.markDirty()
+				}
+			} else if ui.Current().Modifiers()&ui.Cmd != 0 {
+				a.handleLiveLinkClick(m, w, d, curDoc, lv, cx, ta)
+				a.markDirty()
+			} else {
+				bump()
+			}
+		})
 
 		// 宽表格横向滚动（触控板水平滑动或 Shift+滚轮），其余输入放行给 TextArea 自身处理。
-		// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
-		el.HandleInput(func(ev ui.InputEvent) bool {
-			// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
-			if ev.Kind != ui.InputScroll || len(lv.wideTables) == 0 {
+		ta.Element.OnScroll(func(ev ui.ScrollEvent) bool {
+			if len(lv.wideTables) == 0 {
 				return false
 			}
 			dx := ev.DX
@@ -726,16 +801,24 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 			if dx == 0 {
 				return false
 			}
+			curDoc := state.Peek().doc
+			if curDoc == nil {
+				return false
+			}
+			lv.lines = linesReader.Peek()
 			ox, oy, _ := lv.lines.ContentOrigin()
 			cx := ev.X - ox
 			cy := ev.Y - oy + lv.lines.Scroll()
 			for _, hit := range lv.wideTables {
 				r := hit.rect
-				if cx >= r.X && cx <= r.X+r.W && cy >= r.Y && cy <= r.Y+r.H && hit.tableIdx >= 0 && hit.tableIdx < len(doc.tables) {
-					tbl := &doc.tables[hit.tableIdx]
+				if cx >= r.X && cx <= r.X+r.W && cy >= r.Y && cy <= r.Y+r.H && hit.tableIdx >= 0 && hit.tableIdx < len(curDoc.tables) {
+					tbl := &curDoc.tables[hit.tableIdx]
 					next := min(max(tbl.scrollX+dx, 0), hit.maxX)
 					changed := next != tbl.scrollX
 					tbl.scrollX = next
+					if changed {
+						ta.Element.Repaint()
+					}
 					return changed || math.Abs(float64(ev.DX)) > math.Abs(float64(ev.DY))
 				}
 			}
@@ -743,12 +826,13 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 		})
 
 		// 智能回车（列表续行）与 Tab 缩进（基于回调当下最新文本，走 TextKey.Replace 支持 ⌘Z 撤销）
-		el.OnTextKey(func(k ui.TextKey) bool {
+		ta.OnTextKey(func(k ui.TextKey) bool {
 			if k.Mods == 0 && k.Key == ui.KeyEnter {
 				s0, s1 := k.Selection()
 				if s0 == s1 {
 					if from, to, ins, ok := mdLiveContinueListAtText(k.Text(), s0); ok {
 						k.Replace(from, to, ins)
+						c.Post(bump)
 						return true
 					}
 				}
@@ -759,24 +843,37 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 					if from, to, ins, nextPos, ok := mdLiveIndentListAtText(k.Text(), s0, k.Mods == ui.Shift); ok {
 						k.Replace(from, to, ins)
 						k.SetSelection(nextPos, nextPos)
+						c.Post(bump)
 						return true
 					}
 				}
 			}
+			// 方向键/选区移动等按键由 TextArea 消费后立即刷新当前行展开态
+			c.Post(bump)
 			return false
 		})
 
 		// 背景装饰层（在文字之前画：代码块/表格/Frontmatter 卡片、引用竖条、Callout 底色、H1/H2 底线）
-		el.Draw(func(painter *ui.Painter, rect ui.Rect) {
+		ta.Element.Draw(func(painter *ui.Painter, rect ui.Rect) {
+			lv.lines = linesReader.Get()
+			fr := state.Peek()
+			if fr.doc == nil {
+				return
+			}
 			painter.Clip(rect, 0, func() {
-				drawLiveBackgrounds(painter, rect, doc, lv, cards, mt, t, p)
+				drawLiveBackgrounds(painter, rect, fr.doc, lv, fr.cards, mt, t, p)
 			})
 		})
 
 		// 前景覆盖层（在文字之后画：折叠的表格、Mermaid 图、图片、Frontmatter、分割线、复选框与列表圆点）
-		el.DrawOver(func(painter *ui.Painter, rect ui.Rect) {
+		ta.Element.DrawOver(func(painter *ui.Painter, rect ui.Rect) {
+			lv.lines = linesReader.Get()
+			fr := state.Peek()
+			if fr.doc == nil {
+				return
+			}
 			painter.Clip(rect, 0, func() {
-				drawLiveOverlays(painter, rect, doc, lv, folds, mt, t, p)
+				drawLiveOverlays(painter, rect, fr.doc, lv, fr.folds, mt, t, p)
 			})
 		})
 
@@ -784,8 +881,6 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 	})
 }
 
-// TODO(mygo 1.0): ui.TextGap is not in 1.0: see docs/ui/migration.md
-// TODO(mygo 1.0): ui.TextBlock is not in 1.0: see docs/ui/migration.md
 func appendCodeFenceStyle(
 	doc *mdLiveDoc,
 	fc *mdLiveFence,
@@ -914,7 +1009,7 @@ func (lv *mdLiveView) updateFindHits(buf *ui.TextBuffer, query string) {
 	}
 }
 
-func handleLiveCheckboxClick(d *fileDoc, doc *mdLiveDoc, lv *mdLiveView, cx, cy float32, el ui.Element) bool {
+func handleLiveCheckboxClick(d *fileDoc, doc *mdLiveDoc, lv *mdLiveView, cx, cy float32, el *ui.TextAreaElement) bool {
 	for _, hit := range lv.checkboxes {
 		r := hit.rect
 		if cx < r.X-4 || cx > r.X+r.W+4 || cy < r.Y-4 || cy > r.Y+r.H+4 {
@@ -949,7 +1044,7 @@ func externalURL(u string) bool {
 	return strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "tel:")
 }
 
-func (a *app) handleLiveLinkClick(m locales.Messages, w *workspace, d *fileDoc, doc *mdLiveDoc, lv *mdLiveView, cx float32, el ui.Element) {
+func (a *app) handleLiveLinkClick(m locales.Messages, w *workspace, d *fileDoc, doc *mdLiveDoc, lv *mdLiveView, cx float32, el *ui.TextAreaElement) {
 	s0, s1 := el.TextSelection()
 	if s0 != s1 {
 		return
@@ -1016,7 +1111,7 @@ func drawLiveBackgrounds(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *
 			}
 			if card.errMsg != "" {
 				tl := ui.ShapeText(card.errMsg, s.FontSize(mt.smallSize), max(cw-2*mt.codePadX, 80))
-				painter.TextLayout(tl, baseX+mt.codePadX, y0+mt.codePadY, t.Danger)
+				painter.Text(tl, baseX+mt.codePadX, y0+mt.codePadY, t.Danger)
 			}
 		}
 	}
@@ -1175,8 +1270,7 @@ func drawLiveOverlays(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *mdL
 			}
 		} else if info.listOrdText != "" {
 			tl := ui.ShapeText(info.listOrdText, s.Of(s.FontSize(mt.size), s.LineHeight(1.5), s.FontFeatures("tnum")), 0)
-			sw, _ := tl.Size()
-			painter.TextLayout(tl, wx+r.W-mt.gapEm(6)-sw, baseY+pr.Y, t.TextMuted)
+			painter.Text(tl, wx+r.W-mt.gapEm(6)-tl.Width, baseY+pr.Y, t.TextMuted)
 		}
 	}
 }
@@ -1186,7 +1280,7 @@ func layoutLiveFrontmatter(fields []mdField, contentW float32, mt mdLiveMetrics)
 	const colGap float32 = 16
 	keyW := mt.gapEm(146)
 	valW := max(contentW-keyW-colGap, 40)
-	font := ui.Font{Size: mt.smallSize, LineHeight: 1.5}
+	attr := s.Of(s.FontSize(mt.smallSize), s.LineHeight(1.5))
 	rows := make([]mdLiveFMRow, len(fields))
 	var y float32
 	for i, f := range fields {
@@ -1194,15 +1288,13 @@ func layoutLiveFrontmatter(fields []mdField, contentW float32, mt mdLiveMetrics)
 			y += rowGap
 		}
 		indent := float32(f.depth) * treeIndent
-		// TODO(mygo 1.0): ui.ShapeText takes style attributes in place of a ui.Font in 1.0: s.Of(s.Font(family), s.FontSize(size), s.FontWeight(weight), s.Italic(…), s.FontFeatures(…), s.LineHeight(…))
-		kt := ui.ShapeText(f.key, font, max(keyW-indent, 24))
-		_, kh := kt.Size()
-		// TODO(mygo 1.0): ui.TextLayout is gone: lay text out with ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and paint it with p.Text(l, x, y, color)
-		var vt *ui.TextLayout
+		kt := shapeMDLiveText(f.key, attr, max(keyW-indent, 24))
+		kh := kt.h
+		var vt *mdLiveText
 		var vh float32
 		if f.value != "" {
-			vt = ui.ShapeText(f.value, font, valW)
-			_, vh = vt.Size()
+			vt = shapeMDLiveText(f.value, attr, valW)
+			vh = vt.h
 		}
 		rh := max(max(kh, vh), mt.smallSize*1.5)
 		rows[i] = mdLiveFMRow{indent: indent, y: y, key: kt, val: vt}
@@ -1214,10 +1306,10 @@ func layoutLiveFrontmatter(fields []mdField, contentW float32, mt mdLiveMetrics)
 func drawLiveFrontmatter(painter *ui.Painter, box ui.Rect, fm *mdLiveFMLayout, t *ui.Theme) {
 	for _, row := range fm.rows {
 		if row.key != nil {
-			painter.TextLayout(row.key, box.X+row.indent, box.Y+row.y, t.TextMuted)
+			row.key.paint(painter, box.X+row.indent, box.Y+row.y, t.TextMuted)
 		}
 		if row.val != nil {
-			painter.TextLayout(row.val, box.X+fm.keyW+fm.colGap, box.Y+row.y, t.Text)
+			row.val.paint(painter, box.X+fm.keyW+fm.colGap, box.Y+row.y, t.Text)
 		}
 	}
 }
@@ -1235,28 +1327,31 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 	cellPad := 2*padX + 1
 	minW := make([]float32, cols)
 	maxW := make([]float32, cols)
-	baseFont := ui.Font{Size: mt.size, LineHeight: 1.5}
-	cjk := map[ui.Span]float32{}
+	baseAttr := s.Of(s.FontSize(mt.size), s.LineHeight(1.5))
+	cjk := map[uint16]float32{}
 	for ri, row := range b.rows {
+		header := ri == 0
 		for ci := range cols {
 			var cell []mdInline
 			if ci < len(row) {
 				cell = row[ci]
 			}
-			spans := liveCellSpans(t, cell, ri == 0, mt)
-			// TODO(mygo 1.0): ui.ShapeRichText takes style attributes in place of a ui.Font in 1.0: s.Of(s.Font(family), s.FontSize(size), s.FontWeight(weight), s.Italic(…), s.FontFeatures(…), s.LineHeight(…))
-			l := ui.ShapeRichText(spans, baseFont, 0)
-			lw, _ := l.Size()
-			maxW[ci] = max(maxW[ci], lw+cellPad)
-			for _, sp := range spans {
-				for _, word := range strings.Fields(sp.Text) {
+			spans := liveCellSpans(t, cell, header, mt)
+			l := ui.ShapeRichText(spans, baseAttr, 0)
+			maxW[ci] = max(maxW[ci], l.Width+cellPad)
+			for idx, in := range cell {
+				sp := spans[idx]
+				key := uint16(in.style)
+				if header {
+					key |= 1 << 15
+				}
+				for _, word := range strings.Fields(in.text) {
 					var run []rune
 					flush := func() {
 						if len(run) > 0 {
 							sp.Text = string(run)
-							wl := ui.ShapeRichText([]ui.Span{sp}, baseFont, 0)
-							ww, _ := wl.Size()
-							minW[ci] = max(minW[ci], ww+cellPad)
+							wl := ui.ShapeRichText([]ui.Span{sp}, baseAttr, 0)
+							minW[ci] = max(minW[ci], wl.Width+cellPad)
 							run = run[:0]
 						}
 					}
@@ -1266,13 +1361,11 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 							continue
 						}
 						flush()
-						key := sp
-						key.Text = ""
 						ww, ok := cjk[key]
 						if !ok {
 							sp.Text = string(rune(0x4E2D))
-							wl := ui.ShapeRichText([]ui.Span{sp}, baseFont, 0)
-							ww, _ = wl.Size()
+							wl := ui.ShapeRichText([]ui.Span{sp}, baseAttr, 0)
+							ww = wl.Width
 							cjk[key] = ww
 						}
 						minW[ci] = max(minW[ci], ww+cellPad)
@@ -1314,12 +1407,11 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 	if availW > 0 && !wide {
 		totalW = min(totalW, availW)
 	}
-	// TODO(mygo 1.0): ui.TextLayout is gone: lay text out with ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and paint it with p.Text(l, x, y, color)
-	cells := make([][]*ui.TextLayout, len(b.rows))
+	cells := make([][]*mdLiveText, len(b.rows))
 	rowH := make([]float32, len(b.rows))
 	totalH := float32(2 * hairline) // 上下外框边线，与 mdView.table 的 Grid.BorderWidth(hairline) 一致
 	for ri, row := range b.rows {
-		cells[ri] = make([]*ui.TextLayout, cols)
+		cells[ri] = make([]*mdLiveText, cols)
 		maxH := mt.size * 1.5
 		for ci := range cols {
 			var cell []mdInline
@@ -1328,10 +1420,9 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 			}
 			spans := liveCellSpans(t, cell, ri == 0, mt)
 			cellPadX := min(padX, colW[ci]/4)
-			tl := ui.ShapeRichText(spans, baseFont, max(colW[ci]-2*cellPadX, 8))
+			tl := shapeMDLiveRichText(spans, baseAttr, max(colW[ci]-2*cellPadX, 8))
 			cells[ri][ci] = tl
-			_, lh := tl.Size()
-			maxH = max(maxH, lh)
+			maxH = max(maxH, tl.h)
 		}
 		h := maxH + 2*padY
 		if ri+1 < len(b.rows) {
@@ -1365,23 +1456,23 @@ func liveCellSpans(t *ui.Theme, cell []mdInline, header bool, mt mdLiveMetrics) 
 	}
 	out := make([]ui.Span, 0, len(cell))
 	for _, in := range cell {
-		sp := ui.Span{Text: in.text, Style: s.FontSize(mt.size)}
+		attrs := []s.Attr{s.FontSize(mt.size)}
 		if header || in.style&mdBold != 0 {
-			sp.Weight = fwBold
+			attrs = append(attrs, s.FontWeight(s.Weight(fwBold)))
 		}
 		if in.style&mdItalic != 0 {
-			sp.Italic = true
+			attrs = append(attrs, s.Italic(true))
 		}
 		if in.style&mdStrike != 0 {
-			sp.Strikethrough = true
+			attrs = append(attrs, s.Strikethrough(true))
 		}
 		if in.style&(mdMono|mdKbd) != 0 {
-			sp.Font, sp.Size, sp.Background, sp.Radius = monoFont, mt.monoSize, codeBackground(t), rRow
+			attrs = append(attrs, s.Font(monoFont), s.FontSize(mt.monoSize), s.Background(codeBackground(t)), s.Radius(rRow))
 		}
 		if in.url != "" {
-			sp.Color, sp.Underline = t.Accent, true
+			attrs = append(attrs, s.TextColor(t.Accent), s.Underline(true))
 		}
-		out = append(out, sp)
+		out = append(out, ui.Span{Text: in.text, Style: s.Of(attrs...)})
 	}
 	return out
 }
@@ -1412,7 +1503,7 @@ func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *m
 				w := tl.colW[ci]
 				cellLayout := tl.cells[ri][ci]
 				if cellLayout != nil {
-					sw, _ := cellLayout.Size()
+					sw := cellLayout.w
 					cellPad := min(tl.padX, w/4)
 					tx := x + cellPad
 					if ci < len(b.align) {
@@ -1423,7 +1514,7 @@ func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *m
 							tx = x + max(w-cellPad-sw, cellPad)
 						}
 					}
-					painter.TextLayout(cellLayout, tx, y+tl.padY, t.Text)
+					cellLayout.paint(painter, tx, y+tl.padY, t.Text)
 				}
 				if ci+1 < tl.cols {
 					painter.Line(x+w, y, x+w, y+contentH, hairline, p.line)
@@ -1479,11 +1570,11 @@ func drawLiveImage(painter *ui.Painter, box ui.Rect, entry mdImgEntry, alt strin
 			label = "..."
 		}
 		tl := ui.ShapeText(label, s.FontSize(mt.smallSize), max(box.W-2*mt.gapEm(8), 40))
-		tw, th := tl.Size()
+		tw, th := tl.Width, tl.Height
 		padX, padY := mt.gapEm(8), mt.gapEm(2)
 		pill := ui.Rect{X: box.X, Y: box.Y, W: min(tw+2*padX, box.W), H: th + 2*padY}
 		painter.Fill(pill, codeBackground(t), rSmall)
-		painter.TextLayout(tl, pill.X+padX, pill.Y+padY, t.TextMuted)
+		painter.Text(tl, pill.X+padX, pill.Y+padY, t.TextMuted)
 		return
 	}
 	availW := box.W

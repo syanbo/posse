@@ -24,6 +24,417 @@ import (
 
 func (a *app) build() {
 	c := ui.Current()
+	// 文字输入框、编辑器这些 mygo 自己的菜单也由 Posse 自绘（sysMenuView）
+	c.PresentMenus(a.presentMenu)
+
+	vibrant := c.Vibrancy()
+	c.Root().Style(style.Dynamic(func() style.Attr {
+		a.sigs.track()
+		if vibrant.Get() && normalizeThemeMaterial(a.windowOwner().state.ThemeMaterial) != themeMaterialSolid {
+			return style.Background(style.Transparent)
+		}
+		return style.Attr{}
+	}))
+
+	var syncedRev uint64
+	var gitPollCancel, rolesPollCancel func()
+	ui.OnCleanup(func() {
+		if gitPollCancel != nil {
+			gitPollCancel()
+		}
+		if rolesPollCancel != nil {
+			rolesPollCancel()
+		}
+	})
+	ensureSynced := func() uint64 {
+		rev := a.sigs.track()
+		if syncedRev != rev {
+			syncedRev = rev
+			a.syncFrame(c, &gitPollCancel, &rolesPollCancel)
+		}
+		return rev
+	}
+	// 首帧同步执行一次，保证初次构建树时 a.cols / a.panes / a.tree 和主题已就绪。
+	ensureSynced()
+
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		ensureSynced()
+	})
+	// 双击 ⇧（设置里打开）：mygo 计数单独连按两下修饰键的次数。
+	ui.Watch(func() uint64 {
+		_, n := c.DoubleTap()
+		return n
+	}, func(n, _ uint64) {
+		if n == a.doubleTaps {
+			return
+		}
+		a.doubleTaps = n
+		mods, _ := c.DoubleTap()
+		w := a.workspace(a.selected)
+		if !a.screenSaverBlocking() && a.state.DoubleShift && mods == ui.Shift && w != nil && !a.quick.open && a.keyRec == nil && !c.ModalOpen() {
+			a.openQuick(w, quickAll)
+			a.markDirty()
+		}
+	})
+	// 同步弹窗打开状态与网页菜单可用状态。
+	ui.Effect(func() {
+		ensureSynced()
+		modalOpen := c.ModalOpen()
+		if owner := a.windowOwner(); owner != nil {
+			owner.webModalOpen = modalOpen
+			webActive := a.currentWebDoc() != nil && !modalOpen
+			if owner.webMenuActive != webActive {
+				owner.webMenuActive = webActive
+				owner.refreshMenu()
+			}
+		}
+	})
+
+	// 顶层窗口快捷键只绑定一次；Diff 页的 Git 快捷键随当前文档动态切换。
+	a.bindWindowShortcuts()
+	ui.DynamicOn(func() string {
+		ensureSynced()
+		w := a.workspace(a.selected)
+		if !a.filesActive(w) {
+			return ""
+		}
+		v := a.filesFor(w)
+		if v == nil || v.cur == nil || v.cur.diff == nil {
+			return ""
+		}
+		return fmt.Sprintf("%s:%p:%d", w.ID, v.cur, v.cur.kind)
+	}, func(k string) {
+		if k == "" {
+			return
+		}
+		w := a.workspace(a.selected)
+		if w != nil {
+			a.gitShortcuts(w, a.filesFor(w))
+		}
+	})
+
+	// 收起、展开时侧栏与右侧停靠面板按弹簧进度连续缩宽；
+	// 在没有侧栏的页面和工作区之间切换时直接到位不滑动，只有开关收起/展开才滑。
+	sideTarget := func() (hasSide bool, target float32) {
+		if !a.hasContextSidebar() {
+			return false, 0
+		}
+		if a.state.SidebarHidden {
+			return true, 0
+		}
+		return true, 1
+	}
+	prevHasSide, initSide := sideTarget()
+	sideAnim := ui.NewAnimated(initSide, panelSlideAnim)
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		ensureSynced()
+		hasSide, target := sideTarget()
+		if hasSide != prevHasSide {
+			prevHasSide = hasSide
+			sideAnim.Jump(target)
+		} else {
+			sideAnim.Set(target)
+		}
+	})
+
+	initFiles := float32(0)
+	if a.filesPanelOpen() {
+		initFiles = 1
+	}
+	filesAnim := ui.NewAnimated(initFiles, panelSlideAnim)
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		ensureSynced()
+		if a.filesPanelOpen() {
+			filesAnim.Set(1)
+		} else {
+			filesAnim.Set(0)
+		}
+	})
+
+	initPanel := float32(0)
+	if a.state.RightPanel != "" {
+		initPanel = 1
+	}
+	panelAnim := ui.NewAnimated(initPanel, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		ensureSynced()
+		if a.state.RightPanel != "" {
+			a.lastPanel = a.state.RightPanel
+			panelAnim.Set(1)
+		} else {
+			panelAnim.Set(0)
+		}
+	})
+
+	// 实时把侧栏和文件栏的动画进度同步回 app 字段，供 PTY 延迟重排与按钮避让读取。
+	syncSlotState := func() (sideProgress, filesProgress float32) {
+		sideProgress = panelSlideProgress(sideAnim.Get())
+		a.sidebarShown = sideProgress
+		a.sidebarAnimating = a.hasContextSidebar() && !sideAnim.Settled()
+		sideFullW := a.sidebarWidth() + 1
+		if a.hasContextSidebar() {
+			a.sidebarSlotW = panelSlotWidth(sideFullW, sideProgress)
+		} else {
+			a.sidebarSlotW = 0
+		}
+		filesProgress = panelSlideProgress(filesAnim.Get())
+		a.filesPanelShown = filesProgress
+		a.filesPanelAnimating = !filesAnim.Settled()
+		filesFullW := a.filesPanelWidth() + 1
+		a.filesPanelSlotW = panelSlotWidth(filesFullW, filesProgress)
+		return sideProgress, filesProgress
+	}
+	syncSlotState()
+
+	root := ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch))
+	root.Children(func() {
+		a.reactive(func() {
+			ensureSynced()
+			a.navigation()
+		})
+		ui.Show(func() bool {
+			ensureSynced()
+			syncSlotState()
+			return a.sidebarSlot()
+		}, func() {
+			ui.Box().Style(
+				style.Width(func() float32 {
+					ensureSynced()
+					syncSlotState()
+					return a.sidebarSlotW
+				}),
+				style.NoShrink(true),
+				style.Overflow(style.Clip),
+			).Children(func() {
+				// 内层左对齐锁定完整宽度，竖分隔线贴在外槽右缘，收起时文字保持在左缘淡出而不被先推出视野。
+				// 外槽不重复铺底，避免玻璃材质下双层半透明叠加发灰。
+				ui.Column().Style(
+					style.Position(style.Absolute),
+					style.Top(0),
+					style.Bottom(0),
+					style.Left(0),
+					style.Width(func() float32 {
+						ensureSynced()
+						return a.sidebarWidth()
+					}),
+					style.Background(func() style.Color {
+						ensureSynced()
+						sideBg, _, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
+						return sideBg
+					}),
+				).Children(func() {
+					a.reactive(func() {
+						ensureSynced()
+						sideProgress, _ := syncSlotState()
+						a.sidebarWithOpacity(sideProgress)
+					})
+				})
+				ui.Show(func() bool {
+					ensureSynced()
+					syncSlotState()
+					return a.sidebarSlotW > 0
+				}, func() {
+					vline().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(0))
+				})
+			})
+		})
+
+		// 只占剩下的宽度：标签多了也不撑出窗口（右边停靠的文件栏要完整显示）。
+		// 外层列不铺 canvasBg，避免底栏 statusBar 与工作区顶栏/留白框在玻璃材质下发生双层半透明叠加。
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			contentCol := ui.Column().Style(
+				style.Grow(1),
+				style.MinHeight(0),
+				style.Dynamic(func() style.Attr {
+					ensureSynced()
+					board := a.selected == taskBoardID
+					isMainWorkspace := !board && a.selected != historyBoardID && !isDiscKey(a.selected) &&
+						a.selected != rolesBoardID && a.selected != skillsBoardID && a.selected != previewBoardID
+					w := a.workspace(a.selected)
+					_, _, canvasBg := chromeColors(a.windowOwner().state.ThemeMaterial)
+					if !isMainWorkspace || (w == nil && a.remoteHost() && a.remoteOffline()) {
+						return style.Background(canvasBg)
+					}
+					return style.Attr{}
+				}),
+			)
+			contentCol.Children(func() {
+				// 主工作区与各功能页由结构键隔离：终端格只在切换标签/分栏/工作区时重建，普通脏刷新不销毁终端与焦点。
+				ui.DynamicOn(func() string {
+					ensureSynced()
+					return a.contentViewKey()
+				}, func(viewKey string) {
+					switch {
+					case viewKey == "board:schedule":
+						a.reactive(func() {
+							ensureSynced()
+							a.scheduleBoard()
+						})
+					case viewKey == "board:history":
+						a.reactive(func() {
+							ensureSynced()
+							a.historyBoard()
+						})
+					case strings.HasPrefix(viewKey, "board:disc:"):
+						room := strings.TrimPrefix(viewKey, "board:disc:")
+						a.reactive(func() {
+							ensureSynced()
+							a.groupChatPage(room)
+						})
+					case viewKey == "board:skills":
+						a.reactive(func() {
+							ensureSynced()
+							a.skillsBoard()
+						})
+					case viewKey == "board:preview":
+						a.reactive(func() {
+							ensureSynced()
+							a.previewBoard()
+						})
+					case viewKey == "main:empty":
+						a.reactive(func() {
+							ensureSynced()
+							w := a.workspace(a.selected)
+							if a.remoteLandingCard(w) {
+								return
+							}
+							a.mainEmpty(w)
+						})
+					default:
+						a.mainWorkspaceShell(ensureSynced, filesAnim, panelAnim, syncSlotState)
+					}
+				})
+			})
+			ui.Show(func() bool {
+				ensureSynced()
+				syncSlotState()
+				return !a.sidebarSlot()
+			}, func() {
+				a.reactive(func() {
+					ensureSynced()
+					_, _, canvasBg := chromeColors(a.windowOwner().state.ThemeMaterial)
+					ui.Column().Style(style.AlignSelf(style.Start), style.MaxWidth(sidebarMax()), style.NoShrink(true), style.Background(canvasBg)).Children(func() {
+						a.sidebarNotices()
+					})
+				})
+			})
+			a.reactive(func() {
+				ensureSynced()
+				board := a.selected == taskBoardID
+				isMainWorkspace := !board && a.selected != historyBoardID && !isDiscKey(a.selected) &&
+					a.selected != rolesBoardID && a.selected != skillsBoardID && a.selected != previewBoardID
+				var bw *workspace
+				if isMainWorkspace {
+					w := a.workspace(a.selected)
+					if w != nil && !(a.remoteHost() && a.remoteOffline()) {
+						bw = w
+					}
+				}
+				a.statusBar(bw)
+			})
+		})
+		a.reactive(func() {
+			ensureSynced()
+			a.pluginSurfaceDock()
+			if a.pluginDev.docked != nil && !a.pluginDev.docked.drawn {
+				a.closeDockedPluginSurface()
+			}
+		})
+		// 最后画，压在分隔线和主区域上面，才接得到分隔线两侧的拖动；动画途中不挂载避免误触
+		ui.Show(func() bool {
+			ensureSynced()
+			sideProgress, _ := syncSlotState()
+			return a.hasContextSidebar() && !a.state.SidebarHidden && sideProgress >= 0.99
+		}, func() {
+			a.sidebarGrip()
+		})
+		a.reactive(func() {
+			ensureSynced()
+			a.pluginSurfaceGrip()
+		})
+	})
+
+	// 应用名固定在红绿灯右边，不跟着侧栏滑动；侧栏开关始终由同一浮层绘制，
+	// 展开时贴在侧栏顶栏最右端，收起时随侧栏左移并在应用名右侧自然停驻，全程无闪现跳变。
+	ui.Row().Style(
+		style.Position(style.Absolute),
+		style.Top(0),
+		style.Left(func() float32 { return c.TitleBar().Get().Left + titleGap }),
+		style.Height(func() float32 { return titleHeight() }),
+		style.Gap(appNameGap),
+		style.Align(style.Center),
+	).Children(func() {
+		a.reactive(func() {
+			ensureSynced()
+			name := titleText(appName(), fsBody).Style(style.Width(appNameWidth()), style.NoShrink(true))
+			if a.state.SidebarHidden || !a.workspaceModule() || a.state.SidebarGroup == sidebarByStatus || !a.scratchPinned() {
+				a.chatPickerView(name)
+			}
+		})
+	})
+	ui.Show(func() bool {
+		ensureSynced()
+		return a.hasContextSidebar()
+	}, func() {
+		ui.Row().Style(
+			style.Position(style.Absolute),
+			style.Top(0),
+			style.Left(func() float32 {
+				ensureSynced()
+				syncSlotState()
+				xClosed := c.TitleBar().Get().Left + titleGap + appNameWidth() + appNameGap
+				return max(xClosed, navigationWidth()+a.sidebarSlotW-1-iconBarPad()-buttonBox())
+			}),
+			style.Height(func() float32 { return titleHeight() }),
+			style.Padding(0, 0, hairline, 0),
+			style.Align(style.Center),
+		).Children(func() {
+			a.reactive(func() {
+				ensureSynced()
+				a.sidebarButton()
+			})
+		})
+	})
+
+	// Domain 1 稳定保留式对话框直接挂在顶层，避免后台脏刷新打断焦点与关闭动画。
+	a.newWorkspaceDialog()
+	a.joinDialog()
+	a.inviteDialog()
+	a.confirmDialog()
+	a.projectIconDialog()
+	a.hostDialog()
+	a.sshAuthDialog()
+
+	// 其他功能域对话框与系统自绘菜单随脏信号按需呈现。
+	a.reactive(func() {
+		ensureSynced()
+		a.historyResumeDialog()
+		a.scheduleDialog()
+		a.newDiscussionDialog()
+		a.editDiscussionDialog()
+		a.memberDialog()
+		a.roleMultiPickerDialog()
+		a.quickDialog()
+		a.themePickerDialog(themePickerHostMain)
+		a.defDialog()
+		a.pushDialog()
+		a.promptDialog()
+		a.unsavedDialog()
+		a.rollbackDialog()
+		a.discImageDialog()
+		a.tracesDialog()
+		a.skillChangeDialog()
+		a.skillInstallDialog()
+		a.skillRunDialog()
+		a.skillNewDialog()
+		a.sysMenuView()
+		a.targetDirectoryDialog()
+		a.pluginDeviceDialogs()
+	})
+}
+
+// syncFrame 同步主窗口每一拍的状态、主题、待执行队列、分栏数据与后台定时重试。
+func (a *app) syncFrame(c *ui.Context, gitPollCancel, rolesPollCancel *func()) {
 	a.frameSeq++
 	a.runPending()
 	owner := a.windowOwner()
@@ -37,19 +448,11 @@ func (a *app) build() {
 			owner.syncClaudeThemeAsync(false)
 		}
 	}
-	// TODO(mygo 1.0): c.Vibrancy() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
-	if c.Vibrancy() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
-		c.Root().Style(style.Background(style.Transparent))
-	}
-	// 文字输入框、编辑器这些 mygo 自己的菜单也由 Posse 自绘（sysMenuView）
-	// TODO(mygo 1.0): c.PresentMenus is not in 1.0's *ui.Context
-	c.PresentMenus(a.presentMenu)
 	for _, t := range a.toasts {
 		c.AddToast(t)
 	}
 	a.toasts = nil
 	a.snapPanels()
-	sideBg, _, canvasBg := chromeColors(owner.state.ThemeMaterial)
 	board := a.selected == taskBoardID
 	if !board {
 		a.setWantedSchedule("")
@@ -68,9 +471,16 @@ func (a *app) build() {
 	}
 	w := a.workspace(a.selected)
 	if w != nil && a.remoteHost() {
-		// 首次读取失败时还没有分支按钮，仍需约下一帧才能重试。
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(gitPollEvery)
+		// 首次读取失败时还没有分支按钮，仍需定时重试。
+		if *gitPollCancel == nil {
+			*gitPollCancel = c.After(gitPollEvery, func() {
+				*gitPollCancel = nil
+				a.markDirty()
+			})
+		}
+	} else if *gitPollCancel != nil {
+		(*gitPollCancel)()
+		*gitPollCancel = nil
 	}
 	if w != nil && w.ID != chatVirtualID {
 		a.lastWS = w.ID
@@ -83,24 +493,7 @@ func (a *app) build() {
 	if a.parkedPreview.termID != "" && (w == nil || a.parkedPreview.wsID != w.ID) {
 		a.clearParkedPreview()
 	}
-	if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
-		if a.pressed("nextTab") {
-			a.stepPreviewTab(1)
-		}
-		if a.pressed("prevTab") {
-			a.stepPreviewTab(-1)
-		}
-		keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
-		for _, kc := range a.keysFor("selectTab") {
-			for i, k := range keys {
-				// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
-				if i < len(a.preview.docs) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
-					a.preview.cur = a.preview.docs[i]
-					a.preview.cur.focus = true
-				}
-			}
-		}
-	} else if w != nil {
+	if w != nil && !(a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0) {
 		a.syncColumns(w)
 	}
 	cur := a.currentTerminal(w)
@@ -113,7 +506,7 @@ func (a *app) build() {
 	}
 	a.ensurePanes(ids)
 	a.flushPendingWebPaste()
-	// 拖着的分隔线上一帧没画（那一层收起、变了样、切走）：松手的那一帧不会再画它，拖的状态在这里放掉
+	// 拖着的分隔线上一拍没画（那一层收起、变了样、切走）：松手时不再画它，拖的状态在这里放掉
 	if (strings.HasPrefix(a.resizingSplit, "split") || a.splitDbl != "") && !a.gripDrawn {
 		a.resizingSplit, a.splitGrab, a.splitDbl = "", 0, ""
 		if a.splitDirty {
@@ -127,35 +520,33 @@ func (a *app) build() {
 		a.saveState()
 	}
 	a.stashGripDrawn = false
-
-	a.shortcuts(w, cur)
+	// 离开设置窗口的快捷键分类就不再录了，免得快捷键一直不认
+	if owner.keyRec != nil && (!owner.settingsOpen() || owner.settingsRoute() != settingsRouteKeys) {
+		owner.keyRec = nil
+	}
+	// 打包的 app 里关闭标签先被系统菜单拿走（installMenu），菜单只记下来，到这里和快捷键一样在有对话框时不动
+	if a.menuCloseTab {
+		a.menuCloseTab = false
+		if !c.ModalOpen() {
+			a.closeTab(L())
+		}
+	}
 	if a.loaded && !a.remoteHost() {
 		a.ensureRolesLoaded()
 		if wait := a.rolesRetryWait(); wait > 0 {
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(wait)
+			if *rolesPollCancel == nil {
+				*rolesPollCancel = c.After(wait, func() {
+					*rolesPollCancel = nil
+					a.markDirty()
+				})
+			}
+		} else if *rolesPollCancel != nil {
+			(*rolesPollCancel)()
+			*rolesPollCancel = nil
 		}
 	}
 	// 看不见的文件内容放掉文件清单，再显示时重列；快速打开要用清单
 	for id, v := range a.files {
-		if v.remote {
-			for _, g := range v.repos.list {
-				if g.baseTrack != nil {
-					g.baseTrack.drawn = false
-				}
-			}
-			for _, d := range v.docs {
-				if d.diff != nil && d.diff.worktreeBase != nil {
-					d.diff.drawn = false
-				}
-				if d.comp != nil {
-					d.comp.drawn = false
-				}
-				if d.blame != nil {
-					d.blame.drawn = false
-				}
-			}
-		}
 		if (w == nil || id != w.ID) && v.repos.request.app != nil {
 			v.cancelGitReads()
 		}
@@ -164,425 +555,303 @@ func (a *app) build() {
 		}
 	}
 	a.dirtyCount.Store(int32(len(a.dirtyDocs())))
-
 	a.imagesDrawn = false
 	if a.pluginDev.docked != nil {
 		a.pluginDev.docked.drawn = false
 	}
-	root := ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch))
-	// 收起、展开时侧栏外槽按弹簧进度连续缩宽，主区域实时跟随填满或让位；
-	// 动画进行中冻结可见终端的 PTY 尺寸，落定后一次性提交，避免反复按新列数重排。
-	// 有没有模块侧栏各用一路动画：在没有侧栏的页面和工作区之间切换时换了一路，直接到位不滑动，
-	// 只有点开关收起、展开才滑。
-	open, slide := float32(1), "sidebar"
-	if !a.hasContextSidebar() {
-		open, slide = 0, "sidebar-none"
-	} else if a.state.SidebarHidden {
-		open = 0
-	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-	rawSide := root.AnimateTo(slide, open, panelSlideAnim)
-	sideProgress := panelSlideProgress(rawSide)
-	a.sidebarShown = sideProgress
-	// TODO(mygo 1.0): animations keyed on an element are gone: Jump, Velocity and Settled are methods of the *ui.Animated made once (see docs/ui/migration.md#animation)
-	a.sidebarAnimating = a.hasContextSidebar() && !root.Settled(slide)
-	a.filesPanelAnimating, a.filesPanelSlotW = false, 0
-	sideFullW := a.sidebarWidth() + 1
-	if a.hasContextSidebar() {
-		a.sidebarSlotW = panelSlotWidth(sideFullW, sideProgress)
-	} else {
-		a.sidebarSlotW = 0
-	}
-	root.Children(func() {
-		a.navigation()
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if a.sidebarSlot() {
-			// TODO(mygo 1.0): .Width(a.sidebarSlotW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(style.Width(a.sidebarSlotW), style.NoShrink(true), style.Overflow(style.Clip)).Children(func() {
-				// 内层左对齐锁定完整宽度，竖分隔线贴在外槽右缘，收起时文字保持在左缘淡出而不被先推出视野。
-				// 外槽不重复铺底，避免玻璃材质下双层半透明叠加发灰。
-				// TODO(mygo 1.0): .Width(a.sidebarWidth()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Background(sideBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Width(a.sidebarWidth()), style.Background(sideBg)).Children(func() {
-					a.sidebarWithOpacity(sideProgress)
-				})
-				if a.sidebarSlotW > 0 {
-					vline().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(0))
-				}
-			})
-		}
-		// 只占剩下的宽度：标签多了也不撑出窗口（右边停靠的文件栏要完整显示）。
-		// 外层列不铺 canvasBg，避免底栏 statusBar 与工作区顶栏/留白框在玻璃材质下发生双层半透明叠加。
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-			// 分支按钮只在工作区的主界面显示，分支弹窗也只在那里画
-			var bw *workspace
-			isMainWorkspace := !board && a.selected != historyBoardID && !isDiscKey(a.selected) &&
-				a.selected != rolesBoardID && a.selected != skillsBoardID && a.selected != previewBoardID
-			contentCol := ui.Column().Style(style.Grow(1), style.MinHeight(0))
-			if !isMainWorkspace {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				contentCol.Background(canvasBg)
-			}
-			contentCol.Children(func() {
-				switch {
-				case board:
-					a.scheduleBoard()
-				case a.selected == historyBoardID:
-					a.historyBoard()
-				case isDiscKey(a.selected):
-					a.groupChatPage(discRoomKey(a.selected))
-				case a.selected == skillsBoardID:
-					a.skillsBoard()
-				case a.selected == previewBoardID:
-					a.previewBoard()
-				default:
-					if a.remoteLandingCard(w) {
-						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-						contentCol.Background(canvasBg)
-					} else {
-						a.main(w, cur)
-						bw = w
-					}
-				}
-			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if !a.sidebarSlot() {
-				// TODO(mygo 1.0): .Background(canvasBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Column().Style(style.AlignSelf(style.Start), style.MaxWidth(sidebarMax()), style.NoShrink(true), style.Background(canvasBg)).Children(func() {
-					a.sidebarNotices()
-				})
-			}
-			a.statusBar(bw)
-		})
-		a.pluginSurfaceDock()
-		// 最后画，压在分隔线和主区域上面，才接得到分隔线两侧的拖动；动画途中不挂载避免误触
-		if a.hasContextSidebar() && !a.state.SidebarHidden && a.sidebarShown >= 0.99 {
-			a.sidebarGrip()
-		}
-		a.pluginSurfaceGrip()
-	})
-	// 应用名固定在红绿灯右边，不跟着侧栏滑动；侧栏开关始终由同一浮层绘制，
-	// 展开时贴在侧栏顶栏最右端，收起时随侧栏左移并在应用名右侧自然停驻，全程无闪现跳变。
-	// TODO(mygo 1.0): .Left(c.TitleBar().Left + titleGap) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Height(titleHeight()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Left(c.TitleBar().Left+titleGap), style.Height(titleHeight()), style.Gap(appNameGap), style.Align(style.Center)).Children(func() {
-		// TODO(mygo 1.0): .Width(appNameWidth()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		name := titleText(appName(), fsBody).Style(style.Width(appNameWidth()), style.NoShrink(true))
-		if a.state.SidebarHidden || !a.workspaceModule() || a.state.SidebarGroup == sidebarByStatus || !a.scratchPinned() {
-			a.chatPickerView(name)
-		}
-	})
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if a.hasContextSidebar() {
-		xClosed := c.TitleBar().Left + titleGap + appNameWidth() + appNameGap
-		xBtn := max(xClosed, navigationWidth()+a.sidebarSlotW-1-iconBarPad()-buttonBox())
-		// TODO(mygo 1.0): .Left(xBtn) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Height(titleHeight()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Left(xBtn), style.Height(titleHeight()), style.Padding(0, 0, hairline, 0), style.Align(style.Center)).Children(func() {
-			a.sidebarButton()
-		})
-	}
 	if a.chatPicker != nil && a.selected != a.chatPicker.openedSelected {
 		a.chatPicker = nil
 	}
-	for _, v := range a.files {
-		if v.remote {
-			for _, g := range v.repos.list {
-				if g.baseTrack != nil && !g.baseTrack.drawn {
-					g.cancelTargetBase()
-				}
-			}
-			for _, d := range v.docs {
-				if d.diff != nil && d.diff.worktreeBase != nil && !d.diff.drawn {
-					d.diff.cancelWorktreeDiff()
-				}
-				if d.comp != nil && !d.comp.drawn {
-					d.comp.cancelTargetCompare()
-				}
-				if d.blame != nil && !d.blame.drawn {
-					d.blame.cancelTargetBlame()
-				}
-			}
-		}
-	}
-	// 图片面板这一帧没画（收起了、换到别的页面或普通终端）就放掉位图
-	if !a.imagesDrawn && a.images.term != "" {
-		a.closeImages()
-	}
-	if a.pluginDev.docked != nil && !a.pluginDev.docked.drawn {
-		a.closeDockedPluginSurface()
-	}
-	a.newWorkspaceDialog()
-	a.historyResumeDialog()
-	a.scheduleDialog()
-	a.newDiscussionDialog()
-	a.editDiscussionDialog()
-	a.memberDialog()
-	a.roleMultiPickerDialog()
-	a.joinDialog()
-	a.inviteDialog()
-	a.quickDialog()
-	a.themePickerDialog(themePickerHostMain)
-	a.defDialog()
-	a.pushDialog()
-	a.promptDialog()
-	a.unsavedDialog()
-	a.rollbackDialog()
-	a.discImageDialog()
-	a.confirmDialog()
-	a.tracesDialog()
-	a.skillChangeDialog()
-	a.skillInstallDialog()
-	a.skillRunDialog()
-	a.skillNewDialog()
-	a.projectIconDialog()
-	a.sysMenuView()
-	a.targetDirectoryDialog()
-	a.hostDialog()
-	a.sshAuthDialog()
-	a.pluginDeviceDialogs()
 	a.pauseHiddenVideos()
-	if owner := a.windowOwner(); owner != nil {
-		// TODO(mygo 1.0): c.ModalOpen is not in 1.0's *ui.Context
-		modalOpen := c.ModalOpen()
-		owner.webModalOpen = modalOpen
-		webActive := a.currentWebDoc() != nil && !modalOpen
-		if owner.webMenuActive != webActive {
-			owner.webMenuActive = webActive
-			owner.refreshMenu()
-		}
-	}
 }
 
-func (a *app) shortcuts(w *workspace, cur *terminalInfo) {
-	c := ui.Current()
-	if a.screenSaverBlocking() {
+// contentViewKey 计算主内容区的结构签名：只有切页、换工作区、改分栏结构/权重或切换某格终端/文档时才变化，
+// 避免普通脏刷新重建终端格。
+func (a *app) contentViewKey() string {
+	switch {
+	case a.selected == taskBoardID:
+		return "board:schedule"
+	case a.selected == historyBoardID:
+		return "board:history"
+	case isDiscKey(a.selected):
+		return "board:disc:" + discRoomKey(a.selected)
+	case a.selected == skillsBoardID:
+		return "board:skills"
+	case a.selected == previewBoardID:
+		return "board:preview"
+	}
+	w := a.workspace(a.selected)
+	if w == nil || (a.remoteHost() && a.remoteOffline() && len(a.workspaces) == 0) {
+		return "main:empty"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "ws:%s|d:%s|off:%v|", w.ID, normalizePaneDensity(a.windowOwner().state.PaneDensity), a.remoteOffline())
+	writeNodeKey(&b, a.tree)
+	for i, col := range a.cols {
+		var pv any
+		var pid string
+		if i < maxColumns && a.panes[i] != nil {
+			pv = a.panes[i].term
+			pid = a.panes[i].id
+		}
+		parked := a.previewingParked(w) != nil && i == a.parkedPreviewCol(w)
+		fmt.Fprintf(&b, "|c%d:%s:%s:%s:%p:%v", i, col.id, col.active, pid, pv, parked)
+	}
+	return b.String()
+}
+
+func writeNodeKey(b *strings.Builder, n *nodeView) {
+	if n == nil {
+		b.WriteByte('_')
 		return
 	}
-	// 离开设置窗口的快捷键分类就不再录了，免得快捷键一直不认
-	if owner := a.windowOwner(); owner.keyRec != nil && (!owner.settingsOpen() || owner.settingsRoute() != settingsRouteKeys) {
-		owner.keyRec = nil
-	}
-	if a.windowOwner().ssIsDarwin() && a.pressed("screenSaver") {
-		a.windowOwner().handleScreenSaverHotkey()
+	if n.cell >= 0 {
+		fmt.Fprintf(b, "L%d", n.cell)
 		return
 	}
-	if a.pressed("switchTheme") {
+	fmt.Fprintf(b, "(%s:%s:", n.split, n.key)
+	for i, kid := range n.kids {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(b, "%.4f=", n.weight[i])
+		writeNodeKey(b, kid)
+	}
+	b.WriteByte(')')
+}
+
+// bindWindowShortcuts 一次性绑定主窗口的全部快捷键，遵守 keymap.go 配置并响应运行时最新状态。
+func (a *app) bindWindowShortcuts() {
+	guard := func(fn func()) func() {
+		return func() {
+			if a.screenSaverBlocking() {
+				return
+			}
+			fn()
+		}
+	}
+	a.bindShortcut("screenSaver", guard(func() {
+		if a.windowOwner().ssIsDarwin() {
+			a.windowOwner().handleScreenSaverHotkey()
+		}
+	}))
+	a.bindShortcut("switchTheme", guard(func() {
 		a.windowOwner().openThemePicker(themePickerHostMain)
-		return
-	}
-	if a.pressed("newTerminal") {
+	}))
+	a.bindShortcut("newTerminal", guard(func() {
 		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
-			if a.pressed("nextTab") {
-				a.stepPreviewTab(1)
-			}
-			if a.pressed("prevTab") {
-				a.stepPreviewTab(-1)
-			}
-			keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
-			for _, kc := range a.keysFor("selectTab") {
-				for i, k := range keys {
-					// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
-					if i < len(a.preview.docs) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
-						a.preview.cur = a.preview.docs[i]
-						a.preview.cur.focus = true
-					}
-				}
-			}
-		} else if w != nil {
+			return
+		}
+		if w := a.workspace(a.selected); w != nil {
 			a.startTerminal(w.ID, "")
 		} else if a.selected == chatVirtualID && a.loaded && a.request().canWrite() && a.chatPath() != "" {
 			a.startTerminal(chatVirtualID, "")
 		}
-	}
-	if a.pressed("newWeb") && w != nil {
-		a.openNewWeb(w)
-	}
-	if a.request().canWrite() && a.pressed("newChat") {
-		a.openChat(L(), true)
-	}
-	// 双击 ⇧（设置里打开）：mygo 数着单独连按两下修饰键的次数，这一帧比上次多了就是又按了一次。
-	// 每帧都把计数读掉，开不了（没有工作区、别的对话框开着）时这一下作废，不留到之后
-	// TODO(mygo 1.0): c.DoubleTap is not in 1.0's *ui.Context
-	if mods, n := c.DoubleTap(); n != a.doubleTaps {
-		a.doubleTaps = n
-		// TODO(mygo 1.0): c.ModalOpen is not in 1.0's *ui.Context
-		if a.state.DoubleShift && mods == ui.Shift && w != nil && !a.quick.open && a.keyRec == nil && !c.ModalOpen() {
-			a.openQuick(w, quickAll)
+	}))
+	a.bindShortcut("newWeb", guard(func() {
+		if w := a.workspace(a.selected); w != nil {
+			a.openNewWeb(w)
 		}
-	}
-	if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
-		if a.pressed("nextTab") {
-			a.stepPreviewTab(1)
+	}))
+	a.bindShortcut("newChat", guard(func() {
+		if a.request().canWrite() {
+			a.openChat(L(), true)
 		}
-		if a.pressed("prevTab") {
-			a.stepPreviewTab(-1)
-		}
-		keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
-		for _, kc := range a.keysFor("selectTab") {
-			for i, k := range keys {
-				if i < len(a.preview.docs) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
-					a.preview.cur = a.preview.docs[i]
-					a.preview.cur.focus = true
-				}
-			}
-		}
-	} else if w != nil {
-		if a.pressed("quickOpen") {
+	}))
+	a.bindShortcut("quickOpen", guard(func() {
+		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
 			a.openQuick(w, quickFiles)
 		}
-		if a.pressed("searchEverywhere") {
+	}))
+	a.bindShortcut("searchEverywhere", guard(func() {
+		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
 			a.openQuick(w, quickAll)
 		}
-		if a.pressed("findAction") {
+	}))
+	a.bindShortcut("findAction", guard(func() {
+		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
 			a.openQuick(w, quickActions)
 		}
-		if a.pressed("searchFiles") {
-			// 照 WebStorm：焦点在文件树上、选中的是目录时只搜这个目录，别处按下搜整个工作区
-			dir := ""
-			if w.ID != chatVirtualID {
-				v := a.filesFor(w)
-				// TODO(mygo 1.0): c.FocusWithin(h) is gone: el.FocusWithin() in a binding, on the ui.Element itself
-				if a.filesPanelOpen() && c.FocusWithin(v.treeRef) && v.treeSelected() != "" && v.treeSelDir {
-					dir = v.treeSel
-				}
+	}))
+	a.bindShortcut("searchFiles", guard(func() {
+		w := a.workspace(a.selected)
+		if w == nil || a.selected == previewBoardID {
+			return
+		}
+		// 照 WebStorm：焦点在文件树上、选中的是目录时只搜这个目录，别处按下搜整个工作区
+		dir := ""
+		if w.ID != chatVirtualID {
+			v := a.filesFor(w)
+			if a.filesPanelOpen() && v.treeRef.FocusWithin() && v.treeSelected() != "" && v.treeSelDir {
+				dir = v.treeSel
 			}
+		}
+		a.withRealWorkspace(L(), w, func(rw *workspace) {
+			a.searchIn(rw, dir)
+		})
+	}))
+	a.bindShortcut("filesPanel", guard(func() {
+		if isDiscKey(a.selected) {
+			a.setDiscPanel(!a.disc.panel)
+			return
+		}
+		w := a.workspace(a.selected)
+		if w == nil || a.selected == previewBoardID {
+			return
+		}
+		if a.filesPanelOpen() {
+			a.closeFilesPanel()
+		} else {
 			a.withRealWorkspace(L(), w, func(rw *workspace) {
-				a.searchIn(rw, dir)
+				a.openFilesPanel(rw, a.filesFor(rw).side)
 			})
 		}
-		// 窗口的快捷键先于焦点拿到按键。⌘L 照旧开关文件栏（编辑器的"选中整行"让出），
-		// ⇧⌘G 在任意可见分栏格的编辑器有焦点，或 Markdown 预览、Annotate、终端开着查找栏时让给它们的"查找上一个"
-		editing := a.paneFindActive(w)
-		if a.pressed("filesPanel") {
-			if a.filesPanelOpen() {
-				a.closeFilesPanel()
-			} else {
-				a.withRealWorkspace(L(), w, func(rw *workspace) {
-					a.openFilesPanel(rw, a.filesFor(rw).side)
-				})
-			}
-		}
-		a.termFindKeys()
-		if !editing && a.pressed("changes") {
+	}))
+	a.termFindKeys()
+	a.bindShortcut("changes", guard(func() {
+		w := a.workspace(a.selected)
+		if w != nil && a.selected != previewBoardID && !a.paneFindActive(w) {
 			a.toggleFilesPanel(w, sideChanges)
 		}
-		// ⌘K 在终端里是清屏（termKey），焦点在文件、文件栏上时才是提交；不注册快捷键，终端才收得到这个键
-		commitKey := a.filesShown(w) && a.filesFor(w).git.repo != "" && (a.filesActive(w) || c.FocusWithin(a.filesPanelRef))
-		if commitKey && a.pressed("commit") {
+	}))
+	a.bindShortcut("commit", guard(func() {
+		w := a.workspace(a.selected)
+		if w == nil || a.selected == previewBoardID {
+			return
+		}
+		if a.filesShown(w) && a.filesFor(w).git.repo != "" && (a.filesActive(w) || a.filesPanelRef.FocusWithin()) {
 			a.openFilesPanel(w, sideChanges).ch.focusMsg = true
 		}
-		// ⌥⌘Z：焦点在改动页时批量回滚（编辑器、diff 里是回滚当前这一处，见 gitShortcuts）
-		if a.filesPanelOpen() && a.filesFor(w).side == sideChanges && c.FocusWithin(a.filesPanelRef) && a.pressed("rollback") {
+	}))
+	a.bindShortcut("rollback", guard(func() {
+		w := a.workspace(a.selected)
+		if w != nil && a.selected != previewBoardID && a.filesPanelOpen() && a.filesFor(w).side == sideChanges && a.filesPanelRef.FocusWithin() {
 			a.openRollback(a.filesFor(w))
 		}
-		if a.gitBranch(w) != "" && a.pressed("push") {
+	}))
+	a.bindShortcut("push", guard(func() {
+		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID && a.gitBranch(w) != "" {
 			a.openPush(L(), w)
 		}
-		if a.gitBranch(w) != "" && a.pressed("newBranch") {
+	}))
+	a.bindShortcut("newBranch", guard(func() {
+		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID && a.gitBranch(w) != "" {
 			a.askNewBranch(L(), w, a.filesFor(w), "")
 		}
-		if a.pressed("fileTree") {
+	}))
+	a.bindShortcut("fileTree", guard(func() {
+		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
 			a.toggleFilesPanel(w, sideFiles)
 		}
-		if a.pressed("revealFile") {
+	}))
+	a.bindShortcut("revealFile", guard(func() {
+		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
 			a.revealCurrent(w)
 		}
-	}
-	if a.filesActive(w) {
-		a.gitShortcuts(w, a.filesFor(w))
-	}
-	if fv := a.activeFilesView(w); fv != nil && fv.cur != nil {
-		if a.pressed("save") {
+	}))
+	a.bindShortcut("save", guard(func() {
+		if fv := a.activeFilesView(a.workspace(a.selected)); fv != nil && fv.cur != nil {
 			a.saveDoc(L(), fv.cur, nil)
 		}
-		if isJSON(fv.cur.path) && a.pressed("formatJSON") {
+	}))
+	a.bindShortcut("formatJSON", guard(func() {
+		if fv := a.activeFilesView(a.workspace(a.selected)); fv != nil && fv.cur != nil && isJSON(fv.cur.path) {
 			a.formatJSON(L(), fv.cur)
 		}
-	}
-	// 打包的 app 里 ⌘W 先被菜单拿走（installMenu），菜单只记下来，到这里和快捷键一样在有对话框时不动
-	if a.menuCloseTab {
-		a.menuCloseTab = false
-		if !c.ModalOpen() {
-			a.closeTab(L())
-			// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-			c.AnimationFrame()
-		}
-	}
-	if isDiscKey(a.selected) && a.pressed("filesPanel") {
-		a.setDiscPanel(!a.disc.panel)
-	}
-	if a.pressed("closeTab") {
+	}))
+	a.bindShortcut("closeTab", guard(func() {
 		a.closeTab(L())
-		c.AnimationFrame()
-	}
-	// ⌃- 回到跳走之前的位置、⌃⇧- 再往前（和 VS Code 一样；⌘[ 是编辑器的减少缩进）
-	if w != nil && a.pressed("jumpBack") {
-		a.jumpBack(w)
-	}
-	if w != nil && a.pressed("jumpForward") {
-		a.jumpForward(w)
-	}
-	if a.request().canWrite() && a.pressed("newWorkspace") {
-		a.openNewWorkspace()
-	}
-	if a.pressed("toggleSidebar") {
+	}))
+	a.bindShortcut("jumpBack", guard(func() {
+		if w := a.workspace(a.selected); w != nil {
+			a.jumpBack(w)
+		}
+	}))
+	a.bindShortcut("jumpForward", guard(func() {
+		if w := a.workspace(a.selected); w != nil {
+			a.jumpForward(w)
+		}
+	}))
+	a.bindShortcut("newWorkspace", guard(func() {
+		if a.request().canWrite() {
+			a.openNewWorkspace()
+		}
+	}))
+	a.bindShortcut("toggleSidebar", guard(func() {
 		a.toggleSidebar()
-	}
-	if a.views != nil && a.pressed("switchHost") {
-		a.openHostMenu()
-	}
-	if w != nil && a.gitBranch(w) != "" && a.pressed("gitLog") {
-		a.toggleLogPanel(w)
-	}
-	switch {
-	case a.pressed("zoomIn"):
-		a.zoomActiveView(w, 1)
-	case a.pressed("zoomOut"):
-		a.zoomActiveView(w, -1)
-	case a.pressed("zoomReset"):
-		a.zoomActiveView(w, 0)
-	}
-	if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
-		if a.pressed("nextTab") {
+	}))
+	a.bindShortcut("switchHost", guard(func() {
+		if a.views != nil {
+			a.openHostMenu()
+		}
+	}))
+	a.bindShortcut("gitLog", guard(func() {
+		if w := a.workspace(a.selected); w != nil && a.gitBranch(w) != "" {
+			a.toggleLogPanel(w)
+		}
+	}))
+	a.bindShortcut("zoomIn", guard(func() {
+		a.zoomActiveView(a.workspace(a.selected), 1)
+	}))
+	a.bindShortcut("zoomOut", guard(func() {
+		a.zoomActiveView(a.workspace(a.selected), -1)
+	}))
+	a.bindShortcut("zoomReset", guard(func() {
+		a.zoomActiveView(a.workspace(a.selected), 0)
+	}))
+	a.bindShortcut("nextTab", guard(func() {
+		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
 			a.stepPreviewTab(1)
+			return
 		}
-		if a.pressed("prevTab") {
-			a.stepPreviewTab(-1)
-		}
-		keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
-		for _, kc := range a.keysFor("selectTab") {
-			for i, k := range keys {
-				if i < len(a.preview.docs) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
-					a.preview.cur = a.preview.docs[i]
-					a.preview.cur.focus = true
-				}
-			}
-		}
-	} else if w != nil {
-		if a.pressed("nextTab") {
+		if w := a.workspace(a.selected); w != nil {
 			a.stepTab(w, 1)
 		}
-		if a.pressed("prevTab") {
+	}))
+	a.bindShortcut("prevTab", guard(func() {
+		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
+			a.stepPreviewTab(-1)
+			return
+		}
+		if w := a.workspace(a.selected); w != nil {
 			a.stepTab(w, -1)
 		}
-		// selectTab 表里只登记了 ⌘1，修饰键照它、数字键 1…9 依次对应焦点格里的第几个标签（兼容终端、文件与群聊 Tab）
-		keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
-		tabList := a.tabKeys(w)
-		if a.pane >= 0 && a.pane < len(a.cols) && len(a.cols[a.pane].tabs) > 0 {
-			tabList = a.cols[a.pane].tabs
-		}
-		for _, kc := range a.keysFor("selectTab") {
-			for i, k := range keys {
-				if i < len(tabList) && a.keyRec == nil && c.Shortcut(kc.mods, k) {
+	}))
+	// selectTab 表里只登记了 1 号位，修饰键照它、数字键 1…9 依次对应焦点格里的第几个标签（兼容终端、文件与预览 Tab）
+	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+	for _, kc := range a.keysFor("selectTab") {
+		for idx, k := range keys {
+			i := idx
+			ui.Shortcut(kc.mods, k, func() {
+				if a.screenSaverBlocking() || a.keyRec != nil {
+					return
+				}
+				if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
+					if i < len(a.preview.docs) {
+						a.preview.cur = a.preview.docs[i]
+						a.preview.cur.focus = true
+						a.markDirty()
+					}
+					return
+				}
+				w := a.workspace(a.selected)
+				if w == nil {
+					return
+				}
+				tabList := a.tabKeys(w)
+				if a.pane >= 0 && a.pane < len(a.cols) && len(a.cols[a.pane].tabs) > 0 {
+					tabList = a.cols[a.pane].tabs
+				}
+				if i < len(tabList) {
 					prev := a.currentKey(w)
 					if a.parkedPreviewCol(w) == a.pane {
 						a.clearParkedPreview()
 					}
 					a.selectKey(w, tabList[i], true)
 					a.rememberTabReturn(w, tabList[i], prev)
+					a.markDirty()
 				}
-			}
+			})
 		}
 	}
 }
@@ -664,11 +933,11 @@ func (a *app) closeBoard() {
 	if wasGroupChat && next != "" {
 		a.focusTerm = true
 	}
+	a.markDirty()
 }
 
 // closeBoardButton 是页面顶栏最右边的关闭按钮。
 func (a *app) closeBoardButton() {
-	// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
 	iconButton(iconClose, a.withKey(L().CommonClose(), "closeTab")).OnClick(func() {
 		a.closeBoard()
 	})
@@ -685,6 +954,7 @@ func (a *app) sidebarWidth() float32 {
 func (a *app) toggleSidebar() {
 	a.state.SidebarHidden = !a.state.SidebarHidden
 	a.saveState()
+	a.markDirty()
 }
 
 // sidebarButton 是收起、展开侧栏的开关。
@@ -693,7 +963,6 @@ func (a *app) sidebarButton() {
 	if a.state.SidebarHidden {
 		label = a.withKey(L().SidebarShow(), "toggleSidebar")
 	}
-	// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
 	iconButton(iconPanelLeft, label).OnClick(func() {
 		a.toggleSidebar()
 	})
@@ -787,12 +1056,10 @@ var windowClientLabel = sync.OnceValue(func() string {
 
 // appNameWidth 至少照"Posse"留 46，名字更长（Posse Dev）时按实际宽度。名字不变，按字号记下量过的宽度。
 func appNameWidth() float32 {
-	c := ui.Current()
 	key := [2]float32{fsBody, float32(fwBold)}
 	w, ok := appNameWidths[key]
 	if !ok {
-		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-		w, _ = c.MeasureText(0, ui.Span{Text: appName(), Style: style.Of(style.FontSize(fsBody), style.FontWeight(style.Weight(fwBold)))})
+		w, _ = measureSpans(0, ui.Span{Text: appName(), Style: style.Of(style.FontSize(fsBody), style.FontWeight(style.Weight(fwBold)))})
 		appNameWidths[key] = w
 	}
 	return max(sz(46), w)
@@ -809,33 +1076,68 @@ func (a *app) barInset() float32 {
 	if a.hasContextSidebar() {
 		lead += appNameGap + buttonBox()
 	}
-	chromeRight := c.TitleBar().Left + titleGap + lead
+	chromeRight := c.TitleBar().Get().Left + titleGap + lead
 	return max(0, chromeRight-(navigationWidth()+a.sidebarSlotW))
 }
 
 // sidebarGrip 是侧栏右边缘的拖动条，松手才写 ui.json。
 func (a *app) sidebarGrip() {
-	// TODO(mygo 1.0): .Left(navigationWidth() + a.sidebarWidth() - 2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	grip := ui.Box().Key("sidebar-grip").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(navigationWidth()+a.sidebarWidth()-2), style.Width(6), style.Cursor(style.CursorResizeEW))
-	// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
-	if dx, _, held := grip.Dragged(); held {
-		a.state.SidebarWidth = min(max(a.sidebarWidth()+dx, sidebarMin()), sidebarMax())
-		a.resizingSide = true
-	} else if a.resizingSide {
-		a.resizingSide = false
-		a.saveState()
-	}
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if grip.Hovered() || a.resizingSide {
-		accent := style.Palette.Accent
-		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-			pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
-		})
-	}
+	grip := ui.Box().Key("sidebar-grip").Style(
+		style.Position(style.Absolute),
+		style.Top(0),
+		style.Bottom(0),
+		style.Left(func() float32 {
+			a.sigs.track()
+			return navigationWidth() + a.sidebarWidth() - 2
+		}),
+		style.Width(6),
+		style.Cursor(style.CursorResizeEW),
+	)
+	hovered := ui.NewSignal(false)
+	var grabX, startW float32
+	grip.OnHover(func(in bool) {
+		hovered.Set(in)
+		grip.Repaint()
+	})
+	grip.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			a.resizingSide = true
+			grabX = ev.Window.X
+			startW = a.sidebarWidth()
+			grip.Repaint()
+		case ui.PointerMove:
+			if !a.resizingSide {
+				return
+			}
+			next := min(max(startW+(ev.Window.X-grabX), sidebarMin()), sidebarMax())
+			if next != a.state.SidebarWidth {
+				a.state.SidebarWidth = next
+				a.markDirty()
+			}
+		case ui.PointerRelease:
+			if a.resizingSide {
+				a.resizingSide = false
+				a.saveState()
+				grip.Repaint()
+				a.markDirty()
+			}
+		}
+	})
+	accent := style.Palette.Accent
+	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if !hovered.Peek() && !a.resizingSide {
+			return
+		}
+		pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
+	})
 }
 
 // titleHeight 是顶栏高度：隐藏标题栏后，红绿灯按钮叠在侧栏顶部。
-func titleHeight() float32 { c := ui.Current(); return max(c.TitleBar().Height, 40) }
+func titleHeight() float32 { c := ui.Current(); return max(c.TitleBar().Get().Height, 40) }
 
 // --- 侧栏
 
@@ -847,13 +1149,10 @@ func (a *app) sidebarWithOpacity(opacity float32) {
 	c := ui.Current()
 	t := c.Theme()
 	// 顶栏只负责铺底色、画底线和拖窗口；应用名和侧栏开关由顶部浮层统一连续定位。
-	// TODO(mygo 1.0): .Height(titleHeight()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Align(style.Center), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).DragWindow()
 
 	body := ui.Column().Style(style.Grow(1), style.MinHeight(0))
 	if opacity < 1 {
-		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 		body.Style(ui.LiveOpacity(opacity))
 	}
 	body.Children(func() {
@@ -910,32 +1209,30 @@ func (a *app) sidebarWithOpacity(opacity float32) {
 
 // 侧栏列表共用焦点路由，方向键只在当前列表的可见行之间移动。
 func (a *app) sidebarKeys(nav ui.Element) {
-	if n := len(a.navOrder); n > 0 {
-		i, to := a.navCur, -1
-		// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-		switch {
-		case nav.Shortcut(0, ui.KeyDown):
-			to = min(i+1, n-1)
-		case nav.Shortcut(0, ui.KeyUp):
-			to = max(i-1, 0)
+	step := func(delta int) {
+		n := len(a.navOrder)
+		if n == 0 {
+			return
 		}
-		if to >= 0 {
-			if a.navOrder[to].ws == taskBoardID {
-				a.showScheduleHome()
-			}
-			a.selected = a.navOrder[to].ws
-			if term := a.navOrder[to].term; term != "" {
-				if _, ti := a.findTerminal(term); ti != nil && ti.Parked {
-					a.previewParked(a.selected, *ti)
-				} else {
-					a.clearParkedPreview()
-					a.activeTerm[a.selected] = term
-				}
+		to := min(max(a.navCur+delta, 0), n-1)
+		if a.navOrder[to].ws == taskBoardID {
+			a.showScheduleHome()
+		}
+		a.selected = a.navOrder[to].ws
+		if term := a.navOrder[to].term; term != "" {
+			if _, ti := a.findTerminal(term); ti != nil && ti.Parked {
+				a.previewParked(a.selected, *ti)
 			} else {
 				a.clearParkedPreview()
+				a.activeTerm[a.selected] = term
 			}
+		} else {
+			a.clearParkedPreview()
 		}
+		a.markDirty()
 	}
+	nav.OnShortcut(0, ui.KeyDown, func() { step(1) })
+	nav.OnShortcut(0, ui.KeyUp, func() { step(-1) })
 }
 
 func (a *app) sectionOpenPtr(id string) *bool {
@@ -1005,13 +1302,10 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 		a.setSectionOpen(p.ID, true)
 	}
 	group := ui.Column().Key(p.ID).Style(style.Gap(2), style.NoShrink(true))
-	// 展开收起时子项的高度跟着动画伸缩（箭头同时转），收起动画走完才不画
-	target := float32(0)
+	shown := float32(0)
 	if *open {
-		target = 1
+		shown = 1
 	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-	shown := group.AnimateTo("open", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 	group.Children(func() {
 		if !nested {
 			sessions := sidebarSessions(head.Terminals)
@@ -1019,19 +1313,26 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 			var toggle func()
 			if len(sessions) > 0 {
 				toggle = func() {
-					before := *open
-					navDisclosure(open, L().SidebarShowSessions(len(sessions)), L().SidebarHideSessions(len(sessions)))
-					if *open != before {
+					a.navDisclosureOn(open, L().SidebarShowSessions(len(sessions)), L().SidebarHideSessions(len(sessions)), func(next bool) {
 						discToggled = true
-						a.setSectionOpen(p.ID, *open)
-					}
+						afterUI(0, func() { discToggled = false })
+						a.setSectionOpen(p.ID, next)
+						a.markDirty()
+					})
 				}
 			}
 			// 单击项目行就展开；已经选中并展开时再单击收起（当前看群聊 Tab 时点项目行切回工作区，不误折叠）
 			wasSelected := a.selected == head.ID && a.activeDiscKey() == ""
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if row := a.sidebarItem(head, p.Name, false, !*open, toggle); row.Clicked() && !discToggled && len(sessions) > 0 {
-				a.setSectionOpen(p.ID, !*open || !wasSelected)
+			row := a.sidebarItem(head, p.Name, false, !*open, toggle)
+			if len(sessions) > 0 {
+				row.OnClick(func() {
+					if discToggled {
+						discToggled = false
+						return
+					}
+					a.setSectionOpen(p.ID, !*open || !wasSelected)
+					a.markDirty()
+				})
 			}
 			collapsible(shown, func() { a.workspaceSessionRows(head, sessions, nil) })
 			return
@@ -1051,11 +1352,9 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 				}
 			})
 			if len(links.order) > 0 {
-				h := links.handle("list:" + p.ID)
-				// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
-				list.Bind(h)
+				links.bind("list:"+p.ID, list)
 				color := colors(c.Theme()).guide
-				list.DrawOver(func(p *ui.Painter, r ui.Rect) { links.draw(p, r, *h, color) })
+				list.DrawOver(func(p *ui.Painter, r ui.Rect) { links.draw(p, r, list, color) })
 			}
 		})
 	})
@@ -1075,9 +1374,7 @@ func collapsible(shown float32, fn func()) {
 		inner.Children(fn)
 	})
 	if shown < 0.999 {
-		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		wrap.Height(inner.Bounds().H * shown).Style(ui.LiveOpacity(shown))
+		wrap.Style(style.Height(inner.Bounds().H*shown), ui.LiveOpacity(shown))
 	}
 }
 
@@ -1087,7 +1384,6 @@ const navIndent = 24
 // statusSlot 是会话行左边的状态槽，占一层缩进的宽度。状态图形对着上一层行首图标的中线，
 // 图标调到最大时放不下，就贴着槽的右边。
 func statusSlot(glyph func()) ui.Element {
-	// TODO(mygo 1.0): .Padding(statusSlotLeft()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Row().Style(style.Width(navIndent), style.Padding(0, 0, 0, statusSlotLeft()), style.Align(style.Center), style.NoShrink(true)).Children(glyph)
 }
 
@@ -1122,12 +1418,12 @@ func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) 
 		if !*open {
 			summaryTrailing(running, status)
 		}
-		before := *open
-		navDisclosure(open, L().SidebarShowWorkspaces(len(ws)), L().SidebarHideWorkspaces(len(ws)))
-		if *open != before {
+		a.navDisclosureOn(open, L().SidebarShowWorkspaces(len(ws)), L().SidebarHideWorkspaces(len(ws)), func(next bool) {
 			discToggled = true
-			a.setSectionOpen(p.ID, *open)
-		}
+			afterUI(0, func() { discToggled = false })
+			a.setSectionOpen(p.ID, next)
+			a.markDirty()
+		})
 	}
 	icon := func() { a.projectGlyph(p.ID, a.projIcons[p.ID], a.projectDefaultIcon(p.ID)) }
 	sub := shortPath(ws[0].Path)
@@ -1135,13 +1431,16 @@ func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) 
 		sub = ""
 	}
 	row := a.navRowAt("head", false, icon, a.projectTitle(L(), p), sub, "", trailing)
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	if row.Clicked() && !discToggled {
+	row.OnClick(func() {
+		if discToggled {
+			discToggled = false
+			return
+		}
 		a.setSectionOpen(p.ID, !*open)
-	}
+		a.markDirty()
+	})
 	if reveal && a.revealSel && a.keepCollapsedOnReveal() && !*open {
-		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
-		row.ScrollIntoView()
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		a.revealSel, a.revealKeepWS = false, ""
 	}
 	if a.isChat(ws[0].ID) {
@@ -1156,8 +1455,12 @@ func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) 
 // 才和顶栏、底栏的图标在一条线上。
 func navDisclosure(open *bool, expand, collapse string) {
 	shift := navEnd + navPad + miniBox()/2 - sideIconCenter()
-	// TODO(mygo 1.0): .Margin(-shift) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	disclosure(open, expand, collapse).Style(style.Margin(0, -shift, 0, 0))
+}
+
+func (a *app) navDisclosureOn(open *bool, expand, collapse string, onToggle func(bool)) {
+	shift := navEnd + navPad + miniBox()/2 - sideIconCenter()
+	disclosureOn(open, expand, collapse, onToggle).Style(style.Margin(0, -shift, 0, 0))
 }
 
 // sideIconCenter 是侧栏右边一列图标的中线离侧栏右边缘的距离：顶栏的侧栏开关、底栏的齿轮（iconBarPad 让图标离边 trafficLightX），
@@ -1166,33 +1469,42 @@ func sideIconCenter() float32 { return trafficLightX + iconSize/2 }
 
 // disclosure 是展开箭头，展开时转向下；expand、collapse 是收起和展开时的说明（"展开…""收起…"）。
 func disclosure(open *bool, expand, collapse string) ui.Element {
+	return disclosureOn(open, expand, collapse, nil)
+}
+
+func disclosureOn(open *bool, expand, collapse string, onToggle func(bool)) ui.Element {
 	label := expand
 	if *open {
 		label = collapse
 	}
-
-	b := ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Label(label).Tooltip(label)
-	bg, fg := style.Transparent, style.Palette.TextMuted
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg, fg = style.Palette.SurfaceHover, style.Palette.Text
+	turn := float32(0)
+	if *open {
+		turn = 90
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.Box().Style(
+		style.Width(miniBox()),
+		style.Height(miniBox()),
+		style.Radius(rSmall),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Background(style.Transparent),
+		style.TextColor(style.Palette.TextMuted),
+		style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)),
+		hoverColorTransition,
+	).Label(label).Tooltip(label)
 	b.Children(func() {
-		turn := float32(0)
-		if *open {
-			turn = 90
-		}
-		chev := ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(fg))
-		// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-		// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.NewAnimated) or animate the element's style with ui.Animate(…) (see docs/ui/migration.md#animation)
-		chev.Rotate(chev.AnimateWith("turn", turn, 150*time.Millisecond, ui.EaseOut))
+		ui.Icon(iconChevron).Style(
+			style.FontSize(fsSmall),
+			style.Rotate(turn),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
+		)
 	})
-	// TODO(mygo 1.0): this handler changes *open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	b.OnClick(func() {
 		*open = !*open
+		if onToggle != nil {
+			onToggle(*open)
+		}
 	})
 	return b
 }
@@ -1322,10 +1634,10 @@ func (a *app) sidebarItem(w workspace, label string, nested, collapsed bool, ext
 	item := a.navRowAt(w.ID, selected, icon, label, sub, branch, trailing)
 	item.OnClick(func() {
 		a.focusWorkspaceSurface(&w)
+		a.markDirty()
 	})
 	if a.revealSel && selected {
-		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
-		item.ScrollIntoView()
+		item.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		a.revealSel, a.revealKeepWS = false, ""
 	}
 	if a.isChat(w.ID) {
@@ -1467,7 +1779,6 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 		}
 	}
 	var trailing func()
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if status == agent.StatusWaiting || status == statusUnread || folded {
 		trailing = func() {
 			switch status {
@@ -1540,7 +1851,6 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 			}
 		})
 		var content ui.Element
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if renamingParked {
 			content = ui.Row().Key(term.ID).Style(style.Height(sz(32)), style.Padding(0, navPad), style.Gap(8), style.Radius(rControl), style.Grow(1), style.Shrink(1), style.Basis(0), style.Align(style.Center), style.BorderWidth(focusRing), style.BorderColor(style.Palette.
 				Focus)).Children(func() {
@@ -1551,9 +1861,7 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 			content = a.navRowSizedMuted(term.ID, false, icon, detail, fsSmall, where, "", trailing, term.Parked).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.Background(style.Transparent)).Role(ui.RoleNone)
 		}
 		if shadow {
-			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 			slot.Style(ui.LiveOpacity(shadowDim))
-			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
 			content.Style(ui.LiveOpacity(shadowDim))
 		}
 	})
@@ -1566,24 +1874,27 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 			a.reorderableTab(row, ws, term.ID, -1)
 		}
 	}
-	if row.Clicked() && !renamingParked {
-		if term.Parked {
-			a.previewParked(w.ID, term)
-		} else {
-			a.clearParkedPreview()
-			viewing := a.selected == w.ID && a.activeTerm[w.ID] == term.ID
-			if open != nil {
-				*open = !*open || !viewing
+	if !renamingParked {
+		row.OnClick(func() {
+			if term.Parked {
+				a.previewParked(w.ID, term)
+			} else {
+				a.clearParkedPreview()
+				viewing := a.selected == w.ID && a.activeTerm[w.ID] == term.ID
+				if open != nil {
+					*open = !*open || !viewing
+				}
+				a.selected = w.ID
+				a.selectKey(&w, term.ID, true)
+				if shadow {
+					a.revealSel = true
+				}
 			}
-			a.selected = w.ID
-			a.selectKey(&w, term.ID, true)
-			if shadow {
-				a.revealSel = true
-			}
-		}
+			a.markDirty()
+		})
 	}
 	if a.revealSel && selected {
-		row.ScrollIntoView()
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		a.revealSel, a.revealKeepWS = false, ""
 	}
 	contextMenu(row, func(m *popMenu) {
@@ -1711,25 +2022,40 @@ type projectDrag struct{ id string }
 // reorderable 让侧栏里代表项目 id 的行（单行项目或整个分组）可以拖动排序：
 // 按住拖到另一个项目上，占到它的位置；拖动中原处变淡，目标上画一道强调色的线表示落点。
 func (a *app) reorderable(e ui.Element, id string) {
-	c := ui.Current()
 	serverOrder := a.useServerProjectOrder()
 	if (serverOrder || a.remoteHost()) && !a.request().canWrite() {
 		return
 	}
 	e.Drag(projectDrag{id})
-	// TODO(mygo 1.0): Dragging() is gone: use .OnDragging(func(bool) { … })
-	if e.Dragging() {
-		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-		e.Style(ui.LiveOpacity(0.4))
-	}
-	// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if d, over := ui.DragOver[projectDrag](e); over && d.id != id {
-		dropMark(e, projectIndex(a.projects, d.id) < projectIndex(a.projects, id), false)
-	}
-	// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if d, ok := ui.Drop[projectDrag](e); ok && d.id != id {
+	dragging := ui.NewSignal(false)
+	e.OnDragging(func(on bool) {
+		dragging.Set(on)
+	})
+	e.Style(style.Opacity(func() float32 {
+		if dragging.Get() {
+			return 0.4
+		}
+		return 1
+	}))
+	overSide := ui.NewSignal(0) // 0=无，-1=前，1=后
+	e.OnDragOver(func(d projectDrag, over bool) {
+		if over && d.id != id {
+			if projectIndex(a.projects, d.id) < projectIndex(a.projects, id) {
+				overSide.Set(1)
+			} else {
+				overSide.Set(-1)
+			}
+		} else {
+			overSide.Set(0)
+		}
+		e.Repaint()
+	})
+	dropMarkLive(e, overSide, false)
+	e.OnDrop(func(d projectDrag, _ ui.Point) {
+		overSide.Set(0)
+		if d.id == id {
+			return
+		}
 		order := moveProject(a.projects, d.id, id)
 		sortProjects(a.projects, order)
 		if serverOrder {
@@ -1738,9 +2064,8 @@ func (a *app) reorderable(e ui.Element, id string) {
 			a.state.ProjectOrder = order
 			a.saveState()
 		}
-		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-		c.AnimationFrame() // 这一帧已经按旧顺序画了，再画一帧
-	}
+		a.markDirty()
+	})
 }
 
 // tabDrag 是拖动中的标签：标签栏的终端、文件，或侧栏的会话（key 是终端 ID 或 docKey），只能落在同一个工作区里。
@@ -1750,37 +2075,52 @@ type tabDrag struct{ ws, key string }
 // 拖到同类的标签上排序，终端的顺序标签栏和侧栏共用（ui.json 的 termOrder），文件的随打开的文件存；
 // 落在别的格的标签上还移进那一格。样子和拖项目一样，标签栏里的落点画成竖线。
 func (a *app) reorderableTab(e ui.Element, w *workspace, key string, col int) {
-	c := ui.Current()
 	e.Drag(tabDrag{w.ID, key})
-	// TODO(mygo 1.0): Dragging() is gone: use .OnDragging(func(bool) { … })
-	if e.Dragging() {
-		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-		e.Style(ui.LiveOpacity(0.4))
-	}
+	dragging := ui.NewSignal(false)
+	e.OnDragging(func(on bool) {
+		dragging.Set(on)
+	})
+	e.Style(style.Opacity(func() float32 {
+		if dragging.Get() {
+			return 0.4
+		}
+		return 1
+	}))
 	index := func(k string) int { return slices.Index(a.tabKeys(w), k) }
 	same := func(k string) bool { return isDocKey(k) == isDocKey(key) }
-	moves := func(k string) bool { return col >= 0 && a.colOf(k) != col && a.cols[col].id != "" }
-	// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if g, over := ui.DragOver[tabDrag](e); over && g.ws == w.ID && g.key != key && (same(g.key) || moves(g.key)) {
-		if same(g.key) {
-			dropMark(e, index(g.key) < index(key), col >= 0)
+	moves := func(k string) bool { return col >= 0 && col < len(a.cols) && a.colOf(k) != col && a.cols[col].id != "" }
+	overSide := ui.NewSignal(0)
+	overAcross := col >= 0
+	e.OnDragOver(func(g tabDrag, over bool) {
+		if over && g.ws == w.ID && g.key != key && (same(g.key) || moves(g.key)) {
+			if same(g.key) {
+				if index(g.key) < index(key) {
+					overSide.Set(1)
+				} else {
+					overSide.Set(-1)
+				}
+			} else {
+				overSide.Set(1)
+			}
 		} else {
-			dropMark(e, true, true)
+			overSide.Set(0)
 		}
-	}
-	// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if g, ok := ui.Drop[tabDrag](e); ok && g.ws == w.ID && g.key != key {
+		e.Repaint()
+	})
+	dropMarkLive(e, overSide, overAcross)
+	e.OnDrop(func(g tabDrag, _ ui.Point) {
+		overSide.Set(0)
+		if g.ws != w.ID || g.key == key {
+			return
+		}
 		if same(g.key) {
 			a.reorderTabs(w, g.key, key)
 		}
 		if moves(g.key) {
 			a.moveTab(w, g.key, col, sideIn)
 		}
-		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-		c.AnimationFrame() // 这一帧已经按旧顺序画了，再画一帧
-	}
+		a.markDirty()
+	})
 }
 
 // reorderTabs 把标签 from 挪到同类的标签 to 的位置（往后拖落在它后面，往前拖落在它前面）。
@@ -1831,11 +2171,36 @@ func dropMark(e ui.Element, after, across bool) {
 	})
 }
 
+func dropMarkLive(e ui.Element, side *ui.Signal[int], across bool) {
+	accent := style.Palette.Accent
+	e.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		v := side.Peek()
+		if v == 0 {
+			return
+		}
+		after := v > 0
+		if across {
+			x := r.X
+			if after {
+				x = r.X + r.W - dropMarkWidth
+			}
+			p.Fill(ui.Rect{X: x, Y: r.Y + 4, W: dropMarkWidth, H: r.H - 8}, accent, full(dropMarkWidth))
+			return
+		}
+		y := r.Y
+		if after {
+			y = r.Y + r.H - dropMarkWidth
+		}
+		p.Fill(ui.Rect{X: r.X + 8, Y: y, W: r.W - 16, H: dropMarkWidth}, accent, full(dropMarkWidth))
+	})
+}
+
 // navTile 的接收方是模块所属主机，隐藏主机的选中项不能点亮当前导航。
 func (a *app) navTile(id string, icon *ui.SVG, label string, badge func()) ui.Element {
 	tile := navigationButton(id, icon, a.moduleLabel(id, label), a.displayed() == a && a.selected == id, badge)
 	tile.OnClick(func() {
 		a.openBoard(id)
+		a.markDirty()
 	})
 	return tile
 }
@@ -1868,8 +2233,7 @@ func (a *app) navRowSizedMuted(key string, selected bool, icon func(), label str
 			// 选中只靠底色区分，文字不加粗；休眠项用次要色
 			txt := ui.Text(label).Style(style.FontSize(size), style.SingleLine(true))
 			if muted {
-				// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-				txt.TextColor(style.Palette.TextMuted)
+				txt.Style(style.TextColor(style.Palette.TextMuted))
 			}
 			// 分支独占一行，路径在它下面
 			if branch != "" {
@@ -1883,7 +2247,6 @@ func (a *app) navRowSizedMuted(key string, selected bool, icon func(), label str
 			}
 		})
 		// 行尾的数字、状态和箭头在整行里上下居中，两行的工作区也一样
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if trailing != nil {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(trailing)
 		}
@@ -1897,7 +2260,10 @@ func (a *app) staleBar() {
 		return
 	}
 	// 收起只在这次窗口里有效：不重开，桌面、文稿里的项目一直读不了文件，底栏留圆点提醒
-	hide := func() { a.staleHidden = true }
+	hide := func() {
+		a.staleHidden = true
+		a.markDirty()
+	}
 	m := L()
 	sideNotice(false, m.SidebarUpdatedTitle(), m.SidebarUpdatedBody(), hide, func() {
 		pressable(accentButton(m.SidebarReopenWindow())).OnClick(func() {
@@ -1920,7 +2286,6 @@ func sideNotice(danger bool, title, body string, onClose func(), actions func())
 	if danger {
 		bg, icon, tone = soft(t, style.Palette.Danger), iconInfo, style.Palette.Danger
 	}
-	// TODO(mygo 1.0): .Background(bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Style(style.Margin(0, 12, 8, 12), style.Padding(12, 8, 12, 12), style.Gap(8), style.Radius(rCard), style.Background(bg)).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(align)).Children(func() {
 			ui.Icon(icon).Style(style.FontSize(smallIcon()), style.TextColor(tone), style.NoShrink(true))
@@ -1973,25 +2338,30 @@ func (a *app) errorBar() {
 	sideNotice(true, "", a.err, func() {
 		a.dismissedErr = a.err
 		a.err = ""
+		a.markDirty()
 	}, nil)
 }
 
 // staleDot 是收起重开提示后留在齿轮旁的圆点，点了把提示卡放回来。
 func (a *app) staleDot() {
 	label := L().SidebarUpdatedDot()
-	b := ui.Box().Style(style.Width(buttonBox()), style.Height(buttonBox()), style.Radius(buttonBox()/4), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Label(label).Tooltip(label)
-	bg := style.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg = style.Palette.SurfaceHover
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	b.Background(bg).Children(func() {
+	b := ui.Box().Style(
+		style.Width(buttonBox()),
+		style.Height(buttonBox()),
+		style.Radius(buttonBox()/4),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		hoverColorTransition,
+	).Label(label).Tooltip(label)
+	b.Children(func() {
 		ui.Box().Style(style.Width(sz(7)), style.Height(sz(7)), style.Radius(sz(7)/2), style.Background(style.Palette.Accent))
 	})
-	// TODO(mygo 1.0): this handler changes a.staleHidden, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	b.OnClick(func() {
 		a.staleHidden = false
+		a.markDirty()
 	})
 }
 
@@ -2091,14 +2461,14 @@ func workingStar(size float32, color style.Color) ui.Element {
 		glyph := starFrames[int(now/starFrame)%len(starFrames)]
 		p.RepaintAfter(starFrame - now%starFrame)
 		fs := size * 1.15
-		// TODO(mygo 1.0): MeasureText is gone: lay the text out with ui.ShapeText (p.ShapeText in a Draw), or its spans with ui.ShapeRichText, and read its Width and Height
-		w, h := p.MeasureText(0, ui.Span{Text: glyph, Style: style.FontSize(fs)})
+		l := p.ShapeText(glyph, style.FontSize(fs), 0)
+		w, h := l.Width, l.Height
 		// 按行框居中时星号的墨迹偏下约八分之一字号（实测），往上挪回来；"·" 本来就在中间
 		lift := size * 0.125
 		if glyph == "·" {
 			lift = size * 0.02
 		}
-		p.Text(r.X+(r.W-w)/2, r.Y+(r.H-h)/2-lift, glyph, fs, color)
+		p.Text(l, r.X+(r.W-w)/2, r.Y+(r.H-h)/2-lift, color)
 	})
 }
 
@@ -2315,83 +2685,132 @@ func statusText(m locales.Messages, status string) string {
 
 // --- 主区域
 
-func (a *app) main(w *workspace, cur *terminalInfo) {
+func (a *app) mainEmpty(w *workspace) {
 	_, _, canvasBg := chromeColors(a.windowOwner().state.ThemeMaterial)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if w == nil {
-		if a.selected == chatVirtualID && a.loaded && a.request().canWrite() && a.chatPath() != "" {
-			vw := workspace{ID: chatVirtualID, Kind: "main", Path: a.chatPath()}
-			a.band(func() {})
-			// TODO(mygo 1.0): .Background(canvasBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(canvasBg)).Children(func() {
-				a.emptyWorkspace(&vw)
-			})
-			return
-		}
+	if a.selected == chatVirtualID && a.loaded && a.request().canWrite() && a.chatPath() != "" {
+		vw := workspace{ID: chatVirtualID, Kind: "main", Path: a.chatPath()}
 		a.band(func() {})
-		// TODO(mygo 1.0): .Background(canvasBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(canvasBg)).Children(func() {
-			if a.loaded && len(a.projects) == 0 {
-				a.firstRun()
-			}
+			a.emptyWorkspace(&vw)
 		})
 		return
 	}
-	a.overPanelButton = false
-	a.markRead(cur)
-	// 目录不在了就不读：每一下都失败
-	if !w.Missing {
-		if a.filesShown(w) {
-			a.filesTick(w)
-		} else {
-			a.pollReposBackground(w)
+	a.band(func() {})
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(canvasBg)).Children(func() {
+		if a.loaded && len(a.projects) == 0 {
+			a.firstRun()
 		}
-	}
-	// 文件栏停靠在最右边，按弹簧进度连续缩宽并带动主区域平滑让位；
-	// 动画期间终端冻结 PTY 尺寸，落定后一次性提交，避免反复按新列数重排。
-	row := ui.Row().Style(style.Grow(1), style.Align(style.Stretch))
-	open := float32(0)
-	if a.filesPanelOpen() {
-		open = 1
-	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-	rawFiles := row.AnimateTo("files-panel", open, panelSlideAnim)
-	filesProgress := panelSlideProgress(rawFiles)
-	a.filesPanelShown = filesProgress
-	// TODO(mygo 1.0): animations keyed on an element are gone: Jump, Velocity and Settled are methods of the *ui.Animated made once (see docs/ui/migration.md#animation)
-	a.filesPanelAnimating = !row.Settled("files-panel")
-	filesFullW := a.filesPanelWidth() + 1
-	a.filesPanelSlotW = panelSlotWidth(filesFullW, filesProgress)
-	row.Children(func() {
-		// Basis(0)+Clip：标签多到放不下时左边自己裁掉，不把文件栏挤出窗口
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).Children(func() { a.mainColumn(w, cur) })
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if a.filesPanelOpen() || a.filesPanelSlotW > 0 {
-			// 外槽不铺背景，由内层 filesPanel 单层绘制 bandBg，避免玻璃材质双层叠加。
-			// TODO(mygo 1.0): .Width(a.filesPanelSlotW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(style.Width(a.filesPanelSlotW), style.NoShrink(true), style.Overflow(style.Clip)).Children(func() {
-				// TODO(mygo 1.0): .Width(filesFullW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Width(filesFullW), style.Align(style.Stretch)).Children(func() {
-					vline()
-					a.filesPanel(w, filesProgress)
-				})
-			})
-		}
-		// 开关始终固定在工作区右上角（底下让出底线），收起与展开全程不跳位也不闪现
-		// TODO(mygo 1.0): .Right(iconBarPad()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Right(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Height(titleHeight()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Right(iconBarPad()), style.Height(titleHeight()), style.Padding(0, 0, hairline, 0), style.Align(style.Center)).Children(func() {
-			a.filesPanelButton(w)
-		})
 	})
 }
 
-// mainColumn 是主区域里文件栏左边的部分：标签栏和终端（或编辑器），浮层面板也浮在这里面。
-func (a *app) mainColumn(w *workspace, cur *terminalInfo) {
-	// 各格自带标签栏，贴着顶边的那几格的标签栏在标题栏的位置；浮层盖在标签栏下面
-	ui.Column().Key("main-area").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-		a.columnsView(w)
-		a.mainBody(w, cur)
+func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAnim *ui.Animated, syncSlotState func() (float32, float32)) {
+	w := a.workspace(a.selected)
+	if w == nil {
+		a.mainEmpty(nil)
+		return
+	}
+	wsID := w.ID
+	// 目录不在了就不读：每一下都失败；在脏刷新时同步未读与仓库轮询。
+	syncWorkspace := func() *workspace {
+		ensureSynced()
+		curW := a.workspace(wsID)
+		if curW == nil {
+			return nil
+		}
+		a.overPanelButton = false
+		a.markRead(a.currentTerminal(curW))
+		if !curW.Missing {
+			if a.filesShown(curW) {
+				a.filesTick(curW)
+			} else {
+				a.pollReposBackground(curW)
+			}
+		}
+		return curW
+	}
+	syncWorkspace()
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		syncWorkspace()
+	})
+
+	// 文件栏停靠在最右边，按弹簧进度连续缩宽并带动主区域平滑让位；
+	// 动画期间终端冻结 PTY 尺寸，落定后一次性提交，避免反复按新列数重排。
+	row := ui.Row().Style(style.Grow(1), style.Align(style.Stretch))
+	row.Children(func() {
+		// Basis(0)+Clip：标签多到放不下时左边自己裁掉，不把文件栏挤出窗口
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).Children(func() {
+			ui.Column().Key("main-area").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				a.columnsView(w)
+				a.reactive(func() {
+					ensureSynced()
+					curW := a.workspace(wsID)
+					if curW == nil {
+						return
+					}
+					a.mainBody(curW, a.currentTerminal(curW), panelAnim)
+					// 图片面板这一拍没画（收起了、换到别的页面或普通终端）就放掉位图
+					if !a.imagesDrawn && a.images.term != "" {
+						a.closeImages()
+					}
+				})
+			})
+		})
+		ui.Show(func() bool {
+			ensureSynced()
+			syncSlotState()
+			return a.filesPanelOpen() || a.filesPanelSlotW > 0
+		}, func() {
+			// 外槽不铺背景，由内层 filesPanel 单层绘制 bandBg，避免玻璃材质双层叠加。
+			ui.Box().Style(
+				style.Width(func() float32 {
+					ensureSynced()
+					syncSlotState()
+					return a.filesPanelSlotW
+				}),
+				style.NoShrink(true),
+				style.Overflow(style.Clip),
+			).Children(func() {
+				ui.Row().Style(
+					style.Position(style.Absolute),
+					style.Top(0),
+					style.Bottom(0),
+					style.Left(0),
+					style.Width(func() float32 {
+						ensureSynced()
+						return a.filesPanelWidth() + 1
+					}),
+					style.Align(style.Stretch),
+				).Children(func() {
+					vline()
+					a.reactive(func() {
+						ensureSynced()
+						_, filesProgress := syncSlotState()
+						if curW := a.workspace(wsID); curW != nil {
+							a.filesPanel(curW, filesProgress)
+						}
+					})
+				})
+			})
+		})
+		// 开关始终固定在工作区右上角（底下让出底线），收起与展开全程不跳位也不闪现
+		ui.Row().Style(
+			style.Position(style.Absolute),
+			style.Top(0),
+			style.Right(func() float32 {
+				ensureSynced()
+				return iconBarPad()
+			}),
+			style.Height(func() float32 { return titleHeight() }),
+			style.Padding(0, 0, hairline, 0),
+			style.Align(style.Center),
+		).Children(func() {
+			a.reactive(func() {
+				ensureSynced()
+				if curW := a.workspace(wsID); curW != nil {
+					a.filesPanelButton(curW)
+				}
+			})
+		})
 	})
 }
 
@@ -2400,7 +2819,6 @@ func (a *app) newTerminalButton(w *workspace, i int) {
 	if !a.request().canWrite() {
 		return
 	}
-	// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
 	menuButton(iconButton(iconPlus, L().TabNewTerminal()), func(m *popMenu) {
 		a.addAgentMenuItems(m, *w, i, true, true, false)
 		if m.Item(L().WebTabName()).Icon(iconGlobe).Keys(a.keyText("newWeb")).Chosen() {
@@ -2408,6 +2826,7 @@ func (a *app) newTerminalButton(w *workspace, i int) {
 				a.focusColumn(w, i, false)
 			}
 			a.openNewWeb(w)
+			a.markDirty()
 		}
 	})
 }
@@ -2419,22 +2838,19 @@ func (a *app) tabBarButtons(w *workspace) {
 		a.branchButton(w)
 	}
 	if a.state.GitInTabBar && a.gitBranch(w) != "" {
-		// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
 		b := iconButton(iconGitLog, a.withKey(L().GitLogTitle(), "gitLog"))
 		if a.logPanelOpen() {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			b.Background(colors(c.Theme()).tint)
+			b.Style(style.Background(colors(c.Theme()).tint))
 		}
 		b.OnClick(func() {
 			a.toggleLogPanel(w)
+			a.markDirty()
 		})
 		a.changesButton(w)
 	}
 	// 图片、技能与工具、命令速查跟着会话走，放在终端右上角（sessionButtons）；历史按项目，在文件栏里
 	// 文件栏开关始终浮在工作区右上角（见 main），这里按文件栏当前槽宽连续互补留位，避免按钮跳动。
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if reserve := max(0, buttonBox()-a.filesPanelSlotW); reserve > 0 {
-		// TODO(mygo 1.0): .Width(reserve) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(style.Width(reserve), style.NoShrink(true))
 	}
 }
@@ -2463,23 +2879,27 @@ func (a *app) sessionButtons(cur *terminalInfo, rightmost bool) {
 	toggle := func() {
 		a.state.SessionButtonsHidden = !a.state.SessionButtonsHidden
 		a.saveState()
+		a.markDirty()
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if a.state.SessionButtonsHidden {
 		label := L().TabShowSessionButtons()
-		h := ui.Box().Key("session-handle").Style(style.Position(style.Absolute), style.Top(10), style.Right(-4), style.Width(16), style.Height(34), style.Radius(rRow), style.Align(style.Center), style.Justify(style.Center), style.Background(style.Palette.
-			Surface)).Label(label).Tooltip(label)
-		fg := style.Palette.TextMuted
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if h.Hovered() {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			h.Background(style.Palette.SurfaceHover)
-			fg = style.Palette.Text
-		}
+		h := ui.Box().Key("session-handle").Style(
+			style.Position(style.Absolute),
+			style.Top(10),
+			style.Right(-4),
+			style.Width(16),
+			style.Height(34),
+			style.Radius(rRow),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Background(style.Palette.Surface),
+			style.TextColor(style.Palette.TextMuted),
+			style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)),
+			hoverColorTransition,
+		).Label(label).Tooltip(label)
 		h.Children(func() {
 			// 箭头朝左，指向要展开的方向；往左挪一点，避开伸到边外的那部分
-			// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(fg), style.Margin(0, 4, 0, 0)).Rotate(180)
+			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.Margin(0, 4, 0, 0), style.Rotate(180))
 		})
 		h.OnClick(func() {
 			toggle()
@@ -2490,35 +2910,44 @@ func (a *app) sessionButtons(cur *terminalInfo, rightmost bool) {
 	if rightmost && a.panelShown > 0 {
 		right += a.panelShown * (panelWidth + sessionColGap)
 	}
-	col := ui.Column().Key("session-buttons").Style(style.Position(style.Absolute), style.Top(8), style.Right(right), style.Gap(2), style.Padding(sessionColPad), style.Radius(rControl), style.Background(style.Palette.Surface)) // 不透明：挡住底下的终端文字，不描边也和终端分得开
-	// 鼠标不在上面、也没打开它的面板时变淡，底下的字透得出来
 	ours := a.state.RightPanel == panelImages || a.state.RightPanel == panelUsage || a.state.RightPanel == panelCheat
-	opacity := float32(0.5)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if col.Hovered() || ours {
-		opacity = 1
-	}
-	// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-	col.Style(ui.LiveOpacity(col.AnimateTo("fade", opacity, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut})))
+	hovered := ui.NewSignal(false)
+	col := ui.Column().Key("session-buttons").Style(
+		style.Position(style.Absolute),
+		style.Top(8),
+		style.Right(right),
+		style.Gap(2),
+		style.Padding(sessionColPad),
+		style.Radius(rControl),
+		style.Background(style.Palette.Surface), // 不透明：挡住底下的终端文字，不描边也和终端分得开
+		style.Opacity(func() float32 {
+			// 鼠标不在上面、也没打开它的面板时变淡，底下的字透得出来
+			if hovered.Get() || ours {
+				return 1
+			}
+			return 0.5
+		}),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+	)
+	col.OnHover(func(in bool) { hovered.Set(in) })
 	col.Children(func() {
 		// 这一列的按钮不带悬停提示：它们贴着终端内容，提示会盖住旁边的字
 		// worker 按来源返回：agent 派发的回到派发方会话，群聊成员回到群聊，定时任务回到对应定时任务
 		if task != nil {
 			if w, coord := a.coordinatorTerminal(task); coord != nil {
-				// TODO(mygo 1.0): quietIconButton no longer takes a context: give the key to the element it makes with .Key
 				quietIconButton(iconTasks, L().TabBackToDispatcher(), buttonBox(), iconSize).OnClick(func() {
 					a.openTerminal(w.ID, coord.ID)
+					a.markDirty()
 				})
 			} else if task.DiscussionID != "" && a == a.windowOwner() {
-				// TODO(mygo 1.0): quietIconButton no longer takes a context: give the key to the element it makes with .Key
 				quietIconButton(iconDiscussion, L().DiscOpen(), buttonBox(), iconSize).OnClick(func() {
 					a.openDiscussion(task.DiscussionID)
+					a.markDirty()
 				})
 			} else if task.ScheduleID != "" {
-				// TODO(mygo 1.0): quietIconButton no longer takes a context: give the key to the element it makes with .Key
 				quietIconButton(iconSchedule, L().SchedTitle(), buttonBox(), iconSize).OnClick(func() {
 					a.openSchedule(task.ScheduleID)
+					a.markDirty()
 				})
 			}
 		}
@@ -2531,7 +2960,6 @@ func (a *app) sessionButtons(cur *terminalInfo, rightmost bool) {
 		}
 		a.pluginSessionDeviceButton(cur)
 		hline().Style(style.Margin(2, 4))
-		// TODO(mygo 1.0): quietIconButton no longer takes a context: give the key to the element it makes with .Key
 		quietIconButton(iconChevron, L().TabHideSessionButtons(), buttonBox(), iconSize-4).OnClick(func() {
 			toggle()
 		})
@@ -2587,8 +3015,6 @@ func (a *app) sizeHeldBar(id, kind, label string) {
 		}
 		btn = m.TermFitThisWindow()
 	}
-	// TODO(mygo 1.0): .Background(p.band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Key("phone-sized").Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8, 0, 16), style.Gap(8), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
 		ui.Icon(icon).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Accent), style.NoShrink(true))
 		ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
@@ -2604,8 +3030,6 @@ func (a *app) missingBar(w *workspace) {
 	c := ui.Current()
 	t, m := c.Theme(), L()
 	p := colors(t)
-	// TODO(mygo 1.0): .Background(p.band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Key("missing").Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8, 0, 16), style.Gap(8), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
 		ui.Icon(iconInfo).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Danger), style.NoShrink(true))
 		ui.Text(m.TabMissingFolder(shortPath(w.Path))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1)).Tooltip(w.Path)
@@ -2683,21 +3107,14 @@ func (a *app) reclaimSize(m locales.Messages, id string) {
 }
 
 // mainBody 是标签栏下面的内容：终端、编辑器或空工作区，浮层面板浮在它上面。
-func (a *app) mainBody(w *workspace, cur *terminalInfo) {
+func (a *app) mainBody(w *workspace, cur *terminalInfo, panelAnim *ui.Animated) {
 	// 右侧面板、Git 日志这些浮在标签栏下面，不挤压终端：终端宽度一变，程序就要按新列数重排输出。
 	// 这一层不接指针，底下的各格照常点得到
-	// TODO(mygo 1.0): .Top(titleHeight()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	body := ui.Column().Key("overlays").Style(style.Position(style.Absolute), style.Top(titleHeight()), style.Left(0), style.Right(0), style.Bottom(0)).PassThrough(true)
 	if a.state.RightPanel != "" {
 		a.lastPanel = a.state.RightPanel
 	}
-	// 打开时滑入淡入，关闭时反向；关掉后动画走完才移除，所以画的是最后打开的那个面板
-	target := float32(0)
-	if a.state.RightPanel != "" {
-		target = 1
-	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-	shown := body.AnimateTo("panel", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
+	shown := panelAnim.Get()
 	a.panelShown = shown
 	body.Children(func() {
 		a.logPanel(w, body)
@@ -2723,35 +3140,38 @@ func (a *app) mainBody(w *workspace, cur *terminalInfo) {
 			}
 		}
 		if drawn {
-			// TODO(mygo 1.0): an element's transform is attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate, s.Skew…, or s.Pose(s.Transform{…}), or ui.Transforms([]s.Transform{…}) in the order given); painting takes a ui.Matrix (p.Transform)
-			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-			panel.Style(ui.LiveOpacity(shown)).Transform(ui.Translation((1-shown)*24, 0))
+			panel.Style(ui.LiveOpacity(shown), ui.LivePose(style.Transform{X: (1 - shown) * 24}))
 			// 点面板外面任何地方都收起，这一下照常落到下面的终端或按钮上
-			// TODO(mygo 1.0): PressedOutside() is gone: run the code in .OnPressOutside(func() { … })
-			if a.state.RightPanel != "" && panel.PressedOutside() && !a.overPanelButton && !(a.lastPanel == panelImages && a.images.menuActive) {
-				a.state.RightPanel = ""
-				a.saveState()
-			}
+			panel.OnPressOutside(func() {
+				if a.state.RightPanel != "" && !a.overPanelButton && !(a.lastPanel == panelImages && a.images.menuActive) {
+					a.state.RightPanel = ""
+					a.saveState()
+					a.markDirty()
+				}
+			})
 		}
 	})
 }
 
-// termPane 画主区域的一格终端：终端视图，和浮在它上面的右键菜单、启动提示、会话按钮、查找栏、链接卡片。
+// termPane 画主区域的一格终端：终端视图稳定挂载不随普通脏刷新重建，
+// 右键菜单、启动提示、会话按钮、查找栏、链接卡片放进独立响应式叠层。
 func (a *app) termPane(i int, cur *terminalInfo) {
 	v := a.panes[i]
 	// 留一点内边距，文字不贴边；舒展模式下略放宽内边距提升呼吸感
 	area := ui.Box().Key(i).Style(style.Grow(1), style.Background(style.Palette.Background)).Ref(&a.termAreaRef[i])
 	if normalizePaneDensity(a.windowOwner().state.PaneDensity) == paneDensityComfortable {
-		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-		area.Padding(8, 8, 6, 12)
+		area.Style(style.Padding(8, 8, 6, 12))
 	} else {
-		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-		area.Padding(6, 4, 2, 12)
+		area.Style(style.Padding(6, 4, 2, 12))
 	}
 	v.dir = v.term.Dir()
 	v.term.SetResizeDeferred(a.paneResizeDeferred())
+	trackAreaPointer(area)
+	a.termDrop(area, v, cur.Agent)
+
+	var tv ui.Element
 	area.Children(func() {
-		tv := terminal.View(v.term).Key(v.id).Style(style.Width(style.Fill), style.Height(style.Fill))
+		tv = terminal.View(v.term).Key(v.id).Style(style.Width(style.Fill), style.Height(style.Fill))
 		// 分栏时只有焦点格自动拿焦点：几格都要的话谁拿到看搭界面的顺序
 		if i == a.pane {
 			tv.AutoFocus()
@@ -2759,25 +3179,40 @@ func (a *app) termPane(i int, cur *terminalInfo) {
 		if a.focusTerm && i == a.pane {
 			a.focusTerm = false
 			if a.renaming == "" {
-				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 				tv.Focus()
 			}
 		}
-		// 右键菜单由终端插件交来位置，Posse 自己画（termMenu）；同帧固定一次只读/选区快照防双遍构建错位
-		if a.termCtxID == v.id {
-			readOnly, sel := false, ""
-			if a.termCtx.open && v.term != nil {
-				readOnly, sel = v.term.ReadOnly(), v.term.Selection()
+		a.reactive(func() {
+			_, liveCur := a.findTerminal(v.id)
+			if liveCur == nil {
+				liveCur = cur
 			}
-			contextMenuAt(&a.termCtx, func(m *popMenu) { a.termMenuSnapshot(L(), m, v, v.id, readOnly, sel) })
-		}
-		a.startingHint(v, cur)
-		a.sessionButtons(cur, a.cols[i].right)
-		a.termFindBar(v, cur)
+			// 右键菜单由终端插件交来位置，Posse 自己画（termMenu）；同拍固定一次只读/选区快照防双遍构建错位
+			if a.termCtxID == v.id {
+				readOnly, sel := false, ""
+				if a.termCtx.open && v.term != nil {
+					readOnly, sel = v.term.ReadOnly(), v.term.Selection()
+				}
+				contextMenuAt(&a.termCtx, func(m *popMenu) { a.termMenuSnapshot(L(), m, v, v.id, readOnly, sel) })
+			}
+			a.startingHint(v, liveCur)
+			rightmost := i < len(a.cols) && a.cols[i].right
+			a.sessionButtons(liveCur, rightmost)
+			a.termFindBar(v, liveCur)
+			a.linkCardView(area, v.id)
+			a.hoverPreviewView(area, v.id)
+		})
 	})
-	a.termDrop(area, v, cur.Agent)
-	a.linkCardView(area, v.id)
-	a.hoverPreviewView(area, v.id)
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		v.dir = v.term.Dir()
+		v.term.SetResizeDeferred(a.paneResizeDeferred())
+		if a.focusTerm && i == a.pane {
+			a.focusTerm = false
+			if a.renaming == "" {
+				tv.Focus()
+			}
+		}
+	})
 }
 
 // startingHint 在程序还没画出任何内容时居中画蜂巢加载动画和"正在启动"：新开的终端要先跑完用户的
@@ -2794,8 +3229,8 @@ func (a *app) startingHint(v *termView, cur *terminalInfo) {
 		v.painted = true
 		return
 	}
-	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-	c.After(100 * time.Millisecond)
+	cancel := c.After(100*time.Millisecond, func() { a.markDirty() })
+	ui.OnCleanup(cancel)
 	if since < settle {
 		return
 	}
@@ -2841,10 +3276,9 @@ func (a *app) emptyWorkspace(w *workspace) {
 	// 窗口矮时可以滚动：滚动区里不能靠 Grow 撑满，用它上一帧的高度当内容的最小高度，变了再画一帧。
 	sc := ui.ScrollView().Key("empty-workspace").Style(style.Grow(1))
 	// 宽度同理：主区域比 600 窄时（侧栏、右侧面板都开着）跟着收窄，启动格放不下一行就分两行
-	if b := sc.LayoutBounds(); b.H != a.emptyHeight || b.W != a.emptyWidth {
+	if b := sc.LayoutBounds(); b.H > 0 && (b.H != a.emptyHeight || b.W != a.emptyWidth) {
 		a.emptyHeight, a.emptyWidth = b.H, b.W
-		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-		c.AnimationFrame()
+		afterUI(0, a.markDirty)
 	}
 	width := float32(600)
 	if a.emptyWidth > 0 {
@@ -2852,7 +3286,6 @@ func (a *app) emptyWorkspace(w *workspace) {
 	}
 	agents := a.agentChoices()
 	sc.Children(func() {
-		// TODO(mygo 1.0): .MinHeight(a.emptyHeight) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MinHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Column().Style(style.MinHeight(a.emptyHeight), style.Align(style.Center), style.Justify(style.Center), style.Padding(emptyPad)).Children(func() {
 			ui.Column().Style(style.Width(width), style.Gap(16)).Children(func() {
 				ui.Row().Style(style.Gap(16), style.Padding(0, 4), style.Align(style.Center)).Children(func() {
@@ -2871,7 +3304,6 @@ func (a *app) emptyWorkspace(w *workspace) {
 					a.missingActions(w)
 					return
 				}
-				// TODO(mygo 1.0): .Columns(launchColumns(len(agents)+1, width, launchTileMin())) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Columns(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Columns(style.Repeat(launchColumns(len(agents)+1, width, launchTileMin()), style.Fr(1))), style.Gap(launchGap)).Children(func() {
 					for _, ag := range agents {
 						a.launchTile(w, ag, agentVendor(ag))
@@ -2910,6 +3342,24 @@ func launchColumns(n int, width, minW float32) int {
 	return (n + rows - 1) / rows
 }
 
+type launchTileState struct {
+	open    bool
+	wasOpen bool
+	inst    uint64
+	draft   agentLaunchPref
+}
+
+var launchTileStates = map[string]*launchTileState{}
+
+func getLaunchTileState(key string) *launchTileState {
+	st := launchTileStates[key]
+	if st == nil {
+		st = &launchTileState{}
+		launchTileStates[key] = st
+	}
+	return st
+}
+
 // launchTile 是空工作区里启动 agent 的一格：整卡点击按记忆/默认启动；
 // 外层相对定位容器并列承载卡片本体与右上角配置按钮（不嵌套点击冒泡），右键卡片也弹出同一模型/档位浮层。
 func (a *app) launchTile(w *workspace, ag, note string) {
@@ -2923,21 +3373,28 @@ func (a *app) launchTile(w *workspace, ag, note string) {
 	}
 	canCfg := writable && agentCanConfigureModel(ag) && a.modelsSupported()
 	pref := a.agentPref(ag)
+	st := getLaunchTileState(w.ID + ":" + ag)
+	wasOpen := st.wasOpen
+	st.wasOpen = st.open
 	wrap := ui.Box().Key("launch-wrap-" + ag)
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	cfgOpen := ui.Local(wrap, "launch-cfg-open", func() bool { return false })
-	cfgInst := ui.Local(wrap, "launch-cfg-inst", func() uint64 { return 0 })
-	wasOpen := *cfgOpen
+	wrapHovered := ui.NewSignal(false)
+	wrap.OnHover(func(in bool) { wrapHovered.Set(in) })
 	wrap.Children(func() {
-		b := ui.Column().Key("launch-"+ag).Style(style.Padding(16, 8, 16, 8), style.Gap(8), style.Radius(rCard), style.Align(style.Center)).Label(lm.TermStart(name)).Role(ui.RoleButton).Disabled(!writable)
 		bg := colors(t).wash
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if writable && (b.Hovered() || *cfgOpen) {
+		if writable && st.open {
 			bg = style.Palette.SurfaceHover
 		}
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-		b.Background(b.AnimateColor("bg", bg, hover))
+		b := ui.Column().Key("launch-"+ag).Style(
+			style.Padding(16, 8, 16, 8),
+			style.Gap(8),
+			style.Radius(rCard),
+			style.Align(style.Center),
+			style.Background(bg),
+			hoverColorTransition,
+		).Label(lm.TermStart(name)).Role(ui.RoleButton).Disabled(!writable)
+		if writable && !st.open {
+			b.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
+		}
 		if writable {
 			pressable(b)
 		}
@@ -2945,7 +3402,6 @@ func (a *app) launchTile(w *workspace, ag, note string) {
 			agentTile(ag, tileLarge()).Tooltip("")
 			ui.Column().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
 				ui.Text(name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if canCfg && !pref.isEmpty() {
 					drawLaunchSummary(pref)
 				} else {
@@ -2953,55 +3409,58 @@ func (a *app) launchTile(w *workspace, ag, note string) {
 				}
 			})
 		})
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if writable && b.Clicked() {
-			a.startAgentWithPref(w.ID, ag)
+		if writable {
+			b.OnClick(func() {
+				a.startAgentWithPref(w.ID, ag)
+				a.markDirty()
+			})
 		}
 		if canCfg {
-			// TODO(mygo 1.0): .ContextMenuAsked is not in 1.0: see docs/ui/migration.md
-			if _, _, ok := b.ContextMenuAsked(); ok {
-				if !*cfgOpen {
-					*cfgInst = launchPanelSeq.Add(1)
-				}
-				*cfgOpen = true
-			}
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if wrap.Hovered() || *cfgOpen {
-				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-				cfgBtn := iconButtonSized(iconSliders, lm.LaunchConfigureAgent(name), compactBox(), smallIcon()).Style(style.Position(style.Absolute), style.Top(6), style.Right(6))
-				if *cfgOpen {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-					cfgBtn.Background(colors(t).tint)
-				}
-				// TODO(mygo 1.0): this handler changes *cfgOpen, *cfgInst, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-				pressable(cfgBtn).OnClick(func() {
-					*cfgOpen = !*cfgOpen
-					if *cfgOpen {
-						*cfgInst = launchPanelSeq.Add(1)
+			b.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress && (ev.Button == 1 || (ev.Button == 0 && ev.Mods&ui.Ctrl != 0)) {
+					if !st.open {
+						st.inst = launchPanelSeq.Add(1)
 					}
+					st.open = true
+					a.markDirty()
+				}
+			})
+			ui.Show(func() bool { return wrapHovered.Get() || st.open }, func() {
+				cfgBtn := iconButtonSized(iconSliders, lm.LaunchConfigureAgent(name), compactBox(), smallIcon()).Style(style.Position(style.Absolute), style.Top(6), style.Right(6))
+				if st.open {
+					cfgBtn.Style(style.Background(colors(t).tint))
+				}
+				pressable(cfgBtn).OnClick(func() {
+					st.open = !st.open
+					if st.open {
+						st.inst = launchPanelSeq.Add(1)
+					}
+					a.markDirty()
 				})
-			}
+			})
 		}
 	})
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if canCfg && *cfgOpen {
-		draft := ui.Local(wrap, "launch-cfg-draft", pref.clone)
+	if canCfg && st.open {
 		if !wasOpen {
-			*draft = pref.clone()
+			st.draft = pref.clone()
 		}
 		a.agentLaunchOverlay(wrap, agentLaunchPanelOpts{
-			key:            fmt.Sprintf("tile-%s-%s-%d", w.ID, ag, *cfgInst),
+			key:            fmt.Sprintf("tile-%s-%s-%d", w.ID, ag, st.inst),
 			agent:          ag,
-			pref:           draft,
+			pref:           &st.draft,
 			showPrompt:     true,
 			closeOnOutside: true,
 			fresh:          !wasOpen,
 			onLaunch: func(next agentLaunchPref, prompt string) {
 				a.saveAgentPref(ag, next)
 				a.startTerminalWith(w.ID, ag, a.resolvedPrefModel(ag, next), prompt)
-				*cfgOpen = false
+				st.open = false
+				a.markDirty()
 			},
-			onEscape: func() { *cfgOpen = false },
+			onEscape: func() {
+				st.open = false
+				a.markDirty()
+			},
 		})
 	}
 }
@@ -3018,24 +3477,30 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 	c := ui.Current()
 	t := c.Theme()
 	// 右边多留 4：左边的状态图标自带留白，两边都是 8 时文字一侧显得挤
-	row := ui.Row().Key(term.ID).Style(style.Height(sz(28)), style.Padding(0, 12, 0, 8), style.Gap(6), style.Radius(rControl), style.Shrink(1), style.MaxWidth(tabMaxW))
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	hovered := row.Hovered()
-	bg := style.Transparent
-	switch {
-	case active:
-		bg = style.Palette.SurfacePressed
-	case hovered:
-		bg = colors(t).wash
+	rowHovered := ui.NewSignal(false)
+	baseBg := style.Transparent
+	if active {
+		baseBg = style.Palette.SurfacePressed
 	}
+	row := ui.Row().Key(term.ID).Style(
+		style.Height(sz(28)),
+		style.Padding(0, 12, 0, 8),
+		style.Gap(6),
+		style.Radius(rControl),
+		style.Shrink(1),
+		style.MaxWidth(tabMaxW),
+		style.Background(baseBg),
+		hoverColorTransition,
+	)
+	if !active {
+		row.Style(style.Hover(style.Background(colors(t).wash)))
+	}
+	row.OnHover(func(in bool) { rowHovered.Set(in) })
 	a.revealTab(row, i, term.ID, active)
 	if active && focused && a.splitShown() {
 		tabMark(row)
 	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	rowBg := row.AnimateColor("bg", bg, hover)
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	row.Background(rowBg)
+	rowBg := t.Resolve(baseBg)
 	status := ""
 	if term.AgentState != nil && term.Running || term.Lost {
 		status = a.sessionStatus(term)
@@ -3049,13 +3514,11 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 		renaming = false
 	}
 	if renaming {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		row.Border(focusRing, style.Palette.Focus)
+		row.Style(style.BorderWidth(focusRing), style.BorderColor(style.Palette.Focus))
 	}
 	waiting := status == agent.StatusWaiting
 	iconAgent := displayAgent(term)
 	hasTile := hasSessionTile(term)
-	showClose := hovered
 	showName := term.Agent == "" || detail == "" && !waiting
 	showDetail := !waiting && detail != ""
 	if !renaming {
@@ -3069,17 +3532,16 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 			add(smallIcon())
 		}
 		if waiting {
-			// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-			tw, _ := c.MeasureText(0, ui.Span{Text: L().TermPending(), Style: style.FontSize(fsSmall)})
+			tw, _ := measureSpans(0, ui.Span{Text: L().TermPending(), Style: style.FontSize(fsSmall)})
 			add(tw)
 		}
 		var nw, dw float32
 		if showName {
-			nw, _ = c.MeasureText(0, ui.Span{Text: name, Style: style.FontSize(fsSmall)})
+			nw, _ = measureSpans(0, ui.Span{Text: name, Style: style.FontSize(fsSmall)})
 			add(nw)
 		}
 		if showDetail {
-			dw, _ = c.MeasureText(0, ui.Span{Text: detail, Style: style.FontSize(fsSmall)})
+			dw, _ = measureSpans(0, ui.Span{Text: detail, Style: style.FontSize(fsSmall)})
 			add(dw)
 		}
 		natural := used + float32(max(items-1, 0))*6
@@ -3087,7 +3549,7 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 			avail := tabMaxW - (natural - nw - dw) - 1
 			if showName {
 				name = fitText(name, fsSmall, avail)
-				nw, _ = c.MeasureText(0, ui.Span{Text: name, Style: style.FontSize(fsSmall)})
+				nw, _ = measureSpans(0, ui.Span{Text: name, Style: style.FontSize(fsSmall)})
 				avail -= nw
 			}
 			if showDetail {
@@ -3097,7 +3559,6 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 		}
 	}
 	row.Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if status != "" {
 			a.statusIcon(term.ID, status, smallIcon())
 		} else if !hasTile {
@@ -3112,43 +3573,41 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 			a.renameInput(term)
 			return
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if showName {
 			tabText(ui.Text(name).Style(style.FontSize(fsSmall), style.Shrink(1), style.SingleLine(true)), active)
 		}
 		// 待处理时只显示这个提示，标题让位，标签不至于挤成一串
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if waiting {
 			// 字号、字重和别的标签标题一样，只用琥珀色区分
 			label := ui.Text(L().TermPending()).Style(style.FontSize(fsSmall), style.NoShrink(true))
 			tabText(label, active)
-			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-			label.TextColor(colors(t).honey)
+			label.Style(style.TextColor(colors(t).honey))
 		} else if showDetail {
 			title := ui.Text(detail).Style(style.FontSize(fsSmall), style.Shrink(1), style.SingleLine(true))
 			if term.Agent != "" {
 				tabText(title, active)
 			} else {
-				// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
-				// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-				title.TextColor(style.Palette.TextMuted).Margin(0, 0, cjkLift, 0)
+				title.Style(style.TextColor(style.Palette.TextMuted), style.Margin(0, 0, cjkLift, 0))
 			}
 		}
 		// 关闭按钮只在悬停时出现（选中的也一样），平时省下这一格多放标题，切换标签时宽度也不变
-		if !showClose {
-			return
-		}
-		// x 浮在右端盖住标题末尾，不占排版位置：悬停时标签不变宽，后面的标签不跟着动。
-		// 底下先垫标签栏的底色再叠标签的底色（悬停的底是半透明的），左边一段渐隐进标题
 		band := colors(t).band
-		ui.Row().Key("close-over").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(2), style.Align(style.Center)).Children(func() {
-			ui.Box().Style(style.Width(12), style.Height(miniBox()), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
-				fadeIn(p, r, band, rowBg)
+		hoverBg := rowBg
+		if !active {
+			hoverBg = colors(t).wash
+		}
+		ui.Show(rowHovered, func() {
+			// x 浮在右端盖住标题末尾，不占排版位置：悬停时标签不变宽，后面的标签不跟着动。
+			// 底下先垫标签栏的底色再叠标签的底色（悬停的底是半透明的），左边一段渐隐进标题
+			ui.Row().Key("close-over").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(2), style.Align(style.Center)).Children(func() {
+				ui.Box().Style(style.Width(12), style.Height(miniBox()), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+					fadeIn(p, r, band, hoverBg)
+				})
+				ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+					p.Fill(r, band, 0)
+					p.Fill(r, hoverBg, 0)
+				}).Children(func() { a.tabClose(term) })
 			})
-			ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
-				p.Fill(r, band, 0)
-				p.Fill(r, rowBg, 0)
-			}).Children(func() { a.tabClose(term) })
 		})
 	})
 	// 改名时不能拖：在输入框里拖着选文字会变成拖标签
@@ -3160,35 +3619,44 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 			a.clearParkedPreview()
 		}
 		a.selectKey(w, term.ID, true)
+		a.markDirty()
 	})
-	// 双击改名，和 iTerm、Ghostty 一样
-	// TODO(mygo 1.0): DoubleClicked() is gone: use .OnPointer and the event's click count
-	if row.DoubleClicked() && !renaming {
-		a.startRename(L(), term)
-	}
-	// 中键关闭，和浏览器、Orca 一样
-	// TODO(mygo 1.0): .MiddleClicked is not in 1.0: see docs/ui/migration.md
-	if row.MiddleClicked() {
-		a.askClose(L(), term)
-	}
+	// 双击改名、中键关闭，和 iTerm、Ghostty、浏览器、Orca 一样
+	row.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind != ui.PointerPress {
+			return
+		}
+		if ev.Button == 2 {
+			a.askClose(L(), term)
+			a.markDirty()
+			return
+		}
+		if ev.Button == 0 && ev.Clicks == 2 && !renaming {
+			a.startRename(L(), term)
+			a.markDirty()
+		}
+	})
 	row.Tooltip(tabTooltipWith(L(), term, a.defaultTaskTitle(term)))
 	contextMenu(row, func(m *popMenu) { a.tabMenu(L(), m, w, term) })
 }
 
 // tabClose 是终端标签上的关闭按钮。
 func (a *app) tabClose(term terminalInfo) {
-	closeBtn := ui.Box().Key("close").Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Label(L().TermClose()).Tooltip(a.withKey(L().TermClose(), "closeTab"))
-	closeBg := style.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if closeBtn.Hovered() {
-		closeBg = style.Palette.SurfacePressed
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	closeBtn.Background(closeBtn.AnimateColor("bg", closeBg, hover))
+	closeBtn := ui.Box().Key("close").Style(
+		style.Width(miniBox()),
+		style.Height(miniBox()),
+		style.Radius(rSmall),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(style.Palette.SurfacePressed)),
+		hoverColorTransition,
+	).Label(L().TermClose()).Tooltip(a.withKey(L().TermClose(), "closeTab"))
 	closeBtn.Children(func() { ui.Icon(iconClose).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted)) })
 	closeBtn.OnClick(func() {
 		a.askClose(L(), term)
+		a.markDirty()
 	})
 }
 
@@ -3343,8 +3811,7 @@ func sessionID(t terminalInfo) string {
 func (a *app) revealTab(row ui.Element, i int, id string, active bool) {
 	if active && i < maxColumns && a.shownTab[i] != id {
 		a.shownTab[i] = id
-		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
-		row.ScrollIntoView()
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 	}
 }
 
@@ -3355,10 +3822,8 @@ const tabMaxW = 260
 
 // fitText 把 s 截到 size 字号下不超过 maxW 宽，截了的末尾带省略号；连省略号都放不下时是空串。
 func fitText(s string, size, maxW float32) string {
-	c := ui.Current()
 	width := func(s string) float32 {
-		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-		w, _ := c.MeasureText(0, ui.Span{Text: s, Style: style.FontSize(size)})
+		w, _ := measureSpans(0, ui.Span{Text: s, Style: style.FontSize(size)})
 		return w
 	}
 	if width(s) <= maxW {
@@ -3381,11 +3846,9 @@ func fitText(s string, size, maxW float32) string {
 }
 
 func tabText(e ui.Element, active bool) {
-	// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
-	e.Margin(0, 0, cjkLift, 0)
+	e.Style(style.Margin(0, 0, cjkLift, 0))
 	if !active {
-		// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-		e.TextColor(style.Palette.TextMuted)
+		e.Style(style.TextColor(style.Palette.TextMuted))
 	}
 }
 
@@ -3461,8 +3924,7 @@ func (a *app) workspaceTitle(m locales.Messages, w *workspace) string {
 	if w == nil {
 		return ""
 	}
-	// TODO(mygo 1.0): title reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-	return w.title(a.isChatProject(w.ProjectID))
+	return w.title(m, a.isChatProject(w.ProjectID))
 }
 
 func (w *workspace) title(m locales.Messages, scratch bool) string {
@@ -3506,17 +3968,14 @@ func agentVendor(agent string) string {
 
 // --- 控件
 
+var pressScaleTransition = ui.Animate(&ui.Transition{
+	Animation: ui.Animation{Duration: 100 * time.Millisecond, Ease: ui.EaseOut},
+	Pose:      true,
+})
+
 // pressable 给按钮按下时 0.98 的缩放反馈。
 func pressable(e ui.Element) ui.Element {
-	scale := float32(1)
-	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-	if e.Pressed() {
-		scale = 0.98
-	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.NewAnimated) or animate the element's style with ui.Animate(…) (see docs/ui/migration.md#animation)
-	s := e.AnimateWith("press", scale, 100*time.Millisecond, ui.EaseOut)
-	// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
-	return e.Scale(s, s)
+	return e.Style(style.Pressed(style.Scale(0.98)), pressScaleTransition)
 }
 
 // iconButton 是只有图标的无边框按钮，大小跟着设置里的图标大小（buttonBox、iconSize）。
@@ -3528,282 +3987,304 @@ func iconButtonSized(icon *ui.SVG, label string, box, glyph float32) ui.Element 
 	return quietIconButton(icon, label, box, glyph).Tooltip(label)
 }
 
-// toggleIconButton 是带开关状态的小图标按钮（图片的棋盘格、改动页的按目录分组），开着时垫强调色淡底；
-// 返回这一帧是否被点了。
-func toggleIconButton(key string, icon *ui.SVG, label string, on bool) bool {
+// toggleIconButton 是带开关状态的小图标按钮（图片的棋盘格、改动页的按目录分组），开着时垫强调色淡底。
+func toggleIconButton(key string, icon *ui.SVG, label string, on bool) ui.Element {
 	return toggleIconButtonSized(key, icon, label, on, compactBox(), fsBody, rRow)
 }
 
 // toggleIconButtonSized 同 toggleIconButton，方框、图标和圆角自定（顶栏里和 iconButton 一样大）。
-func toggleIconButtonSized(key string, icon *ui.SVG, label string, on bool, box, glyph, radius float32) bool {
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	return toggleIconBox(key, icon, label, on, box, glyph, radius).Clicked()
+func toggleIconButtonSized(key string, icon *ui.SVG, label string, on bool, box, glyph, radius float32) ui.Element {
+	return toggleIconBox(key, icon, label, on, box, glyph, radius)
 }
 
-// toggleIconBox 画 toggleIconButtonSized 的按钮并返回它，好接 menuButton。
+// toggleIconBox 画 toggleIconButtonSized 的按钮并返回它，好接 menuButton 或 OnClick。
 func toggleIconBox(key string, icon *ui.SVG, label string, on bool, box, glyph, radius float32) ui.Element {
 	c := ui.Current()
 	t := c.Theme()
-	b := ui.Box().Key(key).Style(style.Width(box), style.Height(box), style.Radius(radius), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
-		Role(ui.RoleButton).Label(label).Tooltip(label).Checked(on)
-	bg, fg := style.Transparent, style.Palette.TextMuted
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case on:
-		bg, fg = colors(t).tint, style.Palette.Accent
-	case b.Hovered():
-		bg, fg = style.Palette.SurfaceHover, style.Palette.Text
+	b := ui.Box().Key(key).Style(
+		style.Width(box),
+		style.Height(box),
+		style.Radius(radius),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label).Tooltip(label).Checked(on)
+	if on {
+		b.Style(style.Background(colors(t).tint), style.TextColor(style.Palette.Accent))
+	} else {
+		b.Style(
+			style.Background(style.Transparent),
+			style.TextColor(style.Palette.TextMuted),
+			style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)),
+		)
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
-	b.Children(func() { ui.Icon(icon).Style(style.FontSize(glyph), style.TextColor(fg)) })
+	b.Children(func() { ui.Icon(icon).Style(style.FontSize(glyph)) })
 	return b
 }
 
 // quietIconButton 是不带悬停提示的图标按钮，用在一眼认得出、提示反而挡视线的地方（终端右上角的会话按钮）。
 func quietIconButton(icon *ui.SVG, label string, box, glyph float32) ui.Element {
-	b := ui.Box().Style(style.Width(box), style.Height(box), style.Radius(box/4), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Label(label)
-	bg, fg := style.Transparent, style.Palette.TextMuted
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg, fg = style.Palette.SurfaceHover, style.Palette.Text
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.Box().Style(
+		style.Width(box),
+		style.Height(box),
+		style.Radius(box/4),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Background(style.Transparent),
+		style.TextColor(style.Palette.TextMuted),
+		style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)),
+		hoverColorTransition,
+	).Label(label)
 	pressable(b)
-	b.Children(func() { ui.Icon(icon).Style(style.FontSize(glyph), style.TextColor(fg)) })
+	b.Children(func() { ui.Icon(icon).Style(style.FontSize(glyph)) })
 	return b
 }
 
 // --- 对话框
 
 func (a *app) confirmDialog() {
-	// 点遮罩不关，免得误点丢掉要确认的事；取消按钮和 Esc 照常关
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep a.confirming in a *ui.Signal and pass it
-	// TODO(mygo 1.0): .ClickedOutside is not in 1.0: see docs/ui/migration.md
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if ui.Modal(&a.confirming, func() {
-		ui.Column().Style(style.Width(340), style.Gap(8)).Children(func() {
-			titleText(a.confirmTitle, fsTitle)
-			if a.confirmBody != "" {
-				ui.Text(a.confirmBody).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+	openSig := ui.NewSignal(a.confirming)
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		if openSig.Peek() != a.confirming {
+			openSig.Set(a.confirming)
+		}
+	})
+	// 点遮罩不关，免得误点丢掉要确认的事；取消按钮和 Esc 会先把 a.confirming 置 false。
+	ui.Watch(openSig.Get, func(on, _ bool) {
+		if !on && a.confirming {
+			openSig.Set(true)
+		}
+	})
+	ui.Dialog(openSig, func(panel ui.Element) {
+		panel.OnShortcut(0, ui.KeyEscape, func() {
+			a.confirming = false
+			a.cancelConfirmation()
+			a.markDirty()
+		})
+		a.reactive(func() {
+			if !a.confirming {
+				return
 			}
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-				// 键盘：打开时选中取消（关闭、删除这类确认误按回车也不出事），←→ 和 Tab 换按钮，回车、空格按下选中的
-				var cancel ui.Element
-				if a.confirmDo != nil {
-					cancel = confirmButton(pressable(textButton(L().CommonCancel()))).AutoFocus()
-					cancel.OnClick(func() {
-						a.confirming = false
-					})
+			ui.Column().Style(style.Width(340), style.Gap(8)).Children(func() {
+				titleText(a.confirmTitle, fsTitle)
+				if a.confirmBody != "" {
+					ui.Text(a.confirmBody).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 				}
-				var alt ui.Element
-				if a.confirmAltDo != nil {
-					alt = confirmButton(pressable(textButton(a.confirmAltVerb)))
-					alt.OnClick(func() {
-						a.confirming = false
-						go a.confirmAltDo()
-					})
-				}
-				ok := confirmButton(pressable(accentButton(a.confirmVerb)))
-				if a.confirmDo == nil || (a.confirmAltDo != nil && !a.confirmFocusCancel) {
-					ok.AutoFocus()
-				}
-				// TODO(mygo 1.0): this handler changes a.confirming, a.confirmCancel, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-				ok.OnClick(func() {
-					a.confirming = false
-					a.confirmCancel = nil
+				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+					// 键盘：打开时选中取消（关闭、删除这类确认误按回车也不出事），←→ 和 Tab 换按钮，回车、空格按下选中的
+					var cancel ui.Element
 					if a.confirmDo != nil {
-						go a.confirmDo()
+						cancel = confirmButton(pressable(textButton(L().CommonCancel()))).AutoFocus()
+						cancel.OnClick(func() {
+							a.confirming = false
+							a.cancelConfirmation()
+							a.markDirty()
+						})
+					}
+					var alt ui.Element
+					if a.confirmAltDo != nil {
+						alt = confirmButton(pressable(textButton(a.confirmAltVerb)))
+						alt.OnClick(func() {
+							fn := a.confirmAltDo
+							a.confirming = false
+							a.cancelConfirmation()
+							a.markDirty()
+							if fn != nil {
+								go fn()
+							}
+						})
+					}
+					ok := confirmButton(pressable(accentButton(a.confirmVerb)))
+					if a.confirmDo == nil || (a.confirmAltDo != nil && !a.confirmFocusCancel) {
+						ok.AutoFocus()
+					}
+					ok.OnClick(func() {
+						fn := a.confirmDo
+						a.confirming = false
+						a.confirmCancel = nil
+						a.markDirty()
+						if fn != nil {
+							go fn()
+						}
+					})
+					if a.confirmDo != nil && a.confirmAltDo != nil {
+						cancel.OnShortcut(0, ui.KeyRight, func() { alt.Focus() })
+						alt.OnShortcut(0, ui.KeyLeft, func() { cancel.Focus() })
+						alt.OnShortcut(0, ui.KeyRight, func() { ok.Focus() })
+						ok.OnShortcut(0, ui.KeyLeft, func() { alt.Focus() })
+					} else if a.confirmDo != nil {
+						cancel.OnShortcut(0, ui.KeyRight, func() { ok.Focus() })
+						ok.OnShortcut(0, ui.KeyLeft, func() { cancel.Focus() })
 					}
 				})
-				if a.confirmDo != nil && a.confirmAltDo != nil {
-					// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-					if cancel.Shortcut(0, ui.KeyRight) {
-						// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-						alt.Focus()
-					}
-					if alt.Shortcut(0, ui.KeyLeft) {
-						// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-						cancel.Focus()
-					}
-					if alt.Shortcut(0, ui.KeyRight) {
-						// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-						ok.Focus()
-					}
-					if ok.Shortcut(0, ui.KeyLeft) {
-						// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-						alt.Focus()
-					}
-				} else if a.confirmDo != nil {
-					if cancel.Shortcut(0, ui.KeyRight) {
-						// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-						ok.Focus()
-					}
-					if ok.Shortcut(0, ui.KeyLeft) {
-						// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-						cancel.Focus()
-					}
-				}
 			})
 		})
-	}).ClickedOutside() {
-		a.confirming = true
-	}
-	if !a.confirming {
-		a.cancelConfirmation()
-	}
+	})
 }
 
 // confirmButton 给确认框的按钮画选中框：打开时焦点不是从键盘来的，mygo 自己的聚焦框不画，这里一直画。
 func confirmButton(b ui.Element) ui.Element {
 	b.FocusRing(false)
-	if b.Focused() {
-		// 和按钮隔一道缝，强调色的按钮上也看得出
-		b.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			// TODO(mygo 1.0): p.FocusRing takes one radius in 1.0, not four: p.FocusRing(r, radius) (was [4]float32{rControl, rControl, rControl, rControl})
-			p.FocusRing(r, [4]float32{rControl, rControl, rControl, rControl})
-		})
-	}
+	b.OnFocus(func(bool) { b.Repaint() })
+	b.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if b.Focused() {
+			p.FocusRing(r, rControl)
+		}
+	})
 	return b
 }
 
 func (a *app) newWorkspaceDialog() {
-	c := ui.Current()
-	t, m := c.Theme(), L()
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep a.creating in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&a.creating, func() {
-		// 英文的 agent 选择条（"Workspace Only" 加四家带图标 agent）在 440 里偏挤，给到 480
-		ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
-			titleText(m.NewWorkspaceTitle(), fsTitle)
-			kind := ""
-			if p := a.projectByName(a.newProject); p != nil {
-				kind = p.Kind
+	openSig := ui.NewSignal(a.creating)
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		if openSig.Peek() != a.creating {
+			openSig.Set(a.creating)
+		}
+	})
+	ui.Watch(openSig.Get, func(on, _ bool) {
+		if !on && a.creating {
+			a.creating = false
+			a.newLaunchOpen = false
+			a.markDirty()
+		}
+	})
+	ui.Dialog(openSig, func(panel ui.Element) {
+		a.reactive(func() {
+			if !a.creating {
+				return
 			}
-			// 不是仓库的项目目录下有仓库（Works 这种）：勾上的仓库各建一个 worktree
-			var repos, picked []string
-			if kind != "git" {
-				repos = a.projectRepos(a.newProject)
-				if a.newReposFor != a.newProject {
-					a.newRepos, a.newReposFor = map[string]bool{}, a.newProject
+			m := L()
+			// 英文的 agent 选择条（"Workspace Only" 加四家带图标 agent）在 440 里偏挤，给到 480
+			ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
+				titleText(m.NewWorkspaceTitle(), fsTitle)
+				kind := ""
+				if p := a.projectByName(a.newProject); p != nil {
+					kind = p.Kind
 				}
-				for _, r := range repos {
-					if a.newRepos[r] {
-						picked = append(picked, r)
+				// 不是仓库的项目目录下有仓库（Works 这种）：勾上的仓库各建一个 worktree
+				var repos, picked []string
+				if kind != "git" {
+					repos = a.projectRepos(a.newProject)
+					if a.newReposFor != a.newProject {
+						a.newRepos, a.newReposFor = map[string]bool{}, a.newProject
 					}
-				}
-			}
-			ui.Column().Style(style.Gap(6)).Children(func() {
-				a.projectSelect(&a.newProject)
-				hint := m.NewWorkspaceFolderHint()
-				switch {
-				case kind == "git":
-					hint = m.NewWorkspaceGitHint()
-				case len(picked) > 0:
-					hint = m.NewWorkspaceReposHint(len(picked))
-				case len(repos) > 0:
-					hint = m.NewWorkspacePickReposHint()
-				}
-				ui.Text(hint).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				if len(repos) > 0 {
-					ui.Row().Style(style.Wrap(true), style.Gap(12), style.Padding(4, 0, 0, 0)).Children(func() {
-						for _, r := range repos {
-							on := a.newRepos[r]
-							// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
-							// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-							// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-							if ui.Checkbox(&on, r).Key("repo:" + r).Changed() {
-								a.newRepos[r] = on
-							}
+					for _, r := range repos {
+						if a.newRepos[r] {
+							picked = append(picked, r)
 						}
-					})
+					}
 				}
-			})
-			// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-			submitted := fieldInput(&a.newName, m.NewWorkspaceNamePlaceholder()).AutoFocus().Submitted()
-			choices := a.newAgentChoices()
-			if a.newAgent >= len(choices) {
-				a.newAgent = 0
-			}
-			labels := agentTitles(choices)
-			labels[0] = m.NewWorkspaceOnly()
-			leads := make([]func(), len(choices))
-			for i := 1; i < len(choices); i++ {
-				ag := choices[i]
-				leads[i] = func() { agentIcon(ag, smallIcon()) }
-			}
-			segmentedIcons(&a.newAgent, m.NewWorkspaceStartWith(), 8, leads, labels...)
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if a.newAgent != 0 {
-				selAg := choices[a.newAgent]
-				if agentCanConfigureModel(selAg) && a.modelsSupported() {
-					if a.newLaunch == nil {
-						a.newLaunch = map[string]agentLaunchPref{}
+				choices := a.newAgentChoices()
+				if a.newAgent >= len(choices) {
+					a.newAgent = 0
+				}
+				submit := func() {
+					if strings.TrimSpace(a.newName) == "" {
+						return
 					}
-					pref := a.newLaunch[selAg]
-					var pickerEscaped bool
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Text(m.LaunchModelOption()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-						ui.Spacer()
-						pickerEscaped = a.dialogModelChip("newws-model-"+selAg, selAg, &pref, &a.newLaunchOpen)
-					})
-					a.newLaunch[selAg] = pref
-					if pickerEscaped {
-						// 右栏模型浮层消费 Esc 后不关闭外层新建工作区 Modal
-						a.creating = true
+					a.creating = false
+					a.newLaunchOpen = false
+					a.markDirty()
+					if !a.newRequest.canWrite() {
+						return
 					}
+					selAg := choices[a.newAgent]
+					params := map[string]any{"project": a.newProject, "name": strings.TrimSpace(a.newName), "agent": selAg, "prompt": a.newPrompt}
+					if agentCanConfigureModel(selAg) && a.modelsSupported() {
+						pref := a.newLaunch[selAg]
+						a.saveAgentPref(selAg, pref)
+						lm := a.resolvedPrefModel(selAg, pref)
+						if lm.Name != "" {
+							params["model"] = lm.Name
+						}
+						if lm.Effort != "" {
+							params["effort"] = lm.Effort
+						}
+						if lm.Fast != nil {
+							params["fast"] = *lm.Fast
+						}
+					}
+					if len(picked) > 0 {
+						params["repos"] = picked
+					}
+					go a.newRequest.createWorkspace(m, params)
+				}
+				ui.Column().Style(style.Gap(6)).Children(func() {
+					a.projectSelect(&a.newProject)
+					hint := m.NewWorkspaceFolderHint()
+					switch {
+					case kind == "git":
+						hint = m.NewWorkspaceGitHint()
+					case len(picked) > 0:
+						hint = m.NewWorkspaceReposHint(len(picked))
+					case len(repos) > 0:
+						hint = m.NewWorkspacePickReposHint()
+					}
+					ui.Text(hint).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					if len(repos) > 0 {
+						ui.Row().Style(style.Wrap(true), style.Gap(12), style.Padding(4, 0, 0, 0)).Children(func() {
+							for _, repo := range repos {
+								r := repo
+								sig := ui.NewSignal(a.newRepos[r])
+								ui.Checkbox(sig, r).Key("repo:" + r).OnChange(func() {
+									a.newRepos[r] = sig.Peek()
+									a.markDirty()
+								})
+							}
+						})
+					}
+				})
+				nameIn := fieldInput(&a.newName, m.NewWorkspaceNamePlaceholder())
+				nameIn.OnSubmit(submit)
+				nameIn.Element.AutoFocus()
+				labels := agentTitles(choices)
+				labels[0] = m.NewWorkspaceOnly()
+				leads := make([]func(), len(choices))
+				for i := 1; i < len(choices); i++ {
+					ag := choices[i]
+					leads[i] = func() { agentIcon(ag, smallIcon()) }
+				}
+				segmentedIcons(&a.newAgent, m.NewWorkspaceStartWith(), 8, leads, labels...).OnChange(func() {
+					a.markDirty()
+				})
+				if a.newAgent != 0 {
+					selAg := choices[a.newAgent]
+					if agentCanConfigureModel(selAg) && a.modelsSupported() {
+						if a.newLaunch == nil {
+							a.newLaunch = map[string]agentLaunchPref{}
+						}
+						pref := a.newLaunch[selAg]
+						var pickerEscaped bool
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							ui.Text(m.LaunchModelOption()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+							ui.Spacer()
+							pickerEscaped = a.dialogModelChip("newws-model-"+selAg, selAg, &pref, &a.newLaunchOpen)
+						})
+						a.newLaunch[selAg] = pref
+						if pickerEscaped {
+							// 右栏模型浮层消费 Esc 后不关闭外层新建工作区 Dialog
+							a.creating = true
+							openSig.Set(true)
+						}
+					} else {
+						a.newLaunchOpen = false
+					}
+					promptIn := fieldInput(&a.newPrompt, m.NewWorkspacePromptPlaceholder())
+					promptIn.OnSubmit(submit)
 				} else {
 					a.newLaunchOpen = false
 				}
-				// TODO(mygo 1.0): this handler changes submitted, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-				// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
-				fieldInput(&a.newPrompt, m.NewWorkspacePromptPlaceholder()).OnSubmit(func() {
-					submitted = true
-				})
-			} else {
-				a.newLaunchOpen = false
-			}
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-				// TODO(mygo 1.0): this handler changes a.creating, a.newLaunchOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-				pressable(textButton(m.CommonCancel())).OnClick(func() {
-					a.creating = false
-					a.newLaunchOpen = false
-				})
-				pressable(accentButton(m.NewWorkspaceCreate())).OnClick(func() {
-					submitted = true
+				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+					pressable(textButton(m.CommonCancel())).OnClick(func() {
+						a.creating = false
+						a.newLaunchOpen = false
+						a.markDirty()
+					})
+					pressable(accentButton(m.NewWorkspaceCreate())).OnClick(submit)
 				})
 			})
-			if submitted && strings.TrimSpace(a.newName) != "" {
-				a.creating = false
-				a.newLaunchOpen = false
-				if !a.newRequest.canWrite() {
-					return
-				}
-				selAg := choices[a.newAgent]
-				params := map[string]any{"project": a.newProject, "name": strings.TrimSpace(a.newName), "agent": selAg, "prompt": a.newPrompt}
-				if agentCanConfigureModel(selAg) && a.modelsSupported() {
-					pref := a.newLaunch[selAg]
-					a.saveAgentPref(selAg, pref)
-					lm := a.resolvedPrefModel(selAg, pref)
-					if lm.Name != "" {
-						params["model"] = lm.Name
-					}
-					if lm.Effort != "" {
-						params["effort"] = lm.Effort
-					}
-					if lm.Fast != nil {
-						params["fast"] = *lm.Fast
-					}
-				}
-				if len(picked) > 0 {
-					params["repos"] = picked
-				}
-				go a.newRequest.createWorkspace(m, params)
-			}
 		})
 	})
 }

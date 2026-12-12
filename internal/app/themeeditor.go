@@ -698,10 +698,18 @@ func (a *app) themeEditorDialog() {
 	if !te.open {
 		return
 	}
-	open := true
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&open, func() {
+	openSig := ui.NewSignal(true)
+	ui.Watch(openSig.Get, func(on, _ bool) {
+		if !on {
+			if te.saving {
+				openSig.Set(true)
+				return
+			}
+			owner.closeThemeEditor()
+		}
+	})
+	ui.Dialog(openSig, func(panel ui.Element) {
+		panel.Key("theme-editor")
 		t, p, m := c.Theme(), colors(c.Theme()), L()
 		zh := isChineseLocale()
 		ui.Column().Style(style.Width(themeEditorModalWidth()), style.MaxWidth(style.Percent(100)), style.Shrink(1), style.MinHeight(0), style.Gap(8)).Children(func() {
@@ -712,35 +720,31 @@ func (a *app) themeEditorDialog() {
 				if t.Dark {
 					nameBg = p.fill
 				}
-				// TODO(mygo 1.0): .Background(nameBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				nameBox := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(themeEditorNameHeight()), style.Padding(0, 6, 0, 12), style.Gap(6), style.Radius(rControl), style.Background(nameBg), style.Align(style.Center))
-				var nameIn ui.Element
 				nameBox.Children(func() {
-					// TODO(mygo 1.0): ui.TextInputBase takes a signal in 1.0, not a pointer: keep te.name in a *ui.Signal and pass it
-					nameIn = ui.TextInputBase(&te.name).
-						Placeholder(m.ThemeEditorNamePlaceholder()).Key("te-name").
-						Label(m.ThemeEditorNamePlaceholder()).
+					nameSig := ptrSignal(&te.name, nil)
+					nameIn := ui.TextInputBase(nameSig).Placeholder(m.ThemeEditorNamePlaceholder())
+					nameIn.Element.Key("te-name").Label(m.ThemeEditorNamePlaceholder()).
 						Style(style.FontSize(fsTitle), style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 					if te.focusName {
-						// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-						nameIn.Focus()
+						nameIn.AutoFocus()
 						te.focusName = false
 					}
-					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-					if nameIn.Changed() {
+					nameIn.OnChange(func() {
 						te.err = ""
 						te.notice = ""
-					}
-					// TODO(mygo 1.0): this handler changes te.name, te.err, te.notice, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+						owner.markDirty()
+					})
 					iconButtonSized(iconDice, m.ThemeEditorRandomName(), compactBox(), smallIcon()).
 						Tooltip(m.ThemeEditorRandomName()).OnClick(func() {
 						te.name = randomThemeEditorName(te.name)
+						nameSig.Set(te.name)
 						te.err = ""
 						te.notice = ""
+						owner.markDirty()
 					})
 				})
-				themeEditorNameBox(nameBox, nameIn.Focused())
+				themeEditorNameBox(nameBox, false)
 
 				badgeIcon := iconSun
 				badgeLabel := m.ThemeEditorLightBadge()
@@ -748,9 +752,9 @@ func (a *app) themeEditorDialog() {
 					badgeIcon = iconMoon
 					badgeLabel = m.ThemeEditorDarkBadge()
 				}
-				// TODO(mygo 1.0): themeEditorAppearancePill no longer takes a context: give the key to the element it makes with .Key
 				themeEditorAppearancePill(badgeIcon, badgeLabel).OnClick(func() {
 					owner.themeEditorSetDark(m, !te.dark)
+					owner.markDirty()
 				})
 			})
 
@@ -760,7 +764,6 @@ func (a *app) themeEditorDialog() {
 					// 2. Colors 标题行：左侧标题 + 基于预设下拉，右侧实时预览开关
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						ui.Text(m.ThemeEditorColorsTitle()).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwBold)))
-						// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
 						menuButton(compactButton(m.ThemeEditorSeedFrom()), func(pm *popMenu) {
 							for _, fam := range owner.plugins.families {
 								label := themeFamilyLabel(m, zh, fam)
@@ -784,16 +787,12 @@ func (a *app) themeEditorDialog() {
 						})
 						ui.Spacer()
 						ui.Text(m.ThemeEditorLivePreview()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-						prevOn := te.preview
-						// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep prevOn in a *ui.Signal and pass it
-						// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
-						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-						if ui.Switch(&prevOn).Key("te-preview").Label(m.ThemeEditorLivePreview()).Changed() {
-							te.preview = prevOn
+						prevSig := ui.NewSignal(te.preview)
+						ui.Switch(prevSig, "").Key("te-preview").Label(m.ThemeEditorLivePreview()).OnChange(func() {
+							te.preview = prevSig.Peek()
 							owner.applyActiveThemes()
 							owner.invalidateAllWindows()
-						}
+						})
 					})
 
 					// 3. 三组色卡容器（6 终端基础色 + 8 ANSI 标准色 + 8 ANSI 亮色）
@@ -809,15 +808,12 @@ func (a *app) themeEditorDialog() {
 					}
 
 					// 5. 校验或保存/导出反馈条
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if te.err != "" {
 						ui.Row().Key("te-err").Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger)), style.Align(style.Center)).Children(func() {
 							ui.Text(te.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 						})
 					} else if te.notice != "" {
-						// TODO(mygo 1.0): .Background(soft(t, p.sage)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						ui.Row().Key("te-notice").Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.sage)), style.Align(style.Center)).Children(func() {
-							// TODO(mygo 1.0): .TextColor(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 							ui.Text(te.notice).Style(style.FontSize(fsSmall), style.TextColor(p.sage))
 						})
 					}
@@ -827,16 +823,13 @@ func (a *app) themeEditorDialog() {
 			// 6. 底栏（固定）：左 还原 + 导出（+ 编辑态柔红删除胶囊），右 取消 + 保存并应用全圆角胶囊
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 0, 0, 0), style.NoShrink(true)).Children(func() {
 				dirty := te.isDirty()
-				// TODO(mygo 1.0): pillGhostButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(pillGhostButton(m.ThemeEditorRevert(), !dirty || te.saving)).OnClick(func() {
 					owner.themeEditorRevert()
 				})
-				// TODO(mygo 1.0): pillButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(pillButton(m.ThemeEditorExport())).Disabled(te.saving).OnClick(func() {
 					owner.exportThemeEditor(m)
 				})
 				if te.editingPluginID != "" {
-					// TODO(mygo 1.0): pillDangerButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(pillDangerButton(m.SettingsThemeDeleteMenu())).Disabled(te.saving).OnClick(func() {
 						pid := te.editingPluginID
 						delName := te.name
@@ -849,21 +842,15 @@ func (a *app) themeEditorDialog() {
 					})
 				}
 				ui.Spacer()
-				// TODO(mygo 1.0): pillButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(pillButton(m.CommonCancel())).Disabled(te.saving).OnClick(func() {
 					owner.closeThemeEditor()
 				})
-				// TODO(mygo 1.0): pillAccentButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(pillAccentButton(m.ThemeEditorSaveApply())).Disabled(te.saving).OnClick(func() {
 					owner.saveThemeEditor(m)
 				})
 			})
 		})
-	}).Key("theme-editor")
-
-	if !open && !te.saving {
-		owner.closeThemeEditor()
-	}
+	})
 }
 
 func (a *app) themeEditorColorRow(heading string, start, count int, gap float32) {
@@ -885,12 +872,9 @@ func (a *app) themeEditorColorRow(heading string, start, count int, gap float32)
 				active := te.activeSlot == idx
 				ui.Column().Key(idx).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(4)).Children(func() {
 					ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-					// TODO(mygo 1.0): .Background(hexBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					card := ui.Column().Style(style.Radius(rRow), style.Background(hexBg), style.Overflow(style.Clip))
 					card.Children(func() {
-						// TODO(mygo 1.0): .Background(pluginColor(slot.color)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						swBtn := ui.ButtonBase().Key("sw").Style(style.Width(style.Percent(100)), style.Height(themeEditorSwatchTopHeight()), style.Background(pluginColor(slot.color)), style.Cursor(style.CursorPointer)).Label(label)
-						// TODO(mygo 1.0): this handler changes te.activeSlot, te.pickH, te.pickS, te.pickV, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 						swBtn.OnClick(func() {
 							if te.activeSlot == idx {
 								te.activeSlot = -1
@@ -903,16 +887,16 @@ func (a *app) themeEditorColorRow(heading string, start, count int, gap float32)
 								}
 								te.pickS, te.pickV = s, v
 							}
+							owner.markDirty()
 						})
 						themeEditorSwatchDivider()
-						// TODO(mygo 1.0): .Background(hexBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						inRow := ui.Row().Style(style.Height(themeEditorSwatchInputHeight()), style.Padding(0, 2), style.Align(style.Center), style.Background(hexBg))
 						inRow.Children(func() {
-							// TODO(mygo 1.0): ui.TextInputBase takes a signal in 1.0, not a pointer: keep slot.hex in a *ui.Signal and pass it
-							in := ui.TextInputBase(&slot.hex).Key("hex").
+							hexSig := ptrSignal(&slot.hex, nil)
+							in := ui.TextInputBase(hexSig)
+							in.Element.Key("hex").
 								Style(style.Font(monoFont), style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextAlign(style.Center), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Label(label)
-							// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-							if in.Changed() {
+							in.OnChange(func() {
 								raw := strings.TrimSpace(slot.hex)
 								if raw != "" && !strings.HasPrefix(raw, "#") {
 									raw = "#" + raw
@@ -932,7 +916,8 @@ func (a *app) themeEditorColorRow(heading string, start, count int, gap float32)
 										owner.applyActiveThemes()
 									}
 								}
-							}
+								owner.markDirty()
+							})
 						})
 					})
 					themeEditorSwatchCard(card, active, slot.invalid)
@@ -947,11 +932,10 @@ func (a *app) themeEditorHSVPicker() {
 	owner := a.windowOwner()
 	te := &owner.themeEdit
 	idx := te.activeSlot
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	p, m := colors(c.Theme()), L()
 	slot := &te.slots[idx]
 	thumbR := themeEditorSliderThumbRadius()
 
-	// TODO(mygo 1.0): settingsGroupCard no longer takes a context: give the key to the element it makes with .Key
 	settingsGroupCard().Style(style.Padding(8, 12)).Children(func() {
 		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 			// 左侧 2D 饱和度 × 明度选色板
@@ -961,26 +945,24 @@ func (a *app) themeEditorHSVPicker() {
 			pad.Draw(func(pt *ui.Painter, r ui.Rect) {
 				paintThemeEditorSVPad(pt, r, hue, sat, val, padBorder)
 			})
-			// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
-			_, _, dragged := pad.Dragged()
-			// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-			if pad.Pressed() || dragged {
-				// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
-				px, py, _ := pad.PointerPosition()
+			pad.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Button != 0 || (ev.Kind != ui.PointerPress && ev.Kind != ui.PointerMove) {
+					return
+				}
 				b := pad.Bounds()
 				if b.W > 0 && b.H > 0 {
-					te.pickS = max(0, min(1, float64(px/b.W)))
-					te.pickV = max(0, min(1, float64(1-py/b.H)))
+					te.pickS = max(0, min(1, float64(ev.X/b.W)))
+					te.pickV = max(0, min(1, float64(1-ev.Y/b.H)))
 					owner.themeEditorApplySlotColor(idx, themeEditorRGBAFromHSV(te.pickH, te.pickS, te.pickV))
+					owner.markDirty()
 				}
-			}
+			})
 
 			// 右侧三段均衡工作台：顶行色值读数 + 中段色相滑条 + 底段明度滑条，与左侧 2D 面板严丝合缝对齐
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					themeEditorPreviewChip(slot.color)
 					ui.Text(themeSlotLabel(m, idx)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwBold)))
-					// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Row().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.fill), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 						ui.Text(plugin.FormatHex(slot.color)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text))
 					})
@@ -990,10 +972,9 @@ func (a *app) themeEditorHSVPicker() {
 						int(math.Round(te.pickV*100)),
 					).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 					ui.Spacer()
-					// TODO(mygo 1.0): this handler changes te.activeSlot, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
 					iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).OnClick(func() {
 						te.activeSlot = -1
+						owner.markDirty()
 					})
 				})
 
@@ -1009,17 +990,18 @@ func (a *app) themeEditorHSVPicker() {
 					bar.Draw(func(pt *ui.Painter, r ui.Rect) {
 						paintThemeEditorHueBar(pt, r, barHue, barBorder)
 					})
-					_, _, hDrag := bar.Dragged()
-					// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-					if bar.Pressed() || hDrag {
-						px, _, _ := bar.PointerPosition()
+					bar.OnPointer(func(ev ui.PointerEvent) {
+						if ev.Button != 0 || (ev.Kind != ui.PointerPress && ev.Kind != ui.PointerMove) {
+							return
+						}
 						b := bar.Bounds()
 						if span := b.W - 2*thumbR; span > 0 {
-							ratio := max(0, min(1, float64((px-thumbR)/span)))
+							ratio := max(0, min(1, float64((ev.X-thumbR)/span)))
 							te.pickH = ratio * 359.9
 							owner.themeEditorApplySlotColor(idx, themeEditorRGBAFromHSV(te.pickH, te.pickS, te.pickV))
+							owner.markDirty()
 						}
-					}
+					})
 				})
 
 				ui.Column().Style(style.Gap(2)).Children(func() {
@@ -1034,16 +1016,17 @@ func (a *app) themeEditorHSVPicker() {
 					vBar.Draw(func(pt *ui.Painter, r ui.Rect) {
 						paintThemeEditorBrightnessBar(pt, r, vHue, vSat, vVal, vBorder)
 					})
-					_, _, vDrag := vBar.Dragged()
-					// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-					if vBar.Pressed() || vDrag {
-						px, _, _ := vBar.PointerPosition()
+					vBar.OnPointer(func(ev ui.PointerEvent) {
+						if ev.Button != 0 || (ev.Kind != ui.PointerPress && ev.Kind != ui.PointerMove) {
+							return
+						}
 						b := vBar.Bounds()
 						if span := b.W - 2*thumbR; span > 0 {
-							te.pickV = max(0, min(1, float64((px-thumbR)/span)))
+							te.pickV = max(0, min(1, float64((ev.X-thumbR)/span)))
 							owner.themeEditorApplySlotColor(idx, themeEditorRGBAFromHSV(te.pickH, te.pickS, te.pickV))
+							owner.markDirty()
 						}
-					}
+					})
 				})
 			})
 		})

@@ -102,8 +102,7 @@ func (a *app) workspaceRecordLabel(m locales.Messages, id, label string) string 
 
 func (w *workspace) recordLabel(m locales.Messages, scratch *workspace, fallback string) string {
 	if scratch != nil && w.ProjectID == scratch.ProjectID {
-		// TODO(mygo 1.0): title reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-		return w.title(true)
+		return w.title(m, true)
 	}
 	return fallback
 }
@@ -113,7 +112,7 @@ type workspaceChoice struct {
 }
 
 // 下拉框按显示文字选项，表单仍保存常驻进程的原值；同名选项附上 ID 以免选中另一工作区或项目。
-func chooseWorkspaceTitle(value *string, choices []workspaceChoice) bool {
+func chooseWorkspaceTitle(value *string, choices []workspaceChoice, onChange ...func()) bool {
 	counts := make(map[string]int, len(choices))
 	for _, item := range choices {
 		counts[item.title]++
@@ -133,25 +132,27 @@ func chooseWorkspaceTitle(value *string, choices []workspaceChoice) bool {
 			selected = title
 		}
 	}
-	// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep selected in a *ui.Signal and pass it
-	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if ui.Select(&selected, titles).Style(s.Height(sz(32))).Changed() {
-		if i := slices.Index(titles, selected); i >= 0 {
+	selSig := ui.NewSignal(selected)
+	ui.Select(selSig, titles).Style(s.Height(sz(32))).OnChange(func() {
+		if i := slices.Index(titles, selSig.Peek()); i >= 0 {
 			*value = choices[i].value
-			return true
+			for _, fn := range onChange {
+				if fn != nil {
+					fn()
+				}
+			}
 		}
-	}
+	})
 	return false
 }
 
-func (a *app) projectSelect(value *string) bool {
+func (a *app) projectSelect(value *string, onChange ...func()) bool {
 	m := L()
 	choices := make([]workspaceChoice, 0, len(a.projects))
 	for _, p := range a.projects {
 		choices = append(choices, workspaceChoice{p.ID, p.Name, a.projectTitle(m, p)})
 	}
-	return chooseWorkspaceTitle(value, choices)
+	return chooseWorkspaceTitle(value, choices, append(onChange, a.markDirty)...)
 }
 
 func (a *app) workspaceChoices(m locales.Messages, list []workspace) []workspaceChoice {
@@ -170,22 +171,18 @@ func (a *app) chatOnly(ws []workspace) bool {
 }
 
 func scratchPlusButton(tip string, rightmost bool) ui.Element {
-	b := ui.Box().Key("chat-plus").Style(s.Width(miniBox()), s.Height(miniBox()), s.Radius(rSmall), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Role(ui.RoleButton).Label(tip).Tooltip(tip)
-	bg, fg := s.Transparent, s.Palette.TextMuted
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		bg, fg = s.Palette.SurfaceHover, s.Palette.Text
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
+	b := ui.Box().Key("chat-plus").Style(
+		s.Width(miniBox()), s.Height(miniBox()), s.Radius(rSmall), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+		s.Background(s.Transparent), s.TextColor(s.Palette.TextMuted),
+		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(tip).Tooltip(tip)
 	b.Children(func() {
-		ui.Icon(iconPlus).Style(s.FontSize(fsSmall), s.TextColor(fg))
+		ui.Icon(iconPlus).Style(s.FontSize(fsSmall))
 	})
 	if rightmost {
 		shift := navEnd + navPad + miniBox()/2 - sideIconCenter()
-		// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
-		b.Margin(0, -shift, 0, 0)
+		b.Style(s.Margin(0, -shift, 0, 0))
 	}
 	return b
 }
@@ -193,7 +190,6 @@ func scratchPlusButton(tip string, rightmost bool) ui.Element {
 func (a *app) addChatDefaultModelItem(m *popMenu, w *workspace) {
 	l := L()
 	item := m.Item(l.ChatDefaultModel()).Icon(iconSliders)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if pref := a.state.ChatLaunch; slices.Contains(agent.Known, pref.Agent) {
 		item.Tail(func() {
 			ui.Text(agentTitle(pref.Agent)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -284,28 +280,24 @@ func (a *app) scratchPinned() bool {
 
 // scratchItem 在项目列表顶部画单行紧凑的「草稿」置顶入口，返回是否渲染了该分组。
 func (a *app) scratchItem() bool {
-	c := ui.Current()
 	if !a.scratchPinned() {
 		return false
 	}
 	w := a.chatWorkspace()
 
-	l, t := L(), c.Theme()
+	l := L()
 	writable := a.request().canWrite() && len(a.agentChoices()) > 0
 	newTip := a.withKey(l.KeysNewChatLabel(), "newChat")
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if w == nil {
 		var plus ui.Element
-		plusClicked := false
 		var trailing func()
 		if writable {
 			trailing = func() {
 				plus = scratchPlusButton(newTip, true)
-				// TODO(mygo 1.0): this handler changes plusClicked, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 				plus.OnClick(func() {
-					plusClicked = true
 					a.openChat(l, true)
+					a.markDirty()
 				})
 				a.scratchContextMenu(plus, nil)
 			}
@@ -315,15 +307,14 @@ func (a *app) scratchItem() bool {
 			ui.Icon(iconScratch).Style(s.FontSize(iconSize), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 		}
 		row := a.navRowAt("chat-scratch", selected, icon, l.ChatTitle(), "", "", trailing)
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if row.Clicked() && !plusClicked {
+		row.OnClick(func() {
 			// 单击未创建的草稿行仅切到虚拟启动页，不提前写盘建目录；真正启动会话时才创建。
 			a.clearParkedPreview()
 			a.selected, a.revealSel = chatVirtualID, true
-		}
+			a.markDirty()
+		})
 		if a.revealSel && selected {
-			// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
-			row.ScrollIntoView()
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			a.revealSel = false
 		}
 		a.scratchContextMenu(row, nil)
@@ -360,13 +351,9 @@ func (a *app) scratchItem() bool {
 	if *open {
 		target = 1
 	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-	shown := group.AnimateTo("open", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 	group.Children(func() {
 		var plus ui.Element
-		plusClicked, discToggled := false, false
 		var trailing func()
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if status != "" || running > 0 || writable || len(sessions) > 0 {
 			trailing = func() {
 				summaryTrailing(running, status)
@@ -375,8 +362,8 @@ func (a *app) scratchItem() bool {
 						if writable {
 							plus = scratchPlusButton(newTip, len(sessions) == 0)
 							plus.OnClick(func() {
-								plusClicked = true
 								a.openChat(l, true)
+								a.markDirty()
 							})
 							a.scratchContextMenu(plus, w)
 						}
@@ -384,7 +371,6 @@ func (a *app) scratchItem() bool {
 							before := *open
 							navDisclosure(open, l.SidebarShowSessions(len(sessions)), l.SidebarHideSessions(len(sessions)))
 							if *open != before {
-								discToggled = true
 								a.setSectionOpen(w.ProjectID, *open)
 							}
 						}
@@ -395,16 +381,15 @@ func (a *app) scratchItem() bool {
 		icon := func() { a.projectGlyph(w.ProjectID, a.projIcons[w.ProjectID], iconScratch) }
 		wasSelected := a.selected == w.ID && a.activeDiscKey() == ""
 		row := a.navRowAt(w.ID, selected, icon, l.ChatTitle(), "", "", trailing)
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if row.Clicked() && !plusClicked && !discToggled {
+		row.OnClick(func() {
 			a.focusWorkspaceSurface(w)
 			if len(sessions) > 0 {
 				a.setSectionOpen(w.ProjectID, !*open || !wasSelected)
 			}
-		}
+			a.markDirty()
+		})
 		if a.revealSel && selected {
-			// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
-			row.ScrollIntoView()
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			a.revealSel, a.revealKeepWS = false, ""
 		}
 		a.scratchContextMenu(row, w)
@@ -415,7 +400,7 @@ func (a *app) scratchItem() bool {
 			}
 			a.chatPickerView(anchor)
 		}
-		collapsible(shown, func() { a.workspaceSessionRows(*w, sessions, nil) })
+		collapsible(target, func() { a.workspaceSessionRows(*w, sessions, nil) })
 	})
 	return true
 }
@@ -521,7 +506,6 @@ func (a *app) openChatPicker(workspaceID string, launch bool) {
 }
 
 func (a *app) chatPickerView(anchor ui.Element) {
-	c := ui.Current()
 	picker := a.chatPicker
 	if picker == nil {
 		return
@@ -582,12 +566,10 @@ func (a *app) chatPickerView(anchor ui.Element) {
 			}
 		}
 	})
-	// TODO(mygo 1.0): c.FocusWithin(h) is gone: el.FocusWithin() in a binding, on the ui.Element itself
 	if !picker.menu.open {
 		a.chatPicker = nil
-	} else if c.FocusWithin(a.termAreaRef[a.pane]) {
+	} else if a.termAreaRef[a.pane].FocusWithin() {
 		// 从别的页面切入聊天时，晚到的终端会自动取焦点，导致 Esc 被发进终端。
-		// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 		panel.Focus()
 	}
 }
@@ -628,9 +610,11 @@ func (a *app) chatSettings() {
 	l := L()
 	settingsCard(l.ChatTitle(), l.ChatSettingsNote(), func() {
 		settingsRow(shortPath(a.chatPath()), func() {
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if a.chatPath() != agent.DefaultChatDir() && textButton(l.CommonResetToDefault()).Clicked() {
-				a.setChatDir("")
+			if a.chatPath() != agent.DefaultChatDir() {
+				textButton(l.CommonResetToDefault()).OnClick(func() {
+					a.setChatDir("")
+					a.markDirty()
+				})
 			}
 			textButton(l.ChatChangeFolderButton()).OnClick(func() {
 				go a.pickChatDir(L())

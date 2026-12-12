@@ -568,11 +568,11 @@ func (a *app) tooLargeDiffView(v *filesView, d *fileDoc) {
 	ui.Column().Style(style.Grow(1), style.AlignSelf(style.Stretch), style.Align(style.Center), style.Justify(style.Center), style.Gap(12), style.Padding(16)).Children(func() {
 		ui.Text(m.GitTooLarge(diffMaxSize>>20)).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 		ui.Text(m.GitTooLargeSides(side(0), side(1))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"))
-		// TODO(mygo 1.0): this handler changes df.force, d.kind, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		pressable(textButton(m.GitCompareAnyway())).OnClick(func() {
 			df.force = true
 			d.kind = docLoading
 			a.loadDiff(v, d)
+			a.markDirty()
 		})
 	})
 }
@@ -592,6 +592,7 @@ func (a *app) toggleIgnoreSpace(d *fileDoc) {
 	on := !df.state.IgnoreWhitespace
 	if df.state.Old == nil || df.state.Old.Len()+df.state.New.Len() <= diffAheadSize {
 		df.state.IgnoreWhitespace = on
+		df.state.Refresh()
 		return
 	}
 	if df.comparing {
@@ -610,6 +611,7 @@ func (a *app) toggleIgnoreSpace(d *fileDoc) {
 			df.comparing = false
 			df.state.IgnoreWhitespace = on
 			df.state.UseComparison(cmp)
+			df.state.Refresh()
 			releaseMemorySoon()
 		})
 	}()
@@ -625,6 +627,7 @@ func clampHunk(df *diffDoc) {
 	if df.jumped && n > 0 {
 		df.state.Current = df.hunk + 1
 	}
+	df.state.Refresh()
 }
 
 // loadDiff 在后台读两边的内容。
@@ -736,6 +739,7 @@ func (a *app) loadDiff(v *filesView, d *fileDoc) {
 			if cmp != nil {
 				df.state.UseComparison(cmp)
 			}
+			df.state.Refresh()
 			if len(old)+len(nw) > diffAheadSize {
 				trackBigDiff(df)
 				// 比较时临时要的内存还给系统
@@ -774,6 +778,7 @@ func (a *app) stepDiff(m locales.Messages, w *workspace, v *filesView, d *fileDo
 		df.hunk = next
 		df.state.GoToHunk(next)
 		df.state.Current = next + 1
+		df.state.Refresh()
 		return
 	}
 	list := diffGroup(v, df)
@@ -815,33 +820,44 @@ func diffHint(df *diffDoc) {
 // fadeHint 在所在容器顶部 top 处居中画一句提示，从 at 起显示 diffHintFor、头尾淡入淡出；
 // at 为零值时一直显示（正在进行的操作）。配色和 toast 一样反过来。
 func fadeHint(key, hint string, at time.Time, top float32) {
-	c := ui.Current()
 	if hint == "" {
 		return
 	}
-	opacity := float32(1)
+	var opacityAttr style.Attr
+	alive := ui.NewSignal(true)
 	if !at.IsZero() {
 		age := time.Since(at)
 		if age >= diffHintFor {
 			return
 		}
-		switch left := diffHintFor - age; {
+		left := diffHintFor - age
+		startVal := float32(1)
+		switch {
 		case age < diffHintFade:
-			opacity = float32(age) / float32(diffHintFade)
-			// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
-			c.AnimationFrame()
+			startVal = float32(age) / float32(diffHintFade)
 		case left < diffHintFade:
-			opacity = float32(left) / float32(diffHintFade)
-			c.AnimationFrame()
-		default:
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(left - diffHintFade)
+			startVal = float32(left) / float32(diffHintFade)
 		}
+		frames := []ui.Keyframe{{At: 0, Value: startVal}}
+		if age < diffHintFade {
+			frames = append(frames, ui.Keyframe{At: diffHintFade - age, Value: 1})
+		}
+		if left > diffHintFade {
+			frames = append(frames, ui.Keyframe{At: left - diffHintFade, Value: 1})
+		}
+		frames = append(frames, ui.Keyframe{At: left, Value: 0})
+		opacityAttr = ui.LiveOpacity(ui.Keyframes(frames, ui.KeyframeOptions{NonMotion: true}))
+		cancel := afterUI(left, func() { alive.Set(false) })
+		ui.OnCleanup(cancel)
+	} else {
+		opacityAttr = style.Opacity(1)
 	}
 
-	ui.Row().Key(key).Style(style.Position(style.Absolute), style.Top(top), style.Left(0), style.Right(0), style.Justify(style.Center)).Children(func() {
-		elevFloat(ui.Text(hint).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Background), style.Background(style.Palette.Text), style.Padding(8, 16), style.Radius(rControl))).
-			Style(style.Opacity(opacity))
+	ui.Show(alive.Get, func() {
+		ui.Row().Key(key).Style(style.Position(style.Absolute), style.Top(top), style.Left(0), style.Right(0), style.Justify(style.Center)).Children(func() {
+			elevFloat(ui.Text(hint).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Background), style.Background(style.Palette.Text), style.Padding(8, 16), style.Radius(rControl))).
+				Style(opacityAttr)
+		})
 	})
 }
 
@@ -859,6 +875,7 @@ func diffJump(df *diffDoc) {
 	df.state.GoToHunk(df.hunk)
 	// 当前这一处加深显示，上下切换时看得出走到了哪
 	df.state.Current = df.hunk + 1
+	df.state.Refresh()
 }
 
 // revertHunk 回滚工作区 diff 里的一处改动，立刻写回磁盘（和 WebStorm 一样不用再保存）。
@@ -1075,7 +1092,6 @@ func busyLine(g *gitState) {
 	m := L()
 	ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Shrink(1)).Children(func() {
 		ui.Text(g.busyText(m)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if g.cancel != nil {
 			ui.Text(m.CommonCancel()).Key("cancel-git").Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.SingleLine(true), style.NoShrink(true)).Role(ui.RoleButton).Label(m.GitCancelOperation(g.busy)).OnClick(func() {
 				g.cancel()

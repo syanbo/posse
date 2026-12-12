@@ -436,23 +436,20 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 
 	inlineEditingThisRole := l.chatEditing && l.chatEditOriginTab == 0 && l.chatEditOriginBotID == roleID && owner.rolesWin.tab == 0
 
-	// TODO(mygo 1.0): settingsGroupCard no longer takes a context: give the key to the element it makes with .Key
 	settingsGroupCard().Style(style.Padding(12, 16), style.Gap(12)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Text(m.BotsLarkDeployTitle()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
 			ui.Spacer()
 			if len(l.bots) == 0 {
-				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(textButton(m.BotsTabLarkApps())).OnClick(func() {
 					owner.openRolesWindowToLark("")
 				})
 			} else if inlineEditingThisRole {
-				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					owner.closeLarkChatEditor()
+					owner.markDirty()
 				})
 			} else {
-				// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(compactButton(m.BotsLarkDeployAdd())).OnClick(func() {
 					targetApp := l.bots[0]
 					defWS := ""
@@ -464,36 +461,31 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 						WorkspaceID:   defWS,
 						TriggerPolicy: lark.TriggerGroup,
 					}, true)
+					owner.markDirty()
 				})
 			}
 		})
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(dms) == 0 && len(grps) == 0 && !inlineEditingThisRole {
-			// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(m.BotsLarkDeployEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
 		}
 
 		for _, dm := range dms {
 			bot := dm.bot
-			// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Row().Key("rw-ldm-"+bot.ID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
-				// TODO(mygo 1.0): .Background(soft(t, p.sage)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(soft(t, p.sage)), style.NoShrink(true)).Children(func() {
-					// TODO(mygo 1.0): .TextColor(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(m.BotsLarkDmBadge()).Style(style.FontSize(fsSmall), style.TextColor(p.sage), style.SingleLine(true))
 				})
 				ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 					ui.Text(cmp.Or(bot.Name, bot.Profile)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 					ui.Text(bot.Profile).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				})
-				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(textButton(m.BotsTabLarkApps())).OnClick(func() {
 					owner.openRolesWindowToLark(bot.ID)
 				})
-				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(textButton(m.BotsUnbind())).OnClick(func() {
 					owner.unbindRoleFromLarkDM(bot)
+					owner.markDirty()
 				})
 			})
 		}
@@ -502,9 +494,7 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 			bot, ov := g.bot, g.ov
 			eff, noMention := bot.EffectiveForChat(ov.ChatID)
 			title := cmp.Or(ov.Name, ov.ChatID)
-			// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Row().Key("rw-lgrp-"+bot.ID+"-"+ov.ChatID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
-				// TODO(mygo 1.0): .Background(p.tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.tint), style.NoShrink(true)).Children(func() {
 					ui.Text(m.BotsLarkGroupBadge()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.SingleLine(true))
 				})
@@ -516,7 +506,6 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 							if eff.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist {
 								badge = m.LarkChatNoMentionAllowlistBadge()
 							}
-							// TODO(mygo 1.0): .TextColor(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 							ui.Text(badge).Style(style.FontSize(fsSmall), style.TextColor(p.sage), style.NoShrink(true))
 						}
 					})
@@ -526,19 +515,18 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 					}
 					ui.Text(meta).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				})
-				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(textButton(m.LarkEditBot())).OnClick(func() {
 					owner.openLarkChatEditor(bot.ID, ov, false)
+					owner.markDirty()
 				})
-				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(textButton(m.BotsUnbind())).OnClick(func() {
 					owner.deleteLarkChat(bot.ID, ov.ChatID)
+					owner.markDirty()
 				})
 			})
 		}
 
 		// 原地内联派驻编辑器（含多应用选择与公开群 MEMORY 隐私提示）
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if inlineEditingThisRole {
 			if len(l.bots) > 1 {
 				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
@@ -546,15 +534,15 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 					for _, b := range l.bots {
 						bot := b
 						selected := l.chatBotID == bot.ID
-						// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
-						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 						if selected {
-							// TODO(mygo 1.0): compactTintButton no longer takes a context: give the key to the element it makes with .Key
-							pressable(compactTintButton(cmp.Or(bot.Name, bot.Profile)))
-						} else if pressable(compactButton(cmp.Or(bot.Name, bot.Profile))).Clicked() {
-							l.chatBotID = bot.ID
-							l.chatListLoaded = false
-							owner.loadLarkBotChats(bot.ID)
+							pressable(compactTintButton(cmp.Or(bot.Name, bot.Profile))).Key("rw-lapp-" + bot.ID)
+						} else {
+							pressable(compactButton(cmp.Or(bot.Name, bot.Profile))).Key("rw-lapp-" + bot.ID).OnClick(func() {
+								l.chatBotID = bot.ID
+								l.chatListLoaded = false
+								owner.loadLarkBotChats(bot.ID)
+								owner.markDirty()
+							})
 						}
 					}
 				})
@@ -569,9 +557,7 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 				}
 			}
 			if effTrig != "" && effTrig != lark.TriggerSelf && strings.TrimSpace(roleMemory) != "" {
-				// TODO(mygo 1.0): .Background(soft(t, p.honey)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.honey))).Children(func() {
-					// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(m.BotsLarkPublicMemoryWarn()).Style(style.FontSize(fsSmall), style.TextColor(p.honey))
 				})
 			}
@@ -590,20 +576,15 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 		owner.loadLark()
 	}
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if l.editing && l.draft.ID == "" {
 		draftTitle := cmp.Or(strings.TrimSpace(l.draft.Name), m.LarkAddBot())
-		// TODO(mygo 1.0): .Background(p.tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		row := ui.Row().Key("rw-lark-draft").Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(p.tint), style.BorderWidth(hairline), style.BorderColor(style.Palette.
-			Accent)).Role(ui.RoleTab).Checked(true).Focusable()
+		row := ui.Row().Key("rw-lark-draft").Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(p.tint), style.BorderWidth(hairline), style.BorderColor(style.Palette.Accent)).Role(ui.RoleTab).Checked(true).Focusable()
 		row.Children(func() {
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				ui.Text(draftTitle).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 				ui.Text(cmp.Or(l.draft.Profile, "lark-cli")).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			})
-			// TODO(mygo 1.0): .Background(soft(t, p.honey)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(soft(t, p.honey)), style.NoShrink(true)).Children(func() {
-				// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(m.BotsDraftBadge()).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.SingleLine(true))
 			})
 		})
@@ -611,7 +592,6 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 
 	q := strings.ToLower(strings.TrimSpace(owner.rolesWin.search))
 	matched := 0
-	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, b := range l.bots {
 		bot := b
 		if q != "" &&
@@ -621,10 +601,8 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 		}
 		matched++
 		active := l.selectedBotID == bot.ID && !(l.editing && l.draft.ID == "")
-		bg := style.Transparent
 		border := style.Transparent
 		if active {
-			bg = p.fill
 			border = p.line
 		}
 		st := l.statuses[bot.ID]
@@ -636,17 +614,14 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 				dotColor = p.honey
 			}
 		}
-		row := ui.Row().Key("rw-lark-app-"+bot.ID).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.BorderWidth(hairline), style.BorderColor(border)).Role(ui.RoleTab).Checked(active).Focusable()
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if !active && row.Hovered() {
-			bg = p.wash
+		row := ui.Row().Key("rw-lark-app-"+bot.ID).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.BorderWidth(hairline), style.BorderColor(border), hoverColorTransition).Role(ui.RoleTab).Checked(active).Focusable()
+		if active {
+			row.Style(style.Background(p.fill))
+		} else {
+			row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)))
 		}
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-		row.Background(row.AnimateColor("bg", bg, hover))
 		row.Children(func() {
 			dot := sz(8)
-			// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Width(dot), style.Height(dot), style.Radius(full(dot)), style.Background(dotColor), style.NoShrink(true))
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				ui.Text(cmp.Or(bot.Name, bot.Profile)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
@@ -657,14 +632,13 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 				ui.Text(sub).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			})
 		})
-		// TODO(mygo 1.0): this handler changes l.selectedBotID, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		row.OnClick(func() {
 			l.selectedBotID = bot.ID
 			owner.closeLarkBotEditor()
 			owner.closeLarkChatEditor()
+			owner.markDirty()
 		})
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if matched == 0 && !(l.editing && l.draft.ID == "") {
 		ui.Text(m.LarkEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 8))
 	}
@@ -692,7 +666,6 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 		}
 	}
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if l.editing {
 		ui.ScrollView().Key("rw-lark-bot-edit-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 			ui.Column().Style(style.Padding(16, 16, 24, 16), style.Gap(12)).Children(func() {
@@ -709,9 +682,9 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24), style.Gap(12)).Children(func() {
 			ui.Text(m.LarkTitle()).Style(style.FontSize(fsTitle), style.FontWeight(style.Weight(fwMedium)))
 			ui.Text(m.LarkEmpty()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
-			// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
 			pressable(accentButton(m.LarkAddBot())).OnClick(func() {
 				owner.startNewLarkBot()
+				owner.markDirty()
 			})
 		})
 		return
@@ -737,24 +710,20 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 					ui.Text(stateLabel).Style(style.FontSize(fsSmall), style.TextColor(stateColor), style.SingleLine(true))
 				})
 			})
-			// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Text(bot.Profile).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(p.faint), style.SingleLine(true))
 		})
-		on := bot.Enabled
-		// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
-		// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if ui.Switch(&on).Key("rw-lark-en-" + bot.ID).Label(bot.Name).Changed() {
-			owner.toggleLarkBot(bot.ID, on)
-		}
-		// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+		onSig := ui.NewSignal(bot.Enabled)
+		ui.Switch(onSig, "").Key("rw-lark-en-" + bot.ID).Label(bot.Name).OnChange(func() {
+			owner.toggleLarkBot(bot.ID, onSig.Peek())
+			owner.markDirty()
+		})
 		pressable(textButton(m.LarkEditBot())).OnClick(func() {
 			owner.openLarkBotEditor(bot)
+			owner.markDirty()
 		})
-		// TODO(mygo 1.0): pillDangerButton no longer takes a context: give the key to the element it makes with .Key
 		pressable(pillDangerButton(m.LarkDeleteBot())).OnClick(func() {
 			owner.deleteLarkBot(bot.ID)
+			owner.markDirty()
 		})
 	})
 
@@ -762,13 +731,11 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 
 	ui.ScrollView().Key("rw-lark-detail-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Padding(16), style.Gap(16)).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if l.err != "" {
 				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger))).Children(func() {
 					ui.Text(l.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 				})
 			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if st.LastError != "" {
 				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger))).Children(func() {
 					ui.Text(st.LastError).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
@@ -776,10 +743,8 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 			}
 
 			// 应用连接与默认单聊摘要卡
-			// TODO(mygo 1.0): settingsGroupCard no longer takes a context: give the key to the element it makes with .Key
 			settingsGroupCard().Style(style.Padding(12, 16), style.Gap(8)).Children(func() {
 				ui.Text(m.LarkNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if l.owner != "" {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						ui.Text(m.LarkOwnerLabel()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
@@ -791,9 +756,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(m.LarkBindRole()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 					ui.Spacer()
-					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if boundRole != nil {
-						// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						btn := ui.Row().Key("rw-lark-jump-dm-role").Style(style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Background(p.fill), style.Align(style.Center)).Role(ui.RoleButton).Focusable()
 						btn.Children(func() {
 							owner.roleAvatar(*boundRole, smallIcon())
@@ -803,11 +766,9 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 							owner.openRolesWindowToRole(boundRole.ID)
 						})
 					} else {
-						// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						ui.Text(m.LarkRoleUnbound()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
 					}
 				})
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if wl := owner.larkWorkspaceLabel(m, bot.WorkspaceID); wl != "" {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						ui.Text(m.LarkFieldWorkspace()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
@@ -818,31 +779,25 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 			})
 
 			// 全部同事群分身总览卡
-			// TODO(mygo 1.0): settingsGroupCard no longer takes a context: give the key to the element it makes with .Key
 			settingsGroupCard().Style(style.Padding(12, 16), style.Gap(12)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(m.LarkChatsTitle()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(m.LarkChatsHint()).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.Shrink(1))
 					ui.Spacer()
-					// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(compactButton(m.LarkAddChat())).OnClick(func() {
 						owner.openLarkChatEditor(bot.ID, lark.ChatOverride{}, true)
+						owner.markDirty()
 					})
 				})
 				editingHere := l.chatEditing && l.chatEditOriginTab == 1 && l.chatBotID == bot.ID
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if len(bot.Chats) == 0 && !editingHere {
-					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Text(m.LarkChatsEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
 				}
-				// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				for _, ch := range bot.Chats {
 					ov := ch
 					eff, noMention := bot.EffectiveForChat(ov.ChatID)
 					chatRole := owner.findGlobalRole(eff.TargetBotID)
 					title := cmp.Or(ov.Name, ov.ChatID)
-					// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Row().Key("rw-lark-ov-"+bot.ID+"-"+ov.ChatID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
 						if chatRole != nil {
 							owner.roleAvatar(*chatRole, iconSize)
@@ -855,11 +810,9 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 									if eff.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist {
 										badge = m.LarkChatNoMentionAllowlistBadge()
 									}
-									// TODO(mygo 1.0): .TextColor(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 									ui.Text(badge).Style(style.FontSize(fsSmall), style.TextColor(p.sage), style.NoShrink(true))
 								}
 								if ov.Name != "" {
-									// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 									ui.Text(shortChatID(ov.ChatID)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(p.faint), style.NoShrink(true))
 								}
 							})
@@ -878,13 +831,13 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 								}
 							})
 						})
-						// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 						pressable(textButton(m.LarkEditBot())).OnClick(func() {
 							owner.openLarkChatEditor(bot.ID, ov, false)
+							owner.markDirty()
 						})
-						// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 						pressable(textButton(m.BotsUnbind())).OnClick(func() {
 							owner.deleteLarkChat(bot.ID, ov.ChatID)
+							owner.markDirty()
 						})
 					})
 				}

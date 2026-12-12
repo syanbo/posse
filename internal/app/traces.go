@@ -70,6 +70,7 @@ func (a *app) openTraces(title, body, verb string, items []traceItem, keepRunnin
 		rows[i] = traceRow{traceItem: it, size: -1, checked: it.Kind == "created" && (!it.Running || !keepRunning)}
 	}
 	a.traces = tracesView{open: true, title: title, body: body, verb: verb, rows: rows, do: do}
+	a.markDirty()
 	for i, r := range rows {
 		go func() {
 			n := pathSize(r.Path)
@@ -260,48 +261,50 @@ var traceKindText = map[string]func(locales.Messages) string{
 }
 
 func (a *app) tracesDialog() {
-	m := L()
 	v := &a.traces
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep v.open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&v.open, func() {
-		ui.Column().Style(style.Width(520), style.Gap(12)).Children(func() {
-			titleText(v.title, fsTitle)
-			ui.Text(v.body).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
-			ui.ScrollView().Style(style.MaxHeight(sz(320))).Children(func() {
-				ui.Column().Style(style.Gap(12)).Children(func() {
-					for i := range v.rows {
-						a.traceRowView(&v.rows[i])
-					}
+	openSig := a.dialogOpenSig(&v.open)
+	ui.Dialog(openSig, func(_ ui.Element) {
+		a.reactive(func() {
+			m := L()
+			ui.Column().Style(style.Width(520), style.Gap(12)).Children(func() {
+				titleText(v.title, fsTitle)
+				ui.Text(v.body).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+				ui.ScrollView().Style(style.MaxHeight(sz(320))).Children(func() {
+					ui.Column().Style(style.Gap(12)).Children(func() {
+						for i := range v.rows {
+							a.traceRowView(&v.rows[i])
+						}
+					})
 				})
-			})
-			var picked int
-			var total int64
-			for _, r := range v.rows {
-				if r.checked && r.removable() {
-					picked++
-					if r.size > 0 {
-						total += r.size
+				var picked int
+				var total int64
+				for _, r := range v.rows {
+					if r.checked && r.removable() {
+						picked++
+						if r.size > 0 {
+							total += r.size
+						}
 					}
 				}
-			}
-			if picked > 0 {
-				ui.Text(m.TracesSelected(picked, sizeText(total))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-			}
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-				// TODO(mygo 1.0): this handler changes v.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-				pressable(textButton(m.CommonCancel())).OnClick(func() {
-					v.open = false
-				})
-				pressable(accentButton(v.verb)).OnClick(func() {
-					v.open = false
-					rows, do := v.rows, v.do
-					go func() {
-						if do != nil && !do() {
-							return
-						}
-						a.cleanTraces(m, rows)
-					}()
+				if picked > 0 {
+					ui.Text(m.TracesSelected(picked, sizeText(total))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+				}
+				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+					pressable(textButton(m.CommonCancel())).OnClick(func() {
+						v.open = false
+						a.markDirty()
+					})
+					pressable(accentButton(v.verb)).OnClick(func() {
+						v.open = false
+						a.markDirty()
+						rows, do := v.rows, v.do
+						go func() {
+							if do != nil && !do() {
+								return
+							}
+							a.cleanTraces(m, rows)
+						}()
+					})
 				})
 			})
 		})
@@ -318,16 +321,12 @@ func (a *app) traceRowView(r *traceRow) {
 			if r.IsDir {
 				name += "/"
 			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if r.removable() {
-				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep r.checked in a *ui.Signal and pass it
-				ui.Checkbox(&r.checked, name)
+				ui.Checkbox(ptrSignal(&r.checked, a.markDirty), name)
 			} else {
-				// TODO(mygo 1.0): .Padding(t.Space(6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Text(name).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(0, 0, 0, t.Space(6)))
 			}
 			ui.Spacer()
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if r.size >= 0 {
 				ui.Text(sizeText(r.size)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			}
@@ -346,8 +345,6 @@ func (a *app) traceRowView(r *traceRow) {
 		if r.Running {
 			meta += " · " + m.TracesTerminalOpen()
 		}
-		// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Padding(t.Space(6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Text(meta).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint), style.Padding(0, 0, 0, t.Space(6)))
 	})
 }

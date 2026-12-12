@@ -158,7 +158,6 @@ func (a *app) collabMeta(d *discDetail) {
 	}
 	t, m := c.Theme(), L()
 	ui.Row().Style(style.Gap(4), style.MinWidth(0), style.Shrink(1)).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.info.Mirror {
 			color := style.Palette.TextMuted
 			if cb.Connected {
@@ -237,7 +236,6 @@ func (a *app) collabBanner(d *discDetail) (hide bool) {
 		}
 		banner("collab-offline", iconHexAlert, colors(t).honey, m.CollabOfflineTitle(), body, nil)
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if cb.Outbox > 0 || cb.Rejected > 0 {
 		var parts []string
 		if cb.Outbox > 0 {
@@ -266,27 +264,23 @@ func (a *app) collabSection(d *discDetail) {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			cardTitle(m.CollabPeople()).Style(style.Grow(1))
 			if d.hostRole() && cb != nil && cb.Shared && !archived {
-				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
 				iconButtonSized(iconLink, m.CollabInviteEllipsis(), compactBox(), smallIcon()).OnClick(func() {
 					go a.discussionRequest().createInvite(d.key, false)
 				})
 			}
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.hostRole() && (cb == nil || !cb.Shared) {
 			if !archived {
 				ui.Row().Children(func() {
-					// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(compactButton(m.CollabShareEllipsis())).OnClick(func() {
 						a.askShare(m, d)
+						a.markDirty()
 					})
 				})
 			}
 			return
 		}
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, r := range cb.Requests {
-			// TODO(mygo 1.0): .Background(soft(t, colors(t).honey)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Column().Key("req-"+r.ID).Style(style.Gap(6), style.Padding(8), style.Radius(rControl), style.Background(soft(t, colors(t).honey))).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.Text(m.CollabNoticeRequest(r.Name)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.Shrink(1))
@@ -296,11 +290,9 @@ func (a *app) collabSection(d *discDetail) {
 				})
 				ui.Text(m.CollabPersonFP(fpText(r.FP))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 				ui.Row().Style(style.Gap(8)).Children(func() {
-					// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(accentButton(m.CollabApprove())).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.decide", map[string]any{"request": r.ID, "approve": true})
 					})
-					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(textButton(m.CollabReject())).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.decide", map[string]any{"request": r.ID, "approve": false})
 					})
@@ -310,15 +302,14 @@ func (a *app) collabSection(d *discDetail) {
 		for _, p := range cb.People {
 			a.personRow(d, p)
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.hostRole() && !archived {
 			ui.Row().Children(func() {
-				// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(compactButton(m.CollabStopSharing())).OnClick(func() {
 					q := a.discussionRequest()
 					a.confirm(m.CollabStopSharing(), m.CollabStopSharingBody(), m.CollabStopSharing(), func() {
 						q.discCall("discussion.share", map[string]any{"discussion": d.key, "on": false})
 					})
+					a.markDirty()
 				})
 			})
 		}
@@ -328,15 +319,15 @@ func (a *app) collabSection(d *discDetail) {
 func (a *app) personRow(d *discDetail, p discPerson) {
 	c := ui.Current()
 	t, m := c.Theme(), L()
-	row := ui.Row().Key("person-"+p.FP).Style(style.Gap(8), style.Padding(6, 8), style.Radius(rRow), style.Align(style.Center))
-	bg := style.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if row.Hovered() {
-		bg = colors(t).wash
-	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	row.Background(row.AnimateColor("bg", bg, hover))
+	row := ui.Row().Key("person-"+p.FP).Style(
+		style.Gap(8),
+		style.Padding(6, 8),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(colors(t).wash)),
+		hoverColorTransition,
+	)
 	row.Children(func() {
 		a.personAvatar(p.Avatar, p.FP, p.Name, tileMedium())
 		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
@@ -446,38 +437,49 @@ func (q discussionRequest) createInvite(key string, guest bool) {
 }
 
 func (a *app) inviteDialog() {
-	c := ui.Current()
-	t, m := c.Theme(), L()
 	v := &a.disc.invite
-	if !v.open {
-		return
-	}
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep v.open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&v.open, func() {
-		ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
-			titleText(m.CollabInviteTitle(), fsTitle)
-			ui.Text(m.CollabInviteNote(v.expires.Local())).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if v.guest {
-				ui.Text(m.CollabInviteGuestNote()).Style(style.FontSize(fsSmall), style.LineHeight(1.5))
+	openSig := ui.NewSignal(v.open)
+	ui.Watch(func() bool {
+		a.sigs.track()
+		return v.open
+	}, func(on, _ bool) {
+		if openSig.Peek() != on {
+			openSig.Set(on)
+		}
+	})
+	ui.Dialog(openSig, func(panel ui.Element) {
+		ui.Watch(openSig.Get, func(on, prev bool) {
+			if prev && !on && v.open {
+				v.open = false
+				a.markDirty()
 			}
-			// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(v.text).Key("invite-text").Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.4), style.Padding(8, 10), style.Radius(rControl), style.Background(colors(t).fill), style.MaxLines(6)).Selectable()
+		})
+		a.reactive(func() {
+			c := ui.Current()
+			t, m := c.Theme(), L()
+			ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
+				titleText(m.CollabInviteTitle(), fsTitle)
+				ui.Text(m.CollabInviteNote(v.expires.Local())).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+				if v.guest {
+					ui.Text(m.CollabInviteGuestNote()).Style(style.FontSize(fsSmall), style.LineHeight(1.5))
+				}
+				ui.Text(v.text).Key("invite-text").Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.4), style.Padding(8, 10), style.Radius(rControl), style.Background(colors(t).fill), style.MaxLines(6)).Selectable()
 
-			ui.Column().Style(style.Gap(4)).Children(func() {
-				ui.Text(m.CollabFingerprint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				ui.Text(fpText(v.fp)).Style(style.FontSize(fsBody), style.Font(monoFont)).Selectable()
-				ui.Text(m.CollabAddresses()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				ui.Text(strings.Join(v.addrs, ", ")).Style(style.FontSize(fsSmall), style.Font(monoFont)).Selectable()
-			})
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-				// TODO(mygo 1.0): this handler changes v.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-				pressable(textButton(m.CommonClose())).OnClick(func() {
-					v.open = false
+				ui.Column().Style(style.Gap(4)).Children(func() {
+					ui.Text(m.CollabFingerprint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					ui.Text(fpText(v.fp)).Style(style.FontSize(fsBody), style.Font(monoFont)).Selectable()
+					ui.Text(m.CollabAddresses()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					ui.Text(strings.Join(v.addrs, ", ")).Style(style.FontSize(fsSmall), style.Font(monoFont)).Selectable()
 				})
-				pressable(accentButton(m.CollabCopyInvite())).OnClick(func() {
-					mygo.Clipboard.WriteText(v.text)
+				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+					pressable(textButton(m.CommonClose())).OnClick(func() {
+						v.open = false
+						openSig.Set(false)
+						a.markDirty()
+					})
+					pressable(accentButton(m.CollabCopyInvite())).OnClick(func() {
+						mygo.Clipboard.WriteText(v.text)
+					})
 				})
 			})
 		})
@@ -498,85 +500,119 @@ func (a *app) openJoin() {
 	if text := mygo.Clipboard.ReadText(); strings.Contains(text, collaboration.InvitePrefix) {
 		a.disc.join.text = text
 	}
+	a.markDirty()
 }
 
 func (a *app) joinDialog() {
-	c := ui.Current()
-	t, m := c.Theme(), L()
 	f := &a.disc.join
-	if !f.open {
-		return
-	}
-	if f.text != f.parsed {
-		f.parsed, f.inv, f.err = f.text, nil, ""
-		if strings.TrimSpace(f.text) != "" {
-			if inv, err := collaboration.ParseInvite(f.text); err != nil {
-				f.err = errtext.Text(err)
-			} else {
-				f.inv = &inv
-				f.addrs = strings.Join(inv.Addrs, ", ")
+	openSig := ui.NewSignal(f.open)
+	ui.Watch(func() bool {
+		a.sigs.track()
+		return f.open
+	}, func(on, _ bool) {
+		if openSig.Peek() != on {
+			openSig.Set(on)
+		}
+	})
+	ui.Dialog(openSig, func(panel ui.Element) {
+		ui.Watch(openSig.Get, func(on, prev bool) {
+			if prev && !on && f.open {
+				f.open = false
+				a.markDirty()
+			}
+		})
+		parseInvite := func() {
+			if f.text == f.parsed {
+				return
+			}
+			f.parsed, f.inv, f.err = f.text, nil, ""
+			if strings.TrimSpace(f.text) != "" {
+				if inv, err := collaboration.ParseInvite(f.text); err != nil {
+					f.err = errtext.Text(err)
+				} else {
+					f.inv = &inv
+					f.addrs = strings.Join(inv.Addrs, ", ")
+				}
 			}
 		}
-	}
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep f.open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&f.open, func() {
+		parseInvite()
+		textSig := ui.NewSignal(f.text)
+		ui.Watch(textSig.Get, func(v, _ string) {
+			if f.text != v {
+				f.text = v
+				parseInvite()
+				a.markDirty()
+			}
+		})
+		m := L()
 		ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
 			titleText(m.CollabJoinTitle(), fsTitle)
-			fieldArea(&f.text, m.CollabJoinPaste(), 72).AutoFocus()
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if f.err != "" {
-				ui.Text(f.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
-			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if inv := f.inv; inv != nil {
-				// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Column().Style(style.Gap(6), style.Padding(12), style.Radius(rControl), style.Background(colors(t).wash)).Children(func() {
-					ui.Text(m.CollabJoinFrom(inv.Title, inv.HostName)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.45))
-					ui.Text(m.CollabFingerprint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-					ui.Text(fpText(inv.Host)).Style(style.FontSize(fsBody), style.Font(monoFont)).Selectable()
-					ui.Text(m.CollabJoinCheck()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
-				})
-				ui.Column().Style(style.Gap(6)).Children(func() {
-					ui.Text(m.CollabAddresses()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-					fieldInput(&f.addrs, "192.168.1.2:6791")
-					ui.Text(m.CollabJoinAddrsNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
-				})
-			}
-			ready := f.inv != nil && !f.busy
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-				// TODO(mygo 1.0): this handler changes f.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-				pressable(textButton(m.CommonCancel())).OnClick(func() {
-					f.open = false
-				})
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if pressable(accentButton(m.CollabJoinSend()).Disabled(!ready)).Clicked() && ready {
-					f.busy = true
-					var addrs []string
-					for _, s := range strings.Split(f.addrs, ",") {
-						if s = strings.TrimSpace(s); s != "" {
-							addrs = append(addrs, s)
-						}
-					}
-					text := f.text
-					q := a.discussionRequest()
-					go func() {
-						var r struct{ Discussion string }
-						err := q.call("discussion.join", map[string]any{"invite": text, "addrs": addrs}, &r, 30*time.Second)
-						q.update(func() {
-							f.busy = false
-							if err != nil {
-								f.err = errtext.Text(err)
-								return
-							}
-							f.open = false
-						})
-						if err == nil {
-							q.refresh()
-							q.update(func() { q.app.openDiscussion(r.Discussion) })
-						}
-					}()
+			in := fieldAreaSig(textSig, m.CollabJoinPaste(), 72)
+			in.Element.AutoFocus()
+			a.reactive(func() {
+				c := ui.Current()
+				t, m := c.Theme(), L()
+				parseInvite()
+				if f.err != "" {
+					ui.Text(f.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 				}
+				if inv := f.inv; inv != nil {
+					ui.Column().Style(style.Gap(6), style.Padding(12), style.Radius(rControl), style.Background(colors(t).wash)).Children(func() {
+						ui.Text(m.CollabJoinFrom(inv.Title, inv.HostName)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.45))
+						ui.Text(m.CollabFingerprint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						ui.Text(fpText(inv.Host)).Style(style.FontSize(fsBody), style.Font(monoFont)).Selectable()
+						ui.Text(m.CollabJoinCheck()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+					})
+					ui.Column().Style(style.Gap(6)).Children(func() {
+						ui.Text(m.CollabAddresses()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						fieldInput(&f.addrs, "192.168.1.2:6791")
+						ui.Text(m.CollabJoinAddrsNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+					})
+				}
+				ready := f.inv != nil && !f.busy
+				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+					pressable(textButton(m.CommonCancel())).OnClick(func() {
+						f.open = false
+						openSig.Set(false)
+						a.markDirty()
+					})
+					pressable(accentButton(m.CollabJoinSend()).Disabled(!ready)).OnClick(func() {
+						if f.inv == nil || f.busy {
+							return
+						}
+						f.busy = true
+						a.markDirty()
+						var addrs []string
+						for _, s := range strings.Split(f.addrs, ",") {
+							if s = strings.TrimSpace(s); s != "" {
+								addrs = append(addrs, s)
+							}
+						}
+						text := f.text
+						q := a.discussionRequest()
+						go func() {
+							var r struct{ Discussion string }
+							err := q.call("discussion.join", map[string]any{"invite": text, "addrs": addrs}, &r, 30*time.Second)
+							q.update(func() {
+								f.busy = false
+								if err != nil {
+									f.err = errtext.Text(err)
+									a.markDirty()
+									return
+								}
+								f.open = false
+								a.markDirty()
+							})
+							if err == nil {
+								q.refresh()
+								q.update(func() {
+									q.app.openDiscussion(r.Discussion)
+									q.app.markDirty()
+								})
+							}
+						}()
+					})
+				})
 			})
 		})
 	})

@@ -26,7 +26,6 @@ const (
 	logPage = 300
 )
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type logDoc struct {
 	read          gitRead
 	repository    *gitState
@@ -48,17 +47,35 @@ type logDoc struct {
 	gen           int
 	filterGen     int // 筛选输入的防抖计数（applyLogFilter）
 	commit        *commitView
-	list          ui.ListState
+	list          *ui.ScrollState
+	listEl        ui.Element
 	refsOpen      map[string]bool // 左边分支树展开了哪些组："local"、"remote"、"tags"、"remote:<远端>"
 	refQuery      string
-	refList       ui.ListState
-	refCursor     string       // 分支树里键盘停在的行（refItem.key）
-	focusList     bool         // 在分支树里按了 →：提交列表建出来时拿焦点
+	refList       *ui.ScrollState
+	refListEl     ui.Element
+	refCursor     string // 分支树里键盘停在的行（refItem.key）
+	focusList     bool   // 在分支树里按了 →：提交列表建出来时拿焦点
+	scrollPending bool   // jumpToCommit 找到目标行后待列表构建时滚到居中
+	scrollTarget  int
 	err           string       // 上一次读日志的错误（筛选写错、选中的分支被删了），写在列表里
 	notRepo       bool         // 不是 git 仓库：整页报错（d.kind 是 docError）
 	hist          *fileHistory // 文件历史（filter.Path 非空）选中的提交和它的 diff
 	head          bool         // 下次读日志时先读出当前分支，只看它（打开整个仓库的日志时默认选中当前分支）
 	readGen       int          // 最近一次开始读日志时的 gen
+}
+
+func (ld *logDoc) ensureList() *ui.ScrollState {
+	if ld.list == nil {
+		ld.list = ui.NewScrollState()
+	}
+	return ld.list
+}
+
+func (ld *logDoc) ensureRefList() *ui.ScrollState {
+	if ld.refList == nil {
+		ld.refList = ui.NewScrollState()
+	}
+	return ld.refList
 }
 
 func logKey(root string, f gitx.LogFilter) string {
@@ -209,20 +226,11 @@ func (a *app) logPanel(w *workspace, body ui.Element) {
 	if a.remoteHost() && !a.targetGitReady() {
 		return
 	}
-	open := float32(0)
-	if a.logPanelOpen() && a.gitBranch(w) != "" {
-		open = 1
-	}
-	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
-	shown := body.AnimateTo("log-panel", open, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
-	if shown < 0.01 {
+	if !a.logPanelOpen() || a.gitBranch(w) == "" {
 		return
 	}
 	v := a.filesFor(w)
 	if v.logCur == nil {
-		if open == 0 {
-			return
-		}
 		// 仓库还没找完时 openLog 排在 withRepos 后面：已经排了就不再每帧排一个，找完时一次开几十个 git log
 		if !v.logOpening {
 			a.openLog(w, "", "")
@@ -231,13 +239,9 @@ func (a *app) logPanel(w *workspace, body ui.Element) {
 	t := c.Theme()
 	p := colors(t)
 	h := a.logPanelHeight(body.Bounds().H)
-	// TODO(mygo 1.0): .Bottom(-(1 - shown) * h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Bottom(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Height(h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(p.card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	panel := elevSheet(ui.Column().Key("log-panel").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(-(1-shown)*h), style.Height(h), style.Background(p.card)))
+	heightSig := ui.NewSignal(h)
+	panel := elevSheet(ui.Column().Key("log-panel").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(heightSig.Get), style.Background(p.card)))
 	panel.Children(func() {
-		// TODO(mygo 1.0): .Background(p.band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Row().Style(style.Height(sz(34)), style.NoShrink(true), style.Padding(0, 12, 0, 8), style.Gap(2), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
 			// 点 × 会在这次遍历里关掉文件历史：遍历副本
 			for i, d := range slices.Clone(v.logs) {
@@ -248,16 +252,15 @@ func (a *app) logPanel(w *workspace, body ui.Element) {
 				}
 			}
 			ui.Spacer()
-			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
 			iconButton(iconMinus, a.withKey(L().LogHide(), "gitLog")).OnClick(func() {
 				a.setLogPanel(false)
+				a.markDirty()
 			})
 		})
 		d := v.logCur
 		if v.remote && a.logPanelOpen() && !v.console && d != nil {
 			a.resumeTargetLog(v, d)
 		}
-		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case v.console:
 			a.gitConsole(w, v)
@@ -273,22 +276,45 @@ func (a *app) logPanel(w *workspace, body ui.Element) {
 		}
 		// 拖上边缘调高度，松手才写 ui.json
 		grip := ui.Box().Key("log-panel-grip").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(-3), style.Height(6), style.Cursor(style.CursorResizeNS))
-		// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
-		if _, dy, held := grip.Dragged(); held {
-			a.state.LogPanelHeight = a.logPanelHeight(body.Bounds().H) - dy
-			a.state.LogPanelHeight = a.logPanelHeight(body.Bounds().H)
-			a.resizingLog = true
-		} else if a.resizingLog {
-			a.resizingLog = false
-			a.saveState()
-		}
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if grip.Hovered() || a.resizingLog {
-			accent := style.Palette.Accent
-			grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-				pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, accent, 0)
-			})
-		}
+		var dragHeld, gripHot bool
+		var dragLastY float32
+		grip.OnHover(func(in bool) {
+			gripHot = in
+			grip.Repaint()
+		})
+		grip.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 {
+					dragHeld = true
+					dragLastY = ev.Window.Y
+					a.resizingLog = true
+					grip.Repaint()
+				}
+			case ui.PointerMove:
+				if dragHeld {
+					dy := ev.Window.Y - dragLastY
+					dragLastY = ev.Window.Y
+					if dy != 0 {
+						a.state.LogPanelHeight = a.logPanelHeight(body.Bounds().H) - dy
+						a.state.LogPanelHeight = a.logPanelHeight(body.Bounds().H)
+						heightSig.Set(a.state.LogPanelHeight)
+					}
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				if dragHeld {
+					dragHeld = false
+					a.resizingLog = false
+					a.saveState()
+					grip.Repaint()
+				}
+			}
+		})
+		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+			if gripHot || a.resizingLog {
+				pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, pt.Theme().Accent, 0)
+			}
+		})
 	})
 }
 
@@ -305,28 +331,33 @@ func (a *app) logTab(v *filesView, d *fileDoc) {
 	row.Children(func() {
 		ui.Icon(iconGitLog).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Accent), style.NoShrink(true))
 		tabText(ui.Text(label).Style(style.FontSize(fsSmall), style.NoShrink(true)), active)
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.log.filter.Path == "" {
 			ui.Box().Style(style.Width(4))
 			return
 		}
-		x := ui.Box().Key("close").Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Label(L().LogCloseTab(label))
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if x.Hovered() {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			x.Background(style.Palette.SurfacePressed)
-		}
+		x := ui.Box().Key("close").Style(
+			style.Width(miniBox()),
+			style.Height(miniBox()),
+			style.Radius(rSmall),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.NoShrink(true),
+			style.Background(style.Transparent),
+			style.Hover(style.Background(style.Palette.SurfacePressed)),
+			hoverColorTransition,
+		).Label(L().LogCloseTab(label))
 		x.Children(func() { ui.Icon(iconClose).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted)) })
 		x.OnClick(func() {
 			a.closeLog(v, d)
+			a.markDirty()
 		})
 	})
-	// TODO(mygo 1.0): this handler changes v.logCur, v.console, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	row.OnClick(func() {
 		if v.remote && v.logCur != nil && v.logCur != d {
 			v.logCur.log.cancelTargetLog()
 		}
 		v.logCur, v.console = d, false
+		a.markDirty()
 	})
 }
 
@@ -518,26 +549,68 @@ func paneWidth(w float32, p pane) float32 {
 	return min(max(w, p.lo), p.hi)
 }
 
+// paneWidthSigs 为可拖动分栏保存列宽信号，拖动时直接驱动列宽而无需重建整棵视图树。
+var paneWidthSigs = map[*float32]*ui.Signal[float32]{}
+
+func paneWidthSig(width *float32, p pane) *ui.Signal[float32] {
+	cur := paneWidth(*width, p)
+	sig := paneWidthSigs[width]
+	if sig == nil {
+		sig = ui.NewSignal(cur)
+		paneWidthSigs[width] = sig
+	} else if sig.Peek() != cur {
+		sig.Set(cur)
+	}
+	return sig
+}
+
 // paneDivider 是两栏之间的分栏线，左右拖调宽 width 那一栏，松手才写 ui.json。
 // dir 是那一栏在线的哪边：1 是左边（往右拖变宽），-1 是右边。
 func (a *app) paneDivider(key string, width *float32, p pane, dir float32) {
+	sig := paneWidthSig(width, p)
 	vline().Children(func() {
 		grip := ui.Box().Key(key).Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(-3), style.Width(7), style.Cursor(style.CursorResizeEW))
-		// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
-		if dx, _, held := grip.Dragged(); held {
-			*width = min(max(paneWidth(*width, p)+dir*dx, p.lo), p.hi)
-			a.resizingSplit = key
-		} else if a.resizingSplit == key {
-			a.resizingSplit = ""
-			a.saveState()
-		}
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		if grip.Hovered() || a.resizingSplit == key {
-			accent := style.Palette.Accent
-			grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-				pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, accent, 0)
-			})
-		}
+		var dragHeld, gripHot bool
+		var dragLastX float32
+		grip.OnHover(func(in bool) {
+			gripHot = in
+			grip.Repaint()
+		})
+		grip.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 {
+					dragHeld = true
+					dragLastX = ev.Window.X
+					a.resizingSplit = key
+					grip.Repaint()
+				}
+			case ui.PointerMove:
+				if dragHeld {
+					dx := ev.Window.X - dragLastX
+					dragLastX = ev.Window.X
+					if dx != 0 {
+						w := min(max(paneWidth(*width, p)+dir*dx, p.lo), p.hi)
+						*width = w
+						sig.Set(w)
+					}
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				if dragHeld {
+					dragHeld = false
+					if a.resizingSplit == key {
+						a.resizingSplit = ""
+						a.saveState()
+					}
+					grip.Repaint()
+				}
+			}
+		})
+		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+			if gripHot || a.resizingSplit == key {
+				pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, pt.Theme().Accent, 0)
+			}
+		})
 	})
 }
 
@@ -549,10 +622,9 @@ func (a *app) logView(w *workspace, v *filesView, d *fileDoc) {
 		return
 	}
 	p := colors(c.Theme())
+	refsW := paneWidthSig(&a.state.LogRefsWidth, logRefsPane)
 	ui.Row().Style(style.Grow(1), style.Align(style.Stretch)).Children(func() {
-		// TODO(mygo 1.0): .Width(paneWidth(a.state.LogRefsWidth, logRefsPane)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Background(p.band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Column().Style(style.Width(paneWidth(a.state.LogRefsWidth, logRefsPane)), style.NoShrink(true), style.Background(p.band)).Children(func() { a.logRefs(v, d) })
+		ui.Column().Style(style.Width(refsW.Get), style.NoShrink(true), style.Background(p.band)).Children(func() { a.logRefs(v, d) })
 		a.paneDivider("log-refs-grip", &a.state.LogRefsWidth, logRefsPane, 1)
 		ui.Column().Style(style.Grow(1), style.Shrink(1)).Children(func() {
 			a.logFilterBar(v, d)
@@ -562,16 +634,19 @@ func (a *app) logView(w *workspace, v *filesView, d *fileDoc) {
 	})
 }
 
+type logListItem struct {
+	more   bool
+	commit gitx.CommitInfo
+}
+
 // logList 是提交列表和右边选中提交的详情。
 func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 	ld := d.log
 	ui.Row().Style(style.Grow(1), style.Align(style.Stretch)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1)).Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if ld.err != "" && len(ld.commits) > 0 {
 				ui.Text(ld.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
 			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(ld.commits) == 0 {
 				msg, col := L().LogNoMatch(), style.Palette.TextMuted
 				switch {
@@ -582,85 +657,95 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 				}
 				ui.Column().Style(style.Padding(12, 16), style.Gap(8)).Children(func() {
 					ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(col), style.LineHeight(1.4))
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if !ld.loading && ld.filtered() && pressable(textButton(L().LogClearFilter())).Clicked() {
-						a.clearLogFilter(v, d)
+					if !ld.loading && ld.filtered() {
+						pressable(textButton(L().LogClearFilter())).OnClick(func() {
+							a.clearLogFilter(v, d)
+							a.markDirty()
+						})
 					}
 				})
 				return
 			}
 			commits := ld.commits
-			n := len(commits)
-			if ld.more {
-				n++
+			items := make([]logListItem, 0, len(commits)+1)
+			for _, ci := range commits {
+				items = append(items, logListItem{commit: ci})
 			}
-			ld.list.Key = func(i int) any {
-				if i == len(commits) {
+			if ld.more {
+				items = append(items, logListItem{more: true})
+			}
+			list := ui.List(items, func(it logListItem) string {
+				if it.more {
 					return "more"
 				}
-				return commits[i].Hash
-			}
-			// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-			ui.List(&ld.list, n, func(i int) {
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if i == len(commits) {
-					// TODO(mygo 1.0): .Height(logRowH()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				return it.commit.Hash
+			}, func(it logListItem, r ui.ListRow) {
+				if it.more {
 					more := ui.Row().Key("more").Style(style.Height(logRowH()), style.Padding(0, 16), style.Align(style.Center)).Role(ui.RoleButton)
 					more.Children(func() {
 						ui.Text(L().LogLoadEarlier()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent))
 					})
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if more.Clicked() && !ld.loading {
-						a.loadLog(v, d, true)
-					}
+					more.OnClick(func() {
+						if !ld.loading {
+							a.loadLog(v, d, true)
+							a.markDirty()
+						}
+					})
 					return
 				}
-				a.logRow(w, v, d, commits[i], i)
+				a.logRow(w, v, d, it.commit, r.Index())
 			}).Style(style.Grow(1))
-			if ld.focusList && ld.list.Focus() {
+			list.Focusable()
+			list.TrackScroll(ld.ensureList())
+			ld.listEl = list.Element
+			if ld.scrollPending {
+				list.ScrollTo(ld.scrollTarget, style.Center)
+				ld.scrollPending = false
+			}
+			if ld.focusList {
+				list.Focus()
 				ld.focusList = false
 			}
 			// 焦点在列表里（点过一行）时 ↑↓ 换选中的提交，→ 到右边它改的文件，← 回左边的分支树，照 WebStorm 的日志
-			a.commitListKeys(ld.root, &ld.list, commits, &ld.commit)
-			if ld.list.Shortcut(0, ui.KeyLeft) {
-				ld.refList.Focus()
-			}
+			a.commitListKeys(ld.root, list.Element, func(j int) { list.ScrollTo(j, 0) }, commits, &ld.commit)
+			list.OnShortcut(0, ui.KeyLeft, func() {
+				ld.refListEl.Focus()
+			})
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ld.commit != nil {
+			detailW := paneWidthSig(&a.state.LogDetailWidth, logDetailPane)
 			a.paneDivider("log-detail-grip", &a.state.LogDetailWidth, logDetailPane, -1)
-			// TODO(mygo 1.0): .Width(paneWidth(a.state.LogDetailWidth, logDetailPane)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Column().Style(style.Width(paneWidth(a.state.LogDetailWidth, logDetailPane)), style.NoShrink(true)).Children(func() {
-				a.commitDetail(w, v, ld.commit, true, func() { ld.list.Focus() })
+			ui.Column().Style(style.Width(detailW.Get), style.NoShrink(true)).Children(func() {
+				a.commitDetail(w, v, ld.commit, true, func() { ld.listEl.Focus() })
 			})
 		}
 	})
 }
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // commitListKeys 是提交列表的方向键：↑↓ 换选中的提交，→ 让右边的文件列表拿焦点。
-func (a *app) commitListKeys(root string, list *ui.ListState, commits []gitx.CommitInfo, holder **commitView) {
-	cv := *holder
-	step := 0
-	switch {
-	case list.Shortcut(0, ui.KeyDown):
-		step = 1
-	case list.Shortcut(0, ui.KeyUp):
-		step = -1
-	case cv != nil && list.Shortcut(0, ui.KeyRight):
-		cv.focus = true
+func (a *app) commitListKeys(root string, list ui.Element, scrollTo func(int), commits []gitx.CommitInfo, holder **commitView) {
+	step := func(delta int) {
+		cv := *holder
+		i := -1
+		if cv != nil {
+			i = slices.IndexFunc(commits, func(ci gitx.CommitInfo) bool { return ci.Hash == cv.info.Hash })
+		}
+		if j := i + delta; j >= 0 && j < len(commits) {
+			a.selectCommit(root, holder, commits[j])
+			if scrollTo != nil {
+				scrollTo(j)
+			}
+			a.markDirty()
+		}
 	}
-	if step == 0 {
-		return
-	}
-	i := -1
-	if cv != nil {
-		i = slices.IndexFunc(commits, func(ci gitx.CommitInfo) bool { return ci.Hash == cv.info.Hash })
-	}
-	if j := i + step; j >= 0 && j < len(commits) {
-		a.selectCommit(root, holder, commits[j])
-		list.ScrollIntoView(j)
-	}
+	list.OnShortcut(0, ui.KeyDown, func() { step(1) })
+	list.OnShortcut(0, ui.KeyUp, func() { step(-1) })
+	list.OnShortcut(0, ui.KeyRight, func() {
+		if cv := *holder; cv != nil {
+			cv.focus = true
+			a.markDirty()
+		}
+	})
 }
 
 // logFilterBar 是日志上方的筛选：文字或哈希、分支、作者；文件历史时显示路径。
@@ -669,19 +754,12 @@ func (a *app) logFilterBar(v *filesView, d *fileDoc) {
 	t := c.Theme()
 	ld := d.log
 	ui.Row().Style(style.Height(sz(40)), style.NoShrink(true), style.Padding(0, 12, 0, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
-		text := fieldInputSized(&ld.text, L().LogMessageHash(), 220, 120).Label(L().LogMessageFilter())
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-		// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-		if text.Changed() || text.Submitted() {
-			a.applyLogFilter(v, d)
-		}
-		// TODO(mygo 1.0): fieldInputSized no longer takes a context: give the key to the element it makes with .Key
-		author := fieldInputSized(&ld.author, L().LogAuthor(), 120, 80).Label(L().LogAuthorFilter())
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-		// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-		if author.Changed() || author.Submitted() {
-			a.applyLogFilter(v, d)
-		}
+		text := fieldInputSized(&ld.text, L().LogMessageHash(), 220, 120)
+		text.Element.Key("log-text-filter").Label(L().LogMessageFilter())
+		text.OnChange(func() { a.applyLogFilter(v, d) }).OnSubmit(func() { a.applyLogFilter(v, d) })
+		author := fieldInputSized(&ld.author, L().LogAuthor(), 120, 80)
+		author.Element.Key("log-author-filter").Label(L().LogAuthorFilter())
+		author.OnChange(func() { a.applyLogFilter(v, d) }).OnSubmit(func() { a.applyLogFilter(v, d) })
 		branch := L().LogAllBranches()
 		switch n := len(ld.filter.Branches); {
 		case n == 1:
@@ -700,6 +778,7 @@ func (a *app) logFilterBar(v *filesView, d *fileDoc) {
 			if m.Item(L().LogAllBranches()).Checked(len(ld.filter.Branches) == 0).Chosen() {
 				ld.filter.Branches, ld.head = nil, false
 				a.loadLog(v, d, false)
+				a.markDirty()
 			}
 			g := v.repoOrGone(ld.root)
 			if g.branches.list == nil {
@@ -710,10 +789,10 @@ func (a *app) logFilterBar(v *filesView, d *fileDoc) {
 				if m.Item(b.Name).Checked(slices.Contains(ld.filter.Branches, branchRef(b))).Chosen() {
 					ld.filter.Branches, ld.head = []string{branchRef(b)}, false
 					a.loadLog(v, d, false)
+					a.markDirty()
 				}
 			}
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if v.multiRepo() {
 			g := v.repoOrGone(ld.root)
 			ui.Row().Key("log-repo").Style(style.Gap(4), style.Align(style.Center), style.Shrink(1)).Tooltip(v.shownPath(ld.root)).Children(func() {
@@ -721,21 +800,19 @@ func (a *app) logFilterBar(v *filesView, d *fileDoc) {
 				ui.Text(v.repoName(g)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MaxWidth(160), style.Shrink(1))
 			})
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ld.filter.Path != "" {
-			// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Row().Style(style.Height(sz(26)), style.Padding(0, 8), style.Gap(4), style.Radius(rRow), style.Align(style.Center), style.Background(colors(t).tint)).Children(func() {
 				fileGlyph(ld.filter.Path, fsSmall)
 				ui.Text(ld.filter.Path).Style(style.FontSize(fsSmall), style.Font(monoFont), style.SingleLine(true), style.MaxWidth(240))
 			})
 		}
 		ui.Spacer()
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ld.loading {
 			ui.Text(L().LogReading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		}
 		pressable(iconButtonSized(iconRefresh, L().LogRefresh(), compactBox(), smallIcon())).OnClick(func() {
 			a.loadLog(v, d, false)
+			a.markDirty()
 		})
 	})
 }
@@ -780,37 +857,22 @@ func (a *app) applyLogFilter(v *filesView, d *fileDoc) {
 
 // logRow 是日志的一行：提交图、标题、分支和标签、作者、时间；右键是提交的操作。
 func (a *app) logRow(w *workspace, v *filesView, d *fileDoc, ci gitx.CommitInfo, i int) {
-	c := ui.Current()
-	t := c.Theme()
 	ld := d.log
-	// TODO(mygo 1.0): .Height(logRowH()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	row := ui.Row().Key(ci.Hash).Style(style.Height(logRowH()), style.Padding(0, 16, 0, 16), style.Gap(8), style.Align(style.Center)).Role(ui.RoleButton).Label(ci.Subject)
-	bg := style.Transparent
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case ld.commit != nil && ld.commit.info.Hash == ci.Hash:
-		bg = colors(t).tint
-	case row.Hovered():
-		bg = colors(t).wash
-	}
 	// 底色和左边分支列表的行一样内缩、圆角、上下留缝；行本身不缩，提交图的线才连得上
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	bg = row.AnimateColor("bg", bg, hover)
+	bg := selectedColorAnim(row, ld.commit != nil && ld.commit.info.Hash == ci.Hash)
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 1, W: r.W - 12, H: r.H - 2}, bg, rRow)
+		p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 1, W: r.W - 12, H: r.H - 2}, bg.Peek(), rRow)
 	})
 	row.Children(func() {
 		a.graphCell(v, d, i)
 		// 标题和引用让位，作者、时间固定宽度、各行对齐，不被挤掉
 		// 窗口太窄时标题至少留 56（12 小时制的时间列宽出 PM、「下午」，标题先让）；短标题不撑满，后面的分支标签紧挨着它
-		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-		sw, _ := c.MeasureText(0, ui.Span{Text: ci.Subject, Style: style.FontSize(fsBody)})
-		// TODO(mygo 1.0): .MinWidth(min(56, sw)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MinWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		sw, _ := measureText(ci.Subject, style.FontSize(fsBody), 0)
 		title := ui.Text(ci.Subject).Style(style.FontSize(fsBody), style.SingleLine(true), style.MaxWidth(460), style.Shrink(1), style.MinWidth(min(56, sw)))
 		// 合并提交照 WebStorm 用次要色：一眼分出真正改代码的提交
 		if len(ci.Parents) > 1 {
-			// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-			title.TextColor(style.Palette.TextMuted)
+			title.Style(style.TextColor(style.Palette.TextMuted))
 		}
 		refChips(ci.Refs)
 		ui.Text(ci.Author).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Width(authorW), style.NoShrink(true))
@@ -819,7 +881,8 @@ func (a *app) logRow(w *workspace, v *filesView, d *fileDoc, ci gitx.CommitInfo,
 	row.OnClick(func() {
 		a.selectCommit(ld.root, &ld.commit, ci)
 		// 行是按钮、不拿焦点；焦点给列表，↑↓ 才能接着换
-		ld.list.Focus()
+		ld.listEl.Focus()
+		a.markDirty()
 	})
 	contextMenu(row, func(m *popMenu) { a.commitMenu(m, w, v, d, ci) })
 }
@@ -842,7 +905,6 @@ func refChips(refs string) {
 	}
 	shown := refsFit(names, box.Bounds().W)
 	box.Children(func() {
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, ref := range names[:shown] {
 			bg, fg := style.Palette.Surface, style.Palette.TextMuted
 			if ref.head {
@@ -850,7 +912,6 @@ func refChips(refs string) {
 			}
 			ui.Text(ref.name).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(fg), style.Padding(2, refPadX), style.Radius(rSmall), style.Background(bg), style.SingleLine(true), style.NoShrink(true), style.MaxWidth(refChipMaxW))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if shown < len(names) {
 			ui.Textf("+%d", len(names)-shown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true)).Tooltip(refs)
 		}
@@ -865,7 +926,6 @@ const (
 // refsFit 是 room 宽里能整个列出几个标签（最多 refChipsMax 个），列不全时还要给 +N 留地方；
 // room 为 0 是第一帧还没排过，照最多的列，放不下的被裁掉。
 func refsFit(names []refName, room float32) int {
-	c := ui.Current()
 	most := min(len(names), refChipsMax)
 	if room <= 0 {
 		return most
@@ -874,13 +934,12 @@ func refsFit(names []refName, room float32) int {
 		if k == len(names) {
 			return 0
 		}
-		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-		w, _ := c.MeasureText(0, ui.Span{Text: fmt.Sprintf("+%d", len(names)-k), Style: style.FontSize(fsSmall)})
+		w, _ := measureText(fmt.Sprintf("+%d", len(names)-k), style.FontSize(fsSmall), 0)
 		return w + 6
 	}
 	used := float32(0)
 	for k := 0; k < most; k++ {
-		w, _ := c.MeasureText(0, ui.Span{Text: names[k].name, Style: style.Of(style.Font(monoFont), style.FontSize(fsSmall))})
+		w, _ := measureText(names[k].name, style.Of(style.Font(monoFont), style.FontSize(fsSmall)), 0)
 		used += min(w+2*refPadX, refChipMaxW)
 		if k > 0 {
 			used += 6
@@ -1014,7 +1073,6 @@ func (a *app) askMessage(m locales.Messages, root, title, hash, second string, d
 
 // --- Annotate
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // blameDoc 是文件标签里开着的 Annotate：每行最后改它的提交，同一个提交的连续几行只在第一行写作者和日期。
 // 和 WebStorm 一样在同一个标签里开关，不另开标签。
 type blameDoc struct {
@@ -1028,7 +1086,7 @@ type blameDoc struct {
 	lines                 []gitx.BlameLine
 	loading               bool
 	err                   string
-	list                  ui.ListState
+	list                  *ui.ScrollState
 	epoch                 uint64 // 重读进行中又来一次时，只采用最后一次
 	sel                   *commitView
 	// 查找栏的命中：每个命中所在的行，按行排；hitQ 是算它们用的搜索词
@@ -1036,11 +1094,18 @@ type blameDoc struct {
 	hitQ string
 }
 
+func (bd *blameDoc) ensureList() *ui.ScrollState {
+	if bd.list == nil {
+		bd.list = ui.NewScrollState()
+	}
+	return bd.list
+}
+
 // blameText 是 Annotate 里一行显示的文字，查找也按它算。
 func blameText(l gitx.BlameLine) string { return strings.ReplaceAll(l.Text, "\t", "    ") }
 
-// findHits 按查找栏的词重算命中（行是按需搭的，不能边搭边数），要滚动时把当前命中的行滚进视野。
-func (bd *blameDoc) findHits(f *docFind) {
+// findHits 按查找栏的词重算命中（行是按需搭的，不能边搭边数），返回需要滚进视野的行号（-1 为不滚动）。
+func (bd *blameDoc) findHits(f *docFind) int {
 	q := ""
 	if w := f.words(); w != nil {
 		q = w[0]
@@ -1059,9 +1124,10 @@ func (bd *blameDoc) findHits(f *docFind) {
 	f.total = len(bd.hits)
 	f.end()
 	if f.scroll && f.n > 0 {
-		bd.list.ScrollIntoView(bd.hits[f.cur])
 		f.scroll = false
+		return bd.hits[f.cur]
 	}
+	return -1
 }
 
 // openBlame 在这个文件的标签里打开 Annotate（文件没开着就先打开）。
@@ -1150,11 +1216,9 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 		a.resumeTargetBlame(v, d)
 	}
 	lines := bd.lines
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if v.remote && bd.err != "" {
 		ui.Text(bd.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
 	}
-	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case !v.remote && bd.err != "":
 		a.docMessage(v, d, bd.err)
@@ -1165,28 +1229,31 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 	}
 	f := &d.find
 	f.shortcuts(a, scope)
-	bd.findHits(f)
+	scrollRow := bd.findHits(f)
 	ui.Row().Style(style.Grow(1), style.Align(style.Stretch)).Children(func() {
-		bd.list.Key = func(i int) any { return i }
 		ui.Box().Style(style.Grow(1)).Children(func() {
-			// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-			ui.List(&bd.list, len(lines), func(i int) {
-				l := lines[i]
+			type blameRowItem struct {
+				idx  int
+				line gitx.BlameLine
+			}
+			items := make([]blameRowItem, len(lines))
+			for i, l := range lines {
+				items[i] = blameRowItem{idx: i, line: l}
+			}
+			list := ui.List(items, func(it blameRowItem) int { return it.idx }, func(it blameRowItem, _ ui.ListRow) {
+				i, l := it.idx, it.line
 				first := i == 0 || lines[i-1].Hash != l.Hash
 				uncommitted := strings.Trim(l.Hash, "0") == ""
 				row := ui.Row().Key(i).Style(style.Height(sz(22)), style.Gap(8), style.Align(style.Center))
 				if !uncommitted && bd.sel != nil && bd.sel.info.Hash == l.Hash {
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-					row.Background(colors(t).tint)
+					row.Style(style.Background(colors(t).tint))
 				}
 				row.Children(func() {
-					// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					who := ui.Row().Key("who").Style(style.Width(190), style.Height(sz(22)), style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true), style.Background(colors(t).wash))
 					who.Children(func() {
 						if !first {
 							return
 						}
-						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 						if uncommitted {
 							ui.Text(L().LogUncommitted()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent))
 							return
@@ -1198,21 +1265,23 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 						who.Tooltip(l.Hash[:10] + "  " + l.Author + "\n" + l.Summary)
 						who.OnClick(func() {
 							a.selectCommit(bd.root, &bd.sel, gitx.CommitInfo{Hash: l.Hash, Author: l.Author, Time: l.Time, Subject: l.Summary})
+							a.markDirty()
 						})
 					}
 					ui.Text(fmt.Sprint(i+1)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.Width(sz(36)), style.NoShrink(true), style.TextAlign(style.End))
-					// TODO(mygo 1.0): .FontSize(a.editorSize) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					// TODO(mygo 1.0): .Font(fontStack(a.editorFamily, editorFontFamily)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					blameLine(bd, f, i).Style(style.FontSize(a.editorSize), style.Font(fontStack(a.editorFamily, editorFontFamily)), style.SingleLine(true), style.Shrink(1))
 				})
 			}).Style(style.Width(style.Fill), style.Height(style.Fill))
+			list.TrackScroll(bd.ensureList())
+			if scrollRow >= 0 {
+				list.ScrollTo(scrollRow, 0)
+			}
 			f.bar(a, scope)
 		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if bd.sel != nil {
+			detailW := paneWidthSig(&a.state.LogDetailWidth, logDetailPane)
 			a.paneDivider("log-detail-grip", &a.state.LogDetailWidth, logDetailPane, -1)
-			// TODO(mygo 1.0): .Width(paneWidth(a.state.LogDetailWidth, logDetailPane)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Column().Style(style.Width(paneWidth(a.state.LogDetailWidth, logDetailPane)), style.NoShrink(true)).Children(func() { a.commitDetail(w, v, bd.sel, false, nil) })
+			ui.Column().Style(style.Width(detailW.Get), style.NoShrink(true)).Children(func() { a.commitDetail(w, v, bd.sel, false, nil) })
 		}
 	})
 }
@@ -1222,7 +1291,6 @@ func blameLine(bd *blameDoc, f *docFind, i int) ui.Element {
 	c := ui.Current()
 	text := blameText(bd.lines[i])
 	marks := markRanges(text, f.words())
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(marks) == 0 {
 		return ui.Text(text)
 	}
@@ -1230,7 +1298,7 @@ func blameLine(bd *blameDoc, f *docFind, i int) ui.Element {
 	spans := markSpans(text, marks, ui.Span{}, p.mark)
 	// 这一行第一个命中的编号；markSpans 的结果里命中的段在奇数位置
 	if k := f.cur - slices.Index(bd.hits, i); k >= 0 && k < len(marks) {
-		spans[2*k+1].Background = p.markOn
+		spans[2*k+1].Style = style.Of(spans[2*k+1].Style, style.Background(p.markOn))
 	}
 	return ui.Spans(spans)
 }

@@ -51,6 +51,7 @@ func (a *app) askSkillCommand(m locales.Messages, title, about, line string, w *
 	a.closeSkillRun()
 	gen := a.skillRun.gen
 	a.skillRun = skillRunView{open: true, title: title, about: about, line: line, ws: w.ID, gen: gen, request: a.request()}
+	a.markDirty()
 	if start {
 		a.startSkillRun(m)
 	}
@@ -70,14 +71,17 @@ func (a *app) startSkillRun(m locales.Messages) {
 				names, claude := r.posseNames, r.posseClaude
 				r.open = false
 				a.copyPosseSkills(names, claude)
+				a.markDirty()
 				return
 			}
 			r.err = m.SkillsRunOpenError(m.SkillsNeedProject())
+			a.markDirty()
 			return
 		}
 	}
 	r.gen++
 	r.starting, r.err, r.errUnknown = true, "", false
+	a.markDirty()
 	ws, line, gen := r.ws, r.line, r.gen
 	q := r.request
 	if q.app == nil {
@@ -158,6 +162,7 @@ func (a *app) closeSkillRun() {
 		}
 	}
 	*r = skillRunView{gen: r.gen + 1}
+	a.markDirty()
 }
 
 // detachSkillRun 只放掉显示与隐藏标记，切主机或控制身份失效不能结束已经接受的命令。
@@ -169,6 +174,7 @@ func (a *app) detachSkillRun() {
 	delete(a.hiddenTerms, r.id)
 	*r = skillRunView{gen: r.gen + 1}
 	a.pollForce.Store(true)
+	a.markDirty()
 }
 
 // showSkillRun 把还在跑或失败了的命令转到终端标签里看。
@@ -186,122 +192,133 @@ func (a *app) showSkillRun() {
 }
 
 func (a *app) skillRunDialog() {
-	c := ui.Current()
-	t := c.Theme()
-	m := L()
 	r := &a.skillRun
 	if r.request.app != nil && !r.request.current() {
 		a.detachSkillRun()
 	}
-	if !r.open && r.title == "" {
-		return
-	}
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep r.open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&r.open, func() {
+	openSig := a.dialogOpenSig(&r.open, func() {
+		if r.title != "" {
+			a.closeSkillRun()
+		}
+	})
+	ui.Watch(func() uint64 { return a.sigs.track() }, func(_, _ uint64) {
+		if r.request.app != nil && !r.request.current() {
+			a.detachSkillRun()
+		}
+		if !r.open && r.title != "" {
+			a.closeSkillRun()
+		}
+	})
+	ui.Dialog(openSig, func(_ ui.Element) {
 		ui.Column().Style(s.Width(560), s.Gap(12)).Children(func() {
-			titleText(r.title, fsTitle)
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if r.about != "" {
-				ui.Text(r.about).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45)).Selectable()
-			}
-			// TODO(mygo 1.0): .Background(colors(t).code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Text(r.line).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.Padding(8, 12), s.Radius(rCard), s.Background(colors(t).code)).Selectable()
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if r.term != nil {
+			a.reactive(func() {
+				t := ui.Current().Theme()
+				titleText(r.title, fsTitle)
+				if r.about != "" {
+					ui.Text(r.about).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45)).Selectable()
+				}
+				ui.Text(r.line).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.Padding(8, 12), s.Radius(rCard), s.Background(colors(t).code)).Selectable()
+			})
+			ui.DynamicOn(func() string {
+				a.sigs.track()
+				if r.term == nil {
+					return ""
+				}
+				return r.id
+			}, func(id string) {
+				if id == "" || r.term == nil {
+					return
+				}
 				// 留一点内边距，文字不贴边；底色和终端一致
 				ui.Box().Style(s.Height(sz(280)), s.Radius(rCard), s.Overflow(s.Clip), s.Background(s.Palette.Background), s.Padding(6, 4, 2, 12)).Children(func() {
-					terminal.View(r.term).Key(r.id).Style(s.Width(s.Fill), s.Height(s.Fill)).AutoFocus()
+					terminal.View(r.term).Key(id).Style(s.Width(s.Fill), s.Height(s.Fill)).AutoFocus()
 				})
-			}
-			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			switch {
-			case r.err != "":
-				ui.Text(r.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.45)).Selectable()
-			case r.starting:
-				ui.Text(m.SkillsRunOpening()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
-			case r.exit != nil && *r.exit == 0:
-				// TODO(mygo 1.0): .TextColor(colors(t).sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text(m.SkillsRunDone()).Style(s.FontSize(fsSmall), s.TextColor(colors(t).sage))
-			case r.exit != nil:
-				ui.Text(m.SkillsRunExit(fmt.Sprint(*r.exit))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
-			case r.term != nil:
-				ui.Text(m.SkillsRunRunning()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
-			}
-			ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(8, 0, 0, 0)).Children(func() {
-				// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			})
+			a.reactive(func() {
+				t := ui.Current().Theme()
+				m := L()
 				switch {
-				case r.term == nil:
-					// TODO(mygo 1.0): this handler changes r.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					pressable(textButton(m.CommonCancel())).OnClick(func() {
-						r.open = false
-					})
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if r.posse && r.err != "" && !r.errUnknown && !r.starting && pressable(textButton(m.SkillsRunCopyInstead())).Clicked() {
-						names, claude := r.posseNames, r.posseClaude
-						r.open = false
-						a.copyPosseSkills(names, claude)
-					}
-					run := ui.Box().Style(s.NoShrink(true))
-					if r.starting || r.errUnknown {
-						// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-						run.Disabled(true).Style(ui.LiveOpacity(0.5))
-					}
-					run.Children(func() {
-						pressable(accentButton(m.SkillsRunButton())).OnClick(func() {
-							a.startSkillRun(m)
-						})
-					})
-				case r.exit == nil:
-					pressable(textButton(m.SkillsRunToTab())).OnClick(func() {
-						a.showSkillRun()
-					})
-				case *r.exit == 0:
-					pressable(accentButton(m.SkillsRunFinish())).OnClick(func() {
-						r.open = false
-					})
-				default:
-					pressable(textButton(m.SkillsRunOpenInTab())).OnClick(func() {
-						a.showSkillRun()
-					})
-					pressable(textButton(m.CommonClose())).OnClick(func() {
-						r.open = false
-					})
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					if r.posse && pressable(textButton(m.SkillsRunCopyInstead())).Clicked() {
-						names, claude := r.posseNames, r.posseClaude
-						r.open = false
-						a.copyPosseSkills(names, claude)
-					}
-					// TODO(mygo 1.0): this handler changes r.err, a.skillRun.anyWS, a.skillRun.posse, a.skillRun.posseNames, a.skillRun.posseClaude, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					pressable(accentButton(m.CommonRetry())).OnClick(func() {
-						title, about, line, ws := r.title, r.about, r.line, a.workspace(r.ws)
-						anyWS, posse, names, claude := r.anyWS, r.posse, r.posseNames, r.posseClaude
-						if anyWS && !a.skillsWorkspaceUsable(ws) {
-							ws = a.skillsWorkspace()
-						}
-						if ws == nil {
-							if posse {
-								r.open = false
-								a.copyPosseSkills(names, claude)
-							} else {
-								r.err = m.SkillsRunOpenError(m.SkillsNeedProject())
-							}
-						} else {
-							a.askSkillCommand(m, title, about, line, ws, false)
-							a.skillRun.anyWS = anyWS
-							a.skillRun.posse, a.skillRun.posseNames, a.skillRun.posseClaude = posse, names, claude
-							a.startSkillRun(m)
-						}
-					})
+				case r.err != "":
+					ui.Text(r.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.45)).Selectable()
+				case r.starting:
+					ui.Text(m.SkillsRunOpening()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+				case r.exit != nil && *r.exit == 0:
+					ui.Text(m.SkillsRunDone()).Style(s.FontSize(fsSmall), s.TextColor(colors(t).sage))
+				case r.exit != nil:
+					ui.Text(m.SkillsRunExit(fmt.Sprint(*r.exit))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
+				case r.term != nil:
+					ui.Text(m.SkillsRunRunning()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
 				}
+				ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(8, 0, 0, 0)).Children(func() {
+					switch {
+					case r.term == nil:
+						pressable(textButton(m.CommonCancel())).OnClick(func() {
+							a.closeSkillRun()
+						})
+						if r.posse && r.err != "" && !r.errUnknown && !r.starting {
+							pressable(textButton(m.SkillsRunCopyInstead())).OnClick(func() {
+								names, claude := r.posseNames, r.posseClaude
+								a.closeSkillRun()
+								a.copyPosseSkills(names, claude)
+							})
+						}
+						run := ui.Box().Style(s.NoShrink(true))
+						if r.starting || r.errUnknown {
+							run.Disabled(true).Style(ui.LiveOpacity(0.5))
+						}
+						run.Children(func() {
+							pressable(accentButton(m.SkillsRunButton())).OnClick(func() {
+								a.startSkillRun(m)
+							})
+						})
+					case r.exit == nil:
+						pressable(textButton(m.SkillsRunToTab())).OnClick(func() {
+							a.showSkillRun()
+						})
+					case *r.exit == 0:
+						pressable(accentButton(m.SkillsRunFinish())).OnClick(func() {
+							a.closeSkillRun()
+						})
+					default:
+						pressable(textButton(m.SkillsRunOpenInTab())).OnClick(func() {
+							a.showSkillRun()
+						})
+						pressable(textButton(m.CommonClose())).OnClick(func() {
+							a.closeSkillRun()
+						})
+						if r.posse {
+							pressable(textButton(m.SkillsRunCopyInstead())).OnClick(func() {
+								names, claude := r.posseNames, r.posseClaude
+								a.closeSkillRun()
+								a.copyPosseSkills(names, claude)
+							})
+						}
+						pressable(accentButton(m.CommonRetry())).OnClick(func() {
+							title, about, line, ws := r.title, r.about, r.line, a.workspace(r.ws)
+							anyWS, posse, names, claude := r.anyWS, r.posse, r.posseNames, r.posseClaude
+							if anyWS && !a.skillsWorkspaceUsable(ws) {
+								ws = a.skillsWorkspace()
+							}
+							if ws == nil {
+								if posse {
+									a.closeSkillRun()
+									a.copyPosseSkills(names, claude)
+								} else {
+									r.err = m.SkillsRunOpenError(m.SkillsNeedProject())
+									a.markDirty()
+								}
+							} else {
+								a.askSkillCommand(m, title, about, line, ws, false)
+								a.skillRun.anyWS = anyWS
+								a.skillRun.posse, a.skillRun.posseNames, a.skillRun.posseClaude = posse, names, claude
+								a.startSkillRun(m)
+							}
+						})
+					}
+				})
 			})
 		})
 	})
-	// 点了框外、按了 Esc 或按钮关掉
-	if !r.open && r.title != "" {
-		a.closeSkillRun()
-	}
 }
 
 // installNodeLine 是用 Homebrew 装 Node.js 的命令。

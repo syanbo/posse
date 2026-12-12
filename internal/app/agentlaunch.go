@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -288,8 +289,7 @@ func effortLabel(m locales.Messages, ef string) string {
 
 // drawLaunchSummary 用间距和图标排布已记住的自定义模型、档位与快速模式（遵守 design.md：不用「A · B」中点串与 Emoji）。
 func drawLaunchSummary(pref agentLaunchPref) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	m := L()
 	modelLbl := strings.TrimSpace(pref.Model)
 	if saved := strings.TrimSpace(pref.ModelLabel); modelLbl != "" && saved != "" {
 		modelLbl = saved
@@ -304,7 +304,6 @@ func drawLaunchSummary(pref agentLaunchPref) {
 		if ef != "" {
 			ui.Text(effortLabel(m, ef)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if fastOn {
 			ui.Icon(iconBolt).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 		} else if fastOff {
@@ -419,10 +418,43 @@ func agentMenuItem(m *popMenu, ag, title string, pref agentLaunchPref) *menuItem
 	return it
 }
 
+type launchLocalKey struct {
+	el  ui.Element
+	key string
+}
+
+var (
+	launchLocalMu sync.Mutex
+	launchLocals  = map[launchLocalKey]any{}
+)
+
+// launchLocalOf 为挂载在 el 上的局部状态提供与组件生命周期一致的存储，卸载时自动回收。
+func launchLocalOf[T any](el ui.Element, key string, init func() T) *T {
+	if el == (ui.Element{}) {
+		v := init()
+		return &v
+	}
+	k := launchLocalKey{el: el, key: key}
+	launchLocalMu.Lock()
+	if cur, ok := launchLocals[k]; ok {
+		launchLocalMu.Unlock()
+		return cur.(*T)
+	}
+	v := init()
+	ptr := &v
+	launchLocals[k] = ptr
+	launchLocalMu.Unlock()
+	ui.OnCleanup(func() {
+		launchLocalMu.Lock()
+		delete(launchLocals, k)
+		launchLocalMu.Unlock()
+	})
+	return ptr
+}
+
 // 草稿随菜单行存活，悬停切换后还能回来继续编辑，整张菜单关闭时丢弃。
 func agentMenuDraft(row ui.Element, ag string, saved agentLaunchPref) *agentLaunchPref {
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	return ui.Local(row, "launch-draft-"+ag, saved.clone)
+	return launchLocalOf(row, "launch-draft-"+ag, saved.clone)
 }
 
 type agentLaunchPanelOpts struct {
@@ -440,8 +472,7 @@ type agentLaunchPanelOpts struct {
 	onChange       func(modelChanged, effortChanged bool)
 	closeOnOutside bool
 	fresh          bool
-	attach         s.Anchor // 零值默认右侧展开
-	target         s.Anchor
+	place          ui.Placement // 零值默认右侧展开
 	onLaunch       func(agentLaunchPref, string)
 	onEscape       func()
 }
@@ -456,8 +487,8 @@ type modelChipOpts struct {
 	onChange      func(modelChanged, effortChanged bool)
 }
 
-// agentLaunchOverlay 以独立 ui.Overlay + AttachTo 画出模型/档位/快速/提示词浮层：
-// 不撑宽左栏、维持 PressedOutside 锚点链、率先消费 Esc 防止穿透关外层菜单或 Modal。
+// agentLaunchOverlay 以独立 ui.AttachTo 画出模型/档位/快速/提示词浮层：
+// 不撑宽左栏、维持 OnPressOutside 锚点链、率先消费 Esc 防止穿透关外层菜单或 Dialog。
 func (a *app) agentLaunchOverlay(anchor ui.Element, opts agentLaunchPanelOpts) (locked, hovered bool) {
 	name := agent.NormalizeName(opts.agent)
 	if a.launchPanel.key != opts.key || a.launchPanel.agent != name {
@@ -465,22 +496,24 @@ func (a *app) agentLaunchOverlay(anchor ui.Element, opts agentLaunchPanelOpts) (
 	}
 	a.ensureAgentModels(name, false)
 
-	from, to := opts.attach, opts.target
-	if from == 0 && to == 0 {
-		from, to = s.AnchorTopRight, s.AnchorTopLeft
+	place := opts.place
+	if place == (ui.Placement{}) {
+		place = ui.Placement{Side: ui.SideRight, Align: s.Start, Offset: 4}
 	}
-	ui.Overlay(func() {
-		// TODO(mygo 1.0): .AttachTo is not in 1.0: see docs/ui/migration.md
-		panel := ui.Column().Key("launch-panel-"+opts.key).Role(ui.RolePopup).AttachTo(anchor, from, to).Style(s.Margin(0, 0, 0, 4), s.Cursor(s.CursorDefault))
+	ui.AttachTo(anchor, place, func(panel ui.Element) {
+		panel.Key("launch-panel-" + opts.key).Role(ui.RolePopup).Style(s.Cursor(s.CursorDefault))
 		floating(panel).Style(s.Width(sz(340)), s.Padding(launchPanelPad), s.Gap(6))
-		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-		hovered = panel.Hovered()
-		// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
-		// TODO(mygo 1.0): PressedOutside() is gone: run the code in .OnPressOutside(func() { … })
-		if opts.onEscape != nil && (panel.OverlayShortcut(0, ui.KeyEscape) || panel.Shortcut(0, ui.KeyEscape) || opts.closeOnOutside && !opts.fresh && panel.PressedOutside()) {
-			a.launchPanel = launchPanelState{}
-			opts.onEscape()
-			return
+		if opts.onEscape != nil {
+			dismiss := func() {
+				a.launchPanel = launchPanelState{}
+				opts.onEscape()
+				a.markDirty()
+			}
+			panel.OverlayShortcut(0, ui.KeyEscape, dismiss)
+			panel.OnShortcut(0, ui.KeyEscape, dismiss)
+			if opts.closeOnOutside {
+				panel.OnPressOutside(dismiss)
+			}
 		}
 		locked = a.drawAgentLaunchContent(panel, opts)
 	})
@@ -489,8 +522,7 @@ func (a *app) agentLaunchOverlay(anchor ui.Element, opts agentLaunchPanelOpts) (
 
 // drawAgentLaunchContent 绘制配置浮层内部内容，返回当前是否因输入框聚焦或有文本而锁定（阻止左栏悬停切走）。
 func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts) (locked bool) {
-	c := ui.Current()
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	m := L()
 	name := agent.NormalizeName(opts.agent)
 	list := a.modelCatalogs[name]
 	loading := a.modelLoading[name]
@@ -502,6 +534,7 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		if opts.onChange != nil && (modelChanged || effortChanged) {
 			opts.onChange(modelChanged, effortChanged)
 		}
+		a.markDirty()
 	}
 
 	// 兼容已记忆的旧短别名，匹配对应展示模型
@@ -518,114 +551,107 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		*opts.pref = next.clone()
 	}
 
-	var searchFocused, searchSubmitted, searchComposing, promptFocused bool
+	var searchIn *ui.TextInputElement
+	var promptArea *ui.TextAreaElement
 	doLaunch := func() {
 		if opts.onLaunch != nil {
 			prompt := strings.TrimSpace(a.launchPanel.prompt)
 			a.launchPanel = launchPanelState{}
 			opts.onLaunch(*opts.pref, prompt)
+			a.markDirty()
 		}
+	}
+
+	query := strings.TrimSpace(a.launchPanel.query)
+	lowQ := strings.ToLower(query)
+	exactMatch := false
+	var filtered []agent.ModelOption
+	for _, opt := range models {
+		if lowQ == "" ||
+			strings.Contains(strings.ToLower(opt.Label), lowQ) ||
+			strings.Contains(strings.ToLower(opt.ID), lowQ) ||
+			slices.ContainsFunc(opt.Aliases, func(al string) bool { return strings.Contains(strings.ToLower(al), lowQ) }) {
+			filtered = append(filtered, opt)
+		}
+		if lowQ != "" && (agent.OptionMatchesID(opt, query) || strings.EqualFold(opt.Label, query)) {
+			exactMatch = true
+		}
+	}
+
+	selectOption := func(opt agent.ModelOption) {
+		next := pref
+		next.Model, next.ModelLabel = opt.ID, opt.Label
+		effortChanged := false
+		if opts.modelInherit != nil {
+			*opts.modelInherit = false
+			modelInheriting = false
+		}
+		if effortInheriting {
+			if pe := strings.TrimSpace(opts.parentEffort); pe != "" && len(opt.Efforts) > 0 && !slices.ContainsFunc(opt.Efforts, func(e string) bool { return strings.EqualFold(e, pe) }) {
+				*opts.effortInherit = false
+				effortInheriting = false
+				next.Effort = ""
+				effortChanged = true
+			}
+		} else if len(opt.Efforts) == 0 || (next.Effort != "" && !slices.ContainsFunc(opt.Efforts, func(e string) bool { return strings.EqualFold(e, next.Effort) })) {
+			if next.Effort != "" {
+				next.Effort = ""
+				effortChanged = true
+			}
+		}
+		next.Fast = retainedFastOverride(name, list, &opt, next.Effort, next.Fast)
+		applyChange(next, &opt)
+		notifyChange(true, effortChanged)
+	}
+	selectCustom := func(customID string) {
+		next := pref
+		next.Model, next.ModelLabel = customID, customID
+		if opts.modelInherit != nil {
+			*opts.modelInherit = false
+			modelInheriting = false
+		}
+		applyChange(next, nil)
+		notifyChange(true, false)
 	}
 
 	panel.Children(func() {
 		// 1. 顶部搜索与刷新行
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				// TODO(mygo 1.0): clearableField no longer takes a context: give the key to the element it makes with .Key
-				in, _ := clearableField(&a.launchPanel.query, m.LaunchSearchModels(agentTitle(name)))
-				searchFocused = in.Focused()
-				searchSubmitted = in.Submitted()
-				searchComposing = in.Composing()
+				searchIn = clearableField(&a.launchPanel.query, m.LaunchSearchModels(agentTitle(name)), a.markDirty)
+				searchIn.OnChange(a.markDirty)
+				searchIn.OnSubmit(func() {
+					q := strings.TrimSpace(a.launchPanel.query)
+					if q == "" {
+						return
+					}
+					// 优先精确命中 ID / 别名 / 展示名，再退回首个模糊匹配或自定义 ID
+					for _, opt := range filtered {
+						if agent.OptionMatchesID(opt, q) || strings.EqualFold(opt.Label, q) {
+							selectOption(opt)
+							return
+						}
+					}
+					if len(filtered) > 0 {
+						selectOption(filtered[0])
+					} else {
+						selectCustom(q)
+					}
+				})
 			})
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if loading {
 				ui.Box().Style(s.Width(compactBox()), s.Height(compactBox()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 					hexSpinner(smallIcon(), s.Palette.TextMuted, "")
 				})
-			} else if pressable(iconButtonSized(iconRefresh, m.CommonRefresh(), compactBox(), smallIcon())).Clicked() {
-				a.ensureAgentModels(name, true)
+			} else {
+				pressable(iconButtonSized(iconRefresh, m.CommonRefresh(), compactBox(), smallIcon())).OnClick(func() {
+					a.ensureAgentModels(name, true)
+					a.markDirty()
+				})
 			}
 		})
 
 		// 2. 模型列表（首项为「默认」，按可用宽度换行）
-		query := strings.TrimSpace(a.launchPanel.query)
-		lowQ := strings.ToLower(query)
-		exactMatch := false
-		var filtered []agent.ModelOption
-		for _, opt := range models {
-			if lowQ == "" ||
-				strings.Contains(strings.ToLower(opt.Label), lowQ) ||
-				strings.Contains(strings.ToLower(opt.ID), lowQ) ||
-				slices.ContainsFunc(opt.Aliases, func(al string) bool { return strings.Contains(strings.ToLower(al), lowQ) }) {
-				filtered = append(filtered, opt)
-			}
-			if lowQ != "" && (agent.OptionMatchesID(opt, query) || strings.EqualFold(opt.Label, query)) {
-				exactMatch = true
-			}
-		}
-
-		selectOption := func(opt agent.ModelOption) {
-			next := pref
-			next.Model, next.ModelLabel = opt.ID, opt.Label
-			effortChanged := false
-			if opts.modelInherit != nil {
-				*opts.modelInherit = false
-				modelInheriting = false
-			}
-			if effortInheriting {
-				if pe := strings.TrimSpace(opts.parentEffort); pe != "" && len(opt.Efforts) > 0 && !slices.ContainsFunc(opt.Efforts, func(e string) bool { return strings.EqualFold(e, pe) }) {
-					*opts.effortInherit = false
-					effortInheriting = false
-					next.Effort = ""
-					effortChanged = true
-				}
-			} else if len(opt.Efforts) == 0 || (next.Effort != "" && !slices.ContainsFunc(opt.Efforts, func(e string) bool { return strings.EqualFold(e, next.Effort) })) {
-				if next.Effort != "" {
-					next.Effort = ""
-					effortChanged = true
-				}
-			}
-			next.Fast = retainedFastOverride(name, list, &opt, next.Effort, next.Fast)
-			applyChange(next, &opt)
-			notifyChange(true, effortChanged)
-		}
-		selectCustom := func(customID string) {
-			next := pref
-			next.Model, next.ModelLabel = customID, customID
-			if opts.modelInherit != nil {
-				*opts.modelInherit = false
-				modelInheriting = false
-			}
-			applyChange(next, nil)
-			notifyChange(true, false)
-		}
-		if searchSubmitted && query != "" {
-			// 优先精确命中 ID / 别名 / 展示名，再退回首个模糊匹配或自定义 ID
-			pickedExact := false
-			for _, opt := range filtered {
-				if agent.OptionMatchesID(opt, query) || strings.EqualFold(opt.Label, query) {
-					selectOption(opt)
-					pickedExact = true
-					break
-				}
-			}
-			if !pickedExact {
-				if len(filtered) > 0 {
-					selectOption(filtered[0])
-				} else {
-					selectCustom(query)
-				}
-			}
-			pref = opts.pref.clone()
-			selOpt = agent.FindDisplayModel(list, pref.Model)
-			selID = strings.TrimSpace(pref.Model)
-			if selOpt != nil {
-				selID = selOpt.ID
-			}
-		}
-
 		defaultHint := ""
 		if list.DefaultModel != "" {
 			if defOpt := agent.FindDisplayModel(list, list.DefaultModel); defOpt != nil && defOpt.Label != "" {
@@ -719,7 +745,6 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 					})
 				}
 			})
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if loading && len(models) == 0 {
 				ui.Row().Style(s.Padding(6, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
 					hexSpinner(smallIcon(), s.Palette.Accent, "")
@@ -728,9 +753,9 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 			} else if list.Error != "" && len(models) == 0 {
 				ui.Row().Style(s.Padding(6, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Text(m.LaunchLoadModelsError()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
-					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(textButton(m.CommonRetry())).OnClick(func() {
 						a.ensureAgentModels(name, true)
+						a.markDirty()
 					})
 				})
 			}
@@ -768,6 +793,7 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 					v := !fastOn
 					next.Fast = &v
 					applyChange(next, capOpt)
+					a.markDirty()
 				})
 			}
 			ui.Column().Style(s.Gap(6)).Children(func() {
@@ -828,24 +854,23 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		// 4. 可选初始提示词与底部操作栏
 		if opts.showPrompt {
 			hline()
-			// TODO(mygo 1.0): fieldArea no longer takes a context: give the key to the element it makes with .Key
-			area := fieldArea(&a.launchPanel.prompt, m.LaunchPromptPlaceholder(), sz(56))
-			promptFocused = area.Focused()
-			if promptFocused && a.pressedIn(area, "sendMessage") && !area.Composing() {
-				doLaunch()
-				return
+			promptArea = fieldArea(&a.launchPanel.prompt, m.LaunchPromptPlaceholder(), sz(56))
+			promptArea.OnChange(a.markDirty)
+			if opts.onLaunch != nil {
+				a.bindShortcutIn(promptArea.Element, "sendMessage", func() {
+					if !promptArea.Composing() {
+						doLaunch()
+					}
+				})
 			}
 		}
 		canReset := !pref.isEmpty() || (opts.allowInherit && (!modelInheriting || !effortInheriting))
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if opts.onLaunch != nil || canReset {
 			if !opts.showPrompt {
 				hline()
 			}
 			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.End)).Children(func() {
 				if canReset {
-					// TODO(mygo 1.0): this handler changes *opts.modelInherit, *opts.effortInherit, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(textButton(m.CommonResetToDefault())).OnClick(func() {
 						if opts.allowInherit {
 							if opts.modelInherit != nil {
@@ -865,7 +890,6 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 					if label == "" {
 						label = m.LaunchStartTerminal()
 					}
-					// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
 					pressable(accentButton(label)).Tooltip(a.withKey(label, "sendMessage")).OnClick(func() {
 						doLaunch()
 					})
@@ -874,29 +898,38 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		}
 	})
 
-	if opts.onLaunch != nil && !promptFocused && !searchComposing && a.pressedIn(panel, "sendMessage") {
-		doLaunch()
+	if opts.onLaunch != nil {
+		a.bindShortcutIn(panel, "sendMessage", func() {
+			if searchIn != nil && searchIn.Composing() {
+				return
+			}
+			if promptArea != nil && promptArea.Focused() {
+				return
+			}
+			doLaunch()
+		})
 	}
 
-	_ = p
+	searchFocused := searchIn != nil && searchIn.Focused()
+	promptFocused := promptArea != nil && promptArea.Focused()
 	return searchFocused || promptFocused || strings.TrimSpace(a.launchPanel.query) != "" || strings.TrimSpace(a.launchPanel.prompt) != ""
 }
 
 func drawModelChip(key, label, note string, selected bool, onClick func()) {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
-	chip := ui.Row().Key("m-"+key).Style(s.MaxWidth(s.Percent(100)), s.Padding(launchModelPadY, launchModelPadX), s.Gap(launchModelCheckGap), s.Radius(rRow), s.Align(s.Center)).Focusable().Role(ui.RoleRadio).Label(label).Checked(selected)
-	bg, fg := p.fill, s.Palette.Text
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case selected:
-		bg, fg = p.tint, s.Palette.Accent
-	case chip.Hovered():
-		bg = p.fillHi
+	p := colors(c.Theme())
+	chip := ui.Row().Key("m-"+key).Style(
+		s.MaxWidth(s.Percent(100)), s.Padding(launchModelPadY, launchModelPadX), s.Gap(launchModelCheckGap), s.Radius(rRow), s.Align(s.Center),
+		hoverColorTransition,
+	).Focusable().Role(ui.RoleRadio).Label(label).Checked(selected)
+	fg := s.Palette.Text
+	if selected {
+		fg = s.Palette.Accent
+		chip.Style(s.Background(p.tint))
+	} else {
+		chip.Style(s.Background(p.fill), s.Hover(s.Background(p.fillHi)))
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	pressable(chip.Background(chip.AnimateColor("bg", bg, hover))).Children(func() {
+	pressable(chip).Children(func() {
 		var text ui.Element
 		if note == "" {
 			text = ui.Text(label)
@@ -906,17 +939,11 @@ func drawModelChip(key, label, note string, selected bool, onClick func()) {
 				ui.Text("  "+note).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 			})
 		}
-		// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Wrap is an attribute now: put s.Wrap(true) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .FontSize is an attribute now: put s.FontSize(…) in the element's Style, given a signal or a function of the state
-		text.FontSize(fsBody).TextColor(fg).Wrap().Shrink(1).MinWidth(0)
+		text.Style(s.FontSize(fsBody), s.TextColor(fg), s.Wrap(true), s.Shrink(1), s.MinWidth(0))
 		// 给对勾预留宽度，切换选中状态时整行不会重新排版。
 		check := ui.Icon(iconCheck).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 		if !selected {
-			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-			check.Style(ui.LiveOpacity(0))
+			check.Style(ui.LiveOpacity(float32(0)))
 		}
 	})
 	chip.OnClick(func() {
@@ -926,26 +953,22 @@ func drawModelChip(key, label, note string, selected bool, onClick func()) {
 
 func drawChip(key, label string, active bool, icon *ui.SVG, onClick func()) {
 	c := ui.Current()
-	t, p := c.Theme(), colors(c.Theme())
-	b := ui.Row().Key(key).Style(s.Padding(4, 8), s.Gap(4), s.Radius(rRow), s.Align(s.Center), s.NoShrink(true)).Focusable().Role(ui.RoleButton).Label(label)
-	bg := p.fill
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case active:
-		bg = p.tint
-	case b.Hovered():
-		bg = p.fillHi
+	p := colors(c.Theme())
+	b := ui.Row().Key(key).Style(
+		s.Padding(4, 8), s.Gap(4), s.Radius(rRow), s.Align(s.Center), s.NoShrink(true),
+		hoverColorTransition,
+	).Focusable().Role(ui.RoleButton).Label(label)
+	if active {
+		b.Style(s.Background(p.tint))
+	} else {
+		b.Style(s.Background(p.fill), s.Hover(s.Background(p.fillHi)))
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
 	pressable(b)
 	fg := s.Palette.TextMuted
 	if active {
 		fg = s.Palette.Accent
 	}
 	b.Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if icon != nil {
 			ui.Icon(icon).Style(s.FontSize(fsSmall), s.TextColor(fg), s.NoShrink(true))
 		}
@@ -964,28 +987,26 @@ func (a *app) dialogModelChip(key, ag string, pref *agentLaunchPref, open *bool)
 // dialogModelChipWith 是桌面端统一的表单模型选择基础组件（供新建工作区、讨论成员与飞书配置共用）。
 func (a *app) dialogModelChipWith(key, ag string, pref *agentLaunchPref, open *bool, opts modelChipOpts) (escaped bool) {
 	c := ui.Current()
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	p, m := colors(c.Theme()), L()
 	name := agent.NormalizeName(ag)
-	b := ui.Row().Key(key).Style(s.Height(sz(28)), s.Padding(0, 8), s.Gap(6), s.Radius(rControl), s.Align(s.Center)).Focusable().Role(ui.RoleButton).Label(m.LaunchConfigureAgent(agentTitle(ag)))
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	chipInst := ui.Local(b, "launch-chip-inst", func() uint64 { return 0 })
-	summary := ui.Local(b, "launch-chip-summary", pref.clone)
-	sumInh := ui.Local(b, "launch-chip-inherit", func() [2]bool { return [2]bool{} })
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() {
-		// 悬停到配置按钮时提前预热该 agent 模型目录，不影响未碰按钮的弹窗调用序列
-		a.ensureAgentModels(ag, false)
-	}
-	bg := p.fill
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	b := ui.Row().Key(key).Style(
+		s.Height(sz(28)), s.Padding(0, 8), s.Gap(6), s.Radius(rControl), s.Align(s.Center),
+		hoverColorTransition,
+	).Focusable().Role(ui.RoleButton).Label(m.LaunchConfigureAgent(agentTitle(ag)))
+	chipInst := launchLocalOf(b, "launch-chip-inst", func() uint64 { return 0 })
+	summary := launchLocalOf(b, "launch-chip-summary", pref.clone)
+	sumInh := launchLocalOf(b, "launch-chip-inherit", func() [2]bool { return [2]bool{} })
+	b.OnHover(func(in bool) {
+		if in {
+			// 悬停到配置按钮时提前预热该 agent 模型目录，不影响未碰按钮的弹窗调用序列
+			a.ensureAgentModels(ag, false)
+		}
+	})
 	if *open {
-		bg = p.tint
-	} else if b.Hovered() {
-		bg = p.fillHi
+		b.Style(s.Background(p.tint))
+	} else {
+		b.Style(s.Background(p.fill), s.Hover(s.Background(p.fillHi)))
 	}
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover))
 	pressable(b)
 	if !*open {
 		*summary = pref.clone()
@@ -1001,9 +1022,7 @@ func (a *app) dialogModelChipWith(key, ag string, pref *agentLaunchPref, open *b
 	}
 	b.Children(func() {
 		modelInh, effortInh := sumInh[0], sumInh[1]
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if opts.allowInherit {
-			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case modelInh && effortInh:
 				ui.Text(m.LarkInherit()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -1026,16 +1045,15 @@ func (a *app) dialogModelChipWith(key, ag string, pref *agentLaunchPref, open *b
 		} else {
 			drawLaunchSummary(*summary)
 		}
-		// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Icon(iconChevron).Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
 	})
 	wasOpen := *open
-	// TODO(mygo 1.0): this handler changes *open, *chipInst, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 	b.OnClick(func() {
 		*open = !*open
 		if *open {
 			*chipInst = launchPanelSeq.Add(1)
 		}
+		a.markDirty()
 	})
 	if *open {
 		a.agentLaunchOverlay(b, agentLaunchPanelOpts{
@@ -1052,11 +1070,11 @@ func (a *app) dialogModelChipWith(key, ag string, pref *agentLaunchPref, open *b
 			onChange:       opts.onChange,
 			closeOnOutside: true,
 			fresh:          !wasOpen,
-			attach:         s.AnchorBottomStart,
-			target:         s.AnchorTopStart,
+			place:          ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4},
 			onEscape: func() {
 				*open = false
 				escaped = true
+				a.markDirty()
 			},
 		})
 	}
@@ -1083,39 +1101,39 @@ type agentModelPickerOpts struct {
 
 // agentModelPicker 是合并「Agent + 模型 + 思考深度」的统一选择组件（用于讨论成员弹窗与飞书机器人/群分身编辑）：
 // 收起时展示当前 Agent 图标、名称与模型/档位摘要；点开后复用与「+」菜单一致的左栏 Agent 列表 + 右侧模型浮层。
-// 返回本帧是否打开或刚由 Esc 关闭（供外层 Modal 防止 Esc 穿透关闭整个弹窗）。
+// 返回本帧是否打开或刚由 Esc 关闭（供外层 Dialog 防止 Esc 穿透关闭整个弹窗）。
 func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 	c := ui.Current()
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	p, m := colors(c.Theme()), L()
 	normCur := agent.NormalizeName(opts.curAgent)
 	label := opts.label
 	if label == "" {
 		label = m.LaunchModelOption()
 	}
-	b := ui.Row().Key(opts.key).Style(s.Height(sz(32)), s.Padding(0, 12, 0, 12), s.Gap(8), s.Radius(rControl), s.Align(s.Center)).Focusable().Role(ui.RoleButton).Label(label).Disabled(opts.disabled)
+	b := ui.Row().Key(opts.key).Style(
+		s.Height(sz(32)), s.Padding(0, 12, 0, 12), s.Gap(8), s.Radius(rControl), s.Align(s.Center),
+		s.BorderWidth(hairline),
+		hoverColorTransition,
+	).Focusable().Role(ui.RoleButton).Label(label).Disabled(opts.disabled)
 	if opts.fullWidth {
-		// TODO(mygo 1.0): .FillWidth is an attribute now: put s.Width(s.Fill) in the element's Style, given a signal or a function of the state
-		b.FillWidth()
+		b.Style(s.Width(s.Fill))
 	}
 	st := menuStateOf(b)
 	wasOpen := st.open
-	bg, border := p.fill, p.line
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if st.open {
-		bg, border = p.tint, s.Palette.Accent
-	} else if b.Hovered() && !opts.disabled {
-		bg = p.fillHi
+		b.Style(s.Background(p.tint), s.BorderColor(s.Palette.Accent))
+	} else {
+		b.Style(s.Background(p.fill), s.BorderColor(p.line))
+		if !opts.disabled {
+			b.Style(s.Hover(s.Background(p.fillHi)))
+		}
 	}
-	// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
-	b.Background(b.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(border)
 	pressable(b)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if b.Hovered() && !opts.disabled {
-		a.prewarmAgentModels()
-	}
+	b.OnHover(func(in bool) {
+		if in && !opts.disabled {
+			a.prewarmAgentModels()
+		}
+	})
 
 	dispPref := opts.curPref.clone()
 	if dispPref.Model != "" && normCur != "" {
@@ -1138,7 +1156,6 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 		if opts.fullWidth {
 			ui.Spacer()
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if normCur != "" && agentCanConfigureModel(normCur) && a.modelsSupported() {
 			canInh := opts.allowInherit && normCur == agent.NormalizeName(opts.parentAgent)
 			modelInh := canInh && opts.modelInherit
@@ -1168,13 +1185,21 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 		ui.Icon(iconDown).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	if !opts.disabled && b.Clicked() {
+	b.OnClick(func() {
+		if opts.disabled {
+			return
+		}
 		st.open = !st.open
 		if st.open {
 			st.reset()
+			if a.modelsSupported() {
+				a.prewarmAgentModels()
+			}
+		} else {
+			st.close(false)
 		}
-	}
+		a.markDirty()
+	})
 	if opts.disabled {
 		st.open = false
 		return false
@@ -1189,6 +1214,7 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 			it := pm.Item(m.LarkInherit()).Checked(normCur == "")
 			if it.Chosen() && opts.onSelect != nil && normCur != "" {
 				opts.onSelect("", agentLaunchPref{}, true, true, true, true)
+				a.markDirty()
 			}
 			if len(opts.choices) > 0 {
 				pm.Separator()
@@ -1207,12 +1233,10 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 			}
 			configurable := models && agentCanConfigureModel(ag)
 			it := agentMenuItem(pm, ag, agentTitle(ag), itemPref).Checked(isCur)
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if configurable {
 				it.Panel(func(row ui.Element, inst uint64, closePanel, _ func()) (bool, bool) {
 					draft := agentMenuDraft(row, ag, itemPref)
-					// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-					inhDraft := ui.Local(row, "launch-inh-"+ag, func() [2]bool { return [2]bool{itemModelInh, itemEffortInh} })
+					inhDraft := launchLocalOf(row, "launch-inh-"+ag, func() [2]bool { return [2]bool{itemModelInh, itemEffortInh} })
 					// 当外部当前项刚切换时同步草稿基线
 					if isCur && !st.panelHovered {
 						*draft = itemPref.clone()
@@ -1247,6 +1271,7 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 			}
 			if it.Chosen() && opts.onSelect != nil && !isCur {
 				opts.onSelect(ag, itemPref, itemModelInh, itemEffortInh, true, true)
+				a.markDirty()
 			}
 		}
 	})

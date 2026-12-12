@@ -40,6 +40,7 @@ func (a *app) openTermFind(v *termView) {
 		f.search(v)
 	}
 	f.open, f.focus = true, true
+	a.markDirty()
 }
 
 // termFindText 是终端的 OnText：查找栏刚打开、输入框还没拿到焦点时，打的字接到搜索词后面，不发给程序。
@@ -87,14 +88,13 @@ func (a *app) closeTermFind(v *termView) {
 	v.find = termFind{query: v.find.query}
 	v.term.EndSearch()
 	a.focusTerm = true
+	a.markDirty()
 }
 
 // focusedFindingTerm 返回当前键盘焦点所在、且查找栏开着的终端视图（含 Tab 切到非焦点格的情况）。
 func (a *app) focusedFindingTerm() *termView {
-	c := ui.Current()
 	for i := range min(len(a.cols), maxColumns) {
-		// TODO(mygo 1.0): c.FocusWithin(h) is gone: el.FocusWithin() in a binding, on the ui.Element itself
-		if v := a.panes[i]; v != nil && v.find.open && c.FocusWithin(a.termAreaRef[i]) {
+		if v := a.panes[i]; v != nil && v.find.open && a.termAreaRef[i].FocusWithin() {
 			return v
 		}
 	}
@@ -106,19 +106,19 @@ func (a *app) termFinding() bool {
 	return a.focusedFindingTerm() != nil
 }
 
-// termFindKeys 在查找栏开着时处理跳转：⌘G 往上（更早的输出），⇧⌘G 往下。按键跟着编辑器的查找下一个、上一个。
+// termFindKeys 在查找栏开着时绑定跳转快捷键：⌘G 往上（更早的输出），⇧⌘G 往下。按键跟着编辑器的查找下一个、上一个。
 // 窗口的快捷键先于焦点拿到按键，焦点在终端里或输入框里都认。
 func (a *app) termFindKeys() {
-	v := a.focusedFindingTerm()
-	if v == nil {
-		return
-	}
-	switch {
-	case a.pressed("editor.findNext"):
-		v.term.SearchNext()
-	case a.pressed("editor.findPrevious"):
-		v.term.SearchPrevious()
-	}
+	a.bindShortcut("editor.findNext", func() {
+		if v := a.focusedFindingTerm(); v != nil {
+			v.term.SearchNext()
+		}
+	})
+	a.bindShortcut("editor.findPrevious", func() {
+		if v := a.focusedFindingTerm(); v != nil {
+			v.term.SearchPrevious()
+		}
+	})
 }
 
 // termFindBar 画浮在终端右上角的查找栏（findBar）。
@@ -168,9 +168,11 @@ func (a *app) termFindBar(v *termView, cur *terminalInfo) {
 			return fmt.Sprintf("%d/%d", st.Selected, st.Total)
 		},
 		extra: func() {
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if agent && iconButtonSized(iconHistory, m.TermFindInHistory(), compactBox(), smallIcon()).Clicked() {
-				a.searchInHistory(f.query, cur.Agent)
+			if agent {
+				iconButtonSized(iconHistory, m.TermFindInHistory(), compactBox(), smallIcon()).OnClick(func() {
+					a.searchInHistory(f.query, cur.Agent)
+					a.markDirty()
+				})
 			}
 		},
 		below: func() {
@@ -183,6 +185,7 @@ func (a *app) termFindBar(v *termView, cur *terminalInfo) {
 				ui.Spacer()
 				pressable(textButton(m.TermFindInHistory())).OnClick(func() {
 					a.searchInHistory(f.query, cur.Agent)
+					a.markDirty()
 				})
 			})
 		},

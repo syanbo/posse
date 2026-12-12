@@ -272,7 +272,6 @@ func (a *app) goTo(w *workspace, v *filesView, loc jumpLoc) {
 
 // defDialog 是几处同名定义的选择列表：↑↓ 选、回车或点击跳过去。
 func (a *app) defDialog() {
-	c := ui.Current()
 	p := &a.defPick
 	if !p.open {
 		return
@@ -289,19 +288,38 @@ func (a *app) defDialog() {
 	v := a.filesFor(w)
 
 	n := len(p.defs)
-	chosen := false
-	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep p.open in a *ui.Signal and pass it
-	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
-	ui.Modal(&p.open, func() {
-		// 窗口级快捷键要在对话框里面问才算数（对话框外面的在它打开时一律收不到）
-		// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
-		switch {
-		case c.Shortcut(0, ui.KeyDown):
-			p.sel, p.moved = (p.sel+1)%n, true
-		case c.Shortcut(0, ui.KeyUp):
-			p.sel, p.moved = (p.sel+n-1)%n, true
+	openSig := ptrSignal(&p.open, a.markDirty)
+	choose := func(idx int) {
+		if idx < 0 || idx >= len(p.defs) || !p.current() {
+			return
 		}
-		chosen = c.Shortcut(0, ui.KeyEnter)
+		p.sel = idx
+		p.open = false
+		openSig.Set(false)
+		origin := v.def.origin
+		if p.request.app != nil {
+			origin = p.origin
+		}
+		a.jumpTo(w, v, origin, p.defs[p.sel])
+		a.markDirty()
+	}
+	ui.Dialog(openSig, func(_ ui.Element) {
+		// 窗口级快捷键要在对话框里面注册（对话框外面的在它打开时一律收不到）
+		ui.Shortcut(0, ui.KeyDown, func() {
+			if n > 0 {
+				p.sel, p.moved = (p.sel+1)%n, true
+				a.markDirty()
+			}
+		})
+		ui.Shortcut(0, ui.KeyUp, func() {
+			if n > 0 {
+				p.sel, p.moved = (p.sel+n-1)%n, true
+				a.markDirty()
+			}
+		})
+		ui.Shortcut(0, ui.KeyEnter, func() {
+			choose(p.sel)
+		})
 		ui.Column().Style(style.Width(620), style.Gap(8)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 2, 0, 2)).Children(func() {
 				ui.Text(p.word).Style(style.FontSize(fsCode), style.FontWeight(style.Weight(fwBold)), style.Font(monoFont))
@@ -310,35 +328,27 @@ func (a *app) defDialog() {
 			ui.ScrollView().Style(style.MaxHeight(400)).Children(func() {
 				ui.Column().Style(style.Gap(2)).Children(func() {
 					for i, d := range p.defs {
-						if defRow(d, i == p.sel, p.moved) {
-							p.sel, chosen = i, true
-						}
+						idx := i
+						defRow(d, i == p.sel, p.moved).OnClick(func() {
+							choose(idx)
+						})
 					}
 				})
 			})
 		})
 	})
 	p.moved = false
-	if chosen && n > 0 && p.current() {
-		p.open = false
-		origin := v.def.origin
-		if p.request.app != nil {
-			origin = p.origin
-		}
-		a.jumpTo(w, v, origin, p.defs[p.sel])
-	}
 }
 
-// defRow 是选择列表里的一处定义：路径和行号在上，那一行的代码在下、名字铺底色。返回是否被点了。
-func defRow(d files.Definition, selected, reveal bool) bool {
+// defRow 是选择列表里的一处定义：路径和行号在上，那一行的代码在下、名字铺底色。
+func defRow(d files.Definition, selected, reveal bool) ui.Element {
 	c := ui.Current()
 	t := c.Theme()
 	key := d.Path + ":" + strconv.Itoa(d.Line)
 	row := ui.Column().Key(key).Style(style.Margin(2, 0, 0, 0), style.Padding(6, 12), style.Gap(4), style.Radius(rRow)).Role(ui.RoleButton).Label(key)
 	selectedBg(row, selected)
 	if selected && reveal {
-		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
-		row.ScrollIntoView()
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 	}
 	mark := colors(t).mark
 	row.Children(func() {
@@ -355,8 +365,7 @@ func defRow(d files.Definition, selected, reveal bool) bool {
 		}
 		ui.Spans(markSpans(text, marks, ui.Span{Style: style.Of(style.FontSize(fsCode), style.Font(monoFont))}, mark)).Style(style.SingleLine(true), style.Shrink(1))
 	})
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	return row.Clicked()
+	return row
 }
 
 // trimIndent 去掉行首的缩进。

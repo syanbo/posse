@@ -13,14 +13,14 @@ import (
 func (a *app) skillTabs(sk skills.Skill) {
 	c := ui.Current()
 	r, m := &a.skills.reader, L()
-	// TODO(mygo 1.0): documentTabRow no longer takes a context: give the key to the element it makes with .Key
-	detail := documentTabRow(sk.Name, r.doc == nil).
+	detail := documentTabRow(sk.Name, r.doc == nil).Key("skill-tab-detail:"+sk.Dir).
 		Role(ui.RoleTab).Checked(r.doc == nil).Style(s.AlignSelf(s.Center), s.Padding(0, 8), s.MinWidth(0), s.Shrink(0.1)).Tooltip(sk.Name)
 	detail.Children(func() {
 		tabText(ui.Text(sk.Name).Style(s.FontSize(fsSmall), s.SingleLine(true), s.MaxWidth(sz(220)), s.MinWidth(0), s.Shrink(1)), r.doc == nil)
 	})
 	detail.OnClick(func() {
 		a.selectSkillDetail(sk)
+		a.markDirty()
 	})
 	docs := r.tabs[sk.Dir]
 	if len(docs) == 0 {
@@ -36,33 +36,38 @@ func (a *app) skillTabs(sk skills.Skill) {
 			Scrollbars(false),
 		scroll, colors(c.Theme()).band,
 	)
-	if w := strip.Bounds().W; r.stripWidth != w {
-		r.stripWidth, r.reveal = w, true
-	}
-	var open, closePath string
+	stripSize := strip.Size()
+	ui.Watch(func() float32 { return stripSize.Get().Width }, func(w, _ float32) {
+		if r.stripWidth != w {
+			r.stripWidth, r.reveal = w, true
+		}
+	})
 	strip.Children(func() {
 		ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
 			for _, d := range docs {
-				active := d == r.doc
-				path, _ := filepath.Rel(sk.Dir, d.path)
-				// TODO(mygo 1.0): documentTab no longer takes a context: give the key to the element it makes with .Key
-				row, closed := a.documentTab(d, docDetail(m, d, names), path, active)
-				row.Role(ui.RoleTab).Checked(active)
+				doc := d
+				active := doc == r.doc
+				path, _ := filepath.Rel(sk.Dir, doc.path)
+				row := a.documentTab(doc, docDetail(m, doc, names), path, active, func() {
+					a.closeSkillDocument(doc.path)
+					a.markDirty()
+				})
+				row.Key("skill-tab:" + doc.path).Role(ui.RoleTab).Checked(active)
 				if active && r.reveal {
-					row.ScrollIntoView()
+					row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 					r.reveal = false
 				}
-				if closed || row.MiddleClicked() {
-					closePath = d.path
-				} else if row.Clicked() {
-					open = d.path
-				}
+				row.OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerPress && ev.Button == 2 {
+						a.closeSkillDocument(doc.path)
+						a.markDirty()
+					}
+				})
+				row.OnClick(func() {
+					a.selectSkillDocument(sk, doc.path)
+					a.markDirty()
+				})
 			}
 		})
 	})
-	if closePath != "" {
-		a.closeSkillDocument(closePath)
-	} else if open != "" {
-		a.selectSkillDocument(sk, open)
-	}
 }

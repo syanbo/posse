@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -11,55 +12,71 @@ import (
 )
 
 func (a *app) skillsSidebar() {
-	s, m := &a.skills, L()
-	ui.Row().Style(style.MinHeight(buttonBox()+20), style.Padding(12, iconBarPad(), 8, trafficLightX), style.Gap(4), style.Wrap(true), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		labels := []string{m.SkillsTitle(), "MCP"}
-		labels[s.page] = a.moduleLabel(skillsBoardID, labels[s.page])
-		segmentedTight(&s.page, m.SkillsPageLabel(), labels...)
-		ui.Spacer()
-		ui.Row().Style(style.Gap(4), style.NoShrink(true)).Children(func() {
-			if s.page == 1 {
-				a.skillsFilterMenu(&s.mcpAgent, skills.Agents[:])
-				a.refreshButton()
-				return
-			}
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-			iconButtonSized(iconPlus, m.SkillsInstallEllipsis(), compactBox(), smallIcon()).OnClick(func() {
-				a.openSkillInstall(m, a.skillsWorkspace(), true)
+	s := &a.skills
+	a.reactive(func() {
+		m := L()
+		ui.Row().Style(style.MinHeight(buttonBox()+20), style.Padding(12, iconBarPad(), 8, trafficLightX), style.Gap(4), style.Wrap(true), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			labels := []string{m.SkillsTitle(), "MCP"}
+			labels[s.page] = a.moduleLabel(skillsBoardID, labels[s.page])
+			segmentedTight(&s.page, m.SkillsPageLabel(), labels...).OnChange(a.markDirty)
+			ui.Spacer()
+			ui.Row().Style(style.Gap(4), style.NoShrink(true)).Children(func() {
+				if s.page == 1 {
+					a.skillsFilterMenu(&s.mcpAgent, skills.Agents[:])
+					a.refreshButton()
+					return
+				}
+				iconButtonSized(iconPlus, m.SkillsInstallEllipsis(), compactBox(), smallIcon()).Key("skills-install-btn").OnClick(func() {
+					a.openSkillInstall(m, a.skillsWorkspace(), true)
+				})
+				a.skillsFilterMenu(&s.agent, skills.Agents[:])
+				menuButton(iconButtonSized(iconMore, m.SkillsListActions(), compactBox(), smallIcon()).Key("skills-more-btn"), func(menu *popMenu) {
+					if menu.Item(m.SkillsRescan()).Icon(iconRefresh).Disabled(s.loading).Chosen() {
+						a.scanSkills()
+						a.markDirty()
+					}
+					label := m.SkillsCheckUpdates()
+					if s.checking {
+						label = m.SkillsChecking()
+					}
+					if menu.Item(label).Icon(iconFetch).Disabled(s.checking).Chosen() {
+						a.checkSkillUpdates()
+						a.markDirty()
+					}
+				})
 			})
-			a.skillsFilterMenu(&s.agent, skills.Agents[:])
-			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
-			menuButton(iconButtonSized(iconMore, m.SkillsListActions(), compactBox(), smallIcon()), func(menu *popMenu) {
-				if menu.Item(m.SkillsRescan()).Icon(iconRefresh).Disabled(s.loading).Chosen() {
-					a.scanSkills()
-				}
-				label := m.SkillsCheckUpdates()
-				if s.checking {
-					label = m.SkillsChecking()
-				}
-				if menu.Item(label).Icon(iconFetch).Disabled(s.checking).Chosen() {
-					a.checkSkillUpdates()
+		})
+	})
+	ui.DynamicOn(func() int {
+		a.sigs.track()
+		return s.page
+	}, func(page int) {
+		m := L()
+		query, placeholder := &s.query, m.SkillsSearchSkills()
+		if page == 1 {
+			query, placeholder = &s.mcpQuery, m.SkillsSearchMCP()
+		}
+		ui.Column().Style(style.Padding(0, iconBarPad(), 8, trafficLightX), style.NoShrink(true)).Children(func() {
+			in := clearableField(query, placeholder, a.markDirty)
+			in.Label(m.SkillsSearchLabel())
+			in.OnChange(a.markDirty)
+			in.OnShortcut(0, ui.KeyEscape, func() {
+				if *query != "" {
+					*query = ""
+					in.ReplaceText(0, math.MaxInt, "")
+					a.markDirty()
 				}
 			})
 		})
 	})
-	query, placeholder := &s.query, m.SkillsSearchSkills()
-	if s.page == 1 {
-		query, placeholder = &s.mcpQuery, m.SkillsSearchMCP()
-	}
-	ui.Column().Style(style.Padding(0, iconBarPad(), 8, trafficLightX), style.NoShrink(true)).Children(func() {
-		in, _ := clearableField(query, placeholder)
-		in.Label(m.SkillsSearchLabel())
-		if in.Shortcut(0, ui.KeyEscape) {
-			*query = ""
+	a.reactive(func() {
+		if s.page == 1 {
+			a.mcpSidebarList()
+			return
 		}
+		a.skillTotals()
+		a.skillCatalogList()
 	})
-	if s.page == 1 {
-		a.mcpSidebarList()
-		return
-	}
-	a.skillTotals()
-	a.skillCatalogList()
 }
 
 func (a *app) skillsFilterMenu(filter *int, agents []skills.Agent) {
@@ -85,7 +102,6 @@ func (a *app) skillsFilterMenu(filter *int, agents []skills.Agent) {
 				}
 			}
 		}
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for i, label := range labels {
 			item := menu.Item(label).Checked(i == *filter)
 			if i > 0 {
@@ -102,6 +118,7 @@ func (a *app) skillsFilterMenu(filter *int, agents []skills.Agent) {
 			}
 			if item.Chosen() {
 				*filter = i
+				a.markDirty()
 			}
 		}
 	})
@@ -137,76 +154,78 @@ func (a *app) currentSkill() *skills.Skill {
 }
 
 func (a *app) skillsBoard() {
-	c := ui.Current()
-	s, m := &a.skills, L()
-	var sk *skills.Skill
-	if s.page == 0 {
-		sk = a.currentSkill()
-		if sk != nil && !s.issues && a.pressed("filesPanel") {
+	s := &a.skills
+	a.bindShortcut("filesPanel", func() {
+		if s.page == 0 && !s.issues && a.currentSkill() != nil {
 			s.tree.panel = !s.tree.panel
 		}
-	}
-	a.band(func() {
-		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		switch {
-		case s.page == 1:
-			title := s.mcpHeading(m)
-			titleText(title, fsBody).Style(style.MinWidth(0), style.Shrink(1), style.SingleLine(true)).Tooltip(title)
-			ui.Spacer()
-			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if s.mcpBrowse.issues && iconButton(iconBack, m.WebBack()).Clicked() {
-				s.mcpBrowse.issues = false
-			}
-		case s.issues:
-			titleText(m.SkillsIssuesLabel(), fsBody)
-			ui.Spacer()
-			// TODO(mygo 1.0): this handler changes s.issues, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
-			iconButton(iconBack, m.WebBack()).OnClick(func() {
-				s.issues = false
-			})
-		case sk != nil:
-			a.skillTabs(*sk)
-			ui.Spacer()
-			a.skillDocumentModeButton()
-			a.skillFilePanelButton()
-		default:
-			ui.Spacer()
-		}
-		if s.page == 0 && !s.issues && sk != nil && s.reader.doc != nil {
-			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
-			iconButton(iconClose, m.SkillsClosePage()).OnClick(func() {
-				a.closeBoard()
-			})
-		} else {
-			a.closeBoardButton()
-		}
 	})
-	// TODO(mygo 1.0): .Background(colors(c.Theme()).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Background(colors(c.Theme()).card)).Children(func() {
-		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		switch {
-		case s.page == 1:
-			a.mcpBody()
-		case s.issues:
-			a.skillIssues()
-		case sk == nil:
-			note := m.SkillsNoMatch()
-			if !s.loaded {
-				note = m.CommonScanning()
-			}
-			ui.Box().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() { usageNote(note) })
-		default:
-			a.skillFileLayout(*sk, func() {
-				if s.reader.doc != nil {
-					a.skillDocumentView(*sk)
-					return
-				}
-				ui.ScrollView().Key("skill-info:"+sk.Dir).Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-					ui.Column().Children(func() { a.skillDetail(*sk) })
-				})
-			})
+	a.reactive(func() {
+		c := ui.Current()
+		m := L()
+		var sk *skills.Skill
+		if s.page == 0 {
+			sk = a.currentSkill()
 		}
+		a.band(func() {
+			switch {
+			case s.page == 1:
+				title := s.mcpHeading(m)
+				titleText(title, fsBody).Style(style.MinWidth(0), style.Shrink(1), style.SingleLine(true)).Tooltip(title)
+				ui.Spacer()
+				if s.mcpBrowse.issues {
+					iconButton(iconBack, m.WebBack()).Key("mcp-issues-back").OnClick(func() {
+						s.mcpBrowse.issues = false
+						a.markDirty()
+					})
+				}
+			case s.issues:
+				titleText(m.SkillsIssuesLabel(), fsBody)
+				ui.Spacer()
+				iconButton(iconBack, m.WebBack()).Key("skills-issues-back").OnClick(func() {
+					s.issues = false
+					a.markDirty()
+				})
+			case sk != nil:
+				a.skillTabs(*sk)
+				ui.Spacer()
+				a.skillDocumentModeButton()
+				a.skillFilePanelButton()
+			default:
+				ui.Spacer()
+			}
+			if s.page == 0 && !s.issues && sk != nil && s.reader.doc != nil {
+				iconButton(iconClose, m.SkillsClosePage()).Key("skills-close-page").OnClick(func() {
+					a.closeBoard()
+					a.markDirty()
+				})
+			} else {
+				a.closeBoardButton()
+			}
+		})
+		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Background(colors(c.Theme()).card)).Children(func() {
+			switch {
+			case s.page == 1:
+				a.mcpBody()
+			case s.issues:
+				a.skillIssues()
+			case sk == nil:
+				note := m.SkillsNoMatch()
+				if !s.loaded {
+					note = m.CommonScanning()
+				}
+				ui.Box().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() { usageNote(note) })
+			default:
+				a.skillFileLayout(*sk, func() {
+					if s.reader.doc != nil {
+						a.skillDocumentView(*sk)
+						return
+					}
+					ui.ScrollView().Key("skill-info:"+sk.Dir).Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+						ui.Column().Children(func() { a.skillDetail(*sk) })
+					})
+				})
+			}
+		})
 	})
 }
