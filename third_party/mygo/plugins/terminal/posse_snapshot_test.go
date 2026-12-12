@@ -3,8 +3,6 @@ package terminal
 import (
 	"strings"
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestPosseSnapshotKeepsHandshakeGrid(t *testing.T) {
@@ -16,8 +14,9 @@ func TestPosseSnapshotKeepsHandshakeGrid(t *testing.T) {
 	close(conn.gate)
 	viewerTestWait(t, conn.snapshotWaiting)
 	term.Resize(120, 40)
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1) }, 800, 600)
-	tt.SetSize(900, 700)
+	tt := newPosseTermTester(term, 800, 600, false)
+	tt.Resize(900, 700)
+	posseTermFrame(tt)
 	if !term.ReadOnly() {
 		t.Fatal("input enabled before snapshot arrived")
 	}
@@ -42,7 +41,7 @@ func TestPosseViewerFitsWholeGridAndLinks(t *testing.T) {
 	viewerTestWait(t, conn.reading)
 	url := "https://example.com/abcdefghijk"
 	term.Feed([]byte("\x1b[?1049h\x1b[H" + strings.Repeat(" ", 60) + url + "\x1b[40;70HBOTTOM"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1) }, 400, 240)
+	tt := newPosseTermTester(term, 400, 240, false)
 	v := term.v
 	if v.cols != 80 || v.rows != 40 {
 		t.Fatalf("hit grid=%dx%d", v.cols, v.rows)
@@ -61,7 +60,8 @@ func TestPosseViewerFitsWholeGridAndLinks(t *testing.T) {
 	if col != 72 || row != 39 {
 		t.Fatalf("bottom hit=%d,%d", col, row)
 	}
-	tt.SetSize(800, 600)
+	tt.Resize(800, 600)
+	posseTermFrame(tt)
 	if cols, rows := term.Size(); cols != 80 || rows != 40 {
 		t.Fatalf("window changed grid to %dx%d", cols, rows)
 	}

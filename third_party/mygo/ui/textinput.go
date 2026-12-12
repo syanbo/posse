@@ -1,959 +1,394 @@
 package ui
 
 import (
-	"slices"
-
 	"github.com/egoist/mygo/internal/platform"
-
-	transfer "github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/style"
 )
 
-// TextInput creates a single-line text input editing *value.
-func coreTextInput(c *context, value *string) *node { return textInput(c, value, false) }
-
-// TextArea creates a multi-line text input editing *value.
-func coreTextArea(c *context, value *string) *node { return textInput(c, value, true) }
-
-func textInput(c *context, value *string, multiline bool) *node {
-	t := c.theme
-	e := textInputBase(c, value, multiline)
-	e.Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
-	if multiline {
-		e.MinHeight(t.Space(20))
-	}
-	e.styleFn = func(e *node) { inputBorder(t, e, e) }
-	return e
+// textEditor is a widget that input methods type into.
+type textEditor interface {
+	// insert replaces the selection, or the runes from to to, with s.
+	insert(s string, replace bool, from, to int)
+	// compose shows s as the text being composed, its caret at caret.
+	compose(s string, caret int, replace bool, from, to int)
+	inputState() platform.TextInputState
+	// blur ends what is composed as the editor loses the focus.
+	blur()
 }
 
-func textInputBase(c *context, value *string, multiline bool) *node {
-	e := c.newElement(kindInput)
-	e.flags |= flagEditable | flagFocusable | flagHover
-	e.widget = "TextInput"
-	if multiline {
-		e.widget = "TextArea"
-		// It scrolls its text as a scroll container does its children.
-		e.flags |= flagScrollY
+// textEvent types text into the focused editor.
+func (e *engine) textEvent(ev platform.SurfaceEvent) {
+	if ed := e.editor(); ed != nil {
+		e.handle(func() { ed.insert(ev.Text, ev.Replace, ev.From, ev.To) })
 	}
-	st := e.st
-	st.traits = platform.TextTraits{}
-	if st.editor == nil || st.editor.document != nil {
-		st.editor = newEditor(c.rt.now, c.rt.text)
-		st.editor.setText(*value)
-		st.editor.caret, st.editor.anchor = st.editor.buf.n, st.editor.buf.n
-	}
-	ed := st.editor
-	ed.value = value
-
-	if ed.client == nil {
-		ed.client = &widgetTextInput{ed: ed, rt: c.rt, id: e.id}
-	}
-	e.textClient = ed.client
-	ed.multiline = multiline
-	if multiline && ed.area == nil {
-		ed.area = &area{reveal: true}
-	}
-	// The input shares the string of *value: the same string is equal at
-	// once, whatever its length.
-	if !ed.nativeDirty && ed.buf.s != *value {
-		ed.setText(*value)
-		ed.compose = ""
-	}
-	ed.rebuild()
-	ed.ranges = ed.ranges[:0]
-	ed.gaps = ed.gaps[:0]
-	ed.blocks = ed.blocks[:0]
-	e.onValueInput(stringInput)
-
-	return e
 }
 
-// Placeholder shows s in an empty text input. On a field around an input,
-// as SearchField, TokenField and Combobox, it shows in the field's input,
-// in place of the field's own: SearchField shows Search without one.
-func (e *node) Placeholder(s string) *node {
-	in := e
-	if in.st.editor == nil {
-		if f := e.resolve(e.focusTo); f != nil {
-			in = f
+// compositionEvent shows what an input method composes in the focused
+// editor, and reports whether it took it: the input method gives up one
+// left (macOS), rather than compose the next key with it.
+func (e *engine) compositionEvent(ev platform.SurfaceEvent) bool {
+	ed := e.editor()
+	if ed == nil || e.unfocused && ev.Text != "" {
+		// No composition starts in a window without the keyboard,
+		// where text still comes, as the Character Viewer's.
+		return false
+	}
+	if c, ok := ed.(textClient); ok && ev.Text != "" {
+		if r, ok := c.tc.(compositionRefuser); ok {
+			var refused bool
+			e.handle(func() { refused = r.RefusesComposition() })
+			if refused {
+				return false
+			}
 		}
 	}
-	if in.st.editor != nil {
-		in.st.editor.placeholder = s
-	}
-	return e
+	e.handle(func() { ed.compose(ev.Text, ev.Caret, ev.Replace, ev.From, ev.To) })
+	return true
 }
 
-// PlaceholderColor sets the color of this input's placeholder for this build.
-// When unset it uses the theme's TextMuted. It does not change entered text,
-// other inputs or the theme. A transparent color hides the placeholder.
-func (e *node) PlaceholderColor(color Color) *node {
-	if ed := e.st.editor; ed != nil && e.flags&flagEditable != 0 {
-		ed.placeholderColor, ed.placeholderColorSet = color, true
+func (e *engine) editor() textEditor {
+	if e.focused == 0 {
+		return nil
 	}
-	return e
+	x := e.ext[e.focused]
+	if x == nil {
+		return nil
+	}
+	ed, _ := x.widget.(textEditor)
+	return ed
 }
 
-// CaretWidth sets this input's painted caret width in DIPs for this build.
-// It defaults to one DIP. Positive widths are rounded to device pixels,
-// at least one pixel wide; zero and negative widths hide the caret. It does
-// not change text layout, input-method candidate bounds or caret blinking.
-// Other elements are unaffected.
-func (e *node) CaretWidth(width float32) *node {
-	if ed := e.st.editor; ed != nil && e.flags&flagEditable != 0 {
-		ed.caretWidth = max(width, 0)
-	}
-	return e
-}
-
-// ReadOnly makes a text input show its text without letting the user
-// change it: the text can still be selected and copied, from the keyboard
-// too, as it takes the focus, without a caret; assistive technology reads
-// it as read-only.
-//
-// On an element of your own that MyGo does not edit or operate, a widget
-// that draws its value and handles its keys itself, it only tells
-// assistive technology that the element is read-only, as ARIA's
-// aria-readonly, and takes set-value, increment and decrement from it:
-// for a text box
-// (RoleTextField), combo box, check box, switch, slider, stepper, radio
-// group, list box, grid or tree grid, and for the cells and headers
-// (RoleCell, RoleColumnHeader, RoleRowHeader) of a grid or a tree grid,
-// not of a table. Other roles, and MyGo's own controls but for the text
-// inputs and text areas it is meant for, ignore it.
-func (e *node) ReadOnly(on bool) *node {
-	if ed := e.st.editor; ed != nil && e.flags&flagEditable != 0 {
-		ed.readOnly = on
-		if on {
-			ed.compose = ""
+// updateTextInput tells the input method where the focused editor is:
+// nowhere while the window does not have the keyboard.
+func (e *engine) updateTextInput() {
+	ed := e.editor()
+	if ed == nil || e.unfocused || e.spatial != nil && e.spatial.held() {
+		if e.textInput != 0 {
+			e.textInput = 0
+			e.tellTextInput(platform.TextInputState{})
 		}
-	} else {
-		e.readOnly = on
+		return
 	}
-	return e
+	if e.textInput != e.focused {
+		// The input took the focus: its caret shows, and blinks.
+		e.textInput = e.focused
+		if f, ok := ed.(interface{ focusIn() }); ok {
+			f.focusIn()
+		}
+	}
+	state := ed.inputState()
+	e.tellTextInput(e.windowInput(state))
+	e.updatePrimary(ed, state)
 }
 
-// Multiline tells assistive technology that an element of the text box
-// role (Role(RoleTextField)) that MyGo does not edit takes several lines,
-// as ARIA's aria-multiline. Text inputs and text areas know it
-// themselves, from the control they are, and other roles ignore it.
-func (e *node) Multiline(on bool) *node {
-	if ed := e.st.editor; ed == nil || e.flags&flagEditable == 0 {
-		e.multiline = on
+// tellTextInput gives the platform the input method's state when it
+// changed: a frame that left it as it was asks the host for nothing, as
+// IMM32's calls cost syscalls each on Windows.
+func (e *engine) tellTextInput(t platform.TextInputState) {
+	if e.sentInputSet && t == e.sentInput {
+		return
 	}
-	return e
+	e.sentInput, e.sentInputSet = t, true
+	e.host.setTextInput(t)
 }
 
-// MaxLength keeps the user from making a text input's value longer than n,
-// counted as HTML's maxlength counts it, in UTF-16 code units, a newline
-// as one: text typed, pasted or committed by an input method is cut to
-// what fits at the caret, and replacing a selection takes what fits in its
-// place. A value the app sets is not cut. n <= 0 means no limit.
-// Like ReadOnly, it holds for the input that comes until the next frame.
-func (e *node) MaxLength(n int) *node {
-	if ed := e.st.editor; ed != nil && e.flags&flagEditable != 0 {
-		ed.maxLength = n
-	}
-	return e
-}
+// inputStyle is the look of text inputs and text areas.
+var inputStyle = &lazyStyle{make: func() style.Attr {
+	return style.Of(
+		style.Padding(6, 10), style.MinHeight(28), style.MinWidth(80), themedRadius(6), style.Overflow(style.Clip),
+		style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Cursor(style.CursorText),
+		style.Hover(style.BorderColor(style.Palette.BorderStrong)),
+		style.Focused(style.BorderColor(style.Palette.Accent)),
+		style.Invalid(style.BorderColor(style.Palette.Danger)),
+	)
+}}
 
-// OnPaste has fn see a paste into a text input, by Cmd+V, Ctrl+V or a
-// Paste menu item, before it is inserted, on the main thread as the paste
-// comes: text is the clipboard's text, empty when it holds none, as with
-// an image, which fn reads with Services.ReadClipboardData. fn reports
-// whether it took the paste; a paste taken changes nothing, its selection
-// and undo history included, as when a web page prevents a paste's
-// default and attaches a large block instead of inserting it. Like
-// ReadOnly, it holds for the input that comes until the next frame.
+// TextInput returns a one-line text field editing value. It keeps the
+// caret, the selection and its history of edits itself: typing sets
+// value, and a value the app sets replaces the text and its history.
 //
-// fn runs between frames, where an Element kept from the view is no
-// longer valid, and the input writes what it holds over its bound value,
-// so setting the value from fn is lost. To put text of its own in place
-// of the paste, as a link to an image it attaches, fn keeps the text and
-// the view inserts it with ReplaceText as it is built again, which a
-// paste seen by fn does at once:
-//
-//	svc := c.Services()
-//	in := ui.TextArea(c, &app.draft).OnPaste(func(string) bool {
-//		img := svc.ReadClipboardData(transfer.PNG)
-//		if len(img.Items()) == 0 {
-//			return false // text pastes as usual
-//		}
-//		app.insert = app.attach(img) // "![image](https://…)"
-//		return true
-//	})
-//	if app.insert != "" {
-//		start, end := in.TextSelection()
-//		in.ReplaceText(start, end, app.insert) // a step of undo
-//		app.insert = ""
-//	}
-func (e *node) OnPaste(fn func(text string) bool) *node {
-	if ed := e.st.editor; ed != nil && e.flags&flagEditable != 0 {
-		ed.onPaste = fn
-	}
-	return e
+// Keys move the caret by characters, words (Option on macOS, Control
+// elsewhere) and to the ends; Shift selects; Cmd+A, C, X, V, Z and
+// Shift+Cmd+Z select all, copy, cut, paste, undo and redo, as the Edit
+// menu's commands do while it has the focus. Its context menu has the
+// editing commands of the platform's text fields; ContextMenu replaces
+// it, and Menu.EditItems puts them in one's own. Input methods compose
+// in it as in the system's text fields, reading the whole text and
+// where each part of it shows; its caret blinks while the window has the
+// keyboard.
+func TextInput(value *Signal[string]) *TextInputElement {
+	t := TextInputBase(value)
+	t.baseStyle(inputStyle.get())
+	return t
 }
 
-// OnTextKey has fn see a key pressed in the text input before the input
-// takes it, on the main thread as the key comes, with the text typed
-// before it in place, as AppKit's doCommandBySelector and a web page's
-// keydown on a text field: Enter that sends a message, Up that edits the
-// last one, Tab that accepts a completion, Escape that cancels, Cmd+Enter.
-// fn reports whether it took the key; one taken changes nothing but what
-// fn sets: a text area inserts no newline, a single-line input does not
-// submit, Tab does not move the focus. One left goes on as it would
-// without fn.
+// TextInputBuffer returns a one-line text field editing buf, as TextInput
+// edits a string: for a text the app keeps in a TextBuffer.
+func TextInputBuffer(buf *TextBuffer) *TextInputElement {
+	if buf == nil {
+		panic("ui: TextInputBuffer of a nil TextBuffer")
+	}
+	t := TextInputBufferBase(buf)
+	t.baseStyle(inputStyle.get())
+	return t
+}
+
+// TextInputBufferBase is TextInputBase editing buf: a one-line text field
+// without a look, for a text the app keeps in a TextBuffer.
+func TextInputBufferBase(buf *TextBuffer) *TextInputElement {
+	if buf == nil {
+		panic("ui: TextInputBufferBase of a nil TextBuffer")
+	}
+	c := here()
+	el := c.add(kindBox).baseStyle(style.Cursor(style.CursorText)).Role(RoleTextField)
+	ed := newTextEdit(c.e, el.id, nil, buf, false)
+	editMenu(el, ed)
+	return &TextInputElement{Element: el, ed: ed}
+}
+
+// editMenu gives a text input its context menu of editing commands.
+func editMenu(el Element, ed *textEdit) {
+	el.ContextMenu(func(m *Menu) { m.EditItems() })
+	x := ed.e.x(ed.id)
+	open := x.onMenu
+	x.onMenu = func(p Point, keys bool) {
+		ed.menuAt(p, keys)
+		open(p, keys)
+	}
+}
+
+// TextInputElement is a TextInput.
+type TextInputElement struct {
+	Element
+	ed *textEdit
+}
+
+// Placeholder shows v while the input is empty. Given a function, signal
+// or memo, it follows it, as a placeholder in the app's language:
+//
+//	ui.TextInput(name).Placeholder(func() string { return msgs().YourName() })
+func (t *TextInputElement) Placeholder[V StringValue](v V) *TextInputElement {
+	t.ed.bindPlaceholder(t.Element, v)
+	return t
+}
+
+// OnSubmit runs fn when Enter is pressed in the input.
+func (t *TextInputElement) OnSubmit(fn func()) *TextInputElement {
+	t.ed.submit = fn
+	return t
+}
+
+// OnTextKey has fn see a key pressed in the input before the input takes
+// it, with the text typed before it in place, as AppKit's
+// doCommandBySelector and a web page's keydown on a text field do: Enter
+// that sends a message, Up that edits the last one, Tab that accepts a
+// completion, Escape that cancels. fn reports whether it took the key;
+// one taken changes nothing but what fn does: a text area inserts no
+// newline, a one-line input does not submit, Tab does not move the
+// focus. One left goes on as it would without fn.
 //
 // fn sees the keys that type no text: those with Cmd or Ctrl, and Enter,
 // Tab, Escape, Backspace, Delete, the arrows and the other keys that move
-// the caret, as pressed (macOS's Control keys that move the caret too).
-// While an input method composes, its keys are its own. Keys that the
-// window or an element around the focus handles as a Shortcut go to the
-// shortcut first, as with HandleInput, unless the input edits with them,
-// as with Enter and the arrows. Like ReadOnly, OnTextKey holds for the
-// input that comes until the next frame.
+// the caret. While an input method composes, its keys are its own. A
+// chat's composer sends with Enter, and breaks the line with Shift+Enter:
 //
-// fn runs between frames, where an Element kept from the view is no longer
-// valid: it reads and replaces the text through k instead, as a chat
-// composer sends with Enter, clears what it sent, and breaks the line with
-// Shift+Enter:
-//
-//	ui.TextArea(c, &app.draft).OnTextKey(func(k ui.TextKey) bool {
+//	ui.TextArea(draft).OnTextKey(func(k ui.TextKey) bool {
 //		if k.Key != ui.KeyEnter || k.Mods != 0 {
-//			return false // Shift+Enter breaks the line
+//			return false
 //		}
-//		app.send(k.Text())
+//		send(k.Text())
 //		k.SetText("")
 //		return true
 //	})
-func (e *node) OnTextKey(fn func(k TextKey) bool) *node {
-	if ed := e.st.editor; ed != nil && e.flags&flagEditable != 0 {
-		ed.onTextKey = fn
-	}
-	return e
+func (t *TextInputElement) OnTextKey(fn func(TextKey) bool) *TextInputElement {
+	t.ed.onTextKey = fn
+	return t
 }
 
-// A TextKey is a key pressed in a text input, as OnTextKey's fn sees it.
-// It is valid while fn runs: Text and SetText panic after fn returns.
-type TextKey struct {
-	Key  Key
-	Mods Modifiers
-	ed   *editor
-	seq  uint64
+// TextSelection returns the selection, as runes of the text from start
+// to end, the caret where they are equal: as the app reads it to complete
+// the word being typed. It reads no signal.
+func (t *TextInputElement) TextSelection() (start, end int) { return t.ed.sel() }
+
+// SetTextSelection selects the runes of the text from start to end, or
+// puts the caret at start when they are equal, and scrolls it into view:
+// the caret after a word the app completed.
+func (t *TextInputElement) SetTextSelection(start, end int) *TextInputElement {
+	t.ed.setSelection(start, end)
+	return t
 }
 
-// valid panics unless k's fn is running.
-func (k TextKey) valid() *editor {
-	if k.ed == nil || !k.ed.keying || k.ed.keySeq != k.seq {
-		panic("ui: a TextKey is valid only while its OnTextKey fn runs")
-	}
-	return k.ed
+// ReplaceText puts s in place of the runes of the text from start to
+// end, as an edit of the app's, a step of undo of its own: Undo brings
+// back the text the user had, and Redo s again. A command that writes a
+// message replaces all of it, from 0 to math.MaxInt; a completion, the
+// word before the caret; an OnPaste that reads an image, the selection
+// with a link to it. The offsets are kept within the text, as
+// SetTextSelection's. Setting the value instead takes the new text into
+// the last step, which suits a reformat of what the user typed, not a
+// text that replaces it. As a paste does, it puts the caret after s, and
+// a one-line input takes line breaks as spaces; MaxLength does not cut
+// it, as it does not cut a value the app sets. It does nothing when the
+// runes are s already.
+func (t *TextInputElement) ReplaceText(start, end int, s string) *TextInputElement {
+	t.ed.replaceText(start, end, s)
+	return t
 }
 
-// Text returns the text of the input as the key comes, with what was typed
-// before it, which may be ahead of the bound value: that takes what is
-// typed as the next frame is built.
-func (k TextKey) Text() string { return k.valid().String() }
+// Composing reports whether an input method composes text in the input,
+// as Pinyin before a candidate is chosen: its value holds the text once
+// composed. Keys typed meanwhile are the input method's, as Enter
+// choosing a candidate: they submit nothing and press no shortcut. A
+// binding, memo or effect reading it runs again as composing starts or
+// ends.
+func (t *TextInputElement) Composing() bool { return t.ed.isComposing() }
 
-// SetText replaces the text of the input, and its bound value, as the app
-// does by setting the value as the view is built: a composer clears the
-// draft it sent, Up puts the last message back. Writing the bound value
-// from fn is not enough, as the editor writes what it holds over it.
-func (k TextKey) SetText(s string) {
-	ed := k.valid()
-	if ed.document != nil {
-		// A TextBuffer takes the text as when the app sets it.
-		ed.document.Set(s)
-		ed.loadBuffer(ed.document.Snapshot())
-		ed.bufferDirty = false
-	} else {
-		ed.setText(s)
-		ed.compose = ""
-		if ed.value != nil {
-			*ed.value = s
-		}
-	}
-	if w := ed.client; w != nil {
-		// What the view built before the key shows the old text.
-		w.rt.consumed = true
-		w.rt.requestFrame()
-	}
+// isComposing reports whether an input method composes, tracked.
+func (ed *textEdit) isComposing() bool {
+	readChanges(&ed.composeSig)
+	return ed.composing != ""
 }
 
-// Selection returns the current selection as rune offsets while OnTextKey runs. (Posse)
-func (k TextKey) Selection() (start, end int) {
-	return k.valid().selection()
+// ReadOnly keeps the text from being changed while on is true: it can
+// still be selected and copied. It takes a bool, or a function, signal or
+// memo giving one.
+func (t *TextInputElement) ReadOnly[V BoolValue](v V) *TextInputElement {
+	t.ed.setReadOnly(v)
+	return t
 }
 
-// Replace replaces runes [from, to) with s as an undoable edit and places the
-// caret after the inserted text. (Posse)
-func (k TextKey) Replace(from, to int, s string) {
-	ed := k.valid()
-	if ed.readOnly {
-		return
-	}
-	n := ed.buf.n
-	from, to = min(max(from, 0), n), min(max(to, 0), n)
-	if from > to {
-		from, to = to, from
-	}
-	ed.record(false)
-	ed.replace(from, to, s)
-	ed.hasDesired = false
-	if ed.area != nil {
-		ed.area.reveal = true
-	}
-	if w := ed.client; w != nil {
-		w.publish()
-		w.rt.consumed = true
-		w.rt.requestFrame()
-	}
-}
-
-// SetTextSelection sets the selection as rune offsets while OnTextKey runs. (Posse)
-func (k TextKey) SetSelection(start, end int) {
-	ed := k.valid()
-	n := ed.buf.n
-	start, end = min(max(start, 0), n), min(max(end, 0), n)
-	ed.editorSelection = editorSelection{anchor: start, caret: end}
-	ed.hasDesired = false
-	if ed.area != nil {
-		ed.area.reveal = true
-	}
-	if w := ed.client; w != nil {
-		w.rt.requestFrame()
-	}
-}
-
-// Lines makes a text area as high as its text, wrapped at its width, from
-// min lines up to max, past which it scrolls, as a message field grows with
-// what is typed: TextArea(c, &draft).Lines(1, 8). Without it, a text area is
-// as high as its paragraphs, three lines at least, unless given a height.
-func (e *node) Lines(min, max int) *node {
-	if ed := e.st.editor; ed != nil && ed.area != nil {
-		ed.lines = [2]int{min, max}
-	}
-	return e
-}
-
-// TextSelection returns the selection of a text input as offsets in runes
-// into its text, the caret where start equals end, as the app reads it to
-// complete the word being typed.
-func (e *node) TextSelection() (start, end int) {
-	ed := e.st.editor
-	if ed == nil {
-		return 0, 0
-	}
-	return ed.selection()
-}
-
-// TextAnchorCaret returns the selection of a text input as offsets in runes
-// into its text, from where it was started to its caret: the anchor is after
-// the caret when the selection was made backwards.
-func (e *node) TextAnchorCaret() (anchor, caret int) {
-	ed := e.st.editor
-	if ed == nil {
-		return 0, 0
-	}
-	return ed.anchor, ed.caret
-}
-
-// SetTextSelection selects the runes of a text input from start to end, or
-// puts the caret at start when they are equal, and scrolls it into view: the
-// caret after a word the app completed. The offsets are kept within the text.
-func (e *node) SetTextSelection(start, end int) *node {
-	ed := e.st.editor
-	if ed == nil {
-		return e
-	}
-	n := ed.buf.n
-	start, end = min(max(start, 0), n), min(max(end, 0), n)
-	if ed.anchor != start || ed.caret != end {
-		e.restartBlink()
-	}
-	ed.editorSelection = editorSelection{anchor: start, caret: end}
-	ed.hasDesired = false
-	if ed.area != nil {
-		ed.area.reveal = true
-	}
-	e.c.rt.requestFrame()
-	return e
-}
-
-// restartBlink shows the caret of a text input with the keyboard for a
-// whole blink, as a move by the keys does.
-func (e *node) restartBlink() {
-	if e.c.rt.focused == e.id {
-		e.c.rt.blinkStart = e.c.rt.now()
-	}
-}
-
-// ReplaceText replaces the runes of a text input from start to end with s,
-// as an edit, a step of undo of its own: Undo brings back the text the
-// user had, and Redo s again. A command that writes a message replaces all
-// of it, from 0 to math.MaxInt; a completion, the word before the caret.
-// The offsets are kept within the text, as SetTextSelection's, and what was
-// typed in this frame is applied first. Setting the bound value instead
-// takes the new text into the last step, which suits a reformat of what
-// the user typed, not a text that replaces it (see TextInput). As a paste
-// does, it puts the caret after s, and a single-line input takes line
-// breaks as spaces; MaxLength does not cut it, as it does not cut a value
-// the app sets. Changed reports it. It does nothing when the runes are s
-// already.
-func (e *node) ReplaceText(start, end int, s string) *node {
-	if !e.hasState() || e.st.editor == nil || e.flags&flagEditable == 0 {
-		return e
-	}
-	// What was typed this frame comes first.
-	e.c.rt.applyInputs()
-	ed := e.st.editor
-	ed.syncBuffer()
-	n := ed.buf.n
-	start, end = min(max(start, 0), n), min(max(end, 0), n)
-	start, end = min(start, end), max(start, end)
-	// As the input takes it, a text it holds already is no edit.
-	s = ed.edited(s)
-	if ed.buf.slice(start, end) == s {
-		return e
-	}
-	ed.compose, ed.compositionActive = "", false
-	ed.record(false)
-	maxLength := ed.maxLength
-	ed.maxLength = 0
-	ed.replace(start, end, s)
-	ed.maxLength = maxLength
-	if ed.document != nil {
-		snapshot, ok := ed.document.compareRestore(ed.published, ed.buf.root)
-		if !ok {
-			// The app changed the buffer meanwhile, from another goroutine:
-			// its text wins, as it does over the user's edits.
-			ed.loadBuffer(snapshot)
-			return e
-		}
-		ed.published = snapshot
-	} else if ed.value != nil {
-		*ed.value = ed.buf.s
-	}
-	if ed.area != nil {
-		ed.area.reveal = true
-	}
-	e.restartBlink()
-	e.st.markChanged()
-	e.c.rt.requestFrame()
-	return e
-}
-
-// Composing reports whether an input method composes text in a text
-// input, as Pinyin before a candidate is chosen: its value holds the text
-// once composed. Keys typed meanwhile are the input method's, as Enter
-// choosing a candidate: they submit nothing and press no shortcut.
-func (e *node) Composing() bool {
-	ed := e.st.editor
-	return ed != nil && ed.compose != ""
-}
-
-// Password hides what a text input holds, in the frames that call it: an
-// input that stops calling it shows its text again, as a field's eye
-// button does. It does nothing to a text area: as on every platform, only
-// single-line fields hide their text.
-func (e *node) Password() *node {
-	if ed := e.st.editor; ed != nil && !ed.multiline {
-		ed.password = true
-	}
-	return e
-}
-
-// KeyboardType is the layout of the on-screen keyboard for a text input.
-type KeyboardType = platform.KeyboardKind
-
-// The keyboards of phones and tablets. Hardware keyboards and desktops type as
-// they do.
-const (
-	KeyboardDefault = platform.KeyboardDefault
-	KeyboardEmail   = platform.KeyboardEmail
-	KeyboardNumber  = platform.KeyboardNumber
-	KeyboardDecimal = platform.KeyboardDecimal
-	KeyboardPhone   = platform.KeyboardPhone
-	KeyboardURL     = platform.KeyboardURL
-	KeyboardSearch  = platform.KeyboardSearch
-)
-
-// ReturnKeyType is what the return key of an on-screen keyboard says.
-type ReturnKeyType = platform.ReturnKeyKind
-
-// The return keys of phones and tablets. ReturnNext moves the focus to the
-// next element after it submits.
-const (
-	ReturnDefault = platform.ReturnDefault
-	ReturnDone    = platform.ReturnDone
-	ReturnGo      = platform.ReturnGo
-	ReturnNext    = platform.ReturnNext
-	ReturnSearch  = platform.ReturnSearch
-	ReturnSend    = platform.ReturnSend
-)
-
-// Capitalization is what an on-screen keyboard capitalizes as one types.
-type Capitalization = platform.CapitalizeKind
-
-// The capitalizations of on-screen keyboards.
-const (
-	CapitalizeDefault    = platform.CapitalizeDefault
-	CapitalizeNone       = platform.CapitalizeNone
-	CapitalizeWords      = platform.CapitalizeWords
-	CapitalizeSentences  = platform.CapitalizeSentences
-	CapitalizeCharacters = platform.CapitalizeCharacters
-)
-
-// AutofillKind names what a text input holds, for the system to offer it from
-// its passwords and contacts.
-type AutofillKind = platform.AutofillKind
-
-// The kinds of text the system fills in.
-const (
-	AutofillNone        = platform.AutofillNone
-	AutofillUsername    = platform.AutofillUsername
-	AutofillPassword    = platform.AutofillPassword
-	AutofillNewPassword = platform.AutofillNewPassword
-	AutofillOneTimeCode = platform.AutofillOneTimeCode
-	AutofillEmail       = platform.AutofillEmail
-	AutofillName        = platform.AutofillName
-	AutofillPhone       = platform.AutofillPhone
-	AutofillAddress     = platform.AutofillAddress
-	AutofillPostalCode  = platform.AutofillPostalCode
-	AutofillCreditCard  = platform.AutofillCreditCard
-)
-
-// Keyboard chooses the on-screen keyboard's layout for a text input, on
-// phones and tablets.
-func (e *node) Keyboard(k KeyboardType) *node {
-	if e.hasState() {
-		e.st.traits.Keyboard = k
-	}
-	return e
-}
-
-// ReturnKey sets what the return key of an on-screen keyboard says, for a
-// single-line input. It submits the input as Enter does; ReturnNext moves
-// the focus on as well.
-func (e *node) ReturnKey(k ReturnKeyType) *node {
-	if e.hasState() {
-		e.st.traits.ReturnKey = k
-	}
-	return e
-}
-
-// Capitalize sets what an on-screen keyboard capitalizes as one types.
-func (e *node) Capitalize(c Capitalization) *node {
-	if e.hasState() {
-		e.st.traits.Capitalize = c
-	}
-	return e
-}
-
-// Autocorrect turns an on-screen keyboard's corrections and suggestions on
-// or off for a text input, on by default where the keyboard has them.
-func (e *node) Autocorrect(on bool) *node {
-	if e.hasState() {
-		e.st.traits.Autocorrect = platform.AutocorrectOff
-		if on {
-			e.st.traits.Autocorrect = platform.AutocorrectOn
-		}
-	}
-	return e
-}
-
-// Autofill tells the system what a text input holds, for it to offer it
-// from its passwords and contacts, as with iOS's Passwords above the
-// keyboard.
-func (e *node) Autofill(k AutofillKind) *node {
-	if e.hasState() {
-		e.st.traits.Autofill = k
-	}
-	return e
-}
-
-// Search makes a text input one for searching, in the frames that call
-// it, as ARIA's searchbox and HTML's <input type=search>: assistive
-// technology reads it as a search field, as it reads a SearchField's
-// input, while the view draws it as it likes, with an icon and a clear
-// button of its own, and handles its keys. Name it with Label.
+// Password hides what the input holds while v is true: it shows a bullet
+// for each character, copies and cuts nothing, tells input methods and
+// assistive technology none of its text (which sees a password field)
+// and moves by words over all of it. v is a bool, or a function, signal
+// or memo giving one, as a field's eye button shows the text again:
 //
-//	ui.TextInput(c, &app.query).Placeholder("Search").Label("Search mail").Search()
-func (e *node) Search() *node {
-	in := e
-	if in.flags&flagEditable == 0 {
-		if f := e.resolve(e.focusTo); f != nil {
-			in = f // the input of the field around it
-		}
-	}
-	if in.flags&flagEditable != 0 {
-		in.search = true
-	}
-	return e
-}
-
-// Selectable lets the user select and copy text by dragging, double-clicking
-// a word, triple-clicking a paragraph, or using Shift with the arrows. Its
-// context menu has Copy and Select All; Cmd+C copies the selection.
+//	show := ui.NewSignal(false)
+//	ui.TextInput(pin).Password(func() bool { return !show.Get() }).Label("Password")
+//	ui.Toggle(show, "Show")
 //
-// On a container, its Text and RichText descendants share one selection.
-// Copy joins their selected text with newlines, in the order they were built.
-// Nested Selectable containers have independent selections. Text inside
-// controls, such as buttons and text inputs, keeps the control's interaction.
-// Unselectable excludes a subtree. On a Text or RichText alone, the selection
-// stays within that paragraph. Inline elements share their paragraph's
-// selection; set Selectable on the paragraph.
-func (e *node) Selectable() *node {
-	if e.isInline() {
-		return e
+// A text area takes no Password: only one line hides its text, as on
+// every platform.
+func (t *TextInputElement) Password[V BoolValue](v V) *TextInputElement {
+	if !t.ed.multi {
+		t.ed.setPassword(v)
 	}
-	if e.kind == kindText || e.kind == kindBox {
-		e.flags &^= flagUnselectable
-		e.flags |= flagSelectable
-	}
-	return e
+	return t
 }
 
-// SelectedText is the part of a paragraph that the selection of a
-// Selectable container holds.
-type SelectedText struct {
-	// ID is the paragraph's element's (Element.ID).
-	ID uint64
-	// Text is the paragraph's text, and Start and End the runes of it the
-	// selection holds.
-	Text       string
-	Start, End int
-}
-
-// SelectedTexts returns the parts of the paragraphs that the selection of
-// a Selectable container holds, in the order they were built, or none,
-// as of the last frame: to copy them otherwise, as a context menu's item
-// does.
-func (e *node) SelectedTexts() []SelectedText {
-	return e.c.rt.selectedTexts(e.id)
-}
-
-// Selecting reports whether the pointer is selecting text of a Selectable
-// container, or of a Selectable paragraph alone: pressed on its text and
-// held down, until it lets go. Unlike Pressed, it leaves the element as
-// it is, and its text selectable: once it turns false, the selection is
-// the one the user made, as an app that offers what to do with the
-// selection shows it as the button goes up.
-//
-//	sel := text.SelectedTexts()
-//	if len(sel) > 0 && !text.Selecting() {
-//		// a button beside the selection
-//	}
-func (e *node) Selecting() bool {
-	if !e.hasState() {
-		return false
-	}
-	rt := e.c.rt
-	if rt.pressed == nil {
-		return false
-	}
-	if t := &rt.selection; t.dragging && t.scope == e.id {
-		return true
-	}
-	ed := e.st.editor
-	return e.st.textScope == 0 && e.st.flags&flagSelectable != 0 && ed != nil && ed.dragging && rt.pressed == e.st
-}
-
-// CopyData sets what Copy, its shortcut and the context menu's put on
-// the clipboard for the selection of a Selectable container: fn gets its
-// parts, as SelectedTexts returns them, and returns the data, as a
-// document copies its paragraphs with blank lines between them as text
-// (transfer.TextData), and as HTML too to keep their formatting.
-func (e *node) CopyData(fn func(parts []SelectedText) transfer.Data) *node {
-	e.copyData = fn
-	return e
-}
-
-// Unselectable excludes a paragraph or container subtree from a surrounding
-// Selectable container. A Selectable container nested inside it can provide
-// a selection of its own. For inline elements, set it on their paragraph.
-func (e *node) Unselectable() *node {
-	if e.isInline() {
-		return e
-	}
-	e.flags &^= flagSelectable
-	e.flags |= flagUnselectable
-	return e
-}
-
-// TextRange styles runes Start up to End of a text input's text: color,
-// background, font, size, weight, italic, underline, strikethrough, hidden
-// markers (zero-width, non-drawing), and inline object placeholders. (Posse)
-type TextRange struct {
-	Start, End    int
-	Color         Color
-	Background    Color
-	Radius        float32
-	Font          string
-	Size          float32
-	Weight        int
-	Italic        bool
-	Underline     bool
-	Strikethrough bool
-	Hidden        bool
-	ObjectWidth   float32
-	ObjectHeight  float32
-	ObjectDescent float32
-}
-
-// TextGap adjusts the layout of a paragraph in a TextArea: vertical space
-// before and after it, horizontal insets, a hanging negative x-offset (such
-// as Markdown heading "#" markers), a first-line-only hanging indent (such as
-// Markdown list items whose wrapped lines stay aligned at Left), and an
-// optional line-height override. (Posse)
-type TextGap struct {
-	Line          int
-	Before        float32
-	After         float32
-	Left          float32
-	Right         float32
-	Hang          float32
-	FirstLineHang float32
-	LineHeight    float32
-}
-
-// TextBlock folds paragraphs First through Last (inclusive) of a TextArea
-// into a single block of height Height (which may be 0 to hide lines such as
-// code fences). The app paints the block's contents using TextLines. (Posse)
-type TextBlock struct {
-	First, Last int
-	Height      float32
-}
-
-// TextRanges styles runs of a text input's text, in the frames that call
-// it. Ranges may overlap and nest, as the attributes of an attributed
-// string do: where they do, each attribute set is that of the last range
-// given that sets it, across the calls of the frame. They follow the text
-// as it is: an app that finds them in the text finds them again as it
-// changes. A password shows none; an input method's composition shows
-// unstyled between them.
-func (e *node) TextRanges(ranges ...TextRange) *node {
-	ed := e.st.editor
-	if ed == nil || e.flags&flagEditable == 0 {
-		return e
-	}
-	for _, r := range ranges {
-		if r.End > r.Start {
-			ed.ranges = append(ed.ranges, r)
-			ed.apart = false
+// setPassword binds whether the text shows as bullets, kept from being
+// copied and read (Password).
+func (ed *textEdit) setPassword[V BoolValue](v V) {
+	bindBool(v, func(on bool) {
+		if !ed.alive() {
+			return
 		}
-	}
-	return e
-}
-
-// TextGaps sets per-paragraph layout gaps and insets for a TextArea in this
-// frame. When two gaps name the same line, the later one wins. (Posse)
-func (e *node) TextGaps(gaps ...TextGap) *node {
-	ed := e.st.editor
-	if ed == nil || e.flags&flagEditable == 0 || !ed.multiline {
-		return e
-	}
-	for _, g := range gaps {
-		if g.Line >= 0 {
-			ed.gaps = append(ed.gaps, g)
-			ed.gapsSorted = false
+		if ed.password == on {
+			return
 		}
-	}
-	return e
-}
-
-// TextBlocks folds line ranges of a TextArea into fixed-height blocks in this
-// frame. Blocks must be non-overlapping; overlapping later blocks are ignored. (Posse)
-func (e *node) TextBlocks(blocks ...TextBlock) *node {
-	ed := e.st.editor
-	if ed == nil || e.flags&flagEditable == 0 || !ed.multiline {
-		return e
-	}
-	for _, b := range blocks {
-		if b.First >= 0 && b.Last >= b.First {
-			b.Height = max(b.Height, 0)
-			ed.blocks = append(ed.blocks, b)
-			ed.blocksSort = false
+		ed.password = on
+		ed.setComposing("")
+		for k := range ed.paras {
+			// Bullets in place of the text, or the text again.
+			ed.paras[k].ok = false
 		}
-	}
-	return e
-}
-
-func (ed *editor) ensureGaps() {
-	if ed.gapsSorted {
-		return
-	}
-	ed.gapsSorted = true
-	if len(ed.gaps) <= 1 {
-		return
-	}
-	if !slices.IsSortedFunc(ed.gaps, func(a, b TextGap) int { return a.Line - b.Line }) {
-		slices.SortStableFunc(ed.gaps, func(a, b TextGap) int { return a.Line - b.Line })
-	}
-	// Keep the last gap given for each line.
-	w := 0
-	for i := range ed.gaps {
-		if w > 0 && ed.gaps[w-1].Line == ed.gaps[i].Line {
-			ed.gaps[w-1] = ed.gaps[i]
-		} else {
-			ed.gaps[w] = ed.gaps[i]
-			w++
-		}
-	}
-	ed.gaps = ed.gaps[:w]
-}
-
-func (ed *editor) gapAt(line int) TextGap {
-	if len(ed.gaps) == 0 {
-		return TextGap{}
-	}
-	ed.ensureGaps()
-	i, ok := slices.BinarySearchFunc(ed.gaps, line, func(g TextGap, target int) int { return g.Line - target })
-	if !ok {
-		return TextGap{}
-	}
-	return ed.gaps[i]
-}
-
-func (ed *editor) ensureBlocks() {
-	if ed.blocksSort {
-		return
-	}
-	ed.blocksSort = true
-	if len(ed.blocks) == 0 {
-		return
-	}
-	if !slices.IsSortedFunc(ed.blocks, func(a, b TextBlock) int { return a.First - b.First }) {
-		slices.SortStableFunc(ed.blocks, func(a, b TextBlock) int { return a.First - b.First })
-	}
-	w := 0
-	for _, b := range ed.blocks {
-		if w > 0 && b.First <= ed.blocks[w-1].Last {
-			continue
-		}
-		ed.blocks[w] = b
-		w++
-	}
-	ed.blocks = ed.blocks[:w]
-}
-
-func (ed *editor) blockOf(line int) (TextBlock, bool) {
-	if len(ed.blocks) == 0 {
-		return TextBlock{}, false
-	}
-	ed.ensureBlocks()
-	i, _ := slices.BinarySearchFunc(ed.blocks, line, func(b TextBlock, target int) int {
-		if b.Last < target {
-			return -1
-		}
-		if b.First > target {
-			return 1
-		}
-		return 0
+		ed.changed()
 	})
-	if i < len(ed.blocks) && ed.blocks[i].First <= line && line <= ed.blocks[i].Last {
-		return ed.blocks[i], true
-	}
-	return TextBlock{}, false
 }
 
-// rangeMerge is what sortRanges reuses from frame to frame.
-type rangeMerge struct {
-	given          []TextRange
-	points, starts []int
-	active         []int
+// Search tells assistive technology that the input is for searching, as
+// ARIA's searchbox, for a field of your own drawn with its own icon and
+// clear button; SearchField is one already.
+func (t *TextInputElement) Search() *TextInputElement {
+	if !t.ed.alive() {
+		return t
+	}
+	t.ed.search = true
+	t.ed.e.mark(t.ed.id, dirtyAccess)
+	return t
 }
 
-func sameRangeStyle(a, b TextRange) bool {
-	a.Start, a.End, b.Start, b.End = 0, 0, 0, 0
-	return a == b
+// AutoComplete is what the suggestions of a text input complete as the
+// user types, which assistive technology tells with the field, as ARIA's
+// aria-autocomplete. Its method:
+//
+//	String() string  the value of aria-autocomplete it is, "" for AutoCompleteNone
+type AutoComplete = platform.AccessAutoComplete
+
+// The kinds of AutoComplete.
+const (
+	// AutoCompleteNone suggests nothing.
+	AutoCompleteNone = platform.AutoCompleteNone
+	// AutoCompleteInline completes the text in place: the rest of the
+	// value the input guesses is inserted after the caret, selected.
+	AutoCompleteInline = platform.AutoCompleteInline
+	// AutoCompleteList shows a popup of the values that complete what was
+	// typed, as the options of a Combobox or an Autocomplete.
+	AutoCompleteList = platform.AutoCompleteList
+	// AutoCompleteBoth shows the popup, and completes the text in place
+	// with the option the arrows are on.
+	AutoCompleteBoth = platform.AutoCompleteBoth
+)
+
+// AutoComplete tells assistive technology what the suggestions of an
+// input of your own complete as the user types: AutoCompleteList for a
+// popup of the values matching what was typed, which screen readers
+// announce with the field so that the user knows to look there. It only
+// tells it: the view shows the suggestions itself. Combobox,
+// Autocomplete and TokenField tell AutoCompleteList themselves.
+func (t *TextInputElement) AutoComplete(kind AutoComplete) *TextInputElement {
+	if !t.ed.alive() {
+		return t
+	}
+	t.ed.complete = kind
+	t.ed.e.mark(t.ed.id, dirtyAccess)
+	return t
 }
 
-// sortRanges splits the ranges into runs apart, sorted by start, where
-// each attribute is that of the last range given setting it, as TextRanges
-// says, once the frame has given them all.
-func (ed *editor) sortRanges() {
-	m := &ed.merge
-	given := append(m.given[:0], ed.ranges...)
-	points, starts := m.points[:0], m.starts[:0]
-	for i, r := range given {
-		points = append(points, r.Start, r.End)
-		starts = append(starts, i)
+// bindPlaceholder shows v in el's empty input, following it.
+func (ed *textEdit) bindPlaceholder[V StringValue](el Element, v V) {
+	bindString(v, func(s string) {
+		if el.node() != 0 {
+			ed.setPlaceholder(s)
+		}
+	})
+}
+
+// setPlaceholder shows s in the empty input, and names it.
+func (ed *textEdit) setPlaceholder(s string) {
+	// The name the last placeholder gave, not one the app gave, follows.
+	if x := ed.e.x(ed.id); !x.named {
+		x.label = s
 	}
-	slices.Sort(points)
-	points = slices.Compact(points)
-	slices.SortFunc(starts, func(a, b int) int { return given[a].Start - given[b].Start })
-	active := m.active[:0]
-	out, next := ed.ranges[:0], 0
-	for k := 0; k+1 < len(points); k++ {
-		from, to := points[k], points[k+1]
-		// Drop ranges that ended by from.
-		w := 0
-		for _, idx := range active {
-			if given[idx].End > from {
-				active[w] = idx
-				w++
-			}
-		}
-		active = active[:w]
-		// Insert ranges starting by from, keeping active sorted by order given.
-		for ; next < len(starts) && given[starts[next]].Start <= from; next++ {
-			idx := starts[next]
-			if given[idx].End <= from {
-				continue
-			}
-			active = append(active, idx)
-			for j := len(active) - 1; j > 0 && active[j-1] > active[j]; j-- {
-				active[j-1], active[j] = active[j], active[j-1]
-			}
-		}
-		if len(active) == 0 {
-			continue // between ranges
-		}
-		r := TextRange{Start: from, End: to}
-		for _, idx := range active {
-			g := given[idx]
-			if g.Color.A > 0 {
-				r.Color = g.Color
-			}
-			if g.Background.A > 0 {
-				r.Background = g.Background
-			}
-			if g.Radius > 0 {
-				r.Radius = g.Radius
-			}
-			if g.Font != "" {
-				r.Font = g.Font
-			}
-			if g.Size > 0 {
-				r.Size = g.Size
-			}
-			if g.Weight != 0 {
-				r.Weight = g.Weight
-			}
-			if g.Italic {
-				r.Italic = true
-			}
-			if g.Underline {
-				r.Underline = true
-			}
-			if g.Strikethrough {
-				r.Strikethrough = true
-			}
-			if g.Hidden {
-				r.Hidden = true
-			}
-			if g.ObjectWidth > 0 {
-				r.ObjectWidth = g.ObjectWidth
-				r.ObjectHeight = g.ObjectHeight
-				r.ObjectDescent = g.ObjectDescent
-			}
-		}
-		if n := len(out); n > 0 && out[n-1].End == from && sameRangeStyle(out[n-1], r) {
-			out[n-1].End = to // a run as one, as an attributed string's
-			continue
-		}
-		out = append(out, r)
+	ed.placeholder = s
+	bits := dirtyPaint | dirtyAccess
+	if !ed.multi {
+		bits |= dirtyLayout // its line may be taller (measureContent)
 	}
-	m.given, m.points, m.starts, m.active = given[:0], points[:0], starts[:0], active[:0]
-	ed.ranges, ed.apart = out, true
+	ed.e.mark(ed.id, bits)
+}
+
+// isReadOnly reports whether the text cannot be changed, which leaves the
+// Edit menu's commands it declines to the shortcuts (commandShortcut).
+func (ed *textEdit) isReadOnly() bool { return ed.readOnly }
+
+// setReadOnly binds whether the text can be changed.
+func (ed *textEdit) setReadOnly[V BoolValue](v V) {
+	bindBool(v, func(on bool) {
+		if !ed.alive() {
+			return
+		}
+		if ed.readOnly == on {
+			return
+		}
+		ed.readOnly = on
+		ed.e.mark(ed.id, dirtyPaint|dirtyAccess)
+		// A read-only input shows no caret, and wakes no frames to
+		// blink one; one editable again blinks, if it has the focus.
+		if on {
+			ed.e.stopBlink(ed.id)
+		} else {
+			ed.blink()
+		}
+	})
 }

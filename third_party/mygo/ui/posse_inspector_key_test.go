@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	s "github.com/egoist/mygo/style"
 )
 
 // TestInspectPickKeyYieldsToFocusedHandler 验证启用 DevTools 检查器时，⇧⌘C（非 macOS 为 Ctrl+Shift+C）
@@ -13,16 +14,16 @@ import (
 func TestInspectPickKeyYieldsToFocusedHandler(t *testing.T) {
 	consume := true
 	consumedCount := 0
-	tt := NewTester(func(c *Context) {
-		Box(c.Key("term")).Fill().AutoFocus().HandleInput(func(ev InputEvent) bool {
-			if ev.Kind == InputKeyDown && ev.Key == KeyC && consume {
+	tt := NewTester(func() {
+		Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable().AutoFocus().OnKey(func(ev KeyEvent) bool {
+			if ev.Key == KeyC && consume {
 				consumedCount++
 				return true
 			}
 			return false
 		})
 	}, 400, 300)
-	tt.rt.insp.enabled = true
+	in := newInspector(tt.e)
 	tt.Frame()
 
 	mods := Ctrl | Shift
@@ -36,15 +37,15 @@ func TestInspectPickKeyYieldsToFocusedHandler(t *testing.T) {
 	if consumedCount != 1 {
 		t.Fatalf("focused handler consumed %d times, want 1", consumedCount)
 	}
-	if tt.rt.insp.open || tt.rt.insp.picking {
-		t.Fatalf("inspector should stay closed when focused handler consumes key: open=%v picking=%v", tt.rt.insp.open, tt.rt.insp.picking)
+	if in.open || in.picking.Peek() {
+		t.Fatalf("inspector should stay closed when focused handler consumes key: open=%v picking=%v", in.open, in.picking.Peek())
 	}
 
 	// 2. 聚焦控件不消费时，回退打开检查器并进入拾取模式。
 	consume = false
 	tt.Key(mods, KeyC)
 	tt.Frame()
-	if !tt.rt.insp.open || !tt.rt.insp.picking {
-		t.Fatalf("inspector should open and pick when focused handler declines key: open=%v picking=%v", tt.rt.insp.open, tt.rt.insp.picking)
+	if !in.open || !in.picking.Peek() {
+		t.Fatalf("inspector should open and pick when focused handler declines key: open=%v picking=%v", in.open, in.picking.Peek())
 	}
 }

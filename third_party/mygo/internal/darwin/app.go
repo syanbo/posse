@@ -25,6 +25,10 @@ type Backend struct {
 	// ShowInactive orders windows in behind the active app's.
 	background bool
 
+	// policyLater is the activation policy set while a window goes full
+	// screen, which the app takes once it is there (endEnteringFullScreen).
+	policyLater string
+
 	// Lookup tables for Objective-C callbacks. Main thread only.
 	byDelegate   map[id]*window
 	byWebView    map[id]*window
@@ -38,6 +42,7 @@ type Backend struct {
 	appMenu    []int
 
 	trays       map[id]*tray
+	trayItems   map[id]*tray
 	hotkeys     map[int]uintptr
 	hkInstalled bool
 
@@ -88,6 +93,7 @@ func New() *Backend {
 		byShieldView: map[id]*window{},
 		menuItems:    map[int][]id{},
 		trays:        map[id]*tray{},
+		trayItems:    map[id]*tray{},
 		hotkeys:      map[int]uintptr{},
 	}
 }
@@ -398,6 +404,10 @@ func registerAppDelegate() {
 			}
 		}),
 		method("screensChanged:", func(self id, _ objc.SEL, n id) {
+			// A display plugged in or out (relink).
+			for _, s := range theBackend.bySurface {
+				s.relink()
+			}
 			theBackend.h.DisplaysChanged()
 		}),
 		method("preferencesChanged:", func(self id, _ objc.SEL, n id) {
@@ -412,7 +422,15 @@ func registerAppDelegate() {
 
 type appController struct{ b *Backend }
 
+// SetActivationPolicy waits for a window on its way into full screen:
+// AppKit leaves the window on a Space that does not show where the app
+// turns into one without a Dock icon meanwhile (#2642).
 func (a appController) SetActivationPolicy(p string) {
+	if a.b.enteringFullScreen() {
+		a.b.policyLater = p
+		return
+	}
+	a.b.policyLater = ""
 	send(a.b.app, "setActivationPolicy:", activationPolicy(p))
 	if p == "regular" && a.b.dockIcon != 0 {
 		// The Dock tile a process gets as it turns regular shows its
@@ -555,4 +573,4 @@ func (appController) SetJumpList(platform.JumpList) error { return nil }
 
 // WebViewAvailable reports whether a window showing a web page can have
 // one. WKWebView is part of macOS, so this holds wherever the app runs.
-func (b *Backend) WebViewAvailable() bool { return hasClass("WKWebView") }
+func (b *Backend) WebViewAvailable() bool { return webViewBuilt && hasClass("WKWebView") }

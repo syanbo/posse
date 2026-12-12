@@ -24,14 +24,11 @@ func (t *Terminal) recentUserInput() bool {
 	return d >= 0 && d <= passiveClipboardWindow
 }
 
-// Posse: 终端自身无选区时（如 Codex 等全屏 TUI 开启鼠标跟踪并自行维护选区），
-// 若程序启用了 Kitty 键盘协议（CSI ... u），将复制快捷键转发给程序（macOS 为 ⌘C / CSI 99;9u，
-// 其他平台为 Ctrl+Shift+C / CSI 99;6u），由程序把内部选区写入剪贴板或经 OSC 52 回写；
-// 传统模式与 modifyOtherKeys 不发送，避免误发 \x03 或未知控制序列。
-func (v *view) forwardCopyKey() bool {
+// encodeCopyKey 在 t.mu 已持有时编码 Kitty 复制快捷键，非 Kitty 模式返回 nil。
+func (v *view) encodeCopyKey() []byte {
 	t := v.t
-	if t.ReadOnly() {
-		return false
+	if t.term == nil {
+		return nil
 	}
 	ev := vt.KeyEvent{
 		Action:    vt.KeyPress,
@@ -43,25 +40,46 @@ func (v *view) forwardCopyKey() bool {
 		ev.Mods = vt.ModSuper
 		ev.Text = "c"
 	}
-	t.mu.Lock()
-	if t.term == nil {
-		t.mu.Unlock()
-		return false
-	}
 	if v.keys == nil {
 		var err error
 		if v.keys, err = vt.NewKeyEncoder(); err != nil {
-			t.mu.Unlock()
-			return false
+			return nil
 		}
 	}
 	v.keys.Sync(t.term, t.opts.OptionAsAlt)
 	b := v.keys.Encode(ev)
 	if len(b) < 2 || b[len(b)-1] != 'u' {
+		return nil
+	}
+	return append([]byte(nil), b...)
+}
+
+// canForwardCopyKey 报告当前终端是否可把无原生选区的复制命令转发给启用 Kitty 协议的程序。
+func (v *view) canForwardCopyKey() bool {
+	t := v.t
+	if t.ReadOnly() {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(v.encodeCopyKey()) > 0
+}
+
+// Posse: 终端自身无选区时（如 Codex 等全屏 TUI 开启鼠标跟踪并自行维护选区），
+// 若程序启用了 Kitty 键盘协议（CSI ... u），将复制快捷键转发给程序（macOS 为 ⌘C / CSI 99;9u，
+// 其他平台为 Ctrl+Shift+C / CSI 99;6u），由程序把内部选区写入剪贴板或经 OSC 52 回写；
+// 传统模式与 modifyOtherKeys 不发送，避免误发 \x03 或未知控制序列。
+func (v *view) forwardCopyKey() bool {
+	t := v.t
+	if t.ReadOnly() {
+		return false
+	}
+	t.mu.Lock()
+	seq := v.encodeCopyKey()
+	if len(seq) == 0 {
 		t.mu.Unlock()
 		return false
 	}
-	seq := append([]byte(nil), b...)
 	onForward := t.opts.OnForwardCopy
 	t.markUserInput()
 	t.mu.Unlock()

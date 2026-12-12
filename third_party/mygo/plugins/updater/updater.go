@@ -56,6 +56,12 @@ type Options struct {
 	// SetAutomaticChecks turns them on, for apps that ask the user first or
 	// only check from the menu.
 	DisableAutomaticChecks bool
+	// OfferRelaunch shows the update window offering to relaunch the app
+	// once an update found in the background is installed without asking
+	// (AutomaticDownloads), as it does after the user installed one.
+	// Otherwise such an update runs at the next launch, and the window
+	// offers to relaunch into it only when the user checks for updates.
+	OfferRelaunch bool
 	// Icon is the PNG image shown in the update window. Nil means icon.png
 	// among the app's resources, the default icon of `mygo build`, when
 	// there is one.
@@ -74,16 +80,23 @@ type Options struct {
 	//		"sv": {Title: "Programuppdatering", ...},
 	//	}
 	Strings map[string]Strings
+	// ErrorDetail is the detail line the error window shows under its
+	// message. Nil shows the error's own text, which names the framework
+	// and is untranslated. An app that shows its users something else
+	// returns that text, or an empty string to hide the line, as it logs
+	// the error itself. It is called on the goroutine of the check, not
+	// on the main thread, so it must be safe to call from any goroutine.
+	ErrorDetail func(error) string
 }
 
 // Plugin is the plugin with the default options.
 var Plugin = New(Options{})
 
 // New returns the plugin with options. Use one of them only.
-func New(opts Options) mygo.Plugin { return newPlugin(opts, openWindow) }
+func New(opts Options) mygo.Plugin { return newPlugin(opts, func(s *session) { openNative(s) }) }
 
 func init() {
-	// Package native shows the window in native UI.
+	// The bridge makes the plugin for windows of other packages too.
 	frontend.Plugin = func(opts any, open frontend.Open) mygo.Plugin {
 		return newPlugin(opts.(Options), func(s *session) { open(s) })
 	}
@@ -93,8 +106,7 @@ func init() {
 func newPlugin(opts Options, open func(*session)) mygo.Plugin {
 	u := newUpdater(opts, open)
 	return mygo.Plugin{
-		Name:    "updater",
-		Service: &service{u},
+		Name: "updater",
 		Setup: func() error {
 			if err := checkStrings(opts.Strings); err != nil {
 				return err
@@ -306,6 +318,16 @@ func newUpdater(opts Options, open func(*session)) *updater {
 		opts.Interval = 24 * time.Hour
 	}
 	return &updater{opts: opts, open: open}
+}
+
+// detail returns the detail line the error window shows for err: the
+// app's own text for it, if it has one (Options.ErrorDetail), else the
+// error's own text.
+func (u *updater) detail(err error) string {
+	if f := u.opts.ErrorDetail; f != nil {
+		return f(err)
+	}
+	return err.Error()
 }
 
 // text returns the texts of the window in the language the app shows now
@@ -555,7 +577,7 @@ func (u *updater) run(s *session) {
 	switch {
 	case err != nil:
 		if s.User() {
-			s.set(t.errorView(t.CheckError, err))
+			s.set(t.errorView(t.CheckError, u.detail(err)))
 			s.wait()
 		}
 		return
@@ -645,7 +667,8 @@ func (u *updater) recheck(s *session, r *release) *release {
 }
 
 // install downloads and installs r, showing its progress when the window
-// shows, then offers to relaunch.
+// shows, then offers to relaunch: when the window shows, or for an update
+// installed in the background, when OfferRelaunch asks.
 func (u *updater) install(s *session, r *release) {
 	t := s.t
 	s.set(t.downloadingView(0, 0))
@@ -661,7 +684,7 @@ func (u *updater) install(s *session, r *release) {
 	}
 	if err != nil {
 		if s.User() || s.isShown() {
-			s.set(t.errorView(t.InstallError, err))
+			s.set(t.errorView(t.InstallError, u.detail(err)))
 			s.show()
 			s.wait()
 		}
@@ -672,7 +695,7 @@ func (u *updater) install(s *session, r *release) {
 	installs := slices.Clone(u.installs)
 	u.mu.Unlock()
 	call(installs)
-	if s.User() || s.isShown() {
+	if s.User() || s.isShown() || u.opts.OfferRelaunch {
 		u.offerRelaunch(s, r)
 	}
 }

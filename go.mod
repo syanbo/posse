@@ -7,7 +7,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/creack/pty v1.1.24
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v0.11.1
+	github.com/egoist/mygo v1.0.0-beta.12
 	github.com/klauspost/compress v1.20.2
 	github.com/quic-go/quic-go v0.64.1
 	github.com/yuin/goldmark v1.8.6

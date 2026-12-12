@@ -172,7 +172,11 @@ func (st *State) RevertChange(i int) bool {
 	if i < 0 || i >= len(d.hunks) {
 		return false
 	}
-	return st.ed.apply([]Edit{d.hunkEdit(d.hunks[i], d.oldText, d.newText)}, editOther, nil)
+	if !st.ed.apply([]Edit{d.hunkEdit(d.hunks[i], d.oldText, d.newText)}, editOther, nil) {
+		return false
+	}
+	st.ed.update()
+	return true
 }
 
 // LineBottom returns the bottom of line, relative to the editor's top

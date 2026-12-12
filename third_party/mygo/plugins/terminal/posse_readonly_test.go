@@ -12,9 +12,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
+
+var posseFill = style.Of(style.Width(style.Fill), style.Height(style.Fill))
+
+func newPosseTermTester(term *Terminal, w, h float32, focus bool) *ui.Tester {
+	tt := ui.NewTester(func() {
+		el := View(term).Style(posseFill)
+		if focus {
+			el.Focus()
+		}
+	}, w, h)
+	posseTermFrame(tt)
+	return tt
+}
+
+func posseTermFrame(tt *ui.Tester) {
+	tt.Frame()
+	tt.Frame()
+}
 
 // Posse: 用通道控制握手，不靠休眠猜读协程走到了哪一步。
 type viewerTestConn struct {
@@ -94,7 +113,7 @@ func TestPosseViewerGridAndInput(t *testing.T) {
 		t.Fatalf("snapshot wrapped at wrong grid: %q", string(row))
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1) }, 500, 260)
+	tt := newPosseTermTester(term, 500, 260, false)
 	if cols, rows := term.Size(); cols != 20 || rows != 6 {
 		t.Fatalf("view resized viewer to %dx%d", cols, rows)
 	}
@@ -102,18 +121,18 @@ func TestPosseViewerGridAndInput(t *testing.T) {
 		term.Feed([]byte(fmt.Sprintf("\r\nline %02d", i)))
 	}
 	term.Feed([]byte("\x1b[2J\x1b[Halpha beta\r\ngamma delta\x1b[?1000h\x1b[?1006h\x1b[?1004h"))
-	tt.Frame()
+	posseTermFrame(tt)
 	v := term.v
 	x, y := float32(v.ox)+float32(v.cellW)/2, float32(v.oy)+float32(v.cellH)/2
-	tt.Press(x, y)
-	tt.Move(x+float32(9*v.cellW), y)
-	tt.Release(x+float32(9*v.cellW), y)
-	tt.Frame()
+	tt.Press(ui.Point{X: x, Y: y}, 0)
+	tt.MoveTo(ui.Point{X: x + float32(9*v.cellW), Y: y})
+	tt.Release(ui.Point{X: x + float32(9*v.cellW), Y: y})
+	posseTermFrame(tt)
 	selection := term.Selection()
 	if dir := os.Getenv("POSSE_PREVIEW_DIR"); dir != "" {
 		for _, dark := range []bool{false, true} {
 			tt.SetDark(dark)
-			tt.Frame()
+			posseTermFrame(tt)
 			f, err := os.Create(filepath.Join(dir, fmt.Sprintf("terminal-viewer-dark-%t.png", dark)))
 			if err != nil {
 				t.Fatal(err)
@@ -153,12 +172,12 @@ func TestPosseViewerGridAndInput(t *testing.T) {
 		t.Fatalf("write callbacks: paste=%d clear=%d", pasted, cleared)
 	}
 	term.Feed([]byte("\x1b[c\x1b[6n\x1b]10;?\x07\x1b]52;c;?\x07\x1b]52;c;c2VjcmV0\x07"))
-	tt.Frame()
+	posseTermFrame(tt)
 	if tt.Clipboard() != "do not paste" {
 		t.Fatal("program changed viewer clipboard")
 	}
-	tt.Scroll(x, y, 0, -100)
-	tt.Frame()
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, -100)
+	posseTermFrame(tt)
 	term.mu.Lock()
 	atBottom := term.term.AtBottom()
 	term.mu.Unlock()
@@ -166,8 +185,9 @@ func TestPosseViewerGridAndInput(t *testing.T) {
 		t.Fatal("viewer wheel did not scroll local history")
 	}
 	term.Feed([]byte("\x1b[?1049h\x1b[?1007h"))
-	tt.Scroll(x, y, 0, 100)
-	tt.SetSize(300, 160)
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, 100)
+	tt.Resize(300, 160)
+	posseTermFrame(tt)
 	if cols, rows := term.Size(); cols != 20 || rows != 6 {
 		t.Fatalf("resized viewer = %dx%d", cols, rows)
 	}
@@ -214,7 +234,7 @@ func TestPossePinnedGridKeepsHandshakeSize(t *testing.T) {
 			})
 			close(conn.gate)
 			viewerTestWait(t, conn.reading)
-			ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1) }, 900, 400)
+			newPosseTermTester(term, 900, 400, false)
 			cols, rows := term.Size()
 			deadline := time.Now().Add(2 * time.Second)
 			var got [][2]int
@@ -247,7 +267,7 @@ func TestPosseHandshakeDropsEarlyInput(t *testing.T) {
 	term, conn, _, out := newViewerTest(t, false, Options{})
 	term.Send([]byte("early"))
 	v := &view{t: term}
-	v.keyDown(ui.InputEvent{Key: ui.KeyA})
+	v.keyDown(ui.KeyEvent{Key: ui.KeyA})
 	close(conn.gate)
 	viewerTestWait(t, conn.reading)
 	if term.ReadOnly() {
@@ -255,8 +275,8 @@ func TestPosseHandshakeDropsEarlyInput(t *testing.T) {
 	}
 	term.Feed([]byte("\x1b[>3u"))
 	v.typed("a")
-	v.keyUp(ui.InputEvent{Key: ui.KeyA})
-	v.keyUp(ui.InputEvent{Key: ui.KeyB})
+	v.KeyReleased(ui.KeyEvent{Key: ui.KeyA})
+	v.KeyReleased(ui.KeyEvent{Key: ui.KeyB})
 	term.Send([]byte("accepted"))
 	written := make(chan struct{})
 	term.in.pushDone(nil, func() { close(written) })
@@ -335,7 +355,7 @@ func TestPosseResizeDeferred(t *testing.T) {
 	})
 	close(conn.gate)
 	viewerTestWait(t, conn.reading)
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1) }, 400, 300)
+	tt := newPosseTermTester(term, 400, 300, false)
 	baseCols, baseRows := term.Size()
 	if baseCols <= 0 || baseRows <= 0 {
 		t.Fatalf("initial grid = %dx%d", baseCols, baseRows)
@@ -355,8 +375,10 @@ func TestPosseResizeDeferred(t *testing.T) {
 	conn.mu.Unlock()
 
 	term.SetResizeDeferred(true)
-	tt.SetSize(700, 300)
-	tt.SetSize(900, 300)
+	tt.Resize(700, 300)
+	posseTermFrame(tt)
+	tt.Resize(900, 300)
+	posseTermFrame(tt)
 	if cols, rows := term.Size(); cols != baseCols || rows != baseRows {
 		t.Fatalf("grid changed while deferred: %dx%d, want %dx%d", cols, rows, baseCols, baseRows)
 	}
@@ -369,7 +391,7 @@ func TestPosseResizeDeferred(t *testing.T) {
 	}
 
 	term.SetResizeDeferred(false)
-	tt.Frame()
+	posseTermFrame(tt)
 	if cols, _ := term.Size(); cols <= baseCols {
 		t.Fatalf("grid did not commit after un-deferring: %d <= %d", cols, baseCols)
 	}
@@ -412,8 +434,7 @@ func TestPosseCopyKeyForwardsToKittyProgram(t *testing.T) {
 			if seq != "" {
 				term.Feed([]byte(seq))
 			}
-			tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 500, 260)
-			tt.Frame()
+			tt := newPosseTermTester(term, 500, 260, true)
 			tt.Command("copy")
 			tt.Key(ui.Cmd, ui.KeyC)
 			written := make(chan struct{})
@@ -440,8 +461,7 @@ func TestPosseCopyKeyForwardsToKittyProgram(t *testing.T) {
 		viewerTestWait(t, conn.reading)
 		// 模拟 Codex 开启 Kitty 键盘协议（CSI > 7 u）与鼠标跟踪
 		term.Feed([]byte("\x1b[>7u\x1b[?1000h\x1b[?1006h"))
-		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
-		tt.Frame()
+		tt := newPosseTermTester(term, 600, 300, true)
 		tt.Command("copy")
 		tt.Key(ui.Cmd, ui.KeyC)
 		written := make(chan struct{})
@@ -466,8 +486,7 @@ func TestPosseCopyKeyForwardsToKittyProgram(t *testing.T) {
 		close(conn.gate)
 		viewerTestWait(t, conn.reading)
 		term.Feed([]byte("hello native\x1b[>7u"))
-		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
-		tt.Frame()
+		tt := newPosseTermTester(term, 600, 300, true)
 		term.SelectAll()
 		tt.Command("copy")
 		if got := tt.Clipboard(); !strings.Contains(got, "hello native") {
@@ -483,8 +502,7 @@ func TestPosseCopyKeyForwardsToKittyProgram(t *testing.T) {
 		close(conn.gate)
 		viewerTestWait(t, conn.reading)
 		term.Feed([]byte("\x1b[>7u"))
-		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
-		tt.Frame()
+		tt := newPosseTermTester(term, 600, 300, true)
 		tt.Command("copy")
 		tt.Key(ui.Cmd, ui.KeyC)
 		term.Close()
@@ -514,8 +532,7 @@ func TestPosseCopyKeyForwardsToKittyProgram(t *testing.T) {
 		close(conn.gate)
 		viewerTestWait(t, conn.reading)
 		term.Feed([]byte("\x1b[>7u"))
-		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
-		tt.Frame()
+		tt := newPosseTermTester(term, 600, 300, true)
 		// 宿主接管时不直接写 PTY 流
 		tt.Command("copy")
 		// 宿主返回 false 时退回直接写 PTY 流
@@ -560,8 +577,7 @@ func TestPosseCopyKeyForwardsToKittyProgram(t *testing.T) {
 				if tc.mode != "" {
 					term.Feed([]byte(tc.mode))
 				}
-				tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
-				tt.Frame()
+				tt := newPosseTermTester(term, 600, 300, true)
 				tt.Command("copy")
 				written := make(chan struct{})
 				term.in.pushDone(nil, func() { close(written) })
@@ -600,15 +616,14 @@ func TestPossePassiveQueriesOSC52AfterActiveCopy(t *testing.T) {
 	close(base.gate)
 	viewerTestWait(t, base.reading)
 	term.Feed([]byte("\x1b[>7u\x1b[?1000h\x1b[?1003h\x1b[?1006h"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Grow(1).AutoFocus() }, 600, 300)
-	tt.Frame()
+	tt := newPosseTermTester(term, 600, 300, true)
 	tt.SetClipboard("initial")
 
 	// 1. 无主动交互与仅鼠标悬停（1003h）都不放行非主权并发端的 OSC 52。
-	tt.Move(40, 40)
-	tt.Frame()
+	tt.MoveTo(ui.Point{X: 40, Y: 40})
+	posseTermFrame(tt)
 	term.Feed([]byte("\x1b]52;c;cGFzc2l2ZQ==\x07"))
-	tt.Frame()
+	posseTermFrame(tt)
 	if got := tt.Clipboard(); got != "initial" {
 		t.Fatalf("passive hover allowed OSC 52 overwrite: %q", got)
 	}
@@ -617,7 +632,7 @@ func TestPossePassiveQueriesOSC52AfterActiveCopy(t *testing.T) {
 	//    同时 VT 查询与 OSC 52 读剪贴板仍保持静默拦截。
 	tt.Command("copy")
 	term.Feed([]byte("\x1b[c\x1b]52;c;?\x07\x1b]52;c;54On5b2V56S65L6L\x07"))
-	tt.Frame()
+	posseTermFrame(tt)
 	if got := tt.Clipboard(); got != "烧录示例" {
 		t.Fatalf("clipboard after active Cmd+C = %q, want %q", got, "烧录示例")
 	}
@@ -625,17 +640,17 @@ func TestPossePassiveQueriesOSC52AfterActiveCopy(t *testing.T) {
 	// 3. 交互时间窗过期后，未操作端的 OSC 52 重新被拦截；鼠标按下/松开（Codex 划选）会再次放行。
 	term.lastUserInput.Store(time.Now().Add(-passiveClipboardWindow - time.Second).UnixNano())
 	term.Feed([]byte("\x1b]52;c;c3RhbGU=\x07"))
-	tt.Frame()
+	posseTermFrame(tt)
 	if got := tt.Clipboard(); got != "烧录示例" {
 		t.Fatalf("expired passive window allowed OSC 52 overwrite: %q", got)
 	}
 	v := term.v
 	x, y := float32(v.ox)+float32(v.cellW)/2, float32(v.oy)+float32(v.cellH)/2
-	tt.Press(x, y)
-	tt.Move(x+float32(4*v.cellW), y)
-	tt.Release(x+float32(4*v.cellW), y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
+	tt.MoveTo(ui.Point{X: x + float32(4*v.cellW), Y: y})
+	tt.Release(ui.Point{X: x + float32(4*v.cellW), Y: y})
 	term.Feed([]byte("\x1b]52;c;ZHJhZy1jb3B5\x07"))
-	tt.Frame()
+	posseTermFrame(tt)
 	if got := tt.Clipboard(); got != "drag-copy" {
 		t.Fatalf("clipboard after mouse select = %q, want %q", got, "drag-copy")
 	}
@@ -650,5 +665,88 @@ func TestPossePassiveQueriesOSC52AfterActiveCopy(t *testing.T) {
 	}
 	if strings.Contains(sent, "\x1b[?") && !strings.Contains(sent, "\x1b[<") {
 		t.Fatalf("passive query desktop unexpectedly replied to DA query: %q", sent)
+	}
+}
+
+func TestPosseContextMenuLinksAndOnText(t *testing.T) {
+	var ctxPts [][2]float32
+	var hovered []string
+	var clicked []struct {
+		link string
+		mods ui.Modifiers
+	}
+	var takenText []string
+
+	term, conn, _, out := newViewerTest(t, false, Options{
+		ContextMenu: func(x, y float32) { ctxPts = append(ctxPts, [2]float32{x, y}) },
+		OnHoverLink: func(link string) { hovered = append(hovered, link) },
+		LinkClick: func(link string, mods ui.Modifiers) bool {
+			clicked = append(clicked, struct {
+				link string
+				mods ui.Modifiers
+			}{link, mods})
+			return true
+		},
+		OnText: func(text string) bool {
+			takenText = append(takenText, text)
+			return true
+		},
+	})
+	close(conn.gate)
+	viewerTestWait(t, conn.reading)
+	term.Feed([]byte("see https://example.com/ok here"))
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(posseFill, style.Padding(50, 0, 0, 100)).Children(func() {
+			el := View(term).Style(posseFill)
+			el.Focus()
+		})
+	}, 600, 300)
+	posseTermFrame(tt)
+
+	// 1. 自绘右键菜单：传出窗口坐标，不弹出原生或内置菜单。
+	tt.RightClickAt(ui.Point{X: 160, Y: 90})
+	posseTermFrame(tt)
+	if len(ctxPts) != 1 || ctxPts[0] != [2]float32{160, 90} {
+		t.Fatalf("ContextMenu pts = %v, want [[160 90]]", ctxPts)
+	}
+	if len(tt.Menu()) != 0 || tt.SystemMenu() != nil {
+		t.Fatalf("built-in menu opened unexpectedly: items=%v sys=%v", tt.Menu(), tt.SystemMenu())
+	}
+
+	// 2. 悬停链接无需按 Cmd 即可触发 OnHoverLink 与手型光标；单击与 Cmd+点击均触发 LinkClick。
+	v := term.v
+	lx := float32(100) + float32(v.ox)/v.scale + float32(8*v.cellW)/v.scale
+	ly := float32(50) + float32(v.oy)/v.scale + float32(v.cellH)/v.scale/2
+	tt.MoveTo(ui.Point{X: lx, Y: ly})
+	posseTermFrame(tt)
+	if len(hovered) == 0 || hovered[len(hovered)-1] != "https://example.com/ok" {
+		t.Fatalf("hovered = %v, want https://example.com/ok", hovered)
+	}
+	if tt.Cursor() != style.CursorPointer {
+		t.Fatalf("cursor over link = %v, want CursorPointer", tt.Cursor())
+	}
+	tt.ClickAt(ui.Point{X: lx, Y: ly})
+	posseTermFrame(tt)
+	tt.Press(ui.Point{X: lx, Y: ly}, ui.Cmd)
+	tt.Release(ui.Point{X: lx, Y: ly})
+	posseTermFrame(tt)
+	if len(clicked) != 2 || clicked[0].link != "https://example.com/ok" || clicked[0].mods != 0 ||
+		clicked[1].link != "https://example.com/ok" || clicked[1].mods&ui.Cmd == 0 {
+		t.Fatalf("LinkClick = %+v", clicked)
+	}
+
+	// 3. OnText 拦截输入后不发往 PTY。
+	tt.Type("hello")
+	posseTermFrame(tt)
+	if strings.Join(takenText, "") != "hello" {
+		t.Fatalf("OnText = %v, want hello", takenText)
+	}
+	written := make(chan struct{})
+	term.in.pushDone(nil, func() { close(written) })
+	viewerTestWait(t, written)
+	term.Close()
+	if got := string(<-out); got != "" {
+		t.Fatalf("OnText leaked %q to PTY", got)
 	}
 }

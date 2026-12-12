@@ -4,7 +4,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -44,8 +46,8 @@ func TestPosseCompareTextsLargeAndNoTrailingNewline(t *testing.T) {
 			IgnoreWhitespace: ignoreSpace,
 		}
 		stAhead.UseComparison(cmp)
-		tt := ui.NewTester(func(c *ui.Context) {
-			editor.DiffView(c, stAhead).Fill()
+		tt := ui.NewTester(func() {
+			editor.DiffView(stAhead).Style(style.Size(style.Fill, style.Fill))
 		}, 800, 600)
 		tt.Frame()
 		gotAhead := stAhead.Hunks()
@@ -72,10 +74,23 @@ func TestPosseCompareTextsLargeAndNoTrailingNewline(t *testing.T) {
 
 		// 4. 切换 IgnoreWhitespace 须重新比较，不得继续沿用旧结果
 		stAhead.IgnoreWhitespace = !ignoreSpace
+		stAhead.Refresh()
 		tt.Frame()
+		deadline := time.Now().Add(5 * time.Second)
+		for stAhead.Comparing() && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			tt.Frame()
+		}
+		if stAhead.Comparing() {
+			t.Fatalf("ignoreSpace=%v: toggled comparison did not finish", ignoreSpace)
+		}
 		gotToggled := stAhead.Hunks()
-		if len(gotToggled) == len(gotAhead) {
-			t.Fatalf("toggling IgnoreWhitespace did not recompute hunks: before=%d after=%d", len(gotAhead), len(gotToggled))
+		wantToggled := 3
+		if !ignoreSpace {
+			wantToggled = 2
+		}
+		if len(gotToggled) != wantToggled {
+			t.Fatalf("toggling IgnoreWhitespace did not recompute hunks: before=%d after=%d want=%d", len(gotAhead), len(gotToggled), wantToggled)
 		}
 	}
 }

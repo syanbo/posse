@@ -5,6 +5,7 @@ package mygo
 import (
 	"testing"
 
+	"github.com/egoist/mygo/internal/appbackend"
 	"github.com/egoist/mygo/internal/fake"
 )
 
@@ -12,10 +13,10 @@ import (
 // 且 sendPreferences / pagesLocaleChanged 不会按 preferencesScriptIndex 覆写 PreloadScript 或重注入 bridge。
 func TestPosseNoBridgeAndProgress(t *testing.T) {
 	b := fake.New()
-	backendOnce.Do(func() {})
-	old := theBackend
-	theBackend = b
-	t.Cleanup(func() { theBackend = old })
+	appbackend.Once.Do(func() {})
+	old := appbackend.Backend
+	appbackend.Backend = b
+	t.Cleanup(func() { appbackend.Backend = old })
 
 	preload := "window.__posse = {};"
 	w := newWindow(WindowOptions{
