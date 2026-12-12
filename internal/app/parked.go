@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -14,6 +15,7 @@ import (
 	"posse/locales"
 )
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // parkedPreviewView 是在当前工作区主区域只读预览侧栏固定休眠会话的状态。
 type parkedPreviewView struct {
 	wsID     string
@@ -56,6 +58,7 @@ func (a *app) previewParked(wsID string, term terminalInfo) {
 		p.paneID = a.cols[a.pane].id
 	}
 	p.detail, p.err, p.placed = nil, "", false
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 	p.messages = ui.ListState{}
 	p.req++
 	sid := sessionID(term)
@@ -110,6 +113,7 @@ func (a *app) clearParkedPreview() {
 	p.detail.closeImages()
 	p.wsID, p.termID, p.paneID, p.focus = "", "", "", false
 	p.loading, p.err, p.detail, p.placed = false, "", nil, false
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 	p.messages = ui.ListState{}
 	// 预览曾撑住一个空的分屏格时，退出预览后收起该空格并把焦点交给剩余格。
 	if wsID != "" && paneID != "" {
@@ -210,24 +214,27 @@ func (a *app) parkedPreviewTitle(m locales.Messages, term terminalInfo) string {
 }
 
 // parkedTab 渲染第 i 格标签栏中的休眠固定会话历史预览标签，关闭或中键仅退出预览，不取消固定。
-func (a *app) parkedTab(c *ui.Context, w *workspace, term terminalInfo, i int, active, focused bool) {
-	t, m := c.Theme(), L(c)
+func (a *app) parkedTab(w *workspace, term terminalInfo, i int, active, focused bool) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	title := a.parkedPreviewTitle(m, term)
 	tip := tabTooltipWith(m, term, a.defaultTaskTitle(term))
 	if tip == "" {
 		tip = title
 	}
 	// 不用 RoleButton 包裹整行，避免 macOS 无障碍树折叠内部的关闭按钮与重命名输入框（同 tab）。
-	row := ui.Row(c.Key("parked-tab:"+term.ID)).Height(sz(28)).Padding(0, 4, 0, 8).Gap(6).Radius(rControl).Shrink(0).
-		AlignItems(ui.Center).Tooltip(tip)
+	row := ui.Row().Key("parked-tab:"+term.ID).Style(style.Height(sz(28)), style.Padding(0, 4, 0, 8), style.Gap(6), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center)).Tooltip(tip)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	hovered, closed := row.Hovered(), false
-	bg := ui.Transparent
+	bg := style.Transparent
 	switch {
 	case active:
-		bg = t.SurfacePressed
+		bg = style.Palette.SurfacePressed
 	case hovered:
 		bg = colors(t).wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	row.Background(row.AnimateColor("bg", bg, hover))
 	renaming := a.renaming == term.ID
 	if renaming && !active {
@@ -235,138 +242,155 @@ func (a *app) parkedTab(c *ui.Context, w *workspace, term terminalInfo, i int, a
 		renaming = false
 	}
 	if renaming {
-		row.Border(focusRing, t.Focus)
+		// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		row.Border(focusRing, style.Palette.Focus)
 	}
 	row.Children(func() {
 		ringBg := colors(t).band
 		if active {
-			ringBg = t.SurfacePressed
+			ringBg = style.Palette.SurfacePressed
 		}
-		a.sessionTerminalTile(c, term, term.Agent, smallIcon(), true, true, term.Lark, ringBg)
+		a.sessionTerminalTile(term, term.Agent, smallIcon(), true, true, term.Lark, ringBg)
 		if renaming {
-			a.renameInput(c, term)
+			a.renameInput(term)
 			return
 		}
-		tabText(c, ui.Text(c, title).FontSize(fsSmall).SingleLine().MaxWidth(180), active)
-		btn := ui.Box(c.Key("close-parked-preview")).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).
+		tabText(ui.Text(title).Style(style.FontSize(fsSmall), style.SingleLine(true), style.MaxWidth(180)), active)
+		btn := ui.Box().Key("close-parked-preview").Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 			Role(ui.RoleButton).Label(a.withKey(m.CommonClose(), "closeTab")).Tooltip(a.withKey(m.CommonClose(), "closeTab"))
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if btn.Hovered() {
-			btn.Background(t.SurfacePressed)
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			btn.Background(style.Palette.SurfacePressed)
 		}
 		btn.Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if active || hovered {
-				ui.Icon(c, iconClose).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Icon(iconClose).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			}
 		})
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		if (active || hovered) && btn.Clicked() {
 			closed = true
 		}
 	})
 	a.revealTab(row, i, "parked:"+term.ID, active)
 	if active && focused && a.splitShown() {
-		tabMark(c, row)
+		tabMark(row)
 	}
+	// TODO(mygo 1.0): .MiddleClicked is not in 1.0: see docs/ui/migration.md
 	if closed || row.MiddleClicked() {
 		a.clearParkedPreview()
 		return
 	}
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	if row.Clicked() && !renaming && !focused {
 		a.focusColumn(w, i, true)
 	}
+	// TODO(mygo 1.0): DoubleClicked() is gone: use .OnPointer and the event's click count
 	if row.DoubleClicked() && !renaming && a.request().canWrite() {
 		a.startRename(m, term)
 	}
-	contextMenu(c, row, func(pm *popMenu) { a.sessionMenu(m, pm, term, nil) })
+	contextMenu(row, func(pm *popMenu) { a.sessionMenu(m, pm, term, nil) })
 }
 
 // parkedSessionPreview 在工作区主区域渲染休眠固定会话的历史详情，主按钮原地恢复该固定终端。
-func (a *app) parkedSessionPreview(c *ui.Context, w *workspace, term terminalInfo) {
-	t, m := c.Theme(), L(c)
+func (a *app) parkedSessionPreview(w *workspace, term terminalInfo) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	p := &a.parkedPreview
 	d := p.detail
 	cwd := cmp.Or(term.Dir, w.Path)
 	if d != nil && d.Session.Cwd != "" {
 		cwd = d.Session.Cwd
 	}
-	box := ui.Column(c.Key("parked-preview")).Grow(1).MinHeight(0).Focusable().FocusRing(false)
+	box := ui.Column().Key("parked-preview").Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false)
 	box.Children(func() {
-		ui.Column(c).Background(colors(t).card).Padding(12, cardPad).Gap(8).Shrink(0).Children(func() {
+		// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Background(colors(t).card), style.Padding(12, cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
 			var modelEl, cwdEl, branchEl, updatedEl, msgEl, ctxEl func()
 			if cwd != "" {
-				cwdEl = a.cwdLink(c, cwd)
+				cwdEl = a.cwdLink(cwd)
 			}
 			if d != nil {
 				s := d.Session
 				if label := sessionModelLabel(m, s); label != "" {
-					modelEl = metaMono(c, nil, label, sessionModelTip(m, s))
+					modelEl = metaMono(nil, label, sessionModelTip(m, s))
 				}
 				if s.Branch != "" {
-					branchEl = metaMono(c, iconBranch, s.Branch, s.Branch)
+					branchEl = metaMono(iconBranch, s.Branch, s.Branch)
 				}
 				if !s.UpdatedAt.IsZero() {
-					updatedEl = meta(c, m.AppDateTime(s.UpdatedAt.Local()))
+					updatedEl = meta(m.AppDateTime(s.UpdatedAt.Local()))
 				}
-				msgEl = meta(c, m.HistoryMessageCount(s.Messages))
-				ctxEl = contextMeta(c, d)
+				msgEl = meta(m.HistoryMessageCount(s.Messages))
+				ctxEl = contextMeta(d)
 			}
-			metaRow(c, meta(c, agentTitle(term.Agent)), modelEl, cwdEl, branchEl, updatedEl, msgEl, ctxEl)
+			metaRow(meta(agentTitle(term.Agent)), modelEl, cwdEl, branchEl, updatedEl, msgEl, ctxEl)
 			canWrite := a.request().canWrite() && a.supportsPin()
-			ui.Row(c).Gap(8).Wrap().Children(func() {
+			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 				if canWrite {
 					resumeTip := ""
 					if d != nil {
 						resumeTip = resumeCommand(d.Session)
 					}
-					btn := pressable(accentButton(c, m.HistoryContinueInPosse()))
+					btn := pressable(accentButton(m.HistoryContinueInPosse()))
 					if resumeTip != "" {
 						btn.Tooltip(resumeTip)
 					}
-					if btn.Clicked() {
+					btn.OnClick(func() {
 						a.openParked(w.ID, term)
-					}
+					})
 				}
 				if d != nil {
 					s := d.Session
 					ide := history.IsCursorIDEChat(s.Path)
-					if !ide && pressable(textButton(c, m.HistoryCopyResumeCommand())).Tooltip(resumeCommand(s)).Clicked() {
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if !ide && pressable(textButton(m.HistoryCopyResumeCommand())).Tooltip(resumeCommand(s)).Clicked() {
 						c.WriteClipboard(resumeCommand(s))
 					}
-					if pressable(textButton(c, m.HistoryCopyHandoff())).Tooltip(handoffText(s)).Clicked() {
+					pressable(textButton(m.HistoryCopyHandoff())).Tooltip(handoffText(s)).OnClick(func() {
 						c.WriteClipboard(handoffText(s))
-					}
+					})
 				}
-				if canWrite && pressable(textButton(c, m.TabUnpin())).Clicked() {
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if canWrite && pressable(textButton(m.TabUnpin())).Clicked() {
 					go a.request().pinTerminal(term.ID, false, false)
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if d != nil {
-					ui.Row(c).Grow(1).Justify(ui.End).Children(func() {
-						ui.Checkbox(c, &p.tools, m.HistoryShowToolCalls())
+					ui.Row().Style(style.Grow(1), style.Justify(style.End)).Children(func() {
+						// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep p.tools in a *ui.Signal and pass it
+						ui.Checkbox(&p.tools, m.HistoryShowToolCalls())
 					})
 				}
 			})
 		})
-		hline(c)
-		pane := ui.Column(c).Grow(1).MinHeight(0).Background(colors(t).card)
+		hline()
+		// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		pane := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(colors(t).card))
 		if p.loading {
+			// TODO(mygo 1.0): .Center is an attribute now: put s.Align(s.Center), s.Justify(s.Center) in the element's Style, given a signal or a function of the state
 			pane.Center().Children(func() {
-				posseLoader(c, tileLarge(), t.Accent, c.Preferences().ReduceMotion)
+				posseLoader(tileLarge(), style.Palette.Accent, c.Preferences().ReduceMotion)
 			})
 			return
 		}
 		if d == nil {
 			pane.Children(func() {
 				if p.err != "" {
-					a.historyEmpty(c, p.err, "")
+					a.historyEmpty(p.err, "")
 				} else {
-					a.historyEmpty(c, m.HistoryNoMessages(), m.HistoryNoMessagesBody())
+					a.historyEmpty(m.HistoryNoMessages(), m.HistoryNoMessagesBody())
 				}
 			})
 			return
 		}
-		a.renderTranscript(c, pane, d, p.tools, &p.messages, &p.placed, -1, "", p.req)
+		a.renderTranscript(pane, d, p.tools, &p.messages, &p.placed, -1, "", p.req)
 	})
 	if p.focus && a.parkedPreviewFocused(w) {
 		p.focus = false
+		// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 		box.Focus()
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -97,6 +98,7 @@ type mdLiveFMLayout struct {
 	totalH float32
 }
 
+// TODO(mygo 1.0): ui.TextLayout is gone: lay text out with ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and paint it with p.Text(l, x, y, color)
 type mdLiveFMRow struct {
 	indent float32
 	y      float32
@@ -104,6 +106,7 @@ type mdLiveFMRow struct {
 	val    *ui.TextLayout
 }
 
+// TODO(mygo 1.0): ui.TextLayout is gone: lay text out with ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and paint it with p.Text(l, x, y, color)
 // mdLiveTableLayout 缓存表格折叠态的列宽与逐格排版，用于计算折叠高度并在 DrawOver 绘制。
 type mdLiveTableLayout struct {
 	cols       int
@@ -154,10 +157,11 @@ type mdLiveCardDraw struct {
 }
 
 // markdownLiveView 渲染可编辑的 Markdown 实时预览视图（纯文本为单一真源，光标处展开源码）。
-func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui.Element) {
+func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
+	c := ui.Current()
 	t := c.Theme()
 	p := colors(t)
-	m := L(c)
+	m := L()
 	d.syncLiveFromEditor()
 	doc := d.ensureLiveDoc()
 	if doc == nil {
@@ -166,7 +170,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 
 	lv := &d.mdLive
 	f := &d.find
-	f.shortcuts(c, a, scope)
+	f.shortcuts(a, scope)
 
 	mt := newMDLiveMetrics(a.mdSize())
 	wsPath := ""
@@ -177,7 +181,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 	edTheme := editorTheme(t.Dark)
 
 	// 依据外层容器宽度居中版心（最大 820 按字号缩放），最小左右留白与预览模式同为 24。
-	wrap := ui.Box(c).Grow(1)
+	wrap := ui.Box().Style(s.Grow(1))
 	boxW := wrap.Bounds().W
 	if boxW > 0 {
 		lv.boxW = boxW
@@ -199,12 +203,11 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 
 	// 先构建 TextAreaBufferBase，拿到本帧焦点与选区，再叠加 TextRanges / TextGaps / TextBlocks。
 	wrap.Children(func() {
-		el := ui.TextAreaBufferBase(c.Key("mdlive:"+d.path), d.liveBuf).
-			Fill().
-			FontSize(mt.size).
-			LineHeight(1.5).
-			Padding(20, padX, 32, padX).
-			TrackLines(&lv.lines).
+		// TODO(mygo 1.0): .FontSize(mt.size) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .TrackLines() returns a ui.Reader[ui.TextLines] in 1.0: read it with Get in a Draw, and repaint as it changes (ui.Effect(func() { lines.Get(); gutter.Repaint() }))
+		el := ui.TextAreaBufferBase(d.liveBuf).
+			TrackLines(&lv.lines).Key("mdlive:"+d.path).
+			Style(s.Width(s.Fill), s.Height(s.Fill), s.FontSize(mt.size), s.LineHeight(1.5), s.Padding(20, padX, 32, padX)).
 			TrackScroll(&d.mdScroll).
 			Ref(&lv.ref).
 			FocusRing(false)
@@ -225,11 +228,14 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 			cmdClick   bool
 			cmdClickCX float32
 		)
-		if el.Clicked() {
+		// TODO(mygo 1.0): this handler changes doc, cmdClick, cmdClickCX, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		el.OnClick(func() {
+			// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
 			px, py, _ := el.PointerPosition()
 			ox, oy, _ := lv.lines.ContentOrigin()
 			cx := px - ox
 			cy := py - oy + lv.lines.Scroll()
+			// TODO(mygo 1.0): ClickModifiers is gone: in the element's .OnClick, ui.Current().Modifiers() returns the keys its click was made with
 			if handleLiveCheckboxClick(d, doc, lv, cx, cy, el) {
 				if d.syncEditorFromLive() {
 					doc = d.ensureLiveDoc()
@@ -238,11 +244,12 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 				cmdClick = true
 				cmdClickCX = cx
 			}
-		}
+		})
 
 		focused := el.Focused()
 		selStart, selEnd := el.TextSelection()
 		// 鼠标按下期间和 ⌘+点击当帧沿用按下前的焦点/选区，避免语法标记突然展开把正文推偏造成误选或行宽失真。
+		// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 		if el.Pressed() || cmdClick {
 			focused = lv.idleFocus
 			selStart, selEnd = lv.idleSel[0], lv.idleSel[1]
@@ -301,6 +308,8 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 			return findActive && findHit[1] >= in.start && findHit[0] <= in.end
 		}
 
+		// TODO(mygo 1.0): ui.TextGap is not in 1.0: see docs/ui/migration.md
+		// TODO(mygo 1.0): ui.TextBlock is not in 1.0: see docs/ui/migration.md
 		var (
 			ranges []ui.TextRange
 			gaps   []ui.TextGap
@@ -345,7 +354,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 				cards = append(cards, mdLiveCardDraw{first: 0, last: doc.fmEndLine, isFront: true})
 				for li := 0; li <= doc.fmEndLine; li++ {
 					l := doc.lines[li]
-					col := t.TextMuted
+					col := s.Palette.TextMuted
 					if li == 0 || li == doc.fmEndLine {
 						col = p.faint
 					}
@@ -370,7 +379,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 			active := blockActive(fc.startLine, fc.endLine)
 			topGap := liveTopGap(doc, fc.startLine, mt)
 			if fc.isMermaid {
-				diag := diagramOf(c, fc.code)
+				diag := diagramOf(fc.code)
 				if !active && diag != nil && diag.Err == "" {
 					dw, dh := diag.Size()
 					const padTop, padX, padBottom float32 = 8, 12, 12
@@ -397,6 +406,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 		}
 
 		// 3. GFM 表格（非焦点折叠为与预览一致的直角对齐表；焦点时同卡片切等宽源码，| 淡色、表头加粗）
+		// TODO(mygo 1.0): ui.TextGeneration is not in 1.0: see docs/ui/migration.md
 		textGen := ui.TextGeneration()
 		for ti := range doc.tables {
 			tbl := &doc.tables[ti]
@@ -451,7 +461,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 		for ii := range doc.images {
 			im := doc.images[ii]
 			topGap := liveTopGap(doc, im.line, mt)
-			entry := imgs.get(c, im.img.src)
+			entry := imgs.get(im.img.src)
 			if !lineActive(im.line) && (entry.src != nil || !entry.done) {
 				ih := topGap + liveImageHeight(entry, contentW, mt)
 				blocks = append(blocks, ui.TextBlock{First: im.line, Last: im.line, Height: ih})
@@ -463,7 +473,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 			}
 			l := doc.lines[im.line]
 			if l.runeEnd > l.runeStart {
-				ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Font: monoFont, Size: mt.monoSize, Color: t.TextMuted})
+				ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Font: monoFont, Size: mt.monoSize, Color: s.Palette.TextMuted})
 			}
 		}
 
@@ -504,7 +514,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 				if l.runeEnd > l.runeStart {
 					r := ui.TextRange{Start: l.runeStart, End: l.runeEnd, Size: hSize, Weight: fwBold}
 					if info.headingLevel == 6 {
-						r.Color = t.TextMuted
+						r.Color = s.Palette.TextMuted
 					}
 					ranges = append(ranges, r)
 				}
@@ -515,7 +525,8 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 					} else {
 						// Writer 风格：# 仅首行向左悬挂在版心左侧留白，折行正文保持左对齐且窄窗不越界
 						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Color: p.faint, Weight: fwBody, Size: hSize})
-						hang, _ := c.MeasureText(0, ui.Span{Text: info.prefixText, Size: hSize, Weight: fwBody})
+						// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
+						hang, _ := c.MeasureText(0, ui.Span{Text: info.prefixText, Style: s.Of(s.FontSize(hSize), s.FontWeight(s.Weight(fwBody)))})
 						g.FirstLineHang = clampHang(hang)
 					}
 				}
@@ -535,9 +546,9 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 					g = ui.TextGap{Line: li, Left: float32(info.quoteDepth) * quoteStep, Before: topGap}
 				}
 				if l.runeEnd > l.runeStart {
-					col := t.TextMuted
+					col := s.Palette.TextMuted
 					if info.quoteAlert != alertNone {
-						col = t.Text
+						col = s.Palette.Text
 						if info.alertHeader {
 							col = alertColor(t, info.quoteAlert)
 							ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Color: col, Weight: fwBold})
@@ -552,7 +563,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Hidden: true})
 					} else {
 						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: pEnd, Color: p.faint})
-						hang, _ := c.MeasureText(0, ui.Span{Text: info.prefixText, Size: mt.size})
+						hang, _ := c.MeasureText(0, ui.Span{Text: info.prefixText, Style: s.FontSize(mt.size)})
 						g.FirstLineHang = clampHang(hang)
 					}
 				}
@@ -572,6 +583,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 				if info.taskCheck != 0 {
 					// 只要光标没有直接落进 "- [ ] " 标记内部（且不在鼠标按下瞬间），就展示可点击的圆角复选框；
 					// Left 退到正文起点、FirstLineHang 向左挂出标记栏，确保多行折行与预览一致悬挂对齐。
+					// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 					caretInMarker := focused && !el.Pressed() && selStart >= mStart && selStart < mEnd && selEnd <= mEnd
 					if !caretInMarker && mEnd > mStart {
 						g.Left = indentPx + mt.listColW
@@ -626,7 +638,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 						if numStart > mStart {
 							ranges = append(ranges, ui.TextRange{Start: mStart, End: numStart, Hidden: true})
 						}
-						ranges = append(ranges, ui.TextRange{Start: numStart, End: mEnd, Color: t.TextMuted})
+						ranges = append(ranges, ui.TextRange{Start: numStart, End: mEnd, Color: s.Palette.TextMuted})
 					}
 				}
 				gaps = append(gaps, g)
@@ -667,7 +679,7 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 					case inlineStrike:
 						r.Strikethrough = true
 					case inlineLink, inlineWiki, inlineAutoLink:
-						r.Color, r.Underline = t.Accent, true
+						r.Color, r.Underline = s.Palette.Accent, true
 					}
 					ranges = append(ranges, r)
 				}
@@ -689,9 +701,11 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 			el.TextRanges(ranges...)
 		}
 		if len(gaps) > 0 {
+			// TODO(mygo 1.0): .TextGaps is not in 1.0: see docs/ui/migration.md
 			el.TextGaps(gaps...)
 		}
 		if len(blocks) > 0 {
+			// TODO(mygo 1.0): .TextBlocks is not in 1.0: see docs/ui/migration.md
 			el.TextBlocks(blocks...)
 		}
 		if cmdClick {
@@ -699,7 +713,9 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 		}
 
 		// 宽表格横向滚动（触控板水平滑动或 Shift+滚轮），其余输入放行给 TextArea 自身处理。
+		// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
 		el.HandleInput(func(ev ui.InputEvent) bool {
+			// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
 			if ev.Kind != ui.InputScroll || len(lv.wideTables) == 0 {
 				return false
 			}
@@ -764,10 +780,12 @@ func (a *app) markdownLiveView(c *ui.Context, w *workspace, d *fileDoc, scope ui
 			})
 		})
 
-		f.bar(c, a, scope)
+		f.bar(a, scope)
 	})
 }
 
+// TODO(mygo 1.0): ui.TextGap is not in 1.0: see docs/ui/migration.md
+// TODO(mygo 1.0): ui.TextBlock is not in 1.0: see docs/ui/migration.md
 func appendCodeFenceStyle(
 	doc *mdLiveDoc,
 	fc *mdLiveFence,
@@ -994,10 +1012,10 @@ func drawLiveBackgrounds(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *
 			box := ui.Rect{X: baseX, Y: y0, W: cw, H: y1 - y0}
 			painter.Fill(box, codeBackground(t), rRow)
 			if card.isTable {
-				painter.Stroke(box, p.line, rRow, hairline)
+				painter.Border(box, p.line, hairline, rRow)
 			}
 			if card.errMsg != "" {
-				tl := ui.ShapeText(card.errMsg, ui.Font{Size: mt.smallSize}, max(cw-2*mt.codePadX, 80))
+				tl := ui.ShapeText(card.errMsg, s.FontSize(mt.smallSize), max(cw-2*mt.codePadX, 80))
 				painter.TextLayout(tl, baseX+mt.codePadX, y0+mt.codePadY, t.Danger)
 			}
 		}
@@ -1151,12 +1169,12 @@ func drawLiveOverlays(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *mdL
 			case 0:
 				painter.Fill(dot, t.TextMuted, d/2)
 			case 1:
-				painter.Stroke(dot, t.TextMuted, d/2, 1.2)
+				painter.Border(dot, t.TextMuted, 1.2, d/2)
 			default:
 				painter.Fill(dot, t.TextMuted, 1)
 			}
 		} else if info.listOrdText != "" {
-			tl := ui.ShapeText(info.listOrdText, ui.Font{Size: mt.size, LineHeight: 1.5, Features: "tnum"}, 0)
+			tl := ui.ShapeText(info.listOrdText, s.Of(s.FontSize(mt.size), s.LineHeight(1.5), s.FontFeatures("tnum")), 0)
 			sw, _ := tl.Size()
 			painter.TextLayout(tl, wx+r.W-mt.gapEm(6)-sw, baseY+pr.Y, t.TextMuted)
 		}
@@ -1176,8 +1194,10 @@ func layoutLiveFrontmatter(fields []mdField, contentW float32, mt mdLiveMetrics)
 			y += rowGap
 		}
 		indent := float32(f.depth) * treeIndent
+		// TODO(mygo 1.0): ui.ShapeText takes style attributes in place of a ui.Font in 1.0: s.Of(s.Font(family), s.FontSize(size), s.FontWeight(weight), s.Italic(…), s.FontFeatures(…), s.LineHeight(…))
 		kt := ui.ShapeText(f.key, font, max(keyW-indent, 24))
 		_, kh := kt.Size()
+		// TODO(mygo 1.0): ui.TextLayout is gone: lay text out with ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and paint it with p.Text(l, x, y, color)
 		var vt *ui.TextLayout
 		var vh float32
 		if f.value != "" {
@@ -1224,6 +1244,7 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 				cell = row[ci]
 			}
 			spans := liveCellSpans(t, cell, ri == 0, mt)
+			// TODO(mygo 1.0): ui.ShapeRichText takes style attributes in place of a ui.Font in 1.0: s.Of(s.Font(family), s.FontSize(size), s.FontWeight(weight), s.Italic(…), s.FontFeatures(…), s.LineHeight(…))
 			l := ui.ShapeRichText(spans, baseFont, 0)
 			lw, _ := l.Size()
 			maxW[ci] = max(maxW[ci], lw+cellPad)
@@ -1293,6 +1314,7 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 	if availW > 0 && !wide {
 		totalW = min(totalW, availW)
 	}
+	// TODO(mygo 1.0): ui.TextLayout is gone: lay text out with ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and paint it with p.Text(l, x, y, color)
 	cells := make([][]*ui.TextLayout, len(b.rows))
 	rowH := make([]float32, len(b.rows))
 	totalH := float32(2 * hairline) // 上下外框边线，与 mdView.table 的 Grid.BorderWidth(hairline) 一致
@@ -1339,11 +1361,11 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 
 func liveCellSpans(t *ui.Theme, cell []mdInline, header bool, mt mdLiveMetrics) []ui.Span {
 	if len(cell) == 0 {
-		return []ui.Span{{Text: " ", Size: mt.size}}
+		return []ui.Span{{Text: " ", Style: s.FontSize(mt.size)}}
 	}
 	out := make([]ui.Span, 0, len(cell))
 	for _, in := range cell {
-		sp := ui.Span{Text: in.text, Size: mt.size}
+		sp := ui.Span{Text: in.text, Style: s.FontSize(mt.size)}
 		if header || in.style&mdBold != 0 {
 			sp.Weight = fwBold
 		}
@@ -1395,9 +1417,9 @@ func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *m
 					tx := x + cellPad
 					if ci < len(b.align) {
 						switch b.align[ci] {
-						case ui.Center:
+						case s.Center:
 							tx = x + max((w-sw)/2, cellPad)
-						case ui.End:
+						case s.End:
 							tx = x + max(w-cellPad-sw, cellPad)
 						}
 					}
@@ -1416,7 +1438,7 @@ func drawLiveTable(painter *ui.Painter, box ui.Rect, tl *mdLiveTableLayout, b *m
 			y += h
 		}
 	})
-	painter.Stroke(viewRect, p.line, 0, hairline)
+	painter.Border(viewRect, p.line, hairline, 0)
 	if maxScroll > 0 && tl.scrollBarH > 0 {
 		const barH float32 = 4
 		barY := viewRect.Y + viewRect.H + (tl.scrollBarH-barH)/2
@@ -1456,7 +1478,7 @@ func drawLiveImage(painter *ui.Painter, box ui.Rect, entry mdImgEntry, alt strin
 		if label == "" {
 			label = "..."
 		}
-		tl := ui.ShapeText(label, ui.Font{Size: mt.smallSize}, max(box.W-2*mt.gapEm(8), 40))
+		tl := ui.ShapeText(label, s.FontSize(mt.smallSize), max(box.W-2*mt.gapEm(8), 40))
 		tw, th := tl.Size()
 		padX, padY := mt.gapEm(8), mt.gapEm(2)
 		pill := ui.Rect{X: box.X, Y: box.Y, W: min(tw+2*padX, box.W), H: th + 2*padY}
@@ -1479,7 +1501,7 @@ func drawLiveImage(painter *ui.Painter, box ui.Rect, entry mdImgEntry, alt strin
 	painter.Image(entry.src, dst, ui.Contain)
 }
 
-func alertColor(t *ui.Theme, kind mdLiveAlert) ui.Color {
+func alertColor(t *ui.Theme, kind mdLiveAlert) s.Color {
 	p := colors(t)
 	switch kind {
 	case alertNote:

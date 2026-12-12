@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -131,22 +132,29 @@ func (d *fileDoc) zoomStep(in bool) {
 	d.setZoom(d.curZoom()*f, d.iv.vw/2, d.iv.vh/2)
 }
 
-func (a *app) imageDocView(c *ui.Context, d *fileDoc) {
+func (a *app) imageDocView(d *fileDoc) {
+	c := ui.Current()
 	v := &d.iv
 	if v.vw == 0 {
 		// 第一帧还不知道视口多大，顶栏的缩放比例要等画过一次再算
+		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 		c.AnimationFrame()
 	}
-	box := ui.Box(c.Key("img:" + d.path)).Grow(1).ClipX().ClipY()
+	box := ui.Box().Key("img:"+d.path).Style(style.Grow(1), style.Overflow(style.ClipY))
 	switch {
 	case v.drag:
-		box.Cursor(ui.CursorGrabbing)
+		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+		box.Cursor(style.CursorGrabbing)
 	case d.pannable():
-		box.Cursor(ui.CursorGrab)
+		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+		box.Cursor(style.CursorGrab)
 	default:
-		box.Cursor(ui.CursorDefault)
+		// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+		box.Cursor(style.CursorDefault)
 	}
+	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
 	box.HandleInput(func(ev ui.InputEvent) bool {
+		// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
 		switch ev.Kind {
 		case ui.InputScroll:
 			if ev.Mods&ui.Cmd != 0 {
@@ -269,11 +277,11 @@ func checkerBitmap(cols, rows int, dark bool) *ui.Bitmap {
 // 每格单独填充的话，动图每次换帧重画都要填几千个格子。
 type checkerCache struct {
 	cols, rows int
-	on         ui.Color
+	on         style.Color
 	bm         *ui.Bitmap
 }
 
-func (k *checkerCache) get(cols, rows int, on ui.Color) *ui.Bitmap {
+func (k *checkerCache) get(cols, rows int, on style.Color) *ui.Bitmap {
 	if k.bm != nil && k.cols == cols && k.rows == rows && k.on == on {
 		return k.bm
 	}
@@ -290,47 +298,48 @@ func (k *checkerCache) get(cols, rows int, on ui.Color) *ui.Bitmap {
 }
 
 // imageBar 是图片在文档顶栏右边的部分：尺寸、格式、大小，棋盘格开关，缩放比例（点开选适应窗口、100%、200%）。
-func (a *app) imageBar(c *ui.Context, d *fileDoc) {
-	t := c.Theme()
+func (a *app) imageBar(d *fileDoc) {
 	info := d.imgInfo
-	ui.Text(c, imageMetaText(info)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(0)
+	ui.Text(imageMetaText(info)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if an := d.anim; an != nil {
-		ui.Text(c, L(c).ImagesFrames(len(an.delays), fmt.Sprintf("%.1f", an.duration().Seconds()))).
-			FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(0)
-		ic, label := iconPause, L(c).ImagesPause()
+		ui.Text(L().ImagesFrames(len(an.delays), fmt.Sprintf("%.1f", an.duration().Seconds()))).
+			Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
+		ic, label := iconPause, L().ImagesPause()
 		if !an.playing() {
-			ic, label = iconPlay, L(c).ImagesPlay()
+			ic, label = iconPlay, L().ImagesPlay()
 		}
-		if pressable(iconButtonSized(c, ic, label, compactBox(), smallIcon())).Clicked() {
+		pressable(iconButtonSized(ic, label, compactBox(), smallIcon())).OnClick(func() {
 			an.toggle()
-		}
+		})
 	}
 	if info.alpha {
 		on := !a.state.ImageCheckerOff
-		if toggleIconButton(c, "img-checker", iconChecker, L(c).ImagesChecker(), on) {
+		if toggleIconButton("img-checker", iconChecker, L().ImagesChecker(), on) {
 			a.state.ImageCheckerOff = on
 			a.saveState()
 		}
 	}
-	a.zoomMenuButton(c, d)
+	a.zoomMenuButton(d)
 }
 
 // zoomMenuButton 是图片与视频共用的缩放比例下拉按钮。
-func (a *app) zoomMenuButton(c *ui.Context, d *fileDoc) {
-	t := c.Theme()
-	z := ui.Box(c.Key("img-zoom")).Height(sz(22)).MinWidth(48).Padding(0, 8).Radius(rSmall).Center().Shrink(0).
-		Role(ui.RoleButton).Label(L(c).ImagesZoom()).Tooltip(L(c).ImagesZoomTip(a.keyText("zoomIn"), a.keyText("zoomOut")))
-	bg := ui.Transparent
+func (a *app) zoomMenuButton(d *fileDoc) {
+	z := ui.Box().Key("img-zoom").Style(style.Height(sz(22)), style.MinWidth(48), style.Padding(0, 8), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
+		Role(ui.RoleButton).Label(L().ImagesZoom()).Tooltip(L().ImagesZoomTip(a.keyText("zoomIn"), a.keyText("zoomOut")))
+	bg := style.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if z.Hovered() {
-		bg = t.SurfaceHover
+		bg = style.Palette.SurfaceHover
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	z.Background(z.AnimateColor("bg", bg, hover))
 	z.Children(func() {
-		ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(float64(d.curZoom()*100))))).FontSize(fsSmall).TextColor(t.TextMuted).
-			FontFeatures("tnum")
+		ui.Textf("%d%%", int(math.Round(float64(d.curZoom()*100)))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"))
 	})
-	menuButton(c, z, func(m *popMenu) {
-		if m.Item(L(c).ImagesZoomToFit()).Keys(a.keyText("zoomReset")).Checked(d.iv.zoom == 0).Chosen() {
+	menuButton(z, func(m *popMenu) {
+		if m.Item(L().ImagesZoomToFit()).Keys(a.keyText("zoomReset")).Checked(d.iv.zoom == 0).Chosen() {
 			d.setZoom(0, 0, 0)
 		}
 		for _, p := range []float32{1, 2} {
@@ -339,10 +348,10 @@ func (a *app) zoomMenuButton(c *ui.Context, d *fileDoc) {
 			}
 		}
 		m.Separator()
-		if m.Item(L(c).ImagesZoomIn()).Keys(a.keyText("zoomIn")).Chosen() {
+		if m.Item(L().ImagesZoomIn()).Keys(a.keyText("zoomIn")).Chosen() {
 			d.zoomStep(true)
 		}
-		if m.Item(L(c).ImagesZoomOut()).Keys(a.keyText("zoomOut")).Chosen() {
+		if m.Item(L().ImagesZoomOut()).Keys(a.keyText("zoomOut")).Chosen() {
 			d.zoomStep(false)
 		}
 	})

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -17,6 +18,7 @@ import (
 	"posse/locales"
 )
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type targetDirectory struct {
 	request           appRequest
 	title, verb, host string
@@ -149,6 +151,7 @@ func (d *targetDirectory) loadWithInput(next, displayInput string, keepFallbacks
 	}
 	d.loaded, d.loading, d.err = false, true, nil
 	d.entries = nil
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 	d.list = ui.ListState{}
 	d.cancel = nil
 	d.newOpen, d.newName, d.newErr = false, "", ""
@@ -311,6 +314,7 @@ func (d *targetDirectory) onInputChanged() {
 		return
 	}
 	d.fallbacks = nil
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 	d.list = ui.ListState{}
 	d.stopBrowseTimer()
 	in := d.input
@@ -413,7 +417,8 @@ func (d *targetDirectory) createFolder(m locales.Messages) {
 	}()
 }
 
-func (a *app) targetDirectoryDialog(c *ui.Context) {
+func (a *app) targetDirectoryDialog() {
+	c := ui.Current()
 	d := a.targetDir
 	if d == nil {
 		return
@@ -423,110 +428,131 @@ func (a *app) targetDirectoryDialog(c *ui.Context) {
 		return
 	}
 	open := true
-	ui.Modal(c.Key(d), &open, func() {
-		m, t, p := L(c), c.Theme(), colors(c.Theme())
-		ui.Column(c).Width(targetDirectoryWidth()).Gap(12).Children(func() {
-			titleText(c, d.title, fsTitle)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, m.TargetDirectoryHost(d.host)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(0)
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
+		m, t, p := L(), c.Theme(), colors(c.Theme())
+		ui.Column().Style(s.Width(targetDirectoryWidth()), s.Gap(12)).Children(func() {
+			titleText(d.title, fsTitle)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(m.TargetDirectoryHost(d.host)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if d.path != "" && d.input != d.path {
-					ui.Text(c, d.path).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+					ui.Text(d.path).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 				}
 			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if iconButton(c, iconArrowUp, m.TargetDirectoryParent()).Disabled(d.path == "/" || d.creating).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				iconButton(iconArrowUp, m.TargetDirectoryParent()).Disabled(d.path == "/" || d.creating).OnClick(func() {
 					d.load(targetDirectoryParent(d.path))
-				}
-				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-					inp := fieldInput(c.Key("target-dir-path"), &d.input, m.TargetDirectoryPathPlaceholder()).Label(m.TargetDirectoryPath()).Disabled(d.creating)
+				})
+				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+					inp := fieldInput(&d.input, m.TargetDirectoryPathPlaceholder()).Label(m.TargetDirectoryPath()).Disabled(d.creating)
 					if !d.newOpen {
 						inp.AutoFocus()
 					}
+					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 					if inp.Changed() {
 						d.onInputChanged()
 					}
-					if inp.Submitted() {
+					inp.OnSubmit(func() {
 						d.submitInput()
-					}
+					})
 				})
 			})
-			ui.Column(c).Height(targetDirectoryHeight()).Children(func() {
+			ui.Column().Style(s.Height(targetDirectoryHeight())).Children(func() {
 				entries := d.visibleEntries()
+				// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				switch {
 				case d.loading:
-					ui.Text(c, m.CommonLoading()).FontSize(fsBody).TextColor(t.TextMuted).Padding(8)
+					ui.Text(m.CommonLoading()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.Padding(8))
 				case d.err != nil:
-					ui.Text(c, errtext.Text(d.err)).FontSize(fsBody).TextColor(t.Danger).Wrap().Padding(8)
+					ui.Text(errtext.Text(d.err)).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Danger), s.Padding(8))
 				case len(d.entries) == 0:
-					ui.Text(c, m.TargetDirectoryEmpty()).FontSize(fsBody).TextColor(t.TextMuted).Padding(8)
+					ui.Text(m.TargetDirectoryEmpty()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.Padding(8))
 				case len(entries) == 0:
-					ui.Text(c, m.TargetDirectoryNoMatch()).FontSize(fsBody).TextColor(t.TextMuted).Padding(8)
+					ui.Text(m.TargetDirectoryNoMatch()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.Padding(8))
 				default:
 					var entered string
 					d.list.Key = func(i int) any { return entries[i].Name }
-					list := ui.List(c.Key(d.seq), &d.list, len(entries), func(i int) {
+					// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+					list := ui.List(&d.list, len(entries), func(i int) {
 						entry := entries[i]
-						row := ui.Row(c.Key(entry.Name)).Height(pinnedRowHeight()).Padding(0, 8).Gap(8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(entry.Name)
-						selectedBg(c, row, false)
+						row := ui.Row().Key(entry.Name).Style(s.Height(pinnedRowHeight()), s.Padding(0, 8), s.Gap(8), s.Radius(rRow), s.Align(s.Center)).Role(ui.RoleButton).Label(entry.Name)
+						selectedBg(row, false)
 						row.Children(func() {
 							if entry.Link != "" {
-								ui.Icon(c, iconFolderLink).FontSize(iconSize).TextColor(t.Accent)
+								ui.Icon(iconFolderLink).Style(s.FontSize(iconSize), s.TextColor(s.Palette.Accent))
 							} else {
-								dirGlyph(c, entry.Name, iconSize)
+								dirGlyph(entry.Name, iconSize)
 							}
-							ui.Text(c, entry.Name).FontSize(fsBody).SingleLine().Grow(1).Shrink(1)
-							ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(t.TextMuted)
+							ui.Text(entry.Name).Style(s.FontSize(fsBody), s.SingleLine(true), s.Grow(1), s.Shrink(1))
+							ui.Icon(iconChevron).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 						})
-						if row.Clicked() {
+						// TODO(mygo 1.0): this handler changes entered, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+						row.OnClick(func() {
 							entered = entry.Name
-						}
-					}).Grow(1)
+						})
+					}).Key(d.seq).
+						Style(s.Grow(1))
 					fadeEdges(list, &d.list, p.raised)
 					if entered != "" {
 						d.enter(entered)
 					}
 				}
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if d.newOpen && d.newErr != "" {
-				ui.Text(c, d.newErr).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+				ui.Text(d.newErr).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 			}
 			// 底部操作栏固定高度，点击「新建文件夹」原地切换成名称输入与创建/取消，不增高弹窗避免居中抖动。
-			ui.Row(c.Key("target-dir-footer")).Height(targetDirectoryFooterHeight()).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Key("target-dir-footer").Style(s.Height(targetDirectoryFooterHeight()), s.Gap(8), s.Align(s.Center)).Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if d.newOpen {
-					ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-						ni := fieldInput(c.Key("target-dir-new-name"), &d.newName, m.TargetDirectoryNewFolderPlaceholder()).Label(m.TargetDirectoryNewFolder()).AutoFocus()
+					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+						// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+						ni := fieldInput(&d.newName, m.TargetDirectoryNewFolderPlaceholder()).Label(m.TargetDirectoryNewFolder()).AutoFocus()
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 						if ni.Changed() {
 							d.newErr = ""
 						}
-						if ni.Submitted() {
+						ni.OnSubmit(func() {
 							d.createFolder(m)
-						}
+						})
+						// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
 						if !d.creating && ni.Shortcut(0, ui.KeyEscape) {
 							d.newOpen, d.newName, d.newErr = false, "", ""
 						}
 					})
-					if confirmButton(c, pressable(accentButton(c.Key("target-dir-create"), m.TargetDirectoryCreate()).Disabled(d.creating))).Clicked() {
+					// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+					confirmButton(pressable(accentButton(m.TargetDirectoryCreate()).Disabled(d.creating))).OnClick(func() {
 						d.createFolder(m)
-					}
-					if confirmButton(c, pressable(textButton(c.Key("target-dir-new-cancel"), m.CommonCancel()).Disabled(d.creating))).Clicked() {
+					})
+					// TODO(mygo 1.0): this handler changes d.newName, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					confirmButton(pressable(textButton(m.CommonCancel()).Disabled(d.creating))).OnClick(func() {
 						d.newOpen, d.newName, d.newErr = false, "", ""
-					}
+					})
 					return
 				}
-				ui.Spacer(c)
-				if confirmButton(c, pressable(textButton(c.Key("target-dir-new-folder"), m.TargetDirectoryNewFolder()).Disabled(!d.canCreateDir()))).Clicked() {
+				ui.Spacer()
+				// TODO(mygo 1.0): this handler changes d.newOpen, d.newErr, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+				confirmButton(pressable(textButton(m.TargetDirectoryNewFolder()).Disabled(!d.canCreateDir()))).OnClick(func() {
 					d.newOpen = true
 					d.newErr = ""
-				}
-				if confirmButton(c, pressable(textButton(c, m.CommonCancel()))).Clicked() {
+				})
+				// TODO(mygo 1.0): this handler changes open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				confirmButton(pressable(textButton(m.CommonCancel()))).OnClick(func() {
 					open = false
-				}
-				if confirmButton(c, pressable(accentButton(c, d.verb))).Disabled(!d.canSelect()).Clicked() {
+				})
+				confirmButton(pressable(accentButton(d.verb))).Disabled(!d.canSelect()).OnClick(func() {
 					d.selectDirectory()
-				}
+				})
 			})
 		})
-	})
+	}).Key(d)
+
 	if !open {
 		a.closeTargetDirectory()
 	}

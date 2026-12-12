@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -146,11 +147,11 @@ func TestAgentLaunchGrokFastAndEffortPref(t *testing.T) {
 	}
 	pref := agentLaunchPref{}
 	open := true
-	tt := newTester(func(c *ui.Context) {
-		ui.Box(c).Size(800, 600).Children(func() {
-			anchor := ui.Box(c.Key("anchor")).Size(120, 28)
+	tt := newTester(func() {
+		ui.Box().Style(s.Width(800), s.Height(600)).Children(func() {
+			anchor := ui.Box().Key("anchor").Style(s.Width(120), s.Height(28))
 			if open {
-				a.agentLaunchOverlay(c, anchor, agentLaunchPanelOpts{
+				a.agentLaunchOverlay(anchor, agentLaunchPanelOpts{
 					key:        "grok-test",
 					agent:      "grok",
 					pref:       &pref,
@@ -235,9 +236,9 @@ func TestAgentLaunchMenuDirectAndPanel(t *testing.T) {
 	w := a.workspaces[0]
 
 	// 1. 直接点击「Claude Code」主行：按记住的配置直接启动（A2）
-	tt := newTester(func(ctx *ui.Context) {
-		ui.Box(ctx).Size(900, 600).Padding(16).Children(func() {
-			a.newTerminalButton(ctx, &w, 0)
+	tt := newTester(func() {
+		ui.Box().Style(s.Width(900), s.Height(600), s.Padding(16)).Children(func() {
+			a.newTerminalButton(&w, 0)
 		})
 	}, 900, 600)
 	tt.Frame()
@@ -355,9 +356,9 @@ func TestAgentLaunchDialogSummaryStaysStable(t *testing.T) {
 	pref := agentLaunchPref{Model: "claude-opus-5-5", ModelLabel: "Opus 5.5", Effort: "max", Fast: boolPtr(true)}
 	open := false
 	label := locales.In("zh-Hans").LaunchConfigureAgent("Claude")
-	tt := newTester(func(c *ui.Context) {
-		ui.Box(c).Padding(16).AlignItems(ui.Start).Children(func() {
-			a.dialogModelChip(c, "test-picker", "claude", &pref, &open)
+	tt := newTester(func() {
+		ui.Box().Style(s.Padding(16), s.Align(s.Start)).Children(func() {
+			a.dialogModelChip("test-picker", "claude", &pref, &open)
 		})
 	}, 900, 600)
 	settle(tt)
@@ -473,10 +474,10 @@ func TestAgentLaunchViewerReadOnly(t *testing.T) {
 	a.selected = "w1"
 	w := a.workspaces[0]
 
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Size(800, 600).Children(func() {
-			a.newTerminalButton(c, &w, 0)
-			a.launchTile(c, &w, "claude", "Anthropic")
+	tt := newTester(func() {
+		ui.Column().Style(s.Width(800), s.Height(600)).Children(func() {
+			a.newTerminalButton(&w, 0)
+			a.launchTile(&w, "claude", "Anthropic")
 		})
 	}, 800, 600)
 	tt.Frame()
@@ -644,9 +645,9 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		a.home = t.TempDir()
 		a.modelCatalogs = map[string]agent.ModelList{"claude": sampleClaudeCatalog()}
 		w := a.workspaces[0]
-		tt := newTester(func(ctx *ui.Context) {
-			ui.Box(ctx).Size(900, 600).Padding(16).Children(func() {
-				a.newTerminalButton(ctx, &w, 0)
+		tt := newTester(func() {
+			ui.Box().Style(s.Width(900), s.Height(600), s.Padding(16)).Children(func() {
+				a.newTerminalButton(&w, 0)
 			})
 		}, 900, 600)
 		tt.Frame()
@@ -704,11 +705,11 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		}
 		pref := agentLaunchPref{Model: "claude-opus-5-5", ModelLabel: "Opus 5.5", Effort: "max"}
 		open := true
-		tt := newTester(func(c *ui.Context) {
-			ui.Box(c).Size(900, 600).Children(func() {
-				anchor := ui.Box(c.Key("anchor")).Size(120, 28)
+		tt := newTester(func() {
+			ui.Box().Style(s.Width(900), s.Height(600)).Children(func() {
+				anchor := ui.Box().Key("anchor").Style(s.Width(120), s.Height(28))
 				if open {
-					a.agentLaunchOverlay(c, anchor, agentLaunchPanelOpts{
+					a.agentLaunchOverlay(anchor, agentLaunchPanelOpts{
 						key:        "kb-test",
 						agent:      "claude",
 						pref:       &pref,
@@ -870,13 +871,13 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		a.home = t.TempDir()
 		a.modelCatalogs = map[string]agent.ModelList{"claude": sampleClaudeCatalog()}
 		w := a.workspaces[0]
-		tt := newTester(func(ctx *ui.Context) {
-			ui.Row(ctx).Size(900, 600).Padding(16).Gap(32).Children(func() {
-				menuButton(ctx, ui.Button(ctx.Key("pane-0"), "栏一"), func(m *popMenu) {
-					a.addAgentMenuItems(ctx, m, w, 0, true, true, false)
+		tt := newTester(func() {
+			ui.Row().Style(s.Width(900), s.Height(600), s.Padding(16), s.Gap(32)).Children(func() {
+				menuButton(ui.Button("栏一").Key("pane-0"), func(m *popMenu) {
+					a.addAgentMenuItems(m, w, 0, true, true, false)
 				})
-				menuButton(ctx, ui.Button(ctx.Key("pane-1"), "栏二"), func(m *popMenu) {
-					a.addAgentMenuItems(ctx, m, w, 1, true, true, false)
+				menuButton(ui.Button("栏二").Key("pane-1"), func(m *popMenu) {
+					a.addAgentMenuItems(m, w, 1, true, true, false)
 				})
 			})
 		}, 900, 600)
@@ -930,10 +931,10 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		}
 		pref := agentLaunchPref{}
 		launches := 0
-		tt := newTester(func(c *ui.Context) {
-			ui.Box(c).Size(900, 600).Children(func() {
-				anchor := ui.Box(c.Key("anchor")).Size(120, 28)
-				a.agentLaunchOverlay(c, anchor, agentLaunchPanelOpts{
+		tt := newTester(func() {
+			ui.Box().Style(s.Width(900), s.Height(600)).Children(func() {
+				anchor := ui.Box().Key("anchor").Style(s.Width(120), s.Height(28))
+				a.agentLaunchOverlay(anchor, agentLaunchPanelOpts{
 					key:        "enter-test",
 					agent:      "claude",
 					pref:       &pref,
@@ -992,8 +993,8 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		a.host.mu.Lock()
 		a.host.current.Controlled = false
 		a.host.mu.Unlock()
-		tt := newTester(func(c *ui.Context) {
-			ui.Box(c).Size(1000, 640).Children(func() { a.scheduleDialog(c) })
+		tt := newTester(func() {
+			ui.Box().Style(s.Width(1000), s.Height(640)).Children(func() { a.scheduleDialog() })
 		}, 1000, 640)
 		tt.Frame()
 		_ = tt.Click("保存并试跑")
@@ -1010,9 +1011,9 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		a.home = t.TempDir()
 		a.modelCatalogs = map[string]agent.ModelList{"claude": sampleClaudeCatalog()}
 		w := a.workspaces[0]
-		tt := newTester(func(ctx *ui.Context) {
-			ui.Box(ctx).Size(900, 600).Padding(16).Children(func() {
-				a.newTerminalButton(ctx, &w, 0)
+		tt := newTester(func() {
+			ui.Box().Style(s.Width(900), s.Height(600), s.Padding(16)).Children(func() {
+				a.newTerminalButton(&w, 0)
 			})
 		}, 900, 600)
 		tt.Frame()
@@ -1066,9 +1067,9 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		}
 		// 9a. Claude 默认 Haiku：界面不显示思考深度与快速芯片，即使残留 effort/fast 也会在启动解析时裁掉
 		var claudePref agentLaunchPref
-		ttHaiku := newTester(func(ctx *ui.Context) {
-			anchor := ui.Box(ctx).Size(40, 20)
-			a.agentLaunchOverlay(ctx, anchor, agentLaunchPanelOpts{
+		ttHaiku := newTester(func() {
+			anchor := ui.Box().Style(s.Width(40), s.Height(20))
+			a.agentLaunchOverlay(anchor, agentLaunchPanelOpts{
 				key:        "s4-haiku",
 				agent:      "claude",
 				pref:       &claudePref,
@@ -1085,9 +1086,9 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 
 		// 9b. Grok 默认 gpt-5.4：界面应显示档位与快速芯片，且开启快速时带出默认模型名
 		var grokPref agentLaunchPref
-		ttGrok := newTester(func(ctx *ui.Context) {
-			anchor := ui.Box(ctx).Size(40, 20)
-			a.agentLaunchOverlay(ctx, anchor, agentLaunchPanelOpts{
+		ttGrok := newTester(func() {
+			anchor := ui.Box().Style(s.Width(40), s.Height(20))
+			a.agentLaunchOverlay(anchor, agentLaunchPanelOpts{
 				key:        "s4-grok",
 				agent:      "grok",
 				pref:       &grokPref,
@@ -1183,9 +1184,9 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		grokCat.DefaultModel = "gpt-5.4"
 		a.modelCatalogs = map[string]agent.ModelList{"grok": grokCat}
 		var saved agentLaunchPref
-		tt := newTester(func(ctx *ui.Context) {
-			anchor := ui.Box(ctx).Size(40, 20)
-			a.agentLaunchOverlay(ctx, anchor, agentLaunchPanelOpts{
+		tt := newTester(func() {
+			anchor := ui.Box().Style(s.Width(40), s.Height(20))
+			a.agentLaunchOverlay(anchor, agentLaunchPanelOpts{
 				key:        "s4-r2-grok",
 				agent:      "grok",
 				pref:       &saved,
@@ -1302,7 +1303,7 @@ func TestUnifiedModelPickerInDiscussionAndLark(t *testing.T) {
 	}
 	a.openMemberForm(a.disc.d, "")
 	m := locales.In("zh-Hans")
-	tt := newTester(func(c *ui.Context) { a.memberDialog(c) }, 920, 720)
+	tt := newTester(func() { a.memberDialog() }, 920, 720)
 	settle(tt)
 	if err := tt.Click(m.DiscAgent()); err != nil {
 		t.Fatalf("open discussion unified agent+model picker: %v", err)
@@ -1352,9 +1353,9 @@ func TestUnifiedModelPickerInDiscussionAndLark(t *testing.T) {
 	modelMode, effortMode := 0, 0
 	modelText, effortText := "", ""
 	modelDirty, effortDirty := false, false
-	tt2 := newTester(func(c *ui.Context) {
-		ui.Column(c).Width(560).Padding(16).Children(func() {
-			a2.larkAgentModelRow(c, "lark-cf", []string{"claude", "antigravity"}, "antigravity", "gemini-4-neon", "xhigh", true,
+	tt2 := newTester(func() {
+		ui.Column().Style(s.Width(560), s.Padding(16)).Children(func() {
+			a2.larkAgentModelRow("lark-cf", []string{"claude", "antigravity"}, "antigravity", "gemini-4-neon", "xhigh", true,
 				&agVal, &modelMode, &modelText, &modelDirty, &effortMode, &effortText, &effortDirty)
 		})
 	}, 900, 620)
@@ -1417,9 +1418,9 @@ func TestMenuPanelHoverSwitchFromOpenPanel(t *testing.T) {
 		},
 	}
 	w := a.workspaces[0]
-	tt := newTester(func(ctx *ui.Context) {
-		ui.Box(ctx).Size(900, 600).Padding(16).Children(func() {
-			a.newTerminalButton(ctx, &w, 0)
+	tt := newTester(func() {
+		ui.Box().Style(s.Width(900), s.Height(600), s.Padding(16)).Children(func() {
+			a.newTerminalButton(&w, 0)
 		})
 	}, 900, 600)
 	tt.Frame()

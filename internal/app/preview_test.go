@@ -17,6 +17,7 @@ import (
 
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/cheatsheet"
@@ -1555,24 +1556,25 @@ func TestPreviewSettingsI18n(t *testing.T) {
 			a := previewApp(t)
 			views := []struct {
 				name string
-				view func(*ui.Context)
+				view func()
 			}{
-				{"chat-awake", func(c *ui.Context) { a.chatSettings(c); a.awakeSettings(c) }},
+				{"chat-awake", func() { a.chatSettings(); a.awakeSettings() }},
 				{"usage-settings", a.planSettings},
-				{"usage-panel", func(c *ui.Context) { a.state.UsageRemaining = false; a.planPanel(c, a.daemon.Usage.Usages) }},
-				{"usage-panel-remaining", func(c *ui.Context) { a.state.UsageRemaining = true; a.planPanel(c, a.daemon.Usage.Usages) }},
-				{"update-ready", func(c *ui.Context) {
-					a.updateCard(c, "", updateView{phase: updateReady, version: "0.9.0", notes: "更新说明正文保持原样。"})
+				{"usage-panel", func() { a.state.UsageRemaining = false; a.planPanel(a.daemon.Usage.Usages) }},
+				{"usage-panel-remaining", func() { a.state.UsageRemaining = true; a.planPanel(a.daemon.Usage.Usages) }},
+				{"update-ready", func() {
+					a.updateCard("", updateView{phase: updateReady, version: "0.9.0", notes: "更新说明正文保持原样。"})
 				}},
-				{"update-progress", func(c *ui.Context) {
-					a.updateCard(c, "", updateView{phase: updateDownloading, version: "0.9.0", percent: 42})
+				{"update-progress", func() {
+					a.updateCard("", updateView{phase: updateDownloading, version: "0.9.0", percent: 42})
 				}},
-				{"keys-recording", func(c *ui.Context) { a.keyRec = &keyRecording{id: "newWorkspace", idx: 0}; a.keySettings(c) }},
+				{"keys-recording", func() { a.keyRec = &keyRecording{id: "newWorkspace", idx: 0}; a.keySettings() }},
 			}
 			for _, v := range views {
-				tt := newTester(func(c *ui.Context) {
+				tt := newTester(func() {
+					c := ui.Current()
 					c.SetTheme(posseTheme(c.Theme().Dark))
-					ui.Scroll(c).Grow(1).Children(func() { ui.Column(c).Padding(24).Gap(16).Children(func() { v.view(c) }) })
+					ui.ScrollView().Style(style.Grow(1)).Children(func() { ui.Column().Style(style.Padding(24), style.Gap(16)).Children(func() { v.view() }) })
 				}, 760, 900)
 				tt.SetDark(dark)
 				tt.SetLocale(lang)
@@ -1649,10 +1651,11 @@ func TestPreviewProjectMenu(t *testing.T) {
 			a := previewApp(t)
 			a.projects[0].SingleRepo = !checked
 			a.sysMenu.st = menuState{open: true, x: 320, y: 80}
-			tt := newTester(func(c *ui.Context) {
+			tt := newTester(func() {
+				c := ui.Current()
 				c.SetTheme(posseTheme(c.Theme().Dark))
-				contextMenuAt(c, &a.sysMenu.st, func(m *popMenu) {
-					a.workspaceMenu(c, m, a.workspaces[0])
+				contextMenuAt(&a.sysMenu.st, func(m *popMenu) {
+					a.workspaceMenu(m, a.workspaces[0])
 				})
 			}, 720, 640)
 			tt.SetDark(dark)

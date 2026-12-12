@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -558,21 +559,21 @@ func diffLoadingText(m locales.Messages, df *diffDoc) string {
 }
 
 // tooLargeDiffView 是超过 diffMaxSize 的文件：两边多大、多少行，可以仍要比较。
-func (a *app) tooLargeDiffView(c *ui.Context, v *filesView, d *fileDoc) {
-	t := c.Theme()
-	m := L(c)
+func (a *app) tooLargeDiffView(v *filesView, d *fileDoc) {
+	m := L()
 	df := d.diff
 	side := func(i int) string {
 		return m.GitSizeLines(byteSize(df.sizes[i]), df.lines[i])
 	}
-	ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Center().Gap(12).Padding(16).Children(func() {
-		ui.Text(c, m.GitTooLarge(diffMaxSize>>20)).FontSize(fsBody).TextColor(t.TextMuted)
-		ui.Text(c, m.GitTooLargeSides(side(0), side(1))).FontSize(fsSmall).TextColor(t.TextMuted).FontFeatures("tnum")
-		if pressable(textButton(c, m.GitCompareAnyway())).Clicked() {
+	ui.Column().Style(style.Grow(1), style.AlignSelf(style.Stretch), style.Align(style.Center), style.Justify(style.Center), style.Gap(12), style.Padding(16)).Children(func() {
+		ui.Text(m.GitTooLarge(diffMaxSize>>20)).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+		ui.Text(m.GitTooLargeSides(side(0), side(1))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"))
+		// TODO(mygo 1.0): this handler changes df.force, d.kind, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		pressable(textButton(m.GitCompareAnyway())).OnClick(func() {
 			df.force = true
 			d.kind = docLoading
 			a.loadDiff(v, d)
-		}
+		})
 	})
 }
 
@@ -807,13 +808,14 @@ const (
 
 // diffHint 把 F7 到头的提示画在 diff 栏正下方、diff 区域居中：上下箭头在左上角，视线还在那里，
 // 比 mygo 的 toast（只能在窗口底部）近。连按时重新计时，不叠起来。
-func diffHint(c *ui.Context, df *diffDoc) {
-	fadeHint(c, "diff-hint", df.hint, df.hintAt, 44)
+func diffHint(df *diffDoc) {
+	fadeHint("diff-hint", df.hint, df.hintAt, 44)
 }
 
 // fadeHint 在所在容器顶部 top 处居中画一句提示，从 at 起显示 diffHintFor、头尾淡入淡出；
 // at 为零值时一直显示（正在进行的操作）。配色和 toast 一样反过来。
-func fadeHint(c *ui.Context, key, hint string, at time.Time, top float32) {
+func fadeHint(key, hint string, at time.Time, top float32) {
+	c := ui.Current()
 	if hint == "" {
 		return
 	}
@@ -826,18 +828,20 @@ func fadeHint(c *ui.Context, key, hint string, at time.Time, top float32) {
 		switch left := diffHintFor - age; {
 		case age < diffHintFade:
 			opacity = float32(age) / float32(diffHintFade)
+			// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 			c.AnimationFrame()
 		case left < diffHintFade:
 			opacity = float32(left) / float32(diffHintFade)
 			c.AnimationFrame()
 		default:
+			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 			c.After(left - diffHintFade)
 		}
 	}
-	t := c.Theme()
-	ui.Row(c.Key(key)).Absolute().Top(top).Left(0).Right(0).Justify(ui.Center).Children(func() {
-		elevFloat(c, ui.Text(c, hint).FontSize(fsBody).TextColor(t.Background).Background(t.Text).Padding(8, 16).Radius(rControl)).
-			Opacity(opacity)
+
+	ui.Row().Key(key).Style(style.Position(style.Absolute), style.Top(top), style.Left(0), style.Right(0), style.Justify(style.Center)).Children(func() {
+		elevFloat(ui.Text(hint).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Background), style.Background(style.Palette.Text), style.Padding(8, 16), style.Radius(rControl))).
+			Style(style.Opacity(opacity))
 	})
 }
 
@@ -1067,15 +1071,15 @@ func (g *gitState) updating(name string) bool {
 }
 
 // busyLine 画忙碌的文字，网络操作后面跟一个"取消"。
-func busyLine(c *ui.Context, g *gitState) {
-	t := c.Theme()
-	m := L(c)
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).Children(func() {
-		ui.Text(c, g.busyText(m)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+func busyLine(g *gitState) {
+	m := L()
+	ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Shrink(1)).Children(func() {
+		ui.Text(g.busyText(m)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if g.cancel != nil {
-			if ui.Text(c.Key("cancel-git"), m.CommonCancel()).FontSize(fsSmall).TextColor(t.Accent).SingleLine().Shrink(0).Role(ui.RoleButton).Label(m.GitCancelOperation(g.busy)).Clicked() {
+			ui.Text(m.CommonCancel()).Key("cancel-git").Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.SingleLine(true), style.NoShrink(true)).Role(ui.RoleButton).Label(m.GitCancelOperation(g.busy)).OnClick(func() {
 				g.cancel()
-			}
+			})
 		}
 	})
 }

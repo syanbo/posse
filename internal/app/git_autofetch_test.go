@@ -52,10 +52,10 @@ func autoFetchFixture(t *testing.T, remote, controlled bool, handler func(contex
 	}
 	f.mu.Unlock()
 	a.selected = settingsBoardID
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
 		a.runPending()
 		if w := a.workspace(a.selected); w != nil && a.displayed() == a {
-			a.branchButton(c, w)
+			a.branchButton(w)
 		}
 	}, 600, 100)
 	a.selected = "w"
@@ -181,7 +181,7 @@ func TestAutoFetchTargetDefersPreparation(t *testing.T) {
 				}
 			}
 			// 只驱动自动 Fetch，避免正常仓库轮询替测试解除身份阻塞。
-			tt := newTester(func(c *ui.Context) { a.runPending(); a.autoFetch(c, &a.workspaces[0], v.git.repo, &trackInfo{}) }, 100, 100)
+			tt := newTester(func() { a.runPending(); a.autoFetch(&a.workspaces[0], v.git.repo, &trackInfo{}) }, 100, 100)
 			tt.Frame()
 			retry := a.fetchRetry["p"]
 			if retry.IsZero() || len(a.fetchAt) != 0 || calls.Load() != 0 || a.err != "" {

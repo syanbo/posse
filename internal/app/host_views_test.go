@@ -374,7 +374,7 @@ func TestRemoteStage5CapabilitiesAndHostShortcut(t *testing.T) {
 		t.Fatalf("connectRemote required = %v, want %v", seenRequired, rpc.RemoteCapabilities)
 	}
 
-	tt := newTester(func(c *ui.Context) { a.displayed().build(c) }, 1200, 760)
+	tt := newTester(func() { a.displayed().build() }, 1200, 760)
 	tt.Frame()
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyH)
 	tt.Frame()

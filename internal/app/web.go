@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -291,6 +292,7 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 			wd.firstURL = ""
 			a.loadWeb(wd, link)
 			if wd.failed != "" {
+				// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 				a.win.Invalidate()
 			}
 		}
@@ -805,7 +807,7 @@ func (a *app) scheduleWebFind(wd *webDoc) {
 	})
 }
 
-func cssRGBA(col ui.Color) string {
+func cssRGBA(col style.Color) string {
 	return fmt.Sprintf("rgba(%d,%d,%d,%.3f)", col.R, col.G, col.B, float64(col.A)/255)
 }
 
@@ -887,11 +889,12 @@ func (wd *webDoc) name(m locales.Messages) string {
 }
 
 // webView 画网页标签：精简导航栏 + 细进度条 + 按需横幅/查找条 + 页面 + 底部开发者抽屉。
-func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
+func (a *app) webView(w *workspace, d *fileDoc) {
+	c := ui.Current()
 	wd := d.web
 	t := c.Theme()
 	a.lastDark = t.Dark
-	m := L(c)
+	m := L()
 	var p *mygo.Page
 	if wd.view != nil && !wd.view.IsDestroyed() {
 		p = wd.view.Page()
@@ -903,8 +906,10 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 	a.maybeProbeLoopbackRetry(wd)
 	a.pollWebDev(wd)
 	if wd.dev.open || wd.dev.picking {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(250 * time.Millisecond)
 	} else {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(webPoll)
 	}
 
@@ -916,14 +921,18 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 	}
 
 	// 工具栏（常驻 6 项：后退、前进、刷新、地址栏[内嵌缩放芯片与星标]、手机、抽屉[带红点] + ⋯ 溢出菜单）。
-	toolbar := ui.Column(c.Key("web-toolbar")).Shrink(0).Background(colors(t).band)
+	// TODO(mygo 1.0): .Background(colors(t).band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	toolbar := ui.Column().Key("web-toolbar").Style(style.NoShrink(true), style.Background(colors(t).band))
 	toolbar.Children(func() {
-		ui.Row(c).Height(sz(36)).Shrink(0).Padding(0, 8).Gap(2).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Height(sz(36)), style.NoShrink(true), style.Padding(0, 8), style.Gap(2), style.Align(style.Center)).Children(func() {
 			navButton := func(key string, icon *ui.SVG, label string, on bool) bool {
-				b := iconButton(c.Key(key), icon, label)
+				// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+				b := iconButton(icon, label)
 				if !on {
-					b.Opacity(0.35)
+					// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+					b.Style(ui.LiveOpacity(0.35))
 				}
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 				return on && b.Clicked()
 			}
 			if navButton("web-back", iconBack, m.WebBack(), wd.back) && p != nil {
@@ -945,26 +954,27 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 			} else if navButton("web-reload", iconRefresh, m.WebReload(), wd.url != "") && p != nil {
 				a.reloadWeb(wd)
 			}
-			ui.Box(c).Width(4)
+			ui.Box().Style(style.Width(4))
 			var in ui.Element
 			addrPlaceholder := m.WebAddressPlaceholder()
 			if isStartPage && len(a.webHistory().entries) > 0 {
 				addrPlaceholder = m.WebAddressOrSearchPlaceholder()
 			}
-			ui.Row(c).Grow(1).Shrink(1).AlignItems(ui.Center).Gap(4).Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).Children(func() {
-					in = fieldInput(c, &wd.addr, addrPlaceholder)
+			ui.Row().Style(style.Grow(1), style.Shrink(1), style.Align(style.Center), style.Gap(4)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Shrink(1)).Children(func() {
+					in = fieldInput(&wd.addr, addrPlaceholder)
 				})
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if wd.device == "" && math.Abs(wd.desiredPageZoom()-1) > 0.01 {
 					pct := int(math.Round(wd.desiredPageZoom() * 100))
-					chip := ui.Box(c.Key("web-zoom-chip")).Height(sz(22)).Padding(0, 6).Radius(rSmall).Center().Shrink(0).
-						Background(colors(t).tint).Role(ui.RoleButton).Tooltip(m.WebZoomReset(pct))
+					// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					chip := ui.Box().Key("web-zoom-chip").Style(style.Height(sz(22)), style.Padding(0, 6), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(colors(t).tint)).Role(ui.RoleButton).Tooltip(m.WebZoomReset(pct))
 					chip.Children(func() {
-						ui.Text(c, strconv.Itoa(pct)+"%").FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Accent)
+						ui.Text(strconv.Itoa(pct)+"%").Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.Accent))
 					})
-					if chip.Clicked() {
+					chip.OnClick(func() {
 						a.stepWebZoom(wd, 0)
-					}
+					})
 				}
 				if persistableWebURL(wd.url) != "" {
 					starred := a.isWebURLStarred(wd.url)
@@ -972,7 +982,7 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 					if starred {
 						tip = m.WebHistoryUnstar()
 					}
-					if starIconButton(c, "web-star", starred, tip) {
+					if starIconButton("web-star", starred, tip) {
 						a.toggleWebURLStar(wd.url, wd.title, w)
 					}
 				}
@@ -984,13 +994,15 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 			}
 			if canFocus && wd.addrFocus {
 				wd.addrFocus = false
+				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 				in.Focus()
 			}
 			wd.editing = in.Focused()
 			if isStartPage {
 				a.handleWebHomeKeys(w, d, in, homeFlat, &homeActiveIdx)
 			} else {
-				if in.Submitted() {
+				// TODO(mygo 1.0): this handler changes wd.editing, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				in.OnSubmit(func() {
 					if link := webAddress(wd.addr); link != "" {
 						wd.editing = false
 						a.loadWeb(wd, link)
@@ -998,7 +1010,8 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 							wd.view.Focus()
 						}
 					}
-				}
+				})
+				// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
 				if in.Shortcut(0, ui.KeyEscape) {
 					wd.addr = wd.url
 					if wd.url != "" && wd.view != nil {
@@ -1006,30 +1019,36 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 					}
 				}
 			}
-			ui.Box(c).Width(4)
-			phone := iconButton(c.Key("web-device"), iconPhone, a.withKey(m.WebMobilePreview(), "webMobile"))
+			ui.Box().Style(style.Width(4))
+			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+			phone := iconButton(iconPhone, a.withKey(m.WebMobilePreview(), "webMobile"))
 			if wd.device != "" {
-				phone.Background(soft(t, t.Accent))
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				phone.Background(soft(t, style.Palette.Accent))
 			}
-			menuButton(c, phone, func(pm *popMenu) { a.deviceMenu(m, pm, wd) })
+			menuButton(phone, func(pm *popMenu) { a.deviceMenu(m, pm, wd) })
 			// 开发者抽屉按钮（含未清错误计数小红点）。
-			drawerBox := ui.Box(c.Key("web-drawer-wrap")).Shrink(0)
+			drawerBox := ui.Box().Key("web-drawer-wrap").Style(style.NoShrink(true))
 			drawerBox.Children(func() {
-				db := iconButton(c.Key("web-drawer"), iconCode, m.WebDrawerToggle())
+				// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+				db := iconButton(iconCode, m.WebDrawerToggle())
 				if wd.dev.open {
-					db.Background(soft(t, t.Accent))
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+					db.Background(soft(t, style.Palette.Accent))
 				}
-				if db.Clicked() {
+				db.OnClick(func() {
 					a.toggleWebDrawer(wd)
-				}
+				})
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if wd.dev.errCount > 0 {
-					dot := ui.Box(c.Key("web-err-dot")).Absolute().Top(2).Right(2).Width(sz(6)).Height(sz(6)).
-						Radius(full(sz(6))).Background(t.Danger)
+					dot := ui.Box().Key("web-err-dot").Style(style.Position(style.Absolute), style.Top(2), style.Right(2), style.Width(sz(6)), style.Height(sz(6)), style.Radius(full(sz(6))), style.Background(style.Palette.
+						Danger))
 					_ = dot
 				}
 			})
-			more := iconButton(c.Key("web-more"), iconMore, m.WebMore())
-			menuButton(c, more, func(pm *popMenu) {
+			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+			more := iconButton(iconMore, m.WebMore())
+			menuButton(more, func(pm *popMenu) {
 				if pm.Item(m.WebDevTools()).Icon(iconSliders).Keys(a.keyText("webDevTools")).Chosen() {
 					a.toggleWebDevTools(wd)
 				}
@@ -1050,24 +1069,26 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 			})
 		})
 		// 工具栏底边：载入中替换为细进度条，否则画普通细线。
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if wd.loading && wd.progress > 0 && wd.progress < 1 {
 			prog := float32(min(max(wd.progress, 0.05), 1))
-			accent := t.Accent
+			accent := style.Palette.Accent
 			lineColor := colors(t).line
-			bar := ui.Box(c.Key("web-progress")).Height(webProgressBarHeight()).Shrink(0)
+			bar := ui.Box().Key("web-progress").Style(style.Height(webProgressBarHeight()), style.NoShrink(true))
 			bar.Draw(func(pt *ui.Painter, r ui.Rect) {
 				pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - hairline, W: r.W, H: hairline}, lineColor, 0)
 				pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * prog, H: r.H}, accent, 0)
 			})
 		} else {
-			ui.Box(c).Height(hairline).Shrink(0).Background(colors(t).line)
+			// TODO(mygo 1.0): .Background(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(colors(t).line))
 		}
 	})
 
 	// 顶部按需横幅：子资源证书拦截 / 权限询问 / 下载完成提示 / 页内查找条。
-	a.webBanners(c, wd)
+	a.webBanners(wd)
 	if wd.findOpen {
-		a.webFindBar(c, wd)
+		a.webFindBar(wd)
 	}
 
 	canFocus := !a.splitShown() || a.docFocusPane
@@ -1077,66 +1098,69 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 	}
 
 	// 主体区域（页面 + 可选底部开发者抽屉）。
-	body := ui.Column(c.Key("web-body")).Grow(1).Shrink(1)
+	body := ui.Column().Key("web-body").Style(style.Grow(1), style.Shrink(1))
 	bodyH := body.Bounds().H
 	body.Children(func() {
-		stage := ui.Column(c.Key("web-viewport")).Grow(1).Shrink(1)
+		stage := ui.Column().Key("web-viewport").Style(style.Grow(1), style.Shrink(1))
 		sb := stage.Bounds()
 		if sb.W > 100 && sb.H > 100 {
 			a.lastWebSize = mygo.Size{Width: int(sb.W), Height: int(sb.H)}
 		}
 		stage.Children(func() {
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case wd.crashed:
-				ui.Column(c).Grow(1).Center().Gap(8).Padding(24).Children(func() {
-					titleText(c, m.WebCrashedTitle(), fsTitle)
-					ui.Text(c, m.WebCrashedDesc()).FontSize(fsBody).TextColor(t.TextMuted)
-					if pressable(textButton(c, m.WebReload())).Clicked() {
+				ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24)).Children(func() {
+					titleText(m.WebCrashedTitle(), fsTitle)
+					ui.Text(m.WebCrashedDesc()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+					pressable(textButton(m.WebReload())).OnClick(func() {
 						a.reloadWeb(wd)
-					}
+					})
 				})
 			case wd.failed != "":
 				// 不建 WebView 就不显示它，页面留着；重新载入或跳转后再显示。
-				ui.Column(c).Grow(1).Center().Gap(8).Padding(24).Children(func() {
-					titleText(c, m.WebLoadFailed(wd.url), fsTitle)
-					ui.Text(c, wd.failed).FontSize(fsBody).TextColor(t.TextMuted).Selectable()
+				ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24)).Children(func() {
+					titleText(m.WebLoadFailed(wd.url), fsTitle)
+					ui.Text(wd.failed).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted)).Selectable()
 					if wd.failedCert != nil && (wd.failedCert.loopback || wd.failedCert.localNet) {
 						hint := m.WebCertLocalHint(wd.failedCert.fingerprint)
 						if wd.failedCert.loopback {
 							hint = m.WebCertLoopbackHint(wd.failedCert.fingerprint)
 						}
-						ui.Text(c, hint).FontSize(fsSmall).Font(monoFont).TextColor(colors(t).honey).Selectable()
-						if pressable(accentButton(c, m.WebCertTrustReload())).Clicked() {
+						// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(hint).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(colors(t).honey)).Selectable()
+						pressable(accentButton(m.WebCertTrustReload())).OnClick(func() {
 							a.trustCertAndReload(wd, wd.failedCert, false)
-						}
+						})
 					} else if addr, ok := loopbackDialAddr(wd.url); ok && !isCertErrorCode(wd.failedCode) {
-						ui.Text(c, m.WebAutoRetry(addr)).FontSize(fsSmall).TextColor(t.TextMuted)
+						ui.Text(m.WebAutoRetry(addr)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 					}
-					if pressable(textButton(c, m.WebReload())).Clicked() {
+					pressable(textButton(m.WebReload())).OnClick(func() {
 						a.reloadWeb(wd)
-					}
+					})
 				})
 			case wd.url == "" && !wd.loading:
 				activeKey := ""
 				if homeActiveIdx >= 0 && homeActiveIdx < len(homeFlat) {
 					activeKey = homeFlat[homeActiveIdx].Key
 				}
-				a.webStartView(c, w, d, homeStarred, homeRecent, activeKey)
+				a.webStartView(w, d, homeStarred, homeRecent, activeKey)
 			case !wd.hasCommittedOnce:
 				// 首次文档提交前（含中途停止加载）画主题底色占位，消除深色主题首屏闪白且不关闭 WebKit drawsBackground。
-				ui.Box(c.Key("web-placeholder")).Grow(1).Background(colors(t).canvas)
+				// TODO(mygo 1.0): .Background(colors(t).canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Key("web-placeholder").Style(style.Grow(1), style.Background(colors(t).canvas))
 			case wd.device != "":
-				a.deviceStage(c, d)
+				a.deviceStage(d)
 			default:
-				ui.WebView(c.Key("web:"+d.path), wd.view).Grow(1)
+				ui.WebView(wd.view).Key("web:" + d.path).Style(style.Grow(1))
 			}
 			// 拾取模式下用 MyGo 原生透明遮罩覆盖在 WebView 上方接管指针事件；手机预览模式改放在 deviceStage 内部与 WebView 对齐。
 			if wd.device == "" && wd.dev.picking && wd.failed == "" && !wd.crashed && wd.hasCommittedOnce {
-				a.webInspectOverlay(c, wd)
+				a.webInspectOverlay(wd)
 			}
 		})
 		if wd.dev.open {
-			a.webDevDrawer(c, w, wd, bodyH)
+			a.webDevDrawer(w, wd, bodyH)
 		}
 	})
 	if canFocus && d.focus {
@@ -1147,23 +1171,30 @@ func (a *app) webView(c *ui.Context, w *workspace, d *fileDoc) {
 	}
 }
 
-func (a *app) webBanners(c *ui.Context, wd *webDoc) {
+func (a *app) webBanners(wd *webDoc) {
+	c := ui.Current()
 	t := c.Theme()
 	a.lastDark = t.Dark
-	m := L(c)
+	m := L()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if rc := wd.subCert; rc != nil {
-		ui.Row(c.Key("web-subcert-bar")).Shrink(0).Padding(6, 12).Gap(8).AlignItems(ui.Center).
-			Background(colors(t).band).BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line).Children(func() {
+		// TODO(mygo 1.0): .Background(colors(t).band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Key("web-subcert-bar").Style(style.NoShrink(true), style.Padding(6, 12), style.Gap(8), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
 			hostPort := net.JoinHostPort(rc.host, strconv.Itoa(rc.port))
-			ui.Text(c, m.WebCertSubresourceHint(hostPort, rc.fingerprint)).FontSize(fsSmall).TextColor(colors(t).honey).Grow(1).Shrink(1)
-			if pressable(textButton(c, m.WebCertTrustReload())).Clicked() {
+			// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(m.WebCertSubresourceHint(hostPort, rc.fingerprint)).Style(style.FontSize(fsSmall), style.TextColor(colors(t).honey), style.Grow(1), style.Shrink(1))
+			pressable(textButton(m.WebCertTrustReload())).OnClick(func() {
 				a.trustCertAndReload(wd, rc, true)
-			}
-			if iconButton(c.Key("web-subcert-close"), iconClose, m.CommonClose()).Clicked() {
+			})
+			// TODO(mygo 1.0): this handler changes wd.subCert, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+			iconButton(iconClose, m.CommonClose()).OnClick(func() {
 				wd.subCert = nil
-			}
+			})
 		})
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if pm := wd.pendingPerm; pm != nil {
 		permName := string(pm.kind)
 		switch pm.kind {
@@ -1172,59 +1203,69 @@ func (a *app) webBanners(c *ui.Context, wd *webDoc) {
 		case mygo.PermissionNotifications:
 			permName = m.WebPermNotifications()
 		}
-		ui.Row(c.Key("web-perm-bar")).Shrink(0).Padding(6, 12).Gap(8).AlignItems(ui.Center).
-			Background(colors(t).band).BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line).Children(func() {
-			ui.Text(c, m.WebPermPrompt(pm.origin, permName)).FontSize(fsSmall).TextColor(t.Text).Grow(1).Shrink(1)
-			if pressable(accentButton(c, m.WebPermAllow())).Clicked() {
+		// TODO(mygo 1.0): .Background(colors(t).band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Key("web-perm-bar").Style(style.NoShrink(true), style.Padding(6, 12), style.Gap(8), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
+			ui.Text(m.WebPermPrompt(pm.origin, permName)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
+			// TODO(mygo 1.0): this handler changes wd.pendingPerm, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			pressable(accentButton(m.WebPermAllow())).OnClick(func() {
 				grantWebPerm(pm.origin, pm.kind)
 				wd.pendingPerm = nil
 				a.reloadWeb(wd)
-			}
-			if pressable(textButton(c, m.WebPermDeny())).Clicked() {
+			})
+			pressable(textButton(m.WebPermDeny())).OnClick(func() {
 				wd.pendingPerm = nil
-			}
+			})
 		})
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if wd.downloadNote != "" && time.Since(wd.downloadAt) < 10*time.Second {
-		fg := t.Text
+		fg := style.Palette.Text
 		if wd.downloadFailed {
-			fg = t.Danger
+			fg = style.Palette.Danger
 		}
-		ui.Row(c.Key("web-dl-bar")).Shrink(0).Padding(6, 12).Gap(8).AlignItems(ui.Center).
-			Background(colors(t).band).BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line).Children(func() {
-			ui.Text(c, wd.downloadNote).FontSize(fsSmall).TextColor(fg).Grow(1).Shrink(1)
+		// TODO(mygo 1.0): .Background(colors(t).band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Key("web-dl-bar").Style(style.NoShrink(true), style.Padding(6, 12), style.Gap(8), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
+			ui.Text(wd.downloadNote).Style(style.FontSize(fsSmall), style.TextColor(fg), style.Grow(1), style.Shrink(1))
 			if wd.downloadPath != "" {
-				if pressable(textButton(c, m.WebDownloadReveal())).Clicked() {
+				pressable(textButton(m.WebDownloadReveal())).OnClick(func() {
 					mygo.Shell.ShowItemInFolder(wd.downloadPath)
-				}
+				})
 			}
-			if iconButton(c.Key("web-dl-close"), iconClose, m.CommonClose()).Clicked() {
+			// TODO(mygo 1.0): this handler changes wd.downloadNote, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+			iconButton(iconClose, m.CommonClose()).OnClick(func() {
 				wd.downloadNote = ""
-			}
+			})
 		})
 	}
 }
 
-func (a *app) webFindBar(c *ui.Context, wd *webDoc) {
+func (a *app) webFindBar(wd *webDoc) {
+	c := ui.Current()
 	t := c.Theme()
 	a.lastDark = t.Dark
-	m := L(c)
-	ui.Row(c.Key("web-find-bar")).Shrink(0).Padding(4, 12).Gap(6).AlignItems(ui.Center).
-		Background(colors(t).band).BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line).Children(func() {
+	m := L()
+	// TODO(mygo 1.0): .Background(colors(t).band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("web-find-bar").Style(style.NoShrink(true), style.Padding(4, 12), style.Gap(6), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
 		var in ui.Element
-		ui.Column(c).Width(webFindInputWidth()).Shrink(1).Children(func() {
-			in = fieldInput(c, &wd.findQuery, m.WebFindPlaceholder())
+		ui.Column().Style(style.Width(webFindInputWidth()), style.Shrink(1)).Children(func() {
+			in = fieldInput(&wd.findQuery, m.WebFindPlaceholder())
 		})
 		if wd.findFocus {
 			wd.findFocus = false
+			// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 			in.Focus()
 		}
 		if wd.findQuery != wd.findLastQuery {
 			a.scheduleWebFind(wd)
 		}
-		if in.Submitted() {
+		in.OnSubmit(func() {
 			a.runWebFind(wd, false, true)
-		}
+		})
+		// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
 		if in.Shortcut(ui.Shift, ui.KeyEnter) {
 			a.runWebFind(wd, true, true)
 		}
@@ -1232,27 +1273,31 @@ func (a *app) webFindBar(c *ui.Context, wd *webDoc) {
 			a.closeWebFind(wd)
 			return
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if wd.findQuery != "" {
 			cnt := m.WebFindNoMatches()
 			if wd.findMatches > 0 {
 				cnt = m.WebFindCount(wd.findActive, wd.findMatches)
 			}
-			ui.Text(c, cnt).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+			ui.Text(cnt).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		}
-		if toggleChip(c, "Aa", m.WebFindMatchCase(), wd.findMatchCase) {
+		if toggleChip("Aa", m.WebFindMatchCase(), wd.findMatchCase) {
 			wd.findMatchCase = !wd.findMatchCase
 			a.runWebFind(wd, false, false)
 		}
-		if iconButton(c.Key("web-find-prev"), iconUp, m.WebFindPrev()).Clicked() {
+		// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+		iconButton(iconUp, m.WebFindPrev()).OnClick(func() {
 			a.runWebFind(wd, true, true)
-		}
-		if iconButton(c.Key("web-find-next"), iconDown, m.WebFindNext()).Clicked() {
+		})
+		// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+		iconButton(iconDown, m.WebFindNext()).OnClick(func() {
 			a.runWebFind(wd, false, true)
-		}
-		ui.Box(c).Grow(1)
-		if iconButton(c.Key("web-find-close"), iconClose, m.CommonClose()).Clicked() {
+		})
+		ui.Box().Style(style.Grow(1))
+		// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+		iconButton(iconClose, m.CommonClose()).OnClick(func() {
 			a.closeWebFind(wd)
-		}
+		})
 	})
 }
 

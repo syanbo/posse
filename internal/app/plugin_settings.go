@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/plugin"
@@ -11,25 +12,28 @@ import (
 )
 
 // pluginSettings 渲染「设置 → 插件」页面（固定作用于本机 $POSSE_HOME，不受远端 SSH 视图影响）。
-func (a *app) pluginSettings(c *ui.Context) {
+func (a *app) pluginSettings() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	ph := &owner.plugins
 	if !ph.loaded {
 		owner.loadPluginsAndThemes()
 		owner.refreshPluginStatuses()
 	}
-	m := L(c)
+	m := L()
 	t := c.Theme()
-	zh := isChineseLocale(c)
+	zh := isChineseLocale()
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ph.err != "" {
-		card(c).Padding(16).Children(func() {
-			ui.Text(c, ph.err).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+		card().Style(s.Padding(16)).Children(func() {
+			ui.Text(ph.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 		})
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ph.notice != "" {
-		card(c).Padding(16).Children(func() {
-			ui.Text(c, ph.notice).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+		card().Style(s.Padding(16)).Children(func() {
+			ui.Text(ph.notice).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 		})
 	}
 
@@ -45,20 +49,22 @@ func (a *app) pluginSettings(c *ui.Context) {
 		}
 	}
 
-	settingsSection(c, m.PluginsInstalledTitle(), m.PluginsInstalledNote(), func() {
-		if pressable(compactButton(c.Key("plug-open-dir"), m.PluginsOpenFolder())).Clicked() {
+	settingsSection(m.PluginsInstalledTitle(), m.PluginsInstalledNote(), func() {
+		// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
+		pressable(compactButton(m.PluginsOpenFolder())).OnClick(func() {
 			owner.openLocalDir(plugin.PluginsDir(owner.home))
-		}
+		})
 	}, func() {
-		ui.Column(c).Padding(12, cardPad).Gap(12).Children(func() {
+		ui.Column().Style(s.Padding(12, cardPad), s.Gap(12)).Children(func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, p := range ph.plugins {
 				id := p.Manifest.ID
 				st := ph.statuses[id]
 				statusLabel := m.PluginsStatusIdle()
-				statusColor := t.TextMuted
+				statusColor := s.Palette.TextMuted
 				if p.LoadErr != "" {
 					statusLabel = p.LoadErr
-					statusColor = t.Danger
+					statusColor = s.Palette.Danger
 				} else if !p.State.Enabled {
 					statusLabel = m.PluginsStatusDisabled()
 				} else if st.Running {
@@ -66,56 +72,61 @@ func (a *app) pluginSettings(c *ui.Context) {
 					statusColor = colors(t).sage
 				}
 
-				ui.Row(c.Key("inst:"+id)).Gap(8).AlignItems(ui.Center).Padding(6, 0).Children(func() {
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, p.Manifest.DisplayName(zh)).FontSize(fsBody).FontWeight(fwMedium)
+				ui.Row().Key("inst:"+id).Style(s.Gap(8), s.Align(s.Center), s.Padding(6, 0)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Text(p.Manifest.DisplayName(zh)).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)))
 							if plugin.IsOfficialID(id) {
-								pluginOfficialBadge(c, m.PluginsOfficialBadge())
+								pluginOfficialBadge(m.PluginsOfficialBadge())
 							}
-							ui.Text(c, p.Manifest.Version).FontSize(fsSmall).TextColor(colors(t).faint)
+							// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text(p.Manifest.Version).Style(s.FontSize(fsSmall), s.TextColor(colors(t).faint))
 						})
 						if desc := p.Manifest.DisplayDescription(zh); desc != "" {
-							ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+							ui.Text(desc).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 						}
-						ui.Text(c, statusLabel).FontSize(fsSmall).TextColor(statusColor)
+						ui.Text(statusLabel).Style(s.FontSize(fsSmall), s.TextColor(statusColor))
 					})
-					ui.Row(c).Gap(6).Shrink(0).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Align(s.Center)).Children(func() {
 						if st.Running {
-							if pressable(textButton(c, m.PluginsStop())).Clicked() {
+							pressable(textButton(m.PluginsStop())).OnClick(func() {
 								owner.stopPluginProcess(id)
-							}
+							})
 						}
 						toggleLabel := m.PluginsEnable()
 						if p.State.Enabled {
 							toggleLabel = m.PluginsDisable()
 						}
-						if pressable(textButton(c, toggleLabel).Disabled(ph.busyID != "")).Clicked() && ph.busyID == "" {
+						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+						if pressable(textButton(toggleLabel).Disabled(ph.busyID != "")).Clicked() && ph.busyID == "" {
 							owner.setPluginEnabled(id, !p.State.Enabled)
 						}
-						if pressable(textButton(c, m.PluginsRemove()).Disabled(ph.busyID != "")).Clicked() && ph.busyID == "" {
+						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+						if pressable(textButton(m.PluginsRemove()).Disabled(ph.busyID != "")).Clicked() && ph.busyID == "" {
 							owner.removePluginByID(id)
 						}
 					})
 				})
 			}
 			if len(ph.plugins) > 0 && len(availableOfficial) > 0 {
-				hline(c)
+				hline()
 			}
 			for _, off := range availableOfficial {
 				title, desc := officialPluginLabels(m, off)
-				ui.Row(c.Key("off:"+off.ID)).Gap(12).AlignItems(ui.Center).Padding(6, 0).Children(func() {
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium)
-							pluginOfficialBadge(c, m.PluginsOfficialBadge())
+				ui.Row().Key("off:"+off.ID).Style(s.Gap(12), s.Align(s.Center), s.Padding(6, 0)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Text(title).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)))
+							pluginOfficialBadge(m.PluginsOfficialBadge())
 						})
-						ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
-						ui.Text(c, m.PluginsStatusNotInstalled()).FontSize(fsSmall).TextColor(colors(t).faint)
+						ui.Text(desc).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+						// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(m.PluginsStatusNotInstalled()).Style(s.FontSize(fsSmall), s.TextColor(colors(t).faint))
 					})
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 					if ph.busyID == off.ID {
-						accentButton(c, m.PluginsInstalling()).Disabled(true).Shrink(0)
-					} else if pressable(accentButton(c, m.PluginsInstall()).Disabled(ph.busyID != "")).Shrink(0).Clicked() && ph.busyID == "" {
+						accentButton(m.PluginsInstalling()).Disabled(true).Style(s.NoShrink(true))
+					} else if pressable(accentButton(m.PluginsInstall()).Disabled(ph.busyID != "")).Style(s.NoShrink(true)).Clicked() && ph.busyID == "" {
 						owner.installOfficialPlugin(off)
 					}
 				})
@@ -124,45 +135,52 @@ func (a *app) pluginSettings(c *ui.Context) {
 	})
 
 	// 2. 单文件用户脚本（$POSSE_HOME/scripts/）
-	settingsSection(c, m.PluginsScriptsTitle(), m.PluginsScriptsNote(), func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			if pressable(compactButton(c.Key("plug-open-scripts"), m.PluginsOpenScripts())).Clicked() {
+	settingsSection(m.PluginsScriptsTitle(), m.PluginsScriptsNote(), func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(compactButton(m.PluginsOpenScripts())).OnClick(func() {
 				owner.openLocalDir(plugin.ScriptsDir(owner.home))
-			}
-			if pressable(compactAccentButton(c.Key("plug-new-script"), m.PluginsNewScriptBtn())).Clicked() {
+			})
+			// TODO(mygo 1.0): this handler changes owner.plugins.scriptDlg, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			// TODO(mygo 1.0): compactAccentButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(compactAccentButton(m.PluginsNewScriptBtn())).OnClick(func() {
 				owner.plugins.scriptDlg = &pluginNewScriptDialog{
 					body: "#!/usr/bin/env bash\nset -euo pipefail\necho \"Hello from Posse script\"\n",
 				}
-			}
+			})
 		})
 	}, func() {
-		ui.Column(c).Padding(12, cardPad).Gap(8).Children(func() {
+		ui.Column().Style(s.Padding(12, cardPad), s.Gap(8)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(ph.scripts) == 0 {
-				ui.Text(c, m.PluginsScriptsEmpty()).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+				ui.Text(m.PluginsScriptsEmpty()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				return
 			}
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, sc := range ph.scripts {
 				script := sc
-				ui.Row(c.Key("script:"+sc.Name)).Gap(8).AlignItems(ui.Center).Padding(4, 0).Children(func() {
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, script.Title).FontSize(fsBody).FontWeight(fwMedium)
+				ui.Row().Key("script:"+sc.Name).Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text(script.Title).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)))
 						if script.Description != "" {
-							ui.Text(c, script.Description).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+							ui.Text(script.Description).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 						}
 					})
-					if pressable(textButton(c, m.PluginsRunScript())).Shrink(0).Clicked() {
+					pressable(textButton(m.PluginsRunScript())).Style(s.NoShrink(true)).OnClick(func() {
 						owner.runUserScript(script)
-					}
+					})
 				})
 			}
 		})
 	})
 }
 
-func pluginOfficialBadge(c *ui.Context, label string) {
+func pluginOfficialBadge(label string) {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Box(c).Padding(2, 6).Radius(rSmall).Background(colors(t).tint).Shrink(0).Children(func() {
-		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent)
+	// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(s.Padding(2, 6), s.Radius(rSmall), s.Background(colors(t).tint), s.NoShrink(true)).Children(func() {
+		ui.Text(label).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Accent))
 	})
 }
 
@@ -178,33 +196,39 @@ func officialPluginLabels(m locales.Messages, off plugin.OfficialEntry) (string,
 }
 
 // pluginSettingsDialogs 渲染插件设置页的「添加插件」与「新建脚本」弹窗。
-func (a *app) pluginSettingsDialogs(c *ui.Context) {
-	a.drawPluginAddDialog(c)
-	a.drawPluginNewScriptDialog(c)
+func (a *app) pluginSettingsDialogs() {
+	a.drawPluginAddDialog()
+	a.drawPluginNewScriptDialog()
 }
 
-func (a *app) drawPluginAddDialog(c *ui.Context) {
+func (a *app) drawPluginAddDialog() {
 	owner := a.windowOwner()
 	open := owner.plugins.addDlg != nil
-	ui.Modal(c, &open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
 		dlg := owner.plugins.addDlg
 		if dlg == nil {
 			return
 		}
-		m := L(c)
-		t := c.Theme()
-		ui.Column(c).Width(sz(440)).Gap(12).Children(func() {
-			titleText(c, m.PluginsAddTitle(), fsTitle)
-			if segmented(c.Key("plug-add-tabs"), &dlg.tab, m.PluginsAddTitle(),
+		m := L()
+
+		ui.Column().Style(s.Width(sz(440)), s.Gap(12)).Children(func() {
+			titleText(m.PluginsAddTitle(), fsTitle)
+			// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
+			if segmented(&dlg.tab, m.PluginsAddTitle(),
 				m.PluginsAddTabLocal(), m.PluginsAddTabURL(), m.PluginsAddTabTemplate()) {
 				dlg.err = ""
 			}
 
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch dlg.tab {
 			case 0:
-				ui.Text(c, m.PluginsAddLocalNote()).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
-				ui.Row(c).Gap(8).Children(func() {
-					if pressable(accentButton(c.Key("plug-pick-dir"), m.PluginsAddChooseFolder())).Disabled(dlg.busy).Clicked() && !dlg.busy {
+				ui.Text(m.PluginsAddLocalNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if pressable(accentButton(m.PluginsAddChooseFolder())).Disabled(dlg.busy).Clicked() && !dlg.busy {
 						title := m.PluginsAddChooseFolder()
 						go func() {
 							paths, err := openDialog(mygo.OpenDialogOptions{
@@ -221,7 +245,9 @@ func (a *app) drawPluginAddDialog(c *ui.Context) {
 							})
 						}()
 					}
-					if pressable(textButton(c.Key("plug-pick-arc"), m.PluginsAddChooseArchive())).Disabled(dlg.busy).Clicked() && !dlg.busy {
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if pressable(textButton(m.PluginsAddChooseArchive())).Disabled(dlg.busy).Clicked() && !dlg.busy {
 						title := m.PluginsAddChooseArchive()
 						go func() {
 							paths, err := openDialog(mygo.OpenDialogOptions{
@@ -240,22 +266,28 @@ func (a *app) drawPluginAddDialog(c *ui.Context) {
 					}
 				})
 				if dlg.err != "" {
-					ui.Text(c, dlg.err).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+					ui.Text(dlg.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 				}
-				ui.Row(c).Gap(8).Justify(ui.End).Padding(4, 0, 0, 0).Children(func() {
-					if pressable(textButton(c.Key("plug-add-close"), m.CommonCancel())).Disabled(dlg.busy).Clicked() && !dlg.busy {
+				ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if pressable(textButton(m.CommonCancel())).Disabled(dlg.busy).Clicked() && !dlg.busy {
 						owner.plugins.addDlg = nil
 					}
 				})
 
 			case 1:
-				ui.Text(c, m.PluginsAddURLNote()).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
-				submitted := fieldInput(c.Key("plug-add-url"), &dlg.url, m.PluginsAddURLPlaceholder()).AutoFocus().Submitted()
+				ui.Text(m.PluginsAddURLNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+				// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+				submitted := fieldInput(&dlg.url, m.PluginsAddURLPlaceholder()).AutoFocus().Submitted()
 				if dlg.err != "" {
-					ui.Text(c, dlg.err).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+					ui.Text(dlg.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 				}
-				ui.Row(c).Gap(8).Justify(ui.End).Padding(4, 0, 0, 0).Children(func() {
-					if pressable(textButton(c.Key("plug-url-cancel"), m.CommonCancel())).Disabled(dlg.busy).Clicked() && !dlg.busy {
+				ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if pressable(textButton(m.CommonCancel())).Disabled(dlg.busy).Clicked() && !dlg.busy {
 						owner.plugins.addDlg = nil
 					}
 					label := m.PluginsInstall()
@@ -263,25 +295,34 @@ func (a *app) drawPluginAddDialog(c *ui.Context) {
 						label = m.PluginsInstalling()
 					}
 					canSubmit := !dlg.busy && strings.TrimSpace(dlg.url) != ""
-					if pressable(accentButton(c.Key("plug-url-submit"), label)).Disabled(!canSubmit).Clicked() || (submitted && canSubmit) {
+					// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if pressable(accentButton(label)).Disabled(!canSubmit).Clicked() || (submitted && canSubmit) {
 						owner.installPluginURL()
 					}
 				})
 
 			case 2:
-				ui.Text(c, m.PluginsAddTemplateNote()).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
-				segmented(c.Key("plug-tmpl-kind"), &dlg.tmplKind, m.PluginsAddTabTemplate(),
+				ui.Text(m.PluginsAddTemplateNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+				// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
+				segmented(&dlg.tmplKind, m.PluginsAddTabTemplate(),
 					m.PluginsAddTemplateTheme(), m.PluginsAddTemplateCLI())
-				submitted := fieldInput(c.Key("plug-tmpl-id"), &dlg.tmplID, m.PluginsAddTemplateID()).AutoFocus().Submitted()
+				// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+				submitted := fieldInput(&dlg.tmplID, m.PluginsAddTemplateID()).AutoFocus().Submitted()
 				if dlg.err != "" {
-					ui.Text(c, dlg.err).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+					ui.Text(dlg.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 				}
-				ui.Row(c).Gap(8).Justify(ui.End).Padding(4, 0, 0, 0).Children(func() {
-					if pressable(textButton(c.Key("plug-tmpl-cancel"), m.CommonCancel())).Disabled(dlg.busy).Clicked() && !dlg.busy {
+				ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if pressable(textButton(m.CommonCancel())).Disabled(dlg.busy).Clicked() && !dlg.busy {
 						owner.plugins.addDlg = nil
 					}
 					canSubmit := !dlg.busy && strings.TrimSpace(dlg.tmplID) != ""
-					if pressable(accentButton(c.Key("plug-tmpl-submit"), m.PluginsAddCreate())).Disabled(!canSubmit).Clicked() || (submitted && canSubmit) {
+					// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if pressable(accentButton(m.PluginsAddCreate())).Disabled(!canSubmit).Clicked() || (submitted && canSubmit) {
 						owner.createPluginTemplate()
 					}
 				})
@@ -293,30 +334,40 @@ func (a *app) drawPluginAddDialog(c *ui.Context) {
 	}
 }
 
-func (a *app) drawPluginNewScriptDialog(c *ui.Context) {
+func (a *app) drawPluginNewScriptDialog() {
 	owner := a.windowOwner()
 	open := owner.plugins.scriptDlg != nil
-	ui.Modal(c, &open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
 		dlg := owner.plugins.scriptDlg
 		if dlg == nil {
 			return
 		}
-		m := L(c)
-		t := c.Theme()
-		ui.Column(c).Width(sz(460)).Gap(12).Children(func() {
-			titleText(c, m.PluginsNewScriptTitle(), fsTitle)
-			fieldInput(c.Key("plug-sc-name"), &dlg.name, m.PluginsNewScriptName()).AutoFocus()
-			fieldInput(c.Key("plug-sc-title"), &dlg.title, m.PluginsNewScriptDisplayTitle())
-			fieldArea(c.Key("plug-sc-body"), &dlg.body, m.PluginsNewScriptBody(), sz(140))
+		m := L()
+
+		ui.Column().Style(s.Width(sz(460)), s.Gap(12)).Children(func() {
+			titleText(m.PluginsNewScriptTitle(), fsTitle)
+			// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+			fieldInput(&dlg.name, m.PluginsNewScriptName()).AutoFocus()
+			// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+			fieldInput(&dlg.title, m.PluginsNewScriptDisplayTitle())
+			// TODO(mygo 1.0): fieldArea no longer takes a context: give the key to the element it makes with .Key
+			fieldArea(&dlg.body, m.PluginsNewScriptBody(), sz(140))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if dlg.err != "" {
-				ui.Text(c, dlg.err).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+				ui.Text(dlg.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(4, 0, 0, 0).Children(func() {
-				if pressable(textButton(c.Key("plug-sc-cancel"), m.CommonCancel())).Disabled(dlg.busy).Clicked() && !dlg.busy {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if pressable(textButton(m.CommonCancel())).Disabled(dlg.busy).Clicked() && !dlg.busy {
 					owner.plugins.scriptDlg = nil
 				}
 				canSubmit := !dlg.busy && strings.TrimSpace(dlg.name) != ""
-				if pressable(accentButton(c.Key("plug-sc-submit"), m.PluginsAddCreate())).Disabled(!canSubmit).Clicked() && canSubmit {
+				// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if pressable(accentButton(m.PluginsAddCreate())).Disabled(!canSubmit).Clicked() && canSubmit {
 					owner.submitNewUserScript()
 				}
 			})

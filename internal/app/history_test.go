@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
@@ -22,7 +23,7 @@ import (
 func TestHistoryUntitledSessionRow(t *testing.T) {
 	a := previewApp(t)
 	s := history.Session{Agent: "codex", ID: "untitled-session", Title: "  "}
-	tt := newTester(func(c *ui.Context) { a.sessionRow(c, s, nil, 0) }, 300, 100)
+	tt := newTester(func() { a.sessionRow(s, nil, 0) }, 300, 100)
 	if !tt.HasText(s.ID) {
 		t.Fatal("untitled history row did not show its session ID")
 	}
@@ -406,11 +407,11 @@ func TestHistoryCardFixedHeightPreviewAndDelete(t *testing.T) {
 		Agent: "claude", ID: "empty", Path: "/tmp/empty.jsonl", Title: "空预览卡片", Cwd: "/work/posse",
 		UpdatedAt: now.Add(-15 * time.Minute), Messages: 3, Model: "claude-opus-5-5", Effort: "high",
 	}
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Width(280).Children(func() {
-			a.sessionRow(c, longSess, nil, 0)
-			a.sessionRow(c, shortSess, nil, 0)
-			a.sessionRow(c, emptySess, nil, 0)
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(280)).Children(func() {
+			a.sessionRow(longSess, nil, 0)
+			a.sessionRow(shortSess, nil, 0)
+			a.sessionRow(emptySess, nil, 0)
 		})
 	}, 320, 420)
 	tt.Frame()
@@ -489,9 +490,9 @@ func TestRecentHistorySearchAndOverflow(t *testing.T) {
 		}},
 	}
 	const panelW = 280
-	tt := newTester(func(ctx *ui.Context) {
+	tt := newTester(func() {
 		a.runPending()
-		ui.Column(ctx).Width(panelW).Height(480).Children(func() { a.recentList(ctx, w) })
+		ui.Column().Style(style.Width(panelW), style.Height(480)).Children(func() { a.recentList(w) })
 	}, panelW, 480)
 	tt.Frame()
 	// 气泡图标 + 紧凑数字样式：外层带"160 条消息"无障碍标签，内部文本是"160"
@@ -604,9 +605,9 @@ func TestWorkspaceHistoryTabPreviewPinResumeAndBoardMenu(t *testing.T) {
 		key: w.ProjectID, loaded: true, poll: panelPoll{at: now},
 		sessions: []history.Session{sessA, sessB},
 	}
-	tt := newTester(func(ctx *ui.Context) {
+	tt := newTester(func() {
 		a.runPending()
-		a.build(ctx)
+		a.build()
 	}, 1200, 760)
 	tt.Frame()
 
@@ -756,9 +757,9 @@ func TestHistoryReviewEdgeCases(t *testing.T) {
 			t.Fatalf("stale load did not reset cleanly: loading=%v detail=%v", d.hist.loading, d.hist.detail)
 		}
 		// 重新渲染一帧自动重新拉取并渲染出「打开子会话」按钮
-		tt := newTester(func(ctx *ui.Context) {
+		tt := newTester(func() {
 			a.runPending()
-			a.build(ctx)
+			a.build()
 		}, 1100, 720)
 		for range 50 {
 			a.runPending()
@@ -819,13 +820,14 @@ func TestHistoryReviewEdgeCases(t *testing.T) {
 		w := &a.workspaces[0]
 		a.selected = w.ID
 		detail := &historyDetail{Session: s, Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "正文", At: now}}}
+		// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 		var list ui.ListState
 		tools, placed := false, true
-		tt := newTester(func(c *ui.Context) {
-			ui.Column(c).Width(600).Height(500).Children(func() {
-				ui.Box(c.Key("hist-row")).Children(func() { a.sessionRow(c, s, nil, 0) })
-				ui.Box(c.Key("recent-row")).Children(func() { a.recentSessionCard(c, w, s, nil) })
-				a.renderSessionDetail(c, detail, &tools, &list, &placed, -1, "", 1, nil, nil)
+		tt := newTester(func() {
+			ui.Column().Style(style.Width(600), style.Height(500)).Children(func() {
+				ui.Box().Key("hist-row").Children(func() { a.sessionRow(s, nil, 0) })
+				ui.Box().Key("recent-row").Children(func() { a.recentSessionCard(w, s, nil) })
+				a.renderSessionDetail(detail, &tools, &list, &placed, -1, "", 1, nil, nil)
 			})
 		}, 620, 520)
 		tt.Frame()
@@ -865,9 +867,9 @@ func TestHistoryReviewEdgeCases(t *testing.T) {
 		w := &a.workspaces[0]
 		a.recent = recentView{key: w.ProjectID, loaded: true, poll: panelPoll{at: now}, query: "词甲 词乙"}
 		a.searchRecent(w, 0)
-		tt := newTester(func(ctx *ui.Context) {
+		tt := newTester(func() {
 			a.runPending()
-			ui.Column(ctx).Width(280).Height(400).Children(func() { a.recentList(ctx, w) })
+			ui.Column().Style(style.Width(280), style.Height(400)).Children(func() { a.recentList(w) })
 		}, 280, 400)
 		for range 40 {
 			a.runPending()
@@ -911,8 +913,8 @@ func TestHistoryIndexingDoesNotShiftList(t *testing.T) {
 	a.history.status = historyStatus{Sessions: 1, Messages: 10, ByAgent: map[string]int{"codex": 1}}
 	a.history.setSessions([]history.Session{sess})
 
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Width(280).Height(520).Children(func() { a.historySidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(280), style.Height(520)).Children(func() { a.historySidebar() })
 	}, 280, 520)
 	tt.Frame()
 	before, ok := tt.Find("稳定不抖动的会话")

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/store"
@@ -170,65 +171,75 @@ func (a *app) atKeys(k ui.TextKey, cands []atCandidate, at int, query string) bo
 }
 
 // atPopup 画候选：浮在输入区上面，左边对齐输入框。
-func (a *app) atPopup(c *ui.Context, d *discDetail, box ui.Element, cands []atCandidate, at int, query string) {
-	t, m := c.Theme(), L(c)
+func (a *app) atPopup(d *discDetail, box ui.Element, cands []atCandidate, at int, query string) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
 	hot := min(b.at.hot, len(cands)-1)
-	panel := ui.Column(c.Key("at-popup")).Absolute().Left(12).Bottom(box.Bounds().H + 6).Width(sz(300)).Padding(6).Gap(2)
-	floating(c, panel).Children(func() {
+	// TODO(mygo 1.0): .Bottom(box.Bounds().H + 6) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Bottom(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	panel := ui.Column().Key("at-popup").Style(s.Position(s.Absolute), s.Left(12), s.Bottom(box.Bounds().H+6), s.Width(sz(300)), s.Padding(6), s.Gap(2))
+	floating(panel).Children(func() {
 		for i, x := range cands {
-			row := ui.Row(c.Key(fmt.Sprint("at-", i))).Gap(8).Padding(6, 8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton)
-			bg := ui.Transparent
+			row := ui.Row().Key(fmt.Sprint("at-", i)).Style(s.Gap(8), s.Padding(6, 8), s.Radius(rRow), s.Align(s.Center)).Role(ui.RoleButton)
+			bg := s.Transparent
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if i == hot {
 				bg = colors(t).tint
 			} else if row.Hovered() {
 				bg = colors(t).wash
 			}
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 			row.Background(row.AnimateColor("bg", bg, hover))
 			row.Children(func() {
 				switch {
 				case x.member != nil:
-					a.memberRoleAvatar(c, x.member.BotID, x.member.Agent, smallIcon())
+					a.memberRoleAvatar(x.member.BotID, x.member.Agent, smallIcon())
 				case x.role != nil:
-					a.roleAvatar(c, *x.role, smallIcon())
+					a.roleAvatar(*x.role, smallIcon())
 				default:
-					ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
-						ui.Icon(c, iconAt).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Box().Style(s.Width(smallIcon()), s.Height(smallIcon()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+						ui.Icon(iconAt).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 					})
 				}
-				ui.Text(c, x.name()).FontSize(fsBody).MaxLines(1).Shrink(1)
-				ui.Spacer(c)
+				ui.Text(x.name()).Style(s.FontSize(fsBody), s.MaxLines(1), s.Shrink(1))
+				ui.Spacer()
 				if x.role != nil {
-					ui.Text(c, m.GroupChatRoleBadge()).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(0)
+					ui.Text(m.GroupChatRoleBadge()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.NoShrink(true))
 				} else if x.member != nil && !x.can {
-					ui.Text(c, m.DiscAtOthersAgent(d.ownerName(x.member.Owner))).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(0)
+					ui.Text(m.DiscAtOthersAgent(d.ownerName(x.member.Owner))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.NoShrink(true))
 				}
 			})
-			if row.Clicked() {
+			// TODO(mygo 1.0): this handler changes b.text, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			row.OnClick(func() {
 				b.text = a.pickAt(b.text, at, query, x)
-			}
+			})
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.writable() {
-			hline(c).Margin(2, 4)
-			more := ui.Row(c.Key("at-open-role-modal")).Gap(8).Padding(6, 8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.BotsModalBrowseOrNew())
-			moreBg := ui.Transparent
+			hline().Style(s.Margin(2, 4))
+			more := ui.Row().Key("at-open-role-modal").Style(s.Gap(8), s.Padding(6, 8), s.Radius(rRow), s.Align(s.Center)).Role(ui.RoleButton).Label(m.BotsModalBrowseOrNew())
+			moreBg := s.Transparent
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if more.Hovered() {
 				moreBg = colors(t).wash
 			}
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			more.Background(more.AnimateColor("bg", moreBg, hover))
 			more.Children(func() {
-				ui.Box(c).Size(smallIcon(), smallIcon()).Center().Shrink(0).Children(func() {
-					ui.Icon(c, iconRole).FontSize(fsSmall).TextColor(t.Accent)
+				ui.Box().Style(s.Width(smallIcon()), s.Height(smallIcon()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Icon(iconRole).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent))
 				})
-				ui.Text(c, m.BotsModalBrowseOrNew()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).MaxLines(1).Shrink(1)
+				ui.Text(m.BotsModalBrowseOrNew()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Accent), s.MaxLines(1), s.Shrink(1))
 			})
-			if more.Clicked() {
+			// TODO(mygo 1.0): this handler changes b.at, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			more.OnClick(func() {
 				r := []rune(b.text)
 				end := min(at+1+len([]rune(query)), len(r))
 				b.text = string(r[:at]) + string(r[end:])
 				b.at = atState{caretTo: at, skip: at + 1}
 				a.openDiscRoleRecipientsModal(d, activeMembers(d), m)
-			}
+			})
 		}
 	})
 }
@@ -261,29 +272,33 @@ func accessSummary(m locales.Messages, d *discDetail, mem discMember) string {
 }
 
 // memberAccessField 是成员表单里的「谁能 @ 它」：只有我、所有人、指定的人（勾选讨论里的人）。
-func (a *app) memberAccessField(c *ui.Context, d *discDetail, f *memberForm) {
-	t, m := c.Theme(), L(c)
-	ui.Column(c).Gap(6).Children(func() {
-		segmented(c, &f.access, m.DiscAccessLabel(), m.DiscAccessOnlyMe(), m.DiscAccessAll(), m.DiscAccessSome())
+func (a *app) memberAccessField(d *discDetail, f *memberForm) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	ui.Column().Style(s.Gap(6)).Children(func() {
+		segmented(&f.access, m.DiscAccessLabel(), m.DiscAccessOnlyMe(), m.DiscAccessAll(), m.DiscAccessSome())
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if f.access == 2 {
 			if f.people == nil {
 				f.people = map[string]bool{}
 			}
 			some := false
-			ui.Row(c).Gap(12).Wrap().Children(func() {
+			ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
 				for _, p := range d.collab.People {
 					if p.FP == d.collab.Self || p.State != "active" {
 						continue
 					}
 					some = true
 					on := f.people[p.FP]
-					if ui.Checkbox(c.Key("access-"+p.FP), &on, p.Name).Changed() {
+					// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
+					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+					if ui.Checkbox(&on, p.Name).Key("access-" + p.FP).Changed() {
 						f.people[p.FP] = on
 					}
 				}
 			})
 			if !some {
-				ui.Text(c, m.DiscAccessNobody()).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Text(m.DiscAccessNobody()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 			}
 		}
 	})

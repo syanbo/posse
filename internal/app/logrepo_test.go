@@ -16,9 +16,10 @@ func TestLogFilterRepo(t *testing.T) {
 		second := &gitState{v: v, repo: "/workspace/app_lyg_1001"}
 		v.git, v.repos.list = second, []*gitState{first, second}
 		d := &fileDoc{fileDocument: &fileDocument{}, log: &logDoc{root: first.repo, filter: gitx.LogFilter{Branches: []string{"fix_710_chatroom_stay"}}}}
-		tt := newTester(func(c *ui.Context) {
+		tt := newTester(func() {
+			c := ui.Current()
 			c.SetTheme(posseTheme(c.Theme().Dark))
-			a.logFilterBar(c, v, d)
+			a.logFilterBar(v, d)
 		}, 1000, 80)
 		tt.SetDark(dark)
 		tt.SetScale(2)

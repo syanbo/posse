@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"posse/internal/gitx"
@@ -118,7 +117,7 @@ func TestTargetGitPathsActions(t *testing.T) {
 						t.Fatal("rollback confirmation guard", a.err)
 					}
 					if controlled {
-						tt := newTester(func(c *ui.Context) { a.runPending(); a.rollbackDialog(c) }, 800, 600)
+						tt := newTester(func() { a.runPending(); a.rollbackDialog() }, 800, 600)
 						tt.Frame()
 						if err := tt.Click(locales.In("zh-Hans").RollbackFilesButton(1)); err != nil {
 							t.Fatal(err)
@@ -272,7 +271,7 @@ func TestTargetGitPathsUnknownQueryAndCancel(t *testing.T) {
 	if g.busyPaths != s {
 		t.Fatal("unknown released repo")
 	}
-	tt := newTester(func(c *ui.Context) { a.gitConsole(c, &a.workspaces[0], v) }, 800, 600)
+	tt := newTester(func() { a.gitConsole(&a.workspaces[0], v) }, 800, 600)
 	tt.Frame()
 	if v.consoleLast != s.key() || v.consoleDone {
 		t.Fatal("unknown operation missing from console")

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -270,7 +271,8 @@ func (a *app) goTo(w *workspace, v *filesView, loc jumpLoc) {
 }
 
 // defDialog 是几处同名定义的选择列表：↑↓ 选、回车或点击跳过去。
-func (a *app) defDialog(c *ui.Context) {
+func (a *app) defDialog() {
+	c := ui.Current()
 	p := &a.defPick
 	if !p.open {
 		return
@@ -285,11 +287,14 @@ func (a *app) defDialog(c *ui.Context) {
 		return
 	}
 	v := a.filesFor(w)
-	t := c.Theme()
+
 	n := len(p.defs)
 	chosen := false
-	ui.Modal(c, &p.open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep p.open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&p.open, func() {
 		// 窗口级快捷键要在对话框里面问才算数（对话框外面的在它打开时一律收不到）
+		// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
 		switch {
 		case c.Shortcut(0, ui.KeyDown):
 			p.sel, p.moved = (p.sel+1)%n, true
@@ -297,15 +302,15 @@ func (a *app) defDialog(c *ui.Context) {
 			p.sel, p.moved = (p.sel+n-1)%n, true
 		}
 		chosen = c.Shortcut(0, ui.KeyEnter)
-		ui.Column(c).Width(620).Gap(8).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(2, 2, 0, 2).Children(func() {
-				ui.Text(c, p.word).FontSize(fsCode).FontWeight(fwBold).Font(monoFont)
-				ui.Text(c, L(c).FilesDefinitionCount(n)).FontSize(fsBody).TextColor(t.TextMuted)
+		ui.Column().Style(style.Width(620), style.Gap(8)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 2, 0, 2)).Children(func() {
+				ui.Text(p.word).Style(style.FontSize(fsCode), style.FontWeight(style.Weight(fwBold)), style.Font(monoFont))
+				ui.Text(L().FilesDefinitionCount(n)).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 			})
-			ui.Scroll(c).MaxHeight(400).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
+			ui.ScrollView().Style(style.MaxHeight(400)).Children(func() {
+				ui.Column().Style(style.Gap(2)).Children(func() {
 					for i, d := range p.defs {
-						if defRow(c, d, i == p.sel, p.moved) {
+						if defRow(d, i == p.sel, p.moved) {
 							p.sel, chosen = i, true
 						}
 					}
@@ -325,20 +330,22 @@ func (a *app) defDialog(c *ui.Context) {
 }
 
 // defRow 是选择列表里的一处定义：路径和行号在上，那一行的代码在下、名字铺底色。返回是否被点了。
-func defRow(c *ui.Context, d files.Definition, selected, reveal bool) bool {
+func defRow(d files.Definition, selected, reveal bool) bool {
+	c := ui.Current()
 	t := c.Theme()
 	key := d.Path + ":" + strconv.Itoa(d.Line)
-	row := ui.Column(c.Key(key)).Margin(2, 0, 0, 0).Padding(6, 12).Gap(4).Radius(rRow).Role(ui.RoleButton).Label(key)
-	selectedBg(c, row, selected)
+	row := ui.Column().Key(key).Style(style.Margin(2, 0, 0, 0), style.Padding(6, 12), style.Gap(4), style.Radius(rRow)).Role(ui.RoleButton).Label(key)
+	selectedBg(row, selected)
 	if selected && reveal {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		row.ScrollIntoView()
 	}
 	mark := colors(t).mark
 	row.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			fileGlyph(c, d.Path, fsBody)
-			ui.Text(c, d.Path+":"+strconv.Itoa(d.Line+1)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(1)
-			ui.Text(c, d.Kind).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			fileGlyph(d.Path, fsBody)
+			ui.Text(d.Path+":"+strconv.Itoa(d.Line+1)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+			ui.Text(d.Kind).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		})
 		text := trimIndent(d.Text)
 		shift := len(d.Text) - len(text)
@@ -346,8 +353,9 @@ func defRow(c *ui.Context, d files.Definition, selected, reveal bool) bool {
 		if d.Span[1] > d.Span[0] && d.Span[0] >= shift {
 			marks = [][2]int{{d.Span[0] - shift, d.Span[1] - shift}}
 		}
-		ui.RichText(c, markSpans(text, marks, ui.Span{Size: fsCode, Font: monoFont}, mark)...).SingleLine().Shrink(1)
+		ui.Spans(markSpans(text, marks, ui.Span{Style: style.Of(style.FontSize(fsCode), style.Font(monoFont))}, mark)).Style(style.SingleLine(true), style.Shrink(1))
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return row.Clicked()
 }
 

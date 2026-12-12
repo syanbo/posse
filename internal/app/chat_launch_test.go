@@ -423,12 +423,12 @@ func TestScratchProjectWorkspaceLabels(t *testing.T) {
 		if shown != "" {
 			want = shown
 		}
-		newTester(func(c *ui.Context) {
-			l := L(c)
+		newTester(func() {
+			l := L()
 			if got := a.workspaceTitle(l, &extra); got != l.ChatTitle()+"/"+want {
 				t.Errorf("workspace title = %q", got)
 			}
-			if got := a.whereOf(c, extra); got != l.ChatTitle()+" · "+want {
+			if got := a.whereOf(extra); got != l.ChatTitle()+" · "+want {
 				t.Errorf("session location = %q", got)
 			}
 		}, 600, 300)
@@ -451,12 +451,12 @@ func TestScratchWorkspaceDialogsAndGit(t *testing.T) {
 			view := &filesView{git: &gitState{repo: main.Path}}
 			b := gitx.Branch{Name: "branch-name", Worktree: feat.Path}
 			for _, page := range []struct {
-				render func(*ui.Context)
+				render func()
 				title  string
 			}{
 				{a.historyResumeDialog, want},
-				{func(c *ui.Context) { a.branchRow(c, &main, view, b, "local") }, m.BranchInWorkspace(want)},
-				{func(c *ui.Context) { a.gitConsole(c, &feat, view) }, m.GitConsoleWorkspaces(m.ChatTitle())},
+				{func() { a.branchRow(&main, view, b, "local") }, m.BranchInWorkspace(want)},
+				{func() { a.gitConsole(&feat, view) }, m.GitConsoleWorkspaces(m.ChatTitle())},
 			} {
 				tt := newTester(page.render, 780, 360)
 				tt.SetLocale(locale)
@@ -517,15 +517,15 @@ func TestScratchPickerKeepsOriginalIdentity(t *testing.T) {
 	a.indexWorkspaces()
 	for _, pick := range []struct {
 		initial, want, from, to string
-		render                  func(*ui.Context, *string)
+		render                  func(*string)
 	}{
-		{main.Project, other.Project, "草稿 (scratch)", "草稿 (other)", func(c *ui.Context, value *string) { a.projectSelect(c, value) }},
-		{other.Label, feat.Label, "草稿/feat (other-feat)", "草稿/feat (scratch-feat)", func(c *ui.Context, value *string) {
-			chooseWorkspaceTitle(c, value, a.workspaceChoices(L(c), a.workspaces))
+		{main.Project, other.Project, "草稿 (scratch)", "草稿 (other)", func(value *string) { a.projectSelect(value) }},
+		{other.Label, feat.Label, "草稿/feat (other-feat)", "草稿/feat (scratch-feat)", func(value *string) {
+			chooseWorkspaceTitle(value, a.workspaceChoices(L(), a.workspaces))
 		}},
 	} {
 		selected := pick.initial
-		tt := newTester(func(c *ui.Context) { pick.render(c, &selected) }, 600, 360)
+		tt := newTester(func() { pick.render(&selected) }, 600, 360)
 		settle(tt)
 		click(t, tt, pick.from)
 		click(t, tt, pick.to)
@@ -545,12 +545,12 @@ func TestProjectIconMenuViewer(t *testing.T) {
 			w := &a.workspaces[0]
 			a.host = newHostSession(localHostID, "local")
 			a.host.current.Connected = true
-			tt := newTester(func(c *ui.Context) {
-				target := ui.Text(c, "target")
+			tt := newTester(func() {
+				target := ui.Text("target")
 				if name == "scratch" {
-					a.scratchContextMenu(c, target, w)
+					a.scratchContextMenu(target, w)
 				} else {
-					contextMenu(c, target, func(m *popMenu) { a.workspaceMenu(c, m, *w) })
+					contextMenu(target, func(m *popMenu) { a.workspaceMenu(m, *w) })
 				}
 			}, 600, 500)
 			if err := tt.RightClick("target"); err != nil {

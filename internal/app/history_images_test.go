@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"posse/internal/history"
 	"posse/internal/rpc"
 )
@@ -81,8 +79,8 @@ func TestHistoryMarkdownImagesRemote(t *testing.T) {
 		if d == nil {
 			t.Fatal("missing detail")
 		}
-		tt := newTester(func(c *ui.Context) {
-			a.messageViewOf(c, a.history.detail, sess, d.Messages[0], nil, false, a.history.detailReq)
+		tt := newTester(func() {
+			a.messageViewOf(a.history.detail, sess, d.Messages[0], nil, false, a.history.detailReq)
 		}, 600, 300)
 		settle(tt)
 		if d.imgs == nil || d.imgs == previous {
@@ -138,8 +136,8 @@ func TestHistoryImagesOnlyAssistant(t *testing.T) {
 	a := &app{}
 	s := history.Session{ID: "local", Cwd: t.TempDir()}
 	a.history.detail = &historyDetail{Session: s}
-	tt := newTester(func(c *ui.Context) {
-		a.messageViewOf(c, a.history.detail, s, history.Message{Role: "tool", Text: "![tool](image.png)"}, nil, false, a.history.detailReq)
+	tt := newTester(func() {
+		a.messageViewOf(a.history.detail, s, history.Message{Role: "tool", Text: "![tool](image.png)"}, nil, false, a.history.detailReq)
 	}, 600, 300)
 	settle(tt)
 	if a.history.detail.imgs != nil {
@@ -232,7 +230,7 @@ func TestHistoryImagesLateDecodeDiscarded(t *testing.T) {
 		defer close(returned)
 		return data, "image.png", nil
 	}
-	tt := newTester(func(c *ui.Context) { l.get(c, "image.png") }, 600, 300)
+	tt := newTester(func() { l.get("image.png") }, 600, 300)
 	settle(tt)
 	waitConnectionEvent(t, entered)
 	l.close()

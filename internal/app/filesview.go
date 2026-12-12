@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -18,21 +19,21 @@ import (
 	"posse/locales"
 )
 
-func dot(c *ui.Context, color ui.Color) ui.Element {
-	return ui.Box(c).Size(6, 6).Radius(full(6)).Background(color).Shrink(0)
+func dot(color style.Color) ui.Element {
+	return ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(color), style.NoShrink(true))
 }
 
 // --- 文件树
 
-func (a *app) treeView(c *ui.Context, w *workspace, v *filesView) {
-	t := c.Theme()
+func (a *app) treeView(w *workspace, v *filesView) {
 	rows := v.tree.Rows()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(rows) == 0 {
-		msg := L(c).FilesEmptyFolder()
+		msg := L().FilesEmptyFolder()
 		if !v.tree.Loaded(v.root) {
-			msg = L(c).CommonLoading()
+			msg = L().CommonLoading()
 		}
-		ui.Text(c, msg).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 16)
+		ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
 		return
 	}
 	curPath := ""
@@ -49,7 +50,7 @@ func (a *app) treeView(c *ui.Context, w *workspace, v *filesView) {
 		curPath = v.reveal
 		if v.revealScroll {
 			if i := slices.IndexFunc(rows, func(r files.Row) bool { return r.Path == v.reveal }); i >= 0 {
-				v.treeList.ScrollTo(i, ui.Center)
+				v.treeList.ScrollTo(i, style.Center)
 				v.revealScroll = false
 			}
 		}
@@ -63,29 +64,35 @@ func (a *app) treeView(c *ui.Context, w *workspace, v *filesView) {
 	marks := v.treeMarks()
 	v.treeList.Key = func(i int) any { return rows[i].Path }
 	// 外面包一层能聚焦的：点过文件树后焦点在它上面，⇧⌘F 凭此判断是在文件树上按的
-	ui.Column(c).Grow(1).MinHeight(0).Focusable().FocusRing(false).Ref(&v.treeRef).Children(func() {
-		ui.List(c, &v.treeList, len(rows), func(i int) {
+	ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false).Ref(&v.treeRef).Children(func() {
+		// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+		ui.List(&v.treeList, len(rows), func(i int) {
 			r := rows[i]
 			ignored := v.list.Ignored(r.Path, r.Dir)
-			row := fileTreeRow(c, r, v.tree.Expanded(r.Path), r.Path == curPath, func(name ui.Element) {
+			row := fileTreeRow(r, v.tree.Expanded(r.Path), r.Path == curPath, func(name ui.Element) {
 				if mark, ok := marks[r.Path]; ok && !ignored {
-					name.TextColor(letterColor(c, mark))
+					// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+					name.TextColor(letterColor(mark))
 					if !r.Dir {
-						name.Tooltip(gitStatusText(L(c), mark))
+						name.Tooltip(gitStatusText(L(), mark))
 					}
 				}
 				if ignored {
-					name.TextColor(t.TextMuted)
+					// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+					name.TextColor(style.Palette.TextMuted)
 				}
 				if modified[r.Path] {
-					dot(c, t.Accent).Tooltip(L(c).FilesUnsavedTip())
+					dot(style.Palette.Accent).Tooltip(L().FilesUnsavedTip())
 				}
 			})
 			if ignored {
-				row.Opacity(0.7)
+				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+				row.Style(ui.LiveOpacity(0.7))
 			}
-			if row.Clicked() {
+			// TODO(mygo 1.0): this handler changes v.reveal, v.treeSel, v.treeSelDir, v.treeSelCur, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			row.OnClick(func() {
 				v.reveal = ""
+				// TODO(mygo 1.0): DoubleClicked() is gone: use .OnPointer and the event's click count
 				switch {
 				case r.Dir:
 					a.toggleDir(v, r.Path)
@@ -96,42 +103,45 @@ func (a *app) treeView(c *ui.Context, w *workspace, v *filesView) {
 				}
 				// 点文件会换当前文件，选中行记在换过之后，免得马上被当成"当前文件换了"
 				v.treeSel, v.treeSelDir, v.treeSelCur = r.Path, r.Dir, v.cur
-			}
-			a.pathMenu(c, row, w, v, r.Path, r.Dir)
+			})
+			a.pathMenu(row, w, v, r.Path, r.Dir)
 			if !a.remoteHost() {
 				a.dragPath(row, r.Path)
 			}
-		}).Grow(1).Padding(0, 0, 8, 0)
+		}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
 	})
 }
 
 // fileTreeRow 统一项目和技能文件树的缩进、箭头、图标和选中底色。
-func fileTreeRow(c *ui.Context, r files.Row, expanded, selected bool, decorate func(ui.Element)) ui.Element {
+func fileTreeRow(r files.Row, expanded, selected bool, decorate func(ui.Element)) ui.Element {
+	c := ui.Current()
 	t := c.Theme()
-	row := ui.Row(c.Key(r.Path)).Height(sz(24)).Margin(2, 6, 0, 6).Padding(0, 8, 0, 6+float32(r.Depth)*treeIndent).Gap(6).Radius(rRow).
-		AlignItems(ui.Center).Role(ui.RoleButton).Label(r.Name)
-	selectedBg(c, row, selected)
+	// TODO(mygo 1.0): .Padding(6 + float32(r.Depth)*treeIndent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	row := ui.Row().Key(r.Path).Style(style.Height(sz(24)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 6+float32(r.Depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(r.Name)
+	selectedBg(row, selected)
 	row.Children(func() {
 		if r.Dir {
 			turn := float32(0)
 			if expanded {
 				turn = 90
 			}
-			ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(t.TextMuted).Rotate(turn).Shrink(0)
+			// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
+			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true)).Rotate(turn)
 			icon, color := dirIcon(t, r.Name)
 			if r.Link != "" {
-				icon, color = iconFolderLink, t.Accent
+				icon, color = iconFolderLink, style.Palette.Accent
 			}
-			ui.Icon(c, icon).FontSize(iconSize).TextColor(color).Shrink(0)
+			// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(icon).Style(style.FontSize(iconSize), style.TextColor(color), style.NoShrink(true))
 		} else {
-			ui.Box(c).Width(12).Shrink(0)
+			ui.Box().Style(style.Width(12), style.NoShrink(true))
 			if r.Link != "" {
-				ui.Icon(c, iconFileLink).FontSize(iconSize).TextColor(t.TextMuted).Shrink(0)
+				ui.Icon(iconFileLink).Style(style.FontSize(iconSize), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			} else {
-				fileGlyph(c, r.Name, iconSize)
+				fileGlyph(r.Name, iconSize)
 			}
 		}
-		name := ui.Text(c, r.Name).FontSize(fsBody).SingleLine().Shrink(1).Grow(1)
+		name := ui.Text(r.Name).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1), style.Grow(1))
 		if decorate != nil {
 			decorate(name)
 		}
@@ -141,58 +151,59 @@ func fileTreeRow(c *ui.Context, r files.Row, expanded, selected bool, decorate f
 		if link == files.LinkUnreadable {
 			link = errtext.Message(link)
 		}
-		row.Tooltip(L(c).FilesSymlinkTip(link))
+		row.Tooltip(L().FilesSymlinkTip(link))
 	}
 	return row
 }
 
 // pathMenu 是文件树和检索结果里一行的右键菜单；在 git 仓库里的文件多了文件历史和 Annotate。
-func (a *app) pathMenu(c *ui.Context, e ui.Element, w *workspace, v *filesView, path string, dir bool) {
-	contextMenu(c, e, func(m *popMenu) {
-		if m.Item(L(c).CommonCopyPath()).Chosen() {
+func (a *app) pathMenu(e ui.Element, w *workspace, v *filesView, path string, dir bool) {
+	c := ui.Current()
+	contextMenu(e, func(m *popMenu) {
+		if m.Item(L().CommonCopyPath()).Chosen() {
 			c.WriteClipboard(path)
 		}
-		if rel, ok := relInside(v.root, path); ok && m.Item(L(c).FilesCopyRelativePath()).Chosen() {
+		if rel, ok := relInside(v.root, path); ok && m.Item(L().FilesCopyRelativePath()).Chosen() {
 			c.WriteClipboard(rel)
 		}
 		m.Separator()
-		if !a.remoteHost() && m.Item(L(c).CommonRevealInFinder()).Icon(iconFolder).Chosen() {
+		if !a.remoteHost() && m.Item(L().CommonRevealInFinder()).Icon(iconFolder).Chosen() {
 			mygo.Shell.ShowItemInFolder(path)
 		}
-		if !a.remoteHost() && m.Item(L(c).FilesOpenWithDefaultApp()).Chosen() {
+		if !a.remoteHost() && m.Item(L().FilesOpenWithDefaultApp()).Chosen() {
 			if err := mygo.Shell.OpenPath(path); err != nil {
 				a.err = errtext.Text(err)
 			}
 		}
 		if a.remoteHost() {
 			if dir {
-				if m.Item(L(c).FilesUpload()).Icon(iconArrowUp).Disabled(v.transfer != nil || !a.request().saveAllowed()).Chosen() {
-					a.chooseUpload(L(c), v, path)
+				if m.Item(L().FilesUpload()).Icon(iconArrowUp).Disabled(v.transfer != nil || !a.request().saveAllowed()).Chosen() {
+					a.chooseUpload(L(), v, path)
 				}
-				if m.Item(L(c).FilesUploadFolder()).Icon(iconArrowUp).Disabled(v.transfer != nil || !a.request().saveAllowed()).Chosen() {
-					a.chooseUploadFolder(L(c), v, path)
+				if m.Item(L().FilesUploadFolder()).Icon(iconArrowUp).Disabled(v.transfer != nil || !a.request().saveAllowed()).Chosen() {
+					a.chooseUploadFolder(L(), v, path)
 				}
-				if m.Item(L(c).FilesDownloadFolder()).Icon(iconArrowDown).Disabled(v.transfer != nil).Chosen() {
-					a.chooseDownloadFolder(L(c), v, path)
+				if m.Item(L().FilesDownloadFolder()).Icon(iconArrowDown).Disabled(v.transfer != nil).Chosen() {
+					a.chooseDownloadFolder(L(), v, path)
 				}
 			} else {
-				if m.Item(L(c).FilesDownload()).Icon(iconArrowDown).Disabled(v.transfer != nil).Chosen() {
-					a.chooseDownload(L(c), v, path, false)
+				if m.Item(L().FilesDownload()).Icon(iconArrowDown).Disabled(v.transfer != nil).Chosen() {
+					a.chooseDownload(L(), v, path, false)
 				}
-				if m.Item(L(c).FilesOpenCopy()).Disabled(v.transfer != nil).Chosen() {
-					a.chooseDownload(L(c), v, path, true)
+				if m.Item(L().FilesOpenCopy()).Disabled(v.transfer != nil).Chosen() {
+					a.chooseDownload(L(), v, path, true)
 				}
 			}
 		}
-		if dir && m.Item(L(c).FilesFindInDir()).Icon(iconSearch).Keys(a.keyText("searchFiles")).Chosen() {
+		if dir && m.Item(L().FilesFindInDir()).Icon(iconSearch).Keys(a.keyText("searchFiles")).Chosen() {
 			a.searchIn(w, path)
 		}
 		if !dir {
-			a.gitFileMenu(L(c), m, w, v, path)
+			a.gitFileMenu(L(), m, w, v, path)
 		}
 		m.Separator()
-		if m.Item(L(c).CommonDeleteEllipsis()).Icon(iconTrash).Danger().Chosen() {
-			a.askTrashPath(L(c), v, path, dir)
+		if m.Item(L().CommonDeleteEllipsis()).Icon(iconTrash).Danger().Chosen() {
+			a.askTrashPath(L(), v, path, dir)
 		}
 	})
 }
@@ -257,37 +268,41 @@ func (v *filesView) treeSelected() string {
 }
 
 // scopeChip 是检索限定的目录：文件夹图标、目录名和 ×，点了返回 true（回到整个工作区）。
-func scopeChip(c *ui.Context, dir string) bool {
+func scopeChip(dir string) bool {
+	c := ui.Current()
 	t := c.Theme()
-	chip := ui.Row(c.Key("search-scope")).Height(sz(22)).Padding(0, 2, 0, 6).Gap(2).Radius(rRow).
-		Background(colors(t).tint).AlignItems(ui.Center).Shrink(1).MinWidth(0)
+	// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	chip := ui.Row().Key("search-scope").Style(style.Height(sz(22)), style.Padding(0, 2, 0, 6), style.Gap(2), style.Radius(rRow), style.Background(colors(t).tint), style.Align(style.Center), style.Shrink(1), style.MinWidth(0))
 	clicked := false
 	chip.Children(func() {
-		ui.Icon(c, iconFolder).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, L(c).FilesSearchScope(dir)).FontSize(fsSmall).SingleLine().Shrink(1).Margin(0, 0, 2*cjkLift, 0)
-		clicked = iconButtonSized(c.Key("scope-clear"), iconClose, L(c).FilesSearchScopeClear(), miniBox(), fsSmall).Shrink(0).Clicked()
+		ui.Icon(iconFolder).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		ui.Text(L().FilesSearchScope(dir)).Style(style.FontSize(fsSmall), style.SingleLine(true), style.Shrink(1), style.Margin(0, 0, 2*cjkLift, 0))
+		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		clicked = iconButtonSized(iconClose, L().FilesSearchScopeClear(), miniBox(), fsSmall).Style(style.NoShrink(true)).Clicked()
 	})
 	chip.Tooltip(dir)
 	return clicked
 }
 
 // searchView 是文件页：顶上检索框，框里有字时列检索结果，没字时是文件树。
-func (a *app) searchView(c *ui.Context, w *workspace, v *filesView) {
+func (a *app) searchView(w *workspace, v *filesView) {
+	c := ui.Current()
 	t := c.Theme()
 	s := &v.search
 	filtered := s.query.Include != "" || s.query.Exclude != ""
-	ui.Column(c).Padding(0, 12, 8, 12).Gap(6).Shrink(0).Children(func() {
+	ui.Column().Style(style.Padding(0, 12, 8, 12), style.Gap(6), style.NoShrink(true)).Children(func() {
 		// 大小写、正则、筛选常驻在框里的右端（照 WebStorm），输入前就能设，也不多占一行
-		in, cleared := searchField(c, &s.query.Text, L(c).FilesSearchPlaceholder(), func() {
-			if toggleChipPad(c, "Aa", L(c).FilesMatchCase(), s.query.MatchCase, 5) {
+		in, cleared := searchField(&s.query.Text, L().FilesSearchPlaceholder(), func() {
+			if toggleChipPad("Aa", L().FilesMatchCase(), s.query.MatchCase, 5) {
 				s.query.MatchCase = !s.query.MatchCase
 				a.startSearch(v, 0)
 			}
-			if toggleChipPad(c, ".*", L(c).FilesRegex(), s.query.Regex, 5) {
+			if toggleChipPad(".*", L().FilesRegex(), s.query.Regex, 5) {
 				s.query.Regex = !s.query.Regex
 				a.startSearch(v, 0)
 			}
-			if toggleIconButtonSized(c, "search-filter", iconFilter, L(c).FilesFilterTip(), s.showFilter || filtered, sz(22), smallIcon(), rSmall) {
+			if toggleIconButtonSized("search-filter", iconFilter, L().FilesFilterTip(), s.showFilter || filtered, sz(22), smallIcon(), rSmall) {
 				s.showFilter = !s.showFilter
 			}
 		})
@@ -311,32 +326,38 @@ func (a *app) searchView(c *ui.Context, w *workspace, v *filesView) {
 			a.startSearch(v, 0)
 		}
 		// 限定了目录时框下面一行是范围
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s.query.Dir != "" {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				if scopeChip(c, filepath.ToSlash(s.query.Dir)) {
+			ui.Row().Style(style.Align(style.Center)).Children(func() {
+				if scopeChip(filepath.ToSlash(s.query.Dir)) {
 					s.query.Dir = ""
 					a.startSearch(v, 0)
 				}
 			})
 		}
 		if s.showFilter {
-			if fieldInput(c.Key("include"), &s.query.Include, L(c).FilesIncludePlaceholder()).Changed() {
+			// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			if fieldInput(&s.query.Include, L().FilesIncludePlaceholder()).Changed() {
 				a.startSearch(v, 300*time.Millisecond)
 			}
-			if fieldInput(c.Key("exclude"), &s.query.Exclude, L(c).FilesExcludePlaceholder()).Changed() {
+			// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			if fieldInput(&s.query.Exclude, L().FilesExcludePlaceholder()).Changed() {
 				a.startSearch(v, 300*time.Millisecond)
 			}
 		}
-		if msg := searchStatus(L(c), s); msg != "" {
-			color := t.TextMuted
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if msg := searchStatus(L(), s); msg != "" {
+			color := style.Palette.TextMuted
 			if s.err != "" {
-				color = t.Danger
+				color = style.Palette.Danger
 			}
-			ui.Text(c, msg).FontSize(fsSmall).TextColor(color).LineHeight(1.4).Padding(2, 2, 0, 2)
+			ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(color), style.LineHeight(1.4), style.Padding(2, 2, 0, 2))
 		}
 	})
 	if !s.active() {
-		a.treeView(c, w, v)
+		a.treeView(w, v)
 		return
 	}
 	if len(s.rows) == 0 {
@@ -344,39 +365,41 @@ func (a *app) searchView(c *ui.Context, w *workspace, v *filesView) {
 	}
 	rows, hits := s.rows, s.hits
 	s.list.Key = func(i int) any { return [2]any{rows[i].hit, rows[i].header} }
-	ui.List(c, &s.list, len(rows), func(i int) {
+	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+	ui.List(&s.list, len(rows), func(i int) {
 		r := rows[i]
 		h := hits[r.hit]
 		abs := filepath.Join(v.root, h.Path)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if r.header {
-			row := ui.Row(c).Padding(8, 12, 4, 16).Gap(6).AlignItems(ui.Center)
+			row := ui.Row().Style(style.Padding(8, 12, 4, 16), style.Gap(6), style.Align(style.Center))
 			row.Children(func() {
-				fileGlyph(c, h.Path, iconSize)
-				ui.Text(c, filepath.Base(h.Path)).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Shrink(0)
+				fileGlyph(h.Path, iconSize)
+				ui.Text(filepath.Base(h.Path)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
 				if dir := filepath.Dir(h.Path); dir != "." {
-					ui.Text(c, dir).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(1)
+					ui.Text(dir).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 				}
-				ui.Spacer(c)
-				ui.Text(c, fmt.Sprint(r.count)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+				ui.Spacer()
+				ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			})
-			a.pathMenu(c, row, w, v, abs, false)
+			a.pathMenu(row, w, v, abs, false)
 			return
 		}
-		row := ui.Row(c.Key(i)).Margin(2, 6, 0, 6).Padding(4, 8, 4, 8).Gap(8).Radius(rRow).AlignItems(ui.Start).Role(ui.RoleButton)
-		selectedBg(c, row, false)
+		row := ui.Row().Key(i).Style(style.Margin(2, 6, 0, 6), style.Padding(4, 8, 4, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Start)).Role(ui.RoleButton)
+		selectedBg(row, false)
 		text, spans := trimHit(h)
 		row.Children(func() {
-			ui.Text(c, fmt.Sprint(h.Line+1)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Width(sz(30)).Shrink(0).TextAlign(ui.End)
-			ui.RichText(c, markSpans(text, spans, ui.Span{Font: monoFont, Size: fsSmall}, colors(t).mark)...).SingleLine().Shrink(1)
+			ui.Text(fmt.Sprint(h.Line+1)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(sz(30)), style.NoShrink(true), style.TextAlign(style.End))
+			ui.Spans(markSpans(text, spans, ui.Span{Style: style.Of(style.Font(monoFont), style.FontSize(fsSmall))}, colors(t).mark)).Style(style.SingleLine(true), style.Shrink(1))
 		})
-		if row.Clicked() {
+		row.OnClick(func() {
 			var span [2]int
 			if len(h.Spans) > 0 {
 				span = h.Spans[0]
 			}
 			a.openFile(w, abs, h.Line+1, span)
-		}
-	}).Grow(1).Padding(0, 0, 8, 0)
+		})
+	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
 }
 
 // trimHit 去掉命中行开头的缩进，命中范围跟着挪。
@@ -421,36 +444,41 @@ func searchStatus(m locales.Messages, s *fileSearch) string {
 }
 
 // toggleChip 是检索选项的小开关，开着时垫强调色淡底；返回这一帧是否被点了。
-func toggleChip(c *ui.Context, label, tip string, on bool) bool {
-	return toggleChipPad(c, label, tip, on, 8)
+func toggleChip(label, tip string, on bool) bool {
+	return toggleChipPad(label, tip, on, 8)
 }
 
 // toggleChipPad 是 toggleChip，两侧留白自定（放进输入框里的收窄些）。
-func toggleChipPad(c *ui.Context, label, tip string, on bool, pad float32) bool {
+func toggleChipPad(label, tip string, on bool, pad float32) bool {
+	c := ui.Current()
 	t := c.Theme()
-	b := ui.Box(c.Key("chip-"+label)).Height(sz(22)).Padding(0, pad).Radius(rSmall).Center().Shrink(0).
+	b := ui.Box().Key("chip-"+label).Style(style.Height(sz(22)), style.Padding(0, pad), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 		Role(ui.RoleButton).Label(tip).Tooltip(tip).Checked(on)
-	bg, fg := ui.Transparent, t.TextMuted
+	bg, fg := style.Transparent, style.Palette.TextMuted
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	switch {
 	case on:
-		bg, fg = colors(t).tint, t.Accent
+		bg, fg = colors(t).tint, style.Palette.Accent
 	case b.Hovered():
-		bg, fg = t.SurfaceHover, t.Text
+		bg, fg = style.Palette.SurfaceHover, style.Palette.Text
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover))
-	b.Children(func() { ui.Text(c, label).FontSize(fsSmall).TextColor(fg) })
+	b.Children(func() { ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(fg)) })
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return b.Clicked()
 }
 
 // --- 打开的文件
 
 // docArea 画一格里打开的文件 d。文件树、检索和改动在右边的文件栏里。
-func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, scope ui.Element) {
-	t := c.Theme()
+func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) {
+	c := ui.Current()
 	d.ed.ReadOnly = !a.canEditDoc(d)
 	d.syncEditorFromLive()
 	if d.hist != nil {
-		a.historyDocView(c, w, v, d)
+		a.historyDocView(w, v, d)
 		return
 	}
 	if d.web != nil {
@@ -458,29 +486,31 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 			_ = a.mountWebView(w, d, false)
 		}
 		if d.web.view == nil && (d.web.url != "" || d.web.loading) {
-			a.docMessage(c, v, d, d.errText(L(c)))
+			a.docMessage(v, d, d.errText(L()))
 		} else {
-			a.webView(c, w, d)
+			a.webView(w, d)
 		}
 		return
 	}
 	if v.remote && d.comp != nil {
-		a.compareView(c, w, v, d)
+		a.compareView(w, v, d)
 		return
 	}
 	// diff 读的时候 diff 栏照样画，连按 F7 换文件时不闪
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d.kind == docLoading && d.diff == nil {
-		ui.Text(c, L(c).CommonLoading()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(16, 16)
+		ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(16, 16))
 		return
 	}
 	if d.comp != nil {
 		if d.kind == docCompare {
-			a.compareView(c, w, v, d)
+			a.compareView(w, v, d)
 		} else {
-			a.docMessage(c, v, d, d.errText(L(c)))
+			a.docMessage(v, d, d.errText(L()))
 		}
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d.diff != nil {
 		if v.remote && d.diff.worktreeBase != nil {
 			d.diff.drawn = true
@@ -488,46 +518,47 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 				a.loadTargetDiff(v, d)
 			}
 		}
-		a.diffBar(c, w, v, d)
+		a.diffBar(w, v, d)
 		if d.diff.compareErr != "" && d.diff.loaded {
-			ui.Text(c, d.diff.compareErr).FontSize(fsSmall).TextColor(t.Danger).Padding(6, 16)
+			ui.Text(d.diff.compareErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
 		}
 		switch d.kind {
 		case docLoading:
-			ui.Text(c, diffLoadingText(L(c), d.diff)).FontSize(fsSmall).TextColor(t.TextMuted).Padding(16, 16)
+			ui.Text(diffLoadingText(L(), d.diff)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(16, 16))
 		case docDiff:
-			a.diffView(c, v, d)
+			a.diffView(v, d)
 		case docImageDiff:
-			imageDiffView(c, d)
+			imageDiffView(d)
 		case docBinary:
-			a.docMessage(c, v, d, L(c).FilesBinaryNoDiff())
+			a.docMessage(v, d, L().FilesBinaryNoDiff())
 		case docTooLarge:
-			a.tooLargeDiffView(c, v, d)
+			a.tooLargeDiffView(v, d)
 		default:
-			a.docMessage(c, v, d, d.errText(L(c)))
+			a.docMessage(v, d, d.errText(L()))
 		}
-		diffHint(c, d.diff)
+		diffHint(d.diff)
 		return
 	}
-	a.docBar(c, w, v, d)
-	a.docBanner(c, d)
+	a.docBar(w, v, d)
+	a.docBanner(d)
+	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch d.kind {
 	case docText:
 		// Annotate 开着时在这个标签里显示逐行作者，关掉回到编辑器
 		if d.blame != nil {
-			a.blameView(c, w, v, d, scope)
+			a.blameView(w, v, d, scope)
 			return
 		}
 		if d.mdPreview() {
 			if !d.mdReadOnly && a.canEditDoc(d) {
-				a.markdownLiveView(c, w, d, scope)
+				a.markdownLiveView(w, d, scope)
 			} else {
-				a.markdownPreview(c, w, d, scope)
+				a.markdownPreview(w, d, scope)
 			}
 			return
 		}
 		if d.htmlPreview() {
-			a.htmlPreview(c, w, v, d)
+			a.htmlPreview(w, v, d)
 			return
 		}
 		d.ed.Font, d.ed.LineHeight, d.ed.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
@@ -535,11 +566,12 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 		d.ed.Bindings = a.editorBindings()
 		d.ed.OnChangeClick = func(i int, _ float32) { d.change = &changePop{index: i} }
 		// 界面语言在这一帧里取好：回调是按键时才调的，那时 c 已经不在构建里，取到的是英文
-		m := L(c)
+		m := L()
 		d.ed.OnDefinition = func(off int) { a.goToDefinition(m, w, v, d, off) }
 		d.ed.LinkAt = func(off int) (int, int) { return linkRange(d, off) }
 		// 包一层：改动卡片按行的位置浮在编辑器上面
-		ui.Box(c).Grow(1).Children(func() {
+		ui.Box().Style(style.Grow(1)).Children(func() {
+			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 			el := editor.View(c.Key("ed:"+d.path), &d.ed).Ref(&d.edRef).Fill()
 			// 分栏时只有焦点格自动拿焦点：别的格的编辑器一出现就拿走焦点，焦点格会跟着换过去
 			if a.docFocusPane {
@@ -549,36 +581,37 @@ func (a *app) docArea(c *ui.Context, w *workspace, v *filesView, d *fileDoc, sco
 				el.Focus()
 				d.focus = false
 			}
-			a.changePopup(c, w, v, d)
+			a.changePopup(w, v, d)
 			if v.def.running && v.def.doc == d {
-				fadeHint(c, "doc-hint", L(c).FilesFindingDefinition(v.def.word), time.Time{}, 12)
+				fadeHint("doc-hint", L().FilesFindingDefinition(v.def.word), time.Time{}, 12)
 			} else {
-				fadeHint(c, "doc-hint", d.hint, d.hintAt, 12)
+				fadeHint("doc-hint", d.hint, d.hintAt, 12)
 			}
 		})
 		d.shown++
 		if d.gotoLine > 0 {
 			// 编辑器第一帧还没有尺寸，跳行要等它排过版
 			if d.shown < 2 {
+				// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 				c.AnimationFrame()
 			} else {
 				gotoLine(d)
 			}
 		}
 	case docImage:
-		a.imageDocView(c, d)
+		a.imageDocView(d)
 	case docVideo:
-		a.videoDocView(c, d)
+		a.videoDocView(d)
 	case docBinary:
-		a.docMessage(c, v, d, L(c).FilesBinaryNoContent())
+		a.docMessage(v, d, L().FilesBinaryNoContent())
 	case docTooLarge:
 		if d.imgInfo.w > 0 {
-			a.docMessage(c, v, d, L(c).FilesImageTooLarge(d.imgInfo.w, d.imgInfo.h))
+			a.docMessage(v, d, L().FilesImageTooLarge(d.imgInfo.w, d.imgInfo.h))
 		} else {
-			a.docMessage(c, v, d, L(c).FilesTooLarge(files.MaxSize>>20))
+			a.docMessage(v, d, L().FilesTooLarge(files.MaxSize>>20))
 		}
 	case docError:
-		a.docMessage(c, v, d, d.errText(L(c)))
+		a.docMessage(v, d, d.errText(L()))
 	}
 }
 
@@ -599,15 +632,16 @@ func gotoLine(d *fileDoc) {
 	d.gotoLine, d.gotoSpan = 0, [2]int{}
 }
 
-func (a *app) filesEmpty(c *ui.Context) {
+func (a *app) filesEmpty() {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Column(c).Grow(1).Center().Gap(12).Children(func() {
-		tile(c, iconFile, 48, colors(t).tint, t.Accent)
-		titleText(c, L(c).FilesEmptyTitle(), fsTitle)
-		ui.Row(c).Gap(12).Children(func() {
-			shortcutHint(c, a.keyText("quickOpen"), L(c).FilesQuickOpenHint())
-			shortcutHint(c, a.keyText("searchFiles"), L(c).FilesSearchHint())
-			shortcutHint(c, a.keyText("filesPanel"), L(c).FilesPanelHint())
+	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
+		tile(iconFile, 48, colors(t).tint, style.Palette.Accent)
+		titleText(L().FilesEmptyTitle(), fsTitle)
+		ui.Row().Style(style.Gap(12)).Children(func() {
+			shortcutHint(a.keyText("quickOpen"), L().FilesQuickOpenHint())
+			shortcutHint(a.keyText("searchFiles"), L().FilesSearchHint())
+			shortcutHint(a.keyText("filesPanel"), L().FilesPanelHint())
 		})
 	})
 }
@@ -628,7 +662,7 @@ func docDetail(m locales.Messages, d *fileDoc, names map[string]int) string {
 }
 
 // docIcon 是文件标签的图标：分支比较用分支图标，网页用地球，其余（包括 diff）按文件类型。
-func docIcon(t *ui.Theme, d *fileDoc) (*ui.SVG, ui.Color) {
+func docIcon(t *ui.Theme, d *fileDoc) (*ui.SVG, style.Color) {
 	switch {
 	case d.comp != nil:
 		return iconBranch, t.TextMuted
@@ -639,55 +673,68 @@ func docIcon(t *ui.Theme, d *fileDoc) (*ui.SVG, ui.Color) {
 }
 
 // documentTabRow 是项目和技能的文件标签共用的外观；点击、拖动和关闭由各自的标签栏处理。
-func documentTabRow(c *ui.Context, label string, active bool) ui.Element {
-	row := ui.Row(c).Height(sz(28)).Padding(0, 4, 0, 8).Gap(6).Radius(rControl).Shrink(0).
-		AlignItems(ui.Center).Role(ui.RoleButton).Label(label)
-	bg := ui.Transparent
+func documentTabRow(label string, active bool) ui.Element {
+	c := ui.Current()
+	row := ui.Row().Style(style.Height(sz(28)), style.Padding(0, 4, 0, 8), style.Gap(6), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center)).Role(ui.RoleButton).Label(label)
+	bg := style.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	switch {
 	case active:
-		bg = c.Theme().SurfacePressed
+		bg = style.Palette.SurfacePressed
 	case row.Hovered():
 		bg = colors(c.Theme()).wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	return row.Background(row.AnimateColor("bg", bg, hover))
 }
 
-func (a *app) documentTab(c *ui.Context, d *fileDoc, detail, tip string, active bool) (ui.Element, bool) {
+func (a *app) documentTab(d *fileDoc, detail, tip string, active bool) (ui.Element, bool) {
+	c := ui.Current()
 	t := c.Theme()
-	row := documentTabRow(c, d.name(L(c)), active).Tooltip(tip)
+	row := documentTabRow(d.name(L()), active).Tooltip(tip)
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	hovered, closeClicked := row.Hovered(), false
 	modified := d.isModified()
 	row.Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.hist != nil {
-			agentTile(c, d.hist.currentSession().Agent, smallIcon())
+			agentTile(d.hist.currentSession().Agent, smallIcon())
 		} else {
 			svg, color := docIcon(t, d)
-			ui.Icon(c, svg).FontSize(smallIcon()).TextColor(color).Shrink(0)
+			// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(svg).Style(style.FontSize(smallIcon()), style.TextColor(color), style.NoShrink(true))
 		}
-		name := ui.Text(c, d.name(L(c))).FontSize(fsSmall).SingleLine().MaxWidth(180)
-		tabText(c, name, active)
+		name := ui.Text(d.name(L())).Style(style.FontSize(fsSmall), style.SingleLine(true), style.MaxWidth(180))
+		tabText(name, active)
 		if d.isPreview() {
+			// TODO(mygo 1.0): .Italic is an attribute now: put s.Italic(true) in the element's Style, given a signal or a function of the state
 			name.Italic()
 		}
 		if d.deleted {
+			// TODO(mygo 1.0): .Strikethrough is an attribute now: put s.Strikethrough(true) in the element's Style, given a signal or a function of the state
 			name.Strikethrough()
 		}
 		if detail != "" {
-			ui.Text(c, detail).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().MaxWidth(100)
+			ui.Text(detail).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MaxWidth(100))
 		}
 		// 未保存时显示圆点，指上去换成关闭按钮，和常见编辑器一样
-		btn := ui.Box(c.Key("close")).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).Role(ui.RoleButton).Label(L(c).FilesCloseFile()).Tooltip(a.withKey(L(c).CommonClose(), "closeTab"))
+		btn := ui.Box().Key("close").Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Role(ui.RoleButton).Label(L().FilesCloseFile()).Tooltip(a.withKey(L().CommonClose(), "closeTab"))
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if btn.Hovered() {
-			btn.Background(t.SurfacePressed)
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			btn.Background(style.Palette.SurfacePressed)
 		}
 		btn.Children(func() {
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case modified && !hovered:
-				dot(c, t.Accent)
+				dot(style.Palette.Accent)
 			case active || hovered:
-				ui.Icon(c, iconClose).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Icon(iconClose).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			}
 		})
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		if (active || hovered) && btn.Clicked() {
 			closeClicked = true
 		}
@@ -696,17 +743,18 @@ func (a *app) documentTab(c *ui.Context, d *fileDoc, detail, tip string, active 
 }
 
 // docTab 是第 i 格标签栏里的一个文件，样子和终端标签一样；active 是这格选中的，focused 表示这格是焦点格。
-func (a *app) docTab(c *ui.Context, w *workspace, v *filesView, d *fileDoc, detail string, i int, active, focused bool) {
+func (a *app) docTab(w *workspace, v *filesView, d *fileDoc, detail string, i int, active, focused bool) {
 	tip := shortPath(d.path)
 	if d.web != nil {
 		tip = d.web.url
 	} else if d.hist != nil {
 		tip = d.hist.tooltip()
 	}
-	row, closed := a.documentTab(c.Key(docKey(d)), d, detail, tip, active)
+	// TODO(mygo 1.0): documentTab no longer takes a context: give the key to the element it makes with .Key
+	row, closed := a.documentTab(d, detail, tip, active)
 	a.revealTab(row, i, docKey(d), active)
 	if active && focused && a.splitShown() {
-		tabMark(c, row)
+		tabMark(row)
 	}
 	if closed {
 		a.closeDoc(v, d)
@@ -718,8 +766,8 @@ func (a *app) docTab(c *ui.Context, w *workspace, v *filesView, d *fileDoc, deta
 	if row.MiddleClicked() {
 		a.closeDoc(v, d)
 	}
-	contextMenu(c, row, func(m *popMenu) { a.docTabMenu(c, m, v, d) })
-	a.reorderableTab(c, row, w, docKey(d), i)
+	contextMenu(row, func(m *popMenu) { a.docTabMenu(m, v, d) })
+	a.reorderableTab(row, w, docKey(d), i)
 	if row.Clicked() && !(active && focused) {
 		prev := a.currentKey(w)
 		if i == a.parkedPreviewCol(w) {
@@ -732,32 +780,33 @@ func (a *app) docTab(c *ui.Context, w *workspace, v *filesView, d *fileDoc, deta
 
 // docTabMenu 是文件标签的右键菜单（照 Orca）：关闭这个、其他的、右边的、全部文件，复制路径和在访达中显示。
 // 有未保存的文件时先问一次。
-func (a *app) docTabMenu(c *ui.Context, m *popMenu, v *filesView, d *fileDoc) {
+func (a *app) docTabMenu(m *popMenu, v *filesView, d *fileDoc) {
+	c := ui.Current()
 	i := slices.Index(v.docs, d)
 	if i < 0 {
 		return
 	}
-	if m.Item(L(c).CommonClose()).Keys(a.keyText("closeTab")).Chosen() {
+	if m.Item(L().CommonClose()).Keys(a.keyText("closeTab")).Chosen() {
 		a.closeDoc(v, d)
 	}
 	others := slices.Concat(v.docs[:i], v.docs[i+1:])
 	right := slices.Clone(v.docs[i+1:])
-	if m.Item(L(c).FilesCloseOthers()).Disabled(len(others) == 0).Chosen() {
+	if m.Item(L().FilesCloseOthers()).Disabled(len(others) == 0).Chosen() {
 		a.closeDocsKeeping(v, others, d)
 	}
-	if m.Item(L(c).FilesCloseRight()).Disabled(len(right) == 0).Chosen() {
+	if m.Item(L().FilesCloseRight()).Disabled(len(right) == 0).Chosen() {
 		a.closeDocsKeeping(v, right, d)
 	}
-	if m.Item(L(c).FilesCloseAll()).Chosen() {
+	if m.Item(L().FilesCloseAll()).Chosen() {
 		a.closeDocs(v, slices.Clone(v.docs))
 	}
 	if w := a.workspace(v.wsID); w != nil {
 		m.Separator()
-		a.columnMenu(L(c), m, w, docKey(d))
+		a.columnMenu(L(), m, w, docKey(d))
 	}
 	if d.hist != nil {
 		m.Separator()
-		if m.Item(L(c).HistoryOpenInPage()).Icon(iconHistory).Chosen() {
+		if m.Item(L().HistoryOpenInPage()).Icon(iconHistory).Chosen() {
 			a.openSessionInHistoryBoard(d.hist.currentSession(), d.hist.hitSeq)
 		}
 		return
@@ -766,151 +815,157 @@ func (a *app) docTabMenu(c *ui.Context, m *popMenu, v *filesView, d *fileDoc) {
 		return
 	}
 	m.Separator()
-	if m.Item(L(c).CommonCopyPath()).Chosen() {
+	if m.Item(L().CommonCopyPath()).Chosen() {
 		c.WriteClipboard(d.path)
 	}
 	// 别的工作区里的文件只给绝对路径：相对这里的 ../.. 路径贴给 agent 只会让它找错
-	if rel, ok := relInside(v.root, d.path); ok && m.Item(L(c).FilesCopyRelativePath()).Chosen() {
+	if rel, ok := relInside(v.root, d.path); ok && m.Item(L().FilesCopyRelativePath()).Chosen() {
 		c.WriteClipboard(rel)
 	}
-	if !a.remoteHost() && m.Item(L(c).CommonRevealInFinder()).Icon(iconFolder).Chosen() {
+	if !a.remoteHost() && m.Item(L().CommonRevealInFinder()).Icon(iconFolder).Chosen() {
 		mygo.Shell.ShowItemInFolder(d.path)
 	}
 }
 
 // docBar 是文件上方的一行：相对路径和操作。
-func (a *app) docBar(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
-	t := c.Theme()
+func (a *app) docBar(w *workspace, v *filesView, d *fileDoc) {
+	c := ui.Current()
 	rel := shortPath(d.path)
 	if v != nil && v.root != "" {
 		if r, err := filepath.Rel(v.root, d.path); err == nil && !strings.HasPrefix(r, "..") {
 			rel = r
 		}
 	}
-	ui.Row(c).Height(sz(30)).Shrink(0).Padding(0, 8, 0, 16).Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, rel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(1).Selectable()
+	ui.Row().Style(style.Height(sz(30)), style.NoShrink(true), style.Padding(0, 8, 0, 16), style.Gap(4), style.Align(style.Center)).Children(func() {
+		ui.Text(rel).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1)).Selectable()
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.readOnly {
-			ui.Text(c, L(c).FilesReadOnly()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(2, 6).Radius(rSmall).Background(t.Surface).Shrink(0).
-				Tooltip(L(c).FilesReadOnlyTip(files.ReadOnlySize >> 20))
+			ui.Text(L().FilesReadOnly()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Palette.Surface), style.NoShrink(true)).
+				Tooltip(L().FilesReadOnlyTip(files.ReadOnlySize >> 20))
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		if d.kind == docImage {
-			a.imageBar(c, d)
+			a.imageBar(d)
 		}
 		if d.kind == docVideo {
-			a.videoBar(c, v, d)
+			a.videoBar(v, d)
 		}
 		if d.kind == docText && hasPreview(d.path) {
 			if !a.remoteHost() && isHTML(d.path) {
 				starred := a.isLocalHTMLStarred(d.path)
-				tip := L(c).WebHistoryStar()
+				tip := L().WebHistoryStar()
 				if starred {
-					tip = L(c).WebHistoryUnstar()
+					tip = L().WebHistoryUnstar()
 				}
-				if starIconButton(c, "html-star", starred, tip) {
+				if starIconButton("html-star", starred, tip) {
 					a.toggleLocalHTMLStar(d.path, htmlDocTitle(d), w)
 				}
 			}
 			if isMarkdown(d.path) && a.canEditDoc(d) {
-				a.mdModeSwitch(c, d)
+				a.mdModeSwitch(d)
 			} else {
 				// HTML 与只读 Markdown 保留预览与源码两态切换
-				icon, label := iconEye, L(c).CommonPreview()
+				icon, label := iconEye, L().CommonPreview()
 				if d.preview {
-					icon, label = iconCode, L(c).FilesViewSource()
+					icon, label = iconCode, L().FilesViewSource()
 				}
-				if pressable(iconButtonSized(c, icon, label, compactBox(), smallIcon())).Clicked() {
+				// TODO(mygo 1.0): this handler changes d.preview, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(iconButtonSized(icon, label, compactBox(), smallIcon())).OnClick(func() {
 					d.preview = !d.preview
-				}
+				})
 			}
 		}
 		if d.kind == docText && a.canEditDoc(d) && d.blame == nil && isJSON(d.path) {
-			if pressable(iconButtonSized(c, iconBraces, a.withKey(L(c).FilesFormatJSON(), "formatJSON"), compactBox(), smallIcon())).Clicked() {
-				a.formatJSON(L(c), d)
-			}
+			pressable(iconButtonSized(iconBraces, a.withKey(L().FilesFormatJSON(), "formatJSON"), compactBox(), smallIcon())).OnClick(func() {
+				a.formatJSON(L(), d)
+			})
 		}
 		if d.kind == docText && a.canEditDoc(d) && d.needsSave() {
-			if pressable(iconButtonSized(c, iconSave, a.withKey(L(c).CommonSave(), "save"), compactBox(), smallIcon())).Disabled(d.save != nil && d.save.busy).Clicked() {
-				a.saveDoc(L(c), d, nil)
-			}
+			pressable(iconButtonSized(iconSave, a.withKey(L().CommonSave(), "save"), compactBox(), smallIcon())).Disabled(d.save != nil && d.save.busy).OnClick(func() {
+				a.saveDoc(L(), d, nil)
+			})
 		}
 		if g, rel := v.relIn(d.path); d.kind == docText && g != nil {
-			if pressable(iconButtonSized(c, iconHistory, L(c).FilesFileHistory(), compactBox(), smallIcon())).Clicked() {
+			pressable(iconButtonSized(iconHistory, L().FilesFileHistory(), compactBox(), smallIcon())).OnClick(func() {
 				a.openLogIn(w, g, "", rel)
-			}
+			})
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if d.blame != nil {
-				if v.remote && pressable(iconButtonSized(c, iconRefresh, L(c).CommonRefresh(), compactBox(), smallIcon())).Disabled(d.blame.loading).Clicked() {
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if v.remote && pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), compactBox(), smallIcon())).Disabled(d.blame.loading).Clicked() {
 					a.loadTargetBlame(v, d)
 				}
-				if pressable(textButton(c, L(c).FilesCloseAnnotate())).Clicked() {
+				pressable(textButton(L().FilesCloseAnnotate())).OnClick(func() {
 					d.closeBlame()
-				}
-			} else if pressable(iconButtonSized(c, iconBlame, L(c).FilesAnnotateTip(), compactBox(), smallIcon())).Clicked() {
-				a.openBlame(L(c), w, v, d.path)
+				})
+			} else if pressable(iconButtonSized(iconBlame, L().FilesAnnotateTip(), compactBox(), smallIcon())).Clicked() {
+				a.openBlame(L(), w, v, d.path)
 			}
 			if e := g.entry(d.path); e != nil && !e.Conflict && a.pathsControls() {
-				if pressable(iconButtonSized(c, iconRollback, L(c).FilesRollbackFile(), compactBox(), smallIcon())).Clicked() {
+				pressable(iconButtonSized(iconRollback, L().FilesRollbackFile(), compactBox(), smallIcon())).OnClick(func() {
 					a.rollbackDoc(v, d)
-				}
+				})
 			}
 		}
 		if revealable(v, d) {
-			if pressable(iconButtonSized(c, iconLocate, a.withKey(L(c).FilesRevealInTree(), "revealFile"), compactBox(), smallIcon())).Clicked() {
+			pressable(iconButtonSized(iconLocate, a.withKey(L().FilesRevealInTree(), "revealFile"), compactBox(), smallIcon())).OnClick(func() {
 				a.revealCurrent(w)
-			}
+			})
 		}
-		if !a.remoteHost() && pressable(iconButtonSized(c, iconFolder, L(c).CommonRevealInFinder(), compactBox(), smallIcon())).Clicked() {
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		if !a.remoteHost() && pressable(iconButtonSized(iconFolder, L().CommonRevealInFinder(), compactBox(), smallIcon())).Clicked() {
 			mygo.Shell.ShowItemInFolder(d.path)
 		}
-		if pressable(iconButtonSized(c, iconCopy, L(c).CommonCopyPath(), compactBox(), smallIcon())).Clicked() {
+		pressable(iconButtonSized(iconCopy, L().CommonCopyPath(), compactBox(), smallIcon())).OnClick(func() {
 			c.WriteClipboard(d.path)
-		}
+		})
 	})
 }
 
 // docBanner 说明文件和磁盘上的不一致：被别人改过、被删掉了。
-func (a *app) docBanner(c *ui.Context, d *fileDoc) {
+func (a *app) docBanner(d *fileDoc) {
 	var msg string
 	var actions func()
 	switch {
 	case d.conflict:
-		msg = L(c).FilesConflictBanner()
+		msg = L().FilesConflictBanner()
 		actions = func() {
-			if pressable(textButton(c, L(c).FilesKeepMine())).Clicked() {
+			// TODO(mygo 1.0): this handler changes d.conflict, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			pressable(textButton(L().FilesKeepMine())).OnClick(func() {
 				d.conflict = false
-			}
-			if pressable(accentButton(c, L(c).FilesUseDisk())).Clicked() {
+			})
+			pressable(accentButton(L().FilesUseDisk())).OnClick(func() {
 				a.reloadDoc(d)
-			}
+			})
 		}
 	case d.deleted:
-		msg = L(c).FilesDeletedBanner()
+		msg = L().FilesDeletedBanner()
 		if d.kind == docText && a.canEditDoc(d) {
-			msg = L(c).FilesDeletedBannerSave()
+			msg = L().FilesDeletedBannerSave()
 		}
 	default:
 		return
 	}
-	t := c.Theme()
-	ui.Row(c).Shrink(0).Margin(0, 12, 8, 12).Padding(8, 8, 8, 12).Gap(8).Radius(rControl).Background(t.Surface).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, msg).FontSize(fsSmall).LineHeight(1.4).Grow(1).Shrink(1)
+
+	ui.Row().Style(style.NoShrink(true), style.Margin(0, 12, 8, 12), style.Padding(8, 8, 8, 12), style.Gap(8), style.Radius(rControl), style.Background(style.Palette.Surface), style.Align(style.Center)).Children(func() {
+		ui.Text(msg).Style(style.FontSize(fsSmall), style.LineHeight(1.4), style.Grow(1), style.Shrink(1))
 		if actions != nil {
 			actions()
 		}
 	})
 }
 
-func (a *app) docMessage(c *ui.Context, v *filesView, d *fileDoc, msg string) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Center().Gap(12).Children(func() {
-		ui.Text(c, msg).FontSize(fsBody).TextColor(t.TextMuted)
+func (a *app) docMessage(v *filesView, d *fileDoc, msg string) {
+	ui.Column().Style(style.Grow(1), style.AlignSelf(style.Stretch), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
+		ui.Text(msg).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 		// diff、日志这些不是磁盘上的文件（路径是 diff:…、log:…），没有可打开的
 		if filepath.IsAbs(d.path) && (d.kind != docError || !d.deleted) {
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if a.remoteHost() {
-				if pressable(textButton(c, L(c).FilesOpenCopy())).Disabled(v == nil || v.transfer != nil).Clicked() {
-					a.chooseDownload(L(c), v, d.path, true)
-				}
-			} else if pressable(textButton(c, L(c).FilesOpenWithDefaultApp())).Clicked() {
+				pressable(textButton(L().FilesOpenCopy())).Disabled(v == nil || v.transfer != nil).OnClick(func() {
+					a.chooseDownload(L(), v, d.path, true)
+				})
+			} else if pressable(textButton(L().FilesOpenWithDefaultApp())).Clicked() {
 				mygo.Shell.OpenPath(d.path)
 			}
 		}
@@ -928,10 +983,11 @@ func (d *fileDoc) mdPreview() bool {
 }
 
 // mdModeSwitch 画 Markdown 文件顶栏的三态分段切换：源码 / 预览 / 实时编辑。
-func (a *app) mdModeSwitch(c *ui.Context, d *fileDoc) {
+func (a *app) mdModeSwitch(d *fileDoc) {
+	c := ui.Current()
 	t := c.Theme()
 	p := colors(t)
-	m := L(c)
+	m := L()
 	items := [3]struct {
 		key    string
 		icon   *ui.SVG
@@ -943,22 +999,27 @@ func (a *app) mdModeSwitch(c *ui.Context, d *fileDoc) {
 		{"prev", iconEye, m.CommonPreview(), d.preview && d.mdReadOnly, func() { d.preview, d.mdReadOnly = true, true }},
 		{"live", iconPencil, m.FilesLiveEdit(), d.preview && !d.mdReadOnly, func() { d.preview, d.mdReadOnly = true, false }},
 	}
-	ui.Row(c.Key("md-mode")).Padding(2).Gap(2).Radius(rControl).Background(p.fill).AlignItems(ui.Center).Shrink(0).Children(func() {
+	// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("md-mode").Style(style.Padding(2), style.Gap(2), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, it := range items {
-			btn := ui.Box(c.Key(it.key)).Size(miniBox(), miniBox()).Radius(rRow).Center().Shrink(0).
+			btn := ui.Box().Key(it.key).Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 				Role(ui.RoleButton).Label(it.label).Tooltip(it.label).Checked(it.active)
-			bg, fg := ui.Transparent, t.TextMuted
+			bg, fg := style.Transparent, style.Palette.TextMuted
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			switch {
 			case it.active:
-				bg, fg = p.tint, t.Accent
+				bg, fg = p.tint, style.Palette.Accent
 			case btn.Hovered():
-				bg, fg = p.wash, t.Text
+				bg, fg = p.wash, style.Palette.Text
 			}
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 			btn.Background(btn.AnimateColor("bg", bg, hover))
-			btn.Children(func() { ui.Icon(c, it.icon).FontSize(smallIcon()).TextColor(fg) })
-			if btn.Clicked() {
+			btn.Children(func() { ui.Icon(it.icon).Style(style.FontSize(smallIcon()), style.TextColor(fg)) })
+			btn.OnClick(func() {
 				it.apply()
-			}
+			})
 		}
 	})
 }
@@ -989,34 +1050,35 @@ func isMarkdown(path string) bool {
 
 // markdownPreview 用历史页的 Markdown 渲染显示文档，只在内容变了之后重新解析。
 // 版心随字号等比放宽，放大后一行的字数不变。
-func (a *app) markdownPreview(c *ui.Context, w *workspace, d *fileDoc, scope ui.Element) {
-	m := L(c)
+func (a *app) markdownPreview(w *workspace, d *fileDoc, scope ui.Element) {
+	m := L()
 	wsPath := ""
 	if w != nil {
 		wsPath = w.Path
 	}
-	a.markdownFileView(c, d, scope, mdView{
+	a.markdownFileView(d, scope, mdView{
 		imgs: a.docImages(d, wsPath),
 		wiki: func(target string) { a.openWiki(m, w, d.path, target) },
 	})
 }
 
-func (a *app) markdownFileView(c *ui.Context, d *fileDoc, scope ui.Element, view mdView) {
+func (a *app) markdownFileView(d *fileDoc, scope ui.Element, view mdView) {
 	if v := d.ed.Buffer.Version(); d.md == nil || v != d.mdVer {
 		d.md, d.mdVer = parseMarkdownDoc(d.ed.Buffer.String()), v
 	}
 	f := &d.find
-	f.shortcuts(c, a, scope)
+	f.shortcuts(a, scope)
 	view.find, view.size = f, a.mdSize()
-	ui.Box(c).Grow(1).Children(func() {
+	ui.Box().Style(style.Grow(1)).Children(func() {
 		f.begin()
-		ui.Scroll(c.Key("md:" + d.path)).Fill().TrackScroll(&d.mdScroll).Children(func() {
-			ui.Row(c).Padding(20, 24, 32, 24).Justify(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).MaxWidth(820 * view.size / defaultEditorFontSize).Selectable().Children(func() { view.page(c, d.md) })
+		ui.ScrollView().Key("md:"+d.path).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&d.mdScroll).Children(func() {
+			ui.Row().Style(style.Padding(20, 24, 32, 24), style.Justify(style.Center)).Children(func() {
+				// TODO(mygo 1.0): .MaxWidth(820 * view.size / defaultEditorFontSize) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MaxWidth(820*view.size/defaultEditorFontSize)).Selectable().Children(func() { view.page(d.md) })
 			})
 		})
 		f.end()
-		f.bar(c, a, scope)
+		f.bar(a, scope)
 	})
 }
 
@@ -1047,11 +1109,13 @@ func (a *app) openWiki(m locales.Messages, w *workspace, from, target string) {
 // --- 快速打开
 
 // quickRow 是快速打开的一条结果：文件名在前，目录在后，命中的字母铺底色。返回是否被点了。
-func quickRow(c *ui.Context, m files.Match, selected, reveal bool) bool {
+func quickRow(m files.Match, selected, reveal bool) bool {
+	c := ui.Current()
 	t := c.Theme()
-	row := ui.Row(c.Key(m.Path)).Height(sz(30)).Margin(2, 0, 0, 0).Padding(0, 12).Gap(8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.Path)
-	selectedBg(c, row, selected)
+	row := ui.Row().Key(m.Path).Style(style.Height(sz(30)), style.Margin(2, 0, 0, 0), style.Padding(0, 12), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(m.Path)
+	selectedBg(row, selected)
 	if selected && reveal {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		row.ScrollIntoView()
 	}
 	base := strings.LastIndexByte(m.Path, filepath.Separator) + 1
@@ -1065,13 +1129,14 @@ func quickRow(c *ui.Context, m files.Match, selected, reveal bool) bool {
 	}
 	mark := colors(t).mark
 	row.Children(func() {
-		fileGlyph(c, m.Path, fsBody)
-		ui.RichText(c, markSpans(m.Path[base:], nameMarks, ui.Span{Size: fsBody}, mark)...).SingleLine().Shrink(0)
+		fileGlyph(m.Path, fsBody)
+		ui.Spans(markSpans(m.Path[base:], nameMarks, ui.Span{Style: style.FontSize(fsBody)}, mark)).Style(style.SingleLine(true), style.NoShrink(true))
 		if base > 0 {
 			dir := m.Path[:base-1]
-			ui.RichText(c, markSpans(dir, clampMarks(dirMarks, len(dir)), ui.Span{Size: fsSmall, Font: monoFont, Color: t.TextMuted}, mark)...).SingleLine().Shrink(1)
+			ui.Spans(markSpans(dir, clampMarks(dirMarks, len(dir)), ui.Span{Style: style.Of(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))}, mark)).Style(style.SingleLine(true), style.Shrink(1))
 		}
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return row.Clicked()
 }
 

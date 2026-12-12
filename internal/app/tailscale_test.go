@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"posse/internal/rpc"
 	"posse/internal/tslink"
 )
@@ -39,7 +37,7 @@ func TestTailscaleCardRetriesAndOldDaemon(t *testing.T) {
 		},
 	})
 	a := &app{c: c}
-	tt := newTester(func(c *ui.Context) { a.mobileTailscaleCard(c) }, 720, 480)
+	tt := newTester(func() { a.mobileTailscaleCard() }, 720, 480)
 	a.loadTailscale()
 	ts := &a.mobile.tailscale
 	waitUntil(t, a, func() bool { return !ts.loading }, "initial tailscale.status did not finish")
@@ -700,7 +698,7 @@ func TestTailscaleLoadBlockedDuringBusyAndOldDowngradeAfterLoaded(t *testing.T) 
 		t.Fatalf("expected old=true loaded=false after CodeUnknown, got old=%v loaded=%v", a.mobile.tailscale.old, a.mobile.tailscale.loaded)
 	}
 
-	tt := newTester(func(c *ui.Context) { a.mobileTailscaleCard(c) }, 720, 480)
+	tt := newTester(func() { a.mobileTailscaleCard() }, 720, 480)
 	a.mobile.tailscale.loadedAt = time.Now().Add(-time.Hour)
 	tt.Frame()
 	if statusCalls.Load() != 1 {

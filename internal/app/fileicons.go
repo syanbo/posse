@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -227,7 +228,7 @@ var kindByDirExt = map[string]fileKind{
 }
 
 // dirIcon 是目录 name 的图标和颜色：Xcode 的包目录有自己的图标，其余是强调色的文件夹。
-func dirIcon(t *ui.Theme, name string) (*ui.SVG, ui.Color) {
+func dirIcon(t *ui.Theme, name string) (*ui.SVG, s.Color) {
 	// Git 列表的目录行是并起来的路径（vendor/.bundle），按最后一段认
 	name = filepath.Base(name)
 	ext := filepath.Ext(name)
@@ -240,7 +241,7 @@ func dirIcon(t *ui.Theme, name string) (*ui.SVG, ui.Color) {
 }
 
 // fileIcon 是 name 这类文件的图标和颜色。
-func fileIcon(t *ui.Theme, name string) (*ui.SVG, ui.Color) {
+func fileIcon(t *ui.Theme, name string) (*ui.SVG, s.Color) {
 	k := fileKinds[kindOf(name)]
 	if k.color < 0 {
 		return k.icon, t.TextMuted
@@ -249,26 +250,32 @@ func fileIcon(t *ui.Theme, name string) (*ui.SVG, ui.Color) {
 }
 
 // dirGlyph 画目录 name 的图标。
-func dirGlyph(c *ui.Context, name string, size float32) ui.Element {
+func dirGlyph(name string, size float32) ui.Element {
+	c := ui.Current()
 	svg, color := dirIcon(c.Theme(), name)
-	return ui.Icon(c, svg).FontSize(size).TextColor(color).Shrink(0)
+	// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	return ui.Icon(svg).Style(s.FontSize(size), s.TextColor(color), s.NoShrink(true))
 }
 
 // changeGlyph 是 Git 文件列表里一项的图标：目录（子模块、嵌套仓库）画目录图标，删除的和文件名一样变灰。
-func changeGlyph(c *ui.Context, name string, dir, deleted bool) {
+func changeGlyph(name string, dir, deleted bool) {
+	c := ui.Current()
 	t := c.Theme()
 	svg, color := fileIcon(t, name)
 	if dir {
 		svg, color = dirIcon(t, name)
 	}
 	if deleted {
-		color = t.TextMuted
+		color = s.Palette.TextMuted
 	}
-	ui.Icon(c, svg).FontSize(iconSize).TextColor(color).Shrink(0)
+	// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Icon(svg).Style(s.FontSize(iconSize), s.TextColor(color), s.NoShrink(true))
 }
 
 // fileGlyph 画 name 这类文件的图标，颜色由类型定。
-func fileGlyph(c *ui.Context, name string, size float32) ui.Element {
+func fileGlyph(name string, size float32) ui.Element {
+	c := ui.Current()
 	svg, color := fileIcon(c.Theme(), name)
-	return ui.Icon(c, svg).FontSize(size).TextColor(color).Shrink(0)
+	// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	return ui.Icon(svg).Style(s.FontSize(size), s.TextColor(color), s.NoShrink(true))
 }

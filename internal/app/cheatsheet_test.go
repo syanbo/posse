@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"posse/internal/cheatsheet"
 	"posse/internal/rpc"
 )
@@ -40,7 +38,7 @@ func TestRemoteCheatsheetNeverReadsLocalSkills(t *testing.T) {
 				return cheatsheet.TerminalInfo{Skills: []cheatsheet.Skill{{Name: "target-only"}}}, nil
 			}
 			f.mu.Unlock()
-			tt := newTester(func(c *ui.Context) { a.pollCheat(c, &cur) }, 320, 320)
+			tt := newTester(func() { a.pollCheat(&cur) }, 320, 320)
 			tt.Frame()
 			for deadline := time.Now().Add(2 * time.Second); !a.cheat.loaded && time.Now().Before(deadline); {
 				a.runPending()

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/argon2"
 
@@ -294,6 +295,7 @@ func (a *app) ssSetDrawWhenOccluded(on bool) {
 		a.screenSaver.drawWhenOccludedFn(want)
 		return
 	}
+	// TODO(mygo 1.0): ui.DrawWhenOccluded is not in 1.0: see docs/ui/migration.md
 	ui.DrawWhenOccluded = want
 	if on {
 		a.windowOwner().invalidateAllWindows()
@@ -975,6 +977,7 @@ func (a *app) stopScreenSaver() {
 	owner.restoreAuxWindowsForScreenSaver(false)
 	owner.ssSyncMenu()
 	if owner.win != nil {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		owner.win.Invalidate()
 	}
 }
@@ -1066,6 +1069,7 @@ func (a *app) openScreenSaverWindows(displays []screenSaverDisplay) {
 		if s.unlock == screenSaverUnlockPassword {
 			s.focusInput = true
 		}
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		panel.Invalidate()
 	})
 	panel.OnBlur(func() {
@@ -1142,6 +1146,7 @@ func (a *app) wakeScreenSaver(focus bool) {
 		}
 	}
 	if s.panel != nil {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		s.panel.Invalidate()
 	}
 }
@@ -1229,6 +1234,7 @@ func (a *app) advanceScreenSaverClock() {
 	s.clockDriftStep = (s.clockDriftStep + 1) % len(screenSaverClockDrifts)
 	owner.repositionScreenSaverPanel()
 	if s.panel != nil {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		s.panel.Invalidate()
 	}
 }
@@ -1433,6 +1439,7 @@ func (a *app) applyScreenSaverPanelMode() {
 		s.panelFocused = false
 		if s.style == screenSaverStyleClock {
 			s.panel.ShowInactive()
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			s.panel.Invalidate()
 		}
 		return
@@ -1749,8 +1756,10 @@ func (a *app) screenSaverShortcutLabel() string {
 }
 
 // pressedScreenSaverKey 在屏保浮窗内独立检测屏保快捷键，不受主窗口快捷键录制态影响。
-func (a *app) pressedScreenSaverKey(c *ui.Context) bool {
+func (a *app) pressedScreenSaverKey() bool {
+	c := ui.Current()
 	for _, kc := range a.windowOwner().keysFor("screenSaver") {
+		// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
 		if kc.thenKey == 0 && c.Shortcut(kc.mods, kc.key) {
 			return true
 		}
@@ -2012,7 +2021,8 @@ func dotClockCellLight(prev []float32, lit []bool, idx int, p float32) float32 {
 }
 
 // paintDotClock 绘制 Dots Engine 风格点阵时钟：外圈暗底网格 + 柔和微光方形点阵，秒变化时平滑过渡且尺寸固定防抖动。
-func (a *app) paintDotClock(c *ui.Context, timeText string) {
+func (a *app) paintDotClock(timeText string) {
+	c := ui.Current()
 	s := &a.windowOwner().screenSaver
 	still := c.Preferences().ReduceMotion
 	now := c.Now()
@@ -2059,15 +2069,15 @@ func (a *app) paintDotClock(c *ui.Context, timeText string) {
 	w := float32(cols-1)*pitch + dot
 	h := float32(rows-1)*pitch + dot
 
-	ui.Column(c.Key("ss-clock-wrap")).AlignItems(ui.Center).Gap(4).Children(func() {
+	ui.Column().Key("ss-clock-wrap").Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(4)).Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if period != "" {
-			ui.Text(c.Key("ss-clock-period"), period).
-				FontSize(fsSmall).
-				TextColor(screenSaverHintFg).
-				SingleLine()
+			ui.Text(period).Key("ss-clock-period").
+				Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(screenSaverHintFg), mygostyle.SingleLine(true))
 		}
-		ui.Box(c.Key("ss-clock")).
-			Size(w, h).Shrink(0).
+		// TODO(mygo 1.0): .Size(w) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Key("ss-clock").
+			Style(mygostyle.Width(w), mygostyle.Height(h), mygostyle.NoShrink(true)).
 			Label(timeText).
 			Draw(func(p *ui.Painter, r ui.Rect) {
 				frameNow := p.Now()
@@ -2077,7 +2087,7 @@ func (a *app) paintDotClock(c *ui.Context, timeText string) {
 				prog, animating := dotClockMorphProgress(morphStart, frameNow, still)
 				if animating {
 					rem := dotClockMorphDuration - max(frameNow.Sub(morphStart), 0)
-					p.After(min(dotClockMorphFrame, max(rem, time.Millisecond)))
+					p.RepaintAfter(min(dotClockMorphFrame, max(rem, time.Millisecond)))
 				}
 				for row := range rows {
 					y := r.Y + float32(row)*pitch
@@ -2097,25 +2107,24 @@ func (a *app) paintDotClock(c *ui.Context, timeText string) {
 }
 
 // buildScreenSaverPanel 绘制全局唯一的屏保交互浮窗：锁定深色主题、纯黑底、点阵时钟与固定槽位防抖动交互区。
-func (a *app) buildScreenSaverPanel(c *ui.Context) {
+func (a *app) buildScreenSaverPanel() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	s := &owner.screenSaver
 	c.SetTheme(posseTheme(true))
-	m := L(c)
+	m := L()
 	now := owner.ssNow()
 
-	root := ui.Column(c.Key("screensaver-panel")).
-		Grow(1).Shrink(1).
-		Background(black).
-		AlignItems(ui.Center).Justify(ui.Center).
-		Gap(screenSaverSlotGap()).Padding(20)
+	root := ui.Column().Key("screensaver-panel").
+		Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.Background(black), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Gap(screenSaverSlotGap()), mygostyle.Padding(20))
 
 	if !s.active {
 		return
 	}
 
 	// 窗口内快捷键统一经 handleScreenSaverHotkey 共享 300ms 防抖；清空绑定时快捷键模式支持 Esc 兜底。
-	if owner.pressedScreenSaverKey(c) {
+	// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
+	if owner.pressedScreenSaverKey() {
 		owner.handleScreenSaverHotkey()
 		if !s.active {
 			return
@@ -2128,12 +2137,13 @@ func (a *app) buildScreenSaverPanel(c *ui.Context) {
 		}
 	}
 
-	if root.Clicked() {
+	root.OnClick(func() {
 		owner.wakeScreenSaver(true)
-	}
+	})
 
 	awake := now.Before(s.wakeUntil)
 	if awake {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(s.wakeUntil.Sub(now))
 	} else {
 		if s.input != "" || s.inputErr != "" {
@@ -2161,123 +2171,123 @@ func (a *app) buildScreenSaverPanel(c *ui.Context) {
 			s.lastClockMinute = curMin
 		}
 		nextSec := now.Truncate(time.Second).Add(time.Second)
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(max(nextSec.Sub(now), 50*time.Millisecond))
 	}
 
 	// 固定上下双槽高度，确保唤醒、切换焦点、输入密码与报错时时钟及输入框像素坐标全程不抖动。
 	root.Children(func() {
-		ui.Column(c.Key("ss-top-slot")).
-			Height(screenSaverTopSlotHeight()).Shrink(0).
-			AlignItems(ui.Center).Justify(ui.End).
+		ui.Column().Key("ss-top-slot").
+			Style(mygostyle.Height(screenSaverTopSlotHeight()), mygostyle.NoShrink(true), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.End)).
 			Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if s.style == screenSaverStyleClock {
-					owner.paintDotClock(c, m.AppTimeSeconds(now))
+					owner.paintDotClock(m.AppTimeSeconds(now))
 				} else if awake {
-					ui.Icon(c.Key("ss-lock-icon"), iconLock).FontSize(screenSaverLockIcon()).TextColor(screenSaverHintFg).Margin(0, 0, 8, 0)
+					ui.Icon(iconLock).Key("ss-lock-icon").Style(mygostyle.FontSize(screenSaverLockIcon()), mygostyle.TextColor(screenSaverHintFg), mygostyle.Margin(0, 0, 8, 0))
 				}
 			})
 
-		ui.Column(c.Key("ss-action-slot")).
-			Height(screenSaverActionSlotHeight()).Shrink(0).
-			AlignItems(ui.Center).Justify(ui.Start).
+		ui.Column().Key("ss-action-slot").
+			Style(mygostyle.Height(screenSaverActionSlotHeight()), mygostyle.NoShrink(true), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Start)).
 			Children(func() {
 				if !awake {
 					return
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if s.unlock == screenSaverUnlockShortcut {
-					ui.Column(c.Key("ss-shortcut-box")).AlignItems(ui.Center).Gap(12).Children(func() {
+					ui.Column().Key("ss-shortcut-box").Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(12)).Children(func() {
 						// 快捷键模式下提供极简暗色胶囊本地解锁按钮：若外部软件静默截走 Carbon 全局热键仍可可靠退出。
 						btnH := sz(30)
-						btn := ui.ButtonBase(c.Key("ss-local-unlock")).
-							Height(btnH).Padding(0, 20).Radius(full(btnH)).
-							Border(hairline, screenSaverPillBorder).
+						btn := ui.ButtonBase().Key("ss-local-unlock").
+							Style(mygostyle.Height(btnH), mygostyle.Padding(0, 20), mygostyle.Radius(full(btnH)), mygostyle.BorderWidth(hairline), mygostyle.BorderColor(screenSaverPillBorder)).
 							Label(m.ScreenSaverUnlockAction())
 						bg := screenSaverPillBg
+						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 						if btn.Hovered() {
 							bg = screenSaverPillHoverBg
 						}
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+						// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 						btn.Background(btn.AnimateColor("bg", bg, hover))
 						btn.Children(func() {
-							ui.Text(c, m.ScreenSaverUnlockAction()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(screenSaverClockFg).SingleLine()
+							ui.Text(m.ScreenSaverUnlockAction()).Style(mygostyle.FontSize(fsSmall), mygostyle.FontWeight(mygostyle.Weight(fwMedium)), mygostyle.TextColor(screenSaverClockFg), mygostyle.SingleLine(true))
 						})
-						if btn.Clicked() {
+						btn.OnClick(func() {
 							owner.stopScreenSaver()
-						}
-						ui.Text(c.Key("ss-shortcut-hint"), m.ScreenSaverUnlockHint(owner.screenSaverShortcutLabel())).
-							FontSize(fsSmall).
-							TextColor(screenSaverHintFg).
-							SingleLine()
+						})
+						ui.Text(m.ScreenSaverUnlockHint(owner.screenSaverShortcutLabel())).Key("ss-shortcut-hint").
+							Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(screenSaverHintFg), mygostyle.SingleLine(true))
 					})
 					return
 				}
 
 				// 密码解锁模式：仅在浮窗持有键盘焦点且应用活跃时渲染输入框，降低失焦盲打把密码输入到底层应用的风险。
 				hasFocus := s.panelFocused && owner.ssAppActive()
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if !hasFocus {
-					ui.Row(c.Key("ss-focus-box")).
-						Height(screenSaverPillHeight()).
-						AlignItems(ui.Center).Justify(ui.Center).
+					ui.Row().Key("ss-focus-box").
+						Style(mygostyle.Height(screenSaverPillHeight()), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center)).
 						Children(func() {
 							hint := m.ScreenSaverUnlockClickOnlyHint()
 							if keys := owner.keyText("screenSaver"); keys != "" {
 								hint = m.ScreenSaverUnlockClickHint(keys)
 							}
-							ui.Text(c.Key("ss-focus-hint"), hint).
-								FontSize(fsSmall).
-								TextColor(screenSaverHintFg).
-								SingleLine()
+							ui.Text(hint).Key("ss-focus-hint").
+								Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(screenSaverHintFg), mygostyle.SingleLine(true))
 						})
 					return
 				}
 
 				// 无外层套框的单层胶囊密码槽（对标 macOS 锁屏），右下内置圆形提交箭头按钮，底部预留固定行高错误位避免抖动。
-				ui.Column(c.Key("ss-password-area")).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Column().Key("ss-password-area").Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 					pillH := screenSaverPillHeight()
-					pill := ui.Row(c.Key("ss-password-pill")).
-						Width(screenSaverInputWidth()).Height(pillH).
-						Padding(0, 6, 0, 16).Gap(6).
-						Radius(full(pillH)).
-						Background(screenSaverPillBg).
-						AlignItems(ui.Center)
+					pill := ui.Row().Key("ss-password-pill").
+						Style(mygostyle.Width(screenSaverInputWidth()), mygostyle.Height(pillH), mygostyle.Padding(0, 6, 0, 16), mygostyle.Gap(6), mygostyle.Radius(full(pillH)), mygostyle.Background(screenSaverPillBg), mygostyle.Align(mygostyle.Center))
 					var in ui.Element
 					pill.Children(func() {
-						in = ui.TextInputBase(c.Key("ss-password-input"), &s.input).
+						// TODO(mygo 1.0): ui.TextInputBase takes a signal in 1.0, not a pointer: keep s.input in a *ui.Signal and pass it
+						// TODO(mygo 1.0): InputMethod is gone: el.TextInputClient(client), or el.TextClient(tc)
+						in = ui.TextInputBase(&s.input).
 							Placeholder(m.ScreenSaverPasswordPlaceholder()).
+							Password(true).Key("ss-password-input").
 							Label(m.ScreenSaverPasswordPlaceholder()).
-							FontSize(fsBody).
-							Password().InputMethod(false).
-							Grow(1).Shrink(1).MinWidth(0)
+							Style(mygostyle.FontSize(fsBody), mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0)).InputMethod(false)
+
 						if s.focusInput {
+							// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 							in.Focus()
 							s.focusInput = false
 						}
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 						if in.Changed() {
 							s.inputErr = ""
 							s.wakeUntil = owner.ssNow().Add(screenSaverWakePassword)
 						}
-						if in.Submitted() {
+						in.OnSubmit(func() {
 							owner.submitScreenSaverPassword(m)
-						}
+						})
 
 						// 右侧提交按钮：空输入时为透明底弱箭头，有输入时亮起为柔和银白圆钮。
 						box := screenSaverSubmitBox()
 						ready := s.input != ""
-						sub := ui.ButtonBase(c.Key("ss-password-submit")).
-							Size(box, box).Shrink(0).
-							Radius(full(box)).
-							AlignItems(ui.Center).Justify(ui.Center).
+						sub := ui.ButtonBase().Key("ss-password-submit").
+							Style(mygostyle.Width(box), mygostyle.Height(box), mygostyle.NoShrink(true), mygostyle.Radius(full(box)), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center)).
 							Label(m.ScreenSaverUnlockAction())
-						subBg, subFg := ui.Transparent, screenSaverHintFg
+						subBg, subFg := mygostyle.Transparent, screenSaverHintFg
 						if ready {
 							subBg, subFg = screenSaverSubmitReadyBg, black
+							// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 							if sub.Hovered() {
 								subBg = screenSaverSubmitHoverBg
 							}
 						}
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 						sub.Background(subBg)
 						sub.Children(func() {
-							ui.Icon(c, iconArrowRight).FontSize(fsSmall).TextColor(subFg)
+							ui.Icon(iconArrowRight).Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(subFg))
 						})
+						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 						if ready && sub.Clicked() {
 							owner.submitScreenSaverPassword(m)
 						}
@@ -2289,14 +2299,14 @@ func (a *app) buildScreenSaverPanel(c *ui.Context) {
 					case in.Focused():
 						border = screenSaverPillFocusBorder
 					}
+					// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
 					pill.Border(hairline, border)
 
-					ui.Row(c.Key("ss-password-status")).Height(screenSaverHintHeight()).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Row().Key("ss-password-status").Style(mygostyle.Height(screenSaverHintHeight()), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center)).Children(func() {
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 						if s.inputErr != "" {
-							ui.Text(c.Key("ss-password-err"), s.inputErr).
-								FontSize(fsSmall).
-								TextColor(screenSaverErrFg).
-								SingleLine()
+							ui.Text(s.inputErr).Key("ss-password-err").
+								Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(screenSaverErrFg), mygostyle.SingleLine(true))
 						}
 					})
 				})
@@ -2316,25 +2326,33 @@ func screenSaverAutoNote(m locales.Messages, mode string) string {
 }
 
 // screenSaverControls 渲染隐私屏保分组配置行（远程控制联动 / 空闲自动开启与画面 / 本机操作），供设置窗口与测试共用。
-func (a *app) screenSaverControls(c *ui.Context) {
+func (a *app) screenSaverControls() {
 	owner := a.windowOwner()
-	t := c.Theme()
-	m := L(c)
+
+	m := L()
 	s := &owner.screenSaver
 
 	// 第一组：远程控制联动
 	remoteShield := owner.screenSaverRemoteUnlock()
-	settingsFormRow(c, m.ScreenSaverRemoteUnlock(), m.ScreenSaverRemoteUnlockNote(), func() {
-		if ui.Switch(c.Key("ss-remote-unlock"), &remoteShield).Label(m.ScreenSaverRemoteUnlock()).Changed() {
+	settingsFormRow(m.ScreenSaverRemoteUnlock(), m.ScreenSaverRemoteUnlockNote(), func() {
+		// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep remoteShield in a *ui.Signal and pass it
+		// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if ui.Switch(&remoteShield).Key("ss-remote-unlock").Label(m.ScreenSaverRemoteUnlock()).Changed() {
 			owner.state.ScreenSaverRemoteUnlockOff = !remoteShield
 			owner.saveState()
 		}
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if remoteShield {
-		settingsDivider(c)
+		settingsDivider()
 		relock := owner.state.ScreenSaverRelockOnDisconnect
-		settingsFormRow(c, m.ScreenSaverRelockOnDisconnect(), m.ScreenSaverRelockOnDisconnectNote(), func() {
-			if ui.Switch(c.Key("ss-relock-disconnect"), &relock).Label(m.ScreenSaverRelockOnDisconnect()).Changed() {
+		settingsFormRow(m.ScreenSaverRelockOnDisconnect(), m.ScreenSaverRelockOnDisconnectNote(), func() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep relock in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			if ui.Switch(&relock).Key("ss-relock-disconnect").Label(m.ScreenSaverRelockOnDisconnect()).Changed() {
 				owner.state.ScreenSaverRelockOnDisconnect = relock
 				owner.saveState()
 			}
@@ -2342,12 +2360,13 @@ func (a *app) screenSaverControls(c *ui.Context) {
 	}
 
 	// 第二组：空闲自动开启与画面
-	settingsDivider(c)
+	settingsDivider()
 	autoModes := []string{screenSaverAutoOff, screenSaverAutoDisplay, screenSaverAutoAlways}
 	curAuto := owner.screenSaverAuto()
-	settingsFormRow(c, m.ScreenSaverAuto(), screenSaverAutoNote(m, curAuto), func() {
+	settingsFormRow(m.ScreenSaverAuto(), screenSaverAutoNote(m, curAuto), func() {
 		sel := max(slices.Index(autoModes, curAuto), 0)
-		if segmented(c.Key("ss-auto"), &sel, m.ScreenSaverAuto(), m.ScreenSaverAutoOff(), m.ScreenSaverAutoDisplay(), m.ScreenSaverAutoAlways()) {
+		// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
+		if segmented(&sel, m.ScreenSaverAuto(), m.ScreenSaverAutoOff(), m.ScreenSaverAutoDisplay(), m.ScreenSaverAutoAlways()) {
 			owner.state.ScreenSaverAuto = autoModes[sel]
 			owner.syncScreenSaverAutoFlag()
 			owner.resetScreenSaverIdle()
@@ -2356,14 +2375,15 @@ func (a *app) screenSaverControls(c *ui.Context) {
 	})
 
 	if curAuto != screenSaverAutoOff {
-		settingsDivider(c)
-		settingsFormRow(c, m.ScreenSaverIdle(), "", func() {
+		settingsDivider()
+		settingsFormRow(m.ScreenSaverIdle(), "", func() {
 			sel := max(slices.Index(screenSaverIdleOptions, owner.screenSaverIdleMinutes()), 0)
 			labels := make([]string, len(screenSaverIdleOptions))
 			for i, mins := range screenSaverIdleOptions {
 				labels[i] = m.ScreenSaverIdleMinutes(mins)
 			}
-			if segmented(c.Key("ss-idle"), &sel, m.ScreenSaverIdle(), labels...) {
+			// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
+			if segmented(&sel, m.ScreenSaverIdle(), labels...) {
 				owner.state.ScreenSaverIdleMinutes = screenSaverIdleOptions[sel]
 				owner.resetScreenSaverIdle()
 				owner.saveState()
@@ -2371,13 +2391,14 @@ func (a *app) screenSaverControls(c *ui.Context) {
 		})
 	}
 
-	settingsDivider(c)
-	settingsFormRow(c, m.ScreenSaverStyle(), "", func() {
+	settingsDivider()
+	settingsFormRow(m.ScreenSaverStyle(), "", func() {
 		sel := 0
 		if owner.screenSaverStyle() == screenSaverStyleClock {
 			sel = 1
 		}
-		if segmented(c.Key("ss-style"), &sel, m.ScreenSaverStyle(), m.ScreenSaverStyleBlack(), m.ScreenSaverStyleClock()) {
+		// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
+		if segmented(&sel, m.ScreenSaverStyle(), m.ScreenSaverStyleBlack(), m.ScreenSaverStyleClock()) {
 			if sel == 1 {
 				owner.state.ScreenSaverStyle = screenSaverStyleClock
 			} else {
@@ -2388,13 +2409,14 @@ func (a *app) screenSaverControls(c *ui.Context) {
 	})
 
 	// 第三组：本机操作（明确仅用于电脑前解除遮罩，与系统密码及手机穿透解耦）
-	settingsDivider(c)
-	settingsFormRow(c, m.ScreenSaverUnlock(), m.ScreenSaverUnlockNote(), func() {
+	settingsDivider()
+	settingsFormRow(m.ScreenSaverUnlock(), m.ScreenSaverUnlockNote(), func() {
 		sel := 0
 		if owner.screenSaverUnlockMode() == screenSaverUnlockPassword || s.pwdSwitching {
 			sel = 1
 		}
-		if segmented(c.Key("ss-unlock"), &sel, m.ScreenSaverUnlock(), m.ScreenSaverUnlockShortcut(), m.ScreenSaverUnlockPassword()) {
+		// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
+		if segmented(&sel, m.ScreenSaverUnlock(), m.ScreenSaverUnlockShortcut(), m.ScreenSaverUnlockPassword()) {
 			if sel == 0 {
 				owner.state.ScreenSaverUnlock = screenSaverUnlockShortcut
 				s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr = false, false, "", "", ""
@@ -2412,59 +2434,68 @@ func (a *app) screenSaverControls(c *ui.Context) {
 		}
 	})
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if owner.screenSaverUnlockMode() == screenSaverUnlockPassword && !s.pwdEditing {
-		ui.Row(c.Key("ss-pwd-actions")).Padding(0, cardPad, 12, cardPad).Gap(8).AlignItems(ui.Center).Children(func() {
-			if pressable(textButton(c.Key("ss-pwd-change"), m.ScreenSaverPasswordChange())).Clicked() {
+		ui.Row().Key("ss-pwd-actions").Style(mygostyle.Padding(0, cardPad, 12, cardPad), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
+			// TODO(mygo 1.0): this handler changes s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(textButton(m.ScreenSaverPasswordChange())).OnClick(func() {
 				s.pwdEditing = true
 				s.pwdSwitching = false
 				s.pwdDraft, s.pwdConfirm, s.pwdErr = "", "", ""
-			}
-			if pressable(textButton(c.Key("ss-pwd-clear"), m.ScreenSaverPasswordClear())).Clicked() {
+			})
+			// TODO(mygo 1.0): this handler changes owner.state.ScreenSaverPasswordSalt, owner.state.ScreenSaverPasswordHash, owner.state.ScreenSaverUnlock, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(textButton(m.ScreenSaverPasswordClear())).OnClick(func() {
 				owner.state.ScreenSaverPasswordSalt = ""
 				owner.state.ScreenSaverPasswordHash = ""
 				owner.state.ScreenSaverUnlock = screenSaverUnlockShortcut
 				s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr = false, false, "", "", ""
 				owner.saveState()
-			}
+			})
 		})
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.pwdEditing {
-		ui.Column(c).Padding(0, cardPad, 12, cardPad).Children(func() {
-			owner.screenSaverPasswordForm(c)
+		ui.Column().Style(mygostyle.Padding(0, cardPad, 12, cardPad)).Children(func() {
+			owner.screenSaverPasswordForm()
 		})
 	}
 
-	settingsDivider(c)
+	settingsDivider()
 	keys := owner.keyText("screenSaver")
 	var note string
-	noteColor := t.TextMuted
+	noteColor := mygostyle.Palette.TextMuted
 	switch {
 	case keys == "":
 		note = m.ScreenSaverShortcutUnset()
 	case s.hotkeyConflict:
 		note = m.ScreenSaverShortcutConflict(s.conflictKeys)
-		noteColor = t.Danger
+		noteColor = mygostyle.Palette.Danger
 	case owner.screenSaverUnlockMode() == screenSaverUnlockPassword:
 		note = m.ScreenSaverShortcutPasswordHint(keys)
 	default:
 		note = m.ScreenSaverShortcutHint(keys)
 	}
-	ui.Row(c.Key("ss-keys-row")).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, m.ScreenSaverShortcutLabel()).FontSize(fsBody).Wrap()
-			ui.Text(c, note).FontSize(fsSmall).TextColor(noteColor).LineHeight(1.45).Wrap()
+	ui.Row().Key("ss-keys-row").Style(mygostyle.MinHeight(settingsRowMinHeight()), mygostyle.Padding(8, cardPad), mygostyle.Gap(12), mygostyle.Align(mygostyle.Center)).Children(func() {
+		ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
+			ui.Text(m.ScreenSaverShortcutLabel()).Style(mygostyle.FontSize(fsBody))
+			ui.Text(note).Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(noteColor), mygostyle.LineHeight(1.45))
 		})
-		if pressable(textButton(c.Key("ss-edit-key"), m.ScreenSaverShortcutEdit())).Clicked() {
+		// TODO(mygo 1.0): this handler changes owner.keyQuery, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+		pressable(textButton(m.ScreenSaverShortcutEdit())).OnClick(func() {
 			owner.keyQuery = m.KeysScreenSaverLabel()
 			owner.navigateSettings(settingsRouteKeys)
-		}
+		})
 	})
 }
 
-func (a *app) screenSaverPasswordForm(c *ui.Context) {
+func (a *app) screenSaverPasswordForm() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	s := &owner.screenSaver
-	m := L(c)
+	m := L()
 	t := c.Theme()
 
 	submit := func() {
@@ -2488,37 +2519,47 @@ func (a *app) screenSaverPasswordForm(c *ui.Context) {
 		owner.saveState()
 	}
 
-	ui.Column(c.Key("ss-pwd-form")).Gap(8).Padding(12).Radius(rControl).Background(colors(t).wash).Children(func() {
-		ui.Row(c.Key("ss-pwd-inputs")).Gap(8).Children(func() {
-			ui.Column(c).Grow(1).Shrink(1).Children(func() {
-				in1 := fieldInput(c.Key("ss-pwd-new"), &s.pwdDraft, m.ScreenSaverPasswordNew()).Password().InputMethod(false)
+	// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key("ss-pwd-form").Style(mygostyle.Gap(8), mygostyle.Padding(12), mygostyle.Radius(rControl), mygostyle.Background(colors(t).wash)).Children(func() {
+		ui.Row().Key("ss-pwd-inputs").Style(mygostyle.Gap(8)).Children(func() {
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1)).Children(func() {
+				// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+				// TODO(mygo 1.0): InputMethod is gone: el.TextInputClient(client), or el.TextClient(tc)
+				in1 := fieldInput(&s.pwdDraft, m.ScreenSaverPasswordNew()).Password(true).InputMethod(false)
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 				if in1.Changed() {
 					s.pwdErr = ""
 				}
-				if in1.Submitted() {
+				in1.OnSubmit(func() {
 					submit()
-				}
+				})
 			})
-			ui.Column(c).Grow(1).Shrink(1).Children(func() {
-				in2 := fieldInput(c.Key("ss-pwd-confirm"), &s.pwdConfirm, m.ScreenSaverPasswordConfirm()).Password().InputMethod(false)
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1)).Children(func() {
+				// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+				in2 := fieldInput(&s.pwdConfirm, m.ScreenSaverPasswordConfirm()).Password(true).InputMethod(false)
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 				if in2.Changed() {
 					s.pwdErr = ""
 				}
-				if in2.Submitted() {
+				in2.OnSubmit(func() {
 					submit()
-				}
+				})
 			})
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s.pwdErr != "" {
-			ui.Text(c.Key("ss-pwd-err"), s.pwdErr).FontSize(fsSmall).TextColor(t.Danger)
+			ui.Text(s.pwdErr).Key("ss-pwd-err").Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(mygostyle.Palette.Danger))
 		}
-		ui.Row(c.Key("ss-pwd-btns")).Gap(8).Justify(ui.End).Children(func() {
-			if pressable(textButton(c.Key("ss-pwd-cancel"), m.CommonCancel())).Clicked() {
+		ui.Row().Key("ss-pwd-btns").Style(mygostyle.Gap(8), mygostyle.Justify(mygostyle.End)).Children(func() {
+			// TODO(mygo 1.0): this handler changes s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(textButton(m.CommonCancel())).OnClick(func() {
 				s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr = false, false, "", "", ""
-			}
-			if pressable(accentButton(c.Key("ss-pwd-save"), m.CommonSave())).Clicked() {
+			})
+			// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(accentButton(m.CommonSave())).OnClick(func() {
 				submit()
-			}
+			})
 		})
 	})
 }

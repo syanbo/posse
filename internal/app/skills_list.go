@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/history"
@@ -54,16 +55,17 @@ func (s *skillsView) toggleSkillGroup(sc skills.Scope) {
 	s.groupCollapsed[sc] = !s.groupCollapsed[sc]
 }
 
-func (a *app) skillCatalogList(c *ui.Context) {
-	s, m := &a.skills, L(c)
+func (a *app) skillCatalogList() {
+	s, m := &a.skills, L()
 	a.currentSkill()
 	list := s.shownSkills()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(list) == 0 {
 		message := m.SkillsNoMatch()
 		if !s.loaded {
 			message = m.CommonScanning()
 		}
-		ui.Column(c).Padding(4, iconBarPad(), cardPad, trafficLightX).Children(func() { usageNote(c, message) })
+		ui.Column().Style(style.Padding(4, iconBarPad(), cardPad, trafficLightX)).Children(func() { usageNote(message) })
 		return
 	}
 	var (
@@ -111,25 +113,27 @@ func (a *app) skillCatalogList(c *ui.Context) {
 		}
 		s.reveal = false
 	}
-	ui.List(c.Key("skill-catalog"), &s.list, len(rows), func(i int) {
+	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+	ui.List(&s.list, len(rows), func(i int) {
 		r := rows[i]
 		if r.skill < 0 {
-			if skillGroupHeader(c, r.scope, scopeLabel(m, r.scope), r.count, s.isSkillGroupOpen(r.scope), i > 0) {
+			if skillGroupHeader(r.scope, scopeLabel(m, r.scope), r.count, s.isSkillGroupOpen(r.scope), i > 0) {
 				s.toggleSkillGroup(r.scope)
 			}
 			return
 		}
-		a.skillRow(c, list[r.skill], curRow == i && !s.issues)
-	}).Grow(1).MinHeight(0).Padding(4, navEnd, 8, trafficLightX-navPad).Gap(2).Focusable().FocusRing(false).Label(m.SkillsListLabel())
+		a.skillRow(list[r.skill], curRow == i && !s.issues)
+	}).Key("skill-catalog").
+		Style(style.Grow(1), style.MinHeight(0), style.Padding(4, navEnd, 8, trafficLightX-navPad), style.Gap(2)).Focusable().FocusRing(false).Label(m.SkillsListLabel())
 	if s.issues {
 		curVis = -1
 	}
 	switch {
-	case s.list.Shortcut(c, 0, ui.KeyDown) && curVis+1 < len(visible):
+	case s.list.Shortcut(0, ui.KeyDown) && curVis+1 < len(visible):
 		curVis++
-	case s.list.Shortcut(c, 0, ui.KeyUp) && curVis > 0:
+	case s.list.Shortcut(0, ui.KeyUp) && curVis > 0:
 		curVis--
-	case s.list.Shortcut(c, 0, ui.KeyEnter) && curVis >= 0:
+	case s.list.Shortcut(0, ui.KeyEnter) && curVis >= 0:
 	default:
 		return
 	}
@@ -137,45 +141,48 @@ func (a *app) skillCatalogList(c *ui.Context) {
 	s.reveal = true
 }
 
-func (a *app) skillRow(c *ui.Context, sk skills.Skill, selected bool) {
-	t := c.Theme()
-	row := ui.Column(c.Key(sk.Dir)).Padding(8, navPad).Gap(2).Radius(rControl).Role(ui.RoleButton).Label(sk.Name)
-	selectedBg(c, row, selected)
+func (a *app) skillRow(sk skills.Skill, selected bool) {
+	row := ui.Column().Key(sk.Dir).Style(style.Padding(8, navPad), style.Gap(2), style.Radius(rControl)).Role(ui.RoleButton).Label(sk.Name)
+	selectedBg(row, selected)
 	row.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, sk.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine().MinWidth(0).Grow(1).Tooltip(sk.Name)
-			skillMarks(c, sk, nil)
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text(sk.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).Tooltip(sk.Name)
+			skillMarks(sk, nil)
 		})
 		if sk.Description != "" {
-			ui.Text(c, oneLine(sk.Description)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.35)
+			ui.Text(oneLine(sk.Description)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.LineHeight(1.35))
 		}
 		manual := sk.Meta.ModelOff || sk.Meta.UserHidden
 		update := a.skills.updates.HasUpdate(sk)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if a.skills.stats != nil || manual || update {
-			ui.Row(c).Gap(8).Wrap().Children(func() {
+			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 				if update {
-					ui.Text(c, L(c).SkillsHasUpdate()).FontSize(fsSmall).TextColor(t.Accent)
+					ui.Text(L().SkillsHasUpdate()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent))
 				}
 				if manual {
-					skillTrigger(c, sk.Meta)
+					skillTrigger(sk.Meta)
 				}
 				if a.skills.stats != nil {
-					skillUseLine(c, a.skills.stats[sk.Name])
+					skillUseLine(a.skills.stats[sk.Name])
 				}
 			})
 		}
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.selectSkillDetail(sk)
-	}
+	})
 }
 
-func skillUseLine(c *ui.Context, st *history.SkillStat) {
-	t, m := c.Theme(), L(c)
+func skillUseLine(st *history.SkillStat) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if st == nil || st.Count == 0 {
-		ui.Text(c, m.SkillsNeverUsed()).FontSize(fsSmall).TextColor(colors(t).faint)
+		// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(m.SkillsNeverUsed()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
 		return
 	}
-	ui.Text(c, m.SkillsUsedTimes(st.Count)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
-	ui.Text(c, ago(m, st.Last)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Tooltip(m.SkillsLastUsed(m.AppDateTime(st.Last.Local())))
+	ui.Text(m.SkillsUsedTimes(st.Count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+	ui.Text(ago(m, st.Last)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted)).Tooltip(m.SkillsLastUsed(m.AppDateTime(st.Last.Local())))
 }

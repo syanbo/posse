@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -318,22 +319,23 @@ func (a *app) useRepo(v *filesView, g *gitState) {
 }
 
 // pollRepos 是文件内容看得见时每帧的 Git 部分：没找过仓库先找，到点了重找，各仓库到点了读状态。
-func (a *app) pollRepos(c *ui.Context, v *filesView) {
-	a.pollReposMode(c, v, false)
+func (a *app) pollRepos(v *filesView) {
+	a.pollReposMode(v, false)
 }
 
 // pollReposBackground 是文件栏关闭时当前工作区的轻量 Git 轮询，让状态栏变更数芯片保持最新，
 // 同时也保持空工作区的仓库重扫，能发现新建或克隆进来的仓库。
-func (a *app) pollReposBackground(c *ui.Context, w *workspace) {
+func (a *app) pollReposBackground(w *workspace) {
 	if w == nil || w.Missing || a.remoteOffline() {
 		return
 	}
 	v := a.filesFor(w)
-	a.pollReposMode(c, v, true)
+	a.pollReposMode(v, true)
 }
 
 // pollReposMode 统一驱动前景（文件栏可见）与后台（文件栏关闭）两种档位的仓库扫描与状态轮询。
-func (a *app) pollReposMode(c *ui.Context, v *filesView, background bool) {
+func (a *app) pollReposMode(v *filesView, background bool) {
+	c := ui.Current()
 	if a.remoteHost() && !a.targetGitSession(v) {
 		return
 	}
@@ -348,6 +350,7 @@ func (a *app) pollReposMode(c *ui.Context, v *filesView, background bool) {
 		if wait := pollEvery - time.Since(rs.scanAt); wait > 0 {
 			scanReady = false
 			if c != nil {
+				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 				c.After(wait)
 			}
 		}
@@ -361,12 +364,13 @@ func (a *app) pollReposMode(c *ui.Context, v *filesView, background bool) {
 			a.scanRepos(v)
 		}
 		if c != nil {
+			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 			c.After(pollEvery)
 		}
 		return
 	}
 	a.followRepo(v)
-	if !rs.scanning && scanReady && a.rescanDueEvery(c, v, pollEvery) {
+	if !rs.scanning && scanReady && a.rescanDueEvery(v, pollEvery) {
 		a.scanRepos(v)
 	}
 	for _, g := range rs.list {
@@ -390,18 +394,19 @@ func (a *app) pollReposMode(c *ui.Context, v *filesView, background bool) {
 		} else if g == v.git {
 			every = gitPollEvery
 		}
-		if g.poll.due(c, every) {
+		if g.poll.due(every) {
 			a.pollRepoMode(g, !background && g == v.git, background)
 		}
 	}
 }
 
 // rescanDue 报告该重新找仓库了：项目的开关变了、工作区目录变了、到点了。没找全的不自动重找，免得每分钟都扫一遍大目录。
-func (a *app) rescanDue(c *ui.Context, v *filesView) bool {
-	return a.rescanDueEvery(c, v, gitPollEvery)
+func (a *app) rescanDue(v *filesView) bool {
+	return a.rescanDueEvery(v, gitPollEvery)
 }
 
-func (a *app) rescanDueEvery(c *ui.Context, v *filesView, pollEvery time.Duration) bool {
+func (a *app) rescanDueEvery(v *filesView, pollEvery time.Duration) bool {
+	c := ui.Current()
 	if a.remoteHost() && !a.targetGitReady() {
 		return false
 	}
@@ -416,6 +421,7 @@ func (a *app) rescanDueEvery(c *ui.Context, v *filesView, pollEvery time.Duratio
 		return true
 	} else {
 		if c != nil {
+			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 			c.After(min(wait, pollEvery))
 		}
 	}
@@ -731,6 +737,7 @@ func (a *app) setSingleRepo(projectID string, single bool) {
 	go r.call("project.set", map[string]any{"project": projectID, "singleRepo": single}, nil, 10*time.Second)
 }
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // changesPage 是改动页自己的状态，多个仓库共用一份：提交信息对所有仓库，提交时各仓库分别提交。
 type changesPage struct {
 	list     ui.ListState
@@ -790,23 +797,26 @@ func (v *filesView) rollbackRepo() *gitState {
 }
 
 // repoPicker 是换当前仓库的按钮：仓库名和下拉箭头，点开列出所有仓库。只有一个仓库时不画。
-func (a *app) repoPicker(c *ui.Context, v *filesView) {
+func (a *app) repoPicker(v *filesView) {
+	c := ui.Current()
 	if !v.multiRepo() {
 		return
 	}
 	t := c.Theme()
 	name := v.repoName(v.git)
-	b := ui.Row(c.Key("repo-picker")).Height(sz(26)).Padding(0, 6, 0, 8).Gap(4).Radius(rRow).AlignItems(ui.Center).Shrink(1).
-		Role(ui.RoleButton).Label(L(c).GitRepoPickerLabel(name))
+	b := ui.Row().Key("repo-picker").Style(s.Height(sz(26)), s.Padding(0, 6, 0, 8), s.Gap(4), s.Radius(rRow), s.Align(s.Center), s.Shrink(1)).
+		Role(ui.RoleButton).Label(L().GitRepoPickerLabel(name))
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if b.Hovered() {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		b.Background(colors(t).wash)
 	}
 	b.Children(func() {
-		dirGlyph(c, filepath.Base(v.git.repo), fsBody)
-		ui.Text(c, name).FontSize(fsSmall).SingleLine().Shrink(1)
-		ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+		dirGlyph(filepath.Base(v.git.repo), fsBody)
+		ui.Text(name).Style(s.FontSize(fsSmall), s.SingleLine(true), s.Shrink(1))
+		ui.Icon(iconDown).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
-	menuButton(c, b, func(m *popMenu) {
+	menuButton(b, func(m *popMenu) {
 		for _, g := range v.repos.list {
 			if m.Item(v.repoName(g)).Checked(g == v.git).Chosen() {
 				a.useRepo(v, g)

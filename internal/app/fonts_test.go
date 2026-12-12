@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/locales"
@@ -58,7 +59,7 @@ func TestDefaultTerminalFontGrid(t *testing.T) {
 		t.Skip("terminal unavailable:", err)
 	}
 	t.Cleanup(func() { term.Close() })
-	tt := newTester(func(c *ui.Context) { terminal.View(c, term).Grow(1) }, 500, 180)
+	tt := newTester(func() { terminal.View(term).Style(style.Grow(1)) }, 500, 180)
 	tt.SetScale(2)
 	const text = "abc 中文，。 123"
 	term.Feed([]byte(text))

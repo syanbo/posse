@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,7 +26,7 @@ func TestReadOnlyTerminalClearKey(t *testing.T) {
 	// 无 Client：只读操作必须在启动 RPC 协程之前结束。
 	a.c = nil
 	term.Feed([]byte("keep this screen"))
-	tt := newTester(func(c *ui.Context) { terminal.View(c, term).Grow(1) }, 600, 300)
+	tt := newTester(func() { terminal.View(term).Style(s.Grow(1)) }, 600, 300)
 	tt.ClickAt(20, 20)
 	tt.Key(ui.Cmd, ui.KeyK)
 	a.clearTerminal(appL(), v, v.id)

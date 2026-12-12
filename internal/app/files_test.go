@@ -1495,7 +1495,10 @@ func TestRelocateKeepsUnsavedEdits(t *testing.T) {
 	if d.path != filepath.Join(moved, "README.md") || !d.isModified() {
 		t.Fatalf("doc %s modified %v", d.path, d.isModified())
 	}
-	if !waitSave(t, []*app{a}, func(done func(bool)) { a.saveDoc(L(nil), d, done) }) {
+	if !waitSave(t, []*app{a}, func(done func(bool)) {
+		// TODO(mygo 1.0): L reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+		a.saveDoc(L(), d, done)
+	}) {
 		t.Fatalf("save failed: %s", a.err)
 	}
 	b, _ := os.ReadFile(filepath.Join(moved, "README.md"))

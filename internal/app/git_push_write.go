@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"posse/internal/errtext"
 	"posse/internal/gitx"
@@ -343,49 +344,56 @@ func pushStatusText(m locales.Messages, s *targetPushOperation) string {
 	}
 }
 
-func (a *app) pushOperationState(c *ui.Context, s *targetPushOperation) {
-	m, t := L(c), c.Theme()
+func (a *app) pushOperationState(s *targetPushOperation) {
+	c := ui.Current()
+	m, t := L(), c.Theme()
 	text := pushStatusText(m, s)
-	ui.Text(c, text).FontSize(fsSmall).TextColor(t.TextMuted)
+	ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.result != nil && s.result.Started && s.result.Status != rpc.GitFetchSucceeded {
-		ui.Text(c, m.PushPartial()).FontSize(fsSmall).TextColor(t.TextMuted)
+		ui.Text(m.PushPartial()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.err != "" {
-		ui.Text(c, s.err).FontSize(fsSmall).TextColor(t.Danger)
+		ui.Text(s.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !s.done {
-		ui.Row(c).Gap(4).Children(func() {
-			if ui.Button(c, m.FetchQuery()).Disabled(!a.targetGitReady() || s.checking || s.canceling).Clicked() {
+		ui.Row().Style(style.Gap(4)).Children(func() {
+			ui.Button(m.FetchQuery()).Disabled(!a.targetGitReady() || s.checking || s.canceling).OnClick(func() {
 				a.queryPush(m, s)
-			}
+			})
 			r := a.request()
-			if ui.Button(c, m.PushCancel()).Disabled(!a.targetGitReady() || r.host != nil && !r.snapshot.Controlled || s.checking || s.canceling || !s.pending()).Clicked() {
+			ui.Button(m.PushCancel()).Disabled(!a.targetGitReady() || r.host != nil && !r.snapshot.Controlled || s.checking || s.canceling || !s.pending()).OnClick(func() {
 				a.cancelPush(m, s)
-			}
+			})
 		})
 	}
 }
 
 // pushOperationBar 把进行中的推送状态放进对话框底部那一排，不在列表上面另起一行。
-func (a *app) pushOperationBar(c *ui.Context, s *targetPushOperation) {
-	m, t := L(c), c.Theme()
-	ui.Text(c, pushStatusText(m, s)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+func (a *app) pushOperationBar(s *targetPushOperation) {
+	c := ui.Current()
+	m, t := L(), c.Theme()
+	ui.Text(pushStatusText(m, s)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.result != nil && s.result.Started && s.result.Status != rpc.GitFetchSucceeded {
-		ui.Text(c, m.PushPartial()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+		ui.Text(m.PushPartial()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.err != "" {
-		ui.Text(c, s.err).FontSize(fsSmall).TextColor(t.Danger).SingleLine().Shrink(1)
+		ui.Text(s.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.SingleLine(true), style.Shrink(1))
 	}
 	if s.done {
 		return
 	}
 	r := a.request()
-	if pressable(textButton(c, m.FetchQuery())).Disabled(!a.targetGitReady() || s.checking || s.canceling).Clicked() {
+	pressable(textButton(m.FetchQuery())).Disabled(!a.targetGitReady() || s.checking || s.canceling).OnClick(func() {
 		a.queryPush(m, s)
-	}
-	if pressable(textButton(c, m.PushCancel())).Disabled(!a.targetGitReady() || r.host != nil && !r.snapshot.Controlled || s.checking || s.canceling || !s.pending()).Clicked() {
+	})
+	pressable(textButton(m.PushCancel())).Disabled(!a.targetGitReady() || r.host != nil && !r.snapshot.Controlled || s.checking || s.canceling || !s.pending()).OnClick(func() {
 		a.cancelPush(m, s)
-	}
+	})
 }
 
 func (a *app) pushConsole(project string) []gitOpRecord {
@@ -402,27 +410,29 @@ func (a *app) pushConsole(project string) []gitOpRecord {
 	}
 	return ops
 }
-func (a *app) pushConsoleRow(c *ui.Context, s *targetPushOperation, day string) {
-	t, m := c.Theme(), L(c)
-	ui.Column(c.Key(s.key())).Shrink(0).Children(func() {
+func (a *app) pushConsoleRow(s *targetPushOperation, day string) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	ui.Column().Key(s.key()).Style(style.NoShrink(true)).Children(func() {
 		if day != "" {
-			ui.Text(c, day).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Padding(12, 16, 4, 16)
+			ui.Text(day).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16, 4, 16))
 		}
-		ui.Column(c).Margin(2, 6).Padding(6, 8).Gap(4).Children(func() {
-			ui.Row(c).Gap(8).Children(func() {
-				ui.Text(c, "Push").FontSize(fsBody).FontWeight(fwMedium)
-				ui.Text(c, s.workspace).FontSize(fsSmall).TextColor(t.TextMuted)
-				ui.Spacer(c)
-				ui.Text(c, m.AppTimeSeconds(s.at.Local())).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
+		ui.Column().Style(style.Margin(2, 6), style.Padding(6, 8), style.Gap(4)).Children(func() {
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				ui.Text("Push").Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
+				ui.Text(s.workspace).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+				ui.Spacer()
+				ui.Text(m.AppTimeSeconds(s.at.Local())).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 			})
-			ui.Text(c, s.params.Expected.Root).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
-			a.pushOperationState(c, s)
+			ui.Text(s.params.Expected.Root).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
+			a.pushOperationState(s)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.result != nil {
 				if s.result.LogsTruncated {
-					ui.Text(c, m.FetchLogsTruncated()).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Text(m.FetchLogsTruncated()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 				}
 				for _, run := range s.result.Logs {
-					gitRunRow(c, run)
+					gitRunRow(run)
 				}
 			}
 		})

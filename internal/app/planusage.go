@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -129,52 +130,57 @@ const chipPad = 8
 // statusBar 位于主区域底部，与页面顶栏共用底色。
 // 左边是当前工作区的分支和 Git 日志开关（w 为 nil 或设置里放在标签栏时不画，见 branchButton）。右边是套餐用量（分支不在这里时在左边），每家只占一小段：图标和一个窗口（有 5 小时就是它，否则是第一个）的百分比，合起来是一个按钮，
 // 点开的浮窗里是各家所有窗口、重置时间这些详情和"已用 / 剩余"切换；最右边是终端和内存、防休眠。
-func (a *app) statusBar(c *ui.Context, w *workspace) {
+func (a *app) statusBar(w *workspace) {
+	c := ui.Current()
 	t := c.Theme()
 	p := colors(t)
-	_, bandBg, _ := chromeColors(c, a.windowOwner().state.ThemeMaterial)
+	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	st := a.daemon.Usage
 	// 两头的按钮自带 chipPad 的左右内边距，文字离边 trafficLightX，和上面顶栏的图标对齐
-	ui.Row(c).Height(footHeight).Padding(0, trafficLightX-chipPad).Shrink(0).AlignItems(ui.Center).Clip().KeepFocus().
-		Background(bandBg).BorderWidth(hairline, 0, 0, 0).BorderColor(p.line).Children(func() {
-		a.overBranchButton = false
-		offline := a.remoteOffline()
-		inBar := !a.state.GitInTabBar
-		switch {
-		case offline || w == nil || a.gitBranch(w) == "":
-			// 切到别的页面或远端断开时弹窗画不出来、也收不到点外面，不收掉的话回来又自己弹出
-			a.branchPop = nil
-		case inBar:
-			a.branchButton(c, w)
-			// Git 日志浮层从终端底边滑上来，开关挨着分支
-			if toggleIconButtonSized(c, "git-log", iconGitLog, a.withKey(L(c).GitLogTitle(), "gitLog"), a.logPanelOpen(), sz(24), fsBody, rRow) {
-				a.toggleLogPanel(w)
+	// TODO(mygo 1.0): .Background(bandBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Style(s.Height(footHeight), s.Padding(0, trafficLightX-chipPad), s.NoShrink(true), s.Align(s.Center), s.Overflow(s.Clip), s.Background(bandBg), s.BorderColor(p.line), s.BorderWidth(hairline, 0, 0, 0)).KeepFocus().
+		Children(func() {
+			a.overBranchButton = false
+			offline := a.remoteOffline()
+			inBar := !a.state.GitInTabBar
+			switch {
+			case offline || w == nil || a.gitBranch(w) == "":
+				// 切到别的页面或远端断开时弹窗画不出来、也收不到点外面，不收掉的话回来又自己弹出
+				a.branchPop = nil
+			case inBar:
+				a.branchButton(w)
+				// Git 日志浮层从终端底边滑上来，开关挨着分支
+				if toggleIconButtonSized("git-log", iconGitLog, a.withKey(L().GitLogTitle(), "gitLog"), a.logPanelOpen(), sz(24), fsBody, rRow) {
+					a.toggleLogPanel(w)
+				}
+				a.changesButton(w)
 			}
-			a.changesButton(c, w)
-		}
-		// 分支在这里时用量靠右、挨着内存，否则照旧在左端；窗口窄时裁掉用量，右边的按钮不被挤出去
-		plan := ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center)
-		if inBar {
-			plan.Justify(ui.End)
-		}
-		if !offline {
-			plan.Children(func() { a.planButton(c, st) })
-		}
-		a.hostChip(c)
-		a.pluginDeviceChip(c, w)
-		if a.loaded && !offline {
-			a.mobileStatusChip(c)
-			// 终端数和内存放在一个按钮里：点开的浮窗按工作区列的就是这些终端占的内存
-			a.memoryButton(c)
-			a.awakeButton(c)
-		} else {
-			a.mobile.statusPopOpen = false
-		}
-	})
+			// 分支在这里时用量靠右、挨着内存，否则照旧在左端；窗口窄时裁掉用量，右边的按钮不被挤出去
+			plan := ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip), s.Align(s.Center))
+			if inBar {
+				// TODO(mygo 1.0): .Justify is an attribute now: put s.Justify(…) in the element's Style, given a signal or a function of the state
+				plan.Justify(s.End)
+			}
+			if !offline {
+				plan.Children(func() { a.planButton(st) })
+			}
+			a.hostChip()
+			a.pluginDeviceChip(w)
+			if a.loaded && !offline {
+				a.mobileStatusChip()
+				// 终端数和内存放在一个按钮里：点开的浮窗按工作区列的就是这些终端占的内存
+				a.memoryButton()
+				a.awakeButton()
+			} else {
+				a.mobile.statusPopOpen = false
+			}
+		})
 }
 
 // planButton 是状态栏左边的套餐用量按钮，没有读数时是一行说明。
-func (a *app) planButton(c *ui.Context, st *planStatus) {
+func (a *app) planButton(st *planStatus) {
+	c := ui.Current()
 	t := c.Theme()
 	p := colors(t)
 	if st == nil || st.Off {
@@ -197,52 +203,60 @@ func (a *app) planButton(c *ui.Context, st *planStatus) {
 		shown = append(shown, usage.Usage{Agent: "codex"})
 	}
 	if len(shown) == 0 {
-		ui.Text(c, L(c).UsageEmpty()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(0, chipPad).SingleLine()
+		ui.Text(L().UsageEmpty()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(0, chipPad), s.SingleLine(true))
 		return
 	}
 	shown = sortUsages(shown, a.state.UsageOrder)
-	b := ui.Row(c.Key("plan")).Height(sz(26)).Padding(0, chipPad).Gap(12).Radius(rRow).AlignItems(ui.Center).Shrink(0).
-		Role(ui.RoleButton).Label(L(c).UsageTitle())
-	bg := ui.Transparent
+	b := ui.Row().Key("plan").Style(s.Height(sz(26)), s.Padding(0, chipPad), s.Gap(12), s.Radius(rRow), s.Align(s.Center), s.NoShrink(true)).
+		Role(ui.RoleButton).Label(L().UsageTitle())
+	bg := s.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if a.planOpen || b.Hovered() {
 		bg = p.wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover))
 	b.Children(func() {
 		for _, u := range shown {
 			ws := headWindows(u)
-			ui.Row(c.Key(u.Agent)).Gap(4).AlignItems(ui.Center).Shrink(0).
+			ui.Row().Key(u.Agent).Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).
 				Children(func() {
-					agentIcon(c, u.Agent, smallIcon())
+					agentIcon(u.Agent, smallIcon())
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if len(ws) == 0 && u.AICredits != nil {
-						ui.Text(c, L(c).UsageAICreditBalance(int(u.AICredits.Remaining), "")).
-							FontSize(fsSmall).FontFeatures("tnum").SingleLine()
+						ui.Text(L().UsageAICreditBalance(int(u.AICredits.Remaining), "")).
+							Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.SingleLine(true))
 						return
 					}
 					if len(ws) == 0 {
 						ws = []usage.Window{{Unknown: true}}
 					}
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for i, w := range ws {
-						color := t.Text
+						color := s.Palette.Text
 						if !w.Unknown && w.Percent >= planUrgent {
-							color = t.Danger
+							color = s.Palette.Danger
 						}
-						cell := ui.Row(c.Key(fmt.Sprint("w-", i))).Gap(4).AlignItems(ui.Center).Shrink(0)
+						cell := ui.Row().Key(fmt.Sprint("w-", i)).Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true))
 						if i > 0 {
+							// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
 							cell.Margin(0, 0, 0, 4)
 						}
 						cell.Children(func() {
-							ui.Text(c, windowChipShort(L(c), w)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-							ui.Text(c, planPercent(L(c), a, w)).FontSize(fsSmall).FontFeatures("tnum").TextColor(color).SingleLine()
+							ui.Text(windowChipShort(L(), w)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							ui.Text(planPercent(L(), a, w)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(color), s.SingleLine(true))
 						})
 					}
 				})
 		}
 	})
-	if b.Clicked() {
+	// TODO(mygo 1.0): this handler changes a.planOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	b.OnClick(func() {
 		a.planOpen = !a.planOpen
-	}
-	ui.Popover(c, b, &a.planOpen, func() { a.planPanel(c, shown) })
+	})
+	// TODO(mygo 1.0): ui.Popover takes a signal in 1.0, not a pointer: keep a.planOpen in a *ui.Signal and pass it
+	ui.Popover(b, &a.planOpen, func() { a.planPanel(shown) })
 }
 
 // planWindows 是这一家要显示的窗口。Cursor 有分池时照它的控制台和 Magpie 只列两池：
@@ -542,21 +556,25 @@ func windowShort(m locales.Messages, minutes int) string {
 }
 
 // planBar 是进度条：画已用或剩余的那一段，快用完时是红色。
-func (a *app) planBar(c *ui.Context, w usage.Window) {
+func (a *app) planBar(w usage.Window) {
+	c := ui.Current()
 	const height = 5
 	t := c.Theme()
-	fill := t.Accent
+	fill := s.Palette.Accent
 	if !w.Unknown && w.Percent >= planUrgent {
-		fill = t.Danger
+		fill = s.Palette.Danger
 	}
 	v := a.shown(w)
 	if w.Unknown {
 		v = 0
 	}
-	bar := ui.Box(c).Height(height).Radius(full(height)).Background(colors(t).fill).Shrink(0).Grow(1)
+	// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	bar := ui.Box().Style(s.Height(height), s.Radius(full(height)), s.Background(colors(t).fill), s.NoShrink(true), s.Grow(1))
 	bar.Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if v > 0 {
-			ui.Box(c).Height(height).Radius(full(height)).WidthPercent(float32(max(v, 3))).Background(fill)
+			// TODO(mygo 1.0): .WidthPercent(float32(max(v, 3))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Height(height), s.Radius(full(height)), s.Width(s.Percent(float32(max(v, 3)))), s.Background(fill))
 		}
 	})
 }
@@ -594,24 +612,32 @@ func moveUsage(existing []string, us []usage.Usage, from, to string) []string {
 	return moveID(order, from, to)
 }
 
-func (a *app) reorderableUsage(c *ui.Context, e ui.Element, us []usage.Usage, agent string) {
+func (a *app) reorderableUsage(e ui.Element, us []usage.Usage, agent string) {
+	c := ui.Current()
 	e.Drag(usageDrag{agent})
+	// TODO(mygo 1.0): Dragging() is gone: use .OnDragging(func(bool) { … })
 	if e.Dragging() {
-		e.Opacity(0.4)
+		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+		e.Style(ui.LiveOpacity(0.4))
 	}
+	// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d, over := ui.DragOver[usageDrag](e); over && d.agent != agent {
-		usageDropMark(c, e, usageIndex(us, d.agent) < usageIndex(us, agent))
+		usageDropMark(e, usageIndex(us, d.agent) < usageIndex(us, agent))
 	}
+	// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d, ok := ui.Drop[usageDrag](e); ok && d.agent != agent {
 		a.state.UsageOrder = moveUsage(a.state.UsageOrder, us, d.agent, agent)
 		a.saveState()
+		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 		c.AnimationFrame()
 	}
 }
 
 // usageDropMark 把落点线画在分组边缘并对齐全宽，避免贴在图标和标题上。
-func usageDropMark(c *ui.Context, e ui.Element, after bool) {
-	accent := c.Theme().Accent
+func usageDropMark(e ui.Element, after bool) {
+	accent := s.Palette.Accent
 	e.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		y := r.Y
 		if after {
@@ -622,48 +648,56 @@ func usageDropMark(c *ui.Context, e ui.Element, after bool) {
 }
 
 // planPanel 是点开状态栏的详情：各家的套餐、所有窗口的进度和重置时间、读数时间，顶上切换已用还是剩余。
-func (a *app) planPanel(c *ui.Context, us []usage.Usage) {
+func (a *app) planPanel(us []usage.Usage) {
+	c := ui.Current()
 	t := c.Theme()
 	now := time.Now()
 	us = sortUsages(us, a.state.UsageOrder)
 	// 打开的浮层也补查，不能靠后台更新恰好触发重建；失败时同样等一分钟再试。
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 	c.After(time.Minute)
 	if st := a.daemon.Usage; a.c != nil && a.request().canWrite() && st != nil && !st.CodexOff && !slices.Contains(a.disabled, "codex") && (a.daemon.Agents == nil || slices.Contains(a.daemon.Agents, "codex")) && !a.planBusy && time.Since(a.planAutoAt) >= time.Minute {
 		a.planAutoAt = now
-		a.refreshPlanQuery(L(c), map[string]any{"agent": "codex", "force": false})
+		a.refreshPlanQuery(L(), map[string]any{"agent": "codex", "force": false})
 	}
 	// 浮窗至少和底下整排一样宽，面板跟着撑满
-	ui.Column(c).MinWidth(420).Grow(1).AlignSelf(ui.Stretch).Gap(12).Padding(8, usagePanelPadH, 6, usagePanelPadH).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			titleText(c, L(c).UsageTitle(), fsTitle).Grow(1)
+	ui.Column().Style(s.MinWidth(420), s.Grow(1), s.AlignSelf(s.Stretch), s.Gap(12), s.Padding(8, usagePanelPadH, 6, usagePanelPadH)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			titleText(L().UsageTitle(), fsTitle).Style(s.Grow(1))
 			// 查询进行中按钮换成转圈
+			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if a.planBusy {
-				ui.Row(c.Key("plan-refreshing")).Size(buttonBox(), buttonBox()).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).
-					Tooltip(L(c).UsageRefreshing()).Children(func() { hexSpinner(c, iconSize, c.Theme().TextMuted, L(c).UsageRefreshing()) })
-			} else if a.request().canWrite() && pressable(iconButtonSized(c.Key("plan-refresh"), iconRefresh, L(c).UsageRefreshTip(), buttonBox(), iconSize)).Clicked() {
-				a.refreshPlan(L(c))
+				ui.Row().Key("plan-refreshing").Style(s.Width(buttonBox()), s.Height(buttonBox()), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center)).
+					Tooltip(L().UsageRefreshing()).Children(func() { hexSpinner(iconSize, s.Palette.TextMuted, L().UsageRefreshing()) })
+			} else if a.request().canWrite() && pressable(iconButtonSized(iconRefresh, L().UsageRefreshTip(), buttonBox(), iconSize)).Clicked() {
+				a.refreshPlan(L())
 			}
 			sel := 0
 			if a.state.UsageRemaining {
 				sel = 1
 			}
-			if segmented(c, &sel, L(c).UsageDisplayLabel(), L(c).UsageUsed(), L(c).UsageRemaining()) {
+			if segmented(&sel, L().UsageDisplayLabel(), L().UsageUsed(), L().UsageRemaining()) {
 				a.state.UsageRemaining = sel == 1
 				a.saveState()
 			}
 		})
 		// 百分比一列按最长的写法定宽（英文的 Remaining 比中文长），各行的进度条一样长
-		pctText := func(pct float64) string { return L(c).UsageShownPercent(a.shownWord(L(c)), percentText(pct)) }
-		pctW, _ := c.MeasureText(0, ui.Span{Text: pctText(100), Size: fsSmall})
+		pctText := func(pct float64) string { return L().UsageShownPercent(a.shownWord(L()), percentText(pct)) }
+		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
+		pctW, _ := c.MeasureText(0, ui.Span{Text: pctText(100), Style: s.FontSize(fsSmall)})
 		pctW = max(sz(64), pctW+2)
 		// 滚动区扩到 Popover 外框边缘让滚动条贴边，内部再缩回对齐顶栏并给滚动条留出间距；
 		// 分组间留白归进各自内边距，消除拖动经过分隔线时的空白死区，也让落点线正好落在分隔线上。
 		edge := usagePanelPadH + t.Space(1)
-		ui.Scroll(c).MaxHeight(planScrollMaxHeight()).Margin(-4, -edge, -4, -edge).Children(func() {
-			ui.Column(c).Padding(0, edge).Children(func() {
+		// TODO(mygo 1.0): .Margin(-edge) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.ScrollView().Style(s.MaxHeight(planScrollMaxHeight()), s.Margin(-4, -edge, -4, -edge)).Children(func() {
+			// TODO(mygo 1.0): .Padding(edge) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(s.Padding(0, edge)).Children(func() {
 				for i, u := range us {
 					if i > 0 {
-						hline(c)
+						hline()
 					}
 					topPad, bottomPad := float32(12), float32(12)
 					if i == 0 {
@@ -672,125 +706,138 @@ func (a *app) planPanel(c *ui.Context, us []usage.Usage) {
 					if i == len(us)-1 {
 						bottomPad = 4
 					}
-					sec := ui.Column(c.Key(u.Agent)).Padding(topPad, 0, bottomPad, 0).Gap(8)
+					sec := ui.Column().Key(u.Agent).Style(s.Padding(topPad, 0, bottomPad, 0), s.Gap(8))
 					sec.Children(func() {
-						ui.Column(c).Gap(2).Children(func() {
-							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-								agentTile(c, u.Agent, smallIcon())
-								ui.Text(c, agentTitle(u.Agent)).FontSize(fsBody).FontWeight(fwMedium).Shrink(0)
+						ui.Column().Style(s.Gap(2)).Children(func() {
+							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+								agentTile(u.Agent, smallIcon())
+								ui.Text(agentTitle(u.Agent)).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)), s.NoShrink(true))
 								if u.Plan != "" {
-									ui.Text(c, strings.Replace(u.Plan, "/mo", L(c).UsagePerMonth(), 1)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+									ui.Text(strings.Replace(u.Plan, "/mo", L().UsagePerMonth(), 1)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
 								}
-								ui.Spacer(c)
+								ui.Spacer()
 								// 刷新状态占用读数时间的位置，避免临时加行使底部浮层上下跳动。
+								// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 								if (u.Agent == "codex" && a.daemon.Usage != nil && a.daemon.Usage.CodexReading) ||
 									(u.Agent == "antigravity" && a.daemon.Usage != nil && a.daemon.Usage.AntigravityReading) {
-									ui.Text(c, L(c).UsageRefreshing()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+									ui.Text(L().UsageRefreshing()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 								} else if u.UpdatedAt > 0 {
-									ui.Text(c, planReadingAge(L(c), u, now)).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0).
-										Tooltip(L(c).UsageReadAt(L(c).AppDateTime(time.UnixMilli(u.UpdatedAt).Local())))
+									ui.Text(planReadingAge(L(), u, now)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)).
+										Tooltip(L().UsageReadAt(L().AppDateTime(time.UnixMilli(u.UpdatedAt).Local())))
 								}
 							})
 							if u.Account != "" {
-								ui.Text(c, u.Account).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Tooltip(u.Account)
+								ui.Text(u.Account).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(u.Account)
 							}
 						})
 						if u.Agent == "codex" {
+							// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 							if st := a.daemon.Usage; st != nil {
 								switch {
 								case st.CodexError != "":
-									ui.Text(c, L(c).UsageQueryFailed(errtext.Message(st.CodexError))).FontSize(fsSmall).TextColor(t.Danger)
+									ui.Text(L().UsageQueryFailed(errtext.Message(st.CodexError))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 								case st.CodexOff:
-									ui.Text(c, L(c).UsageQueryDisabled()).FontSize(fsSmall).TextColor(t.TextMuted)
+									ui.Text(L().UsageQueryDisabled()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 								}
 							}
 						}
 						renderWindow := func(key string, w usage.Window, name string) {
-							color := t.Text
+							color := s.Palette.Text
 							if !w.Unknown && w.Percent >= planUrgent {
-								color = t.Danger
+								color = s.Palette.Danger
 							}
 							// 一个窗口一行：名称、进度条、百分比、重置时间
-							ui.Row(c.Key(key)).Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, name).FontSize(fsSmall).Width(planNameWidth()).Shrink(0).SingleLine().Tooltip(name)
-								a.planBar(c, w)
-								ui.Text(c, planWindowPercent(L(c), a, w)).FontSize(fsSmall).FontFeatures("tnum").TextColor(color).
-									Width(pctW).Shrink(0).TextAlign(ui.End).SingleLine()
-								ui.Text(c, planResetText(L(c), w, now)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).
-									Width(sz(138)).Shrink(0).TextAlign(ui.End).SingleLine()
+							ui.Row().Key(key).Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+								// TODO(mygo 1.0): .Width(planNameWidth()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+								ui.Text(name).Style(s.FontSize(fsSmall), s.Width(planNameWidth()), s.NoShrink(true), s.SingleLine(true)).Tooltip(name)
+								a.planBar(w)
+								// TODO(mygo 1.0): .Width(pctW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+								ui.Text(planWindowPercent(L(), a, w)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(color), s.Width(pctW), s.NoShrink(true), s.TextAlign(s.End), s.SingleLine(true))
+								ui.Text(planResetText(L(), w, now)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.Width(sz(138)), s.NoShrink(true), s.TextAlign(s.End), s.SingleLine(true))
 							})
 							// 分池和总额度不是同一份读数（Claude 的 Fable 只在用户看 /usage 时更新）
 							if w.At > 0 && u.UpdatedAt-w.At > int64(10*time.Minute/time.Millisecond) {
-								ui.Text(c.Key(key+"-at"), L(c).UsageReadingAge(agoInline(L(c), time.UnixMilli(w.At)))).
-									FontSize(fsSmall).TextColor(t.TextMuted).Margin(-4, 0, 0, planNameWidth()+8) // 和上一行的名称列之后对齐
+								// TODO(mygo 1.0): .Margin(planNameWidth() + 8) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Margin(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+								ui.Text(L().UsageReadingAge(agoInline(L(), time.UnixMilli(w.At)))).Key(key+"-at").
+									Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Margin(-4, 0, 0, planNameWidth()+8)) // 和上一行的名称列之后对齐
 							}
 						}
 						ws := planWindows(u)
 						if u.Agent == "antigravity" {
 							// Antigravity 的池名较长且同一模型组含每周、5 小时等多个窗口，按组单列小标题，窗口行对齐到公共名称列。
+							// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 							for gi, g := range groupAntigravityWindows(ws) {
-								col := ui.Column(c.Key(fmt.Sprint("group-", gi))).Gap(usageGroupGap)
+								col := ui.Column().Key(fmt.Sprint("group-", gi)).Style(s.Gap(usageGroupGap))
 								if gi > 0 {
+									// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
 									col.Margin(usageGroupTopMargin, 0, 0, 0)
 								}
 								col.Children(func() {
 									if g.name != "" {
-										ui.Text(c, g.name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine().Tooltip(g.name)
+										ui.Text(g.name).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(g.name)
 									}
 									for j, w := range g.windows {
-										renderWindow(fmt.Sprint(gi, "-", j), w, windowLabel(L(c), w.Minutes))
+										renderWindow(fmt.Sprint(gi, "-", j), w, windowLabel(L(), w.Minutes))
 									}
 								})
 							}
 						} else {
 							for j, w := range ws {
-								renderWindow(fmt.Sprint(j), w, windowName(L(c), w))
+								renderWindow(fmt.Sprint(j), w, windowName(L(), w))
 							}
 						}
-						facts := planFacts(L(c), u)
+						facts := planFacts(L(), u)
 						if u.Agent == "antigravity" {
+							// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 							if len(facts) > 1 {
 								for _, f := range facts[:len(facts)-1] {
-									ui.Text(c, f).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+									ui.Text(f).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
 								}
 							}
-							ui.Row(c.Key("credit-activity")).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Row().Key("credit-activity").Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+								// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 								if len(facts) > 0 {
-									ui.Text(c, facts[len(facts)-1]).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(1)
-									ui.Spacer(c)
+									ui.Text(facts[len(facts)-1]).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
+									ui.Spacer()
 								}
-								link := ui.ButtonBase(c.Key("credit-activity-link")).Gap(usageLinkGap).Padding(usageLinkPadV, usageLinkPadH).Radius(rSmall).AlignItems(ui.Center).Shrink(0).
-									Label(L(c).UsageAICreditActivity())
+								link := ui.ButtonBase().Key("credit-activity-link").Style(s.Gap(usageLinkGap), s.Padding(usageLinkPadV, usageLinkPadH), s.Radius(rSmall), s.Align(s.Center), s.NoShrink(true)).
+									Label(L().UsageAICreditActivity())
 								if len(facts) > 0 {
+									// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
 									link.Margin(0, -usageLinkPadH, 0, 0)
 								} else {
+									// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
 									link.Margin(0, 0, 0, -usageLinkPadH)
 								}
-								bg := ui.Transparent
+								bg := s.Transparent
+								// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 								if link.Hovered() {
 									bg = colors(t).wash
 								}
+								// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+								// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 								link.Background(link.AnimateColor("bg", bg, hover))
 								link.Children(func() {
-									ui.Text(c, L(c).UsageAICreditActivity()).FontSize(fsSmall).TextColor(t.Accent).SingleLine()
-									ui.Icon(c, iconOpen).FontSize(fsSmall).TextColor(t.Accent)
+									ui.Text(L().UsageAICreditActivity()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+									ui.Icon(iconOpen).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent))
 								})
-								if pressable(link).Clicked() {
+								pressable(link).OnClick(func() {
 									c.OpenURL("https://one.google.com/ai/activity")
-								}
+								})
 							})
 						} else {
+							// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 							for _, f := range facts {
-								ui.Text(c, f).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+								ui.Text(f).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
 							}
 						}
 					})
-					a.reorderableUsage(c, sec, us, u.Agent)
+					a.reorderableUsage(sec, us, u.Agent)
 				}
 			})
 		})
-		ui.Text(c, L(c).UsageRefreshNote()).
-			FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Padding(2, 0, 0, 0)
+		ui.Text(L().UsageRefreshNote()).
+			Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Padding(2, 0, 0, 0))
 	})
 }
 
@@ -835,16 +882,21 @@ func (a *app) refreshPlanQuery(m locales.Messages, params map[string]any) {
 }
 
 // planSettings 控制 Cursor 用量和 Codex 在线额度查询，本地会话读数仍可更新。
-func (a *app) planSettings(c *ui.Context) {
+func (a *app) planSettings() {
 	st := a.daemon.Usage
-	settingsCard(c, L(c).UsageTitle(), L(c).UsageSettingsNote(), func() {
+	settingsCard(L().UsageTitle(), L().UsageSettingsNote(), func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st == nil {
-			ui.Text(c, L(c).UsageDaemonRequired()).FontSize(fsBody).TextColor(c.Theme().TextMuted)
+			ui.Text(L().UsageDaemonRequired()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted))
 			return
 		}
 		on := !st.Off
-		settingsRow(c, L(c).UsageShowLabel(), func() {
-			if ui.Switch(c, &on).Label(L(c).UsageShowLabel()).Changed() {
+		settingsRow(L().UsageShowLabel(), func() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Switch(&on).Label(L().UsageShowLabel()).Changed() {
 				a.setUsageQuery("off", on)
 			}
 		})
@@ -853,16 +905,24 @@ func (a *app) planSettings(c *ui.Context) {
 		}
 		// 上面关掉的 agent 常驻进程不查，它的查询开关也不列
 		grok, codex := !st.CursorOff, !st.CodexOff
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !slices.Contains(a.disabled, "grok") {
-			settingsRow(c, L(c).UsageGrokQuery(), func() {
-				if ui.Switch(c, &grok).Label(L(c).UsageGrokQuery()).Changed() {
+			settingsRow(L().UsageGrokQuery(), func() {
+				// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep grok in a *ui.Signal and pass it
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				if ui.Switch(&grok).Label(L().UsageGrokQuery()).Changed() {
 					a.setUsageQuery("cursorOff", grok)
 				}
 			})
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !slices.Contains(a.disabled, "codex") {
-			settingsRow(c, L(c).UsageCodexQuery(), func() {
-				if ui.Switch(c, &codex).Label(L(c).UsageCodexQuery()).Changed() {
+			settingsRow(L().UsageCodexQuery(), func() {
+				// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep codex in a *ui.Signal and pass it
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				if ui.Switch(&codex).Label(L().UsageCodexQuery()).Changed() {
 					a.setUsageQuery("codexOff", codex)
 				}
 			})

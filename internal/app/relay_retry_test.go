@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"posse/internal/rpc"
 )
 
@@ -22,7 +20,7 @@ func TestRelayCardRetriesAfterFailure(t *testing.T) {
 		return map[string]any{"configured": false}, nil
 	}})
 	a := &app{c: c}
-	tt := newTester(func(c *ui.Context) { a.mobileRelayCard(c) }, 600, 400)
+	tt := newTester(func() { a.mobileRelayCard() }, 600, 400)
 	a.loadRelay()
 	r := &a.mobile.relay
 	deadline := time.Now().Add(5 * time.Second)

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/rpc"
@@ -95,10 +96,10 @@ func TestMobileStatusChipAndPopover(t *testing.T) {
 	a.daemon.MobileOnline = nil
 	a.daemon.DeskViewer = ""
 
-	tt := newTester(func(ctx *ui.Context) {
-		ui.Column(ctx).Fill().Children(func() {
-			ui.Spacer(ctx)
-			a.statusBar(ctx, nil)
+	tt := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Spacer()
+			a.statusBar(nil)
 		})
 	}, 900, 360)
 
@@ -178,10 +179,10 @@ func TestRemoteMobileStatusPopoverOpensHostMobileTab(t *testing.T) {
 	b.host.current = hostSnapshot{HostID: "remote", Client: b.c, Connected: true, Controlled: true}
 	b.daemon.MobileOnline = []string{"iPhone 16 Pro"}
 
-	tt := newTester(func(ctx *ui.Context) {
-		ui.Column(ctx).Fill().Children(func() {
-			ui.Spacer(ctx)
-			b.statusBar(ctx, nil)
+	tt := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Spacer()
+			b.statusBar(nil)
 		})
 	}, 900, 360)
 	tt.Frame()

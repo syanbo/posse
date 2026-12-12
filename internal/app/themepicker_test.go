@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -44,18 +45,18 @@ func TestBuiltinThemesFamiliesAndEditorSync(t *testing.T) {
 	if a.state.ThemeLight != "merino-light" || a.state.ThemeDark != "merino-dark" {
 		t.Fatalf("merino family did not set both slots: light=%q dark=%q", a.state.ThemeLight, a.state.ThemeDark)
 	}
-	if posseTheme(true).Background != ui.Hex("#0D1117") {
+	if posseTheme(true).Background != s.Hex("#0D1117") {
 		t.Fatalf("merino dark bg = %+v, want #0D1117", posseTheme(true).Background)
 	}
-	if posseTheme(false).Accent != ui.Hex("#0969DA") {
+	if posseTheme(false).Accent != s.Hex("#0969DA") {
 		t.Fatalf("merino light accent = %+v, want #0969DA", posseTheme(false).Accent)
 	}
 	ltTerm, dtTerm := terminalThemes()
-	if dtTerm.Cursor != ui.Hex("#2F81F7") || ltTerm.Cursor != ui.Hex("#0969DA") {
+	if dtTerm.Cursor != s.Hex("#2F81F7") || ltTerm.Cursor != s.Hex("#0969DA") {
 		t.Fatalf("terminal cursor not synced: light=%+v dark=%+v", ltTerm.Cursor, dtTerm.Cursor)
 	}
 	edDark := editorTheme(true)
-	if edDark.Background != ui.Hex("#0D1117") || edDark.Tokens[editor.TokenKeyword].Color != ui.Hex("#FF7B72") {
+	if edDark.Background != s.Hex("#0D1117") || edDark.Tokens[editor.TokenKeyword].Color != s.Hex("#FF7B72") {
 		t.Fatalf("editor dark theme not synced: bg=%+v kw=%+v", edDark.Background, edDark.Tokens[editor.TokenKeyword].Color)
 	}
 
@@ -76,7 +77,7 @@ func TestBuiltinThemesFamiliesAndEditorSync(t *testing.T) {
 		t.Fatalf("expected activeThemeAlwaysDark=true")
 	}
 	lt := posseTheme(false)
-	if !lt.Dark || lt.Background != ui.Hex("#06101A") {
+	if !lt.Dark || lt.Background != s.Hex("#06101A") {
 		t.Fatalf("AlwaysDark theme should keep Dark=true and dark bg under light mode, got Dark=%v bg=%+v", lt.Dark, lt.Background)
 	}
 	if lt.AccentText == white {
@@ -107,9 +108,10 @@ func TestThemePickerLivePreviewIsolationAndRollback(t *testing.T) {
 	if !a.themePick.open {
 		t.Fatalf("theme picker did not open")
 	}
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
+		c := ui.Current()
 		c.SetTheme(posseTheme(true))
-		a.themePickerDialog(c, themePickerHostSettings)
+		a.themePickerDialog(themePickerHostSettings)
 	}, 720, 560)
 	tt.Frame()
 
@@ -118,7 +120,7 @@ func TestThemePickerLivePreviewIsolationAndRollback(t *testing.T) {
 	if a.state.ThemeDark != "" || a.state.ThemeLight != "" {
 		t.Fatalf("live preview must not mutate owner.state, got light=%q dark=%q", a.state.ThemeLight, a.state.ThemeDark)
 	}
-	if posseTheme(true).Background != ui.Hex("#1A1B26") {
+	if posseTheme(true).Background != s.Hex("#1A1B26") {
 		t.Fatalf("expected live preview bg #1A1B26, got %+v", posseTheme(true).Background)
 	}
 
@@ -130,21 +132,21 @@ func TestThemePickerLivePreviewIsolationAndRollback(t *testing.T) {
 	if !a.themePick.open || a.themePick.query != "" {
 		t.Fatalf("clicking clear button should keep picker open and clear query, open=%v query=%q", a.themePick.open, a.themePick.query)
 	}
-	if posseTheme(true).Background == ui.Hex("#1A1B26") {
+	if posseTheme(true).Background == s.Hex("#1A1B26") {
 		t.Fatalf("clearing query should restore preview to highlighted first item")
 	}
 
 	// 再次预览 claude 后关闭设置窗口：必须自动取消并恢复原主题
 	a.themePick.query = "claude"
 	tt.Frame()
-	if posseTheme(true).Background != ui.Hex("#1A1917") {
+	if posseTheme(true).Background != s.Hex("#1A1917") {
 		t.Fatalf("expected claude preview bg #1A1917, got %+v", posseTheme(true).Background)
 	}
 	a.closeSettingsWindow()
 	if a.themePick.open {
 		t.Fatalf("closing settings window should cancel settings-hosted theme picker")
 	}
-	if a.state.ThemeDark != "" || posseTheme(true).Background == ui.Hex("#1A1917") {
+	if a.state.ThemeDark != "" || posseTheme(true).Background == s.Hex("#1A1917") {
 		t.Fatalf("closing settings window should roll back preview cleanly")
 	}
 
@@ -155,9 +157,10 @@ func TestThemePickerLivePreviewIsolationAndRollback(t *testing.T) {
 	a.applyActiveThemes()
 	a.openThemePicker(themePickerHostMain)
 	a.themePick.previewTheme = "dark"
-	ttMain := newTester(func(c *ui.Context) {
+	ttMain := newTester(func() {
+		c := ui.Current()
 		c.SetTheme(posseTheme(true))
-		a.themePickerDialog(c, themePickerHostMain)
+		a.themePickerDialog(themePickerHostMain)
 	}, 720, 560)
 	ttMain.Frame()
 	ttMain.Key(0, ui.KeyEnter)
@@ -223,7 +226,7 @@ func TestPluginDarkOnlyAlwaysDarkAndNamespaceIsolation(t *testing.T) {
 		t.Fatalf("missing expected families: builtin=%+v plugin=%+v", builtinTokyo.ID, plugTokyo.ID)
 	}
 	a.selectThemeFamily(builtinTokyo, false)
-	if posseTheme(true).Background != ui.Hex("#1A1B26") {
+	if posseTheme(true).Background != s.Hex("#1A1B26") {
 		t.Fatalf("builtin tokyo-night was overwritten by plugin, got %+v", posseTheme(true).Background)
 	}
 	if a.isThemeFamilySelected(plugTokyo) {
@@ -240,10 +243,10 @@ func TestPluginDarkOnlyAlwaysDarkAndNamespaceIsolation(t *testing.T) {
 		t.Fatalf("dark-only plugin failed activeThemeAlwaysDark check")
 	}
 	lt := posseTheme(false)
-	if !lt.Dark || lt.Background != ui.Hex("#101218") {
+	if !lt.Dark || lt.Background != s.Hex("#101218") {
 		t.Fatalf("dark-only plugin should render dark in light mode, got Dark=%v bg=%+v", lt.Dark, lt.Background)
 	}
-	if colors(lt).side == ui.Hex("#007ACC") {
+	if colors(lt).side == s.Hex("#007ACC") {
 		t.Fatalf("VS Code statusBar.background leaked into sidebar color")
 	}
 
@@ -281,20 +284,20 @@ func TestThemeAccentOverrideAndFileImportFlow(t *testing.T) {
 
 	// 1. 在默认主题上叠加钴蓝强调色，UI Accent、终端光标与编辑器光标必须同步更新
 	a.setThemeAccent("#2F81F7")
-	if posseTheme(true).Accent != ui.Hex("#2F81F7") || posseTheme(false).Accent != ui.Hex("#2F81F7") {
+	if posseTheme(true).Accent != s.Hex("#2F81F7") || posseTheme(false).Accent != s.Hex("#2F81F7") {
 		t.Fatalf("accent override not applied to builtin themes")
 	}
 	_, dtTerm := terminalThemes()
-	if dtTerm.Cursor != ui.Hex("#2F81F7") {
+	if dtTerm.Cursor != s.Hex("#2F81F7") {
 		t.Fatalf("accent override not synced to terminal cursor: %+v", dtTerm.Cursor)
 	}
-	if editorTheme(true).Cursor != ui.Hex("#2F81F7") {
+	if editorTheme(true).Cursor != s.Hex("#2F81F7") {
 		t.Fatalf("accent override not synced to editor cursor: %+v", editorTheme(true).Cursor)
 	}
 
 	// 重置为跟随主题
 	a.setThemeAccent("")
-	if posseTheme(true).Accent == ui.Hex("#2F81F7") {
+	if posseTheme(true).Accent == s.Hex("#2F81F7") {
 		t.Fatalf("resetting accent override did not restore default accent")
 	}
 
@@ -310,7 +313,7 @@ func TestThemeAccentOverrideAndFileImportFlow(t *testing.T) {
 	if a.state.ThemeDark != "imported.nord-pulse:nord-pulse" {
 		t.Fatalf("imported theme not auto-selected, got ThemeDark=%q", a.state.ThemeDark)
 	}
-	if posseTheme(true).Background != ui.Hex("#101620") {
+	if posseTheme(true).Background != s.Hex("#101620") {
 		t.Fatalf("imported theme bg not active, got %+v", posseTheme(true).Background)
 	}
 
@@ -326,7 +329,7 @@ func TestThemeAccentOverrideAndFileImportFlow(t *testing.T) {
 	if a.state.ThemeDark != "merino-dark" || a.state.ThemeAccent != "#238656" {
 		t.Fatalf("reloadThemeFromDisk did not apply disk theme: %+v", a.state)
 	}
-	if posseTheme(true).Background != ui.Hex("#0D1117") {
+	if posseTheme(true).Background != s.Hex("#0D1117") {
 		t.Fatalf("reloadThemeFromDisk did not hot-switch active theme")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -75,16 +76,16 @@ func wrapItems(items []media.Item) []imageItem {
 }
 
 // pollImages 在主线程调用：换了终端就重来，到点了在后台找图片、给新图片做缩略图。
-func (a *app) pollImages(c *ui.Context, cur *terminalInfo) {
+func (a *app) pollImages(cur *terminalInfo) {
 	if a.remoteHost() {
-		a.pollTargetImages(c, cur)
+		a.pollTargetImages(cur)
 		return
 	}
 	v := &a.images
 	if v.term != cur.ID {
 		*v = imagesView{term: cur.ID}
 	}
-	if !media.Supported(cur.Agent) || !v.poll.due(c, imagesRefresh) {
+	if !media.Supported(cur.Agent) || !v.poll.due(imagesRefresh) {
 		return
 	}
 	var sid, transcript string
@@ -386,30 +387,30 @@ func (a *app) openImage(it imageItem) {
 }
 
 // imageMenu 是卡片的右键菜单。图片指定用系统的"预览"打开：默认应用可能被改成别的编辑器。
-func (a *app) imageMenu(c *ui.Context, card ui.Element, it imageItem) {
+func (a *app) imageMenu(card ui.Element, it imageItem) {
 	st := menuStateOf(card)
 	wasOpen := st.open
-	contextMenu(c, card, func(m *popMenu) {
-		if !it.Video && m.Item(L(c).ImagesCopyImage()).Icon(iconCopy).Chosen() {
-			a.copyImage(L(c), it)
+	contextMenu(card, func(m *popMenu) {
+		if !it.Video && m.Item(L().ImagesCopyImage()).Icon(iconCopy).Chosen() {
+			a.copyImage(L(), it)
 		}
 		if a.remoteHost() {
-			if m.Item(L(c).FilesOpenCopy()).Chosen() {
+			if m.Item(L().FilesOpenCopy()).Chosen() {
 				a.openTargetImage(it, true)
 			}
 			return
 		}
-		if m.Item(L(c).CommonRevealInFinder()).Icon(iconFolder).Chosen() {
+		if m.Item(L().CommonRevealInFinder()).Icon(iconFolder).Chosen() {
 			a.withImagePath(it, func(path string) error {
 				mygo.Shell.ShowItemInFolder(path)
 				return nil
 			})
 		}
 		if it.Video {
-			if m.Item(L(c).FilesOpenWithDefaultApp()).Chosen() {
+			if m.Item(L().FilesOpenWithDefaultApp()).Chosen() {
 				a.withImagePath(it, mygo.Shell.OpenPath)
 			}
-		} else if m.Item(L(c).ImagesOpenInPreview()).Chosen() {
+		} else if m.Item(L().ImagesOpenInPreview()).Chosen() {
 			a.openInPreview(it)
 		}
 	})
@@ -417,58 +418,59 @@ func (a *app) imageMenu(c *ui.Context, card ui.Element, it imageItem) {
 }
 
 // imagesPanel 是右侧的图片面板：顶部分段切换 agent 生成的和粘贴的（标上 #N）；悬停在左边放大，点击在文件标签里预览，右键在访达中显示或用系统预览打开。
-func (a *app) imagesPanel(c *ui.Context, cur *terminalInfo) ui.Element {
-	a.pollImages(c, cur)
+func (a *app) imagesPanel(cur *terminalInfo) ui.Element {
+	a.pollImages(cur)
 	v := &a.images
 	v.hover = ""
 	v.menuActive = false
 	a.imagesDrawn = true
-	return a.rightPanel(c, L(c).ImagesTitle(), func() {
+	return a.rightPanel(L().ImagesTitle(), func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if media.Supported(cur.Agent) && !v.poll.at.IsZero() && (len(v.made) > 0 || len(v.pasted) > 0) {
-			ui.Row(c).Padding(0, 12, 12, 12).Shrink(0).Children(func() {
+			ui.Row().Style(s.Padding(0, 12, 12, 12), s.NoShrink(true)).Children(func() {
 				// 和文件栏的分段一样撑满栏宽
-				ui.Column(c).Grow(1).Children(func() {
-					if segmentedBadges(c, &v.tab, L(c).ImagesSource(), []int{v.madeAll, len(v.pasted)}, L(c).ImagesGeneratedTab(), L(c).ImagesPastedTab()) {
+				ui.Column().Style(s.Grow(1)).Children(func() {
+					if segmentedBadges(&v.tab, L().ImagesSource(), []int{v.madeAll, len(v.pasted)}, L().ImagesGeneratedTab(), L().ImagesPastedTab()) {
 						v.tabSet = true
 					}
 				})
 			})
 		}
-		ui.Scroll(c.Key(fmt.Sprint("images-", v.tab))).Grow(1).Children(func() {
-			ui.Column(c).Padding(0, 12, 16, 12).Gap(12).Children(func() {
+		ui.ScrollView().Key(fmt.Sprint("images-", v.tab)).Style(s.Grow(1)).Children(func() {
+			ui.Column().Style(s.Padding(0, 12, 16, 12), s.Gap(12)).Children(func() {
 				switch {
 				case !media.Supported(cur.Agent):
-					usageNote(c, L(c).ImagesUnsupported())
+					usageNote(L().ImagesUnsupported())
 					return
 				case v.target != nil && v.target.err != nil && len(v.made)+len(v.pasted) == 0:
-					usageNote(c, errtext.Text(v.target.err))
+					usageNote(errtext.Text(v.target.err))
 					return
 				case v.poll.at.IsZero():
-					usageNote(c, L(c).CommonLoading())
+					usageNote(L().CommonLoading())
 					return
 				case len(v.made) == 0 && len(v.pasted) == 0 && !v.found:
-					usageNote(c, L(c).ImagesWaiting())
+					usageNote(L().ImagesWaiting())
 					return
 				case len(v.made) == 0 && len(v.pasted) == 0:
-					usageNote(c, L(c).ImagesNone())
+					usageNote(L().ImagesNone())
 					return
 				}
 				if v.tab == 0 {
 					if len(v.made) == 0 {
-						usageNote(c, L(c).ImagesNoneGenerated())
+						usageNote(L().ImagesNoneGenerated())
 						return
 					}
-					a.imageGroup(c, v.made)
+					a.imageGroup(v.made)
 					if v.madeAll > len(v.made) {
-						usageNote(c, L(c).ImagesRecentOnly(len(v.made)))
+						usageNote(L().ImagesRecentOnly(len(v.made)))
 					}
 					return
 				}
 				if len(v.pasted) == 0 {
-					usageNote(c, L(c).ImagesNonePasted())
+					usageNote(L().ImagesNonePasted())
 					return
 				}
-				a.imageGroup(c, v.pasted)
+				a.imageGroup(v.pasted)
 			})
 		})
 	})
@@ -488,16 +490,15 @@ func mediaLabel(m locales.Messages, it media.Item) string {
 }
 
 // imageGroup 是图片面板当前分段的缩略图卡片，数目在分段上。
-func (a *app) imageGroup(c *ui.Context, items []imageItem) {
-	t := c.Theme()
+func (a *app) imageGroup(items []imageItem) {
 	v := &a.images
 	for _, it := range items {
-		label := L(c).ImagesImageLabel(mediaLabel(L(c), it.Item))
+		label := L().ImagesImageLabel(mediaLabel(L(), it.Item))
 		if it.Video {
-			label = L(c).ImagesVideoLabel(mediaLabel(L(c), it.Item))
+			label = L().ImagesVideoLabel(mediaLabel(L(), it.Item))
 		}
-		card := ui.Column(c.Key(it.Key)).Gap(6).Padding(6).Radius(rCard).Role(ui.RoleButton).Label(label)
-		selectedBg(c, card, false)
+		card := ui.Column().Key(it.Key).Style(s.Gap(6), s.Padding(6), s.Radius(rCard)).Role(ui.RoleButton).Label(label)
+		selectedBg(card, false)
 		card.Children(func() {
 			if it.thumb != nil {
 				// 竖的截图按比例缩到限高，居中放，不让一张占满整栏
@@ -506,49 +507,52 @@ func (a *app) imageGroup(c *ui.Context, items []imageItem) {
 				if dh := dw * float32(h) / float32(max(w, 1)); dh > thumbMaxH {
 					dw = dw * thumbMaxH / dh
 				}
-				ui.Row(c).Justify(ui.Center).Children(func() {
-					ui.Box(c).Children(func() {
-						ui.Image(c, it.thumb).Width(dw).Radius(rRow)
+				ui.Row().Style(s.Justify(s.Center)).Children(func() {
+					ui.Box().Children(func() {
+						ui.Image(it.thumb).Style(s.Width(dw), s.Radius(rRow))
 						if it.Video {
-							playBadge(c)
+							playBadge()
 						}
 					})
 				})
 			} else {
-				ui.Box(c).Height(120).Radius(rRow).Background(t.Surface).Children(func() {
+				ui.Box().Style(s.Height(120), s.Radius(rRow), s.Background(s.Palette.Surface)).Children(func() {
 					if it.Video {
-						playBadge(c)
+						playBadge()
 					}
 				})
 			}
-			ui.Row(c).Gap(8).Padding(0, 2).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, mediaLabel(L(c), it.Item)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(1).Tooltip(it.Source())
+			ui.Row().Style(s.Gap(8), s.Padding(0, 2), s.Align(s.Center)).Children(func() {
+				ui.Text(mediaLabel(L(), it.Item)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1)).Tooltip(it.Source())
 				if !it.At.IsZero() {
-					ui.Spacer(c)
-					ui.Text(c, commitTime(L(c), it.At)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+					ui.Spacer()
+					ui.Text(commitTime(L(), it.At)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				}
 			})
 		})
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if card.Hovered() {
 			v.hover = it.Key
 			a.loadBig(it)
 		}
-		if card.Clicked() {
+		card.OnClick(func() {
 			a.openImage(it)
-		}
+		})
 		// 滑入途中不能拖：卡片在不动的指针下面移动，mygo 会把这一下点击当成拖动（同 dragPath）
 		if a.panelShown >= 1 && !a.remoteHost() {
 			card.Drag(pathDrag{image: &it})
 		}
-		a.imageMenu(c, card, it)
+		a.imageMenu(card, it)
 	}
 }
 
 // playBadge 是盖在视频缩略图或视口正中的播放标记，深色圆底让它在亮暗画面上都看得见。
-func playBadge(c *ui.Context) {
-	ui.Box(c).Absolute().Top(0).Right(0).Bottom(0).Left(0).Center().IgnoreInput(true).Children(func() {
-		ui.Box(c).Size(36, 36).Radius(full(36)).Center().Background(colors(c.Theme()).scrim).Children(func() {
-			ui.Icon(c, iconPlay).FontSize(sz(22)).TextColor(white)
+func playBadge() {
+	c := ui.Current()
+	ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0), s.Align(s.Center), s.Justify(s.Center)).IgnoreInput(true).Children(func() {
+		// TODO(mygo 1.0): .Background(colors(c.Theme()).scrim) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Width(36), s.Height(36), s.Radius(full(36)), s.Align(s.Center), s.Justify(s.Center), s.Background(colors(c.Theme()).scrim)).Children(func() {
+			ui.Icon(iconPlay).Style(s.FontSize(sz(22)), s.TextColor(white))
 		})
 	})
 }
@@ -581,7 +585,7 @@ func imagePreviewWidth(imgW, imgH, origW int, bodyW, bodyH, metaH float32) float
 }
 
 // imagePreview 是悬停时浮在图片面板左边的大图：充分利用左侧可用宽与高，并显示原图像素/格式/文件大小。
-func (a *app) imagePreview(c *ui.Context, body ui.Element) {
+func (a *app) imagePreview(body ui.Element) {
 	v := &a.images
 	if v.hover == "" || v.big == nil || v.bigKey != v.hover {
 		return
@@ -605,15 +609,18 @@ func (a *app) imagePreview(c *ui.Context, body ui.Element) {
 		// 超窄长图按高缩窄时，底栏保留足够宽度以完整展示分辨率/格式/大小
 		cardW = max(dw, min(availW, imagePreviewMetaW))
 	}
-	floating(c, ui.Box(c).Absolute().Top(8).Right(8+panelWidth+8).Padding(8)).Children(func() {
+	floating(ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Right(8+panelWidth+8), s.Padding(8))).Children(func() {
 		anim := v.bigAnim
-		ui.Column(c).Gap(4).Width(cardW).AlignItems(ui.Center).Children(func() {
+		// TODO(mygo 1.0): .Width(cardW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(s.Gap(4), s.Width(cardW), s.Align(s.Center)).Children(func() {
 			// 动图在外层的 Draw 里换帧，里面的图片画的就是这一帧
-			ui.Box(c).Draw(func(p *ui.Painter, r ui.Rect) { animate(p, anim) }).Children(func() {
-				ui.Image(c, v.big).Width(dw).Radius(rSmall) // 外框内边距 8：12 - 8
+			ui.Box().Draw(func(p *ui.Painter, r ui.Rect) { animate(p, anim) }).Children(func() {
+				// TODO(mygo 1.0): .Width(dw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Image(v.big).Style(s.Width(dw), s.Radius(rSmall)) // 外框内边距 8：12 - 8
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if v.bigInfo.w > 0 {
-				ui.Text(c, imageMetaText(v.bigInfo)).FontSize(fsSmall).TextColor(c.Theme().TextMuted).SingleLine()
+				ui.Text(imageMetaText(v.bigInfo)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			}
 		})
 	})

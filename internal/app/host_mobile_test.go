@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
@@ -147,10 +148,11 @@ func TestHostMobileTabControlViewOnlyAndCleanup(t *testing.T) {
 		if dark {
 			a.state.Theme = "dark"
 		}
-		tt := newTester(func(c *ui.Context) {
+		tt := newTester(func() {
+			c := ui.Current()
 			c.SetTheme(posseTheme(dark))
-			ui.Box(c).Fill().Background(c.Theme().Background).Children(func() {
-				a.hostDialog(c)
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+				a.hostDialog()
 			})
 		}, 760, 1020)
 		settle(tt)
@@ -271,8 +273,8 @@ func TestHostMobilePollReadOnlyStaleConfirmAndDialogReopenRace(t *testing.T) {
 
 	// 4. 升级开始时 hostMobileTab 必须立即清理凭据与二维码。
 	b.upgrading.Store(true)
-	tt := newTester(func(c *ui.Context) {
-		a.hostMobileTab(c, a, &a.hostDlg)
+	tt := newTester(func() {
+		a.hostMobileTab(a, &a.hostDlg)
 	}, 600, 700)
 	settle(tt)
 	if a.hostDlg.mobile.qr != nil || a.hostDlg.mobile.code != "" || a.hostDlg.mobile.url != "" {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"posse/internal/errtext"
 	"posse/internal/gitx"
@@ -325,43 +326,44 @@ func (a *app) hideFetchBusy(g *gitState) bool {
 }
 
 // fetchSpinner 是 Fetch 进行中时代替 Fetch 按钮的转圈，点一下取消。
-func fetchSpinner(c *ui.Context) bool {
-	m := L(c)
-	spin := ui.Row(c.Key("fetching")).Size(buttonBox(), buttonBox()).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.BranchCancelFetch()).Tooltip(m.BranchFetchingTip())
-	spin.Children(func() { hexSpinner(c, iconSize, c.Theme().Accent, m.BranchFetching()) })
+func fetchSpinner() bool {
+	m := L()
+	spin := ui.Row().Key("fetching").Style(style.Width(buttonBox()), style.Height(buttonBox()), style.NoShrink(true), style.Justify(style.Center), style.Align(style.Center)).Role(ui.RoleButton).Label(m.BranchCancelFetch()).Tooltip(m.BranchFetchingTip())
+	spin.Children(func() { hexSpinner(iconSize, style.Palette.Accent, m.BranchFetching()) })
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return spin.Clicked()
 }
 
-func (a *app) fetchButton(c *ui.Context, w *workspace, v *filesView) {
-	g, m := v.git, L(c)
+func (a *app) fetchButton(w *workspace, v *filesView) {
+	g, m := v.git, L()
 	if !a.typedFetch() {
 		if g.busyKind == gitFetch {
-			if fetchSpinner(c) && g.cancel != nil {
+			if fetchSpinner() && g.cancel != nil {
 				g.cancel()
 			}
 			return
 		}
-		if pressable(iconButtonSized(c, iconFetch, m.BranchFetchTip(), buttonBox(), iconSize)).Disabled(g.busy != "").Clicked() {
+		pressable(iconButtonSized(iconFetch, m.BranchFetchTip(), buttonBox(), iconSize)).Disabled(g.busy != "").OnClick(func() {
 			a.startFetch(m, w, v)
-		}
+		})
 		return
 	}
 	s := a.fetchFor(g)
 	// 结果未知时不转圈：按钮留给「发起新 Fetch」的确认，查询和核对在状态行里
 	if s != nil && s.pending() && !s.unknown {
 		r := a.request()
-		if fetchSpinner(c) && a.targetGitReady() && (r.host == nil || r.snapshot.Controlled) && !s.checking && !s.canceling && !s.cancelRequested {
+		if fetchSpinner() && a.targetGitReady() && (r.host == nil || r.snapshot.Controlled) && !s.checking && !s.canceling && !s.cancelRequested {
 			a.cancelFetch(m, s)
 		}
 		return
 	}
 	blocked := !a.fetchWritable(v) || g.busy != "" || s != nil && s.pending() && (!s.unknown || s.checking || s.canceling)
-	if pressable(iconButtonSized(c, iconFetch, m.FetchManual(), buttonBox(), iconSize)).Disabled(blocked).Clicked() {
+	pressable(iconButtonSized(iconFetch, m.FetchManual(), buttonBox(), iconSize)).Disabled(blocked).OnClick(func() {
 		a.startFetch(m, w, v)
-	}
+	})
 }
 
-func (a *app) fetchStatus(c *ui.Context, v *filesView) {
+func (a *app) fetchStatus(v *filesView) {
 	if !a.typedFetch() {
 		return
 	}
@@ -369,44 +371,51 @@ func (a *app) fetchStatus(c *ui.Context, v *filesView) {
 	if s == nil {
 		return
 	}
-	a.fetchState(c, s, v)
+	a.fetchState(s, v)
 }
 
 // fetchState 只在需要用户处理时画状态行：结果未知、失败或只更新了一部分、报错。
 // 进行中由 Fetch 按钮转圈表示，成功不留字。
-func (a *app) fetchState(c *ui.Context, s *targetFetch, v *filesView) {
-	m, t := L(c), c.Theme()
+func (a *app) fetchState(s *targetFetch, v *filesView) {
+	c := ui.Current()
+	m, t := L(), c.Theme()
 	partial := s.result != nil && s.result.Started && s.result.Status != rpc.GitFetchSucceeded
 	failed := s.result != nil && s.result.Status != rpc.GitFetchSucceeded || s.done && s.result == nil
 	unknown := s.pending() && s.unknown
 	if !failed && !unknown && s.err == "" {
 		return
 	}
-	ui.Column(c.Key("fetch-status")).Padding(4, 12).Gap(4).Children(func() {
+	ui.Column().Key("fetch-status").Style(style.Padding(4, 12), style.Gap(4)).Children(func() {
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case s.result != nil:
-			ui.Text(c, m.FetchResult(s.result.Status)).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(m.FetchResult(s.result.Status)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		case s.done:
-			ui.Text(c, m.CommonFailed()).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(m.CommonFailed()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		case unknown:
-			ui.Text(c, m.FetchUnknown()).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(m.FetchUnknown()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if partial {
-			ui.Text(c, m.FetchPartial()).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(m.FetchPartial()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s.err != "" {
-			ui.Text(c, s.err).FontSize(fsSmall).TextColor(t.Danger)
+			ui.Text(s.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if unknown || partial {
-			ui.Row(c).Gap(4).Children(func() {
-				if unknown && ui.Button(c, m.FetchQuery()).Disabled(!a.targetGitReady() || s.checking || s.canceling).Clicked() {
+			ui.Row().Style(style.Gap(4)).Children(func() {
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if unknown && ui.Button(m.FetchQuery()).Disabled(!a.targetGitReady() || s.checking || s.canceling).Clicked() {
 					a.queryFetch(m, s)
 				}
-				if ui.Button(c, m.FetchRefresh()).Disabled(!a.targetGitReady() || v == nil).Clicked() {
+				ui.Button(m.FetchRefresh()).Disabled(!a.targetGitReady() || v == nil).OnClick(func() {
 					a.refreshFetch(s, v)
-				}
+				})
 				r := a.request()
-				if unknown && ui.Button(c, m.BranchCancelFetch()).Disabled(!a.targetGitReady() || r.host != nil && !r.snapshot.Controlled || s.checking || s.canceling).Clicked() {
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if unknown && ui.Button(m.BranchCancelFetch()).Disabled(!a.targetGitReady() || r.host != nil && !r.snapshot.Controlled || s.checking || s.canceling).Clicked() {
 					a.cancelFetch(m, s)
 				}
 			})
@@ -430,27 +439,29 @@ func (a *app) fetchConsole(project string) []gitOpRecord {
 	return ops
 }
 
-func (a *app) fetchConsoleRow(c *ui.Context, s *targetFetch, day string) {
-	t, m := c.Theme(), L(c)
-	ui.Column(c.Key(s.key())).Shrink(0).Children(func() {
+func (a *app) fetchConsoleRow(s *targetFetch, day string) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	ui.Column().Key(s.key()).Style(style.NoShrink(true)).Children(func() {
 		if day != "" {
-			ui.Text(c, day).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Padding(12, 16, 4, 16)
+			ui.Text(day).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16, 4, 16))
 		}
-		ui.Column(c).Margin(2, 6).Padding(6, 8).Gap(4).Children(func() {
-			ui.Row(c).Gap(8).Children(func() {
-				ui.Text(c, "Fetch").FontSize(fsBody).FontWeight(fwMedium)
-				ui.Text(c, s.workspace).FontSize(fsSmall).TextColor(t.TextMuted)
-				ui.Spacer(c)
-				ui.Text(c, m.AppTimeSeconds(s.at.Local())).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
+		ui.Column().Style(style.Margin(2, 6), style.Padding(6, 8), style.Gap(4)).Children(func() {
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				ui.Text("Fetch").Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
+				ui.Text(s.workspace).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+				ui.Spacer()
+				ui.Text(m.AppTimeSeconds(s.at.Local())).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 			})
-			ui.Text(c, s.params.Expected.Root).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
-			a.fetchState(c, s, a.files[s.params.WorkspaceID])
+			ui.Text(s.params.Expected.Root).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
+			a.fetchState(s, a.files[s.params.WorkspaceID])
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.result != nil {
 				if s.result.LogsTruncated {
-					ui.Text(c, m.FetchLogsTruncated()).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Text(m.FetchLogsTruncated()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 				}
 				for _, run := range s.result.Logs {
-					gitRunRow(c, run)
+					gitRunRow(run)
 				}
 			}
 		})

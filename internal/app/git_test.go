@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -845,7 +846,7 @@ func TestPushDialogChrome(t *testing.T) {
 	for dx := float32(-12); dx <= 12; dx += 2 {
 		tt.Move(line+dx, y)
 		tt.Frame()
-		if tt.Cursor() == ui.CursorResizeEW {
+		if tt.Cursor() == style.CursorResizeEW {
 			x, hit = line+dx, true
 			break
 		}
@@ -2272,10 +2273,10 @@ func TestChangeBarClick(t *testing.T) {
 	root := gitWorkspace(t, a)
 	var d *fileDoc
 	var r ui.Rect
-	tt := newTester(func(c *ui.Context) {
-		a.build(c)
+	tt := newTester(func() {
+		a.build()
 		if d != nil {
-			r = d.edRef.Bounds(c)
+			r = d.edRef.Bounds()
 		}
 	}, 1200, 760)
 	tt.Frame()
@@ -2481,7 +2482,7 @@ func TestStashTab(t *testing.T) {
 	gripY := diffBtn.Y + diffBtn.H/2 - sz(30)/2 - 2.5
 	tt.Move(gripX, gripY)
 	tt.Frame()
-	if tt.Cursor() != ui.CursorResizeNS {
+	if tt.Cursor() != style.CursorResizeNS {
 		t.Fatalf("cursor at stash grip = %v, want ResizeNS", tt.Cursor())
 	}
 	tt.Press(gripX, gripY)
@@ -2844,7 +2845,7 @@ func TestCompareSplit(t *testing.T) {
 	y := field.Y + field.H/2 - sz(42)/2 - sz(28) - 2.5
 	tt.Move(600, y)
 	tt.Frame()
-	if tt.Cursor() != ui.CursorResizeNS {
+	if tt.Cursor() != style.CursorResizeNS {
 		t.Fatalf("cursor at grip %v (y %v, heads %v)", tt.Cursor(), y, heads)
 	}
 	tt.Press(600, y)

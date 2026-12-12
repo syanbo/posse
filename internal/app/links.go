@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"posse/internal/errtext"
 	"posse/internal/media"
@@ -507,7 +508,7 @@ func (a *app) showLinkCard(card *linkCard) {
 }
 
 // linkCardView 画链接卡片。area 是终端区域，卡片按它定位；点卡片外面或按 Esc 关闭。
-func (a *app) linkCardView(c *ui.Context, area ui.Element, termID string) {
+func (a *app) linkCardView(area ui.Element, termID string) {
 	card := a.linkCard
 	if card == nil || card.term != "" && card.term != termID {
 		return
@@ -517,6 +518,7 @@ func (a *app) linkCardView(c *ui.Context, area ui.Element, termID string) {
 	fresh := !card.placed
 	if !card.placed {
 		// 只在弹出时取一次指针位置：一直取的话指针每动一下都要重画
+		// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
 		if x, y, ok := area.PointerPosition(); ok {
 			card.x, card.y = x, y
 		}
@@ -527,14 +529,17 @@ func (a *app) linkCardView(c *ui.Context, area ui.Element, termID string) {
 	if b.W > 0 {
 		x = max(8, min(x, b.W-width-8))
 	}
-	el := floating(c, ui.Column(c).Absolute().Left(x).Width(width).Padding(6).Gap(2))
+	// TODO(mygo 1.0): .Left(x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	el := floating(ui.Column().Style(style.Position(style.Absolute), style.Left(x), style.Width(width), style.Padding(6), style.Gap(2)))
 	// 往空间大的一边弹：往上时卡片的下边贴着点击处上方，卡片多高都对得上；往下时顶边贴着点击处下方。
 	// 图片预览压到那一边放得下整张卡片，下面的按钮不被挤出窗口
 	const upGap, downGap, edge = 10, 14, 8
 	up, down := card.y-upGap-edge, b.H-card.y-downGap-edge
 	if b.H > 0 && up > down {
+		// TODO(mygo 1.0): .Bottom is an attribute now: put s.Bottom(…) in the element's Style, given a signal or a function of the state
 		el.Bottom(max(edge, b.H-card.y+upGap))
 	} else {
+		// TODO(mygo 1.0): .Top is an attribute now: put s.Top(…) in the element's Style, given a signal or a function of the state
 		el.Top(card.y + downGap)
 	}
 	if h := el.Bounds().H; h > 0 {
@@ -550,10 +555,12 @@ func (a *app) linkCardView(c *ui.Context, area ui.Element, termID string) {
 	}
 	card.previewH = 0
 	if card.url != "" {
-		el.Children(func() { a.urlCardItems(c, card) })
+		el.Children(func() { a.urlCardItems(card) })
 	} else {
-		el.Children(func() { a.pathCardItems(c, card, width) })
+		el.Children(func() { a.pathCardItems(card, width) })
 	}
+	// TODO(mygo 1.0): PressedOutside() is gone: run the code in .OnPressOutside(func() { … })
+	// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
 	if !fresh && (el.PressedOutside() || el.Shortcut(0, ui.KeyEscape)) {
 		a.linkCard = nil
 	}
@@ -561,58 +568,61 @@ func (a *app) linkCardView(c *ui.Context, area ui.Element, termID string) {
 
 // urlCardItems 是网址卡片的内容：网址和复制按钮，在网页标签里打开（直接打开的按法做这一步）、
 // 用浏览器打开（交给系统的按法）。
-func (a *app) urlCardItems(c *ui.Context, card *linkCard) {
-	a.linkCardHead(c, card.url, card.url, L(c).LinksCopyLink())
-	hline(c).Margin(4, 6)
+func (a *app) urlCardItems(card *linkCard) {
+	c := ui.Current()
+	a.linkCardHead(card.url, card.url, L().LinksCopyLink())
+	hline().Style(style.Margin(4, 6))
 	// 按 ID 现查：工作区删了就没有「在 Posse 里打开」
 	w := a.cardWorkspace(card)
 	web := isWebURL(card.url) && w != nil
-	if web && linkCardItem(c, iconGlobe, L(c).LinksOpenInPosse(), a.posseKeys(L(c))) {
+	if web && linkCardItem(iconGlobe, L().LinksOpenInPosse(), a.posseKeys(L())) {
 		a.openWebFrom(w, card.url, card.term)
 		a.linkCard = nil
 	}
 	if web {
-		a.reuseWebLink(c, w, card.url, card.term)
+		a.reuseWebLink(w, card.url, card.term)
 	}
 	// 不是 http、https 的网址两种按法都交给系统，写在 Posse 里打开的那个
-	label, keys := L(c).CommonOpen(), a.posseKeys(L(c))
+	label, keys := L().CommonOpen(), a.posseKeys(L())
 	if web {
-		label, keys = L(c).LinksOpenInBrowser(), a.systemKeys(L(c))
+		label, keys = L().LinksOpenInBrowser(), a.systemKeys(L())
 	}
-	if linkCardItem(c, iconOpen, label, keys) {
+	if linkCardItem(iconOpen, label, keys) {
 		c.OpenURL(card.url)
 		a.linkCard = nil
 	}
 }
 
-func (a *app) reuseWebLink(c *ui.Context, w *workspace, link, sourceKey string) {
-	if d := a.reusableWebTab(w, 0); d != nil && linkCardItem(c, iconForward, L(c).LinksOpenInCurrentWebTab(), "") {
+func (a *app) reuseWebLink(w *workspace, link, sourceKey string) {
+	if d := a.reusableWebTab(w, 0); d != nil && linkCardItem(iconForward, L().LinksOpenInCurrentWebTab(), "") {
 		a.reuseWebTabFrom(w, d, link, sourceKey, true)
 		a.linkCard = nil
 	}
 }
 
 // linkCardHead 是链接卡片顶上的一行：显示 text（最多两行），后面的复制按钮复制 value。
-func (a *app) linkCardHead(c *ui.Context, text, value, label string) {
-	t := c.Theme()
-	ui.Row(c).Padding(2, 2, 0, 8).Gap(4).AlignItems(ui.Center).Children(func() {
+func (a *app) linkCardHead(text, value, label string) {
+	c := ui.Current()
+	ui.Row().Style(style.Padding(2, 2, 0, 8), style.Gap(4), style.Align(style.Center)).Children(func() {
 		// 长网址、路径里的连续片段不能撑大文字的最小宽度，挤走复制按钮。
-		ui.Text(c, text).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).
-			MaxLines(2).Grow(1).Shrink(1).MinWidth(0).Selectable()
-		if iconButton(c.Key("copy"), iconCopy, label).Clicked() {
+		ui.Text(text).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Selectable()
+		// TODO(mygo 1.0): this handler changes a.linkCard, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+		iconButton(iconCopy, label).OnClick(func() {
 			c.WriteClipboard(value)
 			a.linkCard = nil
-		}
+		})
 	})
 }
 
 // pathCardItems 是文件链接和路径卡片的内容。
-func (a *app) pathCardItems(c *ui.Context, card *linkCard, width float32) {
+func (a *app) pathCardItems(card *linkCard, width float32) {
 	head := shortPath(card.path)
 	if card.line > 0 {
 		head = fmt.Sprintf("%s:%d", head, card.line)
 	}
-	a.linkCardHead(c, head, card.path, L(c).CommonCopyPath())
+	a.linkCardHead(head, card.path, L().CommonCopyPath())
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if card.preview != nil {
 		// 高图按 linkCardView 算的上限压低，竖图居中
 		iw, ih := card.preview.Size()
@@ -622,70 +632,76 @@ func (a *app) pathCardItems(c *ui.Context, card *linkCard, width float32) {
 		}
 		w, h := fitSize(float32(iw), float32(ih), width-12, maxH)
 		card.previewH = h + 2 + 4 + 2 // 上下外边距和列的间隔
-		ui.Row(c).Justify(ui.Center).Margin(2, 0, 4, 0).Children(func() {
-			ui.Image(c, card.preview).Width(w).Radius(rRow)
+		ui.Row().Style(style.Justify(style.Center), style.Margin(2, 0, 4, 0)).Children(func() {
+			// TODO(mygo 1.0): .Width(w) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Image(card.preview).Style(style.Width(w), style.Radius(rRow))
 		})
 	}
-	hline(c).Margin(4, 6)
+	hline().Style(style.Margin(4, 6))
 	// 最常用的在最上面：在 Posse 里打开。网页直接打开的是渲染出来的页面，源码在文件标签里看
-	fileKeys := a.posseKeys(L(c))
+	fileKeys := a.posseKeys(L())
 	if w := a.cardWorkspace(card); !a.remoteHost() && !card.isDir && isHTML(card.path) && w != nil {
-		if linkCardItem(c, iconGlobe, L(c).LinksOpenInPosse(), fileKeys) {
+		if linkCardItem(iconGlobe, L().LinksOpenInPosse(), fileKeys) {
 			a.openLinkWeb(card)
 			a.linkCard = nil
 		}
-		a.reuseWebLink(c, w, fileURL(card.path), card.term)
+		a.reuseWebLink(w, fileURL(card.path), card.term)
 		fileKeys = ""
 	}
-	if !card.isDir && linkCardItem(c, iconFile, L(c).LinksOpenInFileTab(), fileKeys) {
+	if !card.isDir && linkCardItem(iconFile, L().LinksOpenInFileTab(), fileKeys) {
 		a.openLinkFile(card)
 		a.linkCard = nil
 	}
 	// 文件栏显示的是当前工作区的树，只有它里面的路径能选中
 	revealKeys := ""
 	if card.isDir {
-		revealKeys = a.posseKeys(L(c))
+		revealKeys = a.posseKeys(L())
 	}
-	if w := a.workspace(a.selected); w != nil && inDir(card.path, w.Path) && linkCardItem(c, iconPanelRight, L(c).CommonRevealInFilesPanel(), revealKeys) {
+	if w := a.workspace(a.selected); w != nil && inDir(card.path, w.Path) && linkCardItem(iconPanelRight, L().CommonRevealInFilesPanel(), revealKeys) {
 		a.revealInFiles(w, card.path)
 		a.linkCard = nil
 	}
 	if a.remoteHost() {
 		return
 	}
-	openIcon, openLabel := iconOpen, L(c).CommonOpen()
+	openIcon, openLabel := iconOpen, L().CommonOpen()
 	if card.isDir {
 		// 在访达里的动作都用文件夹图标
-		openIcon, openLabel = iconFolder, L(c).CommonOpenInFinder()
+		openIcon, openLabel = iconFolder, L().CommonOpenInFinder()
 	} else if isImagePath(card.path) {
-		openLabel = L(c).LinksOpenInPreview()
+		openLabel = L().LinksOpenInPreview()
 	}
-	if linkCardItem(c, openIcon, openLabel, a.systemKeys(L(c))) {
+	if linkCardItem(openIcon, openLabel, a.systemKeys(L())) {
 		a.openPathExternal(card)
 		a.linkCard = nil
 	}
-	if !card.isDir && linkCardItem(c, iconFolder, L(c).CommonRevealInFinder(), "") {
+	if !card.isDir && linkCardItem(iconFolder, L().CommonRevealInFinder(), "") {
 		mygo.Shell.ShowItemInFolder(card.path)
 		a.linkCard = nil
 	}
 }
 
 // linkCardItem 是链接卡片里的一行操作，keys 写在右边，返回这一帧是否点了它。
-func linkCardItem(c *ui.Context, icon *ui.SVG, label, keys string) bool {
+func linkCardItem(icon *ui.SVG, label, keys string) bool {
+	c := ui.Current()
 	t := c.Theme()
-	row := ui.Row(c.Key(label)).Height(sz(30)).Padding(0, 8).Gap(8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(label)
-	bg := ui.Transparent
+	row := ui.Row().Key(label).Style(style.Height(sz(30)), style.Padding(0, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(label)
+	bg := style.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if row.Hovered() {
 		bg = colors(t).wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	row.Background(row.AnimateColor("bg", bg, hover))
 	row.Children(func() {
-		ui.Icon(c, icon).FontSize(fsBody).TextColor(t.TextMuted)
-		ui.Text(c, label).FontSize(fsBody).Grow(1)
+		ui.Icon(icon).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+		ui.Text(label).Style(style.FontSize(fsBody), style.Grow(1))
 		if keys != "" {
-			ui.Text(c, keys).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(keys).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		}
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return row.Clicked()
 }
 
@@ -741,12 +757,13 @@ func (a *app) onHoverLink(v *termView, link string) {
 }
 
 // hoverPreviewView 画悬停预览，位置和大小见 placeHoverPreview。弹出链接卡片时让位给卡片。
-func (a *app) hoverPreviewView(c *ui.Context, area ui.Element, termID string) {
+func (a *app) hoverPreviewView(area ui.Element, termID string) {
 	bm := a.previews[a.hoverImage]
 	if a.hoverImage == "" || bm == nil || a.linkCard != nil || a.hoverTerm != termID {
 		return
 	}
 	// 只在悬停图片时取指针位置：一直取的话指针每动一下都要重画
+	// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
 	x, y, ok := area.PointerPosition()
 	if !ok {
 		return
@@ -767,11 +784,16 @@ func (a *app) hoverPreviewView(c *ui.Context, area ui.Element, termID string) {
 		return
 	}
 	cardW := layout.rect.W - 2*hoverPreviewPad
-	floating(c, ui.Box(c).Absolute().Left(layout.rect.X).Top(layout.rect.Y).Padding(hoverPreviewPad)).Children(func() {
-		ui.Column(c).Gap(4).Width(cardW).AlignItems(ui.Center).Children(func() {
-			ui.Image(c, bm).Width(layout.imgW).Radius(rRow)
+	// TODO(mygo 1.0): .Left(layout.rect.X) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Top(layout.rect.Y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	floating(ui.Box().Style(style.Position(style.Absolute), style.Left(layout.rect.X), style.Top(layout.rect.Y), style.Padding(hoverPreviewPad))).Children(func() {
+		// TODO(mygo 1.0): .Width(cardW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Gap(4), style.Width(cardW), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): .Width(layout.imgW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Image(bm).Style(style.Width(layout.imgW), style.Radius(rRow))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if info.w > 0 {
-				ui.Text(c, imageMetaText(info)).FontSize(fsSmall).TextColor(c.Theme().TextMuted).SingleLine()
+				ui.Text(imageMetaText(info)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			}
 		})
 	})

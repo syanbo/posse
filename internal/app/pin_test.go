@@ -44,7 +44,8 @@ func TestPinnedParkedTabsAndSidebar(t *testing.T) {
 	if len(side) != 3 || side[1].ID != "t-parked" {
 		t.Fatalf("sidebarSessions should keep parked in place: %+v", side)
 	}
-	m := L(nil)
+	// TODO(mygo 1.0): L reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+	m := L()
 	if _, detail := a.terminalDisplay(m, w.Terminals[1]); detail != "休眠固定会话" {
 		t.Fatalf("parked terminalDisplay = %q, want 休眠固定会话", detail)
 	}
@@ -153,8 +154,8 @@ func TestParkedPreviewLayoutSyncCancelAndViewerQuiet(t *testing.T) {
 		termID: "t-parked",
 		detail: &historyDetail{Session: history.Session{Agent: "codex", ID: "sid-v1", Title: "休眠会话"}},
 	}
-	tt2 := newTester(func(c *ui.Context) {
-		a.parkedSessionPreview(c, w, w.Terminals[1])
+	tt2 := newTester(func() {
+		a.parkedSessionPreview(w, w.Terminals[1])
 		pm := newPopMenu(new(int), -1)
 		a.sessionMenu(m, pm, w.Terminals[1], nil)
 		for _, it := range pm.items {
@@ -486,13 +487,13 @@ func TestExitedAgentTabAndSidebarKeepIconAndPin(t *testing.T) {
 	a.activeTerm[w.ID] = exitedPinned.ID
 
 	// 渲染标签栏与侧栏：已固定会话保留原 agent 图标与图钉；未固定会话退回终端样式且保持原标题。
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
-			a.tab(c, w, exitedPinned, 0, true, true)
-			a.tab(c, w, exitedUnpinned, 0, false, true)
-			a.tab(c, w, legacyPinned, 0, false, true)
-			a.navSession(c, *w, exitedPinned, true, nil, nil, "", nil, false)
-			a.navSession(c, *w, exitedUnpinned, false, nil, nil, "", nil, false)
+	tt := newTester(func() {
+		ui.Column().Children(func() {
+			a.tab(w, exitedPinned, 0, true, true)
+			a.tab(w, exitedUnpinned, 0, false, true)
+			a.tab(w, legacyPinned, 0, false, true)
+			a.navSession(*w, exitedPinned, true, nil, nil, "", nil, false)
+			a.navSession(*w, exitedUnpinned, false, nil, nil, "", nil, false)
 		})
 	}, 600, 240)
 	tt.Frame()
@@ -506,7 +507,7 @@ func TestExitedAgentTabAndSidebarKeepIconAndPin(t *testing.T) {
 	// 右键菜单：已固定但退回 shell 仍可取消固定；未固定且退回 shell 不显示「固定」避免超出 settle 后报错。
 	labelsOf := func(term terminalInfo) []string {
 		var got []string
-		mt := newTester(func(c *ui.Context) {
+		mt := newTester(func() {
 			pm := newPopMenu(new(int), -1)
 			a.sessionMenu(m, pm, term, nil)
 			for _, it := range pm.items {
@@ -532,7 +533,7 @@ func TestSessionMenuPinVisibility(t *testing.T) {
 
 	labelsOf := func(term terminalInfo) []string {
 		var got []string
-		tt := newTester(func(c *ui.Context) {
+		tt := newTester(func() {
 			pm := newPopMenu(new(int), -1)
 			a.sessionMenu(m, pm, term, nil)
 			for _, it := range pm.items {

@@ -3,6 +3,7 @@ package app
 import (
 	"slices"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/remote"
@@ -101,9 +102,9 @@ func (a *app) openBoard(id string) {
 	owner.selected, owner.revealSel = id, true
 }
 
-func (a *app) moduleLabel(c *ui.Context, id, label string) string {
+func (a *app) moduleLabel(id, label string) string {
 	if a.views != nil && a.views.target != a.views.local && localModule(id) {
-		return L(c).NavigationLocal(label)
+		return L().NavigationLocal(label)
 	}
 	return label
 }
@@ -126,21 +127,26 @@ func (a *app) openWorkspaces() {
 	a.selected, a.revealSel = id, true
 }
 
-func (a *app) navigation(c *ui.Context) {
+func (a *app) navigation() {
+	c := ui.Current()
 	p := colors(c.Theme())
 	local, target := a.windowOwner(), a.moduleOwner(workspacesBoardID)
-	sideBg, _, _ := chromeColors(c, local.state.ThemeMaterial)
+	sideBg, _, _ := chromeColors(local.state.ThemeMaterial)
 	// 顶栏的底线和右边的分隔线都避开红绿灯：底线接上侧栏和主区域顶栏的线，竖线从顶栏下面开始
-	ui.Column(c.Key("global-navigation")).Width(navigationWidth()).Shrink(0).Background(sideBg).Children(func() {
-		ui.Box(c).Height(titleHeight(c)).Shrink(0).DragWindow().BorderWidth(0, 0, hairline, 0).BorderColor(p.line)
-		ui.Column(c).Grow(1).MinHeight(0).Padding(8, 4).Gap(8).AlignItems(ui.Center).BorderWidth(0, hairline, 0, 0).BorderColor(p.line).Children(func() {
-			a.navigationItems(c, local, target)
+	// TODO(mygo 1.0): .Background(sideBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key("global-navigation").Style(style.Width(navigationWidth()), style.NoShrink(true), style.Background(sideBg)).Children(func() {
+		// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Height(titleHeight()), style.NoShrink(true), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).DragWindow()
+		// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(8, 4), style.Gap(8), style.Align(style.Center), style.BorderColor(p.line), style.BorderWidth(0, hairline, 0, 0)).Children(func() {
+			a.navigationItems(local, target)
 		})
 	})
 }
 
-func (a *app) navigationItems(c *ui.Context, local, target *app) {
-	m := L(c)
+func (a *app) navigationItems(local, target *app) {
+	c := ui.Current()
+	m := L()
 	hosts := a.orderedHosts()
 	monograms := hostMonograms(hosts)
 	activeID := localHostID
@@ -155,16 +161,17 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 	}
 	onWorkspaces := a.workspaceModule()
 	order := a.navigationOrder()
-	ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).AlignItems(ui.Center).Children(func() {
+	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		ui.Column().Style(style.Align(style.Center)).Children(func() {
 			secondary := false
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, id := range order {
 				if !secondary && isSecondaryTile(id) {
 					secondary = true
-					hline(c).AlignSelf(ui.Stretch).Margin(8, 0)
+					hline().Style(style.AlignSelf(style.Stretch), style.Margin(8, 0))
 				}
 				if id == workspacesBoardID {
-					ui.Box(c).Padding(0, 0, 4, 0).Shrink(0).Children(func() {
+					ui.Box().Style(style.Padding(0, 0, 4, 0), style.NoShrink(true)).Children(func() {
 						st := tileNormal
 						if targetID == localHostID {
 							if onWorkspaces && activeID == localHostID {
@@ -175,15 +182,15 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 						}
 						var badge func()
 						if activeID == localHostID {
-							badge = local.workspacesBadge(c)
+							badge = local.workspacesBadge()
 						}
-						item := navigationTile(c, id, iconHost, "", m.SidebarWorkspaces(), st, badge)
-						if item.Clicked() {
+						item := navigationTile(id, iconHost, "", m.SidebarWorkspaces(), st, badge)
+						item.OnClick(func() {
 							a.selectLocalHost()
 							local.openWorkspaces()
-						}
+						})
 						var localBuild func(*popMenu)
-						contextMenu(c, item, func(menu *popMenu) {
+						contextMenu(item, func(menu *popMenu) {
 							if localBuild == nil {
 								localBuild = a.hostActionsBuild(m, remote.Host{ID: localHostID, Name: m.HostLocal()}, activeID == localHostID)
 							}
@@ -197,60 +204,66 @@ func (a *app) navigationItems(c *ui.Context, local, target *app) {
 							}
 						}
 						if targetID == localHostID || !hasTargetTile {
-							a.consumeHostSwitchMenu(c, item, m)
+							a.consumeHostSwitchMenu(item, m)
 						}
 					})
 					// 远端 SSH 主机紧跟在本机电脑图标下方平级排开，有远端时画一条分隔线
 					if len(hosts) > 0 {
 						for _, h := range hosts {
-							a.remoteHostTile(c, m, h, monograms[h.ID], hosts, activeID, targetID, onWorkspaces)
+							a.remoteHostTile(m, h, monograms[h.ID], hosts, activeID, targetID, onWorkspaces)
 						}
-						hline(c).AlignSelf(ui.Stretch).Margin(8, 0)
+						hline().Style(style.AlignSelf(style.Stretch), style.Margin(8, 0))
 					}
 					continue
 				}
 				var item ui.Element
 				// 用带上下内边距的外层槽位承接 DragOver/Drop，视觉间距保持 8px 同时消除磁贴间缝隙脱靶
-				slot := ui.Box(c.Key("navigation-slot-"+id)).Padding(4, 0).Shrink(0).Children(func() {
+				slot := ui.Box().Key("navigation-slot-"+id).Style(style.Padding(4, 0), style.NoShrink(true)).Children(func() {
 					switch id {
 					case taskBoardID:
-						item = target.scheduleSidebarItem(c)
+						item = target.scheduleSidebarItem()
 					case historyBoardID:
-						item = target.historySidebarItem(c)
+						item = target.historySidebarItem()
 					case rolesBoardID:
-						item = local.rolesSidebarItem(c)
+						item = local.rolesSidebarItem()
 					case skillsBoardID:
-						item = local.skillsSidebarItem(c)
+						item = local.skillsSidebarItem()
 					}
 				})
 				item.Drag(navigationDrag{id})
+				// TODO(mygo 1.0): Dragging() is gone: use .OnDragging(func(bool) { … })
 				if item.Dragging() {
-					item.Opacity(0.4)
+					// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+					item.Style(ui.LiveOpacity(0.4))
 				}
 				sameGroup := func(dragID string) bool {
 					return isSecondaryTile(dragID) == secondary
 				}
+				// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
 				if d, over := ui.DragOver[navigationDrag](slot); over && d.id != id && sameGroup(d.id) {
-					navDropMark(c, slot, slices.Index(order, d.id) < slices.Index(order, id))
+					navDropMark(slot, slices.Index(order, d.id) < slices.Index(order, id))
 				}
+				// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
 				if d, ok := ui.Drop[navigationDrag](slot); ok && d.id != id && sameGroup(d.id) {
 					a.state.NavigationOrder = moveID(order[1:], d.id, id)
 					a.saveState()
+					// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 					c.AnimationFrame()
 				}
 			}
 		})
 	})
-	menuButton(c, navigationButton(c, "navigation-new", iconPlus, m.CommonNew(), false, nil), func(menu *popMenu) { a.newMenu(c, menu) })
+	menuButton(navigationButton("navigation-new", iconPlus, m.CommonNew(), false, nil), func(menu *popMenu) { a.newMenu(menu) })
 	if a.staleApp && a.staleHidden {
-		a.staleDot(c)
+		a.staleDot()
 	}
-	if navigationButton(c, settingsBoardID, iconSettings, a.withKey(a.moduleLabel(c, settingsBoardID, m.SettingsTitle()), "settings"), a.windowOwner().settingsOpen(), nil).Clicked() {
+	navigationButton(settingsBoardID, iconSettings, a.withKey(a.moduleLabel(settingsBoardID, m.SettingsTitle()), "settings"), a.windowOwner().settingsOpen(), nil).OnClick(func() {
 		a.toggleSettings()
-	}
+	})
 }
 
-func (a *app) remoteHostTile(c *ui.Context, m locales.Messages, h remote.Host, monogram string, ordered []remote.Host, activeID, targetID string, onWorkspaces bool) {
+func (a *app) remoteHostTile(m locales.Messages, h remote.Host, monogram string, ordered []remote.Host, activeID, targetID string, onWorkspaces bool) {
+	c := ui.Current()
 	st := tileNormal
 	if targetID == h.ID {
 		if onWorkspaces && activeID == h.ID {
@@ -262,59 +275,71 @@ func (a *app) remoteHostTile(c *ui.Context, m locales.Messages, h remote.Host, m
 	var badge func()
 	if activeID == h.ID && a.views != nil {
 		if v := a.views.all[h.ID]; v != nil {
-			badge = v.remoteHostBadge(c)
+			badge = v.remoteHostBadge()
 		}
 	}
 	connState := a.remoteHostConnState(h.ID)
 	t, p := c.Theme(), colors(c.Theme())
 	var tile ui.Element
-	slot := ui.Box(c.Key("navigation-host-slot-"+h.ID)).Padding(4, 0).Shrink(0).Children(func() {
-		tile = ui.Box(c.Key("navigation-host-"+h.ID)).Size(navigationBox(), navigationBox()).Shrink(0).Radius(rControl).Center().Label(h.Name).Role(ui.RoleButton).Focusable()
-		fg, bg, border := t.TextMuted, p.fill, p.line
+	slot := ui.Box().Key("navigation-host-slot-"+h.ID).Style(style.Padding(4, 0), style.NoShrink(true)).Children(func() {
+		tile = ui.Box().Key("navigation-host-"+h.ID).Style(style.Width(navigationBox()), style.Height(navigationBox()), style.NoShrink(true), style.Radius(rControl), style.Align(style.Center), style.Justify(style.Center)).Label(h.Name).Role(ui.RoleButton).Focusable()
+		fg, bg, border := style.Palette.TextMuted, p.fill, p.line
 		switch st {
 		case tileSelected:
-			fg, bg, border = t.Accent, p.tint, t.Accent
+			fg, bg, border = style.Palette.Accent, p.tint, style.Palette.Accent
 		case tileCurrentHost:
-			fg, border = t.Accent, t.Accent
+			fg, border = style.Palette.Accent, style.Palette.Accent
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if tile.Hovered() {
 				bg = p.wash
 			}
 		default:
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if tile.Hovered() {
-				fg, bg = t.Text, p.wash
+				fg, bg = style.Palette.Text, p.wash
 			}
 		}
+		// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 		tile.Background(tile.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(border).Children(func() {
-			a.hostTileGlyph(c, h, monogram, fg)
+			a.hostTileGlyph(h, monogram, fg)
 			if badge != nil {
-				ui.Row(c).Absolute().Top(0).Right(0).AlignItems(ui.Center).Children(badge)
+				ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Align(style.Center)).Children(badge)
 			}
-			a.remoteHostStatusDot(c, connState)
+			a.remoteHostStatusDot(connState)
 		})
-		if tile.Clicked() {
+		tile.OnClick(func() {
 			a.openHost(h)
-		}
+		})
 		var tileBuild func(*popMenu)
-		contextMenu(c, tile, func(menu *popMenu) {
+		contextMenu(tile, func(menu *popMenu) {
 			if tileBuild == nil {
 				tileBuild = a.hostActionsBuild(m, h, activeID == h.ID)
 			}
 			tileBuild(menu)
 		})
 		if targetID == h.ID {
-			a.consumeHostSwitchMenu(c, tile, m)
+			a.consumeHostSwitchMenu(tile, m)
 		}
 	})
 	tile.Drag(hostDrag{h.ID})
+	// TODO(mygo 1.0): Dragging() is gone: use .OnDragging(func(bool) { … })
 	if tile.Dragging() {
-		tile.Opacity(0.4)
+		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+		tile.Style(ui.LiveOpacity(0.4))
 	}
 	hostIndex := func(id string) int {
 		return slices.IndexFunc(ordered, func(item remote.Host) bool { return item.ID == id })
 	}
+	// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d, over := ui.DragOver[hostDrag](slot); over && d.id != h.ID {
-		navDropMark(c, slot, hostIndex(d.id) < hostIndex(h.ID))
+		navDropMark(slot, hostIndex(d.id) < hostIndex(h.ID))
 	}
+	// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d, ok := ui.Drop[hostDrag](slot); ok && d.id != h.ID {
 		owner := a.windowOwner()
 		ids := make([]string, len(ordered))
@@ -323,12 +348,14 @@ func (a *app) remoteHostTile(c *ui.Context, m locales.Messages, h remote.Host, m
 		}
 		owner.state.HostOrder = moveID(ids, d.id, h.ID)
 		owner.saveState()
+		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 		c.AnimationFrame()
 	}
 }
 
-func (a *app) consumeHostSwitchMenu(c *ui.Context, anchor ui.Element, m locales.Messages) {
+func (a *app) consumeHostSwitchMenu(anchor ui.Element, m locales.Messages) {
 	owner := a.windowOwner()
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	st := ui.Local(anchor, "posse-host-switch", func() menuState { return menuState{} })
 	if owner.hostMenu.openRequested {
 		owner.hostMenu.openRequested = false
@@ -336,14 +363,15 @@ func (a *app) consumeHostSwitchMenu(c *ui.Context, anchor ui.Element, m locales.
 		st.reset()
 	}
 	var build func(*popMenu)
-	menuAtRight(c, anchor, st, func(menu *popMenu) {
+	menuAtRight(anchor, st, func(menu *popMenu) {
 		if build == nil {
 			if !st.focused {
 				a.loadHostMenu()
 			}
 			build = a.hostSwitchBuild(m)
 		}
-		build(menu)
+		// TODO(mygo 1.0): build reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+		build()
 	})
 }
 
@@ -389,14 +417,17 @@ func (a *app) remoteHostConnState(id string) hostConnState {
 }
 
 // remoteHostStatusDot 画在远端主机磁贴右下角：在线绿点、连接中/查看中琥珀点、错误红点、已断开空心灰圈。
-func (a *app) remoteHostStatusDot(c *ui.Context, state hostConnState) {
+func (a *app) remoteHostStatusDot(state hostConnState) {
+	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
 	outer := hostStatusDot()
 	inset := hostStatusDotInset()
 	if state == hostConnOffline {
 		inner := hostStatusDotInner()
-		ui.Box(c).Absolute().Bottom(inset).Right(inset).Size(outer, outer).Radius(full(outer)).Background(p.side).Center().Children(func() {
-			ui.Box(c).Size(inner, inner).Radius(full(inner)).Background(p.side).BorderWidth(hostStatusDotStroke()).BorderColor(t.TextMuted)
+		// TODO(mygo 1.0): .Background(p.side) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Position(style.Absolute), style.Bottom(inset), style.Right(inset), style.Width(outer), style.Height(outer), style.Radius(full(outer)), style.Background(p.side), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			// TODO(mygo 1.0): .Background(p.side) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(style.Width(inner), style.Height(inner), style.Radius(full(inner)), style.Background(p.side), style.BorderWidth(hostStatusDotStroke()), style.BorderColor(style.Palette.TextMuted))
 		})
 		return
 	}
@@ -405,21 +436,22 @@ func (a *app) remoteHostStatusDot(c *ui.Context, state hostConnState) {
 	case hostConnConnecting, hostConnUpgrading, hostConnViewing:
 		col = p.honey
 	case hostConnError:
-		col = t.Danger
+		col = style.Palette.Danger
 	}
-	ui.Box(c).Absolute().Bottom(inset).Right(inset).Size(outer, outer).Radius(full(outer)).
-		Background(col).BorderWidth(hostStatusDotRing()).BorderColor(p.side)
+	// TODO(mygo 1.0): .Background(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(p.side) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Position(style.Absolute), style.Bottom(inset), style.Right(inset), style.Width(outer), style.Height(outer), style.Radius(full(outer)), style.Background(col), style.BorderWidth(hostStatusDotRing()), style.BorderColor(p.side))
 }
 
-func (a *app) remoteHostBadge(c *ui.Context) func() {
+func (a *app) remoteHostBadge() func() {
 	if a.connecting || (a.host != nil && !a.host.snapshot().Connected) {
 		return nil
 	}
-	return a.workspacesBadge(c)
+	return a.workspacesBadge()
 }
 
 // workspacesBadge 汇总所有工作区的会话状态。
-func (a *app) workspacesBadge(c *ui.Context) func() {
+func (a *app) workspacesBadge() func() {
 	status := ""
 	for _, w := range a.workspaces {
 		if _, s := a.terminalSummary(w.Terminals); statusRank(s) > statusRank(status) {
@@ -429,12 +461,12 @@ func (a *app) workspacesBadge(c *ui.Context) func() {
 	if status == "" {
 		return nil
 	}
-	return func() { statusGlyph(c, status, smallIcon()) }
+	return func() { statusGlyph(status, smallIcon()) }
 }
 
 // navDropMark 在全局导航磁贴的无间隙槽位边缘画强调色落点线，视觉语义与项目列表一致。
-func navDropMark(c *ui.Context, slot ui.Element, after bool) {
-	accent := c.Theme().Accent
+func navDropMark(slot ui.Element, after bool) {
+	accent := style.Palette.Accent
 	slot.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		y := r.Y
 		if after {
@@ -444,51 +476,59 @@ func navDropMark(c *ui.Context, slot ui.Element, after bool) {
 	})
 }
 
-func navigationButton(c *ui.Context, key string, glyph *ui.SVG, label string, selected bool, badge func()) ui.Element {
+func navigationButton(key string, glyph *ui.SVG, label string, selected bool, badge func()) ui.Element {
 	st := tileNormal
 	if selected {
 		st = tileSelected
 	}
-	return navigationTile(c, key, glyph, "", label, st, badge)
+	return navigationTile(key, glyph, "", label, st, badge)
 }
 
-func navigationTile(c *ui.Context, key string, glyph *ui.SVG, text, label string, st tileState, badge func()) ui.Element {
+func navigationTile(key string, glyph *ui.SVG, text, label string, st tileState, badge func()) ui.Element {
+	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
-	b := ui.Box(c.Key("navigation-"+key)).Size(navigationBox(), navigationBox()).Shrink(0).Radius(rControl).Center().Label(label).Role(ui.RoleButton).Focusable()
-	fg, bg := t.TextMuted, ui.Transparent
+	b := ui.Box().Key("navigation-"+key).Style(style.Width(navigationBox()), style.Height(navigationBox()), style.NoShrink(true), style.Radius(rControl), style.Align(style.Center), style.Justify(style.Center)).Label(label).Role(ui.RoleButton).Focusable()
+	fg, bg := style.Palette.TextMuted, style.Transparent
 	switch st {
 	case tileSelected:
-		fg, bg = t.Accent, p.tint
+		fg, bg = style.Palette.Accent, p.tint
 	case tileCurrentHost:
-		fg = t.Accent
+		fg = style.Palette.Accent
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if b.Hovered() {
 			bg = p.wash
 		}
 	default:
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if b.Hovered() {
-			fg, bg = t.Text, p.wash
+			fg, bg = style.Palette.Text, p.wash
 		}
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover)).Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if glyph != nil {
-			ui.Icon(c, glyph).FontSize(navigationIcon()).TextColor(fg)
+			ui.Icon(glyph).Style(style.FontSize(navigationIcon()), style.TextColor(fg))
 		} else {
 			size := fsTitle
 			maxW := navigationBox() - 8
-			if w, _ := c.MeasureText(0, ui.Span{Text: text, Size: size, Weight: fwMedium}); w > maxW && w > 0 {
+			// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
+			if w, _ := c.MeasureText(0, ui.Span{Text: text, Style: style.Of(style.FontSize(size), style.FontWeight(style.Weight(fwMedium)))}); w > maxW && w > 0 {
 				size *= maxW / w
 			}
-			ui.Text(c, text).FontSize(size).FontWeight(fwMedium).TextColor(fg).SingleLine()
+			ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(fwMedium)), style.TextColor(fg), style.SingleLine(true))
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if badge != nil {
-			ui.Row(c).Absolute().Top(0).Right(0).AlignItems(ui.Center).Children(badge)
+			ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Align(style.Center)).Children(badge)
 		}
 	})
 	return b
 }
 
-func (a *app) newMenu(c *ui.Context, m *popMenu) {
-	l := L(c)
+func (a *app) newMenu(m *popMenu) {
+	l := L()
 	target := a.moduleOwner(workspacesBoardID)
 	suspended := target.views != nil && target.views.suspendedRemote != nil && target.views.suspendedRemote.id == target.viewID
 	remoteDisabled := a.windowOwner().hosts != nil && target.remoteOffline() && !suspended
@@ -516,28 +556,29 @@ func (a *app) newMenu(c *ui.Context, m *popMenu) {
 	}
 }
 
-func (a *app) sidebarNotices(c *ui.Context) {
+func (a *app) sidebarNotices() {
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !a.loaded && !a.remoteHost() {
-		msg, color := L(c).SidebarConnecting(), c.Theme().TextMuted
+		msg, color := L().SidebarConnecting(), style.Palette.TextMuted
 		if a.err != "" {
-			msg, color = L(c).SidebarConnectError(a.err), c.Theme().Danger
+			msg, color = L().SidebarConnectError(a.err), style.Palette.Danger
 		}
-		ui.Text(c, msg).FontSize(fsSmall).TextColor(color).Padding(6, 16)
+		ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(color), style.Padding(6, 16))
 	}
-	a.staleBar(c)
-	a.updateBar(c)
-	a.posseSkillsBar(c)
-	a.errorBar(c)
+	a.staleBar()
+	a.updateBar()
+	a.posseSkillsBar()
+	a.errorBar()
 }
 
 // moduleHeader 是工作区、群聊、定时任务、历史这几个模块侧栏顶上的标题行，右边放这个模块的操作；
 // 远端主机时把主机名标签紧跟在标题右侧并垂直居中对齐。
 // 操作按钮有 buttonBox 和 compactBox 两种大小，行高按大的定，切换模块时标题和下面的列表不跳。
-func (a *app) moduleHeader(c *ui.Context, title string, actions func()) ui.Element {
-	return ui.Row(c).MinHeight(buttonBox()+20).Padding(12, iconBarPad(), 8, trafficLightX).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		titleText(c, title, fsTitle).MaxLines(1).Shrink(0)
-		a.hostHeaderBadge(c)
-		ui.Spacer(c)
+func (a *app) moduleHeader(title string, actions func()) ui.Element {
+	return ui.Row().Style(style.MinHeight(buttonBox()+20), style.Padding(12, iconBarPad(), 8, trafficLightX), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		titleText(title, fsTitle).Style(style.MaxLines(1), style.NoShrink(true))
+		a.hostHeaderBadge()
+		ui.Spacer()
 		actions()
 	})
 }

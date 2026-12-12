@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -63,7 +64,7 @@ func TestParseMarkdown(t *testing.T) {
 	if !reflect.DeepEqual(bs[1].inlines, want) {
 		t.Errorf("inlines = %+v", bs[1].inlines)
 	}
-	if tb := bs[2]; len(tb.rows) != 2 || tb.rows[1][1][0].text != "1.1 GB" || tb.align[1] != ui.End {
+	if tb := bs[2]; len(tb.rows) != 2 || tb.rows[1][1][0].text != "1.1 GB" || tb.align[1] != mygostyle.End {
 		t.Errorf("table = %+v", tb)
 	}
 	if l := bs[3]; !l.ordered || l.start != 1 || len(l.items) != 2 || l.items[1].blocks[1].kind != mdList {
@@ -90,8 +91,8 @@ func TestMarkdownTableWidth(t *testing.T) {
 	fit := parseMarkdown("| 项目 | 说明 |\n|---|---|\n| 内存 | " + long + " |\n")
 	wide := parseMarkdown("| 入口 | 写法 |\n|---|---|\n| 私聊 拍照 | `openAlbum(this, multiple(9).compress(true).allowGif(true).cameraInAlbum(false), CHOOSE_REQUEST)` |\n")
 	show := func(bs []mdBlock) *ui.Tester {
-		tt := newTester(func(c *ui.Context) {
-			ui.Column(c).Fill().Children(func() { mdView{}.page(c, bs) })
+		tt := newTester(func() {
+			ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() { mdView{}.page(bs) })
 		}, 400, 400)
 		tt.Frame()
 		tt.Frame()
@@ -125,8 +126,8 @@ func TestMermaidBlock(t *testing.T) {
 	good := "flowchart LR\n  A[开始] --> B[结束]"
 	bs := parseMarkdown("```mermaid\n" + good + "\n```\n\n```mermaid\nsequenceDiagram\n  A->>B hi\n```\n")
 	defer delete(mermaidSource, good)
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { mdView{}.page(c, bs) })
+	tt := newTester(func() {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() { mdView{}.page(bs) })
 	}, 800, 900)
 	until(t, tt, "mermaid", func() bool { return !diagramsPending() })
 	tt.Frame()
@@ -162,8 +163,8 @@ func TestMermaidManyBlocks(t *testing.T) {
 		fmt.Fprintf(&src, "```mermaid\nflowchart LR\n  A%d --> B%d\n```\n\n", i, i)
 	}
 	bs := parseMarkdown(src.String())
-	tt := newTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().Children(func() { mdView{}.page(c, bs) })
+	tt := newTester(func() {
+		ui.ScrollView().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() { mdView{}.page(bs) })
 	}, 800, 900)
 	until(t, tt, "mermaid", func() bool { return !diagramsPending() })
 	tt.Frame()
@@ -256,9 +257,9 @@ func TestMarkdownCodeHighlightAndSearchMerge(t *testing.T) {
 
 	// 3. 像素级校验：mdView 渲染的代码块在亮/暗主题下确实画出关键字的彩色像素（不再是纯黑白灰）
 	for _, dark := range []bool{false, true} {
-		tt := newTester(func(c *ui.Context) {
-			ui.Column(c).Fill().Padding(16).Children(func() {
-				mdView{size: 16}.page(c, []mdBlock{etsBlock})
+		tt := newTester(func() {
+			ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(16)).Children(func() {
+				mdView{size: 16}.page([]mdBlock{etsBlock})
 			})
 		}, 760, 260)
 		tt.SetScale(2)
@@ -314,9 +315,9 @@ func TestMarkdownCalloutParsingAndRender(t *testing.T) {
 	}
 
 	// 渲染预览并校验 Callout 卡片带彩色竖条与淡底像素
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(16).Children(func() {
-			mdView{size: 13}.page(c, bs[:1])
+	tt := newTester(func() {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(16)).Children(func() {
+			mdView{size: 13}.page(bs[:1])
 		})
 	}, 640, 140)
 	tt.SetScale(2)

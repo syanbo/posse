@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,7 +24,8 @@ func TestUpdateDue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		u := selfUpdate{checkedAt: tc.checked}
-		if got := u.due(tc.manual, now); got != tc.want {
+		// TODO(mygo 1.0): due reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+		if got := u.due(now); got != tc.want {
 			t.Errorf("due(checked %v, manual %v) = %v, want %v", now.Sub(tc.checked), tc.manual, got, tc.want)
 		}
 	}
@@ -119,11 +121,12 @@ func TestUpdateProgressDotMatrix(t *testing.T) {
 	// 空闲、检查中、下载中、就绪与安装中：按钮位置与点阵条几何全程不抖动
 	a := previewApp(t)
 	var cur updateView
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
+		c := ui.Current()
 		c.SetTheme(posseTheme(true))
-		ui.Column(c).Grow(1).Padding(16).Gap(12).Children(func() {
-			a.updateCard(c, "", cur)
-			ui.Text(c, "after-card-marker").FontSize(fsSmall)
+		ui.Column().Style(s.Grow(1), s.Padding(16), s.Gap(12)).Children(func() {
+			a.updateCard("", cur)
+			ui.Text("after-card-marker").Style(s.FontSize(fsSmall))
 		})
 	}, 640, 420)
 
@@ -191,13 +194,15 @@ func TestPreviewUpdateProgress(t *testing.T) {
 		if dark {
 			suffix = "dark"
 		}
-		tt := newTester(func(c *ui.Context) {
+		tt := newTester(func() {
+			c := ui.Current()
 			c.SetTheme(posseTheme(dark))
-			ui.Column(c).Grow(1).Background(colors(c.Theme()).canvas).Padding(20).Gap(16).Children(func() {
-				a.updateCard(c, "", updateView{phase: updateIdle})
-				a.updateCard(c, "", updateView{phase: updateChecking, busy: true})
-				a.updateCard(c, "", updateView{phase: updateDownloading, busy: true, version: "0.9.0", percent: 78, done: 34_200_000, total: 43_800_000})
-				a.updateCard(c, "", updateView{phase: updateReady, version: "0.9.0"})
+			// TODO(mygo 1.0): .Background(colors(c.Theme()).canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(s.Grow(1), s.Background(colors(c.Theme()).canvas), s.Padding(20), s.Gap(16)).Children(func() {
+				a.updateCard("", updateView{phase: updateIdle})
+				a.updateCard("", updateView{phase: updateChecking, busy: true})
+				a.updateCard("", updateView{phase: updateDownloading, busy: true, version: "0.9.0", percent: 78, done: 34_200_000, total: 43_800_000})
+				a.updateCard("", updateView{phase: updateReady, version: "0.9.0"})
 			})
 		}, 640, 740)
 		tt.SetScale(2)

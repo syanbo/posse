@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -28,7 +29,7 @@ type fileHistory struct {
 	ignoreWS bool
 }
 
-func (a *app) fileHistoryView(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
+func (a *app) fileHistoryView(w *workspace, v *filesView, d *fileDoc) {
 	ld := d.log
 	if ld.hist == nil {
 		ld.hist = &fileHistory{layout: editor.DiffUnified, ignoreWS: true}
@@ -38,10 +39,10 @@ func (a *app) fileHistoryView(c *ui.Context, w *workspace, v *filesView, d *file
 	if len(ld.commits) > 0 && !containsCommit(ld.commits, h.sel) {
 		a.selectHistory(v, d, ld.commits[0])
 	}
-	ui.Row(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
-		ui.Column(c).Width(460).Shrink(0).Children(func() { a.historyList(c, w, v, d) })
-		vline(c)
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() { a.historyDiff(c, v, d) })
+	ui.Row().Style(s.Grow(1), s.Align(s.Stretch)).Children(func() {
+		ui.Column().Style(s.Width(460), s.NoShrink(true)).Children(func() { a.historyList(w, v, d) })
+		vline()
+		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() { a.historyDiff(v, d) })
 	})
 }
 
@@ -81,32 +82,33 @@ func (a *app) selectHistory(v *filesView, d *fileDoc, ci gitx.CommitInfo) {
 }
 
 // historyList 是左边的提交列表，右键菜单和日志里的一样。
-func (a *app) historyList(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
-	t := c.Theme()
+func (a *app) historyList(w *workspace, v *filesView, d *fileDoc) {
 	ld := d.log
 	h := ld.hist
-	ui.Row(c).Height(sz(34)).Shrink(0).Padding(0, 8, 0, 16).Gap(6).AlignItems(ui.Center).Children(func() {
-		fileGlyph(c, ld.filter.Path, fsSmall)
-		ui.Text(c, ld.filter.Path).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(1).Tooltip(ld.filter.Path)
-		ui.Spacer(c)
-		n := L(c).LogCommitCount(len(ld.commits))
+	ui.Row().Style(s.Height(sz(34)), s.NoShrink(true), s.Padding(0, 8, 0, 16), s.Gap(6), s.Align(s.Center)).Children(func() {
+		fileGlyph(ld.filter.Path, fsSmall)
+		ui.Text(ld.filter.Path).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1)).Tooltip(ld.filter.Path)
+		ui.Spacer()
+		n := L().LogCommitCount(len(ld.commits))
 		if ld.more {
-			n = L(c).LogMoreCommitCount(len(ld.commits))
+			n = L().LogMoreCommitCount(len(ld.commits))
 		}
-		ui.Text(c, n).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
-		if pressable(iconButtonSized(c, iconRefresh, L(c).CommonRefresh(), compactBox(), smallIcon())).Clicked() {
+		ui.Text(n).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), compactBox(), smallIcon())).OnClick(func() {
 			a.loadLog(v, d, false)
-		}
+		})
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ld.err != "" {
-		ui.Text(c, ld.err).FontSize(fsSmall).TextColor(t.Danger).Padding(6, 16)
+		ui.Text(ld.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.Padding(6, 16))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(ld.commits) == 0 {
-		msg := L(c).LogFileEmpty()
+		msg := L().LogFileEmpty()
 		if ld.loading {
-			msg = L(c).CommonLoading()
+			msg = L().CommonLoading()
 		}
-		ui.Text(c, msg).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 16)
+		ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 16))
 		return
 	}
 	rows := len(ld.commits)
@@ -119,48 +121,52 @@ func (a *app) historyList(c *ui.Context, w *workspace, v *filesView, d *fileDoc)
 		}
 		return ld.commits[i].Hash
 	}
-	ui.List(c, &ld.list, rows, func(i int) {
+	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+	ui.List(&ld.list, rows, func(i int) {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if i == len(ld.commits) {
-			b := ui.Box(c.Key("more")).Height(sz(30)).Padding(0, 16).Role(ui.RoleButton).Label(L(c).LogLoadEarlier())
-			b.Children(func() { ui.Text(c, L(c).LogLoadEarlier()).FontSize(fsSmall).TextColor(t.Accent) })
+			b := ui.Box().Key("more").Style(s.Height(sz(30)), s.Padding(0, 16)).Role(ui.RoleButton).Label(L().LogLoadEarlier())
+			b.Children(func() { ui.Text(L().LogLoadEarlier()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent)) })
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if b.Clicked() && !ld.loading {
 				a.loadLog(v, d, true)
 			}
 			return
 		}
 		ci := ld.commits[i]
-		row := ui.Row(c.Key(ci.Hash)).Height(sz(30)).Margin(2, 6, 0, 6).Padding(0, 8).Gap(8).Radius(rRow).AlignItems(ui.Center).
+		row := ui.Row().Key(ci.Hash).Style(s.Height(sz(30)), s.Margin(2, 6, 0, 6), s.Padding(0, 8), s.Gap(8), s.Radius(rRow), s.Align(s.Center)).
 			Role(ui.RoleButton).Label(ci.Subject)
-		selectedBg(c, row, h.sel == ci.Hash)
+		selectedBg(row, h.sel == ci.Hash)
 		row.Children(func() {
-			ui.Text(c, ci.Author).FontSize(fsBody).SingleLine().Width(sz(84)).Shrink(0).Tooltip(ci.Author + " <" + ci.Email + ">")
-			ui.Text(c, L(c).AppDigitsDateTime(ci.Time.Local().Format("2006/1/2"), ci.Time.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, ci.Subject).FontSize(fsBody).SingleLine().Shrink(1).Grow(1)
+			ui.Text(ci.Author).Style(s.FontSize(fsBody), s.SingleLine(true), s.Width(sz(84)), s.NoShrink(true)).Tooltip(ci.Author + " <" + ci.Email + ">")
+			ui.Text(L().AppDigitsDateTime(ci.Time.Local().Format("2006/1/2"), ci.Time.Local())).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Text(ci.Subject).Style(s.FontSize(fsBody), s.SingleLine(true), s.Shrink(1), s.Grow(1))
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, r := range refNames(ci.Refs) {
 				if strings.Contains(ci.Refs, "tag: "+r.name) {
-					ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
-						ui.Icon(c, iconTag).FontSize(fsSmall).TextColor(t.TextMuted)
-						ui.Text(c, r.name).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						ui.Icon(iconTag).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+						ui.Text(r.name).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 					})
 				}
 			}
 		})
-		if row.Clicked() {
+		row.OnClick(func() {
 			if h.sel != ci.Hash {
 				a.selectHistory(v, d, ci)
 			}
 			// 行是按钮、不拿焦点；焦点给列表，↑↓ 才能接着换
-			ld.list.Focus(c)
-		}
-		contextMenu(c, row, func(m *popMenu) { a.commitMenu(c, m, w, v, d, ci) })
-	}).Grow(1)
+			ld.list.Focus()
+		})
+		contextMenu(row, func(m *popMenu) { a.commitMenu(m, w, v, d, ci) })
+	}).Style(s.Grow(1))
 	// ↑↓ 换选中的提交，右边跟着换成它的 diff
 	cur := slices.IndexFunc(ld.commits, func(x gitx.CommitInfo) bool { return x.Hash == h.sel })
 	j := -1
 	switch {
-	case ld.list.Shortcut(c, 0, ui.KeyDown):
+	case ld.list.Shortcut(0, ui.KeyDown):
 		j = cur + 1
-	case ld.list.Shortcut(c, 0, ui.KeyUp):
+	case ld.list.Shortcut(0, ui.KeyUp):
 		j = max(cur-1, 0)
 	}
 	if j >= 0 && j < len(ld.commits) && j != cur {
@@ -170,80 +176,85 @@ func (a *app) historyList(c *ui.Context, w *workspace, v *filesView, d *fileDoc)
 }
 
 // historyDiff 是右边选中提交的 diff：上一处 / 下一处、排版、差异数，两个版本和路径，下面是 diff。
-func (a *app) historyDiff(c *ui.Context, v *filesView, d *fileDoc) {
-	t := c.Theme()
+func (a *app) historyDiff(v *filesView, d *fileDoc) {
 	h := d.log.hist
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if h.err != "" {
-		ui.Text(c, h.err).FontSize(fsSmall).TextColor(t.Danger).Padding(6, 16)
-		if !h.loading && pressable(textButton(c, L(c).CommonRefresh())).Clicked() {
+		ui.Text(h.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.Padding(6, 16))
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		if !h.loading && pressable(textButton(L().CommonRefresh())).Clicked() {
 			a.retryTargetHistory(v, d)
 		}
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if h.loading {
-		ui.Text(c, L(c).CommonLoading()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(6, 16)
+		ui.Text(L().CommonLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(6, 16))
 	}
 	hd := h.diff
 	if hd == nil {
 		return
 	}
 	df := hd.diff
-	ui.Row(c).Height(sz(34)).Shrink(0).Padding(0, 12, 0, 6).Gap(4).AlignItems(ui.Center).Children(func() {
-		if v.remote && df.retry && !df.loading && pressable(iconButtonSized(c, iconRefresh, L(c).CommonRefresh(), buttonBox(), iconSize)).Clicked() {
+	ui.Row().Style(s.Height(sz(34)), s.NoShrink(true), s.Padding(0, 12, 0, 6), s.Gap(4), s.Align(s.Center)).Children(func() {
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		if v.remote && df.retry && !df.loading && pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), buttonBox(), iconSize)).Clicked() {
 			a.loadDiff(v, hd)
 		}
-		if pressable(iconButtonSized(c, iconArrowUp, L(c).GitPreviousDifference(), buttonBox(), iconSize)).Clicked() {
-			stepHunk(L(c), df, -1)
-		}
-		if pressable(iconButtonSized(c, iconArrowDown, L(c).GitNextDifference(), buttonBox(), iconSize)).Clicked() {
-			stepHunk(L(c), df, 1)
-		}
+		pressable(iconButtonSized(iconArrowUp, L().GitPreviousDifference(), buttonBox(), iconSize)).OnClick(func() {
+			stepHunk(L(), df, -1)
+		})
+		pressable(iconButtonSized(iconArrowDown, L().GitNextDifference(), buttonBox(), iconSize)).OnClick(func() {
+			stepHunk(L(), df, 1)
+		})
 		if hd.kind == docDiff {
 			split := df.state.Layout == editor.DiffSplit
-			if toggleChip(c, L(c).GitSideBySide(), L(c).GitSideBySideTip(), split) {
+			if toggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split) {
 				if split {
 					df.state.Layout = editor.DiffUnified
 				} else {
 					df.state.Layout = editor.DiffSplit
 				}
 			}
-			if toggleChip(c, L(c).GitIgnoreWhitespace(), L(c).GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace) {
+			if toggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace) {
 				a.toggleIgnoreSpace(hd)
 			}
 		}
-		ui.Spacer(c)
+		ui.Spacer()
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if hd.kind == docDiff {
-			msg := L(c).GitNoDifferences()
+			msg := L().GitNoDifferences()
 			if n := len(df.state.Hunks()); n > 0 {
-				msg = L(c).GitDifferenceCount(n)
+				msg = L().GitDifferenceCount(n)
 			}
-			ui.Text(c, msg).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+			ui.Text(msg).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		}
 	})
 	// 两个版本：父提交（没有就是"新增"）和这个提交，后面是路径
-	ui.Row(c).Shrink(0).Padding(0, 16, 6, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-		old := L(c).GitAdded()
+	ui.Row().Style(s.NoShrink(true), s.Padding(0, 16, 6, 16), s.Gap(8), s.Align(s.Center)).Children(func() {
+		old := L().GitAdded()
 		if df.oldRev != "" {
-			old = shortRev(L(c), df.oldRev)
+			old = shortRev(L(), df.oldRev)
 		}
-		ui.Text(c, old+" → "+shortRev(L(c), df.newRev)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Shrink(0).Selectable()
-		ui.Text(c, df.rel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(1)
+		ui.Text(old+" → "+shortRev(L(), df.newRev)).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)).Selectable()
+		ui.Text(df.rel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
 	})
-	ui.Column(c).Grow(1).Children(func() {
+	ui.Column().Style(s.Grow(1)).Children(func() {
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch hd.kind {
 		case docDiff:
-			a.diffView(c, v, hd)
+			a.diffView(v, hd)
 		case docImageDiff:
-			imageDiffView(c, hd)
+			imageDiffView(hd)
 		case docBinary:
-			a.docMessage(c, v, hd, L(c).GitBinaryDiff())
+			a.docMessage(v, hd, L().GitBinaryDiff())
 		case docError:
-			a.docMessage(c, v, hd, hd.err)
+			a.docMessage(v, hd, hd.err)
 		case docTooLarge:
-			a.tooLargeDiffView(c, v, hd)
+			a.tooLargeDiffView(v, hd)
 		default:
-			ui.Text(c, diffLoadingText(L(c), df)).FontSize(fsSmall).TextColor(t.TextMuted).Padding(16, 16)
+			ui.Text(diffLoadingText(L(), df)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(16, 16))
 		}
-		diffHint(c, df)
+		diffHint(df)
 	})
 }
 

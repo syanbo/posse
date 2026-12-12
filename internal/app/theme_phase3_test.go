@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -20,14 +21,16 @@ func TestChromeColorsVibrancy(t *testing.T) {
 	applyPluginThemeSet(nil, nil)
 
 	var (
-		solidSide, glassSide, nativeSide ui.Color
-		noVibGlassSide                   ui.Color
+		solidSide, glassSide, nativeSide style.Color
+		noVibGlassSide                   style.Color
 	)
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
+		c := ui.Current()
 		c.SetTheme(posseTheme(true))
-		s1, _, _ := chromeColors(c, themeMaterialSolid)
-		s2, _, _ := chromeColors(c, themeMaterialGlass)
-		s3, _, _ := chromeColors(c, themeMaterialNative)
+		s1, _, _ := chromeColors(themeMaterialSolid)
+		s2, _, _ := chromeColors(themeMaterialGlass)
+		s3, _, _ := chromeColors(themeMaterialNative)
+		// TODO(mygo 1.0): c.Vibrancy() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
 		if c.Vibrancy() {
 			solidSide, glassSide, nativeSide = s1, s2, s3
 		} else {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/locales"
@@ -12,19 +13,21 @@ import (
 
 // projectDrop 让侧栏的项目列表接住从访达拖来的文件夹：拖到上面时画一圈强调色的框，
 // 松手后问一句再加成项目。已经是项目的文件夹不再问，直接切到它的主工作区；拖来的文件不算。
-func (a *app) projectDrop(c *ui.Context, nav ui.Element) {
+func (a *app) projectDrop(nav ui.Element) {
 	r := a.request()
+	// TODO(mygo 1.0): FileDragOver() is gone: use .OnFileDragOver(func(over bool) { … })
 	if nav.FileDragOver() && !a.remoteHost() && r.canWrite() {
-		accent := c.Theme().Accent
+		accent := s.Palette.Accent
 		nav.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			p.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, accent, 8, 2)
+			p.Border(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, accent, 2, 8)
 		})
 	}
+	// TODO(mygo 1.0): DroppedFiles() is gone: use .OnFileDrop(func(files []string) { … })
 	paths := nav.DroppedFiles()
 	if len(paths) == 0 {
 		return
 	}
-	l := L(c)
+	l := L()
 	if a.remoteHost() {
 		a.err = l.SidebarDropRemoteUnsupported()
 		return

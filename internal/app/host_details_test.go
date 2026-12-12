@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"posse/internal/client"
 	"posse/internal/remote"
 	"posse/internal/rpc"
@@ -40,7 +38,7 @@ func TestHostDetailsOverviewTabsAndLegacyFallback(t *testing.T) {
 	}
 	a.openHostDetails(h)
 	m := locales.In("zh-Hans")
-	tt := newTester(func(c *ui.Context) { a.hostDialog(c) }, 760, 900)
+	tt := newTester(func() { a.hostDialog() }, 760, 900)
 	settle(tt)
 	if !tt.HasText(m.HostDialogDetailsTitle("bwh")) || !tt.HasText(m.HostSwitchHere()) || !tt.HasText("0.1.54 (6f4d47b)") {
 		t.Fatalf("inactive host overview missing expected content: %v", tt.Texts())
@@ -205,7 +203,7 @@ func TestHostDetailsRealRPCRaceOrderAutoRefreshAndLegacy(t *testing.T) {
 	b.host.generation = 1
 	b.host.current = hostSnapshot{HostID: h.ID, Connected: true, Controlled: true, Generation: 1, Client: c, Desktop: rpc.DesktopState{InstanceID: "inst-1", Epoch: 1}}
 	m := locales.In("zh-Hans")
-	tt := newTester(func(c *ui.Context) { a.hostDialog(c) }, 760, 900)
+	tt := newTester(func() { a.hostDialog() }, 760, 900)
 	settle(tt)
 	for range 20 {
 		a.runPending()
@@ -283,7 +281,7 @@ func TestRemoteMemoryPanelBreakdownAndFallback(t *testing.T) {
 	b.mem.remoteTruncated = true
 
 	m := locales.In("zh-Hans")
-	tt := newTester(func(c *ui.Context) { b.memoryPanel(c) }, 360, 420)
+	tt := newTester(func() { b.memoryPanel() }, 360, 420)
 	settle(tt)
 	if !tt.HasText("120 MB") || !tt.HasText("ai/main") || !tt.HasText(m.HostResTruncated()) {
 		t.Fatalf("remote memory panel missing breakdown: %v", tt.Texts())
@@ -361,7 +359,7 @@ func TestPreviewHostDetails(t *testing.T) {
 					}},
 				}},
 			}
-			tt := newTester(func(c *ui.Context) { a.hostDialog(c) }, 760, 1060)
+			tt := newTester(func() { a.hostDialog() }, 760, 1060)
 			tt.SetDark(dark)
 			settle(tt)
 			savePNG(t, tt, fmt.Sprintf("host-details-%t.png", dark))
@@ -694,7 +692,7 @@ func TestHostDialogTabsKeepOverviewHeight(t *testing.T) {
 	a.hostDlg.mobile.unsupported = true
 
 	m := locales.In("zh-Hans")
-	tt := newTester(func(c *ui.Context) { a.hostDialog(c) }, 760, 900)
+	tt := newTester(func() { a.hostDialog() }, 760, 900)
 	settle(tt)
 
 	measure := func(step string) (tabY, footerY float32) {

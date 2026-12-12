@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -127,12 +128,13 @@ func (a *app) openDiscWorkerTerminal(workspaceID, terminalID string) {
 
 // --- 工作区侧栏「群聊」置顶分组 ---
 
-func (a *app) groupChatsSidebar(c *ui.Context) bool {
+func (a *app) groupChatsSidebar() bool {
 	// 群聊属于本机模块，切到远端 SSH 主机时不混入远端项目侧栏
+	c := ui.Current()
 	if a.remoteHost() {
 		return false
 	}
-	m, t, p := L(c), c.Theme(), colors(c.Theme())
+	m, t, p := L(), c.Theme(), colors(c.Theme())
 	open := a.groupChatsOpenPtr()
 	questions, unread := a.discCounts()
 
@@ -141,30 +143,34 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 	trailing := func() {
 		if !*open {
 			if questions > 0 {
-				statusGlyph(c, agent.StatusWaiting, fsSmall)
+				statusGlyph(agent.StatusWaiting, fsSmall)
 			} else if unread > 0 {
-				ui.Text(c, fmt.Sprint(unread)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
+				ui.Text(fmt.Sprint(unread)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			}
 		}
 		// 与草稿行的「+ / 折叠箭头」同尺寸（miniBox + fsSmall）同间距（Gap 4），让两行加号像素对齐
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-			plus = ui.Box(c.Key("groupchat-plus")).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).
+		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			plus = ui.Box().Key("groupchat-plus").Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 				Label(m.BotsNew()).Tooltip(m.BotsNew()).Role(ui.RoleButton).Focusable()
-			plusBg, plusFg := ui.Transparent, t.TextMuted
+			plusBg, plusFg := style.Transparent, style.Palette.TextMuted
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if plus.Hovered() {
-				plusBg, plusFg = p.wash, t.Text
+				plusBg, plusFg = p.wash, style.Palette.Text
 			}
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 			plus.Background(plus.AnimateColor("bg", plusBg, hover))
 			pressable(plus)
 			plus.Children(func() {
-				ui.Icon(c, iconPlus).FontSize(fsSmall).TextColor(plusFg)
+				ui.Icon(iconPlus).Style(style.FontSize(fsSmall), style.TextColor(plusFg))
 			})
-			if plus.Clicked() {
+			// TODO(mygo 1.0): this handler changes plusClicked, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			plus.OnClick(func() {
 				plusClicked = true
 				a.openRolesWindowNewBot()
-			}
+			})
 			before := *open
-			navDisclosure(c, open, m.GroupChatShow(), m.GroupChatHide())
+			navDisclosure(open, m.GroupChatShow(), m.GroupChatHide())
 			if *open != before {
 				discToggled = true
 				a.setGroupChatsOpen(*open)
@@ -173,22 +179,25 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 	}
 
 	// 头部行用 RoleGroup 容器，避免外层 RoleButton 吞掉子按钮，确保右侧「+ 新建机器人」与折叠箭头在无障碍树中独立可定位
-	head := ui.Row(c.Key("groupchats-head")).Height(sz(32)).Padding(0, navPad).Gap(8).Radius(rControl).Shrink(0).AlignItems(ui.Center).
+	head := ui.Row().Key("groupchats-head").Style(style.Height(sz(32)), style.Padding(0, navPad), style.Gap(8), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center)).
 		Label(m.GroupChatTitle()).Role(ui.RoleGroup)
-	selectedBg(c, head, false)
+	selectedBg(head, false)
 	head.Children(func() {
-		toggle := ui.Row(c.Key("groupchats-toggle")).Grow(1).Shrink(1).Gap(8).AlignItems(ui.Center).MinWidth(0).
+		toggle := ui.Row().Key("groupchats-toggle").Style(style.Grow(1), style.Shrink(1), style.Gap(8), style.Align(style.Center), style.MinWidth(0)).
 			Role(ui.RoleButton).Focusable()
 		toggle.Children(func() {
-			ui.Icon(c, iconRole).FontSize(iconSize).TextColor(t.Accent).Shrink(0)
-			ui.Text(c, m.GroupChatTitle()).FontSize(fsBody).SingleLine().Shrink(1).MinWidth(0)
+			ui.Icon(iconRole).Style(style.FontSize(iconSize), style.TextColor(style.Palette.Accent), style.NoShrink(true))
+			ui.Text(m.GroupChatTitle()).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 		})
-		if toggle.Clicked() {
+		// TODO(mygo 1.0): this handler changes discToggled, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		toggle.OnClick(func() {
 			discToggled = true
 			a.setGroupChatsOpen(!*open)
-		}
+		})
 		trailing()
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if head.Clicked() && !plusClicked && !discToggled && !plus.Hovered() {
 		a.setGroupChatsOpen(!*open)
 	}
@@ -197,15 +206,18 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 	if *open {
 		target = 1
 	}
+	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
 	shown := head.AnimateTo("groupchats-open", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
-	collapsible(c, shown, func() {
+	collapsible(shown, func() {
 		if a.loaded {
 			a.ensureRolesLoaded()
 			if wait := a.rolesRetryWait(); wait > 0 {
+				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 				c.After(wait)
 			}
 			a.ensureLarkLoaded()
 			if wait := a.larkRetryWait(); wait > 0 {
+				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 				c.After(wait)
 			}
 		}
@@ -268,35 +280,39 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 			orphanLark = append(orphanLark, s)
 		}
 
-		ui.Column(c).Gap(2).Padding(2, 0, 2, 0).Children(func() {
+		ui.Column().Style(style.Gap(2), style.Padding(2, 0, 2, 0)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(roles) == 0 && len(orphanLark) == 0 {
-				ui.Row(c).Height(sz(28)).Padding(0, navPad, 0, navIndent+navPad).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, m.GroupChatEmpty()).FontSize(fsSmall).TextColor(p.faint).SingleLine()
-					ui.Spacer(c)
-					if pressable(textButton(c.Key("bots-empty-add"), m.BotsNew())).Clicked() {
+				ui.Row().Style(style.Height(sz(28)), style.Padding(0, navPad, 0, navIndent+navPad), style.Align(style.Center), style.Gap(8)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(m.GroupChatEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.SingleLine(true))
+					ui.Spacer()
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					pressable(textButton(m.BotsNew())).OnClick(func() {
 						a.openRolesWindowNewBot()
-					}
+					})
 				})
 				return
 			}
 			hotRoles, standbyRoles := a.partitionSidebarRoles(roles, roleChats, roleGroups, curKey)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(hotRoles) > 0 {
-				ui.Column(c).Gap(2).Padding(0, 0, 0, 4).Children(func() {
+				ui.Column().Style(style.Gap(2), style.Padding(0, 0, 0, 4)).Children(func() {
 					for _, r := range hotRoles {
-						a.botTreeSection(c, m, r, roleChats[r.ID], roleGroups[r.ID], curKey)
+						a.botTreeSection(m, r, roleChats[r.ID], roleGroups[r.ID], curKey)
 					}
 				})
 			}
 			if len(standbyRoles) > 0 {
-				a.botStandbyDrawer(c, m, standbyRoles, roleChats, roleGroups)
+				a.botStandbyDrawer(m, standbyRoles, roleChats, roleGroups)
 			}
 			if len(orphanLark) > 0 {
-				ui.Column(c).Gap(2).Padding(0, 0, 0, navIndent).Children(func() {
+				ui.Column().Style(style.Gap(2), style.Padding(0, 0, 0, navIndent)).Children(func() {
 					for i, os := range orphanLark {
 						if len(roles) > 0 || i > 0 {
-							hline(c).Margin(2, navPad)
+							hline().Style(style.Margin(2, navPad))
 						}
-						a.groupChatSidebarRow(c, m, os, curKey == os.Key)
+						a.groupChatSidebarRow(m, os, curKey == os.Key)
 					}
 				})
 			}
@@ -464,13 +480,14 @@ func (a *app) buildBotContextMenu(pm *popMenu, m locales.Messages, r store.Bot) 
 
 // botTreeSection 渲染活跃区单个机器人的并行会话树：固定左侧折叠槽消除错位，飞书标收敛到头像角标，
 // 权限与详情收进悬停提示，右侧静止态只保留未读/状态灯，悬停无缝显露「+ / ···」快捷动作。
-func (a *app) botTreeSection(c *ui.Context, m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
-	ui.Column(c.Key("bot-sec-" + r.ID)).Children(func() {
-		a.botTreeSectionInner(c, m, r, chats, groups, curKey)
+func (a *app) botTreeSection(m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
+	ui.Column().Key("bot-sec-" + r.ID).Children(func() {
+		a.botTreeSectionInner(m, r, chats, groups, curKey)
 	})
 }
 
-func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
+func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
+	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
 	open := a.botTreeOpenPtr(r.ID)
 	st := a.computeBotSidebarStats(chats, groups, curKey)
@@ -481,23 +498,26 @@ func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot
 	var plus, more ui.Element
 	plusClicked, moreClicked := false, false
 	// 分组头使用 RoleGroup 容器，避免外层吞掉右侧悬停按钮的点击与无障碍语义
-	head := ui.Row(c.Key("bot-sb-"+r.ID)).Height(sz(30)).Padding(0, navPad, 0, 6).Gap(6).Radius(rControl).
-		AlignItems(ui.Center).Label(r.Name).Tooltip(tip).Role(ui.RoleGroup)
+	head := ui.Row().Key("bot-sb-"+r.ID).Style(style.Height(sz(30)), style.Padding(0, navPad, 0, 6), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).Label(r.Name).Tooltip(tip).Role(ui.RoleGroup)
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	menuOpen := ui.Local(head, "bot-head-menu-open", func() bool { return false })
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	hovered := head.Hovered()
 	showActions := hovered || *menuOpen
-	headBg := ui.Transparent
+	headBg := style.Transparent
 	if showActions {
 		headBg = p.wash
 	}
 	ringBg := headBg.Over(p.side)
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	head.Background(head.AnimateColor("bg", headBg, hover))
 	head.Children(func() {
-		toggle := ui.Row(c.Key("bot-sb-toggle-" + r.ID)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).
-			AlignItems(ui.Center).Role(ui.RoleButton).Label(r.Name).Focusable()
+		toggle := ui.Row().Key("bot-sb-toggle-"+r.ID).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Role(ui.RoleButton).Label(r.Name).Focusable()
 		toggle.Children(func() {
 			// 固定宽度折叠槽，保证有无子会话的机器人头像严格垂直对齐
-			ui.Box(c).Width(sz(14)).Height(sz(14)).Center().Shrink(0).Children(func() {
+			ui.Box().Style(style.Width(sz(14)), style.Height(sz(14)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if hasChildren {
 					chev := iconChevron
 					chevColor := p.faint
@@ -505,17 +525,19 @@ func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot
 						chev = iconDown
 					}
 					if hovered {
-						chevColor = t.TextMuted
+						chevColor = style.Palette.TextMuted
 					}
-					ui.Icon(c, chev).FontSize(fsSmall).TextColor(chevColor)
+					// TODO(mygo 1.0): .TextColor(chevColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(chev).Style(style.FontSize(fsSmall), style.TextColor(chevColor))
 				}
 			})
-			sessionTileWithBadges(c, smallIcon(), false, false, hasLark, ringBg, func() ui.Element {
-				return a.roleAvatar(c, r, smallIcon())
+			sessionTileWithBadges(smallIcon(), false, false, hasLark, ringBg, func() ui.Element {
+				return a.roleAvatar(r, smallIcon())
 			})
-			ui.Text(c, r.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			ui.Text(r.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		})
-		if toggle.Clicked() {
+		// TODO(mygo 1.0): this handler changes *open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		toggle.OnClick(func() {
 			if hasChildren {
 				*open = !*open
 				if !*open {
@@ -524,27 +546,32 @@ func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot
 			} else {
 				a.createBotChat(r.ID, "")
 			}
-		}
+		})
 
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if showActions {
 			// 悬停或菜单展开时无缝显露「+ 新建并行会话」与「··· 更多」
-			plus = ui.Box(c.Key("bot-sb-new-"+r.ID)).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).
+			plus = ui.Box().Key("bot-sb-new-"+r.ID).Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 				Label(m.BotsNewParallelChat()).Tooltip(m.BotsNewParallelChat()).Role(ui.RoleButton).Focusable()
-			plusBg, plusFg := ui.Transparent, t.TextMuted
+			plusBg, plusFg := style.Transparent, style.Palette.TextMuted
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if plus.Hovered() {
-				plusBg, plusFg = p.fill, t.Text
+				plusBg, plusFg = p.fill, style.Palette.Text
 			}
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			plus.Background(plus.AnimateColor("bg", plusBg, hover))
 			pressable(plus)
 			plus.Children(func() {
-				ui.Icon(c, iconPlus).FontSize(fsSmall).TextColor(plusFg)
+				ui.Icon(iconPlus).Style(style.FontSize(fsSmall), style.TextColor(plusFg))
 			})
 			plusMenuOpen := false
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if len(a.workspaces) > 0 {
-				if plus.Clicked() {
+				// TODO(mygo 1.0): this handler changes plusClicked, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				plus.OnClick(func() {
 					plusClicked = true
-				}
-				menuButton(c, plus, func(pm *popMenu) {
+				})
+				menuButton(plus, func(pm *popMenu) {
 					a.populateBotWorkspaceMenu(pm, m, "", r.DefaultWorkspaceID, true, func(wsID string) {
 						a.createBotChat(r.ID, wsID)
 					})
@@ -555,11 +582,13 @@ func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot
 				a.createBotChat(r.ID, "")
 			}
 
-			more = pressable(iconButtonSized(c.Key("bot-sb-more-"+r.ID), iconMore, m.DiscMore(), miniBox(), fsSmall))
-			if more.Clicked() {
+			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+			more = pressable(iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall))
+			// TODO(mygo 1.0): this handler changes moreClicked, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			more.OnClick(func() {
 				moreClicked = true
-			}
-			menuButton(c, more, func(pm *popMenu) {
+			})
+			menuButton(more, func(pm *popMenu) {
 				a.buildBotContextMenu(pm, m, r)
 			})
 			*menuOpen = plusMenuOpen || menuStateOf(more).open
@@ -568,16 +597,18 @@ func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot
 			// 静止折叠态右侧仅呈现真正需要关注的动态信号（待确认 / 工作中 / 未读数）
 			if !*open {
 				if st.questions > 0 {
-					statusGlyph(c, agent.StatusWaiting, fsSmall)
+					statusGlyph(agent.StatusWaiting, fsSmall)
 				} else if st.active > 0 {
-					statusGlyph(c, agent.StatusWorking, fsSmall)
+					statusGlyph(agent.StatusWorking, fsSmall)
 				}
 				if st.unread > 0 {
-					unreadBadge(c, st.unread).Tooltip(m.DiscUnreadTip(st.unread))
+					unreadBadge(st.unread).Tooltip(m.DiscUnreadTip(st.unread))
 				}
 			}
 		}
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if head.Clicked() && !plusClicked && !moreClicked && !(showActions && (plus.Hovered() || more.Hovered())) {
 		if hasChildren {
 			*open = !*open
@@ -588,7 +619,7 @@ func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot
 			a.createBotChat(r.ID, "")
 		}
 	}
-	contextMenu(c, head, func(pm *popMenu) {
+	contextMenu(head, func(pm *popMenu) {
 		a.buildBotContextMenu(pm, m, r)
 	})
 
@@ -599,17 +630,18 @@ func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot
 	if *open {
 		target = 1
 	}
+	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
 	shown := head.AnimateTo("bot-tree-"+r.ID, target, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut})
-	collapsible(c, shown, func() {
+	collapsible(shown, func() {
 		// 左侧 1px 竖向树引导线垂直对准折叠槽中线，右侧与分组头 navPad 对齐，同时释放标题与预览宽度
-		ui.Column(c).Gap(2).Margin(2, 2, 4, sz(botTreeGuideLeft)).Padding(0, 0, 0, 8).
-			BorderWidth(0, 0, 0, hairline).BorderColor(p.line).Children(func() {
+		// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Gap(2), style.Margin(2, 2, 4, sz(botTreeGuideLeft)), style.Padding(0, 0, 0, 8), style.BorderColor(p.line), style.BorderWidth(0, 0, 0, hairline)).Children(func() {
 			primaryKey := botPrimaryChatKey(chats, r.Name)
 			for _, s := range chats {
-				a.botChatSubRow(c, m, r, s, curKey == s.Key, primaryKey)
+				a.botChatSubRow(m, r, s, curKey == s.Key, primaryKey)
 			}
 			for _, gs := range groups {
-				a.botLarkSubRow(c, m, gs, curKey == gs.Key)
+				a.botLarkSubRow(m, gs, curKey == gs.Key)
 			}
 		})
 	})
@@ -617,51 +649,59 @@ func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot
 
 // botStandbyDrawer 渲染底部「其他 N 个机器人」折叠抽屉：收起时以叠放小头像预告，
 // 展开后以 2 列紧凑卡片呈现，已有会话点即置入活跃区并打开，无会话点即选项目发起对话。
-func (a *app) botStandbyDrawer(c *ui.Context, m locales.Messages, standby []store.Bot, roleChats, roleGroups map[string][]discSummary) {
-	ui.Column(c.Key("bot-standby-sec")).Children(func() {
-		a.botStandbyDrawerInner(c, m, standby, roleChats, roleGroups)
+func (a *app) botStandbyDrawer(m locales.Messages, standby []store.Bot, roleChats, roleGroups map[string][]discSummary) {
+	ui.Column().Key("bot-standby-sec").Children(func() {
+		a.botStandbyDrawerInner(m, standby, roleChats, roleGroups)
 	})
 }
 
-func (a *app) botStandbyDrawerInner(c *ui.Context, m locales.Messages, standby []store.Bot, roleChats, roleGroups map[string][]discSummary) {
+func (a *app) botStandbyDrawerInner(m locales.Messages, standby []store.Bot, roleChats, roleGroups map[string][]discSummary) {
+	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
 	open := a.botDrawerOpenPtr()
 
-	bar := ui.Row(c.Key("bot-standby-drawer")).Margin(6, navPad, 2, navPad).Padding(6, 8).Gap(8).
-		Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.BotsSidebarOtherDrawer(len(standby))).Focusable()
+	bar := ui.Row().Key("bot-standby-drawer").Style(style.Margin(6, navPad, 2, navPad), style.Padding(6, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton).Label(m.BotsSidebarOtherDrawer(len(standby))).Focusable()
 	bg := p.wash
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if bar.Hovered() {
 		bg = p.fill
 	}
 	ringBg := bg.Over(p.side)
+	// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	bar.Background(bar.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(p.line)
 	bar.Children(func() {
-		a.botDrawerAvatarStack(c, standby, ringBg)
-		ui.Text(c, m.BotsSidebarOtherDrawer(len(standby))).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		a.botDrawerAvatarStack(standby, ringBg)
+		ui.Text(m.BotsSidebarOtherDrawer(len(standby))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		chev := iconChevron
 		if *open {
 			chev = iconDown
 		}
-		ui.Icon(c, chev).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+		// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(chev).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
 	})
-	if bar.Clicked() {
+	// TODO(mygo 1.0): this handler changes *open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	bar.OnClick(func() {
 		*open = !*open
-	}
+	})
 
 	target := float32(0)
 	if *open {
 		target = 1
 	}
+	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
 	shown := bar.AnimateTo("bot-drawer-open", target, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut})
-	collapsible(c, shown, func() {
-		ui.Column(c).Gap(4).Margin(4, navPad, 4, navPad).Children(func() {
+	collapsible(shown, func() {
+		ui.Column().Style(style.Gap(4), style.Margin(4, navPad, 4, navPad)).Children(func() {
 			for i := 0; i < len(standby); i += 2 {
-				ui.Row(c).Gap(6).AlignItems(ui.Stretch).Children(func() {
-					a.botStandbyCard(c, m, standby[i], roleChats[standby[i].ID], roleGroups[standby[i].ID])
+				ui.Row().Style(style.Gap(6), style.Align(style.Stretch)).Children(func() {
+					a.botStandbyCard(m, standby[i], roleChats[standby[i].ID], roleGroups[standby[i].ID])
 					if i+1 < len(standby) {
-						a.botStandbyCard(c, m, standby[i+1], roleChats[standby[i+1].ID], roleGroups[standby[i+1].ID])
+						a.botStandbyCard(m, standby[i+1], roleChats[standby[i+1].ID], roleGroups[standby[i+1].ID])
 					} else {
-						ui.Box(c).Grow(1).Shrink(1).Basis(0).MinWidth(0)
+						ui.Box().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0))
 					}
 				})
 			}
@@ -670,7 +710,7 @@ func (a *app) botStandbyDrawerInner(c *ui.Context, m locales.Messages, standby [
 }
 
 // botDrawerAvatarStack 绘制抽屉条左侧最多 4 个叠放圆形机器人小头像（带抠边外圈）。
-func (a *app) botDrawerAvatarStack(c *ui.Context, roles []store.Bot, ringBg ui.Color) {
+func (a *app) botDrawerAvatarStack(roles []store.Bot, ringBg style.Color) {
 	const maxShown = 4
 	shown := min(len(roles), maxShown)
 	if shown == 0 {
@@ -681,50 +721,60 @@ func (a *app) botDrawerAvatarStack(c *ui.Context, roles []store.Bot, ringBg ui.C
 	outer := tileSz + 2*ringPad
 	step := tileSz - 2
 	stackW := outer + float32(shown-1)*step
-	ui.Box(c).Size(stackW, outer).Shrink(0).Children(func() {
+	// TODO(mygo 1.0): .Size(stackW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Width(stackW), style.Height(outer), style.NoShrink(true)).Children(func() {
 		for i := range shown {
 			r := roles[i]
-			ui.Box(c.Key(fmt.Sprint("bds-", i, "-", r.ID))).Absolute().Top(0).Left(float32(i)*step).
-				Size(outer, outer).Radius(full(outer)).Background(ringBg).Center().Children(func() {
-				a.roleAvatarView(c, nil, r.Avatar, r.ID, r.Name, r.Color, tileSz, &ringBg)
+			// TODO(mygo 1.0): .Left(float32(i) * step) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Size(outer) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Radius(full(outer)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Radius(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Key(fmt.Sprint("bds-", i, "-", r.ID)).Style(style.Position(style.Absolute), style.Top(0), style.Left(float32(i)*step), style.Width(outer), style.Height(outer), style.Radius(full(outer)), style.Background(ringBg), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				a.roleAvatarView(nil, r.Avatar, r.ID, r.Name, r.Color, tileSz, &ringBg)
 			})
 		}
 	})
 }
 
-func (a *app) botStandbyCard(c *ui.Context, m locales.Messages, r store.Bot, chats, groups []discSummary) {
+func (a *app) botStandbyCard(m locales.Messages, r store.Bot, chats, groups []discSummary) {
+	c := ui.Current()
 	p := colors(c.Theme())
 	totalChats := len(chats) + len(groups)
 	hasLark := a.roleHasLarkDM(r.ID) || len(groups) > 0
 	tip := a.botSidebarTooltip(m, r, hasLark)
 
-	card := ui.Row(c.Key("bot-drawer-card-"+r.ID)).Grow(1).Shrink(1).Basis(0).MinWidth(0).
-		Padding(6, 8).Gap(6).Radius(rSmall).AlignItems(ui.Center).
+	card := ui.Row().Key("bot-drawer-card-"+r.ID).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).
 		Role(ui.RoleButton).Label(r.Name).Tooltip(tip).Focusable()
 	bg := p.wash
-	border := ui.Transparent
+	border := style.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if card.Hovered() {
 		bg = p.fill
 		border = p.line
 	}
 	ringBg := bg.Over(p.side)
+	// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	card.Background(card.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(border)
 	card.Children(func() {
-		sessionTileWithBadges(c, smallIcon(), false, false, hasLark, ringBg, func() ui.Element {
-			return a.roleAvatar(c, r, smallIcon())
+		sessionTileWithBadges(smallIcon(), false, false, hasLark, ringBg, func() ui.Element {
+			return a.roleAvatar(r, smallIcon())
 		})
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, r.Name).FontSize(fsSmall).FontWeight(fwMedium).SingleLine().MinWidth(0)
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(r.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.MinWidth(0))
 			sub := m.BotsSidebarClickToStart()
 			if totalChats > 0 {
 				sub = m.BotsSidebarChatCount(totalChats)
 			}
-			ui.Text(c, sub).FontSize(fsSmall).TextColor(p.faint).SingleLine().MinWidth(0)
+			// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(sub).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.SingleLine(true), style.MinWidth(0))
 		})
 	})
 
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	if totalChats > 0 {
-		if card.Clicked() {
+		card.OnClick(func() {
 			a.pinHotBot(r.ID)
 			*a.botTreeOpenPtr(r.ID) = true
 			if len(chats) > 0 {
@@ -732,9 +782,9 @@ func (a *app) botStandbyCard(c *ui.Context, m locales.Messages, r store.Bot, cha
 			} else if len(groups) > 0 {
 				a.openDiscTab(groups[0].Key)
 			}
-		}
+		})
 	} else if len(a.workspaces) > 0 {
-		menuButton(c, card, func(pm *popMenu) {
+		menuButton(card, func(pm *popMenu) {
 			a.populateBotWorkspaceMenu(pm, m, "", r.DefaultWorkspaceID, true, func(wsID string) {
 				a.createBotChat(r.ID, wsID)
 			})
@@ -743,7 +793,7 @@ func (a *app) botStandbyCard(c *ui.Context, m locales.Messages, r store.Bot, cha
 		a.createBotChat(r.ID, "")
 	}
 
-	contextMenu(c, card, func(pm *popMenu) {
+	contextMenu(card, func(pm *popMenu) {
 		a.buildBotContextMenu(pm, m, r)
 	})
 }
@@ -804,52 +854,56 @@ func botChatDisplayTitle(m locales.Messages, botName string, s discSummary, prim
 }
 
 // botChatSubRow 渲染机器人子树下的单条并行 1:1 会话：展示标题、最新预览与状态灯，工作项目收进悬停提示与右键菜单。
-func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s discSummary, selected bool, primaryKey string) {
+func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, selected bool, primaryKey string) {
+	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 	c.After(30 * time.Second)
 	unread := a.discUnread(s)
 	wsLabel := a.botChatWorkspaceDisplay(m, s)
 	displayTitle := botChatDisplayTitle(m, r.Name, s, primaryKey)
 
-	row := ui.Column(c.Key("bot-chat-"+s.Key)).Padding(6, 8).Gap(4).Radius(rSmall).
-		AlignItems(ui.Stretch).Role(ui.RoleButton).Label(displayTitle).Focusable()
+	row := ui.Column().Key("bot-chat-"+s.Key).Style(style.Padding(6, 8), style.Gap(4), style.Radius(rSmall), style.Align(style.Stretch)).Role(ui.RoleButton).Label(displayTitle).Focusable()
 	if wsLabel != "" {
 		row.Tooltip(wsLabel)
 	}
-	bg, _ := sidebarCardColor(c, row, selected)
+	bg, _ := sidebarCardColor(row, selected)
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 	row.Background(bg)
 	row.Children(func() {
 		// 第一行：渠道图标 + 会话标题 + 未读/状态灯/耗时
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			if s.Lark {
-				larkIcon(c, smallIcon()-2, m.BotsLarkDmBadge())
+				larkIcon(smallIcon()-2, m.BotsLarkDmBadge())
 			} else {
-				ui.Icon(c, iconDiscussion).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+				ui.Icon(iconDiscussion).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			}
-			title := ui.Text(c, displayTitle).FontSize(fsBody).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			title := ui.Text(displayTitle).Style(style.FontSize(fsBody), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			if selected {
+				// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
 				title.FontWeight(fwMedium)
 			}
 			if unread > 0 {
-				unreadBadge(c, unread).Tooltip(m.DiscUnreadTip(unread))
+				unreadBadge(unread).Tooltip(m.DiscUnreadTip(unread))
 			}
 			switch {
 			case s.Questions > 0:
-				statusGlyph(c, agent.StatusWaiting, fsSmall)
+				statusGlyph(agent.StatusWaiting, fsSmall)
 			case s.Active > 0:
-				statusGlyph(c, agent.StatusWorking, fsSmall)
+				statusGlyph(agent.StatusWorking, fsSmall)
 			default:
 				at := s.CreatedAt
 				if s.Last != nil {
 					at = s.Last.CreatedAt
 				}
 				if !at.IsZero() {
-					ui.Text(c, elapsed(m, at)).FontSize(fsSmall).FontFeatures("tnum").TextColor(p.faint).SingleLine().Shrink(0)
+					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(elapsed(m, at)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(p.faint), style.SingleLine(true), style.NoShrink(true))
 				}
 			}
 		})
 		// 第二行：与标题左缘对齐的纯消息预览（1:1 机器人子树下不再重复机器人名前缀与项目标签）
-		ui.Row(c).Gap(6).Padding(0, 0, 0, sz(botChatSubTextIndent)).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Padding(0, 0, 0, sz(botChatSubTextIndent)), style.Align(style.Center)).Children(func() {
 			sub, subColor := "", p.faint
 			switch {
 			case s.Questions > 0:
@@ -859,13 +913,14 @@ func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s di
 			default:
 				sub = m.DiscNoMessages()
 			}
-			ui.Text(c, sub).FontSize(fsSmall).TextColor(subColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			// TODO(mygo 1.0): .TextColor(subColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(sub).Style(style.FontSize(fsSmall), style.TextColor(subColor), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		})
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.openDiscTab(s.Key)
-	}
-	contextMenu(c, row, func(pm *popMenu) {
+	})
+	contextMenu(row, func(pm *popMenu) {
 		if pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
 			a.openDiscTab(s.Key)
 			a.disc.edit = discEditForm{open: true, title: s.Title, desc: s.Description, ws: a.wsLabel(s.WorkspaceID)}
@@ -886,47 +941,50 @@ func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s di
 		}
 	})
 	if a.revealSel && selected {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		row.ScrollIntoView()
 		a.revealSel = false
 	}
 }
 
-func (a *app) botLarkSubRow(c *ui.Context, m locales.Messages, s discSummary, selected bool) {
+func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
+	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
 	unread := a.discUnread(s)
-	row := ui.Row(c.Key("bot-lark-sub-"+s.Key)).Padding(6, 8).Gap(6).Radius(rSmall).
-		AlignItems(ui.Center).Role(ui.RoleButton).Label(s.Title).Focusable()
-	bg, _ := sidebarCardColor(c, row, selected)
+	row := ui.Row().Key("bot-lark-sub-"+s.Key).Style(style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(s.Title).Focusable()
+	bg, _ := sidebarCardColor(row, selected)
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 	row.Background(bg)
 	row.Children(func() {
-		larkIcon(c, smallIcon()-2, m.BotsLarkGroupBadge())
-		fg := t.TextMuted
+		larkIcon(smallIcon()-2, m.BotsLarkGroupBadge())
+		fg := style.Palette.TextMuted
 		if selected {
-			fg = t.Text
+			fg = style.Palette.Text
 		}
-		ui.Text(c, s.Title).FontSize(fsBody).TextColor(fg).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Text(s.Title).Style(style.FontSize(fsBody), style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		if unread > 0 {
-			unreadBadge(c, unread).Tooltip(m.DiscUnreadTip(unread))
+			unreadBadge(unread).Tooltip(m.DiscUnreadTip(unread))
 		}
 		switch {
 		case s.Questions > 0:
-			statusGlyph(c, agent.StatusWaiting, fsSmall)
+			statusGlyph(agent.StatusWaiting, fsSmall)
 		case s.Active > 0:
-			statusGlyph(c, agent.StatusWorking, fsSmall)
+			statusGlyph(agent.StatusWorking, fsSmall)
 		default:
 			at := s.CreatedAt
 			if s.Last != nil {
 				at = s.Last.CreatedAt
 			}
 			if !at.IsZero() {
-				ui.Text(c, elapsed(m, at)).FontSize(fsSmall).FontFeatures("tnum").TextColor(p.faint).SingleLine().Shrink(0)
+				// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(elapsed(m, at)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(p.faint), style.SingleLine(true), style.NoShrink(true))
 			}
 		}
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.openDiscTab(s.Key)
-	}
-	contextMenu(c, row, func(pm *popMenu) {
+	})
+	contextMenu(row, func(pm *popMenu) {
 		if pm.Item(m.GroupChatOpen()).Icon(iconDiscussion).Chosen() {
 			a.openDiscTab(s.Key)
 		}
@@ -938,43 +996,47 @@ func (a *app) botLarkSubRow(c *ui.Context, m locales.Messages, s discSummary, se
 		}
 	})
 	if a.revealSel && selected {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		row.ScrollIntoView()
 		a.revealSel = false
 	}
 }
 
-func (a *app) groupChatSidebarRow(c *ui.Context, m locales.Messages, s discSummary, selected bool) {
+func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bool) {
+	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 	c.After(30 * time.Second)
 	unread := a.discUnread(s)
 	archived := s.Status == "archived"
-	row := ui.Column(c.Key("gc-"+s.Key)).Padding(8, navPad).Gap(4).Radius(rControl).
-		AlignItems(ui.Stretch).Role(ui.RoleButton).Label(s.Title).Focusable()
-	bg, ringBg := sidebarCardColor(c, row, selected)
+	row := ui.Column().Key("gc-"+s.Key).Style(style.Padding(8, navPad), style.Gap(4), style.Radius(rControl), style.Align(style.Stretch)).Role(ui.RoleButton).Label(s.Title).Focusable()
+	bg, ringBg := sidebarCardColor(row, selected)
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 	row.Background(bg)
 	row.Children(func() {
 		// 第一行：标题 + 未读胶囊 + 等宽耗时
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			title := ui.Text(c, s.Title).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			title := ui.Text(s.Title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			if archived {
-				title.TextColor(t.TextMuted)
+				// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+				title.TextColor(style.Palette.TextMuted)
 			}
 			if unread > 0 {
-				unreadBadge(c, unread).Tooltip(m.DiscUnreadTip(unread))
+				unreadBadge(unread).Tooltip(m.DiscUnreadTip(unread))
 			}
 			at := s.CreatedAt
 			if s.Last != nil {
 				at = s.Last.CreatedAt
 			}
 			if !at.IsZero() {
-				ui.Text(c, elapsed(m, at)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(0)
+				ui.Text(elapsed(m, at)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
 			}
 		})
 		// 第二行：优先判断待办提醒，未命中时再计算最近一条消息预览，避免无谓扫描长消息体
-		sub, subColor := "", t.TextMuted
+		sub, subColor := "", style.Palette.TextMuted
 		switch {
 		case a.discMentioned(s):
-			sub, subColor = m.DiscMentionedYou(), t.Accent
+			sub, subColor = m.DiscMentionedYou(), style.Palette.Accent
 		case s.Questions > 0:
 			sub, subColor = m.DiscQuestionsWaiting(s.Questions), p.honey
 		case s.Requests > 0:
@@ -990,10 +1052,10 @@ func (a *app) groupChatSidebarRow(c *ui.Context, m locales.Messages, s discSumma
 		default:
 			sub = m.DiscNoMessages()
 		}
-		ui.Text(c, sub).FontSize(fsSmall).TextColor(subColor).SingleLine().MinWidth(0)
+		ui.Text(sub).Style(style.FontSize(fsSmall), style.TextColor(subColor), style.SingleLine(true), style.MinWidth(0))
 		// 第三行：Orca 风格叠放成员/角色头像组 + 来源项目/飞书标签 + 右侧实时状态图形
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
-			a.memberAvatarStack(c, s.MemberList, s.Members, ringBg)
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
+			a.memberAvatarStack(s.MemberList, s.Members, ringBg)
 			origin := ""
 			if s.Mirror {
 				origin = m.CollabHostedBy(s.ProjectName)
@@ -1001,29 +1063,31 @@ func (a *app) groupChatSidebarRow(c *ui.Context, m locales.Messages, s discSumma
 				origin = a.projectTitle(m, project{ID: s.ProjectID, Name: s.ProjectName})
 			}
 			if origin != "" {
-				ui.Text(c, origin).FontSize(fsSmall).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(0)
+				// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(origin).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			}
 			if s.Lark {
-				larkIcon(c, smallIcon(), m.GroupChatLarkBadge())
+				larkIcon(smallIcon(), m.GroupChatLarkBadge())
 			}
 			if s.Shared {
-				ui.Icon(c, iconShare).FontSize(fsSmall).TextColor(t.Accent).Tooltip(m.CollabSharedBadge()).Shrink(0)
+				ui.Icon(iconShare).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.NoShrink(true)).Tooltip(m.CollabSharedBadge())
 			}
-			ui.Spacer(c)
+			ui.Spacer()
 			switch {
 			case s.Questions > 0:
-				statusGlyph(c, agent.StatusWaiting, fsSmall)
+				statusGlyph(agent.StatusWaiting, fsSmall)
 			case s.Active > 0:
-				statusGlyph(c, agent.StatusWorking, fsSmall)
+				statusGlyph(agent.StatusWorking, fsSmall)
 			case archived:
-				ui.Icon(c, iconArchive).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+				// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(iconArchive).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
 			}
 		})
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.openDiscTab(s.Key)
-	}
-	contextMenu(c, row, func(pm *popMenu) {
+	})
+	contextMenu(row, func(pm *popMenu) {
 		if pm.Item(m.GroupChatOpen()).Icon(iconDiscussion).Chosen() {
 			a.openDiscTab(s.Key)
 		}
@@ -1039,6 +1103,7 @@ func (a *app) groupChatSidebarRow(c *ui.Context, m locales.Messages, s discSumma
 		}
 	})
 	if a.revealSel && selected {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		row.ScrollIntoView()
 		a.revealSel = false
 	}
@@ -1066,7 +1131,7 @@ func (a *app) discTabTitle(m locales.Messages, roomKey string) (string, bool, bo
 
 // groupChatPage 是从工作区侧栏点开机器人/群聊后的独立单顶栏工作台视图：
 // 顶部提供类似项目区的 Tab 栏（主「对话」Tab + 可关闭的终端/文件/Diff Tab），右侧复用文件栏并在独立页签中承载会话详情。
-func (a *app) groupChatPage(c *ui.Context, roomKey string) {
+func (a *app) groupChatPage(roomKey string) {
 	b := &a.disc
 	if b.sel != roomKey {
 		a.selectDiscussion(roomKey)
@@ -1082,21 +1147,21 @@ func (a *app) groupChatPage(c *ui.Context, roomKey string) {
 	discWS := a.discWorkspaceObj(d)
 	if discWS != nil && !discWS.Missing {
 		if a.discFilesShown(d, discWS) {
-			a.filesTick(c, discWS)
+			a.filesTick(discWS)
 		} else {
-			a.pollReposBackground(c, discWS)
+			a.pollReposBackground(discWS)
 		}
 	}
-	a.discContentBody(c, d, discWS, roomKey)
+	a.discContentBody(d, discWS, roomKey)
 }
 
 // --- 工作区侧栏默认折叠群聊后台终端 + 终端顶部回跳条 ---
 
 // workspaceSessionRows 在工作区侧栏仅列出常规会话（含用户手动置顶的终端）；
 // 机器人后台 worker 终端已收口到机器人会话页内以 Tab 方式查看，不再在项目侧栏重复暴露。
-func (a *app) workspaceSessionRows(c *ui.Context, w workspace, sessions []terminalInfo, links *remoteLinks) {
+func (a *app) workspaceSessionRows(w workspace, sessions []terminalInfo, links *remoteLinks) {
 	regular, _ := splitWorkspaceSessions(sessions)
-	a.sessionRows(c, w, regular, links)
+	a.sessionRows(w, regular, links)
 }
 
 // splitWorkspaceSessions 将工作区终端拆分为常规会话与群聊后台 worker 终端；
@@ -1113,11 +1178,12 @@ func splitWorkspaceSessions(sessions []terminalInfo) (regular, discWorkers []ter
 }
 
 // discTerminalBar 在群聊后台 worker 终端顶部显示轻量托管提示条与一键「打开群聊」按钮。
-func (a *app) discTerminalBar(c *ui.Context, _ *workspace, term terminalInfo) {
+func (a *app) discTerminalBar(_ *workspace, term terminalInfo) {
+	c := ui.Current()
 	if term.DiscussionID == "" {
 		return
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	title := term.DiscussionTitle
 	if title == "" {
 		if s := a.discussion(term.DiscussionID); s != nil {
@@ -1131,13 +1197,16 @@ func (a *app) discTerminalBar(c *ui.Context, _ *workspace, term terminalInfo) {
 	if term.MemberName != "" {
 		msg = m.GroupChatHostedByMember(title, term.MemberName)
 	}
-	ui.Row(c.Key("disc-hosted-bar-"+term.ID)).Height(sz(36)).Shrink(0).Padding(0, 12, 0, 16).Gap(8).AlignItems(ui.Center).
-		Background(p.band).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).Children(func() {
-		ui.Icon(c, iconRole).FontSize(fsBody).TextColor(t.Accent).Shrink(0)
-		ui.Text(c, msg).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
-		ui.Spacer(c)
+	// TODO(mygo 1.0): .Background(p.band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("disc-hosted-bar-"+term.ID).Style(style.Height(sz(36)), style.NoShrink(true), style.Padding(0, 12, 0, 16), style.Gap(8), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
+		ui.Icon(iconRole).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Accent), style.NoShrink(true))
+		ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		ui.Spacer()
 		// 讨论资源归属本机，远端 worker 终端只展示托管信息，不提供跨主机回跳按钮。
-		if a == a.windowOwner() && pressable(compactButton(c.Key("disc-hosted-open"), m.GroupChatOpen())).Clicked() {
+		// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		if a == a.windowOwner() && pressable(compactButton(m.GroupChatOpen())).Clicked() {
 			a.openDiscussion(term.DiscussionID)
 		}
 	})

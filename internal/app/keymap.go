@@ -266,11 +266,13 @@ func (a *app) keysFor(id string) []keyCombo {
 }
 
 // pressed 报告这一帧按下了 id 的某组键（窗口级，c.Shortcut）。录新快捷键时一律不认，键交给录制框。
-func (a *app) pressed(c *ui.Context, id string) bool {
+func (a *app) pressed(id string) bool {
+	c := ui.Current()
 	if a.keyRec != nil {
 		return false
 	}
 	for _, kc := range a.keysFor(id) {
+		// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
 		if kc.thenKey == 0 && c.Shortcut(kc.mods, kc.key) {
 			return true
 		}
@@ -284,6 +286,7 @@ func (a *app) pressedIn(e ui.Element, id string) bool {
 		return false
 	}
 	for _, kc := range a.keysFor(id) {
+		// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
 		if kc.thenKey == 0 && e.Shortcut(kc.mods, kc.key) {
 			return true
 		}

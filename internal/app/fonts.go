@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -199,6 +200,7 @@ func fontLabel(family string, labels map[string]string) string {
 	return family
 }
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // fontPick 是一个字体选择按钮弹出的列表的状态。
 type fontPick struct {
 	open  bool
@@ -257,50 +259,59 @@ func nextFont(rows []fontRow, i, d int) int {
 }
 
 // fontPicker 是设置页里选字体的按钮：显示当前字体，点开是可搜索的字体列表，每项用它自己的字体写名字。
-func (a *app) fontPicker(c *ui.Context, p *fontPick, current, label, fallback, defaultLabel string, pick func(family string)) {
+func (a *app) fontPicker(p *fontPick, current, label, fallback, defaultLabel string, pick func(family string)) {
+	c := ui.Current()
 	t := c.Theme()
 	_, labels, _ := a.loadFonts()
 	name := cmp.Or(fontLabel(current, labels), defaultLabel)
-	b := ui.ButtonBase(c).Height(sz(28)).Width(240).Padding(0, 8, 0, 12).Gap(6).Radius(rControl).Label(label).AlignItems(ui.Center)
+	b := ui.ButtonBase().Style(style.Height(sz(28)), style.Width(240), style.Padding(0, 8, 0, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).Label(label)
 	bg := colors(t).fill
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if b.Hovered() {
 		bg = colors(t).wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover))
 	b.Children(func() {
-		ui.Text(c, name).FontSize(fsBody).Font(fontStack(current, fallback)).SingleLine().Grow(1).Shrink(1)
-		ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+		// TODO(mygo 1.0): .Font(fontStack(current, fallback)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(name).Style(style.FontSize(fsBody), style.Font(fontStack(current, fallback)), style.SingleLine(true), style.Grow(1), style.Shrink(1))
+		ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 	})
-	if pressable(b).Clicked() {
+	// TODO(mygo 1.0): this handler changes p.open, p.query, p.hl, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	pressable(b).OnClick(func() {
 		p.open = !p.open
 		p.query, p.hl = "", -1
-	}
+	})
 	if !p.open {
 		return
 	}
-	ui.PopoverBase(c, b, &p.open, func(panel ui.Element) {
-		floating(c, panel).Width(300).Padding(6).Gap(4)
-		panel.Children(func() { a.fontList(c, p, current, fallback, defaultLabel, pick) })
+	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep p.open in a *ui.Signal and pass it
+	ui.PopoverBase(b, &p.open, func(panel ui.Element) {
+		floating(panel).Style(style.Width(300), style.Padding(6), style.Gap(4))
+		panel.Children(func() { a.fontList(p, current, fallback, defaultLabel, pick) })
 	})
 }
 
 // fontRowHeight 是字体列表一行的高度，跟着界面字号缩放。
 func fontRowHeight() float32 { return sz(28) }
 
-func (a *app) fontList(c *ui.Context, p *fontPick, current, fallback, defaultLabel string, pick func(family string)) {
-	t, m := c.Theme(), L(c)
+func (a *app) fontList(p *fontPick, current, fallback, defaultLabel string, pick func(family string)) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	all, labels, done := a.loadFonts()
 	// 先画搜索框：它在这一帧就改写 p.query，下面按新的搜索词列出来。最后一个字和回车常落在同一帧，
 	// 按旧词列的话回车会落在分组标题上
-	in := fieldInput(c, &p.query, m.FontsSearch()).AutoFocus()
+	in := fieldInput(&p.query, m.FontsSearch()).AutoFocus()
 	rows := fontRows(m, all, labels, p.query, defaultLabel)
 	if !done {
 		rows = rows[:min(len(rows), 1)]
 	}
+	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 	switch {
 	case in.Changed():
 		p.hl = 0
-		p.list.ScrollTo(0, ui.Start)
+		p.list.ScrollTo(0, style.Start)
 	case p.hl < 0 && done:
 		// 打开时高亮当前的字体，滚到列表中间
 		p.hl = 0
@@ -309,7 +320,7 @@ func (a *app) fontList(c *ui.Context, p *fontPick, current, fallback, defaultLab
 				p.hl = i
 			}
 		}
-		p.list.ScrollTo(p.hl, ui.Center)
+		p.list.ScrollTo(p.hl, style.Center)
 	}
 	if done {
 		p.hl = nextFont(rows, min(max(p.hl, 0), max(len(rows)-1, 0)), 1)
@@ -326,6 +337,8 @@ func (a *app) fontList(c *ui.Context, p *fontPick, current, fallback, defaultLab
 			p.list.ScrollIntoView(i)
 		}
 	}
+	// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
+	// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
 	switch {
 	case in.Shortcut(0, ui.KeyDown):
 		move(1)
@@ -336,72 +349,82 @@ func (a *app) fontList(c *ui.Context, p *fontPick, current, fallback, defaultLab
 	case in.Submitted() && p.hl >= 0 && p.hl < len(rows) && rows[p.hl].header == "":
 		choose(rows[p.hl].family)
 	}
+	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case !done:
-		ui.Text(c, m.FontsLoading()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(6, 12)
+		ui.Text(m.FontsLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 12))
 	case len(rows) == 0:
-		ui.Text(c, m.FontsNoMatch(strings.TrimSpace(p.query))).FontSize(fsSmall).TextColor(t.TextMuted).Padding(6, 12)
+		ui.Text(m.FontsNoMatch(strings.TrimSpace(p.query))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 12))
 	}
 	if len(rows) == 0 {
 		return
 	}
 	// 两百多个字体每个都要加载，只画看得见的几行（ui.List）；列表要有确定的高度才能只画看得见的
 	p.list.Key = func(i int) any { return rows[i] }
-	ui.List(c, &p.list, len(rows), func(i int) {
+	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+	// TODO(mygo 1.0): .Height(min(float32(len(rows))*(fontRowHeight()+2), 320)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.List(&p.list, len(rows), func(i int) {
 		r := rows[i]
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if r.header != "" {
-			ui.Row(c).Height(fontRowHeight()).Padding(6, 12, 0, 12).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, r.header).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+			// TODO(mygo 1.0): .Height(fontRowHeight()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(style.Height(fontRowHeight()), style.Padding(6, 12, 0, 12), style.Align(style.Center)).Children(func() {
+				ui.Text(r.header).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
 			})
 			return
 		}
 		label := r.label
-		row := ui.Row(c).Height(fontRowHeight()).Margin(2, 0, 0, 0).Padding(0, 12, 0, 8).Gap(8).Radius(rRow).AlignItems(ui.Center).
+		// TODO(mygo 1.0): .Height(fontRowHeight()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		row := ui.Row().Style(style.Height(fontRowHeight()), style.Margin(2, 0, 0, 0), style.Padding(0, 12, 0, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).
 			Role(ui.RoleMenuItem).Label(label)
-		bg := ui.Transparent
+		bg := style.Transparent
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if row.Hovered() || i == p.hl {
 			bg = colors(t).wash
 		}
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 		row.Background(row.AnimateColor("bg", bg, hover))
 		row.Children(func() {
-			box := ui.Box(c).Width(14).Shrink(0).Center()
+			box := ui.Box().Style(style.Width(14), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if r.family == current {
-				box.Children(func() { ui.Icon(c, iconCheck).FontSize(fsBody).TextColor(t.Accent) })
+				box.Children(func() { ui.Icon(iconCheck).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Accent)) })
 			}
-			ui.Text(c, label).FontSize(fsBody).Font(fontStack(r.family, fallback)).SingleLine().Grow(1).Shrink(1)
+			// TODO(mygo 1.0): .Font(fontStack(r.family, fallback)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Font(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(label).Style(style.FontSize(fsBody), style.Font(fontStack(r.family, fallback)), style.SingleLine(true), style.Grow(1), style.Shrink(1))
 		})
-		if row.Clicked() {
+		row.OnClick(func() {
 			choose(r.family)
-		}
-	}).Height(min(float32(len(rows))*(fontRowHeight()+2), 320)).Shrink(0) // 每行上方留 2
+		})
+	}).Style(style.Height(min(float32(len(rows))*(fontRowHeight()+2), 320)), style.NoShrink(true)) // 每行上方留 2
 }
 
 // fontSizeStepper 是字号的"− 13 + 默认"一组按钮。
-func fontSizeStepper(c *ui.Context, size, def float32, set func(float32)) {
-	stepper(c, L(c).SettingsFontSize(), fmt.Sprintf("%g", size), func(d int) { set(size + float32(d)) }, func() { set(def) })
+func fontSizeStepper(size, def float32, set func(float32)) {
+	stepper(L().SettingsFontSize(), fmt.Sprintf("%g", size), func(d int) { set(size + float32(d)) }, func() { set(def) })
 }
 
 // stepper 是"− 值 + 默认"一组按钮：step 收到 -1 或 1，reset 恢复默认；what 是读屏念的名字。
-func stepper(c *ui.Context, what, value string, step func(d int), reset func()) {
-	m := L(c)
-	if pressable(textButton(c, "−")).Label(m.FontsDecrease(what)).Clicked() {
+func stepper(what, value string, step func(d int), reset func()) {
+	m := L()
+	pressable(textButton("−")).Label(m.FontsDecrease(what)).OnClick(func() {
 		step(-1)
-	}
-	ui.Text(c, value).FontSize(fsBody).FontFeatures("tnum").Width(sz(32)).Center()
-	if pressable(textButton(c, "+")).Label(m.FontsIncrease(what)).Clicked() {
+	})
+	ui.Text(value).Style(style.FontSize(fsBody), style.FontFeatures("tnum"), style.Width(sz(32)), style.Align(style.Center), style.Justify(style.Center))
+	pressable(textButton("+")).Label(m.FontsIncrease(what)).OnClick(func() {
 		step(1)
-	}
-	if pressable(textButton(c, m.CommonDefault())).Label(m.FontsResetWhat(what)).Clicked() {
+	})
+	pressable(textButton(m.CommonDefault())).Label(m.FontsResetWhat(what)).OnClick(func() {
 		reset()
-	}
+	})
 }
 
 // previewBlock 是设置卡片底部的预览：上面一条细线和"预览"二字，内容直接放在卡片底色上，
 // 卡片和终端、编辑器同一个底色，看到的就是实际的样子。
-func previewBlock(c *ui.Context, body func()) {
-	t := c.Theme()
-	ui.Column(c).Gap(8).Padding(16, 0, 0, 0).Margin(4, 0, 0, 0).Children(func() {
-		ui.Text(c, L(c).CommonPreview()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+func previewBlock(body func()) {
+	ui.Column().Style(style.Gap(8), style.Padding(16, 0, 0, 0), style.Margin(4, 0, 0, 0)).Children(func() {
+		ui.Text(L().CommonPreview()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
 		body()
 	})
 }
@@ -427,7 +450,8 @@ type termPreviewSeg struct {
 }
 
 // termPreviewContent 直接绘制终端预览文本块（不含外层「预览」标题），供 Grouped Form 内嵌代码块容器调用。
-func (a *app) termPreviewContent(c *ui.Context) {
+func (a *app) termPreviewContent() {
+	c := ui.Current()
 	t := c.Theme()
 	light, dark := terminalThemes()
 	th := light
@@ -441,8 +465,9 @@ func (a *app) termPreviewContent(c *ui.Context) {
 	m := font.Metrics()
 	lineH := (m.Ascent + m.Descent + m.LineGap) * termLineHeightOf(a.state)
 	base := (lineH-(m.Ascent+m.Descent))/2 + m.Ascent
-	lines := termPreviewLines(L(c))
-	ui.Box(c).Height(lineH * float32(len(lines))).Draw(func(p *ui.Painter, r ui.Rect) {
+	lines := termPreviewLines(L())
+	// TODO(mygo 1.0): .Height(lineH * float32(len(lines))) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(style.Height(lineH * float32(len(lines)))).Draw(func(p *ui.Painter, r ui.Rect) {
 		for i, line := range lines {
 			x := r.X
 			for _, seg := range line {
@@ -467,9 +492,9 @@ func (a *app) termPreviewContent(c *ui.Context) {
 
 // termPreview 照终端的配色、用终端同样的字体（字重、粗体、行高、平滑）画一段提示符、ls 和中英混排。
 // 和终端一样自己排字画出来：普通文字的字体平滑关不掉，用 RichText 看不出平滑的区别。
-func (a *app) termPreview(c *ui.Context) {
-	previewBlock(c, func() {
-		a.termPreviewContent(c)
+func (a *app) termPreview() {
+	previewBlock(func() {
+		a.termPreviewContent()
 	})
 }
 
@@ -483,9 +508,12 @@ func greet(name string) string {
 }`
 
 // editorPreviewContent 直接渲染只读编辑器预览，供 Grouped Form 内嵌代码块容器调用。
-func (a *app) editorPreviewContent(c *ui.Context) {
-	m := L(c)
+func (a *app) editorPreviewContent() {
+	c := ui.Current(
 	// 换了界面语言，示例代码跟着换
+	)
+	m := L()
+
 	text := fmt.Sprintf(editorPreviewText, m.FontsEditorSampleComment(), m.FontsEditorSampleGreeting())
 	if a.editorDemo == nil || a.editorDemo.Buffer.String() != text {
 		a.editorDemo = &editor.State{Buffer: editor.NewBuffer(text), ReadOnly: true, FitContent: true,
@@ -494,12 +522,13 @@ func (a *app) editorPreviewContent(c *ui.Context) {
 	}
 	a.editorDemo.Font, a.editorDemo.LineHeight, a.editorDemo.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
 	a.editorDemo.Theme = editorTheme(c.Theme().Dark)
+	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 	editor.View(c.Key("editor-preview"), a.editorDemo)
 }
 
 // editorPreview 是一个只读的真编辑器，高亮、行号、行高都和文件标签里一样。
-func (a *app) editorPreview(c *ui.Context) {
-	previewBlock(c, func() {
-		a.editorPreviewContent(c)
+func (a *app) editorPreview() {
+	previewBlock(func() {
+		a.editorPreviewContent()
 	})
 }

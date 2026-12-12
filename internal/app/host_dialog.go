@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -14,6 +15,7 @@ import (
 	"posse/locales"
 )
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type hostDialogState struct {
 	open         bool
 	gen          uint64
@@ -108,13 +110,14 @@ func (a *app) openHostDialogTab(editing remote.Host, tab int) {
 	}(nextGen)
 }
 
-func (a *app) hostDialog(c *ui.Context) {
+func (a *app) hostDialog() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	d := &owner.hostDlg
 	if !d.open {
 		return
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	isEdit := d.editing.ID != ""
 	onOverview := isEdit && d.tab == hostTabOverview
 	onMobile := isEdit && d.tab == hostTabMobile
@@ -129,16 +132,19 @@ func (a *app) hostDialog(c *ui.Context) {
 	}
 
 	// 直接传 &d.open 让 mygo 的 Escape 生效；点遮罩或保存中恢复打开，避免误点丢掉表单内容
-	modal := ui.Modal(c.Key("host-dialog"), &d.open, func() {
-		ui.Column(c).Width(hostDialogWidth()).Gap(12).Children(func() {
-			titleText(c, title, fsTitle)
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep d.open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	modal := ui.Modal(&d.open, func() {
+		ui.Column().Style(s.Width(hostDialogWidth()), s.Gap(12)).Children(func() {
+			titleText(title, fsTitle)
 
 			if isEdit {
 				settingsLabel := m.HostTabSettings()
 				if a.hostDialogDirty(d) {
 					settingsLabel += " *"
 				}
-				if segmented(c.Key("host-dialog-tabs"), &d.tab, m.HostTabLabel(), m.HostTabOverview(), m.HostTabMobile(), settingsLabel) {
+				// TODO(mygo 1.0): segmented no longer takes a context: give the key to the element it makes with .Key
+				if segmented(&d.tab, m.HostTabLabel(), m.HostTabOverview(), m.HostTabMobile(), settingsLabel) {
 					switch d.tab {
 					case hostTabOverview:
 						owner.cancelHostMobile()
@@ -158,6 +164,7 @@ func (a *app) hostDialog(c *ui.Context) {
 			}
 
 			var submit bool
+			// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
 			_, wh := c.Size()
 			scrollMax := max(sz(240), min(wh-sz(220), sz(560)))
 			if isEdit {
@@ -165,7 +172,7 @@ func (a *app) hostDialog(c *ui.Context) {
 			}
 
 			// 滚动区向两边扩到弹窗内边距里，内容再缩回来：滚动条落在右边留白上，不压输入框和按钮；上下留 2px 防聚焦框被裁
-			scroll := ui.Scroll(c.Key("host-dialog-scroll")).Margin(0, -cardPad)
+			scroll := ui.ScrollView().Key("host-dialog-scroll").Style(s.Margin(0, -cardPad))
 			if isEdit {
 				if d.lastTab == hostTabOverview {
 					if h := scroll.LayoutBounds().H; h > 0 {
@@ -178,64 +185,74 @@ func (a *app) hostDialog(c *ui.Context) {
 				d.lastTab = d.tab
 			}
 			if isEdit && !onOverview && d.overviewH > 0 {
+				// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
 				scroll.Height(min(d.overviewH, scrollMax))
 			} else {
+				// TODO(mygo 1.0): .MaxHeight is an attribute now: put s.MaxHeight(…) in the element's Style, given a signal or a function of the state
 				scroll.MaxHeight(scrollMax)
 			}
 			scroll.Children(func() {
-				ui.Column(c).Gap(12).Padding(2, cardPad).Children(func() {
+				ui.Column().Style(s.Gap(12), s.Padding(2, cardPad)).Children(func() {
 					if onOverview {
-						a.hostOverviewTab(c, owner, d)
+						a.hostOverviewTab(owner, d)
 						return
 					}
 					if onMobile {
-						a.hostMobileTab(c, owner, d)
+						a.hostMobileTab(owner, d)
 						return
 					}
 					// SSH 目标
-					ui.Column(c).Gap(4).Children(func() {
-						ui.Text(c, m.HostFieldTarget()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-						inp := fieldInput(c.Key("host-target"), &d.target, m.HostFieldTargetPlaceholder()).Label(m.HostFieldTarget()).AutoFocus()
+					ui.Column().Style(s.Gap(4)).Children(func() {
+						ui.Text(m.HostFieldTarget()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+						// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+						inp := fieldInput(&d.target, m.HostFieldTargetPlaceholder()).Label(m.HostFieldTarget()).AutoFocus()
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 						if inp.Changed() {
 							a.onHostTargetChanged(m, d)
 						}
-						if inp.Submitted() {
+						// TODO(mygo 1.0): this handler changes submit, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+						inp.OnSubmit(func() {
 							submit = true
-						}
+						})
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 						if msg := d.fieldErr["target"]; msg != "" {
-							ui.Text(c, msg).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+							ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 						} else {
 							for _, hint := range d.hints {
-								ui.Text(c, hint).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+								ui.Text(hint).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 							}
 							if dup := a.duplicateEndpointName(d); dup != "" {
-								ui.Text(c, m.HostDuplicateEndpoint(dup)).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+								ui.Text(m.HostDuplicateEndpoint(dup)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 							}
 						}
 					})
 
 					// ~/.ssh/config 候选（仅添加时显示，最多 6 条，按目标前缀筛选）
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if !isEdit {
 						filtered := filterAliases(d.aliases, d.target)
 						if len(filtered) > 0 {
-							ui.Column(c).Gap(4).Children(func() {
-								ui.Text(c, m.HostSshConfig()).FontSize(fsSmall).TextColor(t.TextMuted)
-								ui.Column(c).Gap(2).Children(func() {
+							ui.Column().Style(s.Gap(4)).Children(func() {
+								ui.Text(m.HostSshConfig()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+								ui.Column().Style(s.Gap(2)).Children(func() {
 									for _, al := range filtered {
-										row := ui.Row(c.Key("ssh-alias-"+al.Name)).Height(sz(28)).Padding(0, 8).Gap(8).Radius(rRow).
-											AlignItems(ui.Center).Role(ui.RoleButton).Label(al.Name)
-										bg := ui.Transparent
+										row := ui.Row().Key("ssh-alias-"+al.Name).Style(s.Height(sz(28)), s.Padding(0, 8), s.Gap(8), s.Radius(rRow), s.Align(s.Center)).Role(ui.RoleButton).Label(al.Name)
+										bg := s.Transparent
+										// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 										if row.Hovered() {
 											bg = p.wash
 										}
+										// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+										// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 										row.Background(row.AnimateColor("bg", bg, hover)).Children(func() {
-											ui.Icon(c, iconHost).FontSize(smallIcon()).TextColor(t.TextMuted).Shrink(0)
-											ui.Text(c, al.Name).FontSize(fsBody).TextColor(t.Text).SingleLine().Shrink(0)
+											ui.Icon(iconHost).Style(s.FontSize(smallIcon()), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+											ui.Text(al.Name).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Text), s.SingleLine(true), s.NoShrink(true))
 											if hint := al.Hint(); hint != "" {
-												ui.Text(c, hint).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+												ui.Text(hint).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 											}
 										})
-										if row.Clicked() {
+										// TODO(mygo 1.0): this handler changes d.target, d.hints, d.port, d.portAuto, d.name, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+										row.OnClick(func() {
 											d.target = al.Name
 											d.hints = nil
 											if d.portAuto {
@@ -247,7 +264,7 @@ func (a *app) hostDialog(c *ui.Context) {
 											if d.submitted {
 												a.validateHostDialog(m, d)
 											}
-										}
+										})
 									}
 								})
 							})
@@ -255,27 +272,30 @@ func (a *app) hostDialog(c *ui.Context) {
 					}
 
 					// 名称
-					ui.Column(c).Gap(4).Children(func() {
-						ui.Text(c, m.HostFieldName()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+					ui.Column().Style(s.Gap(4)).Children(func() {
+						ui.Text(m.HostFieldName()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
 						placeholder := remote.DeriveName(d.target)
-						inp := fieldInput(c.Key("host-name"), &d.name, placeholder).Label(m.HostFieldName())
+						// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+						inp := fieldInput(&d.name, placeholder).Label(m.HostFieldName())
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 						if inp.Changed() {
 							d.nameTouched = strings.TrimSpace(d.name) != ""
 							if d.submitted {
 								a.validateHostDialog(m, d)
 							}
 						}
-						if inp.Submitted() {
+						inp.OnSubmit(func() {
 							submit = true
-						}
+						})
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 						if msg := d.fieldErr["name"]; msg != "" {
-							ui.Text(c, msg).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+							ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 						}
 					})
 
 					// 图标（自定义 Emoji/文字、内置头像或图片，留空则按主机 ID 自动分配内置头像）
-					ui.Column(c).Gap(6).Children(func() {
-						ui.Text(c, m.HostFieldIcon()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+					ui.Column().Style(s.Gap(6)).Children(func() {
+						ui.Text(m.HostFieldIcon()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
 						draftHost, _, _ := a.buildHostFromDialog(d)
 						previewMono := "SH"
 						if cands := monogramCandidates(draftHost.Name); len(cands) > 0 {
@@ -285,27 +305,29 @@ func (a *app) hostDialog(c *ui.Context) {
 						if strings.TrimSpace(d.icon) == "" && d.iconImage == "" {
 							curRef = d.avatar
 						}
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							winkfoldClickablePreview(c, "host-icon-preview-btn", rControl, m.AvatarPresetChoose(), d.saving, func() {
+						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							winkfoldClickablePreview("host-icon-preview-btn", rControl, m.AvatarPresetChoose(), d.saving, func() {
 								d.avatarPicker.toggle(curRef, winkfold.DefaultPackHost)
 							}, func() {
-								ui.Box(c.Key("host-icon-preview")).Size(navigationBox(), navigationBox()).Shrink(0).Radius(rControl).Center().
-									Background(p.tint).BorderWidth(hairline).BorderColor(t.Accent).Children(func() {
-									a.hostTileGlyph(c, draftHost, previewMono, t.Accent)
+								// TODO(mygo 1.0): .Background(p.tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+								ui.Box().Key("host-icon-preview").Style(s.Width(navigationBox()), s.Height(navigationBox()), s.NoShrink(true), s.Radius(rControl), s.Align(s.Center), s.Justify(s.Center), s.Background(p.tint), s.BorderWidth(hairline), s.BorderColor(s.Palette.
+									Accent)).Children(func() {
+									a.hostTileGlyph(draftHost, previewMono, s.Palette.Accent)
 								})
 							})
-							ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-								inp := fieldInput(c.Key("host-icon-text"), &d.icon, m.ProjectIconTextPlaceholder()).Label(m.HostFieldIcon())
-								if inp.Submitted() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+								// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+								inp := fieldInput(&d.icon, m.ProjectIconTextPlaceholder()).Label(m.HostFieldIcon())
+								inp.OnSubmit(func() {
 									submit = true
-								}
+								})
 							})
 						})
 						pickLabel := m.ProjectIconChooseImage()
 						if d.pickingIcon {
 							pickLabel = m.ProjectIconChoosing()
 						}
-						winkfoldActionBar(c, winkfoldActionOpts{
+						winkfoldActionBar(winkfoldActionOpts{
 							key:         "host-icon",
 							picker:      &d.avatarPicker,
 							currentRef:  curRef,
@@ -329,7 +351,7 @@ func (a *app) hostDialog(c *ui.Context) {
 								d.icon, d.iconImage, d.avatar = "", "", ""
 							},
 						})
-						winkfoldPickerPanel(c, "host-icon-wf", &d.avatarPicker, curRef, winkfold.DefaultPackHost, false, func(ref string) {
+						winkfoldPickerPanel("host-icon-wf", &d.avatarPicker, curRef, winkfold.DefaultPackHost, false, func(ref string) {
 							owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
 							d.icon, d.iconImage = "", ""
 							d.avatar = ref
@@ -337,36 +359,43 @@ func (a *app) hostDialog(c *ui.Context) {
 					})
 
 					// 折叠高级设置
-					ui.Column(c).Gap(8).Children(func() {
-						hline(c)
+					ui.Column().Style(s.Gap(8)).Children(func() {
+						hline()
 						chev := iconChevron
 						if d.advanced {
 							chev = iconDown
 						}
-						toggle := ui.Row(c.Key("host-advanced-toggle")).Height(sz(24)).Padding(0, 4).Margin(0, 0, 0, -4).Gap(6).Radius(rSmall).
-							AlignItems(ui.Center).AlignSelf(ui.Start).Role(ui.RoleButton).Label(m.HostAdvanced())
+						toggle := ui.Row().Key("host-advanced-toggle").Style(s.Height(sz(24)), s.Padding(0, 4), s.Margin(0, 0, 0, -4), s.Gap(6), s.Radius(rSmall), s.Align(s.Center), s.AlignSelf(s.Start)).Role(ui.RoleButton).Label(m.HostAdvanced())
+						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 						if toggle.Hovered() {
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 							toggle.Background(p.wash)
 						}
 						toggle.Children(func() {
-							ui.Icon(c, chev).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-							ui.Text(c, m.HostAdvanced()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+							ui.Icon(chev).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+							ui.Text(m.HostAdvanced()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 						})
-						if toggle.Clicked() {
+						// TODO(mygo 1.0): this handler changes d.advanced, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+						toggle.OnClick(func() {
 							d.advanced = !d.advanced
-						}
+						})
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 						if d.advanced {
-							ui.Column(c).Gap(8).Children(func() {
-								ui.Row(c).Gap(8).Children(func() {
-									ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-										ui.Text(c, m.HostFieldUser()).FontSize(fsSmall).TextColor(t.TextMuted)
-										if fieldInput(c.Key("host-user"), &d.user, "").Label(m.HostFieldUser()).Changed() && d.submitted {
+							ui.Column().Style(s.Gap(8)).Children(func() {
+								ui.Row().Style(s.Gap(8)).Children(func() {
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+										ui.Text(m.HostFieldUser()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+										// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+										// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+										if fieldInput(&d.user, "").Label(m.HostFieldUser()).Changed() && d.submitted {
 											a.validateHostDialog(m, d)
 										}
 									})
-									ui.Column(c).Width(sz(100)).Shrink(0).Gap(4).Children(func() {
-										ui.Text(c, m.HostFieldPort()).FontSize(fsSmall).TextColor(t.TextMuted)
-										if fieldInput(c.Key("host-port"), &d.port, "22").Label(m.HostFieldPort()).Changed() {
+									ui.Column().Style(s.Width(sz(100)), s.NoShrink(true), s.Gap(4)).Children(func() {
+										ui.Text(m.HostFieldPort()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+										// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+										// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+										if fieldInput(&d.port, "22").Label(m.HostFieldPort()).Changed() {
 											d.portAuto = false
 											if d.submitted {
 												a.validateHostDialog(m, d)
@@ -375,27 +404,31 @@ func (a *app) hostDialog(c *ui.Context) {
 									})
 								})
 								if msg := d.fieldErr["user"]; msg != "" {
-									ui.Text(c, msg).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+									ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 								}
 								if msg := d.fieldErr["port"]; msg != "" {
-									ui.Text(c, msg).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+									ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 								}
-								ui.Column(c).Gap(4).Children(func() {
-									ui.Text(c, m.HostFieldHome()).FontSize(fsSmall).TextColor(t.TextMuted)
-									if fieldInput(c.Key("host-home"), &d.home, "~/.posse").Label(m.HostFieldHome()).Changed() && d.submitted {
+								ui.Column().Style(s.Gap(4)).Children(func() {
+									ui.Text(m.HostFieldHome()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+									// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+									// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+									if fieldInput(&d.home, "~/.posse").Label(m.HostFieldHome()).Changed() && d.submitted {
 										a.validateHostDialog(m, d)
 									}
 									if msg := d.fieldErr["home"]; msg != "" {
-										ui.Text(c, msg).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+										ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 									}
 								})
-								ui.Column(c).Gap(4).Children(func() {
-									ui.Text(c, m.HostFieldExecutable()).FontSize(fsSmall).TextColor(t.TextMuted)
-									if fieldInput(c.Key("host-exe"), &d.exe, m.HostFieldExecutablePlaceholder()).Label(m.HostFieldExecutable()).Changed() && d.submitted {
+								ui.Column().Style(s.Gap(4)).Children(func() {
+									ui.Text(m.HostFieldExecutable()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+									// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+									// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+									if fieldInput(&d.exe, m.HostFieldExecutablePlaceholder()).Label(m.HostFieldExecutable()).Changed() && d.submitted {
 										a.validateHostDialog(m, d)
 									}
 									if msg := d.fieldErr["exe"]; msg != "" {
-										ui.Text(c, msg).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+										ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 									}
 								})
 							})
@@ -411,19 +444,24 @@ func (a *app) hostDialog(c *ui.Context) {
 				}
 			}
 			reconnectLive := isEdit && !onInfoTab && a.editingLiveConnectionChanged(d)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if reconnectLive && upgrading {
-				ui.Text(c, m.HostUpgradeLockNote()).FontSize(fsSmall).TextColor(p.honey).Wrap()
+				// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.HostUpgradeLockNote()).Style(s.FontSize(fsSmall), s.TextColor(p.honey))
 			} else if reconnectLive {
-				ui.Text(c, m.HostEditLiveNote()).FontSize(fsSmall).TextColor(t.TextMuted).Wrap()
+				ui.Text(m.HostEditLiveNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !onInfoTab && d.err != "" {
-				ui.Text(c, d.err).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+				ui.Text(d.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 			}
 
 			// 底部按钮行
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(8, 0, 0, 0).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(8, 0, 0, 0)).Children(func() {
 				if isEdit {
-					rm := confirmButton(c, pressable(textButton(c.Key("host-remove"), m.HostRemove()).TextColor(t.Danger).Disabled(d.saving || upgrading)))
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					rm := confirmButton(pressable(textButton(m.HostRemove()).Style(s.TextColor(s.Palette.Danger)).Disabled(d.saving || upgrading)))
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 					if rm.Clicked() && !d.saving && !upgrading {
 						editing := d.editing
 						owner.cancelHostDetails()
@@ -432,16 +470,20 @@ func (a *app) hostDialog(c *ui.Context) {
 						a.confirmRemoveHost(m, editing)
 					}
 				}
-				ui.Spacer(c)
+				ui.Spacer()
 				if onInfoTab {
-					if confirmButton(c, pressable(textButton(c.Key("host-close"), m.CommonClose()))).Clicked() {
+					// TODO(mygo 1.0): this handler changes d.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					confirmButton(pressable(textButton(m.CommonClose()))).OnClick(func() {
 						owner.cancelHostDetails()
 						owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
 						d.open = false
-					}
+					})
 					return
 				}
-				if confirmButton(c, pressable(textButton(c.Key("host-cancel"), m.CommonCancel()).Disabled(d.saving))).Clicked() && !d.saving {
+				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if confirmButton(pressable(textButton(m.CommonCancel()).Disabled(d.saving))).Clicked() && !d.saving {
 					owner.cancelHostDetails()
 					owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
 					d.open = false
@@ -454,7 +496,9 @@ func (a *app) hostDialog(c *ui.Context) {
 					}
 				}
 				submitDisabled := d.saving || (reconnectLive && upgrading)
-				if confirmButton(c, pressable(accentButton(c.Key("host-submit"), primary).Disabled(submitDisabled))).Clicked() && !submitDisabled {
+				// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if confirmButton(pressable(accentButton(primary).Disabled(submitDisabled))).Clicked() && !submitDisabled {
 					submit = true
 				}
 			})
@@ -463,7 +507,9 @@ func (a *app) hostDialog(c *ui.Context) {
 				a.submitHostDialog(m, d, reconnectLive)
 			}
 		})
-	})
+	}).Key("host-dialog")
+
+	// TODO(mygo 1.0): .ClickedOutside is not in 1.0: see docs/ui/migration.md
 	if modal.ClickedOutside() || d.saving {
 		d.open = true
 	} else if !d.open {

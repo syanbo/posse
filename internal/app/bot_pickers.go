@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/store"
@@ -24,9 +25,10 @@ type roleSelectOpts struct {
 
 // roleSelectButton 渲染统一胶囊下拉按钮 `[头像 名称 ▾]` 并原地弹出轻量 popMenu，一点即选即关。
 // 返回 escaped=true 表示本帧按 Escape 仅收起了下拉菜单，外层 ui.Modal 应保持开启。
-func (a *app) roleSelectButton(c *ui.Context, opts roleSelectOpts) bool {
+func (a *app) roleSelectButton(opts roleSelectOpts) bool {
+	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	owner.ensureRolesLoaded()
 	roles := owner.availableGlobalRoles()
 
@@ -49,47 +51,56 @@ func (a *app) roleSelectButton(c *ui.Context, opts roleSelectOpts) bool {
 		label = curRole.Name
 	}
 
-	btn := ui.Row(c.Key(opts.key)).MinHeight(buttonBox()).Padding(4, 8).Gap(6).Radius(rControl).
-		AlignItems(ui.Center).Role(ui.RoleButton).Label(label).Focusable().Disabled(opts.disabled)
+	btn := ui.Row().Key(opts.key).Style(s.MinHeight(buttonBox()), s.Padding(4, 8), s.Gap(6), s.Radius(rControl), s.Align(s.Center)).Role(ui.RoleButton).Label(label).Focusable().Disabled(opts.disabled)
 	if opts.fullWidth {
+		// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
 		btn.Grow(1).Shrink(1).MinWidth(0)
 	}
 	bg := p.fill
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if btn.Hovered() {
 		bg = p.fillHi
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	btn.Background(btn.AnimateColor("bg", bg, hover))
 	if opts.bordered {
+		// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
 		btn.BorderWidth(hairline).BorderColor(p.line)
 	}
 	pressable(btn)
 	btn.Children(func() {
 		if curRole != nil {
-			owner.roleAvatar(c, *curRole, smallIcon())
+			owner.roleAvatar(*curRole, smallIcon())
 		}
-		fg := t.Text
+		fg := s.Palette.Text
 		if curRole == nil {
-			fg = t.TextMuted
+			fg = s.Palette.TextMuted
 		}
-		txt := ui.Text(c, label).FontSize(fsBody).TextColor(fg).SingleLine().Shrink(1).MinWidth(0)
+		txt := ui.Text(label).Style(s.FontSize(fsBody), s.TextColor(fg), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 		if opts.fullWidth {
+			// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
 			txt.Grow(1)
 		}
 		if opts.showPerm && curRole != nil {
-			rolePermBadge(c, m, curRole.Permission)
+			rolePermBadge(m, curRole.Permission)
 		}
-		ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+		ui.Icon(iconDown).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 
 	st := menuStateOf(btn)
-	if btn.Clicked() {
+	// TODO(mygo 1.0): this handler changes st.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	btn.OnClick(func() {
 		st.open = !st.open
 		st.reset()
 		if st.open {
 			owner.loadRoles()
 		}
-	}
-	_, escaped := menuAtEscaped(c, btn, st, func(pm *popMenu) {
+	})
+	_, escaped := menuAtEscaped(btn, st, func(pm *popMenu) {
 		if opts.allowNone {
 			if pm.Item(opts.noneLabel).Checked(selected == "").Chosen() {
 				if opts.onSelect != nil {
@@ -103,9 +114,9 @@ func (a *app) roleSelectButton(c *ui.Context, opts roleSelectOpts) bool {
 		for _, r := range roles {
 			r := r
 			it := pm.Item(r.Name).Checked(selected == r.ID).Lead(func() {
-				owner.roleAvatar(c, r, smallIcon())
+				owner.roleAvatar(r, smallIcon())
 			}).Tail(func() {
-				roleMenuTail(c, m, r)
+				roleMenuTail(m, r)
 			})
 			if it.Chosen() {
 				if opts.onSelect != nil {
@@ -147,30 +158,36 @@ func (a *app) openRoleMultiPicker(title string, selected []string, maxSelect int
 }
 
 // roleMultiPickerDialog 渲染群聊收件人的紧凑多选浮层（顶部搜索 + 紧凑勾选行 + 底部「管理角色…」与确认按钮）。
-func (a *app) roleMultiPickerDialog(c *ui.Context) {
+func (a *app) roleMultiPickerDialog() {
+	c := ui.Current()
 	owner := a.rolesOwner()
 	mp := &owner.roles.multiPicker
 	if !mp.open {
 		return
 	}
 	open := true
-	ui.Modal(c.Key("role-multi-picker"), &open, func() {
-		t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
+		t, p, m := c.Theme(), colors(c.Theme()), L()
 		roles := owner.availableGlobalRoles()
-		ui.Column(c).Width(sz(380)).Gap(12).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Column().Style(s.Width(sz(380)), s.Gap(12)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				title := mp.title
 				if title == "" {
 					title = m.BotsModalPickRecipients()
 				}
-				titleText(c, title, fsTitle)
-				ui.Spacer(c)
-				if iconButtonSized(c.Key("rmp-close"), iconClose, m.CommonClose(), miniBox(), fsSmall).Clicked() {
+				titleText(title, fsTitle)
+				ui.Spacer()
+				// TODO(mygo 1.0): this handler changes open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall).OnClick(func() {
 					open = false
-				}
+				})
 			})
 
-			in := fieldInput(c.Key("rmp-search"), &mp.search, m.BotsPickMultiPlaceholder())
+			// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+			in := fieldInput(&mp.search, m.BotsPickMultiPlaceholder())
 			if mp.focusSearch {
 				in.AutoFocus()
 				mp.focusSearch = false
@@ -188,73 +205,81 @@ func (a *app) roleMultiPickerDialog(c *ui.Context) {
 				filtered = append(filtered, r)
 			}
 
-			ui.Scroll(c.Key("rmp-list")).MaxHeight(sz(280)).Children(func() {
-				ui.Column(c).Gap(4).Children(func() {
+			ui.ScrollView().Key("rmp-list").Style(s.MaxHeight(sz(280))).Children(func() {
+				ui.Column().Style(s.Gap(4)).Children(func() {
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if len(filtered) == 0 {
-						ui.Text(c, m.BotsModalNoMatches()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 8)
+						ui.Text(m.BotsModalNoMatches()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
 						return
 					}
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for _, r := range filtered {
 						r := r
 						checked := slices.Contains(mp.selected, r.ID)
 						atLimit := !checked && mp.maxSelect > 0 && len(mp.selected) >= mp.maxSelect
-						row := ui.Row(c.Key("rmp-row-"+r.ID)).Padding(6, 8).Gap(8).Radius(rControl).
-							AlignItems(ui.Center).Role(ui.RoleButton).Focusable().Disabled(atLimit)
-						bg := ui.Transparent
+						row := ui.Row().Key("rmp-row-"+r.ID).Style(s.Padding(6, 8), s.Gap(8), s.Radius(rControl), s.Align(s.Center)).Role(ui.RoleButton).Focusable().Disabled(atLimit)
+						bg := s.Transparent
+						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 						if checked {
 							bg = p.tint
 						} else if row.Hovered() {
 							bg = p.wash
 						}
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 						row.Background(bg)
 						row.Children(func() {
 							boxBg := p.fill
 							if checked {
-								boxBg = t.Accent
+								boxBg = s.Palette.Accent
 							}
-							ui.Box(c).Size(sz(16), sz(16)).Radius(rSmall).Background(boxBg).Center().Shrink(0).Children(func() {
+							// TODO(mygo 1.0): .Background(boxBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(s.Width(sz(16)), s.Height(sz(16)), s.Radius(rSmall), s.Background(boxBg), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 								if checked {
-									ui.Icon(c, iconCheck).FontSize(fsSmall).TextColor(white)
+									ui.Icon(iconCheck).Style(s.FontSize(fsSmall), s.TextColor(white))
 								}
 							})
-							owner.roleAvatar(c, r, smallIcon())
-							ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-								ui.Text(c, r.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine()
+							owner.roleAvatar(r, smallIcon())
+							ui.Column().Style(s.Gap(2), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
+								ui.Text(r.Name).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)), s.SingleLine(true))
 								if desc := strings.TrimSpace(r.Description); desc != "" {
-									ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+									ui.Text(desc).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 								}
 							})
-							roleMenuTail(c, m, r)
+							roleMenuTail(m, r)
 						})
-						if row.Clicked() {
+						// TODO(mygo 1.0): this handler changes mp.selected, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+						row.OnClick(func() {
 							if checked {
 								mp.selected = slices.DeleteFunc(mp.selected, func(id string) bool { return id == r.ID })
 							} else if mp.maxSelect <= 0 || len(mp.selected) < mp.maxSelect {
 								mp.selected = append(mp.selected, r.ID)
 							}
-						}
+						})
 					}
 				})
 			})
 
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
-				if pressable(textButton(c.Key("rmp-manage"), m.BotsManageMenu())).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+				pressable(textButton(m.BotsManageMenu())).OnClick(func() {
 					open = false
 					owner.openRolesWindow()
-				}
-				ui.Spacer(c)
-				ui.Text(c, m.BotsModalSelectedCount(len(mp.selected))).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-				if pressable(accentButton(c.Key("rmp-ok"), m.BotsModalConfirm())).Clicked() {
+				})
+				ui.Spacer()
+				ui.Text(m.BotsModalSelectedCount(len(mp.selected))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+				pressable(accentButton(m.BotsModalConfirm())).OnClick(func() {
 					cb := mp.onConfirm
 					picked := slices.Clone(mp.selected)
 					open = false
 					if cb != nil {
 						cb(picked)
 					}
-				}
+				})
 			})
 		})
-	})
+	}).Key("role-multi-picker")
+
 	if !open {
 		mp.open = false
 		mp.onConfirm = nil

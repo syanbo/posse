@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/daemon"
@@ -110,6 +111,7 @@ func (a *app) settingsDialogParent() *mygo.Window {
 func (a *app) invalidateSettingsWindow() {
 	owner := a.windowOwner()
 	if owner.settings.win != nil {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		owner.settings.win.Invalidate()
 	}
 }
@@ -117,6 +119,7 @@ func (a *app) invalidateSettingsWindow() {
 func (a *app) invalidateAllWindows() {
 	owner := a.windowOwner()
 	if owner.win != nil {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		owner.win.Invalidate()
 	}
 	if owner.settings.win != nil {
@@ -277,6 +280,7 @@ func (a *app) showSettingsWindow() {
 		} else if !s.win.IsVisible() || s.win.IsMinimized() {
 			s.hiddenBySS = true
 		}
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		s.win.Invalidate()
 		owner.win.Invalidate()
 		return
@@ -370,6 +374,7 @@ func (a *app) closeSettingsWindow() {
 		win.Close()
 	}
 	if owner.win != nil {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		owner.win.Invalidate()
 	}
 }
@@ -385,36 +390,44 @@ func (a *app) settingsConfirm(title, body, verb string, do func()) {
 	owner.invalidateSettingsWindow()
 }
 
-func (a *app) settingsConfirmDialog(c *ui.Context) {
+func (a *app) settingsConfirmDialog() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	s := &owner.settings
 	if !s.confirming {
 		return
 	}
 	open := true
-	ui.Modal(c.Key("settings-confirm"), &open, func() {
-		t, m := c.Theme(), L(c)
-		ui.Column(c).Width(sz(380)).Gap(12).Children(func() {
-			titleText(c, s.confirmTitle, fsTitle)
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
+		t, m := c.Theme(), L()
+		ui.Column().Style(style.Width(sz(380)), style.Gap(12)).Children(func() {
+			titleText(s.confirmTitle, fsTitle)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.confirmBody != "" {
-				ui.Text(c, s.confirmBody).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
+				ui.Text(s.confirmBody).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(4, 0, 0, 0).Children(func() {
-				if pressable(textButton(c.Key("sc-cancel"), m.CommonCancel())).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes s.confirming, s.confirmDo, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					s.confirming = false
 					s.confirmDo = nil
-				}
-				if pressable(accentButton(c.Key("sc-ok"), s.confirmVerb)).Clicked() {
+				})
+				// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+				pressable(accentButton(s.confirmVerb)).OnClick(func() {
 					do := s.confirmDo
 					s.confirming = false
 					s.confirmDo = nil
 					if do != nil {
 						do()
 					}
-				}
+				})
 			})
 		})
-	})
+	}).Key("settings-confirm")
+
 	if !open {
 		s.confirming = false
 		s.confirmDo = nil
@@ -528,70 +541,85 @@ func settingsRouteTitle(m locales.Messages, route string) string {
 
 // settingsWindowView 渲染独立设置窗口：参考 Rex 的双栏分屏、全局搜索、顶部 Posse 服务行、
 // 素雅单色分类导航、顶部 < | > 历史栈与 Grouped Form 内容区。
-func (a *app) settingsWindowView(c *ui.Context) {
+func (a *app) settingsWindowView() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	owner.runPending()
 	c.SetTheme(posseTheme(c.Theme().Dark))
+	// TODO(mygo 1.0): c.Vibrancy() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
 	if c.Vibrancy() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
-		c.Root().Background(ui.Transparent)
+		c.Root().Style(style.Background(style.Transparent))
 	}
+	// TODO(mygo 1.0): c.PresentMenus is not in 1.0's *ui.Context
 	c.PresentMenus(owner.presentMenu)
 
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
-	sideBg, _, canvasBg := chromeColors(c, owner.state.ThemeMaterial)
+	t, p, m := c.Theme(), colors(c.Theme()), L()
+	sideBg, _, canvasBg := chromeColors(owner.state.ThemeMaterial)
 	s := &owner.settings
 	route := owner.settingsRoute()
 	topTab := settingsTopTab(route)
 	owner.setMobileVisible(route == settingsRouteMobile && strings.TrimSpace(s.search) == "")
 
-	if owner.pressed(c, "editor.find") {
+	if owner.pressed("editor.find") {
 		s.focusSearch = true
 	}
-	if owner.pressed(c, "switchTheme") {
+	if owner.pressed("switchTheme") {
 		owner.openThemePicker(themePickerHostSettings)
 	}
 
 	// 外层 Row 不铺底色，由左右两栏各自绘制 sideBg / canvasBg，避免开启玻璃材质时双层半透明叠加。
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
 		// 左侧导航栏（sideBg + 右侧细线）
-		ui.Column(c).Width(settingsSidebarWidth()).Shrink(0).Background(sideBg).
-			BorderWidth(0, hairline, 0, 0).BorderColor(p.line).Children(func() {
+		// TODO(mygo 1.0): .Background(sideBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Width(settingsSidebarWidth()), style.NoShrink(true), style.Background(sideBg), style.BorderColor(p.line), style.BorderWidth(0, hairline, 0, 0)).Children(func() {
 			// 红绿灯拖拽占位区
-			ui.Row(c).Height(titleHeight(c)).Shrink(0).DragWindow()
+			ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true)).DragWindow()
 
 			// 全局设置搜索框
-			ui.Column(c).Padding(0, 12, 8, 12).Shrink(0).Children(func() {
-				box := ui.Row(c).Height(sz(30)).Padding(0, 4, 0, 8).Gap(6).Radius(rControl).Background(p.fill).AlignItems(ui.Center)
+			ui.Column().Style(style.Padding(0, 12, 8, 12), style.NoShrink(true)).Children(func() {
+				// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				box := ui.Row().Style(style.Height(sz(30)), style.Padding(0, 4, 0, 8), style.Gap(6), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center))
 				var in ui.Element
 				box.Children(func() {
-					ui.Icon(c, iconSearch).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
-					in = ui.TextInputBase(c.Key("settings-search"), &s.search).
-						Placeholder(m.SettingsSearchPlaceholder()).Label(m.SettingsSearchPlaceholder()).
-						FontSize(fsBody).Grow(1).Shrink(1).MinWidth(0)
+					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(iconSearch).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
+					// TODO(mygo 1.0): ui.TextInputBase takes a signal in 1.0, not a pointer: keep s.search in a *ui.Signal and pass it
+					in = ui.TextInputBase(&s.search).
+						Placeholder(m.SettingsSearchPlaceholder()).Key("settings-search").
+						Label(m.SettingsSearchPlaceholder()).
+						Style(style.FontSize(fsBody), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 					if s.focusSearch {
+						// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 						in.Focus()
 						s.focusSearch = false
 					}
-					if s.search != "" && iconButtonSized(c.Key("settings-search-clear"), iconClose, m.FieldClear(), compactBox(), smallIcon()).Shrink(0).Clicked() {
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if s.search != "" && iconButtonSized(iconClose, m.FieldClear(), compactBox(), smallIcon()).Style(style.NoShrink(true)).Clicked() {
 						s.search = ""
+						// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 						in.Focus()
 					}
 				})
-				fieldBorder(box, in.Focused(), p.fill, t.Focus)
+				fieldBorder(box, in.Focused(), p.fill, style.Palette.Focus)
 			})
 
 			// 侧栏滚动列表：顶部 Posse 服务摘要行 + 细线 + 统一间距的素雅单色分类
-			ui.Scroll(c.Key("settings-sidebar-scroll")).Grow(1).MinHeight(0).Children(func() {
-				ui.Column(c).Padding(0, 12, 16, 12).Gap(8).Children(func() {
-					owner.settingsServiceHeroNav(c, topTab == settingsRouteAbout && strings.TrimSpace(s.search) == "")
-					hline(c).Margin(0, 6)
-					ui.Column(c.Key("settings-nav-list")).Gap(2).Children(func() {
+			ui.ScrollView().Key("settings-sidebar-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				ui.Column().Style(style.Padding(0, 12, 16, 12), style.Gap(8)).Children(func() {
+					owner.settingsServiceHeroNav(topTab == settingsRouteAbout && strings.TrimSpace(s.search) == "")
+					hline().Style(style.Margin(0, 6))
+					ui.Column().Key("settings-nav-list").Style(style.Gap(2)).Children(func() {
+						// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 						for _, item := range settingsNavItems {
 							selected := item.id == topTab && strings.TrimSpace(s.search) == ""
-							icon := func() { ui.Icon(c, item.icon).FontSize(iconSize).TextColor(t.Accent).Shrink(0) }
-							if owner.navRowAt(c, "settings-nav:"+item.id, selected, icon, item.label(m), "", "", nil).Clicked() {
-								owner.navigateSettings(item.id)
+							icon := func() {
+								ui.Icon(item.icon).Style(style.FontSize(iconSize), style.TextColor(style.Palette.Accent), style.NoShrink(true))
 							}
+							owner.navRowAt("settings-nav:"+item.id, selected, icon, item.label(m), "", "", nil).OnClick(func() {
+								owner.navigateSettings(item.id)
+							})
 						}
 					})
 				})
@@ -599,39 +627,40 @@ func (a *app) settingsWindowView(c *ui.Context) {
 		})
 
 		// 右侧主内容区
-		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Background(canvasBg).Children(func() {
-			owner.settingsDetailHeader(c, route)
+		// TODO(mygo 1.0): .Background(canvasBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Background(canvasBg)).Children(func() {
+			owner.settingsDetailHeader(route)
 
-			ui.Scroll(c.Key("settings-body:" + route + ":" + strings.TrimSpace(s.search))).Grow(1).MinHeight(0).Children(func() {
-				ui.Column(c).Padding(16, 24, 24, 24).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).WidthPercent(100).MaxWidth(settingsContentMaxWidth()).Gap(20).Children(func() {
+			ui.ScrollView().Key("settings-body:"+route+":"+strings.TrimSpace(s.search)).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				ui.Column().Style(style.Padding(16, 24, 24, 24), style.Align(style.Center)).Children(func() {
+					ui.Column().Style(style.Width(style.Percent(100)), style.MaxWidth(settingsContentMaxWidth()), style.Gap(20)).Children(func() {
 						if q := strings.TrimSpace(s.search); q != "" {
-							owner.settingsSearchView(c, q)
+							owner.settingsSearchView(q)
 							return
 						}
 						switch route {
 						case settingsRouteAbout:
-							owner.settingsServicePage(c)
+							owner.settingsServicePage()
 						case settingsRouteGeneral:
-							owner.settingsGeneralPage(c)
+							owner.settingsGeneralPage()
 						case settingsRouteProfile:
-							owner.settingsProfilePage(c)
+							owner.settingsProfilePage()
 						case settingsRouteAppearance:
-							owner.settingsAppearancePage(c)
+							owner.settingsAppearancePage()
 						case settingsRouteTerminal:
-							owner.settingsTerminalPage(c)
+							owner.settingsTerminalPage()
 						case settingsRouteAgent:
-							owner.settingsAgentPage(c)
+							owner.settingsAgentPage()
 						case settingsRouteKeys:
-							owner.keySettings(c)
+							owner.keySettings()
 						case settingsRoutePlugins:
-							owner.pluginSettings(c)
+							owner.pluginSettings()
 						case settingsRouteMobile:
-							owner.settingsMobilePage(c)
+							owner.settingsMobilePage()
 						case settingsRouteNotify:
-							owner.settingsNotifyPage(c)
+							owner.settingsNotifyPage()
 						default:
-							owner.settingsGeneralPage(c)
+							owner.settingsGeneralPage()
 						}
 					})
 				})
@@ -639,21 +668,22 @@ func (a *app) settingsWindowView(c *ui.Context) {
 		})
 	})
 
-	owner.pluginSettingsDialogs(c)
-	owner.themePickerDialog(c, themePickerHostSettings)
-	owner.themeEditorDialog(c)
-	owner.settingsConfirmDialog(c)
-	owner.sysMenuView(c)
+	owner.pluginSettingsDialogs()
+	owner.themePickerDialog(themePickerHostSettings)
+	owner.themeEditorDialog()
+	owner.settingsConfirmDialog()
+	owner.sysMenuView()
 }
 
 // settingsServiceHeroNav 渲染侧栏顶部的 Posse 服务状态行（App Icon + 实时状态圆点与副标题）。
-func (a *app) settingsServiceHeroNav(c *ui.Context, selected bool) {
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+func (a *app) settingsServiceHeroNav(selected bool) {
+	c := ui.Current()
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	v := a.upd.view()
 	d := a.daemon
 	stale := d.Pid != 0 && d.Build != daemon.Build
 
-	subColor := settingsServiceSubColor(c, selected)
+	subColor := settingsServiceSubColor(selected)
 	dotColor := p.faint
 	sub := m.SettingsDaemonNotConnected()
 	switch {
@@ -666,14 +696,14 @@ func (a *app) settingsServiceHeroNav(c *ui.Context, selected bool) {
 		dotColor = p.honey
 		sub = m.SettingsServiceStale()
 	case d.Pid != 0:
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(time.Minute)
 		dotColor = p.sage
 		sub = m.SettingsServiceRunning(agoInline(m, d.StartedAt))
 	}
 
-	row := ui.Row(c.Key("settings-nav:about")).Padding(8, 8).Gap(8).Radius(rControl).
-		AlignItems(ui.Center).Role(ui.RoleTab).Checked(selected).AccessSelected(selected).Label(m.SettingsTabService())
-	settingsServiceHeroRow(c, row, selected)
+	row := ui.Row().Key("settings-nav:about").Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleTab).Checked(selected).AccessSelected(selected).Label(m.SettingsTabService())
+	settingsServiceHeroRow(row, selected)
 	titleWeight := fwMedium
 	if selected {
 		titleWeight = fwBold
@@ -682,94 +712,103 @@ func (a *app) settingsServiceHeroNav(c *ui.Context, selected bool) {
 	row.Children(func() {
 		badgeSz := settingsHeroBadgeSize()
 		badgeRadius := badgeSz * 0.24
-		ui.Box(c).Size(badgeSz, badgeSz).Shrink(0).Children(func() {
+		ui.Box().Style(style.Width(badgeSz), style.Height(badgeSz), style.NoShrink(true)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if img := posseAppIconImage(); img != nil {
-				ui.Image(c, img).Size(badgeSz, badgeSz).Fit(ui.Cover).Radius(badgeRadius)
-				imageOutline(c, badgeRadius)
+				ui.Image(img).Fit(ui.Cover).Style(style.Width(badgeSz), style.Height(badgeSz), style.Radius(badgeRadius))
+				imageOutline(badgeRadius)
 			} else {
-				tile(c, iconTerminal, badgeSz, p.tint, t.Accent)
+				tile(iconTerminal, badgeSz, p.tint, style.Palette.Accent)
 			}
 		})
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, m.SettingsTabService()).FontSize(fsBody).FontWeight(titleWeight).TextColor(t.Text).MaxLines(1)
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(dotSz, dotSz).Radius(full(dotSz)).Background(dotColor).Shrink(0)
-				ui.Text(c, sub).FontSize(fsSmall).TextColor(subColor).MaxLines(1).Shrink(1)
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(m.SettingsTabService()).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(titleWeight)), style.TextColor(style.Palette.Text), style.MaxLines(1))
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Width(dotSz), style.Height(dotSz), style.Radius(full(dotSz)), style.Background(dotColor), style.NoShrink(true))
+				ui.Text(sub).Style(style.FontSize(fsSmall), style.TextColor(subColor), style.MaxLines(1), style.Shrink(1))
 			})
 		})
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.navigateSettings(settingsRouteAbout)
-	}
+	})
 }
 
 // settingsDetailHeader 渲染右侧顶栏：< | > 历史胶囊、标题/面包屑以及上下文操作按钮。
-func (a *app) settingsDetailHeader(c *ui.Context, route string) {
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+func (a *app) settingsDetailHeader(route string) {
+	c := ui.Current()
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	s := &a.settings
 
 	// 顶栏复用外层 canvasBg，避免在玻璃材质下与右侧主栏叠加第二层半透明底色。
-	ui.Row(c).Height(settingsHeaderHeight()).Shrink(0).Padding(0, 20).Gap(12).
-		BorderWidth(0, 0, hairline, 0).BorderColor(p.line).
-		AlignItems(ui.Center).DragWindow().Children(func() {
+	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Style(style.Height(settingsHeaderHeight()), style.NoShrink(true), style.Padding(0, 20), style.Gap(12), style.BorderColor(p.line), style.Align(style.Center), style.BorderWidth(0, 0, hairline, 0)).DragWindow().Children(func() {
 		// < | > 历史导航胶囊
-		settingsHistoryPill(c).Children(func() {
+		settingsHistoryPill().Children(func() {
 			canBack := a.settingsCanBack()
-			backColor := t.Text
+			backColor := style.Palette.Text
 			if !canBack {
 				backColor = p.faint
 			}
-			backBtn := ui.ButtonBase(c.Key("settings-back")).Size(buttonBox(), buttonBox()).
-				Radius(full(buttonBox())).Center().Label(m.SettingsBack()).Tooltip(m.SettingsBack()).Disabled(!canBack)
+			backBtn := ui.ButtonBase().Key("settings-back").Style(style.Width(buttonBox()), style.Height(buttonBox()), style.Radius(full(buttonBox())), style.Align(style.Center), style.Justify(style.Center)).Label(m.SettingsBack()).Tooltip(m.SettingsBack()).Disabled(!canBack)
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if canBack && backBtn.Hovered() {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				backBtn.Background(p.wash)
 			}
-			backBtn.Children(func() { ui.Icon(c, iconChevronLeft).FontSize(smallIcon()).TextColor(backColor) })
+			backBtn.Children(func() { ui.Icon(iconChevronLeft).Style(style.FontSize(smallIcon()), style.TextColor(backColor)) })
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if backBtn.Clicked() && canBack {
 				a.settingsBack()
 			}
 
-			vline(c).Height(smallIcon())
+			vline().Style(style.Height(smallIcon()))
 
 			canFwd := a.settingsCanForward()
-			fwdColor := t.Text
+			fwdColor := style.Palette.Text
 			if !canFwd {
 				fwdColor = p.faint
 			}
-			fwdBtn := ui.ButtonBase(c.Key("settings-fwd")).Size(buttonBox(), buttonBox()).
-				Radius(full(buttonBox())).Center().Label(m.SettingsForward()).Tooltip(m.SettingsForward()).Disabled(!canFwd)
+			fwdBtn := ui.ButtonBase().Key("settings-fwd").Style(style.Width(buttonBox()), style.Height(buttonBox()), style.Radius(full(buttonBox())), style.Align(style.Center), style.Justify(style.Center)).Label(m.SettingsForward()).Tooltip(m.SettingsForward()).Disabled(!canFwd)
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if canFwd && fwdBtn.Hovered() {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				fwdBtn.Background(p.wash)
 			}
-			fwdBtn.Children(func() { ui.Icon(c, iconChevron).FontSize(smallIcon()).TextColor(fwdColor) })
+			fwdBtn.Children(func() { ui.Icon(iconChevron).Style(style.FontSize(smallIcon()), style.TextColor(fwdColor)) })
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if fwdBtn.Clicked() && canFwd {
 				a.settingsForward()
 			}
 		})
 
 		// 标题或二级钻取面包屑
-		ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
 			if q := strings.TrimSpace(s.search); q != "" {
-				titleText(c, m.SettingsSearchPlaceholder(), fsTitle).MaxLines(1)
+				titleText(m.SettingsSearchPlaceholder(), fsTitle).Style(style.MaxLines(1))
 				return
 			}
 			if parent, _, isSub := strings.Cut(route, "/"); isSub {
-				crumb := ui.ButtonBase(c.Key("settings-crumb")).Padding(2, 4).Radius(rSmall).Label(settingsRouteTitle(m, parent))
+				crumb := ui.ButtonBase().Key("settings-crumb").Style(style.Padding(2, 4), style.Radius(rSmall)).Label(settingsRouteTitle(m, parent))
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if crumb.Hovered() {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					crumb.Background(p.wash)
 				}
 				crumb.Children(func() {
-					ui.Text(c, settingsRouteTitle(m, parent)).FontSize(fsBody).TextColor(t.TextMuted).SingleLine()
+					ui.Text(settingsRouteTitle(m, parent)).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				})
-				if crumb.Clicked() {
+				crumb.OnClick(func() {
 					a.navigateSettings(parent)
-				}
-				ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+				})
+				// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
 				subTitle := settingsRouteTitle(m, route)
-				titleText(c, subTitle, fsTitle).MaxLines(1)
+				titleText(subTitle, fsTitle).Style(style.MaxLines(1))
 				return
 			}
-			titleText(c, settingsRouteTitle(m, route), fsTitle).MaxLines(1)
+			titleText(settingsRouteTitle(m, route), fsTitle).Style(style.MaxLines(1))
 		})
 
 		// 上下文右侧动作
@@ -778,7 +817,9 @@ func (a *app) settingsDetailHeader(c *ui.Context, route string) {
 		}
 		switch route {
 		case settingsRouteKeys:
-			if len(a.state.Keys) > 0 && pressable(textButton(c.Key("hdr-keys-reset"), m.KeysResetAll())).Clicked() {
+			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			if len(a.state.Keys) > 0 && pressable(textButton(m.KeysResetAll())).Clicked() {
 				a.state.Keys = nil
 				a.keysVer++
 				a.keyRec = nil
@@ -787,19 +828,23 @@ func (a *app) settingsDetailHeader(c *ui.Context, route string) {
 				a.windowOwner().syncGlobalShortcuts()
 			}
 		case settingsRoutePlugins:
-			if iconButton(c.Key("hdr-plug-reload"), iconRefresh, m.PluginsReload()).Tooltip(m.PluginsReload()).Clicked() {
+			// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+			iconButton(iconRefresh, m.PluginsReload()).Tooltip(m.PluginsReload()).OnClick(func() {
 				a.loadPluginsAndThemes()
 				a.refreshPluginStatuses()
-			}
-			if pressable(accentButton(c.Key("hdr-plug-add"), m.PluginsAddBtn())).Clicked() {
+			})
+			// TODO(mygo 1.0): this handler changes a.plugins.addDlg, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(accentButton(m.PluginsAddBtn())).OnClick(func() {
 				a.plugins.addDlg = &pluginAddDialog{}
-			}
+			})
 		}
 	})
 }
 
-func (a *app) settingsSearchView(c *ui.Context, q string) {
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+func (a *app) settingsSearchView(q string) {
+	c := ui.Current()
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	lq := strings.ToLower(q)
 	var hits []settingsSearchEntry
 	for _, item := range settingsSearchCatalog(m) {
@@ -809,124 +854,138 @@ func (a *app) settingsSearchView(c *ui.Context, q string) {
 		}
 	}
 	if len(hits) == 0 {
-		settingsGroupCard(c).Padding(24).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, m.SettingsSearchEmpty()).FontSize(fsBody).TextColor(t.TextMuted)
+		settingsGroupCard().Style(style.Padding(24), style.Align(style.Center)).Children(func() {
+			ui.Text(m.SettingsSearchEmpty()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 		})
 		return
 	}
-	settingsSection(c, m.SettingsSearchMatches(len(hits)), "", nil, func() {
+	settingsSection(m.SettingsSearchMatches(len(hits)), "", nil, func() {
 		for i, h := range hits {
 			if i > 0 {
-				settingsDivider(c)
+				settingsDivider()
 			}
 			entry := h
-			row := ui.Row(c.Key("search-hit:"+entry.rowID)).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).
-				AlignItems(ui.Center).Role(ui.RoleButton).Label(entry.title)
+			row := ui.Row().Key("search-hit:"+entry.rowID).Style(style.MinHeight(settingsRowMinHeight()), style.Padding(8, cardPad), style.Gap(12), style.Align(style.Center)).Role(ui.RoleButton).Label(entry.title)
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if row.Hovered() {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				row.Background(p.wash)
 			}
 			row.Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, entry.title).FontSize(fsBody).FontWeight(fwMedium).MaxLines(1)
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(entry.title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1))
 					if entry.desc != "" {
-						ui.Text(c, entry.desc).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1)
+						ui.Text(entry.desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(1))
 					}
 				})
-				ui.Box(c).Padding(2, 8).Radius(rSmall).Background(p.fill).Shrink(0).Children(func() {
-					ui.Text(c, settingsRouteTitle(m, entry.route)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+				// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Padding(2, 8), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
+					ui.Text(settingsRouteTitle(m, entry.route)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				})
-				ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+				// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
 			})
-			if row.Clicked() {
+			row.OnClick(func() {
 				a.navigateSettings(entry.route)
-			}
+			})
 		}
 	})
 }
 
 // settingsSection 渲染 Rex 风格 Grouped Form：卡片外侧上方标题、圆角卡片容器与卡片外侧下方脚注。
-func settingsSection(c *ui.Context, title, foot string, rightAction func(), body func()) {
-	t := c.Theme()
-	ui.Column(c).Gap(6).Children(func() {
+func settingsSection(title, foot string, rightAction func(), body func()) {
+	ui.Column().Style(style.Gap(6)).Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if title != "" || rightAction != nil {
-			ui.Row(c).Padding(0, 6).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Padding(0, 6), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if title != "" {
-					ui.Text(c, title).FontSize(fsBody).FontWeight(fwBold).Grow(1).Shrink(1)
+					ui.Text(title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwBold)), style.Grow(1), style.Shrink(1))
 				} else {
-					ui.Spacer(c)
+					ui.Spacer()
 				}
 				if rightAction != nil {
 					rightAction()
 				}
 			})
 		}
-		settingsGroupCard(c).Children(body)
+		settingsGroupCard().Children(body)
 		if foot != "" {
-			ui.Text(c, foot).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Padding(2, 6, 0, 6).Wrap()
+			ui.Text(foot).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5), style.Padding(2, 6, 0, 6))
 		}
 	})
 }
 
 // settingsDivider 是 Grouped Form 卡片内两行之间的缩进细线。
-func settingsDivider(c *ui.Context) {
-	hline(c).Margin(0, cardPad)
+func settingsDivider() {
+	hline().Style(style.Margin(0, cardPad))
 }
 
 // settingsFormRow 是 Grouped Form 里的标准一行（左侧标题+可选副标题，右侧控件）。
-func settingsFormRow(c *ui.Context, label, desc string, right func()) {
-	t := c.Theme()
-	ui.Row(c).MinHeight(settingsRowMinHeight()).Padding(8, cardPad).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, label).FontSize(fsBody).Wrap()
+func settingsFormRow(label, desc string, right func()) {
+	ui.Row().Style(style.MinHeight(settingsRowMinHeight()), style.Padding(8, cardPad), style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(label).Style(style.FontSize(fsBody))
 			if desc != "" {
-				ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45).Wrap()
+				ui.Text(desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			}
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if right != nil {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(right)
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(right)
 		}
 	})
 }
 
 // settingsCompactStepper 用于 4 列排版条中的紧凑步进器（− 值 +，带恢复默认提示）。
-func settingsCompactStepper(c *ui.Context, key, label, value string, isDefault bool, step func(d int), reset func()) {
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
-	ui.Column(c.Key(key)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Padding(8, 12).Gap(6).Children(func() {
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, label).FontSize(fsSmall).TextColor(t.TextMuted).Grow(1).Shrink(1).MaxLines(1)
+func settingsCompactStepper(key, label, value string, isDefault bool, step func(d int), reset func()) {
+	c := ui.Current()
+	t, p, m := c.Theme(), colors(c.Theme()), L()
+	ui.Column().Key(key).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Padding(8, 12), style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+			ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.Shrink(1), style.MaxLines(1))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !isDefault && reset != nil {
-				rb := ui.ButtonBase(c.Key("rst")).Padding(0, 4).Radius(rSmall).Label(m.FontsResetWhat(label))
+				rb := ui.ButtonBase().Key("rst").Style(style.Padding(0, 4), style.Radius(rSmall)).Label(m.FontsResetWhat(label))
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if rb.Hovered() {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					rb.Background(p.wash)
 				}
-				rb.Children(func() { ui.Text(c, m.CommonDefault()).FontSize(fsSmall).TextColor(t.Accent).SingleLine() })
-				if rb.Clicked() {
+				rb.Children(func() {
+					ui.Text(m.CommonDefault()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.SingleLine(true))
+				})
+				rb.OnClick(func() {
 					reset()
-				}
+				})
 			}
 		})
-		ui.Row(c).Height(sz(28)).Radius(rControl).Background(p.fill).AlignItems(ui.Center).Children(func() {
-			dec := ui.ButtonBase(c.Key("dec")).Size(sz(26), sz(28)).Radius(rControl).Center().Label(m.FontsDecrease(label))
+		// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(style.Height(sz(28)), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
+			dec := ui.ButtonBase().Key("dec").Style(style.Width(sz(26)), style.Height(sz(28)), style.Radius(rControl), style.Align(style.Center), style.Justify(style.Center)).Label(m.FontsDecrease(label))
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if dec.Hovered() {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				dec.Background(p.wash)
 			}
-			dec.Children(func() { ui.Text(c, "−").FontSize(fsBody).TextColor(t.TextMuted) })
-			if dec.Clicked() {
+			dec.Children(func() { ui.Text("−").Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted)) })
+			dec.OnClick(func() {
 				step(-1)
-			}
-
-			ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Center().Children(func() {
-				ui.Text(c, value).FontSize(fsSmall).FontWeight(fwMedium).FontFeatures("tnum").SingleLine()
 			})
 
-			inc := ui.ButtonBase(c.Key("inc")).Size(sz(26), sz(28)).Radius(rControl).Center().Label(m.FontsIncrease(label))
+			ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Text(value).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
+			})
+
+			inc := ui.ButtonBase().Key("inc").Style(style.Width(sz(26)), style.Height(sz(28)), style.Radius(rControl), style.Align(style.Center), style.Justify(style.Center)).Label(m.FontsIncrease(label))
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if inc.Hovered() {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				inc.Background(p.wash)
 			}
-			inc.Children(func() { ui.Text(c, "+").FontSize(fsBody).TextColor(t.TextMuted) })
-			if inc.Clicked() {
+			inc.Children(func() { ui.Text("+").Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted)) })
+			inc.OnClick(func() {
 				step(1)
-			}
+			})
 		})
 	})
 }

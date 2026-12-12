@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -15,6 +16,7 @@ import (
 	"posse/internal/rpc"
 )
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // historyDoc 是工作区顶部标签栏里打开的历史会话消息标签（挂在 fileDoc 上，属于虚拟文档）。
 type historyDoc struct {
 	session  history.Session // 未读出详情前用来显示标签名、图标和提示
@@ -236,8 +238,9 @@ func (a *app) loadHistoryDoc(d *fileDoc, keepView bool) {
 }
 
 // historyDocView 在工作区标签内容区渲染历史会话详情，与全局历史页共用头部和消息列表。
-func (a *app) historyDocView(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
-	t, m := c.Theme(), L(c)
+func (a *app) historyDocView(w *workspace, v *filesView, d *fileDoc) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	hd := d.hist
 	if !hd.loading {
 		genChanged := a.daemon.HistoryGen != 0 && hd.gen != a.daemon.HistoryGen
@@ -248,19 +251,22 @@ func (a *app) historyDocView(c *ui.Context, w *workspace, v *filesView, d *fileD
 			a.loadHistoryDoc(d, hd.detail != nil)
 		}
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if hd.detail == nil {
-		pane := ui.Column(c).Grow(1).MinHeight(0).Background(colors(t).card)
+		// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		pane := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(colors(t).card))
 		if hd.loading {
+			// TODO(mygo 1.0): .Center is an attribute now: put s.Align(s.Center), s.Justify(s.Center) in the element's Style, given a signal or a function of the state
 			pane.Center().Children(func() {
-				posseLoader(c, tileLarge(), t.Accent, c.Preferences().ReduceMotion)
+				posseLoader(tileLarge(), style.Palette.Accent, c.Preferences().ReduceMotion)
 			})
 			return
 		}
 		pane.Children(func() {
 			if hd.err != "" {
-				a.historyEmpty(c, hd.err, "")
+				a.historyEmpty(hd.err, "")
 			} else {
-				a.historyEmpty(c, m.HistoryNoMessages(), m.HistoryNoMessagesBody())
+				a.historyEmpty(m.HistoryNoMessages(), m.HistoryNoMessagesBody())
 			}
 		})
 		return
@@ -269,7 +275,7 @@ func (a *app) historyDocView(c *ui.Context, w *workspace, v *filesView, d *fileD
 	closeTab := func() {
 		a.dropDoc(v, d)
 	}
-	a.renderSessionDetail(c, hd.detail, &hd.tools, &hd.messages, &hd.placed, hd.hitSeq, hd.query, hd.req, closeTab, closeTab)
+	a.renderSessionDetail(hd.detail, &hd.tools, &hd.messages, &hd.placed, hd.hitSeq, hd.query, hd.req, closeTab, closeTab)
 }
 
 // activeHistoryKey 返回工作区当前激活的历史标签对应的会话键，用来同步右侧项目历史卡片选中态。

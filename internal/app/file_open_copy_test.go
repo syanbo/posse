@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
+
 	"posse/internal/files"
 	"posse/internal/rpc"
 	"posse/locales"
@@ -88,7 +88,7 @@ func TestTargetFileOpenCopy(t *testing.T) {
 			}
 			if mode == "success" {
 				d := &fileDoc{fileDocument: &fileDocument{path: target, kind: docBinary}}
-				tt := newTester(func(c *ui.Context) { a.docMessage(c, v, d, L(c).FilesBinaryNoContent()) }, 600, 400)
+				tt := newTester(func() { a.docMessage(v, d, L().FilesBinaryNoContent()) }, 600, 400)
 				settle(tt)
 				if err := tt.Click(messages.FilesOpenCopy()); err != nil {
 					t.Fatal(err)

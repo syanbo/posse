@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
 	"posse/internal/client"
@@ -1164,6 +1163,7 @@ func (a *app) runOnMain(fn func()) {
 		owner.win.Update(func() {
 			fn()
 			if owner.settings.win != nil {
+				// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 				owner.settings.win.Invalidate()
 			}
 			if owner.rolesWin.win != nil {
@@ -1552,6 +1552,6 @@ func formatPluginMemory(kb uint64) string {
 	return fmt.Sprintf("%d KB", kb)
 }
 
-func isChineseLocale(c *ui.Context) bool {
+func isChineseLocale() bool {
 	return strings.HasPrefix(strings.ToLower(string(errtext.Current())), "zh")
 }

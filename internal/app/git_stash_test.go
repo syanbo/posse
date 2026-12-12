@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/egoist/mygo/ui"
+
 	"os"
 	"path/filepath"
 	"posse/internal/gitx"
@@ -94,7 +94,7 @@ func TestTargetGitStashViewer(t *testing.T) {
 	a.stashTake(appL(), v, g, s, rpc.GitStashApply, "Apply", "other", nil)
 	a.stashDrop(appL(), v, g, s, false)
 	a.stashDrop(appL(), v, g, s, true)
-	tt := newTester(func(c *ui.Context) { a.stashRow(c, v, g, s); a.autostashBanner(c, v, g) }, 640, 320)
+	tt := newTester(func() { a.stashRow(v, g, s); a.autostashBanner(v, g) }, 640, 320)
 	tt.Frame()
 	if err := tt.Click(s.Message); err != nil {
 		t.Fatal(err)
@@ -400,7 +400,7 @@ func TestTargetGitStashUnknownCancelQuery(t *testing.T) {
 	a.queryStash(appL(), s)
 	pumpSaves(t, []*app{a}, func() bool { return s.done })
 	g.stashes = nil
-	tt := newTester(func(c *ui.Context) { a.autostashBanner(c, v, g) }, 640, 200)
+	tt := newTester(func() { a.autostashBanner(v, g) }, 640, 200)
 	tt.Frame()
 	if calls.Load() != 1 || g.busy != "" || other.busy != "" || g.autostash != oid || !reflect.DeepEqual(params, s.params) {
 		t.Fatal("query resent or cleared disconnected banner")
@@ -513,7 +513,7 @@ func TestTargetGitStashConsole(t *testing.T) {
 	}
 	a.startTargetStash(appL(), target, appL().GitStash(), p, nil, nil)
 	pumpSaves(t, []*app{a}, func() bool { return len(a.targetStashes) == 1 && a.targetStashes[0].unknown })
-	tt := newTester(func(c *ui.Context) { a.gitConsole(c, &a.workspaces[0], v) }, 800, 500)
+	tt := newTester(func() { a.gitConsole(&a.workspaces[0], v) }, 800, 500)
 	tt.Frame()
 	if !tt.HasText(locales.In("zh-Hans").FetchQuery()) || !tt.HasText(locales.In("zh-Hans").CommonCancel()) || tt.HasText(locales.In("zh-Hans").FetchConsoleScope()) {
 		t.Fatal("stash console missing recovery controls", tt.Texts())

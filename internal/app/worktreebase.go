@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -58,52 +59,58 @@ func baseTip(m locales.Messages, base string, tr *trackInfo) string {
 }
 
 // baseRow 画在改动页的分支行下面；rebase、合并进行中时让给操作横幅。
-func (a *app) baseRow(c *ui.Context, w *workspace, v *filesView) {
+func (a *app) baseRow(w *workspace, v *filesView) {
+	c := ui.Current()
 	if !baseRepository(w, v) || v.git.status == nil || v.git.status.Operation != "" {
 		return
 	}
-	tr := a.pollTrack(c, w)
+	tr := a.pollTrack(w)
 	if !tr.baseOK && !v.remote {
 		return
 	}
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	d, base := tr.base, w.BaseRef
 	// 英文放不下时同步、合并按钮换到下一行、靠右
-	ui.Row(c).MinHeight(sz(30)).Shrink(0).Padding(0, 6, 0, 16).Gap(6).Wrap().Justify(ui.End).AlignItems(ui.Center).AlignContent(ui.Center).Children(func() {
-		ui.Text(c, m.BranchRelativeTo(base)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(0)
+	ui.Row().Style(s.MinHeight(sz(30)), s.NoShrink(true), s.Padding(0, 6, 0, 16), s.Gap(6), s.Wrap(true), s.Justify(s.End), s.Align(s.Center), s.AlignContent(s.Center)).Children(func() {
+		ui.Text(m.BranchRelativeTo(base)).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case !tr.baseOK:
 			if tr.baseErr == "" {
-				ui.Text(c, m.CommonLoading()).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Text(m.CommonLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 			}
 		case d.Ahead == 0 && d.Behind == 0:
-			ui.Text(c, m.CompareNoDifference()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(m.CompareNoDifference()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		default:
-			baseBadge(c, iconFetch, incomingColor(t), d.Behind, m.BranchBaseNewTip(base, d.Behind))
-			baseBadge(c, iconPush, colors(t).sage, d.Ahead, m.BranchBaseAhead(d.Ahead, base))
+			baseBadge(iconFetch, incomingColor(t), d.Behind, m.BranchBaseNewTip(base, d.Behind))
+			baseBadge(iconPush, colors(t).sage, d.Ahead, m.BranchBaseAhead(d.Ahead, base))
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(d.Conflicts) > 0 {
 			tip := m.BranchConflictFilesTip(strings.Join(d.Conflicts, "\n"))
-			ui.Text(c, m.BranchConflictCount(len(d.Conflicts))).FontSize(fsSmall).TextColor(t.Danger).Shrink(0).Tooltip(tip)
+			ui.Text(m.BranchConflictCount(len(d.Conflicts))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.NoShrink(true)).Tooltip(tip)
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if tr.basePrediction == gitx.DivergenceUnavailable {
-			ui.Text(c, m.BranchPredictionUnavailable(tr.baseReason)).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(m.BranchPredictionUnavailable(tr.baseReason)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 		} else if tr.basePrediction == gitx.DivergenceCompleted && len(d.Conflicts) == 0 {
-			ui.Text(c, m.BranchPredictionClear()).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(m.BranchPredictionClear()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if tr.baseErr != "" {
-			ui.Text(c, tr.baseErr).FontSize(fsSmall).TextColor(t.Danger)
+			ui.Text(tr.baseErr).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
 		}
-		if v.remote && pressable(iconButtonSized(c, iconRefresh, m.BranchRefreshBase(), compactBox(), smallIcon())).Disabled(tr.poll.busy || !a.targetGitReady()).Clicked() {
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		if v.remote && pressable(iconButtonSized(iconRefresh, m.BranchRefreshBase(), compactBox(), smallIcon())).Disabled(tr.poll.busy || !a.targetGitReady()).Clicked() {
 			a.loadTargetBase(w, v, v.git)
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		// 两个按钮放在一起，换行时一起换
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			if a.pathsControls() && d.Behind > 0 {
-				sync := pressable(smallButton(c, m.BranchSync())).Tooltip(m.BranchSyncTip(base))
-				menuButton(c, sync, func(pm *popMenu) {
+				sync := pressable(smallButton(m.BranchSync())).Tooltip(m.BranchSyncTip(base))
+				menuButton(sync, func(pm *popMenu) {
 					if pm.Item(m.BranchMergeFrom(base)).Chosen() {
 						a.syncBase(m, w, false)
 					}
@@ -113,28 +120,28 @@ func (a *app) baseRow(c *ui.Context, w *workspace, v *filesView) {
 				})
 			}
 			if a.pathsControls() && d.Ahead > 0 {
-				merge := pressable(smallButton(c, m.GitMerge()).Tooltip(m.BranchMergeToTip(base)))
-				if merge.Clicked() {
+				merge := pressable(smallButton(m.GitMerge()).Tooltip(m.BranchMergeToTip(base)))
+				merge.OnClick(func() {
 					a.askMergeWorkspace(m, w.ID)
-				}
+				})
 			}
 		})
 	})
 }
 
 // smallButton 是放在 30 高的行里的 textButton。
-func smallButton(c *ui.Context, label string) ui.Element {
-	return textButton(c, label).Height(sz(24)).Padding(0, 8)
+func smallButton(label string) ui.Element {
+	return textButton(label).Style(s.Height(sz(24)), s.Padding(0, 8))
 }
 
 // baseBadge 是箭头加数字；数字为 0 不画。
-func baseBadge(c *ui.Context, icon *ui.SVG, color ui.Color, n int, tip string) {
+func baseBadge(icon *ui.SVG, color s.Color, n int, tip string) {
 	if n == 0 {
 		return
 	}
-	ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Tooltip(tip).Label(tip).Children(func() {
-		ui.Icon(c, icon).FontSize(fsSmall).TextColor(color).Shrink(0)
-		ui.Text(c, fmt.Sprint(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(color)
+	ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Tooltip(tip).Label(tip).Children(func() {
+		ui.Icon(icon).Style(s.FontSize(fsSmall), s.TextColor(color), s.NoShrink(true))
+		ui.Text(fmt.Sprint(n)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(color))
 	})
 }
 

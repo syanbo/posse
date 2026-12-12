@@ -20,6 +20,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/files"
@@ -913,11 +914,11 @@ func TestSkillReaderVideoPreview(t *testing.T) {
 	t.Cleanup(a.skills.reader.close)
 	a.selectSkillDocument(sk, mp4)
 
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
 		a.frameSeq++
 		a.runPending()
-		ui.Column(c).Fill().Children(func() {
-			a.skillDocumentView(c, sk)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.skillDocumentView(sk)
 		})
 		a.pauseHiddenVideos()
 	}, 900, 600)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -230,7 +231,7 @@ func (vp *videoPlayer) step(a *app, p *ui.Painter) {
 	now := p.Now()
 	if vp.stepFrame == a.frameSeq && vp.stepNow == now {
 		if vp.wantPlay || vp.seekPending > 0 {
-			p.After(videoTick)
+			p.RepaintAfter(videoTick)
 		}
 		return
 	}
@@ -286,7 +287,7 @@ func (vp *videoPlayer) step(a *app, p *ui.Painter) {
 		a.update(func() {})
 	}
 	if vp.wantPlay || vp.seekPending > 0 {
-		p.After(videoTick)
+		p.RepaintAfter(videoTick)
 	}
 }
 
@@ -364,25 +365,28 @@ func formatVideoSpeed(rate float32) string {
 }
 
 // videoBar 是视频在文档顶栏右边的部分：分辨率/格式/大小、缩放比例菜单与外部打开按钮。
-func (a *app) videoBar(c *ui.Context, v *filesView, d *fileDoc) {
-	t := c.Theme()
-	ui.Text(c, imageMetaText(d.imgInfo)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(0)
-	a.zoomMenuButton(c, d)
+func (a *app) videoBar(v *filesView, d *fileDoc) {
+	ui.Text(imageMetaText(d.imgInfo)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
+	a.zoomMenuButton(d)
 	if a.remoteHost() {
-		if pressable(iconButtonSized(c.Key("vid-open"), iconOpen, L(c).FilesOpenCopy(), compactBox(), smallIcon())).Disabled(v == nil || v.transfer != nil).Clicked() {
-			a.chooseDownload(L(c), v, d.path, true)
-		}
+		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+		pressable(iconButtonSized(iconOpen, L().FilesOpenCopy(), compactBox(), smallIcon())).Disabled(v == nil || v.transfer != nil).OnClick(func() {
+			a.chooseDownload(L(), v, d.path, true)
+		})
 		return
 	}
-	if pressable(iconButtonSized(c.Key("vid-open"), iconOpen, L(c).FilesOpenWithDefaultApp(), compactBox(), smallIcon())).Clicked() {
+	// TODO(mygo 1.0): this handler changes a.err, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+	pressable(iconButtonSized(iconOpen, L().FilesOpenWithDefaultApp(), compactBox(), smallIcon())).OnClick(func() {
 		if err := mygo.Shell.OpenPath(d.path); err != nil {
 			a.err = errtext.Text(err)
 		}
-	}
+	})
 }
 
 // videoDocView 渲染视频视口与底栏控制条。
-func (a *app) videoDocView(c *ui.Context, d *fileDoc) {
+func (a *app) videoDocView(d *fileDoc) {
+	c := ui.Current()
 	vp := d.video
 	if vp == nil || d.img == nil {
 		return
@@ -393,18 +397,22 @@ func (a *app) videoDocView(c *ui.Context, d *fileDoc) {
 	vv := &d.vv
 	hasWin := a.win != nil
 	if v.vw == 0 {
+		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 		c.AnimationFrame()
 	}
 	if vp.wantPlay {
 		// 局部重绘只跑 Draw，不跑 build；在下一整秒/结尾边界兜底触发一次 build 刷新时间与按钮状态。
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(vp.nextBuildDelay())
 	}
 
-	root := ui.Column(c.Key("vid:" + docKey(d))).Grow(1).MinHeight(0).Focusable().FocusRing(false)
+	root := ui.Column().Key("vid:"+docKey(d)).Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false)
 	if d.focus && (a.docFocusPane || a.skillFileActive()) {
+		// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 		root.Focus()
 		d.focus = false
 	}
+	// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
 	switch {
 	case root.Shortcut(0, ui.KeySpace):
 		vp.togglePlay(hasWin)
@@ -417,16 +425,21 @@ func (a *app) videoDocView(c *ui.Context, d *fileDoc) {
 	}
 
 	root.Children(func() {
-		stage := ui.Box(c.Key("vid-stage:" + docKey(d))).Grow(1).MinHeight(0).ClipX().ClipY()
+		stage := ui.Box().Key("vid-stage:"+docKey(d)).Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.ClipY))
 		switch {
 		case v.drag:
-			stage.Cursor(ui.CursorGrabbing)
+			// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+			stage.Cursor(style.CursorGrabbing)
 		case d.pannable():
-			stage.Cursor(ui.CursorGrab)
+			// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+			stage.Cursor(style.CursorGrab)
 		default:
-			stage.Cursor(ui.CursorDefault)
+			// TODO(mygo 1.0): .Cursor is an attribute now: put s.Cursor(…) in the element's Style, given a signal or a function of the state
+			stage.Cursor(style.CursorDefault)
 		}
+		// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
 		stage.HandleInput(func(ev ui.InputEvent) bool {
+			// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
 			switch ev.Kind {
 			case ui.InputScroll:
 				if ev.Mods&ui.Cmd != 0 {
@@ -515,29 +528,32 @@ func (a *app) videoDocView(c *ui.Context, d *fileDoc) {
 		})
 		if (!vp.wantPlay && vp.pos == 0) || vp.ended {
 			stage.Children(func() {
-				playBadge(c)
+				playBadge()
 			})
 		}
 
 		// 底部播放控制条：紧贴视口下方，不遮挡视频内容。
-		ui.Row(c).Height(sz(36)).Shrink(0).Padding(0, 12).Gap(8).AlignItems(ui.Center).
-			Background(colors(t).band).BorderWidth(hairline, 0, 0, 0).BorderColor(colors(t).line).Children(func() {
-			playIcon, playLabel := iconPlay, L(c).ImagesPlay()
+		// TODO(mygo 1.0): .Background(colors(t).band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(style.Height(sz(36)), style.NoShrink(true), style.Padding(0, 12), style.Gap(8), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(hairline, 0, 0, 0)).Children(func() {
+			playIcon, playLabel := iconPlay, L().ImagesPlay()
 			if vp.wantPlay {
-				playIcon, playLabel = iconPause, L(c).ImagesPause()
+				playIcon, playLabel = iconPause, L().ImagesPause()
 			}
-			if pressable(iconButtonSized(c.Key("vid-play"), playIcon, playLabel, compactBox(), smallIcon())).Clicked() {
+			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+			pressable(iconButtonSized(playIcon, playLabel, compactBox(), smallIcon())).OnClick(func() {
 				vp.togglePlay(hasWin)
-			}
+			})
 
 			vp.shownSec = int(vp.pos / time.Second)
 			timeText := formatVideoTime(vp.pos) + " / " + formatVideoTime(vp.info.Duration)
-			ui.Text(c, timeText).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(0)
+			ui.Text(timeText).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
 
-			seekBar := ui.Box(c.Key("vid-seek")).Grow(1).Height(sz(24)).Role(ui.RoleSlider).Label(L(c).VideoSeek()).Cursor(ui.CursorPointer)
+			seekBar := ui.Box().Key("vid-seek").Style(style.Grow(1), style.Height(sz(24)), style.Cursor(style.CursorPointer)).Role(ui.RoleSlider).Label(L().VideoSeek())
 			if bw := seekBar.Bounds().W; bw > 0 {
 				vv.trackW = bw
 			}
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			seekHovered := seekBar.Hovered()
 			seekBar.HandleInput(func(ev ui.InputEvent) bool {
 				w := vv.trackW
@@ -571,7 +587,7 @@ func (a *app) videoDocView(c *ui.Context, d *fileDoc) {
 				}
 				return false
 			})
-			trackColor, accentColor := colors(t).fill, t.Accent
+			trackColor, accentColor := colors(t).fill, style.Palette.Accent
 			seekBar.Draw(func(p *ui.Painter, r ui.Rect) {
 				vv.trackW = r.W
 				if r.W <= 0 {
@@ -589,21 +605,24 @@ func (a *app) videoDocView(c *ui.Context, d *fileDoc) {
 				}
 				// 进度条单独参与局部重绘，播放或拖动刷新帧时与画面同步推进。
 				if vp.wantPlay || vp.seekPending > 0 {
-					p.After(videoTick)
+					p.RepaintAfter(videoTick)
 				}
 			})
 
-			sp := ui.Box(c.Key("vid-speed")).Height(sz(22)).MinWidth(38).Padding(0, 8).Radius(rSmall).Center().Shrink(0).
-				Role(ui.RoleButton).Label(L(c).VideoSpeed()).Tooltip(L(c).VideoSpeed())
-			spBg := ui.Transparent
+			sp := ui.Box().Key("vid-speed").Style(style.Height(sz(22)), style.MinWidth(38), style.Padding(0, 8), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
+				Role(ui.RoleButton).Label(L().VideoSpeed()).Tooltip(L().VideoSpeed())
+			spBg := style.Transparent
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if sp.Hovered() {
-				spBg = t.SurfaceHover
+				spBg = style.Palette.SurfaceHover
 			}
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 			sp.Background(sp.AnimateColor("bg", spBg, hover))
 			sp.Children(func() {
-				ui.Text(c, formatVideoSpeed(vp.speed)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
+				ui.Text(formatVideoSpeed(vp.speed)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			})
-			menuButton(c, sp, func(m *popMenu) {
+			menuButton(sp, func(m *popMenu) {
 				for _, rate := range videoSpeeds {
 					if m.Item(formatVideoSpeed(rate)).Checked(vp.speed == rate).Chosen() {
 						vp.setSpeed(rate, hasWin)
@@ -611,15 +630,15 @@ func (a *app) videoDocView(c *ui.Context, d *fileDoc) {
 				}
 			})
 
-			if toggleIconButton(c, "vid-loop", iconLoop, L(c).VideoLoop(), vp.loop) {
+			if toggleIconButton("vid-loop", iconLoop, L().VideoLoop(), vp.loop) {
 				vp.toggleLoop()
 			}
 			if vp.info.HasAudio {
-				muteIcon, muteLabel := iconVolume, L(c).VideoMute()
+				muteIcon, muteLabel := iconVolume, L().VideoMute()
 				if vp.muted {
-					muteIcon, muteLabel = iconMute, L(c).VideoUnmute()
+					muteIcon, muteLabel = iconMute, L().VideoUnmute()
 				}
-				if toggleIconButton(c, "vid-mute", muteIcon, muteLabel, vp.muted) {
+				if toggleIconButton("vid-mute", muteIcon, muteLabel, vp.muted) {
 					vp.toggleMute(hasWin)
 				}
 			}

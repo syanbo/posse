@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/rpc"
@@ -330,7 +331,8 @@ func TestSendWebContextNonSplitPendingPasteAndShellConfirm(t *testing.T) {
 	t.Cleanup(func() { tm.Close() })
 	tm.Feed([]byte("\x1b[?2004h")) // 开启 DECSET 2004
 	a.panes[0] = &termView{id: "t1", term: tm, attached: time.Now()}
-	a.flushPendingWebPaste(nil)
+	// TODO(mygo 1.0): flushPendingWebPaste reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+	a.flushPendingWebPaste()
 	if a.pendingWebPaste != nil {
 		t.Fatal("pendingWebPaste should be drained once pane is ready")
 	}
@@ -420,8 +422,8 @@ func TestOpenNewWebFromPlusMenuAndEmptyState(t *testing.T) {
 	a, w := columnsApp()
 	w.Path = t.TempDir()
 	frame(a, w)
-	tt := newTester(func(c *ui.Context) {
-		ui.Box(c).Fill().Padding(cardPad).Children(func() { a.newTerminalButton(c, w, 0) })
+	tt := newTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(cardPad)).Children(func() { a.newTerminalButton(w, 0) })
 	}, 700, 420)
 	tt.Frame()
 	if err := tt.Click("新建终端"); err != nil {
@@ -442,8 +444,8 @@ func TestOpenNewWebFromPlusMenuAndEmptyState(t *testing.T) {
 		t.Fatalf("blank web tab state = url:%q loading:%v addrFocus:%v, want empty/false/true", wd.url, wd.loading, wd.addrFocus)
 	}
 	// 渲染空白页应显示输入网址引导并消费 addrFocus。
-	tt2 := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.webView(c, w, v.cur) })
+	tt2 := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, v.cur) })
 	}, 800, 500)
 	tt2.Frame()
 	if wd.addrFocus {
@@ -555,9 +557,11 @@ func TestPreviewWebUpgrade(t *testing.T) {
 	}
 	for _, tc := range cases {
 		tc.prep()
-		tt := newTester(func(c *ui.Context) {
-			ui.Column(c).Fill().Background(colors(c.Theme()).canvas).Children(func() {
-				a.webView(c, w, doc)
+		tt := newTester(func() {
+			c := ui.Current()
+			// TODO(mygo 1.0): .Background(colors(c.Theme()).canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colors(c.Theme()).canvas)).Children(func() {
+				a.webView(w, doc)
 			})
 		}, tc.width, 640)
 		tt.SetScale(2)

@@ -130,7 +130,8 @@ func TestTargetGitFetchProduction(t *testing.T) {
 			}
 			a.gitDoKind(appL(), v.git, gitFetch, "Fetch", func(context.Context, string) error { t.Error("remote closure ran"); return nil }, nil)
 			assertRemoteFileUnsupported(t, a.err, "git.write")
-			a.autoFetch(nil, &a.workspaces[0], v.git.repo, &trackInfo{})
+			// TODO(mygo 1.0): autoFetch reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+			a.autoFetch(&a.workspaces[0], v.git.repo, &trackInfo{})
 			if calls.Load() != 1 {
 				t.Fatal("automatic fetch ran")
 			}

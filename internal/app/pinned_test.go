@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -70,8 +71,8 @@ func TestChatNavigation(t *testing.T) {
 func TestWorkspaceSidebarHasNoPinnedSection(t *testing.T) {
 	a := previewApp(t)
 	a.state.PinnedWorkspaces = []string{a.workspaces[0].ID, "w6"}
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
 	}, 320, 760)
 	tt.Frame()
 	if _, ok := tt.Find("固定"); ok {

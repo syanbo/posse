@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/cliinstall"
@@ -99,18 +100,19 @@ func (a *app) uninstallCLICommand() {
 	}
 }
 
-func (a *app) cliSettings(c *ui.Context) {
+func (a *app) cliSettings() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	if !owner.cliInfoLoaded {
 		owner.refreshCLIInfo()
 	}
 	info := owner.cliInfo
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	linkText := shortPath(info.LinkPath)
-	settingsCard(c, m.SettingsCLITitle(), "", func() {
+	settingsCard(m.SettingsCLITitle(), "", func() {
 		var status string
-		statusColor := t.TextMuted
+		statusColor := s.Palette.TextMuted
 		switch info.State {
 		case cliinstall.StateInstalled:
 			status = m.SettingsCLIInstalled(linkText)
@@ -120,33 +122,35 @@ func (a *app) cliSettings(c *ui.Context) {
 			statusColor = colors(t).honey
 		case cliinstall.StateConflict:
 			status = m.SettingsCLIConflict(linkText)
-			statusColor = t.Danger
+			statusColor = s.Palette.Danger
 		default:
 			status = m.SettingsCLINotInstalled(linkText)
 		}
-		settingsRow(c, status, func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		settingsRow(status, func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				if info.State == cliinstall.StateInstalled || info.State == cliinstall.StateOutdated {
-					if pressable(textButton(c, m.SettingsCLIUninstall())).Clicked() {
+					pressable(textButton(m.SettingsCLIUninstall())).OnClick(func() {
 						owner.uninstallCLICommand()
-					}
+					})
 				}
 				label := m.SettingsCLIInstall()
 				if info.State == cliinstall.StateInstalled || info.State == cliinstall.StateOutdated {
 					label = m.SettingsCLIReinstall()
 				}
-				if pressable(accentButton(c, label)).Disabled(info.State == cliinstall.StateConflict).Clicked() {
+				pressable(accentButton(label)).Disabled(info.State == cliinstall.StateConflict).OnClick(func() {
 					owner.installCLICommand(true)
-				}
+				})
 			})
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if info.State == cliinstall.StateInstalled && !info.DirInPATH {
-			ui.Text(c, m.CliInstalledPathHint(shortPath(filepath.Dir(info.LinkPath)))).FontSize(fsSmall).TextColor(statusColor).LineHeight(1.45)
+			ui.Text(m.CliInstalledPathHint(shortPath(filepath.Dir(info.LinkPath)))).Style(s.FontSize(fsSmall), s.TextColor(statusColor), s.LineHeight(1.45))
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if info.OtherInPATH != "" {
-			ui.Text(c, m.SettingsCLIOtherInPATH(shortPath(info.OtherInPATH))).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).LineHeight(1.45)
+			ui.Text(m.SettingsCLIOtherInPATH(shortPath(info.OtherInPATH))).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
 		}
-		ui.Text(c, m.SettingsCLIUsage(info.Command)).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5)
+		ui.Text(m.SettingsCLIUsage(info.Command)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 	})
 }
 
@@ -225,33 +229,36 @@ func (a *app) closePreviewBoard() {
 	a.closeDocs(a.preview, slices.Clone(a.preview.docs))
 }
 
-func (a *app) previewBoard(c *ui.Context) {
-	m := L(c)
+func (a *app) previewBoard() {
+	c := ui.Current()
+	m := L()
 	v := a.preview
 	if v != nil && len(v.docs) > 0 && a.windowShown() {
-		if v.poll.due(c, filesPollEvery) {
+		if v.poll.due(filesPollEvery) {
 			a.pollFiles(v)
 		}
 	}
-	bar := a.band(c, func() {
+	bar := a.band(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if v == nil || len(v.docs) == 0 {
-			titleText(c, m.PreviewBoardTitle(), fsTitle)
-			ui.Spacer(c)
+			titleText(m.PreviewBoardTitle(), fsTitle)
+			ui.Spacer()
 		} else {
 			fadeHorizontalEdges(
-				ui.ScrollHorizontal(c.Key("preview-tabs")).TrackScroll(&a.previewScroll).Grow(1).Shrink(1).Basis(0).MinWidth(0).
-					Height(sz(28)).AlignSelf(ui.Center).Scrollbars(false),
+				ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.Shrink(1), s.Basis(0), s.MinWidth(0), s.Height(sz(28)), s.AlignSelf(s.Center)).Key("preview-tabs").TrackScroll(&a.previewScroll).
+					Scrollbars(false),
 				&a.previewScroll, colors(c.Theme()).band,
 			).Children(func() {
-				ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
 					for _, d := range v.docs {
 						active := d == v.cur
-						row, closed := a.documentTab(c.Key(docKey(d)), d, "", shortPath(d.path), active)
+						// TODO(mygo 1.0): documentTab no longer takes a context: give the key to the element it makes with .Key
+						row, closed := a.documentTab(d, "", shortPath(d.path), active)
 						row.Role(ui.RoleTab).Checked(active)
 						if closed || row.MiddleClicked() {
 							a.closeDoc(v, d)
 						}
-						contextMenu(c, row, func(pm *popMenu) { a.docTabMenu(c, pm, v, d) })
+						contextMenu(row, func(pm *popMenu) { a.docTabMenu(pm, v, d) })
 						if row.Clicked() && !active {
 							v.cur = d
 							d.focus = true
@@ -260,16 +267,17 @@ func (a *app) previewBoard(c *ui.Context) {
 				})
 			})
 		}
-		if pressable(iconButton(c, iconClose, m.CommonClose())).Clicked() {
+		pressable(iconButton(iconClose, m.CommonClose())).OnClick(func() {
 			a.closePreviewBoard()
-		}
+		})
 	})
-	a.tabFileDrop(c, bar, nil, -1)
+	a.tabFileDrop(bar, nil, -1)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if v == nil || v.cur == nil {
 		t := c.Theme()
-		ui.Column(c).Grow(1).Center().Gap(12).Children(func() {
-			tile(c, iconFile, 48, colors(t).tint, t.Accent)
-			titleText(c, m.PreviewBoardEmpty(), fsTitle)
+		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
+			tile(iconFile, 48, colors(t).tint, s.Palette.Accent)
+			titleText(m.PreviewBoardEmpty(), fsTitle)
 		})
 		return
 	}
@@ -279,26 +287,29 @@ func (a *app) previewBoard(c *ui.Context) {
 	a.docFocusPane = true
 	defer func() { a.docFocusPane = false }()
 	var panel ui.Element
-	panel = ui.Column(c.Key("preview-body")).Grow(1).MinHeight(0).Background(colors(c.Theme()).card)
+	// TODO(mygo 1.0): .Background(colors(c.Theme()).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	panel = ui.Column().Key("preview-body").Style(s.Grow(1), s.MinHeight(0), s.Background(colors(c.Theme()).card))
 	panel.Children(func() {
-		a.docArea(c, nil, v, v.cur, panel)
+		a.docArea(nil, v, v.cur, panel)
 	})
 }
 
 // tabFileDrop 让工作区标签栏和临时预览顶栏接住外部拖入的普通文件并直接打开预览（如 .js/.png/.md）。
 // 拖到工作区外的文件标记为 ephemeral，不写入 ui.json；文件夹给出提示，不与侧栏拖入目录和终端拖入贴路径冲突。
-func (a *app) tabFileDrop(c *ui.Context, bar ui.Element, w *workspace, col int) {
+func (a *app) tabFileDrop(bar ui.Element, w *workspace, col int) {
+	// TODO(mygo 1.0): FileDragOver() is gone: use .OnFileDragOver(func(over bool) { … })
 	if bar.FileDragOver() && !a.remoteHost() && (w == nil || w.ID != chatVirtualID) {
-		accent := c.Theme().Accent
+		accent := s.Palette.Accent
 		bar.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			p.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, accent, rControl, 2)
+			p.Border(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, accent, 2, rControl)
 		})
 	}
+	// TODO(mygo 1.0): DroppedFiles() is gone: use .OnFileDrop(func(files []string) { … })
 	dropped := bar.DroppedFiles()
 	if len(dropped) == 0 {
 		return
 	}
-	l := L(c)
+	l := L()
 	if a.remoteHost() {
 		a.err = l.TabDropRemoteUnsupported()
 		return

@@ -316,8 +316,8 @@ func TestTargetGitHistoryProductionMenu(t *testing.T) {
 			w := &a.workspaces[0]
 			d := &fileDoc{fileDocument: &fileDocument{}, log: &logDoc{root: v.git.repo}}
 			ci := historyInfo(v)
-			tt := newTester(func(c *ui.Context) {
-				menuButton(c, ui.Button(c, "Open"), func(menu *popMenu) { a.commitMenu(c, menu, w, v, d, ci) })
+			tt := newTester(func() {
+				menuButton(ui.Button("Open"), func(menu *popMenu) { a.commitMenu(menu, w, v, d, ci) })
 			}, 900, 600)
 			tt.Frame()
 			if err := tt.Click("Open"); err != nil {
@@ -354,7 +354,7 @@ func TestPreviewTargetHistoryAndMerge(t *testing.T) {
 	invokeHistory(a, v, "reset")
 	pumpSaves(t, []*app{a}, func() bool { return len(a.targetHistories) == 1 && a.targetHistories[0].unknown })
 	for _, dark := range []bool{false, true} {
-		tt := newTester(func(c *ui.Context) { a.gitConsole(c, &a.workspaces[0], v) }, 900, 500)
+		tt := newTester(func() { a.gitConsole(&a.workspaces[0], v) }, 900, 500)
 		tt.SetDark(dark)
 		tt.Frame()
 		if !tt.HasText(locales.In("zh-Hans").FetchQuery()) || !tt.HasText(locales.In("zh-Hans").CommonCancel()) {

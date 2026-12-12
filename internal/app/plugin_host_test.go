@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 
 	"posse/internal/plugin"
 	"posse/internal/vt"
@@ -57,10 +57,10 @@ func TestPluginThemeHotSwitchAndFallback(t *testing.T) {
 	a.loadPluginsAndThemes()
 
 	dt := posseTheme(true)
-	if dt.Background != ui.Hex("#1A1B26") {
+	if dt.Background != s.Hex("#1A1B26") {
 		t.Fatalf("expected custom dark background #1A1B26, got %+v", dt.Background)
 	}
-	if dt.Accent != ui.Hex("#7AA2F7") {
+	if dt.Accent != s.Hex("#7AA2F7") {
 		t.Fatalf("expected custom dark accent #7AA2F7, got %+v", dt.Accent)
 	}
 	wc := windowColors(true)
@@ -68,14 +68,14 @@ func TestPluginThemeHotSwitchAndFallback(t *testing.T) {
 		t.Fatalf("expected windowColors synced with plugin theme, got %+v", wc.Background)
 	}
 	_, ttDark := terminalThemes()
-	if ttDark.Background != ui.Hex("#1A1B26") {
+	if ttDark.Background != s.Hex("#1A1B26") {
 		t.Fatalf("expected terminalThemes synced with plugin theme, got %+v", ttDark.Background)
 	}
 
 	// 选回不存在的主题 ID 时必须安全无声回退到内置默认主题
 	a.state.ThemeDark = "missing-theme"
 	a.applyActiveThemes()
-	if posseTheme(true).Background == ui.Hex("#1A1B26") {
+	if posseTheme(true).Background == s.Hex("#1A1B26") {
 		t.Fatalf("expected fallback to built-in dark theme")
 	}
 }

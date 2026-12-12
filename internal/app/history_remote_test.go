@@ -7,8 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
-
 	"posse/internal/history"
 	"posse/internal/rpc"
 	"posse/locales"
@@ -61,7 +59,7 @@ func TestHostHistoryLocalPathGuards(t *testing.T) {
 	if data, err := os.ReadFile(path); err != nil || string(data) != "keep" {
 		t.Fatal("remote trash changed a local file")
 	}
-	tt := newTester(func(c *ui.Context) { a.cwdLink(c, filepath.Dir(path))() }, 600, 200)
+	tt := newTester(func() { a.cwdLink(filepath.Dir(path))() }, 600, 200)
 	settle(tt)
 	if _, ok := tt.Find(appL().CommonOpenInFinder()); ok {
 		t.Fatal("remote directory offered local Finder")
@@ -107,7 +105,7 @@ func TestHostHistoryQueryIdentity(t *testing.T) {
 
 func TestHostHistorySync(t *testing.T) {
 	a, f := requestTestApp(t, "remote")
-	tt := newTester(func(c *ui.Context) { a.historySidebar(c) }, 480, 600)
+	tt := newTester(func() { a.historySidebar() }, 480, 600)
 	label := locales.In("zh-Hans").HistorySync()
 	a.remoteInfo = &rpc.RemoteInfo{Features: []string{"history.index.v1"}}
 	settle(tt)

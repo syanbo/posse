@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/files"
@@ -253,8 +254,8 @@ func TestWebStartViewFilterAndKeyboard(t *testing.T) {
 	d := a.filesFor(w).cur
 	wd := d.web
 
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.webView(c, w, d) })
+	tt := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, d) })
 	}, 900, 640)
 	tt.Frame()
 
@@ -277,8 +278,8 @@ func TestWebStartViewFilterAndKeyboard(t *testing.T) {
 	a.openNewWeb(w)
 	d2 := a.filesFor(w).cur
 	wd2 := d2.web
-	tt2 := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.webView(c, w, d2) })
+	tt2 := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, d2) })
 	}, 900, 640)
 	tt2.Frame()
 	tt2.KeyDown(ui.KeyDown)
@@ -302,8 +303,8 @@ func TestWebStartViewFilterAndKeyboard(t *testing.T) {
 	// 切换「本地 HTML」筛选时网页记录不再显示，提示当前分类为空
 	a.openNewWeb(w)
 	d3 := a.filesFor(w).cur
-	tt3 := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.webView(c, w, d3) })
+	tt3 := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, d3) })
 	}, 900, 640)
 	tt3.Frame()
 	if err := tt3.Click("本地 HTML"); err != nil {
@@ -333,8 +334,8 @@ func TestWebAndHTMLToolbarStarButtons(t *testing.T) {
 	webDocTab := a.filesFor(w).cur
 	webDocTab.web.url = "https://example.com/article"
 	webDocTab.web.title = "Example Article"
-	ttWeb := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.webView(c, w, webDocTab) })
+	ttWeb := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, webDocTab) })
 	}, 900, 500)
 	ttWeb.Frame()
 	if err := ttWeb.Click("星标"); err != nil {
@@ -356,8 +357,8 @@ func TestWebAndHTMLToolbarStarButtons(t *testing.T) {
 	fv := a.filesFor(w)
 	htmlTab := fv.cur
 	a.applyContent(htmlTab, files.Content{Kind: files.Text, Text: "<html><head><title>本地笔记</title></head></html>"}, nil)
-	ttHTML := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.docBar(c, w, fv, htmlTab) })
+	ttHTML := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.docBar(w, fv, htmlTab) })
 	}, 900, 120)
 	ttHTML.Frame()
 	if err := ttHTML.Click("星标"); err != nil {

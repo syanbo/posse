@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -12,6 +13,7 @@ import (
 	"posse/internal/skills"
 )
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type skillFolder struct {
 	*files.Tree
 	open    bool
@@ -112,7 +114,7 @@ func (a *app) readSkillFolder(f *skillFolder, dir string) {
 }
 
 // skillFilesList 和项目共用文件行，根行也能单独折叠。
-func (a *app) skillFilesList(c *ui.Context, sk skills.Skill, compact bool) {
+func (a *app) skillFilesList(sk skills.Skill, compact bool) {
 	f := a.skills.tree.folder(sk.Dir)
 	var rows []files.Row
 	if f.open {
@@ -160,59 +162,61 @@ func (a *app) skillFilesList(c *ui.Context, sk skills.Skill, compact bool) {
 		}
 	}
 	n := 1 + len(rows)
-	ui.List(c.Key("skill-files-"+sk.Dir), &f.list, n, func(i int) {
+	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+	ui.List(&f.list, n, func(i int) {
 		r := rowAt(i)
 		expanded := r.Dir && f.open && f.Expanded(r.Path)
 		selected := a.skills.reader.path == r.Path && a.skills.reader.root == sk.Dir
-		if f.list.FocusWithin(c) && current >= 0 {
+		if f.list.FocusWithin() && current >= 0 {
 			selected = i == current
 		}
-		row := fileTreeRow(c, r, expanded, selected, nil)
+		row := fileTreeRow(r, expanded, selected, nil)
 		if r.Path == sk.Dir {
-			label := L(c).GitExpandPath(r.Name)
+			label := L().GitExpandPath(r.Name)
 			if f.open {
-				label = L(c).GitCollapsePath(r.Name)
+				label = L().GitCollapsePath(r.Name)
 			}
 			row.Label(label)
 		}
-		if row.Clicked() {
+		row.OnClick(func() {
 			activate(r)
-		}
+		})
 		if expanded {
 			if err := f.errors[r.Path]; err != nil {
-				usageNote(c, errtext.Text(err))
+				usageNote(errtext.Text(err))
 			} else if r.Path == sk.Dir && len(rows) == 0 {
-				label := L(c).CommonLoading()
+				label := L().CommonLoading()
 				if f.Loaded(sk.Dir) {
-					label = L(c).FilesEmptyFolder()
+					label = L().FilesEmptyFolder()
 				}
-				usageNote(c, label)
+				usageNote(label)
 			}
 		}
-	}).Grow(1).MinHeight(0).Focusable().FocusRing(false).Label(L(c).KeysFileTreeLabel())
+	}).Key("skill-files-"+sk.Dir).
+		Style(s.Grow(1), s.MinHeight(0)).Focusable().FocusRing(false).Label(L().KeysFileTreeLabel())
 	setCursor := func(path string) { f.cursor, f.reveal = path, true }
 	switch {
-	case f.list.Shortcut(c, 0, ui.KeyDown):
+	case f.list.Shortcut(0, ui.KeyDown):
 		setCursor(rowAt(min(current+1, n-1)).Path)
-	case f.list.Shortcut(c, 0, ui.KeyUp):
+	case f.list.Shortcut(0, ui.KeyUp):
 		setCursor(rowAt(max(current-1, 0)).Path)
 	case current < 0:
 		return
-	case f.list.Shortcut(c, 0, ui.KeyRight):
+	case f.list.Shortcut(0, ui.KeyRight):
 		r := rowAt(current)
 		if r.Dir && !(f.open && f.Expanded(r.Path)) {
 			toggleDir(r.Path, true)
 		} else if current+1 < n && rowAt(current+1).Depth > r.Depth {
 			setCursor(rowAt(current + 1).Path)
 		}
-	case f.list.Shortcut(c, 0, ui.KeyLeft):
+	case f.list.Shortcut(0, ui.KeyLeft):
 		r := rowAt(current)
 		if r.Dir && f.open && f.Expanded(r.Path) {
 			toggleDir(r.Path, false)
 		} else if r.Path != sk.Dir {
 			setCursor(filepath.Dir(r.Path))
 		}
-	case f.list.Shortcut(c, 0, ui.KeyEnter):
+	case f.list.Shortcut(0, ui.KeyEnter):
 		activate(rowAt(current))
 	}
 }

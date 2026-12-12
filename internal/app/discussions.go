@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -162,6 +163,8 @@ type discStatEntry struct {
 
 const discStatTTL = 5 * time.Second
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // discDetail 是打开的讨论在窗口里的样子：只有读进来的那几页消息。
 type discDetail struct {
 	key     string
@@ -910,13 +913,16 @@ func (a *app) discCounts() (questions, unread int) {
 
 // discContentBody 是机器人/讨论会话的全高双栏布局（与工作区 main + filesPanel 同构）：
 // 左列为顶栏 + 正文，右栏通顶与工作区文件栏共用一套 titleHeight 顶栏与右上角固定开关按钮。
-func (a *app) discContentBody(c *ui.Context, d *discDetail, discWS *workspace, roomKey string) {
-	b, m := &a.disc, L(c)
+func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) {
+	c := ui.Current()
+	b, m := &a.disc, L()
 	p := colors(c.Theme())
-	body := ui.Row(c.Key("disc-body-" + roomKey)).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Background(p.card).Clip()
+	// TODO(mygo 1.0): .Background(p.card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	body := ui.Row().Key("disc-body-"+roomKey).Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch), style.Background(p.card), style.Overflow(style.Clip))
 	w := body.LayoutBounds().W
 	if w <= 0 {
 		// 新挂载时尚无布局宽度，下一帧再按真实宽度决定消息区是否被右侧栏覆盖（避免首帧误标已读）。
+		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 		c.AnimationFrame()
 		return
 	}
@@ -928,8 +934,10 @@ func (a *app) discContentBody(c *ui.Context, d *discDetail, discWS *workspace, r
 	if panelOpen {
 		open = 1
 	}
+	// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.Spring) or animate the element's style with ui.Animate(…)
 	raw := body.AnimateTo("details", open, panelSlideAnim)
 	shown := panelSlideProgress(raw)
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	drag := ui.Local(body, "resize", func() rightPanelDrag { return rightPanelDrag{} })
 	resizable := panelOpen && shown >= 0.99 && !compact
 	if !resizable {
@@ -955,11 +963,12 @@ func (a *app) discContentBody(c *ui.Context, d *discDetail, discWS *workspace, r
 		}
 
 		// 左列：顶栏 + 正文（加载中或消息流/子 Tab）
-		ui.Column(c.Key("disc-main-col")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Clip().IgnoreInput(covered && panelOpen).Children(func() {
-			a.discTopBar(c, d, discWS, roomKey, rightReserve)
+		ui.Column().Key("disc-main-col").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).IgnoreInput(covered && panelOpen).Children(func() {
+			a.discTopBar(d, discWS, roomKey, rightReserve)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if d == nil {
-				ui.Column(c).Grow(1).Center().Children(func() {
-					ui.Text(c, m.CommonLoading()).FontSize(fsBody).TextColor(c.Theme().TextMuted)
+				ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Text(m.CommonLoading()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 				})
 				return
 			}
@@ -970,49 +979,60 @@ func (a *app) discContentBody(c *ui.Context, d *discDetail, discWS *workspace, r
 			a.syncDiscLiveWorkerTabs(d, st)
 			a.pruneDiscSubTabs(d.key, st)
 			subTab, hasSub := a.activeDiscSubTab(st)
-			ui.Row(c.Key("disc-main-area")).Grow(1).Shrink(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).IgnoreInput(covered && panelOpen).Children(func() {
+			ui.Row().Key("disc-main-area").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Align(style.Stretch)).IgnoreInput(covered && panelOpen).Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if hasSub {
 					// 切到终端或文件子 Tab 时立即作废未消费的回车发送标记，防止回到对话时延后误发
 					a.disc.enterSendKey = ""
 					a.disc.enterSendText = ""
-					ui.Column(c.Key("disc-sub-pane")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
-						a.discSubTabBody(c, d, subTab)
+					ui.Column().Key("disc-sub-pane").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+						a.discSubTabBody(d, subTab)
 					})
 				} else {
-					ui.Column(c.Key("disc-thread")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
-						a.discDetailView(c, d, !covered)
+					ui.Column().Key("disc-thread").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+						a.discDetailView(d, !covered)
 					})
 				}
 			})
 		})
 
 		// 右侧栏：与工作区文件栏一致的全高停靠抽屉（顶栏同高 + 统一图标页签）
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if hasPanel {
 			if compact {
-				outer := ui.Box(c.Key("disc-details-pane")).Absolute().Top(0).Bottom(0).Right(-(1 - shown) * width).Width(width).Clip().IgnoreInput(!panelOpen)
+				// TODO(mygo 1.0): .Right(-(1 - shown) * width) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Right(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Width(width) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				outer := ui.Box().Key("disc-details-pane").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(-(1-shown)*width), style.Width(width), style.Overflow(style.Clip)).IgnoreInput(!panelOpen)
 				if shown < 1 {
+					// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+					// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
 					outer.BorderWidth(0, 0, 0, hairline).BorderColor(p.line)
 				}
 				outer.Children(func() {
-					a.discRightSidebar(c, d, discWS, width, shown, true)
+					a.discRightSidebar(d, discWS, width, shown, true)
 				})
 			} else {
-				ui.Box(c.Key("disc-details-pane")).Width(slotW).Shrink(0).Clip().IgnoreInput(!panelOpen).Children(func() {
-					inner := ui.Box(c).Absolute().Top(0).Bottom(0).Left(0).Width(width).BorderWidth(0, 0, 0, hairline).BorderColor(p.line)
+				// TODO(mygo 1.0): .Width(slotW) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Key("disc-details-pane").Style(style.Width(slotW), style.NoShrink(true), style.Overflow(style.Clip)).IgnoreInput(!panelOpen).Children(func() {
+					// TODO(mygo 1.0): .Width(width) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					inner := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Width(width), style.BorderColor(p.line), style.BorderWidth(0, 0, 0, hairline))
 					inner.Children(func() {
-						a.discRightSidebar(c, d, discWS, width, shown, false)
+						a.discRightSidebar(d, discWS, width, shown, false)
 					})
 				})
 				if resizable {
-					a.rightPanelGrip(c.Key("disc-panel-grip"), drag, width, maxWidth, &a.state.DiscPanelWidth)
+					// TODO(mygo 1.0): rightPanelGrip no longer takes a context: give the key to the element it makes with .Key
+					a.rightPanelGrip(drag, width, maxWidth, &a.state.DiscPanelWidth)
 				}
 			}
 		}
 
 		// 右侧栏开关始终固定在右上角（样式、高度与位置和工作区 filesPanelButton 严格一致）
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d != nil {
-			ui.Row(c).Absolute().Top(0).Right(iconBarPad()).Height(titleHeight(c)).Padding(0, 0, hairline, 0).AlignItems(ui.Center).Children(func() {
-				a.discPanelButton(c)
+			ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Right(iconBarPad()), style.Height(titleHeight()), style.Padding(0, 0, hairline, 0), style.Align(style.Center)).Children(func() {
+				a.discPanelButton()
 			})
 		}
 	})
@@ -1068,33 +1088,42 @@ func discPreview(m locales.Messages, msg discMessage, self string) string {
 
 // --- 详情
 
-func (a *app) discHeaderInfo(c *ui.Context, d *discDetail) {
-	t, m := c.Theme(), L(c)
+func (a *app) discHeaderInfo(d *discDetail) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	archived := d.info.Status == "archived"
-	info := ui.Row(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(pageGap)
+	info := ui.Row().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(pageGap))
 	// 操作按钮先占位，剩下的宽度不够时，把次要信息排到标题下方。
 	w := info.LayoutBounds().W
 	if w <= 0 {
+		// TODO(mygo 1.0): c.AnimationFrame is gone: an animated value (ui.NewAnimated, ui.Spring) or ui.OnFrame asks for frames while it moves; in a Draw, p.RepaintNext()
 		c.AnimationFrame()
 	}
 	stacked := w > 0 && w < discMinMessages()
 	titleSize := fsTitle
 	if stacked {
 		titleSize = fsBody
-		info.Column().AlignSelf(ui.Stretch).AlignItems(ui.Stretch).Justify(ui.Center).Gap(2)
+		// TODO(mygo 1.0): .Gap is an attribute now: put s.Gap(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Justify is an attribute now: put s.Justify(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .AlignItems is an attribute now: put s.Align(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .AlignSelf is an attribute now: put s.AlignSelf(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Column is an attribute now: put s.Direction(s.Vertical) in the element's Style, given a signal or a function of the state
+		info.Column().AlignSelf(style.Stretch).AlignItems(style.Stretch).Justify(style.Center).Gap(2)
 	}
 	info.Children(func() {
-		ui.Row(c).MinWidth(0).Shrink(1).Gap(8).Children(func() {
-			titleText(c, d.info.Title, titleSize).LineHeight(1).MaxLines(1).Shrink(1).MinWidth(0).Selectable().Tooltip(d.info.Title)
+		ui.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(8)).Children(func() {
+			titleText(d.info.Title, titleSize).Style(style.LineHeight(1), style.MaxLines(1), style.Shrink(1), style.MinWidth(0)).Selectable().Tooltip(d.info.Title)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if archived && stacked {
-				ui.Icon(c, iconArchive).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0).Label(m.DiscArchivedBadge()).Tooltip(m.DiscArchivedBadge())
+				ui.Icon(iconArchive).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true)).Label(m.DiscArchivedBadge()).Tooltip(m.DiscArchivedBadge())
 			} else if archived {
-				ui.Text(c, m.DiscArchivedBadge()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).
-					Padding(2, 6).Radius(rSmall).Background(colors(t).fill).Shrink(0)
+				// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.DiscArchivedBadge()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Padding(2, 6), style.Radius(rSmall), style.Background(colors(t).fill), style.NoShrink(true))
 			}
 		})
 		count := m.DiscMemberCount(len(activeMembers(d)))
 		projectName := a.projectTitle(m, project{ID: d.info.ProjectID, Name: d.info.ProjectName})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if stacked && w < discHeaderMetaMin() {
 			tip := []string{count}
 			if d.hostRole() {
@@ -1111,53 +1140,57 @@ func (a *app) discHeaderInfo(c *ui.Context, d *discDetail) {
 					tip = append(tip, m.CollabSharedBadge())
 				}
 			}
-			ui.Text(c, count).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).LineHeight(1).MaxLines(1).Tooltip(strings.Join(tip, "\n"))
+			ui.Text(count).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.LineHeight(1), style.MaxLines(1)).Tooltip(strings.Join(tip, "\n"))
 			return
 		}
-		details := ui.Row(c).MinWidth(0).Gap(12).Shrink(0).ClipX()
+		details := ui.Row().Style(style.MinWidth(0), style.Gap(12), style.NoShrink(true), style.Overflow(style.ClipX))
 		if !stacked {
+			// TODO(mygo 1.0): .MaxWidthPercent is an attribute now: put s.MaxWidth(…) in the element's Style, given a signal or a function of the state
 			details.MaxWidthPercent(50)
 		}
 		details.Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if d.hostRole() {
 				wsLabel := projectName
 				if d.info.BotID != "" {
 					wsLabel = cmp.Or(a.botChatWorkspaceDisplay(m, d.info), projectName)
 				}
-				ui.Row(c).MinWidth(0).Shrink(1).Gap(4).AlignItems(ui.Center).ClipX().Children(func() {
-					ui.Icon(c, iconFolder).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-					ui.Text(c, wsLabel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).
-						LineHeight(1).MaxLines(1).MinWidth(0).Shrink(1).Tooltip(cmp.Or(d.info.ProjectPath, wsLabel))
+				ui.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(4), style.Align(style.Center), style.Overflow(style.ClipX)).Children(func() {
+					ui.Icon(iconFolder).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+					ui.Text(wsLabel).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.LineHeight(1), style.MaxLines(1), style.MinWidth(0), style.Shrink(1)).Tooltip(cmp.Or(d.info.ProjectPath, wsLabel))
 				})
 			}
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Icon(c, iconPeople).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, count).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).LineHeight(1).MaxLines(1).Shrink(0)
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Icon(iconPeople).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+				ui.Text(count).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.LineHeight(1), style.MaxLines(1), style.NoShrink(true))
 			})
-			a.collabMeta(c, d)
+			a.collabMeta(d)
 		})
 	})
 }
 
-func (a *app) discPanelButton(c *ui.Context) {
-	m := L(c)
+func (a *app) discPanelButton() {
+	c := ui.Current()
+	m := L()
 	b := &a.disc
 	panelOpen := b.panel && !a.filesPanelOpen()
 	panelTip := m.DiscShowPanel()
 	if panelOpen {
 		panelTip = m.DiscHidePanel()
 	}
-	btn := iconButton(c.Key("disc-panel"), iconPanelRight, panelTip)
+	// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+	btn := iconButton(iconPanelRight, panelTip)
 	if panelOpen {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		btn.Background(colors(c.Theme()).tint)
 	}
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		a.setDiscPanel(!b.panel)
-	}
+	})
 }
 
-func (a *app) discHeaderActions(c *ui.Context, d *discDetail, rightReserve float32) {
-	m := L(c)
+func (a *app) discHeaderActions(d *discDetail, rightReserve float32) {
+	m := L()
 	b := &a.disc
 	host, archived := d.hostRole(), d.info.Status == "archived"
 	resetBotID := d.info.BotID
@@ -1168,13 +1201,15 @@ func (a *app) discHeaderActions(c *ui.Context, d *discDetail, rightReserve float
 		}
 	}
 	if host && !archived && d.info.BotID == "" && d.info.Lark {
-		if pressable(textButton(c.Key("disc-reset-chat"), m.BotsNewChat())).Clicked() {
+		// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+		pressable(textButton(m.BotsNewChat())).OnClick(func() {
 			a.resetBotDirectChat(resetBotID, d.key)
-		}
+		})
 	}
 	// 「更多」在左、右侧详情栏开关靠最右（与文件栏开关及 macOS Inspector 习惯一致）
-	more := pressable(iconButton(c.Key("disc-more"), iconMore, m.DiscMore()))
-	menuButton(c, more, func(pm *popMenu) {
+	// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+	more := pressable(iconButton(iconMore, m.DiscMore()))
+	menuButton(more, func(pm *popMenu) {
 		if manageBotID != "" && pm.Item(m.BotsManageMenu()).Icon(iconRole).Chosen() {
 			a.openRolesWindowToRole(manageBotID)
 		}
@@ -1235,7 +1270,7 @@ func (a *app) discHeaderActions(c *ui.Context, d *discDetail, rightReserve float
 		}
 	})
 	if rightReserve > 0 {
-		ui.Box(c).Width(rightReserve).Shrink(0)
+		ui.Box().Style(style.Width(rightReserve), style.NoShrink(true))
 	}
 }
 
@@ -1248,35 +1283,38 @@ func (a *app) setDiscPanel(open bool) {
 	}
 }
 
-func (a *app) discDetailView(c *ui.Context, d *discDetail, visible bool) {
-	t, m := c.Theme(), L(c)
-	col := ui.Column(c).Grow(1).MinHeight(0).Focusable()
+func (a *app) discDetailView(d *discDetail, visible bool) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	col := ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable()
 	consumeReadOnlyFocus := func() {
 		if a.disc.sel == d.key && a.disc.focusInput == d.key {
 			a.disc.focusInput = ""
+			// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 			col.Focus()
 		}
 	}
 	col.Children(func() {
-		ui.Column(c).Grow(1).MinHeight(0).Clip().Children(func() { a.discMessages(c, d, visible) })
+		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() { a.discMessages(d, visible) })
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.info.Status == "archived" {
 			consumeReadOnlyFocus()
-			hline(c)
-			ui.Row(c).Padding(cardPad).Gap(8).Children(func() {
-				ui.Text(c, m.DiscArchivedNote()).FontSize(fsBody).TextColor(t.TextMuted).Grow(1)
-				if pressable(textButton(c, m.CommonRestore())).Clicked() {
+			hline()
+			ui.Row().Style(style.Padding(cardPad), style.Gap(8)).Children(func() {
+				ui.Text(m.DiscArchivedNote()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+				pressable(textButton(m.CommonRestore())).OnClick(func() {
 					a.discArchive(d.key, false)
-				}
+				})
 			})
 			return
 		}
-		if a.collabBanner(c, d) {
+		if a.collabBanner(d) {
 			consumeReadOnlyFocus()
 			return
 		}
-		a.discPausedBanner(c, d)
-		a.discPipelineHandoffBar(c, d)
-		a.discComposer(c, d)
+		a.discPausedBanner(d)
+		a.discPipelineHandoffBar(d)
+		a.discComposer(d)
 	})
 }
 
@@ -1299,8 +1337,9 @@ func (a *app) wsLabel(id string) string {
 
 // discMessages 画消息列表：停在底部时跟着新消息走；往上翻着时不动，底部给一个新消息提示。
 // 使用 ui.List 虚拟列表只构建视口内（及相邻预取）的消息，避免长对话每次重绘全量搭建与排版。
-func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
-	t, m := c.Theme(), L(c)
+func (a *app) discMessages(d *discDetail, visible bool) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
 	isCurrent := b.d != nil && b.d.key == d.key
 	s := &d.scroll
@@ -1335,7 +1374,7 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 			a.markDiscRead(d.key, d.info.MsgSeq)
 		}
 	}
-	box := ui.Box(c).Grow(1).MinHeight(0)
+	box := ui.Box().Style(style.Grow(1), style.MinHeight(0))
 	if isCurrent {
 		b.view = box.Bounds()
 	}
@@ -1353,7 +1392,7 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 		if idx := d.msgIndex(b.reveal); idx >= 0 {
 			rowIdx := msgOffset + idx
 			if b.flash == b.reveal {
-				d.list.ScrollTo(rowIdx, ui.Center)
+				d.list.ScrollTo(rowIdx, style.Center)
 			} else {
 				d.list.ScrollIntoView(rowIdx)
 			}
@@ -1361,10 +1400,11 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 		}
 	}
 	box.Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if rowCount == 0 {
-			ui.Scroll(c).Fill().TrackScroll(s).Children(func() {
-				ui.Column(c).Padding(12, inset, 16, inset).Gap(16).Children(func() {
-					ui.Text(c, m.DiscNoMessagesHint()).Padding(0, discMessagePadX).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(s).Children(func() {
+				ui.Column().Style(style.Padding(12, inset, 16, inset), style.Gap(16)).Children(func() {
+					ui.Text(m.DiscNoMessagesHint()).Style(style.Padding(0, discMessagePadX), style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 				})
 			})
 		} else {
@@ -1378,14 +1418,16 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 				}
 				return "newer"
 			}
-			ui.List(c, &d.list, rowCount, func(i int) {
+			// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+			ui.List(&d.list, rowCount, func(i int) {
 				if d.more && i == 0 {
-					ui.Row(c.Key("older")).Justify(ui.Center).Children(func() {
+					ui.Row().Key("older").Style(style.Justify(style.Center)).Children(func() {
 						label := m.DiscLoadOlder()
 						if b.older {
 							label = m.CommonLoading()
 						}
-						if pressable(textButton(c, label)).Clicked() && !b.older {
+						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+						if pressable(textButton(label)).Clicked() && !b.older {
 							a.loadOlder(d.key)
 						}
 					})
@@ -1393,70 +1435,81 @@ func (a *app) discMessages(c *ui.Context, d *discDetail, visible bool) {
 				}
 				mi := i - msgOffset
 				if mi >= 0 && mi < len(d.msgs) {
-					a.discMessageRow(c, d, d.msgs[mi])
+					a.discMessageRow(d, d.msgs[mi])
 					return
 				}
-				ui.Row(c.Key("newer")).Justify(ui.Center).Children(func() {
+				ui.Row().Key("newer").Style(style.Justify(style.Center)).Children(func() {
 					label := m.DiscLoadNewer()
 					if b.older {
 						label = m.CommonLoading()
 					}
-					if pressable(textButton(c, label)).Clicked() && !b.older {
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if pressable(textButton(label)).Clicked() && !b.older {
 						a.loadNewer(d.key)
 					}
 				})
-			}).Fill().TrackScroll(s).Padding(12, inset, 16, inset).Gap(16)
+			}).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12, inset, 16, inset), style.Gap(16)).TrackScroll(s)
 			d.listReady = true
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.moreAfter {
 			// 看着更早的一段：新消息没接上来，给回到最新的入口
-			ui.Row(c).Absolute().Bottom(12).Left(0).Right(0).Justify(ui.Center).Children(func() {
-				pill := ui.Row(c.Key("latest-pill")).Gap(6).Padding(6, 12).Radius(full(28)).AlignItems(ui.Center).Role(ui.RoleButton)
-				bg := t.Accent
+			ui.Row().Style(style.Position(style.Absolute), style.Bottom(12), style.Left(0), style.Right(0), style.Justify(style.Center)).Children(func() {
+				pill := ui.Row().Key("latest-pill").Style(style.Gap(6), style.Padding(6, 12), style.Radius(full(28)), style.Align(style.Center)).Role(ui.RoleButton)
+				bg := style.Palette.Accent
+				// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if pill.Pressed() {
-					bg = t.AccentPressed
+					bg = style.Palette.AccentPressed
 				} else if pill.Hovered() {
-					bg = t.AccentHover
+					bg = style.Palette.AccentHover
 				}
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 				pill.Background(pill.AnimateColor("bg", bg, hover))
 				pressable(pill)
 				pill.Children(func() {
-					ui.Icon(c, iconArrowDown).FontSize(fsSmall).TextColor(t.AccentText)
-					ui.Text(c, m.DiscJumpLatest()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.AccentText)
+					ui.Icon(iconArrowDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.AccentText))
+					ui.Text(m.DiscJumpLatest()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.AccentText))
 				})
-				elevFloat(c, pill)
-				if pill.Clicked() {
+				elevFloat(pill)
+				pill.OnClick(func() {
 					a.jumpLatest()
-				}
+				})
 			})
 		} else if fresh := countAfter(d.msgs, d.seen); fresh > 0 && !atBottom {
-			ui.Row(c).Absolute().Bottom(12).Left(0).Right(0).Justify(ui.Center).Children(func() {
-				pill := ui.Row(c.Key("new-pill")).Gap(6).Padding(6, 12).Radius(full(28)).AlignItems(ui.Center).Role(ui.RoleButton)
-				bg := t.Accent
+			ui.Row().Style(style.Position(style.Absolute), style.Bottom(12), style.Left(0), style.Right(0), style.Justify(style.Center)).Children(func() {
+				pill := ui.Row().Key("new-pill").Style(style.Gap(6), style.Padding(6, 12), style.Radius(full(28)), style.Align(style.Center)).Role(ui.RoleButton)
+				bg := style.Palette.Accent
+				// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if pill.Pressed() {
-					bg = t.AccentPressed
+					bg = style.Palette.AccentPressed
 				} else if pill.Hovered() {
-					bg = t.AccentHover
+					bg = style.Palette.AccentHover
 				}
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				pill.Background(pill.AnimateColor("bg", bg, hover))
 				pressable(pill)
 				pill.Children(func() {
-					ui.Icon(c, iconArrowDown).FontSize(fsSmall).TextColor(t.AccentText)
-					ui.Text(c, m.DiscNewMessages(fresh)).FontSize(fsSmall).FontWeight(fwMedium).FontFeatures("tnum").TextColor(t.AccentText)
+					ui.Icon(iconArrowDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.AccentText))
+					ui.Text(m.DiscNewMessages(fresh)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.TextColor(style.Palette.AccentText))
 				})
-				elevFloat(c, pill)
-				if pill.Clicked() {
+				elevFloat(pill)
+				// TODO(mygo 1.0): this handler changes d.follow, s.Y, d.list.FollowEnd, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pill.OnClick(func() {
 					// 虚拟列表底部可能存在未测高的长消息，直接通过 list.ScrollToEnd 按末尾行锚点精确落底并恢复跟随。
 					d.follow, s.Y = true, math.MaxFloat32
 					d.list.FollowEnd = true
 					d.list.ScrollToEnd()
-				}
+				})
 			})
 		}
 	})
 	if b.flash != "" && time.Since(b.flashAt) > 2*time.Second {
 		b.flash = ""
 	} else if b.flash != "" {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(time.Second)
 	}
 }
@@ -1471,22 +1524,24 @@ func countAfter(msgs []discMessage, seq int64) int {
 	return n
 }
 
-func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
-	t, m := c.Theme(), L(c)
+func (a *app) discMessageRow(d *discDetail, msg discMessage) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
 	archived := !d.writable()
 	// 别人发的消息写他的名字；自己（或第一阶段房主本机）的写「你」
 	other := msg.AuthorName != "" && msg.AuthorID != "" && (d.collab == nil || msg.AuthorID != d.collab.Self)
 	// 自己发的话（发言、请求、回答）靠右、强调色淡底，和别人、Agent 的消息分开
 	own := !other && (msg.Kind == "user" || msg.Kind == "answer")
-	row := ui.Row(c.Key(msg.ID)).Gap(12).AlignItems(ui.Start).Padding(6, discMessagePadX).Radius(rControl)
+	row := ui.Row().Key(msg.ID).Style(style.Gap(12), style.Align(style.Start), style.Padding(6, discMessagePadX), style.Radius(rControl))
 	// 消息不铺底色（操作统一收在右键菜单，@ 你的靠「@你」标签），只有跳过去时高亮一下
 	if b.flash == msg.ID {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		row.Background(colors(t).mark)
 	}
 	row.Children(func() {
 		if own {
-			a.discOwnMessage(c, d, msg)
+			a.discOwnMessage(d, msg)
 			return
 		}
 		// 头像：绑定全局角色的成员显示角色圆形头像，其余成员显示 agent 图标，人是他的头像（没有画首字）；名字按身份取最新的
@@ -1498,31 +1553,34 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 			if mem := d.member(msg.AuthorMember); mem != nil {
 				roleID = mem.BotID
 			}
-			a.memberRoleAvatar(c, roleID, msg.AuthorAgent, tileMedium())
+			a.memberRoleAvatar(roleID, msg.AuthorAgent, tileMedium())
 		default:
 			if p := d.person(msg.AuthorID); p != nil {
 				author, avatar = cmp.Or(p.Name, author), p.Avatar
 			}
-			a.personAvatar(c, avatar, msg.AuthorID, author, tileMedium())
+			a.personAvatar(avatar, msg.AuthorID, author, tileMedium())
 		}
-		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6)).Children(func() {
 			// 行高固定为 compactBox()；悬停操作条采用绝对定位浮在右上角，出现与消失零高度变化。
-			ui.Row(c).Gap(8).AlignItems(ui.Center).MinHeight(compactBox()).Children(func() {
-				ui.Text(c, author).FontSize(fsBody).FontWeight(fwMedium).Shrink(0)
-				a.discMessageTags(c, d, msg, colors(t).tint)
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.MinHeight(compactBox())).Children(func() {
+				ui.Text(author).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+				a.discMessageTags(d, msg, colors(t).tint)
 			})
-			a.discMessageBody(c, d, msg, false)
+			a.discMessageBody(d, msg, false)
 			if msg.Kind == "reply" {
-				a.discReplyFooter(c, d, msg)
+				a.discReplyFooter(d, msg)
 			}
 			if msg.Kind == "question" {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if ans, ok := d.answerBody(msg.Question); ok {
 					// 已回答的问题原地轻态回显，保留原回答首字符（如 -O2 / #123 / *ptr），不剥除 Markdown 前缀符号。
 					ansText := firstNonEmptyLine(ans)
 					if ansText != "" {
-						ui.Row(c.Key("answered-"+msg.ID)).Gap(8).Padding(6, 12).Radius(rRow).Background(colors(t).wash).AlignItems(ui.Stretch).Children(func() {
-							ui.Box(c).Width(2).AlignSelf(ui.Stretch).Radius(full(2)).Background(colors(t).sage).Shrink(0)
-							ui.Text(c, m.DiscAnsweredInline(ansText)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.4).Grow(1).Shrink(1).MinWidth(0)
+						// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Row().Key("answered-"+msg.ID).Style(style.Gap(8), style.Padding(6, 12), style.Radius(rRow), style.Background(colors(t).wash), style.Align(style.Stretch)).Children(func() {
+							// TODO(mygo 1.0): .Background(colors(t).sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(style.Width(2), style.AlignSelf(style.Stretch), style.Radius(full(2)), style.Background(colors(t).sage), style.NoShrink(true))
+							ui.Text(m.DiscAnsweredInline(ansText)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						})
 					}
 				} else if !archived && d.execs[msg.Execution].State == "waiting" && d.mine(d.execs[msg.Execution].Owner) {
@@ -1533,27 +1591,34 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 						}
 						draft := b.multiDraft(msg.Question, len(msg.Choices))
 						changed := false
-						ui.Row(c).Gap(8).Padding(12).Radius(rCard).Background(colors(t).wash).AlignItems(ui.Stretch).Children(func() {
-							ui.Box(c).Width(3).AlignSelf(ui.Stretch).Radius(full(3)).Background(colors(t).honey).Shrink(0)
-							ui.Column(c).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-								ui.Column(c).Gap(6).Children(func() {
+						// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Row().Style(style.Gap(8), style.Padding(12), style.Radius(rCard), style.Background(colors(t).wash), style.Align(style.Stretch)).Children(func() {
+							// TODO(mygo 1.0): .Background(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(style.Width(3), style.AlignSelf(style.Stretch), style.Radius(full(3)), style.Background(colors(t).honey), style.NoShrink(true))
+							ui.Column().Style(style.Gap(8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+								ui.Column().Style(style.Gap(6)).Children(func() {
 									for i, choice := range msg.Choices {
 										on := draft.selected[i]
-										if ui.Checkbox(c.Key(fmt.Sprint("mchoice-", msg.ID, "-", i)), &on, choice).Disabled(b.sending).Changed() {
+										// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
+										// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+										if ui.Checkbox(&on, choice).Key(fmt.Sprint("mchoice-", msg.ID, "-", i)).Disabled(b.sending).Changed() {
 											draft.selected[i] = on
 											changed = true
 										}
 									}
 								})
 								prevNote := draft.note
-								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-									fieldInput(c.Key("mnote-"+msg.ID), &draft.note, m.DiscMultiNotePlaceholder()).Grow(1)
+								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+									// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+									fieldInput(&draft.note, m.DiscMultiNotePlaceholder()).Style(style.Grow(1))
 									if draft.note != prevNote {
 										changed = true
 									}
 									ans := store.FormatMultiAnswer(msg.Choices, draft.selected, draft.note)
 									ready := ans != "" && !b.sending
-									if pressable(accentButton(c.Key("msubmit-"+msg.ID), m.DiscSubmitAnswer()).Disabled(!ready)).Clicked() && ready {
+									// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+									// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+									if pressable(accentButton(m.DiscSubmitAnswer()).Disabled(!ready)).Clicked() && ready {
 										b.setMultiDraft(msg.Question, draft)
 										a.sendDiscAnswer(msg.Question, ans, false)
 									}
@@ -1567,48 +1632,59 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 						// 复刻飞书卡片 2.0 单选自适应：超过 3 项或较长时纵向全宽排布，短选项横向折行；末尾「回答…」保持次级态
 						stacked := len(msg.Choices) > 0 && discShouldStackChoices(msg.Choices)
 						renderCustom := func() {
-							custom := ui.ButtonBase(c.Key("answer-"+msg.ID)).Height(sz(24)).Padding(0, 8, 0, 6).Gap(4).Radius(rRow).AlignItems(ui.Center).Label(m.DiscAnswerEllipsis())
-							bg := ui.Transparent
+							custom := ui.ButtonBase().Key("answer-"+msg.ID).Style(style.Height(sz(24)), style.Padding(0, 8, 0, 6), style.Gap(4), style.Radius(rRow), style.Align(style.Center)).Label(m.DiscAnswerEllipsis())
+							bg := style.Transparent
+							// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 							if custom.Hovered() {
 								bg = colors(t).fill
 							}
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+							// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 							custom.Background(custom.AnimateColor("bg", bg, hover))
 							pressable(custom)
 							custom.Children(func() {
-								ui.Icon(c, iconPencil).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
-								ui.Text(c, m.DiscAnswerEllipsis()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).Margin(0, 0, 2*cjkLift, 0).SingleLine()
+								ui.Icon(iconPencil).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.NoShrink(true))
+								ui.Text(m.DiscAnswerEllipsis()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 							})
-							if custom.Clicked() {
+							// TODO(mygo 1.0): this handler changes b.answerQ, b.quote, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+							custom.OnClick(func() {
 								b.answerQ, b.quote = msg.Question, ""
 								b.clearRecipients()
-							}
+							})
 						}
-						ui.Row(c).Gap(8).Padding(8, 12).Radius(rCard).Background(colors(t).wash).AlignItems(ui.Stretch).Children(func() {
-							ui.Box(c).Width(3).AlignSelf(ui.Stretch).Radius(full(3)).Background(colors(t).honey).Shrink(0)
+						// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Row().Style(style.Gap(8), style.Padding(8, 12), style.Radius(rCard), style.Background(colors(t).wash), style.Align(style.Stretch)).Children(func() {
+							// TODO(mygo 1.0): .Background(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(style.Width(3), style.AlignSelf(style.Stretch), style.Radius(full(3)), style.Background(colors(t).honey), style.NoShrink(true))
 							if stacked {
-								ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+								ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 									for i, choice := range msg.Choices {
-										btn := ui.ButtonBase(c.Key(fmt.Sprint("choice-", msg.ID, "-", i))).MinHeight(sz(28)).Padding(4, 12).Radius(rRow).AlignItems(ui.Center).Label(choice)
+										btn := ui.ButtonBase().Key(fmt.Sprint("choice-", msg.ID, "-", i)).Style(style.MinHeight(sz(28)), style.Padding(4, 12), style.Radius(rRow), style.Align(style.Center)).Label(choice)
 										bg := colors(t).fill
+										// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 										if btn.Hovered() {
 											bg = colors(t).fillHi
 										}
+										// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 										btn.Background(btn.AnimateColor("bg", bg, hover))
 										pressable(btn)
 										btn.Children(func() {
-											ui.Text(c, choice).FontSize(fsSmall).FontWeight(fwMedium).LineHeight(1.4).Grow(1).Shrink(1).MinWidth(0)
+											ui.Text(choice).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 										})
+										// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 										if btn.Clicked() && !b.sending {
 											b.sending = true
 											a.sendDiscAnswer(msg.Question, choice, false)
 										}
 									}
-									ui.Row(c).AlignItems(ui.Center).Children(renderCustom)
+									ui.Row().Style(style.Align(style.Center)).Children(renderCustom)
 								})
 							} else {
-								ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+								ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 									for i, choice := range msg.Choices {
-										if pressable(compactButton(c.Key(fmt.Sprint("choice-", msg.ID, "-", i)), choice)).Clicked() && !b.sending {
+										// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
+										// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+										if pressable(compactButton(choice)).Clicked() && !b.sending {
 											b.sending = true
 											a.sendDiscAnswer(msg.Question, choice, false)
 										}
@@ -1622,24 +1698,25 @@ func (a *app) discMessageRow(c *ui.Context, d *discDetail, msg discMessage) {
 			}
 			// 请求下面跟它的执行状态：用户发的，和成员 @ 成员的
 			if msg.Kind == "user" || msg.Kind == "delegate" {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if xs := d.execsFor(msg.ID, msg.targetList()); len(xs) > 0 {
-					ui.Column(c).Gap(6).Children(func() {
+					ui.Column().Style(style.Gap(6)).Children(func() {
 						for _, x := range xs {
-							a.execCard(c, d, x, len(xs) > 1)
+							a.execCard(d, x, len(xs) > 1)
 						}
 					})
 				}
 			}
 		})
 	})
-	a.discMessageContextMenu(c, row, d, msg, archived)
+	a.discMessageContextMenu(row, d, msg, archived)
 }
 
 // discMessageContextMenu 为消息行及可选正文挂统一右键菜单（有选区时复制选区，否则复制整条正文），
 // 避免 Selectable() 内置菜单拦截正文右键导致找不到「引用 / 标为关键」。
-func (a *app) discMessageContextMenu(c *ui.Context, target ui.Element, d *discDetail, msg discMessage, archived bool) {
-	m := L(c)
-	contextMenu(c, target, func(pm *popMenu) {
+func (a *app) discMessageContextMenu(target ui.Element, d *discDetail, msg discMessage, archived bool) {
+	m := L()
+	contextMenu(target, func(pm *popMenu) {
 		if !archived && pm.Item(m.DiscQuote()).Icon(iconQuote).Chosen() {
 			a.quoteDiscMessage(d, msg)
 		}
@@ -1672,26 +1749,29 @@ func (a *app) discMessageContextMenu(c *ui.Context, target ui.Element, d *discDe
 }
 
 // discOwnMessage 是自己发的一条：靠右、最宽八成，用轻淡圆角气泡承载正文与引用，和成员回复自然分层。
-func (a *app) discOwnMessage(c *ui.Context, d *discDetail, msg discMessage) {
-	t, m := c.Theme(), L(c)
-	ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(6).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Start).Justify(ui.End).Children(func() {
-			ui.Column(c.Key("own-col-" + msg.ID)).Gap(4).AlignItems(ui.End).MaxWidthPercent(80).Shrink(1).MinWidth(0).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Justify(ui.End).MinHeight(compactBox()).Children(func() {
-					a.discMessageTags(c, d, msg, colors(t).tint)
+func (a *app) discOwnMessage(d *discDetail, msg discMessage) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Start), style.Justify(style.End)).Children(func() {
+			ui.Column().Key("own-col-"+msg.ID).Style(style.Gap(4), style.Align(style.End), style.MaxWidth(style.Percent(80)), style.Shrink(1), style.MinWidth(0)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Justify(style.End), style.MinHeight(compactBox())).Children(func() {
+					a.discMessageTags(d, msg, colors(t).tint)
 				})
-				ui.Column(c).Gap(6).Padding(8, 12).Radius(rCard).Background(colors(t).wash).AlignItems(ui.Stretch).MinWidth(0).Children(func() {
-					a.discMessageBody(c, d, msg, true)
+				// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Column().Style(style.Gap(6), style.Padding(8, 12), style.Radius(rCard), style.Background(colors(t).wash), style.Align(style.Stretch), style.MinWidth(0)).Children(func() {
+					a.discMessageBody(d, msg, true)
 				})
 			})
-			a.personAvatar(c, a.selfAvatar(), a.selfID(d), cmp.Or(a.selfName(d), m.DiscYou()), tileMedium())
+			a.personAvatar(a.selfAvatar(), a.selfID(d), cmp.Or(a.selfName(d), m.DiscYou()), tileMedium())
 		})
 		if msg.Kind == "user" {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if xs := d.execsFor(msg.ID, msg.targetList()); len(xs) > 0 {
-				ui.Row(c).Justify(ui.End).Padding(0, tileMedium()+8, 0, 0).Children(func() {
-					ui.Column(c).Gap(6).AlignItems(ui.End).MaxWidthPercent(80).Shrink(1).MinWidth(0).Children(func() {
+				ui.Row().Style(style.Justify(style.End), style.Padding(0, tileMedium()+8, 0, 0)).Children(func() {
+					ui.Column().Style(style.Gap(6), style.Align(style.End), style.MaxWidth(style.Percent(80)), style.Shrink(1), style.MinWidth(0)).Children(func() {
 						for _, x := range xs {
-							a.execCard(c, d, x, len(xs) > 1)
+							a.execCard(d, x, len(xs) > 1)
 						}
 					})
 				})
@@ -1702,52 +1782,57 @@ func (a *app) discOwnMessage(c *ui.Context, d *discDetail, msg discMessage) {
 
 // discMessageTags 是名字后面的一串小标：问题、失败、回答的说明，@ 的成员和人，关键标记，时间。
 // chip 是 @ 标签的底色：自己那条的淡底块上换一种，不然看不出来。
-func (a *app) discMessageTags(c *ui.Context, d *discDetail, msg discMessage, chip ui.Color) {
-	t, m := c.Theme(), L(c)
+func (a *app) discMessageTags(d *discDetail, msg discMessage, chip style.Color) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	switch {
 	case msg.Kind == "question":
 		x := d.execs[msg.Execution]
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if x.State == "waiting" && !answered(d, msg) {
-			pendingLabel(c)
+			pendingLabel()
 		} else {
-			ui.Text(c, m.DiscQuestionLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(m.DiscQuestionLabel()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		}
 	case msg.Kind == "reply" && msg.Outcome == "failed":
-		ui.Text(c, m.DiscReportedFailed()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Danger)
+		ui.Text(m.DiscReportedFailed()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Danger))
 	case msg.Kind == "answer":
-		ui.Text(c, m.DiscAnswerLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
+		ui.Text(m.DiscAnswerLabel()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 	}
 	targets := msg.targetList()
 	hideDirectTarget := d.info.BotID != "" && msg.Kind == "user" && len(targets) == 1
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !hideDirectTarget {
 		for _, tgt := range targets {
 			if tgt.Name == "" {
 				continue
 			}
-			ui.Text(c, "@"+tgt.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).
-				Padding(2, 6).Radius(rSmall).Background(chip).Shrink(0)
+			ui.Text("@"+tgt.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent), style.Padding(2, 6), style.Radius(rSmall), style.Background(chip), style.NoShrink(true))
 		}
 	}
 	if msg.MentionName != "" {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d.collab != nil && msg.Mention == d.collab.Self {
-			ui.Text(c, m.DiscAtYou()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.AccentText).
-				Padding(2, 6).Radius(rSmall).Background(t.Accent).Shrink(0)
+			ui.Text(m.DiscAtYou()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.AccentText), style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Palette.
+				Accent), style.NoShrink(true))
 		} else {
-			ui.Text(c, "@"+msg.MentionName).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).
-				Padding(2, 6).Radius(rSmall).Background(colors(t).fill).Shrink(0).Tooltip(m.CollabMentionNote())
+			// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text("@"+msg.MentionName).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Padding(2, 6), style.Radius(rSmall), style.Background(colors(t).fill), style.NoShrink(true)).Tooltip(m.CollabMentionNote())
 		}
 	}
 	if msg.KeyAt != nil {
-		ui.Icon(c, iconStar).FontSize(fsSmall).TextColor(colors(t).honey).Tooltip(m.DiscKeyMessage())
+		// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Icon(iconStar).Style(style.FontSize(fsSmall), style.TextColor(colors(t).honey)).Tooltip(m.DiscKeyMessage())
 	}
-	ui.Text(c, m.AppTime(msg.CreatedAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+	ui.Text(m.AppTime(msg.CreatedAt.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 }
 
 // discMessageBody 是一条消息的内容：引用、正文（回复按 Markdown）、报告文件、附件。
-func (a *app) discMessageBody(c *ui.Context, d *discDetail, msg discMessage, inBubble bool) {
+func (a *app) discMessageBody(d *discDetail, msg discMessage, inBubble bool) {
+	c := ui.Current()
 	t := c.Theme()
 	if msg.Quote != "" {
-		a.quoteBlock(c, d, msg.Quote, inBubble)
+		a.quoteBlock(d, msg.Quote, inBubble)
 	}
 	if strings.TrimSpace(msg.Body) != "" {
 		archived := !d.writable()
@@ -1757,33 +1842,36 @@ func (a *app) discMessageBody(c *ui.Context, d *discDetail, msg discMessage, inB
 				blocks = parseMarkdown(strings.TrimSpace(msg.Body))
 				d.md[msg.ID] = blocks
 			}
-			bodyEl := ui.Column(c.Key("body-md-" + msg.ID)).Selectable().Children(func() { mdView{size: a.mdSize()}.page(c, blocks) })
-			a.discMessageContextMenu(c, bodyEl, d, msg, archived)
+			bodyEl := ui.Column().Key("body-md-" + msg.ID).Selectable().Children(func() { mdView{size: a.mdSize()}.page(blocks) })
+			a.discMessageContextMenu(bodyEl, d, msg, archived)
 		} else {
-			bodyEl := ui.Text(c.Key("body-txt-"+msg.ID), msg.Body).FontSize(fsBody).LineHeight(1.55).Selectable()
-			a.discMessageContextMenu(c, bodyEl, d, msg, archived)
+			bodyEl := ui.Text(msg.Body).Key("body-txt-"+msg.ID).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Selectable()
+			a.discMessageContextMenu(bodyEl, d, msg, archived)
 		}
 	}
 	if msg.Report != "" {
-		ui.Row(c).Children(func() {
-			chip := ui.Row(c.Key("report-"+msg.ID)).Gap(6).Padding(4, 8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Tooltip(msg.Report)
+		ui.Row().Children(func() {
+			chip := ui.Row().Key("report-"+msg.ID).Style(style.Gap(6), style.Padding(4, 8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Tooltip(msg.Report)
 			bg := colors(t).wash
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if chip.Hovered() {
 				bg = colors(t).fill
 			}
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 			chip.Background(chip.AnimateColor("bg", bg, hover))
 			pressable(chip)
 			chip.Children(func() {
-				fileGlyph(c, msg.Report, fsSmall)
-				ui.Text(c, shortPath(msg.Report)).FontSize(fsSmall).Font(monoFont).TextColor(t.Accent).MaxLines(1).Shrink(1)
+				fileGlyph(msg.Report, fsSmall)
+				ui.Text(shortPath(msg.Report)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.Accent), style.MaxLines(1), style.Shrink(1))
 			})
-			if chip.Clicked() {
+			chip.OnClick(func() {
 				a.openDiscFile(msg.Report)
-			}
+			})
 		})
 	}
 	if len(msg.Attachments) > 0 {
-		a.attachmentChips(c, d, msg)
+		a.attachmentChips(d, msg)
 	}
 }
 
@@ -1793,8 +1881,9 @@ func answered(d *discDetail, q discMessage) bool {
 }
 
 // quoteBlock 是消息里引用的原文：作者和第一行，点了跳过去。nested 表示嵌在气泡/输入卡内，改用反色底与同心小圆角。
-func (a *app) quoteBlock(c *ui.Context, d *discDetail, id string, nested bool) {
-	t, m := c.Theme(), L(c)
+func (a *app) quoteBlock(d *discDetail, id string, nested bool) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	p := colors(t)
 	q := d.msg(id)
 	radius := float32(rRow)
@@ -1803,18 +1892,22 @@ func (a *app) quoteBlock(c *ui.Context, d *discDetail, id string, nested bool) {
 		radius = rSmall
 		baseBg, hoverBg = p.card, p.fill
 	}
-	box := ui.Row(c.Key("q-"+id)).Gap(8).Padding(6, 12).Radius(radius).Role(ui.RoleButton)
+	box := ui.Row().Key("q-"+id).Style(style.Gap(8), style.Padding(6, 12), style.Radius(radius)).Role(ui.RoleButton)
 	bg := baseBg
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if box.Hovered() {
 		bg = hoverBg
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	box.Background(box.AnimateColor("bg", bg, hover))
 	pressable(box)
 	box.Children(func() {
-		ui.Box(c).Width(2).AlignSelf(ui.Stretch).Radius(full(2)).Background(t.Accent).Shrink(0)
-		ui.Column(c).Gap(2).Shrink(1).MinWidth(0).Children(func() {
+		ui.Box().Style(style.Width(2), style.AlignSelf(style.Stretch), style.Radius(full(2)), style.Background(style.Palette.Accent), style.NoShrink(true))
+		ui.Column().Style(style.Gap(2), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if q == nil {
-				ui.Text(c, m.DiscQuotedEarlier()).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Text(m.DiscQuotedEarlier()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 				return
 			}
 			who := m.DiscYou()
@@ -1824,13 +1917,13 @@ func (a *app) quoteBlock(c *ui.Context, d *discDetail, id string, nested bool) {
 			case q.AuthorName != "" && q.AuthorID != "" && (d.collab == nil || q.AuthorID != d.collab.Self):
 				who = d.personName(q.AuthorID, q.AuthorName)
 			}
-			ui.Text(c, who).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-			ui.Text(c, firstLineText(q.Body)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.35)
+			ui.Text(who).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+			ui.Text(firstLineText(q.Body)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.LineHeight(1.35))
 		})
 	})
-	if box.Clicked() {
+	box.OnClick(func() {
 		a.discJump(d, id, 0)
-	}
+	})
 }
 
 // firstNonEmptyLine 返回首个非空行的去首尾空白文本，保留原字面符号（供已回答回显）。
@@ -1859,8 +1952,9 @@ func firstLineText(s string) string {
 }
 
 // attachmentChips 画附件：点了用系统默认程序打开；文件不在了写明不可用。
-func (a *app) attachmentChips(c *ui.Context, d *discDetail, msg discMessage) {
-	t, m := c.Theme(), L(c)
+func (a *app) attachmentChips(d *discDetail, msg discMessage) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	root := d.info.ProjectPath
 	for _, p := range a.projects {
 		if p.ID == d.info.ProjectID {
@@ -1884,44 +1978,48 @@ func (a *app) attachmentChips(c *ui.Context, d *discDetail, msg discMessage) {
 		files = append(files, it)
 	}
 	if len(pics) > 0 {
-		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Start).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Start)).Children(func() {
 			for _, p := range pics {
-				a.discImage(c, "img-"+msg.ID+"-"+p.att.ID, p.abs)
+				a.discImage("img-"+msg.ID+"-"+p.att.ID, p.abs)
 			}
 		})
 	}
 	if len(files) == 0 {
 		return
 	}
-	ui.Row(c).Gap(6).Wrap().Children(func() {
+	ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 		for _, f := range files {
 			att, abs, missing := f.att, f.abs, f.missing
-			chip := ui.Row(c.Key("att-"+att.ID)).Gap(6).Padding(4, 8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton)
+			chip := ui.Row().Key("att-"+att.ID).Style(style.Gap(6), style.Padding(4, 8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton)
 			bg := colors(t).fill
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if !missing && chip.Hovered() {
 				bg = colors(t).fillHi
 			}
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+			// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 			chip.Background(chip.AnimateColor("bg", bg, hover))
 			if !missing {
 				pressable(chip)
 			}
 			chip.Children(func() {
-				fileGlyph(c, att.Name, fsSmall)
-				color := t.Text
+				fileGlyph(att.Name, fsSmall)
+				color := style.Palette.Text
 				if missing {
-					color = t.TextMuted
+					color = style.Palette.TextMuted
 				}
-				ui.Text(c, att.Name).FontSize(fsSmall).TextColor(color).MaxLines(1)
+				ui.Text(att.Name).Style(style.FontSize(fsSmall), style.TextColor(color), style.MaxLines(1))
 				label := humanSize(att.Size)
 				if missing {
 					label = m.DiscAttachmentMissing()
 				}
-				ui.Text(c, label).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+				ui.Text(label).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 			})
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if chip.Clicked() && !missing {
 				mygo.Shell.OpenPath(abs)
 			}
-			contextMenu(c, chip, func(pm *popMenu) {
+			contextMenu(chip, func(pm *popMenu) {
 				if !missing && pm.Item(m.CommonRevealInFinder()).Icon(iconFolder).Chosen() {
 					mygo.Shell.ShowItemInFolder(abs)
 				}
@@ -1995,8 +2093,9 @@ func execReason(m locales.Messages, x discExec) string {
 	return errtext.Text(fmt.Errorf("%s", x.Reason))
 }
 
-func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool) {
-	t, m := c.Theme(), L(c)
+func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
 	text, glyph := execStatus(m, x)
 	member := d.member(x.Member)
@@ -2019,7 +2118,7 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 	// 不用你处理的（结束了的，别人电脑上正常进行的）收成一行小字，不画卡片；要处理的才是卡片
 	settled := x.State == "done" || x.State == "cancelled" || x.State == "stopped" || x.State == "merged"
 	if !lost && (accept == "" || accept == "accepted") && (settled || !mine && (x.State == "queued" || x.State == "claimed" || x.State == "starting" || x.State == "running")) {
-		a.execLine(c, d, x, name, text, glyph, mine, showMember)
+		a.execLine(d, x, name, text, glyph, mine, showMember)
 		return
 	}
 	var cached *discExecTrace
@@ -2028,7 +2127,7 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 	}
 	traceable := canShowTrace(x, mine, cached)
 	traceOpen := traceable && b.traceOpen[x.ID]
-	dur := execDurationText(c, x)
+	dur := execDurationText(x)
 	p := colors(t)
 	var pendingPerms []discPerm
 	if mine && d.writable() && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
@@ -2045,132 +2144,145 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 	case x.State == "starting" || x.State == "running":
 		railColor = p.sky
 	case x.State == "failed" || x.State == "interrupted" || x.State == "revoked":
-		railColor = t.Danger
+		railColor = style.Palette.Danger
 	}
 	modelLabel := discExecModelLabel(x)
-	box := ui.Row(c.Key("exec-"+x.ID)).Gap(8).Padding(8, 12).Radius(rCard).Background(cardBg).AlignItems(ui.Stretch)
+	// TODO(mygo 1.0): .Background(cardBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	box := ui.Row().Key("exec-"+x.ID).Style(style.Gap(8), style.Padding(8, 12), style.Radius(rCard), style.Background(cardBg), style.Align(style.Stretch))
 	box.Children(func() {
-		ui.Box(c).Width(3).AlignSelf(ui.Stretch).Radius(full(3)).Background(railColor).Shrink(0)
-		ui.Column(c).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+		// TODO(mygo 1.0): .Background(railColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Width(3), style.AlignSelf(style.Stretch), style.Radius(full(3)), style.Background(railColor), style.NoShrink(true))
+		ui.Column().Style(style.Gap(8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				if showMember {
 					roleID := ""
 					if member != nil {
 						roleID = member.BotID
 					}
-					a.memberRoleAvatar(c, roleID, x.Agent, fsSmall)
-					ui.Text(c, name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Text).Shrink(0)
+					a.memberRoleAvatar(roleID, x.Agent, fsSmall)
+					ui.Text(name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.NoShrink(true))
 				}
+				// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				switch glyph {
 				case "ended":
-					ui.Icon(c, iconHexOutline).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Icon(iconHexOutline).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 				case "failed":
-					ui.Icon(c, iconHexOutline).FontSize(fsSmall).TextColor(t.Danger)
+					ui.Icon(iconHexOutline).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 				default:
-					statusGlyph(c, glyph, fsSmall)
+					statusGlyph(glyph, fsSmall)
 				}
-				color := t.TextMuted
+				color := style.Palette.TextMuted
 				switch x.State {
 				case "starting", "running":
 					color = p.sky
 				case "waiting", "held", "blocked":
 					color = p.honey
 				case "failed", "interrupted", "revoked":
-					color = t.Danger
+					color = style.Palette.Danger
 				}
-				ui.Text(c, text).FontSize(fsSmall).FontWeight(fwMedium).TextColor(color).Shrink(0)
+				ui.Text(text).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(color), style.NoShrink(true))
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if dur != "" {
-					ui.Text(c, dur).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+					ui.Text(dur).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if modelLabel != "" {
-					ui.Text(c, modelLabel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).
-						Padding(2, 6).Radius(rSmall).Background(p.fill).SingleLine().Shrink(0)
+					// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(modelLabel).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.Padding(2, 6), style.Radius(rSmall), style.Background(p.fill), style.SingleLine(true), style.NoShrink(true))
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if mine && x.WorkspaceLabel != "" {
-					ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(t.TextMuted)
-					ui.Text(c, a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
+					ui.Icon(iconBranch).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					ui.Text(a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Shrink(1))
 				}
 				if x.RetryOf != "" {
-					ui.Text(c, m.DiscRetried()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+					ui.Text(m.DiscRetried()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 				}
 				if traceable {
-					a.discTraceToggle(c, x, traceOpen)
+					a.discTraceToggle(x, traceOpen)
 				}
 			})
 			if mine && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
 				if pr, ok := d.progress[x.ID]; ok {
-					a.discProgressLine(c, pr)
+					a.discProgressLine(pr)
 					if strings.TrimSpace(pr.Draft) != "" {
-						a.discLiveDraftBlock(c, x.ID, pr.Draft)
+						a.discLiveDraftBlock(x.ID, pr.Draft)
 					}
 				}
 			}
 			for _, perm := range pendingPerms {
-				a.discPermCard(c, perm)
+				a.discPermCard(perm)
 			}
 			if traceOpen {
-				a.discTracePanel(c, x)
+				a.discTracePanel(x)
 			}
 			if x.Reason != "" && x.State != "done" {
-				ui.Text(c, execReason(m, x)).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45).Selectable()
+				ui.Text(execReason(m, x)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45)).Selectable()
 			}
 			// 别人电脑上的执行：拥有者没连着时照实写，不判成完成或失败
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if lost {
-				ui.Text(c, m.CollabExecLost()).FontSize(fsSmall).TextColor(p.honey).LineHeight(1.45)
+				// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.CollabExecLost()).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.LineHeight(1.45))
 			}
 			if !d.writable() || !mine {
 				return
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if d.info.Mirror && accept == "" && (x.State == "claimed" || x.State == "starting" || x.State == "running" || x.State == "waiting") {
 				// 房主那边记着已领取，本机账本里却没有：核实副作用后放弃这一轮、重新发起
-				ui.Row(c).Gap(6).Children(func() {
-					if pressable(compactButton(c, m.CollabAbandonRetry())).Clicked() {
+				ui.Row().Style(style.Gap(6)).Children(func() {
+					pressable(compactButton(m.CollabAbandonRetry())).OnClick(func() {
 						q := a.discussionRequest()
 						a.confirm(m.CollabAbandonTitle(), m.CollabAbandonBody(), m.CommonRetry(), func() {
 							q.discCall("discussion.retry", map[string]any{"execution": x.ID, "abandon": true})
 						})
-					}
+					})
 				})
 				return
 			}
-			ui.Row(c).Gap(6).Wrap().Children(func() {
-				if d.alive(x) && pressable(compactButton(c, m.DiscOpenTerminal())).Clicked() {
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if d.alive(x) && pressable(compactButton(m.DiscOpenTerminal())).Clicked() {
 					a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
 				}
 				switch x.State {
 				case "queued", "blocked":
 					if x.State == "queued" && (!d.info.Mirror || accept == "accepted") && d.isFirstPendingForMember(x.Member, x.ID) {
 						if prev := d.activeExecForMember(x.Member, x.ID); prev != nil && prev.State != "starting" {
-							if pressable(compactAccentButton(c.Key("interrupt-prev-"+x.ID), m.DiscInterruptPrev())).Clicked() {
+							// TODO(mygo 1.0): compactAccentButton no longer takes a context: give the key to the element it makes with .Key
+							pressable(compactAccentButton(m.DiscInterruptPrev())).OnClick(func() {
 								go a.discussionRequest().discCall("discussion.interrupt_prev", map[string]any{"execution": x.ID, "prevExec": prev.ID})
-							}
+							})
 						}
 					}
-					if x.State == "blocked" && pressable(compactAccentButton(c, m.DiscRestartContinue())).Clicked() {
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if x.State == "blocked" && pressable(compactAccentButton(m.DiscRestartContinue())).Clicked() {
 						go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": x.Member})
 					}
-					if pressable(compactButton(c, m.CommonCancel())).Clicked() {
+					pressable(compactButton(m.CommonCancel())).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
-					}
+					})
 				case "held":
-					if pressable(compactAccentButton(c, m.DiscContinueAnyway())).Clicked() {
+					pressable(compactAccentButton(m.DiscContinueAnyway())).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.confirm", map[string]any{"execution": x.ID})
-					}
-					if pressable(compactButton(c, m.DiscIsolate())).Clicked() {
+					})
+					pressable(compactButton(m.DiscIsolate())).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.isolate", map[string]any{"execution": x.ID})
-					}
-					if pressable(compactButton(c, m.CommonCancel())).Clicked() {
+					})
+					pressable(compactButton(m.CommonCancel())).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
-					}
+					})
 				case "running", "waiting":
-					if pressable(compactButton(c, m.DiscStop())).Clicked() {
+					pressable(compactButton(m.DiscStop())).OnClick(func() {
 						q := a.discussionRequest()
 						a.confirm(m.DiscStopConfirm(name), m.DiscStopBody(), m.DiscStop(), func() {
 							q.discCall("discussion.stop", map[string]any{"execution": x.ID})
 						})
-					}
+					})
 				case "failed", "interrupted", "stopped", "cancelled":
-					if member != nil && member.RemovedAt == nil && !retried(d, x) && pressable(compactButton(c, m.CommonRetry())).Clicked() {
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if member != nil && member.RemovedAt == nil && !retried(d, x) && pressable(compactButton(m.CommonRetry())).Clicked() {
 						go a.discussionRequest().discCall("discussion.retry", map[string]any{"execution": x.ID})
 					}
 				}
@@ -2180,8 +2292,9 @@ func (a *app) execCard(c *ui.Context, d *discDetail, x discExec, showMember bool
 }
 
 // execLine 是收成一行的执行状态：状态、耗时，后面跟着能点的过程与打开终端（文字链接，不是按钮）。
-func (a *app) execLine(c *ui.Context, d *discDetail, x discExec, name, text, glyph string, mine, showMember bool) {
-	t, m := c.Theme(), L(c)
+func (a *app) execLine(d *discDetail, x discExec, name, text, glyph string, mine, showMember bool) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
 	var cached *discExecTrace
 	if tr, ok := b.traceData[x.ID]; ok {
@@ -2189,43 +2302,48 @@ func (a *app) execLine(c *ui.Context, d *discDetail, x discExec, name, text, gly
 	}
 	traceable := canShowTrace(x, mine, cached)
 	traceOpen := traceable && b.traceOpen[x.ID]
-	dur := execDurationText(c, x)
-	ui.Column(c.Key("exec-" + x.ID)).Gap(4).MinWidth(0).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+	dur := execDurationText(x)
+	ui.Column().Key("exec-"+x.ID).Style(style.Gap(4), style.MinWidth(0)).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			if showMember {
 				roleID := ""
 				if mem := d.member(x.Member); mem != nil {
 					roleID = mem.BotID
 				}
-				a.memberRoleAvatar(c, roleID, x.Agent, fsSmall)
-				ui.Text(c, name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Shrink(0)
+				a.memberRoleAvatar(roleID, x.Agent, fsSmall)
+				ui.Text(name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			}
 			if glyph == "ended" {
-				ui.Icon(c, iconHexOutline).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Icon(iconHexOutline).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			} else {
-				statusGlyph(c, glyph, fsSmall)
+				statusGlyph(glyph, fsSmall)
 			}
-			ui.Text(c, text).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if dur != "" {
-				ui.Text(c, dur).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+				ui.Text(dur).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			}
 			if traceable {
-				a.discTraceToggle(c, x, traceOpen)
+				a.discTraceToggle(x, traceOpen)
 			}
 			if !mine {
 				return
 			}
 			link := func(key, label string) bool {
-				l := ui.Row(c.Key(key+x.ID)).Padding(2, 6).Radius(rSmall).AlignItems(ui.Center).Role(ui.RoleButton).Label(label).Shrink(0)
-				bg := ui.Transparent
+				l := ui.Row().Key(key+x.ID).Style(style.Padding(2, 6), style.Radius(rSmall), style.Align(style.Center), style.NoShrink(true)).Role(ui.RoleButton).Label(label)
+				bg := style.Transparent
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if l.Hovered() {
 					bg = colors(t).wash
 				}
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 				l.Background(l.AnimateColor("bg", bg, hover))
 				pressable(l)
 				l.Children(func() {
-					ui.Text(c, label).FontSize(fsSmall).TextColor(t.Accent).SingleLine()
+					ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.SingleLine(true))
 				})
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 				return l.Clicked()
 			}
 			if d.alive(x) && link("open-", m.DiscOpenTerminal()) {
@@ -2233,7 +2351,7 @@ func (a *app) execLine(c *ui.Context, d *discDetail, x discExec, name, text, gly
 			}
 		})
 		if traceOpen {
-			a.discTracePanel(c, x)
+			a.discTracePanel(x)
 		}
 	})
 }
@@ -2245,8 +2363,10 @@ func retried(d *discDetail, x discExec) bool {
 }
 
 // discPausedBanner：成员的队列暂停了（worker 中断、启动失败、常驻进程重启）且还有排队的请求时，给「重新启动并继续」。
-func (a *app) discPausedBanner(c *ui.Context, d *discDetail) {
-	t, m := c.Theme(), L(c)
+func (a *app) discPausedBanner(d *discDetail) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for _, mem := range activeMembers(d) {
 		if mem.Paused == "" || !d.mine(mem.Owner) {
 			continue
@@ -2258,16 +2378,18 @@ func (a *app) discPausedBanner(c *ui.Context, d *discDetail) {
 			}
 		}
 		if mem.Paused == configConflict || mem.Paused == needsConfirm {
-			elevSheet(c, ui.Row(c.Key("paused-"+mem.ID))).Gap(8).Padding(8, cardPad).Background(soft(t, colors(t).honey)).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconHexAlert).FontSize(fsBody).TextColor(colors(t).honey)
+			// TODO(mygo 1.0): .Background(soft(t, colors(t).honey)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			elevSheet(ui.Row().Key("paused-"+mem.ID)).Style(style.Gap(8), style.Padding(8, cardPad), style.Background(soft(t, colors(t).honey)), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(iconHexAlert).Style(style.FontSize(fsBody), style.TextColor(colors(t).honey))
 				text := m.CollabConfigConflict(mem.Name)
 				if mem.Paused == needsConfirm {
 					text = m.CollabConfigConfirm(mem.Name)
 				}
-				ui.Text(c, text).FontSize(fsSmall).LineHeight(1.45).Grow(1).Shrink(1)
-				if pressable(accentButton(c, m.CollabReviewSettings())).Clicked() {
+				ui.Text(text).Style(style.FontSize(fsSmall), style.LineHeight(1.45), style.Grow(1), style.Shrink(1))
+				pressable(accentButton(m.CollabReviewSettings())).OnClick(func() {
 					a.openMemberForm(d, mem.ID)
-				}
+				})
 			})
 			continue
 		}
@@ -2275,34 +2397,39 @@ func (a *app) discPausedBanner(c *ui.Context, d *discDetail) {
 			continue
 		}
 		if mem.Paused == collabLostReason || mem.Paused == needsWorkspace {
-			elevSheet(c, ui.Row(c.Key("paused-"+mem.ID))).Gap(8).Padding(8, cardPad).Background(soft(t, colors(t).honey)).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconPause).FontSize(fsBody).TextColor(colors(t).honey)
+			// TODO(mygo 1.0): .Background(soft(t, colors(t).honey)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			elevSheet(ui.Row().Key("paused-"+mem.ID)).Style(style.Gap(8), style.Padding(8, cardPad), style.Background(soft(t, colors(t).honey)), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(iconPause).Style(style.FontSize(fsBody), style.TextColor(colors(t).honey))
 				if mem.Paused == needsWorkspace {
-					ui.Text(c, m.CollabChooseWorkspace(mem.Name)).FontSize(fsSmall).LineHeight(1.45).Grow(1).Shrink(1)
-					if pressable(accentButton(c, m.CollabChooseWorkspaceVerb())).Clicked() {
+					ui.Text(m.CollabChooseWorkspace(mem.Name)).Style(style.FontSize(fsSmall), style.LineHeight(1.45), style.Grow(1), style.Shrink(1))
+					pressable(accentButton(m.CollabChooseWorkspaceVerb())).OnClick(func() {
 						a.openMemberForm(d, mem.ID)
-					}
+					})
 					return
 				}
-				ui.Text(c, m.CollabPausedLost(mem.Name, queued)).FontSize(fsSmall).LineHeight(1.45).Grow(1).Shrink(1)
-				if pressable(accentButton(c, m.CollabResume())).Clicked() {
+				ui.Text(m.CollabPausedLost(mem.Name, queued)).Style(style.FontSize(fsSmall), style.LineHeight(1.45), style.Grow(1), style.Shrink(1))
+				pressable(accentButton(m.CollabResume())).OnClick(func() {
 					go a.discussionRequest().discCall("discussion.member.resume", map[string]any{"member": mem.ID})
-				}
+				})
 			})
 			continue
 		}
-		elevSheet(c, ui.Row(c.Key("paused-"+mem.ID))).Gap(8).Padding(8, cardPad).Background(soft(t, colors(t).honey)).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconPause).FontSize(fsBody).TextColor(colors(t).honey)
-			ui.Text(c, m.DiscPaused(mem.Name, queued)).FontSize(fsSmall).LineHeight(1.45).Grow(1).Shrink(1)
-			if pressable(accentButton(c, m.DiscRestartContinue())).Clicked() {
+		// TODO(mygo 1.0): .Background(soft(t, colors(t).honey)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		elevSheet(ui.Row().Key("paused-"+mem.ID)).Style(style.Gap(8), style.Padding(8, cardPad), style.Background(soft(t, colors(t).honey)), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(iconPause).Style(style.FontSize(fsBody), style.TextColor(colors(t).honey))
+			ui.Text(m.DiscPaused(mem.Name, queued)).Style(style.FontSize(fsSmall), style.LineHeight(1.45), style.Grow(1), style.Shrink(1))
+			pressable(accentButton(m.DiscRestartContinue())).OnClick(func() {
 				go a.discussionRequest().discCall("discussion.member.restart", map[string]any{"member": mem.ID})
-			}
+			})
 		})
 	}
 }
 
 // discPipelineHandoffBar 在流水线小队讨论的第 k 棒完成后展示一键交棒给下一棒成员的快捷条（人类点击按 DiscUser 发起，Depth=0）。
-func (a *app) discPipelineHandoffBar(c *ui.Context, d *discDetail) {
+func (a *app) discPipelineHandoffBar(d *discDetail) {
+	c := ui.Current()
 	if d.info.SquadMode != store.SquadModePipeline || len(d.info.PipelineOrder) < 2 || d.info.Mirror || !d.writable() {
 		return
 	}
@@ -2344,36 +2471,40 @@ func (a *app) discPipelineHandoffBar(c *ui.Context, d *discDetail) {
 			break
 		}
 	}
-	t, m := c.Theme(), L(c)
+	t, m := c.Theme(), L()
 	p := colors(t)
-	ui.Box(c).Padding(4, discContentInset, 0, discContentInset).Children(func() {
-		ui.Row(c.Key("disc-pipeline-handoff-"+lastDone.ID)).Padding(8, 12).Gap(8).Radius(rControl).Background(soft(t, p.sky)).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconArrowRight).FontSize(fsSmall).TextColor(p.sky).Shrink(0)
-			ui.Text(c, m.DiscPipelineHandoffStatus(idx+1, len(d.info.PipelineOrder), nextMem.Name)).
-				FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Text).Grow(1).Shrink(1).MinWidth(0)
+	ui.Box().Style(style.Padding(4, discContentInset, 0, discContentInset)).Children(func() {
+		// TODO(mygo 1.0): .Background(soft(t, p.sky)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Key("disc-pipeline-handoff-"+lastDone.ID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(soft(t, p.sky)), style.Align(style.Center)).Children(func() {
+			// TODO(mygo 1.0): .TextColor(p.sky) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(iconArrowRight).Style(style.FontSize(fsSmall), style.TextColor(p.sky), style.NoShrink(true))
+			ui.Text(m.DiscPipelineHandoffStatus(idx+1, len(d.info.PipelineOrder), nextMem.Name)).
+				Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			targetID := nextMem.ID
 			body := fmt.Sprintf("Continue pipeline step %d/%d based on %s's reply above.", idx+2, len(d.info.PipelineOrder), prevName)
 			clientID := "ui-handoff:" + lastDone.ID + ":" + targetID
-			if pressable(compactButton(c.Key("disc-pipeline-handoff-btn"), m.DiscPipelineHandoffAction(nextMem.Name))).Clicked() {
+			// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(compactButton(m.DiscPipelineHandoffAction(nextMem.Name))).OnClick(func() {
 				go a.discussionRequest().discCall("discussion.post", map[string]any{
 					"discussion": d.key,
 					"target":     targetID,
 					"body":       body,
 					"clientId":   clientID,
 				})
-			}
+			})
 		})
 	})
 }
 
 // discComposer 是输入区：接收者、引用、附件、正文，↩ 发送、⇧↩ 换行（兼容 ⌘↩）。回答问题时换成回答模式。
-func (a *app) discComposer(c *ui.Context, d *discDetail) {
-	t, m := c.Theme(), L(c)
+func (a *app) discComposer(d *discDetail) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
 	// 分屏并排展示多个群聊时，非焦点格只从各自独立的 b.drafts[d.key] 只读渲染，
 	// 严禁改写或绑定焦点格的 b.discDraft，点击后先切为活动群聊再进入编辑。
 	if b.sel != d.key {
-		a.discComposerInactive(c, d)
+		a.discComposerInactive(d)
 		return
 	}
 	// 打开群聊输入框时若尚未加载全局角色库，静默拉取一次供 @ 候选与接收者菜单使用
@@ -2414,28 +2545,35 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 			b.answerQ, question = "", nil
 		}
 	}
-	box := ui.Column(c).Padding(8, discContentInset, discContentInset, discContentInset)
+	box := ui.Column().Style(style.Padding(8, discContentInset, discContentInset, discContentInset))
 	sent := false
 	box.Children(func() {
-		card := ui.Column(c.Key("disc-composer-card")).Padding(8, 12).Gap(8)
+		card := ui.Column().Key("disc-composer-card").Style(style.Padding(8, 12), style.Gap(8))
 		var in ui.Element
 		card.Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if question != nil {
-				ui.Row(c).Gap(8).Padding(6, 8).Radius(rControl).Background(soft(t, colors(t).honey)).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconReply).FontSize(fsSmall).TextColor(colors(t).honey).Shrink(0)
-					ui.Text(c, m.DiscAnsweringTo(question.AuthorName)).FontSize(fsSmall).FontWeight(fwMedium).TextColor(colors(t).honey).Grow(1).Shrink(1).MinWidth(0)
-					if pressable(iconButtonSized(c.Key("cancel-answer"), iconClose, m.CommonCancel(), miniBox(), fsSmall)).Clicked() {
+				// TODO(mygo 1.0): .Background(soft(t, colors(t).honey)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Row().Style(style.Gap(8), style.Padding(6, 8), style.Radius(rControl), style.Background(soft(t, colors(t).honey)), style.Align(style.Center)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(iconReply).Style(style.FontSize(fsSmall), style.TextColor(colors(t).honey), style.NoShrink(true))
+					// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(m.DiscAnsweringTo(question.AuthorName)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(colors(t).honey), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					// TODO(mygo 1.0): this handler changes b.answerQ, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					pressable(iconButtonSized(iconClose, m.CommonCancel(), miniBox(), fsSmall)).OnClick(func() {
 						b.answerQ = ""
-					}
+					})
 				})
 			} else if b.quote != "" {
 				// 引用预览嵌入输入卡内，关闭按钮收在引用条内部右侧，避免悬空脱节
-				ui.Row(c).Gap(8).Padding(6, 6, 6, 12).Radius(rControl).Background(colors(t).card).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Width(2).AlignSelf(ui.Stretch).Radius(full(2)).Background(t.Accent).Shrink(0)
-					ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+				// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Row().Style(style.Gap(8), style.Padding(6, 6, 6, 12), style.Radius(rControl), style.Background(colors(t).card), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Width(2), style.AlignSelf(style.Stretch), style.Radius(full(2)), style.Background(style.Palette.Accent), style.NoShrink(true))
+					ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 						q := d.msg(b.quote)
 						if q == nil {
-							ui.Text(c, m.DiscQuotedEarlier()).FontSize(fsSmall).TextColor(t.TextMuted)
+							ui.Text(m.DiscQuotedEarlier()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 						} else {
 							who := m.DiscYou()
 							switch {
@@ -2444,25 +2582,30 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 							case q.AuthorName != "" && q.AuthorID != "" && (d.collab == nil || q.AuthorID != d.collab.Self):
 								who = d.personName(q.AuthorID, q.AuthorName)
 							}
-							ui.Text(c, who).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-							ui.Text(c, firstLineText(q.Body)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.35)
+							ui.Text(who).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+							ui.Text(firstLineText(q.Body)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.LineHeight(1.35))
 						}
 					})
-					if pressable(iconButtonSized(c.Key("cancel-quote"), iconClose, m.CommonCancel(), miniBox(), fsSmall)).Clicked() {
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					pressable(iconButtonSized(iconClose, m.CommonCancel(), miniBox(), fsSmall)).OnClick(func() {
 						a.clearDiscQuote()
-					}
+					})
 				})
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if question == nil && len(b.atts) > 0 {
-				ui.Row(c).Gap(6).Wrap().Children(func() {
+				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 					for i, p := range b.atts {
-						ui.Row(c.Key(fmt.Sprint("draft-att-", i))).Gap(4).Padding(2, 4, 2, 8).Radius(rRow).Background(colors(t).card).AlignItems(ui.Center).Children(func() {
-							fileGlyph(c, p, fsSmall)
-							ui.Text(c, filepath.Base(p)).FontSize(fsSmall).MaxLines(1)
-							if pressable(iconButtonSized(c.Key(fmt.Sprint("rm-att-", i)), iconClose, m.CommonRemove(), miniBox(), fsSmall)).Clicked() {
+						// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Row().Key(fmt.Sprint("draft-att-", i)).Style(style.Gap(4), style.Padding(2, 4, 2, 8), style.Radius(rRow), style.Background(colors(t).card), style.Align(style.Center)).Children(func() {
+							fileGlyph(p, fsSmall)
+							ui.Text(filepath.Base(p)).Style(style.FontSize(fsSmall), style.MaxLines(1))
+							// TODO(mygo 1.0): this handler changes b.atts, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+							// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+							pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).OnClick(func() {
 								removePasted(b.atts[i : i+1])
 								b.atts = slices.Delete(slices.Clone(b.atts), i, i+1)
-							}
+							})
 						})
 					}
 				})
@@ -2491,9 +2634,11 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 			} else if directBot != nil {
 				placeholder = m.DiscPlaceholderTo(directBot.Name)
 			}
-			in = ui.TextAreaBase(c.Key("disc-input"), &b.text).Placeholder(placeholder).Label(placeholder).Height(sz(56)).FontSize(fsBody)
+			// TODO(mygo 1.0): ui.TextAreaBase takes a signal in 1.0, not a pointer: keep b.text in a *ui.Signal and pass it
+			in = ui.TextAreaBase(&b.text).Placeholder(placeholder).Key("disc-input").Label(placeholder).Style(style.Height(sz(56)), style.FontSize(fsBody))
 			if b.focusInput == d.key {
 				b.focusInput = ""
+				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 				in.Focus()
 			}
 			sent = a.pressedIn(in, "sendMessage") && !in.Composing()
@@ -2508,6 +2653,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 			// 打 @ 弹出候选（回答问题时不弹）：光标前是 @ 加没打完的名字，没按 Esc 关掉过
 			if b.at.caretTo >= 0 && b.at.focus {
 				in.SetTextSelection(b.at.caretTo, b.at.caretTo)
+				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 				in.Focus()
 				b.at.caretTo, b.at.focus = -1, false
 			}
@@ -2563,7 +2709,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 				return false
 			})
 			if atPos >= 0 {
-				defer a.atPopup(c, d, box, cands, atPos, atQuery)
+				defer a.atPopup(d, box, cands, atPos, atQuery)
 			}
 			// 粘贴剪贴板里的图片（没有文字）：存成临时文件当附件
 			if question == nil {
@@ -2580,36 +2726,43 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 				})
 			}
 			// 底部统一工具栏：左侧附件与接收者芯片，右侧发送按钮
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					if question != nil {
 						return
 					}
-					if pressable(iconButtonSized(c.Key("attach"), iconPaperclip, m.DiscAttach(), compactBox(), smallIcon())).Clicked() {
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					pressable(iconButtonSized(iconPaperclip, m.DiscAttach(), compactBox(), smallIcon())).OnClick(func() {
 						a.pickAttachments(m)
-					}
+					})
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for _, tid := range b.targets {
 						if mem := d.member(tid); mem != nil {
-							ui.Row(c.Key("target-chip-"+tid)).Gap(4).MinHeight(compactBox()).Padding(2, 4, 2, 8).Shrink(1).MinWidth(0).Radius(rRow).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-								a.memberRoleAvatar(c, mem.BotID, mem.Agent, fsSmall)
-								ui.Text(c, "@"+mem.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine().Shrink(1).MinWidth(0).Tooltip(mem.Name)
-								if pressable(iconButtonSized(c.Key("rm-target-"+tid), iconClose, m.CommonRemove(), miniBox(), fsSmall)).Clicked() {
+							// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Row().Key("target-chip-"+tid).Style(style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 4, 2, 8), style.Shrink(1), style.MinWidth(0), style.Radius(rRow), style.Background(colors(t).tint), style.Align(style.Center)).Children(func() {
+								a.memberRoleAvatar(mem.BotID, mem.Agent, fsSmall)
+								ui.Text("@"+mem.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(mem.Name)
+								// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+								pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).OnClick(func() {
 									b.removeTarget(tid)
-								}
+								})
 							})
 							continue
 						}
 						if r := roleByID(tid); r != nil {
-							ui.Row(c.Key("target-chip-"+tid)).Gap(4).MinHeight(compactBox()).Padding(2, 4, 2, 8).Shrink(1).MinWidth(0).Radius(rRow).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-								a.roleAvatar(c, *r, fsSmall)
-								ui.Text(c, "@"+r.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine().Shrink(1).MinWidth(0).Tooltip(r.Name)
-								if pressable(iconButtonSized(c.Key("rm-target-"+tid), iconClose, m.CommonRemove(), miniBox(), fsSmall)).Clicked() {
+							// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Row().Key("target-chip-"+tid).Style(style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 4, 2, 8), style.Shrink(1), style.MinWidth(0), style.Radius(rRow), style.Background(colors(t).tint), style.Align(style.Center)).Children(func() {
+								a.roleAvatar(*r, fsSmall)
+								ui.Text("@"+r.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(r.Name)
+								// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+								pressable(iconButtonSized(iconClose, m.CommonRemove(), miniBox(), fsSmall)).OnClick(func() {
 									b.removeTarget(tid)
-								}
+								})
 							})
 						}
 					}
 					// 1:1 机器人直聊与单机器人飞书会话默认直达该机器人，隐藏多余的「所有人」切换菜单
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if !(directBot != nil && d.collab == nil && len(b.targets) == 0 && b.mention == "") {
 						var btn ui.Element
 						if len(b.targets) == 0 {
@@ -2618,30 +2771,35 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 								label = m.CollabMentionLabel(p.Name)
 							}
 							// 图标侧右内边距比左内边距少 2px，保持光学居中
-							btn = ui.Row(c.Key("target")).Gap(4).MinHeight(compactBox()).Padding(2, 6, 2, 8).Shrink(1).MinWidth(0).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton)
+							btn = ui.Row().Key("target").Style(style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 6, 2, 8), style.Shrink(1), style.MinWidth(0), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton)
 							btnBg := colors(t).card
+							// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 							if btn.Hovered() {
 								btnBg = colors(t).fillHi
 							}
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+							// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 							btn.Background(btn.AnimateColor("bg", btnBg, hover))
 							pressable(btn)
 							btn.Children(func() {
-								ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).SingleLine().Shrink(1).MinWidth(0)
-								ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+								ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+								ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 							})
 						} else {
-							btn = ui.Box(c.Key("target")).Size(compactBox(), compactBox()).Radius(rRow).Center().Shrink(0).Role(ui.RoleButton).Label(m.DiscAddTarget()).Tooltip(m.DiscAddTarget())
+							btn = ui.Box().Key("target").Style(style.Width(compactBox()), style.Height(compactBox()), style.Radius(rRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Role(ui.RoleButton).Label(m.DiscAddTarget()).Tooltip(m.DiscAddTarget())
 							btnBg := colors(t).card
+							// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 							if btn.Hovered() {
 								btnBg = colors(t).fillHi
 							}
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 							btn.Background(btn.AnimateColor("bg", btnBg, hover))
 							pressable(btn)
 							btn.Children(func() {
-								ui.Icon(c, iconPlus).FontSize(smallIcon()).TextColor(t.TextMuted)
+								ui.Icon(iconPlus).Style(style.FontSize(smallIcon()), style.TextColor(style.Palette.TextMuted))
 							})
 						}
-						menuButton(c, btn, func(pm *popMenu) {
+						menuButton(btn, func(pm *popMenu) {
 							if pm.Item(m.DiscEveryoneHint()).Checked(len(b.targets) == 0 && b.mention == "").Chosen() {
 								b.clearRecipients()
 							}
@@ -2655,7 +2813,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 								if !d.mine(mc.Owner) {
 									label = m.CollabOthersAgent(mc.Name, d.ownerName(mc.Owner))
 								}
-								it := pm.Item(label).Checked(b.hasTarget(mc.ID)).Lead(func() { a.memberRoleAvatar(c, mc.BotID, mc.Agent, smallIcon()) }).Disabled(!d.canUse(mc))
+								it := pm.Item(label).Checked(b.hasTarget(mc.ID)).Lead(func() { a.memberRoleAvatar(mc.BotID, mc.Agent, smallIcon()) }).Disabled(!d.canUse(mc))
 								if it.Chosen() {
 									b.toggleTarget(mc.ID, discMaxTargets)
 								}
@@ -2677,7 +2835,7 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 									for _, r := range unjoined {
 										rc := r
 										it := pm.Item("@" + rc.Name).Checked(b.hasTarget(rc.ID)).Lead(func() {
-											a.roleAvatar(c, rc, smallIcon())
+											a.roleAvatar(rc, smallIcon())
 										})
 										if it.Chosen() {
 											b.toggleTarget(rc.ID, discMaxTargets)
@@ -2719,13 +2877,14 @@ func (a *app) discComposer(c *ui.Context, d *discDetail) {
 					verb = m.TasksReplyButton()
 				}
 				empty := strings.TrimSpace(b.text) == "" && (len(b.atts) == 0 || question != nil)
-				btn := discSendButton(c, verb, a.withKey(verb, "sendMessage"), empty || b.sending)
+				btn := discSendButton(verb, a.withKey(verb, "sendMessage"), empty || b.sending)
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 				if !(empty || b.sending) && btn.Clicked() {
 					sent = true
 				}
 			})
 		})
-		discComposerSurface(c, card, in.Focused())
+		discComposerSurface(card, in.Focused())
 	})
 	if !sent || b.sending || strings.TrimSpace(b.text) == "" && (len(b.atts) == 0 || question != nil) {
 		return
@@ -2805,8 +2964,9 @@ func (a *app) openDiscRoleRecipientsModal(d *discDetail, members []discMember, m
 	})
 }
 
-func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
-	t, m := c.Theme(), L(c)
+func (a *app) discComposerInactive(d *discDetail) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	dr := a.disc.drafts[d.key]
 	a.ensureRolesLoaded()
 	globalRoles := a.availableGlobalRoles()
@@ -2819,56 +2979,61 @@ func (a *app) discComposerInactive(c *ui.Context, d *discDetail) {
 		return nil
 	}
 	directBot := singleDirectBotMember(d, activeMembers(d))
-	box := ui.Column(c.Key("disc-composer-inactive-"+d.key)).Padding(8, discContentInset, discContentInset, discContentInset).Role(ui.RoleButton)
+	box := ui.Column().Key("disc-composer-inactive-" + d.key).Style(style.Padding(8, discContentInset, discContentInset, discContentInset)).Role(ui.RoleButton)
 	box.Children(func() {
-		card := ui.Column(c).Padding(8, 12).Gap(8)
+		card := ui.Column().Style(style.Padding(8, 12), style.Gap(8))
 		card.Children(func() {
 			preview := dr.text
-			fg := t.Text
+			fg := style.Palette.Text
 			if strings.TrimSpace(preview) == "" {
 				if directBot != nil {
 					preview = m.DiscPlaceholderTo(directBot.Name)
 				} else {
 					preview = m.DiscPlaceholder()
 				}
-				fg = t.TextMuted
+				fg = style.Palette.TextMuted
 			}
-			ui.Box(c).Height(sz(56)).Children(func() {
-				ui.Text(c, preview).FontSize(fsBody).TextColor(fg).MaxLines(3)
+			ui.Box().Style(style.Height(sz(56))).Children(func() {
+				ui.Text(preview).Style(style.FontSize(fsBody), style.TextColor(fg), style.MaxLines(3))
 			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for _, tid := range dr.targets {
 						if mem := d.member(tid); mem != nil {
-							ui.Row(c.Key("inactive-target-"+tid)).Gap(4).MinHeight(compactBox()).Padding(2, 8).Radius(rRow).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-								a.memberRoleAvatar(c, mem.BotID, mem.Agent, fsSmall)
-								ui.Text(c, "@"+mem.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
+							// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Row().Key("inactive-target-"+tid).Style(style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 8), style.Radius(rRow), style.Background(colors(t).tint), style.Align(style.Center)).Children(func() {
+								a.memberRoleAvatar(mem.BotID, mem.Agent, fsSmall)
+								ui.Text("@"+mem.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent), style.SingleLine(true))
 							})
 						} else if r := roleByID(tid); r != nil {
-							ui.Row(c.Key("inactive-target-"+tid)).Gap(4).MinHeight(compactBox()).Padding(2, 8).Radius(rRow).Background(colors(t).tint).AlignItems(ui.Center).Children(func() {
-								a.roleAvatar(c, *r, fsSmall)
-								ui.Text(c, "@"+r.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Accent).SingleLine()
+							// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Row().Key("inactive-target-"+tid).Style(style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 8), style.Radius(rRow), style.Background(colors(t).tint), style.Align(style.Center)).Children(func() {
+								a.roleAvatar(*r, fsSmall)
+								ui.Text("@"+r.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent), style.SingleLine(true))
 							})
 						}
 					}
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if len(dr.targets) == 0 && !(directBot != nil && d.collab == nil && dr.mention == "") {
 						label := m.DiscEveryone()
 						if p := d.person(dr.mention); p != nil {
 							label = m.CollabMentionLabel(p.Name)
 						}
-						ui.Row(c).Gap(4).MinHeight(compactBox()).Padding(2, 8).Radius(rRow).Background(colors(t).card).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine()
+						// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Row().Style(style.Gap(4), style.MinHeight(compactBox()), style.Padding(2, 8), style.Radius(rRow), style.Background(colors(t).card), style.Align(style.Center)).Children(func() {
+							ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 						})
 					}
 				})
-				discSendButton(c, m.DiscSend(), a.withKey(m.DiscSend(), "sendMessage"), true)
+				discSendButton(m.DiscSend(), a.withKey(m.DiscSend(), "sendMessage"), true)
 			})
 		})
-		discComposerSurface(c, card, false)
+		discComposerSurface(card, false)
 	})
-	if box.Clicked() {
+	box.OnClick(func() {
 		a.openDiscTab(d.key)
-	}
+	})
 }
 
 // singleDirectBotMember 返回 1:1 机器人直聊或单机器人飞书会话中默认直达的活跃机器人成员；普通多人群聊返回 nil。
@@ -3061,6 +3226,7 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 				d.trim(true)
 			case "around":
 				d.msgs, d.more, d.moreAfter = v.Messages, v.More, v.MoreAfter
+				// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 				d.list, d.listReady = ui.ListState{}, false
 				d.trim(true)
 			}
@@ -3239,137 +3405,166 @@ func (q discussionRequest) askCleanAttachments(m locales.Messages, key string) {
 
 // --- 右边一栏：详情、成员、关键消息，或搜索结果
 
-func (a *app) discPanel(c *ui.Context, d *discDetail, compact bool) {
-	t, m := c.Theme(), L(c)
+func (a *app) discPanel(d *discDetail, compact bool) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
-	ui.Row(c).Padding(8, 12, 4, 12).Gap(8).Shrink(0).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() { a.discSearchField(c, d.key) })
-		if compact && iconButtonSized(c.Key("disc-panel-close"), iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
+	ui.Row().Style(style.Padding(8, 12, 4, 12), style.Gap(8), style.NoShrink(true)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() { a.discSearchField(d.key) })
+		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		if compact && iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
 			a.setDiscPanel(false)
 		}
 	})
 	if b.hits != nil {
-		a.discSearchResults(c, d, compact)
+		a.discSearchResults(d, compact)
 		return
 	}
 	archived := !d.writable()
 	members := activeMembers(d)
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Padding(12, 12, cardPad, 12).Gap(16).Children(func() {
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					cardTitle(c, m.DiscDetails()).Grow(1)
-					if !archived && d.hostRole() && pressable(iconButtonSized(c.Key("edit-disc"), iconPencil, m.DiscEditEllipsis(), compactBox(), smallIcon())).Clicked() {
+	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Padding(12, 12, cardPad, 12), style.Gap(16)).Children(func() {
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					cardTitle(m.DiscDetails()).Style(style.Grow(1))
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if !archived && d.hostRole() && pressable(iconButtonSized(iconPencil, m.DiscEditEllipsis(), compactBox(), smallIcon())).Clicked() {
 						b.edit = discEditForm{open: true, title: d.info.Title, desc: d.info.Description, ws: a.wsLabel(d.info.WorkspaceID)}
 					}
 				})
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if d.info.Description != "" {
-					ui.Text(c, d.info.Description).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Selectable()
+					ui.Text(d.info.Description).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5)).Selectable()
 				}
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, m.DiscCreatedAt(d.info.CreatedAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(m.DiscCreatedAt(d.info.CreatedAt.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if d.info.MsgSeq > 0 {
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Tooltip(m.HistoryMessageCount(int(d.info.MsgSeq))).Children(func() {
-							ui.Icon(c, iconDiscussion).FontSize(fsSmall).TextColor(colors(t).faint)
-							ui.Text(c, fmt.Sprint(d.info.MsgSeq)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
+						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Tooltip(m.HistoryMessageCount(int(d.info.MsgSeq))).Children(func() {
+							// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Icon(iconDiscussion).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
+							ui.Text(fmt.Sprint(d.info.MsgSeq)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 						})
 					}
 				})
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if d.info.Summary != "" {
-				hline(c)
+				hline()
 				if d.summarySrc != d.info.Summary {
 					d.summaryMD, d.summarySrc = parseMarkdown(d.info.Summary), d.info.Summary
 				}
-				ui.Column(c).Gap(8).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						cardTitle(c, m.DiscSummary()).Grow(1)
+				ui.Column().Style(style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						cardTitle(m.DiscSummary()).Style(style.Grow(1))
 						if d.info.SummaryBy != "" {
-							ui.Text(c, d.info.SummaryBy).FontSize(fsSmall).TextColor(colors(t).faint).SingleLine().Shrink(0)
+							// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text(d.info.SummaryBy).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint), style.SingleLine(true), style.NoShrink(true))
 						}
 					})
-					ui.Column(c).Padding(8, 12).Radius(rControl).Background(colors(t).wash).Selectable().Children(func() {
-						mdView{size: fsSmall}.page(c, d.summaryMD)
+					// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(colors(t).wash)).Selectable().Children(func() {
+						mdView{size: fsSmall}.page(d.summaryMD)
 					})
 				})
 			}
-			hline(c)
+			hline()
 			botOrLark := d.info.BotID != "" || d.info.Lark
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					cardTitle(c, m.DiscMembers())
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					cardTitle(m.DiscMembers())
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if len(members) > 0 {
-						ui.Text(c, fmt.Sprint(len(members))).FontSize(fsSmall).FontFeatures("tnum").TextColor(colors(t).faint)
+						// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(fmt.Sprint(len(members))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(colors(t).faint))
 					}
-					ui.Spacer(c)
-					if !archived && !botOrLark && pressable(iconButtonSized(c.Key("add-member"), iconPlus, m.DiscAddMemberEllipsis(), compactBox(), smallIcon())).Clicked() {
+					ui.Spacer()
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if !archived && !botOrLark && pressable(iconButtonSized(iconPlus, m.DiscAddMemberEllipsis(), compactBox(), smallIcon())).Clicked() {
 						a.openMemberForm(d, "")
 					}
 				})
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if len(members) == 0 {
-					ui.Text(c, m.DiscNoMembers()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5)
+					ui.Text(m.DiscNoMembers()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 				}
 				for _, mem := range members {
-					a.memberRow(c, d, mem)
+					a.memberRow(d, mem)
 				}
 			})
-			a.discBasicInfoSection(c, d, members, archived)
+			a.discBasicInfoSection(d, members, archived)
 			if (!botOrLark && d.hostRole()) || d.collab != nil {
-				hline(c)
-				a.collabSection(c, d)
+				hline()
+				a.collabSection(d)
 			}
 			if len(d.keyMsgs) == 0 {
 				return
 			}
-			hline(c)
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					cardTitle(c, m.DiscKeyMessages())
-					ui.Text(c, fmt.Sprint(len(d.keyMsgs))).FontSize(fsSmall).FontFeatures("tnum").TextColor(colors(t).faint)
+			hline()
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					cardTitle(m.DiscKeyMessages())
+					// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(fmt.Sprint(len(d.keyMsgs))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(colors(t).faint))
 				})
+				// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				for _, k := range d.keyMsgs {
-					row := ui.Row(c.Key("key-"+k.ID)).Gap(8).Padding(6, 8).Radius(rRow).AlignItems(ui.Start).Role(ui.RoleButton)
-					bg := ui.Transparent
+					row := ui.Row().Key("key-"+k.ID).Style(style.Gap(8), style.Padding(6, 8), style.Radius(rRow), style.Align(style.Start)).Role(ui.RoleButton)
+					bg := style.Transparent
+					// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 					if row.Hovered() {
 						bg = colors(t).wash
 					}
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+					// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 					row.Background(row.AnimateColor("bg", bg, hover))
 					row.Children(func() {
-						ui.Icon(c, iconStar).FontSize(fsSmall).TextColor(colors(t).honey).Margin(2, 0, 0, 0).Shrink(0)
-						ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Icon(iconStar).Style(style.FontSize(fsSmall), style.TextColor(colors(t).honey), style.Margin(2, 0, 0, 0), style.NoShrink(true))
+						ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 							who := m.DiscYou()
 							if k.AuthorName != "" && (d.collab == nil || k.AuthorID != d.collab.Self) {
 								who = d.personName(k.AuthorID, k.AuthorName)
 							}
-							ui.Text(c, who).FontSize(fsSmall).FontWeight(fwMedium)
-							ui.Text(c, firstLineText(k.Body)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.35)
+							ui.Text(who).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)))
+							ui.Text(firstLineText(k.Body)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.LineHeight(1.35))
 						})
 						canUnmark := d.collab == nil || d.hostRole() || k.KeyBy == "" || k.KeyBy == d.collab.Self
-						if !archived && canUnmark && pressable(iconButtonSized(c.Key("unkey-"+k.ID), iconClose, m.DiscUnmarkKey(), miniBox(), fsSmall)).Clicked() {
+						// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+						if !archived && canUnmark && pressable(iconButtonSized(iconClose, m.DiscUnmarkKey(), miniBox(), fsSmall)).Clicked() {
 							go a.discussionRequest().discCall("discussion.key", map[string]any{"message": k.ID, "on": false})
 						}
 					})
-					if row.Clicked() {
+					// TODO(mygo 1.0): this handler changes b.panel, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					row.OnClick(func() {
 						if compact {
 							b.panel = false
 						}
 						a.discJump(d, k.ID, k.Seq)
-					}
+					})
 				}
 			})
 		})
 	})
 }
 
-func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
-	t, m := c.Theme(), L(c)
+func (a *app) memberRow(d *discDetail, mem discMember) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	p := colors(t)
-	row := ui.Row(c.Key("mem-" + mem.ID)).Gap(8).Padding(8).Radius(rControl).AlignItems(ui.Start)
+	row := ui.Row().Key("mem-"+mem.ID).Style(style.Gap(8), style.Padding(8), style.Radius(rControl), style.Align(style.Start))
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	hovered := row.Hovered()
-	bg := ui.Transparent
+	bg := style.Transparent
 	if hovered {
 		bg = p.wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	row.Background(row.AnimateColor("bg", bg, hover))
 	memberMenu := func(pm *popMenu) {
 		if !d.mine(mem.Owner) {
@@ -3410,12 +3605,13 @@ func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
 	row.Children(func() {
 		// 与首行 MinHeight(miniBox()) 光学居中对齐
 		a.ensureRolesLoaded()
-		icon := a.memberRoleAvatar(c, mem.BotID, mem.Agent, iconSize)
+		icon := a.memberRoleAvatar(mem.BotID, mem.Agent, iconSize)
+		// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
 		icon.Margin(2, 0, 0, 0)
-		ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).MinHeight(miniBox()).Children(func() {
-				ui.Text(c, mem.Name).FontSize(fsBody).FontWeight(fwMedium).MaxLines(1).Shrink(1).MinWidth(0)
-				status, statusColor, glyph := "", t.TextMuted, ""
+		ui.Column().Style(style.Gap(4), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinHeight(miniBox())).Children(func() {
+				ui.Text(mem.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+				status, statusColor, glyph := "", style.Palette.TextMuted, ""
 				live, hasLive := d.live[mem.Worker]
 				switch {
 				case !d.mine(mem.Owner):
@@ -3438,62 +3634,72 @@ func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
 					statusColor = p.honey
 				}
 				if glyph == agent.StatusWorking || glyph == agent.StatusWaiting || glyph == agent.StatusStarting {
-					statusGlyph(c, glyph, fsSmall)
+					statusGlyph(glyph, fsSmall)
 				}
 				if status != "" {
-					ui.Text(c, status).FontSize(fsSmall).TextColor(statusColor).Shrink(0)
+					ui.Text(status).Style(style.FontSize(fsSmall), style.TextColor(statusColor), style.NoShrink(true))
 				}
-				ui.Spacer(c)
+				ui.Spacer()
 				// 悬停或更多菜单展开期间保持快捷 @ 与菜单锚点挂载，防止指针移入弹出菜单时菜单卸载
+				// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 				memMenuOpen := ui.Local(row, "mem-menu-open", func() bool { return false })
 				if (hovered || *memMenuOpen) && d.writable() {
-					if d.canUse(mem) && pressable(iconButtonSized(c.Key("mem-at-"+mem.ID), iconAt, m.DiscMention(), miniBox(), fsSmall)).Clicked() {
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if d.canUse(mem) && pressable(iconButtonSized(iconAt, m.DiscMention(), miniBox(), fsSmall)).Clicked() {
 						a.disc.addTarget(mem.ID, discMaxTargets)
 						a.disc.answerQ = ""
 					}
-					more := pressable(iconButtonSized(c.Key("mem-more-"+mem.ID), iconMore, m.DiscMore(), miniBox(), fsSmall))
-					menuButton(c, more, memberMenu)
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					more := pressable(iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall))
+					menuButton(more, memberMenu)
 					*memMenuOpen = menuStateOf(more).open
 				} else if *memMenuOpen {
 					*memMenuOpen = false
 				}
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if mem.Role != "" && !(d.info.BotID != "" && strings.TrimSpace(mem.Role) == strings.TrimSpace(d.info.Description)) {
-				ui.Text(c, mem.Role).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.4)
+				ui.Text(mem.Role).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.LineHeight(1.4))
 			}
 			// 1:1 机器人会话的工作区已在下方「基础」区提供可切换入口，成员行不再重复展示
 			model := strings.Join(slices.DeleteFunc([]string{mem.Model, mem.Effort}, func(s string) bool { return s == "" }), " · ")
 			showWS := d.info.BotID == ""
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if model != "" || !d.mine(mem.Owner) || (showWS && a.workspaceRecordLabel(m, mem.WorkspaceID, mem.WorkspaceLabel) != "") {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					if model != "" {
-						ui.Text(c, model).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).
-							Padding(2, 6).Radius(rSmall).Background(p.fill).MaxLines(1).Shrink(0)
+						// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(model).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.Padding(2, 6), style.Radius(rSmall), style.Background(p.fill), style.MaxLines(1), style.NoShrink(true))
 					}
 					if !d.mine(mem.Owner) {
-						ui.Text(c, m.CollabOwnedBy(d.ownerName(mem.Owner))).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
+						ui.Text(m.CollabOwnedBy(d.ownerName(mem.Owner))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Shrink(1))
 					} else if showWS {
 						if ws := a.workspaceRecordLabel(m, mem.WorkspaceID, mem.WorkspaceLabel); ws != "" {
-							ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-								ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
-								ui.Text(c, ws).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1).MinWidth(0)
+							ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
+								// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+								ui.Icon(iconBranch).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
+								ui.Text(ws).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
 							})
 						}
 					}
 				})
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s := accessSummary(m, d, mem); s != "" {
-				ui.Text(c, s).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.4)
+				ui.Text(s).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.LineHeight(1.4))
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if d.mine(mem.Owner) && mem.TaskID != "" && mem.WorkerConfig != 0 && mem.WorkerConfig != mem.ConfigVersion {
-				ui.Text(c, m.DiscConfigPending()).FontSize(fsSmall).TextColor(p.honey).LineHeight(1.45)
+				// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.DiscConfigPending()).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.LineHeight(1.45))
 			}
 		})
 	})
 	if !d.writable() {
 		return
 	}
-	contextMenu(c, row, memberMenu)
+	contextMenu(row, memberMenu)
 }
 
 // sessionStatusText 是成员 worker 的 agent 状态写成文字。
@@ -3511,11 +3717,12 @@ func sessionStatusText(m locales.Messages, status string) string {
 
 // discBasicInfoSection 在右侧「会话」详情栏底部补齐当前会话与机器人的结构化基础信息：
 // 引擎/模型、权限档位、关联工作项目（机器人会话支持原地点击切换）、飞书渠道、挂载技能与安全边界。
-func (a *app) discBasicInfoSection(c *ui.Context, d *discDetail, members []discMember, archived bool) {
+func (a *app) discBasicInfoSection(d *discDetail, members []discMember, archived bool) {
+	c := ui.Current()
 	if d.info.BotID == "" && !d.info.Lark {
 		return
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	botID := d.info.BotID
 	var primary *discMember
 	for i := range members {
@@ -3598,99 +3805,109 @@ func (a *app) discBasicInfoSection(c *ui.Context, d *discDetail, members []discM
 		return
 	}
 
-	hline(c)
-	ui.Column(c.Key("disc-basic-info")).Gap(12).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			cardTitle(c, m.BotsEditTabBase()).Grow(1)
-			if botID != "" && d.hostRole() && pressable(iconButtonSized(c.Key("disc-manage-bot"), iconSettings, m.BotsManageMenu(), compactBox(), smallIcon())).Clicked() {
+	hline()
+	ui.Column().Key("disc-basic-info").Style(style.Gap(12)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			cardTitle(m.BotsEditTabBase()).Style(style.Grow(1))
+			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			if botID != "" && d.hostRole() && pressable(iconButtonSized(iconSettings, m.BotsManageMenu(), compactBox(), smallIcon())).Clicked() {
 				a.openRolesWindowToRole(botID)
 			}
 		})
 
 		infoRow := func(label string, val func()) {
-			ui.Row(c).MinHeight(sz(24)).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, label).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(0)
-				ui.Spacer(c)
+			ui.Row().Style(style.MinHeight(sz(24)), style.Gap(12), style.Align(style.Center)).Children(func() {
+				ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
+				ui.Spacer()
 				val()
 			})
 		}
 
 		tagBlock := func(label string, items []string, mono bool) {
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Text(c, label).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-				ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 					const maxShown = 6
 					shown := min(len(items), maxShown)
 					for i := range shown {
-						tx := ui.Text(c, items[i]).FontSize(fsSmall).TextColor(t.Text).
-							Padding(2, 6).Radius(rSmall).Background(p.wash).SingleLine().Shrink(1).MinWidth(0).Tooltip(items[i])
+						// TODO(mygo 1.0): .Background(p.wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						tx := ui.Text(items[i]).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Padding(2, 6), style.Radius(rSmall), style.Background(p.wash), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(items[i])
 						if mono {
+							// TODO(mygo 1.0): .Font is an attribute now: put s.Font(…) in the element's Style, given a signal or a function of the state
 							tx.Font(monoFont)
 						}
 					}
 					if len(items) > maxShown {
-						ui.Text(c, fmt.Sprintf("+%d", len(items)-maxShown)).FontSize(fsSmall).FontFeatures("tnum").
-							TextColor(t.TextMuted).Padding(2, 6).Radius(rSmall).Background(p.wash).SingleLine()
+						// TODO(mygo 1.0): .Background(p.wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Textf("+%d", len(items)-maxShown).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.
+							TextMuted), style.Padding(2, 6), style.Radius(rSmall), style.Background(p.wash), style.SingleLine(true))
 					}
 				})
 			})
 		}
 
 		// 与上方「详情」「成员」保持同一平铺 Inspector 节奏，不再额外套深灰底框
-		ui.Column(c).Gap(8).Children(func() {
+		ui.Column().Style(style.Gap(8)).Children(func() {
 			if agentName != "" || modelName != "" {
 				infoRow(m.BotsAgentLabel(), func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
 						if agentName != "" {
-							agentTile(c, agentName, smallIcon())
+							agentTile(agentName, smallIcon())
 						}
 						parts := slices.DeleteFunc([]string{agentTitle(agentName), modelName, effortName}, func(s string) bool { return s == "" })
-						ui.Text(c, strings.Join(parts, " · ")).FontSize(fsSmall).TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
+						ui.Text(strings.Join(parts, " · ")).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 					})
 				})
 			}
 			if perm != "" {
 				infoRow(m.BotsPermLabel(), func() {
-					rolePermBadge(c, m, perm)
+					rolePermBadge(m, perm)
 				})
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if wsLabel != "" || canSwitchWS {
 				label := cmp.Or(wsLabel, m.BotsWorkspaceAutoOption())
 				infoRow(m.DiscProject(), func() {
 					if canSwitchWS {
-						btn := ui.Row(c.Key("disc-info-ws")).Padding(2, 6).Gap(4).Radius(rSmall).AlignItems(ui.Center).
-							Shrink(1).MinWidth(0).Role(ui.RoleButton).Label(label).Tooltip(m.BotsSwitchWorkspace()).Focusable()
-						bg := ui.Transparent
+						btn := ui.Row().Key("disc-info-ws").Style(style.Padding(2, 6), style.Gap(4), style.Radius(rSmall), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Role(ui.RoleButton).Label(label).Tooltip(m.BotsSwitchWorkspace()).Focusable()
+						bg := style.Transparent
+						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 						if btn.Hovered() {
 							bg = p.wash
 						}
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+						// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 						btn.Background(btn.AnimateColor("bg", bg, hover)).Children(func() {
-							ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
-							ui.Text(c, label).FontSize(fsSmall).Font(monoFont).TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
-							ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+							// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Icon(iconBranch).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
+							ui.Text(label).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+							// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
 						})
 						defWS := ""
 						if role != nil {
 							defWS = role.DefaultWorkspaceID
 						}
-						menuButton(c, btn, func(pm *popMenu) {
+						menuButton(btn, func(pm *popMenu) {
 							a.populateBotWorkspaceMenu(pm, m, d.info.WorkspaceID, defWS, false, func(wsID string) {
 								a.switchBotChatWorkspace(d.key, wsID)
 							})
 						})
 					} else {
-						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-							ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
-							ui.Text(c, label).FontSize(fsSmall).Font(monoFont).TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
+						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
+							// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Icon(iconBranch).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
+							ui.Text(label).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 						})
 					}
 				})
 			}
 			if larkLabel != "" {
 				infoRow(m.LarkTitle(), func() {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-						larkIcon(c, smallIcon()-2, larkLabel)
-						ui.Text(c, larkLabel).FontSize(fsSmall).TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
+					ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
+						larkIcon(smallIcon()-2, larkLabel)
+						ui.Text(larkLabel).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 					})
 				})
 			}
@@ -3710,11 +3927,14 @@ func (a *app) discBasicInfoSection(c *ui.Context, d *discDetail, members []discM
 	})
 }
 
-func (a *app) discSearchField(c *ui.Context, key string) {
-	b, m := &a.disc, L(c)
+func (a *app) discSearchField(key string) {
+	b, m := &a.disc, L()
 	var submit bool
-	in, _ := searchField(c.Key("disc-search-field"), &b.search, m.DiscSearchPlaceholder(), func() {
-		submit = iconButtonSized(c.Key("disc-search"), iconSearch, m.DiscSearch(), compactBox(), smallIcon()).Clicked()
+	// TODO(mygo 1.0): searchField no longer takes a context: give the key to the element it makes with .Key
+	in, _ := searchField(&b.search, m.DiscSearchPlaceholder(), func() {
+		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		submit = iconButtonSized(iconSearch, m.DiscSearch(), compactBox(), smallIcon()).Clicked()
 	})
 	if b.search != "" && in.Shortcut(0, ui.KeyEscape) {
 		b.search = ""
@@ -3742,37 +3962,44 @@ func (a *app) discSearchField(c *ui.Context, key string) {
 	}()
 }
 
-func (a *app) discSearchResults(c *ui.Context, d *discDetail, compact bool) {
-	b, t, m := &a.disc, c.Theme(), L(c)
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Padding(8).Gap(2).Children(func() {
+func (a *app) discSearchResults(d *discDetail, compact bool) {
+	c := ui.Current()
+	b, t, m := &a.disc, c.Theme(), L()
+	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Padding(8), style.Gap(2)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(b.hits) == 0 {
-				ui.Text(c, m.DiscNoMatches()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(8, 8)
+				ui.Text(m.DiscNoMatches()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(8, 8))
 			}
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, h := range b.hits {
-				row := ui.Column(c.Key("hit-"+h.ID)).Gap(2).Padding(6, 8).Radius(rRow).Role(ui.RoleButton)
-				bg := ui.Transparent
+				row := ui.Column().Key("hit-"+h.ID).Style(style.Gap(2), style.Padding(6, 8), style.Radius(rRow)).Role(ui.RoleButton)
+				bg := style.Transparent
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 				if row.Hovered() {
 					bg = colors(t).wash
 				}
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 				row.Background(row.AnimateColor("bg", bg, hover))
 				row.Children(func() {
 					who := m.DiscYou()
 					if h.AuthorName != "" {
 						who = d.personName(h.AuthorID, h.AuthorName)
 					}
-					ui.Row(c).Gap(6).Children(func() {
-						ui.Text(c, who).FontSize(fsSmall).FontWeight(fwMedium)
-						ui.Text(c, m.AppDateTime(h.CreatedAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+					ui.Row().Style(style.Gap(6)).Children(func() {
+						ui.Text(who).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)))
+						ui.Text(m.AppDateTime(h.CreatedAt.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 					})
-					ui.Text(c, snippet(h.Body, b.searchQ)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(3).LineHeight(1.4)
+					ui.Text(snippet(h.Body, b.searchQ)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(3), style.LineHeight(1.4))
 				})
-				if row.Clicked() {
+				// TODO(mygo 1.0): this handler changes b.panel, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				row.OnClick(func() {
 					if compact {
 						b.panel = false
 					}
 					a.discJump(d, h.ID, h.Seq)
-				}
+				})
 			}
 		})
 	})
@@ -3833,17 +4060,20 @@ func (a *app) projectByName(name string) *project {
 	return nil
 }
 
-func (a *app) newDiscussionDialog(c *ui.Context) {
-	t, m := c.Theme(), L(c)
+func (a *app) newDiscussionDialog() {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
-	ui.Modal(c, &b.newOpen, func() {
-		ui.Column(c).Width(460).Gap(12).Children(func() {
-			titleText(c, m.DiscNewTitle(), fsTitle)
-			fieldInput(c, &b.newTitle, m.DiscTitlePlaceholder()).AutoFocus()
-			fieldArea(c, &b.newDesc, m.DiscDescPlaceholder(), 72)
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Text(c, m.DiscProject()).FontSize(fsSmall).TextColor(t.TextMuted)
-				if a.projectSelect(c, &b.newProj) {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep b.newOpen in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&b.newOpen, func() {
+		ui.Column().Style(style.Width(460), style.Gap(12)).Children(func() {
+			titleText(m.DiscNewTitle(), fsTitle)
+			fieldInput(&b.newTitle, m.DiscTitlePlaceholder()).AutoFocus()
+			fieldArea(&b.newDesc, m.DiscDescPlaceholder(), 72)
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				ui.Text(m.DiscProject()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+				if a.projectSelect(&b.newProj) {
 					b.newWS = ""
 					b.newMode = 0
 				}
@@ -3853,32 +4083,35 @@ func (a *app) newDiscussionDialog(c *ui.Context) {
 			if !isGit {
 				b.newMode = 0
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if p != nil {
 				workspaces := a.byProject[p.ID]
 				if len(workspaces) > 0 && !slices.ContainsFunc(workspaces, func(w workspace) bool { return w.Label == b.newWS }) {
 					b.newWS = workspaces[0].Label
 				}
-				ui.Column(c).Gap(6).Children(func() {
-					ui.Text(c, m.DiscDefaultWorkspace()).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Column().Style(style.Gap(6)).Children(func() {
+					ui.Text(m.DiscDefaultWorkspace()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 					if isGit {
-						segmented(c, &b.newMode, m.DiscDefaultWorkspace(), m.DiscExistingWorkspace(), m.DiscNewWorktree())
+						segmented(&b.newMode, m.DiscDefaultWorkspace(), m.DiscExistingWorkspace(), m.DiscNewWorktree())
 					}
 					if isGit && b.newMode == 1 {
-						fieldInput(c, &b.newWorktree, m.TasksBranchPlaceholder())
-						ui.Text(c, m.DiscWorktreeNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+						fieldInput(&b.newWorktree, m.TasksBranchPlaceholder())
+						ui.Text(m.DiscWorktreeNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 					} else {
-						chooseWorkspaceTitle(c, &b.newWS, a.workspaceChoices(m, workspaces))
-						ui.Text(c, m.DiscDefaultWorkspaceNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+						chooseWorkspaceTitle(&b.newWS, a.workspaceChoices(m, workspaces))
+						ui.Text(m.DiscDefaultWorkspaceNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 					}
 				})
 			}
 			ready := strings.TrimSpace(b.newTitle) != "" && p != nil && (b.newMode == 0 || strings.TrimSpace(b.newWorktree) != "")
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
-				if pressable(textButton(c, m.CommonCancel())).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes b.newOpen, b.newBusy, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					b.newOpen = false
 					b.newBusy = false
-				}
-				if pressable(accentButton(c, m.DiscCreate()).Disabled(!ready || b.newBusy)).Clicked() && ready && !b.newBusy {
+				})
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if pressable(accentButton(m.DiscCreate()).Disabled(!ready || b.newBusy)).Clicked() && ready && !b.newBusy {
 					b.newBusy = true
 					clientID := b.newClient
 					params := map[string]any{"title": strings.TrimSpace(b.newTitle), "description": strings.TrimSpace(b.newDesc), "project": p.ID, "clientId": clientID}
@@ -3914,8 +4147,9 @@ func (a *app) newDiscussionDialog(c *ui.Context) {
 	})
 }
 
-func (a *app) editDiscussionDialog(c *ui.Context) {
-	t, m := c.Theme(), L(c)
+func (a *app) editDiscussionDialog() {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
 	f := &b.edit
 	if !f.open || b.d == nil {
@@ -3923,25 +4157,29 @@ func (a *app) editDiscussionDialog(c *ui.Context) {
 		return
 	}
 	d := b.d
-	ui.Modal(c, &f.open, func() {
-		ui.Column(c).Width(460).Gap(12).Children(func() {
-			titleText(c, m.DiscEditTitle(), fsTitle)
-			fieldInput(c, &f.title, m.DiscTitlePlaceholder()).AutoFocus()
-			fieldArea(c, &f.desc, m.DiscDescPlaceholder(), 72)
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Text(c, m.DiscDefaultWorkspace()).FontSize(fsSmall).TextColor(t.TextMuted)
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep f.open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&f.open, func() {
+		ui.Column().Style(style.Width(460), style.Gap(12)).Children(func() {
+			titleText(m.DiscEditTitle(), fsTitle)
+			fieldInput(&f.title, m.DiscTitlePlaceholder()).AutoFocus()
+			fieldArea(&f.desc, m.DiscDescPlaceholder(), 72)
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				ui.Text(m.DiscDefaultWorkspace()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 				wsList := a.byProject[d.info.ProjectID]
 				if d.info.BotID != "" && len(a.workspaces) > 0 {
 					wsList = a.workspaces
 				}
-				chooseWorkspaceTitle(c, &f.ws, a.workspaceChoices(m, wsList))
+				chooseWorkspaceTitle(&f.ws, a.workspaceChoices(m, wsList))
 			})
 			ready := strings.TrimSpace(f.title) != ""
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
-				if pressable(textButton(c, m.CommonCancel())).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes f.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					f.open = false
-				}
-				if pressable(accentButton(c, m.CommonSave()).Disabled(!ready)).Clicked() && ready {
+				})
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if pressable(accentButton(m.CommonSave()).Disabled(!ready)).Clicked() && ready {
 					f.open = false
 					params := map[string]any{"discussion": d.key, "title": strings.TrimSpace(f.title), "description": strings.TrimSpace(f.desc)}
 					if w := a.workspaceByLabel(f.ws); w != nil {
@@ -4016,8 +4254,9 @@ func memberDefaultName(d *discDetail, choices []string, i int) string {
 	return fmt.Sprintf("%s %d", base, n)
 }
 
-func (a *app) memberDialog(c *ui.Context) {
-	t, m := c.Theme(), L(c)
+func (a *app) memberDialog() {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
 	f := &b.form
 	if !f.open || b.d == nil {
@@ -4026,13 +4265,15 @@ func (a *app) memberDialog(c *ui.Context) {
 	}
 	d := b.d
 	editing := d.member(f.id)
-	ui.Modal(c, &f.open, func() {
-		ui.Column(c).Width(480).Gap(12).Children(func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep f.open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&f.open, func() {
+		ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
 			title := m.DiscAddMemberTitle()
 			if editing != nil {
 				title = m.DiscEditMemberTitle()
 			}
-			titleText(c, title, fsTitle)
+			titleText(title, fsTitle)
 			choices := a.discussionAgentChoices()
 			// 成员现在用的 agent 停用了或没检测到时也列出来：只改职责、名字时不悄悄换掉它
 			if editing != nil && editing.Agent != "" && !slices.Contains(choices, editing.Agent) {
@@ -4060,14 +4301,15 @@ func (a *app) memberDialog(c *ui.Context) {
 					f.ws = wsChoices[0].Label
 				}
 			}
-			ui.Column(c).Gap(12).Disabled(f.busy).Children(func() {
+			ui.Column().Style(style.Gap(12)).Disabled(f.busy).Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if editing == nil && a == a.windowOwner() {
 					a.ensureRolesLoaded()
 					choicesCopy := slices.Clone(choices)
 					wsChoicesCopy := slices.Clone(wsChoices)
-					ui.Column(c).Gap(6).Children(func() {
-						ui.Text(c, m.GroupChatRoleFromLibrary()).FontSize(fsSmall).TextColor(t.TextMuted)
-						roleEscaped := a.roleSelectButton(c, roleSelectOpts{
+					ui.Column().Style(style.Gap(6)).Children(func() {
+						ui.Text(m.GroupChatRoleFromLibrary()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						roleEscaped := a.roleSelectButton(roleSelectOpts{
 							key:       "member-role-tpl-picker",
 							curBotID:  f.roleID,
 							allowNone: true,
@@ -4115,10 +4357,11 @@ func (a *app) memberDialog(c *ui.Context) {
 						}
 					})
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if len(choices) == 0 {
-					ui.Text(c, m.TasksNoAgents()).FontSize(fsBody).TextColor(t.TextMuted)
+					ui.Text(m.TasksNoAgents()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 				} else {
-					pickerEscaped := a.agentModelPicker(c, agentModelPickerOpts{
+					pickerEscaped := a.agentModelPicker(agentModelPickerOpts{
 						key:       "disc-agent-model",
 						label:     m.DiscAgent(),
 						choices:   choices,
@@ -4142,23 +4385,25 @@ func (a *app) memberDialog(c *ui.Context) {
 						f.open = true
 					}
 				}
-				fieldInput(c, &f.name, m.DiscMemberNamePlaceholder()).AutoFocus()
-				fieldArea(c, &f.role, m.DiscRolePlaceholder(), 56)
+				fieldInput(&f.name, m.DiscMemberNamePlaceholder()).AutoFocus()
+				fieldArea(&f.role, m.DiscRolePlaceholder(), 56)
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if agentCanConfigureModel(f.agent) && !a.modelsSupported() {
-					ui.Row(c).Gap(8).Children(func() {
-						ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c, &f.model, m.DiscModelPlaceholder()) })
-						ui.Box(c).Grow(1).Basis(0).Children(func() { fieldInput(c, &f.effort, m.DiscEffortPlaceholder()) })
+					ui.Row().Style(style.Gap(8)).Children(func() {
+						ui.Box().Style(style.Grow(1), style.Basis(0)).Children(func() { fieldInput(&f.model, m.DiscModelPlaceholder()) })
+						ui.Box().Style(style.Grow(1), style.Basis(0)).Children(func() { fieldInput(&f.effort, m.DiscEffortPlaceholder()) })
 					})
 				}
-				ui.Column(c).Gap(6).Children(func() {
+				ui.Column().Style(style.Gap(6)).Children(func() {
 					if isGit {
-						segmented(c, &f.mode, m.DiscWorkDir(), m.DiscExistingWorkspace(), m.DiscNewWorktree())
+						segmented(&f.mode, m.DiscWorkDir(), m.DiscExistingWorkspace(), m.DiscNewWorktree())
 					}
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if isGit && f.mode == 1 {
-						fieldInput(c, &f.worktree, m.TasksBranchPlaceholder())
-						ui.Text(c, m.DiscWorktreeNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+						fieldInput(&f.worktree, m.TasksBranchPlaceholder())
+						ui.Text(m.DiscWorktreeNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 					} else {
-						chooseWorkspaceTitle(c, &f.ws, a.workspaceChoices(m, wsChoices))
+						chooseWorkspaceTitle(&f.ws, a.workspaceChoices(m, wsChoices))
 						note := m.DiscSharedDirNote()
 						switch {
 						case d.info.Mirror:
@@ -4166,30 +4411,34 @@ func (a *app) memberDialog(c *ui.Context) {
 						case !isGit:
 							note = m.DiscNoGitNote()
 						}
-						ui.Text(c, note).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+						ui.Text(note).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 					}
 				})
 				if d.collab != nil {
-					a.memberAccessField(c, d, f)
+					a.memberAccessField(d, f)
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if editing != nil && editing.TaskID != "" {
-					ui.Column(c).Gap(6).Children(func() {
-						ui.Checkbox(c.Key("apply-now"), &f.applyNow, m.DiscApplyNow())
-						ui.Text(c, m.DiscApplyNowNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+					ui.Column().Style(style.Gap(6)).Children(func() {
+						// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep f.applyNow in a *ui.Signal and pass it
+						ui.Checkbox(&f.applyNow, m.DiscApplyNow()).Key("apply-now")
+						ui.Text(m.DiscApplyNowNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 					})
 				}
 			})
 			ready := len(choices) > 0 && strings.TrimSpace(f.name) != "" && (f.mode == 0 || strings.TrimSpace(f.worktree) != "") &&
 				(f.access != 2 || f.accessValue() != "")
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
-				if pressable(textButton(c, m.CommonCancel())).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes f.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					f.open = false
-				}
+				})
 				verb := m.DiscAddMember()
 				if editing != nil {
 					verb = m.CommonSave()
 				}
-				if pressable(accentButton(c, verb).Disabled(!ready || f.busy)).Clicked() && ready && !f.busy {
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if pressable(accentButton(verb).Disabled(!ready || f.busy)).Clicked() && ready && !f.busy {
 					f.busy, f.sent = true, f.content()
 					modelName, effortName := strings.TrimSpace(f.model), strings.TrimSpace(f.effort)
 					if agentCanConfigureModel(f.agent) && a.modelsSupported() {

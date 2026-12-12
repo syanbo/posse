@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -89,8 +90,10 @@ func (a *app) closeTermFind(v *termView) {
 }
 
 // focusedFindingTerm 返回当前键盘焦点所在、且查找栏开着的终端视图（含 Tab 切到非焦点格的情况）。
-func (a *app) focusedFindingTerm(c *ui.Context) *termView {
+func (a *app) focusedFindingTerm() *termView {
+	c := ui.Current()
 	for i := range min(len(a.cols), maxColumns) {
+		// TODO(mygo 1.0): c.FocusWithin(h) is gone: el.FocusWithin() in a binding, on the ui.Element itself
 		if v := a.panes[i]; v != nil && v.find.open && c.FocusWithin(a.termAreaRef[i]) {
 			return v
 		}
@@ -99,28 +102,28 @@ func (a *app) focusedFindingTerm(c *ui.Context) *termView {
 }
 
 // termFinding 报告有终端的查找栏开着且键盘焦点在它的区域里（终端或查找栏），这时 ⌘G、⇧⌘G 归它。
-func (a *app) termFinding(c *ui.Context) bool {
-	return a.focusedFindingTerm(c) != nil
+func (a *app) termFinding() bool {
+	return a.focusedFindingTerm() != nil
 }
 
 // termFindKeys 在查找栏开着时处理跳转：⌘G 往上（更早的输出），⇧⌘G 往下。按键跟着编辑器的查找下一个、上一个。
 // 窗口的快捷键先于焦点拿到按键，焦点在终端里或输入框里都认。
-func (a *app) termFindKeys(c *ui.Context) {
-	v := a.focusedFindingTerm(c)
+func (a *app) termFindKeys() {
+	v := a.focusedFindingTerm()
 	if v == nil {
 		return
 	}
 	switch {
-	case a.pressed(c, "editor.findNext"):
+	case a.pressed("editor.findNext"):
 		v.term.SearchNext()
-	case a.pressed(c, "editor.findPrevious"):
+	case a.pressed("editor.findPrevious"):
 		v.term.SearchPrevious()
 	}
 }
 
 // termFindBar 画浮在终端右上角的查找栏（findBar）。
 // agent 终端多一个"在历史里搜"：Claude 重画时连回滚区一起清掉、Codex 在备用屏幕上，终端里只搜得到眼前这一屏。
-func (a *app) termFindBar(c *ui.Context, v *termView, cur *terminalInfo) {
+func (a *app) termFindBar(v *termView, cur *terminalInfo) {
 	f := &v.find
 	if !f.open {
 		return
@@ -141,8 +144,8 @@ func (a *app) termFindBar(c *ui.Context, v *termView, cur *terminalInfo) {
 	// 终端视图先搭，这一帧推进过的搜索在这里已经算进去了；输入框改了词之后要再取
 	st := v.term.SearchStatus()
 	agent := cur.Agent != ""
-	m := L(c)
-	a.findBar(c, findBarSpec{
+	m := L()
+	a.findBar(findBarSpec{
 		key: "term-find", label: m.TermFindLabel(), right: right,
 		query: &f.query, focus: &f.focus,
 		changed: func() { f.search(v); st = v.term.SearchStatus() },
@@ -165,7 +168,8 @@ func (a *app) termFindBar(c *ui.Context, v *termView, cur *terminalInfo) {
 			return fmt.Sprintf("%d/%d", st.Selected, st.Total)
 		},
 		extra: func() {
-			if agent && iconButtonSized(c, iconHistory, m.TermFindInHistory(), compactBox(), smallIcon()).Clicked() {
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			if agent && iconButtonSized(iconHistory, m.TermFindInHistory(), compactBox(), smallIcon()).Clicked() {
 				a.searchInHistory(f.query, cur.Agent)
 			}
 		},
@@ -174,12 +178,12 @@ func (a *app) termFindBar(c *ui.Context, v *termView, cur *terminalInfo) {
 			if !agent || f.query == "" || st.Total > 0 || st.Searching {
 				return
 			}
-			ui.Row(c).Padding(4, 8, 2, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, m.TermFindHistoryHint()).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Shrink(1)
-				ui.Spacer(c)
-				if pressable(textButton(c, m.TermFindInHistory())).Clicked() {
+			ui.Row().Style(s.Padding(4, 8, 2, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(m.TermFindHistoryHint()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Shrink(1))
+				ui.Spacer()
+				pressable(textButton(m.TermFindInHistory())).OnClick(func() {
 					a.searchInHistory(f.query, cur.Agent)
-				}
+				})
 			})
 		},
 	})

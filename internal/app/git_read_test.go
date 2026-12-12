@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"posse/internal/files"
@@ -275,7 +274,8 @@ func TestTargetGitWriteAndReadGuards(t *testing.T) {
 			if ran.Load() || g.busy != "" || len(g.queue) != 0 {
 				t.Fatal("remote Git closure executed")
 			}
-			a.autoFetch(nil, &a.workspaces[0], g.repo, &trackInfo{})
+			// TODO(mygo 1.0): autoFetch reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+			a.autoFetch(&a.workspaces[0], g.repo, &trackInfo{})
 			if len(a.fetchAt) != 0 {
 				t.Fatal("remote auto fetch changed state")
 			}
@@ -706,7 +706,7 @@ func TestTargetGitBranchWorktreeIgnoresLocalSymlink(t *testing.T) {
 	g.repo, g.real = alias, "/target/repository"
 	g.branches.list = []gitx.Branch{{Name: "target-main", Current: true}, {Name: "other", Worktree: localOther}}
 	a.branchPop = &branchPopup{ws: v.wsID, hl: -1}
-	tt := newTester(func(c *ui.Context) { a.branchPopupView(c, &a.workspaces[0]) }, 800, 600)
+	tt := newTester(func() { a.branchPopupView(&a.workspaces[0]) }, 800, 600)
 	g.branches.at = time.Now()
 	tt.Frame()
 	if !tt.HasText("worktree · " + filepath.Base(localOther)) {

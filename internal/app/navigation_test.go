@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -53,8 +54,8 @@ func TestChatSidebarArrowKeys(t *testing.T) {
 	a := previewApp(t)
 	a.chatDir = a.workspaces[0].Path
 	a.selected = a.workspaces[0].ID
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
 	}, 300, 760)
 	tt.Frame()
 	tt.Frame()
@@ -208,8 +209,8 @@ func TestChatPinnedAtTopAndIncludedInRunning(t *testing.T) {
 		}
 	}
 	a.selected = a.workspaces[0].ID
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
 	}, 300, 1200)
 	tt.Frame()
 	if !tt.HasText("Apps") {

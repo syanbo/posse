@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 // 定时任务对话框里点进另一个输入框，焦点框换色，对话框自己不动。
@@ -77,8 +77,8 @@ func TestDialogMoveResize(t *testing.T) {
 	// Bounds 含拖动的平移，右下角的把手在面板角上
 	for _, p := range []struct {
 		x, y float32
-		cur  ui.Cursor
-	}{{box.last.X + w0 - 4, box.last.Y + h0 - 4, ui.CursorResizeNWSE}, {box.last.X + w0 - 3, box.last.Y + h0/2, ui.CursorResizeEW}, {box.last.X + w0/2, box.last.Y + 3, ui.CursorResizeNS}} {
+		cur  s.CursorShape
+	}{{box.last.X + w0 - 4, box.last.Y + h0 - 4, s.CursorResizeNWSE}, {box.last.X + w0 - 3, box.last.Y + h0/2, s.CursorResizeEW}, {box.last.X + w0/2, box.last.Y + 3, s.CursorResizeNS}} {
 		tt.Move(p.x, p.y)
 		tt.Frame()
 		if tt.Cursor() != p.cur {

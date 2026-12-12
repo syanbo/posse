@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/mermaid/diagram"
@@ -38,7 +39,8 @@ const (
 var mermaidSource = map[string]bool{}
 
 // diagramOf 返回 src 画好的图，还没画好是 nil（这时开始画）。
-func diagramOf(c *ui.Context, src string) *diagram.Diagram {
+func diagramOf(src string) *diagram.Diagram {
+	c := ui.Current()
 	k := diagramKey{src, mermaidStyle(c.Theme())}
 	now := time.Now()
 	diagrams.Lock()
@@ -64,6 +66,7 @@ func diagramOf(c *ui.Context, src string) *diagram.Diagram {
 		}
 	}
 	diagrams.pending++
+	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
 	svc := c.Services()
 	go func() {
 		d := diagram.Render(k.src, k.st)
@@ -79,9 +82,11 @@ func diagramOf(c *ui.Context, src string) *diagram.Diagram {
 }
 
 // diagramView 把图按原始大小居中画出来，比栏宽就等比缩小。
-func diagramView(c *ui.Context, d *diagram.Diagram) {
+func diagramView(d *diagram.Diagram) {
 	w, h := d.Size()
-	ui.Column(c).AlignItems(ui.Center).Padding(8, 12, 12, 12).Children(func() {
-		ui.Box(c).WidthPercent(100).MaxWidth(w).AspectRatio(w / h).Draw(d.Draw).Label(L(c).MarkdownMermaidLabel()).Unselectable()
+	ui.Column().Style(s.Align(s.Center), s.Padding(8, 12, 12, 12)).Children(func() {
+		// TODO(mygo 1.0): .MaxWidth(w) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .AspectRatio(w / h) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.AspectRatio(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Width(s.Percent(100)), s.MaxWidth(w), s.AspectRatio(w/h)).Draw(d.Draw).Label(L().MarkdownMermaidLabel()).Unselectable()
 	})
 }

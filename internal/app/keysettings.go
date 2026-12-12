@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/locales"
@@ -20,19 +21,19 @@ type keyRecording struct {
 	hint  string // 按了不能用的键时的说明
 }
 
-func (a *app) keySettings(c *ui.Context) {
-	t := c.Theme()
+func (a *app) keySettings() {
 	q := strings.ToLower(strings.TrimSpace(a.keyQuery))
-	ui.Column(c).Gap(6).Children(func() {
-		clearableField(c.Key("keys-search"), &a.keyQuery, L(c).KeysSearch())
-		ui.Text(c, L(c).KeysNote()).
-			FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Padding(0, 6)
+	ui.Column().Style(s.Gap(6)).Children(func() {
+		// TODO(mygo 1.0): clearableField no longer takes a context: give the key to the element it makes with .Key
+		clearableField(&a.keyQuery, L().KeysSearch())
+		ui.Text(L().KeysNote()).
+			Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Padding(0, 6))
 	})
 	var groups []keyGroup
 	byGroup := map[keyGroup][]*keyAction{}
 	for i := range allKeyActions {
 		ka := &allKeyActions[i]
-		if q != "" && !keyMatches(L(c), a, ka, q) {
+		if q != "" && !keyMatches(L(), a, ka, q) {
 			continue
 		}
 		if byGroup[ka.group] == nil {
@@ -41,24 +42,25 @@ func (a *app) keySettings(c *ui.Context) {
 		byGroup[ka.group] = append(byGroup[ka.group], ka)
 	}
 	if len(groups) == 0 {
-		ui.Text(c, L(c).KeysEmpty()).FontSize(fsBody).TextColor(t.TextMuted).Padding(12, 0)
+		ui.Text(L().KeysEmpty()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.Padding(12, 0))
 	}
 	for _, g := range groups {
-		settingsSection(c, byGroup[g][0].groupLabel(L(c)), "", nil, func() {
-			ui.Column(c).Padding(6, 8).Gap(2).Children(func() {
+		settingsSection(byGroup[g][0].groupLabel(L()), "", nil, func() {
+			ui.Column().Style(s.Padding(6, 8), s.Gap(2)).Children(func() {
 				for _, ka := range byGroup[g] {
-					a.keyRow(c, ka)
+					a.keyRow(ka)
 				}
 				// 双击 ⇧ 不是一组键，录不进上面的表，单独一个开关；默认关：用 ⇧ 切中英文的输入法会撞上
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if g == keyGroupFiles {
-					hline(c).Margin(4, 8)
-					ui.Row(c).MinHeight(sz(32)).Padding(4, 4, 4, 8).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, L(c).KeysDoubleShift()).FontSize(fsBody).Grow(1).Shrink(1)
+					hline().Style(s.Margin(4, 8))
+					ui.Row().Style(s.MinHeight(sz(32)), s.Padding(4, 4, 4, 8), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text(L().KeysDoubleShift()).Style(s.FontSize(fsBody), s.Grow(1), s.Shrink(1))
 						sel := 0
 						if a.state.DoubleShift {
 							sel = 1
 						}
-						if segmented(c, &sel, L(c).KeysDoubleShift(), L(c).CommonOff(), L(c).CommonOn()) {
+						if segmented(&sel, L().KeysDoubleShift(), L().CommonOff(), L().CommonOn()) {
 							a.state.DoubleShift = sel == 1
 							a.saveState()
 						}
@@ -82,58 +84,72 @@ func keyMatches(m locales.Messages, a *app, ka *keyAction, q string) bool {
 	return false
 }
 
-func (a *app) keyRow(c *ui.Context, ka *keyAction) {
+func (a *app) keyRow(ka *keyAction) {
+	c := ui.Current()
 	t := c.Theme()
 	keys := a.keysFor(ka.id)
 	_, changed := a.state.Keys[ka.id]
-	row := ui.Row(c.Key("key:"+ka.id)).MinHeight(sz(32)).Padding(4, 4, 4, 8).Gap(6).Radius(rRow).AlignItems(ui.Center)
+	row := ui.Row().Key("key:"+ka.id).Style(s.MinHeight(sz(32)), s.Padding(4, 4, 4, 8), s.Gap(6), s.Radius(rRow), s.Align(s.Center))
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if row.Hovered() {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		row.Background(colors(t).wash)
 	}
 	row.Children(func() {
-		label := ui.Text(c, ka.label(L(c))).FontSize(fsBody).Grow(1).Shrink(1)
+		label := ui.Text(ka.label(L())).Style(s.FontSize(fsBody), s.Grow(1), s.Shrink(1))
 		if ka.note != nil {
-			label.Tooltip(ka.note(L(c)))
+			label.Tooltip(ka.note(L()))
 		}
-		if changed && !ka.fixed && pressable(compactButton(c.Key("reset"), L(c).CommonResetToDefault())).Clicked() {
+		// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		if changed && !ka.fixed && pressable(compactButton(L().CommonResetToDefault())).Clicked() {
 			a.setKeys(ka.id, ka.def)
 			a.keyRec = nil
 		}
 		rec := a.keyRec
 		for i, kc := range keys {
 			if rec != nil && rec.id == ka.id && rec.idx == i {
-				a.keyRecorder(c, ka)
+				a.keyRecorder(ka)
 				continue
 			}
 			text := kc.String()
 			if ka.text != "" {
 				text = ka.text
 			}
-			chip := keyChip(c.Key(i), text, ka.fixed)
+			// TODO(mygo 1.0): keyChip no longer takes a context: give the key to the element it makes with .Key
+			chip := keyChip(text, ka.fixed)
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if ka.fixed {
-				chip.Tooltip(keyFixedNote(L(c), ka.note))
+				chip.Tooltip(keyFixedNote(L(), ka.note))
 			} else if chip.Clicked() {
 				a.keyRec = &keyRecording{id: ka.id, idx: i, focus: true}
 			}
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(keys) == 0 && !(rec != nil && rec.id == ka.id) {
-			ui.Text(c, L(c).KeysNone()).FontSize(fsSmall).TextColor(colors(t).faint).Padding(2, 6)
+			// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(L().KeysNone()).Style(s.FontSize(fsSmall), s.TextColor(colors(t).faint), s.Padding(2, 6))
 		}
 		if rec != nil && rec.id == ka.id && rec.idx < 0 {
-			a.keyRecorder(c, ka)
+			a.keyRecorder(ka)
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ka.fixed {
 			// 和能改的行的 + 占一样宽，按键对齐
-			ui.Box(c).Size(compactBox(), compactBox()).Shrink(0)
+			ui.Box().Style(s.Width(compactBox()), s.Height(compactBox()), s.NoShrink(true))
 			return
 		}
-		add := quietIconButton(c.Key("add"), iconPlus, L(c).KeysAdd(), compactBox(), smallIcon()).Tooltip(L(c).KeysAdd())
+		// TODO(mygo 1.0): quietIconButton no longer takes a context: give the key to the element it makes with .Key
+		add := quietIconButton(iconPlus, L().KeysAdd(), compactBox(), smallIcon()).Tooltip(L().KeysAdd())
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if !row.Hovered() {
-			add.Opacity(0)
+			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+			add.Style(ui.LiveOpacity(0))
 		}
-		if add.Clicked() {
+		// TODO(mygo 1.0): this handler changes a.keyRec, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		add.OnClick(func() {
 			a.keyRec = &keyRecording{id: ka.id, idx: -1, focus: true}
-		}
+		})
 	})
 }
 
@@ -145,48 +161,55 @@ func keyFixedNote(m locales.Messages, note func(locales.Messages) string) string
 }
 
 // keyChip 是一组键的小块：能改的可以点，固定的淡一些。
-func keyChip(c *ui.Context, text string, fixed bool) ui.Element {
+func keyChip(text string, fixed bool) ui.Element {
+	c := ui.Current()
 	t := c.Theme()
-	chip := ui.Box(c).Padding(2, 8).Radius(rSmall).Background(t.Surface).Shrink(0)
-	color := t.Text
+	chip := ui.Box().Style(s.Padding(2, 8), s.Radius(rSmall), s.Background(s.Palette.Surface), s.NoShrink(true))
+	color := s.Palette.Text
 	if fixed {
-		color = t.TextMuted
+		color = s.Palette.TextMuted
 	} else {
-		chip.Role(ui.RoleButton).Label(L(c).KeysEditShortcut(text))
+		chip.Role(ui.RoleButton).Label(L().KeysEditShortcut(text))
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if chip.Hovered() {
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			chip.Background(colors(t).fillHi)
 		}
 	}
-	chip.Children(func() { ui.Text(c, text).FontSize(fsSmall).FontFeatures("tnum").TextColor(color) })
+	chip.Children(func() { ui.Text(text).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(color)) })
 	return chip
 }
 
 // keyRecorder 是录制中的那一块：拿着焦点收按键，点别处或 Esc 取消。
-func (a *app) keyRecorder(c *ui.Context, ka *keyAction) {
+func (a *app) keyRecorder(ka *keyAction) {
+	c := ui.Current()
 	t := c.Theme()
 	rec := a.keyRec
-	box := ui.Box(c.Key("recorder")).Padding(2, 8).Radius(rSmall).Background(soft(t, t.Accent)).Shrink(0).
-		Focusable().FocusRing(false).Label(L(c).KeysRecordLabel())
-	fieldBorder(box, true, soft(t, t.Accent), t.Focus)
+	box := ui.Box().Key("recorder").Style(s.Padding(2, 8), s.Radius(rSmall), s.Background(soft(t, s.Palette.Accent)), s.NoShrink(true)).
+		Focusable().FocusRing(false).Label(L().KeysRecordLabel())
+	fieldBorder(box, true, soft(t, s.Palette.Accent), s.Palette.Focus)
 	if rec.focus {
+		// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 		box.Focus()
 		rec.focus = false
 	}
+	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
 	box.HandleInput(func(ev ui.InputEvent) bool {
 		if ev.Kind != ui.InputKeyDown {
 			return ev.Kind == ui.InputText
 		}
-		a.recordKey(L(c), ka, ev.Mods, ev.Key)
+		a.recordKey(L(), ka, ev.Mods, ev.Key)
 		return true
 	})
-	text := L(c).KeysRecording()
+	text := L().KeysRecording()
 	if rec.hint != "" {
 		text = rec.hint
 	}
-	box.Children(func() { ui.Text(c, text).FontSize(fsSmall).TextColor(t.Accent) })
-	if box.PressedOutside() {
+	box.Children(func() { ui.Text(text).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent)) })
+	// TODO(mygo 1.0): this handler changes a.keyRec, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	box.OnPressOutside(func() {
 		a.keyRec = nil
-	}
+	})
 }
 
 // recordKey 处理录制框收到的一个键。

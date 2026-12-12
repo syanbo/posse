@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // writeClaudeImages 写一个 Claude 会话文件，里面 n 次截图工具各返回一张图片。
@@ -44,7 +42,7 @@ func writeClaudeImages(t *testing.T, n int) string {
 // runImagesPoll 开始一轮读图片，在主线程的待办里跑到这一轮做完。
 func runImagesPoll(t *testing.T, a *app, cur *terminalInfo) {
 	t.Helper()
-	newTester(func(c *ui.Context) { a.pollImages(c, cur) }, 100, 100).Frame()
+	newTester(func() { a.pollImages(cur) }, 100, 100).Frame()
 	deadline := time.Now().Add(10 * time.Second)
 	for a.images.poll.busy {
 		if time.Now().After(deadline) {
@@ -59,7 +57,7 @@ func TestImagesListBeforeThumbnails(t *testing.T) {
 	path := writeClaudeImages(t, 3)
 	a := &app{}
 	cur := &terminalInfo{ID: "t1", Agent: "claude", AgentState: &agentState{SessionID: "s1", TranscriptPath: path}}
-	newTester(func(c *ui.Context) { a.pollImages(c, cur) }, 100, 100).Frame()
+	newTester(func() { a.pollImages(cur) }, 100, 100).Frame()
 	// 第一批待办是列表本身：卡片先出来，缩略图还没有
 	deadline := time.Now().Add(10 * time.Second)
 	for a.images.poll.at.IsZero() {
@@ -122,7 +120,7 @@ func TestImagesDropsStaleRound(t *testing.T) {
 	path := writeClaudeImages(t, 2)
 	a := &app{}
 	cur := &terminalInfo{ID: "t1", Agent: "claude", AgentState: &agentState{SessionID: "s1", TranscriptPath: path}}
-	newTester(func(c *ui.Context) { a.pollImages(c, cur) }, 100, 100).Frame()
+	newTester(func() { a.pollImages(cur) }, 100, 100).Frame()
 	// 上一轮的结果还在路上时面板关掉了
 	a.images = imagesView{term: "t1"}
 	deadline := time.Now().Add(10 * time.Second)
@@ -147,7 +145,7 @@ func TestImagesReopenedPanelRejectsPreviousScan(t *testing.T) {
 	newPath := writeClaudeImages(t, 1)
 	a := &app{}
 	cur := &terminalInfo{ID: "t1", Agent: "claude", AgentState: &agentState{SessionID: "s1", TranscriptPath: oldPath}}
-	newTester(func(c *ui.Context) { a.pollImages(c, cur) }, 100, 100).Frame()
+	newTester(func() { a.pollImages(cur) }, 100, 100).Frame()
 	// 留住上一轮完整的列表、首张缩略图和最后一批结果，模拟 UI 尚未处理它们就重新打开面板。
 	deadline := time.Now().Add(5 * time.Second)
 	var old []func()
@@ -167,7 +165,7 @@ func TestImagesReopenedPanelRejectsPreviousScan(t *testing.T) {
 	}
 	a.images = imagesView{}
 	cur.AgentState = &agentState{SessionID: "s2", TranscriptPath: newPath}
-	newTester(func(c *ui.Context) { a.pollImages(c, cur) }, 100, 100).Frame()
+	newTester(func() { a.pollImages(cur) }, 100, 100).Frame()
 	for _, apply := range old {
 		apply()
 	}

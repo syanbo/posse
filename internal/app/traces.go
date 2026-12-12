@@ -13,6 +13,7 @@ import (
 	"posse/locales"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -258,18 +259,19 @@ var traceKindText = map[string]func(locales.Messages) string{
 	"config":   locales.Messages.TracesKindConfig,
 }
 
-func (a *app) tracesDialog(c *ui.Context) {
-	t := c.Theme()
-	m := L(c)
+func (a *app) tracesDialog() {
+	m := L()
 	v := &a.traces
-	ui.Modal(c, &v.open, func() {
-		ui.Column(c).Width(520).Gap(12).Children(func() {
-			titleText(c, v.title, fsTitle)
-			ui.Text(c, v.body).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.45)
-			ui.Scroll(c).MaxHeight(sz(320)).Children(func() {
-				ui.Column(c).Gap(12).Children(func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep v.open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&v.open, func() {
+		ui.Column().Style(style.Width(520), style.Gap(12)).Children(func() {
+			titleText(v.title, fsTitle)
+			ui.Text(v.body).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+			ui.ScrollView().Style(style.MaxHeight(sz(320))).Children(func() {
+				ui.Column().Style(style.Gap(12)).Children(func() {
 					for i := range v.rows {
-						a.traceRowView(c, &v.rows[i])
+						a.traceRowView(&v.rows[i])
 					}
 				})
 			})
@@ -284,13 +286,14 @@ func (a *app) tracesDialog(c *ui.Context) {
 				}
 			}
 			if picked > 0 {
-				ui.Text(c, m.TracesSelected(picked, sizeText(total))).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Text(m.TracesSelected(picked, sizeText(total))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
-				if pressable(textButton(c, m.CommonCancel())).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes v.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					v.open = false
-				}
-				if pressable(accentButton(c, v.verb)).Clicked() {
+				})
+				pressable(accentButton(v.verb)).OnClick(func() {
 					v.open = false
 					rows, do := v.rows, v.do
 					go func() {
@@ -299,33 +302,38 @@ func (a *app) tracesDialog(c *ui.Context) {
 						}
 						a.cleanTraces(m, rows)
 					}()
-				}
+				})
 			})
 		})
 	})
 }
 
-func (a *app) traceRowView(c *ui.Context, r *traceRow) {
+func (a *app) traceRowView(r *traceRow) {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
-	ui.Column(c.Key("trace:" + r.Path)).Gap(2).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	m := L()
+	ui.Column().Key("trace:" + r.Path).Style(style.Gap(2)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			name := shortPath(r.Path)
 			if r.IsDir {
 				name += "/"
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if r.removable() {
-				ui.Checkbox(c, &r.checked, name)
+				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep r.checked in a *ui.Signal and pass it
+				ui.Checkbox(&r.checked, name)
 			} else {
-				ui.Text(c, name).FontSize(fsBody).TextColor(t.TextMuted).Padding(0, 0, 0, t.Space(6))
+				// TODO(mygo 1.0): .Padding(t.Space(6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(name).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(0, 0, 0, t.Space(6)))
 			}
-			ui.Spacer(c)
+			ui.Spacer()
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if r.size >= 0 {
-				ui.Text(c, sizeText(r.size)).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Text(sizeText(r.size)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			}
-			if pressable(iconButtonSized(c, iconFolder, m.CommonRevealInFinder(), compactBox(), smallIcon())).Clicked() {
+			pressable(iconButtonSized(iconFolder, m.CommonRevealInFinder(), compactBox(), smallIcon())).OnClick(func() {
 				mygo.Shell.ShowItemInFolder(r.Path)
-			}
+			})
 		})
 		meta := agentTitle(r.Agent)
 		if meta == "" {
@@ -338,7 +346,9 @@ func (a *app) traceRowView(c *ui.Context, r *traceRow) {
 		if r.Running {
 			meta += " · " + m.TracesTerminalOpen()
 		}
-		ui.Text(c, meta).FontSize(fsSmall).TextColor(colors(t).faint).Padding(0, 0, 0, t.Space(6))
+		// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Padding(t.Space(6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(meta).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint), style.Padding(0, 0, 0, t.Space(6)))
 	})
 }
 

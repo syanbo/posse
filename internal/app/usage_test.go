@@ -18,10 +18,10 @@ func TestUsageCopyName(t *testing.T) {
 		MCP:    []history.MCPUsage{{Server: "androidmirror", Count: 1}},
 		Events: []history.UsageEvent{{Server: "androidmirror", Tool: "screen_observe", At: time.Now()}},
 	}
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
-			a.usageSummary(c, u, usageAll)
-			a.usageTimeline(c, &terminalInfo{}, u.Events, usageAll)
+	tt := newTester(func() {
+		ui.Column().Children(func() {
+			a.usageSummary(u, usageAll)
+			a.usageTimeline(&terminalInfo{}, u.Events, usageAll)
 		})
 	}, 360, 400)
 	tt.Frame()
@@ -56,8 +56,8 @@ func TestUsageWebTimeline(t *testing.T) {
 		t.Fatalf("site %q %q", host, rest)
 	}
 	a := &app{}
-	tt := newTester(func(c *ui.Context) {
-		a.usageTimeline(c, &terminalInfo{}, evs, usageWeb)
+	tt := newTester(func() {
+		a.usageTimeline(&terminalInfo{}, evs, usageWeb)
 	}, 360, 400)
 	tt.Frame()
 	if err := tt.Click("复制 https://www.github.com/a/b?x=1"); err != nil {

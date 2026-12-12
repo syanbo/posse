@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/remote"
@@ -114,7 +115,7 @@ func (s *sshAuthentication) cancelPending(close bool) {
 	s.changed()
 }
 
-func (a *app) sshAuthDialog(c *ui.Context) {
+func (a *app) sshAuthDialog() {
 	s := a.windowOwner().sshAuth
 	if s == nil {
 		return
@@ -124,30 +125,35 @@ func (a *app) sshAuthDialog(c *ui.Context) {
 		return
 	}
 	open := true
-	ui.Modal(c.Key(q), &open, func() {
-		ui.Column(c).Width(sshAuthWidth()).Gap(12).Children(func() {
-			titleText(c, L(c).SshAuthTitle(q.host), fsTitle)
-			ui.Text(c, q.prompt.Text).FontSize(fsBody).LineHeight(1.45).Wrap()
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
+		ui.Column().Style(style.Width(sshAuthWidth()), style.Gap(12)).Children(func() {
+			titleText(L().SshAuthTitle(q.host), fsTitle)
+			ui.Text(q.prompt.Text).Style(style.FontSize(fsBody), style.LineHeight(1.45))
 			var submitted bool
 			if !q.prompt.Confirm && !q.prompt.Notify {
-				submitted = fieldInput(c, &q.value, "").Password().Label(L(c).SshAuthAnswer()).AutoFocus().Submitted()
+				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+				submitted = fieldInput(&q.value, "").Password(true).Label(L().SshAuthAnswer()).AutoFocus().Submitted()
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
-				cancel := confirmButton(c, pressable(textButton(c, L(c).CommonCancel())))
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+				cancel := confirmButton(pressable(textButton(L().CommonCancel())))
 				if q.prompt.Confirm || q.prompt.Notify {
 					cancel.AutoFocus()
 				}
-				if cancel.Clicked() {
+				// TODO(mygo 1.0): this handler changes open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				cancel.OnClick(func() {
 					open = false
-				}
+				})
 				if !q.prompt.Notify {
-					verb := L(c).CommonContinue()
+					verb := L().CommonContinue()
 					if q.prompt.Confirm {
-						verb = L(c).SshAuthTrust()
+						verb = L().SshAuthTrust()
 					}
-					if confirmButton(c, pressable(accentButton(c, verb))).Clicked() {
+					// TODO(mygo 1.0): this handler changes submitted, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					confirmButton(pressable(accentButton(verb))).OnClick(func() {
 						submitted = true
-					}
+					})
 				}
 			})
 			if open && submitted {
@@ -159,7 +165,8 @@ func (a *app) sshAuthDialog(c *ui.Context) {
 				q.value = ""
 			}
 		})
-	})
+	}).Key(q)
+
 	if !open {
 		s.finish(q, "", context.Canceled)
 		q.value = ""

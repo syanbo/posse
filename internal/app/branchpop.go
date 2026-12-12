@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -96,9 +97,9 @@ type trackInfo struct {
 const trackRefresh = 10 * time.Second
 
 // pollTrack 在分支按钮画出来时调用，到点了在后台重算当前仓库的。
-func (a *app) pollTrack(c *ui.Context, w *workspace) *trackInfo {
+func (a *app) pollTrack(w *workspace) *trackInfo {
 	if a.remoteHost() {
-		return a.pollTargetTrack(c, w)
+		return a.pollTargetTrack(w)
 	}
 	if a.track == nil {
 		a.track = map[string]*trackInfo{}
@@ -113,8 +114,8 @@ func (a *app) pollTrack(c *ui.Context, w *workspace) *trackInfo {
 	if dir == "" {
 		return tr
 	}
-	a.autoFetch(c, w, dir, tr)
-	if tr.poll.due(c, trackRefresh) {
+	a.autoFetch(w, dir, tr)
+	if tr.poll.due(trackRefresh) {
 		ws, prev := *w, tr.base
 		// 基准分支是工作区自己那个仓库的：当前仓库是里面嵌套的仓库时不算
 		own := filepath.Clean(dir) == filepath.Clean(w.Path)
@@ -164,7 +165,8 @@ func fetchRel(w *workspace, dir string) string {
 
 // autoFetch 到点了在后台 fetch 仓库 dir，失败不报错，下次再试。进行中占着这个仓库的 busy（分支弹窗的按钮转圈），
 // 免得和用户手动的 git 操作同时改引用。
-func (a *app) autoFetch(c *ui.Context, w *workspace, dir string, tr *trackInfo) {
+func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
+	c := ui.Current()
 	r := a.request()
 	if c == nil || w == nil || a.selected != w.ID || dir == "" || !r.current() || r.host != nil && !r.snapshot.Controlled {
 		return
@@ -177,6 +179,7 @@ func (a *app) autoFetch(c *ui.Context, w *workspace, dir string, tr *trackInfo) 
 	rel := fetchRel(w, dir)
 	key := fetchKey(w.ProjectID, rel)
 	if wait := time.Until(a.fetchRetry[key]); wait > 0 {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(wait)
 		return
 	}
@@ -188,20 +191,23 @@ func (a *app) autoFetch(c *ui.Context, w *workspace, dir string, tr *trackInfo) 
 		if s.automatic {
 			a.holdAutoFetch(s, a.fetchRepos(w.ProjectID, rel))
 			if s.unknown || !s.queryAt.IsZero() || s.cancelRequested {
-				a.queryFetch(L(c), s)
+				a.queryFetch(L(), s)
 			}
 		}
 		a.fetchRetry[key] = time.Now().Add(trackRefresh)
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(trackRefresh)
 		return
 	}
 	last, ok := a.fetchAt[key]
 	if wait := autoFetchEvery - time.Since(last); ok && wait > 0 {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(wait)
 		return
 	}
 	// After 只约重绘，不会阻止其他原因触发的帧；单独记重试时间，避免每帧准备操作。
 	a.fetchRetry[key] = time.Now().Add(time.Second)
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 	c.After(time.Second)
 	repos := a.fetchRepos(w.ProjectID, rel)
 	for _, g := range repos {
@@ -213,7 +219,7 @@ func (a *app) autoFetch(c *ui.Context, w *workspace, dir string, tr *trackInfo) 
 		if !a.fetchWritable(v) {
 			return
 		}
-		s := a.startTargetFetch(L(c), a.gitTarget(w, v, v.git), true)
+		s := a.startTargetFetch(L(), a.gitTarget(w, v, v.git), true)
 		if s == nil {
 			return
 		}
@@ -230,7 +236,7 @@ func (a *app) autoFetch(c *ui.Context, w *workspace, dir string, tr *trackInfo) 
 	}
 	delete(a.fetchRetry, key)
 	a.fetchAt[key] = time.Now()
-	ctx, cancel := context.WithCancel(gitx.WithOp(context.Background(), L(c).BranchAutoFetch()))
+	ctx, cancel := context.WithCancel(gitx.WithOp(context.Background(), L().BranchAutoFetch()))
 	for _, g := range repos {
 		g.busy, g.busyKind, g.cancel = "Fetch", gitFetch, cancel
 	}
@@ -306,61 +312,70 @@ func trackTip(m locales.Messages, branch string, tr *trackInfo) string {
 }
 
 // incomingColor 是传入提交的蓝色（sky），传出用 sage 绿，和 WebStorm 一样分开。
-func incomingColor(t *ui.Theme) ui.Color { return colors(t).sky }
+func incomingColor(t *ui.Theme) style.Color { return colors(t).sky }
 
 // trackBadge 是传入（↙ 蓝）、传出（↗ 绿）的箭头和数字；showCount 为假时只画箭头（标签栏的分支按钮）。
-func trackBadge(c *ui.Context, ahead, behind int, showCount bool) {
+func trackBadge(ahead, behind int, showCount bool) {
+	c := ui.Current()
 	t := c.Theme()
-	item := func(icon *ui.SVG, color ui.Color, n int, tip string) {
-		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Tooltip(tip).Label(tip).Children(func() {
-			ui.Icon(c, icon).FontSize(fsSmall).TextColor(color).Shrink(0)
+	item := func(icon *ui.SVG, color style.Color, n int, tip string) {
+		ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Label(tip).Children(func() {
+			ui.Icon(icon).Style(style.FontSize(fsSmall), style.TextColor(color), style.NoShrink(true))
 			if showCount {
-				ui.Text(c, strconv.Itoa(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(color)
+				ui.Text(strconv.Itoa(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(color))
 			}
 		})
 	}
 	if behind > 0 {
-		item(iconFetch, incomingColor(t), behind, L(c).BranchIncomingTip(behind))
+		item(iconFetch, incomingColor(t), behind, L().BranchIncomingTip(behind))
 	}
 	if ahead > 0 {
-		item(iconPush, colors(t).sage, ahead, L(c).BranchOutgoingTip(ahead))
+		item(iconPush, colors(t).sage, ahead, L().BranchOutgoingTip(ahead))
 	}
 }
 
 // branchButton 是状态栏左端（设置里可改到标签栏右端）的分支名，点开分支弹窗；有传入、传出提交时名字后面带箭头。
-func (a *app) branchButton(c *ui.Context, w *workspace) {
+func (a *app) branchButton(w *workspace) {
+	c := ui.Current()
 	t := c.Theme()
-	tr := a.pollTrack(c, w)
+	tr := a.pollTrack(w)
 	branch := a.gitBranch(w)
 	// 多个仓库、不都在这个分支上时写上是哪个仓库的分支
 	label := branch
 	if v := a.files[w.ID]; v != nil && v.multiRepo() && !v.sameBranch(branch) {
-		label = L(c).BranchRepoBranch(v.repoName(v.git), branch)
+		label = L().BranchRepoBranch(v.repoName(v.git), branch)
 	}
-	b := ui.Row(c.Key("branch")).Height(sz(24)).Padding(0, 6, 0, chipPad).Gap(4).Radius(rRow).AlignItems(ui.Center).Shrink(1).MinWidth(0)
+	b := ui.Row().Key("branch").Style(style.Height(sz(24)), style.Padding(0, 6, 0, chipPad), style.Gap(4), style.Radius(rRow), style.Align(style.Center), style.Shrink(1), style.MinWidth(0))
 	if a.state.GitInTabBar {
 		// 和标签栏的图标按钮同高
+		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
 		b.Height(sz(26)).Padding(0, 6, 0, 8)
 	}
-	b.Role(ui.RoleButton).Label(L(c).BranchButtonLabel(branch)).Tooltip(trackTip(L(c), branch, tr) + baseTip(L(c), w.BaseRef, tr))
+	b.Role(ui.RoleButton).Label(L().BranchButtonLabel(branch)).Tooltip(trackTip(L(), branch, tr) + baseTip(L(), w.BaseRef, tr))
 	open := a.branchPop != nil && a.branchPop.ws == w.ID
-	bg := ui.Transparent
+	bg := style.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	switch {
 	case open:
 		bg = colors(t).tint
 	case b.Hovered():
 		bg = colors(t).wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover))
 	// 标签栏画在弹窗前面、状态栏画在后面（弹窗判断点外面时用的是上一帧的悬停），状态栏每帧开头清掉
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	a.overBranchButton = b.Hovered()
 	b.Children(func() {
-		ui.Icon(c, iconBranch).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, label).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(1)
-		trackBadge(c, tr.ahead, tr.behind, false)
-		ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+		ui.Icon(iconBranch).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		ui.Text(label).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+		trackBadge(tr.ahead, tr.behind, false)
+		ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 	})
-	if b.Clicked() {
+	// TODO(mygo 1.0): this handler changes a.branchPop, a.state.RightPanel, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	b.OnClick(func() {
 		if open {
 			a.branchPop = nil
 		} else {
@@ -371,7 +386,7 @@ func (a *app) branchButton(c *ui.Context, w *workspace) {
 			}
 			a.openBranches(w)
 		}
-	}
+	})
 }
 
 type changesSummary struct {
@@ -465,7 +480,8 @@ func (a *app) changesBadgeTip(m locales.Messages, v *filesView, s changesSummary
 }
 
 // changesButton 是状态栏（或标签栏）里紧挨 Git 日志的改动文件数芯片，0 改动时隐藏；点击开关文件栏"改动"页。
-func (a *app) changesButton(c *ui.Context, w *workspace) {
+func (a *app) changesButton(w *workspace) {
+	c := ui.Current()
 	v := a.files[w.ID]
 	if v == nil {
 		return
@@ -475,32 +491,37 @@ func (a *app) changesButton(c *ui.Context, w *workspace) {
 		return
 	}
 	t := c.Theme()
-	b := ui.Row(c.Key("git-changes")).Height(sz(24)).Padding(0, chipPad).Gap(4).Radius(rRow).AlignItems(ui.Center).Shrink(0)
+	b := ui.Row().Key("git-changes").Style(style.Height(sz(24)), style.Padding(0, chipPad), style.Gap(4), style.Radius(rRow), style.Align(style.Center), style.NoShrink(true))
 	if a.state.GitInTabBar {
+		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
 		b.Height(sz(26)).Padding(0, chipPad)
 	}
-	b.Role(ui.RoleButton).Label(L(c).GitChangesBadgeTitle(s.total)).Tooltip(a.changesBadgeTip(L(c), v, s))
+	b.Role(ui.RoleButton).Label(L().GitChangesBadgeTitle(s.total)).Tooltip(a.changesBadgeTip(L(), v, s))
 	open := a.filesPanelOpen() && a.state.FilesPanelTab == "" && v.side == sideChanges
-	bg := ui.Transparent
-	iconColor := t.TextMuted
+	bg := style.Transparent
+	iconColor := style.Palette.TextMuted
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	switch {
 	case open:
-		bg, iconColor = colors(t).tint, t.Text
+		bg, iconColor = colors(t).tint, style.Palette.Text
 	case b.Hovered():
-		bg, iconColor = colors(t).wash, t.Text
+		bg, iconColor = colors(t).wash, style.Palette.Text
 	}
 	if s.conflicts > 0 {
-		iconColor = t.Danger
+		iconColor = style.Palette.Danger
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover))
 	b.Children(func() {
-		ui.Icon(c, iconChanges).FontSize(fsBody).TextColor(iconColor).Shrink(0)
-		stat := func(text string, color ui.Color) {
-			ui.Text(c, text).FontSize(fsSmall).FontFeatures("tnum").TextColor(color).SingleLine()
+		ui.Icon(iconChanges).Style(style.FontSize(fsBody), style.TextColor(iconColor), style.NoShrink(true))
+		stat := func(text string, color style.Color) {
+			ui.Text(text).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(color), style.SingleLine(true))
 		}
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			if s.conflicts > 0 {
-				stat("!"+strconv.Itoa(s.conflicts), t.Danger)
+				stat("!"+strconv.Itoa(s.conflicts), style.Palette.Danger)
 			}
 			if s.added > 0 {
 				stat("+"+strconv.Itoa(s.added), colors(t).sage)
@@ -509,17 +530,18 @@ func (a *app) changesButton(c *ui.Context, w *workspace) {
 				stat("~"+strconv.Itoa(s.modified), colors(t).sky)
 			}
 			if s.deleted > 0 {
-				stat("-"+strconv.Itoa(s.deleted), t.TextMuted)
+				stat("-"+strconv.Itoa(s.deleted), style.Palette.TextMuted)
 			}
 		})
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		a.toggleFilesPanel(w, sideChanges)
-	}
+	})
 }
 
 // branchPopupView 画分支弹窗，浮在主区域左下角、分支按钮上面（分支在标签栏时浮在右上角、按钮下面），点外面或 Esc 关闭。
-func (a *app) branchPopupView(c *ui.Context, w *workspace) {
+func (a *app) branchPopupView(w *workspace) {
+	c := ui.Current()
 	bp := a.branchPop
 	if bp == nil || bp.ws != w.ID {
 		return
@@ -531,26 +553,36 @@ func (a *app) branchPopupView(c *ui.Context, w *workspace) {
 		a.loadBranches(g)
 	}
 	if a.remoteHost() {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(gitPollEvery)
 	}
 	// 贴着底边往上长（在标签栏时贴着顶边往下），窗口矮时由外层限高、不顶出主区域（仓库和搜索框在最上面）
 	var panel ui.Element
-	slot := ui.Column(c).Absolute().Top(6).Bottom(6).PassThrough()
+	slot := ui.Column().Style(style.Position(style.Absolute), style.Top(6), style.Bottom(6)).PassThrough(true)
 	if a.state.GitInTabBar {
-		slot.Right(8).Justify(ui.Start)
+		// TODO(mygo 1.0): .Justify is an attribute now: put s.Justify(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Right is an attribute now: put s.Right(…) in the element's Style, given a signal or a function of the state
+		slot.Right(8).Justify(style.Start)
 	} else {
-		slot.Left(trafficLightX - chipPad).Justify(ui.End)
+		// TODO(mygo 1.0): .Justify is an attribute now: put s.Justify(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Left is an attribute now: put s.Left(…) in the element's Style, given a signal or a function of the state
+		slot.Left(trafficLightX - chipPad).Justify(style.End)
 	}
 	slot.Children(func() {
-		panel = floating(c, ui.Column(c).Width(a.branchPopWidth()).MaxHeight(600).Shrink(1).MinHeight(0).Padding(6).Gap(2))
+		// TODO(mygo 1.0): .Width(a.branchPopWidth()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		panel = floating(ui.Column().Style(style.Width(a.branchPopWidth()), style.MaxHeight(600), style.Shrink(1), style.MinHeight(0), style.Padding(6), style.Gap(2)))
 		panel.Children(func() {
 			// 多个仓库：最上面选仓库，下面的分支和操作都是它的
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if v.multiRepo() {
-				ui.Row(c).Padding(0, 2, 4, 2).AlignItems(ui.Center).Children(func() { a.repoPicker(c, v) })
+				ui.Row().Style(style.Padding(0, 2, 4, 2), style.Align(style.Center)).Children(func() { a.repoPicker(v) })
 			}
-			ui.Row(c).Gap(4).Padding(2, 2, 6, 2).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).Children(func() {
-					in := fieldInput(c, &bp.query, L(c).BranchSearch()).AutoFocus()
+			ui.Row().Style(style.Gap(4), style.Padding(2, 2, 6, 2), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1)).Children(func() {
+					in := fieldInput(&bp.query, L().BranchSearch()).AutoFocus()
+					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+					// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
+					// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
 					switch {
 					case in.Changed():
 						bp.hl = -1
@@ -562,30 +594,32 @@ func (a *app) branchPopupView(c *ui.Context, w *workspace) {
 					case in.Shortcut(0, ui.KeyUp):
 						bp.hl, bp.scroll = max(bp.hl-1, 0), true
 					case in.Submitted() && bp.hl >= 0 && bp.hl < len(bp.rows):
-						a.checkoutBranch(L(c), w, v, bp.rows[bp.hl])
+						a.checkoutBranch(L(), w, v, bp.rows[bp.hl])
 					}
 				})
-				a.fetchButton(c, w, v)
+				a.fetchButton(w, v)
 			})
-			a.fetchStatus(c, v)
+			a.fetchStatus(v)
 			// 更新的转圈留在「更新」上，这里再插一行会把下面的列表顶下去
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if g.busy != "" && g.busyKind != gitUpdate && !a.hideFetchBusy(g) {
-				ui.Row(c).Padding(0, 12, 4, 12).Children(func() { busyLine(c, g) })
+				ui.Row().Style(style.Padding(0, 12, 4, 12)).Children(func() { busyLine(g) })
 			}
 			query := strings.ToLower(strings.TrimSpace(bp.query))
 			bp.rows = bp.rows[:0]
-			ui.Scroll(c).Grow(1).Shrink(1).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
+			ui.ScrollView().Style(style.Grow(1), style.Shrink(1)).Children(func() {
+				ui.Column().Style(style.Gap(2)).Children(func() {
 					if query == "" {
-						a.branchActions(c, w, v)
-						hline(c).Margin(4, 6)
+						a.branchActions(w, v)
+						hline().Style(style.Margin(4, 6))
 					}
-					a.branchGroups(c, w, v, query)
+					a.branchGroups(w, v, query)
 				})
 			})
-			a.branchPopGrip(c)
+			a.branchPopGrip()
 		})
 	})
+	// TODO(mygo 1.0): PressedOutside() is gone: run the code in .OnPressOutside(func() { … })
 	if panel.PressedOutside() && !a.overPanelButton && !a.overBranchButton || panel.Shortcut(0, ui.KeyEscape) {
 		a.branchPop = nil
 	}
@@ -606,13 +640,16 @@ func (a *app) branchPopWidth() float32 {
 
 // branchPopGrip 是分支弹窗离按钮远的那一边调宽的把手：弹窗贴着左边时在右边缘、往右拖变宽，贴着右边（分支在标签栏）时在左边缘、往左拖变宽，
 // 长分支名和远端名看得全；松手才写 ui.json。
-func (a *app) branchPopGrip(c *ui.Context) {
-	grip := ui.Box(c.Key("branch-pop-grip")).Absolute().Top(0).Bottom(0).Width(6).Cursor(ui.CursorResizeEW)
+func (a *app) branchPopGrip() {
+	grip := ui.Box().Key("branch-pop-grip").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Width(6), style.Cursor(style.CursorResizeEW))
 	if a.state.GitInTabBar {
+		// TODO(mygo 1.0): .Left is an attribute now: put s.Left(…) in the element's Style, given a signal or a function of the state
 		grip.Left(0)
 	} else {
+		// TODO(mygo 1.0): .Right is an attribute now: put s.Right(…) in the element's Style, given a signal or a function of the state
 		grip.Right(0)
 	}
+	// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
 	if dx, _, held := grip.Dragged(); held {
 		if a.state.GitInTabBar {
 			dx = -dx
@@ -623,8 +660,9 @@ func (a *app) branchPopGrip(c *ui.Context) {
 		a.resizingBranch = false
 		a.saveState()
 	}
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if grip.Hovered() || a.resizingBranch {
-		accent := c.Theme().Accent
+		accent := style.Palette.Accent
 		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
 			pt.Fill(ui.Rect{X: r.X + 2, Y: r.Y + 12, W: 2, H: r.H - 24}, accent, 1)
 		})
@@ -632,39 +670,45 @@ func (a *app) branchPopGrip(c *ui.Context) {
 }
 
 // popupItem 是弹窗里的一行操作，返回这一帧是否点了它。
-func popupItem(c *ui.Context, icon *ui.SVG, label, keys string) bool {
-	return popupRow(c, icon, label, keys, false)
+func popupItem(icon *ui.SVG, label, keys string) bool {
+	return popupRow(icon, label, keys, false)
 }
 
 // popupRow 同 popupItem。spin 时行首图标换成转圈，行高不变，点一下仍然算点中（用来取消）。
-func popupRow(c *ui.Context, icon *ui.SVG, label, keys string, spin bool) bool {
+func popupRow(icon *ui.SVG, label, keys string, spin bool) bool {
+	c := ui.Current()
 	t := c.Theme()
-	row := ui.Row(c.Key(label)).Height(sz(28)).Padding(0, 12).Gap(8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(label)
-	bg := ui.Transparent
+	row := ui.Row().Key(label).Style(style.Height(sz(28)), style.Padding(0, 12), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(label)
+	bg := style.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if row.Hovered() {
 		bg = colors(t).wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	row.Background(row.AnimateColor("bg", bg, hover))
 	row.Children(func() {
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case spin:
-			hexSpinner(c, iconSize, c.Theme().Accent, "")
+			hexSpinner(iconSize, style.Palette.Accent, "")
 		case icon != nil:
-			ui.Icon(c, icon).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
+			ui.Icon(icon).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		default:
-			ui.Box(c).Width(14).Shrink(0)
+			ui.Box().Style(style.Width(14), style.NoShrink(true))
 		}
-		ui.Text(c, label).FontSize(fsBody).Grow(1)
+		ui.Text(label).Style(style.FontSize(fsBody), style.Grow(1))
 		if keys != "" {
-			ui.Text(c, keys).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(keys).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		}
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return row.Clicked()
 }
 
-func (a *app) branchActions(c *ui.Context, w *workspace, v *filesView) {
+func (a *app) branchActions(w *workspace, v *filesView) {
 	g := v.git
-	m := L(c)
+	m := L()
 	cur, _ := currentBranch(g.branches.list)
 	// 更新、删除的结果就在弹窗里看得到（传入数、分支消失），不关弹窗。更新的转圈在这一行，不另插一行。
 	updating := g.updating(cur.Name)
@@ -672,7 +716,7 @@ func (a *app) branchActions(c *ui.Context, w *workspace, v *filesView) {
 	if updating && g.busyKind == gitUpdate && g.updateBranch == cur.Name && g.cancel != nil {
 		cancel = m.CommonCancel()
 	}
-	if popupRow(c, iconFetch, m.BranchUpdateProject(), cancel, updating) {
+	if popupRow(iconFetch, m.BranchUpdateProject(), cancel, updating) {
 		switch {
 		case cancel != "":
 			g.cancel()
@@ -684,7 +728,7 @@ func (a *app) branchActions(c *ui.Context, w *workspace, v *filesView) {
 		}
 	}
 	if !a.remoteHost() {
-		if popupItem(c, iconCommit, m.BranchCommit(), a.keyText("commit")) {
+		if popupItem(iconCommit, m.BranchCommit(), a.keyText("commit")) {
 			a.branchPop = nil
 			a.openFilesPanel(w, sideChanges).ch.focusMsg = true
 		}
@@ -693,19 +737,19 @@ func (a *app) branchActions(c *ui.Context, w *workspace, v *filesView) {
 	if a.remoteHost() {
 		pushLabel = m.PushPreviewTitle()
 	}
-	if popupItem(c, iconPush, pushLabel, a.keyText("push")) {
+	if popupItem(iconPush, pushLabel, a.keyText("push")) {
 		a.branchPop = nil
 		a.openPush(m, w)
 	}
 	if !a.branchControls() {
 		return
 	}
-	hline(c).Margin(4, 6)
-	if popupItem(c, iconPlus, m.BranchNewEllipsis(), a.keyText("newBranch")) {
+	hline().Style(style.Margin(4, 6))
+	if popupItem(iconPlus, m.BranchNewEllipsis(), a.keyText("newBranch")) {
 		a.branchPop = nil
 		a.askNewBranch(m, w, v, "")
 	}
-	if popupItem(c, nil, m.BranchCheckoutRevisionEllipsis(), "") {
+	if popupItem(nil, m.BranchCheckoutRevisionEllipsis(), "") {
 		a.branchPop = nil
 		a.askCheckoutRevision(m, w, v)
 	}
@@ -720,12 +764,14 @@ func currentBranch(list []gitx.Branch) (gitx.Branch, bool) {
 }
 
 // branchGroups 画最近、本地、远端三组分支；远端按远端名分组。query 非空时只列名字含它的。
-func (a *app) branchGroups(c *ui.Context, w *workspace, v *filesView, query string) {
+func (a *app) branchGroups(w *workspace, v *filesView, query string) {
+	c := ui.Current()
 	t := c.Theme()
 	g := v.git
 	list := g.branches.list
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if list == nil {
-		ui.Text(c, L(c).BranchReading()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(6, 12)
+		ui.Text(L().BranchReading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 12))
 		return
 	}
 	match := func(b gitx.Branch) bool { return query == "" || strings.Contains(strings.ToLower(b.Name), query) }
@@ -735,9 +781,11 @@ func (a *app) branchGroups(c *ui.Context, w *workspace, v *filesView, query stri
 		if !set {
 			open = !strings.HasPrefix(key, "remote:")
 		}
-		row := ui.Row(c.Key("fold:"+key)).Height(sz(24)).Margin(2, 0, 0, 0).Padding(0, 12, 0, 8).Gap(4).Radius(rRow).AlignItems(ui.Center).
+		row := ui.Row().Key("fold:"+key).Style(style.Height(sz(24)), style.Margin(2, 0, 0, 0), style.Padding(0, 12, 0, 8), style.Gap(4), style.Radius(rRow), style.Align(style.Center)).
 			Role(ui.RoleButton).Label(title)
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if row.Hovered() {
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			row.Background(colors(t).wash)
 		}
 		row.Children(func() {
@@ -745,10 +793,11 @@ func (a *app) branchGroups(c *ui.Context, w *workspace, v *filesView, query stri
 			if open || query != "" {
 				chevron = iconDown
 			}
-			ui.Icon(c, chevron).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, title).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-			ui.Text(c, strconv.Itoa(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+			ui.Icon(chevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			ui.Text(title).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+			ui.Text(strconv.Itoa(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 		})
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		if row.Clicked() && query == "" {
 			if a.branchFolds == nil {
 				a.branchFolds = map[string]bool{}
@@ -766,9 +815,9 @@ func (a *app) branchGroups(c *ui.Context, w *workspace, v *filesView, query stri
 			}
 		}
 	}
-	if len(recent) > 0 && header("recent", L(c).BranchRecent(), len(recent)) {
+	if len(recent) > 0 && header("recent", L().BranchRecent(), len(recent)) {
 		for _, b := range recent {
-			a.branchRow(c, w, v, b, "recent")
+			a.branchRow(w, v, b, "recent")
 		}
 	}
 	var local []gitx.Branch
@@ -788,40 +837,42 @@ func (a *app) branchGroups(c *ui.Context, w *workspace, v *filesView, query stri
 		}
 		remotes[r] = append(remotes[r], b)
 	}
-	if len(local) > 0 && header("local", L(c).BranchLocal(), len(local)) {
+	if len(local) > 0 && header("local", L().BranchLocal(), len(local)) {
 		for _, b := range local {
-			a.branchRow(c, w, v, b, "local")
+			a.branchRow(w, v, b, "local")
 		}
 	}
 	for _, r := range remoteNames {
-		if !header("remote:"+r, L(c).BranchRemoteGroup(r), len(remotes[r])) {
+		if !header("remote:"+r, L().BranchRemoteGroup(r), len(remotes[r])) {
 			continue
 		}
 		for _, b := range remotes[r] {
-			a.branchRow(c, w, v, b, "remote")
+			a.branchRow(w, v, b, "remote")
 		}
 	}
 	var tags []string
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if a.remoteHost() {
 		for _, tag := range g.branches.tags {
 			if query == "" || strings.Contains(strings.ToLower(tag), query) {
 				tags = append(tags, tag)
 			}
 		}
-		if len(tags) > 0 && header("tags", L(c).LogTags(), len(tags)) {
+		if len(tags) > 0 && header("tags", L().LogTags(), len(tags)) {
 			for _, tag := range tags {
-				ui.Text(c, tag).FontSize(fsCode).Font(monoFont).Padding(6, 12, 6, 24)
+				ui.Text(tag).Style(style.FontSize(fsCode), style.Font(monoFont), style.Padding(6, 12, 6, 24))
 			}
 		}
 	}
 	if query != "" && len(local) == 0 && len(remoteNames) == 0 && len(tags) == 0 {
-		ui.Text(c, L(c).BranchNoMatch(query)).FontSize(fsSmall).TextColor(t.TextMuted).Padding(6, 12)
+		ui.Text(L().BranchNoMatch(query)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 12))
 	}
 }
 
 // branchRow 是弹窗里的一个分支：当前分支加粗，后面是待推送 / 待拉取的提交数，右侧是跟踪的远端分支，
 // 或者它检出在哪个工作区。点开是操作菜单，顺序照 WebStorm。
-func (a *app) branchRow(c *ui.Context, w *workspace, v *filesView, b gitx.Branch, group string) {
+func (a *app) branchRow(w *workspace, v *filesView, b gitx.Branch, group string) {
+	c := ui.Current()
 	t := c.Theme()
 	p := colors(t)
 	g := v.git
@@ -832,46 +883,52 @@ func (a *app) branchRow(c *ui.Context, w *workspace, v *filesView, b gitx.Branch
 	}
 	otherWs := a.workspaceAt(other)
 	// 左边多缩进一些，分支图标和组标题的文字对齐，一眼看出属于哪一组
-	row := ui.Row(c.Key(group+":"+b.Name)).Height(sz(28)).Padding(0, 12, 0, 24).Gap(8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(b.Name)
+	row := ui.Row().Key(group+":"+b.Name).Style(style.Height(sz(28)), style.Padding(0, 12, 0, 24), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(b.Name)
 	bp := a.branchPop
 	keyed := bp != nil && bp.hl == len(bp.rows)
 	if bp != nil {
 		bp.rows = append(bp.rows, b)
 	}
 	if keyed && bp.scroll {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		row.ScrollIntoView()
 		bp.scroll = false
 	}
-	bg := ui.Transparent
+	bg := style.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if row.Hovered() || keyed {
 		bg = p.wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	row.Background(row.AnimateColor("bg", bg, hover))
 	row.Children(func() {
-		color := t.TextMuted
+		color := style.Palette.TextMuted
 		if b.Current {
-			color = t.Accent
+			color = style.Palette.Accent
 		}
-		ui.Icon(c, iconBranch).FontSize(fsBody).TextColor(color).Shrink(0)
-		name := ui.Text(c, b.Name).FontSize(fsCode).Font(monoFont).SingleLine().Shrink(1)
+		ui.Icon(iconBranch).Style(style.FontSize(fsBody), style.TextColor(color), style.NoShrink(true))
+		name := ui.Text(b.Name).Style(style.FontSize(fsCode), style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
 		if b.Current {
+			// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
 			name.FontWeight(fwMedium)
 		}
-		trackBadge(c, b.Ahead, b.Behind, true)
-		ui.Spacer(c)
+		trackBadge(b.Ahead, b.Behind, true)
+		ui.Spacer()
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case inOther && otherWs != nil:
-			ui.Text(c, L(c).BranchInWorkspace(a.workspaceTitle(L(c), otherWs))).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+			ui.Text(L().BranchInWorkspace(a.workspaceTitle(L(), otherWs))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 		case inOther:
 			// 不是 posse 建的 worktree（别的工具或命令行建的）：报目录名，悬停看完整路径
-			ui.Text(c, "worktree · "+filepath.Base(other)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1).Tooltip(other)
+			ui.Text("worktree · "+filepath.Base(other)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1)).Tooltip(other)
 		case b.Gone:
-			ui.Text(c, L(c).BranchRemoteDeleted()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(L().BranchRemoteDeleted()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		case b.Upstream != "":
-			ui.Text(c, b.Upstream).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(1)
+			ui.Text(b.Upstream).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 		}
 	})
-	menuButton(c, row, func(m *popMenu) { a.branchMenu(c, m, w, v, b, cur, other, otherWs, inOther) })
+	menuButton(row, func(m *popMenu) { a.branchMenu(m, w, v, b, cur, other, otherWs, inOther) })
 }
 
 // checkoutBranch 是分支弹窗里回车或菜单"检出"：在别的工作区检出着的切到那个工作区，当前分支什么也不做。
@@ -918,40 +975,41 @@ func (a *app) checkoutBranch(m locales.Messages, w *workspace, v *filesView, b g
 }
 
 // branchMenu 是一个分支的操作，顺序照 WebStorm。更新、删除的结果在弹窗里看得到，不关弹窗。
-func (a *app) branchMenu(c *ui.Context, m *popMenu, w *workspace, v *filesView, b, cur gitx.Branch, other string, otherWs *workspace, inOther bool) {
+func (a *app) branchMenu(m *popMenu, w *workspace, v *filesView, b, cur gitx.Branch, other string, otherWs *workspace, inOther bool) {
+	c := ui.Current()
 	if a.remoteHost() {
 		if a.branchControls() {
 			if !b.Current {
 				switch {
 				case inOther && otherWs != nil:
-					if m.Item(L(c).BranchSwitchToWorkspace(a.workspaceTitle(L(c), otherWs))).Chosen() {
-						a.checkoutBranch(L(c), w, v, b)
+					if m.Item(L().BranchSwitchToWorkspace(a.workspaceTitle(L(), otherWs))).Chosen() {
+						a.checkoutBranch(L(), w, v, b)
 					}
 				case inOther:
-					if m.Item(L(c).BranchOpenPosse()).Chosen() {
+					if m.Item(L().BranchOpenPosse()).Chosen() {
 						a.branchPop = nil
-						a.attachWorktree(L(c), w, other)
+						a.attachWorktree(L(), w, other)
 					}
 				default:
-					if m.Item(L(c).BranchCheckout()).Chosen() {
-						a.checkoutBranch(L(c), w, v, b)
+					if m.Item(L().BranchCheckout()).Chosen() {
+						a.checkoutBranch(L(), w, v, b)
 					}
 				}
 			}
-			if m.Item(L(c).BranchNewFrom(b.Name)).Icon(iconPlus).Chosen() {
+			if m.Item(L().BranchNewFrom(b.Name)).Icon(iconPlus).Chosen() {
 				a.branchPop = nil
-				a.askNewBranch(L(c), w, v, b.Name, b)
+				a.askNewBranch(L(), w, v, b.Name, b)
 			}
-			if !b.Remote && !inOther && m.Item(L(c).BranchRenameEllipsis()).Chosen() {
+			if !b.Remote && !inOther && m.Item(L().BranchRenameEllipsis()).Chosen() {
 				a.branchPop = nil
-				a.askRenameBranch(L(c), w, v, b)
+				a.askRenameBranch(L(), w, v, b)
 			}
-			del := L(c).CommonDelete()
+			del := L().CommonDelete()
 			if b.Remote {
-				del = L(c).CommonDeleteEllipsis()
+				del = L().CommonDeleteEllipsis()
 			}
 			if !b.Current && !inOther && m.Item(del).Chosen() {
-				a.askDeleteBranch(L(c), v, b)
+				a.askDeleteBranch(L(), v, b)
 			}
 		}
 
@@ -960,48 +1018,48 @@ func (a *app) branchMenu(c *ui.Context, m *popMenu, w *workspace, v *filesView, 
 			curName = "HEAD"
 		}
 		if a.pathsControls() && !b.Current {
-			if !b.Remote && !inOther && m.Item(L(c).BranchCheckoutRebaseOnto(curName)).Chosen() {
-				a.integrateBranch(L(c), w, v, b, cur, rpc.GitIntegrateCheckoutRebase)
+			if !b.Remote && !inOther && m.Item(L().BranchCheckoutRebaseOnto(curName)).Chosen() {
+				a.integrateBranch(L(), w, v, b, cur, rpc.GitIntegrateCheckoutRebase)
 			}
-			if m.Item(L(c).BranchRebaseOnto(curName, b.Name)).Chosen() {
-				a.integrateBranch(L(c), w, v, b, cur, rpc.GitIntegrateRebase)
+			if m.Item(L().BranchRebaseOnto(curName, b.Name)).Chosen() {
+				a.integrateBranch(L(), w, v, b, cur, rpc.GitIntegrateRebase)
 			}
-			if m.Item(L(c).BranchMergeInto(b.Name, curName)).Chosen() {
-				a.integrateBranch(L(c), w, v, b, cur, rpc.GitIntegrateMerge)
+			if m.Item(L().BranchMergeInto(b.Name, curName)).Chosen() {
+				a.integrateBranch(L(), w, v, b, cur, rpc.GitIntegrateMerge)
 			}
 		}
-		if a.branchControls() && m.Item(L(c).BranchNewWorkspaceFrom(b.Name)).Chosen() {
+		if a.branchControls() && m.Item(L().BranchNewWorkspaceFrom(b.Name)).Chosen() {
 			a.branchPop = nil
-			a.askWorktreeFrom(L(c), w, b.Name)
+			a.askWorktreeFrom(L(), w, b.Name)
 		}
-		if !b.Current && m.Item(L(c).BranchCompareWith(curName)).Icon(iconDiff).Chosen() {
+		if !b.Current && m.Item(L().BranchCompareWith(curName)).Icon(iconDiff).Chosen() {
 			a.branchPop = nil
 			a.openCompare(w, b.Name, curName, false)
 		}
-		if m.Item(L(c).BranchCompareWorkspace()).Chosen() {
+		if m.Item(L().BranchCompareWorkspace()).Chosen() {
 			a.branchPop = nil
 			a.openCompare(w, b.Name, curName, true)
 		}
-		if m.Item(L(c).BranchShowInLog()).Icon(iconGitLog).Chosen() {
+		if m.Item(L().BranchShowInLog()).Icon(iconGitLog).Chosen() {
 			a.branchPop = nil
 			a.openLog(w, branchRef(b), "")
 		}
 		if a.branchControls() && !b.Remote && b.Upstream != "" && !inOther {
-			if act, cancel := branchUpdateItem(m, L(c), v.git, b); act {
+			if act, cancel := branchUpdateItem(m, L(), v.git, b); act {
 				if cancel {
 					v.git.cancel()
 				} else {
-					a.updateBranch(L(c), v, L(c).BranchUpdateNamed(b.Name), b)
+					a.updateBranch(L(), v, L().BranchUpdateNamed(b.Name), b)
 				}
 			}
 		}
-		if !b.Remote && m.Item(L(c).PushPreviewTitle()).Icon(iconPush).Chosen() {
+		if !b.Remote && m.Item(L().PushPreviewTitle()).Icon(iconPush).Chosen() {
 			a.branchPop = nil
 			a.openPushBranch(w, b.Name)
 		}
 		return
 	}
-	lm := L(c)
+	lm := L()
 	done := func() { a.branchPop = nil }
 	curName := cur.Name
 	if curName == "" {
@@ -1017,7 +1075,7 @@ func (a *app) branchMenu(c *ui.Context, m *popMenu, w *workspace, v *filesView, 
 		case inOther:
 			if m.Item(lm.BranchOpenPosse()).Chosen() {
 				done()
-				a.attachWorktree(L(c), w, other)
+				a.attachWorktree(L(), w, other)
 			}
 			if m.Item(lm.BranchRevealWorktree()).Icon(iconFolder).Chosen() {
 				done()
@@ -1346,35 +1404,42 @@ func (a *app) prompt(r promptReq) {
 	a.promptDlg = &promptState{promptReq: r, value: r.initial}
 }
 
-func (a *app) promptDialog(c *ui.Context) {
-	t := c.Theme()
+func (a *app) promptDialog() {
 	open := a.promptDlg != nil
-	ui.Modal(c, &open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
 		p := a.promptDlg
 		if p == nil {
 			return
 		}
-		ui.Column(c).Width(360).Gap(12).Children(func() {
-			titleText(c, p.title, fsTitle)
+		ui.Column().Style(style.Width(360), style.Gap(12)).Children(func() {
+			titleText(p.title, fsTitle)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if p.body != "" {
-				ui.Text(c, p.body).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.45)
+				ui.Text(p.body).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			}
 			var submitted bool
 			if p.multiline {
-				fieldArea(c, &p.value, p.placeholder, 106).Label(p.title).AutoFocus().FontSize(fsBody)
+				fieldArea(&p.value, p.placeholder, 106).Label(p.title).AutoFocus().Style(style.FontSize(fsBody))
 			} else {
-				submitted = fieldInput(c, &p.value, p.placeholder).AutoFocus().Submitted()
+				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+				submitted = fieldInput(&p.value, p.placeholder).AutoFocus().Submitted()
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if p.check != "" {
-				ui.Checkbox(c, &p.checked, p.check)
+				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep p.checked in a *ui.Signal and pass it
+				ui.Checkbox(&p.checked, p.check)
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
-				if pressable(textButton(c, L(c).CommonCancel())).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes a.promptDlg, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(L().CommonCancel())).OnClick(func() {
 					a.promptDlg = nil
-				}
-				if pressable(accentButton(c, p.verb)).Clicked() {
+				})
+				// TODO(mygo 1.0): this handler changes submitted, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(accentButton(p.verb)).OnClick(func() {
 					submitted = true
-				}
+				})
 			})
 			if v := strings.TrimSpace(p.value); submitted && (v != "" || p.optional) {
 				a.promptDlg = nil

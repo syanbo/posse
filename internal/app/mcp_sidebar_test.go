@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/skills"
@@ -75,8 +76,8 @@ func TestMCPHealthKeyboardAndRescan(t *testing.T) {
 	s, m := &a.skills, locales.In("zh-Hans")
 	s.page, s.mcpBrowse.issues = 1, true
 	s.mcpSel = s.mcp.Servers[0].Name
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.skillsSidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.skillsSidebar() })
 	}, int(sidebarMin()), 640)
 	focusList := func() {
 		t.Helper()
@@ -122,8 +123,8 @@ func TestMCPNarrowSidebarHeader(t *testing.T) {
 	s, m := &a.skills, locales.In("zh-Hans")
 	s.page = 1
 	width := sidebarMin()
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.skillsSidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.skillsSidebar() })
 	}, int(width), 640)
 	filter, filterOK := tt.Find(m.SkillsAgentFilter())
 	refresh, refreshOK := tt.Find(m.SkillsRescan())

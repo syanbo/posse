@@ -25,6 +25,7 @@ type mdLiveWideTableHit struct {
 	maxX     float32
 }
 
+// TODO(mygo 1.0): ui.Ref is gone: a ui.Element lasts as long as the element; keep it with .Ref(&el)
 // mdLiveView 保存单个文件标签页的 Markdown 实时编辑视图状态。
 type mdLiveView struct {
 	lines      ui.TextLines

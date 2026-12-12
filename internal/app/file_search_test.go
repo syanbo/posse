@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"posse/internal/files"
@@ -298,7 +297,7 @@ func testLocalSearchSwitch(t *testing.T, early bool) {
 		}
 	}
 	hosts.activate(localHostID)
-	tt := newTester(func(c *ui.Context) { a.filesTick(c, &a.workspaces[0]) }, 800, 600)
+	tt := newTester(func() { a.filesTick(&a.workspaces[0]) }, 800, 600)
 	tt.Frame()
 	if early {
 		pumpSaves(t, []*app{a}, func() bool { return calls.Load() >= 2 })

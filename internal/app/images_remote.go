@@ -38,7 +38,7 @@ func (s *targetImages) current() bool {
 	return s != nil && s.ctx.Err() == nil && s.request.current() && s.request.app.images.target == s
 }
 
-func (a *app) pollTargetImages(c *ui.Context, cur *terminalInfo) {
+func (a *app) pollTargetImages(cur *terminalInfo) {
 	source := rpc.MediaSource{Agent: cur.Agent}
 	if cur.AgentState != nil {
 		source.SessionID, source.TranscriptPath = cur.AgentState.SessionID, cur.AgentState.TranscriptPath
@@ -51,7 +51,7 @@ func (a *app) pollTargetImages(c *ui.Context, cur *terminalInfo) {
 		s = &targetImages{request: a.request(), source: source, ctx: ctx, cancel: cancel}
 		v.term, v.target = cur.ID, s
 	}
-	if !media.Supported(cur.Agent) || !v.poll.due(c, imagesRefresh) {
+	if !media.Supported(cur.Agent) || !v.poll.due(imagesRefresh) {
 		return
 	}
 	have := map[string]*ui.Bitmap{}

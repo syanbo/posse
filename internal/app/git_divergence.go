@@ -3,7 +3,6 @@ package app
 import (
 	"path/filepath"
 
-	"github.com/egoist/mygo/ui"
 	"posse/internal/errtext"
 	"posse/internal/gitx"
 	"posse/internal/rpc"
@@ -38,9 +37,9 @@ func baseRepository(w *workspace, v *filesView) bool {
 	return filepath.Clean(v.git.repo) == filepath.Clean(v.root)
 }
 
-func (a *app) pollTargetTrack(c *ui.Context, w *workspace) *trackInfo {
+func (a *app) pollTargetTrack(w *workspace) *trackInfo {
 	v := a.filesFor(w)
-	a.pollReposMode(c, v, !a.filesShown(w))
+	a.pollReposMode(v, !a.filesShown(w))
 	g := v.git
 	tr := &trackInfo{}
 	if baseRepository(w, v) {
@@ -58,7 +57,7 @@ func (a *app) pollTargetTrack(c *ui.Context, w *workspace) *trackInfo {
 			if s.request.app != nil && !s.request.current() {
 				g.cancelTargetBase()
 			}
-			if !tr.poll.busy && (s.resume || tr.baseErr == "") && (s.resume || tr.poll.due(c, trackRefresh)) {
+			if !tr.poll.busy && (s.resume || tr.baseErr == "") && (s.resume || tr.poll.due(trackRefresh)) {
 				a.loadTargetBase(w, v, g)
 			}
 		}
@@ -66,7 +65,7 @@ func (a *app) pollTargetTrack(c *ui.Context, w *workspace) *trackInfo {
 	if st := g.status; st != nil {
 		tr.ahead, tr.behind = st.Ahead, st.Behind
 	}
-	a.autoFetch(c, w, g.repo, tr)
+	a.autoFetch(w, g.repo, tr)
 	return tr
 }
 

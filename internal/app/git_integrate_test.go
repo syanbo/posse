@@ -302,7 +302,7 @@ func TestTargetGitIntegrateBanner(t *testing.T) {
 				g := v.git
 				g.status.Operation = operation
 				g.status.Entries = []gitx.Entry{{Path: "same.txt", Conflict: true}}
-				tt := newTester(func(c *ui.Context) { a.operationBanner(c, &a.workspaces[0], v, g) }, 700, 200)
+				tt := newTester(func() { a.operationBanner(&a.workspaces[0], v, g) }, 700, 200)
 				tt.Frame()
 				m := locales.In("zh-Hans")
 				if controlled {
@@ -508,12 +508,12 @@ func TestTargetGitIntegrateProductionMenus(t *testing.T) {
 				b, cur := g.branches.list[1], g.branches.list[0]
 				ci := gitx.CommitInfo{Hash: b.OID, Parents: []string{cur.OID}, Subject: "topic"}
 				d := &fileDoc{fileDocument: &fileDocument{}, log: &logDoc{root: g.repo}}
-				tt := newTester(func(c *ui.Context) {
-					menuButton(c, ui.Button(c, "Open"), func(menu *popMenu) {
+				tt := newTester(func() {
+					menuButton(ui.Button("Open"), func(menu *popMenu) {
 						if action == "cherry-pick" || action == "revert" {
-							a.commitMenu(c, menu, w, v, d, ci)
+							a.commitMenu(menu, w, v, d, ci)
 						} else {
-							a.branchMenu(c, menu, w, v, b, cur, "", nil, false)
+							a.branchMenu(menu, w, v, b, cur, "", nil, false)
 						}
 					})
 				}, 900, 600)
@@ -555,7 +555,7 @@ func TestTargetGitIntegrateCompareOrder(t *testing.T) {
 				return integrateResultFixture(p, rpc.GitFetchSucceeded), nil
 			})
 			cd := &compareDoc{root: v.git.repo, cur: "main", other: "topic", picked: []string{newer, older}, onlyOther: []gitx.CommitInfo{{Hash: newer}, {Hash: older}}}
-			tt := newTester(func(c *ui.Context) { a.comparePick(c, &a.workspaces[0], v, cd) }, 640, 100)
+			tt := newTester(func() { a.comparePick(&a.workspaces[0], v, cd) }, 640, 100)
 			tt.Frame()
 			label := locales.In("zh-Hans").GitCherryPick()
 			if !controlled {
@@ -580,7 +580,7 @@ func TestTargetGitIntegrateConsole(t *testing.T) {
 	a, _, v := integrateAppFixture(t, true, func(rpc.GitIntegrateParams) (any, error) { return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "lost") })
 	invokeIntegrate(a, v, "merge")
 	pumpSaves(t, []*app{a}, func() bool { return len(a.targetIntegrations) == 1 && a.targetIntegrations[0].unknown })
-	tt := newTester(func(c *ui.Context) { a.gitConsole(c, &a.workspaces[0], v) }, 800, 500)
+	tt := newTester(func() { a.gitConsole(&a.workspaces[0], v) }, 800, 500)
 	tt.Frame()
 	m := locales.In("zh-Hans")
 	if !tt.HasText(m.FetchQuery()) || !tt.HasText(m.CommonCancel()) || tt.HasText(m.FetchConsoleScope()) {

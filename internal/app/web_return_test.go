@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -291,9 +292,9 @@ func TestWebTabBlankReturnFocusesAddressBarAndReuseClearsParkedPreview(t *testin
 	blankDoc := a.files[w.ID].cur
 	blankDoc.web.addrFocus = false
 	blankDoc.focus = true
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.webView(c, w, blankDoc)
+	tt := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.webView(w, blankDoc)
 		})
 	}, 960, 640)
 	tt.Frame()
@@ -408,8 +409,8 @@ func TestWebTabStepTabFocusAndParkedPreview(t *testing.T) {
 	if !a2.filesActive(w2) || a2.files[w2.ID].cur != blankDoc || !blankDoc.focus {
 		t.Fatalf("stepTab into blank web tab did not request focus: active=%q cur=%v focus=%v", a2.activeTerm[w2.ID], a2.files[w2.ID].cur, blankDoc.focus)
 	}
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a2.webView(c, w2, blankDoc) })
+	tt := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a2.webView(w2, blankDoc) })
 	}, 960, 640)
 	tt.Frame()
 	if !blankDoc.web.editing {
@@ -619,8 +620,8 @@ func TestWebTabArchivedDiscPickingOverlayAndTransientPreviewAndNestedSplit(t *te
 	parent.focus = true
 	a2.split = true
 	a2.docFocusPane = false
-	tt2 := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a2.webView(c, w2, parent) })
+	tt2 := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a2.webView(w2, parent) })
 	}, 960, 640)
 	tt2.Frame()
 	if !parent.focus || parent.web.dev.focusOverlay {

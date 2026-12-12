@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/yuin/goldmark"
@@ -78,13 +79,13 @@ type mdBlock struct {
 	ordered     bool
 	start       int
 	rows        [][][]mdInline // 表格，第一行是表头
-	align       []ui.Align
+	align       []mygostyle.Alignment
 	size        *mdTableSize // 表格量好的列宽，块复制时共用
 	meta        []mdField    // 文件开头的 YAML 头部
 	// 以下只出自文件预览里的 HTML（markdown_html.go）
-	textAlign ui.Align // 段落、标题的对齐（align="center" 等）
-	grid      *mdGrid  // HTML 表格：格子里是任意的块
-	open      *bool    // <details> 是否展开，inlines 是 <summary>，blocks 是内容；块复制时共用
+	textAlign mygostyle.Alignment // 段落、标题的对齐（align="center" 等）
+	grid      *mdGrid             // HTML 表格：格子里是任意的块
+	open      *bool               // <details> 是否展开，inlines 是 <summary>，blocks 是内容；块复制时共用
 }
 
 // mdField 是 YAML 头部的一项，depth 是缩进层数（嵌套的键）。
@@ -233,7 +234,7 @@ func (m mdConv) block(c ast.Node) []mdBlock {
 	case *east.Table:
 		b := mdBlock{kind: mdTable, size: &mdTableSize{}}
 		for _, a := range c.Alignments {
-			b.align = append(b.align, map[east.Alignment]ui.Align{east.AlignRight: ui.End, east.AlignCenter: ui.Center}[a])
+			b.align = append(b.align, map[east.Alignment]mygostyle.Alignment{east.AlignRight: mygostyle.End, east.AlignCenter: mygostyle.Center}[a])
 		}
 		for r := c.FirstChild(); r != nil; r = r.NextSibling() {
 			var row [][]mdInline
@@ -434,16 +435,17 @@ func (r mdView) lead() float32 { return 1.5 }
 func (r mdView) mono() float32 { return r.body() * 0.85 }
 
 // page 搭一串块，块与块之间照 GitHub：一般空 16，标题上面和分割线上下空 24；不看源文件里的空行。
-func (r mdView) page(c *ui.Context, bs []mdBlock) {
+func (r mdView) page(bs []mdBlock) {
 	for i, b := range bs {
 		if i > 0 {
 			gap := r.gapEm(16)
 			if b.kind == mdHeading || b.kind == mdRule || bs[i-1].kind == mdRule {
 				gap = r.gapEm(24)
 			}
-			ui.Box(c).Height(gap).Shrink(0)
+			// TODO(mygo 1.0): .Height(gap) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(mygostyle.Height(gap), mygostyle.NoShrink(true))
 		}
-		r.block(c, b)
+		r.block(b)
 	}
 }
 
@@ -460,88 +462,116 @@ func (r mdView) heading(level int) float32 {
 // textSize 是当前这段文字的字号。
 func (r mdView) textSize() float32 { return cmp.Or(r.text, r.body()) }
 
-func (r mdView) block(c *ui.Context, b mdBlock) {
+func (r mdView) block(b mdBlock) {
+	c := ui.Current()
 	t := c.Theme()
 	switch b.kind {
 	case mdPara:
 		if hasImage([]mdBlock{b}) {
-			r.media(c, b)
+			r.media(b)
 			return
 		}
-		e := r.inline(c, b.inlines).FontSize(r.body()).LineHeight(r.lead())
+		// TODO(mygo 1.0): .FontSize(r.body()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .LineHeight(r.lead()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.LineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		e := r.inline(b.inlines).Style(mygostyle.FontSize(r.body()), mygostyle.LineHeight(r.lead()))
 		if b.textAlign != 0 {
+			// TODO(mygo 1.0): .TextAlign is an attribute now: put s.TextAlign(…) in the element's Style, given a signal or a function of the state
 			e.TextAlign(b.textAlign)
 		}
 	case mdHeading:
-		r.headingBlock(c, b)
+		r.headingBlock(b)
 	case mdCells:
-		r.grid(c, b.grid)
+		r.grid(b.grid)
 	case mdDetails:
-		r.details(c, b)
+		r.details(b)
 	case mdCode:
-		r.codeBlock(c, b)
+		r.codeBlock(b)
 	case mdQuote:
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if b.alert != alertNone {
 			ac := alertColor(t, b.alert)
-			ui.Row(c).AlignItems(ui.Stretch).Radius(rRow).Background(soft(t, ac)).Clip().Children(func() {
-				ui.Box(c).Width(r.em(4)).Shrink(0).Background(ac)
-				ui.Column(c).Grow(1).Shrink(1).Padding(r.gapEm(8), r.gapEm(12), r.gapEm(8), r.gapEm(12)).TextColor(t.Text).Children(func() {
-					r.inline(c, []mdInline{{text: b.alertTitle}}).FontSize(r.body()).FontWeight(fwBold).LineHeight(r.lead()).TextColor(ac)
+			// TODO(mygo 1.0): .Background(soft(t, ac)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Style(mygostyle.Align(mygostyle.Stretch), mygostyle.Radius(rRow), mygostyle.Background(soft(t, ac)), mygostyle.Overflow(mygostyle.Clip)).Children(func() {
+				// TODO(mygo 1.0): .Width(r.em(4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Background(ac) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(mygostyle.Width(r.em(4)), mygostyle.NoShrink(true), mygostyle.Background(ac))
+				// TODO(mygo 1.0): .Padding(r.gapEm(8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.Padding(r.gapEm(8), r.gapEm(12), r.gapEm(8), r.gapEm(12)), mygostyle.TextColor(mygostyle.Palette.Text)).Children(func() {
+					// TODO(mygo 1.0): .FontSize(r.body()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .LineHeight(r.lead()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.LineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .TextColor(ac) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					r.inline([]mdInline{{text: b.alertTitle}}).Style(mygostyle.FontSize(r.body()), mygostyle.FontWeight(mygostyle.Weight(fwBold)), mygostyle.LineHeight(r.lead()), mygostyle.TextColor(ac))
 					if len(b.blocks) > 0 {
 						if !b.alertInline {
-							ui.Box(c).Height(r.gapEm(16)).Shrink(0)
+							// TODO(mygo 1.0): .Height(r.gapEm(16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(mygostyle.Height(r.gapEm(16)), mygostyle.NoShrink(true))
 						}
-						r.page(c, b.blocks)
+						r.page(b.blocks)
 					}
 				})
 			})
 			return
 		}
 		// 左边一条 .25em 的竖线，内容隔 1em、用次要色
-		ui.Row(c).AlignItems(ui.Stretch).Gap(r.gapEm(16)).Children(func() {
-			ui.Box(c).Width(r.em(4)).Shrink(0).Background(colors(t).line)
-			ui.Column(c).Grow(1).Shrink(1).TextColor(t.TextMuted).Children(func() { r.page(c, b.blocks) })
+		// TODO(mygo 1.0): .Gap(r.gapEm(16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(mygostyle.Align(mygostyle.Stretch), mygostyle.Gap(r.gapEm(16))).Children(func() {
+			// TODO(mygo 1.0): .Width(r.em(4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Background(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(mygostyle.Width(r.em(4)), mygostyle.NoShrink(true), mygostyle.Background(colors(t).line))
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.TextColor(mygostyle.Palette.TextMuted)).Children(func() { r.page(b.blocks) })
 		})
 	case mdList:
-		r.list(c, b)
+		r.list(b)
 	case mdMeta:
 		// 照 Writer 的属性面板：左边一列键用次要色，右边是值，都比正文小一号
-		ui.Column(c).Gap(6).Children(func() {
+		ui.Column().Style(mygostyle.Gap(6)).Children(func() {
 			for _, f := range b.meta {
-				ui.Row(c).Gap(16).AlignItems(ui.Start).Children(func() {
-					r.inline(c, []mdInline{{text: f.key}}).FontSize(r.small()).LineHeight(1.5).TextColor(t.TextMuted).
-						Width(r.gapEm(146)).Shrink(0).Padding(0, 0, 0, float32(f.depth)*treeIndent)
-					r.inline(c, []mdInline{{text: f.value}}).FontSize(r.small()).LineHeight(1.5).Grow(1).Shrink(1)
+				ui.Row().Style(mygostyle.Gap(16), mygostyle.Align(mygostyle.Start)).Children(func() {
+					// TODO(mygo 1.0): .FontSize(r.small()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .Width(r.gapEm(146)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					// TODO(mygo 1.0): .Padding(float32(f.depth) * treeIndent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					r.inline([]mdInline{{text: f.key}}).Style(mygostyle.FontSize(r.small()), mygostyle.LineHeight(1.5), mygostyle.TextColor(mygostyle.Palette.TextMuted), mygostyle.Width(r.gapEm(146)), mygostyle.NoShrink(true), mygostyle.Padding(0, 0, 0, float32(f.depth)*treeIndent))
+					// TODO(mygo 1.0): .FontSize(r.small()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					r.inline([]mdInline{{text: f.value}}).Style(mygostyle.FontSize(r.small()), mygostyle.LineHeight(1.5), mygostyle.Grow(1), mygostyle.Shrink(1))
 				})
 			}
 		})
 	case mdRule:
 		// GitHub 的分割线是一条 .25em 高的色带
-		ui.Box(c).Height(r.em(4)).Shrink(0).Background(colors(t).line)
+		// TODO(mygo 1.0): .Height(r.em(4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(mygostyle.Height(r.em(4)), mygostyle.NoShrink(true), mygostyle.Background(colors(t).line))
 	case mdTable:
-		r.table(c, b)
+		r.table(b)
 	}
 }
 
 // headingBlock 搭标题：行高 1.25，一二级下面有一条细线、和字隔 .3em，六级用次要色。
-func (r mdView) headingBlock(c *ui.Context, b mdBlock) {
+func (r mdView) headingBlock(b mdBlock) {
+	c := ui.Current()
 	t := c.Theme()
 	size := r.heading(b.level)
-	box := ui.Column(c)
+	box := ui.Column()
 	if b.level <= 2 {
+		// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
 		box.Padding(0, 0, float32(math.Round(float64(size*0.3))), 0).BorderWidth(0, 0, hairline, 0).BorderColor(colors(t).line)
 	}
 	if b.level == 6 {
-		box.TextColor(t.TextMuted)
+		// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+		box.TextColor(mygostyle.Palette.TextMuted)
 	}
 	r.text = size
 	box.Children(func() {
 		if hasImage([]mdBlock{b}) {
-			r.media(c, b)
+			r.media(b)
 			return
 		}
-		e := r.inline(c, b.inlines).FontSize(size).FontWeight(fwBold).LineHeight(1.25)
+		// TODO(mygo 1.0): .FontSize(size) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		e := r.inline(b.inlines).Style(mygostyle.FontSize(size), mygostyle.FontWeight(mygostyle.Weight(fwBold)), mygostyle.LineHeight(1.25))
 		if b.textAlign != 0 {
+			// TODO(mygo 1.0): .TextAlign is an attribute now: put s.TextAlign(…) in the element's Style, given a signal or a function of the state
 			e.TextAlign(b.textAlign)
 		}
 	})
@@ -549,53 +579,65 @@ func (r mdView) headingBlock(c *ui.Context, b mdBlock) {
 
 // codeBlock 搭代码块：内边距 16、行高 1.45，不折行、放不下左右滚（目录树、对齐的注释折行后列就乱了）。
 // 复制按钮照 GitHub 悬停时浮在右上角；mermaid 代码块画成图，按钮多一个源码和图的切换。
-func (r mdView) codeBlock(c *ui.Context, b mdBlock) {
+func (r mdView) codeBlock(b mdBlock) {
+	c := ui.Current()
 	t := c.Theme()
 	var d *diagram.Diagram
 	if strings.EqualFold(b.lang, "mermaid") {
-		d = diagramOf(c, b.code)
+		d = diagramOf(b.code)
 	}
 	drawn := d != nil && d.Err == ""
 	pad := r.gapEm(16)
-	box := ui.Column(c).Radius(rRow).Background(codeBackground(t)).Clip()
+	// TODO(mygo 1.0): .Background(codeBackground(t)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	box := ui.Column().Style(mygostyle.Radius(rRow), mygostyle.Background(codeBackground(t)), mygostyle.Overflow(mygostyle.Clip))
 	box.Children(func() {
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case drawn && !mermaidSource[b.code]:
-			diagramView(c, d)
+			diagramView(d)
 		default:
 			if d != nil && d.Err != "" {
-				ui.Text(c, L(c).MarkdownDiagramFailed(errtext.Message(d.Err))).FontSize(r.small()).TextColor(t.Danger).Padding(pad, pad, 0, pad)
+				// TODO(mygo 1.0): .FontSize(r.small()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Padding(pad) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(L().MarkdownDiagramFailed(errtext.Message(d.Err))).Style(mygostyle.FontSize(r.small()), mygostyle.TextColor(mygostyle.Palette.Danger), mygostyle.Padding(pad, pad, 0, pad))
 			}
-			ui.ScrollHorizontal(c).Children(func() {
-				ui.Box(c).Padding(pad).Children(func() {
-					r.codeContent(c, b)
+			ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX)).Children(func() {
+				// TODO(mygo 1.0): .Padding(pad) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(mygostyle.Padding(pad)).Children(func() {
+					r.codeContent(b)
 				})
 			})
 		}
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if !box.Hovered() {
 			return
 		}
-		ui.Row(c).Absolute().Top(r.gapEm(8)).Right(r.gapEm(8)).Gap(2).Padding(2).Radius(rRow).
-			Background(colors(t).card).BorderWidth(hairline).BorderColor(colors(t).line).Children(func() {
+		// TODO(mygo 1.0): .Top(r.gapEm(8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Right(r.gapEm(8)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Right(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .Background(colors(t).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(r.gapEm(8)), mygostyle.Right(r.gapEm(8)), mygostyle.Gap(2), mygostyle.Padding(2), mygostyle.Radius(rRow), mygostyle.Background(colors(t).card), mygostyle.BorderWidth(hairline), mygostyle.BorderColor(colors(t).line)).Children(func() {
 			if drawn {
-				icon, label := iconCode, L(c).FilesViewSource()
+				icon, label := iconCode, L().FilesViewSource()
 				if mermaidSource[b.code] {
-					icon, label = iconEye, L(c).MarkdownViewDiagram()
+					icon, label = iconEye, L().MarkdownViewDiagram()
 				}
-				if pressable(iconButtonSized(c.Key("source"), icon, label, compactBox(), smallIcon())).Clicked() {
+				// TODO(mygo 1.0): this handler changes mermaidSource[b.code], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				pressable(iconButtonSized(icon, label, compactBox(), smallIcon())).OnClick(func() {
 					mermaidSource[b.code] = !mermaidSource[b.code]
-				}
+				})
 			}
-			if pressable(iconButtonSized(c.Key("copy"), iconCopy, L(c).MarkdownCopyCode(), compactBox(), smallIcon())).Clicked() {
+			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+			pressable(iconButtonSized(iconCopy, L().MarkdownCopyCode(), compactBox(), smallIcon())).OnClick(func() {
 				c.WriteClipboard(b.code)
-			}
+			})
 		})
 	})
 }
 
 // list 搭列表：标记在左边 2em 宽的一栏里、贴着正文，项与项隔 .25em；嵌套的有序列表照 GitHub 换成罗马数字、再换成字母。
-func (r mdView) list(c *ui.Context, b mdBlock) {
-	t := c.Theme()
+func (r mdView) list(b mdBlock) {
 	width := r.gapEm(32)
 	if b.ordered {
 		// 序号长了（100.、xviii.）栏放宽，不压到正文上；等宽数字约 0.6 个字宽
@@ -607,23 +649,27 @@ func (r mdView) list(c *ui.Context, b mdBlock) {
 	}
 	inner := r
 	inner.depth++
-	ui.Column(c).Gap(r.gapEm(4)).Children(func() {
+	// TODO(mygo 1.0): .Gap(r.gapEm(4)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Gap(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(mygostyle.Gap(r.gapEm(4))).Children(func() {
 		for i, it := range b.items {
-			ui.Row(c).AlignItems(ui.Start).Children(func() {
+			ui.Row().Style(mygostyle.Align(mygostyle.Start)).Children(func() {
 				if !b.ordered && it.check == 0 {
-					listDot(c, width, r.body(), r.lead(), r.depth)
-					inner.item(c, it.blocks)
+					listDot(width, r.body(), r.lead(), r.depth)
+					inner.item(it.blocks)
 					return
 				}
 				if it.check != 0 {
-					listCheckbox(c, width, r.body(), r.lead(), it.check == 2)
-					inner.item(c, it.blocks)
+					listCheckbox(width, r.body(), r.lead(), it.check == 2)
+					inner.item(it.blocks)
 					return
 				}
 				marker := listNumber(b.start+i, r.depth) + "."
-				ui.Text(c, marker).FontSize(r.body()).LineHeight(r.lead()).TextColor(t.TextMuted).Width(width).Shrink(0).
-					TextAlign(ui.End).Padding(0, r.gapEm(6), 0, 0).FontFeatures("tnum").Unselectable()
-				inner.item(c, it.blocks)
+				// TODO(mygo 1.0): .FontSize(r.body()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .LineHeight(r.lead()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.LineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Width(width) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .Padding(r.gapEm(6)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(marker).Style(mygostyle.FontSize(r.body()), mygostyle.LineHeight(r.lead()), mygostyle.TextColor(mygostyle.Palette.TextMuted), mygostyle.Width(width), mygostyle.NoShrink(true), mygostyle.TextAlign(mygostyle.End), mygostyle.Padding(0, r.gapEm(6), 0, 0), mygostyle.FontFeatures("tnum")).Unselectable()
+				inner.item(it.blocks)
 			})
 		}
 	})
@@ -659,28 +705,28 @@ func roman(n int) string {
 
 // listDot 画无序列表的点，按层级是实心圆、空心圆、小方块；字体里的 • 太小，自己画，竖直对齐第一行的中线，
 // 横向照浏览器停在正文前约 .7em 处。
-func listDot(c *ui.Context, width, size, lead float32, depth int) {
-	t := c.Theme()
+func listDot(width, size, lead float32, depth int) {
 	d := size * 0.3
-	ui.Box(c).Width(width).Height(size * lead).Shrink(0).Draw(func(p *ui.Painter, rect ui.Rect) {
+	ui.Box().Style(mygostyle.Width(width), mygostyle.Height(size*lead), mygostyle.NoShrink(true)).Draw(func(p *ui.Painter, rect ui.Rect) {
 		dot := ui.Rect{X: rect.X + rect.W - size*0.7 - d/2, Y: rect.Y + (rect.H-d)/2, W: d, H: d}
 		switch min(depth, 2) {
 		case 0:
-			p.Fill(dot, t.TextMuted, d/2)
+			p.Fill(dot, mygostyle.Palette.TextMuted, d/2)
 		case 1:
-			p.Stroke(dot, t.TextMuted, d/2, 1.2)
+			p.Border(dot, mygostyle.Palette.TextMuted, 1.2, d/2)
 		default:
-			p.Fill(dot, t.TextMuted, 1)
+			p.Fill(dot, mygostyle.Palette.TextMuted, 1)
 		}
 	})
 }
 
 // listCheckbox 画任务列表的勾选框，与实时编辑模式共用同一矢量样式。
-func listCheckbox(c *ui.Context, width, size, lead float32, checked bool) {
+func listCheckbox(width, size, lead float32, checked bool) {
+	c := ui.Current()
 	t := c.Theme()
 	side := size * 14 / 16
 	gap := size * 6 / 16
-	ui.Box(c).Width(width).Height(size * lead).Shrink(0).Role(ui.RoleCheckBox).Checked(checked).
+	ui.Box().Style(mygostyle.Width(width), mygostyle.Height(size*lead), mygostyle.NoShrink(true)).Role(ui.RoleCheckBox).Checked(checked).
 		Draw(func(p *ui.Painter, rect ui.Rect) {
 			cb := ui.Rect{
 				X: rect.X + rect.W - gap - side,
@@ -697,7 +743,7 @@ func listCheckbox(c *ui.Context, width, size, lead float32, checked bool) {
 func drawTaskCheckBox(p *ui.Painter, r ui.Rect, checked bool, t *ui.Theme) {
 	radius := rSmall * r.W / 14
 	if !checked {
-		p.Stroke(r, t.TextMuted, radius, max(1.1, r.W*1.2/14))
+		p.Border(r, t.TextMuted, max(1.1, r.W*1.2/14), radius)
 		return
 	}
 	p.Fill(r, t.Accent, radius)
@@ -726,14 +772,15 @@ type mdTableSize struct {
 // 所以列宽自己定：量出每列不折行的宽度和最长的拆不开的词，拿上一帧量到的容器宽度当基准，
 // 放得下就按内容宽排；长句折行能放下的，按各列能收缩的余地分掉差额，刚好铺满；
 // 连拆不开的词都放不下的，长句的列最宽 360、短的按内容，整张左右滚。
-func (r mdView) table(c *ui.Context, b mdBlock) {
+func (r mdView) table(b mdBlock) {
+	c := ui.Current()
 	cols := 0
 	for _, row := range b.rows {
 		cols = max(cols, len(row))
 	}
 	size := b.size
 	if key := [2]float32{r.body(), float32(fwBold)}; size.min == nil || size.key != key {
-		r.measure(c, b, cols)
+		r.measure(b, cols)
 		size.key = key
 	}
 	var sumMin, sumMax float32 = 2, 2 // 外框
@@ -741,45 +788,50 @@ func (r mdView) table(c *ui.Context, b mdBlock) {
 		sumMin += size.min[i]
 		sumMax += size.max[i]
 	}
-	scroll := ui.ScrollHorizontal(c)
+	scroll := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX))
 	avail := scroll.LayoutBounds().W
-	tracks := make([]ui.Track, cols)
+	tracks := make([]mygostyle.Track, cols)
 	wide := false
 	switch {
 	case avail > 0 && sumMax <= avail:
 		for i := range tracks {
-			tracks[i] = ui.FitContent()
+			tracks[i] = mygostyle.FitContent()
 		}
 	case avail > 0 && sumMin <= avail:
 		for i := range tracks {
 			w := size.min[i] + (avail-sumMin)*(size.max[i]-size.min[i])/(sumMax-sumMin)
-			tracks[i] = ui.Fixed(w)
+			tracks[i] = mygostyle.Fixed(w)
 		}
 	default:
 		// 第一帧还不知道容器宽，也先按这样排：放得下的表格和按内容排一样，宽的不会先按最宽闪一下
 		wide = avail > 0
 		for i := range tracks {
-			tracks[i] = ui.Fixed(max(size.min[i], min(size.max[i], 360)))
+			tracks[i] = mygostyle.Fixed(max(size.min[i], min(size.max[i], 360)))
 		}
 	}
 	if wide {
+		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
 		scroll.Padding(0, 0, 12, 0) // 滚动条画在表格下面，不压着最后一行
 	}
 	scroll.Children(func() {
-		ui.Grid(c).ColumnTracks(tracks...).BorderWidth(hairline).BorderColor(colors(c.Theme()).line).
-			Children(func() { r.cells(c, b, cols) })
+		// TODO(mygo 1.0): .BorderColor(colors(c.Theme()).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		// TODO(mygo 1.0): .ColumnTracks is an attribute now: put s.Columns(…) in the element's Style, given a signal or a function of the state
+		ui.Box().ColumnTracks(tracks...).Style(mygostyle.BorderWidth(hairline), mygostyle.BorderColor(colors(c.Theme()).line)).
+			Children(func() { r.cells(b, cols) })
 	})
 }
 
 // measure 量表格每列的最小宽和最大宽。最小宽按空格和每个汉字拆开量，和文字排版的断行处一致；
 // 汉字都一样宽，每种样式只量一个。
-func (r mdView) measure(c *ui.Context, b mdBlock, cols int) {
+func (r mdView) measure(b mdBlock, cols int) {
+	c := ui.Current()
 	size := b.size
 	size.min, size.max = make([]float32, cols), make([]float32, cols)
 	cjk := map[ui.Span]float32{}
 	for ri, row := range b.rows {
 		for ci, cell := range row {
-			spans := r.cellSpans(c, cell, ri == 0)
+			spans := r.cellSpans(cell, ri == 0)
+			// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
 			w, _ := c.MeasureText(0, spans...)
 			size.max[ci] = max(size.max[ci], w+r.cellPad())
 			for _, sp := range spans {
@@ -817,11 +869,11 @@ func (r mdView) measure(c *ui.Context, b mdBlock, cols int) {
 }
 
 // cellSpans 是格子里的文字按搭界面时的字号和字重摆出来的 spans，量宽度用；搜索词的底色不影响宽度，不带。
-func (r mdView) cellSpans(c *ui.Context, cell []mdInline, header bool) []ui.Span {
+func (r mdView) cellSpans(cell []mdInline, header bool) []ui.Span {
 	r.words, r.find = nil, nil
 	var spans []ui.Span
 	for _, in := range cell {
-		for _, sp := range r.spans(c, in) {
+		for _, sp := range r.spans(in) {
 			if sp.Size == 0 {
 				sp.Size = r.body()
 			}
@@ -841,7 +893,8 @@ func wideRune(ch rune) bool {
 }
 
 // cells 搭表格的格子：照 GitHub 每格四边都有线，表头加粗，表体的偶数行垫底色。
-func (r mdView) cells(c *ui.Context, b mdBlock, cols int) {
+func (r mdView) cells(b mdBlock, cols int) {
+	c := ui.Current()
 	t := c.Theme()
 	for ri, row := range b.rows {
 		for ci := range cols {
@@ -849,17 +902,24 @@ func (r mdView) cells(c *ui.Context, b mdBlock, cols int) {
 			if ci < len(row) {
 				cell = row[ci]
 			}
-			box := ui.Box(c).Padding(r.cellPadY(), r.cellPadX()).BorderColor(colors(t).line).
-				BorderWidth(0, cellEdge(ci < cols-1), cellEdge(ri < len(b.rows)-1), 0)
+			// TODO(mygo 1.0): .Padding(r.cellPadY()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .BorderWidth(cellEdge(ci < cols-1)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderWidth(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			box := ui.Box().Style(mygostyle.Padding(r.cellPadY(), r.cellPadX()), mygostyle.BorderColor(colors(t).line), mygostyle.BorderWidth(0, cellEdge(ci < cols-1), cellEdge(ri < len(b.rows)-1), 0))
 			if stripe(ri, true) {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				box.Background(codeBackground(t))
 			}
 			box.Children(func() {
-				e := r.inline(c, cell).FontSize(r.body()).LineHeight(r.lead())
+				// TODO(mygo 1.0): .FontSize(r.body()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				// TODO(mygo 1.0): .LineHeight(r.lead()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.LineHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				e := r.inline(cell).Style(mygostyle.FontSize(r.body()), mygostyle.LineHeight(r.lead()))
 				if ri == 0 {
+					// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
 					e.FontWeight(fwBold)
 				}
 				if ci < len(b.align) && b.align[ci] != 0 {
+					// TODO(mygo 1.0): .TextAlign is an attribute now: put s.TextAlign(…) in the element's Style, given a signal or a function of the state
 					e.TextAlign(b.align[ci])
 				}
 			})
@@ -884,24 +944,25 @@ func cellEdge(inner bool) float32 {
 }
 
 // item 搭列表项的内容：块之间照整篇的间距，嵌套的列表紧接着上一行。
-func (r mdView) item(c *ui.Context, bs []mdBlock) {
-	ui.Column(c).Grow(1).Shrink(1).Children(func() {
+func (r mdView) item(bs []mdBlock) {
+	ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1)).Children(func() {
 		for i, b := range bs {
 			if i > 0 && b.kind != mdList {
-				ui.Box(c).Height(r.gapEm(16)).Shrink(0)
+				// TODO(mygo 1.0): .Height(r.gapEm(16)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(mygostyle.Height(r.gapEm(16)), mygostyle.NoShrink(true))
 			}
-			r.block(c, b)
+			r.block(b)
 		}
 	})
 }
 
 // inline 把一段行内内容搭成一个段落。
-func (r mdView) inline(c *ui.Context, ins []mdInline) ui.Element {
+func (r mdView) inline(ins []mdInline) ui.Element {
 	if r.find != nil {
 		from := r.find.total
-		return r.find.reveal(r.inlineEl(c, ins), from)
+		return r.find.reveal(r.inlineEl(ins), from)
 	}
-	return r.inlineEl(c, ins)
+	return r.inlineEl(ins)
 }
 
 func (r mdView) localLink(url string) func() {
@@ -914,23 +975,25 @@ func (r mdView) localLink(url string) func() {
 	return nil
 }
 
-func (r mdView) inlineEl(c *ui.Context, ins []mdInline) ui.Element {
+func (r mdView) inlineEl(ins []mdInline) ui.Element {
 	for _, in := range ins {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if webURL(in.url) || r.localLink(in.url) != nil {
-			return ui.RichText(c).Children(func() {
+			return ui.RichText(func() {
 				for _, in := range ins {
-					spans := r.spans(c, in)
+					spans := r.spans(in)
 					open := r.localLink(in.url)
 					if open == nil && !webURL(in.url) {
-						ui.RichText(c, spans...)
+						ui.Spans(spans)
 						continue
 					}
 					url := in.url
 					if open != nil {
 						url = "" // 本地链接交给当前阅读器处理。
 					}
-					link := ui.Link(c, "", url).Label(in.text).Underline()
-					link.Children(func() { ui.RichText(c, spans...) })
+					link := ui.Link("", url).Label(in.text).Style(mygostyle.Underline(true))
+					link.Children(func() { ui.Spans(spans) })
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 					if open != nil && link.Clicked() {
 						open()
 					}
@@ -940,12 +1003,13 @@ func (r mdView) inlineEl(c *ui.Context, ins []mdInline) ui.Element {
 	}
 	var spans []ui.Span
 	for _, in := range ins {
-		spans = append(spans, r.spans(c, in)...)
+		spans = append(spans, r.spans(in)...)
 	}
-	return ui.RichText(c, spans...)
+	return ui.Spans(spans)
 }
 
-func (r mdView) spans(c *ui.Context, in mdInline) []ui.Span {
+func (r mdView) spans(in mdInline) []ui.Span {
+	c := ui.Current()
 	t := c.Theme()
 	base := ui.Span{}
 	if in.style&mdBold != 0 {
@@ -969,13 +1033,14 @@ func (r mdView) spans(c *ui.Context, in mdInline) []ui.Span {
 	}
 	// 下划线由可点击的 Link 绘制。
 	if in.url != "" {
-		base.Color = t.Accent
+		base.Color = mygostyle.Palette.Accent
 	}
-	return r.marked(c, in.text, base)
+	return r.marked(in.text, base)
 }
 
 // marked 把 text 里的命中铺上底色；有查找栏时顺带给命中编号，当前那个用深一点的底。
-func (r mdView) marked(c *ui.Context, text string, base ui.Span) []ui.Span {
+func (r mdView) marked(text string, base ui.Span) []ui.Span {
+	c := ui.Current()
 	p := colors(c.Theme())
 	if r.find == nil {
 		return markSpans(text, markRanges(text, r.words), base, p.mark)
@@ -996,7 +1061,7 @@ func webURL(u string) bool {
 	return strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://")
 }
 
-func codeBackground(t *ui.Theme) ui.Color {
+func codeBackground(t *ui.Theme) mygostyle.Color {
 	return colors(t).code
 }
 
@@ -1067,7 +1132,8 @@ func tokenizeMarkdownCode(code, lang string) []mdCodeToken {
 
 // codeContent 渲染代码块正文：将预计算的词法高亮前景色与搜索/查找命中背景色精确合并，
 // 保证跨词法边界的搜索词（如 "call.method"）也能完整命中并高亮。
-func (r mdView) codeContent(c *ui.Context, b mdBlock) {
+func (r mdView) codeContent(b mdBlock) {
+	c := ui.Current()
 	t := c.Theme()
 	p := colors(t)
 	var marks [][2]int
@@ -1086,22 +1152,26 @@ func (r mdView) codeContent(c *ui.Context, b mdBlock) {
 
 	var el ui.Element
 	if len(b.codeTokens) == 0 && len(marks) == 0 {
-		el = ui.Text(c, b.code)
+		el = ui.Text(b.code)
 	} else {
 		var edTheme *editor.Theme
 		if len(b.codeTokens) > 0 {
 			edTheme = editorTheme(t.Dark)
 		}
 		spans := buildCodeSpans(b.code, b.codeTokens, marks, curMark, edTheme, p.mark, p.markOn)
-		el = ui.RichText(c, spans...)
+		el = ui.Spans(spans)
 	}
+	// TODO(mygo 1.0): .NoWrap is an attribute now: put s.NoWrap(true) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .LineHeight is an attribute now: put s.LineHeight(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .FontSize is an attribute now: put s.FontSize(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): .Font is an attribute now: put s.Font(…) in the element's Style, given a signal or a function of the state
 	el.Font(monoFont).FontSize(r.mono()).LineHeight(1.45).NoWrap()
 	if r.find != nil {
 		r.find.reveal(el, from)
 	}
 }
 
-func buildCodeSpans(code string, tokens []mdCodeToken, marks [][2]int, curMark int, edTheme *editor.Theme, markBg, markOnBg ui.Color) []ui.Span {
+func buildCodeSpans(code string, tokens []mdCodeToken, marks [][2]int, curMark int, edTheme *editor.Theme, markBg, markOnBg mygostyle.Color) []ui.Span {
 	if code == "" {
 		return nil
 	}
@@ -1116,7 +1186,7 @@ func buildCodeSpans(code string, tokens []mdCodeToken, marks [][2]int, curMark i
 			mi++
 		}
 		next := len(code)
-		var fg, bg ui.Color
+		var fg, bg mygostyle.Color
 		if ti < len(tokens) {
 			if tokens[ti].start > pos {
 				next = min(next, tokens[ti].start)
@@ -1142,7 +1212,7 @@ func buildCodeSpans(code string, tokens []mdCodeToken, marks [][2]int, curMark i
 			spans[k].Text = code[lastStart:next]
 		} else {
 			lastStart = pos
-			spans = append(spans, ui.Span{Text: code[pos:next], Color: fg, Background: bg})
+			spans = append(spans, ui.Span{Text: code[pos:next], Style: mygostyle.Of(mygostyle.TextColor(fg), mygostyle.Background(bg))})
 		}
 		pos = next
 	}

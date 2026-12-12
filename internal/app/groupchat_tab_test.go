@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
@@ -162,8 +163,8 @@ func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 	a.selected = "w1"
 	a.activeTerm["w1"] = "t_reg"
 
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
 	}, 320, 900)
 	settle(tt)
 
@@ -204,8 +205,8 @@ func TestGroupChatWorkersFoldAndWaitingReveal(t *testing.T) {
 
 	// 测试终端顶部托管条与一键「打开对话」跳转
 	term := a.workspaces[0].Terminals[1]
-	barTester := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.discTerminalBar(c, &a.workspaces[0], term) })
+	barTester := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.discTerminalBar(&a.workspaces[0], term) })
 	}, 800, 120)
 	settle(barTester)
 	if !barTester.HasText("由机器人「重做登录流程」（Codex 审查）托管") {
@@ -316,8 +317,8 @@ func TestGroupChatLeaveToWorkspaceAndRunningSidebar(t *testing.T) {
 	a.disc.list[0].Lark = true
 	a.openDiscTab("fp/d_1")
 	a.state.SidebarGroup = sidebarByStatus
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
 	}, 320, 900)
 	settle(tt)
 	if !tt.HasText("机器人") || !tt.HasText("重做登录流程") {
@@ -378,8 +379,8 @@ func TestGroupChatAtGlobalRolesAndLarkBadge(t *testing.T) {
 	})
 	a.indexWorkspaces()
 	a.selected = a.workspaces[0].ID
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
 	}, 320, 900)
 	settle(tt)
 	larkRect, ok := tt.Find("飞书")
@@ -492,9 +493,9 @@ func TestNewDiscussionWorktreeMode(t *testing.T) {
 	a.disc.newTitle = "登录改造"
 	a.disc.newWorktree = "feat/login"
 
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
 		a.runPending()
-		ui.Box(c).Fill().Children(func() { a.newDiscussionDialog(c) })
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.newDiscussionDialog() })
 	}, 640, 560)
 	settle(tt)
 	if !tt.HasText("已有工作区") || !tt.HasText("新建 worktree") {
@@ -592,10 +593,10 @@ func TestGroupChatSplitDualDraftIsolation(t *testing.T) {
 	a.disc.targets = []string{"mb_b1"}
 
 	// 同屏渲染左格 A（非焦点）与右格 B（焦点）
-	tt := newTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			ui.Column(c.Key("pane-a")).Grow(1).Basis(0).FillHeight().Children(func() { a.discDetailView(c, dA, true) })
-			ui.Column(c.Key("pane-b")).Grow(1).Basis(0).FillHeight().Children(func() { a.discDetailView(c, dB, true) })
+	tt := newTester(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Key("pane-a").Style(style.Grow(1), style.Basis(0), style.Height(style.Fill)).Children(func() { a.discDetailView(dA, true) })
+			ui.Column().Key("pane-b").Style(style.Grow(1), style.Basis(0), style.Height(style.Fill)).Children(func() { a.discDetailView(dB, true) })
 		})
 	}, 1200, 700)
 	for range 3 {
@@ -813,8 +814,8 @@ func TestGroupChatPollHostSwitchVanishedAndMemberMenu(t *testing.T) {
 
 	// 4. 远端视图上的 worker 托管条不显示「打开群聊」按钮
 	remoteTerm := terminalInfo{ID: "t_rem_worker", DiscussionID: "peer/fp", DiscussionTitle: "远端群", MemberName: "Codex"}
-	rt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { remote.discTerminalBar(c, nil, remoteTerm) })
+	rt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { remote.discTerminalBar(nil, remoteTerm) })
 	}, 720, 120)
 	settle(rt)
 	if rt.HasText("打开群聊") {
@@ -829,8 +830,8 @@ func TestGroupChatPollHostSwitchVanishedAndMemberMenu(t *testing.T) {
 	a2.openDiscTab("fp/d_1")
 	a2.disc.panel = true
 	a2.state.DiscPanelHidden = false
-	nt := newTester(func(c *ui.Context) {
-		a2.build(c)
+	nt := newTester(func() {
+		a2.build()
 	}, 900, 560)
 	settle(nt)
 	if err := nt.Click("关闭"); err != nil {
@@ -853,8 +854,8 @@ func TestGroupChatPollHostSwitchVanishedAndMemberMenu(t *testing.T) {
 	previewDiscussion(a3)
 	a3.openDiscTab("fp/d_1")
 	a3.disc.panel = true
-	mt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a3.discPanel(c, a3.disc.d, false) })
+	mt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a3.discPanel(a3.disc.d, false) })
 	}, 280, 760)
 	settle(mt)
 	memRect, ok := mt.Find("Codex 审查")
@@ -1075,8 +1076,8 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	a.setGroupChatsOpen(true)
 	a.openDiscTab("fp/c_hg")
 
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.sidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
 	}, 300, 760)
 	settle(tt)
 
@@ -1205,8 +1206,8 @@ func TestDiscLiveWorkerAutoTabAndSwitchBack(t *testing.T) {
 	a.disc.panel = false
 	a.openDiscTab("fp/d_1")
 
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.groupChatPage(c, "fp/d_1") })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.groupChatPage("fp/d_1") })
 	}, 960, 720)
 	settle(tt)
 

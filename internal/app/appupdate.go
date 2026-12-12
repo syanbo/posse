@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/daemon"
@@ -261,7 +262,8 @@ func (a *app) runUpdateCheck(manual bool, run func() (stagedVersion string, err 
 		u.mu.Unlock()
 		return
 	}
-	if !u.due(manual, time.Now()) {
+	// TODO(mygo 1.0): due reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+	if !u.due(time.Now()) {
 		u.mu.Unlock()
 		return
 	}
@@ -559,7 +561,7 @@ func (a *app) installOnQuit() {
 
 // updateBar 是侧栏底部的"新版本已就绪"卡片，关掉后这个版本不再出现，设置页里照样能更新；
 // 停在「设置 → 关于」页时不显示，免得和页内的更新卡片重复。
-func (a *app) updateBar(c *ui.Context) {
+func (a *app) updateBar() {
 	if !a.loaded || a.staleApp || a.viewingAbout() {
 		return
 	}
@@ -571,19 +573,19 @@ func (a *app) updateBar(c *ui.Context) {
 		a.state.UpdateDismissed = v.version
 		a.saveState()
 	}
-	sideNotice(c, false, L(c).UpdateReadyTitle(v.version), L(c).UpdateUninterruptedNote(), dismiss, func() {
+	sideNotice(false, L().UpdateReadyTitle(v.version), L().UpdateUninterruptedNote(), dismiss, func() {
 		// 侧栏窄，按钮文字长的语言放不下一行时折到下一行
-		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-			b := pressable(accentButton(c, L(c).UpdateRestartButton()))
+		ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+			b := pressable(accentButton(L().UpdateRestartButton()))
 			if a.updating {
 				b.Disabled(true)
 			}
-			if b.Clicked() {
-				a.restartToUpdate(L(c))
-			}
-			if pressable(textButton(c, L(c).UpdateReleaseNotesTitle())).Clicked() {
+			b.OnClick(func() {
+				a.restartToUpdate(L())
+			})
+			pressable(textButton(L().UpdateReleaseNotesTitle())).OnClick(func() {
 				a.openAbout()
-			}
+			})
 		})
 	})
 }
@@ -593,12 +595,12 @@ func (a *app) openAbout() {
 }
 
 // updateSettings 是设置「关于」里的更新卡片。
-func (a *app) updateSettings(c *ui.Context) {
+func (a *app) updateSettings() {
 	reason, hidden := a.updateUnavailable()
 	if hidden {
 		return
 	}
-	a.updateCard(c, reason, a.upd.view())
+	a.updateCard(reason, a.upd.view())
 }
 
 func dotHash(x float64) float64 {
@@ -671,37 +673,38 @@ const (
 	updateBarFull
 )
 
-func (a *app) updateProgressPanel(c *ui.Context, v updateView) {
+func (a *app) updateProgressPanel(v updateView) {
+	c := ui.Current()
 	t := c.Theme()
 	p := colors(t)
-	m := L(c)
+	m := L()
 	still := c.Preferences().ReduceMotion
 
 	mode := updateBarIdle
-	iconColor := t.TextMuted
+	iconColor := style.Palette.TextMuted
 	var title, ariaLabel, rightBadge, footText string
 	footText = m.UpdateUninterruptedNote()
 
 	switch {
 	case a.updating:
 		mode = updateBarIndeterminate
-		iconColor = t.Accent
+		iconColor = style.Palette.Accent
 		title = m.UpdateInstalling()
 		ariaLabel = title
 	case v.phase == updateChecking:
 		mode = updateBarIndeterminate
-		iconColor = t.Accent
+		iconColor = style.Palette.Accent
 		title = m.UpdateChecking()
 		ariaLabel = title
 	case v.phase == updateDownloading:
 		mode = updateBarDeterminate
-		iconColor = t.Accent
+		iconColor = style.Palette.Accent
 		title = m.UpdateDownloadingTitle(v.version)
 		ariaLabel = m.UpdateDownloading(v.version, v.percent)
 		rightBadge = fmt.Sprintf("%d%%", v.percent)
 	case v.phase == updateReady:
 		mode = updateBarFull
-		iconColor = t.Accent
+		iconColor = style.Palette.Accent
 		title = m.UpdateReadyNote(v.version)
 		ariaLabel = title
 		rightBadge = "100%"
@@ -710,7 +713,7 @@ func (a *app) updateProgressPanel(c *ui.Context, v updateView) {
 		}
 	case v.phase == updateFailed:
 		mode = updateBarIdle
-		iconColor = t.Danger
+		iconColor = style.Palette.Danger
 		title = m.UpdateCheckError(v.err)
 		ariaLabel = title
 	case v.checkedAt.IsZero():
@@ -719,6 +722,7 @@ func (a *app) updateProgressPanel(c *ui.Context, v updateView) {
 		ariaLabel = title
 	default:
 		mode = updateBarIdle
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(time.Minute)
 		title = m.UpdateCurrentNote(agoInline(m, v.checkedAt))
 		ariaLabel = title
@@ -745,37 +749,28 @@ func (a *app) updateProgressPanel(c *ui.Context, v updateView) {
 	}
 
 	from, to, glideAt := a.upd.shownFrom, a.upd.shownTo, a.upd.shownAt
-	accent := t.Accent
+	accent := style.Palette.Accent
 	dark := t.Dark
 
-	ui.Column(c.Key("update-progress")).
-		WidthPercent(100).
-		Padding(12).
-		Gap(8).
-		Radius(rControl).
-		Background(p.code).
+	// TODO(mygo 1.0): .Background(p.code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key("update-progress").
+		Style(style.Width(style.Percent(100)), style.Padding(12), style.Gap(8), style.Radius(rControl), style.Background(p.code)).
 		Children(func() {
-			ui.Row(c.Key("update-progress-head")).MinHeight(updateProgressHeadMinHeight()).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconBolt).FontSize(fsSmall).TextColor(iconColor).Shrink(0)
-				ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium).TextColor(t.Text).LineHeight(1.4).Grow(1).Shrink(1)
+			ui.Row().Key("update-progress-head").Style(style.MinHeight(updateProgressHeadMinHeight()), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(iconBolt).Style(style.FontSize(fsSmall), style.TextColor(iconColor), style.NoShrink(true))
+				ui.Text(title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.LineHeight(1.4), style.Grow(1), style.Shrink(1))
 				if rightBadge != "" {
-					badgeColor := t.TextMuted
+					badgeColor := style.Palette.TextMuted
 					if mode == updateBarFull {
 						badgeColor = accent
 					}
-					ui.Text(c, rightBadge).
-						Font(monoFont).
-						FontSize(fsSmall).
-						FontFeatures("tnum").
-						TextColor(badgeColor).
-						Shrink(0)
+					ui.Text(rightBadge).
+						Style(style.Font(monoFont), style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(badgeColor), style.NoShrink(true))
 				}
 			})
 
-			ui.Box(c.Key("update-dot-bar")).
-				WidthPercent(100).
-				Height(updateDotMatrixHeight()).
-				Shrink(0).
+			ui.Box().Key("update-dot-bar").
+				Style(style.Width(style.Percent(100)), style.Height(updateDotMatrixHeight()), style.NoShrink(true)).
 				Role(ui.RoleProgress).
 				Label(ariaLabel).
 				Draw(func(painter *ui.Painter, r ui.Rect) {
@@ -793,7 +788,7 @@ func (a *app) updateProgressPanel(c *ui.Context, v updateView) {
 					if animating {
 						nowDur := time.Duration(painter.Now().UnixNano())
 						phase = float64(nowDur%updateDotCycle) / float64(updateDotCycle)
-						painter.After(updateDotFrame - nowDur%updateDotFrame)
+						painter.RepaintAfter(updateDotFrame - nowDur%updateDotFrame)
 					}
 
 					prog := to
@@ -836,65 +831,63 @@ func (a *app) updateProgressPanel(c *ui.Context, v updateView) {
 				})
 
 			// 固定底行槽位高度，检查、下载与空闲切换时不产生上下抖动。
-			ui.Row(c.Key("update-progress-foot")).MinHeight(updateProgressFootMinHeight()).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, footText).FontSize(fsSmall).TextColor(t.TextMuted).Grow(1).Shrink(1).LineHeight(1.4)
+			ui.Row().Key("update-progress-foot").Style(style.MinHeight(updateProgressFootMinHeight()), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(footText).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.Shrink(1), style.LineHeight(1.4))
 				if mode == updateBarDeterminate && v.total > 0 {
-					ui.Text(c, sizeText(v.done)+" / "+sizeText(v.total)).
-						Font(monoFont).
-						FontSize(fsSmall).
-						FontFeatures("tnum").
-						TextColor(t.TextMuted).
-						Shrink(0)
+					ui.Text(sizeText(v.done)+" / "+sizeText(v.total)).
+						Style(style.Font(monoFont), style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.
+							TextMuted), style.NoShrink(true))
 				}
 			})
 		})
 }
 
-func (a *app) updateCard(c *ui.Context, reason string, v updateView) {
-	t := c.Theme()
-	settingsGroupCard(c).Padding(16, cardPad).Gap(12).Children(func() {
+func (a *app) updateCard(reason string, v updateView) {
+	c := ui.Current()
+	settingsGroupCard().Style(style.Padding(16, cardPad), style.Gap(12)).Children(func() {
 		// 操作按钮固定放在卡片顶行右侧，确保点击检查更新及各阶段切换时按钮零位移、不抖动。
-		ui.Row(c.Key("update-card-head")).MinHeight(buttonBox()).Gap(8).AlignItems(ui.Center).Children(func() {
-			cardTitle(c, L(c).UpdateTitle()).Grow(1).Shrink(1)
+		ui.Row().Key("update-card-head").Style(style.MinHeight(buttonBox()), style.Gap(8), style.Align(style.Center)).Children(func() {
+			cardTitle(L().UpdateTitle()).Style(style.Grow(1), style.Shrink(1))
 			if reason == "" {
 				if v.phase == updateReady {
-					b := pressable(accentButton(c, L(c).UpdateRestartButton()))
+					b := pressable(accentButton(L().UpdateRestartButton()))
 					if a.updating {
 						b.Disabled(true)
 					}
-					if b.Clicked() {
-						a.restartToUpdate(L(c))
-					}
+					b.OnClick(func() {
+						a.restartToUpdate(L())
+					})
 				}
-				b := pressable(textButton(c, L(c).UpdateCheckButton()))
+				b := pressable(textButton(L().UpdateCheckButton()))
 				if v.busy || a.updating {
 					b.Disabled(true)
 				}
-				if b.Clicked() {
+				b.OnClick(func() {
 					go a.checkUpdate(true)
-				}
+				})
 			}
 		})
 
 		if reason != "" {
 			a.upd.shownActive = false
-			status := L(c).UpdatePermissionRequired()
+			status := L().UpdatePermissionRequired()
 			if reason == "location" {
-				status = L(c).UpdateMoveToApplications()
+				status = L().UpdateMoveToApplications()
 			}
-			ui.Text(c, status).FontSize(fsBody).TextColor(t.Text).LineHeight(1.5)
+			ui.Text(status).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Text), style.LineHeight(1.5))
 			return
 		}
 
-		a.updateProgressPanel(c, v)
+		a.updateProgressPanel(v)
 
 		if v.phase != updateReady {
 			return
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if notes := localNotes(v.notes, c.Locale()); notes != "" {
-			ui.Column(c).Gap(4).Padding(4, 0, 0, 0).Children(func() {
-				ui.Text(c, L(c).UpdateReleaseNotesTitle()).FontSize(fsBody).TextColor(t.TextMuted)
-				ui.Text(c, notes).FontSize(fsBody).TextColor(t.Text).LineHeight(1.5)
+			ui.Column().Style(style.Gap(4), style.Padding(4, 0, 0, 0)).Children(func() {
+				ui.Text(L().UpdateReleaseNotesTitle()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+				ui.Text(notes).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Text), style.LineHeight(1.5))
 			})
 		}
 	})

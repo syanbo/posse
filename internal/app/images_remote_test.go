@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/files"
@@ -194,7 +195,7 @@ func TestRemoteImagesDiscardOldRequests(t *testing.T) {
 				return x.handle(ctx, p)
 			}
 			x.f.mu.Unlock()
-			newTester(func(c *ui.Context) { x.a.pollImages(c, x.cur) }, 100, 100).Frame()
+			newTester(func() { x.a.pollImages(x.cur) }, 100, 100).Frame()
 			waitConnectionEvent(t, entered)
 			old := x.a.images.target
 			switch mode {
@@ -283,8 +284,8 @@ func TestRemoteImagesMenuKeepsDelayedAction(t *testing.T) {
 			it := x.a.images.made[0]
 			x.a.state.RightPanel = panelImages
 			x.a.images.bigKey = it.Key
-			tt := newTester(func(c *ui.Context) {
-				x.a.mainBody(c, x.a.workspace(x.a.selected), x.cur)
+			tt := newTester(func() {
+				x.a.mainBody(x.a.workspace(x.a.selected), x.cur)
 			}, 700, 500)
 			settleMenu(tt)
 			m := locales.In("zh-Hans")
@@ -391,9 +392,11 @@ func TestPreviewRemoteImages(t *testing.T) {
 		v.poll.at = time.Now().Add(time.Hour)
 		v.made = append(v.made, imageItem{Item: media.Item{Key: "target-video", Label: "screen-recording.mp4", Path: "/target/screen-recording.mp4", Video: true}, thumb: v.made[1].thumb})
 		x.a.images = v
-		tt := newTester(func(c *ui.Context) {
+		tt := newTester(func() {
+			c := ui.Current()
 			c.SetTheme(posseTheme(c.Theme().Dark))
-			ui.Box(c).Grow(1).Background(colors(c.Theme()).canvas).Children(func() { x.a.imagesPanel(c, x.cur) })
+			// TODO(mygo 1.0): .Background(colors(c.Theme()).canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Style(s.Grow(1), s.Background(colors(c.Theme()).canvas)).Children(func() { x.a.imagesPanel(x.cur) })
 		}, 320, 900)
 		tt.SetScale(2)
 		tt.SetDark(dark)

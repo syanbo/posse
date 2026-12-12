@@ -17,7 +17,8 @@ import (
 // 读 App 全局的语言，离屏预览和单元测试里用 Tester.SetLocale 换的只是 c.Locale()，两者对不上；
 // 平面函数只留给没有 Context 的地方（菜单、通知），TestNoFlatMessages 检查。
 // 钟点按这一帧的时制（c.Region().HourCycle，跟系统「24 小时制」的开关）写，见 clockLocale。
-func L(c *ui.Context) locales.Messages {
+func L() locales.Messages {
+	c := ui.Current()
 	return locales.In(clockLocale(c.Locale(), c.Region().HourCycle))
 }
 
@@ -64,6 +65,7 @@ func (a *app) startLocale() {
 		a.installMenu()
 		if a.settings.win != nil {
 			a.settings.win.SetTitle(appL().SettingsTitle())
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			a.settings.win.Invalidate()
 		}
 		if a.rolesWin.win != nil {
@@ -102,8 +104,8 @@ func autonymOf(tag string) string {
 }
 
 // languageSettings 是语言卡片：跟随系统，或 Posse 写了的语言之一，各用自己的名字（i18n.Autonym）。
-func (a *app) languageSettings(c *ui.Context) {
-	m := L(c)
+func (a *app) languageSettings() {
+	m := L()
 	langs := mygo.App.Languages()
 	labels := []string{m.SettingsLanguageSystem()}
 	sel := 0
@@ -117,8 +119,8 @@ func (a *app) languageSettings(c *ui.Context) {
 			sel = i + 1
 		}
 	}
-	settingsCard(c, m.SettingsLanguageTitle(), "", func() {
-		if segmented(c, &sel, m.SettingsLanguageTitle(), labels...) {
+	settingsCard(m.SettingsLanguageTitle(), "", func() {
+		if segmented(&sel, m.SettingsLanguageTitle(), labels...) {
 			tag := ""
 			if sel > 0 {
 				tag = langs[sel-1]

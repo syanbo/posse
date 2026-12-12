@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -91,7 +92,7 @@ func (a *app) posseSkillsChanged() {
 
 // posseSkillsBar 是侧栏底部的安装提示：Posse 技能没装或旧了，且这一版的技能还没提示过时出现，关掉后同一版不再出现，
 // 技能页里照样能装。
-func (a *app) posseSkillsBar(c *ui.Context) {
+func (a *app) posseSkillsBar() {
 	p := &a.posseSkills
 	if !a.loaded || !p.read {
 		return
@@ -100,7 +101,7 @@ func (a *app) posseSkillsBar(c *ui.Context) {
 	if len(p.st.Pending()) == 0 || a.state.PosseSkillsPrompted == version {
 		return
 	}
-	m := L(c)
+	m := L()
 	title, body, verb := m.SidebarPosseSkillsTitle(), m.SidebarPosseSkillsBody(), m.SkillsPosseInstall()
 	if p.st.Installed() {
 		title, body, verb = m.SidebarPosseSkillsUpdateTitle(), m.SidebarPosseSkillsUpdateBody(), m.SkillsUpdate()
@@ -109,31 +110,32 @@ func (a *app) posseSkillsBar(c *ui.Context) {
 		a.state.PosseSkillsPrompted = version
 		a.saveState()
 	}
-	sideNotice(c, false, title, body, dismiss, func() {
-		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-			b := pressable(accentButton(c, verb))
+	sideNotice(false, title, body, dismiss, func() {
+		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			b := pressable(accentButton(verb))
 			if a.skillRun.open {
 				b.Disabled(true)
 			}
-			if b.Clicked() {
+			b.OnClick(func() {
 				a.installPosseSkills(m)
-			}
-			if pressable(textButton(c, m.SidebarPosseSkillsView())).Clicked() {
+			})
+			pressable(textButton(m.SidebarPosseSkillsView())).OnClick(func() {
 				a.openBoard(skillsBoardID)
 				owner := a.moduleOwner(skillsBoardID)
 				owner.skills.page = 0
 				if owner.state.SidebarHidden {
 					owner.toggleSidebar()
 				}
-			}
+			})
 		})
 	})
 }
 
 // posseSkillsLine 是技能页列表顶上 Posse 技能的状态：没装、有更新时给按钮，有同名占着的写出来。
-func (a *app) posseSkillsLine(c *ui.Context) {
+func (a *app) posseSkillsLine() {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	st := a.posseSkills.st
 	if !a.posseSkills.read {
 		return
@@ -142,22 +144,26 @@ func (a *app) posseSkillsLine(c *ui.Context) {
 	if !pending && len(st.Taken) == 0 {
 		return
 	}
-	ui.Column(c).Margin(0, navEnd, 4, trafficLightX-navPad).Padding(8, navPad).Gap(6).Radius(rControl).Background(colors(t).tint).Children(func() {
+	// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Margin(0, navEnd, 4, trafficLightX-navPad), s.Padding(8, navPad), s.Gap(6), s.Radius(rControl), s.Background(colors(t).tint)).Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if pending {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconSkill).FontSize(iconSize).TextColor(t.Accent).Shrink(0)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Icon(iconSkill).Style(s.FontSize(iconSize), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 				text, verb := m.SkillsPosseMissing(), m.SkillsPosseInstall()
 				if st.Installed() {
 					text, verb = m.SkillsPosseOutdated(), m.SkillsUpdate()
 				}
-				ui.Text(c, text).FontSize(fsBody).Grow(1).Shrink(1)
-				if pressable(accentButton(c.Key("posse-skills-install"), verb)).Clicked() {
+				ui.Text(text).Style(s.FontSize(fsBody), s.Grow(1), s.Shrink(1))
+				// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+				pressable(accentButton(verb)).OnClick(func() {
 					a.installPosseSkills(m)
-				}
+				})
 			})
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(st.Taken) > 0 {
-			ui.Text(c, m.SkillsPosseTaken(strings.Join(st.Taken, m.SkillsListSeparator()))).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+			ui.Text(m.SkillsPosseTaken(strings.Join(st.Taken, m.SkillsListSeparator()))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
 		}
 	})
 }

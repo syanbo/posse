@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -39,6 +40,7 @@ type scheduleLarkTarget struct {
 	Label   string `json:"label"`
 }
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type schedulesView struct {
 	list        []scheduleInfo
 	sel         string
@@ -534,37 +536,40 @@ func (a *app) askDeleteSchedule(m locales.Messages, sc scheduleInfo) {
 
 // --- 侧栏与主区界面
 
-func (a *app) scheduleSidebarItem(c *ui.Context) ui.Element {
+func (a *app) scheduleSidebarItem() ui.Element {
 	schedUnread := a.scheduleUnreadCount()
 	var badge func()
 	if schedUnread > 0 {
 		badge = func() {
-			statusGlyph(c, agent.StatusWaiting, smallIcon())
+			statusGlyph(agent.StatusWaiting, smallIcon())
 		}
 	}
-	item := a.navTile(c, taskBoardID, iconSchedule, L(c).SchedTitle(), badge)
+	item := a.navTile(taskBoardID, iconSchedule, L().SchedTitle(), badge)
 	if a.revealSel && a.selected == taskBoardID {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		item.ScrollIntoView()
 		a.revealSel = false
 	}
 	return item
 }
 
-func (a *app) scheduleSidebar(c *ui.Context) {
-	t, m := c.Theme(), L(c)
-	a.moduleHeader(c, a.moduleLabel(c, taskBoardID, m.SchedTitle()), func() {
+func (a *app) scheduleSidebar() {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	a.moduleHeader(a.moduleLabel(taskBoardID, m.SchedTitle()), func() {
 		if a.schedulesSupported() && a.request().canWrite() {
-			if iconButton(c, iconPlus, m.SchedNewEllipsis()).Clicked() {
+			iconButton(iconPlus, m.SchedNewEllipsis()).OnClick(func() {
 				a.openScheduleDialog(nil)
-			}
+			})
 		}
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !a.schedulesSupported() {
-		ui.Text(c, m.SchedUnsupported()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 20)
+		ui.Text(m.SchedUnsupported()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 20))
 		return
 	}
-	ui.Column(c).Grow(1).MinHeight(0).Focusable().FocusRing(false).Label(m.SchedList()).Children(func() {
-		a.scheduleSidebarList(c)
+	ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false).Label(m.SchedList()).Children(func() {
+		a.scheduleSidebarList()
 	})
 }
 
@@ -589,11 +594,14 @@ func (a *app) stepSchedule(step int) {
 	}
 }
 
-func (a *app) scheduleSidebarList(c *ui.Context) {
-	t, m := c.Theme(), L(c)
+func (a *app) scheduleSidebarList() {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 	c.After(30 * time.Second)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(a.sched.list) == 0 {
-		ui.Text(c, m.SchedEmptyTitle()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 20)
+		ui.Text(m.SchedEmptyTitle()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 20))
 		return
 	}
 	if a.sched.scroll != "" {
@@ -606,58 +614,63 @@ func (a *app) scheduleSidebarList(c *ui.Context) {
 		a.sched.scroll = ""
 	}
 	a.sched.listState.Key = func(i int) any { return a.sched.list[i].ID }
-	fadeEdges(ui.List(c, &a.sched.listState, len(a.sched.list), func(i int) {
-		a.scheduleRow(c, a.sched.list[i])
-	}).Grow(1).Padding(0, 0, 8, 0).Gap(4), &a.sched.listState, colors(t).side)
+	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+	fadeEdges(ui.List(&a.sched.listState, len(a.sched.list), func(i int) {
+		a.scheduleRow(a.sched.list[i])
+	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0), style.Gap(4)), &a.sched.listState, colors(t).side)
 }
 
-func (a *app) scheduleRow(c *ui.Context, sc scheduleInfo) {
-	t, m := c.Theme(), L(c)
-	row := ui.Row(c.Key(sc.ID)).Margin(0, 8).Padding(8, 12).Gap(8).Radius(rControl).AlignItems(ui.Start)
-	selectedBg(c, row, a.sched.sel == sc.ID && !a.sched.home)
+func (a *app) scheduleRow(sc scheduleInfo) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	row := ui.Row().Key(sc.ID).Style(style.Margin(0, 8), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Align(style.Start))
+	selectedBg(row, a.sched.sel == sc.ID && !a.sched.home)
 	row.Children(func() {
-		ui.Box(c).Padding(2, 0, 0, 0).Children(func() {
-			scheduleAgentTile(c, sc.Agent, smallIcon())
+		ui.Box().Style(style.Padding(2, 0, 0, 0)).Children(func() {
+			scheduleAgentTile(sc.Agent, smallIcon())
 		})
-		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, sc.Name).FontSize(fsBody).FontWeight(fwMedium).MaxLines(1).Shrink(1).MinWidth(0)
-				ui.Spacer(c)
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(sc.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+				ui.Spacer()
 				if sc.UnreadCount > 0 {
-					ui.Text(c, fmt.Sprint(sc.UnreadCount)).FontSize(fsSmall).FontWeight(fwBold).FontFeatures("tnum").TextColor(colors(t).honey).Shrink(0)
+					// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(fmt.Sprint(sc.UnreadCount)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.FontFeatures("tnum"), style.TextColor(colors(t).honey), style.NoShrink(true))
 				}
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, sc.Expr).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
-				statusLbl, statusCol := m.SchedStatusPaused(), t.TextMuted
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(sc.Expr).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Shrink(1))
+				statusLbl, statusCol := m.SchedStatusPaused(), style.Palette.TextMuted
 				if sc.Enabled {
 					statusLbl, statusCol = m.SchedStatusEnabled(), colors(t).sage
 				}
-				ui.Spacer(c)
-				ui.Text(c, statusLbl).FontSize(fsSmall).TextColor(statusCol).Shrink(0)
+				ui.Spacer()
+				ui.Text(statusLbl).Style(style.FontSize(fsSmall), style.TextColor(statusCol), style.NoShrink(true))
 			})
 			if sc.Enabled && sc.NextRunAt != nil {
-				ui.Text(c, m.SchedNextRun(sc.NextRunAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).MaxLines(1)
+				ui.Text(m.SchedNextRun(sc.NextRunAt.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.MaxLines(1))
 			} else if sc.WorkspaceName != "" {
-				ui.Text(c, sc.WorkspaceName).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1)
+				ui.Text(sc.WorkspaceName).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(1))
 			}
 		})
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.selectSchedule(sc.ID)
-	}
+	})
 }
 
-func (a *app) scheduleBoard(c *ui.Context) {
-	m := L(c)
+func (a *app) scheduleBoard() {
+	c := ui.Current()
+	m := L()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !a.schedulesSupported() {
 		a.setWantedSchedule("")
-		a.band(c, func() {
-			titleText(c, m.SchedTitle(), fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
-			ui.Spacer(c)
-			a.closeBoardButton(c)
+		a.band(func() {
+			titleText(m.SchedTitle(), fsTitle).Style(style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+			ui.Spacer()
+			a.closeBoardButton()
 		})
-		a.scheduleUnsupportedBoard(c)
+		a.scheduleUnsupportedBoard()
 		return
 	}
 	if a.sched.home {
@@ -671,53 +684,55 @@ func (a *app) scheduleBoard(c *ui.Context) {
 		sel = &a.sched.list[0]
 	}
 
-	a.band(c, func() {
+	a.band(func() {
 		label := m.SchedTitle()
 		if sel != nil && !a.sched.home {
 			label = sel.Name
 		}
-		titleText(c, label, fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
-		ui.Spacer(c)
+		titleText(label, fsTitle).Style(style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+		ui.Spacer()
 		if sel != nil && !a.sched.home && a.request().canWrite() {
 			if sel.UnreadCount > 0 {
-				if iconButton(c, iconCheck, m.SchedMarkAllRead()).Clicked() {
+				iconButton(iconCheck, m.SchedMarkAllRead()).OnClick(func() {
 					a.markScheduleRead(sel.ID, "")
-				}
+				})
 			}
-			if iconButton(c, iconBolt, m.SchedRunNow()).Clicked() {
+			iconButton(iconBolt, m.SchedRunNow()).OnClick(func() {
 				a.runScheduleNow(*sel)
-			}
+			})
 			toggleIcon, toggleLbl := iconPlay, m.SchedEnable()
 			if sel.Enabled {
 				toggleIcon, toggleLbl = iconPause, m.SchedPause()
 			}
-			if iconButton(c, toggleIcon, toggleLbl).Clicked() {
+			iconButton(toggleIcon, toggleLbl).OnClick(func() {
 				a.toggleScheduleEnabled(*sel)
-			}
-			if iconButton(c, iconPencil, m.SchedEdit()).Clicked() {
+			})
+			iconButton(iconPencil, m.SchedEdit()).OnClick(func() {
 				a.openScheduleDialog(sel)
-			}
-			if iconButton(c, iconTrash, m.SchedDelete()).Clicked() {
+			})
+			iconButton(iconTrash, m.SchedDelete()).OnClick(func() {
 				a.askDeleteSchedule(m, *sel)
-			}
+			})
 		}
-		a.closeBoardButton(c)
+		a.closeBoardButton()
 	})
 
 	if len(a.sched.list) == 0 {
-		a.scheduleEmptyBoard(c)
+		a.scheduleEmptyBoard()
 		return
 	}
-	ui.Column(c).Grow(1).MinHeight(0).Padding(pageGap).Children(func() {
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(pageGap)).Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if sel != nil && !a.sched.home {
-			ui.Scroll(c).Grow(1).Children(func() { a.scheduleDetailView(c, *sel) })
+			ui.ScrollView().Style(style.Grow(1)).Children(func() { a.scheduleDetailView(*sel) })
 			return
 		}
-		a.scheduleOverviewCard(c)
+		a.scheduleOverviewCard()
 	})
 	if a.sched.editing || a.confirming {
 		return
 	}
+	// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
 	switch {
 	case c.Shortcut(0, ui.KeyDown):
 		a.stepSchedule(1)
@@ -726,138 +741,145 @@ func (a *app) scheduleBoard(c *ui.Context) {
 	}
 }
 
-func (a *app) scheduleUnsupportedBoard(c *ui.Context) {
-	t, m := c.Theme(), L(c)
-	ui.Column(c).Grow(1).Center().Padding(pageGap).Children(func() {
-		emptyCard(c).MaxWidth(440).Padding(24).Gap(12).Children(func() {
-			tile(c, iconSchedule, 48, colors(t).tint, t.Accent)
-			ui.Column(c).Gap(6).Children(func() {
-				titleText(c, m.SchedTitle(), fsPage)
-				ui.Text(c, m.SchedUnsupported()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+func (a *app) scheduleUnsupportedBoard() {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(pageGap)).Children(func() {
+		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(12)).Children(func() {
+			tile(iconSchedule, 48, colors(t).tint, style.Palette.Accent)
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				titleText(m.SchedTitle(), fsPage)
+				ui.Text(m.SchedUnsupported()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 			})
 		})
 	})
 }
 
-func (a *app) scheduleEmptyBoard(c *ui.Context) {
-	t, m := c.Theme(), L(c)
-	ui.Column(c).Grow(1).Center().Padding(pageGap).Children(func() {
-		emptyCard(c).MaxWidth(440).Padding(24).Gap(12).Children(func() {
-			tile(c, iconSchedule, 48, colors(t).tint, t.Accent)
-			ui.Column(c).Gap(6).Children(func() {
-				titleText(c, m.SchedEmptyTitle(), fsPage)
-				ui.Text(c, m.SchedEmptyBody()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+func (a *app) scheduleEmptyBoard() {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(pageGap)).Children(func() {
+		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(12)).Children(func() {
+			tile(iconSchedule, 48, colors(t).tint, style.Palette.Accent)
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				titleText(m.SchedEmptyTitle(), fsPage)
+				ui.Text(m.SchedEmptyBody()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 			})
 			if a.request().canWrite() {
-				if pressable(accentButton(c, m.SchedNewEllipsis())).Clicked() {
+				pressable(accentButton(m.SchedNewEllipsis())).OnClick(func() {
 					a.openScheduleDialog(nil)
-				}
+				})
 			}
 		})
 	})
 }
 
-func (a *app) scheduleOverviewCard(c *ui.Context) {
-	t, m := c.Theme(), L(c)
-	ui.Column(c).Grow(1).Center().Children(func() {
-		emptyCard(c).MaxWidth(440).Padding(24).Gap(12).Children(func() {
-			tile(c, iconSchedule, 48, colors(t).tint, t.Accent)
-			ui.Column(c).Gap(6).Children(func() {
-				titleText(c, m.SchedTitle(), fsPage)
-				ui.Text(c, m.SchedHomeNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+func (a *app) scheduleOverviewCard() {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(12)).Children(func() {
+			tile(iconSchedule, 48, colors(t).tint, style.Palette.Accent)
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				titleText(m.SchedTitle(), fsPage)
+				ui.Text(m.SchedHomeNote()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 			})
 		})
 	})
 }
 
-func (a *app) scheduleDetailView(c *ui.Context, sc scheduleInfo) {
-	t, m := c.Theme(), L(c)
+func (a *app) scheduleDetailView(sc scheduleInfo) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	var detail *scheduleDetail
 	if a.sched.detail != nil && a.sched.detail.ID == sc.ID {
 		detail = a.sched.detail
 	}
 
-	ui.Column(c).Gap(pageGap).Padding(0, 0, 16, 0).Children(func() {
+	ui.Column().Style(style.Gap(pageGap), style.Padding(0, 0, 16, 0)).Children(func() {
 		// 配置摘要卡片
-		a.block(c, m.SchedSectionConfig(), func() {
-			ui.Column(c).Gap(8).Children(func() {
-				ui.Row(c).Gap(12).Wrap().AlignItems(ui.Center).Children(func() {
-					scheduleAgentTile(c, sc.Agent, smallIcon())
-					ui.Text(c, scheduleAgentLabel(m, sc.Agent)).FontSize(fsBody).FontWeight(fwMedium)
+		a.block(m.SchedSectionConfig(), func() {
+			ui.Column().Style(style.Gap(8)).Children(func() {
+				ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
+					scheduleAgentTile(sc.Agent, smallIcon())
+					ui.Text(scheduleAgentLabel(m, sc.Agent)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
 					if sc.RoleName != "" {
-						ui.Box(c).Padding(2, 6).Radius(rSmall).Background(colors(t).wash).Shrink(0).Children(func() {
-							ui.Text(c, sc.RoleName).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+						// TODO(mygo 1.0): .Background(colors(t).wash) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(colors(t).wash), style.NoShrink(true)).Children(func() {
+							ui.Text(sc.RoleName).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 						})
 					}
-					ui.Text(c, sc.Expr).FontSize(fsCode).Font(monoFont).TextColor(t.TextMuted)
+					ui.Text(sc.Expr).Style(style.FontSize(fsCode), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 					if sc.Timezone != "" {
-						ui.Text(c, sc.Timezone).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
+						ui.Text(sc.Timezone).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 					}
-					statusLbl, statusCol := m.SchedStatusPaused(), t.TextMuted
+					statusLbl, statusCol := m.SchedStatusPaused(), style.Palette.TextMuted
 					if sc.Enabled {
 						statusLbl, statusCol = m.SchedStatusEnabled(), colors(t).sage
 					}
-					ui.Text(c, statusLbl).FontSize(fsSmall).FontWeight(fwMedium).TextColor(statusCol)
+					ui.Text(statusLbl).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(statusCol))
 					if sc.Enabled && sc.NextRunAt != nil {
-						ui.Text(c, m.SchedNextRun(sc.NextRunAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+						ui.Text(m.SchedNextRun(sc.NextRunAt.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 					}
 				})
-				ui.Row(c).Gap(12).Wrap().AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
 					wsLabel := sc.WorkspaceName
 					if wsLabel == "" {
 						wsLabel = sc.ProjectName
 					}
 					if wsLabel != "" {
-						ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted)
+						ui.Text(wsLabel).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 					}
 					modeLbl := m.SchedWSNewPerRun()
 					if sc.WorkspaceMode == store.ScheduleWSExisting {
 						modeLbl = m.SchedWSExisting()
 					}
-					ui.Text(c, modeLbl).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Text(modeLbl).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 					if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
-						ui.Text(c, m.SchedMetaWorktreeKeep(sc.KeepWorktrees)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+						ui.Text(m.SchedMetaWorktreeKeep(sc.KeepWorktrees)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 					}
 					if sc.Agent != store.ScheduleAgentShell {
-						ui.Text(c, schedulePermLabel(m, sc.Permission)).FontSize(fsSmall).TextColor(t.TextMuted)
+						ui.Text(schedulePermLabel(m, sc.Permission)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 					}
-					ui.Text(c, m.SchedMetaTimeout(max(1, sc.TimeoutSec/60), sc.GraceMinutes)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+					ui.Text(m.SchedMetaTimeout(max(1, sc.TimeoutSec/60), sc.GraceMinutes)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 				})
 				if sc.PrecheckCmd != "" {
-					ui.Box(c).Background(colors(t).code).Radius(rRow).Padding(8, 12).Children(func() {
-						ui.Text(c, sc.PrecheckCmd).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Selectable()
+					// TODO(mygo 1.0): .Background(colors(t).code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(style.Background(colors(t).code), style.Radius(rRow), style.Padding(8, 12)).Children(func() {
+						ui.Text(sc.PrecheckCmd).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted)).Selectable()
 					})
 				}
 				if sc.Agent == store.ScheduleAgentShell {
-					ui.Box(c).Background(colors(t).code).Radius(rRow).Padding(8, 12).Children(func() {
-						ui.Text(c, sc.Prompt).FontSize(fsSmall).Font(monoFont).LineHeight(1.5).Selectable()
+					// TODO(mygo 1.0): .Background(colors(t).code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(style.Background(colors(t).code), style.Radius(rRow), style.Padding(8, 12)).Children(func() {
+						ui.Text(sc.Prompt).Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.5)).Selectable()
 					})
 				} else {
-					ui.Text(c, sc.Prompt).FontSize(fsBody).LineHeight(1.55).Selectable()
+					ui.Text(sc.Prompt).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Selectable()
 				}
 			})
 		})
 
 		// memory.md 卡片
 		if sc.UseMemory && sc.Agent != store.ScheduleAgentShell {
-			a.block(c, m.SchedSectionMemory(), func() {
+			a.block(m.SchedSectionMemory(), func() {
 				if detail != nil && strings.TrimSpace(detail.Memory) != "" {
-					ui.Text(c, detail.Memory).FontSize(fsSmall).LineHeight(1.55).TextColor(t.TextMuted).Selectable()
+					ui.Text(detail.Memory).Style(style.FontSize(fsSmall), style.LineHeight(1.55), style.TextColor(style.Palette.TextMuted)).Selectable()
 				} else {
-					ui.Text(c, m.SchedMemoryEmpty()).FontSize(fsSmall).TextColor(t.TextMuted)
+					ui.Text(m.SchedMemoryEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 				}
 			})
 		}
 
 		// 运行收件箱卡片
-		a.block(c, m.SchedSectionRuns(), func() {
+		a.block(m.SchedSectionRuns(), func() {
 			if detail == nil || len(detail.Runs) == 0 {
-				ui.Text(c, m.SchedRunsEmpty()).FontSize(fsBody).TextColor(t.TextMuted)
+				ui.Text(m.SchedRunsEmpty()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 				return
 			}
-			ui.Column(c).Gap(8).Children(func() {
+			ui.Column().Style(style.Gap(8)).Children(func() {
 				for _, run := range detail.Runs {
-					a.scheduleRunCard(c, sc, run)
+					a.scheduleRunCard(sc, run)
 				}
 			})
 		})
@@ -884,59 +906,65 @@ func (a *app) scheduleRunTarget(sc scheduleInfo, run store.ScheduleRun) (wsID, t
 	return "", ""
 }
 
-func (a *app) scheduleRunCard(c *ui.Context, sc scheduleInfo, run store.ScheduleRun) {
-	t, m := c.Theme(), L(c)
+func (a *app) scheduleRunCard(sc scheduleInfo, run store.ScheduleRun) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	lbl, col := scheduleRunStatus(m, t, run.Status)
 	wsID, termID := a.scheduleRunTarget(sc, run)
-	ui.Column(c.Key(run.ID)).Background(colors(t).code).Radius(rControl).Padding(12).Gap(6).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+	// TODO(mygo 1.0): .Background(colors(t).code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key(run.ID).Style(style.Background(colors(t).code), style.Radius(rControl), style.Padding(12), style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			if run.Unread {
 				dot := sz(6)
-				ui.Box(c).Size(dot, dot).Radius(full(dot)).Background(colors(t).honey).Shrink(0)
+				// TODO(mygo 1.0): .Background(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Width(dot), style.Height(dot), style.Radius(full(dot)), style.Background(colors(t).honey), style.NoShrink(true))
 			}
-			ui.Text(c, lbl).FontSize(fsSmall).FontWeight(fwBold).TextColor(col)
-			ui.Text(c, m.SchedRunAt(run.ScheduledAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
-			ui.Text(c, run.TriggerKind).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted)
+			// TODO(mygo 1.0): .TextColor(col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(lbl).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.TextColor(col))
+			ui.Text(m.SchedRunAt(run.ScheduledAt.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+			ui.Text(run.TriggerKind).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if run.StartedAt != nil && run.EndedAt != nil && !run.EndedAt.Before(*run.StartedAt) {
 				dur := run.EndedAt.Sub(*run.StartedAt).Truncate(time.Second)
-				ui.Text(c, dur.String()).FontSize(fsSmall).Font(monoFont).FontFeatures("tnum").TextColor(t.TextMuted)
+				ui.Text(dur.String()).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 			}
-			ui.Spacer(c)
+			ui.Spacer()
 			if termID != "" {
-				if pressable(textButton(c, m.DiscOpenTerminal())).Clicked() {
+				pressable(textButton(m.DiscOpenTerminal())).OnClick(func() {
 					if run.Unread && a.request().canWrite() {
 						a.setScheduleRunUnread(sc.ID, run.ID, false)
 					}
 					a.openTerminal(wsID, termID)
-				}
+				})
 			} else if wsID != "" {
-				if pressable(textButton(c, m.SchedOpenWorkspace())).Clicked() {
+				// TODO(mygo 1.0): this handler changes a.selected, a.revealSel, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(m.SchedOpenWorkspace())).OnClick(func() {
 					if run.Unread && a.request().canWrite() {
 						a.setScheduleRunUnread(sc.ID, run.ID, false)
 					}
 					a.selected, a.revealSel = wsID, true
-				}
+				})
 			}
 			if a.request().canWrite() {
 				if run.Unread {
-					if pressable(textButton(c, m.SchedMarkRead())).Clicked() {
+					pressable(textButton(m.SchedMarkRead())).OnClick(func() {
 						a.setScheduleRunUnread(sc.ID, run.ID, false)
-					}
+					})
 				} else if scheduleRunCanMarkUnread(run) {
-					if pressable(textButton(c, m.SchedMarkUnread())).Clicked() {
+					pressable(textButton(m.SchedMarkUnread())).OnClick(func() {
 						a.setScheduleRunUnread(sc.ID, run.ID, true)
-					}
+					})
 				}
 			}
 		})
 		if run.Summary != "" {
-			ui.Text(c, run.Summary).FontSize(fsBody).LineHeight(1.5).Selectable()
+			ui.Text(run.Summary).Style(style.FontSize(fsBody), style.LineHeight(1.5)).Selectable()
 		}
 		if rep := strings.TrimSpace(run.Report); rep != "" && rep != strings.TrimSpace(run.Summary) {
-			ui.Text(c, trimScheduleOutput(rep, 4000)).FontSize(fsSmall).Font(monoFont).LineHeight(1.45).TextColor(t.TextMuted).Selectable()
+			ui.Text(trimScheduleOutput(rep, 4000)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.45), style.TextColor(style.Palette.TextMuted)).Selectable()
 		}
 		if run.PrecheckOut != "" {
-			ui.Text(c, run.PrecheckOut).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Selectable()
+			ui.Text(run.PrecheckOut).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted)).Selectable()
 		}
 	})
 }
@@ -948,11 +976,11 @@ func scheduleAgentLabel(m locales.Messages, ag string) string {
 	return agentTitle(ag)
 }
 
-func scheduleAgentTile(c *ui.Context, ag string, size float32) ui.Element {
+func scheduleAgentTile(ag string, size float32) ui.Element {
 	if ag == store.ScheduleAgentShell {
-		return agentIcon(c, ag, size).Tooltip(scheduleAgentLabel(L(c), ag))
+		return agentIcon(ag, size).Tooltip(scheduleAgentLabel(L(), ag))
 	}
-	return agentTile(c, ag, size)
+	return agentTile(ag, size)
 }
 
 func trimScheduleOutput(s string, limit int) string {
@@ -977,7 +1005,7 @@ func schedulePermLabel(m locales.Messages, perm string) string {
 	}
 }
 
-func scheduleRunStatus(m locales.Messages, t *ui.Theme, status string) (string, ui.Color) {
+func scheduleRunStatus(m locales.Messages, t *ui.Theme, status string) (string, style.Color) {
 	p := colors(t)
 	switch status {
 	case store.ScheduleRunQueued:
@@ -1007,21 +1035,24 @@ func scheduleRunStatus(m locales.Messages, t *ui.Theme, status string) (string, 
 
 // --- 新建 / 编辑对话框
 
-func (a *app) scheduleDialog(c *ui.Context) {
-	t, m := c.Theme(), L(c)
+func (a *app) scheduleDialog() {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	s := &a.sched
-	ui.Modal(c, &s.editing, func() {
-		ui.Column(c).Width(520).Gap(12).Children(func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep s.editing in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&s.editing, func() {
+		ui.Column().Style(style.Width(520), style.Gap(12)).Children(func() {
 			heading := m.SchedNewTitle()
 			if s.editID != "" {
 				heading = m.SchedEditTitle()
 			}
-			titleText(c, heading, fsTitle)
+			titleText(heading, fsTitle)
 
-			chooseWorkspaceTitle(c, &s.fWorkspace, a.workspaceChoices(m, a.workspaces))
-			fieldInput(c, &s.fName, m.SchedFieldName()).AutoFocus()
+			chooseWorkspaceTitle(&s.fWorkspace, a.workspaceChoices(m, a.workspaces))
+			fieldInput(&s.fName, m.SchedFieldName()).AutoFocus()
 
-			ui.Row(c).Gap(6).Wrap().Children(func() {
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 				for _, p := range []struct {
 					label string
 					expr  string
@@ -1031,16 +1062,18 @@ func (a *app) scheduleDialog(c *ui.Context) {
 					{m.SchedPresetWeekdays(), "0 9 * * 1-5"},
 					{m.SchedPresetWeekly(), "0 9 * * 1"},
 				} {
-					if pressable(textButton(c, p.label)).Clicked() {
+					// TODO(mygo 1.0): this handler changes s.fExpr, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					pressable(textButton(p.label)).OnClick(func() {
 						s.fExpr = p.expr
-					}
+					})
 				}
 			})
-			ui.Row(c).Gap(8).Children(func() {
-				fieldInput(c, &s.fExpr, m.SchedFieldCron()).Basis(0).MinWidth(0).Grow(1)
-				fieldInput(c, &s.fTimezone, m.SchedFieldTimezone()).Basis(0).MinWidth(0).Grow(1)
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				fieldInput(&s.fExpr, m.SchedFieldCron()).Style(style.Basis(0), style.MinWidth(0), style.Grow(1))
+				fieldInput(&s.fTimezone, m.SchedFieldTimezone()).Style(style.Basis(0), style.MinWidth(0), style.Grow(1))
 			})
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if a == a.windowOwner() {
 				owner := a.rolesOwner()
 				var availRoles []store.Bot
@@ -1057,9 +1090,9 @@ func (a *app) scheduleDialog(c *ui.Context) {
 					}
 				}
 				if len(availRoles) > 0 {
-					ui.Column(c).Gap(6).Children(func() {
-						ui.Text(c, m.SchedRoleLabel()).FontSize(fsSmall).TextColor(t.TextMuted)
-						roleEscaped := a.roleSelectButton(c, roleSelectOpts{
+					ui.Column().Style(style.Gap(6)).Children(func() {
+						ui.Text(m.SchedRoleLabel()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						roleEscaped := a.roleSelectButton(roleSelectOpts{
 							key:       "sched-role-picker",
 							curBotID:  s.fBotID,
 							allowNone: true,
@@ -1078,7 +1111,7 @@ func (a *app) scheduleDialog(c *ui.Context) {
 							s.editing = true
 						}
 						if boundRole != nil {
-							ui.Text(c, m.SchedRoleInheritedHint()).FontSize(fsSmall).TextColor(t.TextMuted)
+							ui.Text(m.SchedRoleInheritedHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 						}
 					})
 				}
@@ -1102,12 +1135,12 @@ func (a *app) scheduleDialog(c *ui.Context) {
 					name := name
 					agLabels[i] = scheduleAgentLabel(m, name)
 					if name == store.ScheduleAgentShell {
-						agLeads[i] = func() { agentIcon(c, "", smallIcon()) }
+						agLeads[i] = func() { agentIcon("", smallIcon()) }
 					} else {
-						agLeads[i] = func() { agentIcon(c, name, smallIcon()) }
+						agLeads[i] = func() { agentIcon(name, smallIcon()) }
 					}
 				}
-				if segmentedIcons(c, &agIdx, m.TasksAssignTo(), 8, agLeads, agLabels...) {
+				if segmentedIcons(&agIdx, m.TasksAssignTo(), 8, agLeads, agLabels...) {
 					s.fAgent = choices[agIdx]
 					if s.fAgent != store.ScheduleAgentShell && s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
 						s.fPerm = 1
@@ -1115,33 +1148,36 @@ func (a *app) scheduleDialog(c *ui.Context) {
 				}
 				isShell = s.fAgent == store.ScheduleAgentShell
 			}
-			segmented(c, &s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting())
+			segmented(&s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting())
 			if !isShell && s.fBotID == "" {
 				if agent.SupportsHardReadOnly(s.fAgent) {
-					segmented(c, &s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip())
+					segmented(&s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip())
 				} else {
 					// 不支持硬只读的引擎（如 Grok）不展示只读项，避免提交必败组合
 					if s.fPerm == 0 {
 						s.fPerm = 1
 					}
 					pIdx := s.fPerm - 1
-					if segmented(c, &pIdx, m.SchedPermLabel(), m.SchedPermAsk(), m.SchedPermSkip()) {
+					if segmented(&pIdx, m.SchedPermLabel(), m.SchedPermAsk(), m.SchedPermSkip()) {
 						s.fPerm = pIdx + 1
 					}
 				}
 			}
 
-			fieldInput(c, &s.fPrecheck, m.SchedFieldPrecheck())
+			fieldInput(&s.fPrecheck, m.SchedFieldPrecheck())
 			promptHint := m.SchedFieldPrompt()
 			if isShell {
 				promptHint = m.SchedFieldScript()
 			}
-			fieldArea(c, &s.fPrompt, promptHint, 112)
+			fieldArea(&s.fPrompt, promptHint, 112)
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !isShell {
-				ui.Row(c).Gap(16).Wrap().Children(func() {
-					ui.Checkbox(c.Key("sched-mem"), &s.fUseMemory, m.SchedUseMemory())
-					ui.Checkbox(c.Key("sched-mob"), &s.fNotifyMobile, m.SchedNotifyMobile())
+				ui.Row().Style(style.Gap(16), style.Wrap(true)).Children(func() {
+					// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep s.fUseMemory in a *ui.Signal and pass it
+					ui.Checkbox(&s.fUseMemory, m.SchedUseMemory()).Key("sched-mem")
+					// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep s.fNotifyMobile in a *ui.Signal and pass it
+					ui.Checkbox(&s.fNotifyMobile, m.SchedNotifyMobile()).Key("sched-mob")
 				})
 			}
 
@@ -1154,29 +1190,34 @@ func (a *app) scheduleDialog(c *ui.Context) {
 				if s.fLarkTarget >= len(opts) {
 					s.fLarkTarget = 0
 				}
-				segmented(c, &s.fLarkTarget, m.SchedLarkTarget(), opts...)
+				segmented(&s.fLarkTarget, m.SchedLarkTarget(), opts...)
 			}
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.editID == "" {
-				ui.Text(c, m.SchedSavePausedHint()).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Text(m.SchedSavePausedHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			}
 
 			ready := !s.submitting && a.request().canWrite() && (s.editID != "" || a.workspaceByLabel(s.fWorkspace) != nil) && strings.TrimSpace(s.fName) != "" && strings.TrimSpace(s.fExpr) != "" && strings.TrimSpace(s.fPrompt) != ""
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-				if pressable(textButton(c, m.CommonCancel())).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes s.editing, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					s.editing = false
-				}
+				})
 				if s.editID == "" {
-					btnPaused := textButton(c, m.SchedSavePaused()).Disabled(!ready)
+					btnPaused := textButton(m.SchedSavePaused()).Disabled(!ready)
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 					if pressable(btnPaused).Clicked() && ready {
 						a.submitScheduleDialog(false)
 					}
-					btnTest := accentButton(c, m.SchedSaveAndTest()).Disabled(!ready)
+					btnTest := accentButton(m.SchedSaveAndTest()).Disabled(!ready)
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 					if pressable(btnTest).Clicked() && ready {
 						a.submitScheduleDialog(true)
 					}
 				} else {
-					btnSave := accentButton(c, m.CommonSave()).Disabled(!ready)
+					btnSave := accentButton(m.CommonSave()).Disabled(!ready)
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 					if pressable(btnSave).Clicked() && ready {
 						a.submitScheduleDialog(false)
 					}

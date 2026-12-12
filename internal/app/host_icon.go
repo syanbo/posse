@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/remote"
@@ -162,45 +163,50 @@ func (a *app) pickHostIcon(m locales.Messages, home string, gen uint64, label st
 
 // hostTileGlyph 画左侧导航栏及编辑预览里的远端主机磁贴主体：
 // 支持自定义文字/Emoji、自定义图片、选中的内置 Winkfold 头像，未设置时按主机 ID 确定性分配内置头像。
-func (a *app) hostTileGlyph(c *ui.Context, h remote.Host, monogram string, fg ui.Color) {
+func (a *app) hostTileGlyph(h remote.Host, monogram string, fg s.Color) {
+	c := ui.Current()
 	if txt := strings.TrimSpace(h.Icon); txt != "" {
 		size := navigationIcon()
 		maxW := navigationBox() - 8
-		if w, _ := c.MeasureText(0, ui.Span{Text: txt, Size: size, Weight: fwMedium}); w > maxW && w > 0 {
+		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
+		if w, _ := c.MeasureText(0, ui.Span{Text: txt, Style: s.Of(s.FontSize(size), s.FontWeight(s.Weight(fwMedium)))}); w > maxW && w > 0 {
 			size *= maxW / w
 		}
-		ui.Text(c, txt).FontSize(size).FontWeight(fwMedium).TextColor(fg).SingleLine()
+		ui.Text(txt).Style(s.FontSize(size), s.FontWeight(s.Weight(fwMedium)), s.TextColor(fg), s.SingleLine(true))
 		return
 	}
 	if h.IconImage != "" {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if img := a.hostIconImage(h.IconImage); img != nil {
-			ui.Image(c, img).Size(navigationIcon(), navigationIcon()).Fit(ui.Contain).Radius(rSmall)
+			ui.Image(img).Fit(ui.Contain).Style(s.Width(navigationIcon()), s.Height(navigationIcon()), s.Radius(rSmall))
 			return
 		}
 	}
 	it := winkfold.Resolve(h.Avatar, winkfold.DefaultPackHost, cmp.Or(h.ID, h.Target, h.Name, monogram))
-	winkfoldAvatarImage(c, it, navigationIcon(), rSmall)
+	winkfoldAvatarImage(it, navigationIcon(), rSmall)
 }
 
 // hostMiniGlyph 画侧栏标题行主机标签里的小图标，与左侧导航栏自定义图标保持一致。
-func (a *app) hostMiniGlyph(c *ui.Context, h remote.Host) {
-	t := c.Theme()
+func (a *app) hostMiniGlyph(h remote.Host) {
+	c := ui.Current()
 	if txt := strings.TrimSpace(h.Icon); txt != "" {
 		size := fsSmall
-		if w, _ := c.MeasureText(0, ui.Span{Text: txt, Size: size}); w > fsSmall && w > 0 {
+		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
+		if w, _ := c.MeasureText(0, ui.Span{Text: txt, Style: s.FontSize(size)}); w > fsSmall && w > 0 {
 			size *= fsSmall / w
 		}
-		ui.Box(c).Size(fsSmall, fsSmall).Center().Shrink(0).Children(func() {
-			ui.Text(c, txt).FontSize(size).TextColor(t.Accent).SingleLine()
+		ui.Box().Style(s.Width(fsSmall), s.Height(fsSmall), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Text(txt).Style(s.FontSize(size), s.TextColor(s.Palette.Accent), s.SingleLine(true))
 		})
 		return
 	}
 	if h.IconImage != "" {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if img := a.hostIconImage(h.IconImage); img != nil {
-			ui.Image(c, img).Size(fsSmall, fsSmall).Fit(ui.Contain).Radius(rSmall).Shrink(0)
+			ui.Image(img).Fit(ui.Contain).Style(s.Width(fsSmall), s.Height(fsSmall), s.Radius(rSmall), s.NoShrink(true))
 			return
 		}
 	}
 	it := winkfold.Resolve(h.Avatar, winkfold.DefaultPackHost, cmp.Or(h.ID, h.Target, h.Name))
-	winkfoldAvatarImage(c, it, fsSmall, rSmall)
+	winkfoldAvatarImage(it, fsSmall, rSmall)
 }

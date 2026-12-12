@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"posse/internal/client"
 	"posse/internal/procmem"
 	"posse/internal/rpc"
@@ -107,7 +105,7 @@ func TestRemoteMemoryAndHostDetailsProcPathTooltip(t *testing.T) {
 	if len(b.mem.rows) != 1 || len(b.mem.rows[0].terms[0].procs) != 1 || b.mem.rows[0].terms[0].procs[0].path != procPath {
 		t.Fatalf("remoteMemoryRows did not preserve proc path: %+v", b.mem.rows)
 	}
-	ttMem := newTester(func(c *ui.Context) { b.memoryPanel(c) }, 420, 420)
+	ttMem := newTester(func() { b.memoryPanel() }, 420, 420)
 	settle(ttMem)
 	rProc, ok := ttMem.Find("agy")
 	if !ok {
@@ -126,7 +124,7 @@ func TestRemoteMemoryAndHostDetailsProcPathTooltip(t *testing.T) {
 	a.hostDlg.detail.liveKey = detailLiveKey(h.ID, b)
 	a.hostDlg.detail.mem = &res
 	a.hostDlg.detail.memExpanded = map[string]bool{"t1": true}
-	ttDlg := newTester(func(c *ui.Context) { a.hostDialog(c) }, 760, 900)
+	ttDlg := newTester(func() { a.hostDialog() }, 760, 900)
 	settle(ttDlg)
 	rDlg, ok := ttDlg.Find("agy")
 	if !ok {

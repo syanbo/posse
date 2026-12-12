@@ -143,7 +143,7 @@ func TestAntigravityHeadWindows(t *testing.T) {
 		}},
 		daily,
 	}}
-	tt := newTester(func(c *ui.Context) { a.planButton(c, a.daemon.Usage) }, 600, 80)
+	tt := newTester(func() { a.planButton(a.daemon.Usage) }, 600, 80)
 	tt.Frame()
 	for _, want := range []string{"Grok", "41%", "其他", "100%", "天", "35%", "周", "22%"} {
 		if _, ok := tt.Find(want); !ok {
@@ -193,7 +193,7 @@ func TestPlanCreditActivityLinkKeyboardAndOverflow(t *testing.T) {
 		}},
 	}}
 	a2.planOpen = true
-	kt := newTester(func(c *ui.Context) { a2.planPanel(c, a2.daemon.Usage.Usages) }, 900, 560)
+	kt := newTester(func() { a2.planPanel(a2.daemon.Usage.Usages) }, 900, 560)
 	kt.Frame()
 	opened := false
 	for range 20 {
@@ -271,7 +271,7 @@ func TestPlanButtonHiddenWhenNoAgentsInstalled(t *testing.T) {
 	a := previewApp(t)
 	a.daemon.Agents = []string{}
 	a.daemon.Usage = &planStatus{CodexError: "codex: not logged in; run codex login"}
-	tt := newTester(func(c *ui.Context) { a.planButton(c, a.daemon.Usage) }, 600, 80)
+	tt := newTester(func() { a.planButton(a.daemon.Usage) }, 600, 80)
 	tt.Frame()
 	if len(tt.Texts()) != 0 {
 		t.Fatalf("planButton should hide when no agent CLIs are installed, got %v", tt.Texts())
@@ -288,7 +288,7 @@ func TestAwakeButtonHiddenOnLinuxRemote(t *testing.T) {
 	a := previewApp(t)
 	a.daemon.Awake = &awakeStatus{Mode: "auto", Active: false}
 	a.c = &client.Client{Platform: "linux", Remote: true}
-	tt := newTester(func(c *ui.Context) { a.awakeButton(c) }, 240, 60)
+	tt := newTester(func() { a.awakeButton() }, 240, 60)
 	tt.Frame()
 	if len(tt.Texts()) != 0 {
 		t.Fatalf("awakeButton should hide on linux remote, got %v", tt.Texts())
@@ -373,7 +373,7 @@ func TestPlanUsageDisplaysAccountAndRefreshingPlaceholder(t *testing.T) {
 			{Minutes: 300, Percent: 20},
 		}},
 	}}
-	tt := newTester(func(c *ui.Context) { a.planPanel(c, a.daemon.Usage.Usages) }, 900, 560)
+	tt := newTester(func() { a.planPanel(a.daemon.Usage.Usages) }, 900, 560)
 	tt.Frame()
 	for _, want := range []string{"alice.work@gmail.com", "codex@example.com", "claude@example.com"} {
 		if !tt.HasText(want) {
@@ -386,12 +386,12 @@ func TestPlanUsageDisplaysAccountAndRefreshingPlaceholder(t *testing.T) {
 		AntigravityReading: true,
 		Usages:             []usage.Usage{{Agent: "antigravity", Account: "bob@company.com"}},
 	}
-	bar := newTester(func(c *ui.Context) { a.planButton(c, a.daemon.Usage) }, 600, 80)
+	bar := newTester(func() { a.planButton(a.daemon.Usage) }, 600, 80)
 	bar.Frame()
 	if !bar.HasText("—") {
 		t.Fatalf("status bar dropped refreshing antigravity chip: %v", bar.Texts())
 	}
-	panel := newTester(func(c *ui.Context) { a.planPanel(c, a.daemon.Usage.Usages) }, 900, 560)
+	panel := newTester(func() { a.planPanel(a.daemon.Usage.Usages) }, 900, 560)
 	panel.Frame()
 	if !panel.HasText("bob@company.com") || !panel.HasText("正在查询") {
 		t.Fatalf("refreshing antigravity panel missing account or status: %v", panel.Texts())
@@ -440,7 +440,7 @@ func TestCodexAndClaudeHeadWindows(t *testing.T) {
 	// 状态栏渲染核对：Codex 展示 5h 0% 和 周 100%，Claude 展示 5h 15% 和 周 82%，不泄露 Fable 95%。
 	a := previewApp(t)
 	a.daemon.Usage = &planStatus{Usages: []usage.Usage{codex, claude}}
-	tt := newTester(func(c *ui.Context) { a.planButton(c, a.daemon.Usage) }, 600, 80)
+	tt := newTester(func() { a.planButton(a.daemon.Usage) }, 600, 80)
 	tt.Frame()
 	for _, want := range []string{"5h", "0%", "周", "100%", "15%", "82%"} {
 		if _, ok := tt.Find(want); !ok {
@@ -471,7 +471,7 @@ func TestPlanFactsOmitsIncludedSpend(t *testing.T) {
 	}
 	a := previewApp(t)
 	a.daemon.Usage = &planStatus{Usages: []usage.Usage{u}}
-	tt := newTester(func(c *ui.Context) { a.planPanel(c, a.daemon.Usage.Usages) }, 900, 560)
+	tt := newTester(func() { a.planPanel(a.daemon.Usage.Usages) }, 900, 560)
 	tt.Frame()
 	for _, txt := range tt.Texts() {
 		if strings.Contains(txt, "套餐内用量") || strings.Contains(txt, "$2.20") {

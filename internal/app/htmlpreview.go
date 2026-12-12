@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -36,7 +37,8 @@ func (p *htmlPage) destroy() {
 }
 
 // htmlPreview 画网页预览，第一次显示时建页面。
-func (a *app) htmlPreview(c *ui.Context, w *workspace, v *filesView, d *fileDoc) {
+func (a *app) htmlPreview(w *workspace, v *filesView, d *fileDoc) {
+	c := ui.Current()
 	t := c.Theme()
 	if d.page == nil {
 		d.page = a.newHTMLPageIn(w, v, d)
@@ -58,12 +60,12 @@ func (a *app) htmlPreview(c *ui.Context, w *workspace, v *filesView, d *fileDoc)
 	if view == nil || !pg.remote && pg.err != "" {
 		msg := pg.err
 		if msg == "" {
-			msg = L(c).WebUnavailable()
+			msg = L().WebUnavailable()
 		}
 		if v == nil && w != nil {
 			v = a.files[w.ID]
 		}
-		a.docMessage(c, v, d, msg)
+		a.docMessage(v, d, msg)
 		return
 	}
 	// agent 改写了文件就重新载入；被删掉时留着最后一次的页面，顶上的横条说明
@@ -71,7 +73,8 @@ func (a *app) htmlPreview(c *ui.Context, w *workspace, v *filesView, d *fileDoc)
 		pg.seen = d.seen
 		pg.view.Page().Reload()
 	}
-	ui.WebView(c.Key("html:"+d.path), view).Grow(1).BorderWidth(hairline, 0, 0, 0).BorderColor(colors(t).line)
+	// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.WebView(view).Key("html:"+d.path).Style(style.Grow(1), style.BorderColor(colors(t).line), style.BorderWidth(hairline, 0, 0, 0))
 }
 
 func (a *app) newHTMLPage(w *workspace, d *fileDoc) *htmlPage {

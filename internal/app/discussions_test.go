@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
@@ -204,9 +205,9 @@ func TestDiscussionPanelRemountLayout(t *testing.T) {
 			d := a.disc.d
 			d.msgs = d.msgs[:1]
 			mounted := false
-			tt := newTester(func(c *ui.Context) {
+			tt := newTester(func() {
 				if mounted {
-					a.groupChatPage(c, d.key)
+					a.groupChatPage(d.key)
 				}
 			}, width, 700)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -237,10 +238,10 @@ func TestDiscussionHeaderAfterDetailLoads(t *testing.T) {
 	previewDiscussion(a)
 	d := a.disc.d
 	loaded := false
-	tt := newTester(func(c *ui.Context) {
-		a.band(c, func() {
+	tt := newTester(func() {
+		a.band(func() {
 			if loaded {
-				a.discHeaderInfo(c, d)
+				a.discHeaderInfo(d)
 			}
 		})
 	}, 320, 100)
@@ -334,7 +335,7 @@ func TestDiscussionPanelResize(t *testing.T) {
 		x := fieldX() - fieldInset + offset
 		tt.Move(x, 320)
 		tt.Frame()
-		if tt.Cursor() != ui.CursorResizeEW {
+		if tt.Cursor() != style.CursorResizeEW {
 			t.Fatalf("missing resize cursor at %v", x)
 		}
 		saves := uiSaveSeq.Load()

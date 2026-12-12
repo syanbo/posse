@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -104,7 +105,7 @@ func (a *app) projectDirs(w *workspace) []string {
 }
 
 // pollRecent 在主线程调用：换了项目就重新查，到点了在后台刷新。
-func (a *app) pollRecent(c *ui.Context, w *workspace) {
+func (a *app) pollRecent(w *workspace) {
 	r := &a.recent
 	key := w.ProjectID
 	if r.key != key {
@@ -114,7 +115,7 @@ func (a *app) pollRecent(c *ui.Context, w *workspace) {
 		r.gen = a.daemon.HistoryGen
 		r.poll.at = time.Time{}
 	}
-	if !r.poll.due(c, recentRefresh) {
+	if !r.poll.due(recentRefresh) {
 		return
 	}
 	r.listReq++
@@ -325,15 +326,15 @@ func topDirs(dirs []string) []string {
 }
 
 // recentAgentMenu 是项目历史搜索框右侧的按 agent 筛选漏斗，样式与全局历史页一致。
-func (a *app) recentAgentMenu(c *ui.Context, w *workspace) {
+func (a *app) recentAgentMenu(w *workspace) {
 	r := &a.recent
-	m := L(c)
+	m := L()
 	tip := m.HistoryFilterByAgent()
 	if r.agent > 0 && r.agent < len(historyAgents) {
 		tip = historyAgentLabel(m, historyAgents[r.agent])
 	}
-	b := toggleIconBox(c, "recent-agent", iconFilter, tip, r.agent > 0, compactBox(), fsBody, rRow)
-	menuButton(c, b, func(menu *popMenu) {
+	b := toggleIconBox("recent-agent", iconFilter, tip, r.agent > 0, compactBox(), fsBody, rRow)
+	menuButton(b, func(menu *popMenu) {
 		ordered := append([]string{""}, a.historyAgentOrder()...)
 		for _, ag := range ordered {
 			idx := slices.Index(historyAgents, ag)
@@ -343,12 +344,12 @@ func (a *app) recentAgentMenu(c *ui.Context, w *workspace) {
 			agName := ag
 			item := menu.Item(historyAgentLabel(m, agName)).Checked(r.agent == idx)
 			if agName != "" {
-				item.Lead(func() { agentIcon(c, agName, smallIcon()) })
+				item.Lead(func() { agentIcon(agName, smallIcon()) })
 			}
 			if item.Chosen() && r.agent != idx {
 				r.agent = idx
 				r.poll.at, r.poll.busy = time.Time{}, false
-				a.pollRecent(c, w)
+				a.pollRecent(w)
 				if strings.TrimSpace(r.query) != "" {
 					a.searchRecent(w, 0)
 				}
@@ -358,14 +359,15 @@ func (a *app) recentAgentMenu(c *ui.Context, w *workspace) {
 }
 
 // recentList 是文件栏的"历史"页：当前项目的会话，支持项目内搜索与按 agent 筛选，点一个在当前工作区顶部标签栏里直接查看。
-func (a *app) recentList(c *ui.Context, w *workspace) {
-	m := L(c)
-	a.pollRecent(c, w)
+func (a *app) recentList(w *workspace) {
+	c := ui.Current()
+	m := L()
+	a.pollRecent(w)
 	r := &a.recent
 	prevQuery := r.query
-	ui.Row(c).Padding(8, 8, 4, 8).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Column(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
-			in, cleared := clearableField(c, &r.query, m.HistorySearchLabel())
+	ui.Row().Style(style.Padding(8, 8, 4, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			in, cleared := clearableField(&r.query, m.HistorySearchLabel())
 			in.Label(m.HistorySearchLabel())
 			if in.Shortcut(0, ui.KeyEscape) {
 				r.query = ""
@@ -375,7 +377,7 @@ func (a *app) recentList(c *ui.Context, w *workspace) {
 				a.searchRecent(w, 0)
 			}
 		})
-		a.recentAgentMenu(c, w)
+		a.recentAgentMenu(w)
 	})
 	if r.query != prevQuery {
 		a.searchRecent(w, 180*time.Millisecond)
@@ -384,45 +386,46 @@ func (a *app) recentList(c *ui.Context, w *workspace) {
 	}
 	q := strings.TrimSpace(r.query)
 	agentFilter := historyAgents[r.agent]
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Padding(4, 8, 16, 8).Gap(2).Children(func() {
+	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Padding(4, 8, 16, 8), style.Gap(2)).Children(func() {
 			if q != "" {
 				if r.searchErr != "" {
-					usageNote(c, m.HistoryQueryFailed(r.searchErr))
+					usageNote(m.HistoryQueryFailed(r.searchErr))
 					return
 				}
 				matched := r.resQuery == q && r.resAgent == r.agent
 				if r.searching && !matched {
 					if wait := time.Until(r.askedAt.Add(300 * time.Millisecond)); wait > 0 {
+						// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 						c.After(wait)
 					} else {
-						usageNote(c, m.HistorySearching())
+						usageNote(m.HistorySearching())
 						return
 					}
 					// 防抖或快速搜索期间若已有上一轮搜索结果，先保留显示，避免列表闪回未搜索的全量会话。
 					if r.resQuery != "" {
 						for i, hit := range r.hits {
 							if i > 0 {
-								hline(c).Margin(0, 8)
+								hline().Style(style.Margin(0, 8))
 							}
-							a.recentSessionCard(c, w, hit.Session, &hit)
+							a.recentSessionCard(w, hit.Session, &hit)
 						}
 						return
 					}
 				}
 				if matched && len(r.hits) == 0 && !r.searching {
-					usageNote(c, m.HistoryNoResults(q))
+					usageNote(m.HistoryNoResults(q))
 					return
 				}
 				if matched {
 					if r.anyWord && len(r.hits) > 0 {
-						usageNote(c, m.HistoryAnyWord())
+						usageNote(m.HistoryAnyWord())
 					}
 					for i, hit := range r.hits {
 						if i > 0 {
-							hline(c).Margin(0, 8)
+							hline().Style(style.Margin(0, 8))
 						}
-						a.recentSessionCard(c, w, hit.Session, &hit)
+						a.recentSessionCard(w, hit.Session, &hit)
 					}
 					return
 				}
@@ -438,43 +441,48 @@ func (a *app) recentList(c *ui.Context, w *workspace) {
 			}
 			switch {
 			case !r.loaded || (r.poll.busy && len(shown) == 0):
-				usageNote(c, m.CommonLoading())
+				usageNote(m.CommonLoading())
 			case len(shown) == 0:
-				usageNote(c, m.RecentEmpty())
+				usageNote(m.RecentEmpty())
 			}
 			for i, s := range shown {
 				if i > 0 {
-					hline(c).Margin(0, 8)
+					hline().Style(style.Margin(0, 8))
 				}
-				a.recentSessionCard(c, w, s, nil)
+				a.recentSessionCard(w, s, nil)
 			}
 		})
 	})
 }
 
-func (a *app) recentSessionCard(c *ui.Context, w *workspace, s history.Session, hit *history.Hit) {
-	t, m := c.Theme(), L(c)
+func (a *app) recentSessionCard(w *workspace, s history.Session, hit *history.Hit) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	title := cmp.Or(oneLine(s.Title), s.ID)
 	key := sessionKey(s)
 	// 不用 RoleButton 包裹整行，避免 macOS 无障碍树折叠内部的继续和删除按钮。
-	row := ui.Row(c.Key(key)).Padding(8, 8).Gap(8).Radius(rControl).AlignItems(ui.Start).Label(title)
-	rowBg := selectedColor(c, row, a.activeHistoryKey(w) == key)
+	row := ui.Row().Key(key).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Start)).Label(title)
+	rowBg := selectedColor(row, a.activeHistoryKey(w) == key)
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 	row.Background(rowBg)
 	playClicked, trashClicked := false, false
 	canWrite := a.request().canWrite()
 	row.Children(func() {
 		// 图标放在和标题行同高的格子里居中，和标题对齐
-		ui.Row(c).Height(sz(20)).AlignItems(ui.Center).Shrink(0).Children(func() {
-			agentTile(c, s.Agent, iconSize)
+		ui.Row().Style(style.Height(sz(20)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			agentTile(s.Agent, iconSize)
 		})
 		// Basis(0)+MinWidth(0) 防止长标题、长预览或长模型名把右侧时间和按钮撑出卡片
-		ui.Column(c).Gap(2).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
+		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 			// 固定行高，悬停时时间换成按钮也不跳
-			ui.Row(c).Height(sz(20)).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, title).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1).MinWidth(0).Tooltip(title)
+			ui.Row().Style(style.Height(sz(20)), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(title)
 				// 悬停时时间换成"继续"按钮（只读查看身份不显示写入口）
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if canWrite && row.Hovered() {
-					if pressable(playButton(c)).Clicked() {
+					// TODO(mygo 1.0): this handler changes playClicked, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					pressable(playButton()).OnClick(func() {
 						playClicked = true
 						a.resumeSessionWith(m, s, func() {
 							a.closeHistoryDocsByKey(sessionKey(s))
@@ -490,31 +498,32 @@ func (a *app) recentSessionCard(c *ui.Context, w *workspace, s history.Session, 
 								}
 							}
 						})
-					}
+					})
 				} else {
-					ui.Text(c, ago(m, s.UpdatedAt)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Shrink(0).Tooltip(m.AppDateTime(s.UpdatedAt.Local()))
+					ui.Text(ago(m, s.UpdatedAt)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true)).Tooltip(m.AppDateTime(s.UpdatedAt.Local()))
 				}
 			})
 			var fb *recentPreview
 			if p, ok := a.recent.previews[key]; ok {
 				fb = &p
 			}
-			sessionPreviewWidget(c, m, s, hit, fb)
+			sessionPreviewWidget(m, s, hit, fb)
 			// 右下角悬停时有删除（移到废纸篓，只读查看身份不显示）；固定行高，按钮出现时卡片不跳
-			ui.Row(c).Height(sz(20)).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Grow(1).Shrink(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Children(func() { sessionMeta(c, s) })
+			ui.Row().Style(style.Height(sz(20)), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Align(style.Center)).Children(func() { sessionMeta(s) })
 				tip := m.CommonMoveToTrash()
 				if history.IsCursorIDEChat(s.Path) {
 					tip = m.CommonDelete()
 				}
-				if canWrite && row.Hovered() && slices.Contains(agent.Known, s.Agent) && hoverTrashOverlay(c, colors(t).band, rowBg, tip) {
+				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+				if canWrite && row.Hovered() && slices.Contains(agent.Known, s.Agent) && hoverTrashOverlay(colors(t).band, rowBg, tip) {
 					trashClicked = true
 					a.trashListedSession(m, s)
 				}
 			})
 		})
 	})
-	contextMenu(c, row, func(pm *popMenu) {
+	contextMenu(row, func(pm *popMenu) {
 		if pm.Item(m.HistoryOpenInPage()).Icon(iconHistory).Chosen() {
 			seq := -1
 			if hit != nil && hit.Role != "title" {
@@ -523,20 +532,24 @@ func (a *app) recentSessionCard(c *ui.Context, w *workspace, s history.Session, 
 			a.openSessionInHistoryBoard(s, seq)
 		}
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	if !playClicked && !trashClicked && row.Clicked() {
+		// TODO(mygo 1.0): DoubleClicked() is gone: use .OnPointer and the event's click count
 		a.openHistoryTab(w, s, hit, a.recent.resQuery, !row.DoubleClicked())
 	}
 }
 
 // playButton 是卡片上"在 Posse 里继续"的小按钮：强调色底、白色播放图标，悬停时颜色加深。
-func playButton(c *ui.Context) ui.Element {
-	t := c.Theme()
-	b := ui.Box(c).Size(miniBox()+2, miniBox()).Radius(rRow).Center().Shrink(0).Label(L(c).RecentContinue()).Tooltip(L(c).RecentContinue()).Role(ui.RoleButton)
-	bg := t.Accent
+func playButton() ui.Element {
+	b := ui.Box().Style(style.Width(miniBox()+2), style.Height(miniBox()), style.Radius(rRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Label(L().RecentContinue()).Tooltip(L().RecentContinue()).Role(ui.RoleButton)
+	bg := style.Palette.Accent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if b.Hovered() {
-		bg = t.AccentHover
+		bg = style.Palette.AccentHover
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover))
-	b.Children(func() { ui.Icon(c, iconPlay).FontSize(fsSmall).TextColor(t.AccentText) })
+	b.Children(func() { ui.Icon(iconPlay).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.AccentText)) })
 	return b
 }

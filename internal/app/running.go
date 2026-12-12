@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -15,17 +16,17 @@ const sidebarByStatus = "status"
 
 // sidebarGroupSwitch 是工作台列表上面的标题行：左边写「工作台」，右边是「只看运行中」的筛选开关，
 // 开着时列表换成所有项目里 agent 会话的平铺，标题改写「运行中」。
-func (a *app) sidebarGroupSwitch(c *ui.Context) {
+func (a *app) sidebarGroupSwitch() {
 	on := a.state.SidebarGroup == sidebarByStatus
-	title := L(c).RunningProjects()
+	title := L().RunningProjects()
 	if on {
-		title = L(c).RunningTitle()
+		title = L().RunningTitle()
 	}
-	a.moduleHeader(c, a.moduleLabel(c, workspacesBoardID, title), func() {
+	a.moduleHeader(a.moduleLabel(workspacesBoardID, title), func() {
 		if len(a.projects) == 0 && !on {
 			return
 		}
-		if toggleIconButton(c, "sidebar-group", iconFilter, L(c).RunningFilterTip(), on) {
+		if toggleIconButton("sidebar-group", iconFilter, L().RunningFilterTip(), on) {
 			a.state.SidebarGroup = ""
 			if !on {
 				a.state.SidebarGroup = sidebarByStatus
@@ -77,7 +78,7 @@ type runEntry struct {
 
 // runningList 画「运行中」：会话第一次出现时插到和它同状态的那一段末尾，之后状态变了只换状态图形、不挪位置，
 // 免得一列会话跟着状态来回跳；切进这个看法、重开窗口时才整列按状态重排。
-func (a *app) runningList(c *ui.Context) {
+func (a *app) runningList() {
 	entries := map[string]runEntry{}
 	var natural []string // 照「项目」看法里的先后：置顶草稿在最前
 	addWorkspace := func(w workspace, where string) {
@@ -87,16 +88,16 @@ func (a *app) runningList(c *ui.Context) {
 		}
 	}
 	if w := a.chatWorkspace(); w != nil && a.chatOnly(a.byProject[w.ProjectID]) {
-		addWorkspace(*w, L(c).ChatTitle())
+		addWorkspace(*w, L().ChatTitle())
 	}
 	for _, p := range a.projects {
 		ws := a.byProject[p.ID]
 		if a.chatOnly(ws) {
 			continue
 		}
-		projectName := a.projectTitle(L(c), p)
+		projectName := a.projectTitle(L(), p)
 		for _, w := range ws {
-			addWorkspace(w, workspaceWhere(L(c), projectName, ws, w))
+			addWorkspace(w, workspaceWhere(L(), projectName, ws, w))
 		}
 	}
 	rank := func(id string) int { return runRank(a.sessionStatus(entries[id].term)) }
@@ -116,18 +117,19 @@ func (a *app) runningList(c *ui.Context) {
 			a.runOrder = slices.Insert(a.runOrder, runInsertAt(a.runOrder, r, rank), id)
 		}
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(a.runOrder) == 0 {
 		// 连不上常驻进程时上面或错误条已经写了，不说没有会话
 		if !a.loaded || a.pollDown {
 			return
 		}
-		ui.Text(c, L(c).RunningEmpty()).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Padding(6, navPad)
+		ui.Text(L().RunningEmpty()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(6, navPad))
 		return
 	}
 	cur := a.selectedSession(a.workspace(a.selected))
 	for _, id := range a.runOrder {
 		e := entries[id]
-		a.navSession(c, e.w, e.term, id == cur, nil, nil, e.where, nil, false)
+		a.navSession(e.w, e.term, id == cur, nil, nil, e.where, nil, false)
 	}
 }
 

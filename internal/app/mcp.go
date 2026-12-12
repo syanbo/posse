@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -18,7 +19,7 @@ type mcpProbeView struct {
 	result skills.MCPProbeResult
 }
 
-func (a *app) mcpProbeButton(c *ui.Context, sv skills.MCPServer) {
+func (a *app) mcpProbeButton(sv skills.MCPServer) {
 	if a.remoteHost() || sv.Agents[skills.Antigravity].State != skills.On {
 		return
 	}
@@ -31,14 +32,15 @@ func (a *app) mcpProbeButton(c *ui.Context, sv skills.MCPServer) {
 	if def.File == "" {
 		return
 	}
-	m := L(c)
+	m := L()
 	p := a.skills.mcpProbe
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		button := textButton(c, m.McpAntigravityProbe()).Tooltip(m.McpAntigravityProbeTip())
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		button := textButton(m.McpAntigravityProbe()).Tooltip(m.McpAntigravityProbeTip())
 		if p != nil && p.result == "" {
 			button.Disabled(true)
 		}
-		if pressable(button).Clicked() {
+		// TODO(mygo 1.0): this handler changes p, a.skills.mcpProbe, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		pressable(button).OnClick(func() {
 			p = &mcpProbeView{name: sv.Name}
 			a.skills.mcpProbe = p
 			o := skills.MCPOptions{Home: homeDir}
@@ -46,7 +48,7 @@ func (a *app) mcpProbeButton(c *ui.Context, sv skills.MCPServer) {
 				result := skills.ProbeAntigravityMCP(a.windowContext(), o, sv.Name, def)
 				a.update(func() { p.result = result })
 			}()
-		}
+		})
 		if p == nil || p.name != sv.Name {
 			return
 		}
@@ -65,7 +67,7 @@ func (a *app) mcpProbeButton(c *ui.Context, sv skills.MCPServer) {
 		default:
 			note = m.McpAntigravityProbeFailed()
 		}
-		ui.Text(c, note).FontSize(fsSmall).TextColor(c.Theme().TextMuted).Shrink(1)
+		ui.Text(note).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Shrink(1))
 	})
 }
 
@@ -128,6 +130,7 @@ func mcpTransportLabel(m locales.Messages, t string) string {
 	return m.McpTransportStdio()
 }
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type mcpBrowseView struct {
 	issues                   bool
 	listScroll, detailScroll ui.ScrollState
@@ -164,33 +167,36 @@ func (s *skillsView) mcpHeading(m locales.Messages) string {
 	return s.mcpSel
 }
 
-func (a *app) mcpSidebarList(c *ui.Context) {
+func (a *app) mcpSidebarList() {
 	s := &a.skills
-	m := L(c)
-	a.mcpTotals(c)
+	m := L()
+	a.mcpTotals()
 	list := s.shownMCP()
 	cur := s.currentMCPIndex(list)
-	nav := ui.Scroll(c.Key("mcp-services")).Grow(1).MinHeight(0).TrackScroll(&s.mcpBrowse.listScroll).
+	nav := ui.ScrollView().Key("mcp-services").Style(style.Grow(1), style.MinHeight(0)).TrackScroll(&s.mcpBrowse.listScroll).
 		Focusable().FocusRing(false).Label(m.McpListLabel())
 	nav.Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(list) == 0 {
 			note := m.McpNoMatch()
 			if !s.loaded {
 				note = m.CommonScanning()
 			}
-			ui.Column(c).Padding(4, iconBarPad(), cardPad, trafficLightX).Children(func() { usageNote(c, note) })
+			ui.Column().Style(style.Padding(4, iconBarPad(), cardPad, trafficLightX)).Children(func() { usageNote(note) })
 			return
 		}
-		ui.Column(c).Padding(4, navEnd, cardPad, trafficLightX-navPad).Gap(2).Children(func() {
+		ui.Column().Style(style.Padding(4, navEnd, cardPad, trafficLightX-navPad), style.Gap(2)).Children(func() {
 			for i, sv := range list {
-				row := a.mcpRow(c, sv, cur == i)
+				row := a.mcpRow(sv, cur == i)
 				if s.reveal && cur == i {
+					// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 					row.ScrollIntoView()
 					s.reveal = false
 				}
 			}
 		})
 	})
+	// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
 	switch {
 	case nav.Shortcut(0, ui.KeyDown) && cur+1 < len(list):
 		cur++
@@ -203,34 +209,40 @@ func (a *app) mcpSidebarList(c *ui.Context) {
 	s.reveal = true
 }
 
-func (a *app) mcpBody(c *ui.Context) {
+func (a *app) mcpBody() {
+	c := ui.Current()
 	s := &a.skills
 	b := &s.mcpBrowse
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.issues {
-		ui.Scroll(c.Key("mcp-health")).Grow(1).MinHeight(0).Background(colors(c.Theme()).card).Children(func() {
-			a.mcpIssues(c)
+		// TODO(mygo 1.0): .Background(colors(c.Theme()).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.ScrollView().Key("mcp-health").Style(style.Grow(1), style.MinHeight(0), style.Background(colors(c.Theme()).card)).Children(func() {
+			a.mcpIssues()
 		})
 		return
 	}
 	if b.scrollName != s.mcpSel {
+		// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 		b.scrollName, b.detailScroll = s.mcpSel, ui.ScrollState{}
 	}
-	ui.Scroll(c.Key("mcp-detail:" + s.mcpSel)).Grow(1).MinHeight(0).TrackScroll(&b.detailScroll).
-		Background(colors(c.Theme()).card).Children(func() {
-		if i := slices.IndexFunc(s.mcp.Servers, func(sv skills.MCPServer) bool { return sv.Name == s.mcpSel }); i >= 0 {
-			a.mcpDetail(c, s.mcp.Servers[i])
-		} else if !s.loaded {
-			usageNote(c, L(c).CommonScanning())
-		} else {
-			usageNote(c, L(c).McpNoMatch())
-		}
-	})
+	// TODO(mygo 1.0): .Background(colors(c.Theme()).card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.ScrollView().Key("mcp-detail:"+s.mcpSel).Style(style.Grow(1), style.MinHeight(0), style.Background(colors(c.Theme()).card)).TrackScroll(&b.detailScroll).
+		Children(func() {
+			if i := slices.IndexFunc(s.mcp.Servers, func(sv skills.MCPServer) bool { return sv.Name == s.mcpSel }); i >= 0 {
+				a.mcpDetail(s.mcp.Servers[i])
+			} else if !s.loaded {
+				usageNote(L().CommonScanning())
+			} else {
+				usageNote(L().McpNoMatch())
+			}
+		})
 }
 
 // mcpTotals 是列表顶上的总计：服务数、各家用得上的数，和体检发现的问题（点开看）。
-func (a *app) mcpTotals(c *ui.Context) {
+func (a *app) mcpTotals() {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	s := &a.skills
 	if !s.loaded {
 		return
@@ -243,128 +255,141 @@ func (a *app) mcpTotals(c *ui.Context) {
 			}
 		}
 	}
-	ui.Column(c).Padding(0, iconBarPad(), 8, trafficLightX).Gap(4).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, m.McpCount(len(s.mcp.Servers))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Grow(1)
+	ui.Column().Style(style.Padding(0, iconBarPad(), 8, trafficLightX), style.Gap(4)).Children(func() {
+		ui.Row().Style(style.Align(style.Center)).Children(func() {
+			ui.Text(m.McpCount(len(s.mcp.Servers))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Grow(1))
 			if s.mcpStats != nil {
-				segmentedTight(c, &s.byUse, m.SkillsSortLabel(), m.SkillsSortName(), m.SkillsSortUsage())
+				segmentedTight(&s.byUse, m.SkillsSortLabel(), m.SkillsSortName(), m.SkillsSortUsage())
 			}
 		})
-		ui.Row(c).Gap(12).Wrap().Children(func() {
+		ui.Row().Style(style.Gap(12), style.Wrap(true)).Children(func() {
 			for _, ag := range skills.Agents {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					agentIcon(c, ag.String(), smallIcon())
-					ui.Text(c, fmt.Sprint(byAgent[ag])).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					agentIcon(ag.String(), smallIcon())
+					ui.Text(fmt.Sprint(byAgent[ag])).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 				}).Tooltip(m.McpAgentCountTip(agentTitle(ag.String())))
 			}
 		})
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if k := len(s.mcp.Issues); k > 0 {
-		row := ui.Row(c.Key("mcp-issues")).Margin(0, navEnd, 4, trafficLightX-navPad).Padding(8, navPad).Gap(8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.McpIssuesLabel())
-		selectedBg(c, row, s.mcpBrowse.issues)
+		row := ui.Row().Key("mcp-issues").Style(style.Margin(0, navEnd, 4, trafficLightX-navPad), style.Padding(8, navPad), style.Gap(8), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton).Label(m.McpIssuesLabel())
+		selectedBg(row, s.mcpBrowse.issues)
 		row.Children(func() {
-			ui.Icon(c, iconInfo).FontSize(iconSize).TextColor(colors(t).honey).Shrink(0)
-			ui.Text(c, m.SkillsIssuesFound(k)).FontSize(fsBody).FontFeatures("tnum").Grow(1)
-			ui.Icon(c, iconForward).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+			// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(iconInfo).Style(style.FontSize(iconSize), style.TextColor(colors(t).honey), style.NoShrink(true))
+			ui.Text(m.SkillsIssuesFound(k)).Style(style.FontSize(fsBody), style.FontFeatures("tnum"), style.Grow(1))
+			ui.Icon(iconForward).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		})
-		if row.Clicked() {
+		// TODO(mygo 1.0): this handler changes s.mcpBrowse.issues, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		row.OnClick(func() {
 			s.mcpBrowse.issues = !s.mcpBrowse.issues
-		}
+		})
 	}
-	hline(c).Margin(0, iconBarPad(), 0, trafficLightX)
+	hline().Style(style.Margin(0, iconBarPad(), 0, trafficLightX))
 }
 
 // 服务行只放名称和连接信息，各家的详细状态在主区列出。
-func (a *app) mcpRow(c *ui.Context, sv skills.MCPServer, selected bool) ui.Element {
-	t := c.Theme()
-	row := ui.Column(c.Key("mcp:"+sv.Name)).Padding(8, navPad).Gap(2).Radius(rControl).Role(ui.RoleButton).Label(sv.Name)
-	selectedBg(c, row, selected)
+func (a *app) mcpRow(sv skills.MCPServer, selected bool) ui.Element {
+	row := ui.Column().Key("mcp:"+sv.Name).Style(style.Padding(8, navPad), style.Gap(2), style.Radius(rControl)).Role(ui.RoleButton).Label(sv.Name)
+	selectedBg(row, selected)
 	row.Children(func() {
-		ui.Text(c, sv.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine()
+		ui.Text(sv.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 		if len(sv.Defs) > 0 {
 			launch := mcpLaunch(sv.Defs[0])
-			ui.Text(c, launch).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Tooltip(launch)
+			ui.Text(launch).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true)).Tooltip(launch)
 		}
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.skills.selectMCP(sv.Name)
-	}
+	})
 	return row
 }
 
-func (a *app) mcpDetail(c *ui.Context, sv skills.MCPServer) {
+func (a *app) mcpDetail(sv skills.MCPServer) {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	s := &a.skills
 	issues := mcpIssuesOf(s.mcp.Issues, sv.Name)
-	ui.Column(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
+	ui.Column().Style(style.Padding(cardPad), style.Gap(4), style.NoShrink(true)).Children(func() {
 		transport := m.McpTransportStdio()
 		if len(sv.Defs) > 0 {
 			transport = mcpTransportLabel(m, sv.Defs[0].Transport)
 		}
 		var count func()
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(issues) > 0 {
 			count = func() {
-				ui.Text(c, m.McpIssueCount(len(issues))).FontSize(fsSmall).TextColor(colors(t).honey)
+				// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.McpIssueCount(len(issues))).Style(style.FontSize(fsSmall), style.TextColor(colors(t).honey))
 			}
 		}
-		metaRow(c, meta(c, transport), meta(c, m.McpConfigCount(len(sv.Defs))), count)
+		metaRow(meta(transport), meta(m.McpConfigCount(len(sv.Defs))), count)
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, issue := range issues {
-			ui.Text(c, mcpIssueText(m, issue)).FontSize(fsSmall).TextColor(colors(t).honey).LineHeight(1.45)
+			// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(mcpIssueText(m, issue)).Style(style.FontSize(fsSmall), style.TextColor(colors(t).honey), style.LineHeight(1.45))
 		}
 	})
 	if s.mcpStats != nil {
-		hline(c)
-		skillUseCard(c, s.mcpStats[sv.Name])
+		hline()
+		skillUseCard(s.mcpStats[sv.Name])
 	}
-	hline(c)
-	ui.Column(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
-		cardTitle(c, m.SkillsAgentStatus())
+	hline()
+	ui.Column().Style(style.Padding(cardPad), style.Gap(4), style.NoShrink(true)).Children(func() {
+		cardTitle(m.SkillsAgentStatus())
 		for _, ag := range skills.Agents {
-			mcpAgentRow(c, sv, ag)
+			mcpAgentRow(sv, ag)
 		}
-		a.mcpProbeButton(c, sv)
+		a.mcpProbeButton(sv)
 	})
-	hline(c)
-	ui.Column(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
-		cardTitle(c, m.McpConfigTitle())
-		ui.Text(c, m.McpConfigNote()).FontSize(fsSmall).TextColor(colors(t).faint)
+	hline()
+	ui.Column().Style(style.Padding(cardPad), style.Gap(4), style.NoShrink(true)).Children(func() {
+		cardTitle(m.McpConfigTitle())
+		// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(m.McpConfigNote()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
 		for i, d := range sv.Defs {
 			if i > 0 {
-				hline(c)
+				hline()
 			}
-			mcpDefRow(c, d)
+			mcpDefRow(d)
 		}
 	})
 }
 
 // mcpAgentRow 是一家的状态：用不用，从哪个文件读到它。
-func mcpAgentRow(c *ui.Context, sv skills.MCPServer, ag skills.Agent) {
+func mcpAgentRow(sv skills.MCPServer, ag skills.Agent) {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	st := sv.Agents[ag]
-	ui.Row(c.Key("mcp-agent-"+ag.String())).Padding(8, 0).Gap(12).AlignItems(ui.Start).Children(func() {
-		e := agentIcon(c, ag.String(), iconSize)
+	ui.Row().Key("mcp-agent-"+ag.String()).Style(style.Padding(8, 0), style.Gap(12), style.Align(style.Start)).Children(func() {
+		e := agentIcon(ag.String(), iconSize)
 		if st.State != skills.On {
-			e.Opacity(0.55)
+			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+			e.Style(ui.LiveOpacity(0.55))
 		}
-		ui.Column(c).Gap(2).Grow(1).Shrink(1).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, agentTitle(ag.String())).FontSize(fsBody).FontWeight(fwMedium)
-				color := t.TextMuted
+		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(agentTitle(ag.String())).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
+				color := style.Palette.TextMuted
 				if st.State == skills.On {
 					color = colors(t).sage
 				}
-				ui.Text(c, skillStateText(m, st.State)).FontSize(fsSmall).TextColor(color)
+				ui.Text(skillStateText(m, st.State)).Style(style.FontSize(fsSmall), style.TextColor(color))
 				if st.Inferred && st.State != skills.Unseen {
-					ui.Text(c, m.SkillsInferred()).FontSize(fsSmall).TextColor(colors(t).faint).Tooltip(mcpInferredTip(m, ag))
+					// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(m.SkillsInferred()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint)).Tooltip(mcpInferredTip(m, ag))
 				}
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if why := skillWhy(m, st); why != "" {
-				ui.Text(c, why).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+				ui.Text(why).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			}
 			if st.Via != "" {
-				ui.Text(c, shortPath(st.Via)).FontSize(fsSmall).Font(monoFont).TextColor(colors(t).faint).MaxLines(2)
+				// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(shortPath(st.Via)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(colors(t).faint), style.MaxLines(2))
 			}
 		})
 	})
@@ -378,26 +403,30 @@ func mcpInferredTip(m locales.Messages, ag skills.Agent) string {
 }
 
 // mcpDefRow 是一份配置：哪家、哪个文件，怎么启动，带了哪些环境变量和请求头。
-func mcpDefRow(c *ui.Context, d skills.MCPDef) {
+func mcpDefRow(d skills.MCPDef) {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
-	ui.Column(c).Padding(12, 0).Gap(8).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			agentIcon(c, d.Agent.String(), smallIcon())
-			ui.Text(c, shortPath(d.File)).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1).Tooltip(d.File)
+	m := L()
+	ui.Column().Style(style.Padding(12, 0), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			agentIcon(d.Agent.String(), smallIcon())
+			ui.Text(shortPath(d.File)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Shrink(1)).Tooltip(d.File)
 			if d.Plugin {
-				ui.Text(c, m.McpFromPlugin()).FontSize(fsSmall).TextColor(colors(t).faint).Shrink(0)
+				// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.McpFromPlugin()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint), style.NoShrink(true))
 			}
 			if d.Disabled {
-				ui.Text(c, m.SkillsStateOff()).FontSize(fsSmall).TextColor(colors(t).faint).Shrink(0)
+				// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.SkillsStateOff()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint), style.NoShrink(true))
 			}
 		})
-		ui.Text(c, mcpLaunch(d)).FontSize(fsSmall).Font(monoFont).Padding(8, 12).Radius(rCard).Background(colors(t).code).Selectable()
+		// TODO(mygo 1.0): .Background(colors(t).code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(mcpLaunch(d)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.Padding(8, 12), style.Radius(rCard), style.Background(colors(t).code)).Selectable()
 		if len(d.EnvKeys) > 0 {
-			ui.Text(c, m.McpEnvKeys(strings.Join(d.EnvKeys, m.SkillsListSeparator()))).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.6)
+			ui.Text(m.McpEnvKeys(strings.Join(d.EnvKeys, m.SkillsListSeparator()))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.6))
 		}
 		if len(d.HeaderKeys) > 0 {
-			ui.Text(c, m.McpHeaderKeys(strings.Join(d.HeaderKeys, m.SkillsListSeparator()))).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.6)
+			ui.Text(m.McpHeaderKeys(strings.Join(d.HeaderKeys, m.SkillsListSeparator()))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.6))
 		}
 	})
 }
@@ -423,27 +452,28 @@ func mcpIssueText(m locales.Messages, is skills.MCPIssue) string {
 }
 
 // mcpIssues 是体检的结果，每条点一下跳到那个服务。
-func (a *app) mcpIssues(c *ui.Context) {
-	t := c.Theme()
-	m := L(c)
+func (a *app) mcpIssues() {
+	m := L()
 	s := &a.skills
-	ui.Column(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
-		ui.Text(c, m.McpIssuesNote()).FontSize(fsSmall).TextColor(t.TextMuted)
-		ui.Column(c).Gap(2).Children(func() {
+	ui.Column().Style(style.Padding(cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
+		ui.Text(m.McpIssuesNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+		ui.Column().Style(style.Gap(2)).Children(func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for i, is := range s.mcp.Issues {
-				row := ui.Column(c.Key(fmt.Sprint("mcp-issue-", i))).Padding(8, 12).Gap(2).Radius(rControl).Role(ui.RoleButton).Label(is.Name)
-				selectedBg(c, row, false)
+				row := ui.Column().Key(fmt.Sprint("mcp-issue-", i)).Style(style.Padding(8, 12), style.Gap(2), style.Radius(rControl)).Role(ui.RoleButton).Label(is.Name)
+				selectedBg(row, false)
 				row.Children(func() {
-					ui.Text(c, is.Name).FontSize(fsBody).FontWeight(fwMedium)
-					ui.Text(c, mcpIssueText(m, is)).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+					ui.Text(is.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
+					ui.Text(mcpIssueText(m, is)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 				})
-				if row.Clicked() {
+				// TODO(mygo 1.0): this handler changes s.mcpQuery, s.mcpAgent, s.reveal, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				row.OnClick(func() {
 					if !slices.ContainsFunc(s.shownMCP(), func(sv skills.MCPServer) bool { return sv.Name == is.Name }) {
 						s.mcpQuery, s.mcpAgent = "", 0
 					}
 					s.selectMCP(is.Name)
 					s.reveal = true
-				}
+				})
 			}
 		})
 	})

@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/plugin"
@@ -14,6 +15,7 @@ const (
 	themePickerHostSettings = 2
 )
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // themePickerState 是快捷颜色主题实时预览面板的状态（参考 Mayoi themepicker）：
 // 预览期间所有临时值隔离在 preview* 字段中，绝不修改 owner.state，防止跨窗或自动保存误落盘；
 // Enter 确认时再一次性拷入 owner.state 并写盘，Esc / 点遮罩 / 关设置窗则直接丢弃预览。
@@ -78,7 +80,7 @@ func themeFamilyDesc(m locales.Messages, zh bool, f themeFamilyOption) string {
 }
 
 // familyPreviewColors 直接从 ResolvedTheme 读取色板卡与快捷面板所需色值，零额外主题对象分配。
-func familyPreviewColors(f themeFamilyOption, wantDark bool) (bg, fg, accent ui.Color, dots []ui.Color) {
+func familyPreviewColors(f themeFamilyOption, wantDark bool) (bg, fg, accent style.Color, dots []style.Color) {
 	var res plugin.ResolvedTheme
 	switch {
 	case (wantDark || f.AlwaysDark) && f.Dark != nil:
@@ -90,7 +92,7 @@ func familyPreviewColors(f themeFamilyOption, wantDark bool) (bg, fg, accent ui.
 	default:
 		res = plugin.DefaultResolvedTheme(wantDark)
 	}
-	dots = make([]ui.Color, len(res.Palette.Data))
+	dots = make([]style.Color, len(res.Palette.Data))
 	for i, dc := range res.Palette.Data {
 		dots[i] = pluginColor(dc)
 	}
@@ -210,18 +212,22 @@ func (a *app) previewThemeOption(fam themeFamilyOption) {
 	owner.applyActiveThemes()
 }
 
-func (a *app) themePickerDialog(c *ui.Context, host int) {
+func (a *app) themePickerDialog(host int) {
+	c := ui.Current()
 	owner := a.windowOwner()
 	tp := &owner.themePick
 	if !tp.open || tp.host != host {
 		return
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
-	zh := isChineseLocale(c)
+	t, p, m := c.Theme(), colors(c.Theme()), L()
+	zh := isChineseLocale()
 
 	open := true
-	ui.Modal(c, &open, func() {
-		col := ui.Column(c).Width(sz(480)).Gap(8)
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
+		col := ui.Column().Style(style.Width(sz(480)), style.Gap(8))
+		// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
 		px, py, over := col.PointerPosition()
 		pointerMoved := over && tp.hasPointer && (px != tp.lastPointerX || py != tp.lastPointerY)
 		if over {
@@ -229,28 +235,37 @@ func (a *app) themePickerDialog(c *ui.Context, host int) {
 		}
 		col.Children(func() {
 			// 标题与外观快速切换胶囊（跟随系统 / 浅色 / 深色）
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, m.ThemePickerTitle()).FontSize(fsTitle).FontWeight(fwBold).TextColor(t.Text).SingleLine()
-				ui.Spacer(c)
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(m.ThemePickerTitle()).Style(style.FontSize(fsTitle), style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Text), style.SingleLine(true))
+				ui.Spacer()
 				selMode := max(0, indexOfString(themeSources, tp.previewTheme))
 				modes := [3]string{m.SettingsThemeSystem(), m.SettingsThemeLight(), m.SettingsThemeDark()}
-				ui.Row(c.Key("tp-modes")).Padding(2).Gap(2).Radius(rControl).Background(p.fill).AlignItems(ui.Center).Children(func() {
+				// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Row().Key("tp-modes").Style(style.Padding(2), style.Gap(2), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for i, lbl := range modes {
 						active := i == selMode
-						b := ui.ButtonBase(c.Key("tp-mode:"+themeSources[i])).Padding(2, 8).Radius(rRow).Label(lbl)
+						b := ui.ButtonBase().Key("tp-mode:"+themeSources[i]).Style(style.Padding(2, 8), style.Radius(rRow)).Label(lbl)
+						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 						if active {
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 							b.Background(p.card)
 						} else if b.Hovered() {
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 							b.Background(p.wash)
 						}
 						b.Children(func() {
-							txt := ui.Text(c, lbl).FontSize(fsSmall).SingleLine()
+							txt := ui.Text(lbl).Style(style.FontSize(fsSmall), style.SingleLine(true))
 							if active {
-								txt.FontWeight(fwMedium).TextColor(t.Text)
+								// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+								// TODO(mygo 1.0): .FontWeight is an attribute now: put s.FontWeight(…) in the element's Style, given a signal or a function of the state
+								txt.FontWeight(fwMedium).TextColor(style.Palette.Text)
 							} else {
-								txt.TextColor(t.TextMuted)
+								// TODO(mygo 1.0): .TextColor is an attribute now: put s.TextColor(…) in the element's Style, given a signal or a function of the state
+								txt.TextColor(style.Palette.TextMuted)
 							}
 						})
+						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 						if b.Clicked() && !active {
 							tp.previewTheme = themeSources[i]
 							owner.applyActiveThemes()
@@ -259,7 +274,7 @@ func (a *app) themePickerDialog(c *ui.Context, host int) {
 				})
 			})
 
-			in, cleared := clearableField(c, &tp.query, m.ThemePickerPlaceholder())
+			in, cleared := clearableField(&tp.query, m.ThemePickerPlaceholder())
 			in.AutoFocus()
 
 			queryChanged := in.Changed() || cleared || tp.query != tp.lastQuery
@@ -296,14 +311,16 @@ func (a *app) themePickerDialog(c *ui.Context, host int) {
 			submitted := in.Submitted()
 
 			listH := sz(340)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(items) == 0 {
-				ui.Row(c).Height(listH).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					ui.Text(c, m.ThemePickerEmpty()).FontSize(fsBody).TextColor(t.TextMuted)
+				ui.Row().Style(style.Height(listH), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Text(m.ThemePickerEmpty()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 				})
 			} else {
 				rowH := sz(46)
 				tp.list.Key = func(i int) any { return items[i].ID }
-				list := ui.List(c.Key("theme-picker-list"), &tp.list, len(items), func(i int) {
+				// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+				list := ui.List(&tp.list, len(items), func(i int) {
 					fam := items[i]
 					selected := i == tp.sel
 					isOrig := owner.isThemeFamilySelectedState(fam, owner.state.ThemeLight, owner.state.ThemeDark, owner.state.ThemeSplit)
@@ -315,64 +332,72 @@ func (a *app) themePickerDialog(c *ui.Context, host int) {
 					}
 					borderCol := p.line
 
-					row := ui.Row(c.Key("tp-row:"+fam.ID)).Height(rowH).Padding(0, 8).Gap(12).
-						Radius(rRow).AlignItems(ui.Center).Role(ui.RoleOption).Checked(selected).Label(themeFamilyLabel(m, zh, fam))
+					row := ui.Row().Key("tp-row:"+fam.ID).Style(style.Height(rowH), style.Padding(0, 8), style.Gap(12), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleOption).Checked(selected).Label(themeFamilyLabel(m, zh, fam))
+					// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 					if selected {
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 						row.Background(p.tint)
 					} else if row.Hovered() {
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 						row.Background(p.wash)
 					}
 					// 仅当指针真实位移时才让悬停接管选中项，避免方向键滚动列表时静止光标把高亮拉回去。
+					// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 					if pointerMoved && row.Hovered() {
 						tp.sel = i
 						owner.previewThemeOption(fam)
 					}
 					row.Children(func() {
-						dot := ui.Box(c).Width(sz(38)).Height(sz(24)).Radius(rRow).Shrink(0)
+						dot := ui.Box().Style(style.Width(sz(38)), style.Height(sz(24)), style.Radius(rRow), style.NoShrink(true))
 						dot.Draw(func(painter *ui.Painter, r ui.Rect) {
 							paintThemePickerDot(painter, r, bgCol, accCol, c1, c2, borderCol)
 						})
-						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, themeFamilyLabel(m, zh, fam)).FontSize(fsBody).TextColor(t.Text).SingleLine().Shrink(1)
+						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+								ui.Text(themeFamilyLabel(m, zh, fam)).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Shrink(1))
 								if isOrig {
-									ui.Box(c).Padding(0, 6).Radius(rSmall).Background(p.fill).Shrink(0).Children(func() {
-										ui.Text(c, m.ThemePickerCurrentTag()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+									// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+									ui.Box().Style(style.Padding(0, 6), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
+										ui.Text(m.ThemePickerCurrentTag()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 									})
 								}
 							})
 							if desc := themeFamilyDesc(m, zh, fam); desc != "" {
-								ui.Text(c, desc).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+								ui.Text(desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 							}
 						})
 						if fam.AlwaysDark {
-							ui.Box(c).Padding(2, 6).Radius(rSmall).Background(p.fill).Shrink(0).Children(func() {
-								ui.Text(c, m.SettingsThemeAlwaysDarkBadge()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+							// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
+								ui.Text(m.SettingsThemeAlwaysDarkBadge()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 							})
 						} else if !fam.Builtin {
-							ui.Box(c).Padding(2, 6).Radius(rSmall).Background(p.fill).Shrink(0).Children(func() {
-								ui.Text(c, m.ThemePickerPluginTag()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+							// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
+								ui.Text(m.ThemePickerPluginTag()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 							})
 						}
 					})
-					if row.Clicked() {
+					// TODO(mygo 1.0): this handler changes tp.sel, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					row.OnClick(func() {
 						tp.sel = i
 						owner.previewThemeOption(fam)
 						owner.commitThemePicker()
-					}
-				}).Height(listH)
-				fadeEdges(list, &tp.list, t.Background)
+					})
+				}).Key("theme-picker-list").
+					Style(style.Height(listH))
+				fadeEdges(list, &tp.list, style.Palette.Background)
 				if tp.moved {
-					tp.list.ScrollTo(tp.sel, ui.Center)
+					tp.list.ScrollTo(tp.sel, style.Center)
 					tp.moved = false
 				}
 			}
 
-			hline(c)
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, m.ThemePickerHintPreview()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-				ui.Text(c, m.ThemePickerHintApply()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-				ui.Text(c, m.ThemePickerHintCancel()).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+			hline()
+			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+				ui.Text(m.ThemePickerHintPreview()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				ui.Text(m.ThemePickerHintApply()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				ui.Text(m.ThemePickerHintCancel()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			})
 
 			if submitted {

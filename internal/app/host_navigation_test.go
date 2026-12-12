@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/remote"
@@ -96,8 +97,8 @@ func TestHostNavigationClicks(t *testing.T) {
 	a.selected, a.state.LastWorkspace = "local-w", "local-w"
 	a.workspaces = []workspace{{ID: "local-w", Path: "/local/project"}}
 	v.activate("remote")
-	tt := newTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() { v.active.Load().navigation(c) })
+	tt := newTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { v.active.Load().navigation() })
 	}, 900, 560)
 	settle(tt)
 	if _, ok := tt.Find("手机（本机）"); ok {
@@ -262,8 +263,8 @@ func TestHostNavigationNewMenu(t *testing.T) {
 			a.selectRemoteHost(h)
 			awaitHostUpdate(t, b)
 			b.openBoard(skillsBoardID)
-			tt := newTester(func(c *ui.Context) {
-				ui.Row(c).Fill().Children(func() { v.active.Load().navigation(c) })
+			tt := newTester(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { v.active.Load().navigation() })
 			}, 900, 560)
 			settle(tt)
 			if err := tt.Click("新建"); err != nil {
@@ -309,8 +310,8 @@ func TestHostNavigationChatContextMenu(t *testing.T) {
 	b.indexWorkspaces()
 
 	// 1. 只读查看模式且远端尚未建过草稿工作区：侧栏顶部不渲染空的草稿入口
-	ttViewer := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { b.sidebar(c) })
+	ttViewer := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { b.sidebar() })
 	}, 320, 560)
 	settle(ttViewer)
 	if _, ok := ttViewer.Find("草稿"); ok {

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/history"
@@ -27,8 +28,8 @@ func TestSkillCatalogSummaryAndSidebarSwitch(t *testing.T) {
 	}
 	s.stats = map[string]*history.SkillStat{"alpha": {Count: 5, Last: time.Now()}}
 	width := int(sidebarMin())
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.skillsSidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.skillsSidebar() })
 	}, width, 640)
 	settle(tt)
 	if s.sel != s.cat.Skills[0].Dir || s.reader.root != s.sel {
@@ -129,8 +130,8 @@ func TestSkillGroupCollapseAndKeyboard(t *testing.T) {
 		mk("spreadsheets", skills.ScopePlugin, false),
 	}
 	s.updates = &skills.Updates{Latest: map[string]string{"posse-rename": "v2"}}
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.skillsSidebar(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.skillsSidebar() })
 	}, int(sidebarDefault()), 640)
 	settle(tt)
 	click := func(label string) {

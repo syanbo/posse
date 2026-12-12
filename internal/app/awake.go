@@ -5,6 +5,7 @@ import (
 
 	"posse/locales"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -60,51 +61,55 @@ func (a *app) targetPlatform() string {
 
 // awakeButton 在主区域状态栏最右边：咖啡杯图标加档位，托着不让睡时图标是强调色。点开选档位。
 // Linux 等非 macOS 远端不支持 caffeinate 防休眠，直接隐藏。
-func (a *app) awakeButton(c *ui.Context) {
+func (a *app) awakeButton() {
+	c := ui.Current()
 	if p := a.targetPlatform(); p != "" && p != "darwin" {
 		return
 	}
 	t := c.Theme()
 	st := a.daemon.Awake
-	short := L(c).AwakeUnavailable()
+	short := L().AwakeUnavailable()
 	if st != nil {
 		for _, m := range awakeModes {
 			if m.mode == st.Mode {
-				short = m.short(L(c))
+				short = m.short(L())
 			}
 		}
 	}
-	tip := awakeTip(L(c), st)
-	b := ui.Row(c.Key("awake")).Height(sz(24)).Padding(0, chipPad).Gap(6).Radius(rRow).AlignItems(ui.Center).
-		Role(ui.RoleButton).Label(L(c).AwakeStatus(short)).Tooltip(tip)
-	bg := ui.Transparent
+	tip := awakeTip(L(), st)
+	b := ui.Row().Key("awake").Style(s.Height(sz(24)), s.Padding(0, chipPad), s.Gap(6), s.Radius(rRow), s.Align(s.Center)).
+		Role(ui.RoleButton).Label(L().AwakeStatus(short)).Tooltip(tip)
+	bg := s.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if b.Hovered() && st != nil {
 		bg = colors(t).wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover))
-	iconColor, textColor := t.TextMuted, t.TextMuted
+	iconColor, textColor := s.Palette.TextMuted, s.Palette.TextMuted
 	if st != nil && st.Active {
-		iconColor = t.Accent
+		iconColor = s.Palette.Accent
 	}
 	if st == nil {
 		iconColor, textColor = colors(t).faint, colors(t).faint
 	}
 	b.Children(func() {
-		ui.Icon(c, iconCoffee).FontSize(fsBody).TextColor(iconColor).Shrink(0)
-		ui.Text(c, short).FontSize(fsSmall).TextColor(textColor)
+		ui.Icon(iconCoffee).Style(s.FontSize(fsBody), s.TextColor(iconColor), s.NoShrink(true))
+		ui.Text(short).Style(s.FontSize(fsSmall), s.TextColor(textColor))
 	})
 	if st == nil || !a.request().canWrite() {
 		return
 	}
-	menuButton(c, b, func(m *popMenu) {
+	menuButton(b, func(m *popMenu) {
 		for _, o := range awakeModes {
-			if m.Item(o.item(L(c))).Checked(o.mode == st.Mode).Chosen() {
+			if m.Item(o.item(L())).Checked(o.mode == st.Mode).Chosen() {
 				a.setAwake(o.mode)
 			}
 		}
 		if !a.remoteHost() && a.windowOwner().ssIsDarwin() {
 			m.Separator()
-			if m.Item(L(c).ScreenSaverStart()).Icon(iconLock).Keys(a.windowOwner().keyText("screenSaver")).Chosen() {
+			if m.Item(L().ScreenSaverStart()).Icon(iconLock).Keys(a.windowOwner().keyText("screenSaver")).Chosen() {
 				a.windowOwner().startScreenSaver()
 			}
 		}

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 
 	"posse/locales"
 )
@@ -105,9 +105,9 @@ func (a *app) projectOf(w *workspace) *project {
 }
 
 // block 是详情里的一张卡片：标题加内容。
-func (a *app) block(c *ui.Context, label string, fn func()) {
-	card(c).Padding(cardPad).Gap(8).Children(func() {
-		cardTitle(c, label)
+func (a *app) block(label string, fn func()) {
+	card().Style(s.Padding(cardPad), s.Gap(8)).Children(func() {
+		cardTitle(label)
 		fn()
 	})
 }

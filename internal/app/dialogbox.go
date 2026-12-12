@@ -1,9 +1,12 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// dialogBox 让 Modal 对话框照 WebStorm 可以拖标题移动、拖四边和四角拉伸。
+	// 对话框有两种排版（如只有文件列表、右边带 diff），各记一份尺寸；同一次运行里再打开沿用，位置每次打开回到居中。
+)
 
-// dialogBox 让 Modal 对话框照 WebStorm 可以拖标题移动、拖四边和四角拉伸。
-// 对话框有两种排版（如只有文件列表、右边带 diff），各记一份尺寸；同一次运行里再打开沿用，位置每次打开回到居中。
 type dialogBox struct {
 	mode   int
 	dx, dy float32    // 相对居中的偏移
@@ -27,29 +30,30 @@ func (b *dialogBox) reset() { b.dx, b.dy, b.ax, b.ay = 0, 0, 0, 0 }
 func (b *dialogBox) sized() bool { return b.w[b.mode] > 0 }
 
 // title 是对话框的标题行，按住拖动整个对话框。
-func (b *dialogBox) title(c *ui.Context, text string) { b.titleBarTooltip(c, text, "", nil) }
+func (b *dialogBox) title(text string) { b.titleBarTooltip(text, "", nil) }
 
 // titleTooltip 同 title，并给标题文字加上悬停提示（长路径折叠时显示完整路径）。
-func (b *dialogBox) titleTooltip(c *ui.Context, text, tip string) {
-	b.titleBarTooltip(c, text, tip, nil)
+func (b *dialogBox) titleTooltip(text, tip string) {
+	b.titleBarTooltip(text, tip, nil)
 }
 
 // titleBar 同 title，标题右边可以再放关闭这类按钮。
-func (b *dialogBox) titleBar(c *ui.Context, text string, trailing func()) {
-	b.titleBarTooltip(c, text, "", trailing)
+func (b *dialogBox) titleBar(text string, trailing func()) {
+	b.titleBarTooltip(text, "", trailing)
 }
 
-func (b *dialogBox) titleBarTooltip(c *ui.Context, text, tip string, trailing func()) {
-	row := ui.Row(c.Key("dialog-title")).Gap(8).AlignItems(ui.Center).Children(func() {
-		tt := titleText(c, text, fsTitle).Shrink(1)
+func (b *dialogBox) titleBarTooltip(text, tip string, trailing func()) {
+	row := ui.Row().Key("dialog-title").Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		tt := titleText(text, fsTitle).Style(s.Shrink(1))
 		if tip != "" {
 			tt.Tooltip(tip)
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		if trailing != nil {
 			trailing()
 		}
 	})
+	// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
 	if dx, dy, held := row.Dragged(); held {
 		b.move(dx, dy)
 	}
@@ -62,28 +66,29 @@ func (b *dialogBox) move(dx, dy float32) {
 }
 
 // grips 在 Modal 的内容最后调用，在面板四边和四角放拉伸的把手。
-func (b *dialogBox) grips(c *ui.Context) {
+func (b *dialogBox) grips() {
 	const edge, corner = 6, 14
 	// 标题上面的内边距也能拖动整个对话框（先放，四边和四角的把手盖在它上面）
-	top := ui.Box(c.Key("dialog-drag-top")).Absolute().Top(0).Left(0).Right(0).Height(dialogPad)
+	top := ui.Box().Key("dialog-drag-top").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(dialogPad))
+	// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
 	if dx, dy, held := top.Dragged(); held {
 		b.move(dx, dy)
 	}
-	grip := func(key string, sx, sy float32, cursor ui.Cursor) ui.Element {
-		e := ui.Box(c.Key("dialog-grip-" + key)).Absolute().Cursor(cursor)
+	grip := func(key string, sx, sy float32, cursor s.CursorShape) ui.Element {
+		e := ui.Box().Key("dialog-grip-"+key).Style(s.Position(s.Absolute), s.Cursor(cursor))
 		if dx, dy, held := e.Dragged(); held {
 			b.resize(sx*dx, sy*dy, sx, sy)
 		}
 		return e
 	}
-	grip("l", -1, 0, ui.CursorResizeEW).Left(0).Top(corner).Bottom(corner).Width(edge)
-	grip("r", 1, 0, ui.CursorResizeEW).Right(0).Top(corner).Bottom(corner).Width(edge)
-	grip("t", 0, -1, ui.CursorResizeNS).Top(0).Left(corner).Right(corner).Height(edge)
-	grip("b", 0, 1, ui.CursorResizeNS).Bottom(0).Left(corner).Right(corner).Height(edge)
-	grip("tl", -1, -1, ui.CursorResizeNWSE).Left(0).Top(0).Size(corner, corner)
-	grip("br", 1, 1, ui.CursorResizeNWSE).Right(0).Bottom(0).Size(corner, corner)
-	grip("tr", 1, -1, ui.CursorResizeNESW).Right(0).Top(0).Size(corner, corner)
-	grip("bl", -1, 1, ui.CursorResizeNESW).Left(0).Bottom(0).Size(corner, corner)
+	grip("l", -1, 0, s.CursorResizeEW).Left(0).Top(corner).Bottom(corner).Width(edge)
+	grip("r", 1, 0, s.CursorResizeEW).Right(0).Top(corner).Bottom(corner).Width(edge)
+	grip("t", 0, -1, s.CursorResizeNS).Top(0).Left(corner).Right(corner).Height(edge)
+	grip("b", 0, 1, s.CursorResizeNS).Bottom(0).Left(corner).Right(corner).Height(edge)
+	grip("tl", -1, -1, s.CursorResizeNWSE).Left(0).Top(0).Size(corner, corner)
+	grip("br", 1, 1, s.CursorResizeNWSE).Right(0).Bottom(0).Size(corner, corner)
+	grip("tr", 1, -1, s.CursorResizeNESW).Right(0).Top(0).Size(corner, corner)
+	grip("bl", -1, 1, s.CursorResizeNESW).Left(0).Bottom(0).Size(corner, corner)
 }
 
 // resize 按把手拖的方向改尺寸；对话框是居中排的，偏移跟着挪一半，对面的边才不动。
@@ -120,9 +125,12 @@ func (b *dialogBox) apply(panel ui.Element) {
 		b.last = r
 		b.win = ui.Rect{W: 2*(r.X-b.ax) + r.W, H: 2*(r.Y-b.ay) + r.H}
 	}
+	// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
 	panel.Translate(b.dx, b.dy)
 	b.ax, b.ay = b.dx, b.dy
 	if b.sized() {
+		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
 		panel.Width(b.w[b.mode]).Height(b.h[b.mode])
 	}
 }

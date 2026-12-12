@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -88,7 +89,7 @@ func guideColumn(k int) float32 {
 
 // drawGuide 在会话行 r 里画连接线。竖线往上伸出 gap，接上上一行（列里的行间隔 gap），下面的间隔由下一行接；
 // 拐过来的横线停在状态图形前，没有状态时一直连到 agent 图标前：不管 worker 什么状态，线都接到它身上。
-func drawGuide(p *ui.Painter, r ui.Rect, g treeGuide, hasStatus bool, gap float32, c ui.Color) {
+func drawGuide(p *ui.Painter, r ui.Rect, g treeGuide, hasStatus bool, gap float32, c s.Color) {
 	d := len(g)
 	if d == 0 {
 		return
@@ -117,7 +118,7 @@ func drawGuide(p *ui.Painter, r ui.Rect, g treeGuide, hasStatus bool, gap float3
 
 // drawGuideHead 在第 depth 层的派发方行 r 里画 worker 竖线的顶端：派发方没有状态图形时，
 // 竖线从它的 agent 图标前横着出来，圆角拐下去，接上下一行的竖线（和跨工作区的连线一个画法）。
-func drawGuideHead(p *ui.Painter, r ui.Rect, depth int, c ui.Color) {
+func drawGuideHead(p *ui.Painter, r ui.Rect, depth int, c s.Color) {
 	x, mid := snap(r.X+guideColumn(depth)), snap(r.Y+r.H/2)
 	end := r.X + guideEnd(depth, false)
 	pts := quarterArc([][2]float32{{end, mid}}, x, mid, false)
@@ -152,6 +153,7 @@ func guideEnd(d int, hasStatus bool) float32 {
 	return float32(d+1)*navIndent + navPad - guideRoom
 }
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // linkEnd 是侧栏里画出来的一行会话，跨工作区连线的一头：depth 是它的嵌套层数，hasStatus 是状态槽里有没有图形。
 type linkEnd struct {
 	row       *ui.Handle
@@ -159,6 +161,7 @@ type linkEnd struct {
 	hasStatus bool
 }
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // remoteLinks 是多工作区项目里派到同一项目别的工作区的 worker：两头都在项目的工作区列表里，
 // 不画影子行，在列表左边对着项目图标中线的空当里竖着连过去，像一个「[」：最上一头圆角拐下、最下一头圆角拐出，中间的横着接上。
 // 一头没画出来（收在折起的派发方下面）就不连。
@@ -169,6 +172,7 @@ type remoteLinks struct {
 	handles map[string]*ui.Handle
 }
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // handle 是 key 这一行一直复用的 Handle，见 app.linkHandles。
 func (l *remoteLinks) handle(key string) *ui.Handle {
 	h := l.handles[key]
@@ -198,10 +202,12 @@ func (l *remoteLinks) row(id string, line ui.Element, depth int, hasStatus bool)
 		l.rows = map[string]linkEnd{}
 	}
 	h := l.handle(id)
+	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
 	line.Bind(h)
 	l.rows[id] = linkEnd{row: h, depth: depth, hasStatus: hasStatus}
 }
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // linkHandleMap 是 app.linkHandles，没有时建一个。
 func (a *app) linkHandleMap() map[string]*ui.Handle {
 	if a.linkHandles == nil {
@@ -222,15 +228,17 @@ func (a *app) pruneLinkHandles() {
 			alive[t.ID] = true
 		}
 	}
+	// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 	maps.DeleteFunc(a.linkHandles, func(k string, _ *ui.Handle) bool { return !alive[k] })
 }
 
 // linkLaneGap 是几个派发方各自的竖线之间的距离，靠左依次排开。
 const linkLaneGap = 5
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 // draw 在工作区列表 list 画完子项后画连线，r 是列表的框。各行的位置按这一帧排好的框换算到列表里。
-func (l *remoteLinks) draw(c *ui.Context, p *ui.Painter, r ui.Rect, list ui.Handle, color ui.Color) {
-	origin := list.Bounds(c)
+func (l *remoteLinks) draw(p *ui.Painter, r ui.Rect, list ui.Handle, color s.Color) {
+	origin := list.Bounds()
 	lane := snap(r.X + navPad + iconSize/2)
 	type end struct{ y, x float32 }
 	for _, coord := range l.order {
@@ -240,7 +248,7 @@ func (l *remoteLinks) draw(c *ui.Context, p *ui.Painter, r ui.Rect, list ui.Hand
 			if !ok {
 				continue
 			}
-			b := e.row.Bounds(c)
+			b := e.row.Bounds()
 			if b.H <= 0 {
 				continue
 			}

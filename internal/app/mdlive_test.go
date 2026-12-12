@@ -182,7 +182,7 @@ func TestMDLiveThreeModesAndEditing(t *testing.T) {
 	a.selected = w.ID
 	a.openFile(w, mdPath, 0, [2]int{})
 
-	tt := newTester(func(c *ui.Context) { a.build(c) }, 1100, 760)
+	tt := newTester(func() { a.build() }, 1100, 760)
 	v := a.filesFor(w)
 	until(t, tt, "md loaded", func() bool {
 		return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil
@@ -324,10 +324,10 @@ func TestMDLiveCheckboxClickAndUndo(t *testing.T) {
 	a.openFile(w, mdPath, 0, [2]int{})
 
 	var elRect ui.Rect
-	tt := newTester(func(c *ui.Context) {
-		a.build(c)
+	tt := newTester(func() {
+		a.build()
 		if v := a.filesFor(w); v != nil && v.cur != nil {
-			elRect = v.cur.mdLive.ref.Bounds(c)
+			elRect = v.cur.mdLive.ref.Bounds()
 		}
 	}, 1100, 760)
 	v := a.filesFor(w)
@@ -378,7 +378,7 @@ func TestTaskCheckBoxVectorStrokeBothModes(t *testing.T) {
 			w.Path = root
 			a.selected = w.ID
 			a.openFile(w, mdPath, 0, [2]int{})
-			tt := newTester(func(c *ui.Context) { a.build(c) }, 960, 520)
+			tt := newTester(func() { a.build() }, 960, 520)
 			tt.SetScale(2)
 			tt.SetDark(false)
 			v := a.filesFor(w)
@@ -481,10 +481,10 @@ func TestMDLiveLinkClickAnchorWikiAndMargin(t *testing.T) {
 	a.openFile(w, mdPath, 0, [2]int{})
 
 	var elRect ui.Rect
-	tt := newTester(func(c *ui.Context) {
-		a.build(c)
+	tt := newTester(func() {
+		a.build()
 		if v := a.filesFor(w); v != nil && v.cur != nil {
-			elRect = v.cur.mdLive.ref.Bounds(c)
+			elRect = v.cur.mdLive.ref.Bounds()
 		}
 	}, 1100, 760)
 	v := a.filesFor(w)
@@ -546,7 +546,7 @@ func TestMDLiveModeSwitchTopStaysAtTop(t *testing.T) {
 	a.selected = w.ID
 	a.openFile(w, mdPath, 0, [2]int{})
 
-	tt := newTester(func(c *ui.Context) { a.build(c) }, 1100, 640)
+	tt := newTester(func() { a.build() }, 1100, 640)
 	v := a.filesFor(w)
 	v.cur.mdReadOnly = false
 	until(t, tt, "long md loaded", func() bool {
@@ -594,7 +594,7 @@ func TestMDLiveFindKeepsFoldedBlockExpanded(t *testing.T) {
 	a.selected = w.ID
 	a.openFile(w, mdPath, 0, [2]int{})
 
-	tt := newTester(func(c *ui.Context) { a.build(c) }, 1100, 760)
+	tt := newTester(func() { a.build() }, 1100, 760)
 	v := a.filesFor(w)
 	v.cur.mdReadOnly = false
 	until(t, tt, "table md loaded", func() bool {
@@ -711,7 +711,7 @@ func TestPreviewMDLive(t *testing.T) {
 		w.Path = root
 		a.selected = w.ID
 		a.openFile(w, mdPath, 0, [2]int{})
-		tt := newTester(func(c *ui.Context) { a.build(c) }, 1180, 860)
+		tt := newTester(func() { a.build() }, 1180, 860)
 		tt.SetScale(2)
 		tt.SetDark(dark)
 		v := a.filesFor(w)
@@ -788,7 +788,7 @@ func TestMDLiveMatchesPreviewLayout(t *testing.T) {
 		w.Path = root
 		a.selected = w.ID
 		a.openFile(w, mdPath, 0, [2]int{})
-		tt := newTester(func(c *ui.Context) { a.build(c) }, 960, 860)
+		tt := newTester(func() { a.build() }, 960, 860)
 		tt.SetScale(2)
 		tt.SetDark(true)
 		v := a.filesFor(w)

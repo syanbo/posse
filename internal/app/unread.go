@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -97,24 +98,25 @@ const (
 )
 
 // statusIcon 是会话行和标签上的状态图形：完成了还没看的是隔一会儿摇一轮的铃铛，其余同 statusGlyph。
-func (a *app) statusIcon(c *ui.Context, id, status string, size float32) {
+func (a *app) statusIcon(id, status string, size float32) {
+	c := ui.Current()
 	at, ok := a.unreadAt[id]
 	if status != statusUnread || !ok || c.Preferences().ReduceMotion {
-		statusGlyph(c, status, size)
+		statusGlyph(status, size)
 		return
 	}
-	color := c.Theme().Accent
-	ui.Box(c).Size(size, size).Shrink(0).Tooltip(statusText(L(c), status)).Draw(func(p *ui.Painter, r ui.Rect) {
+	color := s.Palette.Accent
+	ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true)).Tooltip(statusText(L(), status)).Draw(func(p *ui.Painter, r ui.Rect) {
 		d := p.Now().Sub(at) % (bellRing + bellRest)
 		if d >= bellRing {
-			p.After(bellRing + bellRest - d)
+			p.RepaintAfter(bellRing + bellRest - d)
 			p.Icon(iconBell, r, color)
 			return
 		}
-		p.After(bellFrame)
+		p.RepaintAfter(bellFrame)
 		x := float64(d) / float64(bellRing)
 		angle := float32(bellSwing * (1 - x) * math.Sin(x*3*2*math.Pi))
 		// 绕顶上的挂钩摆
-		p.Transform(ui.Rotation(angle), r.X+r.W/2, r.Y+r.H*0.1, func() { p.Icon(iconBell, r, color) })
+		p.Transform(ui.Rotation(angle).Around(r.X+r.W/2, r.Y+r.H*0.1), func() { p.Icon(iconBell, r, color) })
 	})
 }

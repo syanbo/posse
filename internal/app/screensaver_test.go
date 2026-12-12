@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -528,9 +529,10 @@ func TestScreenSaverSettingsUI(t *testing.T) {
 	a := newTestScreenSaverApp(t, &now)
 
 	a.openSettingsRoute(settingsRouteNotify)
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
+		c := ui.Current()
 		c.SetTheme(posseTheme(true))
-		a.settingsWindowView(c)
+		a.settingsWindowView()
 	}, settingsWindowWidth, settingsWindowHeight)
 	tt.Frame()
 
@@ -660,10 +662,11 @@ func TestPreviewScreenSaver(t *testing.T) {
 
 	// 2. 设置页隐私屏保卡片
 	a.stopScreenSaver()
-	tt2 := newTester(func(c *ui.Context) {
+	tt2 := newTester(func() {
+		c := ui.Current()
 		c.SetTheme(posseTheme(true))
-		ui.Column(c).Grow(1).Background(c.Theme().Background).Padding(20).Children(func() {
-			a.screenSaverSection(c)
+		ui.Column().Style(s.Grow(1), s.Background(s.Palette.Background), s.Padding(20)).Children(func() {
+			a.screenSaverSection()
 		})
 	}, 640, 680)
 	tt2.Frame()

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"rsc.io/qr"
 
@@ -101,12 +102,14 @@ func (a *app) startMobile(rotate bool, addr string, builtIn bool, poll bool) {
 }
 
 // pollMobile 在手机页开着、没有正在取码时，每隔 mobilePoll 取一次。
-func (a *app) pollMobile(c *ui.Context) {
+func (a *app) pollMobile() {
+	c := ui.Current()
 	m := &a.mobile
 	if m.loading || a.c == nil {
 		return
 	}
 	if wait := mobilePoll - time.Since(m.loadedAt); wait > 0 {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(wait)
 		return
 	}
@@ -295,21 +298,22 @@ func (a *app) dropDevices(ds []mobileDevice) {
 // mobileStatusChip 是底部状态栏里的手机按需状态入口：
 // 平时无手机在线且无人看桌面时隐藏不占位；有手机在线时以绿点 + 文字呈现（不重复画手机图标，
 // 避免与插件投屏设备图标混淆）；有人正在看桌面时升级为高亮提示。
-func (a *app) mobileStatusChip(c *ui.Context) {
+func (a *app) mobileStatusChip() {
+	c := ui.Current()
 	online := a.daemon.MobileOnline
 	viewer := a.daemon.DeskViewer
 	if len(online) == 0 && viewer == "" {
 		a.mobile.statusPopOpen = false
 		return
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	dotColor := p.sage
-	textColor := t.TextMuted
+	textColor := style.Palette.TextMuted
 	var label, tip string
 	switch {
 	case viewer != "":
-		dotColor = t.Accent
-		textColor = t.Text
+		dotColor = style.Palette.Accent
+		textColor = style.Palette.Text
 		label = m.MobileStatusDeskViewing(viewer)
 		tip = m.MobileDeskViewing(viewer)
 	case len(online) == 1:
@@ -320,40 +324,50 @@ func (a *app) mobileStatusChip(c *ui.Context) {
 		tip = m.MobileOnlineTip(strings.Join(online, m.MobileListSeparator()))
 	}
 
-	b := ui.Row(c.Key("mobile-status-chip")).Height(sz(24)).Padding(0, chipPad).Gap(6).Radius(rRow).
-		AlignItems(ui.Center).Shrink(0).Role(ui.RoleButton).Label(tip).Tooltip(tip)
-	bg := ui.Transparent
+	b := ui.Row().Key("mobile-status-chip").Style(style.Height(sz(24)), style.Padding(0, chipPad), style.Gap(6), style.Radius(rRow), style.Align(style.Center), style.NoShrink(true)).Role(ui.RoleButton).Label(tip).Tooltip(tip)
+	bg := style.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if a.mobile.statusPopOpen || b.Hovered() {
 		bg = p.wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover)).Children(func() {
-		ui.Box(c).Size(7, 7).Radius(full(7)).Background(dotColor).Shrink(0)
-		txt := ui.Text(c, label).FontSize(fsSmall).TextColor(textColor).SingleLine().Ellipsis("…").MaxWidth(hostChipNameMax())
+		// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Width(7), style.Height(7), style.Radius(full(7)), style.Background(dotColor), style.NoShrink(true))
+		txt := ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(textColor), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()))
 		if viewer == "" && len(online) > 1 {
+			// TODO(mygo 1.0): .FontFeatures() is gone: s.Columns(…) or s.Rows(…) in the element's Style make it a grid
 			txt.FontFeatures("tnum")
 		}
 	})
-	if b.Clicked() {
+	// TODO(mygo 1.0): this handler changes a.mobile.statusPopOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	b.OnClick(func() {
 		a.mobile.statusPopOpen = !a.mobile.statusPopOpen
-	}
-	ui.Popover(c, b, &a.mobile.statusPopOpen, func() {
-		a.mobileStatusPopover(c)
+	})
+	// TODO(mygo 1.0): ui.Popover takes a signal in 1.0, not a pointer: keep a.mobile.statusPopOpen in a *ui.Signal and pass it
+	ui.Popover(b, &a.mobile.statusPopOpen, func() {
+		a.mobileStatusPopover()
 	})
 }
 
-func (a *app) mobileStatusPopover(c *ui.Context) {
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+func (a *app) mobileStatusPopover() {
+	c := ui.Current()
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	online := a.daemon.MobileOnline
 	viewer := a.daemon.DeskViewer
-	ui.Column(c).Width(sz(260)).Gap(8).Padding(12).Children(func() {
-		titleText(c, m.MobileTitle(), fsTitle)
+	ui.Column().Style(style.Width(sz(260)), style.Gap(8), style.Padding(12)).Children(func() {
+		titleText(m.MobileTitle(), fsTitle)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if viewer != "" {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(7, 7).Radius(full(7)).Background(t.Accent).Shrink(0)
-				ui.Text(c, m.MobileDeskViewing(viewer)).FontSize(fsSmall).TextColor(t.Text).Grow(1).Shrink(1).Wrap()
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(full(7)), style.Background(style.Palette.Accent), style.NoShrink(true))
+				ui.Text(m.MobileDeskViewing(viewer)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
 				canStop := !a.remoteHost() || a.request().canWrite()
 				if canStop {
-					if pressable(textButton(c.Key("mobile-pop-stop-desk"), m.MobileDeskStop())).Tooltip(m.MobileDeskStopTip()).Clicked() {
+					// TODO(mygo 1.0): this handler changes a.mobile.statusPopOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					pressable(textButton(m.MobileDeskStop())).Tooltip(m.MobileDeskStopTip()).OnClick(func() {
 						a.mobile.statusPopOpen = false
 						if a.remoteHost() {
 							r := a.request()
@@ -361,34 +375,40 @@ func (a *app) mobileStatusPopover(c *ui.Context) {
 						} else {
 							go a.call("desk.stop", nil, nil, 10*time.Second)
 						}
-					}
+					})
 				}
 			})
 			if len(online) > 0 {
-				hline(c)
+				hline()
 			}
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(online) > 0 {
-			ui.Column(c).Gap(6).Children(func() {
+			ui.Column().Style(style.Gap(6)).Children(func() {
 				for i, name := range online {
-					ui.Row(c.Key("mobile-online-" + strconv.Itoa(i))).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(7, 7).Radius(full(7)).Background(p.sage).Shrink(0)
-						ui.Text(c, name).FontSize(fsBody).TextColor(t.Text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-						ui.Text(c, m.MobileConnected()).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+					ui.Row().Key("mobile-online-"+strconv.Itoa(i)).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						// TODO(mygo 1.0): .Background(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Box().Style(style.Width(7), style.Height(7), style.Radius(full(7)), style.Background(p.sage), style.NoShrink(true))
+						ui.Text(name).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						ui.Text(m.MobileConnected()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 					})
 				}
 			})
 		}
-		hline(c)
-		manage := ui.Row(c.Key("mobile-pop-manage")).Padding(6, 6).Gap(6).Radius(rControl).AlignItems(ui.Center).
+		hline()
+		manage := ui.Row().Key("mobile-pop-manage").Style(style.Padding(6, 6), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).
 			Role(ui.RoleButton).Label(m.MobileManageAction())
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if manage.Hovered() {
+			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 			manage.Background(p.wash)
 		}
 		manage.Children(func() {
-			ui.Text(c, m.MobileManageAction()).FontSize(fsSmall).TextColor(t.Text).Grow(1)
-			ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+			ui.Text(m.MobileManageAction()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1))
+			// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
 		})
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … }) (left as it is: the if has an init, an else, or leaves the function)
 		if manage.Clicked() {
 			a.mobile.statusPopOpen = false
 			if a.remoteHost() {
@@ -404,13 +424,13 @@ func (a *app) mobileStatusPopover(c *ui.Context) {
 
 // settingsMobilePage 是独立设置窗口里的「手机」页，按设置页单栏卡片流排布：
 // 看桌面授权/状态、配对新手机、内置 Tailscale、外网中转、已配对的手机。
-func (a *app) settingsMobilePage(c *ui.Context) {
-	a.pollMobile(c)
-	a.mobileDeskCard(c)
-	a.mobilePairCard(c)
-	a.mobileTailscaleCard(c)
-	a.mobileRelayCard(c)
-	a.mobileDevices(c)
+func (a *app) settingsMobilePage() {
+	a.pollMobile()
+	a.mobileDeskCard()
+	a.mobilePairCard()
+	a.mobileTailscaleCard()
+	a.mobileRelayCard()
+	a.mobileDevices()
 }
 
 // deskPrivacy 是看桌面要的两项系统授权在系统设置里的页面。
@@ -425,33 +445,37 @@ var deskPrivacy = []struct {
 }
 
 // mobileDeskCard 是手机看桌面的情况：谁在看（可以停掉），以及缺哪项系统授权。都没有时不显示。
-func (a *app) mobileDeskCard(c *ui.Context) {
+func (a *app) mobileDeskCard() {
+	c := ui.Current()
 	viewer, missing := a.daemon.DeskViewer, a.daemon.DeskMissing
 	if viewer == "" && len(missing) == 0 {
 		return
 	}
 	t := c.Theme()
-	card(c).Padding(20).Children(func() {
-		ui.Column(c).Gap(12).Children(func() {
-			cardTitle(c, L(c).MobileDeskTitle())
+	card().Style(style.Padding(20)).Children(func() {
+		ui.Column().Style(style.Gap(12)).Children(func() {
+			cardTitle(L().MobileDeskTitle())
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if viewer != "" {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(7, 7).Radius(full(7)).Background(colors(t).sage)
-					ui.Text(c, L(c).MobileDeskViewing(viewer)).FontSize(fsBody).Grow(1)
-					if pressable(textButton(c, L(c).MobileDeskStop())).Tooltip(L(c).MobileDeskStopTip()).Clicked() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					// TODO(mygo 1.0): .Background(colors(t).sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(style.Width(7), style.Height(7), style.Radius(full(7)), style.Background(colors(t).sage))
+					ui.Text(L().MobileDeskViewing(viewer)).Style(style.FontSize(fsBody), style.Grow(1))
+					pressable(textButton(L().MobileDeskStop())).Tooltip(L().MobileDeskStopTip()).OnClick(func() {
 						go a.call("desk.stop", nil, nil, 10*time.Second)
-					}
+					})
 				})
 			}
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, p := range deskPrivacy {
 				if !slices.Contains(missing, p.key) {
 					continue
 				}
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, p.note(L(c))).FontSize(fsBody).TextColor(t.TextMuted).Grow(1)
-					if pressable(textButton(c, L(c).MobileOpenSystemSettings())).Tooltip(L(c).MobileOpenSystemSettingsTip()).Clicked() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(p.note(L())).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+					pressable(textButton(L().MobileOpenSystemSettings())).Tooltip(L().MobileOpenSystemSettingsTip()).OnClick(func() {
 						go exec.Command("open", p.pane).Run()
-					}
+					})
 				})
 			}
 		})
@@ -459,42 +483,46 @@ func (a *app) mobileDeskCard(c *ui.Context) {
 }
 
 // mobilePairCard 左边二维码，右边说明、按钮和地址。
-func (a *app) mobilePairCard(c *ui.Context) {
-	t := c.Theme()
+func (a *app) mobilePairCard() {
+	c := ui.Current()
 	m := &a.mobile
-	card(c).Padding(20).Children(func() {
-		ui.Row(c).Gap(24).AlignItems(ui.Start).Children(func() {
-			box := ui.Box(c).Size(208, 208).Shrink(0).Radius(rCard).Background(white).Center()
+	card().Style(style.Padding(20)).Children(func() {
+		ui.Row().Style(style.Gap(24), style.Align(style.Start)).Children(func() {
+			box := ui.Box().Style(style.Width(208), style.Height(208), style.NoShrink(true), style.Radius(rCard), style.Background(white), style.Align(style.Center), style.Justify(style.Center))
 			box.Children(func() {
+				// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				switch {
 				case m.qr != nil:
-					ui.Image(c, m.qr).Size(196, 196)
+					ui.Image(m.qr).Style(style.Width(196), style.Height(196))
 				case m.loading:
-					ui.Text(c, L(c).MobileGenerating()).FontSize(fsSmall).TextColor(qrMuted) // 二维码总是白底
+					ui.Text(L().MobileGenerating()).Style(style.FontSize(fsSmall), style.TextColor(qrMuted)) // 二维码总是白底
 				}
 			})
-			ui.Column(c).Grow(1).Shrink(1).Gap(12).Children(func() {
-				ui.Column(c).Gap(4).Children(func() {
-					cardTitle(c, L(c).MobilePairTitle())
-					ui.Text(c, L(c).MobilePairNote()).
-						FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(12)).Children(func() {
+				ui.Column().Style(style.Gap(4)).Children(func() {
+					cardTitle(L().MobilePairTitle())
+					ui.Text(L().MobilePairNote()).
+						Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 				})
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if m.err != "" {
-					ui.Text(c, m.err).FontSize(fsSmall).TextColor(t.Danger).LineHeight(1.45)
+					ui.Text(m.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.LineHeight(1.45))
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if m.endpoint != "" {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						if pressable(textButton(c, L(c).MobileCopyCode())).Tooltip(L(c).MobileCopyCodeTip()).Clicked() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						pressable(textButton(L().MobileCopyCode())).Tooltip(L().MobileCopyCodeTip()).OnClick(func() {
 							c.WriteClipboard(m.code)
-						}
-						if pressable(textButton(c, L(c).MobileNewCode())).Tooltip(L(c).MobileNewCodeTip()).Clicked() {
+						})
+						// TODO(mygo 1.0): this handler changes m.qr, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+						pressable(textButton(L().MobileNewCode())).Tooltip(L().MobileNewCodeTip()).OnClick(func() {
 							m.qr = nil
 							a.startMobile(true, a.state.MobileAddress, a.state.MobileAddressBuiltIn, false)
-						}
+						})
 					})
 				}
-				hline(c)
-				a.mobileAddressPicker(c)
+				hline()
+				a.mobileAddressPicker()
 			})
 		})
 	})
@@ -502,7 +530,8 @@ func (a *app) mobilePairCard(c *ui.Context) {
 
 // mobileDevices 列出配对过的手机。Posse Mobile 报过身份的一台一行；没报过的（旧版 App，
 // 或重新扫码后手机已经不用的码）收成一行"其他配对"，展开才逐个列出。
-func (a *app) mobileDevices(c *ui.Context) {
+func (a *app) mobileDevices() {
+	c := ui.Current()
 	t := c.Theme()
 	m := &a.mobile
 	var phones, others []mobileDevice
@@ -516,25 +545,27 @@ func (a *app) mobileDevices(c *ui.Context) {
 	byRecent := func(x, y mobileDevice) int { return y.LastSeen.Compare(x.LastSeen) }
 	slices.SortStableFunc(phones, byRecent)
 	slices.SortStableFunc(others, byRecent)
-	card(c).Padding(20, 12, 12, 12).Gap(4).Children(func() {
-		ui.Row(c).Padding(0, 8, 6, 8).AlignItems(ui.Center).Children(func() {
-			cardTitle(c, L(c).MobilePairedTitle()).Grow(1)
+	card().Style(style.Padding(20, 12, 12, 12), style.Gap(4)).Children(func() {
+		ui.Row().Style(style.Padding(0, 8, 6, 8), style.Align(style.Center)).Children(func() {
+			cardTitle(L().MobilePairedTitle()).Style(style.Grow(1))
 			if len(phones) > 0 {
-				ui.Text(c, strconv.Itoa(len(phones))).FontSize(fsSmall).FontFeatures("tnum").TextColor(colors(t).faint)
+				// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(strconv.Itoa(len(phones))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(colors(t).faint))
 			}
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(m.devices) == 0 {
-			ui.Text(c, L(c).MobileNoDevices()).FontSize(fsBody).TextColor(t.TextMuted).Padding(4, 8, 8, 8)
+			ui.Text(L().MobileNoDevices()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(4, 8, 8, 8))
 			return
 		}
 		for _, d := range phones {
-			a.mobileDeviceRow(c, d)
+			a.mobileDeviceRow(d)
 		}
 		if len(others) == 0 {
 			return
 		}
 		if len(phones) > 0 {
-			hline(c).Margin(4, 6)
+			hline().Style(style.Margin(4, 6))
 		}
 		online := 0
 		for _, d := range others {
@@ -542,91 +573,92 @@ func (a *app) mobileDevices(c *ui.Context) {
 				online++
 			}
 		}
-		row := ui.Row(c).Padding(8, 8).Gap(12).Radius(rControl).AlignItems(ui.Center)
-		selectedBg(c, row, false)
-		if row.Clicked() {
+		row := ui.Row().Style(style.Padding(8, 8), style.Gap(12), style.Radius(rControl), style.Align(style.Center))
+		selectedBg(row, false)
+		// TODO(mygo 1.0): this handler changes m.othersOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		row.OnClick(func() {
 			m.othersOpen = !m.othersOpen
-		}
+		})
 		row.Children(func() {
-			tile(c, iconPhone, 32, colors(t).fill, t.TextMuted)
-			ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-				ui.Text(c, L(c).MobileOthers(len(others))).FontSize(fsBody)
-				note := L(c).MobileOthersNote()
+			tile(iconPhone, 32, colors(t).fill, style.Palette.TextMuted)
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(2)).Children(func() {
+				ui.Text(L().MobileOthers(len(others))).Style(style.FontSize(fsBody))
+				note := L().MobileOthersNote()
 				if online > 0 {
-					note = L(c).MobileOthersNoteOnline(online)
+					note = L().MobileOthersNoteOnline(online)
 				}
-				ui.Text(c, note).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+				ui.Text(note).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			})
-			label := L(c).MobileExpand()
+			label := L().MobileExpand()
 			if m.othersOpen {
-				label = L(c).MobileCollapse()
+				label = L().MobileCollapse()
 			}
-			ui.Text(c, label).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-			if pressable(textButton(c, L(c).MobileRemoveAll())).Clicked() {
-				a.removeDevices(L(c), others)
-			}
+			ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			pressable(textButton(L().MobileRemoveAll())).OnClick(func() {
+				a.removeDevices(L(), others)
+			})
 		})
 		if m.othersOpen {
 			for _, d := range others {
-				a.mobileDeviceRow(c, d)
+				a.mobileDeviceRow(d)
 			}
 		}
 	})
 }
 
 // mobileDeviceRow 是一台手机：名字，下面是配对时间和存了几个配对码；右边在线或上次连接、移除。
-func (a *app) mobileDeviceRow(c *ui.Context, d mobileDevice) {
+func (a *app) mobileDeviceRow(d mobileDevice) {
+	c := ui.Current()
 	t := c.Theme()
-	row := ui.Row(c).Padding(8, 8).Gap(12).Radius(rControl).AlignItems(ui.Center)
-	selectedBg(c, row, false)
+	row := ui.Row().Style(style.Padding(8, 8), style.Gap(12), style.Radius(rControl), style.Align(style.Center))
+	selectedBg(row, false)
 	row.Children(func() {
-		fg := t.TextMuted
+		fg := style.Palette.TextMuted
 		if d.Online {
-			fg = t.Accent
+			fg = style.Palette.Accent
 		}
-		tile(c, iconPhone, 32, colors(t).fill, fg)
-		ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-			ui.Text(c, d.Name).FontSize(fsBody).SingleLine()
-			date := L(c).AppDate(d.PairedAt.Local())
-			sub := L(c).MobilePairedOn(date)
+		tile(iconPhone, 32, colors(t).fill, fg)
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(2)).Children(func() {
+			ui.Text(d.Name).Style(style.FontSize(fsBody), style.SingleLine(true))
+			date := L().AppDate(d.PairedAt.Local())
+			sub := L().MobilePairedOn(date)
 			if d.Links > 1 {
-				sub = L(c).MobilePairedOnLinks(date, d.Links)
+				sub = L().MobilePairedOnLinks(date, d.Links)
 			}
-			ui.Text(c, sub).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+			ui.Text(sub).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		})
 		if d.Online {
-			ui.Text(c, L(c).MobileConnected()).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
+			ui.Text(L().MobileConnected()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.NoShrink(true))
 		} else {
-			ui.Text(c, L(c).MobileLastSeen(agoInline(L(c), d.LastSeen))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+			ui.Text(L().MobileLastSeen(agoInline(L(), d.LastSeen))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		}
-		if pressable(textButton(c, L(c).CommonRemove())).Clicked() {
-			a.removeDevice(L(c), d)
-		}
+		pressable(textButton(L().CommonRemove())).OnClick(func() {
+			a.removeDevice(L(), d)
+		})
 	})
 }
 
 // mobileAddressPicker 选配对码里写的地址：自动，或自定义的主机、主机:端口、完整 URL
 // （如隧道的 https://example.com/路径），手机要能连到它。
-func (a *app) mobileAddressPicker(c *ui.Context) {
-	t := c.Theme()
+func (a *app) mobileAddressPicker() {
 	m := &a.mobile
 	st := &a.state
-	ui.Column(c).Gap(6).Children(func() {
-		ui.Text(c, L(c).MobileAddressTitle()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(style.Gap(6)).Children(func() {
+		ui.Text(L().MobileAddressTitle()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			// 下拉：自动、检测到的 Tailscale 和局域网地址、用过的自定义地址；选了具体地址，配对码里只有它
-			labels := []string{L(c).MobileAddressAuto()}
+			labels := []string{L().MobileAddressAuto()}
 			addrs := []string{""}
 			builtIns := []bool{false}
 			for _, ip := range m.locals {
-				label := L(c).MobileAddressLAN(ip)
+				label := L().MobileAddressLAN(ip)
 				if mobile.IsTailscale(ip) {
-					label = L(c).MobileAddressTailscale(ip)
+					label = L().MobileAddressTailscale(ip)
 				}
 				labels, addrs, builtIns = append(labels, label), append(addrs, ip), append(builtIns, false)
 			}
 			if ip := m.tailscale.runningIP(); ip != "" && !slices.Contains(addrs, ip) {
-				labels, addrs, builtIns = append(labels, L(c).MobileAddressTailscale(ip)), append(addrs, ip), append(builtIns, true)
+				labels, addrs, builtIns = append(labels, L().MobileAddressTailscale(ip)), append(addrs, ip), append(builtIns, true)
 			}
 			for _, s := range st.MobileAddresses {
 				if !slices.Contains(addrs, s) {
@@ -638,28 +670,34 @@ func (a *app) mobileAddressPicker(c *ui.Context) {
 			}
 			cur := labels[slices.Index(addrs, st.MobileAddress)]
 			sel := cur
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				if ui.Select(c, &sel, labels).Changed() && sel != cur {
+			ui.Box().Style(style.Grow(1), style.Shrink(1)).Children(func() {
+				// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep sel in a *ui.Signal and pass it
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Select(&sel, labels).Changed() && sel != cur {
 					idx := slices.Index(labels, sel)
 					a.useMobileAddress(addrs[idx], builtIns[idx])
 				}
 			})
-			if slices.Contains(st.MobileAddresses, st.MobileAddress) && pressable(textButton(c, L(c).CommonRemove())).Tooltip(L(c).MobileAddressRemoveTip()).Clicked() {
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			if slices.Contains(st.MobileAddresses, st.MobileAddress) && pressable(textButton(L().CommonRemove())).Tooltip(L().MobileAddressRemoveTip()).Clicked() {
 				a.removeMobileAddress(st.MobileAddress)
 			}
 		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				in := fieldInput(c, &m.custom, L(c).MobileAddressCustom())
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.Shrink(1)).Children(func() {
+				in := fieldInput(&m.custom, L().MobileAddressCustom())
+				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
 				if in.Submitted() && m.custom != "" {
 					a.useMobileAddress(m.custom, false)
 				}
 			})
-			if pressable(textButton(c, L(c).MobileUse())).Clicked() && m.custom != "" {
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			if pressable(textButton(L().MobileUse())).Clicked() && m.custom != "" {
 				a.useMobileAddress(m.custom, false)
 			}
 		})
-		ui.Text(c, L(c).MobileAddressNote()).
-			FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+		ui.Text(L().MobileAddressNote()).
+			Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 	})
 }

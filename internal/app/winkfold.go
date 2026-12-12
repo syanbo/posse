@@ -3,6 +3,7 @@ package app
 import (
 	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/winkfold"
@@ -37,12 +38,13 @@ func winkfoldSVG(idOrRef string) *ui.SVG {
 }
 
 // winkfoldAvatarImage 绘制内置 Winkfold 静态 SVG 头像；圆形传 full(size)，圆角方块传 rSmall / rControl。
-func winkfoldAvatarImage(c *ui.Context, it winkfold.Item, size, radius float32) ui.Element {
+func winkfoldAvatarImage(it winkfold.Item, size, radius float32) ui.Element {
 	svg := winkfoldSVG(it.ID)
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if svg == nil {
-		return ui.Box(c).Size(size, size).Radius(radius).Shrink(0)
+		return ui.Box().Style(style.Width(size), style.Height(size), style.Radius(radius), style.NoShrink(true))
 	}
-	return ui.Image(c, svg).Size(size, size).Fit(ui.Contain).Radius(radius).Shrink(0)
+	return ui.Image(svg).Fit(ui.Contain).Style(style.Width(size), style.Height(size), style.Radius(radius), style.NoShrink(true))
 }
 
 func winkfoldPackLabel(m locales.Messages, p winkfold.Pack) string {
@@ -108,51 +110,62 @@ type winkfoldActionOpts struct {
 	onReset     func()
 }
 
-func winkfoldIconAction(c *ui.Context, key string, ic *ui.SVG, tip string, danger, disabled bool) ui.Element {
+func winkfoldIconAction(key string, ic *ui.SVG, tip string, danger, disabled bool) ui.Element {
+	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
 	szBox := buttonBox()
-	btn := ui.Box(c.Key(key)).Size(szBox, szBox).Radius(rControl).Center().Shrink(0).
+	btn := ui.Box().Key(key).Style(style.Width(szBox), style.Height(szBox), style.Radius(rControl), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
 		Role(ui.RoleButton).Label(tip).Tooltip(tip).Focusable().Disabled(disabled)
 	bg := p.fill
-	fg := t.TextMuted
+	fg := style.Palette.TextMuted
 	if danger {
-		fg = t.Danger
+		fg = style.Palette.Danger
 	}
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if !disabled && btn.Hovered() {
 		bg = p.fillHi
 		if !danger {
-			fg = t.Text
+			fg = style.Palette.Text
 		}
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	btn.Background(btn.AnimateColor("bg", bg, hover)).Children(func() {
-		ui.Icon(c, ic).FontSize(smallIcon()).TextColor(fg)
+		ui.Icon(ic).Style(style.FontSize(smallIcon()), style.TextColor(fg))
 	})
 	return pressable(btn)
 }
 
-func winkfoldActionBar(c *ui.Context, opts winkfoldActionOpts) {
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
-	ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+func winkfoldActionBar(opts winkfoldActionOpts) {
+	c := ui.Current()
+	t, p, m := c.Theme(), colors(c.Theme()), L()
+	ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 		// 内置头像主切换按钮：展开时以强调色淡底 + 描边呼应下方选择面板
 		open := opts.picker != nil && opts.picker.open
 		presetLabel := m.AvatarPresetChoose()
-		preset := ui.Row(c.Key(opts.key+"-preset")).Height(buttonBox()).Padding(0, 12).Gap(6).Radius(rControl).
-			AlignItems(ui.Center).Role(ui.RoleButton).Label(presetLabel).Focusable().Disabled(opts.disabled)
-		bg, fg, border := p.fill, t.Text, ui.Transparent
+		preset := ui.Row().Key(opts.key+"-preset").Style(style.Height(buttonBox()), style.Padding(0, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton).Label(presetLabel).Focusable().Disabled(opts.disabled)
+		bg, fg, border := p.fill, style.Palette.Text, style.Transparent
+		// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 		if open {
-			bg, fg, border = p.tint, t.Accent, t.Accent
+			bg, fg, border = p.tint, style.Palette.Accent, style.Palette.Accent
 		} else if !opts.disabled && preset.Hovered() {
 			bg = p.fillHi
 		}
+		// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 		preset.Background(preset.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(border).Children(func() {
-			ui.Icon(c, iconPalette).FontSize(smallIcon()).TextColor(fg)
-			ui.Text(c, presetLabel).FontSize(fsBody).FontWeight(fwMedium).TextColor(fg).SingleLine()
+			ui.Icon(iconPalette).Style(style.FontSize(smallIcon()), style.TextColor(fg))
+			ui.Text(presetLabel).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.TextColor(fg), style.SingleLine(true))
 		})
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		if pressable(preset).Clicked() && !opts.disabled && opts.picker != nil {
 			opts.picker.toggle(opts.currentRef, opts.defaultPack)
 		}
 
-		if winkfoldIconAction(c, opts.key+"-random", iconRefresh, m.AvatarPresetRandom(), false, opts.disabled).Clicked() && !opts.disabled {
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		if winkfoldIconAction(opts.key+"-random", iconRefresh, m.AvatarPresetRandom(), false, opts.disabled).Clicked() && !opts.disabled {
 			pack := opts.defaultPack
 			if opts.picker != nil {
 				pack = opts.picker.activePack(opts.currentRef, opts.defaultPack)
@@ -162,7 +175,8 @@ func winkfoldActionBar(c *ui.Context, opts winkfoldActionOpts) {
 			}
 		}
 
-		if winkfoldIconAction(c, opts.key+"-pick", iconImage, opts.pickLabel, false, opts.disabled || opts.picking).Clicked() && !opts.disabled && !opts.picking {
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		if winkfoldIconAction(opts.key+"-pick", iconImage, opts.pickLabel, false, opts.disabled || opts.picking).Clicked() && !opts.disabled && !opts.picking {
 			if opts.picker != nil {
 				opts.picker.open = false
 			}
@@ -172,7 +186,8 @@ func winkfoldActionBar(c *ui.Context, opts winkfoldActionOpts) {
 		}
 
 		if opts.hasCustom {
-			if winkfoldIconAction(c, opts.key+"-reset", iconTrash, opts.resetLabel, opts.dangerReset, opts.disabled).Clicked() && !opts.disabled {
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			if winkfoldIconAction(opts.key+"-reset", iconTrash, opts.resetLabel, opts.dangerReset, opts.disabled).Clicked() && !opts.disabled {
 				if opts.onReset != nil {
 					opts.onReset()
 				}
@@ -182,9 +197,10 @@ func winkfoldActionBar(c *ui.Context, opts winkfoldActionOpts) {
 }
 
 // winkfoldClickablePreview 包裹头像预览，点击预览本身即可直接展开/收起内置头像选择面板。
-func winkfoldClickablePreview(c *ui.Context, key string, radius float32, tip string, disabled bool, onClick func(), content func()) {
-	box := ui.Box(c.Key(key)).Radius(radius).Shrink(0).Role(ui.RoleButton).Label(tip).Tooltip(tip).Disabled(disabled)
+func winkfoldClickablePreview(key string, radius float32, tip string, disabled bool, onClick func(), content func()) {
+	box := ui.Box().Key(key).Style(style.Radius(radius), style.NoShrink(true)).Role(ui.RoleButton).Label(tip).Tooltip(tip).Disabled(disabled)
 	box.Children(content)
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	if pressable(box).Clicked() && !disabled && onClick != nil {
 		onClick()
 	}
@@ -192,75 +208,87 @@ func winkfoldClickablePreview(c *ui.Context, key string, radius float32, tip str
 
 // winkfoldPickerPanel 渲染可复用的内置 Winkfold 头像选择面板：
 // 顶部切换全部 6 套风格，下方可滚动网格直接点选。
-func winkfoldPickerPanel(c *ui.Context, key string, st *winkfoldPickerState, currentRef string, defaultPack winkfold.Pack, round bool, onPick func(ref string)) {
+func winkfoldPickerPanel(key string, st *winkfoldPickerState, currentRef string, defaultPack winkfold.Pack, round bool, onPick func(ref string)) {
+	c := ui.Current()
 	if st == nil || !st.open {
 		return
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	pack := st.activePack(currentRef, defaultPack)
 	st.pack = pack
 	selectedItem, hasSelected := winkfold.ParseRef(currentRef)
 
-	ui.Column(c.Key(key+"-panel")).Padding(12, 12).Gap(8).Radius(rControl).Label(m.AvatarPresetTitle()).
-		Background(p.fill).BorderWidth(hairline).BorderColor(p.line).Children(func() {
-		ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-			for _, pk := range winkfold.Packs {
-				active := pk == pack
-				lbl := winkfoldPackLabel(m, pk)
-				pill := ui.Row(c.Key(key+"-pack-"+string(pk))).Height(sz(24)).Padding(0, 8).Radius(rControl).
-					AlignItems(ui.Center).Role(ui.RoleButton).Label(lbl)
-				bg := ui.Transparent
-				fg := t.TextMuted
-				border := ui.Transparent
-				if active {
-					bg = p.tint
-					fg = t.Accent
-					border = t.Accent
-				} else if pill.Hovered() {
-					bg = p.wash
-					fg = t.Text
-				}
-				pill.Background(pill.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(border).Children(func() {
-					ui.Text(c, lbl).FontSize(fsSmall).FontWeight(fwMedium).TextColor(fg).SingleLine()
-				})
-				if pressable(pill).Clicked() {
-					st.pack = pk
-				}
-			}
-		})
-
-		items := winkfold.InPack(pack)
-		cellSize := sz(38)
-		imgSize := sz(30)
-		var imgRadius float32 = rSmall
-		if round {
-			imgRadius = full(imgSize)
-		}
-		ui.Scroll(c.Key(key + "-scroll-" + string(pack))).MaxHeight(sz(168)).Children(func() {
-			ui.Row(c).Gap(6).Wrap().Padding(2, 2).Children(func() {
-				for _, it := range items {
-					selected := hasSelected && selectedItem.ID == it.ID
-					cell := ui.Box(c.Key(key+"-item-"+it.ID)).Size(cellSize, cellSize).Radius(rControl).
-						Center().Role(ui.RoleButton).Label(it.Name).Tooltip(it.Name)
-					bg := ui.Transparent
-					border := ui.Transparent
-					if selected {
+	// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key(key+"-panel").Style(style.Padding(12, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.BorderWidth(hairline), style.BorderColor(p.line)).Label(m.AvatarPresetTitle()).
+		Children(func() {
+			ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				for _, pk := range winkfold.Packs {
+					active := pk == pack
+					lbl := winkfoldPackLabel(m, pk)
+					pill := ui.Row().Key(key+"-pack-"+string(pk)).Style(style.Height(sz(24)), style.Padding(0, 8), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton).Label(lbl)
+					bg := style.Transparent
+					fg := style.Palette.TextMuted
+					border := style.Transparent
+					// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+					if active {
 						bg = p.tint
-						border = t.Accent
-					} else if cell.Hovered() {
+						fg = style.Palette.Accent
+						border = style.Palette.Accent
+					} else if pill.Hovered() {
 						bg = p.wash
+						fg = style.Palette.Text
 					}
-					cell.Background(cell.AnimateColor("bg", bg, hover)).BorderWidth(1.5).BorderColor(border)
-					cell.Children(func() {
-						winkfoldAvatarImage(c, it, imgSize, imgRadius)
+					// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+					// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+					// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
+					pill.Background(pill.AnimateColor("bg", bg, hover)).BorderWidth(hairline).BorderColor(border).Children(func() {
+						ui.Text(lbl).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(fg), style.SingleLine(true))
 					})
-					if pressable(cell).Clicked() {
-						if onPick != nil {
-							onPick(it.Ref())
-						}
-					}
+					// TODO(mygo 1.0): this handler changes st.pack, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					pressable(pill).OnClick(func() {
+						st.pack = pk
+					})
 				}
 			})
+
+			items := winkfold.InPack(pack)
+			cellSize := sz(38)
+			imgSize := sz(30)
+			var imgRadius float32 = rSmall
+			if round {
+				imgRadius = full(imgSize)
+			}
+			ui.ScrollView().Key(key + "-scroll-" + string(pack)).Style(style.MaxHeight(sz(168))).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Padding(2, 2)).Children(func() {
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+					for _, it := range items {
+						selected := hasSelected && selectedItem.ID == it.ID
+						cell := ui.Box().Key(key+"-item-"+it.ID).Style(style.Width(cellSize), style.Height(cellSize), style.Radius(rControl), style.Align(style.Center), style.Justify(style.Center)).Role(ui.RoleButton).Label(it.Name).Tooltip(it.Name)
+						bg := style.Transparent
+						border := style.Transparent
+						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+						if selected {
+							bg = p.tint
+							border = style.Palette.Accent
+						} else if cell.Hovered() {
+							bg = p.wash
+						}
+						// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
+						// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+						cell.Background(cell.AnimateColor("bg", bg, hover)).BorderWidth(1.5).BorderColor(border)
+						cell.Children(func() {
+							winkfoldAvatarImage(it, imgSize, imgRadius)
+						})
+						pressable(cell).OnClick(func() {
+							if onPick != nil {
+								onPick(it.Ref())
+							}
+						})
+					}
+				})
+			})
 		})
-	})
 }

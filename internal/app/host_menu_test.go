@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
@@ -80,8 +81,8 @@ func TestHostMenuConfiguration(t *testing.T) {
 	h1, h2 := remoteTestHost("second"), remoteTestHost("first")
 	h1.Name, h2.Name = "Studio Mac", "Office Mac"
 	writeHostMenuConfig(t, a, h1, h2)
-	tt := newTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() { a.navigation(c) })
+	tt := newTester(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.navigation() })
 	}, 600, 500)
 	settleMenu(tt)
 	a.openHostMenu()
@@ -450,7 +451,8 @@ func TestHostMenuDiscussionAndGitGuards(t *testing.T) {
 		if ran.Load() || len(g.queue) != 0 || g.busy != "" {
 			t.Fatal("host menu enabled an unmigrated Git write")
 		}
-		b.autoFetch(nil, &workspace{Path: v.root}, v.root, &trackInfo{})
+		// TODO(mygo 1.0): autoFetch reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+		b.autoFetch(&workspace{Path: v.root}, v.root, &trackInfo{})
 		if len(b.fetchAt) != 0 {
 			t.Fatal("host menu enabled automatic Fetch")
 		}
@@ -559,14 +561,16 @@ func TestHostMenuFrameKeepsActionNumbers(t *testing.T) {
 	actions := b.hostActionsBuild(appL(), remoteTestHost("remote"), true)
 	seq := 0
 	before := newPopMenu(&seq, -1)
-	build(before)
+	// TODO(mygo 1.0): build reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+	build()
 	seq = 0
 	beforeActions := newPopMenu(&seq, -1)
 	actions(beforeActions)
 	k.disconnect("remote")
 	seq = 0
 	after := newPopMenu(&seq, -1)
-	build(after)
+	// TODO(mygo 1.0): build reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+	build()
 	seq = 0
 	afterActions := newPopMenu(&seq, -1)
 	actions(afterActions)

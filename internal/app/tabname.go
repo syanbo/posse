@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -75,18 +76,23 @@ func (a *app) startRename(m locales.Messages, term terminalInfo) {
 }
 
 // renameInput 是改名时标签里的输入框：回车或点别处保存，Esc 取消；清空等于恢复默认名称。
-func (a *app) renameInput(c *ui.Context, term terminalInfo) {
-	in := ui.TextInputBase(c, &a.renameText).Label(L(c).TabRenameLabel()).FontSize(fsSmall).MinWidth(120).Grow(1)
+func (a *app) renameInput(term terminalInfo) {
+	// TODO(mygo 1.0): ui.TextInputBase takes a signal in 1.0, not a pointer: keep a.renameText in a *ui.Signal and pass it
+	in := ui.TextInputBase(&a.renameText).Label(L().TabRenameLabel()).Style(s.FontSize(fsSmall), s.MinWidth(120), s.Grow(1))
 	// 终端视图出现时会自动聚焦（切回这个标签、重新接入），没点别处就把焦点拿回来
 	if !in.Focused() {
+		// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 		in.Focus()
 	}
+	// TODO(mygo 1.0): an element's shortcuts are .OnShortcut(mods, key, fn) in 1.0, or .OnKey(func(ev ui.KeyEvent) bool { … }) returning whether it took the key; window-wide, ui.Shortcut(mods, key, fn)
+	// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+	// TODO(mygo 1.0): PressedOutside() is gone: run the code in .OnPressOutside(func() { … })
 	switch {
 	case in.Shortcut(0, ui.KeyEscape):
 		a.renaming = ""
 	case in.Submitted(), in.PressedOutside():
 		// 点了别处也保存，和访达改名一样
-		a.finishRename(L(c), term)
+		a.finishRename(L(), term)
 	}
 }
 

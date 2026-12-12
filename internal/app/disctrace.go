@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/lark"
@@ -58,7 +59,8 @@ const discTraceRefreshInterval = 2 * time.Second
 
 // execDurationText 把一轮执行的耗时格式化成紧凑等宽文字（如 18s、2m 15s、1h 05m）。
 // 进行中的轮次注册 c.After(time.Second) 让耗时随时间推进。
-func execDurationText(c *ui.Context, x discExec) string {
+func execDurationText(x discExec) string {
+	c := ui.Current()
 	if x.StartedAt == nil {
 		return ""
 	}
@@ -67,6 +69,7 @@ func execDurationText(c *ui.Context, x discExec) string {
 		dur = x.EndedAt.Sub(*x.StartedAt)
 	} else if x.State == "starting" || x.State == "running" || x.State == "waiting" {
 		dur = time.Since(*x.StartedAt)
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(time.Second)
 	} else {
 		return ""
@@ -86,31 +89,33 @@ func execDurationText(c *ui.Context, x discExec) string {
 }
 
 // discProgressLine 画进行中执行卡片里的单行实时活动摘要（工具名与参数、屏幕状态行、后台子代理数）。
-func (a *app) discProgressLine(c *ui.Context, p discProgress) {
+func (a *app) discProgressLine(p discProgress) {
+	c := ui.Current()
 	if p.Tool == "" && p.Phase == "" && p.Subagents == 0 {
 		return
 	}
-	t, m := c.Theme(), L(c)
-	ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
+	t, m := c.Theme(), L()
+	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 		if p.Tool != "" {
-			ui.Icon(c, iconTerminal).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, p.Tool).FontSize(fsSmall).Font(monoFont).FontWeight(fwMedium).TextColor(t.Text).Shrink(0)
+			ui.Icon(iconTerminal).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			ui.Text(p.Tool).Style(s.FontSize(fsSmall), s.Font(monoFont), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Text), s.NoShrink(true))
 			if p.ToolInput != "" {
-				ui.Text(c, p.ToolInput).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
+				ui.Text(p.ToolInput).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Shrink(1))
 			}
 		} else if p.Phase != "" {
-			ui.Text(c, p.Phase).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
+			ui.Text(p.Phase).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Shrink(1))
 		}
 		if p.Subagents > 0 {
-			ui.Text(c, m.DiscSubagents(p.Subagents)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Accent).
-				Padding(2, 6).Radius(rSmall).Background(colors(t).tint).Shrink(0)
+			// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(m.DiscSubagents(p.Subagents)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.Accent), s.Padding(2, 6), s.Radius(rSmall), s.Background(colors(t).tint), s.NoShrink(true))
 		}
 	})
 }
 
 // discLiveDraftBlock 在进行中的原生机器人执行卡内展示实时流式回复草稿，
 // 回合定稿后由正式 Markdown 回复消息无缝接替。
-func (a *app) discLiveDraftBlock(c *ui.Context, execID, draft string) {
+func (a *app) discLiveDraftBlock(execID, draft string) {
+	c := ui.Current()
 	text := strings.TrimSpace(draft)
 	if text == "" {
 		return
@@ -121,9 +126,10 @@ func (a *app) discLiveDraftBlock(c *ui.Context, execID, draft string) {
 	}
 	t := c.Theme()
 	p := colors(t)
-	ui.Column(c.Key("draft-"+execID)).Padding(8, 12).Radius(rSmall).
-		Background(p.card).BorderWidth(hairline).BorderColor(p.line).MinWidth(0).Children(func() {
-		ui.Text(c, text).FontSize(fsBody).TextColor(t.Text).LineHeight(1.5).Selectable()
+	// TODO(mygo 1.0): .Background(p.card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Key("draft-"+execID).Style(s.Padding(8, 12), s.Radius(rSmall), s.Background(p.card), s.BorderWidth(hairline), s.BorderColor(p.line), s.MinWidth(0)).Children(func() {
+		ui.Text(text).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Text), s.LineHeight(1.5)).Selectable()
 	})
 }
 
@@ -142,13 +148,14 @@ func canShowTrace(x discExec, mine bool, cached *discExecTrace) bool {
 }
 
 // discTraceToggle 画可折叠的「过程 / 过程 (N)」切换按钮（请求行使用默认 key）。
-func (a *app) discTraceToggle(c *ui.Context, x discExec, open bool) {
-	a.discTraceToggleAt(c, x, x.ID, open)
+func (a *app) discTraceToggle(x discExec, open bool) {
+	a.discTraceToggleAt(x, x.ID, open)
 }
 
 // discTraceToggleAt 允许请求行与回复尾注各自独立记录展开态，避免展开回复处过程时同时撑开上方请求行。
-func (a *app) discTraceToggleAt(c *ui.Context, x discExec, openKey string, open bool) {
-	t, m := c.Theme(), L(c)
+func (a *app) discTraceToggleAt(x discExec, openKey string, open bool) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
 	count := x.TraceCount
 	if tr, ok := b.traceData[x.ID]; ok && tr.EventCount > count {
@@ -162,18 +169,22 @@ func (a *app) discTraceToggleAt(c *ui.Context, x discExec, openKey string, open 
 	if open {
 		arrow = iconDown
 	}
-	btn := ui.Row(c.Key("trace-btn-"+openKey)).Gap(2).Padding(2, 6).Radius(rSmall).AlignItems(ui.Center).Shrink(0).Role(ui.RoleButton)
-	bg := ui.Transparent
+	btn := ui.Row().Key("trace-btn-"+openKey).Style(s.Gap(2), s.Padding(2, 6), s.Radius(rSmall), s.Align(s.Center), s.NoShrink(true)).Role(ui.RoleButton)
+	bg := s.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if btn.Hovered() {
 		bg = colors(t).wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	btn.Background(btn.AnimateColor("bg", bg, hover))
 	pressable(btn)
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.Accent).Shrink(0)
-		ui.Icon(c, arrow).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
+		ui.Text(label).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+		ui.Icon(arrow).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 	})
-	if btn.Clicked() {
+	// TODO(mygo 1.0): this handler changes b.traceOpen, b.traceOpen[openKey], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	btn.OnClick(func() {
 		if b.d != nil {
 			// 展开或收起过程面板时保持当前位置不动，避免吸底把被点的行顶离鼠标。
 			b.d.list.HoldPlace()
@@ -187,12 +198,13 @@ func (a *app) discTraceToggleAt(c *ui.Context, x discExec, openKey string, open 
 			b.traceOpen[openKey] = true
 			a.loadDiscTrace(x.ID, true)
 		}
-	}
+	})
 }
 
 // discTracePanel 展开展示这一轮的工具/命令/技能/网页调用时间线（左侧细线缩进，不另画闭合框）。
-func (a *app) discTracePanel(c *ui.Context, x discExec) {
-	t, m := c.Theme(), L(c)
+func (a *app) discTracePanel(x discExec) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	b := &a.disc
 	tr, has := b.traceData[x.ID]
 	active := x.State == "running" || x.State == "waiting"
@@ -202,18 +214,22 @@ func (a *app) discTracePanel(c *ui.Context, x discExec) {
 			a.loadDiscTrace(x.ID, false)
 		}
 		if active {
+			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 			c.After(discTraceRefreshInterval)
 		}
 	}
-	ui.Row(c.Key("trace-panel-"+x.ID)).Gap(8).Padding(4, 0).MinWidth(0).Children(func() {
-		ui.Box(c).Width(2).AlignSelf(ui.Stretch).Radius(full(2)).Background(colors(t).line).Shrink(0)
-		ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+	ui.Row().Key("trace-panel-"+x.ID).Style(s.Gap(8), s.Padding(4, 0), s.MinWidth(0)).Children(func() {
+		// TODO(mygo 1.0): .Background(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Width(2), s.AlignSelf(s.Stretch), s.Radius(full(2)), s.Background(colors(t).line), s.NoShrink(true))
+		ui.Column().Style(s.Gap(4), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !has && b.traceBusy[x.ID] {
-				ui.Text(c, m.DiscTraceLoading()).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Text(m.DiscTraceLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				return
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(tr.Summary.Events) == 0 {
-				ui.Text(c, m.DiscTraceEmpty()).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Text(m.DiscTraceEmpty()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				return
 			}
 			events := tr.Summary.Events
@@ -222,15 +238,14 @@ func (a *app) discTracePanel(c *ui.Context, x discExec) {
 				events = events[len(events)-20:]
 			}
 			for i, ev := range events {
-				a.discTraceEventRow(c, x.ID, i, ev)
+				a.discTraceEventRow(x.ID, i, ev)
 			}
 		})
 	})
 }
 
-func (a *app) discTraceEventRow(c *ui.Context, execID string, i int, ev discExecTraceEvent) {
-	t := c.Theme()
-	ui.Row(c.Key(fmt.Sprint("tev-", execID, "-", i))).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
+func (a *app) discTraceEventRow(execID string, i int, ev discExecTraceEvent) {
+	ui.Row().Key(fmt.Sprint("tev-", execID, "-", i)).Style(s.Gap(6), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 		ic := iconCode
 		switch ev.Kind {
 		case "cli":
@@ -242,21 +257,21 @@ func (a *app) discTraceEventRow(c *ui.Context, execID string, i int, ev discExec
 		case "search":
 			ic = iconSearch
 		}
-		icColor := t.TextMuted
+		icColor := s.Palette.TextMuted
 		if ev.Failed {
-			icColor = t.Danger
+			icColor = s.Palette.Danger
 		}
-		ui.Icon(c, ic).FontSize(fsSmall).TextColor(icColor).Shrink(0)
-		nameColor := t.Text
+		ui.Icon(ic).Style(s.FontSize(fsSmall), s.TextColor(icColor), s.NoShrink(true))
+		nameColor := s.Palette.Text
 		if ev.Failed {
-			nameColor = t.Danger
+			nameColor = s.Palette.Danger
 		}
-		ui.Text(c, ev.Name).FontSize(fsSmall).Font(monoFont).FontWeight(fwMedium).TextColor(nameColor).Shrink(0)
+		ui.Text(ev.Name).Style(s.FontSize(fsSmall), s.Font(monoFont), s.FontWeight(s.Weight(fwMedium)), s.TextColor(nameColor), s.NoShrink(true))
 		if ev.Detail != "" {
-			ui.Text(c, ev.Detail).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
+			ui.Text(ev.Detail).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Shrink(1))
 		}
 		if ev.Count > 1 {
-			ui.Text(c, fmt.Sprintf("x%d", ev.Count)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+			ui.Textf("x%d", ev.Count).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		}
 	})
 }
@@ -356,29 +371,35 @@ func discExecModelLabel(x discExec) string {
 }
 
 // discPermCard 在执行卡内嵌展示待裁决的工具权限审批（复刻飞书审批卡的允许 / 本会话允许同类 / 拒绝闭环）。
-func (a *app) discPermCard(c *ui.Context, perm discPerm) {
+func (a *app) discPermCard(perm discPerm) {
+	c := ui.Current()
 	a = a.windowOwner()
-	t, m := c.Theme(), L(c)
+	t, m := c.Theme(), L()
 	p := colors(t)
 	b := &a.disc
 	busy := b.permBusy[perm.ID]
-	ui.Row(c.Key("perm-" + perm.ID)).Gap(8).Padding(8).Radius(rControl).Background(soft(t, p.honey)).AlignItems(ui.Stretch).Children(func() {
-		ui.Box(c).Width(3).AlignSelf(ui.Stretch).Radius(full(3)).Background(p.honey).Shrink(0)
-		ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Icon(c, iconHexAlert).FontSize(fsSmall).TextColor(p.honey).Shrink(0)
-				ui.Text(c, m.DiscPermRequired()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(p.honey).Shrink(0)
+	// TODO(mygo 1.0): .Background(soft(t, p.honey)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("perm-"+perm.ID).Style(s.Gap(8), s.Padding(8), s.Radius(rControl), s.Background(soft(t, p.honey)), s.Align(s.Stretch)).Children(func() {
+		// TODO(mygo 1.0): .Background(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Width(3), s.AlignSelf(s.Stretch), s.Radius(full(3)), s.Background(p.honey), s.NoShrink(true))
+		ui.Column().Style(s.Gap(6), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Icon(iconHexAlert).Style(s.FontSize(fsSmall), s.TextColor(p.honey), s.NoShrink(true))
+				// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(m.DiscPermRequired()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(p.honey), s.NoShrink(true))
 				if perm.Tool != "" {
-					ui.Text(c, perm.Tool).FontSize(fsSmall).Font(monoFont).FontWeight(fwMedium).TextColor(t.Text).
-						Padding(2, 6).Radius(rSmall).Background(p.card).SingleLine().Shrink(0)
+					// TODO(mygo 1.0): .Background(p.card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(perm.Tool).Style(s.FontSize(fsSmall), s.Font(monoFont), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Text), s.Padding(2, 6), s.Radius(rSmall), s.Background(p.card), s.SingleLine(true), s.NoShrink(true))
 				}
 			})
 			if strings.TrimSpace(perm.Summary) != "" {
-				ui.Box(c).Padding(6, 8).Radius(rSmall).Background(p.code).Children(func() {
-					ui.Text(c, strings.TrimSpace(perm.Summary)).FontSize(fsSmall).Font(monoFont).TextColor(t.Text).LineHeight(1.4).MaxLines(6).Selectable()
+				// TODO(mygo 1.0): .Background(p.code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Padding(6, 8), s.Radius(rSmall), s.Background(p.code)).Children(func() {
+					ui.Text(strings.TrimSpace(perm.Summary)).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.LineHeight(1.4), s.MaxLines(6)).Selectable()
 				})
 			}
-			ui.Row(c).Gap(6).Wrap().Children(func() {
+			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 				decide := func(behavior string) {
 					if b.permBusy == nil {
 						b.permBusy = map[string]bool{}
@@ -392,16 +413,22 @@ func (a *app) discPermCard(c *ui.Context, perm discPerm) {
 						q.refresh()
 					}()
 				}
-				if pressable(compactAccentButton(c.Key("perm-allow-"+perm.ID), m.DiscPermAllow()).Disabled(busy)).Clicked() && !busy {
+				// TODO(mygo 1.0): compactAccentButton no longer takes a context: give the key to the element it makes with .Key
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if pressable(compactAccentButton(m.DiscPermAllow()).Disabled(busy)).Clicked() && !busy {
 					decide("allow")
 				}
 				if perm.RuleLabel != "" {
-					btn := compactButton(c.Key("perm-session-"+perm.ID), m.DiscPermAllowSession()).Disabled(busy).Tooltip(perm.RuleLabel)
+					// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
+					btn := compactButton(m.DiscPermAllowSession()).Disabled(busy).Tooltip(perm.RuleLabel)
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 					if pressable(btn).Clicked() && !busy {
 						decide("allow_session")
 					}
 				}
-				if pressable(compactDangerButton(c.Key("perm-deny-"+perm.ID), m.DiscPermDeny()).Disabled(busy)).Clicked() && !busy {
+				// TODO(mygo 1.0): compactDangerButton no longer takes a context: give the key to the element it makes with .Key
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if pressable(compactDangerButton(m.DiscPermDeny()).Disabled(busy)).Clicked() && !busy {
 					decide("deny")
 				}
 			})
@@ -410,7 +437,8 @@ func (a *app) discPermCard(c *ui.Context, perm discPerm) {
 }
 
 // discReplyFooter 在回复正文下方以克制轻灰尾注展示模型、工作区、耗时与可原地展开的过程时间线。
-func (a *app) discReplyFooter(c *ui.Context, d *discDetail, msg discMessage) {
+func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
+	c := ui.Current()
 	if msg.Execution == "" {
 		return
 	}
@@ -418,7 +446,7 @@ func (a *app) discReplyFooter(c *ui.Context, d *discDetail, msg discMessage) {
 	if !ok {
 		return
 	}
-	t, m := c.Theme(), L(c)
+	t, m := c.Theme(), L()
 	p := colors(t)
 	b := &a.disc
 	mine := d.mine(x.Owner)
@@ -434,40 +462,44 @@ func (a *app) discReplyFooter(c *ui.Context, d *discDetail, msg discMessage) {
 	if mine && x.WorkspaceLabel != "" {
 		wsLabel = a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)
 	}
-	dur := execDurationText(c, x)
+	dur := execDurationText(x)
 	if modelLabel == "" && wsLabel == "" && dur == "" && !traceable {
 		return
 	}
-	ui.Column(c.Key("reply-meta-" + msg.ID)).Gap(4).MinWidth(0).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+	ui.Column().Key("reply-meta-"+msg.ID).Style(s.Gap(4), s.MinWidth(0)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			wrote := false
 			sep := func() {
 				if wrote {
-					ui.Text(c, "·").FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text("·").Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
 				}
 				wrote = true
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if modelLabel != "" {
 				sep()
-				ui.Text(c, modelLabel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Shrink(0)
+				ui.Text(modelLabel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 			}
 			if wsLabel != "" {
 				sep()
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-					ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
-					ui.Text(c, wsLabel).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1).MinWidth(0)
+				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(1), s.MinWidth(0)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Icon(iconBranch).Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
+					ui.Text(wsLabel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Shrink(1), s.MinWidth(0))
 				})
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if dur != "" {
 				sep()
-				ui.Text(c, dur).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+				ui.Text(dur).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			}
 			if traceable {
-				a.discTraceToggleAt(c, x, openKey, traceOpen)
+				a.discTraceToggleAt(x, openKey, traceOpen)
 			}
 		})
 		if traceOpen {
-			a.discTracePanel(c, x)
+			a.discTracePanel(x)
 		}
 	})
 }

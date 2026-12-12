@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/files"
@@ -40,12 +41,14 @@ func TestSkillReaderLinksImagesAndSource(t *testing.T) {
 	t.Cleanup(r.close)
 	a.readSkillDocument(sk, sk.File)
 	var guideLabelWidth float32
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
+		c := ui.Current()
 		a.runPending()
-		guideLabelWidth, _ = c.MeasureText(0, ui.Span{Text: "go to guide", Font: monoFont, Size: a.mdSize() * 0.85, Weight: fwBold})
-		ui.Column(c).Fill().Children(func() {
-			a.skillDocumentModeButton(c)
-			a.skillDocumentView(c, sk)
+		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
+		guideLabelWidth, _ = c.MeasureText(0, ui.Span{Text: "go to guide", Style: s.Of(s.Font(monoFont), s.FontSize(a.mdSize()*0.85), s.FontWeight(s.Weight(fwBold)))})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.skillDocumentModeButton()
+			a.skillDocumentView(sk)
 		})
 	}, 700, 350)
 	until(t, tt, "skill entry", func() bool { return tt.HasText("go to guide") && tt.HasText("name") })
@@ -122,11 +125,11 @@ func TestSkillTreeAndMarkdownShareSymlinkedDocument(t *testing.T) {
 	a := previewApp(t)
 	r := &a.skills.reader
 	t.Cleanup(r.close)
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
 		a.runPending()
-		ui.Row(c).Fill().Children(func() {
-			ui.Column(c).Width(230).FillHeight().Children(func() { a.skillFilesList(c, sk, false) })
-			ui.Column(c).Grow(1).FillHeight().Children(func() { a.skillDocumentView(c, sk) })
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(230), s.Height(s.Fill)).Children(func() { a.skillFilesList(sk, false) })
+			ui.Column().Style(s.Grow(1), s.Height(s.Fill)).Children(func() { a.skillDocumentView(sk) })
 		})
 	}, 740, 500)
 	until(t, tt, "skill tree", func() bool { return tt.HasText("shortcut") })
@@ -306,9 +309,9 @@ func TestSkillFileTabsSelectionAndLifetime(t *testing.T) {
 	a.selectSkillDocument(beta, beta.File)
 	other := r.doc
 	a.selectSkillDetail(alpha)
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
 		a.runPending()
-		ui.Row(c).Fill().Children(func() { a.skillTabs(c, alpha) })
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.skillTabs(alpha) })
 	}, 580, 50)
 	tt.Frame()
 	if r.path != "" || len(r.tabs[alpha.Dir]) != 2 || !tt.HasText(alpha.Name) || tt.HasText("详情") || !tt.HasText("notes.md") {

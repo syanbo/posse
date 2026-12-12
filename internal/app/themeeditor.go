@@ -2,7 +2,7 @@ package app
 
 import (
 	"context"
-	"fmt"
+
 	"math"
 	"math/rand/v2"
 	"path/filepath"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -690,47 +691,56 @@ func (a *app) finishDeleteCustomTheme(pluginID string, editorSeq uint64, err err
 }
 
 // themeEditorDialog 渲染 Rex 风格可视化自定义主题编辑器弹框。
-func (a *app) themeEditorDialog(c *ui.Context) {
+func (a *app) themeEditorDialog() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	te := &owner.themeEdit
 	if !te.open {
 		return
 	}
 	open := true
-	ui.Modal(c.Key("theme-editor"), &open, func() {
-		t, p, m := c.Theme(), colors(c.Theme()), L(c)
-		zh := isChineseLocale(c)
-		ui.Column(c).Width(themeEditorModalWidth()).MaxWidthPercent(100).Shrink(1).MinHeight(0).Gap(8).Children(func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
+		t, p, m := c.Theme(), colors(c.Theme()), L()
+		zh := isChineseLocale()
+		ui.Column().Style(style.Width(themeEditorModalWidth()), style.MaxWidth(style.Percent(100)), style.Shrink(1), style.MinHeight(0), style.Gap(8)).Children(func() {
 			// 1. 顶栏（固定不随滚动区卷走）：调色板徽标 + 标题输入框（带随机骰子）+ 浅/深色切换胶囊
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(0, 0, 4, 0).Shrink(0).Children(func() {
-				themeEditorBadge(c)
+			ui.Row().Style(style.Gap(12), style.Align(style.Center), style.Padding(0, 0, 4, 0), style.NoShrink(true)).Children(func() {
+				themeEditorBadge()
 				nameBg := p.card
 				if t.Dark {
 					nameBg = p.fill
 				}
-				nameBox := ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Height(themeEditorNameHeight()).Padding(0, 6, 0, 12).Gap(6).
-					Radius(rControl).Background(nameBg).AlignItems(ui.Center)
+				// TODO(mygo 1.0): .Background(nameBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				nameBox := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(themeEditorNameHeight()), style.Padding(0, 6, 0, 12), style.Gap(6), style.Radius(rControl), style.Background(nameBg), style.Align(style.Center))
 				var nameIn ui.Element
 				nameBox.Children(func() {
-					nameIn = ui.TextInputBase(c.Key("te-name"), &te.name).
-						Placeholder(m.ThemeEditorNamePlaceholder()).Label(m.ThemeEditorNamePlaceholder()).
-						FontSize(fsTitle).FontWeight(fwMedium).Grow(1).Shrink(1).MinWidth(0)
+					// TODO(mygo 1.0): ui.TextInputBase takes a signal in 1.0, not a pointer: keep te.name in a *ui.Signal and pass it
+					nameIn = ui.TextInputBase(&te.name).
+						Placeholder(m.ThemeEditorNamePlaceholder()).Key("te-name").
+						Label(m.ThemeEditorNamePlaceholder()).
+						Style(style.FontSize(fsTitle), style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 					if te.focusName {
+						// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 						nameIn.Focus()
 						te.focusName = false
 					}
+					// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 					if nameIn.Changed() {
 						te.err = ""
 						te.notice = ""
 					}
-					if iconButtonSized(c.Key("te-rand-name"), iconDice, m.ThemeEditorRandomName(), compactBox(), smallIcon()).
-						Tooltip(m.ThemeEditorRandomName()).Clicked() {
+					// TODO(mygo 1.0): this handler changes te.name, te.err, te.notice, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					iconButtonSized(iconDice, m.ThemeEditorRandomName(), compactBox(), smallIcon()).
+						Tooltip(m.ThemeEditorRandomName()).OnClick(func() {
 						te.name = randomThemeEditorName(te.name)
 						te.err = ""
 						te.notice = ""
-					}
+					})
 				})
-				themeEditorNameBox(c, nameBox, nameIn.Focused())
+				themeEditorNameBox(nameBox, nameIn.Focused())
 
 				badgeIcon := iconSun
 				badgeLabel := m.ThemeEditorLightBadge()
@@ -738,18 +748,20 @@ func (a *app) themeEditorDialog(c *ui.Context) {
 					badgeIcon = iconMoon
 					badgeLabel = m.ThemeEditorDarkBadge()
 				}
-				if themeEditorAppearancePill(c.Key("te-appearance-pill"), badgeIcon, badgeLabel).Clicked() {
+				// TODO(mygo 1.0): themeEditorAppearancePill no longer takes a context: give the key to the element it makes with .Key
+				themeEditorAppearancePill(badgeIcon, badgeLabel).OnClick(func() {
 					owner.themeEditorSetDark(m, !te.dark)
-				}
+				})
 			})
 
 			// 中间主体放入可滚动容器，确保最小窗口高度或大字号下底栏主操作按钮始终可见可点。
-			ui.Scroll(c.Key("te-scroll")).Shrink(1).MinHeight(0).Children(func() {
-				ui.Column(c).Gap(8).Children(func() {
+			ui.ScrollView().Key("te-scroll").Style(style.Shrink(1), style.MinHeight(0)).Children(func() {
+				ui.Column().Style(style.Gap(8)).Children(func() {
 					// 2. Colors 标题行：左侧标题 + 基于预设下拉，右侧实时预览开关
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, m.ThemeEditorColorsTitle()).FontSize(fsBody).FontWeight(fwBold)
-						menuButton(c, compactButton(c.Key("te-seed-btn"), m.ThemeEditorSeedFrom()), func(pm *popMenu) {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Text(m.ThemeEditorColorsTitle()).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwBold)))
+						// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
+						menuButton(compactButton(m.ThemeEditorSeedFrom()), func(pm *popMenu) {
 							for _, fam := range owner.plugins.families {
 								label := themeFamilyLabel(m, zh, fam)
 								if fam.Light != nil && fam.Dark != nil {
@@ -770,10 +782,14 @@ func (a *app) themeEditorDialog(c *ui.Context) {
 								}
 							}
 						})
-						ui.Spacer(c)
-						ui.Text(c, m.ThemeEditorLivePreview()).FontSize(fsSmall).TextColor(t.TextMuted)
+						ui.Spacer()
+						ui.Text(m.ThemeEditorLivePreview()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 						prevOn := te.preview
-						if ui.Switch(c.Key("te-preview"), &prevOn).Label(m.ThemeEditorLivePreview()).Changed() {
+						// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep prevOn in a *ui.Signal and pass it
+						// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+						// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+						// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+						if ui.Switch(&prevOn).Key("te-preview").Label(m.ThemeEditorLivePreview()).Changed() {
 							te.preview = prevOn
 							owner.applyActiveThemes()
 							owner.invalidateAllWindows()
@@ -781,41 +797,47 @@ func (a *app) themeEditorDialog(c *ui.Context) {
 					})
 
 					// 3. 三组色卡容器（6 终端基础色 + 8 ANSI 标准色 + 8 ANSI 亮色）
-					settingsGroupCard(c).Padding(8, 12).Gap(8).Children(func() {
-						owner.themeEditorColorRow(c, m.ThemeEditorTerminalGroup(), 0, 6, 8)
-						owner.themeEditorColorRow(c, m.ThemeEditorANSIStandard(), themeSlotANSI0, 8, 6)
-						owner.themeEditorColorRow(c, m.ThemeEditorANSIBright(), themeSlotANSI0+8, 8, 6)
+					settingsGroupCard().Style(style.Padding(8, 12), style.Gap(8)).Children(func() {
+						owner.themeEditorColorRow(m.ThemeEditorTerminalGroup(), 0, 6, 8)
+						owner.themeEditorColorRow(m.ThemeEditorANSIStandard(), themeSlotANSI0, 8, 6)
+						owner.themeEditorColorRow(m.ThemeEditorANSIBright(), themeSlotANSI0+8, 8, 6)
 					})
 
 					// 4. 点击任一色块时展开的内嵌 HSV 调色板
 					if te.activeSlot >= 0 && te.activeSlot < themeSlotCount {
-						owner.themeEditorHSVPicker(c)
+						owner.themeEditorHSVPicker()
 					}
 
 					// 5. 校验或保存/导出反馈条
+					// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					if te.err != "" {
-						ui.Row(c.Key("te-err")).Padding(8, 12).Radius(rControl).Background(soft(t, t.Danger)).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, te.err).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+						ui.Row().Key("te-err").Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger)), style.Align(style.Center)).Children(func() {
+							ui.Text(te.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 						})
 					} else if te.notice != "" {
-						ui.Row(c.Key("te-notice")).Padding(8, 12).Radius(rControl).Background(soft(t, p.sage)).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, te.notice).FontSize(fsSmall).TextColor(p.sage).Wrap()
+						// TODO(mygo 1.0): .Background(soft(t, p.sage)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Row().Key("te-notice").Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.sage)), style.Align(style.Center)).Children(func() {
+							// TODO(mygo 1.0): .TextColor(p.sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text(te.notice).Style(style.FontSize(fsSmall), style.TextColor(p.sage))
 						})
 					}
 				})
 			})
 
 			// 6. 底栏（固定）：左 还原 + 导出（+ 编辑态柔红删除胶囊），右 取消 + 保存并应用全圆角胶囊
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(4, 0, 0, 0).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 0, 0, 0), style.NoShrink(true)).Children(func() {
 				dirty := te.isDirty()
-				if pressable(pillGhostButton(c.Key("te-revert"), m.ThemeEditorRevert(), !dirty || te.saving)).Clicked() {
+				// TODO(mygo 1.0): pillGhostButton no longer takes a context: give the key to the element it makes with .Key
+				pressable(pillGhostButton(m.ThemeEditorRevert(), !dirty || te.saving)).OnClick(func() {
 					owner.themeEditorRevert()
-				}
-				if pressable(pillButton(c.Key("te-export"), m.ThemeEditorExport())).Disabled(te.saving).Clicked() {
+				})
+				// TODO(mygo 1.0): pillButton no longer takes a context: give the key to the element it makes with .Key
+				pressable(pillButton(m.ThemeEditorExport())).Disabled(te.saving).OnClick(func() {
 					owner.exportThemeEditor(m)
-				}
+				})
 				if te.editingPluginID != "" {
-					if pressable(pillDangerButton(c.Key("te-delete"), m.SettingsThemeDeleteMenu())).Disabled(te.saving).Clicked() {
+					// TODO(mygo 1.0): pillDangerButton no longer takes a context: give the key to the element it makes with .Key
+					pressable(pillDangerButton(m.SettingsThemeDeleteMenu())).Disabled(te.saving).OnClick(func() {
 						pid := te.editingPluginID
 						delName := te.name
 						owner.settingsConfirm(
@@ -824,46 +846,52 @@ func (a *app) themeEditorDialog(c *ui.Context) {
 							m.CommonDelete(),
 							func() { owner.deleteCustomTheme(pid) },
 						)
-					}
+					})
 				}
-				ui.Spacer(c)
-				if pressable(pillButton(c.Key("te-cancel"), m.CommonCancel())).Disabled(te.saving).Clicked() {
+				ui.Spacer()
+				// TODO(mygo 1.0): pillButton no longer takes a context: give the key to the element it makes with .Key
+				pressable(pillButton(m.CommonCancel())).Disabled(te.saving).OnClick(func() {
 					owner.closeThemeEditor()
-				}
-				if pressable(pillAccentButton(c.Key("te-save"), m.ThemeEditorSaveApply())).Disabled(te.saving).Clicked() {
+				})
+				// TODO(mygo 1.0): pillAccentButton no longer takes a context: give the key to the element it makes with .Key
+				pressable(pillAccentButton(m.ThemeEditorSaveApply())).Disabled(te.saving).OnClick(func() {
 					owner.saveThemeEditor(m)
-				}
+				})
 			})
 		})
-	})
+	}).Key("theme-editor")
+
 	if !open && !te.saving {
 		owner.closeThemeEditor()
 	}
 }
 
-func (a *app) themeEditorColorRow(c *ui.Context, heading string, start, count int, gap float32) {
+func (a *app) themeEditorColorRow(heading string, start, count int, gap float32) {
+	c := ui.Current()
 	owner := a.windowOwner()
 	te := &owner.themeEdit
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	hexBg := p.card
 	if t.Dark {
 		hexBg = p.canvas
 	}
-	ui.Column(c.Key("te-grp:" + heading)).Gap(6).Children(func() {
-		ui.Text(c, heading).FontSize(fsSmall).FontWeight(fwBold).TextColor(t.Text)
-		ui.Row(c).Gap(gap).AlignItems(ui.Start).Children(func() {
+	ui.Column().Key("te-grp:" + heading).Style(style.Gap(6)).Children(func() {
+		ui.Text(heading).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Text))
+		ui.Row().Style(style.Gap(gap), style.Align(style.Start)).Children(func() {
 			for i := 0; i < count; i++ {
 				idx := start + i
 				slot := &te.slots[idx]
 				label := themeSlotLabel(m, idx)
 				active := te.activeSlot == idx
-				ui.Column(c.Key(idx)).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
-					ui.Text(c, label).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-					card := ui.Column(c).Radius(rRow).Background(hexBg).Clip()
+				ui.Column().Key(idx).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(4)).Children(func() {
+					ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					// TODO(mygo 1.0): .Background(hexBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					card := ui.Column().Style(style.Radius(rRow), style.Background(hexBg), style.Overflow(style.Clip))
 					card.Children(func() {
-						swBtn := ui.ButtonBase(c.Key("sw")).WidthPercent(100).Height(themeEditorSwatchTopHeight()).
-							Background(pluginColor(slot.color)).Cursor(ui.CursorPointer).Label(label)
-						if swBtn.Clicked() {
+						// TODO(mygo 1.0): .Background(pluginColor(slot.color)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						swBtn := ui.ButtonBase().Key("sw").Style(style.Width(style.Percent(100)), style.Height(themeEditorSwatchTopHeight()), style.Background(pluginColor(slot.color)), style.Cursor(style.CursorPointer)).Label(label)
+						// TODO(mygo 1.0): this handler changes te.activeSlot, te.pickH, te.pickS, te.pickV, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+						swBtn.OnClick(func() {
 							if te.activeSlot == idx {
 								te.activeSlot = -1
 							} else {
@@ -875,13 +903,15 @@ func (a *app) themeEditorColorRow(c *ui.Context, heading string, start, count in
 								}
 								te.pickS, te.pickV = s, v
 							}
-						}
-						themeEditorSwatchDivider(c)
-						inRow := ui.Row(c).Height(themeEditorSwatchInputHeight()).Padding(0, 2).AlignItems(ui.Center).Background(hexBg)
+						})
+						themeEditorSwatchDivider()
+						// TODO(mygo 1.0): .Background(hexBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						inRow := ui.Row().Style(style.Height(themeEditorSwatchInputHeight()), style.Padding(0, 2), style.Align(style.Center), style.Background(hexBg))
 						inRow.Children(func() {
-							in := ui.TextInputBase(c.Key("hex"), &slot.hex).
-								Font(monoFont).FontSize(fsSmall).FontFeatures("tnum").TextAlign(ui.Center).
-								Label(label).Grow(1).Shrink(1).MinWidth(0)
+							// TODO(mygo 1.0): ui.TextInputBase takes a signal in 1.0, not a pointer: keep slot.hex in a *ui.Signal and pass it
+							in := ui.TextInputBase(&slot.hex).Key("hex").
+								Style(style.Font(monoFont), style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextAlign(style.Center), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Label(label)
+							// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 							if in.Changed() {
 								raw := strings.TrimSpace(slot.hex)
 								if raw != "" && !strings.HasPrefix(raw, "#") {
@@ -905,32 +935,37 @@ func (a *app) themeEditorColorRow(c *ui.Context, heading string, start, count in
 							}
 						})
 					})
-					themeEditorSwatchCard(c, card, active, slot.invalid)
+					themeEditorSwatchCard(card, active, slot.invalid)
 				})
 			}
 		})
 	})
 }
 
-func (a *app) themeEditorHSVPicker(c *ui.Context) {
+func (a *app) themeEditorHSVPicker() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	te := &owner.themeEdit
 	idx := te.activeSlot
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	slot := &te.slots[idx]
 	thumbR := themeEditorSliderThumbRadius()
 
-	settingsGroupCard(c.Key("te-hsv")).Padding(8, 12).Children(func() {
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+	// TODO(mygo 1.0): settingsGroupCard no longer takes a context: give the key to the element it makes with .Key
+	settingsGroupCard().Style(style.Padding(8, 12)).Children(func() {
+		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 			// 左侧 2D 饱和度 × 明度选色板
-			pad := ui.Box(c.Key("te-sv-pad")).Size(themeEditorPickerPadW(), themeEditorPickerPadH()).Shrink(0).Cursor(ui.CursorPointer)
+			pad := ui.Box().Key("te-sv-pad").Style(style.Width(themeEditorPickerPadW()), style.Height(themeEditorPickerPadH()), style.NoShrink(true), style.Cursor(style.CursorPointer))
 			hue, sat, val := te.pickH, te.pickS, te.pickV
 			padBorder := p.line
 			pad.Draw(func(pt *ui.Painter, r ui.Rect) {
 				paintThemeEditorSVPad(pt, r, hue, sat, val, padBorder)
 			})
+			// TODO(mygo 1.0): Dragged is gone: .OnPointer gets the moves of a press on the element (Kind ui.PointerMove, X and Y in its box) wherever the pointer goes; .Draggable(offset, ui.DraggableOptions{…}) moves it with a *ui.Signal[ui.Point]
 			_, _, dragged := pad.Dragged()
+			// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 			if pad.Pressed() || dragged {
+				// TODO(mygo 1.0): PointerPosition is gone: .OnPointerMove(func(x, y float32) { … }), or X and Y of .OnPointer's ui.PointerEvent
 				px, py, _ := pad.PointerPosition()
 				b := pad.Bounds()
 				if b.W > 0 && b.H > 0 {
@@ -941,37 +976,41 @@ func (a *app) themeEditorHSVPicker(c *ui.Context) {
 			}
 
 			// 右侧三段均衡工作台：顶行色值读数 + 中段色相滑条 + 底段明度滑条，与左侧 2D 面板严丝合缝对齐
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					themeEditorPreviewChip(c, slot.color)
-					ui.Text(c, themeSlotLabel(m, idx)).FontSize(fsBody).FontWeight(fwBold)
-					ui.Row(c).Padding(2, 6).Radius(rSmall).Background(p.fill).AlignItems(ui.Center).Shrink(0).Children(func() {
-						ui.Text(c, plugin.FormatHex(slot.color)).FontSize(fsSmall).Font(monoFont).FontFeatures("tnum").TextColor(t.Text)
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					themeEditorPreviewChip(slot.color)
+					ui.Text(themeSlotLabel(m, idx)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwBold)))
+					// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Row().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.fill), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						ui.Text(plugin.FormatHex(slot.color)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text))
 					})
-					ui.Text(c, fmt.Sprintf("H %d°  S %d%%  B %d%%",
+					ui.Textf("H %d°  S %d%%  B %d%%",
 						int(math.Round(te.pickH)),
 						int(math.Round(te.pickS*100)),
 						int(math.Round(te.pickV*100)),
-					)).FontSize(fsSmall).Font(monoFont).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
-					ui.Spacer(c)
-					if iconButtonSized(c.Key("te-hsv-close"), iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
+					).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					ui.Spacer()
+					// TODO(mygo 1.0): this handler changes te.activeSlot, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).OnClick(func() {
 						te.activeSlot = -1
-					}
+					})
 				})
 
-				ui.Column(c).Gap(2).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, m.ThemeEditorHue()).FontSize(fsSmall).TextColor(t.TextMuted)
-						ui.Spacer(c)
-						ui.Text(c, fmt.Sprintf("%d°", int(math.Round(te.pickH)))).FontSize(fsSmall).Font(monoFont).FontFeatures("tnum").TextColor(t.TextMuted)
+				ui.Column().Style(style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Align(style.Center)).Children(func() {
+						ui.Text(m.ThemeEditorHue()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						ui.Spacer()
+						ui.Textf("%d°", int(math.Round(te.pickH))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 					})
-					bar := ui.Box(c.Key("te-hue-bar")).WidthPercent(100).Height(themeEditorSliderBoxH()).Cursor(ui.CursorPointer)
+					bar := ui.Box().Key("te-hue-bar").Style(style.Width(style.Percent(100)), style.Height(themeEditorSliderBoxH()), style.Cursor(style.CursorPointer))
 					barHue := te.pickH
 					barBorder := p.line
 					bar.Draw(func(pt *ui.Painter, r ui.Rect) {
 						paintThemeEditorHueBar(pt, r, barHue, barBorder)
 					})
 					_, _, hDrag := bar.Dragged()
+					// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 					if bar.Pressed() || hDrag {
 						px, _, _ := bar.PointerPosition()
 						b := bar.Bounds()
@@ -983,19 +1022,20 @@ func (a *app) themeEditorHSVPicker(c *ui.Context) {
 					}
 				})
 
-				ui.Column(c).Gap(2).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, m.ThemeEditorBrightness()).FontSize(fsSmall).TextColor(t.TextMuted)
-						ui.Spacer(c)
-						ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(te.pickV*100)))).FontSize(fsSmall).Font(monoFont).FontFeatures("tnum").TextColor(t.TextMuted)
+				ui.Column().Style(style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Align(style.Center)).Children(func() {
+						ui.Text(m.ThemeEditorBrightness()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						ui.Spacer()
+						ui.Textf("%d%%", int(math.Round(te.pickV*100))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 					})
-					vBar := ui.Box(c.Key("te-val-bar")).WidthPercent(100).Height(themeEditorSliderBoxH()).Cursor(ui.CursorPointer)
+					vBar := ui.Box().Key("te-val-bar").Style(style.Width(style.Percent(100)), style.Height(themeEditorSliderBoxH()), style.Cursor(style.CursorPointer))
 					vHue, vSat, vVal := te.pickH, te.pickS, te.pickV
 					vBorder := p.line
 					vBar.Draw(func(pt *ui.Painter, r ui.Rect) {
 						paintThemeEditorBrightnessBar(pt, r, vHue, vSat, vVal, vBorder)
 					})
 					_, _, vDrag := vBar.Dragged()
+					// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
 					if vBar.Pressed() || vDrag {
 						px, _, _ := vBar.PointerPosition()
 						b := vBar.Bounds()

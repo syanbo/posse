@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/files"
@@ -78,8 +79,8 @@ func TestSkillBrowserNavigation(t *testing.T) {
 		}
 	}
 	// 详情正文顶部不再重复渲染技能名称，只在顶栏首个标签展示
-	detailOnly := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.skillDetail(c, sk) })
+	detailOnly := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.skillDetail(sk) })
 	}, 640, 640)
 	if _, dup := detailOnly.Find(sk.Name); dup {
 		t.Fatalf("skill detail body still renders duplicate skill title %q", sk.Name)
@@ -224,8 +225,8 @@ func TestSkillFilePanelRemount(t *testing.T) {
 	previewSkillsBoard(a, "")
 	previewSkillGuide(a)
 	s := &a.skills
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { a.skillsBoard(c) })
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.skillsBoard() })
 	}, 960, 600)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tree := locales.In("zh-Hans").KeysFileTreeLabel()

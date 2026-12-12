@@ -199,6 +199,6 @@ func animate(p *ui.Painter, a *animPlayer) {
 		return
 	}
 	if wait := a.step(p.Now()); wait > 0 {
-		p.After(wait)
+		p.RepaintAfter(wait)
 	}
 }

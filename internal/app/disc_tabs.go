@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -431,24 +432,28 @@ func (a *app) discFilesShown(d *discDetail, w *workspace) bool {
 
 // discFixedTabRow 用于顶栏无关闭按钮的固定标签（主「对话」与存活 Agent 终端），左右内边距对称，
 // 避免复用可关闭文件标签的右 4px 内边距导致文字贴边。
-func discFixedTabRow(c *ui.Context, label string, active bool) ui.Element {
-	row := ui.Row(c).Height(sz(28)).Padding(0, 8).Gap(6).Radius(rControl).Shrink(0).
-		AlignItems(ui.Center).Role(ui.RoleButton).Label(label)
-	bg := ui.Transparent
+func discFixedTabRow(label string, active bool) ui.Element {
+	c := ui.Current()
+	row := ui.Row().Style(s.Height(sz(28)), s.Padding(0, 8), s.Gap(6), s.Radius(rControl), s.NoShrink(true), s.Align(s.Center)).Role(ui.RoleButton).Label(label)
+	bg := s.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	switch {
 	case active:
-		bg = c.Theme().SurfacePressed
+		bg = s.Palette.SurfacePressed
 	case row.Hovered():
 		bg = colors(c.Theme()).wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	return row.Background(row.AnimateColor("bg", bg, hover))
 }
 
 // discTopBar 渲染讨论/机器人详情页顶栏，与工作区 columnStrip 保持一致的高度、垂直居中与左右边距，
 // 确保在工作区与机器人会话之间切换时顶栏标签与右侧面板按钮零跳动。
-func (a *app) discTopBar(c *ui.Context, d *discDetail, discWS *workspace, roomKey string, rightReserve float32) {
-	p, m := colors(c.Theme()), L(c)
-	_, bandBg, _ := chromeColors(c, a.windowOwner().state.ThemeMaterial)
+func (a *app) discTopBar(d *discDetail, discWS *workspace, roomKey string, rightReserve float32) {
+	c := ui.Current()
+	p, m := colors(c.Theme()), L()
+	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	useTabs := false
 	if d != nil {
 		st := a.discTabsFor(d.key)
@@ -456,18 +461,21 @@ func (a *app) discTopBar(c *ui.Context, d *discDetail, discWS *workspace, roomKe
 		a.pruneDiscSubTabs(d.key, st)
 		useTabs = isBotManagedDisc(d) || len(st.tabs) > 0
 	}
-	leftPad := 16 + a.barInset(c)
+	leftPad := 16 + a.barInset()
 	if useTabs {
-		leftPad = 8 + a.barInset(c)
+		leftPad = 8 + a.barInset()
 	}
-	ui.Row(c.Key("disc-top-bar")).Height(titleHeight(c)).Shrink(0).Padding(0, iconBarPad(), 0, leftPad).Gap(8).
-		AlignItems(ui.Center).Background(bandBg).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow().Children(func() {
+	// TODO(mygo 1.0): .Padding(leftPad) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Background(bandBg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("disc-top-bar").Style(s.Height(titleHeight()), s.NoShrink(true), s.Padding(0, iconBarPad(), 0, leftPad), s.Gap(8), s.Align(s.Center), s.Background(bandBg), s.BorderColor(p.line), s.BorderWidth(0, 0, hairline, 0)).DragWindow().Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if d != nil {
-			a.discTabBar(c, d, discWS, useTabs, rightReserve)
+			a.discTabBar(d, discWS, useTabs, rightReserve)
 		} else {
 			title, _, _ := a.discTabTitle(m, roomKey)
-			titleText(c, title, fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
-			ui.Spacer(c)
+			titleText(title, fsTitle).Style(s.MaxLines(1), s.Shrink(1), s.MinWidth(0))
+			ui.Spacer()
 		}
 	})
 }
@@ -475,69 +483,73 @@ func (a *app) discTopBar(c *ui.Context, d *discDetail, discWS *workspace, roomKe
 // discTabBar 渲染机器人/讨论会话页顶栏内容：
 // 机器人会话有存活后台 worker 时自动把对应的 Agent 终端挂为顶栏 Tab，便于与主「对话」Tab 一键互切；
 // 无存活 worker 且无打开文件时保持克制，不占多余终端标签位。
-func (a *app) discTabBar(c *ui.Context, d *discDetail, discWS *workspace, useTabs bool, rightReserve float32) {
-	m := L(c)
+func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightReserve float32) {
+	m := L()
 	st := a.discTabsFor(d.key)
 	if !useTabs {
-		a.discHeaderInfo(c, d)
-		a.discHeaderActions(c, d, rightReserve)
+		a.discHeaderInfo(d)
+		a.discHeaderActions(d, rightReserve)
 		return
 	}
 
-	t := c.Theme()
 	archived := d.info.Status == "archived"
 
 	// 左侧横向标签条：主「对话」Tab（不可关闭）+ 存活 Agent 终端 Tab + 可关闭文件/Diff Tab
-	ui.Row(c.Key("disc-tab-strip")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Gap(4).AlignItems(ui.Center).ClipX().Children(func() {
+	ui.Row().Key("disc-tab-strip").Style(s.Grow(1), s.Shrink(1), s.Basis(0), s.MinWidth(0), s.Gap(4), s.Align(s.Center), s.Overflow(s.ClipX)).Children(func() {
 		// 1. 主「对话」Tab（固定不可关闭，左右内边距对称）
 		chatActive := st.active == ""
-		chatRow := discFixedTabRow(c.Key("disc-tab-chat"), d.info.Title, chatActive).Tooltip(d.info.Title)
+		// TODO(mygo 1.0): discFixedTabRow no longer takes a context: give the key to the element it makes with .Key
+		chatRow := discFixedTabRow(d.info.Title, chatActive).Tooltip(d.info.Title)
 		chatRow.Children(func() {
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if d.info.Lark {
-				larkIcon(c, smallIcon(), m.BotsLarkDmBadge())
+				larkIcon(smallIcon(), m.BotsLarkDmBadge())
 			} else if d.info.BotID != "" {
 				if r := a.findGlobalRole(d.info.BotID); r != nil {
-					a.roleAvatar(c, *r, smallIcon())
+					a.roleAvatar(*r, smallIcon())
 				} else {
-					ui.Icon(c, iconDiscussion).FontSize(smallIcon()).TextColor(t.TextMuted).Shrink(0)
+					ui.Icon(iconDiscussion).Style(s.FontSize(smallIcon()), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				}
 			} else {
-				ui.Icon(c, iconDiscussion).FontSize(smallIcon()).TextColor(t.TextMuted).Shrink(0)
+				ui.Icon(iconDiscussion).Style(s.FontSize(smallIcon()), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			}
-			label := ui.Text(c, cmp.Or(d.info.Title, m.DiscTabChat())).FontSize(fsSmall).SingleLine().MaxWidth(180)
-			tabText(c, label, chatActive)
+			label := ui.Text(cmp.Or(d.info.Title, m.DiscTabChat())).Style(s.FontSize(fsSmall), s.SingleLine(true), s.MaxWidth(180))
+			tabText(label, chatActive)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if archived {
-				ui.Icon(c, iconArchive).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+				ui.Icon(iconArchive).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			} else if d.info.Questions > 0 {
-				statusGlyph(c, agent.StatusWaiting, fsSmall)
+				statusGlyph(agent.StatusWaiting, fsSmall)
 			} else if d.info.Active > 0 {
-				statusGlyph(c, agent.StatusWorking, fsSmall)
+				statusGlyph(agent.StatusWorking, fsSmall)
 			}
 		})
-		if chatRow.Clicked() {
+		// TODO(mygo 1.0): this handler changes a.disc.focusInput, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		chatRow.OnClick(func() {
 			a.setDiscActiveTab(st, "")
 			a.disc.focusInput = d.key
-		}
+		})
 
 		// 2. 存活 Agent 终端 Tab 与动态打开的文件/Diff Tab
 		for _, sub := range st.tabs {
 			active := st.active == sub.key
 			if sub.termID != "" {
-				a.discTerminalSubTab(c, d.key, st, sub, active)
+				a.discTerminalSubTab(d.key, st, sub, active)
 			} else if w := a.workspace(sub.wsID); w != nil {
-				a.discDocSubTab(c, d.key, w, st, sub, active)
+				a.discDocSubTab(d.key, w, st, sub, active)
 			}
 		}
 	})
 
 	// 右侧紧凑操作区：更多 + 与右上角固定开关互补的占位
-	ui.Row(c.Key("disc-tab-actions")).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		a.discHeaderActions(c, d, rightReserve)
+	ui.Row().Key("disc-tab-actions").Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		a.discHeaderActions(d, rightReserve)
 	})
 }
 
-func (a *app) discTerminalSubTab(c *ui.Context, roomKey string, st *discTabState, sub discSubTab, active bool) {
-	t, m := c.Theme(), L(c)
+func (a *app) discTerminalSubTab(roomKey string, st *discTabState, sub discSubTab, active bool) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	_, ti := a.findTerminal(sub.termID)
 	running := ti != nil && ti.Running
 	title := m.DiscOpenTerminal()
@@ -549,48 +561,57 @@ func (a *app) discTerminalSubTab(c *ui.Context, roomKey string, st *discTabState
 	}
 	var row ui.Element
 	if running {
-		row = discFixedTabRow(c.Key("disc-sub-"+sub.key), title, active).Tooltip(title)
+		// TODO(mygo 1.0): discFixedTabRow no longer takes a context: give the key to the element it makes with .Key
+		row = discFixedTabRow(title, active).Tooltip(title)
 	} else {
-		row = documentTabRow(c.Key("disc-sub-"+sub.key), title, active).Tooltip(title)
+		// TODO(mygo 1.0): documentTabRow no longer takes a context: give the key to the element it makes with .Key
+		row = documentTabRow(title, active).Tooltip(title)
 	}
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	hovered, closeClicked := row.Hovered(), false
 	row.Children(func() {
 		if agentName != "" {
-			agentTile(c, agentName, smallIcon())
+			agentTile(agentName, smallIcon())
 		} else {
-			ui.Icon(c, iconTerminal).FontSize(smallIcon()).TextColor(t.TextMuted).Shrink(0)
+			ui.Icon(iconTerminal).Style(s.FontSize(smallIcon()), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		}
-		lbl := ui.Text(c, title).FontSize(fsSmall).SingleLine().MaxWidth(150)
-		tabText(c, lbl, active)
+		lbl := ui.Text(title).Style(s.FontSize(fsSmall), s.SingleLine(true), s.MaxWidth(150))
+		tabText(lbl, active)
 		if status == agent.StatusWaiting {
-			statusGlyph(c, agent.StatusWaiting, fsSmall)
+			statusGlyph(agent.StatusWaiting, fsSmall)
 		} else if status == agent.StatusWorking {
-			statusGlyph(c, agent.StatusWorking, fsSmall)
+			statusGlyph(agent.StatusWorking, fsSmall)
 		}
 		// 存活的会话 worker 终端作为与「对话」互切的固定入口不显示关闭叉，仅在已退出后允许手动关闭
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !running {
-			btn := ui.Box(c.Key("close")).Size(miniBox(), miniBox()).Radius(rSmall).Center().Shrink(0).
+			btn := ui.Box().Key("close").Style(s.Width(miniBox()), s.Height(miniBox()), s.Radius(rSmall), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
 				Role(ui.RoleButton).Label(m.CommonClose()).Tooltip(m.CommonClose())
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if btn.Hovered() {
-				btn.Background(t.SurfaceHover)
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				btn.Background(s.Palette.SurfaceHover)
 			}
 			if hovered || active {
-				btn.Children(func() { ui.Icon(c, iconClose).FontSize(fsSmall).TextColor(t.TextMuted) })
+				btn.Children(func() { ui.Icon(iconClose).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted)) })
 			}
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			closeClicked = btn.Clicked()
 		}
 	})
+	// TODO(mygo 1.0): .MiddleClicked is not in 1.0: see docs/ui/migration.md
 	if closeClicked || (!running && row.MiddleClicked()) {
 		a.closeDiscSubTab(roomKey, sub.key)
 		return
 	}
-	if row.Clicked() {
+	// TODO(mygo 1.0): this handler changes a.disc.focusTermID, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	row.OnClick(func() {
 		a.setDiscActiveTab(st, sub.key)
 		a.disc.focusTermID = sub.termID
-	}
+	})
 }
 
-func (a *app) discDocSubTab(c *ui.Context, roomKey string, w *workspace, st *discTabState, sub discSubTab, active bool) {
+func (a *app) discDocSubTab(roomKey string, w *workspace, st *discTabState, sub discSubTab, active bool) {
 	v := a.filesFor(w)
 	doc := a.docByKey(w, sub.key)
 	if doc == nil {
@@ -602,7 +623,8 @@ func (a *app) discDocSubTab(c *ui.Context, roomKey string, w *workspace, st *dis
 	} else if doc.hist != nil {
 		tip = doc.hist.tooltip()
 	}
-	row, closed := a.documentTab(c.Key("disc-doc-"+sub.key), doc, "", tip, active)
+	// TODO(mygo 1.0): documentTab no longer takes a context: give the key to the element it makes with .Key
+	row, closed := a.documentTab(doc, "", tip, active)
 	if closed || row.MiddleClicked() {
 		a.closeDiscSubTab(roomKey, sub.key)
 		return
@@ -610,7 +632,7 @@ func (a *app) discDocSubTab(c *ui.Context, roomKey string, w *workspace, st *dis
 	if doc.transient && row.DoubleClicked() {
 		doc.transient = false
 	}
-	contextMenu(c, row, func(pm *popMenu) { a.docTabMenu(c, pm, v, doc) })
+	contextMenu(row, func(pm *popMenu) { a.docTabMenu(pm, v, doc) })
 	if row.Clicked() {
 		a.setDiscActiveTab(st, sub.key)
 		v.cur = doc
@@ -619,39 +641,47 @@ func (a *app) discDocSubTab(c *ui.Context, roomKey string, w *workspace, st *dis
 }
 
 // discSubTabBody 渲染会话内当前激活的终端或文件/Diff 标签正文。
-func (a *app) discSubTabBody(c *ui.Context, d *discDetail, sub discSubTab) {
-	t, m := c.Theme(), L(c)
+func (a *app) discSubTabBody(d *discDetail, sub discSubTab) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	if sub.termID != "" {
 		_, ti := a.findTerminal(sub.termID)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if ti == nil || !ti.Running {
-			ui.Column(c.Key("disc-term-gone-" + sub.termID)).Grow(1).Center().Gap(8).Padding(24).Background(t.Background).Children(func() {
-				ui.Icon(c, iconTerminal).FontSize(fsPage).TextColor(t.TextMuted)
-				ui.Text(c, m.TermExited()).FontSize(fsBody).TextColor(t.TextMuted)
-				if pressable(compactButton(c.Key("disc-term-back-chat"), m.GroupChatOpen())).Clicked() {
+			ui.Column().Key("disc-term-gone-"+sub.termID).Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(24), s.Background(s.Palette.Background)).Children(func() {
+				ui.Icon(iconTerminal).Style(s.FontSize(fsPage), s.TextColor(s.Palette.TextMuted))
+				ui.Text(m.TermExited()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted))
+				// TODO(mygo 1.0): this handler changes a.disc.focusInput, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				// TODO(mygo 1.0): compactButton no longer takes a context: give the key to the element it makes with .Key
+				pressable(compactButton(m.GroupChatOpen())).OnClick(func() {
 					a.setDiscActiveTab(a.discTabsFor(d.key), "")
 					a.disc.focusInput = d.key
-				}
+				})
 			})
 			return
 		}
 		tv := a.discTermView(sub.termID)
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if tv == nil || tv.term == nil {
-			ui.Column(c.Key("disc-term-loading-" + sub.termID)).Grow(1).Center().Background(t.Background).Children(func() {
-				ui.Text(c, m.CommonLoading()).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Column().Key("disc-term-loading-"+sub.termID).Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Background)).Children(func() {
+				ui.Text(m.CommonLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 			})
 			return
 		}
-		area := ui.Box(c.Key("disc-term-area-" + sub.termID)).Grow(1).MinWidth(0).MinHeight(0).Background(t.Background)
+		area := ui.Box().Key("disc-term-area-"+sub.termID).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Background(s.Palette.Background))
 		if normalizePaneDensity(a.windowOwner().state.PaneDensity) == paneDensityComfortable {
+			// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
 			area.Padding(8, 8, 6, 12)
 		} else {
+			// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
 			area.Padding(6, 4, 2, 12)
 		}
 		tv.dir = tv.term.Dir()
 		area.Children(func() {
-			view := terminal.View(c.Key("disc-term-"+tv.id), tv.term).Fill().AutoFocus()
+			view := terminal.View(tv.term).Key("disc-term-"+tv.id).Style(s.Width(s.Fill), s.Height(s.Fill)).AutoFocus()
 			if a.disc.focusTermID == sub.termID {
 				a.disc.focusTermID = ""
+				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 				view.Focus()
 			}
 			if a.termCtxID == tv.id {
@@ -659,14 +689,14 @@ func (a *app) discSubTabBody(c *ui.Context, d *discDetail, sub discSubTab) {
 				if a.termCtx.open && tv.term != nil {
 					readOnly, sel = tv.term.ReadOnly(), tv.term.Selection()
 				}
-				contextMenuAt(c, &a.termCtx, func(pm *popMenu) { a.termMenuSnapshot(m, pm, tv, tv.id, readOnly, sel) })
+				contextMenuAt(&a.termCtx, func(pm *popMenu) { a.termMenuSnapshot(m, pm, tv, tv.id, readOnly, sel) })
 			}
-			a.startingHint(c, tv, ti)
-			a.termFindBar(c, tv, ti)
+			a.startingHint(tv, ti)
+			a.termFindBar(tv, ti)
 		})
-		a.termDrop(c, area, tv, ti.Agent)
-		a.linkCardView(c, area, tv.id)
-		a.hoverPreviewView(c, area, tv.id)
+		a.termDrop(area, tv, ti.Agent)
+		a.linkCardView(area, tv.id)
+		a.hoverPreviewView(area, tv.id)
 		return
 	}
 
@@ -676,13 +706,13 @@ func (a *app) discSubTabBody(c *ui.Context, d *discDetail, sub discSubTab) {
 		w = a.discWorkspaceObj(d)
 	}
 	if w == nil {
-		a.filesEmpty(c)
+		a.filesEmpty()
 		return
 	}
 	v := a.filesFor(w)
 	doc := a.docByKey(w, sub.key)
 	if doc == nil {
-		a.filesEmpty(c)
+		a.filesEmpty()
 		return
 	}
 	if doc.kind == docLoading && !doc.started {
@@ -691,21 +721,23 @@ func (a *app) discSubTabBody(c *ui.Context, d *discDetail, sub discSubTab) {
 	}
 	v.cur = doc
 	a.docFocusPane = true
-	box := ui.Column(c.Key("disc-doc-body-" + sub.key)).Grow(1).Shrink(1).MinWidth(0).MinHeight(0).Background(t.Background).Focusable()
+	box := ui.Column().Key("disc-doc-body-"+sub.key).Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MinHeight(0), s.Background(s.Palette.Background)).Focusable()
 	box.Children(func() {
-		a.docArea(c, w, v, doc, box)
+		a.docArea(w, v, doc, box)
 	})
 	if doc.focus {
 		doc.focus = false
+		// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 		box.Focus()
 	}
 }
 
 // discRightSidebar 是机器人/讨论会话复用的右侧停靠栏，
 // 结构、顶栏高度、内边距、背景与图标页签顺序（会话 / 历史 / 文件 / 技能）与工作区 filesPanel 严格对齐。
-func (a *app) discRightSidebar(c *ui.Context, d *discDetail, w *workspace, width, opacity float32, compact bool) {
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
-	_, bandBg, _ := chromeColors(c, a.windowOwner().state.ThemeMaterial)
+func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity float32, compact bool) {
+	c := ui.Current()
+	t, p, m := c.Theme(), colors(c.Theme()), L()
+	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	bg := bandBg
 	if compact {
 		// 窄屏叠层模式使用不透明底色，防止毛玻璃材质下透出底层顶栏与正文
@@ -720,76 +752,85 @@ func (a *app) discRightSidebar(c *ui.Context, d *discDetail, w *workspace, width
 		v = a.filesFor(w)
 	}
 
-	ui.Column(c).Width(width).Grow(1).MinHeight(0).Background(bg).Children(func() {
-		head := ui.Row(c.Key("disc-right-tabs")).Height(titleHeight(c)).Shrink(0).Padding(0, 16, 0, 12).Gap(4).AlignItems(ui.Center).
-			BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow()
+	// TODO(mygo 1.0): .Background(bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(s.Width(width), s.Grow(1), s.MinHeight(0), s.Background(bg)).Children(func() {
+		// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		head := ui.Row().Key("disc-right-tabs").Style(s.Height(titleHeight()), s.NoShrink(true), s.Padding(0, 16, 0, 12), s.Gap(4), s.Align(s.Center), s.BorderColor(p.line), s.BorderWidth(0, 0, hairline, 0)).DragWindow()
 		head.Children(func() {
-			tabs := ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center)
+			tabs := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Align(s.Center))
 			if opacity < 1 {
-				tabs.Opacity(opacity)
+				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+				tabs.Style(ui.LiveOpacity(opacity))
 			}
 			tabs.Children(func() {
 				tab := a.disc.rightTab
-				if panelTab(c, iconDiscussion, m.DiscPanelInfoTab(), tab == discRightInfo) {
+				if panelTab(iconDiscussion, m.DiscPanelInfoTab(), tab == discRightInfo) {
 					a.disc.rightTab = discRightInfo
 				}
 				if w != nil {
-					if panelTab(c, iconHistory, m.FilesPanelHistoryTab(), tab == discRightHistory) {
+					if panelTab(iconHistory, m.FilesPanelHistoryTab(), tab == discRightHistory) {
 						a.disc.rightTab = discRightHistory
 					}
-					if panelTab(c, iconFile, m.FilesPanelFilesTab(), tab == discRightFiles) {
+					if panelTab(iconFile, m.FilesPanelFilesTab(), tab == discRightFiles) {
 						a.disc.rightTab = discRightFiles
 					}
-					if panelTab(c, iconSkill, m.FilesPanelSkillsTab(), tab == discRightSkills) {
+					if panelTab(iconSkill, m.FilesPanelSkillsTab(), tab == discRightSkills) {
 						a.disc.rightTab = discRightSkills
 					}
 				}
-				ui.Spacer(c)
+				ui.Spacer()
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if w != nil && tab == discRightFiles && v != nil && !w.Missing && v.side == sideFiles && !v.search.active() {
-					wrap := ui.Box(c).Shrink(0)
+					wrap := ui.Box().Style(s.NoShrink(true))
 					if !revealable(v, v.cur) {
-						wrap.Disabled(true).Opacity(0.5)
+						// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+						wrap.Disabled(true).Style(ui.LiveOpacity(0.5))
 					}
 					wrap.Children(func() {
-						if iconButton(c.Key("disc-tree-locate"), iconLocate, a.withKey(m.FilesRevealCurrent(), "revealFile")).Clicked() {
+						// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+						iconButton(iconLocate, a.withKey(m.FilesRevealCurrent(), "revealFile")).OnClick(func() {
 							a.revealCurrent(w)
-						}
+						})
 					})
-					if iconButton(c.Key("disc-tree-collapse"), iconCollapse, m.FilesCollapseAll()).Clicked() {
+					// TODO(mygo 1.0): this handler changes v.reveal, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					// TODO(mygo 1.0): iconButton no longer takes a context: give the key to the element it makes with .Key
+					iconButton(iconCollapse, m.FilesCollapseAll()).OnClick(func() {
 						v.tree.CollapseAll()
 						v.reveal = ""
 						a.saveFilesState(v)
-					}
+					})
 				}
 			})
 			// 右侧栏开关按钮浮在右上角，留出等宽位置（与 filesPanel 对齐）
-			ui.Box(c).Width(buttonBox()).Shrink(0)
+			ui.Box().Style(s.Width(buttonBox()), s.NoShrink(true))
 		})
 
-		body := ui.Column(c).Grow(1).MinHeight(0)
+		body := ui.Column().Style(s.Grow(1), s.MinHeight(0))
 		if opacity < 1 {
-			body.Opacity(opacity)
+			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+			body.Style(ui.LiveOpacity(opacity))
 		}
 		body.Children(func() {
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch a.disc.rightTab {
 			case discRightFiles:
 				if w == nil || w.Missing {
-					ui.Text(c, m.FilesWorkspaceGone()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 16)
+					ui.Text(m.FilesWorkspaceGone()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 16))
 					return
 				}
-				a.filesSide(c, w, v)
+				a.filesSide(w, v)
 			case discRightHistory:
 				if w != nil {
-					a.recentList(c, w)
+					a.recentList(w)
 				}
 			case discRightSkills:
 				if w != nil && !w.Missing {
-					a.skillsPanel(c, w)
+					a.skillsPanel(w)
 				} else {
-					ui.Text(c, m.FilesWorkspaceGone()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 16)
+					ui.Text(m.FilesWorkspaceGone()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 16))
 				}
 			default:
-				a.discPanel(c, d, compact)
+				a.discPanel(d, compact)
 			}
 		})
 	})

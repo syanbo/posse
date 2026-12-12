@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/files"
@@ -31,11 +32,11 @@ func TestSkillTreeBrowseAndKeys(t *testing.T) {
 	a.workspaces = nil
 	a.skills.loaded = true
 	var query string
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
 		a.runPending()
-		ui.Column(c).Fill().Children(func() {
-			fieldInput(c, &query, "filter").Label("filter")
-			a.skillFilesList(c, sk, false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			fieldInput(&query, "filter").Label("filter")
+			a.skillFilesList(sk, false)
 		})
 	}, 310, 420)
 	draw := func() {
@@ -129,16 +130,16 @@ func TestSkillTreeReopenScroll(t *testing.T) {
 	}
 	f.Set(sk.Dir, entries, files.Stamp{}, nil)
 	visible := true
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
+	tt := newTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			if visible {
-				a.skillFilesList(c, sk, false)
+				a.skillFilesList(sk, false)
 			}
 		})
 	}, 300, 240)
 	tt.Frame()
 	tt.Frame()
-	f.list.ScrollTo(40, ui.Start)
+	f.list.ScrollTo(40, style.Start)
 	tt.Frame()
 	tt.Frame()
 	first, _ := f.list.Visible()
@@ -165,11 +166,11 @@ func TestSkillFilePanelSlideResizeAndCompactSelection(t *testing.T) {
 	if err := os.WriteFile(sk.File, []byte("# Demo"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
 		a.runPending()
-		ui.Column(c).Fill().Children(func() {
-			a.skillFilePanelButton(c)
-			a.skillFileLayout(c, sk, func(c *ui.Context) { ui.Text(c, "main") })
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			a.skillFilePanelButton()
+			a.skillFileLayout(sk, func() { ui.Text("main") })
 		})
 	}, wide, 600)
 	t.Cleanup(skillsWork.Wait)
@@ -193,7 +194,7 @@ func TestSkillFilePanelSlideResizeAndCompactSelection(t *testing.T) {
 	edge := float32(wide - filesPanelDefault)
 	tt.Move(edge, 300)
 	tt.Frame()
-	if tt.Cursor() != ui.CursorResizeEW {
+	if tt.Cursor() != style.CursorResizeEW {
 		t.Fatal("missing resize cursor")
 	}
 	tt.Press(edge, 300)

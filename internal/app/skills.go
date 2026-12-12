@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
@@ -28,6 +29,7 @@ import (
 // skillsBoardID 是侧栏里「技能」一项的 ID；工作区 ID 都以 w_ 开头，不会冲突。
 const skillsBoardID = "skills"
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // skillsView 是技能页的状态。
 type skillsView struct {
 	visible bool
@@ -208,9 +210,10 @@ func (a *app) releaseSkills() {
 		statsLoading: s.statsLoading, statsDone: s.statsDone, statsTotal: s.statsTotal}
 }
 
-func (a *app) skillsSidebarItem(c *ui.Context) ui.Element {
-	item := a.navTile(c, skillsBoardID, iconSkill, L(c).SkillsTitle(), nil)
+func (a *app) skillsSidebarItem() ui.Element {
+	item := a.navTile(skillsBoardID, iconSkill, L().SkillsTitle(), nil)
 	if a.revealSel && a.selected == skillsBoardID {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		item.ScrollIntoView()
 		a.revealSel = false
 	}
@@ -301,16 +304,18 @@ func (s *skillsView) shownSkills() []skills.Skill {
 }
 
 // refreshButton 是顶栏的重新扫描：技能和 MCP 一起扫。
-func (a *app) refreshButton(c *ui.Context) {
+func (a *app) refreshButton() {
 	s := &a.skills
-	refresh := ui.Box(c).Shrink(0)
+	refresh := ui.Box().Style(style.NoShrink(true))
 	if s.loading {
-		refresh.Disabled(true).Opacity(0.5)
+		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+		refresh.Disabled(true).Style(ui.LiveOpacity(0.5))
 	}
 	refresh.Children(func() {
-		if iconButtonSized(c.Key("skills-refresh"), iconRefresh, L(c).SkillsRescan(), compactBox(), smallIcon()).Clicked() {
+		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+		iconButtonSized(iconRefresh, L().SkillsRescan(), compactBox(), smallIcon()).OnClick(func() {
 			a.scanSkills()
-		}
+		})
 	})
 }
 
@@ -324,9 +329,8 @@ func (s *skillsView) uses(name string) int {
 
 // skillUpdatesLine 是检查更新的结果：有新版本时点一下只看它们（再点回到全部），都是最新的写一句，
 // 有查不了的来源一并写上，悬停看原因。
-func (a *app) skillUpdatesLine(c *ui.Context) {
-	t := c.Theme()
-	m := L(c)
+func (a *app) skillUpdatesLine() {
+	m := L()
 	s := &a.skills
 	u := s.updates
 	if u == nil {
@@ -352,26 +356,28 @@ func (a *app) skillUpdatesLine(c *ui.Context) {
 		lines = append(lines, m.SkillsSourceFailedLine(f.Source, errtext.Message(f.Err)))
 	}
 	why := strings.Join(append(lines, gone...), "\n")
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if n == 0 {
 		text := m.SkillsUpToDate()
 		if failed != "" {
 			text = m.SkillsUpToDateWith(failed)
 		}
-		e := ui.Text(c, text).FontSize(fsSmall).TextColor(t.TextMuted).Margin(0, iconBarPad(), 8, trafficLightX)
+		e := ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Margin(0, iconBarPad(), 8, trafficLightX))
 		if failed != "" {
 			e.Tooltip(why)
 		}
 		return
 	}
-	row := ui.Column(c.Key("skill-updates")).Margin(0, navEnd, 4, trafficLightX-navPad).Padding(6, navPad).Gap(2).Radius(rControl).Role(ui.RoleButton).Label(m.SkillsUpdatesLabel())
-	selectedBg(c, row, s.onlyUpdates)
+	row := ui.Column().Key("skill-updates").Style(style.Margin(0, navEnd, 4, trafficLightX-navPad), style.Padding(6, navPad), style.Gap(2), style.Radius(rControl)).Role(ui.RoleButton).Label(m.SkillsUpdatesLabel())
+	selectedBg(row, s.onlyUpdates)
 	row.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconFetch).FontSize(iconSize).TextColor(t.Accent).Shrink(0)
-			ui.Text(c, m.SkillsUpdatesCount(n)).FontSize(fsBody).FontFeatures("tnum")
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Icon(iconFetch).Style(style.FontSize(iconSize), style.TextColor(style.Palette.Accent), style.NoShrink(true))
+			ui.Text(m.SkillsUpdatesCount(n)).Style(style.FontSize(fsBody), style.FontFeatures("tnum"))
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if failed != "" {
-			ui.Text(c, failed).FontSize(fsSmall).TextColor(t.TextMuted).Tooltip(why)
+			ui.Text(failed).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted)).Tooltip(why)
 		}
 	})
 	if s.onlyUpdates {
@@ -379,15 +385,17 @@ func (a *app) skillUpdatesLine(c *ui.Context) {
 	} else {
 		row.Tooltip(m.SkillsShowUpdatesTip())
 	}
-	if row.Clicked() {
+	// TODO(mygo 1.0): this handler changes s.onlyUpdates, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	row.OnClick(func() {
 		s.onlyUpdates = !s.onlyUpdates
-	}
+	})
 }
 
 // skillTotals 在目录上方显示总数、排序、更新和体检结果。
-func (a *app) skillTotals(c *ui.Context) {
+func (a *app) skillTotals() {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	s := &a.skills
 	if !s.loaded {
 		return
@@ -398,98 +406,115 @@ func (a *app) skillTotals(c *ui.Context) {
 			n++
 		}
 	}
-	ui.Column(c).Padding(0, iconBarPad(), 8, trafficLightX).Gap(4).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, m.SkillsCount(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Grow(1)
-			segmentedTight(c, &s.byUse, m.SkillsSortLabel(), m.SkillsSortName(), m.SkillsSortUsage())
+	ui.Column().Style(style.Padding(0, iconBarPad(), 8, trafficLightX), style.Gap(4)).Children(func() {
+		ui.Row().Style(style.Align(style.Center)).Children(func() {
+			ui.Text(m.SkillsCount(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+			segmentedTight(&s.byUse, m.SkillsSortLabel(), m.SkillsSortName(), m.SkillsSortUsage())
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s.statsLoading && s.stats == nil {
 			note := m.SkillsCountingUsage()
 			if s.statsTotal > 0 {
 				note = m.SkillsCountingUsageProgress(s.statsDone, s.statsTotal)
 			}
-			ui.Text(c, note).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(note).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 		}
 	})
-	a.skillUpdatesLine(c)
-	a.posseSkillsLine(c)
+	a.skillUpdatesLine()
+	a.posseSkillsLine()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if k := len(s.cat.Issues); k > 0 {
-		row := ui.Row(c.Key("skill-issues")).Margin(0, navEnd, 4, trafficLightX-navPad).Padding(8, navPad).Gap(8).Radius(rControl).AlignItems(ui.Center).Role(ui.RoleButton).Label(m.SkillsIssuesLabel())
-		selectedBg(c, row, s.issues)
+		row := ui.Row().Key("skill-issues").Style(style.Margin(0, navEnd, 4, trafficLightX-navPad), style.Padding(8, navPad), style.Gap(8), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton).Label(m.SkillsIssuesLabel())
+		selectedBg(row, s.issues)
 		row.Children(func() {
-			ui.Icon(c, iconInfo).FontSize(iconSize).TextColor(colors(t).honey).Shrink(0)
-			ui.Text(c, m.SkillsIssuesFound(k)).FontSize(fsBody).FontFeatures("tnum").Grow(1)
-			ui.Icon(c, iconForward).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+			// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Icon(iconInfo).Style(style.FontSize(iconSize), style.TextColor(colors(t).honey), style.NoShrink(true))
+			ui.Text(m.SkillsIssuesFound(k)).Style(style.FontSize(fsBody), style.FontFeatures("tnum"), style.Grow(1))
+			ui.Icon(iconForward).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		})
-		if row.Clicked() {
+		// TODO(mygo 1.0): this handler changes s.issues, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		row.OnClick(func() {
 			s.issues = !s.issues
-		}
+		})
 	}
-	hline(c).Margin(0, iconBarPad(), 0, trafficLightX)
+	hline().Style(style.Margin(0, iconBarPad(), 0, trafficLightX))
 }
 
-func skillGroupHeader(c *ui.Context, scope skills.Scope, label string, n int, open, topGap bool) bool {
+func skillGroupHeader(scope skills.Scope, label string, n int, open, topGap bool) bool {
+	c := ui.Current()
 	t := c.Theme()
-	head := ui.Row(c.Key("skill-group:"+string(scope))).Padding(6, navPad).Gap(4).Radius(rRow).AlignItems(ui.Center).
+	head := ui.Row().Key("skill-group:"+string(scope)).Style(style.Padding(6, navPad), style.Gap(4), style.Radius(rRow), style.Align(style.Center)).
 		Role(ui.RoleButton).Label(label)
 	if topGap {
+		// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
 		head.Margin(6, 0, 0, 0)
 	}
-	bg := ui.Transparent
+	bg := style.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if head.Hovered() {
 		bg = colors(t).wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	head.Background(head.AnimateColor("bg", bg, hover))
 	head.Children(func() {
 		turn := float32(0)
 		if open {
 			turn = 90
 		}
-		chev := ui.Icon(c, iconChevron).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+		chev := ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		// TODO(mygo 1.0): transforms are attributes in 1.0 (s.X, s.Y, s.Scale, s.Rotate…, or s.Pose(s.Transform{…})), animated with ui.Animate(…); ui.Transforms([]s.Transform{…}) composes them in the order given, as the calls did
+		// TODO(mygo 1.0): animations keyed on an element are gone: make an animated value once (ui.AnimateTo, ui.NewAnimated) or animate the element's style with ui.Animate(…) (see docs/ui/migration.md#animation)
 		chev.Rotate(chev.AnimateWith("turn", turn, 150*time.Millisecond, ui.EaseOut))
-		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
-		ui.Text(c, fmt.Sprint(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(colors(t).faint).Shrink(0)
+		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(fmt.Sprint(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(colors(t).faint), style.NoShrink(true))
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return head.Clicked()
 }
 
 // skillMarks 是一行末尾四家的状态：用得上的是 agent 的色块，只能手动调用的淡一些，关了的更淡，
 // 读不到的是同形的淡底空块（不用淡图标，免得和关了混淆），四家对齐成列。悬停看原因。toggle 不为空时能开关的那几家点一下切换（先弹框确认）。
-func skillMarks(c *ui.Context, sk skills.Skill, toggle func(ag skills.Agent, enable bool)) {
-	agentMarks(c, skills.Agents[:], sk.Agents, func(ag skills.Agent) bool { return toggle != nil && skills.CanToggle(ag, sk) }, toggle)
+func skillMarks(sk skills.Skill, toggle func(ag skills.Agent, enable bool)) {
+	agentMarks(skills.Agents[:], sk.Agents, func(ag skills.Agent) bool { return toggle != nil && skills.CanToggle(ag, sk) }, toggle)
 }
 
 // agentMarks 是技能和 MCP 共用的状态标记；can 说哪几家点一下能切换，toggle 为空时都不能。
-func agentMarks(c *ui.Context, agents []skills.Agent, sts [skills.NumAgents]skills.Status, can func(skills.Agent) bool, toggle func(ag skills.Agent, enable bool)) {
-	ui.Row(c).Gap(4).Shrink(0).Children(func() {
+func agentMarks(agents []skills.Agent, sts [skills.NumAgents]skills.Status, can func(skills.Agent) bool, toggle func(ag skills.Agent, enable bool)) {
+	c := ui.Current()
+	ui.Row().Style(style.Gap(4), style.NoShrink(true)).Children(func() {
 		for _, ag := range agents {
 			st := sts[ag]
 			size := smallIcon()
-			tip := skillStateTip(L(c), ag, st)
+			tip := skillStateTip(L(), ag, st)
 			if st.State == skills.Unseen {
-				ui.Box(c).Size(size, size).Radius(size * 0.26).Background(colors(c.Theme()).fill).Shrink(0).Tooltip(tip)
+				// TODO(mygo 1.0): .Background(colors(c.Theme()).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Width(size), style.Height(size), style.Radius(size*0.26), style.Background(colors(c.Theme()).fill), style.NoShrink(true)).Tooltip(tip)
 				continue
 			}
 			can := toggle != nil && can(ag)
 			if can {
 				if st.State == skills.Off {
-					tip += "\n" + L(c).SkillsClickToEnable()
+					tip += "\n" + L().SkillsClickToEnable()
 				} else {
-					tip += "\n" + L(c).SkillsClickToDisable()
+					tip += "\n" + L().SkillsClickToDisable()
 				}
 			}
-			e := agentIcon(c, ag.String(), size).Tooltip(tip)
+			e := agentIcon(ag.String(), size).Tooltip(tip)
 			switch st.State {
 			case skills.Manual:
-				e.Opacity(0.55)
+				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+				e.Style(ui.LiveOpacity(0.55))
 			case skills.Off, skills.Shadowed:
-				e.Opacity(0.2)
+				// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+				e.Style(ui.LiveOpacity(0.2))
 			}
 			if can {
 				e.Role(ui.RoleButton).Label(agentTitle(ag.String()))
-				if pressable(e).Clicked() {
+				pressable(e).OnClick(func() {
 					toggle(ag, st.State == skills.Off)
-				}
+				})
 			}
 		}
 	})
@@ -532,63 +557,71 @@ func skillStateTip(m locales.Messages, ag skills.Agent, st skills.Status) string
 }
 
 // skillDetail 是右边的详情：来源和位置、完整说明、操作、用量和各家状态（技能名称显示在顶栏首个标签上）。
-func (a *app) skillDetail(c *ui.Context, sk skills.Skill) {
+func (a *app) skillDetail(sk skills.Skill) {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
-	ui.Column(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
+	m := L()
+	ui.Column().Style(style.Padding(cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
 		var source func()
 		if sk.Source != "" {
-			source = metaMono(c, nil, sk.Source, m.SkillsSourceTip())
+			source = metaMono(nil, sk.Source, m.SkillsSourceTip())
 		}
-		metaRow(c, meta(c, scopeLabel(m, listScope(sk))), source, metaMono(c, iconFolder, shortPath(sk.Dir), sk.Dir))
+		metaRow(meta(scopeLabel(m, listScope(sk))), source, metaMono(iconFolder, shortPath(sk.Dir), sk.Dir))
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if a.skills.updates.IsGone(sk) {
-			ui.Text(c, m.SkillsGoneNote()).
-				FontSize(fsSmall).TextColor(colors(t).honey).LineHeight(1.45)
+			// TODO(mygo 1.0): .TextColor(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(m.SkillsGoneNote()).
+				Style(style.FontSize(fsSmall), style.TextColor(colors(t).honey), style.LineHeight(1.45))
 		}
 		if sk.Description != "" {
-			ui.Text(c, sk.Description).FontSize(fsBody).LineHeight(1.55).Selectable()
+			ui.Text(sk.Description).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Selectable()
 		}
-		a.skillDetailActions(c, sk)
+		a.skillDetailActions(sk)
 	})
 	if a.skills.stats != nil {
-		hline(c)
-		skillUseCard(c, a.skills.stats[sk.Name])
+		hline()
+		skillUseCard(a.skills.stats[sk.Name])
 	}
-	hline(c)
-	ui.Column(c).Padding(cardPad).Gap(4).Shrink(0).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Margin(0, 0, 4, 0).Children(func() {
-			cardTitle(c, m.SkillsAgentStatus())
-			skillTrigger(c, sk.Meta)
+	hline()
+	ui.Column().Style(style.Padding(cardPad), style.Gap(4), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Margin(0, 0, 4, 0)).Children(func() {
+			cardTitle(m.SkillsAgentStatus())
+			skillTrigger(sk.Meta)
 		})
 		for i, ag := range skills.Agents {
 			if i > 0 {
-				hline(c)
+				hline()
 			}
-			a.skillAgentRow(c, sk, ag, skills.Options{Home: homeDir})
+			a.skillAgentRow(sk, ag, skills.Options{Home: homeDir})
 		}
 	})
 }
 
-func (a *app) skillDetailActions(c *ui.Context, sk skills.Skill) {
-	t, m := c.Theme(), L(c)
-	ui.Row(c.Key("skill-actions")).Wrap().Gap(8).AlignItems(ui.Center).Role(ui.RoleGroup).Label(m.SkillsFileActions()).Children(func() {
-		if skillDetailButton(c.Key("reveal"), iconFolder, m.CommonRevealInFinder(), t.Text) {
+func (a *app) skillDetailActions(sk skills.Skill) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
+	ui.Row().Key("skill-actions").Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Role(ui.RoleGroup).Label(m.SkillsFileActions()).Children(func() {
+		// TODO(mygo 1.0): skillDetailButton no longer takes a context: give the key to the element it makes with .Key
+		if skillDetailButton(iconFolder, m.CommonRevealInFinder(), style.Palette.Text) {
 			mygo.Shell.ShowItemInFolder(sk.Dir)
 		}
-		if sk.SourceURL != "" && skillDetailButton(c.Key("source"), iconOpen, m.SkillsOpenSourcePage(), t.Text) {
+		// TODO(mygo 1.0): skillDetailButton no longer takes a context: give the key to the element it makes with .Key
+		if sk.SourceURL != "" && skillDetailButton(iconOpen, m.SkillsOpenSourcePage(), style.Palette.Text) {
 			c.OpenURL(sk.SourceURL)
 		}
 		bundled := listScope(sk) == scopePosse
 		if bundled {
-			if slices.Contains(a.posseSkills.st.Outdated, sk.Name) && skillDetailButton(c.Key("update"), iconFetch, m.SkillsUpdate(), t.Accent) {
+			// TODO(mygo 1.0): skillDetailButton no longer takes a context: give the key to the element it makes with .Key
+			if slices.Contains(a.posseSkills.st.Outdated, sk.Name) && skillDetailButton(iconFetch, m.SkillsUpdate(), style.Palette.Accent) {
 				a.installPosseSkills(m)
 			}
 		} else if sk.Source != "" {
-			color := t.Text
+			color := style.Palette.Text
 			if a.skills.updates.HasUpdate(sk) {
-				color = t.Accent
+				color = style.Palette.Accent
 			}
-			if skillDetailButton(c.Key("update"), iconFetch, m.SkillsUpdate(), color) {
+			// TODO(mygo 1.0): skillDetailButton no longer takes a context: give the key to the element it makes with .Key
+			if skillDetailButton(iconFetch, m.SkillsUpdate(), color) {
 				args, err := skills.UpdateArgs([]string{sk.Name}, true)
 				if err != nil {
 					a.err = errtext.Text(err)
@@ -600,67 +633,81 @@ func (a *app) skillDetailActions(c *ui.Context, sk skills.Skill) {
 				}
 			}
 		}
+		// TODO(mygo 1.0): skillDetailButton no longer takes a context: give the key to the element it makes with .Key
 		if sk.Source != "" {
-			if skillDetailButton(c.Key("remove"), iconTrash, m.CommonDelete(), t.Danger) {
+			// TODO(mygo 1.0): skillDetailButton no longer takes a context: give the key to the element it makes with .Key
+			if skillDetailButton(iconTrash, m.CommonDelete(), style.Palette.Danger) {
 				a.askSkillRemove(m, sk, a.skillsWorkspace(), true)
 			}
-		} else if sk.Scope == skills.ScopeUser && skillDetailButton(c.Key("trash"), iconTrash, m.CommonMoveToTrash(), t.Danger) {
+		} else if sk.Scope == skills.ScopeUser && skillDetailButton(iconTrash, m.CommonMoveToTrash(), style.Palette.Danger) {
 			a.askTrashSkill(m, sk)
 		}
 	})
 }
 
-func skillDetailButton(c *ui.Context, icon *ui.SVG, label string, fg ui.Color) bool {
+func skillDetailButton(icon *ui.SVG, label string, fg style.Color) bool {
+	c := ui.Current()
 	p := colors(c.Theme())
-	b := ui.ButtonBase(c).Height(buttonBox()).Padding(0, 8).Gap(4).Radius(rControl).Role(ui.RoleButton).Label(label)
+	b := ui.ButtonBase().Style(style.Height(buttonBox()), style.Padding(0, 8), style.Gap(4), style.Radius(rControl)).Role(ui.RoleButton).Label(label)
 	bg := p.fill
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if b.Hovered() {
 		bg = p.fillHi
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover)).Children(func() {
-		ui.Icon(c, icon).FontSize(smallIcon()).TextColor(fg)
-		ui.Text(c, label).FontSize(fsBody).TextColor(fg).SingleLine()
+		ui.Icon(icon).Style(style.FontSize(smallIcon()), style.TextColor(fg))
+		ui.Text(label).Style(style.FontSize(fsBody), style.TextColor(fg), style.SingleLine(true))
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return pressable(b).Clicked()
 }
 
 // skillAgentRow 是详情里一家的状态：色块、名字、状态，下面一行是原因和读到它的路径；能开关的行尾有开关。
-func (a *app) skillAgentRow(c *ui.Context, sk skills.Skill, ag skills.Agent, o skills.Options) {
+func (a *app) skillAgentRow(sk skills.Skill, ag skills.Agent, o skills.Options) {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	st := sk.Agents[ag]
-	ui.Row(c.Key("agent-"+ag.String())).Padding(6, 0).Gap(12).AlignItems(ui.Start).Children(func() {
-		e := agentIcon(c, ag.String(), iconSize)
+	ui.Row().Key("agent-"+ag.String()).Style(style.Padding(6, 0), style.Gap(12), style.Align(style.Start)).Children(func() {
+		e := agentIcon(ag.String(), iconSize)
 		if st.State != skills.On {
-			e.Opacity(0.55)
+			// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+			e.Style(ui.LiveOpacity(0.55))
 		}
-		ui.Column(c).Gap(2).Grow(1).Shrink(1).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, agentTitle(ag.String())).FontSize(fsBody).FontWeight(fwMedium)
-				color := t.TextMuted
+		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(agentTitle(ag.String())).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
+				color := style.Palette.TextMuted
 				switch st.State {
 				case skills.On:
 					color = colors(t).sage
 				case skills.Shadowed:
 					color = colors(t).honey
 				}
-				ui.Text(c, skillStateText(m, st.State)).FontSize(fsSmall).TextColor(color)
+				ui.Text(skillStateText(m, st.State)).Style(style.FontSize(fsSmall), style.TextColor(color))
 				if st.Inferred && st.State != skills.Unseen {
-					ui.Text(c, m.SkillsInferred()).FontSize(fsSmall).TextColor(colors(t).faint).Tooltip(m.McpInferredTip())
+					// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(m.SkillsInferred()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint)).Tooltip(m.McpInferredTip())
 				}
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if why := skillWhy(m, st); why != "" {
-				ui.Text(c, why).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+				ui.Text(why).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			}
 			if st.Via != "" {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, shortPath(st.Via)).FontSize(fsSmall).Font(monoFont).TextColor(colors(t).faint).MaxLines(2).Shrink(1)
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(shortPath(st.Via)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(colors(t).faint), style.MaxLines(2), style.Shrink(1))
 					// Codex 报的是 SKILL.md 的路径
 					// 只看这条路径本身是不是链接：上级目录是链接（如 ~/.claude 链到 dotfiles）时它照样不是软链
 					if fi, err := os.Lstat(strings.TrimSuffix(st.Via, string(filepath.Separator)+"SKILL.md")); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-						ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Tooltip(m.SkillsSymlinkTip(shortPath(sk.Dir))).Children(func() {
-							ui.Icon(c, iconFolderLink).FontSize(fsSmall).TextColor(colors(t).faint)
-							ui.Text(c, m.SkillsSymlink()).FontSize(fsSmall).TextColor(colors(t).faint)
+						ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Tooltip(m.SkillsSymlinkTip(shortPath(sk.Dir))).Children(func() {
+							// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Icon(iconFolderLink).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
+							// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Text(m.SkillsSymlink()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
 						})
 					}
 				})
@@ -668,13 +715,21 @@ func (a *app) skillAgentRow(c *ui.Context, sk skills.Skill, ag skills.Agent, o s
 		})
 		if skills.CanToggle(ag, sk) {
 			on := st.State != skills.Off
-			if ui.Switch(c, &on).Label(m.SkillsEnableIn(agentTitle(ag.String()))).Changed() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Switch(&on).Label(m.SkillsEnableIn(agentTitle(ag.String()))).Changed() {
 				a.planSkillToggle(m, o, sk, ag, on)
 			}
 		} else if link, ok := skills.LinkFor(o, sk, ag); ok {
 			// 读不到的：打开就在这家读的目录里建一条链接
 			on := false
-			if ui.Switch(c, &on).Label(m.SkillsLinkLabel(agentTitle(ag.String()))).Tooltip(m.SkillsLinkTip(shortPath(filepath.Dir(link)))).Changed() {
+			// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Switch(&on).Label(m.SkillsLinkLabel(agentTitle(ag.String()))).Tooltip(m.SkillsLinkTip(shortPath(filepath.Dir(link)))).Changed() {
 				a.askLinkSkill(m, sk, ag, link)
 			}
 		}
@@ -693,11 +748,11 @@ var issueKinds = []struct {
 }
 
 // skillIssues 是体检结果，按类分组。
-func (a *app) skillIssues(c *ui.Context) {
-	t := c.Theme()
-	m := L(c)
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Children(func() {
+func (a *app) skillIssues() {
+	m := L()
+	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.Column().Children(func() {
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			for _, k := range issueKinds {
 				var items []skills.Issue
 				for _, is := range a.skills.cat.Issues {
@@ -708,20 +763,20 @@ func (a *app) skillIssues(c *ui.Context) {
 				if len(items) == 0 {
 					continue
 				}
-				ui.Column(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						cardTitle(c, k.title(m))
-						ui.Text(c, fmt.Sprint(len(items))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+				ui.Column().Style(style.Padding(cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						cardTitle(k.title(m))
+						ui.Text(fmt.Sprint(len(items))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 					})
-					ui.Text(c, k.about(m)).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5)
+					ui.Text(k.about(m)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 					if k.kind == skills.RedundantLink && len(items) > 1 {
-						if pressable(textButton(c, m.SkillsTrashAllLinks(len(items)))).Clicked() {
+						pressable(textButton(m.SkillsTrashAllLinks(len(items)))).OnClick(func() {
 							a.askTrashLinks(m, items)
-						}
+						})
 					}
-					ui.Column(c).Gap(2).Children(func() {
+					ui.Column().Style(style.Gap(2)).Children(func() {
 						for _, is := range items {
-							a.issueRow(c, is)
+							a.issueRow(is)
 						}
 					})
 				})
@@ -730,30 +785,32 @@ func (a *app) skillIssues(c *ui.Context) {
 	})
 }
 
-func (a *app) issueRow(c *ui.Context, is skills.Issue) {
-	t := c.Theme()
-	m := L(c)
-	ui.Column(c.Key(string(is.Kind)+is.Path+is.Other)).Padding(6, 0).Gap(2).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, is.Name).FontSize(fsBody).FontWeight(fwMedium).Shrink(0)
+func (a *app) issueRow(is skills.Issue) {
+	m := L()
+	ui.Column().Key(string(is.Kind)+is.Path+is.Other).Style(style.Padding(6, 0), style.Gap(2)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text(is.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
 			for _, ag := range is.Agents {
-				agentTile(c, ag.String(), smallIcon())
+				agentTile(ag.String(), smallIcon())
 			}
-			ui.Spacer(c)
+			ui.Spacer()
 			switch is.Kind {
 			case skills.BrokenLink, skills.RedundantLink:
-				if pressable(iconButtonSized(c, iconTrash, m.SkillsTrashLinkTip(), compactBox(), smallIcon())).Clicked() {
+				pressable(iconButtonSized(iconTrash, m.SkillsTrashLinkTip(), compactBox(), smallIcon())).OnClick(func() {
 					a.askTrashLinks(m, []skills.Issue{is})
-				}
+				})
 			case skills.Duplicate:
-				if pressable(iconButtonSized(c.Key("dup-reveal"), iconFolder, m.SkillsRevealInactive(), compactBox(), smallIcon())).Clicked() {
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				pressable(iconButtonSized(iconFolder, m.SkillsRevealInactive(), compactBox(), smallIcon())).OnClick(func() {
 					mygo.Shell.ShowItemInFolder(is.Path)
-				}
-				if pressable(iconButtonSized(c.Key("dup-merge"), iconFolderLink, m.SkillsMergeTip(), compactBox(), smallIcon())).Clicked() {
+				})
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				pressable(iconButtonSized(iconFolderLink, m.SkillsMergeTip(), compactBox(), smallIcon())).OnClick(func() {
 					a.askMergeDuplicate(m, is)
-				}
+				})
 			case skills.LockMissing:
-				if pressable(iconButtonSized(c, iconTrash, m.SkillsRemoveFromLock(), compactBox(), smallIcon())).Clicked() {
+				// TODO(mygo 1.0): this handler changes a.err, a.skillRun.anyWS, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(iconButtonSized(iconTrash, m.SkillsRemoveFromLock(), compactBox(), smallIcon())).OnClick(func() {
 					if args, err := skills.RemoveArgs(is.Name, true); err != nil {
 						a.err = errtext.Text(err)
 					} else {
@@ -762,7 +819,7 @@ func (a *app) issueRow(c *ui.Context, is skills.Issue) {
 							a.skillRun.anyWS = true
 						}
 					}
-				}
+				})
 			}
 		})
 		var line string
@@ -779,14 +836,14 @@ func (a *app) issueRow(c *ui.Context, is skills.Issue) {
 		case skills.RedundantLink:
 			line = shortPath(is.Path) + " → " + shortPath(is.Other)
 		}
-		ui.Text(c, line).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(3)
+		ui.Text(line).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(3))
 	})
 }
 
 // --- 文件栏的「技能」页签
 
 // pollSkillsPanel 在主线程调用：换了工作区就重扫，开着时定时重扫（项目里的技能常是 agent 刚写的）。
-func (a *app) pollSkillsPanel(c *ui.Context, w *workspace) {
+func (a *app) pollSkillsPanel(w *workspace) {
 	p := &a.skillsTab
 	var agyDir string
 	var agyDirs []string
@@ -804,7 +861,7 @@ func (a *app) pollSkillsPanel(c *ui.Context, w *workspace) {
 	if p.key != w.Path || p.agyDir != agyDir || !slices.Equal(p.agyDirs, agyDirs) {
 		*p = skillsPanelView{key: w.Path, agyDir: agyDir, agyDirs: agyDirs}
 	}
-	if !p.poll.due(c, skillsRefresh) {
+	if !p.poll.due(skillsRefresh) {
 		return
 	}
 	key := w.Path
@@ -893,10 +950,11 @@ func scanRemoteProjectSkills(ctx context.Context, r appRequest, wsPath string) (
 }
 
 // skillsPanel 是文件栏的「技能」页签：当前工作区的项目级技能（工作区和它往上到仓库根的各级目录里的），点一个打开 SKILL.md。
-func (a *app) skillsPanel(c *ui.Context, w *workspace) {
+func (a *app) skillsPanel(w *workspace) {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
-	a.pollSkillsPanel(c, w)
+	m := L()
+	a.pollSkillsPanel(w)
 	p := &a.skillsTab
 	var list []skills.Skill
 	for _, sk := range p.cat.Skills {
@@ -905,50 +963,53 @@ func (a *app) skillsPanel(c *ui.Context, w *workspace) {
 		}
 	}
 	slices.SortFunc(list, func(x, y skills.Skill) int { return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name)) })
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if a.remoteHost() {
-		ui.Text(c, m.SkillsRemoteHint(a.hostName(m))).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45).Padding(8, 12, 4, 12)
+		ui.Text(m.SkillsRemoteHint(a.hostName(m))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45), style.Padding(8, 12, 4, 12))
 	} else {
-		ui.Row(c).Shrink(0).Padding(8, 12, 4, 12).Gap(8).Children(func() {
-			if pressable(textButton(c, m.SkillsNewEllipsis())).Clicked() {
+		ui.Row().Style(style.NoShrink(true), style.Padding(8, 12, 4, 12), style.Gap(8)).Children(func() {
+			// TODO(mygo 1.0): this handler changes a.skillNew, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			pressable(textButton(m.SkillsNewEllipsis())).OnClick(func() {
 				a.skillNew = skillNewView{open: true, ws: w.ID}
-			}
-			if pressable(textButton(c, m.SkillsInstallEllipsis())).Clicked() {
+			})
+			pressable(textButton(m.SkillsInstallEllipsis())).OnClick(func() {
 				a.openSkillInstall(m, w, false)
-			}
+			})
 		})
 	}
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Padding(8, 8, 16, 8).Gap(2).Children(func() {
+	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Padding(8, 8, 16, 8), style.Gap(2)).Children(func() {
 			switch {
 			case p.poll.at.IsZero():
-				usageNote(c, m.CommonScanning())
+				usageNote(m.CommonScanning())
 			case len(list) == 0:
-				usageNote(c, m.SkillsPanelEmpty())
+				usageNote(m.SkillsPanelEmpty())
 			}
 			for _, sk := range list {
-				row := ui.Column(c.Key(sk.Dir)).Padding(8, 8).Gap(2).Radius(rControl).Role(ui.RoleButton).Label(sk.Name)
-				selectedBg(c, row, false)
+				row := ui.Column().Key(sk.Dir).Style(style.Padding(8, 8), style.Gap(2), style.Radius(rControl)).Role(ui.RoleButton).Label(sk.Name)
+				selectedBg(row, false)
 				row.Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, sk.Name).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Grow(1).Shrink(1)
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Text(sk.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1))
 						if !a.remoteHost() {
-							skillMarks(c, sk, func(ag skills.Agent, enable bool) {
+							skillMarks(sk, func(ag skills.Agent, enable bool) {
 								a.planSkillToggle(m, skills.Options{Home: homeDir, Dir: w.Path}, sk, ag, enable)
 							})
 						}
 					})
 					if sk.Description != "" {
-						ui.Text(c, oneLine(sk.Description)).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.35)
+						ui.Text(oneLine(sk.Description)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.LineHeight(1.35))
 					}
 					rel := sk.Dir
 					if r, err := filepath.Rel(p.real, sk.Dir); err == nil && !strings.HasPrefix(r, "..") {
 						rel = r
 					}
-					ui.Text(c, rel).FontSize(fsSmall).Font(monoFont).TextColor(colors(t).faint).SingleLine()
+					// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(rel).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(colors(t).faint), style.SingleLine(true))
 				})
-				if row.Clicked() {
+				row.OnClick(func() {
 					a.openFile(w, sk.File, 0, [2]int{})
-				}
+				})
 			}
 		})
 	})
@@ -989,58 +1050,66 @@ func (a *app) applySkillChange(m locales.Messages, ch skills.Change) {
 }
 
 // skillChangeDialog 是开关技能的确认框：改哪个文件、diff，确认才写。
-func (a *app) skillChangeDialog(c *ui.Context) {
+func (a *app) skillChangeDialog() {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	p := colors(t)
 	v := &a.skillChange
-	ui.Modal(c, &v.open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep v.open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&v.open, func() {
 		ch := v.ch
 		title := m.SkillsDisableTitle(agentTitle(ch.Agent.String()), ch.Skill)
 		if ch.Enable {
 			title = m.SkillsEnableTitle(agentTitle(ch.Agent.String()), ch.Skill)
 		}
-		ui.Column(c).Width(520).Gap(12).Children(func() {
-			titleText(c, title, fsTitle)
-			ui.Column(c).Gap(4).Children(func() {
+		ui.Column().Style(style.Width(520), style.Gap(12)).Children(func() {
+			titleText(title, fsTitle)
+			ui.Column().Style(style.Gap(4)).Children(func() {
 				what := m.SkillsWillModify()
 				if ch.Before == "" {
 					what = m.SkillsWillCreate()
 				}
-				ui.Text(c, what).FontSize(fsBody).TextColor(t.TextMuted)
-				ui.Text(c, shortPath(ch.File)).FontSize(fsSmall).Font(monoFont).Selectable()
+				ui.Text(what).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+				ui.Text(shortPath(ch.File)).Style(style.FontSize(fsSmall), style.Font(monoFont)).Selectable()
 			})
-			ui.Scroll(c).MaxHeight(sz(260)).Children(func() {
-				ui.Column(c).Padding(8, 0).Radius(rCard).Background(p.code).Children(func() {
+			ui.ScrollView().Style(style.MaxHeight(sz(260))).Children(func() {
+				// TODO(mygo 1.0): .Background(p.code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Column().Style(style.Padding(8, 0), style.Radius(rCard), style.Background(p.code)).Children(func() {
+					// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					for _, l := range skills.Diff(ch.Before, ch.After, 3) {
-						row := ui.Row(c).Padding(0, 12)
-						fg := t.Text
+						row := ui.Row().Style(style.Padding(0, 12))
+						fg := style.Palette.Text
 						text := string(l.Kind) + " " + l.Text
 						switch l.Kind {
 						case '+':
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 							row.Background(soft(t, p.sage))
 						case '-':
-							row.Background(soft(t, t.Danger))
+							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+							row.Background(soft(t, style.Palette.Danger))
 						case 0:
-							fg, text = t.TextMuted, "⋯"
+							fg, text = style.Palette.TextMuted, "⋯"
 						default:
-							fg = t.TextMuted
+							fg = style.Palette.TextMuted
 						}
 						row.Children(func() {
-							ui.Text(c, text).FontSize(fsSmall).Font(monoFont).TextColor(fg).LineHeight(1.5)
+							ui.Text(text).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(fg), style.LineHeight(1.5))
 						})
 					}
 				})
 			})
-			ui.Text(c, m.SkillsReopenNote()).FontSize(fsSmall).TextColor(t.TextMuted)
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
-				if pressable(textButton(c, m.CommonCancel())).Clicked() {
+			ui.Text(m.SkillsReopenNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes v.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					v.open = false
-				}
-				if pressable(accentButton(c, m.SkillsConfirmChange())).Clicked() {
+				})
+				pressable(accentButton(m.SkillsConfirmChange())).OnClick(func() {
 					v.open = false
 					a.applySkillChange(m, ch)
-				}
+				})
 			})
 		})
 	})
@@ -1279,64 +1348,79 @@ func (a *app) listInstallSource(w *workspace) {
 }
 
 // skillInstallDialog 收来源、要装的技能和给不给 Claude 用，下面实时显示要跑的命令。
-func (a *app) skillInstallDialog(c *ui.Context) {
+func (a *app) skillInstallDialog() {
+	c := ui.Current()
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	v := &a.skillInstall
-	ui.Modal(c, &v.open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep v.open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&v.open, func() {
 		w := a.workspace(v.ws)
-		ui.Column(c).Width(480).Gap(12).Children(func() {
+		ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
 			title := m.SkillsInstallTitle()
 			where := m.SkillsInstallGlobalNote()
 			if !v.global && w != nil {
 				title = m.SkillsInstallProjectTitle()
 				where = m.SkillsInstallProjectNote(a.workspaceTitle(m, w))
 			}
-			titleText(c, title, fsTitle)
-			ui.Text(c, where).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.45)
-			sourceSubmitted := fieldInput(c.Key("source"), &v.source, m.SkillsSourcePlaceholder()).AutoFocus().Submitted()
+			titleText(title, fsTitle)
+			ui.Text(where).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+			// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+			// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+			sourceSubmitted := fieldInput(&v.source, m.SkillsSourcePlaceholder()).AutoFocus().Submitted()
 			submitted := false
 			canList := strings.TrimSpace(v.source) != "" && !v.listing && w != nil && v.install().Check() == nil
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case v.listing:
-				ui.Text(c, m.SkillsListing()).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Text(m.SkillsListing()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			case v.listedNow():
-				a.skillInstallPicker(c)
+				a.skillInstallPicker()
 			case v.failedNow() && v.noNPX:
 				text := m.SkillsNoNPXDownload()
 				if skills.FindBrew() != "" {
 					text = m.SkillsNoNPXBrew()
 				}
-				ui.Text(c, text).FontSize(fsSmall).TextColor(t.Danger).LineHeight(1.45)
+				ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.LineHeight(1.45))
 			case v.failedNow():
-				ui.Text(c, m.SkillsListError(v.listErr)).FontSize(fsSmall).TextColor(t.Danger).LineHeight(1.45).Selectable()
-				if fieldInput(c.Key("names"), &v.names, m.SkillsNamesPlaceholder()).Submitted() {
+				ui.Text(m.SkillsListError(v.listErr)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.LineHeight(1.45)).Selectable()
+				// TODO(mygo 1.0): this handler changes submitted, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+				fieldInput(&v.names, m.SkillsNamesPlaceholder()).OnSubmit(func() {
 					submitted = true
-				}
+				})
 			default:
-				ui.Text(c, m.SkillsSourceHint()).FontSize(fsSmall).TextColor(t.TextMuted)
+				ui.Text(m.SkillsSourceHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Switch(c, &v.claude).Label(m.SkillsAlsoClaude())
-				ui.Text(c, m.SkillsAlsoClaude()).FontSize(fsBody)
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep v.claude in a *ui.Signal and pass it
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				ui.Switch(&v.claude).Label(m.SkillsAlsoClaude())
+				ui.Text(m.SkillsAlsoClaude()).Style(style.FontSize(fsBody))
 			})
-			ui.Text(c, m.SkillsClaudeNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+			ui.Text(m.SkillsClaudeNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			// 列出来了按勾选装；列不出来也能照手填的名字装，npx 在终端里会报出具体原因
 			ready := (v.listedNow() && slices.Contains(v.picked, true)) || (v.failedNow() && !v.noNPX)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if err := v.install().Check(); ready && err != nil {
 				ready = false
-				ui.Text(c, errtext.Text(err)).FontSize(fsSmall).TextColor(t.Danger)
+				ui.Text(errtext.Text(err)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if ready {
-				ui.Text(c, skills.ShellLine(v.install().Args())).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).Padding(8, 12).Radius(rCard).Background(colors(t).code).Selectable()
+				// TODO(mygo 1.0): .Background(colors(t).code) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Text(skills.ShellLine(v.install().Args())).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.Padding(8, 12), style.Radius(rCard), style.Background(colors(t).code)).Selectable()
 			}
-			ui.Text(c, m.SkillsScriptWarning()).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(m.SkillsScriptWarning()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 			list, installNode := false, false
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
-				if pressable(textButton(c, m.CommonCancel())).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes v.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					v.open = false
-				}
-				if v.failedNow() && pressable(textButton(c, m.SkillsReload())).Clicked() {
+				})
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if v.failedNow() && pressable(textButton(m.SkillsReload())).Clicked() {
 					list = true
 				}
 				// 主按钮做的事（action）和文字分开定：按文字判断，换了语言就认不出了
@@ -1356,12 +1440,14 @@ func (a *app) skillInstallDialog(c *ui.Context) {
 				case !v.listedNow() && !v.failedNow():
 					label, action, enabled = m.SkillsList(), doList, canList
 				}
-				run := ui.Box(c).Shrink(0)
+				run := ui.Box().Style(style.NoShrink(true))
 				if !enabled {
-					run.Disabled(true).Opacity(0.5)
+					// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+					run.Disabled(true).Style(ui.LiveOpacity(0.5))
 				}
 				run.Children(func() {
-					if pressable(accentButton(c, label)).Clicked() {
+					// TODO(mygo 1.0): this handler changes list, installNode, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					pressable(accentButton(label)).OnClick(func() {
 						switch action {
 						case doList:
 							list = true
@@ -1370,7 +1456,7 @@ func (a *app) skillInstallDialog(c *ui.Context) {
 						default:
 							submitted = true
 						}
-					}
+					})
 				})
 			})
 			if installNode {
@@ -1404,44 +1490,52 @@ func (a *app) skillInstallDialog(c *ui.Context) {
 }
 
 // skillInstallPicker 是来源里的技能：只有一个时直接列出，多个时逐个勾选，默认全选，按来源给的组分开。
-func (a *app) skillInstallPicker(c *ui.Context) {
+func (a *app) skillInstallPicker() {
+	c := ui.Current()
 	t := c.Theme()
 	v := &a.skillInstall
 	item := func(i int, l skills.Listed, check bool) {
-		ui.Column(c.Key("skill:" + l.Name)).Gap(2).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Column().Key("skill:" + l.Name).Style(style.Gap(2)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				if check {
-					ui.Checkbox(c, &v.picked[i], l.Name)
+					// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep v.picked[i] in a *ui.Signal and pass it
+					ui.Checkbox(&v.picked[i], l.Name)
 				} else {
-					ui.Text(c, l.Name).FontSize(fsBody).Font(monoFont)
+					ui.Text(l.Name).Style(style.FontSize(fsBody), style.Font(monoFont))
 				}
 				if v.installed[i] {
-					ui.Text(c, L(c).SkillsInstalled()).FontSize(fsSmall).TextColor(colors(t).faint)
+					// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Text(L().SkillsInstalled()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
 				}
 			})
 			if l.Description != "" {
-				d := ui.Text(c, l.Description).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45).MaxLines(2)
+				d := ui.Text(l.Description).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45), style.MaxLines(2))
 				if check {
 					// 和勾选框的文字对齐：mygo 的勾选框是 Space(4) 的框加 Space(2) 的间距
+					// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
 					d.Padding(0, 0, 0, t.Space(6))
 				}
 			}
 		})
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(v.listed) == 1 {
-		ui.Column(c).Padding(8, 12).Radius(rControl).Background(colors(t).fill).Children(func() {
+		// TODO(mygo 1.0): .Background(colors(t).fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(colors(t).fill)).Children(func() {
 			item(0, v.listed[0], false)
 		})
 		return
 	}
-	ui.Scroll(c).MaxHeight(280).Children(func() {
-		ui.Column(c).Gap(12).Children(func() {
-			ui.CheckboxGroup(c, L(c).SkillsPickAll(len(v.listed)), func() {
+	ui.ScrollView().Style(style.MaxHeight(280)).Children(func() {
+		ui.Column().Style(style.Gap(12)).Children(func() {
+			ui.CheckboxGroup(L().SkillsPickAll(len(v.listed)), func() {
 				group := ""
+				// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				for i, l := range v.listed {
 					if l.Group != group {
 						group = l.Group
-						ui.Text(c, group).FontSize(fsSmall).TextColor(colors(t).faint).Padding(6, 0, 0, 0)
+						// TODO(mygo 1.0): .TextColor(colors(t).faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Text(group).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint), style.Padding(6, 0, 0, 0))
 					}
 					item(i, l, true)
 				}
@@ -1496,35 +1590,42 @@ type existsError string
 
 func (e existsError) Error() string { return shortPath(string(e)) + " already exists" }
 
-func (a *app) skillNewDialog(c *ui.Context) {
-	t := c.Theme()
-	m := L(c)
+func (a *app) skillNewDialog() {
+	m := L()
 	v := &a.skillNew
-	ui.Modal(c, &v.open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep v.open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&v.open, func() {
 		w := a.workspace(v.ws)
-		ui.Column(c).Width(420).Gap(12).Children(func() {
-			titleText(c, m.SkillsNewTitle(), fsTitle)
+		ui.Column().Style(style.Width(420), style.Gap(12)).Children(func() {
+			titleText(m.SkillsNewTitle(), fsTitle)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if w != nil {
-				ui.Text(c, m.SkillsNewNote(a.workspaceTitle(m, w))).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.45)
+				ui.Text(m.SkillsNewNote(a.workspaceTitle(m, w))).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			}
-			submitted := fieldInput(c, &v.name, m.SkillsNewPlaceholder()).AutoFocus().Submitted()
+			// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+			submitted := fieldInput(&v.name, m.SkillsNewPlaceholder()).AutoFocus().Submitted()
 			name := strings.TrimSpace(v.name)
 			valid := skillNameRe.MatchString(name)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if name != "" && !valid {
-				ui.Text(c, m.SkillsNewNameRule()).FontSize(fsSmall).TextColor(t.Danger)
+				ui.Text(m.SkillsNewNameRule()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Padding(8, 0, 0, 0).Children(func() {
-				if pressable(textButton(c, m.CommonCancel())).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes v.open, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					v.open = false
-				}
-				create := ui.Box(c).Shrink(0)
+				})
+				create := ui.Box().Style(style.NoShrink(true))
 				if !valid {
-					create.Disabled(true).Opacity(0.5)
+					// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
+					create.Disabled(true).Style(ui.LiveOpacity(0.5))
 				}
 				create.Children(func() {
-					if pressable(accentButton(c, m.CommonNew())).Clicked() {
+					// TODO(mygo 1.0): this handler changes submitted, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					pressable(accentButton(m.CommonNew())).OnClick(func() {
 						submitted = true
-					}
+					})
 				})
 			})
 			if submitted && valid && w != nil {
@@ -1560,37 +1661,38 @@ func skillTriggerText(l locales.Messages, m skills.Meta) (text, tip string) {
 }
 
 // skillTrigger 是触发方式的小标签：手动的用强调色，和默认的自动区分开。
-func skillTrigger(c *ui.Context, m skills.Meta) {
+func skillTrigger(m skills.Meta) {
+	c := ui.Current()
 	t := c.Theme()
-	text, tip := skillTriggerText(L(c), m)
-	color := t.TextMuted
+	text, tip := skillTriggerText(L(), m)
+	color := style.Palette.TextMuted
 	if m.ModelOff {
 		color = colors(t).honey
 	}
-	ui.Text(c, text).FontSize(fsSmall).TextColor(color).Tooltip(tip)
+	ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(color)).Tooltip(tip)
 }
 
 // skillUseCard 是详情里的用量：次数、会话数、最后一次，和各家各用了几次。
-func skillUseCard(c *ui.Context, st *history.SkillStat) {
-	t := c.Theme()
-	m := L(c)
-	ui.Column(c).Padding(cardPad).Gap(8).Shrink(0).Children(func() {
-		cardTitle(c, m.SkillsUsageTitle())
+func skillUseCard(st *history.SkillStat) {
+	m := L()
+	ui.Column().Style(style.Padding(cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
+		cardTitle(m.SkillsUsageTitle())
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st == nil || st.Count == 0 {
-			ui.Text(c, m.SkillsNeverUsedNote()).FontSize(fsBody).TextColor(t.TextMuted)
+			ui.Text(m.SkillsNeverUsedNote()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 			return
 		}
-		metaRow(c, meta(c, m.SkillsUsedTimes(st.Count)), meta(c, m.SkillsSessions(st.Sessions)),
-			meta(c, m.SkillsLastUsed(m.AppDateTime(st.Last.Local()))))
-		ui.Row(c).Gap(12).Wrap().Children(func() {
+		metaRow(meta(m.SkillsUsedTimes(st.Count)), meta(m.SkillsSessions(st.Sessions)),
+			meta(m.SkillsLastUsed(m.AppDateTime(st.Last.Local()))))
+		ui.Row().Style(style.Gap(12), style.Wrap(true)).Children(func() {
 			for _, ag := range skills.Agents {
 				n := st.ByAgent[ag.String()]
 				if n == 0 {
 					continue
 				}
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					agentIcon(c, ag.String(), smallIcon())
-					ui.Text(c, fmt.Sprint(n)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					agentIcon(ag.String(), smallIcon())
+					ui.Text(fmt.Sprint(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 				}).Tooltip(m.SkillsAgentUsedTimes(agentTitle(ag.String()), n))
 			}
 		})

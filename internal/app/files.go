@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -96,6 +97,8 @@ type fileDocument struct {
 	views    []*fileDoc // 只有拆出额外的视图时才登记，从此跟踪仍然打开的视图。
 }
 
+// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
+// TODO(mygo 1.0): ui.Ref is gone: a ui.Element lasts as long as the element; keep it with .Ref(&el)
 type fileDoc struct {
 	*fileDocument
 	viewID int // 普通标签沿用路径键，额外拆出的视图有独立的键。
@@ -240,6 +243,7 @@ func (d *fileDoc) isModified() bool {
 	return d.modified
 }
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 // fileSearch 是文件标签左栏的全文检索。
 type fileSearch struct {
 	request    appRequest
@@ -292,6 +296,8 @@ type searchRow struct {
 	count  int // 文件行：这个文件里的命中数
 }
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
+// TODO(mygo 1.0): ui.Ref is gone: a ui.Element lasts as long as the element; keep it with .Ref(&el)
 // filesView 是一个工作区的文件标签。
 type filesView struct {
 	push       *pushState
@@ -693,9 +699,9 @@ func (a *app) toggleDir(v *filesView, dir string) {
 }
 
 // reportListErr 把后台列文件的失败写进错误条。
-func (a *app) reportListErr(c *ui.Context, v *filesView) {
+func (a *app) reportListErr(v *filesView) {
 	if v.listErr != nil {
-		a.err = L(c).FilesListFailed(errtext.Text(v.listErr))
+		a.err = L().FilesListFailed(errtext.Text(v.listErr))
 		v.listErr = nil
 	}
 }
@@ -1605,21 +1611,22 @@ func (a *app) saveUnsaved(m locales.Messages, u *unsavedAsk, done func(bool)) {
 }
 
 // unsavedDialog 画 askUnsaved 的对话框。
-func (a *app) unsavedDialog(c *ui.Context) {
-	t := c.Theme()
+func (a *app) unsavedDialog() {
 	open := a.unsaved != nil
-	ui.Modal(c, &open, func() {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
 		u := a.unsaved
 		if u == nil {
 			return
 		}
-		ui.Column(c).Width(360).Gap(8).Children(func() {
-			m := L(c)
+		ui.Column().Style(style.Width(360), style.Gap(8)).Children(func() {
+			m := L()
 			title := m.FilesUnsavedTitle(u.docs[0].name(m))
 			if len(u.docs) > 1 {
 				title = m.FilesUnsavedTitleMany(len(u.docs))
 			}
-			titleText(c, title, fsTitle)
+			titleText(title, fsTitle)
 			body := m.FilesUnsavedBody()
 			if len(u.docs) > 1 {
 				var names []string
@@ -1628,18 +1635,19 @@ func (a *app) unsavedDialog(c *ui.Context) {
 				}
 				body = m.FilesUnsavedBodyMany(strings.Join(names, m.FilesListSeparator()))
 			}
-			ui.Text(c, body).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.45)
-			ui.Row(c).Gap(8).Padding(8, 0, 0, 0).Children(func() {
-				if pressable(textButton(c, m.FilesDontSave())).Clicked() {
+			ui.Text(body).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+			ui.Row().Style(style.Gap(8), style.Padding(8, 0, 0, 0)).Children(func() {
+				// TODO(mygo 1.0): this handler changes a.unsaved, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				pressable(textButton(m.FilesDontSave())).OnClick(func() {
 					a.unsaved = nil
 					u.then()
-				}
-				ui.Spacer(c)
-				if pressable(textButton(c, m.CommonCancel())).Clicked() {
+				})
+				ui.Spacer()
+				pressable(textButton(m.CommonCancel())).OnClick(func() {
 					a.unsaved = nil
 					a.windowOwner().quitting.Store(false)
-				}
-				if pressable(accentButton(c, m.CommonSave())).Clicked() {
+				})
+				pressable(accentButton(m.CommonSave())).OnClick(func() {
 					a.unsaved = nil
 					a.saveUnsaved(m, u, func(saved bool) {
 						if a.unsavedSeq != u.seq {
@@ -1651,7 +1659,7 @@ func (a *app) unsavedDialog(c *ui.Context) {
 							a.windowOwner().quitting.Store(false)
 						}
 					})
-				}
+				})
 			})
 		})
 	})
@@ -1670,6 +1678,7 @@ func (a *app) update(fn func()) {
 			fn()
 			if owner != nil {
 				if owner.settings.win != nil {
+					// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 					owner.settings.win.Invalidate()
 				}
 				if owner.rolesWin.win != nil {

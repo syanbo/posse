@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 
 	"posse/internal/client"
 	"posse/internal/rpc"
@@ -271,8 +271,8 @@ func TestHostTerminalReadOnlyContextMenuAndCopyOnSelectSync(t *testing.T) {
 	if !remoteApp.state.TermCopyOnSelect {
 		t.Fatal("remote host state did not receive TermCopyOnSelect")
 	}
-	tt := newTester(func(c *ui.Context) {
-		terminal.View(c.Key("t1"), term).Fill()
+	tt := newTester(func() {
+		terminal.View(term).Key("t1").Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 600, 300)
 	tt.Frame()
 	tt.Press(4, 10)

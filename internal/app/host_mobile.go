@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
@@ -396,8 +397,9 @@ func (a *app) removeHostMobileDevice(owner *app, d *hostDialogState, target *app
 	})
 }
 
-func (a *app) hostMobileTab(c *ui.Context, owner *app, d *hostDialogState) {
-	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+func (a *app) hostMobileTab(owner *app, d *hostDialogState) {
+	c := ui.Current()
+	t, p, m := c.Theme(), colors(c.Theme()), L()
 	h := d.editing
 	target, isActive, connected := a.detailTargetView(owner, h.ID)
 	connState := owner.remoteHostConnState(h.ID)
@@ -415,6 +417,7 @@ func (a *app) hostMobileTab(c *ui.Context, owner *app, d *hostDialogState) {
 				a.refreshHostMobile(owner, d, false, false)
 			} else if !ms.loading && !ms.unsupported {
 				if wait := hostMobilePoll - time.Since(ms.loadedAt); wait > 0 {
+					// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 					c.After(wait)
 				} else {
 					a.refreshHostMobile(owner, d, false, true)
@@ -431,161 +434,188 @@ func (a *app) hostMobileTab(c *ui.Context, owner *app, d *hostDialogState) {
 	if cands := monogramCandidates(h.Name); len(cands) > 0 {
 		mono = cands[0]
 	}
-	ui.Row(c.Key("host-mobile-head")).Padding(12).Gap(12).Radius(rControl).Background(p.fill).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(navigationBox(), navigationBox()).Shrink(0).Radius(rControl).Center().Background(p.tint).Children(func() {
-			a.hostTileGlyph(c, h, mono, t.Accent)
+	// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("host-mobile-head").Style(s.Padding(12), s.Gap(12), s.Radius(rControl), s.Background(p.fill), s.Align(s.Center)).Children(func() {
+		// TODO(mygo 1.0): .Background(p.tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.Width(navigationBox()), s.Height(navigationBox()), s.NoShrink(true), s.Radius(rControl), s.Align(s.Center), s.Justify(s.Center), s.Background(p.tint)).Children(func() {
+			a.hostTileGlyph(h, mono, s.Palette.Accent)
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, h.Name).FontSize(fsBody).FontWeight(fwMedium).TextColor(t.Text).SingleLine().Ellipsis("…")
-			ui.Text(c, h.Target).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
-				dotColor, statusLabel := a.hostDetailStatusDisplay(c, m, target, isActive, connState)
-				ui.Box(c).Size(hostStatusDotInner(), hostStatusDotInner()).Radius(full(hostStatusDotInner())).Background(dotColor).Shrink(0)
-				ui.Text(c, statusLabel).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(h.Name).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(h.Target).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Padding(2, 0, 0, 0)).Children(func() {
+				dotColor, statusLabel := a.hostDetailStatusDisplay(m, target, isActive, connState)
+				// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Width(hostStatusDotInner()), s.Height(hostStatusDotInner()), s.Radius(full(hostStatusDotInner())), s.Background(dotColor), s.NoShrink(true))
+				ui.Text(statusLabel).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 			})
 		})
-		a.hostOverviewPrimaryAction(c, owner, d, target, isActive, connected, connState)
+		a.hostOverviewPrimaryAction(owner, d, target, isActive, connected, connState)
 	})
 
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !isActive {
-		ui.Text(c, m.HostMobileInactiveNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
+		ui.Text(m.HostMobileInactiveNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !connected || target == nil {
 		if target == nil || !target.connecting {
-			ui.Text(c, m.HostMobileDisconnectedNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
+			ui.Text(m.HostMobileDisconnectedNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 		}
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ms.unsupported {
-		hline(c)
-		ui.Text(c, m.HostMobileLegacyNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
+		hline()
+		ui.Text(m.HostMobileLegacyNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 		return
 	}
 
 	upgrading := target.upgrading.Load()
 	controlled := target.host != nil && target.host.snapshot().Controlled
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if upgrading {
-		ui.Text(c, m.HostUpgradeLockNote()).FontSize(fsSmall).TextColor(p.honey).LineHeight(1.5).Wrap()
+		// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(m.HostUpgradeLockNote()).Style(s.FontSize(fsSmall), s.TextColor(p.honey), s.LineHeight(1.5))
 	}
 
 	// 一、扫码配对区（仅控制端可见写操作；查看端静默隐藏写入口不发写请求）
-	hline(c)
-	ui.Text(c, m.MobilePairTitle()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
+	hline()
+	ui.Text(m.MobilePairTitle()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if !controlled {
-		ui.Text(c, m.HostMobileReadOnlyNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
+		ui.Text(m.HostMobileReadOnlyNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 	} else {
-		ui.Row(c).Gap(16).AlignItems(ui.Start).Children(func() {
+		ui.Row().Style(s.Gap(16), s.Align(s.Start)).Children(func() {
 			qrSize := sz(168)
 			imgSize := sz(156)
-			ui.Box(c.Key("host-mobile-qr")).Size(qrSize, qrSize).Shrink(0).Radius(rCard).Background(white).Center().Children(func() {
+			ui.Box().Key("host-mobile-qr").Style(s.Width(qrSize), s.Height(qrSize), s.NoShrink(true), s.Radius(rCard), s.Background(white), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				switch {
 				case ms.qr != nil:
-					ui.Image(c, ms.qr).Size(imgSize, imgSize)
+					ui.Image(ms.qr).Style(s.Width(imgSize), s.Height(imgSize))
 				case ms.pairLoading:
-					ui.Text(c, m.MobileGenerating()).FontSize(fsSmall).TextColor(qrMuted)
+					ui.Text(m.MobileGenerating()).Style(s.FontSize(fsSmall), s.TextColor(qrMuted))
 				}
 			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {
-				ui.Text(c, m.HostMobilePairNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Wrap()
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+				ui.Text(m.HostMobilePairNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 				if ms.pairErr != "" {
-					ui.Text(c, ms.pairErr).FontSize(fsSmall).TextColor(t.Danger).LineHeight(1.45).Wrap()
+					ui.Text(ms.pairErr).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.45))
 				}
 				if ms.endpoint != "" && ms.code != "" {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 						copyLabel := m.MobileCopyCode()
 						if time.Since(ms.copiedAt) < 1500*time.Millisecond {
 							copyLabel = m.HostDetailCopied()
+							// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 							c.After(1500*time.Millisecond - time.Since(ms.copiedAt))
 						}
-						if pressable(textButton(c.Key("host-mobile-copy"), copyLabel)).Clicked() {
+						// TODO(mygo 1.0): this handler changes ms.copiedAt, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+						// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+						pressable(textButton(copyLabel)).OnClick(func() {
 							c.WriteClipboard(ms.code)
 							ms.copiedAt = time.Now()
-						}
+						})
 						rotateDisabled := ms.pairLoading || upgrading
-						if pressable(textButton(c.Key("host-mobile-rotate"), m.MobileNewCode()).Disabled(rotateDisabled)).Clicked() && !rotateDisabled {
+						// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+						if pressable(textButton(m.MobileNewCode()).Disabled(rotateDisabled)).Clicked() && !rotateDisabled {
 							a.refreshHostMobile(owner, d, true, false)
 						}
 					})
 				} else if !ms.pairLoading && !upgrading {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						if pressable(textButton(c.Key("host-mobile-retry"), m.HostMobileRetryPair())).Clicked() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+						pressable(textButton(m.HostMobileRetryPair())).OnClick(func() {
 							a.refreshHostMobile(owner, d, false, false)
-						}
+						})
 					})
 				}
 				// 目标主机地址选择（只列目标主机检测到的 IP 与运行中的内置 TS IP，不混入本机 Mac IP）
-				a.hostMobileAddressPicker(c, owner, d, upgrading)
+				a.hostMobileAddressPicker(owner, d, upgrading)
 			})
 		})
 	}
 
 	// 二、外网连接状态摘要（内置 Tailscale / 外网中转只读概览）
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ms.tsLoaded || ms.relayLoaded {
-		hline(c)
-		ui.Text(c, m.HostMobileReachabilityTitle()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-		ui.Column(c).Gap(6).Children(func() {
+		hline()
+		ui.Text(m.HostMobileReachabilityTitle()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+		ui.Column().Style(s.Gap(6)).Children(func() {
 			if ms.tsLoaded {
 				tsText := hostMobileTailscaleSummary(m, ms.ts)
-				hostDetailKV(c, m.TailscaleTitle(), tsText, ms.ts.IP != "")
+				hostDetailKV(m.TailscaleTitle(), tsText, ms.ts.IP != "")
 			}
 			if ms.relayLoaded {
 				relayText := hostMobileRelaySummary(m, ms.relay)
-				hostDetailKV(c, m.RelayTitle(), relayText, false)
+				hostDetailKV(m.RelayTitle(), relayText, false)
 			}
 		})
 	}
 
 	// 三、已配对手机列表
-	hline(c)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, m.MobilePairedTitle()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Grow(1)
+	hline()
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Text(m.MobilePairedTitle()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(ms.devices) > 0 {
-			ui.Text(c, strconv.Itoa(len(ms.devices))).FontSize(fsSmall).FontFeatures("tnum").TextColor(p.faint)
+			// TODO(mygo 1.0): .TextColor(p.faint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Text(strconv.Itoa(len(ms.devices))).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(p.faint))
 		}
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ms.devErr != "" {
-		ui.Text(c, ms.devErr).FontSize(fsSmall).TextColor(t.Danger).LineHeight(1.45).Wrap()
+		ui.Text(ms.devErr).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.45))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ms.removeNotice != "" {
-		ui.Text(c, ms.removeNotice).FontSize(fsSmall).TextColor(p.honey).LineHeight(1.45).Wrap()
+		// TODO(mygo 1.0): .TextColor(p.honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(ms.removeNotice).Style(s.FontSize(fsSmall), s.TextColor(p.honey), s.LineHeight(1.45))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(ms.devices) == 0 {
 		if ms.loading && ms.loadedAt.IsZero() {
-			ui.Text(c, m.HostDetailLoading()).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(m.HostDetailLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 		} else if ms.devErr == "" {
-			ui.Text(c, m.MobileNoDevices()).FontSize(fsSmall).TextColor(t.TextMuted)
+			ui.Text(m.MobileNoDevices()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 		}
 		return
 	}
 	devs := slices.Clone(ms.devices)
 	slices.SortStableFunc(devs, func(x, y client.MobileDevice) int { return y.LastSeen.Compare(x.LastSeen) })
-	ui.Column(c).Gap(4).Children(func() {
+	ui.Column().Style(s.Gap(4)).Children(func() {
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, dev := range devs {
 			dev := dev
-			ui.Row(c.Key("host-mobile-dev-"+dev.ID)).Padding(8, 12).Gap(8).Radius(rRow).Background(p.fill).AlignItems(ui.Center).Children(func() {
+			// TODO(mygo 1.0): .Background(p.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Row().Key("host-mobile-dev-"+dev.ID).Style(s.Padding(8, 12), s.Gap(8), s.Radius(rRow), s.Background(p.fill), s.Align(s.Center)).Children(func() {
 				dotColor := p.faint
 				if dev.Online {
 					dotColor = p.sage
 				}
-				ui.Box(c).Size(hostStatusDotInner(), hostStatusDotInner()).Radius(full(hostStatusDotInner())).Background(dotColor).Shrink(0)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, dev.Name).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.Text).SingleLine().Ellipsis("…")
+				// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(s.Width(hostStatusDotInner()), s.Height(hostStatusDotInner()), s.Radius(full(hostStatusDotInner())), s.Background(dotColor), s.NoShrink(true))
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(dev.Name).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("…"))
 					date := m.AppDate(dev.PairedAt.Local())
 					sub := m.MobilePairedOn(date)
 					if dev.Links > 1 {
 						sub = m.MobilePairedOnLinks(date, dev.Links)
 					}
-					ui.Text(c, sub).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+					ui.Text(sub).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 				})
 				if dev.Online {
-					ui.Text(c, m.MobileConnected()).FontSize(fsSmall).TextColor(t.Accent).Shrink(0)
+					ui.Text(m.MobileConnected()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 				} else if !dev.LastSeen.IsZero() {
-					ui.Text(c, m.MobileLastSeen(agoInline(m, dev.LastSeen))).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).Shrink(0)
+					ui.Text(m.MobileLastSeen(agoInline(m, dev.LastSeen))).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				}
 				if controlled {
 					rmDisabled := upgrading || ms.removingID == dev.ID
-					if pressable(textButton(c.Key("host-mobile-rm-"+dev.ID), m.CommonRemove()).Disabled(rmDisabled)).Clicked() && !rmDisabled {
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if pressable(textButton(m.CommonRemove()).Disabled(rmDisabled)).Clicked() && !rmDisabled {
 						a.removeHostMobileDevice(owner, d, target, dev)
 					}
 				}
@@ -594,8 +624,9 @@ func (a *app) hostMobileTab(c *ui.Context, owner *app, d *hostDialogState) {
 	})
 }
 
-func (a *app) hostMobileAddressPicker(c *ui.Context, owner *app, d *hostDialogState, upgrading bool) {
-	t, m := c.Theme(), L(c)
+func (a *app) hostMobileAddressPicker(owner *app, d *hostDialogState, upgrading bool) {
+	c := ui.Current()
+	t, m := c.Theme(), L()
 	ms := &d.mobile
 	labels := []string{m.MobileAddressAuto()}
 	addrs := []string{""}
@@ -621,10 +652,13 @@ func (a *app) hostMobileAddressPicker(c *ui.Context, owner *app, d *hostDialogSt
 	cur := labels[curIdx]
 	sel := cur
 
-	ui.Column(c).Gap(6).Children(func() {
-		ui.Text(c, m.HostMobileAddressTitle()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-		ui.Box(c).Children(func() {
-			if ui.Select(c.Key("host-mobile-addr-select"), &sel, labels).Disabled(upgrading).Changed() && sel != cur && !upgrading {
+	ui.Column().Style(s.Gap(6)).Children(func() {
+		ui.Text(m.HostMobileAddressTitle()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+		ui.Box().Children(func() {
+			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep sel in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Select(&sel, labels).Key("host-mobile-addr-select").Disabled(upgrading).Changed() && sel != cur && !upgrading {
 				idx := slices.Index(labels, sel)
 				if idx >= 0 {
 					ms.addr = addrs[idx]
@@ -632,16 +666,20 @@ func (a *app) hostMobileAddressPicker(c *ui.Context, owner *app, d *hostDialogSt
 				}
 			}
 		})
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-				inp := fieldInput(c.Key("host-mobile-addr-custom"), &ms.custom, m.HostMobileAddressCustom())
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+				inp := fieldInput(&ms.custom, m.HostMobileAddressCustom())
+				// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
 				if inp.Submitted() && strings.TrimSpace(ms.custom) != "" && !upgrading {
 					ms.addr = strings.TrimSpace(ms.custom)
 					a.refreshHostMobile(owner, d, false, false)
 				}
 			})
 			useDisabled := upgrading || strings.TrimSpace(ms.custom) == ""
-			if pressable(textButton(c.Key("host-mobile-addr-use"), m.MobileUse()).Disabled(useDisabled)).Clicked() && !useDisabled {
+			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			if pressable(textButton(m.MobileUse()).Disabled(useDisabled)).Clicked() && !useDisabled {
 				ms.addr = strings.TrimSpace(ms.custom)
 				a.refreshHostMobile(owner, d, false, false)
 			}

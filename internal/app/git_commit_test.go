@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"posse/internal/gitx"
 	"posse/internal/rpc"
@@ -160,7 +159,7 @@ func TestTargetGitCommitViewerAndAmend(t *testing.T) {
 			if a.err != "" || v.ch.amend != controlled || !controlled && reads.Load() != 0 {
 				t.Fatal("amend guard", a.err)
 			}
-			tt := newTester(func(c *ui.Context) { a.commitBox(c, v) }, 640, 300)
+			tt := newTester(func() { a.commitBox(v) }, 640, 300)
 			tt.Frame()
 			if tt.HasText(locales.In("zh-Hans").GitAmend()) != controlled {
 				t.Fatal("commit box visibility")
@@ -196,7 +195,7 @@ func TestTargetGitCommitChangeGuard(t *testing.T) {
 			}
 			a.targetCommitChange(appL(), v, d, cp, "same.txt", []byte("partial\n"), "subject")
 			if modified {
-				tt := newTester(func(c *ui.Context) { a.commitChangeInput(c, v, d, cp, "same.txt", editor.BaseChange{}) }, 640, 120)
+				tt := newTester(func() { a.commitChangeInput(v, d, cp, "same.txt", editor.BaseChange{}) }, 640, 120)
 				tt.Frame()
 				if calls.Load() != 0 || !tt.HasText(locales.In("zh-Hans").GitSaveBeforeCommit()) {
 					t.Fatal("unsaved change not blocked")

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/botavatar"
@@ -194,14 +195,14 @@ func (a *app) loadRoles() {
 	}()
 }
 
-func (a *app) rolesSidebarItem(c *ui.Context) ui.Element {
+func (a *app) rolesSidebarItem() ui.Element {
 	owner := a.rolesOwner()
-	m := L(c)
+	m := L()
 	active := owner.rolesWindowOpen()
-	item := navigationButton(c, rolesBoardID, iconRole, a.moduleLabel(c, rolesBoardID, m.BotsTitle()), active, nil)
-	if item.Clicked() {
+	item := navigationButton(rolesBoardID, iconRole, a.moduleLabel(rolesBoardID, m.BotsTitle()), active, nil)
+	item.OnClick(func() {
 		owner.toggleRolesWindow()
-	}
+	})
 	return item
 }
 
@@ -537,7 +538,8 @@ func (a *app) roleAvatarImage(sha string) ui.ImageSource {
 
 // roleAvatarView 绘制统一风格的圆形角色头像：优先使用预览图、自定义上传图或选中的内置 Winkfold 头像，
 // 未自定义时按机器人 ID 确定性分配内置 Winkfold 头像。
-func (a *app) roleAvatarView(c *ui.Context, preview ui.ImageSource, avatarRef, seed, name string, colorIdx int, size float32, bgOver *ui.Color) ui.Element {
+func (a *app) roleAvatarView(preview ui.ImageSource, avatarRef, seed, name string, colorIdx int, size float32, bgOver *s.Color) ui.Element {
+	c := ui.Current()
 	t := c.Theme()
 	accent := dataColor(t, store.NormalizeBotColor(colorIdx))
 	bg := soft(t, accent)
@@ -548,75 +550,86 @@ func (a *app) roleAvatarView(c *ui.Context, preview ui.ImageSource, avatarRef, s
 	if img == nil && avatarRef != "" && !winkfold.ValidRef(avatarRef) {
 		img = a.roleAvatarImage(avatarRef)
 	}
-	box := ui.Box(c).Size(size, size).Radius(full(size)).Background(bg).Center().Shrink(0)
+	// TODO(mygo 1.0): .Background(bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	box := ui.Box().Style(s.Width(size), s.Height(size), s.Radius(full(size)), s.Background(bg), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
 	if img != nil {
 		return box.Children(func() {
-			ui.Image(c, img).Size(size, size).Fit(ui.Cover).Radius(full(size))
+			ui.Image(img).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(full(size)))
 		})
 	}
 	it := winkfold.Resolve(avatarRef, winkfold.DefaultPackBot, cmp.Or(seed, name))
 	return box.Children(func() {
-		winkfoldAvatarImage(c, it, size, full(size))
+		winkfoldAvatarImage(it, size, full(size))
 	})
 }
 
-func (a *app) roleAvatar(c *ui.Context, r store.Bot, size float32) ui.Element {
-	return a.roleAvatarView(c, nil, r.Avatar, r.ID, r.Name, r.Color, size, nil)
+func (a *app) roleAvatar(r store.Bot, size float32) ui.Element {
+	return a.roleAvatarView(nil, r.Avatar, r.ID, r.Name, r.Color, size, nil)
 }
 
-func (a *app) memberRoleAvatar(c *ui.Context, roleID, fallbackAgent string, size float32) ui.Element {
+func (a *app) memberRoleAvatar(roleID, fallbackAgent string, size float32) ui.Element {
 	if roleID != "" {
 		if r := a.findGlobalRole(roleID); r != nil {
-			return a.roleAvatar(c, *r, size)
+			return a.roleAvatar(*r, size)
 		}
 	}
-	return agentTile(c, fallbackAgent, size)
+	return agentTile(fallbackAgent, size)
 }
 
-func rolePermBadge(c *ui.Context, m locales.Messages, perm string) {
+func rolePermBadge(m locales.Messages, perm string) {
+	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
 	label, bg, fg := m.BotsPermAsk(), soft(t, p.honey), p.honey
 	switch perm {
 	case store.BotPermReadOnly:
 		label, bg, fg = m.BotsPermReadOnly(), soft(t, p.sky), p.sky
 	case store.BotPermSkip:
-		label, bg, fg = m.BotsPermSkip(), p.fill, t.TextMuted
+		label, bg, fg = m.BotsPermSkip(), p.fill, s.Palette.TextMuted
 	}
-	ui.Box(c).Padding(2, 6).Radius(rSmall).Background(bg).Shrink(0).Children(func() {
-		ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(fg).SingleLine()
+	// TODO(mygo 1.0): .Background(bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(s.Padding(2, 6), s.Radius(rSmall), s.Background(bg), s.NoShrink(true)).Children(func() {
+		// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Text(label).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(fg), s.SingleLine(true))
 	})
 }
 
-func (a *app) rolesErrorBanner(c *ui.Context, m locales.Messages) {
+func (a *app) rolesErrorBanner(m locales.Messages) {
+	c := ui.Current()
 	t := c.Theme()
-	ui.Row(c).Padding(8, 12).Gap(8).Radius(rControl).Background(soft(t, t.Danger)).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, a.roles.err).FontSize(fsBody).TextColor(t.Danger).Grow(1).Shrink(1)
-		if pressable(textButton(c.Key("roles-err-retry"), m.CommonRetry())).Disabled(a.roles.loading).Clicked() {
+	ui.Row().Style(s.Padding(8, 12), s.Gap(8), s.Radius(rControl), s.Background(soft(t, s.Palette.Danger)), s.Align(s.Center)).Children(func() {
+		ui.Text(a.roles.err).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Danger), s.Grow(1), s.Shrink(1))
+		// TODO(mygo 1.0): this handler changes a.roles.err, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+		pressable(textButton(m.CommonRetry())).Disabled(a.roles.loading).OnClick(func() {
 			a.roles.err = ""
 			a.loadRoles()
-		}
-		if iconButtonSized(c.Key("roles-err-close"), iconClose, m.CommonClose(), miniBox(), fsSmall).Clicked() {
+		})
+		// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+		iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall).OnClick(func() {
 			a.roles.err = ""
-		}
+		})
 	})
 }
 
-func (a *app) rolesEmptyState(c *ui.Context, m locales.Messages) {
+func (a *app) rolesEmptyState(m locales.Messages) {
+	c := ui.Current()
 	owner := a.rolesOwner()
 	t := c.Theme()
-	ui.Column(c).Padding(24, 16).Gap(12).AlignItems(ui.Center).Children(func() {
-		tile(c, iconRole, tileLarge(), colors(t).tint, t.Accent)
-		ui.Column(c).Gap(6).AlignItems(ui.Center).MaxWidth(sz(380)).Children(func() {
-			titleText(c, m.BotsEmptyTitle(), fsTitle)
-			ui.Text(c, m.BotsEmptyNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5).TextAlign(ui.Center).Wrap()
+	ui.Column().Style(s.Padding(24, 16), s.Gap(12), s.Align(s.Center)).Children(func() {
+		tile(iconRole, tileLarge(), colors(t).tint, s.Palette.Accent)
+		ui.Column().Style(s.Gap(6), s.Align(s.Center), s.MaxWidth(sz(380))).Children(func() {
+			titleText(m.BotsEmptyTitle(), fsTitle)
+			ui.Text(m.BotsEmptyNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.TextAlign(s.Center))
 		})
-		ui.Row(c).Gap(8).Children(func() {
-			if pressable(accentButton(c.Key("roles-empty-presets"), m.BotsImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).Clicked() {
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(accentButton(m.BotsImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).OnClick(func() {
 				owner.importRolePresets(m)
-			}
-			if pressable(textButton(c.Key("roles-empty-new"), m.BotsNew())).Disabled(owner.roles.form.busy).Clicked() {
+			})
+			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(textButton(m.BotsNew())).Disabled(owner.roles.form.busy).OnClick(func() {
 				owner.startNewRoleDraftInWindow()
-			}
+			})
 		})
 	})
 }
@@ -629,24 +642,25 @@ func (a *app) workspaceLabel(m locales.Messages, w workspace) string {
 	return proj + " / " + w.Name
 }
 
-func roleSelectDot(c *ui.Context, selected bool) {
+func roleSelectDot(selected bool) {
+	c := ui.Current()
 	t, p := c.Theme(), colors(c.Theme())
 	szDot := iconSize
 	if selected {
-		ui.Box(c).Size(szDot, szDot).Radius(full(szDot)).Background(t.Accent).Center().Shrink(0).Children(func() {
-			ui.Icon(c, iconCheck).FontSize(fsSmall).TextColor(t.AccentText)
+		ui.Box().Style(s.Width(szDot), s.Height(szDot), s.Radius(full(szDot)), s.Background(s.Palette.Accent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Icon(iconCheck).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.AccentText))
 		})
 		return
 	}
-	ui.Box(c).Size(szDot, szDot).Radius(full(szDot)).Background(ui.Transparent).BorderWidth(hairline).BorderColor(p.line).Shrink(0)
+	// TODO(mygo 1.0): .BorderColor(p.line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(s.Width(szDot), s.Height(szDot), s.Radius(full(szDot)), s.Background(s.Transparent), s.BorderWidth(hairline), s.BorderColor(p.line), s.NoShrink(true))
 }
 
-func roleMenuTail(c *ui.Context, m locales.Messages, r store.Bot) {
-	t := c.Theme()
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+func roleMenuTail(m locales.Messages, r store.Bot) {
+	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		if r.Agent != "" {
-			ui.Text(c, agentTitle(r.Agent)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+			ui.Text(agentTitle(r.Agent)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		}
-		rolePermBadge(c, m, r.Permission)
+		rolePermBadge(m, r.Permission)
 	})
 }

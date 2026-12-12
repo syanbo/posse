@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,12 +26,12 @@ func TestSinglePaneTerminalTabClickRestoresFocus(t *testing.T) {
 	blurWebView = func(wv *mygo.WebView) { blurred = append(blurred, wv) }
 	t.Cleanup(func() { blurWebView = origBlur })
 
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
 		a.cols = []colView{{id: "p0", active: "t2", tabs: []string{"t1", "t2"}, top: true, left: true, right: true}}
 		a.pane = 0
-		ui.Column(c).Fill().Children(func() {
-			a.columnStrip(c, w, 0)
-			a.termPane(c, 0, &w.Terminals[1])
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.columnStrip(w, 0)
+			a.termPane(0, &w.Terminals[1])
 		})
 	}, 900, 480)
 	tt.Frame()
@@ -74,13 +75,13 @@ func TestStatusBarAndTitlebarClickKeepTerminalFocus(t *testing.T) {
 	t.Cleanup(func() { _ = term.Close() })
 	a.panes[0] = &termView{id: "t2", term: term, painted: true}
 
-	tt := newTester(func(c *ui.Context) {
+	tt := newTester(func() {
 		a.cols = []colView{{id: "p0", active: "t2", tabs: []string{"t2"}, top: true, left: true, right: true}}
 		a.pane = 0
-		ui.Column(c).Fill().Children(func() {
-			a.columnStrip(c, w, 0)
-			a.termPane(c, 0, &w.Terminals[1])
-			a.statusBar(c, w)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.columnStrip(w, 0)
+			a.termPane(0, &w.Terminals[1])
+			a.statusBar(w)
 		})
 	}, 900, 480)
 	tt.Frame()

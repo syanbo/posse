@@ -80,12 +80,14 @@ func newMDImages(dir, root string) *mdImages {
 }
 
 // get 返回图片现在的样子，第一次问时在后台开始载入，载完重画。
-func (l *mdImages) get(c *ui.Context, src string) mdImgEntry {
+func (l *mdImages) get(src string) mdImgEntry {
+	c := ui.Current()
 	l.mu.Lock()
 	e, ok := l.m[src]
 	if !ok {
 		e = &mdImgEntry{}
 		l.m[src] = e
+		// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
 		services := c.Services()
 		go func() {
 			img, w, h, err := l.load(src)

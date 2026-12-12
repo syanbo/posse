@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -184,12 +185,14 @@ func (a *app) loadTailscale() {
 	}()
 }
 
-func (a *app) pollTailscale(c *ui.Context) {
+func (a *app) pollTailscale() {
+	c := ui.Current()
 	ts := &a.mobile.tailscale
 	if ts.loading || ts.busy || ts.old || a.c == nil {
 		return
 	}
 	if wait := ts.pollInterval() - time.Since(ts.loadedAt); wait > 0 {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(wait)
 		return
 	}
@@ -396,11 +399,13 @@ var tailscaleStates = map[tslink.State]struct{ label, note func(locales.Messages
 
 // mobileTailscaleCard 是「内置 Tailscale」卡片：一键开关内置节点、引导浏览器登录、展示 100.x IP 与高级设置。
 // 常驻进程是旧版、问不到状态时不显示。
-func (a *app) mobileTailscaleCard(c *ui.Context) {
+func (a *app) mobileTailscaleCard() {
+	c := ui.Current()
 	ts := &a.mobile.tailscale
 	if !ts.loaded {
 		if !ts.old && !ts.loading && a.c != nil {
 			if wait := tailscaleRetry - time.Since(ts.loadedAt); wait > 0 {
+				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 				c.After(wait)
 			} else {
 				a.loadTailscale()
@@ -408,89 +413,102 @@ func (a *app) mobileTailscaleCard(c *ui.Context) {
 		}
 		return
 	}
-	a.pollTailscale(c)
+	a.pollTailscale()
 	t := c.Theme()
-	m := L(c)
+	m := L()
 	st := ts.st
 	stateInfo, known := tailscaleStates[st.State]
 
 	// 与手机页同栏卡片（mobile.go、relay.go）保持 20px 内边距，保证标题与输入边缘对齐
-	card(c).Padding(20).Children(func() {
-		ui.Column(c).Gap(12).Children(func() {
+	card().Style(s.Padding(20)).Children(func() {
+		ui.Column().Style(s.Gap(12)).Children(func() {
 			// 标题行 + 总开关
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				title := m.TailscaleTitle()
 				if (st.Enabled || st.State != tslink.StateDisabled) && known {
 					title = m.TailscaleTitleState(stateInfo.label(m))
 				}
-				cardTitle(c, title)
-				ui.Spacer(c)
+				cardTitle(title)
+				ui.Spacer()
 				on := st.Enabled
-				if ui.Switch(c.Key("tailscale-enable"), &on).Label(m.TailscaleTitle()).Disabled(ts.busy).Changed() {
+				// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep on in a *ui.Signal and pass it
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Switch(&on).Key("tailscale-enable").Label(m.TailscaleTitle()).Disabled(ts.busy).Changed() {
 					a.toggleTailscale(m, on)
 				}
 			})
 
 			// 主体状态
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch st.State {
 			case tslink.StateRunning:
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(7, 7).Radius(full(7)).Background(colors(t).sage)
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					// TODO(mygo 1.0): .Background(colors(t).sage) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(full(7)), s.Background(colors(t).sage))
 					if st.IP != "" {
-						ui.Text(c, st.IP).FontSize(fsBody).Font(monoFont).Shrink(0)
+						ui.Text(st.IP).Style(s.FontSize(fsBody), s.Font(monoFont), s.NoShrink(true))
 					}
 					nodeName := st.DNSName
 					if nodeName == "" {
 						nodeName = st.Hostname
 					}
 					if nodeName != "" {
-						ui.Text(c, nodeName).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1)
+						ui.Text(nodeName).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.Shrink(1))
 					} else {
-						ui.Spacer(c)
+						ui.Spacer()
 					}
-					if st.IP != "" && pressable(textButton(c.Key("ts-copy-ip"), m.CommonCopy())).Clicked() {
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if st.IP != "" && pressable(textButton(m.CommonCopy())).Clicked() {
 						c.WriteClipboard(st.IP)
 					}
 				})
-				ui.Text(c, m.TailscaleRunningNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+				ui.Text(m.TailscaleRunningNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 
 			case tslink.StateNeedsLogin:
-				ui.Text(c, m.TailscaleNeedsLoginNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(m.TailscaleNeedsLoginNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					if st.AuthURL != "" {
-						if pressable(accentButton(c.Key("ts-open-login"), m.TailscaleOpenLogin())).Tooltip(m.TailscaleOpenLoginTip()).Clicked() {
+						// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
+						pressable(accentButton(m.TailscaleOpenLogin())).Tooltip(m.TailscaleOpenLoginTip()).OnClick(func() {
 							a.openTailscaleAuthURL(m, st.AuthURL)
-						}
-						if pressable(textButton(c.Key("ts-copy-login"), m.TailscaleCopyLoginURL())).Clicked() {
+						})
+						// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+						pressable(textButton(m.TailscaleCopyLoginURL())).OnClick(func() {
 							c.WriteClipboard(st.AuthURL)
-						}
+						})
 					}
-					if pressable(textButton(c.Key("ts-refresh-login"), m.TailscaleRefreshLogin())).Disabled(ts.busy).Clicked() {
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					pressable(textButton(m.TailscaleRefreshLogin())).Disabled(ts.busy).OnClick(func() {
 						a.loginTailscale(m)
-					}
+					})
 				})
 
 			case tslink.StateStarting, tslink.StateNeedsMachineAuth:
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(7, 7).Radius(full(7)).Background(colors(t).honey)
-					ui.Text(c, stateInfo.note(m)).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5).Grow(1).Shrink(1)
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					// TODO(mygo 1.0): .Background(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(full(7)), s.Background(colors(t).honey))
+					ui.Text(stateInfo.note(m)).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Grow(1), s.Shrink(1))
 				})
 
 			case tslink.StateDisabled:
 				if st.Enabled {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(7, 7).Radius(full(7)).Background(colors(t).honey)
-						ui.Text(c, m.TailscaleStartingNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5).Grow(1).Shrink(1)
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						// TODO(mygo 1.0): .Background(colors(t).honey) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(full(7)), s.Background(colors(t).honey))
+						ui.Text(m.TailscaleStartingNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Grow(1), s.Shrink(1))
 					})
 				} else {
-					ui.Text(c, m.TailscaleNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+					ui.Text(m.TailscaleNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 				}
 
 			default:
 				if known {
-					ui.Text(c, stateInfo.note(m)).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+					ui.Text(stateInfo.note(m)).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 				} else {
-					ui.Text(c, m.TailscaleNote()).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+					ui.Text(m.TailscaleNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 				}
 			}
 
@@ -499,96 +517,109 @@ func (a *app) mobileTailscaleCard(c *ui.Context) {
 			if errMsg == "" && st.Error != "" {
 				errMsg = errtext.Message(st.Error)
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if errMsg != "" {
-				ui.Text(c, errMsg).FontSize(fsSmall).TextColor(t.Danger).LineHeight(1.45)
+				ui.Text(errMsg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.45))
 			}
 
 			// 高级设置折叠区
-			a.tailscaleAdvancedSection(c)
+			a.tailscaleAdvancedSection()
 		})
 	})
 }
 
-func (a *app) tailscaleAdvancedSection(c *ui.Context) {
-	t := c.Theme()
-	m := L(c)
+func (a *app) tailscaleAdvancedSection() {
+	m := L()
 	ts := &a.mobile.tailscale
 
-	hline(c)
-	advRow := ui.Row(c.Key("ts-advanced-toggle")).Padding(4, 0).Gap(8).AlignItems(ui.Center)
-	if advRow.Clicked() {
+	hline()
+	advRow := ui.Row().Key("ts-advanced-toggle").Style(s.Padding(4, 0), s.Gap(8), s.Align(s.Center))
+	// TODO(mygo 1.0): this handler changes ts.advanced, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	advRow.OnClick(func() {
 		ts.advanced = !ts.advanced
-	}
+	})
 	advRow.Children(func() {
-		ui.Text(c, m.TailscaleAdvanced()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-		ui.Spacer(c)
+		ui.Text(m.TailscaleAdvanced()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+		ui.Spacer()
 		label := m.MobileExpand()
 		if ts.advanced {
 			label = m.MobileCollapse()
 		}
-		ui.Text(c, label).FontSize(fsSmall).TextColor(t.TextMuted)
+		ui.Text(label).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 	})
 
 	if !ts.advanced {
 		return
 	}
 
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Text(c, m.TailscaleHostname()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-			in := fieldInput(c.Key("ts-hostname"), &ts.hostname, m.TailscaleHostnamePlaceholder()).Disabled(ts.busy)
+	ui.Column().Style(s.Gap(12)).Children(func() {
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Text(m.TailscaleHostname()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+			// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+			in := fieldInput(&ts.hostname, m.TailscaleHostnamePlaceholder()).Disabled(ts.busy)
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 			if in.Changed() {
 				ts.draftDirty = true
 				ts.draftSeq++
 			}
-			if in.Submitted() {
+			in.OnSubmit(func() {
 				a.saveTailscaleAdvanced(m)
-			}
+			})
 		})
 
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Text(c, m.TailscaleControlURL()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-			in := fieldInput(c.Key("ts-control-url"), &ts.controlURL, m.TailscaleControlURLPlaceholder()).Disabled(ts.busy)
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Text(m.TailscaleControlURL()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+			// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+			in := fieldInput(&ts.controlURL, m.TailscaleControlURLPlaceholder()).Disabled(ts.busy)
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 			if in.Changed() {
 				ts.draftDirty = true
 				ts.draftSeq++
 			}
-			if in.Submitted() {
+			in.OnSubmit(func() {
 				a.saveTailscaleAdvanced(m)
-			}
+			})
 		})
 
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Text(c, m.TailscaleAuthKey()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-			in := fieldInput(c.Key("ts-auth-key"), &ts.authKey, m.TailscaleAuthKeyPlaceholder()).Password().Disabled(ts.busy)
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Text(m.TailscaleAuthKey()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+			// TODO(mygo 1.0): fieldInput no longer takes a context: give the key to the element it makes with .Key
+			in := fieldInput(&ts.authKey, m.TailscaleAuthKeyPlaceholder()).Password(true).Disabled(ts.busy)
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 			if in.Changed() {
 				ts.draftSeq++
 			}
-			if in.Submitted() {
+			in.OnSubmit(func() {
 				a.saveTailscaleAdvanced(m)
-			}
-			ui.Text(c, m.TailscaleAuthKeyNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+			})
+			ui.Text(m.TailscaleAuthKeyNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
 		})
 
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, m.TailscaleDisableBind()).FontSize(fsBody).Grow(1).Shrink(1)
-				if ui.Switch(c.Key("ts-disable-bind"), &ts.disableBind).Label(m.TailscaleDisableBind()).Disabled(ts.busy).Changed() {
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(m.TailscaleDisableBind()).Style(s.FontSize(fsBody), s.Grow(1), s.Shrink(1))
+				// TODO(mygo 1.0): ui.Switch takes a signal in 1.0, not a pointer: keep ts.disableBind in a *ui.Signal and pass it
+				// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+				// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if ui.Switch(&ts.disableBind).Key("ts-disable-bind").Label(m.TailscaleDisableBind()).Disabled(ts.busy).Changed() {
 					ts.draftDirty = true
 					ts.draftSeq++
 				}
 			})
-			ui.Text(c, m.TailscaleDisableBindNote()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+			ui.Text(m.TailscaleDisableBindNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
 		})
 
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if pressable(textButton(c.Key("ts-save"), m.CommonSave())).Disabled(ts.busy).Clicked() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(textButton(m.CommonSave())).Disabled(ts.busy).OnClick(func() {
 				a.saveTailscaleAdvanced(m)
-			}
-			ui.Spacer(c)
-			if pressable(textButton(c.Key("ts-reset"), m.TailscaleReset())).Tooltip(m.TailscaleResetTip()).Disabled(ts.busy).Clicked() {
+			})
+			ui.Spacer()
+			// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+			pressable(textButton(m.TailscaleReset())).Tooltip(m.TailscaleResetTip()).Disabled(ts.busy).OnClick(func() {
 				a.resetTailscale(m)
-			}
+			})
 		})
 	})
 }

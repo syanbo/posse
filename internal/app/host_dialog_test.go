@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/remote"
@@ -112,7 +113,7 @@ func TestHostDialogValidationPasteAndSave(t *testing.T) {
 func TestHostChipVisibilityAndZeroHostOpensDialog(t *testing.T) {
 	_, a, b := hostViewsFixture(t)
 	// 零主机且在本机：显示「添加 SSH」，点击直接打开添加弹窗
-	tt := newTester(func(c *ui.Context) { a.hostChip(c) }, 400, 80)
+	tt := newTester(func() { a.hostChip() }, 400, 80)
 	settle(tt)
 	if !tt.HasText(locales.In("zh-Hans").HostAddShort()) {
 		t.Fatalf("zero-host chip missing Add SSH: %v", tt.Texts())
@@ -145,7 +146,7 @@ func TestHostChipVisibilityAndZeroHostOpensDialog(t *testing.T) {
 	// 远端正常控制时隐藏；查看中显示「查看」；连接中显示阶段文字
 	b.host = newHostSession("office", "Posse")
 	b.host.current = hostSnapshot{HostID: "office", Connected: true, Controlled: true, Desktop: rpc.DesktopState{InstanceID: "i", Owner: b.host.controllerID}}
-	ttB := newTester(func(c *ui.Context) { b.hostChip(c) }, 400, 80)
+	ttB := newTester(func() { b.hostChip() }, 400, 80)
 	settle(ttB)
 	if len(ttB.Texts()) != 0 {
 		t.Fatalf("controlled remote chip should hide: %v", ttB.Texts())
@@ -181,7 +182,7 @@ func TestHostDialogEscapeAndMinWindowButtons(t *testing.T) {
 		fieldErr: map[string]string{"target": "err", "user": "err", "port": "err", "home": "err", "exe": "err"},
 		err:      "save failed",
 	}
-	tt := newTester(func(c *ui.Context) { a.hostDialog(c) }, 900, 560)
+	tt := newTester(func() { a.hostDialog() }, 900, 560)
 	settle(tt)
 	// 最小窗口 900×560 填满候选、高级设置与错误时，底部按钮仍必须在可视区域内且可点
 	if !tt.HasText(m.HostAddConnect()) || !tt.HasText(m.CommonCancel()) {
@@ -239,7 +240,8 @@ func TestHostMenuTakeAndStatusDotStates(t *testing.T) {
 	hasLabel := func(build func(*popMenu), label string) bool {
 		seq := 0
 		pm := newPopMenu(&seq, -1)
-		build(pm)
+		// TODO(mygo 1.0): build reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+		build()
 		for _, item := range pm.items {
 			if item.label == label {
 				return true
@@ -316,12 +318,12 @@ func TestRemoteDisconnectedCardAndStatusBar(t *testing.T) {
 		t.Fatalf("targetPlatform lost linux after disconnect: got %q", b.targetPlatform())
 	}
 	m := locales.In("zh-Hans")
-	tt := newTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			if !b.remoteLandingCard(c, &b.workspaces[0]) {
-				b.emptyWorkspace(c, &b.workspaces[0])
+	tt := newTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			if !b.remoteLandingCard(&b.workspaces[0]) {
+				b.emptyWorkspace(&b.workspaces[0])
 			}
-			b.statusBar(c, &b.workspaces[0])
+			b.statusBar(&b.workspaces[0])
 		})
 	}, 900, 600)
 	settle(tt)

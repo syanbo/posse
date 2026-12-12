@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -65,12 +66,14 @@ func (a *app) loadRelay() {
 	}()
 }
 
-func (a *app) pollRelay(c *ui.Context) {
+func (a *app) pollRelay() {
+	c := ui.Current()
 	r := &a.mobile.relay
 	if r.loading || r.busy {
 		return
 	}
 	if wait := relayPoll - time.Since(r.loadedAt); wait > 0 {
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(wait)
 		return
 	}
@@ -156,11 +159,13 @@ var relayStates = map[string]struct{ label, note func(locales.Messages) string }
 
 // mobileRelayCard 是「外网中转」：没配时贴邀请码，配了显示能不能用；管理员还能给别人生成邀请码。
 // 常驻进程是旧版、问不到状态时不显示。
-func (a *app) mobileRelayCard(c *ui.Context) {
+func (a *app) mobileRelayCard() {
+	c := ui.Current()
 	r := &a.mobile.relay
 	if !r.loaded {
 		if !r.old && !r.loading {
 			if wait := relayRetry - time.Since(r.loadedAt); wait > 0 {
+				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 				c.After(wait)
 			} else {
 				a.loadRelay()
@@ -168,76 +173,80 @@ func (a *app) mobileRelayCard(c *ui.Context) {
 		}
 		return
 	}
-	a.pollRelay(c)
-	t := c.Theme()
+	a.pollRelay()
+
 	st := r.st
 	state, known := relayStates[st.State]
-	card(c).Padding(20).Children(func() {
-		ui.Column(c).Gap(12).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				title := L(c).RelayTitle()
+	card().Style(s.Padding(20)).Children(func() {
+		ui.Column().Style(s.Gap(12)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				title := L().RelayTitle()
 				if st.Configured && known {
-					title = L(c).RelayTitleState(state.label(L(c)))
+					title = L().RelayTitleState(state.label(L()))
 				}
-				cardTitle(c, title)
-				ui.Spacer(c)
-				if st.Configured && pressable(textButton(c, L(c).CommonRemove())).Tooltip(L(c).RelayRemoveTip()).Clicked() {
-					a.removeRelay(L(c))
+				cardTitle(title)
+				ui.Spacer()
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if st.Configured && pressable(textButton(L().CommonRemove())).Tooltip(L().RelayRemoveTip()).Clicked() {
+					a.removeRelay(L())
 				}
 			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if !st.Configured {
-				ui.Text(c, L(c).RelayNote()).
-					FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Grow(1).Shrink(1).Children(func() {
-						if fieldInput(c, &r.code, L(c).RelayCodePlaceholder()).Submitted() {
-							a.useRelayCode(L(c), r.code)
-						}
+				ui.Text(L().RelayNote()).
+					Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Grow(1), s.Shrink(1)).Children(func() {
+						fieldInput(&r.code, L().RelayCodePlaceholder()).OnSubmit(func() {
+							a.useRelayCode(L(), r.code)
+						})
 					})
-					if pressable(textButton(c, L(c).MobileUse())).Clicked() {
-						a.useRelayCode(L(c), r.code)
-					}
+					pressable(textButton(L().MobileUse())).OnClick(func() {
+						a.useRelayCode(L(), r.code)
+					})
 				})
 			} else if known {
-				ui.Text(c, state.note(L(c))).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.5)
+				ui.Text(state.note(L())).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if r.err != "" {
-				ui.Text(c, r.err).FontSize(fsSmall).TextColor(t.Danger).LineHeight(1.45)
+				ui.Text(r.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.45))
 			}
 			if st.Admin {
-				a.relayInviteRow(c)
+				a.relayInviteRow()
 			}
 		})
 	})
 }
 
 // relayInviteRow 是管理员给别人生成邀请码：填名字（在服务器上停用某个人时用），生成后复制发给对方。
-func (a *app) relayInviteRow(c *ui.Context) {
-	t := c.Theme()
+func (a *app) relayInviteRow() {
+	c := ui.Current()
 	r := &a.mobile.relay
-	hline(c)
-	ui.Column(c).Gap(6).Children(func() {
-		ui.Text(c, L(c).RelayInviteTitle()).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted)
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Grow(1).Shrink(1).Children(func() {
-				if fieldInput(c, &r.name, L(c).RelayInviteNamePlaceholder()).Submitted() {
-					a.makeInvite(L(c), r.name)
-				}
+	hline()
+	ui.Column().Style(s.Gap(6)).Children(func() {
+		ui.Text(L().RelayInviteTitle()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Box().Style(s.Grow(1), s.Shrink(1)).Children(func() {
+				fieldInput(&r.name, L().RelayInviteNamePlaceholder()).OnSubmit(func() {
+					a.makeInvite(L(), r.name)
+				})
 			})
-			if pressable(textButton(c, L(c).RelayInviteCreate())).Clicked() {
-				a.makeInvite(L(c), r.name)
-			}
+			pressable(textButton(L().RelayInviteCreate())).OnClick(func() {
+				a.makeInvite(L(), r.name)
+			})
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if r.invite != "" {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, r.invite).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1)
-				if pressable(textButton(c, L(c).CommonCopy())).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(r.invite).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.Shrink(1))
+				pressable(textButton(L().CommonCopy())).OnClick(func() {
 					c.WriteClipboard(r.invite)
-				}
+				})
 			})
 		}
-		ui.Text(c, L(c).RelayInviteNote()).
-			FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
+		ui.Text(L().RelayInviteNote()).
+			Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
 	})
 }
 

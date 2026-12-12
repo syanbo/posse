@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -107,6 +108,7 @@ type surfaceGestureState struct {
 	epoch uint64
 }
 
+// TODO(mygo 1.0): ui.Ref is gone: a ui.Element lasts as long as the element; keep it with .Ref(&el)
 type pluginSurfaceSession struct {
 	pluginID   string
 	platform   string
@@ -154,6 +156,7 @@ func (s *pluginSurfaceSession) invalidate(owner *app) {
 		return
 	}
 	if s.detachedWin != nil && s.detachedWin.win != nil {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		s.detachedWin.win.Invalidate()
 		return
 	}
@@ -268,6 +271,7 @@ func (a *app) invalidatePluginDeviceWindows() {
 	owner := a.windowOwner()
 	for _, slot := range owner.pluginDev.detached {
 		if slot != nil && slot.win != nil {
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			slot.win.Invalidate()
 		}
 	}
@@ -415,6 +419,7 @@ func (a *app) openPluginSurface(dev plugin.DeviceInfo) {
 				existing.detachedWin.hiddenBySS = true
 			}
 		} else if owner.win != nil {
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			owner.win.Invalidate()
 		}
 		return
@@ -632,6 +637,7 @@ func (a *app) closePluginSurface(sess *pluginSurfaceSession) {
 		owner.restoreMainTermFocus()
 	}
 	if owner.win != nil {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		owner.win.Invalidate()
 	}
 }
@@ -709,11 +715,12 @@ func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 			StateKey:             s.stateKey,
 			TitleBarStyle:        mygo.TitleBarHidden,
 			TrafficLightPosition: &mygo.Point{X: trafficLightX, Y: 13},
-			Content:              ui.View(func(c *ui.Context) { owner.pluginDetachedView(c, slot) }),
+			Content:              ui.View(func() { owner.pluginDetachedView(slot) }),
 		})
 		slot.win = win
 		win.OnShow(func() {
 			slot.shown = true
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			win.Invalidate()
 		})
 		win.OnRestore(func() {
@@ -770,6 +777,7 @@ func (a *app) dockPluginSurface(s *pluginSurfaceSession) {
 		st.mu.Unlock()
 		if slot.win != nil {
 			slot.win.SetTitle(cmp.Or(prevDocked.deviceName, prevDocked.deviceID, appL().DeviceGroupTitle()))
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			slot.win.Invalidate()
 		}
 		if owner.win != nil {
@@ -800,15 +808,17 @@ func (a *app) dockPluginSurface(s *pluginSurfaceSession) {
 	}
 }
 
-func (a *app) pluginDetachedView(c *ui.Context, slot *pluginDetachedWindow) {
+func (a *app) pluginDetachedView(slot *pluginDetachedWindow) {
+	c := ui.Current()
 	c.SetTheme(posseTheme(c.Theme().Dark))
+	// TODO(mygo 1.0): c.PresentMenus is not in 1.0's *ui.Context
 	c.PresentMenus(a.presentMenu)
 	if slot == nil || slot.sess == nil {
 		return
 	}
-	a.pluginSurfaceView(c, slot.sess)
-	a.sysMenuView(c)
-	a.pluginDeviceDialogs(c)
+	a.pluginSurfaceView(slot.sess)
+	a.sysMenuView()
+	a.pluginDeviceDialogs()
 }
 
 // deviceAwareWebAccel 在设备画布或独立设备窗聚焦时让出 ⌘R/⌘⇧R，避免菜单快捷键抢走设备重连/录屏。
@@ -826,7 +836,8 @@ func (a *app) deviceAwareWebAccel(id string) string {
 }
 
 // pluginDeviceChip 画在底部状态栏右侧，仅在本机模式且已装启用至少一个设备插件时出现。
-func (a *app) pluginDeviceChip(c *ui.Context, w *workspace) {
+func (a *app) pluginDeviceChip(w *workspace) {
+	c := ui.Current()
 	if a.remoteHost() || a.remoteOffline() || !a.hasDeviceProviderPlugin() {
 		return
 	}
@@ -835,67 +846,76 @@ func (a *app) pluginDeviceChip(c *ui.Context, w *workspace) {
 	if st.lastRefresh.IsZero() && !st.refreshing && owner.c != nil {
 		owner.refreshPluginDevices()
 	}
-	t, pal, m := c.Theme(), colors(c.Theme()), L(c)
+	t, pal, m := c.Theme(), colors(c.Theme()), L()
 	ready := readyPluginDevices(st.devices)
 	mirroring := len(owner.allPluginSurfaces()) > 0
 
-	iconColor := t.TextMuted
-	textColor := t.TextMuted
+	iconColor := style.Palette.TextMuted
+	textColor := style.Palette.TextMuted
 	switch {
 	case st.err != "" && len(st.devices) == 0:
-		iconColor = t.Danger
+		iconColor = style.Palette.Danger
 	case mirroring:
-		iconColor = t.Accent
-		textColor = t.Text
+		iconColor = style.Palette.Accent
+		textColor = style.Palette.Text
 	case len(ready) == 0:
 		iconColor = pal.faint
 	}
 
 	tip := m.DevicePopoverTitle()
-	b := ui.Row(c.Key("device-chip")).Height(sz(24)).Padding(0, chipPad).Gap(6).Radius(rRow).AlignItems(ui.Center).
-		Shrink(0).Role(ui.RoleButton).Label(tip).Tooltip(tip)
-	bg := ui.Transparent
+	b := ui.Row().Key("device-chip").Style(style.Height(sz(24)), style.Padding(0, chipPad), style.Gap(6), style.Radius(rRow), style.Align(style.Center), style.NoShrink(true)).Role(ui.RoleButton).Label(tip).Tooltip(tip)
+	bg := style.Transparent
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 	if st.popOpen || b.Hovered() {
 		bg = pal.wash
 	}
+	// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+	// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 	b.Background(b.AnimateColor("bg", bg, hover))
 	b.Children(func() {
-		ui.Icon(c, iconPhone).FontSize(fsBody).TextColor(iconColor).Shrink(0)
+		ui.Icon(iconPhone).Style(style.FontSize(fsBody), style.TextColor(iconColor), style.NoShrink(true))
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case len(ready) == 1:
-			ui.Text(c, cmp.Or(ready[0].Name, ready[0].ID)).FontSize(fsSmall).TextColor(textColor).SingleLine().Ellipsis("…").MaxWidth(hostChipNameMax())
+			ui.Text(cmp.Or(ready[0].Name, ready[0].ID)).Style(style.FontSize(fsSmall), style.TextColor(textColor), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()))
 		case len(ready) > 1:
-			ui.Text(c, m.DeviceChipCount(len(ready))).FontSize(fsSmall).FontFeatures("tnum").TextColor(textColor).SingleLine()
+			ui.Text(m.DeviceChipCount(len(ready))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(textColor), style.SingleLine(true))
 		}
 	})
-	if b.Clicked() {
+	// TODO(mygo 1.0): this handler changes st.popOpen, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	b.OnClick(func() {
 		st.popOpen = !st.popOpen
 		if st.popOpen {
 			owner.refreshPluginDevices()
 		}
-	}
-	ui.Popover(c, b, &st.popOpen, func() {
-		owner.pluginDevicesPopover(c, w)
+	})
+	// TODO(mygo 1.0): ui.Popover takes a signal in 1.0, not a pointer: keep st.popOpen in a *ui.Signal and pass it
+	ui.Popover(b, &st.popOpen, func() {
+		owner.pluginDevicesPopover(w)
 	})
 }
 
-func (a *app) pluginDevicesPopover(c *ui.Context, _ *workspace) {
-	t, pal, m := c.Theme(), colors(c.Theme()), L(c)
+func (a *app) pluginDevicesPopover(_ *workspace) {
+	c := ui.Current()
+	t, pal, m := c.Theme(), colors(c.Theme()), L()
 	owner := a.windowOwner()
 	st := &owner.pluginDev
 
-	ui.Column(c).Width(devicePanelWidth()).Gap(8).Padding(8, 8, 6, 8).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			titleText(c, m.DevicePopoverTitle(), fsTitle).Grow(1)
-			refresh := iconButtonSized(c.Key("device-refresh"), iconRefresh, m.DeviceRefresh(), compactBox(), smallIcon()).Disabled(st.refreshing)
+	ui.Column().Style(style.Width(devicePanelWidth()), style.Gap(8), style.Padding(8, 8, 6, 8)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			titleText(m.DevicePopoverTitle(), fsTitle).Style(style.Grow(1))
+			// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+			refresh := iconButtonSized(iconRefresh, m.DeviceRefresh(), compactBox(), smallIcon()).Disabled(st.refreshing)
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			if refresh.Clicked() && !st.refreshing {
 				owner.refreshPluginDevices()
 			}
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if st.err != "" && len(st.devices) == 0 {
-			ui.Text(c, st.err).FontSize(fsSmall).TextColor(t.Danger).Wrap()
+			ui.Text(st.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
 		} else if len(st.devices) == 0 {
-			ui.Text(c, m.DeviceEmpty()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 2).Wrap()
+			ui.Text(m.DeviceEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 		} else {
 			// 按平台分组展示（Android / iOS / 其他）
 			var platforms []string
@@ -914,19 +934,22 @@ func (a *app) pluginDevicesPopover(c *ui.Context, _ *workspace) {
 				} else if plat == "ios" {
 					label = "iOS"
 				}
-				ui.Text(c, label).FontSize(fsSmall).FontWeight(fwMedium).TextColor(t.TextMuted).Padding(4, 4, 2, 4)
-				ui.Column(c).Gap(2).Children(func() {
+				ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Padding(4, 4, 2, 4))
+				ui.Column().Style(style.Gap(2)).Children(func() {
 					for _, d := range grouped[plat] {
 						sess := owner.findPluginSurfaceByDevice(d.PluginID, d.ID)
 						active := sess != nil && sess.err == ""
-						row := ui.Row(c.Key("pdev-"+d.PluginID+"-"+d.ID)).FillWidth().Padding(6, 8).Gap(8).Radius(rRow).AlignItems(ui.Center).
+						row := ui.Row().Key("pdev-"+d.PluginID+"-"+d.ID).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).
 							Role(ui.RoleButton).Label(cmp.Or(d.Name, d.ID)).Tooltip(d.ID)
-						bg := ui.Transparent
+						bg := style.Transparent
+						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 						if active {
 							bg = pal.tint
 						} else if row.Hovered() && d.Connected {
 							bg = pal.wash
 						}
+						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+						// TODO(mygo 1.0): animations keyed on an element are gone: ui.AnimateColorTo(func() style.Color { … }, a) or ui.NewAnimatedColor, made once (see docs/ui/migration.md#animation)
 						row.Background(row.AnimateColor("bg", bg, hover))
 
 						actionClicked := false
@@ -938,25 +961,30 @@ func (a *app) pluginDevicesPopover(c *ui.Context, _ *workspace) {
 							case "unauthorized":
 								dotColor = pal.honey
 							}
-							ui.Box(c).Size(6, 6).Radius(full(6)).Background(dotColor).Shrink(0)
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, cmp.Or(d.Name, d.ID)).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Ellipsis("…")
+							// TODO(mygo 1.0): .Background(dotColor) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(dotColor), style.NoShrink(true))
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+								ui.Text(cmp.Or(d.Name, d.ID)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"))
 								meta := cmp.Or(d.OSVersion, d.Kind, d.State)
-								ui.Text(c, meta).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+								ui.Text(meta).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 							})
 							if d.State == "shutdown" && d.Platform == "ios" {
-								btn := textButton(c.Key("boot-"+d.ID), m.DeviceBoot()).Disabled(st.bootingID != "")
-								if btn.Clicked() {
+								// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+								btn := textButton(m.DeviceBoot()).Disabled(st.bootingID != "")
+								// TODO(mygo 1.0): this handler changes actionClicked, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+								btn.OnClick(func() {
 									actionClicked = true
 									owner.bootPluginDevice(d)
-								}
+								})
 							} else if d.Kind == "wifi" {
-								if iconButtonSized(c.Key("disc-"+d.ID), iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
+								// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+								iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).OnClick(func() {
 									actionClicked = true
 									owner.disconnectWirelessDevice(d)
-								}
+								})
 							}
 						})
+						// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 						if row.Clicked() && !actionClicked && d.Connected {
 							st.popOpen = false
 							owner.openPluginSurface(d)
@@ -965,26 +993,30 @@ func (a *app) pluginDevicesPopover(c *ui.Context, _ *workspace) {
 				})
 			}
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if owner.hasAndroidPlugin() {
-			hline(c)
-			wlRow := ui.Row(c.Key("device-wireless-open")).FillWidth().Padding(6, 8).Gap(6).Radius(rRow).AlignItems(ui.Center).
+			hline()
+			wlRow := ui.Row().Key("device-wireless-open").Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).
 				Role(ui.RoleButton).Label(m.DeviceWirelessBtn())
+			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
 			if wlRow.Hovered() {
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 				wlRow.Background(pal.wash)
 			}
 			wlRow.Children(func() {
-				ui.Icon(c, iconWifi).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, m.DeviceWirelessBtn()).FontSize(fsSmall).TextColor(t.Text)
+				ui.Icon(iconWifi).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+				ui.Text(m.DeviceWirelessBtn()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text))
 			})
-			if wlRow.Clicked() {
+			wlRow.OnClick(func() {
 				owner.openPluginWirelessDialog()
-			}
+			})
 		}
 	})
 }
 
 // pluginSessionDeviceButton 在终端右上角会话工具条提供一键打开在线设备的入口。
-func (a *app) pluginSessionDeviceButton(c *ui.Context, _ *terminalInfo) {
+func (a *app) pluginSessionDeviceButton(_ *terminalInfo) {
+	c := ui.Current()
 	if a.remoteHost() || !a.hasDeviceProviderPlugin() {
 		return
 	}
@@ -994,17 +1026,19 @@ func (a *app) pluginSessionDeviceButton(c *ui.Context, _ *terminalInfo) {
 		return
 	}
 	t := c.Theme()
-	b := quietIconButton(c.Key("session-device"), iconPhone, L(c).DeviceGroupTitle(), buttonBox(), iconSize)
+	// TODO(mygo 1.0): quietIconButton no longer takes a context: give the key to the element it makes with .Key
+	b := quietIconButton(iconPhone, L().DeviceGroupTitle(), buttonBox(), iconSize)
 	if len(owner.allPluginSurfaces()) > 0 {
+		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 		b.Background(colors(t).tint)
 	}
 	if len(ready) == 1 {
-		if b.Clicked() {
+		b.OnClick(func() {
 			owner.openPluginSurface(ready[0])
-		}
+		})
 		return
 	}
-	menuButton(c, b, func(pm *popMenu) {
+	menuButton(b, func(pm *popMenu) {
 		for _, d := range ready {
 			glyph := iconPhone
 			if d.Kind == "wifi" {
@@ -1019,22 +1053,25 @@ func (a *app) pluginSessionDeviceButton(c *ui.Context, _ *terminalInfo) {
 }
 
 // pluginSurfaceDock 是贴在主窗口最右侧的通用设备停靠栏，跨工作区/页面切屏不断流。
-func (a *app) pluginSurfaceDock(c *ui.Context) {
+func (a *app) pluginSurfaceDock() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	s := owner.pluginDev.docked
 	if s == nil || a.remoteHost() {
 		return
 	}
 	width := owner.deviceDockWidth()
-	ui.Row(c.Key("device-dock")).Width(width).Shrink(0).FillHeight().AlignItems(ui.Stretch).Children(func() {
-		vline(c)
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(colors(c.Theme()).canvas).Children(func() {
-			owner.pluginSurfaceView(c, s)
+	// TODO(mygo 1.0): .Width(width) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Row().Key("device-dock").Style(style.Width(width), style.NoShrink(true), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+		vline()
+		// TODO(mygo 1.0): .Background(colors(c.Theme()).canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(colors(c.Theme()).canvas)).Children(func() {
+			owner.pluginSurfaceView(s)
 		})
 	})
 }
 
-func (a *app) pluginSurfaceGrip(c *ui.Context) {
+func (a *app) pluginSurfaceGrip() {
 	owner := a.windowOwner()
 	if owner.pluginDev.docked == nil || a.remoteHost() {
 		owner.pluginDev.dockDrag = rightPanelDrag{}
@@ -1042,12 +1079,14 @@ func (a *app) pluginSurfaceGrip(c *ui.Context) {
 	}
 	width := owner.deviceDockWidth()
 	drag := &owner.pluginDev.dockDrag
-	grip := ui.Box(c.Key("device-dock-grip")).Absolute().Top(0).Bottom(0).Right(width - splitGripWidth/2).
-		Width(splitGripWidth).Cursor(ui.CursorResizeEW).KeepFocus()
+	// TODO(mygo 1.0): .Right(width - splitGripWidth/2) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Right(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	grip := ui.Box().Key("device-dock-grip").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(width-splitGripWidth/2), style.Width(splitGripWidth), style.Cursor(style.CursorResizeEW)).KeepFocus()
+	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
 	grip.HandleInput(func(ev ui.InputEvent) bool {
 		if ev.Button != 0 {
 			return false
 		}
+		// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			*drag = rightPanelDrag{start: width, width: width, grabX: ev.X}
@@ -1069,9 +1108,10 @@ func (a *app) pluginSurfaceGrip(c *ui.Context) {
 	})
 }
 
-func (a *app) pluginSurfaceView(c *ui.Context, s *pluginSurfaceSession) {
+func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
+	c := ui.Current()
 	owner := a.windowOwner()
-	m := L(c)
+	m := L()
 	t := c.Theme()
 	pal := colors(t)
 	s.drawn = true
@@ -1084,83 +1124,97 @@ func (a *app) pluginSurfaceView(c *ui.Context, s *pluginSurfaceSession) {
 	sid := s.sessionID
 	s.mu.Unlock()
 
-	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
+	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
 		leftPad := float32(pageGap)
 		if s.detached() && c.TitleBar().Left > 0 {
 			leftPad = c.TitleBar().Left + titleGap
 		}
 		// 顶栏
-		ui.Row(c).Shrink(0).FillWidth().Height(titleHeight(c)).Padding(0, iconBarPad(), 0, leftPad).Gap(6).AlignItems(ui.Center).
-			Background(pal.band).DragWindow().Children(func() {
-			ui.Icon(c, iconPhone).FontSize(fsBody).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, cmp.Or(s.deviceName, s.deviceID, m.DeviceGroupTitle())).FontSize(fsBody).FontWeight(fwMedium).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		// TODO(mygo 1.0): .Background(pal.band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Row().Style(style.NoShrink(true), style.Width(style.Fill), style.Height(titleHeight()), style.Padding(0, iconBarPad(), 0, leftPad), style.Gap(6), style.Align(style.Center), style.Background(pal.band)).DragWindow().Children(func() {
+			ui.Icon(iconPhone).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			ui.Text(cmp.Or(s.deviceName, s.deviceID, m.DeviceGroupTitle())).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if res.DisplayBadge != "" {
-				ui.Box(c).Padding(2, 6).Radius(rSmall).Background(pal.fill).Shrink(0).Children(func() {
-					ui.Text(c, res.DisplayBadge).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+				// TODO(mygo 1.0): .Background(pal.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+				ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(pal.fill), style.NoShrink(true)).Children(func() {
+					ui.Text(res.DisplayBadge).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				})
 			}
-			ui.Box(c).Grow(1).MinWidth(0)
+			ui.Box().Style(style.Grow(1), style.MinWidth(0))
 			if s.detached() {
-				pin := iconButtonSized(c.Key("dev-pin"), iconPin, m.DevicePin(), compactBox(), smallIcon())
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				pin := iconButtonSized(iconPin, m.DevicePin(), compactBox(), smallIcon())
 				if s.pinned {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					pin.Background(pal.tint)
 				}
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 				if pin.Clicked() && s.detachedWin != nil && s.detachedWin.win != nil {
 					s.pinned = !s.pinned
 					s.detachedWin.win.SetAlwaysOnTop(s.pinned)
 				}
-				if iconButtonSized(c.Key("dev-dock"), iconPanelRight, m.DeviceDock(), compactBox(), smallIcon()).Clicked() {
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				iconButtonSized(iconPanelRight, m.DeviceDock(), compactBox(), smallIcon()).OnClick(func() {
 					owner.dockPluginSurface(s)
-				}
+				})
 			} else {
-				if iconButtonSized(c.Key("dev-detach"), iconOpen, m.DeviceDetach(), compactBox(), smallIcon()).Clicked() {
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				iconButtonSized(iconOpen, m.DeviceDetach(), compactBox(), smallIcon()).OnClick(func() {
 					owner.detachPluginSurface(s)
-				}
-				if iconButtonSized(c.Key("dev-close"), iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
+				})
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).OnClick(func() {
 					owner.closePluginSurface(s)
-				}
+				})
 			}
 		})
-		hline(c)
+		hline()
 
 		// 中央画布区
-		ui.Box(c).Grow(1).FillWidth().MinHeight(0).Background(pal.canvas).Children(func() {
+		// TODO(mygo 1.0): .Background(pal.canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Background(pal.canvas)).Children(func() {
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case errText != "":
-				ui.Column(c).Fill().Center().Padding(cardPad).Gap(pageGap).Children(func() {
-					ui.Icon(c, iconPhone).FontSize(tileMedium()).TextColor(t.TextMuted)
-					ui.Text(c, errText).FontSize(fsSmall).TextColor(t.Danger).Wrap()
-					if textButton(c.Key("dev-retry"), m.CommonRetry()).Clicked() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(cardPad), style.Gap(pageGap)).Children(func() {
+					ui.Icon(iconPhone).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.TextMuted))
+					ui.Text(errText).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+					// TODO(mygo 1.0): textButton no longer takes a context: give the key to the element it makes with .Key
+					textButton(m.CommonRetry()).OnClick(func() {
 						owner.reconnectPluginSurface(s)
-					}
+					})
 				})
 			case loading || s.bitmap == nil:
-				ui.Column(c).Fill().Center().Gap(8).Children(func() {
-					ui.Text(c, m.DeviceConnecting()).FontSize(fsBody).TextColor(t.TextMuted)
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+					ui.Text(m.DeviceConnecting()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 				})
 				if !loading && sid != "" {
+					// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 					c.After(80 * time.Millisecond)
 				}
 			default:
-				owner.drawPluginSurfaceCanvas(c, s, res)
+				owner.drawPluginSurfaceCanvas(s, res)
 			}
 
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if s.status != "" && time.Now().Before(s.statusUntil) {
-				floating(c, ui.Box(c).Absolute().Top(8).Left(pageGap).Padding(4, 8)).Children(func() {
-					ui.Text(c, s.status).FontSize(fsSmall).TextColor(t.Text).SingleLine()
+				floating(ui.Box().Style(style.Position(style.Absolute), style.Top(8), style.Left(pageGap), style.Padding(4, 8))).Children(func() {
+					ui.Text(s.status).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.SingleLine(true))
 				})
+				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 				c.After(250 * time.Millisecond)
 			}
-			owner.drawPluginCapturePreview(c, s)
+			owner.drawPluginCapturePreview(s)
 		})
 
 		// 底部审批条
-		owner.pluginApprovalBar(c, s.pluginID, s.deviceID)
+		owner.pluginApprovalBar(s.pluginID, s.deviceID)
 
 		// 底部工具条与快捷文本输入
 		if errText == "" && !loading && sid != "" {
-			hline(c)
-			owner.drawPluginSurfaceToolbar(c, s, res)
+			hline()
+			owner.drawPluginSurfaceToolbar(s, res)
 		}
 	})
 }
@@ -1187,16 +1241,20 @@ func mirrorSurfacePoint(pt, size image.Point, mode surfaceGestureMode) image.Poi
 	}
 }
 
-func (a *app) drawPluginSurfaceCanvas(c *ui.Context, s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
+func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
+	c := ui.Current()
 	owner := a.windowOwner()
 	pal := colors(c.Theme())
-	screen := ui.Box(c.Key("dev-screen-" + s.deviceID)).Fill().Ref(&s.screenRef).Focusable()
+	screen := ui.Box().Key("dev-screen-"+s.deviceID).Style(style.Width(style.Fill), style.Height(style.Fill)).Ref(&s.screenRef).Focusable()
 	if res.Drop.Enabled {
 		dropOpts := transfer.DropOptions{
 			Formats:    []transfer.Format{transfer.FileList, transfer.URIList},
 			Operations: transfer.Copy,
 		}
+		// TODO(mygo 1.0): ui.DataDragOver is gone: use .OnDataDragOver(func(offer transfer.Offer, over bool) { … })
 		_, s.dropHot = ui.DataDragOver(screen, dropOpts)
+		// TODO(mygo 1.0): ui.DropData is gone: use .OnDataDrop(options, func(d transfer.Drop) { … })
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if drop, ok := ui.DropData(screen, dropOpts); ok {
 			s.dropHot = false
 			if paths, err := drop.Data.Files(); err == nil && len(paths) > 0 {
@@ -1214,18 +1272,20 @@ func (a *app) drawPluginSurfaceCanvas(c *ui.Context, s *pluginSurfaceSession, re
 	}
 
 	screen.Children(func() {
-		ui.Image(c, s.bitmap).Fill().Fit(ui.Contain)
+		ui.Image(s.bitmap).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s.dropHot && res.Drop.Enabled {
-			ui.Column(c).Absolute().Fill().Background(pal.scrim).Center().Gap(8).Children(func() {
+			// TODO(mygo 1.0): .Background(pal.scrim) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Column().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.scrim), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
 				if res.Drop.DualZones {
-					ui.Text(c, cmp.Or(res.Drop.TopZoneLabel, "Photos")+" / "+cmp.Or(res.Drop.BottomZoneLabel, "Downloads")).FontSize(fsBody).TextColor(white)
+					ui.Text(cmp.Or(res.Drop.TopZoneLabel, "Photos")+" / "+cmp.Or(res.Drop.BottomZoneLabel, "Downloads")).Style(style.FontSize(fsBody), style.TextColor(white))
 				}
 			})
 		}
 	})
 
-	box := s.screenRef.Bounds(c)
-	s.screenFocused = s.screenRef.Focused(c)
+	box := s.screenRef.Bounds()
+	s.screenFocused = s.screenRef.Focused()
 	size := image.Pt(s.frameW, s.frameH)
 	if size.X <= 0 || size.Y <= 0 {
 		size = image.Pt(res.Width, res.Height)
@@ -1234,20 +1294,22 @@ func (a *app) drawPluginSurfaceCanvas(c *ui.Context, s *pluginSurfaceSession, re
 	// 处理画布快捷键
 	if s.screenFocused {
 		switch {
-		case owner.pressed(c, "deviceBack"):
+		case owner.pressed("deviceBack"):
 			owner.invokeSurfaceAction(s, "back")
-		case owner.pressed(c, "deviceHome"):
+		case owner.pressed("deviceHome"):
 			owner.invokeSurfaceAction(s, "home")
-		case owner.pressed(c, "deviceRecent"):
+		case owner.pressed("deviceRecent"):
 			owner.invokeSurfaceAction(s, "recent")
-		case owner.pressed(c, "deviceCapture"):
+		case owner.pressed("deviceCapture"):
 			owner.invokeSurfaceAction(s, "screenshot")
-		case owner.pressed(c, "deviceReconnect"):
+		case owner.pressed("deviceReconnect"):
 			owner.reconnectPluginSurface(s)
 		}
 	}
 
+	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
 	screen.HandleInput(func(ev ui.InputEvent) bool {
+		// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			if ev.Button != 0 && !(ev.Button == 1 && ev.Mods&ui.Ctrl != 0) {
@@ -1347,9 +1409,10 @@ func surfaceKeyName(k ui.Key) string {
 	}
 }
 
-func (a *app) drawPluginSurfaceToolbar(c *ui.Context, s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
+func (a *app) drawPluginSurfaceToolbar(s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
+	c := ui.Current()
 	owner := a.windowOwner()
-	m := L(c)
+	m := L()
 	pal := colors(c.Theme())
 
 	var primary, overflow []plugin.ToolbarItem
@@ -1361,24 +1424,28 @@ func (a *app) drawPluginSurfaceToolbar(c *ui.Context, s *pluginSurfaceSession, r
 		}
 	}
 
-	ui.Column(c).Shrink(0).FillWidth().Background(pal.band).Padding(6, 8).Gap(6).Children(func() {
-		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+	// TODO(mygo 1.0): .Background(pal.band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Column().Style(style.NoShrink(true), style.Width(style.Fill), style.Background(pal.band), style.Padding(6, 8), style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center)).Children(func() {
 			for _, it := range primary {
 				glyph := surfaceToolbarIcon(s, it)
 				label := surfaceToolbarLabel(m, it)
-				btn := iconButtonSized(c.Key("tb-"+it.ID), glyph, label, compactBox(), smallIcon()).Disabled(it.Disabled)
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				btn := iconButtonSized(glyph, label, compactBox(), smallIcon()).Disabled(it.Disabled)
 				active := it.Active || (it.ID == "audio" && s.audioOn) || (it.ID == "record" && s.recording)
 				if active {
+					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
 					btn.Background(pal.tint)
 				}
-				if btn.Clicked() {
+				btn.OnClick(func() {
 					owner.invokeSurfaceAction(s, it.ID)
-				}
+				})
 			}
-			ui.Box(c).Grow(1).MinWidth(0)
+			ui.Box().Style(style.Grow(1), style.MinWidth(0))
 			if len(overflow) > 0 {
-				more := iconButtonSized(c.Key("tb-more"), iconMore, m.DiscMore(), compactBox(), smallIcon())
-				menuButton(c, more, func(pm *popMenu) {
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				more := iconButtonSized(iconMore, m.DiscMore(), compactBox(), smallIcon())
+				menuButton(more, func(pm *popMenu) {
 					for _, it := range overflow {
 						if pm.Item(surfaceToolbarLabel(m, it)).Disabled(it.Disabled).Chosen() {
 							if it.ToolKind != "" {
@@ -1392,8 +1459,10 @@ func (a *app) drawPluginSurfaceToolbar(c *ui.Context, s *pluginSurfaceSession, r
 			}
 		})
 
-		in := ui.TextInput(c.Key("dev-text-"+s.deviceID), &s.draft).Placeholder(m.DeviceInputPlaceholder()).FillWidth().Height(sz(28))
-		if in.Submitted() {
+		// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep s.draft in a *ui.Signal and pass it
+		in := ui.TextInput(&s.draft).Placeholder(m.DeviceInputPlaceholder()).Key("dev-text-"+s.deviceID).Style(style.Width(style.Fill), style.Height(sz(28)))
+		// TODO(mygo 1.0): this handler changes s.draft, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		in.OnSubmit(func() {
 			text := strings.TrimSpace(s.draft)
 			s.draft = ""
 			if text != "" {
@@ -1402,7 +1471,7 @@ func (a *app) drawPluginSurfaceToolbar(c *ui.Context, s *pluginSurfaceSession, r
 					Text: text,
 				})
 			}
-		}
+		})
 	})
 }
 
@@ -1460,7 +1529,8 @@ func surfaceToolbarLabel(m locales.Messages, it plugin.ToolbarItem) string {
 	case "apps":
 		return m.DeviceToolApps()
 	default:
-		if it.TitleZh != "" && isChineseLocale(nil) {
+		// TODO(mygo 1.0): isChineseLocale reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
+		if it.TitleZh != "" && isChineseLocale() {
 			return it.TitleZh
 		}
 		return cmp.Or(it.Title, it.ID)
@@ -1643,17 +1713,18 @@ func pluginCaptureDragData(pv *pluginCapturePreview) transfer.Data {
 	return transfer.New(transfer.NewItem(reps...))
 }
 
-func (a *app) drawPluginCapturePreview(c *ui.Context, s *pluginSurfaceSession) {
+func (a *app) drawPluginCapturePreview(s *pluginSurfaceSession) {
+	c := ui.Current()
 	pv := s.preview
 	if pv == nil {
 		return
 	}
-	m := L(c)
+	m := L()
 	t := c.Theme()
 	pal := colors(t)
-	card := ui.Row(c.Key("device-preview-card")).Absolute().Left(pageGap).Bottom(pageGap).
-		Padding(8).Gap(8).Radius(rCard).Background(pal.raised).AlignItems(ui.Center)
-	elevFloat(c, card)
+	// TODO(mygo 1.0): .Background(pal.raised) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	card := ui.Row().Key("device-preview-card").Style(style.Position(style.Absolute), style.Left(pageGap), style.Bottom(pageGap), style.Padding(8), style.Gap(8), style.Radius(rCard), style.Background(pal.raised), style.Align(style.Center))
+	elevFloat(card)
 	card.Drag(pathDrag{hostID: a.viewID, path: pv.path}).DragDataFrom(func() transfer.Data {
 		s.previewDragging = true
 		return pluginCaptureDragData(pv)
@@ -1664,37 +1735,44 @@ func (a *app) drawPluginCapturePreview(c *ui.Context, s *pluginSurfaceSession) {
 		},
 	})
 	card.Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if pv.thumb != nil {
-			thumbBox := ui.Box(c.Key("dev-pv-open")).Size(sz(44), sz(56)).Radius(rSmall).Background(pal.canvas).Center().
+			// TODO(mygo 1.0): .Background(pal.canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			thumbBox := ui.Box().Key("dev-pv-open").Style(style.Width(sz(44)), style.Height(sz(56)), style.Radius(rSmall), style.Background(pal.canvas), style.Align(style.Center), style.Justify(style.Center)).
 				Role(ui.RoleButton).Label(m.DeviceCaptureSaved())
 			thumbBox.Children(func() {
-				ui.Image(c, pv.thumb).Fill().Fit(ui.Contain)
+				ui.Image(pv.thumb).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
 			})
-			if thumbBox.Clicked() {
+			thumbBox.OnClick(func() {
 				go func(target string) { _ = exec.Command("open", "--", target).Run() }(pv.path)
-			}
+			})
 		}
-		ui.Column(c).Gap(4).MaxWidth(sz(180)).Children(func() {
+		ui.Column().Style(style.Gap(4), style.MaxWidth(sz(180))).Children(func() {
 			title := m.DeviceCaptureSaved()
 			if pv.isVideo {
 				title = m.DeviceRecordingSaved()
 			}
-			ui.Text(c, title).FontSize(fsSmall).FontWeight(fwMedium).MaxLines(1)
-			ui.Text(c, pv.name).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1)
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Text(title).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1))
+			ui.Text(pv.name).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(1))
+			ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 				if len(pv.pngBytes) > 0 {
-					if iconButtonSized(c.Key("dev-pv-copy"), iconPaste, m.CommonCopy(), compactBox(), smallIcon()).Clicked() {
+					// TODO(mygo 1.0): this handler changes a.err, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+					// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+					iconButtonSized(iconPaste, m.CommonCopy(), compactBox(), smallIcon()).OnClick(func() {
 						if err := mygo.Clipboard.Write(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, pv.pngBytes)))); err != nil {
 							a.err = errtext.Text(err)
 						}
-					}
+					})
 				}
-				if iconButtonSized(c.Key("dev-pv-reveal"), iconFolder, m.CommonRevealInFinder(), compactBox(), smallIcon()).Clicked() {
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				iconButtonSized(iconFolder, m.CommonRevealInFinder(), compactBox(), smallIcon()).OnClick(func() {
 					go func(target string) { _ = exec.Command("open", "-R", "--", target).Run() }(pv.path)
-				}
-				if iconButtonSized(c.Key("dev-pv-close"), iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
+				})
+				// TODO(mygo 1.0): this handler changes s.preview, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				// TODO(mygo 1.0): iconButtonSized no longer takes a context: give the key to the element it makes with .Key
+				iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).OnClick(func() {
 					s.preview = nil
-				}
+				})
 			})
 		})
 	})
@@ -1702,6 +1780,8 @@ func (a *app) drawPluginCapturePreview(c *ui.Context, s *pluginSurfaceSession) {
 		return
 	}
 	now := c.Now()
+	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
+	// TODO(mygo 1.0): Dragging() is gone: use .OnDragging(func(bool) { … })
 	if !card.Hovered() && !card.Dragging() && !s.previewDragging {
 		if !pv.lastTick.IsZero() && now.After(pv.lastTick) {
 			pv.remaining -= now.Sub(pv.lastTick)
@@ -1710,13 +1790,14 @@ func (a *app) drawPluginCapturePreview(c *ui.Context, s *pluginSurfaceSession) {
 			s.preview = nil
 			return
 		}
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(min(pv.remaining, 250*time.Millisecond))
 	}
 	pv.lastTick = now
 }
 
 // pluginApprovalBar 渲染统一设备画布底部的轻审批条（允许本次 / 本会话允许 / 拒绝）。
-func (a *app) pluginApprovalBar(c *ui.Context, pluginID, deviceID string) {
+func (a *app) pluginApprovalBar(pluginID, deviceID string) {
 	owner := a.windowOwner()
 	var req *plugin.ApprovalRequest
 	for i := range owner.plugins.approvals {
@@ -1729,20 +1810,20 @@ func (a *app) pluginApprovalBar(c *ui.Context, pluginID, deviceID string) {
 	if req == nil {
 		return
 	}
-	m := L(c)
-	t := c.Theme()
-	floating(c, ui.Row(c.Key("plugin-appr:"+req.ID)).Padding(8, 12).Gap(8).AlignItems(ui.Center)).Children(func() {
-		ui.Text(c, m.DeviceApprovalPrompt(req.Summary)).FontSize(fsSmall).TextColor(t.Text).Grow(1).Shrink(1).Wrap()
-		if pressable(accentButton(c, m.DeviceApprovalAllowOnce())).Shrink(0).Clicked() {
+	m := L()
+
+	floating(ui.Row().Key("plugin-appr:"+req.ID).Style(style.Padding(8, 12), style.Gap(8), style.Align(style.Center))).Children(func() {
+		ui.Text(m.DeviceApprovalPrompt(req.Summary)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
+		pressable(accentButton(m.DeviceApprovalAllowOnce())).Style(style.NoShrink(true)).OnClick(func() {
 			owner.decidePluginApproval(req.ID, plugin.ApproveOnce)
-		}
+		})
 		if req.TerminalID != "" {
-			if pressable(textButton(c, m.DeviceApprovalAllowSession())).Shrink(0).Clicked() {
+			pressable(textButton(m.DeviceApprovalAllowSession())).Style(style.NoShrink(true)).OnClick(func() {
 				owner.decidePluginApproval(req.ID, plugin.ApproveSession)
-			}
+			})
 		}
-		if pressable(textButton(c, m.DeviceApprovalDeny())).Shrink(0).Clicked() {
+		pressable(textButton(m.DeviceApprovalDeny())).Style(style.NoShrink(true)).OnClick(func() {
 			owner.decidePluginApproval(req.ID, plugin.ApproveDeny)
-		}
+		})
 	})
 }

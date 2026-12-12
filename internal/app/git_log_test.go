@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"posse/internal/gitx"
@@ -482,11 +483,11 @@ func targetLogPanelTester(a *app, v *filesView) *ui.Tester {
 	v.git.status = &gitx.Status{Head: "main"}
 	v.git.poll.at = time.Now()
 	v.git.branches.list = []gitx.Branch{}
-	return newTester(func(c *ui.Context) {
+	return newTester(func() {
 		a.runPending()
-		ui.Column(c).Grow(1).Children(func() {
-			body := ui.Box(c).Grow(1)
-			a.logPanel(c, &a.workspaces[0], body)
+		ui.Column().Style(s.Grow(1)).Children(func() {
+			body := ui.Box().Style(s.Grow(1))
+			a.logPanel(&a.workspaces[0], body)
 		})
 	}, 1200, 760)
 }

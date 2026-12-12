@@ -197,9 +197,10 @@ func TestPreviewSSHAuth(t *testing.T) {
 					p = remote.Prompt{Text: "Confirm user presence for key ED25519-SK. Touch your security key.", Notify: true}
 				}
 				startAuth(t, a.sshAuth, wake, context.Background(), "Office Mac", p, nil)
-				tt := newTester(func(c *ui.Context) {
+				tt := newTester(func() {
+					c := ui.Current()
 					c.SetTheme(posseTheme(c.Theme().Dark))
-					a.sshAuthDialog(c)
+					a.sshAuthDialog()
 				}, 760, 480)
 				tt.SetDark(dark)
 				settle(tt)

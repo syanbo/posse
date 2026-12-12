@@ -8,8 +8,6 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/egoist/mygo/ui"
-
 	"posse/internal/agent"
 	"posse/internal/client"
 	"posse/internal/remote"
@@ -110,9 +108,10 @@ func (a *app) displayed() *app {
 	return a
 }
 
-func (v *hostViews) build(c *ui.Context) {
+func (v *hostViews) build() {
 	a := v.active.Load()
-	a.build(c.Key(a.viewID))
+	// TODO(mygo 1.0): build no longer takes a context: give the key to the element it makes with .Key
+	a.build()
 	v.local.dirtyCount.Store(int32(len(v.dirtyDocs())))
 }
 

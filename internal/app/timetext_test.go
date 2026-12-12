@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/i18n"
-	"github.com/egoist/mygo/ui"
 
 	"posse/locales"
 )
@@ -192,7 +191,7 @@ func TestClockHourCycle(t *testing.T) {
 
 	// 视图里的 L(c) 跟着窗口的 Region 走
 	var shown string
-	tt := newTester(func(c *ui.Context) { shown = L(c).AppTime(at) }, 200, 100)
+	tt := newTester(func() { shown = L().AppTime(at) }, 200, 100)
 	tt.Frame()
 	if shown != "15:04" {
 		t.Errorf("tester default = %q", shown)

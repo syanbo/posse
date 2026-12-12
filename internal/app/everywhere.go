@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/errtext"
@@ -370,7 +371,7 @@ func recentMatches(v *filesView, l *files.List, limit int) []files.Match {
 	return out
 }
 
-func (a *app) quickDialog(c *ui.Context) {
+func (a *app) quickDialog() {
 	q := &a.quick
 	if !q.open {
 		return
@@ -381,19 +382,21 @@ func (a *app) quickDialog(c *ui.Context) {
 		return
 	}
 	v := a.filesFor(w)
-	a.reportListErr(c, v)
-	t := c.Theme()
-	m := L(c)
+	a.reportListErr(v)
+
+	m := L()
 	open := true
-	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(600).Gap(8).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				segmentedBadges(c, &q.tab, m.QuickTitle(), nil, m.QuickTabAll(), m.QuickTabFiles(), m.QuickTabSymbols(), m.QuickTabActions(), m.QuickTabText())
-				ui.Spacer(c)
-				if (q.tab == quickAll || q.tab == quickFiles) && toggleChip(c, m.QuickIncludeIgnored(), m.QuickIncludeIgnoredTip(), q.all) {
+	// TODO(mygo 1.0): ui.Modal takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
+	// TODO(mygo 1.0): ui.Modal is gone: use ui.Dialog(open, func(panel ui.Element) { … })
+	ui.Modal(&open, func() {
+		ui.Column().Style(style.Width(600), style.Gap(8)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				segmentedBadges(&q.tab, m.QuickTitle(), nil, m.QuickTabAll(), m.QuickTabFiles(), m.QuickTabSymbols(), m.QuickTabActions(), m.QuickTabText())
+				ui.Spacer()
+				if (q.tab == quickAll || q.tab == quickFiles) && toggleChip(m.QuickIncludeIgnored(), m.QuickIncludeIgnoredTip(), q.all) {
 					a.toggleQuickAll(v)
 				}
-				if q.tab == quickSymbols && toggleChip(c, m.QuickTypesOnly(), m.QuickTypesOnlyTip(), q.typesOnly) {
+				if q.tab == quickSymbols && toggleChip(m.QuickTypesOnly(), m.QuickTypesOnlyTip(), q.typesOnly) {
 					q.typesOnly, q.sel = !q.typesOnly, 0
 				}
 			})
@@ -408,7 +411,7 @@ func (a *app) quickDialog(c *ui.Context) {
 			case quickSymbols:
 				placeholder = m.QuickPlaceholderSymbols()
 			}
-			in, _ := clearableField(c, &q.query, placeholder)
+			in, _ := clearableField(&q.query, placeholder)
 			in.AutoFocus()
 			if in.Shortcut(0, ui.KeyTab) {
 				q.tab, q.sel = (q.tab+1)%quickTabs, 0
@@ -508,28 +511,29 @@ func (a *app) quickDialog(c *ui.Context) {
 				q.sel, q.moved = (q.sel+n-1)%n, true
 			}
 			submitted := in.Submitted()
+			// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			switch {
 			case q.tab != quickActions && l == nil && v.listing && !(a.remoteHost() && (q.tab == quickText || q.tab == quickSymbols || q.tab == quickAll)):
-				ui.Text(c, m.FilesListing()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 2)
+				ui.Text(m.FilesListing()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 			case q.tab == quickText && q.text.err != "":
-				ui.Text(c, q.text.err).FontSize(fsSmall).TextColor(t.Danger).Padding(4, 2)
+				ui.Text(q.text.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(4, 2))
 			case q.tab == quickText && strings.TrimSpace(q.query) == "":
-				ui.Text(c, m.QuickTextHint()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 2)
+				ui.Text(m.QuickTextHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 			case q.tab == quickSymbols && q.sym.err != "":
-				ui.Text(c, q.sym.err).FontSize(fsSmall).TextColor(t.Danger).Padding(4, 2)
+				ui.Text(q.sym.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(4, 2))
 			case q.tab == quickSymbols && strings.TrimSpace(q.query) == "":
-				ui.Text(c, m.QuickSymbolsHint()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 2)
+				ui.Text(m.QuickSymbolsHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 			case n == 0 && (q.sym.running && (q.tab == quickSymbols || q.tab == quickAll) || q.text.running && (q.tab == quickText || q.tab == quickAll)):
-				ui.Text(c, m.FilesSearching()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 2)
+				ui.Text(m.FilesSearching()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 			case n == 0:
-				ui.Text(c, m.FilesNoMatches()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(4, 2)
+				ui.Text(m.FilesNoMatches()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 			default:
-				ui.Scroll(c).MaxHeight(420).Children(func() {
-					ui.Column(c).Gap(2).Children(func() {
+				ui.ScrollView().Style(style.MaxHeight(420)).Children(func() {
+					ui.Column().Style(style.Gap(2)).Children(func() {
 						k := 0
 						for i, it := range items {
 							if it.header != "" {
-								if quickHeader(c, it.header) {
+								if quickHeader(it.header) {
 									q.tab, q.sel = it.tab, 0
 								}
 								continue
@@ -538,13 +542,13 @@ func (a *app) quickDialog(c *ui.Context) {
 							var clicked bool
 							switch {
 							case it.file != nil:
-								clicked = quickRow(c, *it.file, selected, q.moved)
+								clicked = quickRow(*it.file, selected, q.moved)
 							case it.hit != nil:
-								clicked = quickHitRow(c, *it.hit, selected, q.moved)
+								clicked = quickHitRow(*it.hit, selected, q.moved)
 							case it.sym != nil:
-								clicked = quickSymRow(c, *it.sym, strings.TrimSpace(path), selected, q.moved)
+								clicked = quickSymRow(*it.sym, strings.TrimSpace(path), selected, q.moved)
 							default:
-								clicked = a.actionRow(c, m, *it.act, selected, q.moved)
+								clicked = a.actionRow(m, *it.act, selected, q.moved)
 							}
 							if clicked {
 								q.sel, submitted = k, true
@@ -557,8 +561,9 @@ func (a *app) quickDialog(c *ui.Context) {
 			q.moved = false
 			// 底下一行是选中文件的完整路径；文本页右边是"在文件栏中查看全部"，交给文件栏的检索
 			showAll := q.tab == quickText && strings.TrimSpace(q.query) != ""
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if n > 0 || showAll {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(0, 4).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(0, 4)).Children(func() {
 					footer := ""
 					if n > 0 {
 						switch it := items[pickable[q.sel]]; {
@@ -573,18 +578,18 @@ func (a *app) quickDialog(c *ui.Context) {
 					if dir := v.search.query.Dir; showAll && dir != "" && footer == "" {
 						footer = m.FilesSearchScope(filepath.ToSlash(dir))
 					}
-					ui.Text(c, footer).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
-					ui.Spacer(c)
+					ui.Text(footer).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+					ui.Spacer()
 					if showAll {
 						label := m.QuickTextShowAll()
 						if q.text.more {
 							label = m.QuickTextShowAllMore(quickTextMax)
 						}
-						if ui.Text(c, label).FontSize(fsSmall).TextColor(t.Accent).Role(ui.RoleButton).Shrink(0).Clicked() {
+						ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.NoShrink(true)).Role(ui.RoleButton).OnClick(func() {
 							query := q.query
 							a.closeQuick()
 							a.searchText(w, query)
-						}
+						})
 					}
 				})
 			}
@@ -653,34 +658,36 @@ func (a *app) toggleQuickAll(v *filesView) {
 }
 
 // quickHeader 是"所有"页里一组的标题，右边"更多"点了换到那一页。
-func quickHeader(c *ui.Context, title string) bool {
-	t := c.Theme()
+func quickHeader(title string) bool {
 	clicked := false
-	ui.Row(c.Key("head-"+title)).Padding(6, 12, 2, 12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
-		ui.Spacer(c)
-		more := ui.Text(c, L(c).QuickMore()).FontSize(fsSmall).TextColor(t.Accent).Role(ui.RoleButton)
+	ui.Row().Key("head-"+title).Style(style.Padding(6, 12, 2, 12), style.Align(style.Center)).Children(func() {
+		ui.Text(title).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+		ui.Spacer()
+		more := ui.Text(L().QuickMore()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent)).Role(ui.RoleButton)
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		clicked = more.Clicked()
 	})
 	return clicked
 }
 
 // actionRow 是"操作"页的一行：名字在左，快捷键在右。返回是否被点了。
-func (a *app) actionRow(c *ui.Context, m locales.Messages, p paletteAction, selected, reveal bool) bool {
-	t := c.Theme()
+func (a *app) actionRow(m locales.Messages, p paletteAction, selected, reveal bool) bool {
 	label := actionLabel(m, p.id)
-	row := ui.Row(c.Key("act-"+p.id)).Height(sz(30)).Margin(2, 0, 0, 0).Padding(0, 12).Gap(8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(label)
-	selectedBg(c, row, selected)
+	row := ui.Row().Key("act-"+p.id).Style(style.Height(sz(30)), style.Margin(2, 0, 0, 0), style.Padding(0, 12), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(label)
+	selectedBg(row, selected)
 	if selected && reveal {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		row.ScrollIntoView()
 	}
 	row.Children(func() {
-		ui.Text(c, label).FontSize(fsBody).SingleLine().Shrink(1)
-		ui.Spacer(c)
+		ui.Text(label).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1))
+		ui.Spacer()
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if k := a.keyText(p.id); k != "" {
-			ui.Text(c, k).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(0)
+			ui.Text(k).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
 		}
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return row.Clicked()
 }
 
@@ -693,30 +700,35 @@ func (a *app) searchText(w *workspace, query string) {
 }
 
 // quickHitRow 是文本页的一条命中：命中的那一行在左（缩进去掉），文件名和行号在右。返回是否被点了。
-func quickHitRow(c *ui.Context, h files.Hit, selected, reveal bool) bool {
+func quickHitRow(h files.Hit, selected, reveal bool) bool {
+	c := ui.Current()
 	t := c.Theme()
-	row := ui.Row(c.Key(fmt.Sprint(h.Path, ":", h.Line))).Height(sz(30)).Margin(2, 0, 0, 0).Padding(0, 12).Gap(12).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(h.Text)
-	selectedBg(c, row, selected)
+	row := ui.Row().Key(fmt.Sprint(h.Path, ":", h.Line)).Style(style.Height(sz(30)), style.Margin(2, 0, 0, 0), style.Padding(0, 12), style.Gap(12), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(h.Text)
+	selectedBg(row, selected)
 	if selected && reveal {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		row.ScrollIntoView()
 	}
 	text, spans := trimHit(h)
 	row.Children(func() {
-		ui.RichText(c, markSpans(text, spans, ui.Span{Font: monoFont, Size: fsSmall}, colors(t).mark)...).SingleLine().Shrink(1).Grow(1)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-			fileGlyph(c, h.Path, fsBody)
-			ui.Text(c, fmt.Sprintf("%s:%d", filepath.Base(h.Path), h.Line+1)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+		ui.Spans(markSpans(text, spans, ui.Span{Style: style.Of(style.Font(monoFont), style.FontSize(fsSmall))}, colors(t).mark)).Style(style.SingleLine(true), style.Shrink(1), style.Grow(1))
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			fileGlyph(h.Path, fsBody)
+			ui.Textf("%s:%d", filepath.Base(h.Path), h.Line+1).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		})
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return row.Clicked()
 }
 
 // quickSymRow 是符号页的一条声明：名字（查询的那段铺底色）和种类在左，文件名和行号在右。返回是否被点了。
-func quickSymRow(c *ui.Context, s files.Symbol, query string, selected, reveal bool) bool {
+func quickSymRow(s files.Symbol, query string, selected, reveal bool) bool {
+	c := ui.Current()
 	t := c.Theme()
-	row := ui.Row(c.Key(fmt.Sprint(s.Path, ":", s.Line))).Height(sz(30)).Margin(2, 0, 0, 0).Padding(0, 12).Gap(8).Radius(rRow).AlignItems(ui.Center).Role(ui.RoleButton).Label(s.Name)
-	selectedBg(c, row, selected)
+	row := ui.Row().Key(fmt.Sprint(s.Path, ":", s.Line)).Style(style.Height(sz(30)), style.Margin(2, 0, 0, 0), style.Padding(0, 12), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(s.Name)
+	selectedBg(row, selected)
 	if selected && reveal {
+		// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
 		row.ScrollIntoView()
 	}
 	var marks [][2]int
@@ -724,14 +736,15 @@ func quickSymRow(c *ui.Context, s files.Symbol, query string, selected, reveal b
 		marks = [][2]int{{i, i + len(query)}}
 	}
 	row.Children(func() {
-		ui.RichText(c, markSpans(s.Name, marks, ui.Span{Size: fsBody, Font: monoFont}, colors(t).mark)...).SingleLine().Shrink(0)
-		ui.Text(c, symbolKindText(L(c), s.Kind)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(0)
-		ui.Spacer(c)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).Children(func() {
-			fileGlyph(c, s.Path, fsBody)
-			ui.Text(c, fmt.Sprintf("%s:%d", filepath.Base(s.Path), s.Line+1)).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(1)
+		ui.Spans(markSpans(s.Name, marks, ui.Span{Style: style.Of(style.FontSize(fsBody), style.Font(monoFont))}, colors(t).mark)).Style(style.SingleLine(true), style.NoShrink(true))
+		ui.Text(symbolKindText(L(), s.Kind)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
+		ui.Spacer()
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Shrink(1)).Children(func() {
+			fileGlyph(s.Path, fsBody)
+			ui.Textf("%s:%d", filepath.Base(s.Path), s.Line+1).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 		})
 	})
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	return row.Clicked()
 }
 

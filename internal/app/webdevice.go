@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/locales"
@@ -131,7 +132,8 @@ func (a *app) deviceMenu(msg locales.Messages, m *popMenu, wd *webDoc) {
 }
 
 // deviceStage 画手机预览：一块机型大小的网页居中放在底色上，上面一行写机型、尺寸和缩放。
-func (a *app) deviceStage(c *ui.Context, d *fileDoc) {
+func (a *app) deviceStage(d *fileDoc) {
+	c := ui.Current()
 	wd := d.web
 	t := c.Theme()
 	dev, ok := deviceByID(wd.device)
@@ -140,8 +142,9 @@ func (a *app) deviceStage(c *ui.Context, d *fileDoc) {
 	}
 	w, h := dev.size(wd.landscape)
 	const pad, caption = 16, 28
-	stage := ui.Column(c.Key("web-stage")).Grow(1).AlignItems(ui.Center).Padding(pad).Gap(8).
-		Background(colors(t).band).BorderWidth(hairline, 0, 0, 0).BorderColor(colors(t).line)
+	// TODO(mygo 1.0): .Background(colors(t).band) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	stage := ui.Column().Key("web-stage").Style(s.Grow(1), s.Align(s.Center), s.Padding(pad), s.Gap(8), s.Background(colors(t).band), s.BorderColor(colors(t).line), s.BorderWidth(hairline, 0, 0, 0))
 	b := stage.Bounds()
 	vw, vh, zoom := deviceView(w, h, deviceZoom(w, h, b.W-2*pad, b.H-2*pad-caption))
 	if zoom != wd.zoom {
@@ -153,15 +156,19 @@ func (a *app) deviceStage(c *ui.Context, d *fileDoc) {
 		if zoom < 1 {
 			info += fmt.Sprintf(" · %.0f%%", zoom*100)
 		}
-		ui.Text(c, info).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
+		ui.Text(info).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		// 边框画在外面一层：画在网页视图上会占掉里面的宽度，页面就比机型窄两三个像素
-		ui.Box(c).Shrink(0).Padding(hairline).Background(colors(t).line).Children(func() {
-			ui.Box(c.Key("web-device-inner")).Width(vw).Height(vh).Children(func() {
+		// TODO(mygo 1.0): .Background(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Box().Style(s.NoShrink(true), s.Padding(hairline), s.Background(colors(t).line)).Children(func() {
+			// TODO(mygo 1.0): .Width(vw) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Width(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Height(vh) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.Box().Key("web-device-inner").Style(s.Width(vw), s.Height(vh)).Children(func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if wd.view != nil {
-					ui.WebView(c.Key("web:"+d.path), wd.view).Fill()
+					ui.WebView(wd.view).Key("web:"+d.path).Style(s.Width(s.Fill), s.Height(s.Fill))
 				}
 				if wd.dev.picking && wd.failed == "" && !wd.crashed {
-					a.webInspectOverlay(c, wd)
+					a.webInspectOverlay(wd)
 				}
 			})
 		})

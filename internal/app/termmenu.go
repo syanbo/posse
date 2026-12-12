@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -226,15 +227,20 @@ func (a *app) dragPath(row ui.Element, path string) {
 }
 
 // termDrop 让终端区接住从访达和文件栏拖来的文件，把路径贴进终端；拖到上面时画一圈强调色的框。
-func (a *app) termDrop(c *ui.Context, area ui.Element, v *termView, agent string) {
+func (a *app) termDrop(area ui.Element, v *termView, agent string) {
+	// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
 	_, inner := ui.DragOver[pathDrag](area)
+	// TODO(mygo 1.0): FileDragOver() is gone: use .OnFileDragOver(func(over bool) { … })
 	if (area.FileDragOver() || inner) && v.term != nil && !v.term.ReadOnly() {
-		accent := c.Theme().Accent
+		accent := style.Palette.Accent
 		area.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			p.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, accent, 8, 2)
+			p.Border(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, accent, 2, 8)
 		})
 	}
+	// TODO(mygo 1.0): DroppedFiles() is gone: use .OnFileDrop(func(files []string) { … })
 	dropped := area.DroppedFiles()
+	// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if d, ok := ui.Drop[pathDrag](area); ok {
 		if !a.live(v) || v.term == nil || v.term.ReadOnly() {
 			return
