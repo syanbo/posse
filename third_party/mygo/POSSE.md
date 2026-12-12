@@ -1,16 +1,20 @@
 # third_party/mygo 维护与升级说明
 
-仓内 vendored `mygo`（当前基线 `v0.11.1`），具体改动散见各文件 `Posse` 注释及 `posse_*_test.go`。
+仓内 vendored `mygo`（当前基线 `v1.0.0-beta.12`），具体改动散见各文件 `Posse` 注释及 `posse_*_test.go`。
 
 ## 升级步骤（三方合并）
 
 1. 拉取上游新 tag 到临时目录，删去裁剪项：`website/`、`examples/`、`docs/`、`docs-zh/`、`benchmarks/`、`native/internal/roundtrip/`、隐藏配置、上游 `*_test.go` / `*.test.ts` 与 `testdata/`。
 2. 以旧基线、新上游、当前 `third_party/mygo` 做三方合并；保留所有 `Posse` 注释改动与 `posse_*_test.go`。
-3. 跑全量 `go test ./...`、离屏预览 `POSSE_PREVIEW_DIR=/tmp/posse-preview go test ./internal/app -run TestPreview` 及 `footprint` 内存核对。
+3. 跑全量 `go test ./...`、`go tool mygo vet && go tool mygo i18n check`、离屏预览 `POSSE_PREVIEW_DIR=/tmp/posse-preview go test ./internal/app -run TestPreview` 及 `footprint` 内存核对。
 
 ## 关键升级陷阱与不可丢弃补丁原因
 
-- **禁跑 `go generate ./ui`**：`api_gen.go` 中的 `DoubleTap`、`MiddleClicked`、`ClickedOutside`、`ContextMenuAsked`、`DisabledStyle` 为手工补丁，重新生成会覆盖。
+- **`internal/text/layout.go` `Span.Hidden` 标志位**：上游 1.0 占用了 `32..512`，Posse 须保留 `Span.Hidden = 1024` 及对应的 `DecodeSpans` 解码，避免与上游位标志冲突。
+- **`ui` 保留式引擎补丁**：
+  - `NoContextMenu()`（`node.go`、`menu.go`、`textselect.go`）：禁用 `Selectable` 默认系统右键菜单，同时不吞掉元素自身 `OnPointer` 右键事件（Posse 全部菜单为自绘）。
+  - `InWindow()` 与外部信号刷新上下文进入（`engine.go`、`reactive.go`、`flow.go`、`styleattrs.go`）：允许无窗口单测安全判断上下文，并让窗口外触发的 `Signal.Set` 在重建动态子树时恢复窗口上下文。
+  - `ScrollState` 零值懒初始化（`scrollstate.go`）、`KeepFocus` 命中容器保护（`input.go`）、`DoubleTap`（`modtap.go`）、`PresentMenus`、Live Markdown `TextArea` 扩展（`TextGaps`/`TextBlocks`/`TextKey` 选区与替换）。
 - **`ui.Tester` 虚拟时钟**：自 v0.5.5 起须用 `Advance` 推进时间，界面测试用 `until`/`settle`/`pass`。
 - **Metal 2-drawable 上限**：Posse 的闪烁光标 + 1s 轮询让上游 2s 空闲回收永不触发，2-drawable 上限省 ~30 MB；退出 `presentsWithTransaction` 须保留后台 `presenter` 暂存与 `caPass` 重入保护防 `nextDrawable` 1s 死锁。
 - **无障碍 30s 自动关闭**：仅在 VoiceOver/SwitchControl/Zoom 关闭时触发，且 `elementAsked` 须延迟重开（避免在 ObjC 方法执行中途释放当前元素）。

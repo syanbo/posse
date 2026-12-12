@@ -395,7 +395,7 @@ func TestPreviewRemoteImages(t *testing.T) {
 		x.a.images = v
 		tt := newTester(func() {
 			c := ui.Current()
-			c.SetTheme(posseTheme(c.Theme().Dark))
+			applyPosseThemes(c)
 			ui.Box().Style(s.Grow(1), s.Background(func() s.Color { return colors(c.Theme()).canvas })).Children(func() { x.a.imagesPanel(x.cur) })
 		}, 320, 900)
 		tt.SetScale(2)

@@ -730,10 +730,9 @@ func (a *app) rolesWindowView() {
 	c := ui.Current()
 	owner := a.rolesOwner()
 	c.PresentMenus(owner.presentRolesMenu)
-	ui.Watch(func() bool { return c.Theme().Dark }, func(dark, _ bool) {
-		c.SetTheme(posseTheme(dark))
-	})
+	applyPosseThemes(c)
 	owner.reactive(func() {
+		applyPosseThemes(c)
 		owner.runPending()
 		if c.Vibrancy().Get() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
 			c.Root().Style(style.Background(style.Transparent))

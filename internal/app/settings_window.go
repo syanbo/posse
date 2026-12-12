@@ -534,9 +534,7 @@ func (a *app) settingsWindowView() {
 	owner := a.windowOwner()
 	s := &owner.settings
 	c.PresentMenus(owner.presentMenu)
-	ui.Watch(func() bool { return c.Theme().Dark }, func(dark, _ bool) {
-		c.SetTheme(posseTheme(dark))
-	})
+	applyPosseThemes(c)
 	owner.bindShortcut("editor.find", func() {
 		s.focusSearch = true
 	})
@@ -544,6 +542,7 @@ func (a *app) settingsWindowView() {
 		owner.openThemePicker(themePickerHostSettings)
 	})
 	owner.reactive(func() {
+		applyPosseThemes(c)
 		owner.runPending()
 		if c.Vibrancy().Get() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
 			c.Root().Style(style.Background(style.Transparent))

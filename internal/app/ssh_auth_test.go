@@ -199,7 +199,7 @@ func TestPreviewSSHAuth(t *testing.T) {
 				startAuth(t, a.sshAuth, wake, context.Background(), "Office Mac", p, nil)
 				tt := newTester(func() {
 					c := ui.Current()
-					c.SetTheme(posseTheme(c.Theme().Dark))
+					applyPosseThemes(c)
 					a.sshAuthDialog()
 				}, 760, 480)
 				tt.SetDark(dark)

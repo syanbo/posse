@@ -826,7 +826,7 @@ func (a *app) dockPluginSurface(s *pluginSurfaceSession) {
 func (a *app) pluginDetachedView(slot *pluginDetachedWindow) {
 	c := ui.Current()
 	owner := a.windowOwner()
-	c.SetTheme(posseTheme(currentTheme(c).Dark))
+	applyPosseThemes(c)
 	c.PresentMenus(a.presentMenu)
 	ui.DynamicOn(func() *pluginSurfaceSession {
 		owner.sigs.track()

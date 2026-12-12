@@ -927,15 +927,50 @@ func editorTheme(dark bool) *editor.Theme {
 
 // posseTheme 返回当前生效的深/浅色主题拷贝；卡片和终端一个颜色（Background）。
 // 返回值拷贝以保证 activeThemes 快照完全不可变。
-func posseTheme(dark bool) *ui.Theme {
+var posseThemePairCache struct {
+	set      *resolvedThemeSet
+	uiSmooth bool
+	fsBody   float32
+	fwBody   int
+	lt, dt   *ui.Theme
+}
+
+// posseThemePair 返回缓存的浅/深色主题指针，仅在主题快照或文字渲染参数变化时重新构造，
+// 配合 Context.SetThemes 可避免相同主题重复触发 themeSig，同时保留跟随系统深浅色与 Tester.SetDark 的能力。
+func posseThemePair() (light, dark *ui.Theme) {
 	s := currentThemeSet()
-	src := s.light
-	if dark {
-		src = s.dark
+	if posseThemePairCache.set == s &&
+		posseThemePairCache.uiSmooth == uiSmooth &&
+		posseThemePairCache.fsBody == fsBody &&
+		posseThemePairCache.fwBody == fwBody &&
+		posseThemePairCache.lt != nil && posseThemePairCache.dt != nil {
+		return posseThemePairCache.lt, posseThemePairCache.dt
 	}
-	cp := *src
-	cp.FlatText, cp.FontSize, cp.FontWeight = !uiSmooth, fsBody, fwBody
-	return &cp
+	lcp := *s.light
+	lcp.FlatText, lcp.FontSize, lcp.FontWeight = !uiSmooth, fsBody, fwBody
+	dcp := *s.dark
+	dcp.FlatText, dcp.FontSize, dcp.FontWeight = !uiSmooth, fsBody, fwBody
+	posseThemePairCache.set = s
+	posseThemePairCache.uiSmooth = uiSmooth
+	posseThemePairCache.fsBody = fsBody
+	posseThemePairCache.fwBody = fwBody
+	posseThemePairCache.lt = &lcp
+	posseThemePairCache.dt = &dcp
+	return posseThemePairCache.lt, posseThemePairCache.dt
+}
+
+// applyPosseThemes 将当前 Posse 浅/深色主题对绑定到窗口上下文（保留跟随系统外观能力）。
+func applyPosseThemes(c *ui.Context) {
+	lt, dt := posseThemePair()
+	c.SetThemes(lt, dt)
+}
+
+func posseTheme(dark bool) *ui.Theme {
+	lt, dt := posseThemePair()
+	if dark {
+		return dt
+	}
+	return lt
 }
 
 // terminalThemes 让终端底色跟着当前生效的 Posse 主题（含 L0 主题插件），而不是 mygo 默认底色。

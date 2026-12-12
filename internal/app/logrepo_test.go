@@ -18,7 +18,7 @@ func TestLogFilterRepo(t *testing.T) {
 		d := &fileDoc{fileDocument: &fileDocument{}, log: &logDoc{root: first.repo, filter: gitx.LogFilter{Branches: []string{"fix_710_chatroom_stay"}}}}
 		tt := newTester(func() {
 			c := ui.Current()
-			c.SetTheme(posseTheme(c.Theme().Dark))
+			applyPosseThemes(c)
 			a.reactive(func() {
 				a.logFilterBar(v, d)
 			})

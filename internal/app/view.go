@@ -459,8 +459,8 @@ func (a *app) syncFrame(c *ui.Context, gitPollCancel, rolesPollCancel *func()) {
 	a.frameSeq++
 	a.runPending()
 	owner := a.windowOwner()
+	applyPosseThemes(c)
 	dark := ui.Untrack(func() bool { return c.Theme().Dark })
-	c.SetTheme(posseTheme(dark))
 	curShade := map[bool]int32{false: 1, true: 2}[dark]
 	a.shade.Store(curShade)
 	prevOwnerShade := owner.shade.Swap(curShade)

@@ -1577,7 +1577,7 @@ func TestPreviewSettingsI18n(t *testing.T) {
 			for _, v := range views {
 				tt := newTester(func() {
 					c := ui.Current()
-					c.SetTheme(posseTheme(c.Theme().Dark))
+					applyPosseThemes(c)
 					ui.ScrollView().Style(style.Grow(1)).Children(func() { ui.Column().Style(style.Padding(24), style.Gap(16)).Children(func() { v.view() }) })
 				}, 760, 900)
 				tt.SetDark(dark)
@@ -1657,7 +1657,7 @@ func TestPreviewProjectMenu(t *testing.T) {
 			a.sysMenu.st = menuState{open: true, x: 320, y: 80}
 			tt := newTester(func() {
 				c := ui.Current()
-				c.SetTheme(posseTheme(c.Theme().Dark))
+				applyPosseThemes(c)
 				contextMenuAt(&a.sysMenu.st, func(m *popMenu) {
 					a.workspaceMenu(m, a.workspaces[0])
 				})
