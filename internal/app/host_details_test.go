@@ -664,8 +664,24 @@ func TestHostDialogTabsKeepOverviewHeight(t *testing.T) {
 	writeHostMenuConfig(t, a, h)
 	a.loadHostMenu()
 
+	info := rpc.RemoteInfo{
+		Version:  "0.1.54",
+		Build:    "6c33b74 2026-11-27T12:00:00Z",
+		Edition:  "headless",
+		Managed:  false,
+		Platform: "darwin",
+		Arch:     "arm64",
+		Home:     "/Users/pur/.posse",
+	}
+	sock := startHostDetailsMockRPC(t, map[string]rpc.Handler{
+		"daemon.info": func(context.Context, json.RawMessage) (any, error) { return info, nil },
+	})
+	id := rpc.DesktopIdentity{ClientID: "win", InstanceID: "inst-1", Epoch: 1}
+	c := (&client.Client{Socket: sock, Remote: true, Platform: "darwin"}).WithDesktop(id)
+
 	a.views.activate(h.ID)
-	b.host.current = hostSnapshot{HostID: h.ID, Connected: true, Controlled: true, Client: &client.Client{Remote: true, Platform: "darwin"}}
+	b.host.generation = 1
+	b.host.current = hostSnapshot{HostID: h.ID, Connected: true, Controlled: true, Generation: 1, Client: c, Desktop: rpc.DesktopState{InstanceID: "inst-1", Epoch: 1}}
 	b.daemon = daemonStatus{
 		Version:     "0.1.54",
 		Build:       "6c33b74 2026-11-27T12:00:00Z",
@@ -679,15 +695,8 @@ func TestHostDialogTabsKeepOverviewHeight(t *testing.T) {
 	}
 	a.openHostDetails(h)
 	a.hostDlg.detail.liveKey = detailLiveKey(h.ID, b)
-	a.hostDlg.detail.info = &rpc.RemoteInfo{
-		Version:  "0.1.54",
-		Build:    "6c33b74 2026-11-27T12:00:00Z",
-		Edition:  "headless",
-		Managed:  false,
-		Platform: "darwin",
-		Arch:     "arm64",
-		Home:     "/Users/pur/.posse",
-	}
+	infoCopy := info
+	a.hostDlg.detail.info = &infoCopy
 	a.hostDlg.detail.memUnsupported = true
 	// 手机页签设为旧服务端降级态（内容远短于概览），验证高度仍与概览一致。
 	a.hostDlg.mobile.liveKey = hostMobileLiveKey(h.ID, b)

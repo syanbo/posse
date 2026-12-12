@@ -487,11 +487,24 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 	hasLark := a.roleHasLarkDM(r.ID) || len(groups) > 0
 	tip := a.botSidebarTooltip(m, r, hasLark)
 
+	plusMenuKey := "bot-sb-plus:" + r.ID
+	moreMenuKey := "bot-sb-more:" + r.ID
 	headHovered := ui.NewSignal(false)
-	plusMenuOpen := ui.NewSignal(false)
-	moreMenuOpen := ui.NewSignal(false)
+	plusMenuOpen := ui.NewSignal(a.disc.botMenuOpen[plusMenuKey])
+	moreMenuOpen := ui.NewSignal(a.disc.botMenuOpen[moreMenuKey])
 	showActions := func() bool {
 		return headHovered.Get() || plusMenuOpen.Get() || moreMenuOpen.Get()
+	}
+	setBotMenuOpen := func(key string, sig *ui.Signal[bool], on bool) {
+		if on {
+			if a.disc.botMenuOpen == nil {
+				a.disc.botMenuOpen = map[string]bool{}
+			}
+			a.disc.botMenuOpen[key] = true
+		} else {
+			delete(a.disc.botMenuOpen, key)
+		}
+		sig.Set(on)
 	}
 	ringBg := p.side
 	// 分组头使用 RoleGroup 容器，避免外层吞掉右侧悬停按钮的点击与无障碍语义
@@ -507,7 +520,7 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 	).Label(r.Name).Tooltip(tip).Role(ui.RoleGroup)
 	head.OnHover(func(in bool) { headHovered.Set(in) })
 	head.Children(func() {
-		toggle := ui.Row().Key("bot-sb-toggle-"+r.ID).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Role(ui.RoleButton).Label(r.Name).Focusable()
+		toggle := ui.Row().Key("bot-sb-toggle-"+r.ID).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.AlignSelf(style.Stretch), style.Gap(6), style.Align(style.Center)).Role(ui.RoleButton).Label(r.Name).Focusable()
 		toggle.Children(func() {
 			// 固定宽度折叠槽，保证有无子会话的机器人头像严格垂直对齐
 			ui.Box().Style(style.Width(sz(14)), style.Height(sz(14)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
@@ -528,6 +541,19 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 				return a.roleAvatar(r, smallIcon())
 			})
 			ui.Text(r.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			ui.Show(func() bool { return !showActions() }, func() {
+				// 静止折叠态右侧仅呈现真正需要关注的动态信号（待确认 / 工作中 / 未读数）
+				if !*open {
+					if st.questions > 0 {
+						statusGlyph(agent.StatusWaiting, fsSmall)
+					} else if st.active > 0 {
+						statusGlyph(agent.StatusWorking, fsSmall)
+					}
+					if st.unread > 0 {
+						unreadBadge(st.unread).Tooltip(m.DiscUnreadTip(st.unread))
+					}
+				}
+			})
 		})
 		toggle.OnClick(func() {
 			if hasChildren {
@@ -562,16 +588,23 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 				}))
 			})
 			if len(a.workspaces) > 0 {
-				menuButton(plus, func(pm *popMenu) {
+				plusSt := menuStateByKey(plus, plusMenuKey)
+				plus.OnClick(func() {
+					plusSt.open = !plusSt.open
+					plusSt.reset()
+				})
+				menuAt(plus, plusSt, func(pm *popMenu) {
 					a.populateBotWorkspaceMenu(pm, m, "", r.DefaultWorkspaceID, true, func(wsID string) {
 						a.createBotChat(r.ID, wsID)
 					})
 				})
-				plusSt := menuStateOf(plus)
-				ui.Watch(func() bool { return plusSt.openGenSig.Get() != 0 }, func(v, _ bool) {
-					plusMenuOpen.Set(v)
+				plusSt.onClose = func() { setBotMenuOpen(plusMenuKey, plusMenuOpen, false) }
+				ui.Watch(func() bool { return plusSt.openGenSig.Get() != 0 }, func(v, prev bool) {
+					if v == prev {
+						return
+					}
+					setBotMenuOpen(plusMenuKey, plusMenuOpen, v)
 				})
-				ui.OnCleanup(func() { plusMenuOpen.Set(false) })
 			} else {
 				plus.OnClick(func() {
 					a.createBotChat(r.ID, "")
@@ -579,40 +612,23 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 				})
 			}
 
-			more := pressable(iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall))
-			menuButton(more, func(pm *popMenu) {
+			more := pressable(iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall)).Key("bot-sb-more-" + r.ID)
+			moreSt := menuStateByKey(more, moreMenuKey)
+			more.OnClick(func() {
+				moreSt.open = !moreSt.open
+				moreSt.reset()
+			})
+			menuAt(more, moreSt, func(pm *popMenu) {
 				a.buildBotContextMenu(pm, m, r)
 			})
-			moreSt := menuStateOf(more)
-			ui.Watch(func() bool { return moreSt.openGenSig.Get() != 0 }, func(v, _ bool) {
-				moreMenuOpen.Set(v)
+			moreSt.onClose = func() { setBotMenuOpen(moreMenuKey, moreMenuOpen, false) }
+			ui.Watch(func() bool { return moreSt.openGenSig.Get() != 0 }, func(v, prev bool) {
+				if v == prev {
+					return
+				}
+				setBotMenuOpen(moreMenuKey, moreMenuOpen, v)
 			})
-			ui.OnCleanup(func() { moreMenuOpen.Set(false) })
 		})
-		ui.Show(func() bool { return !showActions() }, func() {
-			// 静止折叠态右侧仅呈现真正需要关注的动态信号（待确认 / 工作中 / 未读数）
-			if !*open {
-				if st.questions > 0 {
-					statusGlyph(agent.StatusWaiting, fsSmall)
-				} else if st.active > 0 {
-					statusGlyph(agent.StatusWorking, fsSmall)
-				}
-				if st.unread > 0 {
-					unreadBadge(st.unread).Tooltip(m.DiscUnreadTip(st.unread))
-				}
-			}
-		})
-	})
-	head.OnClick(func() {
-		if hasChildren {
-			*open = !*open
-			if !*open {
-				delete(a.botHotPinned, r.ID)
-			}
-		} else {
-			a.createBotChat(r.ID, "")
-		}
-		a.markDirty()
 	})
 	contextMenu(head, func(pm *popMenu) {
 		a.buildBotContextMenu(pm, m, r)

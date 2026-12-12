@@ -603,6 +603,7 @@ type discBoard struct {
 	termViews   map[string]*termView
 	rightTab    string // ""=会话 | "files"=文件 | "history"=历史 | "skills"=技能
 	focusTermID string
+	botMenuOpen map[string]bool // 跨保留式重建保活侧栏机器人分组头已展开的悬停菜单
 }
 
 type memberForm struct {
@@ -931,7 +932,7 @@ func (a *app) selectDiscussion(key string) {
 	cached := b.details[key]
 	*b = discBoard{list: b.list, d: cached, details: b.details, panel: b.panel, newOpen: b.newOpen, self: b.self, join: b.join, invite: b.invite,
 		discDraft: b.drafts[key], drafts: b.drafts, searchSeq: b.searchSeq,
-		tabStates: b.tabStates, termViews: b.termViews, rightTab: b.rightTab}
+		tabStates: b.tabStates, termViews: b.termViews, rightTab: b.rightTab, botMenuOpen: b.botMenuOpen}
 	b.sel = key
 	a.releaseInactiveDiscTermViews()
 	var rev int64
@@ -4283,6 +4284,11 @@ func (a *app) openNewDiscussion() {
 	if b.newProj == "" && len(a.projects) > 0 {
 		b.newProj = a.projects[0].Name
 	}
+	a.markDirty()
+	if a.win == nil {
+		// 无窗口测试可能在 openNewDiscussion 返回后继续改写弹窗字段，补排一次帧前刷新以便下一帧同步可见。
+		a.update(func() {})
+	}
 }
 
 func (a *app) projectByName(name string) *project {
@@ -4295,6 +4301,12 @@ func (a *app) projectByName(name string) *project {
 }
 
 func (a *app) newDiscussionDialog() {
+	a.reactive(func() {
+		a.newDiscussionDialogBody()
+	})
+}
+
+func (a *app) newDiscussionDialogBody() {
 	m := L()
 	b := &a.disc
 	if !b.newOpen {

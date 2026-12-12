@@ -1162,13 +1162,20 @@ func (a *app) runOnMain(fn func()) {
 	if owner.win != nil {
 		owner.win.Update(func() {
 			fn()
+			owner.markDirty()
 			if owner.settings.win != nil {
-				// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 				owner.settings.win.Invalidate()
 			}
 			if owner.rolesWin.win != nil {
 				owner.rolesWin.win.Invalidate()
 			}
+		})
+		return
+	}
+	if c := owner.sigs.postCtx.Load(); c != nil {
+		c.Post(func() {
+			fn()
+			owner.markDirty()
 		})
 		return
 	}

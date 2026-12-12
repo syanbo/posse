@@ -315,6 +315,7 @@ func TestCloseBoard(t *testing.T) {
 		func() { a.sched.list, a.selected = nil, taskBoardID },
 	} {
 		open()
+		a.markDirty()
 		tt.Frame()
 		if err := tt.Click("关闭 ⌘W"); err != nil {
 			t.Fatal(err)
@@ -328,6 +329,7 @@ func TestCloseBoard(t *testing.T) {
 		t.Fatal("history sessions kept after close")
 	}
 	a.sched.list, a.selected = nil, taskBoardID
+	a.markDirty()
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyW)
 	tt.Frame()
@@ -404,6 +406,7 @@ func TestSidebarCollapsedPersistence(t *testing.T) {
 
 	// 主动定位（非启动恢复）仍应自动展开包含目标工作区的收起项目
 	b.selected, b.revealSel = "w8", true
+	b.markDirty()
 	tt.Frame()
 	if !*b.sectionOpenPtr("p6") {
 		t.Fatal("explicit reveal did not expand collapsed project p6")

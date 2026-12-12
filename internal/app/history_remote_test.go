@@ -108,17 +108,20 @@ func TestHostHistorySync(t *testing.T) {
 	tt := newTester(func() { a.historySidebar() }, 480, 600)
 	label := locales.In("zh-Hans").HistorySync()
 	a.remoteInfo = &rpc.RemoteInfo{Features: []string{"history.index.v1"}}
+	a.markDirty()
 	settle(tt)
 	if _, ok := tt.Find(label); ok {
 		t.Fatal("viewer offered indexing")
 	}
 	takeRequestTestControl(t, a)
 	a.remoteInfo = &rpc.RemoteInfo{}
+	a.markDirty()
 	settle(tt)
 	if _, ok := tt.Find(label); ok {
 		t.Fatal("older target offered indexing")
 	}
 	a.remoteInfo = &rpc.RemoteInfo{Features: []string{"history.index.v1"}}
+	a.markDirty()
 	identity := *a.request().client.Desktop
 	session := history.Session{ID: "target-session", Path: "/target/session"}
 	h := &a.history

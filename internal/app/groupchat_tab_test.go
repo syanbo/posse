@@ -1077,7 +1077,9 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	a.openDiscTab("fp/c_hg")
 
 	tt := newTester(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		})
 	}, 300, 760)
 	settle(tt)
 
@@ -1207,7 +1209,9 @@ func TestDiscLiveWorkerAutoTabAndSwitchBack(t *testing.T) {
 	a.openDiscTab("fp/d_1")
 
 	tt := newTester(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.groupChatPage("fp/d_1") })
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.groupChatPage("fp/d_1") })
+		})
 	}, 960, 720)
 	settle(tt)
 
@@ -1270,6 +1274,7 @@ func TestDiscLiveWorkerAutoTabAndSwitchBack(t *testing.T) {
 		}
 	}
 	a.indexWorkspaces()
+	a.markDirty()
 	settle(tt)
 	if len(st.tabs) != 0 {
 		t.Fatalf("expected exited inactive worker tab to auto-prune, got tabs=%+v", st.tabs)

@@ -1000,6 +1000,12 @@ func (a *app) historyBoard() {
 
 // historySidebar 是历史页的模块侧栏：标题行带按 agent 筛选，下面是搜索框、分组方式和会话列表。
 func (a *app) historySidebar() {
+	a.reactive(func() {
+		a.historySidebarBody()
+	})
+}
+
+func (a *app) historySidebarBody() {
 	h := &a.history
 	m := L()
 	waiting := h.showWaiting(a.markDirty)

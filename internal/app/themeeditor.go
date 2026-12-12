@@ -709,7 +709,7 @@ func (a *app) themeEditorDialog() {
 		}
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
-		panel.Key("theme-editor")
+		panel.Key("theme-editor").Style(style.MaxWidth(style.Percent(100)), style.MaxHeight(style.Percent(100)), style.Shrink(1), style.MinHeight(0))
 		t, p, m := c.Theme(), colors(c.Theme()), L()
 		zh := isChineseLocale()
 		ui.Column().Style(style.Width(themeEditorModalWidth()), style.MaxWidth(style.Percent(100)), style.Shrink(1), style.MinHeight(0), style.Gap(8)).Children(func() {

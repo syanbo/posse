@@ -230,6 +230,7 @@ func (a *app) build() {
 						return sideBg
 					}),
 				).Children(func() {
+					sideScroll := ui.NewScrollState()
 					var lastSideKey [2]any
 					var hasSideKey bool
 					ui.DynamicOn(func() [2]any {
@@ -246,7 +247,7 @@ func (a *app) build() {
 					}, func(k [2]any) {
 						a.sigs.inBuild++
 						defer func() { a.sigs.inBuild-- }()
-						a.sidebarWithOpacity(k[1].(float32))
+						a.sidebarWithOpacity(k[1].(float32), sideScroll)
 					})
 				})
 				ui.Show(func() bool {
@@ -1168,10 +1169,10 @@ func titleHeight() float32 { c := ui.Current(); return max(c.TitleBar().Get().He
 // --- 侧栏
 
 func (a *app) sidebar() {
-	a.sidebarWithOpacity(1)
+	a.sidebarWithOpacity(1, nil)
 }
 
-func (a *app) sidebarWithOpacity(opacity float32) {
+func (a *app) sidebarWithOpacity(opacity float32, scroll *ui.ScrollState) {
 	c := ui.Current()
 	t := c.Theme()
 	// 顶栏只负责铺底色、画底线和拖窗口；应用名和侧栏开关由顶部浮层统一连续定位。
@@ -1197,6 +1198,9 @@ func (a *app) sidebarWithOpacity(opacity float32) {
 		}
 		a.sidebarGroupSwitch()
 		nav := ui.ScrollView().Style(style.Grow(1)).Focusable().Label(L().SidebarWorkspaces())
+		if scroll != nil {
+			nav.TrackScroll(scroll)
+		}
 		a.projectDrop(nav)
 		nav.Children(func() {
 			ui.Column().Style(style.Padding(0, navEnd, 12, trafficLightX-navPad), style.Gap(2)).Children(func() {
@@ -1313,6 +1317,18 @@ func (a *app) setGroupChatsOpen(open bool) {
 
 func (a *app) keepCollapsedOnReveal() bool {
 	return a.revealKeepWS != "" && a.revealKeepWS == a.selected
+}
+
+// revealRow 把侧栏选中行滚进可见区，并在该行真正完成首帧排版后再清空 revealSel：
+// 若同帧布局前侧栏因其他脏信号重建，旧行被销毁而不会误吞 revealSel，新行会继续排队滚动。
+func (a *app) revealRow(el ui.Element) {
+	el.ScrollIntoView(ui.ScrollIntoViewOptions{})
+	sz := el.Size()
+	ui.Watch(sz.Get, func(cur, _ ui.Size) {
+		if cur.Height > 0 {
+			a.revealSel, a.revealKeepWS = false, ""
+		}
+	})
 }
 
 // projectItem 是侧栏里的一个项目。只有主工作区时项目行就是它，agent 会话缩进在下面；
@@ -1468,8 +1484,7 @@ func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) 
 		a.markDirty()
 	})
 	if reveal && a.revealSel && a.keepCollapsedOnReveal() && !*open {
-		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
-		a.revealSel, a.revealKeepWS = false, ""
+		a.revealRow(row)
 	}
 	if a.isChat(ws[0].ID) {
 		w0 := ws[0]
@@ -1666,8 +1681,7 @@ func (a *app) sidebarItem(w workspace, label string, nested, collapsed bool, ext
 		a.markDirty()
 	})
 	if a.revealSel && selected {
-		item.ScrollIntoView(ui.ScrollIntoViewOptions{})
-		a.revealSel, a.revealKeepWS = false, ""
+		a.revealRow(item)
 	}
 	if a.isChat(w.ID) {
 		wc := w
@@ -1923,8 +1937,7 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 		})
 	}
 	if a.revealSel && selected {
-		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
-		a.revealSel, a.revealKeepWS = false, ""
+		a.revealRow(row)
 	}
 	contextMenu(row, func(m *popMenu) {
 		l := L()
@@ -4244,10 +4257,18 @@ func quietIconButton(icon *ui.SVG, label string, box, glyph float32) ui.Element 
 // --- 对话框
 
 func (a *app) confirmDialog() {
+	c := ui.Current()
 	openSig := ui.NewSignal(a.confirming)
+	seenSeq := a.confirmSeq
 	ui.Watch(a.sigs.track, func(_, _ uint64) {
 		if openSig.Peek() != a.confirming {
 			openSig.Set(a.confirming)
+		}
+		if a.confirming && a.confirmSeq != seenSeq {
+			seenSeq = a.confirmSeq
+			// confirmChoice / confirmCancelChoice 在 confirm() 标脏之后才补写 confirmAlt* 与 confirmFocusCancel，
+			// 同步刷新会漏掉后补字段，借帧前 Post 重绘一次使三按钮与默认焦点立即一致。
+			c.Post(a.markDirty)
 		}
 	})
 	// 点遮罩不关，免得误点丢掉要确认的事；取消按钮和 Esc 会先把 a.confirming 置 false。
@@ -4273,9 +4294,13 @@ func (a *app) confirmDialog() {
 				}
 				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
 					// 键盘：打开时选中取消（关闭、删除这类确认误按回车也不出事），←→ 和 Tab 换按钮，回车、空格按下选中的
+					focusOK := a.confirmDo == nil || (a.confirmAltDo != nil && !a.confirmFocusCancel)
 					var cancel ui.Element
 					if a.confirmDo != nil {
-						cancel = confirmButton(pressable(textButton(L().CommonCancel()))).AutoFocus()
+						cancel = confirmButton(pressable(textButton(L().CommonCancel())))
+						if !focusOK {
+							cancel.AutoFocus()
+						}
 						cancel.OnClick(func() {
 							a.confirming = false
 							a.cancelConfirmation()
@@ -4296,7 +4321,7 @@ func (a *app) confirmDialog() {
 						})
 					}
 					ok := confirmButton(pressable(accentButton(a.confirmVerb)))
-					if a.confirmDo == nil || (a.confirmAltDo != nil && !a.confirmFocusCancel) {
+					if focusOK {
 						ok.AutoFocus()
 					}
 					ok.OnClick(func() {

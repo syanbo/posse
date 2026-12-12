@@ -487,7 +487,7 @@ func toggleChipPad(label, tip string, on bool, pad float32) ui.Element {
 func (a *app) docEditorBindings() []editor.Binding {
 	base := a.editorBindings()
 	var out []editor.Binding
-	for _, id := range []string{"filesPanel"} {
+	for _, id := range []string{"filesPanel", "commit"} {
 		for _, kc := range a.keysFor(id) {
 			if kc.thenKey != 0 {
 				continue
@@ -799,7 +799,7 @@ func (a *app) documentTab(d *fileDoc, detail, tip string, active bool, onClose f
 }
 
 // docTab 是第 i 格标签栏里的一个文件，样子和终端标签一样；active 是这格选中的，focused 表示这格是焦点格。
-func (a *app) docTab(w *workspace, v *filesView, d *fileDoc, detail string, i int, active, focused bool) {
+func (a *app) docTab(w *workspace, v *filesView, d *fileDoc, detail string, i int, active, focused bool) ui.Element {
 	tip := shortPath(d.path)
 	if d.web != nil {
 		tip = d.web.url
@@ -840,6 +840,7 @@ func (a *app) docTab(w *workspace, v *filesView, d *fileDoc, detail string, i in
 			a.markDirty()
 		}
 	})
+	return row
 }
 
 // docTabMenu 是文件标签的右键菜单（照 Orca）：关闭这个、其他的、右边的、全部文件，复制路径和在访达中显示。

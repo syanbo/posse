@@ -111,11 +111,14 @@ func TestThemePickerLivePreviewIsolationAndRollback(t *testing.T) {
 	tt := newTester(func() {
 		c := ui.Current()
 		c.SetTheme(posseTheme(true))
-		a.themePickerDialog(themePickerHostSettings)
+		a.reactive(func() {
+			a.themePickerDialog(themePickerHostSettings)
+		})
 	}, 720, 560)
 	tt.Frame()
 
 	a.themePick.query = "tokyo"
+	a.markDirty()
 	tt.Frame()
 	if a.state.ThemeDark != "" || a.state.ThemeLight != "" {
 		t.Fatalf("live preview must not mutate owner.state, got light=%q dark=%q", a.state.ThemeLight, a.state.ThemeDark)
@@ -138,6 +141,7 @@ func TestThemePickerLivePreviewIsolationAndRollback(t *testing.T) {
 
 	// 再次预览 claude 后关闭设置窗口：必须自动取消并恢复原主题
 	a.themePick.query = "claude"
+	a.markDirty()
 	tt.Frame()
 	if posseTheme(true).Background != s.Hex("#1A1917") {
 		t.Fatalf("expected claude preview bg #1A1917, got %+v", posseTheme(true).Background)
@@ -160,7 +164,9 @@ func TestThemePickerLivePreviewIsolationAndRollback(t *testing.T) {
 	ttMain := newTester(func() {
 		c := ui.Current()
 		c.SetTheme(posseTheme(true))
-		a.themePickerDialog(themePickerHostMain)
+		a.reactive(func() {
+			a.themePickerDialog(themePickerHostMain)
+		})
 	}, 720, 560)
 	ttMain.Frame()
 	ttMain.Key(0, ui.KeyEnter)

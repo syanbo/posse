@@ -144,9 +144,18 @@ func TestPhase3SettingsUIAndPaneLayout(t *testing.T) {
 		t.Fatalf("expected themeSyncClaude=true")
 	}
 	waitClaudeTheme(t, claudeSettings, agent.ClaudeThemeLightANSI)
-	tt.Frame()
-	if !tt.HasText("Claude Code 已同步为 light-ansi") {
-		t.Fatalf("expected synced status banner in settings appearance page")
+	// syncClaudeThemeAsync 写完 settings.json 后还会写同步状态文件再通过 runOnMain 投递到 UI，
+	// 轮询驱动几帧等待异步回调落盘到视图状态。
+	bannerDeadline := time.Now().Add(3 * time.Second)
+	for {
+		tt.Frame()
+		if tt.HasText("Claude Code 已同步为 light-ansi") {
+			break
+		}
+		if time.Now().After(bannerDeadline) {
+			t.Fatalf("expected synced status banner in settings appearance page")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// 打开快捷主题实时预览面板并切换预览到 AlwaysDark，期间不得改写 Claude Code 配置！

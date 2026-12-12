@@ -2142,17 +2142,18 @@ func (a *app) paintDotClock(m locales.Messages) {
 			Style(mygostyle.Width(w), mygostyle.Height(h), mygostyle.NoShrink(true)).
 			Label(labelSig).
 			Draw(func(p *ui.Painter, r ui.Rect) {
+				drawStill := p.Preferences().ReduceMotion
 				frameNow := p.Now()
 				if s.nowFn != nil {
 					frameNow = s.nowFn()
 				}
 				timeText := m.AppTimeSeconds(frameNow)
-				s.syncDotClockCache(timeText, frameNow, still)
+				s.syncDotClockCache(timeText, frameNow, drawStill)
 				cCols, cRows, lit := s.dotCacheCols, s.dotCacheRows, s.dotCacheLit
 				if cCols == 0 || cRows == 0 {
 					return
 				}
-				prog, animating := dotClockMorphProgress(s.dotMorphStart, frameNow, still)
+				prog, animating := dotClockMorphProgress(s.dotMorphStart, frameNow, drawStill)
 				if animating {
 					rem := dotClockMorphDuration - max(frameNow.Sub(s.dotMorphStart), 0)
 					if rem <= dotClockMorphFrame {

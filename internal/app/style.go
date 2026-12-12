@@ -1213,6 +1213,12 @@ func fadeEdges(list ui.Element, s *ui.ScrollState, bg style.Color) ui.Element {
 		h   = 24
 		eps = 0.5
 	)
+	if s != nil {
+		// 滚动位置在帧末写回 ScrollState；监听其变化触发重绘，保证渐隐边随滚动实时刷新。
+		ui.Watch(func() [2]float32 { return [2]float32{s.Y(), s.MaxY()} }, func(_, _ [2]float32) {
+			list.Repaint()
+		})
+	}
 	return list.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if s == nil || s.MaxY() <= eps || r.W <= 0 || r.H <= 0 {
 			return
@@ -1234,6 +1240,11 @@ func fadeHorizontalEdges(scroll ui.Element, s *ui.ScrollState, bg style.Color) u
 		maxFade = 24
 		eps     = 0.5
 	)
+	if s != nil {
+		ui.Watch(func() [2]float32 { return [2]float32{s.X(), s.MaxX()} }, func(_, _ [2]float32) {
+			scroll.Repaint()
+		})
+	}
 	return scroll.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if s == nil || s.MaxX() <= eps || r.W <= 0 || r.H <= 0 {
 			return

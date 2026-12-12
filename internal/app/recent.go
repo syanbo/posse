@@ -365,10 +365,7 @@ func (a *app) recentList(w *workspace) {
 	r := &a.recent
 	ui.Row().Style(style.Padding(8, 8, 4, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-			sig := ptrSignal(&r.query, func() {
-				a.searchRecent(w, 180*time.Millisecond)
-				a.markDirty()
-			})
+			sig := ui.NewSignal(r.query)
 			ui.Watch(func() string {
 				a.sigs.track()
 				return r.query
@@ -379,6 +376,10 @@ func (a *app) recentList(w *workspace) {
 			})
 			in := fieldBox(sig, &r.query, m.HistorySearchLabel(), 0, 0, true, nil, func() {
 				a.searchRecent(w, 0)
+				a.markDirty()
+			})
+			in.OnChange(func() {
+				a.searchRecent(w, 180*time.Millisecond)
 				a.markDirty()
 			})
 			in.Element.Label(m.HistorySearchLabel())

@@ -415,6 +415,19 @@ func (d *targetDirectory) createFolder(m locales.Messages) {
 }
 
 func (a *app) targetDirectoryDialog() {
+	if a.sigs.inBuild > 0 {
+		a.targetDirectoryDialogBody()
+		return
+	}
+	ui.Dynamic(func() {
+		a.sigs.track()
+		a.sigs.inBuild++
+		defer func() { a.sigs.inBuild-- }()
+		a.targetDirectoryDialogBody()
+	})
+}
+
+func (a *app) targetDirectoryDialogBody() {
 	c := ui.Current()
 	d := a.targetDir
 	if d == nil {

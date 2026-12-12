@@ -382,7 +382,10 @@ func TestSplitEditorAndMarkdownFind(t *testing.T) {
 	fv.cur = goDoc
 
 	tt := newTester(a.build, 1200, 760)
-	until(t, tt, "both loaded", func() bool { return goDoc.kind == docText && mdDoc.kind == docText && mdDoc.mdPreview() })
+	until(t, tt, "both loaded", func() bool {
+		return goDoc.kind == docText && mdDoc.kind == docText && mdDoc.mdPreview() &&
+			fv.repos.scanned && !fv.repos.scanning && (fv.git == nil || !fv.git.poll.busy)
+	})
 	// 点进已加载完成的左格代码编辑器，按 ⌘F 并输入搜索词，正向验证编辑器查找栏打开且有命中
 	tt.ClickAt(ui.Point{X: 300, Y: 360})
 	tt.Frame()

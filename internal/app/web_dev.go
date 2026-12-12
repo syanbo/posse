@@ -726,7 +726,10 @@ func (a *app) deliverWebPasteToView(tv *termView, clean string, imgPNG []byte, w
 
 // flushPendingWebPaste 在非分栏切回目标终端并完成接入握手后，统一经 termView.Paste/pasteImage 投递待粘贴内容。
 func (a *app) flushPendingWebPaste() {
-	c := ui.Current()
+	var c *ui.Context
+	if ui.InWindow() {
+		c = ui.Current()
+	}
 	p := a.pendingWebPaste
 	if p == nil {
 		return

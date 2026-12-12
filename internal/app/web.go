@@ -999,6 +999,7 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 					})
 				}
 			})
+			in.Element.OnFocus(func(on bool) { wd.editing = on })
 			canFocus := !a.splitShown() || a.docFocusPane
 			if canFocus && d.focus && wd.url == "" && !wd.loading {
 				d.focus = false
@@ -1008,8 +1009,6 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 				wd.addrFocus = false
 				in.Focus()
 			}
-			in.Element.OnFocus(func(on bool) { wd.editing = on })
-			wd.editing = in.Focused()
 			if isStartPage {
 				in.OnChange(func() { a.markDirty() })
 				a.handleWebHomeKeys(w, d, in, homeFlat, &homeActiveIdx)

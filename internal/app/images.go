@@ -39,6 +39,7 @@ type imagesView struct {
 	tab        int             // 顶部的分段：0 是 agent 生成的，1 是粘贴的
 	tabSet     bool            // 用户点过分段；没点过时按有没有图片自动选
 	menuActive bool            // 菜单在独立浮层中，按下菜单不能被当作面板外点击
+	menuOpen   int             // 当前处于打开态的右键菜单计数
 
 	hover   string // 悬停的图片的 key
 	big     *ui.Bitmap
@@ -389,7 +390,6 @@ func (a *app) openImage(it imageItem) {
 // imageMenu 是卡片的右键菜单。图片指定用系统的"预览"打开：默认应用可能被改成别的编辑器。
 func (a *app) imageMenu(card ui.Element, it imageItem) {
 	st := menuStateOf(card)
-	wasOpen := st.open
 	contextMenu(card, func(m *popMenu) {
 		if !it.Video && m.Item(L().ImagesCopyImage()).Icon(iconCopy).Chosen() {
 			a.copyImage(L(), it)
@@ -414,14 +414,32 @@ func (a *app) imageMenu(card ui.Element, it imageItem) {
 			a.openInPreview(it)
 		}
 	})
-	a.images.menuActive = a.images.menuActive || wasOpen || st.open
+	active := false
+	setActive := func(v bool) {
+		if v == active {
+			return
+		}
+		active = v
+		if v {
+			a.images.menuOpen++
+		} else if a.images.menuOpen > 0 {
+			a.images.menuOpen--
+		}
+		a.images.menuActive = a.images.menuOpen > 0
+	}
+	setActive(st.open)
+	ui.Watch(st.openGenSig.Get, func(gen, _ uint64) {
+		setActive(gen != 0)
+	})
+	ui.OnCleanup(func() {
+		setActive(false)
+	})
 }
 
 // imagesPanel 是右侧的图片面板：顶部分段切换 agent 生成的和粘贴的（标上 #N）；悬停在左边放大，点击在文件标签里预览，右键在访达中显示或用系统预览打开。
 func (a *app) imagesPanel(cur *terminalInfo) ui.Element {
 	a.pollImages(cur)
 	v := &a.images
-	v.menuActive = false
 	a.imagesDrawn = true
 	return a.rightPanel(L().ImagesTitle(), func() {
 		if media.Supported(cur.Agent) && !v.poll.at.IsZero() && (len(v.made) > 0 || len(v.pasted) > 0) {

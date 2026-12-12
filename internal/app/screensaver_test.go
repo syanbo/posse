@@ -46,6 +46,8 @@ func newTestScreenSaverApp(t *testing.T, now *time.Time) *app {
 		loaded:       true,
 		daemon:       daemonStatus{Awake: &awakeStatus{Mode: "display", Active: true}},
 	}
+	// 等待异步 ui.json 落盘协程结束再让 t.TempDir() 清理，防止与目录删除竞态。
+	t.Cleanup(flushUIStateSaves)
 	a.screenSaver.nowFn = func() time.Time { return *now }
 	a.screenSaver.isDarwinFn = func() bool { return true }
 	a.screenSaver.hasModalFn = func() bool { return false }
@@ -875,7 +877,7 @@ func TestDotClockSecondMorph(t *testing.T) {
 
 	// 秒数从 35 切到 36：在 t=0 应启动过渡，中段（140ms）与前后稳态均存在像素差异
 	now = now.Add(time.Second)
-	tt.Frame()
+	tt.Advance(time.Second)
 	if !a.screenSaver.dotMorphStart.Equal(now) {
 		t.Fatalf("dotMorphStart = %v, want %v", a.screenSaver.dotMorphStart, now)
 	}
@@ -884,7 +886,7 @@ func TestDotClockSecondMorph(t *testing.T) {
 	}
 
 	now = now.Add(dotClockMorphDuration / 2)
-	tt.Frame()
+	tt.Advance(dotClockMorphDuration / 2)
 	imgMid := tt.Image()
 	prog, anim := dotClockMorphProgress(a.screenSaver.dotMorphStart, now, false)
 	if !anim || prog <= 0.4 || prog >= 0.6 {
@@ -892,7 +894,7 @@ func TestDotClockSecondMorph(t *testing.T) {
 	}
 
 	now = now.Add(dotClockMorphDuration)
-	tt.Frame()
+	tt.Advance(dotClockMorphDuration)
 	imgAfter := tt.Image()
 	if progEnd, animEnd := dotClockMorphProgress(a.screenSaver.dotMorphStart, now, false); animEnd || progEnd != 1 {
 		t.Fatalf("finished morph progress = (%v, %v), want (1, false)", progEnd, animEnd)
@@ -905,7 +907,7 @@ func TestDotClockSecondMorph(t *testing.T) {
 	// 开启系统减少动态效果后直接跳切，不启动过渡动画
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	now = now.Add(time.Second)
-	tt.Frame()
+	tt.Advance(time.Second)
 	if !a.screenSaver.dotMorphStart.IsZero() {
 		t.Fatalf("ReduceMotion must skip dot clock morph animation")
 	}

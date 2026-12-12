@@ -204,6 +204,7 @@ func (a *app) openPreviewFile(path string, line int, span [2]int) {
 	}
 	a.selected = previewBoardID
 	a.revealSel = true
+	a.markDirty()
 }
 
 func (a *app) stepPreviewTab(delta int) {
@@ -217,6 +218,7 @@ func (a *app) stepPreviewTab(delta int) {
 	next := (i + delta + len(a.preview.docs)) % len(a.preview.docs)
 	a.preview.cur = a.preview.docs[next]
 	a.preview.cur.focus = true
+	a.markDirty()
 }
 
 func (a *app) closePreviewBoard() {

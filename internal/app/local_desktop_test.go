@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"posse/internal/files"
 	"posse/internal/gitx"
@@ -453,7 +454,13 @@ func TestLocalDesktopFetch(t *testing.T) {
 				return fetchResultFixture(params, status), nil
 			}
 			f.mu.Unlock()
-			tt := newTester(func() { a.runPending(); a.fetchButton(&a.workspaces[0], v) }, 180, 80)
+			tt := newTester(func() {
+				a.bindWindowCtx(ui.Current())
+				a.reactive(func() {
+					a.runPending()
+					a.fetchButton(&a.workspaces[0], v)
+				})
+			}, 180, 80)
 			tt.Frame()
 			clickFetch(t, tt)
 			if mode == "late" {

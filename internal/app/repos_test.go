@@ -235,7 +235,10 @@ func TestMultiRepoCommit(t *testing.T) {
 	gA, gExt := v.repoAt(repoA), v.repoAt(repoExt)
 	tt.Frame()
 	// 只列有改动的仓库：nested 没改动，不出标题
-	for _, want := range []string{"改动 2", "main.go", "lib.go", "feat", "提交 2 个文件到 2 个仓库"} {
+	if _, ok := tt.Find("改动 2"); !ok {
+		t.Fatalf("changes view lacks %q: %v", "改动 2", tt.Texts())
+	}
+	for _, want := range []string{"main.go", "lib.go", "feat", "提交 2 个文件到 2 个仓库"} {
 		if !tt.HasText(want) {
 			t.Fatalf("changes view lacks %q: %v", want, tt.Texts())
 		}
@@ -271,6 +274,7 @@ func TestMultiRepoCommit(t *testing.T) {
 		}
 	}
 	v.ch.message = "both"
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("提交 2 个文件到 2 个仓库"); err != nil {
 		t.Fatal(err)
@@ -340,6 +344,7 @@ func TestMultiRepoPicker(t *testing.T) {
 	until(t, tt, "branch label", func() bool { return tt.HasText("a · main") })
 	// 当前仓库还没读出状态（或读失败）：只在顶上写，别的仓库的改动照常列
 	v.git.status, v.git.err = nil, "boom-repo"
+	a.markDirty()
 	tt.Frame()
 	// lib.go 也开在标签上，看提交框：只剩 ext 的一个文件
 	if !tt.HasText("boom-repo") || !tt.HasText("提交 1 个文件") {

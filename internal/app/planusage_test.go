@@ -271,13 +271,14 @@ func TestPlanButtonHiddenWhenNoAgentsInstalled(t *testing.T) {
 	a := previewApp(t)
 	a.daemon.Agents = []string{}
 	a.daemon.Usage = &planStatus{CodexError: "codex: not logged in; run codex login"}
-	tt := newTester(func() { a.planButton(a.daemon.Usage) }, 600, 80)
+	tt := newTester(func() { a.reactive(func() { a.planButton(a.daemon.Usage) }) }, 600, 80)
 	tt.Frame()
 	if len(tt.Texts()) != 0 {
 		t.Fatalf("planButton should hide when no agent CLIs are installed, got %v", tt.Texts())
 	}
 	// 安装了其他 agent 但未安装 codex 时，也不应合成 Codex 报错占位，正常回落到暂无用量
 	a.daemon.Agents = []string{"claude"}
+	a.markDirty()
 	tt.Frame()
 	if tt.HasText("本期") {
 		t.Fatalf("planButton synthesized codex chip when codex is not installed: %v", tt.Texts())
@@ -288,12 +289,13 @@ func TestAwakeButtonHiddenOnLinuxRemote(t *testing.T) {
 	a := previewApp(t)
 	a.daemon.Awake = &awakeStatus{Mode: "auto", Active: false}
 	a.c = &client.Client{Platform: "linux", Remote: true}
-	tt := newTester(func() { a.awakeButton() }, 240, 60)
+	tt := newTester(func() { a.reactive(a.awakeButton) }, 240, 60)
 	tt.Frame()
 	if len(tt.Texts()) != 0 {
 		t.Fatalf("awakeButton should hide on linux remote, got %v", tt.Texts())
 	}
 	a.c.Platform = "darwin"
+	a.markDirty()
 	tt.Frame()
 	if len(tt.Texts()) == 0 {
 		t.Fatal("awakeButton should render on darwin")

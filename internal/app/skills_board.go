@@ -74,7 +74,7 @@ func (a *app) skillsSidebar() {
 			query, placeholder = &s.mcpQuery, m.SkillsSearchMCP()
 		}
 		ui.Column().Style(style.Padding(0, iconBarPad(), 8, trafficLightX), style.NoShrink(true)).Children(func() {
-			sig := ptrSignal(query, a.markDirty)
+			sig := ui.NewSignal(*query)
 			ui.Watch(func() string {
 				a.sigs.track()
 				return *query
@@ -84,6 +84,7 @@ func (a *app) skillsSidebar() {
 				}
 			})
 			in := fieldBox(sig, query, placeholder, 0, 0, true, nil, a.markDirty)
+			in.OnChange(a.markDirty)
 			in.Label(m.SkillsSearchLabel())
 			in.OnShortcut(0, ui.KeyEscape, func() {
 				if *query != "" {

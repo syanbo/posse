@@ -751,32 +751,40 @@ func (r mdView) table(b mdBlock) {
 		sumMax += size.max[i]
 	}
 	scroll := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX))
-	avail := scroll.LayoutBounds().W
-	tracks := make([]mygostyle.Track, cols)
-	wide := false
-	switch {
-	case avail > 0 && sumMax <= avail:
-		for i := range tracks {
-			tracks[i] = mygostyle.FitContent()
+	scrollSize := scroll.Size()
+	scroll.Style(mygostyle.PaddingBottom(func() float32 {
+		avail := scrollSize.Get().Width
+		if avail > 0 && sumMin > avail {
+			return 12 // 滚动条画在表格下面，不压着最后一行
 		}
-	case avail > 0 && sumMin <= avail:
-		for i := range tracks {
-			w := size.min[i] + (avail-sumMin)*(size.max[i]-size.min[i])/(sumMax-sumMin)
-			tracks[i] = mygostyle.Fixed(w)
-		}
-	default:
-		// 第一帧还不知道容器宽，也先按这样排：放得下的表格和按内容排一样，宽的不会先按最宽闪一下
-		wide = avail > 0
-		for i := range tracks {
-			tracks[i] = mygostyle.Fixed(max(size.min[i], min(size.max[i], 360)))
-		}
-	}
-	if wide {
-		scroll.Style(mygostyle.Padding(0, 0, 12, 0)) // 滚动条画在表格下面，不压着最后一行
-	}
+		return 0
+	}))
 	scroll.Children(func() {
-		ui.Box().Style(mygostyle.Columns(mygostyle.Tracks(tracks...)), mygostyle.BorderWidth(hairline), mygostyle.BorderColor(colors(c.Theme()).line)).
-			Children(func() { r.cells(b, cols) })
+		ui.Box().Style(
+			mygostyle.Columns(func() mygostyle.TrackList {
+				avail := scrollSize.Get().Width
+				tracks := make([]mygostyle.Track, cols)
+				switch {
+				case avail > 0 && sumMax <= avail:
+					for i := range tracks {
+						tracks[i] = mygostyle.FitContent()
+					}
+				case avail > 0 && sumMin <= avail:
+					for i := range tracks {
+						w := size.min[i] + (avail-sumMin)*(size.max[i]-size.min[i])/(sumMax-sumMin)
+						tracks[i] = mygostyle.Fixed(w)
+					}
+				default:
+					// 第一帧还不知道容器宽，也先按这样排：放得下的表格和按内容排一样，宽的不会先按最宽闪一下
+					for i := range tracks {
+						tracks[i] = mygostyle.Fixed(max(size.min[i], min(size.max[i], 360)))
+					}
+				}
+				return mygostyle.Tracks(tracks...)
+			}),
+			mygostyle.BorderWidth(hairline),
+			mygostyle.BorderColor(colors(c.Theme()).line),
+		).Children(func() { r.cells(b, cols) })
 	})
 }
 

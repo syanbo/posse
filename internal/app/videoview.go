@@ -84,7 +84,7 @@ type videoPlayer struct {
 	speed       float32
 	scrubCount  int
 	seekPending int
-	lastFrame   uint64
+	mounted     int
 	shownSec    int
 	stepFrame   uint64
 	stepNow     time.Time
@@ -325,7 +325,7 @@ func (a *app) pauseHiddenVideos() {
 			return
 		}
 		seen[d.video] = true
-		if d.video.wantPlay && d.video.lastFrame != a.frameSeq {
+		if d.video.wantPlay && d.video.mounted == 0 {
 			d.video.pause()
 		}
 	}
@@ -390,7 +390,15 @@ func (a *app) videoDocView(d *fileDoc) {
 	if vp == nil || d.img == nil {
 		return
 	}
-	vp.lastFrame = a.frameSeq
+	vp.mounted++
+	ui.OnCleanup(func() {
+		if vp.mounted > 0 {
+			vp.mounted--
+		}
+		if vp.mounted == 0 && vp.wantPlay {
+			vp.pause()
+		}
+	})
 	t := c.Theme()
 	v := &d.iv
 	vv := &d.vv

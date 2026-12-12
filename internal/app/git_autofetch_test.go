@@ -52,13 +52,19 @@ func autoFetchFixture(t *testing.T, remote, controlled bool, handler func(contex
 	}
 	f.mu.Unlock()
 	a.selected = settingsBoardID
+	var ctx *ui.Context
 	tt := newTester(func() {
-		a.runPending()
-		if w := a.workspace(a.selected); w != nil && a.displayed() == a {
-			a.branchButton(w)
-		}
+		ctx = ui.Current()
+		a.bindWindowCtx(ctx)
+		a.reactive(func() {
+			a.runPending()
+			if w := a.workspace(a.selected); w != nil && a.displayed() == a {
+				a.branchButton(w)
+			}
+		})
 	}, 600, 100)
 	a.selected = "w"
+	ctx.Post(a.markDirty)
 	t.Cleanup(func() {
 		pumpSaves(t, []*app{a}, func() bool {
 			for _, view := range a.files {
@@ -84,6 +90,9 @@ func expireAutoFetch(a *app) {
 	for key := range a.fetchRetry {
 		a.fetchRetry[key] = time.Time{}
 	}
+	if c := a.sigs.postCtx.Load(); c != nil {
+		c.Post(a.markDirty)
+	}
 }
 
 func TestAutoFetchTargetControlAndVisibility(t *testing.T) {
@@ -103,12 +112,14 @@ func TestAutoFetchTargetControlAndVisibility(t *testing.T) {
 				}
 				for _, page := range []string{settingsBoardID, discTabKey("fp/d_1"), "another-workspace"} {
 					a.selected = page
+					a.markDirty()
 					tt.Frame()
 				}
 				if len(a.fetchAt) != 0 || len(a.targetFetches) != 0 {
 					t.Fatal("hidden workspace initiated Fetch")
 				}
 				a.selected = "w"
+				a.markDirty()
 				tt.Frame()
 				if !controlled {
 					if calls.Load() != 0 || len(a.targetFetches) != 0 || len(a.fetchAt) != 0 {
@@ -132,6 +143,7 @@ func TestAutoFetchTargetControlAndVisibility(t *testing.T) {
 				at := a.fetchAt["p"]
 				for range 3 {
 					a.fetchRetry = nil
+					a.markDirty()
 					tt.Frame()
 				}
 				if calls.Load() != 1 || a.fetchAt["p"] != at {
@@ -181,18 +193,26 @@ func TestAutoFetchTargetDefersPreparation(t *testing.T) {
 				}
 			}
 			// 只驱动自动 Fetch，避免正常仓库轮询替测试解除身份阻塞。
-			tt := newTester(func() { a.runPending(); a.autoFetch(&a.workspaces[0], v.git.repo, &trackInfo{}) }, 100, 100)
+			tt := newTester(func() {
+				a.bindWindowCtx(ui.Current())
+				a.reactive(func() {
+					a.runPending()
+					a.autoFetch(&a.workspaces[0], v.git.repo, &trackInfo{})
+				})
+			}, 100, 100)
 			tt.Frame()
 			retry := a.fetchRetry["p"]
 			if retry.IsZero() || len(a.fetchAt) != 0 || calls.Load() != 0 || a.err != "" {
 				t.Fatal("blocked preparation recorded an attempt or reported failure")
 			}
 			v.git.identity, v.git.busy, a.targetFetches = id, "", nil
+			a.markDirty()
 			tt.Frame()
 			if a.fetchRetry["p"] != retry || calls.Load() != 0 || len(a.fetchAt) != 0 {
 				t.Fatal("preparation retried every frame")
 			}
 			a.fetchRetry = nil
+			a.markDirty()
 			until(t, tt, "preparation recovered", func() bool { return len(a.targetFetches) == 1 && a.targetFetches[0].done })
 			if calls.Load() != 1 || discoveries.Load() != 0 || len(a.toasts) != 0 || a.err != "" {
 				t.Fatal("automatic retry rediscovered, duplicated or notified")
@@ -360,6 +380,7 @@ func TestAutoFetchTargetFailureIsQuiet(t *testing.T) {
 			})
 			until(t, tt, "known automatic failure", func() bool { return len(a.targetFetches) == 1 && a.targetFetches[0].done })
 			a.fetchRetry = nil
+			a.markDirty()
 			tt.Frame()
 			if calls.Load() != 1 || a.err != "" || len(a.toasts) != 0 || v.git.busy != "" || a.confirmDo != nil {
 				t.Fatal("known failure retried early, notified or retained repository")
@@ -399,6 +420,7 @@ func TestAutoFetchTargetCancelAndWriteGuards(t *testing.T) {
 		t.Fatal("cancellation acknowledgement released operation")
 	}
 	a.fetchRetry = nil
+	a.markDirty()
 	tt.Frame()
 	until(t, tt, "cancel completed", func() bool { return s.done })
 	if s.result == nil || s.result.Status != rpc.GitFetchCanceled || v.git.busy != "" || calls.Load() != 1 {

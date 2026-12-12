@@ -1641,12 +1641,30 @@ func (a *app) cellView(w *workspace, i int) {
 	owner := a.windowOwner()
 	comfortable := normalizePaneDensity(owner.state.PaneDensity) == paneDensityComfortable
 	ui.Column().Key("cell-"+col.id).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
-		a.reactive(func() {
+		stripHoldSig := ui.NewSignal(uint64(0))
+		stripHold := &dragHoldState{bump: func() {
+			stripHoldSig.Update(func(n uint64) uint64 { return n + 1 })
+		}}
+		var lastStripRev uint64
+		var hasStripRev bool
+		ui.DynamicOn(func() uint64 {
+			rev := a.sigs.track()
+			stripHoldSig.Get()
+			// 标签按下或拖放排序期间暂缓重建标签栏，避免编辑器失焦或后台刷脏销毁拖拽源导致拖拽中断。
+			if hasStripRev && stripHold.active() {
+				return lastStripRev
+			}
+			lastStripRev = rev
+			hasStripRev = true
+			return rev
+		}, func(uint64) {
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
 			curW := a.workspace(wsID)
 			if curW == nil || i >= len(a.cols) {
 				return
 			}
-			a.columnStrip(curW, i)
+			a.columnStripWithHold(curW, i, stripHold)
 			curCol := a.cols[i]
 			// 目录不在了：提示条在第一格的标签栏下面；空工作区页自己有这些按钮
 			if curW.Missing && i == 0 && (a.splitShown() || curCol.active == filesTabID || isDocKey(curCol.active) || a.panes[0] != nil || a.parkedPreviewCol(curW) == 0) {
@@ -1826,6 +1844,10 @@ func (a *app) columnBody(w *workspace, i int) {
 // 放满了停在右边。滚动区比标签栏高出一截、被标签栏裁掉：mygo 的滚动条压在标签下半截上，照浏览器的标签栏不显示，
 // 触控板和滚轮照常能滚。
 func (a *app) columnStrip(w *workspace, i int) {
+	a.columnStripWithHold(w, i, nil)
+}
+
+func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState) {
 	c := ui.Current()
 	p := colors(c.Theme())
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
@@ -1881,7 +1903,8 @@ func (a *app) columnStrip(w *workspace, i int) {
 				for _, key := range slices.Clone(col.tabs) {
 					active := !previewing && key == col.active
 					if d := docs[key]; d != nil {
-						a.docTab(w, a.filesFor(w), d, docDetail(L(), d, names), i, active, focused)
+						row := a.docTab(w, a.filesFor(w), d, docDetail(L(), d, names), i, active, focused)
+						bindTabDragHold(row, stripHold)
 					} else if term, ok := terms[key]; ok {
 						a.tab(w, term, i, active, focused)
 					}
@@ -1940,5 +1963,88 @@ func tabMark(e ui.Element) {
 	accent := style.Palette.Accent
 	e.DrawOver(func(p *ui.Painter, r ui.Rect) {
 		p.Fill(ui.Rect{X: r.X + 8, Y: r.Y + r.H - 2, W: r.W - 16, H: 2}, accent, 1)
+	})
+}
+
+// bindTabDragHold 在标签按下与拖拽排序期间保活标签栏节点，同时保留拖拽时的半透明反馈（OnDragging 为单回调）。
+func bindTabDragHold(e ui.Element, h *dragHoldState) {
+	if h == nil {
+		return
+	}
+	draggingSig := ui.NewSignal(false)
+	e.Style(style.Opacity(func() float32 {
+		if draggingSig.Get() {
+			return 0.4
+		}
+		return 1
+	}))
+	pressed := false
+	dragging := false
+	releasePress := func() {
+		if !pressed {
+			return
+		}
+		pressed = false
+		if h.press > 0 {
+			h.press--
+		}
+		if !h.active() && h.bump != nil {
+			h.bump()
+		}
+	}
+	releaseDrag := func() {
+		if !dragging {
+			return
+		}
+		dragging = false
+		if h.drag > 0 {
+			h.drag--
+		}
+		if !h.active() && h.bump != nil {
+			h.bump()
+		}
+	}
+	e.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 && !pressed {
+				pressed = true
+				h.press++
+			}
+		case ui.PointerRelease:
+			releasePress()
+		case ui.PointerCancel:
+			if pressed {
+				pressed = false
+				if h.press > 0 {
+					h.press--
+				}
+			}
+		}
+	})
+	e.OnDragging(func(on bool) {
+		draggingSig.Set(on)
+		if on {
+			if !dragging {
+				dragging = true
+				h.drag++
+			}
+		} else {
+			releaseDrag()
+		}
+	})
+	ui.OnCleanup(func() {
+		if pressed {
+			pressed = false
+			if h.press > 0 {
+				h.press--
+			}
+		}
+		if dragging {
+			dragging = false
+			if h.drag > 0 {
+				h.drag--
+			}
+		}
 	})
 }

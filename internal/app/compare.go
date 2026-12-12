@@ -413,6 +413,7 @@ func (a *app) selectCommit(root string, holder **commitView, c gitx.CommitInfo) 
 	}
 	cv := &commitView{info: c, root: root}
 	*holder = cv
+	a.markDirty()
 	go func() {
 		files, err := gitx.CommitFiles(context.Background(), root, c.Hash)
 		a.update(func() {
@@ -1312,7 +1313,7 @@ func (a *app) pushDialog() {
 	c := ui.Current()
 	t := c.Theme()
 	ps := a.push
-	if ps == nil {
+	if ps == nil || a.confirming {
 		return
 	}
 	if ps.remote {

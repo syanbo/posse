@@ -88,6 +88,7 @@ func (a *app) openLink(v *termView, link string, mods ui.Modifiers) bool {
 			return false
 		case !direct:
 			a.linkCard = &linkCard{url: link, ws: a.termWorkspace(v), term: v.id}
+			a.markDirty()
 			return true
 		case isWebURL(link):
 			if w := a.termWorkspace(v); w != nil {
@@ -495,6 +496,7 @@ func (a *app) newLinkCard(path string, line int) *linkCard {
 func (a *app) showLinkCard(card *linkCard) {
 	path := card.path
 	a.linkCard = card
+	a.markDirty()
 	if !a.remoteHost() && !card.isDir && isImagePath(path) {
 		go func() {
 			img, err := media.FittedImage(path, linkPreviewWidth, linkPreviewMaxPx)
@@ -504,6 +506,7 @@ func (a *app) showLinkCard(card *linkCard) {
 			a.win.Update(func() {
 				if a.linkCard == card {
 					card.preview = ui.NewBitmap(img)
+					a.markDirty()
 				}
 			})
 		}()
@@ -801,15 +804,25 @@ const (
 
 // onHoverLink 是终端的悬停回调：持着终端的锁调用，只记下状态、在后台解码，不碰终端。
 func (a *app) onHoverLink(v *termView, link string) {
+	prevImage, prevTerm := a.hoverImage, a.hoverTerm
 	a.hoverImage = ""
 	if link == "" {
+		if prevImage != "" {
+			a.markDirty()
+		}
 		return
 	}
 	path, local := a.linkPath(v, link)
 	if !local || path == "" || !isImagePath(path) {
+		if prevImage != "" {
+			a.markDirty()
+		}
 		return
 	}
 	a.hoverImage, a.hoverTerm = path, v.id
+	if a.hoverImage != prevImage || a.hoverTerm != prevTerm {
+		a.markDirty()
+	}
 	if a.previews[path] != nil || a.previewLoading[path] {
 		return
 	}

@@ -206,10 +206,14 @@ func (a *app) hostDialog() {
 				// 滚动区向两边扩到弹窗内边距里，内容再缩回来：滚动条落在右边留白上，不压输入框和按钮；上下留 2px 防聚焦框被裁
 				scroll := ui.ScrollView().Key("host-dialog-scroll").Style(s.Margin(0, -cardPad))
 				if isEdit {
-					if d.lastTab == hostTabOverview {
-						if h := scroll.LayoutBounds().H; h > 0 {
-							d.overviewH = h
-						}
+					if onOverview {
+						// 保留式引擎中首次构建时 LayoutBounds 尚未排版，通过 Size 观察排版后高度供其他页签对齐。
+						scrollSize := scroll.Size()
+						ui.Watch(scrollSize.Get, func(cur, _ ui.Size) {
+							if cur.Height > 0 {
+								d.overviewH = cur.Height
+							}
+						})
 					}
 					if d.tab >= 0 && d.tab < len(d.tabScroll) {
 						if d.tabScroll[d.tab] == nil {

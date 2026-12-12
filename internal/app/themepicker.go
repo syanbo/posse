@@ -266,12 +266,22 @@ func (a *app) themePickerDialog(host int) {
 			})
 
 			items := owner.filterThemeFamilies(m, zh, tp.query)
+			queryChanged := tp.query != tp.lastQuery
+			if queryChanged {
+				tp.lastQuery = tp.query
+				tp.sel = 0
+				tp.moved = true
+			}
 			if len(items) == 0 {
 				tp.sel = 0
 			} else if tp.sel >= len(items) {
 				tp.sel = 0
 			} else if tp.sel < 0 {
 				tp.sel = len(items) - 1
+			}
+			if queryChanged && len(items) > 0 {
+				// 搜索词变动或清空后，立即将实时预览同步到当前高亮项，避免高亮与窗口画面脱节。
+				owner.previewThemeOption(items[tp.sel])
 			}
 
 			onQueryChanged := func() {

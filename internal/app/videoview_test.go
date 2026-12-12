@@ -693,7 +693,7 @@ func TestVideoDocPartialRepaintRefreshAndEnded(t *testing.T) {
 	if err := tt.Click("播放"); err != nil {
 		t.Fatalf("play button did not restore after ended: %v", err)
 	}
-	if !vp.wantPlay || vp.ended || vp.pos != 0 {
+	if !vp.wantPlay || vp.ended || vp.pos >= 100*time.Millisecond {
 		t.Fatalf("replay after ended failed: wantPlay=%v ended=%v pos=%v", vp.wantPlay, vp.ended, vp.pos)
 	}
 }
@@ -747,11 +747,12 @@ func TestVideoDocSplitViewIsolationAndCleanup(t *testing.T) {
 	if frames := int(a.frameSeq - beforeSeq); frames == 0 || fake.posCalls != frames {
 		t.Fatalf("split views stepped session %d times across %d build frames, want 1 per frame", fake.posCalls, frames)
 	}
-	// 局部重绘推进一拍（60Hz 约 16.7ms）时，双分栏同样只步进一次会话
+	// 局部重绘推进一拍（mygo 1.0 Advance 会额外推进一帧 16ms，4ms+16ms=20ms 恰好跨过一拍 16ms 定时重绘）时，双分栏同样只步进一次会话
+	beforePartial := a.frameSeq
 	fake.posCalls = 0
-	tt.Advance(20 * time.Millisecond)
-	if fake.posCalls != 1 {
-		t.Fatalf("split views stepped session %d times in one partial repaint tick, want 1", fake.posCalls)
+	tt.Advance(4 * time.Millisecond)
+	if a.frameSeq != beforePartial || fake.posCalls != 1 {
+		t.Fatalf("split views stepped session %d times (builds=%d) in one partial repaint tick, want 1 step and 0 builds", fake.posCalls, a.frameSeq-beforePartial)
 	}
 
 	// 关闭第一栏，另一栏仍保留视频与播放会话

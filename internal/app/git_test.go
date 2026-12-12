@@ -255,17 +255,20 @@ func TestBranchUpdateLoadingStaysPut(t *testing.T) {
 	var canceled bool
 	v.git.busy, v.git.busyKind, v.git.updateBranch = "更新 feat", gitUpdate, "feat"
 	v.git.cancel = func() { canceled = true }
+	a.markDirty()
 	tt.Frame()
 	if tt.HasText("更新 feat…") {
 		t.Fatal("update inserted a loading row")
 	}
 	v.git.busy, v.git.busyKind, v.git.updateBranch, v.git.cancel = "Checkout", "", "", nil
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("Checkout…") {
 		t.Fatal("other operations lost the busy line")
 	}
 	v.git.busy, v.git.busyKind, v.git.updateBranch = "更新 feat", gitUpdate, "feat"
 	v.git.cancel = func() { canceled = true }
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("feat"); err != nil {
 		t.Fatal(err)
@@ -498,6 +501,7 @@ func TestBranchPopupAndCompare(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
+	settle(tt)
 	// 右边缘往右拖变宽，松手写进 ui.json
 	if r, ok := tt.Find("搜索分支"); ok {
 		// 输入框文字左边是框的内边距 12、行 2、弹窗 6，弹窗右边缘往里 3 是把手中间
@@ -1138,6 +1142,7 @@ func TestCommitDuringMerge(t *testing.T) {
 		return v.git.busy == "" && !slices.ContainsFunc(v.git.status.Entries, func(e gitx.Entry) bool { return e.Conflict })
 	})
 	v.ch.message = "merge feat"
+	a.markDirty()
 	until(t, tt, "button", func() bool { return tt.HasText("提交合并结果") })
 	a.err = ""
 	if err := tt.Click("提交合并结果"); err != nil {
@@ -1313,7 +1318,9 @@ func TestBranchPopupFolds(t *testing.T) {
 	}
 	until(t, tt, "collapsed", func() bool { return !remoteRow() })
 	a.branchPop.query = "main"
-	until(t, tt, "search expands", remoteRow)
+	a.markDirty()
+	// 搜索时隐藏“最近”组，本地 main 带 1 处 origin/main，远端展开后共 2 处。
+	until(t, tt, "search expands", func() bool { return countText(tt, "origin/main") > 1 })
 }
 
 // countText 是界面上恰好显示 s 的文字有几处。
@@ -1348,6 +1355,7 @@ func TestCommitPicked(t *testing.T) {
 		t.Fatal("clicking the boxes should flip the picks")
 	}
 	v.ch.message = "pick"
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("提交 2 个文件"); err != nil {
 		t.Fatal(err)
@@ -1488,6 +1496,7 @@ func TestCommitShortcut(t *testing.T) {
 		t.Fatal("⌘K in a terminal should not go to the commit box")
 	}
 	a.openFile(w, filepath.Join(root, "main.go"), 0, [2]int{})
+	a.markDirty()
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Frame()
@@ -1993,6 +2002,7 @@ func TestCancelNetworkOp(t *testing.T) {
 	}, nil)
 	ran := false
 	a.gitDoKind(locales.In("zh-Hans"), v.git, gitCommit, "提交", func(ctx context.Context, root string) error { ran = true; return nil }, nil)
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("取消 Push"); err != nil {
 		t.Fatal(err)
@@ -2216,6 +2226,7 @@ func TestCommitBoxDetails(t *testing.T) {
 		t.Fatalf("commit without message: busy %q err %q", g.busy, a.err)
 	}
 	v.ch.tab, v.ch.focusMsg = 1, true
+	a.markDirty()
 	tt.Frame()
 	if v.ch.tab != 0 || !tt.HasText("修改上一次提交") {
 		t.Fatal("⌘K should switch back to the commit tab")
@@ -2289,19 +2300,14 @@ func TestChangeBarClick(t *testing.T) {
 	a := previewApp(t)
 	root := gitWorkspace(t, a)
 	var d *fileDoc
-	var r ui.Rect
-	tt := newTester(func() {
-		a.build()
-		if d != nil {
-			r = d.edRef.Bounds()
-		}
-	}, 1200, 760)
+	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
 	v := openChanges(t, a, tt)
 	a.openFile(&a.workspaces[0], filepath.Join(root, "main.go"), 0, [2]int{})
 	d = v.cur
 	until(t, tt, "diff base", func() bool { return d.kind == docText && len(d.ed.Changes()) == 2 })
 	settle(tt)
+	r := d.edRef.Bounds()
 	y := r.Y + d.ed.LineBottom(d.ed.Changes()[0].NewStart) - 8
 	// 色条在行号栏右边、折叠箭头左边；扫一遍行号栏，至少有一处能点开
 	opened := false
@@ -2805,6 +2811,7 @@ func TestStashEdgeCases(t *testing.T) {
 				}
 			}
 		}
+		a.markDirty()
 		settle(tt)
 		if err := tt.Click("查看储藏"); err != nil {
 			t.Fatal(err)
@@ -3177,11 +3184,13 @@ func TestComparePickMany(t *testing.T) {
 
 	// 两栏各搜各的：上一栏的搜索词不筛下一栏
 	cd.queryOther = "加 B"
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("1 / 4 个") || tt.HasText("feat: 加 a") || !tt.HasText("feat: 加 b") || !tt.HasText("fix: 本地修复") {
 		t.Fatalf("search: %v", tt.Texts())
 	}
 	cd.queryOther = ""
+	a.markDirty()
 	tt.Frame()
 
 	// 选中的 a 被搜索藏起来后 ⌘ 点 c，仍是同一栏的多选
@@ -3270,11 +3279,17 @@ func TestFileTreeGitMarks(t *testing.T) {
 	if _, ok := m[root]; ok {
 		t.Error("workspace root should not be marked")
 	}
-	tt.MoveTo(ui.Point{X: 0, Y: 0})
 	if r, ok := tt.Find("main.go"); ok {
-		tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
-		pass(tt, time.Second)
-		tt.Frame()
+		pt := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+		for range 2 {
+			tt.MoveTo(ui.Point{X: 0, Y: 0})
+			tt.MoveTo(pt)
+			tt.Advance(650 * time.Millisecond)
+			tt.Frame()
+			if tt.HasText("已修改") {
+				break
+			}
+		}
 	}
 	if !tt.HasText("已修改") {
 		t.Fatalf("no status tooltip: %v", tt.Texts())

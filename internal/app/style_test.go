@@ -312,8 +312,8 @@ func TestAccentButtonColorsAndDisabledStyle(t *testing.T) {
 		if !ok {
 			t.Fatalf("button %q missing", label)
 		}
-		// tt.Find 返回按钮内文字节点矩形；向左退 6 DIP 落在按钮左右内边距的纯背景区，避免采到文字笔画
-		bgPx := img.RGBAAt(int((r.X-6)*sx), int((r.Y+r.H/2)*sy))
+		// mygo 1.0 中 tt.Find 优先匹配带 Label 的外层按钮节点；向右进 4 DIP 落在按钮左侧内边距的纯背景区，避免采到文字笔画
+		bgPx := img.RGBAAt(int((r.X+4)*sx), int((r.Y+r.H/2)*sy))
 		bgR, bgG, bgB = bgPx.R, bgPx.G, bgPx.B
 		x0, x1 := int(r.X*sx), int((r.X+r.W)*sx)
 		y0, y1 := int(r.Y*sy), int((r.Y+r.H)*sy)

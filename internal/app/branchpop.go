@@ -398,7 +398,10 @@ func (a *app) branchButton(w *workspace) {
 	} else {
 		b.Style(style.Background(style.Transparent), style.Hover(style.Background(colors(t).wash)), hoverColorTransition)
 	}
-	b.OnHover(func(in bool) { a.overBranchButton = in })
+	b.OnHover(func(in bool) {
+		a.overBranchButton = in
+		a.overPanelButton = in
+	})
 	b.Children(func() {
 		ui.Icon(iconBranch).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		ui.Text(label).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
@@ -998,7 +1001,12 @@ func (a *app) branchRow(w *workspace, v *filesView, b gitx.Branch, group string)
 			ui.Text(b.Upstream).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
 		}
 	})
-	menuButton(row, func(m *popMenu) {
+	st := menuStateByKey(row, "branch:"+group+":"+b.Name)
+	row.OnClick(func() {
+		st.open = !st.open
+		st.reset()
+	})
+	menuAt(row, st, func(m *popMenu) {
 		a.branchMenu(m, w, v, b, cur, other, otherWs, inOther)
 		if m.chosen > 0 {
 			a.markDirty()

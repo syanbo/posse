@@ -207,24 +207,24 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 	edTheme := editorTheme(t.Dark)
 
 	// 依据外层容器宽度居中版心（最大 820 按字号缩放），最小左右留白与预览模式同为 24。
-	wrap := ui.Box().Style(s.Grow(1))
-	boxW := wrap.Bounds().W
-	if boxW > 0 {
-		lv.boxW = boxW
-	} else if lv.boxW > 0 {
-		boxW = lv.boxW
-	}
+	wrap := ui.Box().Style(s.Grow(1), s.MinHeight(0))
+	wrapSize := wrap.Size()
 	maxBody := 820 * mt.size / defaultEditorFontSize
-	padX := mdMinPadX
-	if boxW > 0 {
-		padX = max(float32(math.Floor(float64((boxW-maxBody)/2))), mdMinPadX)
-	}
-	contentW := max(min(boxW-2*padX, maxBody), 240)
-	if boxW <= 0 {
-		contentW = maxBody
-	}
-	clampHang := func(w float32) float32 {
-		return min(w, max(padX-4, 0))
+	layoutMetrics := func(w float32) (padX, contentW float32) {
+		if w > 0 {
+			lv.boxW = w
+		} else {
+			w = lv.boxW
+		}
+		padX = mdMinPadX
+		if w > 0 {
+			padX = max(float32(math.Floor(float64((w-maxBody)/2))), mdMinPadX)
+		}
+		contentW = max(min(w-2*padX, maxBody), 240)
+		if w <= 0 {
+			contentW = maxBody
+		}
+		return padX, contentW
 	}
 
 	// 先构建 TextAreaBufferBase，拿到本帧焦点与选区，再叠加 TextRanges / TextGaps / TextBlocks。
@@ -232,7 +232,18 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 		ta := ui.TextAreaBufferBase(d.liveBuf)
 		linesReader := ta.TrackLines()
 		ta.Element.Key("mdlive:"+d.path).
-			Style(s.Width(s.Fill), s.Height(s.Fill), s.FontSize(mt.size), s.LineHeight(1.5), s.Padding(20, padX, 32, padX)).
+			Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.FontSize(mt.size),
+				s.LineHeight(1.5),
+				s.PaddingTop(20),
+				s.PaddingBottom(32),
+				s.PaddingX(func() float32 {
+					padX, _ := layoutMetrics(wrapSize.Get().Width)
+					return padX
+				}),
+			).
 			TrackScroll(&d.mdScroll).
 			Ref(&lv.ref).
 			FocusRing(false)
@@ -260,6 +271,10 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 		state := ui.NewMemo(func() *mdLiveFrame {
 			liveRev.Get()
 			d.liveBuf.Edits()
+			padX, contentW := layoutMetrics(wrapSize.Get().Width)
+			clampHang := func(w float32) float32 {
+				return min(w, max(padX-4, 0))
+			}
 			if d.syncEditorFromLive() {
 				doc = d.ensureLiveDoc()
 			} else {
@@ -745,7 +760,8 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 		})
 		ui.Effect(func() {
 			state.Get()
-			linesReader.Get()
+			lv.lines = linesReader.Get()
+			wrap.Repaint()
 			ta.Element.Repaint()
 		})
 
@@ -853,8 +869,8 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 			return false
 		})
 
-		// 背景装饰层（在文字之前画：代码块/表格/Frontmatter 卡片、引用竖条、Callout 底色、H1/H2 底线）
-		ta.Element.Draw(func(painter *ui.Painter, rect ui.Rect) {
+		// 背景装饰层画在父容器 wrap 上（在子元素 TextArea 文字之前），避免覆盖 TextArea 自身的 Draw 回调。
+		wrap.Draw(func(painter *ui.Painter, rect ui.Rect) {
 			lv.lines = linesReader.Get()
 			fr := state.Peek()
 			if fr.doc == nil {

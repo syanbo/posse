@@ -830,7 +830,10 @@ func (a *app) commitBox(v *filesView) {
 		msg := fieldAreaSig(msgSig, L().GitCommitMessage(), 58)
 		msg.Element.Key("commit-msg").Style(style.FontSize(fsBody))
 		if ch.focusMsg {
-			msg.Focus()
+			if v.cur != nil {
+				v.cur.focus = false
+			}
+			msg.AutoFocus()
 			ch.focusMsg = false
 		}
 		canCommit := func() bool {
