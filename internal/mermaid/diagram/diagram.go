@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/mermaid"
@@ -16,13 +17,13 @@ import (
 
 // Style 是图的配色和文字的字体。
 type Style struct {
-	Bg, Fg, Muted, Line, Surface, SurfaceAlt, Border, Accent, Danger ui.Color
+	Bg, Fg, Muted, Line, Surface, SurfaceAlt, Border, Accent, Danger s.Color
 	// Sans 为空是窗口的字体；Mono 是标签里代码的字体。
 	Sans, Mono                     string
 	Weight, BoldWeight, MonoWeight int
 }
 
-func color(c ui.Color) mermaid.Color { return mermaid.Color{R: c.R, G: c.G, B: c.B, A: c.A} }
+func color(c s.Color) mermaid.Color { return mermaid.Color{R: c.R, G: c.G, B: c.B, A: c.A} }
 
 func (st Style) colors() mermaid.Style {
 	return mermaid.Style{
@@ -47,12 +48,28 @@ func (st Style) font(size float32, style int) ui.Font {
 	return f
 }
 
+func fontAttr(f ui.Font) s.Attr {
+	attrs := make([]s.Attr, 0, 4)
+	if f.Family != "" {
+		attrs = append(attrs, s.Font(f.Family))
+	}
+	if f.Size > 0 {
+		attrs = append(attrs, s.FontSize(f.Size))
+	}
+	if f.Weight > 0 {
+		attrs = append(attrs, s.FontWeight(s.Weight(f.Weight)))
+	}
+	if f.Italic {
+		attrs = append(attrs, s.Italic(true))
+	}
+	return s.Of(attrs...)
+}
+
 func (st Style) measurer() mermaid.Measurer {
 	return mermaid.Measurer{
 		Key: fmt.Sprint(st.Sans, "|", st.Mono, "|", st.Weight, "|", st.BoldWeight, "|", st.MonoWeight),
 		Width: func(text string, size float32, style int) float32 {
-			w, _ := ui.ShapeText(text, st.font(size, style), 0).Size()
-			return w
+			return ui.ShapeText(text, fontAttr(st.font(size, style)), 0).Width
 		},
 	}
 }
@@ -68,7 +85,7 @@ type Diagram struct {
 	Err string
 	// shaped 是按上次绘制的缩放排好的标签，只在界面线程上用；gen 是排的时候文本系统的代数，
 	// 变了说明字体被整批释放过，这些排版不能再画。
-	shaped []*ui.TextLayout
+	shaped []func(*ui.Painter, float32, float32, s.Color)
 	scale  float32
 	gen    uint64
 }
@@ -80,7 +97,7 @@ type label struct {
 	x, y  float32
 	base  float32
 	angle float32
-	color ui.Color
+	color s.Color
 }
 
 // tile 是形状里 x, y, w×h 的那一块。
@@ -98,23 +115,23 @@ func Render(source string, st Style) *Diagram {
 	if err != nil {
 		return &Diagram{Err: err.Error()}
 	}
-	s, err := ui.ParseSVG(l.Shapes)
+	svg, err := ui.ParseSVG(l.Shapes)
 	if err != nil {
 		return &Diagram{Err: err.Error()}
 	}
-	d := &Diagram{svg: s, w: l.W, h: l.H}
-	if d.tiles, err = tiles(l.Shapes, s, d.w, d.h); err != nil {
+	d := &Diagram{svg: svg, w: l.W, h: l.H}
+	if d.tiles, err = tiles(l.Shapes, svg, d.w, d.h); err != nil {
 		return &Diagram{Err: err.Error()}
 	}
 	for _, lb := range l.Labels {
 		f := st.font(lb.Size, lb.Style)
-		_, h := ui.ShapeText(lb.Text, f, 0).Size()
+		h := ui.ShapeText(lb.Text, fontAttr(f), 0).Height
 		m := f.Metrics()
 		// 行高里除去上下伸部，剩下的上下各一半，基线在上面那一半加上伸部处
 		base := (h-m.Ascent-m.Descent)/2 + m.Ascent
 		c := lb.Color
 		d.labels = append(d.labels, label{text: lb.Text, font: f, x: lb.X, y: lb.Y, base: base, angle: lb.Angle,
-			color: ui.Color{R: c.R, G: c.G, B: c.B, A: c.A}})
+			color: s.RGBA(c.R, c.G, c.B, float32(c.A)/255)})
 	}
 	return d
 }
@@ -127,27 +144,30 @@ func (d *Diagram) Draw(pt *ui.Painter, r ui.Rect) {
 	if d.svg == nil || d.w <= 0 || r.W <= 0 {
 		return
 	}
-	s := r.W / d.w
+	scale := r.W / d.w
 	for _, t := range d.tiles {
 		// 每块画到下一块的起点，接缝处不留缝
-		x0, y0 := r.X+t.x*s, r.Y+t.y*s
-		pt.Image(t.svg, ui.Rect{X: x0, Y: y0, W: r.X + (t.x+t.w)*s - x0, H: r.Y + (t.y+t.h)*s - y0}, ui.FillBox)
+		x0, y0 := r.X+t.x*scale, r.Y+t.y*scale
+		pt.Image(t.svg, ui.Rect{X: x0, Y: y0, W: r.X + (t.x+t.w)*scale - x0, H: r.Y + (t.y+t.h)*scale - y0}, ui.FillBox)
 	}
-	if size, gen := float32(math.Round(float64(s)*100)/100), ui.TextGeneration(); size != d.scale || gen != d.gen || len(d.shaped) != len(d.labels) {
-		d.scale, d.gen, d.shaped = size, gen, make([]*ui.TextLayout, len(d.labels))
+	if size, gen := float32(math.Round(float64(scale)*100)/100), ui.TextGeneration(); size != d.scale || gen != d.gen || len(d.shaped) != len(d.labels) {
+		d.scale, d.gen, d.shaped = size, gen, make([]func(*ui.Painter, float32, float32, s.Color), len(d.labels))
 		for i, l := range d.labels {
 			f := l.font
 			f.Size *= max(size, 0.01)
-			d.shaped[i] = ui.ShapeText(l.text, f, 0)
+			lay := ui.ShapeText(l.text, fontAttr(f), 0)
+			d.shaped[i] = func(p *ui.Painter, x, y float32, col s.Color) {
+				p.Text(lay, x, y, col)
+			}
 		}
 	}
 	for i, l := range d.labels {
-		x, y := r.X+l.x*s, r.Y+l.y*s
+		x, y := r.X+l.x*scale, r.Y+l.y*scale
 		if l.angle == 0 {
-			pt.TextLayout(d.shaped[i], x, y-l.base*s, l.color)
+			d.shaped[i](pt, x, y-l.base*scale, l.color)
 			continue
 		}
-		pt.Transform(ui.Rotation(l.angle), x, y, func() { pt.TextLayout(d.shaped[i], x, y-l.base*s, l.color) })
+		pt.Transform(ui.Rotation(l.angle).Around(x, y), func() { d.shaped[i](pt, x, y-l.base*scale, l.color) })
 	}
 }
 

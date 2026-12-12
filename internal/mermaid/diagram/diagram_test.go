@@ -6,14 +6,15 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func testStyle() Style {
 	return Style{
-		Bg: ui.Hex("#141413"), Fg: ui.Hex("#ECEAE4"), Muted: ui.Hex("#9A978F"), Line: ui.Hex("#9A978F"),
-		Surface: ui.Hex("#222220"), SurfaceAlt: ui.Hex("#2C2C29"), Border: ui.Hex("#5A5853"), Accent: ui.Hex("#D97757"),
-		Danger: ui.Hex("#EF4444"), Mono: "monospace", Weight: 400, BoldWeight: 600, MonoWeight: 400,
+		Bg: s.Hex("#141413"), Fg: s.Hex("#ECEAE4"), Muted: s.Hex("#9A978F"), Line: s.Hex("#9A978F"),
+		Surface: s.Hex("#222220"), SurfaceAlt: s.Hex("#2C2C29"), Border: s.Hex("#5A5853"), Accent: s.Hex("#D97757"),
+		Danger: s.Hex("#EF4444"), Mono: "monospace", Weight: 400, BoldWeight: 600, MonoWeight: 400,
 	}
 }
 
@@ -58,22 +59,24 @@ func TestDrawAfterFontsReleased(t *testing.T) {
 		t.Fatal(d.Err)
 	}
 	w, h := d.Size()
-	flood := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Width(w).Height(h).Draw(d.Draw)
-		if flood {
+	flood := ui.NewSignal(false)
+	var box ui.Element
+	tt := ui.NewTester(func() {
+		box = ui.Box().Style(s.Width(w), s.Height(h)).Draw(d.Draw)
+		ui.Show(flood, func() {
 			for i := range 600 {
-				ui.Text(c, "x").FontSize(8 + float32(i)*0.1)
+				ui.Text("x").Style(s.FontSize(8 + float32(i)*0.1))
 			}
-		}
+		})
 	}, 800, 600)
 	tt.Frame()
-	flood = true
+	flood.Set(true)
 	tt.Frame()
-	flood = false
+	flood.Set(false)
 	for i := range 600 {
-		ui.ShapeText("x", ui.Font{Size: 8 + float32(i)*0.1}, 0)
+		ui.ShapeText("x", s.FontSize(8+float32(i)*0.1), 0)
 	}
+	box.Repaint()
 	tt.Frame()
 	tt.Frame()
 }
