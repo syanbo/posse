@@ -106,10 +106,6 @@ type pluginHostState struct {
 	scriptDlg         *pluginNewScriptDialog
 }
 
-func (a *app) pluginHost() *pluginHostState {
-	return &a.windowOwner().plugins
-}
-
 // loadPluginsAndThemes 从本机 $POSSE_HOME/plugins 与 scripts 加载插件目录与 L0 主题并立即生效。
 func (a *app) loadPluginsAndThemes() {
 	owner := a.windowOwner()

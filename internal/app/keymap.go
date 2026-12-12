@@ -27,7 +27,7 @@ type keyCombo struct {
 type keyScope uint8
 
 const (
-	scopeWindow   keyScope = iota // 窗口上任何地方
+	_             keyScope = iota // 0 = 窗口上任何地方（默认零值）
 	scopeFiles                    // 文件标签（编辑器以外的：保存、Git、预览查找）
 	scopeHistory                  // 历史页
 	scopeTerminal                 // 终端里

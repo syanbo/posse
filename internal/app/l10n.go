@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"strings"
 	"sync/atomic"
 
@@ -103,32 +102,4 @@ func i18nMatchLocale(locale string, langs []string) string {
 
 func autonymOf(tag string) string {
 	return i18n.Autonym(tag)
-}
-
-// languageSettings 是语言卡片：跟随系统，或 Posse 写了的语言之一，各用自己的名字（i18n.Autonym）。
-func (a *app) languageSettings() {
-	m := L()
-	langs := mygo.App.Languages()
-	labels := []string{m.SettingsLanguageSystem()}
-	sel := 0
-	chosen := ""
-	if a.locale != "" {
-		chosen = i18n.Match([]string{a.locale}, langs)
-	}
-	for i, tag := range langs {
-		labels = append(labels, cmp.Or(i18n.Autonym(tag), tag))
-		if tag == chosen {
-			sel = i + 1
-		}
-	}
-	settingsCard(m.SettingsLanguageTitle(), "", func() {
-		segmented(&sel, m.SettingsLanguageTitle(), labels...).OnChange(func() {
-			tag := ""
-			if sel > 0 {
-				tag = langs[sel-1]
-			}
-			a.setLocale(tag)
-			a.markDirty()
-		})
-	})
 }

@@ -256,13 +256,8 @@ func lostFallback(t store.Terminal) string {
 	return ""
 }
 
-// lostOnlyIn 只返回重启待恢复的终端（不含用户主动关闭的固定休眠项）。
+// lostOnlyInContext 只返回重启待恢复的终端（不含用户主动关闭的固定休眠项）。
 // lost 仅在常驻进程启动时生成、运行中只减不增，查到一次空之后用 noLost 缓存避免重复查库。
-func (d *Daemon) lostOnlyIn(workspaceID string) []store.Terminal {
-	ts, _ := d.lostOnlyInContext(context.Background(), workspaceID)
-	return ts
-}
-
 func (d *Daemon) lostOnlyInContext(ctx context.Context, workspaceID string) ([]store.Terminal, error) {
 	if d.noLost.Load() {
 		return nil, nil
@@ -872,12 +867,8 @@ func waitResumeReceipt(ctx context.Context, daemonExiting <-chan struct{}, pendi
 	}
 }
 
-// resumeParkedCommand 为固定休眠项构造带启动回执校验的 Agent 续接命令与入库命令；
+// resumeParkedCommandWithModel 为固定休眠项构造带启动回执校验的 Agent 续接命令与入库命令；
 // 无法构造时直接返回错误，不修改记录也不退回普通 Shell。
-func (d *Daemon) resumeParkedCommand(t *store.Terminal) (string, []string, []string, *host.AgentState, error) {
-	return d.resumeParkedCommandWithModel(t, agent.Model{})
-}
-
 func (d *Daemon) resumeParkedCommandWithModel(t *store.Terminal, m agent.Model) (string, []string, []string, *host.AgentState, error) {
 	name := agent.NormalizeName(t.Agent)
 	if name == "" {
@@ -1074,11 +1065,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 	return ns, nil
 }
 
-// restartCommand 为快速重启构造命令：Agent 会话在关闭旧进程前完成可用性检查与命令构造，失败时不杀死原终端。
-func (d *Daemon) restartCommand(t *store.Terminal) (string, []string, *host.AgentState, error) {
-	return d.restartCommandWithModel(t, agent.Model{})
-}
-
+// restartCommandWithModel 为快速重启构造命令：Agent 会话在关闭旧进程前完成可用性检查与命令构造，失败时不杀死原终端。
 func (d *Daemon) restartCommandWithModel(t *store.Terminal, m agent.Model) (string, []string, *host.AgentState, error) {
 	name := agent.NormalizeName(t.Agent)
 	if name == "" {
@@ -1123,11 +1110,7 @@ func (d *Daemon) restartCommandWithModel(t *store.Terminal, m agent.Model) (stri
 	return name, argv, st, nil
 }
 
-// restoreCommand 决定恢复 t 时运行什么；t.SessionID 改成实际用的会话（新开的 agent 是新会话）。
-func (d *Daemon) restoreCommand(t *store.Terminal) (string, []string, *host.AgentState) {
-	return d.restoreCommandWithModel(t, agent.Model{})
-}
-
+// restoreCommandWithModel 决定恢复 t 时运行什么；t.SessionID 改成实际用的会话（新开的 agent 是新会话）。
 func (d *Daemon) restoreCommandWithModel(t *store.Terminal, m agent.Model) (string, []string, *host.AgentState) {
 	name := agent.NormalizeName(t.Agent)
 	if name != "" && d.checkEnabled(name) == nil {

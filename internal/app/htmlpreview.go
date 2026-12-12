@@ -73,7 +73,6 @@ func (a *app) htmlPreview(w *workspace, v *filesView, d *fileDoc) {
 		pg.seen = d.seen
 		pg.view.Page().Reload()
 	}
-	// TODO(mygo 1.0): .BorderColor(colors(t).line) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.BorderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.WebView(view).Key("html:"+d.path).Style(style.Grow(1), style.BorderColor(colors(t).line), style.BorderWidth(hairline, 0, 0, 0))
 }
 

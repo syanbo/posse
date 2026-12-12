@@ -80,15 +80,6 @@ func (d *Daemon) schedKick() {
 	}
 }
 
-func (d *Daemon) registerRunCancel(runID string, cancel context.CancelFunc) {
-	d.sched.runMu.Lock()
-	if d.sched.inFlight == nil {
-		d.sched.inFlight = map[string]context.CancelFunc{}
-	}
-	d.sched.inFlight[runID] = cancel
-	d.sched.runMu.Unlock()
-}
-
 func (d *Daemon) clearRunCancel(runID string) {
 	d.sched.runMu.Lock()
 	delete(d.sched.inFlight, runID)
@@ -1567,10 +1558,6 @@ func (d *Daemon) readScheduleMemorySafe(scheduleID string) string {
 		return ""
 	}
 	return string(data)
-}
-
-func scheduleWorkerPrompt(sc store.Schedule, run store.ScheduleRun, t store.Task, w store.Workspace, memPath string) string {
-	return scheduleWorkerPromptWithRole(sc, run, t, w, memPath, nil, "", "")
 }
 
 func scheduleWorkerPromptWithRole(sc store.Schedule, run store.ScheduleRun, t store.Task, w store.Workspace, memPath string, role *store.Bot, roleSoul, roleMemory string) string {

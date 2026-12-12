@@ -92,11 +92,6 @@ type rolesView struct {
 	skillsLoading bool
 	skillsSeq     uint64
 	aiSeq         uint64
-	squads        []store.Squad
-	squadsLoading bool
-	squadsReload  bool
-	squadsSeq     uint64
-	squadForm     squadFormState
 }
 
 func (a *app) rolesOwner() *app {

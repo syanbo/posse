@@ -77,9 +77,7 @@ type rolesWindowState struct {
 	search           string
 	focusSearch      bool
 	selectedBotID    string // "" | roleDraftID | 角色 ID
-	selectedSquadID  string // "" | roleDraftID | 小队 ID
 	selectedRepoPath string
-	squadIsolateWT   bool
 	docTab           int // 0=SOUL.md | 1=MEMORY.md
 
 	detailSeq        uint64
@@ -177,7 +175,6 @@ func (a *app) openRolesWindow() {
 	rw := &owner.rolesWin
 	rw.open = true
 	owner.loadRoles()
-	owner.loadSquads()
 	if !owner.lark.loaded && !owner.lark.loading && owner.c != nil {
 		owner.loadLark()
 	}
@@ -366,17 +363,6 @@ func (a *app) ensureRolesSelection() {
 			owner.selectRoleInWindow(rw.selectedBotID)
 		}
 	}
-	if rw.selectedSquadID != roleDraftID {
-		if rw.selectedSquadID == "" || !slices.ContainsFunc(owner.roles.squads, func(s store.Squad) bool { return s.ID == rw.selectedSquadID }) {
-			if len(owner.roles.squads) > 0 {
-				owner.selectSquadInWindow(owner.roles.squads[0].ID)
-			} else {
-				rw.selectedSquadID = ""
-			}
-		} else if owner.roles.squadForm.id != rw.selectedSquadID {
-			owner.selectSquadInWindow(rw.selectedSquadID)
-		}
-	}
 	if len(owner.roles.repoRoles) > 0 {
 		if rw.selectedRepoPath == "" || !slices.ContainsFunc(owner.roles.repoRoles, func(dr roleDiscovered) bool { return dr.SourcePath == rw.selectedRepoPath }) {
 			rw.selectedRepoPath = owner.roles.repoRoles[0].SourcePath
@@ -420,30 +406,6 @@ func (a *app) startNewRoleDraftWithPrefill(prefill *store.Bot, soul string) {
 		owner.roles.form.soulDirty = true
 		owner.roles.form.soulLoaded = true
 	}
-}
-
-func (a *app) selectSquadInWindow(squadID string) {
-	owner := a.rolesOwner()
-	if owner == nil {
-		return
-	}
-	idx := slices.IndexFunc(owner.roles.squads, func(s store.Squad) bool { return s.ID == squadID })
-	if idx < 0 {
-		return
-	}
-	sq := owner.roles.squads[idx]
-	owner.rolesWin.selectedSquadID = sq.ID
-	owner.populateSquadForm(&sq)
-}
-
-func (a *app) startNewSquadDraftInWindow() {
-	owner := a.rolesOwner()
-	if owner == nil {
-		return
-	}
-	owner.rolesWin.tab = 1
-	owner.rolesWin.selectedSquadID = roleDraftID
-	owner.populateSquadForm(nil)
 }
 
 // loadRoleDetail 通过单次 role.detail RPC 同时拉取 SOUL.md、MEMORY.md 与 role.usage，避免三路并发竞态。
@@ -565,17 +527,6 @@ func snapshotRoleForm(f *roleFormState) string {
 	}, "\x1e")
 }
 
-func snapshotSquadForm(sf *squadFormState) string {
-	if sf == nil {
-		return ""
-	}
-	return strings.Join([]string{
-		sf.id, sf.name, sf.desc,
-		fmt.Sprintf("%d:%t:%s", sf.modeIdx, sf.autoHandoff, sf.leadBotID),
-		strings.Join(sf.roleIDs, "\x1f"),
-	}, "\x1e")
-}
-
 func (a *app) rolesFormHasUnsaved() bool {
 	owner := a.rolesOwner()
 	if owner == nil {
@@ -632,11 +583,7 @@ func (a *app) guardRolesWindowLeave(proceed func()) {
 		if rw.selectedBotID == roleDraftID {
 			rw.selectedBotID = ""
 		}
-		if rw.selectedSquadID == roleDraftID {
-			rw.selectedSquadID = ""
-		}
 		owner.roles.form.savedSnap = ""
-		owner.roles.squadForm.savedSnap = ""
 		owner.closeLarkBotEditor()
 		owner.closeLarkChatEditor()
 		if proceed != nil {
@@ -988,70 +935,6 @@ func rolesDraftSubLabel(m locales.Messages, ag string) string {
 		return m.BotsDraftBadge()
 	}
 	return agentTitle(ag)
-}
-
-func (a *app) rolesMasterSquadList(m locales.Messages) {
-	c := ui.Current()
-	owner := a.rolesOwner()
-	p := colors(currentTheme(c))
-	rw := &owner.rolesWin
-
-	if rw.selectedSquadID == roleDraftID {
-		sf := &owner.roles.squadForm
-		name := strings.TrimSpace(sf.name)
-		if name == "" {
-			name = m.BotsSquadNew()
-		}
-		ui.Row().Key("rw-sq-draft").Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(p.tint), style.BorderWidth(hairline), style.BorderColor(style.Palette.Accent)).Children(func() {
-			tile(iconDiscussion, compactBox(), p.tint, style.Palette.Accent)
-			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				ui.Text(name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-				ui.Text(m.BotsDraftBadge()).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.SingleLine(true))
-			})
-		})
-	}
-
-	q := strings.ToLower(strings.TrimSpace(rw.search))
-	matched := 0
-	for _, sq := range owner.roles.squads {
-		sq := sq
-		if q != "" && !strings.Contains(strings.ToLower(sq.Name), q) && !strings.Contains(strings.ToLower(sq.Description), q) {
-			continue
-		}
-		matched++
-		active := rw.selectedSquadID == sq.ID
-		border := style.Transparent
-		if active {
-			border = p.line
-		}
-		row := ui.Row().Key("rw-sq-"+sq.ID).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.BorderWidth(hairline), style.BorderColor(border), hoverColorTransition).Role(ui.RoleTab).Checked(active).Focusable()
-		if active {
-			row.Style(style.Background(p.fill))
-		} else {
-			row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)))
-		}
-		row.Children(func() {
-			tile(iconDiscussion, compactBox(), p.tint, style.Palette.Accent)
-			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				ui.Text(sq.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-				ui.Textf("%s · %s", m.BotsSquadRolesSelected(len(sq.BotIDs)), squadModeLabel(m, sq.Mode)).
-					Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-			})
-		})
-		row.OnClick(func() {
-			if active {
-				return
-			}
-			targetID := sq.ID
-			owner.guardRolesWindowLeave(func() {
-				owner.selectSquadInWindow(targetID)
-				owner.markDirty()
-			})
-		})
-	}
-	if matched == 0 && rw.selectedSquadID != roleDraftID {
-		ui.Text(m.BotsSquadEmptyTitle()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 8))
-	}
 }
 
 func (a *app) rolesMasterRepoList(m locales.Messages) {
@@ -1538,243 +1421,6 @@ func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
 	})
 }
 
-func (a *app) rolesDetailSquadPane(m locales.Messages) {
-	c := ui.Current()
-	owner := a.rolesOwner()
-	t, p := currentTheme(c), colors(currentTheme(c))
-	rw := &owner.rolesWin
-	if rw.selectedSquadID == "" {
-		owner.rolesSquadEmptyView(m)
-		return
-	}
-	isDraft := rw.selectedSquadID == roleDraftID
-	sf := &owner.roles.squadForm
-	dirty := owner.rolesFormHasUnsaved()
-
-	titleName := strings.TrimSpace(sf.name)
-	if titleName == "" {
-		titleName = m.BotsSquadNew()
-	}
-
-	ui.Row().Key("rw-sq-head").Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		tile(iconDiscussion, tileMedium(), p.tint, style.Palette.Accent)
-		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				titleText(titleName, fsTitle)
-				if isDraft {
-					ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(soft(t, p.honey)), style.NoShrink(true)).Children(func() {
-						ui.Text(m.BotsDraftBadge()).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.SingleLine(true))
-					})
-				} else if dirty {
-					ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(soft(t, p.honey)), style.NoShrink(true)).Children(func() {
-						ui.Text(m.BotsUnsavedBadge()).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.SingleLine(true))
-					})
-				}
-			})
-		})
-
-		if isDraft {
-			pressable(textButton(m.CommonCancel())).Disabled(sf.busy).OnClick(func() {
-				rw.selectedSquadID = ""
-				owner.ensureRolesSelection()
-				owner.markDirty()
-			})
-			pressable(accentButton(m.CommonSave())).Disabled(sf.busy || strings.TrimSpace(sf.name) == "" || len(sf.roleIDs) == 0).OnClick(func() {
-				owner.saveSquadForm()
-				owner.markDirty()
-			})
-		} else {
-			if idx := slices.IndexFunc(owner.roles.squads, func(s store.Squad) bool { return s.ID == sf.id }); idx >= 0 {
-				owner.squadLaunchMenuButton(m, owner.roles.squads[idx])
-			}
-			if dirty {
-				pressable(accentButton(m.CommonSave())).Disabled(sf.busy || strings.TrimSpace(sf.name) == "" || len(sf.roleIDs) == 0).OnClick(func() {
-					owner.saveSquadForm()
-					owner.markDirty()
-				})
-			}
-			pressable(pillDangerButton(m.CommonDelete())).Disabled(sf.busy || owner.roles.busy).OnClick(func() {
-				sqID, sqName := sf.id, titleName
-				owner.rolesWindowConfirm(
-					m.BotsSquadDeleteConfirm(sqName),
-					m.BotsSquadDeleteConfirmBody(),
-					m.CommonDelete(),
-					true,
-					false,
-					func() {
-						owner.deleteSquad(sqID)
-					},
-				)
-			})
-		}
-	})
-
-	hline()
-
-	ui.ScrollView().Key("rw-sq-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
-		ui.Column().Style(style.Padding(16), style.Gap(16)).Disabled(sf.busy).Children(func() {
-			if sf.err != "" {
-				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger))).Children(func() {
-					ui.Text(sf.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
-				})
-			}
-
-			settingsGroupCard().Style(style.Padding(12, 16), style.Gap(12)).Children(func() {
-				ui.Column().Style(style.Gap(4)).Children(func() {
-					ui.Text(m.BotsSquadNameLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-					fieldInput(&sf.name, m.BotsSquadNamePlaceholder()).OnChange(owner.markDirty)
-				})
-
-				ui.Column().Style(style.Gap(6)).Children(func() {
-					ui.Text(m.BotsSquadModeLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-					segmented(&sf.modeIdx, m.BotsSquadModeLabel(),
-						m.BotsSquadModeFree(), m.BotsSquadModePipeline(), m.BotsSquadModeParallel()).OnChange(owner.markDirty)
-					hint := m.BotsSquadModeFreeHint()
-					switch sf.modeIdx {
-					case 1:
-						hint = m.BotsSquadModePipelineHint()
-					case 2:
-						hint = m.BotsSquadModeParallelHint()
-					}
-					ui.Text(hint).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
-					if sf.modeIdx == 1 {
-						ui.Column().Style(style.Gap(2), style.Padding(4, 0, 0, 0)).Children(func() {
-							ui.Checkbox(ptrSignal(&sf.autoHandoff, owner.markDirty), m.BotsSquadAutoHandoff()).Key("sq-auto-handoff")
-							ui.Text(m.BotsSquadAutoHandoffHint()).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.LineHeight(1.4))
-						})
-					}
-					ui.Box().Style(style.Padding(4, 0, 0, 0)).Children(func() {
-						ui.Checkbox(ptrSignal(&rw.squadIsolateWT, owner.markDirty), m.BotsSquadIsolateWorktrees()).Key("sq-isolate-wt")
-					})
-				})
-
-				ui.Column().Style(style.Gap(4)).Children(func() {
-					ui.Text(m.BotsSquadDescLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-					fieldArea(&sf.desc, m.BotsSquadDescPlaceholder(), sz(72)).OnChange(owner.markDirty)
-				})
-			})
-
-			// 成员选择与顺序
-			settingsGroupCard().Style(style.Padding(12, 16), style.Gap(8)).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(m.BotsSquadRolesLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-					ui.Spacer()
-					ui.Text(m.BotsSquadRolesSelected(len(sf.roleIDs))).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.FontFeatures("tnum"))
-				})
-				if len(owner.roles.list) == 0 {
-					ui.Text(m.BotsSquadRolesEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
-				} else {
-					ui.Box().Key("sq-roles-grid").Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8), style.Align(style.Stretch)).Children(func() {
-						for _, r := range owner.roles.list {
-							r := r
-							orderIdx := slices.Index(sf.roleIDs, r.ID)
-							picked := orderIdx >= 0
-							atLimit := !picked && len(sf.roleIDs) >= maxSquadRolesUI
-							bg := style.Palette.Background
-							if picked {
-								bg = p.tint
-							}
-							cell := ui.Row().Key("sq-role-"+r.ID).Style(style.MinWidth(0), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(bg), style.BorderWidth(hairline), style.BorderColor(p.line)).
-								Role(ui.RoleCheckBox).Label(r.Name).Checked(picked).Disabled(atLimit).Focusable()
-							cell.Children(func() {
-								if picked {
-									ui.Box().Style(style.Width(iconSize), style.Height(iconSize), style.Radius(full(iconSize)), style.Background(style.Palette.Accent), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-										ui.Textf("%d", orderIdx+1).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.AccentText), style.FontFeatures("tnum"), style.SingleLine(true))
-									})
-								} else {
-									roleSelectDot(false)
-								}
-								owner.roleAvatar(r, compactBox())
-								ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-									ui.Text(r.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-									if r.Agent != "" {
-										ui.Text(agentTitle(r.Agent)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-									}
-								})
-							})
-							cell.OnClick(func() {
-								if picked {
-									sf.roleIDs = slices.Delete(sf.roleIDs, orderIdx, orderIdx+1)
-									if sf.leadBotID == r.ID {
-										sf.leadBotID = ""
-									}
-								} else if len(sf.roleIDs) < maxSquadRolesUI {
-									sf.roleIDs = append(sf.roleIDs, r.ID)
-								}
-								owner.markDirty()
-							})
-						}
-					})
-				}
-			})
-		})
-	})
-}
-
-func (a *app) squadLaunchMenuButton(m locales.Messages, sq store.Squad) {
-	c := ui.Current()
-	owner := a.rolesOwner()
-	p := colors(currentTheme(c))
-	btn := ui.Row().Key("rw-launch-sq").Style(
-		style.MinHeight(buttonBox()), style.Padding(4, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center),
-		style.BorderWidth(hairline), style.BorderColor(p.line),
-		style.Background(p.fill), style.Hover(style.Background(p.fillHi)),
-		hoverColorTransition,
-	).Role(ui.RoleButton).Label(m.BotsSquadLaunchBtn()).Focusable()
-	pressable(btn)
-	btn.Children(func() {
-		ui.Text(m.BotsSquadLaunchBtn()).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.SingleLine(true))
-		ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-	})
-	menuButton(btn, func(pm *popMenu) {
-		count := 0
-		for _, proj := range owner.projects {
-			for _, w := range owner.byProject[proj.ID] {
-				w := w
-				count++
-				it := pm.Item(owner.workspaceLabel(m, w))
-				if w.ID == owner.selected {
-					it.Tail(func() {
-						ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.tint)).Children(func() {
-							ui.Text(m.BotsCurrentWorkspaceTag()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.SingleLine(true))
-						})
-					})
-				}
-				if it.Chosen() {
-					owner.launchSquad(sq, w.ID, owner.rolesWin.squadIsolateWT)
-					owner.focusMainWindow()
-				}
-			}
-		}
-		if count == 0 {
-			pm.Item(m.BotsNoWorkspaces()).Disabled(true)
-		}
-	})
-}
-
-func (a *app) rolesSquadEmptyView(m locales.Messages) {
-	c := ui.Current()
-	owner := a.rolesOwner()
-	t := currentTheme(c)
-	ui.Column().Style(style.Padding(24, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
-		tile(iconDiscussion, tileLarge(), colors(t).tint, style.Palette.Accent)
-		ui.Column().Style(style.Gap(6), style.Align(style.Center), style.MaxWidth(sz(380))).Children(func() {
-			titleText(m.BotsSquadEmptyTitle(), fsTitle)
-			ui.Text(m.BotsSquadEmptyNote()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5), style.TextAlign(style.Center))
-		})
-		ui.Row().Style(style.Gap(8)).Children(func() {
-			pressable(accentButton(m.BotsSquadImportPresets())).Disabled(owner.roles.busy).OnClick(func() {
-				owner.importSquadPresets(m)
-				owner.markDirty()
-			})
-			pressable(textButton(m.BotsSquadNew())).OnClick(func() {
-				owner.startNewSquadDraftInWindow()
-				owner.markDirty()
-			})
-		})
-	})
-}
-
 func (a *app) rolesDetailRepoPane(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
@@ -2097,28 +1743,4 @@ func (a *app) populateRoleForm(r *store.Bot) {
 	if ag != "" {
 		owner.ensureAgentModels(ag, false)
 	}
-}
-
-func (a *app) populateSquadForm(sq *store.Squad) {
-	owner := a.rolesOwner()
-	owner.roles.squadForm.seq++
-	seq := owner.roles.squadForm.seq
-	if sq == nil {
-		owner.roles.squadForm = squadFormState{
-			seq:     seq,
-			modeIdx: 1,
-		}
-	} else {
-		owner.roles.squadForm = squadFormState{
-			seq:         seq,
-			id:          sq.ID,
-			name:        sq.Name,
-			desc:        sq.Description,
-			modeIdx:     squadModeIndex(sq.Mode),
-			roleIDs:     slices.Clone(sq.BotIDs),
-			leadBotID:   sq.LeadBotID,
-			autoHandoff: sq.AutoHandoff,
-		}
-	}
-	owner.roles.squadForm.savedSnap = snapshotSquadForm(&owner.roles.squadForm)
 }

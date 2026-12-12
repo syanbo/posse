@@ -100,58 +100,6 @@ func (a *app) uninstallCLICommand() {
 	}
 }
 
-func (a *app) cliSettings() {
-	c := ui.Current()
-	owner := a.windowOwner()
-	if !owner.cliInfoLoaded {
-		owner.refreshCLIInfo()
-	}
-	info := owner.cliInfo
-	t := currentTheme(c)
-	m := L()
-	linkText := shortPath(info.LinkPath)
-	settingsCard(m.SettingsCLITitle(), "", func() {
-		var status string
-		statusColor := s.Palette.TextMuted
-		switch info.State {
-		case cliinstall.StateInstalled:
-			status = m.SettingsCLIInstalled(linkText)
-			statusColor = colors(t).sage
-		case cliinstall.StateOutdated:
-			status = m.SettingsCLIOutdated(linkText)
-			statusColor = colors(t).honey
-		case cliinstall.StateConflict:
-			status = m.SettingsCLIConflict(linkText)
-			statusColor = s.Palette.Danger
-		default:
-			status = m.SettingsCLINotInstalled(linkText)
-		}
-		settingsRow(status, func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				if info.State == cliinstall.StateInstalled || info.State == cliinstall.StateOutdated {
-					pressable(textButton(m.SettingsCLIUninstall())).OnClick(func() {
-						owner.uninstallCLICommand()
-					})
-				}
-				label := m.SettingsCLIInstall()
-				if info.State == cliinstall.StateInstalled || info.State == cliinstall.StateOutdated {
-					label = m.SettingsCLIReinstall()
-				}
-				pressable(accentButton(label)).Disabled(info.State == cliinstall.StateConflict).OnClick(func() {
-					owner.installCLICommand(true)
-				})
-			})
-		})
-		if info.State == cliinstall.StateInstalled && !info.DirInPATH {
-			ui.Text(m.CliInstalledPathHint(shortPath(filepath.Dir(info.LinkPath)))).Style(s.FontSize(fsSmall), s.TextColor(statusColor), s.LineHeight(1.45))
-		}
-		if info.OtherInPATH != "" {
-			ui.Text(m.SettingsCLIOtherInPATH(shortPath(info.OtherInPATH))).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
-		}
-		ui.Text(m.SettingsCLIUsage(info.Command)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
-	})
-}
-
 // --- 临时预览板
 
 func (a *app) previewView() *filesView {

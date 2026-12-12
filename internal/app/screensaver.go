@@ -1459,15 +1459,6 @@ func (a *app) onLocalDaemonPid(pid int) {
 	}
 }
 
-// screenSaverExcludedWindows 返回当前隐私屏保遮罩窗（纯黑底窗与交互浮窗）的 CGWindowID 集合。
-func (a *app) screenSaverExcludedWindows() []uint32 {
-	owner := a.windowOwner()
-	s := &owner.screenSaver
-	s.excludeMu.Lock()
-	defer s.excludeMu.Unlock()
-	return slices.Clone(s.excludeWins)
-}
-
 func (a *app) collectScreenSaverWindowIDs() []uint32 {
 	owner := a.windowOwner()
 	s := &owner.screenSaver

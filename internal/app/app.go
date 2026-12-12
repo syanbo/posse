@@ -146,9 +146,6 @@ type termView struct {
 	find     termFind
 }
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
-// TODO(mygo 1.0): ui.Ref is gone: a ui.Element lasts as long as the element; keep it with .Ref(&el)
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type app struct {
 	c   *client.Client
 	win *mygo.Window
@@ -607,7 +604,6 @@ func Run(c *client.Client) error {
 	}
 	// 开发包放在别的窗口后面也照常画：验收工具从后面截图、操作它，不用把窗口叫到最前抢用户的屏幕。
 	// 日常的包照旧被挡住时不画，省电
-	// TODO(mygo 1.0): ui.DrawWhenOccluded is not in 1.0: see docs/ui/migration.md
 	ui.DrawWhenOccluded = daemon.RunningDevBundle()
 	a := newWindowApp(c)
 	a.exe = newExeWatch()

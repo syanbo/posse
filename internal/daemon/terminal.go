@@ -152,17 +152,12 @@ func (d *Daemon) startAgentValidated(w store.Workspace, name string, model agent
 	return d.startAgentWith(d.launchTerminal, w, "", name, model, prompt, cols, rows, false, env...)
 }
 
-// startAgentIn 启动 agent；dir 不为空时在这个目录启动（聊天工作区的子文件夹），否则在工作区目录。
-func (d *Daemon) startAgentIn(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
-	return d.startAgentInWithRole(w, dir, name, model, prompt, cols, rows, "", env...)
-}
-
-// startAgentInWithRole 同 startAgentIn，并记录独立终端归属的全局角色 ID。
+// startAgentInWithRole 启动 agent 并记录独立终端归属的全局角色 ID；dir 不为空时在这个目录启动（聊天工作区的子文件夹），否则在工作区目录。
 func (d *Daemon) startAgentInWithRole(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, roleID string, env ...string) (*session, error) {
 	return d.startAgentWithRole(d.launchTerminal, w, dir, name, model, prompt, cols, rows, true, roleID, env...)
 }
 
-// startAgentLocked 同 startAgentIn，调用方已经持有 handoff.startMu 的读锁（读锁不可重入）。
+// startAgentLocked 启动 agent，调用方已经持有 handoff.startMu 的读锁（读锁不可重入）。
 func (d *Daemon) startAgentLocked(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
 	return d.startAgentWith(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, true, env...)
 }
@@ -172,12 +167,7 @@ func (d *Daemon) startAgentLockedWithRole(w store.Workspace, dir, name string, m
 	return d.startAgentWithRole(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, true, roleID, env...)
 }
 
-// startAgentLockedValidated 同 startAgentLocked，供 taskStart 在已做过前置预检后复用，避免并发刷新留下 worktree。
-func (d *Daemon) startAgentLockedValidated(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, env ...string) (*session, error) {
-	return d.startAgentWith(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, false, env...)
-}
-
-// startAgentLockedValidatedWithRole 同 startAgentLockedValidated，并记录终端归属的全局角色 ID。
+// startAgentLockedValidatedWithRole 同 startAgentLocked，供 taskStart 在已做过前置预检后复用并记录全局角色 ID，避免并发刷新留下 worktree。
 func (d *Daemon) startAgentLockedValidatedWithRole(w store.Workspace, dir, name string, model agent.Model, prompt string, cols, rows int, roleID string, env ...string) (*session, error) {
 	return d.startAgentWithRole(d.launchTerminalLocked, w, dir, name, model, prompt, cols, rows, false, roleID, env...)
 }

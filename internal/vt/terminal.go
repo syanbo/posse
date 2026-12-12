@@ -63,20 +63,16 @@ const (
 	optClipboardWrite     = 26
 	optScrollbackMaxBytes = 27
 	optModeDefault        = 33
-	optMode               = 34
 	optTerminfoName       = 37
 
-	dataCols           = 1
-	dataRows           = 2
-	dataCursorX        = 3
-	dataCursorY        = 4
-	dataActiveScreen   = 6
-	dataScrollbar      = 9
-	dataMouseTracking  = 11
-	dataTitle          = 12
-	dataViewportActive = 32
-	dataMode           = 37
-	dataMouseShape     = 41
+	dataCols         = 1
+	dataRows         = 2
+	dataCursorX      = 3
+	dataCursorY      = 4
+	dataActiveScreen = 6
+	dataScrollbar    = 9
+	dataTitle        = 12
+	dataMode         = 37
 )
 
 // NewTerminal makes a terminal of cols columns and rows rows.

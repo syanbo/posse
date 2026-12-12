@@ -201,9 +201,6 @@ func loadPage(p *mygo.Page, link string) error {
 	return p.LoadURL(link)
 }
 
-// openWeb 在工作区的文件标签里新开一个网页标签，键盘交给页面。
-func (a *app) openWeb(w *workspace, link string) { a.openWebTabFrom(w, link, "", true) }
-
 // openWebFrom 在工作区的文件标签里新开一个网页标签并显式记录发起方标签键（如链接所在的终端或父网页）。
 func (a *app) openWebFrom(w *workspace, link, sourceKey string) {
 	a.openWebTabFrom(w, link, sourceKey, true)
@@ -639,10 +636,6 @@ func (a *app) reusableWebTab(w *workspace, id int) *fileDoc {
 		}
 	}
 	return nil
-}
-
-func (d *fileDoc) isLiveWebTab() bool {
-	return d != nil && d.web != nil && d.web.view != nil && !d.web.view.IsDestroyed()
 }
 
 func (d *fileDoc) isWebTab() bool {

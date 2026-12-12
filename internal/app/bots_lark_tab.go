@@ -890,16 +890,6 @@ func (a *app) matchRoleDirectSummaries(r store.Bot) []discSummary {
 	return out
 }
 
-// matchRoleDirectSummary 找出归属指定机器人最近活跃的一条 1:1 直聊摘要（含已绑定该机器人的飞书单聊）。
-func (a *app) matchRoleDirectSummary(r store.Bot) *discSummary {
-	list := a.matchRoleDirectSummaries(r)
-	if len(list) == 0 {
-		return nil
-	}
-	cp := list[0]
-	return &cp
-}
-
 // roleHasLarkDM 报告该机器人是否已绑定任意飞书应用的默认单聊接待。
 func (a *app) roleHasLarkDM(roleID string) bool {
 	for _, b := range a.lark.bots {

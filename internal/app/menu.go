@@ -16,9 +16,9 @@ import (
 var launchPanelSeq atomic.Uint64
 
 // popMenu 是 Posse 自己画的菜单，代替系统菜单（NSMenu）：系统菜单的悬停高亮是系统强调色、底板是毛玻璃，都改不了。
-// build 里可用 Item(...).Shortcut().Disabled().Checked().Chosen() / OnClick(...)、Separator、Submenu。
-// 打开时先跑一遍收集菜单项（Chosen 都是 false）画出列表；用户选中某一项后以 chosen = seq 再跑一遍，那一项的 Chosen 报告 true（并执行可选的 OnClick）。
-// 所以 build 前后两遍加的项要一致，动作写在 Chosen 或 OnClick 里。
+// build 里可用 Item(...).Shortcut().Disabled().Checked().Chosen()、Separator、Submenu。
+// 打开时先跑一遍收集菜单项（Chosen 都是 false）画出列表；用户选中某一项后以 chosen = seq 再跑一遍，那一项的 Chosen 报告 true。
+// 所以 build 前后两遍加的项要一致，动作写在 Chosen 里。
 type popMenu struct {
 	items  []*menuItem
 	seq    *int // 所有层共用的编号，认出选中的是哪一项
@@ -43,7 +43,6 @@ type menuItem struct {
 	danger    bool  // 文字和图标用警示色（关闭这类要确认的操作）
 	checked   *bool // 不为 nil 时是可勾选的项
 	sub       *popMenu
-	onClick   func() // 可选的点击回调，与两遍 Chosen() 模式并存
 }
 
 func newPopMenu(seq *int, chosen int) *popMenu { return &popMenu{seq: seq, chosen: chosen} }
@@ -84,12 +83,6 @@ func (it *menuItem) Checked(on bool) *menuItem { it.checked = &on; return it }
 func (it *menuItem) Danger() *menuItem         { it.danger = true; return it }
 func (it *menuItem) Tooltip(tip string) *menuItem {
 	it.tip = tip
-	return it
-}
-
-// OnClick 绑定该菜单项被选中时的回调，可替代或配合 Chosen() 使用。
-func (it *menuItem) OnClick(fn func()) *menuItem {
-	it.onClick = fn
 	return it
 }
 
@@ -628,11 +621,7 @@ func mountMenuPanel(panel ui.Element, st *menuState, build func(m *popMenu), gen
 			st.close(false)
 		}
 		seq := 0
-		acted := newPopMenu(&seq, picked)
-		build(acted)
-		if it := findItemDeep(acted.items, picked); it != nil && !it.disabled && it.onClick != nil {
-			it.onClick()
-		}
+		build(newPopMenu(&seq, picked))
 		if keep {
 			st.itemsRev.Update(func(n uint64) uint64 { return n + 1 })
 		} else if st.open {
@@ -806,20 +795,6 @@ func findItem(items []*menuItem, seq int) *menuItem {
 	for _, it := range items {
 		if it.seq == seq {
 			return it
-		}
-	}
-	return nil
-}
-
-func findItemDeep(items []*menuItem, seq int) *menuItem {
-	for _, it := range items {
-		if it.seq == seq {
-			return it
-		}
-		if it.sub != nil {
-			if found := findItemDeep(it.sub.items, seq); found != nil {
-				return found
-			}
 		}
 	}
 	return nil

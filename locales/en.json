@@ -12765,104 +12765,6 @@
   "@botsModalTabRoles": {
     "description": "Segmented tab in the Bots window header to view individual bots."
   },
-  "botsSquadNew": "New Squad",
-  "@botsSquadNew": {
-    "description": "Button and editor title for creating a new squad template."
-  },
-  "botsSquadImportPresets": "Import starter squads",
-  "@botsSquadImportPresets": {
-    "description": "Button to seed recommended starter squad templates."
-  },
-  "botsSquadPresetsAdded": "{count, plural, one {Added 1 starter squad} other {Added # starter squads}}",
-  "@botsSquadPresetsAdded": {
-    "description": "Toast notice shown after importing starter squads.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "botsSquadPresetsAllExist": "Starter squads are already in your library.",
-  "@botsSquadPresetsAllExist": {
-    "description": "Toast notice when all starter squads already exist."
-  },
-  "botsSquadEmptyTitle": "No squads yet",
-  "@botsSquadEmptyTitle": {
-    "description": "Empty state heading on the Squads tab."
-  },
-  "botsSquadEmptyNote": "Bundle roles into reusable squads to launch a pre-assembled group chat in one click.",
-  "@botsSquadEmptyNote": {
-    "description": "Empty state body text on the Squads tab."
-  },
-  "botsSquadNameLabel": "Squad Name",
-  "@botsSquadNameLabel": {
-    "description": "Field label for squad name."
-  },
-  "botsSquadNamePlaceholder": "e.g. Delivery Pipeline, Cross-Review Squad",
-  "@botsSquadNamePlaceholder": {
-    "description": "Placeholder text for squad name."
-  },
-  "botsSquadDescLabel": "Description",
-  "@botsSquadDescLabel": {
-    "description": "Field label for squad collaboration description."
-  },
-  "botsSquadDescPlaceholder": "Describe when to use this squad and how roles should collaborate…",
-  "@botsSquadDescPlaceholder": {
-    "description": "Placeholder text for squad description."
-  },
-  "botsSquadModeLabel": "Collaboration Mode",
-  "@botsSquadModeLabel": {
-    "description": "Field label for squad collaboration mode."
-  },
-  "botsSquadModeFree": "Free",
-  "@botsSquadModeFree": {
-    "description": "Free-form squad collaboration mode."
-  },
-  "botsSquadModePipeline": "Pipeline",
-  "@botsSquadModePipeline": {
-    "description": "Sequential handoff squad collaboration mode."
-  },
-  "botsSquadModeParallel": "Parallel",
-  "@botsSquadModeParallel": {
-    "description": "Parallel cross-check squad collaboration mode."
-  },
-  "botsSquadModeFreeHint": "Members join the same group chat and respond whenever mentioned.",
-  "@botsSquadModeFreeHint": {
-    "description": "Hint text explaining free squad collaboration mode."
-  },
-  "botsSquadModePipelineHint": "Roles hand off sequentially in the selected order (1 → 2 → 3).",
-  "@botsSquadModePipelineHint": {
-    "description": "Hint text explaining pipeline squad collaboration mode."
-  },
-  "botsSquadAutoHandoff": "Auto hand off to next role",
-  "@botsSquadAutoHandoff": {
-    "description": "Checkbox label for automatically handing off pipeline steps when a member finishes."
-  },
-  "botsSquadAutoHandoffHint": "When enabled, finishing step k automatically forwards to step k+1 unless the member already handed off manually.",
-  "@botsSquadAutoHandoffHint": {
-    "description": "Helper text under the auto handoff checkbox in the squad editor."
-  },
-  "botsSquadIsolateWorktrees": "Create isolated Git worktree for each writable role",
-  "@botsSquadIsolateWorktrees": {
-    "description": "Checkbox label in the squads view to create separate Git worktrees for non-readonly members when launching a squad."
-  },
-  "botsSquadModeParallelHint": "Roles analyze independently in parallel so you can compare findings.",
-  "@botsSquadModeParallelHint": {
-    "description": "Hint text explaining parallel squad collaboration mode."
-  },
-  "botsSquadRolesLabel": "Squad Members",
-  "@botsSquadRolesLabel": {
-    "description": "Field label for picking roles belonging to a squad."
-  },
-  "botsSquadRolesSelected": "{count, plural, =0 {None selected} one {1 selected} other {# selected}}",
-  "@botsSquadRolesSelected": {
-    "description": "Counter showing how many roles are picked for a squad.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "botsWindowTitle": "Bots",
   "@botsWindowTitle": {
     "description": "Title of the standalone global Bots window."
@@ -13011,10 +12913,6 @@
   "@botsStartTerminalBtn": {
     "description": "Action button in the Roles window header to launch a terminal with the selected role."
   },
-  "botsSquadLaunchBtn": "Launch Group Chat",
-  "@botsSquadLaunchBtn": {
-    "description": "Action button in the Squads detail header to launch a group chat in a chosen workspace."
-  },
   "botsCurrentWorkspaceTag": "Current",
   "@botsCurrentWorkspaceTag": {
     "description": "Tag marking the main window’s active workspace inside action dropdown menus."
@@ -13030,39 +12928,6 @@
   "botsNoWorkspaces": "No workspaces available",
   "@botsNoWorkspaces": {
     "description": "Menu item shown when no workspaces exist to launch a role or squad."
-  },
-  "botsSquadRolesEmpty": "Create roles first before assembling a squad.",
-  "@botsSquadRolesEmpty": {
-    "description": "Empty state hint inside the squad member picker when no roles exist."
-  },
-  "botsSquadDeleteConfirm": "Delete squad “{name}”?",
-  "@botsSquadDeleteConfirm": {
-    "description": "Confirmation dialog title when deleting a squad template.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "botsSquadDeleteConfirmBody": "Existing group chats launched from this squad will not be affected.",
-  "@botsSquadDeleteConfirmBody": {
-    "description": "Confirmation dialog body when deleting a squad template."
-  },
-  "botsSquadPresetPipelineName": "Delivery Pipeline",
-  "@botsSquadPresetPipelineName": {
-    "description": "Starter squad template name for sequential delivery pipeline."
-  },
-  "botsSquadPresetPipelineDesc": "Break down requirements, implement changes, and audit before landing.",
-  "@botsSquadPresetPipelineDesc": {
-    "description": "Starter squad template description for sequential delivery pipeline."
-  },
-  "botsSquadPresetReviewName": "Cross-Review Squad",
-  "@botsSquadPresetReviewName": {
-    "description": "Starter squad template name for parallel cross-review."
-  },
-  "botsSquadPresetReviewDesc": "Two roles independently review designs or diffs and cross-check blind spots.",
-  "@botsSquadPresetReviewDesc": {
-    "description": "Starter squad template description for parallel cross-review."
   },
   "groupChatTitle": "Bots",
   "@groupChatTitle": {

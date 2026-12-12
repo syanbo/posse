@@ -14,7 +14,6 @@ type styleColor struct {
 }
 
 const (
-	colorNone    = 0
 	colorPalette = 1
 	colorRGB     = 2
 )

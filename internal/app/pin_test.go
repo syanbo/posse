@@ -44,7 +44,6 @@ func TestPinnedParkedTabsAndSidebar(t *testing.T) {
 	if len(side) != 3 || side[1].ID != "t-parked" {
 		t.Fatalf("sidebarSessions should keep parked in place: %+v", side)
 	}
-	// TODO(mygo 1.0): L reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	m := L()
 	if _, detail := a.terminalDisplay(m, w.Terminals[1]); detail != "休眠固定会话" {
 		t.Fatalf("parked terminalDisplay = %q, want 休眠固定会话", detail)

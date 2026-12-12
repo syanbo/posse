@@ -52,11 +52,6 @@ func atToken(text string, caret int) (int, string) {
 	return -1, ""
 }
 
-// atCandidates 是按 query 筛出的候选（仅群内成员与人，保留给既有测试使用）。
-func atCandidates(d *discDetail, members []discMember, query string) []atCandidate {
-	return atCandidatesWithRoles(d, members, nil, query)
-}
-
 // atCandidatesWithRoles 按 query 同时检索「群内成员 + 尚未入群的全局角色 + 群内人员」。
 func atCandidatesWithRoles(d *discDetail, members []discMember, roles []store.Bot, query string) []atCandidate {
 	q := strings.ToLower(query)

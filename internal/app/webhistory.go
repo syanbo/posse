@@ -30,7 +30,6 @@ const (
 	webHistoryOpenWeb     = "web"
 	webHistoryOpenPreview = "preview"
 
-	webFilterAll  = 0
 	webFilterWeb  = 1
 	webFilterHTML = 2
 )
@@ -366,20 +365,6 @@ func (a *app) workspaceForWebDoc(wd *webDoc) *workspace {
 	for wsID, v := range a.files {
 		for _, d := range v.docs {
 			if d.web == wd {
-				return a.workspace(wsID)
-			}
-		}
-	}
-	return nil
-}
-
-func (a *app) workspaceForFileDoc(d *fileDoc) *workspace {
-	if d == nil {
-		return nil
-	}
-	for wsID, v := range a.files {
-		for _, x := range v.docs {
-			if x == d {
 				return a.workspace(wsID)
 			}
 		}

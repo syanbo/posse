@@ -813,20 +813,3 @@ func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func(
 		})
 	})
 }
-
-// discActiveFilePath 供复用文件栏在会话页判断当前文件定位是否可用。
-func (a *app) discActiveFileDoc(roomKey string) (*workspace, *fileDoc) {
-	st := a.discTabsFor(roomKey)
-	if st == nil || st.active == "" || strings.HasPrefix(st.active, discTermTabPrefix) {
-		return nil, nil
-	}
-	i := slices.IndexFunc(st.tabs, func(t discSubTab) bool { return t.key == st.active })
-	if i < 0 {
-		return nil, nil
-	}
-	w := a.workspace(st.tabs[i].wsID)
-	if w == nil {
-		return nil, nil
-	}
-	return w, a.docByKey(w, st.tabs[i].key)
-}

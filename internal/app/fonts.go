@@ -407,35 +407,6 @@ func (a *app) fontList(p *fontPick, current, fallback, defaultLabel string, pick
 	}
 }
 
-// fontSizeStepper 是字号的"− 13 + 默认"一组按钮。
-func fontSizeStepper(size, def float32, set func(float32)) {
-	stepper(L().SettingsFontSize(), fmt.Sprintf("%g", size), func(d int) { set(size + float32(d)) }, func() { set(def) })
-}
-
-// stepper 是"− 值 + 默认"一组按钮：step 收到 -1 或 1，reset 恢复默认；what 是读屏念的名字。
-func stepper(what, value string, step func(d int), reset func()) {
-	m := L()
-	pressable(textButton("−")).Label(m.FontsDecrease(what)).OnClick(func() {
-		step(-1)
-	})
-	ui.Text(value).Style(style.FontSize(fsBody), style.FontFeatures("tnum"), style.Width(sz(32)), style.Align(style.Center), style.Justify(style.Center))
-	pressable(textButton("+")).Label(m.FontsIncrease(what)).OnClick(func() {
-		step(1)
-	})
-	pressable(textButton(m.CommonDefault())).Label(m.FontsResetWhat(what)).OnClick(func() {
-		reset()
-	})
-}
-
-// previewBlock 是设置卡片底部的预览：上面一条细线和"预览"二字，内容直接放在卡片底色上，
-// 卡片和终端、编辑器同一个底色，看到的就是实际的样子。
-func previewBlock(body func()) {
-	ui.Column().Style(style.Gap(8), style.Padding(16, 0, 0, 0), style.Margin(4, 0, 0, 0)).Children(func() {
-		ui.Text(L().CommonPreview()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-		body()
-	})
-}
-
 // termPreviewLines 是终端预览的内容：每段是颜色在调色板里的序号（-1 是前景色）、是否粗体和文字。
 // 分支图标来自 Nerd Font，看得出选的字体缺不缺图标。
 func termPreviewLines(m locales.Messages) [][]termPreviewSeg {
@@ -496,14 +467,6 @@ func (a *app) termPreviewContent() {
 	})
 }
 
-// termPreview 照终端的配色、用终端同样的字体（字重、粗体、行高、平滑）画一段提示符、ls 和中英混排。
-// 和终端一样自己排字画出来：普通文字的字体平滑关不掉，用 RichText 看不出平滑的区别。
-func (a *app) termPreview() {
-	previewBlock(func() {
-		a.termPreviewContent()
-	})
-}
-
 // editorPreviewText 是编辑器预览的示例代码，注释和返回的问候语按界面语言填。
 const editorPreviewText = `// %s
 func greet(name string) string {
@@ -529,11 +492,4 @@ func (a *app) editorPreviewContent() {
 	a.editorDemo.Font, a.editorDemo.LineHeight, a.editorDemo.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
 	a.editorDemo.Theme = editorTheme(currentTheme(c).Dark)
 	editor.View(a.editorDemo).Key("editor-preview")
-}
-
-// editorPreview 是一个只读的真编辑器，高亮、行号、行高都和文件标签里一样。
-func (a *app) editorPreview() {
-	previewBlock(func() {
-		a.editorPreviewContent()
-	})
 }

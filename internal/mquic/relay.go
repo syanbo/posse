@@ -21,9 +21,8 @@ var ErrRelayDenied = errors.New("mquic: relay denied registration")
 var ErrRelayTimeout = errors.New("mquic: relay did not answer")
 
 const (
-	relayAckPending = 0
-	relayAckOK      = 1
-	relayAckDenied  = 2
+	relayAckOK     = 1
+	relayAckDenied = 2
 
 	waitAckRetryInterval = 250 * time.Millisecond
 )

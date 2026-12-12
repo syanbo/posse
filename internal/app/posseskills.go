@@ -147,9 +147,7 @@ func (a *app) posseSkillsLine() {
 	if !pending && len(st.Taken) == 0 {
 		return
 	}
-	// TODO(mygo 1.0): .Background(colors(t).tint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Style(s.Margin(0, navEnd, 4, trafficLightX-navPad), s.Padding(8, navPad), s.Gap(6), s.Radius(rControl), s.Background(colors(t).tint)).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if pending {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Icon(iconSkill).Style(s.FontSize(iconSize), s.TextColor(s.Palette.Accent), s.NoShrink(true))
@@ -158,13 +156,11 @@ func (a *app) posseSkillsLine() {
 					text, verb = m.SkillsPosseOutdated(), m.SkillsUpdate()
 				}
 				ui.Text(text).Style(s.FontSize(fsBody), s.Grow(1), s.Shrink(1))
-				// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
 				pressable(accentButton(verb)).OnClick(func() {
 					a.installPosseSkills(m)
 				})
 			})
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(st.Taken) > 0 {
 			ui.Text(m.SkillsPosseTaken(strings.Join(st.Taken, m.SkillsListSeparator()))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
 		}

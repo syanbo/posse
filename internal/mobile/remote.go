@@ -14,7 +14,6 @@ const (
 	remoteListTimeout    = 5 * time.Second
 	remoteParamLimit     = 4 << 10
 	remoteAuthReplyLimit = 16 << 10
-	remoteEventBuf       = 32
 )
 
 // RemoteHostSummary 是主 Mac 暴露给手机端的只读 SSH 远程机摘要（不含本机程序路径或敏感配置）。

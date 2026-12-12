@@ -253,7 +253,6 @@ func fileIcon(t *ui.Theme, name string) (*ui.SVG, s.Color) {
 func dirGlyph(name string, size float32) ui.Element {
 	c := ui.Current()
 	svg, color := dirIcon(currentTheme(c), name)
-	// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Icon(svg).Style(s.FontSize(size), s.TextColor(color), s.NoShrink(true))
 }
 
@@ -268,7 +267,6 @@ func changeGlyph(name string, dir, deleted bool) {
 	if deleted {
 		color = s.Palette.TextMuted
 	}
-	// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Icon(svg).Style(s.FontSize(iconSize), s.TextColor(color), s.NoShrink(true))
 }
 
@@ -276,6 +274,5 @@ func changeGlyph(name string, dir, deleted bool) {
 func fileGlyph(name string, size float32) ui.Element {
 	c := ui.Current()
 	svg, color := fileIcon(currentTheme(c), name)
-	// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Icon(svg).Style(s.FontSize(size), s.TextColor(color), s.NoShrink(true))
 }

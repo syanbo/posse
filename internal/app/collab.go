@@ -490,23 +490,6 @@ func (a *app) inviteDialog() {
 	})
 }
 
-func (a *app) openJoin() {
-	if owner := a.windowOwner(); owner != nil {
-		if owner.views != nil && a != owner {
-			if owner.host != nil {
-				owner.host.prepareLocalReturn()
-			}
-			owner.views.show(owner.viewID)
-		}
-		a = owner
-	}
-	a.disc.join = joinForm{open: true}
-	if text := mygo.Clipboard.ReadText(); strings.Contains(text, collaboration.InvitePrefix) {
-		a.disc.join.text = text
-	}
-	a.markDirty()
-}
-
 func (a *app) joinDialog() {
 	f := &a.disc.join
 	openSig := ui.NewSignal(f.open)

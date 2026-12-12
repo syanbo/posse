@@ -118,7 +118,6 @@ func (a *app) runningList() {
 			a.runOrder = slices.Insert(a.runOrder, runInsertAt(a.runOrder, r, rank), id)
 		}
 	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(a.runOrder) == 0 {
 		// 连不上常驻进程时上面或错误条已经写了，不说没有会话
 		if !a.loaded || a.pollDown {

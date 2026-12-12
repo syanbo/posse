@@ -360,14 +360,12 @@ func TestLocalDesktopRepositoryIdentity(t *testing.T) {
 		t.Fatal("initial local discovery was not retained")
 	}
 	connectLocalDesktop(t, a)
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
 	pumpSaves(t, []*app{a}, func() bool { return !v.repos.scanning && !v.git.poll.busy })
 	if v.remote || v.git != old || v.ch.message != "keep local draft" || len(v.git.picks) != 1 || v.git.identity != discovery.Repos[0].Identity || !a.fetchWritable(v) {
 		t.Fatal("desktop discovery lost local state or did not enable Fetch")
 	}
 	for i := 0; i < 3; i++ {
-		// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 		a.pollRepos(v)
 	}
 	if calls.Load() != 1 {
@@ -595,27 +593,21 @@ func TestLocalDesktopRepositoryFailureRetry(t *testing.T) {
 	f.mu.Unlock()
 	waiting := 0
 	v.repos.waiting = append(v.repos.waiting, func() { waiting++ })
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
 	pumpSaves(t, []*app{a}, func() bool { return !v.repos.scanning })
 	failedAt := v.repos.scanAt
 	if v.repos.err == "" || failedAt.IsZero() || v.repos.request.app != nil || a.fetchWritable(v) {
 		t.Fatal("failed first discovery published a successful identity")
 	}
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
 	if v.repos.scanning || calls.Load() != 1 || v.repos.scanAt != failedAt || waiting != 0 || len(v.repos.waiting) != 1 {
 		t.Fatal("failed discovery immediately retried or consumed waiting callbacks")
 	}
 	v.repos.scanAt = time.Now().Add(-gitPollEvery)
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
 	waitConnectionEvent(t, entered)
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
 	if calls.Load() != 2 || !v.repos.scanning {
 		t.Fatal("discovery retry was not a single in-flight request")
@@ -629,7 +621,6 @@ func TestLocalDesktopRepositoryFailureRetry(t *testing.T) {
 	f.desktopCall = func(context.Context, rpc.DesktopCall) (any, error) { return discovery, nil }
 	f.mu.Unlock()
 	v.repos.scanAt = time.Now().Add(-gitPollEvery)
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
 	pumpSaves(t, []*app{a}, func() bool { return !v.repos.scanning })
 	if waiting != 1 || len(v.repos.waiting) != 0 || !a.fetchWritable(v) {
@@ -726,9 +717,7 @@ func TestLocalDesktopRepositoryRescanKeepsFetch(t *testing.T) {
 	if !a.fetchWritable(v) || v.git != old || v.git.identity != identity || v.repos.request != request || v.repos.err == "" {
 		t.Fatal("failed rescan discarded a current successful identity")
 	}
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
 	if v.repos.scanning || calls.Load() != 1 {
 		t.Fatal("failed rescan immediately retried")
@@ -739,7 +728,6 @@ func TestLocalDesktopRepositoryRescanKeepsFetch(t *testing.T) {
 		t.Fatal("new control identity used an old discovery result")
 	}
 	v.repos.scanAt = time.Now().Add(-gitPollEvery)
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
 	pumpSaves(t, []*app{a}, func() bool { return !v.repos.scanning && !v.git.poll.busy })
 	if a.fetchWritable(v) || v.repos.request != request || v.git.identity != identity {
@@ -749,7 +737,6 @@ func TestLocalDesktopRepositoryRescanKeepsFetch(t *testing.T) {
 	f.desktopCall = func(context.Context, rpc.DesktopCall) (any, error) { return discovery, nil }
 	f.mu.Unlock()
 	v.repos.scanAt = time.Now().Add(-gitPollEvery)
-	// TODO(mygo 1.0): pollRepos reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.pollRepos(v)
 	pumpSaves(t, []*app{a}, func() bool { return !v.repos.scanning && !v.git.poll.busy })
 	if !a.fetchWritable(v) || !v.repos.request.current() || v.git != old || v.git.identity != identity {

@@ -331,7 +331,6 @@ func TestSendWebContextNonSplitPendingPasteAndShellConfirm(t *testing.T) {
 	t.Cleanup(func() { tm.Close() })
 	tm.Feed([]byte("\x1b[?2004h")) // 开启 DECSET 2004
 	a.panes[0] = &termView{id: "t1", term: tm, attached: time.Now()}
-	// TODO(mygo 1.0): flushPendingWebPaste reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 	a.flushPendingWebPaste()
 	if a.pendingWebPaste != nil {
 		t.Fatal("pendingWebPaste should be drained once pane is ready")
@@ -559,7 +558,6 @@ func TestPreviewWebUpgrade(t *testing.T) {
 		tc.prep()
 		tt := newTester(func() {
 			c := ui.Current()
-			// TODO(mygo 1.0): .Background(colors(c.Theme()).canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colors(c.Theme()).canvas)).Children(func() {
 				a.webView(w, doc)
 			})

@@ -239,10 +239,6 @@ func (s *pluginSurfaceSession) pullFrame() bool {
 	return true
 }
 
-func (a *app) pluginDevices() *pluginDeviceState {
-	return &a.windowOwner().pluginDev
-}
-
 func (a *app) deviceDockWidth() float32 {
 	owner := a.windowOwner()
 	if owner.pluginDev.dockDrag.start != 0 {

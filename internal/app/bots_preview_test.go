@@ -141,16 +141,6 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 	a.roles.list = samplePreviewRoles()
 	// 负数 Color 渲染不应 panic
 	a.roles.list[0].Color = -3
-	a.roles.squads = []store.Squad{
-		{
-			ID:          "sq_review",
-			Name:        "代码审查小队",
-			Description: "架构师先给方案，审查官复核风险。",
-			Mode:        store.SquadModePipeline,
-			BotIDs:      []string{"role_arch", "role_rev"},
-			LeadBotID:   "role_arch",
-		},
-	}
 	a.roles.repoLoaded = true
 	a.roles.repoWSID = "w1"
 	a.roles.repoRoles = []roleDiscovered{
