@@ -9,38 +9,43 @@ import (
 	"posse/internal/rpc"
 )
 
-func (d *Daemon) filesResourceVersion(ctx context.Context, raw json.RawMessage) (any, error) {
-	request, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
-	if !ok || !request.readOnly {
-		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop identity required for resource reads")
+func resourceReadError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
-	var p rpc.FileResourceVersionParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	if errors.Is(err, files.ErrResourcePath) {
+		return rpc.Errorf(rpc.CodeBadRequest, "%s", err)
+	}
+	if err != nil {
+		return fileRPCError(err)
+	}
+	return nil
+}
+
+func (d *Daemon) filesResourceVersion(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := requireDesktopRead(ctx, "desktop identity required for resource reads"); err != nil {
+		return nil, err
+	}
+	p, err := decodeRPC[rpc.FileResourceVersionParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := filePath(p.Root); err != nil {
 		return nil, err
 	}
 	version, err := files.ReadResourceVersion(ctx, p.Root, p.Path)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
-	}
-	if errors.Is(err, files.ErrResourcePath) {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err)
-	}
-	if err != nil {
-		return nil, fileRPCError(err)
+	if err := resourceReadError(ctx, err); err != nil {
+		return nil, err
 	}
 	return version, nil
 }
 
 func (d *Daemon) filesResourceRange(ctx context.Context, raw json.RawMessage) (any, error) {
-	request, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
-	if !ok || !request.readOnly {
-		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop identity required for resource reads")
+	if err := requireDesktopRead(ctx, "desktop identity required for resource reads"); err != nil {
+		return nil, err
 	}
-	var p rpc.FileResourceRangeParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[rpc.FileResourceRangeParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := filePath(p.Root); err != nil {
@@ -50,14 +55,8 @@ func (d *Daemon) filesResourceRange(ctx context.Context, raw json.RawMessage) (a
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid file range; maximum length is %d bytes", files.RangeLimit)
 	}
 	r, err := files.ReadResourceRange(ctx, p.Root, p.Path, p.Offset, p.Limit, p.Expected)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
-	}
-	if errors.Is(err, files.ErrResourcePath) {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err)
-	}
-	if err != nil {
-		return nil, fileRPCError(err)
+	if err := resourceReadError(ctx, err); err != nil {
+		return nil, err
 	}
 	return rpc.FileRangeResult{Data: r.Data, Stamp: r.Stamp, EOF: r.EOF}, nil
 }

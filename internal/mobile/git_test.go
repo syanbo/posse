@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"posse/internal/gitx"
-	"posse/internal/term"
 )
 
 // 工作区目录下有几个仓库：新版 App 拿到按仓库分开的列表，旧版拿第一个仓库。
@@ -50,17 +49,7 @@ func TestGitStatusMultiRepo(t *testing.T) {
 	write(filepath.Join(ws, "a", "inner", "README"), "one\ninner\n")
 	write(filepath.Join(base, "c", "new.txt"), "c\n")
 
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}, dir: ws}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, ws)
 	caps := func(c ...string) {
 		result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{"client": "posse-flutter", "version": 1, "capabilities": c})))
 	}

@@ -23,8 +23,8 @@ func fileOperationError(ctx context.Context, err error) error {
 }
 
 func (d *Daemon) filesEntry(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p rpc.FileVersionParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[rpc.FileVersionParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := filePath(p.Path); err != nil {
@@ -39,12 +39,11 @@ func (d *Daemon) filesTrash(ctx context.Context, raw json.RawMessage) (any, erro
 }
 
 func (d *Daemon) trashFileEntry(ctx context.Context, raw json.RawMessage, move func(string) (string, error)) (any, error) {
-	request, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
-	if !ok || request.readOnly {
-		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop identity required for file trash")
+	if err := requireDesktopWrite(ctx, "desktop identity required for file trash"); err != nil {
+		return nil, err
 	}
-	var p rpc.FileTrashParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[rpc.FileTrashParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := filePath(p.Path); err != nil {

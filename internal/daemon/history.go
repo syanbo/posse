@@ -308,13 +308,13 @@ type historyListResult struct {
 	Status   historyStatus     `json:"status"`
 }
 
-func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p historyQueryParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
+func (d *Daemon) prepareHistoryQuery(ctx context.Context, raw json.RawMessage) (historyQueryParams, *history.Index, bool, error) {
+	p, err := decodeRPC[historyQueryParams](raw)
+	if err != nil {
+		return historyQueryParams{}, nil, false, err
 	}
 	if err := p.validate(); err != nil {
-		return nil, err
+		return historyQueryParams{}, nil, false, err
 	}
 	wait := historyWait
 	if p.StaleOK {
@@ -322,6 +322,14 @@ func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	indexing := d.refreshHistory(ctx, false, wait)
 	idx, err := d.historyIndex()
+	if err != nil {
+		return historyQueryParams{}, nil, false, err
+	}
+	return p, idx, indexing, nil
+}
+
+func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, error) {
+	p, idx, indexing, err := d.prepareHistoryQuery(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -337,19 +345,7 @@ func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, e
 }
 
 func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p historyQueryParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if err := p.validate(); err != nil {
-		return nil, err
-	}
-	wait := historyWait
-	if p.StaleOK {
-		wait = 0
-	}
-	indexing := d.refreshHistory(ctx, false, wait)
-	idx, err := d.historyIndex()
+	p, idx, indexing, err := d.prepareHistoryQuery(ctx, raw)
 	if err != nil {
 		return nil, err
 	}

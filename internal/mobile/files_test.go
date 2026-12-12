@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"posse/internal/term"
 )
 
 func TestPhoneFiles(t *testing.T) {
@@ -22,17 +20,7 @@ func TestPhoneFiles(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "logo.png"), []byte("\x89PNG\x00"), 0o644)
 	os.WriteFile(filepath.Join(dir, "big.txt"), []byte(strings.Repeat("中", fileReadMax)), 0o644)
 
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}, dir: dir}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, dir)
 	wt := "id:p1::w1"
 
 	names := func(rel string) []string {
@@ -129,17 +117,7 @@ func TestPhoneFilesAbsolutePath(t *testing.T) {
 	os.WriteFile(filepath.Join(extDir, "note.txt"), []byte("outside ok"), 0o644)
 	os.WriteFile(filepath.Join(subDir, "shot.png"), []byte("\x89PNG\x00"), 0o644)
 
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}, dir: wsDir}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, wsDir)
 
 	// 不依赖 worktree 即可按绝对路径读文件、图片预览、目录和 stat
 	rd := result(t, p.next(p.call("files.read", map[string]any{"absolutePath": filepath.Join(extDir, "note.txt")})))

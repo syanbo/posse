@@ -88,49 +88,58 @@ func fileSearchRelative(path string) (string, error) {
 	return clean, nil
 }
 
-func (d *Daemon) filesSearch(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p rpc.FileSearchParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
+func prepareScopedFileSearch(ctx context.Context, root string, singleRepo bool, rawDir string, rawOverlay map[string]string, validate func(dir string) error) (*files.List, map[string]string, error) {
+	if err := filePath(root); err != nil {
+		return nil, nil, err
 	}
-	if err := filePath(p.Root); err != nil {
-		return nil, err
-	}
-	dir, err := fileSearchRelative(p.Query.Dir)
+	dir, err := fileSearchRelative(rawDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if dir == "." {
 		dir = ""
 	}
-	p.Query.Dir = dir
-	overlay, err := fileSearchOverlay(ctx, p.Overlay)
+	overlay, err := fileSearchOverlay(ctx, rawOverlay)
+	if err != nil {
+		return nil, nil, err
+	}
+	if validate != nil {
+		if err := validate(dir); err != nil {
+			return nil, nil, err
+		}
+	}
+	l, err := targetFileList(ctx, rpc.FileListParams{Root: root, SingleRepo: singleRepo})
+	if err != nil {
+		return nil, nil, err
+	}
+	l, err = files.ScopedList(ctx, l, dir)
+	if err := fileOperationError(ctx, err); err != nil {
+		return nil, nil, err
+	}
+	return l, overlay, nil
+}
+
+func (d *Daemon) filesSearch(ctx context.Context, raw json.RawMessage) (any, error) {
+	p, err := decodeRPC[rpc.FileSearchParams](raw)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := p.Query.Compile(); err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid file search pattern: %v", err)
-	}
-	l, err := targetFileList(ctx, rpc.FileListParams{Root: p.Root, SingleRepo: p.SingleRepo})
+	l, overlay, err := prepareScopedFileSearch(ctx, p.Root, p.SingleRepo, p.Query.Dir, p.Overlay, func(dir string) error {
+		p.Query.Dir = dir
+		if _, err := p.Query.Compile(); err != nil {
+			return rpc.Errorf(rpc.CodeBadRequest, "invalid file search pattern: %v", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	l, err = files.ScopedList(ctx, l, p.Query.Dir)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, fileRPCError(err)
 	}
 	var out rpc.FileSearchResult
 	truncated, err := files.Search(ctx, l, p.Query, overlay, func(hits []files.Hit) {
 		out.Hits = append(out.Hits, hits...)
 	})
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, fileRPCError(err)
+	if err := fileOperationError(ctx, err); err != nil {
+		return nil, err
 	}
 	out.Truncated = truncated || l.Truncated
 	return fileSearchReply(ctx, out)

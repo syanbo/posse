@@ -38,72 +38,65 @@ type projectInfo struct {
 }
 
 func (d *Daemon) projectAdd(ctx context.Context, raw json.RawMessage) (any, error) {
-	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
-	if opErr != nil {
-		return nil, opErr
-	}
-	defer finish()
-	var p projectAddParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if p.Path == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "path required")
-	}
-	path := p.Path
-	if strings.Contains("/"+path+"/", "/../") {
-		// Abs 会先清掉 link/..；含父目录时先按文件系统解析，普通软链接仍保留显示路径。
-		resolved, err := filepath.EvalSymlinks(path)
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p projectAddParams) (any, error) {
+		if p.Path == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "path required")
+		}
+		path := p.Path
+		if strings.Contains("/"+path+"/", "/../") {
+			// Abs 会先清掉 link/..；含父目录时先按文件系统解析，普通软链接仍保留显示路径。
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", path)
+			}
+			path = resolved
+		}
+		path, err := filepath.Abs(path)
 		if err != nil {
+			return nil, err
+		}
+		if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", path)
 		}
-		path = resolved
-	}
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", path)
-	}
-	release, err := d.lockWritePaths(ctx, []string{path})
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", path)
-	}
-	if existing, err := d.store.FindProject(path); err == nil {
-		return nil, rpc.Errorf(rpc.CodeConflict, "project %s already added as %q", path, existing.Name)
-	}
-	name := p.Name
-	if name == "" {
-		name = filepath.Base(path)
-	}
-	if err := validName(name); err != nil {
-		return nil, err
-	}
-	kind := "folder"
-	if top := gitx.TopLevel(ctx, path); top != "" && samePath(top, path) {
-		kind = "git"
-	}
-	proj := store.Project{ID: store.NewID("p_"), Name: name, Path: path, Kind: kind, SetupScript: p.SetupScript, CreatedAt: time.Now()}
-	if err := d.store.AddProject(proj); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return nil, rpc.Errorf(rpc.CodeConflict, "project name %q already used", name)
+		release, err := d.lockWritePaths(ctx, []string{path})
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
-	}
-	// 项目目录本身就是第一个工作区，对应 git 仓库的主 worktree
-	main := store.Workspace{ID: store.NewID("w_"), ProjectID: proj.ID, Name: "main", Path: path, Kind: "main", CreatedAt: time.Now()}
-	if kind == "git" {
-		main.Branch, _ = gitx.CurrentBranch(ctx, path)
-	}
-	if err := d.store.AddWorkspace(main); err != nil {
-		return nil, err
-	}
-	return projectInfo{Project: proj, Workspaces: 1}, nil
+		defer release()
+		if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", path)
+		}
+		if existing, err := d.store.FindProject(path); err == nil {
+			return nil, rpc.Errorf(rpc.CodeConflict, "project %s already added as %q", path, existing.Name)
+		}
+		name := p.Name
+		if name == "" {
+			name = filepath.Base(path)
+		}
+		if err := validName(name); err != nil {
+			return nil, err
+		}
+		kind := "folder"
+		if top := gitx.TopLevel(ctx, path); top != "" && samePath(top, path) {
+			kind = "git"
+		}
+		proj := store.Project{ID: store.NewID("p_"), Name: name, Path: path, Kind: kind, SetupScript: p.SetupScript, CreatedAt: time.Now()}
+		if err := d.store.AddProject(proj); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				return nil, rpc.Errorf(rpc.CodeConflict, "project name %q already used", name)
+			}
+			return nil, err
+		}
+		// 项目目录本身就是第一个工作区，对应 git 仓库的主 worktree
+		main := store.Workspace{ID: store.NewID("w_"), ProjectID: proj.ID, Name: "main", Path: path, Kind: "main", CreatedAt: time.Now()}
+		if kind == "git" {
+			main.Branch, _ = gitx.CurrentBranch(ctx, path)
+		}
+		if err := d.store.AddWorkspace(main); err != nil {
+			return nil, err
+		}
+		return projectInfo{Project: proj, Workspaces: 1}, nil
+	})
 }
 
 func (d *Daemon) projectList(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -130,40 +123,33 @@ type projectSetParams struct {
 }
 
 func (d *Daemon) projectSet(ctx context.Context, raw json.RawMessage) (any, error) {
-	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
-	if opErr != nil {
-		return nil, opErr
-	}
-	defer finish()
-	var p projectSetParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	proj, err := d.project(p.Project)
-	if err != nil {
-		return nil, err
-	}
-	proj, release, err := d.lockProjectSettings(ctx, proj.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	if p.Name != nil {
-		if err := validName(*p.Name); err != nil {
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p projectSetParams) (any, error) {
+		proj, err := d.project(p.Project)
+		if err != nil {
 			return nil, err
 		}
-		proj.Name = *p.Name
-	}
-	if p.SetupScript != nil {
-		proj.SetupScript = *p.SetupScript
-	}
-	if p.SingleRepo != nil {
-		proj.SingleRepo = *p.SingleRepo
-	}
-	if err := d.store.UpdateProject(proj); err != nil {
-		return nil, err
-	}
-	return proj, nil
+		proj, release, err := d.lockProjectSettings(ctx, proj.ID)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if p.Name != nil {
+			if err := validName(*p.Name); err != nil {
+				return nil, err
+			}
+			proj.Name = *p.Name
+		}
+		if p.SetupScript != nil {
+			proj.SetupScript = *p.SetupScript
+		}
+		if p.SingleRepo != nil {
+			proj.SingleRepo = *p.SingleRepo
+		}
+		if err := d.store.UpdateProject(proj); err != nil {
+			return nil, err
+		}
+		return proj, nil
+	})
 }
 
 type projectReorderParams struct {
@@ -171,24 +157,17 @@ type projectReorderParams struct {
 }
 
 func (d *Daemon) projectReorder(ctx context.Context, raw json.RawMessage) (any, error) {
-	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
-	if opErr != nil {
-		return nil, opErr
-	}
-	defer finish()
-	var p projectReorderParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	release, err := d.writes.Acquire(ctx, writecoord.Scope{Keys: []string{"projects:order"}})
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	if err := d.store.ReorderProjects(p.Projects); err != nil {
-		return nil, err
-	}
-	return d.projectList(ctx, nil)
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p projectReorderParams) (any, error) {
+		release, err := d.writes.Acquire(ctx, writecoord.Scope{Keys: []string{"projects:order"}})
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if err := d.store.ReorderProjects(p.Projects); err != nil {
+			return nil, err
+		}
+		return d.projectList(ctx, nil)
+	})
 }
 
 type projectRmParams struct {
@@ -200,57 +179,50 @@ type projectRmParams struct {
 
 // projectRm 只移除登记，不删除项目目录；有 worktree 工作区或运行中的终端时需要 force。
 func (d *Daemon) projectRm(ctx context.Context, raw json.RawMessage) (any, error) {
-	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
-	if opErr != nil {
-		return nil, opErr
-	}
-	defer finish()
-	var p projectRmParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	proj, err := d.project(p.Project)
-	if err != nil {
-		return nil, err
-	}
-	state, release, err := d.lockProjectWrite(ctx, proj.ID, nil, true)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	proj, ws := state.project, state.workspaces
-	// 项目目录已经没了：git 删不了它的 worktree，force 时连同 worktree 工作区一起移除，只删记录和残留目录
-	gone := projectGone(proj, ws)
-	for _, w := range ws {
-		if w.Kind == "worktree" && !(gone && p.Force) {
-			if gone {
-				return nil, rpc.Errorf(rpc.CodeConflict, "project directory %s no longer exists; pass force to remove it with its worktree workspaces", proj.Path)
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p projectRmParams) (any, error) {
+		proj, err := d.project(p.Project)
+		if err != nil {
+			return nil, err
+		}
+		state, release, err := d.lockProjectWrite(ctx, proj.ID, nil, true)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		proj, ws := state.project, state.workspaces
+		// 项目目录已经没了：git 删不了它的 worktree，force 时连同 worktree 工作区一起移除，只删记录和残留目录
+		gone := projectGone(proj, ws)
+		for _, w := range ws {
+			if w.Kind == "worktree" && !(gone && p.Force) {
+				if gone {
+					return nil, rpc.Errorf(rpc.CodeConflict, "project directory %s no longer exists; pass force to remove it with its worktree workspaces", proj.Path)
+				}
+				return nil, rpc.Errorf(rpc.CodeConflict, "project has worktree workspace %q; remove it first", w.Name)
 			}
-			return nil, rpc.Errorf(rpc.CodeConflict, "project has worktree workspace %q; remove it first", w.Name)
-		}
-		if running := d.runningIn(w.ID); running > 0 && !p.Force {
-			return nil, rpc.Errorf(rpc.CodeConflict, "workspace %q has %d running terminals; pass force to close them", w.Name, running)
-		}
-	}
-	var left []string
-	for _, w := range ws {
-		d.closeWorkspaceTerminals(w.ID)
-		d.store.DeleteEndedTerminals(w.ID)
-		if w.Kind == "worktree" {
-			if l := d.removeLeftover(w.Path, p.DiscardFiles); l != "" {
-				left = append(left, l)
+			if running := d.runningIn(w.ID); running > 0 && !p.Force {
+				return nil, rpc.Errorf(rpc.CodeConflict, "workspace %q has %d running terminals; pass force to close them", w.Name, running)
 			}
 		}
-	}
-	if err := d.store.DeleteProject(proj.ID); err != nil {
-		return nil, err
-	}
-	_ = d.store.DisableSchedulesForProject(proj.ID, time.Now())
-	out := map[string]any{"removed": proj.ID}
-	if len(left) > 0 {
-		out["left"], out["repoGone"] = left, true
-	}
-	return out, nil
+		var left []string
+		for _, w := range ws {
+			d.closeWorkspaceTerminals(w.ID)
+			d.store.DeleteEndedTerminals(w.ID)
+			if w.Kind == "worktree" {
+				if l := d.removeLeftover(w.Path, p.DiscardFiles); l != "" {
+					left = append(left, l)
+				}
+			}
+		}
+		if err := d.store.DeleteProject(proj.ID); err != nil {
+			return nil, err
+		}
+		_ = d.store.DisableSchedulesForProject(proj.ID, time.Now())
+		out := map[string]any{"removed": proj.ID}
+		if len(left) > 0 {
+			out["left"], out["repoGone"] = left, true
+		}
+		return out, nil
+	})
 }
 
 // --- workspaces
@@ -285,42 +257,35 @@ type setupResult struct {
 }
 
 func (d *Daemon) workspaceCreate(ctx context.Context, raw json.RawMessage) (any, error) {
-	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
-	if opErr != nil {
-		return nil, opErr
-	}
-	defer finish()
-	var p workspaceCreateParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	p.Agent = agent.NormalizeName(p.Agent)
-	if p.Agent == "" && !p.Model.IsZero() {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "model, effort, and fast mode require agent")
-	}
-	if p.Agent != "" {
-		// 建工作区/worktree 之前先无副作用校验 agent 与模型/档位/快速模式，避免失败后遗留工作区或分支
-		if err := d.validateLaunchConfig(p.Agent, p.Model, p.Prompt); err != nil {
-			return nil, err
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p workspaceCreateParams) (any, error) {
+		p.Agent = agent.NormalizeName(p.Agent)
+		if p.Agent == "" && !p.Model.IsZero() {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "model, effort, and fast mode require agent")
 		}
-	}
-	proj, err := d.project(p.Project)
-	if err != nil {
-		return nil, err
-	}
-	w, setup, err := d.createWorkspace(ctx, proj, p)
-	if err != nil {
-		return nil, err
-	}
-	info := workspaceInfo{Workspace: w, Project: proj.Name, Label: proj.Name + "/" + w.Name, Terminals: []terminalInfo{}, Setup: setup}
-	if p.Agent != "" {
-		s, err := d.startAgentValidated(w, p.Agent, p.Model, p.Prompt, 0, 0)
+		if p.Agent != "" {
+			// 建工作区/worktree 之前先无副作用校验 agent 与模型/档位/快速模式，避免失败后遗留工作区或分支
+			if err := d.validateLaunchConfig(p.Agent, p.Model, p.Prompt); err != nil {
+				return nil, err
+			}
+		}
+		proj, err := d.project(p.Project)
 		if err != nil {
 			return nil, err
 		}
-		info.Terminals = append(info.Terminals, d.terminalInfo(s))
-	}
-	return info, nil
+		w, setup, err := d.createWorkspace(ctx, proj, p)
+		if err != nil {
+			return nil, err
+		}
+		info := workspaceInfo{Workspace: w, Project: proj.Name, Label: proj.Name + "/" + w.Name, Terminals: []terminalInfo{}, Setup: setup}
+		if p.Agent != "" {
+			s, err := d.startAgentValidated(w, p.Agent, p.Model, p.Prompt, 0, 0)
+			if err != nil {
+				return nil, err
+			}
+			info.Terminals = append(info.Terminals, d.terminalInfo(s))
+		}
+		return info, nil
+	})
 }
 
 // createWorkspace 建工作区记录，worktree 模式下同时建 git worktree 并运行 setup 脚本。
@@ -468,8 +433,7 @@ func (d *Daemon) attachPath(ctx context.Context, proj store.Project, dir string)
 
 // runSetup 在新 worktree 里用登录 shell 执行项目的 setup 脚本。
 func runSetup(ctx context.Context, w store.Workspace, script string) *setupResult {
-	_, desktop := ctx.Value(desktopCallContext{}).(desktopRequestContext)
-	if lifecycle, _ := ctx.Value(workspaceOperationContext{}).(*Daemon); !desktop && lifecycle == nil {
+	if lifecycle, _ := ctx.Value(workspaceOperationContext{}).(*Daemon); !isDesktopRequest(ctx) && lifecycle == nil {
 		ctx = context.WithoutCancel(ctx)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -506,8 +470,8 @@ type workspaceListParams struct {
 }
 
 func (d *Daemon) workspaceList(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p workspaceListParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[workspaceListParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	projectID := ""
@@ -547,7 +511,7 @@ func (d *Daemon) buildWorkspaceInfo(ctx context.Context, w store.Workspace, dirt
 	info := workspaceInfo{Workspace: w, Label: label, Terminals: d.terminalInfosWithMeta(sessions, lost, discTerms)}
 	info.Project, _, _ = strings.Cut(info.Label, "/")
 	// 桌面目录快照不执行 Git；Git 状态由独立服务负责，不能在查询中刷新索引。
-	if p, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext); ok && p.readOnly {
+	if isDesktopReadOnlyRequest(ctx) {
 		dirty = false
 	}
 	if dirty && len(w.Repos) > 0 {
@@ -567,8 +531,8 @@ type workspaceSel struct {
 }
 
 func (d *Daemon) workspaceShow(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p workspaceSel
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[workspaceSel](raw)
+	if err != nil {
 		return nil, err
 	}
 	w, err := d.workspace(p.Workspace)
@@ -585,8 +549,8 @@ type workspaceCurrentParams struct {
 
 // workspaceCurrent 优先按调用方所在终端判断，否则取路径最长匹配的工作区。
 func (d *Daemon) workspaceCurrent(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p workspaceCurrentParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[workspaceCurrentParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	w, err := d.currentWorkspace(p.TerminalID, p.Cwd)
@@ -634,82 +598,75 @@ type workspaceRmParams struct {
 }
 
 func (d *Daemon) workspaceRm(ctx context.Context, raw json.RawMessage) (any, error) {
-	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
-	if opErr != nil {
-		return nil, opErr
-	}
-	defer finish()
-	var p workspaceRmParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	w, err := d.workspace(p.Workspace)
-	if err != nil {
-		return nil, err
-	}
-	state, release, err := d.lockProjectWrite(ctx, w.ProjectID, nil, true)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	w, err = state.workspace(w.ID)
-	if err != nil {
-		return nil, err
-	}
-	if w.Kind == "main" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "main workspace is the project directory; remove the project instead")
-	}
-	if running := d.runningIn(w.ID); running > 0 && !p.Force && !p.CloseTerminals {
-		return nil, rpc.Errorf(rpc.CodeConflict, "workspace has %d running terminals; pass force to close them", running)
-	}
-	left, repoGone := "", false
-	if w.Kind == "worktree" && len(w.Repos) > 0 {
-		if left, repoGone, err = d.removeRepoWorktrees(ctx, w, p.Force, p.DeleteBranch, p.DiscardFiles); err != nil {
-			return nil, err
-		}
-	} else if w.Kind == "worktree" {
-		proj, err := d.store.FindProject(w.ProjectID)
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p workspaceRmParams) (any, error) {
+		w, err := d.workspace(p.Workspace)
 		if err != nil {
 			return nil, err
 		}
-		gone := isRepoGone(proj.Path)
-		if gone && !p.Force {
-			return nil, rpc.Errorf(rpc.CodeConflict, "project directory %s no longer exists; pass force to remove the workspace anyway", proj.Path)
+		state, release, err := d.lockProjectWrite(ctx, w.ProjectID, nil, true)
+		if err != nil {
+			return nil, err
 		}
-		if out, err := gitx.Dirty(ctx, w.Path); err == nil && out != "" && !p.Force {
-			return nil, rpc.Errorf(rpc.CodeConflict, "worktree has uncommitted changes; pass force to discard:\n%s", out)
+		defer release()
+		w, err = state.workspace(w.ID)
+		if err != nil {
+			return nil, err
 		}
-		d.closeWorkspaceTerminals(w.ID)
-		if gone {
-			// 仓库没了，git worktree remove 和删分支都做不了：只删记录；留下的目录要 DiscardFiles 才删
-			left, repoGone = d.removeLeftover(w.Path, p.DiscardFiles), true
-		} else if _, statErr := os.Stat(w.Path); statErr == nil {
-			if err := gitx.RemoveWorktree(ctx, proj.Path, w.Path, p.Force); err != nil {
-				return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
+		if w.Kind == "main" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "main workspace is the project directory; remove the project instead")
+		}
+		if running := d.runningIn(w.ID); running > 0 && !p.Force && !p.CloseTerminals {
+			return nil, rpc.Errorf(rpc.CodeConflict, "workspace has %d running terminals; pass force to close them", running)
+		}
+		left, repoGone := "", false
+		if w.Kind == "worktree" && len(w.Repos) > 0 {
+			if left, repoGone, err = d.removeRepoWorktrees(ctx, w, p.Force, p.DeleteBranch, p.DiscardFiles); err != nil {
+				return nil, err
+			}
+		} else if w.Kind == "worktree" {
+			proj, err := d.store.FindProject(w.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			gone := isRepoGone(proj.Path)
+			if gone && !p.Force {
+				return nil, rpc.Errorf(rpc.CodeConflict, "project directory %s no longer exists; pass force to remove the workspace anyway", proj.Path)
+			}
+			if out, err := gitx.Dirty(ctx, w.Path); err == nil && out != "" && !p.Force {
+				return nil, rpc.Errorf(rpc.CodeConflict, "worktree has uncommitted changes; pass force to discard:\n%s", out)
+			}
+			d.closeWorkspaceTerminals(w.ID)
+			if gone {
+				// 仓库没了，git worktree remove 和删分支都做不了：只删记录；留下的目录要 DiscardFiles 才删
+				left, repoGone = d.removeLeftover(w.Path, p.DiscardFiles), true
+			} else if _, statErr := os.Stat(w.Path); statErr == nil {
+				if err := gitx.RemoveWorktree(ctx, proj.Path, w.Path, p.Force); err != nil {
+					return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
+				}
+			}
+			if p.DeleteBranch && w.Branch != "" && !gone {
+				if err := gitx.DeleteBranch(ctx, proj.Path, w.Branch, p.Force); err != nil {
+					return nil, rpc.Errorf(rpc.CodeConflict, "worktree removed but %v", err)
+				}
+			}
+		} else {
+			d.closeWorkspaceTerminals(w.ID)
+		}
+		d.store.DeleteEndedTerminals(w.ID)
+		if err := d.store.DeleteWorkspace(w.ID); err != nil {
+			return nil, err
+		}
+		out := map[string]any{"removed": w.ID}
+		if left != "" {
+			// 留下的目录：多仓库的除了各仓库的 worktree 还有别的文件（不带 force 时不删），
+			// 或者仓库不在了、没带 DiscardFiles（repoGone）
+			out["left"] = left
+			if repoGone {
+				out["repoGone"] = true
 			}
 		}
-		if p.DeleteBranch && w.Branch != "" && !gone {
-			if err := gitx.DeleteBranch(ctx, proj.Path, w.Branch, p.Force); err != nil {
-				return nil, rpc.Errorf(rpc.CodeConflict, "worktree removed but %v", err)
-			}
-		}
-	} else {
-		d.closeWorkspaceTerminals(w.ID)
-	}
-	d.store.DeleteEndedTerminals(w.ID)
-	if err := d.store.DeleteWorkspace(w.ID); err != nil {
-		return nil, err
-	}
-	out := map[string]any{"removed": w.ID}
-	if left != "" {
-		// 留下的目录：多仓库的除了各仓库的 worktree 还有别的文件（不带 force 时不删），
-		// 或者仓库不在了、没带 DiscardFiles（repoGone）
-		out["left"] = left
-		if repoGone {
-			out["repoGone"] = true
-		}
-	}
-	return out, nil
+		return out, nil
+	})
 }
 
 type workspaceRelocateParams struct {
@@ -720,103 +677,96 @@ type workspaceRelocateParams struct {
 // workspaceRelocate 给目录在外面挪了地方的工作区重新指定目录。main 工作区就是项目目录，
 // 连项目和同一目录上的工作区一起改。git 项目要求新目录是仓库根目录，worktree 还要是这个仓库的。
 func (d *Daemon) workspaceRelocate(ctx context.Context, raw json.RawMessage) (any, error) {
-	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
-	if opErr != nil {
-		return nil, opErr
-	}
-	defer finish()
-	var p workspaceRelocateParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	w, err := d.workspace(p.Workspace)
-	if err != nil {
-		return nil, err
-	}
-	proj, err := d.store.FindProject(w.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	if p.Path == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "path required")
-	}
-	path, err := filepath.EvalSymlinks(p.Path)
-	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
-	}
-	if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", p.Path)
-	}
-	state, release, err := d.lockProjectWrite(ctx, proj.ID, []string{path}, true)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", p.Path)
-	}
-	proj = state.project
-	w, err = state.workspace(w.ID)
-	if err != nil {
-		return nil, err
-	}
-	// 旧目录已经不在，比较不了符号链接，按字面比
-	onProject := w.Kind == "main" || filepath.Clean(w.Path) == filepath.Clean(proj.Path)
-	if proj.Kind == "git" && len(w.Repos) == 0 {
-		if top := gitx.TopLevel(ctx, path); top == "" || !samePath(top, path) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a git repository root", p.Path)
-		}
-		if _, err := os.Stat(proj.Path); err == nil && !onProject {
-			if c := gitx.CommonDir(ctx, path); c == "" || c != gitx.CommonDir(ctx, proj.Path) {
-				return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a worktree of project %s", p.Path, proj.Name)
-			}
-		}
-	}
-	ws, err := d.store.Workspaces("")
-	if err != nil {
-		return nil, err
-	}
-	moving := func(o store.Workspace) bool {
-		return o.ID == w.ID || onProject && o.ProjectID == proj.ID && filepath.Clean(o.Path) == filepath.Clean(proj.Path)
-	}
-	for _, o := range ws {
-		if !moving(o) && samePath(o.Path, path) {
-			return nil, rpc.Errorf(rpc.CodeConflict, "%s is already workspace %s", p.Path, o.Name)
-		}
-	}
-	branch := gitx.Head(path)
-	if len(w.Repos) > 0 {
-		// 多仓库工作区的根不是仓库，Head 会往上找到不相干的仓库；分支是各仓库共用的那个，不变
-		branch = ""
-	}
-	if onProject {
-		if err := d.store.SetProjectPath(proj.ID, path); err != nil {
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p workspaceRelocateParams) (any, error) {
+		w, err := d.workspace(p.Workspace)
+		if err != nil {
 			return nil, err
 		}
-	}
-	for _, o := range ws {
-		if moving(o) {
-			if err := d.store.SetWorkspacePath(o.ID, path, cmp.Or(branch, o.Branch)); err != nil {
+		proj, err := d.store.FindProject(w.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		if p.Path == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "path required")
+		}
+		path, err := filepath.EvalSymlinks(p.Path)
+		if err != nil {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+		}
+		if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", p.Path)
+		}
+		state, release, err := d.lockProjectWrite(ctx, proj.ID, []string{path}, true)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a directory", p.Path)
+		}
+		proj = state.project
+		w, err = state.workspace(w.ID)
+		if err != nil {
+			return nil, err
+		}
+		// 旧目录已经不在，比较不了符号链接，按字面比
+		onProject := w.Kind == "main" || filepath.Clean(w.Path) == filepath.Clean(proj.Path)
+		if proj.Kind == "git" && len(w.Repos) == 0 {
+			if top := gitx.TopLevel(ctx, path); top == "" || !samePath(top, path) {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a git repository root", p.Path)
+			}
+			if _, err := os.Stat(proj.Path); err == nil && !onProject {
+				if c := gitx.CommonDir(ctx, path); c == "" || c != gitx.CommonDir(ctx, proj.Path) {
+					return nil, rpc.Errorf(rpc.CodeBadRequest, "%s is not a worktree of project %s", p.Path, proj.Name)
+				}
+			}
+		}
+		ws, err := d.store.Workspaces("")
+		if err != nil {
+			return nil, err
+		}
+		moving := func(o store.Workspace) bool {
+			return o.ID == w.ID || onProject && o.ProjectID == proj.ID && filepath.Clean(o.Path) == filepath.Clean(proj.Path)
+		}
+		for _, o := range ws {
+			if !moving(o) && samePath(o.Path, path) {
+				return nil, rpc.Errorf(rpc.CodeConflict, "%s is already workspace %s", p.Path, o.Name)
+			}
+		}
+		branch := gitx.Head(path)
+		if len(w.Repos) > 0 {
+			// 多仓库工作区的根不是仓库，Head 会往上找到不相干的仓库；分支是各仓库共用的那个，不变
+			branch = ""
+		}
+		if onProject {
+			if err := d.store.SetProjectPath(proj.ID, path); err != nil {
 				return nil, err
 			}
 		}
-	}
-	if len(w.Repos) > 0 {
-		for _, r := range w.Repos {
-			gitx.RepairWorktree(ctx, r.Source, repoDir(path, r.Path))
+		for _, o := range ws {
+			if moving(o) {
+				if err := d.store.SetWorkspacePath(o.ID, path, cmp.Or(branch, o.Branch)); err != nil {
+					return nil, err
+				}
+			}
 		}
-	} else if proj.Kind == "git" {
-		// 修不好不挡：worktree 自己的 .git 还指着仓库，照样能用
-		if onProject {
-			gitx.RepairWorktree(ctx, path)
-		} else {
-			gitx.RepairWorktree(ctx, proj.Path, path)
+		if len(w.Repos) > 0 {
+			for _, r := range w.Repos {
+				gitx.RepairWorktree(ctx, r.Source, repoDir(path, r.Path))
+			}
+		} else if proj.Kind == "git" {
+			// 修不好不挡：worktree 自己的 .git 还指着仓库，照样能用
+			if onProject {
+				gitx.RepairWorktree(ctx, path)
+			} else {
+				gitx.RepairWorktree(ctx, proj.Path, path)
+			}
 		}
-	}
-	if w, err = d.store.Workspace(w.ID); err != nil {
-		return nil, err
-	}
-	return d.workspaceInfo(ctx, w, false), nil
+		if w, err = d.store.Workspace(w.ID); err != nil {
+			return nil, err
+		}
+		return d.workspaceInfo(ctx, w, false), nil
+	})
 }
 
 func (d *Daemon) runningIn(workspaceID string) int {

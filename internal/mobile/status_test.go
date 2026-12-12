@@ -29,34 +29,16 @@ func TestAgentStatus(t *testing.T) {
 
 // 声明了 posse.status.v1 的手机在对话流里收到状态行，状态行消失时收到空的；没声明的收不到。
 func TestChatStatusFrames(t *testing.T) {
-	tm, err := term.Start(term.Options{ID: "t_1", Dir: t.TempDir(), Command: []string{"/bin/sh"}, Cols: 80, Rows: 24})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tm.Close(time.Second)
+	tm := startTestShell(t, "t_1")
 	tm.SetAgent(term.AgentState{Status: "working", SessionID: "sid"})
-	host := &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}}
-	srv, err := New(t.TempDir(), host, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	orca := dialPhone(t, srv, info)
+	srv := newTestServer(t, &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}})
+	orca := pairTestPhone(t, srv)
 	osub := orca.call("nativeChat.subscribe", map[string]any{"agent": "claude", "sessionId": "sid", "subscriptionId": "o", "limit": 5})
 	if result(t, orca.next(osub))["type"] != "snapshot" {
 		t.Fatal("missing snapshot")
 	}
 
-	info, err = srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	p := pairTestPhone(t, srv)
 	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
 		"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.status.v1"},
 	})))

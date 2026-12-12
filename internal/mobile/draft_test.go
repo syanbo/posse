@@ -157,29 +157,15 @@ func sameBlock(all []string, a, b string) bool {
 
 // 声明了 posse.draft.v1 的手机在对话流里收到草稿，会话文件写进同一段后收到空的；没声明的收不到。
 func TestChatDraftFrames(t *testing.T) {
-	tm, err := term.Start(term.Options{ID: "t_1", Dir: t.TempDir(), Command: []string{"/bin/sh"}, Cols: 80, Rows: 24})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tm.Close(time.Second)
+	tm := startTestShell(t, "t_1")
 	tm.SetAgent(term.AgentState{Status: "working", SessionID: "sid"})
-	host := &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}}
-	srv, err := New(t.TempDir(), host, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
+	srv := newTestServer(t, &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}})
 	transcript := filepath.Join(t.TempDir(), "sid.jsonl")
 	if err := os.WriteFile(transcript, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	subscribe := func(caps []string, id string) (*phone, string) {
-		info, err := srv.Pair(false, "127.0.0.1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := dialPhone(t, srv, info)
+		p := pairTestPhone(t, srv)
 		if caps != nil {
 			result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
 				"client": "posse-flutter", "version": 1, "capabilities": caps,
@@ -258,11 +244,7 @@ func (h *antigravityDraftHost) TerminalSessionID(string) string {
 }
 
 func TestAntigravityChatDraftFrames(t *testing.T) {
-	tm, err := term.Start(term.Options{ID: "t_1", Dir: t.TempDir(), Command: []string{"/bin/sh"}, Cols: 80, Rows: 24})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tm.Close(time.Second)
+	tm := startTestShell(t, "t_1")
 	tm.SetAgent(term.AgentState{Status: "working", SessionID: "sid"})
 	h := &antigravityDraftHost{fakeHost: &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}}}
 	var stage atomic.Int32
@@ -289,17 +271,8 @@ func TestAntigravityChatDraftFrames(t *testing.T) {
 		}
 	}
 	appendLine(user)
-	srv, err := New(t.TempDir(), h, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	srv := newTestServer(t, h)
+	p := pairTestPhone(t, srv)
 	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
 		"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.draft.v1"},
 	})))

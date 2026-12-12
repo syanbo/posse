@@ -119,35 +119,24 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 		cfg.OwnerOpenID = strings.TrimSpace(p.OwnerOpenID)
 	}
 	var prevBot lark.BotConfig
-	hasPrev := false
+	prevIdx := -1
 	for i := range cfg.Bots {
 		if cfg.Bots[i].ID == bot.ID {
 			prevBot = lark.CloneBot(cfg.Bots[i])
-			hasPrev = true
+			prevIdx = i
 			if p.PreserveChats {
 				bot.Chats = prevBot.Chats
 			}
-			cfg.Bots[i] = bot
 			break
 		}
 	}
-	if !hasPrev {
-		if err := d.validateEffectiveLarkBot(bot); err != nil {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
-		}
+	if err := d.validateEffectiveLarkBot(bot); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+	}
+	if prevIdx < 0 {
 		cfg.Bots = append(cfg.Bots, bot)
 	} else {
-		if err := d.validateEffectiveLarkBot(bot); err != nil {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
-		}
-		for i := range cfg.Bots {
-			if cfg.Bots[i].ID == bot.ID {
-				cfg.Bots[i] = bot
-				break
-			}
-		}
-	}
-	if hasPrev {
+		cfg.Bots[prevIdx] = bot
 		var finish func()
 		var err error
 		ctx, finish, err = d.beginWorkspaceOperation(ctx)
@@ -156,20 +145,28 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 		}
 		defer finish()
 	}
+	if err := d.saveLarkConfigLocked(&cfg); err != nil {
+		return nil, err
+	}
+	if prevIdx >= 0 {
+		d.reconcileLarkBotChanges(ctx, prevBot, bot)
+	}
+	d.reloadLarkGateway(cfg)
+	return bot, nil
+}
+
+func (d *Daemon) saveLarkConfigLocked(cfg *lark.Config) error {
 	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
 		cfg.SchemaVersion = lark.CurrentSchemaVersion
 	}
 	cfg.Revision++
-	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
-		return nil, err
-	}
-	if hasPrev {
-		d.reconcileLarkBotChanges(ctx, prevBot, bot)
-	}
+	return lark.SaveConfig(d.cfg.Home, *cfg)
+}
+
+func (d *Daemon) reloadLarkGateway(cfg lark.Config) {
 	if gw := d.larkGateway(); gw != nil {
 		gw.Reload(cfg)
 	}
-	return bot, nil
 }
 
 func (d *Daemon) larkBotDelete(_ context.Context, raw json.RawMessage) (any, error) {
@@ -198,16 +195,10 @@ func (d *Daemon) larkBotDelete(_ context.Context, raw json.RawMessage) (any, err
 		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.ID)
 	}
 	cfg.Bots = out
-	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
-		cfg.SchemaVersion = lark.CurrentSchemaVersion
-	}
-	cfg.Revision++
-	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
+	if err := d.saveLarkConfigLocked(&cfg); err != nil {
 		return nil, err
 	}
-	if gw := d.larkGateway(); gw != nil {
-		gw.Reload(cfg)
-	}
+	d.reloadLarkGateway(cfg)
 	return map[string]bool{"deleted": true}, nil
 }
 
@@ -238,16 +229,10 @@ func (d *Daemon) larkBotToggle(_ context.Context, raw json.RawMessage) (any, err
 	if !found {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.ID)
 	}
-	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
-		cfg.SchemaVersion = lark.CurrentSchemaVersion
-	}
-	cfg.Revision++
-	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
+	if err := d.saveLarkConfigLocked(&cfg); err != nil {
 		return nil, err
 	}
-	if gw := d.larkGateway(); gw != nil {
-		gw.Reload(cfg)
-	}
+	d.reloadLarkGateway(cfg)
 	return updated, nil
 }
 
@@ -432,128 +417,91 @@ func (d *Daemon) mutateLarkChatOverride(botID, chatID string, mutate func(*lark.
 	return d.mutateLarkChatOverrideOpts(botID, chatID, false, 0, mutate)
 }
 
+func (d *Daemon) updateLarkChatOverride(botID, chatID string, expectedRev int64, update func(*lark.BotConfig) error) (lark.BotConfig, error) {
+	d.lark.cfgMu.Lock()
+	defer d.lark.cfgMu.Unlock()
+	cfg, err := lark.LoadConfig(d.cfg.Home)
+	if err != nil {
+		return lark.BotConfig{}, err
+	}
+	if expectedRev > 0 && cfg.Revision != expectedRev {
+		return lark.BotConfig{}, rpc.Errorf(rpc.CodeConflict, "configuration was modified elsewhere; please refresh and try again")
+	}
+	idx := -1
+	for i := range cfg.Bots {
+		if cfg.Bots[i].ID == botID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return lark.BotConfig{}, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", botID)
+	}
+	prevBot := lark.CloneBot(cfg.Bots[idx])
+	nextBot := lark.CloneBot(cfg.Bots[idx])
+	if err := update(&nextBot); err != nil {
+		return lark.BotConfig{}, err
+	}
+	nextBot = lark.NormalizeBot(nextBot)
+	return withWorkspaceOp(d, context.Background(), func(opCtx context.Context) (lark.BotConfig, error) {
+		cfg.Bots[idx] = nextBot
+		if err := d.saveLarkConfigLocked(&cfg); err != nil {
+			return lark.BotConfig{}, err
+		}
+		d.reconcileLarkChatBindings(opCtx, prevBot, nextBot, chatID)
+		d.reloadLarkGateway(cfg)
+		return nextBot, nil
+	})
+}
+
 func (d *Daemon) mutateLarkChatOverrideOpts(botID, chatID string, createOnly bool, expectedRev int64, mutate func(*lark.ChatOverride)) (lark.BotConfig, error) {
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" {
 		return lark.BotConfig{}, rpc.Errorf(rpc.CodeBadRequest, "chat ID is required")
 	}
-	d.lark.cfgMu.Lock()
-	defer d.lark.cfgMu.Unlock()
-	cfg, err := lark.LoadConfig(d.cfg.Home)
-	if err != nil {
-		return lark.BotConfig{}, err
-	}
-	if expectedRev > 0 && cfg.Revision != expectedRev {
-		return lark.BotConfig{}, rpc.Errorf(rpc.CodeConflict, "configuration was modified elsewhere; please refresh and try again")
-	}
-	idx := -1
-	for i := range cfg.Bots {
-		if cfg.Bots[i].ID == botID {
-			idx = i
-			break
+	return d.updateLarkChatOverride(botID, chatID, expectedRev, func(nextBot *lark.BotConfig) error {
+		cur, found := nextBot.ChatOverrideOf(chatID)
+		if found && createOnly {
+			return rpc.Errorf(rpc.CodeConflict, "group persona for %s already exists", chatID)
 		}
-	}
-	if idx < 0 {
-		return lark.BotConfig{}, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", botID)
-	}
-	prevBot := lark.CloneBot(cfg.Bots[idx])
-	nextBot := lark.CloneBot(cfg.Bots[idx])
-	cur, found := nextBot.ChatOverrideOf(chatID)
-	if found && createOnly {
-		return lark.BotConfig{}, rpc.Errorf(rpc.CodeConflict, "group persona for %s already exists", chatID)
-	}
-	if !found {
-		cur = lark.ChatOverride{ChatID: chatID}
-	}
-	mutate(&cur)
-	cur.ChatID = chatID
-	cur = lark.NormalizeChatOverride(cur)
-	if err := lark.ValidateChatOverride(cur); err != nil {
-		return lark.BotConfig{}, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
-	}
-	replaced := false
-	for i := range nextBot.Chats {
-		if nextBot.Chats[i].ChatID == chatID {
-			nextBot.Chats[i] = cur
-			replaced = true
-			break
+		if !found {
+			cur = lark.ChatOverride{ChatID: chatID}
 		}
-	}
-	if !replaced {
-		nextBot.Chats = append(nextBot.Chats, cur)
-	}
-	nextBot = lark.NormalizeBot(nextBot)
-	if err := d.validateEffectiveLarkBot(nextBot); err != nil {
-		return lark.BotConfig{}, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
-	}
-	opCtx, finish, err := d.beginWorkspaceOperation(context.Background())
-	if err != nil {
-		return lark.BotConfig{}, err
-	}
-	defer finish()
-	cfg.Bots[idx] = nextBot
-	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
-		cfg.SchemaVersion = lark.CurrentSchemaVersion
-	}
-	cfg.Revision++
-	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
-		return lark.BotConfig{}, err
-	}
-	d.reconcileLarkChatBindings(opCtx, prevBot, nextBot, chatID)
-	if gw := d.larkGateway(); gw != nil {
-		gw.Reload(cfg)
-	}
-	return nextBot, nil
+		mutate(&cur)
+		cur.ChatID = chatID
+		cur = lark.NormalizeChatOverride(cur)
+		if err := lark.ValidateChatOverride(cur); err != nil {
+			return rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+		}
+		replaced := false
+		for i := range nextBot.Chats {
+			if nextBot.Chats[i].ChatID == chatID {
+				nextBot.Chats[i] = cur
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			nextBot.Chats = append(nextBot.Chats, cur)
+		}
+		if err := d.validateEffectiveLarkBot(lark.NormalizeBot(*nextBot)); err != nil {
+			return rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+		}
+		return nil
+	})
 }
 
 func (d *Daemon) deleteLarkChatOverride(botID, chatID string, expectedRev int64) (lark.BotConfig, error) {
-	d.lark.cfgMu.Lock()
-	defer d.lark.cfgMu.Unlock()
-	cfg, err := lark.LoadConfig(d.cfg.Home)
-	if err != nil {
-		return lark.BotConfig{}, err
-	}
-	if expectedRev > 0 && cfg.Revision != expectedRev {
-		return lark.BotConfig{}, rpc.Errorf(rpc.CodeConflict, "configuration was modified elsewhere; please refresh and try again")
-	}
-	idx := -1
-	for i := range cfg.Bots {
-		if cfg.Bots[i].ID == botID {
-			idx = i
-			break
+	return d.updateLarkChatOverride(botID, chatID, expectedRev, func(nextBot *lark.BotConfig) error {
+		out := make([]lark.ChatOverride, 0, len(nextBot.Chats))
+		for _, c := range nextBot.Chats {
+			if c.ChatID != chatID {
+				out = append(out, c)
+			}
 		}
-	}
-	if idx < 0 {
-		return lark.BotConfig{}, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", botID)
-	}
-	prevBot := lark.CloneBot(cfg.Bots[idx])
-	nextBot := lark.CloneBot(cfg.Bots[idx])
-	out := make([]lark.ChatOverride, 0, len(nextBot.Chats))
-	for _, c := range nextBot.Chats {
-		if c.ChatID != chatID {
-			out = append(out, c)
-		}
-	}
-	nextBot.Chats = out
-	nextBot = lark.NormalizeBot(nextBot)
-	opCtx, finish, err := d.beginWorkspaceOperation(context.Background())
-	if err != nil {
-		return lark.BotConfig{}, err
-	}
-	defer finish()
-	cfg.Bots[idx] = nextBot
-	if cfg.SchemaVersion < lark.CurrentSchemaVersion {
-		cfg.SchemaVersion = lark.CurrentSchemaVersion
-	}
-	cfg.Revision++
-	if err := lark.SaveConfig(d.cfg.Home, cfg); err != nil {
-		return lark.BotConfig{}, err
-	}
-	d.reconcileLarkChatBindings(opCtx, prevBot, nextBot, chatID)
-	if gw := d.larkGateway(); gw != nil {
-		gw.Reload(cfg)
-	}
-	return nextBot, nil
+		nextBot.Chats = out
+		return nil
+	})
 }
 
 // refreshLarkBindingsForMember 让指向该成员的活跃飞书绑定跟上成员最新的 Agent、工作区和权限。

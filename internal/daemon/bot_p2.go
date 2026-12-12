@@ -450,18 +450,18 @@ func (d *Daemon) resolveRoleByParams(id, sel string) (store.Bot, error) {
 	return r, nil
 }
 
-func (d *Daemon) roleMemoryGet(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p roleMemoryParams
-	if err := rpc.Decode(raw, &p); err != nil {
+func (d *Daemon) roleDocGet(ctx context.Context, raw json.RawMessage, label string, read func(string) (string, time.Time, error)) (any, error) {
+	p, err := decodeRPC[roleMemoryParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	r, _, err := d.resolveRoleForSelfOrParams(ctx, p.ID, cmp.Or(p.Bot, p.Role), p.Self, p.Caller)
 	if err != nil {
 		return nil, err
 	}
-	content, updatedAt, err := d.readRoleMemory(r.ID)
+	content, updatedAt, err := read(r.ID)
 	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "read role memory: %v", err)
+		return nil, rpc.Errorf(rpc.CodeInternal, "read role %s: %v", label, err)
 	}
 	return roleMemoryResult{
 		ID:        r.ID,
@@ -471,9 +471,13 @@ func (d *Daemon) roleMemoryGet(ctx context.Context, raw json.RawMessage) (any, e
 	}, nil
 }
 
+func (d *Daemon) roleMemoryGet(ctx context.Context, raw json.RawMessage) (any, error) {
+	return d.roleDocGet(ctx, raw, "memory", d.readRoleMemory)
+}
+
 func (d *Daemon) roleMemorySet(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p roleMemoryParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[roleMemoryParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))
@@ -511,29 +515,12 @@ func (d *Daemon) roleMemorySet(ctx context.Context, raw json.RawMessage) (any, e
 }
 
 func (d *Daemon) roleSoulGet(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p roleMemoryParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	r, _, err := d.resolveRoleForSelfOrParams(ctx, p.ID, cmp.Or(p.Bot, p.Role), p.Self, p.Caller)
-	if err != nil {
-		return nil, err
-	}
-	content, updatedAt, err := d.readRoleSoul(r.ID)
-	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "read role soul: %v", err)
-	}
-	return roleMemoryResult{
-		ID:        r.ID,
-		Content:   content,
-		Bytes:     len(content),
-		UpdatedAt: updatedAt,
-	}, nil
+	return d.roleDocGet(ctx, raw, "soul", d.readRoleSoul)
 }
 
 func (d *Daemon) roleSoulSet(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p roleMemoryParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[roleMemoryParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
@@ -648,16 +635,20 @@ func (d *Daemon) collectRoleUsage(roleID string) (roleUsageResult, error) {
 	return out, nil
 }
 
-func (d *Daemon) roleUsage(_ context.Context, raw json.RawMessage) (any, error) {
+func (d *Daemon) decodeRoleRef(raw json.RawMessage) (store.Bot, error) {
 	var p struct {
 		ID   string `json:"id,omitempty"`
 		Bot  string `json:"bot,omitempty"`
 		Role string `json:"role,omitempty"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
+		return store.Bot{}, err
 	}
-	r, err := d.resolveRoleByParams(p.ID, cmp.Or(p.Bot, p.Role))
+	return d.resolveRoleByParams(p.ID, cmp.Or(p.Bot, p.Role))
+}
+
+func (d *Daemon) roleUsage(_ context.Context, raw json.RawMessage) (any, error) {
+	r, err := d.decodeRoleRef(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -665,15 +656,7 @@ func (d *Daemon) roleUsage(_ context.Context, raw json.RawMessage) (any, error) 
 }
 
 func (d *Daemon) roleDetail(_ context.Context, raw json.RawMessage) (any, error) {
-	var p struct {
-		ID   string `json:"id,omitempty"`
-		Bot  string `json:"bot,omitempty"`
-		Role string `json:"role,omitempty"`
-	}
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	r, err := d.resolveRoleByParams(p.ID, cmp.Or(p.Bot, p.Role))
+	r, err := d.decodeRoleRef(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -750,14 +733,21 @@ func (d *Daemon) normalizeSquadParams(p squadSaveParams) (store.Squad, error) {
 	if len(roleIDs) > maxSquadRoles {
 		return store.Squad{}, rpc.Errorf(rpc.CodeBadRequest, "squad has too many roles")
 	}
-	resolved := make([]string, 0, len(roleIDs))
-	for _, sel := range roleIDs {
+	findBot := func(sel string) (store.Bot, error) {
 		r, err := d.store.FindBot(sel)
 		if errors.Is(err, store.ErrNotFound) {
-			return store.Squad{}, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
+			return store.Bot{}, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
 		}
 		if err != nil {
-			return store.Squad{}, rpc.Errorf(rpc.CodeInternal, "get role: %v", err)
+			return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "get role: %v", err)
+		}
+		return r, nil
+	}
+	resolved := make([]string, 0, len(roleIDs))
+	for _, sel := range roleIDs {
+		r, err := findBot(sel)
+		if err != nil {
+			return store.Squad{}, err
 		}
 		if !slices.Contains(resolved, r.ID) {
 			resolved = append(resolved, r.ID)
@@ -765,12 +755,9 @@ func (d *Daemon) normalizeSquadParams(p squadSaveParams) (store.Squad, error) {
 	}
 	leadBotID := ""
 	if sel := strings.TrimSpace(p.LeadBotID); sel != "" {
-		lr, err := d.store.FindBot(sel)
-		if errors.Is(err, store.ErrNotFound) {
-			return store.Squad{}, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
-		}
+		lr, err := findBot(sel)
 		if err != nil {
-			return store.Squad{}, rpc.Errorf(rpc.CodeInternal, "get role: %v", err)
+			return store.Squad{}, err
 		}
 		if !slices.Contains(resolved, lr.ID) {
 			return store.Squad{}, rpc.Errorf(rpc.CodeBadRequest, "lead role must be a member of the squad")
@@ -790,8 +777,8 @@ func (d *Daemon) normalizeSquadParams(p squadSaveParams) (store.Squad, error) {
 }
 
 func (d *Daemon) squadSave(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p squadSaveParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[squadSaveParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {

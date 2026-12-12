@@ -379,6 +379,39 @@ func (d *Daemon) createBotChatLocked(ctx context.Context, r store.Bot, explicitW
 	return savedD, savedM, nil
 }
 
+func (d *Daemon) resolveRoleForChatMutation(ctx context.Context, caller, id, bot, role string) (store.Bot, error) {
+	if err := d.rejectReadOnlyRoleMutation(ctx, caller); err != nil {
+		return store.Bot{}, err
+	}
+	sel := cmpOr(strings.TrimSpace(id), cmpOr(strings.TrimSpace(bot), strings.TrimSpace(role)))
+	if sel == "" {
+		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "role is required")
+	}
+	r, err := d.store.FindBotContext(ctx, sel)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Bot{}, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
+	}
+	if err != nil {
+		return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "find role: %v", err)
+	}
+	return r, nil
+}
+
+func botChatResult(disc store.Discussion, m store.Member, created bool, op string, err error) (any, error) {
+	if err != nil {
+		var re *rpc.Error
+		if errors.As(err, &re) {
+			return nil, err
+		}
+		return nil, rpc.Errorf(rpc.CodeInternal, "%s: %v", op, err)
+	}
+	return map[string]any{
+		"discussion": disc,
+		"member":     m,
+		"created":    created,
+	}, nil
+}
+
 // roleChatCreate 为指定机器人新建一条并行 1:1 会话，可独立指定工作项目/工作区与父会话。
 func (d *Daemon) roleChatCreate(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
@@ -393,36 +426,15 @@ func (d *Daemon) roleChatCreate(ctx context.Context, raw json.RawMessage) (any, 
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
-		return nil, err
-	}
-	sel := cmpOr(strings.TrimSpace(p.ID), cmpOr(strings.TrimSpace(p.Bot), strings.TrimSpace(p.Role)))
-	if sel == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "role is required")
-	}
-	r, err := d.store.FindBotContext(ctx, sel)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
-	}
+	r, err := d.resolveRoleForChatMutation(ctx, p.Caller, p.ID, p.Bot, p.Role)
 	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "find role: %v", err)
+		return nil, err
 	}
 	explicitWS := strings.TrimSpace(p.WorkspaceID)
 	d.botChatMu.Lock()
 	disc, m, err := d.createBotChatLocked(ctx, r, explicitWS, p.Title, p.ParentKey, explicitWS != "")
 	d.botChatMu.Unlock()
-	if err != nil {
-		var re *rpc.Error
-		if errors.As(err, &re) {
-			return nil, err
-		}
-		return nil, rpc.Errorf(rpc.CodeInternal, "create bot chat: %v", err)
-	}
-	return map[string]any{
-		"discussion": disc,
-		"member":     m,
-		"created":    true,
-	}, nil
+	return botChatResult(disc, m, true, "create bot chat", err)
 }
 
 // roleChatWorkspace 为指定机器人并行会话切换工作项目/工作区（支持跨项目），同时更新会话与成员配置。
@@ -515,33 +527,12 @@ func (d *Daemon) roleChatOpen(ctx context.Context, raw json.RawMessage) (any, er
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
+	r, err := d.resolveRoleForChatMutation(ctx, p.Caller, p.ID, p.Bot, p.Role)
+	if err != nil {
 		return nil, err
 	}
-	sel := cmpOr(strings.TrimSpace(p.ID), cmpOr(strings.TrimSpace(p.Bot), strings.TrimSpace(p.Role)))
-	if sel == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "role is required")
-	}
-	r, err := d.store.FindBotContext(ctx, sel)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
-	}
-	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "find role: %v", err)
-	}
 	disc, m, created, err := d.openOrCreateBotChat(ctx, r, p.WorkspaceID)
-	if err != nil {
-		var re *rpc.Error
-		if errors.As(err, &re) {
-			return nil, err
-		}
-		return nil, rpc.Errorf(rpc.CodeInternal, "open bot chat: %v", err)
-	}
-	return map[string]any{
-		"discussion": disc,
-		"member":     m,
-		"created":    created,
-	}, nil
+	return botChatResult(disc, m, created, "open bot chat", err)
 }
 
 // archiveBotChatLocked 原子归档并清理指定 1:1 机器人直聊（含多条飞书绑定、在途执行卡/问答卡与 worker 终端）。

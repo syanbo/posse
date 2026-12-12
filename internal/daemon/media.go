@@ -111,9 +111,8 @@ func mediaDiskIdentity(fi os.FileInfo) string {
 }
 
 func mediaDesktop(ctx context.Context) error {
-	request, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
-	if !ok || !request.readOnly {
-		return rpc.Errorf(rpc.CodeReadOnly, "desktop identity required for session media")
+	if err := requireDesktopRead(ctx, "desktop identity required for session media"); err != nil {
+		return err
 	}
 	return ctx.Err()
 }

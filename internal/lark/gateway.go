@@ -954,54 +954,7 @@ func (g *Gateway) registerDeferredExecCard(bot BotConfig, binding store.LarkBind
 	if snap, ok := g.host.ExecutionSnapshot(t.execID); ok {
 		cardName = execCardTitle(bot.Name, snap)
 	}
-	rootID := t.rootID
-	cardTopic := t.topic
-	if t.inThread {
-		if rootID == "" {
-			rootID = t.replyTo
-		}
-	} else {
-		cardTopic = ""
-		rootID = ""
-	}
-	_ = g.host.SaveCard(store.LarkCard{
-		Kind:          "exec",
-		RefID:         t.execID,
-		BotID:         bot.ID,
-		ChatID:        t.chatID,
-		ReplyTo:       t.replyTo,
-		ThreadID:      cardTopic,
-		CardMsgID:     "",
-		DiscussionKey: binding.DiscussionKey,
-		Status:        "deferred",
-	})
-	g.mu.Lock()
-	if t.brief != "" {
-		if g.promptBriefs == nil {
-			g.promptBriefs = map[string]string{}
-		}
-		if len(g.promptBriefs) >= 256 {
-			g.promptBriefs = map[string]string{}
-		}
-		g.promptBriefs[t.execID] = t.brief
-	}
-	g.activeCards[t.execID] = &activeCard{
-		botID:        bot.ID,
-		profile:      bot.Profile,
-		botName:      cardName,
-		execID:       t.execID,
-		chatID:       t.chatID,
-		topic:        cardTopic,
-		rootID:       rootID,
-		replyTo:      t.replyTo,
-		inThread:     t.inThread,
-		promptBrief:  t.brief,
-		deferred:     true,
-		silentTriage: true,
-		binding:      binding,
-		botCfg:       bot,
-	}
-	g.mu.Unlock()
+	g.recordExecCard(bot, binding, t, cardName, "", "", t.inThread, true)
 }
 
 // startExecCard 为飞书发起的一轮执行发进度卡并登记，后续进度刷新与结果回写都靠这条记录找回发起的会话。
@@ -1033,14 +986,22 @@ func (g *Gateway) startExecCard(ctx context.Context, bot BotConfig, binding stor
 		}
 		cardMsgID = sentID
 	}
-	rootID := t.rootID
-	if rootID == "" && sentInThread {
-		rootID = t.replyTo
-	}
-	cardTopic := t.topic
-	if !sentInThread {
+	g.recordExecCard(bot, binding, t, cardName, cardMsgID, cardJSON, sentInThread, false)
+}
+
+func (g *Gateway) recordExecCard(bot BotConfig, binding store.LarkBinding, t execCardTarget, cardName, cardMsgID, cardJSON string, inThread, deferred bool) {
+	cardTopic, rootID := t.topic, t.rootID
+	if inThread {
+		if rootID == "" {
+			rootID = t.replyTo
+		}
+	} else {
 		cardTopic = ""
 		rootID = ""
+	}
+	status := "active"
+	if deferred {
+		status = "deferred"
 	}
 	_ = g.host.SaveCard(store.LarkCard{
 		Kind:          "exec",
@@ -1051,20 +1012,9 @@ func (g *Gateway) startExecCard(ctx context.Context, bot BotConfig, binding stor
 		ThreadID:      cardTopic,
 		CardMsgID:     cardMsgID,
 		DiscussionKey: binding.DiscussionKey,
-		Status:        "active",
+		Status:        status,
 	})
-	g.mu.Lock()
-	g.markChatInterleavedLocked(t.chatID, cardTopic, rootID, t.execID)
-	if t.brief != "" {
-		if g.promptBriefs == nil {
-			g.promptBriefs = map[string]string{}
-		}
-		if len(g.promptBriefs) >= 256 {
-			g.promptBriefs = map[string]string{}
-		}
-		g.promptBriefs[t.execID] = t.brief
-	}
-	g.activeCards[t.execID] = &activeCard{
+	ac := &activeCard{
 		botID:       bot.ID,
 		profile:     bot.Profile,
 		botName:     cardName,
@@ -1073,12 +1023,34 @@ func (g *Gateway) startExecCard(ctx context.Context, bot BotConfig, binding stor
 		topic:       cardTopic,
 		rootID:      rootID,
 		replyTo:     t.replyTo,
-		inThread:    sentInThread,
+		inThread:    inThread,
 		cardMsgID:   cardMsgID,
 		promptBrief: t.brief,
 		lastJSON:    cardJSON,
 	}
+	if deferred {
+		ac.deferred = true
+		ac.silentTriage = true
+		ac.binding = binding
+		ac.botCfg = bot
+	}
+	g.mu.Lock()
+	if !deferred {
+		g.markChatInterleavedLocked(t.chatID, cardTopic, rootID, t.execID)
+	}
+	g.setPromptBriefLocked(t.execID, t.brief)
+	g.activeCards[t.execID] = ac
 	g.mu.Unlock()
+}
+
+func (g *Gateway) setPromptBriefLocked(execID, brief string) {
+	if brief == "" {
+		return
+	}
+	if g.promptBriefs == nil || len(g.promptBriefs) >= 256 {
+		g.promptBriefs = map[string]string{}
+	}
+	g.promptBriefs[execID] = brief
 }
 
 // topicOf 返回群聊消息所在的飞书话题 ID（omt_...）；主聊天流发言（含普通引用回复）和单聊均返回空。

@@ -4,25 +4,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"posse/internal/term"
 )
 
 // 技能与工具：没声明 posse.tools.v1 的连接看不到；会话文件还没出现时 found 为 false，
 // 出现后统计到 MCP 调用，再列时只读新增的部分。
 func TestSessionTools(t *testing.T) {
 	transcript := filepath.Join(t.TempDir(), "s1.jsonl")
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, "")
 	args := map[string]any{"agent": "claude", "sessionId": "posse-tools-test-missing", "transcriptPath": transcript}
 	if hidden := p.next(p.call("session.tools", args)); hidden["ok"] != false {
 		t.Fatalf("orca connection saw session.tools: %v", hidden)

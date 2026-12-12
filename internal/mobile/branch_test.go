@@ -37,17 +37,7 @@ func TestGitCheckout(t *testing.T) {
 	git(ws, "worktree", "add", "-q", filepath.Join(base, "other"), "wt")
 
 	h := &fakeHost{terms: map[string]*term.Terminal{}, dir: ws}
-	srv, err := New(t.TempDir(), h, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newHostPhone(t, h)
 	caps := func(c ...string) {
 		result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
 			"client": "posse-flutter", "version": 1, "capabilities": c,
@@ -161,17 +151,7 @@ func TestGitBranchesMultiRepoWorkspace(t *testing.T) {
 
 	h := &fakeHost{terms: map[string]*term.Terminal{}, dir: wt,
 		extra: []Workspace{{ID: "w0", ProjectID: "p1", Name: "main", Path: proj, Kind: "main"}}}
-	srv, err := New(t.TempDir(), h, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newHostPhone(t, h)
 	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{"client": "posse-flutter", "version": 1,
 		"capabilities": []string{"posse.git.v1", "posse.git.v2", "posse.git.v3"}})))
 	res := result(t, p.next(p.call("git.branches", map[string]any{"worktree": "id:p1::w1", "repo": "api"})))

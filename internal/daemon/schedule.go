@@ -1849,9 +1849,33 @@ func (d *Daemon) scheduleList(ctx context.Context, _ json.RawMessage) (any, erro
 	return out, nil
 }
 
+func (d *Daemon) findScheduleRole(sel string) (store.Bot, error) {
+	r, err := d.store.FindBot(sel)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Bot{}, rpc.Errorf(rpc.CodeNotFound, "role %q not found", sel)
+	}
+	if err != nil {
+		return store.Bot{}, rpc.Errorf(rpc.CodeInternal, "find role: %v", err)
+	}
+	return r, nil
+}
+
+func (d *Daemon) validateScheduleCronNext(expr, tz string) (time.Time, time.Time, error) {
+	parsed, loc, err := cronx.Validate(expr, tz)
+	if err != nil {
+		return time.Time{}, time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
+	}
+	now := d.schedNow()
+	nextSlot := parsed.Next(now, loc)
+	if nextSlot.IsZero() {
+		return time.Time{}, time.Time{}, rpc.Errorf(rpc.CodeBadRequest, "cron expression never matches any future date")
+	}
+	return now, nextSlot, nil
+}
+
 func (d *Daemon) scheduleShow(_ context.Context, raw json.RawMessage) (any, error) {
-	var p scheduleIDParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[scheduleIDParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	sc, err := d.store.Schedule(strings.TrimSpace(p.ID))
@@ -1879,8 +1903,8 @@ func (d *Daemon) scheduleShow(_ context.Context, raw json.RawMessage) (any, erro
 }
 
 func (d *Daemon) scheduleRuns(_ context.Context, raw json.RawMessage) (any, error) {
-	var p scheduleIDParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[scheduleIDParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	runs, err := d.store.ScheduleRuns(strings.TrimSpace(p.ID), p.Limit)
@@ -1891,8 +1915,8 @@ func (d *Daemon) scheduleRuns(_ context.Context, raw json.RawMessage) (any, erro
 }
 
 func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, error) {
-	var p scheduleCreateParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[scheduleCreateParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	p.Name = strings.TrimSpace(p.Name)
@@ -1916,12 +1940,9 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 		if p.Agent == store.ScheduleAgentShell {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "role and shell executor are exclusive")
 		}
-		r, rerr := d.store.FindBot(roleSel)
-		if errors.Is(rerr, store.ErrNotFound) {
-			return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", roleSel)
-		}
+		r, rerr := d.findScheduleRole(roleSel)
 		if rerr != nil {
-			return nil, rpc.Errorf(rpc.CodeInternal, "find role: %v", rerr)
+			return nil, rerr
 		}
 		roleID = r.ID
 		perm = cmp.Or(r.Permission, store.BotPermAsk)
@@ -1953,14 +1974,9 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 	} else {
 		perm = ""
 	}
-	parsed, loc, err := cronx.Validate(p.Expr, p.Timezone)
+	now, nextSlot, err := d.validateScheduleCronNext(p.Expr, p.Timezone)
 	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
-	}
-	now := d.schedNow()
-	nextSlot := parsed.Next(now, loc)
-	if nextSlot.IsZero() {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "cron expression never matches any future date")
+		return nil, err
 	}
 
 	var proj store.Project
@@ -2067,8 +2083,8 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 }
 
 func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, error) {
-	var p scheduleUpdateParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[scheduleUpdateParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	d.sched.mu.Lock()
@@ -2172,12 +2188,9 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 			if p.Agent != nil && sc.Agent == store.ScheduleAgentShell {
 				return nil, rpc.Errorf(rpc.CodeBadRequest, "role and shell executor are exclusive")
 			}
-			r, rerr := d.store.FindBot(roleSel)
-			if errors.Is(rerr, store.ErrNotFound) {
-				return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", roleSel)
-			}
+			r, rerr := d.findScheduleRole(roleSel)
 			if rerr != nil {
-				return nil, rpc.Errorf(rpc.CodeInternal, "find role: %v", rerr)
+				return nil, rerr
 			}
 			sc.BotID = r.ID
 			sc.Permission = cmp.Or(r.Permission, store.BotPermAsk)
@@ -2240,14 +2253,9 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 		sc.NotifyLarkChat = strings.TrimSpace(*p.NotifyLarkChat)
 	}
 
-	parsed, loc, err := cronx.Validate(sc.Expr, sc.Timezone)
+	now, nextSlot, err := d.validateScheduleCronNext(sc.Expr, sc.Timezone)
 	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
-	}
-	now := d.schedNow()
-	nextSlot := parsed.Next(now, loc)
-	if nextSlot.IsZero() {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "cron expression never matches any future date")
+		return nil, err
 	}
 	if !sc.Enabled {
 		sc.NextRunAt = nil
@@ -2264,8 +2272,8 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 }
 
 func (d *Daemon) scheduleDelete(_ context.Context, raw json.RawMessage) (any, error) {
-	var p scheduleIDParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[scheduleIDParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	id := strings.TrimSpace(p.ID)
@@ -2289,8 +2297,8 @@ func (d *Daemon) scheduleDelete(_ context.Context, raw json.RawMessage) (any, er
 
 // scheduleRun 手动触发或试跑一次定时任务（故意绕过 Precheck，同 Orca 约定）。
 func (d *Daemon) scheduleRun(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p scheduleIDParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[scheduleIDParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	sc, err := d.store.Schedule(strings.TrimSpace(p.ID))
@@ -2311,8 +2319,8 @@ func (d *Daemon) scheduleRun(ctx context.Context, raw json.RawMessage) (any, err
 }
 
 func (d *Daemon) scheduleMarkRead(_ context.Context, raw json.RawMessage) (any, error) {
-	var p scheduleIDParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[scheduleIDParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	wantUnread := p.Unread != nil && *p.Unread
@@ -2364,8 +2372,8 @@ func (d *Daemon) scheduleMarkRead(_ context.Context, raw json.RawMessage) (any, 
 
 // scheduleMemoryWrite 供正在运行的调度 worker 安全更新其所属定时任务的 memory.md（即使处于硬只读沙箱中也可写且绝不越权）。
 func (d *Daemon) scheduleMemoryWrite(_ context.Context, raw json.RawMessage) (any, error) {
-	var p scheduleMemoryWriteParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[scheduleMemoryWriteParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	callerID := strings.TrimSpace(p.Caller)

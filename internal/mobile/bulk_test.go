@@ -12,8 +12,6 @@ import (
 	"testing"
 
 	"github.com/coder/websocket"
-
-	"posse/internal/term"
 )
 
 // sendBin 发一个二进制帧，和 sendRaw 共用手机的发送计数。
@@ -28,17 +26,7 @@ func TestBulkFrames(t *testing.T) {
 	rand.Read(data)
 	os.WriteFile(filepath.Join(dir, "clip.mp4"), data, 0o644)
 
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}, dir: dir}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, dir)
 	wt := "id:p1::w1"
 	params := map[string]any{"worktree": wt, "relativePath": "clip.mp4", "offset": 0, "limit": len(data)}
 

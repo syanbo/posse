@@ -8,7 +8,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -154,15 +153,12 @@ func mapRolePermissionToAgent(perm string) string {
 }
 
 func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error) {
-	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
-	if opErr != nil {
-		return nil, opErr
-	}
-	defer finish()
-	var p taskStartParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p taskStartParams) (any, error) {
+		return d.taskStartRun(ctx, p)
+	})
+}
+
+func (d *Daemon) taskStartRun(ctx context.Context, p taskStartParams) (any, error) {
 	p.Agent = agent.NormalizeName(p.Agent)
 	p.Spec = strings.TrimSpace(p.Spec)
 	if p.Spec == "" {
@@ -175,12 +171,9 @@ func (d *Daemon) taskStart(ctx context.Context, raw json.RawMessage) (any, error
 		if len(p.Command) > 0 {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "role and command are exclusive")
 		}
-		r, rerr := d.store.FindBot(roleSel)
-		if errors.Is(rerr, store.ErrNotFound) {
-			return nil, rpc.Errorf(rpc.CodeNotFound, "role %q not found", roleSel)
-		}
+		r, rerr := d.findScheduleRole(roleSel)
 		if rerr != nil {
-			return nil, rpc.Errorf(rpc.CodeInternal, "find role: %v", rerr)
+			return nil, rerr
 		}
 		rolePtr = &r
 		taskPerm = r.Permission
@@ -1226,8 +1219,8 @@ func (d *Daemon) worktreeOf(sel string) (store.Workspace, store.Project, error) 
 }
 
 func (d *Daemon) workspaceDiff(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p workspaceSel
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[workspaceSel](raw)
+	if err != nil {
 		return nil, err
 	}
 	w, _, err := d.worktreeOf(p.Workspace)
@@ -1248,15 +1241,12 @@ func (d *Daemon) workspaceDiff(ctx context.Context, raw json.RawMessage) (any, e
 // workspaceMerge 把 worktree 的分支合进项目目录；要求两边已跟踪的文件都没有未提交的改动、
 // 分支有新提交、项目目录正好在基准分支上。
 func (d *Daemon) workspaceMerge(ctx context.Context, raw json.RawMessage) (any, error) {
-	ctx, finish, opErr := d.beginWorkspaceOperation(ctx)
-	if opErr != nil {
-		return nil, opErr
-	}
-	defer finish()
-	var p workspaceSel
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
+	return workspaceRPCOp(d, ctx, raw, func(ctx context.Context, p workspaceSel) (any, error) {
+		return d.workspaceMergeRun(ctx, p)
+	})
+}
+
+func (d *Daemon) workspaceMergeRun(ctx context.Context, p workspaceSel) (any, error) {
 	w, proj, err := d.worktreeOf(p.Workspace)
 	if err != nil {
 		return nil, err

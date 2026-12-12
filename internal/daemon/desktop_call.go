@@ -71,8 +71,8 @@ func (s *desktopSequences) add(n uint64) {
 }
 
 func (d *Daemon) desktopCall(srv *rpc.Server, ctx context.Context, raw json.RawMessage) (any, error) {
-	var p rpc.DesktopCall
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[rpc.DesktopCall](raw)
+	if err != nil {
 		return nil, err
 	}
 	if p.Desktop.ClientID == "" || len(p.Desktop.ClientID) > 128 || p.Desktop.InstanceID != d.instanceID {
@@ -90,32 +90,8 @@ func (d *Daemon) desktopCall(srv *rpc.Server, ctx context.Context, raw json.RawM
 	if p.Sequence == 0 {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "desktop write sequence required")
 	}
-	if p.Method == "git.fetch" && len(p.Params) > rpc.GitFetchParamsLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git fetch parameters")
-	}
-	if p.Method == "git.push" && len(p.Params) > rpc.GitPushParamsLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git push parameters")
-	}
-	if p.Method == "git.update" && len(p.Params) > rpc.GitUpdateParamsLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git update parameters")
-	}
-	if p.Method == "git.branch" && len(p.Params) > rpc.GitBranchParamsLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git branch parameters")
-	}
-	if p.Method == "git.paths" && len(p.Params) > rpc.GitPathsParamsLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git paths parameters")
-	}
-	if p.Method == "git.commit" && len(p.Params) > rpc.GitCommitParamsLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git commit parameters")
-	}
-	if p.Method == "git.history" && len(p.Params) > rpc.GitHistoryParamsLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git history parameters")
-	}
-	if p.Method == "git.stash" && len(p.Params) > rpc.GitStashParamsLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git stash parameters")
-	}
-	if p.Method == "git.integrate" && len(p.Params) > rpc.GitIntegrateParamsLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git integration parameters")
+	if lim, ok := desktopGitParamLimits[p.Method]; ok && len(p.Params) > lim.limit {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", lim.msg)
 	}
 	inputLimit := rpc.FileSaveRequestLimit
 	if p.Method == "git.history" {
@@ -361,8 +337,23 @@ func isDesktopWriteRequest(ctx context.Context) bool {
 	return ok && !p.readOnly
 }
 
+var desktopGitParamLimits = map[string]struct {
+	limit int
+	msg   string
+}{
+	"git.fetch":     {rpc.GitFetchParamsLimit, "invalid Git fetch parameters"},
+	"git.push":      {rpc.GitPushParamsLimit, "invalid Git push parameters"},
+	"git.update":    {rpc.GitUpdateParamsLimit, "invalid Git update parameters"},
+	"git.branch":    {rpc.GitBranchParamsLimit, "invalid Git branch parameters"},
+	"git.paths":     {rpc.GitPathsParamsLimit, "invalid Git paths parameters"},
+	"git.commit":    {rpc.GitCommitParamsLimit, "invalid Git commit parameters"},
+	"git.history":   {rpc.GitHistoryParamsLimit, "invalid Git history parameters"},
+	"git.stash":     {rpc.GitStashParamsLimit, "invalid Git stash parameters"},
+	"git.integrate": {rpc.GitIntegrateParamsLimit, "invalid Git integration parameters"},
+}
+
 func (d *Daemon) sessionForRequest(ctx context.Context, id string) (*session, error) {
-	if p, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext); ok && p.readOnly {
+	if isDesktopReadOnlyRequest(ctx) {
 		if s := d.liveSession(id); s != nil {
 			return s, nil
 		}

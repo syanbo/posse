@@ -49,17 +49,7 @@ func TestModelsCapabilityAndCreateTerminalModel(t *testing.T) {
 		fakeHost:   &fakeHost{terms: map[string]*term.Terminal{}},
 		modelsGate: gate,
 	}
-	srv, err := New(t.TempDir(), host, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newHostPhone(t, host)
 
 	// 1. 未声明 posse.models.v1 时拒绝 agent.models
 	if hidden := p.next(p.call("agent.models", map[string]any{"agent": "claude"})); hidden["ok"] != false {

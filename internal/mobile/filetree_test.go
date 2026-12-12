@@ -76,17 +76,7 @@ func TestPhoneFileTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}, dir: root}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, root)
 	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.git.v1"}, "locale": "en"})))
 	r := result(t, p.next(p.call("files.tree", map[string]any{"worktree": "id:p1::w1", "directories": []string{"", "src", "missing", "../bad"}})))
 	dirs := r["directories"].(map[string]any)
@@ -142,17 +132,7 @@ func TestFileTreeGitFailureRPC(t *testing.T) {
 	treeGit(t, root, "init", "-q", "-b", "main")
 	treeWrite(t, root, "file", "content")
 	treeGit(t, root, "add", "file")
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}, dir: root}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, root)
 	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.git.v1"}, "locale": "en"})))
 	args := map[string]any{"worktree": "id:p1::w1", "directories": []string{""}}
 	result(t, p.next(p.call("files.tree", args)))
@@ -484,12 +464,7 @@ func TestFileTreeServerListCacheSurvivesReconnect(t *testing.T) {
 	treeGit(t, root, "add", "first.txt")
 	treeGit(t, root, "commit", "-qm", "init")
 
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}, dir: root}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
+	srv := newTestServer(t, &fakeHost{terms: map[string]*term.Terminal{}, dir: root})
 	info, err := srv.Pair(false, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)

@@ -12,34 +12,27 @@ import (
 )
 
 func (d *Daemon) filesVersion(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p rpc.FileVersionParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[rpc.FileVersionParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := filePath(p.Path); err != nil {
 		return nil, err
 	}
 	v, err := files.ReadVersion(ctx, p.Path)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fileRPCError(err)
-	}
-	return v, nil
+	return v, fileOperationError(ctx, err)
 }
 
 func (d *Daemon) filesSave(ctx context.Context, raw json.RawMessage) (any, error) {
 	// 保存只通过桌面执行器接受，确保断线后的结果可查询，且不绕过控制权。
-	request, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
-	if !ok || request.readOnly {
-		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop identity required for file saves")
+	if err := requireDesktopWrite(ctx, "desktop identity required for file saves"); err != nil {
+		return nil, err
 	}
 	if len(raw) > rpc.FileSaveRequestLimit {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "file save request exceeds the maximum size")
 	}
-	var p rpc.FileSaveParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[rpc.FileSaveParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := filePath(p.Path); err != nil {
@@ -67,10 +60,7 @@ func (d *Daemon) filesSave(ctx context.Context, raw json.RawMessage) (any, error
 	}
 	release, err := d.lockWritePaths(ctx, []string{p.Path})
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fileRPCError(err)
+		return nil, fileOperationError(ctx, err)
 	}
 	defer release()
 	version, err := files.WriteFileChecked(ctx, p.Path, p.Expected, func(w io.Writer) error {
@@ -84,21 +74,17 @@ func (d *Daemon) filesSave(ctx context.Context, raw json.RawMessage) (any, error
 		return nil
 	})
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fileRPCError(err)
+		return nil, fileOperationError(ctx, err)
 	}
 	return rpc.FileSaveResult{Version: version, Revision: p.Revision}, nil
 }
 
 func (d *Daemon) filesMkdir(ctx context.Context, raw json.RawMessage) (any, error) {
-	request, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
-	if !ok || request.readOnly {
-		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop identity required for file saves")
+	if err := requireDesktopWrite(ctx, "desktop identity required for file saves"); err != nil {
+		return nil, err
 	}
-	var p rpc.FileMkdirParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[rpc.FileMkdirParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := filePath(p.Path); err != nil {
@@ -109,17 +95,11 @@ func (d *Daemon) filesMkdir(ctx context.Context, raw json.RawMessage) (any, erro
 	}
 	release, err := d.lockWritePaths(ctx, []string{p.Path})
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fileRPCError(err)
+		return nil, fileOperationError(ctx, err)
 	}
 	defer release()
 	if err := files.MakeDir(ctx, p.Path); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fileRPCError(err)
+		return nil, fileOperationError(ctx, err)
 	}
 	return map[string]any{"path": p.Path}, nil
 }

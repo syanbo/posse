@@ -507,76 +507,84 @@ func (d *Daemon) restoreTerminal(id string, cols, rows int) (*session, error) {
 	return s, nil
 }
 
-// resumeParkedTerminal 显式唤醒一个已固定休眠（parked）的 Agent 会话；若 Agent 不可用则报错并完整保留休眠记录，绝不退回普通 Shell。
-func (d *Daemon) resumeParkedTerminal(ctx context.Context, id string, cols, rows int) (*session, error) {
+func (d *Daemon) withTerminalRestoreLock(ctx context.Context, id string, fn func() (*session, error)) (*session, error) {
 	if id == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal id required")
 	}
-	_, finish, err := d.beginWorkspaceOperation(ctx)
-	if err != nil {
-		return nil, err
+	return withWorkspaceOp(d, ctx, func(context.Context) (*session, error) {
+		unlock := d.lockTerminal(id)
+		defer unlock()
+		d.restoreMu.Lock()
+		defer d.restoreMu.Unlock()
+		return fn()
+	})
+}
+
+func fallbackDir(cwd, fallback string) string {
+	if fi, err := os.Stat(cwd); cwd == "" || err != nil || !fi.IsDir() {
+		return fallback
 	}
-	defer finish()
-	unlock := d.lockTerminal(id)
-	defer unlock()
-	d.restoreMu.Lock()
-	defer d.restoreMu.Unlock()
-	if s := d.liveSession(id); s != nil && s.Running() {
-		return s, nil
-	}
-	t, err := d.store.ParkedTerminal(id)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
-	} else if err != nil {
-		return nil, err
-	}
-	if t.Agent != "" && t.SessionID != "" {
-		if existing := d.runningAgentSession(t.Agent, t.SessionID); existing != nil && existing.ID != id {
-			return nil, rpc.Errorf(rpc.CodeConflict, "session is already open in another terminal")
+	return cwd
+}
+
+// resumeParkedTerminal 显式唤醒一个已固定休眠（parked）的 Agent 会话；若 Agent 不可用则报错并完整保留休眠记录，绝不退回普通 Shell。
+func (d *Daemon) resumeParkedTerminal(ctx context.Context, id string, cols, rows int) (*session, error) {
+	return d.withTerminalRestoreLock(ctx, id, func() (*session, error) {
+		if s := d.liveSession(id); s != nil && s.Running() {
+			return s, nil
 		}
-	}
-	w, err := d.store.Workspace(t.WorkspaceID)
-	if err != nil {
-		return nil, err
-	}
-	if fi, err := os.Stat(t.Cwd); t.Cwd == "" || err != nil || !fi.IsDir() {
-		t.Cwd = w.Path
-	}
-	launchModel, extraEnv := d.restoreLaunchOptions(t, w)
-	name, launchArgv, storeArgv, st, err := d.resumeParkedCommandWithModel(&t, launchModel)
-	if err != nil {
-		return nil, err
-	}
-	tmpDir, err := os.MkdirTemp("", "posse-resume-*")
-	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "cannot resume pinned session: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
-	readyPath := filepath.Join(tmpDir, "ready")
-	if err := syscall.Mkfifo(readyPath, 0o600); err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "cannot resume pinned session: %v", err)
-	}
-	// O_RDWR 打开 FIFO 避免无读者时阻塞，等候选会话挂入 pending 后写 "go\n" 放行 Shell 执行 Agent。
-	readyFile, err := os.OpenFile(readyPath, os.O_RDWR, 0)
-	if err != nil {
-		return nil, rpc.Errorf(rpc.CodeInternal, "cannot resume pinned session: %v", err)
-	}
-	defer readyFile.Close()
-	receipt := &parkedResumeReceipt{
-		dir:       tmpDir,
-		readyPath: readyPath,
-		readyFile: readyFile,
-		startPath: filepath.Join(tmpDir, "start"),
-		exitPath:  filepath.Join(tmpDir, "exit"),
-		token:     store.NewID("r_"),
-		restored:  st,
-	}
-	s, err := d.launchParkedTerminal(ctx, w, launchArgv, storeArgv, name, cols, rows, t, receipt, extraEnv...)
-	if err != nil {
-		return nil, err
-	}
-	log.Printf("terminal %s: resumed pinned session (agent %q, session %q)", id, name, t.SessionID)
-	return s, nil
+		t, err := d.store.ParkedTerminal(id)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
+		} else if err != nil {
+			return nil, err
+		}
+		if t.Agent != "" && t.SessionID != "" {
+			if existing := d.runningAgentSession(t.Agent, t.SessionID); existing != nil && existing.ID != id {
+				return nil, rpc.Errorf(rpc.CodeConflict, "session is already open in another terminal")
+			}
+		}
+		w, err := d.store.Workspace(t.WorkspaceID)
+		if err != nil {
+			return nil, err
+		}
+		t.Cwd = fallbackDir(t.Cwd, w.Path)
+		launchModel, extraEnv := d.restoreLaunchOptions(t, w)
+		name, launchArgv, storeArgv, st, err := d.resumeParkedCommandWithModel(&t, launchModel)
+		if err != nil {
+			return nil, err
+		}
+		tmpDir, err := os.MkdirTemp("", "posse-resume-*")
+		if err != nil {
+			return nil, rpc.Errorf(rpc.CodeInternal, "cannot resume pinned session: %v", err)
+		}
+		defer os.RemoveAll(tmpDir)
+		readyPath := filepath.Join(tmpDir, "ready")
+		if err := syscall.Mkfifo(readyPath, 0o600); err != nil {
+			return nil, rpc.Errorf(rpc.CodeInternal, "cannot resume pinned session: %v", err)
+		}
+		// O_RDWR 打开 FIFO 避免无读者时阻塞，等候选会话挂入 pending 后写 "go\n" 放行 Shell 执行 Agent。
+		readyFile, err := os.OpenFile(readyPath, os.O_RDWR, 0)
+		if err != nil {
+			return nil, rpc.Errorf(rpc.CodeInternal, "cannot resume pinned session: %v", err)
+		}
+		defer readyFile.Close()
+		receipt := &parkedResumeReceipt{
+			dir:       tmpDir,
+			readyPath: readyPath,
+			readyFile: readyFile,
+			startPath: filepath.Join(tmpDir, "start"),
+			exitPath:  filepath.Join(tmpDir, "exit"),
+			token:     store.NewID("r_"),
+			restored:  st,
+		}
+		s, err := d.launchParkedTerminal(ctx, w, launchArgv, storeArgv, name, cols, rows, t, receipt, extraEnv...)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("terminal %s: resumed pinned session (agent %q, session %q)", id, name, t.SessionID)
+		return s, nil
+	})
 }
 
 type parkedResumeReceipt struct {
@@ -929,140 +937,125 @@ const srcRestarted = "— Posse restarted the session —"
 // restartTerminal 原地快速重启终端：先保存当前会话状态并构造重启命令，再关闭旧进程树释放内存并以原 ID 重新拉起。
 // 保留标签 ID、位置、自定义名称、固定状态和原始目录；已固定休眠（parked）的终端拒绝重启并提示直接打开。
 func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int, grace time.Duration) (*session, error) {
-	if id == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal id required")
-	}
-	_, finish, err := d.beginWorkspaceOperation(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer finish()
-	unlock := d.lockTerminal(id)
-	defer unlock()
-	d.restoreMu.Lock()
-	defer d.restoreMu.Unlock()
-
-	if s := d.liveSession(id); s != nil {
-		if d.exiting.Load() {
-			return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down; retry")
-		}
-		if d.handoff.active() {
-			return nil, rpc.Errorf(rpc.CodeConflict, "daemon is handing off to a new version, try again")
-		}
-		if s.Running() {
-			if s.agentName() == "antigravity" && s.Agent().SessionID == "" {
-				d.syncAntigravity(s)
+	return d.withTerminalRestoreLock(ctx, id, func() (*session, error) {
+		if s := d.liveSession(id); s != nil {
+			if d.exiting.Load() {
+				return nil, rpc.Errorf(rpc.CodeRestarting, "daemon is shutting down; retry")
 			}
-			if err := d.saveResumeErr(s, false); err != nil {
+			if d.handoff.active() {
+				return nil, rpc.Errorf(rpc.CodeConflict, "daemon is handing off to a new version, try again")
+			}
+			if s.Running() {
+				if s.agentName() == "antigravity" && s.Agent().SessionID == "" {
+					d.syncAntigravity(s)
+				}
+				if err := d.saveResumeErr(s, false); err != nil {
+					return nil, err
+				}
+			}
+			w, err := d.store.Workspace(s.WorkspaceID)
+			if err != nil {
 				return nil, err
 			}
-		}
-		w, err := d.store.Workspace(s.WorkspaceID)
-		if err != nil {
-			return nil, err
-		}
-		s.mu.Lock()
-		name := s.name
-		pinned := s.pinned
-		rec := s.saved
-		savedSet := s.savedSet
-		liveAgent := s.agent
-		liveModel, liveEffort, liveFast := s.model, s.effort, fastToState(s.fast)
-		liveState := s.Agent()
-		confirmed := s.confirmedAgentTitleLocked()
-		exitedSession, exitedTitle := s.exitedSessionTitle, s.exitedTitle
-		s.mu.Unlock()
-		if !savedSet {
-			rec = resumeRec{agent: liveAgent, cwd: s.Dir}
-			if liveAgent != "" {
-				rec.sid, rec.sessionTitle = liveState.SessionID, liveState.Title
-				rec.model, rec.effort, rec.fast = liveModel, liveEffort, liveFast
-				if confirmed != "" && confirmed != liveAgent {
-					rec.label = confirmed
+			s.mu.Lock()
+			name := s.name
+			pinned := s.pinned
+			rec := s.saved
+			savedSet := s.savedSet
+			liveAgent := s.agent
+			liveModel, liveEffort, liveFast := s.model, s.effort, fastToState(s.fast)
+			liveState := s.Agent()
+			confirmed := s.confirmedAgentTitleLocked()
+			exitedSession, exitedTitle := s.exitedSessionTitle, s.exitedTitle
+			s.mu.Unlock()
+			if !savedSet {
+				rec = resumeRec{agent: liveAgent, cwd: s.Dir}
+				if liveAgent != "" {
+					rec.sid, rec.sessionTitle = liveState.SessionID, liveState.Title
+					rec.model, rec.effort, rec.fast = liveModel, liveEffort, liveFast
+					if confirmed != "" && confirmed != liveAgent {
+						rec.label = confirmed
+					}
+				} else {
+					rec.sessionTitle, rec.label = exitedSession, exitedTitle
 				}
-			} else {
-				rec.sessionTitle, rec.label = exitedSession, exitedTitle
 			}
+			rec.cwd = fallbackDir(rec.cwd, w.Path)
+			revive := store.Terminal{
+				ID:            s.ID,
+				WorkspaceID:   s.WorkspaceID,
+				Title:         name,
+				Dir:           cmp.Or(s.origDir, s.Dir),
+				Cwd:           rec.cwd,
+				Agent:         rec.agent,
+				BotID:         s.BotID,
+				SessionID:     rec.sid,
+				Model:         rec.model,
+				Effort:        rec.effort,
+				Fast:          fastFromState(rec.fast),
+				Label:         cmp.Or(rec.sessionTitle, rec.label),
+				FallbackTitle: rec.label,
+				SessionTitle:  rec.sessionTitle,
+				Pinned:        pinned,
+				RunGen:        s.runGen,
+				State:         "restart",
+				CreatedAt:     s.CreatedAt,
+			}
+			launchModel, extraEnv := d.restoreLaunchOptions(revive, w)
+			launchAgent, argv, st, err := d.restartCommandWithModel(&revive, launchModel)
+			if err != nil {
+				return nil, err
+			}
+			curCols, curRows := s.Size()
+			if cols <= 0 {
+				cols = curCols
+			}
+			if rows <= 0 {
+				rows = curRows
+			}
+			// 先停掉旧进程树，让原 agent 落盘会话并释放会话锁和内存，再以递增 runGen 启动新进程。
+			s.restarting.Store(true)
+			s.Close(grace)
+			ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, revive, extraEnv...)
+			if err != nil {
+				s.restarting.Store(false)
+				return nil, err
+			}
+			applyRestoredAgentState(ns, launchAgent, st)
+			log.Printf("terminal %s: restarted (agent %q, session %q)", id, launchAgent, revive.SessionID)
+			return ns, nil
 		}
-		if fi, err := os.Stat(rec.cwd); rec.cwd == "" || err != nil || !fi.IsDir() {
-			rec.cwd = w.Path
+
+		t, err := d.store.DormantTerminal(id)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
+		} else if err != nil {
+			return nil, err
 		}
-		revive := store.Terminal{
-			ID:            s.ID,
-			WorkspaceID:   s.WorkspaceID,
-			Title:         name,
-			Dir:           cmp.Or(s.origDir, s.Dir),
-			Cwd:           rec.cwd,
-			Agent:         rec.agent,
-			BotID:         s.BotID,
-			SessionID:     rec.sid,
-			Model:         rec.model,
-			Effort:        rec.effort,
-			Fast:          fastFromState(rec.fast),
-			Label:         cmp.Or(rec.sessionTitle, rec.label),
-			FallbackTitle: rec.label,
-			SessionTitle:  rec.sessionTitle,
-			Pinned:        pinned,
-			RunGen:        s.runGen,
-			State:         "restart",
-			CreatedAt:     s.CreatedAt,
+		if t.State == "parked" {
+			return nil, rpc.Errorf(rpc.CodeConflict, "terminal is parked; resume it instead")
 		}
-		launchModel, extraEnv := d.restoreLaunchOptions(revive, w)
-		launchAgent, argv, st, err := d.restartCommandWithModel(&revive, launchModel)
+		if t.State != "lost" {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
+		}
+		w, err := d.store.Workspace(t.WorkspaceID)
 		if err != nil {
 			return nil, err
 		}
-		curCols, curRows := s.Size()
-		if cols <= 0 {
-			cols = curCols
+		t.Cwd = fallbackDir(t.Cwd, w.Path)
+		launchModel, extraEnv := d.restoreLaunchOptions(t, w)
+		launchAgent, argv, st := d.restoreCommandWithModel(&t, launchModel)
+		if launchAgent == "" {
+			d.unbindRestoredWorker(t.ID)
 		}
-		if rows <= 0 {
-			rows = curRows
-		}
-		// 先停掉旧进程树，让原 agent 落盘会话并释放会话锁和内存，再以递增 runGen 启动新进程。
-		s.restarting.Store(true)
-		s.Close(grace)
-		ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, revive, extraEnv...)
+		ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, t, extraEnv...)
 		if err != nil {
-			s.restarting.Store(false)
 			return nil, err
 		}
 		applyRestoredAgentState(ns, launchAgent, st)
-		log.Printf("terminal %s: restarted (agent %q, session %q)", id, launchAgent, revive.SessionID)
+		log.Printf("terminal %s: restarted lost terminal (agent %q, session %q)", id, launchAgent, t.SessionID)
 		return ns, nil
-	}
-
-	t, err := d.store.DormantTerminal(id)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
-	} else if err != nil {
-		return nil, err
-	}
-	if t.State == "parked" {
-		return nil, rpc.Errorf(rpc.CodeConflict, "terminal is parked; resume it instead")
-	}
-	if t.State != "lost" {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
-	}
-	w, err := d.store.Workspace(t.WorkspaceID)
-	if err != nil {
-		return nil, err
-	}
-	if fi, err := os.Stat(t.Cwd); t.Cwd == "" || err != nil || !fi.IsDir() {
-		t.Cwd = w.Path
-	}
-	launchModel, extraEnv := d.restoreLaunchOptions(t, w)
-	launchAgent, argv, st := d.restoreCommandWithModel(&t, launchModel)
-	if launchAgent == "" {
-		d.unbindRestoredWorker(t.ID)
-	}
-	ns, err := d.launchTerminal(w, argv, launchAgent, cols, rows, t, extraEnv...)
-	if err != nil {
-		return nil, err
-	}
-	applyRestoredAgentState(ns, launchAgent, st)
-	log.Printf("terminal %s: restarted lost terminal (agent %q, session %q)", id, launchAgent, t.SessionID)
-	return ns, nil
+	})
 }
 
 // restartCommandWithModel 为快速重启构造命令：Agent 会话在关闭旧进程前完成可用性检查与命令构造，失败时不杀死原终端。

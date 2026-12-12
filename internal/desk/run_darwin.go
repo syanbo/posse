@@ -922,6 +922,25 @@ func (e *engine) holdEncoder() uintptr {
 	return e.enc
 }
 
+func (e *engine) closeEncoder() {
+	e.encMu.Lock()
+	old := e.enc
+	e.enc = 0
+	e.encMu.Unlock()
+	if old != 0 {
+		e.mac.vtComplete(old, cmTime{})
+		e.mac.vtInvalidate(old)
+		e.mac.cfRelease(old)
+	}
+}
+
+func (e *engine) isCurrentEncoder(session uintptr) bool {
+	e.encMu.Lock()
+	current := e.enc == session
+	e.encMu.Unlock()
+	return current
+}
+
 // holdEncoderFor 和 holdEncoder 一样，只在 stream 还是现在的流时才给。换流时先清 live（stopStream）、
 // 再在 encMu 里换编码器（resizeLocked），所以在 encMu 里看到 live 还是 stream，拿到的就是给这个流的编码器；
 // 看到不是了就不给，旧尺寸的样本不会编进新会话。
@@ -1140,11 +1159,8 @@ func (e *engine) encode(img, session uintptr) {
 		e.pendMu.Lock()
 		delete(e.pend, st.number)
 		e.pendMu.Unlock()
-		e.encMu.Lock()
-		current := e.enc == session
-		e.encMu.Unlock()
 		// 编码器刚被换掉（切屏、停止）时交给旧会话的帧会失败，不算编码出错
-		if current {
+		if e.isCurrentEncoder(session) {
 			e.logf("encode frame: %d", status)
 			e.encodeFailed(status)
 		}
@@ -1170,10 +1186,7 @@ func vtOut(_, source uintptr, status int32, _ uint32, sample uintptr) {
 	delete(e.pend, uint64(source))
 	e.pendMu.Unlock()
 	if st != nil && status != 0 {
-		e.encMu.Lock()
-		current := e.enc == st.session
-		e.encMu.Unlock()
-		if current {
+		if e.isCurrentEncoder(st.session) {
 			e.logf("encoded frame: %d", status)
 			e.encodeFailed(status)
 		}
@@ -1431,15 +1444,7 @@ func (e *engine) setProbe(name string, low, hw, powerOff bool) {
 	e.statMu.Unlock()
 	e.phase = name
 	e.wantLow, e.wantHW, e.wantPowerOff = low, hw, powerOff
-	e.encMu.Lock()
-	old := e.enc
-	e.enc = 0
-	e.encMu.Unlock()
-	if old != 0 {
-		e.mac.vtComplete(old, cmTime{})
-		e.mac.vtInvalidate(old)
-		e.mac.cfRelease(old)
-	}
+	e.closeEncoder()
 	if err := e.openEncoder(e.codec); err != nil {
 		e.halt(err)
 		return
@@ -1460,15 +1465,7 @@ func (e *engine) switchCodec(codec byte) {
 	e.statMu.Lock()
 	e.samples = nil
 	e.statMu.Unlock()
-	e.encMu.Lock()
-	old := e.enc
-	e.enc = 0
-	e.encMu.Unlock()
-	if old != 0 {
-		e.mac.vtComplete(old, cmTime{})
-		e.mac.vtInvalidate(old)
-		e.mac.cfRelease(old)
-	}
+	e.closeEncoder()
 	if err := e.openEncoder(codec); err != nil {
 		e.halt(err)
 		return
@@ -1583,15 +1580,7 @@ func (e *engine) halted(err error) {
 	e.streamMu.Lock()
 	e.stopStream()
 	e.streamMu.Unlock()
-	e.encMu.Lock()
-	session := e.enc
-	e.enc = 0
-	e.encMu.Unlock()
-	if session != 0 {
-		e.mac.vtComplete(session, cmTime{})
-		e.mac.vtInvalidate(session)
-		e.mac.cfRelease(session)
-	}
+	e.closeEncoder()
 	if e.mov != nil {
 		e.mov.finish(e.mac)
 	}
@@ -1966,15 +1955,7 @@ func (e *engine) resizeLocked(tw, th int) error {
 		return nil
 	}
 	e.width, e.height = tw, th
-	e.encMu.Lock()
-	old := e.enc
-	e.enc = 0
-	e.encMu.Unlock()
-	if old != 0 {
-		e.mac.vtComplete(old, cmTime{})
-		e.mac.vtInvalidate(old)
-		e.mac.cfRelease(old)
-	}
+	e.closeEncoder()
 	return e.openEncoder(e.codec)
 }
 

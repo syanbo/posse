@@ -2437,16 +2437,42 @@ func (d *Daemon) ownExecSel(id string) (store.Execution, error) {
 	return x, nil
 }
 
-// discCancel 取消还没开始的请求；源消息不删。
-func (d *Daemon) discCancel(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discExecParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
+func (d *Daemon) decodeOwnDiscExec(raw json.RawMessage) (discExecParams, store.Execution, error) {
+	p, err := decodeRPC[discExecParams](raw)
+	if err != nil {
+		return discExecParams{}, store.Execution{}, err
 	}
 	if err := d.userOnly(raw); err != nil {
-		return nil, err
+		return discExecParams{}, store.Execution{}, err
 	}
 	x, err := d.ownExecSel(p.Execution)
+	if err != nil {
+		return discExecParams{}, store.Execution{}, err
+	}
+	return p, x, nil
+}
+
+func (d *Daemon) stopActiveExecByUser(ctx context.Context, x store.Execution) error {
+	if x.State == store.ExecStarting {
+		return rpc.Errorf(rpc.CodeConflict, "execution %s is still starting; try again in a moment", x.ID)
+	}
+	_, err := withWorkspaceOp(d, ctx, func(context.Context) (struct{}, error) {
+		d.freezeExecModel(x.ID, x.Agent, x.Worker)
+		d.finalizeTraceAsync(x.ID, x.Worker)
+		d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
+		d.perms.CancelTerminal(x.Worker)
+		d.destroyTerminal(x.Worker, 2*time.Second)
+		d.taskNotify()
+		d.discKick()
+		d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "stopped by the user")
+		return struct{}{}, nil
+	})
+	return err
+}
+
+// discCancel 取消还没开始的请求；源消息不删。
+func (d *Daemon) discCancel(ctx context.Context, raw json.RawMessage) (any, error) {
+	_, x, err := d.decodeOwnDiscExec(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -2479,36 +2505,16 @@ func (d *Daemon) discCancel(ctx context.Context, raw json.RawMessage) (any, erro
 
 // discStop 停止进行中的轮次：沿用任务停止，关掉这个成员的专用 worker；后续请求重新启动 worker。
 func (d *Daemon) discStop(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discExecParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if err := d.userOnly(raw); err != nil {
-		return nil, err
-	}
-	x, err := d.ownExecSel(p.Execution)
+	_, x, err := d.decodeOwnDiscExec(raw)
 	if err != nil {
 		return nil, err
 	}
 	if !store.ExecActive(x.State) {
 		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is %s, not running", x.ID, x.State)
 	}
-	if x.State == store.ExecStarting {
-		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is still starting; try again in a moment", x.ID)
-	}
-	_, finish, err := d.beginWorkspaceOperation(ctx)
-	if err != nil {
+	if err := d.stopActiveExecByUser(ctx, x); err != nil {
 		return nil, err
 	}
-	defer finish()
-	d.freezeExecModel(x.ID, x.Agent, x.Worker)
-	d.finalizeTraceAsync(x.ID, x.Worker)
-	d.store.EndTask(x.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
-	d.perms.CancelTerminal(x.Worker)
-	d.destroyTerminal(x.Worker, 2*time.Second)
-	d.taskNotify()
-	d.discKick()
-	d.larkOnExecFinished(x.Discussion, x.ID, store.ExecStopped, "stopped by the user")
 	return d.store.Execution(x.ID)
 }
 
@@ -2519,8 +2525,8 @@ type discInterruptPrevParams struct {
 
 // discInterruptPrev 中止同一成员当前正在进行的前序轮次，立即放行排队中的本轮执行。
 func (d *Daemon) discInterruptPrev(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discInterruptPrevParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[discInterruptPrevParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := d.userOnly(raw); err != nil {
@@ -2574,22 +2580,9 @@ func (d *Daemon) discInterruptPrev(ctx context.Context, raw json.RawMessage) (an
 		d.discKick()
 		return d.store.Execution(x.ID)
 	}
-	if prev.State == store.ExecStarting {
-		return nil, rpc.Errorf(rpc.CodeConflict, "execution %s is still starting; try again in a moment", prev.ID)
-	}
-	_, finish, err := d.beginWorkspaceOperation(ctx)
-	if err != nil {
+	if err := d.stopActiveExecByUser(ctx, *prev); err != nil {
 		return nil, err
 	}
-	defer finish()
-	d.freezeExecModel(prev.ID, prev.Agent, prev.Worker)
-	d.finalizeTraceAsync(prev.ID, prev.Worker)
-	d.store.EndTask(prev.TaskID, store.TaskStopped, nil, store.ExecStopped, "stopped by the user", false, time.Now())
-	d.perms.CancelTerminal(prev.Worker)
-	d.destroyTerminal(prev.Worker, 2*time.Second)
-	d.taskNotify()
-	d.discKick()
-	d.larkOnExecFinished(prev.Discussion, prev.ID, store.ExecStopped, "stopped by the user")
 	return d.store.Execution(x.ID)
 }
 
@@ -2600,8 +2593,8 @@ type discPermDecideParams struct {
 
 // discPermissionDecide 从桌面端群聊详情裁决某条挂起的工具权限审批（allow | allow_session | deny）。
 func (d *Daemon) discPermissionDecide(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discPermDecideParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[discPermDecideParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := d.userOnly(raw); err != nil {
@@ -2623,14 +2616,7 @@ func (d *Daemon) discPermissionDecide(ctx context.Context, raw json.RawMessage) 
 
 // discRetry 为失败、中断、停止、取消的请求另排一轮；不自动重试。
 func (d *Daemon) discRetry(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discExecParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if err := d.userOnly(raw); err != nil {
-		return nil, err
-	}
-	x, err := d.ownExecSel(p.Execution)
+	p, x, err := d.decodeOwnDiscExec(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -2648,14 +2634,7 @@ func (d *Daemon) discRetry(ctx context.Context, raw json.RawMessage) (any, error
 
 // discConfirm 是同目录并发提示里的「仍然继续」。
 func (d *Daemon) discConfirm(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discExecParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if err := d.userOnly(raw); err != nil {
-		return nil, err
-	}
-	x, err := d.ownExecSel(p.Execution)
+	_, x, err := d.decodeOwnDiscExec(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -2674,14 +2653,7 @@ func (d *Daemon) discConfirm(ctx context.Context, raw json.RawMessage) (any, err
 // discIsolate 是同目录并发提示里的「改用独立 worktree」：为成员新建 worktree，关掉旧 worker（新配置马上生效），
 // 这一轮回到队列，在新 worktree 里由新 worker 做。
 func (d *Daemon) discIsolate(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p discExecParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if err := d.userOnly(raw); err != nil {
-		return nil, err
-	}
-	x, err := d.ownExecSel(p.Execution)
+	p, x, err := d.decodeOwnDiscExec(raw)
 	if err != nil {
 		return nil, err
 	}

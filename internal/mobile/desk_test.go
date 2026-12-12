@@ -58,17 +58,7 @@ func TestDeskSubscribe(t *testing.T) {
 				return json.RawMessage(`{"windows":[{"id":77,"app":"Safari","title":"Posse"}]}`), nil
 			}}, nil
 	}
-	srv, err := New(t.TempDir(), h, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	srv, p := newHostPhone(t, h)
 	sub := map[string]any{"width": 2556, "height": 1179, "codecs": []string{"hevc", "h264"}}
 	if m := p.next(p.call("desk.subscribe", sub)); m["ok"] != false {
 		t.Fatalf("subscribed without posse.desk.v1: %v", m)

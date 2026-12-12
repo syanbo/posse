@@ -31,17 +31,7 @@ func TestTerminalCheatsheet(t *testing.T) {
 			{Name: "code-review", Description: "workspace override"},
 		},
 	}
-	srv, err := New(t.TempDir(), host, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newHostPhone(t, host)
 
 	// 未声明 posse.cheatsheet.v1 的连接不可见。
 	if hidden := p.next(p.call("terminal.cheatsheet", map[string]any{"terminal": "t_1", "agent": "claude"})); hidden["ok"] != false {

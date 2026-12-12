@@ -12,68 +12,58 @@ import (
 )
 
 func (d *Daemon) filesPasteImage(ctx context.Context, raw json.RawMessage) (any, error) {
-	request, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
-	if !ok || request.readOnly {
-		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop identity required for image paste")
-	}
-	if len(raw) > rpc.FileSaveRequestLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "file write request exceeds the maximum size")
-	}
-	var p rpc.FilePasteImageParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if len(p.Data) > files.MaxSize {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "file exceeds the maximum size of %d bytes", files.MaxSize)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256(p.Data)
-	if p.Hash != hex.EncodeToString(sum[:]) {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "image paste content checksum does not match")
-	}
-	path, err := files.PasteImage(ctx, p.Data)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if errors.Is(err, files.ErrInvalidPasteImage) {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err)
-		}
-		return nil, fileRPCError(err)
-	}
-	return rpc.FilePasteImageResult{Path: path}, nil
+	return pasteChecked(ctx, raw, "desktop identity required for image paste", "image paste content checksum does not match", files.ErrInvalidPasteImage,
+		func(p rpc.FilePasteImageParams) ([]byte, string) { return p.Data, p.Hash },
+		func(ctx context.Context, p rpc.FilePasteImageParams) (string, error) {
+			return files.PasteImage(ctx, p.Data)
+		},
+	)
 }
 
 func (d *Daemon) filesPasteFile(ctx context.Context, raw json.RawMessage) (any, error) {
-	request, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
-	if !ok || request.readOnly {
-		return nil, rpc.Errorf(rpc.CodeReadOnly, "desktop identity required for file saves")
+	return pasteChecked(ctx, raw, "desktop identity required for file saves", "file save content checksum does not match", files.ErrInvalidPasteFile,
+		func(p rpc.FilePasteFileParams) ([]byte, string) { return p.Data, p.Hash },
+		func(ctx context.Context, p rpc.FilePasteFileParams) (string, error) {
+			return files.PasteFile(ctx, p.Name, p.Data)
+		},
+	)
+}
+
+func pasteChecked[P any](
+	ctx context.Context,
+	raw json.RawMessage,
+	authMsg, checksumMsg string,
+	invalidErr error,
+	extract func(P) ([]byte, string),
+	paste func(context.Context, P) (string, error),
+) (any, error) {
+	if err := requireDesktopWrite(ctx, authMsg); err != nil {
+		return nil, err
 	}
 	if len(raw) > rpc.FileSaveRequestLimit {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "file write request exceeds the maximum size")
 	}
-	var p rpc.FilePasteFileParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[P](raw)
+	if err != nil {
 		return nil, err
 	}
-	if len(p.Data) > files.MaxSize {
+	data, hash := extract(p)
+	if len(data) > files.MaxSize {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "file exceeds the maximum size of %d bytes", files.MaxSize)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(p.Data)
-	if p.Hash != hex.EncodeToString(sum[:]) {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "file save content checksum does not match")
+	sum := sha256.Sum256(data)
+	if hash != hex.EncodeToString(sum[:]) {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", checksumMsg)
 	}
-	path, err := files.PasteFile(ctx, p.Name, p.Data)
+	path, err := paste(ctx, p)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if errors.Is(err, files.ErrInvalidPasteFile) {
+		if errors.Is(err, invalidErr) {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err)
 		}
 		return nil, fileRPCError(err)

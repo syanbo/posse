@@ -535,24 +535,60 @@ func TestPhoneSession(t *testing.T) {
 	}
 }
 
-func TestTerminalSendRawKeepsUTF8(t *testing.T) {
-	tm, err := term.Start(term.Options{ID: "t_1", Dir: t.TempDir(), Command: []string{"/bin/sh"}, Cols: 80, Rows: 24})
+func startTestShell(t *testing.T, id string, cmd ...string) *term.Terminal {
+	t.Helper()
+	if len(cmd) == 0 {
+		cmd = []string{"/bin/sh"}
+	}
+	tm, err := term.Start(term.Options{ID: id, Dir: t.TempDir(), Command: cmd, Cols: 80, Rows: 24})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tm.Close(time.Second)
-	host := &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}}
-	srv, err := New(t.TempDir(), host, -1)
+	t.Cleanup(func() { tm.Close(time.Second) })
+	return tm
+}
+
+func newTestServer(t *testing.T, h Host) *Server {
+	t.Helper()
+	srv, err := New(t.TempDir(), h, -1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv.port = 0
-	defer srv.Close()
+	t.Cleanup(func() { srv.Close() })
+	return srv
+}
+
+func pairTestPhone(t *testing.T, srv *Server) *phone {
+	t.Helper()
 	info, err := srv.Pair(false, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := dialPhone(t, srv, info)
+	return dialPhone(t, srv, info)
+}
+
+func newShellPhone(t *testing.T, cmd ...string) (*term.Terminal, *fakeHost, *Server, *phone) {
+	t.Helper()
+	tm := startTestShell(t, "t_1", cmd...)
+	h := &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}}
+	srv := newTestServer(t, h)
+	return tm, h, srv, pairTestPhone(t, srv)
+}
+
+func newHostPhone(t *testing.T, h Host) (*Server, *phone) {
+	t.Helper()
+	srv := newTestServer(t, h)
+	return srv, pairTestPhone(t, srv)
+}
+
+func newDirPhone(t *testing.T, dir string) (*Server, *phone) {
+	t.Helper()
+	return newHostPhone(t, &fakeHost{terms: map[string]*term.Terminal{}, dir: dir})
+}
+
+func TestTerminalSendRawKeepsUTF8(t *testing.T) {
+	tm, _, _, p := newShellPhone(t)
 	const text = "看下今天"
 	raw := base64.StdEncoding.EncodeToString([]byte(text))
 	tm.SetTitle("", "current", false)
@@ -597,23 +633,7 @@ while True:
     sys.stdout.write("read:" + b.hex() + "\r\n")
     sys.stdout.flush()
 `
-	tm, err := term.Start(term.Options{ID: "t_1", Dir: t.TempDir(), Command: []string{"python3", "-c", script}, Cols: 80, Rows: 24})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tm.Close(time.Second)
-	host := &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}}
-	srv, err := New(t.TempDir(), host, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	tm, _, _, p := newShellPhone(t, "python3", "-c", script)
 	// 等 python 进了 raw 模式再发，不然按键被行规程吃掉
 	time.Sleep(500 * time.Millisecond)
 	enc := base64.StdEncoding.EncodeToString
@@ -676,12 +696,7 @@ func TestResolveEndpoint(t *testing.T) {
 
 // 手机不发关闭帧直接断开（断网、App 被杀）时，服务端也要关掉自己这一端的连接。
 func TestAbruptDisconnectReleasesConn(t *testing.T) {
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
+	srv := newTestServer(t, &fakeHost{terms: map[string]*term.Terminal{}})
 	info, err := srv.Pair(false, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
@@ -740,12 +755,7 @@ func TestOfferEndpoints(t *testing.T) {
 }
 
 func TestPairKeepsPrimaryEndpoint(t *testing.T) {
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
+	srv := newTestServer(t, &fakeHost{terms: map[string]*term.Terminal{}})
 	info, err := srv.Pair(false, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
@@ -782,17 +792,7 @@ func TestPairKeepsPrimaryEndpoint(t *testing.T) {
 }
 
 func TestClientCapabilities(t *testing.T) {
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	srv, p := newDirPhone(t, "")
 	defer p.ws.CloseNow()
 	id := p.call("runtime.clientCapabilities.update", map[string]any{
 		"client": "posse-flutter", "version": 1,
@@ -816,17 +816,7 @@ func TestClientCapabilities(t *testing.T) {
 }
 
 func TestRuntimePing(t *testing.T) {
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, "")
 	defer p.ws.CloseNow()
 	if r := result(t, p.next(p.call("runtime.ping", map[string]any{}))); len(r) != 0 {
 		t.Fatalf("ping result %v", r)
@@ -852,19 +842,8 @@ func TestPhoneIdentityMergesTokens(t *testing.T) {
 		requester <- req.Device
 		return DeskReady{Port: 4321, Codec: "hevc"}, nil
 	}}
-	srv, err := New(t.TempDir(), h, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	pair := func() *phone {
-		info, err := srv.Pair(false, "127.0.0.1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return dialPhone(t, srv, info)
-	}
+	srv := newTestServer(t, h)
+	pair := func() *phone { return pairTestPhone(t, srv) }
 	identify := func(p *phone, tokens ...string) {
 		result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
 			"client": "posse-flutter", "version": 1, "capabilities": []string{},

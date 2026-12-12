@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"posse/internal/term"
 )
 
 // 图片与视频：没声明 posse.media.v1 的连接看不到；列出工具返回的截图和工具输出里的视频，
@@ -30,17 +28,7 @@ func TestSessionMedia(t *testing.T) {
 	transcript := filepath.Join(dir, "s1.jsonl")
 	os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, "")
 	args := map[string]any{"agent": "claude", "sessionId": "s1", "transcriptPath": transcript}
 	if hidden := p.next(p.call("session.media", args)); hidden["ok"] != false {
 		t.Fatalf("orca connection saw session.media: %v", hidden)

@@ -14,23 +14,7 @@ import (
 )
 
 func TestNativeChat(t *testing.T) {
-	tm, err := term.Start(term.Options{ID: "t_1", Dir: t.TempDir(), Command: []string{"/bin/sh"}, Cols: 80, Rows: 24})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tm.Close(time.Second)
-	host := &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}}
-	srv, err := New(t.TempDir(), host, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	tm, host, _, p := newShellPhone(t)
 	cols, rows := tm.Size()
 
 	dir := t.TempDir()
@@ -90,11 +74,7 @@ func TestNativeChat(t *testing.T) {
 		t.Fatalf("session dropped %v", row["providerSession"])
 	}
 	// 另一条终端没有报过路径。空路径要走磁盘兜底，对不上就省略 transcriptPath，不能沿用上一条的。
-	tm2, err := term.Start(term.Options{ID: "t_2", Dir: t.TempDir(), Command: []string{"/bin/sh"}, Cols: 80, Rows: 24})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tm2.Close(time.Second)
+	tm2 := startTestShell(t, "t_2")
 	absent := "posse-test-absent-7c1e0b9a-4d22-4b0e-9c11-000000000001"
 	tm2.SetAgent(term.AgentState{Status: "waiting", SessionID: absent, ToolName: "Read", Prompt: "x"})
 	host.mu.Lock()

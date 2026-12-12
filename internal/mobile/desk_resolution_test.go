@@ -26,17 +26,7 @@ func TestDeskResolutionDoesNotBlockConnection(t *testing.T) {
 			return nil
 		}}, nil
 	}
-	srv, err := New(t.TempDir(), h, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newHostPhone(t, h)
 	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.desk.v1"}})))
 	subscribe := func() { result(t, p.next(p.call("desk.subscribe", map[string]any{"width": 800, "height": 600}))) }
 	checkError := func(id, code string) {

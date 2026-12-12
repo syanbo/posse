@@ -11,49 +11,27 @@ import (
 )
 
 func (d *Daemon) filesSymbols(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p rpc.FileSymbolsParams
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if err := filePath(p.Root); err != nil {
-		return nil, err
-	}
-	dir, err := fileSearchRelative(p.Query.Dir)
+	p, err := decodeRPC[rpc.FileSymbolsParams](raw)
 	if err != nil {
 		return nil, err
 	}
-	if dir == "." {
-		dir = ""
-	}
-	p.Query.Dir = dir
-	overlay, err := fileSearchOverlay(ctx, p.Overlay)
+	l, overlay, err := prepareScopedFileSearch(ctx, p.Root, p.SingleRepo, p.Query.Dir, p.Overlay, func(dir string) error {
+		p.Query.Dir = dir
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	l, err := targetFileList(ctx, rpc.FileListParams{Root: p.Root, SingleRepo: p.SingleRepo})
-	if err != nil {
-		return nil, err
-	}
-	l, err = files.ScopedList(ctx, l, p.Query.Dir)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, fileRPCError(err)
 	}
 	symbols, truncated, err := files.FindSymbols(ctx, l, overlay, p.Query)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, fileRPCError(err)
+	if err := fileOperationError(ctx, err); err != nil {
+		return nil, err
 	}
 	return fileSearchReply(ctx, rpc.FileSymbolsResult{Symbols: symbols, Truncated: truncated || l.Truncated})
 }
 
 func (d *Daemon) filesDefinition(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p rpc.FileDefinitionParams
-	if err := rpc.Decode(raw, &p); err != nil {
+	p, err := decodeRPC[rpc.FileDefinitionParams](raw)
+	if err != nil {
 		return nil, err
 	}
 	if err := filePath(p.Root); err != nil {

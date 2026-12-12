@@ -14,17 +14,7 @@ func (h *discTestHost) Discussions(ctx context.Context, device, method string, p
 	return nil, &rpc.Error{Code: "conflict", Message: "unknown result", Data: json.RawMessage(`{"unknown":true,"clientId":"retry-id"}`)}
 }
 func TestPhoneDiscussionCapabilityAndErrorData(t *testing.T) {
-	srv, err := New(t.TempDir(), &discTestHost{}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newHostPhone(t, &discTestHost{})
 	id := p.call("discussion.list", map[string]any{})
 	res := p.next(id)
 	if res["error"].(map[string]any)["code"] != "method_not_found" {

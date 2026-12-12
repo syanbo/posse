@@ -25,17 +25,7 @@ func TestGitCheckoutCoordinatedState(t *testing.T) {
 	git("commit", "-q", "--allow-empty", "-m", "initial")
 	git("branch", "side")
 	h := &fakeHost{terms: map[string]*term.Terminal{}, dir: dir}
-	srv, err := New(t.TempDir(), h, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	phone := dialPhone(t, srv, info)
+	_, phone := newHostPhone(t, h)
 	result(t, phone.next(phone.call("runtime.clientCapabilities.update", map[string]any{"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.git.v1", "posse.git.v2", "posse.git.v3"}})))
 	for _, mode := range []string{"already-switched", "working", "denied", "moved"} {
 		t.Run(mode, func(t *testing.T) {

@@ -17,24 +17,8 @@ import (
 )
 
 func TestPermissionHoldAndGit(t *testing.T) {
-	tm, err := term.Start(term.Options{ID: "t_1", Dir: t.TempDir(), Command: []string{"/bin/sh"}, Cols: 80, Rows: 24})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tm.Close(time.Second)
+	tm, _, srv, p := newShellPhone(t)
 	tm.SetAgent(term.AgentState{Status: "waiting", SessionID: "sid"})
-	host := &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}}
-	srv, err := New(t.TempDir(), host, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
 
 	if srv.HoldPermission(context.Background(), "t_1", json.RawMessage(`{"tool_name":"Bash"}`), tm.LastInput) != "" {
 		t.Fatal("held without a subscribed phone")
@@ -65,24 +49,8 @@ func TestPermissionHoldAndGit(t *testing.T) {
 }
 
 func TestPermissionDecide(t *testing.T) {
-	tm, err := term.Start(term.Options{ID: "t_1", Dir: t.TempDir(), Command: []string{"/bin/sh"}, Cols: 80, Rows: 24})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tm.Close(time.Second)
+	tm, _, srv, p := newShellPhone(t)
 	tm.SetAgent(term.AgentState{Status: "waiting", SessionID: "sid"})
-	host := &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}}
-	srv, err := New(t.TempDir(), host, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
 	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
 		"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.permission.v1"},
 	})))
@@ -169,17 +137,8 @@ func TestGitStatusAndDiff(t *testing.T) {
 	}
 	defer tm.Close(time.Second)
 	host := &fakeHost{terms: map[string]*term.Terminal{"t_1": tm}, order: []string{"t_1"}, dir: dir}
-	srv, err := New(t.TempDir(), host, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	srv := newTestServer(t, host)
+	p := pairTestPhone(t, srv)
 	missing := p.next(p.call("git.status", map[string]any{"worktree": "id:p1::w1"}))
 	if missing["ok"] != false {
 		t.Fatalf("orca connection saw git.status: %v", missing)
@@ -218,17 +177,7 @@ func TestGitStatusAndDiff(t *testing.T) {
 
 // 手机端历史：没声明 posse.history.v1 的连接（Orca App）看不到；声明后转给常驻进程，报错换成看得懂的话。
 func TestHistoryMethods(t *testing.T) {
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, "")
 	if hidden := p.next(p.call("history.list", map[string]any{})); hidden["ok"] != false {
 		t.Fatalf("orca connection saw history.list: %v", hidden)
 	}
@@ -259,17 +208,7 @@ func TestHistoryMethods(t *testing.T) {
 
 // 套餐用量：没声明 posse.usage.v1 的连接看不到；声明后原样拿到常驻进程的读数。
 func TestUsageMethod(t *testing.T) {
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	_, p := newDirPhone(t, "")
 	if hidden := p.next(p.call("usage.get", nil)); hidden["ok"] != false {
 		t.Fatalf("orca connection saw usage.get: %v", hidden)
 	}
@@ -294,17 +233,7 @@ func TestSessionContext(t *testing.T) {
 	if err := os.WriteFile(path, []byte(line), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	srv, p := newDirPhone(t, "")
 	args := map[string]any{"agent": "claude", "sessionId": "s1", "transcriptPath": path}
 	if hidden := p.next(p.call("session.context", args)); hidden["ok"] != false {
 		t.Fatalf("orca connection saw session.context: %v", hidden)
@@ -350,17 +279,8 @@ func TestSessionContext(t *testing.T) {
 // 慢的历史查询不占着读循环：它没回之前，ping 照样回
 func TestSlowHistoryDoesNotBlockPing(t *testing.T) {
 	gate := make(chan struct{})
-	srv, err := New(t.TempDir(), &fakeHost{terms: map[string]*term.Terminal{}, historyGate: gate}, -1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.port = 0
-	defer srv.Close()
-	info, err := srv.Pair(false, "127.0.0.1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := dialPhone(t, srv, info)
+	srv := newTestServer(t, &fakeHost{terms: map[string]*term.Terminal{}, historyGate: gate})
+	p := pairTestPhone(t, srv)
 	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
 		"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.history.v1"},
 	})))

@@ -2,6 +2,7 @@ package desk
 
 import (
 	"bytes"
+	"crypto/cipher"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -11,13 +12,149 @@ import (
 	"time"
 )
 
-func TestCastStopsWithoutHello(t *testing.T) {
+func overrideCastTimeouts(t *testing.T, quiet, gone, hello time.Duration) {
+	t.Helper()
 	oldQuiet, oldGone, oldHello := reportQuiet, reportGone, helloWait
-	reportQuiet, reportGone = 200*time.Millisecond, 300*time.Millisecond
-	helloWait = 400 * time.Millisecond
+	reportQuiet, reportGone, helloWait = quiet, gone, hello
 	t.Cleanup(func() {
 		reportQuiet, reportGone, helloWait = oldQuiet, oldGone, oldHello
 	})
+}
+
+func newTestAEADs(t *testing.T) (sealMobile, sealMac cipher.AEAD) {
+	t.Helper()
+	toMobile, toMac := TestKeys()
+	var err error
+	if sealMobile, err = NewAEAD(toMobile); err != nil {
+		t.Fatal(err)
+	}
+	if sealMac, err = NewAEAD(toMac); err != nil {
+		t.Fatal(err)
+	}
+	return sealMobile, sealMac
+}
+
+func listenUDP(t *testing.T) net.PacketConn {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func startControlReader(t *testing.T, bufSize int) (*io.PipeWriter, chan Control) {
+	t.Helper()
+	ctrlR, ctrlW := io.Pipe()
+	controls := make(chan Control, bufSize)
+	go func() {
+		for {
+			c, err := ReadControl(ctrlR)
+			if err != nil {
+				return
+			}
+			controls <- c
+		}
+	}()
+	t.Cleanup(func() { ctrlW.Close() })
+	return ctrlW, controls
+}
+
+func nextControl(t *testing.T, controls <-chan Control, wait time.Duration) (Control, bool) {
+	t.Helper()
+	select {
+	case ctl := <-controls:
+		return ctl, true
+	case <-time.After(wait):
+		return Control{}, false
+	}
+}
+
+type testPhone struct {
+	t          *testing.T
+	conn       *net.UDPConn
+	sealMobile cipher.AEAD
+	sealMac    cipher.AEAD
+	seq        uint64
+}
+
+func newTestPhone(t *testing.T, addr string, sealMobile, sealMac cipher.AEAD) *testPhone {
+	t.Helper()
+	return &testPhone{
+		t:          t,
+		conn:       dialUDP(t, addr),
+		sealMobile: sealMobile,
+		sealMac:    sealMac,
+	}
+}
+
+func (p *testPhone) send(kind byte, body []byte) {
+	p.t.Helper()
+	p.seq++
+	pkt, err := Seal(p.sealMac, DirToMac, kind, p.seq, body)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if _, err := p.conn.Write(pkt); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *testPhone) readBeat(wait time.Duration) ([]byte, bool) {
+	p.t.Helper()
+	_ = p.conn.SetReadDeadline(time.Now().Add(wait))
+	buf := make([]byte, 1500)
+	n, err := p.conn.Read(buf)
+	if err != nil {
+		return nil, false
+	}
+	kind, _, plain, err := Open(p.sealMobile, DirToMobile, buf[:n])
+	if err != nil || kind != PacketBeat {
+		p.t.Fatalf("kind=%d err=%v", kind, err)
+	}
+	return plain, true
+}
+
+func newSendCaster(t *testing.T, bitrate uint32) (*caster, net.PacketConn, cipher.AEAD) {
+	t.Helper()
+	seal, _ := newTestAEADs(t)
+	conn := listenUDP(t)
+	sink := listenUDP(t)
+	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr(), bitrate: bitrate, stopped: make(chan struct{})}
+	t.Cleanup(func() { c.stop(nil) })
+	return c, sink, seal
+}
+
+func newRecvCaster(t *testing.T, bitrate uint32, withCtrl bool, configure func(*caster)) (*caster, *testPhone, chan Control) {
+	t.Helper()
+	sealMobile, sealMac := newTestAEADs(t)
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctrlW *io.PipeWriter
+	var controls chan Control
+	if withCtrl {
+		ctrlW, controls = startControlReader(t, 32)
+	}
+	c := &caster{
+		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac, control: ctrlW,
+		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
+		bitrate: bitrate, codec: CodecHEVC,
+	}
+	if configure != nil {
+		configure(c)
+	}
+	c.rate.reset(time.Now(), c.bitrate, rateCeil)
+	go c.recv()
+	t.Cleanup(func() { c.stop(nil) })
+	phone := newTestPhone(t, conn.LocalAddr().String(), sealMobile, sealMac)
+	return c, phone, controls
+}
+
+func TestCastStopsWithoutHello(t *testing.T) {
+	overrideCastTimeouts(t, 200*time.Millisecond, 300*time.Millisecond, 400*time.Millisecond)
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { pw.Close() })
@@ -33,12 +170,7 @@ func TestCastStopsWithoutHello(t *testing.T) {
 }
 
 func TestCastQuietStartsAfterHello(t *testing.T) {
-	oldQuiet, oldGone, oldHello := reportQuiet, reportGone, helloWait
-	reportQuiet, reportGone = 300*time.Millisecond, 600*time.Millisecond
-	helloWait = 5 * time.Second
-	t.Cleanup(func() {
-		reportQuiet, reportGone, helloWait = oldQuiet, oldGone, oldHello
-	})
+	overrideCastTimeouts(t, 300*time.Millisecond, 600*time.Millisecond, 5*time.Second)
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { pw.Close() })
@@ -53,23 +185,9 @@ func TestCastQuietStartsAfterHello(t *testing.T) {
 	case <-time.After(800 * time.Millisecond):
 	}
 
-	conn, err := net.Dial("udp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	_, toMac := TestKeys()
-	aead, err := NewAEAD(toMac)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hello, err := Seal(aead, DirToMac, PacketHello, 1, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Write(hello); err != nil {
-		t.Fatal(err)
-	}
+	sealMobile, sealMac := newTestAEADs(t)
+	phone := newTestPhone(t, addr, sealMobile, sealMac)
+	phone.send(PacketHello, nil)
 	helloAt := time.Now()
 	select {
 	case err := <-done:
@@ -87,12 +205,7 @@ func TestCastQuietStartsAfterHello(t *testing.T) {
 }
 
 func TestCastReportResetsQuiet(t *testing.T) {
-	oldQuiet, oldGone, oldHello := reportQuiet, reportGone, helloWait
-	reportQuiet, reportGone = 300*time.Millisecond, 500*time.Millisecond
-	helloWait = 3 * time.Second
-	t.Cleanup(func() {
-		reportQuiet, reportGone, helloWait = oldQuiet, oldGone, oldHello
-	})
+	overrideCastTimeouts(t, 300*time.Millisecond, 500*time.Millisecond, 3*time.Second)
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { pw.Close() })
@@ -102,36 +215,14 @@ func TestCastReportResetsQuiet(t *testing.T) {
 	go func() { done <- Cast(pr, io.Discard, addr, 0) }()
 	time.Sleep(30 * time.Millisecond)
 
-	conn, err := net.Dial("udp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	_, toMac := TestKeys()
-	aead, err := NewAEAD(toMac)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hello, err := Seal(aead, DirToMac, PacketHello, 1, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Write(hello); err != nil {
-		t.Fatal(err)
-	}
+	sealMobile, sealMac := newTestAEADs(t)
+	phone := newTestPhone(t, addr, sealMobile, sealMac)
+	phone.send(PacketHello, nil)
 	body := make([]byte, 36)
 	binary.BigEndian.PutUint32(body[12:16], 100)
-	var n uint64 = 1
 	until := time.Now().Add(1200 * time.Millisecond)
 	for time.Now().Before(until) {
-		n++
-		pkt, err := Seal(aead, DirToMac, PacketReport, n, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.Write(pkt); err != nil {
-			t.Fatal(err)
-		}
+		phone.send(PacketReport, body)
 		time.Sleep(40 * time.Millisecond)
 	}
 	select {
@@ -154,12 +245,7 @@ func TestCastReportResetsQuiet(t *testing.T) {
 
 // hello 丢了、报告照常到：按报告续命，不在 helloWait 到点时按没有 hello 断开。
 func TestCastReportWithoutHello(t *testing.T) {
-	oldQuiet, oldGone, oldHello := reportQuiet, reportGone, helloWait
-	reportQuiet, reportGone = 300*time.Millisecond, 500*time.Millisecond
-	helloWait = 400 * time.Millisecond
-	t.Cleanup(func() {
-		reportQuiet, reportGone, helloWait = oldQuiet, oldGone, oldHello
-	})
+	overrideCastTimeouts(t, 300*time.Millisecond, 500*time.Millisecond, 400*time.Millisecond)
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { pw.Close() })
@@ -168,29 +254,13 @@ func TestCastReportWithoutHello(t *testing.T) {
 	go func() { done <- Cast(pr, io.Discard, addr, 0) }()
 	time.Sleep(30 * time.Millisecond)
 
-	conn, err := net.Dial("udp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	_, toMac := TestKeys()
-	aead, err := NewAEAD(toMac)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sealMobile, sealMac := newTestAEADs(t)
+	phone := newTestPhone(t, addr, sealMobile, sealMac)
 	body := make([]byte, 36)
 	binary.BigEndian.PutUint32(body[12:16], 100)
-	var n uint64
 	until := time.Now().Add(1200 * time.Millisecond)
 	for time.Now().Before(until) {
-		n++
-		pkt, err := Seal(aead, DirToMac, PacketReport, n, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.Write(pkt); err != nil {
-			t.Fatal(err)
-		}
+		phone.send(PacketReport, body)
 		time.Sleep(40 * time.Millisecond)
 	}
 	select {
@@ -210,50 +280,18 @@ func TestCastReportWithoutHello(t *testing.T) {
 
 // 断流超过 reportQuiet 先暂停：不结束，报告回来就接着发，请一个关键帧、码率减半
 func TestCastPausesAndResumes(t *testing.T) {
-	oldQuiet, oldGone, oldHello := reportQuiet, reportGone, helloWait
-	reportQuiet, reportGone = 200*time.Millisecond, 3*time.Second
-	helloWait = 3 * time.Second
-	t.Cleanup(func() {
-		reportQuiet, reportGone, helloWait = oldQuiet, oldGone, oldHello
-	})
+	overrideCastTimeouts(t, 200*time.Millisecond, 3*time.Second, 3*time.Second)
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { pw.Close() })
-	ctrlR, ctrlW := io.Pipe()
-	controls := make(chan Control, 16)
-	go func() {
-		for {
-			c, err := ReadControl(ctrlR)
-			if err != nil {
-				return
-			}
-			controls <- c
-		}
-	}()
+	ctrlW, controls := startControlReader(t, 16)
 	addr := freeUDP(t)
 	done := make(chan error, 1)
 	go func() { done <- Cast(pr, ctrlW, addr, 0) }()
 	time.Sleep(30 * time.Millisecond)
-	conn, err := net.Dial("udp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	_, toMac := TestKeys()
-	aead, err := NewAEAD(toMac)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var n uint64
-	send := func(kind byte, body []byte) {
-		n++
-		pkt, err := Seal(aead, DirToMac, kind, n, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		conn.Write(pkt)
-	}
-	send(PacketHello, nil)
+	sealMobile, sealMac := newTestAEADs(t)
+	phone := newTestPhone(t, addr, sealMobile, sealMac)
+	phone.send(PacketHello, nil)
 	// 断 1 秒：超过 reportQuiet，没到 reportGone
 	time.Sleep(time.Second)
 	select {
@@ -263,7 +301,7 @@ func TestCastPausesAndResumes(t *testing.T) {
 	}
 	body := make([]byte, 36)
 	binary.BigEndian.PutUint32(body[12:16], 100)
-	send(PacketReport, body)
+	phone.send(PacketReport, body)
 	var key, bitrate bool
 	deadline := time.After(2 * time.Second)
 	for !key || !bitrate {
@@ -283,23 +321,7 @@ func TestCastPausesAndResumes(t *testing.T) {
 }
 
 func TestAbortedSendDoesNotSkipSequence(t *testing.T) {
-	toMobile, _ := TestKeys()
-	seal, err := NewAEAD(toMobile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	sink, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { sink.Close() })
-	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr()}
-	t.Cleanup(func() { c.stop(nil) })
+	c, sink, seal := newSendCaster(t, 0)
 	payload := append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x11}, 30000)...)
 	frame := Frame{Kind: KindVideo, Number: 1, Payload: payload}
 	pkts := Packetize(frame, 0, CodecHEVC)
@@ -357,73 +379,34 @@ func TestAbortedSendDoesNotSkipSequence(t *testing.T) {
 }
 
 func TestPeerFollowsHelloAndReport(t *testing.T) {
-	toMobile, toMac := TestKeys()
-	sealMobile, err := NewAEAD(toMobile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sealMac, err := NewAEAD(toMac)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := &caster{
-		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac,
-		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
-		bitrate: 2_000_000, codec: CodecHEVC,
-	}
-	c.rate.reset(time.Now(), c.bitrate, rateCeil)
-	go c.recv()
-	t.Cleanup(func() { c.stop(nil) })
-
-	mac := conn.LocalAddr().String()
-	a := dialUDP(t, mac)
-	b := dialUDP(t, mac)
-	hello, err := Seal(sealMac, DirToMac, PacketHello, 1, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Write(hello); err != nil {
-		t.Fatal(err)
-	}
-	if !waitPeer(c, a.LocalAddr().String()) {
+	c, a, _ := newRecvCaster(t, 2_000_000, false, nil)
+	mac := c.conn.LocalAddr().String()
+	b := newTestPhone(t, mac, a.sealMobile, a.sealMac)
+	b.seq = 1
+	a.send(PacketHello, nil)
+	if !waitPeer(c, a.conn.LocalAddr().String()) {
 		t.Fatalf("peer after hello = %v", c.currentPeer())
 	}
 	body := make([]byte, 36)
 	binary.BigEndian.PutUint32(body[12:16], 10)
-	report, err := Seal(sealMac, DirToMac, PacketReport, 2, body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.Write(report); err != nil {
-		t.Fatal(err)
-	}
-	if !waitPeer(c, b.LocalAddr().String()) {
-		t.Fatalf("peer after report = %v, want %s", c.currentPeer(), b.LocalAddr())
+	b.send(PacketReport, body)
+	if !waitPeer(c, b.conn.LocalAddr().String()) {
+		t.Fatalf("peer after report = %v, want %s", c.currentPeer(), b.conn.LocalAddr())
 	}
 	other := dialUDP(t, mac)
 	if _, err := other.Write([]byte("not a packet")); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if got := c.currentPeer().String(); got != b.LocalAddr().String() {
+	if got := c.currentPeer().String(); got != b.conn.LocalAddr().String() {
 		t.Fatalf("undecryptable packet moved the peer to %s", got)
 	}
 	if err := c.send(PacketBeat, []byte("ping")); err != nil {
 		t.Fatal(err)
 	}
-	_ = b.SetReadDeadline(time.Now().Add(time.Second))
-	buf := make([]byte, 1500)
-	n, err := b.Read(buf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kind, _, plain, err := Open(sealMobile, DirToMobile, buf[:n])
-	if err != nil || kind != PacketBeat || string(plain) != "ping" {
-		t.Fatalf("video path = %d %q %v", kind, plain, err)
+	plain, ok := b.readBeat(time.Second)
+	if !ok || string(plain) != "ping" {
+		t.Fatalf("video path = %q %v", plain, ok)
 	}
 }
 
@@ -461,14 +444,7 @@ func waitPeer(c *caster, want string) bool {
 
 // 慢链路上一帧按码率的 1.5 倍摊开发，不一口气冲进去
 func TestFramesArePacedToTheBitrate(t *testing.T) {
-	toMobile, _ := TestKeys()
-	seal, _ := NewAEAD(toMobile)
-	conn, _ := net.ListenPacket("udp", "127.0.0.1:0")
-	t.Cleanup(func() { conn.Close() })
-	sink, _ := net.ListenPacket("udp", "127.0.0.1:0")
-	t.Cleanup(func() { sink.Close() })
-	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr()}
-	t.Cleanup(func() { c.stop(nil) })
+	c, _, _ := newSendCaster(t, 0)
 	frame := Frame{Kind: KindVideo, Number: 1, Keyframe: true, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x22}, 12000)...)}
 	pkts := Packetize(frame, 0, CodecHEVC)
 	start := time.Now()
@@ -481,17 +457,7 @@ func TestFramesArePacedToTheBitrate(t *testing.T) {
 
 // 正在发的时候来的帧排队，不丢；积压超过一秒的量才丢普通帧、要关键帧；关键帧在路上时不再要
 func TestQueueKeepsFramesUntilTheBudget(t *testing.T) {
-	ctrlR, ctrlW := io.Pipe()
-	controls := make(chan Control, 16)
-	go func() {
-		for {
-			c, err := ReadControl(ctrlR)
-			if err != nil {
-				return
-			}
-			controls <- c
-		}
-	}()
+	ctrlW, controls := startControlReader(t, 16)
 	c := &caster{control: ctrlW, peer: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}, bitrate: rateFloor}
 	c.busy, c.sendingKey = true, true // 一个关键帧正在发
 	small := Frame{Kind: KindVideo, Payload: make([]byte, 2000)}
@@ -537,17 +503,7 @@ func TestQueueKeepsFramesUntilTheBudget(t *testing.T) {
 
 // 码率压到最低一档：帧率降到 10、长边减半（15 帧起就减半）；子进程按半尺寸重报配置时码率照旧，不按新画面重新起步
 func TestLowestStepHalvesThePicture(t *testing.T) {
-	ctrlR, ctrlW := io.Pipe()
-	controls := make(chan Control, 16)
-	go func() {
-		for {
-			c, err := ReadControl(ctrlR)
-			if err != nil {
-				return
-			}
-			controls <- c
-		}
-	}()
+	ctrlW, controls := startControlReader(t, 16)
 	framesR, framesW := io.Pipe()
 	c := &caster{control: ctrlW, fps: 60, stopped: make(chan struct{})}
 	go c.readFrames(framesR)
@@ -593,14 +549,7 @@ func TestLowestStepHalvesThePicture(t *testing.T) {
 
 // 手机点名的包用新计数器原样补发；不在缓存里的不补；超过这一秒的额度不补
 func TestNackResendsRememberedPackets(t *testing.T) {
-	toMobile, _ := TestKeys()
-	seal, _ := NewAEAD(toMobile)
-	conn, _ := net.ListenPacket("udp", "127.0.0.1:0")
-	t.Cleanup(func() { conn.Close() })
-	sink, _ := net.ListenPacket("udp", "127.0.0.1:0")
-	t.Cleanup(func() { sink.Close() })
-	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr(), bitrate: 4_000_000}
-	t.Cleanup(func() { c.stop(nil) })
+	c, sink, seal := newSendCaster(t, 4_000_000)
 	frame := Frame{Kind: KindVideo, Number: 1, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x33}, 6000)...)}
 	pkts := Packetize(frame, 100, CodecHEVC)
 	c.sendFrame(pkts, false, 0, 100, 50_000_000, time.Time{})
@@ -699,17 +648,7 @@ func TestFramesBeforeHelloWaitForThePeer(t *testing.T) {
 
 // 常驻进程重新拉起子进程后，码率、帧率上限和长边除数按这边记着的补发给新子进程
 func TestRestartedHelperGetsTheCurrentSettings(t *testing.T) {
-	ctrlR, ctrlW := io.Pipe()
-	got := make(chan Control, 8)
-	go func() {
-		for {
-			c, err := ReadControl(ctrlR)
-			if err != nil {
-				return
-			}
-			got <- c
-		}
-	}()
+	ctrlW, got := startControlReader(t, 8)
 	c := &caster{control: ctrlW, bitrate: 900_000, fps: 15, scale: 2, stopped: make(chan struct{})}
 	pr, pw := io.Pipe()
 	go c.readFrames(pr)
@@ -800,68 +739,20 @@ func TestPathSetsStartBitrate(t *testing.T) {
 }
 
 func TestReportBeatRTTEchoAndLegacyCompat(t *testing.T) {
-	toMobile, toMac := TestKeys()
-	sealMobile, err := NewAEAD(toMobile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sealMac, err := NewAEAD(toMac)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := &caster{
-		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac,
-		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
-		bitrate: 4_000_000, codec: CodecHEVC,
-	}
-	c.rate.reset(time.Now(), c.bitrate, rateCeil)
-	go c.recv()
-	t.Cleanup(func() { c.stop(nil) })
-
-	phone := dialUDP(t, conn.LocalAddr().String())
-	var seq uint64
-	send := func(kind byte, body []byte) {
-		t.Helper()
-		seq++
-		pkt, err := Seal(sealMac, DirToMac, kind, seq, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := phone.Write(pkt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	readBeat := func(wait time.Duration) ([]byte, bool) {
-		t.Helper()
-		_ = phone.SetReadDeadline(time.Now().Add(wait))
-		buf := make([]byte, 1500)
-		n, err := phone.Read(buf)
-		if err != nil {
-			return nil, false
-		}
-		kind, _, plain, err := Open(sealMobile, DirToMobile, buf[:n])
-		if err != nil || kind != PacketBeat {
-			t.Fatalf("kind=%d err=%v", kind, err)
-		}
-		return plain, true
-	}
+	c, phone, _ := newRecvCaster(t, 4_000_000, false, nil)
 
 	// 旧版 36 字节 report 不触发主动回显 beat，且 sendBeat 维持 16 字节格式
 	legacy := make([]byte, 36)
 	binary.BigEndian.PutUint32(legacy[12:16], 10)
-	send(PacketReport, legacy)
-	if !waitPeer(c, phone.LocalAddr().String()) {
+	phone.send(PacketReport, legacy)
+	if !waitPeer(c, phone.conn.LocalAddr().String()) {
 		t.Fatal("peer not learned from legacy report")
 	}
-	if _, ok := readBeat(50 * time.Millisecond); ok {
+	if _, ok := phone.readBeat(50 * time.Millisecond); ok {
 		t.Fatal("legacy 36B report triggered unsolicited beat")
 	}
 	c.sendBeat()
-	plain, ok := readBeat(200 * time.Millisecond)
+	plain, ok := phone.readBeat(200 * time.Millisecond)
 	if !ok || len(plain) != 16 {
 		t.Fatalf("legacy beat len=%d ok=%v, want 16", len(plain), ok)
 	}
@@ -870,8 +761,8 @@ func TestReportBeatRTTEchoAndLegacyCompat(t *testing.T) {
 	rep1 := make([]byte, 44)
 	binary.BigEndian.PutUint32(rep1[12:16], 20)
 	binary.BigEndian.PutUint64(rep1[36:44], 123_456_789)
-	send(PacketReport, rep1)
-	plain, ok = readBeat(200 * time.Millisecond)
+	phone.send(PacketReport, rep1)
+	plain, ok = phone.readBeat(200 * time.Millisecond)
 	if !ok || len(plain) != 28 {
 		t.Fatalf("first echo beat len=%d ok=%v, want 28", len(plain), ok)
 	}
@@ -886,8 +777,8 @@ func TestReportBeatRTTEchoAndLegacyCompat(t *testing.T) {
 	rep2 := make([]byte, 44)
 	binary.BigEndian.PutUint32(rep2[12:16], 20)
 	binary.BigEndian.PutUint64(rep2[36:44], 123_556_789)
-	send(PacketReport, rep2)
-	if _, ok := readBeat(60 * time.Millisecond); ok {
+	phone.send(PacketReport, rep2)
+	if _, ok := phone.readBeat(60 * time.Millisecond); ok {
 		t.Fatal("second report within 200ms triggered extra beat")
 	}
 
@@ -896,8 +787,8 @@ func TestReportBeatRTTEchoAndLegacyCompat(t *testing.T) {
 	rep3 := make([]byte, 44)
 	binary.BigEndian.PutUint32(rep3[12:16], 20)
 	binary.BigEndian.PutUint64(rep3[36:44], 123_756_789)
-	send(PacketReport, rep3)
-	plain, ok = readBeat(200 * time.Millisecond)
+	phone.send(PacketReport, rep3)
+	plain, ok = phone.readBeat(200 * time.Millisecond)
 	if !ok || len(plain) != 28 {
 		t.Fatalf("periodic echo beat len=%d ok=%v, want 28", len(plain), ok)
 	}
@@ -907,24 +798,7 @@ func TestReportBeatRTTEchoAndLegacyCompat(t *testing.T) {
 }
 
 func TestPacketTailFiresAndCleansUpOnStop(t *testing.T) {
-	toMobile, _ := TestKeys()
-	seal, err := NewAEAD(toMobile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	sink, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { sink.Close() })
-
-	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr(), bitrate: 8_000_000, stopped: make(chan struct{})}
-	t.Cleanup(func() { c.stop(nil) })
+	c, sink, seal := newSendCaster(t, 8_000_000)
 	frame := Frame{Kind: KindVideo, Number: 1, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x44}, 4000)...)}
 	pkts := Packetize(frame, 500, CodecHEVC)
 	c.sendFrame(pkts, false, 0, 500, 50_000_000, time.Time{})
@@ -980,16 +854,7 @@ func TestPacketTailFiresAndCleansUpOnStop(t *testing.T) {
 	}
 
 	// stop 后定时器和回调均安全清理，不会再发送尾包
-	conn2, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sink2, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { sink2.Close() })
-	c2 := &caster{conn: conn2, sealAEAD: seal, peer: sink2.LocalAddr(), bitrate: 8_000_000, stopped: make(chan struct{})}
+	c2, sink2, _ := newSendCaster(t, 8_000_000)
 	c2.sendFrame(pkts, false, 0, 10, 50_000_000, time.Time{})
 	c2.stop(nil)
 	c2.mu.Lock()
@@ -1015,24 +880,7 @@ func TestPacketTailFiresAndCleansUpOnStop(t *testing.T) {
 }
 
 func TestMicroBurstPacing(t *testing.T) {
-	toMobile, _ := TestKeys()
-	seal, err := NewAEAD(toMobile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	sink, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { sink.Close() })
-
-	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr(), stopped: make(chan struct{})}
-	t.Cleanup(func() { c.stop(nil) })
+	c, _, _ := newSendCaster(t, 0)
 
 	// 小于 3ms 微突发预算（24 Mbps * 3ms = 9 KB）的普通 P 帧应免 Sleep 直接发完
 	smallFrame := Frame{Kind: KindVideo, Number: 1, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x55}, 6000)...)}
@@ -1072,86 +920,50 @@ func TestPureMoveSuppressesBeatWhileReliableSendsBeat(t *testing.T) {
 		t.Fatal("EventDown not reported as reliable")
 	}
 
-	toMobile, toMac := TestKeys()
-	sealMobile, err := NewAEAD(toMobile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sealMac, err := NewAEAD(toMac)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var ctrl bytes.Buffer
-	c := &caster{
-		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac,
-		onInput: NewInputForwarder(&ctrl),
-		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
-		bitrate: 4_000_000, codec: CodecHEVC,
-	}
-	c.rate.reset(time.Now(), c.bitrate, rateCeil)
-	go c.recv()
-	t.Cleanup(func() { c.stop(nil) })
-
-	phone := dialUDP(t, conn.LocalAddr().String())
-	var seq uint64
-	send := func(kind byte, body []byte) {
+	c, phone, _ := newRecvCaster(t, 4_000_000, false, func(c *caster) {
+		c.onInput = NewInputForwarder(&ctrl)
+	})
+	readAck := func(wait time.Duration) (uint64, bool) {
 		t.Helper()
-		seq++
-		pkt, err := Seal(sealMac, DirToMac, kind, seq, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := phone.Write(pkt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	readBeat := func(wait time.Duration) (uint64, bool) {
-		t.Helper()
-		_ = phone.SetReadDeadline(time.Now().Add(wait))
-		buf := make([]byte, 1500)
-		n, err := phone.Read(buf)
-		if err != nil {
+		plain, ok := phone.readBeat(wait)
+		if !ok {
 			return 0, false
 		}
-		kind, _, plain, err := Open(sealMobile, DirToMobile, buf[:n])
-		if err != nil || kind != PacketBeat || len(plain) < 16 {
-			t.Fatalf("kind=%d len=%d err=%v", kind, len(plain), err)
+		if len(plain) < 16 {
+			t.Fatalf("short beat len=%d", len(plain))
 		}
 		return binary.BigEndian.Uint64(plain[8:16]), true
 	}
 
-	send(PacketHello, nil)
-	if !waitPeer(c, phone.LocalAddr().String()) {
+	phone.send(PacketHello, nil)
+	if !waitPeer(c, phone.conn.LocalAddr().String()) {
 		t.Fatal("peer not set")
 	}
 
 	// 纯 EventMove 不触发 PacketBeat
-	send(PacketInput, movePlain)
-	if ack, ok := readBeat(80 * time.Millisecond); ok {
+	phone.send(PacketInput, movePlain)
+	if ack, ok := readAck(80 * time.Millisecond); ok {
 		t.Fatalf("pure EventMove triggered beat ack=%d", ack)
 	}
 
 	// 含必达事件正常触发 PacketBeat 并回传 ack=1
-	send(PacketInput, downPlain)
-	ack, ok := readBeat(200 * time.Millisecond)
+	phone.send(PacketInput, downPlain)
+	ack, ok := readAck(200 * time.Millisecond)
 	if !ok || ack != 1 {
 		t.Fatalf("reliable EventDown beat ok=%v ack=%d, want 1", ok, ack)
 	}
 
 	// 重传已确认的必达事件仍会回发 PacketBeat（保证手机能收到确认停止重传）
-	send(PacketInput, downPlain)
-	ack, ok = readBeat(200 * time.Millisecond)
+	phone.send(PacketInput, downPlain)
+	ack, ok = readAck(200 * time.Millisecond)
 	if !ok || ack != 1 {
 		t.Fatalf("retransmitted EventDown beat ok=%v ack=%d, want 1", ok, ack)
 	}
 
 	// 再发纯 EventMove 仍不触发 PacketBeat
-	send(PacketInput, movePlain)
-	if ack, ok := readBeat(80 * time.Millisecond); ok {
+	phone.send(PacketInput, movePlain)
+	if ack, ok := readAck(80 * time.Millisecond); ok {
 		t.Fatalf("second pure EventMove triggered beat ack=%d", ack)
 	}
 }
@@ -1203,25 +1015,9 @@ func recoverSingleFromParity(t *testing.T, parity []byte, received map[uint16][]
 }
 
 func TestParityRecoveryAndBitrateGate(t *testing.T) {
-	toMobile, _ := TestKeys()
-	seal, err := NewAEAD(toMobile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	sink, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { sink.Close() })
-
 	// 16 包帧（>= 3 Mbps）应按 8+8 均分两块发出 2 个 PacketParity，单包（含尾包）丢失均可 0-RTT 原样还原
-	c := &caster{conn: conn, sealAEAD: seal, peer: sink.LocalAddr(), bitrate: 8_000_000, stopped: make(chan struct{})}
-	t.Cleanup(func() { c.stop(nil) })
+	c, sink, seal := newSendCaster(t, 8_000_000)
+	conn := c.conn
 	frame := Frame{Kind: KindVideo, Number: 11, LTR: true, Recovery: true, Payload: append([]byte{0, 0, 0, 1}, bytes.Repeat([]byte{0x26, 0x01, 0xab}, 6000)...)}
 	pkts := Packetize(frame, 1000, CodecHEVC)
 	if len(pkts) < 12 || len(pkts) > 20 {
@@ -1307,74 +1103,19 @@ func TestParityRecoveryAndBitrateGate(t *testing.T) {
 }
 
 func TestPreferLTRRefreshCooldownAndAckFrame(t *testing.T) {
-	toMobile, toMac := TestKeys()
-	sealMobile, err := NewAEAD(toMobile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sealMac, err := NewAEAD(toMac)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctrlR, ctrlW := io.Pipe()
-	controls := make(chan Control, 16)
-	go func() {
-		for {
-			ctl, err := ReadControl(ctrlR)
-			if err != nil {
-				return
-			}
-			controls <- ctl
-		}
-	}()
-	c := &caster{
-		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac, control: ctrlW,
-		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
-		bitrate: 8_000_000, codec: CodecHEVC, latestFrame: 100,
-	}
-	c.rate.reset(time.Now(), c.bitrate, rateCeil)
-	go c.recv()
-	t.Cleanup(func() {
-		c.stop(nil)
-		ctrlW.Close()
+	c, phone, controls := newRecvCaster(t, 8_000_000, true, func(c *caster) {
+		c.latestFrame = 100
 	})
-
-	phone := dialUDP(t, conn.LocalAddr().String())
-	var seq uint64
-	send := func(kind byte, body []byte) {
-		t.Helper()
-		seq++
-		pkt, err := Seal(sealMac, DirToMac, kind, seq, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := phone.Write(pkt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	nextCtrl := func(wait time.Duration) (Control, bool) {
-		t.Helper()
-		select {
-		case ctl := <-controls:
-			return ctl, true
-		case <-time.After(wait):
-			return Control{}, false
-		}
-	}
 
 	// 旧版 44B report 不发 CtrlAckFrame；新版 52B report 携带 lastGoodFrame 转发 CtrlAckFrame 且单调去重
 	rep44 := make([]byte, 44)
 	binary.BigEndian.PutUint32(rep44[12:16], 10)
 	binary.BigEndian.PutUint64(rep44[36:44], 1000)
-	send(PacketReport, rep44)
-	if !waitPeer(c, phone.LocalAddr().String()) {
+	phone.send(PacketReport, rep44)
+	if !waitPeer(c, phone.conn.LocalAddr().String()) {
 		t.Fatal("peer not learned")
 	}
-	if ctl, ok := nextCtrl(50 * time.Millisecond); ok {
+	if ctl, ok := nextControl(t, controls, 50*time.Millisecond); ok {
 		t.Fatalf("44B report emitted unexpected control %+v", ctl)
 	}
 
@@ -1382,108 +1123,66 @@ func TestPreferLTRRefreshCooldownAndAckFrame(t *testing.T) {
 	binary.BigEndian.PutUint32(rep52[12:16], 10)
 	binary.BigEndian.PutUint64(rep52[36:44], 2000)
 	binary.BigEndian.PutUint64(rep52[44:52], 77)
-	send(PacketReport, rep52)
-	ctl, ok := nextCtrl(200 * time.Millisecond)
+	phone.send(PacketReport, rep52)
+	ctl, ok := nextControl(t, controls, 200*time.Millisecond)
 	if !ok || ctl.Kind != CtrlAckFrame || ctl.Frame != 77 {
 		t.Fatalf("got control %+v ok=%v, want CtrlAckFrame(77)", ctl, ok)
 	}
 	// 相同帧号不重复转发
-	send(PacketReport, rep52)
-	if ctl, ok := nextCtrl(40 * time.Millisecond); ok {
+	phone.send(PacketReport, rep52)
+	if ctl, ok := nextControl(t, controls, 40*time.Millisecond); ok {
 		t.Fatalf("duplicate ack frame emitted %+v", ctl)
 	}
 
 	// PacketKeyframe([1]) 走 askRefresh（35ms 冷却、不置 waitKey），空载荷走 askKey（CtrlKeyframe）
-	send(PacketKeyframe, []byte{1})
-	ctl, ok = nextCtrl(200 * time.Millisecond)
+	phone.send(PacketKeyframe, []byte{1})
+	ctl, ok = nextControl(t, controls, 200*time.Millisecond)
 	if !ok || ctl.Kind != CtrlLTRRefresh {
 		t.Fatalf("preferLTR got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
 	}
 	// 35ms 内重复 preferLTR 被冷却拦住
-	send(PacketKeyframe, []byte{1})
-	if ctl, ok := nextCtrl(20 * time.Millisecond); ok {
+	phone.send(PacketKeyframe, []byte{1})
+	if ctl, ok := nextControl(t, controls, 20*time.Millisecond); ok {
 		t.Fatalf("preferLTR within cooldown emitted %+v", ctl)
 	}
 	// 超过 35ms 冷却后再次 preferLTR 放行
 	time.Sleep(25 * time.Millisecond)
-	send(PacketKeyframe, []byte{1})
-	ctl, ok = nextCtrl(200 * time.Millisecond)
+	phone.send(PacketKeyframe, []byte{1})
+	ctl, ok = nextControl(t, controls, 200*time.Millisecond)
 	if !ok || ctl.Kind != CtrlLTRRefresh {
 		t.Fatalf("second preferLTR got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
 	}
 	// 空载荷 PacketKeyframe 仍走强制 IDR（不受 askRefresh 冷却影响）
-	send(PacketKeyframe, nil)
-	ctl, ok = nextCtrl(200 * time.Millisecond)
+	phone.send(PacketKeyframe, nil)
+	ctl, ok = nextControl(t, controls, 200*time.Millisecond)
 	if !ok || ctl.Kind != CtrlKeyframe {
 		t.Fatalf("empty keyframe got %+v ok=%v, want CtrlKeyframe", ctl, ok)
 	}
 }
 
 func TestRestartResetsLTRFrameAndBlocksStaleAck(t *testing.T) {
-	toMobile, toMac := TestKeys()
-	sealMobile, err := NewAEAD(toMobile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sealMac, err := NewAEAD(toMac)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctrlR, ctrlW := io.Pipe()
-	controls := make(chan Control, 32)
-	go func() {
-		for {
-			ctl, err := ReadControl(ctrlR)
-			if err != nil {
-				return
-			}
-			controls <- ctl
-		}
-	}()
+	c, phone, controls := newRecvCaster(t, 8_000_000, true, func(c *caster) {
+		c.fps = 60
+		c.scale = 1
+	})
 	framesR, framesW := io.Pipe()
-	c := &caster{
-		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac, control: ctrlW,
-		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
-		bitrate: 8_000_000, fps: 60, scale: 1, codec: CodecHEVC,
-	}
-	c.rate.reset(time.Now(), c.bitrate, rateCeil)
-	go c.recv()
 	readDone := make(chan struct{})
 	go func() {
 		_ = c.readFrames(framesR)
 		close(readDone)
 	}()
 	t.Cleanup(func() {
-		c.stop(nil)
 		framesW.Close()
 		<-readDone
-		ctrlW.Close()
 	})
 
-	phone := dialUDP(t, conn.LocalAddr().String())
-	var seq uint64
-	send := func(kind byte, body []byte) {
-		t.Helper()
-		seq++
-		pkt, err := Seal(sealMac, DirToMac, kind, seq, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := phone.Write(pkt); err != nil {
-			t.Fatal(err)
-		}
-	}
 	sendReport := func(monoUs, ackFrame uint64) {
 		t.Helper()
 		rep := make([]byte, 52)
 		binary.BigEndian.PutUint32(rep[12:16], 10)
 		binary.BigEndian.PutUint64(rep[36:44], monoUs)
 		binary.BigEndian.PutUint64(rep[44:52], ackFrame)
-		send(PacketReport, rep)
+		phone.send(PacketReport, rep)
 	}
 	nextAck := func(wait time.Duration) (uint64, bool) {
 		t.Helper()
@@ -1514,8 +1213,8 @@ func TestRestartResetsLTRFrameAndBlocksStaleAck(t *testing.T) {
 		t.Fatalf("latestFrame did not reach %d", want)
 	}
 
-	send(PacketHello, nil)
-	if !waitPeer(c, phone.LocalAddr().String()) {
+	phone.send(PacketHello, nil)
+	if !waitPeer(c, phone.conn.LocalAddr().String()) {
 		t.Fatal("peer not learned")
 	}
 
@@ -1578,68 +1277,11 @@ func TestRestartResetsLTRFrameAndBlocksStaleAck(t *testing.T) {
 }
 
 func TestPreferLTRRefreshRTTEstAndCompat(t *testing.T) {
-	toMobile, toMac := TestKeys()
-	sealMobile, err := NewAEAD(toMobile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sealMac, err := NewAEAD(toMac)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctrlR, ctrlW := io.Pipe()
-	controls := make(chan Control, 16)
-	go func() {
-		for {
-			ctl, err := ReadControl(ctrlR)
-			if err != nil {
-				return
-			}
-			controls <- ctl
-		}
-	}()
-	c := &caster{
-		conn: conn, sealAEAD: sealMobile, openAEAD: sealMac, control: ctrlW,
-		stopped: make(chan struct{}), quietDeadline: time.Now().Add(time.Minute),
-		bitrate: 8_000_000, codec: CodecHEVC,
-	}
-	c.rate.reset(time.Now(), c.bitrate, rateCeil)
-	go c.recv()
-	t.Cleanup(func() {
-		c.stop(nil)
-		ctrlW.Close()
-	})
-
-	phone := dialUDP(t, conn.LocalAddr().String())
-	var seq uint64
-	send := func(kind byte, body []byte) {
-		t.Helper()
-		seq++
-		pkt, err := Seal(sealMac, DirToMac, kind, seq, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := phone.Write(pkt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	nextCtrl := func(wait time.Duration) (Control, bool) {
-		t.Helper()
-		select {
-		case ctl := <-controls:
-			return ctl, true
-		case <-time.After(wait):
-			return Control{}, false
-		}
-	}
+	c, phone, controls := newRecvCaster(t, 8_000_000, true, nil)
 
 	// 向后兼容 1 字节 [1]：不改 rttEst，沿用默认 35ms refreshGap
-	send(PacketKeyframe, []byte{1})
-	ctl, ok := nextCtrl(200 * time.Millisecond)
+	phone.send(PacketKeyframe, []byte{1})
+	ctl, ok := nextControl(t, controls, 200*time.Millisecond)
 	if !ok || ctl.Kind != CtrlLTRRefresh {
 		t.Fatalf("legacy 1B preferLTR got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
 	}
@@ -1650,16 +1292,16 @@ func TestPreferLTRRefreshRTTEstAndCompat(t *testing.T) {
 		t.Fatalf("legacy 1B changed rttEst=%s, want 0", gotRTT)
 	}
 	time.Sleep(45 * time.Millisecond)
-	send(PacketKeyframe, []byte{1})
-	ctl, ok = nextCtrl(200 * time.Millisecond)
+	phone.send(PacketKeyframe, []byte{1})
+	ctl, ok = nextControl(t, controls, 200*time.Millisecond)
 	if !ok || ctl.Kind != CtrlLTRRefresh {
 		t.Fatalf("second legacy 1B preferLTR got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
 	}
 
 	// 等满 160ms 后发 3 字节 [1, hi, lo] 携带 150ms RTT，更新 rttEst 并立即放行一次
 	time.Sleep(160 * time.Millisecond)
-	send(PacketKeyframe, []byte{1, 0x00, 0x96})
-	ctl, ok = nextCtrl(200 * time.Millisecond)
+	phone.send(PacketKeyframe, []byte{1, 0x00, 0x96})
+	ctl, ok = nextControl(t, controls, 200*time.Millisecond)
 	if !ok || ctl.Kind != CtrlLTRRefresh {
 		t.Fatalf("3B 150ms preferLTR got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
 	}
@@ -1672,22 +1314,22 @@ func TestPreferLTRRefreshRTTEstAndCompat(t *testing.T) {
 
 	// 60ms 后（超过 35ms 默认冷却，但仍在 150ms RTT 冷却内）应被拦下
 	time.Sleep(60 * time.Millisecond)
-	send(PacketKeyframe, []byte{1, 0x00, 0x96})
-	if ctl, ok := nextCtrl(40 * time.Millisecond); ok {
+	phone.send(PacketKeyframe, []byte{1, 0x00, 0x96})
+	if ctl, ok := nextControl(t, controls, 40*time.Millisecond); ok {
 		t.Fatalf("preferLTR within 150ms RTT cooldown emitted %+v", ctl)
 	}
 
 	// 超过 150ms 冷却后再次发 150ms RTT 请求，放行
 	time.Sleep(70 * time.Millisecond)
-	send(PacketKeyframe, []byte{1, 0x00, 0x96})
-	ctl, ok = nextCtrl(200 * time.Millisecond)
+	phone.send(PacketKeyframe, []byte{1, 0x00, 0x96})
+	ctl, ok = nextControl(t, controls, 200*time.Millisecond)
 	if !ok || ctl.Kind != CtrlLTRRefresh {
 		t.Fatalf("preferLTR after 150ms RTT cooldown got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
 	}
 
 	// 发送 1000ms RTT（超上限），验证 rttEst 限幅至 500ms 且新冷却立即拦住紧邻请求
-	send(PacketKeyframe, []byte{1, 0x03, 0xe8})
-	if ctl, ok := nextCtrl(50 * time.Millisecond); ok {
+	phone.send(PacketKeyframe, []byte{1, 0x03, 0xe8})
+	if ctl, ok := nextControl(t, controls, 50*time.Millisecond); ok {
 		t.Fatalf("clamped 500ms RTT cooldown leaked %+v", ctl)
 	}
 	c.mu.Lock()
@@ -1703,15 +1345,15 @@ func TestPreferLTRRefreshRTTEstAndCompat(t *testing.T) {
 	c.rttEst = 0
 	c.queue = []Frame{{Number: 1}, {Number: 2}}
 	c.mu.Unlock()
-	send(PacketKeyframe, []byte{1})
-	if ctl, ok := nextCtrl(50 * time.Millisecond); ok {
+	phone.send(PacketKeyframe, []byte{1})
+	if ctl, ok := nextControl(t, controls, 50*time.Millisecond); ok {
 		t.Fatalf("queued>=2 leaked %+v", ctl)
 	}
 	c.mu.Lock()
 	c.queue = nil
 	c.mu.Unlock()
-	send(PacketKeyframe, []byte{1})
-	ctl, ok = nextCtrl(200 * time.Millisecond)
+	phone.send(PacketKeyframe, []byte{1})
+	ctl, ok = nextControl(t, controls, 200*time.Millisecond)
 	if !ok || ctl.Kind != CtrlLTRRefresh {
 		t.Fatalf("after queue drain got %+v ok=%v, want CtrlLTRRefresh", ctl, ok)
 	}
