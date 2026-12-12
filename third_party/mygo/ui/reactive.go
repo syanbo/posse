@@ -115,10 +115,28 @@ func NewSignalFunc[T any](v T, equal func(a, b T) bool) *Signal[T] {
 
 // NewMemo returns a memo of fn, which lasts as long as the element or
 // component making it.
-func NewMemo[T comparable](fn func() T) *Memo[T] { return reactive.NewMemo(fn) }
+func NewMemo[T comparable](fn func() T) *Memo[T] {
+	if c := top; c != &outside {
+		return reactive.NewMemo(func() T {
+			if top == &outside {
+				defer c.enter()()
+			}
+			return fn()
+		})
+	}
+	return reactive.NewMemo(fn)
+}
 
 // NewMemoFunc is NewMemo for values == does not compare.
 func NewMemoFunc[T any](fn func() T, equal func(a, b T) bool) *Memo[T] {
+	if c := top; c != &outside {
+		return reactive.NewMemoFunc(func() T {
+			if top == &outside {
+				defer c.enter()()
+			}
+			return fn()
+		}, equal)
+	}
 	return reactive.NewMemoFunc(fn, equal)
 }
 
@@ -264,7 +282,16 @@ type FloatValue interface {
 func bindValue[T comparable](v any, set func(T)) {
 	switch x := v.(type) {
 	case func() T:
-		reactive.Bind(x, set)
+		if c := top; c != &outside {
+			reactive.Bind(func() T {
+				if top == &outside {
+					defer c.enter()()
+				}
+				return x()
+			}, set)
+		} else {
+			reactive.Bind(x, set)
+		}
 	case *reactive.Signal[T]:
 		reactive.Bind(x.Get, set)
 	case *reactive.Memo[T]:

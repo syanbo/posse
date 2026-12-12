@@ -816,13 +816,15 @@ func (e *engine) selectableBox(el Element, id nodeID) {
 	e.n(id).flags |= flagClickable
 	e.watchActive()
 	e.takeCommands()
-	if x.onMenu == nil {
-		el.ContextMenu(func(m *Menu) { m.EditItems() })
-	}
-	open := x.onMenu
-	x.onMenu = func(p Point, keys bool) {
-		sc.menuAt(p, keys)
-		open(p, keys)
+	if !x.noDefaultMenu {
+		if x.onMenu == nil {
+			el.ContextMenu(func(m *Menu) { m.EditItems() })
+		}
+		open := x.onMenu
+		x.onMenu = func(p Point, keys bool) {
+			sc.menuAt(p, keys)
+			open(p, keys)
+		}
 	}
 }
 

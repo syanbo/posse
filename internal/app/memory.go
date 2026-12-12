@@ -266,7 +266,7 @@ func (a *app) memoryButton() {
 	b.Children(func() {
 		ui.Icon(iconMemory).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		ui.Text(mb(total)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
-		ui.Box().Style(s.Width(1), s.Height(12), s.Margin(0, 2), s.Background(colors(t).line))
+		vline().Style(s.Height(12), s.Margin(0, 2))
 		ui.Icon(iconTerminal).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		ui.Text(fmt.Sprint(n)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
 	})
@@ -350,66 +350,68 @@ func remoteMemoryRows(res rpc.DaemonMemoryResult) []memWorkspace {
 }
 
 func (a *app) memoryPanel() {
-	l := L()
-	m := &a.mem
-	if a.remoteHost() {
-		host := a.hostName(l)
-		terms := m.terms
-		if m.remoteUnsupported {
-			terms = 0
+	a.reactive(func() {
+		l := L()
+		m := &a.mem
+		if a.remoteHost() {
+			host := a.hostName(l)
+			terms := m.terms
+			if m.remoteUnsupported {
+				terms = 0
+			}
+			ui.Column().Style(s.Width(320), s.Gap(12), s.Padding(8, 8, 6, 8)).Children(func() {
+				ui.Row().Style(s.Align(s.Center)).Children(func() {
+					titleText(l.MemoryTitle(), fsTitle).Style(s.Grow(1))
+					ui.Text(mb(a.daemon.FootprintKB+terms)).Style(s.FontSize(fsTitle), s.FontWeight(s.Weight(fwMedium)), s.FontFeatures("tnum"))
+				})
+				ui.Column().Children(func() {
+					memSection("POSSE", "")
+					memLine("daemon", nil, l.MemoryRemoteDaemon(host), mb(a.daemon.FootprintKB), 1)
+					memLine("window", nil, l.MemoryWindow(fmt.Sprint(os.Getpid())), mb(a.windowOwner().selfKB), 1)
+				})
+				hline()
+				if m.remoteUnsupported {
+					ui.Text(l.MemoryRemoteNote(host)).
+						Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Padding(2, 0, 0, 0))
+					return
+				}
+				if m.remoteErr != "" {
+					ui.Column().Style(s.Gap(6)).Children(func() {
+						ui.Text(m.remoteErr).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
+						pressable(textButton(l.CommonRetry())).OnClick(func() {
+							m.remoteErr = ""
+							m.poll.at = time.Time{}
+							a.markDirty()
+						})
+					})
+					return
+				}
+				a.memoryTermRows(m)
+				if m.remoteTruncated {
+					ui.Text(l.HostResTruncated()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Padding(2, 0, 0, 0))
+				}
+			})
+			return
 		}
 		ui.Column().Style(s.Width(320), s.Gap(12), s.Padding(8, 8, 6, 8)).Children(func() {
 			ui.Row().Style(s.Align(s.Center)).Children(func() {
 				titleText(l.MemoryTitle(), fsTitle).Style(s.Grow(1))
-				ui.Text(mb(a.daemon.FootprintKB+terms)).Style(s.FontSize(fsTitle), s.FontWeight(s.Weight(fwMedium)), s.FontFeatures("tnum"))
+				terms := a.termKB
+				if m.rows != nil {
+					terms = m.terms
+				}
+				ui.Text(mb(a.daemon.FootprintKB+a.selfKB+terms)).Style(s.FontSize(fsTitle), s.FontWeight(s.Weight(fwMedium)), s.FontFeatures("tnum"))
 			})
 			ui.Column().Children(func() {
-				memSection("POSSE", "")
-				memLine("daemon", nil, l.MemoryRemoteDaemon(host), mb(a.daemon.FootprintKB), 1)
-				memLine("window", nil, l.MemoryWindow(fmt.Sprint(os.Getpid())), mb(a.windowOwner().selfKB), 1)
+				memSection("POSSE", mb(a.daemon.FootprintKB+a.selfKB))
+				memLine("daemon", nil, l.MemoryDaemon(), mb(a.daemon.FootprintKB), 1)
+				memLine("window", nil, l.MemoryWindow(fmt.Sprint(os.Getpid())), mb(a.selfKB), 1)
 			})
 			hline()
-			if m.remoteUnsupported {
-				ui.Text(l.MemoryRemoteNote(host)).
-					Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Padding(2, 0, 0, 0))
-				return
-			}
-			if m.remoteErr != "" {
-				ui.Column().Style(s.Gap(6)).Children(func() {
-					ui.Text(m.remoteErr).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
-					pressable(textButton(l.CommonRetry())).OnClick(func() {
-						m.remoteErr = ""
-						m.poll.at = time.Time{}
-						a.markDirty()
-					})
-				})
-				return
-			}
 			a.memoryTermRows(m)
-			if m.remoteTruncated {
-				ui.Text(l.HostResTruncated()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Padding(2, 0, 0, 0))
-			}
+			ui.Text(l.MemoryNote()).
+				Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Padding(2, 0, 0, 0))
 		})
-		return
-	}
-	ui.Column().Style(s.Width(320), s.Gap(12), s.Padding(8, 8, 6, 8)).Children(func() {
-		ui.Row().Style(s.Align(s.Center)).Children(func() {
-			titleText(l.MemoryTitle(), fsTitle).Style(s.Grow(1))
-			terms := a.termKB
-			if m.rows != nil {
-				terms = m.terms
-			}
-			ui.Text(mb(a.daemon.FootprintKB+a.selfKB+terms)).Style(s.FontSize(fsTitle), s.FontWeight(s.Weight(fwMedium)), s.FontFeatures("tnum"))
-		})
-		ui.Column().Children(func() {
-			memSection("POSSE", mb(a.daemon.FootprintKB+a.selfKB))
-			memLine("daemon", nil, l.MemoryDaemon(), mb(a.daemon.FootprintKB), 1)
-			memLine("window", nil, l.MemoryWindow(fmt.Sprint(os.Getpid())), mb(a.selfKB), 1)
-		})
-		hline()
-		a.memoryTermRows(m)
-		ui.Text(l.MemoryNote()).
-			Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Padding(2, 0, 0, 0))
 	})
 }
 

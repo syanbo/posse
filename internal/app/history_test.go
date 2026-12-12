@@ -188,17 +188,20 @@ func TestHistorySearchPending(t *testing.T) {
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
 	h.query, h.askedAt = "xyz", time.Now()
+	a.markDirty()
 	tt.Frame()
 	if tt.HasText("没有找到“xyz”") || !tt.HasText("清理磁盘") || tt.HasText("正在搜索…") {
 		t.Fatal("old list should stay while the search runs")
 	}
 	h.askedAt = time.Now().Add(-time.Second)
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("正在搜索…") {
 		t.Fatal("slow search shows no progress")
 	}
 	h.hits, h.resQuery = nil, "xyz"
 	h.setSessions(nil)
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("没有找到“xyz”") || tt.HasText("正在搜索…") {
 		t.Fatal("empty result should say so")
@@ -664,6 +667,7 @@ func TestWorkspaceHistoryTabPreviewPinResumeAndBoardMenu(t *testing.T) {
 
 	// 切回常驻标签乙点「在 Posse 里继续」：完成后同样默认关闭该历史标签
 	a.selectKey(w, docKey(v.docs[0]), true)
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("在 Posse 里继续"); err != nil {
 		t.Fatalf("click continue in posse on pinned tab: %v", err)
@@ -914,7 +918,9 @@ func TestHistoryIndexingDoesNotShiftList(t *testing.T) {
 	a.history.setSessions([]history.Session{sess})
 
 	tt := newTester(func() {
-		ui.Column().Style(style.Width(280), style.Height(520)).Children(func() { a.historySidebar() })
+		a.reactive(func() {
+			ui.Column().Style(style.Width(280), style.Height(520)).Children(func() { a.historySidebar() })
+		})
 	}, 280, 520)
 	tt.Frame()
 	before, ok := tt.Find("稳定不抖动的会话")
@@ -924,6 +930,7 @@ func TestHistoryIndexingDoesNotShiftList(t *testing.T) {
 
 	a.history.status.Indexing = true
 	a.history.status.Progress = history.Progress{Done: 120, Total: 1214}
+	a.markDirty()
 	tt.Frame()
 	after, ok := tt.Find("稳定不抖动的会话")
 	if !ok {

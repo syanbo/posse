@@ -62,12 +62,14 @@ func (a *app) selectSkillDetail(sk skills.Skill) {
 	s := &a.skills
 	s.sel, s.issues = sk.Dir, false
 	s.reader.root, s.reader.path, s.reader.doc = sk.Dir, "", nil
+	a.markDirty()
 }
 
 func (a *app) selectSkillDocument(sk skills.Skill, path string) {
 	a.skills.sel, a.skills.issues = sk.Dir, false
 	a.readSkillDocument(sk, path)
 	a.revealSkillPath(sk, a.skills.reader.path)
+	a.markDirty()
 }
 
 // 根本身可能经别名访问，树也可能包含指向其它技能目录的软链。
@@ -318,74 +320,79 @@ func (r *skillReaderView) modeAction(m locales.Messages) (*ui.SVG, string) {
 }
 
 func (a *app) skillDocumentModeButton() {
-	r := &a.skills.reader
-	if icon, label := r.modeAction(L()); icon != nil {
-		iconButton(icon, label).Key("skill-doc-mode").OnClick(func() {
-			r.doc.preview = !r.doc.preview
-			a.markDirty()
-		})
-	}
+	a.skillsReactive(func() {
+		r := &a.skills.reader
+		if icon, label := r.modeAction(L()); icon != nil {
+			iconButton(icon, label).Key("skill-doc-mode").OnClick(func() {
+				r.doc.preview = !r.doc.preview
+				a.markDirty()
+			})
+		}
+	})
 }
 
 func (a *app) skillDocumentView(sk skills.Skill) {
-	c := ui.Current()
-	d := a.skills.reader.doc
-	if d == nil {
-		return
-	}
-	m := L()
-	var note string
-	switch d.kind {
-	case docLoading:
-		note = m.CommonLoading()
-	case docError:
-		note = d.errText(m)
-	case docTooLarge:
-		if d.imgInfo.w > 0 {
-			note = m.FilesImageTooLarge(d.imgInfo.w, d.imgInfo.h)
-		} else {
-			note = m.FilesTooLarge(files.MaxSize >> 20)
+	a.skillsReactive(func() {
+		a.runPending()
+		c := ui.Current()
+		d := a.skills.reader.doc
+		if d == nil {
+			return
 		}
-	case docBinary:
-		note = m.FilesBinaryNoContent()
-	case docImage:
-		a.imageDocView(d)
-		return
-	case docVideo:
-		a.videoDocView(d)
-		return
-	}
-	if note != "" {
-		ui.Text(note).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(cardPad)).Selectable()
-		return
-	}
-	if d.mdPreview() {
-		if d.mdImgs == nil {
-			d.mdImgs = newMDImages(filepath.Dir(d.path), sk.Dir)
-			d.mdImgs.readLocal = d.mdImgs.readSkillImage
+		m := L()
+		var note string
+		switch d.kind {
+		case docLoading:
+			note = m.CommonLoading()
+		case docError:
+			note = d.errText(m)
+		case docTooLarge:
+			if d.imgInfo.w > 0 {
+				note = m.FilesImageTooLarge(d.imgInfo.w, d.imgInfo.h)
+			} else {
+				note = m.FilesTooLarge(files.MaxSize >> 20)
+			}
+		case docBinary:
+			note = m.FilesBinaryNoContent()
+		case docImage:
+			a.imageDocView(d)
+			return
+		case docVideo:
+			a.videoDocView(d)
+			return
 		}
-		scope := ui.Box().Key("skill-file-preview").Style(style.Grow(1), style.MinHeight(0), style.Direction(style.Vertical)).Focusable().FocusRing(false)
-		scope.Children(func() {
-			view := mdView{imgs: d.mdImgs, fileLink: func(target string) func() {
-				rel, ok := skillLinkPath(sk.Dir, d.path, target)
-				if !ok {
-					return nil
-				}
-				return func() {
-					a.openSkillLink(sk, rel)
-					a.markDirty()
-				}
-			}}
-			a.markdownFileView(d, scope, view)
-		})
-		return
-	}
-	f := a.editorFont()
-	d.ed.Font = editor.Font{Family: f.Family, Size: f.Size, Weight: f.Weight, Italic: f.Italic, Features: f.Features, Antialiased: f.Antialiased}
-	d.ed.LineHeight, d.ed.BoldWeight = a.state.EditorLineHeight, a.editorBoldWeight()
-	d.ed.Bindings = a.editorBindings()
-	d.ed.Theme = editorTheme(c.Theme().Dark)
-	editor.View(&d.ed).Key("skill-source:"+d.path).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
+		if note != "" {
+			ui.Text(note).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(cardPad)).Selectable()
+			return
+		}
+		if d.mdPreview() {
+			if d.mdImgs == nil {
+				d.mdImgs = newMDImages(filepath.Dir(d.path), sk.Dir)
+				d.mdImgs.readLocal = d.mdImgs.readSkillImage
+			}
+			scope := ui.Box().Key("skill-file-preview").Style(style.Grow(1), style.MinHeight(0), style.Direction(style.Vertical)).Focusable().FocusRing(false)
+			scope.Children(func() {
+				view := mdView{imgs: d.mdImgs, fileLink: func(target string) func() {
+					rel, ok := skillLinkPath(sk.Dir, d.path, target)
+					if !ok {
+						return nil
+					}
+					return func() {
+						a.openSkillLink(sk, rel)
+						a.markDirty()
+					}
+				}}
+				a.markdownFileView(d, scope, view)
+			})
+			return
+		}
+		f := a.editorFont()
+		d.ed.Font = editor.Font{Family: f.Family, Size: f.Size, Weight: f.Weight, Italic: f.Italic, Features: f.Features, Antialiased: f.Antialiased}
+		d.ed.LineHeight, d.ed.BoldWeight = a.state.EditorLineHeight, a.editorBoldWeight()
+		d.ed.Bindings = a.editorBindings()
+		d.ed.Theme = editorTheme(c.Theme().Dark)
+		editor.View(&d.ed).Key("skill-source:"+d.path).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
+	})
 }
 
 func skillLinkPath(root, from, link string) (string, bool) {

@@ -24,12 +24,22 @@ import (
 // 分支弹窗：点标签栏的分支名打开，结构照 WebStorm 的 Git 分支弹窗（见 docs/features/git.md）。
 
 type branchPopup struct {
-	ws    string
-	query string
+	ws       string
+	query    string
+	querySig *ui.Signal[string]
 	// 搜索框里 ↑↓ 选中的分支（在 rows 里的位置，-1 是没选），回车检出；搜索时默认选第一个
 	hl     int
 	rows   []gitx.Branch // 上一帧列出来的分支，按显示顺序
 	scroll bool          // 下一帧把选中的分支滚进视野
+}
+
+func (bp *branchPopup) ensureQuerySig() *ui.Signal[string] {
+	if bp.querySig == nil {
+		bp.querySig = ui.NewSignal(bp.query)
+	} else if bp.querySig.Peek() != bp.query {
+		bp.querySig.Set(bp.query)
+	}
+	return bp.querySig
 }
 
 // branchInfo 是分支弹窗要的数据，打开弹窗、Fetch、操作之后在后台重读。
@@ -47,6 +57,7 @@ func (a *app) openBranches(w *workspace) {
 	v := a.filesFor(w)
 	a.branchPop = &branchPopup{ws: w.ID, hl: -1}
 	a.withRepos(v, func() { a.loadBranches(v.git) })
+	a.markDirty()
 }
 
 // loadBranches 在后台读仓库 g 的分支、最近检出的分支和标签。
@@ -187,7 +198,10 @@ func fetchRel(w *workspace, dir string) string {
 // autoFetch 到点了在后台 fetch 仓库 dir，失败不报错，下次再试。进行中占着这个仓库的 busy（分支弹窗的按钮转圈），
 // 免得和用户手动的 git 操作同时改引用。
 func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
-	c := ui.Current()
+	var c *ui.Context
+	if ui.InWindow() {
+		c = ui.Current()
+	}
 	r := a.request()
 	if c == nil || w == nil || a.selected != w.ID || dir == "" || !r.current() || r.host != nil && !r.snapshot.Controlled {
 		return
@@ -356,6 +370,16 @@ func (a *app) branchButton(w *workspace) {
 	c := ui.Current()
 	t := c.Theme()
 	tr := a.pollTrack(w)
+	if v := a.files[w.ID]; v != nil && v.remote {
+		g := v.git
+		if s := g.baseTrack; s != nil {
+			ui.OnCleanup(func() {
+				if a.selected != w.ID || !a.targetGitReady() || w.BaseRef != s.ref || v.git != g {
+					g.cancelTargetBase()
+				}
+			})
+		}
+	}
 	branch := a.gitBranch(w)
 	// 多个仓库、不都在这个分支上时写上是哪个仓库的分支
 	label := branch
@@ -580,10 +604,12 @@ func (a *app) branchPopupView(w *workspace) {
 			}
 			ui.Row().Style(style.Gap(4), style.Padding(2, 2, 6, 2), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1)).Children(func() {
-					in := fieldInput(&bp.query, L().BranchSearch())
+					qSig := bp.ensureQuerySig()
+					in := fieldInputSig(qSig, L().BranchSearch())
 					in.AutoFocus()
 					in.Key("branch-search")
 					in.OnChange(func() {
+						bp.query = qSig.Peek()
 						bp.hl = -1
 						if strings.TrimSpace(bp.query) != "" {
 							bp.hl = 0
@@ -631,7 +657,7 @@ func (a *app) branchPopupView(w *workspace) {
 		})
 	})
 	panel.OnPressOutside(func() {
-		if !a.overPanelButton && !a.overBranchButton {
+		if !a.overPanelButton && !a.overBranchButton && !a.confirming && a.promptDlg == nil && a.push == nil && !a.rollback.open {
 			a.branchPop = nil
 			a.markDirty()
 		}

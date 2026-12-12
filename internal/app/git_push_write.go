@@ -147,12 +147,14 @@ func (a *app) startPush(m locales.Messages, ps *pushState, force bool) {
 					a.executePush(m, ps, target, p)
 				})
 			})
+			a.markDirty()
 			return
 		}
 		a.executePush(m, ps, target, p)
 	}
 	if force {
 		a.confirm(m.CompareForcePushConfirm(p.Branch), m.CompareForcePushBody(p.Remote+"/"+p.RemoteBranch), m.CompareForcePush(), func() { a.update(send) })
+		a.markDirty()
 	} else {
 		send()
 	}

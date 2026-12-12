@@ -161,6 +161,7 @@ func (a *app) setLogPanel(open bool) {
 		}
 	}
 	a.setProjectPanel(&a.state.LogPanels, a.panelProject(), open)
+	a.markDirty()
 }
 
 // toggleLogPanel 是 ⌘9 和标签栏的日志按钮：开着就隐藏，关着就打开（还没有日志时打开整个仓库的）。
@@ -195,6 +196,7 @@ func (a *app) closeLog(v *filesView, d *fileDoc) {
 			v.logCur = v.logs[max(i-1, 0)]
 		}
 	}
+	a.markDirty()
 }
 
 // Git 日志浮层的高度，拖上边缘调整；上限还要给终端留出几行。
@@ -1214,6 +1216,11 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 	bd.drawn = true
 	if v.remote {
 		a.resumeTargetBlame(v, d)
+		ui.OnCleanup(func() {
+			if v.cur != d || d.blame != bd || !a.targetGitReady() || a.selected != w.ID {
+				bd.cancelTargetBlame()
+			}
+		})
 	}
 	lines := bd.lines
 	if v.remote && bd.err != "" {

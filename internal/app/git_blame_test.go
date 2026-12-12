@@ -189,9 +189,11 @@ func TestTargetGitBlameLateAndResume(t *testing.T) {
 			switch tc.action {
 			case "tab":
 				a.openFile(&a.workspaces[0], filepath.Join(v.root, "other.txt"), 0, [2]int{})
+				a.markDirty()
 				tt.Frame()
 			case "reconnect":
 				a.host.detach()
+				a.markDirty()
 				tt.Frame()
 			case "close":
 				if err := tt.Click(locales.In("zh-Hans").FilesCloseAnnotate()); err != nil {
@@ -200,6 +202,7 @@ func TestTargetGitBlameLateAndResume(t *testing.T) {
 				tt.Frame()
 			case "doc":
 				a.dropDoc(v, d)
+				a.markDirty()
 				tt.Frame()
 			case "identity":
 				id := v.git.identity
@@ -216,10 +219,12 @@ func TestTargetGitBlameLateAndResume(t *testing.T) {
 			switch tc.action {
 			case "tab":
 				a.openFile(&a.workspaces[0], d.path, 0, [2]int{})
+				a.markDirty()
 			case "reconnect":
 				if err := a.host.connect(context.Background(), old.client); err != nil {
 					t.Fatal(err)
 				}
+				a.markDirty()
 			default:
 				return
 			}

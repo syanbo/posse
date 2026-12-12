@@ -962,9 +962,10 @@ func (a *app) dropColumnKeysWithReturn(w *workspace, deadKeys map[string]bool, o
 	if l := st.leaf(st.Focus); l != nil {
 		next = l.Active
 	}
-	a.setLayout(w.ID, st)
+	a.setLayoutState(w.ID, st, false)
 	// 休眠预览格刚关掉最后一个底层标签时，保留预览与当前焦点格，不把选中切走。
 	if previewPane != "" && focusID == previewPane && focusLeaf != nil && len(focusLeaf.Tabs) == 0 && st.Focus == previewPane {
+		a.saveState()
 		return true
 	}
 	// 仅在关掉了焦点格当前标签、当前全局标签或焦点格被收起时交接焦点，关同格后台标签不打断地址栏/查找框输入。
@@ -976,6 +977,7 @@ func (a *app) dropColumnKeysWithReturn(w *workspace, deadKeys map[string]bool, o
 		}
 		a.selectKey(w, next, true)
 	}
+	a.saveState()
 	return true
 }
 
@@ -988,9 +990,13 @@ func (a *app) focusColumn(w *workspace, i int, focus bool) {
 	prev := a.currentKey(w)
 	col := a.cols[i]
 	a.pane = i
+	layoutChanged := false
 	if st, ok := a.layoutOf(w.ID); ok && col.id != "" && st.Focus != col.id {
 		st.Focus = col.id
-		a.setLayout(w.ID, st)
+		// 先更新内存布局、暂不触发 saveState，等下方 selectKey 同步当前标签后再统一保存，
+		// 避免同步触发 syncColumns 时看到旧的 currentKey 把焦点拉回原格。
+		a.setLayoutState(w.ID, st, false)
+		layoutChanged = true
 	}
 	if i == a.parkedPreviewCol(w) {
 		if focus {
@@ -1001,10 +1007,20 @@ func (a *app) focusColumn(w *workspace, i int, focus bool) {
 		if col.active != "" {
 			a.selectKey(w, col.active, false)
 		}
+		if layoutChanged {
+			a.saveState()
+		} else {
+			a.markDirty()
+		}
 		return
 	}
 	a.selectKey(w, col.active, focus)
 	a.rememberTabReturn(w, col.active, prev)
+	if layoutChanged {
+		a.saveState()
+	} else {
+		a.markDirty()
+	}
 }
 
 // splitNew 是「向右分栏」「向下分栏」：在焦点格那一边拆出一格，放一个新 shell。
@@ -1245,7 +1261,7 @@ func (a *app) columnDrop(w *workspace, e ui.Element, i int) {
 		}
 		r = ui.Rect{X: r.X + 4, Y: r.Y + 4, W: r.W - 8, H: r.H - 8}
 		p.Fill(r, fill, rCard)
-		p.Border(r, accent, 1, rCard)
+		p.Border(r, accent, hairline, rCard)
 	})
 	e.OnDrop(func(g tabDrag, at ui.Point) {
 		zoneSig.Set(sideNone)
@@ -1361,6 +1377,22 @@ func (a *app) columnsView(w *workspace) {
 	ui.Column().Key("cols:"+w.ID).Style(style.Grow(1), style.MinHeight(0)).Children(func() { a.nodeView(w, a.tree) })
 }
 
+// nodeAt 按路径在最新 a.tree 里找到对应的分割节点，供保留式分栏在权重变化时原地更新比例与把手位置。
+func (a *app) nodeAt(path []int) *nodeView {
+	n := a.tree
+	for _, want := range path {
+		if n == nil || n.cell >= 0 {
+			return nil
+		}
+		idx := slices.Index(n.at, want)
+		if idx < 0 || idx >= len(n.kids) {
+			return nil
+		}
+		n = n.kids[idx]
+	}
+	return n
+}
+
 // nodeView 画分割树的一层：子节点按比例左右或上下排开，中间是可以拖的分隔线。
 // 拖分隔线时实时调整比例（不写盘，松手才写 ui.json），拖拽热区放在各格之后，避免被右/下侧分栏遮挡半边。
 func (a *app) nodeView(w *workspace, n *nodeView) {
@@ -1368,7 +1400,10 @@ func (a *app) nodeView(w *workspace, n *nodeView) {
 		a.cellView(w, n.cell)
 		return
 	}
+	c := ui.Current()
 	h := n.split == splitH
+	path := slices.Clone(n.path)
+	wsID := w.ID
 	var box ui.Element
 	if h {
 		box = ui.Row().Key("n-" + n.key)
@@ -1376,19 +1411,30 @@ func (a *app) nodeView(w *workspace, n *nodeView) {
 		box = ui.Column().Key("n-" + n.key)
 	}
 	box.Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Align(style.Stretch))
-	b := box.Bounds()
-	size := b.W
-	if !h {
-		size = b.H
-	}
 	// 舒展模式下窗格已有 8pt 外留白与独立圆角细框，省去窗格间长分隔线避免三线并列（拖拽把手仍居中保留）。
 	comfortable := normalizePaneDensity(a.windowOwner().state.PaneDensity) == paneDensityComfortable
 	sep := float32(hairline)
 	if comfortable {
 		sep = 0
 	}
-	// 分隔线各占 sep，算比例时去掉
-	size -= sep * float32(len(n.kids)-1)
+	nKids := len(n.kids)
+	b := box.Bounds()
+	initSize := b.W
+	if !h {
+		initSize = b.H
+	}
+	initSize = max(initSize-sep*float32(nKids-1), 0)
+	sizeSig := ui.NewSignal(initSize)
+	box.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+		cur := r.W
+		if !h {
+			cur = r.H
+		}
+		cur = max(cur-sep*float32(nKids-1), 0)
+		if cur > 0 && absDiff(cur, sizeSig.Peek()) > 0.5 && c != nil {
+			c.Post(func() { sizeSig.Set(cur) })
+		}
+	})
 	box.Children(func() {
 		for i, kid := range n.kids {
 			if i > 0 && sep > 0 {
@@ -1398,44 +1444,104 @@ func (a *app) nodeView(w *workspace, n *nodeView) {
 					hline()
 				}
 			}
+			idx := i
+			initW := n.weight[i]
 			var e ui.Element
 			if h {
 				e = ui.Row().Key("k-" + kid.key)
 			} else {
 				e = ui.Column().Key("k-" + kid.key)
 			}
-			e.Style(style.Grow(n.weight[i]), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
+			e.Style(
+				style.Grow(func() float32 {
+					a.sigs.track()
+					if cur := a.nodeAt(path); cur != nil && idx < len(cur.weight) {
+						return cur.weight[idx]
+					}
+					return initW
+				}),
+				style.Shrink(1),
+				style.Basis(0),
+				style.MinWidth(0),
+				style.MinHeight(0),
+				style.Align(style.Stretch),
+			).Children(func() {
 				a.nodeView(w, kid)
 			})
 		}
 		// 拖拽把手放在所有子格之后，盖在相邻两格上方，确保两侧热区对称可点
-		at := float32(0)
-		for i := 0; i < len(n.kids)-1; i++ {
-			at += n.weight[i] * max(size, 0)
-			a.splitGrip(w, box, n, i, at, sep)
-			at += sep
+		for i := 0; i < nKids-1; i++ {
+			a.splitGrip(wsID, box, path, n, i, sep, sizeSig)
 		}
 	})
 }
 
+func absDiff(a, b float32) float32 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
 // splitGrip 是 n 层第 i 和第 i+1 个子节点之间的分隔线把手：实时拖动调比例、双击平分这一层。
 // KeepFocus 避免按住分隔线拖完后清空终端或编辑器的键盘焦点。
-func (a *app) splitGrip(w *workspace, box ui.Element, n *nodeView, i int, at, sep float32) {
-	key := gripKey(w.ID, n, i)
-	h := n.split == splitH
-	mid := at + hairline/2
+func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeView, i int, sep float32, sizeSig *ui.Signal[float32]) {
+	key := gripKey(wsID, fallback, i)
+	h := fallback.split == splitH
+	calcAt := func(curSize float32) float32 {
+		curN := a.nodeAt(path)
+		if curN == nil {
+			curN = fallback
+		}
+		at := float32(0)
+		for j := 0; j <= i && j < len(curN.weight); j++ {
+			at += curN.weight[j] * max(curSize, 0)
+			if j < i {
+				at += sep
+			}
+		}
+		return at
+	}
 	grip := ui.Box().Key(key).KeepFocus()
 	if h {
-		grip.Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(mid-splitGripWidth/2), style.Width(splitGripWidth), style.Cursor(style.CursorResizeEW))
+		grip.Style(
+			style.Position(style.Absolute),
+			style.Top(0),
+			style.Bottom(0),
+			style.Left(func() float32 {
+				a.sigs.track()
+				return calcAt(sizeSig.Get()) + hairline/2 - splitGripWidth/2
+			}),
+			style.Width(splitGripWidth),
+			style.Cursor(style.CursorResizeEW),
+		)
 	} else {
-		grip.Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(mid-splitGripWidth/2), style.Height(splitGripWidth), style.Cursor(style.CursorResizeNS))
+		grip.Style(
+			style.Position(style.Absolute),
+			style.Left(0),
+			style.Right(0),
+			style.Top(func() float32 {
+				a.sigs.track()
+				return calcAt(sizeSig.Get()) + hairline/2 - splitGripWidth/2
+			}),
+			style.Height(splitGripWidth),
+			style.Cursor(style.CursorResizeNS),
+		)
 	}
 	hovered := ui.NewSignal(false)
+	var lastPressAt time.Time
+	var lastPressPos float32
 	grip.OnHover(func(in bool) {
 		hovered.Set(in)
 		grip.Repaint()
 	})
 	grip.OnPointer(func(ev ui.PointerEvent) {
+		curW := a.workspace(wsID)
+		curN := a.nodeAt(path)
+		if curW == nil || curN == nil {
+			return
+		}
+		c := ui.Current()
 		bb := box.Bounds()
 		curSize := bb.W
 		pos := ev.Window.X - bb.X
@@ -1443,30 +1549,38 @@ func (a *app) splitGrip(w *workspace, box ui.Element, n *nodeView, i int, at, se
 			curSize = bb.H
 			pos = ev.Window.Y - bb.Y
 		}
-		curSize -= sep * float32(len(n.kids)-1)
+		curSize -= sep * float32(len(curN.kids)-1)
+		at := calcAt(curSize)
 		switch ev.Kind {
 		case ui.PointerPress:
 			if ev.Button != 0 {
 				return
 			}
-			if ev.Clicks == 2 {
+			now := c.Now()
+			isDouble := ev.Clicks == 2 || (!lastPressAt.IsZero() && now.Sub(lastPressAt) < 400*time.Millisecond && absDiff(pos, lastPressPos) <= 6)
+			if isDouble {
+				lastPressAt = time.Time{}
 				a.resizingSplit, a.splitGrab, a.splitDirty = "", 0, false
 				a.splitDbl = key
-				a.equalizeSplit(w, n)
+				a.gripDrawn = true
+				a.equalizeSplit(curW, curN)
 				a.markDirty()
 				return
 			}
+			lastPressAt, lastPressPos = now, pos
 			if a.splitDbl != key {
 				a.resizingSplit = key
 				a.splitGrab = pos - at
+				a.gripDrawn = true
 				grip.Repaint()
 			}
 		case ui.PointerMove:
 			if a.resizingSplit == key && a.splitDbl != key && curSize > 0 {
 				delta := (pos - a.splitGrab) - at
 				if delta > 0.01 || delta < -0.01 {
-					if a.applySplitResize(w, n, i, delta, curSize, false) {
+					if a.applySplitResize(curW, curN, i, delta, curSize, false) {
 						a.splitDirty = true
+						a.gripDrawn = true
 						a.markDirty()
 					}
 				}
@@ -1489,6 +1603,23 @@ func (a *app) splitGrip(w *workspace, box ui.Element, n *nodeView, i int, at, se
 	if a.resizingSplit == key || a.splitDbl == key {
 		a.gripDrawn = true
 	}
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		if a.resizingSplit == key || a.splitDbl == key {
+			a.gripDrawn = true
+		}
+	})
+	ui.OnCleanup(func() {
+		if a.resizingSplit == key {
+			a.resizingSplit, a.splitGrab = "", 0
+			if a.splitDirty {
+				a.splitDirty = false
+				a.saveState()
+			}
+		}
+		if a.splitDbl == key {
+			a.splitDbl = ""
+		}
+	})
 	accent := style.Palette.Accent
 	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
 		if !hovered.Peek() && a.resizingSplit != key {

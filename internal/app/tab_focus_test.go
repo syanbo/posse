@@ -54,6 +54,7 @@ func TestSinglePaneTerminalTabClickRestoresFocus(t *testing.T) {
 	dWeb.web.view = webWV
 	blurred = nil
 	a.focusTerm = false
+	tt.Frame()
 	tt.Click("Codex")
 	tt.Frame()
 	if a.activeTerm[w.ID] != "t2" || len(blurred) != 1 || blurred[0] != webWV {

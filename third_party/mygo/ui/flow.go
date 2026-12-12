@@ -108,6 +108,7 @@ func Show[V BoolValue](cond V, then func(), otherwise ...func()) {
 // with it, rather than working on an id that may be another element's
 // by then (#3045).
 func watchWhile[T any](alive func() bool, compute func() T, apply func(v, prev T), equal func(a, b T) bool) {
+	c := top
 	var w *reactive.Watch[T]
 	w = reactive.NewWatch(func() T {
 		if w != nil && !alive() {
@@ -115,8 +116,16 @@ func watchWhile[T any](alive func() bool, compute func() T, apply func(v, prev T
 			var zero T
 			return zero
 		}
+		if c != &outside && top == &outside {
+			defer c.enter()()
+		}
 		return compute()
-	}, apply, equal)
+	}, func(v, prev T) {
+		if c != &outside && top == &outside {
+			defer c.enter()()
+		}
+		apply(v, prev)
+	}, equal)
 }
 
 // Dynamic makes elements with fn, and makes them anew whenever what fn
@@ -159,11 +168,19 @@ func Dynamic(fn func()) {
 // itself, as a NaN, is the same key as another printing the same.
 func DynamicOn[K comparable](key func() K, fn func(K)) {
 	d := newDynamic(false)
-	m := reactive.NewMemoFunc(key, sameDynamicKey[K]())
+	m := reactive.NewMemoFunc(func() K {
+		if d.c != &outside && top == &outside {
+			defer d.c.enter()()
+		}
+		return key()
+	}, sameDynamicKey[K]())
 	var last K
 	d.effect = reactive.NewEffect(func() {
 		if d.stopped() {
 			return
+		}
+		if d.c != &outside && top == &outside {
+			defer d.c.enter()()
 		}
 		k := m.Get()
 		if inspectorBuilt && d.rk != nil {

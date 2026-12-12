@@ -322,6 +322,7 @@ func TestScheduleOpenTaskAutoReadAndMarkUnreadToggle(t *testing.T) {
 
 	// 2. 切回定时任务详情：已读的 needs_review 卡片应显示「标为未读」，点击后恢复未读并发送 unread=true
 	a.selected = taskBoardID
+	a.markDirty()
 	tt.Frame()
 	if _, ok := tt.Find("标为未读"); !ok {
 		t.Fatalf("expected 标为未读 on read needs_review run card")
@@ -347,6 +348,7 @@ func TestScheduleOpenTaskAutoReadAndMarkUnreadToggle(t *testing.T) {
 	a.tasks[len(a.tasks)-1].Worker = "t_closed"
 	a.sched.detail.Runs[0].WorkspaceID = "w6"
 	a.sched.detail.Runs[0].OwnedWorkspace = true
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("打开工作区"); err != nil {
 		t.Fatalf("click 打开工作区: %v", err)

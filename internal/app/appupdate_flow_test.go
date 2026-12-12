@@ -36,8 +36,10 @@ func updateFlowApp(t *testing.T) (*app, *ui.Tester, *int) {
 	}
 	a.upd.phase, a.upd.version = updateReady, "0.9.0"
 	tt := newTester(func() {
-		a.updateCard("", a.upd.view())
-		a.unsavedDialog()
+		a.reactive(func() {
+			a.updateCard("", a.upd.view())
+			a.unsavedDialog()
+		})
 	}, 900, 700)
 	tt.Frame()
 	return a, tt, relaunches
@@ -214,8 +216,8 @@ func TestManualUpdateInAboutSuppressesNotice(t *testing.T) {
 func TestRestartAfterInstallCancelled(t *testing.T) {
 	a, tt, relaunches := updateFlowApp(t)
 	a.upd.installed = true // takeStaged 取走、installUpdate 换好包之后的状态
-	// TODO(mygo 1.0): L reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-	a.relaunch(L())
+	a.relaunch(appL())
+	a.markDirty()
 	tt.Frame()
 	click(t, tt, "取消")
 	if a.unsaved != nil || *relaunches != 0 {

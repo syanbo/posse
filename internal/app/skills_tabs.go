@@ -14,7 +14,7 @@ func (a *app) skillTabs(sk skills.Skill) {
 	c := ui.Current()
 	r, m := &a.skills.reader, L()
 	detail := documentTabRow(sk.Name, r.doc == nil).Key("skill-tab-detail:"+sk.Dir).
-		Role(ui.RoleTab).Checked(r.doc == nil).Style(s.AlignSelf(s.Center), s.Padding(0, 8), s.MinWidth(0), s.Shrink(0.1)).Tooltip(sk.Name)
+		Role(ui.RoleTab).Checked(r.doc == nil).Style(s.AlignSelf(s.Center), s.Padding(0, 8), s.MinWidth(0), s.NoShrink(false), s.Shrink(0.1)).Tooltip(sk.Name)
 	detail.Children(func() {
 		tabText(ui.Text(sk.Name).Style(s.FontSize(fsSmall), s.SingleLine(true), s.MaxWidth(sz(220)), s.MinWidth(0), s.Shrink(1)), r.doc == nil)
 	})
@@ -36,14 +36,9 @@ func (a *app) skillTabs(sk skills.Skill) {
 			Scrollbars(false),
 		scroll, colors(c.Theme()).band,
 	)
-	stripSize := strip.Size()
-	ui.Watch(func() float32 { return stripSize.Get().Width }, func(w, _ float32) {
-		if r.stripWidth != w {
-			r.stripWidth, r.reveal = w, true
-		}
-	})
+	var activeRow ui.Element
 	strip.Children(func() {
-		ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			for _, d := range docs {
 				doc := d
 				active := doc == r.doc
@@ -53,9 +48,8 @@ func (a *app) skillTabs(sk skills.Skill) {
 					a.markDirty()
 				})
 				row.Key("skill-tab:" + doc.path).Role(ui.RoleTab).Checked(active)
-				if active && r.reveal {
-					row.ScrollIntoView(ui.ScrollIntoViewOptions{})
-					r.reveal = false
+				if active {
+					activeRow = row
 				}
 				row.OnPointer(func(ev ui.PointerEvent) {
 					if ev.Kind == ui.PointerPress && ev.Button == 2 {
@@ -65,9 +59,21 @@ func (a *app) skillTabs(sk skills.Skill) {
 				})
 				row.OnClick(func() {
 					a.selectSkillDocument(sk, doc.path)
-					a.markDirty()
 				})
 			}
 		})
+	})
+	stripSize := strip.Size()
+	ui.Watch(func() float32 { return stripSize.Get().Width }, func(w, _ float32) {
+		if w <= 0 {
+			return
+		}
+		if r.stripWidth != w {
+			r.stripWidth, r.reveal = w, true
+		}
+		if r.reveal && activeRow != (ui.Element{}) {
+			activeRow.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			r.reveal = false
+		}
 	})
 }

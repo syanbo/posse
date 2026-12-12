@@ -149,7 +149,7 @@ func (a *app) commitChangeInput(v *filesView, d *fileDoc, cp *changePop, rel str
 		placeholder = blocked
 	}
 	ui.Column().Style(s.Grow(1), s.Shrink(1), s.Padding(0, 4)).Children(func() {
-		in := fieldInput(&cp.message, placeholder)
+		in := syncFieldBox(&cp.message, placeholder, 0, false, nil)
 		if blocked != "" {
 			in.Disabled(true)
 			return

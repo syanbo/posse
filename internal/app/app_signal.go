@@ -2,6 +2,7 @@ package app
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -12,8 +13,21 @@ import (
 // appSignals 持有 mygo 1.0 保留式引擎驱动窗口刷新的版本信号。
 // 过渡期用于替代即时模式的 win.Invalidate()，随着各功能域完成细粒度信号化可逐步拆解。
 type appSignals struct {
-	once sync.Once
-	rev  *ui.Signal[uint64]
+	once    sync.Once
+	rev     *ui.Signal[uint64]
+	inBuild int
+	postCtx atomic.Pointer[ui.Context]
+}
+
+// bindWindowCtx 记录当前挂载的窗口/Tester 上下文，供无窗口测试下后台 a.update 通过 c.Post 唤醒主线程消费 pending。
+func (a *app) bindWindowCtx(c *ui.Context) {
+	if a == nil || c == nil {
+		return
+	}
+	a.sigs.postCtx.Store(c)
+	ui.OnCleanup(func() {
+		a.sigs.postCtx.CompareAndSwap(c, nil)
+	})
 }
 
 func (g *appSignals) ensure() *ui.Signal[uint64] {
@@ -24,6 +38,9 @@ func (g *appSignals) ensure() *ui.Signal[uint64] {
 }
 
 func (g *appSignals) bump() {
+	if g.inBuild > 0 {
+		return
+	}
 	sig := g.ensure()
 	sig.Update(func(n uint64) uint64 { return n + 1 })
 }
@@ -55,8 +72,17 @@ func (a *app) invalidateWin(win *mygo.Window) {
 // reactive 在过渡期用 ui.Dynamic 绑定 app 级脏信号，确保依赖普通结构体字段的子树在状态变更时重建。
 // 注意：终端、编辑器、WebView、输入框等持久态控件不应放在高频重建的 reactive 内。
 func (a *app) reactive(fn func()) {
+	if a.sigs.inBuild > 0 {
+		fn()
+		return
+	}
+	if ui.InWindow() && a.sigs.postCtx.Load() == nil {
+		a.bindWindowCtx(ui.Current())
+	}
 	ui.Dynamic(func() {
 		a.sigs.track()
+		a.sigs.inBuild++
+		defer func() { a.sigs.inBuild-- }()
 		fn()
 	})
 }

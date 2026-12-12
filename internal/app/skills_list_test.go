@@ -67,6 +67,7 @@ func TestSkillCatalogSummaryAndSidebarSwitch(t *testing.T) {
 	}
 	click("alpha")
 	s.issues = true
+	a.markDirty()
 	tt.Frame()
 	tt.Key(0, ui.KeyUp)
 	if !s.issues {
@@ -192,6 +193,7 @@ func TestSkillGroupCollapseAndKeyboard(t *testing.T) {
 		t.Fatal("clicking group header during search did not collapse it temporarily")
 	}
 	s.query = ""
+	a.markDirty()
 	settle(tt)
 	if tt.HasText("posse-rename") || !s.groupCollapsed[scopePosse] {
 		t.Fatal("clearing search did not restore previous collapsed state")
@@ -199,11 +201,13 @@ func TestSkillGroupCollapseAndKeyboard(t *testing.T) {
 
 	// 只看有更新时同样自动展开命中分组，关闭后恢复收起
 	s.onlyUpdates = true
+	a.markDirty()
 	settle(tt)
 	if !tt.HasText("posse-rename") {
 		t.Fatal("onlyUpdates filter did not reveal skill inside collapsed group")
 	}
 	s.onlyUpdates = false
+	a.markDirty()
 	settle(tt)
 	if tt.HasText("posse-rename") {
 		t.Fatal("clearing onlyUpdates did not restore collapsed state")

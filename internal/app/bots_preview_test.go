@@ -206,6 +206,7 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 	a.lark.bots = []lark.BotConfig{{ID: "lbot_1", Name: "主飞书应用", Profile: "default", Enabled: true, TargetBotID: "role_arch"}}
 	a.rolesWin.tab = 1
 	a.ensureRolesSelection()
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("主飞书应用") || !tt.HasText("群分身") {
 		t.Fatal("lark apps tab did not render master-detail and group routes")
@@ -213,6 +214,7 @@ func TestRolesWindowMasterDetailAndTabs(t *testing.T) {
 
 	a.rolesWin.tab = 2
 	a.ensureRolesSelection()
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("Repo Reviewer") || !tt.HasText(".claude/agents/reviewer.md") {
 		t.Fatal("repo tab did not render discovered repo role")

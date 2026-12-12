@@ -18,6 +18,9 @@ import (
 // 平面函数只留给没有 Context 的地方（菜单、通知），TestNoFlatMessages 检查。
 // 钟点按这一帧的时制（c.Region().HourCycle，跟系统「24 小时制」的开关）写，见 clockLocale。
 func L() locales.Messages {
+	if !ui.InWindow() {
+		return appL()
+	}
 	c := ui.Current()
 	return locales.In(clockLocale(c.Locale(), c.Region().Get().HourCycle))
 }

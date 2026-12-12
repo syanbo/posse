@@ -452,6 +452,17 @@ func (el Element) ContextMenu(build func(m *Menu)) Element {
 	return el.menuTrigger(build, false, false)
 }
 
+// NoContextMenu suppresses any built-in context menu (such as Selectable's
+// default EditItems) when the app draws its own menu on right-click. (Posse)
+func (el Element) NoContextMenu() Element {
+	if id := el.node(); id != 0 {
+		x := el.c.e.x(id)
+		x.noDefaultMenu = true
+		x.onMenu = nil
+	}
+	return el
+}
+
 // PopoverMenu gives the element a context menu drawn in the window, with
 // the theme's look, as ContextMenu does while the window draws its menus.
 func (el Element) PopoverMenu(build func(m *Menu)) Element {

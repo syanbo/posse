@@ -938,6 +938,7 @@ func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 	owner.ssSyncMenu()
 	owner.openScreenSaverWindows(displays)
 	owner.syncScreenSaverExcludedWindows()
+	owner.markDirty()
 }
 
 // stopScreenSaver 幂等退出全屏隐私屏保，释放所有遮罩窗并恢复菜单、展示选项与空闲基准。
@@ -2114,6 +2115,18 @@ func (a *app) paintDotClock(m locales.Messages) {
 	}
 	nextSec := initNow.Truncate(time.Second).Add(time.Second)
 	cancelTick = afterUI(max(nextSec.Sub(initNow), 50*time.Millisecond), tickSec)
+	ui.Watch(func() string {
+		owner.sigs.track()
+		return m.AppTimeSeconds(owner.ssNow())
+	}, func(text, _ string) {
+		_, per := splitDotClockText(text)
+		if periodSig.Peek() != per {
+			periodSig.Set(per)
+		}
+		if labelSig.Peek() != text {
+			labelSig.Set(text)
+		}
+	})
 	ui.OnCleanup(func() {
 		if cancelTick != nil {
 			cancelTick()
@@ -2183,7 +2196,16 @@ func (a *app) buildScreenSaverPanel() {
 		return
 	}
 
-	owner.bindScreenSaverPanelKeys()
+	type panelKeysState struct {
+		ver    int
+		unlock string
+	}
+	ui.DynamicOn(func() panelKeysState {
+		owner.sigs.track()
+		return panelKeysState{ver: owner.keysVer, unlock: s.unlock}
+	}, func(panelKeysState) {
+		owner.bindScreenSaverPanelKeys()
+	})
 	root.OnClick(func() {
 		owner.wakeScreenSaver(true)
 	})
@@ -2282,7 +2304,10 @@ func (a *app) buildScreenSaverPanel() {
 							btn.OnClick(func() {
 								owner.stopScreenSaver()
 							})
-							ui.Text(m.ScreenSaverUnlockHint(owner.screenSaverShortcutLabel())).Key("ss-shortcut-hint").
+							ui.Text(func() string {
+								owner.sigs.track()
+								return m.ScreenSaverUnlockHint(owner.screenSaverShortcutLabel())
+							}).Key("ss-shortcut-hint").
 								Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(screenSaverHintFg), mygostyle.SingleLine(true))
 						})
 

@@ -303,21 +303,24 @@ func (a *app) defDialog() {
 		a.jumpTo(w, v, origin, p.defs[p.sel])
 		a.markDirty()
 	}
-	ui.Dialog(openSig, func(_ ui.Element) {
-		// 窗口级快捷键要在对话框里面注册（对话框外面的在它打开时一律收不到）
-		ui.Shortcut(0, ui.KeyDown, func() {
+	ui.Dialog(openSig, func(panel ui.Element) {
+		panel.Style(style.MaxWidth(style.Percent(100)))
+		// 对话框自身接管焦点（列表行不可聚焦），避免背景编辑器截获 ↓ / ↑ / ↵
+		panel.Focusable().TabStop(false).FocusRing(false).AutoFocus()
+		// 对话框级快捷键要挂在 Overlay 上，否则会被 Modal 层拦下
+		panel.OverlayShortcut(0, ui.KeyDown, func() {
 			if n > 0 {
 				p.sel, p.moved = (p.sel+1)%n, true
 				a.markDirty()
 			}
 		})
-		ui.Shortcut(0, ui.KeyUp, func() {
+		panel.OverlayShortcut(0, ui.KeyUp, func() {
 			if n > 0 {
 				p.sel, p.moved = (p.sel+n-1)%n, true
 				a.markDirty()
 			}
 		})
-		ui.Shortcut(0, ui.KeyEnter, func() {
+		panel.OverlayShortcut(0, ui.KeyEnter, func() {
 			choose(p.sel)
 		})
 		ui.Column().Style(style.Width(620), style.Gap(8)).Children(func() {

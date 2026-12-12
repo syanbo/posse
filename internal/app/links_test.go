@@ -959,6 +959,7 @@ func TestURLCardWorkspaceGone(t *testing.T) {
 	}
 	live := a.workspaces[0]
 	a.linkCard = &linkCard{url: "https://example.com", ws: &live, x: 200, y: 200, placed: true}
+	a.markDirty()
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("在 Posse 中打开") {
@@ -971,6 +972,7 @@ func TestLongURLCard(t *testing.T) {
 	link := "https://example.com/oauth/authorize?response_type=code&state=" + strings.Repeat("aB0123456789", 48) + "&scope=openid"
 	openCard := func() {
 		a.linkCard = &linkCard{url: link, ws: &a.workspaces[0], x: 200, y: 120, placed: true}
+		a.markDirty()
 	}
 	openCard()
 	tt := newPreviewTester(a, true)

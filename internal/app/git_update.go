@@ -162,6 +162,7 @@ func (a *app) startTargetUpdate(m locales.Messages, w *workspace, v *filesView, 
 					a.executeUpdate(m, target, what, p)
 				})
 			})
+			a.markDirty()
 			return
 		}
 		a.executeUpdate(m, target, what, p)

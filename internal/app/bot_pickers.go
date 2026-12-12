@@ -81,7 +81,7 @@ func (a *app) roleSelectButton(opts roleSelectOpts) bool {
 		ui.Icon(iconDown).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 
-	st := menuStateOf(btn)
+	st := menuStateByKey(btn, opts.key)
 	btn.OnClick(func() {
 		st.open = !st.open
 		st.reset()

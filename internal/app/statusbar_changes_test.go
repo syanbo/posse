@@ -244,6 +244,7 @@ func TestStatusBarChangesBreakdownAndChip(t *testing.T) {
 	if s2.added != 1 || s2.deleted != 1 || s2.modified != 0 {
 		t.Fatalf("unexpected staged-only summary: %+v", s2)
 	}
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("+1") || !tt.HasText("-1") || tt.HasText("~1") {
 		t.Fatalf("expected +1 and -1 without ~, got %v", tt.Texts())

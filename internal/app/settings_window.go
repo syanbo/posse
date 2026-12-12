@@ -530,8 +530,13 @@ func settingsRouteTitle(m locales.Messages, route string) string {
 // settingsWindowView 渲染独立设置窗口：参考 Rex 的双栏分屏、全局搜索、顶部 Posse 服务行、
 // 素雅单色分类导航、顶部 < | > 历史栈与 Grouped Form 内容区。
 func (a *app) settingsWindowView() {
+	c := ui.Current()
 	owner := a.windowOwner()
 	s := &owner.settings
+	c.PresentMenus(owner.presentMenu)
+	ui.Watch(func() bool { return c.Theme().Dark }, func(dark, _ bool) {
+		c.SetTheme(posseTheme(dark))
+	})
 	owner.bindShortcut("editor.find", func() {
 		s.focusSearch = true
 	})
@@ -539,19 +544,16 @@ func (a *app) settingsWindowView() {
 		owner.openThemePicker(themePickerHostSettings)
 	})
 	owner.reactive(func() {
-		c := ui.Current()
 		owner.runPending()
-		c.SetTheme(posseTheme(c.Theme().Dark))
 		if c.Vibrancy().Get() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
 			c.Root().Style(style.Background(style.Transparent))
 		}
-		c.PresentMenus(owner.presentMenu)
 
 		p, m := colors(c.Theme()), L()
 		sideBg, _, canvasBg := chromeColors(owner.state.ThemeMaterial)
 		route := owner.settingsRoute()
 		topTab := settingsTopTab(route)
-		owner.setMobileVisible(route == settingsRouteMobile && strings.TrimSpace(s.search) == "")
+		owner.setMobileVisible(owner.settingsOpen() && route == settingsRouteMobile && strings.TrimSpace(s.search) == "")
 
 		// 外层 Row 不铺底色，由左右两栏各自绘制 sideBg / canvasBg，避免开启玻璃材质时双层半透明叠加。
 		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {

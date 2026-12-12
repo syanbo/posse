@@ -169,18 +169,25 @@ type findBarSpec struct {
 	below                                        func()        // 输入框那一行下面
 }
 
+// syncFieldBox 委托 style.go 中的 fieldBox（已同步写回 *value 并跨重建继承选区）。
+func syncFieldBox(value *string, placeholder string, width float32, clearable bool, trailing func(), onClear ...func()) *ui.TextInputElement {
+	return fieldBox(ptrSignal(value, nil), value, placeholder, width, width, clearable, trailing, onClear...)
+}
+
 // findBar 画浮在视图右上角的查找栏。
 func (a *app) findBar(s findBarSpec) {
 	panel := floating(ui.Column().Key(s.key).Style(style.Position(style.Absolute), style.Top(8), style.Right(s.right), style.Padding(4), style.Gap(2))).
 		Role(ui.RoleToolbar).Label(s.label).Style(style.Cursor(style.CursorDefault))
 	panel.Children(func() {
 		ui.Row().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
-			in := fieldInputWidth(s.query, s.label, 220)
+			in := syncFieldBox(s.query, s.label, 220, false, nil)
 			if *s.focus {
 				in.Focus()
 				*s.focus = false
 			}
 			in.OnChange(func() {
+				// 重建查找栏后立刻恢复输入框焦点，保证连续输入不丢字符
+				*s.focus = true
 				s.changed()
 				a.markDirty()
 			})

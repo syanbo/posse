@@ -1358,6 +1358,9 @@ var (
 // outside is the context of no window, which has no parent.
 var outside Context
 
+// InWindow reports whether a window's view, handler, effect or frame is running. (Posse)
+func InWindow() bool { return top != &outside }
+
 // Current returns the context of the window whose view is being made, or
 // whose event handler, effect, timer, posted function or frame is running.
 // Outside those it panics: a goroutine takes the context before it starts,

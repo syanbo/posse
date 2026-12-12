@@ -27,10 +27,28 @@ type sshAuthPrompt struct {
 
 // SSH 会并发发来提示或提前结束安全密钥通知；队列按请求对象删除，旧取消不影响下一项。
 type sshAuthentication struct {
-	mu     sync.Mutex
-	queue  []*sshAuthPrompt
-	closed bool
-	wake   func()
+	mu      sync.Mutex
+	queue   []*sshAuthPrompt
+	closed  bool
+	wake    func()
+	onWatch map[uint64]func()
+	nextSub uint64
+}
+
+func (s *sshAuthentication) subscribe(fn func()) func() {
+	s.mu.Lock()
+	s.nextSub++
+	id := s.nextSub
+	if s.onWatch == nil {
+		s.onWatch = map[uint64]func(){}
+	}
+	s.onWatch[id] = fn
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.onWatch, id)
+		s.mu.Unlock()
+	}
 }
 
 func (s *sshAuthentication) ask(ctx context.Context, host string, p remote.Prompt, cancel context.CancelFunc) (string, error) {
@@ -69,6 +87,15 @@ func (s *sshAuthentication) ask(ctx context.Context, host string, p remote.Promp
 func (s *sshAuthentication) changed() {
 	if s.wake != nil {
 		s.wake()
+	}
+	s.mu.Lock()
+	var cbs []func()
+	for _, fn := range s.onWatch {
+		cbs = append(cbs, fn)
+	}
+	s.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
 	}
 }
 
@@ -116,6 +143,7 @@ func (s *sshAuthentication) cancelPending(close bool) {
 }
 
 func (a *app) sshAuthDialog() {
+	c := ui.Current()
 	currentPrompt := func() *sshAuthPrompt {
 		if s := a.windowOwner().sshAuth; s != nil {
 			return s.current()
@@ -123,12 +151,38 @@ func (a *app) sshAuthDialog() {
 		return nil
 	}
 	itemSig := ui.NewSignal(currentPrompt())
+	syncItem := func() {
+		cur := currentPrompt()
+		if itemSig.Peek() != cur {
+			itemSig.Set(cur)
+		}
+	}
+	if s := a.windowOwner().sshAuth; s != nil {
+		unsub := s.subscribe(func() {
+			if c != nil {
+				c.Post(syncItem)
+			}
+		})
+		ui.OnCleanup(unsub)
+	}
 	ui.Watch(func() *sshAuthPrompt {
 		a.sigs.track()
 		return currentPrompt()
 	}, func(cur, _ *sshAuthPrompt) {
 		if itemSig.Peek() != cur {
 			itemSig.Set(cur)
+		}
+	})
+	// Esc 或遮罩关闭对话框时（itemSig 由 q 变为 nil）结束当前待确认请求，并顺延显示队列中的下一项。
+	ui.Watch(itemSig.Get, func(cur, prev *sshAuthPrompt) {
+		s := a.windowOwner().sshAuth
+		if prev != nil && cur == nil && s != nil && s.current() == prev {
+			s.finish(prev, "", context.Canceled)
+			prev.value = ""
+			if next := s.current(); next != nil {
+				itemSig.Set(next)
+			}
+			a.markDirty()
 		}
 	})
 	ui.DialogFor(itemSig, func(q *sshAuthPrompt, panel ui.Element) {
@@ -143,16 +197,17 @@ func (a *app) sshAuthDialog() {
 				s.finish(q, answer, nil)
 			}
 			q.value = ""
-			itemSig.Set(nil)
+			itemSig.Set(currentPrompt())
 			a.markDirty()
 		}
-		ui.Watch(itemSig.Get, func(cur, prev *sshAuthPrompt) {
-			if prev == q && cur == nil && s != nil && s.current() == q {
+		dismiss := func() {
+			if s != nil {
 				s.finish(q, "", context.Canceled)
-				q.value = ""
-				a.markDirty()
 			}
-		})
+			q.value = ""
+			itemSig.Set(currentPrompt())
+			a.markDirty()
+		}
 		ui.Column().Style(style.Width(sshAuthWidth()), style.Gap(12)).Children(func() {
 			titleText(L().SshAuthTitle(q.host), fsTitle)
 			ui.Text(q.prompt.Text).Style(style.FontSize(fsBody), style.LineHeight(1.45))
@@ -165,9 +220,7 @@ func (a *app) sshAuthDialog() {
 				if q.prompt.Confirm || q.prompt.Notify {
 					cancel.AutoFocus()
 				}
-				cancel.OnClick(func() {
-					itemSig.Set(nil)
-				})
+				cancel.OnClick(dismiss)
 				if !q.prompt.Notify {
 					verb := L().CommonContinue()
 					if q.prompt.Confirm {

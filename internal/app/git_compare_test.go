@@ -109,6 +109,7 @@ func TestTargetGitCompareProduction(t *testing.T) {
 				t.Fatal("push shortcut did not open a read-only preview")
 			}
 			a.closePush(a.push)
+			a.markDirty()
 			tt.Frame()
 			a.err = ""
 			if err := tt.Click("src/detail.txt"); err != nil {
@@ -147,6 +148,7 @@ func TestTargetGitCompareLimitAndRetry(t *testing.T) {
 	d := openTargetCompare(t, a, v, tt)
 	cd := d.comp
 	cd.queryOther = "not in loaded commits"
+	a.markDirty()
 	tt.Frame()
 	m := locales.In("zh-Hans")
 	if !tt.HasText(m.LogMoreCommitCount(1000)) || !tt.HasText(m.CompareLoadedLimit(1000)) || !tt.HasText(m.CompareNoMatch()) {
@@ -218,12 +220,15 @@ func TestTargetGitCompareLateAndResume(t *testing.T) {
 			switch tc.action {
 			case "tab":
 				v.cur = draft
+				a.markDirty()
 				tt.Frame()
 			case "reconnect":
 				a.host.detach()
+				a.markDirty()
 				tt.Frame()
 			case "close":
 				a.dropDoc(v, d)
+				a.markDirty()
 				tt.Frame()
 			case "identity":
 				id := v.git.identity
@@ -245,10 +250,12 @@ func TestTargetGitCompareLateAndResume(t *testing.T) {
 			switch tc.action {
 			case "tab":
 				v.cur = d
+				a.markDirty()
 			case "reconnect":
 				if err := a.host.connect(context.Background(), old.client); err != nil {
 					t.Fatal(err)
 				}
+				a.markDirty()
 			case "close", "identity":
 				return
 			}

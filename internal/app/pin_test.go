@@ -372,7 +372,7 @@ func TestOpenParkedDoesNotStealFocusAfterSwitchingFileAcrossPanes(t *testing.T) 
 			<-gate
 			return terminalInfo{ID: "t-parked", WorkspaceID: w.ID, Agent: "codex", Name: "休眠项", Running: true, Pinned: true}, nil
 		}
-		return nil, nil
+		return nil, context.Canceled
 	}
 	f.mu.Unlock()
 

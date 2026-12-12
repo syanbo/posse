@@ -198,6 +198,10 @@ func (h *styleHost) BindEval(id, gen uint32, x style.Attr) {
 	op := sa.OpOf(&x)
 	again := false
 	reactive.Bind(func() restyled {
+		if top == &outside {
+			d := push(el.c)
+			defer pop(d)
+		}
 		e := el.c.e
 		t := &e.styles
 		m := t.take()
@@ -227,6 +231,10 @@ func (h *styleHost) BindWhen(id, gen uint32, x style.Attr) {
 	w := (*sa.When)(p)
 	again := false
 	reactive.Bind(func() restyled {
+		if top == &outside {
+			d := push(el.c)
+			defer pop(d)
+		}
 		v := uint32(0)
 		if sa.Read[bool](w.Src, w.Cond) {
 			v = el.c.e.styles.bundleID(w.Then)
@@ -245,6 +253,10 @@ func (h *styleHost) BindDynamic(id, gen uint32, x style.Attr) {
 	again := false
 	var ping [2]uint32
 	reactive.Bind(func() restyled {
+		if top == &outside {
+			d := push(el.c)
+			defer pop(d)
+		}
 		e := el.c.e
 		x := sa.Read[style.Attr](sa.Src(src), fn)
 		id := el.node()

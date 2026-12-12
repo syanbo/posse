@@ -101,6 +101,7 @@ func TestSkillTreeBrowseAndKeys(t *testing.T) {
 		t.Fatal("root disclosure changed the current document")
 	}
 	a.revealSkillPath(sk, file)
+	a.markDirty()
 	draw()
 	if _, ok := tt.Find("guide.md"); !ok || f.cursor != file {
 		t.Fatal("link did not reveal nested document")
@@ -109,6 +110,7 @@ func TestSkillTreeBrowseAndKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.skills.tree.rescan([]skills.Skill{sk})
+	a.markDirty()
 	draw()
 	updated := a.skills.tree.roots[root]
 	if !updated.open || !updated.Expanded(refs) {

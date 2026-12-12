@@ -941,10 +941,11 @@ func (r mdView) inlineEl(ins []mdInline) ui.Element {
 					if open != nil {
 						url = "" // 本地链接交给当前阅读器处理。
 					}
-					link := ui.Link("", url).Label(in.text).Style(mygostyle.Underline(true))
-					link.Children(func() { ui.Spans(spans) })
-					if open != nil {
-						link.OnClick(open)
+					for _, sp := range spans {
+						link := ui.Link(sp.Text, url).Label(in.text).Style(sp.Style, mygostyle.Underline(true))
+						if open != nil {
+							link.OnClick(open)
+						}
 					}
 				}
 			})

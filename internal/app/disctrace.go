@@ -321,6 +321,7 @@ func (a *app) quoteDiscMessage(d *discDetail, msg discMessage) {
 			b.autoTarget = mem.ID
 		}
 	}
+	a.markDirty()
 }
 
 // clearDiscQuote 取消引用：若当前接收者仍是引用时自动预选的成员且未手动改过，一并恢复。
@@ -331,6 +332,7 @@ func (a *app) clearDiscQuote() {
 		b.targets = nil
 	}
 	b.autoTarget = ""
+	a.markDirty()
 }
 
 // discShouldStackChoices 复刻飞书卡片 2.0 单选选项的自适应排布策略：

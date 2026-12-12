@@ -63,6 +63,16 @@ func (b *dialogBox) titleBar(text string, trailing func()) {
 	b.titleBarTooltip(text, "", trailing)
 }
 
+func (b *dialogBox) syncBounds() {
+	if b.panel == (ui.Element{}) {
+		return
+	}
+	if r := b.panel.Bounds(); r.W > 0 {
+		b.last = r
+		b.win = ui.Rect{W: 2*(r.X-b.ax) + r.W, H: 2*(r.Y-b.ay) + r.H}
+	}
+}
+
 func (b *dialogBox) bindDrag(e ui.Element, onDelta func(dx, dy float32)) {
 	e.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {
@@ -72,12 +82,7 @@ func (b *dialogBox) bindDrag(e ui.Element, onDelta func(dx, dy float32)) {
 		case ui.PointerPress:
 			b.dragging = true
 			b.dragX, b.dragY = ev.Window.X, ev.Window.Y
-			if b.panel != (ui.Element{}) {
-				if r := b.panel.Bounds(); r.W > 0 {
-					b.last = r
-					b.win = ui.Rect{W: 2*(r.X-b.ax) + r.W, H: 2*(r.Y-b.ay) + r.H}
-				}
-			}
+			b.syncBounds()
 		case ui.PointerMove:
 			if !b.dragging {
 				return
@@ -168,13 +173,15 @@ func (b *dialogBox) clampPos() {
 func (b *dialogBox) apply(panel ui.Element) {
 	b.panel = panel
 	// Bounds 是上一帧排好的，那一帧用的偏移是 ax、ay；面板在窗口里居中，反推出窗口尺寸
-	if r := panel.Bounds(); r.W > 0 {
-		b.last = r
-		b.win = ui.Rect{W: 2*(r.X-b.ax) + r.W, H: 2*(r.Y-b.ay) + r.H}
-	}
+	b.syncBounds()
+	panel.DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+		b.syncBounds()
+	})
 	rev := b.ensureRev()
 	b.ax, b.ay = b.dx, b.dy
 	panel.Style(
+		s.MaxWidth(s.Percent(100)),
+		s.MaxHeight(s.Percent(100)),
 		s.X(func() float32 { rev.Get(); return b.dx }),
 		s.Y(func() float32 { rev.Get(); return b.dy }),
 		s.Dynamic(func() s.Attr {

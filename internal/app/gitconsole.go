@@ -738,8 +738,18 @@ func gitRunRow(r gitx.Run) {
 	t := c.Theme()
 	p := colors(t)
 	cmd := "git " + quoteArgs(r.Args)
-	// 可选的是整列：文字自己可选时右键弹的是它的编辑菜单，盖掉下面的"复制命令"
+	// 可选的是整列：用 Posse 自绘右键菜单并屏蔽 Selectable 默认编辑菜单。
 	col := ui.Column().Key(r.ID).Style(style.Gap(4), style.NoShrink(true)).Selectable()
+	contextMenu(col, func(pm *popMenu) {
+		if pm.Item(L().GitConsoleCopyCommand()).Chosen() {
+			c.WriteClipboard(cmd)
+		}
+		if out := strings.TrimSpace(r.Out + "\n" + r.Err); out != "" {
+			if pm.Item(L().GitConsoleCopyOutput()).Chosen() {
+				c.WriteClipboard(out)
+			}
+		}
+	})
 	col.Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			line := ui.Text(cmd).Style(style.FontSize(fsSmall), style.Font(monoFont), style.Shrink(1))
@@ -767,14 +777,6 @@ func gitRunRow(r gitx.Run) {
 				ui.Box().Style(style.Width(2), style.NoShrink(true), style.Radius(full(2)), style.Background(bar))
 				ui.Text(out).Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.4), style.TextColor(tone), style.Grow(1), style.Shrink(1))
 			})
-		}
-	})
-	contextMenu(col, func(m *popMenu) {
-		if m.Item(L().GitConsoleCopyCommand()).Icon(iconCopy).Chosen() {
-			c.WriteClipboard(cmd)
-		}
-		if out := strings.TrimSpace(r.Out + "\n" + r.Err); out != "" && m.Item(L().GitConsoleCopyOutput()).Chosen() {
-			c.WriteClipboard(out)
 		}
 	})
 }

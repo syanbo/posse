@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -464,8 +465,9 @@ type linkCard struct {
 	placed  bool
 	preview *ui.Bitmap // 图片的预览
 	// 图片预览的高度上限（按卡片弹出那一边剩下的空间算）、这一帧画出的高度，
-	// 和卡片里预览以外部分的高（上一帧量出来的）
+	// 和卡片里预览以外部分的高（上一帧量出来的），以及上次量到的终端区域尺寸
 	previewMaxH, previewH, chromeH float32
+	areaW, areaH                   float32
 	term                           string // 点的是哪个终端里的链接：分栏时卡片只画在那一栏
 }
 
@@ -559,6 +561,12 @@ func (a *app) linkCardView(area ui.Element, termID string) {
 		card.placed = true
 	}
 	b := area.Bounds()
+	if b.W <= 0 && card.areaW > 0 {
+		b.W = card.areaW
+	}
+	if b.H <= 0 && card.areaH > 0 {
+		b.H = card.areaH
+	}
 	x := card.x + 4
 	if b.W > 0 {
 		x = max(8, min(x, b.W-width-8))
@@ -590,6 +598,31 @@ func (a *app) linkCardView(area ui.Element, termID string) {
 	} else {
 		el.Children(func() { a.pathCardItems(card, width) })
 	}
+	// 首帧布局完成后回读终端区和卡片真实高度，触发下一帧按实测尺寸贴边与压图。
+	el.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+		ab := area.Bounds()
+		changed := false
+		if ab.W > 0 && math.Abs(float64(ab.W-card.areaW)) > 1 {
+			card.areaW = ab.W
+			changed = true
+		}
+		if ab.H > 0 && math.Abs(float64(ab.H-card.areaH)) > 1 {
+			card.areaH = ab.H
+			changed = true
+		}
+		if r.H > 0 {
+			chrome := r.H - card.previewH
+			if chrome > 0 && math.Abs(float64(chrome-card.chromeH)) > 1 {
+				card.chromeH = chrome
+				changed = true
+			}
+		}
+		if changed && a.linkCard == card {
+			if c := a.sigs.postCtx.Load(); c != nil {
+				c.Post(a.markDirty)
+			}
+		}
+	})
 	el.OnPressOutside(func() {
 		if a.linkCard == card {
 			a.linkCard = nil
@@ -674,7 +707,7 @@ func (a *app) pathCardItems(card *linkCard, width float32) {
 		w, h := fitSize(float32(iw), float32(ih), width-12, maxH)
 		card.previewH = h + 2 + 4 + 2 // 上下外边距和列的间隔
 		ui.Row().Style(style.Justify(style.Center), style.Margin(2, 0, 4, 0)).Children(func() {
-			ui.Image(card.preview).Style(style.Width(w), style.Radius(rRow))
+			ui.Image(card.preview).Style(style.Width(w), style.Height(h), style.Radius(rRow))
 		})
 	}
 	hline().Style(style.Margin(4, 6))

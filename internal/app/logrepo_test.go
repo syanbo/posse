@@ -19,7 +19,9 @@ func TestLogFilterRepo(t *testing.T) {
 		tt := newTester(func() {
 			c := ui.Current()
 			c.SetTheme(posseTheme(c.Theme().Dark))
-			a.logFilterBar(v, d)
+			a.reactive(func() {
+				a.logFilterBar(v, d)
+			})
 		}, 1000, 80)
 		tt.SetDark(dark)
 		tt.SetScale(2)
@@ -35,11 +37,13 @@ func TestLogFilterRepo(t *testing.T) {
 			savePNG(t, tt, "log-repo-"+suffix+".png")
 		}
 		d.log.root = second.repo
+		a.markDirty()
 		tt.Frame()
 		if _, ok := tt.Find("app_lyg_1001"); !ok {
 			t.Fatal("repository label did not follow log root")
 		}
 		v.repos.list = []*gitState{second}
+		a.markDirty()
 		tt.Frame()
 		if _, ok := tt.Find("app_lyg_1001"); ok {
 			t.Fatal("single repository should not add a repository label")

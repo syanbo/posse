@@ -161,7 +161,9 @@ func (a *app) atKeys(k ui.TextKey, cands []atCandidate, at int, query string) bo
 		if k.Mods != 0 {
 			return false
 		}
-		k.SetText(a.pickAt(k.Text(), at, query, cands[min(b.at.hot, len(cands)-1)]))
+		out := a.pickAt(k.Text(), at, query, cands[min(b.at.hot, len(cands)-1)])
+		b.text = out
+		k.SetText(out)
 	case ui.KeyEscape:
 		b.at.skip = at + 1
 	default:

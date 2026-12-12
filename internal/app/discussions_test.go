@@ -140,6 +140,7 @@ func TestDiscussionTitleBar(t *testing.T) {
 	title := "[Feishu] 登录流程排查 · https://example.com/record/" + strings.Repeat("0123456789abcdef", 8)
 	a.disc.list[0].Title, a.disc.d.info.Title = title, title
 	a.disc.list[0].Lark = true
+	a.markDirty()
 	tt.Frame()
 	checkBar := func(width int) {
 		t.Helper()
@@ -205,14 +206,16 @@ func TestDiscussionPanelRemountLayout(t *testing.T) {
 			previewDiscussion(a)
 			d := a.disc.d
 			d.msgs = d.msgs[:1]
-			mounted := false
+			mounted := ui.NewSignal(false)
 			tt := newTester(func() {
-				if mounted {
-					a.groupChatPage(d.key)
-				}
+				ui.Show(mounted, func() {
+					a.reactive(func() {
+						a.groupChatPage(d.key)
+					})
+				})
 			}, width, 700)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-			mounted = true
+			mounted.Set(true)
 			tt.Frame()
 			tt.Advance(40 * time.Millisecond)
 			if !tt.HasText("搜索这个讨论") {
@@ -238,15 +241,15 @@ func TestDiscussionHeaderAfterDetailLoads(t *testing.T) {
 	a := previewApp(t)
 	previewDiscussion(a)
 	d := a.disc.d
-	loaded := false
+	loaded := ui.NewSignal(false)
 	tt := newTester(func() {
 		a.band(func() {
-			if loaded {
+			ui.Show(loaded, func() {
 				a.discHeaderInfo(d)
-			}
+			})
 		})
 	}, 320, 100)
-	loaded = true
+	loaded.Set(true)
 	tt.Frame()
 	tt.Advance(40 * time.Millisecond)
 	title, okTitle := tt.Find(d.info.Title)
@@ -405,6 +408,7 @@ func TestDiscussionComposerSendsToMember(t *testing.T) {
 		t.Fatalf("post params %+v", p)
 	}
 	for range 5 {
+		a.runPending()
 		tt.Frame()
 	}
 	if a.disc.text != "" || a.disc.clientID != "" {
@@ -448,6 +452,7 @@ func TestDiscussionComposerEnterSendsAndShiftEnterNewlines(t *testing.T) {
 		t.Fatalf("enter send body = %q, want %q", p["body"], "第一行\n第二行")
 	}
 	for range 5 {
+		a.runPending()
 		tt.Frame()
 	}
 	if a.disc.text != "" {
@@ -605,10 +610,17 @@ func TestDiscussionSearchJumpsToOlder(t *testing.T) {
 			tt.Resize(float32(width), 760)
 			click(t, tt, "显示详情")
 			tt.Advance(250 * time.Millisecond)
+			pumpUntil := func(what string, cond func() bool) {
+				t.Helper()
+				until(t, tt, what, func() bool {
+					a.runPending()
+					return cond()
+				})
+			}
 			click(t, tt, "搜索这个讨论")
 			tt.Type("没有这个词")
 			click(t, tt, "搜索")
-			until(t, tt, "empty results", func() bool { return tt.HasText("没有结果") })
+			pumpUntil("empty results", func() bool { return tt.HasText("没有结果") })
 			click(t, tt, "清空")
 			if _, ok := tt.Find("成员"); !ok || tt.HasText("没有结果") {
 				t.Fatal("clearing search did not restore the details panel")
@@ -616,14 +628,14 @@ func TestDiscussionSearchJumpsToOlder(t *testing.T) {
 			click(t, tt, "搜索这个讨论")
 			tt.Type("旧消息")
 			tt.Key(0, ui.KeyEnter)
-			until(t, tt, "search result", func() bool { return tt.HasText(hit.Body) })
+			pumpUntil("search result", func() bool { return tt.HasText(hit.Body) })
 			click(t, tt, hit.Body)
 			p := waitCall(t, tt, f, "discussion.show")
 			if p["around"] != float64(20) {
 				t.Fatalf("jump request %+v", p)
 			}
 			tt.Advance(250 * time.Millisecond)
-			until(t, tt, "jumped message", func() bool { return a.disc.revealed == hit.ID })
+			pumpUntil("jumped message", func() bool { return a.disc.revealed == hit.ID })
 			if a.disc.d.msg(hit.ID) == nil || a.disc.flash != hit.ID || !tt.HasText(hit.Body) {
 				t.Fatalf("jumped message missing, flash %q", a.disc.flash)
 			}
@@ -638,6 +650,7 @@ func TestDiscussionSearchJumpsToOlder(t *testing.T) {
 func TestDiscussionLoadOlderKeepsPlace(t *testing.T) {
 	a, tt, f := discTester(t, map[string]rpc.Handler{"discussion.show": msgPages(100)})
 	shiftSeqs(a)
+	a.markDirty()
 	tt.Frame()
 	first := a.disc.d.msgs[0].ID
 	if err := tt.Click("加载更早的消息"); err != nil {
@@ -649,6 +662,7 @@ func TestDiscussionLoadOlderKeepsPlace(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for a.disc.d.msgs[0].ID == first && time.Now().Before(deadline) {
+		a.runPending()
 		tt.Frame()
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -688,6 +702,7 @@ func TestDiscussionCleanAttachments(t *testing.T) {
 	})
 	a.disc.d.info.Status = "archived"
 	a.disc.list[0].Status = "archived"
+	a.markDirty()
 	// 测试里没有主线程的消息循环，换掉移废纸篓的函数：平时挪进临时目录，
 	// POSSE_TRASH_TEST=1 时用系统的 trash 命令真的移到废纸篓（只有这里建的临时文件）
 	bin := t.TempDir()
@@ -711,6 +726,7 @@ func TestDiscussionCleanAttachments(t *testing.T) {
 		waitCall(t, tt, f, "discussion.attachments")
 		deadline := time.Now().Add(3 * time.Second)
 		for !a.confirming && time.Now().Before(deadline) {
+			a.runPending()
 			tt.Frame()
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -735,6 +751,7 @@ func TestDiscussionCleanAttachments(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
+		a.runPending()
 		tt.Frame()
 		gone := 0
 		for _, p := range files {
@@ -768,6 +785,7 @@ func TestDiscussionJumpFar(t *testing.T) {
 		a.disc.d.msgs[i].Seq += 1200
 	}
 	a.disc.d.more = true
+	a.markDirty()
 	tt.Frame()
 	a.discJump(a.disc.d, "old5", 5)
 	if p := waitCall(t, tt, f, "discussion.show"); p["around"] != float64(5) {
@@ -775,6 +793,7 @@ func TestDiscussionJumpFar(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for a.disc.d.msg("old5") == nil && time.Now().Before(deadline) {
+		a.runPending()
 		tt.Frame()
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -806,12 +825,14 @@ func TestDiscussionWindowBounded(t *testing.T) {
 		a.disc.d.msgs[i].Seq += 2000
 	}
 	a.disc.d.more = true
+	a.markDirty()
 	tt.Frame()
 	for range 14 {
 		before := f.count()
 		a.loadOlder(a.disc.d.key)
 		deadline := time.Now().Add(3 * time.Second)
 		for (f.count() == before || a.disc.older) && time.Now().Before(deadline) {
+			a.runPending()
 			tt.Frame()
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -833,6 +854,7 @@ func TestDiscussionWindowBounded(t *testing.T) {
 	a.loadNewer(d.key)
 	deadline := time.Now().Add(3 * time.Second)
 	for d.msgs[len(d.msgs)-1].Seq == last && time.Now().Before(deadline) {
+		a.runPending()
 		tt.Frame()
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -849,6 +871,7 @@ func TestDiscussionLiveTerminal(t *testing.T) {
 		t.Fatal("no open-terminal button")
 	}
 	a.disc.d.live = map[string]string{"t9": "gone", "t5": "working"}
+	a.markDirty()
 	tt.Frame()
 	// t9（已完成，一行里的链接）和 t5（进行中，卡片上的按钮）各有一个；关掉 t9 后只剩 t5 那张的
 	if m := countText(tt, "打开终端"); m == 0 || m >= n {
@@ -894,13 +917,15 @@ func TestDiscussionMemberFormKeepsRequestOnFailure(t *testing.T) {
 			t.Fatalf("%v; texts %v", err, tt.Texts())
 		}
 		deadline := time.Now().Add(3 * time.Second)
-		for tt.Frame(); a.disc.form.busy && time.Now().Before(deadline); tt.Frame() {
+		for a.runPending(); a.disc.form.busy && time.Now().Before(deadline); a.runPending() {
+			tt.Frame()
 			time.Sleep(5 * time.Millisecond)
 		}
 		tt.Frame()
 	}
 	a.openMemberForm(a.disc.d, "")
 	a.disc.form.name = "Win Agent"
+	a.markDirty()
 	tt.Frame()
 	submit()
 	if !a.disc.form.open || a.disc.form.name != "Win Agent" || a.err == "" {
@@ -933,6 +958,7 @@ func TestDiscussionMemberFormLockedWhileSubmitting(t *testing.T) {
 	}})
 	a.openMemberForm(a.disc.d, "")
 	a.disc.form.name = "Win Agent"
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("添加"); err != nil {
 		t.Fatal(err)
@@ -954,9 +980,11 @@ func TestDiscussionMemberFormLockedWhileSubmitting(t *testing.T) {
 	a.disc.form.role = "changed after sending"
 	close(release)
 	deadline := time.Now().Add(3 * time.Second)
-	for tt.Frame(); a.disc.form.busy && time.Now().Before(deadline); tt.Frame() {
+	for a.runPending(); a.disc.form.busy && time.Now().Before(deadline); a.runPending() {
+		tt.Frame()
 		time.Sleep(5 * time.Millisecond)
 	}
+	tt.Frame()
 	if !a.disc.form.open || a.disc.form.role != "changed after sending" {
 		t.Fatalf("late success closed a form holding unsent changes: open=%v role=%q", a.disc.form.open, a.disc.form.role)
 	}
@@ -988,6 +1016,7 @@ func TestDiscussionAtSuggestions(t *testing.T) {
 		t.Fatalf("post params %+v", p)
 	}
 	for range 3 {
+		a.runPending()
 		tt.Frame()
 	}
 	// Esc 关掉这一次 @，接着打字也不再弹；新打一个 @ 又弹
@@ -1013,6 +1042,7 @@ func TestDiscussionAtSuggestions(t *testing.T) {
 func TestDiscussionAtOthersAgent(t *testing.T) {
 	a, tt, f := discTester(t)
 	previewCollab(a, true)
+	a.markDirty()
 	for range 2 {
 		tt.Frame()
 	}
@@ -1037,11 +1067,14 @@ func TestDiscussionAtOthersAgent(t *testing.T) {
 		t.Fatalf("post %+v", p)
 	}
 	for range 3 {
+		a.runPending()
 		tt.Frame()
 	}
 
 	// 收回之后：提示提醒拥有者，选中后 @ 拥有者，名字留在正文里
 	a.disc.d.members[1].Access = ""
+	a.markDirty()
+	tt.Frame()
 	tt.Type("@Codex")
 	tt.Frame()
 	if !tt.HasText("提醒 Mo 安排") {
@@ -1060,6 +1093,7 @@ func TestDiscussionAtOthersAgent(t *testing.T) {
 func TestDiscussionSwitchWithPanelOpen(t *testing.T) {
 	a, tt, _ := discTester(t)
 	a.disc.list[0].Lark, a.disc.list[1].Lark = true, true
+	a.markDirty()
 	tt.Frame()
 	a.disc.searchSeq, a.disc.searchQ = 4, "same query"
 	click(t, tt, "显示详情")
@@ -1095,12 +1129,14 @@ func TestDiscussionMemberFormKeepsUnlistedAgent(t *testing.T) {
 	a.disabled = append(a.disabled, mem.Agent)
 	a.openMemberForm(a.disc.d, mem.ID)
 	a.disc.form.role = "只看测试"
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("保存"); err != nil {
 		t.Fatalf("%v; texts %v", err, tt.Texts())
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for tt.Frame(); a.disc.form.busy && time.Now().Before(deadline); tt.Frame() {
+	for a.runPending(); a.disc.form.busy && time.Now().Before(deadline); a.runPending() {
+		tt.Frame()
 		time.Sleep(5 * time.Millisecond)
 	}
 	mu.Lock()
@@ -1190,6 +1226,7 @@ func TestDiscussionExecProgressAndTraceToggle(t *testing.T) {
 	a.disc.d.progress = map[string]discProgress{
 		"x2": {Tool: "Bash", ToolInput: "go test ./internal/app", Subagents: 1},
 	}
+	a.markDirty()
 	for range 3 {
 		tt.Frame()
 	}
@@ -1201,6 +1238,7 @@ func TestDiscussionExecProgressAndTraceToggle(t *testing.T) {
 	}
 	waitCall(t, tt, f, "discussion.execution.trace")
 	for range 4 {
+		a.runPending()
 		tt.Frame()
 	}
 	if !tt.HasText("internal/app/discussions.go") {
@@ -1299,7 +1337,7 @@ func TestDiscussionCardV2Fusion(t *testing.T) {
 			t.Fatalf("missing %q in texts: %v", want, tt.Texts())
 		}
 	}
-	if n := countText(tt, "中止前序并执行"); n != 2 { // 单个 ButtonBase 同时含 label 与子 Text，故 1 个按钮对应 2 条文本节点
+	if n := countText(tt, "中止前序并执行"); n != 1 {
 		t.Fatalf("expected only head queued card to render interrupt-prev button, got count=%d", n)
 	}
 
@@ -1315,6 +1353,7 @@ func TestDiscussionCardV2Fusion(t *testing.T) {
 		if n > 0 && !a.disc.permBusy["perm_1"] {
 			break
 		}
+		a.runPending()
 		tt.Frame()
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -1364,6 +1403,7 @@ func TestDiscussionCardV2Fusion(t *testing.T) {
 	}
 	waitCall(t, tt, f, "discussion.execution.trace")
 	for range 4 {
+		a.runPending()
 		tt.Frame()
 	}
 	if !a.disc.traceOpen["reply-x1"] || a.disc.traceOpen["x1"] {

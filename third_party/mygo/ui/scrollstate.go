@@ -55,24 +55,34 @@ func NewScrollState() *ScrollState {
 	return &ScrollState{place: reactive.NewSignal(scrollPlace{}), scrolling: reactive.NewSignal(false)}
 }
 
+// ensure initializes a zero-value ScrollState on first use. (Posse)
+func (s *ScrollState) ensure() {
+	if s.place == nil {
+		s.place = reactive.NewSignal(scrollPlace{})
+	}
+	if s.scrolling == nil {
+		s.scrolling = reactive.NewSignal(false)
+	}
+}
+
 // X and Y return how far the content is scrolled from its start, in
 // DIPs, as the last frame showed it: right to left (Direction), X is how
 // far it is scrolled right from its start at the right. A List's Y is as
 // far down as the heights of its rows known put its view.
-func (s *ScrollState) X() float32 { return s.place.Get().x }
+func (s *ScrollState) X() float32 { s.ensure(); return s.place.Get().x }
 
 // Y returns how far the content is scrolled down from its top.
-func (s *ScrollState) Y() float32 { return s.place.Get().y }
+func (s *ScrollState) Y() float32 { s.ensure(); return s.place.Get().y }
 
 // MaxX and MaxY return as far as X and Y go, as the content was laid
 // out: Y is MaxY at the end.
-func (s *ScrollState) MaxX() float32 { return s.place.Get().maxX }
+func (s *ScrollState) MaxX() float32 { s.ensure(); return s.place.Get().maxX }
 
 // MaxY returns as far as Y goes.
-func (s *ScrollState) MaxY() float32 { return s.place.Get().maxY }
+func (s *ScrollState) MaxY() float32 { s.ensure(); return s.place.Get().maxY }
 
 // Scrolling reports whether a ScrollTo with an Animation is on its way.
-func (s *ScrollState) Scrolling() bool { return s.scrolling.Get() }
+func (s *ScrollState) Scrolling() bool { s.ensure(); return s.scrolling.Get() }
 
 // ScrollTo scrolls the container to (x, y) from its start, as X and Y
 // read, once it is laid out: at once, or, given an Animation, smoothly,
@@ -84,6 +94,7 @@ func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
 	if math.IsNaN(float64(x)) || math.IsNaN(float64(y)) {
 		panic("ui: ScrollTo to NaN")
 	}
+	s.ensure()
 	s.want, s.wantAt, s.wantA, s.wantRow = true, [2]float32{x, y}, a, false
 	if id := s.el.node(); id != 0 {
 		s.el.c.e.mark(id, dirtyPaint)
@@ -100,6 +111,7 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 	if id == 0 || s == nil {
 		return el
 	}
+	s.ensure()
 	e := el.c.e
 	s.el = el
 	if !s.want {

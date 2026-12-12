@@ -22,8 +22,10 @@ func collabTester(t *testing.T, host bool) (*app, *fakeDaemon, func() *ui.Tester
 	previewCollab(a, host)
 	a.disc.quote = ""
 	return a, f, func() *ui.Tester {
+		a.markDirty()
 		tt.Frame()
 		tt.Advance(250 * time.Millisecond)
+		a.runPending()
 		tt.Frame()
 		return tt
 	}
@@ -72,6 +74,7 @@ func TestCollabReceiverMenu(t *testing.T) {
 		t.Fatalf("mention %q targets %v", a.disc.mention, a.disc.targets)
 	}
 	a.disc.text = "看一下"
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("发送"); err != nil {
 		t.Fatal(err)

@@ -284,6 +284,7 @@ func (a *app) clearSearch(v *filesView) {
 	}
 	v.search.query.Text = ""
 	a.startSearch(v, 0)
+	a.markDirty()
 }
 
 // searchRow 是检索结果列表的一行：文件名一行，或其中的一处命中。
@@ -1694,6 +1695,9 @@ func (a *app) update(fn func()) {
 	a.pendingMu.Lock()
 	a.pending = append(a.pending, fn)
 	a.pendingMu.Unlock()
+	if c := a.sigs.postCtx.Load(); c != nil {
+		c.Post(a.runPending)
+	}
 }
 
 func (a *app) runPending() {

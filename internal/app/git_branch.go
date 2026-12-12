@@ -177,6 +177,7 @@ func (a *app) startTargetBranch(m locales.Messages, target gitOperationTarget, w
 					a.branchAfterQueue(m, target, what, p, check)
 				})
 			})
+			a.markDirty()
 			return
 		}
 		a.executeBranch(m, target, what, p)

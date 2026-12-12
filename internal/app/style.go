@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -1091,6 +1092,11 @@ func searchField(value *string, placeholder string, trailing func(), onClear ...
 	return fieldBox(ptrSignal(value, nil), value, placeholder, 0, 0, true, trailing, onClear...)
 }
 
+var (
+	liveFieldsMu sync.Mutex
+	liveFields   = map[*string]*ui.TextInputElement{}
+)
+
 func fieldBox(sig *ui.Signal[string], value *string, placeholder string, width, minWidth float32, clearable bool, trailing func(), onClear ...func()) *ui.TextInputElement {
 	c := ui.Current()
 	p := colors(c.Theme())
@@ -1118,7 +1124,38 @@ func fieldBox(sig *ui.Signal[string], value *string, placeholder string, width, 
 	var in *ui.TextInputElement
 	box.Children(func() {
 		in = ui.TextInputBase(sig).Placeholder(placeholder)
+		if value != nil {
+			in.OnChange(func() { *value = sig.Peek() })
+		}
 		in.Element.Label(placeholder).Style(style.FontSize(fsBody), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+		if value != nil {
+			// 外层 reactive 重建时先建新输入框再销毁旧输入框；若旧输入框留有选区（如右键「全选」后刷脏），继承到新输入框。
+			liveFieldsMu.Lock()
+			prev := liveFields[value]
+			liveFields[value] = in
+			liveFieldsMu.Unlock()
+			if prev != nil {
+				start, end := prev.TextSelection()
+				n := len(*value)
+				if start > n {
+					start = n
+				}
+				if end > n {
+					end = n
+				}
+				if start != end || start > 0 {
+					in.SetTextSelection(start, end)
+				}
+			}
+			curIn := in
+			ui.OnCleanup(func() {
+				liveFieldsMu.Lock()
+				if liveFields[value] == curIn {
+					delete(liveFields, value)
+				}
+				liveFieldsMu.Unlock()
+			})
+		}
 		if clearable {
 			ui.Show(func() bool { return sig.Get() != "" }, func() {
 				iconButtonSized(iconClose, L().FieldClear(), compactBox(), smallIcon()).Style(style.NoShrink(true)).OnClick(func() {
@@ -1147,7 +1184,12 @@ func fieldBox(sig *ui.Signal[string], value *string, placeholder string, width, 
 
 // fieldArea 是多行的 fieldInput，height 是文字区的高度。
 func fieldArea(value *string, placeholder string, height float32) *ui.TextAreaElement {
-	return fieldAreaSig(ptrSignal(value, nil), placeholder, height)
+	sig := ptrSignal(value, nil)
+	in := fieldAreaSig(sig, placeholder, height)
+	if value != nil {
+		in.OnChange(func() { *value = sig.Peek() })
+	}
+	return in
 }
 
 // fieldAreaSig 是绑定信号的多行输入框，供 1.0 细粒度信号化界面直接使用。

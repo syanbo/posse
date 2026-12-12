@@ -175,6 +175,7 @@ func (a *app) openRollbackFor(g *gitState, pick []string, then func(restored, re
 	}
 	a.rollback = r
 	a.rollbackBox.reset()
+	a.markDirty()
 }
 
 // sync 按最新的状态列文件：已经列着的保留勾选，新出现的按提交时的勾选，没有改动了的去掉。
@@ -220,6 +221,7 @@ func (a *app) rollbackShow(e gitx.Entry, first bool) {
 	}
 	r.detail = &fileDoc{fileDocument: &fileDocument{path: diffKey(df.abs(), df.diffSpec), kind: docLoading, started: true}, diff: df}
 	a.loadDiff(r.v, r.detail)
+	a.markDirty()
 }
 
 // rollbackStep 是详情里的上一处 / 下一处：到头了换到树里的上一个 / 下一个文件。
@@ -300,6 +302,7 @@ func (a *app) rollbackDialog() {
 	box.min[0] = ui.Rect{W: 420, H: 300}
 	openSig := ptrSignal(&r.open, a.markDirty)
 	ui.Dialog(openSig, func(panel ui.Element) {
+		panel.Style(style.MaxWidth(func() float32 { return max(c.Size().Get().Width-2*dialogMargin, 560) }))
 		box.apply(panel)
 		defer box.grips()
 		a.rollbackMain(t, g)
@@ -428,6 +431,7 @@ func (a *app) rollbackDiffDialog() {
 		}
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
+		panel.Style(style.MaxWidth(func() float32 { return max(c.Size().Get().Width-2*dialogMargin, 560) }))
 		box.apply(panel)
 		defer box.grips()
 		a.bindShortcut("nextChange", func() { a.rollbackStep(L(), 1) })

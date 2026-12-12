@@ -374,6 +374,7 @@ func (a *app) personRow(d *discDetail, p discPerson) {
 		if pm.Item(m.CollabMentionPerson(p.Name)).Icon(iconAt).Chosen() {
 			a.disc.setMention(p.FP)
 			a.disc.answerQ = ""
+			a.markDirty()
 		}
 		if d.hostRole() && !p.Host {
 			pm.Separator()
@@ -382,6 +383,7 @@ func (a *app) personRow(d *discDetail, p discPerson) {
 				a.confirm(m.CollabRemovePersonTitle(p.Name), m.CollabRemovePersonBody(), m.CommonRemove(), func() {
 					q.discCall("discussion.person.remove", map[string]any{"discussion": d.key, "person": p.FP})
 				})
+				a.markDirty()
 			}
 		}
 	})
@@ -401,6 +403,7 @@ func (a *app) askShare(m interface {
 		}
 		q.refresh()
 	})
+	a.markDirty()
 }
 
 func (a *app) askLeave(m interface {
@@ -417,6 +420,7 @@ func (a *app) askLeave(m interface {
 			q.refresh()
 		}
 	})
+	a.markDirty()
 }
 
 // createInvite 生成一份邀请并打开邀请框（复制后由用户自己发出去）。
@@ -463,7 +467,7 @@ func (a *app) inviteDialog() {
 				if v.guest {
 					ui.Text(m.CollabInviteGuestNote()).Style(style.FontSize(fsSmall), style.LineHeight(1.5))
 				}
-				ui.Text(v.text).Key("invite-text").Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.4), style.Padding(8, 10), style.Radius(rControl), style.Background(colors(t).fill), style.MaxLines(6)).Selectable()
+				ui.Text(v.text).Key("invite-text").Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.4), style.Padding(8, 12), style.Radius(rControl), style.Background(colors(t).fill), style.MaxLines(6)).Selectable()
 
 				ui.Column().Style(style.Gap(4)).Children(func() {
 					ui.Text(m.CollabFingerprint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))

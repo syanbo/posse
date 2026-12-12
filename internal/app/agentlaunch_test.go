@@ -269,7 +269,7 @@ func TestAgentLaunchMenuDirectAndPanel(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyRight)
-	tt.Frame()
+	settleMenu(tt)
 	if !tt.HasText("启动终端") {
 		t.Fatalf("right panel did not open on KeyRight, texts=%v", tt.Texts())
 	}
@@ -592,6 +592,7 @@ func TestAgentLaunchNewWorkspaceAndDispatch(t *testing.T) {
 	a.openNewWorkspace()
 	a.newName = "feat-model"
 	a.newLaunch["claude"] = agentLaunchPref{Model: "claude-opus-5-5", ModelLabel: "Opus 5.5", Effort: "high", Fast: boolPtr(true)}
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("创建工作区"); err != nil {
 		t.Fatal(err)
@@ -772,6 +773,7 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 
 		// P1-3: 仅靠键盘 Tab + Space/Enter 可聚焦并操作模型行、快速开关与思考深度芯片
 		a.launchPanel.query = "opus"
+		a.markDirty()
 		tt.Frame()
 		if err := tt.Click("搜索 Claude 模型或输入 ID…"); err != nil {
 			t.Fatal(err)
@@ -948,12 +950,14 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		tt.Frame()
 		// 精确别名搜索不应出现「使用自定义模型」
 		a.launchPanel.query = "current-opus"
+		a.markDirty()
 		tt.Frame()
 		if tt.HasText("使用自定义模型「current-opus」") {
 			t.Fatalf("exact alias search showed duplicate custom model row: texts=%v", tt.Texts())
 		}
 		// 搜 sonnet -> Tab 到模型行 -> Enter 应选中 claude-sonnet-5-5 且绝不触发 onLaunch
 		a.launchPanel.query = "sonnet"
+		a.markDirty()
 		tt.Frame()
 		if err := tt.Click("搜索 Claude 模型或输入 ID…"); err != nil {
 			t.Fatal(err)
@@ -1028,7 +1032,7 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		}
 		tt.MoveTo(ui.Point{X: r.X + 20, Y: r.Y + r.H/2})
 		tt.Frame()
-		time.Sleep(menuPanelOpenDelay + 30*time.Millisecond)
+		pass(tt, menuPanelOpenDelay+30*time.Millisecond)
 		tt.Frame()
 		if !tt.HasText("启动终端") {
 			t.Fatal("hover did not open Claude right panel")
@@ -1040,7 +1044,7 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 			t.Fatal("Esc did not close right panel while hovering")
 		}
 		// 指针未离开该行，等待超过 160ms 也不应自己重开
-		time.Sleep(menuPanelOpenDelay + 50*time.Millisecond)
+		pass(tt, menuPanelOpenDelay+50*time.Millisecond)
 		tt.Frame()
 		if tt.HasText("启动终端") {
 			t.Fatal("right panel auto-reopened after Esc while pointer stayed still")
@@ -1435,7 +1439,7 @@ func TestMenuPanelHoverSwitchFromOpenPanel(t *testing.T) {
 	}
 	tt.MoveTo(ui.Point{X: rAgy.X + 20, Y: rAgy.Y + rAgy.H/2})
 	tt.Frame()
-	time.Sleep(menuPanelOpenDelay + 20*time.Millisecond)
+	pass(tt, menuPanelOpenDelay+20*time.Millisecond)
 	tt.Frame()
 	rNeon, ok := tt.Find("Gemini 4 Neon")
 	if !ok {
@@ -1451,7 +1455,7 @@ func TestMenuPanelHoverSwitchFromOpenPanel(t *testing.T) {
 	}
 	tt.MoveTo(ui.Point{X: rClaude.X + 20, Y: rClaude.Y + rClaude.H/2})
 	tt.Frame()
-	time.Sleep(menuPanelSwitchDelay + 25*time.Millisecond)
+	pass(tt, menuPanelSwitchDelay+25*time.Millisecond)
 	tt.Frame()
 	if !tt.HasText("Opus 5.5") {
 		t.Fatalf("panel failed to switch from Antigravity to Claude promptly: %v", tt.Texts())

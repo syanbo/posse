@@ -108,7 +108,7 @@ func TestTargetGitDivergencePredictionStates(t *testing.T) {
 	states := []string{gitx.DivergenceAttributes, gitx.DivergenceConfig, gitx.DivergenceSubmodule, gitx.DivergenceShallow, gitx.DivergenceMultipleBases, gitx.DivergenceUnrelated, gitx.DivergenceLimit, gitx.DivergenceGit, "clear", "not-needed"}
 	for _, reason := range states {
 		t.Run(reason, func(t *testing.T) {
-			_, f, v, _, tt := targetDivergenceFixture(t)
+			a, f, v, _, tt := targetDivergenceFixture(t)
 			f.mu.Lock()
 			normal := f.desktopCall
 			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
@@ -128,6 +128,10 @@ func TestTargetGitDivergencePredictionStates(t *testing.T) {
 				return d, nil
 			}
 			f.mu.Unlock()
+			// openFilesPanel 在 1.0 下可能已同步发起一轮旧 handler 的基准查询，换完 mock 后重跑一轮。
+			v.git.cancelTargetBase()
+			v.git.baseTrack = nil
+			a.markDirty()
 			s := waitTargetBase(t, v, tt)
 			m := locales.In("zh-Hans")
 			switch reason {
@@ -295,12 +299,15 @@ func TestTargetGitDivergenceLateAndResume(t *testing.T) {
 			switch action {
 			case "hide":
 				a.selected = settingsBoardID
+				a.markDirty()
 				tt.Frame()
 			case "reconnect":
 				a.host.detach()
+				a.markDirty()
 				tt.Frame()
 			case "base-ref":
 				a.workspaces[0].BaseRef = "next-base"
+				a.markDirty()
 				tt.Frame()
 			case "identity":
 				id := v.git.identity
@@ -316,8 +323,11 @@ func TestTargetGitDivergenceLateAndResume(t *testing.T) {
 				}
 				if action == "hide" {
 					a.selected = v.wsID
+					a.markDirty()
 				} else if err := a.host.connect(context.Background(), old.client); err != nil {
 					t.Fatal(err)
+				} else {
+					a.markDirty()
 				}
 			}
 			if action != "identity" {

@@ -126,13 +126,16 @@ func (a *app) startFetch(m locales.Messages, w *workspace, v *filesView) {
 			return
 		}
 		a.confirm(m.FetchNewTitle(), m.FetchNewBody(), m.FetchNewAction(), func() {
-			if !target.writable() || !s.pending() || !s.unknown || s.checking || s.canceling {
-				return
-			}
-			s.acknowledged = true
-			a.releaseAutoFetch(s)
-			a.startFetch(m, w, v)
+			a.update(func() {
+				if !target.writable() || !s.pending() || !s.unknown || s.checking || s.canceling {
+					return
+				}
+				s.acknowledged = true
+				a.releaseAutoFetch(s)
+				a.startFetch(m, w, v)
+			})
 		})
+		a.markDirty()
 		return
 	}
 	a.startTargetFetch(m, target, false)

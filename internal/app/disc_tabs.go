@@ -443,7 +443,7 @@ func discFixedTabRow(label string, active bool) ui.Element {
 
 // discTopBar 渲染讨论/机器人详情页顶栏，与工作区 columnStrip 保持一致的高度、垂直居中与左右边距，
 // 确保在工作区与机器人会话之间切换时顶栏标签与右侧面板按钮零跳动。
-func (a *app) discTopBar(d *discDetail, discWS *workspace, roomKey string, rightReserve float32) {
+func (a *app) discTopBar(d *discDetail, discWS *workspace, roomKey string, rightReserve func() float32) {
 	c := ui.Current()
 	p, m := colors(c.Theme()), L()
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
@@ -472,7 +472,7 @@ func (a *app) discTopBar(d *discDetail, discWS *workspace, roomKey string, right
 // discTabBar 渲染机器人/讨论会话页顶栏内容：
 // 机器人会话有存活后台 worker 时自动把对应的 Agent 终端挂为顶栏 Tab，便于与主「对话」Tab 一键互切；
 // 无存活 worker 且无打开文件时保持克制，不占多余终端标签位。
-func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightReserve float32) {
+func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightReserve func() float32) {
 	m := L()
 	st := a.discTabsFor(d.key)
 	if !useTabs {
@@ -722,7 +722,7 @@ func (a *app) discSubTabBody(d *discDetail, sub discSubTab) {
 
 // discRightSidebar 是机器人/讨论会话复用的右侧停靠栏，
 // 结构、顶栏高度、内边距、背景与图标页签顺序（会话 / 历史 / 文件 / 技能）与工作区 filesPanel 严格对齐。
-func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity float32, compact bool) {
+func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func() float32, compact bool) {
 	c := ui.Current()
 	p, m := colors(c.Theme()), L()
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
@@ -743,10 +743,7 @@ func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity float
 	ui.Column().Style(s.Width(width), s.Grow(1), s.MinHeight(0), s.Background(bg)).Children(func() {
 		head := ui.Row().Key("disc-right-tabs").Style(s.Height(titleHeight()), s.NoShrink(true), s.Padding(0, 16, 0, 12), s.Gap(4), s.Align(s.Center), s.BorderColor(p.line), s.BorderWidth(0, 0, hairline, 0)).DragWindow()
 		head.Children(func() {
-			tabs := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Align(s.Center))
-			if opacity < 1 {
-				tabs.Style(ui.LiveOpacity(opacity))
-			}
+			tabs := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Align(s.Center), ui.LiveOpacity(opacity))
 			tabs.Children(func() {
 				tab := a.disc.rightTab
 				panelTab(iconDiscussion, m.DiscPanelInfoTab(), tab == discRightInfo).OnClick(func() {
@@ -791,10 +788,7 @@ func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity float
 			ui.Box().Style(s.Width(buttonBox()), s.NoShrink(true))
 		})
 
-		body := ui.Column().Style(s.Grow(1), s.MinHeight(0))
-		if opacity < 1 {
-			body.Style(ui.LiveOpacity(opacity))
-		}
+		body := ui.Column().Style(s.Grow(1), s.MinHeight(0), ui.LiveOpacity(opacity))
 		body.Children(func() {
 			switch a.disc.rightTab {
 			case discRightFiles:

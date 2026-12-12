@@ -61,6 +61,7 @@ func TestSettingsWindowMobileNavigationAndLifecycle(t *testing.T) {
 
 	// 4. 设置全局搜索可搜到 Tailscale 并跳回手机页
 	a.settings.search = "Tailscale"
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("内置 Tailscale") {
 		t.Fatalf("expected Tailscale search match, got %v", tt.Texts())
@@ -97,9 +98,11 @@ func TestMobileStatusChipAndPopover(t *testing.T) {
 	a.daemon.DeskViewer = ""
 
 	tt := newTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			ui.Spacer()
-			a.statusBar(nil)
+		a.reactive(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.Spacer()
+				a.statusBar(nil)
+			})
 		})
 	}, 900, 360)
 
@@ -111,6 +114,7 @@ func TestMobileStatusChipAndPopover(t *testing.T) {
 
 	// 2. 单台手机在线：显示设备名，点开浮窗再点「配对与管理…」打开设置-手机页
 	a.daemon.MobileOnline = []string{"iPhone 16 Pro"}
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("iPhone 16 Pro") {
 		t.Fatalf("expected single online phone name in status bar, got %v", tt.Texts())
@@ -132,6 +136,7 @@ func TestMobileStatusChipAndPopover(t *testing.T) {
 
 	// 3. 多台手机在线：底栏显示台数，浮窗列出全部设备
 	a.daemon.MobileOnline = []string{"iPhone 16 Pro", "iPad Pro"}
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("2 台手机") {
 		t.Fatalf("expected multi-phone count label, got %v", tt.Texts())
@@ -147,6 +152,7 @@ func TestMobileStatusChipAndPopover(t *testing.T) {
 
 	// 4. 正在看桌面：底栏升级高亮文案，浮窗点「停止」触发 desk.stop
 	a.daemon.DeskViewer = "iPhone 16 Pro"
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("iPhone 16 Pro 正在看桌面") {
 		t.Fatalf("expected desk viewing chip label, got %v", tt.Texts())

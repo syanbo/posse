@@ -265,20 +265,25 @@ func (a *app) keysFor(id string) []keyCombo {
 	return nil
 }
 
-// bindShortcut 为窗口级快捷键 id 绑定 1.0 回调（录新快捷键时自动忽略）。
+// bindShortcut 为窗口级快捷键 id 绑定 1.0 回调（录新快捷键时自动忽略，改键后自动重绑）。
 func (a *app) bindShortcut(id string, fn func()) {
-	for _, kc := range a.keysFor(id) {
-		if kc.thenKey != 0 {
-			continue
-		}
-		ui.Shortcut(kc.mods, kc.key, func() {
-			if a.keyRec != nil {
-				return
+	ui.DynamicOn(func() int {
+		a.sigs.track()
+		return a.keysVer
+	}, func(int) {
+		for _, kc := range a.keysFor(id) {
+			if kc.thenKey != 0 {
+				continue
 			}
-			fn()
-			a.markDirty()
-		})
-	}
+			ui.Shortcut(kc.mods, kc.key, func() {
+				if a.keyRec != nil {
+					return
+				}
+				fn()
+				a.markDirty()
+			})
+		}
+	})
 }
 
 // bindShortcutIn 为元素级快捷键 id 绑定 1.0 回调（焦点在 e 内时触发，录新快捷键时忽略）。
@@ -378,6 +383,7 @@ func (a *app) setKeys(id string, ks []keyCombo) {
 	}
 	a.keysVer++
 	a.saveState()
+	a.markDirty()
 	if menuBarKeys[id] || ka.scope == scopeDevice {
 		a.refreshMenu()
 	}

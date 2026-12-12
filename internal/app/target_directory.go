@@ -447,7 +447,7 @@ func (a *app) targetDirectoryDialog() {
 					a.markDirty()
 				})
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-					inp := fieldInput(&d.input, m.TargetDirectoryPathPlaceholder())
+					inp := syncFieldBox(&d.input, m.TargetDirectoryPathPlaceholder(), 0, false, nil)
 					inp.Element.Key("target-dir-path").Label(m.TargetDirectoryPath()).Disabled(d.creating)
 					if !d.newOpen {
 						inp.AutoFocus()
@@ -502,7 +502,7 @@ func (a *app) targetDirectoryDialog() {
 			ui.Row().Key("target-dir-footer").Style(s.Height(targetDirectoryFooterHeight()), s.Gap(8), s.Align(s.Center)).Children(func() {
 				if d.newOpen {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-						ni := fieldInput(&d.newName, m.TargetDirectoryNewFolderPlaceholder())
+						ni := syncFieldBox(&d.newName, m.TargetDirectoryNewFolderPlaceholder(), 0, false, nil)
 						ni.Element.Key("target-dir-new").Label(m.TargetDirectoryNewFolder()).AutoFocus()
 						ni.OnChange(func() {
 							d.newErr = ""

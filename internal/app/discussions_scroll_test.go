@@ -145,6 +145,7 @@ func TestDiscussionScrollReturnsToBottom(t *testing.T) {
 	waitFor := func(what string, cond func() bool) {
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
+			a.runPending()
 			tt.Frame()
 			if cond() {
 				return
@@ -201,6 +202,7 @@ func TestDiscussionScrollLoadOlderKeepsAnchor(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && (a.disc.older || a.disc.d.msgs[0].Seq == 141) {
+		a.runPending()
 		tt.Frame()
 		time.Sleep(10 * time.Millisecond)
 	}

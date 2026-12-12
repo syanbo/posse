@@ -264,6 +264,7 @@ func TestTargetGitPushLateAndResume(t *testing.T) {
 			switch tc.action {
 			case "reconnect":
 				a.host.detach()
+				a.markDirty()
 				tt.Frame()
 				if !ps.loaded || !tt.HasText("Target commit 0") {
 					t.Fatal("disconnect cleared loaded plan")
@@ -271,6 +272,7 @@ func TestTargetGitPushLateAndResume(t *testing.T) {
 				if err := a.host.connect(context.Background(), old.client); err != nil {
 					t.Fatal(err)
 				}
+				a.markDirty()
 			case "replace":
 				a.openTargetPush(&a.workspaces[0], "feature-target")
 				if tc.method == "git.commitFiles" {
@@ -279,6 +281,7 @@ func TestTargetGitPushLateAndResume(t *testing.T) {
 				}
 			case "close":
 				a.closePush(ps)
+				a.markDirty()
 				tt.Frame()
 			case "identity":
 				id := v.git.identity

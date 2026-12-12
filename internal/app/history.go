@@ -293,7 +293,10 @@ func (h *historyView) want() (query string, agent int, req int) {
 // --- 数据
 
 func (h *historyView) showIndexing(onDue func()) bool {
-	c := ui.Current()
+	var c *ui.Context
+	if ui.InWindow() {
+		c = ui.Current()
+	}
 	if !h.status.Indexing || h.failed != "" {
 		return false
 	}

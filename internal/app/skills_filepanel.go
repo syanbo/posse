@@ -80,8 +80,8 @@ func (a *app) skillFileLayout(sk skills.Skill, content func()) {
 			s.MinWidth(0),
 			s.Overflow(s.Clip),
 			s.MarginRight(func() float32 {
-				w, _, _, slotW, _, _, compact, visible, _ := metrics()
-				if visible && !compact && w > 0 {
+				_, _, _, slotW, _, _, compact, visible, _ := metrics()
+				if visible && !compact {
 					return slotW
 				}
 				return 0
@@ -93,8 +93,8 @@ func (a *app) skillFileLayout(sk skills.Skill, content func()) {
 		main.Children(func() { content() })
 
 		ui.Show(func() bool {
-			w, _, _, _, _, _, _, visible, _ := metrics()
-			return visible && w > 0
+			_, _, _, _, _, _, _, visible, _ := metrics()
+			return visible
 		}, func() {
 			outer := ui.Box().Key("skill-files-pane").Style(
 				s.Position(s.Absolute),

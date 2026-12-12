@@ -90,6 +90,7 @@ func (a *app) openQuick(w *workspace, tab int) {
 	a.closeQuick()
 	a.quick = quickOpen{open: true, ws: w.ID, tab: tab}
 	a.refreshList(v, false, nil)
+	a.markDirty()
 }
 
 // nextQuickGen 给弹框里的一次文本、符号检索编号。整个窗口共用一个、只增不减：关掉重开弹框时状态清空，
@@ -392,7 +393,8 @@ func (a *app) quickDialog() {
 			a.markDirty()
 		}
 	})
-	ui.Dialog(openSig, func(_ ui.Element) {
+	ui.Dialog(openSig, func(panel ui.Element) {
+		panel.Style(style.MaxWidth(style.Percent(100)))
 		ui.Column().Style(style.Width(600), style.Gap(8)).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				segmentedBadges(&q.tab, m.QuickTitle(), nil, m.QuickTabAll(), m.QuickTabFiles(), m.QuickTabSymbols(), m.QuickTabActions(), m.QuickTabText()).OnChange(func() {
@@ -424,9 +426,10 @@ func (a *app) quickDialog() {
 			case quickSymbols:
 				placeholder = m.QuickPlaceholderSymbols()
 			}
-			in := clearableField(&q.query, placeholder, func() {
+			in := syncFieldBox(&q.query, placeholder, 0, true, nil, func() {
 				a.markDirty()
 			})
+			in.Focus()
 			in.AutoFocus()
 			in.OnChange(func() {
 				a.markDirty()

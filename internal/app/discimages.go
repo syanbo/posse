@@ -300,6 +300,7 @@ const discViewerMaxPixels = 16 << 20
 // openDiscImage 打开大图，在后台按原图解码（超过上限才缩小）；解不开的用系统默认程序打开。
 func (a *app) openDiscImage(abs string) {
 	a.discView = discViewer{open: true, path: abs}
+	a.markDirty()
 	go func() {
 		pi, err := decodeDiscFull(abs)
 		a.update(func() {

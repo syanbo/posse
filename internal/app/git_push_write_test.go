@@ -147,6 +147,8 @@ func TestTargetGitPushWriteExpiredConfirmation(t *testing.T) {
 			switch change {
 			case "control":
 				takeRequestTestControl(t, a)
+				a.markDirty()
+				tt.Frame()
 			case "host":
 				a.host.detach()
 			case "repository":
@@ -349,6 +351,8 @@ func TestTargetGitPushWriteDisconnectAndCancel(t *testing.T) {
 			a.queryPush(appL(), s)
 			until(t, tt, "running queried", func() bool { return !s.checking })
 			takeRequestTestControl(t, a)
+			a.markDirty()
+			tt.Frame()
 			current := *a.request().client.Desktop
 			if current == s.ref.Desktop {
 				t.Fatal("control identity not replaced")

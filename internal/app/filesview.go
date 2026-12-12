@@ -290,7 +290,7 @@ func (a *app) searchView(w *workspace, v *filesView) {
 	filtered := s.query.Include != "" || s.query.Exclude != ""
 	ui.Column().Style(style.Padding(0, 12, 8, 12), style.Gap(6), style.NoShrink(true)).Children(func() {
 		// 大小写、正则、筛选常驻在框里的右端（照 WebStorm），输入前就能设，也不多占一行
-		in := searchField(&s.query.Text, L().FilesSearchPlaceholder(), func() {
+		in := syncFieldBox(&s.query.Text, L().FilesSearchPlaceholder(), 0, true, func() {
 			toggleChipPad("Aa", L().FilesMatchCase(), s.query.MatchCase, 5).OnClick(func() {
 				s.query.MatchCase = !s.query.MatchCase
 				a.startSearch(v, 0)
@@ -320,6 +320,8 @@ func (a *app) searchView(w *workspace, v *filesView) {
 			}
 		})
 		in.OnChange(func() {
+			// 重建检索框后保持焦点，避免连续打字丢字符
+			s.focus = true
 			// 清空了马上回到文件树，不等防抖
 			delay := 200 * time.Millisecond
 			if !s.active() {
@@ -343,13 +345,13 @@ func (a *app) searchView(w *workspace, v *filesView) {
 			})
 		}
 		if s.showFilter {
-			inc := fieldInput(&s.query.Include, L().FilesIncludePlaceholder())
+			inc := syncFieldBox(&s.query.Include, L().FilesIncludePlaceholder(), 0, false, nil)
 			inc.Element.Key("search-include")
 			inc.OnChange(func() {
 				a.startSearch(v, 300*time.Millisecond)
 				a.markDirty()
 			})
-			exc := fieldInput(&s.query.Exclude, L().FilesExcludePlaceholder())
+			exc := syncFieldBox(&s.query.Exclude, L().FilesExcludePlaceholder(), 0, false, nil)
 			exc.Element.Key("search-exclude")
 			exc.OnChange(func() {
 				a.startSearch(v, 300*time.Millisecond)
@@ -480,12 +482,54 @@ func toggleChipPad(label, tip string, on bool, pad float32) ui.Element {
 	return b
 }
 
+// docEditorBindings 在编辑器自定义键位基础上，让出需由窗口优先接管的快捷键（如 ⌘L 开关文件栏），
+// 除非用户已显式将该按键改绑给某个编辑器命令。
+func (a *app) docEditorBindings() []editor.Binding {
+	base := a.editorBindings()
+	var out []editor.Binding
+	for _, id := range []string{"filesPanel"} {
+		for _, kc := range a.keysFor(id) {
+			if kc.thenKey != 0 {
+				continue
+			}
+			taken := false
+			for _, b := range base {
+				if b.Mods == kc.mods && b.Key == kc.key && b.ThenKey == 0 && b.Command != editor.NoCommand {
+					taken = true
+					break
+				}
+			}
+			if !taken {
+				if out == nil {
+					out = slices.Clone(base)
+				}
+				out = append(out, editor.Binding{Mods: kc.mods, Key: kc.key, Command: editor.NoCommand})
+			}
+		}
+	}
+	if out == nil {
+		return base
+	}
+	return out
+}
+
 // --- 打开的文件
 
 // docArea 画一格里打开的文件 d。文件树、检索和改动在右边的文件栏里。
 func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) {
 	c := ui.Current()
 	d.ed.ReadOnly = !a.canEditDoc(d)
+	if d.ed.Buffer != nil {
+		// 监听编辑器缓冲区版本变化，异步投递到下一帧刷新未保存计数与分栏预览，避免在 PointerDown 期间同步销毁 docBar 吞掉点击。
+		first := true
+		ui.Watch(d.ed.Version, func(_, _ uint64) {
+			if first {
+				first = false
+				return
+			}
+			c.Post(a.markDirty)
+		})
+	}
 	d.syncEditorFromLive()
 	if d.hist != nil {
 		a.historyDocView(w, v, d)
@@ -570,7 +614,7 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 		}
 		d.ed.Font, d.ed.LineHeight, d.ed.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
 		d.ed.Theme = editorTheme(c.Theme().Dark)
-		d.ed.Bindings = a.editorBindings()
+		d.ed.Bindings = a.docEditorBindings()
 		d.ed.OnChangeClick = func(i int, _ float32) {
 			d.change = &changePop{index: i}
 			a.markDirty()
@@ -586,12 +630,15 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 		// 包一层：改动卡片按行的位置浮在编辑器上面
 		ui.Box().Style(style.Grow(1)).Children(func() {
 			el := editor.View(&d.ed).Key("ed:"+d.path).Ref(&d.edRef).Style(style.Width(style.Fill), style.Height(style.Fill))
-			// 分栏时只有焦点格自动拿焦点：别的格的编辑器一出现就拿走焦点，焦点格会跟着换过去
-			if a.docFocusPane {
+			// 分栏时只有焦点格首次出现时自动拿焦点：别的格的编辑器一出现就拿走焦点，焦点格会跟着换过去；
+			// 有模态对话框盖在上面或焦点在文件栏/查找栏时绝不抢回焦点（1.0 保留式下每次 markDirty 都会重建此处）。
+			if d.shown == 0 && a.docFocusPane && !c.ModalOpen() && !a.filesPanelRef.FocusWithin() && !v.search.focus && !d.find.open {
 				el.AutoFocus()
 			}
 			if d.focus {
-				el.Focus()
+				if !c.ModalOpen() {
+					el.Focus()
+				}
 				d.focus = false
 			}
 			a.changePopup(w, v, d)
@@ -1088,7 +1135,10 @@ func (a *app) markdownPreview(w *workspace, d *fileDoc, scope ui.Element) {
 	}
 	a.markdownFileView(d, scope, mdView{
 		imgs: a.docImages(d, wsPath),
-		wiki: func(target string) { a.openWiki(m, w, d.path, target) },
+		wiki: func(target string) {
+			a.openWiki(m, w, d.path, target)
+			a.markDirty()
+		},
 	})
 }
 

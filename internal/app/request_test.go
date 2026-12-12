@@ -30,6 +30,7 @@ func takeRequestTestControl(t *testing.T, a *app) {
 	if err := a.host.take(context.Background(), a.host.snapshot()); err != nil {
 		t.Fatal(err)
 	}
+	a.markDirty()
 }
 
 func TestAppRequestViewerAndStaleWrite(t *testing.T) {

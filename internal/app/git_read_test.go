@@ -243,6 +243,7 @@ func TestTargetGitProductionViews(t *testing.T) {
 		t.Fatal("remote diff exposed write actions")
 	}
 	v.ch.tab = 1
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("target stash") {
 		t.Fatalf("stash data missing: %v", tt.Texts())

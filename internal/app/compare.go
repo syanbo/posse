@@ -448,6 +448,11 @@ func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
 	if v.remote {
 		cd.drawn = true
 		a.resumeTargetCompare(v, d)
+		ui.OnCleanup(func() {
+			if v.cur != d || d.comp != cd || !a.targetGitReady() || a.selected != w.ID {
+				cd.cancelTargetCompare()
+			}
+		})
 		if cd.err != "" {
 			ui.Text(cd.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
 		}
@@ -1312,6 +1317,11 @@ func (a *app) pushDialog() {
 	}
 	if ps.remote {
 		a.resumeTargetPush(ps)
+		ui.OnCleanup(func() {
+			if a.push != ps || !a.targetGitReady() {
+				ps.cancelTargetPush()
+			}
+		})
 	}
 	box := &a.pushBox
 	box.min = [2]ui.Rect{{W: 560, H: 300}, {W: 860, H: 420}}
@@ -1331,6 +1341,7 @@ func (a *app) pushDialog() {
 		}
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
+		panel.Style(style.MaxWidth(func() float32 { return max(c.Size().Get().Width-2*dialogMargin, 560) }))
 		box.apply(panel)
 		defer box.grips()
 		w := a.workspace(ps.ws)
@@ -1521,6 +1532,7 @@ func (a *app) pushShow(v *filesView, ps *pushState, i int, first bool) {
 	ps.clearDetail()
 	ps.detail = &fileDoc{fileDocument: &fileDocument{path: diffKey(df.abs(), df.diffSpec), kind: docLoading, started: true}, diff: df}
 	a.loadDiff(v, ps.detail)
+	a.markDirty()
 }
 
 // pushStep 是 diff 里的上一处 / 下一处：到头了换到文件树里的上一个 / 下一个文件。

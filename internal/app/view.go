@@ -24,6 +24,7 @@ import (
 
 func (a *app) build() {
 	c := ui.Current()
+	a.bindWindowCtx(c)
 	// 文字输入框、编辑器这些 mygo 自己的菜单也由 Posse 自绘（sysMenuView）
 	c.PresentMenus(a.presentMenu)
 
@@ -38,7 +39,13 @@ func (a *app) build() {
 
 	var syncedRev uint64
 	var gitPollCancel, rolesPollCancel func()
+	holdSig := ui.NewSignal(uint64(0))
+	hold := &dragHoldState{bump: func() {
+		holdSig.Update(func(n uint64) uint64 { return n + 1 })
+	}}
+	setDragHold(a, hold)
 	ui.OnCleanup(func() {
+		clearDragHold(a, hold)
 		if gitPollCancel != nil {
 			gitPollCancel()
 		}
@@ -223,10 +230,23 @@ func (a *app) build() {
 						return sideBg
 					}),
 				).Children(func() {
-					a.reactive(func() {
-						ensureSynced()
+					var lastSideKey [2]any
+					var hasSideKey bool
+					ui.DynamicOn(func() [2]any {
+						rev := ensureSynced()
+						holdSig.Get()
 						sideProgress, _ := syncSlotState()
-						a.sidebarWithOpacity(sideProgress)
+						// 侧栏行按下或拖放排序期间暂缓整棵侧栏重建，避免后台 Git/轮询刷脏销毁拖拽源导致拖拽中断。
+						if hasSideKey && hold.active() {
+							return lastSideKey
+						}
+						lastSideKey = [2]any{rev, sideProgress}
+						hasSideKey = true
+						return lastSideKey
+					}, func(k [2]any) {
+						a.sigs.inBuild++
+						defer func() { a.sigs.inBuild-- }()
+						a.sidebarWithOpacity(k[1].(float32))
 					})
 				})
 				ui.Show(func() bool {
@@ -404,8 +424,9 @@ func (a *app) build() {
 	a.projectIconDialog()
 	a.hostDialog()
 	a.sshAuthDialog()
+	a.sysMenuView()
 
-	// 其他功能域对话框与系统自绘菜单随脏信号按需呈现。
+	// 其他功能域对话框随脏信号按需呈现。
 	a.reactive(func() {
 		ensureSynced()
 		a.historyResumeDialog()
@@ -427,7 +448,6 @@ func (a *app) build() {
 		a.skillInstallDialog()
 		a.skillRunDialog()
 		a.skillNewDialog()
-		a.sysMenuView()
 		a.targetDirectoryDialog()
 		a.pluginDeviceDialogs()
 	})
@@ -438,8 +458,9 @@ func (a *app) syncFrame(c *ui.Context, gitPollCancel, rolesPollCancel *func()) {
 	a.frameSeq++
 	a.runPending()
 	owner := a.windowOwner()
-	c.SetTheme(posseTheme(c.Theme().Dark))
-	curShade := map[bool]int32{false: 1, true: 2}[c.Theme().Dark]
+	dark := ui.Untrack(func() bool { return c.Theme().Dark })
+	c.SetTheme(posseTheme(dark))
+	curShade := map[bool]int32{false: 1, true: 2}[dark]
 	a.shade.Store(curShade)
 	prevOwnerShade := owner.shade.Swap(curShade)
 	if prevOwnerShade != curShade {
@@ -614,7 +635,6 @@ func writeNodeKey(b *strings.Builder, n *nodeView) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		fmt.Fprintf(b, "%.4f=", n.weight[i])
 		writeNodeKey(b, kid)
 	}
 	b.WriteByte(')')
@@ -709,6 +729,11 @@ func (a *app) bindWindowShortcuts() {
 	}))
 	a.termFindKeys()
 	a.bindShortcut("changes", guard(func() {
+		// 终端查找栏打开且聚焦在终端区域时，⇧⌘G 优先用于查找上一个命中（与默认改动页快捷键同键位）。
+		if v := a.focusedFindingTerm(); v != nil {
+			v.term.SearchPrevious()
+			return
+		}
 		w := a.workspace(a.selected)
 		if w != nil && a.selected != previewBoardID && !a.paneFindActive(w) {
 			a.toggleFilesPanel(w, sideChanges)
@@ -785,39 +810,8 @@ func (a *app) bindWindowShortcuts() {
 			a.openHostMenu()
 		}
 	}))
-	a.bindShortcut("gitLog", guard(func() {
-		if w := a.workspace(a.selected); w != nil && a.gitBranch(w) != "" {
-			a.toggleLogPanel(w)
-		}
-	}))
-	a.bindShortcut("zoomIn", guard(func() {
-		a.zoomActiveView(a.workspace(a.selected), 1)
-	}))
-	a.bindShortcut("zoomOut", guard(func() {
-		a.zoomActiveView(a.workspace(a.selected), -1)
-	}))
-	a.bindShortcut("zoomReset", guard(func() {
-		a.zoomActiveView(a.workspace(a.selected), 0)
-	}))
-	a.bindShortcut("nextTab", guard(func() {
-		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
-			a.stepPreviewTab(1)
-			return
-		}
-		if w := a.workspace(a.selected); w != nil {
-			a.stepTab(w, 1)
-		}
-	}))
-	a.bindShortcut("prevTab", guard(func() {
-		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
-			a.stepPreviewTab(-1)
-			return
-		}
-		if w := a.workspace(a.selected); w != nil {
-			a.stepTab(w, -1)
-		}
-	}))
-	// selectTab 表里只登记了 1 号位，修饰键照它、数字键 1…9 依次对应焦点格里的第几个标签（兼容终端、文件与预览 Tab）
+	// selectTab 表里只登记了 1 号位，修饰键照它、数字键 1…9 依次对应焦点格里的第几个标签（兼容终端、文件与预览 Tab）；
+	// 须先于 gitLog（⌘9）注册，避免 mygo 1.0 逆序快捷键分发下 ⌘9 遮蔽 Git 日志面板。
 	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
 	for _, kc := range a.keysFor("selectTab") {
 		for idx, k := range keys {
@@ -854,6 +848,38 @@ func (a *app) bindWindowShortcuts() {
 			})
 		}
 	}
+	a.bindShortcut("gitLog", guard(func() {
+		if w := a.workspace(a.selected); w != nil && a.gitBranch(w) != "" {
+			a.toggleLogPanel(w)
+		}
+	}))
+	a.bindShortcut("zoomIn", guard(func() {
+		a.zoomActiveView(a.workspace(a.selected), 1)
+	}))
+	a.bindShortcut("zoomOut", guard(func() {
+		a.zoomActiveView(a.workspace(a.selected), -1)
+	}))
+	a.bindShortcut("zoomReset", guard(func() {
+		a.zoomActiveView(a.workspace(a.selected), 0)
+	}))
+	a.bindShortcut("nextTab", guard(func() {
+		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
+			a.stepPreviewTab(1)
+			return
+		}
+		if w := a.workspace(a.selected); w != nil {
+			a.stepTab(w, 1)
+		}
+	}))
+	a.bindShortcut("prevTab", guard(func() {
+		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
+			a.stepPreviewTab(-1)
+			return
+		}
+		if w := a.workspace(a.selected); w != nil {
+			a.stepTab(w, -1)
+		}
+	}))
 }
 
 // 图片和视频按比例缩放，网页标签按页缩放，其他内容调整当前阅读器使用的字号。step 为零时恢复默认值。
@@ -1306,6 +1332,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 	if *open {
 		shown = 1
 	}
+	var handle ui.Element
 	group.Children(func() {
 		if !nested {
 			sessions := sidebarSessions(head.Terminals)
@@ -1324,6 +1351,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 			// 单击项目行就展开；已经选中并展开时再单击收起（当前看群聊 Tab 时点项目行切回工作区，不误折叠）
 			wasSelected := a.selected == head.ID && a.activeDiscKey() == ""
 			row := a.sidebarItem(head, p.Name, false, !*open, toggle)
+			handle = row
 			if len(sessions) > 0 {
 				row.OnClick(func() {
 					if discToggled {
@@ -1337,7 +1365,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 			collapsible(shown, func() { a.workspaceSessionRows(head, sessions, nil) })
 			return
 		}
-		a.projectHeader(p, ws, open, reveal)
+		handle = a.projectHeader(p, ws, open, reveal)
 		collapsible(shown, func() {
 			links := &remoteLinks{handles: a.linkHandleMap()}
 			list := ui.Column().Style(style.Gap(2), style.Padding(0, 0, 0, navIndent))
@@ -1358,7 +1386,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 			}
 		})
 	})
-	a.reorderable(group, p.ID)
+	a.reorderable(group, handle, p.ID)
 }
 
 // collapsible 按展开的进度 shown（0 到 1）画 fn：完全展开时照常排，动画中裁到自然高度乘进度并跟着淡入淡出，
@@ -1404,7 +1432,7 @@ const navPad = 10
 const navEnd = 12
 
 // projectHeader 是有多个工作区的项目的标题行：只管展开收起，不选中工作区；收起时汇总所有工作区的终端。
-func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) {
+func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) ui.Element {
 	running, status := 0, ""
 	for i := range ws {
 		r, s := a.terminalSummary(ws[i].Terminals)
@@ -1449,6 +1477,7 @@ func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) 
 	} else {
 		contextMenu(row, func(m *popMenu) { a.workspaceMenu(m, ws[0]) })
 	}
+	return row
 }
 
 // navDisclosure 是侧栏行尾的展开箭头：行尾的内容离行边 navPad、行离列表边 navEnd，箭头要再往右挪一点，
@@ -2016,12 +2045,125 @@ func (a *app) workspaceMenu(m *popMenu, w workspace) {
 	}
 }
 
+// dragHoldState 在侧栏行按下或拖放排序期间暂缓侧栏整体重建，防止后台轮询刷脏中途销毁拖拽源。
+type dragHoldState struct {
+	press int
+	drag  int
+	bump  func()
+}
+
+func (h *dragHoldState) active() bool {
+	return h != nil && (h.press > 0 || h.drag > 0)
+}
+
+func (h *dragHoldState) bind(e ui.Element) {
+	if h == nil {
+		return
+	}
+	pressed := false
+	dragging := false
+	releasePress := func() {
+		if !pressed {
+			return
+		}
+		pressed = false
+		if h.press > 0 {
+			h.press--
+		}
+		if !h.active() && h.bump != nil {
+			h.bump()
+		}
+	}
+	releaseDrag := func() {
+		if !dragging {
+			return
+		}
+		dragging = false
+		if h.drag > 0 {
+			h.drag--
+		}
+		if !h.active() && h.bump != nil {
+			h.bump()
+		}
+	}
+	e.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 && !pressed {
+				pressed = true
+				h.press++
+			}
+		case ui.PointerRelease:
+			releasePress()
+		case ui.PointerCancel:
+			// dragger 启动拖拽时先派发 PointerCancel 再调 OnDragging(true)；此时不立刻触发重绘，等拖拽结束或点击取消再恢复。
+			if pressed {
+				pressed = false
+				if h.press > 0 {
+					h.press--
+				}
+			}
+		}
+	})
+	e.OnDragging(func(on bool) {
+		if on {
+			if !dragging {
+				dragging = true
+				h.drag++
+			}
+		} else {
+			releaseDrag()
+		}
+	})
+	ui.OnCleanup(func() {
+		if pressed {
+			pressed = false
+			if h.press > 0 {
+				h.press--
+			}
+		}
+		if dragging {
+			dragging = false
+			if h.drag > 0 {
+				h.drag--
+			}
+		}
+	})
+}
+
+var (
+	dragHoldMu sync.Mutex
+	dragHolds  = map[*app]*dragHoldState{}
+)
+
+func setDragHold(a *app, h *dragHoldState) {
+	dragHoldMu.Lock()
+	dragHolds[a] = h
+	dragHoldMu.Unlock()
+}
+
+func clearDragHold(a *app, h *dragHoldState) {
+	dragHoldMu.Lock()
+	if dragHolds[a] == h {
+		delete(dragHolds, a)
+	}
+	dragHoldMu.Unlock()
+}
+
+func getDragHold(a *app) *dragHoldState {
+	dragHoldMu.Lock()
+	h := dragHolds[a]
+	dragHoldMu.Unlock()
+	return h
+}
+
 // projectDrag 是侧栏里拖动的项目。
 type projectDrag struct{ id string }
 
 // reorderable 让侧栏里代表项目 id 的行（单行项目或整个分组）可以拖动排序：
 // 按住拖到另一个项目上，占到它的位置；拖动中原处变淡，目标上画一道强调色的线表示落点。
-func (a *app) reorderable(e ui.Element, id string) {
+// handle 是挂了右键菜单的项目标题/单行节点，直接在其上也声明 Drag 源，避免其 OnPointer 截断 dragger 向上查找。
+func (a *app) reorderable(e, handle ui.Element, id string) {
 	serverOrder := a.useServerProjectOrder()
 	if (serverOrder || a.remoteHost()) && !a.request().canWrite() {
 		return
@@ -2031,6 +2173,15 @@ func (a *app) reorderable(e ui.Element, id string) {
 	e.OnDragging(func(on bool) {
 		dragging.Set(on)
 	})
+	hold := getDragHold(a)
+	hold.bind(e)
+	if handle != (ui.Element{}) && handle != e {
+		handle.Drag(projectDrag{id})
+		handle.OnDragging(func(on bool) {
+			dragging.Set(on)
+		})
+		hold.bind(handle)
+	}
 	e.Style(style.Opacity(func() float32 {
 		if dragging.Get() {
 			return 0.4
@@ -2080,6 +2231,9 @@ func (a *app) reorderableTab(e ui.Element, w *workspace, key string, col int) {
 	e.OnDragging(func(on bool) {
 		dragging.Set(on)
 	})
+	if col < 0 {
+		getDragHold(a).bind(e)
+	}
 	e.Style(style.Opacity(func() float32 {
 		if dragging.Get() {
 			return 0.4
@@ -2782,8 +2936,35 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 					style.Align(style.Stretch),
 				).Children(func() {
 					vline()
-					a.reactive(func() {
-						ensureSynced()
+					var lastFilesRev uint64
+					var lastFilesQuery string
+					var menuFreeze bool
+					ui.DynamicOn(func() uint64 {
+						rev := ensureSynced()
+						curQuery := ""
+						if curW := a.workspace(wsID); curW != nil {
+							if v := a.files[curW.ID]; v != nil {
+								curQuery = v.search.query.Text
+							}
+						}
+						// 系统编辑菜单（全选/复制/剪切/粘贴）打开期间及刚关闭那一拍，若检索词未变则不销毁输入框，保留选区与菜单回调目标。
+						if a.sysMenu.st.open {
+							menuFreeze = true
+							if lastFilesRev != 0 {
+								return lastFilesRev
+							}
+						} else if menuFreeze {
+							menuFreeze = false
+							if lastFilesRev != 0 && curQuery == lastFilesQuery {
+								return lastFilesRev
+							}
+						}
+						lastFilesRev = rev
+						lastFilesQuery = curQuery
+						return rev
+					}, func(uint64) {
+						a.sigs.inBuild++
+						defer func() { a.sigs.inBuild-- }()
 						_, filesProgress := syncSlotState()
 						if curW := a.workspace(wsID); curW != nil {
 							a.filesPanel(curW, filesProgress)
@@ -3198,10 +3379,10 @@ func (a *app) termPane(i int, cur *terminalInfo) {
 			a.startingHint(v, liveCur)
 			rightmost := i < len(a.cols) && a.cols[i].right
 			a.sessionButtons(liveCur, rightmost)
-			a.termFindBar(v, liveCur)
 			a.linkCardView(area, v.id)
 			a.hoverPreviewView(area, v.id)
 		})
+		a.termFindBar(v, cur)
 	})
 	ui.Watch(a.sigs.track, func(_, _ uint64) {
 		v.dir = v.term.Dir()
@@ -3478,6 +3659,7 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 	t := c.Theme()
 	// 右边多留 4：左边的状态图标自带留白，两边都是 8 时文字一侧显得挤
 	rowHovered := ui.NewSignal(false)
+	closeKeep := ui.NewSignal(false)
 	baseBg := style.Transparent
 	if active {
 		baseBg = style.Palette.SurfacePressed
@@ -3596,7 +3778,7 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 		if !active {
 			hoverBg = colors(t).wash
 		}
-		ui.Show(rowHovered, func() {
+		ui.Show(func() bool { return rowHovered.Get() || closeKeep.Get() }, func() {
 			// x 浮在右端盖住标题末尾，不占排版位置：悬停时标签不变宽，后面的标签不跟着动。
 			// 底下先垫标签栏的底色再叠标签的底色（悬停的底是半透明的），左边一段渐隐进标题
 			ui.Row().Key("close-over").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(2), style.Align(style.Center)).Children(func() {
@@ -3606,7 +3788,7 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 				ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 					p.Fill(r, band, 0)
 					p.Fill(r, hoverBg, 0)
-				}).Children(func() { a.tabClose(term) })
+				}).Children(func() { a.tabClose(w, term, closeKeep) })
 			})
 		})
 	})
@@ -3641,7 +3823,7 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 }
 
 // tabClose 是终端标签上的关闭按钮。
-func (a *app) tabClose(term terminalInfo) {
+func (a *app) tabClose(w *workspace, term terminalInfo, keep *ui.Signal[bool]) {
 	closeBtn := ui.Box().Key("close").Style(
 		style.Width(miniBox()),
 		style.Height(miniBox()),
@@ -3658,6 +3840,23 @@ func (a *app) tabClose(term terminalInfo) {
 		a.askClose(L(), term)
 		a.markDirty()
 	})
+	// 短标签悬停时关闭按钮可能盖住文字中段：右键与中键仍照标签本体生效，并在右键弹出期间保活节点。
+	closeBtn.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind != ui.PointerPress {
+			return
+		}
+		if ev.Button == 2 {
+			a.askClose(L(), term)
+			a.markDirty()
+			return
+		}
+		if ev.Button == 1 || (ev.Button == 0 && ev.Mods&ui.Ctrl != 0) {
+			if keep != nil {
+				keep.Set(true)
+			}
+		}
+	})
+	contextMenu(closeBtn, func(m *popMenu) { a.tabMenu(L(), m, w, term) })
 }
 
 // tabTooltipWith 是终端标签的悬停提示：完整的名字和标题，标签上只有图标或标题被截断时看得到全文。

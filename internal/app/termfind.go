@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
@@ -40,7 +41,12 @@ func (a *app) openTermFind(v *termView) {
 		f.search(v)
 	}
 	f.open, f.focus = true, true
-	a.markDirty()
+	// 延后到下一帧挂载查找栏并聚焦输入框，同一批事件里紧跟 ⌘F 的按键由 termFindText/termFindKey 接住。
+	if c := a.sigs.postCtx.Load(); c != nil {
+		c.Post(a.markDirty)
+	} else {
+		a.markDirty()
+	}
 }
 
 // termFindText 是终端的 OnText：查找栏刚打开、输入框还没拿到焦点时，打的字接到搜索词后面，不发给程序。
@@ -112,83 +118,184 @@ func (a *app) termFindKeys() {
 	a.bindShortcut("editor.findNext", func() {
 		if v := a.focusedFindingTerm(); v != nil {
 			v.term.SearchNext()
+			a.markDirty()
 		}
 	})
 	a.bindShortcut("editor.findPrevious", func() {
 		if v := a.focusedFindingTerm(); v != nil {
 			v.term.SearchPrevious()
+			a.markDirty()
 		}
 	})
 }
 
-// termFindBar 画浮在终端右上角的查找栏（findBar）。
+// termFindBar 画浮在终端右上角的查找栏（独立于外层 reactive 稳定挂载，输入时不重建输入框丢失焦点）。
 // agent 终端多一个"在历史里搜"：Claude 重画时连回滚区一起清掉、Codex 在备用屏幕上，终端里只搜得到眼前这一屏。
-func (a *app) termFindBar(v *termView, cur *terminalInfo) {
-	f := &v.find
-	if !f.open {
-		return
-	}
-	switch st := v.term.SearchStatus(); {
-	case f.query != "" && st.Text != f.query:
-		// 重新接入后的新终端还没在搜
-		f.search(v)
-	case !f.healed && st.Total > 0 && st.Selected == 0 && !st.Searching:
-		// 搜索刚开始时终端改了尺寸，插件就丢了选中的命中、也不再选：选回最新的那个，每次搜索只补一次
-		f.healed = true
-		v.term.SearchNext()
-	}
-	right := float32(findBarRight)
-	if (cur.Agent != "" || a.taskByWorker(cur.ID) != nil) && !a.state.SessionButtonsHidden {
-		right += sessionColWidth() // 让开右上角那一列会话按钮
-	}
-	// 终端视图先搭，这一帧推进过的搜索在这里已经算进去了；输入框改了词之后要再取
-	st := v.term.SearchStatus()
-	agent := cur.Agent != ""
-	m := L()
-	a.findBar(findBarSpec{
-		key: "term-find", label: m.TermFindLabel(), right: right,
-		query: &f.query, focus: &f.focus,
-		changed: func() { f.search(v); st = v.term.SearchStatus() },
-		submit:  v.term.SearchNext, submitBack: v.term.SearchPrevious,
-		up: v.term.SearchNext, down: v.term.SearchPrevious,
-		upTip:   a.withKey(m.TermFindUpTip(), "editor.findNext"),
-		downTip: a.withKey(m.TermFindDownTip(), "editor.findPrevious"),
-		close:   func() { a.closeTermFind(v) },
-		status: func() string {
+func (a *app) termFindBar(v *termView, fallbackCur *terminalInfo) {
+	ui.Show(func() bool {
+		a.sigs.track()
+		return v.find.open
+	}, func() {
+		f := &v.find
+		c := ui.Current()
+		liveCur := func() *terminalInfo {
+			if _, live := a.findTerminal(v.id); live != nil {
+				return live
+			}
+			return fallbackCur
+		}
+		querySig := ui.NewSignal(f.query)
+		statusSig := ui.NewSignal(v.term.SearchStatus())
+
+		var pollCancel func()
+		stopPoll := func() {
+			if pollCancel != nil {
+				pollCancel()
+				pollCancel = nil
+			}
+		}
+		ui.OnCleanup(stopPoll)
+
+		var syncSearch func()
+		syncSearch = func() {
+			st := v.term.SearchStatus()
 			switch {
-			case f.query == "":
-				return ""
-			case st.Total == 0 && st.Searching:
-				return m.TermFindSearching()
-			case st.Total == 0:
-				return m.TermFindNoResults()
-			case st.Selected == 0:
-				return fmt.Sprint(st.Total)
+			case f.query != "" && st.Text != f.query:
+				// 重新接入后的新终端还没在搜
+				f.search(v)
+				st = v.term.SearchStatus()
+			case !f.healed && st.Total > 0 && st.Selected == 0 && !st.Searching:
+				// 搜索刚开始时终端改了尺寸，插件就丢了选中的命中、也不再选：选回最新的那个，每次搜索只补一次
+				f.healed = true
+				v.term.SearchNext()
+				st = v.term.SearchStatus()
 			}
-			return fmt.Sprintf("%d/%d", st.Selected, st.Total)
-		},
-		extra: func() {
-			if agent {
-				iconButtonSized(iconHistory, m.TermFindInHistory(), compactBox(), smallIcon()).OnClick(func() {
-					a.searchInHistory(f.query, cur.Agent)
-					a.markDirty()
+			if statusSig.Peek() != st {
+				statusSig.Set(st)
+			}
+			// 搜索还在终端后台推进时按帧节拍回查进度，完成后自动停表。
+			if st.Searching && c != nil {
+				if pollCancel == nil {
+					pollCancel = c.After(16*time.Millisecond, func() {
+						pollCancel = nil
+						syncSearch()
+					})
+				}
+			} else {
+				stopPoll()
+			}
+		}
+		syncSearch()
+
+		m := L()
+		panel := floating(ui.Column().Key("term-find").Style(
+			s.Position(s.Absolute),
+			s.Top(8),
+			s.Right(func() float32 {
+				a.sigs.track()
+				cur := liveCur()
+				right := float32(findBarRight)
+				if cur != nil && (cur.Agent != "" || a.taskByWorker(cur.ID) != nil) && !a.state.SessionButtonsHidden {
+					right += sessionColWidth() // 让开右上角那一列会话按钮
+				}
+				return right
+			}),
+			s.Padding(4),
+			s.Gap(2),
+		)).Role(ui.RoleToolbar).Label(m.TermFindLabel()).Style(s.Cursor(s.CursorDefault))
+
+		var in *ui.TextInputElement
+		panel.Children(func() {
+			ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+				in = fieldBox(querySig, &f.query, m.TermFindLabel(), 220, 220, false, nil)
+				ui.Watch(querySig.Get, func(val, _ string) {
+					f.query = val
 				})
-			}
-		},
-		below: func() {
-			// 搜不到时把话说明白，免得以为查找坏了
-			if !agent || f.query == "" || st.Total > 0 || st.Searching {
-				return
-			}
-			ui.Row().Style(s.Padding(4, 8, 2, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Text(m.TermFindHistoryHint()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Shrink(1))
-				ui.Spacer()
-				pressable(textButton(m.TermFindInHistory())).OnClick(func() {
-					a.searchInHistory(f.query, cur.Agent)
-					a.markDirty()
+				if f.focus {
+					in.Focus()
+					f.focus = false
+				}
+				in.OnChange(func() {
+					f.query = querySig.Peek()
+					f.search(v)
+					syncSearch()
+				})
+				in.OnShortcut(ui.Shift, ui.KeyEnter, func() {
+					v.term.SearchPrevious()
+					syncSearch()
+				})
+				in.OnSubmit(func() {
+					v.term.SearchNext()
+					syncSearch()
+				})
+				in.OnShortcut(0, ui.KeyEscape, func() {
+					a.closeTermFind(v)
+				})
+				ui.Text(func() string {
+					st := statusSig.Get()
+					q := querySig.Get()
+					switch {
+					case q == "":
+						return ""
+					case st.Total == 0 && st.Searching:
+						return m.TermFindSearching()
+					case st.Total == 0:
+						return m.TermFindNoResults()
+					case st.Selected == 0:
+						return fmt.Sprint(st.Total)
+					}
+					return fmt.Sprintf("%d/%d", st.Selected, st.Total)
+				}).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.MinWidth(sz(56)), s.TextAlign(s.Center)).Role(ui.RoleStatus)
+				iconButtonSized(iconArrowUp, a.withKey(m.TermFindUpTip(), "editor.findNext"), compactBox(), smallIcon()).OnClick(func() {
+					v.term.SearchNext()
+					syncSearch()
+				})
+				iconButtonSized(iconArrowDown, a.withKey(m.TermFindDownTip(), "editor.findPrevious"), compactBox(), smallIcon()).OnClick(func() {
+					v.term.SearchPrevious()
+					syncSearch()
+				})
+				if cur := liveCur(); cur != nil && cur.Agent != "" {
+					iconButtonSized(iconHistory, m.TermFindInHistory(), compactBox(), smallIcon()).OnClick(func() {
+						a.searchInHistory(f.query, cur.Agent)
+						a.markDirty()
+					})
+				}
+				iconButtonSized(iconClose, L().FilesFindClose(), compactBox(), smallIcon()).OnClick(func() {
+					a.closeTermFind(v)
 				})
 			})
-		},
+			ui.Show(func() bool {
+				cur := liveCur()
+				st := statusSig.Get()
+				q := querySig.Get()
+				return cur != nil && cur.Agent != "" && q != "" && st.Total == 0 && !st.Searching
+			}, func() {
+				// 搜不到时把话说明白，免得以为查找坏了
+				ui.Row().Style(s.Padding(4, 8, 2, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text(m.TermFindHistoryHint()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Shrink(1))
+					ui.Spacer()
+					pressable(textButton(m.TermFindInHistory())).OnClick(func() {
+						if cur := liveCur(); cur != nil {
+							a.searchInHistory(f.query, cur.Agent)
+							a.markDirty()
+						}
+					})
+				})
+			})
+		})
+		ui.Watch(a.sigs.track, func(_, _ uint64) {
+			if !f.open {
+				return
+			}
+			if querySig.Peek() != f.query {
+				querySig.Set(f.query)
+			}
+			if f.focus && in != nil {
+				in.Focus()
+				f.focus = false
+			}
+			syncSearch()
+		})
 	})
 }
 

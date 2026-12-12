@@ -478,6 +478,7 @@ func TestScreenSaverPanelUI(t *testing.T) {
 	// 拿到真焦点后显示密码框：输错提示，点右侧提交按钮或回车输对解锁；全过程时钟与防烧屏偏移零抖动
 	a.screenSaver.panelFocused = true
 	a.screenSaver.focusInput = true
+	a.markDirty()
 	tt.Frame()
 	if focusedRect, ok := tt.Find("20:15:03"); !ok || focusedRect != clockRect {
 		t.Fatalf("clock shifted when password input focused: got %+v want %+v", focusedRect, clockRect)
@@ -491,13 +492,13 @@ func TestScreenSaverPanelUI(t *testing.T) {
 	// 输入密码期间跳秒、跨整分钟只更新时刻数字，不触发防烧屏窗口偏移且时钟几何零抖动
 	now = now.Add(time.Second)
 	a.screenSaver.wakeUntil = now.Add(screenSaverWakePassword)
-	tt.Frame()
+	tt.Advance(time.Second)
 	if nextSecRect, ok := tt.Find("20:15:04"); !ok || nextSecRect != clockRect {
 		t.Fatalf("clock shifted on second tick during password entry: got %+v want %+v", nextSecRect, clockRect)
 	}
 	now = now.Add(time.Minute)
 	a.screenSaver.wakeUntil = now.Add(screenSaverWakePassword)
-	tt.Frame()
+	tt.Advance(time.Minute)
 	if a.screenSaver.clockDriftStep != driftBefore {
 		t.Fatalf("clock drifted during active password entry: %d -> %d", driftBefore, a.screenSaver.clockDriftStep)
 	}
@@ -566,6 +567,10 @@ func TestScreenSaverSettingsUI(t *testing.T) {
 	if !tt.HasText("两次输入的密码不一致") {
 		t.Fatalf("expected mismatch error, got %v", tt.Texts())
 	}
+
+	// 报错行展开后会把下方按钮继续往下推，再滚到底部后再点保存
+	tt.Scroll(ui.Point{X: 560, Y: 400}, 0, 120)
+	tt.Frame()
 
 	// 一致时保存盐+哈希并切为密码模式
 	a.screenSaver.pwdConfirm = "abc123"
@@ -1241,7 +1246,7 @@ func TestScreenSaverPassthroughAuxWindowsAndMenu(t *testing.T) {
 	restoreBefore := len(restoreCalls)
 	menuBefore := len(menuBlocking)
 	now = now.Add(screenSaverWakePassword + time.Second)
-	panelTT.Frame()
+	panelTT.Advance(screenSaverWakePassword + time.Second)
 	if a.screenSaver.localUnlocking || a.screenSaverBlocking() {
 		t.Fatalf("buildScreenSaverPanel timeout should return to passthrough")
 	}

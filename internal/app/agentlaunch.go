@@ -334,21 +334,24 @@ func (a *app) addAgentMenuItems(m *popMenu, w workspace, paneIdx int, withShell 
 		}
 		it := agentMenuItem(m, ag, title, pref).Disabled(!writable)
 		if configurable {
-			it.Panel(func(anchor ui.Element, inst uint64, closePanel, closeMenu func()) (bool, bool) {
-				return a.agentLaunchOverlay(anchor, agentLaunchPanelOpts{
-					key:        fmt.Sprintf("menu-%s-%s-%d", w.ID, ag, inst),
+			it.Panel(func(h menuPanelHost) {
+				a.agentLaunchOverlay(h.anchor, agentLaunchPanelOpts{
+					key:        fmt.Sprintf("menu-%s-%s-%d", w.ID, ag, h.inst),
 					agent:      ag,
-					pref:       agentMenuDraft(anchor, ag, pref),
+					pref:       agentMenuDraft(h.st, ag, pref),
 					showPrompt: true,
+					noAnimate:  h.noAnimate,
+					onHover:    h.setHovered,
+					onLock:     h.setLocked,
 					onLaunch: func(next agentLaunchPref, prompt string) {
 						a.saveAgentPref(ag, next)
 						if paneIdx >= 0 && paneIdx != a.pane {
 							a.focusColumn(&w, paneIdx, false)
 						}
 						a.startTerminalWith(w.ID, ag, a.resolvedPrefModel(ag, next), prompt)
-						closeMenu()
+						h.closeMenu()
 					},
-					onEscape: closePanel,
+					onEscape: h.closePanel,
 				})
 			})
 		}
@@ -452,9 +455,9 @@ func launchLocalOf[T any](el ui.Element, key string, init func() T) *T {
 	return ptr
 }
 
-// 草稿随菜单行存活，悬停切换后还能回来继续编辑，整张菜单关闭时丢弃。
-func agentMenuDraft(row ui.Element, ag string, saved agentLaunchPref) *agentLaunchPref {
-	return launchLocalOf(row, "launch-draft-"+ag, saved.clone)
+// 草稿随整张菜单存活，悬停切换后还能回来继续编辑，整张菜单关闭时丢弃。
+func agentMenuDraft(st *menuState, ag string, saved agentLaunchPref) *agentLaunchPref {
+	return menuDraftOf(st, "launch-draft-"+ag, saved.clone)
 }
 
 type agentLaunchPanelOpts struct {
@@ -470,8 +473,11 @@ type agentLaunchPanelOpts struct {
 	parentModel    string
 	parentEffort   string
 	onChange       func(modelChanged, effortChanged bool)
+	onHover        func(bool)
+	onLock         func(bool)
 	closeOnOutside bool
 	fresh          bool
+	noAnimate      bool
 	place          ui.Placement // 零值默认右侧展开
 	onLaunch       func(agentLaunchPref, string)
 	onEscape       func()
@@ -502,12 +508,21 @@ func (a *app) agentLaunchOverlay(anchor ui.Element, opts agentLaunchPanelOpts) (
 	}
 	ui.AttachTo(anchor, place, func(panel ui.Element) {
 		panel.Key("launch-panel-" + opts.key).Role(ui.RolePopup).Style(s.Cursor(s.CursorDefault))
-		floating(panel).Style(s.Width(sz(340)), s.Padding(launchPanelPad), s.Gap(6))
+		if opts.noAnimate {
+			floatingStatic(panel).Style(s.Width(sz(340)), s.Padding(launchPanelPad), s.Gap(6))
+		} else {
+			floating(panel).Style(s.Width(sz(340)), s.Padding(launchPanelPad), s.Gap(6))
+		}
+		if opts.onHover != nil {
+			panel.OnHover(func(in bool) {
+				hovered = in
+				opts.onHover(in)
+			})
+		}
 		if opts.onEscape != nil {
 			dismiss := func() {
 				a.launchPanel = launchPanelState{}
 				opts.onEscape()
-				a.markDirty()
 			}
 			panel.OverlayShortcut(0, ui.KeyEscape, dismiss)
 			panel.OnShortcut(0, ui.KeyEscape, dismiss)
@@ -524,35 +539,40 @@ func (a *app) agentLaunchOverlay(anchor ui.Element, opts agentLaunchPanelOpts) (
 func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts) (locked bool) {
 	m := L()
 	name := agent.NormalizeName(opts.agent)
-	list := a.modelCatalogs[name]
-	loading := a.modelLoading[name]
-	pref := opts.pref.clone()
-	models := agent.DisplayModels(list)
-	modelInheriting := opts.allowInherit && opts.modelInherit != nil && *opts.modelInherit
-	effortInheriting := opts.allowInherit && opts.effortInherit != nil && *opts.effortInherit
-	notifyChange := func(modelChanged, effortChanged bool) {
-		if opts.onChange != nil && (modelChanged || effortChanged) {
-			opts.onChange(modelChanged, effortChanged)
-		}
-		a.markDirty()
+	panelRev := ui.NewSignal(uint64(0)).OwnedWrite()
+	bumpPanel := func() {
+		panelRev.Update(func(n uint64) uint64 { return n + 1 })
 	}
 
-	// 兼容已记忆的旧短别名，匹配对应展示模型
-	selOpt := agent.FindDisplayModel(list, pref.Model)
-	selID := strings.TrimSpace(pref.Model)
-	if selOpt != nil {
-		selID = selOpt.ID
-	}
+	curList := func() agent.ModelList { return a.modelCatalogs[name] }
+	curPref := func() agentLaunchPref { return opts.pref.clone() }
+	isModelInheriting := func() bool { return opts.allowInherit && opts.modelInherit != nil && *opts.modelInherit }
+	isEffortInheriting := func() bool { return opts.allowInherit && opts.effortInherit != nil && *opts.effortInherit }
 
-	applyChange := func(next agentLaunchPref, targetOpt *agent.ModelOption) {
+	applyChange := func(next agentLaunchPref) {
 		if opts.hideFast {
 			next.Fast = nil
 		}
 		*opts.pref = next.clone()
 	}
+	notifyChange := func(modelChanged, effortChanged bool) {
+		if opts.onChange != nil && (modelChanged || effortChanged) {
+			opts.onChange(modelChanged, effortChanged)
+		}
+		bumpPanel()
+	}
 
 	var searchIn *ui.TextInputElement
 	var promptArea *ui.TextAreaElement
+	var searchFocused, promptFocused bool
+	updateLocked := func() bool {
+		v := searchFocused || promptFocused || strings.TrimSpace(a.launchPanel.query) != "" || strings.TrimSpace(a.launchPanel.prompt) != ""
+		if opts.onLock != nil {
+			opts.onLock(v)
+		}
+		return v
+	}
+
 	doLaunch := func() {
 		if opts.onLaunch != nil {
 			prompt := strings.TrimSpace(a.launchPanel.prompt)
@@ -562,34 +582,34 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		}
 	}
 
-	query := strings.TrimSpace(a.launchPanel.query)
-	lowQ := strings.ToLower(query)
-	exactMatch := false
-	var filtered []agent.ModelOption
-	for _, opt := range models {
-		if lowQ == "" ||
-			strings.Contains(strings.ToLower(opt.Label), lowQ) ||
-			strings.Contains(strings.ToLower(opt.ID), lowQ) ||
-			slices.ContainsFunc(opt.Aliases, func(al string) bool { return strings.Contains(strings.ToLower(al), lowQ) }) {
-			filtered = append(filtered, opt)
+	filterModels := func(list agent.ModelList, rawQuery string) (query string, filtered []agent.ModelOption, exactMatch bool) {
+		query = strings.TrimSpace(rawQuery)
+		lowQ := strings.ToLower(query)
+		for _, opt := range agent.DisplayModels(list) {
+			if lowQ == "" ||
+				strings.Contains(strings.ToLower(opt.Label), lowQ) ||
+				strings.Contains(strings.ToLower(opt.ID), lowQ) ||
+				slices.ContainsFunc(opt.Aliases, func(al string) bool { return strings.Contains(strings.ToLower(al), lowQ) }) {
+				filtered = append(filtered, opt)
+			}
+			if lowQ != "" && (agent.OptionMatchesID(opt, query) || strings.EqualFold(opt.Label, query)) {
+				exactMatch = true
+			}
 		}
-		if lowQ != "" && (agent.OptionMatchesID(opt, query) || strings.EqualFold(opt.Label, query)) {
-			exactMatch = true
-		}
+		return query, filtered, exactMatch
 	}
 
 	selectOption := func(opt agent.ModelOption) {
-		next := pref
+		list := curList()
+		next := curPref()
 		next.Model, next.ModelLabel = opt.ID, opt.Label
 		effortChanged := false
 		if opts.modelInherit != nil {
 			*opts.modelInherit = false
-			modelInheriting = false
 		}
-		if effortInheriting {
+		if isEffortInheriting() {
 			if pe := strings.TrimSpace(opts.parentEffort); pe != "" && len(opt.Efforts) > 0 && !slices.ContainsFunc(opt.Efforts, func(e string) bool { return strings.EqualFold(e, pe) }) {
 				*opts.effortInherit = false
-				effortInheriting = false
 				next.Effort = ""
 				effortChanged = true
 			}
@@ -600,28 +620,51 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 			}
 		}
 		next.Fast = retainedFastOverride(name, list, &opt, next.Effort, next.Fast)
-		applyChange(next, &opt)
+		applyChange(next)
 		notifyChange(true, effortChanged)
 	}
 	selectCustom := func(customID string) {
-		next := pref
+		next := curPref()
 		next.Model, next.ModelLabel = customID, customID
 		if opts.modelInherit != nil {
 			*opts.modelInherit = false
-			modelInheriting = false
 		}
-		applyChange(next, nil)
+		applyChange(next)
 		notifyChange(true, false)
 	}
 
+	querySig := ui.NewSignal(a.launchPanel.query).OwnedWrite()
+	ui.Watch(querySig.Get, func(v, _ string) {
+		if a.launchPanel.query != v {
+			a.launchPanel.query = v
+		}
+		bumpPanel()
+		updateLocked()
+	})
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		if querySig.Peek() != a.launchPanel.query {
+			querySig.Set(a.launchPanel.query)
+		}
+	})
+
 	panel.Children(func() {
-		// 1. 顶部搜索与刷新行
+		// 1. 顶部搜索与刷新行（搜索框保持稳定节点，不随选项切换重建导致丢焦点）
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				searchIn = clearableField(&a.launchPanel.query, m.LaunchSearchModels(agentTitle(name)), a.markDirty)
-				searchIn.OnChange(a.markDirty)
+				searchIn = fieldBox(querySig, &a.launchPanel.query, m.LaunchSearchModels(agentTitle(name)), 0, 0, true, nil, func() {
+					bumpPanel()
+					updateLocked()
+				})
+				searchIn.Element.OnFocus(func(f bool) {
+					searchFocused = f
+					if f && querySig.Peek() != a.launchPanel.query {
+						querySig.Set(a.launchPanel.query)
+					}
+					updateLocked()
+				})
 				searchIn.OnSubmit(func() {
-					q := strings.TrimSpace(a.launchPanel.query)
+					list := curList()
+					q, filtered, _ := filterModels(list, a.launchPanel.query)
 					if q == "" {
 						return
 					}
@@ -639,148 +682,179 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 					}
 				})
 			})
-			if loading {
-				ui.Box().Style(s.Width(compactBox()), s.Height(compactBox()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-					hexSpinner(smallIcon(), s.Palette.TextMuted, "")
-				})
-			} else {
-				pressable(iconButtonSized(iconRefresh, m.CommonRefresh(), compactBox(), smallIcon())).OnClick(func() {
-					a.ensureAgentModels(name, true)
-					a.markDirty()
-				})
-			}
-		})
-
-		// 2. 模型列表（首项为「默认」，按可用宽度换行）
-		defaultHint := ""
-		if list.DefaultModel != "" {
-			if defOpt := agent.FindDisplayModel(list, list.DefaultModel); defOpt != nil && defOpt.Label != "" {
-				defaultHint = defOpt.Label
-			} else {
-				defaultHint = list.DefaultModel
-			}
-		}
-
-		// 让滚动区域延伸到浮层右缘，并给覆盖式滚动条留出独立的操作空间。
-		ui.ScrollView().Key("model-scroll-"+name).Style(s.MaxHeight(sz(216)), s.Gap(launchModelGap), s.Margin(0, -launchPanelPad, 0, 0), s.Padding(0, launchModelScrollGutter, 0, 0)).Children(func() {
-			ui.Row().Style(s.Gap(launchModelGap), s.Wrap(true)).Role(ui.RoleRadioGroup).Children(func() {
-				if lowQ == "" {
-					if opts.allowInherit && opts.modelInherit != nil {
-						parentHint := ""
-						if pm := strings.TrimSpace(opts.parentModel); pm != "" {
-							lookup := pm
-							if name == "antigravity" {
-								if base, _, ok := agent.SplitAntigravityModelEffort(pm); ok {
-									lookup = base
-								}
-							}
-							if po := agent.FindDisplayModel(list, lookup); po != nil && po.Label != "" {
-								parentHint = po.Label
-							} else {
-								parentHint = pm
-							}
-						}
-						drawModelChip("inherit", m.LarkInherit(), parentHint, modelInheriting, func() {
-							*opts.modelInherit = true
-							modelInheriting = true
-							next := pref
-							next.Model, next.ModelLabel = "", ""
-							effortChanged := false
-							if !effortInheriting && next.Effort != "" && strings.TrimSpace(opts.parentModel) != "" {
-								lookup := strings.TrimSpace(opts.parentModel)
-								if name == "antigravity" {
-									if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
-										lookup = base
-									}
-								}
-								if po := agent.FindDisplayModel(list, lookup); po != nil && len(po.Efforts) > 0 &&
-									!slices.ContainsFunc(po.Efforts, func(e string) bool { return strings.EqualFold(e, next.Effort) }) {
-									next.Effort = ""
-									effortChanged = true
-								}
-							}
-							applyChange(next, nil)
-							notifyChange(true, effortChanged)
-						})
-					}
-					defLabel := m.CommonDefault()
-					if opts.allowInherit {
-						defLabel = m.LarkModelAgentDefault()
-					}
-					drawModelChip("default", defLabel, defaultHint, !modelInheriting && selID == "", func() {
-						if opts.modelInherit != nil {
-							*opts.modelInherit = false
-							modelInheriting = false
-						}
-						next := pref
-						next.Model, next.ModelLabel = "", ""
-						effortChanged := false
-						if !effortInheriting {
-							_, defCap, defEfforts, _ := effectiveLaunchCap(name, list, next)
-							if next.Effort != "" && (len(defEfforts) == 0 || !slices.ContainsFunc(defEfforts, func(e string) bool { return strings.EqualFold(e, next.Effort) })) {
-								next.Effort = ""
-								effortChanged = true
-							}
-							next.Fast = retainedFastOverride(name, list, defCap, next.Effort, next.Fast)
-						}
-						applyChange(next, nil)
-						notifyChange(true, effortChanged)
+			ui.Dynamic(func() {
+				panelRev.Get()
+				a.sigs.track()
+				if a.modelLoading[name] {
+					ui.Box().Style(s.Width(compactBox()), s.Height(compactBox()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+						hexSpinner(smallIcon(), s.Palette.TextMuted, "")
 					})
-				}
-				for _, opt := range filtered {
-					opt := opt
-					selected := !modelInheriting && selID != "" && strings.EqualFold(selID, opt.ID)
-					note := ""
-					if opt.Default && defaultHint == "" {
-						note = m.CommonDefault()
-					}
-					drawModelChip("model:"+opt.ID, opt.Label, note, selected, func() {
-						selectOption(opt)
-					})
-				}
-				if query != "" && !exactMatch {
-					selected := !modelInheriting && strings.EqualFold(pref.Model, query)
-					drawModelChip("custom:"+query, m.LaunchUseCustomModel(query), "", selected, func() {
-						selectCustom(query)
+				} else {
+					pressable(iconButtonSized(iconRefresh, m.CommonRefresh(), compactBox(), smallIcon())).OnClick(func() {
+						a.ensureAgentModels(name, true)
+						bumpPanel()
 					})
 				}
 			})
-			if loading && len(models) == 0 {
-				ui.Row().Style(s.Padding(6, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
-					hexSpinner(smallIcon(), s.Palette.Accent, "")
-					ui.Text(m.CommonLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+		})
+
+		// 2. 模型列表（ScrollView 保持稳定，选中切换不重置滚动位置）
+		ui.ScrollView().Key("model-scroll-"+name).Style(s.MaxHeight(sz(216)), s.Gap(launchModelGap), s.Margin(0, -launchPanelPad, 0, 0), s.Padding(0, launchModelScrollGutter, 0, 0)).Children(func() {
+			ui.Dynamic(func() {
+				panelRev.Get()
+				a.sigs.track()
+				list := curList()
+				loading := a.modelLoading[name]
+				pref := curPref()
+				models := agent.DisplayModels(list)
+				modelInheriting := isModelInheriting()
+				selOpt := agent.FindDisplayModel(list, pref.Model)
+				selID := strings.TrimSpace(pref.Model)
+				if selOpt != nil {
+					selID = selOpt.ID
+				}
+				query, filtered, exactMatch := filterModels(list, a.launchPanel.query)
+				lowQ := strings.ToLower(query)
+
+				defaultHint := ""
+				if list.DefaultModel != "" {
+					if defOpt := agent.FindDisplayModel(list, list.DefaultModel); defOpt != nil && defOpt.Label != "" {
+						defaultHint = defOpt.Label
+					} else {
+						defaultHint = list.DefaultModel
+					}
+				}
+
+				ui.Row().Style(s.Gap(launchModelGap), s.Wrap(true)).Role(ui.RoleRadioGroup).Children(func() {
+					if lowQ == "" {
+						if opts.allowInherit && opts.modelInherit != nil {
+							parentHint := ""
+							if pm := strings.TrimSpace(opts.parentModel); pm != "" {
+								lookup := pm
+								if name == "antigravity" {
+									if base, _, ok := agent.SplitAntigravityModelEffort(pm); ok {
+										lookup = base
+									}
+								}
+								if po := agent.FindDisplayModel(list, lookup); po != nil && po.Label != "" {
+									parentHint = po.Label
+								} else {
+									parentHint = pm
+								}
+							}
+							drawModelChip("inherit", m.LarkInherit(), parentHint, modelInheriting, func() {
+								*opts.modelInherit = true
+								next := curPref()
+								next.Model, next.ModelLabel = "", ""
+								effortChanged := false
+								curL := curList()
+								if !isEffortInheriting() && next.Effort != "" && strings.TrimSpace(opts.parentModel) != "" {
+									lookup := strings.TrimSpace(opts.parentModel)
+									if name == "antigravity" {
+										if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
+											lookup = base
+										}
+									}
+									if po := agent.FindDisplayModel(curL, lookup); po != nil && len(po.Efforts) > 0 &&
+										!slices.ContainsFunc(po.Efforts, func(e string) bool { return strings.EqualFold(e, next.Effort) }) {
+										next.Effort = ""
+										effortChanged = true
+									}
+								}
+								applyChange(next)
+								notifyChange(true, effortChanged)
+							})
+						}
+						defLabel := m.CommonDefault()
+						if opts.allowInherit {
+							defLabel = m.LarkModelAgentDefault()
+						}
+						drawModelChip("default", defLabel, defaultHint, !modelInheriting && selID == "", func() {
+							if opts.modelInherit != nil {
+								*opts.modelInherit = false
+							}
+							curL := curList()
+							next := curPref()
+							next.Model, next.ModelLabel = "", ""
+							effortChanged := false
+							if !isEffortInheriting() {
+								_, defCap, defEfforts, _ := effectiveLaunchCap(name, curL, next)
+								if next.Effort != "" && (len(defEfforts) == 0 || !slices.ContainsFunc(defEfforts, func(e string) bool { return strings.EqualFold(e, next.Effort) })) {
+									next.Effort = ""
+									effortChanged = true
+								}
+								next.Fast = retainedFastOverride(name, curL, defCap, next.Effort, next.Fast)
+							}
+							applyChange(next)
+							notifyChange(true, effortChanged)
+						})
+					}
+					for _, opt := range filtered {
+						opt := opt
+						selected := !modelInheriting && selID != "" && strings.EqualFold(selID, opt.ID)
+						note := ""
+						if opt.Default && defaultHint == "" {
+							note = m.CommonDefault()
+						}
+						drawModelChip("model:"+opt.ID, opt.Label, note, selected, func() {
+							selectOption(opt)
+						})
+					}
+					if query != "" && !exactMatch {
+						selected := !modelInheriting && strings.EqualFold(pref.Model, query)
+						qCopy := query
+						drawModelChip("custom:"+qCopy, m.LaunchUseCustomModel(qCopy), "", selected, func() {
+							selectCustom(qCopy)
+						})
+					}
 				})
-			} else if list.Error != "" && len(models) == 0 {
-				ui.Row().Style(s.Padding(6, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(m.LaunchLoadModelsError()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
-					pressable(textButton(m.CommonRetry())).OnClick(func() {
-						a.ensureAgentModels(name, true)
-						a.markDirty()
+				if loading && len(models) == 0 {
+					ui.Row().Style(s.Padding(6, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
+						hexSpinner(smallIcon(), s.Palette.Accent, "")
+						ui.Text(m.CommonLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 					})
-				})
-			}
+				} else if list.Error != "" && len(models) == 0 {
+					ui.Row().Style(s.Padding(6, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Text(m.LaunchLoadModelsError()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
+						pressable(textButton(m.CommonRetry())).OnClick(func() {
+							a.ensureAgentModels(name, true)
+							bumpPanel()
+						})
+					})
+				}
+			})
 		})
 
 		// 3. 档位与快速模式芯片行（模型留「默认」且已知 DefaultModel 时按真实默认模型判定；
 		//    继承父级模型时按父级模型判定可用档位，避免父级用 Carbon 时误提供 xhigh）
-		capPref := pref
-		if modelInheriting && strings.TrimSpace(opts.parentModel) != "" {
-			lookup := strings.TrimSpace(opts.parentModel)
-			if name == "antigravity" {
-				if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
-					lookup = base
+		resolveCap := func(list agent.ModelList, pref agentLaunchPref) (*agent.ModelOption, []string, bool) {
+			capPref := pref
+			if isModelInheriting() && strings.TrimSpace(opts.parentModel) != "" {
+				lookup := strings.TrimSpace(opts.parentModel)
+				if name == "antigravity" {
+					if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
+						lookup = base
+					}
 				}
+				capPref.Model = lookup
 			}
-			capPref.Model = lookup
+			_, capOpt, efforts, canFast := effectiveLaunchCap(name, list, capPref)
+			if opts.hideFast {
+				canFast = false
+			}
+			return capOpt, efforts, canFast
 		}
-		var capOpt *agent.ModelOption
-		var efforts []string
-		var canFast bool
-		selOpt, capOpt, efforts, canFast = effectiveLaunchCap(name, list, capPref)
-		if opts.hideFast {
-			canFast = false
-		}
-		if len(efforts) > 0 || canFast {
+
+		ui.Dynamic(func() {
+			panelRev.Get()
+			a.sigs.track()
+			list := curList()
+			pref := curPref()
+			effortInheriting := isEffortInheriting()
+			_, efforts, canFast := resolveCap(list, pref)
+			if len(efforts) == 0 && !canFast {
+				return
+			}
 			hline()
 			fastOn := list.DefaultFast
 			if pref.Fast != nil {
@@ -789,11 +863,16 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 			drawFast := func() {
 				drawChip("fast-toggle", m.LaunchFast(), fastOn, iconBolt, func() {
 					// 显式点击快速开关始终保留明确布尔覆写（true/false），nil 仅用于未设置或恢复默认
-					next := pref
-					v := !fastOn
+					curL := curList()
+					next := curPref()
+					curFast := curL.DefaultFast
+					if next.Fast != nil {
+						curFast = *next.Fast
+					}
+					v := !curFast
 					next.Fast = &v
-					applyChange(next, capOpt)
-					a.markDirty()
+					applyChange(next)
+					bumpPanel()
 				})
 			}
 			ui.Column().Style(s.Gap(6)).Children(func() {
@@ -810,22 +889,22 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 						if opts.allowInherit && opts.effortInherit != nil {
 							drawChip("eff-inherit", m.LarkInherit(), effortInheriting, nil, func() {
 								*opts.effortInherit = true
-								effortInheriting = true
-								next := pref
+								next := curPref()
 								next.Effort = ""
-								applyChange(next, capOpt)
+								applyChange(next)
 								notifyChange(false, true)
 							})
 						}
 						drawChip("eff-default", m.CommonDefault(), !effortInheriting && pref.Effort == "", nil, func() {
 							if opts.effortInherit != nil {
 								*opts.effortInherit = false
-								effortInheriting = false
 							}
-							next := pref
+							curL := curList()
+							next := curPref()
+							capOpt, _, _ := resolveCap(curL, next)
 							next.Effort = ""
-							next.Fast = retainedFastOverride(name, list, capOpt, "", next.Fast)
-							applyChange(next, capOpt)
+							next.Fast = retainedFastOverride(name, curL, capOpt, "", next.Fast)
+							applyChange(next)
 							notifyChange(false, true)
 						})
 						for _, ef := range efforts {
@@ -833,12 +912,13 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 							drawChip("eff-"+ef, effortLabel(m, ef), !effortInheriting && strings.EqualFold(pref.Effort, ef), nil, func() {
 								if opts.effortInherit != nil {
 									*opts.effortInherit = false
-									effortInheriting = false
 								}
-								next := pref
+								curL := curList()
+								next := curPref()
+								capOpt, _, _ := resolveCap(curL, next)
 								next.Effort = ef
-								next.Fast = retainedFastOverride(name, list, capOpt, ef, next.Fast)
-								applyChange(next, capOpt)
+								next.Fast = retainedFastOverride(name, curL, capOpt, ef, next.Fast)
+								applyChange(next)
 								notifyChange(false, true)
 							})
 						}
@@ -849,13 +929,28 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 					})
 				}
 			})
-		}
+		})
 
-		// 4. 可选初始提示词与底部操作栏
+		// 4. 可选初始提示词（保持稳定节点不随点选重建）与底部操作栏
 		if opts.showPrompt {
 			hline()
-			promptArea = fieldArea(&a.launchPanel.prompt, m.LaunchPromptPlaceholder(), sz(56))
-			promptArea.OnChange(a.markDirty)
+			promptSig := ui.NewSignal(a.launchPanel.prompt).OwnedWrite()
+			promptArea = fieldAreaSig(promptSig, m.LaunchPromptPlaceholder(), sz(56))
+			ui.Watch(promptSig.Get, func(v, _ string) {
+				if a.launchPanel.prompt != v {
+					a.launchPanel.prompt = v
+				}
+				updateLocked()
+			})
+			ui.Watch(a.sigs.track, func(_, _ uint64) {
+				if promptSig.Peek() != a.launchPanel.prompt {
+					promptSig.Set(a.launchPanel.prompt)
+				}
+			})
+			promptArea.Element.OnFocus(func(f bool) {
+				promptFocused = f
+				updateLocked()
+			})
 			if opts.onLaunch != nil {
 				a.bindShortcutIn(promptArea.Element, "sendMessage", func() {
 					if !promptArea.Composing() {
@@ -864,8 +959,14 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 				})
 			}
 		}
-		canReset := !pref.isEmpty() || (opts.allowInherit && (!modelInheriting || !effortInheriting))
-		if opts.onLaunch != nil || canReset {
+		ui.Dynamic(func() {
+			panelRev.Get()
+			a.sigs.track()
+			pref := curPref()
+			canReset := !pref.isEmpty() || (opts.allowInherit && (!isModelInheriting() || !isEffortInheriting()))
+			if opts.onLaunch == nil && !canReset {
+				return
+			}
 			if !opts.showPrompt {
 				hline()
 			}
@@ -880,7 +981,7 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 								*opts.effortInherit = true
 							}
 						}
-						applyChange(agentLaunchPref{}, nil)
+						applyChange(agentLaunchPref{})
 						notifyChange(true, true)
 					})
 				}
@@ -895,7 +996,7 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 					})
 				}
 			})
-		}
+		})
 	})
 
 	if opts.onLaunch != nil {
@@ -910,9 +1011,7 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		})
 	}
 
-	searchFocused := searchIn != nil && searchIn.Focused()
-	promptFocused := promptArea != nil && promptArea.Focused()
-	return searchFocused || promptFocused || strings.TrimSpace(a.launchPanel.query) != "" || strings.TrimSpace(a.launchPanel.prompt) != ""
+	return updateLocked()
 }
 
 func drawModelChip(key, label, note string, selected bool, onClick func()) {
@@ -986,8 +1085,7 @@ func (a *app) dialogModelChip(key, ag string, pref *agentLaunchPref, open *bool)
 
 // dialogModelChipWith 是桌面端统一的表单模型选择基础组件（供新建工作区、讨论成员与飞书配置共用）。
 func (a *app) dialogModelChipWith(key, ag string, pref *agentLaunchPref, open *bool, opts modelChipOpts) (escaped bool) {
-	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	m := L()
 	name := agent.NormalizeName(ag)
 	b := ui.Row().Key(key).Style(
 		s.Height(sz(28)), s.Padding(0, 8), s.Gap(6), s.Radius(rControl), s.Align(s.Center),
@@ -996,19 +1094,9 @@ func (a *app) dialogModelChipWith(key, ag string, pref *agentLaunchPref, open *b
 	chipInst := launchLocalOf(b, "launch-chip-inst", func() uint64 { return 0 })
 	summary := launchLocalOf(b, "launch-chip-summary", pref.clone)
 	sumInh := launchLocalOf(b, "launch-chip-inherit", func() [2]bool { return [2]bool{} })
-	b.OnHover(func(in bool) {
-		if in {
-			// 悬停到配置按钮时提前预热该 agent 模型目录，不影响未碰按钮的弹窗调用序列
-			a.ensureAgentModels(ag, false)
-		}
-	})
-	if *open {
-		b.Style(s.Background(p.tint))
-	} else {
-		b.Style(s.Background(p.fill), s.Hover(s.Background(p.fillHi)))
-	}
-	pressable(b)
-	if !*open {
+	openSig := ui.NewSignal(*open).OwnedWrite()
+	summaryRev := ui.NewSignal(uint64(0)).OwnedWrite()
+	syncSummary := func() {
 		*summary = pref.clone()
 		if summary.Model != "" && summary.ModelLabel == "" {
 			if opt := agent.FindDisplayModel(a.modelCatalogs[name], summary.Model); opt != nil && opt.Label != "" {
@@ -1019,43 +1107,80 @@ func (a *app) dialogModelChipWith(key, ag string, pref *agentLaunchPref, open *b
 			opts.allowInherit && opts.modelInherit != nil && *opts.modelInherit,
 			opts.allowInherit && opts.effortInherit != nil && *opts.effortInherit,
 		}
+		summaryRev.Update(func(n uint64) uint64 { return n + 1 })
 	}
-	b.Children(func() {
-		modelInh, effortInh := sumInh[0], sumInh[1]
-		if opts.allowInherit {
-			switch {
-			case modelInh && effortInh:
-				ui.Text(m.LarkInherit()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			case !modelInh && !effortInh && summary.isEmpty():
-				ui.Text(m.LarkModelAgentDefault()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			default:
-				disp := summary.clone()
-				if modelInh {
-					disp.Model, disp.ModelLabel = m.LarkInherit(), m.LarkInherit()
-				} else if strings.TrimSpace(disp.Model) == "" {
-					disp.Model, disp.ModelLabel = m.LarkModelAgentDefault(), m.LarkModelAgentDefault()
-				}
-				if effortInh {
-					disp.Effort = m.LarkInherit()
-				}
-				drawLaunchSummary(disp)
-			}
-		} else if summary.isEmpty() {
-			ui.Text(m.CommonDefault()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-		} else {
-			drawLaunchSummary(*summary)
+	if !*open {
+		syncSummary()
+	}
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		if openSig.Peek() != *open {
+			openSig.Set(*open)
 		}
-		ui.Icon(iconChevron).Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
+		if !*open {
+			syncSummary()
+		}
 	})
-	wasOpen := *open
+	hoveredSig := ui.NewSignal(false).OwnedWrite()
+	b.OnHover(func(in bool) {
+		hoveredSig.Set(in)
+		if in {
+			// 悬停到配置按钮时提前预热该 agent 模型目录，不影响未碰按钮的弹窗调用序列
+			a.ensureAgentModels(ag, false)
+		}
+	})
+	b.Style(
+		s.Background(func() s.Color {
+			p := colors(ui.Current().Theme())
+			if openSig.Get() {
+				return p.tint
+			}
+			if hoveredSig.Get() {
+				return p.fillHi
+			}
+			return p.fill
+		}),
+	)
+	pressable(b)
+	b.Children(func() {
+		ui.Dynamic(func() {
+			summaryRev.Get()
+			modelInh, effortInh := sumInh[0], sumInh[1]
+			if opts.allowInherit {
+				switch {
+				case modelInh && effortInh:
+					ui.Text(m.LarkInherit()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				case !modelInh && !effortInh && summary.isEmpty():
+					ui.Text(m.LarkModelAgentDefault()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				default:
+					disp := summary.clone()
+					if modelInh {
+						disp.Model, disp.ModelLabel = m.LarkInherit(), m.LarkInherit()
+					} else if strings.TrimSpace(disp.Model) == "" {
+						disp.Model, disp.ModelLabel = m.LarkModelAgentDefault(), m.LarkModelAgentDefault()
+					}
+					if effortInh {
+						disp.Effort = m.LarkInherit()
+					}
+					drawLaunchSummary(disp)
+				}
+			} else if summary.isEmpty() {
+				ui.Text(m.CommonDefault()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			} else {
+				drawLaunchSummary(*summary)
+			}
+		})
+		ui.Icon(iconChevron).Style(s.FontSize(fsSmall), s.TextColor(func() s.Color { return colors(ui.Current().Theme()).faint }), s.NoShrink(true))
+	})
 	b.OnClick(func() {
 		*open = !*open
 		if *open {
 			*chipInst = launchPanelSeq.Add(1)
+		} else {
+			syncSummary()
 		}
-		a.markDirty()
+		openSig.Set(*open)
 	})
-	if *open {
+	ui.Show(openSig.Get, func() {
 		a.agentLaunchOverlay(b, agentLaunchPanelOpts{
 			key:            fmt.Sprintf("%s-%d", key, *chipInst),
 			agent:          ag,
@@ -1069,15 +1194,16 @@ func (a *app) dialogModelChipWith(key, ag string, pref *agentLaunchPref, open *b
 			parentEffort:   opts.parentEffort,
 			onChange:       opts.onChange,
 			closeOnOutside: true,
-			fresh:          !wasOpen,
 			place:          ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4},
 			onEscape: func() {
 				*open = false
 				escaped = true
+				syncSummary()
+				openSig.Set(false)
 				a.markDirty()
 			},
 		})
-	}
+	})
 	return escaped
 }
 
@@ -1103,8 +1229,7 @@ type agentModelPickerOpts struct {
 // 收起时展示当前 Agent 图标、名称与模型/档位摘要；点开后复用与「+」菜单一致的左栏 Agent 列表 + 右侧模型浮层。
 // 返回本帧是否打开或刚由 Esc 关闭（供外层 Dialog 防止 Esc 穿透关闭整个弹窗）。
 func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
-	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	m := L()
 	normCur := agent.NormalizeName(opts.curAgent)
 	label := opts.label
 	if label == "" {
@@ -1118,18 +1243,31 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 	if opts.fullWidth {
 		b.Style(s.Width(s.Fill))
 	}
-	st := menuStateOf(b)
+	st := menuStateByKey(b, opts.key)
 	wasOpen := st.open
-	if st.open {
-		b.Style(s.Background(p.tint), s.BorderColor(s.Palette.Accent))
-	} else {
-		b.Style(s.Background(p.fill), s.BorderColor(p.line))
-		if !opts.disabled {
-			b.Style(s.Hover(s.Background(p.fillHi)))
-		}
-	}
+	hoveredSig := ui.NewSignal(false).OwnedWrite()
+	b.Style(
+		s.Background(func() s.Color {
+			pal := colors(ui.Current().Theme())
+			if st.openGenSig.Get() != 0 {
+				return pal.tint
+			}
+			if !opts.disabled && hoveredSig.Get() {
+				return pal.fillHi
+			}
+			return pal.fill
+		}),
+		s.BorderColor(func() s.Color {
+			pal := colors(ui.Current().Theme())
+			if st.openGenSig.Get() != 0 {
+				return ui.Current().Theme().Accent
+			}
+			return pal.line
+		}),
+	)
 	pressable(b)
 	b.OnHover(func(in bool) {
+		hoveredSig.Set(in)
 		if in && !opts.disabled {
 			a.prewarmAgentModels()
 		}
@@ -1234,20 +1372,15 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 			configurable := models && agentCanConfigureModel(ag)
 			it := agentMenuItem(pm, ag, agentTitle(ag), itemPref).Checked(isCur)
 			if configurable {
-				it.Panel(func(row ui.Element, inst uint64, closePanel, _ func()) (bool, bool) {
-					draft := agentMenuDraft(row, ag, itemPref)
-					inhDraft := launchLocalOf(row, "launch-inh-"+ag, func() [2]bool { return [2]bool{itemModelInh, itemEffortInh} })
-					// 当外部当前项刚切换时同步草稿基线
-					if isCur && !st.panelHovered {
-						*draft = itemPref.clone()
-						*inhDraft = [2]bool{itemModelInh, itemEffortInh}
-					}
+				it.Panel(func(h menuPanelHost) {
+					draft := agentMenuDraft(h.st, ag, itemPref)
+					inhDraft := menuDraftOf(h.st, "launch-inh-"+ag, func() [2]bool { return [2]bool{itemModelInh, itemEffortInh} })
 					pmModel, pmEffort := "", ""
 					if canInh {
 						pmModel, pmEffort = opts.parentModel, opts.parentEffort
 					}
-					return a.agentLaunchOverlay(row, agentLaunchPanelOpts{
-						key:           fmt.Sprintf("picker-%s-%s-%d", opts.key, ag, inst),
+					a.agentLaunchOverlay(h.anchor, agentLaunchPanelOpts{
+						key:           fmt.Sprintf("picker-%s-%s-%d", opts.key, ag, h.inst),
 						agent:         ag,
 						pref:          draft,
 						showPrompt:    false,
@@ -1257,6 +1390,9 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 						effortInherit: &inhDraft[1],
 						parentModel:   pmModel,
 						parentEffort:  pmEffort,
+						noAnimate:     h.noAnimate,
+						onHover:       h.setHovered,
+						onLock:        h.setLocked,
 						onChange: func(mc, ec bool) {
 							if opts.onSelect != nil {
 								if !isCur {
@@ -1265,7 +1401,7 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 								opts.onSelect(ag, draft.clone(), inhDraft[0], inhDraft[1], mc, ec)
 							}
 						},
-						onEscape: closePanel,
+						onEscape: h.closePanel,
 					})
 				})
 			}

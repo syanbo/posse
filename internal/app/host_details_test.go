@@ -100,6 +100,7 @@ func TestHostDetailsOverviewTabsAndLegacyFallback(t *testing.T) {
 	}
 	a.hostDlg.tab = hostTabOverview
 	a.hostDlg.detail.liveKey = detailLiveKey(h.ID, b)
+	a.markDirty()
 	settle(tt)
 	if !tt.HasText(m.HostTabSettings() + " *") {
 		t.Fatalf("dirty settings tab marker missing: %v", tt.Texts())
@@ -289,6 +290,7 @@ func TestRemoteMemoryPanelBreakdownAndFallback(t *testing.T) {
 
 	b.mem.remoteUnsupported = true
 	b.mem.remoteTruncated = false
+	b.markDirty()
 	settle(tt)
 	if !tt.HasText(m.MemoryRemoteNote("bwh")) {
 		t.Fatalf("remote memory panel missing legacy fallback note: %v", tt.Texts())

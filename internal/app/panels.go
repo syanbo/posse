@@ -27,7 +27,10 @@ type panelPoll struct {
 // due 在画面板时调用，报告现在要不要开始读；要读时记为正在读，读完在界面线程调用 done。
 // 不到点时约好到点的回调：通过内部信号唤醒重新检查。
 func (p *panelPoll) due(every time.Duration) bool {
-	c := ui.Current()
+	var c *ui.Context
+	if ui.InWindow() {
+		c = ui.Current()
+	}
 	if p.busy {
 		return false
 	}

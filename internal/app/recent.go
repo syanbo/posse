@@ -361,53 +361,84 @@ func (a *app) recentAgentMenu(w *workspace) {
 
 // recentList 是文件栏的"历史"页：当前项目的会话，支持项目内搜索与按 agent 筛选，点一个在当前工作区顶部标签栏里直接查看。
 func (a *app) recentList(w *workspace) {
-	c := ui.Current()
 	m := L()
-	a.pollRecent(w)
 	r := &a.recent
 	ui.Row().Style(style.Padding(8, 8, 4, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-			in := clearableField(&r.query, m.HistorySearchLabel(), func() {
+			sig := ptrSignal(&r.query, func() {
+				a.searchRecent(w, 180*time.Millisecond)
+				a.markDirty()
+			})
+			ui.Watch(func() string {
+				a.sigs.track()
+				return r.query
+			}, func(v, _ string) {
+				if sig.Peek() != v {
+					sig.Set(v)
+				}
+			})
+			in := fieldBox(sig, &r.query, m.HistorySearchLabel(), 0, 0, true, nil, func() {
 				a.searchRecent(w, 0)
 				a.markDirty()
 			})
 			in.Element.Label(m.HistorySearchLabel())
-			in.OnChange(func() {
-				a.searchRecent(w, 180*time.Millisecond)
-				a.markDirty()
-			})
 			in.OnShortcut(0, ui.KeyEscape, func() {
 				if r.query != "" {
 					r.query = ""
+					sig.Set("")
 					a.searchRecent(w, 0)
 					a.markDirty()
 				}
 			})
 		})
-		a.recentAgentMenu(w)
+		a.reactive(func() {
+			a.recentAgentMenu(w)
+		})
 	})
-	if r.searchStale && strings.TrimSpace(r.query) != "" {
-		a.searchRecent(w, 0)
-	}
-	q := strings.TrimSpace(r.query)
-	agentFilter := historyAgents[r.agent]
-	ui.ScrollView().Style(style.Grow(1)).Children(func() {
-		ui.Column().Style(style.Padding(4, 8, 16, 8), style.Gap(2)).Children(func() {
-			if q != "" {
-				if r.searchErr != "" {
-					usageNote(m.HistoryQueryFailed(r.searchErr))
-					return
-				}
-				matched := r.resQuery == q && r.resAgent == r.agent
-				if r.searching && !matched {
-					if wait := time.Until(r.askedAt.Add(300 * time.Millisecond)); wait > 0 {
-						ui.OnCleanup(c.After(wait, a.markDirty))
-					} else {
-						usageNote(m.HistorySearching())
+	a.reactive(func() {
+		c := ui.Current()
+		m := L()
+		a.runPending()
+		a.pollRecent(w)
+		if r.searchStale && strings.TrimSpace(r.query) != "" {
+			a.searchRecent(w, 0)
+		}
+		q := strings.TrimSpace(r.query)
+		agentFilter := historyAgents[r.agent]
+		ui.ScrollView().Style(style.Grow(1)).Children(func() {
+			ui.Column().Style(style.Padding(4, 8, 16, 8), style.Gap(2)).Children(func() {
+				if q != "" {
+					if r.searchErr != "" {
+						usageNote(m.HistoryQueryFailed(r.searchErr))
 						return
 					}
-					// 防抖或快速搜索期间若已有上一轮搜索结果，先保留显示，避免列表闪回未搜索的全量会话。
-					if r.resQuery != "" {
+					matched := r.resQuery == q && r.resAgent == r.agent
+					if r.searching && !matched {
+						if wait := time.Until(r.askedAt.Add(300 * time.Millisecond)); wait > 0 {
+							ui.OnCleanup(c.After(wait, a.markDirty))
+						} else {
+							usageNote(m.HistorySearching())
+							return
+						}
+						// 防抖或快速搜索期间若已有上一轮搜索结果，先保留显示，避免列表闪回未搜索的全量会话。
+						if r.resQuery != "" {
+							for i, hit := range r.hits {
+								if i > 0 {
+									hline().Style(style.Margin(0, 8))
+								}
+								a.recentSessionCard(w, hit.Session, &hit)
+							}
+							return
+						}
+					}
+					if matched && len(r.hits) == 0 && !r.searching {
+						usageNote(m.HistoryNoResults(q))
+						return
+					}
+					if matched {
+						if r.anyWord && len(r.hits) > 0 {
+							usageNote(m.HistoryAnyWord())
+						}
 						for i, hit := range r.hits {
 							if i > 0 {
 								hline().Style(style.Margin(0, 8))
@@ -417,44 +448,28 @@ func (a *app) recentList(w *workspace) {
 						return
 					}
 				}
-				if matched && len(r.hits) == 0 && !r.searching {
-					usageNote(m.HistoryNoResults(q))
-					return
-				}
-				if matched {
-					if r.anyWord && len(r.hits) > 0 {
-						usageNote(m.HistoryAnyWord())
-					}
-					for i, hit := range r.hits {
-						if i > 0 {
-							hline().Style(style.Margin(0, 8))
+				shown := r.sessions
+				if agentFilter != "" {
+					shown = make([]history.Session, 0, len(r.sessions))
+					for _, s := range r.sessions {
+						if s.Agent == agentFilter {
+							shown = append(shown, s)
 						}
-						a.recentSessionCard(w, hit.Session, &hit)
-					}
-					return
-				}
-			}
-			shown := r.sessions
-			if agentFilter != "" {
-				shown = make([]history.Session, 0, len(r.sessions))
-				for _, s := range r.sessions {
-					if s.Agent == agentFilter {
-						shown = append(shown, s)
 					}
 				}
-			}
-			switch {
-			case !r.loaded || (r.poll.busy && len(shown) == 0):
-				usageNote(m.CommonLoading())
-			case len(shown) == 0:
-				usageNote(m.RecentEmpty())
-			}
-			for i, s := range shown {
-				if i > 0 {
-					hline().Style(style.Margin(0, 8))
+				switch {
+				case !r.loaded || (r.poll.busy && len(shown) == 0):
+					usageNote(m.CommonLoading())
+				case len(shown) == 0:
+					usageNote(m.RecentEmpty())
 				}
-				a.recentSessionCard(w, s, nil)
-			}
+				for i, s := range shown {
+					if i > 0 {
+						hline().Style(style.Margin(0, 8))
+					}
+					a.recentSessionCard(w, s, nil)
+				}
+			})
 		})
 	})
 }

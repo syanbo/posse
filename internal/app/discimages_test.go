@@ -103,6 +103,7 @@ func TestDiscImageViewer(t *testing.T) {
 	}
 	for i := 0; i < 50 && a.discView.bm == nil; i++ {
 		time.Sleep(10 * time.Millisecond)
+		a.runPending()
 		tt.Frame()
 	}
 	if a.discView.bm == nil || a.discView.size != image.Pt(900, 240) {

@@ -153,6 +153,7 @@ func TestFilesTabOpenEditSave(t *testing.T) {
 	// 编辑后 ⌘S 保存到磁盘，未保存标记消失
 	d.ed.Select(0, 0)
 	d.ed.Insert("// edited\n")
+	a.markDirty()
 	tt.Frame()
 	if !d.isModified() || a.dirtyCount.Load() != 1 {
 		t.Fatalf("modified=%v dirty=%d", d.isModified(), a.dirtyCount.Load())
@@ -200,6 +201,7 @@ func TestFilesTabOpenEditSave(t *testing.T) {
 		t.Fatal("saving over an outside change should ask first")
 	}
 	a.confirming = false
+	a.markDirty()
 	tt.Frame()
 	// 用磁盘上的：放弃自己的改动
 	if err := tt.Click("用磁盘上的"); err != nil {
@@ -595,17 +597,21 @@ func TestMenuCloseTabBehindDialog(t *testing.T) {
 	v := a.files[w.ID]
 	until(t, tt, "opened", func() bool { return v.cur != nil && v.cur.kind == docText })
 	a.confirm("确认？", "", "好", func() {})
+	a.markDirty()
 	tt.Frame()
 	tt.Frame()
 	a.menuCloseTab = true
+	a.markDirty()
 	tt.Frame()
 	if len(v.docs) != 1 {
 		t.Fatal("⌘W from the menu closed a tab behind the dialog")
 	}
 	a.confirming = false
+	a.markDirty()
 	tt.Frame()
 	tt.Frame()
 	a.menuCloseTab = true
+	a.markDirty()
 	tt.Frame()
 	if len(v.docs) != 0 {
 		t.Fatal("⌘W from the menu should close the tab")
@@ -817,6 +823,7 @@ func TestPanelsSnapOnProjectSwitch(t *testing.T) {
 	}
 	settle(tt)
 	a.selected = "w4"
+	a.markDirty()
 	tt.Frame()
 	if a.filesPanelShown != 0 {
 		t.Fatalf("switching to a closed project should hide at once, shown %v", a.filesPanelShown)
@@ -1442,6 +1449,7 @@ func TestDoubleShift(t *testing.T) {
 	}
 	// 别的对话框开着时不叠一个随处搜索上去，这一下也作废
 	a.confirm("确认", "", "好", func() {})
+	a.markDirty()
 	tt.Frame()
 	tap()
 	tap()

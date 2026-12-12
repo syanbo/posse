@@ -158,6 +158,7 @@ func TestTargetGitWorktreeProduction(t *testing.T) {
 	}
 	for _, path := range []string{"link.png", "module", "gone.txt", "directory.txt"} {
 		v.cur = owner
+		a.markDirty()
 		tt.Frame()
 		d = clickWorktreeFile(t, v, tt, path)
 		if d.kind != docDiff || d.diff.compareErr != "" {
@@ -333,12 +334,15 @@ func TestTargetGitWorktreeFailureAndLate(t *testing.T) {
 			switch tc.action {
 			case "tab":
 				v.cur = draft
+				a.markDirty()
 				tt.Frame()
 			case "close":
 				a.dropDoc(v, d)
+				a.markDirty()
 				tt.Frame()
 			case "reconnect":
 				a.host.detach()
+				a.markDirty()
 				tt.Frame()
 			}
 			if d.diff != nil && (d.diff.loading || d.diff.loaded) {
@@ -354,8 +358,10 @@ func TestTargetGitWorktreeFailureAndLate(t *testing.T) {
 				if err := a.host.connect(context.Background(), old.client); err != nil {
 					t.Fatal(err)
 				}
+				a.markDirty()
 			} else {
 				v.cur = d
+				a.markDirty()
 			}
 			until(t, tt, "worktree read resumed", func() bool {
 				if calls.Load() < 2 {

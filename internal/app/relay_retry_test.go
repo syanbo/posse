@@ -32,6 +32,7 @@ func TestRelayCardRetriesAfterFailure(t *testing.T) {
 		t.Fatalf("after a failure loaded=%v old=%v", r.loaded, r.old)
 	}
 	r.loadedAt = time.Now().Add(-relayRetry)
+	a.markDirty()
 	tt.Frame()
 	for !r.loaded && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)

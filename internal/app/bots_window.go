@@ -727,15 +727,17 @@ func (a *app) rolesConfirmDialog() {
 
 // rolesWindowView 渲染独立全局「角色与小队」窗口：顶栏 Tab + 单一主按钮 + 左栏列表 / 右栏直接编辑详情。
 func (a *app) rolesWindowView() {
+	c := ui.Current()
 	owner := a.rolesOwner()
+	c.PresentMenus(owner.presentRolesMenu)
+	ui.Watch(func() bool { return c.Theme().Dark }, func(dark, _ bool) {
+		c.SetTheme(posseTheme(dark))
+	})
 	owner.reactive(func() {
-		c := ui.Current()
 		owner.runPending()
-		c.SetTheme(posseTheme(c.Theme().Dark))
 		if c.Vibrancy().Get() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
 			c.Root().Style(style.Background(style.Transparent))
 		}
-		c.PresentMenus(owner.presentRolesMenu)
 		t, p, m := c.Theme(), colors(c.Theme()), L()
 		sideBg, _, canvasBg := chromeColors(owner.state.ThemeMaterial)
 		rw := &owner.rolesWin

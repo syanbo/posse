@@ -62,9 +62,11 @@ func (a *app) previewParked(wsID string, term terminalInfo) {
 	sid := sessionID(term)
 	if sid == "" {
 		p.loading = false
+		a.markDirty()
 		return
 	}
 	p.loading = true
+	a.markDirty()
 	req, r := p.req, a.request()
 	ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
 	p.cancel = cancel
@@ -119,7 +121,7 @@ func (a *app) clearParkedPreview() {
 			if l := st.leaf(paneID); l != nil && len(l.Tabs) == 0 {
 				focused := st.Focus == paneID
 				prune(&st, func(n *paneNode) bool { return len(n.Tabs) > 0 })
-				a.setLayout(wsID, st)
+				a.setLayoutState(wsID, st, false)
 				if focused {
 					if w := a.workspace(wsID); w != nil {
 						next := ""
@@ -129,6 +131,7 @@ func (a *app) clearParkedPreview() {
 						a.selectKey(w, next, false)
 					}
 				}
+				a.saveState()
 			}
 		}
 	}
@@ -140,6 +143,7 @@ func (a *app) clearParkedPreview() {
 			}
 		}
 	}
+	a.markDirty()
 }
 
 // parkedPreviewPaneID 返回当前工作区休眠预览锚定的分屏格 ID；未预览或未锚定时为空。

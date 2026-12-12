@@ -109,6 +109,7 @@ func (a *app) posseSkillsBar() {
 	dismiss := func() {
 		a.state.PosseSkillsPrompted = version
 		a.saveState()
+		a.markDirty()
 	}
 	sideNotice(false, title, body, dismiss, func() {
 		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
@@ -118,6 +119,7 @@ func (a *app) posseSkillsBar() {
 			}
 			b.OnClick(func() {
 				a.installPosseSkills(m)
+				a.markDirty()
 			})
 			pressable(textButton(m.SidebarPosseSkillsView())).OnClick(func() {
 				a.openBoard(skillsBoardID)
@@ -126,6 +128,7 @@ func (a *app) posseSkillsBar() {
 				if owner.state.SidebarHidden {
 					owner.toggleSidebar()
 				}
+				a.markDirty()
 			})
 		})
 	})

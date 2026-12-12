@@ -98,6 +98,7 @@ func (a *app) openDiscTab(roomKey string) {
 		}
 	}
 	owner.selectDiscussion(roomKey)
+	owner.markDirty()
 	owner.disc.focusInput = roomKey
 }
 

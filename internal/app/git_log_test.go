@@ -484,10 +484,12 @@ func targetLogPanelTester(a *app, v *filesView) *ui.Tester {
 	v.git.poll.at = time.Now()
 	v.git.branches.list = []gitx.Branch{}
 	return newTester(func() {
-		a.runPending()
 		ui.Column().Style(s.Grow(1)).Children(func() {
 			body := ui.Box().Style(s.Grow(1))
-			a.logPanel(&a.workspaces[0], body)
+			a.reactive(func() {
+				a.runPending()
+				a.logPanel(&a.workspaces[0], body)
+			})
 		})
 	}, 1200, 760)
 }
@@ -554,10 +556,12 @@ func TestTargetGitLogPanelResume(t *testing.T) {
 			case "reconnect":
 				old := a.request()
 				a.host.detach()
+				a.markDirty()
 				tt.Frame()
 				if err := a.host.connect(context.Background(), old.client); err != nil {
 					t.Fatal(err)
 				}
+				a.markDirty()
 			case "close":
 				a.closeLog(v, d)
 				waitFileUpdate(t, a)

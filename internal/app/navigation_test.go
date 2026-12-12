@@ -150,6 +150,7 @@ func TestModuleSwitchSidebarNoSlide(t *testing.T) {
 	tt := newPreviewTester(a, true)
 	// 切到无侧栏板位（previewBoardID）验证切回工作台时不走滑入动画。
 	a.selected = previewBoardID
+	a.markDirty()
 	settle(tt)
 	if a.sidebarShown != 0 {
 		t.Fatalf("sidebar shown on sidebarless board: %v", a.sidebarShown)

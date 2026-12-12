@@ -483,7 +483,7 @@ func (a *app) startChat(workspaceID string) {
 	if !a.request().canWrite() {
 		return
 	}
-	if picker := a.chatPicker; picker != nil && picker.workspace == workspaceID && picker.request.canWrite() {
+	if picker := a.chatPicker; picker != nil && picker.menu.open && picker.workspace == workspaceID && picker.request.canWrite() {
 		return
 	}
 	pref := a.state.ChatLaunch
@@ -500,9 +500,17 @@ func (a *app) openChatPicker(workspaceID string, launch bool) {
 	if !r.canWrite() {
 		return
 	}
-	a.chatPicker = &chatLaunchPicker{
+	picker := &chatLaunchPicker{
 		request: r, workspace: workspaceID, openedSelected: a.selected, launch: launch, menu: menuState{open: true},
 	}
+	picker.menu.onClose = func() {
+		if a.chatPicker == picker {
+			a.chatPicker = nil
+			a.markDirty()
+		}
+	}
+	a.chatPicker = picker
+	a.markDirty()
 }
 
 func (a *app) chatPickerView(anchor ui.Element) {
@@ -528,6 +536,7 @@ func (a *app) chatPickerView(anchor ui.Element) {
 		a.state.ChatLaunch = chatLaunchPref{Agent: ag, agentLaunchPref: pref}
 		a.saveState()
 		a.chatPicker = nil
+		a.markDirty()
 		if picker.launch {
 			if picker.workspace != "" {
 				a.startChat(picker.workspace)
@@ -539,7 +548,7 @@ func (a *app) chatPickerView(anchor ui.Element) {
 	models := a.modelsSupported()
 	saved := a.state.ChatLaunch
 	hasDefault := slices.Contains(choices, saved.Agent)
-	panel := menuAt(anchor, &picker.menu, func(m *popMenu) {
+	menuAt(anchor, &picker.menu, func(m *popMenu) {
 		for _, ag := range choices {
 			configurable := models && agentCanConfigureModel(ag)
 			var pref agentLaunchPref
@@ -551,14 +560,17 @@ func (a *app) chatPickerView(anchor ui.Element) {
 				item.Checked(saved.Agent == ag)
 			}
 			if configurable {
-				item.PanelOnly().Panel(func(row ui.Element, inst uint64, closePanel, closeMenu func()) (bool, bool) {
-					return a.agentLaunchOverlay(row, agentLaunchPanelOpts{
-						key: fmt.Sprintf("chat-default-%s-%d", ag, inst), agent: ag, pref: agentMenuDraft(row, ag, pref), submitLabel: label,
+				item.PanelOnly().Panel(func(h menuPanelHost) {
+					a.agentLaunchOverlay(h.anchor, agentLaunchPanelOpts{
+						key: fmt.Sprintf("chat-default-%s-%d", ag, h.inst), agent: ag, pref: agentMenuDraft(h.st, ag, pref), submitLabel: label,
+						noAnimate: h.noAnimate,
+						onHover:   h.setHovered,
+						onLock:    h.setLocked,
 						onLaunch: func(next agentLaunchPref, _ string) {
 							save(ag, next)
-							closeMenu()
+							h.closeMenu()
 						},
-						onEscape: closePanel,
+						onEscape: h.closePanel,
 					})
 				})
 			} else if item.Chosen() {
@@ -568,9 +580,14 @@ func (a *app) chatPickerView(anchor ui.Element) {
 	})
 	if !picker.menu.open {
 		a.chatPicker = nil
-	} else if a.termAreaRef[a.pane].FocusWithin() {
-		// 从别的页面切入聊天时，晚到的终端会自动取焦点，导致 Esc 被发进终端。
-		panel.Focus()
+	} else {
+		// 用独立 Watch 监听终端夺焦（避免在父级 reactive 内直接读 FocusWithin 引起焦点变更反复重建菜单）。
+		ui.Watch(func() bool { return a.termAreaRef[a.pane].FocusWithin() }, func(focused, _ bool) {
+			if focused && a.chatPicker == picker && picker.menu.open && picker.menu.panelEl != (ui.Element{}) {
+				// 从别的页面切入聊天时，晚到的终端会自动取焦点，导致 Esc 被发进终端。
+				picker.menu.panelEl.Focus()
+			}
+		})
 	}
 }
 

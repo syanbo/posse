@@ -2486,6 +2486,7 @@ func (a *app) confirm(title, body, verb string, do func()) {
 	a.confirmAltVerb, a.confirmAltDo = "", nil
 	a.confirmFocusCancel = false
 	a.confirming = true
+	a.markDirty()
 }
 
 // confirmChoice 是有两个动作的确认框：verb、do 是稳妥的那个，打开时选中它（回车按它）；alt 是会丢东西的那个。

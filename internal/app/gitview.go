@@ -473,6 +473,7 @@ func (a *app) openDiffMode(w *workspace, s diffSpec, siblings []diffSpec, first,
 				}
 				a.attachDocToActiveDisc(w, oldKey)
 			}
+			a.markDirty()
 			return
 		}
 		df.state.Layout, df.state.IgnoreWhitespace = d.diff.state.Layout, d.diff.state.IgnoreWhitespace
@@ -496,6 +497,7 @@ func (a *app) openDiffMode(w *workspace, s diffSpec, siblings []diffSpec, first,
 			a.attachDocToActiveDisc(w, newKey)
 		}
 		a.loadDiff(v, d)
+		a.markDirty()
 		return
 	}
 	d := &fileDoc{fileDocument: &fileDocument{path: key}, diff: df}
@@ -518,6 +520,7 @@ func (a *app) openDiffMode(w *workspace, s diffSpec, siblings []diffSpec, first,
 		a.attachDocToActiveDisc(w, docKey(d))
 	}
 	a.loadDiff(v, d)
+	a.markDirty()
 }
 
 // reopenDiff 换掉已经开着的 diff。人正在看比较或终端时留在原地，diff 在后台重读。

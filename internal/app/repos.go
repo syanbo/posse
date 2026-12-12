@@ -356,7 +356,10 @@ func (a *app) pollReposBackground(w *workspace) {
 
 // pollReposMode 统一驱动前景（文件栏可见）与后台（文件栏关闭）两种档位的仓库扫描与状态轮询。
 func (a *app) pollReposMode(v *filesView, background bool) {
-	c := ui.Current()
+	var c *ui.Context
+	if ui.InWindow() {
+		c = ui.Current()
+	}
 	if a.remoteHost() && !a.targetGitSession(v) {
 		return
 	}
@@ -425,7 +428,10 @@ func (a *app) rescanDue(v *filesView) bool {
 }
 
 func (a *app) rescanDueEvery(v *filesView, pollEvery time.Duration) bool {
-	c := ui.Current()
+	var c *ui.Context
+	if ui.InWindow() {
+		c = ui.Current()
+	}
 	if a.remoteHost() && !a.targetGitReady() {
 		return false
 	}

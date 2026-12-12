@@ -46,6 +46,7 @@ func TestProjectDrop(t *testing.T) {
 		t.Fatal("Escape did not close the confirmation")
 	}
 	a.confirm("t", "", "v", func() {})
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("取消"); err != nil {
 		t.Fatal(err)
@@ -95,6 +96,7 @@ func TestConfirmKeys(t *testing.T) {
 	done := make(chan struct{}, 1)
 	open := func() {
 		a.confirm("t", "", "执行", func() { done <- struct{}{} })
+		a.markDirty()
 		tt.Frame()
 		tt.Frame()
 	}

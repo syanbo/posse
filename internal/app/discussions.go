@@ -553,17 +553,24 @@ type discBoard struct {
 
 	// 输入区：当前草稿内嵌，切换后留在 drafts 中。
 	discDraft
-	drafts        map[string]discDraft
-	focusInput    string // 切回群聊标签时一次性把键盘焦点交给对应群聊输入框
-	enterSendKey  string // 纯回车拦截后在下一帧触发对应群聊发送（避免与 Shift+Enter 换行和 @ 选人冲突）
-	enterSendText string // 纯回车瞬间从 k.Text() 捕获的正文快照，防止同帧后续输入混入
+	drafts          map[string]discDraft
+	focusInput      string // 切回群聊标签时一次性把键盘焦点交给对应群聊输入框
+	inputFocusedKey string // 保留式重建期间维持当前讨论输入框的键盘焦点
+	enterSendKey    string // 纯回车拦截后在下一帧触发对应群聊发送（避免与 Shift+Enter 换行和 @ 选人冲突）
+	enterSendText   string // 纯回车瞬间从 k.Text() 捕获的正文快照，防止同帧后续输入混入
 
-	panel     bool // 右边一栏开着
-	panelDrag rightPanelDrag
-	search    string
-	hits      []discMessage
-	searchQ   string // 已提交的搜索词
-	searchSeq uint64
+	panel         bool // 右边一栏开着
+	panelDrag     rightPanelDrag
+	bodyW         float32 // 缓存当前群聊主区域宽度，避免 markDirty 重建时首帧退化为 0 闪空
+	bodyKey       string
+	panelAnimInit bool
+	panelAnimVal  float32
+	panelAnimVel  float32
+	panelAnimKey  string
+	search        string
+	hits          []discMessage
+	searchQ       string // 已提交的搜索词
+	searchSeq     uint64
 
 	newOpen     bool
 	newTitle    string
@@ -750,8 +757,10 @@ func (a *app) applyDiscussions(p *discPoll) {
 			a.closeBoard()
 		}
 	}
+	applied := p.list != nil
 	// 发出之后意图换过了（跳到最新、换了讨论）：这份结果过期，丢掉，等下一次按新意图取
 	if v := p.view; v != nil && p.key == b.sel && p.gen == a.discGen() {
+		applied = true
 		switch {
 		case !v.Delta:
 			b.d = newDiscDetail(*v)
@@ -779,6 +788,9 @@ func (a *app) applyDiscussions(p *discPoll) {
 			}
 			a.advanceWantedDisc(b.sel, b.d.rev, p.gen)
 		}
+	}
+	if applied {
+		a.markDirty()
 	}
 }
 
@@ -955,48 +967,93 @@ func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) 
 	c := ui.Current()
 	b, m := &a.disc, L()
 	p := colors(c.Theme())
+	if b.bodyKey != roomKey {
+		b.bodyKey, b.bodyW = roomKey, 0
+	}
+	// 纯只读互斥兜底：工作区文件栏开着时不展开群聊详情栏，杜绝渲染期写盘与同屏双右栏
+	panelOpen := b.panel && d != nil && !a.filesPanelOpen()
+	target := float32(0)
+	if panelOpen {
+		target = 1
+	}
+	if !b.panelAnimInit || b.panelAnimKey != roomKey {
+		b.panelAnimInit, b.panelAnimKey = true, roomKey
+		b.panelAnimVal, b.panelAnimVel = target, 0
+	}
+	slide := ui.NewAnimated(b.panelAnimVal, panelSlideAnim)
+	if b.panelAnimVal != target || b.panelAnimVel != 0 {
+		anim := panelSlideAnim
+		anim.Spring.Velocity = b.panelAnimVel
+		slide.Animate(target, anim)
+	}
+	ui.Watch(slide.Get, func(v, _ float32) {
+		b.panelAnimVal = v
+		b.panelAnimVel = slide.Velocity()
+	})
+	ui.OnCleanup(func() {
+		b.panelAnimVal = slide.Peek()
+		b.panelAnimVel = slide.Velocity()
+	})
+
 	body := ui.Row().Key("disc-body-"+roomKey).Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch), style.Background(p.card), style.Overflow(style.Clip))
 	bodySize := body.Size()
+	ui.Watch(bodySize.Get, func(sz, _ ui.Size) {
+		if sz.Width > 0 && b.bodyKey == roomKey {
+			b.bodyW = sz.Width
+		}
+	})
 	drag := &b.panelDrag
+	dragRev := ui.NewSignal(uint64(0))
+	metrics := func() (w, maxWidth, width, slotW, shown float32, compact, hasPanel, covered, resizable bool) {
+		dragRev.Get()
+		w = bodySize.Get().Width
+		if w <= 0 {
+			w = b.bodyW
+		}
+		if w <= 0 {
+			return
+		}
+		maxWidth = min(float32(filesPanelMax), w-discMinMessages())
+		compact = maxWidth < filesPanelMin
+		shown = panelSlideProgress(slide.Get())
+		resizable = panelOpen && shown >= 0.99 && !compact
+		if !resizable {
+			*drag = rightPanelDrag{}
+		}
+		width = w
+		if !compact {
+			preferred := cmp.Or(drag.width, a.state.DiscPanelWidth, float32(discPanelDefault))
+			width = min(max(preferred, filesPanelMin), maxWidth)
+		}
+		slotW = panelSlotWidth(width, shown)
+		hasPanel = d != nil && (panelOpen || slotW > 0)
+		covered = compact && hasPanel
+		return
+	}
+	rightReserve := func() float32 {
+		if d == nil {
+			return 0
+		}
+		w, _, _, slotW, _, compact, _, _, _ := metrics()
+		if w <= 0 {
+			return buttonBox()
+		}
+		if compact {
+			return buttonBox()
+		}
+		return max(0, buttonBox()-slotW)
+	}
+	hasW := func() bool {
+		w, _, _, _, _, _, _, _, _ := metrics()
+		return w > 0
+	}
 	body.Children(func() {
-		ui.Dynamic(func() {
-			w := bodySize.Get().Width
-			if w <= 0 {
-				// 新挂载时尚无布局宽度，等待首帧布局后按真实宽度决定消息区是否被右侧栏覆盖（避免首帧误标已读）。
-				return
-			}
-			maxWidth := min(float32(filesPanelMax), w-discMinMessages())
-			compact := maxWidth < filesPanelMin
-			// 纯只读互斥兜底：工作区文件栏开着时不展开群聊详情栏，杜绝渲染期写盘与同屏双右栏
-			panelOpen := b.panel && d != nil && !a.filesPanelOpen()
-			shown := float32(0)
-			if panelOpen {
-				shown = 1
-			}
-			resizable := panelOpen && shown >= 0.99 && !compact
-			if !resizable {
-				*drag = rightPanelDrag{}
-			}
-			width := w
-			if !compact {
-				preferred := cmp.Or(drag.width, a.state.DiscPanelWidth, float32(discPanelDefault))
-				width = min(max(preferred, filesPanelMin), maxWidth)
-			}
-			slotW := panelSlotWidth(width, shown)
-			hasPanel := d != nil && (panelOpen || slotW > 0)
-			covered := compact && hasPanel
-			// 开关始终固定在右上角（与工作区 filesPanelButton 同位），左列顶栏按右栏当前槽宽连续互补留位。
-			rightReserve := float32(0)
-			if d != nil {
-				if compact {
-					rightReserve = buttonBox()
-				} else {
-					rightReserve = max(0, buttonBox()-slotW)
-				}
-			}
-
-			// 左列：顶栏 + 正文（加载中或消息流/子 Tab）
-			ui.Column().Key("disc-main-col").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).IgnoreInput(covered && panelOpen).Children(func() {
+		ui.Show(hasW, func() {
+			// 左列：顶栏 + 正文（加载中或消息流/子 Tab）；不随 compact 阈值切换重建，保留顶栏尺寸、滚动位置与输入焦点。
+			ui.Column().Key("disc-main-col").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).IgnoreInput(func() bool {
+				_, _, _, _, _, _, _, covered, _ := metrics()
+				return covered && panelOpen
+			}).Children(func() {
 				a.discTopBar(d, discWS, roomKey, rightReserve)
 				if d == nil {
 					ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
@@ -1004,51 +1061,111 @@ func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) 
 					})
 					return
 				}
-				if covered && shown >= 1 && panelOpen {
-					return
-				}
-				st := a.discTabsFor(d.key)
-				a.syncDiscLiveWorkerTabs(d, st)
-				a.pruneDiscSubTabs(d.key, st)
-				subTab, hasSub := a.activeDiscSubTab(st)
-				ui.Row().Key("disc-main-area").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Align(style.Stretch)).IgnoreInput(covered && panelOpen).Children(func() {
-					if hasSub {
-						// 切到终端或文件子 Tab 时立即作废未消费的回车发送标记，防止回到对话时延后误发
-						a.disc.enterSendKey = ""
-						a.disc.enterSendText = ""
-						ui.Column().Key("disc-sub-pane").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-							a.discSubTabBody(d, subTab)
-						})
-					} else {
-						ui.Column().Key("disc-thread").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-							a.discDetailView(d, !covered)
-						})
-					}
+				ui.Show(func() bool {
+					_, _, _, _, shown, _, _, covered, _ := metrics()
+					return !(covered && shown >= 1 && panelOpen)
+				}, func() {
+					st := a.discTabsFor(d.key)
+					a.syncDiscLiveWorkerTabs(d, st)
+					a.pruneDiscSubTabs(d.key, st)
+					subTab, hasSub := a.activeDiscSubTab(st)
+					ui.Row().Key("disc-main-area").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Align(style.Stretch)).IgnoreInput(func() bool {
+						_, _, _, _, _, _, _, covered, _ := metrics()
+						return covered && panelOpen
+					}).Children(func() {
+						if hasSub {
+							// 切到终端或文件子 Tab 时立即作废未消费的回车发送标记，防止回到对话时延后误发
+							a.disc.enterSendKey = ""
+							a.disc.enterSendText = ""
+							ui.Column().Key("disc-sub-pane").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+								a.discSubTabBody(d, subTab)
+							})
+						} else {
+							ui.Column().Key("disc-thread").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+								covered := ui.Untrack(func() bool {
+									_, _, _, _, _, _, _, cov, _ := metrics()
+									return cov
+								})
+								a.discDetailView(d, !covered)
+							})
+						}
+					})
 				})
 			})
 
 			// 右侧栏：与工作区文件栏一致的全高停靠抽屉（顶栏同高 + 统一图标页签）
-			if hasPanel {
-				if compact {
-					outer := ui.Box().Key("disc-details-pane").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(-(1-shown)*width), style.Width(width), style.Overflow(style.Clip)).IgnoreInput(!panelOpen)
-					if shown < 1 {
-						outer.Style(style.BorderWidth(0, 0, 0, hairline), style.BorderColor(p.line))
-					}
-					outer.Children(func() {
-						a.discRightSidebar(d, discWS, width, shown, true)
-					})
-				} else {
-					ui.Box().Key("disc-details-pane").Style(style.Width(slotW), style.NoShrink(true), style.Overflow(style.Clip)).IgnoreInput(!panelOpen).Children(func() {
-						inner := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Width(width), style.BorderColor(p.line), style.BorderWidth(0, 0, 0, hairline))
-						inner.Children(func() {
-							a.discRightSidebar(d, discWS, width, shown, false)
-						})
-					})
-					if resizable {
-						a.rightPanelGrip(drag, width, maxWidth, &a.state.DiscPanelWidth)
-					}
+			ui.Show(func() bool {
+				_, _, _, _, _, _, hasPanel, _, _ := metrics()
+				return hasPanel
+			}, func() {
+				panelWidth := func() float32 {
+					_, _, width, _, _, _, _, _, _ := metrics()
+					return width
 				}
-			}
+				panelOpacity := func() float32 {
+					_, _, _, _, shown, _, _, _, _ := metrics()
+					return shown
+				}
+				ui.DynamicOn(func() bool {
+					_, _, _, _, _, compact, _, _, _ := metrics()
+					return compact
+				}, func(compact bool) {
+					if compact {
+						outer := ui.Box().Key("disc-details-pane").Style(
+							style.Position(style.Absolute),
+							style.Top(0),
+							style.Bottom(0),
+							style.Right(func() float32 {
+								_, _, width, _, shown, _, _, _, _ := metrics()
+								return -(1 - shown) * width
+							}),
+							style.Width(panelWidth),
+							style.Overflow(style.Clip),
+							style.Dynamic(func() style.Attr {
+								_, _, _, _, shown, _, _, _, _ := metrics()
+								if shown < 1 {
+									return style.Of(style.BorderWidth(0, 0, 0, hairline), style.BorderColor(p.line))
+								}
+								return style.Attr{}
+							}),
+						).IgnoreInput(!panelOpen)
+						outer.Children(func() {
+							a.discRightSidebar(d, discWS, panelWidth, panelOpacity, true)
+						})
+					} else {
+						ui.Box().Key("disc-details-pane").Style(
+							style.Width(func() float32 {
+								_, _, _, slotW, _, _, _, _, _ := metrics()
+								return slotW
+							}),
+							style.NoShrink(true),
+							style.Overflow(style.Clip),
+						).IgnoreInput(!panelOpen).Children(func() {
+							inner := ui.Box().Style(
+								style.Position(style.Absolute),
+								style.Top(0),
+								style.Bottom(0),
+								style.Left(0),
+								style.Width(panelWidth),
+								style.BorderColor(p.line),
+								style.BorderWidth(0, 0, 0, hairline),
+							)
+							inner.Children(func() {
+								a.discRightSidebar(d, discWS, panelWidth, panelOpacity, false)
+							})
+						})
+						ui.Show(func() bool {
+							_, _, _, _, _, _, _, _, resizable := metrics()
+							return resizable
+						}, func() {
+							a.discPanelGrip(drag, dragRev, func() (float32, float32) {
+								_, maxWidth, width, _, _, _, _, _, _ := metrics()
+								return width, maxWidth
+							}, &a.state.DiscPanelWidth)
+						})
+					}
+				})
+			})
 
 			// 右侧栏开关始终固定在右上角（样式、高度与位置和工作区 filesPanelButton 严格一致）
 			if d != nil {
@@ -1057,6 +1174,63 @@ func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) 
 				})
 			}
 		})
+	})
+}
+
+// discPanelGrip 是群聊右侧详情栏的分隔拖动把手：拖动期间仅推进局部 dragRev 信号而不触发整页 markDirty，
+// 避免重建把手丢失指针捕获，松手后再持久化宽度。
+func (a *app) discPanelGrip(drag *rightPanelDrag, dragRev *ui.Signal[uint64], bounds func() (width, maxWidth float32), preferred *float32) {
+	grip := ui.Box().Style(
+		style.Position(style.Absolute),
+		style.Top(0),
+		style.Bottom(0),
+		style.Right(func() float32 {
+			w, _ := bounds()
+			return w - splitGripWidth/2
+		}),
+		style.Width(splitGripWidth),
+		style.Cursor(style.CursorResizeEW),
+	).KeepFocus()
+	var hovered bool
+	grip.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Button != 0 {
+			return
+		}
+		width, maxWidth := bounds()
+		switch ev.Kind {
+		case ui.PointerPress:
+			*drag = rightPanelDrag{start: width, width: width, grabX: ev.X}
+			dragRev.Update(func(n uint64) uint64 { return n + 1 })
+			grip.Repaint()
+		case ui.PointerMove, ui.PointerRelease, ui.PointerCancel:
+			if drag.start == 0 {
+				return
+			}
+			// 把手会跟着栏移动；用当前画出的宽度和最初抓住的位置算，松手前的最后一段也算进去。
+			drag.width = min(max(width+drag.grabX-ev.X, filesPanelMin), maxWidth)
+			if ev.Kind == ui.PointerRelease || ev.Kind == ui.PointerCancel {
+				if drag.width != drag.start {
+					*preferred = drag.width
+					a.saveState()
+				}
+				*drag = rightPanelDrag{}
+				dragRev.Update(func(n uint64) uint64 { return n + 1 })
+				grip.Repaint()
+				a.markDirty()
+				return
+			}
+			dragRev.Update(func(n uint64) uint64 { return n + 1 })
+			grip.Repaint()
+		}
+	})
+	grip.OnHover(func(in bool) {
+		hovered = in
+		grip.Repaint()
+	})
+	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if hovered || drag.start != 0 {
+			pt.Fill(ui.Rect{X: r.X + r.W/2 - focusRing, Y: r.Y, W: 2 * focusRing, H: r.H}, style.Palette.Accent, 0)
+		}
 	})
 }
 
@@ -1125,9 +1299,18 @@ func (a *app) discHeaderInfo(d *discDetail) {
 		return style.Attr{}
 	}))
 	info.Children(func() {
-		ui.Dynamic(func() {
+		headerMode := func() int {
 			w := infoSize.Get().Width
-			stacked := w > 0 && w < discMinMessages()
+			if w <= 0 || w >= discMinMessages() {
+				return 0
+			}
+			if w < discHeaderMetaMin() {
+				return 2
+			}
+			return 1
+		}
+		ui.DynamicOn(headerMode, func(mode int) {
+			stacked := mode > 0
 			titleSize := fsTitle
 			if stacked {
 				titleSize = fsBody
@@ -1142,7 +1325,7 @@ func (a *app) discHeaderInfo(d *discDetail) {
 			})
 			count := m.DiscMemberCount(len(activeMembers(d)))
 			projectName := a.projectTitle(m, project{ID: d.info.ProjectID, Name: d.info.ProjectName})
-			if stacked && w < discHeaderMetaMin() {
+			if mode == 2 {
 				tip := []string{count}
 				if d.hostRole() {
 					tip = append(tip, cmp.Or(d.info.ProjectPath, projectName))
@@ -1205,7 +1388,7 @@ func (a *app) discPanelButton() {
 	})
 }
 
-func (a *app) discHeaderActions(d *discDetail, rightReserve float32) {
+func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
 	m := L()
 	b := &a.disc
 	host, archived := d.hostRole(), d.info.Status == "archived"
@@ -1284,8 +1467,10 @@ func (a *app) discHeaderActions(d *discDetail, rightReserve float32) {
 			a.askArchive(m, d)
 		}
 	})
-	if rightReserve > 0 {
-		ui.Box().Style(style.Width(rightReserve), style.NoShrink(true))
+	if rightReserve != nil {
+		ui.Show(func() bool { return rightReserve() > 0 }, func() {
+			ui.Box().Style(style.Width(rightReserve), style.NoShrink(true))
+		})
 	}
 }
 
@@ -1296,6 +1481,7 @@ func (a *app) setDiscPanel(open bool) {
 	if open && a.filesPanelOpen() {
 		a.closeFilesPanel()
 	}
+	a.markDirty()
 }
 
 func (a *app) discDetailView(d *discDetail, visible bool) {
@@ -1355,20 +1541,21 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 	b := &a.disc
 	isCurrent := b.d != nil && b.d.key == d.key
 	s := d.scrollState()
-	atBottom := s.MaxY() <= 0 || s.Y() >= s.MaxY()-4
+	// 初始读取不订阅滚动信号，避免外层保留式子树在每次滚动时销毁重建 ui.List。
+	scroll0 := ui.Untrack(func() [2]bool {
+		my, y := s.MaxY(), s.Y()
+		return [2]bool{my <= 0 || y >= my-4, my <= 0 || y >= my-0.5}
+	})
+	atBottom0, atEnd0 := scroll0[0], scroll0[1]
 	last := int64(0)
 	if len(d.msgs) > 0 {
 		last = d.msgs[len(d.msgs)-1].Seq
 	}
-	// 跟随只看是不是正好在底：ui.List 在离开底部时自动停止 FollowEnd，滚回底部时自动恢复；
-	// 首帧按 d.follow 初始化 FollowEnd，避免显式定位到顶部/指定偏移时被拉到底部；
-	// 显式 stickBottom 帧（d.pendingScrollEnd）不因上一帧尚未落底的 AtEnd() 瞬态清掉 d.follow。
-	atEnd := s.MaxY() <= 0 || s.Y() >= s.MaxY()-0.5
 	followEnd := false
 	if d.listReady {
 		if d.pendingScrollEnd && !d.moreAfter {
 			d.follow = true
-		} else if !atEnd || (d.listEl != nil && d.listEl.Valid() && !d.listEl.AtEnd()) {
+		} else if !atEnd0 {
 			d.follow = false
 		} else if !d.moreAfter {
 			d.follow = true
@@ -1376,12 +1563,12 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 		followEnd = !d.moreAfter && d.follow
 	} else {
 		followEnd = d.follow && !d.moreAfter
-		if !atEnd {
+		if !atEnd0 {
 			d.follow = false
 			followEnd = false
 		}
 	}
-	if visible && atBottom && last > 0 && !d.moreAfter {
+	if visible && atBottom0 && last > 0 && !d.moreAfter {
 		d.seen = max(d.seen, last)
 		if isCurrent && a.win != nil && a.win.IsFocused() {
 			a.markDiscRead(d.key, d.info.MsgSeq)
@@ -1390,6 +1577,12 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 	box := ui.Box().Style(style.Grow(1), style.MinHeight(0))
 	if isCurrent {
 		b.view = box.Bounds()
+		boxSize := box.Size()
+		ui.Watch(boxSize.Get, func(_, _ ui.Size) {
+			if b.d != nil && b.d.key == d.key {
+				b.view = box.Bounds()
+			}
+		})
 	}
 	a.discThumbs.wanted = 0
 	const inset = discContentInset - discMessagePadX
@@ -1453,7 +1646,21 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 				}
 			})
 			listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12, inset, 16, inset), style.Gap(16))
-			if followEnd {
+			wantScrollEnd := followEnd || d.pendingScrollEnd
+			revealRow, revealAlign := -1, style.Start
+			if isCurrent && b.reveal != "" {
+				if idx := d.msgIndex(b.reveal); idx >= 0 {
+					revealRow = msgOffset + idx
+					if b.flash == b.reveal {
+						revealAlign = style.Center
+					}
+					b.reveal, b.revealed = "", b.reveal
+					wantScrollEnd = false
+				}
+			}
+			if wantScrollEnd {
+				// 先把 ScrollState 的恢复意图指到底部，防止 TrackScroll 按旧行锚点拉回旧位置。
+				s.ScrollTo(0, math.MaxFloat32)
 				listEl.FollowEnd()
 			}
 			listEl.TrackScroll(s)
@@ -1467,17 +1674,45 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 				d.pendingScrollEnd = false
 				listEl.ScrollToEnd()
 			}
-			if isCurrent && b.reveal != "" {
-				if idx := d.msgIndex(b.reveal); idx >= 0 {
-					rowIdx := msgOffset + idx
-					if b.flash == b.reveal {
-						listEl.ScrollTo(rowIdx, style.Center)
-					} else {
-						listEl.ScrollTo(rowIdx, style.Start)
-					}
-					b.reveal, b.revealed = "", b.reveal
-				}
+			if revealRow >= 0 {
+				listEl.ScrollTo(revealRow, revealAlign)
 			}
+			if wantScrollEnd || revealRow >= 0 {
+				// 首帧呈现后 ScrollState.want 已清零；补做一次精确行锚点对齐，确保未测高长回复或远距离跳转一次到位。
+				applied := false
+				listSz := listEl.Size()
+				ui.Watch(listSz.Get, func(sz, _ ui.Size) {
+					if applied || sz.Height <= 0 || !listEl.Valid() {
+						return
+					}
+					applied = true
+					if revealRow >= 0 {
+						listEl.ScrollTo(revealRow, revealAlign)
+					} else if wantScrollEnd && d.follow && !d.moreAfter {
+						listEl.ScrollToEnd()
+					}
+				})
+			}
+			// 独立的滚动状态监听：只同步 d.follow 与已读序号，不触发列表重建。
+			ui.Effect(func() {
+				y, my := s.Y(), s.MaxY()
+				listAtEnd := listEl.AtEnd()
+				atBottom := my <= 0 || y >= my-4
+				atEnd := my <= 0 || y >= my-0.5
+				if d.pendingScrollEnd && !d.moreAfter {
+					d.follow = true
+				} else if !atEnd || !listAtEnd {
+					d.follow = false
+				} else if !d.moreAfter {
+					d.follow = true
+				}
+				if visible && atBottom && last > 0 && !d.moreAfter {
+					d.seen = max(d.seen, last)
+					if isCurrent && a.win != nil && a.win.IsFocused() {
+						a.markDiscRead(d.key, d.info.MsgSeq)
+					}
+				}
+			})
 		}
 		if d.moreAfter {
 			// 看着更早的一段：新消息没接上来，给回到最新的入口
@@ -1500,31 +1735,38 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 					a.markDirty()
 				})
 			})
-		} else if fresh := countAfter(d.msgs, d.seen); fresh > 0 && !atBottom {
-			ui.Row().Style(style.Position(style.Absolute), style.Bottom(12), style.Left(0), style.Right(0), style.Justify(style.Center)).Children(func() {
-				pill := ui.Row().Key("new-pill").Style(
-					style.Gap(6), style.Padding(6, 12), style.Radius(full(28)), style.Align(style.Center),
-					style.Background(style.Palette.Accent),
-					style.Hover(style.Background(style.Palette.AccentHover)),
-					style.Pressed(style.Background(style.Palette.AccentPressed)),
-					hoverColorTransition,
-				).Role(ui.RoleButton)
-				pressable(pill)
-				pill.Children(func() {
-					ui.Icon(iconArrowDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.AccentText))
-					ui.Text(m.DiscNewMessages(fresh)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.TextColor(style.Palette.AccentText))
-				})
-				elevFloat(pill)
-				pill.OnClick(func() {
-					// 虚拟列表底部可能存在未测高的长消息，直接通过 list.ScrollToEnd 按末尾行锚点精确落底并恢复跟随。
-					d.follow = true
-					s.ScrollTo(0, math.MaxFloat32)
-					if d.listEl != nil && d.listEl.Valid() {
-						d.listEl.ScrollToEnd()
-					} else {
-						d.pendingScrollEnd = true
-					}
-					a.markDirty()
+		} else {
+			ui.Show(func() bool {
+				y, my := s.Y(), s.MaxY()
+				atBottom := my <= 0 || y >= my-4
+				return countAfter(d.msgs, d.seen) > 0 && !atBottom
+			}, func() {
+				fresh := countAfter(d.msgs, d.seen)
+				ui.Row().Style(style.Position(style.Absolute), style.Bottom(12), style.Left(0), style.Right(0), style.Justify(style.Center)).Children(func() {
+					pill := ui.Row().Key("new-pill").Style(
+						style.Gap(6), style.Padding(6, 12), style.Radius(full(28)), style.Align(style.Center),
+						style.Background(style.Palette.Accent),
+						style.Hover(style.Background(style.Palette.AccentHover)),
+						style.Pressed(style.Background(style.Palette.AccentPressed)),
+						hoverColorTransition,
+					).Role(ui.RoleButton)
+					pressable(pill)
+					pill.Children(func() {
+						ui.Icon(iconArrowDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.AccentText))
+						ui.Text(m.DiscNewMessages(fresh)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.TextColor(style.Palette.AccentText))
+					})
+					elevFloat(pill)
+					pill.OnClick(func() {
+						// 虚拟列表底部可能存在未测高的长消息，直接通过 list.ScrollToEnd 按末尾行锚点精确落底并恢复跟随。
+						d.follow = true
+						s.ScrollTo(0, math.MaxFloat32)
+						if d.listEl != nil && d.listEl.Valid() {
+							d.listEl.ScrollToEnd()
+						} else {
+							d.pendingScrollEnd = true
+						}
+						a.markDirty()
+					})
 				})
 			})
 		}
@@ -1730,21 +1972,23 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 }
 
 // discMessageContextMenu 为消息行及可选正文挂统一右键菜单（有选区时复制选区，否则复制整条正文），
-// 避免 Selectable() 内置菜单拦截正文右键导致找不到「引用 / 标为关键」。
+// 覆盖 Selectable() 的内置编辑菜单，避免正文右键找不到「引用 / 标为关键」。
 func (a *app) discMessageContextMenu(target ui.Element, d *discDetail, msg discMessage, archived bool) {
-	m := L()
 	contextMenu(target, func(pm *popMenu) {
-		if !archived && pm.Item(m.DiscQuote()).Icon(iconQuote).Chosen() {
-			a.quoteDiscMessage(d, msg)
+		m := L()
+		if !archived {
+			if pm.Item(m.DiscQuote()).Chosen() {
+				a.quoteDiscMessage(d, msg)
+			}
+			keyLabel := m.DiscMarkKey()
+			if msg.KeyAt != nil {
+				keyLabel = m.DiscUnmarkKey()
+			}
+			if pm.Item(keyLabel).Chosen() {
+				go a.discussionRequest().discCall("discussion.key", map[string]any{"message": msg.ID, "on": msg.KeyAt == nil})
+			}
 		}
-		keyLabel := m.DiscMarkKey()
-		if msg.KeyAt != nil {
-			keyLabel = m.DiscUnmarkKey()
-		}
-		if !archived && pm.Item(keyLabel).Icon(iconStar).Chosen() {
-			go a.discussionRequest().discCall("discussion.key", map[string]any{"message": msg.ID, "on": msg.KeyAt == nil})
-		}
-		if pm.Item(m.CommonCopy()).Icon(iconCopy).Chosen() {
+		if pm.Item(m.CommonCopy()).Chosen() {
 			text := msg.Body
 			if sels := target.SelectedTexts(); len(sels) > 0 {
 				var parts []string
@@ -2652,8 +2896,18 @@ func (a *app) discComposer(d *discDetail) {
 			}
 			in = ui.TextAreaBase(textSig).Placeholder(placeholder)
 			in.Key("disc-input").Label(placeholder).Style(style.Height(sz(56)), style.FontSize(fsBody))
+			in.OnFocus(func(focused bool) {
+				if focused {
+					b.inputFocusedKey = d.key
+				} else if a.sigs.inBuild == 0 && b.inputFocusedKey == d.key {
+					b.inputFocusedKey = ""
+				}
+			})
 			if b.focusInput == d.key {
 				b.focusInput = ""
+				b.inputFocusedKey = d.key
+				in.Focus()
+			} else if b.inputFocusedKey == d.key && !c.ModalOpen() {
 				in.Focus()
 			}
 			a.bindShortcutIn(in.Element, "sendMessage", func() {
@@ -2664,6 +2918,7 @@ func (a *app) discComposer(d *discDetail) {
 			// 打 @ 弹出候选（回答问题时不弹）：光标前是 @ 加没打完的名字，没按 Esc 关掉过
 			if b.at.caretTo >= 0 && b.at.focus {
 				in.SetTextSelection(b.at.caretTo, b.at.caretTo)
+				b.inputFocusedKey = d.key
 				in.Focus()
 				b.at.caretTo, b.at.focus = -1, false
 			}
@@ -2875,7 +3130,7 @@ func (a *app) discComposer(d *discDetail) {
 				btn.OnClick(doSend)
 			})
 		})
-		discComposerSurface(card, in.Focused())
+		discComposerSurface(card, false)
 		ui.Dynamic(func() {
 			atRev.Get()
 			if question != nil || !in.Focused() || in.Composing() {
@@ -3250,6 +3505,7 @@ func (a *app) jumpLatest() {
 	if !a.refreshQueued.Swap(true) {
 		go a.discussionRequest().refresh()
 	}
+	a.markDirty()
 }
 
 // discJump 定位到一条消息：读进来的窗口里有就滚过去；没有时取以它为中心的一页（不管多远）。
@@ -3259,6 +3515,7 @@ func (a *app) discJump(d *discDetail, id string, seq int64) {
 	d.holdPlace()
 	if d.msg(id) != nil {
 		b.reveal, b.flash, b.flashAt = id, id, time.Now()
+		a.markDirty()
 		return
 	}
 	params := map[string]any{"message": id}
@@ -3266,6 +3523,7 @@ func (a *app) discJump(d *discDetail, id string, seq int64) {
 		params = map[string]any{"around": seq}
 	}
 	a.loadPage(d.key, "around", params, id)
+	a.markDirty()
 }
 
 func (a *app) discArchive(key string, archived bool) {
@@ -3289,12 +3547,14 @@ func (a *app) askArchive(m locales.Messages, d *discDetail) {
 	if len(busy) > 0 {
 		slices.Sort(busy)
 		a.confirm(m.DiscArchiveBlocked(), m.DiscArchiveBlockedBody(strings.Join(busy, "\n")), m.CommonOk(), func() {})
+		a.markDirty()
 		return
 	}
 	q := a.discussionRequest()
 	a.confirm(m.DiscArchiveConfirm(d.info.Title), m.DiscArchiveBody(), m.DiscArchive(), func() {
 		q.discCall("discussion.archive", map[string]any{"discussion": d.key, "archived": true})
 	})
+	a.markDirty()
 }
 
 // askArchiveSummary 是列表右键归档入口：有详情缓存时走带阻塞明细的 askArchive，否则确认后归档（服务端仍做事务校验）。
@@ -3307,6 +3567,7 @@ func (a *app) askArchiveSummary(m locales.Messages, s discSummary) {
 	a.confirm(m.DiscArchiveConfirm(s.Title), m.DiscArchiveBody(), m.DiscArchive(), func() {
 		q.discCall("discussion.archive", map[string]any{"discussion": s.Key, "archived": true})
 	})
+	a.markDirty()
 }
 
 // askCleanAttachments 列出已归档讨论的附件和占的空间，确认后移到废纸篓；消息和附件信息留着。
@@ -4206,6 +4467,7 @@ func (a *app) openMemberForm(d *discDetail, id string) {
 	if agentCanConfigureModel(f.agent) && a.modelsSupported() {
 		a.ensureAgentModels(f.agent, false)
 	}
+	a.markDirty()
 }
 
 // submitMemberForm 提交成员表单：成功才关掉；失败留着表单和请求 ID，报错在错误条上，用户可以原样重试。

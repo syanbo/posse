@@ -121,6 +121,11 @@ func TestRemoteMemoryAndHostDetailsProcPathTooltip(t *testing.T) {
 
 	// 2. 主机详情页资源明细同样支持悬停显示完整路径。
 	a.openHostDetails(h)
+	// 取消 openHostDetails 触发的假客户端后台探测，避免其错误回调覆盖下面注入的快照
+	a.cancelHostDetails()
+	a.hostDlg.detail.memSeq++
+	a.hostDlg.detail.loadingMem = false
+	a.hostDlg.detail.memErr = ""
 	a.hostDlg.detail.liveKey = detailLiveKey(h.ID, b)
 	a.hostDlg.detail.mem = &res
 	a.hostDlg.detail.memExpanded = map[string]bool{"t1": true}

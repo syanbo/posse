@@ -59,6 +59,7 @@ func TestSettingsWindowNavigationHistoryAndSearch(t *testing.T) {
 
 	// 2. 全局搜索跨分类定位并点击跳转（中英文均可）
 	a.settings.search = "privacy"
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("隐私屏保") {
 		t.Fatalf("expected English keyword search to match 隐私屏保, got %v", tt.Texts())

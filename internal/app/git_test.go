@@ -70,7 +70,10 @@ func TestGitChangesAndDiff(t *testing.T) {
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
 	v := openChanges(t, a, tt)
-	for _, want := range []string{"改动 3", "README.md", "main.go", "notes.txt", "未跟踪"} {
+	if _, ok := tt.Find("改动 3"); !ok {
+		t.Fatalf("changes view lacks %q: %v", "改动 3", tt.Texts())
+	}
+	for _, want := range []string{"README.md", "main.go", "notes.txt", "未跟踪"} {
 		if !tt.HasText(want) {
 			t.Fatalf("changes view lacks %q: %v", want, tt.Texts())
 		}
@@ -142,6 +145,7 @@ func TestGitChangesAndDiff(t *testing.T) {
 	// 提交：默认勾着已跟踪的改动，未跟踪的不勾、留下
 	v.side = sideChanges
 	v.ch.message = "feat: 加日志"
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("提交 1 个文件"); err != nil {
 		t.Fatal(err)
@@ -815,6 +819,7 @@ func TestPushDialogChrome(t *testing.T) {
 	ps := a.push
 	ps.remote = true
 	ps.repository = v.git
+	a.markDirty()
 	tt.Frame()
 	row, ok := tt.Find("fix: 本地修复")
 	if !ok {
@@ -823,6 +828,7 @@ func TestPushDialogChrome(t *testing.T) {
 	a.targetPushes = append(a.targetPushes, &targetPushOperation{
 		params: rpc.GitPushParams{Expected: v.git.identity},
 	})
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("正在推送") {
 		t.Fatalf("running status: %v", tt.Texts())
@@ -1230,6 +1236,7 @@ func TestLogRefTree(t *testing.T) {
 	}
 	// 筛选时各组都展开、收不起来：回车和点击都不改记下的展开状态，清掉筛选后还是收着的
 	ld.refQuery = "ma"
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("本地分支 main") {
 		t.Fatal("filter did not open the group")
@@ -1244,6 +1251,7 @@ func TestLogRefTree(t *testing.T) {
 	}
 	ld.refQuery = ""
 	ld.refCursor = "g:local"
+	a.markDirty()
 	tt.Frame()
 	if tt.HasText("本地分支 main") {
 		t.Fatal("group open after clearing the filter")
@@ -1598,6 +1606,7 @@ func TestRollback(t *testing.T) {
 	tt.Frame()
 	// 勾上新文件但不删：未跟踪的不动，也不算进按钮上的数
 	r.on["notes.txt"] = true
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("回滚 1 个文件"); err != nil {
 		t.Fatal(err)
@@ -1609,6 +1618,7 @@ func TestRollback(t *testing.T) {
 	// 再回滚一次，勾上"删除新文件"
 	a.openRollback(v)
 	r.on["notes.txt"], r.delNew = true, true
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("回滚 1 个文件"); err != nil {
 		t.Fatal(err)
@@ -2532,6 +2542,11 @@ func TestStashTab(t *testing.T) {
 	until(t, tt, "stash detail reopened for toolbar check", func() bool { return v.ch.stash != nil && v.ch.stash.loaded })
 
 	// 全部收起 / 全部展开 / 关闭下方改动面板（用工具栏里的按钮位置避免命中 diff 区里的同名“全部展开”）
+	// 先取按钮位置再点，避免悬停浮出的 tooltip 文本被 Find 优先命中。
+	collapseBtn, ok := tt.Find("全部收起")
+	if !ok {
+		t.Fatal("missing collapse all button")
+	}
 	if err := tt.Click("全部收起"); err != nil {
 		t.Fatal(err)
 	}
@@ -2540,10 +2555,6 @@ func TestStashTab(t *testing.T) {
 		t.Fatal("collapse all should hide untracked files")
 	}
 	// 全部展开按钮紧挨在显示 diff 按钮右侧
-	collapseBtn, ok := tt.Find("全部收起")
-	if !ok {
-		t.Fatal("missing collapse all button")
-	}
 	tt.ClickAt(ui.Point{X: collapseBtn.X - compactBox()/2 - 4, Y: collapseBtn.Y + collapseBtn.H/2})
 	tt.Frame()
 	if !tt.HasText("helper.sh") {
@@ -3512,6 +3523,7 @@ func octopusLog(t *testing.T, a *app, tt *ui.Tester) *logDoc {
 	settle(tt)
 	ld.commits, ld.commit, ld.more = octopusCommits(8, 40), nil, false
 	ld.graph = buildGraph(ld.commits)
+	a.markDirty()
 	settle(tt)
 	if len(ld.commits) != len(octopusCommits(8, 40)) {
 		t.Fatal("log reloaded over the test commits")

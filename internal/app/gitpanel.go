@@ -995,6 +995,13 @@ func diffSeparator(sep ui.Element, s *editor.DiffSeparator) {
 // diffBar 是 diff 上方的一行：路径、第几处改动、上一处 / 下一处、排版和忽略空白、在编辑器里打开。
 func (a *app) diffBar(w *workspace, v *filesView, d *fileDoc) {
 	df := d.diff
+	if v.remote && df.worktreeBase != nil {
+		ui.OnCleanup(func() {
+			if v.cur != d || d.diff != df || !a.targetGitReady() || a.selected != w.ID {
+				df.cancelWorktreeDiff()
+			}
+		})
+	}
 	ui.Row().Style(style.Height(sz(36)), style.NoShrink(true), style.Padding(0, 8, 0, 8), style.Gap(4), style.Align(style.Center)).Children(func() {
 		// 上一处、下一处放在最左边（照 WebStorm 的 diff 工具栏），到头了换到同一组的上一个、下一个文件
 		pressable(iconButtonSized(iconArrowUp, a.withKey(L().GitPreviousChange(), "prevChange"), buttonBox(), iconSize)).OnClick(func() {

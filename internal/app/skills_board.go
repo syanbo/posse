@@ -1,7 +1,6 @@
 package app
 
 import (
-	"math"
 	"strconv"
 	"strings"
 
@@ -11,9 +10,27 @@ import (
 	"posse/internal/skills"
 )
 
+// skillsReactive 在已被外层 a.reactive 包裹时直接执行，避免嵌套 ui.Dynamic 重复消费一次性标记并在重建时清空 postCtx；
+// 独立挂载（如单测直接渲染子视图）时才挂上 ui.Dynamic 并按需绑定窗口上下文。
+func (a *app) skillsReactive(fn func()) {
+	if a.sigs.inBuild > 0 {
+		fn()
+		return
+	}
+	if ui.InWindow() && a.sigs.postCtx.Load() == nil {
+		a.bindWindowCtx(ui.Current())
+	}
+	ui.Dynamic(func() {
+		a.sigs.track()
+		a.sigs.inBuild++
+		defer func() { a.sigs.inBuild-- }()
+		fn()
+	})
+}
+
 func (a *app) skillsSidebar() {
 	s := &a.skills
-	a.reactive(func() {
+	a.skillsReactive(func() {
 		m := L()
 		ui.Row().Style(style.MinHeight(buttonBox()+20), style.Padding(12, iconBarPad(), 8, trafficLightX), style.Gap(4), style.Wrap(true), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			labels := []string{m.SkillsTitle(), "MCP"}
@@ -57,19 +74,27 @@ func (a *app) skillsSidebar() {
 			query, placeholder = &s.mcpQuery, m.SkillsSearchMCP()
 		}
 		ui.Column().Style(style.Padding(0, iconBarPad(), 8, trafficLightX), style.NoShrink(true)).Children(func() {
-			in := clearableField(query, placeholder, a.markDirty)
+			sig := ptrSignal(query, a.markDirty)
+			ui.Watch(func() string {
+				a.sigs.track()
+				return *query
+			}, func(v, _ string) {
+				if sig.Peek() != v {
+					sig.Set(v)
+				}
+			})
+			in := fieldBox(sig, query, placeholder, 0, 0, true, nil, a.markDirty)
 			in.Label(m.SkillsSearchLabel())
-			in.OnChange(a.markDirty)
 			in.OnShortcut(0, ui.KeyEscape, func() {
 				if *query != "" {
 					*query = ""
-					in.ReplaceText(0, math.MaxInt, "")
+					sig.Set("")
 					a.markDirty()
 				}
 			})
 		})
 	})
-	a.reactive(func() {
+	a.skillsReactive(func() {
 		if s.page == 1 {
 			a.mcpSidebarList()
 			return
@@ -160,7 +185,7 @@ func (a *app) skillsBoard() {
 			s.tree.panel = !s.tree.panel
 		}
 	})
-	a.reactive(func() {
+	a.skillsReactive(func() {
 		c := ui.Current()
 		m := L()
 		var sk *skills.Skill

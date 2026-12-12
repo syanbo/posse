@@ -310,7 +310,7 @@ func (e *engine) hitIn(id nodeID, p Point, ox, oy float32) nodeID {
 		return id
 	}
 	if in && e.ext[id] != nil {
-		if e.ext[id].onScroll != nil && e.takesAt(id, p, Rect{x, y, n.w, n.h}) {
+		if (e.ext[id].onScroll != nil || e.ext[id].keepFocusIn) && e.takesAt(id, p, Rect{x, y, n.w, n.h}) {
 			return id
 		}
 		if e.hitScroller == 0 && e.overflowing(id) {

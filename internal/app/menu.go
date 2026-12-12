@@ -34,7 +34,7 @@ type menuItem struct {
 	icon      *ui.SVG
 	lead      func() // 自己画最左边（agent 图标），优先于 icon
 	tail      func() // 行尾附加信息（如已记住的模型/档位/快速摘要），画在快捷键或箭头前
-	panel     func(anchor ui.Element, inst uint64, closePanel, closeMenu func()) (locked, hovered bool)
+	panel     func(host menuPanelHost)
 	panelOnly bool
 	sep       bool
 	disabled  bool
@@ -74,7 +74,7 @@ func (it *menuItem) Spin(on bool) *menuItem      { it.spin = on; return it }
 func (it *menuItem) Keep() *menuItem             { it.keep = true; return it }
 func (it *menuItem) Lead(draw func()) *menuItem  { it.lead = draw; return it }
 func (it *menuItem) Tail(draw func()) *menuItem  { it.tail = draw; return it }
-func (it *menuItem) Panel(draw func(anchor ui.Element, inst uint64, closePanel, closeMenu func()) (locked, hovered bool)) *menuItem {
+func (it *menuItem) Panel(draw func(host menuPanelHost)) *menuItem {
 	it.panel = draw
 	return it
 }
@@ -167,46 +167,189 @@ type menuState struct {
 	hoverDismissed int       // 由 Esc 或 ← 手动收起面板的项；指针未离开该项前不再自动悬停重开
 
 	// 1.0 响应式信号与定时器控制（惰性初始化，兼容零值与字面量构造 menuState{open: true, x: x, y: y}）
-	openGen     uint64
-	openGenSig  *ui.Signal[uint64] // 0 表示关闭，>0 表示本次打开的代次（屏蔽重开瞬间的旧 OnPressOutside）
-	posSig      *ui.Signal[ui.Point]
-	hotSig      *ui.Signal[int]
-	subSig      *ui.Signal[int]
-	subHotSig   *ui.Signal[int]
-	panelSeqSig *ui.Signal[int]
-	itemsRev    *ui.Signal[uint64] // Keep() 项执行后递增，原地刷新菜单项而不重建面板
-	hoverCancel func()
-	escaped     bool
+	openGen      uint64
+	openGenSig   *ui.Signal[uint64] // 0 表示关闭，>0 表示本次打开的代次（屏蔽重开瞬间的旧 OnPressOutside）
+	posSig       *ui.Signal[ui.Point]
+	hotSig       *ui.Signal[int]
+	subSig       *ui.Signal[int]
+	subHotSig    *ui.Signal[int]
+	panelSeqSig  *ui.Signal[int]
+	itemsRev     *ui.Signal[uint64] // Keep() 项执行后递增，原地刷新菜单项而不重建面板
+	hoverCancel  func()
+	escaped      bool
+	drafts       map[string]any // 右栏面板草稿，随整张菜单存活，关闭/重开时丢弃
+	onClose      func()
+	anchor       ui.Element
+	panelEl      ui.Element
+	mountKey     menuMountKey
+	animatedGen  uint64
+	animatedInst uint64
+}
+
+type menuPanelHost struct {
+	anchor     ui.Element
+	st         *menuState
+	inst       uint64
+	noAnimate  bool
+	closePanel func()
+	closeMenu  func()
+}
+
+func (h menuPanelHost) setLocked(v bool) {
+	if h.st != nil {
+		h.st.panelLocked = v
+	}
+}
+
+func (h menuPanelHost) setHovered(v bool) {
+	if h.st == nil {
+		return
+	}
+	h.st.panelHovered = v
+	if v {
+		h.st.cancelHoverTimer()
+	}
+}
+
+func menuDraftOf[T any](st *menuState, key string, init func() T) *T {
+	if st == nil {
+		v := init()
+		return &v
+	}
+	if st.drafts == nil {
+		st.drafts = map[string]any{}
+	}
+	if cur, ok := st.drafts[key]; ok {
+		return cur.(*T)
+	}
+	v := init()
+	ptr := &v
+	st.drafts[key] = ptr
+	return ptr
+}
+
+type menuMountKey struct {
+	root ui.Element
+	site uintptr
+	key  string
 }
 
 var (
 	menuStatesMu sync.Mutex
 	menuStates   = map[ui.Element]*menuState{}
+	menuBuilt    = map[menuMountKey][]*menuState{}
 )
 
 // menuStateOf 返回挂在元素 e 上的菜单状态；组件卸载时自动取消定时器并回收条目。
 func menuStateOf(e ui.Element) *menuState {
+	return menuStateFor(e, 2, "")
+}
+
+// menuStateByKey 返回按显式 key 识别跨重建身份的菜单状态。
+func menuStateByKey(e ui.Element, key string) *menuState {
+	return menuStateFor(e, 2, key)
+}
+
+func menuStateFor(e ui.Element, skip int, explicitKey string) *menuState {
 	if e == (ui.Element{}) {
 		st := &menuState{}
 		st.ensure()
 		return st
 	}
+	var root ui.Element
+	if ui.InWindow() {
+		root = ui.Current().Root()
+	}
+	var pc uintptr
+	if explicitKey == "" {
+		pc, _, _, _ = runtime.Caller(skip)
+	}
+	mk := menuMountKey{root: root, site: pc, key: explicitKey}
+
 	menuStatesMu.Lock()
 	if st, ok := menuStates[e]; ok {
 		menuStatesMu.Unlock()
 		return st
 	}
-	st := &menuState{}
+	st := &menuState{anchor: e, mountKey: mk}
 	st.ensure()
 	menuStates[e] = st
+	if root != (ui.Element{}) {
+		// 清理同一位置已完成布局的旧构建记录，只保留本次同步重建中尚未布局的候选锚点。
+		prev := menuBuilt[mk]
+		kept := prev[:0]
+		for _, s := range prev {
+			b := s.anchor.Bounds()
+			if b.W == 0 && b.H == 0 {
+				kept = append(kept, s)
+			}
+		}
+		menuBuilt[mk] = append(kept, st)
+	}
 	menuStatesMu.Unlock()
 	ui.OnCleanup(func() {
 		st.cancelHoverTimer()
+		var target *menuState
 		menuStatesMu.Lock()
 		delete(menuStates, e)
+		if root != (ui.Element{}) {
+			list := menuBuilt[mk]
+			out := list[:0]
+			for _, cand := range list {
+				if cand == st {
+					continue
+				}
+				b := cand.anchor.Bounds()
+				unlaid := b.W == 0 && b.H == 0
+				if target == nil && st.open && !cand.open && unlaid {
+					target = cand
+					continue
+				}
+				if unlaid {
+					out = append(out, cand)
+				}
+			}
+			if len(out) == 0 {
+				delete(menuBuilt, mk)
+			} else {
+				menuBuilt[mk] = out
+			}
+		}
 		menuStatesMu.Unlock()
+		if target != nil {
+			target.adoptFrom(st)
+		}
 	})
 	return st
+}
+
+// adoptFrom 在外层 reactive 重建锚点按钮时接管旧菜单的打开与右栏编辑状态，避免刷新打断菜单交互。
+func (st *menuState) adoptFrom(old *menuState) {
+	if old == nil || !old.open {
+		return
+	}
+	st.ensure()
+	st.open = old.open
+	st.focused = old.focused
+	st.x, st.y = old.x, old.y
+	st.dx, st.dy = old.dx, old.dy
+	st.hot, st.ptr = old.hot, old.ptr
+	st.sub, st.subHot = old.sub, old.subHot
+	st.panelSeq, st.panelInst = old.panelSeq, old.panelInst
+	st.panelLocked, st.panelHovered, st.panelEscaped = old.panelLocked, old.panelHovered, old.panelEscaped
+	st.panelOpenedAt = old.panelOpenedAt
+	st.hoverDismissed = old.hoverDismissed
+	st.openGen = old.openGen
+	st.drafts = old.drafts
+	st.escaped = old.escaped
+	st.animatedGen = old.animatedGen
+	st.animatedInst = old.animatedInst
+	st.posSig.Set(ui.Point{X: st.x, Y: st.y})
+	st.hotSig.Set(st.hot)
+	st.subSig.Set(st.sub)
+	st.subHotSig.Set(st.subHot)
+	st.panelSeqSig.Set(st.panelSeq)
+	st.openGenSig.Set(st.openGen)
 }
 
 func (st *menuState) ensure() {
@@ -273,6 +416,7 @@ func (st *menuState) setPanel(seq int) {
 	if st.panelSeq != seq {
 		st.panelSeq = seq
 		st.panelInst = launchPanelSeq.Add(1)
+		st.panelLocked, st.panelHovered = false, false
 	}
 	st.panelSeqSig.Set(seq)
 }
@@ -306,14 +450,20 @@ func (st *menuState) closePanel(prev int, leftPanel ui.Element) {
 func (st *menuState) close(escaped bool) {
 	st.ensure()
 	st.cancelHoverTimer()
+	wasOpen := st.open
 	st.open = false
 	st.escaped = escaped
+	st.drafts = nil
+	st.animatedGen, st.animatedInst = 0, 0
 	st.panelLocked, st.panelHovered, st.panelEscaped = false, false, false
 	st.setHot(0)
 	st.setSub(0)
 	st.setSubHot(0)
 	st.setPanel(0)
 	st.openGenSig.Set(0)
+	if wasOpen && st.onClose != nil {
+		st.onClose()
+	}
 }
 
 func (st *menuState) reset() {
@@ -321,6 +471,8 @@ func (st *menuState) reset() {
 	st.cancelHoverTimer()
 	st.focused, st.ptr = false, 0
 	st.escaped = false
+	st.drafts = nil
+	st.animatedGen, st.animatedInst = 0, 0
 	st.panelLocked, st.panelHovered, st.panelEscaped = false, false, false
 	st.panelOpenedAt = time.Time{}
 	st.hoverDismissed = 0
@@ -339,7 +491,7 @@ func (st *menuState) reset() {
 
 // menuButton 让按钮点一下在下面弹出菜单（代替原生菜单按钮）。
 func menuButton(b ui.Element, build func(m *popMenu)) {
-	st := menuStateOf(b)
+	st := menuStateFor(b, 2, "")
 	b.OnClick(func() {
 		st.open = !st.open
 		st.reset()
@@ -388,7 +540,8 @@ func menuAtRight(anchor ui.Element, st *menuState, build func(m *popMenu)) {
 
 // contextMenu 让元素右键（或 macOS 下 Control+左键）时在指针处弹出菜单（代替原生右键菜单）。
 func contextMenu(e ui.Element, build func(m *popMenu)) {
-	st := menuStateOf(e)
+	e.NoContextMenu()
+	st := menuStateFor(e, 2, "")
 	e.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind != ui.PointerPress {
 			return
@@ -445,14 +598,34 @@ func contextMenuOverlay(owner *ui.Element, st *menuState, build func(m *popMenu)
 	})
 }
 
+// floatingStatic 应用与 floating 相同的浮层表面样式，但不重播入场缩放/淡入动画（用于外层重建时原地保活已打开的菜单或面板）。
+func floatingStatic(e ui.Element) ui.Element {
+	c := ui.Current()
+	e.Style(
+		style.Radius(rCard),
+		style.Background(colors(c.Theme()).raised),
+	)
+	return elevFloat(e)
+}
+
 // mountMenuPanel 挂载菜单浮层：配置样式、焦点、外部点击、键盘导航，并在信号驱动下渲染菜单项。
 func mountMenuPanel(panel ui.Element, st *menuState, build func(m *popMenu), gen uint64) {
-	floating(panel).Style(style.Padding(4), style.MinWidth(200), style.MaxWidth(360)).Role(ui.RoleMenu).Focusable().AutoFocus()
+	st.panelEl = panel
+	if st.animatedGen == gen {
+		floatingStatic(panel).Style(style.Padding(4), style.MinWidth(200), style.MaxWidth(360)).Role(ui.RoleMenu).Focusable().AutoFocus()
+	} else {
+		st.animatedGen = gen
+		floating(panel).Style(style.Padding(4), style.MinWidth(200), style.MaxWidth(360)).Role(ui.RoleMenu).Focusable().AutoFocus()
+	}
 
 	var current *popMenu
 	pick := func(picked int) {
 		if picked == 0 {
 			return
+		}
+		keep := current != nil && menuKeepsOpen(current, picked)
+		if !keep {
+			st.close(false)
 		}
 		seq := 0
 		acted := newPopMenu(&seq, picked)
@@ -460,10 +633,10 @@ func mountMenuPanel(panel ui.Element, st *menuState, build func(m *popMenu), gen
 		if it := findItemDeep(acted.items, picked); it != nil && !it.disabled && it.onClick != nil {
 			it.onClick()
 		}
-		if !menuKeepsOpen(acted, picked) {
-			st.close(false)
-		} else {
+		if keep {
 			st.itemsRev.Update(func(n uint64) uint64 { return n + 1 })
+		} else if st.open {
+			st.close(false)
 		}
 	}
 
@@ -662,7 +835,6 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 		separateChecks = separateChecks || it.checked != nil && (it.icon != nil || it.lead != nil)
 	}
 	faintColor := func() style.Color { return colors(ui.Current().Theme()).faint }
-	fillColor := func() style.Color { return colors(ui.Current().Theme()).fill }
 
 	prevSep := true
 	for i, it := range m.items {
@@ -840,7 +1012,7 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 			} else if hasPanel {
 				ch := ui.Box().Key("chev").Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
 				if !item.disabled {
-					ch.Style(hoverColorTransition, style.Hover(style.Background(fillColor)))
+					ch.Style(hoverColorTransition, style.Hover(style.Background(colors(ui.Current().Theme()).fill)))
 					ch.OnHover(func(in bool) {
 						if in && !st.panelLocked && st.panelSeq != itemSeq && st.hoverDismissed != itemSeq {
 							st.cancelHoverTimer()
@@ -879,16 +1051,22 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 		if hasPanel && !item.disabled {
 			panelDraw := item.panel
 			ui.Show(func() bool { return st.panelSeqSig.Get() == itemSeq }, func() {
-				locked, hovered := panelDraw(row, st.panelInst, func() {
-					st.closePanel(itemSeq, leftPanel)
-				}, func() {
-					st.close(false)
-				})
-				st.panelLocked = locked
-				st.panelHovered = hovered
-				if hovered {
-					st.cancelHoverTimer()
+				noAnim := st.animatedInst == st.panelInst
+				if !noAnim {
+					st.animatedInst = st.panelInst
 				}
+				panelDraw(menuPanelHost{
+					anchor:    row,
+					st:        st,
+					inst:      st.panelInst,
+					noAnimate: noAnim,
+					closePanel: func() {
+						st.closePanel(itemSeq, leftPanel)
+					},
+					closeMenu: func() {
+						st.close(false)
+					},
+				})
 			})
 		}
 	}
