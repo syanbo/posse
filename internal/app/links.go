@@ -771,7 +771,7 @@ func (a *app) pathCardItems(card *linkCard, width float32) {
 // linkCardItem 是链接卡片里的一行操作，keys 写在右边，点击时触发 onClick。
 func linkCardItem(icon *ui.SVG, label, keys string, onClick func()) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	row := ui.Row().Key(label).Style(
 		style.Height(sz(30)),
 		style.Padding(0, 8),

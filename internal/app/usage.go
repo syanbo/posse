@@ -198,7 +198,7 @@ func (a *app) usageSummary(u history.Usage, mode usageMode) {
 	if mode != usageWeb && (len(u.Skills) > 0 || len(u.MCP) > 0) {
 		ui.Row().Style(style.Wrap(true), style.Gap(6), style.Padding(0, 4)).Children(func() {
 			for _, sk := range u.Skills {
-				a.usageChip("skill-"+sk.Name, iconSkill, colors(c.Theme()).honey, sk.Name, sk.Count)
+				a.usageChip("skill-"+sk.Name, iconSkill, colors(currentTheme(c)).honey, sk.Name, sk.Count)
 			}
 			for _, m := range u.MCP {
 				a.usageChip("mcp-"+m.Server, iconExtensions, mcpColor(), m.Server, m.Count)
@@ -253,7 +253,7 @@ func (a *app) usageCLI(u history.Usage) {
 
 func (a *app) usageChip(key string, icon *ui.SVG, color style.Color, name string, n int) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	b := ui.Row().Key(key).Style(
 		style.Height(sz(22)),
 		style.Padding(0, 8, 0, 6),
@@ -274,13 +274,13 @@ func (a *app) usageChip(key string, icon *ui.SVG, color style.Color, name string
 	})
 }
 
-func mcpColor() style.Color { c := ui.Current(); return colors(c.Theme()).sky }
+func mcpColor() style.Color { c := ui.Current(); return colors(currentTheme(c)).sky }
 
 // cliColor 是命令行程序的颜色：数据色里的绿。
-func cliColor() style.Color { c := ui.Current(); return dataColor(c.Theme(), 2) }
+func cliColor() style.Color { c := ui.Current(); return dataColor(currentTheme(c), 2) }
 
 // webColor 是网址的颜色：数据色里的紫。
-func webColor() style.Color { c := ui.Current(); return dataColor(c.Theme(), 3) }
+func webColor() style.Color { c := ui.Current(); return dataColor(currentTheme(c), 3) }
 
 // webSite 把网址拆成显示用的域名（去掉 www.）和其余部分。
 func webSite(raw string) (host, rest string) {
@@ -339,7 +339,7 @@ func usageSteps(events []history.UsageEvent, mode usageMode) []usageStep {
 // 用户发的网址整条显示；网址复制完整网址，悬停看完整网址，⌘ 点击在网页标签里打开、⇧⌘ 点击用浏览器打开（设置里互换了就反过来）。
 func (a *app) usageTimeline(cur *terminalInfo, events []history.UsageEvent, mode usageMode) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	p := colors(t)
 	steps := usageSteps(events, mode)

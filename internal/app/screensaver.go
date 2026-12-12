@@ -2057,7 +2057,7 @@ func (a *app) paintDotClock(m locales.Messages) {
 	c := ui.Current()
 	owner := a.windowOwner()
 	s := &owner.screenSaver
-	still := c.Preferences().ReduceMotion
+	still := reduceMotion(c)
 	initNow := owner.ssNow()
 	initText := m.AppTimeSeconds(initNow)
 	s.syncDotClockCache(initText, initNow, still)
@@ -2634,7 +2634,7 @@ func (a *app) screenSaverPasswordForm() {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
 	m := L()
-	t := c.Theme()
+	t := currentTheme(c)
 
 	submit := func() {
 		if s.pwdDraft == "" {

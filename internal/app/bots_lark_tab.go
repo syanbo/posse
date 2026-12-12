@@ -404,7 +404,7 @@ func (a *app) unbindRoleFromLarkDM(bot lark.BotConfig) {
 func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemory string) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := c.Theme(), colors(c.Theme())
+	t, p := currentTheme(c), colors(currentTheme(c))
 	l := &owner.lark
 	if (!l.loaded || time.Since(l.loadedAt) > 15*time.Second) && !l.loading && owner.c != nil {
 		owner.loadLark()
@@ -570,7 +570,7 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 func (a *app) rolesMasterLarkList(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := c.Theme(), colors(c.Theme())
+	t, p := currentTheme(c), colors(currentTheme(c))
 	l := &owner.lark
 	if (!l.loaded || time.Since(l.loadedAt) > 10*time.Second) && !l.loading && owner.c != nil {
 		owner.loadLark()
@@ -648,7 +648,7 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 func (a *app) rolesDetailLarkPane(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := c.Theme(), colors(c.Theme())
+	t, p := currentTheme(c), colors(currentTheme(c))
 	l := &owner.lark
 
 	// 确保选中态有效

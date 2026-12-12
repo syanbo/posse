@@ -313,7 +313,7 @@ func (a *app) tracesDialog() {
 
 func (a *app) traceRowView(r *traceRow) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	ui.Column().Key("trace:" + r.Path).Style(style.Gap(2)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {

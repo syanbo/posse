@@ -298,7 +298,7 @@ func fontRowHeight() float32 { return sz(28) }
 
 func (a *app) fontList(p *fontPick, current, fallback, defaultLabel string, pick func(family string)) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	all, labels, done := a.loadFonts()
 	rows := fontRows(m, all, labels, p.query, defaultLabel)
 	if !done {
@@ -459,7 +459,7 @@ type termPreviewSeg struct {
 // termPreviewContent 直接绘制终端预览文本块（不含外层「预览」标题），供 Grouped Form 内嵌代码块容器调用。
 func (a *app) termPreviewContent() {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	light, dark := terminalThemes()
 	th := light
 	if t.Dark {
@@ -527,7 +527,7 @@ func (a *app) editorPreviewContent() {
 		a.editorDemo.Buffer.SetLanguage(editor.LanguageFor("preview.go"))
 	}
 	a.editorDemo.Font, a.editorDemo.LineHeight, a.editorDemo.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
-	a.editorDemo.Theme = editorTheme(c.Theme().Dark)
+	a.editorDemo.Theme = editorTheme(currentTheme(c).Dark)
 	editor.View(a.editorDemo).Key("editor-preview")
 }
 

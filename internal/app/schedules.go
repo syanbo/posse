@@ -593,7 +593,7 @@ func (a *app) stepSchedule(step int) {
 
 func (a *app) scheduleSidebarList() {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	ui.OnCleanup(c.After(30*time.Second, a.markDirty))
 	if len(a.sched.list) == 0 {
 		ui.Text(m.SchedEmptyTitle()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 20))
@@ -620,7 +620,7 @@ func (a *app) scheduleSidebarList() {
 
 func (a *app) scheduleRow(sc scheduleInfo) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	row := ui.Row().Key(sc.ID).Style(style.Margin(0, 8), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Align(style.Start))
 	selectedBg(row, a.sched.sel == sc.ID && !a.sched.home)
 	row.Children(func() {
@@ -778,7 +778,7 @@ func (a *app) scheduleEmptyBoard() {
 
 func (a *app) scheduleOverviewCard() {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(12)).Children(func() {
 			tile(iconSchedule, 48, colors(t).tint, style.Palette.Accent)
@@ -792,7 +792,7 @@ func (a *app) scheduleOverviewCard() {
 
 func (a *app) scheduleDetailView(sc scheduleInfo) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	var detail *scheduleDetail
 	if a.sched.detail != nil && a.sched.detail.ID == sc.ID {
 		detail = a.sched.detail
@@ -907,7 +907,7 @@ func (a *app) scheduleRunTarget(sc scheduleInfo, run store.ScheduleRun) (wsID, t
 
 func (a *app) scheduleRunCard(sc scheduleInfo, run store.ScheduleRun) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	lbl, col := scheduleRunStatus(m, t, run.Status)
 	wsID, termID := a.scheduleRunTarget(sc, run)
 	ui.Column().Key(run.ID).Style(style.Background(colors(t).code), style.Radius(rControl), style.Padding(12), style.Gap(6)).Children(func() {
@@ -1104,7 +1104,7 @@ func (a *app) scheduleDialog() {
 						})
 						if roleEscaped {
 							s.editing = true
-							openSig.Set(true)
+							ui.Current().Post(func() { openSig.Set(true) })
 						}
 						if boundRole != nil {
 							ui.Text(m.SchedRoleInheritedHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))

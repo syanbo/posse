@@ -185,7 +185,7 @@ func (a *app) skillRow(sk skills.Skill, selected bool) {
 
 func skillUseLine(st *history.SkillStat) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	if st == nil || st.Count == 0 {
 		ui.Text(m.SkillsNeverUsed()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
 		return

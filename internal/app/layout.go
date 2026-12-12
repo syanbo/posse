@@ -1223,7 +1223,7 @@ func (a *app) columnDrop(w *workspace, e ui.Element, i int) {
 	c := ui.Current()
 	zoneSig := ui.NewSignal(sideNone)
 	accent := style.Palette.Accent
-	fill := soft(c.Theme(), accent)
+	fill := soft(currentTheme(c), accent)
 	e.OnDragOver(func(g tabDrag, over bool) {
 		if !over || g.ws != w.ID {
 			if zoneSig.Peek() != sideNone {
@@ -1849,7 +1849,7 @@ func (a *app) columnStrip(w *workspace, i int) {
 
 func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	col := a.cols[i]
 	corner := col.top && col.right

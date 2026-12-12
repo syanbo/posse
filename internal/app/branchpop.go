@@ -34,10 +34,8 @@ type branchPopup struct {
 }
 
 func (bp *branchPopup) ensureQuerySig() *ui.Signal[string] {
-	if bp.querySig == nil {
+	if bp.querySig == nil || bp.querySig.Peek() != bp.query {
 		bp.querySig = ui.NewSignal(bp.query)
-	} else if bp.querySig.Peek() != bp.query {
-		bp.querySig.Set(bp.query)
 	}
 	return bp.querySig
 }
@@ -348,7 +346,7 @@ func incomingColor(t *ui.Theme) style.Color { return colors(t).sky }
 // trackBadge 是传入（↙ 蓝）、传出（↗ 绿）的箭头和数字；showCount 为假时只画箭头（标签栏的分支按钮）。
 func trackBadge(ahead, behind int, showCount bool) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	item := func(icon *ui.SVG, color style.Color, n int, tip string) {
 		ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Label(tip).Children(func() {
 			ui.Icon(icon).Style(style.FontSize(fsSmall), style.TextColor(color), style.NoShrink(true))
@@ -368,7 +366,7 @@ func trackBadge(ahead, behind int, showCount bool) {
 // branchButton 是状态栏左端（设置里可改到标签栏右端）的分支名，点开分支弹窗；有传入、传出提交时名字后面带箭头。
 func (a *app) branchButton(w *workspace) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	tr := a.pollTrack(w)
 	if v := a.files[w.ID]; v != nil && v.remote {
 		g := v.git
@@ -524,7 +522,7 @@ func (a *app) changesButton(w *workspace) {
 	if s.total == 0 {
 		return
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	b := ui.Row().Key("git-changes").Style(style.Height(sz(24)), style.Padding(0, chipPad), style.Gap(4), style.Radius(rRow), style.Align(style.Center), style.NoShrink(true))
 	if a.state.GitInTabBar {
 		b.Style(style.Height(sz(26)), style.Padding(0, chipPad))
@@ -747,7 +745,7 @@ func popupItem(icon *ui.SVG, label, keys string, onClick func()) {
 // popupRow 同 popupItem。spin 时行首图标换成转圈，行高不变，点一下仍然触发 onClick（用来取消）。
 func popupRow(icon *ui.SVG, label, keys string, spin bool, onClick func()) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	row := ui.Row().Key(label).Style(
 		style.Height(sz(28)),
 		style.Padding(0, 12),
@@ -842,7 +840,7 @@ func currentBranch(list []gitx.Branch) (gitx.Branch, bool) {
 // branchGroups 画最近、本地、远端三组分支；远端按远端名分组。query 非空时只列名字含它的。
 func (a *app) branchGroups(w *workspace, v *filesView, query string) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	g := v.git
 	list := g.branches.list
 	if list == nil {
@@ -952,7 +950,7 @@ func (a *app) branchGroups(w *workspace, v *filesView, query string) {
 // 或者它检出在哪个工作区。点开是操作菜单，顺序照 WebStorm。
 func (a *app) branchRow(w *workspace, v *filesView, b gitx.Branch, group string) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	g := v.git
 	cur, _ := currentBranch(g.branches.list)

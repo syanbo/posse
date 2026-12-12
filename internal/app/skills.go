@@ -485,7 +485,7 @@ func (a *app) skillTotals() {
 
 func skillGroupHeader(scope skills.Scope, label string, n int, open, topGap bool) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	head := ui.Row().Key("skill-group:"+string(scope)).Style(
 		style.Padding(6, navPad),
 		style.Gap(4),
@@ -531,7 +531,7 @@ func agentMarks(agents []skills.Agent, sts [skills.NumAgents]skills.Status, can 
 			size := smallIcon()
 			tip := skillStateTip(L(), ag, st)
 			if st.State == skills.Unseen {
-				ui.Box().Style(style.Width(size), style.Height(size), style.Radius(size*0.26), style.Background(colors(c.Theme()).fill), style.NoShrink(true)).Tooltip(tip)
+				ui.Box().Style(style.Width(size), style.Height(size), style.Radius(size*0.26), style.Background(colors(currentTheme(c)).fill), style.NoShrink(true)).Tooltip(tip)
 				continue
 			}
 			can := toggle != nil && can(ag)
@@ -598,7 +598,7 @@ func skillStateTip(m locales.Messages, ag skills.Agent, st skills.Status) string
 // skillDetail 是右边的详情：来源和位置、完整说明、操作、用量和各家状态（技能名称显示在顶栏首个标签上）。
 func (a *app) skillDetail(sk skills.Skill) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	ui.Column().Style(style.Padding(cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
 		var source func()
@@ -689,7 +689,7 @@ func (a *app) skillDetailActions(sk skills.Skill) {
 
 func skillDetailButton(icon *ui.SVG, label string, fg style.Color) ui.Element {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	b := ui.ButtonBase().Style(
 		style.Height(buttonBox()),
 		style.Padding(0, 8),
@@ -709,7 +709,7 @@ func skillDetailButton(icon *ui.SVG, label string, fg style.Color) ui.Element {
 // skillAgentRow 是详情里一家的状态：色块、名字、状态，下面一行是原因和读到它的路径；能开关的行尾有开关。
 func (a *app) skillAgentRow(sk skills.Skill, ag skills.Agent, o skills.Options) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	st := sk.Agents[ag]
 	ui.Row().Key("agent-"+ag.String()).Style(style.Padding(6, 0), style.Gap(12), style.Align(style.Start)).Children(func() {
@@ -984,7 +984,7 @@ func scanRemoteProjectSkills(ctx context.Context, r appRequest, wsPath string) (
 // skillsPanel 是文件栏的「技能」页签：当前工作区的项目级技能（工作区和它往上到仓库根的各级目录里的），点一个打开 SKILL.md。
 func (a *app) skillsPanel(w *workspace) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	a.pollSkillsPanel(w)
 	p := &a.skillsTab
@@ -1703,7 +1703,7 @@ func skillTriggerText(l locales.Messages, m skills.Meta) (text, tip string) {
 // skillTrigger 是触发方式的小标签：手动的用强调色，和默认的自动区分开。
 func skillTrigger(m skills.Meta) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	text, tip := skillTriggerText(L(), m)
 	color := style.Palette.TextMuted
 	if m.ModelOff {

@@ -346,7 +346,7 @@ func (a *app) defDialog() {
 // defRow 是选择列表里的一处定义：路径和行号在上，那一行的代码在下、名字铺底色。
 func defRow(d files.Definition, selected, reveal bool) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	key := d.Path + ":" + strconv.Itoa(d.Line)
 	row := ui.Column().Key(key).Style(style.Margin(2, 0, 0, 0), style.Padding(6, 12), style.Gap(4), style.Radius(rRow)).Role(ui.RoleButton).Label(key)
 	selectedBg(row, selected)

@@ -423,7 +423,7 @@ func (a *app) mobileTailscaleCard() {
 		return
 	}
 	a.pollTailscale()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	st := ts.st
 	stateInfo, known := tailscaleStates[st.State]

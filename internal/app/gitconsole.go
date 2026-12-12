@@ -646,7 +646,7 @@ func (a *app) gitOpRow(op gitOpRecord, day string) {
 		a.fetchConsoleRow(op.target, day)
 		return
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	first, last := op.runs[0], op.runs[len(op.runs)-1]
 	ui.Column().Key(op.key()).Style(style.NoShrink(true)).Children(func() {
@@ -735,7 +735,7 @@ func consoleIconW() float32 { return miniBox() }
 // gitRunRow 是一条 git 命令和它的输出，失败时是红的；输出前面一道竖线，和命令分开。右键复制命令或输出。
 func gitRunRow(r gitx.Run) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	cmd := "git " + quoteArgs(r.Args)
 	// 可选的是整列：用 Posse 自绘右键菜单并屏蔽 Selectable 默认编辑菜单。

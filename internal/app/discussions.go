@@ -1287,7 +1287,7 @@ func discPreview(m locales.Messages, msg discMessage, self string) string {
 
 func (a *app) discHeaderInfo(d *discDetail) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	archived := d.info.Status == "archived"
 	info := ui.Row().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(pageGap))
 	// 操作按钮先占位，剩下的宽度不够时，把次要信息排到标题下方。
@@ -1381,7 +1381,7 @@ func (a *app) discPanelButton() {
 	}
 	btn := iconButton(iconPanelRight, panelTip)
 	if panelOpen {
-		btn.Style(style.Background(colors(c.Theme()).tint))
+		btn.Style(style.Background(colors(currentTheme(c)).tint))
 	}
 	btn.OnClick(func() {
 		a.setDiscPanel(!b.panel)
@@ -1791,7 +1791,7 @@ func countAfter(msgs []discMessage, seq int64) int {
 
 func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	b := &a.disc
 	archived := !d.writable()
 	// 别人发的消息写他的名字；自己（或第一阶段房主本机）的写「你」
@@ -2013,7 +2013,7 @@ func (a *app) discMessageContextMenu(target ui.Element, d *discDetail, msg discM
 // discOwnMessage 是自己发的一条：靠右、最宽八成，用轻淡圆角气泡承载正文与引用，和成员回复自然分层。
 func (a *app) discOwnMessage(d *discDetail, msg discMessage) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Start), style.Justify(style.End)).Children(func() {
 			ui.Column().Key("own-col-"+msg.ID).Style(style.Gap(4), style.Align(style.End), style.MaxWidth(style.Percent(80)), style.Shrink(1), style.MinWidth(0)).Children(func() {
@@ -2044,7 +2044,7 @@ func (a *app) discOwnMessage(d *discDetail, msg discMessage) {
 // chip 是 @ 标签的底色：自己那条的淡底块上换一种，不然看不出来。
 func (a *app) discMessageTags(d *discDetail, msg discMessage, chip style.Color) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	switch {
 	case msg.Kind == "question":
 		x := d.execs[msg.Execution]
@@ -2085,7 +2085,7 @@ func (a *app) discMessageTags(d *discDetail, msg discMessage, chip style.Color) 
 // discMessageBody 是一条消息的内容：引用、正文（回复按 Markdown）、报告文件、附件。
 func (a *app) discMessageBody(d *discDetail, msg discMessage, inBubble bool) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	if msg.Quote != "" {
 		a.quoteBlock(d, msg.Quote, inBubble)
 	}
@@ -2135,7 +2135,7 @@ func answered(d *discDetail, q discMessage) bool {
 // quoteBlock 是消息里引用的原文：作者和第一行，点了跳过去。nested 表示嵌在气泡/输入卡内，改用反色底与同心小圆角。
 func (a *app) quoteBlock(d *discDetail, id string, nested bool) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	p := colors(t)
 	q := d.msg(id)
 	radius := float32(rRow)
@@ -2203,7 +2203,7 @@ func firstLineText(s string) string {
 // attachmentChips 画附件：点了用系统默认程序打开；文件不在了写明不可用。
 func (a *app) attachmentChips(d *discDetail, msg discMessage) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	root := d.info.ProjectPath
 	for _, p := range a.projects {
 		if p.ID == d.info.ProjectID {
@@ -2338,7 +2338,7 @@ func execReason(m locales.Messages, x discExec) string {
 
 func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	b := &a.disc
 	text, glyph := execStatus(m, x)
 	member := d.member(x.Member)
@@ -2530,7 +2530,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 // execLine 是收成一行的执行状态：状态、耗时，后面跟着能点的过程与打开终端（文字链接，不是按钮）。
 func (a *app) execLine(d *discDetail, x discExec, name, text, glyph string, mine, showMember bool) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	b := &a.disc
 	var cached *discExecTrace
 	if tr, ok := b.traceData[x.ID]; ok {
@@ -2597,7 +2597,7 @@ func retried(d *discDetail, x discExec) bool {
 // discPausedBanner：成员的队列暂停了（worker 中断、启动失败、常驻进程重启）且还有排队的请求时，给「重新启动并继续」。
 func (a *app) discPausedBanner(d *discDetail) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	for _, mem := range activeMembers(d) {
 		if mem.Paused == "" || !d.mine(mem.Owner) {
 			continue
@@ -2698,7 +2698,7 @@ func (a *app) discPipelineHandoffBar(d *discDetail) {
 			break
 		}
 	}
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	p := colors(t)
 	ui.Box().Style(style.Padding(4, discContentInset, 0, discContentInset)).Children(func() {
 		ui.Row().Key("disc-pipeline-handoff-"+lastDone.ID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(soft(t, p.sky)), style.Align(style.Center)).Children(func() {
@@ -2723,7 +2723,7 @@ func (a *app) discPipelineHandoffBar(d *discDetail) {
 // discComposer 是输入区：接收者、引用、附件、正文，↩ 发送、⇧↩ 换行（兼容 ⌘↩）。回答问题时换成回答模式。
 func (a *app) discComposer(d *discDetail) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	b := &a.disc
 	// 分屏并排展示多个群聊时，非焦点格只从各自独立的 b.drafts[d.key] 只读渲染，
 	// 严禁改写或绑定焦点格的 b.discDraft，点击后先切为活动群聊再进入编辑。
@@ -2770,7 +2770,6 @@ func (a *app) discComposer(d *discDetail) {
 		}
 	}
 	box := ui.Column().Style(style.Padding(8, discContentInset, discContentInset, discContentInset))
-	textSig := ptrSignal(&b.text, nil)
 	doSend := func() {
 		if b.sending || strings.TrimSpace(b.text) == "" && (len(b.atts) == 0 || question != nil) {
 			return
@@ -2804,7 +2803,6 @@ func (a *app) discComposer(d *discDetail) {
 	if b.enterSendKey != "" {
 		if b.enterSendKey == d.key {
 			b.text = b.enterSendText
-			textSig.Set(b.text)
 			b.enterSendKey = ""
 			b.enterSendText = ""
 			doSend()
@@ -2813,6 +2811,7 @@ func (a *app) discComposer(d *discDetail) {
 			b.enterSendText = ""
 		}
 	}
+	textSig := ptrSignal(&b.text, nil)
 	box.Children(func() {
 		card := ui.Column().Key("disc-composer-card").Style(style.Padding(8, 12), style.Gap(8))
 		var in *ui.TextAreaElement
@@ -3211,7 +3210,7 @@ func (a *app) openDiscRoleRecipientsModal(d *discDetail, members []discMember, m
 
 func (a *app) discComposerInactive(d *discDetail) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	dr := a.disc.drafts[d.key]
 	a.ensureRolesLoaded()
 	globalRoles := a.availableGlobalRoles()
@@ -3651,7 +3650,7 @@ func (q discussionRequest) askCleanAttachments(m locales.Messages, key string) {
 
 func (a *app) discPanel(d *discDetail, compact bool) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	b := &a.disc
 	ui.Row().Style(style.Padding(8, 12, 4, 12), style.Gap(8), style.NoShrink(true)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() { a.discSearchField(d.key) })
@@ -3787,7 +3786,7 @@ func (a *app) discPanel(d *discDetail, compact bool) {
 
 func (a *app) memberRow(d *discDetail, mem discMember) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	p := colors(t)
 	rowHovered := ui.NewSignal(false)
 	memMenuOpen := ui.NewSignal(false)
@@ -3956,7 +3955,7 @@ func (a *app) discBasicInfoSection(d *discDetail, members []discMember, archived
 	if d.info.BotID == "" && !d.info.Lark {
 		return
 	}
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	botID := d.info.BotID
 	var primary *discMember
 	for i := range members {
@@ -4203,7 +4202,7 @@ func (a *app) discSearchField(key string) {
 
 func (a *app) discSearchResults(d *discDetail, compact bool) {
 	c := ui.Current()
-	b, t, m := &a.disc, c.Theme(), L()
+	b, t, m := &a.disc, currentTheme(c), L()
 	ui.ScrollView().Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Padding(8), style.Gap(2)).Children(func() {
 			if len(b.hits) == 0 {
@@ -4615,7 +4614,7 @@ func (a *app) memberDialog() {
 						})
 						if roleEscaped {
 							f.open = true
-							openSig.Set(true)
+							ui.Current().Post(func() { openSig.Set(true) })
 						}
 					})
 				}
@@ -4645,7 +4644,7 @@ func (a *app) memberDialog() {
 					})
 					if pickerEscaped {
 						f.open = true
-						openSig.Set(true)
+						ui.Current().Post(func() { openSig.Set(true) })
 					}
 				}
 				fieldInputSig(nameSig, m.DiscMemberNamePlaceholder()).AutoFocus()

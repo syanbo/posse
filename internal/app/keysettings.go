@@ -87,7 +87,7 @@ func keyMatches(m locales.Messages, a *app, ka *keyAction, q string) bool {
 
 func (a *app) keyRow(ka *keyAction) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	keys := a.keysFor(ka.id)
 	_, changed := a.state.Keys[ka.id]
 	rowHov := ui.NewSignal(false)
@@ -169,7 +169,7 @@ func keyFixedNote(m locales.Messages, note func(locales.Messages) string) string
 // keyChip 是一组键的小块：能改的可以点，固定的淡一些。
 func keyChip(text string, fixed bool) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	chip := ui.Box().Style(s.Padding(2, 8), s.Radius(rSmall), s.Background(s.Palette.Surface), s.NoShrink(true))
 	color := s.Palette.Text
 	if fixed {
@@ -187,7 +187,7 @@ func keyChip(text string, fixed bool) ui.Element {
 // keyRecorder 是录制中的那一块：拿着焦点收按键，点别处或 Esc 取消。
 func (a *app) keyRecorder(ka *keyAction) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	rec := a.keyRec
 	box := ui.Box().Key("recorder").Style(s.Padding(2, 8), s.Radius(rSmall), s.Background(soft(t, s.Palette.Accent)), s.NoShrink(true)).
 		Focusable().FocusRing(false).Label(L().KeysRecordLabel())

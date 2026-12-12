@@ -368,7 +368,7 @@ func (a *app) graphCell(v *filesView, d *fileDoc, i int) ui.Element {
 	c := ui.Current()
 	ld := d.log
 	m := graphSizes()
-	t := c.Theme()
+	t := currentTheme(c)
 	g := ld.graph
 	if g == nil || i >= len(g.rows) {
 		// 没有提交图（按作者、文字筛选）时只画点

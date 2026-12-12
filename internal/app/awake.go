@@ -66,7 +66,7 @@ func (a *app) awakeButton() {
 	if p := a.targetPlatform(); p != "" && p != "darwin" {
 		return
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	st := a.daemon.Awake
 	short := L().AwakeUnavailable()
 	if st != nil {

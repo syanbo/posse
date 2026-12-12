@@ -901,7 +901,7 @@ func (a *app) rolesRepoScanBar(m locales.Messages) {
 func (a *app) rolesMasterRoleList(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := c.Theme(), colors(c.Theme())
+	t, p := currentTheme(c), colors(currentTheme(c))
 	rw := &owner.rolesWin
 
 	if rw.selectedBotID == roleDraftID {
@@ -994,7 +994,7 @@ func rolesDraftSubLabel(m locales.Messages, ag string) string {
 func (a *app) rolesMasterSquadList(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	rw := &owner.rolesWin
 
 	if rw.selectedSquadID == roleDraftID {
@@ -1058,7 +1058,7 @@ func (a *app) rolesMasterSquadList(m locales.Messages) {
 func (a *app) rolesMasterRepoList(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	rw := &owner.rolesWin
 
 	q := strings.ToLower(strings.TrimSpace(rw.search))
@@ -1101,7 +1101,7 @@ func (a *app) rolesMasterRepoList(m locales.Messages) {
 func (a *app) rolesDetailRolePane(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := c.Theme(), colors(c.Theme())
+	t, p := currentTheme(c), colors(currentTheme(c))
 	rw := &owner.rolesWin
 	if rw.selectedBotID == "" {
 		owner.rolesEmptyState(m)
@@ -1213,7 +1213,7 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 func (a *app) roleStartTerminalMenuButton(m locales.Messages, roleID string) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	btn := ui.Row().Key("rw-launch-term").Style(
 		style.MinHeight(buttonBox()), style.Padding(4, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center),
 		style.BorderWidth(hairline), style.BorderColor(p.line),
@@ -1309,7 +1309,7 @@ func (a *app) confirmDeleteRoleInWindow(m locales.Messages, roleID, roleName str
 func (a *app) rolesAIGenerateCard(m locales.Messages, f *roleFormState) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	ui.Column().Key("rw-ai-card").Style(style.Gap(6)).Children(func() {
 		box := ui.Row().Style(style.MinHeight(sz(36)), style.Padding(4, 4, 4, 12), style.Gap(8), style.Radius(rCard), style.Background(p.card), style.Align(style.Center))
 		btnText := m.BotsAIGenAction()
@@ -1346,7 +1346,7 @@ func (a *app) rolesAIGenerateCard(m locales.Messages, f *roleFormState) {
 func (a *app) rolesUsageCard(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := c.Theme(), colors(c.Theme())
+	t, p := currentTheme(c), colors(currentTheme(c))
 	rw := &owner.rolesWin
 	u := rw.usage
 	settingsGroupCard().Style(style.Padding(12, 16), style.Gap(8)).Children(func() {
@@ -1440,7 +1440,7 @@ func (a *app) openRoleDir(roleID string) {
 func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	rw := &owner.rolesWin
 
 	settingsGroupCard().Style(style.Padding(12, 16), style.Gap(12)).Children(func() {
@@ -1542,7 +1542,7 @@ func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
 func (a *app) rolesDetailSquadPane(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := c.Theme(), colors(c.Theme())
+	t, p := currentTheme(c), colors(currentTheme(c))
 	rw := &owner.rolesWin
 	if rw.selectedSquadID == "" {
 		owner.rolesSquadEmptyView(m)
@@ -1715,7 +1715,7 @@ func (a *app) rolesDetailSquadPane(m locales.Messages) {
 func (a *app) squadLaunchMenuButton(m locales.Messages, sq store.Squad) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	btn := ui.Row().Key("rw-launch-sq").Style(
 		style.MinHeight(buttonBox()), style.Padding(4, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center),
 		style.BorderWidth(hairline), style.BorderColor(p.line),
@@ -1756,7 +1756,7 @@ func (a *app) squadLaunchMenuButton(m locales.Messages, sq store.Squad) {
 func (a *app) rolesSquadEmptyView(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t := c.Theme()
+	t := currentTheme(c)
 	ui.Column().Style(style.Padding(24, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
 		tile(iconDiscussion, tileLarge(), colors(t).tint, style.Palette.Accent)
 		ui.Column().Style(style.Gap(6), style.Align(style.Center), style.MaxWidth(sz(380))).Children(func() {
@@ -1779,7 +1779,7 @@ func (a *app) rolesSquadEmptyView(m locales.Messages) {
 func (a *app) rolesDetailRepoPane(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	rw := &owner.rolesWin
 
 	idx := slices.IndexFunc(owner.roles.repoRoles, func(dr roleDiscovered) bool { return dr.SourcePath == rw.selectedRepoPath })
@@ -1842,7 +1842,7 @@ func (a *app) rolesDetailRepoPane(m locales.Messages) {
 func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t := c.Theme()
+	t := currentTheme(c)
 	if owner.loaded && f.wsID != "" && owner.workspace(f.wsID) == nil {
 		f.wsID = ""
 	}

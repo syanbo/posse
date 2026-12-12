@@ -101,7 +101,7 @@ const (
 func (a *app) statusIcon(id, status string, size float32) {
 	c := ui.Current()
 	at, ok := a.unreadAt[id]
-	if status != statusUnread || !ok || c.Preferences().ReduceMotion {
+	if status != statusUnread || !ok || reduceMotion(c) {
 		statusGlyph(status, size)
 		return
 	}

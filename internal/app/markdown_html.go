@@ -699,7 +699,7 @@ func (r mdView) media(b mdBlock) {
 // 包在链接里的图片点了打开链接。
 func (r mdView) image(im *mdImg, link string, alone bool) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	var e mdImgEntry
 	if r.imgs != nil {
 		e = r.imgs.get(im.src)
@@ -779,7 +779,7 @@ func (r mdView) grid(g *mdGrid) {
 	if g.cols == 0 {
 		return
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	tracks := make([]mygostyle.Track, g.cols)
 	var pct float32
 	free := 0

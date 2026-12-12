@@ -276,7 +276,7 @@ func (a *app) roleFormWorkspacePath(wsID string) string {
 func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	owner.ensureRoleSkillOptions(owner.roleFormWorkspacePath(f.wsID))
 
 	ui.Column().Style(style.Gap(16)).Disabled(f.busy || f.aiBusy).Children(func() {
@@ -381,7 +381,7 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 
 func roleChipListField(m locales.Messages, key, label, placeholder, emptyHint string, items *[]string, draft *string, onChange ...func()) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	notify := func() {
 		for _, fn := range onChange {
 			if fn != nil {

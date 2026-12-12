@@ -849,7 +849,7 @@ func (a *app) repoPicker(v *filesView) {
 	if !v.multiRepo() {
 		return
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	name := v.repoName(v.git)
 	b := ui.Row().Key("repo-picker").Style(
 		s.Height(sz(26)),

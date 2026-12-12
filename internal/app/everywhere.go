@@ -736,7 +736,7 @@ func (a *app) searchText(w *workspace, query string) {
 // quickHitRow 是文本页的一条命中：命中的那一行在左（缩进去掉），文件名和行号在右。
 func quickHitRow(h files.Hit, selected, reveal bool) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	row := ui.Row().Key(fmt.Sprint(h.Path, ":", h.Line)).Style(style.Height(sz(30)), style.Margin(2, 0, 0, 0), style.Padding(0, 12), style.Gap(12), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(h.Text)
 	selectedBg(row, selected)
 	if selected && reveal {
@@ -756,7 +756,7 @@ func quickHitRow(h files.Hit, selected, reveal bool) ui.Element {
 // quickSymRow 是符号页的一条声明：名字（查询的那段铺底色）和种类在左，文件名和行号在右。
 func quickSymRow(s files.Symbol, query string, selected, reveal bool) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	row := ui.Row().Key(fmt.Sprint(s.Path, ":", s.Line)).Style(style.Height(sz(30)), style.Margin(2, 0, 0, 0), style.Padding(0, 12), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(s.Name)
 	selectedBg(row, selected)
 	if selected && reveal {

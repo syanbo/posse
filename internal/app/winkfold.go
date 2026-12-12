@@ -134,7 +134,7 @@ type winkfoldActionOpts struct {
 
 func winkfoldIconAction(key string, ic *ui.SVG, tip string, danger, disabled bool) ui.Element {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	szBox := buttonBox()
 	fg := style.Palette.TextMuted
 	hoverFg := style.Palette.Text

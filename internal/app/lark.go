@@ -665,7 +665,7 @@ func (a *app) larkBotEditor() {
 		}
 		if d.TriggerPolicy != "" && d.TriggerPolicy != lark.TriggerSelf {
 			if br := a.findGlobalRole(d.TargetBotID); br != nil && len(br.TrustedScripts) > 0 {
-				ui.Text(m.LarkPublicTrustedScriptWarn()).Style(style.FontSize(fsSmall), style.TextColor(colors(c.Theme()).honey))
+				ui.Text(m.LarkPublicTrustedScriptWarn()).Style(style.FontSize(fsSmall), style.TextColor(colors(currentTheme(c)).honey))
 			}
 		}
 		ctxCounts := []int{0, 10, 20, 30}
@@ -943,11 +943,11 @@ func (a *app) larkChatEditor() {
 			effBotID = parentBot.TargetBotID
 		}
 		if d.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist && (effTrig == "" || effTrig == lark.TriggerSelf) {
-			ui.Text(m.LarkChatNoMentionSelfWarn()).Style(style.FontSize(fsSmall), style.TextColor(colors(c.Theme()).honey))
+			ui.Text(m.LarkChatNoMentionSelfWarn()).Style(style.FontSize(fsSmall), style.TextColor(colors(currentTheme(c)).honey))
 		}
 		if effTrig != "" && effTrig != lark.TriggerSelf {
 			if cr := a.findGlobalRole(effBotID); cr != nil && len(cr.TrustedScripts) > 0 {
-				ui.Text(m.LarkPublicTrustedScriptWarn()).Style(style.FontSize(fsSmall), style.TextColor(colors(c.Theme()).honey))
+				ui.Text(m.LarkPublicTrustedScriptWarn()).Style(style.FontSize(fsSmall), style.TextColor(colors(currentTheme(c)).honey))
 			}
 		}
 
@@ -1070,7 +1070,7 @@ func cloneOptInt(p *int) *int {
 // larkAllowlistEditor 渲染用户/机器人白名单编辑区：支持手动粘贴 ID、点击移除已选条目，以及从群近期消息一键勾选同事与外部机器人。
 func (a *app) larkAllowlistEditor(key string, items *[]string, input *string, hint, botID, chatID string) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	l := &a.lark
 	chatID = strings.TrimSpace(chatID)
 

@@ -180,7 +180,7 @@ func (a *app) pluginSettings() {
 
 func pluginOfficialBadge(label string) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	ui.Box().Style(s.Padding(2, 6), s.Radius(rSmall), s.Background(colors(t).tint), s.NoShrink(true)).Children(func() {
 		ui.Text(label).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Accent))
 	})

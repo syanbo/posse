@@ -284,7 +284,7 @@ func (a *app) setFilesPanelTab(tab string) {
 // 左边缘拖动调宽。
 func (a *app) filesPanel(w *workspace, opacity float32) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	v := a.filesFor(w)
 	col := ui.Column().Style(style.Width(a.filesPanelWidth()), style.NoShrink(true), style.Background(bandBg)).Ref(&a.filesPanelRef)
@@ -385,7 +385,7 @@ func (a *app) filesPanel(w *workspace, opacity float32) {
 // panelTab 是文件栏顶上的图标页签：选中的垫一层强调色淡底、图标用正文色。
 func panelTab(icon *ui.SVG, label string, active bool) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	b := ui.Box().Key("panel-tab-"+label).Style(style.Width(30), style.Height(28), style.Radius(rRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer)).
 		Role(ui.RoleTab).Label(label).Tooltip(label).Checked(active)
 	if active {

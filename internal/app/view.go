@@ -1174,7 +1174,7 @@ func (a *app) sidebar() {
 
 func (a *app) sidebarWithOpacity(opacity float32, scroll *ui.ScrollState) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	// 顶栏只负责铺底色、画底线和拖窗口；应用名和侧栏开关由顶部浮层统一连续定位。
 	ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Align(style.Center), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).DragWindow()
 
@@ -1397,7 +1397,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 			})
 			if len(links.order) > 0 {
 				links.bind("list:"+p.ID, list)
-				color := colors(c.Theme()).guide
+				color := colors(currentTheme(c)).guide
 				list.DrawOver(func(p *ui.Painter, r ui.Rect) { links.draw(p, r, list, color) })
 			}
 		})
@@ -1845,9 +1845,9 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 		iconTip = agentTitle(iconAgent)
 	}
 	icon := func() {
-		ringBg := colors(c.Theme()).side
+		ringBg := colors(currentTheme(c)).side
 		if selected {
-			ringBg = colors(c.Theme()).tint.Over(ringBg)
+			ringBg = colors(currentTheme(c)).tint.Over(ringBg)
 		}
 		tileEl := a.sessionTerminalTile(term, iconAgent, smallIcon(), term.Pinned, term.Parked, term.Lark, ringBg)
 		if term.BotID == "" || a.findGlobalRole(term.BotID) == nil {
@@ -1871,7 +1871,7 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 	// 展开着 worker、自己又没有状态图形时，下面 worker 的竖线没有东西可接，顶端拐过来接到自己的 agent 图标
 	head := open != nil && *open && status == ""
 	if depth > 0 || head || bg.A > 0 {
-		color, hasStatus := colors(c.Theme()).guide, status != ""
+		color, hasStatus := colors(currentTheme(c)).guide, status != ""
 		line.Draw(func(p *ui.Painter, r ui.Rect) {
 			// 先画底色，连接线横着伸进来接到图标前时压在底色上面
 			if bg.A > 0 {
@@ -2444,7 +2444,7 @@ func (a *app) staleBar() {
 // onClose、actions 为空时不画。
 func sideNotice(danger bool, title, body string, onClose func(), actions func()) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	bg, icon, tone := colors(t).tint, iconRefresh, style.Palette.Accent
 	align := style.Center
 	if title == "" {
@@ -2750,7 +2750,7 @@ func posseLoader(size float32, color style.Color, still bool) ui.Element {
 func hexSpinner(size float32, color style.Color, label string) ui.Element {
 	c := ui.Current()
 	const cycle = 1100 * time.Millisecond
-	still := c.Preferences().ReduceMotion
+	still := reduceMotion(c)
 	if label == "" {
 		label = L().CommonLoading()
 	}
@@ -3034,7 +3034,7 @@ func (a *app) tabBarButtons(w *workspace) {
 	if a.state.GitInTabBar && a.gitBranch(w) != "" {
 		b := iconButton(iconGitLog, a.withKey(L().GitLogTitle(), "gitLog"))
 		if a.logPanelOpen() {
-			b.Style(style.Background(colors(c.Theme()).tint))
+			b.Style(style.Background(colors(currentTheme(c)).tint))
 		}
 		b.OnClick(func() {
 			a.toggleLogPanel(w)
@@ -3222,7 +3222,7 @@ func (a *app) sizeHeldBar(id, kind, label string) {
 // missingBar 是目录不在了、但还开着终端或文件时，标签栏下面的一条提示。
 func (a *app) missingBar(w *workspace) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	p := colors(t)
 	ui.Row().Key("missing").Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8, 0, 16), style.Gap(8), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
 		ui.Icon(iconInfo).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Danger), style.NoShrink(true))
@@ -3240,7 +3240,7 @@ func (a *app) missingBar(w *workspace) {
 // missingActions 是空工作区页在目录不在了时代替启动按钮的说明和操作。
 func (a *app) missingActions(w *workspace) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	ui.Column().Style(style.Gap(12), style.Padding(16), style.Radius(rCard), style.Background(soft(t, style.Palette.Danger))).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Icon(iconInfo).Style(style.FontSize(smallIcon()), style.TextColor(style.Palette.Danger), style.NoShrink(true))
@@ -3436,7 +3436,7 @@ func (a *app) startingHint(v *termView, cur *terminalInfo) {
 	label := L().TermStarting(name)
 	ui.Box().Key("starting-hint").Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorDefault)).Children(func() {
 		ui.Column().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-			posseLoader(tileLarge(), style.Palette.Accent, c.Preferences().ReduceMotion)
+			posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
 			ui.Text(label).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 		})
 	})
@@ -3445,7 +3445,7 @@ func (a *app) startingHint(v *termView, cur *terminalInfo) {
 // firstRun 是还没有项目时的引导：空界面是去行动的邀请。
 func (a *app) firstRun() {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(16)).Children(func() {
 			tile(iconHexOutline, 48, soft(t, colors(t).honey), colors(t).honey)
@@ -3558,7 +3558,7 @@ func getLaunchTileState(key string) *launchTileState {
 // 外层相对定位容器并列承载卡片本体与右上角配置按钮（不嵌套点击冒泡），右键卡片也弹出同一模型/档位浮层。
 func (a *app) launchTile(w *workspace, ag, note string) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	lm := L()
 	writable := a.request().canWrite()
 	name := agentTitle(ag)
@@ -3669,7 +3669,7 @@ func shortcutHint(keys, label string) {
 // tab 是第 i 格标签栏里的一个终端；active 是这格选中的，focused 表示这格是焦点格。
 func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	// 右边多留 4：左边的状态图标自带留白，两边都是 8 时文字一侧显得挤
 	rowHovered := ui.NewSignal(false)
 	closeKeep := ui.NewSignal(false)
@@ -4490,7 +4490,7 @@ func (a *app) newWorkspaceDialog() {
 						if pickerEscaped {
 							// 右栏模型浮层消费 Esc 后不关闭外层新建工作区 Dialog
 							a.creating = true
-							openSig.Set(true)
+							ui.Current().Post(func() { openSig.Set(true) })
 						}
 					} else {
 						a.newLaunchOpen = false

@@ -826,7 +826,7 @@ func (a *app) dockPluginSurface(s *pluginSurfaceSession) {
 func (a *app) pluginDetachedView(slot *pluginDetachedWindow) {
 	c := ui.Current()
 	owner := a.windowOwner()
-	c.SetTheme(posseTheme(c.Theme().Dark))
+	c.SetTheme(posseTheme(currentTheme(c).Dark))
 	c.PresentMenus(a.presentMenu)
 	ui.DynamicOn(func() *pluginSurfaceSession {
 		owner.sigs.track()
@@ -869,7 +869,7 @@ func (a *app) pluginDeviceChip(w *workspace) {
 	if st.lastRefresh.IsZero() && !st.refreshing && owner.c != nil {
 		owner.refreshPluginDevices()
 	}
-	pal, m := colors(c.Theme()), L()
+	pal, m := colors(currentTheme(c)), L()
 	ready := readyPluginDevices(st.devices)
 	mirroring := len(owner.allPluginSurfaces()) > 0
 
@@ -1048,7 +1048,7 @@ func (a *app) pluginSessionDeviceButton(_ *terminalInfo) {
 	if len(ready) == 0 {
 		return
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	b := quietIconButton(iconPhone, L().DeviceGroupTitle(), buttonBox(), iconSize).Key("session-device-btn")
 	if len(owner.allPluginSurfaces()) > 0 {
 		b.Style(style.Background(colors(t).tint))
@@ -1091,7 +1091,7 @@ func (a *app) pluginSurfaceDock() {
 		style.Align(style.Stretch),
 	).Children(func() {
 		vline()
-		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(colors(c.Theme()).canvas)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(colors(currentTheme(c)).canvas)).Children(func() {
 			owner.pluginSurfaceView(s)
 		})
 	})
@@ -1146,7 +1146,7 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 	c := ui.Current()
 	owner := a.windowOwner()
 	m := L()
-	t := c.Theme()
+	t := currentTheme(c)
 	pal := colors(t)
 	s.drawn = true
 	s.pullFrame()
@@ -1332,7 +1332,7 @@ func mirrorSurfacePoint(pt, size image.Point, mode surfaceGestureMode) image.Poi
 func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
 	c := ui.Current()
 	owner := a.windowOwner()
-	pal := colors(c.Theme())
+	pal := colors(currentTheme(c))
 	screen := ui.Box().Key("dev-screen-"+s.deviceID).Style(style.Width(style.Fill), style.Height(style.Fill)).Ref(&s.screenRef).Focusable()
 	screen.OnFocus(func(on bool) {
 		s.screenFocused = on
@@ -1499,7 +1499,7 @@ func (a *app) drawPluginSurfaceToolbar(s *pluginSurfaceSession, res plugin.Surfa
 	c := ui.Current()
 	owner := a.windowOwner()
 	m := L()
-	pal := colors(c.Theme())
+	pal := colors(currentTheme(c))
 
 	var primary, overflow []plugin.ToolbarItem
 	for _, it := range res.Toolbar {
@@ -1806,7 +1806,7 @@ func (a *app) drawPluginCapturePreview(s *pluginSurfaceSession) {
 		return
 	}
 	m := L()
-	t := c.Theme()
+	t := currentTheme(c)
 	pal := colors(t)
 	card := ui.Row().Key("device-preview-card").Style(style.Position(style.Absolute), style.Left(pageGap), style.Bottom(pageGap), style.Padding(8), style.Gap(8), style.Radius(rCard), style.Background(pal.raised), style.Align(style.Center))
 	elevFloat(card)

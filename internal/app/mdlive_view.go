@@ -869,9 +869,16 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 			return false
 		})
 
+		// 文本行布局变化时触发背景与前景覆盖层重绘，Draw 内部用 Peek 避免在绘制期订阅信号。
+		ui.Effect(func() {
+			_ = linesReader.Get()
+			wrap.Repaint()
+			ta.Element.Repaint()
+		})
+
 		// 背景装饰层画在父容器 wrap 上（在子元素 TextArea 文字之前），避免覆盖 TextArea 自身的 Draw 回调。
 		wrap.Draw(func(painter *ui.Painter, rect ui.Rect) {
-			lv.lines = linesReader.Get()
+			lv.lines = linesReader.Peek()
 			fr := state.Peek()
 			if fr.doc == nil {
 				return
@@ -883,7 +890,7 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 
 		// 前景覆盖层（在文字之后画：折叠的表格、Mermaid 图、图片、Frontmatter、分割线、复选框与列表圆点）
 		ta.Element.DrawOver(func(painter *ui.Painter, rect ui.Rect) {
-			lv.lines = linesReader.Get()
+			lv.lines = linesReader.Peek()
 			fr := state.Peek()
 			if fr.doc == nil {
 				return

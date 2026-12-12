@@ -305,7 +305,7 @@ func (a *app) mobileStatusChip() {
 		a.mobile.statusPopOpen = false
 		return
 	}
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	dotColor := p.sage
 	textColor := style.Palette.TextMuted
 	var label, tip string
@@ -356,7 +356,7 @@ func (a *app) mobileStatusChip() {
 
 func (a *app) mobileStatusPopover() {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	online := a.daemon.MobileOnline
 	viewer := a.daemon.DeskViewer
 	ui.Column().Style(style.Width(sz(260)), style.Gap(8), style.Padding(12)).Children(func() {
@@ -451,7 +451,7 @@ func (a *app) mobileDeskCard() {
 	if viewer == "" && len(missing) == 0 {
 		return
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	card().Style(style.Padding(20)).Children(func() {
 		ui.Column().Style(style.Gap(12)).Children(func() {
 			cardTitle(L().MobileDeskTitle())
@@ -526,7 +526,7 @@ func (a *app) mobilePairCard() {
 // 或重新扫码后手机已经不用的码）收成一行"其他配对"，展开才逐个列出。
 func (a *app) mobileDevices() {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := &a.mobile
 	var phones, others []mobileDevice
 	for _, d := range m.devices {
@@ -601,7 +601,7 @@ func (a *app) mobileDevices() {
 // mobileDeviceRow 是一台手机：名字，下面是配对时间和存了几个配对码；右边在线或上次连接、移除。
 func (a *app) mobileDeviceRow(d mobileDevice) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	row := ui.Row().Style(style.Padding(8, 8), style.Gap(12), style.Radius(rControl), style.Align(style.Center))
 	selectedBg(row, false)
 	row.Children(func() {

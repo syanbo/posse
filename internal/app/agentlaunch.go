@@ -1016,7 +1016,7 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 
 func drawModelChip(key, label, note string, selected bool, onClick func()) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	chip := ui.Row().Key("m-"+key).Style(
 		s.MaxWidth(s.Percent(100)), s.Padding(launchModelPadY, launchModelPadX), s.Gap(launchModelCheckGap), s.Radius(rRow), s.Align(s.Center),
 		hoverColorTransition,
@@ -1052,7 +1052,7 @@ func drawModelChip(key, label, note string, selected bool, onClick func()) {
 
 func drawChip(key, label string, active bool, icon *ui.SVG, onClick func()) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	b := ui.Row().Key(key).Style(
 		s.Padding(4, 8), s.Gap(4), s.Radius(rRow), s.Align(s.Center), s.NoShrink(true),
 		hoverColorTransition,

@@ -413,7 +413,7 @@ func (a *app) removeHostMobileDevice(owner *app, d *hostDialogState, target *app
 
 func (a *app) hostMobileTab(owner *app, d *hostDialogState) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	h := d.editing
 	target, isActive, connected := a.detailTargetView(owner, h.ID)
 	connState := owner.remoteHostConnState(h.ID)

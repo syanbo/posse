@@ -135,7 +135,7 @@ func (a *app) groupChatsSidebar() bool {
 	if a.remoteHost() {
 		return false
 	}
-	m, p := L(), colors(c.Theme())
+	m, p := L(), colors(currentTheme(c))
 	open := a.groupChatsOpenPtr()
 	questions, unread := a.discCounts()
 
@@ -480,7 +480,7 @@ func (a *app) botTreeSection(m locales.Messages, r store.Bot, chats, groups []di
 
 func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	open := a.botTreeOpenPtr(r.ID)
 	st := a.computeBotSidebarStats(chats, groups, curKey)
 	hasChildren := st.hasChildren
@@ -665,7 +665,7 @@ func (a *app) botStandbyDrawer(m locales.Messages, standby []store.Bot, roleChat
 
 func (a *app) botStandbyDrawerInner(m locales.Messages, standby []store.Bot, roleChats, roleGroups map[string][]discSummary) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	open := a.botDrawerOpenPtr()
 
 	ringBg := p.wash.Over(p.side)
@@ -733,7 +733,7 @@ func (a *app) botDrawerAvatarStack(roles []store.Bot, ringBg style.Color) {
 
 func (a *app) botStandbyCard(m locales.Messages, r store.Bot, chats, groups []discSummary) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	totalChats := len(chats) + len(groups)
 	hasLark := a.roleHasLarkDM(r.ID) || len(groups) > 0
 	tip := a.botSidebarTooltip(m, r, hasLark)
@@ -847,7 +847,7 @@ func botChatDisplayTitle(m locales.Messages, botName string, s discSummary, prim
 // botChatSubRow 渲染机器人子树下的单条并行 1:1 会话：展示标题、最新预览与状态灯，工作项目收进悬停提示与右键菜单。
 func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, selected bool, primaryKey string) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	c.After(30*time.Second, a.markDirty)
 	unread := a.discUnread(s)
 	wsLabel := a.botChatWorkspaceDisplay(m, s)
@@ -935,7 +935,7 @@ func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, sele
 
 func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	unread := a.discUnread(s)
 	row := ui.Row().Key("bot-lark-sub-"+s.Key).Style(style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(s.Title).Focusable()
 	selectedBg(row, selected)
@@ -988,7 +988,7 @@ func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 
 func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bool) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	c.After(30*time.Second, a.markDirty)
 	unread := a.discUnread(s)
 	archived := s.Status == "archived"

@@ -95,7 +95,7 @@ func (a *app) discProgressLine(p discProgress) {
 	if p.Tool == "" && p.Phase == "" && p.Subagents == 0 {
 		return
 	}
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 		if p.Tool != "" {
 			ui.Icon(iconTerminal).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -124,7 +124,7 @@ func (a *app) discLiveDraftBlock(execID, draft string) {
 	if r := []rune(text); len(r) > maxDraftRunes {
 		text = "…\n" + string(r[len(r)-maxDraftRunes:])
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	ui.Column().Key("draft-"+execID).Style(s.Padding(8, 12), s.Radius(rSmall), s.Background(p.card), s.BorderWidth(hairline), s.BorderColor(p.line), s.MinWidth(0)).Children(func() {
 		ui.Text(text).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Text), s.LineHeight(1.5)).Selectable()
@@ -153,7 +153,7 @@ func (a *app) discTraceToggle(x discExec, open bool) {
 // discTraceToggleAt 允许请求行与回复尾注各自独立记录展开态，避免展开回复处过程时同时撑开上方请求行。
 func (a *app) discTraceToggleAt(x discExec, openKey string, open bool) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	b := &a.disc
 	count := x.TraceCount
 	if tr, ok := b.traceData[x.ID]; ok && tr.EventCount > count {
@@ -203,7 +203,7 @@ func (a *app) discTraceToggleAt(x discExec, openKey string, open bool) {
 // discTracePanel 展开展示这一轮的工具/命令/技能/网页调用时间线（左侧细线缩进，不另画闭合框）。
 func (a *app) discTracePanel(x discExec) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	b := &a.disc
 	tr, has := b.traceData[x.ID]
 	active := x.State == "running" || x.State == "waiting"
@@ -371,7 +371,7 @@ func discExecModelLabel(x discExec) string {
 func (a *app) discPermCard(perm discPerm) {
 	c := ui.Current()
 	a = a.windowOwner()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	p := colors(t)
 	b := &a.disc
 	busy := b.permBusy[perm.ID]
@@ -438,7 +438,7 @@ func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
 	if !ok {
 		return
 	}
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	p := colors(t)
 	b := &a.disc
 	mine := d.mine(x.Owner)

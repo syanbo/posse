@@ -445,7 +445,7 @@ func (a *app) targetDirectoryDialogBody() {
 		}
 	})
 	ui.Dialog(openSig, func(_ ui.Element) {
-		m, p := L(), colors(c.Theme())
+		m, p := L(), colors(currentTheme(c))
 		ui.Column().Key(d).Style(s.Width(targetDirectoryWidth()), s.Gap(12)).Children(func() {
 			titleText(d.title, fsTitle)
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {

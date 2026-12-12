@@ -677,10 +677,10 @@ const (
 
 func (a *app) updateProgressPanel(v updateView) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	m := L()
-	still := c.Preferences().ReduceMotion
+	still := reduceMotion(c)
 
 	mode := updateBarIdle
 	iconColor := style.Palette.TextMuted

@@ -1311,7 +1311,7 @@ func (a *app) historyNotice(searching bool) {
 
 func (a *app) sessionList() {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	h := &a.history
 	if h.loaded && len(h.sessions) == 0 && !h.status.Indexing && !h.pending() {
 		a.historyEmpty(L().HistoryEmptyTitle(), L().HistoryEmptyBody())
@@ -1460,7 +1460,7 @@ func (a *app) hitList() {
 		})
 	}).Style(style.Grow(1), style.Padding(8, navEnd, 8, trafficLightX-navPad), style.Gap(2))
 	list.TrackScroll(h.list)
-	fadeEdges(list.Element, h.list, colors(c.Theme()).side)
+	fadeEdges(list.Element, h.list, colors(currentTheme(c)).side)
 	if h.scrollToTop {
 		list.ScrollTo(0, style.Start)
 		h.scrollToTop = false
@@ -1502,7 +1502,7 @@ func hoverTrashOverlay(baseBg, rowBg style.Color, tip string, onClick func()) {
 // sessionRow 是历史列表里的定高三段卡片：顶行图标/标题/时间，中间固定两行最新消息或命中摘要，底行目录/消息数/子会话折叠/模型与思考深度及悬停删除。
 func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	title := cmp.Or(oneLine(s.Title), s.ID)
 	key := sessionKey(s)
 	// 嵌套很深时给目录、模型和时间留出可读宽度。
@@ -1864,7 +1864,7 @@ func (a *app) subagentButtons(parent history.Session, msgs []history.Message) {
 
 func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Message, ns []string, hit bool, imageReq uint64) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	who := roleName(L(), m.Role, s.Agent)
 	whoColor := style.Palette.TextMuted
 	if m.Role == "user" {
@@ -1924,7 +1924,7 @@ func highlighted(text string, words []string) ui.Element {
 	if len(marks) == 0 {
 		return ui.Text(text)
 	}
-	return ui.Spans(markSpans(text, marks, ui.Span{}, colors(c.Theme()).mark))
+	return ui.Spans(markSpans(text, marks, ui.Span{}, colors(currentTheme(c)).mark))
 }
 
 // markRanges 返回 text 里搜索词出现的字节区间，按位置排好、互不重叠。

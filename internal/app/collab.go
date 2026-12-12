@@ -156,7 +156,7 @@ func (a *app) collabMeta(d *discDetail) {
 	if cb == nil {
 		return
 	}
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	ui.Row().Style(style.Gap(4), style.MinWidth(0), style.Shrink(1)).Children(func() {
 		if d.info.Mirror {
 			color := style.Palette.TextMuted
@@ -176,7 +176,7 @@ func (a *app) collabMeta(d *discDetail) {
 // collabBanner 在输入区上面说清楚加入的讨论现在能不能发言：等批准、被移除、离线。返回输入区要不要隐藏。
 func (a *app) collabBanner(d *discDetail) (hide bool) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	cb := d.collab
 	if cb == nil {
 		return false
@@ -254,7 +254,7 @@ func (a *app) collabBanner(d *discDetail) (hide bool) {
 
 func (a *app) collabSection(d *discDetail) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	cb := d.collab
 	archived := d.info.Status == "archived"
 	if !d.hostRole() && cb == nil {
@@ -318,7 +318,7 @@ func (a *app) collabSection(d *discDetail) {
 
 func (a *app) personRow(d *discDetail, p discPerson) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	row := ui.Row().Key("person-"+p.FP).Style(
 		style.Gap(8),
 		style.Padding(6, 8),

@@ -107,7 +107,7 @@ func (a *app) cliSettings() {
 		owner.refreshCLIInfo()
 	}
 	info := owner.cliInfo
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	linkText := shortPath(info.LinkPath)
 	settingsCard(m.SettingsCLITitle(), "", func() {
@@ -246,7 +246,7 @@ func (a *app) previewBoard() {
 			fadeHorizontalEdges(
 				ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.Shrink(1), s.Basis(0), s.MinWidth(0), s.Height(sz(28)), s.AlignSelf(s.Center)).Key("preview-tabs").TrackScroll(&a.previewScroll).
 					Scrollbars(false),
-				&a.previewScroll, colors(c.Theme()).band,
+				&a.previewScroll, colors(currentTheme(c)).band,
 			).Children(func() {
 				ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
 					for _, doc := range v.docs {

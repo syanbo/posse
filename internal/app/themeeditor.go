@@ -710,7 +710,7 @@ func (a *app) themeEditorDialog() {
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
 		panel.Key("theme-editor").Style(style.MaxWidth(style.Percent(100)), style.MaxHeight(style.Percent(100)), style.Shrink(1), style.MinHeight(0))
-		t, p, m := c.Theme(), colors(c.Theme()), L()
+		t, p, m := currentTheme(c), colors(currentTheme(c)), L()
 		zh := isChineseLocale()
 		ui.Column().Style(style.Width(themeEditorModalWidth()), style.MaxWidth(style.Percent(100)), style.Shrink(1), style.MinHeight(0), style.Gap(8)).Children(func() {
 			// 1. 顶栏（固定不随滚动区卷走）：调色板徽标 + 标题输入框（带随机骰子）+ 浅/深色切换胶囊
@@ -857,7 +857,7 @@ func (a *app) themeEditorColorRow(heading string, start, count int, gap float32)
 	c := ui.Current()
 	owner := a.windowOwner()
 	te := &owner.themeEdit
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	t, p, m := currentTheme(c), colors(currentTheme(c)), L()
 	hexBg := p.card
 	if t.Dark {
 		hexBg = p.canvas
@@ -932,7 +932,7 @@ func (a *app) themeEditorHSVPicker() {
 	owner := a.windowOwner()
 	te := &owner.themeEdit
 	idx := te.activeSlot
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	slot := &te.slots[idx]
 	thumbR := themeEditorSliderThumbRadius()
 

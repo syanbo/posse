@@ -238,7 +238,7 @@ func (a *app) logPanel(w *workspace, body ui.Element) {
 			a.openLog(w, "", "")
 		}
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	h := a.logPanelHeight(body.Bounds().H)
 	heightSig := ui.NewSignal(h)
@@ -557,11 +557,9 @@ var paneWidthSigs = map[*float32]*ui.Signal[float32]{}
 func paneWidthSig(width *float32, p pane) *ui.Signal[float32] {
 	cur := paneWidth(*width, p)
 	sig := paneWidthSigs[width]
-	if sig == nil {
+	if sig == nil || sig.Peek() != cur {
 		sig = ui.NewSignal(cur)
 		paneWidthSigs[width] = sig
-	} else if sig.Peek() != cur {
-		sig.Set(cur)
 	}
 	return sig
 }
@@ -623,7 +621,7 @@ func (a *app) logView(w *workspace, v *filesView, d *fileDoc) {
 		a.fileHistoryView(w, v, d)
 		return
 	}
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	refsW := paneWidthSig(&a.state.LogRefsWidth, logRefsPane)
 	ui.Row().Style(style.Grow(1), style.Align(style.Stretch)).Children(func() {
 		ui.Column().Style(style.Width(refsW.Get), style.NoShrink(true), style.Background(p.band)).Children(func() { a.logRefs(v, d) })
@@ -753,7 +751,7 @@ func (a *app) commitListKeys(root string, list ui.Element, scrollTo func(int), c
 // logFilterBar 是日志上方的筛选：文字或哈希、分支、作者；文件历史时显示路径。
 func (a *app) logFilterBar(v *filesView, d *fileDoc) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	ld := d.log
 	ui.Row().Style(style.Height(sz(40)), style.NoShrink(true), style.Padding(0, 12, 0, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
 		text := fieldInputSized(&ld.text, L().LogMessageHash(), 220, 120)
@@ -899,7 +897,7 @@ const refChipsMax = 2
 // 标题不为它让位；按上一帧分到的宽度只列整个放得下的，其余写成 +N，不切掉半个、也不缩成"…"。
 func refChips(refs string) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	names := refNames(refs)
 	box := ui.Row().Key("refs").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Overflow(style.Clip))
 	if len(names) == 0 {
@@ -1301,7 +1299,7 @@ func blameLine(bd *blameDoc, f *docFind, i int) ui.Element {
 	if len(marks) == 0 {
 		return ui.Text(text)
 	}
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	spans := markSpans(text, marks, ui.Span{}, p.mark)
 	// 这一行第一个命中的编号；markSpans 的结果里命中的段在奇数位置
 	if k := f.cur - slices.Index(bd.hits, i); k >= 0 && k < len(marks) {

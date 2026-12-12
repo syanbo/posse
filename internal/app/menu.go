@@ -603,7 +603,7 @@ func floatingStatic(e ui.Element) ui.Element {
 	c := ui.Current()
 	e.Style(
 		style.Radius(rCard),
-		style.Background(colors(c.Theme()).raised),
+		style.Background(colors(currentTheme(c)).raised),
 	)
 	return elevFloat(e)
 }
@@ -1012,7 +1012,7 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 			} else if hasPanel {
 				ch := ui.Box().Key("chev").Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
 				if !item.disabled {
-					ch.Style(hoverColorTransition, style.Hover(style.Background(colors(ui.Current().Theme()).fill)))
+					ch.Style(hoverColorTransition, style.Hover(style.Background(colors(currentTheme(ui.Current())).fill)))
 					ch.OnHover(func(in bool) {
 						if in && !st.panelLocked && st.panelSeq != itemSeq && st.hoverDismissed != itemSeq {
 							st.cancelHoverTimer()

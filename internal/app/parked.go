@@ -217,7 +217,7 @@ func (a *app) parkedPreviewTitle(m locales.Messages, term terminalInfo) string {
 // parkedTab 渲染第 i 格标签栏中的休眠固定会话历史预览标签，关闭或中键仅退出预览，不取消固定。
 func (a *app) parkedTab(w *workspace, term terminalInfo, i int, active, focused bool) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	title := a.parkedPreviewTitle(m, term)
 	tip := tabTooltipWith(m, term, a.defaultTaskTitle(term))
 	if tip == "" {
@@ -378,7 +378,7 @@ func (a *app) parkedSessionPreview(w *workspace, term terminalInfo) {
 		pane := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(colors(t).card))
 		if p.loading {
 			pane.Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				posseLoader(tileLarge(), style.Palette.Accent, c.Preferences().ReduceMotion)
+				posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
 			})
 			return
 		}

@@ -197,10 +197,12 @@ func (a *app) hostDialog() {
 					onInfoTab = onOverview || onMobile
 				}
 
-				wh := c.Size().Get().Height
-				scrollMax := max(sz(240), min(wh-sz(220), sz(560)))
-				if isEdit {
-					scrollMax = max(sz(240), min(wh-sz(180), sz(760)))
+				scrollMax := func() float32 {
+					wh := c.Size().Get().Height
+					if isEdit {
+						return max(sz(240), min(wh-sz(180), sz(760)))
+					}
+					return max(sz(240), min(wh-sz(220), sz(560)))
 				}
 
 				// 滚动区向两边扩到弹窗内边距里，内容再缩回来：滚动条落在右边留白上，不压输入框和按钮；上下留 2px 防聚焦框被裁
@@ -224,7 +226,8 @@ func (a *app) hostDialog() {
 					d.lastTab = d.tab
 				}
 				if isEdit && !onOverview && d.overviewH > 0 {
-					scroll.Style(s.Height(min(d.overviewH, scrollMax)))
+					overviewH := d.overviewH
+					scroll.Style(s.Height(func() float32 { return min(overviewH, scrollMax()) }))
 				} else {
 					scroll.Style(s.MaxHeight(scrollMax))
 				}

@@ -28,7 +28,7 @@ type roleSelectOpts struct {
 func (a *app) roleSelectButton(opts roleSelectOpts) bool {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	owner.ensureRolesLoaded()
 	roles := owner.availableGlobalRoles()
 
@@ -167,7 +167,7 @@ func (a *app) roleMultiPickerDialog() {
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
 		panel.Key("role-multi-picker")
-		p, m := colors(c.Theme()), L()
+		p, m := colors(currentTheme(c)), L()
 		roles := owner.availableGlobalRoles()
 		ui.Column().Style(s.Width(sz(380)), s.Gap(12)).Children(func() {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {

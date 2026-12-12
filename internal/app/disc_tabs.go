@@ -438,14 +438,14 @@ func discFixedTabRow(label string, active bool) ui.Element {
 	if active {
 		return row.Style(s.Background(s.Palette.SurfacePressed))
 	}
-	return row.Style(s.Background(s.Transparent), s.Hover(s.Background(colors(c.Theme()).wash)))
+	return row.Style(s.Background(s.Transparent), s.Hover(s.Background(colors(currentTheme(c)).wash)))
 }
 
 // discTopBar 渲染讨论/机器人详情页顶栏，与工作区 columnStrip 保持一致的高度、垂直居中与左右边距，
 // 确保在工作区与机器人会话之间切换时顶栏标签与右侧面板按钮零跳动。
 func (a *app) discTopBar(d *discDetail, discWS *workspace, roomKey string, rightReserve func() float32) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	useTabs := false
 	if d != nil {
@@ -724,7 +724,7 @@ func (a *app) discSubTabBody(d *discDetail, sub discSubTab) {
 // 结构、顶栏高度、内边距、背景与图标页签顺序（会话 / 历史 / 文件 / 技能）与工作区 filesPanel 严格对齐。
 func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func() float32, compact bool) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	bg := bandBg
 	if compact {

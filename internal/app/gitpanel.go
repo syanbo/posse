@@ -194,7 +194,7 @@ func (a *app) changesKeys(w *workspace, v *filesView, list *ui.ListElement[chang
 // changesTab 是改动页的一个分页：文字加个数，选中的垫一层填充底。
 func (a *app) changesTab(sel *int, i int, label string, n int) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	active := *sel == i
 	row := ui.Row().Key(label).Style(style.Height(sz(26)), style.Padding(0, 12), style.Gap(4), style.Radius(rRow), style.Align(style.Center)).
 		Role(ui.RoleTab).Label(label).Checked(active)
@@ -1153,7 +1153,7 @@ func (a *app) gitShortcuts(w *workspace, v *filesView) {
 // gitToggleChip 是 diff 工具栏里的小开关按钮（左右对照、忽略空白），开着时垫强调色淡底。
 func gitToggleChip(label, tip string, on bool, onClick func()) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	b := ui.Box().Key("chip-"+label).Style(
 		style.Height(sz(22)),
 		style.Padding(0, 8),
@@ -1178,7 +1178,7 @@ func gitToggleChip(label, tip string, on bool, onClick func()) ui.Element {
 // gitToggleIconButton 是改动页的工具栏图标开关按钮，开着时垫强调色淡底。
 func gitToggleIconButton(key string, icon *ui.SVG, label string, on bool, onClick func()) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	b := ui.Box().Key(key).Style(
 		style.Width(compactBox()),
 		style.Height(compactBox()),
@@ -1312,7 +1312,7 @@ type changeFileRowOpts struct {
 // 按状态着色的文件名、平铺目录路径、重命名来源与增删行数。
 func changeTreeFileRow(o changeFileRowOpts) ui.Element {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	e := o.entry
 	letter := statusLetter(e)
 	color := letterColor(letter)

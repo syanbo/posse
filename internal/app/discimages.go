@@ -177,7 +177,7 @@ func (v *discThumbs) evict() {
 // 点了在窗口里看大图，右键见 discImageMenu。
 func (a *app) discImage(key, abs string) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	box := ui.Box().Key(key).Style(s.Radius(rControl), s.Background(colors(t).fill), s.NoShrink(true)).Role(ui.RoleButton).Label(filepath.Base(abs))
 	// 位置是上一帧的：刚出现的还没排版，约一帧再看；消息区被挤成零高度时什么都看不见，不解也不约
 	r, view := box.Bounds(), a.disc.view
@@ -341,40 +341,42 @@ func (a *app) discImageDialog() {
 	openSig := ptrSignal(&v.open, a.markDirty)
 	ui.Dialog(openSig, func(panel ui.Element) {
 		panel.Style(s.Padding(12), s.Gap(8))
-		winSz := c.Size().Get()
-		ww, wh := winSz.Width, winSz.Height
-		maxW, maxH := max(ww-96, 160), max(wh-96-sz(28)-8-24, 120)
-		w, h := float32(discThumbBox), float32(discThumbBox)*0.75
-		if v.bm != nil {
-			w, h = float32(v.size.X)/2, float32(v.size.Y)/2
-		}
-		if k := min(maxW/max(w, 1), maxH/max(h, 1)); k < 1 {
-			w, h = w*k, h*k
-		}
-		img := ui.Box().Key("disc-view").Style(s.Width(w), s.Height(h), s.Radius(rSmall), s.Background(colors(t).fill), s.Align(s.Center), s.Justify(s.Center)).Label(filepath.Base(abs))
-		img.Children(func() {
+		ui.Dynamic(func() {
+			winSz := c.Size().Get()
+			ww, wh := winSz.Width, winSz.Height
+			maxW, maxH := max(ww-96, 160), max(wh-96-sz(28)-8-24, 120)
+			w, h := float32(discThumbBox), float32(discThumbBox)*0.75
 			if v.bm != nil {
-				ui.Image(v.bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rSmall))
+				w, h = float32(v.size.X)/2, float32(v.size.Y)/2
 			}
-		})
-		a.discImageMenu(img, abs)
-		ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Width(max(w, 320))).Children(func() {
-			ui.Text(filepath.Base(abs)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
-			if v.size.X > 0 {
-				ui.Textf("%d × %d", v.size.X, v.size.Y).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(colors(t).faint), s.NoShrink(true), s.Margin(0, 0, 0, 4))
+			if k := min(maxW/max(w, 1), maxH/max(h, 1)); k < 1 {
+				w, h = w*k, h*k
 			}
-			ui.Spacer()
-			iconButton(iconCopy, m.ImagesCopyImage()).OnClick(func() {
-				a.copyImage(m, imageItem{Item: media.Item{Path: abs}})
+			img := ui.Box().Key("disc-view").Style(s.Width(w), s.Height(h), s.Radius(rSmall), s.Background(colors(t).fill), s.Align(s.Center), s.Justify(s.Center)).Label(filepath.Base(abs))
+			img.Children(func() {
+				if v.bm != nil {
+					ui.Image(v.bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rSmall))
+				}
 			})
-			iconButton(iconSave, m.ImagesSaveAs()).OnClick(func() {
-				a.saveImageAs(m, abs)
-			})
-			iconButton(iconFolder, m.CommonRevealInFinder()).OnClick(func() {
-				mygo.Shell.ShowItemInFolder(abs)
-			})
-			iconButton(iconOpen, m.ImagesOpenInPreview()).OnClick(func() {
-				go exec.Command("open", "-a", "Preview", abs).Run()
+			a.discImageMenu(img, abs)
+			ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Width(max(w, 320))).Children(func() {
+				ui.Text(filepath.Base(abs)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
+				if v.size.X > 0 {
+					ui.Textf("%d × %d", v.size.X, v.size.Y).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(colors(t).faint), s.NoShrink(true), s.Margin(0, 0, 0, 4))
+				}
+				ui.Spacer()
+				iconButton(iconCopy, m.ImagesCopyImage()).OnClick(func() {
+					a.copyImage(m, imageItem{Item: media.Item{Path: abs}})
+				})
+				iconButton(iconSave, m.ImagesSaveAs()).OnClick(func() {
+					a.saveImageAs(m, abs)
+				})
+				iconButton(iconFolder, m.CommonRevealInFinder()).OnClick(func() {
+					mygo.Shell.ShowItemInFolder(abs)
+				})
+				iconButton(iconOpen, m.ImagesOpenInPreview()).OnClick(func() {
+					go exec.Command("open", "-a", "Preview", abs).Run()
+				})
 			})
 		})
 	})

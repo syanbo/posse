@@ -105,7 +105,7 @@ func (a *app) cliGrouped() {
 		owner.refreshCLIInfo()
 	}
 	info := owner.cliInfo
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	linkText := shortPath(info.LinkPath)
 
 	var status string
@@ -363,7 +363,7 @@ type agentOrderDrag struct{ name string }
 // agentSettings 是各家 agent 的开关与顺序：支持上下拖动调整默认优先顺序，关掉的不出现在新建会话、定时任务和手机里。
 func (a *app) agentSettings() {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	installed := a.installedAgents()
 	settingsSection(m.SettingsAgentsTitle(), m.SettingsAgentsNote(), nil, func() {
 		for i, name := range installed {
@@ -478,7 +478,7 @@ func (a *app) themeSettings() {
 	if !ph.loaded {
 		owner.loadPluginsAndThemes()
 	}
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	sel := max(slices.Index(themeSources, owner.state.Theme), 0)
 	modes := []struct {
 		id    string
@@ -564,7 +564,7 @@ func (a *app) pluginThemeSwatches() {
 	if !ph.loaded {
 		owner.loadPluginsAndThemes()
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	t, p, m := currentTheme(c), colors(currentTheme(c)), L()
 	zh := isChineseLocale()
 
 	const cols = 4
@@ -1085,7 +1085,7 @@ func (a *app) termFontSettings() {
 			}, defaultTermLineHeight, maxTermLineHeight, a.setTermStyle)
 		settingsDivider()
 		ui.Column().Style(style.Padding(12, cardPad)).Children(func() {
-			ui.Column().Style(style.Padding(12), style.Radius(rControl), style.Background(colors(c.Theme()).code)).Children(func() {
+			ui.Column().Style(style.Padding(12), style.Radius(rControl), style.Background(colors(currentTheme(c)).code)).Children(func() {
 				a.termPreviewContent()
 			})
 		})
@@ -1114,7 +1114,7 @@ func (a *app) editorFontSettings() {
 			}, defaultEditorLineHeight, maxEditorLineHeight, a.setEditorStyle)
 		settingsDivider()
 		ui.Column().Style(style.Padding(12, cardPad)).Children(func() {
-			ui.Column().Style(style.Padding(12), style.Radius(rControl), style.Background(colors(c.Theme()).code)).Children(func() {
+			ui.Column().Style(style.Padding(12), style.Radius(rControl), style.Background(colors(currentTheme(c)).code)).Children(func() {
 				a.editorPreviewContent()
 			})
 		})
@@ -1188,7 +1188,7 @@ func versionLabel(m locales.Messages, version, build string) string {
 
 func (a *app) aboutSettings() {
 	c := ui.Current()
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	t, p, m := currentTheme(c), colors(currentTheme(c)), L()
 	d := a.daemon
 	stale := d.Build != daemon.Build
 

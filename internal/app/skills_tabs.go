@@ -34,7 +34,7 @@ func (a *app) skillTabs(sk skills.Skill) {
 	strip := fadeHorizontalEdges(
 		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Shrink(1), s.MinWidth(0), s.Height(sz(28)), s.AlignSelf(s.Center)).Key("skill-tabs:"+sk.Dir).TrackScroll(scroll).
 			Scrollbars(false),
-		scroll, colors(c.Theme()).band,
+		scroll, colors(currentTheme(c)).band,
 	)
 	var activeRow ui.Element
 	strip.Children(func() {

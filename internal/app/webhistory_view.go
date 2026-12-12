@@ -21,7 +21,7 @@ func htmlDocTitle(d *fileDoc) string {
 // starIconButton 画工具栏或列表行里的星标切换按钮：已星标用实心强调色，未星标用描边次要色。
 func starIconButton(key string, starred bool, tip string) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	svg := iconStar
 	attrs := []s.Attr{
 		s.Width(compactBox()),
@@ -240,7 +240,7 @@ func cmpTitle(a, b string) string {
 // webStartView 画新建空白网页标签页：无历史时展示原空态提示，有历史时展示星标与按时间分组的最近页面。
 func (a *app) webStartView(w *workspace, d *fileDoc, starred, recent []webHistoryEntry, activeKey string) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	wd := d.web
 	if len(a.webHistory().entries) == 0 {
@@ -329,7 +329,7 @@ func (a *app) webStartView(w *workspace, d *fileDoc, starred, recent []webHistor
 
 func (a *app) webHistorySection(w *workspace, d *fileDoc, key string, titleIcon *ui.SVG, titleIconColor s.Color, heading string, entries []webHistoryEntry, activeKey string) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	ui.Column().Key("wh-sec-"+key).Style(s.Width(s.Percent(100)), s.Gap(6)).Children(func() {
 		ui.Row().Style(s.Padding(0, 6), s.Gap(6), s.Align(s.Center)).Children(func() {
 			if titleIcon != nil {

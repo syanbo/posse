@@ -477,7 +477,7 @@ func (a *app) recentList(w *workspace) {
 
 func (a *app) recentSessionCard(w *workspace, s history.Session, hit *history.Hit) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	t, m := currentTheme(c), L()
 	title := cmp.Or(oneLine(s.Title), s.ID)
 	key := sessionKey(s)
 	// 不用 RoleButton 包裹整行，避免 macOS 无障碍树折叠内部的继续和删除按钮。

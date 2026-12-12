@@ -229,7 +229,7 @@ func (a *app) mcpBody() {
 	b := &s.mcpBrowse
 	b.ensureScrolls()
 	if b.issues {
-		ui.ScrollView().Key("mcp-health").Style(style.Grow(1), style.MinHeight(0), style.Background(colors(c.Theme()).card)).Children(func() {
+		ui.ScrollView().Key("mcp-health").Style(style.Grow(1), style.MinHeight(0), style.Background(colors(currentTheme(c)).card)).Children(func() {
 			a.mcpIssues()
 		})
 		return
@@ -237,7 +237,7 @@ func (a *app) mcpBody() {
 	if b.scrollName != s.mcpSel {
 		b.scrollName, b.detailScroll = s.mcpSel, ui.NewScrollState()
 	}
-	ui.ScrollView().Key("mcp-detail:"+s.mcpSel).Style(style.Grow(1), style.MinHeight(0), style.Background(colors(c.Theme()).card)).TrackScroll(b.detailScroll).
+	ui.ScrollView().Key("mcp-detail:"+s.mcpSel).Style(style.Grow(1), style.MinHeight(0), style.Background(colors(currentTheme(c)).card)).TrackScroll(b.detailScroll).
 		Children(func() {
 			if i := slices.IndexFunc(s.mcp.Servers, func(sv skills.MCPServer) bool { return sv.Name == s.mcpSel }); i >= 0 {
 				a.mcpDetail(s.mcp.Servers[i])
@@ -318,7 +318,7 @@ func (a *app) mcpRow(sv skills.MCPServer, selected bool) ui.Element {
 
 func (a *app) mcpDetail(sv skills.MCPServer) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	s := &a.skills
 	issues := mcpIssuesOf(s.mcp.Issues, sv.Name)
@@ -366,7 +366,7 @@ func (a *app) mcpDetail(sv skills.MCPServer) {
 // mcpAgentRow 是一家的状态：用不用，从哪个文件读到它。
 func mcpAgentRow(sv skills.MCPServer, ag skills.Agent) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	st := sv.Agents[ag]
 	ui.Row().Key("mcp-agent-"+ag.String()).Style(style.Padding(8, 0), style.Gap(12), style.Align(style.Start)).Children(func() {
@@ -406,7 +406,7 @@ func mcpInferredTip(m locales.Messages, ag skills.Agent) string {
 // mcpDefRow 是一份配置：哪家、哪个文件，怎么启动，带了哪些环境变量和请求头。
 func mcpDefRow(d skills.MCPDef) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	ui.Column().Style(style.Padding(12, 0), style.Gap(8)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {

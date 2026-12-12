@@ -39,7 +39,7 @@ func (a *app) skillFilePanelButton() {
 
 func (a *app) skillFileLayout(sk skills.Skill, content func()) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	row := ui.Row().Key("skill-file-layout").Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0), s.Align(s.Stretch), s.Background(p.card), s.Overflow(s.Clip))
 	rowSize := row.Size()
 	slide := ui.AnimateTo(func() float32 {

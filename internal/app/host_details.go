@@ -255,7 +255,7 @@ func (a *app) reloadHostDetailMemory(owner *app, d *hostDialogState) {
 
 func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	h := d.editing
 	target, isActive, connected := a.detailTargetView(owner, h.ID)
 	connState := owner.remoteHostConnState(h.ID)
@@ -322,7 +322,7 @@ func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
 
 func (a *app) hostDetailStatusDisplay(m locales.Messages, target *app, isActive bool, st hostConnState) (style.Color, string) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	switch st {
 	case hostConnOnline:
 		if isActive {
@@ -498,7 +498,7 @@ func (a *app) hostOverviewServerSection(owner *app, d *hostDialogState, target *
 
 func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target *app, info *rpc.RemoteInfo) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	ui.Text(m.HostOverviewSectionUpgrade()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
 	if info == nil && d.detail.loadingInfo {
 		ui.Text(m.HostDetailLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
@@ -527,7 +527,7 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 		if target.upgrading.Load() {
 			ui.Column().Style(style.Padding(8, 12), style.Gap(8), style.Radius(rRow), style.Background(p.fill)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					if c.Preferences().ReduceMotion {
+					if reduceMotion(c) {
 						ui.Icon(iconHexOutline).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.NoShrink(true))
 					} else {
 						hexSpinner(fsSmall, p.honey, target.upgradeStageText(m))
@@ -569,7 +569,7 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 		switch {
 		case target.upgradeChecking:
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				if !c.Preferences().ReduceMotion {
+				if !reduceMotion(c) {
 					hexSpinner(fsSmall, style.Palette.TextMuted, m.HostUpgradeChecking())
 				}
 				ui.Text(m.HostUpgradeChecking()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
@@ -647,7 +647,7 @@ func formatUpgradeVersion(version, commit string) string {
 
 func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, target *app) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	ui.Text(m.HostOverviewSectionResources()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
 	ui.Column().Style(style.Gap(6)).Children(func() {
 		hostDetailKV(m.HostResDaemonMem(), mb(target.daemon.FootprintKB), true)

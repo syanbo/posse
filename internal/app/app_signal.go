@@ -69,6 +69,16 @@ func (a *app) invalidateWin(win *mygo.Window) {
 	}
 }
 
+// currentTheme / reduceMotion 读取当前窗口的主题与减动效偏好。
+// a.reactive 的 ui.Dynamic 会显式订阅这两项，确保主题或系统偏好变更时整个响应子树都会重建。
+func currentTheme(c *ui.Context) *ui.Theme {
+	return c.Theme()
+}
+
+func reduceMotion(c *ui.Context) bool {
+	return c.Preferences().ReduceMotion
+}
+
 // reactive 在过渡期用 ui.Dynamic 绑定 app 级脏信号，确保依赖普通结构体字段的子树在状态变更时重建。
 // 注意：终端、编辑器、WebView、输入框等持久态控件不应放在高频重建的 reactive 内。
 func (a *app) reactive(fn func()) {
@@ -81,6 +91,11 @@ func (a *app) reactive(fn func()) {
 	}
 	ui.Dynamic(func() {
 		a.sigs.track()
+		if ui.InWindow() {
+			c := ui.Current()
+			_ = currentTheme(c)
+			_ = reduceMotion(c)
+		}
 		a.sigs.inBuild++
 		defer func() { a.sigs.inBuild-- }()
 		fn()

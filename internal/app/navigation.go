@@ -292,7 +292,7 @@ func (a *app) remoteHostTile(m locales.Messages, h remote.Host, monogram string,
 		}
 	}
 	connState := a.remoteHostConnState(h.ID)
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	var tile ui.Element
 	slot := ui.Box().Key("navigation-host-slot-"+h.ID).Style(style.Padding(4, 0), style.NoShrink(true)).Children(func() {
 		attrs := []style.Attr{
@@ -444,7 +444,7 @@ func (a *app) remoteHostConnState(id string) hostConnState {
 // remoteHostStatusDot 画在远端主机磁贴右下角：在线绿点、连接中/查看中琥珀点、错误红点、已断开空心灰圈。
 func (a *app) remoteHostStatusDot(state hostConnState) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	outer := hostStatusDot()
 	inset := hostStatusDotInset()
 	if state == hostConnOffline {
@@ -511,7 +511,7 @@ func navigationButton(key string, glyph *ui.SVG, label string, selected bool, ba
 
 func navigationTile(key string, glyph *ui.SVG, text, label string, st tileState, badge func()) ui.Element {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	attrs := []style.Attr{
 		style.Width(navigationBox()),
 		style.Height(navigationBox()),

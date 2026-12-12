@@ -68,7 +68,7 @@ func (a *app) baseRow(w *workspace, v *filesView) {
 	if !tr.baseOK && !v.remote {
 		return
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	d, base := tr.base, w.BaseRef
 	// 英文放不下时同步、合并按钮换到下一行、靠右

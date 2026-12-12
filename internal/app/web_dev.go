@@ -367,7 +367,7 @@ func webRectToOverlay(rect webRect, zoom float64, info *webInspectInfo) ui.Rect 
 // webInspectOverlay 盖在 WebView 上方接收指针，避免 DOM 遮罩被 <dialog> top-layer 压住或进入页面截图。
 func (a *app) webInspectOverlay(wd *webDoc) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	ov := ui.Box().Key("web-inspect-overlay").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.Cursor(style.CursorCrosshair)).Focusable()
 	if wd.dev.focusOverlay {
 		ov.Focus()
@@ -876,7 +876,7 @@ func formatErrorsForAgent(pageURL string, logs []webLogEntry, nets []webNetEntry
 
 func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	h := a.webDrawerHeight(availH)
 	canSend := a.request().canWrite()
@@ -1022,7 +1022,7 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
 
 func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *webTermTarget) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	type row struct {
 		seq   int
@@ -1109,7 +1109,7 @@ func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *
 
 func (a *app) webDevElementBody(w *workspace, wd *webDoc, canSend bool, target *webTermTarget) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := L()
 	if wd.dev.picking {
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(16), style.Gap(6)).Children(func() {

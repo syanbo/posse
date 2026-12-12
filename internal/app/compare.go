@@ -728,7 +728,7 @@ func matchCommit(ci gitx.CommitInfo, q string) bool {
 // commitPane 是一边独有的提交：标题说明是哪边，in 这个分支名和下面提交的圆点都是 lane 色。
 func (a *app) commitPane(v *filesView, cd *compareDoc, scroll **ui.ScrollState, listEl *ui.Element, query *string, in, notIn string, all []gitx.CommitInfo, lane style.Color, actions func()) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	commits := all
 	q := strings.ToLower(strings.TrimSpace(*query))
@@ -1574,7 +1574,7 @@ func (a *app) pushStep(m locales.Messages, v *filesView, ps *pushState, dir int)
 // pushDetail 是对话框右边的 diff，只读。
 func (a *app) pushDetail(v *filesView, ps *pushState) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	d := ps.detail
 	df := d.diff
 	a.bindShortcut("nextChange", func() { a.pushStep(L(), v, ps, 1) })

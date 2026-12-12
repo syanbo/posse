@@ -660,7 +660,7 @@ func (a *app) settingsWindowView() {
 // settingsServiceHeroNav 渲染侧栏顶部的 Posse 服务状态行（App Icon + 实时状态圆点与副标题）。
 func (a *app) settingsServiceHeroNav(selected bool) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	v := a.upd.view()
 	d := a.daemon
 	stale := d.Pid != 0 && d.Build != daemon.Build
@@ -717,7 +717,7 @@ func (a *app) settingsServiceHeroNav(selected bool) {
 // settingsDetailHeader 渲染右侧顶栏：< | > 历史胶囊、标题/面包屑以及上下文操作按钮。
 func (a *app) settingsDetailHeader(route string) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	s := &a.settings
 
 	// 顶栏复用外层 canvasBg，避免在玻璃材质下与右侧主栏叠加第二层半透明底色。
@@ -814,7 +814,7 @@ func (a *app) settingsDetailHeader(route string) {
 
 func (a *app) settingsSearchView(q string) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	lq := strings.ToLower(q)
 	var hits []settingsSearchEntry
 	for _, item := range settingsSearchCatalog(m) {
@@ -908,7 +908,7 @@ func settingsFormRow(label, desc string, right func()) {
 // settingsCompactStepper 用于 4 列排版条中的紧凑步进器（− 值 +，带恢复默认提示）。
 func settingsCompactStepper(key, label, value string, isDefault bool, step func(d int), reset func()) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	ui.Column().Key(key).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Padding(8, 12), style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 			ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.Shrink(1), style.MaxLines(1))

@@ -135,7 +135,7 @@ func (a *app) deviceMenu(msg locales.Messages, m *popMenu, wd *webDoc) {
 func (a *app) deviceStage(d *fileDoc) {
 	c := ui.Current()
 	wd := d.web
-	t := c.Theme()
+	t := currentTheme(c)
 	dev, ok := deviceByID(wd.device)
 	if !ok {
 		return

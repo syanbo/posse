@@ -254,7 +254,7 @@ func (a *app) historyDocView(w *workspace, v *filesView, d *fileDoc) {
 		pane := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(colors(t).card))
 		if hd.loading {
 			pane.Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				posseLoader(tileLarge(), style.Palette.Accent, c.Preferences().ReduceMotion)
+				posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
 			})
 			return
 		}

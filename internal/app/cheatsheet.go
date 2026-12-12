@@ -234,7 +234,7 @@ func cheatMatch(q, name, desc string) bool {
 // cheatVersion 是搜索框下面的一行：本机在跑的版本和表对照的版本；本机更新时提示可能有新命令，给更新记录的链接。
 func (a *app) cheatVersion(cur *terminalInfo, sheet cheatsheet.Sheet) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	v := &a.cheat
 	text := agentTitle(cur.Agent) + " " + sheet.Version
 	color := style.Palette.TextMuted
@@ -286,7 +286,7 @@ func (a *app) cheatSection(key any, title string, body func()) {
 // text 为空的（按键）只看，名字画成键帽。会丢掉对话的命令名字用警示色。
 func (a *app) cheatRow(cur *terminalInfo, kind cheatsheet.Kind, it cheatsheet.Item, text string, i int) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	// 细线隔开相邻两条，和条目文字同宽（两头让开行的内边距）
 	if i > 0 {
 		hline().Style(style.Margin(0, 6))

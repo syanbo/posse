@@ -592,7 +592,7 @@ func rolePermBadge(m locales.Messages, perm string) {
 
 func (a *app) rolesErrorBanner(m locales.Messages) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	ui.Row().Style(s.Padding(8, 12), s.Gap(8), s.Radius(rControl), s.Background(soft(t, s.Palette.Danger)), s.Align(s.Center)).Children(func() {
 		ui.Text(a.roles.err).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Danger), s.Grow(1), s.Shrink(1))
 		pressable(textButton(m.CommonRetry())).Disabled(a.roles.loading).OnClick(func() {
@@ -610,7 +610,7 @@ func (a *app) rolesErrorBanner(m locales.Messages) {
 func (a *app) rolesEmptyState(m locales.Messages) {
 	c := ui.Current()
 	owner := a.rolesOwner()
-	t := c.Theme()
+	t := currentTheme(c)
 	ui.Column().Style(s.Padding(24, 16), s.Gap(12), s.Align(s.Center)).Children(func() {
 		tile(iconRole, tileLarge(), colors(t).tint, s.Palette.Accent)
 		ui.Column().Style(s.Gap(6), s.Align(s.Center), s.MaxWidth(sz(380))).Children(func() {
@@ -640,7 +640,7 @@ func (a *app) workspaceLabel(m locales.Messages, w workspace) string {
 
 func roleSelectDot(selected bool) {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	szDot := iconSize
 	if selected {
 		ui.Box().Style(s.Width(szDot), s.Height(szDot), s.Radius(full(szDot)), s.Background(s.Palette.Accent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {

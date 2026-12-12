@@ -463,7 +463,7 @@ func (r mdView) textSize() float32 { return cmp.Or(r.text, r.body()) }
 
 func (r mdView) block(b mdBlock) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	switch b.kind {
 	case mdPara:
 		if hasImage([]mdBlock{b}) {
@@ -527,7 +527,7 @@ func (r mdView) block(b mdBlock) {
 // headingBlock 搭标题：行高 1.25，一二级下面有一条细线、和字隔 .3em，六级用次要色。
 func (r mdView) headingBlock(b mdBlock) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	size := r.heading(b.level)
 	box := ui.Column()
 	if b.level <= 2 {
@@ -553,7 +553,7 @@ func (r mdView) headingBlock(b mdBlock) {
 // 复制按钮照 GitHub 悬停时浮在右上角；mermaid 代码块画成图，按钮多一个源码和图的切换。
 func (r mdView) codeBlock(b mdBlock) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	isMermaid := strings.EqualFold(b.lang, "mermaid")
 	pad := r.gapEm(16)
 	hovered := ui.NewSignal(false)
@@ -685,7 +685,7 @@ func listDot(width, size, lead float32, depth int) {
 // listCheckbox 画任务列表的勾选框，与实时编辑模式共用同一矢量样式。
 func listCheckbox(width, size, lead float32, checked bool) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	side := size * 14 / 16
 	gap := size * 6 / 16
 	ui.Box().Style(mygostyle.Width(width), mygostyle.Height(size*lead), mygostyle.NoShrink(true)).Role(ui.RoleCheckBox).Checked(checked).
@@ -783,7 +783,7 @@ func (r mdView) table(b mdBlock) {
 				return mygostyle.Tracks(tracks...)
 			}),
 			mygostyle.BorderWidth(hairline),
-			mygostyle.BorderColor(colors(c.Theme()).line),
+			mygostyle.BorderColor(colors(currentTheme(c)).line),
 		).Children(func() { r.cells(b, cols) })
 	})
 }
@@ -863,7 +863,7 @@ func wideRune(ch rune) bool {
 // cells 搭表格的格子：照 GitHub 每格四边都有线，表头加粗，表体的偶数行垫底色。
 func (r mdView) cells(b mdBlock, cols int) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	for ri, row := range b.rows {
 		for ci := range cols {
 			var cell []mdInline
@@ -968,7 +968,7 @@ func (r mdView) inlineEl(ins []mdInline) ui.Element {
 
 func (r mdView) inlineSpan(in mdInline) ui.Span {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	var attrs []mygostyle.Attr
 	if in.style&mdBold != 0 {
 		attrs = append(attrs, mygostyle.FontWeight(mygostyle.Weight(fwBold)))
@@ -1003,7 +1003,7 @@ func (r mdView) spans(in mdInline) []ui.Span {
 // marked 把 text 里的命中铺上底色；有查找栏时顺带给命中编号，当前那个用深一点的底。
 func (r mdView) marked(text string, base ui.Span) []ui.Span {
 	c := ui.Current()
-	p := colors(c.Theme())
+	p := colors(currentTheme(c))
 	if r.find == nil {
 		return markSpans(text, markRanges(text, r.words), base, p.mark)
 	}
@@ -1096,7 +1096,7 @@ func tokenizeMarkdownCode(code, lang string) []mdCodeToken {
 // 保证跨词法边界的搜索词（如 "call.method"）也能完整命中并高亮。
 func (r mdView) codeContent(b mdBlock) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	var marks [][2]int
 	from := 0

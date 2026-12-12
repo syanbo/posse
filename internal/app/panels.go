@@ -93,7 +93,7 @@ func (a *app) panelButton(name string, icon *ui.SVG, label string) {
 		a.overPanelButton = in
 	})
 	if a.state.RightPanel == name {
-		b.Style(s.Background(colors(c.Theme()).tint))
+		b.Style(s.Background(colors(currentTheme(c)).tint))
 	}
 	b.OnClick(func() {
 		if a.state.RightPanel == name {

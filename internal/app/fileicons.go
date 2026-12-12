@@ -252,7 +252,7 @@ func fileIcon(t *ui.Theme, name string) (*ui.SVG, s.Color) {
 // dirGlyph 画目录 name 的图标。
 func dirGlyph(name string, size float32) ui.Element {
 	c := ui.Current()
-	svg, color := dirIcon(c.Theme(), name)
+	svg, color := dirIcon(currentTheme(c), name)
 	// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Icon(svg).Style(s.FontSize(size), s.TextColor(color), s.NoShrink(true))
 }
@@ -260,7 +260,7 @@ func dirGlyph(name string, size float32) ui.Element {
 // changeGlyph 是 Git 文件列表里一项的图标：目录（子模块、嵌套仓库）画目录图标，删除的和文件名一样变灰。
 func changeGlyph(name string, dir, deleted bool) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	svg, color := fileIcon(t, name)
 	if dir {
 		svg, color = dirIcon(t, name)
@@ -275,7 +275,7 @@ func changeGlyph(name string, dir, deleted bool) {
 // fileGlyph 画 name 这类文件的图标，颜色由类型定。
 func fileGlyph(name string, size float32) ui.Element {
 	c := ui.Current()
-	svg, color := fileIcon(c.Theme(), name)
+	svg, color := fileIcon(currentTheme(c), name)
 	// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Icon(svg).Style(s.FontSize(size), s.TextColor(color), s.NoShrink(true))
 }

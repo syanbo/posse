@@ -40,7 +40,7 @@ func (a *app) changePopup(w *workspace, v *filesView, d *fileDoc) {
 	if ch.NewEnd > ch.NewStart {
 		last = ch.NewEnd - 1
 	}
-	t := c.Theme()
+	t := currentTheme(c)
 	panel := floating(ui.Column().Key("change-pop").Style(s.Position(s.Absolute), s.Top(d.ed.LineBottom(last)+2), s.Left(36), s.Width(560), s.Padding(6), s.Gap(6)))
 	panel.Children(func() {
 		ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {

@@ -242,7 +242,7 @@ func (a *app) loadMemory() {
 // memoryButton 是底栏右边的终端数和总内存（posse 自己加上终端里的程序），点开看各工作区。
 func (a *app) memoryButton() {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	m := &a.mem
 	total := a.daemon.FootprintKB + a.selfKB + a.termKB
 	if a.remoteHost() {
@@ -417,7 +417,7 @@ func (a *app) memoryPanel() {
 
 func (a *app) memoryTermRows(m *memView) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	l := L()
 	ui.Column().Children(func() {
 		if m.rows == nil {

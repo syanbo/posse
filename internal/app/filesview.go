@@ -117,7 +117,7 @@ func (a *app) treeView(w *workspace, v *filesView) {
 // fileTreeRow 统一项目和技能文件树的缩进、箭头、图标和选中底色。
 func fileTreeRow(r files.Row, expanded, selected bool, decorate func(ui.Element)) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	row := ui.Row().Key(r.Path).Style(style.Height(sz(24)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 6+float32(r.Depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(r.Name)
 	selectedBg(row, selected)
 	row.Children(func() {
@@ -269,7 +269,7 @@ func (v *filesView) treeSelected() string {
 // scopeChip 是检索限定的目录：文件夹图标、目录名和 ×，点 × 时调用 onClear 回到整个工作区。
 func scopeChip(dir string, onClear func()) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	chip := ui.Row().Key("search-scope").Style(style.Height(sz(22)), style.Padding(0, 2, 0, 6), style.Gap(2), style.Radius(rRow), style.Background(colors(t).tint), style.Align(style.Center), style.Shrink(1), style.MinWidth(0))
 	chip.Children(func() {
 		ui.Icon(iconFolder).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
@@ -285,7 +285,7 @@ func scopeChip(dir string, onClear func()) {
 // searchView 是文件页：顶上检索框，框里有字时列检索结果，没字时是文件树。
 func (a *app) searchView(w *workspace, v *filesView) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	s := &v.search
 	filtered := s.query.Include != "" || s.query.Exclude != ""
 	ui.Column().Style(style.Padding(0, 12, 8, 12), style.Gap(6), style.NoShrink(true)).Children(func() {
@@ -739,12 +739,12 @@ func documentTabRow(label string, active bool) ui.Element {
 	if active {
 		return row.Style(style.Background(style.Palette.SurfacePressed), hoverColorTransition)
 	}
-	return row.Style(style.Background(style.Transparent), style.Hover(style.Background(colors(c.Theme()).wash)), hoverColorTransition)
+	return row.Style(style.Background(style.Transparent), style.Hover(style.Background(colors(currentTheme(c)).wash)), hoverColorTransition)
 }
 
 func (a *app) documentTab(d *fileDoc, detail, tip string, active bool, onClose func()) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	row := documentTabRow(d.name(L()), active).Tooltip(tip)
 	hovered := ui.NewSignal(false)
 	row.OnHover(func(in bool) { hovered.Set(in) })
@@ -1064,7 +1064,7 @@ func (d *fileDoc) mdPreview() bool {
 // mdModeSwitch 画 Markdown 文件顶栏的三态分段切换：源码 / 预览 / 实时编辑。
 func (a *app) mdModeSwitch(d *fileDoc) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	m := L()
 	items := [3]struct {
@@ -1191,7 +1191,7 @@ func (a *app) openWiki(m locales.Messages, w *workspace, from, target string) {
 // quickRow 是快速打开的一条结果：文件名在前，目录在后，命中的字母铺底色。
 func quickRow(m files.Match, selected, reveal bool) ui.Element {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	row := ui.Row().Key(m.Path).Style(style.Height(sz(30)), style.Margin(2, 0, 0, 0), style.Padding(0, 12), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(m.Path)
 	selectedBg(row, selected)
 	if selected && reveal {

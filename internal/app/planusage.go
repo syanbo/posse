@@ -179,7 +179,7 @@ func (a *app) statusBar(w *workspace) {
 // planButton 是状态栏左边的套餐用量按钮，没有读数时是一行说明。
 func (a *app) planButton(st *planStatus) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	if st == nil || st.Off {
 		a.planOpen = false
@@ -558,7 +558,7 @@ func windowShort(m locales.Messages, minutes int) string {
 func (a *app) planBar(w usage.Window) {
 	c := ui.Current()
 	const height = 5
-	t := c.Theme()
+	t := currentTheme(c)
 	fill := s.Palette.Accent
 	if !w.Unknown && w.Percent >= planUrgent {
 		fill = s.Palette.Danger
@@ -650,7 +650,7 @@ func (a *app) reorderableUsage(e ui.Element, us []usage.Usage, agent string) {
 // planPanel 是点开状态栏的详情：各家的套餐、所有窗口的进度和重置时间、读数时间，顶上切换已用还是剩余。
 func (a *app) planPanel(us []usage.Usage) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	now := time.Now()
 	us = sortUsages(us, a.state.UsageOrder)
 	// 打开的浮层也补查，不能靠后台更新恰好触发重建；失败时同样等一分钟再试。

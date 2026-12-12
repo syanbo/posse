@@ -78,7 +78,7 @@ func (a *app) hostChip() {
 	if a.views == nil {
 		return
 	}
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	owner := a.windowOwner()
 
 	var s hostSnapshot
@@ -137,7 +137,7 @@ func (a *app) hostChip() {
 	case a.upgrading.Load():
 		stage := a.upgradeStageText(m)
 		b.Label(stage).Tooltip(stage).Children(func() {
-			if c.Preferences().ReduceMotion {
+			if reduceMotion(c) {
 				ui.Icon(iconHexOutline).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.NoShrink(true))
 			} else {
 				hexSpinner(fsSmall, p.honey, stage)
@@ -153,7 +153,7 @@ func (a *app) hostChip() {
 	case a.connecting:
 		stage := a.connectStageText(m)
 		b.Label(stage).Tooltip(a.withKey(stage, "switchHost")).Children(func() {
-			if c.Preferences().ReduceMotion {
+			if reduceMotion(c) {
 				ui.Icon(iconHexOutline).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			} else {
 				hexSpinner(fsSmall, style.Palette.TextMuted, stage)
@@ -205,7 +205,7 @@ func (a *app) hostHeaderBadge() {
 	if !a.remoteHost() {
 		return
 	}
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	name := a.hostName(m)
 	saved, ok := a.findSavedHost(a.viewID)
 	if !ok {
@@ -297,13 +297,13 @@ func (a *app) remoteLandingCard(w *workspace) bool {
 
 func (a *app) remoteStatusCard(minWidth float32) {
 	c := ui.Current()
-	p, m := colors(c.Theme()), L()
+	p, m := colors(currentTheme(c)), L()
 	name := a.hostName(m)
 	card := ui.Column().Style(style.MinWidth(minWidth), style.MaxWidth(hostDialogWidth()), style.Padding(24), style.Gap(12), style.Radius(rCard), style.Background(p.card), style.Align(style.Center))
 	elevCard(card)
 	card.Children(func() {
 		if a.upgrading.Load() {
-			posseLoader(tileLarge(), style.Palette.Accent, c.Preferences().ReduceMotion)
+			posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
 			titleText(m.HostUpgradingTitle(name), fsTitle)
 			ui.Text(a.upgradeStageText(m)).Style(style.FontSize(fsBody), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			if a.upgradeCancel != nil {
@@ -319,7 +319,7 @@ func (a *app) remoteStatusCard(minWidth float32) {
 			return
 		}
 		if a.connecting {
-			posseLoader(tileLarge(), style.Palette.Accent, c.Preferences().ReduceMotion)
+			posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
 			titleText(m.HostConnectingTitle(name), fsTitle)
 			ui.Text(a.connectStageText(m)).Style(style.FontSize(fsBody), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			ui.Row().Style(style.Gap(8), style.Padding(8, 0, 0, 0)).Children(func() {
