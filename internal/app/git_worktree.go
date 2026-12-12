@@ -39,8 +39,7 @@ func (a *app) loadTargetWorktreeCompare(v *filesView, d *fileDoc) {
 	cd := d.comp
 	g := v.repoAt(cd.root)
 	if g == nil {
-		cd.err = errtext.Text(errRepoGone)
-		cd.request, cd.resume = a.request(), false
+		cd.err, cd.request, cd.resume = errtext.Text(errRepoGone), a.request(), false
 		return
 	}
 	if cd.repository != g {
@@ -49,28 +48,16 @@ func (a *app) loadTargetWorktreeCompare(v *filesView, d *fileDoc) {
 		cd.changes, cd.worktree, cd.loaded = nil, nil, false
 	}
 	r, identity, revision := a.request(), g.identity, cd.other
-	ctx, seq := cd.read.start(r)
-	cancel := cd.read.cancel
 	cd.request, cd.loading, cd.resume = r, true, false
-	go func() {
-		defer cancel()
-		out, err := r.client.GitWorktreeCompare(ctx, rpc.GitWorktreeCompareParams{Path: g.repo, Expected: identity, Revision: revision})
-		a.update(func() {
-			if cd.read.seq != seq {
-				return
-			}
-			cd.loading = false
-			if !a.targetCompareCurrent(r, v, d, cd, g) || g.identity != identity || cd.other != revision {
-				return
-			}
-			if err != nil {
-				cd.err = errtext.Text(err)
-				a.err = cd.err
-				return
-			}
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
+	runRepoRead(a, &cd.read, r, g, identity,
+		func(ctx context.Context) (rpc.GitWorktreeCompareResult, error) {
+			return r.client.GitWorktreeCompare(ctx, rpc.GitWorktreeCompareParams{Path: g.repo, Expected: identity, Revision: revision})
+		},
+		func() { cd.loading = false },
+		func() bool { return a.targetCompareCurrent(r, v, d, cd, g) && cd.other == revision },
+		func(err error) { cd.err = errtext.Text(err); a.err = cd.err },
+		func(out rpc.GitWorktreeCompareResult) gitx.RepositoryIdentity { return out.Identity },
+		func(out rpc.GitWorktreeCompareResult) {
 			cd.worktree = &out.WorktreeComparison
 			cd.changes = make([]gitx.FileChange, len(out.Files))
 			for i, f := range out.Files {
@@ -78,8 +65,8 @@ func (a *app) loadTargetWorktreeCompare(v *filesView, d *fileDoc) {
 			}
 			cd.loaded, cd.err, d.kind = true, "", docCompare
 			a.syncCompareFileDiff(v, cd)
-		})
-	}()
+		},
+	)
 }
 
 func checkWorktreeDiff(ctx context.Context, r appRequest, s diffSpec, identity gitx.RepositoryIdentity) error {
@@ -156,30 +143,24 @@ func (a *app) pollWorktreeDiff(v *filesView, d *fileDoc) {
 		return
 	}
 	r, identity, spec := a.request(), g.identity, df.diffSpec
-	ctx, seq := df.read.start(r)
-	cancel := df.read.cancel
 	df.loading = true
-	go func() {
-		defer cancel()
-		entry, err := r.client.FileEntry(ctx, spec.abs())
-		expected := spec.worktreeBase.file.Version
-		if os.IsNotExist(err) || err == nil && (entry.Path != expected.Path || !entry.Stamp.Same(expected.Stamp) || entry.Stamp.Mode != expected.Stamp.Mode) {
-			err = gitx.ErrWorktreeChanged
-		}
-		a.update(func() {
-			if df.read.seq != seq {
-				return
+	runRepoRead(a, &df.read, r, g, identity,
+		func(ctx context.Context) (struct{}, error) {
+			entry, err := r.client.FileEntry(ctx, spec.abs())
+			expected := spec.worktreeBase.file.Version
+			if os.IsNotExist(err) || err == nil && (entry.Path != expected.Path || !entry.Stamp.Same(expected.Stamp) || entry.Stamp.Mode != expected.Stamp.Mode) {
+				err = gitx.ErrWorktreeChanged
 			}
-			df.loading = false
-			if !a.targetContentCurrent(r, v, g, d, identity) || d.diff != df || df.diffSpec != spec {
-				return
-			}
-			if err != nil {
-				df.compareErr = errtext.Text(err)
-				a.err = df.compareErr
-			}
-		})
-	}()
+			return struct{}{}, err
+		},
+		func() { df.loading = false },
+		func() bool {
+			return a.targetContentCurrent(r, v, g, d, identity) && d.diff == df && df.diffSpec == spec
+		},
+		func(err error) { df.compareErr = errtext.Text(err); a.err = df.compareErr },
+		nil,
+		func(struct{}) {},
+	)
 }
 
 func (df *diffDoc) cancelWorktreeDiff() {

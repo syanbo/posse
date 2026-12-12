@@ -3,9 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,19 +16,7 @@ import (
 )
 
 func commitResultFixture(p rpc.GitCommitParams, status string) rpc.GitCommitResult {
-	out := rpc.GitCommitResult{Target: p.Metadata(), Status: status, Started: status != rpc.GitFetchConflict, Logs: []gitx.Run{}}
-	if status != rpc.GitFetchSucceeded {
-		code := rpc.CodeInternal
-		switch status {
-		case rpc.GitFetchConflict:
-			code = rpc.CodeConflict
-		case rpc.GitFetchCanceled:
-			code = "canceled"
-		case rpc.GitFetchTimedOut:
-			code = rpc.CodeTimeout
-		}
-		out.Error = rpc.Errorf(code, "test result")
-	}
+	out := rpc.GitCommitResult{Target: p.Metadata(), Status: status, Started: status != rpc.GitFetchConflict, Error: gitOpStatusError(status, "test result"), Logs: []gitx.Run{}}
 	if out.Started {
 		commands := rpc.GitCommitCommands(p)
 		if p.Action == rpc.GitCommitChange {
@@ -42,18 +28,13 @@ func commitResultFixture(p rpc.GitCommitParams, status string) rpc.GitCommitResu
 	}
 	return out
 }
-func commitDoneFixture(ref rpc.DesktopOperationRef, out rpc.GitCommitResult) rpc.DesktopOperation {
-	raw, _ := json.Marshal(out)
-	return rpc.DesktopOperation{DesktopOperationRef: ref, Method: "git.commit", State: "done", StartedAt: 1, FinishedAt: 2, Result: raw}
-}
+
 func commitAppFixture(t *testing.T, controlled bool, handler func(rpc.GitCommitParams) (any, error)) (*app, *hostControlFixture, *filesView) {
 	t.Helper()
 	a, f, v := pathsAppFixture(t, controlled, func(rpc.GitPathsParams) (any, error) { t.Error("unexpected paths write"); return nil, nil })
 	v.git.status.IndexID = strings.Repeat("b", 64)
 	id := v.git.identity
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 		switch p.Method {
 		case "git.commit":
 			var q rpc.GitCommitParams
@@ -77,11 +58,18 @@ func commitAppFixture(t *testing.T, controlled bool, handler func(rpc.GitCommitP
 			identity.CommonDir = identity.GitDir
 			return rpc.GitStatusResult{Identity: identity, Status: &gitx.Status{Commit: strings.Repeat("a", 40), IndexID: strings.Repeat("b", 64), Entries: []gitx.Entry{{Path: "same.txt", X: '.', Y: 'M'}}}, LastMessage: "old subject\n\ncomplete body"}, nil
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		return next(ctx, p)
+	})
 	return a, f, v
 }
+
+var commitWriteContract = targetWriteContract[rpc.GitCommitParams, rpc.GitCommitResult]{
+	method:    "git.commit",
+	spec:      &commitWriteSpec,
+	resultFor: commitResultFixture,
+	busySlot:  func(g *gitState) *targetCommitOperation { return g.busyCommit },
+}
+
 func TestTargetGitCommitBatch(t *testing.T) {
 	for _, mode := range []string{"success", "one-failed", "amend", "viewer", "shared-common"} {
 		t.Run(mode, func(t *testing.T) {
@@ -105,21 +93,13 @@ func TestTargetGitCommitBatch(t *testing.T) {
 			if mode == "shared-common" {
 				second.identity.CommonDir = first.identity.CommonDir
 			}
-			first.picks = map[string]bool{"same.txt": true}
-			second.picks = map[string]bool{"same.txt": true}
+			first.picks, second.picks = map[string]bool{"same.txt": true}, map[string]bool{"same.txt": true}
 			v.repos.list = append(v.repos.list, second)
-			v.ch.message = "same subject\n\nsame body"
-			v.ch.amend = mode == "amend"
+			v.ch.message, v.ch.amend = "same subject\n\nsame body", mode == "amend"
 			a.commit(appL(), v)
 			if mode == "viewer" || mode == "amend" {
-				if calls.Load() != 0 || len(a.targetCommits) != 0 {
-					t.Fatal("forbidden commit sent")
-				}
-				if mode == "viewer" && a.err != "" {
-					t.Fatal(a.err)
-				}
-				if mode == "amend" && a.err != appL().GitAmendOneRepo() {
-					t.Fatal("missing amend error", a.err)
+				if calls.Load() != 0 || len(a.targetCommits) != 0 || mode == "viewer" && a.err != "" || mode == "amend" && a.err != appL().GitAmendOneRepo() {
+					t.Fatal("forbidden commit guard", a.err)
 				}
 				return
 			}
@@ -137,6 +117,7 @@ func TestTargetGitCommitBatch(t *testing.T) {
 		})
 	}
 }
+
 func TestTargetGitCommitViewerAndAmend(t *testing.T) {
 	for _, controlled := range []bool{false, true} {
 		t.Run(map[bool]string{true: "control", false: "viewer"}[controlled], func(t *testing.T) {
@@ -145,10 +126,10 @@ func TestTargetGitCommitViewerAndAmend(t *testing.T) {
 				calls.Add(1)
 				return commitResultFixture(p, rpc.GitFetchSucceeded), nil
 			})
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) { reads.Add(1); return normal(ctx, p) }
-			f.mu.Unlock()
+			interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
+				reads.Add(1)
+				return next(ctx, p)
+			})
 			a.setAmend(v, true)
 			if controlled {
 				pumpSaves(t, []*app{a}, func() bool { return v.ch.message != "" })
@@ -167,8 +148,7 @@ func TestTargetGitCommitViewerAndAmend(t *testing.T) {
 			if !controlled {
 				v.ch.message = "keep"
 				a.commit(appL(), v)
-				d := &fileDoc{fileDocument: &fileDocument{}}
-				a.targetCommitChange(appL(), v, d, &changePop{}, "same.txt", []byte("x"), "message")
+				a.targetCommitChange(appL(), v, &fileDoc{fileDocument: &fileDocument{}}, &changePop{}, "same.txt", []byte("x"), "message")
 				if reads.Load() != 0 || calls.Load() != 0 || a.err != "" {
 					t.Fatal("viewer invoked RPC")
 				}
@@ -176,6 +156,7 @@ func TestTargetGitCommitViewerAndAmend(t *testing.T) {
 		})
 	}
 }
+
 func TestTargetGitCommitChangeGuard(t *testing.T) {
 	for _, modified := range []bool{false, true} {
 		t.Run(map[bool]string{true: "unsaved", false: "saved"}[modified], func(t *testing.T) {
@@ -209,195 +190,50 @@ func TestTargetGitCommitChangeGuard(t *testing.T) {
 		})
 	}
 }
+
 func TestTargetGitCommitUnknownCancelQuery(t *testing.T) {
-	var calls, cancels atomic.Int32
-	a, f, v := commitAppFixture(t, true, func(rpc.GitCommitParams) (any, error) {
-		calls.Add(1)
-		return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "lost response")
-	})
-	v.ch.message = "keep on disconnect"
-	a.commit(appL(), v)
-	pumpSaves(t, []*app{a}, func() bool { return len(a.targetCommits) == 1 && a.targetCommits[0].unknown })
-	s := a.targetCommits[0]
-	params := s.params
-	g := v.git
-	if g.busyCommit != s {
-		t.Fatal("unknown released repository")
-	}
-	old := a.request().client
-	a.host.detach()
-	a.runPending()
-	if err := a.host.connect(context.Background(), old); err != nil {
-		t.Fatal(err)
-	}
-	takeRequestTestControl(t, a)
-	current := *a.request().client.Desktop
-	f.mu.Lock()
-	f.cancelOperation = func(p rpc.DesktopOperationCancel) (any, error) {
-		cancels.Add(1)
-		if p.Operation != s.ref || p.Desktop != current {
-			t.Error("wrong cancel identity/ref")
-		}
-		return rpc.DesktopOperation{DesktopOperationRef: s.ref, Method: "git.commit", State: "running", StartedAt: 1}, nil
-	}
-	f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-		if ref != s.ref {
-			t.Error("query changed ref")
-		}
-		return commitDoneFixture(ref, commitResultFixture(params, rpc.GitFetchSucceeded)), nil
-	}
-	f.mu.Unlock()
-	a.cancelCommit(appL(), s)
-	pumpSaves(t, []*app{a}, func() bool { return !s.canceling })
-	if s.done || g.busyCommit != s || cancels.Load() != 1 {
-		t.Fatal("cancel receipt completed commit")
-	}
-	a.queryCommit(appL(), s)
-	pumpSaves(t, []*app{a}, func() bool { return s.done })
-	if calls.Load() != 1 || g.busy != "" || v.ch.message != "keep on disconnect" || !reflect.DeepEqual(params, s.params) {
-		t.Fatal("query resent or cleared disconnected input")
-	}
+	runTargetUnknownCancelQueryContract(t, commitWriteContract,
+		func(t *testing.T, h func(rpc.GitCommitParams) (any, error)) (*app, *hostControlFixture, *filesView) {
+			return commitAppFixture(t, true, h)
+		},
+		func(a *app, v *filesView) {
+			v.ch.message = "keep on disconnect"
+			a.commit(appL(), v)
+		},
+		func(t *testing.T, _ *app, v *filesView, _ *targetCommitOperation) {
+			if v.ch.message != "keep on disconnect" {
+				t.Fatal("query cleared disconnected input")
+			}
+		},
+	)
 }
 
 func TestPreviewTargetGitCommit(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("set POSSE_PREVIEW_DIR to render previews")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		for _, controlled := range []bool{false, true} {
-			t.Run(map[bool]string{true: "control", false: "viewer"}[controlled]+map[bool]string{true: "-dark", false: "-light"}[dark], func(t *testing.T) {
+			mode := map[bool]string{true: "control", false: "viewer"}[controlled]
+			t.Run(mode+"-"+theme, func(t *testing.T) {
 				a, _, v := commitAppFixture(t, controlled, func(p rpc.GitCommitParams) (any, error) { return commitResultFixture(p, rpc.GitFetchSucceeded), nil })
 				v.ch.message = "fix: preserve staged changes"
 				a.openFilesPanel(&a.workspaces[0], sideChanges)
 				v.side = sideChanges
-				savePNG(t, newPreviewTester(a, dark), "git-commit-"+map[bool]string{true: "control", false: "viewer"}[controlled]+map[bool]string{true: "-dark", false: "-light"}[dark]+".png")
+				savePNG(t, newPreviewTester(a, dark), "git-commit-"+mode+"-"+theme+".png")
 			})
 		}
-	}
+	})
+}
+
+func localCommitTrigger(a *app, v *filesView) {
+	g := v.git
+	target := a.gitTarget(&a.workspaces[0], v, g)
+	p := rpc.GitCommitParams{GitFetchParams: target.params, Action: rpc.GitCommitPaths, Head: g.status.Commit, IndexID: g.status.IndexID, Message: "subject", MessageHash: rpc.GitCommitHash([]byte("subject")), Amend: true}
+	a.startTargetCommit(appL(), target, "Commit", p, nil, nil)
 }
 
 func TestLocalDesktopCommitQueue(t *testing.T) {
-	for _, state := range []string{rpc.GitFetchSucceeded, rpc.GitFetchFailed, rpc.GitFetchCanceled, rpc.GitFetchTimedOut, rpc.GitFetchConflict, "unknown"} {
-		t.Run(state, func(t *testing.T) {
-			a, f := localDesktopFixture(t)
-			connectLocalDesktop(t, a)
-			v, _, _ := localDesktopRepo(t, a, f)
-			gitRun(t, v.root, "config", "user.name", "Commit test")
-			gitRun(t, v.root, "config", "user.email", "commit@example.invalid")
-			gitRun(t, v.root, "add", ".")
-			gitRun(t, v.root, "commit", "-qm", "initial")
-			os.WriteFile(filepath.Join(v.root, "new"), []byte("new"), 0600)
-			a.scanRepos(v)
-			pumpSaves(t, []*app{a}, func() bool { return v.repos.scanned && !v.repos.scanning })
-			g := v.git
-			g.status, _ = gitx.ReadStatus(t.Context(), v.root)
-			target := a.gitTarget(&a.workspaces[0], v, g)
-			p := rpc.GitCommitParams{GitFetchParams: target.params, Action: rpc.GitCommitPaths, Head: g.status.Commit, IndexID: g.status.IndexID, Message: "subject", MessageHash: rpc.GitCommitHash([]byte("subject")), Amend: true}
-			entered, release := make(chan struct{}), make(chan struct{})
-			defer close(release)
-			var calls, commits atomic.Int32
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				if p.Method != "git.commit" {
-					return normal(ctx, p)
-				}
-				var q rpc.GitCommitParams
-				json.Unmarshal(p.Params, &q)
-				calls.Add(1)
-				close(entered)
-				<-release
-				if state == "unknown" {
-					return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "lost")
-				}
-				return commitResultFixture(q, state), nil
-			}
-			f.mu.Unlock()
-			a.startTargetCommit(appL(), target, "Commit", p, nil, nil)
-			waitConnectionEvent(t, entered)
-			s := a.targetCommits[0]
-			a.gitDo(appL(), g, "Commit", func(ctx context.Context, root string) error {
-				commits.Add(1)
-				return gitx.Commit(ctx, root, "queued", false, true)
-			})
-			if g.busyCommit != s || len(g.queue) != 1 || commits.Load() != 0 {
-				t.Fatal("commit did not hold queue")
-			}
-			release <- struct{}{}
-			pumpSaves(t, []*app{a}, func() bool { return s.done || s.unknown })
-			if state == "unknown" {
-				if commits.Load() != 0 || g.busyCommit != s {
-					t.Fatal("unknown released queue")
-				}
-				f.mu.Lock()
-				f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-					return commitDoneFixture(ref, commitResultFixture(s.params, rpc.GitFetchSucceeded)), nil
-				}
-				f.mu.Unlock()
-				a.queryCommit(appL(), s)
-			}
-			pumpSaves(t, []*app{a}, func() bool { return g.busy == "" && commits.Load() == 1 })
-			if calls.Load() != 1 || len(g.queue) != 0 {
-				t.Fatal("queue replayed")
-			}
-		})
-	}
+	runLocalDesktopQueueContract(t, commitWriteContract, false, nil, localCommitTrigger)
 }
 
 func TestLocalDesktopCommitUnknownConfirmationQueue(t *testing.T) {
-	a, f := localDesktopFixture(t)
-	connectLocalDesktop(t, a)
-	v, _, _ := localDesktopRepo(t, a, f)
-	gitRun(t, v.root, "config", "user.name", "Commit test")
-	gitRun(t, v.root, "config", "user.email", "commit@example.invalid")
-	gitRun(t, v.root, "add", ".")
-	gitRun(t, v.root, "commit", "-qm", "initial")
-	os.WriteFile(filepath.Join(v.root, "new"), []byte("new"), 0600)
-	a.scanRepos(v)
-	pumpSaves(t, []*app{a}, func() bool { return v.repos.scanned && !v.repos.scanning })
-	g := v.git
-	g.status, _ = gitx.ReadStatus(t.Context(), v.root)
-	target := a.gitTarget(&a.workspaces[0], v, g)
-	p := rpc.GitCommitParams{GitFetchParams: target.params, Action: rpc.GitCommitPaths, Head: g.status.Commit, IndexID: g.status.IndexID, Message: "subject", MessageHash: rpc.GitCommitHash([]byte("subject")), Amend: true}
-	var calls atomic.Int32
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method != "git.commit" {
-			return normal(ctx, p)
-		}
-		var q rpc.GitCommitParams
-		json.Unmarshal(p.Params, &q)
-		if calls.Add(1) == 1 {
-			return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "lost")
-		}
-		return commitResultFixture(q, rpc.GitFetchSucceeded), nil
-	}
-	f.mu.Unlock()
-	a.startTargetCommit(appL(), target, "Commit", p, nil, nil)
-	pumpSaves(t, []*app{a}, func() bool { return len(a.targetCommits) == 1 && a.targetCommits[0].unknown })
-	old := a.targetCommits[0]
-	entered, release := make(chan struct{}), make(chan struct{})
-	defer close(release)
-	a.gitDo(appL(), g, "Queued Git", func(ctx context.Context, root string) error {
-		close(entered)
-		<-release
-		_, err := gitx.ReadStatus(ctx, root)
-		return err
-	})
-	a.startTargetCommit(appL(), target, "Commit", p, nil, nil)
-	if a.confirmDo == nil || calls.Load() != 1 || old.acknowledged {
-		t.Fatal("unknown operation lacked confirmation")
-	}
-	a.confirmDo()
-	a.runPending()
-	waitConnectionEvent(t, entered)
-	if !old.acknowledged || calls.Load() != 1 || g.busy != "Queued Git" {
-		t.Fatal("new operation overtook queued Git")
-	}
-	release <- struct{}{}
-	pumpSaves(t, []*app{a}, func() bool { return len(a.targetCommits) == 2 && a.targetCommits[1].done })
-	if calls.Load() != 2 || old.ref == a.targetCommits[1].ref {
-		t.Fatal("new operation reused original")
-	}
+	runLocalDesktopUnknownConfirmQueueContract(t, commitWriteContract, nil, localCommitTrigger)
 }

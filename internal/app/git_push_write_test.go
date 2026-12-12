@@ -31,34 +31,27 @@ func pushResultFixture(p rpc.GitPushParams, status string) rpc.GitPushResult {
 	}
 	return out
 }
-func pushDoneFixture(ref rpc.DesktopOperationRef, out rpc.GitPushResult) rpc.DesktopOperation {
-	raw, _ := json.Marshal(out)
-	return rpc.DesktopOperation{DesktopOperationRef: ref, Method: "git.push", State: "done", StartedAt: 1, FinishedAt: 2, Result: raw}
-}
+
 func pushWriteFixture(t *testing.T, controlled bool, handler func(rpc.DesktopCall, rpc.GitPushParams) (any, error)) (*app, *hostControlFixture, *filesView, *pushState, *ui.Tester) {
 	t.Helper()
 	a, f, v, _, tt := targetPushFixture(t, 3)
 	if controlled {
 		takeRequestTestControl(t, a)
 	}
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method != "git.push" {
-			return normal(ctx, p)
-		}
-		var q rpc.GitPushParams
-		if err := json.Unmarshal(p.Params, &q); err != nil {
-			return nil, err
-		}
-		return handler(p, q)
-	}
-	f.mu.Unlock()
+	wrapDesktopMethod(t, f, "git.push", false, handler)
 	ps := openTargetPushTest(t, a, tt)
 	w := &a.workspaces[0]
 	a.fetchAt = map[string]time.Time{fetchKey(w.ProjectID, fetchRel(w, v.git.repo)): time.Now()}
 	return a, f, v, ps, tt
 }
+
+var pushWriteContract = targetWriteContract[rpc.GitPushParams, rpc.GitPushResult]{
+	method:    "git.push",
+	spec:      &pushWriteSpec,
+	resultFor: pushResultFixture,
+	busySlot:  func(g *gitState) *targetPushOperation { return g.busyPush },
+}
+
 func TestTargetGitPushWriteProduction(t *testing.T) {
 	for _, status := range []string{"viewer", rpc.GitFetchSucceeded, rpc.GitFetchFailed, rpc.GitFetchCanceled, rpc.GitFetchTimedOut, rpc.GitFetchConflict, "rejected"} {
 		t.Run(status, func(t *testing.T) {
@@ -128,6 +121,7 @@ func TestTargetGitPushWriteProduction(t *testing.T) {
 		})
 	}
 }
+
 func TestTargetGitPushWriteExpiredConfirmation(t *testing.T) {
 	for _, change := range []string{"control", "host", "repository", "workspace", "baseline", "reload", "close", "tags"} {
 		t.Run(change, func(t *testing.T) {
@@ -172,57 +166,29 @@ func TestTargetGitPushWriteExpiredConfirmation(t *testing.T) {
 		})
 	}
 }
+
 func TestTargetGitPushWriteUnknown(t *testing.T) {
-	var calls, queries atomic.Int32
-	a, f, _, ps, tt := pushWriteFixture(t, true, func(_ rpc.DesktopCall, _ rpc.GitPushParams) (any, error) {
-		calls.Add(1)
-		return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "response lost")
-	})
-	a.doPush(appL(), ps.view, ps, false)
-	until(t, tt, "unknown push", func() bool { return len(a.targetPushes) == 1 && a.targetPushes[0].unknown })
-	old := a.targetPushes[0]
-	f.mu.Lock()
-	f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-		queries.Add(1)
-		if ref != old.ref {
-			t.Error("query changed ref")
-		}
-		return rpc.DesktopOperation{DesktopOperationRef: ref, State: "unknown"}, nil
-	}
-	f.mu.Unlock()
-	a.queryPush(appL(), old)
-	until(t, tt, "queried original", func() bool { return !old.checking })
-	if calls.Load() != 1 || queries.Load() != 1 {
-		t.Fatal("lost reply resent push")
-	}
-	a.doPush(appL(), ps.view, ps, false)
-	tt.Frame()
-	if a.confirmDo == nil || calls.Load() != 1 {
-		t.Fatal("new push was not confirmed")
-	}
-	if err := tt.Click(appL().PushNewAction()); err != nil {
-		t.Fatalf("%v texts=%v confirm=%v", err, tt.Texts(), a.confirming)
-	}
-	until(t, tt, "new push", func() bool { return len(a.targetPushes) == 2 && a.targetPushes[1].unknown })
-	next := a.targetPushes[1]
-	if next.ref == old.ref || !old.acknowledged || calls.Load() != 2 {
-		t.Fatal("new operation reused old ref")
-	}
-	f.mu.Lock()
-	f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-		return pushDoneFixture(ref, pushResultFixture(old.params, rpc.GitFetchSucceeded)), nil
-	}
-	f.mu.Unlock()
-	a.toasts = nil
-	a.queryPush(appL(), old)
-	until(t, tt, "old result retained", func() bool { return old.done })
-	if !next.pending() || next.result != nil || len(a.toasts) != 0 || a.push != ps || ps.repository.busyPush != next {
-		t.Fatal("old result completed new operation")
-	}
-	if len(a.pushConsole("p")) != 2 {
-		t.Fatal("push history lost")
-	}
+	var psRef *pushState
+	runTargetUnknownNewOpContract(t, pushWriteContract,
+		func(t *testing.T, h func(rpc.DesktopCall, rpc.GitPushParams) (any, error)) (*app, *hostControlFixture, *filesView, *ui.Tester) {
+			a, f, v, ps, tt := pushWriteFixture(t, true, h)
+			psRef = ps
+			return a, f, v, tt
+		},
+		func(a *app, _ *filesView, _ *ui.Tester) { a.doPush(appL(), psRef.view, psRef, false) },
+		func(t *testing.T, a *app, tt *ui.Tester) {
+			if err := tt.Click(appL().PushNewAction()); err != nil {
+				t.Fatalf("%v texts=%v confirm=%v", err, tt.Texts(), a.confirming)
+			}
+		},
+		func(t *testing.T, a *app, _ *filesView, _ *ui.Tester, _, _ *targetPushOperation) {
+			if a.push != psRef || len(a.pushConsole("p")) != 2 {
+				t.Fatal("old result closed dialog or lost push history")
+			}
+		},
+	)
 }
+
 func TestTargetGitPushWriteForce(t *testing.T) {
 	var calls atomic.Int32
 	a, _, _, ps, tt := pushWriteFixture(t, true, func(_ rpc.DesktopCall, q rpc.GitPushParams) (any, error) {
@@ -244,6 +210,7 @@ func TestTargetGitPushWriteForce(t *testing.T) {
 		t.Fatal("force result lost or automatically retried")
 	}
 }
+
 func TestTargetGitPushWriteNotReady(t *testing.T) {
 	for _, mode := range []string{"loading", "waiting", "unloaded", "resume", "missing", "error", "stale", "busy"} {
 		t.Run(mode, func(t *testing.T) {
@@ -277,6 +244,7 @@ func TestTargetGitPushWriteNotReady(t *testing.T) {
 		})
 	}
 }
+
 func TestTargetGitPushWriteCapacity(t *testing.T) {
 	a := &app{}
 	for range targetFetchBytes / rpc.GitPushResultLimit {
@@ -285,18 +253,14 @@ func TestTargetGitPushWriteCapacity(t *testing.T) {
 	if a.reservePush() {
 		t.Fatal("unresolved operations evicted")
 	}
-	a.targetPushes[0].acknowledged = true
-	a.targetPushes[1].done = true
+	a.targetPushes[0].acknowledged, a.targetPushes[1].done = true, true
 	if !a.reservePush() {
 		t.Fatal("completed records not recycled")
 	}
 }
 
 func TestPreviewTargetGitPushWrite(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("POSSE_PREVIEW_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		a, _, v, ps, tt := pushWriteFixture(t, true, func(_ rpc.DesktopCall, _ rpc.GitPushParams) (any, error) {
 			return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "desktop operation response was lost; inspect its status before trying again")
 		})
@@ -304,104 +268,32 @@ func TestPreviewTargetGitPushWrite(t *testing.T) {
 		a.indexWorkspaces()
 		a.doPush(appL(), ps.view, ps, false)
 		until(t, tt, "unknown push preview", func() bool { return len(a.targetPushes) == 1 && a.targetPushes[0].unknown })
-		name := "light"
-		if dark {
-			name = "dark"
-		}
-		savePNG(t, newPreviewTester(a, dark), "target-git-push-unknown-"+name+".png")
+		savePNG(t, newPreviewTester(a, dark), "target-git-push-unknown-"+theme+".png")
 		a.closePush(ps)
 		openFetchConsole(t, a, v, tt)
-		savePNG(t, newPreviewTester(a, dark), "target-git-push-console-"+name+".png")
-	}
+		savePNG(t, newPreviewTester(a, dark), "target-git-push-console-"+theme+".png")
+	})
 }
+
 func TestTargetGitPushWriteDisconnectAndCancel(t *testing.T) {
-	for _, cancelState := range []string{"running", "unknown", "done"} {
-		t.Run(cancelState, func(t *testing.T) {
-			entered, finish := make(chan struct{}), make(chan struct{})
-			defer close(finish)
-			var calls, cancels atomic.Int32
-			a, f, v, ps, tt := pushWriteFixture(t, true, func(_ rpc.DesktopCall, q rpc.GitPushParams) (any, error) {
-				calls.Add(1)
-				close(entered)
-				<-finish
-				return pushResultFixture(q, rpc.GitFetchSucceeded), nil
-			})
-			a.doPush(appL(), v, ps, false)
-			waitConnectionEvent(t, entered)
-			s := a.targetPushes[0]
-			oldClient := a.request().client
-			a.host.detach()
-			a.runPending()
-			if calls.Load() != 1 || cancels.Load() != 0 || !s.pending() {
-				t.Fatal("disconnect changed operation")
-			}
-			if err := a.host.connect(context.Background(), oldClient); err != nil {
-				t.Fatal(err)
-			}
-			// 查看身份仍可查询，但不可取消；重新接管才用新的控制身份。
-			f.mu.Lock()
-			f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-				return rpc.DesktopOperation{DesktopOperationRef: ref, Method: "git.push", State: "running", StartedAt: 1}, nil
-			}
-			f.mu.Unlock()
-			a.cancelPush(appL(), s)
-			if cancels.Load() != 0 {
-				t.Fatal("viewer canceled")
-			}
-			a.queryPush(appL(), s)
-			until(t, tt, "running queried", func() bool { return !s.checking })
-			takeRequestTestControl(t, a)
-			a.markDirty()
-			tt.Frame()
-			current := *a.request().client.Desktop
-			if current == s.ref.Desktop {
-				t.Fatal("control identity not replaced")
-			}
-			f.mu.Lock()
-			f.cancelOperation = func(p rpc.DesktopOperationCancel) (any, error) {
-				cancels.Add(1)
-				if p.Desktop != current || p.Operation != s.ref {
-					t.Error("cancel borrowed old control or changed ref")
-				}
-				if cancelState == "unknown" {
-					return rpc.DesktopOperation{DesktopOperationRef: s.ref, State: "unknown"}, nil
-				}
-				if cancelState == "done" {
-					return pushDoneFixture(s.ref, pushResultFixture(s.params, rpc.GitFetchCanceled)), nil
-				}
-				return rpc.DesktopOperation{DesktopOperationRef: s.ref, Method: "git.push", State: "running", StartedAt: 1}, nil
-			}
-			if cancelState == "done" {
-				f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-					return pushDoneFixture(ref, pushResultFixture(s.params, rpc.GitFetchCanceled)), nil
-				}
-			}
-			f.mu.Unlock()
-			until(t, tt, "reconnected fetch button", func() bool { return a.targetGitReady() })
-			a.doPush(appL(), v, ps, false)
-			if calls.Load() != 1 || a.confirmDo != nil {
-				t.Fatal("running operation allowed another fetch")
-			}
+	var psRef *pushState
+	runTargetDisconnectCancelContract(t, pushWriteContract,
+		func(t *testing.T, h func(rpc.DesktopCall, rpc.GitPushParams) (any, error)) (*app, *hostControlFixture, *filesView, *ui.Tester) {
+			a, f, v, ps, tt := pushWriteFixture(t, true, h)
+			psRef = ps
+			return a, f, v, tt
+		},
+		func(a *app, v *filesView, _ *ui.Tester) { a.doPush(appL(), v, psRef, false) },
+		func(a *app, v *filesView) { a.doPush(appL(), v, psRef, false) },
+		func(_ *app, _ *filesView, tt *ui.Tester, _ *targetPushOperation) {
 			if err := tt.Click(locales.In("zh-Hans").PushCancel()); err != nil {
 				t.Fatal(err)
 			}
-			until(t, tt, "cancel reply", func() bool { return cancels.Load() == 1 && !s.canceling && !s.checking })
-			if cancelState == "done" {
-				if !s.done || s.result == nil || s.result.Status != rpc.GitFetchCanceled {
-					t.Fatalf("cancel result: %+v", s)
-				}
-			} else if s.done || !s.pending() || s.unknown != (cancelState == "unknown") {
-				t.Fatal("cancel acknowledgement treated as completed")
-			}
-			// 迟到执行响应不能把已核对的取消改成成功，也不能通知新控制代次。
-			a.toasts = nil
-			finish <- struct{}{}
-			until(t, tt, "original response", func() bool { return s.done })
-			if len(a.toasts) != 0 || calls.Load() != 1 {
-				t.Fatal("late response notified or resent")
-			}
-		})
-	}
+		},
+		nil,
+		func(a *app, _ *filesView) bool { return a.targetGitReady() },
+		nil,
+	)
 }
 
 func localPushWriteFixture(t *testing.T, handler func(rpc.GitPushParams) (any, error)) (*app, *hostControlFixture, *filesView, *pushState, *atomic.Int32) {
@@ -411,9 +303,7 @@ func localPushWriteFixture(t *testing.T, handler func(rpc.GitPushParams) (any, e
 	v, discovery, _ := localDesktopRepo(t, a, f)
 	id := discovery.Repos[0].Identity
 	previews := &atomic.Int32{}
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 		switch p.Method {
 		case "git.status":
 			return rpc.GitStatusResult{Identity: id, Status: &gitx.Status{Head: "target-main", Commit: strings.Repeat("a", 40), Entries: []gitx.Entry{}}}, nil
@@ -437,9 +327,8 @@ func localPushWriteFixture(t *testing.T, handler func(rpc.GitPushParams) (any, e
 			}
 			return handler(q)
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		return next(ctx, p)
+	})
 	targetGitLogHandler(t, f, id, 3)
 	targetGitContentHandler(t, f, id, []byte("target revision\n"), []byte("target worktree\n"))
 	a.openPush(appL(), &a.workspaces[0])
@@ -516,32 +405,29 @@ func TestLocalDesktopPushWriteQueuesCommit(t *testing.T) {
 				if len(g.queue) != 1 || g.busyPush != s || committed.Load() != 0 {
 					t.Fatal("unknown Push released local queue")
 				}
-				f.mu.Lock()
-				f.cancelOperation = func(p rpc.DesktopOperationCancel) (any, error) {
-					return rpc.DesktopOperation{DesktopOperationRef: p.Operation, Method: "git.push", State: "running", StartedAt: 1}, nil
-				}
-				f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-					if ref != s.ref {
-						t.Error("queue resolution queried a different Push")
-					}
-					if result == "unknown-error" {
-						return rpc.DesktopOperation{DesktopOperationRef: ref, Method: "git.push", State: "done", StartedAt: 1, FinishedAt: 2, Error: rpc.Errorf(rpc.CodeConflict, "repository changed")}, nil
-					}
-					return pushDoneFixture(ref, pushResultFixture(s.params, rpc.GitFetchCanceled)), nil
-				}
-				f.mu.Unlock()
+				setOperationHandlers(f,
+					func(ref rpc.DesktopOperationRef) (any, error) {
+						if ref != s.ref {
+							t.Error("queue resolution queried a different Push")
+						}
+						if result == "unknown-error" {
+							return rpc.DesktopOperation{DesktopOperationRef: ref, Method: "git.push", State: "done", StartedAt: 1, FinishedAt: 2, Error: rpc.Errorf(rpc.CodeConflict, "repository changed")}, nil
+						}
+						return gitOpDoneFixture(ref, "git.push", pushResultFixture(s.params, rpc.GitFetchCanceled)), nil
+					},
+					func(p rpc.DesktopOperationCancel) (any, error) {
+						return rpc.DesktopOperation{DesktopOperationRef: p.Operation, Method: "git.push", State: "running", StartedAt: 1}, nil
+					},
+				)
 				a.cancelPush(appL(), s)
 				pumpSaves(t, []*app{a}, func() bool { return !s.canceling })
 				if len(g.queue) != 1 || g.busyPush != s || committed.Load() != 0 || s.done {
 					t.Fatal("cancel acknowledgement released local queue")
 				}
 				if result == "unknown-new" {
-					// 再次查询仍未知，只有用户确认另开才解除旧操作的占用。
-					f.mu.Lock()
-					f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
+					setOperationHandlers(f, func(ref rpc.DesktopOperationRef) (any, error) {
 						return rpc.DesktopOperation{DesktopOperationRef: ref, State: "unknown"}, nil
-					}
-					f.mu.Unlock()
+					}, nil)
 					a.queryPush(appL(), s)
 					pumpSaves(t, []*app{a}, func() bool { return !s.checking })
 					a.doPush(appL(), v, ps, false)
@@ -622,16 +508,14 @@ func TestTargetGitPushWriteConsole(t *testing.T) {
 	if !tt.HasText(m.PushUnknown()) || !tt.HasText(m.PushCancel()) {
 		t.Fatal("closed push not manageable from Console")
 	}
-	f.mu.Lock()
-	f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
+	setOperationHandlers(f, func(ref rpc.DesktopOperationRef) (any, error) {
 		if ref != s.ref {
 			t.Error("Console queried different operation")
 		}
 		out := pushResultFixture(s.params, rpc.GitFetchFailed)
 		out.Logs[0].Out = "target push output"
-		return pushDoneFixture(ref, out), nil
-	}
-	f.mu.Unlock()
+		return gitOpDoneFixture(ref, "git.push", out), nil
+	}, nil)
 	if err := tt.Click(m.FetchQuery()); err != nil {
 		t.Fatal(err)
 	}

@@ -47,6 +47,22 @@ func (s *gitRead) start(r appRequest) (context.Context, uint64) {
 	return ctx, s.seq
 }
 
+func (v *filesView) cancelRepoReads(g *gitState) {
+	if v.push != nil && v.push.repository == g {
+		v.push.invalidateTargetPush()
+	}
+	v.cancelTargetLogs()
+	if v.ch.stash != nil && v.ch.stash.repo == g.repo {
+		v.ch.clearStash()
+	}
+	for _, d := range v.docs {
+		d.cancelGitContent()
+	}
+	g.statusRead.stop()
+	g.branchRead.stop()
+	g.cancelTargetBase()
+}
+
 func (v *filesView) cancelGitReads() {
 	if !v.remote {
 		return
@@ -98,19 +114,14 @@ func (a *app) scanTargetRepos(v *filesView) {
 	if !a.targetGitSession(v) || v.repos.scanning {
 		return
 	}
-	rs := &v.repos
-	r := a.request()
-	ctx, seq := rs.read.start(r)
-	cancel := rs.read.cancel
+	rs, r := &v.repos, a.request()
 	rs.scanning = true
 	path, single := v.root, a.projectSingleRepo(v)
-	go func() {
-		defer cancel()
-		out, err := r.client.GitDiscover(ctx, rpc.GitDiscoverParams{Path: path, SingleRepo: single})
-		a.update(func() {
-			if rs.read.seq != seq {
-				return
-			}
+	runGitRead(a, &rs.read, r,
+		func(ctx context.Context) (rpc.GitDiscoverResult, error) {
+			return r.client.GitDiscover(ctx, rpc.GitDiscoverParams{Path: path, SingleRepo: single})
+		},
+		func(out rpc.GitDiscoverResult, err error) {
 			rs.scanning = false
 			if !a.targetGitCurrent(r, v) || v.root != path {
 				return
@@ -131,34 +142,21 @@ func (a *app) scanTargetRepos(v *filesView) {
 				if g == nil || g.identity != repo.Identity {
 					g = &gitState{v: v, repo: repo.Root, identity: repo.Identity}
 				}
-				if operation := a.workspaceMergeFor(g); operation != nil && operation.pending() {
-					a.holdWorkspaceMerge(operation, g)
+				if op := a.workspaceMergeFor(g); op != nil && op.pending() {
+					a.holdWorkspaceMerge(op, g)
 				}
-				if operation := a.historyFor(g); operation != nil && operation.pending() {
-					a.holdHistory(operation, g)
+				if op := a.historyFor(g); op != nil && op.pending() {
+					a.holdHistory(op, g)
 				}
-				if operation := a.integrateFor(g); operation != nil && operation.pending() {
-					a.holdIntegrate(operation, g)
+				if op := a.integrateFor(g); op != nil && op.pending() {
+					a.holdIntegrate(op, g)
 				}
-				g.real, g.aliases = repo.Real, repo.Aliases
-				g.marksOf = nil
+				g.real, g.aliases, g.marksOf = repo.Real, repo.Aliases, nil
 				list = append(list, g)
 			}
 			for _, g := range old {
 				if !slices.Contains(list, g) {
-					if v.push != nil && v.push.repository == g {
-						v.push.invalidateTargetPush()
-					}
-					v.cancelTargetLogs()
-					if v.ch.stash != nil && v.ch.stash.repo == g.repo {
-						v.ch.clearStash()
-					}
-					for _, d := range v.docs {
-						d.cancelGitContent()
-					}
-					g.statusRead.stop()
-					g.branchRead.stop()
-					g.cancelTargetBase()
+					v.cancelRepoReads(g)
 				}
 			}
 			rs.list, rs.scanned, rs.partial, rs.single = list, true, out.Partial, single
@@ -174,8 +172,8 @@ func (a *app) scanTargetRepos(v *filesView) {
 			for _, fn := range waiting {
 				fn()
 			}
-		})
-	}()
+		},
+	)
 }
 
 func (a *app) targetGitIdentity(g *gitState, identity gitx.RepositoryIdentity) bool {
@@ -183,19 +181,7 @@ func (a *app) targetGitIdentity(g *gitState, identity gitx.RepositoryIdentity) b
 		return true
 	}
 	v := g.v
-	if v.push != nil && v.push.repository == g {
-		v.push.invalidateTargetPush()
-	}
-	v.cancelTargetLogs()
-	if v.ch.stash != nil && v.ch.stash.repo == g.repo {
-		v.ch.clearStash()
-	}
-	for _, d := range v.docs {
-		d.cancelGitContent()
-	}
-	g.statusRead.stop()
-	g.branchRead.stop()
-	g.cancelTargetBase()
+	v.cancelRepoReads(g)
 	next := &gitState{v: v, repo: g.repo, real: g.real, aliases: g.aliases, identity: identity}
 	for i, old := range v.repos.list {
 		if old == g {
@@ -219,50 +205,39 @@ func (a *app) pollTargetRepo(g *gitState, full bool) {
 	if !a.targetGitSession(v) || v.repoAt(g.repo) != g || g.repo == "" {
 		return
 	}
-	r := a.request()
-	ctx, seq := g.statusRead.start(r)
-	cancel := g.statusRead.cancel
+	r, root, identity := a.request(), g.repo, g.identity
 	g.poll.busy = true
-	root, identity := g.repo, g.identity
-	go func() {
-		defer cancel()
-		out, err := r.client.GitStatus(ctx, rpc.GitStatusParams{Path: root, Full: full})
-		a.update(func() {
-			if g.statusRead.seq != seq {
-				return
-			}
+	runRepoRead(a, &g.statusRead, r, g, identity,
+		func(ctx context.Context) (rpc.GitStatusResult, error) {
+			return r.client.GitStatus(ctx, rpc.GitStatusParams{Path: root, Full: full})
+		},
+		func() {
 			g.poll.done()
 			g.pollLight = false
 			if g.pollAgain {
 				g.pollAgain = false
 				g.poll.at = time.Time{}
 			}
-			if !a.targetGitCurrent(r, v) || v.repoAt(root) != g || g.identity != identity {
-				return
-			}
-			if err != nil {
-				g.err = errtext.Text(err)
-				a.showErr(g.err)
-				return
-			}
+		},
+		func() bool { return a.targetGitCurrent(r, v) && v.repoAt(root) == g },
+		func(err error) { g.err = errtext.Text(err); a.showErr(g.err) },
+		func(out rpc.GitStatusResult) gitx.RepositoryIdentity {
 			prev := g.err
 			g.err = ""
 			a.clearErr(prev)
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
+			return out.Identity
+		},
+		func(out rpc.GitStatusResult) {
 			out.Status.Entries = slices.DeleteFunc(out.Status.Entries, func(e gitx.Entry) bool { return v.nestedEntry(g, e) })
 			old := g.status
-			g.status = out.Status
-			g.statusLight = !full
-			g.upgradeDue = !full
+			g.status, g.statusLight, g.upgradeDue = out.Status, !full, !full
 			if full {
 				g.head, g.stashes = out.Head, out.Stashes
 			}
 			g.rows = changeRows(g, g.status, g.stashes)
 			a.targetGitChanged(g, old)
-		})
-	}()
+		},
+	)
 }
 
 func (a *app) loadTargetBranches(g *gitState) {
@@ -270,36 +245,23 @@ func (a *app) loadTargetBranches(g *gitState) {
 	if !a.targetGitSession(v) || v.repoAt(g.repo) != g || g.repo == "" {
 		return
 	}
-	r := a.request()
-	ctx, seq := g.branchRead.start(r)
-	cancel := g.branchRead.cancel
+	r, root, identity := a.request(), g.repo, g.identity
 	g.branches.loading = true
-	root, identity := g.repo, g.identity
-	go func() {
-		defer cancel()
-		out, err := r.client.GitBranches(ctx, rpc.GitBranchesParams{Path: root})
-		a.update(func() {
-			if g.branchRead.seq != seq {
-				return
-			}
-			g.branches.loading = false
-			g.branches.at = time.Now()
-			if !a.targetGitCurrent(r, v) || v.repoAt(root) != g || g.identity != identity {
-				return
-			}
-			if err != nil {
-				a.err = errtext.Text(err)
-				return
-			}
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
+	runRepoRead(a, &g.branchRead, r, g, identity,
+		func(ctx context.Context) (rpc.GitBranchesResult, error) {
+			return r.client.GitBranches(ctx, rpc.GitBranchesParams{Path: root})
+		},
+		func() { g.branches.loading = false; g.branches.at = time.Now() },
+		func() bool { return a.targetGitCurrent(r, v) && v.repoAt(root) == g },
+		func(err error) { a.err = errtext.Text(err) },
+		func(out rpc.GitBranchesResult) gitx.RepositoryIdentity { return out.Identity },
+		func(out rpc.GitBranchesResult) {
 			if out.Branches == nil {
 				out.Branches = []gitx.Branch{}
 			}
 			g.branches.list, g.branches.recent, g.branches.tags = out.Branches, out.Recent, out.Tags
-		})
-	}()
+		},
+	)
 }
 
 func statusBranch(g *gitState) string {

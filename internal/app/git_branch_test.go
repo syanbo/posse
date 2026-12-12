@@ -1,9 +1,6 @@
 package app
 
 import (
-	"context"
-	"encoding/json"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,7 +8,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"posse/internal/agent"
-	"posse/internal/gitx"
 	"posse/internal/rpc"
 	"posse/locales"
 )
@@ -20,13 +16,12 @@ func branchResultFixture(p rpc.GitBranchParams, status string) rpc.GitBranchResu
 	common := fetchResultFixture(p.GitFetchParams, status)
 	out := rpc.GitBranchResult{Target: p, Status: common.Status, Started: common.Started, Error: common.Error, Logs: common.Logs}
 	oid := p.BranchOID
-	if p.Action == rpc.GitBranchCreate {
+	switch {
+	case p.Action == rpc.GitBranchCreate:
 		oid = p.FromOID
-	}
-	if p.Action == rpc.GitBranchRevision {
+	case p.Action == rpc.GitBranchRevision:
 		oid = p.RevisionOID
-	}
-	if p.Action == rpc.GitBranchCheckout && p.LocalOID != "" {
+	case p.Action == rpc.GitBranchCheckout && p.LocalOID != "":
 		oid = p.LocalOID
 	}
 	if status == rpc.GitFetchSucceeded {
@@ -37,31 +32,23 @@ func branchResultFixture(p rpc.GitBranchParams, status string) rpc.GitBranchResu
 	}
 	return out
 }
-func branchDoneFixture(ref rpc.DesktopOperationRef, out rpc.GitBranchResult) rpc.DesktopOperation {
-	raw, _ := json.Marshal(out)
-	return rpc.DesktopOperation{DesktopOperationRef: ref, Method: "git.branch", State: "done", StartedAt: 1, FinishedAt: 2, Result: raw}
-}
+
 func branchFixture(t *testing.T, controlled bool, handler func(rpc.GitBranchParams) (any, error)) (*app, *hostControlFixture, *filesView, *ui.Tester) {
 	t.Helper()
 	a, f, v, tt := updateFixture(t, controlled, func(rpc.GitUpdateParams) (any, error) { t.Error("branch invoked update"); return nil, nil })
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.branch" {
-			var q rpc.GitBranchParams
-			if err := json.Unmarshal(p.Params, &q); err != nil {
-				return nil, err
-			}
-			if p.Sequence == 0 {
-				t.Error("missing sequence")
-			}
-			return handler(q)
-		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+	wrapDesktopMethod(t, f, "git.branch", true, func(_ rpc.DesktopCall, q rpc.GitBranchParams) (any, error) { return handler(q) })
 	return a, f, v, tt
 }
+
+var branchWriteContract = targetWriteContract[rpc.GitBranchParams, rpc.GitBranchResult]{
+	method:      "git.branch",
+	spec:        &branchWriteSpec,
+	resultFor:   branchResultFixture,
+	busySlot:    func(g *gitState) *targetBranchOperation { return g.busyBranch },
+	afterCancel: true,
+	commitMsg:   "after branch",
+}
+
 func TestTargetGitBranchProduction(t *testing.T) {
 	for _, mode := range []string{"viewer", "checkout", "new", "new-switch", "rename", "revision", "head-revision", "current", "worktree"} {
 		t.Run(mode, func(t *testing.T) {
@@ -143,6 +130,7 @@ func TestTargetGitBranchProduction(t *testing.T) {
 		})
 	}
 }
+
 func TestTargetGitBranchExpiredConfirmation(t *testing.T) {
 	for _, action := range []string{"checkout", "new", "revision", "delete-remote"} {
 		for _, change := range []string{"oid", "control", "repository", "workspace"} {
@@ -154,8 +142,7 @@ func TestTargetGitBranchExpiredConfirmation(t *testing.T) {
 				})
 				a.workspaces[0].Terminals = []terminalInfo{{Agent: "codex", Running: true, AgentState: &agentState{Status: agent.StatusWorking}}}
 				a.indexWorkspaces()
-				w := &a.workspaces[0]
-				b := v.git.branches.list[1]
+				w, b := &a.workspaces[0], v.git.branches.list[1]
 				switch action {
 				case "checkout":
 					a.checkoutBranch(appL(), w, v, b)
@@ -203,6 +190,7 @@ func TestTargetGitBranchExpiredConfirmation(t *testing.T) {
 		}
 	}
 }
+
 func TestTargetGitBranchDeleteConfirmationRestore(t *testing.T) {
 	var calls atomic.Int32
 	a, _, v, tt := branchFixture(t, true, func(p rpc.GitBranchParams) (any, error) {
@@ -248,294 +236,104 @@ func TestTargetGitBranchDeleteConfirmationRestore(t *testing.T) {
 }
 
 func TestTargetGitBranchUnknown(t *testing.T) {
-	var calls, queries atomic.Int32
-	a, f, v, tt := branchFixture(t, true, func(p rpc.GitBranchParams) (any, error) {
-		calls.Add(1)
-		return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "response lost")
-	})
-	b := v.git.branches.list[1]
-	a.checkoutBranch(appL(), &a.workspaces[0], v, b)
-	until(t, tt, "unknown branch", func() bool { return len(a.targetBranches) == 1 && a.targetBranches[0].unknown })
-	old := a.targetBranches[0]
-	f.mu.Lock()
-	f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-		queries.Add(1)
-		if ref != old.ref {
-			t.Error("query changed ref")
-		}
-		return rpc.DesktopOperation{DesktopOperationRef: ref, State: "unknown"}, nil
-	}
-	f.mu.Unlock()
-	a.queryBranch(appL(), old)
-	until(t, tt, "query original", func() bool { return !old.checking })
-	if queries.Load() != 1 || calls.Load() != 1 || v.git.busyBranch != old {
-		t.Fatal("unknown resent or released")
-	}
-	a.checkoutBranch(appL(), &a.workspaces[0], v, b)
-	if a.confirmDo == nil || calls.Load() != 1 {
-		t.Fatal("new branch did not require confirmation")
-	}
-	tt.Frame()
-	if err := tt.Click(a.confirmVerb); err != nil {
-		t.Fatal(err)
-	}
-	until(t, tt, "new branch", func() bool { return len(a.targetBranches) == 2 && a.targetBranches[1].unknown })
-	next := a.targetBranches[1]
-	if next.ref == old.ref || !old.acknowledged || calls.Load() != 2 {
-		t.Fatal("new reference missing")
-	}
-	f.mu.Lock()
-	f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-		return branchDoneFixture(ref, branchResultFixture(old.params, rpc.GitFetchSucceeded)), nil
-	}
-	f.mu.Unlock()
-	a.queryBranch(appL(), old)
-	until(t, tt, "old result", func() bool { return old.done })
-	if !next.pending() || next.result != nil || v.git.busyBranch != next || len(a.toasts) != 0 {
-		t.Fatal("old result resolved new branch")
-	}
-	openFetchConsole(t, a, v, tt)
-	if !tt.HasText(locales.In("zh-Hans").FetchQuery()) {
-		t.Fatal("closed popup cannot query branch")
-	}
-}
-func TestTargetGitBranchDisconnectAndCancel(t *testing.T) {
-	for _, cancelState := range []string{"running", "unknown", "done"} {
-		t.Run(cancelState, func(t *testing.T) {
-			entered, finish := make(chan struct{}), make(chan struct{})
-			defer close(finish)
-			var calls, cancels atomic.Int32
-			a, f, v, tt := branchFixture(t, true, func(q rpc.GitBranchParams) (any, error) {
-				calls.Add(1)
-				close(entered)
-				<-finish
-				return branchResultFixture(q, rpc.GitFetchSucceeded), nil
-			})
+	runTargetUnknownNewOpContract(t, branchWriteContract,
+		func(t *testing.T, h func(rpc.DesktopCall, rpc.GitBranchParams) (any, error)) (*app, *hostControlFixture, *filesView, *ui.Tester) {
+			return branchFixture(t, true, func(p rpc.GitBranchParams) (any, error) { return h(rpc.DesktopCall{}, p) })
+		},
+		func(a *app, v *filesView, _ *ui.Tester) {
 			a.checkoutBranch(appL(), &a.workspaces[0], v, v.git.branches.list[1])
-			waitConnectionEvent(t, entered)
-			a.branchPop = nil
-			s := a.targetBranches[0]
-			oldClient := a.request().client
-			a.host.detach()
-			a.runPending()
-			if calls.Load() != 1 || cancels.Load() != 0 || !s.pending() {
-				t.Fatal("disconnect changed operation")
-			}
-			if err := a.host.connect(context.Background(), oldClient); err != nil {
+		},
+		func(t *testing.T, a *app, tt *ui.Tester) {
+			if err := tt.Click(a.confirmVerb); err != nil {
 				t.Fatal(err)
 			}
-			// 查看身份仍可查询，但不可取消；重新接管才用新的控制身份。
-			f.mu.Lock()
-			f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-				return rpc.DesktopOperation{DesktopOperationRef: ref, Method: "git.branch", State: "running", StartedAt: 1}, nil
+		},
+		func(t *testing.T, a *app, v *filesView, tt *ui.Tester, _, _ *targetBranchOperation) {
+			openFetchConsole(t, a, v, tt)
+			if !tt.HasText(locales.In("zh-Hans").FetchQuery()) {
+				t.Fatal("closed popup cannot query branch")
 			}
-			f.mu.Unlock()
-			a.cancelBranch(appL(), s)
-			if cancels.Load() != 0 {
-				t.Fatal("viewer canceled")
-			}
-			a.queryBranch(appL(), s)
-			until(t, tt, "running queried", func() bool { return !s.checking })
-			takeRequestTestControl(t, a)
-			current := *a.request().client.Desktop
-			if current == s.ref.Desktop {
-				t.Fatal("control identity not replaced")
-			}
-			f.mu.Lock()
-			f.cancelOperation = func(p rpc.DesktopOperationCancel) (any, error) {
-				cancels.Add(1)
-				if p.Desktop != current || p.Operation != s.ref {
-					t.Error("cancel borrowed old control or changed ref")
-				}
-				if cancelState == "unknown" {
-					return rpc.DesktopOperation{DesktopOperationRef: s.ref, State: "unknown"}, nil
-				}
-				if cancelState == "done" {
-					return branchDoneFixture(s.ref, branchResultFixture(s.params, rpc.GitFetchCanceled)), nil
-				}
-				return rpc.DesktopOperation{DesktopOperationRef: s.ref, Method: "git.branch", State: "running", StartedAt: 1}, nil
-			}
-			if cancelState == "done" {
-				f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-					return branchDoneFixture(ref, branchResultFixture(s.params, rpc.GitFetchCanceled)), nil
-				}
-			}
-			f.mu.Unlock()
-			until(t, tt, "reconnected branch button", func() bool { return a.targetGitReady() })
+		},
+	)
+}
+
+func TestTargetGitBranchDisconnectAndCancel(t *testing.T) {
+	runTargetDisconnectCancelContract(t, branchWriteContract,
+		func(t *testing.T, h func(rpc.DesktopCall, rpc.GitBranchParams) (any, error)) (*app, *hostControlFixture, *filesView, *ui.Tester) {
+			return branchFixture(t, true, func(p rpc.GitBranchParams) (any, error) { return h(rpc.DesktopCall{}, p) })
+		},
+		func(a *app, v *filesView, _ *ui.Tester) {
 			a.checkoutBranch(appL(), &a.workspaces[0], v, v.git.branches.list[1])
-			if calls.Load() != 1 || a.confirmDo != nil {
-				t.Fatal("running operation allowed another fetch")
-			}
-			a.cancelBranch(appL(), s)
-			until(t, tt, "cancel reply", func() bool { return cancels.Load() == 1 && !s.canceling && !s.checking })
-			if cancelState == "done" {
-				if !s.done || s.result == nil || s.result.Status != rpc.GitFetchCanceled {
-					t.Fatalf("cancel result: %+v", s)
-				}
-			} else if s.done || !s.pending() || s.unknown != (cancelState == "unknown") {
-				t.Fatal("cancel acknowledgement treated as completed")
-			}
-			// 迟到执行响应不能把已核对的取消改成成功，也不能通知新控制代次。
-			a.toasts = nil
-			finish <- struct{}{}
-			until(t, tt, "original response", func() bool { return s.done })
-			if len(a.toasts) != 0 || calls.Load() != 1 {
-				t.Fatal("late response notified or resent")
-			}
-		})
-	}
+		},
+		func(a *app, v *filesView) { a.checkoutBranch(appL(), &a.workspaces[0], v, v.git.branches.list[1]) },
+		func(a *app, _ *filesView, _ *ui.Tester, s *targetBranchOperation) { a.cancelBranch(appL(), s) },
+		func(a *app) { a.branchPop = nil },
+		func(a *app, _ *filesView) bool { return a.targetGitReady() },
+		nil,
+	)
 }
 
 func TestLocalDesktopBranchQueuesGit(t *testing.T) {
-	for _, state := range []string{rpc.GitFetchSucceeded, rpc.GitFetchFailed, rpc.GitFetchCanceled, rpc.GitFetchTimedOut, rpc.GitFetchConflict, "unknown"} {
-		t.Run(state, func(t *testing.T) {
-			a, f := localDesktopFixture(t)
-			connectLocalDesktop(t, a)
-			v, _, _ := localDesktopRepo(t, a, f)
-			gitRun(t, v.root, "config", "user.name", "Branch test")
-			gitRun(t, v.root, "config", "user.email", "update@example.invalid")
-			gitRun(t, v.root, "add", ".")
-			gitRun(t, v.root, "commit", "-qm", "before branch")
-			gitRun(t, v.root, "remote", "add", "origin", v.root)
-			gitRun(t, v.root, "config", "branch.main.remote", "origin")
-			gitRun(t, v.root, "config", "branch.main.merge", "refs/heads/main")
-			gitRun(t, v.root, "update-ref", "refs/remotes/origin/main", "HEAD")
-			a.scanRepos(v)
-			pumpSaves(t, []*app{a}, func() bool { return v.repos.scanned && !v.repos.scanning })
+	runLocalDesktopQueueContract(t, branchWriteContract, true,
+		func(t *testing.T, a *app, v *filesView) {
 			gitRun(t, v.root, "branch", "other")
 			a.loadBranches(v.git)
 			pumpSaves(t, []*app{a}, func() bool { return !v.git.branches.loading })
-			var err error
-			v.git.status, err = gitx.ReadStatus(t.Context(), v.root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			entered, finish := make(chan struct{}), make(chan struct{})
-			defer close(finish)
-			var calls, commits atomic.Int32
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				if p.Method != "git.branch" {
-					return normal(ctx, p)
-				}
-				var q rpc.GitBranchParams
-				json.Unmarshal(p.Params, &q)
-				calls.Add(1)
-				close(entered)
-				<-finish
-				if state == "unknown" {
-					return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "response lost")
-				}
-				return branchResultFixture(q, state), nil
-			}
-			f.mu.Unlock()
-			b := v.git.branches.list[1]
-			a.checkoutBranch(appL(), &a.workspaces[0], v, b)
-			waitConnectionEvent(t, entered)
-			s := a.targetBranches[0]
-			g := v.git
-			a.gitDo(appL(), g, "Commit", func(ctx context.Context, root string) error {
-				commits.Add(1)
-				return gitx.Commit(ctx, root, "after branch", false, true)
-			})
-			if g.busyBranch != s || len(g.queue) != 1 || commits.Load() != 0 {
-				t.Fatal("running branch did not hold queue")
-			}
-			finish <- struct{}{}
-			pumpSaves(t, []*app{a}, func() bool { return s.done || s.unknown })
-			if state == "unknown" {
-				if commits.Load() != 0 || g.busyBranch != s || len(g.queue) != 1 {
-					t.Fatal("unknown branch released queue")
-				}
-				f.mu.Lock()
-				f.cancelOperation = func(p rpc.DesktopOperationCancel) (any, error) {
-					return rpc.DesktopOperation{DesktopOperationRef: p.Operation, Method: "git.branch", State: "running", StartedAt: 1}, nil
-				}
-				f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-					if ref != s.ref {
-						t.Error("changed original ref")
-					}
-					return branchDoneFixture(ref, branchResultFixture(s.params, rpc.GitFetchSucceeded)), nil
-				}
-				f.mu.Unlock()
-				a.cancelBranch(appL(), s)
-				pumpSaves(t, []*app{a}, func() bool { return !s.canceling })
-				if s.done || commits.Load() != 0 || g.busyBranch != s {
-					t.Fatal("cancel acknowledgement released queue")
-				}
-				a.queryBranch(appL(), s)
-			}
-			pumpSaves(t, []*app{a}, func() bool { return g.busy == "" && commits.Load() == 1 })
-			if calls.Load() != 1 || len(g.queue) != 0 || g.busyBranch != nil || gitRun(t, v.root, "log", "-1", "--format=%s") != "after branch" {
-				t.Fatalf("queue did not resume once: %s", a.err)
-			}
-		})
-	}
+		},
+		func(a *app, v *filesView) { a.checkoutBranch(appL(), &a.workspaces[0], v, v.git.branches.list[1]) },
+	)
 }
 
 func TestPreviewTargetGitBranch(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("set POSSE_PREVIEW_DIR to render previews")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		for _, mode := range []string{"viewer", "controlled", "unknown"} {
-			t.Run(mode+map[bool]string{false: "-light", true: "-dark"}[dark], func(t *testing.T) {
+			t.Run(mode+"-"+theme, func(t *testing.T) {
 				a, _, v, tt := branchFixture(t, mode != "viewer", func(p rpc.GitBranchParams) (any, error) {
 					return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "response lost")
 				})
 				if mode == "unknown" {
 					target := a.gitTarget(&a.workspaces[0], v, v.git)
-					s := &targetBranchOperation{target: target, params: branchParams(target, v.git.branches.list[1], rpc.GitBranchCheckout), project: target.project, workspace: target.workspace, request: target.request, unknown: true, what: appL().BranchCheckout()}
-					s.at = time.Now()
-					s.ref = rpc.DesktopOperationRef{Desktop: *a.request().client.Desktop, Sequence: 1}
+					s := &targetBranchOperation{target: target, params: branchParams(target, v.git.branches.list[1], rpc.GitBranchCheckout), project: target.project, workspace: target.workspace, request: target.request, unknown: true, what: appL().BranchCheckout(), at: time.Now(), ref: rpc.DesktopOperationRef{Desktop: *a.request().client.Desktop, Sequence: 1}}
 					a.targetBranches = append(a.targetBranches, s)
 					a.holdBranch(s, v.git)
 					openFetchConsole(t, a, v, tt)
 				}
-				savePNG(t, newPreviewTester(a, dark), "git-branch-"+mode+map[bool]string{false: "-light", true: "-dark"}[dark]+".png")
+				savePNG(t, newPreviewTester(a, dark), "git-branch-"+mode+"-"+theme+".png")
 			})
 		}
-	}
+	})
 }
 
 func TestTargetGitBranchKeyboardAndMenus(t *testing.T) {
 	for _, controlled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "viewer", true: "controlled"}[controlled], func(t *testing.T) {
 			var calls atomic.Int32
-			a, _, v, tt := branchFixture(t, controlled, func(p rpc.GitBranchParams) (any, error) {
+			a, _, _, tt := branchFixture(t, controlled, func(p rpc.GitBranchParams) (any, error) {
 				calls.Add(1)
 				return branchResultFixture(p, rpc.GitFetchSucceeded), nil
 			})
 			tt.Frame()
-			if tt.HasText(locales.In("zh-Hans").BranchNewEllipsis()) != controlled || tt.HasText(locales.In("zh-Hans").BranchCheckoutRevisionEllipsis()) != controlled {
+			m := locales.In("zh-Hans")
+			if tt.HasText(m.BranchNewEllipsis()) != controlled || tt.HasText(m.BranchCheckoutRevisionEllipsis()) != controlled {
 				t.Fatalf("wrong action visibility controlled=%v writable=%v texts=%v", controlled, a.branchControls(), tt.Texts())
 			}
 			if err := tt.Click("other"); err != nil {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			if tt.HasText(locales.In("zh-Hans").BranchCheckout()) != controlled || tt.HasText(locales.In("zh-Hans").BranchNewFrom("other")) != controlled || tt.HasText(locales.In("zh-Hans").BranchRenameEllipsis()) != controlled || tt.HasText(locales.In("zh-Hans").BranchNewWorkspaceFrom("other")) != controlled || tt.HasText(locales.In("zh-Hans").CommonDelete()) != controlled {
-				t.Fatal("wrong menu visibility")
-			}
-			if !tt.HasText(locales.In("zh-Hans").BranchShowInLog()) {
-				t.Fatal("missing show in log")
-			}
-			for _, bad := range []string{locales.In("zh-Hans").BranchRevealWorktree(), locales.In("zh-Hans").BranchCopyWorktreePath()} {
-				if tt.HasText(bad) {
-					t.Fatal("unsupported menu", bad)
-				}
-			}
-			for _, label := range []string{locales.In("zh-Hans").BranchCheckoutRebaseOnto("target-main"), locales.In("zh-Hans").BranchMergeInto("other", "target-main"), locales.In("zh-Hans").BranchRebaseOnto("target-main", "other")} {
+			for _, label := range []string{m.BranchCheckout(), m.BranchNewFrom("other"), m.BranchRenameEllipsis(), m.BranchNewWorkspaceFrom("other"), m.CommonDelete(), m.BranchCheckoutRebaseOnto("target-main"), m.BranchMergeInto("other", "target-main"), m.BranchRebaseOnto("target-main", "other")} {
 				if tt.HasText(label) != controlled {
-					t.Fatal("integration visibility does not match control", label)
+					t.Fatal("wrong menu visibility", label)
 				}
+			}
+			if !tt.HasText(m.BranchShowInLog()) || tt.HasText(m.BranchRevealWorktree()) || tt.HasText(m.BranchCopyWorktreePath()) {
+				t.Fatal("wrong static menu visibility")
 			}
 			tt.Key(0, ui.KeyEscape)
 			tt.Frame()
 			a.openBranches(&a.workspaces[0])
 			tt.Frame()
-			if err := tt.Click(locales.In("zh-Hans").BranchSearch()); err != nil {
+			if err := tt.Click(m.BranchSearch()); err != nil {
 				t.Fatal(err)
 			}
 			tt.Type("other")
@@ -548,61 +346,19 @@ func TestTargetGitBranchKeyboardAndMenus(t *testing.T) {
 			if calls.Load() != map[bool]int32{false: 0, true: 1}[controlled] || a.err != "" {
 				t.Fatal("keyboard routing", a.err)
 			}
-			_ = v
 		})
 	}
 }
 
 func TestLocalDesktopBranchNewWaitsForQueue(t *testing.T) {
-	a, f := localDesktopFixture(t)
-	connectLocalDesktop(t, a)
-	v, _, _ := localDesktopRepo(t, a, f)
-	gitRun(t, v.root, "config", "user.name", "Branch test")
-	gitRun(t, v.root, "config", "user.email", "branch@example.invalid")
-	gitRun(t, v.root, "add", ".")
-	gitRun(t, v.root, "commit", "-qm", "before branch")
-	gitRun(t, v.root, "branch", "other")
-	a.scanRepos(v)
-	pumpSaves(t, []*app{a}, func() bool { return v.repos.scanned && !v.repos.scanning })
-	a.loadBranches(v.git)
-	pumpSaves(t, []*app{a}, func() bool { return !v.git.branches.loading })
-	var calls atomic.Int32
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method != "git.branch" {
-			return normal(ctx, p)
-		}
-		calls.Add(1)
-		return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "response lost")
-	}
-	f.mu.Unlock()
-	b := gitxBranch(v, "other")
-	a.checkoutBranch(appL(), &a.workspaces[0], v, b)
-	pumpSaves(t, []*app{a}, func() bool { return len(a.targetBranches) == 1 && a.targetBranches[0].unknown })
-	entered, finish := make(chan struct{}), make(chan struct{})
-	defer close(finish)
-	a.gitDo(appL(), v.git, "Commit", func(ctx context.Context, root string) error {
-		close(entered)
-		<-finish
-		return gitx.Commit(ctx, root, "queued first", false, true)
-	})
-	a.checkoutBranch(appL(), &a.workspaces[0], v, b)
-	if a.confirmDo == nil {
-		t.Fatal("new operation did not ask")
-	}
-	a.confirming = false
-	a.confirmDo()
-	a.runPending()
-	waitConnectionEvent(t, entered)
-	if calls.Load() != 1 || !a.targetBranches[0].acknowledged || len(v.git.queue) != 1 {
-		t.Fatal("new branch jumped local queue")
-	}
-	finish <- struct{}{}
-	pumpSaves(t, []*app{a}, func() bool { return len(a.targetBranches) == 2 && a.targetBranches[1].unknown })
-	if calls.Load() != 2 || gitRun(t, v.root, "log", "-1", "--format=%s") != "queued first" {
-		t.Fatal("queued operation did not finish first")
-	}
+	runLocalDesktopUnknownConfirmQueueContract(t, branchWriteContract,
+		func(t *testing.T, a *app, v *filesView) {
+			gitRun(t, v.root, "branch", "other")
+			a.loadBranches(v.git)
+			pumpSaves(t, []*app{a}, func() bool { return !v.git.branches.loading })
+		},
+		func(a *app, v *filesView) { a.checkoutBranch(appL(), &a.workspaces[0], v, gitxBranch(v, "other")) },
+	)
 }
 
 func TestLegacyBranchActions(t *testing.T) {

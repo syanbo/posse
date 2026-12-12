@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"time"
 
 	"posse/internal/errtext"
 	"posse/internal/gitx"
@@ -14,14 +13,13 @@ func (a *app) historyAction(m locales.Messages, w *workspace, v *filesView, g *g
 	if !a.pathsControls() || w == nil || g == nil {
 		return
 	}
-	what := m.LogReset()
-	switch action {
-	case rpc.GitHistoryReword:
-		what = m.LogReword()
-	case rpc.GitHistorySquash:
-		what = m.LogSquash()
-	case rpc.GitHistoryDrop:
-		what = m.LogDrop()
+	what := map[string]string{
+		rpc.GitHistoryReword: m.LogReword(),
+		rpc.GitHistorySquash: m.LogSquash(),
+		rpc.GitHistoryDrop:   m.LogDrop(),
+	}[action]
+	if what == "" {
+		what = m.LogReset()
 	}
 	typed := a.typedFetch()
 	var target gitOperationTarget
@@ -47,22 +45,22 @@ func (a *app) historyAction(m locales.Messages, w *workspace, v *filesView, g *g
 			}
 			fixed := p
 			a.guardAgent(m, w, what, func() { a.startTargetHistory(m, target, what, fixed, nil, nil) })
-		} else {
-			a.guardAgent(m, w, what, func() {
-				a.gitDo(m, g, what, func(ctx context.Context, root string) error {
-					switch action {
-					case rpc.GitHistoryReset:
-						return gitx.Reset(ctx, root, ci.Hash, mode)
-					case rpc.GitHistoryReword:
-						return gitx.Reword(ctx, root, ci.Hash, message)
-					case rpc.GitHistorySquash:
-						return gitx.SquashIntoParent(ctx, root, ci.Hash, message)
-					default:
-						return gitx.Drop(ctx, root, ci.Hash)
-					}
-				})
-			})
+			return
 		}
+		a.guardAgent(m, w, what, func() {
+			a.gitDo(m, g, what, func(ctx context.Context, root string) error {
+				switch action {
+				case rpc.GitHistoryReset:
+					return gitx.Reset(ctx, root, ci.Hash, mode)
+				case rpc.GitHistoryReword:
+					return gitx.Reword(ctx, root, ci.Hash, message)
+				case rpc.GitHistorySquash:
+					return gitx.SquashIntoParent(ctx, root, ci.Hash, message)
+				default:
+					return gitx.Drop(ctx, root, ci.Hash)
+				}
+			})
+		})
 	}
 	short := ci.Hash[:min(7, len(ci.Hash))]
 	afterPushed := func() {
@@ -90,20 +88,21 @@ func (a *app) historyAction(m locales.Messages, w *workspace, v *filesView, g *g
 				a.askMessage(m, g.repo, title, first, second, send)
 				return
 			}
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				read := func(oid string) (string, error) {
-					out, err := target.request.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: p.Expected, Hash: oid, FullMessage: true})
-					return out.FullMessage, err
-				}
-				msg, err := read(first)
-				if err == nil && second != "" {
-					var other string
-					other, err = read(second)
-					msg += "\n\n" + other
-				}
-				a.update(func() {
+			runTargetCall(a,
+				func(ctx context.Context) (string, error) {
+					read := func(oid string) (string, error) {
+						out, err := target.request.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: p.Expected, Hash: oid, FullMessage: true})
+						return out.FullMessage, err
+					}
+					msg, err := read(first)
+					if err == nil && second != "" {
+						var other string
+						other, err = read(second)
+						msg += "\n\n" + other
+					}
+					return msg, err
+				},
+				func(msg string, err error) {
 					if !current() {
 						return
 					}
@@ -112,8 +111,8 @@ func (a *app) historyAction(m locales.Messages, w *workspace, v *filesView, g *g
 						return
 					}
 					a.prompt(promptReq{title: title, initial: msg, verb: m.LogMessageConfirm(), multiline: true, do: func(s string, _ bool) { send(s) }})
-				})
-			}()
+				},
+			)
 		}
 	}
 	oldest := ci.Hash
@@ -131,11 +130,11 @@ func (a *app) historyAction(m locales.Messages, w *workspace, v *filesView, g *g
 		}
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		out, err := target.request.client.GitRemotesContaining(ctx, rpc.GitRemotesContainingParams{Path: g.repo, Expected: p.Expected, OID: oldest})
-		a.update(func() {
+	runTargetCall(a,
+		func(ctx context.Context) (rpc.GitRemotesContainingResult, error) {
+			return target.request.client.GitRemotesContaining(ctx, rpc.GitRemotesContainingParams{Path: g.repo, Expected: p.Expected, OID: oldest})
+		},
+		func(out rpc.GitRemotesContainingResult, err error) {
 			if !current() {
 				return
 			}
@@ -160,6 +159,6 @@ func (a *app) historyAction(m locales.Messages, w *workspace, v *filesView, g *g
 					}
 				})
 			})
-		})
-	}()
+		},
+	)
 }

@@ -2,10 +2,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
-	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -18,16 +15,7 @@ func targetCompareFixture(t *testing.T, total int) (*app, *hostControlFixture, *
 	t.Helper()
 	a, f, v, draft, tt := targetBlameFixture(t)
 	id := v.git.identity
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method != "git.compare" {
-			return normal(ctx, p)
-		}
-		var q rpc.GitCompareParams
-		if err := json.Unmarshal(p.Params, &q); err != nil {
-			return nil, err
-		}
+	wrapDesktopMethod(t, f, "git.compare", false, func(_ rpc.DesktopCall, q rpc.GitCompareParams) (any, error) {
 		if q.Expected != id || q.Path != id.Root || q.Limit != 1000 {
 			return nil, rpc.Errorf(rpc.CodeConflict, "repository changed")
 		}
@@ -45,8 +33,7 @@ func targetCompareFixture(t *testing.T, total int) (*app, *hostControlFixture, *
 			out.MoreCurrent, out.MoreOther = out.MoreOther, out.MoreCurrent
 		}
 		return out, nil
-	}
-	f.mu.Unlock()
+	})
 	return a, f, v, draft, tt
 }
 
@@ -77,11 +64,8 @@ func TestTargetGitCompareProduction(t *testing.T) {
 			}
 			tt.Frame()
 			m := locales.In("zh-Hans")
-			if tt.HasText(m.BranchCheckout()) != controlled {
-				t.Fatal("checkout visibility does not match control")
-			}
-			if tt.HasText(m.BranchRevealWorktree()) {
-				t.Fatal("remote menu exposes Finder")
+			if tt.HasText(m.BranchCheckout()) != controlled || tt.HasText(m.BranchRevealWorktree()) {
+				t.Fatal("wrong branch menu visibility")
 			}
 			for _, label := range []string{m.BranchMergeInto("feature-target", "target-main"), m.BranchRebaseOnto("target-main", "feature-target")} {
 				if tt.HasText(label) != controlled {
@@ -130,7 +114,7 @@ func TestTargetGitCompareProduction(t *testing.T) {
 			}
 			tt.Frame()
 			if cd.onlyOther[0].Hash != targetLogCommit(2000).Hash || cd.curOID != targetLogCommit(0).Hash {
-				t.Fatalf("swap did not swap fixed comparison: other=%s cur=%s first=%s curOID=%s loading=%v err=%s docs=%d current=%s", cd.other, cd.cur, cd.onlyOther[0].Hash, cd.curOID, cd.loading, cd.err, len(v.docs), v.cur.path)
+				t.Fatalf("swap did not swap fixed comparison")
 			}
 			if err := tt.Click(m.CommonRefresh()); err != nil {
 				t.Fatal(err)
@@ -155,21 +139,7 @@ func TestTargetGitCompareLimitAndRetry(t *testing.T) {
 		t.Fatal("truncated search missing loaded scope", tt.Texts())
 	}
 	cd.queryOther = ""
-	var calls atomic.Int32
-	var fail atomic.Bool
-	fail.Store(true)
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.compare" {
-			calls.Add(1)
-			if fail.Load() {
-				return nil, rpc.Errorf(rpc.CodeConflict, "references changed")
-			}
-		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+	calls, fail := failDesktopMethod(f, "git.compare", rpc.Errorf(rpc.CodeConflict, "references changed"))
 	a.loadCompare(v, d)
 	until(t, tt, "compare refresh failed", func() bool { return !cd.loading && cd.err != "" })
 	for range 5 {
@@ -195,28 +165,14 @@ func TestTargetGitCompareLateAndResume(t *testing.T) {
 			a, f, v, draft, tt := targetCompareFixture(t, 3)
 			d := openTargetCompare(t, a, v, tt)
 			cd := d.comp
-			entered, release := make(chan struct{}), make(chan struct{})
-			defer close(release)
-			var calls atomic.Int32
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				if p.Method == tc.method && calls.Add(1) == 1 {
-					close(entered)
-					<-release
-				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+			gate := blockFirstDesktopCall(t, f, tc.method)
 			if tc.method == "git.compare" {
 				a.loadCompare(v, d)
 			} else {
 				a.selectCommit(cd.root, &cd.commit, targetLogCommit(0))
 			}
-			<-entered
-			seq := cd.read.seq
-			cv := cd.commit
-			old := a.request()
+			gate.waitEntered(t)
+			seq, cv, old := cd.read.seq, cd.commit, a.request()
 			switch tc.action {
 			case "tab":
 				v.cur = draft
@@ -260,7 +216,7 @@ func TestTargetGitCompareLateAndResume(t *testing.T) {
 				return
 			}
 			until(t, tt, "new comparison request completed", func() bool {
-				if calls.Load() < 2 {
+				if gate.calls.Load() < 2 {
 					return false
 				}
 				if tc.method == "git.compare" {
@@ -279,19 +235,12 @@ func TestTargetGitCompareLateAndResume(t *testing.T) {
 }
 
 func TestPreviewTargetGitCompare(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("POSSE_PREVIEW_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		a, _, v, _, tt := targetCompareFixture(t, 1001)
 		d := openTargetCompare(t, a, v, tt)
 		a.selectCommit(d.comp.root, &d.comp.commit, targetLogCommit(0))
 		until(t, tt, "comparison detail", func() bool { return d.comp.commit != nil && !d.comp.commit.loading })
-		name := "light"
-		if dark {
-			name = "dark"
-		}
-		savePNG(t, newPreviewTester(a, dark), "remote-git-compare-"+name+".png")
-		savePNG(t, newPreviewTesterSize(a, dark, 1000, 760), "remote-git-compare-narrow-"+name+".png")
-	}
+		savePNG(t, newPreviewTester(a, dark), "remote-git-compare-"+theme+".png")
+		savePNG(t, newPreviewTesterSize(a, dark, 1000, 760), "remote-git-compare-narrow-"+theme+".png")
+	})
 }

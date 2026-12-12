@@ -2,10 +2,8 @@ package app
 
 import (
 	"context"
-	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"posse/internal/errtext"
 	"posse/internal/rpc"
@@ -100,28 +98,11 @@ func (a *app) prepareCommit(m locales.Messages, target gitOperationTarget, what 
 	if !a.pathsControls() || !target.writable() {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		var err error
-		for i := range p.Paths {
-			item := &p.Paths[i]
-			version, readErr := target.request.saveVersion(ctx, filepath.Join(p.Expected.Root, filepath.FromSlash(item.Entry.Path)))
-			if readErr != nil {
-				err = readErr
-				break
-			}
-			item.Version = &version
-			if item.Entry.Orig != "" {
-				version, readErr := target.request.saveVersion(ctx, filepath.Join(p.Expected.Root, filepath.FromSlash(item.Entry.Orig)))
-				if readErr != nil {
-					err = readErr
-					break
-				}
-				item.OrigVersion = &version
-			}
-		}
-		a.update(func() {
+	runTargetCall(a,
+		func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, readGitPathVersions(ctx, target.request, p.Expected.Root, true, p.Paths)
+		},
+		func(_ struct{}, err error) {
 			if !target.writable() || !a.pathsControls() {
 				return
 			}
@@ -141,8 +122,8 @@ func (a *app) prepareCommit(m locales.Messages, target gitOperationTarget, what 
 			} else {
 				a.commitAfterQueue(m, target, what, p, check, completed)
 			}
-		})
-	}()
+		},
+	)
 }
 
 func (a *app) targetCommitChange(m locales.Messages, v *filesView, d *fileDoc, cp *changePop, rel string, data []byte, message string) {
@@ -175,11 +156,11 @@ func (a *app) targetLastMessage(v *filesView, g *gitState) {
 		return
 	}
 	r, identity, root := a.request(), g.identity, g.repo
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		out, err := r.client.GitStatus(ctx, rpc.GitStatusParams{Path: root, LastMessage: true})
-		a.update(func() {
+	runTargetCall(a,
+		func(ctx context.Context) (rpc.GitStatusResult, error) {
+			return r.client.GitStatus(ctx, rpc.GitStatusParams{Path: root, LastMessage: true})
+		},
+		func(out rpc.GitStatusResult, err error) {
 			if !r.current() || !a.pathsControls() || a.files[v.wsID] != v || v.amendRepo() != g || g.identity != identity || !v.ch.amend || strings.TrimSpace(v.ch.message) != "" {
 				return
 			}
@@ -187,13 +168,10 @@ func (a *app) targetLastMessage(v *filesView, g *gitState) {
 				a.err = errtext.Text(err)
 				return
 			}
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
-			if g.status != nil && out.Status.Commit != g.status.Commit {
+			if !a.targetGitIdentity(g, out.Identity) || g.status != nil && out.Status.Commit != g.status.Commit {
 				return
 			}
 			v.ch.message, v.ch.amendMsg = out.LastMessage, out.LastMessage
-		})
-	}()
+		},
+	)
 }

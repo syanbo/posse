@@ -18,11 +18,7 @@ import (
 )
 
 func fetchResultFixture(p rpc.GitFetchParams, status string) rpc.GitFetchResult {
-	out := rpc.GitFetchResult{Target: p, Status: status, Started: status != rpc.GitFetchConflict, Logs: []gitx.Run{}}
-	code := map[string]string{rpc.GitFetchFailed: rpc.CodeInternal, rpc.GitFetchCanceled: "canceled", rpc.GitFetchTimedOut: rpc.CodeTimeout, rpc.GitFetchConflict: rpc.CodeConflict}[status]
-	if code != "" {
-		out.Error = rpc.Errorf(code, "target fetch failed")
-	}
+	out := rpc.GitFetchResult{Target: p, Status: status, Started: status != rpc.GitFetchConflict, Error: gitOpStatusError(status, "target fetch failed"), Logs: []gitx.Run{}}
 	if out.Started {
 		log := gitx.Run{ID: 1, OpID: 1, Op: "fetch", Dir: p.Expected.Root, Args: []string{"fetch", "--all"}, Start: time.Now(), Took: time.Millisecond, Done: true, Out: "target fetch output"}
 		if out.Error != nil {
@@ -35,8 +31,7 @@ func fetchResultFixture(p rpc.GitFetchParams, status string) rpc.GitFetchResult 
 }
 
 func fetchDoneFixture(ref rpc.DesktopOperationRef, out rpc.GitFetchResult) rpc.DesktopOperation {
-	b, _ := json.Marshal(out)
-	return rpc.DesktopOperation{DesktopOperationRef: ref, Method: "git.fetch", State: "done", StartedAt: 1, FinishedAt: 2, Result: b}
+	return gitOpDoneFixture(ref, "git.fetch", out)
 }
 
 func fetchFixture(t *testing.T, controlled bool, handler func(rpc.DesktopCall, rpc.GitFetchParams) (any, error)) (*app, *hostControlFixture, *filesView, *fileDoc, *ui.Tester) {
@@ -47,19 +42,7 @@ func fetchFixture(t *testing.T, controlled bool, handler func(rpc.DesktopCall, r
 	if controlled {
 		takeRequestTestControl(t, a)
 	}
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method != "git.fetch" {
-			return normal(ctx, p)
-		}
-		var q rpc.GitFetchParams
-		if err := json.Unmarshal(p.Params, &q); err != nil {
-			return nil, err
-		}
-		return handler(p, q)
-	}
-	f.mu.Unlock()
+	wrapDesktopMethod(t, f, "git.fetch", false, handler)
 	a.openBranches(&a.workspaces[0])
 	until(t, tt, "fetch branch button", func() bool { return v.repos.scanned && tt.HasText(locales.In("zh-Hans").FetchManual()) })
 	return a, f, v, d, tt
@@ -89,12 +72,18 @@ func openFetchConsole(t *testing.T, a *app, v *filesView, tt *ui.Tester) {
 	until(t, tt, "console selected", func() bool { return v.console })
 }
 
+var fetchWriteContract = targetWriteContract[rpc.GitFetchParams, rpc.GitFetchResult]{
+	method:    "git.fetch",
+	spec:      &fetchWriteSpec,
+	resultFor: fetchResultFixture,
+}
+
 func TestTargetGitFetchProduction(t *testing.T) {
 	for _, status := range []string{"viewer", rpc.GitFetchSucceeded, rpc.GitFetchFailed, rpc.GitFetchCanceled, rpc.GitFetchTimedOut, rpc.GitFetchConflict} {
 		t.Run(status, func(t *testing.T) {
 			var calls atomic.Int32
 			var target rpc.GitFetchParams
-			a, _, v, d, tt := fetchFixture(t, status != "viewer", func(p rpc.DesktopCall, q rpc.GitFetchParams) (any, error) {
+			a, _, v, d, tt := fetchFixture(t, status != "viewer", func(_ rpc.DesktopCall, q rpc.GitFetchParams) (any, error) {
 				calls.Add(1)
 				target = q
 				return fetchResultFixture(q, status), nil
@@ -115,22 +104,18 @@ func TestTargetGitFetchProduction(t *testing.T) {
 			if s.result == nil || s.result.Status != status || target.Expected != v.git.identity || target.WorkspaceID != "w" || target.WorkspacePath != a.workspaces[0].Path || calls.Load() != 1 {
 				t.Fatalf("wrong target or result: %+v %s", target, s.err)
 			}
-			// 成功不留状态行，其余结果要说明
-			if tt.HasText(locales.In("zh-Hans").FetchResult(status)) != (status != rpc.GitFetchSucceeded) {
+			m := locales.In("zh-Hans")
+			if tt.HasText(m.FetchResult(status)) != (status != rpc.GitFetchSucceeded) {
 				t.Fatal("wrong result line", tt.Texts())
 			}
-			if status != rpc.GitFetchSucceeded && status != rpc.GitFetchConflict && !tt.HasText(locales.In("zh-Hans").FetchPartial()) {
+			if status != rpc.GitFetchSucceeded && status != rpc.GitFetchConflict && !tt.HasText(m.FetchPartial()) {
 				t.Fatal("partial update omitted")
 			}
-			if d.ed.Buffer != buf || buf.String() != "unsaved fetch draft" || v.ch.message != "uncommitted message" {
-				t.Fatal("fetch changed drafts")
-			}
-			if len(a.gitRuns) != 0 || a.consoleLines != 0 {
-				t.Fatal("target logs entered local persistent history")
+			if d.ed.Buffer != buf || buf.String() != "unsaved fetch draft" || v.ch.message != "uncommitted message" || len(a.gitRuns) != 0 || a.consoleLines != 0 {
+				t.Fatal("fetch changed drafts or local history")
 			}
 			a.gitDoKind(appL(), v.git, gitFetch, "Fetch", func(context.Context, string) error { t.Error("remote closure ran"); return nil }, nil)
 			assertRemoteFileUnsupported(t, a.err, "git.write")
-			// TODO(mygo 1.0): autoFetch reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 			a.autoFetch(&a.workspaces[0], v.git.repo, &trackInfo{})
 			if calls.Load() != 1 {
 				t.Fatal("automatic fetch ran")
@@ -156,29 +141,26 @@ func TestHideFetchBusyOnlyWhilePending(t *testing.T) {
 	if a.hideFetchBusy(g) {
 		t.Fatal("completed fetch hid why the button stays disabled")
 	}
-	plain := &app{}
-	if !plain.hideFetchBusy(g) {
+	if !(&app{}).hideFetchBusy(g) {
 		t.Fatal("legacy fetch busy line was not hidden")
 	}
 }
 
 func TestTargetGitFetchUnknownAndNewOperation(t *testing.T) {
 	var calls atomic.Int32
-	a, f, v, _, tt := fetchFixture(t, true, func(_ rpc.DesktopCall, q rpc.GitFetchParams) (any, error) {
+	a, f, v, _, tt := fetchFixture(t, true, func(_ rpc.DesktopCall, _ rpc.GitFetchParams) (any, error) {
 		calls.Add(1)
 		return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "response lost")
 	})
 	clickFetch(t, tt)
 	until(t, tt, "unknown fetch", func() bool { return len(a.targetFetches) == 1 && a.targetFetches[0].unknown })
 	old := a.targetFetches[0]
-	f.mu.Lock()
-	f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
+	setOperationHandlers(f, func(ref rpc.DesktopOperationRef) (any, error) {
 		if ref != old.ref {
 			t.Error("query changed ref")
 		}
 		return rpc.DesktopOperation{DesktopOperationRef: ref, State: "unknown"}, nil
-	}
-	f.mu.Unlock()
+	}, nil)
 	m := locales.In("zh-Hans")
 	if err := tt.Click(m.FetchQuery()); err != nil {
 		t.Fatal(err)
@@ -204,12 +186,9 @@ func TestTargetGitFetchUnknownAndNewOperation(t *testing.T) {
 	if next.ref == old.ref || !old.acknowledged || calls.Load() != 2 {
 		t.Fatal("new operation reused old ref")
 	}
-	// 旧操作后来查到结果，归档仍属于旧 ref，不结束后来那轮。
-	f.mu.Lock()
-	f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
+	setOperationHandlers(f, func(ref rpc.DesktopOperationRef) (any, error) {
 		return fetchDoneFixture(ref, fetchResultFixture(old.params, rpc.GitFetchSucceeded)), nil
-	}
-	f.mu.Unlock()
+	}, nil)
 	a.toasts = nil
 	a.queryFetch(appL(), old)
 	until(t, tt, "old archived", func() bool { return old.done })
@@ -225,7 +204,7 @@ func TestTargetGitFetchExpiredConfirmation(t *testing.T) {
 	for _, change := range []string{"control", "host", "repository", "workspace"} {
 		t.Run(change, func(t *testing.T) {
 			var calls atomic.Int32
-			a, _, v, _, tt := fetchFixture(t, true, func(_ rpc.DesktopCall, q rpc.GitFetchParams) (any, error) {
+			a, _, v, _, tt := fetchFixture(t, true, func(_ rpc.DesktopCall, _ rpc.GitFetchParams) (any, error) {
 				calls.Add(1)
 				return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "response lost")
 			})
@@ -256,96 +235,28 @@ func TestTargetGitFetchExpiredConfirmation(t *testing.T) {
 }
 
 func TestTargetGitFetchDisconnectAndCancel(t *testing.T) {
-	for _, cancelState := range []string{"running", "unknown", "done"} {
-		t.Run(cancelState, func(t *testing.T) {
-			entered, finish := make(chan struct{}), make(chan struct{})
-			defer close(finish)
-			var calls, cancels atomic.Int32
-			a, f, v, _, tt := fetchFixture(t, true, func(_ rpc.DesktopCall, q rpc.GitFetchParams) (any, error) {
-				calls.Add(1)
-				close(entered)
-				<-finish
-				return fetchResultFixture(q, rpc.GitFetchSucceeded), nil
-			})
-			clickFetch(t, tt)
-			waitConnectionEvent(t, entered)
-			s := a.targetFetches[0]
-			oldClient := a.request().client
-			a.host.detach()
-			a.runPending()
-			if calls.Load() != 1 || cancels.Load() != 0 || !s.pending() {
-				t.Fatal("disconnect changed operation")
-			}
-			if err := a.host.connect(context.Background(), oldClient); err != nil {
+	runTargetDisconnectCancelContract(t, fetchWriteContract,
+		func(t *testing.T, h func(rpc.DesktopCall, rpc.GitFetchParams) (any, error)) (*app, *hostControlFixture, *filesView, *ui.Tester) {
+			a, f, v, _, tt := fetchFixture(t, true, h)
+			return a, f, v, tt
+		},
+		func(_ *app, _ *filesView, tt *ui.Tester) { clickFetch(t, tt) },
+		func(a *app, v *filesView) { a.startFetch(appL(), &a.workspaces[0], v) },
+		func(_ *app, _ *filesView, tt *ui.Tester, _ *targetFetch) {
+			if err := tt.Click(locales.In("zh-Hans").BranchCancelFetch()); err != nil {
 				t.Fatal(err)
 			}
-			// 查看身份仍可查询，但不可取消；重新接管才用新的控制身份。
-			f.mu.Lock()
-			f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-				return rpc.DesktopOperation{DesktopOperationRef: ref, Method: "git.fetch", State: "running", StartedAt: 1}, nil
-			}
-			f.mu.Unlock()
-			a.cancelFetch(appL(), s)
-			if cancels.Load() != 0 {
-				t.Fatal("viewer canceled")
-			}
-			a.queryFetch(appL(), s)
-			until(t, tt, "running queried", func() bool { return !s.checking })
-			takeRequestTestControl(t, a)
-			current := *a.request().client.Desktop
-			if current == s.ref.Desktop {
-				t.Fatal("control identity not replaced")
-			}
-			f.mu.Lock()
-			f.cancelOperation = func(p rpc.DesktopOperationCancel) (any, error) {
-				cancels.Add(1)
-				if p.Desktop != current || p.Operation != s.ref {
-					t.Error("cancel borrowed old control or changed ref")
-				}
-				if cancelState == "unknown" {
-					return rpc.DesktopOperation{DesktopOperationRef: s.ref, State: "unknown"}, nil
-				}
-				if cancelState == "done" {
-					return fetchDoneFixture(s.ref, fetchResultFixture(s.params, rpc.GitFetchCanceled)), nil
-				}
-				return rpc.DesktopOperation{DesktopOperationRef: s.ref, Method: "git.fetch", State: "running", StartedAt: 1}, nil
-			}
-			if cancelState == "done" {
-				f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
-					return fetchDoneFixture(ref, fetchResultFixture(s.params, rpc.GitFetchCanceled)), nil
-				}
-			}
-			f.mu.Unlock()
-			until(t, tt, "reconnected fetch button", func() bool { return a.fetchWritable(v) })
-			a.startFetch(appL(), &a.workspaces[0], v)
-			if calls.Load() != 1 || a.confirmDo != nil {
-				t.Fatal("running operation allowed another fetch")
-			}
+		},
+		nil,
+		func(a *app, v *filesView) bool { return a.fetchWritable(v) },
+		func(t *testing.T, tt *ui.Tester) {
 			// 进行中只有按钮转圈，没有状态行和查询按钮
 			tt.Frame()
 			if tt.HasText(locales.In("zh-Hans").FetchQuery()) || tt.HasText(locales.In("zh-Hans").FetchManual()) {
 				t.Fatal("running fetch showed a status row or the fetch button", tt.Texts())
 			}
-			if err := tt.Click(locales.In("zh-Hans").BranchCancelFetch()); err != nil {
-				t.Fatal(err)
-			}
-			until(t, tt, "cancel reply", func() bool { return cancels.Load() == 1 && !s.canceling && !s.checking })
-			if cancelState == "done" {
-				if !s.done || s.result == nil || s.result.Status != rpc.GitFetchCanceled {
-					t.Fatalf("cancel result: %+v", s)
-				}
-			} else if s.done || !s.pending() || s.unknown != (cancelState == "unknown") {
-				t.Fatal("cancel acknowledgement treated as completed")
-			}
-			// 迟到执行响应不能把已核对的取消改成成功，也不能通知新控制代次。
-			a.toasts = nil
-			finish <- struct{}{}
-			until(t, tt, "original response", func() bool { return s.done })
-			if len(a.toasts) != 0 || calls.Load() != 1 {
-				t.Fatal("late response notified or resent")
-			}
-		})
-	}
+		},
+	)
 }
 
 func TestTargetGitFetchConsoleAndCapacity(t *testing.T) {
@@ -357,7 +268,6 @@ func TestTargetGitFetchConsoleAndCapacity(t *testing.T) {
 	clickFetch(t, tt)
 	until(t, tt, "fetch logs", func() bool { return len(a.targetFetches) == 1 && a.targetFetches[0].done })
 	s := a.targetFetches[0]
-	// 目标与本机恰好用了相同 Run.ID/OpID，目标分组仍不并入本机或终端。
 	a.gitRuns = []gitx.Run{{ID: 1, OpID: 1, Dir: v.root, Op: "local", Done: true, Start: time.Now()}, {ID: -1, Dir: v.root, Op: "terminal", Done: true, Start: time.Now()}}
 	if ops := a.fetchConsole("p"); len(ops) != 1 || ops[0].key() == int64(1) || ops[0].key() == int64(-1) {
 		t.Fatal("target IDs collide")
@@ -384,7 +294,6 @@ func TestTargetGitFetchConsoleAndCapacity(t *testing.T) {
 	if len(a.fetchConsole("p")) != 0 {
 		t.Fatalf("clear did not hide target logs: cleared=%v at=%v texts=%v", a.state.GitConsoleClearedAt, s.at, tt.Texts())
 	}
-	// 32 个未决操作就预留满 4MiB，不需要创建 500 次真实请求。
 	a.targetFetches = nil
 	for range targetFetchBytes / rpc.GitFetchResultLimit {
 		a.targetFetches = append(a.targetFetches, &targetFetch{})
@@ -392,8 +301,7 @@ func TestTargetGitFetchConsoleAndCapacity(t *testing.T) {
 	if a.reserveFetch() || len(a.targetFetches) != targetFetchBytes/rpc.GitFetchResultLimit {
 		t.Fatal("capacity discarded unresolved refs")
 	}
-	a.targetFetches[0].done = true
-	a.targetFetches[1].done = true
+	a.targetFetches[0].done, a.targetFetches[1].done = true, true
 	if !a.reserveFetch() {
 		t.Fatal("finished operations still reserve maximum response space")
 	}
@@ -413,18 +321,16 @@ func TestTargetGitFetchLateResultBudget(t *testing.T) {
 			t.Fatal("could not reserve next operation")
 		}
 		s := &targetFetch{
-			ref:     rpc.DesktopOperationRef{Desktop: rpc.DesktopIdentity{ClientID: "window", InstanceID: "daemon", Epoch: 1}, Sequence: uint64(i + 1)},
-			params:  rpc.GitFetchParams{WorkspaceID: "w", WorkspacePath: "/repo", Expected: rpc.GitRepositoryIdentity{Root: "/repo", GitDir: "/repo/.git", CommonDir: "/repo/.git", RootInode: 1, GitInode: 2, CommonInode: 2}},
-			unknown: true, acknowledged: true,
+			ref:          rpc.DesktopOperationRef{Desktop: rpc.DesktopIdentity{ClientID: "window", InstanceID: "daemon", Epoch: 1}, Sequence: uint64(i + 1)},
+			params:       rpc.GitFetchParams{WorkspaceID: "w", WorkspacePath: "/repo", Expected: rpc.GitRepositoryIdentity{Root: "/repo", GitDir: "/repo/.git", CommonDir: "/repo/.git", RootInode: 1, GitInode: 2, CommonInode: 2}},
+			unknown:      true,
+			acknowledged: true,
 		}
 		a.targetFetches = append(a.targetFetches, s)
 		old = append(old, s)
 	}
-	if len(a.targetFetches) >= len(old) {
-		t.Fatal("acknowledgement released the late-result reservation")
-	}
-	if !a.reserveFetchWithin(500, budget) {
-		t.Fatal("could not reserve replacement operation")
+	if len(a.targetFetches) >= len(old) || !a.reserveFetchWithin(500, budget) {
+		t.Fatal("acknowledgement released reservation or blocked replacement")
 	}
 	next := &targetFetch{}
 	a.targetFetches = append(a.targetFetches, next)
@@ -432,13 +338,11 @@ func TestTargetGitFetchLateResultBudget(t *testing.T) {
 		out := fetchResultFixture(s.params, rpc.GitFetchFailed)
 		text := strings.Repeat("\x01", 4<<10)
 		out.Logs[0].Out, out.Logs[0].Err, out.Error.Message = text, text, text
-		raw, _ := json.Marshal(out)
-		if len(raw) > rpc.GitFetchResultLimit {
+		if raw, _ := json.Marshal(out); len(raw) > rpc.GitFetchResultLimit {
 			t.Fatal("fixture exceeds response limit")
 		}
 		a.finishFetch(s, out, a.request(), appL())
-		retained := slices.Contains(a.targetFetches, s)
-		if retained != (s.result != nil) {
+		if slices.Contains(a.targetFetches, s) != (s.result != nil) {
 			t.Fatal("late result restored evicted history or discarded retained history")
 		}
 	}
@@ -469,14 +373,12 @@ func TestTargetGitFetchEvictedQuery(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	defer close(release)
 	var queries atomic.Int32
-	f.mu.Lock()
-	f.operation = func(ref rpc.DesktopOperationRef) (any, error) {
+	setOperationHandlers(f, func(ref rpc.DesktopOperationRef) (any, error) {
 		queries.Add(1)
 		close(entered)
 		<-release
 		return fetchDoneFixture(ref, fetchResultFixture(old.params, rpc.GitFetchSucceeded)), nil
-	}
-	f.mu.Unlock()
+	}, nil)
 	a.queryFetch(appL(), old)
 	waitConnectionEvent(t, entered)
 	if !a.reserveFetchWithin(1, targetFetchBytes) || len(a.targetFetches) != 0 {
@@ -516,15 +418,12 @@ func TestTargetGitFetchSymlinkDiscovery(t *testing.T) {
 			a.workspaces[0].Path, v.root = path, path
 			a.fetchAt[fetchKey(a.workspaces[0].ProjectID, fetchRel(&a.workspaces[0], alias))] = time.Now()
 			a.indexWorkspaces()
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+			interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 				if p.Method == "git.discover" {
 					return rpc.GitDiscoverResult{RealPath: real, Repos: []rpc.GitRepository{{Root: alias, Real: id.Root, Identity: id}}}, nil
 				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+				return next(ctx, p)
+			})
 			v.repos.scanned = false
 			a.scanRepos(v)
 			until(t, tt, "symlink repository discovered", func() bool { return v.repos.scanned && v.git.repo == alias && v.git.real == id.Root })
@@ -564,43 +463,23 @@ func TestManualFetchLocalCompatibility(t *testing.T) {
 }
 
 func TestPreviewTargetGitFetch(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("POSSE_PREVIEW_DIR not set")
-	}
-	a, _, v, _, tt := fetchFixture(t, true, func(_ rpc.DesktopCall, q rpc.GitFetchParams) (any, error) {
-		return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "desktop operation response was lost; inspect its status before trying again")
+	withPreviewThemes(t, func(dark bool, theme string) {
+		a, _, v, _, tt := fetchFixture(t, true, func(_ rpc.DesktopCall, _ rpc.GitFetchParams) (any, error) {
+			return nil, rpc.Errorf(rpc.CodeOutcomeUnknown, "desktop operation response was lost; inspect its status before trying again")
+		})
+		a.workspaces[0].Project = "remote"
+		a.indexWorkspaces()
+		clickFetch(t, tt)
+		until(t, tt, "unknown fetch preview", func() bool { return len(a.targetFetches) == 1 && a.targetFetches[0].unknown })
+		savePNG(t, newPreviewTester(a, dark), "remote-git-fetch-unknown-"+theme+".png")
+		s := a.targetFetches[0]
+		s.unknown, s.err = false, ""
+		savePNG(t, newPreviewTester(a, dark), "remote-git-fetch-running-"+theme+".png")
+		out := fetchResultFixture(s.params, rpc.GitFetchTimedOut)
+		out.Error.Message, out.Logs[0].Err, out.LogsTruncated = "timed out", "timed out", true
+		a.finishFetch(s, out, a.request(), appL())
+		openFetchConsole(t, a, v, tt)
+		until(t, tt, "fetch console preview", func() bool { return tt.HasText("target fetch output") })
+		savePNG(t, newPreviewTester(a, dark), "remote-git-fetch-console-"+theme+".png")
 	})
-	a.workspaces[0].Project = "remote"
-	a.indexWorkspaces()
-	clickFetch(t, tt)
-	until(t, tt, "unknown fetch preview", func() bool { return len(a.targetFetches) == 1 && a.targetFetches[0].unknown })
-	for _, dark := range []bool{false, true} {
-		name := "light"
-		if dark {
-			name = "dark"
-		}
-		savePNG(t, newPreviewTester(a, dark), "remote-git-fetch-unknown-"+name+".png")
-	}
-	s := a.targetFetches[0]
-	s.unknown, s.err = false, ""
-	for _, dark := range []bool{false, true} {
-		name := "light"
-		if dark {
-			name = "dark"
-		}
-		savePNG(t, newPreviewTester(a, dark), "remote-git-fetch-running-"+name+".png")
-	}
-	out := fetchResultFixture(s.params, rpc.GitFetchTimedOut)
-	out.Error.Message, out.Logs[0].Err = "timed out", "timed out"
-	out.LogsTruncated = true
-	a.finishFetch(s, out, a.request(), appL())
-	openFetchConsole(t, a, v, tt)
-	until(t, tt, "fetch console preview", func() bool { return tt.HasText("target fetch output") })
-	for _, dark := range []bool{false, true} {
-		name := "light"
-		if dark {
-			name = "dark"
-		}
-		savePNG(t, newPreviewTester(a, dark), "remote-git-fetch-console-"+name+".png")
-	}
 }

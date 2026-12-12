@@ -3,10 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,16 +20,7 @@ func targetDivergenceFixture(t *testing.T) (*app, *hostControlFixture, *filesVie
 	a, f, v, d, tt := targetBlameFixture(t)
 	a.workspaces[0].Kind, a.workspaces[0].BaseRef = "worktree", "base-main"
 	id := v.git.identity
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method != "git.divergence" {
-			return normal(ctx, p)
-		}
-		var q rpc.GitDivergenceParams
-		if err := json.Unmarshal(p.Params, &q); err != nil {
-			return nil, err
-		}
+	wrapDesktopMethod(t, f, "git.divergence", false, func(_ rpc.DesktopCall, q rpc.GitDivergenceParams) (any, error) {
 		if q.Path != id.Root || q.Expected != id {
 			return nil, rpc.Errorf(rpc.CodeConflict, "repository changed")
 		}
@@ -43,8 +32,7 @@ func targetDivergenceFixture(t *testing.T) (*app, *hostControlFixture, *filesVie
 			out.DivergenceRead = gitx.DivergenceRead{Head: out.Head, Base: out.Base, Baseline: out.Baseline, Unchanged: true}
 		}
 		return out, nil
-	}
-	f.mu.Unlock()
+	})
 	a.openFilesPanel(&a.workspaces[0], sideChanges)
 	return a, f, v, d, tt
 }
@@ -83,7 +71,6 @@ func TestTargetGitDivergenceProduction(t *testing.T) {
 					t.Fatal("missing base row", want, tt.Texts())
 				}
 			}
-
 			for _, label := range []string{m.BranchSync(), m.GitMerge()} {
 				if tt.HasText(label) != controlled {
 					t.Fatal("base control visibility", label, tt.Texts())
@@ -109,10 +96,8 @@ func TestTargetGitDivergencePredictionStates(t *testing.T) {
 	for _, reason := range states {
 		t.Run(reason, func(t *testing.T) {
 			a, f, v, _, tt := targetDivergenceFixture(t)
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				out, err := normal(ctx, p)
+			interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
+				out, err := next(ctx, p)
 				if err != nil || p.Method != "git.divergence" {
 					return out, err
 				}
@@ -121,14 +106,11 @@ func TestTargetGitDivergencePredictionStates(t *testing.T) {
 				d.Prediction, d.Reason = gitx.DivergenceUnavailable, reason
 				if reason == "clear" {
 					d.Prediction, d.Reason = gitx.DivergenceCompleted, ""
-				}
-				if reason == "not-needed" {
+				} else if reason == "not-needed" {
 					d.Prediction, d.Reason, d.Ahead = gitx.DivergenceNotNeeded, "", 0
 				}
 				return d, nil
-			}
-			f.mu.Unlock()
-			// openFilesPanel 在 1.0 下可能已同步发起一轮旧 handler 的基准查询，换完 mock 后重跑一轮。
+			})
 			v.git.cancelTargetBase()
 			v.git.baseTrack = nil
 			a.markDirty()
@@ -160,32 +142,29 @@ func TestTargetGitDivergenceUnchangedAndRetry(t *testing.T) {
 	s := waitTargetBase(t, v, tt)
 	var calls atomic.Int32
 	var fail, badOID atomic.Bool
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.divergence" {
-			calls.Add(1)
-			var q rpc.GitDivergenceParams
-			json.Unmarshal(p.Params, &q)
-			if q.PreviousBaseline != s.result.Baseline {
-				t.Errorf("poll lost previous baseline %q", q.PreviousBaseline)
-			}
-			if fail.Load() {
-				return nil, rpc.Errorf(rpc.CodeConflict, "references changed")
-			}
-			out, err := normal(ctx, p)
-			if err != nil {
-				return nil, err
-			}
-			d := out.(rpc.GitDivergenceResult)
-			if badOID.Load() {
-				d.Head = targetLogCommit(42).Hash
-			}
-			return d, nil
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
+		if p.Method != "git.divergence" {
+			return next(ctx, p)
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		calls.Add(1)
+		var q rpc.GitDivergenceParams
+		json.Unmarshal(p.Params, &q)
+		if q.PreviousBaseline != s.result.Baseline {
+			t.Errorf("poll lost previous baseline %q", q.PreviousBaseline)
+		}
+		if fail.Load() {
+			return nil, rpc.Errorf(rpc.CodeConflict, "references changed")
+		}
+		out, err := next(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		d := out.(rpc.GitDivergenceResult)
+		if badOID.Load() {
+			d.Head = targetLogCommit(42).Hash
+		}
+		return d, nil
+	})
 	s.track.poll.at = time.Time{}
 	until(t, tt, "unchanged poll", func() bool { return calls.Load() == 1 && !s.track.poll.busy })
 	if s.track.base.Ahead != 1 || s.track.base.Behind != 2 || len(s.track.base.Conflicts) != 1 || s.track.basePrediction != gitx.DivergenceCompleted {
@@ -228,22 +207,20 @@ func TestTargetGitDivergenceRootOwnership(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			a, f, v, _, tt := targetDivergenceFixture(t)
 			var calls atomic.Int32
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+			interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 				if p.Method == "git.divergence" {
 					calls.Add(1)
 				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+				return next(ctx, p)
+			})
 			root := v.root
-			if kind == "symlink-root" {
+			switch kind {
+			case "symlink-root":
 				v.root = filepath.Join(t.TempDir(), "target-only-alias")
 				a.workspaces[0].Path = v.root
-			} else if kind == "subdirectory" {
+			case "subdirectory":
 				v.realRoot = filepath.Join(root, "subdir")
-			} else {
+			default:
 				v.realRoot = filepath.Dir(root)
 			}
 			if kind == "symlink-root" {
@@ -268,33 +245,19 @@ func TestTargetGitDivergenceLateAndResume(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			a, f, v, _, tt := targetDivergenceFixture(t)
 			s := waitTargetBase(t, v, tt)
-			entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			var once sync.Once
-			defer once.Do(func() { close(release) })
-			var calls atomic.Int32
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				if p.Method == "git.divergence" {
-					n := calls.Add(1)
-					if n == 1 {
-						out, err := normal(ctx, p)
-						close(entered)
-						<-release
-						close(returned)
-						return out, err
-					}
+			gate := blockFirstDesktopCall(t, f, "git.divergence")
+			interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
+				if p.Method == "git.divergence" && gate.calls.Load() >= 1 {
 					var q rpc.GitDivergenceParams
 					json.Unmarshal(p.Params, &q)
 					if q.PreviousBaseline != "" {
 						t.Errorf("resumed request reused old baseline %q", q.PreviousBaseline)
 					}
 				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+				return next(ctx, p)
+			})
 			a.loadTargetBase(&a.workspaces[0], v, v.git)
-			<-entered
+			gate.waitEntered(t)
 			old, seq := a.request(), s.read.seq
 			switch action {
 			case "hide":
@@ -323,20 +286,18 @@ func TestTargetGitDivergenceLateAndResume(t *testing.T) {
 				}
 				if action == "hide" {
 					a.selected = v.wsID
-					a.markDirty()
 				} else if err := a.host.connect(context.Background(), old.client); err != nil {
 					t.Fatal(err)
-				} else {
-					a.markDirty()
 				}
+				a.markDirty()
 			}
 			if action != "identity" {
 				until(t, tt, "resumed base query", func() bool {
-					return calls.Load() >= 2 && v.git.baseTrack.track.baseOK && !v.git.baseTrack.track.poll.busy
+					return gate.calls.Load() >= 2 && v.git.baseTrack.track.baseOK && !v.git.baseTrack.track.poll.busy
 				})
 			}
-			once.Do(func() { close(release) })
-			<-returned
+			gate.unblock()
+			<-gate.returned
 			a.runPending()
 			tt.Frame()
 			if action == "base-ref" && v.git.baseTrack.ref != "next-base" {
@@ -348,19 +309,8 @@ func TestTargetGitDivergenceLateAndResume(t *testing.T) {
 
 func TestTargetGitDivergenceDiscoveryRetry(t *testing.T) {
 	a, f, v, _, tt := targetDivergenceFixture(t)
-	var fail atomic.Bool
-	fail.Store(true)
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.discover" && fail.Load() {
-			return nil, rpc.Errorf(rpc.CodeInternal, "temporary discovery failure")
-		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
-	v.repos.scanned = false
-	v.repos.scanAt = time.Time{}
+	_, fail := failDesktopMethod(f, "git.discover", rpc.Errorf(rpc.CodeInternal, "temporary discovery failure"))
+	v.repos.scanned, v.repos.scanAt = false, time.Time{}
 	until(t, tt, "discovery error shown", func() bool { return v.repos.err != "" && tt.HasText(v.repos.err) })
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
@@ -369,28 +319,18 @@ func TestTargetGitDivergenceDiscoveryRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitTargetBase(t, v, tt)
-	if v.repos.err != "" {
-		t.Fatal("discovery error retained after refresh")
-	}
-	if a.confirmDo != nil {
-		t.Fatal("retry prepared write")
+	if v.repos.err != "" || a.confirmDo != nil {
+		t.Fatal("discovery error retained or prepared write")
 	}
 }
 
 func TestPreviewTargetGitDivergence(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("POSSE_PREVIEW_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		a, _, v, _, tt := targetDivergenceFixture(t)
 		s := waitTargetBase(t, v, tt)
-		name := "light"
-		if dark {
-			name = "dark"
-		}
-		savePNG(t, newPreviewTester(a, dark), "remote-git-base-conflict-"+name+".png")
+		savePNG(t, newPreviewTester(a, dark), "remote-git-base-conflict-"+theme+".png")
 		s.track.base.Conflicts = nil
 		s.track.basePrediction, s.track.baseReason = gitx.DivergenceUnavailable, gitx.DivergenceAttributes
-		savePNG(t, newPreviewTester(a, dark), "remote-git-base-unavailable-"+name+".png")
-	}
+		savePNG(t, newPreviewTester(a, dark), "remote-git-base-unavailable-"+theme+".png")
+	})
 }

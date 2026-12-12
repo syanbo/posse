@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"time"
 
 	"posse/internal/errtext"
 	"posse/internal/gitx"
@@ -38,10 +37,7 @@ func (v *filesView) cancelTargetLogs() {
 }
 
 func (v *filesView) ownsGitContent(d *fileDoc) bool {
-	if v.push != nil && v.push.detail == d {
-		return true
-	}
-	if slices.Contains(v.docs, d) {
+	if v.push != nil && v.push.detail == d || slices.Contains(v.docs, d) {
 		return true
 	}
 	for _, log := range v.logs {
@@ -63,8 +59,7 @@ func (a *app) readTargetLog(v *filesView, d *fileDoc, more bool, limit int, foll
 	ld := d.log
 	g := v.repoAt(ld.root)
 	if g == nil {
-		ld.err = errtext.Text(errRepoGone)
-		d.kind = docLog
+		ld.err, d.kind = errtext.Text(errRepoGone), docLog
 		return
 	}
 	if ld.repository != g {
@@ -93,8 +88,6 @@ func (a *app) readTargetLog(v *filesView, d *fileDoc, more bool, limit int, foll
 		more = false
 	}
 	r, identity := a.request(), g.identity
-	ctx, seq := ld.read.start(r)
-	cancel := ld.read.cancel
 	ld.gen++
 	gen := ld.gen
 	ld.loading, ld.resume = true, false
@@ -103,25 +96,29 @@ func (a *app) readTargetLog(v *filesView, d *fileDoc, more bool, limit int, foll
 		skip, baseline = ld.nextSkip, ld.baseline
 	}
 	params := rpc.GitLogParams{Path: g.repo, Expected: identity, Filter: f, Skip: skip, Limit: min(limit, 1000), Baseline: baseline}
-	go func() {
-		defer cancel()
-		var commits []gitx.CommitInfo
-		var out rpc.GitLogResult
-		var err error
-		// 刷新已展开的多页时整批成功才替换，任何一页失败都保留旧列表。
-		for {
-			out, err = r.client.GitLog(ctx, params)
-			if err != nil {
-				break
+	type logBatch struct {
+		commits []gitx.CommitInfo
+		out     rpc.GitLogResult
+	}
+	runGitRead(a, &ld.read, r,
+		func(ctx context.Context) (logBatch, error) {
+			var batch logBatch
+			// 刷新已展开的多页时整批成功才替换，任何一页失败都保留旧列表。
+			for {
+				out, err := r.client.GitLog(ctx, params)
+				if err != nil {
+					return batch, err
+				}
+				batch.out = out
+				batch.commits = append(batch.commits, out.Commits...)
+				if more || !out.HasMore || len(batch.commits) >= limit {
+					return batch, nil
+				}
+				params.Skip, params.Baseline, params.Limit = out.NextSkip, out.Baseline, min(limit-len(batch.commits), 1000)
 			}
-			commits = append(commits, out.Commits...)
-			if more || !out.HasMore || len(commits) >= limit {
-				break
-			}
-			params.Skip, params.Baseline, params.Limit = out.NextSkip, out.Baseline, min(limit-len(commits), 1000)
-		}
-		a.update(func() {
-			if ld.read.seq != seq || ld.gen != gen {
+		},
+		func(batch logBatch, err error) {
+			if ld.gen != gen {
 				return
 			}
 			ld.loading = false
@@ -138,21 +135,21 @@ func (a *app) readTargetLog(v *filesView, d *fileDoc, more bool, limit int, foll
 				a.err = ld.err
 				return
 			}
+			out := batch.out
 			if !a.targetGitIdentity(g, out.Identity) {
 				return
 			}
 			ld.err, ld.head = "", false
-			ld.filter.Branches = f.Branches
-			ld.loadedFilter = f
+			ld.filter.Branches, ld.loadedFilter = f.Branches, f
 			ld.baseline, ld.nextSkip, ld.more = out.Baseline, out.NextSkip, out.HasMore
 			prevTip := ""
 			if !more && len(ld.commits) > 0 {
 				prevTip = ld.commits[0].Hash
 			}
 			if more {
-				ld.commits = append(ld.commits, commits...)
+				ld.commits = append(ld.commits, batch.commits...)
 			} else {
-				ld.commits = commits
+				ld.commits = batch.commits
 			}
 			ld.graph = nil
 			if f.Author == "" && strings.TrimSpace(f.Text) == "" && f.Path == "" {
@@ -178,8 +175,8 @@ func (a *app) readTargetLog(v *filesView, d *fileDoc, more bool, limit int, foll
 			} else {
 				ld.jump = ""
 			}
-		})
-	}()
+		},
+	)
 }
 
 // followTargetDiffTip 把远端开着的、对着旧顶端提交的 diff 换成新提交里的同一个文件。
@@ -187,22 +184,17 @@ func (a *app) followTargetDiffTip(v *filesView, src, doc *fileDoc, info gitx.Com
 	if !a.targetGitSession(v) || doc.diff == nil {
 		return
 	}
-	g := v.repoAt(doc.diff.root)
-	w := a.workspace(v.wsID)
+	g, w := v.repoAt(doc.diff.root), a.workspace(v.wsID)
 	if g == nil || w == nil {
 		return
 	}
-	r, identity := a.request(), g.identity
-	rel, root := doc.diff.rel, doc.diff.root
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	go func() {
-		defer cancel()
-		out, err := r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: info.Hash})
-		a.update(func() {
-			if !diffStillOpen(v, doc, prev, rel) || g.identity != identity {
-				return
-			}
-			if err != nil || !a.targetGitIdentity(g, out.Identity) {
+	r, identity, rel, root := a.request(), g.identity, doc.diff.rel, doc.diff.root
+	runTargetCall(a,
+		func(ctx context.Context) (rpc.GitCommitFilesResult, error) {
+			return r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: info.Hash})
+		},
+		func(out rpc.GitCommitFilesResult, err error) {
+			if !diffStillOpen(v, doc, prev, rel) || g.identity != identity || err != nil || !a.targetGitIdentity(g, out.Identity) {
 				return
 			}
 			if src != nil && slices.Contains(v.logs, src) && src.log != nil && len(src.log.commits) > 0 && src.log.commits[0].Hash != info.Hash {
@@ -218,8 +210,8 @@ func (a *app) followTargetDiffTip(v *filesView, src, doc *fileDoc, info gitx.Com
 					return
 				}
 			}
-		})
-	}()
+		},
+	)
 }
 
 func sameLogFilter(a, b gitx.LogFilter) bool {
@@ -261,44 +253,9 @@ func (a *app) loadTargetCommit(v *filesView, d *fileDoc, ci gitx.CommitInfo) {
 	if g == nil || ld.repository != g {
 		return
 	}
-	cv := ld.commit
-	if cv != nil {
-		cv.read.stop()
-	}
-	if cv == nil || cv.info.Hash != ci.Hash {
-		cv = &commitView{root: g.repo, info: ci}
-		ld.commit = cv
-	}
-	r, identity := a.request(), g.identity
-	ctx, seq := cv.read.start(r)
-	cancel := cv.read.cancel
-	cv.loading = true
-	go func() {
-		defer cancel()
-		out, err := r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: ci.Hash})
-		a.update(func() {
-			if cv.read.seq != seq {
-				return
-			}
-			cv.loading = false
-			if !a.targetLogCurrent(r, v, d, g) || ld.commit != cv || g.identity != identity {
-				return
-			}
-			if err != nil {
-				cv.err = errtext.Text(err)
-				a.err = cv.err
-				return
-			}
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
-			cv.info, cv.files, cv.err = out.Commit, out.Files, ""
-			cv.diffBase = &out.DiffBase
-			if cv.files == nil {
-				cv.files = []gitx.FileChange{}
-			}
-		})
-	}()
+	a.loadTargetCommitView(g, g.repo, &ld.commit, ci, nil, func(r appRequest) bool {
+		return a.targetLogCurrent(r, v, d, g)
+	}, true)
 }
 
 func (a *app) resumeTargetLog(v *filesView, d *fileDoc) {
@@ -321,8 +278,7 @@ func (a *app) resumeTargetLog(v *filesView, d *fileDoc) {
 		a.retryTargetHistory(v, d)
 	}
 	if ld.hist != nil && ld.hist.resolved && ld.hist.diff != nil {
-		hd := ld.hist.diff
-		if !hd.diff.loading && !hd.diff.loaded && hd.err == "" {
+		if hd := ld.hist.diff; !hd.diff.loading && !hd.diff.loaded && hd.err == "" {
 			a.loadDiff(v, hd)
 		}
 	}
@@ -359,28 +315,16 @@ func (a *app) loadTargetHistory(v *filesView, d *fileDoc, ci gitx.CommitInfo, hd
 		return
 	}
 	r, identity := a.request(), g.identity
-	ctx, seq := h.read.start(r)
-	cancel := h.read.cancel
 	h.loading, h.resolved, h.err = true, false, ""
-	go func() {
-		defer cancel()
-		out, err := r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: ci.Hash})
-		a.update(func() {
-			if h.read.seq != seq {
-				return
-			}
-			h.loading = false
-			if !a.targetLogCurrent(r, v, d, g) || g.identity != identity || ld.hist != h || h.sel != ci.Hash {
-				return
-			}
-			if err != nil {
-				h.err = errtext.Text(err)
-				a.err = h.err
-				return
-			}
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
+	runRepoRead(a, &h.read, r, g, identity,
+		func(ctx context.Context) (rpc.GitCommitFilesResult, error) {
+			return r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: ci.Hash})
+		},
+		func() { h.loading = false },
+		func() bool { return a.targetLogCurrent(r, v, d, g) && ld.hist == h && h.sel == ci.Hash },
+		func(err error) { h.err = errtext.Text(err); a.err = h.err },
+		func(out rpc.GitCommitFilesResult) gitx.RepositoryIdentity { return out.Identity },
+		func(out rpc.GitCommitFilesResult) {
 			hd.diff.oldRev = out.DiffBase
 			for _, f := range out.Files {
 				if f.Path == ld.filter.Path {
@@ -393,6 +337,6 @@ func (a *app) loadTargetHistory(v *filesView, d *fileDoc, ci gitx.CommitInfo, hd
 			}
 			h.resolved, h.diff = true, hd
 			a.loadDiff(v, hd)
-		})
-	}()
+		},
+	)
 }

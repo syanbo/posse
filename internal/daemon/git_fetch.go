@@ -1,11 +1,9 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,34 +18,21 @@ import (
 )
 
 func (d *Daemon) gitFetch(ctx context.Context, raw json.RawMessage) (any, error) {
-	request, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
-	if !ok || request.readOnly {
-		return nil, rpc.Errorf(rpc.CodeReadOnly, "accepted desktop write required for Git fetch")
-	}
-	if len(raw) > rpc.GitFetchParamsLimit {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git fetch parameters")
-	}
-	var p rpc.GitFetchParams
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&p) != nil || dec.Decode(new(any)) != io.EOF || !rpc.ValidGitFetchParams(p) {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid Git fetch parameters")
-	}
-	out := rpc.GitFetchResult{Target: p, Logs: []gitx.Run{}}
-	ctx = gitx.WithTrace(ctx, nil)
-	release, err := d.lockFetchTarget(ctx, p)
-	if err != nil {
-		return finishFetch(out, err), nil
-	}
-	defer release()
-	if err := ctx.Err(); err != nil {
-		return finishFetch(out, err), nil
-	}
-	ctx = gitWriteTrace(ctx, &out, "fetch")
-	out.Started = true
-	truncated, err := gitx.FetchBounded(ctx, p.Expected.Root)
-	out.LogsTruncated = out.LogsTruncated || truncated
-	return finishFetch(out, err), nil
+	return handleGitWrite(d, ctx, raw, gitWriteConfig[rpc.GitFetchParams, rpc.GitFetchResult]{
+		label:       "fetch",
+		paramsLimit: rpc.GitFetchParamsLimit,
+		valid:       rpc.ValidGitFetchParams,
+		target:      func(p rpc.GitFetchParams) rpc.GitFetchParams { return p },
+		apply:       func(_ rpc.GitFetchParams, common rpc.GitFetchResult, res *rpc.GitFetchResult) { *res = common },
+	}, func(ctx, _ context.Context, p rpc.GitFetchParams, w *gitWriteState, _ *rpc.GitFetchResult) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		w.out.Started = true
+		truncated, err := gitx.FetchBounded(w.trace(ctx, "fetch"), p.Expected.Root)
+		w.record(truncated)
+		return err
+	})
 }
 
 func gitWriteTrace(ctx context.Context, out *rpc.GitFetchResult, operation string) context.Context {

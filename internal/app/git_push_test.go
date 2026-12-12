@@ -5,9 +5,7 @@ import (
 	"crypto/sha1"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -21,16 +19,7 @@ func targetPushFixture(t *testing.T, total int) (*app, *hostControlFixture, *fil
 	t.Helper()
 	a, f, v, draft, tt := targetBlameFixture(t)
 	id := v.git.identity
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method != "git.pushPreview" {
-			return normal(ctx, p)
-		}
-		var q rpc.GitPushPreviewParams
-		if err := json.Unmarshal(p.Params, &q); err != nil {
-			return nil, err
-		}
+	wrapDesktopMethod(t, f, "git.pushPreview", false, func(_ rpc.DesktopCall, q rpc.GitPushPreviewParams) (any, error) {
 		if q.Expected != id || q.Path != id.Root || q.Limit != 500 {
 			return nil, rpc.Errorf(rpc.CodeConflict, "repository changed")
 		}
@@ -43,8 +32,7 @@ func targetPushFixture(t *testing.T, total int) (*app, *hostControlFixture, *fil
 			out.Plan.Commits = append(out.Plan.Commits, targetLogCommit(i))
 		}
 		return out, nil
-	}
-	f.mu.Unlock()
+	})
 	return a, f, v, draft, tt
 }
 
@@ -141,27 +129,24 @@ func TestTargetGitPushFailureAndRefresh(t *testing.T) {
 	var calls atomic.Int32
 	var fail atomic.Bool
 	fail.Store(true)
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.pushPreview" {
-			calls.Add(1)
-			if fail.Load() {
-				return nil, rpc.Errorf(rpc.CodeConflict, "references changed")
-			}
-			out, err := normal(ctx, p)
-			if err != nil {
-				return nil, err
-			}
-			preview := out.(rpc.GitPushPreviewResult)
-			preview.Plan.Remote = "new-origin"
-			preview.TrackingRef = "refs/remotes/new-origin/" + preview.Plan.RemoteBranch
-			preview.Baseline = strings.Repeat("c", 64)
-			return preview, nil
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
+		if p.Method != "git.pushPreview" {
+			return next(ctx, p)
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		calls.Add(1)
+		if fail.Load() {
+			return nil, rpc.Errorf(rpc.CodeConflict, "references changed")
+		}
+		out, err := next(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		preview := out.(rpc.GitPushPreviewResult)
+		preview.Plan.Remote = "new-origin"
+		preview.TrackingRef = "refs/remotes/new-origin/" + preview.Plan.RemoteBranch
+		preview.Baseline = strings.Repeat("c", 64)
+		return preview, nil
+	})
 	a.loadTargetPush(ps)
 	until(t, tt, "failed push refresh", func() bool { return !ps.loading && ps.err != "" })
 	for range 5 {
@@ -182,12 +167,9 @@ func TestTargetGitPushFailureAndRefresh(t *testing.T) {
 
 func TestTargetGitPushDetachedAndCapturedBranch(t *testing.T) {
 	a, f, _, _, tt := targetPushFixture(t, 3)
-	var detached atomic.Bool
-	var moved atomic.Bool
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		out, err := normal(ctx, p)
+	var detached, moved atomic.Bool
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
+		out, err := next(ctx, p)
 		if err != nil {
 			return nil, err
 		}
@@ -204,8 +186,7 @@ func TestTargetGitPushDetachedAndCapturedBranch(t *testing.T) {
 			moved.Store(true)
 		}
 		return out, nil
-	}
-	f.mu.Unlock()
+	})
 	ps := openTargetPushTest(t, a, tt)
 	if ps.plan.Branch != "target-main" {
 		t.Fatal("plan borrowed later HEAD")
@@ -216,7 +197,7 @@ func TestTargetGitPushDetachedAndCapturedBranch(t *testing.T) {
 	a.loadTargetPush(ps)
 	until(t, tt, "detached preview", func() bool { return !ps.loading && ps.err != "" })
 	if ps.loaded || ps.preview != nil || ps.commit != nil || ps.err != appL().CompareDetachedPush() || !tt.HasText(ps.err) {
-		t.Fatalf("detached preview: loaded=%v preview=%v commit=%v err=%q texts=%v", ps.loaded, ps.preview, ps.commit, ps.err, tt.Texts())
+		t.Fatalf("detached preview wrong: %+v", ps)
 	}
 }
 
@@ -233,23 +214,7 @@ func TestTargetGitPushLateAndResume(t *testing.T) {
 				a.selectCommit(ps.root, &ps.commit, ps.plan.Commits[0])
 				until(t, tt, "detail before diff", func() bool { return ps.commit != nil && ps.commit.files != nil })
 			}
-			entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			var once sync.Once
-			defer once.Do(func() { close(release) })
-			var calls atomic.Int32
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				if p.Method == tc.method && calls.Add(1) == 1 {
-					out, err := normal(ctx, p)
-					close(entered)
-					<-release
-					close(returned)
-					return out, err
-				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+			gate := blockFirstDesktopCall(t, f, tc.method)
 			switch tc.method {
 			case "git.pushPreview":
 				a.loadTargetPush(ps)
@@ -258,9 +223,8 @@ func TestTargetGitPushLateAndResume(t *testing.T) {
 			case "git.file":
 				a.pushShow(v, ps, 1, true)
 			}
-			<-entered
-			old := a.request()
-			cv, d, seq := ps.commit, ps.detail, ps.read.seq
+			gate.waitEntered(t)
+			old, cv, d, seq := a.request(), ps.commit, ps.detail, ps.read.seq
 			switch tc.action {
 			case "reconnect":
 				a.host.detach()
@@ -311,7 +275,7 @@ func TestTargetGitPushLateAndResume(t *testing.T) {
 			}
 			if tc.action != "close" && tc.action != "identity" {
 				until(t, tt, "replacement target read", func() bool {
-					if calls.Load() < 2 {
+					if gate.calls.Load() < 2 {
 						return false
 					}
 					now := a.push
@@ -327,26 +291,15 @@ func TestTargetGitPushLateAndResume(t *testing.T) {
 					return true
 				})
 			}
-			once.Do(func() { close(release) })
-			<-returned
+			gate.unblock()
+			<-gate.returned
 			a.runPending()
 			tt.Frame()
-			if tc.action == "close" && (a.push != nil || v.push != nil) {
-				t.Fatal("late read reopened dialog")
+			if tc.action == "close" && (a.push != nil || v.push != nil) || tc.action == "replace" && a.push.plan.Branch != "feature-target" || tc.action == "selection" && a.push.commit.info.Hash != targetLogCommit(1).Hash || tc.action == "file" && a.push.detail.diff.rel != "same.txt" {
+				t.Fatal("late read corrupted push state")
 			}
-			if tc.action == "replace" && a.push.plan.Branch != "feature-target" {
-				t.Fatal("old dialog replaced new plan")
-			}
-			if tc.action == "selection" && a.push.commit.info.Hash != targetLogCommit(1).Hash {
-				t.Fatal("old selection applied")
-			}
-			if tc.action == "file" && a.push.detail.diff.rel != "same.txt" {
-				t.Fatal("old file applied")
-			}
-			if tc.action == "replace" || tc.action == "close" || tc.action == "selection" {
-				if cv != nil && tc.method == "git.commitFiles" && cv.files != nil {
-					t.Fatal("canceled detail accepted late reply")
-				}
+			if (tc.action == "replace" || tc.action == "close" || tc.action == "selection") && cv != nil && tc.method == "git.commitFiles" && cv.files != nil {
+				t.Fatal("canceled detail accepted late reply")
 			}
 			if tc.action == "close" && d != nil && d.diff.loaded {
 				t.Fatal("canceled diff accepted late reply")
@@ -362,39 +315,35 @@ func TestTargetGitPushDetailRetryAndShallow(t *testing.T) {
 	var details, reads atomic.Int32
 	failDetail.Store(true)
 	failFile.Store(true)
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.commitFiles" {
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
+		switch p.Method {
+		case "git.commitFiles":
 			details.Add(1)
 			if failDetail.Load() {
 				return nil, rpc.Errorf(rpc.CodeConflict, "temporarily unavailable")
 			}
-			out, err := normal(ctx, p)
+			out, err := next(ctx, p)
 			if err != nil {
 				return nil, err
 			}
 			detail := out.(rpc.GitCommitFilesResult)
 			detail.Shallow, detail.DiffBase = true, ""
 			return detail, nil
-		}
-		if p.Method == "git.file" {
+		case "git.file":
 			var q rpc.GitFileParams
 			json.Unmarshal(p.Params, &q)
-			if q.File != "src/detail.txt" {
-				return normal(ctx, p)
-			}
-			reads.Add(1)
-			if q.Revision != targetLogCommit(0).Hash {
-				return nil, rpc.Errorf(rpc.CodeConflict, "missing parent object")
-			}
-			if failFile.Load() {
-				return nil, rpc.Errorf(rpc.CodeConflict, "temporarily unavailable")
+			if q.File == "src/detail.txt" {
+				reads.Add(1)
+				if q.Revision != targetLogCommit(0).Hash {
+					return nil, rpc.Errorf(rpc.CodeConflict, "missing parent object")
+				}
+				if failFile.Load() {
+					return nil, rpc.Errorf(rpc.CodeConflict, "temporarily unavailable")
+				}
 			}
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		return next(ctx, p)
+	})
 	if err := tt.Click("Target commit 0"); err != nil {
 		t.Fatal(err)
 	}
@@ -435,21 +384,7 @@ func TestTargetGitPushDetailRetryAndShallow(t *testing.T) {
 
 func TestTargetGitPushDiscoveryRetry(t *testing.T) {
 	a, f, v, _, tt := targetPushFixture(t, 3)
-	var fail atomic.Bool
-	var discoveries atomic.Int32
-	fail.Store(true)
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.discover" {
-			discoveries.Add(1)
-			if fail.Load() {
-				return nil, rpc.Errorf(rpc.CodeInternal, "temporary discovery failure")
-			}
-		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+	discoveries, fail := failDesktopMethod(f, "git.discover", rpc.Errorf(rpc.CodeInternal, "temporary discovery failure"))
 	v.repos.scanned = false
 	a.openTargetPush(&a.workspaces[0], "")
 	ps := a.push
@@ -476,23 +411,17 @@ func TestTargetGitPushDiscoveryRetry(t *testing.T) {
 }
 
 func TestPreviewTargetGitPush(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("POSSE_PREVIEW_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		a, f, v, _, tt := targetPushFixture(t, 501)
 		ps := openTargetPushTest(t, a, tt)
 		contents := [][]byte{[]byte("connect to target\nshow stored commits\n"), []byte("connect to target\npreview pending commits\nkeep push disabled\n")}
-		blobs := map[string][]byte{}
-		oids := make([]string, len(contents))
+		blobs, oids := map[string][]byte{}, make([]string, len(contents))
 		for i, data := range contents {
 			oids[i] = fmt.Sprintf("%x", sha1.Sum(append(fmt.Appendf(nil, "blob %d\x00", len(data)), data...)))
 			blobs[oids[i]] = data
 		}
 		id := v.git.identity
-		f.mu.Lock()
-		normal := f.desktopCall
-		f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+		interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 			switch p.Method {
 			case "git.file":
 				var q rpc.GitFileParams
@@ -513,15 +442,10 @@ func TestPreviewTargetGitPush(t *testing.T) {
 				end := min(int64(len(data)), q.Offset+int64(q.Limit))
 				return rpc.GitBlobRangeResult{Identity: id, OID: q.OID, Size: int64(len(data)), Offset: q.Offset, Data: data[q.Offset:end], EOF: end == int64(len(data))}, nil
 			}
-			return normal(ctx, p)
-		}
-		f.mu.Unlock()
-		name := "light"
-		if dark {
-			name = "dark"
-		}
-		savePNG(t, newPreviewTester(a, dark), "remote-git-push-"+name+".png")
+			return next(ctx, p)
+		})
+		savePNG(t, newPreviewTester(a, dark), "remote-git-push-"+theme+".png")
 		selectPushTest(t, a, tt, ps)
-		savePNG(t, newPreviewTester(a, dark), "remote-git-push-diff-"+name+".png")
-	}
+		savePNG(t, newPreviewTester(a, dark), "remote-git-push-diff-"+theme+".png")
+	})
 }

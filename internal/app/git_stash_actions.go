@@ -35,8 +35,7 @@ func (a *app) stashPush(m locales.Messages, v *filesView, g *gitState) {
 	typed := a.typedFetch()
 	if typed {
 		var ok bool
-		target, p, ok = a.stashParams(v, g, rpc.GitStashPush, "")
-		if !ok {
+		if target, p, ok = a.stashParams(v, g, rpc.GitStashPush, ""); !ok {
 			return
 		}
 	}

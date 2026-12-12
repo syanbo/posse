@@ -13,15 +13,13 @@ func TestDesktopGitDiscoverParentLinkChanged(t *testing.T) {
 	base := t.TempDir()
 	first := readGitRepo(t, filepath.Join(base, "first"), true)
 	second := readGitRepo(t, filepath.Join(base, "second"), true)
-	os.Mkdir(filepath.Join(first, "child"), 0700)
-	os.Mkdir(filepath.Join(second, "child"), 0700)
+	gitMust(t, os.Mkdir(filepath.Join(first, "child"), 0700))
+	gitMust(t, os.Mkdir(filepath.Join(second, "child"), 0700))
 	link := filepath.Join(base, "link")
-	if err := os.Symlink(filepath.Join(first, "child"), link); err != nil {
-		t.Fatal(err)
-	}
+	gitMust(t, os.Symlink(filepath.Join(first, "child"), link))
 	t.Setenv("READ_LINK", link)
 	t.Setenv("READ_NEXT", filepath.Join(second, "child"))
-	gitReadWrapper(t, "case \" $* \" in *\" ls-files \"*) /bin/rm \"$READ_LINK\"; /bin/ln -s \"$READ_NEXT\" \"$READ_LINK\";; esac")
+	gitReadWrapper(t, `case " $* " in *" ls-files "*) /bin/rm "$READ_LINK"; /bin/ln -s "$READ_NEXT" "$READ_LINK";; esac`)
 	_, err := c.GitDiscover(t.Context(), rpc.GitDiscoverParams{Path: link + "/.."})
 	desktopErrorCode(t, err, rpc.CodeConflict)
 }
@@ -34,21 +32,15 @@ func TestDesktopGitReadGitDirChanged(t *testing.T) {
 	readGit(t, root, "worktree", "add", "-qb", "one", first)
 	readGit(t, root, "worktree", "add", "-qb", "two", second)
 	a, err := c.GitStatus(t.Context(), rpc.GitStatusParams{Path: first})
-	if err != nil {
-		t.Fatal(err)
-	}
+	gitMust(t, err)
 	b, err := c.GitStatus(t.Context(), rpc.GitStatusParams{Path: second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	gitMust(t, err)
 	if a.Identity.CommonDir != b.Identity.CommonDir {
 		t.Fatal("fixture does not share common dir")
 	}
 	t.Setenv("READ_FIRST", filepath.Join(first, ".git"))
 	t.Setenv("READ_SECOND", filepath.Join(second, ".git"))
-	gitReadWrapper(t, "case \" $* \" in *\" status \"*) /usr/bin/git \"$@\" || exit $?; /bin/cp \"$READ_SECOND\" \"$READ_FIRST\"; exit 0;; esac")
-	_, err = c.GitStatus(t.Context(), rpc.GitStatusParams{Path: first})
-	desktopErrorCode(t, err, rpc.CodeConflict)
+	runGitWrapperConflict(t, c, "git.status", rpc.GitStatusParams{Path: first}, "status", `/bin/cp "$READ_SECOND" "$READ_FIRST"`)
 }
 
 func TestDesktopGitDiscoverPermission(t *testing.T) {
@@ -58,9 +50,7 @@ func TestDesktopGitDiscoverPermission(t *testing.T) {
 	_, c := gitReadClient(t)
 	root := t.TempDir()
 	denied := filepath.Join(root, "denied")
-	if err := os.Mkdir(denied, 0000); err != nil {
-		t.Fatal(err)
-	}
+	gitMust(t, os.Mkdir(denied, 0000))
 	t.Cleanup(func() { os.Chmod(denied, 0700) })
 	_, err := c.GitDiscover(t.Context(), rpc.GitDiscoverParams{Path: root})
 	desktopErrorCode(t, err, rpc.CodePermissionDenied)

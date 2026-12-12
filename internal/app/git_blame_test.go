@@ -5,10 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,10 +22,9 @@ func targetGitBlameHandler(t *testing.T, f *hostControlFixture, id gitx.Reposito
 	text := "target committed line\ntarget disk change\n"
 	hash := sha256.Sum256([]byte(text))
 	ci := targetLogCommit(0)
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.blame" {
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
+		switch p.Method {
+		case "git.blame":
 			var q rpc.GitBlameParams
 			if err := json.Unmarshal(p.Params, &q); err != nil {
 				return nil, err
@@ -40,9 +37,8 @@ func targetGitBlameHandler(t *testing.T, f *hostControlFixture, id gitx.Reposito
 				{Hash: ci.Hash, Author: ci.Author, Time: ci.Time, Summary: ci.Subject, Text: "target committed line"},
 				{Hash: strings.Repeat("0", 40), Author: "Not Committed Yet", Time: ci.Time, Summary: "Uncommitted", Text: "target disk change"},
 			}}, nil
-		}
-		if p.Method == "git.commitFiles" {
-			out, err := normal(ctx, p)
+		case "git.commitFiles":
+			out, err := next(ctx, p)
 			if err != nil {
 				return nil, err
 			}
@@ -50,9 +46,8 @@ func targetGitBlameHandler(t *testing.T, f *hostControlFixture, id gitx.Reposito
 			detail.Files = append(detail.Files, gitx.FileChange{Path: "src/detail.txt", Status: 'M'})
 			return detail, nil
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		return next(ctx, p)
+	})
 }
 
 func targetBlameFixture(t *testing.T) (*app, *hostControlFixture, *filesView, *fileDoc, *ui.Tester) {
@@ -61,12 +56,7 @@ func targetBlameFixture(t *testing.T) (*app, *hostControlFixture, *filesView, *f
 	targetGitLogHandler(t, f, out.Repos[0].Identity, 3)
 	targetGitContentHandler(t, f, out.Repos[0].Identity, []byte("target revision\n"), []byte("target worktree\n"))
 	targetGitBlameHandler(t, f, out.Repos[0].Identity)
-	p := previewApp(t)
-	p.host, p.viewID = a.host, "remote"
-	p.workspaces, p.projects, p.selected, p.files = a.workspaces, a.projects, a.selected, a.files
-	p.indexWorkspaces()
-	p.activeTerm = map[string]string{}
-	a = p
+	a = attachRemotePreviewApp(t, a)
 	discoverTargetGit(t, a, v)
 	a.openFile(&a.workspaces[0], filepath.Join(v.root, "same.txt"), 0, [2]int{})
 	tt := newTester(a.build, 1200, 760)
@@ -125,21 +115,7 @@ func TestTargetGitBlameFailurePreserves(t *testing.T) {
 	a, f, v, d, tt := targetBlameFixture(t)
 	openTargetBlame(t, a, v, d, tt)
 	bd := d.blame
-	var calls atomic.Int32
-	var fail atomic.Bool
-	fail.Store(true)
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.blame" {
-			calls.Add(1)
-			if fail.Load() {
-				return nil, rpc.Errorf(rpc.CodeConflict, "worktree changed")
-			}
-		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+	calls, fail := failDesktopMethod(f, "git.blame", rpc.Errorf(rpc.CodeConflict, "worktree changed"))
 	a.loadTargetBlame(v, d)
 	until(t, tt, "blame error", func() bool { return !bd.loading && bd.err != "" })
 	for range 5 {
@@ -161,31 +137,17 @@ func TestTargetGitBlameLateAndResume(t *testing.T) {
 			a, f, v, d, tt := targetBlameFixture(t)
 			openTargetBlame(t, a, v, d, tt)
 			bd := d.blame
-			entered, release := make(chan struct{}), make(chan struct{})
-			defer close(release)
-			var calls atomic.Int32
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				if p.Method == tc.method && calls.Add(1) == 1 {
-					close(entered)
-					<-release
-				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+			gate := blockFirstDesktopCall(t, f, tc.method)
 			if tc.method == "git.blame" {
 				a.loadTargetBlame(v, d)
 			} else {
 				a.selectCommit(bd.root, &bd.sel, targetLogCommit(0))
 			}
-			<-entered
-			seq := bd.read.seq
-			detailSeq := uint64(0)
+			gate.waitEntered(t)
+			seq, detailSeq, old := bd.read.seq, uint64(0), a.request()
 			if bd.sel != nil {
 				detailSeq = bd.sel.read.seq
 			}
-			old := a.request()
 			switch tc.action {
 			case "tab":
 				a.openFile(&a.workspaces[0], filepath.Join(v.root, "other.txt"), 0, [2]int{})
@@ -229,7 +191,7 @@ func TestTargetGitBlameLateAndResume(t *testing.T) {
 				return
 			}
 			until(t, tt, "visible blame resumed", func() bool {
-				if calls.Load() < 2 {
+				if gate.calls.Load() < 2 {
 					return false
 				}
 				if tc.method == "git.blame" {
@@ -242,18 +204,11 @@ func TestTargetGitBlameLateAndResume(t *testing.T) {
 }
 
 func TestPreviewTargetGitBlame(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("POSSE_PREVIEW_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		a, _, v, d, tt := targetBlameFixture(t)
 		openTargetBlame(t, a, v, d, tt)
 		a.selectCommit(d.blame.root, &d.blame.sel, targetLogCommit(0))
 		until(t, tt, "blame detail", func() bool { return d.blame.sel != nil && !d.blame.sel.loading })
-		name := "light"
-		if dark {
-			name = "dark"
-		}
-		savePNG(t, newPreviewTester(a, dark), "remote-git-blame-"+name+".png")
-	}
+		savePNG(t, newPreviewTester(a, dark), "remote-git-blame-"+theme+".png")
+	})
 }

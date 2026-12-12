@@ -2,15 +2,13 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"posse/internal/errtext"
+	"posse/internal/client"
 	"posse/internal/gitx"
 	"posse/internal/rpc"
 	"posse/locales"
@@ -18,38 +16,7 @@ import (
 
 const targetFetchBytes = 4 << 20
 
-// 操作归主机 app 所有，仓库重新发现或窗口切走不能丢掉已发送的 ref。
-// acknowledged 只解除用户明确核对过的未知操作的阻塞，不把它记成成功。
-type targetFetch struct {
-	ref                                  rpc.DesktopOperationRef
-	params                               rpc.GitFetchParams
-	project, workspace                   string
-	request                              appRequest
-	at                                   time.Time
-	result                               *rpc.GitFetchResult
-	err                                  string
-	unknown, done, acknowledged          bool
-	checking, canceling, cancelRequested bool
-	checkSeq                             uint64
-	seen                                 bool
-	automatic                            bool
-	autoKey                              string
-	queryAt                              time.Time
-	repos                                []*gitState
-}
-
-func (s *targetFetch) pending() bool { return !s.done && !s.acknowledged }
-
-func (s *targetFetch) key() string {
-	return fmt.Sprintf("fetch:%s:%s:%d:%d", s.ref.Desktop.ClientID, s.ref.Desktop.InstanceID, s.ref.Desktop.Epoch, s.ref.Sequence)
-}
-
-func (a *app) typedFetch() bool {
-	r := a.request()
-	return r.host != nil || a.remoteHost() || r.client != nil && r.client.Desktop != nil
-}
-
-func (a *app) fetchFor(g *gitState) *targetFetch {
+func findTargetFetch(a *app, g *gitState) *targetFetch {
 	autoKey := ""
 	if g.v != nil {
 		if w := a.workspace(g.v.wsID); w != nil {
@@ -65,6 +32,48 @@ func (a *app) fetchFor(g *gitState) *targetFetch {
 	return nil
 }
 
+var fetchWriteSpec gitWriteSpec[rpc.GitFetchParams, rpc.GitFetchResult]
+
+func init() {
+	fetchWriteSpec = gitWriteSpec[rpc.GitFetchParams, rpc.GitFetchResult]{
+		slice:       func(a *app) *[]*targetFetch { return &a.targetFetches },
+		resultLimit: rpc.GitFetchResultLimit,
+		paramsLimit: rpc.GitFetchParamsLimit,
+		includeRef:  true,
+		defaultWhat: "Fetch",
+		prepare: func(c *client.Client, p rpc.GitFetchParams) (preparedGitOp[rpc.GitFetchResult], error) {
+			return c.PrepareGitFetch(p)
+		},
+		status: func(ctx context.Context, c *client.Client, ref rpc.DesktopOperationRef, p rpc.GitFetchParams) (rpc.DesktopOperation, *rpc.GitFetchResult, error) {
+			out, err := c.GitFetchStatus(ctx, ref, p)
+			return out.Operation, out.Result, err
+		},
+		findForFn: findTargetFetch,
+		releaseFn: func(a *app, s *targetFetch) { a.releaseAutoFetch(s) },
+		findFinishRepo: func(a *app, s *targetFetch, v *filesView) *gitState {
+			if findTargetFetch(a, &gitState{repo: s.params.Expected.Root, identity: s.params.Expected}) != s || v.git.identity != s.params.Expected {
+				return nil
+			}
+			return v.git
+		},
+		onFinish: func(a *app, s *targetFetch, out rpc.GitFetchResult, _ appRequest, m locales.Messages, v *filesView, _ *gitState) {
+			a.refreshFetch(s, v)
+			if out.Status == rpc.GitFetchSucceeded && s.request.current() && !s.automatic {
+				a.notify(m.BranchFetched(), "", nil)
+			}
+		},
+		recordSlot:  func(rec *gitOpRecord, s *targetFetch) { rec.target = s },
+		capacityErr: func(m locales.Messages) string { return m.FetchCapacity() },
+	}
+}
+
+func (a *app) typedFetch() bool {
+	r := a.request()
+	return r.host != nil || a.remoteHost() || r.client != nil && r.client.Desktop != nil
+}
+
+func (a *app) fetchFor(g *gitState) *targetFetch { return fetchWriteSpec.findFor(a, g) }
+
 func (a *app) fetchWritable(v *filesView) bool {
 	r := a.request()
 	if r.host != nil && !a.remoteHost() && (v.repos.request.app == nil || !v.repos.request.current()) {
@@ -74,33 +83,18 @@ func (a *app) fetchWritable(v *filesView) bool {
 }
 
 // 每个未决操作预留最大响应空间；只回收完成或明确处置的历史。
-func (a *app) reserveFetch() bool {
-	return a.reserveFetchWithin(gitConsoleMax, targetFetchBytes)
-}
-
+func (a *app) reserveFetch() bool { return fetchWriteSpec.reserve(a, 0) }
 func (a *app) reserveFetchWithin(maxItems, maxBytes int) bool {
-	for {
-		bytes := 0
-		for _, s := range a.targetFetches {
-			b, _ := json.Marshal(s.params)
-			bytes += len(b) + len(s.err) + len(s.project) + len(s.workspace) + len(s.ref.Desktop.ClientID) + len(s.ref.Desktop.InstanceID) + 1024
-			// 用户确认新操作只解除阻塞，原执行和查询仍可能交回完整结果。
-			if !s.done {
-				bytes += rpc.GitFetchResultLimit
-			} else {
-				b, _ := json.Marshal(s.result)
-				bytes += len(b)
-			}
-		}
-		if len(a.targetFetches) < maxItems && bytes+rpc.GitFetchResultLimit+rpc.GitFetchParamsLimit+1024 <= maxBytes {
-			return true
-		}
-		i := slices.IndexFunc(a.targetFetches, func(s *targetFetch) bool { return !s.pending() })
-		if i < 0 {
-			return false
-		}
-		a.targetFetches = slices.Delete(a.targetFetches, i, i+1)
-	}
+	return fetchWriteSpec.reserveWithin(a, maxItems, maxBytes, 0)
+}
+func (a *app) finishFetch(s *targetFetch, out rpc.GitFetchResult, r appRequest, m locales.Messages) {
+	fetchWriteSpec.finish(a, s, out, r, m)
+}
+func (a *app) queryFetch(m locales.Messages, s *targetFetch)  { fetchWriteSpec.query(a, m, s) }
+func (a *app) cancelFetch(m locales.Messages, s *targetFetch) { fetchWriteSpec.cancel(a, m, s) }
+func (a *app) fetchConsole(project string) []gitOpRecord      { return fetchWriteSpec.console(a, project) }
+func (a *app) fetchConsoleRow(s *targetFetch, day string) {
+	fetchWriteSpec.consoleRow(a, s, day, func() { a.fetchState(s, a.files[s.params.WorkspaceID]) })
 }
 
 func (a *app) startFetch(m locales.Messages, w *workspace, v *filesView) {
@@ -121,21 +115,9 @@ func (a *app) startFetch(m locales.Messages, w *workspace, v *filesView) {
 	if !target.writable() {
 		return
 	}
-	if s := a.fetchFor(v.git); s != nil && s.pending() {
-		if !s.unknown {
-			return
-		}
-		a.confirm(m.FetchNewTitle(), m.FetchNewBody(), m.FetchNewAction(), func() {
-			a.update(func() {
-				if !target.writable() || !s.pending() || !s.unknown || s.checking || s.canceling {
-					return
-				}
-				s.acknowledged = true
-				a.releaseAutoFetch(s)
-				a.startFetch(m, w, v)
-			})
-		})
-		a.markDirty()
+	if fetchWriteSpec.confirmPending(a, m, v.git, m.FetchNewTitle(), m.FetchNewAction(), true, target.writable, func() {
+		a.startFetch(m, w, v)
+	}) {
 		return
 	}
 	a.startTargetFetch(m, target, false)
@@ -145,58 +127,23 @@ func (a *app) startTargetFetch(m locales.Messages, target gitOperationTarget, au
 	if !target.current() || target.request.host != nil && !target.request.snapshot.Controlled {
 		return nil
 	}
-	if !a.reserveFetch() {
-		if !automatic {
-			a.err = m.FetchCapacity()
-		}
-		return nil
-	}
-	r, p := target.request, target.params
-	op, err := r.client.PrepareGitFetch(p)
-	if err != nil {
-		if !automatic {
-			a.err = errtext.Text(err)
-		}
-		return nil
-	}
-	s := &targetFetch{ref: op.Ref(), params: p, project: target.project, workspace: target.workspace, request: r, at: time.Now(), automatic: automatic}
-	a.targetFetches = append(a.targetFetches, s)
-	go func() {
-		// 生命周期不绑定当前视图；网络请求结束也不调用操作取消。
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		if !r.current() {
-			a.update(func() {
-				s.done = true
-				if s.automatic && a.fetchAt[s.autoKey] == s.at {
-					delete(a.fetchAt, s.autoKey)
-				}
-				a.releaseAutoFetch(s)
-			})
-			return
-		}
-		out, err := op.Execute(ctx)
-		a.update(func() {
-			if s.done {
-				return
+	return fetchWriteSpec.run(a, m, target, "Fetch", target.params, nil, gitExecHooks[rpc.GitFetchParams, rpc.GitFetchResult]{
+		quiet:  automatic,
+		initOp: func(s *targetFetch) { s.automatic = automatic },
+		onStale: func(s *targetFetch) {
+			if s.automatic && a.fetchAt[s.autoKey] == s.at {
+				delete(a.fetchAt, s.autoKey)
 			}
-			if err != nil {
-				var re *rpc.Error
-				if s.automatic && errors.As(err, &re) && re.Code == rpc.CodeBusy {
-					a.skipAutoFetch(s)
-					return
-				}
-				s.unknown = !errors.As(err, &re) || re.Code == rpc.CodeOutcomeUnknown
-				s.done, s.err = !s.unknown, errtext.Text(err)
-				if s.done {
-					a.releaseAutoFetch(s)
-				}
-				return
+		},
+		onExecErr: func(s *targetFetch, err error) bool {
+			var re *rpc.Error
+			if s.automatic && errors.As(err, &re) && re.Code == rpc.CodeBusy {
+				a.skipAutoFetch(s)
+				return true
 			}
-			a.finishFetch(s, out, r, m)
-		})
-	}()
-	return s
+			return false
+		},
+	})
 }
 
 // 常驻进程交接或其他写入占着时服务没有接受这次 Fetch：不留失败记录，稍后再试。
@@ -216,103 +163,12 @@ func (a *app) skipAutoFetch(s *targetFetch) {
 	a.fetchRetry[s.autoKey] = time.Now().Add(autoFetchBusyRetry)
 }
 
-func (a *app) finishFetch(s *targetFetch, out rpc.GitFetchResult, r appRequest, m locales.Messages) {
-	// 回收后的旧回调不再持有结果，也不能把记录重新放回 Console。
-	if s.done || !slices.Contains(a.targetFetches, s) {
-		return
-	}
-	s.result, s.done, s.unknown = &out, true, false
-	defer a.releaseAutoFetch(s)
-	s.err = ""
-	if out.Error != nil {
-		s.err = errtext.Text(out.Error)
-	}
-	if !r.current() || s.acknowledged || a.fetchFor(&gitState{repo: s.params.Expected.Root, identity: s.params.Expected}) != s {
-		return
-	}
-	v := a.files[s.params.WorkspaceID]
-	if v == nil || v.git.identity != s.params.Expected {
-		return
-	}
-	a.refreshFetch(s, v)
-	if out.Status == rpc.GitFetchSucceeded && s.request.current() && !s.automatic {
-		a.notify(m.BranchFetched(), "", nil)
-	}
-}
-
 func (a *app) refreshFetch(s *targetFetch, v *filesView) {
 	if !a.targetGitReady() || a.files[v.wsID] != v {
 		return
 	}
 	a.refreshGit(v)
 	a.refsChanged(s.project)
-}
-
-func (a *app) queryFetch(m locales.Messages, s *targetFetch) {
-	r := a.request()
-	if !r.current() || r.client == nil || r.client.Desktop == nil || s.checking || s.canceling || s.done || !slices.Contains(a.targetFetches, s) {
-		return
-	}
-	s.checkSeq++
-	seq := s.checkSeq
-	s.checking = true
-	s.queryAt = time.Now()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		out, err := r.client.GitFetchStatus(ctx, s.ref, s.params)
-		a.update(func() {
-			if s.checkSeq != seq {
-				return
-			}
-			s.checking = false
-			if s.done {
-				return
-			}
-			if err != nil {
-				s.err = errtext.Text(err)
-				return
-			}
-			if out.Result != nil {
-				a.finishFetch(s, *out.Result, r, m)
-				return
-			}
-			s.err = ""
-			s.unknown = out.Operation.State == "unknown"
-			if out.Operation.State == "done" && out.Operation.Error != nil {
-				s.done, s.err = true, errtext.Text(out.Operation.Error)
-				a.releaseAutoFetch(s)
-			}
-		})
-	}()
-}
-
-func (a *app) cancelFetch(m locales.Messages, s *targetFetch) {
-	r := a.request()
-	if !r.mayWrite() || r.client == nil || r.client.Desktop == nil || !s.pending() || s.canceling || s.checking {
-		return
-	}
-	s.canceling = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		out, err := r.client.CancelDesktopOperation(ctx, s.ref)
-		a.update(func() {
-			s.canceling = false
-			if s.done {
-				return
-			}
-			if err != nil {
-				s.err = errtext.Text(err)
-				return
-			}
-			s.unknown, s.cancelRequested = out.State == "unknown", out.State != "unknown"
-			// cancel 的确认不等于执行完成；done 也经 typed status 核对目标和日志。
-			if out.State == "done" && r.current() {
-				a.queryFetch(m, s)
-			}
-		})
-	}()
 }
 
 // hideFetchBusy 在 Fetch 按钮已经转圈（或状态行写着结果未知）时不再画一条 Fetch 忙碌行。
@@ -377,11 +233,9 @@ func (a *app) fetchStatus(v *filesView) {
 	if !a.typedFetch() {
 		return
 	}
-	s := a.fetchFor(v.git)
-	if s == nil {
-		return
+	if s := a.fetchFor(v.git); s != nil {
+		a.fetchState(s, v)
 	}
-	a.fetchState(s, v)
 }
 
 // fetchState 只在需要用户处理时画状态行：结果未知、失败或只更新了一部分、报错。
@@ -430,48 +284,5 @@ func (a *app) fetchState(s *targetFetch, v *filesView) {
 				}
 			})
 		}
-	})
-}
-
-func (a *app) fetchConsole(project string) []gitOpRecord {
-	var ops []gitOpRecord
-	cleared := a.state.GitConsoleClearedAt[project]
-	for _, s := range a.targetFetches {
-		if s.project != project || !s.pending() && s.at.Before(cleared) {
-			continue
-		}
-		var runs []gitx.Run
-		if s.result != nil {
-			runs = s.result.Logs
-		}
-		ops = append(ops, gitOpRecord{name: "Fetch", runs: runs, repeat: 1, since: s.at, target: s})
-	}
-	return ops
-}
-
-func (a *app) fetchConsoleRow(s *targetFetch, day string) {
-	m := L()
-	ui.Column().Key(s.key()).Style(style.NoShrink(true)).Children(func() {
-		if day != "" {
-			ui.Text(day).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16, 4, 16))
-		}
-		ui.Column().Style(style.Margin(2, 6), style.Padding(6, 8), style.Gap(4)).Children(func() {
-			ui.Row().Style(style.Gap(8)).Children(func() {
-				ui.Text("Fetch").Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
-				ui.Text(s.workspace).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				ui.Spacer()
-				ui.Text(m.AppTimeSeconds(s.at.Local())).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
-			})
-			ui.Text(s.params.Expected.Root).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
-			a.fetchState(s, a.files[s.params.WorkspaceID])
-			if s.result != nil {
-				if s.result.LogsTruncated {
-					ui.Text(m.FetchLogsTruncated()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				}
-				for _, run := range s.result.Logs {
-					gitRunRow(run)
-				}
-			}
-		})
 	})
 }

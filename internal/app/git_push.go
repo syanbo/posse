@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"time"
 
 	"posse/internal/errtext"
 	"posse/internal/gitx"
@@ -116,54 +115,53 @@ func (a *app) loadTargetPush(ps *pushState) {
 		ps.repository = g
 	}
 	r, identity, branch, follow := a.request(), g.identity, ps.branch, ps.followHead
-	ctx, seq := ps.read.start(r)
-	cancel := ps.read.cancel
 	ps.request, ps.loading, ps.resume = r, true, false
-	go func() {
-		defer cancel()
-		var out rpc.GitPushPreviewResult
-		var err error
-		var changedIdentity *gitx.RepositoryIdentity
-		detached := false
-		if follow {
-			var status rpc.GitStatusResult
-			status, err = r.client.GitStatus(ctx, rpc.GitStatusParams{Path: g.repo})
-			if err == nil && status.Identity != identity {
-				err = gitx.ErrRepositoryChanged
-				changedIdentity = &status.Identity
+	type pushFetchOut struct {
+		out             rpc.GitPushPreviewResult
+		branch          string
+		detached        bool
+		changedIdentity *gitx.RepositoryIdentity
+	}
+	runGitRead(a, &ps.read, r,
+		func(ctx context.Context) (pushFetchOut, error) {
+			res := pushFetchOut{branch: branch}
+			if follow {
+				status, err := r.client.GitStatus(ctx, rpc.GitStatusParams{Path: g.repo})
+				if err != nil {
+					return res, err
+				}
+				if status.Identity != identity {
+					res.changedIdentity = &status.Identity
+					return res, gitx.ErrRepositoryChanged
+				}
+				res.branch = status.Status.Head
+				res.detached = res.branch == ""
+				if res.detached {
+					return res, nil
+				}
 			}
-			if err == nil {
-				branch = status.Status.Head
-				detached = branch == ""
-			}
-		}
-		if err == nil && !detached {
-			out, err = r.client.GitPushPreview(ctx, rpc.GitPushPreviewParams{Path: g.repo, Expected: identity, Branch: branch, Limit: 500})
-		}
-		a.update(func() {
-			if ps.read.seq != seq {
-				return
-			}
+			out, err := r.client.GitPushPreview(ctx, rpc.GitPushPreviewParams{Path: g.repo, Expected: identity, Branch: res.branch, Limit: 500})
+			res.out = out
+			return res, err
+		},
+		func(res pushFetchOut, err error) {
 			ps.loading = false
-			if !a.targetPushCurrent(r, ps, g) || g.identity != identity {
+			if !a.targetPushCurrent(r, ps, g) || g.identity != identity || ps.pushing {
 				return
 			}
-			if ps.pushing {
+			if res.changedIdentity != nil {
+				a.targetGitIdentity(g, *res.changedIdentity)
 				return
 			}
-			if changedIdentity != nil {
-				a.targetGitIdentity(g, *changedIdentity)
-				return
-			}
-			if branch != ps.branch {
+			if res.branch != ps.branch {
 				ps.clearDetail()
 				if ps.commit != nil {
 					ps.commit.read.stop()
 				}
 				ps.plan, ps.preview, ps.commit, ps.loaded = gitx.PushPlan{}, nil, nil, false
-				ps.branch = branch
+				ps.branch = res.branch
 			}
-			if detached {
+			if res.detached {
 				ps.err = appL().CompareDetachedPush()
 				return
 			}
@@ -172,6 +170,7 @@ func (a *app) loadTargetPush(ps *pushState) {
 				a.err = ps.err
 				return
 			}
+			out := res.out
 			if !a.targetGitIdentity(g, out.Identity) {
 				return
 			}
@@ -189,8 +188,8 @@ func (a *app) loadTargetPush(ps *pushState) {
 			ps.preview, ps.plan, ps.loaded, ps.err = &out.PushPreviewRead, out.Plan, true, ""
 			ps.previewIdentity = out.Identity
 			a.followPushTip(ps, prevTip)
-		})
-	}()
+		},
+	)
 }
 
 // pushTargetChanged 是推送目标变了（远端、跟踪分支或它的提交），本地分支自己往前走不算。
@@ -242,44 +241,9 @@ func (a *app) loadTargetPushCommit(ps *pushState, ci gitx.CommitInfo) {
 		return
 	}
 	g := ps.repository
-	if g == nil {
-		return
-	}
-	cv := ps.commit
-	if cv != nil {
-		cv.read.stop()
-	}
-	if cv == nil || cv.info.Hash != ci.Hash {
-		ps.clearDetail()
-		cv = &commitView{root: ps.root, info: ci}
-		ps.commit = cv
-	}
-	r, identity := a.request(), g.identity
-	ctx, seq := cv.read.start(r)
-	cancel := cv.read.cancel
-	cv.loading = true
-	go func() {
-		defer cancel()
-		out, err := r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: ci.Hash})
-		a.update(func() {
-			if cv.read.seq != seq {
-				return
-			}
-			cv.loading = false
-			if !a.targetPushCurrent(r, ps, g) || ps.commit != cv || g.identity != identity {
-				return
-			}
-			if err != nil {
-				cv.err = errtext.Text(err)
-				a.err = cv.err
-				return
-			}
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
-			cv.info, cv.files, cv.diffBase, cv.err = out.Commit, out.Files, &out.DiffBase, ""
-		})
-	}()
+	a.loadTargetCommitView(g, ps.root, &ps.commit, ci, ps.clearDetail, func(r appRequest) bool {
+		return a.targetPushCurrent(r, ps, g)
+	}, false)
 }
 
 // retargetTargetPushDetail 把远端推送预览右边的 diff 换成新提交里的同一个文件。
@@ -297,14 +261,13 @@ func (a *app) retargetTargetPushDetail(ps *pushState, v *filesView, info gitx.Co
 		prev = ps.detail.diff.newRev
 	}
 	ps.followGen++
-	gen := ps.followGen
+	gen, seq := ps.followGen, ps.read.seq
 	ps.followFrom = prev
-	seq := ps.read.seq
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	go func() {
-		defer cancel()
-		out, err := r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: info.Hash})
-		a.update(func() {
+	runTargetCall(a,
+		func(ctx context.Context) (rpc.GitCommitFilesResult, error) {
+			return r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: info.Hash})
+		},
+		func(out rpc.GitCommitFilesResult, err error) {
 			if a.push != ps || ps.followGen != gen {
 				return
 			}
@@ -320,8 +283,7 @@ func (a *app) retargetTargetPushDetail(ps *pushState, v *filesView, info gitx.Co
 				return
 			}
 			base := out.DiffBase
-			cv := &commitView{info: out.Commit, root: ps.root, files: out.Files, diffBase: &base}
-			ps.commit = cv
+			ps.commit = &commitView{info: out.Commit, root: ps.root, files: out.Files, diffBase: &base}
 			for i, f := range out.Files {
 				if f.Path == rel {
 					a.pushShow(v, ps, i, true)
@@ -329,6 +291,6 @@ func (a *app) retargetTargetPushDetail(ps *pushState, v *filesView, info gitx.Co
 				}
 			}
 			ps.clearDetail()
-		})
-	}()
+		},
+	)
 }

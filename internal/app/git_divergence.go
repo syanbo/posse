@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"path/filepath"
 
 	"posse/internal/errtext"
@@ -21,9 +22,7 @@ type targetBaseState struct {
 func (g *gitState) cancelTargetBase() {
 	if s := g.baseTrack; s != nil {
 		s.read.stop()
-		s.track.poll.busy = false
-		s.baseline = ""
-		s.resume = true
+		s.track.poll.busy, s.baseline, s.resume = false, "", true
 	}
 }
 
@@ -80,16 +79,12 @@ func (a *app) loadTargetBase(w *workspace, v *filesView, g *gitState) {
 	}
 	s := g.baseTrack
 	r, id, base, previous, old := a.request(), g.identity, s.ref, s.baseline, s.result
-	ctx, seq := s.read.start(r)
-	cancel := s.read.cancel
 	s.request, s.resume, s.track.poll.busy = r, false, true
-	go func() {
-		defer cancel()
-		out, err := r.client.GitDivergence(ctx, rpc.GitDivergenceParams{Path: g.repo, Expected: id, BaseRef: base, PreviousBaseline: previous})
-		a.update(func() {
-			if s.read.seq != seq {
-				return
-			}
+	runGitRead(a, &s.read, r,
+		func(ctx context.Context) (rpc.GitDivergenceResult, error) {
+			return r.client.GitDivergence(ctx, rpc.GitDivergenceParams{Path: g.repo, Expected: id, BaseRef: base, PreviousBaseline: previous})
+		},
+		func(out rpc.GitDivergenceResult, err error) {
 			s.track.poll.done()
 			if !a.targetBaseCurrent(r, v, g, s) || g.identity != id {
 				return
@@ -111,6 +106,6 @@ func (a *app) loadTargetBase(w *workspace, v *filesView, g *gitState) {
 				s.track.basePrediction, s.track.baseReason = out.Prediction, out.Reason
 			}
 			s.baseline, s.track.baseOK, s.track.baseErr = out.Baseline, true, ""
-		})
-	}()
+		},
+	)
 }

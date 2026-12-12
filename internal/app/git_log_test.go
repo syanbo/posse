@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,9 +23,7 @@ func targetLogCommit(i int) gitx.CommitInfo {
 
 func targetGitLogHandler(t *testing.T, f *hostControlFixture, id gitx.RepositoryIdentity, total int) {
 	t.Helper()
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 		switch p.Method {
 		case "git.log":
 			var q rpc.GitLogParams
@@ -56,9 +53,8 @@ func targetGitLogHandler(t *testing.T, f *hostControlFixture, id gitx.Repository
 			ci.Hash = q.Hash
 			return rpc.GitCommitFilesResult{Identity: id, Commit: ci, DiffBase: ci.Parents[0], Files: []gitx.FileChange{{Path: "same.txt", Status: 'M'}}}, nil
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		return next(ctx, p)
+	})
 }
 
 func remoteLogFixture(t *testing.T, total int) (*app, *hostControlFixture, *filesView, *fileDoc) {
@@ -91,9 +87,7 @@ func TestTargetGitLogPagingFiltersAndRetry(t *testing.T) {
 	}
 	var pages atomic.Int32
 	var fail atomic.Bool
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 		if p.Method == "git.log" {
 			var q rpc.GitLogParams
 			json.Unmarshal(p.Params, &q)
@@ -105,9 +99,8 @@ func TestTargetGitLogPagingFiltersAndRetry(t *testing.T) {
 				return nil, rpc.Errorf(rpc.CodeConflict, "references changed")
 			}
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		return next(ctx, p)
+	})
 	a.reloadLog(v, d)
 	settleTargetGit(t, a, func() bool { return !ld.loading })
 	if pages.Load() != 2 || len(ld.commits) != 1200 {
@@ -174,25 +167,13 @@ func TestTargetGitLogLateResults(t *testing.T) {
 		for _, change := range []string{"close", "switch", "identity", "selection", "hide"} {
 			t.Run(method+"/"+change, func(t *testing.T) {
 				a, f, v, d := remoteLogFixture(t, 3)
-				entered, release := make(chan struct{}), make(chan struct{})
-				defer close(release)
-				var calls atomic.Int32
-				f.mu.Lock()
-				normal := f.desktopCall
-				f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-					if p.Method == method && calls.Add(1) == 1 {
-						close(entered)
-						<-release
-					}
-					return normal(ctx, p)
-				}
-				f.mu.Unlock()
+				gate := blockFirstDesktopCall(t, f, method)
 				if method == "git.log" {
 					a.reloadLog(v, d)
 				} else {
 					a.selectCommit(d.log.root, &d.log.commit, d.log.commits[0])
 				}
-				<-entered
+				gate.waitEntered(t)
 				oldCV := d.log.commit
 				switch change {
 				case "close":
@@ -215,7 +196,6 @@ func TestTargetGitLogLateResults(t *testing.T) {
 				case "hide":
 					a.setLogPanel(false)
 				}
-				// 服务仍阻塞时客户端必须已经因生命周期换代而取消。
 				waitFileUpdate(t, a)
 				a.runPending()
 				if method == "git.commitFiles" && oldCV.files != nil {
@@ -228,11 +208,8 @@ func TestTargetGitLogLateResults(t *testing.T) {
 						}
 						return !d.log.commit.loading
 					})
-					if method == "git.log" && len(d.log.commits) != 1 {
-						t.Fatal("old log replaced new filter")
-					}
-					if method == "git.commitFiles" && d.log.commit.info.Hash != targetLogCommit(1).Hash {
-						t.Fatal("old selection returned")
+					if method == "git.log" && len(d.log.commits) != 1 || method == "git.commitFiles" && d.log.commit.info.Hash != targetLogCommit(1).Hash {
+						t.Fatal("old log or selection won")
 					}
 				}
 			})
@@ -244,13 +221,8 @@ func TestTargetGitLogProductionView(t *testing.T) {
 	a, f, v, out := remoteGitFixture(t)
 	targetGitLogHandler(t, f, out.Repos[0].Identity, 3)
 	targetGitContentHandler(t, f, out.Repos[0].Identity, []byte("target revision\n"), []byte("target worktree\n"))
-	p := previewApp(t)
-	p.host, p.viewID = a.host, "remote"
-	p.workspaces, p.projects, p.selected, p.files = a.workspaces, a.projects, a.selected, a.files
-	p.indexWorkspaces()
-	p.activeTerm = map[string]string{}
-	p.state.LogPanels = map[string]bool{"p": true}
-	a = p
+	a = attachRemotePreviewApp(t, a)
+	a.state.LogPanels = map[string]bool{"p": true}
 	tt := newTester(a.build, 1200, 760)
 	until(t, tt, "restored target log", func() bool { return tt.HasText("Target commit 0") })
 	tt.Advance(300 * time.Millisecond)
@@ -285,29 +257,17 @@ func TestTargetGitLogProductionView(t *testing.T) {
 }
 
 func TestPreviewTargetGitLog(t *testing.T) {
-	dir := os.Getenv("POSSE_PREVIEW_DIR")
-	if dir == "" {
-		t.Skip("POSSE_PREVIEW_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		a, _, v, d := remoteLogFixture(t, 3)
 		a.pollRepo(v.git, true)
 		a.loadBranches(v.git)
 		settleTargetGit(t, a, func() bool { return !v.git.poll.busy && !v.git.branches.loading })
 		a.selectCommit(d.log.root, &d.log.commit, d.log.commits[0])
 		settleTargetGit(t, a, func() bool { return !d.log.commit.loading })
-		name := "light"
-		if dark {
-			name = "dark"
-		}
-		p := previewApp(t)
-		p.host, p.viewID = a.host, "remote"
-		p.workspaces, p.projects, p.selected, p.files = a.workspaces, a.projects, a.selected, a.files
-		p.indexWorkspaces()
-		p.activeTerm = map[string]string{}
+		p := attachRemotePreviewApp(t, a)
 		p.state.LogPanels = map[string]bool{"p": true}
 		v.repos.request = p.request()
-		savePNG(t, newPreviewTester(p, dark), "remote-git-log-"+name+".png")
+		savePNG(t, newPreviewTester(p, dark), "remote-git-log-"+theme+".png")
 		a.openLogIn(&a.workspaces[0], v.git, "", "same.txt")
 		h := v.logCur
 		settleTargetGit(t, a, func() bool { return !h.log.loading })
@@ -315,8 +275,8 @@ func TestPreviewTargetGitLog(t *testing.T) {
 		a.selectHistory(v, h, h.log.commits[0])
 		settleTargetGit(t, a, func() bool { return !h.log.hist.loading && h.log.hist.diff != nil && !h.log.hist.diff.diff.loading })
 		v.repos.request = p.request()
-		savePNG(t, newPreviewTester(p, dark), "remote-git-history-"+name+".png")
-	}
+		savePNG(t, newPreviewTester(p, dark), "remote-git-history-"+theme+".png")
+	})
 }
 
 func TestTargetGitLogDiffBases(t *testing.T) {
@@ -331,9 +291,7 @@ func TestTargetGitLogDiffBases(t *testing.T) {
 			if mode == "root" {
 				ci.Parents = nil
 			}
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+			interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 				if p.Method == "git.commitFiles" {
 					return rpc.GitCommitFilesResult{Identity: v.git.identity, Commit: ci, DiffBase: base, Shallow: mode == "shallow", Files: []gitx.FileChange{{Path: "same.txt", Status: 'M'}}}, nil
 				}
@@ -344,9 +302,8 @@ func TestTargetGitLogDiffBases(t *testing.T) {
 						t.Error("read unavailable parent")
 					}
 				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+				return next(ctx, p)
+			})
 			a.selectCommit(d.log.root, &d.log.commit, ci)
 			settleTargetGit(t, a, func() bool { return !d.log.commit.loading })
 			cv := d.log.commit
@@ -382,24 +339,12 @@ func TestTargetGitLogHistoryCancellation(t *testing.T) {
 				settleTargetGit(t, a, func() bool { return !d.log.loading })
 				d.log.hist = &fileHistory{layout: editor.DiffUnified}
 				h := d.log.hist
-				entered, release := make(chan struct{}), make(chan struct{})
-				defer close(release)
-				var calls atomic.Int32
-				f.mu.Lock()
-				normal := f.desktopCall
-				f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-					if p.Method == method && calls.Add(1) == 1 {
-						close(entered)
-						<-release
-					}
-					return normal(ctx, p)
-				}
-				f.mu.Unlock()
+				gate := blockFirstDesktopCall(t, f, method)
 				a.selectHistory(v, d, d.log.commits[0])
 				if method == "git.blobRange" {
 					settleTargetGit(t, a, func() bool { return !h.loading && h.diff != nil })
 				}
-				<-entered
+				gate.waitEntered(t)
 				old := h.diff
 				if action == "select" {
 					a.selectHistory(v, d, d.log.commits[1])
@@ -423,21 +368,11 @@ func TestTargetGitLogHistoryCancellation(t *testing.T) {
 func TestTargetGitLogHiddenWhileDiscovering(t *testing.T) {
 	a, f, v, out := remoteGitFixture(t)
 	targetGitLogHandler(t, f, out.Repos[0].Identity, 3)
-	entered, release := make(chan struct{}), make(chan struct{})
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.discover" {
-			close(entered)
-			<-release
-		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+	gate := blockFirstDesktopCall(t, f, "git.discover")
 	a.openLog(&a.workspaces[0], "", "")
-	<-entered
+	gate.waitEntered(t)
 	a.setLogPanel(false)
-	close(release)
+	gate.unblock()
 	settleTargetGit(t, a, func() bool { return !v.repos.scanning })
 	if v.logCur != nil || a.logPanelOpen() {
 		t.Fatal("hidden log reopened after discovery")
@@ -454,17 +389,7 @@ func TestTargetGitLogHistoryFailureRetainsDisplay(t *testing.T) {
 	h := d.log.hist
 	settleTargetGit(t, a, func() bool { return !h.loading && h.diff != nil && h.diff.kind == docDiff })
 	old := h.diff
-	var fail atomic.Bool
-	fail.Store(true)
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.commitFiles" && fail.Load() {
-			return nil, rpc.Errorf(rpc.CodeUnknown, "temporary failure")
-		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+	_, fail := failDesktopMethod(f, "git.commitFiles", rpc.Errorf(rpc.CodeUnknown, "temporary failure"))
 	a.selectHistory(v, d, d.log.commits[1])
 	settleTargetGit(t, a, func() bool { return !h.loading })
 	if h.err == "" || h.diff != old || old.diff.state.New.String() != "target revision\n" {
@@ -513,19 +438,7 @@ func TestTargetGitLogPanelResume(t *testing.T) {
 				settleTargetGit(t, a, func() bool { return !d.log.loading })
 				d.log.hist = &fileHistory{layout: editor.DiffUnified}
 			}
-			entered, release := make(chan struct{}), make(chan struct{})
-			defer close(release)
-			var calls atomic.Int32
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				if p.Method == tc.method && calls.Add(1) == 1 {
-					close(entered)
-					<-release
-				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+			gate := blockFirstDesktopCall(t, f, tc.method)
 			switch {
 			case tc.history:
 				a.selectHistory(v, d, d.log.commits[0])
@@ -537,7 +450,7 @@ func TestTargetGitLogPanelResume(t *testing.T) {
 			if tc.method == "git.blobRange" {
 				settleTargetGit(t, a, func() bool { return !d.log.hist.loading && d.log.hist.diff != nil })
 			}
-			<-entered
+			gate.waitEntered(t)
 			tt := targetLogPanelTester(a, v)
 			tt.Frame()
 			tt.Advance(300 * time.Millisecond)
@@ -568,13 +481,13 @@ func TestTargetGitLogPanelResume(t *testing.T) {
 				for range 3 {
 					tt.Frame()
 				}
-				if calls.Load() != 1 || v.logCur == d {
+				if gate.calls.Load() != 1 || v.logCur == d {
 					t.Fatal("closed history restarted")
 				}
 				return
 			}
 			until(t, tt, "resumed visible target log", func() bool {
-				if calls.Load() < 2 {
+				if gate.calls.Load() < 2 {
 					return false
 				}
 				if tc.history {
@@ -599,7 +512,6 @@ func TestTargetGitLogPanelResumesPendingFilter(t *testing.T) {
 	ld := d.log
 	ld.text, ld.author = "needle", "Target"
 	a.applyLogFilter(v, d)
-	// 正常绘帧仍保留防抖，不提前应用。
 	tt.Frame()
 	if ld.filter.Text != "" {
 		t.Fatal("visible panel bypassed filter debounce")

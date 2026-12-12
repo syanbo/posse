@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -36,9 +35,7 @@ func worktreeFixture(t *testing.T) (*app, *hostControlFixture, *filesView, *file
 	a, f, v, draft, tt := targetCompareFixture(t, 3)
 	id := v.git.identity
 	st := &worktreeTestState{text: "target working file\n", baseline: strings.Repeat("b", 64)}
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 		st.mu.Lock()
 		text, baseline, fail := st.text, st.baseline, st.fail
 		if p.Method == "git.worktreeCompare" {
@@ -93,9 +90,8 @@ func worktreeFixture(t *testing.T) (*app, *hostControlFixture, *filesView, *file
 				return nil, rpc.Errorf(rpc.CodeInternal, "rename ignored original path")
 			}
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		return next(ctx, p)
+	})
 	return a, f, v, draft, tt, st
 }
 
@@ -121,6 +117,12 @@ func clickWorktreeFile(t *testing.T, v *filesView, tt *ui.Tester, path string) *
 	return v.cur
 }
 
+func (st *worktreeTestState) counts() (int, int) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.compares, st.resources
+}
+
 func TestTargetGitWorktreeProduction(t *testing.T) {
 	a, _, v, draft, tt, st := worktreeFixture(t)
 	draft.ed.Buffer.Set("unsaved worktree draft")
@@ -143,17 +145,12 @@ func TestTargetGitWorktreeProduction(t *testing.T) {
 	if draft.ed.Buffer != buffer || buffer.String() != "unsaved worktree draft" {
 		t.Fatal("dirty editor overwritten")
 	}
-	st.mu.Lock()
-	before := st.compares
-	st.mu.Unlock()
+	before, _ := st.counts()
 	for range 3 {
 		a.reloadTargetDiff(v, d)
 		until(t, tt, "single file poll", func() bool { return !d.diff.loading })
 	}
-	st.mu.Lock()
-	after := st.compares
-	st.mu.Unlock()
-	if after != before {
+	if after, _ := st.counts(); after != before {
 		t.Fatal("regular file poll rescanned whole comparison")
 	}
 	for _, path := range []string{"link.png", "module", "gone.txt", "directory.txt"} {
@@ -181,19 +178,12 @@ func TestTargetGitWorktreeProduction(t *testing.T) {
 				t.Fatal("deleted or directory side has file content")
 			}
 		}
-		st.mu.Lock()
-		before = st.compares
-		resources := st.resources
-		st.mu.Unlock()
+		beforeC, beforeR := st.counts()
 		for range 3 {
 			a.reloadTargetDiff(v, d)
 			tt.Frame()
 		}
-		st.mu.Lock()
-		after = st.compares
-		newResources := st.resources
-		st.mu.Unlock()
-		if after != before || resources != newResources {
+		if afterC, afterR := st.counts(); afterC != beforeC || afterR != beforeR {
 			t.Fatal("special entry poll performed a scan or resource read")
 		}
 		a.diffToEditor(&a.workspaces[0], v, d)
@@ -213,8 +203,7 @@ func TestTargetGitWorktreeRefreshBaseline(t *testing.T) {
 				d = clickWorktreeFile(t, v, tt, "src/renamed.txt")
 			}
 			st.mu.Lock()
-			st.text = "new target bytes after listing\n"
-			st.baseline = strings.Repeat("c", 64)
+			st.text, st.baseline = "new target bytes after listing\n", strings.Repeat("c", 64)
 			st.mu.Unlock()
 			if loaded {
 				a.reloadTargetDiff(v, d)
@@ -228,17 +217,12 @@ func TestTargetGitWorktreeRefreshBaseline(t *testing.T) {
 			if d.diff.compareErr == "" {
 				t.Fatal("changed worktree shown under old baseline")
 			}
-			st.mu.Lock()
-			before := st.compares
-			st.mu.Unlock()
+			before, _ := st.counts()
 			for range 4 {
 				a.reloadTargetDiff(v, d)
 				tt.Frame()
 			}
-			st.mu.Lock()
-			after := st.compares
-			st.mu.Unlock()
-			if before != after {
+			if after, _ := st.counts(); before != after {
 				t.Fatal("stale comparison retried automatically")
 			}
 			oldKey := d.path
@@ -260,42 +244,32 @@ func TestTargetGitWorktreeFailureAndLate(t *testing.T) {
 	t.Run("failure", func(t *testing.T) {
 		a, _, v, _, tt, st := worktreeFixture(t)
 		d := openWorktreeComparison(t, a, v, tt)
-		st.mu.Lock()
-		st.fail = true
-		st.mu.Unlock()
+		setFail := func(b bool) { st.mu.Lock(); st.fail = b; st.mu.Unlock() }
+		setFail(true)
 		a.loadCompare(v, d)
 		until(t, tt, "list failed", func() bool { return !d.comp.loading && d.comp.err != "" })
 		if len(d.comp.changes) != 5 || !tt.HasText("renamed.txt") {
 			t.Fatal("failed refresh lost file list")
 		}
-		st.mu.Lock()
-		before := st.compares
-		st.fail = false
-		st.mu.Unlock()
+		before, _ := st.counts()
+		setFail(false)
 		for range 4 {
 			tt.Frame()
 		}
-		st.mu.Lock()
-		after := st.compares
-		st.mu.Unlock()
-		if before != after {
+		if after, _ := st.counts(); before != after {
 			t.Fatal("failed list retried per frame")
 		}
 		if err := tt.Click(locales.In("zh-Hans").CommonRefresh()); err != nil {
 			t.Fatal(err)
 		}
 		until(t, tt, "explicit retry", func() bool { return !d.comp.loading && d.comp.err == "" })
-		st.mu.Lock()
-		st.fail = true
-		st.mu.Unlock()
+		setFail(true)
 		failed := clickWorktreeFile(t, v, tt, "src/renamed.txt")
 		if failed.diff.compareErr == "" {
 			t.Fatal("baseline validation error was hidden")
 		}
 		old := failed.diff
-		st.mu.Lock()
-		st.fail = false
-		st.mu.Unlock()
+		setFail(false)
 		if err := tt.Click(locales.In("zh-Hans").CompareRefresh()); err != nil {
 			t.Fatal(err)
 		}
@@ -305,23 +279,14 @@ func TestTargetGitWorktreeFailureAndLate(t *testing.T) {
 			t.Fatal("same baseline kept failed diff instead of retrying")
 		}
 	})
-	for _, tc := range []struct{ method, action string }{{"git.worktreeCompare", "tab"}, {"git.worktreeCompare", "close"}, {"git.worktreeCompare", "reconnect"}, {"files.resourceRange", "tab"}, {"files.resourceRange", "close"}} {
+	for _, tc := range []struct{ method, action string }{
+		{"git.worktreeCompare", "tab"}, {"git.worktreeCompare", "close"}, {"git.worktreeCompare", "reconnect"},
+		{"files.resourceRange", "tab"}, {"files.resourceRange", "close"},
+	} {
 		t.Run(tc.method+"/"+tc.action, func(t *testing.T) {
 			a, f, v, draft, tt, _ := worktreeFixture(t)
 			d := openWorktreeComparison(t, a, v, tt)
-			entered, release := make(chan struct{}), make(chan struct{})
-			defer close(release)
-			var calls atomic.Int32
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				if p.Method == tc.method && calls.Add(1) == 1 {
-					close(entered)
-					<-release
-				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+			gate := blockFirstDesktopCall(t, f, tc.method)
 			if tc.method == "git.worktreeCompare" {
 				a.loadCompare(v, d)
 			} else {
@@ -329,7 +294,7 @@ func TestTargetGitWorktreeFailureAndLate(t *testing.T) {
 				a.openDiff(&a.workspaces[0], specs[0], specs, true)
 				d = v.cur
 			}
-			<-entered
+			gate.waitEntered(t)
 			old := a.request()
 			switch tc.action {
 			case "tab":
@@ -345,11 +310,8 @@ func TestTargetGitWorktreeFailureAndLate(t *testing.T) {
 				a.markDirty()
 				tt.Frame()
 			}
-			if d.diff != nil && (d.diff.loading || d.diff.loaded) {
-				t.Fatal("hidden diff was not canceled")
-			}
-			if d.comp != nil && d.comp.loading {
-				t.Fatal("hidden list was not canceled")
+			if d.diff != nil && (d.diff.loading || d.diff.loaded) || d.comp != nil && d.comp.loading {
+				t.Fatal("hidden read was not canceled")
 			}
 			if tc.action == "close" {
 				return
@@ -358,13 +320,12 @@ func TestTargetGitWorktreeFailureAndLate(t *testing.T) {
 				if err := a.host.connect(context.Background(), old.client); err != nil {
 					t.Fatal(err)
 				}
-				a.markDirty()
 			} else {
 				v.cur = d
-				a.markDirty()
 			}
+			a.markDirty()
 			until(t, tt, "worktree read resumed", func() bool {
-				if calls.Load() < 2 {
+				if gate.calls.Load() < 2 {
 					return false
 				}
 				if d.diff != nil {
@@ -377,20 +338,13 @@ func TestTargetGitWorktreeFailureAndLate(t *testing.T) {
 }
 
 func TestPreviewTargetGitWorktree(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("POSSE_PREVIEW_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		a, _, v, _, tt, _ := worktreeFixture(t)
 		owner := openWorktreeComparison(t, a, v, tt)
-		name := "light"
-		if dark {
-			name = "dark"
-		}
-		savePNG(t, newPreviewTester(a, dark), "remote-git-worktree-"+name+".png")
+		savePNG(t, newPreviewTester(a, dark), "remote-git-worktree-"+theme+".png")
 		v.cur = owner
 		tt.Frame()
 		clickWorktreeFile(t, v, tt, "module")
-		savePNG(t, newPreviewTester(a, dark), "remote-git-worktree-module-"+name+".png")
-	}
+		savePNG(t, newPreviewTester(a, dark), "remote-git-worktree-module-"+theme+".png")
+	})
 }

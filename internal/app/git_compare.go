@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"slices"
-	"time"
 
 	"posse/internal/errtext"
 	"posse/internal/gitx"
@@ -34,8 +33,7 @@ func (a *app) loadTargetCompare(v *filesView, d *fileDoc) {
 	cd := d.comp
 	g := v.repoAt(cd.root)
 	if g == nil {
-		cd.err = errtext.Text(errRepoGone)
-		cd.request, cd.resume = a.request(), false
+		cd.err, cd.request, cd.resume = errtext.Text(errRepoGone), a.request(), false
 		return
 	}
 	if cd.repository != g {
@@ -45,30 +43,17 @@ func (a *app) loadTargetCompare(v *filesView, d *fileDoc) {
 		cd.otherOID, cd.curOID = "", ""
 		cd.moreOther, cd.moreCur, cd.loaded = false, false, false
 	}
-	r, identity := a.request(), g.identity
-	other, cur := cd.other, cd.cur
-	ctx, seq := cd.read.start(r)
-	cancel := cd.read.cancel
+	r, identity, other, cur := a.request(), g.identity, cd.other, cd.cur
 	cd.request, cd.loading, cd.resume = r, true, false
-	go func() {
-		defer cancel()
-		out, err := r.client.GitCompare(ctx, rpc.GitCompareParams{Path: g.repo, Expected: identity, Current: cur, Other: other, Limit: 1000})
-		a.update(func() {
-			if cd.read.seq != seq {
-				return
-			}
-			cd.loading = false
-			if !a.targetCompareCurrent(r, v, d, cd, g) || g.identity != identity || cd.other != other || cd.cur != cur {
-				return
-			}
-			if err != nil {
-				cd.err = errtext.Text(err)
-				a.err = cd.err
-				return
-			}
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
+	runRepoRead(a, &cd.read, r, g, identity,
+		func(ctx context.Context) (rpc.GitCompareResult, error) {
+			return r.client.GitCompare(ctx, rpc.GitCompareParams{Path: g.repo, Expected: identity, Current: cur, Other: other, Limit: 1000})
+		},
+		func() { cd.loading = false },
+		func() bool { return a.targetCompareCurrent(r, v, d, cd, g) && cd.other == other && cd.cur == cur },
+		func(err error) { cd.err = errtext.Text(err); a.err = cd.err },
+		func(out rpc.GitCompareResult) gitx.RepositoryIdentity { return out.Identity },
+		func(out rpc.GitCompareResult) {
 			prevOther, prevCur := cd.otherOID, cd.curOID
 			cd.onlyOther, cd.onlyCur = out.OnlyOther, out.OnlyCurrent
 			cd.otherOID, cd.curOID = out.OtherOID, out.CurrentOID
@@ -87,8 +72,8 @@ func (a *app) loadTargetCompare(v *filesView, d *fileDoc) {
 				}
 			}
 			a.followCompareDiffs(v, d, prevOther, prevCur)
-		})
-	}()
+		},
+	)
 }
 
 func (a *app) resumeTargetCompare(v *filesView, d *fileDoc) {
@@ -135,28 +120,23 @@ func (a *app) followTargetCompareDiff(v *filesView, d *fileDoc, doc *fileDoc, in
 		return
 	}
 	cd := d.comp
-	g := v.repoAt(cd.root)
-	w := a.workspace(v.wsID)
+	g, w := v.repoAt(cd.root), a.workspace(v.wsID)
 	if g == nil || cd.repository != g || w == nil {
 		return
 	}
-	r, identity := a.request(), g.identity
-	rel := doc.diff.rel
+	r, identity, rel := a.request(), g.identity, doc.diff.rel
 	prevOther, prevCur := "", ""
 	if info.Hash == cd.otherOID {
 		prevOther = prev
 	} else {
 		prevCur = prev
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	go func() {
-		defer cancel()
-		out, err := r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: info.Hash})
-		a.update(func() {
-			if !a.targetCompareCurrent(r, v, d, cd, g) || !diffStillOpen(v, doc, prev, rel) || g.identity != identity {
-				return
-			}
-			if err != nil || !a.targetGitIdentity(g, out.Identity) {
+	runTargetCall(a,
+		func(ctx context.Context) (rpc.GitCommitFilesResult, error) {
+			return r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: info.Hash})
+		},
+		func(out rpc.GitCommitFilesResult, err error) {
+			if !a.targetCompareCurrent(r, v, d, cd, g) || !diffStillOpen(v, doc, prev, rel) || g.identity != identity || err != nil || !a.targetGitIdentity(g, out.Identity) {
 				return
 			}
 			if info.Hash != cd.otherOID && info.Hash != cd.curOID {
@@ -177,8 +157,8 @@ func (a *app) followTargetCompareDiff(v *filesView, d *fileDoc, doc *fileDoc, in
 				spec.oldRev, spec.newRev, spec.label = cd.other, cd.cur, cd.cur
 			}
 			a.reopenDiff(w, v, spec, []diffSpec{spec}, true)
-		})
-	}()
+		},
+	)
 }
 
 func (a *app) loadTargetCompareCommit(v *filesView, d *fileDoc, ci gitx.CommitInfo) {
@@ -190,38 +170,7 @@ func (a *app) loadTargetCompareCommit(v *filesView, d *fileDoc, ci gitx.CommitIn
 	if g == nil || cd.repository != g {
 		return
 	}
-	cv := cd.commit
-	if cv != nil {
-		cv.read.stop()
-	}
-	if cv == nil || cv.info.Hash != ci.Hash {
-		cv = &commitView{root: cd.root, info: ci}
-		cd.commit = cv
-	}
-	r, identity := a.request(), g.identity
-	ctx, seq := cv.read.start(r)
-	cancel := cv.read.cancel
-	cv.loading = true
-	go func() {
-		defer cancel()
-		out, err := r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: ci.Hash})
-		a.update(func() {
-			if cv.read.seq != seq {
-				return
-			}
-			cv.loading = false
-			if !a.targetCompareCurrent(r, v, d, cd, g) || cd.commit != cv || g.identity != identity {
-				return
-			}
-			if err != nil {
-				cv.err = errtext.Text(err)
-				a.err = cv.err
-				return
-			}
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
-			cv.info, cv.files, cv.diffBase, cv.err = out.Commit, out.Files, &out.DiffBase, ""
-		})
-	}()
+	a.loadTargetCommitView(g, cd.root, &cd.commit, ci, nil, func(r appRequest) bool {
+		return a.targetCompareCurrent(r, v, d, cd, g)
+	}, false)
 }

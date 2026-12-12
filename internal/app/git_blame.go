@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"slices"
 
 	"posse/internal/errtext"
@@ -39,9 +40,7 @@ func (a *app) loadTargetBlame(v *filesView, d *fileDoc) {
 	bd := d.blame
 	g := v.repoAt(bd.root)
 	if g == nil {
-		bd.err = errtext.Text(errRepoGone)
-		bd.request = a.request()
-		bd.resume = false
+		bd.err, bd.request, bd.resume = errtext.Text(errRepoGone), a.request(), false
 		return
 	}
 	if bd.repository != g {
@@ -50,36 +49,24 @@ func (a *app) loadTargetBlame(v *filesView, d *fileDoc) {
 		bd.lines, bd.sel, bd.loaded = nil, nil, false
 	}
 	r, identity := a.request(), g.identity
-	ctx, seq := bd.read.start(r)
-	cancel := bd.read.cancel
 	bd.request, bd.loading, bd.resume = r, true, false
-	go func() {
-		defer cancel()
-		out, err := r.client.GitBlame(ctx, rpc.GitBlameParams{Path: g.repo, Expected: identity, File: bd.rel})
-		a.update(func() {
-			if bd.read.seq != seq {
-				return
-			}
-			bd.loading = false
-			if !a.targetBlameCurrent(r, v, d, bd, g) || g.identity != identity {
-				return
-			}
-			if err != nil {
-				bd.err = errtext.Text(err)
-				a.err = bd.err
-				return
-			}
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
+	runRepoRead(a, &bd.read, r, g, identity,
+		func(ctx context.Context) (rpc.GitBlameResult, error) {
+			return r.client.GitBlame(ctx, rpc.GitBlameParams{Path: g.repo, Expected: identity, File: bd.rel})
+		},
+		func() { bd.loading = false },
+		func() bool { return a.targetBlameCurrent(r, v, d, bd, g) },
+		func(err error) { bd.err = errtext.Text(err); a.err = bd.err },
+		func(out rpc.GitBlameResult) gitx.RepositoryIdentity { return out.Identity },
+		func(out rpc.GitBlameResult) {
 			bd.lines, bd.loaded, bd.err = out.Lines, true, ""
 			bd.hits, bd.hitQ = nil, ""
 			if bd.sel != nil && !slices.ContainsFunc(out.Lines, func(l gitx.BlameLine) bool { return l.Hash == bd.sel.info.Hash }) {
 				bd.sel.read.stop()
 				bd.sel = nil
 			}
-		})
-	}()
+		},
+	)
 }
 
 func (a *app) resumeTargetBlame(v *filesView, d *fileDoc) {
@@ -113,38 +100,7 @@ func (a *app) loadTargetBlameCommit(v *filesView, d *fileDoc, ci gitx.CommitInfo
 	if g == nil || bd.repository != g {
 		return
 	}
-	cv := bd.sel
-	if cv != nil {
-		cv.read.stop()
-	}
-	if cv == nil || cv.info.Hash != ci.Hash {
-		cv = &commitView{root: bd.root, info: ci}
-		bd.sel = cv
-	}
-	r, identity := a.request(), g.identity
-	ctx, seq := cv.read.start(r)
-	cancel := cv.read.cancel
-	cv.loading = true
-	go func() {
-		defer cancel()
-		out, err := r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: ci.Hash})
-		a.update(func() {
-			if cv.read.seq != seq {
-				return
-			}
-			cv.loading = false
-			if !a.targetBlameCurrent(r, v, d, bd, g) || bd.sel != cv || g.identity != identity {
-				return
-			}
-			if err != nil {
-				cv.err = errtext.Text(err)
-				a.err = cv.err
-				return
-			}
-			if !a.targetGitIdentity(g, out.Identity) {
-				return
-			}
-			cv.info, cv.files, cv.diffBase, cv.err = out.Commit, out.Files, &out.DiffBase, ""
-		})
-	}()
+	a.loadTargetCommitView(g, bd.root, &bd.sel, ci, nil, func(r appRequest) bool {
+		return a.targetBlameCurrent(r, v, d, bd, g)
+	}, false)
 }

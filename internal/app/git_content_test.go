@@ -10,16 +10,12 @@ import (
 	"fmt"
 	"image"
 	"image/png"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui/editor"
-
 	"posse/internal/files"
 	"posse/internal/gitx"
 	"posse/internal/rpc"
@@ -31,9 +27,7 @@ func targetGitContentHandler(t *testing.T, f *hostControlFixture, id gitx.Reposi
 	oid := hex.EncodeToString(sum[:])
 	hash := sha256.Sum256(work)
 	stamp := files.Stamp{Size: int64(len(work)), Mode: 0600, Ino: 42}
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 		switch p.Method {
 		case "git.file":
 			var q rpc.GitFileParams
@@ -69,9 +63,8 @@ func targetGitContentHandler(t *testing.T, f *hostControlFixture, id gitx.Reposi
 			}
 			return files.Version{Path: filepath.Join(q.Root, q.Path), Stamp: stamp, Hash: hex.EncodeToString(hash[:])}, nil
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		return next(ctx, p)
+	})
 }
 
 func TestTargetGitContentDiff(t *testing.T) {
@@ -133,15 +126,7 @@ func TestTargetGitContentHeadAndFailure(t *testing.T) {
 	if d.ed.DiffBase == nil || d.ed.DiffBase.String() != "committed\n" || d.ed.Buffer.String() != "unsaved\n" {
 		t.Fatalf("baseline failed or changed edits: %s", a.err)
 	}
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.file" {
-			return nil, rpc.Errorf(rpc.CodePermissionDenied, "temporary failure")
-		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+	failDesktopMethod(f, "git.file", rpc.Errorf(rpc.CodePermissionDenied, "temporary failure"))
 	a.loadHead(v, d)
 	settleTargetGit(t, a, func() bool { return !d.headLoading })
 	if d.headFor != "" || d.headBuf.String() != "committed\n" || a.err == "" {
@@ -155,26 +140,17 @@ func TestTargetGitContentHeadAndFailure(t *testing.T) {
 }
 
 func TestPreviewTargetGitContent(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("preview directory required")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		a, f, v, discovery := remoteGitFixture(t)
 		targetGitContentHandler(t, f, discovery.Repos[0].Identity, []byte("const host = 'local';\nconst connected = false;\n"), []byte("const host = 'remote';\nconst connected = true;\n"))
-		p := previewApp(t)
-		p.host, p.viewID = a.host, "remote"
-		p.workspaces, p.projects, p.selected, p.files = a.workspaces, a.projects, a.selected, a.files
-		p.indexWorkspaces()
-		p.activeTerm = map[string]string{}
-		a = p
+		a = attachRemotePreviewApp(t, a)
 		tt := newTester(a.build, 1200, 760)
 		a.openFilesPanel(&a.workspaces[0], sideChanges)
 		until(t, tt, "remote changes", func() bool { return v.git.status != nil })
 		a.openDiff(&a.workspaces[0], diffSpec{root: v.git.repo, rel: "same.txt", oldRev: "HEAD"}, nil, true)
 		until(t, tt, "remote diff", func() bool { return v.cur.kind == docDiff })
-		suffix := map[bool]string{false: "light", true: "dark"}[dark]
-		savePNG(t, newPreviewTester(a, dark), "remote-git-diff-"+suffix+".png")
-	}
+		savePNG(t, newPreviewTester(a, dark), "remote-git-diff-"+theme+".png")
+	})
 }
 
 func TestTargetGitContentLate(t *testing.T) {
@@ -183,30 +159,10 @@ func TestTargetGitContentLate(t *testing.T) {
 			a, f, v, discovery := remoteGitFixture(t)
 			targetGitContentHandler(t, f, discovery.Repos[0].Identity, []byte("before\n"), []byte("after\n"))
 			g := discoverTargetGit(t, a, v)
-			entered, unblock := make(chan struct{}), make(chan struct{})
-			var once sync.Once
-			defer once.Do(func() { close(unblock) })
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				if p.Method == "git.file" {
-					select {
-					case <-entered:
-					default:
-						close(entered)
-						<-unblock
-					}
-				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+			gate := blockFirstDesktopCall(t, f, "git.file")
 			a.openDiff(&a.workspaces[0], diffSpec{root: g.repo, rel: "same.txt", oldRev: "HEAD"}, nil, true)
 			d := v.cur
-			select {
-			case <-entered:
-			case <-time.After(5 * time.Second):
-				t.Fatal("content read did not start")
-			}
+			gate.waitEntered(t)
 			switch mode {
 			case "close":
 				a.dropDoc(v, d)
@@ -222,7 +178,7 @@ func TestTargetGitContentLate(t *testing.T) {
 				a.openDiff(&a.workspaces[0], diffSpec{root: g.repo, rel: "newest.txt", oldRev: "HEAD"}, nil, true)
 				settleTargetGit(t, a, func() bool { return d.diff.loaded })
 			}
-			once.Do(func() { close(unblock) })
+			gate.unblock()
 			settleTargetGit(t, a, func() bool { return !d.diff.loading })
 			if mode == "reverse" {
 				if d.diff.rel != "newest.txt" || d.diff.state.New.String() != "after\n" {
@@ -252,29 +208,11 @@ func targetContentDiffFixture(t *testing.T) (*app, *hostControlFixture, *filesVi
 
 func TestTargetGitContentHeadRefreshRetry(t *testing.T) {
 	a, f, _, g, d := targetContentDiffFixture(t)
-	var reads atomic.Int32
-	var failed atomic.Bool
-	failed.Store(true)
 	stamp := d.diff.stamp
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "git.file" {
-			reads.Add(1)
-			if failed.Load() {
-				return nil, rpc.Errorf(rpc.CodePermissionDenied, "temporary failure")
-			}
-		}
-		if p.Method == "files.stat" {
-			var q rpc.FilePathsParams
-			if err := json.Unmarshal(p.Params, &q); err != nil {
-				return nil, err
-			}
-			return []rpc.FileStatResult{{Path: q.Paths[0], Stamp: stamp}}, nil
-		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+	reads, failed := failDesktopMethod(f, "git.file", rpc.Errorf(rpc.CodePermissionDenied, "temporary failure"))
+	wrapDesktopMethod(t, f, "files.stat", false, func(_ rpc.DesktopCall, q rpc.FilePathsParams) (any, error) {
+		return []rpc.FileStatResult{{Path: q.Paths[0], Stamp: stamp}}, nil
+	})
 	old := g.status
 	g.status = &gitx.Status{Commit: strings.Repeat("b", 40)}
 	a.targetGitChanged(g, old)
@@ -298,19 +236,9 @@ func TestTargetGitContentComparisonSurvivesStat(t *testing.T) {
 	df.state.Old.Reset(text)
 	df.state.New.Reset(text)
 	stamp := df.stamp
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		if p.Method == "files.stat" {
-			var q rpc.FilePathsParams
-			if err := json.Unmarshal(p.Params, &q); err != nil {
-				return nil, err
-			}
-			return []rpc.FileStatResult{{Path: q.Paths[0], Stamp: stamp}}, nil
-		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+	wrapDesktopMethod(t, f, "files.stat", false, func(_ rpc.DesktopCall, q rpc.FilePathsParams) (any, error) {
+		return []rpc.FileStatResult{{Path: q.Paths[0], Stamp: stamp}}, nil
+	})
 	a.toggleIgnoreSpace(d)
 	deadline := time.Now().Add(5 * time.Second)
 	queued := false

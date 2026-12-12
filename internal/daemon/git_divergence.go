@@ -10,31 +10,26 @@ import (
 )
 
 func (d *Daemon) gitDivergence(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p rpc.GitDivergenceParams
-	if err := gitReadParams(ctx, raw, &p); err != nil {
-		return nil, err
-	}
-	if !gitx.ValidDivergenceQuery(p.BaseRef, p.PreviousBaseline) {
-		return nil, gitReadError(ctx, gitx.ErrDivergenceQuery)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	ctx = gitx.WithReadLimit(ctx, rpc.GitDivergenceReadLimit)
-	id, err := gitFileIdentity(ctx, p.Path, p.Expected)
-	if err != nil {
-		return nil, err
-	}
-	result, readErr := gitx.ReadDivergenceChecked(ctx, id, p.BaseRef, p.PreviousBaseline)
-	if err := gitx.CheckRepositoryIdentity(ctx, p.Path, id); err != nil {
-		return nil, gitReadError(ctx, err)
-	}
-	if readErr != nil {
-		return nil, gitReadError(ctx, readErr)
-	}
-	out := rpc.GitDivergenceResult{Identity: id, BaseRef: p.BaseRef, DivergenceRead: result}
-	// 读取份额比回复上限大，冲突列表放不进回复时按超出预测范围处理。
-	if encoded, err := json.Marshal(out); err == nil && len(encoded) > rpc.GitReadLimit {
-		out.Prediction, out.Reason, out.Conflicts = gitx.DivergenceUnavailable, gitx.DivergenceLimit, []string{}
-	}
-	return gitReadResult(ctx, out)
+	return handleGitRepoRead(ctx, raw,
+		func(p rpc.GitDivergenceParams) (string, rpc.GitRepositoryIdentity) { return p.Path, p.Expected },
+		func(p rpc.GitDivergenceParams) error {
+			return gitInvalid(gitx.ValidDivergenceQuery(p.BaseRef, p.PreviousBaseline), gitx.ErrDivergenceQuery)
+		},
+		func(ctx context.Context) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			return gitx.WithReadLimit(ctx, rpc.GitDivergenceReadLimit), cancel
+		},
+		func(ctx context.Context, p rpc.GitDivergenceParams, id rpc.GitRepositoryIdentity) (rpc.GitDivergenceResult, error) {
+			r, err := gitx.ReadDivergenceChecked(ctx, id, p.BaseRef, p.PreviousBaseline)
+			if err != nil {
+				return rpc.GitDivergenceResult{}, err
+			}
+			out := rpc.GitDivergenceResult{Identity: id, BaseRef: p.BaseRef, DivergenceRead: r}
+			// 读取份额比回复上限大，冲突列表放不进回复时按超出预测范围处理。
+			if encoded, err := json.Marshal(out); err == nil && len(encoded) > rpc.GitReadLimit {
+				out.Prediction, out.Reason, out.Conflicts = gitx.DivergenceUnavailable, gitx.DivergenceLimit, []string{}
+			}
+			return out, nil
+		},
+	)
 }

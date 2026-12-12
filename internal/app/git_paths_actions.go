@@ -6,10 +6,10 @@ import (
 	"encoding/hex"
 	"path/filepath"
 	"slices"
-	"time"
 
 	"github.com/egoist/mygo/ui/editor"
 	"posse/internal/errtext"
+	"posse/internal/files"
 	"posse/internal/gitx"
 	"posse/internal/rpc"
 	"posse/locales"
@@ -50,37 +50,15 @@ func (a *app) preparePaths(m locales.Messages, target gitOperationTarget, what s
 		a.startTargetPaths(m, target, what, p, check, completed)
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		var err error
-		groups := [][]rpc.GitPath{p.Restore, p.Remove}
-		if p.Action == rpc.GitPathsTake {
-			groups = [][]rpc.GitPath{p.Paths}
-		}
-		for _, group := range groups {
-			for i := range group {
-				item := &group[i]
-				version, readErr := target.request.saveVersion(ctx, filepath.Join(p.Expected.Root, filepath.FromSlash(item.Entry.Path)))
-				if readErr != nil {
-					err = readErr
-					break
-				}
-				item.Version = &version
-				if item.Entry.Orig != "" && p.Action == rpc.GitPathsRollback {
-					version, readErr := target.request.saveVersion(ctx, filepath.Join(p.Expected.Root, filepath.FromSlash(item.Entry.Orig)))
-					if readErr != nil {
-						err = readErr
-						break
-					}
-					item.OrigVersion = &version
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
-		a.update(func() {
+	groups := [][]rpc.GitPath{p.Restore, p.Remove}
+	if p.Action == rpc.GitPathsTake {
+		groups = [][]rpc.GitPath{p.Paths}
+	}
+	runTargetCall(a,
+		func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, readGitPathVersions(ctx, target.request, p.Expected.Root, p.Action == rpc.GitPathsRollback, groups...)
+		},
+		func(_ struct{}, err error) {
 			if !target.writable() || !a.pathsControls() {
 				return
 			}
@@ -89,8 +67,8 @@ func (a *app) preparePaths(m locales.Messages, target gitOperationTarget, what s
 				return
 			}
 			a.startTargetPaths(m, target, what, p, check, completed)
-		})
-	}()
+		},
+	)
 }
 
 func (a *app) targetRollback(m locales.Messages, r rollbackDlg, done func()) {
@@ -131,8 +109,7 @@ func (a *app) targetRevertHunk(m locales.Messages, v *filesView, d *fileDoc, i i
 	if df == nil || !df.worktree() || d.kind != docDiff || i < 0 || i >= len(df.state.Hunks()) {
 		return
 	}
-	g := v.repoAt(df.root)
-	w := a.workspace(v.wsID)
+	g, w := v.repoAt(df.root), a.workspace(v.wsID)
 	if g == nil || w == nil || g.status == nil || !a.pathsWritable(v, g) {
 		return
 	}
@@ -150,11 +127,11 @@ func (a *app) targetRevertHunk(m locales.Messages, v *filesView, d *fileDoc, i i
 	p := rpc.GitPathsParams{GitFetchParams: target.params, Action: rpc.GitPathsWrite, Head: g.status.Commit, Paths: []rpc.GitPath{{Entry: g.status.Entries[index]}}, Data: data, Hash: hex.EncodeToString(sum[:])}
 	seq := df.contentSeq
 	current := func() bool { return d.diff == df && df.contentSeq == seq && df.stamp.Same(stamp) && d.kind == docDiff }
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		version, err := target.request.saveVersion(ctx, filepath.Join(p.Expected.Root, filepath.FromSlash(df.rel)))
-		a.update(func() {
+	runTargetCall(a,
+		func(ctx context.Context) (files.Version, error) {
+			return target.request.saveVersion(ctx, filepath.Join(p.Expected.Root, filepath.FromSlash(df.rel)))
+		},
+		func(version files.Version, err error) {
 			if !target.writable() || !a.pathsControls() || !current() {
 				return
 			}
@@ -184,6 +161,6 @@ func (a *app) targetRevertHunk(m locales.Messages, v *filesView, d *fileDoc, i i
 					a.loadDiff(v, d)
 				}
 			})
-		})
-	}()
+		},
+	)
 }

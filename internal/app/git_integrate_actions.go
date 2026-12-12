@@ -2,10 +2,11 @@ package app
 
 import (
 	"context"
+	"slices"
+
 	"posse/internal/gitx"
 	"posse/internal/rpc"
 	"posse/locales"
-	"slices"
 )
 
 func (a *app) integrateParams(w *workspace, v *filesView, g *gitState, action string) (gitOperationTarget, rpc.GitIntegrateParams, bool) {
@@ -24,8 +25,7 @@ func (a *app) integrateBranch(m locales.Messages, w *workspace, v *filesView, b,
 	what := m.GitMerge()
 	if action == rpc.GitIntegrateRebase {
 		what = m.GitOpRebase()
-	}
-	if action == rpc.GitIntegrateCheckoutRebase {
+	} else if action == rpc.GitIntegrateCheckoutRebase {
 		what = m.BranchCheckoutRebase()
 	}
 	g := v.git
@@ -106,8 +106,7 @@ func (a *app) integrateProgress(m locales.Messages, w *workspace, v *filesView, 
 	what := m.GitContinueOperation(name)
 	if action == rpc.GitIntegrateSkip {
 		what = m.GitSkip()
-	}
-	if action == rpc.GitIntegrateAbort {
+	} else if action == rpc.GitIntegrateAbort {
 		what = m.GitAbort()
 	}
 	var send func()

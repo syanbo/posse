@@ -12,18 +12,10 @@ func TestDesktopGitDiscoverRealPath(t *testing.T) {
 	_, c := gitReadClient(t)
 	base := t.TempDir()
 	root := readGitRepo(t, filepath.Join(base, "repo"), true)
-	sub := filepath.Join(root, "sub")
-	if err := os.Mkdir(sub, 0700); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(base, "linked-sub")
-	if err := os.Symlink(sub, link); err != nil {
-		t.Fatal(err)
-	}
-	plain := filepath.Join(base, "plain")
-	if err := os.Mkdir(plain, 0700); err != nil {
-		t.Fatal(err)
-	}
+	sub, link, plain := filepath.Join(root, "sub"), filepath.Join(base, "linked-sub"), filepath.Join(base, "plain")
+	gitMust(t, os.Mkdir(sub, 0700))
+	gitMust(t, os.Symlink(sub, link))
+	gitMust(t, os.Mkdir(plain, 0700))
 	for _, tc := range []struct {
 		name, path, real string
 		repos            int
@@ -34,13 +26,9 @@ func TestDesktopGitDiscoverRealPath(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := c.GitDiscover(t.Context(), rpc.GitDiscoverParams{Path: tc.path, SingleRepo: true})
-			if err != nil {
-				t.Fatal(err)
-			}
+			gitMust(t, err)
 			real, err := filepath.EvalSymlinks(tc.real)
-			if err != nil {
-				t.Fatal(err)
-			}
+			gitMust(t, err)
 			if out.RealPath != real || len(out.Repos) != tc.repos {
 				t.Fatalf("discovery: %+v, want path %q and %d repos", out, real, tc.repos)
 			}

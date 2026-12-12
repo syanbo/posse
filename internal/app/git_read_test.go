@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui/editor"
-
 	"posse/internal/files"
 	"posse/internal/gitx"
 	"posse/internal/rpc"
@@ -33,9 +32,7 @@ func remoteGitFixture(t *testing.T) (*app, *hostControlFixture, *filesView, rpc.
 	v := &filesView{wsID: "w", root: root, remote: true, tree: files.NewTree(root)}
 	newGitStates(v)
 	a.files = map[string]*filesView{"w": v}
-	f.mu.Lock()
-	fileCall := f.desktopCall
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 		switch p.Method {
 		case "git.discover":
 			return discovery, nil
@@ -59,17 +56,16 @@ func remoteGitFixture(t *testing.T) (*app, *hostControlFixture, *filesView, rpc.
 			if err := json.Unmarshal(p.Params, &args); err != nil {
 				return nil, err
 			}
-			var out []rpc.FileStatResult
-			for _, path := range args.Paths {
-				out = append(out, rpc.FileStatResult{Path: path, Stamp: stamp})
+			out := make([]rpc.FileStatResult, 0, len(args.Paths))
+			for _, p := range args.Paths {
+				out = append(out, rpc.FileStatResult{Path: p, Stamp: stamp})
 			}
 			return out, nil
 		case "files.list":
 			return files.List{Root: root, Files: []string{"same.txt"}}, nil
 		}
-		return fileCall(ctx, p)
-	}
-	f.mu.Unlock()
+		return next(ctx, p)
+	})
 	if err := os.MkdirAll(filepath.Join(root, ".git"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -123,14 +119,11 @@ func TestTargetGitReadsAndRealPath(t *testing.T) {
 	if err := os.Symlink(v.root, alias); err != nil {
 		t.Fatal(err)
 	}
-	v.root = alias
-	a.workspaces[0].Path = alias
+	v.root, a.workspaces[0].Path = alias, alias
 	discovery.RealPath = filepath.Join(discovery.Repos[0].Root, "remote-sub")
 	discovery.Repos[0].Aliases = []string{filepath.Join(t.TempDir(), "repo-alias")}
-	f.mu.Lock()
-	normal := f.desktopCall
 	var full, light atomic.Int32
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 		if p.Method == "git.discover" {
 			var args rpc.GitDiscoverParams
 			if err := json.Unmarshal(p.Params, &args); err != nil {
@@ -150,9 +143,8 @@ func TestTargetGitReadsAndRealPath(t *testing.T) {
 				light.Add(1)
 			}
 		}
-		return normal(ctx, p)
-	}
-	f.mu.Unlock()
+		return next(ctx, p)
+	})
 	g := discoverTargetGit(t, a, v)
 	if v.realRoot != discovery.RealPath || g != v.repoFor(filepath.Join(alias, "same.txt")) || g != v.repoFor(filepath.Join(g.aliases[0], "same.txt")) {
 		t.Fatalf("remote alias mapping: real=%s g=%+v", v.realRoot, g)
@@ -165,10 +157,7 @@ func TestTargetGitReadsAndRealPath(t *testing.T) {
 	}
 	a.pollRepo(g, true)
 	settleTargetGit(t, a, func() bool { return !g.poll.busy })
-	if got := a.gitBranch(&a.workspaces[0]); got != "target-main" {
-		t.Fatalf("branch = %q", got)
-	}
-	if v.repoBranch(g.repo) != "target-main" || g.head["same.txt"].Added != 3 || len(g.stashes) != 1 || len(v.treeMarks()) == 0 {
+	if a.gitBranch(&a.workspaces[0]) != "target-main" || v.repoBranch(g.repo) != "target-main" || g.head["same.txt"].Added != 3 || len(g.stashes) != 1 || len(v.treeMarks()) == 0 {
 		t.Fatalf("incomplete target state: %+v", g.status)
 	}
 	a.pollRepo(g, false)
@@ -187,13 +176,8 @@ func TestTargetGitProductionViews(t *testing.T) {
 	a, f, v, discovery := remoteGitFixture(t)
 	targetGitContentHandler(t, f, discovery.Repos[0].Identity, []byte("before\n"), []byte("after\n"))
 	targetGitLogHandler(t, f, discovery.Repos[0].Identity, 3)
-	p := previewApp(t)
-	p.host, p.viewID = a.host, "remote"
-	p.workspaces, p.projects, p.selected, p.files = a.workspaces, a.projects, a.selected, a.files
-	p.indexWorkspaces()
-	p.activeTerm = map[string]string{}
-	p.state.LogPanels = map[string]bool{"p": true}
-	a = p
+	a = attachRemotePreviewApp(t, a)
+	a.state.LogPanels = map[string]bool{"p": true}
 	tt := newTester(a.build, 1200, 760)
 	until(t, tt, "remote branch button", func() bool { _, ok := tt.Find("分支 target-main"); return ok })
 	a.err = ""
@@ -208,16 +192,12 @@ func TestTargetGitProductionViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	until(t, tt, "remote branch popup", func() bool { return tt.HasText("feature-target") && tt.HasText("v-target") })
-	if !tt.HasText(locales.In("zh-Hans").FetchManual()) || a.fetchWritable(v) {
-		t.Fatal("viewer fetch entry missing or writable")
+	m := locales.In("zh-Hans")
+	if !tt.HasText(m.FetchManual()) || a.fetchWritable(v) || !tt.HasText(m.BranchUpdateProject()) {
+		t.Fatal("viewer fetch/update popup mismatch")
 	}
-	if !tt.HasText(locales.In("zh-Hans").BranchUpdateProject()) {
-		t.Fatal("target update entry missing")
-	}
-	for _, unwanted := range []string{"Push…", "新建分支…"} {
-		if tt.HasText(unwanted) {
-			t.Fatalf("remote popup exposes %s", unwanted)
-		}
+	if tt.HasText("Push…") || tt.HasText("新建分支…") {
+		t.Fatal("remote popup exposed local write actions")
 	}
 	if err := tt.Click("feature-target"); err != nil {
 		t.Fatal(err)
@@ -275,7 +255,6 @@ func TestTargetGitWriteAndReadGuards(t *testing.T) {
 			if ran.Load() || g.busy != "" || len(g.queue) != 0 {
 				t.Fatal("remote Git closure executed")
 			}
-			// TODO(mygo 1.0): autoFetch reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
 			a.autoFetch(&a.workspaces[0], g.repo, &trackInfo{})
 			if len(a.fetchAt) != 0 {
 				t.Fatal("remote auto fetch changed state")
@@ -292,9 +271,7 @@ func TestTargetGitWriteAndReadGuards(t *testing.T) {
 				t.Fatal("rollback must only open a controlled dialog before confirmation")
 			}
 			var amendReads atomic.Int32
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+			interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 				if p.Method == "git.status" {
 					var q rpc.GitStatusParams
 					json.Unmarshal(p.Params, &q)
@@ -303,9 +280,8 @@ func TestTargetGitWriteAndReadGuards(t *testing.T) {
 						return rpc.GitStatusResult{Identity: g.identity, Status: &gitx.Status{Commit: strings.Repeat("a", 40)}, LastMessage: "full subject\n\nfull body"}, nil
 					}
 				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
+				return next(ctx, p)
+			})
 			a.setAmend(v, true)
 			if controlled {
 				settleTargetGit(t, a, func() bool { return v.ch.message != "" })
@@ -314,11 +290,8 @@ func TestTargetGitWriteAndReadGuards(t *testing.T) {
 				t.Fatal("amend read guard", a.err)
 			}
 			a.syncBase(appL(), &a.workspaces[0], false)
-			if a.err != "" || len(a.targetIntegrations) != 0 {
-				t.Fatal("sync without loaded divergence acted", a.err)
-			}
-			if a.confirmDo != nil || a.promptDlg != nil || len(v.docs) != 0 || len(v.logs) != 0 {
-				t.Fatal("unsupported operation prepared a local callback")
+			if a.err != "" || len(a.targetIntegrations) != 0 || a.confirmDo != nil || a.promptDlg != nil || len(v.docs) != 0 || len(v.logs) != 0 {
+				t.Fatal("unsupported operation prepared a local callback", a.err)
 			}
 			for _, force := range []bool{false, true} {
 				a.err = ""
@@ -327,7 +300,6 @@ func TestTargetGitWriteAndReadGuards(t *testing.T) {
 					t.Fatal("empty push preview prepared a write")
 				}
 			}
-
 			a.err = ""
 			a.checkoutBranch(appL(), &a.workspaces[0], v, gitx.Branch{Name: "other"})
 			if a.err != "" || a.promptDlg != nil || len(a.targetBranches) != 0 {
@@ -337,7 +309,6 @@ func TestTargetGitWriteAndReadGuards(t *testing.T) {
 			if a.err != "" || (a.promptDlg != nil) != controlled || len(a.targetBranches) != 0 {
 				t.Fatal("new branch should only prepare the controlled prompt")
 			}
-
 		})
 	}
 }
@@ -350,32 +321,52 @@ func TestTargetGitFailuresPreserveAndRetry(t *testing.T) {
 	a.loadBranches(g)
 	settleTargetGit(t, a, func() bool { return !g.branches.loading })
 	status := g.status
-	f.mu.Lock()
-	normal := f.desktopCall
-	f.desktopCall = func(context.Context, rpc.DesktopCall) (any, error) {
-		return nil, rpc.Errorf(rpc.CodePermissionDenied, "temporarily unavailable")
+	var fail atomic.Bool
+	fail.Store(true)
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
+		if fail.Load() {
+			return nil, rpc.Errorf(rpc.CodePermissionDenied, "temporarily unavailable")
+		}
+		return next(ctx, p)
+	})
+	runAll := func() {
+		a.scanRepos(v)
+		settleTargetGit(t, a, func() bool { return !v.repos.scanning })
+		a.pollRepo(g, true)
+		settleTargetGit(t, a, func() bool { return !g.poll.busy })
+		a.loadBranches(g)
+		settleTargetGit(t, a, func() bool { return !g.branches.loading })
 	}
-	f.mu.Unlock()
-	a.scanRepos(v)
-	settleTargetGit(t, a, func() bool { return !v.repos.scanning })
-	a.pollRepo(g, true)
-	settleTargetGit(t, a, func() bool { return !g.poll.busy })
-	a.loadBranches(g)
-	settleTargetGit(t, a, func() bool { return !g.branches.loading })
+	runAll()
 	if v.git != g || g.status != status || len(g.stashes) != 1 || len(g.branches.list) != 2 || a.err == "" {
 		t.Fatal("failed read discarded valid state or error")
 	}
-	f.mu.Lock()
-	f.desktopCall = normal
-	f.mu.Unlock()
-	a.scanRepos(v)
-	settleTargetGit(t, a, func() bool { return !v.repos.scanning })
-	a.pollRepo(g, true)
-	settleTargetGit(t, a, func() bool { return !g.poll.busy })
-	a.loadBranches(g)
-	settleTargetGit(t, a, func() bool { return !g.branches.loading })
+	fail.Store(false)
+	runAll()
 	if g.status == status || g.err != "" || len(g.branches.list) != 2 {
 		t.Fatal("retry did not replace state")
+	}
+}
+
+func startReadMethod(a *app, v *filesView, g *gitState, method string) {
+	switch method {
+	case "git.discover":
+		a.scanRepos(v)
+	case "git.status":
+		a.pollRepo(g, true)
+	case "git.branches":
+		a.loadBranches(g)
+	}
+}
+
+func readMethodBusy(v *filesView, g *gitState, method string) bool {
+	switch method {
+	case "git.discover":
+		return v.repos.scanning
+	case "git.status":
+		return g.poll.busy
+	default:
+		return g.branches.loading
 	}
 }
 
@@ -385,42 +376,9 @@ func TestTargetGitLateResults(t *testing.T) {
 			t.Run(method+"/"+mode, func(t *testing.T) {
 				a, f, v, _ := remoteGitFixture(t)
 				g := discoverTargetGit(t, a, v)
-				f.mu.Lock()
-				normal := f.desktopCall
-				entered, release := make(chan struct{}, 1), make(chan struct{})
-				var calls atomic.Int32
-				f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-					out, err := normal(ctx, p)
-					if p.Method == method && calls.Add(1) == 1 {
-						entered <- struct{}{}
-						<-release
-					}
-					return out, err
-				}
-				f.mu.Unlock()
-				t.Cleanup(func() {
-					select {
-					case <-release:
-					default:
-						close(release)
-					}
-				})
-				start := func() {
-					switch method {
-					case "git.discover":
-						a.scanRepos(v)
-					case "git.status":
-						a.pollRepo(g, true)
-					case "git.branches":
-						a.loadBranches(g)
-					}
-				}
-				start()
-				select {
-				case <-entered:
-				case <-time.After(5 * time.Second):
-					t.Fatal("read did not enter")
-				}
+				gate := blockFirstDesktopCall(t, f, method)
+				startReadMethod(a, v, g, method)
+				gate.waitEntered(t)
 				switch mode {
 				case "identity":
 					takeRequestTestControl(t, a)
@@ -436,7 +394,7 @@ func TestTargetGitLateResults(t *testing.T) {
 					delete(a.files, v.wsID)
 					v.cancelGitReads()
 				case "reverse":
-					close(release)
+					gate.unblock()
 					waitFileUpdate(t, a)
 					a.pendingMu.Lock()
 					older := a.pending
@@ -446,17 +404,8 @@ func TestTargetGitLateResults(t *testing.T) {
 						v.repos.read.stop()
 						v.repos.scanning = false
 					}
-					start()
-					settleTargetGit(t, a, func() bool {
-						switch method {
-						case "git.discover":
-							return !v.repos.scanning
-						case "git.status":
-							return !g.poll.busy
-						default:
-							return !g.branches.loading
-						}
-					})
+					startReadMethod(a, v, g, method)
+					settleTargetGit(t, a, func() bool { return !readMethodBusy(v, g, method) })
 					g.status = &gitx.Status{Head: "newest"}
 					g.branches.list = []gitx.Branch{{Name: "newest"}}
 					if method == "git.discover" {
@@ -467,9 +416,8 @@ func TestTargetGitLateResults(t *testing.T) {
 					a.pendingMu.Unlock()
 				}
 				if mode != "reverse" {
-					// 服务尚未回复时客户端就应因身份或视图失效而结束读取。
 					waitFileUpdate(t, a)
-					close(release)
+					gate.unblock()
 				}
 				a.runPending()
 				if mode == "reverse" {
@@ -489,14 +437,10 @@ func TestTargetGitRepositoryIdentityReplacement(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			a, f, v, discovery := remoteGitFixture(t)
 			g := discoverTargetGit(t, a, v)
-			g.status = &gitx.Status{Head: "old"}
-			g.picks = map[string]bool{"same.txt": true}
-			g.autostash = "old"
+			g.status, g.picks, g.autostash = &gitx.Status{Head: "old"}, map[string]bool{"same.txt": true}, "old"
 			discovery.Repos[0].Identity.RootInode++
 			id := discovery.Repos[0].Identity
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+			interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 				switch p.Method {
 				case "git.discover":
 					return discovery, nil
@@ -505,17 +449,9 @@ func TestTargetGitRepositoryIdentityReplacement(t *testing.T) {
 				case "git.branches":
 					return rpc.GitBranchesResult{Identity: id, Branches: []gitx.Branch{{Name: "new"}}}, nil
 				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
-			switch method {
-			case "git.discover":
-				a.scanRepos(v)
-			case "git.status":
-				a.pollRepo(g, true)
-			case "git.branches":
-				a.loadBranches(g)
-			}
+				return next(ctx, p)
+			})
+			startReadMethod(a, v, g, method)
 			settleTargetGit(t, a, func() bool { return v.git != g && v.repos.scanned && !v.repos.scanning })
 			if v.git.identity != id || v.git.status != nil || len(v.git.picks) != 0 || v.git.autostash != "" {
 				t.Fatal("same-root replacement reused old state")
@@ -537,9 +473,7 @@ func TestTargetGitReconnectRetry(t *testing.T) {
 	if err := a.host.connect(context.Background(), old.client); err != nil {
 		t.Fatal(err)
 	}
-	v.repos.scanning = true
-	g.poll.busy = true
-	g.branches.loading = true
+	v.repos.scanning, g.poll.busy, g.branches.loading = true, true, true
 	a.openBranches(&a.workspaces[0])
 	settleTargetGit(t, a, func() bool {
 		return v.repos.scanned && !v.repos.scanning && !v.git.branches.loading && len(v.git.branches.list) == 2
@@ -552,28 +486,19 @@ func TestTargetGitReconnectRetry(t *testing.T) {
 }
 
 func TestPreviewTargetGit(t *testing.T) {
-	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
-		t.Skip("preview directory required")
-	}
-	for _, dark := range []bool{false, true} {
+	withPreviewThemes(t, func(dark bool, theme string) {
 		a, _, v, _ := remoteGitFixture(t)
-		p := previewApp(t)
-		p.host, p.viewID = a.host, "remote"
-		p.workspaces, p.projects, p.selected, p.files = a.workspaces, a.projects, a.selected, a.files
-		p.indexWorkspaces()
-		p.activeTerm = map[string]string{}
-		a = p
+		a = attachRemotePreviewApp(t, a)
 		tt := newTester(a.build, 1200, 760)
 		a.openFilesPanel(&a.workspaces[0], sideChanges)
 		until(t, tt, "remote changes", func() bool { return v.git.status != nil })
-		suffix := map[bool]string{false: "light", true: "dark"}[dark]
-		savePNG(t, newPreviewTester(a, dark), "remote-git-changes-"+suffix+".png")
+		savePNG(t, newPreviewTester(a, dark), "remote-git-changes-"+theme+".png")
 		v.ch.tab = 1
-		savePNG(t, newPreviewTester(a, dark), "remote-git-stashes-"+suffix+".png")
+		savePNG(t, newPreviewTester(a, dark), "remote-git-stashes-"+theme+".png")
 		a.openBranches(&a.workspaces[0])
 		until(t, tt, "remote branches", func() bool { return len(v.git.branches.list) > 0 })
-		savePNG(t, newPreviewTester(a, dark), "remote-git-branches-"+suffix+".png")
-	}
+		savePNG(t, newPreviewTester(a, dark), "remote-git-branches-"+theme+".png")
+	})
 }
 
 func TestTargetGitNewIdentityInvalidatesOlderDiscovery(t *testing.T) {
@@ -582,43 +507,27 @@ func TestTargetGitNewIdentityInvalidatesOlderDiscovery(t *testing.T) {
 	newID := g.identity
 	newID.GitInode++
 	newDiscovery := rpc.GitDiscoverResult{RealPath: old.RealPath, Repos: []rpc.GitRepository{{Root: g.repo, Real: g.real, Identity: newID}}}
-	entered, release := make(chan struct{}, 1), make(chan struct{})
-	var discovers atomic.Int32
-	f.mu.Lock()
-	f.desktopCall = func(_ context.Context, p rpc.DesktopCall) (any, error) {
+	gate := blockFirstDesktopCall(t, f, "git.discover")
+	interceptDesktopCall(f, func(ctx context.Context, p rpc.DesktopCall, next func(context.Context, rpc.DesktopCall) (any, error)) (any, error) {
 		switch p.Method {
 		case "git.discover":
-			if discovers.Add(1) == 1 {
-				entered <- struct{}{}
-				<-release
-				return old, nil
+			if gate.calls.Load() == 0 {
+				return next(ctx, p)
 			}
 			return newDiscovery, nil
 		case "git.status":
 			return rpc.GitStatusResult{Identity: newID, Status: &gitx.Status{Head: "replacement"}}, nil
 		}
 		return nil, rpc.Errorf(rpc.CodeUnknown, "unexpected method")
-	}
-	f.mu.Unlock()
-	t.Cleanup(func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
 	})
 	a.scanRepos(v)
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("discovery did not start")
-	}
+	gate.waitEntered(t)
 	a.pollRepo(g, true)
 	settleTargetGit(t, a, func() bool { return v.git != g && v.repos.scanned && !v.repos.scanning })
-	if discovers.Load() != 2 || v.git.identity != newID {
+	if gate.calls.Load() != 1 || v.git.identity != newID {
 		t.Fatal("identity change did not replace the pending discovery")
 	}
-	close(release)
+	gate.unblock()
 	a.runPending()
 	if v.git.identity != newID {
 		t.Fatal("old discovery revived old repository")
@@ -630,66 +539,26 @@ func TestTargetGitOldResultCannotClearNewBusy(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			a, f, v, _ := remoteGitFixture(t)
 			g := discoverTargetGit(t, a, v)
-			start := func() {
-				switch method {
-				case "git.discover":
-					a.scanRepos(v)
-				case "git.status":
-					a.pollRepo(g, true)
-				case "git.branches":
-					a.loadBranches(g)
-				}
-			}
-			start()
+			startReadMethod(a, v, g, method)
 			waitFileUpdate(t, a)
 			a.pendingMu.Lock()
 			older := a.pending
 			a.pending = nil
 			a.pendingMu.Unlock()
-			entered, release := make(chan struct{}, 1), make(chan struct{})
-			f.mu.Lock()
-			normal := f.desktopCall
-			f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-				if p.Method == method {
-					entered <- struct{}{}
-					<-release
-				}
-				return normal(ctx, p)
-			}
-			f.mu.Unlock()
-			t.Cleanup(func() {
-				select {
-				case <-release:
-				default:
-					close(release)
-				}
-			})
+			gate := blockFirstDesktopCall(t, f, method)
 			if method == "git.discover" {
 				v.repos.read.stop()
 				v.repos.scanning = false
 			}
-			start()
-			select {
-			case <-entered:
-			case <-time.After(5 * time.Second):
-				t.Fatal("new read did not start")
-			}
+			startReadMethod(a, v, g, method)
+			gate.waitEntered(t)
 			for _, fn := range older {
 				fn()
 			}
-			var busy bool
-			switch method {
-			case "git.discover":
-				busy = v.repos.scanning
-			case "git.status":
-				busy = g.poll.busy
-			case "git.branches":
-				busy = g.branches.loading
-			}
-			if !busy {
+			if !readMethodBusy(v, g, method) {
 				t.Fatal("old response cleared new read's busy flag")
 			}
-			close(release)
+			gate.unblock()
 			waitFileUpdate(t, a)
 			a.runPending()
 		})
