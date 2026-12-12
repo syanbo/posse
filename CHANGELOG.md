@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.82
+
+- 接入双端内置 Winkfold 矢量头像体系（6 套风格共 118 款离线 SVG）：覆盖机器人、个人资料/协作成员、SSH 远端电脑与普通项目图标，按各自 ID 确定性分配默认头像并完整保留已有自定义上传与文字/Emoji；桌面与手机端统一为点击预览展开与图标优先操作栏，并向旧版协作房主自动降级兼容。
+- 统一桌面端机器人/讨论页与工作区右侧栏：改为全高单顶栏停靠抽屉（`会话 / 历史 / 文件 / 技能` 页签顺序、开关按钮位置与材质完全对齐），在「会话」页签补齐平铺式「基础」信息区（引擎/模型、权限档位、原地切换工作项目、飞书渠道、技能与边界）及消息计数，并隐藏成员静默态的「未启动 / 空闲」干扰文案。
+- 优化机器人会话列表与手机端交互：机器人首个默认会话统一展示为「主聊天」并置顶第一行（其余未命名并行会话显示「新会话」），清理子行冗余的项目标签与重复发送人前缀；修复桌面端机器人列表选中时的边框与分区抖动；手机端修复机器人未读消息无法消除的游标竞态，延迟栏改为点击原地切换直连/中转并在 3 秒后自动恢复数值。
+
+### English
+
+- Added built-in Winkfold vector avatars across desktop and mobile (6 styles, 118 offline SVGs) for Bots, profiles/collaborators, SSH remote hosts, and project icons with deterministic ID-based defaults while preserving all existing custom uploads and text/emoji icons; unified desktop and mobile pickers onto clickable previews and icon-first action bars with backwards-compatible fallback for older collab hosts.
+- Unified the Bot/Discussion right sidebar with the workspace Files panel: full-height single-header docked drawer (`Chat / History / Files / Skills` tab order, aligned toggle button and chrome), added a flat "Basic" inspector section (engine/model, permission badge, inline workspace switcher, Feishu channel, skills/boundaries) plus message count, and hid noisy "Not started / Idle" labels for standby members.
+- Polished Bot chat lists and mobile interactions: display and pin each bot's first default session as "Main chat" (secondary untitled sessions as "New chat"), removed redundant workspace chips and repeated sender prefixes from sub-rows, eliminated desktop bot list border/partition selection jitter, fixed the mobile bot unread cursor race, and switched mobile latency route display to tap-to-toggle with 3-second auto-revert.
+
 ## 0.1.81
 
 - 修复 Antigravity 机器人冷启动与 `--resume` 懒恢复误判中断：本轮尚未开启前收到的瞬态 OSC `blocked`（如登录态加载期闪过的 `Sign in required` 或首次目录信任提示）保留界面等待状态但不计入工作起点，避免约 4 秒后误判为「worker 未汇报就停止了」。
