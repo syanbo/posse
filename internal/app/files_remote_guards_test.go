@@ -31,14 +31,14 @@ func TestRemoteRepoAutomaticGuards(t *testing.T) {
 	v.repos.list = []*gitState{g}
 
 	a.scanRepos(v)
-	a.pollRepos(nil, v)
+	a.pollRepos(v)
 	a.refreshGit(v)
 	a.refreshRepo(g)
 	a.pollRepo(g, true)
 	a.applyRepos(v, gitx.Discovery{}, false, time.Now(), nil)
 	a.useRepo(v, g)
 	a.gitChanged(g, nil)
-	if a.rescanDue(nil, v) {
+	if a.rescanDue(v) {
 		t.Fatal("remote repository requested a local rescan")
 	}
 	if v.repos.scanning || v.repos.scanned || !v.repos.statAt.IsZero() || v.realRoot != "" || g.poll.busy || v.git != v.repos.none {

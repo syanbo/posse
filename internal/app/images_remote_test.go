@@ -285,7 +285,8 @@ func TestRemoteImagesMenuKeepsDelayedAction(t *testing.T) {
 			x.a.state.RightPanel = panelImages
 			x.a.images.bigKey = it.Key
 			tt := newTester(func() {
-				x.a.mainBody(x.a.workspace(x.a.selected), x.cur)
+				panelAnim := ui.NewAnimated(1, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
+				x.a.mainBody(x.a.workspace(x.a.selected), x.cur, panelAnim)
 			}, 700, 500)
 			settleMenu(tt)
 			m := locales.In("zh-Hans")
@@ -395,8 +396,7 @@ func TestPreviewRemoteImages(t *testing.T) {
 		tt := newTester(func() {
 			c := ui.Current()
 			c.SetTheme(posseTheme(c.Theme().Dark))
-			// TODO(mygo 1.0): .Background(colors(c.Theme()).canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Style(s.Grow(1), s.Background(colors(c.Theme()).canvas)).Children(func() { x.a.imagesPanel(x.cur) })
+			ui.Box().Style(s.Grow(1), s.Background(func() s.Color { return colors(c.Theme()).canvas })).Children(func() { x.a.imagesPanel(x.cur) })
 		}, 320, 900)
 		tt.SetScale(2)
 		tt.SetDark(dark)

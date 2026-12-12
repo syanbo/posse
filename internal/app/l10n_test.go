@@ -21,7 +21,7 @@ import (
 
 // newTester 是测试用的 Tester，界面固定中文：Tester 默认没有语言（取英文），也不随跑测试那台机器的系统语言变。
 func newTester(view func(), width, height int) *ui.Tester {
-	tt := ui.NewTester(view, width, height)
+	tt := ui.NewTester(view, float32(width), float32(height))
 	tt.SetLocale("zh-Hans")
 	return tt
 }

@@ -183,7 +183,7 @@ func TestLarkPickWorkspaceFolderExistingAndNew(t *testing.T) {
 	tt := newPreviewTester(a, false)
 
 	// 1. 选已有工作区目录：直接选中，不调 project.add
-	a.pickLarkWorkspaceFolder(L(nil), larkPickChat)
+	a.pickLarkWorkspaceFolder(appL(), larkPickChat)
 	until(t, tt, "first dialog shown", func() bool { return calls.Load() == 1 })
 	answer <- []string{existingDir}
 	until(t, tt, "existing workspace selected", func() bool {
@@ -197,7 +197,7 @@ func TestLarkPickWorkspaceFolderExistingAndNew(t *testing.T) {
 	}
 
 	// 2. 选带尾随空格的相邻目录 "Notes "：原样传给 project.add，且因 "Notes" 已被占用自动避让重名
-	a.pickLarkWorkspaceFolder(L(nil), larkPickChat)
+	a.pickLarkWorkspaceFolder(appL(), larkPickChat)
 	until(t, tt, "second dialog shown", func() bool { return calls.Load() == 2 })
 	answer <- []string{trailingSpaceDir}
 	until(t, tt, "trailing-space workspace selected", func() bool {
@@ -214,7 +214,7 @@ func TestLarkPickWorkspaceFolderExistingAndNew(t *testing.T) {
 	}
 
 	// 3. 选本地快照未知但 daemon 已占用的重名目录 "team/docs"：首次冲突后自动用 "team-docs" 注册成功
-	a.pickLarkWorkspaceFolder(L(nil), larkPickChat)
+	a.pickLarkWorkspaceFolder(appL(), larkPickChat)
 	until(t, tt, "third dialog shown", func() bool { return calls.Load() == 3 })
 	answer <- []string{conflictDir}
 	until(t, tt, "conflict dir resolved to team-docs", func() bool {
@@ -268,7 +268,7 @@ func TestLarkPickWorkspaceStaleAndDialogError(t *testing.T) {
 	tt := newPreviewTester(a, false)
 
 	// 发起选择，在 project.add 阻塞期间切换到另一个机器人草稿
-	a.pickLarkWorkspaceFolder(L(nil), larkPickBot)
+	a.pickLarkWorkspaceFolder(appL(), larkPickBot)
 	until(t, tt, "dialog shown", func() bool { return calls.Load() == 1 })
 	answer <- []string{newDir}
 	until(t, tt, "project.add started", func() bool { return addStarted.Load() })
@@ -295,7 +295,7 @@ func TestLarkPickWorkspaceStaleAndDialogError(t *testing.T) {
 		return nil, errors.New("permission denied")
 	}
 	t.Cleanup(func() { openDialog = oldDialog })
-	a.pickLarkWorkspaceFolder(L(nil), larkPickBot)
+	a.pickLarkWorkspaceFolder(appL(), larkPickBot)
 	until(t, tt, "dialog error surfaced in form", func() bool {
 		return !a.dialogOpen && !a.lark.botWSPicking && a.lark.botWSErr != ""
 	})

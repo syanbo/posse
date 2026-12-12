@@ -93,10 +93,10 @@ func TestDiscImageViewer(t *testing.T) {
 	if !ok {
 		t.Fatal("white image missing")
 	}
-	x, y := r.X+r.W/2, r.Y+r.H/2
-	tt.Move(x, y)
+	p := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	tt.MoveTo(p)
 	tt.Frame()
-	tt.ClickAt(x, y)
+	tt.ClickAt(p)
 	tt.Frame()
 	if !a.discView.open || filepath.Base(a.discView.path) != "white.png" {
 		t.Fatalf("viewer not opened: %+v", a.discView)

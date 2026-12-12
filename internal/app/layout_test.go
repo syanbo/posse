@@ -505,7 +505,7 @@ func TestColumnsClickAndDrag(t *testing.T) {
 		t.Fatalf("pane %d", a.pane)
 	}
 	// 右栏内容的中间
-	tt.ClickAt(1000, 400)
+	tt.ClickAt(ui.Point{X: 1000, Y: 400})
 	tt.Frame()
 	if a.pane != 1 || a.activeTerm["w1"] != "t3" {
 		t.Fatalf("click right: pane %d active %q", a.pane, a.activeTerm["w1"])
@@ -515,13 +515,13 @@ func TestColumnsClickAndDrag(t *testing.T) {
 	if !ok {
 		t.Fatal("no tab")
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if a.pane != 0 || a.activeTerm["w1"] != "t1" {
 		t.Fatalf("click tab: pane %d active %q", a.pane, a.activeTerm["w1"])
 	}
 	// 点标签栏不算点进哪一栏的内容：焦点不变
-	tt.ClickAt(1100, 20)
+	tt.ClickAt(ui.Point{X: 1100, Y: 20})
 	tt.Frame()
 	if a.pane != 0 {
 		t.Fatalf("click strip moved focus to %d", a.pane)
@@ -541,17 +541,17 @@ func TestColumnsDragTabToEdge(t *testing.T) {
 	if !ok {
 		t.Fatal("no zsh tab")
 	}
-	tt.Press(r.X+r.W/2, r.Y+r.H/2)
+	tt.Press(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0)
 	tt.Frame()
 	for _, x := range []float32{r.X, 400, 200, 60} {
-		tt.Move(x, 400)
+		tt.MoveTo(ui.Point{X: x, Y: 400})
 		tt.Frame()
 	}
 	// 拖着时左栏的左半边盖上淡底
 	if dir := os.Getenv("POSSE_PREVIEW_DIR"); dir != "" {
 		savePNG(t, tt, "columns-drag-edge.png")
 	}
-	tt.Release(60, 400)
+	tt.Release(ui.Point{X: 60, Y: 400})
 	tt.Frame()
 	tt.Frame()
 	if len(a.cols) != 2 || a.cols[0].tabs[0] != "t3" || a.pane != 0 || a.activeTerm["w1"] != "t3" {
@@ -572,14 +572,14 @@ func twoColumnTester(t *testing.T) (*app, *ui.Tester) {
 }
 
 func dragTo(tt *ui.Tester, from, to ui.Point) {
-	tt.Press(from.X, from.Y)
+	tt.Press(from, 0)
 	tt.Frame()
 	for i := 1; i <= 4; i++ {
 		f := float32(i) / 4
-		tt.Move(from.X+(to.X-from.X)*f, from.Y+(to.Y-from.Y)*f)
+		tt.MoveTo(ui.Point{X: from.X + (to.X-from.X)*f, Y: from.Y + (to.Y-from.Y)*f})
 		tt.Frame()
 	}
-	tt.Release(to.X, to.Y)
+	tt.Release(to)
 	tt.Frame()
 	tt.Frame()
 }
@@ -599,6 +599,7 @@ func TestColumnsDragToStripTail(t *testing.T) {
 	st := a.state.Panes["w1"]
 	st.Root.Kids[0].Share, st.Root.Kids[1].Share = 3, 1
 	a.state.Panes["w1"] = st
+	a.markDirty()
 	tt.Frame()
 	zsh := center(t, tt, "zsh")
 	dragTo(tt, zsh, ui.Point{X: 800, Y: zsh.Y})
@@ -629,9 +630,9 @@ func TestColumnsDividerDrag(t *testing.T) {
 	before := a.tree.weight[0]
 	// 从分隔线右侧 3px 抓起（以前会被右格遮挡点空），拖动途中比例立即变化但不写 ui.json
 	seqBefore := uiSaveSeq.Load()
-	tt.Press(gx+3, 400)
+	tt.Press(ui.Point{X: gx + 3, Y: 400}, 0)
 	tt.Frame()
-	tt.Move(gx+3-60, 400)
+	tt.MoveTo(ui.Point{X: gx + 3 - 60, Y: 400})
 	tt.Frame()
 	if a.tree.weight[0] >= before || !strings.HasPrefix(a.resizingSplit, "split") || !a.splitDirty {
 		t.Fatalf("while dragging: weight %v → %v resizing %q dirty %v", before, a.tree.weight[0], a.resizingSplit, a.splitDirty)
@@ -643,7 +644,7 @@ func TestColumnsDividerDrag(t *testing.T) {
 	if d := a.tree.weight[0] - want; d > 0.01 || d < -0.01 {
 		t.Fatalf("while dragging: weight %v, want %v", a.tree.weight[0], want)
 	}
-	tt.Release(gx+3-60, 400)
+	tt.Release(ui.Point{X: gx + 3 - 60, Y: 400})
 	tt.Frame()
 	if a.resizingSplit != "" || a.splitDirty {
 		t.Fatalf("after release: resizing %q dirty %v", a.resizingSplit, a.splitDirty)
@@ -657,33 +658,33 @@ func TestColumnsDividerDrag(t *testing.T) {
 	})
 	// 往左拖过头停在最小宽度，再往右拉回到最小宽度右方时立刻跟手，不累积空拖死区
 	gx = line()
-	tt.Press(gx, 400)
+	tt.Press(ui.Point{X: gx, Y: 400}, 0)
 	tt.Frame()
-	tt.Move(gx-800, 400)
+	tt.MoveTo(ui.Point{X: gx - 800, Y: 400})
 	tt.Frame()
 	if w := a.tree.weight[0] * inner; w < colMinWidth()-2 || w > colMinWidth()+2 {
 		t.Fatalf("min width while dragging: %v, want %v", w, colMinWidth())
 	}
 	// 指针移回最小宽度 + 40px 处，分隔线直接跟到 minWidth + 40px
 	backX := left + colMinWidth() + 40
-	tt.Move(backX, 400)
+	tt.MoveTo(ui.Point{X: backX, Y: 400})
 	tt.Frame()
 	if w := a.tree.weight[0] * inner; w < colMinWidth()+38 || w > colMinWidth()+42 {
 		t.Fatalf("drag back from clamp: %v, want %v", w, colMinWidth()+40)
 	}
-	tt.Release(backX, 400)
+	tt.Release(ui.Point{X: backX, Y: 400})
 	tt.Frame()
 	// 双击平分（含第二下按压松手前微动 3px，不应撤回平分或重新进入拖拽态）
 	gx = line()
-	tt.ClickAt(gx, 400)
-	tt.Press(gx, 400)
+	tt.ClickAt(ui.Point{X: gx, Y: 400})
+	tt.Press(ui.Point{X: gx, Y: 400}, 0)
 	tt.Frame()
-	tt.Move(gx+3, 400)
+	tt.MoveTo(ui.Point{X: gx + 3, Y: 400})
 	tt.Frame()
 	if a.resizingSplit != "" {
 		t.Fatalf("double-click hold jitter should not enter drag: %q", a.resizingSplit)
 	}
-	tt.Release(gx+3, 400)
+	tt.Release(ui.Point{X: gx + 3, Y: 400})
 	tt.Frame()
 	if d := a.tree.weight[0] - a.tree.weight[1]; d > 0.01 || d < -0.01 || a.splitDbl != "" {
 		t.Fatalf("equalize: %v %v dbl=%q", a.tree.weight[0], a.tree.weight[1], a.splitDbl)
@@ -705,17 +706,17 @@ func TestColumnsDragTabToBottom(t *testing.T) {
 	a, tt := twoColumnTester(t)
 	zsh := center(t, tt, "zsh")
 	to := ui.Point{X: 300, Y: 720}
-	tt.Press(zsh.X, zsh.Y)
+	tt.Press(zsh, 0)
 	tt.Frame()
 	for i := 1; i <= 4; i++ {
 		f := float32(i) / 4
-		tt.Move(zsh.X+(to.X-zsh.X)*f, zsh.Y+(to.Y-zsh.Y)*f)
+		tt.MoveTo(ui.Point{X: zsh.X + (to.X-zsh.X)*f, Y: zsh.Y + (to.Y-zsh.Y)*f})
 		tt.Frame()
 	}
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
 		savePNG(t, tt, "columns-drag-bottom.png")
 	}
-	tt.Release(to.X, to.Y)
+	tt.Release(to)
 	tt.Frame()
 	tt.Frame()
 	st := a.state.Panes["w1"]
@@ -728,6 +729,7 @@ func TestColumnsDragTabToBottom(t *testing.T) {
 func TestStaleGripDragReleased(t *testing.T) {
 	a, tt := twoColumnTester(t)
 	a.resizingSplit, a.splitGrab, a.splitDirty, a.splitDbl = "split:w1/9:0", 2, true, "split:w1/9:0"
+	a.markDirty()
 	tt.Frame()
 	tt.Frame()
 	if a.resizingSplit != "" || a.splitGrab != 0 || a.splitDirty || a.splitDbl != "" {

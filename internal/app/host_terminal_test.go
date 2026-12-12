@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
 	"posse/internal/rpc"
@@ -275,9 +276,9 @@ func TestHostTerminalReadOnlyContextMenuAndCopyOnSelectSync(t *testing.T) {
 		terminal.View(term).Key("t1").Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 600, 300)
 	tt.Frame()
-	tt.Press(4, 10)
-	tt.Move(90, 10)
-	tt.Release(90, 10)
+	tt.Press(ui.Point{X: 4, Y: 10}, 0)
+	tt.MoveTo(ui.Point{X: 90, Y: 10})
+	tt.Release(ui.Point{X: 90, Y: 10})
 	tt.Frame()
 	if got := tt.Clipboard(); got == "" {
 		t.Fatal("copy-on-select did not sync to already-attached remote terminal")

@@ -78,7 +78,7 @@ func TestUsageWebTimeline(t *testing.T) {
 	if texts := tt.Texts(); texts[len(texts)-1] == "posse" {
 		t.Fatalf("tip before hover: %q", texts)
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(r.Center())
 	tt.Frame()
 	if texts := tt.Texts(); texts[len(texts)-1] != "posse" {
 		t.Fatalf("no instant tip: %q", texts)

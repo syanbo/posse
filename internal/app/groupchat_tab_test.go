@@ -584,7 +584,7 @@ func TestGroupChatSplitDualDraftIsolation(t *testing.T) {
 	a.openDiscTab("fp/d_1")
 	a.disc.text = "A 的草稿"
 	a.disc.targets = []string{dA.members[0].ID}
-	dA.scroll.Y = 120
+	dA.scrollState().ScrollTo(0, 120)
 	dA.follow = false
 
 	// 切到 B 并设置 B 自己的接收者与草稿
@@ -608,8 +608,8 @@ func TestGroupChatSplitDualDraftIsolation(t *testing.T) {
 	}
 	// 切回 A 时保留 A 的草稿与滚动偏移（不跳顶）
 	a.selectDiscussion("fp/d_1")
-	if a.disc.text != "A 的草稿" || dA.scroll.Y != 120 || dA.follow {
-		t.Fatalf("switching back to A lost draft or scroll position: text=%q scrollY=%v follow=%v", a.disc.text, dA.scroll.Y, dA.follow)
+	if a.disc.text != "A 的草稿" || dA.scrollState().Y() != 120 || dA.follow {
+		t.Fatalf("switching back to A lost draft or scroll position: text=%q scrollY=%v follow=%v", a.disc.text, dA.scrollState().Y(), dA.follow)
 	}
 }
 
@@ -862,20 +862,20 @@ func TestGroupChatPollHostSwitchVanishedAndMemberMenu(t *testing.T) {
 	if !ok {
 		t.Fatal("member row not found in detail panel")
 	}
-	mt.Move(memRect.X+memRect.W/2, memRect.Y+memRect.H/2)
+	mt.MoveTo(memRect.Center())
 	settle(mt)
 	memMore, ok := mt.Find("更多")
 	if !ok {
 		t.Fatal("expected member more button on hover")
 	}
-	mt.ClickAt(memMore.X+memMore.W/2, memMore.Y+memMore.H/2)
+	mt.ClickAt(memMore.Center())
 	settle(mt)
 	rmRect, ok := mt.Find("移除成员…")
 	if !ok {
 		t.Fatal("member more menu did not open")
 	}
 	// 指针移出成员行到菜单项上，菜单不得消失
-	mt.Move(rmRect.X+rmRect.W/2, rmRect.Y+rmRect.H/2)
+	mt.MoveTo(rmRect.Center())
 	settle(mt)
 	if _, ok := mt.Find("移除成员…"); !ok {
 		t.Fatal("member more menu vanished when moving pointer onto menu item")
@@ -1108,7 +1108,7 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	if !ok {
 		t.Fatal("active bot row 'Posse 迭代' missing")
 	}
-	tt.Move(iterRect.X+iterRect.W/2, iterRect.Y+iterRect.H/2)
+	tt.MoveTo(iterRect.Center())
 	settle(tt)
 	if _, ok := tt.Find("新建并行会话"); !ok {
 		t.Fatal("expected hover '+' new parallel chat button")
@@ -1117,19 +1117,19 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	if !ok {
 		t.Fatal("expected hover '···' more button")
 	}
-	tt.ClickAt(moreRect.X+moreRect.W/2, moreRect.Y+moreRect.H/2)
+	tt.ClickAt(moreRect.Center())
 	settle(tt)
 	manageRect, ok := tt.Find("管理机器人…")
 	if !ok {
 		t.Fatal("bot hover more menu did not open")
 	}
-	tt.Move(manageRect.X+manageRect.W/2, manageRect.Y+manageRect.H/2)
+	tt.MoveTo(manageRect.Center())
 	settle(tt)
 	if _, ok := tt.Find("管理机器人…"); !ok {
 		t.Fatal("bot hover more menu vanished when moving pointer onto menu item")
 	}
 	// 点击空白关闭菜单
-	tt.ClickAt(4, 4)
+	tt.ClickAt(ui.Point{X: 4, Y: 4})
 	settle(tt)
 
 	// 3. 展开底部抽屉，显示 2 列紧凑卡片（含「1 条会话」和「点击发起」）
@@ -1236,7 +1236,7 @@ func TestDiscLiveWorkerAutoTabAndSwitchBack(t *testing.T) {
 	if !ok || topTermTab.Y > 60 {
 		t.Fatalf("expected top tab for live worker 'Architect', got ok=%v rect=%+v", ok, topTermTab)
 	}
-	tt.ClickAt(topTermTab.X+topTermTab.W/2, topTermTab.Y+topTermTab.H/2)
+	tt.ClickAt(topTermTab.Center())
 	settle(tt)
 	if st.active != discTermTabKey("t_live_arch") {
 		t.Fatalf("clicking top worker tab did not activate it, got active=%q", st.active)
@@ -1246,7 +1246,7 @@ func TestDiscLiveWorkerAutoTabAndSwitchBack(t *testing.T) {
 	if !ok || topChatTab.Y > 60 {
 		t.Fatalf("expected top chat tab %q, got ok=%v rect=%+v", a.disc.list[0].Title, ok, topChatTab)
 	}
-	tt.ClickAt(topChatTab.X+topChatTab.W/2, topChatTab.Y+topChatTab.H/2)
+	tt.ClickAt(topChatTab.Center())
 	settle(tt)
 	if st.active != "" {
 		t.Fatalf("clicking top chat tab did not switch back to conversation, got active=%q", st.active)

@@ -18,9 +18,9 @@ func TestMCPHealthReturnKeepsServiceAndScroll(t *testing.T) {
 	s.page, s.mcpSel = 1, "iphone-use"
 	tt := newPreviewTesterSize(a, true, 840, 520)
 	m := locales.In("zh-Hans")
-	tt.Scroll(680, 360, 0, 170)
+	tt.Scroll(ui.Point{X: 680, Y: 360}, 0, 170)
 	tt.Frame()
-	y := s.mcpBrowse.detailScroll.Y
+	y := s.mcpBrowse.detailScroll.Y()
 	if y <= 0 {
 		t.Fatalf("MCP detail did not scroll: %+v", s.mcpBrowse.detailScroll)
 	}
@@ -35,8 +35,8 @@ func TestMCPHealthReturnKeepsServiceAndScroll(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if s.mcpBrowse.issues || s.mcpSel != "iphone-use" || s.mcpBrowse.detailScroll.Y != y {
-		t.Fatalf("health return lost reading position: %q, scroll %v (want %v)", s.mcpSel, s.mcpBrowse.detailScroll.Y, y)
+	if s.mcpBrowse.issues || s.mcpSel != "iphone-use" || s.mcpBrowse.detailScroll.Y() != y {
+		t.Fatalf("health return lost reading position: %q, scroll %v (want %v)", s.mcpSel, s.mcpBrowse.detailScroll.Y(), y)
 	}
 	tt.Key(ui.Cmd, ui.KeyB)
 	settle(tt)
@@ -85,7 +85,7 @@ func TestMCPHealthKeyboardAndRescan(t *testing.T) {
 		if !ok {
 			t.Fatal("MCP list not found")
 		}
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H-4)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H - 4})
 	}
 	focusList()
 	tt.Key(0, ui.KeyUp)
@@ -101,6 +101,7 @@ func TestMCPHealthKeyboardAndRescan(t *testing.T) {
 		t.Fatalf("down from first service landed on %q", s.mcpSel)
 	}
 	s.mcpBrowse.issues, s.mcpQuery = true, "missing service"
+	a.markDirty()
 	tt.Frame()
 	focusList()
 	for _, key := range []ui.Key{ui.KeyDown, ui.KeyUp} {
@@ -111,6 +112,7 @@ func TestMCPHealthKeyboardAndRescan(t *testing.T) {
 	}
 	s.mcp.Issues = nil
 	s.mcpQuery = "iphone"
+	a.markDirty()
 	tt.Frame()
 	if s.mcpBrowse.issues || s.mcpSel != "iphone-use" {
 		t.Fatalf("rescan selection: %q, health=%t", s.mcpSel, s.mcpBrowse.issues)

@@ -105,9 +105,9 @@ func TestSkillBrowserNavigation(t *testing.T) {
 			t.Fatalf("file view shows skill action %q", label)
 		}
 	}
-	tt.Scroll(530, 360, 0, 270)
+	tt.Scroll(ui.Point{X: 530, Y: 360}, 0, 270)
 	settle(tt)
-	top := d.mdScroll.Y
+	top := d.mdScroll.Y()
 	if top == 0 {
 		t.Fatal("guide did not scroll")
 	}
@@ -118,7 +118,7 @@ func TestSkillBrowserNavigation(t *testing.T) {
 	click("guide.md")
 	click(panelLabel)
 	settle(tt)
-	if s.tree.panel || s.reader.doc != d || d.mdScroll.Y != top {
+	if s.tree.panel || s.reader.doc != d || d.mdScroll.Y() != top {
 		t.Fatal("closing the file panel lost the open document or reading position")
 	}
 	click("release-guide")
@@ -144,13 +144,13 @@ func TestSkillBrowserNavigation(t *testing.T) {
 		t.Fatal("MCP service list missing")
 	}
 	r, _ = tt.Find("MCP")
-	tt.ClickAt(r.X-12, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X - 12, Y: r.Y + r.H/2})
 	draw()
 	click("体检")
 	click("后退")
 	tt.Key(ui.Cmd, ui.KeyB)
 	settle(tt)
-	if a.sidebarSlot() || s.page != 0 || s.issues || s.reader.doc != d || d.mdScroll.Y != top {
+	if a.sidebarSlot() || s.page != 0 || s.issues || s.reader.doc != d || d.mdScroll.Y() != top {
 		t.Fatal("navigating through MCP, health or hiding the left sidebar lost the document")
 	}
 	tt.Key(ui.Cmd, ui.KeyL)
@@ -211,6 +211,7 @@ func TestSkillBrowserCompactToolbar(t *testing.T) {
 	// 超长技能名在窄工具栏里应被截断省略，不把右侧工具按钮顶出窗口
 	longName := "plugin-namespace:very-long-skill-name-that-must-truncate-in-toolbar"
 	a.skills.cat.Skills[0].Name = longName
+	a.markDirty()
 	tt.Frame()
 	for _, label := range []string{"预览", a.withKey("开关文件栏", "filesPanel"), "关闭技能页"} {
 		r, ok := tt.Find(label)
@@ -239,11 +240,13 @@ func TestSkillFilePanelRemount(t *testing.T) {
 		case "no match":
 			s.query = "unmatched-skill"
 		}
+		a.markDirty()
 		tt.Frame()
 		if _, ok := tt.Find(tree); ok {
 			t.Fatalf("%s kept file tree mounted", away)
 		}
 		s.page, s.issues, s.query = 0, false, ""
+		a.markDirty()
 		tt.Frame()
 		if r, ok := tt.Find(tree); !ok || r.W <= 0 || r.H <= 0 {
 			t.Fatalf("tree did not reappear after %s without another input: %+v", away, r)
@@ -266,6 +269,7 @@ func TestSkillLastUpdateKeepsFileWithSidebarClosed(t *testing.T) {
 		t.Fatal("file must be open while filtering available updates with the sidebar closed")
 	}
 	delete(s.updates.Latest, sk.Name)
+	a.markDirty()
 	tt.Frame()
 	if s.onlyUpdates || s.sel != sk.Dir || s.reader.doc != d {
 		t.Fatalf("after updating the last skill: filter=%t selected=%q doc=%p", s.onlyUpdates, s.sel, s.reader.doc)

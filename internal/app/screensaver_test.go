@@ -544,7 +544,7 @@ func TestScreenSaverSettingsUI(t *testing.T) {
 	}
 
 	// 滚到「本机解锁方式」区域，切到独立密码模式时未设密码：展开设密表单，但不直接落盘为 password 模式
-	tt.Scroll(560, 400, 0, 320)
+	tt.Scroll(ui.Point{X: 560, Y: 400}, 0, 320)
 	tt.Frame()
 	if err := tt.Click("独立密码"); err != nil {
 		t.Fatalf("click password unlock: %v", err)
@@ -553,7 +553,7 @@ func TestScreenSaverSettingsUI(t *testing.T) {
 	if !a.screenSaver.pwdEditing || a.state.ScreenSaverUnlock == screenSaverUnlockPassword {
 		t.Fatalf("expected inline password form without switching unlock mode yet")
 	}
-	tt.Scroll(560, 400, 0, 260)
+	tt.Scroll(ui.Point{X: 560, Y: 400}, 0, 260)
 	tt.Frame()
 
 	// 两次密码不一致报错

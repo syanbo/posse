@@ -35,14 +35,14 @@ func termIDs(ts []terminalInfo) []string {
 
 // drag 按住 from 拖到 to 再松开，中间分几步移动，和真实的拖动一样先越过起拖的距离。
 func drag(tt *ui.Tester, fx, fy, tx, ty float32) {
-	tt.Press(fx, fy)
+	tt.Press(ui.Point{X: fx, Y: fy}, 0)
 	tt.Frame()
 	for i := 1; i <= 5; i++ {
 		f := float32(i) / 5
-		tt.Move(fx+(tx-fx)*f, fy+(ty-fy)*f)
+		tt.MoveTo(ui.Point{X: fx + (tx-fx)*f, Y: fy + (ty-fy)*f})
 		tt.Frame()
 	}
-	tt.Release(tx, ty)
+	tt.Release(ui.Point{X: tx, Y: ty})
 	tt.Frame()
 }
 

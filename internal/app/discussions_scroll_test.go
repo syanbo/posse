@@ -24,13 +24,14 @@ func scrollTester(t *testing.T, extra ...map[string]rpc.Handler) (*app, *ui.Test
 	d.more, d.moreAfter = true, false
 	a.disc.panel, a.disc.quote, a.disc.targets = false, "", nil
 	a.disc.stickBottom()
-	tt.SetSize(1200, 800)
+	a.markDirty()
+	tt.Resize(1200, 800)
 	for range 4 {
 		tt.Frame()
 	}
-	s := &a.disc.d.scroll
-	if s.MaxY <= 0 || s.Y != s.MaxY || !a.disc.d.follow {
-		t.Fatalf("not at the bottom: Y=%v MaxY=%v follow=%v", s.Y, s.MaxY, a.disc.d.follow)
+	s := a.disc.d.scrollState()
+	if s.MaxY() <= 0 || s.Y() != s.MaxY() || !a.disc.d.follow {
+		t.Fatalf("not at the bottom: Y=%v MaxY=%v follow=%v", s.Y(), s.MaxY(), a.disc.d.follow)
 	}
 	r, ok := tt.Find("scroll message 58")
 	if !ok {
@@ -51,24 +52,24 @@ func arrive(a *app, seq int64) {
 // 触控板、滚轮离开底部之后留在原处，新消息不把人拉走，给「N 条新消息」。
 func TestDiscussionScrollLeavesBottom(t *testing.T) {
 	a, tt, x, y := scrollTester(t)
-	s := &a.disc.d.scroll
-	bottom := s.MaxY
-	tt.Scroll(x, y, 0, -300)
+	s := a.disc.d.scrollState()
+	bottom := s.MaxY()
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, -300)
 	settle(tt)
-	if s.Y > bottom-250 || a.disc.d.follow {
-		t.Fatalf("trackpad scroll was pulled back: Y=%v of %v follow=%v", s.Y, bottom, a.disc.d.follow)
+	if s.Y() > bottom-250 || a.disc.d.follow {
+		t.Fatalf("trackpad scroll was pulled back: Y=%v of %v follow=%v", s.Y(), bottom, a.disc.d.follow)
 	}
-	tt.Wheel(x, y, 0, -300)
+	tt.Wheel(ui.Point{X: x, Y: y}, 0, -300, false, 0)
 	tt.Advance(time.Second)
 	settle(tt)
-	if s.Y > bottom-550 {
-		t.Fatalf("wheel did not move further up: Y=%v", s.Y)
+	if s.Y() > bottom-550 {
+		t.Fatalf("wheel did not move further up: Y=%v", s.Y())
 	}
-	at := s.Y
+	at := s.Y()
 	arrive(a, 61)
 	settle(tt)
-	if s.Y != at || a.disc.d.follow {
-		t.Fatalf("new message moved the reader: Y=%v want %v follow=%v", s.Y, at, a.disc.d.follow)
+	if s.Y() != at || a.disc.d.follow {
+		t.Fatalf("new message moved the reader: Y=%v want %v follow=%v", s.Y(), at, a.disc.d.follow)
 	}
 	if !tt.HasText("1 条新消息") {
 		t.Fatalf("no new-message pill; texts %v", tt.Texts())
@@ -79,8 +80,8 @@ func TestDiscussionScrollLeavesBottom(t *testing.T) {
 	}
 	tt.Advance(time.Second)
 	settle(tt)
-	if s.Y != s.MaxY || !a.disc.d.follow {
-		t.Fatalf("pill did not return to the bottom: Y=%v MaxY=%v follow=%v", s.Y, s.MaxY, a.disc.d.follow)
+	if s.Y() != s.MaxY() || !a.disc.d.follow {
+		t.Fatalf("pill did not return to the bottom: Y=%v MaxY=%v follow=%v", s.Y(), s.MaxY(), a.disc.d.follow)
 	}
 }
 
@@ -88,38 +89,38 @@ func TestDiscussionScrollLeavesBottom(t *testing.T) {
 // 那一帧照常跟随也不能把这一格滚轮清掉。
 func TestDiscussionScrollWheelFromBottom(t *testing.T) {
 	a, tt, x, y := scrollTester(t)
-	s := &a.disc.d.scroll
-	bottom := s.MaxY
-	tt.Wheel(x, y, 0, -300)
+	s := a.disc.d.scrollState()
+	bottom := s.MaxY()
+	tt.Wheel(ui.Point{X: x, Y: y}, 0, -300, false, 0)
 	tt.Advance(time.Second)
 	settle(tt)
-	if s.Y > bottom-250 || a.disc.d.follow {
-		t.Fatalf("wheel from the bottom was swallowed: Y=%v of %v follow=%v", s.Y, bottom, a.disc.d.follow)
+	if s.Y() > bottom-250 || a.disc.d.follow {
+		t.Fatalf("wheel from the bottom was swallowed: Y=%v of %v follow=%v", s.Y(), bottom, a.disc.d.follow)
 	}
 }
 
 // 触控板慢慢滚，每帧只动几像素，也能离开底部。
 func TestDiscussionScrollSlowTrackpad(t *testing.T) {
 	a, tt, x, y := scrollTester(t)
-	s := &a.disc.d.scroll
-	bottom := s.MaxY
+	s := a.disc.d.scrollState()
+	bottom := s.MaxY()
 	for range 8 {
-		tt.Scroll(x, y, 0, -3)
+		tt.Scroll(ui.Point{X: x, Y: y}, 0, -3)
 	}
-	if s.Y != bottom-24 || a.disc.d.follow {
-		t.Fatalf("slow trackpad was pulled back: Y=%v of %v follow=%v", s.Y, bottom, a.disc.d.follow)
+	if s.Y() != bottom-24 || a.disc.d.follow {
+		t.Fatalf("slow trackpad was pulled back: Y=%v of %v follow=%v", s.Y(), bottom, a.disc.d.follow)
 	}
 }
 
 // 停在底部时新消息照常跟上。
 func TestDiscussionScrollFollowsAtBottom(t *testing.T) {
 	a, tt, _, _ := scrollTester(t)
-	s := &a.disc.d.scroll
-	old := s.MaxY
+	s := a.disc.d.scrollState()
+	old := s.MaxY()
 	arrive(a, 61)
 	settle(tt)
-	if s.MaxY <= old || s.Y != s.MaxY || !a.disc.d.follow {
-		t.Fatalf("did not follow: Y=%v MaxY=%v (was %v) follow=%v", s.Y, s.MaxY, old, a.disc.d.follow)
+	if s.MaxY() <= old || s.Y() != s.MaxY() || !a.disc.d.follow {
+		t.Fatalf("did not follow: Y=%v MaxY=%v (was %v) follow=%v", s.Y(), s.MaxY(), old, a.disc.d.follow)
 	}
 }
 
@@ -127,14 +128,16 @@ func TestDiscussionScrollFollowsAtBottom(t *testing.T) {
 func TestDiscussionScrollReturnsToBottom(t *testing.T) {
 	a, tt, x, y := scrollTester(t)
 	up := func() {
-		tt.Scroll(x, y, 0, -600)
+		tt.Scroll(ui.Point{X: x, Y: y}, 0, -600)
 		settle(tt)
-		if a.disc.d.scroll.Y >= a.disc.d.scroll.MaxY-4 {
-			t.Fatalf("could not scroll up: Y=%v MaxY=%v", a.disc.d.scroll.Y, a.disc.d.scroll.MaxY)
+		s := a.disc.d.scrollState()
+		if s.Y() >= s.MaxY()-4 {
+			t.Fatalf("could not scroll up: Y=%v MaxY=%v", s.Y(), s.MaxY())
 		}
 	}
 	up()
 	a.disc.text = "hello"
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("发送"); err != nil {
 		t.Fatal(err)
@@ -148,15 +151,19 @@ func TestDiscussionScrollReturnsToBottom(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		t.Fatalf("%s: Y=%v MaxY=%v follow=%v", what, a.disc.d.scroll.Y, a.disc.d.scroll.MaxY, a.disc.d.follow)
+		s := a.disc.d.scrollState()
+		t.Fatalf("%s: Y=%v MaxY=%v follow=%v", what, s.Y(), s.MaxY(), a.disc.d.follow)
 	}
-	waitFor("send returns to the bottom", func() bool { return !a.disc.sending && a.disc.d.scroll.Y == a.disc.d.scroll.MaxY && a.disc.d.follow })
+	waitFor("send returns to the bottom", func() bool {
+		s := a.disc.d.scrollState()
+		return !a.disc.sending && s.Y() == s.MaxY() && a.disc.d.follow
+	})
 
 	up()
 	a.jumpLatest()
 	settle(tt)
-	if a.disc.d.scroll.Y != a.disc.d.scroll.MaxY || !a.disc.d.follow {
-		t.Fatalf("jump to latest: Y=%v MaxY=%v", a.disc.d.scroll.Y, a.disc.d.scroll.MaxY)
+	if s := a.disc.d.scrollState(); s.Y() != s.MaxY() || !a.disc.d.follow {
+		t.Fatalf("jump to latest: Y=%v MaxY=%v", s.Y(), s.MaxY())
 	}
 
 	up()
@@ -164,29 +171,30 @@ func TestDiscussionScrollReturnsToBottom(t *testing.T) {
 	full.Discussion.Rev = a.disc.d.rev + 1
 	a.applyDiscussions(&discPoll{view: &full, key: a.disc.d.key, gen: a.discGen()})
 	settle(tt)
-	if a.disc.d.scroll.Y != a.disc.d.scroll.MaxY || !a.disc.d.follow {
-		t.Fatalf("full page did not return to the bottom: Y=%v MaxY=%v", a.disc.d.scroll.Y, a.disc.d.scroll.MaxY)
+	if s := a.disc.d.scrollState(); s.Y() != s.MaxY() || !a.disc.d.follow {
+		t.Fatalf("full page did not return to the bottom: Y=%v MaxY=%v", s.Y(), s.MaxY())
 	}
 }
 
 // 滚到顶上点「加载更早的消息」：新的一页接在前面，原来最上面那条留在视野里，不跳到底部。
 func TestDiscussionScrollLoadOlderKeepsAnchor(t *testing.T) {
 	a, tt, x, y := scrollTester(t, map[string]rpc.Handler{"discussion.show": msgPages(200)})
-	s := &a.disc.d.scroll
+	s := a.disc.d.scrollState()
 	// 消息 p1..p60 在 msgPages 里对应序号 1..60，把它们挪到 141..200 好往前翻
 	for i := range a.disc.d.msgs {
 		m := &a.disc.d.msgs[i]
 		m.Seq += 140
 		m.ID = fmt.Sprintf("m%d", m.Seq)
 	}
+	a.markDirty()
 	settle(tt)
 	for range 20 {
-		tt.Scroll(x, y, 0, -1000)
+		tt.Scroll(ui.Point{X: x, Y: y}, 0, -1000)
 		tt.Frame()
 	}
 	settle(tt)
-	if s.Y != 0 || a.disc.d.follow {
-		t.Fatalf("not at the top: Y=%v follow=%v", s.Y, a.disc.d.follow)
+	if s.Y() != 0 || a.disc.d.follow {
+		t.Fatalf("not at the top: Y=%v follow=%v", s.Y(), a.disc.d.follow)
 	}
 	if err := tt.Click("加载更早的消息"); err != nil {
 		t.Fatalf("load older not reachable: %v", err)
@@ -200,8 +208,8 @@ func TestDiscussionScrollLoadOlderKeepsAnchor(t *testing.T) {
 	if a.disc.d.msgs[0].Seq >= 141 {
 		t.Fatalf("older page not loaded: first %d", a.disc.d.msgs[0].Seq)
 	}
-	if a.disc.d.follow || s.Y >= s.MaxY-4 {
-		t.Fatalf("jumped to the bottom after loading older: Y=%v MaxY=%v", s.Y, s.MaxY)
+	if a.disc.d.follow || s.Y() >= s.MaxY()-4 {
+		t.Fatalf("jumped to the bottom after loading older: Y=%v MaxY=%v", s.Y(), s.MaxY())
 	}
 	r, ok := tt.Find("scroll message 1")
 	if !ok || r.Y < 0 || r.Y > 800 {
@@ -240,13 +248,14 @@ func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 	d.more, d.moreAfter = false, false
 	a.disc.panel = true
 	a.disc.stickBottom()
+	a.markDirty()
 	// 展开右侧详情栏，保持消息区较窄（约 500px），放大自己消息被挤窄的风险
-	tt.SetSize(1100, 720)
+	tt.Resize(1100, 720)
 	tt.Advance(500 * time.Millisecond)
 	settle(tt)
-	s := &d.scroll
-	if s.MaxY <= 0 || !d.follow {
-		t.Fatalf("expected scrollable bottom-following list: Y=%v MaxY=%v follow=%v", s.Y, s.MaxY, d.follow)
+	s := d.scrollState()
+	if s.MaxY() <= 0 || !d.follow {
+		t.Fatalf("expected scrollable bottom-following list: Y=%v MaxY=%v follow=%v", s.Y(), s.MaxY(), d.follow)
 	}
 
 	replyBefore, ok := tt.Find("agent reply body anchor")
@@ -257,14 +266,14 @@ func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 	if !ok {
 		t.Fatal("long own message not visible")
 	}
-	scrollYBefore, maxYBefore := s.Y, s.MaxY
+	scrollYBefore, maxYBefore := s.Y(), s.MaxY()
 
 	// 1. 悬停在他人/Agent 消息（包含底边附近），不弹悬浮条且布局零跳动
 	for _, pt := range [][2]float32{
 		{replyBefore.X + 20, replyBefore.Y + replyBefore.H/2},
 		{replyBefore.X + 20, replyBefore.Y + replyBefore.H - 1},
 	} {
-		tt.Move(pt[0], pt[1])
+		tt.MoveTo(ui.Point{X: pt[0], Y: pt[1]})
 		for range 4 {
 			tt.Frame()
 		}
@@ -273,14 +282,14 @@ func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 		}
 		replyAfter, _ := tt.Find("agent reply body anchor")
 		ownAfter, _ := tt.Find(longOwn)
-		if replyAfter != replyBefore || ownAfter != ownBefore || s.Y != scrollYBefore || s.MaxY != maxYBefore {
+		if replyAfter != replyBefore || ownAfter != ownBefore || s.Y() != scrollYBefore || s.MaxY() != maxYBefore {
 			t.Fatalf("layout shifted on agent reply hover: reply %+v->%+v own %+v->%+v scroll (%v,%v)->(%v,%v)",
-				replyBefore, replyAfter, ownBefore, ownAfter, scrollYBefore, maxYBefore, s.Y, s.MaxY)
+				replyBefore, replyAfter, ownBefore, ownAfter, scrollYBefore, maxYBefore, s.Y(), s.MaxY())
 		}
 	}
 
 	// 2. 悬停在自己发的超长气泡消息上，不弹悬浮条且气泡宽度/高度与滚动位置零变化
-	tt.Move(ownBefore.X+ownBefore.W/2, ownBefore.Y+ownBefore.H/2)
+	tt.MoveTo(ownBefore.Center())
 	for range 4 {
 		tt.Frame()
 	}
@@ -289,9 +298,9 @@ func TestDiscussionHoverActionsNoLayoutJitter(t *testing.T) {
 	}
 	ownAfter, _ := tt.Find(longOwn)
 	replyAfter, _ := tt.Find("agent reply body anchor")
-	if ownAfter != ownBefore || replyAfter != replyBefore || s.Y != scrollYBefore || s.MaxY != maxYBefore {
+	if ownAfter != ownBefore || replyAfter != replyBefore || s.Y() != scrollYBefore || s.MaxY() != maxYBefore {
 		t.Fatalf("layout shifted on own long message hover: own %+v->%+v reply %+v->%+v scroll (%v,%v)->(%v,%v)",
-			ownBefore, ownAfter, replyBefore, replyAfter, scrollYBefore, maxYBefore, s.Y, s.MaxY)
+			ownBefore, ownAfter, replyBefore, replyAfter, scrollYBefore, maxYBefore, s.Y(), s.MaxY())
 	}
 }
 
@@ -315,7 +324,8 @@ func TestDiscussionMessagesVirtualized(t *testing.T) {
 	d.more, d.moreAfter = false, false
 	a.disc.panel = false
 	a.disc.stickBottom()
-	tt.SetSize(1200, 720)
+	a.markDirty()
+	tt.Resize(1200, 720)
 	for range 4 {
 		tt.Frame()
 	}
@@ -350,8 +360,9 @@ func TestDiscussionMessagesVirtualized(t *testing.T) {
 		t.Fatal(err)
 	}
 	settle(tt)
-	if !d.follow || d.scroll.Y < d.scroll.MaxY-0.5 || !tt.HasText("底部终结锚点") || tt.HasText("1 条新消息") {
+	s := d.scrollState()
+	if !d.follow || s.Y() < s.MaxY()-0.5 || !tt.HasText("底部终结锚点") || tt.HasText("1 条新消息") {
 		t.Fatalf("new-message pill stopped halfway on tall unmeasured reply: Y=%v MaxY=%v follow=%v hasTail=%v hasPill=%v",
-			d.scroll.Y, d.scroll.MaxY, d.follow, tt.HasText("底部终结锚点"), tt.HasText("1 条新消息"))
+			s.Y(), s.MaxY(), d.follow, tt.HasText("底部终结锚点"), tt.HasText("1 条新消息"))
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // 定时任务对话框里点进另一个输入框，焦点框换色，对话框自己不动。
@@ -53,12 +54,12 @@ func TestDialogMoveResize(t *testing.T) {
 		t.Fatal("no title")
 	}
 	drag := func(x, y, dx, dy float32) {
-		tt.Press(x, y)
+		tt.Press(ui.Point{X: x, Y: y}, 0)
 		for i := 1; i <= 4; i++ {
-			tt.Move(x+dx*float32(i)/4, y+dy*float32(i)/4)
+			tt.MoveTo(ui.Point{X: x + dx*float32(i)/4, Y: y + dy*float32(i)/4})
 			tt.Frame()
 		}
-		tt.Release(x+dx, y+dy)
+		tt.Release(ui.Point{X: x + dx, Y: y + dy})
 		tt.Frame()
 	}
 	drag(title.X+title.W/2, title.Y+title.H/2, 100, 40)
@@ -79,7 +80,7 @@ func TestDialogMoveResize(t *testing.T) {
 		x, y float32
 		cur  s.CursorShape
 	}{{box.last.X + w0 - 4, box.last.Y + h0 - 4, s.CursorResizeNWSE}, {box.last.X + w0 - 3, box.last.Y + h0/2, s.CursorResizeEW}, {box.last.X + w0/2, box.last.Y + 3, s.CursorResizeNS}} {
-		tt.Move(p.x, p.y)
+		tt.MoveTo(ui.Point{X: p.x, Y: p.y})
 		tt.Frame()
 		if tt.Cursor() != p.cur {
 			t.Fatalf("cursor at %v,%v: %v want %v", p.x, p.y, tt.Cursor(), p.cur)
@@ -98,6 +99,7 @@ func TestDialogMoveResize(t *testing.T) {
 		t.Fatalf("title shifted on resize %v → %v", moved, after)
 	}
 	a.rollback.open = false
+	a.markDirty()
 	tt.Frame()
 	a.openRollback(v)
 	until(t, tt, "reopened", func() bool { return tt.HasText("回滚改动") })

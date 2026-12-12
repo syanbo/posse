@@ -433,20 +433,21 @@ func TestAgentLaunchModelWrap(t *testing.T) {
 	refresh := find("刷新")
 	barX := refresh.X + refresh.W + launchPanelPad - 4
 	barY := firstChip.Y + 10
-	tt.Move(barX, barY)
+	tt.MoveTo(ui.Point{X: barX, Y: barY})
 	tt.Frame()
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
 		savePNG(t, tt, "agent-launch-model-blocks-dark.png")
 	}
-	tt.Press(barX, barY)
-	tt.Move(barX, barY+sz(216))
-	tt.Release(barX, barY+sz(216))
+	tt.Press(ui.Point{X: barX, Y: barY}, 0)
+	tt.MoveTo(ui.Point{X: barX, Y: barY + sz(216)})
+	tt.Release(ui.Point{X: barX, Y: barY + sz(216)})
 	if err := tt.Click("GPT Preview 15"); err != nil {
 		t.Fatalf("cannot select last model after dragging the scrollbar: %v", err)
 	}
 
 	custom := strings.Repeat("custom-model-id-", 8) + "v1"
 	a.launchPanel.query = custom
+	a.markDirty()
 	tt.Frame()
 	customChip := find(locales.In("zh-Hans").LaunchUseCustomModel(custom))
 	if customChip.W > longChip.W || customChip.H <= firstChip.H {
@@ -893,8 +894,9 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 			t.Fatal("pane-0 panel did not open")
 		}
 		a.launchPanel.prompt = "pane-0 abandoned prompt"
+		a.markDirty()
 		tt.Frame()
-		tt.ClickAt(880, 580)
+		tt.ClickAt(ui.Point{X: 880, Y: 580})
 		tt.Frame()
 		if tt.HasText("启动终端") {
 			t.Fatal("pane-0 menu did not close on outside click")
@@ -1024,7 +1026,7 @@ func TestAgentLaunchReviewRegressions(t *testing.T) {
 		if !ok {
 			t.Fatal("missing Claude menu item bounds")
 		}
-		tt.Move(r.X+20, r.Y+r.H/2)
+		tt.MoveTo(ui.Point{X: r.X + 20, Y: r.Y + r.H/2})
 		tt.Frame()
 		time.Sleep(menuPanelOpenDelay + 30*time.Millisecond)
 		tt.Frame()
@@ -1314,7 +1316,7 @@ func TestUnifiedModelPickerInDiscussionAndLark(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Antigravity menu item in discussion picker: %v", tt.Texts())
 	}
-	tt.Move(rAgyDisc.X+20, rAgyDisc.Y-rAgyDisc.H/2)
+	tt.MoveTo(ui.Point{X: rAgyDisc.X + 20, Y: rAgyDisc.Y - rAgyDisc.H/2})
 	tt.Frame()
 	time.Sleep(menuPanelOpenDelay + 30*time.Millisecond)
 	settle(tt)
@@ -1375,7 +1377,7 @@ func TestUnifiedModelPickerInDiscussionAndLark(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Claude menu item in lark picker: %v", tt2.Texts())
 	}
-	tt2.Move(rClaudeLark.X+20, rClaudeLark.Y+rClaudeLark.H+rClaudeLark.H/2)
+	tt2.MoveTo(ui.Point{X: rClaudeLark.X + 20, Y: rClaudeLark.Y + rClaudeLark.H + rClaudeLark.H/2})
 	tt2.Frame()
 	time.Sleep(menuPanelOpenDelay + 30*time.Millisecond)
 	settle(tt2)
@@ -1431,7 +1433,7 @@ func TestMenuPanelHoverSwitchFromOpenPanel(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Antigravity menu item")
 	}
-	tt.Move(rAgy.X+20, rAgy.Y+rAgy.H/2)
+	tt.MoveTo(ui.Point{X: rAgy.X + 20, Y: rAgy.Y + rAgy.H/2})
 	tt.Frame()
 	time.Sleep(menuPanelOpenDelay + 20*time.Millisecond)
 	tt.Frame()
@@ -1440,14 +1442,14 @@ func TestMenuPanelHoverSwitchFromOpenPanel(t *testing.T) {
 		t.Fatalf("Antigravity panel did not open: %v", tt.Texts())
 	}
 	// 先把指针移入 Antigravity 面板内，让 st.panelHovered 置 true
-	tt.Move(rNeon.X+rNeon.W/2, rNeon.Y+rNeon.H/2)
+	tt.MoveTo(rNeon.Center())
 	tt.Frame()
 	// 再直接移到排在 Antigravity 之前的 Claude 行，并停止移动
 	rClaude, ok := tt.Find("Claude")
 	if !ok {
 		t.Fatal("missing Claude menu item")
 	}
-	tt.Move(rClaude.X+20, rClaude.Y+rClaude.H/2)
+	tt.MoveTo(ui.Point{X: rClaude.X + 20, Y: rClaude.Y + rClaude.H/2})
 	tt.Frame()
 	time.Sleep(menuPanelSwitchDelay + 25*time.Millisecond)
 	tt.Frame()

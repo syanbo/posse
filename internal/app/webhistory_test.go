@@ -255,7 +255,9 @@ func TestWebStartViewFilterAndKeyboard(t *testing.T) {
 	wd := d.web
 
 	tt := newTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, d) })
+		a.reactive(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, d) })
+		})
 	}, 900, 640)
 	tt.Frame()
 
@@ -265,11 +267,12 @@ func TestWebStartViewFilterAndKeyboard(t *testing.T) {
 
 	// 地址栏输入非网址关键词，实时过滤且默认高亮第一条，按回车直接加载
 	wd.addr = "vite"
+	a.markDirty()
 	tt.Frame()
 	if tt.HasText("Design Guide") || !tt.HasText("Vite Dev Server") {
 		t.Fatalf("expected address bar query to filter history, texts=%v", tt.Texts())
 	}
-	tt.KeyDown(ui.KeyEnter)
+	tt.Key(0, ui.KeyEnter)
 	if wd.url != "http://localhost:5173" {
 		t.Fatalf("Return on non-URL filter should open first match, got url=%q", wd.url)
 	}
@@ -279,23 +282,25 @@ func TestWebStartViewFilterAndKeyboard(t *testing.T) {
 	d2 := a.filesFor(w).cur
 	wd2 := d2.web
 	tt2 := newTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, d2) })
+		a.reactive(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, d2) })
+		})
 	}, 900, 640)
 	tt2.Frame()
-	tt2.KeyDown(ui.KeyDown)
+	tt2.Key(0, ui.KeyDown)
 	if wd2.homeSel != 1 {
 		t.Fatalf("first Down should select index 1, got %d", wd2.homeSel)
 	}
-	tt2.KeyDown(ui.KeyDown)
+	tt2.Key(0, ui.KeyDown)
 	if wd2.homeSel != 2 {
 		t.Fatalf("second Down should select index 2, got %d", wd2.homeSel)
 	}
-	tt2.KeyDown(ui.KeyEscape)
+	tt2.Key(0, ui.KeyEscape)
 	if wd2.homeSel != 0 {
 		t.Fatalf("Esc should clear selection, got %d", wd2.homeSel)
 	}
-	tt2.KeyDown(ui.KeyDown)
-	tt2.KeyDown(ui.KeyEnter)
+	tt2.Key(0, ui.KeyDown)
+	tt2.Key(0, ui.KeyEnter)
 	if wd2.url != "https://docs.example.com/guide" {
 		t.Fatalf("Down + Return should open starred entry first, got url=%q", wd2.url)
 	}
@@ -304,7 +309,9 @@ func TestWebStartViewFilterAndKeyboard(t *testing.T) {
 	a.openNewWeb(w)
 	d3 := a.filesFor(w).cur
 	tt3 := newTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, d3) })
+		a.reactive(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, d3) })
+		})
 	}, 900, 640)
 	tt3.Frame()
 	if err := tt3.Click("本地 HTML"); err != nil {
@@ -335,7 +342,9 @@ func TestWebAndHTMLToolbarStarButtons(t *testing.T) {
 	webDocTab.web.url = "https://example.com/article"
 	webDocTab.web.title = "Example Article"
 	ttWeb := newTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, webDocTab) })
+		a.reactive(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.webView(w, webDocTab) })
+		})
 	}, 900, 500)
 	ttWeb.Frame()
 	if err := ttWeb.Click("星标"); err != nil {
@@ -358,7 +367,9 @@ func TestWebAndHTMLToolbarStarButtons(t *testing.T) {
 	htmlTab := fv.cur
 	a.applyContent(htmlTab, files.Content{Kind: files.Text, Text: "<html><head><title>本地笔记</title></head></html>"}, nil)
 	ttHTML := newTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.docBar(w, fv, htmlTab) })
+		a.reactive(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.docBar(w, fv, htmlTab) })
+		})
 	}, 900, 120)
 	ttHTML.Frame()
 	if err := ttHTML.Click("星标"); err != nil {

@@ -336,10 +336,11 @@ func TestSidebarTaskTree(t *testing.T) {
 		if !ok || r.X > 300 {
 			t.Fatalf("t1 row not found in the sidebar: %v %v", r, ok)
 		}
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(r.Center())
 		tt.Frame()
 	}
 	a.selected, a.activeTerm["w1"] = "w1", "t1"
+	a.markDirty()
 	tt.Frame()
 	if _, ok := tt.Find("收起 1 个任务 worker"); ok {
 		t.Fatal("the worker group should have no arrow button")

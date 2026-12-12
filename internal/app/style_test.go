@@ -64,7 +64,7 @@ func TestCodeBlockCopy(t *testing.T) {
 	if !ok {
 		t.Fatal("code missing")
 	}
-	tt.Move(r.X+4, r.Y+4)
+	tt.MoveTo(ui.Point{X: r.X + 4, Y: r.Y + 4})
 	tt.Frame()
 	if err := tt.Click("复制代码"); err != nil {
 		t.Fatal(err)
@@ -76,16 +76,20 @@ func TestCodeBlockCopy(t *testing.T) {
 
 // 渐隐只画在还有内容的那一边：在顶部时上边不画，滚到底后下边不画
 func TestFadeEdges(t *testing.T) {
-	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
-	var s ui.ListState
+	s := ui.NewScrollState()
+	items := make([]int, 100)
+	for i := range items {
+		items[i] = i
+	}
+	var list *ui.ListElement[int, int]
 	bg := style.Hex("#FFFFFF")
 	red := style.Hex("#FF0000")
 	tt := newTester(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(bg)).Children(func() {
-			// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-			fadeEdges(ui.List(&s, 100, func(i int) {
+			list = ui.List(items, func(i int) int { return i }, func(i int, _ ui.ListRow) {
 				ui.Box().Style(style.Height(30), style.Background(red))
-			}).Style(style.Grow(1)), &s, bg)
+			})
+			fadeEdges(list.TrackScroll(s).Style(style.Grow(1)), s, bg)
 		})
 	}, 200, 300)
 	tt.Frame()
@@ -101,7 +105,7 @@ func TestFadeEdges(t *testing.T) {
 	if _, g := px(298); g < 200 {
 		t.Fatalf("bottom not faded: g=%d", g)
 	}
-	s.ScrollToEnd()
+	list.ScrollToEnd()
 	tt.Frame()
 	tt.Frame()
 	if _, g := px(1); g < 200 {
@@ -114,18 +118,19 @@ func TestFadeEdges(t *testing.T) {
 
 // 横向渐隐只画在还有溢出内容的一侧：开头只渐隐右边，滚到中间两边都渐隐，滚到末尾只渐隐左边，内容放得下时两边都不画。
 func TestFadeHorizontalEdges(t *testing.T) {
-	// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
-	var s ui.ScrollState
+	s := ui.NewScrollState()
 	bg := style.Hex("#FFFFFF")
 	red := style.Hex("#FF0000")
-	contentW := float32(600)
+	contentW := ui.NewSignal[float32](600)
 	tt := newTester(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(bg)).Children(func() {
 			fadeHorizontalEdges(
-				ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(200), style.Height(40)).Key("h").TrackScroll(&s).Scrollbars(false),
-				&s, bg,
+				ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(200), style.Height(40)).Key("h").TrackScroll(s).Scrollbars(false),
+				s, bg,
 			).Children(func() {
-				ui.Box().Style(style.Width(contentW), style.Height(40), style.NoShrink(true), style.Background(red))
+				ui.Dynamic(func() {
+					ui.Box().Style(style.Width(contentW.Get()), style.Height(40), style.NoShrink(true), style.Background(red))
+				})
 			})
 		})
 	}, 200, 40)
@@ -144,7 +149,7 @@ func TestFadeHorizontalEdges(t *testing.T) {
 		t.Fatalf("right not faded at start: g=%d", g)
 	}
 	// 滚到中间：左右两边都渐隐
-	s.X = 120
+	s.ScrollTo(120, 0)
 	tt.Frame()
 	tt.Frame()
 	if _, g := px(1); g < 200 {
@@ -154,7 +159,7 @@ func TestFadeHorizontalEdges(t *testing.T) {
 		t.Fatalf("right not faded in middle: g=%d", g)
 	}
 	// 滚到最右端：左边渐隐，右边不渐隐（纯红）
-	s.X = s.MaxX
+	s.ScrollTo(s.MaxX(), 0)
 	tt.Frame()
 	tt.Frame()
 	if _, g := px(1); g < 200 {
@@ -164,8 +169,8 @@ func TestFadeHorizontalEdges(t *testing.T) {
 		t.Fatalf("right faded at end: r=%d g=%d", r, g)
 	}
 	// 内容没溢出时两边都不画渐隐
-	contentW = 160
-	s.X = 0
+	contentW.Set(160)
+	s.ScrollTo(0, 0)
 	tt.Frame()
 	tt.Frame()
 	if r, g := px(1); r < 240 || g > 20 {
@@ -194,10 +199,10 @@ func TestTabStripHorizontalFade(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	scroll := a.tabScrollState("w1:")
-	if scroll.MaxX <= 0 {
-		t.Fatalf("expected overflowing tab strip, got MaxX=%v", scroll.MaxX)
+	if scroll.MaxX() <= 0 {
+		t.Fatalf("expected overflowing tab strip, got MaxX=%v", scroll.MaxX())
 	}
-	scroll.X = scroll.MaxX / 2
+	scroll.ScrollTo(scroll.MaxX()/2, 0)
 	tt.Frame()
 	tt.Frame()
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
@@ -205,7 +210,7 @@ func TestTabStripHorizontalFade(t *testing.T) {
 		ttLight := newPreviewTester(a, false)
 		ttLight.Frame()
 		ttLight.Frame()
-		scroll.X = scroll.MaxX / 2
+		scroll.ScrollTo(scroll.MaxX()/2, 0)
 		ttLight.Frame()
 		ttLight.Frame()
 		savePNG(t, ttLight, "tab-strip-fade-light.png")
@@ -225,7 +230,7 @@ func TestPointerCursor(t *testing.T) {
 		if !ok {
 			t.Fatalf("%q missing", s)
 		}
-		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		tt.MoveTo(r.Center())
 		tt.Frame()
 		return tt.Cursor()
 	}
@@ -237,15 +242,16 @@ func TestPointerCursor(t *testing.T) {
 	}
 	// 拖项目排序时是抓握的手
 	r, _ := tt.Find("Chat")
-	tt.Press(r.X+r.W/2, r.Y+r.H/2)
-	tt.Move(r.X+r.W/2, r.Y+r.H/2+30)
+	tt.Press(r.Center(), 0)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2 + 30})
 	tt.Frame()
 	if c := tt.Cursor(); c != style.CursorGrabbing {
 		t.Errorf("dragging cursor = %v", c)
 	}
-	tt.Release(r.X+r.W/2, r.Y+r.H/2+30)
+	tt.Release(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2 + 30})
 	tt.Frame()
 	a.confirm("关闭 终端？", "里面正在运行的程序会被结束。", "关闭", nil)
+	a.markDirty()
 	tt.Frame()
 	if c := at("里面正在运行的程序会被结束。"); c != style.CursorDefault {
 		t.Errorf("dialog text cursor = %v", c)
@@ -253,7 +259,7 @@ func TestPointerCursor(t *testing.T) {
 	if c := at("关闭"); c != style.CursorPointer {
 		t.Errorf("dialog button cursor = %v", c)
 	}
-	tt.Move(5, 700)
+	tt.MoveTo(ui.Point{X: 5, Y: 700})
 	tt.Frame()
 	if c := tt.Cursor(); c != style.CursorDefault {
 		t.Errorf("backdrop cursor = %v", c)
@@ -288,15 +294,10 @@ func TestAccentButtonColorsAndDisabledStyle(t *testing.T) {
 		c := ui.Current()
 		th := posseTheme(true)
 		c.SetTheme(th)
-		// TODO(mygo 1.0): .Background(th.Background) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(th.Background), style.Padding(20), style.Gap(12), style.Align(style.Center)).Children(func() {
-			// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
 			accentButton("启动终端")
-			// TODO(mygo 1.0): accentButton no longer takes a context: give the key to the element it makes with .Key
 			accentButton("保存").Disabled(true)
-			// TODO(mygo 1.0): pillAccentButton no longer takes a context: give the key to the element it makes with .Key
 			pillAccentButton("应用").Disabled(true)
-			// TODO(mygo 1.0): compactAccentButton no longer takes a context: give the key to the element it makes with .Key
 			compactAccentButton("继续").Disabled(true)
 		})
 	}, w, h)

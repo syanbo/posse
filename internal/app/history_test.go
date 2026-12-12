@@ -141,7 +141,7 @@ func TestHistoryNestedRowTimeStaysInSidebar(t *testing.T) {
 	if !ok {
 		t.Fatalf("parent card not found: %v", tt.Texts())
 	}
-	tt.ClickAt(parentRect.X+parentRect.W/2, parentRect.Y+10)
+	tt.ClickAt(ui.Point{X: parentRect.X + parentRect.W/2, Y: parentRect.Y + 10})
 	tt.Frame()
 	if a.history.sel != sessionKey(parent) {
 		t.Fatalf("first click on parent card should select it: sel=%q", a.history.sel)
@@ -149,12 +149,12 @@ func TestHistoryNestedRowTimeStaysInSidebar(t *testing.T) {
 	if _, found := tt.Find("10 分钟前"); found {
 		t.Fatal("first click selecting parent card should keep children collapsed")
 	}
-	tt.ClickAt(parentRect.X+parentRect.W/2, parentRect.Y+10)
+	tt.ClickAt(ui.Point{X: parentRect.X + parentRect.W/2, Y: parentRect.Y + 10})
 	tt.Frame()
 	if _, found := tt.Find("10 分钟前"); !found {
 		t.Fatal("second click on selected parent card should expand children")
 	}
-	tt.ClickAt(parentRect.X+parentRect.W/2, parentRect.Y+10)
+	tt.ClickAt(ui.Point{X: parentRect.X + parentRect.W/2, Y: parentRect.Y + 10})
 	tt.Frame()
 	if _, found := tt.Find("10 分钟前"); found {
 		t.Fatal("third click on selected parent card should collapse children")
@@ -171,6 +171,7 @@ func TestHistoryTotalsFollowSearch(t *testing.T) {
 		t.Fatalf("totals: %v", tt.Texts())
 	}
 	previewHistory(a, "磁盘")
+	a.markDirty()
 	tt.Frame()
 	if !tt.HasText("3 个会话匹配") || !tt.HasText("5 条消息命中") || tt.HasText("424 个会话") {
 		t.Fatalf("search totals: %v", tt.Texts())
@@ -433,7 +434,7 @@ func TestHistoryCardFixedHeightPreviewAndDelete(t *testing.T) {
 		t.Fatalf("model/effort labels unexpected: %v", tt.Texts())
 	}
 	// 悬停卡片出现删除按钮
-	tt.Move(rLong.X+rLong.W/2, rLong.Y+rLong.H/2)
+	tt.MoveTo(rLong.Center())
 	tt.Frame()
 	if _, ok := tt.Find("移到废纸篓"); !ok {
 		t.Fatalf("hovering history card did not show trash button: %v", tt.Texts())
@@ -820,20 +821,19 @@ func TestHistoryReviewEdgeCases(t *testing.T) {
 		w := &a.workspaces[0]
 		a.selected = w.ID
 		detail := &historyDetail{Session: s, Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "正文", At: now}}}
-		// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
-		var list ui.ListState
+		scroll := ui.NewScrollState()
 		tools, placed := false, true
 		tt := newTester(func() {
 			ui.Column().Style(style.Width(600), style.Height(500)).Children(func() {
 				ui.Box().Key("hist-row").Children(func() { a.sessionRow(s, nil, 0) })
 				ui.Box().Key("recent-row").Children(func() { a.recentSessionCard(w, s, nil) })
-				a.renderSessionDetail(detail, &tools, &list, &placed, -1, "", 1, nil, nil)
+				a.renderSessionDetail(detail, &tools, scroll, &placed, -1, "", 1, nil, nil)
 			})
 		}, 620, 520)
 		tt.Frame()
 		// 悬停到卡片中心，只读视图也不应出现「在 Posse 里继续」或「移到废纸篓」
 		if r, ok := tt.Find("只读会话"); ok {
-			tt.Move(r.X+r.W/2, r.Y+r.H/2)
+			tt.MoveTo(r.Center())
 			tt.Frame()
 		}
 		for _, forbidden := range []string{"在 Posse 里继续", "移到废纸篓"} {

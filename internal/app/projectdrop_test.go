@@ -26,7 +26,7 @@ func TestProjectDrop(t *testing.T) {
 
 	// 侧栏项目列表里的一点
 	const x, y = 120, 560
-	if !tt.DropFiles(x, y, fresh) {
+	if !tt.DropFiles(ui.Point{X: x, Y: y}, fresh) {
 		t.Fatal("sidebar did not take the folder")
 	}
 	tt.Frame()
@@ -35,7 +35,7 @@ func TestProjectDrop(t *testing.T) {
 	}
 	// 点遮罩不关，Esc 和取消关
 	settle(tt)
-	tt.ClickAt(20, 20)
+	tt.ClickAt(ui.Point{X: 20, Y: 20})
 	settle(tt)
 	if !a.confirming {
 		t.Fatal("clicking the backdrop closed the confirmation")
@@ -56,27 +56,30 @@ func TestProjectDrop(t *testing.T) {
 	}
 
 	// 已经是项目的、不存在的不算进去
-	tt.DropFiles(x, y, fresh, filepath.Join(dir, "gone"), known)
+	tt.DropFiles(ui.Point{X: x, Y: y}, fresh, filepath.Join(dir, "gone"), known)
 	tt.Frame()
 	if !a.confirming || a.confirmTitle != "把 "+shortPath(fresh)+" 加入项目？" {
 		t.Fatalf("only the new folder should be asked: %q", a.confirmTitle)
 	}
 	a.confirming = false
-	tt.DropFiles(x, y, fresh, dir)
+	a.markDirty()
+	tt.Frame()
+	tt.DropFiles(ui.Point{X: x, Y: y}, fresh, dir)
 	tt.Frame()
 	if !a.confirming || a.confirmTitle != "把 2 个文件夹加入项目？" {
 		t.Fatalf("two folders: %q", a.confirmTitle)
 	}
 	a.confirming = false
-
 	a.selected = "w1"
-	tt.DropFiles(x, y, known)
+	a.markDirty()
+	tt.Frame()
+	tt.DropFiles(ui.Point{X: x, Y: y}, known)
 	tt.Frame()
 	if a.confirming || a.selected != "w4" {
 		t.Fatalf("known project: confirming %v selected %q", a.confirming, a.selected)
 	}
 
-	tt.DropFiles(x, y, file)
+	tt.DropFiles(ui.Point{X: x, Y: y}, file)
 	tt.Frame()
 	if a.confirming || a.err != "只有文件夹能加为项目" {
 		t.Fatalf("file: confirming %v err %q", a.confirming, a.err)

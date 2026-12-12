@@ -138,26 +138,26 @@ func TestClickOpensLinkCard(t *testing.T) {
 
 	// 第 0–3 行是超链接，第 4–7 行是路径
 	// 从链接上拖开：选文字，不打开
-	tt.Move(termX(42), rowY(1))
+	tt.MoveTo(ui.Point{X: termX(42), Y: rowY(1)})
 	tt.Frame()
-	tt.Press(termX(42), rowY(1))
+	tt.Press(ui.Point{X: termX(42), Y: rowY(1)}, 0)
 	tt.Frame()
-	tt.Move(termX(82), rowY(3))
+	tt.MoveTo(ui.Point{X: termX(82), Y: rowY(3)})
 	tt.Frame()
-	tt.Release(termX(82), rowY(3))
+	tt.Release(ui.Point{X: termX(82), Y: rowY(3)})
 	tt.Frame()
 	if a.linkCard != nil {
 		t.Fatal("drag from a link opened the card")
 	}
 	// 悬停时链接下面有下划线
-	tt.Move(termX(42), rowY(1))
+	tt.MoveTo(ui.Point{X: termX(42), Y: rowY(1)})
 	tt.Frame()
 	tt.Frame()
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
 		savePNG(t, tt, "link-hover.png")
 	}
 	// 原地单击打开
-	tt.ClickAt(termX(42), rowY(1))
+	tt.ClickAt(ui.Point{X: termX(42), Y: rowY(1)})
 	tt.Frame()
 	tt.Frame()
 	if a.linkCard == nil || a.linkCard.path != file || a.linkCard.isDir {
@@ -172,7 +172,7 @@ func TestClickOpensLinkCard(t *testing.T) {
 		t.Fatal("card not placed")
 	}
 	// 点卡片外面关掉
-	tt.ClickAt(600, 600)
+	tt.ClickAt(ui.Point{X: 600, Y: 600})
 	tt.Frame()
 	if a.linkCard != nil {
 		t.Fatal("outside click did not close the card")
@@ -183,6 +183,7 @@ func TestClickOpensLinkCard(t *testing.T) {
 		t.Fatalf("Cmd+click on path: %+v", a.linkCard)
 	}
 	a.linkCard = nil
+	a.markDirty()
 	tt.Frame()
 	// 设置成单击直接打开：反过来，Cmd+点击弹卡片
 	a.state.LinkClickOpens = true
@@ -192,12 +193,13 @@ func TestClickOpensLinkCard(t *testing.T) {
 	}
 	a.linkCard = nil
 	a.state.LinkClickOpens = false
+	a.markDirty()
 	tt.Frame()
 
 	// 不存在的文件：单击和 Cmd+点击都没反应（第 8 行超链接、第 10 行路径）
 	calls = nil
 	for _, y := range []float32{rowY(8), rowY(10)} {
-		tt.ClickAt(termX(42), y)
+		tt.ClickAt(ui.Point{X: termX(42), Y: y})
 		tt.Frame()
 		cmdClick(tt, termX(42), y)
 	}
@@ -207,7 +209,7 @@ func TestClickOpensLinkCard(t *testing.T) {
 
 	// 网址：单击弹出卡片、不打开，Cmd+点击直接打开、不弹卡片
 	urlY := rowY(12)
-	tt.ClickAt(termX(42), urlY)
+	tt.ClickAt(ui.Point{X: termX(42), Y: urlY})
 	tt.Frame()
 	tt.Frame()
 	if a.linkCard == nil || a.linkCard.url != site || len(tt.OpenedURLs()) != 0 {
@@ -218,6 +220,7 @@ func TestClickOpensLinkCard(t *testing.T) {
 		savePNG(t, tt, "link-url-card.png")
 	}
 	a.linkCard = nil
+	a.markDirty()
 	tt.Frame()
 	// 本地网页的卡片：最前面是在网页标签里打开
 	page := filepath.Join(dir, "report.html")
@@ -234,12 +237,13 @@ func TestClickOpensLinkCard(t *testing.T) {
 		savePNG(t, tt, "link-html-card.png")
 	}
 	a.linkCard = nil
+	a.markDirty()
 	tt.Frame()
 	// Shift+Cmd+点击：交给浏览器，不开网页标签
 	tt.HoldModifiers(ui.Cmd | ui.Shift)
-	tt.Move(termX(42), urlY)
+	tt.MoveTo(ui.Point{X: termX(42), Y: urlY})
 	tt.Frame()
-	tt.ClickAtWith(ui.Cmd|ui.Shift, termX(42), urlY)
+	tt.ClickAt(ui.Point{X: termX(42), Y: urlY})
 	tt.Frame()
 	tt.HoldModifiers(0)
 	tt.Frame()
@@ -565,13 +569,13 @@ func TestDragFromLinkWithMouseTracking(t *testing.T) {
 	term.Feed([]byte(feed))
 	tt := newPreviewTester(a, true)
 
-	tt.Move(termX(42), 80)
+	tt.MoveTo(ui.Point{X: termX(42), Y: 80})
 	tt.Frame()
-	tt.Press(termX(42), 80)
+	tt.Press(ui.Point{X: termX(42), Y: 80}, 0)
 	tt.Frame()
-	tt.Move(termX(92), 120)
+	tt.MoveTo(ui.Point{X: termX(92), Y: 120})
 	tt.Frame()
-	tt.Release(termX(92), 120)
+	tt.Release(ui.Point{X: termX(92), Y: 120})
 	tt.Frame()
 	if len(opened) != 0 {
 		t.Fatalf("drag from a link opened it: %q", opened)
@@ -583,9 +587,9 @@ func TestDragFromLinkWithMouseTracking(t *testing.T) {
 		t.Fatalf("program got mouse reports %q", w)
 	}
 
-	tt.Move(termX(42), 80)
+	tt.MoveTo(ui.Point{X: termX(42), Y: 80})
 	tt.Frame()
-	tt.ClickAt(termX(42), 80)
+	tt.ClickAt(ui.Point{X: termX(42), Y: 80})
 	tt.Frame()
 	if len(opened) != 1 || term.Selection() != "" {
 		t.Fatalf("click on a link: opened %q selection %q", opened, term.Selection())
@@ -618,9 +622,9 @@ func (c *recordConn) written() string {
 // cmdClick 按住 Cmd 移到 (x, y) 再点，像用户那样：终端按指针下的格子和修饰键判断是不是在点链接。
 func cmdClick(tt *ui.Tester, x, y float32) {
 	tt.HoldModifiers(ui.Cmd)
-	tt.Move(x, y)
+	tt.MoveTo(ui.Point{X: x, Y: y})
 	tt.Frame()
-	tt.ClickAtWith(ui.Cmd, x, y)
+	tt.ClickAt(ui.Point{X: x, Y: y})
 	tt.Frame()
 	tt.HoldModifiers(0)
 	tt.Frame()
@@ -803,14 +807,14 @@ func TestPathBeforeFullWidthPunct(t *testing.T) {
 	term.Feed([]byte("见 (\x1b[38;2;177;185;249m" + file + ")\x1b[39m，去掉右括号后展开\r\n"))
 	tt := newPreviewTester(a, true)
 	for x := float32(250); x < 1100; x += 6 {
-		tt.Move(x, 51)
+		tt.MoveTo(ui.Point{X: x, Y: 51})
 		tt.Frame()
 	}
 	if len(hovered) == 0 || hovered[0] != file {
 		t.Fatalf("hovered %q, want %q", hovered, file)
 	}
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
-		tt.Move(400, 51)
+		tt.MoveTo(ui.Point{X: 400, Y: 51})
 		tt.Frame()
 		tt.Frame()
 		savePNG(t, tt, "link-hover-color.png")

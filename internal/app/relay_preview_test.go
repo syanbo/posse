@@ -4,6 +4,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // TestPreviewRelay 画手机页「外网中转」一栏的几种样子：没配、配好了、管理员生成了邀请码。
@@ -33,7 +35,7 @@ func TestPreviewRelay(t *testing.T) {
 			a.openSettingsRoute(settingsRouteMobile)
 			tt := newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight)
 			tt.Frame()
-			tt.Scroll(560, 420, 0, 400)
+			tt.Scroll(ui.Point{X: 560, Y: 420}, 0, 400)
 			pass(tt, 300*time.Millisecond)
 			tt.Frame()
 			savePNG(t, tt, "mobile-relay-"+tc.name+"-"+suffix+".png")

@@ -541,7 +541,7 @@ func TestFilesPanelHistoryTab(t *testing.T) {
 	if !ok {
 		t.Fatal("file panel tab missing")
 	}
-	tt.ClickAt(r.X+r.W/2-r.W-4, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2 - r.W - 4, Y: r.Y + r.H/2})
 	tt.Frame()
 	if a.state.FilesPanelTab != tabHistory || hasChangesTab() {
 		t.Fatalf("history tab: %q", a.state.FilesPanelTab)
@@ -822,6 +822,7 @@ func TestPanelsSnapOnProjectSwitch(t *testing.T) {
 		t.Fatalf("switching to a closed project should hide at once, shown %v", a.filesPanelShown)
 	}
 	a.selected = "w2"
+	a.markDirty()
 	tt.Frame()
 	if a.filesPanelShown != 1 {
 		t.Fatalf("switching back should show at once, shown %v", a.filesPanelShown)
@@ -844,7 +845,7 @@ func TestRecentTrashButton(t *testing.T) {
 	if !ok {
 		t.Fatal("no card")
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	tt.Frame()
 	if _, ok := tt.Find("移到废纸篓"); !ok {
@@ -860,6 +861,7 @@ func TestMobileOnlineMark(t *testing.T) {
 		t.Fatal("mark without phones")
 	}
 	a.daemon.MobileOnline = []string{"iPhone 12 Pro", "Pixel"}
+	a.markDirty()
 	tt.Frame()
 	if _, ok := tt.Find("iPhone 12 Pro、Pixel 正连着"); !ok || !tt.HasText("2") {
 		t.Fatal("no online mark")
@@ -1097,12 +1099,12 @@ func TestMarkdownPreviewKeepsScroll(t *testing.T) {
 	d := a.files[w.ID].doc(readme)
 	until(t, tt, "loaded", func() bool { return d.kind == docText && d.ed.Buffer != nil })
 	tt.Frame()
-	if d.mdScroll.MaxY <= 0 {
+	if d.mdScroll.MaxY() <= 0 {
 		t.Fatal("README should overflow the preview")
 	}
-	tt.Scroll(800, 250, 0, 120)
+	tt.Scroll(ui.Point{X: 800, Y: 250}, 0, 120)
 	tt.Frame()
-	y := d.mdScroll.Y
+	y := d.mdScroll.Y()
 	if y <= 0 {
 		t.Fatalf("scroll did not move the preview: y = %v", y)
 	}
@@ -1112,8 +1114,8 @@ func TestMarkdownPreviewKeepsScroll(t *testing.T) {
 	p := a.files[w.ID].doc(plan)
 	until(t, tt, "plan loaded", func() bool { return p.kind == docText && p.ed.Buffer != nil })
 	tt.Frame()
-	if p.mdScroll.Y != 0 {
-		t.Fatalf("another document took the scroll: y = %v", p.mdScroll.Y)
+	if p.mdScroll.Y() != 0 {
+		t.Fatalf("another document took the scroll: y = %v", p.mdScroll.Y())
 	}
 	// 再切到源码文件，隔几帧，预览的元素状态已被回收
 	a.openFile(w, filepath.Join(root, "main.go"), 0, [2]int{})
@@ -1123,8 +1125,8 @@ func TestMarkdownPreviewKeepsScroll(t *testing.T) {
 	a.openFile(w, readme, 0, [2]int{})
 	tt.Frame()
 	tt.Frame()
-	if d.mdScroll.Y != y {
-		t.Fatalf("scroll after switching back = %v, want %v", d.mdScroll.Y, y)
+	if d.mdScroll.Y() != y {
+		t.Fatalf("scroll after switching back = %v, want %v", d.mdScroll.Y(), y)
 	}
 }
 
@@ -1486,6 +1488,7 @@ func TestRelocateKeepsUnsavedEdits(t *testing.T) {
 	v.poll.at = time.Time{}
 	tt.Frame() // 目录不见了的那会儿照常画
 	w.Path = moved
+	a.markDirty()
 	tt.Frame()
 	tt.Frame()
 	nv := a.files[w.ID]
@@ -1496,8 +1499,7 @@ func TestRelocateKeepsUnsavedEdits(t *testing.T) {
 		t.Fatalf("doc %s modified %v", d.path, d.isModified())
 	}
 	if !waitSave(t, []*app{a}, func(done func(bool)) {
-		// TODO(mygo 1.0): L reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-		a.saveDoc(L(), d, done)
+		a.saveDoc(appL(), d, done)
 	}) {
 		t.Fatalf("save failed: %s", a.err)
 	}

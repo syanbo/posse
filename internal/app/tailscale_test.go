@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"posse/internal/rpc"
 	"posse/internal/tslink"
 )
@@ -37,7 +39,7 @@ func TestTailscaleCardRetriesAndOldDaemon(t *testing.T) {
 		},
 	})
 	a := &app{c: c}
-	tt := newTester(func() { a.mobileTailscaleCard() }, 720, 480)
+	tt := newTester(func() { a.reactive(a.mobileTailscaleCard) }, 720, 480)
 	a.loadTailscale()
 	ts := &a.mobile.tailscale
 	waitUntil(t, a, func() bool { return !ts.loading }, "initial tailscale.status did not finish")
@@ -46,6 +48,7 @@ func TestTailscaleCardRetriesAndOldDaemon(t *testing.T) {
 	}
 
 	ts.loadedAt = time.Now().Add(-tailscaleRetry)
+	a.markDirty()
 	tt.Frame()
 	waitUntil(t, a, func() bool { return ts.loaded }, "tailscale.status not retried")
 
@@ -698,8 +701,9 @@ func TestTailscaleLoadBlockedDuringBusyAndOldDowngradeAfterLoaded(t *testing.T) 
 		t.Fatalf("expected old=true loaded=false after CodeUnknown, got old=%v loaded=%v", a.mobile.tailscale.old, a.mobile.tailscale.loaded)
 	}
 
-	tt := newTester(func() { a.mobileTailscaleCard() }, 720, 480)
+	tt := newTester(func() { a.reactive(a.mobileTailscaleCard) }, 720, 480)
 	a.mobile.tailscale.loadedAt = time.Now().Add(-time.Hour)
+	a.markDirty()
 	tt.Frame()
 	if statusCalls.Load() != 1 {
 		t.Fatalf("old daemon should not be polled again, calls=%d", statusCalls.Load())
@@ -769,7 +773,7 @@ func TestPreviewTailscale(t *testing.T) {
 			a.openSettingsRoute(settingsRouteMobile)
 			tt := newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight)
 			tt.Frame()
-			tt.Scroll(560, 420, 0, 260)
+			tt.Scroll(ui.Point{X: 560, Y: 420}, 0, 260)
 			pass(tt, 300*time.Millisecond)
 			tt.Frame()
 			savePNG(t, tt, "mobile-tailscale-"+tc.name+"-"+suffix+".png")

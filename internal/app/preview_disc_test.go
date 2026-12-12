@@ -99,9 +99,10 @@ func renderDiscussionPreviews(t *testing.T, dark bool, suffix string) {
 	a.disc.d.seen = 6
 	a.state.SidebarHidden = true
 	tt := newPreviewTester(a, dark)
-	tt.SetSize(900, 700)
-	a.disc.d.scroll.Y = 0
+	tt.Resize(900, 700)
+	a.disc.d.scrollState().ScrollTo(0, 0)
 	a.disc.d.follow = false
+	a.markDirty()
 	tt.Frame()
 	a.disc.d.seen = 6
 	for range 3 {

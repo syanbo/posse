@@ -55,7 +55,9 @@ func TestChatSidebarArrowKeys(t *testing.T) {
 	a.chatDir = a.workspaces[0].Path
 	a.selected = a.workspaces[0].ID
 	tt := newTester(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		})
 	}, 300, 760)
 	tt.Frame()
 	tt.Frame()
@@ -210,7 +212,9 @@ func TestChatPinnedAtTopAndIncludedInRunning(t *testing.T) {
 	}
 	a.selected = a.workspaces[0].ID
 	tt := newTester(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		})
 	}, 300, 1200)
 	tt.Frame()
 	if !tt.HasText("Apps") {
@@ -220,6 +224,7 @@ func TestChatPinnedAtTopAndIncludedInRunning(t *testing.T) {
 		t.Fatal("chat project should be listed as regular project before chat dir matches")
 	}
 	a.chatDir = "/Users/x/Chat"
+	a.markDirty()
 	tt.Frame()
 	if tt.HasText("Chat") {
 		t.Fatal("chat project still duplicated under old name in workspace tree")
@@ -237,6 +242,7 @@ func TestChatPinnedAtTopAndIncludedInRunning(t *testing.T) {
 	}
 	a.state.SidebarGroup = sidebarByStatus
 	a.runOrder = nil
+	a.markDirty()
 	tt.Frame()
 	foundChatSession := false
 	for _, w := range a.workspaces {
@@ -252,6 +258,7 @@ func TestChatPinnedAtTopAndIncludedInRunning(t *testing.T) {
 		t.Fatal("draft session or its 草稿 label missing in running view")
 	}
 	a.selected = "w2"
+	a.markDirty()
 	tt.Frame()
 	if !a.isChat(a.selected) {
 		t.Fatal("chat workspace not recognized")
@@ -290,13 +297,13 @@ func TestNavigationDragReorderAndGaplessDrop(t *testing.T) {
 	tt := newPreviewTester(a, true)
 
 	drag := func(fromX, fromY, toX, toY float32) {
-		tt.Press(fromX, fromY)
+		tt.Press(ui.Point{X: fromX, Y: fromY}, 0)
 		tt.Frame()
-		tt.Move(fromX, fromY+8)
+		tt.MoveTo(ui.Point{X: fromX, Y: fromY + 8})
 		tt.Frame()
-		tt.Move(toX, toY)
+		tt.MoveTo(ui.Point{X: toX, Y: toY})
 		tt.Frame()
-		tt.Release(toX, toY)
+		tt.Release(ui.Point{X: toX, Y: toY})
 		tt.Frame()
 	}
 

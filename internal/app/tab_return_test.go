@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
 
 	"posse/internal/history"
 )
@@ -667,15 +668,17 @@ func TestTabReturnUIMiddleCloseFocusAndContextMenuKeepAnchor(t *testing.T) {
 	if !ok {
 		t.Fatal("tab a.go not found")
 	}
-	tt.MiddleClickAt(rA.X+rA.W/2, rA.Y+rA.H/2)
+	tt.MiddleClickAt(ui.Point{X: rA.X + rA.W/2, Y: rA.Y + rA.H/2})
 	tt.Frame()
 	if a.docByKey(w, docKeyPrefix+aGo) != nil {
 		t.Fatal("middle click did not close a.go")
 	}
 	a.menuCloseTab = true
+	a.markDirty()
 	tt.Frame()
 	// 单栏从文件切回终端时，模拟 ensurePanes 重新接入该终端的视图。
 	a.panes = [maxColumns]*termView{{id: t1.ID, term: tm, attached: time.Now()}}
+	a.markDirty()
 	tt.Frame()
 	if a.activeTerm[w.ID] != t1.ID {
 		t.Fatalf("after closing b.go: activeTerm=%q, want %q", a.activeTerm[w.ID], t1.ID)

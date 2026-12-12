@@ -49,15 +49,16 @@ func TestTerminalTabMouse(t *testing.T) {
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
 	r := findTab(t, a, tt, "p1", "zsh")
-	tt.MiddleClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.MiddleClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if !a.confirming || a.confirmTitle != "关闭 终端？" {
 		t.Fatalf("middle click: confirming %v %q", a.confirming, a.confirmTitle)
 	}
 	a.confirming = false
+	a.markDirty()
 	tt.Frame()
 
-	tt.RightClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.RightClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if !menuHas(tt, "关闭其他终端") || !menuHas(tt, "关闭右侧终端") {
 		t.Fatalf("menu = %q", tt.Texts())
@@ -85,7 +86,7 @@ func TestDocTabMouse(t *testing.T) {
 	if !ok {
 		t.Fatal("README.md tab missing")
 	}
-	tt.MiddleClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.MiddleClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if len(v.docs) != 2 || v.doc(filepath.Join(root, "README.md")) != nil {
 		t.Fatalf("middle click left %d docs", len(v.docs))

@@ -27,7 +27,7 @@ func TestReadOnlyTerminalClearKey(t *testing.T) {
 	a.c = nil
 	term.Feed([]byte("keep this screen"))
 	tt := newTester(func() { terminal.View(term).Style(s.Grow(1)) }, 600, 300)
-	tt.ClickAt(20, 20)
+	tt.ClickAt(ui.Point{X: 20, Y: 20})
 	tt.Key(ui.Cmd, ui.KeyK)
 	a.clearTerminal(appL(), v, v.id)
 	if term.Text() != "keep this screen" {

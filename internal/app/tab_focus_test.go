@@ -27,11 +27,13 @@ func TestSinglePaneTerminalTabClickRestoresFocus(t *testing.T) {
 	t.Cleanup(func() { blurWebView = origBlur })
 
 	tt := newTester(func() {
-		a.cols = []colView{{id: "p0", active: "t2", tabs: []string{"t1", "t2"}, top: true, left: true, right: true}}
-		a.pane = 0
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			a.columnStrip(w, 0)
-			a.termPane(0, &w.Terminals[1])
+		a.reactive(func() {
+			a.cols = []colView{{id: "p0", active: "t2", tabs: []string{"t1", "t2"}, top: true, left: true, right: true}}
+			a.pane = 0
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				a.columnStrip(w, 0)
+				a.termPane(0, &w.Terminals[1])
+			})
 		})
 	}, 900, 480)
 	tt.Frame()
@@ -92,7 +94,7 @@ func TestStatusBarAndTitlebarClickKeepTerminalFocus(t *testing.T) {
 	// 模拟切到 iOS 模拟器后，点击顶栏空白拖拽区切回 Posse。
 	tt.SetFocused(false)
 	tt.SetFocused(true)
-	tt.ClickAt(700, 18)
+	tt.ClickAt(ui.Point{X: 700, Y: 18})
 	tt.Frame()
 	if !tt.Focused("Terminal") {
 		t.Fatal("clicking titlebar drag area cleared Terminal focus")
@@ -101,7 +103,7 @@ func TestStatusBarAndTitlebarClickKeepTerminalFocus(t *testing.T) {
 	// 再模拟失焦后点击底栏状态栏空白处切回 Posse。
 	tt.SetFocused(false)
 	tt.SetFocused(true)
-	tt.ClickAt(450, 468)
+	tt.ClickAt(ui.Point{X: 450, Y: 468})
 	tt.Frame()
 	if !tt.Focused("Terminal") {
 		t.Fatal("clicking statusBar cleared Terminal focus")

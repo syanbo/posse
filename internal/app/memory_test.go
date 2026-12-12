@@ -53,7 +53,7 @@ func TestMemoryPanelProcFullPathTooltip(t *testing.T) {
 	if !ok {
 		t.Fatalf("agy row not found in %v", tt.Texts())
 	}
-	tt.Move(rAgy.X+rAgy.W/2, rAgy.Y+rAgy.H/2)
+	tt.MoveTo(rAgy.Center())
 	tt.Frame()
 	pass(tt, 700*time.Millisecond)
 	tt.Frame()
@@ -66,7 +66,7 @@ func TestMemoryPanelProcFullPathTooltip(t *testing.T) {
 	if !ok {
 		t.Fatalf("cli row not found in %v", tt.Texts())
 	}
-	tt.Move(rCli.X+rCli.W/2, rCli.Y+rCli.H/2)
+	tt.MoveTo(rCli.Center())
 	tt.Frame()
 	if !tt.HasText(cliPath) || tt.HasText(agyPath) {
 		t.Fatalf("expected tooltip to switch to %q, texts=%v", cliPath, tt.Texts())
@@ -111,7 +111,7 @@ func TestRemoteMemoryAndHostDetailsProcPathTooltip(t *testing.T) {
 	if !ok {
 		t.Fatalf("remote memory panel missing agy: %v", ttMem.Texts())
 	}
-	ttMem.Move(rProc.X+rProc.W/2, rProc.Y+rProc.H/2)
+	ttMem.MoveTo(rProc.Center())
 	ttMem.Frame()
 	pass(ttMem, 700*time.Millisecond)
 	ttMem.Frame()
@@ -130,7 +130,7 @@ func TestRemoteMemoryAndHostDetailsProcPathTooltip(t *testing.T) {
 	if !ok {
 		t.Fatalf("host details dialog missing agy proc row: %v", ttDlg.Texts())
 	}
-	ttDlg.Move(rDlg.X+rDlg.W/2, rDlg.Y+rDlg.H/2)
+	ttDlg.MoveTo(rDlg.Center())
 	ttDlg.Frame()
 	pass(ttDlg, 700*time.Millisecond)
 	ttDlg.Frame()
@@ -251,7 +251,7 @@ func TestMemoryPopoverContextMenuRestartAndClose(t *testing.T) {
 	if !ok {
 		t.Fatalf("memory popover missing session row: %v", tt.Texts())
 	}
-	tt.RightClickAt(rRow.X+rRow.W/2, rRow.Y+rRow.H/2)
+	tt.RightClickAt(rRow.Center())
 	tt.Frame()
 	if !tt.HasText(m.TabQuickRestart()) || !tt.HasText(m.CommonClose()) {
 		t.Fatalf("memory popover context menu missing items: %v", tt.Texts())
@@ -297,7 +297,7 @@ func TestMemoryPopoverContextMenuRestartAndClose(t *testing.T) {
 	if !ok {
 		t.Fatalf("memory popover missing session row for close: %v", tt.Texts())
 	}
-	tt.RightClickAt(rRow.X+rRow.W/2, rRow.Y+rRow.H/2)
+	tt.RightClickAt(rRow.Center())
 	tt.Frame()
 	if err := tt.Click(m.CommonClose()); err != nil {
 		t.Fatalf("click close in memory popover menu failed: %v", err)
@@ -319,7 +319,7 @@ func TestMemoryPopoverContextMenuRestartAndClose(t *testing.T) {
 	ttViewer := newPreviewTester(a, false)
 	settle(ttViewer)
 	if rV, ok := ttViewer.Find("MemPopoverOnlyRow"); ok {
-		ttViewer.RightClickAt(rV.X+rV.W/2, rV.Y+rV.H/2)
+		ttViewer.RightClickAt(rV.Center())
 		ttViewer.Frame()
 		if ttViewer.HasText(m.TabQuickRestart()) {
 			t.Fatal("viewer mode must not expose quick restart menu in memory popover")

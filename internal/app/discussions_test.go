@@ -171,7 +171,8 @@ func TestDiscussionTitleBar(t *testing.T) {
 		savePNG(t, tt, "discussion-title-bar-dark.png")
 	}
 	a.state.SidebarWidth = sidebarMax()
-	tt.SetSize(minWindowWidth, minWindowHeight)
+	a.markDirty()
+	tt.Resize(minWindowWidth, minWindowHeight)
 	tt.Frame()
 	checkBar(minWindowWidth)
 	if _, ok := tt.Find("搜索"); ok {
@@ -333,15 +334,15 @@ func TestDiscussionPanelResize(t *testing.T) {
 	drag := func(offset, delta, wantWidth float32) {
 		t.Helper()
 		x := fieldX() - fieldInset + offset
-		tt.Move(x, 320)
+		tt.MoveTo(ui.Point{X: x, Y: 320})
 		tt.Frame()
 		if tt.Cursor() != style.CursorResizeEW {
 			t.Fatalf("missing resize cursor at %v", x)
 		}
 		saves := uiSaveSeq.Load()
-		tt.Press(x, 320)
+		tt.Press(ui.Point{X: x, Y: 320}, 0)
 		tt.Frame()
-		tt.Move(x+delta, 320)
+		tt.MoveTo(ui.Point{X: x + delta, Y: 320})
 		tt.Frame()
 		tt.Frame()
 		if width := float32(windowWidth) - fieldX() + fieldInset; width != wantWidth {
@@ -350,7 +351,7 @@ func TestDiscussionPanelResize(t *testing.T) {
 		if uiSaveSeq.Load() != saves {
 			t.Fatal("details width saved before release")
 		}
-		tt.Release(x+delta, 320)
+		tt.Release(ui.Point{X: x + delta, Y: 320})
 		tt.Frame()
 		waitState(t, a.home, func(s uiState) bool { return s.DiscPanelWidth == wantWidth })
 	}
@@ -359,7 +360,7 @@ func TestDiscussionPanelResize(t *testing.T) {
 
 	resize := func(width int) {
 		windowWidth = width
-		tt.SetSize(width, 760)
+		tt.Resize(float32(width), 760)
 		settle(tt)
 	}
 	resize(1200)
@@ -600,7 +601,8 @@ func TestDiscussionSearchJumpsToOlder(t *testing.T) {
 				"discussion.show": msgPages(100),
 			})
 			shiftSeqs(a)
-			tt.SetSize(width, 760)
+			a.markDirty()
+			tt.Resize(float32(width), 760)
 			click(t, tt, "显示详情")
 			tt.Advance(250 * time.Millisecond)
 			click(t, tt, "搜索这个讨论")
@@ -785,7 +787,7 @@ func TestDiscussionJumpFar(t *testing.T) {
 		t.Fatal("no way back to the latest messages")
 	}
 	// 虚拟列表只渲染视口附近的行；滚到当前页尾部后能看到「加载更新的消息」入口
-	d.list.ScrollToEnd()
+	d.listEl.ScrollToEnd()
 	tt.Frame()
 	if !tt.HasText("加载更新的消息") {
 		t.Fatal("no load-newer entry at the end of an earlier window")
@@ -1284,7 +1286,9 @@ func TestDiscussionCardV2Fusion(t *testing.T) {
 	x2w := a.disc.d.execs["x2"]
 	x2w.State = "waiting"
 	a.disc.d.execs["x2"] = x2w
-	a.disc.d.list.ScrollToEnd()
+	a.markDirty()
+	tt.Frame()
+	a.disc.d.listEl.ScrollToEnd()
 	for range 4 {
 		tt.Frame()
 	}
@@ -1346,7 +1350,9 @@ func TestDiscussionCardV2Fusion(t *testing.T) {
 	a.disc.d.execs["x1"] = x1r
 	a.disc.d.msgs = kept
 	a.disc.d.trim(false)
-	a.disc.d.list.ScrollTo(0, 0)
+	a.markDirty()
+	tt.Frame()
+	a.disc.d.listEl.ScrollTo(0, style.Start)
 	for range 4 {
 		tt.Frame()
 	}

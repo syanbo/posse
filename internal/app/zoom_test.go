@@ -20,7 +20,7 @@ func TestCmdScrollDoesNotZoom(t *testing.T) {
 		t.Cleanup(func() { term.Close() })
 		a.panes[0] = &termView{id: "t1", term: term}
 		tt := newPreviewTester(a, false)
-		tt.ClickAt(600, 300)
+		tt.ClickAt(ui.Point{X: 600, Y: 300})
 		tt.Frame()
 		before, _ = term.Size()
 		act(tt)
@@ -32,7 +32,7 @@ func TestCmdScrollDoesNotZoom(t *testing.T) {
 	}
 	scroll := func(tt *ui.Tester) {
 		for range 5 {
-			tt.ScrollWith(ui.Cmd, 600, 300, 0, -80)
+			tt.Wheel(ui.Point{X: 600, Y: 300}, 0, -80, true, ui.Cmd)
 			tt.Frame()
 		}
 	}

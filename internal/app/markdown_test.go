@@ -114,7 +114,7 @@ func TestMarkdownTableWidth(t *testing.T) {
 		t.Fatalf("code cell %+v should wrap only at spaces", before)
 	}
 	// 整张表比窗口宽，能往左滚
-	tt.Scroll(200, 50, 100, 0)
+	tt.Scroll(ui.Point{X: 200, Y: 50}, 100, 0)
 	tt.Frame()
 	if after, _ := tt.Find(code); after.X >= before.X {
 		t.Fatalf("table did not scroll: %+v -> %+v", before, after)
@@ -145,7 +145,7 @@ func TestMermaidBlock(t *testing.T) {
 		t.Error("写错的图没有报错")
 	}
 	// 切换按钮悬停在图上才出来
-	tt.Move(pic.X+4, pic.Y+4)
+	tt.MoveTo(ui.Point{X: pic.X + 4, Y: pic.Y + 4})
 	tt.Frame()
 	if err := tt.Click("查看源码"); err != nil {
 		t.Fatal(err)
@@ -238,13 +238,14 @@ func TestMarkdownCodeHighlightAndSearchMerge(t *testing.T) {
 	var sawSyntaxOnly, sawMark, sawMarkOn bool
 	for _, sp := range spans {
 		rebuilt.WriteString(sp.Text)
-		if sp.Color.A > 0 && sp.Background.A == 0 {
+		res := mygostyle.Resolve(sp.Style)
+		if res.TextColor().A > 0 && res.Background().A == 0 {
 			sawSyntaxOnly = true
 		}
-		if sp.Background == p.mark {
+		if res.Background() == p.mark {
 			sawMark = true
 		}
-		if sp.Background == p.markOn {
+		if res.Background() == p.markOn {
 			sawMarkOn = true
 		}
 	}

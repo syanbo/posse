@@ -529,7 +529,7 @@ func TestWebTabSplitBackgroundReuseDoesNotStealFocusPane(t *testing.T) {
 	if !ok || r.X > 300 {
 		t.Fatalf("sidebar row not found: %v %v", r, ok)
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if a2.activeTerm[w2.ID] != t1.ID || a2.pane != 0 {
 		t.Fatalf("clicking sidebar session from split web tab failed: active=%q pane=%d", a2.activeTerm[w2.ID], a2.pane)
@@ -621,13 +621,16 @@ func TestWebTabArchivedDiscPickingOverlayAndTransientPreviewAndNestedSplit(t *te
 	a2.split = true
 	a2.docFocusPane = false
 	tt2 := newTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a2.webView(w2, parent) })
+		a2.reactive(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a2.webView(w2, parent) })
+		})
 	}, 960, 640)
 	tt2.Frame()
 	if !parent.focus || parent.web.dev.focusOverlay {
 		t.Fatalf("unfocused split pane should not consume d.focus: focus=%v overlay=%v", parent.focus, parent.web.dev.focusOverlay)
 	}
 	a2.docFocusPane = true
+	a2.markDirty()
 	tt2.Frame()
 	if parent.focus || !parent.web.dev.focusOverlay {
 		// 注意 webInspectOverlay 同帧会消费 focusOverlay，因此只要 d.focus 已消费即走拾取焦点路径（非 view.Focus）。

@@ -323,25 +323,21 @@ func TestMDLiveCheckboxClickAndUndo(t *testing.T) {
 	a.selected = w.ID
 	a.openFile(w, mdPath, 0, [2]int{})
 
-	var elRect ui.Rect
-	tt := newTester(func() {
-		a.build()
-		if v := a.filesFor(w); v != nil && v.cur != nil {
-			elRect = v.cur.mdLive.ref.Bounds()
-		}
-	}, 1100, 760)
+	tt := newTester(a.build, 1100, 760)
 	v := a.filesFor(w)
 	v.cur.mdReadOnly = false
+	a.markDirty()
 	until(t, tt, "md loaded", func() bool {
-		return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil && len(v.cur.mdLive.checkboxes) == 2 && elRect.W > 0
+		return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil && len(v.cur.mdLive.checkboxes) == 2 && v.cur.mdLive.ref.Bounds().W > 0
 	})
 	d := v.cur
+	elRect := d.mdLive.ref.Bounds()
 	cb := d.mdLive.checkboxes[0]
 	ox, oy, _ := d.mdLive.lines.ContentOrigin()
 	clickX := elRect.X + ox + cb.rect.X + cb.rect.W/2
 	clickY := elRect.Y + oy - d.mdLive.lines.Scroll() + cb.rect.Y + cb.rect.H/2
 
-	tt.ClickAt(clickX, clickY)
+	tt.ClickAt(ui.Point{X: clickX, Y: clickY})
 	settle(tt)
 	if !strings.Contains(d.ed.Buffer.String(), "- [x] 第一项") {
 		t.Fatalf("clicking checkbox did not toggle task: %q", d.ed.Buffer.String())
@@ -386,6 +382,7 @@ func TestTaskCheckBoxVectorStrokeBothModes(t *testing.T) {
 				return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil
 			})
 			v.cur.mdReadOnly = readOnly
+			a.markDirty()
 			settle(tt)
 
 			if tt.HasText("☐") || tt.HasText("☑") {
@@ -480,24 +477,22 @@ func TestMDLiveLinkClickAnchorWikiAndMargin(t *testing.T) {
 	a.selected = w.ID
 	a.openFile(w, mdPath, 0, [2]int{})
 
-	var elRect ui.Rect
-	tt := newTester(func() {
-		a.build()
-		if v := a.filesFor(w); v != nil && v.cur != nil {
-			elRect = v.cur.mdLive.ref.Bounds()
-		}
-	}, 1100, 760)
+	tt := newTester(a.build, 1100, 760)
 	v := a.filesFor(w)
 	v.cur.mdReadOnly = false
+	a.markDirty()
 	until(t, tt, "md loaded", func() bool {
-		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready() && elRect.W > 0
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready() && v.cur.mdLive.ref.Bounds().W > 0
 	})
 	d := v.cur
+	elRect := d.mdLive.ref.Bounds()
 	ox, oy, cw := d.mdLive.lines.ContentOrigin()
 
 	// 1. ⌘+点击行尾链接右侧空白处不触发外部打开（即使仅超出可见链接文字 20pt）
 	r4 := d.mdLive.lines.ParaRect(4)
-	tt.ClickAtWith(ui.Cmd, elRect.X+ox+r4.X+r4.W+20, elRect.Y+oy+r4.Y+r4.H/2)
+	tt.HoldModifiers(ui.Cmd)
+	tt.ClickAt(ui.Point{X: elRect.X + ox + r4.X + r4.W + 20, Y: elRect.Y + oy + r4.Y + r4.H/2})
+	tt.HoldModifiers(0)
 	settle(tt)
 	if urls := tt.OpenedURLs(); len(urls) != 0 {
 		t.Fatalf("⌘+Click in right margin unexpectedly opened URL: %v", urls)
@@ -507,7 +502,9 @@ func TestMDLiveLinkClickAnchorWikiAndMargin(t *testing.T) {
 	// 2. ⌘+点击 #target-section 应跳到标题而不是报 Wiki 找不到
 	a.err = ""
 	r0 := d.mdLive.lines.ParaRect(0)
-	tt.ClickAtWith(ui.Cmd, elRect.X+ox+24, elRect.Y+oy+r0.Y+r0.H/2)
+	tt.HoldModifiers(ui.Cmd)
+	tt.ClickAt(ui.Point{X: elRect.X + ox + 24, Y: elRect.Y + oy + r0.Y + r0.H/2})
+	tt.HoldModifiers(0)
 	settle(tt)
 	if a.err != "" {
 		t.Fatalf("#anchor ⌘+Click set error: %s", a.err)
@@ -518,7 +515,9 @@ func TestMDLiveLinkClickAnchorWikiAndMargin(t *testing.T) {
 
 	// 3. ⌘+点击 [[OTHER]] 打开 OTHER.md
 	r2 := d.mdLive.lines.ParaRect(2)
-	tt.ClickAtWith(ui.Cmd, elRect.X+ox+24, elRect.Y+oy-d.mdLive.lines.Scroll()+r2.Y+r2.H/2)
+	tt.HoldModifiers(ui.Cmd)
+	tt.ClickAt(ui.Point{X: elRect.X + ox + 24, Y: elRect.Y + oy - d.mdLive.lines.Scroll() + r2.Y + r2.H/2})
+	tt.HoldModifiers(0)
 	until(t, tt, "wiki opened", func() bool {
 		return v.cur != nil && v.cur.path == otherPath
 	})
@@ -549,13 +548,14 @@ func TestMDLiveModeSwitchTopStaysAtTop(t *testing.T) {
 	tt := newTester(func() { a.build() }, 1100, 640)
 	v := a.filesFor(w)
 	v.cur.mdReadOnly = false
+	a.markDirty()
 	until(t, tt, "long md loaded", func() bool {
 		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready()
 	})
 	d := v.cur
 	settle(tt)
-	if d.mdScroll.Y != 0 {
-		t.Fatalf("initial scrollY = %v, want 0", d.mdScroll.Y)
+	if d.mdScroll.Y() != 0 {
+		t.Fatalf("initial scrollY = %v, want 0", d.mdScroll.Y())
 	}
 
 	m := locales.In("zh-Hans")
@@ -567,8 +567,8 @@ func TestMDLiveModeSwitchTopStaysAtTop(t *testing.T) {
 		t.Fatalf("back to live: %v", err)
 	}
 	settle(tt)
-	if d.mdScroll.Y != 0 {
-		t.Fatalf("scrollY jumped after Live->Source->Live at top: got %v, want 0", d.mdScroll.Y)
+	if d.mdScroll.Y() != 0 {
+		t.Fatalf("scrollY jumped after Live->Source->Live at top: got %v, want 0", d.mdScroll.Y())
 	}
 }
 
@@ -597,6 +597,7 @@ func TestMDLiveFindKeepsFoldedBlockExpanded(t *testing.T) {
 	tt := newTester(func() { a.build() }, 1100, 760)
 	v := a.filesFor(w)
 	v.cur.mdReadOnly = false
+	a.markDirty()
 	until(t, tt, "table md loaded", func() bool {
 		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready()
 	})
@@ -611,6 +612,7 @@ func TestMDLiveFindKeepsFoldedBlockExpanded(t *testing.T) {
 	d.find.open = true
 	d.find.query = "needleToken"
 	d.find.scroll = true
+	a.markDirty()
 	tt.Frame()
 	// 再跑两帧模拟用户继续停留在查找栏里，表格必须保持展开而不重新折叠
 	tt.Frame()
@@ -717,13 +719,14 @@ func TestPreviewMDLive(t *testing.T) {
 		v := a.filesFor(w)
 		until(t, tt, "loaded", func() bool { return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil })
 		v.cur.mdReadOnly = readOnly
+		a.markDirty()
 		settle(tt)
 		if focusHeading && !readOnly {
 			d := v.cur
 			// 点击标题行，展示聚焦悬挂 # 展开态
 			ox, oy, _ := d.mdLive.lines.ContentOrigin()
 			topH1 := d.mdLive.lines.Top(5)
-			tt.ClickAt(280+ox+40, 70+oy+topH1+16)
+			tt.ClickAt(ui.Point{X: 280 + ox + 40, Y: 70 + oy + topH1 + 16})
 			settle(tt)
 		}
 		savePNG(t, tt, name+".png")
@@ -796,6 +799,7 @@ func TestMDLiveMatchesPreviewLayout(t *testing.T) {
 			return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil
 		})
 		v.cur.mdReadOnly = readOnly
+		a.markDirty()
 		settle(tt)
 		img := tt.Image()
 		b := img.Bounds()

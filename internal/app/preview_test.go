@@ -647,7 +647,7 @@ func TestPreview(t *testing.T) {
 		// 窗口缩到最小
 		a = previewApp(t)
 		tt := newPreviewTester(a, dark)
-		tt.SetSize(minWindowWidth, minWindowHeight)
+		tt.Resize(minWindowWidth, minWindowHeight)
 		tt.Frame()
 		savePNG(t, tt, "min-size-"+suffix+".png")
 
@@ -656,8 +656,9 @@ func TestPreview(t *testing.T) {
 			a.workspaces[0].Terminals = append(a.workspaces[0].Terminals, terminalInfo{ID: "tx" + strconv.Itoa(i), Agent: "claude", Title: "✳ 朵朵兔三规则首版及健康分规则图", Running: true})
 		}
 		a.indexWorkspaces()
+		a.markDirty()
 		tt.Frame()
-		tt.Move(440, 20) // 标签栏里 Codex 标签的位置
+		tt.MoveTo(ui.Point{X: 440, Y: 20}) // 标签栏里 Codex 标签的位置
 		tt.Frame()
 		savePNG(t, tt, "tabs-overflow-hover-"+suffix+".png")
 
@@ -668,7 +669,7 @@ func TestPreview(t *testing.T) {
 		tt = newPreviewTester(a, dark)
 		savePNG(t, tt, "tab-long-title-"+suffix+".png")
 		// 悬停时右端浮出关闭按钮，左边一段渐隐进标题，不凹出暗块
-		tt.Move(400, 20)
+		tt.MoveTo(ui.Point{X: 400, Y: 20})
 		tt.Frame()
 		savePNG(t, tt, "tab-long-title-hover-"+suffix+".png")
 
@@ -766,11 +767,11 @@ func TestPreview(t *testing.T) {
 		tt = newPreviewTester(a, dark)
 		if h, ok := tt.Find("历史"); ok {
 			k, _ := tt.Find("定时任务")
-			tt.Press(h.X+h.W/2, h.Y+h.H/2)
+			tt.Press(h.Center(), 0)
 			tt.Frame()
 			for i := 1; i <= 5; i++ {
 				f := float32(i) / 5
-				tt.Move(h.X+h.W/2+(k.X+k.W/2-h.X-h.W/2)*f, h.Y+h.H/2+(k.Y+k.H/2-h.Y-h.H/2)*f)
+				tt.MoveTo(ui.Point{X: h.X + h.W/2 + (k.X+k.W/2-h.X-h.W/2)*f, Y: h.Y + h.H/2 + (k.Y+k.H/2-h.Y-h.H/2)*f})
 				tt.Frame()
 			}
 			tt.Advance(100 * time.Millisecond)
@@ -779,7 +780,7 @@ func TestPreview(t *testing.T) {
 			pass(tt, 400*time.Millisecond)
 			tt.Frame()
 			savePNG(t, tt, "sidebar-tile-move-"+suffix+".png")
-			tt.Release(k.X, k.Y)
+			tt.Release(ui.Point{X: k.X, Y: k.Y})
 		}
 		// 侧栏「运行中」：所有项目的 agent 会话平铺，第二行写项目和工作区
 		a = previewApp(t)
@@ -870,10 +871,11 @@ func TestPreview(t *testing.T) {
 		a.images.big, a.images.bigKey = a.images.made[0].thumb, a.images.made[0].Key
 		tt = newPreviewTester(a, dark)
 		if r, ok := tt.Find("phone_screenshot"); ok {
-			tt.Move(r.X+r.W/2, r.Y-60)
+			p := ui.Point{X: r.X + r.W/2, Y: r.Y - 60}
+			tt.MoveTo(p)
 			settleMenu(tt)
 			savePNG(t, tt, "images-hover-"+suffix+".png")
-			tt.RightClickAt(r.X+r.W/2, r.Y-60)
+			tt.RightClickAt(p)
 			settleMenu(tt)
 			savePNG(t, tt, "images-menu-"+suffix+".png")
 		} else {
@@ -990,7 +992,7 @@ func TestPreview(t *testing.T) {
 		a.selected = "w2"
 		a.state.FilesPanels = map[string]bool{"p2": true}
 		tt = newPreviewTester(a, dark)
-		tt.SetSize(1000, 760)
+		tt.Resize(1000, 760)
 		for range 3 {
 			tt.Frame()
 		}
@@ -1025,7 +1027,7 @@ func TestPreview(t *testing.T) {
 		previewHistory(a, "")
 		a.state.SidebarWidth = 240
 		tt = newPreviewTester(a, dark)
-		tt.SetSize(1000, 720)
+		tt.Resize(1000, 720)
 		tt.Frame()
 		savePNG(t, tt, "history-narrow-"+suffix+".png")
 
@@ -1075,18 +1077,20 @@ func TestPreview(t *testing.T) {
 		savePNG(t, newPreviewTester(a, dark), "files-"+suffix+".png")
 		// 按住 ⌘ 指到 loadConfig 上：词下面一条线，指针变手形，点一下跳到定义
 		tt = newPreviewTester(a, dark)
-		tt.MoveWith(ui.Cmd, 471, 255)
+		tt.HoldModifiers(ui.Cmd)
+		tt.MoveTo(ui.Point{X: 471, Y: 255})
 		tt.Frame()
 		savePNG(t, tt, "files-cmd-hover-"+suffix+".png")
+		tt.HoldModifiers(0)
 
 		// 编辑器的右键菜单：mygo 交来的菜单也是 Posse 自绘，英文换成中文
 		a = previewApp(t)
 		previewFiles(t, a, "internal/app/view.go", "README.md", "main.go")
 		tt = newPreviewTester(a, dark)
-		tt.RightClickAt(700, 260)
+		tt.RightClickAt(ui.Point{X: 700, Y: 260})
 		settleMenu(tt)
 		if r, ok := tt.Find("转换"); ok {
-			tt.Move(r.X+r.W/2, r.Y+r.H/2)
+			tt.MoveTo(r.Center())
 		}
 		settleMenu(tt)
 		savePNG(t, tt, "menu-editor-"+suffix+".png")
@@ -1388,7 +1392,7 @@ func TestPreview(t *testing.T) {
 		a.navigateSettings(settingsRouteTerminal)
 		a.editorFamily, a.editorSize = "Menlo", 15
 		et := newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight)
-		et.Scroll(600, 400, 0, 1200)
+		et.Scroll(ui.Point{X: 600, Y: 400}, 0, 1200)
 		pass(et, 300*time.Millisecond)
 		et.Frame()
 		savePNG(t, et, "settings-editor-"+suffix+".png")
@@ -1420,7 +1424,7 @@ func TestPreview(t *testing.T) {
 				terms: []memTerminal{{a.workspaces[2].Terminals[0], 40 << 10, nil}}})
 		}
 		tt = newPreviewTester(a, dark)
-		tt.Move(960, 480)
+		tt.MoveTo(ui.Point{X: 960, Y: 480})
 		tt.Frame()
 		savePNG(t, tt, "memory-scroll-"+suffix+".png")
 
@@ -1432,7 +1436,7 @@ func TestPreview(t *testing.T) {
 		}
 		tt.Frame()
 		if r, ok := tt.Find("⌘T"); ok {
-			tt.Move(r.X-60, r.Y+r.H/2-30)
+			tt.MoveTo(ui.Point{X: r.X - 60, Y: r.Y + r.H/2 - 30})
 		}
 		for range 3 {
 			tt.Frame()
@@ -1464,7 +1468,7 @@ func TestPreview(t *testing.T) {
 		}
 		settleMenu(tt)
 		if r, ok := tt.Find("把当前分支重置到这里"); ok {
-			tt.Move(r.X+r.W/2, r.Y+r.H/2)
+			tt.MoveTo(r.Center())
 		}
 		settleMenu(tt)
 		savePNG(t, tt, "menu-submenu-"+suffix+".png")

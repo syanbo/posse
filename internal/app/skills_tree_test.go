@@ -129,12 +129,12 @@ func TestSkillTreeReopenScroll(t *testing.T) {
 		entries = append(entries, files.Entry{Name: fmt.Sprintf("example-%02d.md", i)})
 	}
 	f.Set(sk.Dir, entries, files.Stamp{}, nil)
-	visible := true
+	visible := ui.NewSignal(true)
 	tt := newTester(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			if visible {
+			ui.Show(visible, func() {
 				a.skillFilesList(sk, false)
-			}
+			})
 		})
 	}, 300, 240)
 	tt.Frame()
@@ -146,10 +146,10 @@ func TestSkillTreeReopenScroll(t *testing.T) {
 	if first < 30 {
 		t.Fatalf("tree did not scroll: first row %d", first)
 	}
-	visible = false
+	visible.Set(false)
 	tt.Frame()
 	tt.Frame()
-	visible = true
+	visible.Set(true)
 	tt.Frame()
 	tt.Frame()
 	if got, _ := f.list.Visible(); got != first {
@@ -192,18 +192,18 @@ func TestSkillFilePanelSlideResizeAndCompactSelection(t *testing.T) {
 		t.Fatalf("panel did not slide in: mid %v, end %v", mid, root)
 	}
 	edge := float32(wide - filesPanelDefault)
-	tt.Move(edge, 300)
+	tt.MoveTo(ui.Point{X: edge, Y: 300})
 	tt.Frame()
 	if tt.Cursor() != style.CursorResizeEW {
 		t.Fatal("missing resize cursor")
 	}
-	tt.Press(edge, 300)
-	tt.Move(edge-60, 300)
+	tt.Press(ui.Point{X: edge, Y: 300}, 0)
+	tt.MoveTo(ui.Point{X: edge - 60, Y: 300})
 	tt.Frame()
-	tt.Release(edge-60, 300)
+	tt.Release(ui.Point{X: edge - 60, Y: 300})
 	tt.Frame()
 	waitState(t, a.home, func(s uiState) bool { return s.SkillPanelWidth == filesPanelDefault+60 })
-	tt.SetSize(440, 600)
+	tt.Resize(440, 600)
 	settle(tt)
 	skillsWork.Wait()
 	tt.Frame()

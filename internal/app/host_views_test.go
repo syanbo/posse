@@ -428,7 +428,7 @@ func TestRemoteStage5SidebarDropAndWorkspaceRemove(t *testing.T) {
 
 	tt := newTester(a.build, 1200, 760)
 	tt.Frame()
-	tt.DropFiles(140, 200, localDir)
+	tt.DropFiles(ui.Point{X: 140, Y: 200}, localDir)
 	tt.Frame()
 	if addCalls.Load() != 0 || a.err != locales.In("zh-Hans").SidebarDropRemoteUnsupported() {
 		t.Fatalf("remote project drop: addCalls=%d err=%q", addCalls.Load(), a.err)

@@ -5,6 +5,8 @@ import (
 	"os"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"posse/internal/agent"
 	"posse/internal/lark"
 	"posse/internal/store"
@@ -144,7 +146,7 @@ func TestLarkChatEditorGroupContext(t *testing.T) {
 	if rect10, ok := tt.Find("近 10 条"); !ok {
 		t.Fatal("cannot find 10 msgs segment")
 	} else {
-		tt.ClickAt(rect10.X-24, rect10.Y+rect10.H/2)
+		tt.ClickAt(ui.Point{X: rect10.X - 24, Y: rect10.Y + rect10.H/2})
 	}
 	tt.Frame()
 	if a.lark.chatDraft.GroupContextCount == nil || *a.lark.chatDraft.GroupContextCount != 0 {

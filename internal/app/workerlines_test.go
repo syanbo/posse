@@ -3,6 +3,8 @@ package app
 import (
 	"slices"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // 跨工作区连线的 Handle 按行复用：多画几帧数量不变，工作区没了跟着删掉。
@@ -17,7 +19,7 @@ func TestLinkHandlesReused(t *testing.T) {
 	tt.Frame()
 	n := len(a.linkHandles)
 	for _, k := range []string{"t1", "t12", "list:p1"} {
-		if a.linkHandles[k] == nil {
+		if a.linkHandles[k] == (ui.Element{}) {
 			t.Fatalf("no handle for %s: %v", k, a.linkHandles)
 		}
 	}
@@ -29,7 +31,7 @@ func TestLinkHandlesReused(t *testing.T) {
 	}
 	a.workspaces = slices.Delete(a.workspaces, 1, 2)
 	a.indexWorkspaces()
-	if a.linkHandles["t12"] != nil {
+	if a.linkHandles["t12"] != (ui.Element{}) {
 		t.Fatal("handle of a gone terminal kept")
 	}
 }

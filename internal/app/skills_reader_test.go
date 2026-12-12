@@ -42,10 +42,8 @@ func TestSkillReaderLinksImagesAndSource(t *testing.T) {
 	a.readSkillDocument(sk, sk.File)
 	var guideLabelWidth float32
 	tt := newTester(func() {
-		c := ui.Current()
 		a.runPending()
-		// TODO(mygo 1.0): c.MeasureText is gone: lay the text out with ui.ShapeText, or its spans with ui.ShapeRichText, and read its Width and Height
-		guideLabelWidth, _ = c.MeasureText(0, ui.Span{Text: "go to guide", Style: s.Of(s.Font(monoFont), s.FontSize(a.mdSize()*0.85), s.FontWeight(s.Weight(fwBold)))})
+		guideLabelWidth = ui.ShapeText("go to guide", s.Of(s.Font(monoFont), s.FontSize(a.mdSize()*0.85), s.FontWeight(s.Weight(fwBold))), 0).Width
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			a.skillDocumentModeButton()
 			a.skillDocumentView(sk)
@@ -71,15 +69,15 @@ func TestSkillReaderLinksImagesAndSource(t *testing.T) {
 	if !ok || bounds.W < guideLabelWidth-1 || bounds.W > guideLabelWidth+1 {
 		t.Fatalf("file link bounds %+v, want bold inline code width %.1f", bounds, guideLabelWidth)
 	}
-	tt.ClickAt(bounds.X+4, bounds.Y+bounds.H/2)
+	tt.ClickAt(ui.Point{X: bounds.X + 4, Y: bounds.Y + bounds.H/2})
 	until(t, tt, "linked guide", func() bool { return r.path == guide && tt.HasText("Guide") })
 	if entry := waitHistoryImage(t, r.doc.mdImgs, "../icon.png"); entry.err != nil || entry.w != 3 || entry.h != 5 {
 		t.Fatalf("nested image: %+v", entry)
 	}
 	tt.Frame()
-	tt.Scroll(300, 200, 0, 150)
+	tt.Scroll(ui.Point{X: 300, Y: 200}, 0, 150)
 	tt.Frame()
-	y := r.doc.mdScroll.Y
+	y := r.doc.mdScroll.Y()
 	if y <= 0 {
 		t.Fatal("markdown reader did not scroll")
 	}
@@ -93,8 +91,8 @@ func TestSkillReaderLinksImagesAndSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !r.doc.preview || r.doc.mdScroll.Y != y || a.selected != skillsBoardID || len(a.files) != 0 {
-		t.Fatalf("returning to preview: scroll=%v want %v, selected=%q, file workspaces=%d", r.doc.mdScroll.Y, y, a.selected, len(a.files))
+	if !r.doc.preview || r.doc.mdScroll.Y() != y || a.selected != skillsBoardID || len(a.files) != 0 {
+		t.Fatalf("returning to preview: scroll=%v want %v, selected=%q, file workspaces=%d", r.doc.mdScroll.Y(), y, a.selected, len(a.files))
 	}
 }
 
@@ -297,9 +295,16 @@ func TestSkillFileTabsSelectionAndLifetime(t *testing.T) {
 	if first.kind != docText || second.kind != docText {
 		t.Fatal("both documents should finish loading when selected in quick succession")
 	}
-	second.mdScroll.Y = 85
+	scrollTT := newTester(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(&second.mdScroll).Children(func() {
+			ui.Box().Style(s.Height(400))
+		})
+	}, 200, 100)
+	second.mdScroll.ScrollTo(0, 85)
+	scrollTT.Frame()
+	scrollTT.Close()
 	a.selectSkillDocument(alpha, secondPath)
-	if r.doc != second || len(r.tabs[alpha.Dir]) != 2 || r.doc.mdScroll.Y != 85 {
+	if r.doc != second || len(r.tabs[alpha.Dir]) != 2 || r.doc.mdScroll.Y() != 85 {
 		t.Fatal("reopening a file should reuse its view and scroll position")
 	}
 	a.selectSkillDetail(beta)
@@ -323,14 +328,14 @@ func TestSkillFileTabsSelectionAndLifetime(t *testing.T) {
 	if err := tt.Click(alpha.Name); err != nil || r.doc != nil {
 		t.Fatalf("could not return to pinned skill details: %v", err)
 	}
-	if err := tt.Click("notes.md"); err != nil || r.doc != second || r.doc.mdScroll.Y != 85 {
+	if err := tt.Click("notes.md"); err != nil || r.doc != second || r.doc.mdScroll.Y() != 85 {
 		t.Fatalf("could not restore the second file: %v", err)
 	}
 	b, ok := tt.Find("notes.md")
 	if !ok {
 		t.Fatal("notes tab missing")
 	}
-	tt.MiddleClickAt(b.X+b.W/2, b.Y+b.H/2)
+	tt.MiddleClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 	if r.doc != first || len(r.tabs[alpha.Dir]) != 1 {
 		t.Fatal("closing the active file should select its neighbor")
 	}

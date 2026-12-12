@@ -28,7 +28,7 @@ func TestAttachDialogOnceAndStale(t *testing.T) {
 	a.refreshQueued.Store(true) // 不去连常驻进程
 	a.disc.sel, a.disc.d = "d1", &discDetail{}
 	tt := newPreviewTester(a, false)
-	m := L(nil)
+	m := appL()
 
 	a.pickAttachments(m)
 	until(t, tt, "dialog shown", func() bool { return calls.Load() == 1 })
@@ -66,7 +66,7 @@ func TestSaveImageDialogStale(t *testing.T) {
 	a.disc.sel, a.disc.d = "d1", &discDetail{}
 	tt := newPreviewTester(a, false)
 
-	a.saveImageAs(L(nil), src)
+	a.saveImageAs(appL(), src)
 	a.selectDiscussion("d2")
 	answer <- dst
 	until(t, tt, "dialog closed", func() bool { return !a.dialogOpen })
@@ -76,7 +76,7 @@ func TestSaveImageDialogStale(t *testing.T) {
 
 	// 还在同一个讨论里：照常存
 	a.disc.d = &discDetail{}
-	a.saveImageAs(L(nil), src)
+	a.saveImageAs(appL(), src)
 	answer <- dst
 	until(t, tt, "saved", func() bool { _, err := os.Stat(dst); return err == nil })
 }

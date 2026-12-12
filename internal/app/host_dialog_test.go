@@ -113,7 +113,7 @@ func TestHostDialogValidationPasteAndSave(t *testing.T) {
 func TestHostChipVisibilityAndZeroHostOpensDialog(t *testing.T) {
 	_, a, b := hostViewsFixture(t)
 	// 零主机且在本机：显示「添加 SSH」，点击直接打开添加弹窗
-	tt := newTester(func() { a.hostChip() }, 400, 80)
+	tt := newTester(func() { a.reactive(a.hostChip) }, 400, 80)
 	settle(tt)
 	if !tt.HasText(locales.In("zh-Hans").HostAddShort()) {
 		t.Fatalf("zero-host chip missing Add SSH: %v", tt.Texts())
@@ -128,17 +128,20 @@ func TestHostChipVisibilityAndZeroHostOpensDialog(t *testing.T) {
 	// 已有主机且在本机正常控制时隐藏；但若本机意外退回只读查看态，仍必须显示查看芯片
 	writeHostMenuConfig(t, a, remoteTestHost("office"))
 	a.loadHostMenu()
+	a.markDirty()
 	settle(tt)
 	if tt.HasText(locales.In("zh-Hans").HostAddShort()) {
 		t.Fatalf("local chip should hide when hosts exist: %v", tt.Texts())
 	}
 	a.host = newHostSession(localHostID, "Posse")
 	a.host.current = hostSnapshot{HostID: localHostID, Connected: true, Controlled: false, Desktop: rpc.DesktopState{InstanceID: "local-i"}}
+	a.markDirty()
 	settle(tt)
 	if !tt.HasText(locales.In("zh-Hans").HostViewing()) {
 		t.Fatalf("local viewing chip hidden when remote hosts exist: %v", tt.Texts())
 	}
 	a.host.current.Controlled = true
+	a.markDirty()
 	settle(tt)
 	if len(tt.Texts()) != 0 {
 		t.Fatalf("controlled local chip should hide when remote hosts exist: %v", tt.Texts())
@@ -146,17 +149,19 @@ func TestHostChipVisibilityAndZeroHostOpensDialog(t *testing.T) {
 	// 远端正常控制时隐藏；查看中显示「查看」；连接中显示阶段文字
 	b.host = newHostSession("office", "Posse")
 	b.host.current = hostSnapshot{HostID: "office", Connected: true, Controlled: true, Desktop: rpc.DesktopState{InstanceID: "i", Owner: b.host.controllerID}}
-	ttB := newTester(func() { b.hostChip() }, 400, 80)
+	ttB := newTester(func() { b.reactive(b.hostChip) }, 400, 80)
 	settle(ttB)
 	if len(ttB.Texts()) != 0 {
 		t.Fatalf("controlled remote chip should hide: %v", ttB.Texts())
 	}
 	b.host.current.Controlled = false
+	b.markDirty()
 	settle(ttB)
 	if !ttB.HasText(locales.In("zh-Hans").HostViewing()) {
 		t.Fatalf("viewing remote chip missing Viewing: %v", ttB.Texts())
 	}
 	b.connecting, b.connectStage, b.connectPct = true, remote.StageUpload, 0.42
+	b.markDirty()
 	settle(ttB)
 	if !ttB.HasText(locales.In("zh-Hans").HostStageUpload(42)) {
 		t.Fatalf("uploading chip missing stage text: %v", ttB.Texts())
@@ -190,6 +195,7 @@ func TestHostDialogEscapeAndMinWindowButtons(t *testing.T) {
 	}
 	// 保存中按 Escape 不可关窗
 	a.hostDlg.saving = true
+	a.markDirty()
 	settle(tt)
 	tt.Key(0, ui.KeyEscape)
 	settle(tt)
@@ -198,6 +204,7 @@ func TestHostDialogEscapeAndMinWindowButtons(t *testing.T) {
 	}
 	// 非保存状态下按 Escape 正常关闭
 	a.hostDlg.saving = false
+	a.markDirty()
 	settle(tt)
 	tt.Key(0, ui.KeyEscape)
 	settle(tt)
@@ -206,6 +213,7 @@ func TestHostDialogEscapeAndMinWindowButtons(t *testing.T) {
 	}
 	// 重新打开后点击取消按钮也能在 900×560 下点击生效
 	a.hostDlg.open = true
+	a.markDirty()
 	settle(tt)
 	if err := tt.Click(m.CommonCancel()); err != nil {
 		t.Fatalf("Cancel button not clickable at 900x560: %v", err)
@@ -240,8 +248,7 @@ func TestHostMenuTakeAndStatusDotStates(t *testing.T) {
 	hasLabel := func(build func(*popMenu), label string) bool {
 		seq := 0
 		pm := newPopMenu(&seq, -1)
-		// TODO(mygo 1.0): build reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-		build()
+		build(pm)
 		for _, item := range pm.items {
 			if item.label == label {
 				return true
@@ -319,11 +326,13 @@ func TestRemoteDisconnectedCardAndStatusBar(t *testing.T) {
 	}
 	m := locales.In("zh-Hans")
 	tt := newTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			if !b.remoteLandingCard(&b.workspaces[0]) {
-				b.emptyWorkspace(&b.workspaces[0])
-			}
-			b.statusBar(&b.workspaces[0])
+		b.reactive(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				if !b.remoteLandingCard(&b.workspaces[0]) {
+					b.emptyWorkspace(&b.workspaces[0])
+				}
+				b.statusBar(&b.workspaces[0])
+			})
 		})
 	}, 900, 600)
 	settle(tt)
@@ -361,6 +370,7 @@ func TestRemoteDisconnectedCardAndStatusBar(t *testing.T) {
 	// 报错断开时显示「无法连接 bwh」与「重试」。
 	k.disconnect(h.ID)
 	b.err = "connection refused"
+	b.markDirty()
 	settle(tt)
 	if !tt.HasText(m.HostFailedTitle("bwh")) || !tt.HasText(m.CommonRetry()) {
 		t.Fatalf("error disconnected remote missing failure card or retry button: %v", tt.Texts())

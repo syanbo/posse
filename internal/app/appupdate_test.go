@@ -24,8 +24,7 @@ func TestUpdateDue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		u := selfUpdate{checkedAt: tc.checked}
-		// TODO(mygo 1.0): due reads ui.Current() itself in 1.0, where this call gave it a context taken elsewhere: call it while that window's view, handlers or effects run, or keep the context in a parameter of another type
-		if got := u.due(now); got != tc.want {
+		if got := u.due(tc.manual, now); got != tc.want {
 			t.Errorf("due(checked %v, manual %v) = %v, want %v", now.Sub(tc.checked), tc.manual, got, tc.want)
 		}
 	}
@@ -120,17 +119,19 @@ func TestUpdateProgressDotMatrix(t *testing.T) {
 
 	// 空闲、检查中、下载中、就绪与安装中：按钮位置与点阵条几何全程不抖动
 	a := previewApp(t)
-	var cur updateView
+	cur := ui.NewSignal(updateView{phase: updateIdle})
 	tt := newTester(func() {
 		c := ui.Current()
 		c.SetTheme(posseTheme(true))
 		ui.Column().Style(s.Grow(1), s.Padding(16), s.Gap(12)).Children(func() {
-			a.updateCard("", cur)
+			ui.Dynamic(func() {
+				a.updateCard("", cur.Get())
+			})
 			ui.Text("after-card-marker").Style(s.FontSize(fsSmall))
 		})
 	}, 640, 420)
 
-	cur = updateView{phase: updateIdle}
+	cur.Set(updateView{phase: updateIdle})
 	tt.Frame()
 	btnIdle, ok := tt.Find("检查更新")
 	if !ok {
@@ -141,7 +142,7 @@ func TestUpdateProgressDotMatrix(t *testing.T) {
 		t.Fatalf("missing after-card marker")
 	}
 
-	cur = updateView{phase: updateChecking, busy: true}
+	cur.Set(updateView{phase: updateChecking, busy: true})
 	tt.Frame()
 	if !tt.HasText("正在检查更新…") {
 		t.Fatalf("checking state missing heading, texts=%v", tt.Texts())
@@ -153,7 +154,7 @@ func TestUpdateProgressDotMatrix(t *testing.T) {
 		t.Fatalf("card height shifted in checking: got %+v want %+v", afterCheck, afterIdle)
 	}
 
-	cur = updateView{phase: updateDownloading, busy: true, version: "0.9.0", percent: 68, done: 29_500_000, total: 43_400_000}
+	cur.Set(updateView{phase: updateDownloading, busy: true, version: "0.9.0", percent: 68, done: 29_500_000, total: 43_400_000})
 	tt.Frame()
 	for _, want := range []string{"正在下载 0.9.0", "68%", "更新时终端不会断开。"} {
 		if !tt.HasText(want) {
@@ -170,7 +171,7 @@ func TestUpdateProgressDotMatrix(t *testing.T) {
 		t.Fatalf("card height shifted in downloading: got %+v want %+v", afterDown, afterIdle)
 	}
 
-	cur = updateView{phase: updateReady, version: "0.9.0"}
+	cur.Set(updateView{phase: updateReady, version: "0.9.0"})
 	tt.Frame()
 	if btnReady, _ := tt.Find("检查更新"); btnReady != btnIdle {
 		t.Fatalf("check button shifted in ready: got %+v want %+v", btnReady, btnIdle)
@@ -197,7 +198,6 @@ func TestPreviewUpdateProgress(t *testing.T) {
 		tt := newTester(func() {
 			c := ui.Current()
 			c.SetTheme(posseTheme(dark))
-			// TODO(mygo 1.0): .Background(colors(c.Theme()).canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Column().Style(s.Grow(1), s.Background(colors(c.Theme()).canvas), s.Padding(20), s.Gap(16)).Children(func() {
 				a.updateCard("", updateView{phase: updateIdle})
 				a.updateCard("", updateView{phase: updateChecking, busy: true})

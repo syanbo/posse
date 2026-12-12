@@ -58,6 +58,7 @@ func TestFileTabSplitMenu(t *testing.T) {
 
 			// 两边可以切换到不同模式，源码改动会立即同步到另一边预览与实时编辑缓冲区。
 			copyView.preview = false
+			a.markDirty()
 			tt.Frame()
 			tt.Key(ui.Cmd, ui.KeyA)
 			tt.Type("# Split draft")
@@ -69,6 +70,7 @@ func TestFileTabSplitMenu(t *testing.T) {
 			}
 			// 切到实时编辑态后，共享缓冲区的草稿同步到 liveBuf；撤销后两边同步恢复干净状态。
 			original.mdReadOnly = false
+			a.markDirty()
 			tt.Frame()
 			if original.liveBuf == nil || original.liveBuf.String() != "# Split draft" {
 				t.Fatalf("split live edit buffer did not sync: %v", original.liveBuf)
@@ -248,7 +250,7 @@ func TestSplitTermAndMarkdownFind(t *testing.T) {
 	}
 
 	// 点击右侧 Markdown 预览区域，按 ⌘F 应打开右侧 Markdown 查找栏
-	tt.ClickAt(950, 360)
+	tt.ClickAt(ui.Point{X: 950, Y: 360})
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
@@ -257,7 +259,7 @@ func TestSplitTermAndMarkdownFind(t *testing.T) {
 	}
 
 	// 右侧查找栏仍开着时点回左侧终端，再按 ⌘F 应打开左侧终端查找栏
-	tt.ClickAt(300, 360)
+	tt.ClickAt(ui.Point{X: 300, Y: 360})
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
@@ -274,11 +276,11 @@ func TestSplitTermAndMarkdownFind(t *testing.T) {
 	left := navigationWidth()
 	inner := 1200 - left - hairline
 	gx := left + a.tree.weight[0]*inner
-	tt.Press(gx, 400)
+	tt.Press(ui.Point{X: gx, Y: 400}, 0)
 	tt.Frame()
-	tt.Move(gx-40, 400)
+	tt.MoveTo(ui.Point{X: gx - 40, Y: 400})
 	tt.Frame()
-	tt.Release(gx-40, 400)
+	tt.Release(ui.Point{X: gx - 40, Y: 400})
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
@@ -352,7 +354,7 @@ func TestSplitTwoMarkdownFind(t *testing.T) {
 	}
 
 	// 点进左格，按 ⌘F 打开左格查找栏
-	tt.ClickAt(300, 360)
+	tt.ClickAt(ui.Point{X: 300, Y: 360})
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
@@ -382,7 +384,7 @@ func TestSplitEditorAndMarkdownFind(t *testing.T) {
 	tt := newTester(a.build, 1200, 760)
 	until(t, tt, "both loaded", func() bool { return goDoc.kind == docText && mdDoc.kind == docText && mdDoc.mdPreview() })
 	// 点进已加载完成的左格代码编辑器，按 ⌘F 并输入搜索词，正向验证编辑器查找栏打开且有命中
-	tt.ClickAt(300, 360)
+	tt.ClickAt(ui.Point{X: 300, Y: 360})
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
@@ -394,7 +396,7 @@ func TestSplitEditorAndMarkdownFind(t *testing.T) {
 	}
 
 	// 左格编辑器查找栏仍开着时点进右格 Markdown 预览，按 ⌘F 搜多次出现的词，再测 ⌘G / ⇧⌘G
-	tt.ClickAt(950, 360)
+	tt.ClickAt(ui.Point{X: 950, Y: 360})
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()

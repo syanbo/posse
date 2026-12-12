@@ -243,7 +243,7 @@ func TestDiscussionDraftAttachmentDialogReturnsToOrigin(t *testing.T) {
 	calls, answer := fakeOpenDialog(t)
 	a := &app{}
 	switchDraft(a, "a")
-	a.pickAttachments(L(nil))
+	a.pickAttachments(appL())
 	waitDraftUpdate(t, a, func() bool { return calls.Load() == 1 })
 	switchDraft(a, "b")
 	answer <- []string{"/tmp/a.png"}

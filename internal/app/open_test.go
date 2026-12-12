@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"posse/internal/client"
@@ -237,8 +238,10 @@ func TestOpenWorkspaceFileAndExternalTemporaryPreview(t *testing.T) {
 	a.preview.cur = a.preview.docs[0] // note.md
 	a.applyContent(a.preview.cur, files.Content{Text: "# Title\n\nhello\n"}, nil)
 	a.preview.cur.mdReadOnly = true
+	a.markDirty()
 	tt.Frame()
 	a.preview.cur.mdReadOnly = false
+	a.markDirty()
 	tt.Frame()
 	if a.state.Selected == previewBoardID {
 		t.Fatal("previewBoardID must never be persisted to state.Selected")
@@ -430,10 +433,10 @@ func TestTabBarDropExternalFilesPreview(t *testing.T) {
 	tt.Frame()
 
 	// 顶部工作区 Tab 栏坐标（侧栏宽约 248 + 导航宽 41，x=500 y=20 落在顶部标签栏内）。
-	tabX, tabY := float32(500), float32(20)
+	tabPt := ui.Point{X: 500, Y: 20}
 
 	// 1. 拖入 .js / .png / .md 三个外部文件到项目 Tab 栏：全部打开为标签且不写入 ui.json。
-	if !tt.DropFiles(tabX, tabY, extJS, extPNG, extMD) {
+	if !tt.DropFiles(tabPt, extJS, extPNG, extMD) {
 		t.Fatal("DropFiles on workspace tab bar did not deliver")
 	}
 	tt.Frame()
@@ -451,7 +454,7 @@ func TestTabBarDropExternalFilesPreview(t *testing.T) {
 	}
 
 	// 2. 拖入工作区内文件：打开且持久化（ephemeral=false）。
-	if !tt.DropFiles(tabX, tabY, inFile) {
+	if !tt.DropFiles(tabPt, inFile) {
 		t.Fatal("DropFiles for workspace file did not deliver")
 	}
 	tt.Frame()
@@ -464,7 +467,7 @@ func TestTabBarDropExternalFilesPreview(t *testing.T) {
 
 	// 3. 仅拖入文件夹到 Tab 栏：报错提示，不新增标签。
 	a.err = ""
-	if !tt.DropFiles(tabX, tabY, extDir) {
+	if !tt.DropFiles(tabPt, extDir) {
 		t.Fatal("DropFiles for folder did not deliver")
 	}
 	tt.Frame()
@@ -476,7 +479,7 @@ func TestTabBarDropExternalFilesPreview(t *testing.T) {
 	a.err = ""
 	a.openPreviewFile(extMD, 0, [2]int{})
 	tt.Frame()
-	if !tt.DropFiles(tabX, tabY, extJS) {
+	if !tt.DropFiles(tabPt, extJS) {
 		t.Fatal("DropFiles on previewBoard top bar did not deliver")
 	}
 	tt.Frame()
@@ -488,8 +491,9 @@ func TestTabBarDropExternalFilesPreview(t *testing.T) {
 	a.selected = "w1"
 	a.c.Remote = true
 	a.err = ""
+	a.markDirty()
 	tt.Frame()
-	if !tt.DropFiles(tabX, tabY, extJS) {
+	if !tt.DropFiles(tabPt, extJS) {
 		t.Fatal("DropFiles on remote workspace tab bar did not deliver")
 	}
 	tt.Frame()

@@ -78,14 +78,14 @@ func TestSidebarReorderAndRemember(t *testing.T) {
 	if !ok {
 		t.Fatal("Apps row not found")
 	}
-	tt.Press(from.X+from.W/2, from.Y+from.H/2)
+	tt.Press(from.Center(), 0)
 	tt.Frame()
 	for i := 1; i <= 6; i++ {
 		y := from.Y + from.H/2 + (to.Y-from.Y)*float32(i)/6
-		tt.Move(from.X+from.W/2, y)
+		tt.MoveTo(ui.Point{X: from.X + from.W/2, Y: y})
 		tt.Frame()
 	}
-	tt.Release(to.X+to.W/2, to.Y+to.H/2)
+	tt.Release(to.Center())
 	tt.Frame()
 	tt.Frame()
 	if got := ids(a.projects)[:4]; !slices.Equal(got, []string{"p4", "p1", "p2", "p3"}) {
@@ -122,7 +122,7 @@ func TestSidebarTree(t *testing.T) {
 	a.sectionsOpen = map[string]*bool{}
 	tt := newPreviewTester(a, true)
 	// 窗口高一些：侧栏顶上任务、历史、技能之后，展开的 ios-crash 才在窗口里点得到
-	tt.SetSize(1200, 900)
+	tt.Resize(1200, 900)
 	tt.Frame()
 	for _, label := range []string{"重写 posse 界面", "feat-login", "ios-crash"} {
 		if _, ok := tt.Find(label); !ok {
@@ -168,6 +168,7 @@ func TestSidebarTree(t *testing.T) {
 	}
 	// 方向键：从 ios-crash 往上是 feat-login 里的会话
 	a.navCur = -1
+	a.markDirty()
 	tt.Frame()
 	if a.navCur < 0 || a.navOrder[a.navCur] != (navTarget{ws: "w9"}) {
 		t.Fatalf("navCur %d not on w9", a.navCur)
@@ -184,12 +185,12 @@ func TestSidebarToggleAndResize(t *testing.T) {
 	a.home = home
 	tt := newPreviewTester(a, true)
 	x := navigationWidth() + sidebarDefault()
-	tt.Move(x, 400)
-	tt.Press(x, 400)
-	tt.Move(x+60, 400)
-	tt.Move(x+80, 400)
+	tt.MoveTo(ui.Point{X: x, Y: 400})
+	tt.Press(ui.Point{X: x, Y: 400}, 0)
+	tt.MoveTo(ui.Point{X: x + 60, Y: 400})
+	tt.MoveTo(ui.Point{X: x + 80, Y: 400})
 	tt.Frame()
-	tt.Release(x+80, 400)
+	tt.Release(ui.Point{X: x + 80, Y: 400})
 	tt.Frame()
 	if a.state.SidebarWidth != sidebarDefault()+80 {
 		t.Fatalf("width after drag = %v", a.state.SidebarWidth)
@@ -197,11 +198,11 @@ func TestSidebarToggleAndResize(t *testing.T) {
 	waitState(t, home, func(s uiState) bool { return s.SidebarWidth == sidebarDefault()+80 })
 	// 拖得太窄停在下限
 	x = navigationWidth() + a.sidebarWidth()
-	tt.Move(x, 400)
-	tt.Press(x, 400)
-	tt.Move(x-400, 400)
+	tt.MoveTo(ui.Point{X: x, Y: 400})
+	tt.Press(ui.Point{X: x, Y: 400}, 0)
+	tt.MoveTo(ui.Point{X: x - 400, Y: 400})
 	tt.Frame()
-	tt.Release(x-400, 400)
+	tt.Release(ui.Point{X: x - 400, Y: 400})
 	tt.Frame()
 	if a.sidebarWidth() != sidebarMin() {
 		t.Fatalf("width after narrow drag = %v", a.sidebarWidth())
@@ -243,9 +244,11 @@ func findTab(t *testing.T, a *app, tt *ui.Tester, project, label string) ui.Rect
 		t.Fatalf("project %s has no section", project)
 	}
 	*open = false
+	a.markDirty()
 	settle(tt)
 	r, ok := tt.Find(label)
 	*open = true
+	a.markDirty()
 	settle(tt)
 	if !ok {
 		t.Fatalf("tab %q missing", label)
@@ -272,16 +275,17 @@ func TestRightPanelDismiss(t *testing.T) {
 	tt := newPreviewTester(a, true)
 
 	// 终端区域的左上角，离面板很远
-	tt.ClickAt(500, 200)
+	tt.ClickAt(ui.Point{X: 500, Y: 200})
 	tt.Frame()
 	if a.state.RightPanel != "" {
 		t.Fatal("outside click did not close the panel")
 	}
 
 	open()
+	a.markDirty()
 	tt.Frame()
 	// 面板里列表下面的空白处（窗口 1200×760，面板贴右边 280 宽，底下是 34 高的状态栏）
-	tt.ClickAt(1050, 660)
+	tt.ClickAt(ui.Point{X: 1050, Y: 660})
 	tt.Frame()
 	if a.state.RightPanel != panelUsage {
 		t.Fatal("click inside closed the panel")

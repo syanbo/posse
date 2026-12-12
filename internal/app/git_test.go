@@ -498,10 +498,10 @@ func TestBranchPopupAndCompare(t *testing.T) {
 	if r, ok := tt.Find("搜索分支"); ok {
 		// 输入框文字左边是框的内边距 12、行 2、弹窗 6，弹窗右边缘往里 3 是把手中间
 		x, y := r.X-20+branchPopDefault-3, r.Y+60
-		tt.Press(x, y)
-		tt.Move(x+50, y)
-		tt.Move(x+100, y)
-		tt.Release(x+100, y)
+		tt.Press(ui.Point{X: x, Y: y}, 0)
+		tt.MoveTo(ui.Point{X: x + 50, Y: y})
+		tt.MoveTo(ui.Point{X: x + 100, Y: y})
+		tt.Release(ui.Point{X: x + 100, Y: y})
 		tt.Frame()
 		if got := a.branchPopWidth(); got != branchPopDefault+100 || a.resizingBranch {
 			t.Fatalf("branch popup width %v after dragging its right edge", got)
@@ -510,6 +510,7 @@ func TestBranchPopupAndCompare(t *testing.T) {
 		t.Fatal("search field missing")
 	}
 	a.branchPop.query = "fea"
+	a.markDirty()
 	tt.Frame()
 	if tt.HasText("agent") || !tt.HasText("feat") {
 		t.Fatal("search did not filter")
@@ -844,7 +845,7 @@ func TestPushDialogChrome(t *testing.T) {
 	var x float32
 	var hit bool
 	for dx := float32(-12); dx <= 12; dx += 2 {
-		tt.Move(line+dx, y)
+		tt.MoveTo(ui.Point{X: line + dx, Y: y})
 		tt.Frame()
 		if tt.Cursor() == style.CursorResizeEW {
 			x, hit = line+dx, true
@@ -855,14 +856,14 @@ func TestPushDialogChrome(t *testing.T) {
 		t.Fatalf("divider not found around %.0f", line)
 	}
 	before := paneWidth(a.state.PushListWidth, pushListPane)
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	tt.Frame()
-	tt.Move(x-80, y)
+	tt.MoveTo(ui.Point{X: x - 80, Y: y})
 	tt.Frame()
 	if paneWidth(a.state.PushListWidth, pushListPane) >= before {
 		t.Fatalf("list width %v, was %v", a.state.PushListWidth, before)
 	}
-	tt.Release(x-80, y)
+	tt.Release(ui.Point{X: x - 80, Y: y})
 	tt.Frame()
 
 	if err := tt.Click("关闭"); err != nil {
@@ -1177,14 +1178,20 @@ func TestLogRefTree(t *testing.T) {
 		return slices.Equal(ld.filter.Branches, []string{"refs/heads/main"}) && !ld.loading && len(ld.commits) == main
 	})
 	// ⌘ 单击再加一个分支：两边的提交都列出来
-	if err := tt.ClickWith(ui.Cmd, "本地分支 feat"); err != nil {
+	tt.HoldModifiers(ui.Cmd)
+	err := tt.Click("本地分支 feat")
+	tt.HoldModifiers(0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	until(t, tt, "two branches", func() bool { return len(ld.filter.Branches) == 2 && !ld.loading && len(ld.commits) > main })
 	if !tt.HasText("2 个分支") {
 		t.Fatal("filter bar should say 2 个分支")
 	}
-	if err := tt.ClickWith(ui.Cmd, "本地分支 feat"); err != nil {
+	tt.HoldModifiers(ui.Cmd)
+	err = tt.Click("本地分支 feat")
+	tt.HoldModifiers(0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	until(t, tt, "feat removed", func() bool { return len(ld.filter.Branches) == 1 && !ld.loading && len(ld.commits) == main })
@@ -1635,7 +1642,7 @@ func TestChangeGroupsFold(t *testing.T) {
 		if !ok {
 			t.Fatalf("group checkbox missing: %v", tt.Texts())
 		}
-		tt.ClickAt(r.X+r.W+14, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W + 14, Y: r.Y + r.H/2})
 	}
 	clickTitle()
 	tt.Frame()
@@ -1852,7 +1859,7 @@ func TestRollbackDetail(t *testing.T) {
 	if !ok {
 		t.Fatal("no README row")
 	}
-	tt.ClickAt(row.X+4+20+6+7, row.Y+row.H/2)
+	tt.ClickAt(ui.Point{X: row.X + 4 + 20 + 6 + 7, Y: row.Y + row.H/2})
 	tt.Frame()
 	if r.detail != nil || r.on["README.md"] {
 		t.Fatalf("checkbox should only toggle: detail %v on %v", r.detail != nil, r.on["README.md"])
@@ -2289,14 +2296,14 @@ func TestChangeBarClick(t *testing.T) {
 	// 色条在行号栏右边、折叠箭头左边；扫一遍行号栏，至少有一处能点开
 	opened := false
 	for x := float32(20); x < 60 && !opened; x += 3 {
-		tt.ClickAt(r.X+x, y)
+		tt.ClickAt(ui.Point{X: r.X + x, Y: y})
 		tt.Frame()
 		opened = d.change != nil
 	}
 	if !opened || !tt.HasText("第 1 / 2 处") {
 		t.Fatal("clicking the change bar did not open the card")
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+40)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + 40})
 	tt.Frame()
 	if d.change != nil {
 		t.Fatal("clicking the text should close the card")
@@ -2480,17 +2487,17 @@ func TestStashTab(t *testing.T) {
 	}
 	gripX := diffBtn.X + diffBtn.W/2
 	gripY := diffBtn.Y + diffBtn.H/2 - sz(30)/2 - 2.5
-	tt.Move(gripX, gripY)
+	tt.MoveTo(ui.Point{X: gripX, Y: gripY})
 	tt.Frame()
 	if tt.Cursor() != style.CursorResizeNS {
 		t.Fatalf("cursor at stash grip = %v, want ResizeNS", tt.Cursor())
 	}
-	tt.Press(gripX, gripY)
+	tt.Press(ui.Point{X: gripX, Y: gripY}, 0)
 	for i := 1; i <= 4; i++ {
-		tt.Move(gripX, gripY-float32(i)*15)
+		tt.MoveTo(ui.Point{X: gripX, Y: gripY - float32(i)*15})
 		tt.Frame()
 	}
-	tt.Release(gripX, gripY-60)
+	tt.Release(ui.Point{X: gripX, Y: gripY - 60})
 	tt.Frame()
 	if a.state.StashSplit <= 0 || a.state.StashSplit >= 0.49 || a.resizingStash {
 		t.Fatalf("stash split not updated/released: split=%v resizing=%v", a.state.StashSplit, a.resizingStash)
@@ -2537,12 +2544,12 @@ func TestStashTab(t *testing.T) {
 	if !ok {
 		t.Fatal("missing collapse all button")
 	}
-	tt.ClickAt(collapseBtn.X-compactBox()/2-4, collapseBtn.Y+collapseBtn.H/2)
+	tt.ClickAt(ui.Point{X: collapseBtn.X - compactBox()/2 - 4, Y: collapseBtn.Y + collapseBtn.H/2})
 	tt.Frame()
 	if !tt.HasText("helper.sh") {
 		t.Fatal("expand all should reveal untracked files")
 	}
-	tt.ClickAt(collapseBtn.X+collapseBtn.W+4+compactBox()/2, collapseBtn.Y+collapseBtn.H/2)
+	tt.ClickAt(ui.Point{X: collapseBtn.X + collapseBtn.W + 4 + compactBox()/2, Y: collapseBtn.Y + collapseBtn.H/2})
 	tt.Frame()
 	if v.ch.stash != nil {
 		t.Fatal("close button should hide stash detail pane")
@@ -2843,17 +2850,17 @@ func TestCompareSplit(t *testing.T) {
 		t.Fatal("no search field in the lower pane")
 	}
 	y := field.Y + field.H/2 - sz(42)/2 - sz(28) - 2.5
-	tt.Move(600, y)
+	tt.MoveTo(ui.Point{X: 600, Y: y})
 	tt.Frame()
 	if tt.Cursor() != style.CursorResizeNS {
 		t.Fatalf("cursor at grip %v (y %v, heads %v)", tt.Cursor(), y, heads)
 	}
-	tt.Press(600, y)
+	tt.Press(ui.Point{X: 600, Y: y}, 0)
 	for i := 1; i <= 4; i++ {
-		tt.Move(600, y-float32(i)*25)
+		tt.MoveTo(ui.Point{X: 600, Y: y - float32(i)*25})
 		tt.Frame()
 	}
-	tt.Release(600, y-100)
+	tt.Release(ui.Point{X: 600, Y: y - 100})
 	tt.Frame()
 	if s := a.state.CompareSplit; s >= 0.45 || s <= 0.2 {
 		t.Fatalf("split %v after dragging up 100", s)
@@ -3172,8 +3179,12 @@ func TestComparePickMany(t *testing.T) {
 	}
 	tt.Frame()
 	cd.queryOther = "加 c"
+	a.markDirty()
 	tt.Frame()
-	if err := tt.ClickWith(ui.Cmd, "feat: 加 c"); err != nil {
+	tt.HoldModifiers(ui.Cmd)
+	err := tt.Click("feat: 加 c")
+	tt.HoldModifiers(0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -3181,6 +3192,7 @@ func TestComparePickMany(t *testing.T) {
 		t.Fatalf("cmd-click with the first pick hidden left %d", len(cd.selected()))
 	}
 	cd.queryOther = ""
+	a.markDirty()
 	tt.Frame()
 
 	// 选 a，⇧ 点 c 选上 a..c，再 ⌘ 点去掉 b
@@ -3188,14 +3200,20 @@ func TestComparePickMany(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.ClickWith(ui.Shift, "feat: 加 c"); err != nil {
+	tt.HoldModifiers(ui.Shift)
+	err = tt.Click("feat: 加 c")
+	tt.HoldModifiers(0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if len(cd.selected()) != 3 {
 		t.Fatalf("shift range picked %d", len(cd.selected()))
 	}
-	if err := tt.ClickWith(ui.Cmd, "feat: 加 b"); err != nil {
+	tt.HoldModifiers(ui.Cmd)
+	err = tt.Click("feat: 加 b")
+	tt.HoldModifiers(0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -3241,9 +3259,9 @@ func TestFileTreeGitMarks(t *testing.T) {
 	if _, ok := m[root]; ok {
 		t.Error("workspace root should not be marked")
 	}
-	tt.Move(0, 0)
+	tt.MoveTo(ui.Point{X: 0, Y: 0})
 	if r, ok := tt.Find("main.go"); ok {
-		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		pass(tt, time.Second)
 		tt.Frame()
 	}
@@ -3313,16 +3331,16 @@ func TestGitInTabBar(t *testing.T) {
 	}
 	// 输入框文字左边是框的内边距 12、行 2、弹窗 6，再往里 3 是左边缘把手中间
 	x, y := s.X-20+3, s.Y+60
-	tt.Press(x, y)
-	tt.Move(x-50, y)
-	tt.Move(x-100, y)
-	tt.Release(x-100, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
+	tt.MoveTo(ui.Point{X: x - 50, Y: y})
+	tt.MoveTo(ui.Point{X: x - 100, Y: y})
+	tt.Release(ui.Point{X: x - 100, Y: y})
 	tt.Frame()
 	if got := a.branchPopWidth(); got != branchPopDefault+100 || a.resizingBranch {
 		t.Fatalf("branch popup width %v after dragging its left edge", got)
 	}
 	// 再点一下分支按钮收起弹窗，不被当成点了外面收起后又打开
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if err := tt.Click("分支 main"); err != nil {
 		t.Fatal(err)
@@ -3452,11 +3470,11 @@ func TestGraphArrowJumps(t *testing.T) {
 	if !ok {
 		t.Fatalf("arrow %q missing", tip)
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
-	tt.Press(r.X+r.W/2, r.Y+r.H/2)
+	tt.Press(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0)
 	tt.Frame()
-	tt.Release(r.X+r.W/2, r.Y+r.H/2)
+	tt.Release(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if ld.commit == nil || ld.commit.info.Hash != sub.Hash {
 		t.Fatalf("selected %+v", ld.commit)
@@ -3476,7 +3494,7 @@ func TestGraphArrowHover(t *testing.T) {
 	if !ok {
 		t.Fatal("arrow missing")
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	for range 20 {
 		pass(tt, 100*time.Millisecond)
 		tt.Frame()
@@ -3753,6 +3771,7 @@ func TestGitChangeTreeIndent(t *testing.T) {
 
 	// 切回平铺模式：验证文件勾选框仍按 groupTextIndent 对齐到组名文字，同时避免背景改动栏出现同名目录行干扰回滚弹窗点击定位。
 	a.state.ChangesByDir = false
+	a.markDirty()
 	settle(tt)
 	flatGroupChev := findX(m.GitCollapseGroup(m.GitChanges()))
 	flatFilePick := findX(m.GitPickLabel("README.md"))

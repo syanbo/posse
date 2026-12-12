@@ -27,15 +27,16 @@ func TestChromeColorsVibrancy(t *testing.T) {
 	tt := newTester(func() {
 		c := ui.Current()
 		c.SetTheme(posseTheme(true))
-		s1, _, _ := chromeColors(themeMaterialSolid)
-		s2, _, _ := chromeColors(themeMaterialGlass)
-		s3, _, _ := chromeColors(themeMaterialNative)
-		// TODO(mygo 1.0): c.Vibrancy() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
-		if c.Vibrancy() {
-			solidSide, glassSide, nativeSide = s1, s2, s3
-		} else {
-			noVibGlassSide = s2
-		}
+		ui.Effect(func() {
+			s1, _, _ := chromeColors(themeMaterialSolid)
+			s2, _, _ := chromeColors(themeMaterialGlass)
+			s3, _, _ := chromeColors(themeMaterialNative)
+			if c.Vibrancy().Get() {
+				solidSide, glassSide, nativeSide = s1, s2, s3
+			} else {
+				noVibGlassSide = s2
+			}
+		})
 	}, 200, 120)
 
 	tt.SetVibrancy(false)

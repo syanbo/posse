@@ -623,6 +623,7 @@ func TestVideoDocLocalControlsAndLifecycle(t *testing.T) {
 		t.Fatal("expected video playing before switching board")
 	}
 	a.selected = settingsBoardID
+	a.markDirty()
 	tt.Frame()
 	if vp.wantPlay {
 		t.Fatal("video kept playing after switching to settings board")
@@ -631,6 +632,7 @@ func TestVideoDocLocalControlsAndLifecycle(t *testing.T) {
 	// 关闭标签释放视频资源
 	a.selected = w.ID
 	a.closeDoc(v, d)
+	a.markDirty()
 	tt.Frame()
 	if d.video != nil {
 		t.Fatal("closing tab did not release videoPlayer")
@@ -645,7 +647,11 @@ func TestVideoDocPartialRepaintRefreshAndEnded(t *testing.T) {
 	writeSampleMP4(t, mp4, false, 2)
 
 	w := &a.workspaces[0]
-	tt := newTester(a.build, 1200, 760)
+	var clock func() time.Time
+	tt := newTester(func() {
+		clock = ui.Current().Now
+		a.build()
+	}, 1200, 760)
 	a.openFile(w, mp4, 0, [2]int{})
 	v := a.files[w.ID]
 	until(t, tt, "video doc", func() bool { return v.cur != nil && v.cur.kind == docVideo })
@@ -653,7 +659,7 @@ func TestVideoDocPartialRepaintRefreshAndEnded(t *testing.T) {
 
 	vp := v.cur.video
 	vp.info.Duration = 2 * time.Second
-	fake := &fakeVideoSession{now: tt.Now}
+	fake := &fakeVideoSession{now: clock}
 	vp.session = fake
 
 	if err := tt.Click("播放"); err != nil {
@@ -701,7 +707,11 @@ func TestVideoDocSplitViewIsolationAndCleanup(t *testing.T) {
 	writeSampleMP4(t, mp4, false, 4)
 
 	w := &a.workspaces[0]
-	tt := newTester(a.build, 1280, 760)
+	var clock func() time.Time
+	tt := newTester(func() {
+		clock = ui.Current().Now
+		a.build()
+	}, 1280, 760)
 	a.openFile(w, mp4, 0, [2]int{})
 	v := a.files[w.ID]
 	until(t, tt, "video doc", func() bool { return v.cur != nil && v.cur.kind == docVideo })
@@ -728,7 +738,7 @@ func TestVideoDocSplitViewIsolationAndCleanup(t *testing.T) {
 	}
 
 	// 双分栏同时可见并播放时，同一帧内会话只步进一次（不会因两个窗格重复推进）
-	fake := &fakeVideoSession{now: tt.Now}
+	fake := &fakeVideoSession{now: clock}
 	d1.video.session = fake
 	d1.video.play(false)
 	beforeSeq := a.frameSeq
@@ -968,6 +978,7 @@ func TestPreviewVideoDoc(t *testing.T) {
 		v.cur.video.bm = ui.NewBitmap(frame)
 		v.cur.img = v.cur.video.bm
 		v.cur.iv.vw = 0
+		a.markDirty()
 		tt.Frame()
 		tt.Frame()
 		suffix := map[bool]string{false: "light", true: "dark"}[dark]
