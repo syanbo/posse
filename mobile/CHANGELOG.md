@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.62
+
+- 配合桌面端 `0.1.82` 接入内置 Winkfold 矢量头像体系（6 套风格 118 款离线 SVG）：覆盖机器人、个人资料/协作成员、SSH 远端电脑与普通项目图标，按 ID 确定性分配默认头像并保留已有自定义上传与文字/Emoji；个人资料页改为点击大头像与图标优先操作栏，选择面板 6 套风格标签单屏完整展示。
+- 精简首页机器人与延迟展示：修复机器人未读消息无法消除的游标与轮询竞态；移除「机器人」标题行多余的右侧箭头按钮，首个默认会话置顶展示为「主聊天」（其余未命名并行会话显示「新会话」），清理子行多余的项目标签与重复未读圆点；延迟栏取消常驻「直连/中转」字样，改为点击原地无抖动切换并在 3 秒后自动恢复数值。
+
+### English
+
+- Paired with desktop `0.1.82` to bring built-in Winkfold vector avatars (6 styles, 118 offline SVGs) to Bots, profiles/collaborators, SSH remote hosts, and project icons with deterministic ID-based defaults while preserving existing custom uploads and text/emoji icons; redesigned the Profile avatar controls into a tappable preview with an icon-first action bar and a single-row 6-style picker strip.
+- Refined Home Bots and latency display: fixed the bot unread cursor and polling race; removed the redundant right chevron button on the Bots header, pinned each bot's first default session as "Main chat" (secondary untitled sessions as "New chat"), removed redundant workspace chips and duplicate unread dots; removed persistent direct/relay route labels from the latency bar in favor of jitter-free tap-to-toggle with 3-second auto-revert.
+
 ## 0.1.61
 
 - 配合桌面端 `0.1.80` 升级首页机器人体验：首页置顶机器人卡片支持活跃展示与底部叠放头像折叠抽屉（展开 2 列紧凑卡片），支持多条并行会话展示、工作项目标签与新建并行会话，移除顶栏重复的机器人图标；新增首页派发关联会话树形展示。
