@@ -29301,20 +29301,6 @@ func (msgs Messages) DiscMemberCount(count int) string {
 	return Catalog.Format(msgs.locale, "discMemberCount", map[string]any{"count": count})
 }
 
-// DiscMemberIdle says "Idle"
-// in the language the app shows.
-//
-// Discussion member list: its worker waits at the prompt.
-func DiscMemberIdle() string { return In(i18n.Locale()).DiscMemberIdle() }
-
-// DiscMemberIdle says "Idle"
-// in the language of msgs.
-//
-// Discussion member list: its worker waits at the prompt.
-func (msgs Messages) DiscMemberIdle() string {
-	return Catalog.Format(msgs.locale, "discMemberIdle", nil)
-}
-
 // DiscMemberNamePlaceholder says "Name in this discussion"
 // in the language the app shows.
 //
@@ -29327,20 +29313,6 @@ func DiscMemberNamePlaceholder() string { return In(i18n.Locale()).DiscMemberNam
 // Member dialog: name field placeholder.
 func (msgs Messages) DiscMemberNamePlaceholder() string {
 	return Catalog.Format(msgs.locale, "discMemberNamePlaceholder", nil)
-}
-
-// DiscMemberNotStarted says "Not started"
-// in the language the app shows.
-//
-// Discussion member list: no worker yet (starts on first @).
-func DiscMemberNotStarted() string { return In(i18n.Locale()).DiscMemberNotStarted() }
-
-// DiscMemberNotStarted says "Not started"
-// in the language of msgs.
-//
-// Discussion member list: no worker yet (starts on first @).
-func (msgs Messages) DiscMemberNotStarted() string {
-	return Catalog.Format(msgs.locale, "discMemberNotStarted", nil)
 }
 
 // DiscMemberPaused says "Paused"
@@ -40943,6 +40915,36 @@ func BotsNewParallelChat() string { return In(i18n.Locale()).BotsNewParallelChat
 // Action label to create a new parallel chat session under a bot.
 func (msgs Messages) BotsNewParallelChat() string {
 	return Catalog.Format(msgs.locale, "botsNewParallelChat", nil)
+}
+
+// BotsMainChat says "Main chat"
+// in the language the app shows.
+//
+// Display label for a bot's first default chat row under the bot tree.
+func BotsMainChat() string { return In(i18n.Locale()).BotsMainChat() }
+
+// BotsMainChat says "Main chat"
+// in the language of msgs.
+//
+// Display label for a bot's first default chat row under the bot tree.
+func (msgs Messages) BotsMainChat() string {
+	return Catalog.Format(msgs.locale, "botsMainChat", nil)
+}
+
+// BotsUntitledChat says "New chat"
+// in the language the app shows.
+//
+// Display label for an untitled secondary parallel chat under a bot before
+// its first message.
+func BotsUntitledChat() string { return In(i18n.Locale()).BotsUntitledChat() }
+
+// BotsUntitledChat says "New chat"
+// in the language of msgs.
+//
+// Display label for an untitled secondary parallel chat under a bot before
+// its first message.
+func (msgs Messages) BotsUntitledChat() string {
+	return Catalog.Format(msgs.locale, "botsUntitledChat", nil)
 }
 
 // BotsNewParallelChatInWS says "New chat in workspace"

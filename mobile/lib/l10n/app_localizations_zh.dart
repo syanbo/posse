@@ -3591,6 +3591,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get botsNewParallelChat => '新建并行会话';
 
   @override
+  String get botsMainChat => '主聊天';
+
+  @override
+  String get botsUntitledChat => '新会话';
+
+  @override
   String get botsSwitchWorkspace => '切换工作项目';
 
   @override
@@ -3611,7 +3617,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get botsOpenTerminal => 'Agent 终端';
 
   @override
-  String get avatarPresetChoose => '选择内置头像';
+  String get avatarPresetChoose => '内置头像';
 
   @override
   String get avatarPresetRandom => '随机换一个';

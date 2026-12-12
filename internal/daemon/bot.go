@@ -284,11 +284,12 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 
 	d.avatarMu.Lock()
-	var prevAvatar string
+	var prevAvatar, prevName string
 	hasPrev := false
 	if role.ID != "" {
 		if cur, cerr := d.store.Bot(role.ID); cerr == nil {
 			prevAvatar = cur.Avatar
+			prevName = cur.Name
 			hasPrev = true
 		}
 	}
@@ -352,7 +353,7 @@ func (d *Daemon) roleSave(ctx context.Context, raw json.RawMessage) (any, error)
 	d.syncRolePolicies()
 	pending := 0
 	if role.ID != "" {
-		pending = d.propagateRole(ctx, saved)
+		pending = d.propagateRole(ctx, saved, prevName)
 	}
 	d.taskNotify()
 	if fileErr != nil {
@@ -398,7 +399,7 @@ type roleSaveResult struct {
 
 // propagateRole 把改过的角色同步到本机群聊里绑定它的成员（加入的群聊由房主记公开配置，不在这里改），
 // 并刷新指向这些成员的飞书绑定；返回要等当前一轮结束、下个新 worker 才生效的成员数。
-func (d *Daemon) propagateRole(ctx context.Context, role store.Bot) int {
+func (d *Daemon) propagateRole(ctx context.Context, role store.Bot, prevName string) int {
 	ms, err := d.store.ActiveMembers()
 	if err != nil {
 		return 0
@@ -441,9 +442,10 @@ func (d *Daemon) propagateRole(ctx context.Context, role store.Bot) int {
 					_ = d.store.UpdateDiscussionWorkspace(disc.Key, proj.ID, proj.Name, proj.Path, w.ID, false)
 				}
 			}
-			// 仅补充空标题或同步描述，不覆盖多条并行会话各自独立起好的标题与手动固定的工作项目。
+			// 补充空标题或同步仍沿用旧机器人名的默认会话，不覆盖并行会话各自独立起好的标题与手动固定的工作项目。
 			nextTitle := disc.Title
-			if strings.TrimSpace(nextTitle) == "" {
+			curTitle := strings.TrimSpace(nextTitle)
+			if curTitle == "" || (strings.TrimSpace(prevName) != "" && curTitle == strings.TrimSpace(prevName)) {
 				nextTitle = role.Name
 			}
 			if disc.Title != nextTitle || disc.Description != role.Description || (!disc.WorkspacePinned && disc.WorkspaceID != wsID) {

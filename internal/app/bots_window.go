@@ -924,17 +924,17 @@ func (a *app) rolesMasterRoleList(c *ui.Context, m locales.Messages) {
 		matched++
 		active := rw.selectedBotID == r.ID
 		bg := ui.Transparent
+		border := ui.Transparent
 		if active {
 			bg = p.fill
+			border = p.line
 		}
 		row := ui.Row(c.Key("rw-role-"+r.ID)).Padding(8, 8).Gap(8).Radius(rControl).AlignItems(ui.Center).
-			Background(bg).Role(ui.RoleTab).Checked(active).Focusable()
+			BorderWidth(hairline).BorderColor(border).Role(ui.RoleTab).Checked(active).Focusable()
 		if !active && row.Hovered() {
-			row.Background(p.wash)
+			bg = p.wash
 		}
-		if active {
-			row.BorderWidth(hairline).BorderColor(p.line)
-		}
+		row.Background(row.AnimateColor("bg", bg, hover))
 		row.Children(func() {
 			owner.roleAvatar(c, r, compactBox())
 			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -1004,17 +1004,17 @@ func (a *app) rolesMasterSquadList(c *ui.Context, m locales.Messages) {
 		matched++
 		active := rw.selectedSquadID == sq.ID
 		bg := ui.Transparent
+		border := ui.Transparent
 		if active {
 			bg = p.fill
+			border = p.line
 		}
 		row := ui.Row(c.Key("rw-sq-"+sq.ID)).Padding(8, 8).Gap(8).Radius(rControl).AlignItems(ui.Center).
-			Background(bg).Role(ui.RoleTab).Checked(active).Focusable()
+			BorderWidth(hairline).BorderColor(border).Role(ui.RoleTab).Checked(active).Focusable()
 		if !active && row.Hovered() {
-			row.Background(p.wash)
+			bg = p.wash
 		}
-		if active {
-			row.BorderWidth(hairline).BorderColor(p.line)
-		}
+		row.Background(row.AnimateColor("bg", bg, hover))
 		row.Children(func() {
 			tile(c, iconDiscussion, compactBox(), p.tint, t.Accent)
 			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -1050,17 +1050,17 @@ func (a *app) rolesMasterRepoList(c *ui.Context, m locales.Messages) {
 		matched++
 		active := rw.selectedRepoPath == dr.SourcePath
 		bg := ui.Transparent
+		border := ui.Transparent
 		if active {
 			bg = p.fill
+			border = p.line
 		}
 		row := ui.Row(c.Key("rw-repo-"+dr.SourcePath)).Padding(8, 8).Gap(8).Radius(rControl).AlignItems(ui.Center).
-			Background(bg).Role(ui.RoleTab).Checked(active).Focusable()
+			BorderWidth(hairline).BorderColor(border).Role(ui.RoleTab).Checked(active).Focusable()
 		if !active && row.Hovered() {
-			row.Background(p.wash)
+			bg = p.wash
 		}
-		if active {
-			row.BorderWidth(hairline).BorderColor(p.line)
-		}
+		row.Background(row.AnimateColor("bg", bg, hover))
 		row.Children(func() {
 			owner.roleAvatar(c, dr.Role, compactBox())
 			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -1816,31 +1816,44 @@ func (a *app) roleEditorBasicFields(c *ui.Context, m locales.Messages, f *roleFo
 			if f.avatarRemove {
 				previewSHA = ""
 			}
-			owner.roleAvatarView(c, f.avatarPreview, previewSHA, f.id, f.name, f.color, tileLarge(), nil)
+			previewRef := previewSHA
+			if f.avatarPreview != nil {
+				previewRef = ""
+			}
+			winkfoldClickablePreview(c, "role-avatar-preview", full(tileLarge()), m.AvatarPresetChoose(), f.busy, func() {
+				f.avatarPicker.toggle(previewRef, winkfold.DefaultPackBot)
+			}, func() {
+				owner.roleAvatarView(c, f.avatarPreview, previewSHA, f.id, f.name, f.color, tileLarge(), nil)
+			})
 			ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-					if pressable(textButton(c.Key("role-avatar-preset"), m.AvatarPresetChoose())).Clicked() {
-						f.avatarPicker.toggle(previewSHA, winkfold.DefaultPackBot)
-					}
-					if pressable(textButton(c.Key("role-avatar-random"), m.AvatarPresetRandom())).Clicked() {
-						pack := f.avatarPicker.activePack(previewSHA, winkfold.DefaultPackBot)
-						f.avatar = winkfold.Random(pack, previewSHA).Ref()
+				hasCustom := f.avatarPreview != nil || (f.avatar != "" && !f.avatarRemove)
+				winkfoldActionBar(c, winkfoldActionOpts{
+					key:         "role-avatar",
+					picker:      &f.avatarPicker,
+					currentRef:  previewRef,
+					defaultPack: winkfold.DefaultPackBot,
+					pickLabel:   m.BotsAvatarChoose(),
+					picking:     f.avatarPicking,
+					disabled:    f.busy,
+					hasCustom:   hasCustom,
+					resetLabel:  m.BotsAvatarRemove(),
+					dangerReset: true,
+					onRandom: func(ref string) {
+						f.avatar = ref
 						f.avatarData = nil
 						f.avatarPreview = nil
 						f.avatarRemove = false
-					}
-					if pressable(textButton(c.Key("role-avatar-pick"), m.BotsAvatarChoose())).Disabled(f.avatarPicking).Clicked() {
+					},
+					onPickImage: func() {
 						f.avatarPicking = true
-						f.avatarPicker.open = false
 						go owner.pickRoleAvatar(m, f.seq)
-					}
-					hasCustom := f.avatarPreview != nil || (f.avatar != "" && !f.avatarRemove)
-					if hasCustom && pressable(textButton(c.Key("role-avatar-remove"), m.BotsAvatarRemove())).Clicked() {
+					},
+					onReset: func() {
 						f.avatar = ""
 						f.avatarData = nil
 						f.avatarPreview = nil
 						f.avatarRemove = true
-					}
+					},
 				})
 				ui.Text(c, m.BotsAvatarHint()).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.45)
 			})

@@ -10622,17 +10622,9 @@
       }
     }
   },
-  "discMemberIdle": "Idle",
-  "@discMemberIdle": {
-    "description": "Discussion member list: its worker waits at the prompt."
-  },
   "discMemberNamePlaceholder": "Name in this discussion",
   "@discMemberNamePlaceholder": {
     "description": "Member dialog: name field placeholder."
-  },
-  "discMemberNotStarted": "Not started",
-  "@discMemberNotStarted": {
-    "description": "Discussion member list: no worker yet (starts on first @)."
   },
   "discMemberPaused": "Paused",
   "@discMemberPaused": {
@@ -14345,6 +14337,14 @@
   "botsNewParallelChat": "New chat",
   "@botsNewParallelChat": {
     "description": "Action label to create a new parallel chat session under a bot."
+  },
+  "botsMainChat": "Main chat",
+  "@botsMainChat": {
+    "description": "Display label for a bot's first default chat row under the bot tree."
+  },
+  "botsUntitledChat": "New chat",
+  "@botsUntitledChat": {
+    "description": "Display label for an untitled secondary parallel chat under a bot before its first message."
   },
   "botsNewParallelChatInWS": "New chat in workspace",
   "@botsNewParallelChatInWS": {

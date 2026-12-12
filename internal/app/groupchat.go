@@ -218,6 +218,7 @@ func (a *app) groupChatsSidebar(c *ui.Context) bool {
 		roleGroups := map[string][]discSummary{}
 		for _, r := range roles {
 			chats := a.matchRoleDirectSummaries(r)
+			chats = orderBotChatsPrimaryFirst(chats, botPrimaryChatKey(chats, r.Name))
 			roleChats[r.ID] = chats
 			for _, dm := range chats {
 				usedDisc[dm.Key] = true
@@ -369,18 +370,22 @@ func (a *app) partitionSidebarRoles(roles []store.Bot, roleChats, roleGroups map
 			hotCount++
 		}
 	}
-	if hotCount == 0 {
-		// 全部静默时优先取有会话且最近活跃的前 3 个，避免活跃区一片空白
+	if hotCount < botSidebarSplitThreshold {
+		// 活跃区不足 3 个时，用最近活跃的其余机器人补满前 3 个席位，
+		// 避免点击展开或选中某个静默机器人时，其余机器人瞬间被吸进底部抽屉造成列表跳动。
 		type cand struct {
 			id       string
 			hasChild bool
 			at       time.Time
 			idx      int
 		}
-		cands := make([]cand, len(roles))
+		cands := make([]cand, 0, len(roles)-hotCount)
 		for i, r := range roles {
+			if isHot[r.ID] {
+				continue
+			}
 			st := stats[r.ID]
-			cands[i] = cand{id: r.ID, hasChild: st.hasChildren, at: st.latestAt, idx: i}
+			cands = append(cands, cand{id: r.ID, hasChild: st.hasChildren, at: st.latestAt, idx: i})
 		}
 		slices.SortStableFunc(cands, func(x, y cand) int {
 			if x.hasChild != y.hasChild {
@@ -397,7 +402,8 @@ func (a *app) partitionSidebarRoles(roles []store.Bot, roleChats, roleGroups map
 			}
 			return x.idx - y.idx
 		})
-		for i := 0; i < min(botSidebarSplitThreshold, len(cands)); i++ {
+		need := min(botSidebarSplitThreshold-hotCount, len(cands))
+		for i := range need {
 			isHot[cands[i].id] = true
 		}
 	}
@@ -598,8 +604,9 @@ func (a *app) botTreeSectionInner(c *ui.Context, m locales.Messages, r store.Bot
 		// 左侧 1px 竖向树引导线垂直对准折叠槽中线，右侧与分组头 navPad 对齐，同时释放标题与预览宽度
 		ui.Column(c).Gap(2).Margin(2, 2, 4, sz(botTreeGuideLeft)).Padding(0, 0, 0, 8).
 			BorderWidth(0, 0, 0, hairline).BorderColor(p.line).Children(func() {
+			primaryKey := botPrimaryChatKey(chats, r.Name)
 			for _, s := range chats {
-				a.botChatSubRow(c, m, r, s, curKey == s.Key)
+				a.botChatSubRow(c, m, r, s, curKey == s.Key, primaryKey)
 			}
 			for _, gs := range groups {
 				a.botLarkSubRow(c, m, gs, curKey == gs.Key)
@@ -741,15 +748,74 @@ func (a *app) botStandbyCard(c *ui.Context, m locales.Messages, r store.Bot, cha
 	})
 }
 
-// botChatSubRow 渲染机器人子树下的单条并行 1:1 会话：展示标题、紧凑项目标签、最新预览与状态灯。
-func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s discSummary, selected bool) {
+// botPrimaryChatKey 与服务端 EarliestBotChatKey 对齐：先找出全部活跃会话里最早创建的一条，
+// 仅当该最早会话仍使用默认标题（空或与机器人同名）时返回其 key，避免新建并行会话误顶替为「主聊天」。
+func botPrimaryChatKey(chats []discSummary, botName string) string {
+	if len(chats) == 0 {
+		return ""
+	}
+	earliest := chats[len(chats)-1]
+	for i := len(chats) - 2; i >= 0; i-- {
+		c := chats[i]
+		if !c.CreatedAt.IsZero() && (earliest.CreatedAt.IsZero() || c.CreatedAt.Before(earliest.CreatedAt)) {
+			earliest = c
+		}
+	}
+	t := strings.TrimSpace(earliest.Title)
+	if t != "" && t != strings.TrimSpace(botName) {
+		return ""
+	}
+	return earliest.Key
+}
+
+// orderBotChatsPrimaryFirst 将「主聊天」置顶为机器人名下第一条，其余并行会话保持原有最近活跃倒序。
+func orderBotChatsPrimaryFirst(chats []discSummary, primaryKey string) []discSummary {
+	if primaryKey == "" || len(chats) <= 1 || chats[0].Key == primaryKey {
+		return chats
+	}
+	idx := -1
+	for i := 1; i < len(chats); i++ {
+		if chats[i].Key == primaryKey {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return chats
+	}
+	out := make([]discSummary, 0, len(chats))
+	out = append(out, chats[idx])
+	out = append(out, chats[:idx]...)
+	out = append(out, chats[idx+1:]...)
+	return out
+}
+
+// botChatDisplayTitle 将机器人名下未单独起名的首个默认会话显示为「主聊天」，
+// 避免子树里重复出现机器人名；其余尚未发消息的新建并行会话显示为「新会话」。
+func botChatDisplayTitle(m locales.Messages, botName string, s discSummary, primaryKey string) string {
+	t := strings.TrimSpace(s.Title)
+	if t != "" && t != strings.TrimSpace(botName) {
+		return t
+	}
+	if primaryKey != "" && s.Key == primaryKey {
+		return m.BotsMainChat()
+	}
+	return m.BotsUntitledChat()
+}
+
+// botChatSubRow 渲染机器人子树下的单条并行 1:1 会话：展示标题、最新预览与状态灯，工作项目收进悬停提示与右键菜单。
+func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s discSummary, selected bool, primaryKey string) {
 	t, p := c.Theme(), colors(c.Theme())
 	c.After(30 * time.Second)
 	unread := a.discUnread(s)
 	wsLabel := a.botChatWorkspaceDisplay(m, s)
+	displayTitle := botChatDisplayTitle(m, r.Name, s, primaryKey)
 
 	row := ui.Column(c.Key("bot-chat-"+s.Key)).Padding(6, 8).Gap(4).Radius(rSmall).
-		AlignItems(ui.Stretch).Role(ui.RoleButton).Label(s.Title).Focusable()
+		AlignItems(ui.Stretch).Role(ui.RoleButton).Label(displayTitle).Focusable()
+	if wsLabel != "" {
+		row.Tooltip(wsLabel)
+	}
 	bg, _ := sidebarCardColor(c, row, selected)
 	row.Background(bg)
 	row.Children(func() {
@@ -760,7 +826,7 @@ func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s di
 			} else {
 				ui.Icon(c, iconDiscussion).FontSize(fsSmall).TextColor(t.TextMuted).Shrink(0)
 			}
-			title := ui.Text(c, s.Title).FontSize(fsBody).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			title := ui.Text(c, displayTitle).FontSize(fsBody).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if selected {
 				title.FontWeight(fwMedium)
 			}
@@ -782,19 +848,14 @@ func (a *app) botChatSubRow(c *ui.Context, m locales.Messages, r store.Bot, s di
 				}
 			}
 		})
-		// 第二行：与标题左缘对齐的紧凑工作项目标签 + 消息预览
+		// 第二行：与标题左缘对齐的纯消息预览（1:1 机器人子树下不再重复机器人名前缀与项目标签）
 		ui.Row(c).Gap(6).Padding(0, 0, 0, sz(botChatSubTextIndent)).AlignItems(ui.Center).Children(func() {
-			if wsLabel != "" {
-				ui.Box(c).Padding(2, 6).Radius(rSmall).Background(p.fill).Shrink(0).Children(func() {
-					ui.Text(c, wsLabel).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().MaxWidth(sz(96))
-				})
-			}
 			sub, subColor := "", p.faint
 			switch {
 			case s.Questions > 0:
 				sub, subColor = m.DiscQuestionsWaiting(s.Questions), p.honey
 			case s.Last != nil:
-				sub = discPreview(m, *s.Last, a.disc.self)
+				sub = discPreviewBody(*s.Last)
 			default:
 				sub = m.DiscNoMessages()
 			}
@@ -1026,8 +1087,7 @@ func (a *app) groupChatPage(c *ui.Context, roomKey string) {
 			a.pollReposBackground(c, discWS)
 		}
 	}
-	a.discTopBar(c, d, discWS, roomKey)
-	a.discContentBody(c, roomKey)
+	a.discContentBody(c, d, discWS, roomKey)
 }
 
 // --- 工作区侧栏默认折叠群聊后台终端 + 终端顶部回跳条 ---

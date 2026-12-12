@@ -6452,6 +6452,18 @@ abstract class AppLocalizations {
   /// **'New chat'**
   String get botsNewParallelChat;
 
+  /// Display label for a bot's first default chat row under the bot tree.
+  ///
+  /// In en, this message translates to:
+  /// **'Main chat'**
+  String get botsMainChat;
+
+  /// Display label for an untitled secondary parallel chat under a bot before its first message.
+  ///
+  /// In en, this message translates to:
+  /// **'New chat'**
+  String get botsUntitledChat;
+
   /// Action inside bot chat details to change the bound workspace.
   ///
   /// In en, this message translates to:
@@ -6491,7 +6503,7 @@ abstract class AppLocalizations {
   /// Action label to open the built-in Winkfold avatar picker.
   ///
   /// In en, this message translates to:
-  /// **'Built-in avatar'**
+  /// **'Built-in'**
   String get avatarPresetChoose;
 
   /// Action label to pick a random built-in Winkfold avatar.

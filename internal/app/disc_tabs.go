@@ -446,7 +446,7 @@ func discFixedTabRow(c *ui.Context, label string, active bool) ui.Element {
 
 // discTopBar 渲染讨论/机器人详情页顶栏，与工作区 columnStrip 保持一致的高度、垂直居中与左右边距，
 // 确保在工作区与机器人会话之间切换时顶栏标签与右侧面板按钮零跳动。
-func (a *app) discTopBar(c *ui.Context, d *discDetail, discWS *workspace, roomKey string) {
+func (a *app) discTopBar(c *ui.Context, d *discDetail, discWS *workspace, roomKey string, rightReserve float32) {
 	p, m := colors(c.Theme()), L(c)
 	_, bandBg, _ := chromeColors(c, a.windowOwner().state.ThemeMaterial)
 	useTabs := false
@@ -463,7 +463,7 @@ func (a *app) discTopBar(c *ui.Context, d *discDetail, discWS *workspace, roomKe
 	ui.Row(c.Key("disc-top-bar")).Height(titleHeight(c)).Shrink(0).Padding(0, iconBarPad(), 0, leftPad).Gap(8).
 		AlignItems(ui.Center).Background(bandBg).BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow().Children(func() {
 		if d != nil {
-			a.discTabBar(c, d, discWS, useTabs)
+			a.discTabBar(c, d, discWS, useTabs, rightReserve)
 		} else {
 			title, _, _ := a.discTabTitle(m, roomKey)
 			titleText(c, title, fsTitle).MaxLines(1).Shrink(1).MinWidth(0)
@@ -475,12 +475,12 @@ func (a *app) discTopBar(c *ui.Context, d *discDetail, discWS *workspace, roomKe
 // discTabBar 渲染机器人/讨论会话页顶栏内容：
 // 机器人会话有存活后台 worker 时自动把对应的 Agent 终端挂为顶栏 Tab，便于与主「对话」Tab 一键互切；
 // 无存活 worker 且无打开文件时保持克制，不占多余终端标签位。
-func (a *app) discTabBar(c *ui.Context, d *discDetail, discWS *workspace, useTabs bool) {
+func (a *app) discTabBar(c *ui.Context, d *discDetail, discWS *workspace, useTabs bool, rightReserve float32) {
 	m := L(c)
 	st := a.discTabsFor(d.key)
 	if !useTabs {
 		a.discHeaderInfo(c, d)
-		a.discHeaderActions(c, d)
+		a.discHeaderActions(c, d, rightReserve)
 		return
 	}
 
@@ -530,9 +530,9 @@ func (a *app) discTabBar(c *ui.Context, d *discDetail, discWS *workspace, useTab
 		}
 	})
 
-	// 右侧紧凑操作区：更多 + 右侧栏开关
+	// 右侧紧凑操作区：更多 + 与右上角固定开关互补的占位
 	ui.Row(c.Key("disc-tab-actions")).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		a.discHeaderActions(c, d)
+		a.discHeaderActions(c, d, rightReserve)
 	})
 }
 
@@ -701,10 +701,16 @@ func (a *app) discSubTabBody(c *ui.Context, d *discDetail, sub discSubTab) {
 	}
 }
 
-// discRightSidebar 是机器人/讨论会话复用的右侧停靠栏：
-// 顶部以与工作区文件栏一致的图标页签切换「会话详情 / 文件（含检索与改动） / 历史 / 技能」。
-func (a *app) discRightSidebar(c *ui.Context, d *discDetail, w *workspace, compact bool) {
+// discRightSidebar 是机器人/讨论会话复用的右侧停靠栏，
+// 结构、顶栏高度、内边距、背景与图标页签顺序（会话 / 历史 / 文件 / 技能）与工作区 filesPanel 严格对齐。
+func (a *app) discRightSidebar(c *ui.Context, d *discDetail, w *workspace, width, opacity float32, compact bool) {
 	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	_, bandBg, _ := chromeColors(c, a.windowOwner().state.ThemeMaterial)
+	bg := bandBg
+	if compact {
+		// 窄屏叠层模式使用不透明底色，防止毛玻璃材质下透出底层顶栏与正文
+		bg = p.band
+	}
 	// 没有关联工作区时只能展示「会话」详情页签
 	if w == nil && a.disc.rightTab != discRightInfo {
 		a.disc.rightTab = discRightInfo
@@ -714,67 +720,79 @@ func (a *app) discRightSidebar(c *ui.Context, d *discDetail, w *workspace, compa
 		v = a.filesFor(w)
 	}
 
-	// 顶部页签条（仅在关联了工作区时呈现「会话 | 文件 | 历史 | 技能」切换；无工作区时保持清爽原样）
-	if w != nil {
-		ui.Row(c.Key("disc-right-tabs")).Height(sz(38)).Shrink(0).Padding(0, 8, 0, 8).Gap(4).AlignItems(ui.Center).
-			BorderWidth(0, 0, hairline, 0).BorderColor(p.line).Children(func() {
-			tab := a.disc.rightTab
-			if panelTab(c, iconDiscussion, m.DiscPanelInfoTab(), tab == discRightInfo) {
-				a.disc.rightTab = discRightInfo
+	ui.Column(c).Width(width).Grow(1).MinHeight(0).Background(bg).Children(func() {
+		head := ui.Row(c.Key("disc-right-tabs")).Height(titleHeight(c)).Shrink(0).Padding(0, 16, 0, 12).Gap(4).AlignItems(ui.Center).
+			BorderWidth(0, 0, hairline, 0).BorderColor(p.line).DragWindow()
+		head.Children(func() {
+			tabs := ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center)
+			if opacity < 1 {
+				tabs.Opacity(opacity)
 			}
-			if panelTab(c, iconFile, m.FilesPanelFilesTab(), tab == discRightFiles) {
-				a.disc.rightTab = discRightFiles
-			}
-			if panelTab(c, iconHistory, m.FilesPanelHistoryTab(), tab == discRightHistory) {
-				a.disc.rightTab = discRightHistory
-			}
-			if panelTab(c, iconSkill, m.FilesPanelSkillsTab(), tab == discRightSkills) {
-				a.disc.rightTab = discRightSkills
-			}
-			ui.Spacer(c)
-			if tab == discRightFiles && v != nil && !w.Missing && v.side == sideFiles && !v.search.active() {
-				wrap := ui.Box(c).Shrink(0)
-				if !revealable(v, v.cur) {
-					wrap.Disabled(true).Opacity(0.5)
+			tabs.Children(func() {
+				tab := a.disc.rightTab
+				if panelTab(c, iconDiscussion, m.DiscPanelInfoTab(), tab == discRightInfo) {
+					a.disc.rightTab = discRightInfo
 				}
-				wrap.Children(func() {
-					if iconButton(c.Key("disc-tree-locate"), iconLocate, a.withKey(m.FilesRevealCurrent(), "revealFile")).Clicked() {
-						a.revealCurrent(w)
+				if w != nil {
+					if panelTab(c, iconHistory, m.FilesPanelHistoryTab(), tab == discRightHistory) {
+						a.disc.rightTab = discRightHistory
 					}
-				})
-				if iconButton(c.Key("disc-tree-collapse"), iconCollapse, m.FilesCollapseAll()).Clicked() {
-					v.tree.CollapseAll()
-					v.reveal = ""
-					a.saveFilesState(v)
+					if panelTab(c, iconFile, m.FilesPanelFilesTab(), tab == discRightFiles) {
+						a.disc.rightTab = discRightFiles
+					}
+					if panelTab(c, iconSkill, m.FilesPanelSkillsTab(), tab == discRightSkills) {
+						a.disc.rightTab = discRightSkills
+					}
 				}
-			}
-			if compact && iconButtonSized(c.Key("disc-right-close"), iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
-				a.setDiscPanel(false)
+				ui.Spacer(c)
+				if w != nil && tab == discRightFiles && v != nil && !w.Missing && v.side == sideFiles && !v.search.active() {
+					wrap := ui.Box(c).Shrink(0)
+					if !revealable(v, v.cur) {
+						wrap.Disabled(true).Opacity(0.5)
+					}
+					wrap.Children(func() {
+						if iconButton(c.Key("disc-tree-locate"), iconLocate, a.withKey(m.FilesRevealCurrent(), "revealFile")).Clicked() {
+							a.revealCurrent(w)
+						}
+					})
+					if iconButton(c.Key("disc-tree-collapse"), iconCollapse, m.FilesCollapseAll()).Clicked() {
+						v.tree.CollapseAll()
+						v.reveal = ""
+						a.saveFilesState(v)
+					}
+				}
+			})
+			// 右侧栏开关按钮浮在右上角，留出等宽位置（与 filesPanel 对齐）
+			ui.Box(c).Width(buttonBox()).Shrink(0)
+		})
+
+		body := ui.Column(c).Grow(1).MinHeight(0)
+		if opacity < 1 {
+			body.Opacity(opacity)
+		}
+		body.Children(func() {
+			switch a.disc.rightTab {
+			case discRightFiles:
+				if w == nil || w.Missing {
+					ui.Text(c, m.FilesWorkspaceGone()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 16)
+					return
+				}
+				a.filesSide(c, w, v)
+			case discRightHistory:
+				if w != nil {
+					a.recentList(c, w)
+				}
+			case discRightSkills:
+				if w != nil && !w.Missing {
+					a.skillsPanel(c, w)
+				} else {
+					ui.Text(c, m.FilesWorkspaceGone()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 16)
+				}
+			default:
+				a.discPanel(c, d, compact)
 			}
 		})
-	}
-
-	switch a.disc.rightTab {
-	case discRightFiles:
-		if w == nil || w.Missing {
-			ui.Text(c, m.FilesWorkspaceGone()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 16)
-			return
-		}
-		a.filesSide(c, w, v)
-	case discRightHistory:
-		if w != nil {
-			a.recentList(c, w)
-		}
-	case discRightSkills:
-		if w != nil && !w.Missing {
-			a.skillsPanel(c, w)
-		} else {
-			ui.Text(c, m.FilesWorkspaceGone()).FontSize(fsSmall).TextColor(t.TextMuted).Padding(12, 16)
-		}
-	default:
-		// 已有顶部页签条时，compact 关闭按钮已放在顶部页签条右侧，避免重复渲染两个关闭按钮
-		a.discPanel(c, d, compact && w == nil)
-	}
+	})
 }
 
 // discActiveFilePath 供复用文件栏在会话页判断当前文件定位是否可用。

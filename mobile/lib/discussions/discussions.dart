@@ -410,20 +410,6 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     );
   }
 
-  Widget _workspacePill(PosseColors c, String label) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-    decoration: BoxDecoration(
-      color: c.wash,
-      borderRadius: BorderRadius.circular(Rd.small),
-    ),
-    child: Text(
-      label,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(fontSize: Fs.tiny, color: c.muted),
-    ),
-  );
-
   Widget botRow(DiscJson item) {
     final c = PosseColors.of(context);
     final l = context.l10n;
@@ -444,7 +430,6 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     );
     final questions = !multi && hasDm && discInt(dm, 'questions') > 0;
     final larkDmName = discText(item, 'larkDmAppName');
-    final wsLabel = !multi && hasDm ? botChatWorkspaceLabel(dm) : '';
     final body = discText(last, 'body').replaceAll('\n', ' ');
     final desc = discText(role, 'description');
     final preview = questions
@@ -503,14 +488,6 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                             ),
                           ),
                         ),
-                      if (multi)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: _workspacePill(
-                            c,
-                            l.botsChatCount(chats.length),
-                          ),
-                        ),
                     ],
                   ),
                 ),
@@ -545,10 +522,6 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                 padding: const EdgeInsets.only(right: 6),
                 child: Row(
                   children: [
-                    if (wsLabel.isNotEmpty) ...[
-                      _workspacePill(c, wsLabel),
-                      const SizedBox(width: 6),
-                    ],
                     Expanded(
                       child: Text(
                         preview,
@@ -583,7 +556,11 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     );
   }
 
-  Widget botChatRow(DiscJson chat) {
+  Widget botChatRow(
+    DiscJson chat, {
+    required String botName,
+    required String primaryKey,
+  }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final key = discText(chat, 'key');
@@ -591,9 +568,15 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
     final read = _readOf(key);
     final unread = discInt(chat, 'msgSeq') > read;
     final questions = discInt(chat, 'questions') > 0;
-    final wsLabel = botChatWorkspaceLabel(chat);
     final body = discText(last, 'body').replaceAll('\n', ' ');
     final preview = questions ? l.discWaiting : body;
+    final title = botChatDisplayTitle(
+      chat,
+      botName: botName,
+      primaryKey: primaryKey,
+      mainLabel: l.botsMainChat,
+      untitledLabel: l.botsUntitledChat,
+    );
     return InkWell(
       onTap: () => open(chat),
       highlightColor: c.wash,
@@ -606,7 +589,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
               children: [
                 Expanded(
                   child: Text(
-                    discText(chat, 'title'),
+                    title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -623,14 +606,10 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                 ),
               ],
             ),
-            if (wsLabel.isNotEmpty || preview.isNotEmpty) ...[
+            if (preview.isNotEmpty) ...[
               const SizedBox(height: 4),
               Row(
                 children: [
-                  if (wsLabel.isNotEmpty) ...[
-                    _workspacePill(c, wsLabel),
-                    const SizedBox(width: 6),
-                  ],
                   Expanded(
                     child: Text(
                       preview,
@@ -729,8 +708,15 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
         botEntries.add(botRow(item));
         final chats = botChatsOf(item);
         if (chats.length > 1) {
+          final bot = discMap(item['bot']).isNotEmpty
+              ? discMap(item['bot'])
+              : discMap(item['role']);
+          final botName = discText(bot, 'name');
+          final primaryKey = botPrimaryChatKey(chats, botName);
           for (final ch in chats) {
-            botEntries.add(botChatRow(ch));
+            botEntries.add(
+              botChatRow(ch, botName: botName, primaryKey: primaryKey),
+            );
           }
         }
         for (final g in discList(item['larkGroups'])) {

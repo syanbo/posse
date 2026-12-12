@@ -182,8 +182,9 @@ class DiscInitial extends StatelessWidget {
 /// 消息里的小头像边长，大于它的首字用正文字号。
 const double _small = 20;
 
-/// 资料页的头像预览边长。
+/// 资料页的头像预览边长与下方图标操作按钮边长。
 const double _preview = 96;
+const double _avatarActionSize = 40;
 
 /// 打开名字和头像页；保存过返回 true。
 Future<bool> openProfile(BuildContext context, DiscussionApi api) async {
@@ -341,6 +342,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
     };
   }
 
+  Widget _avatarIconButton({
+    required PosseColors c,
+    required ReiconData icon,
+    required String tooltip,
+    required VoidCallback? onTap,
+    bool danger = false,
+  }) {
+    final enabled = onTap != null;
+    final fg = danger
+        ? c.danger
+        : (enabled ? c.muted : c.faint);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: c.fill,
+        borderRadius: BorderRadius.circular(Rd.button),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Rd.button),
+          onTap: onTap,
+          child: SizedBox(
+            width: _avatarActionSize,
+            height: _avatarActionSize,
+            child: Center(
+              child: ReiconView(icon, size: Ic.medium, color: fg),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
@@ -377,18 +409,30 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   if (profile.isNotEmpty) ...[
                     Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      padding: const EdgeInsets.only(top: 16, bottom: 12),
                       child: Center(
-                        child: ValueListenableBuilder(
-                          valueListenable: name,
-                          builder: (_, value, _) => PersonAvatar(
-                            call: widget.api.call,
-                            sha: pickedPreset ??
-                                (remove ? '' : discText(profile, 'avatar')),
-                            seed: discText(profile, 'id'),
-                            name: value.text,
-                            size: _preview,
-                            bytes: picked,
+                        child: Tooltip(
+                          message: l.avatarPresetChoose,
+                          child: Material(
+                            color: Colors.transparent,
+                            shape: const CircleBorder(),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: saving ? null : choosePreset,
+                              child: ValueListenableBuilder(
+                                valueListenable: name,
+                                builder: (_, value, _) => PersonAvatar(
+                                  call: widget.api.call,
+                                  sha: pickedPreset ??
+                                      (remove ? '' : discText(profile, 'avatar')),
+                                  seed: discText(profile, 'id'),
+                                  name: value.text,
+                                  size: _preview,
+                                  bytes: picked,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -402,58 +446,79 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           style: TextStyle(fontSize: Fs.small, color: c.muted),
                         ),
                       ),
-                    Section(
-                      children: [
-                        RowTile(
-                          leading: ReiconView(
-                            Reicons.sparkle,
-                            size: Ic.medium,
-                            color: c.accent,
-                          ),
-                          title: Text(l.avatarPresetChoose),
-                          onTap: saving ? null : choosePreset,
-                        ),
-                        RowTile(
-                          leading: ReiconView(
-                            Reicons.refresh,
-                            size: Ic.medium,
-                            color: c.accent,
-                          ),
-                          title: Text(l.avatarPresetRandom),
-                          chevron: false,
-                          onTap: saving ? null : randomPreset,
-                        ),
-                        RowTile(
-                          leading: ReiconView(
-                            Reicons.photoLibrary,
-                            size: Ic.medium,
-                            color: c.accent,
-                          ),
-                          title: Text(l.profileChoose),
-                          chevron: false,
-                          onTap: saving ? null : choose,
-                        ),
-                        if (hasAvatar)
-                          RowTile(
-                            leading: ReiconView(
-                              Reicons.trash,
-                              size: Ic.medium,
-                              color: c.danger,
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 24),
+                      child: Center(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Material(
+                              color: c.tint,
+                              borderRadius: BorderRadius.circular(Rd.button),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(Rd.button),
+                                onTap: saving ? null : choosePreset,
+                                child: Container(
+                                  height: _avatarActionSize,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      ReiconView(
+                                        Reicons.sparkle,
+                                        size: Ic.small,
+                                        color: c.accent,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        l.avatarPresetChoose,
+                                        style: TextStyle(
+                                          fontSize: Fs.body,
+                                          fontWeight: Fw.medium,
+                                          color: c.accent,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
-                            title: Text(
-                              l.profileRemove,
-                              style: TextStyle(color: c.danger),
+                            const SizedBox(width: 8),
+                            _avatarIconButton(
+                              c: c,
+                              icon: Reicons.refresh,
+                              tooltip: l.avatarPresetRandom,
+                              onTap: saving ? null : randomPreset,
                             ),
-                            chevron: false,
-                            onTap: saving
-                                ? null
-                                : () => setState(() {
-                                    picked = null;
-                                    pickedPreset = null;
-                                    remove = true;
-                                  }),
-                          ),
-                      ],
+                            const SizedBox(width: 8),
+                            _avatarIconButton(
+                              c: c,
+                              icon: Reicons.photoLibrary,
+                              tooltip: l.profileChoose,
+                              onTap: saving ? null : choose,
+                            ),
+                            if (hasAvatar) ...[
+                              const SizedBox(width: 8),
+                              _avatarIconButton(
+                                c: c,
+                                icon: Reicons.trash,
+                                tooltip: l.profileRemove,
+                                danger: true,
+                                onTap: saving
+                                    ? null
+                                    : () => setState(() {
+                                        picked = null;
+                                        pickedPreset = null;
+                                        remove = true;
+                                      }),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),

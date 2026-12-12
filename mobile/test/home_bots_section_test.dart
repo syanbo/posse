@@ -375,4 +375,73 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets(
+    'bot first default chat displays as 主聊天 and secondary untitled chat as 新会话',
+    (tester) async {
+      final rpc = _BotHomeRpc((method, params) async {
+        if (method == 'bot.chat.list') {
+          return {
+            'self': 'me',
+            'seq': 1,
+            'items': [
+              {
+                'bot': {
+                  'id': 'b_arch',
+                  'name': 'Architect',
+                  'description': 'Clarify requirements',
+                  'agent': 'antigravity',
+                },
+                'chats': [
+                  {
+                    'key': 'dm_new',
+                    'title': 'Architect',
+                    'createdAt': '2026-12-12T12:00:00Z',
+                    'msgSeq': 0,
+                  },
+                  {
+                    'key': 'dm_named',
+                    'title': '你好',
+                    'createdAt': '2026-12-12T11:00:00Z',
+                    'msgSeq': 2,
+                    'last': {'body': '你好！'},
+                  },
+                  {
+                    'key': 'dm_main',
+                    'title': 'Architect',
+                    'createdAt': '2026-12-12T10:00:00Z',
+                    'msgSeq': 5,
+                    'last': {'body': '主聊天最新回复'},
+                  },
+                ],
+              },
+            ],
+            'unassignedLark': const <Object>[],
+          };
+        }
+        return const {};
+      });
+
+      final model = _BotHomeModel(rpc);
+      await tester.pumpWidget(_wrap(model));
+      await tester.pumpAndSettle();
+
+      // 主行显示机器人名一次，子行中「主聊天」置顶在最上方，其余并行会话紧随其后
+      expect(find.text('Architect'), findsOneWidget);
+      expect(find.text('主聊天'), findsOneWidget);
+      expect(find.text('你好'), findsOneWidget);
+      expect(find.text('新会话'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('主聊天')).dy,
+        lessThan(tester.getTopLeft(find.text('新会话')).dy),
+      );
+      expect(
+        tester.getTopLeft(find.text('主聊天')).dy,
+        lessThan(tester.getTopLeft(find.text('你好')).dy),
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
 }

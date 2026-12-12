@@ -306,6 +306,13 @@ func (rc *roomConn) profileLocked(ctx context.Context) error {
 		}
 	}
 	err = rc.callLocked(ctx, collabCallTimeout, "profile", p, nil)
+	if err != nil && winkfold.ValidRef(p.Avatar) &&
+		collaboration.IsCode(err, collaboration.CodeBadRequest) &&
+		strings.Contains(err.Error(), "avatar data required") {
+		// 旧版房主不认识 wf: 内置头像引用：降级清掉头像字段重试一次，保障昵称正常同步。
+		p.Avatar = ""
+		err = rc.callLocked(ctx, collabCallTimeout, "profile", p, nil)
+	}
 	rc.stmu.Lock()
 	rc.profileTried = id.ProfileRev
 	switch {

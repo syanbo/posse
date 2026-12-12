@@ -72,20 +72,75 @@ String discFormatDuration(Duration d) {
 }
 
 /// 从 bot.chat.list 的单项提取该机器人的全部并行 1:1 会话：
-/// 优先读 chats 数组（按最近活跃倒序），旧桌面端仅返回 directChat 时优雅回退。
+/// 优先读 chats 数组（主聊天置顶，其余按最近活跃倒序），旧桌面端仅返回 directChat 时优雅回退。
 List<DiscJson> botChatsOf(DiscJson item) {
   final list = discList(
     item['chats'],
   ).where((c) => discText(c, 'key').isNotEmpty).toList();
-  if (list.isNotEmpty) return list;
+  if (list.isNotEmpty) {
+    final bot = discMap(item['bot']).isNotEmpty
+        ? discMap(item['bot'])
+        : discMap(item['role']);
+    final primaryKey = botPrimaryChatKey(list, discText(bot, 'name'));
+    return orderBotChatsPrimaryFirst(list, primaryKey);
+  }
   final dm = discMap(item['directChat']);
   if (dm.isNotEmpty && discText(dm, 'key').isNotEmpty) return [dm];
   return const [];
 }
 
+/// 将「主聊天」置顶为机器人名下第一条，其余并行会话保持原有最近活跃倒序。
+List<DiscJson> orderBotChatsPrimaryFirst(
+  List<DiscJson> chats,
+  String primaryKey,
+) {
+  if (primaryKey.isEmpty ||
+      chats.length <= 1 ||
+      discText(chats.first, 'key') == primaryKey) {
+    return chats;
+  }
+  final idx = chats.indexWhere((c) => discText(c, 'key') == primaryKey);
+  if (idx <= 0) return chats;
+  return [chats[idx], ...chats.sublist(0, idx), ...chats.sublist(idx + 1)];
+}
+
 /// 讨论的紧凑工作项目名（优先 projectName）。
 String botChatWorkspaceLabel(DiscJson disc) =>
     discText(disc, 'projectName').trim();
+
+/// 与服务端 EarliestBotChatKey 对齐：先找出全部活跃会话里最早创建的一条，
+/// 仅当该最早会话仍使用默认标题（空或与机器人同名）时返回其 key，避免新建并行会话误顶替为「主聊天」。
+String botPrimaryChatKey(List<DiscJson> chats, String botName) {
+  if (chats.isEmpty) return '';
+  var earliest = chats.last;
+  var earliestAt = DateTime.tryParse(discText(earliest, 'createdAt'));
+  for (var i = chats.length - 2; i >= 0; i--) {
+    final c = chats[i];
+    final at = DateTime.tryParse(discText(c, 'createdAt'));
+    if (at != null && (earliestAt == null || at.isBefore(earliestAt))) {
+      earliest = c;
+      earliestAt = at;
+    }
+  }
+  final t = discText(earliest, 'title').trim();
+  if (t.isNotEmpty && t != botName.trim()) return '';
+  return discText(earliest, 'key');
+}
+
+/// 机器人名下子行的展示标题：首个默认会话显示「主聊天」，其余尚未命名的新建并行会话显示「新会话」。
+String botChatDisplayTitle(
+  DiscJson chat, {
+  required String botName,
+  required String primaryKey,
+  required String mainLabel,
+  required String untitledLabel,
+}) {
+  final t = discText(chat, 'title').trim();
+  if (t.isNotEmpty && t != botName.trim()) return t;
+  final key = discText(chat, 'key');
+  if (primaryKey.isNotEmpty && key == primaryKey) return mainLabel;
+  return untitledLabel;
+}
 
 /// 消息窗口与讨论版本分开：读旧历史时只更新状态，不把新增消息拼到旧页后面。
 class DiscussionState extends ChangeNotifier {

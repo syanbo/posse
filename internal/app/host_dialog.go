@@ -281,10 +281,18 @@ func (a *app) hostDialog(c *ui.Context) {
 						if cands := monogramCandidates(draftHost.Name); len(cands) > 0 {
 							previewMono = cands[0]
 						}
+						curRef := ""
+						if strings.TrimSpace(d.icon) == "" && d.iconImage == "" {
+							curRef = d.avatar
+						}
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Box(c.Key("host-icon-preview")).Size(navigationBox(), navigationBox()).Shrink(0).Radius(rControl).Center().
-								Background(p.tint).BorderWidth(hairline).BorderColor(t.Accent).Children(func() {
-								a.hostTileGlyph(c, draftHost, previewMono, t.Accent)
+							winkfoldClickablePreview(c, "host-icon-preview-btn", rControl, m.AvatarPresetChoose(), d.saving, func() {
+								d.avatarPicker.toggle(curRef, winkfold.DefaultPackHost)
+							}, func() {
+								ui.Box(c.Key("host-icon-preview")).Size(navigationBox(), navigationBox()).Shrink(0).Radius(rControl).Center().
+									Background(p.tint).BorderWidth(hairline).BorderColor(t.Accent).Children(func() {
+									a.hostTileGlyph(c, draftHost, previewMono, t.Accent)
+								})
 							})
 							ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 								inp := fieldInput(c.Key("host-icon-text"), &d.icon, m.ProjectIconTextPlaceholder()).Label(m.HostFieldIcon())
@@ -293,40 +301,34 @@ func (a *app) hostDialog(c *ui.Context) {
 								}
 							})
 						})
-						ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-							curRef := ""
-							if strings.TrimSpace(d.icon) == "" && d.iconImage == "" {
-								curRef = d.avatar
-							}
-							if pressable(textButton(c.Key("host-icon-preset"), m.AvatarPresetChoose()).Disabled(d.saving)).Clicked() && !d.saving {
-								d.avatarPicker.toggle(curRef, winkfold.DefaultPackHost)
-							}
-							if pressable(textButton(c.Key("host-icon-random"), m.AvatarPresetRandom()).Disabled(d.saving)).Clicked() && !d.saving {
-								pack := d.avatarPicker.activePack(curRef, winkfold.DefaultPackHost)
+						pickLabel := m.ProjectIconChooseImage()
+						if d.pickingIcon {
+							pickLabel = m.ProjectIconChoosing()
+						}
+						winkfoldActionBar(c, winkfoldActionOpts{
+							key:         "host-icon",
+							picker:      &d.avatarPicker,
+							currentRef:  curRef,
+							defaultPack: winkfold.DefaultPackHost,
+							pickLabel:   pickLabel,
+							picking:     d.pickingIcon,
+							disabled:    d.saving,
+							hasCustom:   strings.TrimSpace(d.icon) != "" || d.iconImage != "" || d.avatar != "",
+							resetLabel:  m.CommonResetToDefault(),
+							onRandom: func(ref string) {
 								owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
 								d.icon, d.iconImage = "", ""
-								d.avatar = winkfold.Random(pack, curRef).Ref()
-							}
-							pickLabel := m.ProjectIconChooseImage()
-							if d.pickingIcon {
-								pickLabel = m.ProjectIconChoosing()
-							}
-							if pressable(textButton(c.Key("host-icon-pick"), pickLabel).Disabled(d.pickingIcon || d.saving)).Clicked() && !d.pickingIcon && !d.saving {
+								d.avatar = ref
+							},
+							onPickImage: func() {
 								d.pickingIcon = true
-								d.avatarPicker.open = false
 								go a.pickHostIcon(m, owner.home, d.gen, draftHost.Name)
-							}
-							if strings.TrimSpace(d.icon) != "" || d.iconImage != "" || d.avatar != "" {
-								if pressable(textButton(c.Key("host-icon-reset"), m.CommonResetToDefault()).Disabled(d.saving)).Clicked() && !d.saving {
-									owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
-									d.icon, d.iconImage, d.avatar = "", "", ""
-								}
-							}
+							},
+							onReset: func() {
+								owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
+								d.icon, d.iconImage, d.avatar = "", "", ""
+							},
 						})
-						curRef := ""
-						if strings.TrimSpace(d.icon) == "" && d.iconImage == "" {
-							curRef = d.avatar
-						}
 						winkfoldPickerPanel(c, "host-icon-wf", &d.avatarPicker, curRef, winkfold.DefaultPackHost, false, func(ref string) {
 							owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
 							d.icon, d.iconImage = "", ""

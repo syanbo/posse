@@ -1444,10 +1444,22 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       final (hot, standby) = _partitionHomeBots(model.botChatItems);
       for (final item in hot) {
         final chats = botChatsOf(item);
+        final bot = discMap(item['bot']).isNotEmpty
+            ? discMap(item['bot'])
+            : discMap(item['role']);
+        final botName = discText(bot, 'name');
+        final primaryKey = botPrimaryChatKey(chats, botName);
         rows.add(_homeBotRow(context, item, chats: chats));
         if (chats.length > 1) {
           for (final ch in chats) {
-            rows.add(_homeBotChatSubRow(context, ch));
+            rows.add(
+              _homeBotChatSubRow(
+                context,
+                ch,
+                botName: botName,
+                primaryKey: primaryKey,
+              ),
+            );
           }
         }
         for (final g in discList(item['larkGroups'])) {
@@ -1489,20 +1501,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     ];
   }
 
-  Widget _homeBotWorkspacePill(PosseColors c, String label) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-    decoration: BoxDecoration(
-      color: c.wash,
-      borderRadius: BorderRadius.circular(Rd.small),
-    ),
-    child: Text(
-      label,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(fontSize: Fs.tiny, color: c.muted),
-    ),
-  );
-
   Widget _homeBotRow(
     BuildContext context,
     DiscJson item, {
@@ -1524,13 +1522,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final working = !multi && hasDm && discInt(dm, 'active') > 0;
     final larkDmName = discText(item, 'larkDmAppName');
     final agentName = discText(bot, 'agent');
-    final wsLabel = !multi && hasDm ? botChatWorkspaceLabel(dm) : '';
     final body = discText(last, 'body').replaceAll('\n', ' ');
     final desc = discText(bot, 'description');
     final preview = multi
-        ? (desc.isNotEmpty
-              ? '${l.botsChatCount(chats.length)} · $desc'
-              : l.botsChatCount(chats.length))
+        ? (desc.isNotEmpty ? desc : l.botsChatCount(chats.length))
         : questions
         ? l.discWaiting
         : body.isNotEmpty
@@ -1547,9 +1542,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         : unread
         ? AgentState.unread
         : AgentState.none;
-    final rpcCall = model.rpc != null
-        ? (String m, Map<String, Object?> p) => model.rpc!.call(m, p)
-        : null;
+    final rpcCall = model.rpc?.call;
     final leading = BotAvatar(
       botId: botId,
       name: discText(bot, 'name'),
@@ -1588,27 +1581,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             discText(bot, 'name'),
             style: TextStyle(fontWeight: boldName ? Fw.bold : Fw.medium),
           );
-    final subtitleWidget = wsLabel.isNotEmpty
-        ? Row(
-            children: [
-              _homeBotWorkspacePill(c, wsLabel),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  preview,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: questions ? c.honey : null),
-                ),
-              ),
-            ],
-          )
-        : Text(
-            preview,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: questions ? c.honey : null),
-          );
+    final subtitleWidget = Text(
+      preview,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(color: questions ? c.honey : null),
+    );
     final newBtn = botId.isEmpty
         ? null
         : IconButton(
@@ -1640,16 +1618,27 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
   }
 
-  Widget _homeBotChatSubRow(BuildContext context, DiscJson chat) {
+  Widget _homeBotChatSubRow(
+    BuildContext context,
+    DiscJson chat, {
+    required String botName,
+    required String primaryKey,
+  }) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final last = discMap(chat['last']);
     final unread = _discUnread(chat);
     final questions = discInt(chat, 'questions') > 0;
     final working = discInt(chat, 'active') > 0;
-    final wsLabel = botChatWorkspaceLabel(chat);
     final body = discText(last, 'body').replaceAll('\n', ' ');
     final preview = questions ? l.discWaiting : body;
+    final title = botChatDisplayTitle(
+      chat,
+      botName: botName,
+      primaryKey: primaryKey,
+      mainLabel: l.botsMainChat,
+      untitledLabel: l.botsUntitledChat,
+    );
     final state = questions
         ? AgentState.waiting
         : working
@@ -1668,14 +1657,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             width: 5,
             height: 5,
             decoration: BoxDecoration(
-              color: unread || questions || working ? c.accent : c.faint,
+              color: c.faint,
               shape: BoxShape.circle,
             ),
           ),
         ),
       ),
       title: Text(
-        discText(chat, 'title'),
+        title,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
@@ -1683,22 +1672,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           fontWeight: unread ? Fw.bold : Fw.medium,
         ),
       ),
-      subtitle: wsLabel.isNotEmpty || preview.isNotEmpty
-          ? Row(
-              children: [
-                if (wsLabel.isNotEmpty) ...[
-                  _homeBotWorkspacePill(c, wsLabel),
-                  const SizedBox(width: 6),
-                ],
-                Expanded(
-                  child: Text(
-                    preview,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: questions ? c.honey : null),
-                  ),
-                ),
-              ],
+      subtitle: preview.isNotEmpty
+          ? Text(
+              preview,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: questions ? c.honey : null),
             )
           : null,
       trailing: state == AgentState.none
@@ -1722,9 +1701,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       final bot = discMap(item['bot']).isNotEmpty
           ? discMap(item['bot'])
           : discMap(item['role']);
-      final rpcCall = model.rpc != null
-          ? (String m, Map<String, Object?> p) => model.rpc!.call(m, p)
-          : null;
+      final rpcCall = model.rpc?.call;
       return Container(
         width: avatarSize,
         height: avatarSize,
@@ -1753,9 +1730,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       final sub = chats.isNotEmpty
           ? l.botsChatCount(chats.length)
           : (desc.isNotEmpty ? desc : l.botStartChat);
-      final rpcCall = model.rpc != null
-          ? (String m, Map<String, Object?> p) => model.rpc!.call(m, p)
-          : null;
+      final rpcCall = model.rpc?.call;
       return Expanded(
         child: Material(
           key: ValueKey('home-bot-standby-$botId'),

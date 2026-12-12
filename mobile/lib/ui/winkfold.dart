@@ -246,7 +246,9 @@ class _BotAvatarState extends State<BotAvatar> {
   @override
   void didUpdateWidget(BotAvatar old) {
     super.didUpdateWidget(old);
-    if (old.avatar != widget.avatar || old.call != widget.call) _fetch();
+    if (old.avatar != widget.avatar || (old.call == null && widget.call != null)) {
+      _fetch();
+    }
   }
 
   void _fetch() {
@@ -419,7 +421,7 @@ class _WinkfoldPickerSheetState extends State<_WinkfoldPickerSheet> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+              padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
               child: Row(
                 children: [
                   Expanded(
@@ -432,7 +434,8 @@ class _WinkfoldPickerSheetState extends State<_WinkfoldPickerSheet> {
                       ),
                     ),
                   ),
-                  TextButton.icon(
+                  IconButton(
+                    tooltip: l.avatarPresetRandom,
                     onPressed: () {
                       final next = Winkfold.random(
                         _pack,
@@ -442,30 +445,49 @@ class _WinkfoldPickerSheetState extends State<_WinkfoldPickerSheet> {
                     },
                     icon: ReiconView(
                       Reicons.refresh,
-                      size: Ic.inline,
+                      size: Ic.medium,
                       color: c.accent,
                     ),
-                    label: Text(l.avatarPresetRandom),
                   ),
                 ],
               ),
             ),
             SizedBox(
-              height: 36,
+              height: 32,
               child: ListView.separated(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 scrollDirection: Axis.horizontal,
                 itemCount: WinkfoldPack.values.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
                 itemBuilder: (context, i) {
                   final pk = WinkfoldPack.values[i];
                   final active = pk == _pack;
-                  return ChoiceChip(
-                    label: Text(pk.label(l)),
-                    selected: active,
-                    onSelected: (_) => setState(() => _pack = pk),
-                    showCheckmark: false,
-                    visualDensity: VisualDensity.compact,
+                  return Material(
+                    color: active ? c.tint : c.fill,
+                    borderRadius: BorderRadius.circular(Rd.button),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(Rd.button),
+                      onTap: () => setState(() => _pack = pk),
+                      child: Container(
+                        alignment: Alignment.center,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(Rd.button),
+                          border: Border.all(
+                            color: active ? c.accent : Colors.transparent,
+                            width: 1,
+                          ),
+                        ),
+                        child: Text(
+                          pk.label(l),
+                          style: TextStyle(
+                            fontSize: Fs.small,
+                            fontWeight: Fw.medium,
+                            color: active ? c.accent : c.muted,
+                          ),
+                        ),
+                      ),
+                    ),
                   );
                 },
               ),

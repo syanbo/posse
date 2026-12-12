@@ -173,35 +173,44 @@ func (a *app) profileSettings(c *ui.Context) {
 			if curRef == "" && !p.remove && p.preview == nil && winkfold.ValidRef(p.info.Avatar) {
 				curRef = p.info.Avatar
 			}
-			switch {
-			case p.preview != nil:
-				ui.Image(c, p.preview).Size(size, size).Fit(ui.Cover).Radius(full(size)).Shrink(0)
-			case p.avatarRef != "":
-				a.personAvatar(c, p.avatarRef, seed, name, size)
-			case p.remove:
-				a.personAvatar(c, "", seed, name, size)
-			default:
-				a.personAvatar(c, p.info.Avatar, seed, name, size)
-			}
+			winkfoldClickablePreview(c, "profile-avatar-preview", full(size), m.AvatarPresetChoose(), p.saving, func() {
+				p.picker.toggle(curRef, winkfold.DefaultPackPerson)
+			}, func() {
+				switch {
+				case p.preview != nil:
+					ui.Image(c, p.preview).Size(size, size).Fit(ui.Cover).Radius(full(size)).Shrink(0)
+				case p.avatarRef != "":
+					a.personAvatar(c, p.avatarRef, seed, name, size)
+				case p.remove:
+					a.personAvatar(c, "", seed, name, size)
+				default:
+					a.personAvatar(c, p.info.Avatar, seed, name, size)
+				}
+			})
 			ui.Column(c).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-					if pressable(textButton(c.Key("profile-preset"), m.AvatarPresetChoose())).Clicked() {
-						p.picker.toggle(curRef, winkfold.DefaultPackPerson)
-					}
-					if pressable(textButton(c.Key("profile-random"), m.AvatarPresetRandom())).Clicked() {
-						pack := p.picker.activePack(curRef, winkfold.DefaultPackPerson)
-						p.avatarRef = winkfold.Random(pack, curRef).Ref()
+				hasCustom := p.preview != nil || p.avatarRef != "" || (p.info.Avatar != "" && !p.remove)
+				winkfoldActionBar(c, winkfoldActionOpts{
+					key:         "profile",
+					picker:      &p.picker,
+					currentRef:  curRef,
+					defaultPack: winkfold.DefaultPackPerson,
+					pickLabel:   m.SettingsProfileChoose(),
+					picking:     p.picking,
+					disabled:    p.saving,
+					hasCustom:   hasCustom,
+					resetLabel:  m.SettingsProfileRemove(),
+					dangerReset: true,
+					onRandom: func(ref string) {
+						p.avatarRef = ref
 						p.pick, p.preview, p.remove, p.err = "", nil, false, ""
-					}
-					if pressable(textButton(c.Key("profile-pick"), m.SettingsProfileChoose())).Clicked() && !p.picking {
+					},
+					onPickImage: func() {
 						p.picking = true
-						p.picker.open = false
 						go a.pickAvatar(m)
-					}
-					hasCustom := p.preview != nil || p.avatarRef != "" || (p.info.Avatar != "" && !p.remove)
-					if hasCustom && pressable(textButton(c.Key("profile-remove"), m.SettingsProfileRemove())).Clicked() {
+					},
+					onReset: func() {
 						p.pick, p.preview, p.avatarRef, p.remove = "", nil, "", true
-					}
+					},
 				})
 				if p.preview != nil {
 					ui.Text(c, m.SettingsProfileCrop()).FontSize(fsSmall).TextColor(t.TextMuted)

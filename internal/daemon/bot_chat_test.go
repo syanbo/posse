@@ -526,7 +526,22 @@ func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
 		t.Fatalf("expected 1 bot with 2 parallel chats, got %+v", items)
 	}
 
-	// 3. 首条用户消息发出后自动命名并行会话，不影响另一条并行会话
+	// 3. 第一条默认会话（主聊天）发消息不自动改名；第二条并行会话首条用户消息发出后自动命名，互不影响
+	post1Raw, _ := json.Marshal(map[string]any{
+		"discussion": d1.Key,
+		"body":       "随便聊两句",
+	})
+	if _, err := d.discPost(ctx, post1Raw); err != nil {
+		t.Fatalf("discPost chat #1: %v", err)
+	}
+	d1After, err := d.store.Discussion(d1.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1After.Title != bot.Name {
+		t.Fatalf("primary default chat should keep default title %q, got %q", bot.Name, d1After.Title)
+	}
+
 	postRaw, _ := json.Marshal(map[string]any{
 		"discussion": d2.Key,
 		"body":       "排查支付回调幂等超时问题\n顺便看看重试队列",
@@ -558,14 +573,20 @@ func TestRoleChatParallelTreeAndWorkspaceIsolation(t *testing.T) {
 		t.Fatalf("expected member workspace updated to %s, got %s", w2.ID, m1Switched.WorkspaceID)
 	}
 
-	// 5. 变更机器人默认工作区并触发 propagateRole：已固定工作项目的并行会话与自动生成的标题均不得被覆盖
+	// 5. 变更机器人默认工作区与名称并触发 propagateRole：
+	//    仍使用旧机器人名的默认主会话应同步改名，已固定工作项目的并行会话与自动生成的标题均不得被覆盖
+	prevBotName := bot.Name
 	bot.DefaultWorkspaceID = w1.ID
 	bot.Name = "全栈搭档V2"
 	savedBot, err := d.store.SaveBot(bot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.propagateRole(ctx, savedBot)
+	d.propagateRole(ctx, savedBot, prevBotName)
+	d1AfterProp, _ := d.store.Discussion(d1.Key)
+	if d1AfterProp.Title != "全栈搭档V2" {
+		t.Fatalf("propagateRole should sync default-titled chat to new bot name, got %q", d1AfterProp.Title)
+	}
 	d2AfterProp, _ := d.store.Discussion(d2.Key)
 	if d2AfterProp.WorkspaceID != w2.ID || d2AfterProp.Title != "排查支付回调幂等超时问题" {
 		t.Fatalf("propagateRole must preserve pinned workspace and chat title, got ws=%s title=%q", d2AfterProp.WorkspaceID, d2AfterProp.Title)

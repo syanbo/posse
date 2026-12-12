@@ -297,39 +297,47 @@ func (a *app) projectIconDialog(c *ui.Context) {
 	ui.Modal(c, &open, func() {
 		ui.Column(c).Width(420).Gap(12).Children(func() {
 			titleText(c, m.ProjectIconTitle(), fsTitle)
-			// 照侧栏项目行的样子预览
-			ui.Row(c).Height(sz(32)).Padding(0, navPad).Gap(8).Radius(rControl).Background(colors(t).fill).AlignItems(ui.Center).Children(func() {
-				a.projectGlyph(c, e.project.ID, e.draft(), defaultIcon)
-				ui.Text(c, displayName).FontSize(fsBody).SingleLine()
-			})
-			submitted := fieldInput(c, &e.text, m.ProjectIconTextPlaceholder()).AutoFocus().Submitted()
 			curRef := ""
 			if strings.TrimSpace(e.text) == "" && e.image == "" {
 				curRef = e.avatar
 			}
-			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-				if pressable(textButton(c.Key("proj-icon-preset"), m.AvatarPresetChoose())).Clicked() {
-					e.picker.toggle(curRef, winkfold.DefaultPackProject)
-				}
-				if pressable(textButton(c.Key("proj-icon-random"), m.AvatarPresetRandom())).Clicked() {
-					pack := e.picker.activePack(curRef, winkfold.DefaultPackProject)
+			// 照侧栏项目行的样子预览（点击预览行同样可展开/收起内置头像）
+			previewRow := ui.Row(c.Key("proj-icon-preview")).Height(sz(32)).Padding(0, navPad).Gap(8).Radius(rControl).Background(colors(t).fill).
+				AlignItems(ui.Center).Role(ui.RoleButton).Label(m.AvatarPresetChoose()).Tooltip(m.AvatarPresetChoose())
+			previewRow.Children(func() {
+				a.projectGlyph(c, e.project.ID, e.draft(), defaultIcon)
+				ui.Text(c, displayName).FontSize(fsBody).SingleLine()
+			})
+			if pressable(previewRow).Clicked() {
+				e.picker.toggle(curRef, winkfold.DefaultPackProject)
+			}
+			submitted := fieldInput(c, &e.text, m.ProjectIconTextPlaceholder()).AutoFocus().Submitted()
+			pickLabel := m.ProjectIconChooseImage()
+			if e.picking {
+				pickLabel = m.ProjectIconChoosing()
+			}
+			winkfoldActionBar(c, winkfoldActionOpts{
+				key:         "proj-icon",
+				picker:      &e.picker,
+				currentRef:  curRef,
+				defaultPack: winkfold.DefaultPackProject,
+				pickLabel:   pickLabel,
+				picking:     e.picking,
+				hasCustom:   e.draft() != (projectIcon{}),
+				resetLabel:  m.CommonResetToDefault(),
+				onRandom: func(ref string) {
 					a.dropIconFile(e.image, e.project.ID)
 					e.image, e.text = "", ""
-					e.avatar = winkfold.Random(pack, curRef).Ref()
-				}
-				label := m.ProjectIconChooseImage()
-				if e.picking {
-					label = m.ProjectIconChoosing()
-				}
-				if pressable(textButton(c, label)).Clicked() && !e.picking {
+					e.avatar = ref
+				},
+				onPickImage: func() {
 					e.picking = true
-					e.picker.open = false
 					go a.pickProjectIcon(m, e.project, displayName)
-				}
-				if e.draft() != (projectIcon{}) && pressable(textButton(c, m.CommonResetToDefault())).Clicked() {
+				},
+				onReset: func() {
 					a.dropIconFile(e.image, e.project.ID)
 					e.image, e.text, e.avatar = "", "", ""
-				}
+				},
 			})
 			winkfoldPickerPanel(c, "proj-icon-wf", &e.picker, curRef, winkfold.DefaultPackProject, false, func(ref string) {
 				a.dropIconFile(e.image, e.project.ID)

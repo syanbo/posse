@@ -17,6 +17,7 @@ import (
 	"posse/internal/client"
 	"posse/internal/rpc"
 	"posse/internal/store"
+	"posse/locales"
 )
 
 // TestGroupChatSidebarPlacementAndTabLifecycle 验证群聊独立单顶栏主视图核心行为：
@@ -1274,5 +1275,76 @@ func TestDiscLiveWorkerAutoTabAndSwitchBack(t *testing.T) {
 	}
 	if _, leaked := a.disc.termViews["t_live_arch"]; leaked {
 		t.Fatal("expected pruned worker termView to be released without leak")
+	}
+}
+
+func TestBotMainChatDisplayTitle(t *testing.T) {
+	m := locales.In("zh-Hans")
+	base := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	chats := []discSummary{
+		{Key: "fp/new_empty", Title: "Architect", CreatedAt: base.Add(2 * time.Hour)},
+		{Key: "fp/named", Title: "你好", CreatedAt: base.Add(time.Hour)},
+		{Key: "fp/main", Title: "Architect", CreatedAt: base},
+	}
+	primaryKey := botPrimaryChatKey(chats, "Architect")
+	if primaryKey != "fp/main" {
+		t.Fatalf("expected earliest default chat fp/main, got %q", primaryKey)
+	}
+	if got := botChatDisplayTitle(m, "Architect", chats[2], primaryKey); got != "主聊天" {
+		t.Fatalf("primary chat title: got %q, want 主聊天", got)
+	}
+	if got := botChatDisplayTitle(m, "Architect", chats[1], primaryKey); got != "你好" {
+		t.Fatalf("named chat title: got %q, want 你好", got)
+	}
+	if got := botChatDisplayTitle(m, "Architect", chats[0], primaryKey); got != "新会话" {
+		t.Fatalf("secondary untitled chat title: got %q, want 新会话", got)
+	}
+	ordered := orderBotChatsPrimaryFirst(chats, primaryKey)
+	if len(ordered) != 3 || ordered[0].Key != "fp/main" || ordered[1].Key != "fp/new_empty" || ordered[2].Key != "fp/named" {
+		t.Fatalf("expected primary chat first while keeping sibling order, got %+v", ordered)
+	}
+	// 最早会话已被改名时，新建的未命名并行会话不得顶替为「主聊天」
+	renamedChats := []discSummary{
+		{Key: "fp/new_empty", Title: "Architect", CreatedAt: base.Add(time.Hour)},
+		{Key: "fp/old_named", Title: "旧任务", CreatedAt: base},
+	}
+	if pk := botPrimaryChatKey(renamedChats, "Architect"); pk != "" {
+		t.Fatalf("expected empty primaryKey when earliest chat is named, got %q", pk)
+	}
+	if got := botChatDisplayTitle(m, "Architect", renamedChats[0], ""); got != "新会话" {
+		t.Fatalf("untitled secondary chat when earliest is named: got %q, want 新会话", got)
+	}
+}
+
+func TestPartitionSidebarRolesKeepsTopThreeStableWhenOneExpanded(t *testing.T) {
+	a := previewApp(t)
+	now := time.Now()
+	roles := []store.Bot{
+		{ID: "b1", Name: "Architect"},
+		{ID: "b2", Name: "Backend"},
+		{ID: "b3", Name: "Reviewer"},
+		{ID: "b4", Name: "Frontend"},
+	}
+	roleChats := map[string][]discSummary{
+		"b1": {{Key: "fp/c1", Title: "Architect", BotID: "b1", MsgSeq: 1, CreatedAt: now.Add(-10 * time.Minute)}},
+		"b2": {{Key: "fp/c2", Title: "Backend", BotID: "b2", MsgSeq: 1, CreatedAt: now.Add(-20 * time.Minute)}},
+		"b3": {{Key: "fp/c3", Title: "Reviewer", BotID: "b3", MsgSeq: 1, CreatedAt: now.Add(-30 * time.Minute)}},
+		"b4": {{Key: "fp/c4", Title: "Frontend", BotID: "b4", MsgSeq: 1, CreatedAt: now.Add(-40 * time.Minute)}},
+	}
+	a.state.DiscRead = map[string]int64{"fp/c1": 1, "fp/c2": 1, "fp/c3": 1, "fp/c4": 1}
+
+	hotBefore, standbyBefore := a.partitionSidebarRoles(roles, roleChats, nil, "")
+	if len(hotBefore) != 3 || len(standbyBefore) != 1 {
+		t.Fatalf("before expand = (%d, %d), want (3, 1)", len(hotBefore), len(standbyBefore))
+	}
+
+	// 展开或选中其中一个静默机器人时，活跃区仍应稳定保留 3 个，不把另 2 个吸回抽屉造成抖动
+	*a.botTreeOpenPtr("b3") = true
+	hotAfter, standbyAfter := a.partitionSidebarRoles(roles, roleChats, nil, "fp/c3")
+	if len(hotAfter) != 3 || len(standbyAfter) != 1 {
+		t.Fatalf("after expand = (%d, %d), want (3, 1)", len(hotAfter), len(standbyAfter))
+	}
+	if hotAfter[0].ID != "b1" || hotAfter[1].ID != "b2" || hotAfter[2].ID != "b3" {
+		t.Fatalf("hot order shifted unexpectedly: %+v", hotAfter)
 	}
 }

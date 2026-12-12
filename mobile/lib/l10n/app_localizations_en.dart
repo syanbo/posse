@@ -3795,6 +3795,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get botsNewParallelChat => 'New chat';
 
   @override
+  String get botsMainChat => 'Main chat';
+
+  @override
+  String get botsUntitledChat => 'New chat';
+
+  @override
   String get botsSwitchWorkspace => 'Switch workspace';
 
   @override
@@ -3816,7 +3822,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get botsOpenTerminal => 'Agent terminal';
 
   @override
-  String get avatarPresetChoose => 'Built-in avatar';
+  String get avatarPresetChoose => 'Built-in';
 
   @override
   String get avatarPresetRandom => 'Random avatar';

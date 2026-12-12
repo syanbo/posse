@@ -592,8 +592,10 @@ func (a *app) rolesMasterLarkList(c *ui.Context, m locales.Messages) {
 		matched++
 		active := l.selectedBotID == bot.ID && !(l.editing && l.draft.ID == "")
 		bg := ui.Transparent
+		border := ui.Transparent
 		if active {
 			bg = p.fill
+			border = p.line
 		}
 		st := l.statuses[bot.ID]
 		dotColor := p.faint
@@ -605,10 +607,11 @@ func (a *app) rolesMasterLarkList(c *ui.Context, m locales.Messages) {
 			}
 		}
 		row := ui.Row(c.Key("rw-lark-app-"+bot.ID)).Padding(8, 8).Gap(8).Radius(rControl).AlignItems(ui.Center).
-			Background(bg).Role(ui.RoleTab).Checked(active).Focusable()
+			BorderWidth(hairline).BorderColor(border).Role(ui.RoleTab).Checked(active).Focusable()
 		if !active && row.Hovered() {
-			row.Background(p.wash)
+			bg = p.wash
 		}
+		row.Background(row.AnimateColor("bg", bg, hover))
 		row.Children(func() {
 			dot := sz(8)
 			ui.Box(c).Size(dot, dot).Radius(full(dot)).Background(dotColor).Shrink(0)

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:posse_quic/posse_quic.dart';
 
@@ -78,14 +80,40 @@ class LatencyLabel extends StatefulWidget {
 }
 
 class _LatencyLabelState extends State<LatencyLabel> {
+  static const _routeRevertDelay = Duration(seconds: 3);
   bool _showRoute = false;
+  Timer? _revertTimer;
 
   @override
   void didUpdateWidget(LatencyLabel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.route == null || widget.unresponsive) {
+      _revertTimer?.cancel();
+      _revertTimer = null;
       _showRoute = false;
     }
+  }
+
+  @override
+  void dispose() {
+    _revertTimer?.cancel();
+    super.dispose();
+  }
+
+  void _toggleRoute() {
+    _revertTimer?.cancel();
+    _revertTimer = null;
+    if (_showRoute) {
+      setState(() => _showRoute = false);
+      return;
+    }
+    setState(() => _showRoute = true);
+    _revertTimer = Timer(_routeRevertDelay, () {
+      _revertTimer = null;
+      if (mounted && _showRoute) {
+        setState(() => _showRoute = false);
+      }
+    });
   }
 
   Widget _buildRow(Color color, String text, {bool tabular = false}) {
@@ -136,7 +164,7 @@ class _LatencyLabelState extends State<LatencyLabel> {
       final routeRow = _buildRow(color, route);
       body = GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => setState(() => _showRoute = !_showRoute),
+        onTap: _toggleRoute,
         child: Stack(
           alignment: widget.alignment,
           children: [
@@ -170,6 +198,7 @@ class _LatencyLabelState extends State<LatencyLabel> {
     return Semantics(
       label: semantic,
       button: route != null,
+      onTap: route != null ? _toggleRoute : null,
       excludeSemantics: true,
       child: Row(
         mainAxisSize: MainAxisSize.min,

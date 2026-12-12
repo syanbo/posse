@@ -2211,10 +2211,14 @@ func (d *Daemon) discPost(ctx context.Context, raw json.RawMessage) (any, error)
 }
 
 // maybeAutoTitleBotChat 在机器人并行会话发出首条用户消息且标题仍为默认机器人名时，
-// 自动用首行正文生成简短标题，方便侧栏多条并行会话一眼区分。
+// 自动用首行正文生成简短标题，方便侧栏多条并行会话一眼区分；
+// 机器人的第一条默认会话不自动改名，以便双端稳定展示为「主聊天」。
 func (d *Daemon) maybeAutoTitleBotChat(disc store.Discussion, body string) {
 	role, err := d.store.Bot(disc.BotID)
 	if err != nil {
+		return
+	}
+	if earliest, err := d.store.EarliestBotChatKey(disc.BotID); err == nil && earliest == disc.Key {
 		return
 	}
 	cur := strings.TrimSpace(disc.Title)

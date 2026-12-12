@@ -466,7 +466,7 @@ void main() {
       expect(opacitiesAfter, [0.0, 1.0]);
       expect(sizeAfter, sizeBefore);
 
-      // 再次点击切回延迟
+      // 再次点击可提前切回延迟
       await tester.tap(find.byType(LatencyLabel));
       await tester.pumpAndSettle();
       final opacitiesBack = tester
@@ -474,6 +474,27 @@ void main() {
           .map((w) => w.opacity)
           .toList();
       expect(opacitiesBack, [1.0, 0.0]);
+      expect(tester.getSize(find.byType(LatencyLabel)), sizeBefore);
+
+      // 再次点开线路后，等待 3 秒自动恢复回延迟数值且尺寸不变
+      await tester.tap(find.byType(LatencyLabel));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widgetList<AnimatedOpacity>(find.byType(AnimatedOpacity))
+            .map((w) => w.opacity)
+            .toList(),
+        [0.0, 1.0],
+      );
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widgetList<AnimatedOpacity>(find.byType(AnimatedOpacity))
+            .map((w) => w.opacity)
+            .toList(),
+        [1.0, 0.0],
+      );
       expect(tester.getSize(find.byType(LatencyLabel)), sizeBefore);
     },
   );

@@ -748,6 +748,20 @@ func (s *Store) ActiveBotChats(botID string) ([]Discussion, error) {
 	return out, rows.Err()
 }
 
+// EarliestBotChatKey 返回指定机器人名下最早创建的活跃 1:1 会话 key（同毫秒按插入顺序 rowid 决胜）。
+func (s *Store) EarliestBotChatKey(botID string) (string, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return "", nil
+	}
+	var key string
+	err := s.reader().QueryRow(`SELECT key FROM discussions WHERE bot_id=? AND status=? AND mirror=0 ORDER BY created_at ASC, rowid ASC LIMIT 1`, botID, DiscussionActive).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return key, err
+}
+
 // SetDiscussionBot 将已有活跃讨论标记为指定机器人的 1:1 专属直聊（供飞书单聊与桌面直聊合并）。
 func (s *Store) SetDiscussionBot(key, botID string) error {
 	return s.withTx(func(tx *sql.Tx) error {

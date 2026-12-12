@@ -908,20 +908,20 @@ func (a *app) discCounts() (questions, unread int) {
 
 // --- 群聊正文与详情栏
 
-// discContentBody 是群聊的消息流与可滑出右侧详情栏，由独立群聊视图 groupChatPage 调用。
-func (a *app) discContentBody(c *ui.Context, roomKey string) {
+// discContentBody 是机器人/讨论会话的全高双栏布局（与工作区 main + filesPanel 同构）：
+// 左列为顶栏 + 正文，右栏通顶与工作区文件栏共用一套 titleHeight 顶栏与右上角固定开关按钮。
+func (a *app) discContentBody(c *ui.Context, d *discDetail, discWS *workspace, roomKey string) {
 	b, m := &a.disc, L(c)
 	p := colors(c.Theme())
 	body := ui.Row(c.Key("disc-body-" + roomKey)).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Background(p.card).Clip()
 	w := body.LayoutBounds().W
 	if w <= 0 {
-		// 新挂载时尚无布局宽度，下一帧再决定消息区是否被详情栏盖住。
+		// 新挂载时尚无布局宽度，下一帧再按真实宽度决定消息区是否被右侧栏覆盖（避免首帧误标已读）。
 		c.AnimationFrame()
 		return
 	}
 	maxWidth := min(float32(filesPanelMax), w-discMinMessages())
 	compact := maxWidth < filesPanelMin
-	d := a.discDetailFor(roomKey)
 	// 纯只读互斥兜底：工作区文件栏开着时不展开群聊详情栏，杜绝渲染期写盘与同屏双右栏
 	panelOpen := b.panel && d != nil && !a.filesPanelOpen()
 	open := float32(0)
@@ -936,36 +936,45 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 		*drag = rightPanelDrag{}
 	}
 	body.Children(func() {
-		if d == nil {
-			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, m.CommonLoading()).FontSize(fsBody).TextColor(c.Theme().TextMuted)
-			})
-			return
-		}
 		width := w
 		if !compact {
 			preferred := cmp.Or(drag.width, a.state.DiscPanelWidth, float32(discPanelDefault))
 			width = min(max(preferred, filesPanelMin), maxWidth)
 		}
 		slotW := panelSlotWidth(width, shown)
-		hasPanel := panelOpen || slotW > 0
+		hasPanel := d != nil && (panelOpen || slotW > 0)
 		covered := compact && hasPanel
-		discWS := a.discWorkspaceObj(d)
-		st := a.discTabsFor(d.key)
-		a.syncDiscLiveWorkerTabs(d, st)
-		a.pruneDiscSubTabs(d.key, st)
-		subTab, hasSub := a.activeDiscSubTab(st)
-		if !covered || shown < 1 || !panelOpen {
-			mainArea := ui.Row(c.Key("disc-main-area")).Grow(1).Shrink(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).IgnoreInput(covered)
-			if hasPanel && !compact {
-				mainArea.Margin(0, slotW, 0, 0)
+		// 开关始终固定在右上角（与工作区 filesPanelButton 同位），左列顶栏按右栏当前槽宽连续互补留位。
+		rightReserve := float32(0)
+		if d != nil {
+			if compact {
+				rightReserve = buttonBox()
+			} else {
+				rightReserve = max(0, buttonBox()-slotW)
 			}
-			mainArea.Children(func() {
+		}
+
+		// 左列：顶栏 + 正文（加载中或消息流/子 Tab）
+		ui.Column(c.Key("disc-main-col")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Clip().IgnoreInput(covered && panelOpen).Children(func() {
+			a.discTopBar(c, d, discWS, roomKey, rightReserve)
+			if d == nil {
+				ui.Column(c).Grow(1).Center().Children(func() {
+					ui.Text(c, m.CommonLoading()).FontSize(fsBody).TextColor(c.Theme().TextMuted)
+				})
+				return
+			}
+			if covered && shown >= 1 && panelOpen {
+				return
+			}
+			st := a.discTabsFor(d.key)
+			a.syncDiscLiveWorkerTabs(d, st)
+			a.pruneDiscSubTabs(d.key, st)
+			subTab, hasSub := a.activeDiscSubTab(st)
+			ui.Row(c.Key("disc-main-area")).Grow(1).Shrink(1).Basis(0).MinWidth(0).AlignItems(ui.Stretch).IgnoreInput(covered && panelOpen).Children(func() {
 				if hasSub {
 					// 切到终端或文件子 Tab 时立即作废未消费的回车发送标记，防止回到对话时延后误发
 					a.disc.enterSendKey = ""
 					a.disc.enterSendText = ""
-					// 单栏全宽显示当前激活的终端或文件/Diff 标签
 					ui.Column(c.Key("disc-sub-pane")).Grow(1).Shrink(1).Basis(0).MinWidth(0).Children(func() {
 						a.discSubTabBody(c, d, subTab)
 					})
@@ -975,28 +984,36 @@ func (a *app) discContentBody(c *ui.Context, roomKey string) {
 					})
 				}
 			})
-		}
-		if !hasPanel {
-			return
-		}
-		outer := ui.Box(c.Key("disc-details-pane")).Absolute().Top(0).Bottom(0).Background(p.band).Clip().IgnoreInput(!panelOpen)
-		if compact {
-			outer.Right(-(1 - shown) * width).Width(width)
-		} else {
-			outer.Right(0).Width(slotW)
-		}
-		if !compact || shown < 1 {
-			outer.BorderWidth(0, 0, 0, hairline).BorderColor(p.line)
-		}
-		outer.Children(func() {
-			inner := ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Width(width)
-			if shown < 1 {
-				inner.Opacity(shown)
-			}
-			inner.Children(func() { a.discRightSidebar(c, d, discWS, compact) })
 		})
-		if resizable {
-			a.rightPanelGrip(c.Key("disc-panel-grip"), drag, width, maxWidth, &a.state.DiscPanelWidth)
+
+		// 右侧栏：与工作区文件栏一致的全高停靠抽屉（顶栏同高 + 统一图标页签）
+		if hasPanel {
+			if compact {
+				outer := ui.Box(c.Key("disc-details-pane")).Absolute().Top(0).Bottom(0).Right(-(1 - shown) * width).Width(width).Clip().IgnoreInput(!panelOpen)
+				if shown < 1 {
+					outer.BorderWidth(0, 0, 0, hairline).BorderColor(p.line)
+				}
+				outer.Children(func() {
+					a.discRightSidebar(c, d, discWS, width, shown, true)
+				})
+			} else {
+				ui.Box(c.Key("disc-details-pane")).Width(slotW).Shrink(0).Clip().IgnoreInput(!panelOpen).Children(func() {
+					inner := ui.Box(c).Absolute().Top(0).Bottom(0).Left(0).Width(width).BorderWidth(0, 0, 0, hairline).BorderColor(p.line)
+					inner.Children(func() {
+						a.discRightSidebar(c, d, discWS, width, shown, false)
+					})
+				})
+				if resizable {
+					a.rightPanelGrip(c.Key("disc-panel-grip"), drag, width, maxWidth, &a.state.DiscPanelWidth)
+				}
+			}
+		}
+
+		// 右侧栏开关始终固定在右上角（样式、高度与位置和工作区 filesPanelButton 严格一致）
+		if d != nil {
+			ui.Row(c).Absolute().Top(0).Right(iconBarPad()).Height(titleHeight(c)).Padding(0, 0, hairline, 0).AlignItems(ui.Center).Children(func() {
+				a.discPanelButton(c)
+			})
 		}
 	})
 }
@@ -1006,7 +1023,7 @@ const discPanelDefault = 260
 // discMinMessages 是消息区至少要留的宽度，跟着字号。
 func discMinMessages() float32 { return sz(420) }
 
-func discPreview(m locales.Messages, msg discMessage, self string) string {
+func discPreviewBody(msg discMessage) string {
 	// 侧栏单/双行预览有界折叠空白，避免每次重绘扫描整条数百 KB 的长回复。
 	const maxRunes = 160
 	var b strings.Builder
@@ -1035,6 +1052,11 @@ func discPreview(m locales.Messages, msg discMessage, self string) string {
 	if body == "" && len(msg.Attachments) > 0 {
 		body = msg.Attachments[0].Name
 	}
+	return body
+}
+
+func discPreview(m locales.Messages, msg discMessage, self string) string {
+	body := discPreviewBody(msg)
 	switch {
 	case msg.Kind == "reply" || msg.Kind == "question" || msg.Kind == "delegate":
 		return msg.AuthorName + m.DiscColon() + body
@@ -1117,7 +1139,24 @@ func (a *app) discHeaderInfo(c *ui.Context, d *discDetail) {
 	})
 }
 
-func (a *app) discHeaderActions(c *ui.Context, d *discDetail) {
+func (a *app) discPanelButton(c *ui.Context) {
+	m := L(c)
+	b := &a.disc
+	panelOpen := b.panel && !a.filesPanelOpen()
+	panelTip := m.DiscShowPanel()
+	if panelOpen {
+		panelTip = m.DiscHidePanel()
+	}
+	btn := iconButton(c.Key("disc-panel"), iconPanelRight, panelTip)
+	if panelOpen {
+		btn.Background(colors(c.Theme()).tint)
+	}
+	if btn.Clicked() {
+		a.setDiscPanel(!b.panel)
+	}
+}
+
+func (a *app) discHeaderActions(c *ui.Context, d *discDetail, rightReserve float32) {
 	m := L(c)
 	b := &a.disc
 	host, archived := d.hostRole(), d.info.Status == "archived"
@@ -1195,13 +1234,8 @@ func (a *app) discHeaderActions(c *ui.Context, d *discDetail) {
 			a.askArchive(m, d)
 		}
 	})
-	panelOpen := b.panel && !a.filesPanelOpen()
-	panelTip := m.DiscShowPanel()
-	if panelOpen {
-		panelTip = m.DiscHidePanel()
-	}
-	if toggleIconButtonSized(c, "disc-panel", iconPanelRight, panelTip, panelOpen, buttonBox(), iconSize, rControl) {
-		a.setDiscPanel(!b.panel)
+	if rightReserve > 0 {
+		ui.Box(c).Width(rightReserve).Shrink(0)
 	}
 }
 
@@ -3208,7 +3242,7 @@ func (q discussionRequest) askCleanAttachments(m locales.Messages, key string) {
 func (a *app) discPanel(c *ui.Context, d *discDetail, compact bool) {
 	t, m := c.Theme(), L(c)
 	b := &a.disc
-	ui.Row(c).Padding(pageGap, cardPad, 4, cardPad).Gap(8).Shrink(0).Children(func() {
+	ui.Row(c).Padding(8, 12, 4, 12).Gap(8).Shrink(0).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Children(func() { a.discSearchField(c, d.key) })
 		if compact && iconButtonSized(c.Key("disc-panel-close"), iconClose, m.CommonClose(), compactBox(), smallIcon()).Clicked() {
 			a.setDiscPanel(false)
@@ -3221,7 +3255,7 @@ func (a *app) discPanel(c *ui.Context, d *discDetail, compact bool) {
 	archived := !d.writable()
 	members := activeMembers(d)
 	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Padding(12, cardPad, cardPad, cardPad).Gap(16).Children(func() {
+		ui.Column(c).Padding(12, 12, cardPad, 12).Gap(16).Children(func() {
 			ui.Column(c).Gap(6).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					cardTitle(c, m.DiscDetails()).Grow(1)
@@ -3232,7 +3266,15 @@ func (a *app) discPanel(c *ui.Context, d *discDetail, compact bool) {
 				if d.info.Description != "" {
 					ui.Text(c, d.info.Description).FontSize(fsSmall).TextColor(t.TextMuted).LineHeight(1.5).Selectable()
 				}
-				ui.Text(c, m.DiscCreatedAt(d.info.CreatedAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted)
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, m.DiscCreatedAt(d.info.CreatedAt.Local())).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					if d.info.MsgSeq > 0 {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Tooltip(m.HistoryMessageCount(int(d.info.MsgSeq))).Children(func() {
+							ui.Icon(c, iconDiscussion).FontSize(fsSmall).TextColor(colors(t).faint)
+							ui.Text(c, fmt.Sprint(d.info.MsgSeq)).FontSize(fsSmall).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
+						})
+					}
+				})
 			})
 			if d.info.Summary != "" {
 				hline(c)
@@ -3271,6 +3313,7 @@ func (a *app) discPanel(c *ui.Context, d *discDetail, compact bool) {
 					a.memberRow(c, d, mem)
 				}
 			})
+			a.discBasicInfoSection(c, d, members, archived)
 			if (!botOrLark && d.hostRole()) || d.collab != nil {
 				hline(c)
 				a.collabSection(c, d)
@@ -3383,7 +3426,7 @@ func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
 				case mem.Paused != "":
 					status, statusColor = m.DiscMemberPaused(), p.honey
 				case mem.TaskID == "":
-					status = m.DiscMemberNotStarted()
+					// 懒启动或空闲回收后静默待命，不展示「未启动」干扰词
 				case hasLive && live == "gone":
 					status, statusColor = m.DiscExecBlocked(), p.honey
 				case hasLive:
@@ -3415,25 +3458,30 @@ func (a *app) memberRow(c *ui.Context, d *discDetail, mem discMember) {
 					*memMenuOpen = false
 				}
 			})
-			if mem.Role != "" {
+			if mem.Role != "" && !(d.info.BotID != "" && strings.TrimSpace(mem.Role) == strings.TrimSpace(d.info.Description)) {
 				ui.Text(c, mem.Role).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.4)
 			}
-			// 模型、思考深度与工作区收在同一行折行展示，避免纵向堆出三行灰字
+			// 1:1 机器人会话的工作区已在下方「基础」区提供可切换入口，成员行不再重复展示
 			model := strings.Join(slices.DeleteFunc([]string{mem.Model, mem.Effort}, func(s string) bool { return s == "" }), " · ")
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				if model != "" {
-					ui.Text(c, model).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).
-						Padding(2, 6).Radius(rSmall).Background(p.fill).MaxLines(1).Shrink(0)
-				}
-				if !d.mine(mem.Owner) {
-					ui.Text(c, m.CollabOwnedBy(d.ownerName(mem.Owner))).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
-				} else if ws := a.workspaceRecordLabel(m, mem.WorkspaceID, mem.WorkspaceLabel); ws != "" {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-						ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
-						ui.Text(c, ws).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1).MinWidth(0)
-					})
-				}
-			})
+			showWS := d.info.BotID == ""
+			if model != "" || !d.mine(mem.Owner) || (showWS && a.workspaceRecordLabel(m, mem.WorkspaceID, mem.WorkspaceLabel) != "") {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+					if model != "" {
+						ui.Text(c, model).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).
+							Padding(2, 6).Radius(rSmall).Background(p.fill).MaxLines(1).Shrink(0)
+					}
+					if !d.mine(mem.Owner) {
+						ui.Text(c, m.CollabOwnedBy(d.ownerName(mem.Owner))).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(1).Shrink(1)
+					} else if showWS {
+						if ws := a.workspaceRecordLabel(m, mem.WorkspaceID, mem.WorkspaceLabel); ws != "" {
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+								ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+								ui.Text(c, ws).FontSize(fsSmall).Font(monoFont).TextColor(t.TextMuted).MaxLines(1).Shrink(1).MinWidth(0)
+							})
+						}
+					}
+				})
+			}
 			if s := accessSummary(m, d, mem); s != "" {
 				ui.Text(c, s).FontSize(fsSmall).TextColor(t.TextMuted).MaxLines(2).LineHeight(1.4)
 			}
@@ -3457,10 +3505,209 @@ func sessionStatusText(m locales.Messages, status string) string {
 		return m.TermPending()
 	case agent.StatusStarting:
 		return m.DiscExecStarting()
-	case agent.StatusIdle:
-		return m.DiscMemberIdle()
 	}
 	return ""
+}
+
+// discBasicInfoSection 在右侧「会话」详情栏底部补齐当前会话与机器人的结构化基础信息：
+// 引擎/模型、权限档位、关联工作项目（机器人会话支持原地点击切换）、飞书渠道、挂载技能与安全边界。
+func (a *app) discBasicInfoSection(c *ui.Context, d *discDetail, members []discMember, archived bool) {
+	if d.info.BotID == "" && !d.info.Lark {
+		return
+	}
+	t, p, m := c.Theme(), colors(c.Theme()), L(c)
+	botID := d.info.BotID
+	var primary *discMember
+	for i := range members {
+		if botID != "" && members[i].BotID == botID {
+			primary = &members[i]
+			break
+		}
+	}
+	if primary == nil && len(members) == 1 {
+		primary = &members[0]
+		if botID == "" && primary.BotID != "" {
+			botID = primary.BotID
+		}
+	}
+	var role *store.Bot
+	if botID != "" && d.hostRole() {
+		a.ensureRolesLoaded()
+		role = a.findGlobalRole(botID)
+	}
+	if a.loaded {
+		a.ensureLarkLoaded()
+	}
+
+	// 汇总引擎、模型、思考深度与权限档位
+	agentName, modelName, effortName, perm := "", "", "", ""
+	if primary != nil {
+		agentName, modelName, effortName, perm = primary.Agent, primary.Model, primary.Effort, primary.Permission
+	}
+	if role != nil {
+		if agentName == "" {
+			agentName = role.Agent
+		}
+		if modelName == "" {
+			modelName = role.Model
+		}
+		if effortName == "" {
+			effortName = role.Effort
+		}
+		if perm == "" {
+			perm = role.Permission
+		}
+	}
+	wsLabel := ""
+	if primary != nil {
+		wsLabel = a.workspaceRecordLabel(m, primary.WorkspaceID, primary.WorkspaceLabel)
+	}
+	if wsLabel == "" {
+		wsLabel = a.botChatWorkspaceDisplay(m, d.info)
+	}
+	larkLabel := ""
+	if d.info.Lark {
+		for _, lb := range a.lark.bots {
+			if lb.ID == d.info.LarkBotID {
+				larkLabel = cmp.Or(lb.Name, lb.Profile)
+				break
+			}
+		}
+		if larkLabel == "" {
+			if d.info.LarkChatType == "group" {
+				larkLabel = m.BotsLarkGroupBadge()
+			} else {
+				larkLabel = m.BotsLarkDmBadge()
+			}
+		}
+	} else if botID != "" {
+		for _, lb := range a.lark.bots {
+			if lb.TargetBotID == botID && lb.Enabled {
+				larkLabel = cmp.Or(lb.Name, lb.Profile)
+				break
+			}
+		}
+	}
+	canSwitchWS := !archived && d.hostRole() && d.info.BotID != "" && len(a.workspaces) > 0
+	hasSkills := role != nil && len(role.Skills) > 0
+	hasWritePaths := role != nil && len(role.WritePaths) > 0 && perm != store.BotPermReadOnly
+	hasHosts := role != nil && len(role.ReadOnlyHosts) > 0
+	hasScripts := role != nil && len(role.TrustedScripts) > 0
+
+	if agentName == "" && perm == "" && wsLabel == "" && larkLabel == "" && !hasSkills && !hasWritePaths && !hasHosts && !hasScripts {
+		return
+	}
+
+	hline(c)
+	ui.Column(c.Key("disc-basic-info")).Gap(12).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			cardTitle(c, m.BotsEditTabBase()).Grow(1)
+			if botID != "" && d.hostRole() && pressable(iconButtonSized(c.Key("disc-manage-bot"), iconSettings, m.BotsManageMenu(), compactBox(), smallIcon())).Clicked() {
+				a.openRolesWindowToRole(botID)
+			}
+		})
+
+		infoRow := func(label string, val func()) {
+			ui.Row(c).MinHeight(sz(24)).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, label).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine().Shrink(0)
+				ui.Spacer(c)
+				val()
+			})
+		}
+
+		tagBlock := func(label string, items []string, mono bool) {
+			ui.Column(c).Gap(6).Children(func() {
+				ui.Text(c, label).FontSize(fsSmall).TextColor(t.TextMuted).SingleLine()
+				ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+					const maxShown = 6
+					shown := min(len(items), maxShown)
+					for i := range shown {
+						tx := ui.Text(c, items[i]).FontSize(fsSmall).TextColor(t.Text).
+							Padding(2, 6).Radius(rSmall).Background(p.wash).SingleLine().Shrink(1).MinWidth(0).Tooltip(items[i])
+						if mono {
+							tx.Font(monoFont)
+						}
+					}
+					if len(items) > maxShown {
+						ui.Text(c, fmt.Sprintf("+%d", len(items)-maxShown)).FontSize(fsSmall).FontFeatures("tnum").
+							TextColor(t.TextMuted).Padding(2, 6).Radius(rSmall).Background(p.wash).SingleLine()
+					}
+				})
+			})
+		}
+
+		// 与上方「详情」「成员」保持同一平铺 Inspector 节奏，不再额外套深灰底框
+		ui.Column(c).Gap(8).Children(func() {
+			if agentName != "" || modelName != "" {
+				infoRow(m.BotsAgentLabel(), func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+						if agentName != "" {
+							agentTile(c, agentName, smallIcon())
+						}
+						parts := slices.DeleteFunc([]string{agentTitle(agentName), modelName, effortName}, func(s string) bool { return s == "" })
+						ui.Text(c, strings.Join(parts, " · ")).FontSize(fsSmall).TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
+					})
+				})
+			}
+			if perm != "" {
+				infoRow(m.BotsPermLabel(), func() {
+					rolePermBadge(c, m, perm)
+				})
+			}
+			if wsLabel != "" || canSwitchWS {
+				label := cmp.Or(wsLabel, m.BotsWorkspaceAutoOption())
+				infoRow(m.DiscProject(), func() {
+					if canSwitchWS {
+						btn := ui.Row(c.Key("disc-info-ws")).Padding(2, 6).Gap(4).Radius(rSmall).AlignItems(ui.Center).
+							Shrink(1).MinWidth(0).Role(ui.RoleButton).Label(label).Tooltip(m.BotsSwitchWorkspace()).Focusable()
+						bg := ui.Transparent
+						if btn.Hovered() {
+							bg = p.wash
+						}
+						btn.Background(btn.AnimateColor("bg", bg, hover)).Children(func() {
+							ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+							ui.Text(c, label).FontSize(fsSmall).Font(monoFont).TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
+							ui.Icon(c, iconDown).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+						})
+						defWS := ""
+						if role != nil {
+							defWS = role.DefaultWorkspaceID
+						}
+						menuButton(c, btn, func(pm *popMenu) {
+							a.populateBotWorkspaceMenu(pm, m, d.info.WorkspaceID, defWS, false, func(wsID string) {
+								a.switchBotChatWorkspace(d.key, wsID)
+							})
+						})
+					} else {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+							ui.Icon(c, iconBranch).FontSize(fsSmall).TextColor(p.faint).Shrink(0)
+							ui.Text(c, label).FontSize(fsSmall).Font(monoFont).TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
+						})
+					}
+				})
+			}
+			if larkLabel != "" {
+				infoRow(m.LarkTitle(), func() {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+						larkIcon(c, smallIcon()-2, larkLabel)
+						ui.Text(c, larkLabel).FontSize(fsSmall).TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
+					})
+				})
+			}
+			if hasSkills {
+				tagBlock(m.BotsSkillsLabel(), role.Skills, false)
+			}
+			if hasWritePaths {
+				tagBlock(m.BotsWritePathsLabel(), role.WritePaths, true)
+			}
+			if hasHosts {
+				tagBlock(m.BotsReadOnlyHostsLabel(), role.ReadOnlyHosts, true)
+			}
+			if hasScripts {
+				tagBlock(m.BotsTrustedScriptsLabel(), role.TrustedScripts, true)
+			}
+		})
+	})
 }
 
 func (a *app) discSearchField(c *ui.Context, key string) {

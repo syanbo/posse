@@ -5084,6 +5084,14 @@
   "@botsNewParallelChat": {
     "description": "Action to create a new parallel chat session under a bot."
   },
+  "botsMainChat": "Main chat",
+  "@botsMainChat": {
+    "description": "Display label for a bot's first default chat row under the bot tree."
+  },
+  "botsUntitledChat": "New chat",
+  "@botsUntitledChat": {
+    "description": "Display label for an untitled secondary parallel chat under a bot before its first message."
+  },
   "botsSwitchWorkspace": "Switch workspace",
   "@botsSwitchWorkspace": {
     "description": "Action inside bot chat details to change the bound workspace."
@@ -5113,7 +5121,7 @@
   "@botsOpenTerminal": {
     "description": "Tooltip for the live agent terminal button in the discussion room AppBar."
   },
-  "avatarPresetChoose": "Built-in avatar",
+  "avatarPresetChoose": "Built-in",
   "@avatarPresetChoose": {
     "description": "Action label to open the built-in Winkfold avatar picker."
   },
