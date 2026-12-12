@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -100,6 +101,24 @@ func (it *menuItem) Keys(text string) *menuItem {
 
 // Chosen 报告用户选了这一项（在点击/回车触发的第二遍中为 true）。
 func (it *menuItem) Chosen() bool { return it.seq == it.m.chosen && !it.disabled }
+
+// menuCopyItem 添加带复制图标的菜单项，选中时将 text 写入当前窗口或系统剪贴板。
+func menuCopyItem(m *popMenu, label, text string) {
+	if m.Item(label).Icon(iconCopy).Chosen() {
+		if ui.InWindow() {
+			ui.Current().WriteClipboard(text)
+		} else {
+			mygo.Clipboard.WriteText(text)
+		}
+	}
+}
+
+// menuRevealItem 添加「在访达中显示」菜单项，选中时在文件管理器中定位 path。
+func menuRevealItem(m *popMenu, path string) {
+	if m.Item(L().CommonRevealInFinder()).Icon(iconFolder).Chosen() {
+		mygo.Shell.ShowItemInFolder(path)
+	}
+}
 
 // shortcutText 照 macOS 菜单的写法：⌃⌥⇧⌘ 加键名。
 func shortcutText(mods ui.Modifiers, key ui.Key) string {
@@ -440,12 +459,9 @@ func (st *menuState) closePanel(prev int, leftPanel ui.Element) {
 	leftPanel.Focus()
 }
 
-func (st *menuState) close(escaped bool) {
+func (st *menuState) clearTransient() {
 	st.ensure()
 	st.cancelHoverTimer()
-	wasOpen := st.open
-	st.open = false
-	st.escaped = escaped
 	st.drafts = nil
 	st.animatedGen, st.animatedInst = 0, 0
 	st.panelLocked, st.panelHovered, st.panelEscaped = false, false, false
@@ -453,6 +469,13 @@ func (st *menuState) close(escaped bool) {
 	st.setSub(0)
 	st.setSubHot(0)
 	st.setPanel(0)
+}
+
+func (st *menuState) close(escaped bool) {
+	st.clearTransient()
+	wasOpen := st.open
+	st.open = false
+	st.escaped = escaped
 	st.openGenSig.Set(0)
 	if wasOpen && st.onClose != nil {
 		st.onClose()
@@ -460,19 +483,11 @@ func (st *menuState) close(escaped bool) {
 }
 
 func (st *menuState) reset() {
-	st.ensure()
-	st.cancelHoverTimer()
+	st.clearTransient()
 	st.focused, st.ptr = false, 0
 	st.escaped = false
-	st.drafts = nil
-	st.animatedGen, st.animatedInst = 0, 0
-	st.panelLocked, st.panelHovered, st.panelEscaped = false, false, false
 	st.panelOpenedAt = time.Time{}
 	st.hoverDismissed = 0
-	st.setHot(0)
-	st.setSub(0)
-	st.setSubHot(0)
-	st.setPanel(0)
 	st.posSig.Set(ui.Point{X: st.x, Y: st.y})
 	if st.open {
 		st.openGen++
@@ -498,37 +513,32 @@ func menuAt(anchor ui.Element, st *menuState, build func(m *popMenu)) ui.Element
 	return panel
 }
 
-// menuAtEscaped 与 menuAt 相同，但额外报告菜单是否刚因按 Escape 关闭，便于外层弹窗阻止联动关闭。
-func menuAtEscaped(anchor ui.Element, st *menuState, build func(m *popMenu)) (ui.Element, bool) {
+func menuAttach(anchor ui.Element, st *menuState, side ui.Side, key string, build func(m *popMenu)) ui.Element {
 	st.syncOpen()
-	escaped := st.escaped
-	st.escaped = false
 	var panel ui.Element
 	ui.DynamicOn(st.openGenSig.Get, func(gen uint64) {
 		if gen == 0 {
 			return
 		}
-		ui.AttachTo(anchor, ui.Placement{Side: ui.SideBottom, Align: style.Start, Offset: 4}, func(p ui.Element) {
-			p.Key("posse-menu-pop").Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
+		ui.AttachTo(anchor, ui.Placement{Side: side, Align: style.Start, Offset: 4}, func(p ui.Element) {
+			p.Key(key).Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
 			panel = p
 			mountMenuPanel(p, st, build, gen)
 		})
 	})
-	return panel, escaped
+	return panel
+}
+
+// menuAtEscaped 与 menuAt 相同，但额外报告菜单是否刚因按 Escape 关闭，便于外层弹窗阻止联动关闭。
+func menuAtEscaped(anchor ui.Element, st *menuState, build func(m *popMenu)) (ui.Element, bool) {
+	escaped := st.escaped
+	st.escaped = false
+	return menuAttach(anchor, st, ui.SideBottom, "posse-menu-pop", build), escaped
 }
 
 // menuAtRight 把菜单锚定到指定元素的右侧弹出（不遮挡左侧导航栏下方磁贴）。
 func menuAtRight(anchor ui.Element, st *menuState, build func(m *popMenu)) {
-	st.syncOpen()
-	ui.DynamicOn(st.openGenSig.Get, func(gen uint64) {
-		if gen == 0 {
-			return
-		}
-		ui.AttachTo(anchor, ui.Placement{Side: ui.SideRight, Align: style.Start, Offset: 4}, func(p ui.Element) {
-			p.Key("posse-menu-right").Role(ui.RolePopup).Style(style.Cursor(style.CursorDefault))
-			mountMenuPanel(p, st, build, gen)
-		})
-	})
+	menuAttach(anchor, st, ui.SideRight, "posse-menu-right", build)
 }
 
 // contextMenu 让元素右键（或 macOS 下 Control+左键）时在指针处弹出菜单（代替原生右键菜单）。
@@ -593,11 +603,8 @@ func contextMenuOverlay(owner *ui.Element, st *menuState, build func(m *popMenu)
 
 // floatingStatic 应用与 floating 相同的浮层表面样式，但不重播入场缩放/淡入动画（用于外层重建时原地保活已打开的菜单或面板）。
 func floatingStatic(e ui.Element) ui.Element {
-	c := ui.Current()
-	e.Style(
-		style.Radius(rCard),
-		style.Background(colors(currentTheme(c)).raised),
-	)
+	_, p := curPalette()
+	e.Style(style.Radius(rCard), style.Background(p.raised))
 	return elevFloat(e)
 }
 
@@ -605,11 +612,12 @@ func floatingStatic(e ui.Element) ui.Element {
 func mountMenuPanel(panel ui.Element, st *menuState, build func(m *popMenu), gen uint64) {
 	st.panelEl = panel
 	if st.animatedGen == gen {
-		floatingStatic(panel).Style(style.Padding(4), style.MinWidth(200), style.MaxWidth(360)).Role(ui.RoleMenu).Focusable().AutoFocus()
+		floatingStatic(panel)
 	} else {
 		st.animatedGen = gen
-		floating(panel).Style(style.Padding(4), style.MinWidth(200), style.MaxWidth(360)).Role(ui.RoleMenu).Focusable().AutoFocus()
+		floating(panel)
 	}
+	panel.Style(style.Padding(4), style.MinWidth(200), style.MaxWidth(360)).Role(ui.RoleMenu).Focusable().AutoFocus()
 
 	var current *popMenu
 	pick := func(picked int) {
@@ -987,7 +995,8 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 			} else if hasPanel {
 				ch := ui.Box().Key("chev").Style(style.Width(miniBox()), style.Height(miniBox()), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
 				if !item.disabled {
-					ch.Style(hoverColorTransition, style.Hover(style.Background(colors(currentTheme(ui.Current())).fill)))
+					_, p := curPalette()
+					ch.Style(hoverColorTransition, style.Hover(style.Background(p.fill)))
 					ch.OnHover(func(in bool) {
 						if in && !st.panelLocked && st.panelSeq != itemSeq && st.hoverDismissed != itemSeq {
 							st.cancelHoverTimer()

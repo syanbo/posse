@@ -79,6 +79,17 @@ func reduceMotion(c *ui.Context) bool {
 	return c.Preferences().ReduceMotion
 }
 
+// curTheme 返回当前窗口的主题（经 currentTheme 间接读取，与 a.reactive 的顶层主题订阅保持一致）。
+func curTheme() *ui.Theme {
+	return currentTheme(ui.Current())
+}
+
+// curPalette 返回当前窗口的主题与 Posse 扩展调色板。
+func curPalette() (*ui.Theme, palette) {
+	t := currentTheme(ui.Current())
+	return t, colors(t)
+}
+
 // reactive 在过渡期用 ui.Dynamic 绑定 app 级脏信号，确保依赖普通结构体字段的子树在状态变更时重建。
 // 注意：终端、编辑器、WebView、输入框等持久态控件不应放在高频重建的 reactive 内。
 func (a *app) reactive(fn func()) {

@@ -181,16 +181,14 @@ func themeEditorPreviewChipSize() float32   { return sz(18) }
 
 // settingsGroupCard 是设置窗口 Grouped Form 的圆角分组容器，用 hairline 细线与底色分层。
 func settingsGroupCard() ui.Element {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	return ui.Column().Style(style.Background(p.card), style.Radius(rCard), style.BorderWidth(hairline), style.BorderColor(p.line))
 }
 
 // settingsServiceHeroRow 渲染设置窗口侧栏顶部「Posse 服务」摘要卡的悬停与选中态：
 // 选中态采用强调色淡底 + 极细强调内描边，不借用 mygo Selected() 以免把字色覆成 AccentText。
 func settingsServiceHeroRow(row ui.Element, selected bool) ui.Element {
-	c := ui.Current()
-	t, p := currentTheme(c), colors(currentTheme(c))
+	t, p := curPalette()
 	strokeAlpha := float32(0.24)
 	if t.Dark {
 		strokeAlpha = 0.34
@@ -223,18 +221,29 @@ func settingsServiceSubColor(selected bool) style.Color {
 
 // settingsHistoryPill 是设置窗口顶栏的 < | > 历史导航胶囊。
 func settingsHistoryPill() ui.Element {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	h := buttonBox()
 	return ui.Row().Style(style.Height(h), style.Radius(full(h)), style.Background(p.fill), style.BorderWidth(hairline), style.BorderColor(p.line), style.Align(style.Center), style.NoShrink(true))
+}
+
+// hoverProgress 返回跟踪元素悬停态的 0..1 动画值，并在变化时触发重绘。
+func hoverProgress(e ui.Element) *ui.Animated {
+	hov := ui.NewAnimated(0, hover)
+	e.OnHover(func(in bool) {
+		if in {
+			hov.Set(1)
+		} else {
+			hov.Set(0)
+		}
+	})
+	ui.Watch(hov.Get, func(_, _ float32) { e.Repaint() })
+	return hov
 }
 
 // settingsSelectRing 给外观缩略图和主题色板卡画选中与悬停交互：
 // 参考 Mayoi 的选中手感——悬停微亮描边与轻抬、选中态 2pt 强调描边 + 柔光 + 右上角弹出式圆形勾选徽标（✓）。
 func settingsSelectRing(e ui.Element, selected bool) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
-	p := colors(t)
+	t, p := curPalette()
 	accent := t.Accent
 	accentText := t.AccentText
 	cardBg := p.card
@@ -242,18 +251,11 @@ func settingsSelectRing(e ui.Element, selected bool) ui.Element {
 	hoverBorder := t.TextMuted.Alpha(0.45)
 	var hov *ui.Animated
 	if !selected {
-		hov = ui.NewAnimated(0, hover)
 		e.Style(
 			style.Hover(style.Y(-1)),
 			ui.Animate(&ui.Transition{Animation: hover, Pose: true}),
-		).OnHover(func(in bool) {
-			if in {
-				hov.Set(1)
-			} else {
-				hov.Set(0)
-			}
-		})
-		ui.Watch(hov.Get, func(_, _ float32) { e.Repaint() })
+		)
+		hov = hoverProgress(e)
 	}
 	return e.DrawOver(func(painter *ui.Painter, r ui.Rect) {
 		if selected {
@@ -444,7 +446,6 @@ var (
 	fsCode  float32 // 作为一行主要内容的等宽字（分支名、版本号）：比正文小一号看起来才一样大
 
 	fwBody, fwMedium, fwBold int
-	fwClock                  = 300
 )
 
 const (
@@ -645,14 +646,14 @@ type resolvedThemeSet struct {
 var activeThemes atomic.Pointer[resolvedThemeSet]
 
 func init() {
-	activeThemes.Store(buildThemeSet(nil, nil))
+	activeThemes.Store(buildThemeSetWithAccent(nil, nil, ""))
 }
 
 func currentThemeSet() *resolvedThemeSet {
 	if s := activeThemes.Load(); s != nil {
 		return s
 	}
-	s := buildThemeSet(nil, nil)
+	s := buildThemeSetWithAccent(nil, nil, "")
 	activeThemes.Store(s)
 	return s
 }
@@ -670,10 +671,6 @@ func applyPluginThemeSet(light, dark *plugin.ResolvedTheme, accentOverride ...st
 
 func pluginColor(c plugin.RGBA) style.Color {
 	return style.RGBA(c.R, c.G, c.B, float32(c.A)/255)
-}
-
-func buildThemeSet(customLight, customDark *plugin.ResolvedTheme) *resolvedThemeSet {
-	return buildThemeSetWithAccent(customLight, customDark, "")
 }
 
 func buildThemeSetWithAccent(customLight, customDark *plugin.ResolvedTheme, accentOverride string) *resolvedThemeSet {
@@ -1076,12 +1073,12 @@ func activePaneBorderColor(t *ui.Theme) style.Color {
 // 出现时淡入并从 97% 放大到原大（160ms，只播一次，之后不再请求帧）；自己带动画的调用方（右侧面板）
 // 之后再设 Opacity、Transform 会盖掉这里的。
 func floating(e ui.Element) ui.Element {
-	c := ui.Current()
+	_, p := curPalette()
 	opacity := ui.Keyframes(popInFrames, ui.KeyframeOptions{NonMotion: true})
 	scale := ui.Keyframes(popInScaleFrames)
 	e.Style(
 		style.Radius(rCard),
-		style.Background(colors(c.Theme()).raised),
+		style.Background(p.raised),
 		ui.LiveOpacity(opacity),
 		ui.LivePose(ui.AnimatedPose{Scale: scale}),
 	)
@@ -1094,21 +1091,15 @@ var (
 )
 
 // fieldInput 是放在框里（浮层、对话框、卡片）的单行输入：填充底、不加框，聚焦时描焦点色。
+// 所有输入框都是这一种样子（和标签改名输入框一致，不用 mygo 自带的白底灰框 TextInput/TextArea）；
 // 返回里面的输入框，调用方直接挂 OnSubmit、OnChange、Placeholder、Focus 等方法。
 func fieldInput(value *string, placeholder string) *ui.TextInputElement {
-	return fieldInputWidth(value, placeholder, 0)
+	return fieldBox(ptrSignal(value, nil), value, placeholder, 0, 0, false, nil)
 }
 
 // fieldInputSig 是绑定信号的单行输入框，供 1.0 细粒度信号化界面直接使用。
 func fieldInputSig(sig *ui.Signal[string], placeholder string) *ui.TextInputElement {
 	return fieldBox(sig, nil, placeholder, 0, 0, false, nil)
-}
-
-// fieldInputWidth 是定宽的 fieldInput，放在一行里用；width 为 0 时随父容器。
-// 所有输入框都是这一种样子（填充底、不画框，聚焦时一圈强调色），和标签改名的输入框一致，
-// 不用 mygo 自带的 TextInput、TextArea（白底灰框、聚焦时整条强调色框）。
-func fieldInputWidth(value *string, placeholder string, width float32) *ui.TextInputElement {
-	return fieldInputSized(value, placeholder, width, width)
 }
 
 // fieldInputSized 平时 width 宽，一行放不下时最窄缩到 minWidth，让同一行里的标题不被挤得折行。
@@ -1133,8 +1124,7 @@ var (
 )
 
 func fieldBox(sig *ui.Signal[string], value *string, placeholder string, width, minWidth float32, clearable bool, trailing func(), onClear ...func()) *ui.TextInputElement {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	attrs := []style.Attr{
 		style.Height(sz(30)),
 		style.Radius(rControl),
@@ -1229,8 +1219,7 @@ func fieldArea(value *string, placeholder string, height float32) *ui.TextAreaEl
 
 // fieldAreaSig 是绑定信号的多行输入框，供 1.0 细粒度信号化界面直接使用。
 func fieldAreaSig(sig *ui.Signal[string], placeholder string, height float32) *ui.TextAreaElement {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	box := ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.fill))
 	var in *ui.TextAreaElement
 	box.Children(func() {
@@ -1335,9 +1324,8 @@ func elevCard(e ui.Element) ui.Element { return e }
 
 // elevFloat 是弹出来、盖在内容上面的东西：浮层和提示。只有它带投影，小而淡，够把它从底下分开就行。
 func elevFloat(e ui.Element) ui.Element {
-	c := ui.Current()
-	p := colors(c.Theme())
-	if c.Theme().Dark {
+	t, p := curPalette()
+	if t.Dark {
 		return e.Style(style.Shadow(
 			style.BoxShadow{Spread: hairline, Color: p.line, Inset: true},
 			style.BoxShadow{Y: 6, Blur: 20, Color: p.shadow},
@@ -1352,26 +1340,76 @@ func elevFloat(e ui.Element) ui.Element {
 
 // elevSheet 是从窗口底边升起的面板（Git 日志）：顶边一条线，不投影。
 func elevSheet(e ui.Element) ui.Element {
-	c := ui.Current()
-	return e.Style(style.BorderWidth(hairline, 0, 0, 0), style.BorderColor(colors(currentTheme(c)).line))
+	_, p := curPalette()
+	return e.Style(style.BorderWidth(hairline, 0, 0, 0), style.BorderColor(p.line))
 }
 
 // hline、vline 是兄弟元素之间的分隔线；容器自己的上下左右边界用 BorderWidth(hairline, …)。
 // 列表、菜单里两组之间的线左右缩 6、上下留 4（Margin(4, 6)），和列表行的外边距对齐。
 func hline() ui.Element {
-	c := ui.Current()
-	return ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(colors(c.Theme()).line))
+	_, p := curPalette()
+	return ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(p.line))
 }
 
 func vline() ui.Element {
-	c := ui.Current()
-	return ui.Box().Style(style.Width(hairline), style.NoShrink(true), style.Background(colors(currentTheme(c)).line))
+	_, p := curPalette()
+	return ui.Box().Style(style.Width(hairline), style.NoShrink(true), style.Background(p.line))
+}
+
+// resizeGrip 是在竖直分隔线（vline）上叠加的拖拽调宽热区：悬停或拖拽中绘出 2pt 强调竖条，
+// 拖动时按窗口 X 增量回调 onDrag，松手或取消时回调 onEnd。
+func resizeGrip(key string, onDrag func(dx float32), onEnd func()) ui.Element {
+	grip := ui.Box().Key(key).Style(
+		style.Position(style.Absolute),
+		style.Top(0),
+		style.Bottom(0),
+		style.Left(-3),
+		style.Width(7),
+		style.Cursor(style.CursorResizeEW),
+	)
+	var held, hot bool
+	var lastX float32
+	grip.OnHover(func(in bool) {
+		hot = in
+		grip.Repaint()
+	})
+	grip.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				held = true
+				lastX = ev.Window.X
+				grip.Repaint()
+			}
+		case ui.PointerMove:
+			if held {
+				dx := ev.Window.X - lastX
+				lastX = ev.Window.X
+				if dx != 0 && onDrag != nil {
+					onDrag(dx)
+				}
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if held {
+				held = false
+				if onEnd != nil {
+					onEnd()
+				}
+				grip.Repaint()
+			}
+		}
+	})
+	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if hot || held {
+			pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, pt.Theme().Accent, 0)
+		}
+	})
+	return grip
 }
 
 // discComposerSurface 是群聊底部圆角输入卡：深色用 raised 轻抬，浅色用 band 柔底，聚焦时等宽切换焦点色不挤动布局。
 func discComposerSurface(box ui.Element, focused bool) {
-	c := ui.Current()
-	t, p := currentTheme(c), colors(currentTheme(c))
+	t, p := curPalette()
 	bg := p.band
 	if t.Dark {
 		bg = p.raised
@@ -1395,9 +1433,8 @@ func discComposerSurface(box ui.Element, focused bool) {
 
 // imageOutline 给图片加一层极淡的纯黑/纯白内描边，避免带色偏的中性灰让白底/黑底图边缘显脏。
 func imageOutline(radius float32) ui.Element {
-	c := ui.Current()
 	stroke := black.Alpha(0.1)
-	if currentTheme(c).Dark {
+	if curTheme().Dark {
 		stroke = white.Alpha(0.1)
 	}
 	return ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.Radius(radius), style.Shadow(style.BoxShadow{Spread: hairline, Color: stroke, Inset: true})).PassThrough(true)
@@ -1405,10 +1442,9 @@ func imageOutline(radius float32) ui.Element {
 
 // unreadBadge 是侧栏与列表里统一的未读数字胶囊（等宽数字、强调色淡底，随字号撑开高度防大字裁切）。
 func unreadBadge(n int) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	h := max(float32(16), sz(16))
-	return ui.Box().Style(style.MinHeight(h), style.MinWidth(h), style.Padding(0, 4), style.Radius(full(h)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(colors(t).tint)).Children(func() {
+	return ui.Box().Style(style.MinHeight(h), style.MinWidth(h), style.Padding(0, 4), style.Radius(full(h)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(p.tint)).Children(func() {
 		ui.Text(fmt.Sprint(n)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.TextColor(style.Palette.Accent), style.SingleLine(true))
 	})
 }
@@ -1428,13 +1464,13 @@ func fieldBorder(box ui.Element, focused bool, fill, focus style.Color) {
 
 // pendingLabel 是"待处理"三个字：界面上唯一用琥珀色的文字。
 func pendingLabel() ui.Element {
-	c := ui.Current()
-	return ui.Text(L().TermPending()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.TextColor(colors(c.Theme()).honey))
+	_, p := curPalette()
+	return smallText(L().TermPending(), p.honey, style.FontWeight(style.Weight(fwBold)))
 }
 
 // doneLabel 是"已完成"三个字，和"待处理"一样是要你看一眼的状态，用强调色。
 func doneLabel() ui.Element {
-	return ui.Text(L().TermDone()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Accent))
+	return smallText(L().TermDone(), style.Palette.Accent, style.FontWeight(style.Weight(fwBold)))
 }
 
 // isWorktree 报告工作区是不是 git worktree：posse 建的（worktree），或者从别处加进来的（attach 记成 folder，
@@ -1490,15 +1526,89 @@ func shortPath(p string) string {
 
 // card 是放在画布上的一块内容。
 func card() ui.Element {
-	c := ui.Current()
-	p := colors(c.Theme())
+	_, p := curPalette()
 	return elevCard(ui.Column().Style(style.Background(p.card), style.Radius(rCard)))
 }
 
 // emptyCard 是页面没有内容时居中的说明卡片：只靠底色和画布分开，不描边。
 func emptyCard() ui.Element {
-	c := ui.Current()
-	return ui.Column().Style(style.Background(colors(currentTheme(c)).card), style.Radius(rCard))
+	_, p := curPalette()
+	return ui.Column().Style(style.Background(p.card), style.Radius(rCard))
+}
+
+// mutedText 返回小号次要说明文字（fsSmall + TextMuted），可追加额外样式。
+func mutedText(text string, extra ...style.Attr) ui.Element {
+	e := ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+	if len(extra) > 0 {
+		e.Style(extra...)
+	}
+	return e
+}
+
+// bodyText 返回正文文字（fsBody），可追加额外样式。
+func bodyText(text string, extra ...style.Attr) ui.Element {
+	e := ui.Text(text).Style(style.FontSize(fsBody))
+	if len(extra) > 0 {
+		e.Style(extra...)
+	}
+	return e
+}
+
+// smallText 返回指定字色的小号文字（fsSmall + col），可追加额外样式。
+func smallText(text string, col style.Color, extra ...style.Attr) ui.Element {
+	e := ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(col))
+	if len(extra) > 0 {
+		e.Style(extra...)
+	}
+	return e
+}
+
+// styledIcon 返回固定不压缩的图标元素（FontSize(size) + TextColor(col) + NoShrink），可追加额外样式。
+func styledIcon(svg *ui.SVG, size float32, col style.Color, extra ...style.Attr) ui.Element {
+	e := ui.Icon(svg).Style(style.FontSize(size), style.TextColor(col), style.NoShrink(true))
+	if len(extra) > 0 {
+		e.Style(extra...)
+	}
+	return e
+}
+
+// emptyState 渲染居中空状态列（可选大色块图标、标题、副文案与操作区闭包）。
+func emptyState(icon *ui.SVG, title, sub string, action func()) ui.Element {
+	_, p := curPalette()
+	return ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(24, 16), style.Gap(12)).Children(func() {
+		if icon != nil {
+			tile(icon, tileLarge(), p.tint, style.Palette.Accent)
+		}
+		if sub != "" {
+			ui.Column().Style(style.Gap(6), style.Align(style.Center), style.MaxWidth(sz(380))).Children(func() {
+				if title != "" {
+					titleText(title, fsTitle)
+				}
+				bodyText(sub, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5), style.TextAlign(style.Center))
+			})
+		} else if title != "" {
+			titleText(title, fsTitle)
+		}
+		if action != nil {
+			action()
+		}
+	})
+}
+
+// dialogFooter 渲染对话框底部右对齐操作栏（取消按钮 + 主操作闭包，Gap(8)）。
+// primary 以闭包传入，确保主按钮在底部行上下文内挂载到同一行。
+func dialogFooter(cancelLabel string, onCancel func(), primary func()) ui.Element {
+	return ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+		if cancelLabel != "" {
+			btn := pressable(textButton(cancelLabel))
+			if onCancel != nil {
+				btn.OnClick(onCancel)
+			}
+		}
+		if primary != nil {
+			primary()
+		}
+	})
 }
 
 // titleText 是页面、对话框和卡片的标题，用 fwBold 字重（跟着设置里的字重走）。
@@ -1513,16 +1623,14 @@ func cardTitle(title string) ui.Element {
 
 // band 是主区域顶上的一条栏：页面标题和操作，可以拖动窗口。
 func (a *app) band(fn func()) ui.Element {
-	c := ui.Current()
-	p := colors(c.Theme())
+	_, p := curPalette()
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	return ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Padding(0, 16, 0, 20+a.barInset()), style.Gap(8), style.Background(bandBg), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).DragWindow().Children(fn)
 }
 
 // selectedBg 给列表里的一行加选中和悬停的底：选中是强调色淡底，不画竖条。
 func selectedBg(row ui.Element, selected bool) ui.Element {
-	c := ui.Current()
-	p := colors(c.Theme())
+	_, p := curPalette()
 	if selected {
 		return row.Style(style.Background(p.tint), hoverColorTransition)
 	}
@@ -1531,8 +1639,7 @@ func selectedBg(row ui.Element, selected bool) ui.Element {
 
 // selectedColor 返回选中/静息态对应的列表行底色；需要随悬停动画自绘底色时用 selectedColorAnim。
 func selectedColor(row ui.Element, selected bool) style.Color {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	if selected {
 		return p.tint
 	}
@@ -1541,8 +1648,7 @@ func selectedColor(row ui.Element, selected bool) style.Color {
 
 // selectedColorAnim 返回跟踪 row 悬停态的平滑动画底色，供自绘底色的列表行使用。
 func selectedColorAnim(row ui.Element, selected bool) *ui.AnimatedColor {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	if selected {
 		return ui.NewAnimatedColor(p.tint, hover)
 	}
@@ -1561,18 +1667,16 @@ func selectedColorAnim(row ui.Element, selected bool) *ui.AnimatedColor {
 // sidebarCardColor 是侧栏群聊列表项的底色与对应不透明抠边色：
 // 与侧栏项目、会话及归档项一致——静息透明无底色、悬停 wash、选中强调色淡底 tint。
 func sidebarCardColor(row ui.Element, selected bool) (bg, ring style.Color) {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	bg = selectedColor(row, selected)
 	return bg, bg.Over(p.side)
 }
 
 // memberAvatarStack 画 Orca 风格的叠放成员/角色头像组（图标尺寸与侧栏会话 iconSize 一致，最多展示 4 个，外圈抠边，超出显示 +N）。
 func (a *app) memberAvatarStack(members []discMemberBrief, total int, ringBg style.Color) {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	if len(members) == 0 {
-		ui.Icon(iconDiscussion).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
+		styledIcon(iconDiscussion, fsSmall, p.faint)
 		return
 	}
 	const maxShown = 4
@@ -1652,11 +1756,10 @@ func (a *app) sessionTerminalTile(term terminalInfo, iconAgent string, size floa
 }
 
 func sessionTileWithBadges(size float32, pinned, parked, lark bool, ringBg style.Color, drawBase func() ui.Element) ui.Element {
-	c := ui.Current()
 	if !pinned && !parked && !lark {
 		return drawBase()
 	}
-	t := c.Theme()
+	t := curTheme()
 	wrap := ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true))
 	wrap.Children(func() {
 		base := drawBase()
@@ -1723,30 +1826,81 @@ func agentIcon(agent string, size float32) ui.Element {
 // cjkLift 把按钮里的文字往上提：中文字形来自苹方回退，在系统字体的行框里偏低，按行框居中看起来下沉约 1pt。
 const cjkLift = 1
 
-// textButton 是次级按钮：无边框的填充底。它常放在卡片、对话框这些有框的容器里，再加框就是框里套框。
-func textButton(label string) ui.Element {
-	c := ui.Current()
-	p := colors(c.Theme())
-	b := ui.ButtonBase().Style(
-		style.Height(sz(28)),
-		style.Padding(0, 12),
-		style.Radius(rControl),
-		style.Background(p.fill),
-		style.Hover(style.Background(p.fillHi)),
-		hoverColorTransition,
-		style.NoShrink(true),
-	).Label(label)
+// softHover 返回语义色淡底按钮的悬停底色（深色主题下略浓）。
+func softHover(t *ui.Theme, c style.Color) style.Color {
+	if t.Dark {
+		return c.Alpha(0.28)
+	}
+	return c.Alpha(0.18)
+}
+
+func accentButtonAttrs(p palette) []style.Attr {
+	return []style.Attr{
+		style.TextColor(style.Palette.AccentText),
+		style.Pressed(style.Background(style.Palette.AccentPressed)),
+		style.Disabled(style.Background(p.fill), style.TextColor(p.faint), style.Opacity(1)),
+	}
+}
+
+type styledButtonSpec struct {
+	height, radius, fontSize float32
+	pad                      style.Attr
+	bg, hoverBg              style.Color
+	icon                     *ui.SVG
+	iconGap                  float32
+	textColor                style.Color
+	extra                    []style.Attr
+}
+
+// styledButton 统一构造 Posse 自绘按钮（常规/紧凑/胶囊/图标/语义变体），保持字号、中文字体抬升与悬停过渡一致。
+func styledButton(label string, sp styledButtonSpec) ui.Element {
+	attrs := make([]style.Attr, 0, 9+len(sp.extra))
+	attrs = append(attrs,
+		style.Height(sp.height),
+		sp.pad,
+		style.Radius(sp.radius),
+		style.Background(sp.bg),
+	)
+	if sp.hoverBg != (style.Color{}) {
+		attrs = append(attrs, style.Hover(style.Background(sp.hoverBg)))
+	}
+	attrs = append(attrs, hoverColorTransition, style.NoShrink(true))
+	if sp.icon != nil {
+		attrs = append(attrs, style.Gap(sp.iconGap), style.Align(style.Center))
+	}
+	attrs = append(attrs, sp.extra...)
+	b := ui.ButtonBase().Style(attrs...).Label(label)
 	b.Children(func() {
-		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+		if sp.icon != nil {
+			styledIcon(sp.icon, sp.fontSize, style.Palette.TextMuted)
+		}
+		tAttrs := []style.Attr{
+			style.FontSize(sp.fontSize),
+			style.FontWeight(style.Weight(fwMedium)),
+			style.Margin(0, 0, 2*cjkLift, 0),
+			style.SingleLine(true),
+		}
+		if sp.textColor != (style.Color{}) {
+			tAttrs = append(tAttrs, style.TextColor(sp.textColor))
+		}
+		ui.Text(label).Style(tAttrs...)
 	})
 	return b
+}
+
+// textButton 是次级按钮：无边框的填充底。它常放在卡片、对话框这些有框的容器里，再加框就是框里套框。
+func textButton(label string) ui.Element {
+	_, p := curPalette()
+	return styledButton(label, styledButtonSpec{
+		height: sz(28), radius: rControl, fontSize: fsBody, pad: style.Padding(0, 12),
+		bg: p.fill, hoverBg: p.fillHi,
+	})
 }
 
 // accentButton 是主按钮（mygo 的 PrimaryButton），上内边距少 cjkLift、下内边距多 cjkLift；一屏里只放一个。
 // 禁用态统一退回中性填充底与弱字色，避免半透明强调色叠在深色底上变成暗底暗字。
 func accentButton(label string) ui.Element {
-	c := ui.Current()
-	p := colors(c.Theme())
+	_, p := curPalette()
 	return liftButton(ui.PrimaryButton(label)).Style(
 		style.Radius(rControl),
 		style.Disabled(style.Background(p.fill), style.TextColor(p.faint), style.Opacity(1)),
@@ -1756,90 +1910,38 @@ func accentButton(label string) ui.Element {
 
 // compactButton 是放在 rCard 卡片或紧凑工具条里的次级按钮（高度 sz(24)、圆角 rRow 与外层 rCard 同心）。
 func compactButton(label string) ui.Element {
-	c := ui.Current()
-	p := colors(c.Theme())
-	b := ui.ButtonBase().Style(
-		style.Height(sz(24)),
-		style.Padding(0, 8),
-		style.Radius(rRow),
-		style.Background(p.fill),
-		style.Hover(style.Background(p.fillHi)),
-		hoverColorTransition,
-		style.NoShrink(true),
-	).Label(label)
-	b.Children(func() {
-		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+	_, p := curPalette()
+	return styledButton(label, styledButtonSpec{
+		height: sz(24), radius: rRow, fontSize: fsSmall, pad: style.Padding(0, 8),
+		bg: p.fill, hoverBg: p.fillHi,
 	})
-	return b
 }
 
 // compactTintButton 是轻量强调的紧凑按钮（与 compactButton 同高同圆角，tint 淡底配强调色字）。
 func compactTintButton(label string) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
-	p := colors(t)
-	hoverBg := style.Palette.Accent.Alpha(0.18)
-	if t.Dark {
-		hoverBg = style.Palette.Accent.Alpha(0.28)
-	}
-	b := ui.ButtonBase().Style(
-		style.Height(sz(24)),
-		style.Padding(0, 8),
-		style.Radius(rRow),
-		style.Background(p.tint),
-		style.Hover(style.Background(hoverBg)),
-		hoverColorTransition,
-		style.NoShrink(true),
-	).Label(label)
-	b.Children(func() {
-		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+	t, p := curPalette()
+	return styledButton(label, styledButtonSpec{
+		height: sz(24), radius: rRow, fontSize: fsSmall, pad: style.Padding(0, 8),
+		bg: p.tint, hoverBg: softHover(t, style.Palette.Accent), textColor: style.Palette.Accent,
 	})
-	return b
 }
 
 // compactDangerButton 是放在卡片里的紧凑危险按钮（用于权限审批「拒绝」等动作，红字配淡红底）。
 func compactDangerButton(label string) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
-	hoverBg := style.Palette.Danger.Alpha(0.18)
-	if t.Dark {
-		hoverBg = style.Palette.Danger.Alpha(0.28)
-	}
-	b := ui.ButtonBase().Style(
-		style.Height(sz(24)),
-		style.Padding(0, 8),
-		style.Radius(rRow),
-		style.Background(soft(t, style.Palette.Danger)),
-		style.Hover(style.Background(hoverBg)),
-		hoverColorTransition,
-		style.NoShrink(true),
-	).Label(label)
-	b.Children(func() {
-		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Danger), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+	t := curTheme()
+	return styledButton(label, styledButtonSpec{
+		height: sz(24), radius: rRow, fontSize: fsSmall, pad: style.Padding(0, 8),
+		bg: soft(t, style.Palette.Danger), hoverBg: softHover(t, style.Palette.Danger), textColor: style.Palette.Danger,
 	})
-	return b
 }
 
 // compactIconButton 是带前置小图标的紧凑按钮（与 compactButton 同高同圆角，用于 "+ 新建" 等顶栏动作）。
 func compactIconButton(ic *ui.SVG, label string) ui.Element {
-	c := ui.Current()
-	p := colors(currentTheme(c))
-	b := ui.ButtonBase().Style(
-		style.Height(sz(24)),
-		style.Padding(0, 8, 0, 6),
-		style.Gap(4),
-		style.Radius(rRow),
-		style.Background(p.fill),
-		style.Hover(style.Background(p.fillHi)),
-		hoverColorTransition,
-		style.Align(style.Center),
-		style.NoShrink(true),
-	).Label(label)
-	b.Children(func() {
-		ui.Icon(ic).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+	_, p := curPalette()
+	return styledButton(label, styledButtonSpec{
+		height: sz(24), radius: rRow, fontSize: fsSmall, pad: style.Padding(0, 8, 0, 6),
+		bg: p.fill, hoverBg: p.fillHi, icon: ic, iconGap: 4,
 	})
-	return b
 }
 
 // themeEditorRGBAFromHSV 将 HSV（h: 0..360, s: 0..1, v: 0..1）转换为不透明 RGBA。
@@ -1910,49 +2012,33 @@ func themeEditorHSVFromRGBA(c plugin.RGBA) (h, s, v float64) {
 
 // themeEditorBadge 是主题编辑器顶栏左上角的调色板圆角徽标容器。
 func themeEditorBadge() ui.Element {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	s := themeEditorBadgeSize()
 	return ui.Box().Style(style.Width(s), style.Height(s), style.Radius(rControl), style.Background(p.tint), style.BorderWidth(hairline), style.BorderColor(style.Palette.Accent.Alpha(0.24)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-		ui.Icon(iconPalette).Style(style.FontSize(navigationIcon()), style.TextColor(style.Palette.Accent))
+		styledIcon(iconPalette, navigationIcon(), style.Palette.Accent)
 	})
 }
 
 // themeEditorAppearancePill 是主题编辑器顶栏右侧的「浅色主题 / 深色主题」切换胶囊。
 func themeEditorAppearancePill(ic *ui.SVG, label string) ui.Element {
-	c := ui.Current()
-	t, p := currentTheme(c), colors(currentTheme(c))
+	t, p := curPalette()
 	h := themeEditorPillHeight()
 	bg := p.card
 	if t.Dark {
 		bg = p.fill
 	}
-	pill := ui.ButtonBase().Style(
-		style.Height(h),
-		style.Padding(0, 12),
-		style.Gap(6),
-		style.Radius(full(h)),
-		style.Background(bg),
-		style.Hover(style.Background(p.fillHi)),
-		hoverColorTransition,
-		style.BorderWidth(hairline),
-		style.BorderColor(p.line),
-		style.Align(style.Center),
-		style.NoShrink(true),
-	).Label(label)
-	pill.Children(func() {
-		ui.Icon(ic).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+	return styledButton(label, styledButtonSpec{
+		height: h, radius: full(h), fontSize: fsSmall, pad: style.Padding(0, 12),
+		bg: bg, hoverBg: p.fillHi, icon: ic, iconGap: 6,
+		extra: []style.Attr{style.BorderWidth(hairline), style.BorderColor(p.line)},
 	})
-	return pill
 }
 
 // themeEditorPreviewChip 是内嵌 HSV 选色面板标题行的当前颜色圆角方块预览。
 func themeEditorPreviewChip(col plugin.RGBA) ui.Element {
-	c := ui.Current()
 	s := themeEditorPreviewChipSize()
 	border := black.Alpha(0.14)
-	if currentTheme(c).Dark {
+	if curTheme().Dark {
 		border = white.Alpha(0.18)
 	}
 	return ui.Box().Style(style.Width(s), style.Height(s), style.Radius(rRow), style.Background(pluginColor(col)), style.BorderWidth(hairline), style.BorderColor(border), style.NoShrink(true))
@@ -1963,8 +2049,7 @@ func themeEditorSliderThumbRadius() float32 { return sz(6.5) }
 
 // themeEditorNameBox 为主题编辑器顶部标题输入盒提供常规细框与聚焦柔光描边，避免聚焦时挤动内容。
 func themeEditorNameBox(box ui.Element, focused bool) {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	focusStyle := style.Of(
 		style.BorderColor(style.Palette.Focus),
 		style.Shadow(
@@ -1986,8 +2071,7 @@ func themeEditorNameBox(box ui.Element, focused bool) {
 // themeEditorSwatchCard 用 DrawOver 给主题编辑器单张 22 色卡画零抖动描边：
 // 常规 1px 细线，悬停微亮，选中 1.8pt 强调描边+淡辉光，错误态危险红描边。
 func themeEditorSwatchCard(card ui.Element, active, invalid bool) {
-	c := ui.Current()
-	t := currentTheme(c)
+	t := curTheme()
 	baseLine := black.Alpha(0.11)
 	if t.Dark {
 		baseLine = white.Alpha(0.12)
@@ -1997,15 +2081,7 @@ func themeEditorSwatchCard(card ui.Element, active, invalid bool) {
 	danger := t.Danger
 	var hov *ui.Animated
 	if !active && !invalid {
-		hov = ui.NewAnimated(0, hover)
-		card.OnHover(func(in bool) {
-			if in {
-				hov.Set(1)
-			} else {
-				hov.Set(0)
-			}
-		})
-		ui.Watch(hov.Get, func(_, _ float32) { card.Repaint() })
+		hov = hoverProgress(card)
 	}
 	card.DrawOver(func(painter *ui.Painter, r ui.Rect) {
 		switch {
@@ -2024,9 +2100,8 @@ func themeEditorSwatchCard(card ui.Element, active, invalid bool) {
 // themeEditorSwatchDivider 是单张色卡内色块与十六进制区之间的极淡中性细线，
 // 即使色块接近底色（如纯黑/纯白）也能保持干净边界。
 func themeEditorSwatchDivider() ui.Element {
-	c := ui.Current()
 	col := black.Alpha(0.08)
-	if currentTheme(c).Dark {
+	if curTheme().Dark {
 		col = white.Alpha(0.10)
 	}
 	return ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(col))
@@ -2034,95 +2109,49 @@ func themeEditorSwatchDivider() ui.Element {
 
 // pillButton 是主题编辑器底栏用的 macOS 风格次级全圆角胶囊按钮。
 func pillButton(label string) ui.Element {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	h := sz(30)
-	b := ui.ButtonBase().Style(
-		style.Height(h),
-		style.Padding(0, 16),
-		style.Radius(full(h)),
-		style.Background(p.fill),
-		style.Hover(style.Background(p.fillHi)),
-		hoverColorTransition,
-		style.BorderWidth(hairline),
-		style.BorderColor(p.line),
-		style.NoShrink(true),
-	).Label(label)
-	b.Children(func() {
-		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+	return styledButton(label, styledButtonSpec{
+		height: h, radius: full(h), fontSize: fsBody, pad: style.Padding(0, 16),
+		bg: p.fill, hoverBg: p.fillHi,
+		extra: []style.Attr{style.BorderWidth(hairline), style.BorderColor(p.line)},
 	})
-	return b
 }
 
 // pillGhostButton 是主题编辑器底栏左端轻柔动作按钮（如还原），不抢主按钮视觉重心。
 func pillGhostButton(label string, disabled bool) ui.Element {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	h := sz(30)
-	b := ui.ButtonBase().Style(
-		style.Height(h),
-		style.Padding(0, 16),
-		style.Radius(full(h)),
-		style.Background(p.fill),
-		style.TextColor(style.Palette.TextMuted),
-		style.Hover(style.Background(p.fillHi), style.TextColor(style.Palette.Text)),
-		style.Disabled(style.Background(p.fill.Alpha(0.65)), style.TextColor(style.Palette.TextMuted.Alpha(0.55)), style.Opacity(1)),
-		hoverColorTransition,
-		style.NoShrink(true),
-	).Label(label).Disabled(disabled)
-	b.Children(func() {
-		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
-	})
-	return b
+	return styledButton(label, styledButtonSpec{
+		height: h, radius: full(h), fontSize: fsBody, pad: style.Padding(0, 16),
+		bg: p.fill,
+		extra: []style.Attr{
+			style.TextColor(style.Palette.TextMuted),
+			style.Hover(style.Background(p.fillHi), style.TextColor(style.Palette.Text)),
+			style.Disabled(style.Background(p.fill.Alpha(0.65)), style.TextColor(style.Palette.TextMuted.Alpha(0.55)), style.Opacity(1)),
+		},
+	}).Disabled(disabled)
 }
 
 // pillDangerButton 是主题编辑器编辑态用的柔红底高对比删除胶囊按钮。
 func pillDangerButton(label string) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
+	t := curTheme()
 	h := sz(30)
-	hoverBg := style.Palette.Danger.Alpha(0.18)
-	if t.Dark {
-		hoverBg = style.Palette.Danger.Alpha(0.28)
-	}
-	b := ui.ButtonBase().Style(
-		style.Height(h),
-		style.Padding(0, 16),
-		style.Radius(full(h)),
-		style.Background(soft(t, style.Palette.Danger)),
-		style.Hover(style.Background(hoverBg)),
-		hoverColorTransition,
-		style.BorderWidth(hairline),
-		style.BorderColor(style.Palette.Danger.Alpha(0.28)),
-		style.NoShrink(true),
-	).Label(label)
-	b.Children(func() {
-		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Danger), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+	return styledButton(label, styledButtonSpec{
+		height: h, radius: full(h), fontSize: fsBody, pad: style.Padding(0, 16),
+		bg: soft(t, style.Palette.Danger), hoverBg: softHover(t, style.Palette.Danger), textColor: style.Palette.Danger,
+		extra: []style.Attr{style.BorderWidth(hairline), style.BorderColor(style.Palette.Danger.Alpha(0.28))},
 	})
-	return b
 }
 
 // pillAccentButton 是主题编辑器底栏唯一的主操作全圆角强调胶囊按钮。
 func pillAccentButton(label string) ui.Element {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	h := sz(30)
-	b := ui.ButtonBase().Style(
-		style.Height(h),
-		style.Padding(0, 16),
-		style.Radius(full(h)),
-		style.Background(style.Palette.Accent),
-		style.TextColor(style.Palette.AccentText),
-		style.Hover(style.Background(style.Palette.AccentHover)),
-		style.Pressed(style.Background(style.Palette.AccentPressed)),
-		style.Disabled(style.Background(p.fill), style.TextColor(p.faint), style.Opacity(1)),
-		hoverColorTransition,
-		style.NoShrink(true),
-	).Label(label)
-	b.Children(func() {
-		ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+	return styledButton(label, styledButtonSpec{
+		height: h, radius: full(h), fontSize: fsBody, pad: style.Padding(0, 16),
+		bg: style.Palette.Accent, hoverBg: style.Palette.AccentHover, extra: accentButtonAttrs(p),
 	})
-	return b
 }
 
 // paintThemeEditorSVPad 绘制可视化主题编辑器内嵌的 2D 饱和度×明度选色板与带投影采样圆环。
@@ -2169,68 +2198,47 @@ func paintThemeEditorSliderThumb(p *ui.Painter, r ui.Rect, t float32, fill style
 	p.Border(ui.Rect{X: thumb.X - 0.5, Y: thumb.Y - 0.5, W: thumb.W + 1, H: thumb.H + 1}, black.Alpha(0.38), 0.75, thumbR+0.5)
 }
 
-// paintThemeEditorHueBar 绘制 0..360° 彩虹色相滑条（轨道垂直居中，预留上下安全区避免圆滑块裁切）。
-func paintThemeEditorHueBar(p *ui.Painter, r ui.Rect, hue float64, border style.Color) {
+func paintThemeEditorSliderBar(p *ui.Painter, r ui.Rect, stops []ui.GradientStop, border style.Color, pos float32, thumb style.Color) {
 	trackH := themeEditorSliderTrackH()
 	track := ui.Rect{X: r.X, Y: r.Y + (r.H-trackH)/2, W: r.W, H: trackH}
 	rad := trackH / 2
 	p.Clip(track, rad, func() {
-		p.FillGradient(track, ui.LinearGradient{
-			Angle: 90,
-			Stops: []ui.GradientStop{
-				{Color: style.Hex("#FF0000"), At: 0.0 / 6.0},
-				{Color: style.Hex("#FFFF00"), At: 1.0 / 6.0},
-				{Color: style.Hex("#00FF00"), At: 2.0 / 6.0},
-				{Color: style.Hex("#00FFFF"), At: 3.0 / 6.0},
-				{Color: style.Hex("#0000FF"), At: 4.0 / 6.0},
-				{Color: style.Hex("#FF00FF"), At: 5.0 / 6.0},
-				{Color: style.Hex("#FF0000"), At: 6.0 / 6.0},
-			},
-		}, 0)
+		p.FillGradient(track, ui.LinearGradient{Angle: 90, Stops: stops}, 0)
 	})
 	p.Border(track, border, hairline, rad)
-	paintThemeEditorSliderThumb(p, r, float32(hue/360), pluginColor(themeEditorRGBAFromHSV(hue, 1, 1)))
+	paintThemeEditorSliderThumb(p, r, pos, thumb)
+}
+
+// paintThemeEditorHueBar 绘制 0..360° 彩虹色相滑条（轨道垂直居中，预留上下安全区避免圆滑块裁切）。
+func paintThemeEditorHueBar(p *ui.Painter, r ui.Rect, hue float64, border style.Color) {
+	stops := []ui.GradientStop{
+		{Color: style.Hex("#FF0000"), At: 0.0 / 6.0},
+		{Color: style.Hex("#FFFF00"), At: 1.0 / 6.0},
+		{Color: style.Hex("#00FF00"), At: 2.0 / 6.0},
+		{Color: style.Hex("#00FFFF"), At: 3.0 / 6.0},
+		{Color: style.Hex("#0000FF"), At: 4.0 / 6.0},
+		{Color: style.Hex("#FF00FF"), At: 5.0 / 6.0},
+		{Color: style.Hex("#FF0000"), At: 6.0 / 6.0},
+	}
+	paintThemeEditorSliderBar(p, r, stops, border, float32(hue/360), pluginColor(themeEditorRGBAFromHSV(hue, 1, 1)))
 }
 
 // paintThemeEditorBrightnessBar 绘制 0..100% 明度渐变滑条（从纯黑到当前色相与饱和度的满明度色）。
 func paintThemeEditorBrightnessBar(p *ui.Painter, r ui.Rect, hue, sat, val float64, border style.Color) {
-	trackH := themeEditorSliderTrackH()
-	track := ui.Rect{X: r.X, Y: r.Y + (r.H-trackH)/2, W: r.W, H: trackH}
-	rad := trackH / 2
-	bright := pluginColor(themeEditorRGBAFromHSV(hue, sat, 1))
-	p.Clip(track, rad, func() {
-		p.FillGradient(track, ui.LinearGradient{
-			Angle: 90,
-			Stops: []ui.GradientStop{
-				{Color: black, At: 0},
-				{Color: bright, At: 1},
-			},
-		}, 0)
-	})
-	p.Border(track, border, hairline, rad)
-	paintThemeEditorSliderThumb(p, r, float32(val), pluginColor(themeEditorRGBAFromHSV(hue, sat, val)))
+	stops := []ui.GradientStop{
+		{Color: black, At: 0},
+		{Color: pluginColor(themeEditorRGBAFromHSV(hue, sat, 1)), At: 1},
+	}
+	paintThemeEditorSliderBar(p, r, stops, border, float32(val), pluginColor(themeEditorRGBAFromHSV(hue, sat, val)))
 }
 
 // compactAccentButton 是紧凑主按钮，用于执行卡里唯一需要用户拍板的主动作。
 func compactAccentButton(label string) ui.Element {
-	c := ui.Current()
-	p := colors(currentTheme(c))
-	b := ui.ButtonBase().Style(
-		style.Height(sz(24)),
-		style.Padding(0, 8),
-		style.Radius(rRow),
-		style.Background(style.Palette.Accent),
-		style.TextColor(style.Palette.AccentText),
-		style.Hover(style.Background(style.Palette.AccentHover)),
-		style.Pressed(style.Background(style.Palette.AccentPressed)),
-		style.Disabled(style.Background(p.fill), style.TextColor(p.faint), style.Opacity(1)),
-		hoverColorTransition,
-		style.NoShrink(true),
-	).Label(label)
-	b.Children(func() {
-		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
+	_, p := curPalette()
+	return styledButton(label, styledButtonSpec{
+		height: sz(24), radius: rRow, fontSize: fsSmall, pad: style.Padding(0, 8),
+		bg: style.Palette.Accent, hoverBg: style.Palette.AccentHover, extra: accentButtonAttrs(p),
 	})
-	return b
 }
 
 // discSendButton 是群聊发送/回复按钮，禁用态沿用 accentButton 统一的中性填充底与弱字色。
@@ -2239,49 +2247,34 @@ func discSendButton(label, tip string, disabled bool) ui.Element {
 }
 
 func liftButton(b ui.Element) ui.Element {
-	c := ui.Current()
-	t := c.Theme()
+	t := curTheme()
 	v, h := t.Space(1.5), t.Space(3.5) // mygo 按钮的默认内边距
 	return b.Style(style.Padding(v-cjkLift, h, v+cjkLift, h))
 }
 
 // segmented 是分段选择：轨道是一层淡底，选中的一段填强调色；通过返回元素的 OnChange 监听选择变化。
 func segmented(sel *int, label string, options ...string) ui.Element {
-	return segmentedPad(sel, label, nil, 12, options...)
-}
-
-// segmentedSig 是绑定信号的分段选择，供 1.0 细粒度信号化界面直接使用。
-func segmentedSig(sig *ui.Signal[int], label string, options ...string) ui.Element {
-	return segmentedLeadsSig(sig, nil, label, nil, 12, nil, options...)
+	return segmentedCore(sel, label, nil, 12, nil, options...)
 }
 
 // segmentedTight 同 segmented，每段两侧的留白窄一些：面板宽度里要放下四个页签（命令速查）。
 func segmentedTight(sel *int, label string, options ...string) ui.Element {
-	return segmentedPad(sel, label, nil, 6, options...)
+	return segmentedCore(sel, label, nil, 6, nil, options...)
 }
 
 // segmentedBadges 是带计数的分段：badges[i] 大于 0 时在第 i 段文字后面画强调色的数（文件栏"改动"的改动文件数）。
 func segmentedBadges(sel *int, label string, badges []int, options ...string) ui.Element {
-	return segmentedPad(sel, label, badges, 12, options...)
-}
-
-// segmentedPad 是分段的实现，pad 是每段两侧的留白。
-func segmentedPad(sel *int, label string, badges []int, pad float32, options ...string) ui.Element {
-	return segmentedLeads(sel, label, badges, pad, nil, options...)
+	return segmentedCore(sel, label, badges, 12, nil, options...)
 }
 
 // segmentedIcons 是带前置图标的分段选择（用于定时任务、新建工作区等 agent 选择条）。
 func segmentedIcons(sel *int, label string, pad float32, leads []func(), options ...string) ui.Element {
-	return segmentedLeads(sel, label, nil, pad, leads, options...)
+	return segmentedCore(sel, label, nil, pad, leads, options...)
 }
 
-func segmentedLeads(sel *int, label string, badges []int, pad float32, leads []func(), options ...string) ui.Element {
-	return segmentedLeadsSig(ptrSignal(sel, nil), sel, label, badges, pad, leads, options...)
-}
-
-func segmentedLeadsSig(sig *ui.Signal[int], sel *int, label string, badges []int, pad float32, leads []func(), options ...string) ui.Element {
-	c := ui.Current()
-	p := colors(c.Theme())
+func segmentedCore(sel *int, label string, badges []int, pad float32, leads []func(), options ...string) ui.Element {
+	sig := ptrSignal(sel, nil)
+	_, p := curPalette()
 	group := ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(rControl), style.Background(p.fill), style.NoShrink(true)).Label(label).Role(ui.RoleRadioGroup)
 	group.Children(func() {
 		for i, o := range options {
@@ -2373,7 +2366,7 @@ func metaRow(items ...func()) {
 // meta 是 metaRow 里的一段文字。
 func meta(text string) func() {
 	return func() {
-		ui.Text(text).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.NoShrink(true))
+		mutedText(text, style.FontFeatures("tnum"), style.MaxLines(1), style.NoShrink(true))
 	}
 }
 
@@ -2382,9 +2375,9 @@ func metaMono(icon *ui.SVG, text, tip string) func() {
 	return func() {
 		ui.Row().Style(style.Gap(4), style.Shrink(1)).Children(func() {
 			if icon != nil {
-				ui.Icon(icon).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+				styledIcon(icon, fsBody, style.Palette.TextMuted)
 			}
-			e := ui.Text(text).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Shrink(1))
+			e := mutedText(text, style.Font(monoFont), style.MaxLines(1), style.Shrink(1))
 			if tip != "" {
 				e.Tooltip(tip)
 			}
