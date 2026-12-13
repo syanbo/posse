@@ -1020,13 +1020,16 @@ func (a *app) scheduleDialog() {
 	s := &a.sched
 	openSig := ptrSignal(&s.editing, a.markDirty)
 	ui.Dialog(openSig, func(panel ui.Element) {
-		ui.Column().Style(style.Width(520), style.Gap(12)).Children(func() {
-			heading := m.SchedNewTitle()
-			if s.editID != "" {
-				heading = m.SchedEditTitle()
-			}
-			titleText(heading, fsTitle)
+		c := ui.Current()
+		panel.Style(style.Width(560), style.MaxHeight(func() float32 { return c.Size().Get().Height - 2*dialogMargin }))
 
+		heading := m.SchedNewTitle()
+		if s.editID != "" {
+			heading = m.SchedEditTitle()
+		}
+		titleText(heading, fsTitle)
+
+		ui.ScrollView().Key("schedule-fields").Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
 			chooseWorkspaceTitle(&s.fWorkspace, a.workspaceChoices(m, a.workspaces))
 			fieldInput(&s.fName, m.SchedFieldName()).OnChange(a.markDirty).AutoFocus()
 
@@ -1048,8 +1051,13 @@ func (a *app) scheduleDialog() {
 				}
 			})
 			ui.Row().Style(style.Gap(8)).Children(func() {
-				fieldInput(&s.fExpr, m.SchedFieldCron()).OnChange(a.markDirty).Style(style.Basis(0), style.MinWidth(0), style.Grow(1))
-				fieldInput(&s.fTimezone, m.SchedFieldTimezone()).OnChange(a.markDirty).Style(style.Basis(0), style.MinWidth(0), style.Grow(1))
+				field := func(value *string, hint string) {
+					ui.Column().Style(style.Basis(0), style.MinWidth(0), style.Grow(1)).Children(func() {
+						fieldInput(value, hint).OnChange(a.markDirty)
+					})
+				}
+				field(&s.fExpr, m.SchedFieldCron())
+				field(&s.fTimezone, m.SchedFieldTimezone())
 			})
 
 			if a == a.windowOwner() {
@@ -1175,28 +1183,27 @@ func (a *app) scheduleDialog() {
 			if s.editID == "" {
 				mutedText(m.SchedSavePausedHint())
 			}
-
-			ready := !s.submitting && a.request().canWrite() && (s.editID != "" || a.workspaceByLabel(s.fWorkspace) != nil) && strings.TrimSpace(s.fName) != "" && strings.TrimSpace(s.fExpr) != "" && strings.TrimSpace(s.fPrompt) != ""
-			submitBtn := func(btn ui.Element, runTest bool) {
-				pressable(btn.Disabled(!ready)).OnClick(func() {
-					if ready {
-						a.submitScheduleDialog(runTest)
-						a.markDirty()
-					}
-				})
-			}
-			dialogFooter(m.CommonCancel(), func() {
-				s.editing = false
-				openSig.Set(false)
-				a.markDirty()
-			}, func() {
-				if s.editID == "" {
-					submitBtn(textButton(m.SchedSavePaused()), false)
-					submitBtn(accentButton(m.SchedSaveAndTest()), true)
-				} else {
-					submitBtn(accentButton(m.CommonSave()), false)
+		})
+		ready := !s.submitting && a.request().canWrite() && (s.editID != "" || a.workspaceByLabel(s.fWorkspace) != nil) && strings.TrimSpace(s.fName) != "" && strings.TrimSpace(s.fExpr) != "" && strings.TrimSpace(s.fPrompt) != ""
+		submitBtn := func(btn ui.Element, runTest bool) {
+			pressable(btn.Disabled(!ready)).OnClick(func() {
+				if ready {
+					a.submitScheduleDialog(runTest)
+					a.markDirty()
 				}
 			})
+		}
+		dialogFooter(m.CommonCancel(), func() {
+			s.editing = false
+			openSig.Set(false)
+			a.markDirty()
+		}, func() {
+			if s.editID == "" {
+				submitBtn(textButton(m.SchedSavePaused()), false)
+				submitBtn(accentButton(m.SchedSaveAndTest()), true)
+			} else {
+				submitBtn(accentButton(m.CommonSave()), false)
+			}
 		})
 	})
 }

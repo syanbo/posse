@@ -420,8 +420,7 @@ func TestRemotePlainLinkChecksExactTargetFile(t *testing.T) {
 	if !a.openLink(v, "source.go#L5", 0) {
 		t.Fatal("openLink(source.go#L5) returned false")
 	}
-	waitFileUpdate(t, a)
-	a.runPending()
+	waitUntil(t, a, func() bool { return a.linkCard != nil }, "remote link card did not open")
 	if a.linkCard == nil || a.linkCard.path != repo+"/source.go#L5" || a.linkCard.line != 0 {
 		t.Fatalf("remote literal #L5 card = %+v", a.linkCard)
 	}
@@ -431,8 +430,10 @@ func TestRemotePlainLinkChecksExactTargetFile(t *testing.T) {
 	if !a.openLink(v, "source.go#L5", ui.Cmd) {
 		t.Fatal("Cmd+click openLink(source.go#L5) returned false")
 	}
-	waitFileUpdate(t, a)
-	a.runPending()
+	waitUntil(t, a, func() bool {
+		fv := a.files["w1"]
+		return fv != nil && fv.cur != nil
+	}, "remote link did not open a document")
 	if fv := a.files["w1"]; fv == nil || fv.cur == nil || fv.cur.path != repo+"/source.go#L5" || fv.cur.gotoLine != 0 {
 		t.Fatalf("remote literal #L5 doc = %+v", fv)
 	}
@@ -443,8 +444,10 @@ func TestRemotePlainLinkChecksExactTargetFile(t *testing.T) {
 	if !a.openLink(v, "source.go#L3-L6", ui.Cmd) {
 		t.Fatal("Cmd+click openLink(source.go#L3-L6) returned false")
 	}
-	waitFileUpdate(t, a)
-	a.runPending()
+	waitUntil(t, a, func() bool {
+		fv := a.files["w1"]
+		return fv != nil && fv.cur != nil
+	}, "remote link did not open a document")
 	if fv := a.files["w1"]; fv == nil || fv.cur == nil || fv.cur.path != repo+"/source.go" || fv.cur.gotoLine != 3 {
 		t.Fatalf("remote line range doc = %+v", fv)
 	}
@@ -455,8 +458,7 @@ func TestRemotePlainLinkChecksExactTargetFile(t *testing.T) {
 	if !a.openLink(v, "source.go:5-7", 0) {
 		t.Fatal("openLink(source.go:5-7) returned false")
 	}
-	waitFileUpdate(t, a)
-	a.runPending()
+	waitUntil(t, a, func() bool { return a.linkCard != nil }, "remote link card did not open")
 	if a.linkCard == nil || a.linkCard.path != repo+"/source.go" || a.linkCard.line != 5 {
 		t.Fatalf("remote :5-7 card = %+v", a.linkCard)
 	}

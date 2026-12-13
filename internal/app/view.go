@@ -22,6 +22,12 @@ import (
 	"posse/locales"
 )
 
+// 系统切换主题时应用数据版本可能不变，保留式面板也要刷新构建时取出的颜色。
+type chromeKey struct {
+	rev   uint64
+	theme *ui.Theme
+}
+
 func (a *app) build() {
 	c := ui.Current()
 	a.bindWindowCtx(c)
@@ -227,7 +233,7 @@ func (a *app) build() {
 						if hasSideKey && hold.active() {
 							return lastSideKey
 						}
-						lastSideKey = [2]any{rev, sideProgress}
+						lastSideKey = [2]any{chromeKey{rev, curTheme()}, sideProgress}
 						hasSideKey = true
 						return lastSideKey
 					}, func(k [2]any) {
@@ -2809,10 +2815,10 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 					style.Align(style.Stretch),
 				).Children(func() {
 					vline()
-					var lastFilesRev uint64
+					var lastFilesKey chromeKey
 					var lastFilesQuery string
 					var menuFreeze bool
-					ui.DynamicOn(func() uint64 {
+					ui.DynamicOn(func() chromeKey {
 						rev := ensureSynced()
 						curQuery := ""
 						if curW := a.workspace(wsID); curW != nil {
@@ -2823,19 +2829,19 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 						// 系统编辑菜单（全选/复制/剪切/粘贴）打开期间及刚关闭那一拍，若检索词未变则不销毁输入框，保留选区与菜单回调目标。
 						if a.sysMenu.st.open {
 							menuFreeze = true
-							if lastFilesRev != 0 {
-								return lastFilesRev
+							if lastFilesKey.rev != 0 {
+								return lastFilesKey
 							}
 						} else if menuFreeze {
 							menuFreeze = false
-							if lastFilesRev != 0 && curQuery == lastFilesQuery {
-								return lastFilesRev
+							if lastFilesKey.rev != 0 && curQuery == lastFilesQuery {
+								return lastFilesKey
 							}
 						}
-						lastFilesRev = rev
+						lastFilesKey = chromeKey{rev, curTheme()}
 						lastFilesQuery = curQuery
-						return rev
-					}, func(uint64) {
+						return lastFilesKey
+					}, func(chromeKey) {
 						a.sigs.inBuild++
 						defer func() { a.sigs.inBuild-- }()
 						_, filesProgress := syncSlotState()
@@ -3309,53 +3315,57 @@ func (a *app) firstRun() {
 }
 
 func (a *app) emptyWorkspace(w *workspace) {
+	sc := ui.ScrollView().Key("empty-workspace").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
+	size := sc.Size()
+	sc.Children(func() {
+		ui.DynamicOn(size.Get, func(viewport ui.Size) {
+			// 重挂载首帧尚未布局，沿用上次尺寸，避免磁贴先展开再折行。
+			if viewport.Width > 0 && viewport.Height > 0 {
+				a.emptyHeight, a.emptyWidth = viewport.Height, viewport.Width
+			}
+			a.emptyWorkspaceContent(w)
+		})
+	})
+}
+
+func (a *app) emptyWorkspaceContent(w *workspace) {
 	_, p := curPalette()
-	// 名称、启动按钮和快捷键是一整块，在主区域里上下左右居中，名称上面不再套卡片。
-	// 窗口矮时可以滚动：滚动区里不能靠 Grow 撑满，用它上一帧的高度当内容的最小高度，变了再画一帧。
-	sc := ui.ScrollView().Key("empty-workspace").Style(style.Grow(1))
-	// 宽度同理：主区域比 600 窄时（侧栏、右侧面板都开着）跟着收窄，启动格放不下一行就分两行
-	if b := sc.LayoutBounds(); b.H > 0 && (b.H != a.emptyHeight || b.W != a.emptyWidth) {
-		a.emptyHeight, a.emptyWidth = b.H, b.W
-		afterUI(0, a.markDirty)
-	}
 	width := float32(600)
 	if a.emptyWidth > 0 {
 		width = max(min(width, a.emptyWidth-2*emptyPad), launchTileMin())
 	}
 	agents := a.agentChoices()
-	sc.Children(func() {
-		ui.Column().Style(style.MinHeight(a.emptyHeight), style.Align(style.Center), style.Justify(style.Center), style.Padding(emptyPad)).Children(func() {
-			ui.Column().Style(style.Width(width), style.Gap(16)).Children(func() {
-				ui.Row().Style(style.Gap(16), style.Padding(0, 4), style.Align(style.Center)).Children(func() {
-					tile(a.wsIcon(w), 52, p.tint, style.Palette.Accent)
-					ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1)).Children(func() {
-						titleText(a.workspaceTitle(L(), w), fsPage).Style(style.MaxLines(1))
-						var branch func()
-						// 加进来的 worktree 标题已经是分支
-						if w.Branch != "" && w.Branch != w.Shown {
-							branch = metaMono(iconBranch, w.Branch, "")
-						}
-						metaRow(metaMono(iconFolder, shortPath(w.Path), w.Path), branch)
-					})
+	ui.Column().Style(style.MinHeight(a.emptyHeight), style.Align(style.Center), style.Justify(style.Center), style.Padding(emptyPad)).Children(func() {
+		ui.Column().Style(style.Width(width), style.Gap(16)).Children(func() {
+			ui.Row().Style(style.Gap(16), style.Padding(0, 4), style.Align(style.Center)).Children(func() {
+				tile(a.wsIcon(w), 52, p.tint, style.Palette.Accent)
+				ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1)).Children(func() {
+					titleText(a.workspaceTitle(L(), w), fsPage).Style(style.MaxLines(1))
+					var branch func()
+					// 加进来的 worktree 标题已经是分支
+					if w.Branch != "" && w.Branch != w.Shown {
+						branch = metaMono(iconBranch, w.Branch, "")
+					}
+					metaRow(metaMono(iconFolder, shortPath(w.Path), w.Path), branch)
 				})
-				if w.Missing {
-					a.missingActions(w)
-					return
+			})
+			if w.Missing {
+				a.missingActions(w)
+				return
+			}
+			ui.Box().Style(style.Columns(style.Repeat(launchColumns(len(agents)+1, width, launchTileMin()), style.Fr(1))), style.Gap(launchGap)).Children(func() {
+				for _, ag := range agents {
+					a.launchTile(w, ag, agentVendor(ag))
 				}
-				ui.Box().Style(style.Columns(style.Repeat(launchColumns(len(agents)+1, width, launchTileMin()), style.Fr(1))), style.Gap(launchGap)).Children(func() {
-					for _, ag := range agents {
-						a.launchTile(w, ag, agentVendor(ag))
-					}
-					a.launchTile(w, "", a.keyText("newTerminal"))
-				})
-				ui.Row().Style(style.Gap(12), style.Padding(2, 4), style.Justify(style.Center), style.Wrap(true)).Children(func() {
-					shortcutHint(a.keyText("newTerminal"), L().EmptyNewTerminal())
-					shortcutHint(a.keyText("newWorkspace"), L().EmptyNewWorkspace())
-					shortcutHint(keyActionByID("selectTab").text, L().EmptySwitchTerminal())
-					if w.ID != chatVirtualID {
-						shortcutHint(a.keyText("quickOpen"), L().EmptyOpenFile())
-					}
-				})
+				a.launchTile(w, "", a.keyText("newTerminal"))
+			})
+			ui.Row().Style(style.Gap(12), style.Padding(2, 4), style.Justify(style.Center), style.Wrap(true)).Children(func() {
+				shortcutHint(a.keyText("newTerminal"), L().EmptyNewTerminal())
+				shortcutHint(a.keyText("newWorkspace"), L().EmptyNewWorkspace())
+				shortcutHint(keyActionByID("selectTab").text, L().EmptySwitchTerminal())
+				if w.ID != chatVirtualID {
+					shortcutHint(a.keyText("quickOpen"), L().EmptyOpenFile())
+				}
 			})
 		})
 	})

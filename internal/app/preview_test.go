@@ -1669,3 +1669,44 @@ func TestPreviewProjectMenu(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceThemeSwitch(t *testing.T) {
+	a := previewApp(t)
+	a.openFilesPanel(&a.workspaces[0], sideFiles)
+	tt := newPreviewTester(a, false)
+	for _, dark := range []bool{true, false} {
+		tt.SetDark(dark)
+		for range 4 {
+			tt.Frame()
+			pass(tt, 80*time.Millisecond)
+		}
+		img := tt.Image()
+		for name, point := range map[string]image.Point{
+			"tabs":  {720, 6},
+			"files": {1170, 700},
+		} {
+			r, _, _, _ := img.At(point.X*2, point.Y*2).RGBA()
+			if (r < 0x8000) != dark {
+				t.Errorf("%s dark=%t red=%d", name, dark, r)
+			}
+		}
+	}
+}
+
+func TestEmptyWorkspaceResize(t *testing.T) {
+	a := previewApp(t)
+	a.selected = "w2"
+	a.state.FilesPanels = map[string]bool{"p2": true}
+	tt := newPreviewTester(a, false)
+	for _, width := range []int{1000, 1500, 1000} {
+		tt.Resize(float32(width), 760)
+		for range 4 {
+			tt.Frame()
+		}
+		first, okFirst := tt.Find("Google")
+		last, okLast := tt.Find("xAI")
+		if !okFirst || !okLast || (first.Y < last.Y) != (width == 1000) {
+			t.Fatalf("width %d: Google=%v xAI=%v", width, first, last)
+		}
+	}
+}

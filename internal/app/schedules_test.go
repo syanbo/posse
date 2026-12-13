@@ -13,6 +13,7 @@ import (
 	"posse/internal/client"
 	"posse/internal/rpc"
 	"posse/internal/store"
+	"posse/locales"
 )
 
 func sampleSchedules() ([]scheduleInfo, *scheduleDetail) {
@@ -427,5 +428,25 @@ func TestPreviewSchedules(t *testing.T) {
 		pass(ttDlg, 300*time.Millisecond)
 		ttDlg.Frame()
 		savePNG(t, ttDlg, "schedules-dialog-"+suffix+".png")
+		ttDlg.Resize(960, 600)
+		ttDlg.Frame()
+		ttDlg.Frame()
+		savePNG(t, ttDlg, "schedules-dialog-small-"+suffix+".png")
+	}
+}
+
+func TestScheduleDialogCompactWindow(t *testing.T) {
+	a := previewApp(t)
+	a.selected = taskBoardID
+	a.openScheduleDialog(nil)
+	tt := newPreviewTesterSize(a, false, 960, 600)
+	m := locales.In("zh-Hans")
+	for _, label := range []string{m.SchedFieldCron(), m.SchedFieldTimezone()} {
+		if r, ok := tt.Find(label); !ok || r.W < 180 {
+			t.Errorf("%q field too narrow: %v", label, r)
+		}
+	}
+	if r, ok := tt.Find(m.SchedSaveAndTest()); !ok || r.Y+r.H > 600-dialogMargin {
+		t.Errorf("save action outside dialog: %v", r)
 	}
 }

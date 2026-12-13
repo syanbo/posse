@@ -1614,19 +1614,19 @@ func (a *app) cellView(w *workspace, i int) {
 		stripHold := &dragHoldState{bump: func() {
 			stripHoldSig.Update(func(n uint64) uint64 { return n + 1 })
 		}}
-		var lastStripRev uint64
+		var lastStripKey chromeKey
 		var hasStripRev bool
-		ui.DynamicOn(func() uint64 {
+		ui.DynamicOn(func() chromeKey {
 			rev := a.sigs.track()
 			stripHoldSig.Get()
 			// 标签按下或拖放排序期间暂缓重建标签栏，避免编辑器失焦或后台刷脏销毁拖拽源导致拖拽中断。
 			if hasStripRev && stripHold.active() {
-				return lastStripRev
+				return lastStripKey
 			}
-			lastStripRev = rev
+			lastStripKey = chromeKey{rev, curTheme()}
 			hasStripRev = true
-			return rev
-		}, func(uint64) {
+			return lastStripKey
+		}, func(chromeKey) {
 			a.sigs.inBuild++
 			defer func() { a.sigs.inBuild-- }()
 			curW := a.workspace(wsID)

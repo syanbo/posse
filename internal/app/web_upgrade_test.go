@@ -557,9 +557,11 @@ func TestPreviewWebUpgrade(t *testing.T) {
 	for _, tc := range cases {
 		tc.prep()
 		tt := newTester(func() {
-			c := ui.Current()
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colors(c.Theme()).canvas)).Children(func() {
-				a.webView(w, doc)
+			a.reactive(func() {
+				_, pal := curPalette()
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.canvas)).Children(func() {
+					a.webView(w, doc)
+				})
 			})
 		}, tc.width, 640)
 		tt.SetScale(2)

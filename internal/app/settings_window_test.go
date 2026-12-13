@@ -167,6 +167,8 @@ func TestPreviewSettingsWindow(t *testing.T) {
 		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "sw-terminal-"+suffix+".png")
 		a.navigateSettings(settingsRouteGeneral)
 		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "sw-general-"+suffix+".png")
+		a.navigateSettings(settingsRoutePlugins)
+		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "sw-plugins-"+suffix+".png")
 		a.navigateSettings(settingsRouteNotify)
 		savePNG(t, newSettingsPreviewTesterSize(a, dark, settingsWindowWidth, settingsWindowHeight), "sw-notify-"+suffix+".png")
 		a.navigateSettings(settingsRouteKeys)

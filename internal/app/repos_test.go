@@ -422,6 +422,7 @@ func TestNewWorkspaceRepos(t *testing.T) {
 	}
 	// 改动页上也有叫 a 的仓库标题，勾选直接改状态
 	a.newRepos["a"], a.newName = true, "feat"
+	a.markDirty()
 	tt.Frame()
 	if err := tt.Click("创建工作区"); err != nil {
 		t.Fatal(err)
