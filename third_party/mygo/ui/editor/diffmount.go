@@ -295,10 +295,17 @@ func (d *DiffState) placing(ed *editor, w, h float32) {
 // shareWidth shares the split view's width between its sides, as the
 // divider was dragged.
 func (d *DiffState) shareWidth() {
-	if d.Split > 0 && d.Split < 1 && d.Split != d.lastSplit {
-		// Posse: sync DiffState.Split (0..1) into SplitPercent (0..100).
-		d.SplitPercent = d.Split * 100
-		d.lastSplit = d.Split
+	if d.Split != d.lastSplit {
+		// Posse: sync DiffState.Split (0..1) into SplitPercent (0..100),
+		// and reset SplitPercent when Split is cleared back to 0.
+		switch {
+		case d.Split > 0 && d.Split < 1:
+			d.SplitPercent = d.Split * 100
+			d.lastSplit = d.Split
+		case d.Split == 0:
+			d.SplitPercent = 0
+			d.lastSplit = 0
+		}
 	}
 	room := max(d.split.width-d.split.gapW(), 0)
 	minSide := d.sideMin()
@@ -410,9 +417,18 @@ func (d *DiffState) mountDivider() ui.Element {
 // by, a few DIPs over either side, above what is over them.
 func (d *DiffState) mountGrip() ui.Element {
 	var grab float32
+	dragging := false
 	held, move, bridged := d.held, d.move, d.bridgeOn
 	div := d.divider
 	hovered := ui.NewSignal(false)
+	// Posse: clear drag state if the divider grip unmounts mid-drag.
+	ui.OnCleanup(func() {
+		if dragging {
+			dragging = false
+			d.SplitDragging = false
+			held.Set(false)
+		}
+	})
 	grip := ui.Box().Style(style.Cursor(style.CursorResizeEW)).OnHover(hovered.Set)
 	grip.Children(func() {
 		// The line, over the separators spanning the sides, as the
@@ -433,6 +449,7 @@ func (d *DiffState) mountGrip() ui.Element {
 		switch ev.Kind {
 		case ui.PointerPress:
 			grab = ev.Window.X
+			dragging = true
 			d.SplitDragging = true
 			held.Set(true)
 			div.Focus()
@@ -442,10 +459,12 @@ func (d *DiffState) mountGrip() ui.Element {
 				move(dx)
 			}
 			if ev.Kind == ui.PointerRelease {
+				dragging = false
 				d.SplitDragging = false
 				held.Set(false)
 			}
 		default:
+			dragging = false
 			d.SplitDragging = false
 			held.Set(false)
 		}

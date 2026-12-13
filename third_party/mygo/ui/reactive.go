@@ -118,7 +118,7 @@ func NewSignalFunc[T any](v T, equal func(a, b T) bool) *Signal[T] {
 func NewMemo[T comparable](fn func() T) *Memo[T] {
 	if c := top; c != &outside {
 		return reactive.NewMemo(func() T {
-			if top == &outside {
+			if top != c {
 				defer c.enter()()
 			}
 			return fn()
@@ -131,7 +131,7 @@ func NewMemo[T comparable](fn func() T) *Memo[T] {
 func NewMemoFunc[T any](fn func() T, equal func(a, b T) bool) *Memo[T] {
 	if c := top; c != &outside {
 		return reactive.NewMemoFunc(func() T {
-			if top == &outside {
+			if top != c {
 				defer c.enter()()
 			}
 			return fn()
@@ -284,7 +284,7 @@ func bindValue[T comparable](v any, set func(T)) {
 	case func() T:
 		if c := top; c != &outside {
 			reactive.Bind(func() T {
-				if top == &outside {
+				if top != c {
 					defer c.enter()()
 				}
 				return x()
@@ -309,7 +309,20 @@ func bindValue[T comparable](v any, set func(T)) {
 // of reactive's generic types for the value's type, which every app
 // calling a generic constructor with a constant would link (Image, Icon).
 // fn reads the value tracked, and sets it untracked.
-func follow(fn func()) { reactive.NewEffect(fn) }
+func follow(fn func()) {
+	// Posse: restore the owning window's context when triggered from outside
+	// or from another window's active context.
+	if c := top; c != &outside {
+		reactive.NewEffect(func() {
+			if top != c {
+				defer c.enter()()
+			}
+			fn()
+		})
+		return
+	}
+	reactive.NewEffect(fn)
+}
 
 // untracked runs fn without tracking what it reads.
 func untracked(fn func()) {

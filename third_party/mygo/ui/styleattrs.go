@@ -198,7 +198,7 @@ func (h *styleHost) BindEval(id, gen uint32, x style.Attr) {
 	op := sa.OpOf(&x)
 	again := false
 	reactive.Bind(func() restyled {
-		if top == &outside {
+		if el.c != &outside && top != el.c {
 			d := push(el.c)
 			defer pop(d)
 		}
@@ -231,7 +231,7 @@ func (h *styleHost) BindWhen(id, gen uint32, x style.Attr) {
 	w := (*sa.When)(p)
 	again := false
 	reactive.Bind(func() restyled {
-		if top == &outside {
+		if el.c != &outside && top != el.c {
 			d := push(el.c)
 			defer pop(d)
 		}
@@ -253,7 +253,7 @@ func (h *styleHost) BindDynamic(id, gen uint32, x style.Attr) {
 	again := false
 	var ping [2]uint32
 	reactive.Bind(func() restyled {
-		if top == &outside {
+		if el.c != &outside && top != el.c {
 			d := push(el.c)
 			defer pop(d)
 		}

@@ -985,6 +985,10 @@ func (s *surface) destroyAccess() {
 func (s *surface) accessAt(x, y float64) id {
 	found := id(0)
 	for _, n := range s.access.Nodes {
+		// Posse: ignore offscreen nodes (e.g. scrolled or clipped out) during hit testing.
+		if n.States&platform.AccessOffscreen != 0 {
+			continue
+		}
 		b := n.Bounds
 		if x >= b.X && y >= b.Y && x < b.X+b.W && y < b.Y+b.H {
 			if el := s.elements[n.ID]; el != nil {
@@ -993,6 +997,18 @@ func (s *surface) accessAt(x, y float64) id {
 		}
 	}
 	return found
+}
+
+// accessWindow returns the NSWindow owning s, falling back to the surface
+// view's window when win has not been attached yet (e.g. popovers). (Posse)
+func (s *surface) accessWindow() id {
+	if s.w != nil && s.w.win != 0 {
+		return s.w.win
+	}
+	if s.view != 0 {
+		return send(s.view, "window")
+	}
+	return 0
 }
 
 // screenRect converts a rectangle of the view to the screen.
@@ -1171,6 +1187,22 @@ func registerAccessClass() {
 		method("accessibilityAttributeValue:", func(self id, cmd objc.SEL, attr id) id {
 			if el := b().accessElementOf(self); el != nil {
 				switch stringOf(attr) {
+				// Posse: NSAccessibilityElement's legacy accessibilityAttributeValue:
+				// returns nil for AXParent and must explicitly report the owning
+				// NSWindow for AXWindow/AXTopLevelUIElement across secondary windows.
+				case "AXParent":
+					if el.parent == el.s.view {
+						if win := el.s.accessWindow(); win != 0 {
+							return win
+						}
+					}
+					if el.parent != 0 {
+						return el.parent
+					}
+				case "AXWindow", "AXTopLevelUIElement":
+					if win := el.s.accessWindow(); win != 0 {
+						return win
+					}
 				case "AXInvalid":
 					if el.node.States&platform.AccessInvalid != 0 {
 						return nsString("true")

@@ -54,7 +54,7 @@ func boolReader[V BoolValue](v V) (func() bool, bool) {
 	case bool:
 		return func() bool { return x }, false
 	case func() bool:
-		m := reactive.NewMemo(x)
+		m := NewMemo(x)
 		return m.Get, true
 	case *Signal[bool]:
 		return x.Get, true
@@ -116,12 +116,12 @@ func watchWhile[T any](alive func() bool, compute func() T, apply func(v, prev T
 			var zero T
 			return zero
 		}
-		if c != &outside && top == &outside {
+		if c != &outside && top != c {
 			defer c.enter()()
 		}
 		return compute()
 	}, func(v, prev T) {
-		if c != &outside && top == &outside {
+		if c != &outside && top != c {
 			defer c.enter()()
 		}
 		apply(v, prev)
@@ -169,7 +169,7 @@ func Dynamic(fn func()) {
 func DynamicOn[K comparable](key func() K, fn func(K)) {
 	d := newDynamic(false)
 	m := reactive.NewMemoFunc(func() K {
-		if d.c != &outside && top == &outside {
+		if d.c != &outside && top != d.c {
 			defer d.c.enter()()
 		}
 		return key()
@@ -179,7 +179,7 @@ func DynamicOn[K comparable](key func() K, fn func(K)) {
 		if d.stopped() {
 			return
 		}
-		if d.c != &outside && top == &outside {
+		if d.c != &outside && top != d.c {
 			defer d.c.enter()()
 		}
 		k := m.Get()
