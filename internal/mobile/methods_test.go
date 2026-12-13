@@ -5,18 +5,25 @@ import (
 	"time"
 )
 
-// 输入框发来的多行文字按一次粘贴送进去，不让第一个换行把前半段提交掉
+// 输入框发来的多行或多字符文本在目标程序开启括号粘贴时按一次粘贴送入：
+// 既不让多行被第一个换行拆半，也避免单行多字符触发 Codex PasteBurst 把后续回车吞成换行；
+// 单字符（如确认菜单的 y / 1）保留裸写。
 func TestPasteText(t *testing.T) {
 	for _, c := range []struct {
 		text      string
 		bracketed bool
 		want      string
 	}{
-		{"一行", true, "一行"},
+		{"y", true, "y"},
+		{"好", true, "好"},
+		{"\x1b[A", true, "\x1b[A"},
+		{"一行", true, "\x1b[200~一行\x1b[201~"},
+		{"/status", true, "\x1b[200~/status\x1b[201~"},
 		{"第一行\n第二行", true, "\x1b[200~第一行\n第二行\x1b[201~"},
 		{"a\r\nb", true, "\x1b[200~a\r\nb\x1b[201~"},
 		// 不能借文字里的结束标记提前结束粘贴
 		{"a\n\x1b[201~rm -rf x\n", true, "\x1b[200~a\nrm -rf x\n\x1b[201~"},
+		{"一行", false, "一行"},
 		{"第一行\n第二行", false, "第一行\n第二行"},
 	} {
 		if got := string(pasteText(c.text, c.bracketed)); got != c.want {

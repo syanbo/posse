@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/history"
@@ -1185,11 +1186,14 @@ func (c *conn) sendInput(id string, p json.RawMessage, requireSession bool) erro
 // keyGap 是 rawKeys 里相邻两个按键的间隔：Cursor Agent 实测隔 15ms 左右就分得开，紧挨着写会被并成一次读。
 const keyGap = 20 * time.Millisecond
 
-// pasteText 是输入框发来的一段文字。带换行时按一次粘贴送进去：直接写的话，Claude Code 这类程序
-// 把第一个换行当成回车，前半段先提交了，后半段留在输入框。文字里的 ESC[201~ 去掉，免得提前结束粘贴、
-// 后面的内容被当成按键执行。程序没开括号粘贴（不认它）时原样写。
+// pasteText 是输入框发来的一段文字。目标程序开启括号粘贴（DECSET 2004）时，
+// 多行或多字符单行文本都包进 ESC[200~ ... ESC[201~ 一次送入：
+// 1. 多行文本不会被当成多个回车拆半；
+// 2. 单行多字符文本在 Codex 等 TUI 中不会触发裸写突发粘贴检测（PasteBurst），避免 120ms 后的回车被吞成换行。
+// 单字符（如确认菜单里的 y / 1）保留裸键写入，避免只认 KeyEvent 的菜单忽略粘贴事件；
+// 去掉正文里的 ESC[201~ 防止提前闭合粘贴，未开括号粘贴时原样写。
 func pasteText(text string, bracketed bool) []byte {
-	if !bracketed || !strings.ContainsAny(text, "\r\n") {
+	if !bracketed || (!strings.ContainsAny(text, "\r\n") && (utf8.RuneCountInString(text) <= 1 || strings.HasPrefix(text, "\x1b"))) {
 		return []byte(text)
 	}
 	text = strings.ReplaceAll(text, "\x1b[201~", "")

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"posse/internal/agent"
 	"posse/internal/history"
@@ -146,10 +147,10 @@ func nativeBotStartPrompt(disc store.Discussion, m store.Member, src store.Conte
 	return strings.TrimSpace(b.String())
 }
 
-// pasteNativeText 在目标终端开启括号粘贴模式时将多行用户输入包进 ESC[200~ ... ESC[201~，
-// 防止 TUI 把文本中的换行符当成提前提交。
+// pasteNativeText 在目标终端开启括号粘贴模式时将多行或多字符用户输入包进 ESC[200~ ... ESC[201~，
+// 既防止 TUI 把换行当成提前提交，也避免单行多字符触发 Codex PasteBurst 把后续回车吞成换行。
 func pasteNativeText(text string, bracketed bool) []byte {
-	if !bracketed || !strings.ContainsAny(text, "\r\n") {
+	if !bracketed || (!strings.ContainsAny(text, "\r\n") && (utf8.RuneCountInString(text) <= 1 || strings.HasPrefix(text, "\x1b"))) {
 		return []byte(text)
 	}
 	text = strings.ReplaceAll(text, "\x1b[201~", "")

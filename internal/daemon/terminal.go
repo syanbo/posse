@@ -962,10 +962,11 @@ func (d *Daemon) terminalSend(ctx context.Context, raw json.RawMessage) (any, er
 		keys = append(keys, b)
 	}
 	if p.Text != "" {
-		if err := s.Send([]byte(p.Text)); err != nil {
+		payload := pasteNativeText(p.Text, s.BracketedPaste())
+		if err := s.Send(payload); err != nil {
 			return nil, err
 		}
-		d.noteTerminalUserInput(s, []byte(p.Text))
+		d.noteTerminalUserInput(s, payload)
 	}
 	if p.Enter {
 		if p.Text != "" {
