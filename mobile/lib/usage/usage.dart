@@ -1186,40 +1186,52 @@ class _UsageSheetState extends State<UsageSheet> {
               children: [
                 AgentTile(agent: u.agent, size: Ic.button),
                 const SizedBox(width: 10),
-                Text(
-                  agentTitle(u.agent),
-                  style: TextStyle(
-                    fontSize: Fs.body,
-                    fontWeight: Fw.medium,
-                    color: c.text,
+                Expanded(
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 2,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            agentTitle(u.agent),
+                            style: TextStyle(
+                              fontSize: Fs.body,
+                              fontWeight: Fw.medium,
+                              color: c.text,
+                            ),
+                          ),
+                          if (u.plan.isNotEmpty)
+                            Text(
+                              planLabel(l, u.plan),
+                              style: TextStyle(
+                                fontSize: Fs.small,
+                                color: c.muted,
+                              ),
+                            ),
+                        ],
+                      ),
+                      Text(
+                        (u.agent == 'codex' &&
+                                    !_status.codexOff &&
+                                    (_status.codexReading || _refreshing)) ||
+                                (u.agent == 'antigravity' &&
+                                    _status.antigravityReading)
+                            ? l.usageReading
+                            : u.updatedAt.millisecondsSinceEpoch == 0
+                            ? ''
+                            : u.stale(now)
+                            ? l.usageOldReading(agoText(l, u.updatedAt, now))
+                            : agoText(l, u.updatedAt, now),
+                        style: TextStyle(fontSize: Fs.small, color: c.muted),
+                      ),
+                    ],
                   ),
-                ),
-                if (u.plan.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      planLabel(l, u.plan),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: Fs.small, color: c.muted),
-                    ),
-                  ),
-                ] else
-                  const Spacer(),
-                // 查询状态占用原来的时间位置，自动补查前后不增减一行。
-                Text(
-                  (u.agent == 'codex' &&
-                              !_status.codexOff &&
-                              (_status.codexReading || _refreshing)) ||
-                          (u.agent == 'antigravity' &&
-                              _status.antigravityReading)
-                      ? l.usageReading
-                      : u.updatedAt.millisecondsSinceEpoch == 0
-                      ? ''
-                      : u.stale(now)
-                      ? l.usageOldReading(agoText(l, u.updatedAt, now))
-                      : agoText(l, u.updatedAt, now),
-                  style: TextStyle(fontSize: Fs.small, color: c.muted),
                 ),
               ],
             ),

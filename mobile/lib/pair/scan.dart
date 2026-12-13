@@ -267,15 +267,12 @@ class _QrScanPageState extends State<QrScanPage> {
             alignment: Alignment.bottomCenter,
             child: SafeArea(
               minimum: const EdgeInsets.only(bottom: 16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
                 children: [
-                  _action(
-                    Reicons.paste,
-                    context.l10n.pairPasteCode,
-                    _paste,
-                  ),
-                  const SizedBox(width: 12),
+                  _action(Reicons.paste, context.l10n.pairPasteCode, _paste),
                   _action(
                     Reicons.keyboard,
                     context.l10n.pairManual,
@@ -300,7 +297,7 @@ class _QrScanPageState extends State<QrScanPage> {
       ),
       onPressed: onTap,
       icon: ReiconView(icon, size: Ic.medium),
-      label: Text(label),
+      label: Text(label, textAlign: TextAlign.center),
     );
   }
 }

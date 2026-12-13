@@ -177,17 +177,22 @@ extension _MessageViews on _DiscussionRoomState {
             if (canAnswer)
               Padding(
                 padding: indent(8),
-                child: m['multi'] == true && discStrings(m['choices']).isNotEmpty
+                child:
+                    m['multi'] == true && discStrings(m['choices']).isNotEmpty
                     ? multiChoicePanel(m, c)
                     // 选项是一键回答，放不下就换行；「回答」留给选项之外的答案
                     : Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          for (final (i, choice) in discStrings(m['choices']).indexed)
+                          for (final (i, choice) in discStrings(
+                            m['choices'],
+                          ).indexed)
                             FilledButton.tonal(
                               style: answerStyle,
-                              onPressed: sending ? null : () => answerChoice(m, i),
+                              onPressed: sending
+                                  ? null
+                                  : () => answerChoice(m, i),
                               child: Text(choice),
                             ),
                           discStrings(m['choices']).isEmpty
@@ -218,7 +223,8 @@ extension _MessageViews on _DiscussionRoomState {
     final question = discText(m, 'question');
     final picked = multiSelected[question] ?? const <int>{};
     final note = (multiNotes[question] ?? '').trim();
-    final ready = formatMultiAnswer(choices, picked, note).isNotEmpty && !sending;
+    final ready =
+        formatMultiAnswer(choices, picked, note).isNotEmpty && !sending;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -229,7 +235,10 @@ extension _MessageViews on _DiscussionRoomState {
               borderRadius: BorderRadius.circular(Rd.button),
               onTap: sending ? null : () => toggleMultiChoice(question, i),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: picked.contains(i) ? c.tint : c.fill,
                   borderRadius: BorderRadius.circular(Rd.button),
@@ -248,7 +257,11 @@ extension _MessageViews on _DiscussionRoomState {
                         ),
                       ),
                       child: picked.contains(i)
-                          ? ReiconView(Reicons.check, size: Ic.glyph, color: c.accent)
+                          ? ReiconView(
+                              Reicons.check,
+                              size: Ic.glyph,
+                              color: c.accent,
+                            )
                           : null,
                     ),
                     const SizedBox(width: 8),
@@ -274,7 +287,10 @@ extension _MessageViews on _DiscussionRoomState {
               borderRadius: BorderRadius.circular(Rd.button),
               onTap: sending ? null : () => editMultiNote(m),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: c.fill,
                   borderRadius: BorderRadius.circular(Rd.button),
@@ -418,7 +434,12 @@ extension _MessageViews on _DiscussionRoomState {
     );
   }
 
-  Widget fileChip(ReiconData icon, String name, String size, VoidCallback onTap) {
+  Widget fileChip(
+    ReiconData icon,
+    String name,
+    String size,
+    VoidCallback onTap,
+  ) {
     final c = PosseColors.of(context);
     return Material(
       color: c.fill,
@@ -433,13 +454,15 @@ extension _MessageViews on _DiscussionRoomState {
             children: [
               ReiconView(icon, size: Ic.small, color: c.muted),
               const SizedBox(width: 6),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 180),
-                child: Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: Fs.small, color: c.text),
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 180),
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: Fs.small, color: c.text),
+                  ),
                 ),
               ),
               if (size.isNotEmpty) ...[
@@ -491,44 +514,51 @@ extension _MessageViews on _DiscussionRoomState {
     }
     return Padding(
       padding: EdgeInsets.only(left: mine ? 0 : Ic.inline + 6, top: 4),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           if (tool.isNotEmpty) ...[
-            ReiconView(
-              tool.toLowerCase() == 'bash' || tool.toLowerCase() == 'shell'
-                  ? Reicons.terminal
-                  : Reicons.code,
-              size: Ic.inline,
-              color: c.muted,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              tool,
-              style: mono(Fs.small, color: c.text).copyWith(fontWeight: Fw.medium),
-            ),
-            if (toolInput.isNotEmpty) ...[
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  toolInput,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: mono(Fs.small, color: c.muted),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ReiconView(
+                  tool.toLowerCase() == 'bash' || tool.toLowerCase() == 'shell'
+                      ? Reicons.terminal
+                      : Reicons.code,
+                  size: Ic.inline,
+                  color: c.muted,
                 ),
-              ),
-            ],
-          ] else if (phase.isNotEmpty)
-            Flexible(
-              child: Text(
-                phase,
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    tool,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: mono(
+                      Fs.small,
+                      color: c.text,
+                    ).copyWith(fontWeight: Fw.medium),
+                  ),
+                ),
+              ],
+            ),
+            if (toolInput.isNotEmpty)
+              Text(
+                toolInput,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: Fs.small, color: c.muted),
+                style: mono(Fs.small, color: c.muted),
               ),
+          ] else if (phase.isNotEmpty)
+            Text(
+              phase,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: Fs.small, color: c.muted),
             ),
-          if (subs > 0) ...[
-            if (tool.isNotEmpty || phase.isNotEmpty) const SizedBox(width: 6),
+          if (subs > 0)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
@@ -540,7 +570,6 @@ extension _MessageViews on _DiscussionRoomState {
                 style: TextStyle(fontSize: Fs.tiny, color: c.accent),
               ),
             ),
-          ],
         ],
       ),
     );
@@ -885,9 +914,7 @@ extension _MessageViews on _DiscussionRoomState {
             if (writable)
               RowTile(
                 leading: ReiconView(
-                  m['keyAt'] == null
-                      ? Reicons.starOutline
-                      : Reicons.star,
+                  m['keyAt'] == null ? Reicons.starOutline : Reicons.star,
                   color: c.honey,
                 ),
                 title: Text(

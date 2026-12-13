@@ -194,7 +194,9 @@ class MessageBubble extends StatelessWidget {
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
               who,
@@ -205,7 +207,6 @@ class MessageBubble extends StatelessWidget {
               ),
             ),
             if (time != null) ...[
-              const SizedBox(width: 8),
               Text(
                 time,
                 style: TextStyle(
@@ -303,9 +304,7 @@ class _ThinkingRunState extends State<ThinkingRun> {
                   ),
                   const SizedBox(width: 2),
                   ReiconView(
-                    _open
-                        ? Reicons.chevronUp
-                        : Reicons.chevronDown,
+                    _open ? Reicons.chevronUp : Reicons.chevronDown,
                     size: Ic.small,
                     color: muted,
                   ),
@@ -380,9 +379,7 @@ class _ToolRunState extends State<ToolRun> {
                   ),
                   const SizedBox(width: 2),
                   ReiconView(
-                    _open
-                        ? Reicons.chevronUp
-                        : Reicons.chevronDown,
+                    _open ? Reicons.chevronUp : Reicons.chevronDown,
                     size: Ic.small,
                     color: muted,
                   ),
