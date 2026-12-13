@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.83
+
+- 升级内置图形框架 `mygo` 至 1.0 保留式 UI 引擎并完成全仓桌面视图重构与高频信号拆分：显著降低轮询与窗口切换重绘开销，恢复系统深浅色无缝切换，同步裁剪冗余死代码并修复主题残色、空工作区裁剪、定时任务表单与多窗口并发竞态等问题。
+- 补齐机器人与飞书跨端协作闭环：原生单机器人模式支持飞书卡片 2.0 富组件结果卡与底部快捷操作按钮；新增桌面/手机/飞书三端原子权限审批同步（含本会话允许同类命令）、外部第三方卡片完整解析与安全外链展示、轮次交付物汇总（修改文件直达 Diff 与真实测试状态）、排队重排以及机器人会话级配置（忙时自动延后至下轮生效）。
+- 修复手机端自定义草稿框向终端发送单行多字符文本时的括号粘贴写入，解决 Codex 吞回车变换行的问题；配合手机端 `0.1.63` 同步跨端权限审批卡、第三方卡片渲染、终端与草稿框点击顺滑切换焦点以及首页机器人卡片对齐与飞书群图标。
+
+### English
+
+- Upgraded the vendored `mygo` graphics framework to the 1.0 retained-mode UI engine and refactored all desktop views with fine-grained domain signals: reduced high-frequency polling and window-switch overhead, restored seamless system light/dark theme switching, trimmed dead code, and fixed theme residue, empty workspace clipping, schedule form layout, and multi-window races.
+- Completed cross-device Bot and Feishu collaboration workflows: native single-bot mode now supports Feishu Card 2.0 rich result cards and quick follow-up action buttons; added atomic desktop/mobile/Feishu permission approval sync (including allow-for-session rules), full read-only external card parsing with safe URL gating, per-round deliverable summaries (changed files opening straight to Diff and verified test statuses), queue reordering, and per-chat bot runtime config with deferred apply while busy.
+- Fixed single-line multi-character terminal sends from the mobile draft composer using bracketed paste so Codex submits instead of inserting a newline; pairs with mobile `0.1.63` for cross-device permission cards, external card rendering, seamless tap-to-switch focus between terminal and draft composer, and refined Home Bots alignment with inline Feishu group icons.
+
 ## 0.1.82
 
 - 接入双端内置 Winkfold 矢量头像体系（6 套风格共 118 款离线 SVG）：覆盖机器人、个人资料/协作成员、SSH 远端电脑与普通项目图标，按各自 ID 确定性分配默认头像并完整保留已有自定义上传与文字/Emoji；桌面与手机端统一为点击预览展开与图标优先操作栏，并向旧版协作房主自动降级兼容。
