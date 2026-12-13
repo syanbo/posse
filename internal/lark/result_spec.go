@@ -236,21 +236,24 @@ func sanitizeCardElement(m map[string]any) (map[string]any, bool) {
 		}
 		cp["elements"] = cleaned
 	}
-	if cols, ok := cp["columns"].([]any); ok {
-		newCols := make([]any, 0, len(cols))
-		for _, col := range cols {
-			cm, ok := col.(map[string]any)
-			if !ok {
-				continue
+	// 仅 column_set 的 columns 子项是带 tag="column" 的布局元素；table 的 columns 是表头列定义（无 tag），需原样保留。
+	if tag == "column_set" {
+		if cols, ok := cp["columns"].([]any); ok {
+			newCols := make([]any, 0, len(cols))
+			for _, col := range cols {
+				cm, ok := col.(map[string]any)
+				if !ok {
+					continue
+				}
+				if cleanedCol, keep := sanitizeCardElement(cm); keep {
+					newCols = append(newCols, cleanedCol)
+				}
 			}
-			if cleanedCol, keep := sanitizeCardElement(cm); keep {
-				newCols = append(newCols, cleanedCol)
+			if len(newCols) == 0 {
+				return nil, false
 			}
+			cp["columns"] = newCols
 		}
-		if len(newCols) == 0 {
-			return nil, false
-		}
-		cp["columns"] = newCols
 	}
 	if acts, ok := cp["actions"].([]any); ok {
 		cleaned := sanitizeCardElements(acts)
@@ -266,11 +269,12 @@ func sanitizeCardElement(m map[string]any) (map[string]any, bool) {
 			delete(cp, "extra")
 		}
 	}
-	// interactive_container 上的 callback 行为同样禁止伪造。
-	if tag == "interactive_container" {
-		if _, hasBeh := cp["behaviors"]; hasBeh {
-			stripCallbackBehaviors(cp)
-		}
+	// 任意交互组件（interactive_container / select / picker / overflow / checker 等）均剥离伪造的 callback 行为与 value。
+	if _, hasBeh := cp["behaviors"]; hasBeh {
+		stripCallbackBehaviors(cp)
+	}
+	if _, hasVal := cp["value"]; hasVal {
+		delete(cp, "value")
 	}
 	return cp, true
 }

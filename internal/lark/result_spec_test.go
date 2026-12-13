@@ -98,7 +98,17 @@ func TestParseResultDirectiveAndSanitize(t *testing.T) {
 		t.Fatalf("oversized custom card should degrade to empty spec while keeping actions: body=%q specLen=%d acts=%v", body, len(spec), acts)
 	}
 
-	// 6. 流式草稿隐藏未输出完的 posse-lark JSON 尾块
+	// 6. Card 2.0 table 组件（columns 无 tag）必须完整保留，同时剥离其他交互组件上的伪造 callback value
+	tableCard := `{"schema":"2.0","body":{"elements":[{"tag":"table","page_size":5,"columns":[{"name":"id","display_name":"单号","data_type":"text"}],"rows":[{"id":"20261213-2417"}]},{"tag":"select_static","value":{"action":"perm_allow"},"placeholder":{"tag":"plain_text","content":"x"}}]}}`
+	sanitizedTable, ok := SanitizeResultCardSpec([]byte(tableCard))
+	if !ok || !strings.Contains(sanitizedTable, `"tag":"table"`) || !strings.Contains(sanitizedTable, `"display_name":"单号"`) {
+		t.Fatalf("table element columns must be preserved: ok=%v json=%s", ok, sanitizedTable)
+	}
+	if strings.Contains(sanitizedTable, "perm_allow") {
+		t.Fatalf("forged callback value on non-button element must be stripped: %s", sanitizedTable)
+	}
+
+	// 7. 流式草稿隐藏未输出完的 posse-lark JSON 尾块
 	draft := "排查结论已出\n\n```posse-lark\n{\"card\":{\"schema\":\"2.0\""
 	if got := StripPartialResultDirective(draft); got != "排查结论已出" {
 		t.Fatalf("StripPartialResultDirective = %q, want %q", got, "排查结论已出")
