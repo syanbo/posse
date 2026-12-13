@@ -139,6 +139,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   late final VoiceController _voice;
   var _draftOpen = false;
   var _wasDraftPinned = true;
+  var _preferDraftFocus = true;
   var _draftHeight = 0.0;
   var _draftSending = false;
   var _busy = false;
@@ -169,13 +170,21 @@ class _TerminalScreenState extends State<TerminalScreen>
     _dismissKeyboard();
   }
 
+  void _syncPreferredFocus() {
+    if (_focus.hasFocus) {
+      _preferDraftFocus = false;
+    } else if (_draftFocus.hasFocus) {
+      _preferDraftFocus = true;
+    }
+  }
+
   /// 点快捷键栏的键盘键走这里：键盘弹着就放下，收着就弹出来。
   void _toggleKeyboard() {
     if (MediaQuery.viewInsetsOf(context).bottom > 0) {
       _dismissKeyboard();
       return;
     }
-    if (_draftVisible) {
+    if (_draftVisible && _preferDraftFocus) {
       final hadFocus = _draftFocus.hasFocus;
       _draftFocus.requestFocus();
       // 新获焦交由 EditableText 自己 attach 并弹键盘，避免在 attach 前抢发裸 TextInput.show；
@@ -190,10 +199,12 @@ class _TerminalScreenState extends State<TerminalScreen>
     _showKeyboard();
   }
 
-  /// 点终端只弹键盘、不收：输入框就在终端里，键盘弹着时点一下多半是在挪光标、点选项。收起用快捷键栏的键盘键。
+  /// 点终端只弹键盘、不收：输入框就在终端里，焦点已在终端且键盘弹着时点一下多半是在挪光标、点选项。
+  /// 若当前焦点在草稿框等其他输入控件，即使键盘已弹起也直接切给终端；
+  /// 同微任务交接焦点不会触发 TextInput.hide，软键盘保持不落不闪。
   void _showKeyboard() {
-    if (MediaQuery.viewInsetsOf(context).bottom > 0) return;
     if (_focus.hasFocus) {
+      if (MediaQuery.viewInsetsOf(context).bottom > 0) return;
       // 焦点仍在终端但键盘被系统收起（或连接已被平台关闭）时，重建 flterm 输入连接并拉起输入法。
       if (_controller.keyboardState == KeyboardState.showing) {
         _controller.hideKeyboard();
@@ -214,6 +225,9 @@ class _TerminalScreenState extends State<TerminalScreen>
       ..onResize = _onResize;
     _wasDraftPinned = _draftPinned;
     _draftOpen = _draftPinned;
+    _preferDraftFocus = _draftPinned;
+    _focus.addListener(_syncPreferredFocus);
+    _draftFocus.addListener(_syncPreferredFocus);
     _voice = VoiceController(
       readConfig: () => VoiceConfig.fromSettings(widget.model.settings),
       readContextTerms: _voiceContextTerms,
@@ -449,6 +463,8 @@ class _TerminalScreenState extends State<TerminalScreen>
     _scroll.dispose();
     _pose.dispose();
     _contentRows.dispose();
+    _focus.removeListener(_syncPreferredFocus);
+    _draftFocus.removeListener(_syncPreferredFocus);
     _focus.dispose();
     _draftController.dispose();
     _draftFocus.dispose();
@@ -506,6 +522,8 @@ class _TerminalScreenState extends State<TerminalScreen>
       _wasDraftPinned = pinned;
       if (pinned) {
         _draftOpen = true;
+        // 正在终端打字时不抢走下一次键盘恢复目标。
+        if (!_focus.hasFocus) _preferDraftFocus = true;
       } else if (_draftController.text.isEmpty &&
           !_voice.isBusy &&
           !_voice.hasFailedRetry) {

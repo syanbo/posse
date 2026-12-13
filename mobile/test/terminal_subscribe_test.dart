@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flterm/flterm.dart' show TerminalView;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
@@ -322,6 +324,252 @@ void main() {
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
     expect(rpc.subscriptions.length, greaterThan(beforeBgSubs));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('草稿框获焦且键盘弹起时点击终端顺滑切焦点且不收起键盘', (tester) async {
+    final rpc = _LiveRpc();
+    final model = _Model(rpc);
+    const tab = SessionTab(worktreeId: 'w', title: 'codex', terminalId: 't1');
+    model.bind(tab);
+
+    final textInputCalls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.textInput,
+      (call) async {
+        textInputCalls.add(call.method);
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.textInput,
+        null,
+      );
+    });
+
+    final keyboardInset = ValueNotifier<double>(0);
+    addTearDown(keyboardInset.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<double>(
+          valueListenable: keyboardInset,
+          builder: (context, inset, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(viewInsets: EdgeInsets.only(bottom: inset)),
+            child: child!,
+          ),
+          child: TerminalScreen(model: model, tab: tab),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final draftFinder = find.byKey(const Key('terminal-draft-field'));
+    final termFinder = find.byType(TerminalView);
+    expect(draftFinder, findsOneWidget);
+    expect(termFinder, findsOneWidget);
+
+    FocusNode draftNode() => tester.widget<TextField>(draftFinder).focusNode!;
+    FocusNode termNode() => tester.widget<TerminalView>(termFinder).focusNode!;
+
+    // 1. 聚焦底部草稿框并模拟系统键盘已弹起
+    await tester.tap(draftFinder);
+    await tester.pump();
+    keyboardInset.value = 300;
+    await tester.pump();
+    expect(draftNode().hasFocus, isTrue);
+    expect(termNode().hasFocus, isFalse);
+
+    Offset visibleTerminalPoint() =>
+        tester.getTopLeft(termFinder) + const Offset(40, 40);
+
+    // 2. 键盘弹起状态下点击终端画面：焦点应直接顺滑切给终端，且全程不触发 TextInput.hide
+    textInputCalls.clear();
+    await tester.tapAt(visibleTerminalPoint());
+    await tester.pump();
+    expect(termNode().hasFocus, isTrue);
+    expect(draftNode().hasFocus, isFalse);
+    expect(textInputCalls, isNot(contains('TextInput.hide')));
+    expect(textInputCalls, contains('TextInput.setClient'));
+    expect(textInputCalls, contains('TextInput.show'));
+
+    // 3. 反向点击草稿框：焦点顺滑切回草稿框，同样不触发 TextInput.hide
+    textInputCalls.clear();
+    await tester.tap(draftFinder);
+    await tester.pump();
+    expect(draftNode().hasFocus, isTrue);
+    expect(termNode().hasFocus, isFalse);
+    expect(textInputCalls, isNot(contains('TextInput.hide')));
+    expect(textInputCalls, contains('TextInput.setClient'));
+    expect(textInputCalls, contains('TextInput.show'));
+
+    // 4. 切去终端后点键盘键收起再打开，恢复到终端而非强行抢回草稿框
+    await tester.tapAt(visibleTerminalPoint());
+    await tester.pump();
+    expect(termNode().hasFocus, isTrue);
+
+    final kbDown = find.byReicon(Reicons.keyboardHide);
+    expect(kbDown, findsOneWidget);
+    await tester.tap(kbDown);
+    await tester.pump();
+    keyboardInset.value = 0;
+    await tester.pump();
+    expect(termNode().hasFocus, isFalse);
+    expect(draftNode().hasFocus, isFalse);
+
+    final kbOpen = find.byReicon(Reicons.keyboard);
+    expect(kbOpen, findsOneWidget);
+    await tester.tap(kbOpen);
+    await tester.pump();
+    expect(termNode().hasFocus, isTrue);
+    expect(draftNode().hasFocus, isFalse);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('电脑布局下草稿框与终端顺滑切焦点且不收起键盘', (tester) async {
+    final rpc = _LiveRpc();
+    final model = _Model(rpc);
+    model.settings.deskLayout = true;
+    const tab = SessionTab(worktreeId: 'w', title: 'codex', terminalId: 't1');
+    model.bind(tab);
+
+    final textInputCalls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.textInput,
+      (call) async {
+        textInputCalls.add(call.method);
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.textInput,
+        null,
+      );
+    });
+
+    final keyboardInset = ValueNotifier<double>(0);
+    addTearDown(keyboardInset.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<double>(
+          valueListenable: keyboardInset,
+          builder: (context, inset, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(viewInsets: EdgeInsets.only(bottom: inset)),
+            child: child!,
+          ),
+          child: TerminalScreen(model: model, tab: tab),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    rpc.pushSnapshot(rpc.latestSid, cols: 140, rows: 45, text: 'desk-focus');
+    await tester.pump();
+    await tester.pump();
+
+    final draftFinder = find.byKey(const Key('terminal-draft-field'));
+    final termFinder = find.byType(TerminalView);
+    expect(draftFinder, findsOneWidget);
+    expect(termFinder, findsOneWidget);
+
+    FocusNode draftNode() => tester.widget<TextField>(draftFinder).focusNode!;
+    FocusNode termNode() => tester.widget<TerminalView>(termFinder).focusNode!;
+
+    await tester.tap(draftFinder);
+    await tester.pump();
+    keyboardInset.value = 300;
+    await tester.pump();
+    expect(draftNode().hasFocus, isTrue);
+    expect(termNode().hasFocus, isFalse);
+
+    // 电脑布局点击终端区域：焦点直接切给终端，全程不触发 TextInput.hide
+    textInputCalls.clear();
+    await tester.tapAt(tester.getTopLeft(termFinder) + const Offset(40, 40));
+    await tester.pump();
+    expect(termNode().hasFocus, isTrue);
+    expect(draftNode().hasFocus, isFalse);
+    expect(textInputCalls, isNot(contains('TextInput.hide')));
+    expect(textInputCalls, contains('TextInput.setClient'));
+    expect(textInputCalls, contains('TextInput.show'));
+
+    // 反向点击草稿框：焦点切回草稿框且不触发 TextInput.hide
+    textInputCalls.clear();
+    await tester.tap(draftFinder);
+    await tester.pump();
+    expect(draftNode().hasFocus, isTrue);
+    expect(termNode().hasFocus, isFalse);
+    expect(textInputCalls, isNot(contains('TextInput.hide')));
+    expect(textInputCalls, contains('TextInput.setClient'));
+    expect(textInputCalls, contains('TextInput.show'));
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('终端获焦时开启常驻草稿栏不劫持下次键盘恢复目标', (tester) async {
+    final rpc = _LiveRpc();
+    final model = _Model(rpc);
+    model.settings.terminalDraftOpenByDefault = false;
+    const tab = SessionTab(worktreeId: 'w', title: 'codex', terminalId: 't1');
+    model.bind(tab);
+
+    final keyboardInset = ValueNotifier<double>(0);
+    addTearDown(keyboardInset.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<double>(
+          valueListenable: keyboardInset,
+          builder: (context, inset, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(viewInsets: EdgeInsets.only(bottom: inset)),
+            child: child!,
+          ),
+          child: TerminalScreen(model: model, tab: tab),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final termFinder = find.byType(TerminalView);
+    FocusNode termNode() => tester.widget<TerminalView>(termFinder).focusNode!;
+    await tester.tapAt(tester.getTopLeft(termFinder) + const Offset(40, 40));
+    await tester.pump();
+    keyboardInset.value = 300;
+    await tester.pump();
+    expect(termNode().hasFocus, isTrue);
+
+    // 终端活跃输入期间在设置里打开常驻草稿栏
+    model.settings.terminalDraftOpenByDefault = true;
+    model.bind(tab);
+    await tester.pump();
+    final draftFinder = find.byKey(const Key('terminal-draft-field'));
+    expect(draftFinder, findsOneWidget);
+    FocusNode draftNode() => tester.widget<TextField>(draftFinder).focusNode!;
+    expect(termNode().hasFocus, isTrue);
+
+    // 收起再打开键盘，仍应恢复到终端而非切给草稿框
+    await tester.tap(find.byReicon(Reicons.keyboardHide));
+    await tester.pump();
+    keyboardInset.value = 0;
+    await tester.pump();
+    expect(termNode().hasFocus, isFalse);
+
+    await tester.tap(find.byReicon(Reicons.keyboard));
+    await tester.pump();
+    expect(termNode().hasFocus, isTrue);
+    expect(draftNode().hasFocus, isFalse);
+
     await tester.pumpWidget(const SizedBox());
   });
 }
