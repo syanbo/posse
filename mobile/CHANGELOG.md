@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.63
+
+- 终端画面与底部草稿框支持点击顺滑切换焦点：草稿框聚焦且软键盘弹起时，点按终端区域直接将焦点交接给终端直输，软键盘保持不落不闪（反向切回草稿框同理）；键盘开关按钮同步记忆最近使用的输入框，不再强行抢回草稿框。
+- 配合桌面端 `0.1.83` 补齐讨论页跨端权限审批与第三方卡片展示：内嵌权限卡支持「允许 / 本会话允许同类 / 拒绝」并具备只读拦截与防连点保护；外部第三方卡片补全安全外链、元数据与降级回退展示。
+- 优化首页机器人卡片与窄屏排版：对齐「机器人」标题行右侧计数与按钮纵轴，去掉子会话行左侧冗余灰圆点，飞书群改用与桌面端一致的官方三色飞书行内图标；同步适配窄屏与放大字号下的扫码底栏、消息与用量布局。
+
+### English
+
+- Seamless tap-to-switch focus between the terminal view and the bottom draft composer: tapping the terminal while typing in the draft bar hands focus directly to the terminal without dismissing or bouncing the soft keyboard (and vice versa), while the keyboard toggle remembers your last active input target.
+- Paired with desktop `0.1.83` for cross-device permission approval cards (Allow / Allow for session / Deny with read-only gating and double-submit protection) and complete read-only external card rendering (safe HTTP links, metadata, and fallback text).
+- Refined Home Bots card and narrow-screen layouts: aligned the Bots count with the right action axis, removed decorative bullet dots from sub-chat rows, switched Feishu groups to the official inline three-color Feishu icon matching desktop, and fixed narrow-screen / large-text wrapping on scan buttons, messages, and usage metadata.
+
 ## 0.1.62
 
 - 配合桌面端 `0.1.82` 接入内置 Winkfold 矢量头像体系（6 套风格 118 款离线 SVG）：覆盖机器人、个人资料/协作成员、SSH 远端电脑与普通项目图标，按 ID 确定性分配默认头像并保留已有自定义上传与文字/Emoji；个人资料页改为点击大头像与图标优先操作栏，选择面板 6 套风格标签单屏完整展示。
