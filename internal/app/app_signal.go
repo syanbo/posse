@@ -87,8 +87,15 @@ func (a *app) bumpScoped(fn func(*appSignals)) {
 		return
 	}
 	fn(&a.sigs)
-	if owner := a.windowOwner(); owner != nil && owner != a {
+	owner := a.windowOwner()
+	if owner != nil && owner != a {
 		fn(&owner.sigs)
+	}
+	// owner 发起的局部刷新也要下发到当前展示中的远端视图，避免远端态漏刷 owner 共享控件。
+	if owner == a {
+		if disp := a.displayed(); disp != nil && disp != a {
+			fn(&disp.sigs)
+		}
 	}
 }
 
@@ -99,8 +106,12 @@ func (a *app) markDirty() {
 		return
 	}
 	a.sigs.bump()
-	if owner := a.windowOwner(); owner != nil && owner != a {
+	owner := a.windowOwner()
+	if owner != nil && owner != a {
 		owner.sigs.bump()
+	}
+	if disp := a.displayed(); disp != nil && disp != a && disp != owner {
+		disp.sigs.bump()
 	}
 }
 

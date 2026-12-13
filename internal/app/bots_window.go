@@ -146,8 +146,7 @@ func (a *app) presentRolesMenu(items []ui.MenuEntry, x, y float32, choose func(i
 	if owner == nil {
 		return
 	}
-	owner.rolesWin.sysMenu = sysMenu{items: items, choose: choose, st: menuState{open: true, x: x, y: y}}
-	owner.markDirty()
+	owner.rolesWin.sysMenu.present(items, x, y, choose)
 }
 
 func (a *app) rolesSysMenuView() {
@@ -155,16 +154,7 @@ func (a *app) rolesSysMenuView() {
 	if owner == nil {
 		return
 	}
-	sm := &owner.rolesWin.sysMenu
-	if !sm.st.open {
-		return
-	}
-	choose := sm.choose
-	contextMenuAt(&sm.st, func(m *popMenu) {
-		addEntries(m, sm.items, func(id int) {
-			owner.update(func() { choose(id) })
-		})
-	})
+	owner.sysMenuViewFor(&owner.rolesWin.sysMenu)
 }
 
 func (a *app) openRolesWindow() {
@@ -324,7 +314,7 @@ func (a *app) resetRolesWindowClosedState() {
 	rw.confirming = false
 	rw.confirmDo = nil
 	rw.confirmSecondaryDo = nil
-	rw.sysMenu = sysMenu{}
+	rw.sysMenu.close()
 }
 
 func (a *app) defaultRepoScanWorkspaceID() string {
@@ -705,9 +695,11 @@ func (a *app) rolesConfirmDialog() {
 					do := rw.confirmSecondaryDo
 					pressable(accentButton(rw.confirmSecondaryVerb)).OnClick(func() { runAction(do) })
 				}
-				okBtn := accentButton(rw.confirmVerb)
+				var okBtn ui.Element
 				if rw.confirmDanger && !rw.confirmBlocked {
 					okBtn = pillDangerButton(rw.confirmVerb)
+				} else {
+					okBtn = accentButton(rw.confirmVerb)
 				}
 				do := rw.confirmDo
 				pressable(okBtn).OnClick(func() { runAction(do) })
@@ -722,9 +714,12 @@ func (a *app) rolesWindowView() {
 	owner := a.rolesOwner()
 	c.PresentMenus(owner.presentRolesMenu)
 	applyPosseThemes(c)
-	owner.reactiveOn((*appSignals).rolesSig, func() {
+	owner.runPending()
+	ui.Watch(owner.sigs.rolesSig().Get, func(_, _ uint64) {
 		applyPosseThemes(c)
 		owner.runPending()
+	})
+	owner.reactiveOn((*appSignals).rolesSig, func() {
 		if c.Vibrancy().Get() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
 			c.Root().Style(style.Background(style.Transparent))
 		}
@@ -862,8 +857,8 @@ func (a *app) rolesWindowView() {
 		})
 
 		owner.rolesConfirmDialog()
-		owner.rolesSysMenuView()
 	})
+	owner.rolesSysMenuView()
 }
 
 func (a *app) rolesRepoScanBar(m locales.Messages) {

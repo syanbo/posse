@@ -419,6 +419,7 @@ func (a *app) handleWebPermission(wd *webDoc, req mygo.PermissionRequest) bool {
 		origin := req.Origin
 		a.win.Update(func() {
 			wd.pendingPerm = &pendingWebPerm{origin: origin, kind: firstMissing}
+			a.markDirty()
 		})
 	}
 	return false
@@ -476,6 +477,7 @@ func (a *app) maybeProbeLoopbackRetry(wd *webDoc) {
 			wd.retryProbing = false
 			if err == nil && wd.view != nil && !wd.view.IsDestroyed() && wd.failed != "" && !wd.crashed && wd.failedCert == nil && wd.url == targetURL {
 				a.reloadWeb(wd)
+				a.markDirty()
 			}
 		})
 	}()

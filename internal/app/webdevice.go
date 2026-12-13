@@ -256,23 +256,29 @@ func (a *app) menuWeb(action string) {
 	switch action {
 	case "reload":
 		a.reloadWeb(wd)
+		a.markDirty()
 	case "hardReload":
 		if wd.url == "" {
 			return
 		}
 		if wd.firstURL != "" || wd.failed != "" || wd.crashed {
 			a.reloadWeb(wd)
+			a.markDirty()
 			return
 		}
 		wd.view.Page().ReloadIgnoringCache()
 	case "mobile":
 		a.toggleWebDevice(wd)
+		a.markDirty()
 	case "devtools":
 		a.toggleWebDevTools(wd)
+		a.markDirty()
 	case "find":
 		a.openWebFind(wd)
+		a.markDirty()
 	case "inspect":
 		a.toggleWebInspect(wd)
+		a.markDirty()
 	}
 }
 

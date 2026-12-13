@@ -682,19 +682,60 @@ func (a *app) branchPopWidth() float32 {
 // branchPopGrip 是分支弹窗离按钮远的那一边调宽的把手：弹窗贴着左边时在右边缘、往右拖变宽，贴着右边（分支在标签栏）时在左边缘、往左拖变宽，
 // 长分支名和远端名看得全；松手才写 ui.json。
 func (a *app) branchPopGrip(widthSig *ui.Signal[float32]) {
-	grip := resizeGrip("branch-pop-grip", func(dx float32) {
-		if a.state.GitInTabBar {
-			dx = -dx
-		}
-		w := min(max(a.branchPopWidth()+dx, branchPopMin), branchPopMax)
-		a.state.BranchPopWidth = w
-		widthSig.Set(w)
-	}, a.saveState).Style(style.Top(12), style.Bottom(12), style.Width(6))
+	// 热区覆盖整个弹窗高度（Top(0)/Bottom(0)），仅视觉强调条上下内缩 12pt 以避开弹窗圆角；
+	// 拖拽时只更新 widthSig 而不调 markDirty，避免中途重建销毁把手。
+	grip := ui.Box().Key("branch-pop-grip").Style(
+		style.Position(style.Absolute),
+		style.Top(0),
+		style.Bottom(0),
+		style.Width(6),
+		style.Cursor(style.CursorResizeEW),
+	)
 	if a.state.GitInTabBar {
 		grip.Style(style.Left(0))
 	} else {
-		grip.Style(style.Left(style.Auto), style.Right(0))
+		grip.Style(style.Right(0))
 	}
+	var held, hot bool
+	var lastX float32
+	grip.OnHover(func(in bool) {
+		hot = in
+		grip.Repaint()
+	})
+	grip.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				held = true
+				lastX = ev.Window.X
+				grip.Repaint()
+			}
+		case ui.PointerMove:
+			if held {
+				dx := ev.Window.X - lastX
+				lastX = ev.Window.X
+				if dx != 0 {
+					if a.state.GitInTabBar {
+						dx = -dx
+					}
+					w := min(max(a.branchPopWidth()+dx, branchPopMin), branchPopMax)
+					a.state.BranchPopWidth = w
+					widthSig.Set(w)
+				}
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if held {
+				held = false
+				a.saveState()
+				grip.Repaint()
+			}
+		}
+	})
+	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if (hot || held) && r.H > 24 {
+			pt.Fill(ui.Rect{X: r.X + 2, Y: r.Y + 12, W: 2, H: r.H - 24}, pt.Theme().Accent, 1)
+		}
+	})
 }
 
 // popupItem 是弹窗里的一行操作。

@@ -437,7 +437,11 @@ func (a *app) reportExternalOpenErr(err error) {
 	}
 	local := a.windowOwner()
 	if local.win != nil {
-		local.win.Update(func() { local.displayed().err = errtext.Text(err) })
+		local.win.Update(func() {
+			shown := local.displayed()
+			shown.err = errtext.Text(err)
+			shown.markDirty()
+		})
 	}
 }
 

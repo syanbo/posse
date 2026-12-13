@@ -142,8 +142,8 @@ func (a *app) loadMemory() {
 			qctx, qcancel := context.WithTimeout(ctx, 4*time.Second)
 			defer qcancel()
 			res, err := r.client.DaemonMemory(qctx, expanded)
-			// 用 a.update 而非 r.update：连接换代时也必须清掉 poll.busy，避免浮窗永久卡在 busy。
-			a.update(func() {
+			// 用 a.updateScoped(a.markMemoryDirty, ...) 而非 r.update：连接换代时也必须清掉 poll.busy，且仅刷新内存域。
+			a.updateScoped(a.markMemoryDirty, func() {
 				m := &a.mem
 				if m.loadGen != gen {
 					return
@@ -223,7 +223,7 @@ func (a *app) loadMemory() {
 			rows = append(rows, r)
 		}
 		slices.SortFunc(rows, func(x, y memWorkspace) int { return cmp.Compare(y.kb, x.kb) })
-		a.update(func() {
+		a.updateScoped(a.markMemoryDirty, func() {
 			m := &a.mem
 			m.poll.done()
 			m.rows, m.terms = rows, total
@@ -296,9 +296,12 @@ func (a *app) memoryButton() {
 		openSig.Set(!m.open)
 	})
 	ui.Popover(b, openSig, func(panel ui.Element) {
-		if m.poll.due(memRefresh) {
-			a.loadMemory()
-		}
+		ui.OnCleanup(func() {
+			if m.poll.cancel != nil {
+				m.poll.cancel()
+				m.poll.cancel = nil
+			}
+		})
 		a.memoryPanel()
 	})
 }
@@ -364,9 +367,27 @@ func remoteMemoryRows(res rpc.DaemonMemoryResult) []memWorkspace {
 }
 
 func (a *app) memoryPanel() {
-	a.reactiveOn((*appSignals).memSig, func() {
+	if ui.InWindow() && a.sigs.postCtx.Load() == nil {
+		a.bindWindowCtx(ui.Current())
+	}
+	// memoryButton 位于 statusBar 的 statusSig 动态域内（inBuild > 0），
+	// 不能走 reactiveOn（会被 inBuild > 0 短路跳过订阅），须直接建独立 ui.Dynamic 订阅 memSig，
+	// 并把 m.poll.due(memRefresh) 放进该动态域内以持续驱动 3 秒周期采样与 markMemoryDirty 原地刷新。
+	ui.Dynamic(func() {
+		a.sigs.memSig().Get()
+		if ui.InWindow() {
+			c := ui.Current()
+			_ = currentTheme(c)
+			_ = reduceMotion(c)
+		}
+		a.sigs.inBuild++
+		defer func() { a.sigs.inBuild-- }()
+
 		l := L()
 		m := &a.mem
+		if m.open && m.poll.due(memRefresh) {
+			a.loadMemory()
+		}
 		if a.remoteHost() {
 			host := a.hostName(l)
 			terms := m.terms
@@ -395,7 +416,7 @@ func (a *app) memoryPanel() {
 						pressable(textButton(l.CommonRetry())).OnClick(func() {
 							m.remoteErr = ""
 							m.poll.at = time.Time{}
-							a.markDirty()
+							a.markMemoryDirty()
 						})
 					})
 					return
@@ -489,14 +510,14 @@ func (a *app) memoryTermRows(m *memView) {
 								if !open && x.procs == nil && !m.poll.busy {
 									m.poll.at = time.Time{} // 马上统计这个终端的明细
 								}
-								a.markDirty()
+								a.markMemoryDirty()
 							})
 							if a.request().canWrite() {
 								menuTerm := term
 								if full == nil {
 									menuTerm.Running = true
 								}
-								contextMenu(row, func(pm *popMenu) {
+								contextMenuKey(row, "mem:"+menuTerm.ID, func(pm *popMenu) {
 									if !menuTerm.Parked && a.supportsRestart() {
 										if pm.Item(l.TabQuickRestart()).Icon(iconRefresh).Disabled(a.restarting[menuTerm.ID]).Chosen() {
 											a.restartTerminal(menuTerm)

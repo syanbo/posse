@@ -929,6 +929,7 @@ var posseThemePairCache struct {
 	uiSmooth bool
 	fsBody   float32
 	fwBody   int
+	fwBold   int
 	lt, dt   *ui.Theme
 }
 
@@ -940,6 +941,7 @@ func posseThemePair() (light, dark *ui.Theme) {
 		posseThemePairCache.uiSmooth == uiSmooth &&
 		posseThemePairCache.fsBody == fsBody &&
 		posseThemePairCache.fwBody == fwBody &&
+		posseThemePairCache.fwBold == fwBold &&
 		posseThemePairCache.lt != nil && posseThemePairCache.dt != nil {
 		return posseThemePairCache.lt, posseThemePairCache.dt
 	}
@@ -951,6 +953,7 @@ func posseThemePair() (light, dark *ui.Theme) {
 	posseThemePairCache.uiSmooth = uiSmooth
 	posseThemePairCache.fsBody = fsBody
 	posseThemePairCache.fwBody = fwBody
+	posseThemePairCache.fwBold = fwBold
 	posseThemePairCache.lt = &lcp
 	posseThemePairCache.dt = &dcp
 	return posseThemePairCache.lt, posseThemePairCache.dt

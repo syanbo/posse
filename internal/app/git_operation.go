@@ -284,9 +284,13 @@ func (spec *gitWriteSpec[P, R]) release(a *app, s *targetGitOp[P, R]) {
 		spec.releaseFn(a, s)
 		return
 	}
+	if spec.busySlot == nil {
+		s.repos = nil
+		return
+	}
 	for _, g := range s.repos {
 		slot := spec.busySlot(g)
-		if *slot == s {
+		if slot != nil && *slot == s {
 			g.busy, g.busyKind, g.cancel = "", "", nil
 			*slot = nil
 			if spec.onRelease != nil {
@@ -337,7 +341,7 @@ func (spec *gitWriteSpec[P, R]) repoWritable(a *app, g *gitState) bool {
 	for _, view := range a.files {
 		for _, candidate := range view.repos.list {
 			if candidate == g || candidate.identity.CommonDir != "" && candidate.identity.CommonDir == g.identity.CommonDir {
-				if candidate.busy != "" && (s == nil || *spec.busySlot(candidate) != s) {
+				if candidate.busy != "" && (s == nil || spec.busySlot == nil || *spec.busySlot(candidate) != s) {
 					return false
 				}
 			}
@@ -488,10 +492,11 @@ func (spec *gitWriteSpec[P, R]) run(a *app, m locales.Messages, target gitOperat
 		if !r.current() {
 			a.update(func() {
 				s.done = true
+				// 先释放占用槽，再运行 onStale（如推送预览重载、后续排队动作），与重构前顺序一致。
+				spec.release(a, s)
 				if hooks.onStale != nil {
 					hooks.onStale(s)
 				}
-				spec.release(a, s)
 			})
 			return
 		}

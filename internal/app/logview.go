@@ -511,15 +511,19 @@ func paneWidth(w float32, p pane) float32 {
 	return min(max(w, p.lo), p.hi)
 }
 
-// paneWidthSigs 为可拖动分栏保存列宽信号，拖动时直接驱动列宽而无需重建整棵视图树。
-var paneWidthSigs = map[*float32]*ui.Signal[float32]{}
-
-func paneWidthSig(width *float32, p pane) *ui.Signal[float32] {
+// paneWidthSig 为可拖动分栏返回绑定在 app 实例上的列宽信号，避免包级 map 常驻泄漏 *app，
+// 且宽度变化时复用既有信号，避免既有订阅者失联。
+func (a *app) paneWidthSig(width *float32, p pane) *ui.Signal[float32] {
 	cur := paneWidth(*width, p)
-	sig := paneWidthSigs[width]
-	if sig == nil || sig.Peek() != cur {
+	if a.paneWidthSigs == nil {
+		a.paneWidthSigs = map[*float32]*ui.Signal[float32]{}
+	}
+	sig := a.paneWidthSigs[width]
+	if sig == nil {
 		sig = ui.NewSignal(cur)
-		paneWidthSigs[width] = sig
+		a.paneWidthSigs[width] = sig
+	} else if sig.Peek() != cur && ui.InWindow() {
+		ui.Current().Post(func() { sig.Set(cur) })
 	}
 	return sig
 }
@@ -527,7 +531,7 @@ func paneWidthSig(width *float32, p pane) *ui.Signal[float32] {
 // paneDivider 是两栏之间的分栏线，左右拖调宽 width 那一栏，松手才写 ui.json。
 // dir 是那一栏在线的哪边：1 是左边（往右拖变宽），-1 是右边。
 func (a *app) paneDivider(key string, width *float32, p pane, dir float32) {
-	sig := paneWidthSig(width, p)
+	sig := a.paneWidthSig(width, p)
 	vline().Children(func() {
 		resizeGrip(key, func(dx float32) {
 			w := min(max(paneWidth(*width, p)+dir*dx, p.lo), p.hi)
@@ -544,7 +548,7 @@ func (a *app) logView(w *workspace, v *filesView, d *fileDoc) {
 		return
 	}
 	_, p := curPalette()
-	refsW := paneWidthSig(&a.state.LogRefsWidth, logRefsPane)
+	refsW := a.paneWidthSig(&a.state.LogRefsWidth, logRefsPane)
 	ui.Row().Style(style.Grow(1), style.Align(style.Stretch)).Children(func() {
 		ui.Column().Style(style.Width(refsW.Get), style.NoShrink(true), style.Background(p.band)).Children(func() { a.logRefs(v, d) })
 		a.paneDivider("log-refs-grip", &a.state.LogRefsWidth, logRefsPane, 1)
@@ -635,7 +639,7 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 			})
 		})
 		if ld.commit != nil {
-			detailW := paneWidthSig(&a.state.LogDetailWidth, logDetailPane)
+			detailW := a.paneWidthSig(&a.state.LogDetailWidth, logDetailPane)
 			a.paneDivider("log-detail-grip", &a.state.LogDetailWidth, logDetailPane, -1)
 			ui.Column().Style(style.Width(detailW.Get), style.NoShrink(true)).Children(func() {
 				a.commitDetail(w, v, ld.commit, true, func() { ld.listEl.Focus() })
@@ -1195,7 +1199,7 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 			f.bar(a, scope)
 		})
 		if bd.sel != nil {
-			detailW := paneWidthSig(&a.state.LogDetailWidth, logDetailPane)
+			detailW := a.paneWidthSig(&a.state.LogDetailWidth, logDetailPane)
 			a.paneDivider("log-detail-grip", &a.state.LogDetailWidth, logDetailPane, -1)
 			ui.Column().Style(style.Width(detailW.Get), style.NoShrink(true)).Children(func() { a.commitDetail(w, v, bd.sel, false, nil) })
 		}

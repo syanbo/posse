@@ -194,6 +194,7 @@ type menuState struct {
 	anchor       ui.Element
 	panelEl      ui.Element
 	mountKey     menuMountKey
+	ambiguous    bool // 无显式 key 且同一调用点在单次构建中挂载了多个锚点（列表循环），禁止跨行猜接管
 	animatedGen  uint64
 	animatedInst uint64
 }
@@ -312,13 +313,19 @@ func menuStateFor(e ui.Element, skip int, explicitKey string) *menuState {
 					continue
 				}
 				b := cand.anchor.Bounds()
-				unlaid := b.W == 0 && b.H == 0
-				if target == nil && st.open && !cand.open && unlaid {
-					target = cand
-					continue
-				}
-				if unlaid {
+				if b.W == 0 && b.H == 0 {
 					out = append(out, cand)
+				}
+			}
+			// 无显式 key 时仅在打开瞬间无同调用点多活兄弟且新构建候选唯一时接管，
+			// 既不误伤布局前多次重建的单元素，又杜绝把循环第 N 行菜单劫持到第 0 行。
+			if st.open && (explicitKey != "" || (!st.ambiguous && len(out) == 1)) {
+				for i, cand := range out {
+					if !cand.open {
+						target = cand
+						out = append(out[:i], out[i+1:]...)
+						break
+					}
 				}
 			}
 			if len(out) == 0 {
@@ -543,8 +550,17 @@ func menuAtRight(anchor ui.Element, st *menuState, build func(m *popMenu)) {
 
 // contextMenu 让元素右键（或 macOS 下 Control+左键）时在指针处弹出菜单（代替原生右键菜单）。
 func contextMenu(e ui.Element, build func(m *popMenu)) {
+	contextMenuWith(e, 3, "", build)
+}
+
+// contextMenuKey 与 contextMenu 相同，但用显式稳定 key 绑定跨重建身份，供列表行在刷新时原位续接右键菜单。
+func contextMenuKey(e ui.Element, key string, build func(m *popMenu)) {
+	contextMenuWith(e, 3, key, build)
+}
+
+func contextMenuWith(e ui.Element, skip int, explicitKey string, build func(m *popMenu)) {
 	e.NoContextMenu()
-	st := menuStateFor(e, 2, "")
+	st := menuStateFor(e, skip, explicitKey)
 	e.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind != ui.PointerPress {
 			return
@@ -552,6 +568,21 @@ func contextMenu(e ui.Element, build func(m *popMenu)) {
 		secondary := ev.Button == 1 || (ev.Button == 0 && ev.Mods&ui.Ctrl != 0 && runtime.GOOS == "darwin")
 		if !secondary {
 			return
+		}
+		if explicitKey == "" && st.mountKey.root != (ui.Element{}) {
+			// 打开瞬间统计同一调用点同时存活的锚点数：多于 1 个说明来自列表循环，重建时不得靠 pc 猜接管目标。
+			menuStatesMu.Lock()
+			siblings := 0
+			for _, other := range menuStates {
+				if other.mountKey == st.mountKey {
+					siblings++
+					if siblings > 1 {
+						break
+					}
+				}
+			}
+			menuStatesMu.Unlock()
+			st.ambiguous = siblings > 1
 		}
 		b := e.Bounds()
 		st.open, st.x, st.y = true, ev.Window.X, ev.Window.Y
@@ -1057,65 +1088,53 @@ func drawMenuItems(leftPanel ui.Element, m *popMenu, st *menuState, level int, p
 }
 
 // sysMenu 是 mygo 自己的菜单（文字输入框、可选文字、编辑器的编辑菜单）：经 PresentMenus 交给 Posse，照样自绘。
+// 每个原生窗口各自持有一份 sysMenu 与独立 rev 信号，互不串窗。
 type sysMenu struct {
-	items  []ui.MenuEntry
-	choose func(id int)
-	st     menuState
+	items    []ui.MenuEntry
+	choose   func(id int)
+	st       menuState
+	rev      *ui.Signal[uint64]
+	choseRev uint64 // 最近一次点击菜单项触发回调时的单调序号，用于 filesPanel 仅在当拍保留选区
 }
 
-var (
-	sysMenuSigsMu sync.Mutex
-	sysMenuSigs   = map[*app]*sysMenuSigEntry{}
-)
-
-type sysMenuSigEntry struct {
-	rev  *ui.Signal[uint64]
-	refs int
-}
-
-func (a *app) watchSysMenu() *ui.Signal[uint64] {
-	sysMenuSigsMu.Lock()
-	entry := sysMenuSigs[a]
-	if entry == nil {
-		entry = &sysMenuSigEntry{rev: ui.NewSignal(uint64(0))}
-		sysMenuSigs[a] = entry
+func (sm *sysMenu) ensureRev() *ui.Signal[uint64] {
+	if sm.rev == nil {
+		sm.rev = ui.NewSignal(uint64(0))
 	}
-	entry.refs++
-	rev := entry.rev
-	sysMenuSigsMu.Unlock()
-	ui.OnCleanup(func() {
-		sysMenuSigsMu.Lock()
-		if cur := sysMenuSigs[a]; cur == entry {
-			cur.refs--
-			if cur.refs <= 0 {
-				delete(sysMenuSigs, a)
-			}
-		}
-		sysMenuSigsMu.Unlock()
-	})
-	return rev
+	return sm.rev
 }
 
-func (a *app) bumpSysMenu() {
-	sysMenuSigsMu.Lock()
-	entry := sysMenuSigs[a]
-	sysMenuSigsMu.Unlock()
-	if entry != nil {
-		entry.rev.Update(func(n uint64) uint64 { return n + 1 })
+func (sm *sysMenu) present(items []ui.MenuEntry, x, y float32, choose func(id int)) {
+	rev := sm.ensureRev()
+	sm.items = items
+	sm.choose = choose
+	sm.st = menuState{open: true, x: x, y: y}
+	rev.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (sm *sysMenu) close() {
+	sm.items = nil
+	sm.choose = nil
+	sm.st = menuState{}
+	if sm.rev != nil {
+		sm.rev.Update(func(n uint64) uint64 { return n + 1 })
 	}
 }
 
-// presentMenu 是交给 mygo 的菜单呈现器，在主线程、帧外调用。
+// presentMenu 是交给主窗口 mygo 的菜单呈现器，在主线程、帧外调用。
 func (a *app) presentMenu(items []ui.MenuEntry, x, y float32, choose func(id int)) {
-	a.sysMenu = sysMenu{items: items, choose: choose, st: menuState{open: true, x: x, y: y}}
-	a.bumpSysMenu()
+	a.sysMenu.present(items, x, y, choose)
 }
 
-// sysMenuView 画 mygo 交来的菜单；最后画，压在对话框上面。
+// sysMenuView 画主窗口 mygo 交来的菜单；最后画，压在对话框上面。
 func (a *app) sysMenuView() {
-	rev := a.watchSysMenu()
+	a.sysMenuViewFor(&a.sysMenu)
+}
+
+// sysMenuViewFor 渲染指定窗口的独立系统编辑菜单，只订阅该窗口自己的 sysMenu.rev。
+func (a *app) sysMenuViewFor(sm *sysMenu) {
+	rev := sm.ensureRev()
 	ui.DynamicOn(rev.Get, func(_ uint64) {
-		sm := &a.sysMenu
 		if !sm.st.open {
 			return
 		}
@@ -1124,7 +1143,10 @@ func (a *app) sysMenuView() {
 		contextMenuAt(&sm.st, func(m *popMenu) {
 			addEntries(m, items, func(id int) {
 				// 交回 mygo 时不能在建界面的过程中
-				a.update(func() { choose(id) })
+				a.update(func() {
+					sm.choseRev++
+					choose(id)
+				})
 			})
 		})
 	})

@@ -270,7 +270,7 @@ func (vp *videoPlayer) step(a *app, p *ui.Painter) {
 			needRebuild = true
 		}
 	}
-	if int(vp.pos/time.Second) != vp.shownSec {
+	if vp.scrubCount == 0 && int(vp.pos/time.Second) != vp.shownSec {
 		needRebuild = true
 	}
 	nextIdx := 1 - vp.bufIdx
@@ -391,6 +391,8 @@ func (a *app) videoDocView(d *fileDoc) {
 		return
 	}
 	vp.mounted++
+	v := &d.iv
+	vv := &d.vv
 	ui.OnCleanup(func() {
 		if vp.mounted > 0 {
 			vp.mounted--
@@ -398,15 +400,25 @@ func (a *app) videoDocView(d *fileDoc) {
 		if vp.mounted == 0 && vp.wantPlay {
 			vp.pause()
 		}
+		// 拖拽进度条或画面途中若视图被外部重建/卸载，回收交互状态，防止 scrubCount 永久 > 0 冻住播放进度。
+		if vv.scrubbing {
+			vv.scrubbing = false
+			if vp.scrubCount > 0 {
+				vp.scrubCount--
+			}
+		}
+		v.drag = false
+		vv.clickPending, vv.moved = false, false
 	})
 	t := c.Theme()
-	v := &d.iv
-	vv := &d.vv
 	hasWin := a.win != nil
 	if vp.wantPlay {
 		// 局部重绘只跑 Draw，不跑 build；在下一整秒/结尾边界兜底触发一次 build 刷新时间与按钮状态。
+		// 拖动进度条期间跳过重建，避免中途销毁 seekBar 丢掉指针捕获；松手时会统一 markDirty。
 		cancel := c.After(vp.nextBuildDelay(), func() {
-			a.markDirty()
+			if vp.scrubCount == 0 {
+				a.markDirty()
+			}
 		})
 		ui.OnCleanup(cancel)
 	}
@@ -437,14 +449,17 @@ func (a *app) videoDocView(d *fileDoc) {
 
 	root.Children(func() {
 		stage := ui.Box().Key("vid-stage:"+docKey(d)).Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.ClipY))
-		switch {
-		case v.drag:
-			stage.Style(style.Cursor(style.CursorGrabbing))
-		case d.pannable():
-			stage.Style(style.Cursor(style.CursorGrab))
-		default:
-			stage.Style(style.Cursor(style.CursorDefault))
-		}
+		dragSig := ui.NewSignal(v.drag)
+		stage.Style(style.Dynamic(func() style.Attr {
+			switch {
+			case dragSig.Get():
+				return style.Cursor(style.CursorGrabbing)
+			case d.pannable():
+				return style.Cursor(style.CursorGrab)
+			default:
+				return style.Cursor(style.CursorDefault)
+			}
+		}))
 		stage.OnScroll(func(ev ui.ScrollEvent) bool {
 			if ev.Mods&ui.Cmd != 0 {
 				d.setZoom(d.curZoom()*float32(math.Exp(float64(-ev.DY)*0.005)), ev.X, ev.Y)
@@ -491,7 +506,9 @@ func (a *app) videoDocView(d *fileDoc) {
 						d.setZoom(d.curZoom(), v.vw/2, v.vh/2)
 					}
 					v.drag, v.lastX, v.lastY = true, ev.X, ev.Y
-					a.markDirty()
+					// 拖拽中不触发 markDirty（会重建并退休 stage 导致丢捕获），仅更新光标信号并局部重绘。
+					dragSig.Set(true)
+					stage.Repaint()
 				}
 			case ui.PointerMove:
 				if vv.clickPending && math.Hypot(float64(ev.X-vv.downX), float64(ev.Y-vv.downY)) > videoClickSlop {
@@ -510,12 +527,14 @@ func (a *app) videoDocView(d *fileDoc) {
 				wasClick := ev.Kind == ui.PointerRelease && vv.clickPending && !vv.moved
 				wasDrag := v.drag
 				vv.clickPending, vv.moved, v.drag = false, false, false
+				dragSig.Set(false)
 				if wasClick {
 					vp.togglePlay(hasWin)
 					a.markDirty()
 					return
 				}
 				if wasDrag {
+					stage.Repaint()
 					a.markDirty()
 				}
 			}
@@ -560,8 +579,11 @@ func (a *app) videoDocView(d *fileDoc) {
 			})
 
 			vp.shownSec = int(vp.pos / time.Second)
-			timeText := formatVideoTime(vp.pos) + " / " + formatVideoTime(vp.info.Duration)
-			ui.Text(timeText).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
+			scrubRev := ui.NewSignal(uint64(0))
+			ui.Text(func() string {
+				scrubRev.Get()
+				return formatVideoTime(vp.pos) + " / " + formatVideoTime(vp.info.Duration)
+			}).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
 
 			seekBar := ui.Box().Key("vid-seek").Style(style.Grow(1), style.Height(sz(24)), style.Cursor(style.CursorPointer)).Role(ui.RoleSlider).Label(L().VideoSeek())
 			if bw := seekBar.Bounds().W; bw > 0 {
@@ -584,15 +606,18 @@ func (a *app) videoDocView(d *fileDoc) {
 						vp.scrubCount++
 					}
 					vp.seekRatio(ev.X, w, hasWin)
+					// 拖动中绝不调 markDirty（会销毁 seekBar 丢掉释放事件并泄漏 scrubCount），改由局部重绘与时间信号刷新。
+					scrubRev.Update(func(n uint64) uint64 { return n + 1 })
 					seekBar.Repaint()
-					a.markDirty()
+					stage.Repaint()
 				case ui.PointerMove:
 					if !vv.scrubbing {
 						return
 					}
 					vp.seekRatio(ev.X, w, hasWin)
+					scrubRev.Update(func(n uint64) uint64 { return n + 1 })
 					seekBar.Repaint()
-					a.markDirty()
+					stage.Repaint()
 				case ui.PointerRelease, ui.PointerCancel:
 					if !vv.scrubbing {
 						return
@@ -602,7 +627,9 @@ func (a *app) videoDocView(d *fileDoc) {
 						vp.scrubCount--
 					}
 					vp.seekRatio(ev.X, w, hasWin)
+					scrubRev.Update(func(n uint64) uint64 { return n + 1 })
 					seekBar.Repaint()
+					stage.Repaint()
 					a.markDirty()
 				}
 			})

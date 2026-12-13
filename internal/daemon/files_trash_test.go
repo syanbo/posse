@@ -205,3 +205,14 @@ func testDesktopTrashAndSaveCoordinateAlias(t *testing.T, directory bool) {
 		t.Fatal("save rewrote target after alias was trashed")
 	}
 }
+
+func TestFileOperationErrorCanceledWithNilErr(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := fileOperationError(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("fileOperationError(canceledCtx, nil) = %v, want %v", err, context.Canceled)
+	}
+	if err := fileOperationError(t.Context(), nil); err != nil {
+		t.Fatalf("fileOperationError(activeCtx, nil) = %v, want nil", err)
+	}
+}

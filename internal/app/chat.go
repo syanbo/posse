@@ -207,6 +207,10 @@ func (a *app) addChatDefaultModelItem(m *popMenu, w *workspace) {
 // scratchContextMenu 是置顶「草稿」行及行尾加号的右键菜单：只保留草稿适用的启动、目录、图标与痕迹清理操作，
 // 不混入多 Git 仓库、新建工作区和移除项目等普通项目菜单项。
 func (a *app) scratchContextMenu(target ui.Element, w *workspace) {
+	a.scratchContextMenuAt(target, w, "default")
+}
+
+func (a *app) scratchContextMenuAt(target ui.Element, w *workspace, slot string) {
 	canWrite := a.request().canWrite()
 	hasAgents := len(a.agentChoices()) > 0
 	hasLocal := !a.remoteHost() && w != nil
@@ -214,7 +218,11 @@ func (a *app) scratchContextMenu(target ui.Element, w *workspace) {
 		return
 	}
 	l := L()
-	contextMenu(target, func(m *popMenu) {
+	wsID := chatVirtualID
+	if w != nil {
+		wsID = w.ID
+	}
+	contextMenuKey(target, "scratch:"+slot+":"+wsID, func(m *popMenu) {
 		if m.chosen >= 0 && a.views != nil {
 			a.showModule(workspacesBoardID)
 		}
@@ -254,7 +262,11 @@ func (a *app) chatContextMenu(target ui.Element, w *workspace, writable bool) {
 	if !canPick && w == nil {
 		return
 	}
-	contextMenu(target, func(m *popMenu) {
+	wsID := chatVirtualID
+	if w != nil {
+		wsID = w.ID
+	}
+	contextMenuKey(target, "chat-ws:"+wsID, func(m *popMenu) {
 		if m.chosen >= 0 && a.views != nil {
 			a.showModule(workspacesBoardID)
 		}
@@ -299,7 +311,7 @@ func (a *app) scratchItem() bool {
 					a.openChat(l, true)
 					a.markDirty()
 				})
-				a.scratchContextMenu(plus, nil)
+				a.scratchContextMenuAt(plus, nil, "plus")
 			}
 		}
 		selected := a.selected == chatVirtualID
@@ -317,7 +329,7 @@ func (a *app) scratchItem() bool {
 			row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			a.revealSel = false
 		}
-		a.scratchContextMenu(row, nil)
+		a.scratchContextMenuAt(row, nil, "row")
 		if !a.state.SidebarHidden {
 			anchor := row
 			if plus != (ui.Element{}) {
@@ -365,7 +377,7 @@ func (a *app) scratchItem() bool {
 								a.openChat(l, true)
 								a.markDirty()
 							})
-							a.scratchContextMenu(plus, w)
+							a.scratchContextMenuAt(plus, w, "plus")
 						}
 						if len(sessions) > 0 {
 							before := *open
@@ -392,7 +404,7 @@ func (a *app) scratchItem() bool {
 			row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			a.revealSel, a.revealKeepWS = false, ""
 		}
-		a.scratchContextMenu(row, w)
+		a.scratchContextMenuAt(row, w, "row")
 		if !a.state.SidebarHidden {
 			anchor := row
 			if plus != (ui.Element{}) {

@@ -758,11 +758,17 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 		ta.Element.OnFocus(func(bool) {
 			bump()
 		})
+		// 文档状态或文本行布局变化时触发背景与前景覆盖层重绘，Draw 内部用 Peek 避免在绘制期订阅信号。
 		ui.Effect(func() {
 			state.Get()
 			lv.lines = linesReader.Get()
 			wrap.Repaint()
 			ta.Element.Repaint()
+		})
+
+		// 卸载时若指针仍处于按下态（如拖拽/按住途中被外部重建），重置 pressed 避免卡在抑制折叠态。
+		ui.OnCleanup(func() {
+			lv.pressed = false
 		})
 
 		// 点击交互：追踪按下态与指针位置；点击复选框原地翻转（走 ReplaceText 保留撤销栈），⌘+点击链接校验行宽后跳转。
@@ -867,13 +873,6 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 			// 方向键/选区移动等按键由 TextArea 消费后立即刷新当前行展开态
 			c.Post(bump)
 			return false
-		})
-
-		// 文本行布局变化时触发背景与前景覆盖层重绘，Draw 内部用 Peek 避免在绘制期订阅信号。
-		ui.Effect(func() {
-			_ = linesReader.Get()
-			wrap.Repaint()
-			ta.Element.Repaint()
 		})
 
 		// 背景装饰层画在父容器 wrap 上（在子元素 TextArea 文字之前），避免覆盖 TextArea 自身的 Draw 回调。

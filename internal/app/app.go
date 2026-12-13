@@ -439,9 +439,9 @@ type app struct {
 	previewScroll        ui.ScrollState             // 临时预览顶栏标签的横向滚动状态
 	// overPanelButton 是这一帧指针是否在标签栏的面板按钮上：在按钮上按下交给按钮切换，不算点了面板外面
 	overPanelButton  bool
-	resizingPanel    bool            // 正在拖文件栏的左边缘，松手时写 ui.json
-	resizingBranch   bool            // 正在拖分支弹窗的右边缘，松手时写 ui.json
-	resizingSide     bool            // 正在拖侧栏的右边缘，松手时写 ui.json
+	resizingPanel    bool // 正在拖文件栏的左边缘，松手时写 ui.json
+	resizingSide     bool // 正在拖侧栏的右边缘，松手时写 ui.json
+	paneWidthSigs    map[*float32]*ui.Signal[float32]
 	resizingSplit    string          // 正在拖的分栏线（gripKey），松手时写 ui.json
 	splitGrab        float32         // 拖分隔线时指针相对分隔线的按下偏移
 	splitDirty       bool            // 拖分隔线时已改动比例，松手或中止时写 ui.json
@@ -632,7 +632,7 @@ func Run(c *client.Client) error {
 	mygo.App.OnDidBecomeActive(func() {
 		a.wakePoll()
 		if a.win != nil {
-			a.win.Update(func() { a.refreshCLIInfo() })
+			a.update(func() { a.refreshCLIInfo() })
 		}
 	})
 	// Run 之前设好，窗口一出来就是选定的深浅和 L0 主题，不先按系统画一帧
@@ -687,7 +687,7 @@ func Run(c *client.Client) error {
 		a.startScreenSaverWatch(a.hosts.ctx)
 		a.startPluginSubscription()
 		a.startUpdates()
-		a.win.Update(a.readPosseSkills)
+		a.update(a.readPosseSkills)
 		mygo.App.OnNotificationClick(func(id string) {
 			if a.screenSaverActive() {
 				return
@@ -696,11 +696,11 @@ func Run(c *client.Client) error {
 			parts := strings.Split(id, ":")
 			switch {
 			case len(parts) == 3 && parts[0] == "posse":
-				a.win.Update(func() { a.openTerminal(parts[1], parts[2]) })
+				a.update(func() { a.openTerminal(parts[1], parts[2]) })
 			case len(parts) == 3 && parts[0] == "posse-sched":
-				a.win.Update(func() { a.openSchedule(parts[1]) })
+				a.update(func() { a.openSchedule(parts[1]) })
 			case len(parts) == 2 && parts[0] == "posse-disc":
-				a.win.Update(func() { a.openDiscussion(parts[1]) })
+				a.update(func() { a.openDiscussion(parts[1]) })
 			default:
 				return
 			}
@@ -1407,15 +1407,15 @@ func (a *app) installMenu() {
 		{Role: mygo.RoleAppMenu, Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
 			{Label: locales.MenuCheckForUpdates(), Hidden: !mygo.Updater.Configured(), Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.win.Update(a.openAbout)
+				a.update(a.openAbout)
 				go a.windowOwner().checkUpdate(true)
 			}},
 			mygo.Separator(),
 			{Label: locales.MenuSettings(), Accelerator: a.accel("settings"), Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.win.Update(a.openSettings)
+				a.update(a.openSettings)
 			}},
 			{Label: locales.MenuInstallCLI(cliinstall.DefaultCommand(daemon.RunningDevBundle())), Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.win.Update(func() { a.windowOwner().installCLICommand(true) })
+				a.update(func() { a.windowOwner().installCLICommand(true) })
 			}},
 			mygo.Separator(),
 			{Role: mygo.RoleServices},
@@ -1431,7 +1431,7 @@ func (a *app) installMenu() {
 				if a.isWebPopupWindow(win) || a.isAuxWindow(win) {
 					return
 				}
-				a.win.Update(func() {
+				a.update(func() {
 					d := a.displayed()
 					if owner := d.windowOwner(); owner != nil && owner.webModalOpen {
 						return
@@ -1447,7 +1447,7 @@ func (a *app) installMenu() {
 					win.Close()
 					return
 				}
-				a.win.Update(func() { a.displayed().menuCloseTab = true })
+				a.update(func() { a.displayed().menuCloseTab = true })
 			}},
 			{Role: mygo.RoleClose, Accelerator: a.accel("closeWindow")},
 		}},
@@ -1462,7 +1462,7 @@ func (a *app) installMenu() {
 					win.Page().Reload()
 					return
 				}
-				a.win.Update(func() { a.displayed().menuWeb("reload") })
+				a.update(func() { a.displayed().menuWeb("reload") })
 			}},
 			{Label: locales.MenuForceReloadPage(), Accelerator: a.deviceAwareWebAccel("webHardReload"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
 				if a.isAuxWindow(win) {
@@ -1472,14 +1472,14 @@ func (a *app) installMenu() {
 					win.Page().ReloadIgnoringCache()
 					return
 				}
-				a.win.Update(func() { a.displayed().menuWeb("hardReload") })
+				a.update(func() { a.displayed().menuWeb("hardReload") })
 			}},
 			mygo.Separator(),
 			{Label: locales.MenuWebFind(), Accelerator: a.webOnlyAccel("webFind"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
 				if a.isWebPopupWindow(win) || a.isAuxWindow(win) {
 					return
 				}
-				a.win.Update(func() { a.displayed().menuWeb("find") })
+				a.update(func() { a.displayed().menuWeb("find") })
 			}},
 			{Label: locales.MenuWebDevTools(), Accelerator: a.deviceAwareWebAccel("webDevTools"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
 				if a.isAuxWindow(win) {
@@ -1494,13 +1494,13 @@ func (a *app) installMenu() {
 					}
 					return
 				}
-				a.win.Update(func() { a.displayed().menuWeb("devtools") })
+				a.update(func() { a.displayed().menuWeb("devtools") })
 			}},
 			{Label: locales.MenuWebInspect(), Accelerator: a.webOnlyAccel("webInspect"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
 				if a.isWebPopupWindow(win) || a.isAuxWindow(win) {
 					return
 				}
-				a.win.Update(func() { a.displayed().menuWeb("inspect") })
+				a.update(func() { a.displayed().menuWeb("inspect") })
 			}},
 			mygo.Separator(),
 			{Label: locales.MenuZoomIn(), Accelerator: a.webOnlyAccel("zoomIn"), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
@@ -1511,7 +1511,7 @@ func (a *app) installMenu() {
 					stepPopupZoom(win, 1)
 					return
 				}
-				a.win.Update(func() {
+				a.update(func() {
 					d := a.displayed()
 					d.zoomActiveView(d.workspace(d.selected), 1)
 				})
@@ -1524,7 +1524,7 @@ func (a *app) installMenu() {
 					stepPopupZoom(win, -1)
 					return
 				}
-				a.win.Update(func() {
+				a.update(func() {
 					d := a.displayed()
 					d.zoomActiveView(d.workspace(d.selected), -1)
 				})
@@ -1537,7 +1537,7 @@ func (a *app) installMenu() {
 					stepPopupZoom(win, 0)
 					return
 				}
-				a.win.Update(func() {
+				a.update(func() {
 					d := a.displayed()
 					d.zoomActiveView(d.workspace(d.selected), 0)
 				})
@@ -1552,7 +1552,7 @@ func (a *app) installMenu() {
 					if a.isSettingsWindow(win) {
 						host = themePickerHostSettings
 					}
-					a.win.Update(func() {
+					a.update(func() {
 						owner := a.windowOwner()
 						if host == themePickerHostMain && owner.win != nil && !owner.screenSaverBlocking() {
 							owner.win.Show()
@@ -1563,13 +1563,13 @@ func (a *app) installMenu() {
 				}},
 				mygo.Separator(),
 				{Type: mygo.MenuItemRadio, Checked: a.windowOwner().state.Theme == "", Label: locales.SettingsThemeSystem(), Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.win.Update(func() { a.windowOwner().setAppearanceMode("") })
+					a.update(func() { a.windowOwner().setAppearanceMode("") })
 				}},
 				{Type: mygo.MenuItemRadio, Checked: a.windowOwner().state.Theme == "light", Label: locales.SettingsThemeLight(), Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.win.Update(func() { a.windowOwner().setAppearanceMode("light") })
+					a.update(func() { a.windowOwner().setAppearanceMode("light") })
 				}},
 				{Type: mygo.MenuItemRadio, Checked: a.windowOwner().state.Theme == "dark", Label: locales.SettingsThemeDark(), Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.win.Update(func() { a.windowOwner().setAppearanceMode("dark") })
+					a.update(func() { a.windowOwner().setAppearanceMode("dark") })
 				}},
 			}},
 			mygo.Separator(),
@@ -1577,7 +1577,7 @@ func (a *app) installMenu() {
 				if a.isWebPopupWindow(win) || a.isAuxWindow(win) {
 					return
 				}
-				a.win.Update(func() { a.displayed().menuWeb("mobile") })
+				a.update(func() { a.displayed().menuWeb("mobile") })
 			}},
 		}},
 		{Label: locales.MenuWindow(), Submenu: []*mygo.MenuItem{
@@ -1586,7 +1586,7 @@ func (a *app) installMenu() {
 			{Role: mygo.RoleToggleFullScreen},
 			mygo.Separator(),
 			{Label: locales.MenuStartScreenSaver(), Hidden: !a.windowOwner().ssIsDarwin(), Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.win.Update(func() { a.windowOwner().startScreenSaver() })
+				a.update(func() { a.windowOwner().startScreenSaver() })
 			}},
 			mygo.Separator(),
 			{Role: mygo.RoleFront},

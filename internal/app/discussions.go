@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -725,8 +726,14 @@ func (a *app) applyDiscussions(p *discPoll) {
 		return
 	}
 	b := &a.disc
+	listChanged := false
 	if p.list != nil {
 		a.discSeq.Store(p.list.Seq)
+		prevLoaded := a.discLoaded
+		prevSelf := b.self
+		prevList := b.list
+		prevSel := b.sel
+		prevSelected := a.selected
 		b.self = p.list.Self
 		old := map[string]discSummary{}
 		for _, s := range b.list {
@@ -757,11 +764,14 @@ func (a *app) applyDiscussions(p *discPoll) {
 		if isDiscKey(a.selected) && a.discussion(discRoomKey(a.selected)) == nil {
 			a.closeBoard()
 		}
+		if !prevLoaded || prevSelf != b.self || prevSel != b.sel || prevSelected != a.selected || !reflect.DeepEqual(prevList, b.list) {
+			listChanged = true
+		}
 	}
-	applied := p.list != nil
+	viewApplied := false
 	// 发出之后意图换过了（跳到最新、换了讨论）：这份结果过期，丢掉，等下一次按新意图取
 	if v := p.view; v != nil && p.key == b.sel && p.gen == a.discGen() {
-		applied = true
+		viewApplied = true
 		switch {
 		case !v.Delta:
 			b.d = newDiscDetail(*v)
@@ -790,8 +800,21 @@ func (a *app) applyDiscussions(p *discPoll) {
 			a.advanceWantedDisc(b.sel, b.d.rev, p.gen)
 		}
 	}
-	if applied {
+	// 仅在侧栏可见列表/选中态实际变化时触发全量 markDirty；
+	// 仅当前讨论室消息流或实时状态更新时走 markDiscDirty，保持侧栏与独立窗零重建隔离。
+	if listChanged {
 		a.markDirty()
+		if owner := a.windowOwner(); owner != nil && owner.rolesWin.win != nil {
+			owner.rolesWin.win.Invalidate()
+		}
+		return
+	}
+	if viewApplied {
+		if isDiscKey(a.selected) {
+			a.markDiscDirty()
+		} else {
+			a.markDirty()
+		}
 	}
 }
 

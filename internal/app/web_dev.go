@@ -233,6 +233,7 @@ func (a *app) pollWebDev(wd *webDoc) {
 				}
 				wd.dev.lastSeq = seq
 				wd.dev.errCount = errs
+				a.markDirty()
 			})
 		}()
 	}
@@ -274,6 +275,8 @@ func (a *app) pullWebDevDelta(wd *webDoc, force bool) {
 			if err != nil || v == nil || wd.dev.navGen != gen {
 				return
 			}
+			prevSeq := wd.dev.seenSeq
+			prevErr := wd.dev.errCount
 			// 序号回退说明发生了页面重载，清空本地缓存重新同步。
 			if delta.Seq < wd.dev.seenSeq {
 				wd.dev.logs = nil
@@ -301,6 +304,9 @@ func (a *app) pullWebDevDelta(wd *webDoc, force bool) {
 				}
 			}
 			wd.dev.errCount = errCnt
+			if wd.dev.seenSeq != prevSeq || wd.dev.errCount != prevErr || len(delta.Logs) > 0 || len(delta.FailedNet) > 0 {
+				a.markDirty()
+			}
 		})
 	}()
 }
@@ -455,6 +461,7 @@ func (a *app) queryWebInspectAt(wd *webDoc, cssX, cssY float64, full bool) {
 			wd.dev.pickBusy = false
 			if err == nil && info != nil && wd.dev.picking {
 				wd.dev.hoverInfo = info
+				a.markDirty()
 			}
 		})
 	}()
@@ -489,6 +496,7 @@ func (a *app) commitWebInspect(wd *webDoc, expr string) {
 		a.win.Update(func() {
 			wd.dev.picked = info
 			wd.dev.pickedPNG = cropped
+			a.markDirty()
 		})
 	}()
 }
@@ -534,6 +542,7 @@ func (a *app) stepWebInspect(wd *webDoc, dir int, capture bool) {
 					wd.dev.pickedPNG = cropped
 				}
 			}
+			a.markDirty()
 		})
 	}()
 }

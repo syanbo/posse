@@ -749,9 +749,11 @@ func (a *app) larkChatEditor() {
 							if nameCount[item.Name] > 1 {
 								label = item.Name + " (" + shortChatID(item.ChatID) + ")"
 							}
-							btn := compactButton(label)
+							var btn ui.Element
 							if d.ChatID == item.ChatID {
 								btn = compactTintButton(label)
+							} else {
+								btn = compactButton(label)
 							}
 							pressable(btn).OnClick(func() {
 								prevID := d.ChatID

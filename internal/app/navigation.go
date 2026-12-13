@@ -328,7 +328,7 @@ func (a *app) remoteHostTile(m locales.Messages, h remote.Host, monogram string,
 			a.markDirty()
 		})
 		var tileBuild func(*popMenu)
-		contextMenu(tile, func(menu *popMenu) {
+		contextMenuKey(tile, "nav-host:"+h.ID, func(menu *popMenu) {
 			if tileBuild == nil {
 				tileBuild = a.hostActionsBuild(m, h, activeID == h.ID)
 			}

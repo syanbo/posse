@@ -511,7 +511,7 @@ func TestBranchPopupAndCompare(t *testing.T) {
 		tt.MoveTo(ui.Point{X: x + 100, Y: y})
 		tt.Release(ui.Point{X: x + 100, Y: y})
 		tt.Frame()
-		if got := a.branchPopWidth(); got != branchPopDefault+100 || a.resizingBranch {
+		if got := a.branchPopWidth(); got != branchPopDefault+100 {
 			t.Fatalf("branch popup width %v after dragging its right edge", got)
 		}
 	} else {
@@ -3362,7 +3362,7 @@ func TestGitInTabBar(t *testing.T) {
 	tt.MoveTo(ui.Point{X: x - 100, Y: y})
 	tt.Release(ui.Point{X: x - 100, Y: y})
 	tt.Frame()
-	if got := a.branchPopWidth(); got != branchPopDefault+100 || a.resizingBranch {
+	if got := a.branchPopWidth(); got != branchPopDefault+100 {
 		t.Fatalf("branch popup width %v after dragging its left edge", got)
 	}
 	// 再点一下分支按钮收起弹窗，不被当成点了外面收起后又打开

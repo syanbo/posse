@@ -82,9 +82,9 @@ func (r discussionRequest) refreshDiscussions() {
 	if a.lastDiscRequest.viewGeneration == r.viewGeneration && a.lastDiscRequest.client == r.client && reflect.DeepEqual(a.lastDiscPoll, p) {
 		return
 	}
-	prevListSame := a.lastDiscPoll != nil && reflect.DeepEqual(a.lastDiscPoll.list, p.list)
 	a.lastDiscPoll, a.lastDiscRequest = p, r
-	apply := func() {
+	// 严禁在后台 goroutine 读取 UI 线程的 a.selected；在主线程回调里交由 applyDiscussions 按实际变化域决定刷新范围。
+	a.updateScoped(func() {}, func() {
 		if !r.bound() {
 			return
 		}
@@ -94,11 +94,5 @@ func (r discussionRequest) refreshDiscussions() {
 			result.view = nil
 		}
 		a.applyDiscussions(&result)
-	}
-	// 讨论列表摘要未变、仅当前讨论室消息流更新时，只刷讨论域信号，避免重建侧栏/导航栏/底栏/独立窗。
-	if prevListSame && r.current() && isDiscKey(a.selected) {
-		a.updateScoped(a.markDiscDirty, apply)
-		return
-	}
-	a.update(apply)
+	})
 }

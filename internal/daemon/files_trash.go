@@ -13,11 +13,12 @@ import (
 )
 
 func fileOperationError(ctx context.Context, err error) error {
+	// 先检查上下文取消，避免搜索/符号等操作在取消后带部分结果返回 nil 错误。
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if err == nil {
 		return nil
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
 	}
 	return fileRPCError(err)
 }

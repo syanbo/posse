@@ -61,6 +61,8 @@ type settingsWindowState struct {
 	confirmBody  string
 	confirmVerb  string
 	confirmDo    func()
+
+	sysMenu sysMenu
 }
 
 type settingsNavItem struct {
@@ -327,6 +329,7 @@ func (a *app) resetSettingsWindowState(closeEditor bool) {
 	s.hiddenBySS = false
 	s.confirming = false
 	s.confirmDo = nil
+	s.sysMenu.close()
 	owner.keyRec = nil
 	owner.lark.editing = false
 	owner.lark.chatEditing = false
@@ -514,8 +517,13 @@ func (a *app) settingsWindowView() {
 	c := ui.Current()
 	owner := a.windowOwner()
 	s := &owner.settings
-	c.PresentMenus(owner.presentMenu)
+	c.PresentMenus(s.sysMenu.present)
 	applyPosseThemes(c)
+	owner.runPending()
+	ui.Watch(owner.sigs.settingsSig().Get, func(_, _ uint64) {
+		applyPosseThemes(c)
+		owner.runPending()
+	})
 	owner.bindShortcut("editor.find", func() {
 		s.focusSearch = true
 	})
@@ -523,8 +531,6 @@ func (a *app) settingsWindowView() {
 		owner.openThemePicker(themePickerHostSettings)
 	})
 	owner.reactiveOn((*appSignals).settingsSig, func() {
-		applyPosseThemes(c)
-		owner.runPending()
 		if c.Vibrancy().Get() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
 			c.Root().Style(style.Background(style.Transparent))
 		}
@@ -632,8 +638,8 @@ func (a *app) settingsWindowView() {
 		owner.themePickerDialog(themePickerHostSettings)
 		owner.themeEditorDialog()
 		owner.settingsConfirmDialog()
-		owner.sysMenuView()
 	})
+	owner.sysMenuViewFor(&s.sysMenu)
 }
 
 // settingsServiceHeroNav 渲染侧栏顶部的 Posse 服务状态行（App Icon + 实时状态圆点与副标题）。

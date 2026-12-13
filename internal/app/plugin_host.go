@@ -1132,30 +1132,15 @@ func (a *app) hasDeviceProviderPlugin() bool {
 func (a *app) runOnMain(fn func()) {
 	owner := a.windowOwner()
 	if owner.mainUpdate != nil {
-		owner.mainUpdate(fn)
-		return
-	}
-	if owner.win != nil {
-		owner.win.Update(func() {
-			fn()
-			owner.markDirty()
-			if owner.settings.win != nil {
-				owner.settings.win.Invalidate()
-			}
-			if owner.rolesWin.win != nil {
-				owner.rolesWin.win.Invalidate()
-			}
-		})
-		return
-	}
-	if c := owner.sigs.postCtx.Load(); c != nil {
-		c.Post(func() {
+		owner.mainUpdate(func() {
 			fn()
 			owner.markDirty()
 		})
 		return
 	}
-	fn()
+	// 无窗口时经 owner.update 入队 pending（有 postCtx 时同步 Post 唤醒主线程），
+	// 严禁在后台 goroutine 直接执行 fn() 造成 UI 状态数据竞争。
+	owner.update(fn)
 }
 
 func (a *app) runPluginBusyOp(id string, timeout time.Duration, clearNotice, reloadOnErr bool, work func(ctx context.Context, c *clientRef, home string) error) {

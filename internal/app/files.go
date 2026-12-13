@@ -749,11 +749,8 @@ func (a *app) startList(v *filesView) {
 		ctx, cancel := context.WithTimeout(a.windowContext(), 20*time.Second)
 		l, err := r.listFiles(ctx, root, repos, single, false)
 		cancel()
-		mark := a.markFilesDirty
-		if a.quick.open {
-			mark = a.markDirty
-		}
-		a.updateScoped(mark, func() {
+		// 严禁在后台 goroutine 读取 UI 线程的 a.quick.open；统一在主线程回调里按实际受影响域标记脏信号。
+		a.updateScoped(func() {}, func() {
 			if v.listGen != gen {
 				return
 			}
@@ -766,6 +763,7 @@ func (a *app) startList(v *filesView) {
 						s.cancel()
 					}
 				}
+				a.markFilesDirty()
 				return
 			}
 			if err != nil {
@@ -776,11 +774,19 @@ func (a *app) startList(v *filesView) {
 			} else {
 				v.list, v.listAt, v.listFailAt = l, time.Now(), time.Time{}
 			}
+			prevErr := a.err
+			prevDefOpen := a.defPick.open
 			// 失败了也交回去：等着的搜索、跳到定义拿上一份清单接着做，没有清单的收起「搜索中」，报错已经在错误条上
 			wait := v.listWait
 			v.listWait = nil
 			for _, done := range wait {
 				done()
+			}
+			// quick-open、defPick、错误条或列文件失败后写回的文档提示依赖主信号，其余场景仅刷文件面板域。
+			if a.quick.open || a.defPick.open || a.defPick.open != prevDefOpen || a.err != prevErr || v.listErr != nil || (v.list == nil && len(wait) > 0) {
+				a.markDirty()
+			} else {
+				a.markFilesDirty()
 			}
 		})
 	}()
@@ -1555,6 +1561,7 @@ func (a *app) askUnsaved(docs []*fileDoc, then func()) {
 		}
 	}
 	a.unsaved = u
+	a.markDirty()
 }
 
 type unsavedAsk struct {
@@ -1746,6 +1753,7 @@ func (a *app) watchClose() {
 			shown := a.displayed()
 			shown.askUnsaved(docs, a.finishClose)
 			shown.unsaved.windowClose = true
+			shown.markDirty()
 		})
 	})
 }

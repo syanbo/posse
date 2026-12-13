@@ -99,7 +99,7 @@ func (a *app) upgradeDaemon(m locales.Messages, pid int, auto bool) {
 	if a.c.Remote || !a.upgrade.begin(pid, auto) {
 		return
 	}
-	a.win.Update(func() {})
+	a.update(func() {})
 	go func() {
 		exe, err := os.Executable()
 		if err == nil {
@@ -125,7 +125,7 @@ func (a *app) upgradeDaemon(m locales.Messages, pid int, auto bool) {
 		} else {
 			a.upgrade.end(pid, unsupported)
 		}
-		a.win.Update(func() {
+		a.update(func() {
 			if err != nil && !unsupported && !busy {
 				a.err = m.UpgradeError(errtext.Text(err))
 			}

@@ -154,6 +154,7 @@ func TestPluginAddAndNewScriptFlows(t *testing.T) {
 	a.createPluginTemplate()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
+		a.runPending()
 		if a.plugins.addDlg == nil && len(a.plugins.plugins) == 1 {
 			break
 		}
@@ -172,6 +173,7 @@ func TestPluginAddAndNewScriptFlows(t *testing.T) {
 	a.installLocalPluginPath(srcDir, true)
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
+		a.runPending()
 		if a.plugins.addDlg == nil && len(a.plugins.plugins) == 2 {
 			break
 		}

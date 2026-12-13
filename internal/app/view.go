@@ -273,12 +273,6 @@ func (a *app) build() {
 				}),
 			)
 			contentCol.Children(func() {
-				reactiveSynced := func(fn func()) {
-					a.reactive(func() {
-						ensureSynced()
-						fn()
-					})
-				}
 				// 主工作区与各功能页由结构键隔离：终端格只在切换标签/分栏/工作区时重建，普通脏刷新不销毁终端与焦点。
 				ui.DynamicOn(func() string {
 					ensureSynced()
@@ -286,20 +280,20 @@ func (a *app) build() {
 				}, func(viewKey string) {
 					switch {
 					case viewKey == "board:schedule":
-						reactiveSynced(a.scheduleBoard)
+						a.reactive(a.scheduleBoard)
 					case viewKey == "board:history":
-						reactiveSynced(a.historyBoard)
+						a.reactive(a.historyBoard)
 					case strings.HasPrefix(viewKey, "board:disc:"):
 						room := strings.TrimPrefix(viewKey, "board:disc:")
 						a.reactiveOn((*appSignals).discSig, func() {
 							a.groupChatPage(room)
 						})
 					case viewKey == "board:skills":
-						reactiveSynced(a.skillsBoard)
+						a.reactive(a.skillsBoard)
 					case viewKey == "board:preview":
-						reactiveSynced(a.previewBoard)
+						a.reactive(a.previewBoard)
 					case viewKey == "main:empty":
-						reactiveSynced(func() {
+						a.reactive(func() {
 							w := a.workspace(a.selected)
 							if !a.remoteLandingCard(w) {
 								a.mainEmpty(w)
@@ -316,7 +310,6 @@ func (a *app) build() {
 				return !a.sidebarSlot()
 			}, func() {
 				a.reactive(func() {
-					ensureSynced()
 					_, _, canvasBg := chromeColors(a.windowOwner().state.ThemeMaterial)
 					ui.Column().Style(style.AlignSelf(style.Start), style.MaxWidth(sidebarMax()), style.NoShrink(true), style.Background(canvasBg)).Children(func() {
 						a.sidebarNotices()
@@ -358,20 +351,15 @@ func (a *app) build() {
 		}, func() {
 			a.sidebarGrip()
 		})
-		ui.DynamicOn(func() chromeKey {
-			rev := ensureSynced()
+		ui.Show(func() bool {
+			ensureSynced()
 			owner := a.windowOwner()
 			if owner.pluginDev.docked == nil || a.remoteHost() {
 				owner.pluginDev.dockDrag = rightPanelDrag{}
-				return chromeKey{}
+				return false
 			}
-			return chromeKey{rev, curTheme()}
-		}, func(k chromeKey) {
-			if k.rev == 0 {
-				return
-			}
-			a.sigs.inBuild++
-			defer func() { a.sigs.inBuild-- }()
+			return true
+		}, func() {
 			a.pluginSurfaceGrip()
 		})
 	})
@@ -442,10 +430,33 @@ func (a *app) build() {
 	a.sshAuthDialog()
 	a.sysMenuView()
 
-	// 其他功能域对话框由位掩码门控：无弹窗打开时返回零键，高频脏刷新零开销不构造任何弹窗节点。
+	// 自响应对话框仅按打开位掩码与主题/语言门控（不含 rev、不置 inBuild），
+	// 避免 markDirty 销毁内嵌终端（skillRunDialog）或打断对话框内部 reactive 与焦点。
+	ui.DynamicOn(func() selfDialogGateKey {
+		ensureSynced()
+		mask := a.openSelfReactiveDialogsMask()
+		if mask == 0 {
+			return selfDialogGateKey{}
+		}
+		return selfDialogGateKey{mask: mask, theme: curTheme(), locale: c.Locale()}
+	}, func(k selfDialogGateKey) {
+		if k.mask == 0 {
+			return
+		}
+		a.newDiscussionDialog()
+		a.tracesDialog()
+		a.skillChangeDialog()
+		a.skillInstallDialog()
+		a.skillRunDialog()
+		a.skillNewDialog()
+		a.targetDirectoryDialog()
+		a.pluginDeviceDialogs()
+	})
+
+	// 过渡期非自响应对话框由位掩码与 rev 门控：全关时返回零键，高频脏刷新零开销不构造任何弹窗节点。
 	ui.DynamicOn(func() dialogGateKey {
 		rev := ensureSynced()
-		mask := a.openDialogsMask()
+		mask := a.openLegacyDialogsMask()
 		if mask == 0 {
 			return dialogGateKey{}
 		}
@@ -458,7 +469,6 @@ func (a *app) build() {
 		defer func() { a.sigs.inBuild-- }()
 		a.historyResumeDialog()
 		a.scheduleDialog()
-		a.newDiscussionDialog()
 		a.editDiscussionDialog()
 		a.memberDialog()
 		a.roleMultiPickerDialog()
@@ -470,13 +480,6 @@ func (a *app) build() {
 		a.unsavedDialog()
 		a.rollbackDialog()
 		a.discImageDialog()
-		a.tracesDialog()
-		a.skillChangeDialog()
-		a.skillInstallDialog()
-		a.skillRunDialog()
-		a.skillNewDialog()
-		a.targetDirectoryDialog()
-		a.pluginDeviceDialogs()
 	})
 }
 
@@ -493,6 +496,7 @@ type titleChromeKey struct {
 	theme      *ui.Theme
 	locale     string
 	fontSize   float32
+	boldWeight int
 }
 
 type sidebarToggleKey struct {
@@ -503,11 +507,25 @@ type sidebarToggleKey struct {
 	keyHint  string
 }
 
+type selfDialogGateKey struct {
+	mask   uint32
+	theme  *ui.Theme
+	locale string
+}
+
 type dialogGateKey struct {
 	mask   uint32
 	rev    uint64
 	theme  *ui.Theme
 	locale string
+}
+
+type filesPanelKey struct {
+	rev      uint64
+	theme    *ui.Theme
+	locale   string
+	vibrant  bool
+	material string
 }
 
 func (a *app) titleChromeKey(c *ui.Context, rev uint64) titleChromeKey {
@@ -522,11 +540,12 @@ func (a *app) titleChromeKey(c *ui.Context, rev uint64) titleChromeKey {
 		theme:      curTheme(),
 		locale:     c.Locale(),
 		fontSize:   fsBody,
+		boldWeight: fwBold,
 	}
 }
 
-// openDialogsMask 返回 22 个按需对话框的打开位掩码；全关时为 0，跳过整批对话框构造。
-func (a *app) openDialogsMask() uint32 {
+// openLegacyDialogsMask 返回依赖 rev 重建的过渡期对话框位掩码。
+func (a *app) openLegacyDialogsMask() uint32 {
 	owner := a.windowOwner()
 	var mask uint32
 	set := func(bit uint, on bool) {
@@ -536,7 +555,6 @@ func (a *app) openDialogsMask() uint32 {
 	}
 	set(0, a.history.resumePicker != nil)
 	set(1, a.sched.editing)
-	set(2, a.disc.newOpen)
 	set(3, a.disc.edit.open)
 	set(4, a.disc.form.open)
 	set(5, a.rolesOwner().roles.multiPicker.open)
@@ -548,15 +566,33 @@ func (a *app) openDialogsMask() uint32 {
 	set(11, a.unsaved != nil)
 	set(12, a.rollback.open)
 	set(13, a.discView.open || a.discView.bm != nil || a.discView.path != "")
+	return mask
+}
+
+// openSelfReactiveDialogsMask 返回内部已用 dialogOpenSig + reactive 自响应的对话框位掩码。
+func (a *app) openSelfReactiveDialogsMask() uint32 {
+	owner := a.windowOwner()
+	var mask uint32
+	set := func(bit uint, on bool) {
+		if on {
+			mask |= 1 << bit
+		}
+	}
+	set(2, a.disc.newOpen)
 	set(14, a.traces.open)
 	set(15, a.skillChange.open)
 	set(16, a.skillInstall.open)
-	set(17, a.skillRun.open || a.skillRun.request.app != nil)
+	set(17, a.skillRun.open || a.skillRun.request.app != nil || a.skillRun.title != "")
 	set(18, a.skillNew.open)
 	set(19, a.targetDir != nil)
 	set(20, owner.pluginDev.wireless != nil)
 	set(21, owner.pluginDev.tool != nil)
 	return mask
+}
+
+// openDialogsMask 返回 22 个按需对话框的打开位掩码；全关时为 0，跳过整批对话框构造。
+func (a *app) openDialogsMask() uint32 {
+	return a.openLegacyDialogsMask() | a.openSelfReactiveDialogsMask()
 }
 
 // navViewKey 仅捕获全局导航栏依赖的状态，避免内存/用量/文件/输入等无关刷新重建导航磁贴与无障碍句柄。
@@ -585,9 +621,9 @@ func (a *app) navViewKey(c *ui.Context) string {
 		selBoard = a.selected
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%p|%v|%s|%.1f|%s|%s|%s|%v|%s|%v|%v|%v|%v|%v|%v|%s|%d|",
-		curTheme(), reduceMotion(c), c.Locale(), iconSize, local.state.ThemeMaterial,
-		activeID, targetID, a.workspaceModule(), selBoard,
+	fmt.Fprintf(&b, "%p|%v|%s|%v|%.1f|%s|%s|%s|%s|%v|%s|%v|%v|%v|%v|%v|%v|%s|%d|",
+		curTheme(), reduceMotion(c), c.Locale(), c.Vibrancy().Get(), iconSize, local.state.ThemeMaterial,
+		a.keyText("settings"), activeID, targetID, a.workspaceModule(), selBoard,
 		local.settingsOpen(), a.rolesOwner().rolesWindowOpen(),
 		a.staleApp && a.staleHidden, a.revealSel && selBoard != "",
 		local.hostMenu.openRequested, target.scheduleUnreadCount() > 0, wsStatus, len(a.navigationOrder()))
@@ -611,7 +647,8 @@ func (a *app) navViewKey(c *ui.Context) string {
 				}
 			}
 		}
-		fmt.Fprintf(&b, "|%s:%s:%v:%s", h.ID, h.Name, offline, hStatus)
+		fmt.Fprintf(&b, "|%s:%s:%s:%s:%s:%d:%v:%s",
+			h.ID, h.Name, h.Icon, h.IconImage, h.Avatar, a.remoteHostConnState(h.ID), offline, hStatus)
 	}
 	return b.String()
 }
@@ -1618,7 +1655,7 @@ func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) 
 		w0 := ws[0]
 		a.chatContextMenu(row, &w0, a.request().canWrite())
 	} else {
-		contextMenu(row, func(m *popMenu) { a.workspaceMenu(m, ws[0]) })
+		contextMenuKey(row, "ws:"+ws[0].ID, func(m *popMenu) { a.workspaceMenu(m, ws[0]) })
 	}
 	return row
 }
@@ -1813,7 +1850,7 @@ func (a *app) sidebarItem(w workspace, label string, nested, collapsed bool, ext
 		wc := w
 		a.chatContextMenu(item, &wc, a.request().canWrite())
 	} else {
-		contextMenu(item, func(m *popMenu) { a.workspaceMenu(m, w) })
+		contextMenuKey(item, "ws:"+w.ID, func(m *popMenu) { a.workspaceMenu(m, w) })
 	}
 	return item
 }
@@ -2956,7 +2993,6 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 			ui.Column().Key("main-area").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 				a.columnsView(w)
 				a.reactive(func() {
-					ensureSynced()
 					curW := a.workspace(wsID)
 					if curW == nil {
 						return
@@ -2969,6 +3005,10 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 				})
 			})
 		})
+		filesOpacity := func() float32 {
+			_, p := syncSlotState()
+			return p
+		}
 		ui.Show(func() bool {
 			ensureSynced()
 			syncSlotState()
@@ -2996,10 +3036,11 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 					style.Align(style.Stretch),
 				).Children(func() {
 					vline()
-					var lastFilesKey chromeKey
+					var lastFilesKey filesPanelKey
 					var lastFilesQuery string
-					var menuFreeze bool
-					ui.DynamicOn(func() chromeKey {
+					var lastChoseRev uint64
+					c := ui.Current()
+					ui.DynamicOn(func() filesPanelKey {
 						rev := a.sigs.filesSig().Get()
 						curQuery := ""
 						if curW := a.workspace(wsID); curW != nil {
@@ -3007,31 +3048,44 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 								curQuery = v.search.query.Text
 							}
 						}
-						// 系统编辑菜单（全选/复制/剪切/粘贴）打开期间及刚关闭那一拍，若检索词未变则不销毁输入框，保留选区与菜单回调目标。
+						// 系统编辑菜单打开期间，以及点击菜单项触发当拍（如全选/复制，检索词未变）时保留输入框，
+						// 避免重建破坏选区；按 Esc/点外面取消菜单不会推进 choseRev，不吞掉后续正常刷新。
 						if a.sysMenu.st.open {
-							menuFreeze = true
 							if lastFilesKey.rev != 0 {
 								return lastFilesKey
 							}
-						} else if menuFreeze {
-							menuFreeze = false
+						} else if a.sysMenu.choseRev != lastChoseRev {
+							lastChoseRev = a.sysMenu.choseRev
 							if lastFilesKey.rev != 0 && curQuery == lastFilesQuery {
 								return lastFilesKey
 							}
 						}
-						lastFilesKey = chromeKey{rev, curTheme()}
+						lastFilesKey = filesPanelKey{
+							rev:      rev,
+							theme:    curTheme(),
+							locale:   c.Locale(),
+							vibrant:  c.Vibrancy().Get(),
+							material: a.windowOwner().state.ThemeMaterial,
+						}
 						lastFilesQuery = curQuery
 						return lastFilesKey
-					}, func(chromeKey) {
+					}, func(filesPanelKey) {
 						a.sigs.inBuild++
 						defer func() { a.sigs.inBuild-- }()
-						_, filesProgress := syncSlotState()
 						if curW := a.workspace(wsID); curW != nil {
-							a.filesPanel(curW, filesProgress)
+							a.filesPanel(curW, filesOpacity)
 						}
 					})
 				})
 			})
+		})
+		// 文件栏左边缘拖动把手挂在外层行级 Show 中，动画落定后挂载、拖动期间不随 filesSig 自毁。
+		ui.Show(func() bool {
+			ensureSynced()
+			_, p := syncSlotState()
+			return a.filesPanelOpen() && p >= 0.99
+		}, func() {
+			a.filesPanelGrip()
 		})
 		// 开关始终固定在工作区右上角（底下让出底线），收起与展开全程不跳位也不闪现
 		ui.Row().Style(
@@ -3046,7 +3100,6 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 			style.Align(style.Center),
 		).Children(func() {
 			a.reactive(func() {
-				ensureSynced()
 				if curW := a.workspace(wsID); curW != nil {
 					a.filesPanelButton(curW)
 				}
@@ -3865,7 +3918,7 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 		}
 	})
 	row.Tooltip(tabTooltipWith(L(), term, a.defaultTaskTitle(term)))
-	contextMenu(row, func(m *popMenu) { a.tabMenu(L(), m, w, term) })
+	contextMenuKey(row, "tab:"+term.ID, func(m *popMenu) { a.tabMenu(L(), m, w, term) })
 }
 
 // tabClose 是终端标签上的关闭按钮。
@@ -3902,7 +3955,7 @@ func (a *app) tabClose(w *workspace, term terminalInfo, keep *ui.Signal[bool]) {
 			}
 		}
 	})
-	contextMenu(closeBtn, func(m *popMenu) { a.tabMenu(L(), m, w, term) })
+	contextMenuKey(closeBtn, "tab-close:"+term.ID, func(m *popMenu) { a.tabMenu(L(), m, w, term) })
 }
 
 // tabTooltipWith 是终端标签的悬停提示：完整的名字和标题，标签上只有图标或标题被截断时看得到全文。

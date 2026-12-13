@@ -281,20 +281,27 @@ func (a *app) setFilesPanelTab(tab string) {
 }
 
 // filesPanel 画文件栏：顶上和标签栏一样高，放"历史""文件""技能"三个图标页签和开关按钮；文件下面一行是文件、检索、改动。
-// 左边缘拖动调宽。
-func (a *app) filesPanel(w *workspace, opacity float32) {
+// 左边缘拖动调宽（把手作为外层稳定 sibling 挂载，避免拖动触发刷新时自毁丢捕获）。
+func (a *app) filesPanel(w *workspace, opacity func() float32) {
 	c := ui.Current()
 	p := colors(currentTheme(c))
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	v := a.filesFor(w)
-	col := ui.Column().Style(style.Width(a.filesPanelWidth()), style.NoShrink(true), style.Background(bandBg)).Ref(&a.filesPanelRef)
+	col := ui.Column().Style(
+		style.Width(func() float32 {
+			a.sigs.filesSig().Get()
+			return a.filesPanelWidth()
+		}),
+		style.NoShrink(true),
+		style.Background(bandBg),
+	).Ref(&a.filesPanelRef)
 	col.Children(func() {
 		// 右边距和标签栏一样，开关按钮打开前后不挪位置；复用 col 的单层 bandBg 避免玻璃材质叠加。
 		head := ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Padding(0, 16, 0, 12), style.Gap(4), style.Align(style.Center), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).DragWindow()
 		head.Children(func() {
 			tabs := ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(4), style.Align(style.Center))
-			if opacity < 1 {
-				tabs.Style(ui.LiveOpacity(opacity))
+			if opacity != nil {
+				tabs.Style(style.Opacity(opacity))
 			}
 			tabs.Children(func() {
 				tab := a.state.FilesPanelTab
@@ -361,8 +368,8 @@ func (a *app) filesPanel(w *workspace, opacity float32) {
 			ui.Box().Style(style.Width(buttonBox()), style.NoShrink(true))
 		})
 		body := ui.Column().Style(style.Grow(1), style.MinHeight(0))
-		if opacity < 1 {
-			body.Style(ui.LiveOpacity(opacity))
+		if opacity != nil {
+			body.Style(style.Opacity(opacity))
 		}
 		body.Children(func() {
 			switch {
@@ -376,9 +383,6 @@ func (a *app) filesPanel(w *workspace, opacity float32) {
 				a.filesSide(w, v)
 			}
 		})
-		if a.filesPanelOpen() && a.filesPanelShown >= 0.99 {
-			a.filesPanelGrip()
-		}
 	})
 }
 
@@ -430,8 +434,22 @@ var filesPanelDragState struct {
 }
 
 // filesPanelGrip 是文件栏左边缘调宽的把手，松手才写 ui.json。
+// 挂载在 mainWorkspaceShell 的行级 ui.Show 中，拖动触发 markDirty 期间保持节点不销毁。
 func (a *app) filesPanelGrip() {
-	grip := ui.Box().Key("files-panel-grip").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(-3), style.Width(6), style.Cursor(style.CursorResizeEW))
+	grip := ui.Box().Key("files-panel-grip").Style(
+		style.Position(style.Absolute),
+		style.Top(0),
+		style.Bottom(0),
+		style.Right(func() float32 {
+			a.sigs.track()
+			return a.filesPanelWidth() - 2
+		}),
+		style.Width(6),
+		style.Cursor(style.CursorResizeEW),
+	)
+	ui.OnCleanup(func() {
+		a.resizingPanel = false
+	})
 	var hovered bool
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {

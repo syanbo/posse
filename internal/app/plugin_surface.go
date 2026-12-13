@@ -79,6 +79,7 @@ type pluginDetachedWindow struct {
 	closing    bool
 	hiddenBySS bool
 	sess       *pluginSurfaceSession
+	sysMenu    sysMenu
 }
 
 type pluginCapturePreview struct {
@@ -797,7 +798,14 @@ func (a *app) pluginDetachedView(slot *pluginDetachedWindow) {
 	c := ui.Current()
 	owner := a.windowOwner()
 	applyPosseThemes(c)
-	c.PresentMenus(a.presentMenu)
+	ui.Watch(owner.sigs.track, func(_, _ uint64) {
+		applyPosseThemes(c)
+	})
+	if slot != nil {
+		c.PresentMenus(slot.sysMenu.present)
+	} else {
+		c.PresentMenus(owner.presentMenu)
+	}
 	ui.DynamicOn(func() *pluginSurfaceSession {
 		owner.sigs.track()
 		if slot == nil {
@@ -810,7 +818,11 @@ func (a *app) pluginDetachedView(slot *pluginDetachedWindow) {
 		}
 		a.pluginSurfaceView(sess)
 	})
-	a.sysMenuView()
+	if slot != nil {
+		owner.sysMenuViewFor(&slot.sysMenu)
+	} else {
+		owner.sysMenuView()
+	}
 	a.pluginDeviceDialogs()
 }
 
@@ -1081,6 +1093,12 @@ func (a *app) pluginSurfaceGrip() {
 		style.Width(splitGripWidth),
 		style.Cursor(style.CursorResizeEW),
 	).KeepFocus()
+	ui.OnCleanup(func() {
+		// 拖动中途若面板被收起或切走，清理残留拖拽态避免卡死宽度。
+		if drag.start != 0 {
+			*drag = rightPanelDrag{}
+		}
+	})
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {
 			return

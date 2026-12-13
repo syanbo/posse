@@ -295,6 +295,8 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 			a.loadWeb(wd, link)
 			if wd.failed != "" {
 				a.invalidateWin(a.win)
+			} else {
+				a.markDirty()
 			}
 		}
 	}
@@ -350,6 +352,7 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 			if hadTitle && wd.title == "" && persistableWebURL(wd.url) == persistableWebURL(prevURL) && persistableWebURL(wd.url) != "" {
 				a.saveWebDocState(wd)
 			}
+			a.markDirty()
 		})
 	})
 	p.OnDidFinishLoad(func() {
@@ -360,16 +363,24 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 			if wd.findOpen && wd.findQuery != "" {
 				a.runWebFind(wd, false, false)
 			}
+			a.markDirty()
 		})
 	})
 	p.OnProgressChanged(func(prog float64) {
-		a.win.Update(func() { wd.progress = prog })
+		a.win.Update(func() {
+			if wd.progress == prog {
+				return
+			}
+			wd.progress = prog
+			a.markDirty()
+		})
 	})
 	p.OnRenderProcessGone(func(string) {
 		a.win.Update(func() {
 			wd.crashed = true
 			wd.loading = false
 			wd.progress = 0
+			a.markDirty()
 		})
 	})
 	p.OnDidFailLoad(func(e *mygo.LoadError) {
@@ -382,6 +393,7 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 					wd.certRetryOnce = true
 					a.ensureLocalCertHandler(wd, e.URL)
 					a.reloadWeb(wd)
+					a.markDirty()
 					return
 				}
 				wd.failed = e.Description
@@ -403,6 +415,7 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 					wd.subCert = nil
 				}
 			}
+			a.markDirty()
 		})
 	})
 	p.OnPageTitleUpdated(func(e *mygo.TitleEvent) {
@@ -417,6 +430,7 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 				a.saveWebDocState(wd)
 				a.updateWebHistoryTitle(wd.url, wd.title, a.workspaceForWebDoc(wd))
 			}
+			a.markDirty()
 		})
 	})
 	p.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
@@ -429,11 +443,13 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 				wd.downloadFailed = true
 				wd.downloadPath = ""
 				wd.downloadNote = appL().WebDownloadFailed(errtext.Text(dl.Err))
+				a.markDirty()
 				return
 			}
 			wd.downloadFailed = false
 			wd.downloadPath = dl.Path
 			wd.downloadNote = appL().WebDownloadSaved(filepath.Base(dl.Path))
+			a.markDirty()
 		})
 	})
 	// 区分普通新标签链接与 OAuth 等脚本弹窗：后者弹紧凑原生子窗口保留 window.opener。
@@ -455,6 +471,7 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 			a.win.Update(func() {
 				if w := a.workspace(wsID); w != nil {
 					a.openWebFrom(w, link, openerKey)
+					a.markDirty()
 				} else {
 					mygo.Shell.OpenExternal(link)
 				}
@@ -529,6 +546,7 @@ func (a *app) ensureLocalCertHandler(wd *webDoc, link string) {
 				} else {
 					wd.subCert = rc
 				}
+				a.markDirty()
 			})
 		}
 		return false
@@ -824,6 +842,7 @@ func (a *app) runWebFind(wd *webDoc, backward, next bool) {
 			if m, ok := v.(map[string]any); ok {
 				wd.findMatches = jsonInt(m["matches"])
 				wd.findActive = jsonInt(m["active"])
+				a.markDirty()
 			}
 		})
 	}()
@@ -841,6 +860,10 @@ func closeWeb(d *fileDoc) {
 		d.mdImgs.close()
 	}
 	if d.web != nil {
+		if d.web.pollCancel != nil {
+			d.web.pollCancel()
+			d.web.pollCancel = nil
+		}
 		if d.web.onClose != nil {
 			d.web.onClose()
 			d.web.onClose = nil
@@ -894,12 +917,26 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 	if wd.dev.open || wd.dev.picking {
 		pollWait = 250 * time.Millisecond
 	}
-	if wd.pollCancel == nil {
-		wd.pollCancel = c.After(pollWait, func() {
-			wd.pollCancel = nil
-			a.markDirty()
-		})
+	if wd.pollCancel != nil {
+		wd.pollCancel()
+		wd.pollCancel = nil
 	}
+	var cancel func()
+	done := false
+	cancel = c.After(pollWait, func() {
+		done = true
+		wd.pollCancel = nil
+		a.markDirty()
+	})
+	stop := func() {
+		if !done {
+			done = true
+			cancel()
+		}
+	}
+	wd.pollCancel = stop
+	// 视图卸载（切走标签/工作区或销毁）时取消本次预约的轮询定时器；局部 done 标记保证重建不误杀新定时器。
+	ui.OnCleanup(stop)
 
 	isStartPage := wd.url == "" && !wd.loading
 	var homeStarred, homeRecent, homeFlat []webHistoryEntry

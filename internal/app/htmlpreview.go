@@ -114,11 +114,17 @@ func (a *app) newHTMLPageIn(w *workspace, v *filesView, d *fileDoc) *htmlPage {
 		}
 		e.PreventDefault()
 		link := e.URL
-		a.win.Update(func() { a.openPreviewLinkFrom(wsID, link, openerKey) })
+		a.win.Update(func() {
+			a.openPreviewLinkFrom(wsID, link, openerKey)
+			a.markDirty()
+		})
 	})
 	p.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
 		link := req.URL
-		a.win.Update(func() { a.openPreviewLinkFrom(wsID, link, openerKey) })
+		a.win.Update(func() {
+			a.openPreviewLinkFrom(wsID, link, openerKey)
+			a.markDirty()
+		})
 		return nil
 	})
 	p.OnPageTitleUpdated(func(e *mygo.TitleEvent) { e.PreventDefault() })

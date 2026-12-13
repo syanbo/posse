@@ -1339,7 +1339,7 @@ func (a *app) pushDialog() {
 				body.Style(style.Height(height))
 			}
 			body.Children(func() {
-				pushListW := paneWidthSig(&a.state.PushListWidth, pushListPane)
+				pushListW := a.paneWidthSig(&a.state.PushListWidth, pushListPane)
 				ui.Column().Style(style.Width(pushListW.Get), style.NoShrink(true)).Children(func() {
 					plan := ps.plan
 					switch {
