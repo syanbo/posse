@@ -143,22 +143,21 @@ func stashDisplayRows(sd *stashDetailView) []stashDisplayRow {
 	return rows
 }
 
+func stashDirsOf(files []gitx.FileChange) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	var dirs []string
+	for _, t := range changeTree(stashTreePaths(files), nil) {
+		if t.dir {
+			dirs = append(dirs, t.path)
+		}
+	}
+	return dirs
+}
+
 func stashAllDirs(sd *stashDetailView) (trackedDirs, untrackedDirs []string) {
-	if len(sd.tracked) > 0 {
-		for _, t := range changeTree(stashTreePaths(sd.tracked), nil) {
-			if t.dir {
-				trackedDirs = append(trackedDirs, t.path)
-			}
-		}
-	}
-	if len(sd.untracked) > 0 {
-		for _, t := range changeTree(stashTreePaths(sd.untracked), nil) {
-			if t.dir {
-				untrackedDirs = append(untrackedDirs, t.path)
-			}
-		}
-	}
-	return trackedDirs, untrackedDirs
+	return stashDirsOf(sd.tracked), stashDirsOf(sd.untracked)
 }
 
 // stashUseTarget 报告当前储藏详情与 diff 读取是否经目标 daemon（远端，或已有桌面身份的本机窗口）。
@@ -280,65 +279,10 @@ func (a *app) loadTargetStashDetail(v *filesView, g *gitState, s gitx.Stash) {
 	}()
 }
 
-// stashSplit 是储藏分页上方列表占上下两栏的比例。
-func (a *app) stashSplit() float32 {
-	if s := a.state.StashSplit; s > 0 && s < 1 {
-		return s
-	}
-	return 0.5
-}
-
 // stashGrip 是储藏列表与下方改动面板之间的分隔条，上下拖调比例，松手写 ui.json。
 func (a *app) stashGrip(panes ui.Element, splitSig *ui.Signal[float32]) {
 	a.stashGripDrawn = true
-	const gripH = 5
-	grip := ui.Box().Key("stash-grip").Style(style.Height(gripH), style.NoShrink(true), style.Cursor(style.CursorResizeNS))
-	var dragHeld, gripHot bool
-	var dragLastY float32
-	grip.OnHover(func(in bool) {
-		gripHot = in
-		grip.Repaint()
-	})
-	grip.OnPointer(func(ev ui.PointerEvent) {
-		switch ev.Kind {
-		case ui.PointerPress:
-			if ev.Button == 0 {
-				dragHeld = true
-				dragLastY = ev.Window.Y
-				a.resizingStash = true
-				grip.Repaint()
-			}
-		case ui.PointerMove:
-			if dragHeld {
-				dy := ev.Window.Y - dragLastY
-				dragLastY = ev.Window.Y
-				total := panes.Bounds().H
-				if dy != 0 && total > gripH {
-					room := total - gripH
-					least := min((sz(30)+sz(28)+8)/room, 0.5)
-					s := min(max(a.stashSplit()+dy/room, least), 1-least)
-					a.state.StashSplit = s
-					splitSig.Set(s)
-				}
-			}
-		case ui.PointerRelease, ui.PointerCancel:
-			if dragHeld {
-				dragHeld = false
-				if a.resizingStash {
-					a.resizingStash = false
-					a.saveState()
-				}
-				grip.Repaint()
-			}
-		}
-	})
-	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		line, h := colors(pt.Theme()).line, float32(hairline)
-		if gripHot || a.resizingStash {
-			line, h = pt.Theme().Accent, 2
-		}
-		pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-h)/2, W: r.W, H: h}, line, 0)
-	})
+	a.splitRatioGrip("stash-grip", panes, splitSig, &a.state.StashSplit, &a.resizingStash, sz(30)+sz(28)+8)
 }
 
 // matchSelectedStash 在最新储藏列表里找当前选中的条目：先精确匹配 Hash+Ref（区分 git stash store 产生的同 OID 条目），
@@ -368,7 +312,7 @@ func (a *app) stashTabView(w *workspace, v *filesView, g *gitState, stashes []ch
 	if len(stashes) == 0 {
 		ch.clearStash()
 		ui.Column().Style(style.Grow(1)).Children(func() {
-			ui.Text(L().GitNoStashes()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
+			mutedText(L().GitNoStashes(), style.Padding(12, 16))
 		})
 		return
 	}
@@ -383,7 +327,7 @@ func (a *app) stashTabView(w *workspace, v *filesView, g *gitState, stashes []ch
 		}
 	}
 	sd := ch.stash
-	splitSig := ui.NewSignal(a.stashSplit())
+	splitSig := ui.NewSignal(clampSplit(a.state.StashSplit))
 	panes := ui.Column().Key("stash-panes").Style(style.Grow(1), style.Shrink(1))
 	panes.Children(func() {
 		top := ui.Column().Key("stash-top").Style(style.Shrink(1))
@@ -469,7 +413,7 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 	ui.Row().Key("stash-detail-bar").Style(style.Height(sz(30)), style.NoShrink(true), style.Padding(0, 6, 0, 12), style.Gap(4), style.Align(style.Center)).Children(func() {
 		ui.Text(stashTitle(sd.stash.Message)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1)).Tooltip(sd.stash.Message)
 		if sd.loaded {
-			ui.Text(fmt.Sprint(sd.totalFiles())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			mutedText(fmt.Sprint(sd.totalFiles()), style.FontFeatures("tnum"), style.NoShrink(true))
 		}
 		ui.Spacer()
 		if sd.loaded && len(specs) > 0 {
@@ -519,7 +463,7 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 	switch {
 	case sd.err != "":
 		ui.Column().Style(style.Padding(8, 12), style.Gap(6)).Children(func() {
-			ui.Text(sd.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+			smallText(sd.err, style.Palette.Danger)
 			if !sd.loading {
 				pressable(textButton(lm.CommonRefresh())).OnClick(func() {
 					sd.err = ""
@@ -530,10 +474,10 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 		})
 		return
 	case !sd.loaded:
-		ui.Text(lm.CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(8, 12))
+		mutedText(lm.CommonLoading(), style.Padding(8, 12))
 		return
 	case sd.totalFiles() == 0:
-		ui.Text(lm.GitNoChanges()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(8, 12))
+		mutedText(lm.GitNoChanges(), style.Padding(8, 12))
 		return
 	}
 
@@ -554,7 +498,6 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 }
 
 func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashDetailView, r stashDisplayRow, specs []diffSpec) {
-	c := ui.Current()
 	lm := L()
 	switch r.kind {
 	case stashRowUntrackedHeader:
@@ -562,20 +505,9 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 		row := ui.Row().Key("stash-untracked-head").Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(title)
 		selectedBg(row, false)
 		row.Children(func() {
-			turn := float32(90)
-			if sd.untrackedClosed {
-				turn = 0
-			}
-			ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-				ui.Icon(iconChevron).Style(
-					style.FontSize(fsSmall),
-					style.TextColor(style.Palette.TextMuted),
-					style.Rotate(turn),
-					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
-				)
-			})
-			ui.Text(title).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
-			ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			treeChevron(!sd.untrackedClosed)
+			mutedText(title, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
+			mutedText(fmt.Sprint(r.count), style.FontFeatures("tnum"), style.NoShrink(true))
 		})
 		row.OnClick(func() {
 			sd.untrackedClosed = !sd.untrackedClosed
@@ -588,24 +520,7 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 		if r.untracked {
 			folded = sd.untrackedFolded
 		}
-		row := ui.Row().Key(fmt.Sprint("dir:", r.untracked, ":", r.path)).Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4+float32(r.depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(r.path)
-		selectedBg(row, false)
-		row.Children(func() {
-			turn := float32(90)
-			if folded[r.path] {
-				turn = 0
-			}
-			ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-				ui.Icon(iconChevron).Style(
-					style.FontSize(fsSmall),
-					style.TextColor(style.Palette.TextMuted),
-					style.Rotate(turn),
-					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
-				)
-			})
-			treeDirLabel(r.name, r.count, r.path)
-		})
-		row.OnClick(func() {
+		fileChangeDirRow(fmt.Sprint("dir:", r.untracked, ":", r.path), r.path, r.name, r.depth, r.count, !folded[r.path], true, func() {
 			folded[r.path] = !folded[r.path]
 			a.markDirty()
 		})
@@ -614,22 +529,8 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 
 	f := r.file
 	spec := specs[r.specIdx]
-	key := diffKey(spec.abs(), spec)
-	selected := v.cur != nil && v.cur.path == key
-	row := ui.Row().Key(fmt.Sprint("file:", r.untracked, ":", f.Path)).Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4+float32(r.depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(f.Path)
-	selectedBg(row, selected)
-	color := letterColor(f.Status)
-	row.Children(func() {
-		ui.Box().Style(style.Width(miniBox()), style.NoShrink(true))
-		changeGlyph(r.name, false, f.Status == 'D')
-		name := ui.Text(r.name).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1), style.TextColor(color)).Tooltip(gitStatusTooltip(lm, f.Status, f.Orig, f.Path, true))
-		if f.Status == 'D' {
-			name.Style(style.Strikethrough(true), style.TextColor(style.Palette.TextMuted))
-		}
-		if origin := gitRenameOrigin(lm, f.Orig, f.Path); origin != "" {
-			ui.Text(origin).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(sz(48)), style.Shrink(2)).Tooltip(gitRenamePath(f.Orig, f.Path))
-		}
-	})
+	selected := v.cur != nil && v.cur.path == diffKey(spec.abs(), spec)
+	row := fileChangeRow(fmt.Sprint("file:", r.untracked, ":", f.Path), r.name, r.depth, f, selected)
 	row.OnClick(func() {
 		a.openDiff(w, spec, specs, true)
 		sd.listEl.Focus()
@@ -645,9 +546,7 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 			a.markDirty()
 		}
 		m.Separator()
-		if m.Item(lm.CommonCopyPath()).Chosen() {
-			c.WriteClipboard(g.absPath(f.Path))
-		}
+		menuCopyItem(m, lm.CommonCopyPath(), g.absPath(f.Path))
 	})
 }
 
@@ -670,34 +569,25 @@ func (a *app) stashFilesKeys(w *workspace, v *filesView, list *ui.ListElement[st
 		}
 		return -1
 	}
-	list.OnShortcut(0, ui.KeyDown, func() {
+	step := func(delta int) {
 		cur := curIdx()
-		j := cur + 1
+		j := cur + delta
 		if cur < 0 {
 			j = 0
+			if delta < 0 {
+				j = len(order) - 1
+			}
 		}
-		if j < len(order) {
+		if j >= 0 && j < len(order) {
 			r := rows[order[j]]
 			a.openDiff(w, specs[r.specIdx], specs, true)
 			list.ScrollTo(order[j], 0)
 			list.Focus()
 			a.markDirty()
 		}
-	})
-	list.OnShortcut(0, ui.KeyUp, func() {
-		cur := curIdx()
-		j := cur - 1
-		if cur < 0 {
-			j = len(order) - 1
-		}
-		if j >= 0 {
-			r := rows[order[j]]
-			a.openDiff(w, specs[r.specIdx], specs, true)
-			list.ScrollTo(order[j], 0)
-			list.Focus()
-			a.markDirty()
-		}
-	})
+	}
+	list.OnShortcut(0, ui.KeyDown, func() { step(1) })
+	list.OnShortcut(0, ui.KeyUp, func() { step(-1) })
 	list.OnShortcut(0, ui.KeyLeft, func() {
 		v.ch.stashLstEl.Focus()
 	})

@@ -1,12 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -20,8 +20,7 @@ func htmlDocTitle(d *fileDoc) string {
 
 // starIconButton 画工具栏或列表行里的星标切换按钮：已星标用实心强调色，未星标用描边次要色。
 func starIconButton(key string, starred bool, tip string) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	svg := iconStar
 	attrs := []s.Attr{
 		s.Width(compactBox()),
@@ -35,9 +34,9 @@ func starIconButton(key string, starred bool, tip string) ui.Element {
 	}
 	if starred {
 		svg = iconStarFilled
-		attrs = append(attrs, s.TextColor(s.Palette.Accent), s.Hover(s.Background(colors(t).wash)))
+		attrs = append(attrs, s.TextColor(s.Palette.Accent), s.Hover(s.Background(p.wash)))
 	} else {
-		attrs = append(attrs, s.TextColor(s.Palette.TextMuted), s.Hover(s.Background(colors(t).wash), s.TextColor(s.Palette.Text)))
+		attrs = append(attrs, s.TextColor(s.Palette.TextMuted), s.Hover(s.Background(p.wash), s.TextColor(s.Palette.Text)))
 	}
 	b := ui.Box().Key(key).Style(attrs...).Role(ui.RoleButton).Label(tip).Tooltip(tip)
 	b.Children(func() {
@@ -188,7 +187,7 @@ func (a *app) replaceBlankWebWithHTMLPreview(w *workspace, webTab *fileDoc, e we
 			a.activateExistingTabInLayout(w, docKey(existing))
 			v.cur = existing
 			existing.focus = true
-			a.recordLocalHTMLHistoryVisit(path, cmpTitle(htmlDocTitle(existing), e.Title), w)
+			a.recordLocalHTMLHistoryVisit(path, cmp.Or(htmlDocTitle(existing), e.Title), w)
 			a.dropDoc(v, webTab)
 			a.saveFilesState(v)
 			return
@@ -230,27 +229,19 @@ func (a *app) replaceBlankWebWithHTMLPreview(w *workspace, webTab *fileDoc, e we
 	a.saveFilesState(v)
 }
 
-func cmpTitle(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
-}
-
 // webStartView 画新建空白网页标签页：无历史时展示原空态提示，有历史时展示星标与按时间分组的最近页面。
 func (a *app) webStartView(w *workspace, d *fileDoc, starred, recent []webHistoryEntry, activeKey string) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	m := L()
 	wd := d.web
 	if len(a.webHistory().entries) == 0 {
-		ui.Column().Key("web-empty").Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(24), s.Background(colors(t).canvas)).Children(func() {
-			ui.Icon(iconGlobe).Style(s.FontSize(fsPage), s.TextColor(s.Palette.TextMuted))
-			ui.Text(m.WebEmptyHint()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted))
+		ui.Column().Key("web-empty").Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(24), s.Background(p.canvas)).Children(func() {
+			styledIcon(iconGlobe, fsPage, s.Palette.TextMuted)
+			bodyText(m.WebEmptyHint(), s.TextColor(s.Palette.TextMuted))
 		})
 		return
 	}
-	ui.Column().Key("web-empty").Style(s.Grow(1), s.Shrink(1), s.Background(colors(t).canvas)).Children(func() {
+	ui.Column().Key("web-empty").Style(s.Grow(1), s.Shrink(1), s.Background(p.canvas)).Children(func() {
 		ui.ScrollView().Key("web-home-scroll").Style(s.Grow(1), s.Shrink(1)).Children(func() {
 			ui.Column().Style(s.Width(s.Percent(100)), s.Align(s.Center), s.Padding(20, 24)).Children(func() {
 				ui.Column().Style(s.Width(s.Percent(100)), s.MaxWidth(sz(720)), s.Gap(16)).Children(func() {
@@ -270,7 +261,7 @@ func (a *app) webStartView(w *workspace, d *fileDoc, starred, recent []webHistor
 								s.Align(s.Center),
 								s.Background(s.Transparent),
 								s.TextColor(s.Palette.TextMuted),
-								s.Hover(s.Background(colors(t).wash), s.TextColor(s.Palette.Text)),
+								s.Hover(s.Background(p.wash), s.TextColor(s.Palette.Text)),
 								hoverColorTransition,
 							).Role(ui.RoleButton).Label(m.WebHistoryClear())
 							clearBtn.Children(func() {
@@ -286,15 +277,15 @@ func (a *app) webStartView(w *workspace, d *fileDoc, starred, recent []webHistor
 					})
 
 					if len(starred) == 0 && len(recent) == 0 {
-						card := elevCard(ui.Column().Key("web-home-nomatch").Style(s.Width(s.Percent(100)), s.Padding(24), s.Gap(6), s.Radius(rCard), s.Background(colors(t).card), s.Align(s.Center)))
+						card := elevCard(ui.Column().Key("web-home-nomatch").Style(s.Width(s.Percent(100)), s.Padding(24), s.Gap(6), s.Radius(rCard), s.Background(p.card), s.Align(s.Center)))
 						card.Children(func() {
 							if strings.TrimSpace(wd.addr) != "" {
-								ui.Text(m.WebHistoryNoMatch()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted))
+								bodyText(m.WebHistoryNoMatch(), s.TextColor(s.Palette.TextMuted))
 								if link := webAddress(wd.addr); link != "" {
-									ui.Text(m.WebHistoryEnterToOpen(link)).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(colors(t).faint))
+									smallText(m.WebHistoryEnterToOpen(link), p.faint, s.Font(monoFont))
 								}
 							} else {
-								ui.Text(m.WebHistoryFilterEmpty()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted))
+								bodyText(m.WebHistoryFilterEmpty(), s.TextColor(s.Palette.TextMuted))
 							}
 						})
 						return
@@ -328,17 +319,16 @@ func (a *app) webStartView(w *workspace, d *fileDoc, starred, recent []webHistor
 }
 
 func (a *app) webHistorySection(w *workspace, d *fileDoc, key string, titleIcon *ui.SVG, titleIconColor s.Color, heading string, entries []webHistoryEntry, activeKey string) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	ui.Column().Key("wh-sec-"+key).Style(s.Width(s.Percent(100)), s.Gap(6)).Children(func() {
 		ui.Row().Style(s.Padding(0, 6), s.Gap(6), s.Align(s.Center)).Children(func() {
 			if titleIcon != nil {
-				ui.Icon(titleIcon).Style(s.FontSize(fsSmall), s.TextColor(titleIconColor), s.NoShrink(true))
+				styledIcon(titleIcon, fsSmall, titleIconColor)
 			}
-			ui.Text(heading).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
-			ui.Text(strconv.Itoa(len(entries))).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(colors(t).faint))
+			mutedText(heading, s.FontWeight(s.Weight(fwMedium)))
+			smallText(strconv.Itoa(len(entries)), p.faint, s.FontFeatures("tnum"))
 		})
-		card := elevCard(ui.Column().Style(s.Width(s.Percent(100)), s.Padding(6), s.Gap(2), s.Radius(rCard), s.Background(colors(t).card)))
+		card := elevCard(ui.Column().Style(s.Width(s.Percent(100)), s.Padding(6), s.Gap(2), s.Radius(rCard), s.Background(p.card)))
 		card.Children(func() {
 			for _, e := range entries {
 				a.webHistoryRow(w, d, e, e.Key == activeKey)
@@ -364,7 +354,7 @@ func (a *app) webHistoryRow(w *workspace, d *fileDoc, e webHistoryEntry, selecte
 		if e.Path != "" {
 			fileGlyph(e.Path, iconSize)
 		} else {
-			ui.Icon(iconGlobe).Style(s.FontSize(iconSize), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			styledIcon(iconGlobe, iconSize, s.Palette.TextMuted)
 		}
 		ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(2)).Children(func() {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -372,20 +362,20 @@ func (a *app) webHistoryRow(w *workspace, d *fileDoc, e webHistoryEntry, selecte
 				if missing {
 					titleColor = s.Palette.TextMuted
 				}
-				ui.Text(title).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1))
+				bodyText(title, s.FontWeight(s.Weight(fwMedium)), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1))
 				if e.Project != "" {
-					ui.Text(e.Project).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+					mutedText(e.Project, s.SingleLine(true), s.NoShrink(true))
 				}
 			})
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(e.displaySubtitle()).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
+				mutedText(e.displaySubtitle(), s.Font(monoFont), s.SingleLine(true), s.Shrink(1))
 				if missing {
-					ui.Text(m.WebHistoryFileMissing()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.NoShrink(true))
+					smallText(m.WebHistoryFileMissing(), s.Palette.Danger, s.SingleLine(true), s.NoShrink(true))
 				}
 			})
 		})
 		ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			ui.Text(ago(m, e.VisitedAt)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+			mutedText(ago(m, e.VisitedAt), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
 			ui.Show(func() bool { return e.Starred || hoveredSig.Get() || selected }, func() {
 				starTip := m.WebHistoryStar()
 				if e.Starred {
@@ -425,27 +415,21 @@ func (a *app) webHistoryRow(w *workspace, d *fileDoc, e webHistoryEntry, selecte
 				}
 			}
 		}
+		starLabel, starIcon := m.WebHistoryStar(), iconStarFilled
 		if e.Starred {
-			if pm.Item(m.WebHistoryUnstar()).Icon(iconStar).Chosen() {
-				a.toggleWebHistoryStarByKey(e.Key)
-			}
-		} else {
-			if pm.Item(m.WebHistoryStar()).Icon(iconStarFilled).Chosen() {
-				a.toggleWebHistoryStarByKey(e.Key)
-			}
+			starLabel, starIcon = m.WebHistoryUnstar(), iconStar
+		}
+		if pm.Item(starLabel).Icon(starIcon).Chosen() {
+			a.toggleWebHistoryStarByKey(e.Key)
 		}
 		pm.Separator()
 		if e.Path != "" {
-			if pm.Item(m.CommonCopyPath()).Icon(iconCopy).Chosen() {
-				c.WriteClipboard(e.Path)
-			}
-			if !missing && pm.Item(m.CommonRevealInFinder()).Icon(iconFolder).Chosen() {
-				mygo.Shell.ShowItemInFolder(e.Path)
+			menuCopyItem(pm, m.CommonCopyPath(), e.Path)
+			if !missing {
+				menuRevealItem(pm, e.Path)
 			}
 		} else {
-			if pm.Item(m.LinksCopyLink()).Icon(iconCopy).Chosen() {
-				c.WriteClipboard(e.URL)
-			}
+			menuCopyItem(pm, m.LinksCopyLink(), e.URL)
 			if pm.Item(m.LinksOpenInBrowser()).Icon(iconOpen).Chosen() {
 				c.OpenURL(e.URL)
 			}

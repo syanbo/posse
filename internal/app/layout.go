@@ -998,6 +998,13 @@ func (a *app) focusColumn(w *workspace, i int, focus bool) {
 		a.setLayoutState(w.ID, st, false)
 		layoutChanged = true
 	}
+	finish := func() {
+		if layoutChanged {
+			a.saveState()
+		} else {
+			a.markDirty()
+		}
+	}
 	if i == a.parkedPreviewCol(w) {
 		if focus {
 			a.blurVisibleWebView(w, "")
@@ -1007,20 +1014,12 @@ func (a *app) focusColumn(w *workspace, i int, focus bool) {
 		if col.active != "" {
 			a.selectKey(w, col.active, false)
 		}
-		if layoutChanged {
-			a.saveState()
-		} else {
-			a.markDirty()
-		}
+		finish()
 		return
 	}
 	a.selectKey(w, col.active, focus)
 	a.rememberTabReturn(w, col.active, prev)
-	if layoutChanged {
-		a.saveState()
-	} else {
-		a.markDirty()
-	}
+	finish()
 }
 
 // splitNew 是「向右分栏」「向下分栏」：在焦点格那一边拆出一格，放一个新 shell。
@@ -1220,10 +1219,9 @@ func (a *app) zoneAtPoint(e ui.Element, at ui.Point, i int, key string) dropSide
 
 // columnDrop 让一格的内容接住拖来的标签：拖着时盖一层强调色的淡底标出落点（拆出新的一格时是那半边），松手移过去。
 func (a *app) columnDrop(w *workspace, e ui.Element, i int) {
-	c := ui.Current()
 	zoneSig := ui.NewSignal(sideNone)
 	accent := style.Palette.Accent
-	fill := soft(currentTheme(c), accent)
+	fill := soft(curTheme(), accent)
 	e.OnDragOver(func(g tabDrag, over bool) {
 		if !over || g.ws != w.ID {
 			if zoneSig.Peek() != sideNone {
@@ -1393,6 +1391,13 @@ func (a *app) nodeAt(path []int) *nodeView {
 	return n
 }
 
+func splitFlexBox(horizontal bool, key string) ui.Element {
+	if horizontal {
+		return ui.Row().Key(key)
+	}
+	return ui.Column().Key(key)
+}
+
 // nodeView 画分割树的一层：子节点按比例左右或上下排开，中间是可以拖的分隔线。
 // 拖分隔线时实时调整比例（不写盘，松手才写 ui.json），拖拽热区放在各格之后，避免被右/下侧分栏遮挡半边。
 func (a *app) nodeView(w *workspace, n *nodeView) {
@@ -1404,12 +1409,7 @@ func (a *app) nodeView(w *workspace, n *nodeView) {
 	h := n.split == splitH
 	path := slices.Clone(n.path)
 	wsID := w.ID
-	var box ui.Element
-	if h {
-		box = ui.Row().Key("n-" + n.key)
-	} else {
-		box = ui.Column().Key("n-" + n.key)
-	}
+	box := splitFlexBox(h, "n-"+n.key)
 	box.Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Align(style.Stretch))
 	// 舒展模式下窗格已有 8pt 外留白与独立圆角细框，省去窗格间长分隔线避免三线并列（拖拽把手仍居中保留）。
 	comfortable := normalizePaneDensity(a.windowOwner().state.PaneDensity) == paneDensityComfortable
@@ -1418,19 +1418,16 @@ func (a *app) nodeView(w *workspace, n *nodeView) {
 		sep = 0
 	}
 	nKids := len(n.kids)
-	b := box.Bounds()
-	initSize := b.W
-	if !h {
-		initSize = b.H
-	}
-	initSize = max(initSize-sep*float32(nKids-1), 0)
-	sizeSig := ui.NewSignal(initSize)
-	box.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+	axisSize := func(r ui.Rect) float32 {
 		cur := r.W
 		if !h {
 			cur = r.H
 		}
-		cur = max(cur-sep*float32(nKids-1), 0)
+		return max(cur-sep*float32(nKids-1), 0)
+	}
+	sizeSig := ui.NewSignal(axisSize(box.Bounds()))
+	box.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+		cur := axisSize(r)
 		if cur > 0 && absDiff(cur, sizeSig.Peek()) > 0.5 && c != nil {
 			c.Post(func() { sizeSig.Set(cur) })
 		}
@@ -1446,13 +1443,7 @@ func (a *app) nodeView(w *workspace, n *nodeView) {
 			}
 			idx := i
 			initW := n.weight[i]
-			var e ui.Element
-			if h {
-				e = ui.Row().Key("k-" + kid.key)
-			} else {
-				e = ui.Column().Key("k-" + kid.key)
-			}
-			e.Style(
+			splitFlexBox(h, "k-"+kid.key).Style(
 				style.Grow(func() float32 {
 					a.sigs.track()
 					if cur := a.nodeAt(path); cur != nil && idx < len(cur.weight) {
@@ -1502,31 +1493,26 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 		}
 		return at
 	}
-	grip := ui.Box().Key(key).KeepFocus()
+	gripOffset := func() float32 {
+		a.sigs.track()
+		return calcAt(sizeSig.Get()) + hairline/2 - splitGripWidth/2
+	}
+	grip := ui.Box().Key(key).KeepFocus().Style(style.Position(style.Absolute))
 	if h {
-		grip.Style(
-			style.Position(style.Absolute),
-			style.Top(0),
-			style.Bottom(0),
-			style.Left(func() float32 {
-				a.sigs.track()
-				return calcAt(sizeSig.Get()) + hairline/2 - splitGripWidth/2
-			}),
-			style.Width(splitGripWidth),
-			style.Cursor(style.CursorResizeEW),
-		)
+		grip.Style(style.Top(0), style.Bottom(0), style.Left(gripOffset), style.Width(splitGripWidth), style.Cursor(style.CursorResizeEW))
 	} else {
-		grip.Style(
-			style.Position(style.Absolute),
-			style.Left(0),
-			style.Right(0),
-			style.Top(func() float32 {
-				a.sigs.track()
-				return calcAt(sizeSig.Get()) + hairline/2 - splitGripWidth/2
-			}),
-			style.Height(splitGripWidth),
-			style.Cursor(style.CursorResizeNS),
-		)
+		grip.Style(style.Left(0), style.Right(0), style.Top(gripOffset), style.Height(splitGripWidth), style.Cursor(style.CursorResizeNS))
+	}
+	endResize := func() bool {
+		if a.resizingSplit != key {
+			return false
+		}
+		a.resizingSplit, a.splitGrab = "", 0
+		if a.splitDirty {
+			a.splitDirty = false
+			a.saveState()
+		}
+		return true
 	}
 	hovered := ui.NewSignal(false)
 	var lastPressAt time.Time
@@ -1543,11 +1529,9 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 		}
 		c := ui.Current()
 		bb := box.Bounds()
-		curSize := bb.W
-		pos := ev.Window.X - bb.X
+		curSize, pos := bb.W, ev.Window.X-bb.X
 		if !h {
-			curSize = bb.H
-			pos = ev.Window.Y - bb.Y
+			curSize, pos = bb.H, ev.Window.Y-bb.Y
 		}
 		curSize -= sep * float32(len(curN.kids)-1)
 		at := calcAt(curSize)
@@ -1557,8 +1541,7 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 				return
 			}
 			now := c.Now()
-			isDouble := ev.Clicks == 2 || (!lastPressAt.IsZero() && now.Sub(lastPressAt) < 400*time.Millisecond && absDiff(pos, lastPressPos) <= 6)
-			if isDouble {
+			if ev.Clicks == 2 || (!lastPressAt.IsZero() && now.Sub(lastPressAt) < 400*time.Millisecond && absDiff(pos, lastPressPos) <= 6) {
 				lastPressAt = time.Time{}
 				a.resizingSplit, a.splitGrab, a.splitDirty = "", 0, false
 				a.splitDbl = key
@@ -1577,45 +1560,31 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 		case ui.PointerMove:
 			if a.resizingSplit == key && a.splitDbl != key && curSize > 0 {
 				delta := (pos - a.splitGrab) - at
-				if delta > 0.01 || delta < -0.01 {
-					if a.applySplitResize(curW, curN, i, delta, curSize, false) {
-						a.splitDirty = true
-						a.gripDrawn = true
-						a.markDirty()
-					}
+				if absDiff(delta, 0) > 0.01 && a.applySplitResize(curW, curN, i, delta, curSize, false) {
+					a.splitDirty = true
+					a.gripDrawn = true
+					a.markDirty()
 				}
 			}
 		case ui.PointerRelease:
 			if a.splitDbl == key {
 				a.splitDbl = ""
 			}
-			if a.resizingSplit == key {
-				a.resizingSplit, a.splitGrab = "", 0
-				if a.splitDirty {
-					a.splitDirty = false
-					a.saveState()
-				}
+			if endResize() {
 				grip.Repaint()
 				a.markDirty()
 			}
 		}
 	})
-	if a.resizingSplit == key || a.splitDbl == key {
-		a.gripDrawn = true
-	}
-	ui.Watch(a.sigs.track, func(_, _ uint64) {
+	markGrip := func() {
 		if a.resizingSplit == key || a.splitDbl == key {
 			a.gripDrawn = true
 		}
-	})
+	}
+	markGrip()
+	ui.Watch(a.sigs.track, func(_, _ uint64) { markGrip() })
 	ui.OnCleanup(func() {
-		if a.resizingSplit == key {
-			a.resizingSplit, a.splitGrab = "", 0
-			if a.splitDirty {
-				a.splitDirty = false
-				a.saveState()
-			}
-		}
+		endResize()
 		if a.splitDbl == key {
 			a.splitDbl = ""
 		}
@@ -1671,22 +1640,34 @@ func (a *app) cellView(w *workspace, i int) {
 				a.missingBar(curW)
 			}
 		})
+		canvasBg := func() style.Color {
+			a.sigs.track()
+			_, _, bg := chromeColors(a.windowOwner().state.ThemeMaterial)
+			return bg
+		}
 		var body ui.Element
+		mountBody := func(dimRadius float32, extra ...style.Attr) {
+			body = ui.Column().Key("body").Style(style.Grow(1), style.MinHeight(0))
+			if len(extra) > 0 {
+				body.Style(extra...)
+			}
+			if i < maxColumns {
+				body.Ref(&a.paneRef[i])
+			}
+			body.Children(func() { a.columnBody(w, i) })
+			body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+				if i < maxColumns {
+					a.cellSize[i] = ui.Point{X: r.W, Y: r.H}
+				}
+				if a.windowOwner().state.InactivePaneDim && a.splitShown() && i != a.pane {
+					pt.Fill(r, inactivePaneDimColor(c.Theme()), dimRadius)
+				}
+			})
+			a.columnDrop(w, body, i)
+		}
 		if comfortable {
-			outer := ui.Column().Key("body-pad").Style(
-				style.Grow(1),
-				style.MinHeight(0),
-				style.Padding(8),
-				style.Background(func() style.Color {
-					a.sigs.track()
-					_, _, canvasBg := chromeColors(a.windowOwner().state.ThemeMaterial)
-					return canvasBg
-				}),
-			)
-			outer.Children(func() {
-				body = ui.Column().Key("body").Style(
-					style.Grow(1),
-					style.MinHeight(0),
+			ui.Column().Key("body-pad").Style(style.Grow(1), style.MinHeight(0), style.Padding(8), style.Background(canvasBg)).Children(func() {
+				mountBody(rCard,
 					style.Radius(rCard),
 					style.Overflow(style.Clip),
 					style.BorderWidth(hairline),
@@ -1699,43 +1680,9 @@ func (a *app) cellView(w *workspace, i int) {
 						return colors(t).line
 					}),
 				)
-				if i < maxColumns {
-					body.Ref(&a.paneRef[i])
-				}
-				body.Children(func() { a.columnBody(w, i) })
-				body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-					if i < maxColumns {
-						a.cellSize[i] = ui.Point{X: r.W, Y: r.H}
-					}
-					if a.windowOwner().state.InactivePaneDim && a.splitShown() && i != a.pane {
-						pt.Fill(r, inactivePaneDimColor(c.Theme()), rCard)
-					}
-				})
-				a.columnDrop(w, body, i)
 			})
 		} else {
-			body = ui.Column().Key("body").Style(
-				style.Grow(1),
-				style.MinHeight(0),
-				style.Background(func() style.Color {
-					a.sigs.track()
-					_, _, canvasBg := chromeColors(a.windowOwner().state.ThemeMaterial)
-					return canvasBg
-				}),
-			)
-			if i < maxColumns {
-				body.Ref(&a.paneRef[i])
-			}
-			body.Children(func() { a.columnBody(w, i) })
-			body.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-				if i < maxColumns {
-					a.cellSize[i] = ui.Point{X: r.W, Y: r.H}
-				}
-				if a.windowOwner().state.InactivePaneDim && a.splitShown() && i != a.pane {
-					pt.Fill(r, inactivePaneDimColor(c.Theme()), 0)
-				}
-			})
-			a.columnDrop(w, body, i)
+			mountBody(0, style.Background(canvasBg))
 		}
 		ui.Watch(a.sigs.track, func(_, _ uint64) {
 			body.Repaint()
@@ -1848,8 +1795,7 @@ func (a *app) columnStrip(w *workspace, i int) {
 }
 
 func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState) {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	col := a.cols[i]
 	corner := col.top && col.right
@@ -1978,29 +1924,16 @@ func bindTabDragHold(e ui.Element, h *dragHoldState) {
 		}
 		return 1
 	}))
-	pressed := false
-	dragging := false
-	releasePress := func() {
-		if !pressed {
+	var pressed, dragging bool
+	release := func(flag *bool, count *int, bump bool) {
+		if !*flag {
 			return
 		}
-		pressed = false
-		if h.press > 0 {
-			h.press--
+		*flag = false
+		if *count > 0 {
+			*count--
 		}
-		if !h.active() && h.bump != nil {
-			h.bump()
-		}
-	}
-	releaseDrag := func() {
-		if !dragging {
-			return
-		}
-		dragging = false
-		if h.drag > 0 {
-			h.drag--
-		}
-		if !h.active() && h.bump != nil {
+		if bump && !h.active() && h.bump != nil {
 			h.bump()
 		}
 	}
@@ -2012,14 +1945,9 @@ func bindTabDragHold(e ui.Element, h *dragHoldState) {
 				h.press++
 			}
 		case ui.PointerRelease:
-			releasePress()
+			release(&pressed, &h.press, true)
 		case ui.PointerCancel:
-			if pressed {
-				pressed = false
-				if h.press > 0 {
-					h.press--
-				}
-			}
+			release(&pressed, &h.press, false)
 		}
 	})
 	e.OnDragging(func(on bool) {
@@ -2030,21 +1958,11 @@ func bindTabDragHold(e ui.Element, h *dragHoldState) {
 				h.drag++
 			}
 		} else {
-			releaseDrag()
+			release(&dragging, &h.drag, true)
 		}
 	})
 	ui.OnCleanup(func() {
-		if pressed {
-			pressed = false
-			if h.press > 0 {
-				h.press--
-			}
-		}
-		if dragging {
-			dragging = false
-			if h.drag > 0 {
-				h.drag--
-			}
-		}
+		release(&pressed, &h.press, false)
+		release(&dragging, &h.drag, false)
 	})
 }

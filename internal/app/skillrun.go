@@ -138,10 +138,7 @@ func (a *app) skillRunExited(t terminalInfo) {
 	r.exit = &code
 	a.readPosseSkills()
 	if code == 0 {
-		if a.skills.visible {
-			a.scanSkills()
-		}
-		a.skillsTab.poll.at = time.Time{}
+		a.reloadSkills()
 	}
 }
 
@@ -212,12 +209,12 @@ func (a *app) skillRunDialog() {
 	ui.Dialog(openSig, func(_ ui.Element) {
 		ui.Column().Style(s.Width(560), s.Gap(12)).Children(func() {
 			a.reactive(func() {
-				t := ui.Current().Theme()
+				_, p := curPalette()
 				titleText(r.title, fsTitle)
 				if r.about != "" {
-					ui.Text(r.about).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45)).Selectable()
+					bodyText(r.about, s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45)).Selectable()
 				}
-				ui.Text(r.line).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.Padding(8, 12), s.Radius(rCard), s.Background(colors(t).code)).Selectable()
+				mutedText(r.line, s.Font(monoFont), s.Padding(8, 12), s.Radius(rCard), s.Background(p.code)).Selectable()
 			})
 			ui.DynamicOn(func() string {
 				a.sigs.track()
@@ -235,63 +232,46 @@ func (a *app) skillRunDialog() {
 				})
 			})
 			a.reactive(func() {
-				t := ui.Current().Theme()
+				_, p := curPalette()
 				m := L()
 				switch {
 				case r.err != "":
-					ui.Text(r.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.45)).Selectable()
+					smallText(r.err, s.Palette.Danger, s.LineHeight(1.45)).Selectable()
 				case r.starting:
-					ui.Text(m.SkillsRunOpening()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+					mutedText(m.SkillsRunOpening())
 				case r.exit != nil && *r.exit == 0:
-					ui.Text(m.SkillsRunDone()).Style(s.FontSize(fsSmall), s.TextColor(colors(t).sage))
+					smallText(m.SkillsRunDone(), p.sage)
 				case r.exit != nil:
-					ui.Text(m.SkillsRunExit(fmt.Sprint(*r.exit))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
+					smallText(m.SkillsRunExit(fmt.Sprint(*r.exit)), s.Palette.Danger)
 				case r.term != nil:
-					ui.Text(m.SkillsRunRunning()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
+					mutedText(m.SkillsRunRunning(), s.LineHeight(1.45))
+				}
+				copyPosseBtn := func() {
+					pressable(textButton(m.SkillsRunCopyInstead())).OnClick(func() {
+						names, claude := r.posseNames, r.posseClaude
+						a.closeSkillRun()
+						a.copyPosseSkills(names, claude)
+					})
 				}
 				ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(8, 0, 0, 0)).Children(func() {
 					switch {
 					case r.term == nil:
-						pressable(textButton(m.CommonCancel())).OnClick(func() {
-							a.closeSkillRun()
-						})
+						pressable(textButton(m.CommonCancel())).OnClick(a.closeSkillRun)
 						if r.posse && r.err != "" && !r.errUnknown && !r.starting {
-							pressable(textButton(m.SkillsRunCopyInstead())).OnClick(func() {
-								names, claude := r.posseNames, r.posseClaude
-								a.closeSkillRun()
-								a.copyPosseSkills(names, claude)
-							})
+							copyPosseBtn()
 						}
-						run := ui.Box().Style(s.NoShrink(true))
-						if r.starting || r.errUnknown {
-							run.Disabled(true).Style(ui.LiveOpacity(0.5))
-						}
-						run.Children(func() {
-							pressable(accentButton(m.SkillsRunButton())).OnClick(func() {
-								a.startSkillRun(m)
-							})
+						disabledBox(r.starting || r.errUnknown, func() {
+							pressable(accentButton(m.SkillsRunButton())).OnClick(func() { a.startSkillRun(m) })
 						})
 					case r.exit == nil:
-						pressable(textButton(m.SkillsRunToTab())).OnClick(func() {
-							a.showSkillRun()
-						})
+						pressable(textButton(m.SkillsRunToTab())).OnClick(a.showSkillRun)
 					case *r.exit == 0:
-						pressable(accentButton(m.SkillsRunFinish())).OnClick(func() {
-							a.closeSkillRun()
-						})
+						pressable(accentButton(m.SkillsRunFinish())).OnClick(a.closeSkillRun)
 					default:
-						pressable(textButton(m.SkillsRunOpenInTab())).OnClick(func() {
-							a.showSkillRun()
-						})
-						pressable(textButton(m.CommonClose())).OnClick(func() {
-							a.closeSkillRun()
-						})
+						pressable(textButton(m.SkillsRunOpenInTab())).OnClick(a.showSkillRun)
+						pressable(textButton(m.CommonClose())).OnClick(a.closeSkillRun)
 						if r.posse {
-							pressable(textButton(m.SkillsRunCopyInstead())).OnClick(func() {
-								names, claude := r.posseNames, r.posseClaude
-								a.closeSkillRun()
-								a.copyPosseSkills(names, claude)
-							})
+							copyPosseBtn()
 						}
 						pressable(accentButton(m.CommonRetry())).OnClick(func() {
 							title, about, line, ws := r.title, r.about, r.line, a.workspace(r.ws)
@@ -307,12 +287,12 @@ func (a *app) skillRunDialog() {
 									r.err = m.SkillsRunOpenError(m.SkillsNeedProject())
 									a.markDirty()
 								}
-							} else {
-								a.askSkillCommand(m, title, about, line, ws, false)
-								a.skillRun.anyWS = anyWS
-								a.skillRun.posse, a.skillRun.posseNames, a.skillRun.posseClaude = posse, names, claude
-								a.startSkillRun(m)
+								return
 							}
+							a.askSkillCommand(m, title, about, line, ws, false)
+							a.skillRun.anyWS = anyWS
+							a.skillRun.posse, a.skillRun.posseNames, a.skillRun.posseClaude = posse, names, claude
+							a.startSkillRun(m)
 						})
 					}
 				})

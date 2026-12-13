@@ -189,14 +189,8 @@ func (a *app) loadHistoryDoc(d *fileDoc, keepView bool) {
 	ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
 	hd.cancel = cancel
 	go func() {
-		var detail historyDetail
-		err := r.invoke(ctx, "history.show", map[string]any{"session": s.ID, "path": s.Path, "context": true}, &detail)
+		detail, err := r.showHistory(ctx, s)
 		cancel()
-		if err == nil && detail.Context == nil && r.client != nil && !r.client.Remote {
-			// 旧本机服务端没有上下文字段；远端即使缺字段也不能按其路径读本机文件。
-			value, _ := history.ReadContext(detail.Session.Agent, detail.Session.Path, detail.Session.Model)
-			detail.Context = &value
-		}
 		a.update(func() {
 			if hd.req != req {
 				detail.closeImages()
@@ -238,8 +232,8 @@ func (a *app) loadHistoryDoc(d *fileDoc, keepView bool) {
 
 // historyDocView 在工作区标签内容区渲染历史会话详情，与全局历史页共用头部和消息列表。
 func (a *app) historyDocView(w *workspace, v *filesView, d *fileDoc) {
-	c := ui.Current()
-	t, m := c.Theme(), L()
+	_, p := curPalette()
+	m := L()
 	hd := d.hist
 	if !hd.loading {
 		genChanged := a.daemon.HistoryGen != 0 && hd.gen != a.daemon.HistoryGen
@@ -251,10 +245,10 @@ func (a *app) historyDocView(w *workspace, v *filesView, d *fileDoc) {
 		}
 	}
 	if hd.detail == nil {
-		pane := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(colors(t).card))
+		pane := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(p.card))
 		if hd.loading {
 			pane.Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
+				posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(ui.Current()))
 			})
 			return
 		}

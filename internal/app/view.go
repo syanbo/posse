@@ -144,33 +144,19 @@ func (a *app) build() {
 		}
 	})
 
-	initFiles := float32(0)
-	if a.filesPanelOpen() {
-		initFiles = 1
-	}
-	filesAnim := ui.NewAnimated(initFiles, panelSlideAnim)
+	filesAnim := ui.NewAnimated(boolFloat(a.filesPanelOpen()), panelSlideAnim)
 	ui.Watch(a.sigs.track, func(_, _ uint64) {
 		ensureSynced()
-		if a.filesPanelOpen() {
-			filesAnim.Set(1)
-		} else {
-			filesAnim.Set(0)
-		}
+		filesAnim.Set(boolFloat(a.filesPanelOpen()))
 	})
 
-	initPanel := float32(0)
-	if a.state.RightPanel != "" {
-		initPanel = 1
-	}
-	panelAnim := ui.NewAnimated(initPanel, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
+	panelAnim := ui.NewAnimated(boolFloat(a.state.RightPanel != ""), ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 	ui.Watch(a.sigs.track, func(_, _ uint64) {
 		ensureSynced()
 		if a.state.RightPanel != "" {
 			a.lastPanel = a.state.RightPanel
-			panelAnim.Set(1)
-		} else {
-			panelAnim.Set(0)
 		}
+		panelAnim.Set(boolFloat(a.state.RightPanel != ""))
 	})
 
 	// 实时把侧栏和文件栏的动画进度同步回 app 字段，供 PTY 延迟重排与按钮避让读取。
@@ -268,18 +254,21 @@ func (a *app) build() {
 				style.MinHeight(0),
 				style.Dynamic(func() style.Attr {
 					ensureSynced()
-					board := a.selected == taskBoardID
-					isMainWorkspace := !board && a.selected != historyBoardID && !isDiscKey(a.selected) &&
-						a.selected != rolesBoardID && a.selected != skillsBoardID && a.selected != previewBoardID
 					w := a.workspace(a.selected)
 					_, _, canvasBg := chromeColors(a.windowOwner().state.ThemeMaterial)
-					if !isMainWorkspace || (w == nil && a.remoteHost() && a.remoteOffline()) {
+					if !a.isMainWorkspaceSelected() || (w == nil && a.remoteHost() && a.remoteOffline()) {
 						return style.Background(canvasBg)
 					}
 					return style.Attr{}
 				}),
 			)
 			contentCol.Children(func() {
+				reactiveSynced := func(fn func()) {
+					a.reactive(func() {
+						ensureSynced()
+						fn()
+					})
+				}
 				// 主工作区与各功能页由结构键隔离：终端格只在切换标签/分栏/工作区时重建，普通脏刷新不销毁终端与焦点。
 				ui.DynamicOn(func() string {
 					ensureSynced()
@@ -287,39 +276,22 @@ func (a *app) build() {
 				}, func(viewKey string) {
 					switch {
 					case viewKey == "board:schedule":
-						a.reactive(func() {
-							ensureSynced()
-							a.scheduleBoard()
-						})
+						reactiveSynced(a.scheduleBoard)
 					case viewKey == "board:history":
-						a.reactive(func() {
-							ensureSynced()
-							a.historyBoard()
-						})
+						reactiveSynced(a.historyBoard)
 					case strings.HasPrefix(viewKey, "board:disc:"):
 						room := strings.TrimPrefix(viewKey, "board:disc:")
-						a.reactive(func() {
-							ensureSynced()
-							a.groupChatPage(room)
-						})
+						reactiveSynced(func() { a.groupChatPage(room) })
 					case viewKey == "board:skills":
-						a.reactive(func() {
-							ensureSynced()
-							a.skillsBoard()
-						})
+						reactiveSynced(a.skillsBoard)
 					case viewKey == "board:preview":
-						a.reactive(func() {
-							ensureSynced()
-							a.previewBoard()
-						})
+						reactiveSynced(a.previewBoard)
 					case viewKey == "main:empty":
-						a.reactive(func() {
-							ensureSynced()
+						reactiveSynced(func() {
 							w := a.workspace(a.selected)
-							if a.remoteLandingCard(w) {
-								return
+							if !a.remoteLandingCard(w) {
+								a.mainEmpty(w)
 							}
-							a.mainEmpty(w)
 						})
 					default:
 						a.mainWorkspaceShell(ensureSynced, filesAnim, panelAnim, syncSlotState)
@@ -341,13 +313,9 @@ func (a *app) build() {
 			})
 			a.reactive(func() {
 				ensureSynced()
-				board := a.selected == taskBoardID
-				isMainWorkspace := !board && a.selected != historyBoardID && !isDiscKey(a.selected) &&
-					a.selected != rolesBoardID && a.selected != skillsBoardID && a.selected != previewBoardID
 				var bw *workspace
-				if isMainWorkspace {
-					w := a.workspace(a.selected)
-					if w != nil && !(a.remoteHost() && a.remoteOffline()) {
+				if a.isMainWorkspaceSelected() {
+					if w := a.workspace(a.selected); w != nil && !(a.remoteHost() && a.remoteOffline()) {
 						bw = w
 					}
 				}
@@ -454,6 +422,32 @@ func (a *app) build() {
 	})
 }
 
+func boolFloat(on bool) float32 {
+	if on {
+		return 1
+	}
+	return 0
+}
+
+func (a *app) isMainWorkspaceSelected() bool {
+	return a.selected != taskBoardID && a.selected != historyBoardID && !isDiscKey(a.selected) &&
+		a.selected != rolesBoardID && a.selected != skillsBoardID && a.selected != previewBoardID
+}
+
+func syncPollTimer(c *ui.Context, cancel *func(), active bool, delay time.Duration, onFire func()) {
+	if active {
+		if *cancel == nil {
+			*cancel = c.After(delay, func() {
+				*cancel = nil
+				onFire()
+			})
+		}
+	} else if *cancel != nil {
+		(*cancel)()
+		*cancel = nil
+	}
+}
+
 // syncFrame 同步主窗口每一拍的状态、主题、待执行队列、分栏数据与后台定时重试。
 func (a *app) syncFrame(c *ui.Context, gitPollCancel, rolesPollCancel *func()) {
 	a.frameSeq++
@@ -492,18 +486,8 @@ func (a *app) syncFrame(c *ui.Context, gitPollCancel, rolesPollCancel *func()) {
 		a.saveState()
 	}
 	w := a.workspace(a.selected)
-	if w != nil && a.remoteHost() {
-		// 首次读取失败时还没有分支按钮，仍需定时重试。
-		if *gitPollCancel == nil {
-			*gitPollCancel = c.After(gitPollEvery, func() {
-				*gitPollCancel = nil
-				a.markDirty()
-			})
-		}
-	} else if *gitPollCancel != nil {
-		(*gitPollCancel)()
-		*gitPollCancel = nil
-	}
+	// 首次读取失败时还没有分支按钮，仍需定时重试。
+	syncPollTimer(c, gitPollCancel, w != nil && a.remoteHost(), gitPollEvery, a.markDirty)
 	if w != nil && w.ID != chatVirtualID {
 		a.lastWS = w.ID
 		if a.state.LastWorkspace != w.ID {
@@ -555,17 +539,8 @@ func (a *app) syncFrame(c *ui.Context, gitPollCancel, rolesPollCancel *func()) {
 	}
 	if a.loaded && !a.remoteHost() {
 		a.ensureRolesLoaded()
-		if wait := a.rolesRetryWait(); wait > 0 {
-			if *rolesPollCancel == nil {
-				*rolesPollCancel = c.After(wait, func() {
-					*rolesPollCancel = nil
-					a.markDirty()
-				})
-			}
-		} else if *rolesPollCancel != nil {
-			(*rolesPollCancel)()
-			*rolesPollCancel = nil
-		}
+		wait := a.rolesRetryWait()
+		syncPollTimer(c, rolesPollCancel, wait > 0, wait, a.markDirty)
 	}
 	// 看不见的文件内容放掉文件清单，再显示时重列；快速打开要用清单
 	for id, v := range a.files {
@@ -679,26 +654,17 @@ func (a *app) bindWindowShortcuts() {
 			a.openChat(L(), true)
 		}
 	}))
-	a.bindShortcut("quickOpen", guard(func() {
-		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
-			a.openQuick(w, quickFiles)
-		}
-	}))
-	a.bindShortcut("searchEverywhere", guard(func() {
-		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
-			a.openQuick(w, quickAll)
-		}
-	}))
-	a.bindShortcut("findAction", guard(func() {
-		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
-			a.openQuick(w, quickActions)
-		}
-	}))
-	a.bindShortcut("searchFiles", guard(func() {
-		w := a.workspace(a.selected)
-		if w == nil || a.selected == previewBoardID {
-			return
-		}
+	wsShortcut := func(id string, fn func(*workspace)) {
+		a.bindShortcut(id, guard(func() {
+			if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
+				fn(w)
+			}
+		}))
+	}
+	wsShortcut("quickOpen", func(w *workspace) { a.openQuick(w, quickFiles) })
+	wsShortcut("searchEverywhere", func(w *workspace) { a.openQuick(w, quickAll) })
+	wsShortcut("findAction", func(w *workspace) { a.openQuick(w, quickActions) })
+	wsShortcut("searchFiles", func(w *workspace) {
 		// 照 WebStorm：焦点在文件树上、选中的是目录时只搜这个目录，别处按下搜整个工作区
 		dir := ""
 		if w.ID != chatVirtualID {
@@ -710,7 +676,7 @@ func (a *app) bindWindowShortcuts() {
 		a.withRealWorkspace(L(), w, func(rw *workspace) {
 			a.searchIn(rw, dir)
 		})
-	}))
+	})
 	a.bindShortcut("filesPanel", guard(func() {
 		if isDiscKey(a.selected) {
 			a.setDiscPanel(!a.disc.panel)
@@ -735,46 +701,32 @@ func (a *app) bindWindowShortcuts() {
 			v.term.SearchPrevious()
 			return
 		}
-		w := a.workspace(a.selected)
-		if w != nil && a.selected != previewBoardID && !a.paneFindActive(w) {
+		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID && !a.paneFindActive(w) {
 			a.toggleFilesPanel(w, sideChanges)
 		}
 	}))
-	a.bindShortcut("commit", guard(func() {
-		w := a.workspace(a.selected)
-		if w == nil || a.selected == previewBoardID {
-			return
-		}
+	wsShortcut("commit", func(w *workspace) {
 		if a.filesShown(w) && a.filesFor(w).git.repo != "" && (a.filesActive(w) || a.filesPanelRef.FocusWithin()) {
 			a.openFilesPanel(w, sideChanges).ch.focusMsg = true
 		}
-	}))
-	a.bindShortcut("rollback", guard(func() {
-		w := a.workspace(a.selected)
-		if w != nil && a.selected != previewBoardID && a.filesPanelOpen() && a.filesFor(w).side == sideChanges && a.filesPanelRef.FocusWithin() {
+	})
+	wsShortcut("rollback", func(w *workspace) {
+		if a.filesPanelOpen() && a.filesFor(w).side == sideChanges && a.filesPanelRef.FocusWithin() {
 			a.openRollback(a.filesFor(w))
 		}
-	}))
-	a.bindShortcut("push", guard(func() {
-		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID && a.gitBranch(w) != "" {
+	})
+	wsShortcut("push", func(w *workspace) {
+		if a.gitBranch(w) != "" {
 			a.openPush(L(), w)
 		}
-	}))
-	a.bindShortcut("newBranch", guard(func() {
-		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID && a.gitBranch(w) != "" {
+	})
+	wsShortcut("newBranch", func(w *workspace) {
+		if a.gitBranch(w) != "" {
 			a.askNewBranch(L(), w, a.filesFor(w), "")
 		}
-	}))
-	a.bindShortcut("fileTree", guard(func() {
-		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
-			a.toggleFilesPanel(w, sideFiles)
-		}
-	}))
-	a.bindShortcut("revealFile", guard(func() {
-		if w := a.workspace(a.selected); w != nil && a.selected != previewBoardID {
-			a.revealCurrent(w)
-		}
-	}))
+	})
+	wsShortcut("fileTree", func(w *workspace) { a.toggleFilesPanel(w, sideFiles) })
+	wsShortcut("revealFile", func(w *workspace) { a.revealCurrent(w) })
 	a.bindShortcut("save", guard(func() {
 		if fv := a.activeFilesView(a.workspace(a.selected)); fv != nil && fv.cur != nil {
 			a.saveDoc(L(), fv.cur, nil)
@@ -863,24 +815,19 @@ func (a *app) bindWindowShortcuts() {
 	a.bindShortcut("zoomReset", guard(func() {
 		a.zoomActiveView(a.workspace(a.selected), 0)
 	}))
-	a.bindShortcut("nextTab", guard(func() {
-		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
-			a.stepPreviewTab(1)
-			return
-		}
-		if w := a.workspace(a.selected); w != nil {
-			a.stepTab(w, 1)
-		}
-	}))
-	a.bindShortcut("prevTab", guard(func() {
-		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
-			a.stepPreviewTab(-1)
-			return
-		}
-		if w := a.workspace(a.selected); w != nil {
-			a.stepTab(w, -1)
-		}
-	}))
+	stepTabShortcut := func(id string, dir int) {
+		a.bindShortcut(id, guard(func() {
+			if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
+				a.stepPreviewTab(dir)
+				return
+			}
+			if w := a.workspace(a.selected); w != nil {
+				a.stepTab(w, dir)
+			}
+		}))
+	}
+	stepTabShortcut("nextTab", 1)
+	stepTabShortcut("prevTab", -1)
 }
 
 // 图片和视频按比例缩放，网页标签按页缩放，其他内容调整当前阅读器使用的字号。step 为零时恢复默认值。
@@ -892,21 +839,20 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 		a.stepWebZoom(wd, step)
 		return
 	}
-	if img := a.frontImage(w); img != nil {
+	zoomMedia := func(d *fileDoc) {
 		if step == 0 {
-			img.setZoom(0, 0, 0)
+			d.setZoom(0, 0, 0)
 		} else {
-			img.zoomStep(step > 0)
+			d.zoomStep(step > 0)
 		}
+	}
+	if img := a.frontImage(w); img != nil {
+		zoomMedia(img)
 		return
 	}
 	if a.skillFileActive() {
 		if d := a.skills.reader.doc; d != nil && (d.kind == docImage || d.kind == docVideo) {
-			if step == 0 {
-				d.setZoom(0, 0, 0)
-			} else {
-				d.zoomStep(step > 0)
-			}
+			zoomMedia(d)
 			return
 		}
 	}
@@ -1173,10 +1119,9 @@ func (a *app) sidebar() {
 }
 
 func (a *app) sidebarWithOpacity(opacity float32, scroll *ui.ScrollState) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, pal := curPalette()
 	// 顶栏只负责铺底色、画底线和拖窗口；应用名和侧栏开关由顶部浮层统一连续定位。
-	ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Align(style.Center), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).DragWindow()
+	ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Align(style.Center), style.BorderColor(pal.line), style.BorderWidth(0, 0, hairline, 0)).DragWindow()
 
 	body := ui.Column().Style(style.Grow(1), style.MinHeight(0))
 	if opacity < 1 {
@@ -1335,7 +1280,6 @@ func (a *app) revealRow(el ui.Element) {
 // 有其他工作区时多一层：项目标题行下面是各工作区（主工作区单独占一行），会话再缩进在各自工作区下面。
 // 收起时项目行汇总所有终端的状态，等你处理也看得到。reveal 表示要定位的工作区在这个项目里。
 func (a *app) projectItem(p project, ws []workspace, reveal bool) {
-	c := ui.Current()
 	head := ws[0]
 	open := a.sectionOpenPtr(p.ID)
 	nested := len(ws) > 1
@@ -1344,10 +1288,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 		a.setSectionOpen(p.ID, true)
 	}
 	group := ui.Column().Key(p.ID).Style(style.Gap(2), style.NoShrink(true))
-	shown := float32(0)
-	if *open {
-		shown = 1
-	}
+	shown := boolFloat(*open)
 	var handle ui.Element
 	group.Children(func() {
 		if !nested {
@@ -1356,12 +1297,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 			var toggle func()
 			if len(sessions) > 0 {
 				toggle = func() {
-					a.navDisclosureOn(open, L().SidebarShowSessions(len(sessions)), L().SidebarHideSessions(len(sessions)), func(next bool) {
-						discToggled = true
-						afterUI(0, func() { discToggled = false })
-						a.setSectionOpen(p.ID, next)
-						a.markDirty()
-					})
+					a.sectionDisclosure(p.ID, open, L().SidebarShowSessions(len(sessions)), L().SidebarHideSessions(len(sessions)), &discToggled)
 				}
 			}
 			// 单击项目行就展开；已经选中并展开时再单击收起（当前看群聊 Tab 时点项目行切回工作区，不误折叠）
@@ -1397,7 +1333,8 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 			})
 			if len(links.order) > 0 {
 				links.bind("list:"+p.ID, list)
-				color := colors(currentTheme(c)).guide
+				_, pal := curPalette()
+				color := pal.guide
 				list.DrawOver(func(p *ui.Painter, r ui.Rect) { links.draw(p, r, list, color) })
 			}
 		})
@@ -1447,6 +1384,15 @@ const navPad = 10
 // navEnd 是侧栏列表右边的内边距，比左边宽：选中行的底色离滚动条远一点。
 const navEnd = 12
 
+func (a *app) sectionDisclosure(id string, open *bool, expand, collapse string, toggled *bool) {
+	a.navDisclosureOn(open, expand, collapse, func(next bool) {
+		*toggled = true
+		afterUI(0, func() { *toggled = false })
+		a.setSectionOpen(id, next)
+		a.markDirty()
+	})
+}
+
 // projectHeader 是有多个工作区的项目的标题行：只管展开收起，不选中工作区；收起时汇总所有工作区的终端。
 func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) ui.Element {
 	running, status := 0, ""
@@ -1462,12 +1408,7 @@ func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) 
 		if !*open {
 			summaryTrailing(running, status)
 		}
-		a.navDisclosureOn(open, L().SidebarShowWorkspaces(len(ws)), L().SidebarHideWorkspaces(len(ws)), func(next bool) {
-			discToggled = true
-			afterUI(0, func() { discToggled = false })
-			a.setSectionOpen(p.ID, next)
-			a.markDirty()
-		})
+		a.sectionDisclosure(p.ID, open, L().SidebarShowWorkspaces(len(ws)), L().SidebarHideWorkspaces(len(ws)), &discToggled)
 	}
 	icon := func() { a.projectGlyph(p.ID, a.projIcons[p.ID], a.projectDefaultIcon(p.ID)) }
 	sub := shortPath(ws[0].Path)
@@ -1558,7 +1499,7 @@ func summaryTrailing(running int, status string) {
 	if status == agent.StatusWaiting {
 		pendingLabel()
 	} else if running > 0 {
-		ui.Text(fmt.Sprint(running)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted)).Tooltip(L().SidebarRunningTip(running))
+		mutedText(fmt.Sprint(running), style.FontFeatures("tnum")).Tooltip(L().SidebarRunningTip(running))
 	}
 	if status != "" {
 		statusGlyph(status, smallIcon())
@@ -1650,7 +1591,7 @@ func (a *app) sidebarItem(w workspace, label string, nested, collapsed bool, ext
 		sub, branch = "", ""
 		more := trailing
 		trailing = func() {
-			ui.Text(L().SidebarMissing()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			mutedText(L().SidebarMissing(), style.NoShrink(true))
 			if more != nil {
 				more()
 			}
@@ -1668,9 +1609,7 @@ func (a *app) sidebarItem(w workspace, label string, nested, collapsed bool, ext
 	if w.Kind == "main" {
 		glyph = iconHome
 	}
-	icon := func() {
-		ui.Icon(glyph).Style(style.FontSize(iconSize), style.TextColor(style.Palette.Accent), style.NoShrink(true))
-	}
+	icon := func() { styledIcon(glyph, iconSize, style.Palette.Accent) }
 	if !nested {
 		// 没有其他工作区时这一行就是项目行，用项目的图标
 		icon = func() { a.projectGlyph(w.ProjectID, a.projIcons[w.ProjectID], a.wsIcon(&w)) }
@@ -1798,7 +1737,7 @@ const navRowGap = 2
 // 文字淡一些，点了切过去并滚到它真正那一行；方向键不经过它，免得同一个会话走两遍。
 // 返回这一行和状态槽里有没有图形，给同一项目里跨工作区的连线定位。
 func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers []terminalInfo, open *bool, where string, guide treeGuide, shadow bool) (ui.Element, bool) {
-	c := ui.Current()
+	_, pal := curPalette()
 	depth := len(guide)
 	if !shadow {
 		a.navOrder = append(a.navOrder, navTarget{ws: w.ID, term: term.ID})
@@ -1831,7 +1770,7 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 				doneLabel()
 			}
 			if folded {
-				ui.Textf("+%d", len(workers)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted)).
+				mutedText(fmt.Sprintf("+%d", len(workers)), style.FontFeatures("tnum")).
 					Tooltip(L().SidebarFoldedWorkers(len(workers)))
 			}
 		}
@@ -1845,9 +1784,9 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 		iconTip = agentTitle(iconAgent)
 	}
 	icon := func() {
-		ringBg := colors(currentTheme(c)).side
+		ringBg := pal.side
 		if selected {
-			ringBg = colors(currentTheme(c)).tint.Over(ringBg)
+			ringBg = pal.tint.Over(ringBg)
 		}
 		tileEl := a.sessionTerminalTile(term, iconAgent, smallIcon(), term.Pinned, term.Parked, term.Lark, ringBg)
 		if term.BotID == "" || a.findGlobalRole(term.BotID) == nil {
@@ -1871,7 +1810,7 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 	// 展开着 worker、自己又没有状态图形时，下面 worker 的竖线没有东西可接，顶端拐过来接到自己的 agent 图标
 	head := open != nil && *open && status == ""
 	if depth > 0 || head || bg.A > 0 {
-		color, hasStatus := colors(currentTheme(c)).guide, status != ""
+		color, hasStatus := pal.guide, status != ""
 		line.Draw(func(p *ui.Painter, r ui.Rect) {
 			// 先画底色，连接线横着伸进来接到图标前时压在底色上面
 			if bg.A > 0 {
@@ -2073,29 +2012,16 @@ func (h *dragHoldState) bind(e ui.Element) {
 	if h == nil {
 		return
 	}
-	pressed := false
-	dragging := false
-	releasePress := func() {
-		if !pressed {
+	var pressed, dragging bool
+	release := func(flag *bool, count *int, bump bool) {
+		if !*flag {
 			return
 		}
-		pressed = false
-		if h.press > 0 {
-			h.press--
+		*flag = false
+		if *count > 0 {
+			*count--
 		}
-		if !h.active() && h.bump != nil {
-			h.bump()
-		}
-	}
-	releaseDrag := func() {
-		if !dragging {
-			return
-		}
-		dragging = false
-		if h.drag > 0 {
-			h.drag--
-		}
-		if !h.active() && h.bump != nil {
+		if bump && !h.active() && h.bump != nil {
 			h.bump()
 		}
 	}
@@ -2107,15 +2033,10 @@ func (h *dragHoldState) bind(e ui.Element) {
 				h.press++
 			}
 		case ui.PointerRelease:
-			releasePress()
+			release(&pressed, &h.press, true)
 		case ui.PointerCancel:
 			// dragger 启动拖拽时先派发 PointerCancel 再调 OnDragging(true)；此时不立刻触发重绘，等拖拽结束或点击取消再恢复。
-			if pressed {
-				pressed = false
-				if h.press > 0 {
-					h.press--
-				}
-			}
+			release(&pressed, &h.press, false)
 		}
 	})
 	e.OnDragging(func(on bool) {
@@ -2125,22 +2046,12 @@ func (h *dragHoldState) bind(e ui.Element) {
 				h.drag++
 			}
 		} else {
-			releaseDrag()
+			release(&dragging, &h.drag, true)
 		}
 	})
 	ui.OnCleanup(func() {
-		if pressed {
-			pressed = false
-			if h.press > 0 {
-				h.press--
-			}
-		}
-		if dragging {
-			dragging = false
-			if h.drag > 0 {
-				h.drag--
-			}
-		}
+		release(&pressed, &h.press, false)
+		release(&dragging, &h.drag, false)
 	})
 }
 
@@ -2173,6 +2084,15 @@ func getDragHold(a *app) *dragHoldState {
 // projectDrag 是侧栏里拖动的项目。
 type projectDrag struct{ id string }
 
+func dragDimOpacity(e ui.Element, dragging *ui.Signal[bool]) {
+	e.Style(style.Opacity(func() float32 {
+		if dragging.Get() {
+			return 0.4
+		}
+		return 1
+	}))
+}
+
 // reorderable 让侧栏里代表项目 id 的行（单行项目或整个分组）可以拖动排序：
 // 按住拖到另一个项目上，占到它的位置；拖动中原处变淡，目标上画一道强调色的线表示落点。
 // handle 是挂了右键菜单的项目标题/单行节点，直接在其上也声明 Drag 源，避免其 OnPointer 截断 dragger 向上查找。
@@ -2183,24 +2103,15 @@ func (a *app) reorderable(e, handle ui.Element, id string) {
 	}
 	e.Drag(projectDrag{id})
 	dragging := ui.NewSignal(false)
-	e.OnDragging(func(on bool) {
-		dragging.Set(on)
-	})
+	e.OnDragging(dragging.Set)
 	hold := getDragHold(a)
 	hold.bind(e)
 	if handle != (ui.Element{}) && handle != e {
 		handle.Drag(projectDrag{id})
-		handle.OnDragging(func(on bool) {
-			dragging.Set(on)
-		})
+		handle.OnDragging(dragging.Set)
 		hold.bind(handle)
 	}
-	e.Style(style.Opacity(func() float32 {
-		if dragging.Get() {
-			return 0.4
-		}
-		return 1
-	}))
+	dragDimOpacity(e, dragging)
 	overSide := ui.NewSignal(0) // 0=无，-1=前，1=后
 	e.OnDragOver(func(d projectDrag, over bool) {
 		if over && d.id != id {
@@ -2241,18 +2152,11 @@ type tabDrag struct{ ws, key string }
 func (a *app) reorderableTab(e ui.Element, w *workspace, key string, col int) {
 	e.Drag(tabDrag{w.ID, key})
 	dragging := ui.NewSignal(false)
-	e.OnDragging(func(on bool) {
-		dragging.Set(on)
-	})
+	e.OnDragging(dragging.Set)
 	if col < 0 {
 		getDragHold(a).bind(e)
 	}
-	e.Style(style.Opacity(func() float32 {
-		if dragging.Get() {
-			return 0.4
-		}
-		return 1
-	}))
+	dragDimOpacity(e, dragging)
 	index := func(k string) int { return slices.Index(a.tabKeys(w), k) }
 	same := func(k string) bool { return isDocKey(k) == isDocKey(key) }
 	moves := func(k string) bool { return col >= 0 && col < len(a.cols) && a.colOf(k) != col && a.cols[col].id != "" }
@@ -2384,12 +2288,12 @@ func (a *app) navRowSizedMuted(key string, selected bool, icon func(), label str
 			// 分支独占一行，路径在它下面
 			if branch != "" {
 				ui.Row().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
-					ui.Icon(iconBranch).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-					ui.Text(branch).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+					styledIcon(iconBranch, fsSmall, style.Palette.TextMuted)
+					mutedText(branch, style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
 				})
 			}
 			if sub != "" {
-				ui.Text(sub).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				mutedText(sub, style.Font(monoFont), style.SingleLine(true))
 			}
 		})
 		// 行尾的数字、状态和箭头在整行里上下居中，两行的工作区也一样
@@ -2422,9 +2326,8 @@ func (a *app) staleBar() {
 // 一眼看出不是列表里的一项。danger 是报错：红色淡底、警示图标。title 为空时正文接在图标后面；
 // onClose、actions 为空时不画。
 func sideNotice(danger bool, title, body string, onClose func(), actions func()) {
-	c := ui.Current()
-	t := currentTheme(c)
-	bg, icon, tone := colors(t).tint, iconRefresh, style.Palette.Accent
+	t, p := curPalette()
+	bg, icon, tone := p.tint, iconRefresh, style.Palette.Accent
 	align := style.Center
 	if title == "" {
 		align = style.Start
@@ -2434,20 +2337,18 @@ func sideNotice(danger bool, title, body string, onClose func(), actions func())
 	}
 	ui.Column().Style(style.Margin(0, 12, 8, 12), style.Padding(12, 8, 12, 12), style.Gap(8), style.Radius(rCard), style.Background(bg)).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(align)).Children(func() {
-			ui.Icon(icon).Style(style.FontSize(smallIcon()), style.TextColor(tone), style.NoShrink(true))
+			styledIcon(icon, smallIcon(), tone)
 			if title != "" {
-				ui.Text(title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				bodyText(title, style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			} else {
 				ui.Text(body).Style(style.FontSize(fsSmall), style.LineHeight(1.45), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			}
 			if onClose != nil {
-				iconButtonSized(iconClose, L().SidebarDismissNotice(), compactBox(), smallIcon()).OnClick(func() {
-					onClose()
-				})
+				iconButtonSized(iconClose, L().SidebarDismissNotice(), compactBox(), smallIcon()).OnClick(onClose)
 			}
 		})
 		if title != "" {
-			ui.Text(body).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+			mutedText(body, style.LineHeight(1.45))
 		}
 		if actions != nil {
 			actions()
@@ -2562,8 +2463,7 @@ func statusRank(s string) int {
 // statusGlyph 画状态的蜂巢格：形状区分进行中与已停下，颜色只是辅助。
 func statusGlyph(status string, size float32) {
 	c := ui.Current()
-	t := c.Theme()
-	p := colors(t)
+	_, p := curPalette()
 	icon, color := iconHexOutline, style.Palette.TextMuted
 	switch status {
 	case agent.StatusWaiting:
@@ -2580,18 +2480,18 @@ func statusGlyph(status string, size float32) {
 	case statusLost:
 		icon, color = iconHexLost, style.Palette.TextMuted
 	}
-	if status == agent.StatusWorking && !c.Preferences().ReduceMotion {
+	if status == agent.StatusWorking && !reduceMotion(c) {
 		workingStar(size, style.Palette.Accent).Tooltip(statusText(L(), status))
 		return
 	}
 	if status == statusTasks {
-		waitingPulse(size, style.Palette.Accent, c.Preferences().ReduceMotion).Tooltip(statusText(L(), status))
+		waitingPulse(size, style.Palette.Accent, reduceMotion(c)).Tooltip(statusText(L(), status))
 		return
 	}
 	if status == statusUnread {
 		icon, color = iconBell, style.Palette.Accent
 	}
-	ui.Icon(icon).Style(style.FontSize(size), style.TextColor(color), style.NoShrink(true)).Tooltip(statusText(L(), status))
+	styledIcon(icon, size, color).Tooltip(statusText(L(), status))
 }
 
 // 工作中用 Claude Code 转圈的星号，来回换字符；每 starFrame 换一次。
@@ -2667,6 +2567,33 @@ func waitingPulse(size float32, color style.Color, still bool) ui.Element {
 	})
 }
 
+// roundHexPath 构造以 (cx, cy) 为中心、外接圆半径为 rad 的圆角六边形路径并返回估算周长。
+func roundHexPath(cx, cy, rad float32) (ui.Path, float32) {
+	const k = float32(0.22)
+	corner := func(i int) (float32, float32) {
+		a := math.Pi/3*float64(i%6) - math.Pi/2
+		return cx + float32(math.Cos(a))*rad, cy + float32(math.Sin(a))*rad
+	}
+	var path ui.Path
+	for i := range 6 {
+		vx, vy := corner(i)
+		px, py := corner(i + 5)
+		nx, ny := corner(i + 1)
+		fx, fy := vx+(px-vx)*k, vy+(py-vy)*k
+		tx, ty := vx+(nx-vx)*k, vy+(ny-vy)*k
+		if i == 0 {
+			path.MoveTo(fx, fy)
+		} else {
+			path.LineTo(fx, fy)
+		}
+		path.QuadTo(vx, vy, tx, ty)
+	}
+	path.Close()
+	round := rad * k
+	// 120 度圆角二次贝塞尔弧长约等于 2*round*0.906，加上 6 段直边 (rad - 2*round)。
+	return path, 6 * ((rad - 2*round) + 2*round*0.906)
+}
+
 // posseLoader 是整块内容加载时的蜂巢动画，和手机端 PosseLoader（mobile/lib/ui/loading.dart）一样：
 // 七格按真实蜂巢排，外圈六格从右上起顺时针逐格亮起、后面拖约两格的时间渐暗，1.2 秒一圈。
 // 亮度按时间连续算，按 pulseFrame（每秒 20 次）重绘就够平滑，只重绘不重建界面；still 时停在一帧上。
@@ -2679,29 +2606,10 @@ func posseLoader(size float32, color style.Color, still bool) ui.Element {
 		rad := min(r.W, r.H) / (3*sqrt3 + 2*gapRatio)
 		step := sqrt3*rad + gapRatio*rad
 		cx, cy := r.X+r.W/2, r.Y+r.H/2
-		round := rad * 0.22
-		corner := func(x, y float32, i int) (float32, float32) {
-			a := math.Pi/3*float64(i%6) - math.Pi/2
-			return x + float32(math.Cos(a))*rad, y + float32(math.Sin(a))*rad
-		}
-		// 圆角六边形：每个角从两边各退 round 处用贝塞尔连过去，填充一次就成形，半透明的颜色不会叠出一圈深色
+		// 圆角六边形：填充一次就成形，半透明的颜色不会叠出一圈深色
 		cell := func(x, y float32, fill style.Color) {
-			var path ui.Path
-			k := round / rad
-			for i := range 6 {
-				vx, vy := corner(x, y, i)
-				px, py := corner(x, y, i+5)
-				nx, ny := corner(x, y, i+1)
-				fx, fy := vx+(px-vx)*k, vy+(py-vy)*k
-				tx, ty := vx+(nx-vx)*k, vy+(ny-vy)*k
-				if i == 0 {
-					path.MoveTo(fx, fy)
-				} else {
-					path.LineTo(fx, fy)
-				}
-				path.QuadTo(vx, vy, tx, ty)
-			}
-			p.FillPath(path.Close(), fill)
+			path, _ := roundHexPath(x, y, rad)
+			p.FillPath(&path, fill)
 		}
 		dim := color.Alpha(0.18)
 		cell(cx, cy, color.Alpha(0.28))
@@ -2727,9 +2635,8 @@ func posseLoader(size float32, color style.Color, still bool) ui.Element {
 // hexSpinner 是按钮与行内的小转圈，和手机端 HexSpinner（mobile/lib/ui/loading.dart）一致：
 // 圆角六边形描边，1/3 周长的亮边顺时针绕行并带渐隐拖尾，1.1 秒一圈；减弱动态效果时停在一帧上。
 func hexSpinner(size float32, color style.Color, label string) ui.Element {
-	c := ui.Current()
 	const cycle = 1100 * time.Millisecond
-	still := reduceMotion(c)
+	still := reduceMotion(ui.Current())
 	if label == "" {
 		label = L().CommonLoading()
 	}
@@ -2740,33 +2647,7 @@ func hexSpinner(size float32, color style.Color, label string) ui.Element {
 			return
 		}
 		cx, cy := r.X+r.W/2, r.Y+r.H/2
-		round := rad * 0.22
-		k := round / rad
-		corner := func(i int) (float32, float32) {
-			a := math.Pi/3*float64(i%6) - math.Pi/2
-			return cx + float32(math.Cos(a))*rad, cy + float32(math.Sin(a))*rad
-		}
-		buildHex := func() (ui.Path, float32) {
-			var path ui.Path
-			for i := range 6 {
-				vx, vy := corner(i)
-				px, py := corner(i + 5)
-				nx, ny := corner(i + 1)
-				fx, fy := vx+(px-vx)*k, vy+(py-vy)*k
-				tx, ty := vx+(nx-vx)*k, vy+(ny-vy)*k
-				if i == 0 {
-					path.MoveTo(fx, fy)
-				} else {
-					path.LineTo(fx, fy)
-				}
-				path.QuadTo(vx, vy, tx, ty)
-			}
-			path.Close()
-			// 120 度圆角二次贝塞尔弧长约等于 2*round*0.906，加上 6 段直边 (rad - 2*round)。
-			total := 6 * ((rad - 2*round) + 2*round*0.906)
-			return path, total
-		}
-		outline, total := buildHex()
+		outline, total := roundHexPath(cx, cy, rad)
 		p.StrokePath(&outline, stroke, color.Alpha(0.2))
 
 		phase := float32(0.2)
@@ -2781,7 +2662,7 @@ func hexSpinner(size float32, color style.Color, label string) ui.Element {
 		if tailDist < 0 {
 			tailDist += total
 		}
-		seg, _ := buildHex()
+		seg, _ := roundHexPath(cx, cy, rad)
 		seg.Dash(-tailDist, span, total-span)
 		// 起点在顶点 0 逆时针退 round 处（约 -11°），折算成 ConicGradient 顺时针角度。
 		const startOffsetDeg = -11.0
@@ -3006,14 +2887,12 @@ func (a *app) newTerminalButton(w *workspace, i int) {
 
 // tabBarButtons 是标签栏右边的按钮组：文件栏的开关；设置里选了标签栏时，前面是分支和 Git 日志（默认在状态栏左端：分支名长时标签栏放不下）。
 func (a *app) tabBarButtons(w *workspace) {
-	c := ui.Current()
 	if a.state.GitInTabBar && a.gitBranch(w) != "" {
 		a.branchButton(w)
-	}
-	if a.state.GitInTabBar && a.gitBranch(w) != "" {
 		b := iconButton(iconGitLog, a.withKey(L().GitLogTitle(), "gitLog"))
 		if a.logPanelOpen() {
-			b.Style(style.Background(colors(currentTheme(c)).tint))
+			_, p := curPalette()
+			b.Style(style.Background(p.tint))
 		}
 		b.OnClick(func() {
 			a.toggleLogPanel(w)
@@ -3169,71 +3048,59 @@ func (a *app) terminalSizeHeld(pane int, term *terminalInfo) (kind, label string
 	return "", "", false
 }
 
+func paneNoticeBar(key string, icon *ui.SVG, iconCol style.Color, msg, tip string, actions func()) {
+	_, p := curPalette()
+	ui.Row().Key(key).Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8, 0, 16), style.Gap(8), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
+		styledIcon(icon, fsBody, iconCol)
+		txt := mutedText(msg, style.SingleLine(true), style.Shrink(1))
+		if tip != "" {
+			txt.Tooltip(tip)
+		}
+		ui.Spacer()
+		actions()
+	})
+}
+
 // sizeHeldBar 是终端上方的一行：手机或另一台电脑正控制这个终端的尺寸；
 // 本端仍可直接输入，也可以一键把尺寸切回当前窗口。
 func (a *app) sizeHeldBar(id, kind, label string) {
-	c := ui.Current()
-	t := c.Theme()
-	p := colors(t)
 	m := L()
-	icon := iconPhone
-	msg := m.TermPhoneSized()
-	btn := m.TermReclaimSize()
+	icon, msg, btn := iconPhone, m.TermPhoneSized(), m.TermReclaimSize()
 	if kind == "desktop" {
-		icon = iconHost
+		icon, btn = iconHost, m.TermFitThisWindow()
 		if label != "" {
 			msg = m.TermDesktopSized(label)
 		} else {
 			msg = m.TermDesktopSizedUnnamed()
 		}
-		btn = m.TermFitThisWindow()
 	}
-	ui.Row().Key("phone-sized").Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8, 0, 16), style.Gap(8), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
-		ui.Icon(icon).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Accent), style.NoShrink(true))
-		ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
-		ui.Spacer()
-		pressable(textButton(btn)).OnClick(func() {
-			a.reclaimSize(m, id)
-		})
+	paneNoticeBar("phone-sized", icon, style.Palette.Accent, msg, "", func() {
+		pressable(textButton(btn)).OnClick(func() { a.reclaimSize(m, id) })
 	})
 }
 
 // missingBar 是目录不在了、但还开着终端或文件时，标签栏下面的一条提示。
 func (a *app) missingBar(w *workspace) {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
-	p := colors(t)
-	ui.Row().Key("missing").Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8, 0, 16), style.Gap(8), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
-		ui.Icon(iconInfo).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Danger), style.NoShrink(true))
-		ui.Text(m.TabMissingFolder(shortPath(w.Path))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1)).Tooltip(w.Path)
-		ui.Spacer()
-		pressable(textButton(m.TabLocateFolder())).OnClick(func() {
-			a.relocateWorkspace(m, *w)
-		})
-		pressable(textButton(missingRemoveLabel(m, w))).OnClick(func() {
-			a.askRemoveMissing(m, *w)
-		})
+	m := L()
+	paneNoticeBar("missing", iconInfo, style.Palette.Danger, m.TabMissingFolder(shortPath(w.Path)), w.Path, func() {
+		pressable(textButton(m.TabLocateFolder())).OnClick(func() { a.relocateWorkspace(m, *w) })
+		pressable(textButton(missingRemoveLabel(m, w))).OnClick(func() { a.askRemoveMissing(m, *w) })
 	})
 }
 
 // missingActions 是空工作区页在目录不在了时代替启动按钮的说明和操作。
 func (a *app) missingActions(w *workspace) {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
+	t := curTheme()
+	m := L()
 	ui.Column().Style(style.Gap(12), style.Padding(16), style.Radius(rCard), style.Background(soft(t, style.Palette.Danger))).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.Icon(iconInfo).Style(style.FontSize(smallIcon()), style.TextColor(style.Palette.Danger), style.NoShrink(true))
-			ui.Text(m.TabMissingTitle()).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
+			styledIcon(iconInfo, smallIcon(), style.Palette.Danger)
+			bodyText(m.TabMissingTitle(), style.FontWeight(style.Weight(fwMedium)))
 		})
-		ui.Text(m.TabMissingBody()).
-			Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+		mutedText(m.TabMissingBody(), style.LineHeight(1.5))
 		ui.Row().Style(style.Gap(8)).Children(func() {
-			pressable(accentButton(m.TabLocateFolder())).OnClick(func() {
-				a.relocateWorkspace(m, *w)
-			})
-			pressable(textButton(missingRemoveLabel(m, w))).OnClick(func() {
-				a.askRemoveMissing(m, *w)
-			})
+			pressable(accentButton(m.TabLocateFolder())).OnClick(func() { a.relocateWorkspace(m, *w) })
+			pressable(textButton(missingRemoveLabel(m, w))).OnClick(func() { a.askRemoveMissing(m, *w) })
 		})
 	})
 }
@@ -3416,21 +3283,21 @@ func (a *app) startingHint(v *termView, cur *terminalInfo) {
 	ui.Box().Key("starting-hint").Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorDefault)).Children(func() {
 		ui.Column().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 			posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
-			ui.Text(label).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+			bodyText(label, style.TextColor(style.Palette.TextMuted))
 		})
 	})
 }
 
 // firstRun 是还没有项目时的引导：空界面是去行动的邀请。
 func (a *app) firstRun() {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
+	t, p := curPalette()
+	m := L()
 	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(16)).Children(func() {
-			tile(iconHexOutline, 48, soft(t, colors(t).honey), colors(t).honey)
+			tile(iconHexOutline, 48, soft(t, p.honey), p.honey)
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				titleText(m.SidebarFirstRunTitle(), fsPage)
-				ui.Text(m.SidebarFirstRunBody()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+				bodyText(m.SidebarFirstRunBody(), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 			})
 			ui.Row().Style(style.Gap(8)).Children(func() {
 				pressable(accentButton(m.SidebarAddProject())).OnClick(func() {
@@ -3442,9 +3309,7 @@ func (a *app) firstRun() {
 }
 
 func (a *app) emptyWorkspace(w *workspace) {
-	c := ui.Current()
-	t := c.Theme()
-	p := colors(t)
+	_, p := curPalette()
 	// 名称、启动按钮和快捷键是一整块，在主区域里上下左右居中，名称上面不再套卡片。
 	// 窗口矮时可以滚动：滚动区里不能靠 Grow 撑满，用它上一帧的高度当内容的最小高度，变了再画一帧。
 	sc := ui.ScrollView().Key("empty-workspace").Style(style.Grow(1))
@@ -3536,8 +3401,7 @@ func getLaunchTileState(key string) *launchTileState {
 // launchTile 是空工作区里启动 agent 的一格：整卡点击按记忆/默认启动；
 // 外层相对定位容器并列承载卡片本体与右上角配置按钮（不嵌套点击冒泡），右键卡片也弹出同一模型/档位浮层。
 func (a *app) launchTile(w *workspace, ag, note string) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, pal := curPalette()
 	lm := L()
 	writable := a.request().canWrite()
 	name := agentTitle(ag)
@@ -3551,9 +3415,9 @@ func (a *app) launchTile(w *workspace, ag, note string) {
 	st.wasOpen = st.open
 	wrap := ui.Box().Key("launch-wrap-" + ag)
 	wrapHovered := ui.NewSignal(false)
-	wrap.OnHover(func(in bool) { wrapHovered.Set(in) })
+	wrap.OnHover(wrapHovered.Set)
 	wrap.Children(func() {
-		bg := colors(t).wash
+		bg := pal.wash
 		if writable && st.open {
 			bg = style.Palette.SurfaceHover
 		}
@@ -3574,11 +3438,11 @@ func (a *app) launchTile(w *workspace, ag, note string) {
 		b.Children(func() {
 			agentTile(ag, tileLarge()).Tooltip("")
 			ui.Column().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
-				ui.Text(name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
+				bodyText(name, style.FontWeight(style.Weight(fwMedium)))
 				if canCfg && !pref.isEmpty() {
 					drawLaunchSummary(pref)
 				} else {
-					ui.Text(note).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					mutedText(note)
 				}
 			})
 		})
@@ -3601,7 +3465,7 @@ func (a *app) launchTile(w *workspace, ag, note string) {
 			ui.Show(func() bool { return wrapHovered.Get() || st.open }, func() {
 				cfgBtn := iconButtonSized(iconSliders, lm.LaunchConfigureAgent(name), compactBox(), smallIcon()).Style(style.Position(style.Absolute), style.Top(6), style.Right(6))
 				if st.open {
-					cfgBtn.Style(style.Background(colors(t).tint))
+					cfgBtn.Style(style.Background(pal.tint))
 				}
 				pressable(cfgBtn).OnClick(func() {
 					st.open = !st.open
@@ -3640,15 +3504,14 @@ func (a *app) launchTile(w *workspace, ag, note string) {
 
 func shortcutHint(keys, label string) {
 	ui.Row().Style(style.Gap(6)).Children(func() {
-		ui.Text(keys).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Palette.Surface))
-		ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+		smallText(keys, style.Palette.Text, style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Palette.Surface))
+		mutedText(label)
 	})
 }
 
 // tab 是第 i 格标签栏里的一个终端；active 是这格选中的，focused 表示这格是焦点格。
 func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) {
-	c := ui.Current()
-	t := currentTheme(c)
+	t, pal := curPalette()
 	// 右边多留 4：左边的状态图标自带留白，两边都是 8 时文字一侧显得挤
 	rowHovered := ui.NewSignal(false)
 	closeKeep := ui.NewSignal(false)
@@ -3667,9 +3530,9 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 		hoverColorTransition,
 	)
 	if !active {
-		row.Style(style.Hover(style.Background(colors(t).wash)))
+		row.Style(style.Hover(style.Background(pal.wash)))
 	}
-	row.OnHover(func(in bool) { rowHovered.Set(in) })
+	row.OnHover(rowHovered.Set)
 	a.revealTab(row, i, term.ID, active)
 	if active && focused && a.splitShown() {
 		tabMark(row)
@@ -3736,12 +3599,12 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 		if status != "" {
 			a.statusIcon(term.ID, status, smallIcon())
 		} else if !hasTile {
-			ui.Icon(iconTerminal).Style(style.FontSize(smallIcon()), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			styledIcon(iconTerminal, smallIcon(), style.Palette.TextMuted)
 		}
 		// agent 终端（含已固定会话退出回 shell 后保留原身份或带固定/飞书角标的终端）用色块图标；还没有标题时照旧写名字，标签不至于只剩图标。
 		// 图标和左边的状态格一样大
 		if hasTile {
-			a.sessionTerminalTile(term, iconAgent, smallIcon(), term.Pinned, false, term.Lark, rowBg.Over(colors(t).band))
+			a.sessionTerminalTile(term, iconAgent, smallIcon(), term.Pinned, false, term.Lark, rowBg.Over(pal.band))
 		}
 		if renaming {
 			a.renameInput(term)
@@ -3755,7 +3618,7 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 			// 字号、字重和别的标签标题一样，只用琥珀色区分
 			label := ui.Text(L().TermPending()).Style(style.FontSize(fsSmall), style.NoShrink(true))
 			tabText(label, active)
-			label.Style(style.TextColor(colors(t).honey))
+			label.Style(style.TextColor(pal.honey))
 		} else if showDetail {
 			title := ui.Text(detail).Style(style.FontSize(fsSmall), style.Shrink(1), style.SingleLine(true))
 			if term.Agent != "" {
@@ -3765,10 +3628,10 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 			}
 		}
 		// 关闭按钮只在悬停时出现（选中的也一样），平时省下这一格多放标题，切换标签时宽度也不变
-		band := colors(t).band
+		band := pal.band
 		hoverBg := rowBg
 		if !active {
-			hoverBg = colors(t).wash
+			hoverBg = pal.wash
 		}
 		ui.Show(func() bool { return rowHovered.Get() || closeKeep.Get() }, func() {
 			// x 浮在右端盖住标题末尾，不占排版位置：悬停时标签不变宽，后面的标签不跟着动。
@@ -3936,17 +3799,13 @@ func (a *app) sessionMenu(l locales.Messages, m *popMenu, term terminalInfo, rev
 		m.Separator()
 	}
 	task := a.taskByWorker(term.ID)
-	if m.Item(l.TabCopyRef()).Icon(iconCopy).Chosen() {
-		writeClipboard(tabRef(l, term, task))
+	menuCopyItem(m, l.TabCopyRef(), tabRef(l, term, task))
+	menuCopyItem(m, l.TabCopyTerminalId(), term.ID)
+	if task != nil {
+		menuCopyItem(m, l.TabCopyTaskId(), task.ID)
 	}
-	if m.Item(l.TabCopyTerminalId()).Icon(iconCopy).Chosen() {
-		writeClipboard(term.ID)
-	}
-	if task != nil && m.Item(l.TabCopyTaskId()).Icon(iconCopy).Chosen() {
-		writeClipboard(task.ID)
-	}
-	if sid := sessionID(term); sid != "" && m.Item(l.TermCopySessionId()).Icon(iconCopy).Chosen() {
-		writeClipboard(sid)
+	if sid := sessionID(term); sid != "" {
+		menuCopyItem(m, l.TermCopySessionId(), sid)
 	}
 	a.chatFolderMenu(l, m, term)
 }
@@ -4190,8 +4049,7 @@ func toggleIconButtonSized(key string, icon *ui.SVG, label string, on bool, box,
 
 // toggleIconBox 画 toggleIconButtonSized 的按钮并返回它，好接 menuButton 或 OnClick。
 func toggleIconBox(key string, icon *ui.SVG, label string, on bool, box, glyph, radius float32) ui.Element {
-	c := ui.Current()
-	t := c.Theme()
+	_, pal := curPalette()
 	b := ui.Box().Key(key).Style(
 		style.Width(box),
 		style.Height(box),
@@ -4202,7 +4060,7 @@ func toggleIconBox(key string, icon *ui.SVG, label string, on bool, box, glyph, 
 		hoverColorTransition,
 	).Role(ui.RoleButton).Label(label).Tooltip(label).Checked(on)
 	if on {
-		b.Style(style.Background(colors(t).tint), style.TextColor(style.Palette.Accent))
+		b.Style(style.Background(pal.tint), style.TextColor(style.Palette.Accent))
 	} else {
 		b.Style(
 			style.Background(style.Transparent),
@@ -4257,11 +4115,12 @@ func (a *app) confirmDialog() {
 		}
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
-		panel.OnShortcut(0, ui.KeyEscape, func() {
+		dismissConfirm := func() {
 			a.confirming = false
 			a.cancelConfirmation()
 			a.markDirty()
-		})
+		}
+		panel.OnShortcut(0, ui.KeyEscape, dismissConfirm)
 		a.reactive(func() {
 			if !a.confirming {
 				return
@@ -4269,7 +4128,7 @@ func (a *app) confirmDialog() {
 			ui.Column().Style(style.Width(340), style.Gap(8)).Children(func() {
 				titleText(a.confirmTitle, fsTitle)
 				if a.confirmBody != "" {
-					ui.Text(a.confirmBody).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+					bodyText(a.confirmBody, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 				}
 				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
 					// 键盘：打开时选中取消（关闭、删除这类确认误按回车也不出事），←→ 和 Tab 换按钮，回车、空格按下选中的
@@ -4280,20 +4139,14 @@ func (a *app) confirmDialog() {
 						if !focusOK {
 							cancel.AutoFocus()
 						}
-						cancel.OnClick(func() {
-							a.confirming = false
-							a.cancelConfirmation()
-							a.markDirty()
-						})
+						cancel.OnClick(dismissConfirm)
 					}
 					var alt ui.Element
 					if a.confirmAltDo != nil {
 						alt = confirmButton(pressable(textButton(a.confirmAltVerb)))
 						alt.OnClick(func() {
 							fn := a.confirmAltDo
-							a.confirming = false
-							a.cancelConfirmation()
-							a.markDirty()
+							dismissConfirm()
 							if fn != nil {
 								go fn()
 							}
@@ -4340,19 +4193,7 @@ func confirmButton(b ui.Element) ui.Element {
 }
 
 func (a *app) newWorkspaceDialog() {
-	openSig := ui.NewSignal(a.creating)
-	ui.Watch(a.sigs.track, func(_, _ uint64) {
-		if openSig.Peek() != a.creating {
-			openSig.Set(a.creating)
-		}
-	})
-	ui.Watch(openSig.Get, func(on, _ bool) {
-		if !on && a.creating {
-			a.creating = false
-			a.newLaunchOpen = false
-			a.markDirty()
-		}
-	})
+	openSig := a.dialogOpenSig(&a.creating, func() { a.newLaunchOpen = false })
 	ui.Dialog(openSig, func(panel ui.Element) {
 		a.reactive(func() {
 			if !a.creating {
@@ -4425,7 +4266,7 @@ func (a *app) newWorkspaceDialog() {
 					case len(repos) > 0:
 						hint = m.NewWorkspacePickReposHint()
 					}
-					ui.Text(hint).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					mutedText(hint)
 					if len(repos) > 0 {
 						ui.Row().Style(style.Wrap(true), style.Gap(12), style.Padding(4, 0, 0, 0)).Children(func() {
 							for _, repo := range repos {
@@ -4449,9 +4290,7 @@ func (a *app) newWorkspaceDialog() {
 					ag := choices[i]
 					leads[i] = func() { agentIcon(ag, smallIcon()) }
 				}
-				segmentedIcons(&a.newAgent, m.NewWorkspaceStartWith(), 8, leads, labels...).OnChange(func() {
-					a.markDirty()
-				})
+				segmentedIcons(&a.newAgent, m.NewWorkspaceStartWith(), 8, leads, labels...).OnChange(a.markDirty)
 				if a.newAgent != 0 {
 					selAg := choices[a.newAgent]
 					if agentCanConfigureModel(selAg) && a.modelsSupported() {
@@ -4461,7 +4300,7 @@ func (a *app) newWorkspaceDialog() {
 						pref := a.newLaunch[selAg]
 						var pickerEscaped bool
 						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-							ui.Text(m.LaunchModelOption()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+							bodyText(m.LaunchModelOption(), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 							ui.Spacer()
 							pickerEscaped = a.dialogModelChip("newws-model-"+selAg, selAg, &pref, &a.newLaunchOpen)
 						})
@@ -4474,17 +4313,15 @@ func (a *app) newWorkspaceDialog() {
 					} else {
 						a.newLaunchOpen = false
 					}
-					promptIn := fieldInput(&a.newPrompt, m.NewWorkspacePromptPlaceholder())
-					promptIn.OnSubmit(submit)
+					fieldInput(&a.newPrompt, m.NewWorkspacePromptPlaceholder()).OnSubmit(submit)
 				} else {
 					a.newLaunchOpen = false
 				}
-				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-					pressable(textButton(m.CommonCancel())).OnClick(func() {
-						a.creating = false
-						a.newLaunchOpen = false
-						a.markDirty()
-					})
+				dialogFooter(m.CommonCancel(), func() {
+					a.creating = false
+					a.newLaunchOpen = false
+					a.markDirty()
+				}, func() {
 					pressable(accentButton(m.NewWorkspaceCreate())).OnClick(submit)
 				})
 			})

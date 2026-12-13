@@ -224,7 +224,6 @@ func (a *app) logPanelHeight(avail float32) float32 {
 // （改了里面的程序要按新行数重排），点别处不收，只有隐藏按钮、⌘9 和标签栏的日志按钮开关。
 // 顶上一排是日志和文件历史的小标签，拖上边缘调高度。body 是终端那一栏，按它的高度限制浮层高度。
 func (a *app) logPanel(w *workspace, body ui.Element) {
-	c := ui.Current()
 	if a.remoteHost() && !a.targetGitReady() {
 		return
 	}
@@ -238,8 +237,7 @@ func (a *app) logPanel(w *workspace, body ui.Element) {
 			a.openLog(w, "", "")
 		}
 	}
-	t := currentTheme(c)
-	p := colors(t)
+	_, p := curPalette()
 	h := a.logPanelHeight(body.Bounds().H)
 	heightSig := ui.NewSignal(h)
 	panel := elevSheet(ui.Column().Key("log-panel").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(heightSig.Get), style.Background(p.card)))
@@ -274,49 +272,14 @@ func (a *app) logPanel(w *workspace, body ui.Element) {
 		case d.kind == docError:
 			a.docMessage(v, d, d.err)
 		default:
-			ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(16, 16))
+			mutedText(L().CommonLoading(), style.Padding(16, 16))
 		}
 		// 拖上边缘调高度，松手才写 ui.json
-		grip := ui.Box().Key("log-panel-grip").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(-3), style.Height(6), style.Cursor(style.CursorResizeNS))
-		var dragHeld, gripHot bool
-		var dragLastY float32
-		grip.OnHover(func(in bool) {
-			gripHot = in
-			grip.Repaint()
-		})
-		grip.OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button == 0 {
-					dragHeld = true
-					dragLastY = ev.Window.Y
-					a.resizingLog = true
-					grip.Repaint()
-				}
-			case ui.PointerMove:
-				if dragHeld {
-					dy := ev.Window.Y - dragLastY
-					dragLastY = ev.Window.Y
-					if dy != 0 {
-						a.state.LogPanelHeight = a.logPanelHeight(body.Bounds().H) - dy
-						a.state.LogPanelHeight = a.logPanelHeight(body.Bounds().H)
-						heightSig.Set(a.state.LogPanelHeight)
-					}
-				}
-			case ui.PointerRelease, ui.PointerCancel:
-				if dragHeld {
-					dragHeld = false
-					a.resizingLog = false
-					a.saveState()
-					grip.Repaint()
-				}
-			}
-		})
-		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-			if gripHot || a.resizingLog {
-				pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H/2 - 1, W: r.W, H: 2}, pt.Theme().Accent, 0)
-			}
-		})
+		vResizeGrip("log-panel-grip", false, &a.resizingLog, func(dy float32) {
+			a.state.LogPanelHeight = a.logPanelHeight(body.Bounds().H) - dy
+			a.state.LogPanelHeight = a.logPanelHeight(body.Bounds().H)
+			heightSig.Set(a.state.LogPanelHeight)
+		}, a.saveState).Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(-3), style.Height(6))
 	})
 }
 
@@ -331,7 +294,7 @@ func (a *app) logTab(v *filesView, d *fileDoc) {
 		Label(label).Role(ui.RoleButton)
 	selectedBg(row, active)
 	row.Children(func() {
-		ui.Icon(iconGitLog).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Accent), style.NoShrink(true))
+		styledIcon(iconGitLog, fsBody, style.Palette.Accent)
 		tabText(ui.Text(label).Style(style.FontSize(fsSmall), style.NoShrink(true)), active)
 		if d.log.filter.Path == "" {
 			ui.Box().Style(style.Width(4))
@@ -348,7 +311,7 @@ func (a *app) logTab(v *filesView, d *fileDoc) {
 			style.Hover(style.Background(style.Palette.SurfacePressed)),
 			hoverColorTransition,
 		).Label(L().LogCloseTab(label))
-		x.Children(func() { ui.Icon(iconClose).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted)) })
+		x.Children(func() { styledIcon(iconClose, fsSmall, style.Palette.TextMuted) })
 		x.OnClick(func() {
 			a.closeLog(v, d)
 			a.markDirty()
@@ -387,9 +350,6 @@ func (a *app) logCatchUp(v *filesView, d *fileDoc) bool {
 func (a *app) readLog(v *filesView, d *fileDoc, more bool, limit int, follow bool) {
 	if a.remoteHost() {
 		a.readTargetLog(v, d, more, limit, follow)
-		return
-	}
-	if a.remoteHost() && !a.targetGitReady() && a.targetFileUnsupported("git.log") {
 		return
 	}
 	ld := d.log
@@ -569,59 +529,21 @@ func paneWidthSig(width *float32, p pane) *ui.Signal[float32] {
 func (a *app) paneDivider(key string, width *float32, p pane, dir float32) {
 	sig := paneWidthSig(width, p)
 	vline().Children(func() {
-		grip := ui.Box().Key(key).Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(-3), style.Width(7), style.Cursor(style.CursorResizeEW))
-		var dragHeld, gripHot bool
-		var dragLastX float32
-		grip.OnHover(func(in bool) {
-			gripHot = in
-			grip.Repaint()
-		})
-		grip.OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button == 0 {
-					dragHeld = true
-					dragLastX = ev.Window.X
-					a.resizingSplit = key
-					grip.Repaint()
-				}
-			case ui.PointerMove:
-				if dragHeld {
-					dx := ev.Window.X - dragLastX
-					dragLastX = ev.Window.X
-					if dx != 0 {
-						w := min(max(paneWidth(*width, p)+dir*dx, p.lo), p.hi)
-						*width = w
-						sig.Set(w)
-					}
-				}
-			case ui.PointerRelease, ui.PointerCancel:
-				if dragHeld {
-					dragHeld = false
-					if a.resizingSplit == key {
-						a.resizingSplit = ""
-						a.saveState()
-					}
-					grip.Repaint()
-				}
-			}
-		})
-		grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-			if gripHot || a.resizingSplit == key {
-				pt.Fill(ui.Rect{X: r.X + r.W/2 - 1, Y: r.Y, W: 2, H: r.H}, pt.Theme().Accent, 0)
-			}
-		})
+		resizeGrip(key, func(dx float32) {
+			w := min(max(paneWidth(*width, p)+dir*dx, p.lo), p.hi)
+			*width = w
+			sig.Set(w)
+		}, a.saveState)
 	})
 }
 
 // logView 是日志标签页：左边分支树，右边筛选栏、提交列表和选中提交的详情。
 func (a *app) logView(w *workspace, v *filesView, d *fileDoc) {
-	c := ui.Current()
 	if d.log.filter.Path != "" {
 		a.fileHistoryView(w, v, d)
 		return
 	}
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	refsW := paneWidthSig(&a.state.LogRefsWidth, logRefsPane)
 	ui.Row().Style(style.Grow(1), style.Align(style.Stretch)).Children(func() {
 		ui.Column().Style(style.Width(refsW.Get), style.NoShrink(true), style.Background(p.band)).Children(func() { a.logRefs(v, d) })
@@ -645,7 +567,7 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 	ui.Row().Style(style.Grow(1), style.Align(style.Stretch)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1)).Children(func() {
 			if ld.err != "" && len(ld.commits) > 0 {
-				ui.Text(ld.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
+				smallText(ld.err, style.Palette.Danger, style.Padding(6, 16))
 			}
 			if len(ld.commits) == 0 {
 				msg, col := L().LogNoMatch(), style.Palette.TextMuted
@@ -656,7 +578,7 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 					msg, col = ld.err, style.Palette.Danger
 				}
 				ui.Column().Style(style.Padding(12, 16), style.Gap(8)).Children(func() {
-					ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(col), style.LineHeight(1.4))
+					smallText(msg, col, style.LineHeight(1.4))
 					if !ld.loading && ld.filtered() {
 						pressable(textButton(L().LogClearFilter())).OnClick(func() {
 							a.clearLogFilter(v, d)
@@ -683,7 +605,7 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 				if it.more {
 					more := ui.Row().Key("more").Style(style.Height(logRowH()), style.Padding(0, 16), style.Align(style.Center)).Role(ui.RoleButton)
 					more.Children(func() {
-						ui.Text(L().LogLoadEarlier()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent))
+						smallText(L().LogLoadEarlier(), style.Palette.Accent)
 					})
 					more.OnClick(func() {
 						if !ld.loading {
@@ -750,8 +672,7 @@ func (a *app) commitListKeys(root string, list ui.Element, scrollTo func(int), c
 
 // logFilterBar 是日志上方的筛选：文字或哈希、分支、作者；文件历史时显示路径。
 func (a *app) logFilterBar(v *filesView, d *fileDoc) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	ld := d.log
 	ui.Row().Style(style.Height(sz(40)), style.NoShrink(true), style.Padding(0, 12, 0, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
 		text := fieldInputSized(&ld.text, L().LogMessageHash(), 220, 120)
@@ -770,9 +691,9 @@ func (a *app) logFilterBar(v *filesView, d *fileDoc) {
 		// 分支芯片不缩：窄的时候让两个输入框让出宽度
 		filter := ui.Row().Key("branch-filter").Style(style.Height(sz(26)), style.NoShrink(true), style.Padding(0, 8), style.Gap(4), style.Radius(rRow), style.Align(style.Center), style.Background(style.Palette.Surface)).
 			Role(ui.RoleButton).Label(L().LogBranchFilter()).Children(func() {
-			ui.Icon(iconBranch).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+			styledIcon(iconBranch, fsSmall, style.Palette.TextMuted)
 			ui.Text(branch).Style(style.FontSize(fsSmall), style.Font(monoFont), style.SingleLine(true), style.MaxWidth(160))
-			ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+			styledIcon(iconDown, fsSmall, style.Palette.TextMuted)
 		})
 		menuButton(filter, func(m *popMenu) {
 			if m.Item(L().LogAllBranches()).Checked(len(ld.filter.Branches) == 0).Chosen() {
@@ -796,19 +717,19 @@ func (a *app) logFilterBar(v *filesView, d *fileDoc) {
 		if v.multiRepo() {
 			g := v.repoOrGone(ld.root)
 			ui.Row().Key("log-repo").Style(style.Gap(4), style.Align(style.Center), style.Shrink(1)).Tooltip(v.shownPath(ld.root)).Children(func() {
-				ui.Icon(iconFolder).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-				ui.Text(v.repoName(g)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MaxWidth(160), style.Shrink(1))
+				styledIcon(iconFolder, fsSmall, style.Palette.TextMuted)
+				mutedText(v.repoName(g), style.Font(monoFont), style.SingleLine(true), style.MaxWidth(160), style.Shrink(1))
 			})
 		}
 		if ld.filter.Path != "" {
-			ui.Row().Style(style.Height(sz(26)), style.Padding(0, 8), style.Gap(4), style.Radius(rRow), style.Align(style.Center), style.Background(colors(t).tint)).Children(func() {
+			ui.Row().Style(style.Height(sz(26)), style.Padding(0, 8), style.Gap(4), style.Radius(rRow), style.Align(style.Center), style.Background(p.tint)).Children(func() {
 				fileGlyph(ld.filter.Path, fsSmall)
 				ui.Text(ld.filter.Path).Style(style.FontSize(fsSmall), style.Font(monoFont), style.SingleLine(true), style.MaxWidth(240))
 			})
 		}
 		ui.Spacer()
 		if ld.loading {
-			ui.Text(L().LogReading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+			mutedText(L().LogReading())
 		}
 		pressable(iconButtonSized(iconRefresh, L().LogRefresh(), compactBox(), smallIcon())).OnClick(func() {
 			a.loadLog(v, d, false)
@@ -869,14 +790,14 @@ func (a *app) logRow(w *workspace, v *filesView, d *fileDoc, ci gitx.CommitInfo,
 		// 标题和引用让位，作者、时间固定宽度、各行对齐，不被挤掉
 		// 窗口太窄时标题至少留 56（12 小时制的时间列宽出 PM、「下午」，标题先让）；短标题不撑满，后面的分支标签紧挨着它
 		sw, _ := measureText(ci.Subject, style.FontSize(fsBody), 0)
-		title := ui.Text(ci.Subject).Style(style.FontSize(fsBody), style.SingleLine(true), style.MaxWidth(460), style.Shrink(1), style.MinWidth(min(56, sw)))
+		title := bodyText(ci.Subject, style.SingleLine(true), style.MaxWidth(460), style.Shrink(1), style.MinWidth(min(56, sw)))
 		// 合并提交照 WebStorm 用次要色：一眼分出真正改代码的提交
 		if len(ci.Parents) > 1 {
 			title.Style(style.TextColor(style.Palette.TextMuted))
 		}
 		refChips(ci.Refs)
-		ui.Text(ci.Author).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Width(authorW), style.NoShrink(true))
-		ui.Text(commitTime(L(), ci.Time)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(commitTimeW()), style.NoShrink(true), style.TextAlign(style.End)).Tooltip(commitStamp(L(), ci.Time))
+		mutedText(ci.Author, style.SingleLine(true), style.Width(authorW), style.NoShrink(true))
+		mutedText(commitTime(L(), ci.Time), style.FontFeatures("tnum"), style.Width(commitTimeW()), style.NoShrink(true), style.TextAlign(style.End)).Tooltip(commitStamp(L(), ci.Time))
 	})
 	row.OnClick(func() {
 		a.selectCommit(ld.root, &ld.commit, ci)
@@ -896,8 +817,7 @@ const refChipsMax = 2
 // refChips 画提交上的分支和标签：当前分支是强调色淡底。它占标题后面剩下的地方（代替 Spacer），
 // 标题不为它让位；按上一帧分到的宽度只列整个放得下的，其余写成 +N，不切掉半个、也不缩成"…"。
 func refChips(refs string) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	names := refNames(refs)
 	box := ui.Row().Key("refs").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Overflow(style.Clip))
 	if len(names) == 0 {
@@ -908,12 +828,12 @@ func refChips(refs string) {
 		for _, ref := range names[:shown] {
 			bg, fg := style.Palette.Surface, style.Palette.TextMuted
 			if ref.head {
-				bg, fg = colors(t).tint, style.Palette.Accent
+				bg, fg = p.tint, style.Palette.Accent
 			}
-			ui.Text(ref.name).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(fg), style.Padding(2, refPadX), style.Radius(rSmall), style.Background(bg), style.SingleLine(true), style.NoShrink(true), style.MaxWidth(refChipMaxW))
+			smallText(ref.name, fg, style.Font(monoFont), style.Padding(2, refPadX), style.Radius(rSmall), style.Background(bg), style.SingleLine(true), style.NoShrink(true), style.MaxWidth(refChipMaxW))
 		}
 		if shown < len(names) {
-			ui.Textf("+%d", len(names)-shown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true)).Tooltip(refs)
+			mutedText(fmt.Sprintf("+%d", len(names)-shown), style.NoShrink(true)).Tooltip(refs)
 		}
 	})
 }
@@ -977,11 +897,8 @@ func refNames(d string) []refName {
 
 // commitMenu 是日志里一个提交的操作；改写历史的几项只对当前分支上的提交有效（gitx 会检查）。
 func (a *app) commitMenu(m *popMenu, w *workspace, v *filesView, d *fileDoc, ci gitx.CommitInfo) {
-	c := ui.Current()
 	lm := L()
-	if m.Item(lm.LogCopyHash()).Chosen() {
-		c.WriteClipboard(ci.Hash)
-	}
+	menuCopyItem(m, lm.LogCopyHash(), ci.Hash)
 	if !a.branchControls() && a.remoteHost() {
 		return
 	}
@@ -996,12 +913,6 @@ func (a *app) commitMenu(m *popMenu, w *workspace, v *filesView, d *fileDoc, ci 
 	if a.pathsControls() && m.Item(lm.GitCherryPick()).Icon(iconCherryPick).Chosen() {
 		a.integrateCommits(lm, w, v, v.repoOrGone(d.log.root), rpc.GitIntegrateCherryPick, []string{ci.Hash})
 	}
-	revertItem := func() {
-		if a.pathsControls() && m.Item(lm.LogRevertCommit()).Chosen() {
-			a.integrateCommits(lm, w, v, v.repoOrGone(d.log.root), rpc.GitIntegrateRevert, []string{ci.Hash})
-		}
-	}
-
 	if !a.pathsControls() {
 		return
 	}
@@ -1017,7 +928,9 @@ func (a *app) commitMenu(m *popMenu, w *workspace, v *filesView, d *fileDoc, ci 
 			a.historyAction(lm, w, v, g, ci, rpc.GitHistoryReset, "hard")
 		}
 	})
-	revertItem()
+	if m.Item(lm.LogRevertCommit()).Chosen() {
+		a.integrateCommits(lm, w, v, g, rpc.GitIntegrateRevert, []string{ci.Hash})
+	}
 	m.Separator()
 	if m.Item(lm.LogRewordEllipsis()).Chosen() {
 		a.historyAction(lm, w, v, g, ci, rpc.GitHistoryReword, "")
@@ -1028,7 +941,6 @@ func (a *app) commitMenu(m *popMenu, w *workspace, v *filesView, d *fileDoc, ci 
 	if m.Item(lm.LogDropEllipsis()).Chosen() {
 		a.historyAction(lm, w, v, g, ci, rpc.GitHistoryDrop, "")
 	}
-
 }
 
 // guardPushed 在改写从 oldest 开始的历史之前查它推送过没有：推送过的先说明之后要强制推送，确认了再继续。
@@ -1208,8 +1120,7 @@ func (a *app) reloadBlame(v *filesView, d *fileDoc) {
 }
 
 func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element) {
-	c := ui.Current()
-	t := c.Theme()
+	_, p := curPalette()
 	bd := d.blame
 	bd.drawn = true
 	if v.remote {
@@ -1222,14 +1133,14 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 	}
 	lines := bd.lines
 	if v.remote && bd.err != "" {
-		ui.Text(bd.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
+		smallText(bd.err, style.Palette.Danger, style.Padding(6, 16))
 	}
 	switch {
 	case !v.remote && bd.err != "":
 		a.docMessage(v, d, bd.err)
 		return
 	case bd.loading && (!v.remote || !bd.loaded):
-		ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(16, 16))
+		mutedText(L().CommonLoading(), style.Padding(16, 16))
 		return
 	}
 	f := &d.find
@@ -1251,20 +1162,20 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 				uncommitted := strings.Trim(l.Hash, "0") == ""
 				row := ui.Row().Key(i).Style(style.Height(sz(22)), style.Gap(8), style.Align(style.Center))
 				if !uncommitted && bd.sel != nil && bd.sel.info.Hash == l.Hash {
-					row.Style(style.Background(colors(t).tint))
+					row.Style(style.Background(p.tint))
 				}
 				row.Children(func() {
-					who := ui.Row().Key("who").Style(style.Width(190), style.Height(sz(22)), style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true), style.Background(colors(t).wash))
+					who := ui.Row().Key("who").Style(style.Width(190), style.Height(sz(22)), style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true), style.Background(p.wash))
 					who.Children(func() {
 						if !first {
 							return
 						}
 						if uncommitted {
-							ui.Text(L().LogUncommitted()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent))
+							smallText(L().LogUncommitted(), style.Palette.Accent)
 							return
 						}
-						ui.Text(l.Time.Format("2006-01-02")).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-						ui.Text(l.Author).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+						mutedText(l.Time.Format("2006-01-02"), style.FontFeatures("tnum"), style.NoShrink(true))
+						mutedText(l.Author, style.SingleLine(true), style.Shrink(1))
 					})
 					if !uncommitted {
 						who.Tooltip(l.Hash[:10] + "  " + l.Author + "\n" + l.Summary)
@@ -1273,7 +1184,7 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 							a.markDirty()
 						})
 					}
-					ui.Text(fmt.Sprint(i+1)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.Width(sz(36)), style.NoShrink(true), style.TextAlign(style.End))
+					mutedText(fmt.Sprint(i+1), style.Font(monoFont), style.Width(sz(36)), style.NoShrink(true), style.TextAlign(style.End))
 					blameLine(bd, f, i).Style(style.FontSize(a.editorSize), style.Font(fontStack(a.editorFamily, editorFontFamily)), style.SingleLine(true), style.Shrink(1))
 				})
 			}).Style(style.Width(style.Fill), style.Height(style.Fill))
@@ -1293,13 +1204,12 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 
 // blameLine 是第 i 行的文字，查找的命中铺底色，当前那个深一点。
 func blameLine(bd *blameDoc, f *docFind, i int) ui.Element {
-	c := ui.Current()
 	text := blameText(bd.lines[i])
 	marks := markRanges(text, f.words())
 	if len(marks) == 0 {
 		return ui.Text(text)
 	}
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	spans := markSpans(text, marks, ui.Span{}, p.mark)
 	// 这一行第一个命中的编号；markSpans 的结果里命中的段在奇数位置
 	if k := f.cur - slices.Index(bd.hits, i); k >= 0 && k < len(marks) {

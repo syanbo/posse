@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -27,7 +26,7 @@ func (a *app) changesView(w *workspace, v *filesView) {
 	case !v.repos.scanned:
 		if v.remote && v.repos.err != "" {
 			ui.Column().Style(style.Padding(12, 16), style.Gap(6)).Children(func() {
-				ui.Text(v.repos.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+				smallText(v.repos.err, style.Palette.Danger)
 				pressable(textButton(L().CommonRefresh())).Disabled(v.repos.scanning || !a.targetGitReady()).OnClick(func() {
 					a.scanTargetRepos(v)
 					a.markDirty()
@@ -35,22 +34,22 @@ func (a *app) changesView(w *workspace, v *filesView) {
 			})
 			return
 		}
-		ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
+		mutedText(L().CommonLoading(), style.Padding(12, 16))
 		return
 	case g.repo == "":
-		ui.Text(L().GitNotRepo()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
+		mutedText(L().GitNotRepo(), style.Padding(12, 16))
 		return
 	case g.status == nil && !v.multiRepo():
 		msg := L().CommonLoading()
 		if g.err != "" {
 			msg = g.err
 		}
-		ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
+		mutedText(msg, style.Padding(12, 16))
 		return
 	}
 	a.changesHeader(w, v)
 	if v.repos.partial {
-		ui.Text(L().GitReposPartial()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(0, 16, 6, 16))
+		mutedText(L().GitReposPartial(), style.Padding(0, 16, 6, 16))
 	}
 	a.baseRow(w, v)
 	for _, r := range v.repos.list {
@@ -108,7 +107,7 @@ func (a *app) changesView(w *workspace, v *filesView) {
 		a.stashTabView(w, v, g, stashes)
 	} else if len(files) == 0 {
 		ui.Column().Style(style.Grow(1)).Children(func() {
-			ui.Text(L().GitNoChanges()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
+			mutedText(L().GitNoChanges(), style.Padding(12, 16))
 		})
 	} else {
 		list := ui.List(files, func(r changeRow) [6]any {
@@ -193,25 +192,24 @@ func (a *app) changesKeys(w *workspace, v *filesView, list *ui.ListElement[chang
 
 // changesTab 是改动页的一个分页：文字加个数，选中的垫一层填充底。
 func (a *app) changesTab(sel *int, i int, label string, n int) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	active := *sel == i
 	row := ui.Row().Key(label).Style(style.Height(sz(26)), style.Padding(0, 12), style.Gap(4), style.Radius(rRow), style.Align(style.Center)).
 		Role(ui.RoleTab).Label(label).Checked(active)
 	if active {
-		row.Style(style.Background(colors(t).fill), hoverColorTransition)
+		row.Style(style.Background(p.fill), hoverColorTransition)
 	} else {
-		row.Style(style.Background(style.Transparent), style.Hover(style.Background(colors(t).wash)), hoverColorTransition)
+		row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition)
 	}
 	row.Children(func() {
-		text := ui.Text(label).Style(style.FontSize(fsBody))
+		text := bodyText(label)
 		if active {
 			text.Style(style.FontWeight(style.Weight(fwMedium)))
 		} else {
 			text.Style(style.TextColor(style.Palette.TextMuted))
 		}
 		if n > 0 {
-			ui.Text(strconv.Itoa(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+			mutedText(strconv.Itoa(n), style.FontFeatures("tnum"))
 		}
 	})
 	row.OnClick(func() {
@@ -237,14 +235,14 @@ func (a *app) changesHeader(w *workspace, v *filesView) {
 			if g.err != "" {
 				msg = g.err
 			}
-			ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1)).Tooltip(msg)
+			mutedText(msg, style.SingleLine(true), style.Shrink(1)).Tooltip(msg)
 		} else {
 			head := st.Head
 			if head == "" {
 				head = L().GitDetachedHead()
 			}
-			ui.Icon(iconBranch).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-			ui.Text(head).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+			styledIcon(iconBranch, fsBody, style.Palette.TextMuted)
+			mutedText(head, style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
 			trackBadge(st.Ahead, st.Behind, true)
 		}
 		ui.Spacer()
@@ -277,19 +275,18 @@ func (a *app) changesHeader(w *workspace, v *filesView) {
 // letterColor 是按状态字母给文件名的颜色，照 WebStorm：修改（含重命名）蓝、新增绿、删除灰，未跟踪和冲突红
 // （WebStorm 两者也是相近的红，靠所在分组和悬停说明区分；琥珀色只给待处理）。文件树、改动、提交里的文件都用它。
 func letterColor(letter byte) style.Color {
-	c := ui.Current()
-	t := c.Theme()
+	_, p := curPalette()
 	switch letter {
 	case 'A':
-		return colors(t).sage
+		return p.sage
 	case 'D':
 		return style.Palette.TextMuted
 	case '?':
-		return colors(t).gitUntracked
+		return p.gitUntracked
 	case 'U':
 		return style.Palette.Danger
 	}
-	return colors(t).sky
+	return p.sky
 }
 
 func statusLetter(e gitx.Entry) byte {
@@ -298,7 +295,6 @@ func statusLetter(e gitx.Entry) byte {
 
 // changeRow 画改动列表的一行。
 func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
-	c := ui.Current()
 	g := r.g
 	if r.repo {
 		a.repoHeaderRow(w, v, r)
@@ -330,8 +326,8 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 			}
 			row := ui.Row().Key("title").Style(style.Gap(6), style.Align(style.Center)).Role(ui.RoleButton).Label(title)
 			row.Children(func() {
-				ui.Text(title).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-				ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+				mutedText(title, style.FontWeight(style.Weight(fwMedium)))
+				mutedText(fmt.Sprint(r.count), style.FontFeatures("tnum"))
 			})
 			row.OnClick(func() {
 				*open = !*open
@@ -429,18 +425,15 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 		}
 		m.Separator()
 		abs := g.absPath(e.Path)
-		if !a.remoteHost() && letter != 'D' && m.Item(L().CommonRevealInFinder()).Icon(iconFolder).Chosen() {
-			mygo.Shell.ShowItemInFolder(abs)
+		if !a.remoteHost() && letter != 'D' {
+			menuRevealItem(m, abs)
 		}
-		if m.Item(L().CommonCopyPath()).Chosen() {
-			c.WriteClipboard(abs)
-		}
+		menuCopyItem(m, L().CommonCopyPath(), abs)
 	})
 }
 
 // changeDirRow 画按目录分组时的目录行：展开箭头、整个目录的勾选、目录名和文件数；点行展开收起。
 func (a *app) changeDirRow(v *filesView, r changeRow) {
-	c := ui.Current()
 	g := r.g
 	folds := g.dirFolds(r.group)
 	showPick := a.pathsControls() && r.group != groupConflict
@@ -478,12 +471,10 @@ func (a *app) changeDirRow(v *filesView, r changeRow) {
 		abs := g.absPath(r.path)
 		// 里面的文件全删了时目录可能已经不在
 		exists := slices.ContainsFunc(r.files, func(e gitx.Entry) bool { return statusLetter(e) != 'D' })
-		if !a.remoteHost() && exists && m.Item(L().CommonRevealInFinder()).Icon(iconFolder).Chosen() {
-			mygo.Shell.ShowItemInFolder(abs)
+		if !a.remoteHost() && exists {
+			menuRevealItem(m, abs)
 		}
-		if m.Item(L().CommonCopyPath()).Chosen() {
-			c.WriteClipboard(abs)
-		}
+		menuCopyItem(m, L().CommonCopyPath(), abs)
 	})
 }
 
@@ -498,12 +489,12 @@ func (a *app) stashRow(v *filesView, g *gitState, s gitx.Stash) {
 	row := ui.Row().Key("stash:"+g.repo+":"+s.Hash+":"+s.Ref).Style(style.Height(sz(28)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 12), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(s.Message)
 	selectedBg(row, selected)
 	row.Children(func() {
-		ui.Icon(iconShelve).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-		ui.Text(stashTitle(s.Message)).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1), style.Grow(1)).Tooltip(s.Message)
+		styledIcon(iconShelve, fsBody, style.Palette.TextMuted)
+		bodyText(stashTitle(s.Message), style.SingleLine(true), style.Shrink(1), style.Grow(1)).Tooltip(s.Message)
 		if other != "" {
-			ui.Text(other).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(2)).Tooltip(lm.GitStashOnBranch(other))
+			mutedText(other, style.Font(monoFont), style.SingleLine(true), style.Shrink(2)).Tooltip(lm.GitStashOnBranch(other))
 		}
-		ui.Text(ago(L(), s.When)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		mutedText(ago(L(), s.When), style.NoShrink(true))
 	})
 	row.OnClick(func() {
 		a.selectStash(v, g, s)
@@ -710,7 +701,6 @@ func bannerRepo(v *filesView, g *gitState) {
 // repoHeaderRow 是多个仓库时改动列表里一个仓库的标题：展开箭头、整个仓库的勾选、仓库名、分支和传入传出、文件数。
 // 右键回滚、看日志、在访达中显示。
 func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
-	c := ui.Current()
 	g := r.g
 	name := v.repoName(g)
 	head := ui.Row().Style(style.Height(sz(28)), style.Padding(6, 12, 0, groupHeadPad), style.Gap(6), style.Align(style.Center))
@@ -735,7 +725,7 @@ func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
 		row := ui.Row().Key("title").Style(style.Gap(6), style.Align(style.Center), style.Shrink(1)).Role(ui.RoleButton).Label(name)
 		row.Children(func() {
 			ui.Text(name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
-			ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			mutedText(fmt.Sprint(r.count), style.FontFeatures("tnum"), style.NoShrink(true))
 		})
 		row.OnClick(func() {
 			g.closed = !g.closed
@@ -746,7 +736,7 @@ func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
 		if head == "" {
 			head = L().GitDetachedHead()
 		}
-		ui.Text(head).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(2))
+		mutedText(head, style.Font(monoFont), style.SingleLine(true), style.Shrink(2))
 		trackBadge(g.status.Ahead, g.status.Behind, true)
 	})
 	contextMenu(head, func(m *popMenu) {
@@ -754,9 +744,7 @@ func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
 			a.openRollbackFor(g, nil, nil)
 		}
 		if a.remoteHost() {
-			if m.Item(L().CommonCopyPath()).Chosen() {
-				c.WriteClipboard(g.repo)
-			}
+			menuCopyItem(m, L().CommonCopyPath(), g.repo)
 			return
 		}
 		if m.Item(L().GitLogTitle()).Chosen() {
@@ -764,12 +752,8 @@ func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
 			a.openLog(w, "", "")
 		}
 		m.Separator()
-		if m.Item(L().CommonRevealInFinder()).Icon(iconFolder).Chosen() {
-			mygo.Shell.ShowItemInFolder(g.repo)
-		}
-		if m.Item(L().CommonCopyPath()).Chosen() {
-			c.WriteClipboard(g.repo)
-		}
+		menuRevealItem(m, g.repo)
+		menuCopyItem(m, L().CommonCopyPath(), g.repo)
 	})
 }
 
@@ -877,10 +861,9 @@ func (a *app) commitBox(v *filesView) {
 // --- diff 标签页
 
 func (a *app) diffView(v *filesView, d *fileDoc) {
-	c := ui.Current()
 	df := d.diff
 	df.state.Font, df.state.LineHeight, df.state.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
-	df.state.Theme = editorTheme(c.Theme().Dark)
+	df.state.Theme = editorTheme(curTheme().Dark)
 	df.state.Bindings = a.editorBindings()
 	// 左右对照时照 WebStorm 在中间分隔线旁给每处改动放 >>，上下合并时只有悬停的那处有"回滚"
 	split := df.state.Layout == editor.DiffSplit
@@ -891,19 +874,18 @@ func (a *app) diffView(v *filesView, d *fileDoc) {
 	df.state.OldNumbersRight = true
 	if writable && split {
 		df.state.RenderHunkMark = func(btn ui.Element, act *editor.DiffHunkActions) {
-			c := ui.Current()
-			t := c.Theme()
+			_, p := curPalette()
 			btn.Style(
 				style.Width(24),
 				style.Radius(rSmall),
 				style.Align(style.Center),
 				style.Justify(style.Center),
 				style.Background(style.Transparent),
-				style.Hover(style.Background(colors(t).wash)),
+				style.Hover(style.Background(p.wash)),
 				hoverColorTransition,
 			).Label(L().GitRollbackChange()).Tooltip(L().GitRollbackChange())
 			btn.Children(func() {
-				ui.Icon(iconRevertHunk).Style(style.FontSize(iconSize), style.TextColor(style.Palette.TextMuted))
+				styledIcon(iconRevertHunk, iconSize, style.Palette.TextMuted)
 			})
 			btn.OnClick(func() {
 				a.revertHunk(L(), v, d, act.Index)
@@ -965,13 +947,12 @@ func groupTreeIndent() float32 { return groupHeadPad - 6 + treeIndent }
 // diffSeparator 是 diff 里折叠的未改动行：展开按钮和"N 行未改动"，点文字全部展开。
 // 折叠行高 32（mygo 的 diffSeparatorHeight），减去内边距只剩 24：展开按钮用 miniBox，图标调大也放得下。
 func diffSeparator(sep ui.Element, s *editor.DiffSeparator) {
-	c := ui.Current()
-	t := c.Theme()
+	_, p := curPalette()
 	sep.Style(style.Padding(4))
 	sep.Children(func() {
-		ui.Row().Style(style.Grow(1), style.AlignSelf(style.Stretch), style.Align(style.Center), style.Gap(2), style.Padding(0, 6), style.Radius(rRow), style.Background(colors(t).wash)).Children(func() {
+		ui.Row().Style(style.Grow(1), style.AlignSelf(style.Stretch), style.Align(style.Center), style.Gap(2), style.Padding(0, 6), style.Radius(rRow), style.Background(p.wash)).Children(func() {
 			if s.Lines == 0 {
-				ui.Text(s.Header).Style(style.Font(monoFont), style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+				mutedText(s.Header, style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
 				return
 			}
 			if !s.First {
@@ -986,7 +967,7 @@ func diffSeparator(sep ui.Element, s *editor.DiffSeparator) {
 			}
 			b := ui.Box().Key("all").Style(style.Padding(2, 6), style.Radius(rSmall)).Role(ui.RoleButton).Label(L().GitExpandAll())
 			b.Children(func() {
-				ui.Text(L().GitUnchangedLines(s.Lines)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+				mutedText(L().GitUnchangedLines(s.Lines))
 			})
 			b.OnClick(func() {
 				s.ExpandAll()
@@ -1027,9 +1008,9 @@ func (a *app) diffBar(w *workspace, v *filesView, d *fileDoc) {
 			path.Style(style.Background(style.Transparent), style.Hover(style.Background(style.Palette.SurfaceHover)), hoverColorTransition)
 		}
 		path.Children(func() {
-			ui.Text(gitDiffPath(df.orig, df.rel)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+			mutedText(gitDiffPath(df.orig, df.rel), style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
 			if len(group) > 1 {
-				ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+				styledIcon(iconDown, fsSmall, style.Palette.TextMuted)
 			}
 		})
 		if len(group) > 1 {
@@ -1066,39 +1047,18 @@ func (a *app) diffBar(w *workspace, v *filesView, d *fileDoc) {
 			})
 		}
 		if !df.plainChanges() {
-			ui.Text(df.tabLabel(L())).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Palette.Surface), style.NoShrink(true))
+			mutedText(df.tabLabel(L()), style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Palette.Surface), style.NoShrink(true))
 		}
 		if base := df.worktreeBase; base != nil && base.file.Kind == "gitlink" && base.file.Dirty {
-			ui.Text(L().LogUncommitted()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			mutedText(L().LogUncommitted(), style.NoShrink(true))
 		}
 		if d.kind == docDiff {
-			n := len(df.state.Hunks())
-			var msg string
-			if n > 0 {
-				added, deleted := df.state.Stats()
-				msg = L().GitChangeStats(min(df.hunk+1, n), n, added, deleted)
-			} else {
-				msg = gitDiffZeroMsg(L(), df)
-			}
-			ui.Text(msg).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.Padding(0, 0, 0, 8))
+			diffStatsText(df, true, style.Padding(0, 0, 0, 8))
 		}
 		ui.Spacer()
 		// 排版和忽略空白只对文字的 diff 有用
 		if d.kind != docImageDiff {
-			split := df.state.Layout == editor.DiffSplit
-			gitToggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split, func() {
-				if df.state.Layout == editor.DiffSplit {
-					df.state.Layout = editor.DiffUnified
-				} else {
-					df.state.Layout = editor.DiffSplit
-				}
-				df.state.Refresh()
-				a.markDirty()
-			})
-			gitToggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace, func() {
-				a.toggleIgnoreSpace(d)
-				a.markDirty()
-			})
+			a.diffLayoutToggle(d)
 		}
 		if df.worktreeBase != nil {
 			pressable(iconButtonSized(iconRefresh, L().CompareRefresh(), compactBox(), smallIcon())).OnClick(func() {
@@ -1152,23 +1112,7 @@ func (a *app) gitShortcuts(w *workspace, v *filesView) {
 
 // gitToggleChip 是 diff 工具栏里的小开关按钮（左右对照、忽略空白），开着时垫强调色淡底。
 func gitToggleChip(label, tip string, on bool, onClick func()) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
-	b := ui.Box().Key("chip-"+label).Style(
-		style.Height(sz(22)),
-		style.Padding(0, 8),
-		style.Radius(rSmall),
-		style.Align(style.Center),
-		style.Justify(style.Center),
-		style.NoShrink(true),
-		hoverColorTransition,
-	).Role(ui.RoleButton).Label(tip).Tooltip(tip).Checked(on)
-	if on {
-		b.Style(style.Background(colors(t).tint), style.TextColor(style.Palette.Accent))
-	} else {
-		b.Style(style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)))
-	}
-	b.Children(func() { ui.Text(label).Style(style.FontSize(fsSmall)) })
+	b := toggleChip(label, tip, on)
 	if onClick != nil {
 		b.OnClick(onClick)
 	}
@@ -1177,8 +1121,7 @@ func gitToggleChip(label, tip string, on bool, onClick func()) ui.Element {
 
 // gitToggleIconButton 是改动页的工具栏图标开关按钮，开着时垫强调色淡底。
 func gitToggleIconButton(key string, icon *ui.SVG, label string, on bool, onClick func()) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	b := ui.Box().Key(key).Style(
 		style.Width(compactBox()),
 		style.Height(compactBox()),
@@ -1189,7 +1132,7 @@ func gitToggleIconButton(key string, icon *ui.SVG, label string, on bool, onClic
 		hoverColorTransition,
 	).Role(ui.RoleButton).Label(label).Tooltip(label).Checked(on)
 	if on {
-		b.Style(style.Background(colors(t).tint), style.TextColor(style.Palette.Accent))
+		b.Style(style.Background(p.tint), style.TextColor(style.Palette.Accent))
 	} else {
 		b.Style(style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)))
 	}
@@ -1251,11 +1194,11 @@ func pickStateOf(on, n int) int {
 // treeDirLabel 是改动文件树目录行的文件夹图标、目录名和文件数，回滚对话框、改动页、提交和比较的文件列表共用；tip 非空时悬停目录名显示它。
 func treeDirLabel(name string, n int, tip string) {
 	dirGlyph(name, iconSize)
-	label := ui.Text(name).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1))
+	label := bodyText(name, style.SingleLine(true), style.Shrink(1))
 	if tip != "" {
 		label.Tooltip(tip)
 	}
-	ui.Text(fmt.Sprint(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+	mutedText(fmt.Sprint(n), style.FontFeatures("tnum"), style.NoShrink(true))
 }
 
 type changeDirRowOpts struct {
@@ -1311,8 +1254,7 @@ type changeFileRowOpts struct {
 // changeTreeFileRow 是改动列表与回滚对话框共用的文件行：可选缩进占位与勾选框、状态图标、
 // 按状态着色的文件名、平铺目录路径、重命名来源与增删行数。
 func changeTreeFileRow(o changeFileRowOpts) ui.Element {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	e := o.entry
 	letter := statusLetter(e)
 	color := letterColor(letter)
@@ -1327,23 +1269,23 @@ func changeTreeFileRow(o changeFileRowOpts) ui.Element {
 			pickBox(o.pickKey, e.Path, o.pickState, o.onPick)
 		}
 		changeGlyph(e.Path, e.IsDir(), letter == 'D')
-		name := ui.Text(o.name).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1), style.TextColor(color)).Tooltip(gitStatusTooltip(L(), letter, e.Orig, e.Path, false))
+		name := bodyText(o.name, style.SingleLine(true), style.Shrink(1), style.TextColor(color)).Tooltip(gitStatusTooltip(L(), letter, e.Orig, e.Path, false))
 		if letter == 'D' {
 			name.Style(style.Strikethrough(true), style.TextColor(style.Palette.TextMuted))
 		}
 		if dir := filepath.Dir(strings.TrimSuffix(e.Path, "/")); dir != "." && !o.tree {
-			ui.Text(dir).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(2))
+			mutedText(dir, style.Font(monoFont), style.SingleLine(true), style.Shrink(2))
 		}
 		if origin := gitRenameOrigin(L(), e.Orig, e.Path); origin != "" {
-			ui.Text(origin).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(sz(48)), style.Shrink(2)).Tooltip(gitRenamePath(e.Orig, e.Path))
+			mutedText(origin, style.Font(monoFont), style.SingleLine(true), style.MinWidth(sz(48)), style.Shrink(2)).Tooltip(gitRenamePath(e.Orig, e.Path))
 		}
 		ui.Spacer()
 		if o.stat != nil && !o.stat.Binary {
 			if o.stat.Added > 0 {
-				ui.Textf("+%d", o.stat.Added).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(p.sage), style.NoShrink(true))
+				smallText(fmt.Sprintf("+%d", o.stat.Added), p.sage, style.FontFeatures("tnum"), style.NoShrink(true))
 			}
 			if o.stat.Deleted > 0 {
-				ui.Textf("−%d", o.stat.Deleted).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.Danger), style.NoShrink(true))
+				smallText(fmt.Sprintf("−%d", o.stat.Deleted), style.Palette.Danger, style.FontFeatures("tnum"), style.NoShrink(true))
 			}
 		}
 	})
@@ -1387,8 +1329,7 @@ func pickBox(key, name string, state int, onToggle func()) {
 // imageDiffView 是图片的 diff：左右两张图对照（照 WebStorm），各自标出版本、尺寸和文件大小；
 // 透明的地方垫棋盘格，看得出哪里是透明的。
 func imageDiffView(d *fileDoc) {
-	c := ui.Current()
-	t := c.Theme()
+	_, pal := curPalette()
 	df := d.diff
 	m := L()
 	newLabel := m.GitImageCurrent()
@@ -1410,28 +1351,28 @@ func imageDiffView(d *fileDoc) {
 			}
 			ui.Column().Key(fmt.Sprint("img-", i)).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.Padding(12, 16), style.Gap(8)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(label).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
+					bodyText(label, style.FontWeight(style.Weight(fwMedium)))
 					switch {
 					case side.size < 0 && i == 0:
-						ui.Text(L().GitNewFile()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).sage))
+						smallText(L().GitNewFile(), pal.sage)
 					case side.size < 0:
-						ui.Text(L().GitDeleted()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+						smallText(L().GitDeleted(), style.Palette.Danger)
 					case side.img != nil:
-						ui.Textf("%d×%d", side.w, side.h).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
-						ui.Text(byteSize(side.size)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+						mutedText(fmt.Sprintf("%d×%d", side.w, side.h), style.Font(monoFont))
+						mutedText(byteSize(side.size), style.FontFeatures("tnum"))
 						if side.anim != nil {
-							ui.Text(m.GitFrameCount(len(side.anim.delays))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+							mutedText(m.GitFrameCount(len(side.anim.delays)), style.FontFeatures("tnum"))
 						}
 					}
 				})
 				ui.Box().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					switch {
 					case side.err != "":
-						ui.Text(m.GitImageUnreadable(side.err)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						mutedText(m.GitImageUnreadable(side.err))
 					case side.img != nil:
 						// 位图按 2 倍屏解码，按一半的尺寸显示才是原大
 						w, h := side.img.Size()
-						on := colors(t).fillHi
+						on := pal.fillHi
 						anim, ck := side.anim, &df.checkers[i]
 						ui.Box().Style(style.Shrink(1)).Draw(func(p *ui.Painter, r ui.Rect) {
 							// 先换帧，下面的图片元素画的就是这一帧

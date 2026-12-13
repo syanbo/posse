@@ -226,6 +226,25 @@ func (a *app) callDeviceTool(ts *pluginToolState, action string, data any, onDon
 	}()
 }
 
+func (a *app) runDeviceToolAction(ts *pluginToolState, action string, data any, clearErr bool, onOK func(json.RawMessage)) {
+	owner := a.windowOwner()
+	ts.busy = true
+	if clearErr {
+		ts.err = ""
+	}
+	owner.markDirty()
+	owner.callDeviceTool(ts, action, data, func(raw json.RawMessage, err error) {
+		ts.busy = false
+		if err != nil {
+			ts.err = errtext.Text(err)
+			return
+		}
+		if onOK != nil {
+			onOK(raw)
+		}
+	})
+}
+
 func (a *app) reloadPluginTool(ts *pluginToolState) {
 	if ts == nil {
 		return
@@ -233,14 +252,19 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 	ts.loading = true
 	ts.err = ""
 	a.markDirty()
-	switch ts.kind {
-	case "prefs":
-		a.callDeviceTool(ts, "get", nil, func(raw json.RawMessage, err error) {
+	load := func(action string, data any, decode func(json.RawMessage)) {
+		a.callDeviceTool(ts, action, data, func(raw json.RawMessage, err error) {
 			ts.loading = false
 			if err != nil {
 				ts.err = errtext.Text(err)
 				return
 			}
+			decode(raw)
+		})
+	}
+	switch ts.kind {
+	case "prefs":
+		load("get", nil, func(raw json.RawMessage) {
 			var r struct {
 				MaxSize     int     `json:"maxSize"`
 				FPS         int     `json:"fps"`
@@ -259,12 +283,7 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 			}
 		})
 	case "files":
-		a.callDeviceTool(ts, "list", map[string]string{"dir": ts.dir}, func(raw json.RawMessage, err error) {
-			ts.loading = false
-			if err != nil {
-				ts.err = errtext.Text(err)
-				return
-			}
+		load("list", map[string]string{"dir": ts.dir}, func(raw json.RawMessage) {
 			var r struct {
 				Dir     string            `json:"dir"`
 				Entries []deviceFileEntry `json:"entries"`
@@ -277,12 +296,7 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 			}
 		})
 	case "proxy":
-		a.callDeviceTool(ts, "get", nil, func(raw json.RawMessage, err error) {
-			ts.loading = false
-			if err != nil {
-				ts.err = errtext.Text(err)
-				return
-			}
+		load("get", nil, func(raw json.RawMessage) {
 			var r struct {
 				Proxy struct {
 					deviceProxyInfo
@@ -291,20 +305,11 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 				MacProxies []deviceProxyInfo `json:"macProxies"`
 			}
 			if json.Unmarshal(raw, &r) == nil {
-				ts.ssid = r.Proxy.SSID
-				ts.proxyHost = r.Proxy.Host
-				ts.proxyPort = r.Proxy.Port
-				ts.proxyByps = r.Proxy.Bypass
-				ts.macProxies = r.MacProxies
+				ts.ssid, ts.proxyHost, ts.proxyPort, ts.proxyByps, ts.macProxies = r.Proxy.SSID, r.Proxy.Host, r.Proxy.Port, r.Proxy.Bypass, r.MacProxies
 			}
 		})
 	case "hotspot":
-		a.callDeviceTool(ts, "get", nil, func(raw json.RawMessage, err error) {
-			ts.loading = false
-			if err != nil {
-				ts.err = errtext.Text(err)
-				return
-			}
+		load("get", nil, func(raw json.RawMessage) {
 			var r struct {
 				SSID     string `json:"ssid"`
 				Password string `json:"password"`
@@ -313,20 +318,11 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 				Enabled  bool   `json:"enabled"`
 			}
 			if json.Unmarshal(raw, &r) == nil {
-				ts.hsSSID = r.SSID
-				ts.hsPass = r.Password
-				ts.hsSecurity = r.Security
-				ts.hsBand = r.Band
-				ts.hsEnabled = r.Enabled
+				ts.hsSSID, ts.hsPass, ts.hsSecurity, ts.hsBand, ts.hsEnabled = r.SSID, r.Password, r.Security, r.Band, r.Enabled
 			}
 		})
 	case "apps":
-		a.callDeviceTool(ts, "list", nil, func(raw json.RawMessage, err error) {
-			ts.loading = false
-			if err != nil {
-				ts.err = errtext.Text(err)
-				return
-			}
+		load("list", nil, func(raw json.RawMessage) {
 			var r struct {
 				Apps []deviceAppEntry `json:"apps"`
 			}
@@ -359,25 +355,21 @@ func (a *app) drawPluginWirelessDialog() {
 		ui.Column().Style(style.Width(sz(380)), style.Gap(12)).Children(func() {
 			titleText(m.DeviceWirelessTitle(), fsTitle)
 			owner.reactive(func() {
-				t := ui.Current().Theme()
+				_, pal := curPalette()
 				ui.Row().Style(style.Gap(6)).Children(func() {
-					connBtn := textButton(m.DeviceWirelessConnect()).Key("wl-mode-conn")
-					pairBtn := textButton(m.DeviceWirelessPair()).Key("wl-mode-pair")
-					if !dlg.pair {
-						connBtn.Style(style.Background(colors(t).tint))
-					} else {
-						pairBtn.Style(style.Background(colors(t).tint))
+					modeBtn := func(label, key string, isPair bool) {
+						b := textButton(label).Key(key)
+						if dlg.pair == isPair {
+							b.Style(style.Background(pal.tint))
+						}
+						b.OnClick(func() {
+							dlg.pair = isPair
+							dlg.err = ""
+							owner.markDirty()
+						})
 					}
-					connBtn.OnClick(func() {
-						dlg.pair = false
-						dlg.err = ""
-						owner.markDirty()
-					})
-					pairBtn.OnClick(func() {
-						dlg.pair = true
-						dlg.err = ""
-						owner.markDirty()
-					})
+					modeBtn(m.DeviceWirelessConnect(), "wl-mode-conn", false)
+					modeBtn(m.DeviceWirelessPair(), "wl-mode-pair", true)
 				})
 			})
 			addrIn := fieldInput(&dlg.addr, m.DeviceWirelessAddr())
@@ -394,10 +386,10 @@ func (a *app) drawPluginWirelessDialog() {
 			})
 			owner.reactive(func() {
 				if dlg.err != "" {
-					ui.Text(dlg.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+					smallText(dlg.err, style.Palette.Danger)
 				}
 				if dlg.notice != "" {
-					ui.Text(dlg.notice).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent))
+					smallText(dlg.notice, style.Palette.Accent)
 				}
 				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
 					pressable(textButton(m.CommonCancel())).Key("wl-cancel").OnClick(func() {
@@ -452,10 +444,10 @@ func (a *app) drawPluginToolDialog() {
 					})
 				})
 				if ts.err != "" {
-					ui.Text(ts.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+					smallText(ts.err, style.Palette.Danger)
 				}
 				if ts.notice != "" {
-					ui.Text(ts.notice).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent))
+					smallText(ts.notice, style.Palette.Accent)
 				}
 			})
 			switch ts.kind {
@@ -474,71 +466,52 @@ func (a *app) drawPluginToolDialog() {
 	})
 }
 
+func toolListRow(key string, gap float32, pal palette) ui.Element {
+	return ui.Row().Key(key).Style(
+		style.Width(style.Fill),
+		style.Padding(4, 8),
+		style.Gap(gap),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(pal.wash)),
+		hoverColorTransition,
+	)
+}
+
 func (a *app) drawPrefsToolBody(ts *pluginToolState) {
 	owner := a.windowOwner()
 	owner.reactive(func() {
-		c := ui.Current()
+		_, pal := curPalette()
 		m := L()
-		t := c.Theme()
-		pal := colors(t)
+		optionRow := func(title, keyPrefix string, opts []int, cur int, set func(int)) {
+			mutedText(title)
+			ui.Row().Style(style.Gap(6)).Children(func() {
+				for _, opt := range opts {
+					v := opt
+					lbl := strconv.Itoa(v)
+					b := textButton(lbl).Key(keyPrefix + lbl)
+					if cur == v {
+						b.Style(style.Background(pal.tint))
+					}
+					b.OnClick(func() {
+						set(v)
+						owner.markDirty()
+					})
+				}
+			})
+		}
 		ui.Column().Style(style.Gap(8)).Children(func() {
-			ui.Text(m.DeviceToolMaxSize()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-			ui.Row().Style(style.Gap(6)).Children(func() {
-				for _, szOpt := range []int{720, 1080, 1280, 1600} {
-					opt := szOpt
-					b := textButton(strconv.Itoa(opt)).Key("pref-sz-" + strconv.Itoa(opt))
-					if ts.maxSize == opt {
-						b.Style(style.Background(pal.tint))
-					}
-					b.OnClick(func() {
-						ts.maxSize = opt
-						owner.markDirty()
-					})
-				}
-			})
-			ui.Text(m.DeviceToolFPS()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-			ui.Row().Style(style.Gap(6)).Children(func() {
-				for _, f := range []int{30, 60} {
-					fps := f
-					b := textButton(strconv.Itoa(fps)).Key("pref-fps-" + strconv.Itoa(fps))
-					if ts.fps == fps {
-						b.Style(style.Background(pal.tint))
-					}
-					b.OnClick(func() {
-						ts.fps = fps
-						owner.markDirty()
-					})
-				}
-			})
-			ui.Text(m.DeviceToolBitrate()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-			ui.Row().Style(style.Gap(6)).Children(func() {
-				for _, br := range []float64{4, 8, 12, 16} {
-					rate := br
-					lbl := strconv.Itoa(int(rate))
-					b := textButton(lbl).Key("pref-br-" + lbl)
-					if ts.bitrateMbps == rate {
-						b.Style(style.Background(pal.tint))
-					}
-					b.OnClick(func() {
-						ts.bitrateMbps = rate
-						owner.markDirty()
-					})
-				}
-			})
+			optionRow(m.DeviceToolMaxSize(), "pref-sz-", []int{720, 1080, 1280, 1600}, ts.maxSize, func(v int) { ts.maxSize = v })
+			optionRow(m.DeviceToolFPS(), "pref-fps-", []int{30, 60}, ts.fps, func(v int) { ts.fps = v })
+			optionRow(m.DeviceToolBitrate(), "pref-br-", []int{4, 8, 12, 16}, int(ts.bitrateMbps), func(v int) { ts.bitrateMbps = float64(v) })
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
 				pressable(accentButton(m.DeviceToolApply())).Key("pref-apply").Disabled(ts.busy).OnClick(func() {
-					ts.busy = true
-					owner.markDirty()
-					owner.callDeviceTool(ts, "set", map[string]any{
+					owner.runDeviceToolAction(ts, "set", map[string]any{
 						"maxSize":     ts.maxSize,
 						"fps":         ts.fps,
 						"bitrateMbps": ts.bitrateMbps,
-					}, func(_ json.RawMessage, err error) {
-						ts.busy = false
-						if err != nil {
-							ts.err = errtext.Text(err)
-							return
-						}
+					}, false, func(_ json.RawMessage) {
 						owner.pluginDev.tool = nil
 						if ts.sess != nil {
 							owner.reconnectPluginSurface(ts.sess)
@@ -553,16 +526,14 @@ func (a *app) drawPrefsToolBody(ts *pluginToolState) {
 func (a *app) drawFilesToolBody(ts *pluginToolState) {
 	owner := a.windowOwner()
 	owner.reactive(func() {
-		c := ui.Current()
+		_, pal := curPalette()
 		m := L()
-		t := c.Theme()
-		pal := colors(t)
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			textButton(m.DeviceToolUp()).Key("tool-files-up").Disabled(ts.dir == "/" || ts.dir == "" || ts.loading).OnClick(func() {
 				ts.dir = path.Dir(strings.TrimSuffix(ts.dir, "/"))
 				owner.reloadPluginTool(ts)
 			})
-			ui.Text(ts.dir).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+			mutedText(ts.dir, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 			textButton(m.DeviceToolUpload()).Key("tool-files-upload").Disabled(ts.busy).OnClick(func() {
 				go func() {
 					paths, err := openDialog(mygo.OpenDialogOptions{Parent: owner.win, Title: m.DeviceToolUpload(), ButtonLabel: m.DeviceToolUpload()})
@@ -573,14 +544,7 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 						if owner.pluginDev.tool != ts {
 							return
 						}
-						ts.busy = true
-						owner.markDirty()
-						owner.callDeviceTool(ts, "upload", map[string]string{"source": paths[0], "dir": ts.dir}, func(_ json.RawMessage, err error) {
-							ts.busy = false
-							if err != nil {
-								ts.err = errtext.Text(err)
-								return
-							}
+						owner.runDeviceToolAction(ts, "upload", map[string]string{"source": paths[0], "dir": ts.dir}, false, func(_ json.RawMessage) {
 							owner.reloadPluginTool(ts)
 						})
 					})
@@ -591,33 +555,17 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 				for _, e := range ts.entries {
 					entry := e
-					row := ui.Row().Key("f-"+entry.Path).Style(
-						style.Width(style.Fill),
-						style.Padding(4, 8),
-						style.Gap(8),
-						style.Radius(rRow),
-						style.Align(style.Center),
-						style.Background(style.Transparent),
-						style.Hover(style.Background(pal.wash)),
-						hoverColorTransition,
-					)
+					row := toolListRow("f-"+entry.Path, 8, pal)
 					row.Children(func() {
 						glyph := iconFile
 						if entry.IsDir {
 							glyph = iconFolder
 						}
-						ui.Icon(glyph).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-						ui.Text(entry.Name).Style(style.FontSize(fsBody), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+						styledIcon(glyph, fsBody, style.Palette.TextMuted)
+						bodyText(entry.Name, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 						if !entry.IsDir {
 							textButton(m.DeviceToolDownload()).Key("dl-" + entry.Path).Disabled(ts.busy).OnClick(func() {
-								ts.busy = true
-								owner.markDirty()
-								owner.callDeviceTool(ts, "download", map[string]string{"source": entry.Path}, func(raw json.RawMessage, err error) {
-									ts.busy = false
-									if err != nil {
-										ts.err = errtext.Text(err)
-										return
-									}
+								owner.runDeviceToolAction(ts, "download", map[string]string{"source": entry.Path}, false, func(raw json.RawMessage) {
 									var r struct {
 										Destination string `json:"destination"`
 									}
@@ -646,12 +594,11 @@ func (a *app) drawProxyToolBody(ts *pluginToolState) {
 		m := L()
 		ui.Column().Style(style.Gap(8)).Children(func() {
 			if ts.ssid != "" {
-				ui.Text(ts.ssid).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+				mutedText(ts.ssid)
 			}
 			if len(ts.macProxies) > 0 {
 				textButton(m.DeviceToolUseMacProxy()).Key("proxy-use-mac").OnClick(func() {
-					ts.proxyHost = ts.macProxies[0].Host
-					ts.proxyPort = ts.macProxies[0].Port
+					ts.proxyHost, ts.proxyPort = ts.macProxies[0].Host, ts.macProxies[0].Port
 					owner.markDirty()
 				})
 			}
@@ -660,32 +607,16 @@ func (a *app) drawProxyToolBody(ts *pluginToolState) {
 			fieldInput(&ts.proxyByps, m.DeviceToolProxyBypass()).Key("proxy-bypass")
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
 				pressable(textButton(m.DeviceToolClear())).Key("proxy-clear").Disabled(ts.busy).OnClick(func() {
-					ts.busy = true
-					ts.err = ""
-					owner.markDirty()
-					owner.callDeviceTool(ts, "clear", nil, func(_ json.RawMessage, err error) {
-						ts.busy = false
-						if err != nil {
-							ts.err = errtext.Text(err)
-							return
-						}
+					owner.runDeviceToolAction(ts, "clear", nil, true, func(_ json.RawMessage) {
 						ts.proxyHost, ts.proxyPort, ts.proxyByps = "", "", ""
 					})
 				})
 				pressable(accentButton(m.DeviceToolApply())).Key("proxy-apply").Disabled(ts.busy).OnClick(func() {
-					ts.busy = true
-					ts.err = ""
-					owner.markDirty()
-					owner.callDeviceTool(ts, "set", map[string]string{
+					owner.runDeviceToolAction(ts, "set", map[string]string{
 						"host":   ts.proxyHost,
 						"port":   ts.proxyPort,
 						"bypass": ts.proxyByps,
-					}, func(_ json.RawMessage, err error) {
-						ts.busy = false
-						if err != nil {
-							ts.err = errtext.Text(err)
-							return
-						}
+					}, true, func(_ json.RawMessage) {
 						owner.reloadPluginTool(ts)
 					})
 				})
@@ -707,22 +638,13 @@ func (a *app) drawHotspotToolBody(ts *pluginToolState) {
 					label = m.DeviceToolHotspotOff()
 				}
 				pressable(accentButton(label)).Key("hs-toggle").Disabled(ts.busy).OnClick(func() {
-					ts.busy = true
-					ts.err = ""
-					owner.markDirty()
-					want := !ts.hsEnabled
-					owner.callDeviceTool(ts, "set", map[string]any{
+					owner.runDeviceToolAction(ts, "set", map[string]any{
 						"ssid":     ts.hsSSID,
 						"password": ts.hsPass,
 						"security": cmp.Or(ts.hsSecurity, "wpa2"),
 						"band":     cmp.Or(ts.hsBand, "auto"),
-						"enabled":  want,
-					}, func(_ json.RawMessage, err error) {
-						ts.busy = false
-						if err != nil {
-							ts.err = errtext.Text(err)
-							return
-						}
+						"enabled":  !ts.hsEnabled,
+					}, true, func(_ json.RawMessage) {
 						owner.reloadPluginTool(ts)
 					})
 				})
@@ -749,15 +671,7 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 						if owner.pluginDev.tool != ts {
 							return
 						}
-						ts.busy = true
-						ts.err = ""
-						owner.markDirty()
-						owner.callDeviceTool(ts, "install", map[string]any{"paths": paths}, func(_ json.RawMessage, err error) {
-							ts.busy = false
-							if err != nil {
-								ts.err = errtext.Text(err)
-								return
-							}
+						owner.runDeviceToolAction(ts, "install", map[string]any{"paths": paths}, true, func(_ json.RawMessage) {
 							owner.reloadPluginTool(ts)
 						})
 					})
@@ -766,8 +680,7 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 		})
 	})
 	owner.reactive(func() {
-		c := ui.Current()
-		pal := colors(c.Theme())
+		_, pal := curPalette()
 		q := strings.ToLower(strings.TrimSpace(ts.appQuery))
 		ui.ScrollView().Key("tool-apps-list").Style(style.Height(sz(280)), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
@@ -776,20 +689,11 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 					if q != "" && !strings.Contains(strings.ToLower(appItem.Name), q) && !strings.Contains(strings.ToLower(appItem.Package), q) {
 						continue
 					}
-					row := ui.Row().Key("app-"+appItem.Package).Style(
-						style.Width(style.Fill),
-						style.Padding(4, 8),
-						style.Gap(6),
-						style.Radius(rRow),
-						style.Align(style.Center),
-						style.Background(style.Transparent),
-						style.Hover(style.Background(pal.wash)),
-						hoverColorTransition,
-					)
+					row := toolListRow("app-"+appItem.Package, 6, pal)
 					row.Children(func() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-							ui.Text(cmp.Or(appItem.Name, appItem.Package)).Style(style.FontSize(fsBody), style.SingleLine(true), style.Ellipsis("…"))
-							ui.Text(appItem.Package).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+							bodyText(cmp.Or(appItem.Name, appItem.Package), style.SingleLine(true), style.Ellipsis("…"))
+							mutedText(appItem.Package, style.SingleLine(true), style.Ellipsis("…"))
 						})
 						textButton(m.DeviceToolLaunch()).Key("app-launch-" + appItem.Package).Disabled(ts.busy).OnClick(func() {
 							target := cmp.Or(appItem.Activity, appItem.Package)

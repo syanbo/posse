@@ -195,31 +195,22 @@ func (a *app) settingsCanForward() bool {
 	return s.histIdx >= 0 && s.histIdx < len(s.history)-1
 }
 
-func (a *app) settingsBack() {
+func (a *app) stepSettingsHistory(delta int) {
 	owner := a.windowOwner()
 	s := &owner.settings
-	if !owner.settingsCanBack() {
+	next := s.histIdx + delta
+	if next < 0 || next >= len(s.history) {
 		return
 	}
-	s.histIdx--
+	s.histIdx = next
 	s.route = s.history[s.histIdx]
 	s.search = ""
 	owner.syncSettingsRouteSideEffects(s.route)
 	owner.invalidateAllWindows()
 }
 
-func (a *app) settingsForward() {
-	owner := a.windowOwner()
-	s := &owner.settings
-	if !owner.settingsCanForward() {
-		return
-	}
-	s.histIdx++
-	s.route = s.history[s.histIdx]
-	s.search = ""
-	owner.syncSettingsRouteSideEffects(s.route)
-	owner.invalidateAllWindows()
-}
+func (a *app) settingsBack()    { a.stepSettingsHistory(-1) }
+func (a *app) settingsForward() { a.stepSettingsHistory(1) }
 
 func (a *app) openSettings() {
 	owner := a.windowOwner()
@@ -314,24 +305,7 @@ func (a *app) showSettingsWindow() {
 		owner.keyRec = nil
 	})
 	win.OnClosed(func() {
-		s.win = nil
-		s.open = false
-		s.focused = false
-		s.blurAt = time.Time{}
-		s.hiddenBySS = false
-		s.confirming = false
-		s.confirmDo = nil
-		owner.keyRec = nil
-		owner.lark.editing = false
-		owner.lark.chatEditing = false
-		owner.setMobileVisible(false)
-		if owner.themePick.open && owner.themePick.host == themePickerHostSettings {
-			owner.cancelThemePicker()
-		}
-		if owner.themeEdit.open {
-			owner.closeThemeEditor()
-		}
-		owner.invalidateWin(owner.win)
+		owner.resetSettingsWindowState(true)
 	})
 	if !owner.screenSaverBlocking() {
 		s.hiddenBySS = false
@@ -343,10 +317,9 @@ func (a *app) showSettingsWindow() {
 	owner.invalidateWin(owner.win)
 }
 
-func (a *app) closeSettingsWindow() {
+func (a *app) resetSettingsWindowState(closeEditor bool) {
 	owner := a.windowOwner()
 	s := &owner.settings
-	win := s.win
 	s.win = nil
 	s.open = false
 	s.focused = false
@@ -361,10 +334,19 @@ func (a *app) closeSettingsWindow() {
 	if owner.themePick.open && owner.themePick.host == themePickerHostSettings {
 		owner.cancelThemePicker()
 	}
+	if closeEditor && owner.themeEdit.open {
+		owner.closeThemeEditor()
+	}
+	owner.invalidateWin(owner.win)
+}
+
+func (a *app) closeSettingsWindow() {
+	owner := a.windowOwner()
+	win := owner.settings.win
+	owner.resetSettingsWindowState(false)
 	if win != nil {
 		win.Close()
 	}
-	owner.invalidateWin(owner.win)
 }
 
 func (a *app) settingsConfirm(title, body, verb string, do func()) {
@@ -398,15 +380,14 @@ func (a *app) settingsConfirmDialog() {
 		ui.Column().Style(style.Width(sz(380)), style.Gap(12)).Children(func() {
 			titleText(s.confirmTitle, fsTitle)
 			if s.confirmBody != "" {
-				ui.Text(s.confirmBody).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+				bodyText(s.confirmBody, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 			}
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
-				pressable(textButton(m.CommonCancel())).OnClick(func() {
-					s.confirming = false
-					s.confirmDo = nil
-					openSig.Set(false)
-					owner.markDirty()
-				})
+			dialogFooter(m.CommonCancel(), func() {
+				s.confirming = false
+				s.confirmDo = nil
+				openSig.Set(false)
+				owner.markDirty()
+			}, func() {
 				pressable(accentButton(s.confirmVerb)).OnClick(func() {
 					do := s.confirmDo
 					s.confirming = false
@@ -548,7 +529,8 @@ func (a *app) settingsWindowView() {
 			c.Root().Style(style.Background(style.Transparent))
 		}
 
-		p, m := colors(c.Theme()), L()
+		_, p := curPalette()
+		m := L()
 		sideBg, _, canvasBg := chromeColors(owner.state.ThemeMaterial)
 		route := owner.settingsRoute()
 		topTab := settingsTopTab(route)
@@ -565,7 +547,7 @@ func (a *app) settingsWindowView() {
 				ui.Column().Style(style.Padding(0, 12, 8, 12), style.NoShrink(true)).Children(func() {
 					box := ui.Row().Style(style.Height(sz(30)), style.Padding(0, 4, 0, 8), style.Gap(6), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center))
 					box.Children(func() {
-						ui.Icon(iconSearch).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
+						styledIcon(iconSearch, fsSmall, p.faint)
 						searchSig := ptrSignal(&s.search, owner.markDirty)
 						in := ui.TextInputBase(searchSig).Placeholder(m.SettingsSearchPlaceholder())
 						in.Element.Key("settings-search").Label(m.SettingsSearchPlaceholder()).
@@ -595,9 +577,7 @@ func (a *app) settingsWindowView() {
 							for _, item := range settingsNavItems {
 								it := item
 								selected := it.id == topTab && strings.TrimSpace(s.search) == ""
-								icon := func() {
-									ui.Icon(it.icon).Style(style.FontSize(iconSize), style.TextColor(style.Palette.Accent), style.NoShrink(true))
-								}
+								icon := func() { styledIcon(it.icon, iconSize, style.Palette.Accent) }
 								owner.navRowAt("settings-nav:"+it.id, selected, icon, it.label(m), "", "", nil).OnClick(func() {
 									owner.navigateSettings(it.id)
 								})
@@ -658,8 +638,8 @@ func (a *app) settingsWindowView() {
 
 // settingsServiceHeroNav 渲染侧栏顶部的 Posse 服务状态行（App Icon + 实时状态圆点与副标题）。
 func (a *app) settingsServiceHeroNav(selected bool) {
-	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	v := a.upd.view()
 	d := a.daemon
 	stale := d.Pid != 0 && d.Build != daemon.Build
@@ -677,7 +657,7 @@ func (a *app) settingsServiceHeroNav(selected bool) {
 		dotColor = p.honey
 		sub = m.SettingsServiceStale()
 	case d.Pid != 0:
-		ui.OnCleanup(c.After(time.Minute, a.markDirty))
+		ui.OnCleanup(afterUI(time.Minute, a.markDirty))
 		dotColor = p.sage
 		sub = m.SettingsServiceRunning(agoInline(m, d.StartedAt))
 	}
@@ -701,10 +681,10 @@ func (a *app) settingsServiceHeroNav(selected bool) {
 			}
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(m.SettingsTabService()).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(titleWeight)), style.TextColor(style.Palette.Text), style.MaxLines(1))
+			bodyText(m.SettingsTabService(), style.FontWeight(style.Weight(titleWeight)), style.TextColor(style.Palette.Text), style.MaxLines(1))
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Box().Style(style.Width(dotSz), style.Height(dotSz), style.Radius(full(dotSz)), style.Background(dotColor), style.NoShrink(true))
-				ui.Text(sub).Style(style.FontSize(fsSmall), style.TextColor(subColor), style.MaxLines(1), style.Shrink(1))
+				smallText(sub, subColor, style.MaxLines(1), style.Shrink(1))
 			})
 		})
 	})
@@ -715,41 +695,28 @@ func (a *app) settingsServiceHeroNav(selected bool) {
 
 // settingsDetailHeader 渲染右侧顶栏：< | > 历史胶囊、标题/面包屑以及上下文操作按钮。
 func (a *app) settingsDetailHeader(route string) {
-	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	s := &a.settings
 
 	// 顶栏复用外层 canvasBg，避免在玻璃材质下与右侧主栏叠加第二层半透明底色。
 	ui.Row().Style(style.Height(settingsHeaderHeight()), style.NoShrink(true), style.Padding(0, 20), style.Gap(12), style.BorderColor(p.line), style.Align(style.Center), style.BorderWidth(0, 0, hairline, 0)).DragWindow().Children(func() {
 		// < | > 历史导航胶囊
+		navBtn := func(key string, ic *ui.SVG, label string, enabled bool, onClick func()) {
+			fg := style.Palette.Text
+			if !enabled {
+				fg = p.faint
+			}
+			b := ui.ButtonBase().Key(key).Style(style.Width(buttonBox()), style.Height(buttonBox()), style.Radius(full(buttonBox())), style.Align(style.Center), style.Justify(style.Center), style.Background(style.Transparent)).Label(label).Tooltip(label).Disabled(!enabled)
+			if enabled {
+				b.Style(style.Hover(style.Background(p.wash)), hoverColorTransition).OnClick(onClick)
+			}
+			b.Children(func() { styledIcon(ic, smallIcon(), fg) })
+		}
 		settingsHistoryPill().Children(func() {
-			canBack := a.settingsCanBack()
-			backColor := style.Palette.Text
-			if !canBack {
-				backColor = p.faint
-			}
-			backBtn := ui.ButtonBase().Key("settings-back").Style(style.Width(buttonBox()), style.Height(buttonBox()), style.Radius(full(buttonBox())), style.Align(style.Center), style.Justify(style.Center), style.Background(style.Transparent)).Label(m.SettingsBack()).Tooltip(m.SettingsBack()).Disabled(!canBack)
-			if canBack {
-				backBtn.Style(style.Hover(style.Background(p.wash)), hoverColorTransition).OnClick(func() {
-					a.settingsBack()
-				})
-			}
-			backBtn.Children(func() { ui.Icon(iconChevronLeft).Style(style.FontSize(smallIcon()), style.TextColor(backColor)) })
-
+			navBtn("settings-back", iconChevronLeft, m.SettingsBack(), a.settingsCanBack(), a.settingsBack)
 			vline().Style(style.Height(smallIcon()))
-
-			canFwd := a.settingsCanForward()
-			fwdColor := style.Palette.Text
-			if !canFwd {
-				fwdColor = p.faint
-			}
-			fwdBtn := ui.ButtonBase().Key("settings-fwd").Style(style.Width(buttonBox()), style.Height(buttonBox()), style.Radius(full(buttonBox())), style.Align(style.Center), style.Justify(style.Center), style.Background(style.Transparent)).Label(m.SettingsForward()).Tooltip(m.SettingsForward()).Disabled(!canFwd)
-			if canFwd {
-				fwdBtn.Style(style.Hover(style.Background(p.wash)), hoverColorTransition).OnClick(func() {
-					a.settingsForward()
-				})
-			}
-			fwdBtn.Children(func() { ui.Icon(iconChevron).Style(style.FontSize(smallIcon()), style.TextColor(fwdColor)) })
+			navBtn("settings-fwd", iconChevron, m.SettingsForward(), a.settingsCanForward(), a.settingsForward)
 		})
 
 		// 标题或二级钻取面包屑
@@ -767,14 +734,11 @@ func (a *app) settingsDetailHeader(route string) {
 					hoverColorTransition,
 				).Label(settingsRouteTitle(m, parent))
 				crumb.Children(func() {
-					ui.Text(settingsRouteTitle(m, parent)).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					bodyText(settingsRouteTitle(m, parent), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				})
-				crumb.OnClick(func() {
-					a.navigateSettings(parent)
-				})
-				ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
-				subTitle := settingsRouteTitle(m, route)
-				titleText(subTitle, fsTitle).Style(style.MaxLines(1))
+				crumb.OnClick(func() { a.navigateSettings(parent) })
+				styledIcon(iconChevron, fsSmall, p.faint)
+				titleText(settingsRouteTitle(m, route), fsTitle).Style(style.MaxLines(1))
 				return
 			}
 			titleText(settingsRouteTitle(m, route), fsTitle).Style(style.MaxLines(1))
@@ -812,8 +776,8 @@ func (a *app) settingsDetailHeader(route string) {
 }
 
 func (a *app) settingsSearchView(q string) {
-	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	lq := strings.ToLower(q)
 	var hits []settingsSearchEntry
 	for _, item := range settingsSearchCatalog(m) {
@@ -824,7 +788,7 @@ func (a *app) settingsSearchView(q string) {
 	}
 	if len(hits) == 0 {
 		settingsGroupCard().Style(style.Padding(24), style.Align(style.Center)).Children(func() {
-			ui.Text(m.SettingsSearchEmpty()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+			bodyText(m.SettingsSearchEmpty(), style.TextColor(style.Palette.TextMuted))
 		})
 		return
 	}
@@ -845,15 +809,15 @@ func (a *app) settingsSearchView(q string) {
 			).Role(ui.RoleButton).Label(entry.title)
 			row.Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(entry.title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1))
+					bodyText(entry.title, style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1))
 					if entry.desc != "" {
-						ui.Text(entry.desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(1))
+						mutedText(entry.desc, style.MaxLines(1))
 					}
 				})
 				ui.Box().Style(style.Padding(2, 8), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
-					ui.Text(settingsRouteTitle(m, entry.route)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					mutedText(settingsRouteTitle(m, entry.route), style.SingleLine(true))
 				})
-				ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
+				styledIcon(iconChevron, fsSmall, p.faint)
 			})
 			row.OnClick(func() {
 				a.navigateSettings(entry.route)
@@ -868,7 +832,7 @@ func settingsSection(title, foot string, rightAction func(), body func()) {
 		if title != "" || rightAction != nil {
 			ui.Row().Style(style.Padding(0, 6), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if title != "" {
-					ui.Text(title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwBold)), style.Grow(1), style.Shrink(1))
+					bodyText(title, style.FontWeight(style.Weight(fwBold)), style.Grow(1), style.Shrink(1))
 				} else {
 					ui.Spacer()
 				}
@@ -879,7 +843,7 @@ func settingsSection(title, foot string, rightAction func(), body func()) {
 		}
 		settingsGroupCard().Children(body)
 		if foot != "" {
-			ui.Text(foot).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5), style.Padding(2, 6, 0, 6))
+			mutedText(foot, style.LineHeight(1.5), style.Padding(2, 6, 0, 6))
 		}
 	})
 }
@@ -893,9 +857,9 @@ func settingsDivider() {
 func settingsFormRow(label, desc string, right func()) {
 	ui.Row().Style(style.MinHeight(settingsRowMinHeight()), style.Padding(8, cardPad), style.Gap(12), style.Align(style.Center)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(label).Style(style.FontSize(fsBody))
+			bodyText(label)
 			if desc != "" {
-				ui.Text(desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+				mutedText(desc, style.LineHeight(1.45))
 			}
 		})
 		if right != nil {
@@ -906,11 +870,11 @@ func settingsFormRow(label, desc string, right func()) {
 
 // settingsCompactStepper 用于 4 列排版条中的紧凑步进器（− 值 +，带恢复默认提示）。
 func settingsCompactStepper(key, label, value string, isDefault bool, step func(d int), reset func()) {
-	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	ui.Column().Key(key).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Padding(8, 12), style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-			ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.Shrink(1), style.MaxLines(1))
+			mutedText(label, style.Grow(1), style.Shrink(1), style.MaxLines(1))
 			if !isDefault && reset != nil {
 				rb := ui.ButtonBase().Key("rst").Style(
 					style.Padding(0, 4),
@@ -920,15 +884,13 @@ func settingsCompactStepper(key, label, value string, isDefault bool, step func(
 					hoverColorTransition,
 				).Label(m.FontsResetWhat(label))
 				rb.Children(func() {
-					ui.Text(m.CommonDefault()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.SingleLine(true))
+					smallText(m.CommonDefault(), style.Palette.Accent, style.SingleLine(true))
 				})
-				rb.OnClick(func() {
-					reset()
-				})
+				rb.OnClick(reset)
 			}
 		})
-		ui.Row().Style(style.Height(sz(28)), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
-			dec := ui.ButtonBase().Key("dec").Style(
+		stepBtn := func(btnKey, glyph, tip string, delta int) {
+			b := ui.ButtonBase().Key(btnKey).Style(
 				style.Width(sz(26)),
 				style.Height(sz(28)),
 				style.Radius(rControl),
@@ -937,30 +899,16 @@ func settingsCompactStepper(key, label, value string, isDefault bool, step func(
 				style.Background(style.Transparent),
 				style.Hover(style.Background(p.wash)),
 				hoverColorTransition,
-			).Label(m.FontsDecrease(label))
-			dec.Children(func() { ui.Text("−").Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted)) })
-			dec.OnClick(func() {
-				step(-1)
-			})
-
+			).Label(tip)
+			b.Children(func() { bodyText(glyph, style.TextColor(style.Palette.TextMuted)) })
+			b.OnClick(func() { step(delta) })
+		}
+		ui.Row().Style(style.Height(sz(28)), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
+			stepBtn("dec", "−", m.FontsDecrease(label), -1)
 			ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				ui.Text(value).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.SingleLine(true))
 			})
-
-			inc := ui.ButtonBase().Key("inc").Style(
-				style.Width(sz(26)),
-				style.Height(sz(28)),
-				style.Radius(rControl),
-				style.Align(style.Center),
-				style.Justify(style.Center),
-				style.Background(style.Transparent),
-				style.Hover(style.Background(p.wash)),
-				hoverColorTransition,
-			).Label(m.FontsIncrease(label))
-			inc.Children(func() { ui.Text("+").Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted)) })
-			inc.OnClick(func() {
-				step(1)
-			})
+			stepBtn("inc", "+", m.FontsIncrease(label), 1)
 		})
 	})
 }

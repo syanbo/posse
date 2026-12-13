@@ -569,8 +569,8 @@ func (a *app) tooLargeDiffView(v *filesView, d *fileDoc) {
 		return m.GitSizeLines(byteSize(df.sizes[i]), df.lines[i])
 	}
 	ui.Column().Style(style.Grow(1), style.AlignSelf(style.Stretch), style.Align(style.Center), style.Justify(style.Center), style.Gap(12), style.Padding(16)).Children(func() {
-		ui.Text(m.GitTooLarge(diffMaxSize>>20)).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
-		ui.Text(m.GitTooLargeSides(side(0), side(1))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"))
+		bodyText(m.GitTooLarge(diffMaxSize>>20), style.TextColor(style.Palette.TextMuted))
+		mutedText(m.GitTooLargeSides(side(0), side(1)), style.FontFeatures("tnum"))
 		pressable(textButton(m.GitCompareAnyway())).OnClick(func() {
 			df.force = true
 			d.kind = docLoading
@@ -578,6 +578,139 @@ func (a *app) tooLargeDiffView(v *filesView, d *fileDoc) {
 			a.markDirty()
 		})
 	})
+}
+
+// diffLayoutToggle 在 diff 工具栏绘制「左右对照」与「忽略空白」两个开关芯片。
+func (a *app) diffLayoutToggle(d *fileDoc) {
+	df := d.diff
+	gitToggleChip(L().GitSideBySide(), L().GitSideBySideTip(), df.state.Layout == editor.DiffSplit, func() {
+		if df.state.Layout == editor.DiffSplit {
+			df.state.Layout = editor.DiffUnified
+		} else {
+			df.state.Layout = editor.DiffSplit
+		}
+		df.state.Refresh()
+		a.markDirty()
+	})
+	gitToggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace, func() {
+		a.toggleIgnoreSpace(d)
+		a.markDirty()
+	})
+}
+
+// diffStatsText 在 diff 工具栏展示当前改动进度与增删行数；alwaysZero 为假时仅在重命名/移动无内容变化时显示零改动说明。
+func diffStatsText(df *diffDoc, alwaysZero bool, extra ...style.Attr) {
+	var msg string
+	var attrs []style.Attr
+	if n := len(df.state.Hunks()); n > 0 {
+		added, deleted := df.state.Stats()
+		msg = L().GitChangeStats(min(df.hunk+1, n), n, added, deleted)
+		attrs = append(attrs, style.FontFeatures("tnum"))
+	} else if alwaysZero || (df.orig != "" && df.orig != df.rel) {
+		msg = gitDiffZeroMsg(L(), df)
+	} else {
+		return
+	}
+	attrs = append(attrs, style.SingleLine(true), style.Shrink(1))
+	attrs = append(attrs, extra...)
+	mutedText(msg, attrs...)
+}
+
+// diffContentBody 渲染弹窗内 diff 主体内容（加载、错误、图片、二进制、超大文件或文本 diff）与底部提示。
+func (a *app) diffContentBody(v *filesView, d *fileDoc, binaryMsg string) {
+	df := d.diff
+	switch d.kind {
+	case docLoading:
+		bodyText(diffLoadingText(L(), df), style.TextColor(style.Palette.TextMuted), style.Padding(16))
+	case docError:
+		bodyText(d.err, style.TextColor(style.Palette.Danger), style.Padding(16))
+	case docImageDiff:
+		imageDiffView(d)
+	case docBinary:
+		bodyText(binaryMsg, style.TextColor(style.Palette.TextMuted), style.Padding(16))
+	case docTooLarge:
+		a.tooLargeDiffView(v, d)
+	default:
+		a.diffView(v, d)
+	}
+	diffHint(df)
+}
+
+// clampSplit 返回上下分栏的有效比例，未设置或越界时回落到 0.5。
+func clampSplit(s float32) float32 {
+	if s > 0 && s < 1 {
+		return s
+	}
+	return 0.5
+}
+
+// vResizeGrip 是上下拖拽调高/调比例的分隔条：悬停或拖拽时高亮 2pt 强调线，drawIdle 为真时静息态绘出 hairline 细线。
+func vResizeGrip(key string, drawIdle bool, resizing *bool, onDrag func(dy float32), onEnd func()) ui.Element {
+	grip := ui.Box().Key(key).Style(style.Height(5), style.NoShrink(true), style.Cursor(style.CursorResizeNS))
+	var held, hot bool
+	var lastY float32
+	grip.OnHover(func(in bool) {
+		hot = in
+		grip.Repaint()
+	})
+	grip.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				held, lastY = true, ev.Window.Y
+				if resizing != nil {
+					*resizing = true
+				}
+				grip.Repaint()
+			}
+		case ui.PointerMove:
+			if held {
+				dy := ev.Window.Y - lastY
+				lastY = ev.Window.Y
+				if dy != 0 && onDrag != nil {
+					onDrag(dy)
+				}
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if held {
+				held = false
+				was := resizing == nil || *resizing
+				if resizing != nil {
+					*resizing = false
+				}
+				if was && onEnd != nil {
+					onEnd()
+				}
+				grip.Repaint()
+			}
+		}
+	})
+	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
+		active := hot || held || (resizing != nil && *resizing)
+		if !active && !drawIdle {
+			return
+		}
+		line, h := colors(pt.Theme()).line, float32(hairline)
+		if active {
+			line, h = pt.Theme().Accent, 2
+		}
+		pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-h)/2, W: r.W, H: h}, line, 0)
+	})
+	return grip
+}
+
+// splitRatioGrip 是上下两栏之间拖比例的分隔条，松手写 ui.json。
+func (a *app) splitRatioGrip(key string, panes ui.Element, splitSig *ui.Signal[float32], stateSplit *float32, resizing *bool, minPane float32) {
+	const gripH = 5
+	vResizeGrip(key, true, resizing, func(dy float32) {
+		if total := panes.Bounds().H; total > gripH {
+			room := total - gripH
+			least := min(minPane/room, 0.5)
+			s := min(max(clampSplit(*stateSplit)+dy/room, least), 1-least)
+			*stateSplit = s
+			splitSig.Set(s)
+		}
+	}, a.saveState)
 }
 
 // lineCount 是文字的行数，最后一行没有换行符也算。
@@ -767,21 +900,33 @@ func (a *app) reloadDiff(v *filesView, d *fileDoc) {
 	a.loadDiff(v, d)
 }
 
+func diffStepHunk(d *fileDoc, dir int) bool {
+	df := d.diff
+	if next := df.hunk + dir; d.kind == docDiff && next >= 0 && next < len(df.state.Hunks()) {
+		df.hunk = next
+		df.state.GoToHunk(next)
+		df.state.Current = next + 1
+		df.state.Refresh()
+		return true
+	}
+	return false
+}
+
+func diffBoundaryHint(m locales.Messages, df *diffDoc, dir int) {
+	msg := m.GitLastChange()
+	if dir < 0 {
+		msg = m.GitFirstChange()
+	}
+	df.hint, df.hintAt = msg, time.Now()
+}
+
 // stepDiff 是 F7 / ⇧F7：在当前 diff 里跳到下一处 / 上一处改动，到头了打开同一组里的下一个 / 上一个文件
 // （改动列表，或比较、提交里的文件）。
 // 已经是第一处或最后一处、前后也没有文件可换时，在 diff 栏下面提示一下。
 func (a *app) stepDiff(m locales.Messages, w *workspace, v *filesView, d *fileDoc, dir int) {
 	df := d.diff
 	// 还在读：连按 F7 时不跳过没读完的文件
-	if d.kind == docLoading {
-		return
-	}
-	hunks := df.state.Hunks()
-	if next := df.hunk + dir; d.kind == docDiff && next >= 0 && next < len(hunks) {
-		df.hunk = next
-		df.state.GoToHunk(next)
-		df.state.Current = next + 1
-		df.state.Refresh()
+	if d.kind == docLoading || diffStepHunk(d, dir) {
 		return
 	}
 	list := diffGroup(v, df)
@@ -801,11 +946,7 @@ func (a *app) stepDiff(m locales.Messages, w *workspace, v *filesView, d *fileDo
 		a.openDiff(w, list[j], df.siblings, dir > 0)
 		return
 	}
-	msg := m.GitLastChange()
-	if dir < 0 {
-		msg = m.GitFirstChange()
-	}
-	df.hint, df.hintAt = msg, time.Now()
+	diffBoundaryHint(m, df, dir)
 }
 
 // diffHintFor 是提示显示多久，头尾各有 diffHintFade 的淡入淡出。
@@ -941,23 +1082,8 @@ func (a *app) gitDoKind(m locales.Messages, g *gitState, kind gitKind, what stri
 	a.gitStart(g, gitOp{m: m, kind: kind, what: what, fn: fn, done: done})
 }
 
-// gitStart 执行或排队一个操作。
-func (a *app) gitStart(g *gitState, op gitOp) {
-	if a.rejectTargetGit(g, op) {
-		return
-	}
-	if g.repo == "" {
-		return
-	}
-	// 重新找仓库后这个仓库没了（软链删了）：报出来，不默默丢掉操作
-	if !slices.Contains(g.v.repos.list, g) {
-		op.fail(a, op.m.GitOperationFailed(op.what, errtext.Text(errRepoGone)))
-		return
-	}
-	// Fetch 开始后才打开的工作区也共用原操作的占用，不能绕过它直接改引用。
-	if s := a.fetchFor(g); s != nil && s.automatic && s.pending() {
-		a.holdAutoFetch(s, []*gitState{g})
-	}
+// holdPendingTargetOps 让在途目标写操作继续占用仓库，防止并发绕过队列修改引用。
+func (a *app) holdPendingTargetOps(g *gitState) {
 	if s := a.pushFor(g); s != nil && s.pending() {
 		a.holdPush(s, g)
 	}
@@ -985,6 +1111,26 @@ func (a *app) gitStart(g *gitState, op gitOp) {
 	if s := a.integrateFor(g); s != nil && s.pending() {
 		a.holdIntegrate(s, g)
 	}
+}
+
+// gitStart 执行或排队一个操作。
+func (a *app) gitStart(g *gitState, op gitOp) {
+	if a.rejectTargetGit(g, op) {
+		return
+	}
+	if g.repo == "" {
+		return
+	}
+	// 重新找仓库后这个仓库没了（软链删了）：报出来，不默默丢掉操作
+	if !slices.Contains(g.v.repos.list, g) {
+		op.fail(a, op.m.GitOperationFailed(op.what, errtext.Text(errRepoGone)))
+		return
+	}
+	// Fetch 开始后才打开的工作区也共用原操作的占用，不能绕过它直接改引用。
+	if s := a.fetchFor(g); s != nil && s.automatic && s.pending() {
+		a.holdAutoFetch(s, []*gitState{g})
+	}
+	a.holdPendingTargetOps(g)
 	if g.busy != "" {
 		g.queue = append(g.queue, op)
 		return
@@ -1094,9 +1240,9 @@ func (g *gitState) updating(name string) bool {
 func busyLine(g *gitState) {
 	m := L()
 	ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Shrink(1)).Children(func() {
-		ui.Text(g.busyText(m)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+		mutedText(g.busyText(m), style.SingleLine(true), style.Shrink(1))
 		if g.cancel != nil {
-			ui.Text(m.CommonCancel()).Key("cancel-git").Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.SingleLine(true), style.NoShrink(true)).Role(ui.RoleButton).Label(m.GitCancelOperation(g.busy)).OnClick(func() {
+			smallText(m.CommonCancel(), style.Palette.Accent, style.SingleLine(true), style.NoShrink(true)).Key("cancel-git").Role(ui.RoleButton).Label(m.GitCancelOperation(g.busy)).OnClick(func() {
 				g.cancel()
 			})
 		}
@@ -1175,33 +1321,7 @@ func (a *app) gitRun(g *gitState, op gitOp) {
 // gitNext 在一个操作结束后执行排队的下一个。
 func (a *app) gitNext(g *gitState) {
 	// 已接受但结果未知的目标写操作仍占用仓库，包括后来打开的同仓库视图。
-	if s := a.pushFor(g); s != nil && s.pending() {
-		a.holdPush(s, g)
-	}
-	if s := a.updateFor(g); s != nil && s.pending() {
-		a.holdUpdate(s, g)
-	}
-	if s := a.branchFor(g); s != nil && s.pending() {
-		a.holdBranch(s, g)
-	}
-	if s := a.pathsFor(g); s != nil && s.pending() {
-		a.holdPaths(s, g)
-	}
-	if s := a.commitFor(g); s != nil && s.pending() {
-		a.holdCommit(s, g)
-	}
-	if s := a.workspaceMergeFor(g); s != nil && s.pending() {
-		a.holdWorkspaceMerge(s, g)
-	}
-	if s := a.historyFor(g); s != nil && s.pending() {
-		a.holdHistory(s, g)
-	}
-	if s := a.stashFor(g); s != nil && s.pending() {
-		a.holdStash(s, g)
-	}
-	if s := a.integrateFor(g); s != nil && s.pending() {
-		a.holdIntegrate(s, g)
-	}
+	a.holdPendingTargetOps(g)
 	if g.busy != "" || len(g.queue) == 0 {
 		return
 	}

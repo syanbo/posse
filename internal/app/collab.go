@@ -151,53 +151,50 @@ func (d *discDetail) personName(fp, snapshot string) string {
 
 // collabMeta 是顶栏元信息里协作的一项：房主写已分享，加入者写房主和连接状态。
 func (a *app) collabMeta(d *discDetail) {
-	c := ui.Current()
 	cb := d.collab
 	if cb == nil {
 		return
 	}
-	t, m := currentTheme(c), L()
+	_, p := curPalette()
+	m := L()
 	ui.Row().Style(style.Gap(4), style.MinWidth(0), style.Shrink(1)).Children(func() {
 		if d.info.Mirror {
 			color := style.Palette.TextMuted
 			if cb.Connected {
-				color = colors(t).sage
+				color = p.sage
 			}
 			dot(color)
 			label := m.CollabHostedBy(cb.HostName)
-			ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Shrink(1), style.MinWidth(0)).Tooltip(label)
+			mutedText(label, style.MaxLines(1), style.Shrink(1), style.MinWidth(0)).Tooltip(label)
 			return
 		}
-		ui.Icon(iconShare).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.NoShrink(true))
-		ui.Text(m.CollabSharedBadge()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+		styledIcon(iconShare, fsSmall, style.Palette.Accent)
+		smallText(m.CollabSharedBadge(), style.Palette.Accent, style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
 	})
 }
 
 // collabBanner 在输入区上面说清楚加入的讨论现在能不能发言：等批准、被移除、离线。返回输入区要不要隐藏。
 func (a *app) collabBanner(d *discDetail) (hide bool) {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
 	cb := d.collab
 	if cb == nil {
 		return false
 	}
-	banner := func(key string, ic *ui.SVG, color style.Color, title, body string, act func()) {
+	t, p := curPalette()
+	m := L()
+	banner := func(key string, ic *ui.SVG, color style.Color, title, body string) {
 		elevSheet(ui.Row().Key(key)).Style(style.Gap(8), style.Padding(8, cardPad), style.Background(soft(t, color)), style.Align(style.Center)).Children(func() {
-			ui.Icon(ic).Style(style.FontSize(fsBody), style.TextColor(color))
+			styledIcon(ic, fsBody, color)
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				ui.Text(title).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.45))
 				if body != "" {
-					ui.Text(body).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45)).Selectable()
+					mutedText(body, style.LineHeight(1.45)).Selectable()
 				}
 			})
-			if act != nil {
-				act()
-			}
 		})
 	}
 	if !d.info.Mirror {
 		if cb.Shared && !cb.Listening && cb.ListenError != "" {
-			banner("collab-listen", iconHexAlert, style.Palette.Danger, m.CollabNotListening(), errtext.Text(fmt.Errorf("%s", cb.ListenError)), nil)
+			banner("collab-listen", iconHexAlert, style.Palette.Danger, m.CollabNotListening(), errtext.Text(fmt.Errorf("%s", cb.ListenError)))
 		}
 		return false
 	}
@@ -207,26 +204,26 @@ func (a *app) collabBanner(d *discDetail) (hide bool) {
 		if cb.Error != "" {
 			body += "\n" + errtext.Text(fmt.Errorf("%s", cb.Error))
 		}
-		banner("collab-pending", iconHexOutline, colors(t).honey, m.CollabPendingTitle(cb.HostName), body, nil)
+		banner("collab-pending", iconHexOutline, p.honey, m.CollabPendingTitle(cb.HostName), body)
 		return true
 	case "rejected":
-		banner("collab-rejected", iconHexAlert, style.Palette.Danger, m.CollabRejected(), errtext.Text(fmt.Errorf("%s", cb.Error)), nil)
+		banner("collab-rejected", iconHexAlert, style.Palette.Danger, m.CollabRejected(), errtext.Text(fmt.Errorf("%s", cb.Error)))
 		return true
 	case "removed":
-		banner("collab-removed", iconHexAlert, style.Palette.Danger, m.CollabRemovedNote(), "", nil)
+		banner("collab-removed", iconHexAlert, style.Palette.Danger, m.CollabRemovedNote(), "")
 		return true
 	case "leaving":
-		banner("collab-leaving", iconLeave, colors(t).honey, m.CollabLeavingNote(), "", nil)
+		banner("collab-leaving", iconLeave, p.honey, m.CollabLeavingNote(), "")
 		return true
 	case "left":
-		banner("collab-left", iconLeave, style.Palette.TextMuted, m.CollabLeftNote(), "", nil)
+		banner("collab-left", iconLeave, style.Palette.TextMuted, m.CollabLeftNote(), "")
 		return true
 	}
 	if d.guest() {
 		if !cb.Connected {
-			banner("collab-offline", iconHexAlert, colors(t).honey, m.CollabOfflineTitle(), "", nil)
+			banner("collab-offline", iconHexAlert, p.honey, m.CollabOfflineTitle(), "")
 		}
-		banner("collab-guest", iconHexOutline, style.Palette.TextMuted, m.CollabGuestNote(), "", nil)
+		banner("collab-guest", iconHexOutline, style.Palette.TextMuted, m.CollabGuestNote(), "")
 		return true
 	}
 	if !cb.Connected {
@@ -234,7 +231,7 @@ func (a *app) collabBanner(d *discDetail) (hide bool) {
 		if cb.Error != "" {
 			body = errtext.Text(fmt.Errorf("%s", cb.Error)) + "\n" + body
 		}
-		banner("collab-offline", iconHexAlert, colors(t).honey, m.CollabOfflineTitle(), body, nil)
+		banner("collab-offline", iconHexAlert, p.honey, m.CollabOfflineTitle(), body)
 	}
 	if cb.Outbox > 0 || cb.Rejected > 0 {
 		var parts []string
@@ -245,7 +242,7 @@ func (a *app) collabBanner(d *discDetail) (hide bool) {
 			parts = append(parts, m.CollabOutboxRejected(cb.Rejected))
 		}
 		hline()
-		ui.Text(strings.Join(parts, m.DiscColon())).Key("collab-outbox").Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, cardPad))
+		mutedText(strings.Join(parts, m.DiscColon()), style.Padding(4, cardPad)).Key("collab-outbox")
 	}
 	return false
 }
@@ -253,13 +250,13 @@ func (a *app) collabBanner(d *discDetail) (hide bool) {
 // --- 右栏：参与的人、加入申请、分享
 
 func (a *app) collabSection(d *discDetail) {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
 	cb := d.collab
 	archived := d.info.Status == "archived"
 	if !d.hostRole() && cb == nil {
 		return
 	}
+	t, p := curPalette()
+	m := L()
 	ui.Column().Style(style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			cardTitle(m.CollabPeople()).Style(style.Grow(1))
@@ -272,23 +269,20 @@ func (a *app) collabSection(d *discDetail) {
 		if d.hostRole() && (cb == nil || !cb.Shared) {
 			if !archived {
 				ui.Row().Children(func() {
-					pressable(compactButton(m.CollabShareEllipsis())).OnClick(func() {
-						a.askShare(m, d)
-						a.markDirty()
-					})
+					pressable(compactButton(m.CollabShareEllipsis())).OnClick(func() { a.askShare(m, d); a.markDirty() })
 				})
 			}
 			return
 		}
 		for _, r := range cb.Requests {
-			ui.Column().Key("req-"+r.ID).Style(style.Gap(6), style.Padding(8), style.Radius(rControl), style.Background(soft(t, colors(t).honey))).Children(func() {
+			ui.Column().Key("req-"+r.ID).Style(style.Gap(6), style.Padding(8), style.Radius(rControl), style.Background(soft(t, p.honey))).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.Text(m.CollabNoticeRequest(r.Name)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.Shrink(1))
 					if r.Role == "guest" {
-						ui.Text(m.CollabGuestLabel()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+						mutedText(m.CollabGuestLabel(), style.NoShrink(true))
 					}
 				})
-				ui.Text(m.CollabPersonFP(fpText(r.FP))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
+				mutedText(m.CollabPersonFP(fpText(r.FP)), style.Font(monoFont))
 				ui.Row().Style(style.Gap(8)).Children(func() {
 					pressable(accentButton(m.CollabApprove())).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.decide", map[string]any{"request": r.ID, "approve": true})
@@ -299,8 +293,8 @@ func (a *app) collabSection(d *discDetail) {
 				})
 			})
 		}
-		for _, p := range cb.People {
-			a.personRow(d, p)
+		for _, per := range cb.People {
+			a.personRow(d, per)
 		}
 		if d.hostRole() && !archived {
 			ui.Row().Children(func() {
@@ -317,22 +311,14 @@ func (a *app) collabSection(d *discDetail) {
 }
 
 func (a *app) personRow(d *discDetail, p discPerson) {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
-	row := ui.Row().Key("person-"+p.FP).Style(
-		style.Gap(8),
-		style.Padding(6, 8),
-		style.Radius(rRow),
-		style.Align(style.Center),
-		style.Background(style.Transparent),
-		style.Hover(style.Background(colors(t).wash)),
-		hoverColorTransition,
-	)
+	_, pal := curPalette()
+	m := L()
+	row := ui.Row().Key("person-"+p.FP).Style(style.Gap(8), style.Padding(6, 8), style.Radius(rRow), style.Align(style.Center), style.Background(style.Transparent), style.Hover(style.Background(pal.wash)), hoverColorTransition)
 	row.Children(func() {
 		a.personAvatar(p.Avatar, p.FP, p.Name, tileMedium())
 		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Text(p.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1), style.Shrink(1))
+				bodyText(p.Name, style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1), style.Shrink(1))
 				var tags []string
 				if p.Host {
 					tags = append(tags, m.CollabHostLabel())
@@ -344,7 +330,7 @@ func (a *app) personRow(d *discDetail, p discPerson) {
 					tags = append(tags, m.CollabGuestLabel())
 				}
 				if len(tags) > 0 {
-					ui.Text(strings.Join(tags, " · ")).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+					mutedText(strings.Join(tags, " · "), style.NoShrink(true))
 				}
 			})
 			status, color := m.CollabOffline(), style.Palette.TextMuted
@@ -354,9 +340,9 @@ func (a *app) personRow(d *discDetail, p discPerson) {
 			case p.State == "removed":
 				status = m.CollabRemovedLabel()
 			case p.Online:
-				status, color = m.CollabOnline(), colors(t).sage
+				status, color = m.CollabOnline(), pal.sage
 			}
-			ui.Text(status).Style(style.FontSize(fsSmall), style.TextColor(color))
+			smallText(status, color)
 		})
 	})
 	if d.collab != nil && p.FP == d.collab.Self {
@@ -440,50 +426,54 @@ func (q discussionRequest) createInvite(key string, guest bool) {
 	})
 }
 
-func (a *app) inviteDialog() {
-	v := &a.disc.invite
-	openSig := ui.NewSignal(v.open)
+// collabDialog 将普通布尔状态与 ui.Dialog 的开关信号双向同步，供邀请框与加入框复用。
+func (a *app) collabDialog(open *bool, body func(closeDialog func())) {
+	openSig := ui.NewSignal(*open)
 	ui.Watch(func() bool {
 		a.sigs.track()
-		return v.open
+		return *open
 	}, func(on, _ bool) {
 		if openSig.Peek() != on {
 			openSig.Set(on)
 		}
 	})
-	ui.Dialog(openSig, func(panel ui.Element) {
+	ui.Dialog(openSig, func(_ ui.Element) {
 		ui.Watch(openSig.Get, func(on, prev bool) {
-			if prev && !on && v.open {
-				v.open = false
+			if prev && !on && *open {
+				*open = false
 				a.markDirty()
 			}
 		})
+		body(func() {
+			*open = false
+			openSig.Set(false)
+			a.markDirty()
+		})
+	})
+}
+
+func (a *app) inviteDialog() {
+	v := &a.disc.invite
+	a.collabDialog(&v.open, func(closeDialog func()) {
 		a.reactive(func() {
-			c := ui.Current()
-			t, m := c.Theme(), L()
+			_, p := curPalette()
+			m := L()
 			ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
 				titleText(m.CollabInviteTitle(), fsTitle)
-				ui.Text(m.CollabInviteNote(v.expires.Local())).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+				mutedText(m.CollabInviteNote(v.expires.Local()), style.LineHeight(1.5))
 				if v.guest {
 					ui.Text(m.CollabInviteGuestNote()).Style(style.FontSize(fsSmall), style.LineHeight(1.5))
 				}
-				ui.Text(v.text).Key("invite-text").Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.4), style.Padding(8, 12), style.Radius(rControl), style.Background(colors(t).fill), style.MaxLines(6)).Selectable()
+				ui.Text(v.text).Key("invite-text").Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.4), style.Padding(8, 12), style.Radius(rControl), style.Background(p.fill), style.MaxLines(6)).Selectable()
 
 				ui.Column().Style(style.Gap(4)).Children(func() {
-					ui.Text(m.CollabFingerprint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-					ui.Text(fpText(v.fp)).Style(style.FontSize(fsBody), style.Font(monoFont)).Selectable()
-					ui.Text(m.CollabAddresses()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					mutedText(m.CollabFingerprint())
+					bodyText(fpText(v.fp), style.Font(monoFont)).Selectable()
+					mutedText(m.CollabAddresses())
 					ui.Text(strings.Join(v.addrs, ", ")).Style(style.FontSize(fsSmall), style.Font(monoFont)).Selectable()
 				})
-				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-					pressable(textButton(m.CommonClose())).OnClick(func() {
-						v.open = false
-						openSig.Set(false)
-						a.markDirty()
-					})
-					pressable(accentButton(m.CollabCopyInvite())).OnClick(func() {
-						mygo.Clipboard.WriteText(v.text)
-					})
+				dialogFooter(m.CommonClose(), closeDialog, func() {
+					pressable(accentButton(m.CollabCopyInvite())).OnClick(func() { mygo.Clipboard.WriteText(v.text) })
 				})
 			})
 		})
@@ -492,22 +482,7 @@ func (a *app) inviteDialog() {
 
 func (a *app) joinDialog() {
 	f := &a.disc.join
-	openSig := ui.NewSignal(f.open)
-	ui.Watch(func() bool {
-		a.sigs.track()
-		return f.open
-	}, func(on, _ bool) {
-		if openSig.Peek() != on {
-			openSig.Set(on)
-		}
-	})
-	ui.Dialog(openSig, func(panel ui.Element) {
-		ui.Watch(openSig.Get, func(on, prev bool) {
-			if prev && !on && f.open {
-				f.open = false
-				a.markDirty()
-			}
-		})
+	a.collabDialog(&f.open, func(closeDialog func()) {
 		parseInvite := func() {
 			if f.text == f.parsed {
 				return
@@ -534,35 +509,29 @@ func (a *app) joinDialog() {
 		m := L()
 		ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
 			titleText(m.CollabJoinTitle(), fsTitle)
-			in := fieldAreaSig(textSig, m.CollabJoinPaste(), 72)
-			in.Element.AutoFocus()
+			fieldAreaSig(textSig, m.CollabJoinPaste(), 72).Element.AutoFocus()
 			a.reactive(func() {
-				c := ui.Current()
-				t, m := c.Theme(), L()
+				_, p := curPalette()
+				m := L()
 				parseInvite()
 				if f.err != "" {
-					ui.Text(f.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+					smallText(f.err, style.Palette.Danger)
 				}
 				if inv := f.inv; inv != nil {
-					ui.Column().Style(style.Gap(6), style.Padding(12), style.Radius(rControl), style.Background(colors(t).wash)).Children(func() {
-						ui.Text(m.CollabJoinFrom(inv.Title, inv.HostName)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.45))
-						ui.Text(m.CollabFingerprint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-						ui.Text(fpText(inv.Host)).Style(style.FontSize(fsBody), style.Font(monoFont)).Selectable()
-						ui.Text(m.CollabJoinCheck()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+					ui.Column().Style(style.Gap(6), style.Padding(12), style.Radius(rControl), style.Background(p.wash)).Children(func() {
+						bodyText(m.CollabJoinFrom(inv.Title, inv.HostName), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.45))
+						mutedText(m.CollabFingerprint())
+						bodyText(fpText(inv.Host), style.Font(monoFont)).Selectable()
+						mutedText(m.CollabJoinCheck(), style.LineHeight(1.45))
 					})
 					ui.Column().Style(style.Gap(6)).Children(func() {
-						ui.Text(m.CollabAddresses()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						mutedText(m.CollabAddresses())
 						fieldInput(&f.addrs, "192.168.1.2:6791")
-						ui.Text(m.CollabJoinAddrsNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+						mutedText(m.CollabJoinAddrsNote(), style.LineHeight(1.45))
 					})
 				}
 				ready := f.inv != nil && !f.busy
-				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-					pressable(textButton(m.CommonCancel())).OnClick(func() {
-						f.open = false
-						openSig.Set(false)
-						a.markDirty()
-					})
+				dialogFooter(m.CommonCancel(), closeDialog, func() {
 					pressable(accentButton(m.CollabJoinSend()).Disabled(!ready)).OnClick(func() {
 						if f.inv == nil || f.busy {
 							return

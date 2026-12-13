@@ -475,42 +475,25 @@ func (a *app) syncWindowMaterial() {
 	default:
 		vib = mygo.VibrancyNone
 	}
-	if owner.win != nil {
-		if ph.winVib != vib {
-			owner.win.SetVibrancy(vib)
-			ph.winVib = vib
+	syncWin := func(w *mygo.Window, curVib *mygo.Vibrancy, curTint *string, resetNil bool) {
+		if w == nil {
+			if resetNil {
+				*curVib, *curTint = mygo.VibrancyNone, ""
+			}
+			return
 		}
-		if ph.winTint != tint {
-			_ = owner.win.SetVibrancyTint(tint)
-			ph.winTint = tint
+		if *curVib != vib {
+			w.SetVibrancy(vib)
+			*curVib = vib
+		}
+		if *curTint != tint {
+			_ = w.SetVibrancyTint(tint)
+			*curTint = tint
 		}
 	}
-	if owner.settings.win != nil {
-		if ph.settingsVib != vib {
-			owner.settings.win.SetVibrancy(vib)
-			ph.settingsVib = vib
-		}
-		if ph.settingsTint != tint {
-			_ = owner.settings.win.SetVibrancyTint(tint)
-			ph.settingsTint = tint
-		}
-	} else {
-		ph.settingsVib = mygo.VibrancyNone
-		ph.settingsTint = ""
-	}
-	if owner.rolesWin.win != nil {
-		if ph.rolesVib != vib {
-			owner.rolesWin.win.SetVibrancy(vib)
-			ph.rolesVib = vib
-		}
-		if ph.rolesTint != tint {
-			_ = owner.rolesWin.win.SetVibrancyTint(tint)
-			ph.rolesTint = tint
-		}
-	} else {
-		ph.rolesVib = mygo.VibrancyNone
-		ph.rolesTint = ""
-	}
+	syncWin(owner.win, &ph.winVib, &ph.winTint, false)
+	syncWin(owner.settings.win, &ph.settingsVib, &ph.settingsTint, true)
+	syncWin(owner.rolesWin.win, &ph.rolesVib, &ph.rolesTint, true)
 }
 
 // setThemeMaterial 切换窗口背景材质（"" / "glass" / "native"）并立即刷新全部窗口。
@@ -731,14 +714,15 @@ func (a *app) importThemeFromPathSync(srcPath string) {
 	owner.finishThemeImport(res, err)
 }
 
+func (ph *pluginHostState) clearThemeIOStatus() {
+	ph.themeImportErr, ph.themeImportName = "", ""
+	ph.themeExportErr, ph.themeExportName, ph.themeExportPath = "", "", ""
+}
+
 func (a *app) finishThemeImport(res plugin.ImportedThemeResult, err error) {
 	owner := a.windowOwner()
 	ph := &owner.plugins
-	ph.themeImportErr = ""
-	ph.themeImportName = ""
-	ph.themeExportErr = ""
-	ph.themeExportName = ""
-	ph.themeExportPath = ""
+	ph.clearThemeIOStatus()
 	if err != nil {
 		ph.themeImportErr = errtext.Text(err)
 		owner.invalidateAllWindows()
@@ -828,11 +812,7 @@ func (a *app) exportThemeToPathSync(dstPath string, res plugin.ResolvedTheme) er
 func (a *app) finishThemeExport(name, dstPath string, err error) {
 	owner := a.windowOwner()
 	ph := &owner.plugins
-	ph.themeImportErr = ""
-	ph.themeImportName = ""
-	ph.themeExportErr = ""
-	ph.themeExportName = ""
-	ph.themeExportPath = ""
+	ph.clearThemeIOStatus()
 	if err != nil {
 		ph.themeExportErr = errtext.Text(err)
 		owner.invalidateAllWindows()
@@ -1178,20 +1158,38 @@ func (a *app) runOnMain(fn func()) {
 	fn()
 }
 
-func (a *app) installOfficialPlugin(entry plugin.OfficialEntry) {
+func (a *app) runPluginBusyOp(id string, timeout time.Duration, clearNotice, reloadOnErr bool, work func(ctx context.Context, c *clientRef, home string) error) {
 	owner := a.windowOwner()
 	ph := &owner.plugins
 	if ph.busyID != "" {
 		return
 	}
-	ph.busyID = entry.ID
+	ph.busyID = id
 	ph.err = ""
-	ph.notice = ""
+	if clearNotice {
+		ph.notice = ""
+	}
 	home := owner.home
 	c := owner.baseClient()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
+		err := work(ctx, c, home)
+		owner.runOnMain(func() {
+			owner.plugins.busyID = ""
+			if err != nil {
+				owner.plugins.err = errtext.Text(err)
+			}
+			if err == nil || reloadOnErr {
+				owner.loadPluginsAndThemes()
+				owner.refreshPluginStatuses()
+			}
+		})
+	}()
+}
+
+func (a *app) installOfficialPlugin(entry plugin.OfficialEntry) {
+	a.runPluginBusyOp(entry.ID, 2*time.Minute, true, false, func(ctx context.Context, c *clientRef, home string) error {
 		reg, err := plugin.NewRegistry(home)
 		var inst plugin.Installed
 		if err == nil {
@@ -1206,44 +1204,18 @@ func (a *app) installOfficialPlugin(entry plugin.OfficialEntry) {
 		if err == nil {
 			_ = c.Call(ctx, "plugin.reload", map[string]string{"id": entry.ID}, nil)
 		}
-		owner.runOnMain(func() {
-			owner.plugins.busyID = ""
-			if err != nil {
-				owner.plugins.err = errtext.Text(err)
-			} else {
-				owner.loadPluginsAndThemes()
-				owner.refreshPluginStatuses()
-			}
-		})
-	}()
+		return err
+	})
 }
 
 func (a *app) setPluginEnabled(id string, enabled bool) {
-	owner := a.windowOwner()
-	ph := &owner.plugins
-	if ph.busyID != "" {
-		return
-	}
-	ph.busyID = id
-	ph.err = ""
-	c := owner.baseClient()
 	method := "plugin.disable"
 	if enabled {
 		method = "plugin.enable"
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		err := c.Call(ctx, method, map[string]string{"id": id}, nil)
-		owner.runOnMain(func() {
-			owner.plugins.busyID = ""
-			if err != nil {
-				owner.plugins.err = errtext.Text(err)
-			}
-			owner.loadPluginsAndThemes()
-			owner.refreshPluginStatuses()
-		})
-	}()
+	a.runPluginBusyOp(id, 10*time.Second, false, true, func(ctx context.Context, c *clientRef, _ string) error {
+		return c.Call(ctx, method, map[string]string{"id": id}, nil)
+	})
 }
 
 func (a *app) stopPluginProcess(id string) {
@@ -1258,18 +1230,7 @@ func (a *app) stopPluginProcess(id string) {
 }
 
 func (a *app) removePluginByID(id string) {
-	owner := a.windowOwner()
-	ph := &owner.plugins
-	if ph.busyID != "" {
-		return
-	}
-	ph.busyID = id
-	ph.err = ""
-	home := owner.home
-	c := owner.baseClient()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	a.runPluginBusyOp(id, 10*time.Second, false, true, func(ctx context.Context, c *clientRef, home string) error {
 		_ = c.Call(ctx, "plugin.stop", map[string]string{"id": id}, nil)
 		reg, err := plugin.NewRegistry(home)
 		if err == nil {
@@ -1284,15 +1245,8 @@ func (a *app) removePluginByID(id string) {
 			}
 		}
 		_ = c.Call(ctx, "plugin.reload", map[string]string{"id": id}, nil)
-		owner.runOnMain(func() {
-			owner.plugins.busyID = ""
-			if err != nil {
-				owner.plugins.err = errtext.Text(err)
-			}
-			owner.loadPluginsAndThemes()
-			owner.refreshPluginStatuses()
-		})
-	}()
+		return err
+	})
 }
 
 func (a *app) runUserScript(sc plugin.Script) {
@@ -1338,10 +1292,29 @@ func (a *app) openLocalDir(dir string) {
 	_ = mygo.Shell.OpenPath(filepath.Clean(dir))
 }
 
-func (a *app) installLocalPluginPath(srcPath string, isDir bool) {
+func (a *app) finishPluginAdd(dlg *pluginAddDialog, err error, onSuccess func()) {
+	a.runOnMain(func() {
+		if a.plugins.addDlg == dlg {
+			dlg.busy = false
+			if err != nil {
+				dlg.err = errtext.Text(err)
+				return
+			}
+			a.plugins.addDlg = nil
+		}
+		a.plugins.err = ""
+		a.loadPluginsAndThemes()
+		a.refreshPluginStatuses()
+		if onSuccess != nil {
+			onSuccess()
+		}
+	})
+}
+
+func (a *app) runPluginAddInstall(install func(ctx context.Context, reg *plugin.Registry, stopFn func(string) error) (plugin.Installed, error)) {
 	owner := a.windowOwner()
 	dlg := owner.plugins.addDlg
-	if dlg == nil || dlg.busy || srcPath == "" {
+	if dlg == nil || dlg.busy {
 		return
 	}
 	dlg.busy = true
@@ -1360,11 +1333,7 @@ func (a *app) installLocalPluginPath(srcPath string, isDir bool) {
 			return nil
 		}
 		if err == nil {
-			if isDir {
-				inst, err = plugin.InstallFromDir(reg, srcPath, "local", stopFn)
-			} else {
-				inst, err = plugin.InstallFromArchive(reg, srcPath, "", "local", stopFn)
-			}
+			inst, err = install(ctx, reg, stopFn)
 		}
 		if err == nil && len(inst.Manifest.Contributes.Skills) > 0 {
 			_ = plugin.SyncPluginSkills("", inst)
@@ -1372,20 +1341,20 @@ func (a *app) installLocalPluginPath(srcPath string, isDir bool) {
 		if err == nil && c != nil {
 			_ = c.Call(ctx, "plugin.reload", map[string]string{"id": inst.Manifest.ID}, nil)
 		}
-		owner.runOnMain(func() {
-			if owner.plugins.addDlg == dlg {
-				dlg.busy = false
-				if err != nil {
-					dlg.err = errtext.Text(err)
-					return
-				}
-				owner.plugins.addDlg = nil
-			}
-			owner.plugins.err = ""
-			owner.loadPluginsAndThemes()
-			owner.refreshPluginStatuses()
-		})
+		owner.finishPluginAdd(dlg, err, nil)
 	}()
+}
+
+func (a *app) installLocalPluginPath(srcPath string, isDir bool) {
+	if srcPath == "" {
+		return
+	}
+	a.runPluginAddInstall(func(_ context.Context, reg *plugin.Registry, stopFn func(string) error) (plugin.Installed, error) {
+		if isDir {
+			return plugin.InstallFromDir(reg, srcPath, "local", stopFn)
+		}
+		return plugin.InstallFromArchive(reg, srcPath, "", "local", stopFn)
+	})
 }
 
 func (a *app) installPluginURL() {
@@ -1398,43 +1367,9 @@ func (a *app) installPluginURL() {
 	if rawURL == "" {
 		return
 	}
-	dlg.busy = true
-	dlg.err = ""
-	home := owner.home
-	c := owner.baseClient()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		reg, err := plugin.NewRegistry(home)
-		var inst plugin.Installed
-		if err == nil {
-			inst, err = plugin.InstallFromURL(ctx, reg, rawURL, nil, func(id string) error {
-				if c != nil {
-					_ = c.Call(ctx, "plugin.stop", map[string]string{"id": id}, nil)
-				}
-				return nil
-			})
-		}
-		if err == nil && len(inst.Manifest.Contributes.Skills) > 0 {
-			_ = plugin.SyncPluginSkills("", inst)
-		}
-		if err == nil && c != nil {
-			_ = c.Call(ctx, "plugin.reload", map[string]string{"id": inst.Manifest.ID}, nil)
-		}
-		owner.runOnMain(func() {
-			if owner.plugins.addDlg == dlg {
-				dlg.busy = false
-				if err != nil {
-					dlg.err = errtext.Text(err)
-					return
-				}
-				owner.plugins.addDlg = nil
-			}
-			owner.plugins.err = ""
-			owner.loadPluginsAndThemes()
-			owner.refreshPluginStatuses()
-		})
-	}()
+	a.runPluginAddInstall(func(ctx context.Context, reg *plugin.Registry, stopFn func(string) error) (plugin.Installed, error) {
+		return plugin.InstallFromURL(ctx, reg, rawURL, nil, stopFn)
+	})
 }
 
 func (a *app) createPluginTemplate() {
@@ -1479,18 +1414,7 @@ func (a *app) createPluginTemplate() {
 				_ = c.Call(ctx, "plugin.reload", map[string]string{"id": id}, nil)
 			}
 		}
-		owner.runOnMain(func() {
-			if owner.plugins.addDlg == dlg {
-				dlg.busy = false
-				if err != nil {
-					dlg.err = errtext.Text(err)
-					return
-				}
-				owner.plugins.addDlg = nil
-			}
-			owner.plugins.err = ""
-			owner.loadPluginsAndThemes()
-			owner.refreshPluginStatuses()
+		owner.finishPluginAdd(dlg, err, func() {
 			if createdDir != "" && owner.win != nil {
 				owner.openLocalDir(createdDir)
 			}

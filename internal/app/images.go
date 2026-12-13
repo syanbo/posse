@@ -542,10 +542,10 @@ func (a *app) imageGroup(items []imageItem) {
 				})
 			}
 			ui.Row().Style(s.Gap(8), s.Padding(0, 2), s.Align(s.Center)).Children(func() {
-				ui.Text(mediaLabel(L(), item.Item)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1)).Tooltip(item.Source())
+				mutedText(mediaLabel(L(), item.Item), s.FontFeatures("tnum"), s.SingleLine(true), s.Shrink(1)).Tooltip(item.Source())
 				if !item.At.IsZero() {
 					ui.Spacer()
-					ui.Text(commitTime(L(), item.At)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					mutedText(commitTime(L(), item.At), s.FontFeatures("tnum"), s.NoShrink(true))
 				}
 			})
 		})
@@ -576,8 +576,8 @@ func (a *app) imageGroup(items []imageItem) {
 // playBadge 是盖在视频缩略图或视口正中的播放标记，深色圆底让它在亮暗画面上都看得见。
 func playBadge() {
 	ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0), s.Align(s.Center), s.Justify(s.Center)).IgnoreInput(true).Children(func() {
-		ui.Box().Style(s.Width(36), s.Height(36), s.Radius(full(36)), s.Align(s.Center), s.Justify(s.Center), s.Background(func() s.Color { return colors(ui.Current().Theme()).scrim })).Children(func() {
-			ui.Icon(iconPlay).Style(s.FontSize(sz(22)), s.TextColor(white))
+		ui.Box().Style(s.Width(36), s.Height(36), s.Radius(full(36)), s.Align(s.Center), s.Justify(s.Center), s.Background(func() s.Color { _, p := curPalette(); return p.scrim })).Children(func() {
+			styledIcon(iconPlay, sz(22), white)
 		})
 	})
 }
@@ -642,7 +642,7 @@ func (a *app) imagePreview(body ui.Element) {
 				ui.Image(v.big).Style(s.Width(dw), s.Radius(rSmall)) // 外框内边距 8：12 - 8
 			})
 			if v.bigInfo.w > 0 {
-				ui.Text(imageMetaText(v.bigInfo)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				mutedText(imageMetaText(v.bigInfo), s.SingleLine(true))
 			}
 		})
 	})

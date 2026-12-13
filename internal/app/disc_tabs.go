@@ -433,19 +433,19 @@ func (a *app) discFilesShown(d *discDetail, w *workspace) bool {
 // discFixedTabRow 用于顶栏无关闭按钮的固定标签（主「对话」与存活 Agent 终端），左右内边距对称，
 // 避免复用可关闭文件标签的右 4px 内边距导致文字贴边。
 func discFixedTabRow(label string, active bool) ui.Element {
-	c := ui.Current()
+	_, p := curPalette()
 	row := ui.Row().Style(s.Height(sz(28)), s.Padding(0, 8), s.Gap(6), s.Radius(rControl), s.NoShrink(true), s.Align(s.Center), hoverColorTransition).Role(ui.RoleButton).Label(label)
 	if active {
 		return row.Style(s.Background(s.Palette.SurfacePressed))
 	}
-	return row.Style(s.Background(s.Transparent), s.Hover(s.Background(colors(currentTheme(c)).wash)))
+	return row.Style(s.Background(s.Transparent), s.Hover(s.Background(p.wash)))
 }
 
 // discTopBar 渲染讨论/机器人详情页顶栏，与工作区 columnStrip 保持一致的高度、垂直居中与左右边距，
 // 确保在工作区与机器人会话之间切换时顶栏标签与右侧面板按钮零跳动。
 func (a *app) discTopBar(d *discDetail, discWS *workspace, roomKey string, rightReserve func() float32) {
-	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	useTabs := false
 	if d != nil {
@@ -491,19 +491,15 @@ func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightRe
 		chatRow.Children(func() {
 			if d.info.Lark {
 				larkIcon(smallIcon(), m.BotsLarkDmBadge())
-			} else if d.info.BotID != "" {
-				if r := a.findGlobalRole(d.info.BotID); r != nil {
-					a.roleAvatar(*r, smallIcon())
-				} else {
-					ui.Icon(iconDiscussion).Style(s.FontSize(smallIcon()), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-				}
+			} else if r := a.findGlobalRole(d.info.BotID); d.info.BotID != "" && r != nil {
+				a.roleAvatar(*r, smallIcon())
 			} else {
-				ui.Icon(iconDiscussion).Style(s.FontSize(smallIcon()), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				styledIcon(iconDiscussion, smallIcon(), s.Palette.TextMuted)
 			}
 			label := ui.Text(cmp.Or(d.info.Title, m.DiscTabChat())).Style(s.FontSize(fsSmall), s.SingleLine(true), s.MaxWidth(180))
 			tabText(label, chatActive)
 			if archived {
-				ui.Icon(iconArchive).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				styledIcon(iconArchive, fsSmall, s.Palette.TextMuted)
 			} else if d.info.Questions > 0 {
 				statusGlyph(agent.StatusWaiting, fsSmall)
 			} else if d.info.Active > 0 {
@@ -556,14 +552,11 @@ func (a *app) discTerminalSubTab(roomKey string, st *discTabState, sub discSubTa
 		if agentName != "" {
 			agentTile(agentName, smallIcon())
 		} else {
-			ui.Icon(iconTerminal).Style(s.FontSize(smallIcon()), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			styledIcon(iconTerminal, smallIcon(), s.Palette.TextMuted)
 		}
-		lbl := ui.Text(title).Style(s.FontSize(fsSmall), s.SingleLine(true), s.MaxWidth(150))
-		tabText(lbl, active)
-		if status == agent.StatusWaiting {
-			statusGlyph(agent.StatusWaiting, fsSmall)
-		} else if status == agent.StatusWorking {
-			statusGlyph(agent.StatusWorking, fsSmall)
+		tabText(ui.Text(title).Style(s.FontSize(fsSmall), s.SingleLine(true), s.MaxWidth(150)), active)
+		if status == agent.StatusWaiting || status == agent.StatusWorking {
+			statusGlyph(status, fsSmall)
 		}
 		// 存活的会话 worker 终端作为与「对话」互切的固定入口不显示关闭叉，仅在已退出后允许手动关闭
 		if !running {
@@ -573,13 +566,10 @@ func (a *app) discTerminalSubTab(roomKey string, st *discTabState, sub discSubTa
 			).Role(ui.RoleButton).Label(m.CommonClose()).Tooltip(m.CommonClose())
 			btn.Children(func() {
 				ui.Show(func() bool { return active || rowHovered.Get() }, func() {
-					ui.Icon(iconClose).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+					styledIcon(iconClose, fsSmall, s.Palette.TextMuted)
 				})
 			})
-			btn.OnClick(func() {
-				a.closeDiscSubTab(roomKey, sub.key)
-				a.markDirty()
-			})
+			btn.OnClick(func() { a.closeDiscSubTab(roomKey, sub.key); a.markDirty() })
 		}
 	})
 	if !running {
@@ -643,8 +633,8 @@ func (a *app) discSubTabBody(d *discDetail, sub discSubTab) {
 		_, ti := a.findTerminal(sub.termID)
 		if ti == nil || !ti.Running {
 			ui.Column().Key("disc-term-gone-"+sub.termID).Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(24), s.Background(s.Palette.Background)).Children(func() {
-				ui.Icon(iconTerminal).Style(s.FontSize(fsPage), s.TextColor(s.Palette.TextMuted))
-				ui.Text(m.TermExited()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted))
+				styledIcon(iconTerminal, fsPage, s.Palette.TextMuted)
+				bodyText(m.TermExited(), s.TextColor(s.Palette.TextMuted))
 				pressable(compactButton(m.GroupChatOpen())).OnClick(func() {
 					a.setDiscActiveTab(a.discTabsFor(d.key), "")
 					a.disc.focusInput = d.key
@@ -656,7 +646,7 @@ func (a *app) discSubTabBody(d *discDetail, sub discSubTab) {
 		tv := a.discTermView(sub.termID)
 		if tv == nil || tv.term == nil {
 			ui.Column().Key("disc-term-loading-"+sub.termID).Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Background)).Children(func() {
-				ui.Text(m.CommonLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+				mutedText(m.CommonLoading())
 			})
 			return
 		}
@@ -723,8 +713,8 @@ func (a *app) discSubTabBody(d *discDetail, sub discSubTab) {
 // discRightSidebar 是机器人/讨论会话复用的右侧停靠栏，
 // 结构、顶栏高度、内边距、背景与图标页签顺序（会话 / 历史 / 文件 / 技能）与工作区 filesPanel 严格对齐。
 func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func() float32, compact bool) {
-	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	bg := bandBg
 	if compact {
@@ -743,26 +733,16 @@ func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func(
 	ui.Column().Style(s.Width(width), s.Grow(1), s.MinHeight(0), s.Background(bg)).Children(func() {
 		head := ui.Row().Key("disc-right-tabs").Style(s.Height(titleHeight()), s.NoShrink(true), s.Padding(0, 16, 0, 12), s.Gap(4), s.Align(s.Center), s.BorderColor(p.line), s.BorderWidth(0, 0, hairline, 0)).DragWindow()
 		head.Children(func() {
-			tabs := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Align(s.Center), ui.LiveOpacity(opacity))
-			tabs.Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Align(s.Center), ui.LiveOpacity(opacity)).Children(func() {
 				tab := a.disc.rightTab
-				panelTab(iconDiscussion, m.DiscPanelInfoTab(), tab == discRightInfo).OnClick(func() {
-					a.disc.rightTab = discRightInfo
-					a.markDirty()
-				})
+				addTab := func(ic *ui.SVG, label, id string) {
+					panelTab(ic, label, tab == id).OnClick(func() { a.disc.rightTab = id; a.markDirty() })
+				}
+				addTab(iconDiscussion, m.DiscPanelInfoTab(), discRightInfo)
 				if w != nil {
-					panelTab(iconHistory, m.FilesPanelHistoryTab(), tab == discRightHistory).OnClick(func() {
-						a.disc.rightTab = discRightHistory
-						a.markDirty()
-					})
-					panelTab(iconFile, m.FilesPanelFilesTab(), tab == discRightFiles).OnClick(func() {
-						a.disc.rightTab = discRightFiles
-						a.markDirty()
-					})
-					panelTab(iconSkill, m.FilesPanelSkillsTab(), tab == discRightSkills).OnClick(func() {
-						a.disc.rightTab = discRightSkills
-						a.markDirty()
-					})
+					addTab(iconHistory, m.FilesPanelHistoryTab(), discRightHistory)
+					addTab(iconFile, m.FilesPanelFilesTab(), discRightFiles)
+					addTab(iconSkill, m.FilesPanelSkillsTab(), discRightSkills)
 				}
 				ui.Spacer()
 				if w != nil && tab == discRightFiles && v != nil && !w.Missing && v.side == sideFiles && !v.search.active() {
@@ -771,10 +751,7 @@ func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func(
 						wrap.Disabled(true).Style(ui.LiveOpacity(0.5))
 					}
 					wrap.Children(func() {
-						iconButton(iconLocate, a.withKey(m.FilesRevealCurrent(), "revealFile")).OnClick(func() {
-							a.revealCurrent(w)
-							a.markDirty()
-						})
+						iconButton(iconLocate, a.withKey(m.FilesRevealCurrent(), "revealFile")).OnClick(func() { a.revealCurrent(w); a.markDirty() })
 					})
 					iconButton(iconCollapse, m.FilesCollapseAll()).OnClick(func() {
 						v.tree.CollapseAll()
@@ -788,12 +765,11 @@ func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func(
 			ui.Box().Style(s.Width(buttonBox()), s.NoShrink(true))
 		})
 
-		body := ui.Column().Style(s.Grow(1), s.MinHeight(0), ui.LiveOpacity(opacity))
-		body.Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinHeight(0), ui.LiveOpacity(opacity)).Children(func() {
 			switch a.disc.rightTab {
 			case discRightFiles:
 				if w == nil || w.Missing {
-					ui.Text(m.FilesWorkspaceGone()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 16))
+					mutedText(m.FilesWorkspaceGone(), s.Padding(12, 16))
 					return
 				}
 				a.filesSide(w, v)
@@ -805,7 +781,7 @@ func (a *app) discRightSidebar(d *discDetail, w *workspace, width, opacity func(
 				if w != nil && !w.Missing {
 					a.skillsPanel(w)
 				} else {
-					ui.Text(m.FilesWorkspaceGone()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 16))
+					mutedText(m.FilesWorkspaceGone(), s.Padding(12, 16))
 				}
 			default:
 				a.discPanel(d, compact)

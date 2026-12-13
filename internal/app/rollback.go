@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -228,17 +227,10 @@ func (a *app) rollbackShow(e gitx.Entry, first bool) {
 func (a *app) rollbackStep(m locales.Messages, dir int) {
 	r := &a.rollback
 	d := r.detail
-	if d == nil {
+	if d == nil || diffStepHunk(d, dir) {
 		return
 	}
 	df := d.diff
-	if next := df.hunk + dir; d.kind == docDiff && next >= 0 && next < len(df.state.Hunks()) {
-		df.hunk = next
-		df.state.GoToHunk(next)
-		df.state.Current = next + 1
-		df.state.Refresh()
-		return
-	}
 	var files []string
 	for _, row := range rollbackTree(r.entries, nil) {
 		if !row.dir {
@@ -250,11 +242,7 @@ func (a *app) rollbackStep(m locales.Messages, dir int) {
 		a.rollbackShow(e, dir > 0)
 		return
 	}
-	msg := m.GitLastChange()
-	if dir < 0 {
-		msg = m.GitFirstChange()
-	}
-	df.hint, df.hintAt = msg, time.Now()
+	diffBoundaryHint(m, df, dir)
 }
 
 func isNewEntry(e gitx.Entry) bool { return e.Untracked || e.X == 'A' }
@@ -290,7 +278,6 @@ func (a *app) rollbackDialog() {
 	if !r.open || !a.pathsControls() {
 		return
 	}
-	t := c.Theme()
 	g := r.g
 	if g.status != nil && g.status != r.statusFor {
 		r.sync(g)
@@ -305,14 +292,15 @@ func (a *app) rollbackDialog() {
 		panel.Style(style.MaxWidth(func() float32 { return max(c.Size().Get().Width-2*dialogMargin, 560) }))
 		box.apply(panel)
 		defer box.grips()
-		a.rollbackMain(t, g)
+		a.rollbackMain(g)
 	})
 	if r.open && r.detail != nil {
 		a.rollbackDiffDialog()
 	}
 }
 
-func (a *app) rollbackMain(t *ui.Theme, g *gitState) {
+func (a *app) rollbackMain(g *gitState) {
+	_, p := curPalette()
 	r := &a.rollback
 	col := ui.Column().Style(style.Gap(8))
 	if !a.rollbackBox.sized() {
@@ -322,7 +310,7 @@ func (a *app) rollbackMain(t *ui.Theme, g *gitState) {
 	}
 	col.Children(func() {
 		a.rollbackBox.title(L().RollbackTitle())
-		ui.Text(L().RollbackNote()).Style(style.FontSize(fsBody), style.TextColor(t.TextMuted), style.LineHeight(1.45))
+		bodyText(L().RollbackNote(), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 		all := make([]int, len(r.entries))
 		for i := range all {
 			all[i] = i
@@ -334,7 +322,7 @@ func (a *app) rollbackMain(t *ui.Theme, g *gitState) {
 				r.setPicked(all, state != pickAll)
 				a.markDirty()
 			})
-			ui.Text(L().RollbackFileCount(len(r.entries))).Style(style.FontSize(fsSmall), style.TextColor(t.TextMuted))
+			mutedText(L().RollbackFileCount(len(r.entries)))
 			ui.Spacer()
 			var dirs []string
 			for _, row := range rollbackTree(r.entries, nil) {
@@ -355,7 +343,7 @@ func (a *app) rollbackMain(t *ui.Theme, g *gitState) {
 				})
 			}
 		})
-		box := ui.Column().Style(style.Radius(rControl), style.Background(colors(t).fill))
+		box := ui.Column().Style(style.Radius(rControl), style.Background(p.fill))
 		if !a.rollbackBox.sized() {
 			box.Style(style.Height(min(max(float32(len(rows))*(sz(28)+2)+8, 300), 420))) // 文件少时也留出一块，不显得局促
 		} else {
@@ -369,11 +357,10 @@ func (a *app) rollbackMain(t *ui.Theme, g *gitState) {
 		})
 		ui.Checkbox(ptrSignal(&r.delNew, a.markDirty), L().RollbackDeleteNew())
 		restore, remove, unstage, n := r.rollbackPaths()
-		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-			pressable(textButton(L().CommonCancel())).OnClick(func() {
-				r.open = false
-				a.markDirty()
-			})
+		dialogFooter(L().CommonCancel(), func() {
+			r.open = false
+			a.markDirty()
+		}, func() {
 			verb := L().RollbackFilesButton(n)
 			btn := pressable(accentButton(verb))
 			if n == 0 {
@@ -416,9 +403,9 @@ func (a *app) rollbackMain(t *ui.Theme, g *gitState) {
 // 每处改动旁边有回滚（立刻写回磁盘，列表跟着状态更新），"包含在回滚中"就是文件树里的勾选。
 func (a *app) rollbackDiffDialog() {
 	c := ui.Current()
+	_, p := curPalette()
 	r := &a.rollback
 	d := r.detail
-	t := c.Theme()
 	df := d.diff
 	_, listed := r.entry(df.rel)
 	box := &a.rollbackDiffBox
@@ -461,20 +448,7 @@ func (a *app) rollbackDiffDialog() {
 					a.markDirty()
 				})
 				if d.kind == docDiff {
-					split := df.state.Layout == editor.DiffSplit
-					gitToggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split, func() {
-						if df.state.Layout == editor.DiffSplit {
-							df.state.Layout = editor.DiffUnified
-						} else {
-							df.state.Layout = editor.DiffSplit
-						}
-						df.state.Refresh()
-						a.markDirty()
-					})
-					gitToggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace, func() {
-						a.toggleIgnoreSpace(d)
-						a.markDirty()
-					})
+					a.diffLayoutToggle(d)
 				}
 				if listed {
 					onSig := ui.NewSignal(r.on[df.rel])
@@ -485,12 +459,7 @@ func (a *app) rollbackDiffDialog() {
 				}
 				ui.Spacer()
 				if d.kind == docDiff && listed {
-					if n := len(df.state.Hunks()); n > 0 {
-						added, deleted := df.state.Stats()
-						ui.Text(L().GitChangeStats(min(df.hunk+1, n), n, added, deleted)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
-					} else if df.orig != "" && df.orig != df.rel {
-						ui.Text(gitDiffZeroMsg(L(), df)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
-					}
+					diffStatsText(df, false)
 					// 每处旁边的 >> 要找到那一处才点得到，这里常驻一个，作用在 F7 走到的那一处
 					if df.hunk < len(df.state.Hunks()) {
 						pressable(textButton(L().GitRollbackHunk())).Tooltip(a.withKey(L().RollbackHunkTip(), "rollback")).OnClick(func() {
@@ -500,27 +469,13 @@ func (a *app) rollbackDiffDialog() {
 					}
 				}
 			})
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Radius(rControl), style.Background(colors(t).fill), style.Overflow(style.Clip)).Children(func() {
-				muted := func(msg string) {
-					ui.Text(msg).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(16))
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Radius(rControl), style.Background(p.fill), style.Overflow(style.Clip)).Children(func() {
+				if !listed {
+					bodyText(L().RollbackFileClean(), style.TextColor(style.Palette.TextMuted), style.Padding(16))
+					diffHint(df)
+					return
 				}
-				switch {
-				case !listed:
-					muted(L().RollbackFileClean())
-				case d.kind == docLoading:
-					muted(diffLoadingText(L(), df))
-				case d.kind == docError:
-					ui.Text(d.err).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Danger), style.Padding(16))
-				case d.kind == docImageDiff:
-					imageDiffView(d)
-				case d.kind == docBinary:
-					muted(L().RollbackBinary())
-				case d.kind == docTooLarge:
-					a.tooLargeDiffView(r.v, d)
-				default:
-					a.diffView(r.v, d)
-				}
-				diffHint(df)
+				a.diffContentBody(r.v, d, L().RollbackBinary())
 			})
 		})
 	})

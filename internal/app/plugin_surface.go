@@ -513,6 +513,23 @@ func (a *app) connectPluginSurface(ctx context.Context, sess *pluginSurfaceSessi
 	owner := a.windowOwner()
 	c := owner.baseClient()
 	go func() {
+		fail := func(msg string, checkClosed bool, closers ...interface{ Close() error }) {
+			for _, cl := range closers {
+				if cl != nil {
+					_ = cl.Close()
+				}
+			}
+			owner.runOnMain(func() {
+				sess.mu.Lock()
+				if !checkClosed || !sess.closed {
+					sess.loading = false
+					sess.err = msg
+				}
+				sess.mu.Unlock()
+				sess.invalidate(owner)
+			})
+		}
+
 		openCtx, openCancel := context.WithTimeout(ctx, 25*time.Second)
 		var res plugin.SurfaceOpenResult
 		conn, _, err := c.Open(openCtx, "plugin.surfaceOpen", plugin.SurfaceOpenParams{
@@ -521,72 +538,29 @@ func (a *app) connectPluginSurface(ctx context.Context, sess *pluginSurfaceSessi
 		}, &res)
 		openCancel()
 		if err != nil {
-			owner.runOnMain(func() {
-				sess.mu.Lock()
-				if !sess.closed {
-					sess.loading = false
-					sess.err = errtext.Text(err)
-				}
-				sess.mu.Unlock()
-				sess.invalidate(owner)
-			})
+			fail(errtext.Text(err), true)
 			return
 		}
 		uc, ok := conn.(*net.UnixConn)
 		if !ok {
-			_ = conn.Close()
-			owner.runOnMain(func() {
-				sess.mu.Lock()
-				sess.loading = false
-				sess.err = "surface stream is not a local unix socket"
-				sess.mu.Unlock()
-				sess.invalidate(owner)
-			})
+			fail("surface stream is not a local unix socket", false, conn)
 			return
 		}
 		// 发送 1 字节就绪确认后再接收 SCM_RIGHTS 匿名 SHM FD，避免与 JSON 行粘包。
 		if _, err := uc.Write([]byte{'R'}); err != nil {
-			_ = conn.Close()
-			owner.runOnMain(func() {
-				sess.mu.Lock()
-				if !sess.closed {
-					sess.loading = false
-					sess.err = errtext.Text(err)
-				}
-				sess.mu.Unlock()
-				sess.invalidate(owner)
-			})
+			fail(errtext.Text(err), true, conn)
 			return
 		}
 		_ = uc.SetReadDeadline(time.Now().Add(5 * time.Second))
 		shmFile, err := plugin.RecvFD(uc, "posse-shm")
 		_ = uc.SetReadDeadline(time.Time{})
 		if err != nil {
-			_ = conn.Close()
-			owner.runOnMain(func() {
-				sess.mu.Lock()
-				if !sess.closed {
-					sess.loading = false
-					sess.err = errtext.Text(err)
-				}
-				sess.mu.Unlock()
-				sess.invalidate(owner)
-			})
+			fail(errtext.Text(err), true, conn)
 			return
 		}
 		ring, err := plugin.OpenSHMRingFromFile(shmFile)
 		if err != nil {
-			_ = shmFile.Close()
-			_ = conn.Close()
-			owner.runOnMain(func() {
-				sess.mu.Lock()
-				if !sess.closed {
-					sess.loading = false
-					sess.err = errtext.Text(err)
-				}
-				sess.mu.Unlock()
-				sess.invalidate(owner)
-			})
+			fail(errtext.Text(err), true, shmFile, conn)
 			return
 		}
 
@@ -856,7 +830,6 @@ func (a *app) deviceAwareWebAccel(id string) string {
 
 // pluginDeviceChip 画在底部状态栏右侧，仅在本机模式且已装启用至少一个设备插件时出现。
 func (a *app) pluginDeviceChip(w *workspace) {
-	c := ui.Current()
 	if a.remoteHost() || a.remoteOffline() || !a.hasDeviceProviderPlugin() {
 		return
 	}
@@ -865,18 +838,17 @@ func (a *app) pluginDeviceChip(w *workspace) {
 	if st.lastRefresh.IsZero() && !st.refreshing && owner.c != nil {
 		owner.refreshPluginDevices()
 	}
-	pal, m := colors(currentTheme(c)), L()
+	_, pal := curPalette()
+	m := L()
 	ready := readyPluginDevices(st.devices)
 	mirroring := len(owner.allPluginSurfaces()) > 0
 
-	iconColor := style.Palette.TextMuted
-	textColor := style.Palette.TextMuted
+	iconColor, textColor := style.Palette.TextMuted, style.Palette.TextMuted
 	switch {
 	case st.err != "" && len(st.devices) == 0:
 		iconColor = style.Palette.Danger
 	case mirroring:
-		iconColor = style.Palette.Accent
-		textColor = style.Palette.Text
+		iconColor, textColor = style.Palette.Accent, style.Palette.Text
 	case len(ready) == 0:
 		iconColor = pal.faint
 	}
@@ -897,12 +869,12 @@ func (a *app) pluginDeviceChip(w *workspace) {
 		b.Style(style.Background(pal.wash))
 	}
 	b.Children(func() {
-		ui.Icon(iconPhone).Style(style.FontSize(fsBody), style.TextColor(iconColor), style.NoShrink(true))
+		styledIcon(iconPhone, fsBody, iconColor)
 		switch {
 		case len(ready) == 1:
-			ui.Text(cmp.Or(ready[0].Name, ready[0].ID)).Style(style.FontSize(fsSmall), style.TextColor(textColor), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()))
+			smallText(cmp.Or(ready[0].Name, ready[0].ID), textColor, style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()))
 		case len(ready) > 1:
-			ui.Text(m.DeviceChipCount(len(ready))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(textColor), style.SingleLine(true))
+			smallText(m.DeviceChipCount(len(ready)), textColor, style.FontFeatures("tnum"), style.SingleLine(true))
 		}
 	})
 	popSig := owner.dialogOpenSig(&st.popOpen)
@@ -921,8 +893,8 @@ func (a *app) pluginDeviceChip(w *workspace) {
 }
 
 func (a *app) pluginDevicesPopover(_ *workspace) {
-	c := ui.Current()
-	pal, m := colors(c.Theme()), L()
+	_, pal := curPalette()
+	m := L()
 	owner := a.windowOwner()
 	st := &owner.pluginDev
 
@@ -937,9 +909,9 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 			})
 		})
 		if st.err != "" && len(st.devices) == 0 {
-			ui.Text(st.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+			smallText(st.err, style.Palette.Danger)
 		} else if len(st.devices) == 0 {
-			ui.Text(m.DeviceEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
+			mutedText(m.DeviceEmpty(), style.Padding(4, 2))
 		} else {
 			// 按平台分组展示（Android / iOS / 其他）
 			var platforms []string
@@ -958,7 +930,7 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 				} else if plat == "ios" {
 					label = "iOS"
 				}
-				ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Padding(4, 4, 2, 4))
+				mutedText(label, style.FontWeight(style.Weight(fwMedium)), style.Padding(4, 4, 2, 4))
 				ui.Column().Style(style.Gap(2)).Children(func() {
 					for _, dev := range grouped[plat] {
 						d := dev
@@ -983,9 +955,8 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 							}
 							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(dotColor), style.NoShrink(true))
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-								ui.Text(cmp.Or(d.Name, d.ID)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"))
-								meta := cmp.Or(d.OSVersion, d.Kind, d.State)
-								ui.Text(meta).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+								bodyText(cmp.Or(d.Name, d.ID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"))
+								mutedText(cmp.Or(d.OSVersion, d.Kind, d.State), style.SingleLine(true), style.Ellipsis("…"))
 							})
 							if d.State == "shutdown" && d.Platform == "ios" {
 								textButton(m.DeviceBoot()).Key("pdev-boot-" + d.ID).Disabled(st.bootingID != "").OnClick(func() {
@@ -1023,8 +994,8 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 				hoverColorTransition,
 			).Role(ui.RoleButton).Label(m.DeviceWirelessBtn())
 			wlRow.Children(func() {
-				ui.Icon(iconWifi).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-				ui.Text(m.DeviceWirelessBtn()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text))
+				styledIcon(iconWifi, fsBody, style.Palette.TextMuted)
+				smallText(m.DeviceWirelessBtn(), style.Palette.Text)
 			})
 			wlRow.OnClick(func() {
 				owner.openPluginWirelessDialog()
@@ -1035,7 +1006,6 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 
 // pluginSessionDeviceButton 在终端右上角会话工具条提供一键打开在线设备的入口。
 func (a *app) pluginSessionDeviceButton(_ *terminalInfo) {
-	c := ui.Current()
 	if a.remoteHost() || !a.hasDeviceProviderPlugin() {
 		return
 	}
@@ -1044,10 +1014,10 @@ func (a *app) pluginSessionDeviceButton(_ *terminalInfo) {
 	if len(ready) == 0 {
 		return
 	}
-	t := currentTheme(c)
+	_, pal := curPalette()
 	b := quietIconButton(iconPhone, L().DeviceGroupTitle(), buttonBox(), iconSize).Key("session-device-btn")
 	if len(owner.allPluginSurfaces()) > 0 {
-		b.Style(style.Background(colors(t).tint))
+		b.Style(style.Background(pal.tint))
 	}
 	if len(ready) == 1 {
 		b.OnClick(func() {
@@ -1071,12 +1041,12 @@ func (a *app) pluginSessionDeviceButton(_ *terminalInfo) {
 
 // pluginSurfaceDock 是贴在主窗口最右侧的通用设备停靠栏，跨工作区/页面切屏不断流。
 func (a *app) pluginSurfaceDock() {
-	c := ui.Current()
 	owner := a.windowOwner()
 	s := owner.pluginDev.docked
 	if s == nil || a.remoteHost() {
 		return
 	}
+	_, pal := curPalette()
 	ui.Row().Key("device-dock").Style(
 		style.Width(func() float32 {
 			owner.sigs.track()
@@ -1087,7 +1057,7 @@ func (a *app) pluginSurfaceDock() {
 		style.Align(style.Stretch),
 	).Children(func() {
 		vline()
-		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(colors(currentTheme(c)).canvas)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(pal.canvas)).Children(func() {
 			owner.pluginSurfaceView(s)
 		})
 	})
@@ -1142,8 +1112,7 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 	c := ui.Current()
 	owner := a.windowOwner()
 	m := L()
-	t := currentTheme(c)
-	pal := colors(t)
+	_, pal := curPalette()
 	s.drawn = true
 	s.pullFrame()
 
@@ -1159,11 +1128,11 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 				leftPad = tb.Left + titleGap
 			}
 			ui.Row().Style(style.NoShrink(true), style.Width(style.Fill), style.Height(titleHeight()), style.Padding(0, iconBarPad(), 0, leftPad), style.Gap(6), style.Align(style.Center), style.Background(pal.band)).DragWindow().Children(func() {
-				ui.Icon(iconPhone).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-				ui.Text(cmp.Or(s.deviceName, s.deviceID, m.DeviceGroupTitle())).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+				styledIcon(iconPhone, fsBody, style.Palette.TextMuted)
+				bodyText(cmp.Or(s.deviceName, s.deviceID, m.DeviceGroupTitle()), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 				if res.DisplayBadge != "" {
 					ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(pal.fill), style.NoShrink(true)).Children(func() {
-						ui.Text(res.DisplayBadge).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+						mutedText(res.DisplayBadge, style.SingleLine(true))
 					})
 				}
 				ui.Box().Style(style.Grow(1), style.MinWidth(0))
@@ -1222,14 +1191,14 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 				case 1:
 					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(cardPad), style.Gap(pageGap)).Children(func() {
 						ui.Icon(iconPhone).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.TextMuted))
-						ui.Text(cp.errText).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+						smallText(cp.errText, style.Palette.Danger)
 						textButton(m.CommonRetry()).Key("dev-retry").OnClick(func() {
 							owner.reconnectPluginSurface(s)
 						})
 					})
 				case 0:
 					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
-						ui.Text(m.DeviceConnecting()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+						bodyText(m.DeviceConnecting(), style.TextColor(style.Palette.TextMuted))
 					})
 					if cp.sid != "" {
 						var cancel func()
@@ -1259,7 +1228,7 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 			owner.reactive(func() {
 				if s.status != "" && time.Now().Before(s.statusUntil) {
 					floating(ui.Box().Style(style.Position(style.Absolute), style.Top(8), style.Left(pageGap), style.Padding(4, 8))).Children(func() {
-						ui.Text(s.status).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.SingleLine(true))
+						smallText(s.status, style.Palette.Text, style.SingleLine(true))
 					})
 					ui.OnCleanup(c.After(250*time.Millisecond, owner.markDirty))
 				}
@@ -1326,9 +1295,8 @@ func mirrorSurfacePoint(pt, size image.Point, mode surfaceGestureMode) image.Poi
 }
 
 func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
-	c := ui.Current()
 	owner := a.windowOwner()
-	pal := colors(currentTheme(c))
+	_, pal := curPalette()
 	screen := ui.Box().Key("dev-screen-"+s.deviceID).Style(style.Width(style.Fill), style.Height(style.Fill)).Ref(&s.screenRef).Focusable()
 	screen.OnFocus(func(on bool) {
 		s.screenFocused = on
@@ -1366,7 +1334,7 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 		ui.Show(func() bool { return dropHotSig.Get() && res.Drop.Enabled }, func() {
 			ui.Column().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.scrim), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
 				if res.Drop.DualZones {
-					ui.Text(cmp.Or(res.Drop.TopZoneLabel, "Photos")+" / "+cmp.Or(res.Drop.BottomZoneLabel, "Downloads")).Style(style.FontSize(fsBody), style.TextColor(white))
+					bodyText(cmp.Or(res.Drop.TopZoneLabel, "Photos")+" / "+cmp.Or(res.Drop.BottomZoneLabel, "Downloads"), style.TextColor(white))
 				}
 			})
 		})
@@ -1492,10 +1460,9 @@ func surfaceKeyName(k ui.Key) string {
 }
 
 func (a *app) drawPluginSurfaceToolbar(s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
-	c := ui.Current()
 	owner := a.windowOwner()
 	m := L()
-	pal := colors(currentTheme(c))
+	_, pal := curPalette()
 
 	var primary, overflow []plugin.ToolbarItem
 	for _, it := range res.Toolbar {
@@ -1619,37 +1586,21 @@ func surfaceToolbarLabel(m locales.Messages, it plugin.ToolbarItem) string {
 }
 
 func (a *app) sendSurfaceTouch(s *pluginSurfaceSession, action string, pt, size image.Point, mode surfaceGestureMode) {
-	if mode == surfaceGestureSingle {
+	send := func(pointerID int, p image.Point) {
 		a.sendSurfaceInput(s, plugin.SurfaceInput{
 			Kind:      "touch",
 			Action:    action,
-			PointerID: 1,
-			X:         pt.X,
-			Y:         pt.Y,
+			PointerID: pointerID,
+			X:         p.X,
+			Y:         p.Y,
 			Width:     size.X,
 			Height:    size.Y,
 		})
-		return
 	}
-	second := mirrorSurfacePoint(pt, size, mode)
-	a.sendSurfaceInput(s, plugin.SurfaceInput{
-		Kind:      "touch",
-		Action:    action,
-		PointerID: 1,
-		X:         pt.X,
-		Y:         pt.Y,
-		Width:     size.X,
-		Height:    size.Y,
-	})
-	a.sendSurfaceInput(s, plugin.SurfaceInput{
-		Kind:      "touch",
-		Action:    action,
-		PointerID: 2,
-		X:         second.X,
-		Y:         second.Y,
-		Width:     size.X,
-		Height:    size.Y,
-	})
+	send(1, pt)
+	if mode != surfaceGestureSingle {
+		send(2, mirrorSurfacePoint(pt, size, mode))
+	}
 }
 
 func (a *app) sendSurfaceInput(s *pluginSurfaceSession, in plugin.SurfaceInput) {
@@ -1802,10 +1753,8 @@ func (a *app) drawPluginCapturePreview(s *pluginSurfaceSession) {
 		return
 	}
 	m := L()
-	t := currentTheme(c)
-	pal := colors(t)
-	card := ui.Row().Key("device-preview-card").Style(style.Position(style.Absolute), style.Left(pageGap), style.Bottom(pageGap), style.Padding(8), style.Gap(8), style.Radius(rCard), style.Background(pal.raised), style.Align(style.Center))
-	elevFloat(card)
+	_, pal := curPalette()
+	card := elevFloat(ui.Row().Key("device-preview-card").Style(style.Position(style.Absolute), style.Left(pageGap), style.Bottom(pageGap), style.Padding(8), style.Gap(8), style.Radius(rCard), style.Background(pal.raised), style.Align(style.Center)))
 	hovered, dragging := false, false
 	card.OnHover(func(in bool) { hovered = in })
 	card.OnDragging(func(d bool) { dragging = d })
@@ -1834,8 +1783,8 @@ func (a *app) drawPluginCapturePreview(s *pluginSurfaceSession) {
 			if pv.isVideo {
 				title = m.DeviceRecordingSaved()
 			}
-			ui.Text(title).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1))
-			ui.Text(pv.name).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(1))
+			smallText(title, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1))
+			mutedText(pv.name, style.MaxLines(1))
 			ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 				if len(pv.pngBytes) > 0 {
 					iconButtonSized(iconPaste, m.CommonCopy(), compactBox(), smallIcon()).Key("dev-pv-copy").OnClick(func() {
@@ -1901,7 +1850,7 @@ func (a *app) pluginApprovalBar(pluginID, deviceID string) {
 	m := L()
 
 	floating(ui.Row().Key("plugin-appr:"+req.ID).Style(style.Padding(8, 12), style.Gap(8), style.Align(style.Center))).Children(func() {
-		ui.Text(m.DeviceApprovalPrompt(req.Summary)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
+		smallText(m.DeviceApprovalPrompt(req.Summary), style.Palette.Text, style.Grow(1), style.Shrink(1))
 		pressable(accentButton(m.DeviceApprovalAllowOnce())).Style(style.NoShrink(true)).OnClick(func() {
 			owner.decidePluginApproval(req.ID, plugin.ApproveOnce)
 		})

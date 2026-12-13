@@ -345,13 +345,12 @@ func incomingColor(t *ui.Theme) style.Color { return colors(t).sky }
 
 // trackBadge 是传入（↙ 蓝）、传出（↗ 绿）的箭头和数字；showCount 为假时只画箭头（标签栏的分支按钮）。
 func trackBadge(ahead, behind int, showCount bool) {
-	c := ui.Current()
-	t := currentTheme(c)
+	t, p := curPalette()
 	item := func(icon *ui.SVG, color style.Color, n int, tip string) {
 		ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Label(tip).Children(func() {
-			ui.Icon(icon).Style(style.FontSize(fsSmall), style.TextColor(color), style.NoShrink(true))
+			styledIcon(icon, fsSmall, color)
 			if showCount {
-				ui.Text(strconv.Itoa(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(color))
+				smallText(strconv.Itoa(n), color, style.FontFeatures("tnum"))
 			}
 		})
 	}
@@ -359,14 +358,13 @@ func trackBadge(ahead, behind int, showCount bool) {
 		item(iconFetch, incomingColor(t), behind, L().BranchIncomingTip(behind))
 	}
 	if ahead > 0 {
-		item(iconPush, colors(t).sage, ahead, L().BranchOutgoingTip(ahead))
+		item(iconPush, p.sage, ahead, L().BranchOutgoingTip(ahead))
 	}
 }
 
 // branchButton 是状态栏左端（设置里可改到标签栏右端）的分支名，点开分支弹窗；有传入、传出提交时名字后面带箭头。
 func (a *app) branchButton(w *workspace) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	tr := a.pollTrack(w)
 	if v := a.files[w.ID]; v != nil && v.remote {
 		g := v.git
@@ -392,19 +390,19 @@ func (a *app) branchButton(w *workspace) {
 	b.Role(ui.RoleButton).Label(L().BranchButtonLabel(branch)).Tooltip(trackTip(L(), branch, tr) + baseTip(L(), w.BaseRef, tr))
 	open := a.branchPop != nil && a.branchPop.ws == w.ID
 	if open {
-		b.Style(style.Background(colors(t).tint), hoverColorTransition)
+		b.Style(style.Background(p.tint), hoverColorTransition)
 	} else {
-		b.Style(style.Background(style.Transparent), style.Hover(style.Background(colors(t).wash)), hoverColorTransition)
+		b.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition)
 	}
 	b.OnHover(func(in bool) {
 		a.overBranchButton = in
 		a.overPanelButton = in
 	})
 	b.Children(func() {
-		ui.Icon(iconBranch).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-		ui.Text(label).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+		styledIcon(iconBranch, fsBody, style.Palette.TextMuted)
+		mutedText(label, style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
 		trackBadge(tr.ahead, tr.behind, false)
-		ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		styledIcon(iconDown, fsSmall, style.Palette.TextMuted)
 	})
 	b.OnClick(func() {
 		if open {
@@ -513,7 +511,6 @@ func (a *app) changesBadgeTip(m locales.Messages, v *filesView, s changesSummary
 
 // changesButton 是状态栏（或标签栏）里紧挨 Git 日志的改动文件数芯片，0 改动时隐藏；点击开关文件栏"改动"页。
 func (a *app) changesButton(w *workspace) {
-	c := ui.Current()
 	v := a.files[w.ID]
 	if v == nil {
 		return
@@ -522,7 +519,7 @@ func (a *app) changesButton(w *workspace) {
 	if s.total == 0 {
 		return
 	}
-	t := currentTheme(c)
+	_, p := curPalette()
 	b := ui.Row().Key("git-changes").Style(style.Height(sz(24)), style.Padding(0, chipPad), style.Gap(4), style.Radius(rRow), style.Align(style.Center), style.NoShrink(true))
 	if a.state.GitInTabBar {
 		b.Style(style.Height(sz(26)), style.Padding(0, chipPad))
@@ -532,9 +529,9 @@ func (a *app) changesButton(w *workspace) {
 	hovered := ui.NewSignal(false)
 	b.OnHover(hovered.Set)
 	if open {
-		b.Style(style.Background(colors(t).tint), hoverColorTransition)
+		b.Style(style.Background(p.tint), hoverColorTransition)
 	} else {
-		b.Style(style.Background(style.Transparent), style.Hover(style.Background(colors(t).wash)), hoverColorTransition)
+		b.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition)
 	}
 	iconColor := func() style.Color {
 		if s.conflicts > 0 {
@@ -548,17 +545,17 @@ func (a *app) changesButton(w *workspace) {
 	b.Children(func() {
 		ui.Icon(iconChanges).Style(style.FontSize(fsBody), style.TextColor(iconColor), style.NoShrink(true))
 		stat := func(text string, color style.Color) {
-			ui.Text(text).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(color), style.SingleLine(true))
+			smallText(text, color, style.FontFeatures("tnum"), style.SingleLine(true))
 		}
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			if s.conflicts > 0 {
 				stat("!"+strconv.Itoa(s.conflicts), style.Palette.Danger)
 			}
 			if s.added > 0 {
-				stat("+"+strconv.Itoa(s.added), colors(t).sage)
+				stat("+"+strconv.Itoa(s.added), p.sage)
 			}
 			if s.modified > 0 {
-				stat("~"+strconv.Itoa(s.modified), colors(t).sky)
+				stat("~"+strconv.Itoa(s.modified), p.sky)
 			}
 			if s.deleted > 0 {
 				stat("-"+strconv.Itoa(s.deleted), style.Palette.TextMuted)
@@ -685,56 +682,19 @@ func (a *app) branchPopWidth() float32 {
 // branchPopGrip 是分支弹窗离按钮远的那一边调宽的把手：弹窗贴着左边时在右边缘、往右拖变宽，贴着右边（分支在标签栏）时在左边缘、往左拖变宽，
 // 长分支名和远端名看得全；松手才写 ui.json。
 func (a *app) branchPopGrip(widthSig *ui.Signal[float32]) {
-	grip := ui.Box().Key("branch-pop-grip").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Width(6), style.Cursor(style.CursorResizeEW))
+	grip := resizeGrip("branch-pop-grip", func(dx float32) {
+		if a.state.GitInTabBar {
+			dx = -dx
+		}
+		w := min(max(a.branchPopWidth()+dx, branchPopMin), branchPopMax)
+		a.state.BranchPopWidth = w
+		widthSig.Set(w)
+	}, a.saveState).Style(style.Top(12), style.Bottom(12), style.Width(6))
 	if a.state.GitInTabBar {
 		grip.Style(style.Left(0))
 	} else {
-		grip.Style(style.Right(0))
+		grip.Style(style.Left(style.Auto), style.Right(0))
 	}
-	var dragHeld, gripHot bool
-	var dragLastX float32
-	grip.OnHover(func(in bool) {
-		gripHot = in
-		grip.Repaint()
-	})
-	grip.OnPointer(func(ev ui.PointerEvent) {
-		switch ev.Kind {
-		case ui.PointerPress:
-			if ev.Button == 0 {
-				dragHeld = true
-				dragLastX = ev.Window.X
-				a.resizingBranch = true
-				grip.Repaint()
-			}
-		case ui.PointerMove:
-			if dragHeld {
-				dx := ev.Window.X - dragLastX
-				dragLastX = ev.Window.X
-				if dx != 0 {
-					if a.state.GitInTabBar {
-						dx = -dx
-					}
-					w := min(max(a.branchPopWidth()+dx, branchPopMin), branchPopMax)
-					a.state.BranchPopWidth = w
-					widthSig.Set(w)
-				}
-			}
-		case ui.PointerRelease, ui.PointerCancel:
-			if dragHeld {
-				dragHeld = false
-				if a.resizingBranch {
-					a.resizingBranch = false
-					a.saveState()
-				}
-				grip.Repaint()
-			}
-		}
-	})
-	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		if gripHot || a.resizingBranch {
-			pt.Fill(ui.Rect{X: r.X + 2, Y: r.Y + 12, W: 2, H: r.H - 24}, pt.Theme().Accent, 1)
-		}
-	})
 }
 
 // popupItem 是弹窗里的一行操作。
@@ -744,8 +704,7 @@ func popupItem(icon *ui.SVG, label, keys string, onClick func()) {
 
 // popupRow 同 popupItem。spin 时行首图标换成转圈，行高不变，点一下仍然触发 onClick（用来取消）。
 func popupRow(icon *ui.SVG, label, keys string, spin bool, onClick func()) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	row := ui.Row().Key(label).Style(
 		style.Height(sz(28)),
 		style.Padding(0, 12),
@@ -753,7 +712,7 @@ func popupRow(icon *ui.SVG, label, keys string, spin bool, onClick func()) {
 		style.Radius(rRow),
 		style.Align(style.Center),
 		style.Background(style.Transparent),
-		style.Hover(style.Background(colors(t).wash)),
+		style.Hover(style.Background(p.wash)),
 		hoverColorTransition,
 	).Role(ui.RoleButton).Label(label)
 	row.Children(func() {
@@ -761,13 +720,13 @@ func popupRow(icon *ui.SVG, label, keys string, spin bool, onClick func()) {
 		case spin:
 			hexSpinner(iconSize, style.Palette.Accent, "")
 		case icon != nil:
-			ui.Icon(icon).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			styledIcon(icon, fsBody, style.Palette.TextMuted)
 		default:
 			ui.Box().Style(style.Width(14), style.NoShrink(true))
 		}
-		ui.Text(label).Style(style.FontSize(fsBody), style.Grow(1))
+		bodyText(label, style.Grow(1))
 		if keys != "" {
-			ui.Text(keys).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			mutedText(keys, style.NoShrink(true))
 		}
 	})
 	if onClick != nil {
@@ -839,12 +798,11 @@ func currentBranch(list []gitx.Branch) (gitx.Branch, bool) {
 
 // branchGroups 画最近、本地、远端三组分支；远端按远端名分组。query 非空时只列名字含它的。
 func (a *app) branchGroups(w *workspace, v *filesView, query string) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	g := v.git
 	list := g.branches.list
 	if list == nil {
-		ui.Text(L().BranchReading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 12))
+		mutedText(L().BranchReading(), style.Padding(6, 12))
 		return
 	}
 	match := func(b gitx.Branch) bool { return query == "" || strings.Contains(strings.ToLower(b.Name), query) }
@@ -862,7 +820,7 @@ func (a *app) branchGroups(w *workspace, v *filesView, query string) {
 			style.Radius(rRow),
 			style.Align(style.Center),
 			style.Background(style.Transparent),
-			style.Hover(style.Background(colors(t).wash)),
+			style.Hover(style.Background(p.wash)),
 			hoverColorTransition,
 		).Role(ui.RoleButton).Label(title)
 		row.Children(func() {
@@ -870,9 +828,9 @@ func (a *app) branchGroups(w *workspace, v *filesView, query string) {
 			if open || query != "" {
 				chevron = iconDown
 			}
-			ui.Icon(chevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-			ui.Text(title).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-			ui.Text(strconv.Itoa(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+			styledIcon(chevron, fsSmall, style.Palette.TextMuted)
+			mutedText(title, style.FontWeight(style.Weight(fwMedium)))
+			mutedText(strconv.Itoa(n), style.FontFeatures("tnum"))
 		})
 		row.OnClick(func() {
 			if query == "" {
@@ -942,16 +900,14 @@ func (a *app) branchGroups(w *workspace, v *filesView, query string) {
 		}
 	}
 	if query != "" && len(local) == 0 && len(remoteNames) == 0 && len(tags) == 0 {
-		ui.Text(L().BranchNoMatch(query)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 12))
+		mutedText(L().BranchNoMatch(query), style.Padding(6, 12))
 	}
 }
 
 // branchRow 是弹窗里的一个分支：当前分支加粗，后面是待推送 / 待拉取的提交数，右侧是跟踪的远端分支，
 // 或者它检出在哪个工作区。点开是操作菜单，顺序照 WebStorm。
 func (a *app) branchRow(w *workspace, v *filesView, b gitx.Branch, group string) {
-	c := ui.Current()
-	t := currentTheme(c)
-	p := colors(t)
+	_, p := curPalette()
 	g := v.git
 	cur, _ := currentBranch(g.branches.list)
 	other, inOther := b.Worktree, b.Worktree != "" && b.Worktree != g.repo && b.Worktree != g.real
@@ -980,7 +936,7 @@ func (a *app) branchRow(w *workspace, v *filesView, b gitx.Branch, group string)
 		if b.Current {
 			color = style.Palette.Accent
 		}
-		ui.Icon(iconBranch).Style(style.FontSize(fsBody), style.TextColor(color), style.NoShrink(true))
+		styledIcon(iconBranch, fsBody, color)
 		name := ui.Text(b.Name).Style(style.FontSize(fsCode), style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
 		if b.Current {
 			name.Style(style.FontWeight(style.Weight(fwMedium)))
@@ -989,14 +945,14 @@ func (a *app) branchRow(w *workspace, v *filesView, b gitx.Branch, group string)
 		ui.Spacer()
 		switch {
 		case inOther && otherWs != nil:
-			ui.Text(L().BranchInWorkspace(a.workspaceTitle(L(), otherWs))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+			mutedText(L().BranchInWorkspace(a.workspaceTitle(L(), otherWs)), style.SingleLine(true), style.Shrink(1))
 		case inOther:
 			// 不是 posse 建的 worktree（别的工具或命令行建的）：报目录名，悬停看完整路径
-			ui.Text("worktree · "+filepath.Base(other)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1)).Tooltip(other)
+			mutedText("worktree · "+filepath.Base(other), style.SingleLine(true), style.Shrink(1)).Tooltip(other)
 		case b.Gone:
-			ui.Text(L().BranchRemoteDeleted()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			mutedText(L().BranchRemoteDeleted(), style.NoShrink(true))
 		case b.Upstream != "":
-			ui.Text(b.Upstream).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+			mutedText(b.Upstream, style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
 		}
 	})
 	st := menuStateByKey(row, "branch:"+group+":"+b.Name)
@@ -1508,7 +1464,7 @@ func (a *app) promptDialog() {
 		ui.Column().Style(style.Width(360), style.Gap(12)).Children(func() {
 			titleText(p.title, fsTitle)
 			if p.body != "" {
-				ui.Text(p.body).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+				bodyText(p.body, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			}
 			if p.multiline {
 				in := fieldArea(&p.value, p.placeholder, 106)
@@ -1522,11 +1478,10 @@ func (a *app) promptDialog() {
 			if p.check != "" {
 				ui.Checkbox(ptrSignal(&p.checked, a.markDirty), p.check)
 			}
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-				pressable(textButton(L().CommonCancel())).OnClick(func() {
-					a.promptDlg = nil
-					a.markDirty()
-				})
+			dialogFooter(L().CommonCancel(), func() {
+				a.promptDlg = nil
+				a.markDirty()
+			}, func() {
 				pressable(accentButton(p.verb)).OnClick(submit)
 			})
 		})

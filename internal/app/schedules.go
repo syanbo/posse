@@ -562,7 +562,7 @@ func (a *app) scheduleSidebar() {
 		}
 	})
 	if !a.schedulesSupported() {
-		ui.Text(m.SchedUnsupported()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 20))
+		mutedText(m.SchedUnsupported(), style.Padding(4, 20))
 		return
 	}
 	ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false).Label(m.SchedList()).Children(func() {
@@ -592,11 +592,11 @@ func (a *app) stepSchedule(step int) {
 }
 
 func (a *app) scheduleSidebarList() {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
-	ui.OnCleanup(c.After(30*time.Second, a.markDirty))
+	_, p := curPalette()
+	m := L()
+	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
 	if len(a.sched.list) == 0 {
-		ui.Text(m.SchedEmptyTitle()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 20))
+		mutedText(m.SchedEmptyTitle(), style.Padding(4, 20))
 		return
 	}
 	if a.sched.listScroll == nil {
@@ -606,7 +606,7 @@ func (a *app) scheduleSidebarList() {
 		a.scheduleRow(sc)
 	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0), style.Gap(4))
 	list.TrackScroll(a.sched.listScroll)
-	fadeEdges(list.Element, a.sched.listScroll, colors(t).side)
+	fadeEdges(list.Element, a.sched.listScroll, p.side)
 	if a.sched.scroll != "" {
 		for i, sc := range a.sched.list {
 			if sc.ID == a.sched.scroll {
@@ -619,8 +619,8 @@ func (a *app) scheduleSidebarList() {
 }
 
 func (a *app) scheduleRow(sc scheduleInfo) {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
+	_, p := curPalette()
+	m := L()
 	row := ui.Row().Key(sc.ID).Style(style.Margin(0, 8), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Align(style.Start))
 	selectedBg(row, a.sched.sel == sc.ID && !a.sched.home)
 	row.Children(func() {
@@ -629,32 +629,29 @@ func (a *app) scheduleRow(sc scheduleInfo) {
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Text(sc.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
+				bodyText(sc.Name, style.FontWeight(style.Weight(fwMedium)), style.MaxLines(1), style.Shrink(1), style.MinWidth(0))
 				ui.Spacer()
 				if sc.UnreadCount > 0 {
-					ui.Text(fmt.Sprint(sc.UnreadCount)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.FontFeatures("tnum"), style.TextColor(colors(t).honey), style.NoShrink(true))
+					smallText(fmt.Sprint(sc.UnreadCount), p.honey, style.FontWeight(style.Weight(fwBold)), style.FontFeatures("tnum"), style.NoShrink(true))
 				}
 			})
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Text(sc.Expr).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.Shrink(1))
+				mutedText(sc.Expr, style.Font(monoFont), style.MaxLines(1), style.Shrink(1))
 				statusLbl, statusCol := m.SchedStatusPaused(), style.Palette.TextMuted
 				if sc.Enabled {
-					statusLbl, statusCol = m.SchedStatusEnabled(), colors(t).sage
+					statusLbl, statusCol = m.SchedStatusEnabled(), p.sage
 				}
 				ui.Spacer()
-				ui.Text(statusLbl).Style(style.FontSize(fsSmall), style.TextColor(statusCol), style.NoShrink(true))
+				smallText(statusLbl, statusCol, style.NoShrink(true))
 			})
 			if sc.Enabled && sc.NextRunAt != nil {
-				ui.Text(m.SchedNextRun(sc.NextRunAt.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.MaxLines(1))
+				mutedText(m.SchedNextRun(sc.NextRunAt.Local()), style.FontFeatures("tnum"), style.MaxLines(1))
 			} else if sc.WorkspaceName != "" {
-				ui.Text(sc.WorkspaceName).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(1))
+				mutedText(sc.WorkspaceName, style.MaxLines(1))
 			}
 		})
 	})
-	row.OnClick(func() {
-		a.selectSchedule(sc.ID)
-		a.markDirty()
-	})
+	row.OnClick(func() { a.selectSchedule(sc.ID); a.markDirty() })
 }
 
 func (a *app) scheduleBoard() {
@@ -742,60 +739,58 @@ func (a *app) scheduleBoard() {
 	})
 }
 
-func (a *app) scheduleUnsupportedBoard() {
-	c := ui.Current()
-	t, m := c.Theme(), L()
-	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(pageGap)).Children(func() {
+func scheduleEmptyCard(title, body string, padded bool, action func()) {
+	_, p := curPalette()
+	col := ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center))
+	if padded {
+		col.Style(style.Padding(pageGap))
+	}
+	col.Children(func() {
 		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(12)).Children(func() {
-			tile(iconSchedule, 48, colors(t).tint, style.Palette.Accent)
+			tile(iconSchedule, 48, p.tint, style.Palette.Accent)
 			ui.Column().Style(style.Gap(6)).Children(func() {
-				titleText(m.SchedTitle(), fsPage)
-				ui.Text(m.SchedUnsupported()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+				titleText(title, fsPage)
+				bodyText(body, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 			})
-		})
-	})
-}
-
-func (a *app) scheduleEmptyBoard() {
-	c := ui.Current()
-	t, m := c.Theme(), L()
-	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(pageGap)).Children(func() {
-		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(12)).Children(func() {
-			tile(iconSchedule, 48, colors(t).tint, style.Palette.Accent)
-			ui.Column().Style(style.Gap(6)).Children(func() {
-				titleText(m.SchedEmptyTitle(), fsPage)
-				ui.Text(m.SchedEmptyBody()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
-			})
-			if a.request().canWrite() {
-				pressable(accentButton(m.SchedNewEllipsis())).OnClick(func() {
-					a.openScheduleDialog(nil)
-					a.markDirty()
-				})
+			if action != nil {
+				action()
 			}
 		})
 	})
 }
 
+func (a *app) scheduleUnsupportedBoard() {
+	m := L()
+	scheduleEmptyCard(m.SchedTitle(), m.SchedUnsupported(), true, nil)
+}
+
+func (a *app) scheduleEmptyBoard() {
+	m := L()
+	var action func()
+	if a.request().canWrite() {
+		action = func() {
+			pressable(accentButton(m.SchedNewEllipsis())).OnClick(func() { a.openScheduleDialog(nil); a.markDirty() })
+		}
+	}
+	scheduleEmptyCard(m.SchedEmptyTitle(), m.SchedEmptyBody(), true, action)
+}
+
 func (a *app) scheduleOverviewCard() {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
-	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(12)).Children(func() {
-			tile(iconSchedule, 48, colors(t).tint, style.Palette.Accent)
-			ui.Column().Style(style.Gap(6)).Children(func() {
-				titleText(m.SchedTitle(), fsPage)
-				ui.Text(m.SchedHomeNote()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
-			})
-		})
-	})
+	m := L()
+	scheduleEmptyCard(m.SchedTitle(), m.SchedHomeNote(), false, nil)
 }
 
 func (a *app) scheduleDetailView(sc scheduleInfo) {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
+	_, p := curPalette()
+	m := L()
 	var detail *scheduleDetail
 	if a.sched.detail != nil && a.sched.detail.ID == sc.ID {
 		detail = a.sched.detail
+	}
+	codeBox := func(text string, extra ...style.Attr) {
+		ui.Box().Style(style.Background(p.code), style.Radius(rRow), style.Padding(8, 12)).Children(func() {
+			ui.Text(text).Style(style.FontSize(fsSmall), style.Font(monoFont)).Style(extra...).Selectable()
+		})
 	}
 
 	ui.Column().Style(style.Gap(pageGap), style.Padding(0, 0, 16, 0)).Children(func() {
@@ -804,23 +799,23 @@ func (a *app) scheduleDetailView(sc scheduleInfo) {
 			ui.Column().Style(style.Gap(8)).Children(func() {
 				ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
 					scheduleAgentTile(sc.Agent, smallIcon())
-					ui.Text(scheduleAgentLabel(m, sc.Agent)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
+					bodyText(scheduleAgentLabel(m, sc.Agent), style.FontWeight(style.Weight(fwMedium)))
 					if sc.RoleName != "" {
-						ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(colors(t).wash), style.NoShrink(true)).Children(func() {
-							ui.Text(sc.RoleName).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+						ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.wash), style.NoShrink(true)).Children(func() {
+							mutedText(sc.RoleName, style.SingleLine(true))
 						})
 					}
 					ui.Text(sc.Expr).Style(style.FontSize(fsCode), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 					if sc.Timezone != "" {
-						ui.Text(sc.Timezone).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
+						mutedText(sc.Timezone, style.Font(monoFont))
 					}
 					statusLbl, statusCol := m.SchedStatusPaused(), style.Palette.TextMuted
 					if sc.Enabled {
-						statusLbl, statusCol = m.SchedStatusEnabled(), colors(t).sage
+						statusLbl, statusCol = m.SchedStatusEnabled(), p.sage
 					}
-					ui.Text(statusLbl).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(statusCol))
+					smallText(statusLbl, statusCol, style.FontWeight(style.Weight(fwMedium)))
 					if sc.Enabled && sc.NextRunAt != nil {
-						ui.Text(m.SchedNextRun(sc.NextRunAt.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+						mutedText(m.SchedNextRun(sc.NextRunAt.Local()), style.FontFeatures("tnum"))
 					}
 				})
 				ui.Row().Style(style.Gap(12), style.Wrap(true), style.Align(style.Center)).Children(func() {
@@ -829,32 +824,28 @@ func (a *app) scheduleDetailView(sc scheduleInfo) {
 						wsLabel = sc.ProjectName
 					}
 					if wsLabel != "" {
-						ui.Text(wsLabel).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						mutedText(wsLabel)
 					}
 					modeLbl := m.SchedWSNewPerRun()
 					if sc.WorkspaceMode == store.ScheduleWSExisting {
 						modeLbl = m.SchedWSExisting()
 					}
-					ui.Text(modeLbl).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					mutedText(modeLbl)
 					if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
-						ui.Text(m.SchedMetaWorktreeKeep(sc.KeepWorktrees)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+						mutedText(m.SchedMetaWorktreeKeep(sc.KeepWorktrees), style.FontFeatures("tnum"))
 					}
 					if sc.Agent != store.ScheduleAgentShell {
-						ui.Text(schedulePermLabel(m, sc.Permission)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						mutedText(schedulePermLabel(m, sc.Permission))
 					}
-					ui.Text(m.SchedMetaTimeout(max(1, sc.TimeoutSec/60), sc.GraceMinutes)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+					mutedText(m.SchedMetaTimeout(max(1, sc.TimeoutSec/60), sc.GraceMinutes), style.FontFeatures("tnum"))
 				})
 				if sc.PrecheckCmd != "" {
-					ui.Box().Style(style.Background(colors(t).code), style.Radius(rRow), style.Padding(8, 12)).Children(func() {
-						ui.Text(sc.PrecheckCmd).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted)).Selectable()
-					})
+					codeBox(sc.PrecheckCmd, style.TextColor(style.Palette.TextMuted))
 				}
 				if sc.Agent == store.ScheduleAgentShell {
-					ui.Box().Style(style.Background(colors(t).code), style.Radius(rRow), style.Padding(8, 12)).Children(func() {
-						ui.Text(sc.Prompt).Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.5)).Selectable()
-					})
+					codeBox(sc.Prompt, style.LineHeight(1.5))
 				} else {
-					ui.Text(sc.Prompt).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Selectable()
+					bodyText(sc.Prompt, style.LineHeight(1.55)).Selectable()
 				}
 			})
 		})
@@ -863,9 +854,9 @@ func (a *app) scheduleDetailView(sc scheduleInfo) {
 		if sc.UseMemory && sc.Agent != store.ScheduleAgentShell {
 			a.block(m.SchedSectionMemory(), func() {
 				if detail != nil && strings.TrimSpace(detail.Memory) != "" {
-					ui.Text(detail.Memory).Style(style.FontSize(fsSmall), style.LineHeight(1.55), style.TextColor(style.Palette.TextMuted)).Selectable()
+					mutedText(detail.Memory, style.LineHeight(1.55)).Selectable()
 				} else {
-					ui.Text(m.SchedMemoryEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					mutedText(m.SchedMemoryEmpty())
 				}
 			})
 		}
@@ -873,7 +864,7 @@ func (a *app) scheduleDetailView(sc scheduleInfo) {
 		// 运行收件箱卡片
 		a.block(m.SchedSectionRuns(), func() {
 			if detail == nil || len(detail.Runs) == 0 {
-				ui.Text(m.SchedRunsEmpty()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+				bodyText(m.SchedRunsEmpty(), style.TextColor(style.Palette.TextMuted))
 				return
 			}
 			ui.Column().Style(style.Gap(8)).Children(func() {
@@ -906,61 +897,54 @@ func (a *app) scheduleRunTarget(sc scheduleInfo, run store.ScheduleRun) (wsID, t
 }
 
 func (a *app) scheduleRunCard(sc scheduleInfo, run store.ScheduleRun) {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
+	t, p := curPalette()
+	m := L()
 	lbl, col := scheduleRunStatus(m, t, run.Status)
 	wsID, termID := a.scheduleRunTarget(sc, run)
-	ui.Column().Key(run.ID).Style(style.Background(colors(t).code), style.Radius(rControl), style.Padding(12), style.Gap(6)).Children(func() {
+	ui.Column().Key(run.ID).Style(style.Background(p.code), style.Radius(rControl), style.Padding(12), style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			if run.Unread {
-				dot := sz(6)
-				ui.Box().Style(style.Width(dot), style.Height(dot), style.Radius(full(dot)), style.Background(colors(t).honey), style.NoShrink(true))
+				d := sz(6)
+				ui.Box().Style(style.Width(d), style.Height(d), style.Radius(full(d)), style.Background(p.honey), style.NoShrink(true))
 			}
-			ui.Text(lbl).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.TextColor(col))
-			ui.Text(m.SchedRunAt(run.ScheduledAt.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
-			ui.Text(run.TriggerKind).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
+			smallText(lbl, col, style.FontWeight(style.Weight(fwBold)))
+			mutedText(m.SchedRunAt(run.ScheduledAt.Local()), style.FontFeatures("tnum"))
+			mutedText(run.TriggerKind, style.Font(monoFont))
 			if run.StartedAt != nil && run.EndedAt != nil && !run.EndedAt.Before(*run.StartedAt) {
 				dur := run.EndedAt.Sub(*run.StartedAt).Truncate(time.Second)
-				ui.Text(dur.String()).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+				mutedText(dur.String(), style.Font(monoFont), style.FontFeatures("tnum"))
 			}
 			ui.Spacer()
+			openTarget := func(label string, fn func()) {
+				pressable(textButton(label)).OnClick(func() {
+					if run.Unread && a.request().canWrite() {
+						a.setScheduleRunUnread(sc.ID, run.ID, false)
+					}
+					fn()
+					a.markDirty()
+				})
+			}
 			if termID != "" {
-				pressable(textButton(m.DiscOpenTerminal())).OnClick(func() {
-					if run.Unread && a.request().canWrite() {
-						a.setScheduleRunUnread(sc.ID, run.ID, false)
-					}
-					a.openTerminal(wsID, termID)
-					a.markDirty()
-				})
+				openTarget(m.DiscOpenTerminal(), func() { a.openTerminal(wsID, termID) })
 			} else if wsID != "" {
-				pressable(textButton(m.SchedOpenWorkspace())).OnClick(func() {
-					if run.Unread && a.request().canWrite() {
-						a.setScheduleRunUnread(sc.ID, run.ID, false)
-					}
-					a.selected, a.revealSel = wsID, true
-					a.markDirty()
-				})
+				openTarget(m.SchedOpenWorkspace(), func() { a.selected, a.revealSel = wsID, true })
 			}
 			if a.request().canWrite() {
 				if run.Unread {
-					pressable(textButton(m.SchedMarkRead())).OnClick(func() {
-						a.setScheduleRunUnread(sc.ID, run.ID, false)
-					})
+					pressable(textButton(m.SchedMarkRead())).OnClick(func() { a.setScheduleRunUnread(sc.ID, run.ID, false) })
 				} else if scheduleRunCanMarkUnread(run) {
-					pressable(textButton(m.SchedMarkUnread())).OnClick(func() {
-						a.setScheduleRunUnread(sc.ID, run.ID, true)
-					})
+					pressable(textButton(m.SchedMarkUnread())).OnClick(func() { a.setScheduleRunUnread(sc.ID, run.ID, true) })
 				}
 			}
 		})
 		if run.Summary != "" {
-			ui.Text(run.Summary).Style(style.FontSize(fsBody), style.LineHeight(1.5)).Selectable()
+			bodyText(run.Summary, style.LineHeight(1.5)).Selectable()
 		}
 		if rep := strings.TrimSpace(run.Report); rep != "" && rep != strings.TrimSpace(run.Summary) {
-			ui.Text(trimScheduleOutput(rep, 4000)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.LineHeight(1.45), style.TextColor(style.Palette.TextMuted)).Selectable()
+			mutedText(trimScheduleOutput(rep, 4000), style.Font(monoFont), style.LineHeight(1.45)).Selectable()
 		}
 		if run.PrecheckOut != "" {
-			ui.Text(run.PrecheckOut).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted)).Selectable()
+			mutedText(run.PrecheckOut, style.Font(monoFont)).Selectable()
 		}
 	})
 }
@@ -1085,7 +1069,7 @@ func (a *app) scheduleDialog() {
 				}
 				if len(availRoles) > 0 {
 					ui.Column().Style(style.Gap(6)).Children(func() {
-						ui.Text(m.SchedRoleLabel()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						mutedText(m.SchedRoleLabel())
 						roleEscaped := a.roleSelectButton(roleSelectOpts{
 							key:       "sched-role-picker",
 							curBotID:  s.fBotID,
@@ -1107,7 +1091,7 @@ func (a *app) scheduleDialog() {
 							ui.Current().Post(func() { openSig.Set(true) })
 						}
 						if boundRole != nil {
-							ui.Text(m.SchedRoleInheritedHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+							mutedText(m.SchedRoleInheritedHint())
 						}
 					})
 				}
@@ -1189,39 +1173,28 @@ func (a *app) scheduleDialog() {
 			}
 
 			if s.editID == "" {
-				ui.Text(m.SchedSavePausedHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+				mutedText(m.SchedSavePausedHint())
 			}
 
 			ready := !s.submitting && a.request().canWrite() && (s.editID != "" || a.workspaceByLabel(s.fWorkspace) != nil) && strings.TrimSpace(s.fName) != "" && strings.TrimSpace(s.fExpr) != "" && strings.TrimSpace(s.fPrompt) != ""
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
-				pressable(textButton(m.CommonCancel())).OnClick(func() {
-					s.editing = false
-					openSig.Set(false)
-					a.markDirty()
+			submitBtn := func(btn ui.Element, runTest bool) {
+				pressable(btn.Disabled(!ready)).OnClick(func() {
+					if ready {
+						a.submitScheduleDialog(runTest)
+						a.markDirty()
+					}
 				})
+			}
+			dialogFooter(m.CommonCancel(), func() {
+				s.editing = false
+				openSig.Set(false)
+				a.markDirty()
+			}, func() {
 				if s.editID == "" {
-					btnPaused := textButton(m.SchedSavePaused()).Disabled(!ready)
-					pressable(btnPaused).OnClick(func() {
-						if ready {
-							a.submitScheduleDialog(false)
-							a.markDirty()
-						}
-					})
-					btnTest := accentButton(m.SchedSaveAndTest()).Disabled(!ready)
-					pressable(btnTest).OnClick(func() {
-						if ready {
-							a.submitScheduleDialog(true)
-							a.markDirty()
-						}
-					})
+					submitBtn(textButton(m.SchedSavePaused()), false)
+					submitBtn(accentButton(m.SchedSaveAndTest()), true)
 				} else {
-					btnSave := accentButton(m.CommonSave()).Disabled(!ready)
-					pressable(btnSave).OnClick(func() {
-						if ready {
-							a.submitScheduleDialog(false)
-							a.markDirty()
-						}
-					})
+					submitBtn(accentButton(m.CommonSave()), false)
 				}
 			})
 		})

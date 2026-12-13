@@ -156,6 +156,10 @@ func newDormantWebDoc(path, link, title string) *fileDoc {
 	return &fileDoc{fileDocument: &fileDocument{path: path, started: true}, web: wd}
 }
 
+func (wd *webDoc) viewLive() bool {
+	return wd != nil && wd.view != nil && !wd.view.IsDestroyed()
+}
+
 func (wd *webDoc) desiredPageZoom() float64 {
 	if wd == nil || wd.pageZoom <= 0 {
 		return 1
@@ -254,7 +258,7 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 		return nil
 	}
 	wd := d.web
-	if wd.view != nil && !wd.view.IsDestroyed() {
+	if wd.viewLive() {
 		wd.dormant = false
 		return nil
 	}
@@ -285,7 +289,7 @@ func (a *app) mountWebView(w *workspace, d *fileDoc, immediate bool) error {
 			fallback.Stop()
 			fallback = nil
 		}
-		if wd.firstURL != "" && wd.view != nil && !wd.view.IsDestroyed() {
+		if wd.firstURL != "" && wd.viewLive() {
 			link := wd.firstURL
 			wd.firstURL = ""
 			a.loadWeb(wd, link)
@@ -486,7 +490,7 @@ func (a *app) saveWebDocState(wd *webDoc) {
 
 // ensureLocalCertHandler 仅在访问环回/局域网（含 http 页调本地 https API）时懒挂证书处理器，避免给普通公网 TLS 增加主线程校验开销。
 func (a *app) ensureLocalCertHandler(wd *webDoc, link string) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() || wd.certHandlerOn {
+	if !wd.viewLive() || wd.certHandlerOn {
 		return
 	}
 	if !shouldMountLocalCertHandler(link) {
@@ -558,6 +562,19 @@ func (a *app) reuseWebTab(w *workspace, d *fileDoc, link string, focus bool) err
 }
 
 func (a *app) reuseWebTabFrom(w *workspace, d *fileDoc, link, sourceKey string, focus bool) error {
+	loadTab := func(immediate bool) error {
+		if d.web.dormant {
+			d.web.url, d.web.addr, d.web.title = link, link, ""
+			if err := a.mountWebView(w, d, immediate); err != nil {
+				return err
+			}
+			a.saveWebDocState(d.web)
+		} else {
+			a.loadWeb(d.web, link)
+		}
+		d.web.used = time.Now()
+		return nil
+	}
 	// 后台 CLI 复用（focus=false 且无显式发起方）且网页位于非焦点分栏格时，仅更新该格内活动标签并加载，不抢走当前焦点格。
 	if !focus && sourceKey == "" && w != nil && d != nil {
 		if st, ok := a.layoutOf(w.ID); ok {
@@ -578,17 +595,7 @@ func (a *app) reuseWebTabFrom(w *workspace, d *fileDoc, link, sourceKey string, 
 						a.setLayout(w.ID, st)
 					}
 				}
-				if d.web.dormant {
-					d.web.url, d.web.addr, d.web.title = link, link, ""
-					if err := a.mountWebView(w, d, true); err != nil {
-						return err
-					}
-					a.saveWebDocState(d.web)
-				} else {
-					a.loadWeb(d.web, link)
-				}
-				d.web.used = time.Now()
-				return nil
+				return loadTab(true)
 			}
 		}
 	}
@@ -602,17 +609,7 @@ func (a *app) reuseWebTabFrom(w *workspace, d *fileDoc, link, sourceKey string, 
 	v.cur = d
 	d.focus = focus
 	a.rememberTabReturn(w, docKey(d), prev)
-	if d.web.dormant {
-		d.web.url, d.web.addr, d.web.title = link, link, ""
-		if err := a.mountWebView(w, d, !focus); err != nil {
-			return err
-		}
-		a.saveWebDocState(d.web)
-	} else {
-		a.loadWeb(d.web, link)
-	}
-	d.web.used = time.Now()
-	return nil
+	return loadTab(!focus)
 }
 
 func (a *app) reusableWebTab(w *workspace, id int) *fileDoc {
@@ -639,12 +636,12 @@ func (a *app) reusableWebTab(w *workspace, id int) *fileDoc {
 }
 
 func (d *fileDoc) isWebTab() bool {
-	return d != nil && d.web != nil && (d.web.dormant || (d.web.view != nil && !d.web.view.IsDestroyed()))
+	return d != nil && d.web != nil && (d.web.dormant || d.web.viewLive())
 }
 
 // syncWeb 从 WebKit 读回地址和导航状态。只在主线程调。
 func (a *app) syncWeb(wd *webDoc) {
-	if wd.firstURL != "" || wd.view == nil || wd.view.IsDestroyed() {
+	if wd.firstURL != "" || !wd.viewLive() {
 		return
 	}
 	wd.lastSync = time.Now()
@@ -696,7 +693,7 @@ func (a *app) loadWeb(wd *webDoc, link string) {
 	if urlChanged {
 		a.saveWebDocState(wd)
 	}
-	if wd.view == nil || wd.view.IsDestroyed() {
+	if !wd.viewLive() {
 		wd.loading, wd.progress = false, 0
 		return
 	}
@@ -708,7 +705,7 @@ func (a *app) loadWeb(wd *webDoc, link string) {
 
 // reloadWeb 重新载入。载入失败或崩溃的页面没有提交过，Reload 不知道载入什么，按原地址重新载入。
 func (a *app) reloadWeb(wd *webDoc) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() || wd.url == "" {
+	if !wd.viewLive() || wd.url == "" {
 		return
 	}
 	p := wd.view.Page()
@@ -722,7 +719,7 @@ func (a *app) reloadWeb(wd *webDoc) {
 }
 
 func (a *app) toggleWebDevTools(wd *webDoc) bool {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() {
+	if !wd.viewLive() {
 		return false
 	}
 	p := wd.view.Page()
@@ -736,7 +733,7 @@ func (a *app) toggleWebDevTools(wd *webDoc) bool {
 
 // stepWebZoom 调整桌面模式网页缩放（step > 0 放大 10%，step < 0 缩小 10%，step == 0 重置 100%）。
 func (a *app) stepWebZoom(wd *webDoc, step float32) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() || wd.device != "" {
+	if !wd.viewLive() || wd.device != "" {
 		return
 	}
 	cur := wd.desiredPageZoom()
@@ -755,7 +752,7 @@ func (a *app) openWebFind(wd *webDoc) {
 	}
 	wd.findOpen = true
 	wd.findFocus = true
-	if wd.view != nil && !wd.view.IsDestroyed() {
+	if wd.viewLive() {
 		wd.view.Blur()
 	}
 }
@@ -771,13 +768,8 @@ func (a *app) closeWebFind(wd *webDoc) {
 		wd.findTimer.Stop()
 		wd.findTimer = nil
 	}
-	if wd.view != nil && !wd.view.IsDestroyed() {
-		wv := wd.view
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_, _ = wv.Page().EvalContext(ctx, "window.__posse && window.__posse.stopFind()")
-		}()
+	if wd.viewLive() {
+		evalWebFireAndForget(wd, "window.__posse && window.__posse.stopFind()")
 		wd.view.Focus()
 	}
 }
@@ -805,7 +797,7 @@ func cssRGBA(col style.Color) string {
 }
 
 func (a *app) runWebFind(wd *webDoc, backward, next bool) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() {
+	if !wd.viewLive() {
 		return
 	}
 	q := wd.findQuery
@@ -885,11 +877,11 @@ func (wd *webDoc) name(m locales.Messages) string {
 func (a *app) webView(w *workspace, d *fileDoc) {
 	c := ui.Current()
 	wd := d.web
-	t := c.Theme()
+	t, pal := curPalette()
 	a.lastDark = t.Dark
 	m := L()
 	var p *mygo.Page
-	if wd.view != nil && !wd.view.IsDestroyed() {
+	if wd.viewLive() {
 		p = wd.view.Page()
 	}
 	if wd.loading || wd.lastSync.IsZero() || time.Since(wd.lastSync) >= time.Second {
@@ -917,7 +909,7 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 	}
 
 	// 工具栏（常驻 6 项：后退、前进、刷新、地址栏[内嵌缩放芯片与星标]、手机、抽屉[带红点] + ⋯ 溢出菜单）。
-	toolbar := ui.Column().Key("web-toolbar").Style(style.NoShrink(true), style.Background(colors(t).band))
+	toolbar := ui.Column().Key("web-toolbar").Style(style.NoShrink(true), style.Background(pal.band))
 	toolbar.Children(func() {
 		ui.Row().Style(style.Height(sz(36)), style.NoShrink(true), style.Padding(0, 8), style.Gap(2), style.Align(style.Center)).Children(func() {
 			navButton := func(key string, icon *ui.SVG, label string, on bool, fn func()) {
@@ -971,9 +963,9 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 				})
 				if wd.device == "" && math.Abs(wd.desiredPageZoom()-1) > 0.01 {
 					pct := int(math.Round(wd.desiredPageZoom() * 100))
-					chip := ui.Box().Key("web-zoom-chip").Style(style.Height(sz(22)), style.Padding(0, 6), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(colors(t).tint)).Role(ui.RoleButton).Tooltip(m.WebZoomReset(pct))
+					chip := ui.Box().Key("web-zoom-chip").Style(style.Height(sz(22)), style.Padding(0, 6), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(pal.tint)).Role(ui.RoleButton).Tooltip(m.WebZoomReset(pct))
 					chip.Children(func() {
-						ui.Text(strconv.Itoa(pct)+"%").Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.Accent))
+						smallText(strconv.Itoa(pct)+"%", style.Palette.Accent, style.FontFeatures("tnum"))
 					})
 					chip.OnClick(func() {
 						a.stepWebZoom(wd, 0)
@@ -1042,8 +1034,7 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 					a.markDirty()
 				})
 				if wd.dev.errCount > 0 {
-					dot := ui.Box().Key("web-err-dot").Style(style.Position(style.Absolute), style.Top(2), style.Right(2), style.Width(sz(6)), style.Height(sz(6)), style.Radius(full(sz(6))), style.Background(style.Palette.Danger))
-					_ = dot
+					ui.Box().Key("web-err-dot").Style(style.Position(style.Absolute), style.Top(2), style.Right(2), style.Width(sz(6)), style.Height(sz(6)), style.Radius(full(sz(6))), style.Background(style.Palette.Danger))
 				}
 			})
 			more := iconButton(iconMore, m.WebMore())
@@ -1074,14 +1065,14 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 		if wd.loading && wd.progress > 0 && wd.progress < 1 {
 			prog := float32(min(max(wd.progress, 0.05), 1))
 			accent := style.Palette.Accent
-			lineColor := colors(t).line
+			lineColor := pal.line
 			bar := ui.Box().Key("web-progress").Style(style.Height(webProgressBarHeight()), style.NoShrink(true))
 			bar.Draw(func(pt *ui.Painter, r ui.Rect) {
 				pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - hairline, W: r.W, H: hairline}, lineColor, 0)
 				pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * prog, H: r.H}, accent, 0)
 			})
 		} else {
-			ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(colors(t).line))
+			ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(pal.line))
 		}
 	})
 
@@ -1108,32 +1099,28 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 		}
 		stage.Children(func() {
 			switch {
-			case wd.crashed:
+			case wd.crashed, wd.failed != "":
+				// 崩溃或载入失败时不建/不显示 WebView，页面留着；重新载入或跳转后再显示。
 				ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24)).Children(func() {
-					titleText(m.WebCrashedTitle(), fsTitle)
-					ui.Text(m.WebCrashedDesc()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
-					pressable(textButton(m.WebReload())).OnClick(func() {
-						a.reloadWeb(wd)
-						a.markDirty()
-					})
-				})
-			case wd.failed != "":
-				// 不建 WebView 就不显示它，页面留着；重新载入或跳转后再显示。
-				ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24)).Children(func() {
-					titleText(m.WebLoadFailed(wd.url), fsTitle)
-					ui.Text(wd.failed).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted)).Selectable()
-					if wd.failedCert != nil && (wd.failedCert.loopback || wd.failedCert.localNet) {
-						hint := m.WebCertLocalHint(wd.failedCert.fingerprint)
-						if wd.failedCert.loopback {
-							hint = m.WebCertLoopbackHint(wd.failedCert.fingerprint)
+					if wd.crashed {
+						titleText(m.WebCrashedTitle(), fsTitle)
+						bodyText(m.WebCrashedDesc(), style.TextColor(style.Palette.TextMuted))
+					} else {
+						titleText(m.WebLoadFailed(wd.url), fsTitle)
+						bodyText(wd.failed, style.TextColor(style.Palette.TextMuted)).Selectable()
+						if wd.failedCert != nil && (wd.failedCert.loopback || wd.failedCert.localNet) {
+							hint := m.WebCertLocalHint(wd.failedCert.fingerprint)
+							if wd.failedCert.loopback {
+								hint = m.WebCertLoopbackHint(wd.failedCert.fingerprint)
+							}
+							smallText(hint, pal.honey, style.Font(monoFont)).Selectable()
+							pressable(accentButton(m.WebCertTrustReload())).OnClick(func() {
+								a.trustCertAndReload(wd, wd.failedCert, false)
+								a.markDirty()
+							})
+						} else if addr, ok := loopbackDialAddr(wd.url); ok && !isCertErrorCode(wd.failedCode) {
+							mutedText(m.WebAutoRetry(addr))
 						}
-						ui.Text(hint).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(colors(t).honey)).Selectable()
-						pressable(accentButton(m.WebCertTrustReload())).OnClick(func() {
-							a.trustCertAndReload(wd, wd.failedCert, false)
-							a.markDirty()
-						})
-					} else if addr, ok := loopbackDialAddr(wd.url); ok && !isCertErrorCode(wd.failedCode) {
-						ui.Text(m.WebAutoRetry(addr)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
 					}
 					pressable(textButton(m.WebReload())).OnClick(func() {
 						a.reloadWeb(wd)
@@ -1148,7 +1135,7 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 				a.webStartView(w, d, homeStarred, homeRecent, activeKey)
 			case !wd.hasCommittedOnce:
 				// 首次文档提交前（含中途停止加载）画主题底色占位，消除深色主题首屏闪白且不关闭 WebKit drawsBackground。
-				ui.Box().Key("web-placeholder").Style(style.Grow(1), style.Background(colors(t).canvas))
+				ui.Box().Key("web-placeholder").Style(style.Grow(1), style.Background(pal.canvas))
 			case wd.device != "":
 				a.deviceStage(d)
 			default:
@@ -1165,21 +1152,23 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 	})
 	if canFocus && d.focus {
 		d.focus = false
-		if wd.view != nil && !wd.view.IsDestroyed() {
+		if wd.viewLive() {
 			wd.view.Focus()
 		}
 	}
 }
 
 func (a *app) webBanners(wd *webDoc) {
-	c := ui.Current()
-	t := c.Theme()
+	t, p := curPalette()
 	a.lastDark = t.Dark
 	m := L()
+	bannerRow := func(key string, body func()) {
+		ui.Row().Key(key).Style(style.NoShrink(true), style.Padding(6, 12), style.Gap(8), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(body)
+	}
 	if rc := wd.subCert; rc != nil {
-		ui.Row().Key("web-subcert-bar").Style(style.NoShrink(true), style.Padding(6, 12), style.Gap(8), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
+		bannerRow("web-subcert-bar", func() {
 			hostPort := net.JoinHostPort(rc.host, strconv.Itoa(rc.port))
-			ui.Text(m.WebCertSubresourceHint(hostPort, rc.fingerprint)).Style(style.FontSize(fsSmall), style.TextColor(colors(t).honey), style.Grow(1), style.Shrink(1))
+			smallText(m.WebCertSubresourceHint(hostPort, rc.fingerprint), p.honey, style.Grow(1), style.Shrink(1))
 			pressable(textButton(m.WebCertTrustReload())).OnClick(func() {
 				a.trustCertAndReload(wd, rc, true)
 				a.markDirty()
@@ -1198,8 +1187,8 @@ func (a *app) webBanners(wd *webDoc) {
 		case mygo.PermissionNotifications:
 			permName = m.WebPermNotifications()
 		}
-		ui.Row().Key("web-perm-bar").Style(style.NoShrink(true), style.Padding(6, 12), style.Gap(8), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
-			ui.Text(m.WebPermPrompt(pm.origin, permName)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
+		bannerRow("web-perm-bar", func() {
+			smallText(m.WebPermPrompt(pm.origin, permName), style.Palette.Text, style.Grow(1), style.Shrink(1))
 			pressable(accentButton(m.WebPermAllow())).OnClick(func() {
 				grantWebPerm(pm.origin, pm.kind)
 				wd.pendingPerm = nil
@@ -1217,8 +1206,8 @@ func (a *app) webBanners(wd *webDoc) {
 		if wd.downloadFailed {
 			fg = style.Palette.Danger
 		}
-		ui.Row().Key("web-dl-bar").Style(style.NoShrink(true), style.Padding(6, 12), style.Gap(8), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
-			ui.Text(wd.downloadNote).Style(style.FontSize(fsSmall), style.TextColor(fg), style.Grow(1), style.Shrink(1))
+		bannerRow("web-dl-bar", func() {
+			smallText(wd.downloadNote, fg, style.Grow(1), style.Shrink(1))
 			if wd.downloadPath != "" {
 				pressable(textButton(m.WebDownloadReveal())).OnClick(func() {
 					mygo.Shell.ShowItemInFolder(wd.downloadPath)
@@ -1233,11 +1222,10 @@ func (a *app) webBanners(wd *webDoc) {
 }
 
 func (a *app) webFindBar(wd *webDoc) {
-	c := ui.Current()
-	t := c.Theme()
+	t, p := curPalette()
 	a.lastDark = t.Dark
 	m := L()
-	ui.Row().Key("web-find-bar").Style(style.NoShrink(true), style.Padding(4, 12), style.Gap(6), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
+	ui.Row().Key("web-find-bar").Style(style.NoShrink(true), style.Padding(4, 12), style.Gap(6), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
 		var in *ui.TextInputElement
 		ui.Column().Style(style.Width(webFindInputWidth()), style.Shrink(1)).Children(func() {
 			in = fieldInput(&wd.findQuery, m.WebFindPlaceholder())
@@ -1269,7 +1257,7 @@ func (a *app) webFindBar(wd *webDoc) {
 			if wd.findMatches > 0 {
 				cnt = m.WebFindCount(wd.findActive, wd.findMatches)
 			}
-			ui.Text(cnt).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			mutedText(cnt, style.FontFeatures("tnum"), style.NoShrink(true))
 		}
 		toggleChip("Aa", m.WebFindMatchCase(), wd.findMatchCase).OnClick(func() {
 			wd.findMatchCase = !wd.findMatchCase

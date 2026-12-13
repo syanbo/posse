@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -130,20 +129,7 @@ func (a *app) refreshHostDetails(owner *app, d *hostDialogState) {
 	d.detail.liveKey = liveKey
 	d.detail.fetchedGen = gen
 	d.detail.loadingInfo = true
-	d.detail.loadingMem = true
 	d.detail.infoErr = ""
-	d.detail.memErr = ""
-	d.detail.memSeq++
-	memSeq := d.detail.memSeq
-	memCtx, memCancel := context.WithCancel(ctx)
-	d.detail.memCancel = memCancel
-
-	var expanded []string
-	for id, open := range d.detail.memExpanded {
-		if open {
-			expanded = append(expanded, id)
-		}
-	}
 
 	go func() {
 		qctx, qcancel := context.WithTimeout(ctx, 6*time.Second)
@@ -170,30 +156,7 @@ func (a *app) refreshHostDetails(owner *app, d *hostDialogState) {
 		})
 	}()
 
-	go func() {
-		qctx, qcancel := context.WithTimeout(memCtx, 5*time.Second)
-		defer qcancel()
-		mem, err := r.client.DaemonMemory(qctx, expanded)
-		owner.update(func() {
-			if !owner.hostDlg.open || owner.hostDlg.gen != gen || owner.hostDlg.detail.liveKey != liveKey || owner.hostDlg.detail.memSeq != memSeq || memCtx.Err() != nil || !r.current() {
-				return
-			}
-			owner.hostDlg.detail.loadingMem = false
-			if err != nil {
-				var re *rpc.Error
-				if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
-					owner.hostDlg.detail.memUnsupported = true
-					owner.hostDlg.detail.mem = nil
-					return
-				}
-				owner.hostDlg.detail.memErr = errtext.Text(err)
-				return
-			}
-			cp := mem
-			owner.hostDlg.detail.memUnsupported = false
-			owner.hostDlg.detail.mem = &cp
-		})
-	}()
+	a.fetchHostDetailMemory(owner, d, r)
 }
 
 func (a *app) reloadHostDetailMemory(owner *app, d *hostDialogState) {
@@ -205,6 +168,10 @@ func (a *app) reloadHostDetailMemory(owner *app, d *hostDialogState) {
 	if r.client == nil {
 		return
 	}
+	a.fetchHostDetailMemory(owner, d, r)
+}
+
+func (a *app) fetchHostDetailMemory(owner *app, d *hostDialogState, r appRequest) {
 	if d.detail.memCancel != nil {
 		d.detail.memCancel()
 		d.detail.memCancel = nil
@@ -253,9 +220,22 @@ func (a *app) reloadHostDetailMemory(owner *app, d *hostDialogState) {
 	}()
 }
 
+func hostStatusDotBox(col style.Color) {
+	ui.Box().Style(style.Width(hostStatusDotInner()), style.Height(hostStatusDotInner()), style.Radius(full(hostStatusDotInner())), style.Background(col), style.NoShrink(true))
+}
+
+func hostMutedNote(text string) {
+	mutedText(text, style.LineHeight(1.5))
+}
+
+func hostSectionTitle(title string, extra ...style.Attr) {
+	attrs := append([]style.Attr{style.FontWeight(style.Weight(fwMedium))}, extra...)
+	mutedText(title, attrs...)
+}
+
 func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
-	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	h := d.editing
 	target, isActive, connected := a.detailTargetView(owner, h.ID)
 	connState := owner.remoteHostConnState(h.ID)
@@ -284,21 +264,21 @@ func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
 			a.hostTileGlyph(h, mono, style.Palette.Accent)
 		})
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(h.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"))
-			ui.Text(h.Target).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+			bodyText(h.Name, style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"))
+			mutedText(h.Target, style.Font(monoFont), style.SingleLine(true), style.Ellipsis("…"))
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
 				dotColor, statusLabel := a.hostDetailStatusDisplay(m, target, isActive, connState)
-				ui.Box().Style(style.Width(hostStatusDotInner()), style.Height(hostStatusDotInner()), style.Radius(full(hostStatusDotInner())), style.Background(dotColor), style.NoShrink(true))
-				ui.Text(statusLabel).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+				hostStatusDotBox(dotColor)
+				mutedText(statusLabel, style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 			})
 		})
 		a.hostOverviewPrimaryAction(owner, d, target, isActive, connected, connState)
 	})
 
 	if !isActive {
-		ui.Text(m.HostOverviewInactiveNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+		hostMutedNote(m.HostOverviewInactiveNote())
 	} else if !connected && (target == nil || !target.connecting) {
-		ui.Text(m.HostOverviewDisconnectedNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+		hostMutedNote(m.HostOverviewDisconnectedNote())
 	}
 
 	// 合并实时 info 与内存快照（非活动/断开时展示最近一次已知信息）。
@@ -321,8 +301,7 @@ func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
 }
 
 func (a *app) hostDetailStatusDisplay(m locales.Messages, target *app, isActive bool, st hostConnState) (style.Color, string) {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	switch st {
 	case hostConnOnline:
 		if isActive {
@@ -405,7 +384,7 @@ func (a *app) hostOverviewPrimaryAction(owner *app, d *hostDialogState, target *
 func (a *app) hostOverviewServerSection(owner *app, d *hostDialogState, target *app, isActive, connected bool, info *rpc.RemoteInfo) {
 	m := L()
 	ui.Row().Style(style.Align(style.Center)).Children(func() {
-		ui.Text(m.HostOverviewSectionServer()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+		hostSectionTitle(m.HostOverviewSectionServer(), style.Grow(1))
 		if isActive && connected && (target == nil || !target.upgrading.Load()) {
 			pressable(iconButtonSized(iconRefresh, m.CommonRefresh(), compactBox(), smallIcon())).OnClick(func() {
 				a.refreshHostDetails(owner, d)
@@ -414,11 +393,11 @@ func (a *app) hostOverviewServerSection(owner *app, d *hostDialogState, target *
 		}
 	})
 	if d.detail.loadingInfo && info == nil && (target == nil || target.daemon.Version == "") {
-		ui.Text(m.HostDetailLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+		mutedText(m.HostDetailLoading())
 		return
 	}
 	if d.detail.infoErr != "" {
-		ui.Text(d.detail.infoErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+		smallText(d.detail.infoErr, style.Palette.Danger)
 	}
 
 	version, build, edition := "", "", ""
@@ -468,24 +447,20 @@ func (a *app) hostOverviewServerSection(owner *app, d *hostDialogState, target *
 		if version != "" {
 			verText := version
 			if commit, _, _ := strings.Cut(strings.TrimSpace(build), " "); commit != "" && commit != "dev" && !strings.Contains(commit, "T") {
-				if len(commit) > 7 {
-					commit = commit[:7]
-				}
-				verText = version + " (" + commit + ")"
+				verText = formatUpgradeVersion(version, commit)
 			}
 			hostDetailKV(m.HostFieldVersion(), verText, true)
 		}
 		if platform != "" {
-			sys := hostPlatformLabel(platform, arch)
-			hostDetailKV(m.HostFieldPlatform(), sys, false)
+			hostDetailKV(m.HostFieldPlatform(), hostPlatformLabel(platform, arch), false)
 		}
 		if isActive && connected && pid > 0 {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(m.HostFieldProcess()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Width(sz(88)), style.NoShrink(true))
+				mutedText(m.HostFieldProcess(), style.Width(sz(88)), style.NoShrink(true))
 				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-					ui.Text(m.HostProcessPid(strconv.Itoa(pid))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.SingleLine(true))
+					smallText(m.HostProcessPid(strconv.Itoa(pid)), style.Palette.Text, style.Font(monoFont), style.FontFeatures("tnum"), style.SingleLine(true))
 					if !startedAt.IsZero() {
-						ui.Text(m.HostProcessUp(formatHostUptime(m, time.Since(startedAt)))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+						mutedText(m.HostProcessUp(formatHostUptime(m, time.Since(startedAt))), style.FontFeatures("tnum"), style.SingleLine(true))
 					}
 				})
 			})
@@ -498,10 +473,11 @@ func (a *app) hostOverviewServerSection(owner *app, d *hostDialogState, target *
 
 func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target *app, info *rpc.RemoteInfo) {
 	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
-	ui.Text(m.HostOverviewSectionUpgrade()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+	_, p := curPalette()
+	m := L()
+	hostSectionTitle(m.HostOverviewSectionUpgrade())
 	if info == nil && d.detail.loadingInfo {
-		ui.Text(m.HostDetailLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+		mutedText(m.HostDetailLoading())
 		return
 	}
 	edition := target.daemon.Edition
@@ -513,11 +489,11 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 		managed = info.Managed
 	}
 	if edition != "" && edition != "headless" {
-		ui.Text(m.HostUpgradeFullAppNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+		hostMutedNote(m.HostUpgradeFullAppNote())
 		return
 	}
 	if !managed || d.editing.Executable != "" {
-		ui.Text(m.HostUpgradeUnmanagedNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+		hostMutedNote(m.HostUpgradeUnmanagedNote())
 		return
 	}
 
@@ -527,12 +503,9 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 		if target.upgrading.Load() {
 			ui.Column().Style(style.Padding(8, 12), style.Gap(8), style.Radius(rRow), style.Background(p.fill)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					if reduceMotion(c) {
-						ui.Icon(iconHexOutline).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.NoShrink(true))
-					} else {
-						hexSpinner(fsSmall, p.honey, target.upgradeStageText(m))
-					}
-					ui.Text(target.upgradeStageText(m)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
+					stage := target.upgradeStageText(m)
+					hostSpinnerIcon(c, p.honey, stage)
+					smallText(stage, style.Palette.Text, style.FontFeatures("tnum"), style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
 					if target.upgradeCancel != nil {
 						pressable(textButton(m.HostUpgradeCancelBtn())).OnClick(func() {
 							if owner.hosts != nil {
@@ -544,13 +517,7 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 				})
 				if target.upgradeStage == remote.StageUpload {
 					const barH = 4
-					pct := int(math.Round(target.upgradePct * 100))
-					if pct < 0 {
-						pct = 0
-					}
-					if pct > 100 {
-						pct = 100
-					}
+					pct := clampPercent(target.upgradePct)
 					ui.Box().Style(style.Height(barH), style.Radius(full(barH)), style.Background(p.wash), style.NoShrink(true)).Children(func() {
 						if pct > 0 {
 							ui.Box().Style(style.Height(barH), style.Radius(full(barH)), style.Width(style.Percent(float32(max(pct, 3)))), style.Background(style.Palette.Accent))
@@ -572,7 +539,7 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 				if !reduceMotion(c) {
 					hexSpinner(fsSmall, style.Palette.TextMuted, m.HostUpgradeChecking())
 				}
-				ui.Text(m.HostUpgradeChecking()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+				mutedText(m.HostUpgradeChecking())
 			})
 		case chk != nil:
 			ver := formatUpgradeVersion(chk.TargetVersion, chk.TargetCommit)
@@ -583,33 +550,33 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 					msg = m.HostUpgradeAvailableLocal(ver)
 				}
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Box().Style(style.Width(hostStatusDotInner()), style.Height(hostStatusDotInner()), style.Radius(full(hostStatusDotInner())), style.Background(p.sage), style.NoShrink(true))
-					ui.Text(msg).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
+					hostStatusDotBox(p.sage)
+					smallText(msg, style.Palette.Text, style.FontFeatures("tnum"), style.Grow(1), style.Shrink(1))
 				})
 			case chk.DesktopTooOld:
-				ui.Text(m.HostUpgradeDesktopTooOld(ver, chk.DesktopVersion)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(p.honey), style.LineHeight(1.5))
+				smallText(m.HostUpgradeDesktopTooOld(ver, chk.DesktopVersion), p.honey, style.FontFeatures("tnum"), style.LineHeight(1.5))
 			default:
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Box().Style(style.Width(hostStatusDotInner()), style.Height(hostStatusDotInner()), style.Radius(full(hostStatusDotInner())), style.Background(p.sage), style.NoShrink(true))
-					ui.Text(m.HostUpgradeUpToDate()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					hostStatusDotBox(p.sage)
+					mutedText(m.HostUpgradeUpToDate())
 				})
 			}
 		default:
-			ui.Text(m.HostUpgradeHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+			hostMutedNote(m.HostUpgradeHint())
 		}
 
 		if target.upgradeNotice != "" {
-			ui.Text(target.upgradeNotice).Style(style.FontSize(fsSmall), style.TextColor(p.sage), style.LineHeight(1.5))
+			smallText(target.upgradeNotice, p.sage, style.LineHeight(1.5))
 		}
 		if target.upgradeCheckErr != "" {
-			ui.Text(target.upgradeCheckErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+			smallText(target.upgradeCheckErr, style.Palette.Danger)
 		}
 		if target.upgradeErr != "" {
-			ui.Text(target.upgradeErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+			smallText(target.upgradeErr, style.Palette.Danger)
 		}
 
 		if !controlled {
-			ui.Text(m.HostUpgradeViewOnlyNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+			hostMutedNote(m.HostUpgradeViewOnlyNote())
 			return
 		}
 
@@ -646,20 +613,20 @@ func formatUpgradeVersion(version, commit string) string {
 }
 
 func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, target *app) {
-	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
-	ui.Text(m.HostOverviewSectionResources()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+	_, p := curPalette()
+	m := L()
+	hostSectionTitle(m.HostOverviewSectionResources())
 	ui.Column().Style(style.Gap(6)).Children(func() {
 		hostDetailKV(m.HostResDaemonMem(), mb(target.daemon.FootprintKB), true)
 		total := max(target.daemon.Terminals, target.daemon.Running)
 		hostDetailKV(m.HostResTerminals(), m.HostResTerminalsCount(target.daemon.Running, total), true)
 		switch {
 		case d.detail.memUnsupported:
-			ui.Text(m.HostResLegacyNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+			hostMutedNote(m.HostResLegacyNote())
 		case d.detail.loadingMem && d.detail.mem == nil:
 			hostDetailKV(m.HostResTermsMem(), m.HostDetailLoading(), false)
 		case d.detail.memErr != "":
-			ui.Text(d.detail.memErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+			smallText(d.detail.memErr, style.Palette.Danger)
 		case d.detail.mem != nil:
 			hostDetailKV(m.HostResTermsMem(), mb(d.detail.mem.TotalKB), true)
 			if len(d.detail.mem.Workspaces) > 0 {
@@ -667,9 +634,9 @@ func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, targe
 					for _, ws := range d.detail.mem.Workspaces {
 						ui.Column().Key("dm-ws-" + ws.ID).Style(style.Gap(2)).Children(func() {
 							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-								ui.Icon(iconFolder).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.NoShrink(true))
-								ui.Text(target.workspaceRecordLabel(m, ws.ID, ws.Label)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
-								ui.Text(mb(ws.KB)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoShrink(true))
+								styledIcon(iconFolder, fsSmall, style.Palette.Accent)
+								smallText(target.workspaceRecordLabel(m, ws.ID, ws.Label), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
+								smallText(mb(ws.KB), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.NoShrink(true))
 							})
 							for _, term := range ws.Terminals {
 								term := term
@@ -689,18 +656,18 @@ func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, targe
 									if open {
 										chev = iconDown
 									}
-									ui.Icon(chev).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+									styledIcon(chev, fsSmall, style.Palette.TextMuted)
 									if term.Agent != "" {
 										agentTile(term.Agent, smallIcon())
 									} else {
-										ui.Icon(iconTerminal).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+										styledIcon(iconTerminal, fsSmall, style.Palette.TextMuted)
 									}
 									label := term.Title
 									if label == "" {
 										label = m.TermName()
 									}
-									ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
-									ui.Text(mb(term.KB)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+									mutedText(label, style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
+									mutedText(mb(term.KB), style.FontFeatures("tnum"), style.NoShrink(true))
 								})
 								row.OnClick(func() {
 									if d.detail.memExpanded == nil {
@@ -714,7 +681,7 @@ func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, targe
 								})
 								if open {
 									if len(term.Procs) == 0 && d.detail.loadingMem {
-										ui.Text(m.HostDetailLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(0, 0, 0, 24))
+										mutedText(m.HostDetailLoading(), style.Padding(0, 0, 0, 24))
 									}
 									for i, pr := range term.Procs {
 										name := pr.Name
@@ -722,8 +689,8 @@ func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, targe
 											name = fmt.Sprintf("%s ×%d", pr.Name, pr.Count)
 										}
 										row := ui.Row().Key(fmt.Sprintf("dm-p-%s-%d", term.ID, i)).Style(style.Padding(0, 6, 0, 24), style.Gap(8), style.Align(style.Center)).Children(func() {
-											ui.Text(name).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
-											ui.Text(mb(pr.KB)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+											mutedText(name, style.Font(monoFont), style.Grow(1), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
+											mutedText(mb(pr.KB), style.FontFeatures("tnum"), style.NoShrink(true))
 										})
 										if pr.Path != "" {
 											row.Tooltip(pr.Path)
@@ -736,7 +703,7 @@ func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, targe
 				})
 			}
 			if d.detail.mem.Truncated {
-				ui.Text(m.HostResTruncated()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+				hostMutedNote(m.HostResTruncated())
 			}
 		}
 	})
@@ -744,8 +711,8 @@ func (a *app) hostOverviewResourcesSection(owner *app, d *hostDialogState, targe
 
 func hostDetailKV(label, value string, mono bool) {
 	ui.Row().Style(style.Gap(8), style.Align(style.Start)).Children(func() {
-		ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Width(sz(88)), style.NoShrink(true))
-		v := ui.Text(value).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
+		mutedText(label, style.Width(sz(88)), style.NoShrink(true))
+		v := smallText(value, style.Palette.Text, style.Grow(1), style.Shrink(1))
 		if mono {
 			v.Style(style.Font(monoFont), style.FontFeatures("tnum"))
 		}
@@ -756,8 +723,8 @@ func (a *app) hostDetailCopyRow(d *hostDialogState, key, label, value string) {
 	c := ui.Current()
 	m := L()
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Width(sz(88)), style.NoShrink(true))
-		ui.Text(value).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
+		mutedText(label, style.Width(sz(88)), style.NoShrink(true))
+		smallText(value, style.Palette.Text, style.Font(monoFont), style.Grow(1), style.Shrink(1))
 		tip := m.CommonCopyPath()
 		if d.detail.copiedKey == key && time.Since(d.detail.copiedAt) < 2*time.Second {
 			tip = m.HostDetailCopied()

@@ -31,8 +31,19 @@ func settingsCard(title, note string, body func()) {
 // settingsRow 是左边名称、右边控件的一行。
 func settingsRow(label string, right func()) {
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		ui.Text(label).Style(style.FontSize(fsBody), style.Grow(1), style.Shrink(1))
+		bodyText(label, style.Grow(1), style.Shrink(1))
 		right()
+	})
+}
+
+// settingsSwitchRow 渲染分组卡片里带开关的标准行。
+func (a *app) settingsSwitchRow(key, label, desc string, val bool, onChange func(bool)) {
+	sig := ui.NewSignal(val)
+	settingsFormRow(label, desc, func() {
+		ui.Switch(sig, "").Key(key).Label(label).OnChange(func() {
+			onChange(sig.Peek())
+			a.markDirty()
+		})
 	})
 }
 
@@ -99,13 +110,13 @@ func (a *app) chatDirGrouped() {
 }
 
 func (a *app) cliGrouped() {
-	c := ui.Current()
 	owner := a.windowOwner()
 	if !owner.cliInfoLoaded {
 		owner.refreshCLIInfo()
 	}
 	info := owner.cliInfo
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	linkText := shortPath(info.LinkPath)
 
 	var status string
@@ -127,7 +138,7 @@ func (a *app) cliGrouped() {
 	settingsSection(m.SettingsCLITitle(), m.SettingsCLIUsage(info.Command), nil, func() {
 		ui.Row().Style(style.MinHeight(settingsRowMinHeight()), style.Padding(8, cardPad), style.Gap(12), style.Align(style.Center)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Text(status).Style(style.FontSize(fsBody), style.TextColor(statusColor))
+				bodyText(status, style.TextColor(statusColor))
 			})
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if info.State == cliinstall.StateInstalled || info.State == cliinstall.StateOutdated {
@@ -149,13 +160,13 @@ func (a *app) cliGrouped() {
 		if info.State == cliinstall.StateInstalled && !info.DirInPATH {
 			settingsDivider()
 			ui.Column().Style(style.Padding(8, cardPad)).Children(func() {
-				ui.Text(m.CliInstalledPathHint(shortPath(filepath.Dir(info.LinkPath)))).Style(style.FontSize(fsSmall), style.TextColor(statusColor), style.LineHeight(1.45))
+				smallText(m.CliInstalledPathHint(shortPath(filepath.Dir(info.LinkPath))), statusColor, style.LineHeight(1.45))
 			})
 		}
 		if info.OtherInPATH != "" {
 			settingsDivider()
 			ui.Column().Style(style.Padding(8, cardPad)).Children(func() {
-				ui.Text(m.SettingsCLIOtherInPATH(shortPath(info.OtherInPATH))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+				mutedText(m.SettingsCLIOtherInPATH(shortPath(info.OtherInPATH)), style.Font(monoFont), style.LineHeight(1.45))
 			})
 		}
 	})
@@ -164,21 +175,11 @@ func (a *app) cliGrouped() {
 func (a *app) sessionBehaviorGrouped() {
 	m := L()
 	settingsSection(m.SettingsSessionBehaviorTitle(), "", nil, func() {
-		restoreSig := ui.NewSignal(a.restoreAll)
-		settingsFormRow(m.SettingsRestoreAll(), m.SettingsRestoreNote(), func() {
-			ui.Switch(restoreSig, "").Key("restoreAll").Label(m.SettingsRestoreAll()).OnChange(func() {
-				a.setRestoreAll(restoreSig.Peek())
-				a.markDirty()
-			})
-		})
+		a.settingsSwitchRow("restoreAll", m.SettingsRestoreAll(), m.SettingsRestoreNote(), a.restoreAll, a.setRestoreAll)
 		settingsDivider()
-		closeSig := ui.NewSignal(!a.state.CloseNoConfirm)
-		settingsFormRow(m.SettingsCloseConfirm(), m.SettingsCloseNote(), func() {
-			ui.Switch(closeSig, "").Key("closeConfirm").Label(m.SettingsCloseConfirm()).OnChange(func() {
-				a.state.CloseNoConfirm = !closeSig.Peek()
-				a.saveState()
-				a.markDirty()
-			})
+		a.settingsSwitchRow("closeConfirm", m.SettingsCloseConfirm(), m.SettingsCloseNote(), !a.state.CloseNoConfirm, func(on bool) {
+			a.state.CloseNoConfirm = !on
+			a.saveState()
 		})
 	})
 }
@@ -208,30 +209,16 @@ func (a *app) settingsTerminalPage() {
 func (a *app) terminalInteractionGrouped() {
 	m := L()
 	settingsSection(m.SettingsTerminalInteractionTitle(), "", nil, func() {
-		copySig := ui.NewSignal(a.state.TermCopyOnSelect)
-		settingsFormRow(m.SettingsCopyOnSelect(), "", func() {
-			ui.Switch(copySig, "").Key("termCopyOnSelect").Label(m.SettingsCopyOnSelect()).OnChange(func() {
-				a.setCopyOnSelect(copySig.Peek())
-				a.markDirty()
-			})
+		a.settingsSwitchRow("termCopyOnSelect", m.SettingsCopyOnSelect(), "", a.state.TermCopyOnSelect, a.setCopyOnSelect)
+		settingsDivider()
+		a.settingsSwitchRow("linkClickOpens", m.SettingsLinkClickOpens(), m.SettingsLinkClickNote(), a.state.LinkClickOpens, func(on bool) {
+			a.state.LinkClickOpens = on
+			a.saveState()
 		})
 		settingsDivider()
-		clickSig := ui.NewSignal(a.state.LinkClickOpens)
-		settingsFormRow(m.SettingsLinkClickOpens(), m.SettingsLinkClickNote(), func() {
-			ui.Switch(clickSig, "").Key("linkClickOpens").Label(m.SettingsLinkClickOpens()).OnChange(func() {
-				a.state.LinkClickOpens = clickSig.Peek()
-				a.saveState()
-				a.markDirty()
-			})
-		})
-		settingsDivider()
-		swapSig := ui.NewSignal(a.state.LinkSwapSystem)
-		settingsFormRow(m.SettingsLinkSwapSystem(), m.SettingsLinkSwapNote(), func() {
-			ui.Switch(swapSig, "").Key("linkSwapSystem").Label(m.SettingsLinkSwapSystem()).OnChange(func() {
-				a.state.LinkSwapSystem = swapSig.Peek()
-				a.saveState()
-				a.markDirty()
-			})
+		a.settingsSwitchRow("linkSwapSystem", m.SettingsLinkSwapSystem(), m.SettingsLinkSwapNote(), a.state.LinkSwapSystem, func(on bool) {
+			a.state.LinkSwapSystem = on
+			a.saveState()
 		})
 	})
 }
@@ -275,7 +262,7 @@ func (a *app) awakeSettings() {
 	settingsSection(m.SettingsAwakeTitle(), "", nil, func() {
 		if st == nil {
 			ui.Column().Style(style.Padding(12, cardPad)).Children(func() {
-				ui.Text(m.SettingsUpdateDaemonFirst()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+				bodyText(m.SettingsUpdateDaemonFirst(), style.TextColor(style.Palette.TextMuted))
 			})
 			return
 		}
@@ -300,22 +287,15 @@ func (a *app) awakeSettings() {
 func (a *app) notifySettings() {
 	m := L()
 	settingsSection(m.SettingsNotifyTitle(), m.SettingsNotifyNote(), nil, func() {
-		notifySig, badgeSig := ui.NewSignal(!a.state.NotifyOff), ui.NewSignal(!a.state.BadgeOff)
-		settingsFormRow(m.SettingsNotifySystem(), "", func() {
-			ui.Switch(notifySig, "").Key("notify").Label(m.SettingsNotifySystem()).OnChange(func() {
-				a.state.NotifyOff = !notifySig.Peek()
-				a.saveState()
-				a.markDirty()
-			})
+		a.settingsSwitchRow("notify", m.SettingsNotifySystem(), "", !a.state.NotifyOff, func(on bool) {
+			a.state.NotifyOff = !on
+			a.saveState()
 		})
 		settingsDivider()
-		settingsFormRow(m.SettingsNotifyBadge(), "", func() {
-			ui.Switch(badgeSig, "").Key("badge").Label(m.SettingsNotifyBadge()).OnChange(func() {
-				a.state.BadgeOff = !badgeSig.Peek()
-				a.saveState()
-				a.updateBadge()
-				a.markDirty()
-			})
+		a.settingsSwitchRow("badge", m.SettingsNotifyBadge(), "", !a.state.BadgeOff, func(on bool) {
+			a.state.BadgeOff = !on
+			a.saveState()
+			a.updateBadge()
 		})
 	})
 }
@@ -362,8 +342,8 @@ type agentOrderDrag struct{ name string }
 
 // agentSettings 是各家 agent 的开关与顺序：支持上下拖动调整默认优先顺序，关掉的不出现在新建会话、定时任务和手机里。
 func (a *app) agentSettings() {
-	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	installed := a.installedAgents()
 	settingsSection(m.SettingsAgentsTitle(), m.SettingsAgentsNote(), nil, func() {
 		for i, name := range installed {
@@ -376,10 +356,10 @@ func (a *app) agentSettings() {
 				row := ui.Row().Key("ag-row:"+name).Style(style.MinHeight(settingsRowMinHeight()), style.Padding(8, cardPad), style.Gap(12), style.Align(style.Center))
 				row.Children(func() {
 					if len(installed) > 1 {
-						ui.Icon(iconGrip).Style(style.FontSize(smallIcon()), style.TextColor(p.faint), style.NoShrink(true))
+						styledIcon(iconGrip, smallIcon(), p.faint)
 					}
 					agentIcon(name, iconSize)
-					ui.Text(agentTitle(name)).Style(style.FontSize(fsBody), style.Grow(1), style.Shrink(1))
+					bodyText(agentTitle(name), style.Grow(1), style.Shrink(1))
 					ui.Switch(onSig, "").Key("agent:" + name).Label(agentTitle(name)).OnChange(func() {
 						a.setAgentEnabled(name, onSig.Peek())
 						a.markDirty()
@@ -472,13 +452,12 @@ func themeSource(s string) mygo.ThemeSource {
 // themeSettings 选窗口的深浅（Rex 风格三联缩略图）、8 套内置精选与 L0 插件主题家族色板卡，
 // 以及可选的浅/深色独立双槽模式。
 func (a *app) themeSettings() {
-	c := ui.Current()
 	owner := a.windowOwner()
 	ph := &owner.plugins
 	if !ph.loaded {
 		owner.loadPluginsAndThemes()
 	}
-	t, m := currentTheme(c), L()
+	t, m := curTheme(), L()
 	sel := max(slices.Index(themeSources, owner.state.Theme), 0)
 	modes := []struct {
 		id    string
@@ -536,11 +515,10 @@ func (a *app) themeSettings() {
 					thumb.Draw(func(painter *ui.Painter, r ui.Rect) {
 						paintSchemeThumb(painter, r, modeName, style.Color{}, thumbSel)
 					})
-					lbl := ui.Text(md.label).Style(style.FontSize(fsSmall))
 					if selected {
-						lbl.Style(style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text))
+						smallText(md.label, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)))
 					} else {
-						lbl.Style(style.TextColor(style.Palette.TextMuted))
+						mutedText(md.label)
 					}
 				})
 				opt.OnClick(func() {
@@ -555,16 +533,70 @@ func (a *app) themeSettings() {
 	})
 }
 
+// themeSwatchCard 渲染单张主题色板卡并挂载右键编辑/复制/导出/删除菜单。
+func themeSwatchCard(owner *app, m locales.Messages, key, name string, selected bool, bg, fg, accent style.Color, dots []style.Color, extra func(), onClick func(),
+	pluginID string, editable bool, editOpt *pluginThemeOption, resolveSeed func() (plugin.ResolvedTheme, bool)) {
+	btn := ui.Column().Key(key).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(4), style.Align(style.Center)).Role(ui.RoleRadio).Checked(selected).Label(name)
+	btn.Children(func() {
+		sw := ui.Box().Style(style.Width(style.Percent(100)), style.Height(settingsSwatchHeight()), style.Radius(rControl))
+		settingsSelectRing(sw, selected)
+		sw.Draw(func(painter *ui.Painter, r ui.Rect) {
+			paintThemeSwatch(painter, r, bg, fg, accent, dots, selected)
+		})
+		if selected {
+			smallText(name, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+		} else {
+			mutedText(name, style.SingleLine(true))
+		}
+		if extra != nil {
+			extra()
+		}
+	})
+	btn.OnClick(func() {
+		if !selected {
+			onClick()
+			owner.markDirty()
+		}
+	})
+	contextMenu(btn, func(pm *popMenu) {
+		if editable && pm.Item(m.SettingsThemeEditMenu()).Icon(iconScratch).Chosen() {
+			owner.openEditThemeEditor(*editOpt)
+		}
+		if pm.Item(m.SettingsThemeDuplicateMenu()).Icon(iconCopy).Chosen() {
+			seed, seedDark := resolveSeed()
+			owner.openDuplicateThemeEditor(m, name, seedDark, seed)
+		}
+		if pm.Item(m.SettingsThemeExportMenu()).Icon(iconSave).Chosen() {
+			seed, _ := resolveSeed()
+			if strings.TrimSpace(seed.Name) == "" {
+				seed.Name = name
+			}
+			owner.promptExportTheme(m, seed)
+		}
+		if editable {
+			pm.Separator()
+			if pm.Item(m.SettingsThemeDeleteMenu()).Icon(iconTrash).Danger().Chosen() {
+				owner.settingsConfirm(
+					m.SettingsThemeDeleteTitle(name),
+					m.SettingsThemeDeleteBody(),
+					m.CommonDelete(),
+					func() { owner.deleteCustomTheme(pluginID) },
+				)
+			}
+		}
+	})
+}
+
 // pluginThemeSwatches 在主题卡片内渲染内置 8 套精选与 L0 插件主题：
 // 默认按 4 列均匀网格展示「主题家族」（8 套内置恰好 4×2 齐整）；展开「分别指定浅色与深色主题」后支持自由混搭。
 func (a *app) pluginThemeSwatches() {
-	c := ui.Current()
 	owner := a.windowOwner()
 	ph := &owner.plugins
 	if !ph.loaded {
 		owner.loadPluginsAndThemes()
 	}
-	t, p, m := currentTheme(c), colors(currentTheme(c)), L()
+	t, p := curPalette()
+	m := L()
 	zh := isChineseLocale()
 
 	const cols = 4
@@ -574,12 +606,12 @@ func (a *app) pluginThemeSwatches() {
 		ui.Column().Key("preset-families").Style(style.Padding(12, cardPad), style.Gap(8)).Children(func() {
 			// 始终深色提示内联固定在「配色预设」同一标题行右侧（恒定单行高），切主题时零垂直位移、不抖动。
 			ui.Row().Key("preset-head").Style(style.Height(settingsPresetHeadHeight()), style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(m.SettingsThemePresets()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+				mutedText(m.SettingsThemePresets(), style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
 				ui.Spacer()
 				if alwaysDark && owner.state.Theme != "dark" {
 					ui.Row().Key("always-dark-note").Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Tooltip(m.SettingsThemeAlwaysDarkNote()).Children(func() {
-						ui.Icon(iconInfo).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-						ui.Text(m.SettingsThemeAlwaysDarkNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+						styledIcon(iconInfo, fsSmall, style.Palette.TextMuted)
+						mutedText(m.SettingsThemeAlwaysDarkNote(), style.SingleLine(true), style.Shrink(1))
 					})
 				}
 			})
@@ -592,86 +624,39 @@ func (a *app) pluginThemeSwatches() {
 							selected := owner.isThemeFamilySelected(f)
 							bg, fg, accent, dots := familyPreviewColors(f, t.Dark || f.AlwaysDark)
 							name := themeFamilyLabel(m, zh, f)
-							btn := ui.Column().Key("fam:"+f.ID).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(4), style.Align(style.Center)).Role(ui.RoleRadio).Checked(selected).Label(name)
-							btn.Children(func() {
-								sw := ui.Box().Style(style.Width(style.Percent(100)), style.Height(settingsSwatchHeight()), style.Radius(rControl))
-								settingsSelectRing(sw, selected)
-								swSel := selected
-								sw.Draw(func(painter *ui.Painter, r ui.Rect) {
-									paintThemeSwatch(painter, r, bg, fg, accent, dots, swSel)
-								})
-								lbl := ui.Text(name).Style(style.FontSize(fsSmall), style.SingleLine(true))
-								if selected {
-									lbl.Style(style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text))
-								} else {
-									lbl.Style(style.TextColor(style.Palette.TextMuted))
-								}
-								if f.AlwaysDark {
+							var extra func()
+							if f.AlwaysDark {
+								extra = func() {
 									ui.Box().Style(style.Padding(0, 6), style.Radius(rSmall), style.Background(p.fill)).Children(func() {
-										ui.Text(m.SettingsThemeAlwaysDarkBadge()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+										mutedText(m.SettingsThemeAlwaysDarkBadge(), style.SingleLine(true))
 									})
 								}
-							})
-							famCopy := f
-							btn.OnClick(func() {
-								if !selected {
-									owner.selectThemeFamily(famCopy, true)
-									owner.markDirty()
-								}
-							})
-							contextMenu(btn, func(pm *popMenu) {
-								var singleOpt *pluginThemeOption
-								if famCopy.Light != nil && famCopy.Dark == nil {
-									singleOpt = famCopy.Light
-								} else if famCopy.Dark != nil && famCopy.Light == nil {
-									singleOpt = famCopy.Dark
-								}
-								editable := !famCopy.Builtin && singleOpt != nil && owner.isSingleThemeCustomPlugin(famCopy.PluginID)
-								if editable {
-									if pm.Item(m.SettingsThemeEditMenu()).Icon(iconScratch).Chosen() {
-										owner.openEditThemeEditor(*singleOpt)
-									}
-								}
-								resolveFamilyVariant := func() (plugin.ResolvedTheme, bool) {
-									seedDark := t.Dark || famCopy.AlwaysDark
+							}
+							var singleOpt *pluginThemeOption
+							if f.Light != nil && f.Dark == nil {
+								singleOpt = f.Light
+							} else if f.Dark != nil && f.Light == nil {
+								singleOpt = f.Dark
+							}
+							editable := !f.Builtin && singleOpt != nil && owner.isSingleThemeCustomPlugin(f.PluginID)
+							themeSwatchCard(owner, m, "fam:"+f.ID, name, selected, bg, fg, accent, dots, extra,
+								func() { owner.selectThemeFamily(f, true) },
+								f.PluginID, editable, singleOpt,
+								func() (plugin.ResolvedTheme, bool) {
+									seedDark := t.Dark || f.AlwaysDark
 									switch {
-									case seedDark && famCopy.Dark != nil:
-										return famCopy.Dark.Resolved, true
-									case !seedDark && famCopy.Light != nil:
-										return famCopy.Light.Resolved, false
-									case famCopy.Dark != nil:
-										return famCopy.Dark.Resolved, true
-									case famCopy.Light != nil:
-										return famCopy.Light.Resolved, false
+									case seedDark && f.Dark != nil:
+										return f.Dark.Resolved, true
+									case !seedDark && f.Light != nil:
+										return f.Light.Resolved, false
+									case f.Dark != nil:
+										return f.Dark.Resolved, true
+									case f.Light != nil:
+										return f.Light.Resolved, false
 									default:
 										return plugin.DefaultResolvedTheme(seedDark), seedDark
 									}
-								}
-								if pm.Item(m.SettingsThemeDuplicateMenu()).Icon(iconCopy).Chosen() {
-									seed, seedDark := resolveFamilyVariant()
-									owner.openDuplicateThemeEditor(m, name, seedDark, seed)
-								}
-								if pm.Item(m.SettingsThemeExportMenu()).Icon(iconSave).Chosen() {
-									seed, _ := resolveFamilyVariant()
-									if strings.TrimSpace(seed.Name) == "" {
-										seed.Name = name
-									}
-									owner.promptExportTheme(m, seed)
-								}
-								if editable {
-									pm.Separator()
-									if pm.Item(m.SettingsThemeDeleteMenu()).Icon(iconTrash).Danger().Chosen() {
-										pid := famCopy.PluginID
-										delName := name
-										owner.settingsConfirm(
-											m.SettingsThemeDeleteTitle(delName),
-											m.SettingsThemeDeleteBody(),
-											m.CommonDelete(),
-											func() { owner.deleteCustomTheme(pid) },
-										)
-									}
-								}
-							})
+								})
 						}
 						for pad := end - start; pad < cols; pad++ {
 							ui.Box().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0))
@@ -684,42 +669,35 @@ func (a *app) pluginThemeSwatches() {
 		renderStrip := func(key, label, currentID string, darkStrip bool, opts []pluginThemeOption, onSelect func(id string)) {
 			settingsDivider()
 			ui.Column().Key(key).Style(style.Padding(12, cardPad), style.Gap(8)).Children(func() {
-				ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-				defTheme := plugin.DefaultResolvedTheme(darkStrip)
-				defDots := make([]style.Color, len(defTheme.Palette.Data))
-				for i, dc := range defTheme.Palette.Data {
-					defDots[i] = pluginColor(dc)
+				mutedText(label, style.FontWeight(style.Weight(fwMedium)))
+				toDots := func(src []plugin.RGBA) []style.Color {
+					out := make([]style.Color, len(src))
+					for i, dc := range src {
+						out[i] = pluginColor(dc)
+					}
+					return out
 				}
 				type swatchItem struct {
-					id       string
-					rawID    string
-					pluginID string
-					name     string
-					builtin  bool
-					opt      *pluginThemeOption
-					resolved plugin.ResolvedTheme
-					bg       style.Color
-					fg       style.Color
-					accent   style.Color
-					dots     []style.Color
+					id, rawID, pluginID, name string
+					builtin                   bool
+					opt                       *pluginThemeOption
+					resolved                  plugin.ResolvedTheme
+					bg, fg, accent            style.Color
+					dots                      []style.Color
 				}
+				defTheme := plugin.DefaultResolvedTheme(darkStrip)
 				items := []swatchItem{{
 					id: "", name: m.SettingsThemeBuiltin(), builtin: true, resolved: defTheme,
 					bg: pluginColor(defTheme.UI.Background), fg: pluginColor(defTheme.UI.Text),
-					accent: pluginColor(defTheme.UI.Accent), dots: defDots,
+					accent: pluginColor(defTheme.UI.Accent), dots: toDots(defTheme.Palette.Data[:]),
 				}}
 				for i := range opts {
 					o := opts[i]
-					optCopy := o
-					dots := make([]style.Color, 0, len(o.Resolved.Palette.Data))
-					for _, dc := range o.Resolved.Palette.Data {
-						dots = append(dots, pluginColor(dc))
-					}
 					items = append(items, swatchItem{
 						id: o.ID, rawID: o.RawID, pluginID: o.PluginID, name: themeOptionName(zh, o),
-						builtin: o.Builtin, opt: &optCopy, resolved: o.Resolved,
+						builtin: o.Builtin, opt: &o, resolved: o.Resolved,
 						bg: pluginColor(o.Resolved.UI.Background), fg: pluginColor(o.Resolved.UI.Text),
-						accent: pluginColor(o.Resolved.UI.Accent), dots: dots,
+						accent: pluginColor(o.Resolved.UI.Accent), dots: toDots(o.Resolved.Palette.Data[:]),
 					})
 				}
 				ui.Column().Style(style.Gap(12)).Children(func() {
@@ -729,59 +707,11 @@ func (a *app) pluginThemeSwatches() {
 							for i := start; i < end; i++ {
 								item := items[i]
 								selected := item.id == currentID || (item.rawID != "" && !strings.Contains(currentID, ":") && item.rawID == currentID)
-								btn := ui.Column().Key("sw:"+item.id).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(4), style.Align(style.Center)).Role(ui.RoleRadio).Checked(selected).Label(item.name)
-								btn.Children(func() {
-									sw := ui.Box().Style(style.Width(style.Percent(100)), style.Height(settingsSwatchHeight()), style.Radius(rControl))
-									settingsSelectRing(sw, selected)
-									swSel := selected
-									sw.Draw(func(painter *ui.Painter, r ui.Rect) {
-										paintThemeSwatch(painter, r, item.bg, item.fg, item.accent, item.dots, swSel)
-									})
-									lbl := ui.Text(item.name).Style(style.FontSize(fsSmall), style.SingleLine(true))
-									if selected {
-										lbl.Style(style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text))
-									} else {
-										lbl.Style(style.TextColor(style.Palette.TextMuted))
-									}
-								})
-								itCopy := item
-								btn.OnClick(func() {
-									if !selected {
-										onSelect(itCopy.id)
-										owner.markDirty()
-									}
-								})
-								contextMenu(btn, func(pm *popMenu) {
-									editable := !itCopy.builtin && itCopy.opt != nil && owner.isSingleThemeCustomPlugin(itCopy.pluginID)
-									if editable {
-										if pm.Item(m.SettingsThemeEditMenu()).Icon(iconScratch).Chosen() {
-											owner.openEditThemeEditor(*itCopy.opt)
-										}
-									}
-									if pm.Item(m.SettingsThemeDuplicateMenu()).Icon(iconCopy).Chosen() {
-										owner.openDuplicateThemeEditor(m, itCopy.name, darkStrip, itCopy.resolved)
-									}
-									if pm.Item(m.SettingsThemeExportMenu()).Icon(iconSave).Chosen() {
-										res := itCopy.resolved
-										if strings.TrimSpace(res.Name) == "" {
-											res.Name = itCopy.name
-										}
-										owner.promptExportTheme(m, res)
-									}
-									if editable {
-										pm.Separator()
-										if pm.Item(m.SettingsThemeDeleteMenu()).Icon(iconTrash).Danger().Chosen() {
-											pid := itCopy.pluginID
-											delName := itCopy.name
-											owner.settingsConfirm(
-												m.SettingsThemeDeleteTitle(delName),
-												m.SettingsThemeDeleteBody(),
-												m.CommonDelete(),
-												func() { owner.deleteCustomTheme(pid) },
-											)
-										}
-									}
-								})
+								editable := !item.builtin && item.opt != nil && owner.isSingleThemeCustomPlugin(item.pluginID)
+								themeSwatchCard(owner, m, "sw:"+item.id, item.name, selected, item.bg, item.fg, item.accent, item.dots, nil,
+									func() { onSelect(item.id) },
+									item.pluginID, editable, item.opt,
+									func() (plugin.ResolvedTheme, bool) { return item.resolved, darkStrip })
 							}
 							for pad := end - start; pad < cols; pad++ {
 								ui.Box().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0))
@@ -803,6 +733,10 @@ func (a *app) pluginThemeSwatches() {
 		})
 	}
 
+	banner := func(key string, col style.Color, body func()) ui.Element {
+		return ui.Row().Key(key).Style(style.Margin(0, cardPad, 12, cardPad), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(soft(t, col)), style.Align(style.Center)).Children(body)
+	}
+
 	// 若探测到本机 Ghostty 主题，且存在对应文件，提供一键导入快捷行
 	owner.ensureGhosttyThemeDetected()
 	if ph.ghosttyPath != "" {
@@ -813,25 +747,20 @@ func (a *app) pluginThemeSwatches() {
 			})
 		})
 	}
-	if ph.themeImportErr != "" {
-		ui.Row().Key("theme-import-err").Style(style.Margin(0, cardPad, 12, cardPad), style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger)), style.Align(style.Center)).Children(func() {
-			ui.Text(ph.themeImportErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
-		})
-	} else if ph.themeImportName != "" {
-		ui.Row().Key("theme-import-ok").Style(style.Margin(0, cardPad, 12, cardPad), style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.sage)), style.Align(style.Center)).Children(func() {
-			ui.Text(m.SettingsThemeImportSuccess(ph.themeImportName)).Style(style.FontSize(fsSmall), style.TextColor(p.sage))
-		})
-	} else if ph.themeExportErr != "" {
-		ui.Row().Key("theme-export-err").Style(style.Margin(0, cardPad, 12, cardPad), style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger)), style.Align(style.Center)).Children(func() {
-			ui.Text(ph.themeExportErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
-		})
-	} else if ph.themeExportName != "" {
-		ui.Row().Key("theme-export-ok").Style(style.Margin(0, cardPad, 12, cardPad), style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.sage)), style.Align(style.Center), style.Gap(8)).Tooltip(ph.themeExportPath).Children(func() {
-			ui.Text(m.SettingsThemeExportSuccess(ph.themeExportName)).Style(style.FontSize(fsSmall), style.TextColor(p.sage), style.NoShrink(true))
+	switch {
+	case ph.themeImportErr != "":
+		banner("theme-import-err", style.Palette.Danger, func() { smallText(ph.themeImportErr, style.Palette.Danger) })
+	case ph.themeImportName != "":
+		banner("theme-import-ok", p.sage, func() { smallText(m.SettingsThemeImportSuccess(ph.themeImportName), p.sage) })
+	case ph.themeExportErr != "":
+		banner("theme-export-err", style.Palette.Danger, func() { smallText(ph.themeExportErr, style.Palette.Danger) })
+	case ph.themeExportName != "":
+		banner("theme-export-ok", p.sage, func() {
+			smallText(m.SettingsThemeExportSuccess(ph.themeExportName), p.sage, style.NoShrink(true))
 			if ph.themeExportPath != "" {
-				ui.Text(shortPath(ph.themeExportPath)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+				mutedText(shortPath(ph.themeExportPath), style.SingleLine(true), style.Shrink(1))
 			}
-		})
+		}).Tooltip(ph.themeExportPath)
 	}
 
 	// 强调色微调行：跟随主题 + 6 颗精选强调色圆点
@@ -847,11 +776,10 @@ func (a *app) pluginThemeSwatches() {
 				autoBtn.Style(style.Background(p.fill), style.Hover(style.Background(p.fillHi)), hoverColorTransition)
 			}
 			autoBtn.Children(func() {
-				lbl := ui.Text(m.SettingsThemeAccentAuto()).Style(style.FontSize(fsSmall), style.SingleLine(true))
 				if autoSel {
-					lbl.Style(style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent))
+					smallText(m.SettingsThemeAccentAuto(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 				} else {
-					lbl.Style(style.TextColor(style.Palette.TextMuted))
+					mutedText(m.SettingsThemeAccentAuto(), style.SingleLine(true))
 				}
 			})
 			autoBtn.OnClick(func() {
@@ -866,10 +794,8 @@ func (a *app) pluginThemeSwatches() {
 				lbl := preset.label(m)
 				dot := ui.ButtonBase().Key("accent:"+preset.hex).Style(style.Width(sz(22)), style.Height(sz(22)), style.Radius(full(sz(22)))).
 					Role(ui.RoleRadio).Checked(sel).Label(lbl).Tooltip(lbl)
-				ringCol := style.Palette.Text
-				fillCol := preset.color
 				dot.Draw(func(painter *ui.Painter, r ui.Rect) {
-					paintAccentDot(painter, r, fillCol, ringCol, sel)
+					paintAccentDot(painter, r, preset.color, style.Palette.Text, sel)
 				})
 				dot.OnClick(func() {
 					if !sel {
@@ -882,12 +808,8 @@ func (a *app) pluginThemeSwatches() {
 	})
 
 	settingsDivider()
-	settingsFormRow(m.SettingsThemeSplitLabel(), "", func() {
-		splitSig := ui.NewSignal(owner.state.ThemeSplit)
-		ui.Switch(splitSig, "").Key("theme-split").Label(m.SettingsThemeSplitLabel()).OnChange(func() {
-			owner.alignThemeSplit(splitSig.Peek(), t.Dark)
-			owner.markDirty()
-		})
+	owner.settingsSwitchRow("theme-split", m.SettingsThemeSplitLabel(), "", owner.state.ThemeSplit, func(on bool) {
+		owner.alignThemeSplit(on, t.Dark)
 	})
 
 	// 窗口背景材质（实色 / 液态玻璃 / 系统毛玻璃）
@@ -905,28 +827,19 @@ func (a *app) pluginThemeSwatches() {
 
 	// Claude Code CLI 主题联动（显式 opt-in，含冲突检测与还原）
 	settingsDivider()
-	syncSig := ui.NewSignal(owner.state.ThemeSyncClaude)
-	settingsFormRow(m.SettingsThemeSyncClaudeLabel(), m.SettingsThemeSyncClaudeNote(), func() {
-		ui.Switch(syncSig, "").Key("theme-sync-claude").Label(m.SettingsThemeSyncClaudeLabel()).OnChange(func() {
-			owner.setThemeSyncClaude(syncSig.Peek())
-			owner.markDirty()
-		})
-	})
-	if ph.claudeSyncErr != "" {
-		ui.Row().Key("claude-sync-err").Style(style.Margin(0, cardPad, 12, cardPad), style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger)), style.Align(style.Center)).Children(func() {
-			ui.Text(ph.claudeSyncErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
-		})
-	} else if owner.state.ThemeSyncClaude && ph.claudeSyncStatus == agent.ClaudeSyncConflict {
-		ui.Row().Key("claude-sync-conflict").Style(style.Margin(0, cardPad, 12, cardPad), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(soft(t, p.honey)), style.Align(style.Center)).Children(func() {
-			ui.Text(m.SettingsThemeSyncClaudeConflict(cmp.Or(ph.claudeSyncCurrent, m.CommonDefault()))).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.Grow(1), style.Shrink(1))
+	owner.settingsSwitchRow("theme-sync-claude", m.SettingsThemeSyncClaudeLabel(), m.SettingsThemeSyncClaudeNote(), owner.state.ThemeSyncClaude, owner.setThemeSyncClaude)
+	switch {
+	case ph.claudeSyncErr != "":
+		banner("claude-sync-err", style.Palette.Danger, func() { smallText(ph.claudeSyncErr, style.Palette.Danger) })
+	case owner.state.ThemeSyncClaude && ph.claudeSyncStatus == agent.ClaudeSyncConflict:
+		banner("claude-sync-conflict", p.honey, func() {
+			smallText(m.SettingsThemeSyncClaudeConflict(cmp.Or(ph.claudeSyncCurrent, m.CommonDefault())), p.honey, style.Grow(1), style.Shrink(1))
 			pressable(compactButton(m.SettingsThemeSyncClaudeOverwrite()).Key("claude-sync-overwrite")).OnClick(func() {
 				owner.forceSyncClaudeTheme()
 			})
 		})
-	} else if owner.state.ThemeSyncClaude && ph.claudeSyncStatus == agent.ClaudeSyncOK && ph.claudeSyncCurrent != "" {
-		ui.Row().Key("claude-sync-ok").Style(style.Margin(0, cardPad, 12, cardPad), style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.sage)), style.Align(style.Center)).Children(func() {
-			ui.Text(m.SettingsThemeSyncClaudeSynced(ph.claudeSyncCurrent)).Style(style.FontSize(fsSmall), style.TextColor(p.sage))
-		})
+	case owner.state.ThemeSyncClaude && ph.claudeSyncStatus == agent.ClaudeSyncOK && ph.claudeSyncCurrent != "":
+		banner("claude-sync-ok", p.sage, func() { smallText(m.SettingsThemeSyncClaudeSynced(ph.claudeSyncCurrent), p.sage) })
 	}
 }
 
@@ -1017,30 +930,16 @@ func (a *app) windowLayoutSettings() {
 			})
 		})
 		settingsDivider()
-		dimSig := ui.NewSignal(owner.state.InactivePaneDim)
-		settingsFormRow(m.SettingsInactivePaneDimLabel(), "", func() {
-			ui.Switch(dimSig, "").Key("inactive-pane-dim").Label(m.SettingsInactivePaneDimLabel()).OnChange(func() {
-				owner.setInactivePaneDim(dimSig.Peek())
-				owner.markDirty()
-			})
+		owner.settingsSwitchRow("inactive-pane-dim", m.SettingsInactivePaneDimLabel(), "", owner.state.InactivePaneDim, owner.setInactivePaneDim)
+		settingsDivider()
+		a.settingsSwitchRow("proj-meta", m.SettingsProjectMeta(), "", !a.state.ProjectMetaHidden, func(on bool) {
+			a.state.ProjectMetaHidden = !on
+			a.saveState()
 		})
 		settingsDivider()
-		projSig := ui.NewSignal(!a.state.ProjectMetaHidden)
-		settingsFormRow(m.SettingsProjectMeta(), "", func() {
-			ui.Switch(projSig, "").Key("proj-meta").Label(m.SettingsProjectMeta()).OnChange(func() {
-				a.state.ProjectMetaHidden = !projSig.Peek()
-				a.saveState()
-				a.markDirty()
-			})
-		})
-		settingsDivider()
-		wsSig := ui.NewSignal(!a.state.WorkspaceMetaHidden)
-		settingsFormRow(m.SettingsWorkspaceMeta(), "", func() {
-			ui.Switch(wsSig, "").Key("ws-meta").Label(m.SettingsWorkspaceMeta()).OnChange(func() {
-				a.state.WorkspaceMetaHidden = !wsSig.Peek()
-				a.saveState()
-				a.markDirty()
-			})
+		a.settingsSwitchRow("ws-meta", m.SettingsWorkspaceMeta(), "", !a.state.WorkspaceMetaHidden, func(on bool) {
+			a.state.WorkspaceMetaHidden = !on
+			a.saveState()
 		})
 		settingsDivider()
 		settingsFormRow(m.SettingsFilesPanel(), "", func() {
@@ -1071,62 +970,48 @@ func (a *app) windowLayoutSettings() {
 	})
 }
 
-func (a *app) termFontSettings() {
-	c := ui.Current()
+func (a *app) fontSettingsSection(title, note, prefix string, picker func(), curSize, defSize float32, setSize func(float32),
+	fields func(s *uiState) (*int, *int, *float32, *bool), defLineHeight, maxLineHeight float32,
+	setStyle func(func(*uiState)), preview func(), smoothVal bool, setSmooth func(bool)) {
+	_, p := curPalette()
 	m := L()
-	settingsSection(m.SettingsTerminalTitle(), "", nil, func() {
-		settingsFormRow(m.SettingsFont(), "", func() {
-			a.fontPicker(&a.termPick, a.termFamily, m.SettingsTerminalFont(), termFontFamily, m.FontsDefault(defaultTermFontName), a.setTermFamily)
-		})
+	settingsSection(title, note, nil, func() {
+		settingsFormRow(m.SettingsFont(), "", picker)
 		settingsDivider()
-		a.fontTypographyStrip("term", a.fontSize, defaultFontSize, a.setFontSize,
-			func(s *uiState) (*int, *int, *float32, *bool) {
-				return &s.TermWeight, &s.TermBoldWeight, &s.TermLineHeight, &s.TermSmooth
-			}, defaultTermLineHeight, maxTermLineHeight, a.setTermStyle)
+		a.fontTypographyStrip(prefix, curSize, defSize, setSize, fields, defLineHeight, maxLineHeight, setStyle)
 		settingsDivider()
 		ui.Column().Style(style.Padding(12, cardPad)).Children(func() {
-			ui.Column().Style(style.Padding(12), style.Radius(rControl), style.Background(colors(currentTheme(c)).code)).Children(func() {
-				a.termPreviewContent()
-			})
+			ui.Column().Style(style.Padding(12), style.Radius(rControl), style.Background(p.code)).Children(preview)
 		})
 		settingsDivider()
-		smoothSig := ui.NewSignal(a.state.TermSmooth)
-		settingsFormRow(m.SettingsFontSmoothing(), "", func() {
-			ui.Switch(smoothSig, "").Key("term-smooth").Label(m.SettingsFontSmoothing()).OnChange(func() {
-				a.setTermStyle(func(s *uiState) { s.TermSmooth = smoothSig.Peek() })
-				a.markDirty()
-			})
-		})
+		a.settingsSwitchRow(prefix+"-smooth", m.SettingsFontSmoothing(), "", smoothVal, setSmooth)
 	})
 }
 
-func (a *app) editorFontSettings() {
-	c := ui.Current()
+func (a *app) termFontSettings() {
 	m := L()
-	settingsSection(m.SettingsEditorTitle(), m.SettingsEditorNote(), nil, func() {
-		settingsFormRow(m.SettingsFont(), "", func() {
+	a.fontSettingsSection(m.SettingsTerminalTitle(), "", "term",
+		func() {
+			a.fontPicker(&a.termPick, a.termFamily, m.SettingsTerminalFont(), termFontFamily, m.FontsDefault(defaultTermFontName), a.setTermFamily)
+		},
+		a.fontSize, defaultFontSize, a.setFontSize,
+		func(s *uiState) (*int, *int, *float32, *bool) {
+			return &s.TermWeight, &s.TermBoldWeight, &s.TermLineHeight, &s.TermSmooth
+		}, defaultTermLineHeight, maxTermLineHeight, a.setTermStyle, a.termPreviewContent, a.state.TermSmooth,
+		func(on bool) { a.setTermStyle(func(s *uiState) { s.TermSmooth = on }) })
+}
+
+func (a *app) editorFontSettings() {
+	m := L()
+	a.fontSettingsSection(m.SettingsEditorTitle(), m.SettingsEditorNote(), "ed",
+		func() {
 			a.fontPicker(&a.editorPick, a.editorFamily, m.SettingsEditorFont(), editorFontFamily, m.FontsDefault(defaultEditorFontName), a.setEditorFamily)
-		})
-		settingsDivider()
-		a.fontTypographyStrip("ed", a.editorSize, defaultEditorFontSize, a.setEditorFontSize,
-			func(s *uiState) (*int, *int, *float32, *bool) {
-				return &s.EditorWeight, &s.EditorBoldWeight, &s.EditorLineHeight, &s.EditorSmooth
-			}, defaultEditorLineHeight, maxEditorLineHeight, a.setEditorStyle)
-		settingsDivider()
-		ui.Column().Style(style.Padding(12, cardPad)).Children(func() {
-			ui.Column().Style(style.Padding(12), style.Radius(rControl), style.Background(colors(currentTheme(c)).code)).Children(func() {
-				a.editorPreviewContent()
-			})
-		})
-		settingsDivider()
-		smoothSig := ui.NewSignal(a.state.EditorSmooth)
-		settingsFormRow(m.SettingsFontSmoothing(), "", func() {
-			ui.Switch(smoothSig, "").Key("ed-smooth").Label(m.SettingsFontSmoothing()).OnChange(func() {
-				a.setEditorStyle(func(s *uiState) { s.EditorSmooth = smoothSig.Peek() })
-				a.markDirty()
-			})
-		})
-	})
+		},
+		a.editorSize, defaultEditorFontSize, a.setEditorFontSize,
+		func(s *uiState) (*int, *int, *float32, *bool) {
+			return &s.EditorWeight, &s.EditorBoldWeight, &s.EditorLineHeight, &s.EditorSmooth
+		}, defaultEditorLineHeight, maxEditorLineHeight, a.setEditorStyle, a.editorPreviewContent, a.state.EditorSmooth,
+		func(on bool) { a.setEditorStyle(func(s *uiState) { s.EditorSmooth = on }) })
 }
 
 // fontTypographyStrip 渲染借鉴 Rex 的 4 列横排排版条（字号 | 字重 | 粗体 | 行高）。
@@ -1187,8 +1072,8 @@ func versionLabel(m locales.Messages, version, build string) string {
 }
 
 func (a *app) aboutSettings() {
-	c := ui.Current()
-	t, p, m := currentTheme(c), colors(currentTheme(c)), L()
+	t, p := curPalette()
+	m := L()
 	d := a.daemon
 	stale := d.Build != daemon.Build
 
@@ -1222,13 +1107,13 @@ func (a *app) aboutSettings() {
 		settingsDivider()
 		daemonSub := ""
 		if d.Pid != 0 {
-			ui.OnCleanup(c.After(time.Minute, a.markDirty))
+			ui.OnCleanup(afterUI(time.Minute, a.markDirty))
 			daemonSub = m.SettingsDaemonStarted(fmt.Sprint(d.Pid), agoInline(m, d.StartedAt))
 		}
 		settingsFormRow(m.SettingsAboutDaemon(), daemonSub, func() {
 			switch {
 			case d.Pid == 0:
-				ui.Text(m.SettingsDaemonNotConnected()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+				bodyText(m.SettingsDaemonNotConnected(), style.TextColor(style.Palette.TextMuted))
 			case d.Build == "":
 				ui.Text(m.SettingsDaemonOldVersion(d.Version)).Style(style.FontSize(fsCode), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
 			default:
@@ -1238,15 +1123,13 @@ func (a *app) aboutSettings() {
 		if d.Pid != 0 {
 			settingsDivider()
 			ui.Row().Style(style.MinHeight(settingsRowMinHeight()), style.Padding(8, cardPad), style.Gap(12), style.Align(style.Center)).Children(func() {
-				if !stale {
-					ui.Box().Style(style.Padding(2, 8), style.Radius(rSmall), style.Background(soft(t, p.sage))).Children(func() {
-						ui.Text(m.SettingsServiceVersionMatch()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(p.sage))
-					})
-				} else {
-					ui.Box().Style(style.Padding(2, 8), style.Radius(rSmall), style.Background(soft(t, p.honey))).Children(func() {
-						ui.Text(m.SettingsServiceStale()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(p.honey))
-					})
+				badgeCol, badgeText := p.sage, m.SettingsServiceVersionMatch()
+				if stale {
+					badgeCol, badgeText = p.honey, m.SettingsServiceStale()
 				}
+				ui.Box().Style(style.Padding(2, 8), style.Radius(rSmall), style.Background(soft(t, badgeCol))).Children(func() {
+					smallText(badgeText, badgeCol, style.FontWeight(style.Weight(fwMedium)))
+				})
 				ui.Spacer()
 				if canUpdate {
 					update := accentButton
@@ -1265,46 +1148,34 @@ func (a *app) aboutSettings() {
 		}
 	})
 
+	diagPathRow := func(key, label, path string) {
+		row := ui.Row().Key(key).Style(
+			style.MinHeight(settingsRowMinHeight()), style.Padding(8, cardPad), style.Gap(12), style.Align(style.Center),
+			style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
+		).Role(ui.RoleButton).Label(label)
+		row.Children(func() {
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				bodyText(label)
+				if path != "" {
+					mutedText(shortPath(path), style.Font(monoFont), style.MaxLines(1))
+				}
+			})
+			styledIcon(iconChevron, fsSmall, p.faint)
+		})
+		row.OnClick(func() {
+			if path != "" {
+				mygo.Shell.OpenPath(path)
+			}
+		})
+	}
 	settingsSection(m.SettingsDiagnosticsTitle(), "", nil, func() {
-		logRow := ui.Row().Key("diag-log").Style(
-			style.MinHeight(settingsRowMinHeight()), style.Padding(8, cardPad), style.Gap(12), style.Align(style.Center),
-			style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
-		).Role(ui.RoleButton).Label(m.SettingsOpenLog())
-		logRow.Children(func() {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Text(m.SettingsOpenLog()).Style(style.FontSize(fsBody))
-				if a.home != "" {
-					ui.Text(shortPath(filepath.Join(a.home, "daemon.log"))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(1))
-				}
-			})
-			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
-		})
-		logRow.OnClick(func() {
-			if a.home != "" {
-				mygo.Shell.OpenPath(filepath.Join(a.home, "daemon.log"))
-			}
-		})
-
+		logPath := ""
+		if a.home != "" {
+			logPath = filepath.Join(a.home, "daemon.log")
+		}
+		diagPathRow("diag-log", m.SettingsOpenLog(), logPath)
 		settingsDivider()
-		dirRow := ui.Row().Key("diag-dir").Style(
-			style.MinHeight(settingsRowMinHeight()), style.Padding(8, cardPad), style.Gap(12), style.Align(style.Center),
-			style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
-		).Role(ui.RoleButton).Label(m.SettingsOpenDataDir())
-		dirRow.Children(func() {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Text(m.SettingsOpenDataDir()).Style(style.FontSize(fsBody))
-				if a.home != "" {
-					ui.Text(shortPath(a.home)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(1))
-				}
-			})
-			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.NoShrink(true))
-		})
-		dirRow.OnClick(func() {
-			if a.home != "" {
-				mygo.Shell.OpenPath(a.home)
-			}
-		})
-
+		diagPathRow("diag-dir", m.SettingsOpenDataDir(), a.home)
 		settingsDivider()
 		settingsFormRow(m.SettingsRestartDaemon(), "", func() {
 			button := textButton

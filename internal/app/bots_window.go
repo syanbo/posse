@@ -611,6 +611,58 @@ func (a *app) rolesWindowConfirm(title, body, verb string, danger, blocked bool,
 	owner.invalidateRolesWindow()
 }
 
+// rolesBadge 渲染机器人窗口内统一的小号胶囊标签（草稿/未保存/状态/单聊/群聊等）。
+func rolesBadge(text string, bg, fg style.Color) {
+	ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(bg), style.NoShrink(true)).Children(func() {
+		smallText(text, fg, style.SingleLine(true))
+	})
+}
+
+func rolesSoftBadge(text string, fg style.Color) {
+	rolesBadge(text, soft(curTheme(), fg), fg)
+}
+
+func rolesAlertBox(col style.Color, text string) {
+	ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(curTheme(), col))).Children(func() {
+		smallText(text, col)
+	})
+}
+
+func rolesFieldLabel(text string) ui.Element {
+	return mutedText(text, style.FontWeight(style.Weight(fwMedium)))
+}
+
+func rolesSectionCard(gap float32, body func()) {
+	settingsGroupCard().Style(style.Padding(12, 16), style.Gap(gap)).Children(body)
+}
+
+func rolesDetailHeader(key string, body func()) {
+	ui.Row().Key(key).Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(body)
+}
+
+func rolesDraftRow(key string, body func()) ui.Element {
+	_, p := curPalette()
+	row := ui.Row().Key(key).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(p.tint), style.BorderWidth(hairline), style.BorderColor(style.Palette.Accent)).Role(ui.RoleTab).Checked(true).Focusable()
+	row.Children(body)
+	return row
+}
+
+func rolesMasterRow(key string, active bool, body func()) ui.Element {
+	_, p := curPalette()
+	border := style.Transparent
+	if active {
+		border = p.line
+	}
+	row := ui.Row().Key(key).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.BorderWidth(hairline), style.BorderColor(border), hoverColorTransition).Role(ui.RoleTab).Checked(active).Focusable()
+	if active {
+		row.Style(style.Background(p.fill))
+	} else {
+		row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)))
+	}
+	row.Children(body)
+	return row
+}
+
 func (a *app) rolesConfirmDialog() {
 	owner := a.rolesOwner()
 	rw := &owner.rolesWin
@@ -635,38 +687,30 @@ func (a *app) rolesConfirmDialog() {
 		ui.Column().Style(style.Width(sz(400)), style.Gap(12)).Children(func() {
 			titleText(rw.confirmTitle, fsTitle)
 			if rw.confirmBody != "" {
-				ui.Text(rw.confirmBody).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+				bodyText(rw.confirmBody, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 			}
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
-				if !rw.confirmBlocked {
-					pressable(textButton(m.CommonCancel())).OnClick(func() {
-						openSig.Set(false)
-					})
+			cancelLbl := ""
+			if !rw.confirmBlocked {
+				cancelLbl = m.CommonCancel()
+			}
+			runAction := func(do func()) {
+				openSig.Set(false)
+				if do != nil {
+					do()
 				}
+				owner.markDirty()
+			}
+			dialogFooter(cancelLbl, func() { openSig.Set(false) }, func() {
 				if rw.confirmSecondaryVerb != "" && rw.confirmSecondaryDo != nil {
-					pressable(accentButton(rw.confirmSecondaryVerb)).OnClick(func() {
-						do := rw.confirmSecondaryDo
-						openSig.Set(false)
-						if do != nil {
-							do()
-						}
-						owner.markDirty()
-					})
+					do := rw.confirmSecondaryDo
+					pressable(accentButton(rw.confirmSecondaryVerb)).OnClick(func() { runAction(do) })
 				}
-				var okBtn ui.Element
+				okBtn := accentButton(rw.confirmVerb)
 				if rw.confirmDanger && !rw.confirmBlocked {
 					okBtn = pillDangerButton(rw.confirmVerb)
-				} else {
-					okBtn = accentButton(rw.confirmVerb)
 				}
-				pressable(okBtn).OnClick(func() {
-					do := rw.confirmDo
-					openSig.Set(false)
-					if do != nil {
-						do()
-					}
-					owner.markDirty()
-				})
+				do := rw.confirmDo
+				pressable(okBtn).OnClick(func() { runAction(do) })
 			})
 		})
 	})
@@ -728,7 +772,7 @@ func (a *app) rolesWindowView() {
 
 				if owner.roles.notice != "" {
 					ui.Box().Style(style.Padding(4, 8), style.Radius(rSmall), style.Background(soft(t, p.sage))).Children(func() {
-						ui.Text(owner.roles.notice).Style(style.FontSize(fsSmall), style.TextColor(p.sage), style.SingleLine(true))
+						smallText(owner.roles.notice, p.sage, style.SingleLine(true))
 					})
 				}
 
@@ -836,40 +880,30 @@ func (a *app) rolesRepoScanBar(m locales.Messages) {
 	}
 	cur := owner.defaultRepoScanWorkspaceID()
 	ui.Column().Style(style.Gap(4)).Children(func() {
-		ui.Text(m.BotsRepoScanLabel()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-		chooseWorkspaceTitle(&cur, choices, func() {
-			owner.loadRepoRoles(cur, true)
-			owner.markDirty()
-		})
+		mutedText(m.BotsRepoScanLabel())
+		chooseWorkspaceTitle(&cur, choices, func() { owner.loadRepoRoles(cur, true); owner.markDirty() })
 	})
 }
 
 func (a *app) rolesMasterRoleList(m locales.Messages) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := currentTheme(c), colors(currentTheme(c))
+	_, p := curPalette()
 	rw := &owner.rolesWin
 
 	if rw.selectedBotID == roleDraftID {
 		f := &owner.roles.form
-		draftName := strings.TrimSpace(f.name)
-		if draftName == "" {
-			draftName = m.BotsNewTitle()
-		}
-		row := ui.Row().Key("rw-role-draft").Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(p.tint), style.BorderWidth(hairline), style.BorderColor(style.Palette.Accent)).Role(ui.RoleTab).Checked(true).Focusable()
-		row.Children(func() {
+		draftName := cmp.Or(strings.TrimSpace(f.name), m.BotsNewTitle())
+		rolesDraftRow("rw-role-draft", func() {
 			draftAvatar := f.avatar
 			if f.avatarRemove {
 				draftAvatar = ""
 			}
 			owner.roleAvatarView(f.avatarPreview, draftAvatar, f.id, draftName, f.color, compactBox(), nil)
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				ui.Text(draftName).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-				ui.Text(rolesDraftSubLabel(m, f.agent)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				bodyText(draftName, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+				mutedText(rolesDraftSubLabel(m, f.agent), style.SingleLine(true))
 			})
-			ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(soft(t, p.honey)), style.NoShrink(true)).Children(func() {
-				ui.Text(m.BotsDraftBadge()).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.SingleLine(true))
-			})
+			rolesSoftBadge(m.BotsDraftBadge(), p.honey)
 		})
 	}
 
@@ -885,32 +919,12 @@ func (a *app) rolesMasterRoleList(m locales.Messages) {
 		}
 		matched++
 		active := rw.selectedBotID == r.ID
-		border := style.Transparent
-		if active {
-			border = p.line
-		}
-		row := ui.Row().Key("rw-role-"+r.ID).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.BorderWidth(hairline), style.BorderColor(border), hoverColorTransition).Role(ui.RoleTab).Checked(active).Focusable()
-		if active {
-			row.Style(style.Background(p.fill))
-		} else {
-			row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)))
-		}
-		row.Children(func() {
+		row := rolesMasterRow("rw-role-"+r.ID, active, func() {
 			owner.roleAvatar(r, compactBox())
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				ui.Text(r.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-				sub := agentTitle(r.Agent)
-				if r.Model != "" {
-					if sub != "" {
-						sub += " · " + r.Model
-					} else {
-						sub = r.Model
-					}
-				}
-				if sub == "" {
-					sub = m.BotsAgentClear()
-				}
-				ui.Text(sub).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				bodyText(r.Name, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+				sub := strings.Join(slices.DeleteFunc([]string{agentTitle(r.Agent), r.Model}, func(s string) bool { return s == "" }), " · ")
+				mutedText(cmp.Or(sub, m.BotsAgentClear()), style.SingleLine(true))
 			})
 			rolePermBadge(m, r.Permission)
 		})
@@ -926,7 +940,7 @@ func (a *app) rolesMasterRoleList(m locales.Messages) {
 		})
 	}
 	if matched == 0 && rw.selectedBotID != roleDraftID {
-		ui.Text(m.BotsModalNoMatches()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 8))
+		mutedText(m.BotsModalNoMatches(), style.Padding(12, 8))
 	}
 }
 
@@ -938,9 +952,7 @@ func rolesDraftSubLabel(m locales.Messages, ag string) string {
 }
 
 func (a *app) rolesMasterRepoList(m locales.Messages) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(currentTheme(c))
 	rw := &owner.rolesWin
 
 	q := strings.ToLower(strings.TrimSpace(rw.search))
@@ -951,39 +963,24 @@ func (a *app) rolesMasterRepoList(m locales.Messages) {
 			continue
 		}
 		matched++
-		active := rw.selectedRepoPath == dr.SourcePath
-		border := style.Transparent
-		if active {
-			border = p.line
-		}
-		row := ui.Row().Key("rw-repo-"+dr.SourcePath).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.BorderWidth(hairline), style.BorderColor(border), hoverColorTransition).Role(ui.RoleTab).Checked(active).Focusable()
-		if active {
-			row.Style(style.Background(p.fill))
-		} else {
-			row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)))
-		}
-		row.Children(func() {
+		row := rolesMasterRow("rw-repo-"+dr.SourcePath, rw.selectedRepoPath == dr.SourcePath, func() {
 			owner.roleAvatar(dr.Role, compactBox())
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				ui.Text(dr.Role.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-				ui.Text(dr.SourcePath).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				bodyText(dr.Role.Name, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+				mutedText(dr.SourcePath, style.SingleLine(true))
 			})
 			rolePermBadge(m, dr.Role.Permission)
 		})
-		row.OnClick(func() {
-			rw.selectedRepoPath = dr.SourcePath
-			owner.markDirty()
-		})
+		row.OnClick(func() { rw.selectedRepoPath = dr.SourcePath; owner.markDirty() })
 	}
 	if matched == 0 {
-		ui.Text(m.BotsRepoEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 8))
+		mutedText(m.BotsRepoEmpty(), style.Padding(12, 8))
 	}
 }
 
 func (a *app) rolesDetailRolePane(m locales.Messages) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := currentTheme(c), colors(currentTheme(c))
+	_, p := curPalette()
 	rw := &owner.rolesWin
 	if rw.selectedBotID == "" {
 		owner.rolesEmptyState(m)
@@ -994,32 +991,25 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 	dirty := owner.rolesFormHasUnsaved()
 
 	// 详情头部
-	ui.Row().Key("rw-role-head").Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+	rolesDetailHeader("rw-role-head", func() {
 		previewSHA := f.avatar
 		if f.avatarRemove {
 			previewSHA = ""
 		}
-		titleName := strings.TrimSpace(f.name)
-		if titleName == "" {
-			titleName = m.BotsNewTitle()
-		}
+		titleName := cmp.Or(strings.TrimSpace(f.name), m.BotsNewTitle())
 		owner.roleAvatarView(f.avatarPreview, previewSHA, f.id, titleName, f.color, tileMedium(), nil)
 		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				titleText(titleName, fsTitle)
 				rolePermBadge(m, rolePermFromIndex(f.permIdx))
 				if isDraft {
-					ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(soft(t, p.honey)), style.NoShrink(true)).Children(func() {
-						ui.Text(m.BotsDraftBadge()).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.SingleLine(true))
-					})
+					rolesSoftBadge(m.BotsDraftBadge(), p.honey)
 				} else if dirty || f.legacyMigrated {
-					ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(soft(t, p.honey)), style.NoShrink(true)).Children(func() {
-						ui.Text(m.BotsUnsavedBadge()).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.SingleLine(true))
-					})
+					rolesSoftBadge(m.BotsUnsavedBadge(), p.honey)
 				}
 			})
 			if !isDraft && f.id != "" {
-				ui.Text(f.id).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.SingleLine(true))
+				smallText(f.id, p.faint, style.SingleLine(true))
 			}
 		})
 
@@ -1034,9 +1024,7 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 				owner.markDirty()
 			})
 		} else {
-			pressable(textButton(m.BotsOpenDirectChat())).OnClick(func() {
-				owner.openBotDirectChat(f.id)
-			})
+			pressable(textButton(m.BotsOpenDirectChat())).OnClick(func() { owner.openBotDirectChat(f.id) })
 			// 动作级工作区下拉：「启动终端 ▾」
 			owner.roleStartTerminalMenuButton(m, f.id)
 			if dirty || f.legacyMigrated {
@@ -1056,14 +1044,10 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 	ui.ScrollView().Key("rw-role-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Padding(16), style.Gap(16)).Disabled(f.busy).Children(func() {
 			if f.err != "" {
-				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger))).Children(func() {
-					ui.Text(f.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
-				})
+				rolesAlertBox(style.Palette.Danger, f.err)
 			}
 			if f.legacyMigrated {
-				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.honey))).Children(func() {
-					ui.Text(m.BotsLegacyMigratedNotice()).Style(style.FontSize(fsSmall), style.TextColor(p.honey))
-				})
+				rolesAlertBox(p.honey, m.BotsLegacyMigratedNotice())
 			}
 
 			// 1. 新建草稿顶部：内置 AI 生成角色草稿条（仅预填不直接入库）
@@ -1084,8 +1068,8 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 			owner.rolesDocsCard(m, f)
 
 			// 5. 能力与安全边界卡片（Skills / WritePaths / ReadOnlyHosts / TrustedScripts）
-			settingsGroupCard().Style(style.Padding(12, 16), style.Gap(12)).Children(func() {
-				ui.Text(m.BotsEditTabCaps()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+			rolesSectionCard(12, func() {
+				rolesFieldLabel(m.BotsEditTabCaps())
 				owner.roleEditorCapabilitiesTab(m, f)
 			})
 		})
@@ -1093,19 +1077,17 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 }
 
 func (a *app) roleStartTerminalMenuButton(m locales.Messages, roleID string) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	btn := ui.Row().Key("rw-launch-term").Style(
 		style.MinHeight(buttonBox()), style.Padding(4, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center),
 		style.BorderWidth(hairline), style.BorderColor(p.line),
-		style.Background(p.fill), style.Hover(style.Background(p.fillHi)),
-		hoverColorTransition,
+		style.Background(p.fill), style.Hover(style.Background(p.fillHi)), hoverColorTransition,
 	).Role(ui.RoleButton).Label(m.BotsStartTerminalBtn()).Focusable()
 	pressable(btn)
 	btn.Children(func() {
-		ui.Text(m.BotsStartTerminalBtn()).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.SingleLine(true))
-		ui.Icon(iconDown).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		bodyText(m.BotsStartTerminalBtn(), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.SingleLine(true))
+		styledIcon(iconDown, fsSmall, style.Palette.TextMuted)
 	})
 	menuButton(btn, func(pm *popMenu) {
 		count := 0
@@ -1115,11 +1097,7 @@ func (a *app) roleStartTerminalMenuButton(m locales.Messages, roleID string) {
 				count++
 				it := pm.Item(owner.workspaceLabel(m, w))
 				if w.ID == owner.selected {
-					it.Tail(func() {
-						ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.tint)).Children(func() {
-							ui.Text(m.BotsCurrentWorkspaceTag()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.SingleLine(true))
-						})
-					})
+					it.Tail(func() { rolesBadge(m.BotsCurrentWorkspaceTag(), p.tint, style.Palette.Accent) })
 				}
 				if it.Chosen() {
 					owner.startRoleTerminal(w.ID, roleID)
@@ -1200,98 +1178,77 @@ func (a *app) rolesAIGenerateCard(m locales.Messages, f *roleFormState) {
 		}
 		canGen := !f.aiBusy && strings.TrimSpace(f.aiPrompt) != ""
 		runGen := func() {
-			owner.generateRoleFromPrompt(m, string(c.Locale()))
-			owner.markDirty()
+			if !f.aiBusy && strings.TrimSpace(f.aiPrompt) != "" {
+				owner.generateRoleFromPrompt(m, string(c.Locale()))
+				owner.markDirty()
+			}
 		}
 		box.Children(func() {
-			ui.Icon(iconSkill).Style(style.FontSize(smallIcon()), style.TextColor(p.faint), style.NoShrink(true))
+			styledIcon(iconSkill, smallIcon(), p.faint)
 			in := ui.TextInputBase(ptrSignal(&f.aiPrompt, owner.markDirty)).Placeholder(m.BotsAIGenPlaceholder())
 			in.Element.Key("role-ai-prompt").Label(m.BotsAIGenPlaceholder()).Style(style.FontSize(fsBody), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Disabled(f.aiBusy)
-			in.OnSubmit(func() {
-				if !f.aiBusy && strings.TrimSpace(f.aiPrompt) != "" {
-					runGen()
-				}
-			})
-			pressable(compactButton(btnText)).Disabled(!canGen).OnClick(func() {
-				if !f.aiBusy && strings.TrimSpace(f.aiPrompt) != "" {
-					runGen()
-				}
-			})
+			in.OnSubmit(runGen)
+			pressable(compactButton(btnText)).Disabled(!canGen).OnClick(runGen)
 		})
 		fieldBorder(box, false, p.line, style.Palette.Focus)
 		if f.aiNotice != "" {
-			ui.Text(f.aiNotice).Style(style.FontSize(fsSmall), style.TextColor(p.sage))
+			smallText(f.aiNotice, p.sage)
 		}
 	})
 }
 
 func (a *app) rolesUsageCard(m locales.Messages) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := currentTheme(c), colors(currentTheme(c))
+	t, p := curPalette()
 	rw := &owner.rolesWin
 	u := rw.usage
-	settingsGroupCard().Style(style.Padding(12, 16), style.Gap(8)).Children(func() {
+	rolesSectionCard(8, func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Text(m.BotsUsageTitle()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+			rolesFieldLabel(m.BotsUsageTitle())
 			ui.Spacer()
 			if rw.detailLoading {
-				ui.Text(m.BotsMemoryLoading()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
+				smallText(m.BotsMemoryLoading(), p.faint)
 			}
 		})
 		if u.total() == 0 {
-			ui.Text(m.BotsUsageEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
+			smallText(m.BotsUsageEmpty(), p.faint)
 			return
+		}
+		usageChip := func(key, badge, label string, danger bool, onClick func()) {
+			chip := ui.Row().Key(key).Style(style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center))
+			if danger {
+				chip.Style(style.Background(soft(t, style.Palette.Danger)))
+			} else {
+				chip.Style(style.Background(p.fill), style.BorderWidth(hairline), style.BorderColor(p.line), style.Hover(style.BorderColor(style.Palette.Accent)))
+			}
+			if onClick != nil {
+				chip.Role(ui.RoleButton).Focusable().OnClick(onClick)
+			}
+			chip.Children(func() {
+				if danger {
+					smallText(badge, style.Palette.Danger, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+					smallText(label, style.Palette.Danger, style.SingleLine(true))
+				} else {
+					rolesFieldLabel(badge).Style(style.SingleLine(true))
+					ui.Text(label).Style(style.FontSize(fsSmall), style.SingleLine(true))
+				}
+			})
 		}
 		ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 			for _, d := range u.Discussions {
-				d := d
-				chip := ui.Row().Key("ru-disc-"+d.Key).Style(
-					style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center),
-					style.Background(p.fill), style.BorderWidth(hairline), style.BorderColor(p.line),
-					style.Hover(style.BorderColor(style.Palette.Accent)),
-				).Role(ui.RoleButton).Focusable()
-				chip.Children(func() {
-					ui.Text(m.BotsUsageDiscBadge()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-					ui.Text(d.Title).Style(style.FontSize(fsSmall), style.SingleLine(true))
-				})
-				chip.OnClick(func() {
-					owner.openDiscussion(d.Key)
-					owner.focusMainWindow()
-				})
+				key := d.Key
+				usageChip("ru-disc-"+key, m.BotsUsageDiscBadge(), d.Title, false, func() { owner.openDiscussion(key); owner.focusMainWindow() })
 			}
 			for _, sc := range u.Schedules {
-				ui.Row().Key("ru-sc-"+sc.ID).Style(style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center), style.Background(soft(t, style.Palette.Danger))).Children(func() {
-					ui.Text(m.BotsUsageSchedBadge()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Danger), style.SingleLine(true))
-					ui.Text(sc.Name).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.SingleLine(true))
-				})
+				usageChip("ru-sc-"+sc.ID, m.BotsUsageSchedBadge(), sc.Name, true, nil)
 			}
 			for i, b := range u.LarkBots {
-				b := b
-				chip := ui.Row().Key(fmt.Sprintf("ru-lark-%d", i)).Style(style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center), style.Background(soft(t, style.Palette.Danger))).Role(ui.RoleButton).Focusable()
-				chip.Children(func() {
-					ui.Text(m.BotsUsageLarkBadge()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Danger), style.SingleLine(true))
-					ui.Text(b.Label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.SingleLine(true))
-				})
-				chip.OnClick(func() {
-					owner.openRolesWindowToLark(b.BotID)
-				})
+				botID := b.BotID
+				usageChip(fmt.Sprintf("ru-lark-%d", i), m.BotsUsageLarkBadge(), b.Label, true, func() { owner.openRolesWindowToLark(botID) })
 			}
 			for _, tm := range u.Terminals {
-				tm := tm
-				chip := ui.Row().Key("ru-term-"+tm.ID).Style(
-					style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center),
-					style.Background(p.fill), style.BorderWidth(hairline), style.BorderColor(p.line),
-					style.Hover(style.BorderColor(style.Palette.Accent)),
-				).Role(ui.RoleButton).Focusable()
-				chip.Children(func() {
-					ui.Text(m.BotsUsageTermBadge()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-					ui.Text(cmp.Or(tm.Title, tm.ID)).Style(style.FontSize(fsSmall), style.SingleLine(true))
-				})
-				chip.OnClick(func() {
-					owner.openTerminal(tm.WorkspaceID, tm.ID)
-					owner.focusMainWindow()
-				})
+				wsID, termID := tm.WorkspaceID, tm.ID
+				usageChip("ru-term-"+termID, m.BotsUsageTermBadge(), cmp.Or(tm.Title, termID), false, func() { owner.openTerminal(wsID, termID); owner.focusMainWindow() })
 			}
 		})
 	})
@@ -1299,9 +1256,8 @@ func (a *app) rolesUsageCard(m locales.Messages) {
 
 func (a *app) rolesBasicIdentityCard(m locales.Messages, f *roleFormState) {
 	owner := a.rolesOwner()
-
-	settingsGroupCard().Style(style.Padding(12, 16), style.Gap(12)).Children(func() {
-		ui.Text(m.BotsEditTabBase()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+	rolesSectionCard(12, func() {
+		rolesFieldLabel(m.BotsEditTabBase())
 		owner.roleEditorBasicFields(m, f)
 	})
 }
@@ -1320,12 +1276,11 @@ func (a *app) openRoleDir(roleID string) {
 }
 
 func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	rw := &owner.rolesWin
 
-	settingsGroupCard().Style(style.Padding(12, 16), style.Gap(12)).Children(func() {
+	rolesSectionCard(12, func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			segmented(&rw.docTab, m.BotsSoulTab(), m.BotsSoulTab(), m.BotsMemoryTab()).OnChange(owner.markDirty)
 			ui.Spacer()
@@ -1333,11 +1288,10 @@ func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
 			if rw.docTab == 1 {
 				curText = f.memory
 			}
-			ui.Text(m.BotsDocBudget(len(strings.TrimSpace(curText)))).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.FontFeatures("tnum"))
+			smallText(m.BotsDocBudget(len(strings.TrimSpace(curText))), p.faint, style.FontFeatures("tnum"))
 			if rw.docTab == 0 {
 				pressable(textButton(m.BotsSoulInsertTemplate())).OnClick(func() {
-					name := cmp.Or(strings.TrimSpace(f.name), m.BotsNewTitle())
-					f.soul = m.BotsSoulTemplateBody(name)
+					f.soul = m.BotsSoulTemplateBody(cmp.Or(strings.TrimSpace(f.name), m.BotsNewTitle()))
 					f.soulDirty = true
 					owner.markDirty()
 				})
@@ -1350,16 +1304,11 @@ func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
 			}
 		})
 
-		fileName := "SOUL.md"
-		hint := m.BotsSoulHint()
+		fileName, hint := "SOUL.md", m.BotsSoulHint()
 		if rw.docTab == 0 {
-			fieldArea(&f.soul, m.BotsSoulPlaceholder(), sz(168)).OnChange(func() {
-				f.soulDirty = true
-				owner.markDirty()
-			})
+			fieldArea(&f.soul, m.BotsSoulPlaceholder(), sz(168)).OnChange(func() { f.soulDirty = true; owner.markDirty() })
 		} else {
-			fileName = "MEMORY.md"
-			hint = m.BotsMemoryHint()
+			fileName, hint = "MEMORY.md", m.BotsMemoryHint()
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				var in *ui.TextInputElement
 				ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
@@ -1375,17 +1324,10 @@ func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
 					owner.markDirty()
 				}
 				in.OnChange(owner.markDirty)
-				in.OnSubmit(func() {
-					add()
-				})
-				pressable(textButton(m.BotsChipAdd())).Disabled(strings.TrimSpace(f.memoryQuick) == "").OnClick(func() {
-					add()
-				})
+				in.OnSubmit(add)
+				pressable(textButton(m.BotsChipAdd())).Disabled(strings.TrimSpace(f.memoryQuick) == "").OnClick(add)
 			})
-			fieldArea(&f.memory, m.BotsMemoryPlaceholder(), sz(152)).OnChange(func() {
-				f.memoryDirty = true
-				owner.markDirty()
-			})
+			fieldArea(&f.memory, m.BotsMemoryPlaceholder(), sz(152)).OnChange(func() { f.memoryDirty = true; owner.markDirty() })
 		}
 
 		// 底部档案路径与说明：已保存机器人点击路径直接在访达中打开 bots/<id>/ 文件夹
@@ -1398,11 +1340,8 @@ func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
 			link := ui.Row().Key("rw-doc-path-"+fileName).Style(style.Padding(2, 6), style.Gap(4), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(pathLabel).Disabled(!canOpen)
 			if canOpen {
 				link.Focusable().Tooltip(m.CommonOpenInFinder()).Style(
-					style.Cursor(style.CursorPointer),
-					style.Background(style.Transparent),
-					style.TextColor(style.Palette.TextMuted),
-					style.Hover(style.Background(p.wash), style.TextColor(style.Palette.Text)),
-					hoverColorTransition,
+					style.Cursor(style.CursorPointer), style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted),
+					style.Hover(style.Background(p.wash), style.TextColor(style.Palette.Text)), hoverColorTransition,
 				)
 			} else {
 				link.Style(style.TextColor(p.faint))
@@ -1416,35 +1355,34 @@ func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
 					owner.openRoleDir(f.id)
 				}
 			})
-			ui.Text(hint).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.LineHeight(1.45), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			smallText(hint, p.faint, style.LineHeight(1.45), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		})
 	})
 }
 
 func (a *app) rolesDetailRepoPane(m locales.Messages) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	rw := &owner.rolesWin
 
 	idx := slices.IndexFunc(owner.roles.repoRoles, func(dr roleDiscovered) bool { return dr.SourcePath == rw.selectedRepoPath })
 	if idx < 0 {
 		ui.Column().Style(style.Padding(24, 16), style.Align(style.Center)).Children(func() {
-			ui.Text(m.BotsRepoEmpty()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+			bodyText(m.BotsRepoEmpty(), style.TextColor(style.Palette.TextMuted))
 		})
 		return
 	}
 	dr := owner.roles.repoRoles[idx]
 	r := dr.Role
 
-	ui.Row().Key("rw-repo-head").Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+	rolesDetailHeader("rw-repo-head", func() {
 		owner.roleAvatar(r, tileMedium())
 		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				titleText(r.Name, fsTitle)
 				rolePermBadge(m, r.Permission)
 			})
-			ui.Text(dr.SourcePath).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+			mutedText(dr.SourcePath, style.SingleLine(true))
 		})
 		pressable(accentButton(m.BotsRepoImport())).Disabled(owner.roles.busy).OnClick(func() {
 			owner.importRepoRole(m, dr)
@@ -1456,12 +1394,12 @@ func (a *app) rolesDetailRepoPane(m locales.Messages) {
 
 	ui.ScrollView().Key("rw-repo-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Padding(16), style.Gap(12)).Children(func() {
-			settingsGroupCard().Style(style.Padding(12, 16), style.Gap(8)).Children(func() {
+			rolesSectionCard(8, func() {
 				if r.Agent != "" {
-					ui.Text(m.BotsAgentLabel()+": "+agentTitle(r.Agent)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					mutedText(m.BotsAgentLabel() + ": " + agentTitle(r.Agent))
 				}
 				if r.Description != "" {
-					ui.Text(r.Description).Style(style.FontSize(fsBody), style.LineHeight(1.5))
+					bodyText(r.Description, style.LineHeight(1.5))
 				}
 				if len(r.WritePaths) > 0 {
 					ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
@@ -1474,8 +1412,8 @@ func (a *app) rolesDetailRepoPane(m locales.Messages) {
 				}
 			})
 			if dr.Soul != "" {
-				settingsGroupCard().Style(style.Padding(12, 16), style.Gap(8)).Children(func() {
-					ui.Text(m.BotsSoulTab()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+				rolesSectionCard(8, func() {
+					rolesFieldLabel(m.BotsSoulTab())
 					ui.Text(dr.Soul).Style(style.FontSize(fsSmall), style.LineHeight(1.5)).Selectable()
 				})
 			}
@@ -1485,9 +1423,8 @@ func (a *app) rolesDetailRepoPane(m locales.Messages) {
 
 // roleEditorBasicFields 渲染角色基础身份与引擎表单（含单行「一句话简介」）。
 func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	t := currentTheme(c)
+	t, p := curPalette()
 	if owner.loaded && f.wsID != "" && owner.workspace(f.wsID) == nil {
 		f.wsID = ""
 	}
@@ -1514,6 +1451,10 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 			})
 			ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				hasCustom := f.avatarPreview != nil || (f.avatar != "" && !f.avatarRemove)
+				setPresetAvatar := func(ref string) {
+					f.avatar, f.avatarData, f.avatarPreview, f.avatarRemove = ref, nil, nil, false
+					owner.markDirty()
+				}
 				winkfoldActionBar(winkfoldActionOpts{
 					key:         "role-avatar",
 					picker:      &f.avatarPicker,
@@ -1525,27 +1466,14 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 					hasCustom:   hasCustom,
 					resetLabel:  m.BotsAvatarRemove(),
 					dangerReset: true,
-					onRandom: func(ref string) {
-						f.avatar = ref
-						f.avatarData = nil
-						f.avatarPreview = nil
-						f.avatarRemove = false
-						owner.markDirty()
-					},
-					onPickImage: func() {
-						f.avatarPicking = true
-						owner.markDirty()
-						go owner.pickRoleAvatar(m, f.seq)
-					},
+					onRandom:    setPresetAvatar,
+					onPickImage: func() { f.avatarPicking = true; owner.markDirty(); go owner.pickRoleAvatar(m, f.seq) },
 					onReset: func() {
-						f.avatar = ""
-						f.avatarData = nil
-						f.avatarPreview = nil
-						f.avatarRemove = true
+						f.avatar, f.avatarData, f.avatarPreview, f.avatarRemove = "", nil, nil, true
 						owner.markDirty()
 					},
 				})
-				ui.Text(m.BotsAvatarHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+				mutedText(m.BotsAvatarHint(), style.LineHeight(1.45))
 			})
 		})
 		previewRef := f.avatar
@@ -1553,58 +1481,45 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 			previewRef = ""
 		}
 		winkfoldPickerPanel("role-avatar-wf", &f.avatarPicker, previewRef, winkfold.DefaultPackBot, true, func(ref string) {
-			f.avatar = ref
-			f.avatarData = nil
-			f.avatarPreview = nil
-			f.avatarRemove = false
+			f.avatar, f.avatarData, f.avatarPreview, f.avatarRemove = ref, nil, nil, false
 			owner.markDirty()
 		})
 
 		ui.Row().Style(style.Gap(12)).Children(func() {
 			ui.Column().Style(style.Gap(4), style.Grow(1), style.Basis(0)).Children(func() {
-				ui.Text(m.BotsNameLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+				rolesFieldLabel(m.BotsNameLabel())
 				fieldInput(&f.name, m.BotsNamePlaceholder()).OnChange(owner.markDirty)
 			})
 			ui.Column().Style(style.Gap(4), style.Grow(1), style.Basis(0)).Children(func() {
-				ui.Text(m.BotsSummaryLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+				rolesFieldLabel(m.BotsSummaryLabel())
 				fieldInput(&f.desc, m.BotsSummaryPlaceholder()).OnChange(owner.markDirty)
 			})
 		})
 
 		ui.Column().Style(style.Gap(6)).Children(func() {
-			ui.Text(m.BotsColorLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+			rolesFieldLabel(m.BotsColorLabel())
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				for i := 0; i < store.BotColorCount; i++ {
+				for i := range store.BotColorCount {
 					idx := i
-					col := dataColor(t, idx)
-					selected := store.NormalizeBotColor(f.color) == idx
-					dot := ui.Box().Key(fmt.Sprintf("role-color-%d", idx)).Style(style.Width(sz(24)), style.Height(sz(24)), style.Radius(full(sz(24))), style.Background(col), style.Align(style.Center), style.Justify(style.Center)).Role(ui.RoleButton).Focusable()
-					if selected {
-						dot.Children(func() {
-							ui.Icon(iconCheck).Style(style.FontSize(fsSmall), style.TextColor(white))
-						})
+					dot := ui.Box().Key(fmt.Sprintf("role-color-%d", idx)).Style(style.Width(sz(24)), style.Height(sz(24)), style.Radius(full(sz(24))), style.Background(dataColor(t, idx)), style.Align(style.Center), style.Justify(style.Center)).Role(ui.RoleButton).Focusable()
+					if store.NormalizeBotColor(f.color) == idx {
+						dot.Children(func() { styledIcon(iconCheck, fsSmall, white) })
 					}
-					dot.OnClick(func() {
-						f.color = idx
-						owner.markDirty()
-					})
+					dot.OnClick(func() { f.color = idx; owner.markDirty() })
 				}
 			})
 		})
 
 		ui.Column().Style(style.Gap(4)).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(m.BotsAgentLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+				rolesFieldLabel(m.BotsAgentLabel())
 				ui.Spacer()
 				if f.agent != "" {
 					clearBtn := ui.Box().Key("role-agent-clear").Style(
 						style.Padding(2, 6), style.Radius(rSmall),
-						style.Background(style.Transparent), style.Hover(style.Background(colors(t).wash)),
-						hoverColorTransition,
+						style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition,
 					).Role(ui.RoleButton).Focusable()
-					clearBtn.Children(func() {
-						ui.Text(m.BotsAgentClear()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-					})
+					clearBtn.Children(func() { mutedText(m.BotsAgentClear()) })
 					clearBtn.OnClick(func() {
 						f.agent, f.model, f.modelLabel, f.effort = "", "", "", ""
 						f.modelDirty = true
@@ -1613,7 +1528,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 				}
 			})
 			if len(choices) == 0 {
-				ui.Text(m.TasksNoAgents()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+				bodyText(m.TasksNoAgents(), style.TextColor(style.Palette.TextMuted))
 			} else {
 				owner.agentModelPicker(agentModelPickerOpts{
 					key:       "role-agent-model",
@@ -1638,7 +1553,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 		})
 
 		ui.Column().Style(style.Gap(6)).Children(func() {
-			ui.Text(m.BotsPermLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+			rolesFieldLabel(m.BotsPermLabel())
 			segmented(&f.permIdx, m.BotsPermLabel(),
 				m.BotsPermReadOnly(), m.BotsPermAsk(), m.BotsPermSkip()).OnChange(func() {
 				if f.agent == "grok" && f.permIdx == 0 {
@@ -1656,11 +1571,11 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 			case 2:
 				hint = m.BotsPermSkipHint()
 			}
-			ui.Text(hint).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+			mutedText(hint, style.LineHeight(1.5))
 		})
 
 		ui.Column().Style(style.Gap(4)).Children(func() {
-			ui.Text(m.BotsWorkspaceLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+			rolesFieldLabel(m.BotsWorkspaceLabel())
 			wsChoices := []workspaceChoice{{id: "", value: "", title: m.BotsWorkspaceNone()}}
 			for _, proj := range owner.projects {
 				for _, w := range owner.byProject[proj.ID] {

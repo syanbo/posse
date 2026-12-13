@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -212,13 +213,13 @@ func (a *app) previewThemeOption(fam themeFamilyOption) {
 }
 
 func (a *app) themePickerDialog(host int) {
-	c := ui.Current()
 	owner := a.windowOwner()
 	tp := &owner.themePick
 	if !tp.open || tp.host != host {
 		return
 	}
-	t, p, m := c.Theme(), colors(c.Theme()), L()
+	t, p := curPalette()
+	m := L()
 	zh := isChineseLocale()
 
 	openSig := ui.NewSignal(true)
@@ -232,9 +233,9 @@ func (a *app) themePickerDialog(host int) {
 		col.Children(func() {
 			// 标题与外观快速切换胶囊（跟随系统 / 浅色 / 深色）
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(m.ThemePickerTitle()).Style(style.FontSize(fsTitle), style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Text), style.SingleLine(true))
+				titleText(m.ThemePickerTitle(), fsTitle).Style(style.TextColor(style.Palette.Text), style.SingleLine(true))
 				ui.Spacer()
-				selMode := max(0, indexOfString(themeSources, tp.previewTheme))
+				selMode := max(0, slices.Index(themeSources, tp.previewTheme))
 				modes := [3]string{m.SettingsThemeSystem(), m.SettingsThemeLight(), m.SettingsThemeDark()}
 				ui.Row().Key("tp-modes").Style(style.Padding(2), style.Gap(2), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
 					for i, lbl := range modes {
@@ -247,11 +248,10 @@ func (a *app) themePickerDialog(host int) {
 							b.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition)
 						}
 						b.Children(func() {
-							txt := ui.Text(lbl).Style(style.FontSize(fsSmall), style.SingleLine(true))
 							if active {
-								txt.Style(style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text))
+								smallText(lbl, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 							} else {
-								txt.Style(style.TextColor(style.Palette.TextMuted))
+								mutedText(lbl, style.SingleLine(true))
 							}
 						})
 						b.OnClick(func() {
@@ -295,29 +295,21 @@ func (a *app) themePickerDialog(host int) {
 				}
 				owner.markDirty()
 			}
+			stepSel := func(delta int) {
+				curItems := owner.filterThemeFamilies(m, zh, tp.query)
+				if len(curItems) == 0 {
+					return
+				}
+				tp.sel = (tp.sel + delta + len(curItems)) % len(curItems)
+				tp.moved = true
+				owner.previewThemeOption(curItems[tp.sel])
+				owner.markDirty()
+			}
 			in := clearableField(&tp.query, m.ThemePickerPlaceholder(), onQueryChanged)
 			in.AutoFocus()
 			in.OnChange(onQueryChanged)
-			in.OnShortcut(0, ui.KeyDown, func() {
-				curItems := owner.filterThemeFamilies(m, zh, tp.query)
-				if len(curItems) == 0 {
-					return
-				}
-				tp.sel = (tp.sel + 1) % len(curItems)
-				tp.moved = true
-				owner.previewThemeOption(curItems[tp.sel])
-				owner.markDirty()
-			})
-			in.OnShortcut(0, ui.KeyUp, func() {
-				curItems := owner.filterThemeFamilies(m, zh, tp.query)
-				if len(curItems) == 0 {
-					return
-				}
-				tp.sel = (tp.sel - 1 + len(curItems)) % len(curItems)
-				tp.moved = true
-				owner.previewThemeOption(curItems[tp.sel])
-				owner.markDirty()
-			})
+			in.OnShortcut(0, ui.KeyDown, func() { stepSel(1) })
+			in.OnShortcut(0, ui.KeyUp, func() { stepSel(-1) })
 			in.OnSubmit(func() {
 				curItems := owner.filterThemeFamilies(m, zh, tp.query)
 				if len(curItems) > 0 && (tp.userPickedFamily || tp.previewingID != "") {
@@ -327,10 +319,15 @@ func (a *app) themePickerDialog(host int) {
 				owner.commitThemePicker()
 			})
 
+			tagPill := func(text string, vPad float32) {
+				ui.Box().Style(style.Padding(vPad, 6), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
+					mutedText(text, style.SingleLine(true))
+				})
+			}
 			listH := sz(340)
 			if len(items) == 0 {
 				ui.Row().Style(style.Height(listH), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					ui.Text(m.ThemePickerEmpty()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+					bodyText(m.ThemePickerEmpty(), style.TextColor(style.Palette.TextMuted))
 				})
 			} else {
 				rowH := sz(46)
@@ -350,11 +347,7 @@ func (a *app) themePickerDialog(host int) {
 					borderCol := p.line
 
 					row := ui.Row().Key("tp-row:"+fam.ID).Style(style.Height(rowH), style.Padding(0, 8), style.Gap(12), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleOption).Checked(selected).Label(themeFamilyLabel(m, zh, fam))
-					if selected {
-						row.Style(style.Background(p.tint))
-					} else {
-						row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition)
-					}
+					selectedBg(row, selected)
 					// 仅当指针真实位移时才让悬停接管选中项，避免方向键滚动列表时静止光标把高亮拉回去。
 					row.OnPointerMove(func(x, y float32) {
 						b := row.Bounds()
@@ -374,25 +367,19 @@ func (a *app) themePickerDialog(host int) {
 						})
 						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-								ui.Text(themeFamilyLabel(m, zh, fam)).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Shrink(1))
+								bodyText(themeFamilyLabel(m, zh, fam), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Shrink(1))
 								if isOrig {
-									ui.Box().Style(style.Padding(0, 6), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
-										ui.Text(m.ThemePickerCurrentTag()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-									})
+									tagPill(m.ThemePickerCurrentTag(), 0)
 								}
 							})
 							if desc := themeFamilyDesc(m, zh, fam); desc != "" {
-								ui.Text(desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+								mutedText(desc, style.SingleLine(true))
 							}
 						})
 						if fam.AlwaysDark {
-							ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
-								ui.Text(m.SettingsThemeAlwaysDarkBadge()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-							})
+							tagPill(m.SettingsThemeAlwaysDarkBadge(), 2)
 						} else if !fam.Builtin {
-							ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
-								ui.Text(m.ThemePickerPluginTag()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-							})
+							tagPill(m.ThemePickerPluginTag(), 2)
 						}
 					})
 					row.OnClick(func() {
@@ -412,19 +399,10 @@ func (a *app) themePickerDialog(host int) {
 
 			hline()
 			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-				ui.Text(m.ThemePickerHintPreview()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-				ui.Text(m.ThemePickerHintApply()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-				ui.Text(m.ThemePickerHintCancel()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				mutedText(m.ThemePickerHintPreview(), style.SingleLine(true))
+				mutedText(m.ThemePickerHintApply(), style.SingleLine(true))
+				mutedText(m.ThemePickerHintCancel(), style.SingleLine(true))
 			})
 		})
 	})
-}
-
-func indexOfString(list []string, target string) int {
-	for i, s := range list {
-		if s == target {
-			return i
-		}
-	}
-	return -1
 }

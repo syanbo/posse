@@ -141,7 +141,8 @@ func (a *app) hostDialog() {
 		})
 		a.reactive(func() {
 			c := ui.Current()
-			p, m := colors(c.Theme()), L()
+			_, p := curPalette()
+			m := L()
 			isEdit := d.editing.ID != ""
 			onOverview := isEdit && d.tab == hostTabOverview
 			onMobile := isEdit && d.tab == hostTabMobile
@@ -155,18 +156,34 @@ func (a *app) hostDialog() {
 				}
 			}
 
-			upgrading := false
-			if isEdit && owner.views != nil {
-				if tv := owner.views.all[d.editing.ID]; tv != nil {
-					upgrading = tv.upgrading.Load()
-				}
-			}
+			upgrading := isEdit && owner.isHostUpgrading(d.editing.ID)
 			reconnectLive := isEdit && !onInfoTab && a.editingLiveConnectionChanged(d)
 			doSubmit := func() {
 				if !d.saving && !(reconnectLive && upgrading) {
 					a.submitHostDialog(m, d, reconnectLive)
 					a.markDirty()
 				}
+			}
+			closeDlg := func() {
+				owner.cancelHostDetails()
+				owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
+				d.open = false
+				openSig.Set(false)
+			}
+			revalidate := func() {
+				if d.submitted {
+					a.validateHostDialog(m, d)
+				}
+			}
+			advField := func(label, placeholder, errKey string, val *string) {
+				ui.Column().Style(s.Gap(4)).Children(func() {
+					mutedText(label)
+					in := fieldInput(val, placeholder).OnChange(revalidate)
+					in.Element.Label(label)
+					if msg := d.fieldErr[errKey]; msg != "" {
+						smallText(msg, s.Palette.Danger)
+					}
+				})
 			}
 
 			ui.Column().Style(s.Width(hostDialogWidth()), s.Gap(12)).Children(func() {
@@ -243,19 +260,19 @@ func (a *app) hostDialog() {
 						}
 						// SSH 目标
 						ui.Column().Style(s.Gap(4)).Children(func() {
-							ui.Text(m.HostFieldTarget()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+							hostSectionTitle(m.HostFieldTarget())
 							inp := fieldInput(&d.target, m.HostFieldTargetPlaceholder()).OnChange(func() {
 								a.onHostTargetChanged(m, d)
 							}).OnSubmit(doSubmit)
 							inp.Element.Label(m.HostFieldTarget()).AutoFocus()
 							if msg := d.fieldErr["target"]; msg != "" {
-								ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
+								smallText(msg, s.Palette.Danger)
 							} else {
 								for _, hint := range d.hints {
-									ui.Text(hint).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+									mutedText(hint)
 								}
 								if dup := a.duplicateEndpointName(d); dup != "" {
-									ui.Text(m.HostDuplicateEndpoint(dup)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+									mutedText(m.HostDuplicateEndpoint(dup))
 								}
 							}
 						})
@@ -265,7 +282,7 @@ func (a *app) hostDialog() {
 							filtered := filterAliases(d.aliases, d.target)
 							if len(filtered) > 0 {
 								ui.Column().Style(s.Gap(4)).Children(func() {
-									ui.Text(m.HostSshConfig()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+									mutedText(m.HostSshConfig())
 									ui.Column().Style(s.Gap(2)).Children(func() {
 										for _, al := range filtered {
 											al := al
@@ -280,10 +297,10 @@ func (a *app) hostDialog() {
 												hoverColorTransition,
 											).Role(ui.RoleButton).Label(al.Name)
 											row.Children(func() {
-												ui.Icon(iconHost).Style(s.FontSize(smallIcon()), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-												ui.Text(al.Name).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Text), s.SingleLine(true), s.NoShrink(true))
+												styledIcon(iconHost, smallIcon(), s.Palette.TextMuted)
+												bodyText(al.Name, s.TextColor(s.Palette.Text), s.SingleLine(true), s.NoShrink(true))
 												if hint := al.Hint(); hint != "" {
-													ui.Text(hint).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+													mutedText(hint, s.Font(monoFont), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 												}
 											})
 											row.OnClick(func() {
@@ -295,9 +312,7 @@ func (a *app) hostDialog() {
 												if !d.nameTouched {
 													d.name = remote.DeriveName(al.Name)
 												}
-												if d.submitted {
-													a.validateHostDialog(m, d)
-												}
+												revalidate()
 												a.markDirty()
 											})
 										}
@@ -308,23 +323,20 @@ func (a *app) hostDialog() {
 
 						// 名称
 						ui.Column().Style(s.Gap(4)).Children(func() {
-							ui.Text(m.HostFieldName()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
-							placeholder := remote.DeriveName(d.target)
-							inp := fieldInput(&d.name, placeholder).OnChange(func() {
+							hostSectionTitle(m.HostFieldName())
+							inp := fieldInput(&d.name, remote.DeriveName(d.target)).OnChange(func() {
 								d.nameTouched = strings.TrimSpace(d.name) != ""
-								if d.submitted {
-									a.validateHostDialog(m, d)
-								}
+								revalidate()
 							}).OnSubmit(doSubmit)
 							inp.Element.Label(m.HostFieldName())
 							if msg := d.fieldErr["name"]; msg != "" {
-								ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
+								smallText(msg, s.Palette.Danger)
 							}
 						})
 
 						// 图标（自定义 Emoji/文字、内置头像或图片，留空则按主机 ID 自动分配内置头像）
 						ui.Column().Style(s.Gap(6)).Children(func() {
-							ui.Text(m.HostFieldIcon()).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.TextMuted))
+							hostSectionTitle(m.HostFieldIcon())
 							draftHost, _, _ := a.buildHostFromDialog(d)
 							previewMono := "SH"
 							if cands := monogramCandidates(draftHost.Name); len(cands) > 0 {
@@ -333,6 +345,12 @@ func (a *app) hostDialog() {
 							curRef := ""
 							if strings.TrimSpace(d.icon) == "" && d.iconImage == "" {
 								curRef = d.avatar
+							}
+							selectAvatar := func(ref string) {
+								owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
+								d.icon, d.iconImage = "", ""
+								d.avatar = ref
+								a.markDirty()
 							}
 							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 								winkfoldClickablePreview("host-icon-preview-btn", rControl, m.AvatarPresetChoose(), d.saving, func() {
@@ -362,29 +380,15 @@ func (a *app) hostDialog() {
 								disabled:    d.saving,
 								hasCustom:   strings.TrimSpace(d.icon) != "" || d.iconImage != "" || d.avatar != "",
 								resetLabel:  m.CommonResetToDefault(),
-								onRandom: func(ref string) {
-									owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
-									d.icon, d.iconImage = "", ""
-									d.avatar = ref
-									a.markDirty()
-								},
+								onRandom:    selectAvatar,
 								onPickImage: func() {
 									d.pickingIcon = true
 									a.markDirty()
 									go a.pickHostIcon(m, owner.home, d.gen, draftHost.Name)
 								},
-								onReset: func() {
-									owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
-									d.icon, d.iconImage, d.avatar = "", "", ""
-									a.markDirty()
-								},
+								onReset: func() { selectAvatar("") },
 							})
-							winkfoldPickerPanel("host-icon-wf", &d.avatarPicker, curRef, winkfold.DefaultPackHost, false, func(ref string) {
-								owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
-								d.icon, d.iconImage = "", ""
-								d.avatar = ref
-								a.markDirty()
-							})
+							winkfoldPickerPanel("host-icon-wf", &d.avatarPicker, curRef, winkfold.DefaultPackHost, false, selectAvatar)
 						})
 
 						// 折叠高级设置
@@ -407,8 +411,8 @@ func (a *app) hostDialog() {
 								hoverColorTransition,
 							).Role(ui.RoleButton).Label(m.HostAdvanced())
 							toggle.Children(func() {
-								ui.Icon(chev).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-								ui.Text(m.HostAdvanced()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+								styledIcon(chev, fsSmall, s.Palette.TextMuted)
+								mutedText(m.HostAdvanced(), s.SingleLine(true))
 							})
 							toggle.OnClick(func() {
 								d.advanced = !d.advanced
@@ -418,55 +422,24 @@ func (a *app) hostDialog() {
 								ui.Column().Style(s.Gap(8)).Children(func() {
 									ui.Row().Style(s.Gap(8)).Children(func() {
 										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-											ui.Text(m.HostFieldUser()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
-											in := fieldInput(&d.user, "").OnChange(func() {
-												if d.submitted {
-													a.validateHostDialog(m, d)
-												}
-											})
-											in.Element.Label(m.HostFieldUser())
+											mutedText(m.HostFieldUser())
+											fieldInput(&d.user, "").OnChange(revalidate).Element.Label(m.HostFieldUser())
 										})
 										ui.Column().Style(s.Width(sz(100)), s.NoShrink(true), s.Gap(4)).Children(func() {
-											ui.Text(m.HostFieldPort()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
-											in := fieldInput(&d.port, "22").OnChange(func() {
+											mutedText(m.HostFieldPort())
+											fieldInput(&d.port, "22").OnChange(func() {
 												d.portAuto = false
-												if d.submitted {
-													a.validateHostDialog(m, d)
-												}
-											})
-											in.Element.Label(m.HostFieldPort())
+												revalidate()
+											}).Element.Label(m.HostFieldPort())
 										})
 									})
-									if msg := d.fieldErr["user"]; msg != "" {
-										ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
-									}
-									if msg := d.fieldErr["port"]; msg != "" {
-										ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
-									}
-									ui.Column().Style(s.Gap(4)).Children(func() {
-										ui.Text(m.HostFieldHome()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
-										in := fieldInput(&d.home, "~/.posse").OnChange(func() {
-											if d.submitted {
-												a.validateHostDialog(m, d)
-											}
-										})
-										in.Element.Label(m.HostFieldHome())
-										if msg := d.fieldErr["home"]; msg != "" {
-											ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
+									for _, k := range []string{"user", "port"} {
+										if msg := d.fieldErr[k]; msg != "" {
+											smallText(msg, s.Palette.Danger)
 										}
-									})
-									ui.Column().Style(s.Gap(4)).Children(func() {
-										ui.Text(m.HostFieldExecutable()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
-										in := fieldInput(&d.exe, m.HostFieldExecutablePlaceholder()).OnChange(func() {
-											if d.submitted {
-												a.validateHostDialog(m, d)
-											}
-										})
-										in.Element.Label(m.HostFieldExecutable())
-										if msg := d.fieldErr["exe"]; msg != "" {
-											ui.Text(msg).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
-										}
-									})
+									}
+									advField(m.HostFieldHome(), "~/.posse", "home", &d.home)
+									advField(m.HostFieldExecutable(), m.HostFieldExecutablePlaceholder(), "exe", &d.exe)
 								})
 							}
 						})
@@ -474,27 +447,23 @@ func (a *app) hostDialog() {
 				})
 
 				if reconnectLive && upgrading {
-					ui.Text(m.HostUpgradeLockNote()).Style(s.FontSize(fsSmall), s.TextColor(p.honey))
+					smallText(m.HostUpgradeLockNote(), p.honey)
 				} else if reconnectLive {
-					ui.Text(m.HostEditLiveNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+					mutedText(m.HostEditLiveNote())
 				}
 				if !onInfoTab && d.err != "" {
-					ui.Text(d.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
+					smallText(d.err, s.Palette.Danger)
 				}
 
 				// 底部按钮行
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(8, 0, 0, 0)).Children(func() {
 					if isEdit {
-						rm := confirmButton(pressable(textButton(m.HostRemove()).Style(s.TextColor(s.Palette.Danger)).Disabled(d.saving || upgrading)))
-						rm.OnClick(func() {
+						confirmButton(pressable(textButton(m.HostRemove()).Style(s.TextColor(s.Palette.Danger)).Disabled(d.saving || upgrading))).OnClick(func() {
 							if d.saving || upgrading {
 								return
 							}
 							editing := d.editing
-							owner.cancelHostDetails()
-							owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
-							d.open = false
-							openSig.Set(false)
+							closeDlg()
 							a.confirmRemoveHost(m, editing)
 							a.markDirty()
 						})
@@ -502,23 +471,16 @@ func (a *app) hostDialog() {
 					ui.Spacer()
 					if onInfoTab {
 						confirmButton(pressable(textButton(m.CommonClose()))).OnClick(func() {
-							owner.cancelHostDetails()
-							owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
-							d.open = false
-							openSig.Set(false)
+							closeDlg()
 							a.markDirty()
 						})
 						return
 					}
 					confirmButton(pressable(textButton(m.CommonCancel()).Disabled(d.saving))).OnClick(func() {
-						if d.saving {
-							return
+						if !d.saving {
+							closeDlg()
+							a.markDirty()
 						}
-						owner.cancelHostDetails()
-						owner.dropHostIconFile(d.iconImage, d.editing.IconImage)
-						d.open = false
-						openSig.Set(false)
-						a.markDirty()
 					})
 					primary := m.HostAddConnect()
 					if isEdit {

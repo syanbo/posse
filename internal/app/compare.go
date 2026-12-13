@@ -443,8 +443,7 @@ func commitSpecs(root string, c gitx.CommitInfo, files []gitx.FileChange) []diff
 }
 
 func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
-	c := ui.Current()
-	t := c.Theme()
+	t := curTheme()
 	cd := d.comp
 	if v.remote {
 		cd.drawn = true
@@ -455,10 +454,10 @@ func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
 			}
 		})
 		if cd.err != "" {
-			ui.Text(cd.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
+			smallText(cd.err, style.Palette.Danger, style.Padding(6, 16))
 		}
 		if cd.loading {
-			ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 16))
+			mutedText(L().CommonLoading(), style.Padding(6, 16))
 		}
 	}
 	if cd.files {
@@ -470,7 +469,7 @@ func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
 			specs = cd.worktreeSpecs(L())
 		}
 		ui.Row().Style(style.Height(sz(36)), style.NoShrink(true), style.Padding(0, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Text(L().CompareWorkspaceFiles(cd.other, len(cd.changes))).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
+			bodyText(L().CompareWorkspaceFiles(cd.other, len(cd.changes)), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
 			ui.Spacer()
 			if v.remote {
 				pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), compactBox(), smallIcon())).Disabled(cd.loading).OnClick(func() {
@@ -483,7 +482,7 @@ func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
 			return
 		}
 		if len(cd.changes) == 0 {
-			ui.Text(L().CompareNoDifference()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(8, 16))
+			mutedText(L().CompareNoDifference(), style.Padding(8, 16))
 			return
 		}
 		selected, open := a.tabDiffs(w, v, specs)
@@ -494,14 +493,15 @@ func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
 		// 照 WebStorm：上下两栏，各是一边独有的提交
 		ui.Column().Style(style.Grow(1), style.Shrink(1)).Children(func() {
 			// 照 WebStorm 上下两栏默认各一半，拖中间的分隔条调比例，所有比较共用
-			splitSig := ui.NewSignal(a.compareSplit())
+			splitSig := ui.NewSignal(clampSplit(a.state.CompareSplit))
 			panes := ui.Column().Key("compare-panes").Style(style.Grow(1), style.Shrink(1))
 			panes.Children(func() {
 				// 两边各一种颜色（照 WebStorm 的分支颜色）：标题里的分支名和提交的圆点同色，一眼分得出是哪边
 				ui.Column().Style(style.Height(0), style.Grow(splitSig.Get), style.Shrink(1)).Children(func() {
 					a.commitPane(v, cd, &cd.listOther, &cd.listOtherEl, &cd.queryOther, cd.other, cd.cur, cd.onlyOther, laneColor(t, 0), func() { a.compareActions(w, v, d) })
 				})
-				a.compareGrip(panes, splitSig)
+				// 每栏至少留出标题和一行提交
+				a.splitRatioGrip("compare-grip", panes, splitSig, &a.state.CompareSplit, &a.resizingCompare, sz(42)+logRowH()+8)
 				ui.Column().Style(style.Height(0), style.Grow(func() float32 { return 1 - splitSig.Get() }), style.Shrink(1)).Children(func() {
 					a.commitPane(v, cd, &cd.listCur, &cd.listCurEl, &cd.queryCur, cd.cur, cd.other, cd.onlyCur, laneColor(t, 1), nil)
 				})
@@ -520,68 +520,6 @@ func (a *app) compareView(w *workspace, v *filesView, d *fileDoc) {
 				})
 			})
 		}
-	})
-}
-
-// compareSplit 是分支比较上一栏占两栏的比例。
-func (a *app) compareSplit() float32 {
-	if s := a.state.CompareSplit; s > 0 && s < 1 {
-		return s
-	}
-	return 0.5
-}
-
-// compareGrip 是两栏之间的分隔条：看上去是一条细线，上下拖调比例，松手才写 ui.json。
-func (a *app) compareGrip(panes ui.Element, splitSig *ui.Signal[float32]) {
-	// 线只有一个物理像素，拖的地方留宽一些
-	const gripH = 5
-	grip := ui.Box().Key("compare-grip").Style(style.Height(gripH), style.NoShrink(true), style.Cursor(style.CursorResizeNS))
-	var dragHeld, gripHot bool
-	var dragLastY float32
-	grip.OnHover(func(in bool) {
-		gripHot = in
-		grip.Repaint()
-	})
-	grip.OnPointer(func(ev ui.PointerEvent) {
-		switch ev.Kind {
-		case ui.PointerPress:
-			if ev.Button == 0 {
-				dragHeld = true
-				dragLastY = ev.Window.Y
-				a.resizingCompare = true
-				grip.Repaint()
-			}
-		case ui.PointerMove:
-			if dragHeld {
-				dy := ev.Window.Y - dragLastY
-				dragLastY = ev.Window.Y
-				total := panes.Bounds().H
-				if dy != 0 && total > gripH {
-					room := total - gripH
-					// 每栏至少留出标题和一行提交
-					least := min((sz(42)+logRowH()+8)/room, 0.5)
-					s := min(max(a.compareSplit()+dy/room, least), 1-least)
-					a.state.CompareSplit = s
-					splitSig.Set(s)
-				}
-			}
-		case ui.PointerRelease, ui.PointerCancel:
-			if dragHeld {
-				dragHeld = false
-				if a.resizingCompare {
-					a.resizingCompare = false
-					a.saveState()
-				}
-				grip.Repaint()
-			}
-		}
-	})
-	grip.Draw(func(pt *ui.Painter, r ui.Rect) {
-		line, h := colors(pt.Theme()).line, float32(hairline)
-		if gripHot || a.resizingCompare {
-			line, h = pt.Theme().Accent, 2
-		}
-		pt.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-h)/2, W: r.W, H: h}, line, 0)
 	})
 }
 
@@ -727,9 +665,7 @@ func matchCommit(ci gitx.CommitInfo, q string) bool {
 
 // commitPane 是一边独有的提交：标题说明是哪边，in 这个分支名和下面提交的圆点都是 lane 色。
 func (a *app) commitPane(v *filesView, cd *compareDoc, scroll **ui.ScrollState, listEl *ui.Element, query *string, in, notIn string, all []gitx.CommitInfo, lane style.Color, actions func()) {
-	c := ui.Current()
-	t := currentTheme(c)
-	p := colors(t)
+	_, p := curPalette()
 	commits := all
 	q := strings.ToLower(strings.TrimSpace(*query))
 	if q != "" {
@@ -746,7 +682,7 @@ func (a *app) commitPane(v *filesView, cd *compareDoc, scroll **ui.ScrollState, 
 	}
 	// 比较方向单独占一行，打开提交详情后也能辨认两侧分支。
 	ui.Row().Style(style.Height(sz(28)), style.NoShrink(true), style.Padding(0, 16), style.Gap(8), style.Align(style.Center), style.Background(p.band)).Children(func() {
-		ui.Icon(iconBranch).Style(style.FontSize(fsBody), style.TextColor(lane), style.NoShrink(true))
+		styledIcon(iconBranch, fsBody, lane)
 		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0), style.Overflow(style.Clip)).Tooltip(m.CompareOnlyIn(in, notIn)).Children(func() {
 			// 两个分支名换了字体和颜色：整句按语言取出来，在占位处切开，分支名单独画
 			for _, part := range strings.Split(m.CompareOnlyIn("\x00in\x00", "\x00notIn\x00"), "\x00") {
@@ -758,7 +694,7 @@ func (a *app) commitPane(v *filesView, cd *compareDoc, scroll **ui.ScrollState, 
 				case "notIn":
 					ui.Text(notIn).Style(style.FontSize(fsCode), style.Font(monoFont), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.MaxWidth(200))
 				default:
-					ui.Text(strings.TrimSpace(part)).Style(style.FontSize(fsBody), style.SingleLine(true), style.NoShrink(true))
+					bodyText(strings.TrimSpace(part), style.SingleLine(true), style.NoShrink(true))
 				}
 			}
 		})
@@ -768,23 +704,23 @@ func (a *app) commitPane(v *filesView, cd *compareDoc, scroll **ui.ScrollState, 
 		searchIn.Element.Key("search-" + in).Label(m.CompareSearchLabel(in))
 		searchIn.OnChange(a.markDirty)
 		ui.Spacer()
-		ui.Text(count).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		mutedText(count, style.FontFeatures("tnum"), style.NoShrink(true))
 		if actions != nil {
 			actions()
 		}
 	})
 	if more {
-		ui.Text(m.CompareLoadedLimit(len(all))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 16))
+		mutedText(m.CompareLoadedLimit(len(all)), style.Padding(6, 16))
 	}
 	if v.remote && !cd.loaded {
 		return
 	}
 	if len(all) == 0 {
-		ui.Text(m.CompareNoneOnly(notIn, in)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
+		mutedText(m.CompareNoneOnly(notIn, in), style.Padding(12, 16))
 		return
 	}
 	if len(commits) == 0 {
-		ui.Text(L().CompareNoMatch()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
+		mutedText(L().CompareNoMatch(), style.Padding(12, 16))
 		return
 	}
 	if *scroll == nil {
@@ -854,11 +790,11 @@ func commitRow(ci gitx.CommitInfo, selected, first, last bool, lane style.Color)
 			}
 			p.Fill(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, lane, 4)
 		})
-		ui.Text(ci.Subject).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1))
+		bodyText(ci.Subject, style.SingleLine(true), style.Shrink(1))
 		refChips(ci.Refs)
 		// 作者按名字本身的宽度紧挨着时间，不占固定的一列，标题多显示一些；时间列靠右对齐，作者也就右对齐
-		ui.Text(ci.Author).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MaxWidth(authorW), style.NoShrink(true))
-		ui.Text(commitTime(L(), ci.Time)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(commitTimeW()), style.TextAlign(style.End), style.NoShrink(true)).Tooltip(commitStamp(L(), ci.Time))
+		mutedText(ci.Author, style.SingleLine(true), style.MaxWidth(authorW), style.NoShrink(true))
+		mutedText(commitTime(L(), ci.Time), style.FontFeatures("tnum"), style.Width(commitTimeW()), style.TextAlign(style.End), style.NoShrink(true)).Tooltip(commitStamp(L(), ci.Time))
 	})
 	return row
 }
@@ -905,14 +841,14 @@ func commitStamp(m locales.Messages, at time.Time) string {
 func (a *app) commitDetail(w *workspace, v *filesView, cv *commitView, live bool, back func()) {
 	ci := cv.info
 	ui.Column().Style(style.Padding(12, 16, 8, 16), style.Gap(4), style.NoShrink(true)).Children(func() {
-		ui.Text(ci.Subject).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.35)).Selectable()
-		ui.Text(ci.Hash[:10]+"  "+ci.Author+"  "+L().AppDigitsDateTime(ci.Time.Local().Format("2006-01-02"), ci.Time.Local())).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted)).Selectable()
+		bodyText(ci.Subject, style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.35)).Selectable()
+		mutedText(ci.Hash[:10]+"  "+ci.Author+"  "+L().AppDigitsDateTime(ci.Time.Local().Format("2006-01-02"), ci.Time.Local()), style.Font(monoFont)).Selectable()
 		if ci.Refs != "" {
-			ui.Text(ci.Refs).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+			mutedText(ci.Refs, style.SingleLine(true))
 		}
 	})
 	if cv.err != "" {
-		ui.Text(cv.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
+		smallText(cv.err, style.Palette.Danger, style.Padding(6, 16))
 		if a.remoteHost() && !cv.loading {
 			pressable(textButton(L().CommonRefresh())).OnClick(func() {
 				for _, d := range v.docs {
@@ -937,7 +873,7 @@ func (a *app) commitDetail(w *workspace, v *filesView, cv *commitView, live bool
 	}
 	if cv.files == nil {
 		if cv.err == "" {
-			ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 16))
+			mutedText(L().CommonLoading(), style.Padding(6, 16))
 		}
 	} else {
 		selected, open := a.tabDiffs(w, v, cv.diffSpecs())
@@ -956,6 +892,59 @@ func (a *app) tabDiffs(w *workspace, v *filesView, specs []diffSpec) (selected f
 	return selected, open
 }
 
+// treeChevron 渲染目录或分组行首的展开/收起指示箭头（仅指示，由整行接点击）。
+func treeChevron(open bool) {
+	turn := float32(0)
+	if open {
+		turn = 90
+	}
+	ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Icon(iconChevron).Style(
+			style.FontSize(fsSmall),
+			style.TextColor(style.Palette.TextMuted),
+			style.Rotate(turn),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
+		)
+	})
+}
+
+// fileChangeDirRow 是提交与储藏改动树共用的目录行。
+func fileChangeDirRow(key, path, name string, depth, count int, open bool, hoverBg bool, onClick func()) ui.Element {
+	row := ui.Row().Key(key).Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4+float32(depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(path)
+	if hoverBg {
+		selectedBg(row, false)
+	}
+	row.Children(func() {
+		treeChevron(open)
+		treeDirLabel(name, count, path)
+	})
+	if onClick != nil {
+		row.OnClick(onClick)
+	}
+	return row
+}
+
+// fileChangeRow 是提交与储藏改动树共用的文件行：等宽箭头占位、图标、按状态着色的文件名与重命名来源。
+func fileChangeRow(key, name string, depth int, f gitx.FileChange, selected bool) ui.Element {
+	lm := L()
+	row := ui.Row().Key(key).Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4+float32(depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(f.Path)
+	selectedBg(row, selected)
+	color := letterColor(f.Status)
+	row.Children(func() {
+		// 文件没有展开箭头，留出同样的宽度，和上一层目录名对齐
+		ui.Box().Style(style.Width(miniBox()), style.NoShrink(true))
+		changeGlyph(name, false, f.Status == 'D')
+		label := bodyText(name, style.SingleLine(true), style.Shrink(1), style.TextColor(color)).Tooltip(gitStatusTooltip(lm, f.Status, f.Orig, f.Path, true))
+		if f.Status == 'D' {
+			label.Style(style.Strikethrough(true), style.TextColor(style.Palette.TextMuted))
+		}
+		if origin := gitRenameOrigin(lm, f.Orig, f.Path); origin != "" {
+			mutedText(origin, style.Font(monoFont), style.SingleLine(true), style.MinWidth(sz(48)), style.Shrink(2)).Tooltip(gitRenamePath(f.Orig, f.Path))
+		}
+	})
+	return row
+}
+
 // fileChangeList 是一组改了的文件，照 WebStorm 按目录排成树，点文件交给 open 打开它的 diff（参数是 files 的下标）。
 // 方向键见 fileListNav。
 func (a *app) fileChangeList(scroll **ui.ScrollState, folded *map[string]bool, files []gitx.FileChange, selected func(int) bool, open func(int), nav fileListNav) {
@@ -972,47 +961,15 @@ func (a *app) fileChangeList(scroll **ui.ScrollState, folded *map[string]bool, f
 	rows := changeTree(paths, *folded)
 	var list *ui.ListElement[treeRow, string]
 	list = ui.List(rows, func(r treeRow) string { return r.path }, func(r treeRow, _ ui.ListRow) {
-		row := ui.Row().Key(r.path).Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4+float32(r.depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center))
 		if r.dir {
-			row.Role(ui.RoleButton).Label(r.path)
-			row.Children(func() {
-				// 整行可点，箭头只是指示，不另接点击
-				turn := float32(90)
-				if (*folded)[r.path] {
-					turn = 0
-				}
-				ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-					ui.Icon(iconChevron).Style(
-						style.FontSize(fsSmall),
-						style.TextColor(style.Palette.TextMuted),
-						style.Rotate(turn),
-						ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
-					)
-				})
-				treeDirLabel(r.name, len(r.files), r.path)
-			})
-			row.OnClick(func() {
+			fileChangeDirRow(r.path, r.path, r.name, r.depth, len(r.files), !(*folded)[r.path], false, func() {
 				(*folded)[r.path] = !(*folded)[r.path]
 				a.markDirty()
 			})
 			return
 		}
 		f := files[r.entry]
-		row.Role(ui.RoleButton).Label(f.Path)
-		selectedBg(row, selected(r.entry) || nav.cursor != nil && *nav.cursor == f.Path && list.FocusWithin())
-		color := letterColor(f.Status)
-		row.Children(func() {
-			// 文件没有展开箭头，留出同样的宽度，和上一层目录名对齐
-			ui.Box().Style(style.Width(miniBox()), style.NoShrink(true))
-			changeGlyph(r.name, false, f.Status == 'D')
-			name := ui.Text(r.name).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1), style.TextColor(color)).Tooltip(gitStatusTooltip(L(), f.Status, f.Orig, f.Path, true))
-			if f.Status == 'D' {
-				name.Style(style.Strikethrough(true), style.TextColor(style.Palette.TextMuted))
-			}
-			if origin := gitRenameOrigin(L(), f.Orig, f.Path); origin != "" {
-				ui.Text(origin).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(sz(48)), style.Shrink(2)).Tooltip(gitRenamePath(f.Orig, f.Path))
-			}
-		})
+		row := fileChangeRow(r.path, r.name, r.depth, f, selected(r.entry) || nav.cursor != nil && *nav.cursor == f.Path && list.FocusWithin())
 		row.OnClick(func() {
 			if nav.cursor != nil {
 				*nav.cursor = f.Path
@@ -1311,7 +1268,7 @@ var pushListPane = pane{380, 240, 560}
 
 func (a *app) pushDialog() {
 	c := ui.Current()
-	t := c.Theme()
+	t, p := curPalette()
 	ps := a.push
 	if ps == nil || a.confirming {
 		return
@@ -1370,9 +1327,9 @@ func (a *app) pushDialog() {
 				})
 			})
 			if ps.remote {
-				ui.Text(L().PushPreviewNotice()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.4))
+				mutedText(L().PushPreviewNotice(), style.LineHeight(1.4))
 				if ps.err != "" {
-					ui.Text(ps.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.LineHeight(1.4))
+					smallText(ps.err, style.Palette.Danger, style.LineHeight(1.4))
 				}
 			}
 			body := ui.Row().Style(style.Gap(0), style.Align(style.Stretch))
@@ -1388,11 +1345,11 @@ func (a *app) pushDialog() {
 					switch {
 					case !ps.loaded:
 						if ps.err == "" {
-							ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4))
+							mutedText(L().CommonLoading(), style.Padding(4))
 						}
 						return
 					case ps.err != "" && !ps.remote:
-						ui.Text(ps.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(4), style.LineHeight(1.4))
+						smallText(ps.err, style.Palette.Danger, style.Padding(4), style.LineHeight(1.4))
 						return
 					}
 					ui.Row().Style(style.Gap(6), style.Padding(2, 4, 8, 4)).Children(func() {
@@ -1402,22 +1359,22 @@ func (a *app) pushDialog() {
 							if ps.remote {
 								label = L().PushPreviewMissing()
 							}
-							ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(colors(t).sage), style.NoShrink(true))
+							smallText(label, p.sage, style.NoShrink(true))
 						}
 					})
 					if ps.preview != nil && ps.preview.More {
-						ui.Text(L().LogMoreCommitCount(len(plan.Commits))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(0, 4, 4, 4))
-						ui.Text(L().PushPreviewLimit(len(plan.Commits))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(0, 4, 8, 4))
+						mutedText(L().LogMoreCommitCount(len(plan.Commits)), style.Padding(0, 4, 4, 4))
+						mutedText(L().PushPreviewLimit(len(plan.Commits)), style.Padding(0, 4, 8, 4))
 					}
 					if plan.Gone && !ps.remote {
-						ui.Text(L().ComparePushGone(plan.Remote, plan.RemoteBranch)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(0, 4, 8, 4), style.LineHeight(1.4))
+						mutedText(L().ComparePushGone(plan.Remote, plan.RemoteBranch), style.Padding(0, 4, 8, 4), style.LineHeight(1.4))
 					}
 					if len(plan.Commits) == 0 {
 						label := L().ComparePushEmpty()
 						if ps.remote {
 							label = L().PushPreviewEmpty()
 						}
-						ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4))
+						mutedText(label, style.Padding(4))
 						return
 					}
 					ui.ScrollView().Style(style.Grow(1)).Children(func() {
@@ -1442,16 +1399,16 @@ func (a *app) pushDialog() {
 				}
 				files.Children(func() {
 					if ps.commit == nil {
-						ui.Text(L().CompareSelectCommit()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
+						mutedText(L().CompareSelectCommit(), style.Padding(12, 16))
 						return
 					}
 					cv := ps.commit
 					ui.Column().Style(style.Padding(4, 16, 6, 16), style.Gap(4), style.NoShrink(true)).Children(func() {
-						ui.Text(cv.info.Subject).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
-						ui.Text(cv.info.Hash[:10]+"  "+cv.info.Author).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted))
+						bodyText(cv.info.Subject, style.FontWeight(style.Weight(fwMedium)))
+						mutedText(cv.info.Hash[:10]+"  "+cv.info.Author, style.Font(monoFont))
 					})
 					if cv.err != "" {
-						ui.Text(cv.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
+						smallText(cv.err, style.Palette.Danger, style.Padding(6, 16))
 						if ps.remote {
 							pressable(textButton(L().CommonRefresh())).Disabled(cv.loading).OnClick(func() {
 								a.loadTargetPushCommit(ps, cv.info)
@@ -1461,7 +1418,7 @@ func (a *app) pushDialog() {
 					}
 					if cv.files == nil {
 						if cv.err == "" {
-							ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(6, 16))
+							mutedText(L().CommonLoading(), style.Padding(6, 16))
 						}
 					} else {
 						selected := func(i int) bool { return ps.detail != nil && ps.detail.diff.rel == cv.files[i].Path }
@@ -1539,17 +1496,10 @@ func (a *app) pushShow(v *filesView, ps *pushState, i int, first bool) {
 // pushStep 是 diff 里的上一处 / 下一处：到头了换到文件树里的上一个 / 下一个文件。
 func (a *app) pushStep(m locales.Messages, v *filesView, ps *pushState, dir int) {
 	d, cv := ps.detail, ps.commit
-	if d == nil || cv == nil || cv.loading || d.diff.loading {
+	if d == nil || cv == nil || cv.loading || d.diff.loading || diffStepHunk(d, dir) {
 		return
 	}
 	df := d.diff
-	if next := df.hunk + dir; d.kind == docDiff && next >= 0 && next < len(df.state.Hunks()) {
-		df.hunk = next
-		df.state.GoToHunk(next)
-		df.state.Current = next + 1
-		df.state.Refresh()
-		return
-	}
 	paths := make([]string, len(cv.files))
 	for i, f := range cv.files {
 		paths[i] = f.Path
@@ -1564,22 +1514,17 @@ func (a *app) pushStep(m locales.Messages, v *filesView, ps *pushState, dir int)
 		a.pushShow(v, ps, order[j], dir > 0)
 		return
 	}
-	msg := m.GitLastChange()
-	if dir < 0 {
-		msg = m.GitFirstChange()
-	}
-	df.hint, df.hintAt = msg, time.Now()
+	diffBoundaryHint(m, df, dir)
 }
 
 // pushDetail 是对话框右边的 diff，只读。
 func (a *app) pushDetail(v *filesView, ps *pushState) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	d := ps.detail
 	df := d.diff
 	a.bindShortcut("nextChange", func() { a.pushStep(L(), v, ps, 1) })
 	a.bindShortcut("prevChange", func() { a.pushStep(L(), v, ps, -1) })
-	ui.Column().Style(style.Grow(1), style.Shrink(1), style.Margin(0, 0, 0, 12), style.Radius(rControl), style.Background(colors(t).fill), style.Overflow(style.Clip)).Children(func() {
+	ui.Column().Style(style.Grow(1), style.Shrink(1), style.Margin(0, 0, 0, 12), style.Radius(rControl), style.Background(p.fill), style.Overflow(style.Clip)).Children(func() {
 		ui.Row().Style(style.Height(sz(36)), style.NoShrink(true), style.Padding(0, 6, 0, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
 			pressable(iconButtonSized(iconArrowUp, a.withKey(L().GitPreviousChange(), "prevChange"), buttonBox(), iconSize)).OnClick(func() {
 				a.pushStep(L(), v, ps, -1)
@@ -1589,31 +1534,13 @@ func (a *app) pushDetail(v *filesView, ps *pushState) {
 				a.pushStep(L(), v, ps, 1)
 				a.markDirty()
 			})
-			ui.Text(gitDiffPath(df.orig, df.rel)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.Padding(0, 4)).Tooltip(gitRenamePath(df.orig, df.rel))
+			mutedText(gitDiffPath(df.orig, df.rel), style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.Padding(0, 4)).Tooltip(gitRenamePath(df.orig, df.rel))
 			if d.kind == docDiff {
-				if n := len(df.state.Hunks()); n > 0 {
-					added, deleted := df.state.Stats()
-					ui.Text(L().GitChangeStats(min(df.hunk+1, n), n, added, deleted)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
-				} else if df.orig != "" && df.orig != df.rel {
-					ui.Text(gitDiffZeroMsg(L(), df)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
-				}
+				diffStatsText(df, false)
 			}
 			ui.Spacer()
 			if d.kind == docDiff {
-				split := df.state.Layout == editor.DiffSplit
-				gitToggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split, func() {
-					if df.state.Layout == editor.DiffSplit {
-						df.state.Layout = editor.DiffUnified
-					} else {
-						df.state.Layout = editor.DiffSplit
-					}
-					df.state.Refresh()
-					a.markDirty()
-				})
-				gitToggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace, func() {
-					a.toggleIgnoreSpace(d)
-					a.markDirty()
-				})
+				a.diffLayoutToggle(d)
 			}
 			if ps.remote && d.err != "" {
 				pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), compactBox(), smallIcon())).Disabled(df.loading).OnClick(func() {
@@ -1631,24 +1558,7 @@ func (a *app) pushDetail(v *filesView, ps *pushState) {
 		}
 		hline()
 		ui.Column().Style(style.Grow(1), style.Shrink(1)).Children(func() {
-			muted := func(msg string) {
-				ui.Text(msg).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(16))
-			}
-			switch d.kind {
-			case docLoading:
-				muted(diffLoadingText(L(), df))
-			case docError:
-				ui.Text(d.err).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Danger), style.Padding(16))
-			case docImageDiff:
-				imageDiffView(d)
-			case docBinary:
-				muted(L().CompareBinary())
-			case docTooLarge:
-				a.tooLargeDiffView(v, d)
-			default:
-				a.diffView(v, d)
-			}
-			diffHint(df)
+			a.diffContentBody(v, d, L().CompareBinary())
 		})
 	})
 }

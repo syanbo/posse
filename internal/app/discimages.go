@@ -2,7 +2,7 @@ package app
 
 import (
 	"errors"
-
+	"fmt"
 	"image"
 	"io"
 	"os"
@@ -176,31 +176,26 @@ func (v *discThumbs) evict() {
 // discImage 画一张图片附件：没解好时是同样大小的占位块，只解码看得见（含上下一段预取）的。
 // 点了在窗口里看大图，右键见 discImageMenu。
 func (a *app) discImage(key, abs string) {
-	c := ui.Current()
-	t := currentTheme(c)
-	box := ui.Box().Key(key).Style(s.Radius(rControl), s.Background(colors(t).fill), s.NoShrink(true)).Role(ui.RoleButton).Label(filepath.Base(abs))
+	_, p := curPalette()
+	box := ui.Box().Key(key).Style(s.Radius(rControl), s.Background(p.fill), s.NoShrink(true)).Role(ui.RoleButton).Label(filepath.Base(abs))
 	// 位置是上一帧的：刚出现的还没排版，约一帧再看；消息区被挤成零高度时什么都看不见，不解也不约
 	r, view := box.Bounds(), a.disc.view
 	if r.W == 0 {
-		c.After(30*time.Millisecond, a.markDirty)
+		afterUI(30*time.Millisecond, a.markDirty)
 	}
 	want := r.W > 0 && view.H > 0 && r.Y+r.H >= view.Y-discThumbMargin && r.Y <= view.Y+view.H+discThumbMargin
 	bm, w, h := a.discThumb(abs, want)
 	if w == 0 {
 		w, h = float32(discThumbBox)*0.6, float32(discThumbBox)*0.45
 	}
-	box.Style(s.Width(w), s.Height(h))
-	box.Children(func() {
+	box.Style(s.Width(w), s.Height(h)).Children(func() {
 		if bm != nil {
 			ui.Image(bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rControl))
 		}
 		// 截图常是和消息底色一样的白底或黑底，用纯黑/纯白 10% 细边稳固边界
 		imageOutline(rControl)
 	})
-	box.OnClick(func() {
-		a.openDiscImage(abs)
-		a.markDirty()
-	})
+	box.OnClick(func() { a.openDiscImage(abs); a.markDirty() })
 	a.discImageMenu(box, abs)
 }
 
@@ -214,15 +209,11 @@ func (a *app) discImageMenu(el ui.Element, abs string) {
 		if pm.Item(m.ImagesSaveAs()).Icon(iconSave).Chosen() {
 			a.saveImageAs(m, abs)
 		}
-		if pm.Item(m.CommonRevealInFinder()).Icon(iconFolder).Chosen() {
-			mygo.Shell.ShowItemInFolder(abs)
-		}
+		menuRevealItem(pm, abs)
 		if pm.Item(m.ImagesOpenInPreview()).Chosen() {
 			go exec.Command("open", "-a", "Preview", abs).Run()
 		}
-		if pm.Item(m.CommonCopyPath()).Chosen() {
-			mygo.Clipboard.WriteText(abs)
-		}
+		menuCopyItem(pm, m.CommonCopyPath(), abs)
 	})
 }
 
@@ -336,15 +327,14 @@ func (a *app) discImageDialog() {
 		}
 		return
 	}
-	t, m := c.Theme(), L()
+	p, m := colors(c.Theme()), L()
 	abs := v.path
 	openSig := ptrSignal(&v.open, a.markDirty)
 	ui.Dialog(openSig, func(panel ui.Element) {
 		panel.Style(s.Padding(12), s.Gap(8))
 		ui.Dynamic(func() {
 			winSz := c.Size().Get()
-			ww, wh := winSz.Width, winSz.Height
-			maxW, maxH := max(ww-96, 160), max(wh-96-sz(28)-8-24, 120)
+			maxW, maxH := max(winSz.Width-96, 160), max(winSz.Height-96-sz(28)-8-24, 120)
 			w, h := float32(discThumbBox), float32(discThumbBox)*0.75
 			if v.bm != nil {
 				w, h = float32(v.size.X)/2, float32(v.size.Y)/2
@@ -352,7 +342,7 @@ func (a *app) discImageDialog() {
 			if k := min(maxW/max(w, 1), maxH/max(h, 1)); k < 1 {
 				w, h = w*k, h*k
 			}
-			img := ui.Box().Key("disc-view").Style(s.Width(w), s.Height(h), s.Radius(rSmall), s.Background(colors(t).fill), s.Align(s.Center), s.Justify(s.Center)).Label(filepath.Base(abs))
+			img := ui.Box().Key("disc-view").Style(s.Width(w), s.Height(h), s.Radius(rSmall), s.Background(p.fill), s.Align(s.Center), s.Justify(s.Center)).Label(filepath.Base(abs))
 			img.Children(func() {
 				if v.bm != nil {
 					ui.Image(v.bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rSmall))
@@ -360,23 +350,15 @@ func (a *app) discImageDialog() {
 			})
 			a.discImageMenu(img, abs)
 			ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Width(max(w, 320))).Children(func() {
-				ui.Text(filepath.Base(abs)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
+				mutedText(filepath.Base(abs), s.SingleLine(true), s.Shrink(1))
 				if v.size.X > 0 {
-					ui.Textf("%d × %d", v.size.X, v.size.Y).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(colors(t).faint), s.NoShrink(true), s.Margin(0, 0, 0, 4))
+					smallText(fmt.Sprintf("%d × %d", v.size.X, v.size.Y), p.faint, s.FontFeatures("tnum"), s.NoShrink(true), s.Margin(0, 0, 0, 4))
 				}
 				ui.Spacer()
-				iconButton(iconCopy, m.ImagesCopyImage()).OnClick(func() {
-					a.copyImage(m, imageItem{Item: media.Item{Path: abs}})
-				})
-				iconButton(iconSave, m.ImagesSaveAs()).OnClick(func() {
-					a.saveImageAs(m, abs)
-				})
-				iconButton(iconFolder, m.CommonRevealInFinder()).OnClick(func() {
-					mygo.Shell.ShowItemInFolder(abs)
-				})
-				iconButton(iconOpen, m.ImagesOpenInPreview()).OnClick(func() {
-					go exec.Command("open", "-a", "Preview", abs).Run()
-				})
+				iconButton(iconCopy, m.ImagesCopyImage()).OnClick(func() { a.copyImage(m, imageItem{Item: media.Item{Path: abs}}) })
+				iconButton(iconSave, m.ImagesSaveAs()).OnClick(func() { a.saveImageAs(m, abs) })
+				iconButton(iconFolder, m.CommonRevealInFinder()).OnClick(func() { mygo.Shell.ShowItemInFolder(abs) })
+				iconButton(iconOpen, m.ImagesOpenInPreview()).OnClick(func() { go exec.Command("open", "-a", "Preview", abs).Run() })
 			})
 		})
 	})

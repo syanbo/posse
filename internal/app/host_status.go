@@ -10,6 +10,10 @@ import (
 	"posse/locales"
 )
 
+func clampPercent(v float64) int {
+	return max(0, min(100, int(math.Round(v*100))))
+}
+
 func (a *app) connectStageText(m locales.Messages) string {
 	if s := a.windowOwner().sshAuth; s != nil && s.current() != nil {
 		return m.HostStageAuth()
@@ -22,14 +26,7 @@ func (a *app) connectStageText(m locales.Messages) string {
 	case remote.StagePackage:
 		return m.HostStagePackage()
 	case remote.StageUpload:
-		pct := int(math.Round(a.connectPct * 100))
-		if pct < 0 {
-			pct = 0
-		}
-		if pct > 100 {
-			pct = 100
-		}
-		return m.HostStageUpload(pct)
+		return m.HostStageUpload(clampPercent(a.connectPct))
 	case remote.StageStart:
 		return m.HostStageStart()
 	case remote.StageUpgrade:
@@ -48,14 +45,7 @@ func (a *app) upgradeStageText(m locales.Messages) string {
 	case remote.StagePackage:
 		return m.HostStagePackage()
 	case remote.StageUpload:
-		pct := int(math.Round(a.upgradePct * 100))
-		if pct < 0 {
-			pct = 0
-		}
-		if pct > 100 {
-			pct = 100
-		}
-		return m.HostStageUpload(pct)
+		return m.HostStageUpload(clampPercent(a.upgradePct))
 	case remote.StageUpgrade:
 		return m.HostStageUpgrade()
 	case remote.StageActivate:
@@ -67,6 +57,37 @@ func (a *app) upgradeStageText(m locales.Messages) string {
 	}
 }
 
+func hostChipRow(p palette) ui.Element {
+	return ui.Row().Key("host-chip").Style(
+		style.Height(sz(24)),
+		style.Padding(0, chipPad),
+		style.Gap(6),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.Shrink(1),
+		style.MinWidth(fsBody+2*chipPad),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(p.wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton)
+}
+
+func hostSpinnerIcon(c *ui.Context, col style.Color, label string) {
+	if reduceMotion(c) {
+		styledIcon(iconHexOutline, fsSmall, col)
+	} else {
+		hexSpinner(fsSmall, col, label)
+	}
+}
+
+func hostChipLabel(text string, tnum bool) {
+	attrs := []style.Attr{style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()), style.Shrink(1), style.MinWidth(0)}
+	if tnum {
+		attrs = append(attrs, style.FontFeatures("tnum"))
+	}
+	mutedText(text, attrs...)
+}
+
 // hostChip 画在状态栏内存按钮左边、a.loaded 判断之外，仅在需要引导或处理异常状态时出现：
 // 1. 尚无任何远程主机且在本机：轻量的「添加 SSH」入口；
 // 2. 远端连接/部署中：转圈 + 阶段文字，点击可取消；
@@ -74,11 +95,12 @@ func (a *app) upgradeStageText(m locales.Messages) string {
 // 4. 远端已断开：断线图标 + 已断开，点击可重连；
 // 5. 已有主机且在本机，或远端已正常控制：隐藏不占位（归属由导航栏选中磁贴和侧栏主机行表达）。
 func (a *app) hostChip() {
-	c := ui.Current()
 	if a.views == nil {
 		return
 	}
-	p, m := colors(currentTheme(c)), L()
+	c := ui.Current()
+	_, p := curPalette()
+	m := L()
 	owner := a.windowOwner()
 
 	var s hostSnapshot
@@ -92,21 +114,10 @@ func (a *app) hostChip() {
 			if len(owner.hostMenu.hosts) > 0 {
 				return
 			}
-			b := ui.Row().Key("host-chip").Style(
-				style.Height(sz(24)),
-				style.Padding(0, chipPad),
-				style.Gap(6),
-				style.Radius(rRow),
-				style.Align(style.Center),
-				style.Shrink(1),
-				style.MinWidth(fsBody+2*chipPad),
-				style.Background(style.Transparent),
-				style.Hover(style.Background(p.wash)),
-				hoverColorTransition,
-			).Role(ui.RoleButton).Label(m.HostAddItem()).Tooltip(a.withKey(m.HostAddItem(), "switchHost"))
+			b := hostChipRow(p).Label(m.HostAddItem()).Tooltip(a.withKey(m.HostAddItem(), "switchHost"))
 			b.Children(func() {
-				ui.Icon(iconHost).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-				ui.Text(m.HostAddShort()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+				styledIcon(iconHost, fsBody, style.Palette.TextMuted)
+				mutedText(m.HostAddShort(), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 			})
 			b.OnClick(func() {
 				a.openHostDialog(remote.Host{})
@@ -120,29 +131,13 @@ func (a *app) hostChip() {
 		return
 	}
 
-	b := ui.Row().Key("host-chip").Style(
-		style.Height(sz(24)),
-		style.Padding(0, chipPad),
-		style.Gap(6),
-		style.Radius(rRow),
-		style.Align(style.Center),
-		style.Shrink(1),
-		style.MinWidth(fsBody+2*chipPad),
-		style.Background(style.Transparent),
-		style.Hover(style.Background(p.wash)),
-		hoverColorTransition,
-	).Role(ui.RoleButton)
-
+	b := hostChipRow(p)
 	switch {
 	case a.upgrading.Load():
 		stage := a.upgradeStageText(m)
 		b.Label(stage).Tooltip(stage).Children(func() {
-			if reduceMotion(c) {
-				ui.Icon(iconHexOutline).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.NoShrink(true))
-			} else {
-				hexSpinner(fsSmall, p.honey, stage)
-			}
-			ui.Text(stage).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()), style.Shrink(1), style.MinWidth(0))
+			hostSpinnerIcon(c, p.honey, stage)
+			hostChipLabel(stage, true)
 		})
 		b.OnClick(func() {
 			if h, ok := a.findSavedHost(a.viewID); ok {
@@ -153,12 +148,8 @@ func (a *app) hostChip() {
 	case a.connecting:
 		stage := a.connectStageText(m)
 		b.Label(stage).Tooltip(a.withKey(stage, "switchHost")).Children(func() {
-			if reduceMotion(c) {
-				ui.Icon(iconHexOutline).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-			} else {
-				hexSpinner(fsSmall, style.Palette.TextMuted, stage)
-			}
-			ui.Text(stage).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()), style.Shrink(1), style.MinWidth(0))
+			hostSpinnerIcon(c, style.Palette.TextMuted, stage)
+			hostChipLabel(stage, true)
 		})
 		menuButton(b, func(menu *popMenu) {
 			if menu.Item(m.HostCancelConnect()).Chosen() {
@@ -173,8 +164,8 @@ func (a *app) hostChip() {
 		}
 		label := m.HostDisconnected()
 		b.Label(label).Tooltip(a.withKey(label, "switchHost")).Children(func() {
-			ui.Icon(iconHost).Style(style.FontSize(fsBody), style.TextColor(iconColor), style.NoShrink(true))
-			ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()), style.Shrink(1), style.MinWidth(0))
+			styledIcon(iconHost, fsBody, iconColor)
+			hostChipLabel(label, false)
 		})
 		b.OnClick(func() {
 			if h, ok := a.findSavedHost(a.viewID); ok {
@@ -188,8 +179,8 @@ func (a *app) hostChip() {
 			label = m.HostViewingOwner(s.Desktop.Label)
 		}
 		b.Label(label).Tooltip(a.withKey(label, "switchHost")).Children(func() {
-			ui.Icon(iconEye).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-			ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()), style.Shrink(1), style.MinWidth(0))
+			styledIcon(iconEye, fsSmall, style.Palette.TextMuted)
+			hostChipLabel(label, false)
 		})
 		b.OnClick(func() {
 			a.takeHost(m, s)
@@ -201,11 +192,11 @@ func (a *app) hostChip() {
 // hostHeaderBadge 画在工作区、聊天、任务、历史模块侧栏标题（如「项目」）右侧，
 // 仅远端主机显示，与标题垂直居中对齐；点击展开当前主机的操作菜单（不重复列主机切换列表）。
 func (a *app) hostHeaderBadge() {
-	c := ui.Current()
 	if !a.remoteHost() {
 		return
 	}
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	name := a.hostName(m)
 	saved, ok := a.findSavedHost(a.viewID)
 	if !ok {
@@ -227,7 +218,7 @@ func (a *app) hostHeaderBadge() {
 	).Role(ui.RoleButton).Label(name)
 	chip.Children(func() {
 		a.hostMiniGlyph(saved)
-		ui.Text(name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+		smallText(name, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 	})
 	var build func(*popMenu)
 	menuButton(chip, func(menu *popMenu) {
@@ -271,7 +262,6 @@ func (a *app) hasActiveDocTab(w *workspace) bool {
 // remoteLandingCard 在远端主机连接中、失败或已断开且当前未浏览内存文档标签时占据主区域中央，
 // 避免退回空工作区启动页或整块白屏，并直接提供重新连接入口。
 func (a *app) remoteLandingCard(w *workspace) bool {
-	c := ui.Current()
 	if !a.remoteHost() {
 		return false
 	}
@@ -283,7 +273,7 @@ func (a *app) remoteLandingCard(w *workspace) bool {
 	if !offline || a.hasActiveDocTab(w) {
 		return false
 	}
-	width := c.Size().Get().Width
+	width := ui.Current().Size().Get().Width
 	available := width - navigationWidth() - 2*hostLandingPad - a.sidebarSlotW
 	minWidth := min(hostStatusCardMinWidth(), max(0, available))
 	ui.Column().Key("remote-landing").Style(style.Grow(1)).Children(func() {
@@ -297,54 +287,49 @@ func (a *app) remoteLandingCard(w *workspace) bool {
 
 func (a *app) remoteStatusCard(minWidth float32) {
 	c := ui.Current()
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	name := a.hostName(m)
-	card := ui.Column().Style(style.MinWidth(minWidth), style.MaxWidth(hostDialogWidth()), style.Padding(24), style.Gap(12), style.Radius(rCard), style.Background(p.card), style.Align(style.Center))
-	elevCard(card)
+	renderProgress := func(title, stage, cancelLabel string, onCancel func()) {
+		posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
+		titleText(title, fsTitle)
+		bodyText(stage, style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+		if onCancel != nil {
+			ui.Row().Style(style.Gap(8), style.Padding(8, 0, 0, 0)).Children(func() {
+				confirmButton(pressable(textButton(cancelLabel))).OnClick(onCancel)
+			})
+		}
+	}
+	card := elevCard(ui.Column().Style(style.MinWidth(minWidth), style.MaxWidth(hostDialogWidth()), style.Padding(24), style.Gap(12), style.Radius(rCard), style.Background(p.card), style.Align(style.Center)))
 	card.Children(func() {
 		if a.upgrading.Load() {
-			posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
-			titleText(m.HostUpgradingTitle(name), fsTitle)
-			ui.Text(a.upgradeStageText(m)).Style(style.FontSize(fsBody), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+			var onCancel func()
 			if a.upgradeCancel != nil {
-				ui.Row().Style(style.Gap(8), style.Padding(8, 0, 0, 0)).Children(func() {
-					confirmButton(pressable(textButton(m.HostUpgradeCancelBtn()))).OnClick(func() {
-						if k := a.windowOwner().hosts; k != nil {
-							k.cancelHostUpgrade(a.viewID)
-						}
-						a.markDirty()
-					})
-				})
+				onCancel = func() {
+					if k := a.windowOwner().hosts; k != nil {
+						k.cancelHostUpgrade(a.viewID)
+					}
+					a.markDirty()
+				}
 			}
+			renderProgress(m.HostUpgradingTitle(name), a.upgradeStageText(m), m.HostUpgradeCancelBtn(), onCancel)
 			return
 		}
 		if a.connecting {
-			posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
-			titleText(m.HostConnectingTitle(name), fsTitle)
-			ui.Text(a.connectStageText(m)).Style(style.FontSize(fsBody), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-			ui.Row().Style(style.Gap(8), style.Padding(8, 0, 0, 0)).Children(func() {
-				confirmButton(pressable(textButton(m.CommonCancel()))).OnClick(func() {
-					a.windowOwner().hosts.disconnect(a.viewID)
-					a.markDirty()
-				})
+			renderProgress(m.HostConnectingTitle(name), a.connectStageText(m), m.CommonCancel(), func() {
+				a.windowOwner().hosts.disconnect(a.viewID)
+				a.markDirty()
 			})
 			return
 		}
-		failed := a.err != ""
-		iconColor := style.Palette.TextMuted
-		title := m.HostDisconnectedTitle(name)
-		body := m.HostDisconnectedBody()
-		primary := m.HostReconnect()
-		if failed {
-			iconColor = style.Palette.Danger
-			title = m.HostFailedTitle(name)
-			body = a.err
-			primary = m.CommonRetry()
+		iconColor, title, body, primary := style.Palette.TextMuted, m.HostDisconnectedTitle(name), m.HostDisconnectedBody(), m.HostReconnect()
+		if a.err != "" {
+			iconColor, title, body, primary = style.Palette.Danger, m.HostFailedTitle(name), a.err, m.CommonRetry()
 		}
 		ui.Icon(iconHost).Style(style.FontSize(tileLarge()), style.TextColor(iconColor))
 		titleText(title, fsTitle)
 		if body != "" {
-			ui.Text(body).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5), style.TextAlign(style.Center))
+			bodyText(body, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5), style.TextAlign(style.Center))
 		}
 		ui.Row().Style(style.Gap(8), style.Padding(8, 0, 0, 0)).Children(func() {
 			confirmButton(pressable(textButton(m.HostBackLocal()))).OnClick(func() {

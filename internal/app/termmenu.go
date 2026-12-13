@@ -66,11 +66,9 @@ func (a *app) termMenuSnapshot(lm locales.Messages, m *popMenu, v *termView, id 
 		if m.Item(lm.TabRename()).Icon(iconPencil).Chosen() {
 			a.startRename(lm, *t)
 		}
-		if m.Item(lm.TabCopyTerminalId()).Icon(iconCopy).Chosen() {
-			writeClipboard(t.ID)
-		}
-		if sid := sessionID(*t); sid != "" && m.Item(lm.TermCopySessionId()).Icon(iconCopy).Chosen() {
-			writeClipboard(sid)
+		menuCopyItem(m, lm.TabCopyTerminalId(), t.ID)
+		if sid := sessionID(*t); sid != "" {
+			menuCopyItem(m, lm.TermCopySessionId(), sid)
 		}
 	}
 	m.Separator()

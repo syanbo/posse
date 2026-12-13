@@ -216,13 +216,10 @@ func (a *app) parkedPreviewTitle(m locales.Messages, term terminalInfo) string {
 
 // parkedTab 渲染第 i 格标签栏中的休眠固定会话历史预览标签，关闭或中键仅退出预览，不取消固定。
 func (a *app) parkedTab(w *workspace, term terminalInfo, i int, active, focused bool) {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
+	_, pal := curPalette()
+	m := L()
 	title := a.parkedPreviewTitle(m, term)
-	tip := tabTooltipWith(m, term, a.defaultTaskTitle(term))
-	if tip == "" {
-		tip = title
-	}
+	tip := cmp.Or(tabTooltipWith(m, term, a.defaultTaskTitle(term)), title)
 	// 不用 RoleButton 包裹整行，避免 macOS 无障碍树折叠内部的关闭按钮与重命名输入框（同 tab）。
 	row := ui.Row().Key("parked-tab:"+term.ID).Style(style.Height(sz(28)), style.Padding(0, 4, 0, 8), style.Gap(6), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center)).Tooltip(tip)
 	hoveredSig := ui.NewSignal(false)
@@ -231,7 +228,7 @@ func (a *app) parkedTab(w *workspace, term terminalInfo, i int, active, focused 
 	if active {
 		row.Style(style.Background(style.Palette.SurfacePressed), hoverColorTransition)
 	} else {
-		row.Style(style.Background(style.Transparent), style.Hover(style.Background(colors(t).wash)), hoverColorTransition)
+		row.Style(style.Background(style.Transparent), style.Hover(style.Background(pal.wash)), hoverColorTransition)
 	}
 	renaming := a.renaming == term.ID
 	if renaming && !active {
@@ -242,7 +239,7 @@ func (a *app) parkedTab(w *workspace, term terminalInfo, i int, active, focused 
 		row.Style(style.BorderWidth(focusRing), style.BorderColor(style.Palette.Focus))
 	}
 	row.Children(func() {
-		ringBg := colors(t).band
+		ringBg := pal.band
 		if active {
 			ringBg = style.Palette.SurfacePressed
 		}
@@ -305,7 +302,8 @@ func (a *app) parkedTab(w *workspace, term terminalInfo, i int, active, focused 
 // parkedSessionPreview 在工作区主区域渲染休眠固定会话的历史详情，主按钮原地恢复该固定终端。
 func (a *app) parkedSessionPreview(w *workspace, term terminalInfo) {
 	c := ui.Current()
-	t, m := c.Theme(), L()
+	_, pal := curPalette()
+	m := L()
 	p := &a.parkedPreview
 	d := p.detail
 	cwd := cmp.Or(term.Dir, w.Path)
@@ -314,7 +312,7 @@ func (a *app) parkedSessionPreview(w *workspace, term terminalInfo) {
 	}
 	box := ui.Column().Key("parked-preview").Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false)
 	box.Children(func() {
-		ui.Column().Style(style.Background(colors(t).card), style.Padding(12, cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
+		ui.Column().Style(style.Background(pal.card), style.Padding(12, cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
 			var modelEl, cwdEl, branchEl, updatedEl, msgEl, ctxEl func()
 			if cwd != "" {
 				cwdEl = a.cwdLink(cwd)
@@ -337,13 +335,11 @@ func (a *app) parkedSessionPreview(w *workspace, term terminalInfo) {
 			canWrite := a.request().canWrite() && a.supportsPin()
 			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 				if canWrite {
-					resumeTip := ""
-					if d != nil {
-						resumeTip = resumeCommand(d.Session)
-					}
 					btn := pressable(accentButton(m.HistoryContinueInPosse()))
-					if resumeTip != "" {
-						btn.Tooltip(resumeTip)
+					if d != nil {
+						if resumeTip := resumeCommand(d.Session); resumeTip != "" {
+							btn.Tooltip(resumeTip)
+						}
 					}
 					btn.OnClick(func() {
 						a.openParked(w.ID, term)
@@ -352,8 +348,7 @@ func (a *app) parkedSessionPreview(w *workspace, term terminalInfo) {
 				}
 				if d != nil {
 					s := d.Session
-					ide := history.IsCursorIDEChat(s.Path)
-					if !ide {
+					if !history.IsCursorIDEChat(s.Path) {
 						pressable(textButton(m.HistoryCopyResumeCommand())).Tooltip(resumeCommand(s)).OnClick(func() {
 							c.WriteClipboard(resumeCommand(s))
 						})
@@ -375,7 +370,7 @@ func (a *app) parkedSessionPreview(w *workspace, term terminalInfo) {
 			})
 		})
 		hline()
-		pane := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(colors(t).card))
+		pane := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(pal.card))
 		if p.loading {
 			pane.Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))

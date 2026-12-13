@@ -136,8 +136,7 @@ func (a *app) posseSkillsBar() {
 
 // posseSkillsLine 是技能页列表顶上 Posse 技能的状态：没装、有更新时给按钮，有同名占着的写出来。
 func (a *app) posseSkillsLine() {
-	c := ui.Current()
-	t := c.Theme()
+	_, p := curPalette()
 	m := L()
 	st := a.posseSkills.st
 	if !a.posseSkills.read {
@@ -147,22 +146,22 @@ func (a *app) posseSkillsLine() {
 	if !pending && len(st.Taken) == 0 {
 		return
 	}
-	ui.Column().Style(s.Margin(0, navEnd, 4, trafficLightX-navPad), s.Padding(8, navPad), s.Gap(6), s.Radius(rControl), s.Background(colors(t).tint)).Children(func() {
+	ui.Column().Style(s.Margin(0, navEnd, 4, trafficLightX-navPad), s.Padding(8, navPad), s.Gap(6), s.Radius(rControl), s.Background(p.tint)).Children(func() {
 		if pending {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Icon(iconSkill).Style(s.FontSize(iconSize), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+				styledIcon(iconSkill, iconSize, s.Palette.Accent)
 				text, verb := m.SkillsPosseMissing(), m.SkillsPosseInstall()
 				if st.Installed() {
 					text, verb = m.SkillsPosseOutdated(), m.SkillsUpdate()
 				}
-				ui.Text(text).Style(s.FontSize(fsBody), s.Grow(1), s.Shrink(1))
+				bodyText(text, s.Grow(1), s.Shrink(1))
 				pressable(accentButton(verb)).OnClick(func() {
 					a.installPosseSkills(m)
 				})
 			})
 		}
 		if len(st.Taken) > 0 {
-			ui.Text(m.SkillsPosseTaken(strings.Join(st.Taken, m.SkillsListSeparator()))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
+			mutedText(m.SkillsPosseTaken(strings.Join(st.Taken, m.SkillsListSeparator())), s.LineHeight(1.45))
 		}
 	})
 }

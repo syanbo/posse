@@ -17,28 +17,28 @@ import (
 	"posse/locales"
 )
 
-// openRolesWindowNewBot 唤起「机器人」管理窗并直接进入新建机器人草稿态（供侧栏 +、全局 + 与管理窗复用）。
-func (a *app) openRolesWindowNewBot() {
+func (a *app) openRolesWindowTab(tab int, after func(*app)) {
 	owner := a.rolesOwner()
 	if owner == nil {
 		return
 	}
 	owner.openRolesWindow()
 	owner.guardRolesWindowLeave(func() {
-		owner.rolesWin.tab = 0
-		owner.startNewRoleDraftInWindow()
+		owner.rolesWin.tab = tab
+		if after != nil {
+			after(owner)
+		}
 	})
+}
+
+// openRolesWindowNewBot 唤起「机器人」管理窗并直接进入新建机器人草稿态（供侧栏 +、全局 + 与管理窗复用）。
+func (a *app) openRolesWindowNewBot() {
+	a.openRolesWindowTab(0, func(owner *app) { owner.startNewRoleDraftInWindow() })
 }
 
 // openRolesWindowToRole 唤起「机器人」管理窗并定位到指定机器人。
 func (a *app) openRolesWindowToRole(roleID string) {
-	owner := a.rolesOwner()
-	if owner == nil {
-		return
-	}
-	owner.openRolesWindow()
-	owner.guardRolesWindowLeave(func() {
-		owner.rolesWin.tab = 0
+	a.openRolesWindowTab(0, func(owner *app) {
 		if roleID != "" {
 			owner.selectRoleInWindow(roleID)
 		}
@@ -47,13 +47,7 @@ func (a *app) openRolesWindowToRole(roleID string) {
 
 // openRolesWindowToLark 唤起「机器人」管理窗并切到「飞书应用」Tab（可选定位指定飞书应用）。
 func (a *app) openRolesWindowToLark(botID string) {
-	owner := a.rolesOwner()
-	if owner == nil {
-		return
-	}
-	owner.openRolesWindow()
-	owner.guardRolesWindowLeave(func() {
-		owner.rolesWin.tab = 1
+	a.openRolesWindowTab(1, func(owner *app) {
 		if botID != "" {
 			owner.lark.selectedBotID = botID
 		}
@@ -62,6 +56,44 @@ func (a *app) openRolesWindowToLark(botID string) {
 		}
 		owner.invalidateRolesWindow()
 	})
+}
+
+func (a *app) callBotChatOpen(reqKey, method string, params map[string]string, onKey func(*app, string)) {
+	owner := a.rolesOwner()
+	if owner == nil || owner.c == nil || owner.rolesWin.botChatOpening == reqKey {
+		return
+	}
+	owner.rolesWin.botChatOpening = reqKey
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		var out struct {
+			Discussion struct {
+				Key string `json:"key"`
+			} `json:"discussion"`
+		}
+		err := owner.c.Call(ctx, method, params, &out)
+		cancel()
+		owner.update(func() {
+			if owner.rolesWin.botChatOpening == reqKey {
+				owner.rolesWin.botChatOpening = ""
+			}
+			if err != nil {
+				msg := errtext.Text(err)
+				owner.err, owner.roles.err = msg, msg
+				return
+			}
+			owner.err, owner.roles.err = "", ""
+			if out.Discussion.Key != "" {
+				if onKey != nil {
+					onKey(owner, out.Discussion.Key)
+				}
+				owner.discSeq.Store(0)
+				owner.wakePoll()
+				owner.openDiscTab(out.Discussion.Key)
+				owner.focusMainWindow()
+			}
+		})
+	}()
 }
 
 // openBotDirectChat 幂等打开（或新建）指定机器人的 1:1 专属直聊并聚焦主窗口。
@@ -79,96 +111,29 @@ func (a *app) openBotDirectChat(roleID string) {
 		}
 	}
 	for _, s := range owner.disc.list {
-		if s.Status == "archived" || s.Mirror {
-			continue
-		}
-		if s.BotID == roleID {
+		if s.Status != "archived" && !s.Mirror && s.BotID == roleID {
 			owner.openDiscTab(s.Key)
 			owner.focusMainWindow()
 			return
 		}
 	}
-	if owner.rolesWin.botChatOpening == roleID {
-		return
-	}
-	owner.rolesWin.botChatOpening = roleID
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		var out struct {
-			Discussion struct {
-				Key string `json:"key"`
-			} `json:"discussion"`
-		}
-		err := owner.c.Call(ctx, "bot.chat.open", map[string]string{"id": roleID}, &out)
-		cancel()
-		owner.update(func() {
-			if owner.rolesWin.botChatOpening == roleID {
-				owner.rolesWin.botChatOpening = ""
-			}
-			if err != nil {
-				msg := errtext.Text(err)
-				owner.err = msg
-				owner.roles.err = msg
-				return
-			}
-			owner.err = ""
-			owner.roles.err = ""
-			if out.Discussion.Key != "" {
-				owner.discSeq.Store(0)
-				owner.wakePoll()
-				owner.openDiscTab(out.Discussion.Key)
-				owner.focusMainWindow()
-			}
-		})
-	}()
+	owner.callBotChatOpen(roleID, "bot.chat.open", map[string]string{"id": roleID}, nil)
 }
 
 // createBotChat 为指定机器人新建一条并行 1:1 会话，可显式指定工作项目/工作区（留空则使用机器人默认工作区）。
 func (a *app) createBotChat(roleID, workspaceID string) {
-	owner := a.rolesOwner()
-	if owner == nil || owner.c == nil || strings.TrimSpace(roleID) == "" {
+	if strings.TrimSpace(roleID) == "" {
 		return
 	}
-	reqKey := roleID + "\x00" + strings.TrimSpace(workspaceID)
-	if owner.rolesWin.botChatOpening == reqKey {
-		return
-	}
-	owner.rolesWin.botChatOpening = reqKey
+	ws := strings.TrimSpace(workspaceID)
 	params := map[string]string{"id": roleID}
-	if ws := strings.TrimSpace(workspaceID); ws != "" {
+	if ws != "" {
 		params["workspaceId"] = ws
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		var out struct {
-			Discussion struct {
-				Key string `json:"key"`
-			} `json:"discussion"`
-		}
-		err := owner.c.Call(ctx, "bot.chat.create", params, &out)
-		cancel()
-		owner.update(func() {
-			if owner.rolesWin.botChatOpening == reqKey {
-				owner.rolesWin.botChatOpening = ""
-			}
-			if err != nil {
-				msg := errtext.Text(err)
-				owner.err = msg
-				owner.roles.err = msg
-				return
-			}
-			owner.err = ""
-			owner.roles.err = ""
-			if out.Discussion.Key != "" {
-				owner.pinHotBot(roleID)
-				*owner.botTreeOpenPtr(roleID) = true
-				owner.discSeq.Store(0)
-				owner.wakePoll()
-				owner.openDiscTab(out.Discussion.Key)
-				owner.focusMainWindow()
-			}
-		})
-	}()
+	a.callBotChatOpen(roleID+"\x00"+ws, "bot.chat.create", params, func(owner *app, _ string) {
+		owner.pinHotBot(roleID)
+		*owner.botTreeOpenPtr(roleID) = true
+	})
 }
 
 // switchBotChatWorkspace 为指定机器人并行会话跨项目切换工作项目/工作区。
@@ -281,6 +246,15 @@ func (a *app) populateBotWorkspaceMenu(pm *popMenu, m locales.Messages, currentW
 			pm.Separator()
 		}
 	}
+	addItem := func(w workspace, ic *ui.SVG) {
+		it := pm.Item(a.botWorkspaceOptionLabel(m, w)).Icon(ic)
+		if currentWSID != "" {
+			it.Checked(w.ID == currentWSID)
+		}
+		if it.Chosen() {
+			onPick(w.ID)
+		}
+	}
 	var scratchWS []workspace
 	addedProject := false
 	for _, p := range a.projects {
@@ -293,14 +267,7 @@ func (a *app) populateBotWorkspaceMenu(pm *popMenu, m locales.Messages, currentW
 			continue
 		}
 		for _, w := range wsList {
-			label := a.botWorkspaceOptionLabel(m, w)
-			it := pm.Item(label).Icon(iconFolder)
-			if currentWSID != "" {
-				it.Checked(w.ID == currentWSID)
-			}
-			if it.Chosen() {
-				onPick(w.ID)
-			}
+			addItem(w, iconFolder)
 			addedProject = true
 		}
 	}
@@ -309,14 +276,7 @@ func (a *app) populateBotWorkspaceMenu(pm *popMenu, m locales.Messages, currentW
 			pm.Separator()
 		}
 		for _, w := range scratchWS {
-			label := a.botWorkspaceOptionLabel(m, w)
-			it := pm.Item(label).Icon(iconScratch)
-			if currentWSID != "" {
-				it.Checked(w.ID == currentWSID)
-			}
-			if it.Chosen() {
-				onPick(w.ID)
-			}
+			addItem(w, iconScratch)
 		}
 	}
 }
@@ -400,35 +360,48 @@ func (a *app) unbindRoleFromLarkDM(bot lark.BotConfig) {
 	a.saveLarkBot(next)
 }
 
+func larkNoMentionBadge(m locales.Messages, eff lark.BotConfig, noMention bool, p palette) {
+	if !noMention {
+		return
+	}
+	badge := m.LarkChatNoMentionBadge()
+	if eff.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist {
+		badge = m.LarkChatNoMentionAllowlistBadge()
+	}
+	smallText(badge, p.sage, style.NoShrink(true))
+}
+
+func larkBotStateInfo(m locales.Messages, bot lark.BotConfig, st lark.BotStatus, p palette) (label string, dotCol, stateCol style.Color) {
+	if !bot.Enabled {
+		return m.LarkStateOff(), p.faint, style.Palette.TextMuted
+	}
+	if st.MsgReady && st.CardReady {
+		return m.LarkStateReady(), p.sage, p.sage
+	}
+	return m.LarkStateConnecting(), p.honey, p.honey
+}
+
 // roleLarkDeployCard 在机器人详情页直接展示与管理该机器人接管的飞书单聊与同事群分身（原地派驻/解绑，零跨窗跳转）。
 func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemory string) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := currentTheme(c), colors(currentTheme(c))
+	_, p := curPalette()
 	l := &owner.lark
 	if (!l.loaded || time.Since(l.loadedAt) > 15*time.Second) && !l.loading && owner.c != nil {
 		owner.loadLark()
 	}
 
-	type dmRef struct {
-		bot lark.BotConfig
-	}
 	type grpRef struct {
 		bot lark.BotConfig
 		ov  lark.ChatOverride
 	}
-	var dms []dmRef
+	var dms []lark.BotConfig
 	var grps []grpRef
 	for _, b := range l.bots {
 		if b.TargetBotID == roleID {
-			dms = append(dms, dmRef{bot: b})
+			dms = append(dms, b)
 		}
 		for _, ch := range b.Chats {
-			effRole := ch.TargetBotID
-			if effRole == "" {
-				effRole = b.TargetBotID
-			}
-			if effRole == roleID {
+			if cmp.Or(ch.TargetBotID, b.TargetBotID) == roleID {
 				grps = append(grps, grpRef{bot: b, ov: ch})
 			}
 		}
@@ -436,30 +409,22 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 
 	inlineEditingThisRole := l.chatEditing && l.chatEditOriginTab == 0 && l.chatEditOriginBotID == roleID && owner.rolesWin.tab == 0
 
-	settingsGroupCard().Style(style.Padding(12, 16), style.Gap(12)).Children(func() {
+	rolesSectionCard(12, func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Text(m.BotsLarkDeployTitle()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+			rolesFieldLabel(m.BotsLarkDeployTitle())
 			ui.Spacer()
 			if len(l.bots) == 0 {
-				pressable(textButton(m.BotsTabLarkApps())).OnClick(func() {
-					owner.openRolesWindowToLark("")
-				})
+				pressable(textButton(m.BotsTabLarkApps())).OnClick(func() { owner.openRolesWindowToLark("") })
 			} else if inlineEditingThisRole {
-				pressable(textButton(m.CommonCancel())).OnClick(func() {
-					owner.closeLarkChatEditor()
-					owner.markDirty()
-				})
+				pressable(textButton(m.CommonCancel())).OnClick(func() { owner.closeLarkChatEditor(); owner.markDirty() })
 			} else {
 				pressable(compactButton(m.BotsLarkDeployAdd())).OnClick(func() {
-					targetApp := l.bots[0]
 					defWS := ""
-					if r := owner.findGlobalRole(roleID); r != nil && r.DefaultWorkspaceID != "" {
+					if r := owner.findGlobalRole(roleID); r != nil {
 						defWS = r.DefaultWorkspaceID
 					}
-					owner.openLarkChatEditor(targetApp.ID, lark.ChatOverride{
-						TargetBotID:   roleID,
-						WorkspaceID:   defWS,
-						TriggerPolicy: lark.TriggerGroup,
+					owner.openLarkChatEditor(l.bots[0].ID, lark.ChatOverride{
+						TargetBotID: roleID, WorkspaceID: defWS, TriggerPolicy: lark.TriggerGroup,
 					}, true)
 					owner.markDirty()
 				})
@@ -467,62 +432,40 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 		})
 
 		if len(dms) == 0 && len(grps) == 0 && !inlineEditingThisRole {
-			ui.Text(m.BotsLarkDeployEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
+			smallText(m.BotsLarkDeployEmpty(), p.faint)
 		}
 
-		for _, dm := range dms {
-			bot := dm.bot
+		for _, bot := range dms {
+			bot := bot
 			ui.Row().Key("rw-ldm-"+bot.ID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
-				ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(soft(t, p.sage)), style.NoShrink(true)).Children(func() {
-					ui.Text(m.BotsLarkDmBadge()).Style(style.FontSize(fsSmall), style.TextColor(p.sage), style.SingleLine(true))
-				})
+				rolesSoftBadge(m.BotsLarkDmBadge(), p.sage)
 				ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-					ui.Text(cmp.Or(bot.Name, bot.Profile)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-					ui.Text(bot.Profile).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					bodyText(cmp.Or(bot.Name, bot.Profile), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+					mutedText(bot.Profile, style.Font(monoFont), style.SingleLine(true))
 				})
-				pressable(textButton(m.BotsTabLarkApps())).OnClick(func() {
-					owner.openRolesWindowToLark(bot.ID)
-				})
-				pressable(textButton(m.BotsUnbind())).OnClick(func() {
-					owner.unbindRoleFromLarkDM(bot)
-					owner.markDirty()
-				})
+				pressable(textButton(m.BotsTabLarkApps())).OnClick(func() { owner.openRolesWindowToLark(bot.ID) })
+				pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.unbindRoleFromLarkDM(bot); owner.markDirty() })
 			})
 		}
 
 		for _, g := range grps {
 			bot, ov := g.bot, g.ov
 			eff, noMention := bot.EffectiveForChat(ov.ChatID)
-			title := cmp.Or(ov.Name, ov.ChatID)
 			ui.Row().Key("rw-lgrp-"+bot.ID+"-"+ov.ChatID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
-				ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.tint), style.NoShrink(true)).Children(func() {
-					ui.Text(m.BotsLarkGroupBadge()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.SingleLine(true))
-				})
+				rolesBadge(m.BotsLarkGroupBadge(), p.tint, style.Palette.Accent)
 				ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
-						if noMention {
-							badge := m.LarkChatNoMentionBadge()
-							if eff.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist {
-								badge = m.LarkChatNoMentionAllowlistBadge()
-							}
-							ui.Text(badge).Style(style.FontSize(fsSmall), style.TextColor(p.sage), style.NoShrink(true))
-						}
+						bodyText(cmp.Or(ov.Name, ov.ChatID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
+						larkNoMentionBadge(m, eff, noMention, p)
 					})
 					meta := cmp.Or(bot.Name, bot.Profile)
 					if wl := owner.larkWorkspaceLabel(m, eff.WorkspaceID); wl != "" {
 						meta += " · " + wl
 					}
-					ui.Text(meta).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					mutedText(meta, style.SingleLine(true))
 				})
-				pressable(textButton(m.LarkEditBot())).OnClick(func() {
-					owner.openLarkChatEditor(bot.ID, ov, false)
-					owner.markDirty()
-				})
-				pressable(textButton(m.BotsUnbind())).OnClick(func() {
-					owner.deleteLarkChat(bot.ID, ov.ChatID)
-					owner.markDirty()
-				})
+				pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkChatEditor(bot.ID, ov, false); owner.markDirty() })
+				pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.deleteLarkChat(bot.ID, ov.ChatID); owner.markDirty() })
 			})
 		}
 
@@ -530,14 +473,14 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 		if inlineEditingThisRole {
 			if len(l.bots) > 1 {
 				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-					ui.Text(m.BotsTabLarkApps()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+					mutedText(m.BotsTabLarkApps(), style.NoShrink(true))
 					for _, b := range l.bots {
 						bot := b
-						selected := l.chatBotID == bot.ID
-						if selected {
-							pressable(compactTintButton(cmp.Or(bot.Name, bot.Profile))).Key("rw-lapp-" + bot.ID)
+						name := cmp.Or(bot.Name, bot.Profile)
+						if l.chatBotID == bot.ID {
+							pressable(compactTintButton(name)).Key("rw-lapp-" + bot.ID)
 						} else {
-							pressable(compactButton(cmp.Or(bot.Name, bot.Profile))).Key("rw-lapp-" + bot.ID).OnClick(func() {
+							pressable(compactButton(name)).Key("rw-lapp-" + bot.ID).OnClick(func() {
 								l.chatBotID = bot.ID
 								l.chatListLoaded = false
 								owner.loadLarkBotChats(bot.ID)
@@ -557,9 +500,7 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 				}
 			}
 			if effTrig != "" && effTrig != lark.TriggerSelf && strings.TrimSpace(roleMemory) != "" {
-				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.honey))).Children(func() {
-					ui.Text(m.BotsLarkPublicMemoryWarn()).Style(style.FontSize(fsSmall), style.TextColor(p.honey))
-				})
+				rolesAlertBox(p.honey, m.BotsLarkPublicMemoryWarn())
 			}
 			owner.larkChatEditor()
 		}
@@ -568,9 +509,8 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 
 // rolesMasterLarkList 渲染「飞书应用」Tab 左栏的应用列表（带实时长连接状态与分身计数）。
 func (a *app) rolesMasterLarkList(m locales.Messages) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := currentTheme(c), colors(currentTheme(c))
+	_, p := curPalette()
 	l := &owner.lark
 	if (!l.loaded || time.Since(l.loadedAt) > 10*time.Second) && !l.loading && owner.c != nil {
 		owner.loadLark()
@@ -578,15 +518,12 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 
 	if l.editing && l.draft.ID == "" {
 		draftTitle := cmp.Or(strings.TrimSpace(l.draft.Name), m.LarkAddBot())
-		row := ui.Row().Key("rw-lark-draft").Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(p.tint), style.BorderWidth(hairline), style.BorderColor(style.Palette.Accent)).Role(ui.RoleTab).Checked(true).Focusable()
-		row.Children(func() {
+		rolesDraftRow("rw-lark-draft", func() {
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				ui.Text(draftTitle).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-				ui.Text(cmp.Or(l.draft.Profile, "lark-cli")).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				bodyText(draftTitle, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+				mutedText(cmp.Or(l.draft.Profile, "lark-cli"), style.Font(monoFont), style.SingleLine(true))
 			})
-			ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(soft(t, p.honey)), style.NoShrink(true)).Children(func() {
-				ui.Text(m.BotsDraftBadge()).Style(style.FontSize(fsSmall), style.TextColor(p.honey), style.SingleLine(true))
-			})
+			rolesSoftBadge(m.BotsDraftBadge(), p.honey)
 		})
 	}
 
@@ -594,42 +531,22 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 	matched := 0
 	for _, b := range l.bots {
 		bot := b
-		if q != "" &&
-			!strings.Contains(strings.ToLower(bot.Name), q) &&
-			!strings.Contains(strings.ToLower(bot.Profile), q) {
+		if q != "" && !strings.Contains(strings.ToLower(bot.Name), q) && !strings.Contains(strings.ToLower(bot.Profile), q) {
 			continue
 		}
 		matched++
 		active := l.selectedBotID == bot.ID && !(l.editing && l.draft.ID == "")
-		border := style.Transparent
-		if active {
-			border = p.line
-		}
-		st := l.statuses[bot.ID]
-		dotColor := p.faint
-		if bot.Enabled {
-			if st.MsgReady && st.CardReady {
-				dotColor = p.sage
-			} else {
-				dotColor = p.honey
-			}
-		}
-		row := ui.Row().Key("rw-lark-app-"+bot.ID).Style(style.Padding(8, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.BorderWidth(hairline), style.BorderColor(border), hoverColorTransition).Role(ui.RoleTab).Checked(active).Focusable()
-		if active {
-			row.Style(style.Background(p.fill))
-		} else {
-			row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)))
-		}
-		row.Children(func() {
-			dot := sz(8)
-			ui.Box().Style(style.Width(dot), style.Height(dot), style.Radius(full(dot)), style.Background(dotColor), style.NoShrink(true))
+		_, dotColor, _ := larkBotStateInfo(m, bot, l.statuses[bot.ID], p)
+		row := rolesMasterRow("rw-lark-app-"+bot.ID, active, func() {
+			d := sz(8)
+			ui.Box().Style(style.Width(d), style.Height(d), style.Radius(full(d)), style.Background(dotColor), style.NoShrink(true))
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				ui.Text(cmp.Or(bot.Name, bot.Profile)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+				bodyText(cmp.Or(bot.Name, bot.Profile), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 				sub := bot.Profile
 				if len(bot.Chats) > 0 {
 					sub = fmt.Sprintf("%s · %d %s", bot.Profile, len(bot.Chats), m.LarkChatsTitle())
 				}
-				ui.Text(sub).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				mutedText(sub, style.Font(monoFont), style.SingleLine(true))
 			})
 		})
 		row.OnClick(func() {
@@ -640,15 +557,14 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 		})
 	}
 	if matched == 0 && !(l.editing && l.draft.ID == "") {
-		ui.Text(m.LarkEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 8))
+		mutedText(m.LarkEmpty(), style.Padding(12, 8))
 	}
 }
 
 // rolesDetailLarkPane 渲染「飞书应用」Tab 右栏：应用连接状态、默认单聊接待机器人与全部同事群分身总览。
 func (a *app) rolesDetailLarkPane(m locales.Messages) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	t, p := currentTheme(c), colors(currentTheme(c))
+	_, p := curPalette()
 	l := &owner.lark
 
 	// 确保选中态有效
@@ -670,7 +586,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 		ui.ScrollView().Key("rw-lark-bot-edit-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 			ui.Column().Style(style.Padding(16, 16, 24, 16), style.Gap(12)).Children(func() {
 				if l.err != "" {
-					ui.Text(l.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+					smallText(l.err, style.Palette.Danger)
 				}
 				owner.larkBotEditor()
 			})
@@ -679,52 +595,32 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 	}
 
 	if cur == nil {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24), style.Gap(12)).Children(func() {
-			ui.Text(m.LarkTitle()).Style(style.FontSize(fsTitle), style.FontWeight(style.Weight(fwMedium)))
-			ui.Text(m.LarkEmpty()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
-			pressable(accentButton(m.LarkAddBot())).OnClick(func() {
-				owner.startNewLarkBot()
-				owner.markDirty()
-			})
+		emptyState(nil, m.LarkTitle(), m.LarkEmpty(), func() {
+			pressable(accentButton(m.LarkAddBot())).OnClick(func() { owner.startNewLarkBot(); owner.markDirty() })
 		})
 		return
 	}
 
 	bot := *cur
 	st := l.statuses[bot.ID]
-	stateLabel, stateColor := m.LarkStateOff(), style.Palette.TextMuted
-	if bot.Enabled {
-		if st.MsgReady && st.CardReady {
-			stateLabel, stateColor = m.LarkStateReady(), p.sage
-		} else {
-			stateLabel, stateColor = m.LarkStateConnecting(), p.honey
-		}
-	}
+	stateLabel, _, stateColor := larkBotStateInfo(m, bot, st, p)
 
 	// 顶部详情栏
-	ui.Row().Key("rw-lark-head").Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+	rolesDetailHeader("rw-lark-head", func() {
 		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				titleText(cmp.Or(bot.Name, bot.Profile), fsTitle)
-				ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(soft(t, stateColor)), style.NoShrink(true)).Children(func() {
-					ui.Text(stateLabel).Style(style.FontSize(fsSmall), style.TextColor(stateColor), style.SingleLine(true))
-				})
+				rolesSoftBadge(stateLabel, stateColor)
 			})
-			ui.Text(bot.Profile).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(p.faint), style.SingleLine(true))
+			smallText(bot.Profile, p.faint, style.Font(monoFont), style.SingleLine(true))
 		})
 		onSig := ui.NewSignal(bot.Enabled)
 		ui.Switch(onSig, "").Key("rw-lark-en-" + bot.ID).Label(bot.Name).OnChange(func() {
 			owner.toggleLarkBot(bot.ID, onSig.Peek())
 			owner.markDirty()
 		})
-		pressable(textButton(m.LarkEditBot())).OnClick(func() {
-			owner.openLarkBotEditor(bot)
-			owner.markDirty()
-		})
-		pressable(pillDangerButton(m.LarkDeleteBot())).OnClick(func() {
-			owner.deleteLarkBot(bot.ID)
-			owner.markDirty()
-		})
+		pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkBotEditor(bot); owner.markDirty() })
+		pressable(pillDangerButton(m.LarkDeleteBot())).OnClick(func() { owner.deleteLarkBot(bot.ID); owner.markDirty() })
 	})
 
 	hline()
@@ -732,57 +628,48 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 	ui.ScrollView().Key("rw-lark-detail-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Padding(16), style.Gap(16)).Children(func() {
 			if l.err != "" {
-				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger))).Children(func() {
-					ui.Text(l.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
-				})
+				rolesAlertBox(style.Palette.Danger, l.err)
 			}
 			if st.LastError != "" {
-				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger))).Children(func() {
-					ui.Text(st.LastError).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
-				})
+				rolesAlertBox(style.Palette.Danger, st.LastError)
 			}
 
 			// 应用连接与默认单聊摘要卡
-			settingsGroupCard().Style(style.Padding(12, 16), style.Gap(8)).Children(func() {
-				ui.Text(m.LarkNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				if l.owner != "" {
+			rolesSectionCard(8, func() {
+				mutedText(m.LarkNote())
+				kvRow := func(label string, val func()) {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Text(m.LarkOwnerLabel()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+						mutedText(label, style.NoShrink(true))
 						ui.Spacer()
-						ui.Text(l.owner).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.Shrink(1))
+						val()
 					})
 				}
+				if l.owner != "" {
+					kvRow(m.LarkOwnerLabel(), func() { mutedText(l.owner, style.Font(monoFont), style.Shrink(1)) })
+				}
 				boundRole := owner.findGlobalRole(bot.TargetBotID)
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(m.LarkBindRole()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-					ui.Spacer()
+				kvRow(m.LarkBindRole(), func() {
 					if boundRole != nil {
 						btn := ui.Row().Key("rw-lark-jump-dm-role").Style(style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Background(p.fill), style.Align(style.Center)).Role(ui.RoleButton).Focusable()
 						btn.Children(func() {
 							owner.roleAvatar(*boundRole, smallIcon())
-							ui.Text(boundRole.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent), style.SingleLine(true))
+							smallText(boundRole.Name, style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 						})
-						btn.OnClick(func() {
-							owner.openRolesWindowToRole(boundRole.ID)
-						})
+						btn.OnClick(func() { owner.openRolesWindowToRole(boundRole.ID) })
 					} else {
-						ui.Text(m.LarkRoleUnbound()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
+						smallText(m.LarkRoleUnbound(), p.faint)
 					}
 				})
 				if wl := owner.larkWorkspaceLabel(m, bot.WorkspaceID); wl != "" {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Text(m.LarkFieldWorkspace()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-						ui.Spacer()
-						ui.Text(wl).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.SingleLine(true))
-					})
+					kvRow(m.LarkFieldWorkspace(), func() { smallText(wl, style.Palette.Text, style.SingleLine(true)) })
 				}
 			})
 
 			// 全部同事群分身总览卡
-			settingsGroupCard().Style(style.Padding(12, 16), style.Gap(12)).Children(func() {
+			rolesSectionCard(12, func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(m.LarkChatsTitle()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
-					ui.Text(m.LarkChatsHint()).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.Shrink(1))
+					rolesFieldLabel(m.LarkChatsTitle())
+					smallText(m.LarkChatsHint(), p.faint, style.Shrink(1))
 					ui.Spacer()
 					pressable(compactButton(m.LarkAddChat())).OnClick(func() {
 						owner.openLarkChatEditor(bot.ID, lark.ChatOverride{}, true)
@@ -791,54 +678,39 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 				})
 				editingHere := l.chatEditing && l.chatEditOriginTab == 1 && l.chatBotID == bot.ID
 				if len(bot.Chats) == 0 && !editingHere {
-					ui.Text(m.LarkChatsEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
+					smallText(m.LarkChatsEmpty(), p.faint)
 				}
 				for _, ch := range bot.Chats {
 					ov := ch
 					eff, noMention := bot.EffectiveForChat(ov.ChatID)
 					chatRole := owner.findGlobalRole(eff.TargetBotID)
-					title := cmp.Or(ov.Name, ov.ChatID)
 					ui.Row().Key("rw-lark-ov-"+bot.ID+"-"+ov.ChatID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
 						if chatRole != nil {
 							owner.roleAvatar(*chatRole, iconSize)
 						}
 						ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-								ui.Text(title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
-								if noMention {
-									badge := m.LarkChatNoMentionBadge()
-									if eff.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist {
-										badge = m.LarkChatNoMentionAllowlistBadge()
-									}
-									ui.Text(badge).Style(style.FontSize(fsSmall), style.TextColor(p.sage), style.NoShrink(true))
-								}
+								bodyText(cmp.Or(ov.Name, ov.ChatID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
+								larkNoMentionBadge(m, eff, noMention, p)
 								if ov.Name != "" {
-									ui.Text(shortChatID(ov.ChatID)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(p.faint), style.NoShrink(true))
+									smallText(shortChatID(ov.ChatID), p.faint, style.Font(monoFont), style.NoShrink(true))
 								}
 							})
 							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 								if chatRole != nil {
 									rbtn := ui.Box().Key("rw-lark-ov-role-" + ov.ChatID).Role(ui.RoleButton).Focusable()
 									rbtn.Children(func() {
-										ui.Text(chatRole.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Accent), style.SingleLine(true))
+										smallText(chatRole.Name, style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 									})
-									rbtn.OnClick(func() {
-										owner.openRolesWindowToRole(chatRole.ID)
-									})
+									rbtn.OnClick(func() { owner.openRolesWindowToRole(chatRole.ID) })
 								}
 								if wl := owner.larkWorkspaceLabel(m, eff.WorkspaceID); wl != "" {
-									ui.Text(wl).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+									mutedText(wl, style.SingleLine(true))
 								}
 							})
 						})
-						pressable(textButton(m.LarkEditBot())).OnClick(func() {
-							owner.openLarkChatEditor(bot.ID, ov, false)
-							owner.markDirty()
-						})
-						pressable(textButton(m.BotsUnbind())).OnClick(func() {
-							owner.deleteLarkChat(bot.ID, ov.ChatID)
-							owner.markDirty()
-						})
+						pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkChatEditor(bot.ID, ov, false); owner.markDirty() })
+						pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.deleteLarkChat(bot.ID, ov.ChatID); owner.markDirty() })
 					})
 				}
 				if editingHere {

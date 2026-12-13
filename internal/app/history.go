@@ -93,39 +93,20 @@ func (d *historyDetail) visible(tools bool, hitSeq int) []transcriptItem {
 	d.items, d.itemsKey = d.items[:0], key
 	for i := 0; i < len(d.Messages); i++ {
 		m := d.Messages[i]
-		if m.Role == "reasoning" {
-			j := i
-			for j < len(d.Messages) && d.Messages[j].Role == "reasoning" {
-				j++
-			}
-			run := d.Messages[i:j]
-			hit := slices.ContainsFunc(run, func(t history.Message) bool { return t.Seq == hitSeq })
-			d.items = append(d.items, transcriptItem{msg: run[0], tools: run})
-			if d.opened[run[0].Seq] || hit {
-				for _, t := range run {
-					d.items = append(d.items, transcriptItem{msg: t})
-				}
-			}
-			i = j - 1
-			continue
-		}
-		if m.Role != "tool" || tools {
+		if m.Role != "reasoning" && (m.Role != "tool" || tools) {
 			d.items = append(d.items, transcriptItem{msg: m})
 			continue
 		}
 		j := i
-		for j < len(d.Messages) && d.Messages[j].Role == "tool" {
+		for j < len(d.Messages) && d.Messages[j].Role == m.Role {
 			j++
 		}
 		run := d.Messages[i:j]
-		hit := slices.ContainsFunc(run, func(t history.Message) bool { return t.Seq == hitSeq })
-		if d.opened[run[0].Seq] || hit {
-			d.items = append(d.items, transcriptItem{msg: run[0], tools: run})
+		d.items = append(d.items, transcriptItem{msg: run[0], tools: run})
+		if d.opened[run[0].Seq] || slices.ContainsFunc(run, func(t history.Message) bool { return t.Seq == hitSeq }) {
 			for _, t := range run {
 				d.items = append(d.items, transcriptItem{msg: t})
 			}
-		} else {
-			d.items = append(d.items, transcriptItem{msg: run[0], tools: run})
 		}
 		i = j - 1
 	}
@@ -530,6 +511,51 @@ func (a *app) setHistoryVisible(v bool) {
 	}
 }
 
+func (r appRequest) showHistory(ctx context.Context, s history.Session) (historyDetail, error) {
+	var d historyDetail
+	err := r.invoke(ctx, "history.show", map[string]any{"session": s.ID, "path": s.Path, "context": true}, &d)
+	if err == nil && d.Context == nil && r.client != nil && !r.client.Remote {
+		// 旧本机服务端没有上下文字段；远端即使缺字段也不能按其路径读本机文件。
+		value, _ := history.ReadContext(d.Session.Agent, d.Session.Path, d.Session.Model)
+		d.Context = &value
+	}
+	return d, err
+}
+
+func (a *app) fetchSessionDetail(sess history.Session, key string, reload bool) {
+	h := &a.history
+	h.detailReq++
+	req, r := h.detailReq, a.request()
+	go func() {
+		ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
+		d, err := r.showHistory(ctx, sess)
+		cancel()
+		r.update(func() {
+			if h.sel != key || h.detailReq != req || (reload && h.detail == nil) {
+				return
+			}
+			if err != nil {
+				if reload {
+					var re *rpc.Error
+					if errors.As(err, &re) && re.Code == rpc.CodeNotFound {
+						h.detail.closeImages()
+						h.sel, h.detail = "", nil
+					}
+					return
+				}
+				a.err = errtext.Text(err)
+				return
+			}
+			if reload {
+				d.opened, d.openedV = h.detail.opened, h.detail.openedV
+			}
+			h.detail.closeImages()
+			d.request, d.imageReq = r, req
+			h.detail = &d
+		})
+	}()
+}
+
 // selectSession 打开一个会话。按会话文件认：同一个 ID 可能是几个不同的会话（见 history.FindPath）。
 func (a *app) selectSession(sess history.Session, seq int) {
 	h := &a.history
@@ -539,31 +565,7 @@ func (a *app) selectSession(sess history.Session, seq int) {
 	if h.detail != nil && sessionKey(h.detail.Session) != key {
 		h.detail = nil
 	}
-	h.detailReq++
-	req, r := h.detailReq, a.request()
-	go func() {
-		var d historyDetail
-		ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
-		err := r.invoke(ctx, "history.show", map[string]any{"session": sess.ID, "path": sess.Path, "context": true}, &d)
-		cancel()
-		if err == nil && d.Context == nil && !r.client.Remote {
-			// 旧本机服务端没有上下文字段；远端即使缺字段也不能按其路径读本机文件。
-			value, _ := history.ReadContext(d.Session.Agent, d.Session.Path, d.Session.Model)
-			d.Context = &value
-		}
-		r.update(func() {
-			if h.sel != key || h.detailReq != req {
-				return
-			}
-			if err != nil {
-				a.err = errtext.Text(err)
-				return
-			}
-			h.detail.closeImages()
-			d.request, d.imageReq = r, req
-			h.detail = &d
-		})
-	}()
+	a.fetchSessionDetail(sess, key, false)
 }
 
 // reloadOpenDetail 在索引更新后重读打开着的会话，展开状态和滚动位置留着。
@@ -572,37 +574,7 @@ func (a *app) reloadOpenDetail() {
 	if h.detail == nil || h.sel == "" {
 		return
 	}
-	sess := h.detail.Session
-	key := h.sel
-	h.detailReq++
-	req, r := h.detailReq, a.request()
-	go func() {
-		var d historyDetail
-		ctx, cancel := context.WithTimeout(a.windowContext(), 30*time.Second)
-		err := r.invoke(ctx, "history.show", map[string]any{"session": sess.ID, "path": sess.Path, "context": true}, &d)
-		cancel()
-		if err == nil && d.Context == nil && !r.client.Remote {
-			value, _ := history.ReadContext(d.Session.Agent, d.Session.Path, d.Session.Model)
-			d.Context = &value
-		}
-		r.update(func() {
-			if h.sel != key || h.detailReq != req || h.detail == nil {
-				return
-			}
-			if err != nil {
-				var re *rpc.Error
-				if errors.As(err, &re) && re.Code == rpc.CodeNotFound {
-					h.detail.closeImages()
-					h.sel, h.detail = "", nil
-				}
-				return
-			}
-			d.opened, d.openedV = h.detail.opened, h.detail.openedV
-			d.request, d.imageReq = r, req
-			h.detail.closeImages()
-			h.detail = &d
-		})
-	}()
+	a.fetchSessionDetail(h.detail.Session, h.sel, true)
 }
 
 // resumeSessionWith 在 posse 里继续会话；会话目录不在任何工作区时，问一句再把目录加成项目。
@@ -699,22 +671,18 @@ func (a *app) historyResumeDialog() {
 						}
 						any = true
 						ws := w
-						icon := func() { ui.Icon(iconFolder).Style(style.FontSize(iconSize), style.TextColor(style.Palette.TextMuted)) }
+						icon := func() { styledIcon(iconFolder, iconSize, style.Palette.TextMuted) }
 						a.navRowAt("history-resume:"+ws.ID, false, icon, a.workspaceTitle(m, &ws), shortPath(ws.Path), "", nil).OnClick(func() {
 							openSig.Set(false)
 							p.request.resumeSession(m, p.session, ws.ID, p.onResumed)
 						})
 					}
 					if !any {
-						ui.Text(m.HistoryNoWorkspace()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						mutedText(m.HistoryNoWorkspace())
 					}
 				})
 			})
-			ui.Row().Style(style.Justify(style.End)).Children(func() {
-				pressable(textButton(m.CommonCancel())).OnClick(func() {
-					openSig.Set(false)
-				})
-			})
+			dialogFooter(m.CommonCancel(), func() { openSig.Set(false) }, nil)
 		})
 	})
 }
@@ -745,8 +713,8 @@ func agoInline(m locales.Messages, t time.Time) string {
 func sessionMessageCount(m locales.Messages, n int) {
 	count := m.HistoryMessageCount(n)
 	ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Label(count).Tooltip(count).Children(func() {
-		ui.Icon(iconDiscussion).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-		ui.Text(thousands(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+		styledIcon(iconDiscussion, fsSmall, style.Palette.TextMuted)
+		mutedText(thousands(n), style.FontFeatures("tnum"))
 	})
 }
 
@@ -756,7 +724,7 @@ func sessionMeta(s history.Session) {
 	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.MinWidth(0)).Children(func() {
 		sessionMessageCount(m, s.Messages)
 		if label := sessionModelLabel(m, s); label != "" {
-			ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(sessionModelTip(m, s))
+			mutedText(label, style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(sessionModelTip(m, s))
 		}
 	})
 }
@@ -857,11 +825,11 @@ func sessionPreviewWidget(m locales.Messages, s history.Session, hit *history.Hi
 			return
 		}
 		if prev != "" && previewLineWeight(last) <= 24 {
-			ui.Text(prev).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.LineHeight(1.35), style.MinWidth(0))
-			ui.Text(last).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.LineHeight(1.35), style.MinWidth(0))
+			mutedText(prev, style.SingleLine(true), style.LineHeight(1.35), style.MinWidth(0))
+			mutedText(last, style.SingleLine(true), style.LineHeight(1.35), style.MinWidth(0))
 			return
 		}
-		ui.Text(last).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.LineHeight(1.35))
+		mutedText(last, style.MaxLines(2), style.LineHeight(1.35))
 	})
 }
 
@@ -1030,7 +998,7 @@ func (a *app) historySidebarBody() {
 			// 进度与转圈固定留在顶栏行内，避免插在列表上方导致会话列表上下抖动。
 			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Children(func() {
 				if progress != "" {
-					ui.Text(progress).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					mutedText(progress, style.FontFeatures("tnum"), style.SingleLine(true))
 				}
 				ui.Box().Style(style.Width(compactBox()), style.Height(compactBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 					hexSpinner(fsBody, style.Palette.TextMuted, tip)
@@ -1185,9 +1153,9 @@ func (a *app) historyTotals() {
 	}
 	ui.Column().Style(style.Padding(12, 20, 8, 20), style.Gap(8)).Children(func() {
 		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-			ui.Text(count).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"))
+			bodyText(count, style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"))
 			if h.resAgent == 0 || h.resQuery != "" {
-				ui.Text(messages).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+				mutedText(messages, style.FontFeatures("tnum"))
 			}
 		})
 		if h.resAgent != 0 {
@@ -1201,7 +1169,7 @@ func (a *app) historyTotals() {
 				}
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					agentTile(ag, smallIcon())
-					ui.Text(thousands(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted)).Tooltip(agentTitle(ag))
+					mutedText(thousands(n), style.FontFeatures("tnum")).Tooltip(agentTitle(ag))
 				})
 			}
 		})
@@ -1255,10 +1223,10 @@ func contextMeta(d *historyDetail) func() {
 	return func() {
 		ctx := d.Context
 		if ctx.Window <= 0 {
-			ui.Text(L().HistoryContextTokens(ctx.Used)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.NoShrink(true))
+			mutedText(L().HistoryContextTokens(ctx.Used), style.FontFeatures("tnum"), style.MaxLines(1), style.NoShrink(true))
 			return
 		}
-		ui.Text(L().HistoryContext(ctx.Percent())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.MaxLines(1), style.NoShrink(true)).
+		mutedText(L().HistoryContext(ctx.Percent()), style.FontFeatures("tnum"), style.MaxLines(1), style.NoShrink(true)).
 			Tooltip(L().HistoryContextTip(ctx.Used, ctx.Window))
 	}
 }
@@ -1306,12 +1274,25 @@ func (a *app) historyNotice(searching bool) {
 	if msg == "" {
 		return
 	}
-	ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.4), style.Padding(12, 20, 2, 20))
+	mutedText(msg, style.LineHeight(1.4), style.Padding(12, 20, 2, 20))
+}
+
+func (a *app) finishHistoryList(listEl ui.Element, scrollTo func(int, style.Alignment, ...ui.Animation), count int) {
+	_, p := curPalette()
+	h := &a.history
+	fadeEdges(listEl, h.list, p.side)
+	if h.scrollToTop {
+		scrollTo(0, style.Start)
+		h.scrollToTop = false
+	} else if h.wantScrollRow {
+		if h.scrollRow >= 0 && h.scrollRow < count {
+			scrollTo(h.scrollRow, 0)
+		}
+		h.wantScrollRow = false
+	}
 }
 
 func (a *app) sessionList() {
-	c := ui.Current()
-	t := currentTheme(c)
 	h := &a.history
 	if h.loaded && len(h.sessions) == 0 && !h.status.Indexing && !h.pending() {
 		a.historyEmpty(L().HistoryEmptyTitle(), L().HistoryEmptyBody())
@@ -1320,7 +1301,7 @@ func (a *app) sessionList() {
 	// 按时间（dayGroup）或文件夹分组；默认只展开第一组，其余只列组标题和会话数
 	rows := h.groupRows()
 	// 列表里有"几分钟前"，界面不再每秒重建，自己约下一帧
-	ui.OnCleanup(c.After(30*time.Second, a.markDirty))
+	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
 	if h.list == nil {
 		h.list = ui.NewScrollState()
 	}
@@ -1352,14 +1333,12 @@ func (a *app) sessionList() {
 			if open {
 				turn = 90
 			}
-			ui.Icon(iconChevron).Style(
-				style.FontSize(fsSmall),
-				style.TextColor(style.Palette.TextMuted),
+			styledIcon(iconChevron, fsSmall, style.Palette.TextMuted,
 				style.Rotate(turn),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
 			)
-			ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(label)
-			ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			mutedText(label, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(label)
+			mutedText(fmt.Sprint(r.count), style.FontFeatures("tnum"), style.NoShrink(true))
 		})
 		head.OnClick(func() {
 			if h.groupOpen == nil {
@@ -1370,16 +1349,7 @@ func (a *app) sessionList() {
 		})
 	}).Style(style.Grow(1), style.Padding(4, navEnd, 8, trafficLightX-navPad), style.Gap(2))
 	list.TrackScroll(h.list)
-	fadeEdges(list.Element, h.list, colors(t).side)
-	if h.scrollToTop {
-		list.ScrollTo(0, style.Start)
-		h.scrollToTop = false
-	} else if h.wantScrollRow {
-		if h.scrollRow >= 0 && h.scrollRow < len(rows) {
-			list.ScrollTo(h.scrollRow, 0)
-		}
-		h.wantScrollRow = false
-	}
+	a.finishHistoryList(list.Element, list.ScrollTo, len(rows))
 }
 
 // historyRow 是会话列表的一行：分组标题（session 为 -1）或一个会话。
@@ -1440,13 +1410,12 @@ func (h *historyView) rowSession(r historyRow) history.Session {
 }
 
 func (a *app) hitList() {
-	c := ui.Current()
 	h := &a.history
 	if h.loaded && len(h.hits) == 0 && !h.status.Indexing && !h.pending() {
 		a.historyEmpty(L().HistoryNoResults(h.resQuery), L().HistoryNoResultsBody())
 		return
 	}
-	ui.OnCleanup(c.After(30*time.Second, a.markDirty))
+	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
 	if h.list == nil {
 		h.list = ui.NewScrollState()
 	}
@@ -1460,22 +1429,13 @@ func (a *app) hitList() {
 		})
 	}).Style(style.Grow(1), style.Padding(8, navEnd, 8, trafficLightX-navPad), style.Gap(2))
 	list.TrackScroll(h.list)
-	fadeEdges(list.Element, h.list, colors(currentTheme(c)).side)
-	if h.scrollToTop {
-		list.ScrollTo(0, style.Start)
-		h.scrollToTop = false
-	} else if h.wantScrollRow {
-		if h.scrollRow >= 0 && h.scrollRow < len(h.hits) {
-			list.ScrollTo(h.scrollRow, 0)
-		}
-		h.wantScrollRow = false
-	}
+	a.finishHistoryList(list.Element, list.ScrollTo, len(h.hits))
 }
 
 func (a *app) historyEmpty(title, body string) {
 	ui.Column().Style(style.Padding(24, 20), style.Gap(6)).Children(func() {
-		ui.Text(title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
-		ui.Text(body).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+		bodyText(title, style.FontWeight(style.Weight(fwMedium)))
+		mutedText(body, style.LineHeight(1.45))
 	})
 }
 
@@ -1501,8 +1461,8 @@ func hoverTrashOverlay(baseBg, rowBg style.Color, tip string, onClick func()) {
 
 // sessionRow 是历史列表里的定高三段卡片：顶行图标/标题/时间，中间固定两行最新消息或命中摘要，底行目录/消息数/子会话折叠/模型与思考深度及悬停删除。
 func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
-	c := ui.Current()
-	t, m := currentTheme(c), L()
+	_, p := curPalette()
+	m := L()
 	title := cmp.Or(oneLine(s.Title), s.ID)
 	key := sessionKey(s)
 	// 嵌套很深时给目录、模型和时间留出可读宽度。
@@ -1525,14 +1485,14 @@ func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 		})
 		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 			ui.Row().Style(style.Height(sz(20)), style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(title).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(title)
-				ui.Text(ago(m, s.UpdatedAt)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true)).Tooltip(m.AppDateTime(s.UpdatedAt.Local()))
+				bodyText(title, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(title)
+				mutedText(ago(m, s.UpdatedAt), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true)).Tooltip(m.AppDateTime(s.UpdatedAt.Local()))
 			})
 			sessionPreviewWidget(m, s, hit, nil)
 			ui.Row().Style(style.Height(sz(20)), style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Align(style.Center)).Children(func() {
 					if s.Cwd != "" {
-						ui.Text(filepath.Base(shortPath(s.Cwd))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(s.Cwd)
+						mutedText(filepath.Base(shortPath(s.Cwd)), style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(s.Cwd)
 					}
 					sessionMessageCount(m, s.Messages)
 					if hit == nil && len(s.Children) > 0 {
@@ -1549,7 +1509,7 @@ func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 							style.Align(style.Center),
 							style.NoShrink(true),
 							style.Background(style.Transparent),
-							style.Hover(style.Background(colors(t).wash)),
+							style.Hover(style.Background(p.wash)),
 							hoverColorTransition,
 						).Role(ui.RoleButton).Label(label).Tooltip(label)
 						btn.Children(func() {
@@ -1557,14 +1517,11 @@ func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 							if open {
 								turn = 90
 							}
-							ui.Icon(iconChevron).Style(
-								style.FontSize(fsSmall),
-								style.TextColor(style.Palette.TextMuted),
-								style.NoShrink(true),
+							styledIcon(iconChevron, fsSmall, style.Palette.TextMuted,
 								style.Rotate(turn),
 								ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
 							)
-							ui.Text(fmt.Sprint(len(s.Children))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+							mutedText(fmt.Sprint(len(s.Children)), style.FontFeatures("tnum"))
 						})
 						btn.OnClick(func() {
 							if a.history.childOpen == nil {
@@ -1575,7 +1532,7 @@ func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 						})
 					}
 					if modelLabel := sessionModelLabel(m, s); modelLabel != "" {
-						ui.Text(modelLabel).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(sessionModelTip(m, s))
+						mutedText(modelLabel, style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(sessionModelTip(m, s))
 					}
 				})
 				if canWrite && slices.Contains(agent.Known, s.Agent) {
@@ -1586,9 +1543,9 @@ func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 					ui.Show(rowHov.Get, func() {
 						hoverBg := rowBg
 						if !selected {
-							hoverBg = colors(t).wash
+							hoverBg = p.wash
 						}
-						hoverTrashOverlay(colors(t).side, hoverBg, tip, func() {
+						hoverTrashOverlay(p.side, hoverBg, tip, func() {
 							a.trashListedSession(m, s)
 							a.markDirty()
 						})
@@ -1632,19 +1589,18 @@ func snippetText(hit history.Hit) ui.Element {
 }
 
 func (a *app) sessionDetail() {
-	c := ui.Current()
-	t := c.Theme()
+	_, p := curPalette()
 	h := &a.history
 	if h.sel == "" {
 		ui.Column().Style(style.Grow(1), style.Padding(pageGap), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			emptyCard().Style(style.MaxWidth(420), style.Padding(24), style.Gap(12)).Children(func() {
-				tile(iconHistory, 48, colors(t).tint, style.Palette.Accent)
+				tile(iconHistory, 48, p.tint, style.Palette.Accent)
 				ui.Column().Style(style.Gap(6)).Children(func() {
 					titleText(L().HistoryIntroTitle(), fsPage)
-					ui.Text(L().HistoryIntroBody()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+					bodyText(L().HistoryIntroBody(), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 				})
 				if n := h.status.Sessions; n > 0 {
-					ui.Text(L().HistoryIndexedCount(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+					mutedText(L().HistoryIndexedCount(n), style.FontFeatures("tnum"))
 				}
 			})
 		})
@@ -1663,9 +1619,9 @@ func (a *app) sessionDetail() {
 // renderSessionDetail 画会话详情的元信息、操作条与消息列表，供全局历史页和工作区历史标签共用。
 func (a *app) renderSessionDetail(d *historyDetail, tools *bool, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64, onSwitchTerminal, onResumed func()) {
 	c := ui.Current()
-	t := c.Theme()
+	_, p := curPalette()
 	s := d.Session
-	ui.Column().Style(style.Background(colors(t).card), style.Padding(12, cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
+	ui.Column().Style(style.Background(p.card), style.Padding(12, cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
 		var model, cwd, branch func()
 		if label := sessionModelLabel(L(), s); label != "" {
 			model = metaMono(nil, label, sessionModelTip(L(), s))
@@ -1723,13 +1679,12 @@ func (a *app) renderSessionDetail(d *historyDetail, tools *bool, scroll *ui.Scro
 		})
 	})
 	hline()
-	a.renderTranscript(ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(colors(t).card)), d, *tools, scroll, placed, hitSeq, query, imageReq)
+	a.renderTranscript(ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(p.card)), d, *tools, scroll, placed, hitSeq, query, imageReq)
 }
 
 // 历史详情和固定休眠会话预览都把对话铺满主栏，共用同一套消息列表。
 func (a *app) renderTranscript(pane ui.Element, d *historyDetail, tools bool, scroll *ui.ScrollState, placed *bool, hitSeq int, query string, imageReq uint64) {
-	c := ui.Current()
-	t := c.Theme()
+	_, p := curPalette()
 	s := d.Session
 	msgs := d.visible(tools, hitSeq)
 	if len(msgs) == 0 {
@@ -1762,7 +1717,7 @@ func (a *app) renderTranscript(pane ui.Element, d *historyDetail, tools bool, sc
 		if scroll != nil {
 			transcript.TrackScroll(scroll)
 		}
-		fadeEdges(transcript.Element, scroll, colors(t).card)
+		fadeEdges(transcript.Element, scroll, p.card)
 		if !*placed {
 			// 从搜索结果打开时定位到命中的消息，否则从第一句读起
 			*placed = true
@@ -1783,59 +1738,43 @@ const transcriptInset = cardPad - 12
 // transcriptWidth 是对话的版心宽度：默认字号下一行四十几个汉字，随 Markdown 字号等比放宽。
 func (a *app) transcriptWidth() float32 { return 680 * a.mdSize() / defaultEditorFontSize }
 
-// thinkRun 是折起来的一段思考：点一下展开或收起。不跟着「显示工具调用」开关。
-func (a *app) thinkRun(d *historyDetail, run []history.Message, expanded bool) {
-	open := d.opened[run[0].Seq]
-	row := ui.Row().Key("think").Style(style.Height(sz(26)), style.Margin(0, transcriptInset), style.Padding(0, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center), style.AlignSelf(style.Start)).Role(ui.RoleButton)
+func (a *app) historyFoldButton(d *historyDetail, key string, seq int, rotated bool, label string) ui.Element {
+	open := d.opened[seq]
+	row := ui.Row().Key(key).Style(style.Height(sz(26)), style.Padding(0, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton)
 	selectedBg(row, false)
 	row.Children(func() {
 		turn := float32(0)
-		if open || expanded {
+		if rotated {
 			turn = 90
 		}
-		ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Rotate(turn))
-		ui.Text(L().HistoryRoleReasoning()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+		styledIcon(iconChevron, fsSmall, style.Palette.TextMuted, style.Rotate(turn))
+		mutedText(label)
 	})
 	row.OnClick(func() {
 		if d.opened == nil {
 			d.opened = map[int]bool{}
 		}
 		if open {
-			delete(d.opened, run[0].Seq)
+			delete(d.opened, seq)
 		} else {
-			d.opened[run[0].Seq] = true
+			d.opened[seq] = true
 		}
 		d.openedV++
 		a.markDirty()
 	})
+	return row
+}
+
+// thinkRun 是折起来的一段思考：点一下展开或收起。不跟着「显示工具调用」开关。
+func (a *app) thinkRun(d *historyDetail, run []history.Message, expanded bool) {
+	a.historyFoldButton(d, "think", run[0].Seq, d.opened[run[0].Seq] || expanded, L().HistoryRoleReasoning()).
+		Style(style.Margin(0, transcriptInset), style.AlignSelf(style.Start))
 }
 
 // toolRun 是折起来的一串工具调用：点一下展开或收起。打开子会话的按钮在这一行旁边，不放进可点的折叠条里。
 func (a *app) toolRun(d *historyDetail, run []history.Message, expanded bool) {
-	open := d.opened[run[0].Seq]
 	ui.Row().Key("tools-line").Style(style.Margin(0, transcriptInset), style.Gap(6), style.Align(style.Center), style.AlignSelf(style.Start)).Children(func() {
-		row := ui.Row().Key("tools").Style(style.Height(sz(26)), style.Padding(0, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton)
-		selectedBg(row, false)
-		row.Children(func() {
-			turn := float32(0)
-			if open {
-				turn = 90
-			}
-			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Rotate(turn))
-			ui.Text(L().HistoryToolCalls(len(run))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-		})
-		row.OnClick(func() {
-			if d.opened == nil {
-				d.opened = map[int]bool{}
-			}
-			if open {
-				delete(d.opened, run[0].Seq)
-			} else {
-				d.opened[run[0].Seq] = true
-			}
-			d.openedV++
-			a.markDirty()
-		})
+		a.historyFoldButton(d, "tools", run[0].Seq, d.opened[run[0].Seq], L().HistoryToolCalls(len(run)))
 		if !expanded {
 			a.subagentButtons(d.Session, run)
 		}
@@ -1863,8 +1802,7 @@ func (a *app) subagentButtons(parent history.Session, msgs []history.Message) {
 }
 
 func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Message, ns []string, hit bool, imageReq uint64) {
-	c := ui.Current()
-	t := currentTheme(c)
+	t, p := curPalette()
 	who := roleName(L(), m.Role, s.Agent)
 	whoColor := style.Palette.TextMuted
 	if m.Role == "user" {
@@ -1874,16 +1812,16 @@ func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Messa
 	box := ui.Column().Style(style.Margin(0, transcriptInset), style.Padding(8, 12), style.Gap(6), style.Radius(rCard))
 	switch {
 	case hit:
-		box.Style(style.Background(soft(t, colors(t).honey)))
+		box.Style(style.Background(soft(t, p.honey)))
 	case m.Role == "user":
 		// 自己说的话靠右、强调色淡底，一眼和 agent 的回复分开
-		box.Style(style.Background(colors(t).tint), style.AlignSelf(style.End), style.MaxWidth(a.transcriptWidth()*0.8))
+		box.Style(style.Background(p.tint), style.AlignSelf(style.End), style.MaxWidth(a.transcriptWidth()*0.8))
 	}
 	box.Children(func() {
 		ui.Row().Style(style.Gap(8)).Children(func() {
-			ui.Text(who).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(whoColor))
+			smallText(who, whoColor, style.FontWeight(style.Weight(fwMedium)))
 			if !m.At.IsZero() {
-				ui.Text(L().AppDateTime(m.At.Local())).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+				mutedText(L().AppDateTime(m.At.Local()), style.FontFeatures("tnum"))
 			}
 		})
 		text := strings.TrimSpace(m.Text)
@@ -1919,12 +1857,12 @@ func markdownOf(d *historyDetail, m history.Message) []mdBlock {
 
 // highlighted 把文字里出现的搜索词标上底色，方便在长消息里找到命中处。
 func highlighted(text string, words []string) ui.Element {
-	c := ui.Current()
 	marks := markRanges(text, words)
 	if len(marks) == 0 {
 		return ui.Text(text)
 	}
-	return ui.Spans(markSpans(text, marks, ui.Span{}, colors(currentTheme(c)).mark))
+	_, p := curPalette()
+	return ui.Spans(markSpans(text, marks, ui.Span{}, p.mark))
 }
 
 // markRanges 返回 text 里搜索词出现的字节区间，按位置排好、互不重叠。

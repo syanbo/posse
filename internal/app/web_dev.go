@@ -155,7 +155,7 @@ func (a *app) toggleWebDrawer(wd *webDoc) {
 }
 
 func (a *app) toggleWebInspect(wd *webDoc) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() {
+	if !wd.viewLive() {
 		return
 	}
 	if wd.dev.picking {
@@ -175,23 +175,27 @@ func (a *app) toggleWebInspect(wd *webDoc) {
 	wd.view.Blur()
 }
 
-func (a *app) runWebInspectClear(wd *webDoc) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() {
+func evalWebFireAndForget(wd *webDoc, expr string) {
+	if !wd.viewLive() {
 		return
 	}
 	wv := wd.view
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_, _ = wv.Page().EvalContext(ctx, "window.__posse && window.__posse.inspectClear()")
+		_, _ = wv.Page().EvalContext(ctx, expr)
 	}()
+}
+
+func (a *app) runWebInspectClear(wd *webDoc) {
+	evalWebFireAndForget(wd, "window.__posse && window.__posse.inspectClear()")
 }
 
 // pollWebDev 负责轻量同步红点与抽屉日志：
 // 1. 抽屉关着时搭 1s 帧仅调极简 window.__posse?.stat()；
 // 2. 抽屉开着且 seq 推进时按 <=4Hz 增量拉取 since(seenSeq)，避免重拼 13KB 源码。
 func (a *app) pollWebDev(wd *webDoc) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() || wd.url == "" || wd.failed != "" || wd.crashed || wd.firstURL != "" {
+	if !wd.viewLive() || wd.url == "" || wd.failed != "" || wd.crashed || wd.firstURL != "" {
 		return
 	}
 	now := time.Now()
@@ -235,7 +239,7 @@ func (a *app) pollWebDev(wd *webDoc) {
 }
 
 func (a *app) pullWebDevDelta(wd *webDoc, force bool) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() || wd.dev.pullBusy {
+	if !wd.viewLive() || wd.dev.pullBusy {
 		return
 	}
 	wd.dev.pullBusy = true
@@ -308,15 +312,7 @@ func (a *app) clearWebDevLogs(wd *webDoc) {
 	wd.dev.logs = nil
 	wd.dev.failedNet = nil
 	wd.dev.errCount = 0
-	if wd.view == nil || wd.view.IsDestroyed() {
-		return
-	}
-	wv := wd.view
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_, _ = wv.Page().EvalContext(ctx, "window.__posse && window.__posse.clearLogs()")
-	}()
+	evalWebFireAndForget(wd, "window.__posse && window.__posse.clearLogs()")
 }
 
 func jsonInt(v any) int {
@@ -334,28 +330,28 @@ func jsonInt(v any) int {
 
 // --- 原生透明遮罩元素拾取 ---
 
-// webOverlayToCSS 把遮罩内相对 DIP 坐标换算为页面 layout viewport 的 CSS 坐标（兼容页面缩放与捏合缩放）。
-func webOverlayToCSS(relX, relY, zoom float64, info *webInspectInfo) (float64, float64) {
-	if zoom <= 0 {
-		zoom = 1
+func webViewportTransform(zoom float64, info *webInspectInfo) (z, vScale, vLeft, vTop float64) {
+	z = zoom
+	if z <= 0 {
+		z = 1
 	}
-	vScale, vLeft, vTop := 1.0, 0.0, 0.0
+	vScale = 1
 	if info != nil && info.VScale > 0 {
 		vScale, vLeft, vTop = info.VScale, info.VLeft, info.VTop
 	}
-	return vLeft + (relX/zoom)/vScale, vTop + (relY/zoom)/vScale
+	return z, vScale, vLeft, vTop
+}
+
+// webOverlayToCSS 把遮罩内相对 DIP 坐标换算为页面 layout viewport 的 CSS 坐标（兼容页面缩放与捏合缩放）。
+func webOverlayToCSS(relX, relY, zoom float64, info *webInspectInfo) (float64, float64) {
+	z, vScale, vLeft, vTop := webViewportTransform(zoom, info)
+	return vLeft + (relX/z)/vScale, vTop + (relY/z)/vScale
 }
 
 // webRectToOverlay 把元素 layout viewport 矩形换算为遮罩内相对 DIP 坐标。
 func webRectToOverlay(rect webRect, zoom float64, info *webInspectInfo) ui.Rect {
-	if zoom <= 0 {
-		zoom = 1
-	}
-	vScale, vLeft, vTop := 1.0, 0.0, 0.0
-	if info != nil && info.VScale > 0 {
-		vScale, vLeft, vTop = info.VScale, info.VLeft, info.VTop
-	}
-	scale := zoom * vScale
+	z, vScale, vLeft, vTop := webViewportTransform(zoom, info)
+	scale := z * vScale
 	return ui.Rect{
 		X: float32((rect.X - vLeft) * scale),
 		Y: float32((rect.Y - vTop) * scale),
@@ -366,8 +362,7 @@ func webRectToOverlay(rect webRect, zoom float64, info *webInspectInfo) ui.Rect 
 
 // webInspectOverlay 盖在 WebView 上方接收指针，避免 DOM 遮罩被 <dialog> top-layer 压住或进入页面截图。
 func (a *app) webInspectOverlay(wd *webDoc) {
-	c := ui.Current()
-	t := currentTheme(c)
+	t := curTheme()
 	ov := ui.Box().Key("web-inspect-overlay").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.Cursor(style.CursorCrosshair)).Focusable()
 	if wd.dev.focusOverlay {
 		ov.Focus()
@@ -441,7 +436,7 @@ func decodeInspectInfo(v any) *webInspectInfo {
 }
 
 func (a *app) queryWebInspectAt(wd *webDoc, cssX, cssY float64, full bool) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() {
+	if !wd.viewLive() {
 		return
 	}
 	wd.dev.pickBusy = true
@@ -465,9 +460,8 @@ func (a *app) queryWebInspectAt(wd *webDoc, cssX, cssY float64, full bool) {
 	}()
 }
 
-// commitWebInspectCurrent 确认当前悬停或经 ↑/↓ 调整后的节点并采集完整信息与截图。
-func (a *app) commitWebInspectCurrent(wd *webDoc) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() {
+func (a *app) commitWebInspect(wd *webDoc, expr string) {
+	if !wd.viewLive() {
 		return
 	}
 	wd.dev.picking = false
@@ -480,40 +474,6 @@ func (a *app) commitWebInspectCurrent(wd *webDoc) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		v, err := wv.Page().EvalContext(ctx, "window.__posse ? window.__posse.inspectCurrent() : null")
-		info := decodeInspectInfo(v)
-		if err != nil || info == nil || !info.Found {
-			return
-		}
-		var cropped []byte
-		if fullPNG, cErr := wv.CapturePage(); cErr == nil && len(fullPNG) > 0 {
-			cropped = cropElementPNG(fullPNG, info.Rect, info.VW, info.VH, info.VScale, info.VLeft, info.VTop)
-		}
-		if a.win == nil {
-			return
-		}
-		a.win.Update(func() {
-			wd.dev.picked = info
-			wd.dev.pickedPNG = cropped
-		})
-	}()
-}
-
-func (a *app) commitWebInspectAt(wd *webDoc, cssX, cssY float64) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() {
-		return
-	}
-	wd.dev.picking = false
-	wd.dev.focusOverlay = false
-	wd.dev.hasLastPick = false
-	wd.dev.hoverInfo = nil
-	wd.dev.open = true
-	wd.dev.tab = webDevTabElement
-	wv := wd.view
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		expr := fmt.Sprintf("(() => {\n%s\nreturn window.__posse.inspectAt(%f, %f, true)\n})()", webctlJS, cssX, cssY)
 		v, err := wv.Page().EvalContext(ctx, expr)
 		info := decodeInspectInfo(v)
 		if err != nil || info == nil || !info.Found {
@@ -533,8 +493,17 @@ func (a *app) commitWebInspectAt(wd *webDoc, cssX, cssY float64) {
 	}()
 }
 
+// commitWebInspectCurrent 确认当前悬停或经 ↑/↓ 调整后的节点并采集完整信息与截图。
+func (a *app) commitWebInspectCurrent(wd *webDoc) {
+	a.commitWebInspect(wd, "window.__posse ? window.__posse.inspectCurrent() : null")
+}
+
+func (a *app) commitWebInspectAt(wd *webDoc, cssX, cssY float64) {
+	a.commitWebInspect(wd, fmt.Sprintf("(() => {\n%s\nreturn window.__posse.inspectAt(%f, %f, true)\n})()", webctlJS, cssX, cssY))
+}
+
 func (a *app) stepWebInspect(wd *webDoc, dir int, capture bool) {
-	if wd == nil || wd.view == nil || wd.view.IsDestroyed() {
+	if !wd.viewLive() {
 		return
 	}
 	wv := wd.view
@@ -726,10 +695,6 @@ func (a *app) deliverWebPasteToView(tv *termView, clean string, imgPNG []byte, w
 
 // flushPendingWebPaste 在非分栏切回目标终端并完成接入握手后，统一经 termView.Paste/pasteImage 投递待粘贴内容。
 func (a *app) flushPendingWebPaste() {
-	var c *ui.Context
-	if ui.InWindow() {
-		c = ui.Current()
-	}
 	p := a.pendingWebPaste
 	if p == nil {
 		return
@@ -753,10 +718,8 @@ func (a *app) flushPendingWebPaste() {
 			}
 		}
 	}
-	if c != nil {
-		c.After(50*time.Millisecond, func() {
-			a.markDirty()
-		})
+	if ui.InWindow() {
+		afterUI(50*time.Millisecond, a.markDirty)
 	}
 }
 
@@ -875,17 +838,16 @@ func formatErrorsForAgent(pageURL string, logs []webLogEntry, nets []webNetEntry
 // --- 底部 MyGo 原生开发者抽屉视图 ---
 
 func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
-	c := ui.Current()
-	t := currentTheme(c)
+	t, p := curPalette()
 	m := L()
 	h := a.webDrawerHeight(availH)
 	canSend := a.request().canWrite()
 	target := a.resolveWebTermTarget(w)
 
-	panel := ui.Column().Key("web-dev-drawer").Style(style.Height(h), style.NoShrink(true), style.Background(colors(t).card), style.BorderColor(colors(t).line), style.BorderWidth(hairline, 0, 0, 0))
+	panel := ui.Column().Key("web-dev-drawer").Style(style.Height(h), style.NoShrink(true), style.Background(p.card), style.BorderColor(p.line), style.BorderWidth(hairline, 0, 0, 0))
 	panel.Children(func() {
 		// 标题栏：分段切页 + 拾取准星 + 过滤/清空/发给终端 + 关闭。
-		ui.Row().Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.Background(colors(t).band), style.BorderColor(colors(t).line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
+		ui.Row().Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
 			tabChip := func(key, label string, active bool, onClick func()) {
 				attrs := []style.Attr{
 					style.Height(sz(22)),
@@ -897,7 +859,7 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
 					hoverColorTransition,
 				}
 				if active {
-					attrs = append(attrs, style.Background(colors(t).tint), style.TextColor(style.Palette.Accent))
+					attrs = append(attrs, style.Background(p.tint), style.TextColor(style.Palette.Accent))
 				} else {
 					attrs = append(attrs, style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover), style.TextColor(style.Palette.Text)))
 				}
@@ -934,7 +896,7 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
 			})
 			ui.Box().Style(style.Grow(1))
 			if wd.dev.sentNotice != "" && time.Since(wd.dev.sentNoticeAt) < 3*time.Second {
-				ui.Text(wd.dev.sentNotice).Style(style.FontSize(fsSmall), style.TextColor(colors(t).sage), style.NoShrink(true))
+				smallText(wd.dev.sentNotice, p.sage, style.NoShrink(true))
 			}
 			if wd.dev.tab == webDevTabConsole {
 				toggleChip(m.WebDrawerErrorsOnly(), m.WebDrawerErrorsOnly(), wd.dev.errorsOnly).OnClick(func() {
@@ -946,12 +908,12 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
 					if target != nil {
 						tip = m.WebSendToTermTip(target.label)
 					}
-					btn := ui.Box().Key("wdev-send-errs").Style(style.Height(sz(22)), style.Padding(0, 8), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(colors(t).tint)).Role(ui.RoleButton).Tooltip(tip)
+					btn := ui.Box().Key("wdev-send-errs").Style(style.Height(sz(22)), style.Padding(0, 8), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(p.tint)).Role(ui.RoleButton).Tooltip(tip)
 					if target == nil {
 						btn.Style(ui.LiveOpacity(0.45))
 					}
 					btn.Children(func() {
-						ui.Text(m.WebSendAllErrors()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent))
+						smallText(m.WebSendAllErrors(), style.Palette.Accent)
 					})
 					btn.OnClick(func() {
 						if target != nil {
@@ -1021,8 +983,7 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
 }
 
 func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *webTermTarget) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	m := L()
 	type row struct {
 		seq   int
@@ -1055,7 +1016,7 @@ func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *
 	sort.Slice(rows, func(i, j int) bool { return rows[i].seq < rows[j].seq })
 	if len(rows) == 0 {
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(16)).Children(func() {
-			ui.Text(m.WebDrawerEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+			mutedText(m.WebDrawerEmpty())
 		})
 		return
 	}
@@ -1071,7 +1032,7 @@ func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *
 				fg = style.Palette.Danger
 				badgeColor = style.Palette.Danger
 			} else if r.badge == "warn" {
-				badgeColor = colors(t).honey
+				badgeColor = p.honey
 			}
 			line := ui.Row().Key("wdev-row-"+strconv.Itoa(r.seq)).Style(
 				style.Padding(4, 6),
@@ -1084,11 +1045,11 @@ func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *
 			hovered := ui.NewSignal(false)
 			line.OnHover(func(in bool) { hovered.Set(in) })
 			line.Children(func() {
-				ui.Text(r.badge).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(badgeColor), style.NoShrink(true))
+				smallText(r.badge, badgeColor, style.Font(monoFont), style.NoShrink(true))
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(2)).Children(func() {
-					ui.Text(r.text).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(fg)).Selectable()
+					smallText(r.text, fg, style.Font(monoFont)).Selectable()
 					if r.extra != "" {
-						ui.Text(r.extra).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted)).Selectable()
+						mutedText(r.extra, style.Font(monoFont)).Selectable()
 					}
 				})
 				ui.Show(func() bool { return canSend && target != nil && hovered.Get() }, func() {
@@ -1108,19 +1069,18 @@ func (a *app) webDevConsoleBody(w *workspace, wd *webDoc, canSend bool, target *
 }
 
 func (a *app) webDevElementBody(w *workspace, wd *webDoc, canSend bool, target *webTermTarget) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	m := L()
 	if wd.dev.picking {
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(16), style.Gap(6)).Children(func() {
-			ui.Text(m.WebInspectHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+			mutedText(m.WebInspectHint())
 		})
 		return
 	}
 	info := wd.dev.picked
 	if info == nil || !info.Found {
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(16), style.Gap(8)).Children(func() {
-			ui.Text(m.WebInspectEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+			mutedText(m.WebInspectEmpty())
 			canInspect := wd.hasCommittedOnce && wd.failed == "" && !wd.crashed
 			btn := pressable(textButton(m.WebInspectPick()))
 			if !canInspect {
@@ -1172,7 +1132,7 @@ func (a *app) webDevElementBody(w *workspace, wd *webDoc, canSend bool, target *
 			}
 		})
 		if info.Source != "" {
-			ui.Text(info.Source).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.Accent)).Selectable()
+			smallText(info.Source, style.Palette.Accent, style.Font(monoFont)).Selectable()
 		}
 		if len(info.Styles) > 0 {
 			keys := make([]string, 0, len(info.Styles))
@@ -1182,13 +1142,13 @@ func (a *app) webDevElementBody(w *workspace, wd *webDoc, canSend bool, target *
 			sort.Strings(keys)
 			ui.Row().Style(style.Gap(12), style.Wrap(true)).Children(func() {
 				for _, k := range keys {
-					ui.Text(k+": "+info.Styles[k]).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted)).Selectable()
+					mutedText(k+": "+info.Styles[k], style.Font(monoFont)).Selectable()
 				}
 			})
 		}
 		if info.HTML != "" {
-			ui.Box().Style(style.Padding(8), style.Radius(rRow), style.Background(colors(t).code)).Children(func() {
-				ui.Text(info.HTML).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.Text)).Selectable()
+			ui.Box().Style(style.Padding(8), style.Radius(rRow), style.Background(p.code)).Children(func() {
+				smallText(info.HTML, style.Palette.Text, style.Font(monoFont)).Selectable()
 			})
 		}
 	})

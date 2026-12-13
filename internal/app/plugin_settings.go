@@ -20,19 +20,18 @@ func (a *app) pluginSettings() {
 		owner.refreshPluginStatuses()
 	}
 	owner.reactive(func() {
-		c := ui.Current()
+		_, pal := curPalette()
 		m := L()
-		t := c.Theme()
 		zh := isChineseLocale()
 
 		if ph.err != "" {
 			card().Style(s.Padding(16)).Children(func() {
-				ui.Text(ph.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
+				smallText(ph.err, s.Palette.Danger)
 			})
 		}
 		if ph.notice != "" {
 			card().Style(s.Padding(16)).Children(func() {
-				ui.Text(ph.notice).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+				mutedText(ph.notice)
 			})
 		}
 
@@ -58,31 +57,29 @@ func (a *app) pluginSettings() {
 					id := p.Manifest.ID
 					enabled := p.State.Enabled
 					st := ph.statuses[id]
-					statusLabel := m.PluginsStatusIdle()
-					statusColor := s.Palette.TextMuted
-					if p.LoadErr != "" {
-						statusLabel = p.LoadErr
-						statusColor = s.Palette.Danger
-					} else if !enabled {
+					statusLabel, statusColor := m.PluginsStatusIdle(), s.Palette.TextMuted
+					switch {
+					case p.LoadErr != "":
+						statusLabel, statusColor = p.LoadErr, s.Palette.Danger
+					case !enabled:
 						statusLabel = m.PluginsStatusDisabled()
-					} else if st.Running {
-						statusLabel = m.PluginsStatusRunning(formatPluginMemory(st.MemoryKB))
-						statusColor = colors(t).sage
+					case st.Running:
+						statusLabel, statusColor = m.PluginsStatusRunning(formatPluginMemory(st.MemoryKB)), pal.sage
 					}
 
 					ui.Row().Key("inst:"+id).Style(s.Gap(8), s.Align(s.Center), s.Padding(6, 0)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-								ui.Text(p.Manifest.DisplayName(zh)).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)))
+								bodyText(p.Manifest.DisplayName(zh), s.FontWeight(s.Weight(fwMedium)))
 								if plugin.IsOfficialID(id) {
 									pluginOfficialBadge(m.PluginsOfficialBadge())
 								}
-								ui.Text(p.Manifest.Version).Style(s.FontSize(fsSmall), s.TextColor(colors(t).faint))
+								smallText(p.Manifest.Version, pal.faint)
 							})
 							if desc := p.Manifest.DisplayDescription(zh); desc != "" {
-								ui.Text(desc).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+								mutedText(desc)
 							}
-							ui.Text(statusLabel).Style(s.FontSize(fsSmall), s.TextColor(statusColor))
+							smallText(statusLabel, statusColor)
 						})
 						ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Align(s.Center)).Children(func() {
 							if st.Running {
@@ -119,11 +116,11 @@ func (a *app) pluginSettings() {
 					ui.Row().Key("off:"+offEntry.ID).Style(s.Gap(12), s.Align(s.Center), s.Padding(6, 0)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-								ui.Text(title).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)))
+								bodyText(title, s.FontWeight(s.Weight(fwMedium)))
 								pluginOfficialBadge(m.PluginsOfficialBadge())
 							})
-							ui.Text(desc).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
-							ui.Text(m.PluginsStatusNotInstalled()).Style(s.FontSize(fsSmall), s.TextColor(colors(t).faint))
+							mutedText(desc)
+							smallText(m.PluginsStatusNotInstalled(), pal.faint)
 						})
 						if ph.busyID == offEntry.ID {
 							accentButton(m.PluginsInstalling()).Disabled(true).Style(s.NoShrink(true))
@@ -156,16 +153,16 @@ func (a *app) pluginSettings() {
 		}, func() {
 			ui.Column().Style(s.Padding(12, cardPad), s.Gap(8)).Children(func() {
 				if len(ph.scripts) == 0 {
-					ui.Text(m.PluginsScriptsEmpty()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+					mutedText(m.PluginsScriptsEmpty())
 					return
 				}
 				for _, sc := range ph.scripts {
 					script := sc
 					ui.Row().Key("script:"+sc.Name).Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(script.Title).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)))
+							bodyText(script.Title, s.FontWeight(s.Weight(fwMedium)))
 							if script.Description != "" {
-								ui.Text(script.Description).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+								mutedText(script.Description)
 							}
 						})
 						pressable(textButton(m.PluginsRunScript())).Style(s.NoShrink(true)).OnClick(func() {
@@ -179,10 +176,9 @@ func (a *app) pluginSettings() {
 }
 
 func pluginOfficialBadge(label string) {
-	c := ui.Current()
-	t := currentTheme(c)
-	ui.Box().Style(s.Padding(2, 6), s.Radius(rSmall), s.Background(colors(t).tint), s.NoShrink(true)).Children(func() {
-		ui.Text(label).Style(s.FontSize(fsSmall), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Accent))
+	_, p := curPalette()
+	ui.Box().Style(s.Padding(2, 6), s.Radius(rSmall), s.Background(p.tint), s.NoShrink(true)).Children(func() {
+		smallText(label, s.Palette.Accent, s.FontWeight(s.Weight(fwMedium)))
 	})
 }
 
@@ -203,6 +199,22 @@ func (a *app) pluginSettingsDialogs() {
 	a.drawPluginNewScriptDialog()
 }
 
+func pluginDialogFooter(errText, cancelKey string, busy bool, onCancel func(), primary func()) {
+	if errText != "" {
+		smallText(errText, s.Palette.Danger)
+	}
+	ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+		pressable(textButton(L().CommonCancel())).Key(cancelKey).Disabled(busy).OnClick(func() {
+			if !busy {
+				onCancel()
+			}
+		})
+		if primary != nil {
+			primary()
+		}
+	})
+}
+
 func (a *app) drawPluginAddDialog() {
 	owner := a.windowOwner()
 	openSig := owner.dialogOpenCondSig(func() bool { return owner.plugins.addDlg != nil }, func() {
@@ -214,6 +226,31 @@ func (a *app) drawPluginAddDialog() {
 			return
 		}
 		m := L()
+		closeAdd := func() {
+			owner.plugins.addDlg = nil
+			owner.markDirty()
+		}
+		pickLocal := func(title string, isDir bool, filters []mygo.FileFilter) {
+			if dlg.busy {
+				return
+			}
+			go func() {
+				paths, err := openDialog(mygo.OpenDialogOptions{
+					Parent:      owner.settingsDialogParent(),
+					Title:       title,
+					ButtonLabel: title,
+					Directory:   isDir,
+					Filters:     filters,
+				})
+				if err != nil || len(paths) == 0 {
+					return
+				}
+				owner.runOnMain(func() {
+					owner.installLocalPluginPath(paths[0], isDir)
+					owner.markDirty()
+				})
+			}()
+		}
 		ui.Column().Style(s.Width(sz(440)), s.Gap(12)).Children(func() {
 			titleText(m.PluginsAddTitle(), fsTitle)
 			segmented(&dlg.tab, m.PluginsAddTitle(),
@@ -229,62 +266,17 @@ func (a *app) drawPluginAddDialog() {
 				switch tab {
 				case 0:
 					owner.reactive(func() {
-						ui.Text(m.PluginsAddLocalNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+						mutedText(m.PluginsAddLocalNote())
 						ui.Row().Style(s.Gap(8)).Children(func() {
 							pressable(accentButton(m.PluginsAddChooseFolder())).Key("plugin-add-dir").Disabled(dlg.busy).OnClick(func() {
-								if dlg.busy {
-									return
-								}
-								title := m.PluginsAddChooseFolder()
-								go func() {
-									paths, err := openDialog(mygo.OpenDialogOptions{
-										Parent:      owner.settingsDialogParent(),
-										Title:       title,
-										ButtonLabel: title,
-										Directory:   true,
-									})
-									if err != nil || len(paths) == 0 {
-										return
-									}
-									owner.runOnMain(func() {
-										owner.installLocalPluginPath(paths[0], true)
-										owner.markDirty()
-									})
-								}()
+								pickLocal(m.PluginsAddChooseFolder(), true, nil)
 							})
 							pressable(textButton(m.PluginsAddChooseArchive())).Key("plugin-add-arc").Disabled(dlg.busy).OnClick(func() {
-								if dlg.busy {
-									return
-								}
 								title := m.PluginsAddChooseArchive()
-								go func() {
-									paths, err := openDialog(mygo.OpenDialogOptions{
-										Parent:      owner.settingsDialogParent(),
-										Title:       title,
-										ButtonLabel: title,
-										Filters:     []mygo.FileFilter{{Name: title, Extensions: []string{"zip", "gz", "tgz"}}},
-									})
-									if err != nil || len(paths) == 0 {
-										return
-									}
-									owner.runOnMain(func() {
-										owner.installLocalPluginPath(paths[0], false)
-										owner.markDirty()
-									})
-								}()
+								pickLocal(title, false, []mygo.FileFilter{{Name: title, Extensions: []string{"zip", "gz", "tgz"}}})
 							})
 						})
-						if dlg.err != "" {
-							ui.Text(dlg.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
-						}
-						ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
-							pressable(textButton(m.CommonCancel())).Key("plugin-add-cancel-0").Disabled(dlg.busy).OnClick(func() {
-								if !dlg.busy {
-									owner.plugins.addDlg = nil
-									owner.markDirty()
-								}
-							})
-						})
+						pluginDialogFooter(dlg.err, "plugin-add-cancel-0", dlg.busy, closeAdd, nil)
 					})
 
 				case 1:
@@ -294,22 +286,13 @@ func (a *app) drawPluginAddDialog() {
 							owner.markDirty()
 						}
 					}
-					ui.Text(m.PluginsAddURLNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+					mutedText(m.PluginsAddURLNote())
 					urlIn := fieldInput(&dlg.url, m.PluginsAddURLPlaceholder())
 					urlIn.Key("plugin-add-url").AutoFocus()
 					urlIn.OnChange(owner.markDirty)
 					urlIn.OnSubmit(submitURL)
 					owner.reactive(func() {
-						if dlg.err != "" {
-							ui.Text(dlg.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
-						}
-						ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
-							pressable(textButton(m.CommonCancel())).Key("plugin-add-cancel-1").Disabled(dlg.busy).OnClick(func() {
-								if !dlg.busy {
-									owner.plugins.addDlg = nil
-									owner.markDirty()
-								}
-							})
+						pluginDialogFooter(dlg.err, "plugin-add-cancel-1", dlg.busy, closeAdd, func() {
 							label := m.PluginsInstall()
 							if dlg.busy {
 								label = m.PluginsInstalling()
@@ -326,7 +309,7 @@ func (a *app) drawPluginAddDialog() {
 							owner.markDirty()
 						}
 					}
-					ui.Text(m.PluginsAddTemplateNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+					mutedText(m.PluginsAddTemplateNote())
 					segmented(&dlg.tmplKind, m.PluginsAddTabTemplate(),
 						m.PluginsAddTemplateTheme(), m.PluginsAddTemplateCLI()).Key("plugin-add-tmpl-kind")
 					idIn := fieldInput(&dlg.tmplID, m.PluginsAddTemplateID())
@@ -334,16 +317,7 @@ func (a *app) drawPluginAddDialog() {
 					idIn.OnChange(owner.markDirty)
 					idIn.OnSubmit(submitTmpl)
 					owner.reactive(func() {
-						if dlg.err != "" {
-							ui.Text(dlg.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
-						}
-						ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
-							pressable(textButton(m.CommonCancel())).Key("plugin-add-cancel-2").Disabled(dlg.busy).OnClick(func() {
-								if !dlg.busy {
-									owner.plugins.addDlg = nil
-									owner.markDirty()
-								}
-							})
+						pluginDialogFooter(dlg.err, "plugin-add-cancel-2", dlg.busy, closeAdd, func() {
 							canSubmit := !dlg.busy && strings.TrimSpace(dlg.tmplID) != ""
 							pressable(accentButton(m.PluginsAddCreate())).Key("plugin-add-submit-tmpl").Disabled(!canSubmit).OnClick(submitTmpl)
 						})
@@ -373,16 +347,10 @@ func (a *app) drawPluginNewScriptDialog() {
 			fieldInput(&dlg.title, m.PluginsNewScriptDisplayTitle()).Key("plugin-script-title")
 			fieldArea(&dlg.body, m.PluginsNewScriptBody(), sz(140)).Key("plugin-script-body")
 			owner.reactive(func() {
-				if dlg.err != "" {
-					ui.Text(dlg.err).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger))
-				}
-				ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
-					pressable(textButton(m.CommonCancel())).Key("plugin-script-cancel").Disabled(dlg.busy).OnClick(func() {
-						if !dlg.busy {
-							owner.plugins.scriptDlg = nil
-							owner.markDirty()
-						}
-					})
+				pluginDialogFooter(dlg.err, "plugin-script-cancel", dlg.busy, func() {
+					owner.plugins.scriptDlg = nil
+					owner.markDirty()
+				}, func() {
 					canSubmit := !dlg.busy && strings.TrimSpace(dlg.name) != ""
 					pressable(accentButton(m.PluginsAddCreate())).Key("plugin-script-create").Disabled(!canSubmit).OnClick(func() {
 						if canSubmit {

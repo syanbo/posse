@@ -2,7 +2,7 @@ package app
 
 import (
 	"context"
-
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"path/filepath"
@@ -121,45 +121,23 @@ func themeSlotLabel(m locales.Messages, idx int) string {
 
 func slotsFromResolvedTheme(res plugin.ResolvedTheme) [themeSlotCount]plugin.RGBA {
 	bg := plugin.RGBA{R: res.Terminal.Background.R, G: res.Terminal.Background.G, B: res.Terminal.Background.B, A: 255}
-	fg := res.Terminal.Foreground
-	if fg.A == 0 {
-		fg = res.UI.Text
+	overOr := func(c, fallback plugin.RGBA) plugin.RGBA {
+		if c.A == 0 {
+			c = fallback
+		}
+		return c.Over(bg)
 	}
-	fg = fg.Over(bg)
-	cur := res.Terminal.Cursor
-	if cur.A == 0 {
-		cur = res.UI.Accent
-	}
-	cur = cur.Over(bg)
-	curText := res.Terminal.CursorText
-	if curText.A == 0 {
-		curText = bg
-	}
-	curText = curText.Over(bg)
-	sel := res.Terminal.Selection
-	if sel.A == 0 {
-		sel = res.UI.Selection
-	}
-	sel = sel.Over(bg)
-	selText := res.Terminal.SelectionText
-	if selText.A == 0 {
-		selText = fg
-	}
-	selText = selText.Over(bg)
-
+	fg := overOr(res.Terminal.Foreground, res.UI.Text)
 	var out [themeSlotCount]plugin.RGBA
 	out[themeSlotBG] = bg
 	out[themeSlotFG] = fg
-	out[themeSlotCursor] = cur
-	out[themeSlotCursorText] = curText
-	out[themeSlotSelection] = sel
-	out[themeSlotSelectionText] = selText
+	out[themeSlotCursor] = overOr(res.Terminal.Cursor, res.UI.Accent)
+	out[themeSlotCursorText] = overOr(res.Terminal.CursorText, bg)
+	out[themeSlotSelection] = overOr(res.Terminal.Selection, res.UI.Selection)
+	out[themeSlotSelectionText] = overOr(res.Terminal.SelectionText, fg)
+	defPal := plugin.DefaultResolvedTheme(res.Dark).Terminal.Palette
 	for i := range 16 {
-		c := res.Terminal.Palette[i]
-		if c.A == 0 {
-			c = plugin.DefaultResolvedTheme(res.Dark).Terminal.Palette[i]
-		}
-		out[themeSlotANSI0+i] = c.Over(bg)
+		out[themeSlotANSI0+i] = overOr(res.Terminal.Palette[i], defPal[i])
 	}
 	return out
 }
@@ -692,7 +670,6 @@ func (a *app) finishDeleteCustomTheme(pluginID string, editorSeq uint64, err err
 
 // themeEditorDialog 渲染 Rex 风格可视化自定义主题编辑器弹框。
 func (a *app) themeEditorDialog() {
-	c := ui.Current()
 	owner := a.windowOwner()
 	te := &owner.themeEdit
 	if !te.open {
@@ -710,7 +687,8 @@ func (a *app) themeEditorDialog() {
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
 		panel.Key("theme-editor").Style(style.MaxWidth(style.Percent(100)), style.MaxHeight(style.Percent(100)), style.Shrink(1), style.MinHeight(0))
-		t, p, m := currentTheme(c), colors(currentTheme(c)), L()
+		t, p := curPalette()
+		m := L()
 		zh := isChineseLocale()
 		ui.Column().Style(style.Width(themeEditorModalWidth()), style.MaxWidth(style.Percent(100)), style.Shrink(1), style.MinHeight(0), style.Gap(8)).Children(func() {
 			// 1. 顶栏（固定不随滚动区卷走）：调色板徽标 + 标题输入框（带随机骰子）+ 浅/深色切换胶囊
@@ -763,7 +741,7 @@ func (a *app) themeEditorDialog() {
 				ui.Column().Style(style.Gap(8)).Children(func() {
 					// 2. Colors 标题行：左侧标题 + 基于预设下拉，右侧实时预览开关
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Text(m.ThemeEditorColorsTitle()).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwBold)))
+						bodyText(m.ThemeEditorColorsTitle(), style.FontWeight(style.Weight(fwBold)))
 						menuButton(compactButton(m.ThemeEditorSeedFrom()), func(pm *popMenu) {
 							for _, fam := range owner.plugins.families {
 								label := themeFamilyLabel(m, zh, fam)
@@ -786,7 +764,7 @@ func (a *app) themeEditorDialog() {
 							}
 						})
 						ui.Spacer()
-						ui.Text(m.ThemeEditorLivePreview()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+						mutedText(m.ThemeEditorLivePreview())
 						prevSig := ui.NewSignal(te.preview)
 						ui.Switch(prevSig, "").Key("te-preview").Label(m.ThemeEditorLivePreview()).OnChange(func() {
 							te.preview = prevSig.Peek()
@@ -808,13 +786,13 @@ func (a *app) themeEditorDialog() {
 					}
 
 					// 5. 校验或保存/导出反馈条
-					if te.err != "" {
-						ui.Row().Key("te-err").Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, style.Palette.Danger)), style.Align(style.Center)).Children(func() {
-							ui.Text(te.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+					if msg, key, col := te.err, "te-err", style.Palette.Danger; msg != "" {
+						ui.Row().Key(key).Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, col)), style.Align(style.Center)).Children(func() {
+							smallText(msg, col)
 						})
 					} else if te.notice != "" {
 						ui.Row().Key("te-notice").Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.sage)), style.Align(style.Center)).Children(func() {
-							ui.Text(te.notice).Style(style.FontSize(fsSmall), style.TextColor(p.sage))
+							smallText(te.notice, p.sage)
 						})
 					}
 				})
@@ -854,16 +832,16 @@ func (a *app) themeEditorDialog() {
 }
 
 func (a *app) themeEditorColorRow(heading string, start, count int, gap float32) {
-	c := ui.Current()
 	owner := a.windowOwner()
 	te := &owner.themeEdit
-	t, p, m := currentTheme(c), colors(currentTheme(c)), L()
+	t, p := curPalette()
+	m := L()
 	hexBg := p.card
 	if t.Dark {
 		hexBg = p.canvas
 	}
 	ui.Column().Key("te-grp:" + heading).Style(style.Gap(6)).Children(func() {
-		ui.Text(heading).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwBold)), style.TextColor(style.Palette.Text))
+		smallText(heading, style.Palette.Text, style.FontWeight(style.Weight(fwBold)))
 		ui.Row().Style(style.Gap(gap), style.Align(style.Start)).Children(func() {
 			for i := 0; i < count; i++ {
 				idx := start + i
@@ -871,7 +849,7 @@ func (a *app) themeEditorColorRow(heading string, start, count int, gap float32)
 				label := themeSlotLabel(m, idx)
 				active := te.activeSlot == idx
 				ui.Column().Key(idx).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(4)).Children(func() {
-					ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					mutedText(label, style.SingleLine(true))
 					card := ui.Column().Style(style.Radius(rRow), style.Background(hexBg), style.Overflow(style.Clip))
 					card.Children(func() {
 						swBtn := ui.ButtonBase().Key("sw").Style(style.Width(style.Percent(100)), style.Height(themeEditorSwatchTopHeight()), style.Background(pluginColor(slot.color)), style.Cursor(style.CursorPointer)).Label(label)
@@ -928,11 +906,11 @@ func (a *app) themeEditorColorRow(heading string, start, count int, gap float32)
 }
 
 func (a *app) themeEditorHSVPicker() {
-	c := ui.Current()
 	owner := a.windowOwner()
 	te := &owner.themeEdit
 	idx := te.activeSlot
-	p, m := colors(currentTheme(c)), L()
+	_, p := curPalette()
+	m := L()
 	slot := &te.slots[idx]
 	thumbR := themeEditorSliderThumbRadius()
 
@@ -962,9 +940,9 @@ func (a *app) themeEditorHSVPicker() {
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					themeEditorPreviewChip(slot.color)
-					ui.Text(themeSlotLabel(m, idx)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwBold)))
+					bodyText(themeSlotLabel(m, idx), style.FontWeight(style.Weight(fwBold)))
 					ui.Row().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(p.fill), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-						ui.Text(plugin.FormatHex(slot.color)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text))
+						smallText(plugin.FormatHex(slot.color), style.Palette.Text, style.Font(monoFont), style.FontFeatures("tnum"))
 					})
 					ui.Textf("H %d°  S %d%%  B %d%%",
 						int(math.Round(te.pickH)),
@@ -978,56 +956,34 @@ func (a *app) themeEditorHSVPicker() {
 					})
 				})
 
-				ui.Column().Style(style.Gap(2)).Children(func() {
-					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(m.ThemeEditorHue()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-						ui.Spacer()
-						ui.Textf("%d°", int(math.Round(te.pickH))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+				hsvSlider := func(key, label, valText string, draw func(*ui.Painter, ui.Rect), onRatio func(float64)) {
+					ui.Column().Style(style.Gap(2)).Children(func() {
+						ui.Row().Style(style.Align(style.Center)).Children(func() {
+							mutedText(label)
+							ui.Spacer()
+							mutedText(valText, style.Font(monoFont), style.FontFeatures("tnum"))
+						})
+						bar := ui.Box().Key(key).Style(style.Width(style.Percent(100)), style.Height(themeEditorSliderBoxH()), style.Cursor(style.CursorPointer))
+						bar.Draw(draw)
+						bar.OnPointer(func(ev ui.PointerEvent) {
+							if ev.Button != 0 || (ev.Kind != ui.PointerPress && ev.Kind != ui.PointerMove) {
+								return
+							}
+							b := bar.Bounds()
+							if span := b.W - 2*thumbR; span > 0 {
+								onRatio(max(0, min(1, float64((ev.X-thumbR)/span))))
+								owner.themeEditorApplySlotColor(idx, themeEditorRGBAFromHSV(te.pickH, te.pickS, te.pickV))
+								owner.markDirty()
+							}
+						})
 					})
-					bar := ui.Box().Key("te-hue-bar").Style(style.Width(style.Percent(100)), style.Height(themeEditorSliderBoxH()), style.Cursor(style.CursorPointer))
-					barHue := te.pickH
-					barBorder := p.line
-					bar.Draw(func(pt *ui.Painter, r ui.Rect) {
-						paintThemeEditorHueBar(pt, r, barHue, barBorder)
-					})
-					bar.OnPointer(func(ev ui.PointerEvent) {
-						if ev.Button != 0 || (ev.Kind != ui.PointerPress && ev.Kind != ui.PointerMove) {
-							return
-						}
-						b := bar.Bounds()
-						if span := b.W - 2*thumbR; span > 0 {
-							ratio := max(0, min(1, float64((ev.X-thumbR)/span)))
-							te.pickH = ratio * 359.9
-							owner.themeEditorApplySlotColor(idx, themeEditorRGBAFromHSV(te.pickH, te.pickS, te.pickV))
-							owner.markDirty()
-						}
-					})
-				})
-
-				ui.Column().Style(style.Gap(2)).Children(func() {
-					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(m.ThemeEditorBrightness()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-						ui.Spacer()
-						ui.Textf("%d%%", int(math.Round(te.pickV*100))).Style(style.FontSize(fsSmall), style.Font(monoFont), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
-					})
-					vBar := ui.Box().Key("te-val-bar").Style(style.Width(style.Percent(100)), style.Height(themeEditorSliderBoxH()), style.Cursor(style.CursorPointer))
-					vHue, vSat, vVal := te.pickH, te.pickS, te.pickV
-					vBorder := p.line
-					vBar.Draw(func(pt *ui.Painter, r ui.Rect) {
-						paintThemeEditorBrightnessBar(pt, r, vHue, vSat, vVal, vBorder)
-					})
-					vBar.OnPointer(func(ev ui.PointerEvent) {
-						if ev.Button != 0 || (ev.Kind != ui.PointerPress && ev.Kind != ui.PointerMove) {
-							return
-						}
-						b := vBar.Bounds()
-						if span := b.W - 2*thumbR; span > 0 {
-							te.pickV = max(0, min(1, float64((ev.X-thumbR)/span)))
-							owner.themeEditorApplySlotColor(idx, themeEditorRGBAFromHSV(te.pickH, te.pickS, te.pickV))
-							owner.markDirty()
-						}
-					})
-				})
+				}
+				hsvSlider("te-hue-bar", m.ThemeEditorHue(), fmt.Sprintf("%d°", int(math.Round(te.pickH))),
+					func(pt *ui.Painter, r ui.Rect) { paintThemeEditorHueBar(pt, r, hue, padBorder) },
+					func(ratio float64) { te.pickH = ratio * 359.9 })
+				hsvSlider("te-val-bar", m.ThemeEditorBrightness(), fmt.Sprintf("%d%%", int(math.Round(te.pickV*100))),
+					func(pt *ui.Painter, r ui.Rect) { paintThemeEditorBrightnessBar(pt, r, hue, sat, val, padBorder) },
+					func(ratio float64) { te.pickV = ratio })
 			})
 		})
 	})

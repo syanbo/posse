@@ -197,40 +197,41 @@ type screenSaverState struct {
 	systemLockedInitFn    func() bool
 }
 
-func (a *app) ssNow() time.Time {
-	if a.screenSaver.nowFn != nil {
-		return a.screenSaver.nowFn()
+func callOr[T any](override, fallback func() T) T {
+	if override != nil {
+		return override()
 	}
-	return time.Now()
+	return fallback()
 }
 
-func (a *app) ssIsDarwin() bool {
-	if a.screenSaver.isDarwinFn != nil {
-		return a.screenSaver.isDarwinFn()
-	}
-	return runtime.GOOS == "darwin"
-}
-
-func (a *app) ssIdleTime() time.Duration {
-	if a.screenSaver.idleFn != nil {
-		return a.screenSaver.idleFn()
-	}
-	return mygo.Power.IdleTime()
-}
-
-func (a *app) ssHasModal() bool {
-	if a.screenSaver.hasModalFn != nil {
-		return a.screenSaver.hasModalFn()
-	}
-	return mygo.HasModalWindow()
-}
-
-func (a *app) ssPostMain(fn func()) {
-	if a.screenSaver.postMainFn != nil {
-		a.screenSaver.postMainFn(fn)
+func callOr1[T any](override, fallback func(T), v T) {
+	if override != nil {
+		override(v)
 		return
 	}
-	mygo.PostMain(fn)
+	fallback(v)
+}
+
+func (a *app) ssNow() time.Time { return callOr(a.screenSaver.nowFn, time.Now) }
+func (a *app) ssIsDarwin() bool {
+	return callOr(a.screenSaver.isDarwinFn, func() bool { return runtime.GOOS == "darwin" })
+}
+func (a *app) ssIdleTime() time.Duration { return callOr(a.screenSaver.idleFn, mygo.Power.IdleTime) }
+func (a *app) ssHasModal() bool          { return callOr(a.screenSaver.hasModalFn, mygo.HasModalWindow) }
+func (a *app) ssPostMain(fn func())      { callOr1(a.screenSaver.postMainFn, mygo.PostMain, fn) }
+func (a *app) ssCursorPoint() mygo.Point {
+	return callOr(a.screenSaver.cursorFn, mygo.Screen.CursorScreenPoint)
+}
+func (a *app) ssAppActive() bool { return callOr(a.screenSaver.appActiveFn, mygo.App.IsActive) }
+func (a *app) ssSetPresentation(on bool) {
+	callOr1(a.screenSaver.presentationFn, mygo.SetScreenShieldPresentation, on)
+}
+func (a *app) ssSetNotifySuppressed(s bool) {
+	callOr1(a.screenSaver.notifySuppressedFn, mygo.SetScreenShieldNotifySuppressed, s)
+}
+func (a *app) ssLockSystemScreen() bool { return callOr(a.screenSaver.lockSystemFn, lockSystemScreen) }
+func (a *app) ssSystemScreenLocked() bool {
+	return callOr(a.screenSaver.systemLockedInitFn, isSystemScreenLocked)
 }
 
 func (a *app) ssShowingRemote() bool {
@@ -248,44 +249,9 @@ func (a *app) ssDisplays() []screenSaverDisplay {
 	ds := mygo.Screen.Displays()
 	out := make([]screenSaverDisplay, 0, len(ds))
 	for _, d := range ds {
-		out = append(out, screenSaverDisplay{
-			ID:          d.ID,
-			Bounds:      d.Bounds,
-			ScaleFactor: d.ScaleFactor,
-			Primary:     d.Primary,
-		})
+		out = append(out, screenSaverDisplay{ID: d.ID, Bounds: d.Bounds, ScaleFactor: d.ScaleFactor, Primary: d.Primary})
 	}
 	return out
-}
-
-func (a *app) ssCursorPoint() mygo.Point {
-	if a.screenSaver.cursorFn != nil {
-		return a.screenSaver.cursorFn()
-	}
-	return mygo.Screen.CursorScreenPoint()
-}
-
-func (a *app) ssAppActive() bool {
-	if a.screenSaver.appActiveFn != nil {
-		return a.screenSaver.appActiveFn()
-	}
-	return mygo.App.IsActive()
-}
-
-func (a *app) ssSetPresentation(on bool) {
-	if a.screenSaver.presentationFn != nil {
-		a.screenSaver.presentationFn(on)
-		return
-	}
-	mygo.SetScreenShieldPresentation(on)
-}
-
-func (a *app) ssSetNotifySuppressed(suppress bool) {
-	if a.screenSaver.notifySuppressedFn != nil {
-		a.screenSaver.notifySuppressedFn(suppress)
-		return
-	}
-	mygo.SetScreenShieldNotifySuppressed(suppress)
 }
 
 // ssSetDrawWhenOccluded 在穿透模式下临时放开遮挡绘制，确保正式发行包被黑屏盖住时底层终端仍持续刷新。
@@ -299,20 +265,6 @@ func (a *app) ssSetDrawWhenOccluded(on bool) {
 	if on {
 		a.windowOwner().invalidateAllWindows()
 	}
-}
-
-func (a *app) ssLockSystemScreen() bool {
-	if a.screenSaver.lockSystemFn != nil {
-		return a.screenSaver.lockSystemFn()
-	}
-	return lockSystemScreen()
-}
-
-func (a *app) ssSystemScreenLocked() bool {
-	if a.screenSaver.systemLockedInitFn != nil {
-		return a.screenSaver.systemLockedInitFn()
-	}
-	return isSystemScreenLocked()
 }
 
 func (a *app) syncScreenSaverTickFlag() {
@@ -363,26 +315,33 @@ func (a *app) ssSyncMenu() {
 	owner.refreshMenu()
 }
 
+func (a *app) forEachAuxWindow(fn func(w *mygo.Window, hidden *bool)) {
+	owner := a.windowOwner()
+	if owner.settings.win != nil {
+		fn(owner.settings.win, &owner.settings.hiddenBySS)
+	}
+	if owner.rolesWin.win != nil {
+		fn(owner.rolesWin.win, &owner.rolesWin.hiddenBySS)
+	}
+	for _, slot := range slices.Clone(owner.pluginDev.detached) {
+		if slot != nil && !slot.closing && slot.win != nil {
+			fn(slot.win, &slot.hiddenBySS)
+		}
+	}
+}
+
 func (a *app) hideAuxWindowsForScreenSaver() {
 	owner := a.windowOwner()
 	if owner.screenSaver.hideAuxFn != nil {
 		owner.screenSaver.hideAuxFn()
 		return
 	}
-	if owner.settings.win != nil && owner.settings.win.IsVisible() && !owner.settings.win.IsMinimized() {
-		owner.settings.hiddenBySS = true
-		owner.settings.win.Hide()
-	}
-	if owner.rolesWin.win != nil && owner.rolesWin.win.IsVisible() && !owner.rolesWin.win.IsMinimized() {
-		owner.rolesWin.hiddenBySS = true
-		owner.rolesWin.win.Hide()
-	}
-	for _, slot := range slices.Clone(owner.pluginDev.detached) {
-		if slot != nil && !slot.closing && slot.win != nil && slot.win.IsVisible() && !slot.win.IsMinimized() {
-			slot.hiddenBySS = true
-			slot.win.Hide()
+	owner.forEachAuxWindow(func(w *mygo.Window, hidden *bool) {
+		if w.IsVisible() && !w.IsMinimized() {
+			*hidden = true
+			w.Hide()
 		}
-	}
+	})
 }
 
 func (a *app) restoreAuxWindowsForScreenSaver(inactive bool) {
@@ -391,27 +350,16 @@ func (a *app) restoreAuxWindowsForScreenSaver(inactive bool) {
 		owner.screenSaver.restoreAuxFn(inactive)
 		return
 	}
-	show := func(w *mygo.Window) {
-		if inactive {
-			w.ShowInactive()
-		} else {
-			w.Show()
+	owner.forEachAuxWindow(func(w *mygo.Window, hidden *bool) {
+		if *hidden {
+			*hidden = false
+			if inactive {
+				w.ShowInactive()
+			} else {
+				w.Show()
+			}
 		}
-	}
-	if owner.settings.hiddenBySS && owner.settings.win != nil {
-		owner.settings.hiddenBySS = false
-		show(owner.settings.win)
-	}
-	if owner.rolesWin.hiddenBySS && owner.rolesWin.win != nil {
-		owner.rolesWin.hiddenBySS = false
-		show(owner.rolesWin.win)
-	}
-	for _, slot := range slices.Clone(owner.pluginDev.detached) {
-		if slot != nil && !slot.closing && slot.hiddenBySS && slot.win != nil {
-			slot.hiddenBySS = false
-			show(slot.win)
-		}
-	}
+	})
 }
 
 func (a *app) screenSaverStyle() string {
@@ -800,6 +748,19 @@ func (a *app) unregisterGlobalShortcuts() {
 	owner.screenSaver.registeredAccels = nil
 }
 
+func (a *app) enterScreenSaverLocalUnlock() {
+	owner := a.windowOwner()
+	if !owner.screenSaver.passthrough {
+		return
+	}
+	owner.screenSaver.localUnlocking = true
+	owner.syncScreenSaverTickFlag()
+	owner.applyScreenSaverShieldMouse()
+	owner.applyScreenSaverPanelMode()
+	owner.syncScreenSaverExcludedWindows()
+	owner.ssSyncMenu()
+}
+
 // handleScreenSaverHotkey 响应全局或窗口内屏保快捷键（统一 300ms 防抖）。
 func (a *app) handleScreenSaverHotkey() {
 	owner := a.windowOwner()
@@ -823,15 +784,8 @@ func (a *app) handleScreenSaverHotkey() {
 		owner.stopScreenSaver()
 		return
 	}
-	if owner.screenSaver.passthrough {
-		// 穿透期间在电脑上按全局快捷键，临时恢复遮罩拦截并唤出本地密码框解锁。
-		owner.screenSaver.localUnlocking = true
-		owner.syncScreenSaverTickFlag()
-		owner.applyScreenSaverShieldMouse()
-		owner.applyScreenSaverPanelMode()
-		owner.syncScreenSaverExcludedWindows()
-		owner.ssSyncMenu()
-	}
+	// 穿透期间在电脑上按全局快捷键，临时恢复遮罩拦截并唤出本地密码框解锁。
+	owner.enterScreenSaverLocalUnlock()
 	owner.wakeScreenSaver(true)
 }
 
@@ -864,14 +818,7 @@ func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 			}
 			return
 		}
-		if owner.screenSaver.passthrough {
-			owner.screenSaver.localUnlocking = true
-			owner.syncScreenSaverTickFlag()
-			owner.applyScreenSaverShieldMouse()
-			owner.applyScreenSaverPanelMode()
-			owner.syncScreenSaverExcludedWindows()
-			owner.ssSyncMenu()
-		}
+		owner.enterScreenSaverLocalUnlock()
 		owner.wakeScreenSaver(true)
 		return
 	}
@@ -906,10 +853,7 @@ func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 	s.displays = displays
 	s.clockDriftStep = 0
 	s.lastClockMinute = owner.ssNow().Unix() / 60
-	s.dotCacheText = ""
-	s.dotCacheLit = nil
-	s.dotPrevLight = nil
-	s.dotMorphStart = time.Time{}
+	s.resetDotClock()
 	s.input = ""
 	s.inputErr = ""
 	s.panelFocused = false
@@ -961,10 +905,7 @@ func (a *app) stopScreenSaver() {
 	s.panelFocused = false
 	s.displays = nil
 	s.panelDisplayID = 0
-	s.dotCacheText = ""
-	s.dotCacheLit = nil
-	s.dotPrevLight = nil
-	s.dotMorphStart = time.Time{}
+	s.resetDotClock()
 
 	owner.syncScreenSaverTickFlag()
 	owner.closeScreenSaverWindows()
@@ -979,21 +920,13 @@ func (a *app) stopScreenSaver() {
 	owner.invalidateWin(owner.win)
 }
 
-func (a *app) createShieldWindow(d screenSaverDisplay) shieldWindow {
-	owner := a.windowOwner()
-	dispID := d.ID
-	onAct := func(clicked bool) {
-		owner.onScreenSaverShieldActivity(dispID, clicked)
-	}
-	if owner.screenSaver.newShieldFn != nil {
-		return owner.screenSaver.newShieldFn(d, onAct)
-	}
-	return mygo.NewWindow(mygo.WindowOptions{
+func screenSaverWindowOptions(bounds mygo.Rectangle, level int) mygo.WindowOptions {
+	return mygo.WindowOptions{
 		Title:             appName(),
-		X:                 d.Bounds.X,
-		Y:                 d.Bounds.Y,
-		Width:             d.Bounds.Width,
-		Height:            d.Bounds.Height,
+		X:                 bounds.X,
+		Y:                 bounds.Y,
+		Width:             bounds.Width,
+		Height:            bounds.Height,
 		Hidden:            true,
 		DisableResize:     true,
 		DisableMove:       true,
@@ -1004,10 +937,23 @@ func (a *app) createShieldWindow(d screenSaverDisplay) shieldWindow {
 		DisableShadow:     true,
 		BackgroundColor:   "#000000",
 		ScreenShield:      true,
-		ScreenShieldLevel: 0,
-		Blank:             true,
-		OnActivity:        onAct,
-	})
+		ScreenShieldLevel: level,
+	}
+}
+
+func (a *app) createShieldWindow(d screenSaverDisplay) shieldWindow {
+	owner := a.windowOwner()
+	dispID := d.ID
+	onAct := func(clicked bool) {
+		owner.onScreenSaverShieldActivity(dispID, clicked)
+	}
+	if owner.screenSaver.newShieldFn != nil {
+		return owner.screenSaver.newShieldFn(d, onAct)
+	}
+	opts := screenSaverWindowOptions(d.Bounds, 0)
+	opts.Blank = true
+	opts.OnActivity = onAct
+	return mygo.NewWindow(opts)
 }
 
 func (a *app) openScreenSaverWindows(displays []screenSaverDisplay) {
@@ -1036,26 +982,9 @@ func (a *app) openScreenSaverWindows(displays []screenSaverDisplay) {
 	}
 
 	// 全局唯一的紧凑 ui.View 浮窗承载时钟/提示/密码框，定位在指针所在屏居中。
-	bounds := screenSaverPanelBounds(target.Bounds, s.clockDriftOffset())
-	panel := mygo.NewWindow(mygo.WindowOptions{
-		Title:             appName(),
-		X:                 bounds.X,
-		Y:                 bounds.Y,
-		Width:             bounds.Width,
-		Height:            bounds.Height,
-		Hidden:            true,
-		DisableResize:     true,
-		DisableMove:       true,
-		DisableMinimize:   true,
-		DisableMaximize:   true,
-		DisableClose:      true,
-		DisableFullScreen: true,
-		DisableShadow:     true,
-		BackgroundColor:   "#000000",
-		ScreenShield:      true,
-		ScreenShieldLevel: 1,
-		Content:           ui.View(owner.buildScreenSaverPanel),
-	})
+	opts := screenSaverWindowOptions(screenSaverPanelBounds(target.Bounds, s.clockDriftOffset()), 1)
+	opts.Content = ui.View(owner.buildScreenSaverPanel)
+	panel := mygo.NewWindow(opts)
 	panel.OnClose(func(e *mygo.CloseEvent) {
 		if s.active {
 			e.PreventDefault()
@@ -1229,10 +1158,9 @@ func (a *app) advanceScreenSaverClock() {
 	owner.invalidateWin(s.panel)
 }
 
-func pickDisplayForPoint(displays []screenSaverDisplay, p mygo.Point) screenSaverDisplay {
+func pickDisplay(displays []screenSaverDisplay, match func(screenSaverDisplay) bool) screenSaverDisplay {
 	for _, d := range displays {
-		b := d.Bounds
-		if p.X >= b.X && p.X < b.X+b.Width && p.Y >= b.Y && p.Y < b.Y+b.Height {
+		if match(d) {
 			return d
 		}
 	}
@@ -1244,18 +1172,15 @@ func pickDisplayForPoint(displays []screenSaverDisplay, p mygo.Point) screenSave
 	return displays[0]
 }
 
+func pickDisplayForPoint(displays []screenSaverDisplay, p mygo.Point) screenSaverDisplay {
+	return pickDisplay(displays, func(d screenSaverDisplay) bool {
+		b := d.Bounds
+		return p.X >= b.X && p.X < b.X+b.Width && p.Y >= b.Y && p.Y < b.Y+b.Height
+	})
+}
+
 func findDisplayByID(displays []screenSaverDisplay, id int64) screenSaverDisplay {
-	for _, d := range displays {
-		if d.ID == id {
-			return d
-		}
-	}
-	for _, d := range displays {
-		if d.Primary {
-			return d
-		}
-	}
-	return displays[0]
+	return pickDisplay(displays, func(d screenSaverDisplay) bool { return d.ID == id })
 }
 
 func screenSaverPanelBounds(display mygo.Rectangle, drift mygo.Point) mygo.Rectangle {
@@ -1592,11 +1517,28 @@ func (a *app) probeLocalScreenSaverDeskViewer() {
 	}()
 }
 
+func (s *screenSaverState) resetDotClock() {
+	s.dotCacheText = ""
+	s.dotCacheLit = nil
+	s.dotPrevLight = nil
+	s.dotMorphStart = time.Time{}
+}
+
+func (s *screenSaverState) resetPwdDraft(editing, switching bool) {
+	s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr = editing, switching, "", "", ""
+}
+
+func (a *app) screenSaverCanAutoStart() bool {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	return owner.ssIsDarwin() && !s.active && !s.systemLocked && !s.deskLocked && !s.systemSuspended && !owner.isRecordingKey() && !owner.ssHasModal()
+}
+
 // checkScreenSaverIdle 按本机空闲时长和自动策略决定是否自动开启屏保。
 func (a *app) checkScreenSaverIdle() {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
-	if !owner.ssIsDarwin() || s.active || s.systemLocked || s.deskLocked || s.systemSuspended || owner.isRecordingKey() || owner.ssHasModal() {
+	if !owner.screenSaverCanAutoStart() {
 		return
 	}
 	auto := owner.screenSaverAuto()
@@ -1608,13 +1550,8 @@ func (a *app) checkScreenSaverIdle() {
 		s.resetAt = now
 		return
 	}
-	sinceReset := now.Sub(s.resetAt)
-	if sinceReset < 0 {
-		sinceReset = 0
-	}
-	effIdle := min(owner.ssIdleTime(), sinceReset)
-	threshold := time.Duration(owner.screenSaverIdleMinutes()) * time.Minute
-	if effIdle < threshold {
+	sinceReset := max(now.Sub(s.resetAt), 0)
+	if min(owner.ssIdleTime(), sinceReset) < time.Duration(owner.screenSaverIdleMinutes())*time.Minute {
 		return
 	}
 
@@ -1644,16 +1581,11 @@ func (a *app) verifyLocalAndStartScreenSaver(auto string) {
 		defer cancel()
 		snap, ok := owner.probeLocalDaemonStatus(ctx)
 		owner.ssPostMain(func() {
-			if !owner.ssIsDarwin() || s.active || s.systemLocked || s.deskLocked || s.systemSuspended || owner.isRecordingKey() || owner.ssHasModal() {
+			if !owner.screenSaverCanAutoStart() || owner.screenSaverAuto() != auto {
 				return
 			}
-			if owner.screenSaverAuto() != auto {
-				return
-			}
-			now := owner.ssNow()
-			sinceReset := max(now.Sub(s.resetAt), 0)
-			threshold := time.Duration(owner.screenSaverIdleMinutes()) * time.Minute
-			if min(owner.ssIdleTime(), sinceReset) < threshold {
+			sinceReset := max(owner.ssNow().Sub(s.resetAt), 0)
+			if min(owner.ssIdleTime(), sinceReset) < time.Duration(owner.screenSaverIdleMinutes())*time.Minute {
 				return
 			}
 			if ok {
@@ -1669,14 +1601,9 @@ func (a *app) verifyLocalAndStartScreenSaver(auto string) {
 						return
 					}
 				}
-			} else {
+			} else if owner.daemon.DeskViewer != "" || (auto == screenSaverAutoDisplay && owner.localAwakeMode() != "display") {
 				// 连不上本机常驻进程时，退回本地记录，仅在未记录手机观看且满足档位时开启。
-				if owner.daemon.DeskViewer != "" {
-					return
-				}
-				if auto == screenSaverAutoDisplay && owner.localAwakeMode() != "display" {
-					return
-				}
+				return
 			}
 			owner.startScreenSaver()
 		})
@@ -1786,141 +1713,21 @@ func (a *app) submitScreenSaverPassword(m locales.Messages) {
 
 // dotClockGlyphs 定义 5×7 点阵字形（Dots Engine 风格方形 LED 矩阵），支持 24h 与 12h 钟点显示。
 var dotClockGlyphs = map[rune][]string{
-	'0': {
-		".###.",
-		"#...#",
-		"#...#",
-		"#...#",
-		"#...#",
-		"#...#",
-		".###.",
-	},
-	'1': {
-		"..#..",
-		".##..",
-		"..#..",
-		"..#..",
-		"..#..",
-		"..#..",
-		".###.",
-	},
-	'2': {
-		".###.",
-		"#...#",
-		"....#",
-		"..##.",
-		".#...",
-		"#....",
-		"#####",
-	},
-	'3': {
-		".###.",
-		"#...#",
-		"....#",
-		"..##.",
-		"....#",
-		"#...#",
-		".###.",
-	},
-	'4': {
-		"...#.",
-		"..##.",
-		".#.#.",
-		"#..#.",
-		"#####",
-		"...#.",
-		"...#.",
-	},
-	'5': {
-		"#####",
-		"#....",
-		"####.",
-		"....#",
-		"....#",
-		"#...#",
-		".###.",
-	},
-	'6': {
-		".###.",
-		"#...#",
-		"#....",
-		"####.",
-		"#...#",
-		"#...#",
-		".###.",
-	},
-	'7': {
-		"#####",
-		"....#",
-		"...#.",
-		"..#..",
-		".#...",
-		".#...",
-		".#...",
-	},
-	'8': {
-		".###.",
-		"#...#",
-		"#...#",
-		".###.",
-		"#...#",
-		"#...#",
-		".###.",
-	},
-	'9': {
-		".###.",
-		"#...#",
-		"#...#",
-		".####",
-		"....#",
-		"#...#",
-		".###.",
-	},
-	':': {
-		".",
-		".",
-		"#",
-		".",
-		"#",
-		".",
-		".",
-	},
-	'A': {
-		".###.",
-		"#...#",
-		"#...#",
-		"#####",
-		"#...#",
-		"#...#",
-		"#...#",
-	},
-	'P': {
-		"####.",
-		"#...#",
-		"#...#",
-		"####.",
-		"#....",
-		"#....",
-		"#....",
-	},
-	'M': {
-		"#...#",
-		"##.##",
-		"#.#.#",
-		"#...#",
-		"#...#",
-		"#...#",
-		"#...#",
-	},
-	' ': {
-		"..",
-		"..",
-		"..",
-		"..",
-		"..",
-		"..",
-		"..",
-	},
+	'0': {".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."},
+	'1': {"..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."},
+	'2': {".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####"},
+	'3': {".###.", "#...#", "....#", "..##.", "....#", "#...#", ".###."},
+	'4': {"...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."},
+	'5': {"#####", "#....", "####.", "....#", "....#", "#...#", ".###."},
+	'6': {".###.", "#...#", "#....", "####.", "#...#", "#...#", ".###."},
+	'7': {"#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."},
+	'8': {".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."},
+	'9': {".###.", "#...#", "#...#", ".####", "....#", "#...#", ".###."},
+	':': {".", ".", "#", ".", "#", ".", "."},
+	'A': {".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"},
+	'P': {"####.", "#...#", "#...#", "####.", "#....", "#....", "#...."},
+	'M': {"#...#", "##.##", "#.#.#", "#...#", "#...#", "#...#", "#...#"},
+	' ': {"..", "..", "..", "..", "..", "..", ".."},
 }
 
 // splitDotClockText 把本地化钟点文本拆为纯数字冒号串与时段文本（如中文「上午」「下午」、英文「AM」「PM」），
@@ -2077,14 +1884,7 @@ func (a *app) paintDotClock(m locales.Messages) {
 	h := float32(rows-1)*pitch + dot
 
 	// 按整秒调度时段文本与整分钟防烧屏微移，避免在 Draw 中写信号。
-	var cancelTick func()
-	var tickSec func()
-	tickSec = func() {
-		if !s.active || s.style != screenSaverStyleClock {
-			return
-		}
-		now := owner.ssNow()
-		text := m.AppTimeSeconds(now)
+	syncLabels := func(text string) {
 		_, per := splitDotClockText(text)
 		if periodSig.Peek() != per {
 			periodSig.Set(per)
@@ -2092,6 +1892,15 @@ func (a *app) paintDotClock(m locales.Messages) {
 		if labelSig.Peek() != text {
 			labelSig.Set(text)
 		}
+	}
+	var cancelTick func()
+	var tickSec func()
+	tickSec = func() {
+		if !s.active || s.style != screenSaverStyleClock {
+			return
+		}
+		now := owner.ssNow()
+		syncLabels(m.AppTimeSeconds(now))
 		curMin := now.Unix() / 60
 		if s.lastClockMinute != 0 && curMin != s.lastClockMinute {
 			s.lastClockMinute = curMin
@@ -2109,15 +1918,7 @@ func (a *app) paintDotClock(m locales.Messages) {
 	ui.Watch(func() string {
 		owner.sigs.track()
 		return m.AppTimeSeconds(owner.ssNow())
-	}, func(text, _ string) {
-		_, per := splitDotClockText(text)
-		if periodSig.Peek() != per {
-			periodSig.Set(per)
-		}
-		if labelSig.Peek() != text {
-			labelSig.Set(text)
-		}
-	})
+	}, func(text, _ string) { syncLabels(text) })
 	ui.OnCleanup(func() {
 		if cancelTick != nil {
 			cancelTick()
@@ -2291,11 +2092,9 @@ func (a *app) buildScreenSaverPanel() {
 								).
 								Label(m.ScreenSaverUnlockAction())
 							btn.Children(func() {
-								ui.Text(m.ScreenSaverUnlockAction()).Style(mygostyle.FontSize(fsSmall), mygostyle.FontWeight(mygostyle.Weight(fwMedium)), mygostyle.TextColor(screenSaverClockFg), mygostyle.SingleLine(true))
+								smallText(m.ScreenSaverUnlockAction(), screenSaverClockFg, mygostyle.FontWeight(mygostyle.Weight(fwMedium)), mygostyle.SingleLine(true))
 							})
-							btn.OnClick(func() {
-								owner.stopScreenSaver()
-							})
+							btn.OnClick(owner.stopScreenSaver)
 							ui.Text(func() string {
 								owner.sigs.track()
 								return m.ScreenSaverUnlockHint(owner.screenSaverShortcutLabel())
@@ -2311,8 +2110,7 @@ func (a *app) buildScreenSaverPanel() {
 								if keys := owner.keyText("screenSaver"); keys != "" {
 									hint = m.ScreenSaverUnlockClickHint(keys)
 								}
-								ui.Text(hint).Key("ss-focus-hint").
-									Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(screenSaverHintFg), mygostyle.SingleLine(true))
+								smallText(hint, screenSaverHintFg, mygostyle.SingleLine(true)).Key("ss-focus-hint")
 							})
 
 					case slotPassword:
@@ -2464,24 +2262,15 @@ func (a *app) screenSaverControls() {
 		m := L()
 		// 第一组：远程控制联动
 		remoteShield := owner.screenSaverRemoteUnlock()
-		settingsFormRow(m.ScreenSaverRemoteUnlock(), m.ScreenSaverRemoteUnlockNote(), func() {
-			sig := ui.NewSignal(remoteShield)
-			ui.Switch(sig, "").Key("ss-remote-unlock").Label(m.ScreenSaverRemoteUnlock()).OnChange(func() {
-				owner.state.ScreenSaverRemoteUnlockOff = !sig.Peek()
-				owner.saveState()
-				owner.markDirty()
-			})
+		owner.settingsSwitchRow("ss-remote-unlock", m.ScreenSaverRemoteUnlock(), m.ScreenSaverRemoteUnlockNote(), remoteShield, func(on bool) {
+			owner.state.ScreenSaverRemoteUnlockOff = !on
+			owner.saveState()
 		})
 		if remoteShield {
 			settingsDivider()
-			relock := owner.state.ScreenSaverRelockOnDisconnect
-			settingsFormRow(m.ScreenSaverRelockOnDisconnect(), m.ScreenSaverRelockOnDisconnectNote(), func() {
-				sig := ui.NewSignal(relock)
-				ui.Switch(sig, "").Key("ss-relock-disconnect").Label(m.ScreenSaverRelockOnDisconnect()).OnChange(func() {
-					owner.state.ScreenSaverRelockOnDisconnect = sig.Peek()
-					owner.saveState()
-					owner.markDirty()
-				})
+			owner.settingsSwitchRow("ss-relock-disconnect", m.ScreenSaverRelockOnDisconnect(), m.ScreenSaverRelockOnDisconnectNote(), owner.state.ScreenSaverRelockOnDisconnect, func(on bool) {
+				owner.state.ScreenSaverRelockOnDisconnect = on
+				owner.saveState()
 			})
 		}
 
@@ -2544,7 +2333,7 @@ func (a *app) screenSaverControls() {
 			segmented(&sel, m.ScreenSaverUnlock(), m.ScreenSaverUnlockShortcut(), m.ScreenSaverUnlockPassword()).Key("ss-unlock").OnChange(func() {
 				if sel == 0 {
 					owner.state.ScreenSaverUnlock = screenSaverUnlockShortcut
-					s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr = false, false, "", "", ""
+					s.resetPwdDraft(false, false)
 					owner.saveState()
 				} else if owner.screenSaverHasPassword() {
 					owner.state.ScreenSaverUnlock = screenSaverUnlockPassword
@@ -2552,9 +2341,7 @@ func (a *app) screenSaverControls() {
 					owner.saveState()
 				} else {
 					// 尚未设密码或凭据已损坏时先展开内联设密表单，保存成功前不切换 unlock 字段，防止空密码锁屏。
-					s.pwdEditing = true
-					s.pwdSwitching = true
-					s.pwdDraft, s.pwdConfirm, s.pwdErr = "", "", ""
+					s.resetPwdDraft(true, true)
 				}
 				owner.markDirty()
 			})
@@ -2563,16 +2350,14 @@ func (a *app) screenSaverControls() {
 		if owner.screenSaverUnlockMode() == screenSaverUnlockPassword && !s.pwdEditing {
 			ui.Row().Key("ss-pwd-actions").Style(mygostyle.Padding(0, cardPad, 12, cardPad), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
 				pressable(textButton(m.ScreenSaverPasswordChange())).Key("ss-pwd-change").OnClick(func() {
-					s.pwdEditing = true
-					s.pwdSwitching = false
-					s.pwdDraft, s.pwdConfirm, s.pwdErr = "", "", ""
+					s.resetPwdDraft(true, false)
 					owner.markDirty()
 				})
 				pressable(textButton(m.ScreenSaverPasswordClear())).Key("ss-pwd-clear").OnClick(func() {
 					owner.state.ScreenSaverPasswordSalt = ""
 					owner.state.ScreenSaverPasswordHash = ""
 					owner.state.ScreenSaverUnlock = screenSaverUnlockShortcut
-					s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr = false, false, "", "", ""
+					s.resetPwdDraft(false, false)
 					owner.saveState()
 					owner.markDirty()
 				})
@@ -2608,8 +2393,8 @@ func (a *app) screenSaverControls() {
 		}
 		ui.Row().Key("ss-keys-row").Style(mygostyle.MinHeight(settingsRowMinHeight()), mygostyle.Padding(8, cardPad), mygostyle.Gap(12), mygostyle.Align(mygostyle.Center)).Children(func() {
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
-				ui.Text(m.ScreenSaverShortcutLabel()).Style(mygostyle.FontSize(fsBody))
-				ui.Text(note).Style(mygostyle.FontSize(fsSmall), mygostyle.TextColor(noteColor), mygostyle.LineHeight(1.45))
+				bodyText(m.ScreenSaverShortcutLabel())
+				smallText(note, noteColor, mygostyle.LineHeight(1.45))
 			})
 			pressable(textButton(m.ScreenSaverShortcutEdit())).Key("ss-keys-edit").OnClick(func() {
 				owner.keyQuery = m.KeysScreenSaverLabel()
@@ -2621,11 +2406,10 @@ func (a *app) screenSaverControls() {
 }
 
 func (a *app) screenSaverPasswordForm() {
-	c := ui.Current()
+	_, p := curPalette()
 	owner := a.windowOwner()
 	s := &owner.screenSaver
 	m := L()
-	t := currentTheme(c)
 
 	submit := func() {
 		if s.pwdDraft == "" {
@@ -2647,35 +2431,28 @@ func (a *app) screenSaverPasswordForm() {
 		owner.state.ScreenSaverPasswordSalt = salt
 		owner.state.ScreenSaverPasswordHash = hash
 		owner.state.ScreenSaverUnlock = screenSaverUnlockPassword
-		s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr = false, false, "", "", ""
+		s.resetPwdDraft(false, false)
 		owner.saveState()
 		owner.markDirty()
 	}
 
-	ui.Column().Key("ss-pwd-form").Style(mygostyle.Gap(8), mygostyle.Padding(12), mygostyle.Radius(rControl), mygostyle.Background(colors(t).wash)).Children(func() {
+	pwdField := func(key string, ptr *string, placeholder string) {
+		ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1)).Children(func() {
+			in := fieldInput(ptr, placeholder).Password(true)
+			in.Element.Key(key)
+			in.OnChange(func() {
+				if s.pwdErr != "" {
+					s.pwdErr = ""
+					owner.markDirty()
+				}
+			})
+			in.OnSubmit(submit)
+		})
+	}
+	ui.Column().Key("ss-pwd-form").Style(mygostyle.Gap(8), mygostyle.Padding(12), mygostyle.Radius(rControl), mygostyle.Background(p.wash)).Children(func() {
 		ui.Row().Key("ss-pwd-inputs").Style(mygostyle.Gap(8)).Children(func() {
-			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1)).Children(func() {
-				in1 := fieldInput(&s.pwdDraft, m.ScreenSaverPasswordNew()).Password(true)
-				in1.Element.Key("ss-pwd-new")
-				in1.OnChange(func() {
-					if s.pwdErr != "" {
-						s.pwdErr = ""
-						owner.markDirty()
-					}
-				})
-				in1.OnSubmit(submit)
-			})
-			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1)).Children(func() {
-				in2 := fieldInput(&s.pwdConfirm, m.ScreenSaverPasswordConfirm()).Password(true)
-				in2.Element.Key("ss-pwd-confirm")
-				in2.OnChange(func() {
-					if s.pwdErr != "" {
-						s.pwdErr = ""
-						owner.markDirty()
-					}
-				})
-				in2.OnSubmit(submit)
-			})
+			pwdField("ss-pwd-new", &s.pwdDraft, m.ScreenSaverPasswordNew())
+			pwdField("ss-pwd-confirm", &s.pwdConfirm, m.ScreenSaverPasswordConfirm())
 		})
 		ui.Show(func() bool {
 			owner.sigs.track()
@@ -2688,7 +2465,7 @@ func (a *app) screenSaverPasswordForm() {
 		})
 		ui.Row().Key("ss-pwd-btns").Style(mygostyle.Gap(8), mygostyle.Justify(mygostyle.End)).Children(func() {
 			pressable(textButton(m.CommonCancel())).Key("ss-pwd-cancel").OnClick(func() {
-				s.pwdEditing, s.pwdSwitching, s.pwdDraft, s.pwdConfirm, s.pwdErr = false, false, "", "", ""
+				s.resetPwdDraft(false, false)
 				owner.markDirty()
 			})
 			pressable(accentButton(m.CommonSave())).Key("ss-pwd-save").OnClick(submit)

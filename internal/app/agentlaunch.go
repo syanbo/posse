@@ -295,21 +295,53 @@ func drawLaunchSummary(pref agentLaunchPref) {
 		modelLbl = saved
 	}
 	ef := strings.TrimSpace(pref.Effort)
-	fastOn := pref.Fast != nil && *pref.Fast
-	fastOff := pref.Fast != nil && !*pref.Fast
 	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Shrink(1)).Children(func() {
 		if modelLbl != "" {
-			ui.Text(modelLbl).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1))
+			mutedText(modelLbl, s.SingleLine(true), s.Shrink(1))
 		}
 		if ef != "" {
-			ui.Text(effortLabel(m, ef)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+			mutedText(effortLabel(m, ef), s.SingleLine(true), s.NoShrink(true))
 		}
-		if fastOn {
-			ui.Icon(iconBolt).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-		} else if fastOff {
-			ui.Text(m.LaunchFastOff()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+		if pref.Fast != nil && *pref.Fast {
+			styledIcon(iconBolt, fsSmall, s.Palette.Accent)
+		} else if pref.Fast != nil && !*pref.Fast {
+			mutedText(m.LaunchFastOff(), s.SingleLine(true), s.NoShrink(true))
 		}
 	})
+}
+
+func drawLaunchSummaryValue(m locales.Messages, pref agentLaunchPref, canInh, modelInh, effortInh bool) {
+	switch {
+	case canInh && modelInh && effortInh:
+		mutedText(m.LarkInherit(), s.SingleLine(true))
+	case canInh && !modelInh && !effortInh && pref.isEmpty():
+		mutedText(m.LarkModelAgentDefault(), s.SingleLine(true))
+	case canInh:
+		sum := pref.clone()
+		if modelInh {
+			sum.Model, sum.ModelLabel = m.LarkInherit(), m.LarkInherit()
+		} else if strings.TrimSpace(sum.Model) == "" {
+			sum.Model, sum.ModelLabel = m.LarkModelAgentDefault(), m.LarkModelAgentDefault()
+		}
+		if effortInh {
+			sum.Effort = m.LarkInherit()
+		}
+		drawLaunchSummary(sum)
+	case pref.isEmpty():
+		mutedText(m.CommonDefault(), s.SingleLine(true))
+	default:
+		drawLaunchSummary(pref)
+	}
+}
+
+func parentModelLookup(name, raw string) string {
+	lookup := strings.TrimSpace(raw)
+	if name == "antigravity" && lookup != "" {
+		if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
+			return base
+		}
+	}
+	return lookup
 }
 
 // addAgentMenuItems 往标签栏「+」或侧栏工作区右键菜单添加各家 agent 启动项：
@@ -319,6 +351,11 @@ func (a *app) addAgentMenuItems(m *popMenu, w workspace, paneIdx int, withShell 
 	models := a.modelsSupported()
 	if writable && models {
 		a.prewarmAgentModels()
+	}
+	focusPane := func() {
+		if paneIdx >= 0 && paneIdx != a.pane {
+			a.focusColumn(&w, paneIdx, false)
+		}
 	}
 	agents := a.agentChoices()
 	for _, ag := range agents {
@@ -345,9 +382,7 @@ func (a *app) addAgentMenuItems(m *popMenu, w workspace, paneIdx int, withShell 
 					onLock:     h.setLocked,
 					onLaunch: func(next agentLaunchPref, prompt string) {
 						a.saveAgentPref(ag, next)
-						if paneIdx >= 0 && paneIdx != a.pane {
-							a.focusColumn(&w, paneIdx, false)
-						}
+						focusPane()
 						a.startTerminalWith(w.ID, ag, a.resolvedPrefModel(ag, next), prompt)
 						h.closeMenu()
 					},
@@ -356,9 +391,7 @@ func (a *app) addAgentMenuItems(m *popMenu, w workspace, paneIdx int, withShell 
 			})
 		}
 		if it.Chosen() {
-			if paneIdx >= 0 && paneIdx != a.pane {
-				a.focusColumn(&w, paneIdx, false)
-			}
+			focusPane()
 			a.startAgentWithPref(w.ID, ag)
 		}
 	}
@@ -379,9 +412,7 @@ func (a *app) addAgentMenuItems(m *popMenu, w workspace, paneIdx int, withShell 
 						roleMenuTail(lm, r)
 					}).Disabled(!writable)
 					if it.Chosen() {
-						if paneIdx >= 0 && paneIdx != a.pane {
-							a.focusColumn(&w, paneIdx, false)
-						}
+						focusPane()
 						a.startRoleTerminal(w.ID, r.ID)
 					}
 				}
@@ -405,9 +436,7 @@ func (a *app) addAgentMenuItems(m *popMenu, w workspace, paneIdx int, withShell 
 			it.Keys(a.keyText("newTerminal"))
 		}
 		if it.Chosen() {
-			if paneIdx >= 0 && paneIdx != a.pane {
-				a.focusColumn(&w, paneIdx, false)
-			}
+			focusPane()
 			a.startTerminal(w.ID, "")
 		}
 	}
@@ -633,19 +662,25 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		notifyChange(true, false)
 	}
 
-	querySig := ui.NewSignal(a.launchPanel.query).OwnedWrite()
-	ui.Watch(querySig.Get, func(v, _ string) {
-		if a.launchPanel.query != v {
-			a.launchPanel.query = v
-		}
-		bumpPanel()
-		updateLocked()
-	})
-	ui.Watch(a.sigs.track, func(_, _ uint64) {
-		if querySig.Peek() != a.launchPanel.query {
-			querySig.Set(a.launchPanel.query)
-		}
-	})
+	syncField := func(ptr *string, onEdit func()) *ui.Signal[string] {
+		sig := ui.NewSignal(*ptr).OwnedWrite()
+		ui.Watch(sig.Get, func(v, _ string) {
+			if *ptr != v {
+				*ptr = v
+			}
+			if onEdit != nil {
+				onEdit()
+			}
+			updateLocked()
+		})
+		ui.Watch(a.sigs.track, func(_, _ uint64) {
+			if sig.Peek() != *ptr {
+				sig.Set(*ptr)
+			}
+		})
+		return sig
+	}
+	querySig := syncField(&a.launchPanel.query, bumpPanel)
 
 	panel.Children(func() {
 		// 1. 顶部搜索与刷新行（搜索框保持稳定节点，不随选项切换重建导致丢焦点）
@@ -729,17 +764,11 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 					if lowQ == "" {
 						if opts.allowInherit && opts.modelInherit != nil {
 							parentHint := ""
-							if pm := strings.TrimSpace(opts.parentModel); pm != "" {
-								lookup := pm
-								if name == "antigravity" {
-									if base, _, ok := agent.SplitAntigravityModelEffort(pm); ok {
-										lookup = base
-									}
-								}
+							if lookup := parentModelLookup(name, opts.parentModel); lookup != "" {
 								if po := agent.FindDisplayModel(list, lookup); po != nil && po.Label != "" {
 									parentHint = po.Label
 								} else {
-									parentHint = pm
+									parentHint = strings.TrimSpace(opts.parentModel)
 								}
 							}
 							drawModelChip("inherit", m.LarkInherit(), parentHint, modelInheriting, func() {
@@ -747,18 +776,13 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 								next := curPref()
 								next.Model, next.ModelLabel = "", ""
 								effortChanged := false
-								curL := curList()
-								if !isEffortInheriting() && next.Effort != "" && strings.TrimSpace(opts.parentModel) != "" {
-									lookup := strings.TrimSpace(opts.parentModel)
-									if name == "antigravity" {
-										if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
-											lookup = base
+								if !isEffortInheriting() && next.Effort != "" {
+									if lookup := parentModelLookup(name, opts.parentModel); lookup != "" {
+										if po := agent.FindDisplayModel(curList(), lookup); po != nil && len(po.Efforts) > 0 &&
+											!slices.ContainsFunc(po.Efforts, func(e string) bool { return strings.EqualFold(e, next.Effort) }) {
+											next.Effort = ""
+											effortChanged = true
 										}
-									}
-									if po := agent.FindDisplayModel(curL, lookup); po != nil && len(po.Efforts) > 0 &&
-										!slices.ContainsFunc(po.Efforts, func(e string) bool { return strings.EqualFold(e, next.Effort) }) {
-										next.Effort = ""
-										effortChanged = true
 									}
 								}
 								applyChange(next)
@@ -811,11 +835,11 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 				if loading && len(models) == 0 {
 					ui.Row().Style(s.Padding(6, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
 						hexSpinner(smallIcon(), s.Palette.Accent, "")
-						ui.Text(m.CommonLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+						mutedText(m.CommonLoading())
 					})
 				} else if list.Error != "" && len(models) == 0 {
 					ui.Row().Style(s.Padding(6, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Text(m.LaunchLoadModelsError()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
+						mutedText(m.LaunchLoadModelsError(), s.Grow(1), s.SingleLine(true))
 						pressable(textButton(m.CommonRetry())).OnClick(func() {
 							a.ensureAgentModels(name, true)
 							bumpPanel()
@@ -829,14 +853,10 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		//    继承父级模型时按父级模型判定可用档位，避免父级用 Carbon 时误提供 xhigh）
 		resolveCap := func(list agent.ModelList, pref agentLaunchPref) (*agent.ModelOption, []string, bool) {
 			capPref := pref
-			if isModelInheriting() && strings.TrimSpace(opts.parentModel) != "" {
-				lookup := strings.TrimSpace(opts.parentModel)
-				if name == "antigravity" {
-					if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
-						lookup = base
-					}
+			if isModelInheriting() {
+				if lookup := parentModelLookup(name, opts.parentModel); lookup != "" {
+					capPref.Model = lookup
 				}
-				capPref.Model = lookup
 			}
 			_, capOpt, efforts, canFast := effectiveLaunchCap(name, list, capPref)
 			if opts.hideFast {
@@ -875,11 +895,23 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 					bumpPanel()
 				})
 			}
+			selectEffort := func(ef string) {
+				if opts.effortInherit != nil {
+					*opts.effortInherit = false
+				}
+				curL := curList()
+				next := curPref()
+				capOpt, _, _ := resolveCap(curL, next)
+				next.Effort = ef
+				next.Fast = retainedFastOverride(name, curL, capOpt, ef, next.Fast)
+				applyChange(next)
+				notifyChange(false, true)
+			}
 			ui.Column().Style(s.Gap(6)).Children(func() {
 				// 标题行左侧放「思考深度」、右侧放快速开关，避免档位多时快速开关落到下一行左侧
 				if len(efforts) > 0 {
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Text(m.LaunchEffortLabel()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						mutedText(m.LaunchEffortLabel(), s.NoShrink(true))
 						ui.Spacer()
 						if canFast {
 							drawFast()
@@ -896,30 +928,12 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 							})
 						}
 						drawChip("eff-default", m.CommonDefault(), !effortInheriting && pref.Effort == "", nil, func() {
-							if opts.effortInherit != nil {
-								*opts.effortInherit = false
-							}
-							curL := curList()
-							next := curPref()
-							capOpt, _, _ := resolveCap(curL, next)
-							next.Effort = ""
-							next.Fast = retainedFastOverride(name, curL, capOpt, "", next.Fast)
-							applyChange(next)
-							notifyChange(false, true)
+							selectEffort("")
 						})
 						for _, ef := range efforts {
 							ef := ef
 							drawChip("eff-"+ef, effortLabel(m, ef), !effortInheriting && strings.EqualFold(pref.Effort, ef), nil, func() {
-								if opts.effortInherit != nil {
-									*opts.effortInherit = false
-								}
-								curL := curList()
-								next := curPref()
-								capOpt, _, _ := resolveCap(curL, next)
-								next.Effort = ef
-								next.Fast = retainedFastOverride(name, curL, capOpt, ef, next.Fast)
-								applyChange(next)
-								notifyChange(false, true)
+								selectEffort(ef)
 							})
 						}
 					})
@@ -934,19 +948,8 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		// 4. 可选初始提示词（保持稳定节点不随点选重建）与底部操作栏
 		if opts.showPrompt {
 			hline()
-			promptSig := ui.NewSignal(a.launchPanel.prompt).OwnedWrite()
+			promptSig := syncField(&a.launchPanel.prompt, nil)
 			promptArea = fieldAreaSig(promptSig, m.LaunchPromptPlaceholder(), sz(56))
-			ui.Watch(promptSig.Get, func(v, _ string) {
-				if a.launchPanel.prompt != v {
-					a.launchPanel.prompt = v
-				}
-				updateLocked()
-			})
-			ui.Watch(a.sigs.track, func(_, _ uint64) {
-				if promptSig.Peek() != a.launchPanel.prompt {
-					promptSig.Set(a.launchPanel.prompt)
-				}
-			})
 			promptArea.Element.OnFocus(func(f bool) {
 				promptFocused = f
 				updateLocked()
@@ -1015,8 +1018,7 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 }
 
 func drawModelChip(key, label, note string, selected bool, onClick func()) {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	chip := ui.Row().Key("m-"+key).Style(
 		s.MaxWidth(s.Percent(100)), s.Padding(launchModelPadY, launchModelPadX), s.Gap(launchModelCheckGap), s.Radius(rRow), s.Align(s.Center),
 		hoverColorTransition,
@@ -1035,47 +1037,39 @@ func drawModelChip(key, label, note string, selected bool, onClick func()) {
 		} else {
 			text = ui.RichText(func() {
 				ui.Text(label)
-				ui.Text("  "+note).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+				mutedText("  " + note)
 			})
 		}
 		text.Style(s.FontSize(fsBody), s.TextColor(fg), s.Wrap(true), s.Shrink(1), s.MinWidth(0))
 		// 给对勾预留宽度，切换选中状态时整行不会重新排版。
-		check := ui.Icon(iconCheck).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+		check := styledIcon(iconCheck, fsSmall, s.Palette.Accent)
 		if !selected {
 			check.Style(ui.LiveOpacity(float32(0)))
 		}
 	})
-	chip.OnClick(func() {
-		onClick()
-	})
+	chip.OnClick(onClick)
 }
 
 func drawChip(key, label string, active bool, icon *ui.SVG, onClick func()) {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	b := ui.Row().Key(key).Style(
 		s.Padding(4, 8), s.Gap(4), s.Radius(rRow), s.Align(s.Center), s.NoShrink(true),
 		hoverColorTransition,
 	).Focusable().Role(ui.RoleButton).Label(label)
+	fg := s.Palette.TextMuted
 	if active {
+		fg = s.Palette.Accent
 		b.Style(s.Background(p.tint))
 	} else {
 		b.Style(s.Background(p.fill), s.Hover(s.Background(p.fillHi)))
 	}
-	pressable(b)
-	fg := s.Palette.TextMuted
-	if active {
-		fg = s.Palette.Accent
-	}
-	b.Children(func() {
+	pressable(b).Children(func() {
 		if icon != nil {
-			ui.Icon(icon).Style(s.FontSize(fsSmall), s.TextColor(fg), s.NoShrink(true))
+			styledIcon(icon, fsSmall, fg)
 		}
-		ui.Text(label).Style(s.FontSize(fsSmall), s.TextColor(fg), s.SingleLine(true))
+		smallText(label, fg, s.SingleLine(true))
 	})
-	b.OnClick(func() {
-		onClick()
-	})
+	b.OnClick(onClick)
 }
 
 // dialogModelChip 在新建工作区对话框里画一枚可点开选模型浮层的摘要按钮。
@@ -1130,7 +1124,7 @@ func (a *app) dialogModelChipWith(key, ag string, pref *agentLaunchPref, open *b
 	})
 	b.Style(
 		s.Background(func() s.Color {
-			p := colors(ui.Current().Theme())
+			_, p := curPalette()
 			if openSig.Get() {
 				return p.tint
 			}
@@ -1144,32 +1138,9 @@ func (a *app) dialogModelChipWith(key, ag string, pref *agentLaunchPref, open *b
 	b.Children(func() {
 		ui.Dynamic(func() {
 			summaryRev.Get()
-			modelInh, effortInh := sumInh[0], sumInh[1]
-			if opts.allowInherit {
-				switch {
-				case modelInh && effortInh:
-					ui.Text(m.LarkInherit()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				case !modelInh && !effortInh && summary.isEmpty():
-					ui.Text(m.LarkModelAgentDefault()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				default:
-					disp := summary.clone()
-					if modelInh {
-						disp.Model, disp.ModelLabel = m.LarkInherit(), m.LarkInherit()
-					} else if strings.TrimSpace(disp.Model) == "" {
-						disp.Model, disp.ModelLabel = m.LarkModelAgentDefault(), m.LarkModelAgentDefault()
-					}
-					if effortInh {
-						disp.Effort = m.LarkInherit()
-					}
-					drawLaunchSummary(disp)
-				}
-			} else if summary.isEmpty() {
-				ui.Text(m.CommonDefault()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			} else {
-				drawLaunchSummary(*summary)
-			}
+			drawLaunchSummaryValue(m, *summary, opts.allowInherit, sumInh[0], sumInh[1])
 		})
-		ui.Icon(iconChevron).Style(s.FontSize(fsSmall), s.TextColor(func() s.Color { return colors(ui.Current().Theme()).faint }), s.NoShrink(true))
+		ui.Icon(iconChevron).Style(s.FontSize(fsSmall), s.TextColor(func() s.Color { _, p := curPalette(); return p.faint }), s.NoShrink(true))
 	})
 	b.OnClick(func() {
 		*open = !*open
@@ -1248,7 +1219,7 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 	hoveredSig := ui.NewSignal(false).OwnedWrite()
 	b.Style(
 		s.Background(func() s.Color {
-			pal := colors(ui.Current().Theme())
+			_, pal := curPalette()
 			if st.openGenSig.Get() != 0 {
 				return pal.tint
 			}
@@ -1258,9 +1229,9 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 			return pal.fill
 		}),
 		s.BorderColor(func() s.Color {
-			pal := colors(ui.Current().Theme())
+			t, pal := curPalette()
 			if st.openGenSig.Get() != 0 {
-				return ui.Current().Theme().Accent
+				return t.Accent
 			}
 			return pal.line
 		}),
@@ -1284,43 +1255,21 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 
 	b.Children(func() {
 		if opts.allowInherit && normCur == "" {
-			ui.Text(m.LarkInherit()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Text), s.SingleLine(true))
+			bodyText(m.LarkInherit(), s.TextColor(s.Palette.Text), s.SingleLine(true))
 		} else if normCur != "" {
 			agentIcon(normCur, smallIcon())
-			ui.Text(agentTitle(normCur)).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Text), s.SingleLine(true), s.NoShrink(true))
+			bodyText(agentTitle(normCur), s.TextColor(s.Palette.Text), s.SingleLine(true), s.NoShrink(true))
 		} else {
-			ui.Text(m.CommonDefault()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			bodyText(m.CommonDefault(), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		}
 		if opts.fullWidth {
 			ui.Spacer()
 		}
 		if normCur != "" && agentCanConfigureModel(normCur) && a.modelsSupported() {
 			canInh := opts.allowInherit && normCur == agent.NormalizeName(opts.parentAgent)
-			modelInh := canInh && opts.modelInherit
-			effortInh := canInh && opts.effortInherit
-			switch {
-			case canInh && modelInh && effortInh:
-				ui.Text(m.LarkInherit()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			case canInh && !modelInh && !effortInh && dispPref.isEmpty():
-				ui.Text(m.LarkModelAgentDefault()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			case canInh:
-				sum := dispPref.clone()
-				if modelInh {
-					sum.Model, sum.ModelLabel = m.LarkInherit(), m.LarkInherit()
-				} else if strings.TrimSpace(sum.Model) == "" {
-					sum.Model, sum.ModelLabel = m.LarkModelAgentDefault(), m.LarkModelAgentDefault()
-				}
-				if effortInh {
-					sum.Effort = m.LarkInherit()
-				}
-				drawLaunchSummary(sum)
-			case dispPref.isEmpty():
-				ui.Text(m.CommonDefault()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			default:
-				drawLaunchSummary(dispPref)
-			}
+			drawLaunchSummaryValue(m, dispPref, canInh, canInh && opts.modelInherit, canInh && opts.effortInherit)
 		}
-		ui.Icon(iconDown).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		styledIcon(iconDown, fsSmall, s.Palette.TextMuted)
 	})
 
 	b.OnClick(func() {

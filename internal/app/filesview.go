@@ -32,7 +32,7 @@ func (a *app) treeView(w *workspace, v *filesView) {
 		if !v.tree.Loaded(v.root) {
 			msg = L().CommonLoading()
 		}
-		ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 16))
+		mutedText(msg, style.Padding(12, 16))
 		return
 	}
 	curPath := ""
@@ -116,8 +116,7 @@ func (a *app) treeView(w *workspace, v *filesView) {
 
 // fileTreeRow 统一项目和技能文件树的缩进、箭头、图标和选中底色。
 func fileTreeRow(r files.Row, expanded, selected bool, decorate func(ui.Element)) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
+	t := curTheme()
 	row := ui.Row().Key(r.Path).Style(style.Height(sz(24)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 6+float32(r.Depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(r.Name)
 	selectedBg(row, selected)
 	row.Children(func() {
@@ -126,21 +125,21 @@ func fileTreeRow(r files.Row, expanded, selected bool, decorate func(ui.Element)
 			if expanded {
 				turn = 90
 			}
-			ui.Icon(iconChevron).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true), style.Rotate(turn))
+			styledIcon(iconChevron, fsSmall, style.Palette.TextMuted, style.Rotate(turn))
 			icon, color := dirIcon(t, r.Name)
 			if r.Link != "" {
 				icon, color = iconFolderLink, style.Palette.Accent
 			}
-			ui.Icon(icon).Style(style.FontSize(iconSize), style.TextColor(color), style.NoShrink(true))
+			styledIcon(icon, iconSize, color)
 		} else {
 			ui.Box().Style(style.Width(12), style.NoShrink(true))
 			if r.Link != "" {
-				ui.Icon(iconFileLink).Style(style.FontSize(iconSize), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+				styledIcon(iconFileLink, iconSize, style.Palette.TextMuted)
 			} else {
 				fileGlyph(r.Name, iconSize)
 			}
 		}
-		name := ui.Text(r.Name).Style(style.FontSize(fsBody), style.SingleLine(true), style.Shrink(1), style.Grow(1))
+		name := bodyText(r.Name, style.SingleLine(true), style.Shrink(1), style.Grow(1))
 		if decorate != nil {
 			decorate(name)
 		}
@@ -157,17 +156,14 @@ func fileTreeRow(r files.Row, expanded, selected bool, decorate func(ui.Element)
 
 // pathMenu 是文件树和检索结果里一行的右键菜单；在 git 仓库里的文件多了文件历史和 Annotate。
 func (a *app) pathMenu(e ui.Element, w *workspace, v *filesView, path string, dir bool) {
-	c := ui.Current()
 	contextMenu(e, func(m *popMenu) {
-		if m.Item(L().CommonCopyPath()).Chosen() {
-			c.WriteClipboard(path)
-		}
-		if rel, ok := relInside(v.root, path); ok && m.Item(L().FilesCopyRelativePath()).Chosen() {
-			c.WriteClipboard(rel)
+		menuCopyItem(m, L().CommonCopyPath(), path)
+		if rel, ok := relInside(v.root, path); ok {
+			menuCopyItem(m, L().FilesCopyRelativePath(), rel)
 		}
 		m.Separator()
-		if !a.remoteHost() && m.Item(L().CommonRevealInFinder()).Icon(iconFolder).Chosen() {
-			mygo.Shell.ShowItemInFolder(path)
+		if !a.remoteHost() {
+			menuRevealItem(m, path)
 		}
 		if !a.remoteHost() && m.Item(L().FilesOpenWithDefaultApp()).Chosen() {
 			if err := mygo.Shell.OpenPath(path); err != nil {
@@ -268,11 +264,10 @@ func (v *filesView) treeSelected() string {
 
 // scopeChip 是检索限定的目录：文件夹图标、目录名和 ×，点 × 时调用 onClear 回到整个工作区。
 func scopeChip(dir string, onClear func()) {
-	c := ui.Current()
-	t := currentTheme(c)
-	chip := ui.Row().Key("search-scope").Style(style.Height(sz(22)), style.Padding(0, 2, 0, 6), style.Gap(2), style.Radius(rRow), style.Background(colors(t).tint), style.Align(style.Center), style.Shrink(1), style.MinWidth(0))
+	_, p := curPalette()
+	chip := ui.Row().Key("search-scope").Style(style.Height(sz(22)), style.Padding(0, 2, 0, 6), style.Gap(2), style.Radius(rRow), style.Background(p.tint), style.Align(style.Center), style.Shrink(1), style.MinWidth(0))
 	chip.Children(func() {
-		ui.Icon(iconFolder).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		styledIcon(iconFolder, fsSmall, style.Palette.TextMuted)
 		ui.Text(L().FilesSearchScope(dir)).Style(style.FontSize(fsSmall), style.SingleLine(true), style.Shrink(1), style.Margin(0, 0, 2*cjkLift, 0))
 		btn := iconButtonSized(iconClose, L().FilesSearchScopeClear(), miniBox(), fsSmall).Key("scope-clear").Style(style.NoShrink(true))
 		if onClear != nil {
@@ -284,8 +279,7 @@ func scopeChip(dir string, onClear func()) {
 
 // searchView 是文件页：顶上检索框，框里有字时列检索结果，没字时是文件树。
 func (a *app) searchView(w *workspace, v *filesView) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	s := &v.search
 	filtered := s.query.Include != "" || s.query.Exclude != ""
 	ui.Column().Style(style.Padding(0, 12, 8, 12), style.Gap(6), style.NoShrink(true)).Children(func() {
@@ -363,7 +357,7 @@ func (a *app) searchView(w *workspace, v *filesView) {
 			if s.err != "" {
 				color = style.Palette.Danger
 			}
-			ui.Text(msg).Style(style.FontSize(fsSmall), style.TextColor(color), style.LineHeight(1.4), style.Padding(2, 2, 0, 2))
+			smallText(msg, color, style.LineHeight(1.4), style.Padding(2, 2, 0, 2))
 		}
 	})
 	if !s.active() {
@@ -387,12 +381,12 @@ func (a *app) searchView(w *workspace, v *filesView) {
 			row := ui.Row().Style(style.Padding(8, 12, 4, 16), style.Gap(6), style.Align(style.Center))
 			row.Children(func() {
 				fileGlyph(h.Path, iconSize)
-				ui.Text(filepath.Base(h.Path)).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+				bodyText(filepath.Base(h.Path), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
 				if dir := filepath.Dir(h.Path); dir != "." {
-					ui.Text(dir).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+					mutedText(dir, style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
 				}
 				ui.Spacer()
-				ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+				mutedText(fmt.Sprint(r.count), style.FontFeatures("tnum"), style.NoShrink(true))
 			})
 			a.pathMenu(row, w, v, abs, false)
 			return
@@ -401,8 +395,8 @@ func (a *app) searchView(w *workspace, v *filesView) {
 		selectedBg(row, false)
 		text, spans := trimHit(h)
 		row.Children(func() {
-			ui.Text(fmt.Sprint(h.Line+1)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(sz(30)), style.NoShrink(true), style.TextAlign(style.End))
-			ui.Spans(markSpans(text, spans, ui.Span{Style: style.Of(style.Font(monoFont), style.FontSize(fsSmall))}, colors(t).mark)).Style(style.SingleLine(true), style.Shrink(1))
+			mutedText(fmt.Sprint(h.Line+1), style.FontFeatures("tnum"), style.Width(sz(30)), style.NoShrink(true), style.TextAlign(style.End))
+			ui.Spans(markSpans(text, spans, ui.Span{Style: style.Of(style.Font(monoFont), style.FontSize(fsSmall))}, p.mark)).Style(style.SingleLine(true), style.Shrink(1))
 		})
 		row.OnClick(func() {
 			var span [2]int
@@ -464,12 +458,11 @@ func toggleChip(label, tip string, on bool) ui.Element {
 
 // toggleChipPad 是 toggleChip，两侧留白自定（放进输入框里的收窄些）。
 func toggleChipPad(label, tip string, on bool, pad float32) ui.Element {
-	c := ui.Current()
-	t := c.Theme()
+	_, p := curPalette()
 	b := ui.Box().Key("chip-"+label).Style(style.Height(sz(22)), style.Padding(0, pad), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer)).
 		Role(ui.RoleButton).Label(tip).Tooltip(tip).Checked(on)
 	if on {
-		b.Style(style.Background(colors(t).tint), style.TextColor(style.Palette.Accent), hoverColorTransition)
+		b.Style(style.Background(p.tint), style.TextColor(style.Palette.Accent), hoverColorTransition)
 	} else {
 		b.Style(
 			style.Background(style.Transparent),
@@ -552,7 +545,7 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 	}
 	// diff 读的时候 diff 栏照样画，连按 F7 换文件时不闪
 	if d.kind == docLoading && d.diff == nil {
-		ui.Text(L().CommonLoading()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(16, 16))
+		mutedText(L().CommonLoading(), style.Padding(16, 16))
 		return
 	}
 	if d.comp != nil {
@@ -572,11 +565,11 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 		}
 		a.diffBar(w, v, d)
 		if d.diff.compareErr != "" && d.diff.loaded {
-			ui.Text(d.diff.compareErr).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(6, 16))
+			smallText(d.diff.compareErr, style.Palette.Danger, style.Padding(6, 16))
 		}
 		switch d.kind {
 		case docLoading:
-			ui.Text(diffLoadingText(L(), d.diff)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(16, 16))
+			mutedText(diffLoadingText(L(), d.diff), style.Padding(16, 16))
 		case docDiff:
 			a.diffView(v, d)
 		case docImageDiff:
@@ -693,11 +686,7 @@ func gotoLine(d *fileDoc) {
 }
 
 func (a *app) filesEmpty() {
-	c := ui.Current()
-	t := c.Theme()
-	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
-		tile(iconFile, 48, colors(t).tint, style.Palette.Accent)
-		titleText(L().FilesEmptyTitle(), fsTitle)
+	emptyState(iconFile, L().FilesEmptyTitle(), "", func() {
 		ui.Row().Style(style.Gap(12)).Children(func() {
 			shortcutHint(a.keyText("quickOpen"), L().FilesQuickOpenHint())
 			shortcutHint(a.keyText("searchFiles"), L().FilesSearchHint())
@@ -734,17 +723,16 @@ func docIcon(t *ui.Theme, d *fileDoc) (*ui.SVG, style.Color) {
 
 // documentTabRow 是项目和技能的文件标签共用的外观；点击、拖动和关闭由各自的标签栏处理。
 func documentTabRow(label string, active bool) ui.Element {
-	c := ui.Current()
+	_, p := curPalette()
 	row := ui.Row().Style(style.Height(sz(28)), style.Padding(0, 4, 0, 8), style.Gap(6), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(label)
 	if active {
 		return row.Style(style.Background(style.Palette.SurfacePressed), hoverColorTransition)
 	}
-	return row.Style(style.Background(style.Transparent), style.Hover(style.Background(colors(currentTheme(c)).wash)), hoverColorTransition)
+	return row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition)
 }
 
 func (a *app) documentTab(d *fileDoc, detail, tip string, active bool, onClose func()) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
+	t := curTheme()
 	row := documentTabRow(d.name(L()), active).Tooltip(tip)
 	hovered := ui.NewSignal(false)
 	row.OnHover(func(in bool) { hovered.Set(in) })
@@ -754,7 +742,7 @@ func (a *app) documentTab(d *fileDoc, detail, tip string, active bool, onClose f
 			agentTile(d.hist.currentSession().Agent, smallIcon())
 		} else {
 			svg, color := docIcon(t, d)
-			ui.Icon(svg).Style(style.FontSize(smallIcon()), style.TextColor(color), style.NoShrink(true))
+			styledIcon(svg, smallIcon(), color)
 		}
 		name := ui.Text(d.name(L())).Style(style.FontSize(fsSmall), style.SingleLine(true), style.MaxWidth(180))
 		tabText(name, active)
@@ -765,7 +753,7 @@ func (a *app) documentTab(d *fileDoc, detail, tip string, active bool, onClose f
 			name.Style(style.Strikethrough(true))
 		}
 		if detail != "" {
-			ui.Text(detail).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MaxWidth(100))
+			mutedText(detail, style.SingleLine(true), style.MaxWidth(100))
 		}
 		// 未保存时显示圆点，指上去换成关闭按钮，和常见编辑器一样
 		btn := ui.Box().Key("close").Style(
@@ -785,7 +773,7 @@ func (a *app) documentTab(d *fileDoc, detail, tip string, active bool, onClose f
 				case modified && !hov:
 					dot(style.Palette.Accent)
 				case active || hov:
-					ui.Icon(iconClose).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					styledIcon(iconClose, fsSmall, style.Palette.TextMuted)
 				}
 			})
 		})
@@ -846,7 +834,6 @@ func (a *app) docTab(w *workspace, v *filesView, d *fileDoc, detail string, i in
 // docTabMenu 是文件标签的右键菜单（照 Orca）：关闭这个、其他的、右边的、全部文件，复制路径和在访达中显示。
 // 有未保存的文件时先问一次。
 func (a *app) docTabMenu(m *popMenu, v *filesView, d *fileDoc) {
-	c := ui.Current()
 	i := slices.Index(v.docs, d)
 	if i < 0 {
 		return
@@ -880,15 +867,13 @@ func (a *app) docTabMenu(m *popMenu, v *filesView, d *fileDoc) {
 		return
 	}
 	m.Separator()
-	if m.Item(L().CommonCopyPath()).Chosen() {
-		c.WriteClipboard(d.path)
-	}
+	menuCopyItem(m, L().CommonCopyPath(), d.path)
 	// 别的工作区里的文件只给绝对路径：相对这里的 ../.. 路径贴给 agent 只会让它找错
-	if rel, ok := relInside(v.root, d.path); ok && m.Item(L().FilesCopyRelativePath()).Chosen() {
-		c.WriteClipboard(rel)
+	if rel, ok := relInside(v.root, d.path); ok {
+		menuCopyItem(m, L().FilesCopyRelativePath(), rel)
 	}
-	if !a.remoteHost() && m.Item(L().CommonRevealInFinder()).Icon(iconFolder).Chosen() {
-		mygo.Shell.ShowItemInFolder(d.path)
+	if !a.remoteHost() {
+		menuRevealItem(m, d.path)
 	}
 }
 
@@ -902,9 +887,9 @@ func (a *app) docBar(w *workspace, v *filesView, d *fileDoc) {
 		}
 	}
 	ui.Row().Style(style.Height(sz(30)), style.NoShrink(true), style.Padding(0, 8, 0, 16), style.Gap(4), style.Align(style.Center)).Children(func() {
-		ui.Text(rel).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1)).Selectable()
+		mutedText(rel, style.Font(monoFont), style.SingleLine(true), style.Shrink(1)).Selectable()
 		if d.readOnly {
-			ui.Text(L().FilesReadOnly()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Palette.Surface), style.NoShrink(true)).
+			mutedText(L().FilesReadOnly(), style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Palette.Surface), style.NoShrink(true)).
 				Tooltip(L().FilesReadOnlyTip(files.ReadOnlySize >> 20))
 		}
 		ui.Spacer()
@@ -1034,7 +1019,7 @@ func (a *app) docBanner(d *fileDoc) {
 
 func (a *app) docMessage(v *filesView, d *fileDoc, msg string) {
 	ui.Column().Style(style.Grow(1), style.AlignSelf(style.Stretch), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
-		ui.Text(msg).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+		bodyText(msg, style.TextColor(style.Palette.TextMuted))
 		// diff、日志这些不是磁盘上的文件（路径是 diff:…、log:…），没有可打开的
 		if filepath.IsAbs(d.path) && (d.kind != docError || !d.deleted) {
 			if a.remoteHost() {
@@ -1063,9 +1048,7 @@ func (d *fileDoc) mdPreview() bool {
 
 // mdModeSwitch 画 Markdown 文件顶栏的三态分段切换：源码 / 预览 / 实时编辑。
 func (a *app) mdModeSwitch(d *fileDoc) {
-	c := ui.Current()
-	t := currentTheme(c)
-	p := colors(t)
+	_, p := curPalette()
 	m := L()
 	items := [3]struct {
 		key    string
@@ -1190,8 +1173,7 @@ func (a *app) openWiki(m locales.Messages, w *workspace, from, target string) {
 
 // quickRow 是快速打开的一条结果：文件名在前，目录在后，命中的字母铺底色。
 func quickRow(m files.Match, selected, reveal bool) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	row := ui.Row().Key(m.Path).Style(style.Height(sz(30)), style.Margin(2, 0, 0, 0), style.Padding(0, 12), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(m.Path)
 	selectedBg(row, selected)
 	if selected && reveal {
@@ -1206,7 +1188,7 @@ func quickRow(m files.Match, selected, reveal bool) ui.Element {
 			dirMarks = append(dirMarks, [2]int{r[0], min(r[1], max(base-1, 0))})
 		}
 	}
-	mark := colors(t).mark
+	mark := p.mark
 	row.Children(func() {
 		fileGlyph(m.Path, fsBody)
 		ui.Spans(markSpans(m.Path[base:], nameMarks, ui.Span{Style: style.FontSize(fsBody)}, mark)).Style(style.SingleLine(true), style.NoShrink(true))

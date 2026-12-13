@@ -352,14 +352,26 @@ func (s *skillsView) shownSkills() []skills.Skill {
 	return out
 }
 
+// reloadSkills 在技能文件变化后刷新技能页并使文件栏技能页签下次立即重扫。
+func (a *app) reloadSkills() {
+	if a.skills.visible {
+		a.scanSkills()
+	}
+	a.skillsTab.poll.at = time.Time{}
+}
+
+// disabledBox 包裹需要在禁用态半透明不可点的按钮容器。
+func disabledBox(disabled bool, fn func()) {
+	box := ui.Box().Style(style.NoShrink(true))
+	if disabled {
+		box.Disabled(true).Style(ui.LiveOpacity(0.5))
+	}
+	box.Children(fn)
+}
+
 // refreshButton 是顶栏的重新扫描：技能和 MCP 一起扫。
 func (a *app) refreshButton() {
-	s := &a.skills
-	refresh := ui.Box().Style(style.NoShrink(true))
-	if s.loading {
-		refresh.Disabled(true).Style(ui.LiveOpacity(0.5))
-	}
-	refresh.Children(func() {
+	disabledBox(a.skills.loading, func() {
 		iconButtonSized(iconRefresh, L().SkillsRescan(), compactBox(), smallIcon()).Key("skills-refresh").OnClick(func() {
 			a.scanSkills()
 			a.markDirty()
@@ -409,7 +421,7 @@ func (a *app) skillUpdatesLine() {
 		if failed != "" {
 			text = m.SkillsUpToDateWith(failed)
 		}
-		e := ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Margin(0, iconBarPad(), 8, trafficLightX))
+		e := mutedText(text, style.Margin(0, iconBarPad(), 8, trafficLightX))
 		if failed != "" {
 			e.Tooltip(why)
 		}
@@ -419,11 +431,11 @@ func (a *app) skillUpdatesLine() {
 	selectedBg(row, s.onlyUpdates)
 	row.Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Icon(iconFetch).Style(style.FontSize(iconSize), style.TextColor(style.Palette.Accent), style.NoShrink(true))
-			ui.Text(m.SkillsUpdatesCount(n)).Style(style.FontSize(fsBody), style.FontFeatures("tnum"))
+			styledIcon(iconFetch, iconSize, style.Palette.Accent)
+			bodyText(m.SkillsUpdatesCount(n), style.FontFeatures("tnum"))
 		})
 		if failed != "" {
-			ui.Text(failed).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted)).Tooltip(why)
+			mutedText(failed).Tooltip(why)
 		}
 	})
 	if s.onlyUpdates {
@@ -439,8 +451,7 @@ func (a *app) skillUpdatesLine() {
 
 // skillTotals 在目录上方显示总数、排序、更新和体检结果。
 func (a *app) skillTotals() {
-	c := ui.Current()
-	t := c.Theme()
+	_, p := curPalette()
 	m := L()
 	s := &a.skills
 	if !s.loaded {
@@ -454,7 +465,7 @@ func (a *app) skillTotals() {
 	}
 	ui.Column().Style(style.Padding(0, iconBarPad(), 8, trafficLightX), style.Gap(4)).Children(func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(m.SkillsCount(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+			mutedText(m.SkillsCount(n), style.FontFeatures("tnum"), style.Grow(1))
 			segmentedTight(&s.byUse, m.SkillsSortLabel(), m.SkillsSortName(), m.SkillsSortUsage()).OnChange(a.markDirty)
 		})
 		if s.statsLoading && s.stats == nil {
@@ -462,7 +473,7 @@ func (a *app) skillTotals() {
 			if s.statsTotal > 0 {
 				note = m.SkillsCountingUsageProgress(s.statsDone, s.statsTotal)
 			}
-			ui.Text(note).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+			mutedText(note)
 		}
 	})
 	a.skillUpdatesLine()
@@ -471,9 +482,9 @@ func (a *app) skillTotals() {
 		row := ui.Row().Key("skill-issues").Style(style.Margin(0, navEnd, 4, trafficLightX-navPad), style.Padding(8, navPad), style.Gap(8), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton).Label(m.SkillsIssuesLabel())
 		selectedBg(row, s.issues)
 		row.Children(func() {
-			ui.Icon(iconInfo).Style(style.FontSize(iconSize), style.TextColor(colors(t).honey), style.NoShrink(true))
-			ui.Text(m.SkillsIssuesFound(k)).Style(style.FontSize(fsBody), style.FontFeatures("tnum"), style.Grow(1))
-			ui.Icon(iconForward).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			styledIcon(iconInfo, iconSize, p.honey)
+			bodyText(m.SkillsIssuesFound(k), style.FontFeatures("tnum"), style.Grow(1))
+			styledIcon(iconForward, fsSmall, style.Palette.TextMuted)
 		})
 		row.OnClick(func() {
 			s.issues = !s.issues
@@ -484,15 +495,14 @@ func (a *app) skillTotals() {
 }
 
 func skillGroupHeader(scope skills.Scope, label string, n int, open, topGap bool) ui.Element {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	head := ui.Row().Key("skill-group:"+string(scope)).Style(
 		style.Padding(6, navPad),
 		style.Gap(4),
 		style.Radius(rRow),
 		style.Align(style.Center),
 		style.Background(style.Transparent),
-		style.Hover(style.Background(colors(t).wash)),
+		style.Hover(style.Background(p.wash)),
 		hoverColorTransition,
 	).Role(ui.RoleButton).Label(label)
 	if topGap {
@@ -503,15 +513,12 @@ func skillGroupHeader(scope skills.Scope, label string, n int, open, topGap bool
 		if open {
 			turn = 90
 		}
-		ui.Icon(iconChevron).Style(
-			style.FontSize(fsSmall),
-			style.TextColor(style.Palette.TextMuted),
-			style.NoShrink(true),
+		styledIcon(iconChevron, fsSmall, style.Palette.TextMuted,
 			style.Rotate(turn),
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
 		)
-		ui.Text(label).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-		ui.Text(fmt.Sprint(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(colors(t).faint), style.NoShrink(true))
+		mutedText(label, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		smallText(fmt.Sprint(n), p.faint, style.FontFeatures("tnum"), style.NoShrink(true))
 	})
 	return head
 }
@@ -524,14 +531,14 @@ func skillMarks(sk skills.Skill, toggle func(ag skills.Agent, enable bool)) {
 
 // agentMarks 是技能和 MCP 共用的状态标记；can 说哪几家点一下能切换，toggle 为空时都不能。
 func agentMarks(agents []skills.Agent, sts [skills.NumAgents]skills.Status, can func(skills.Agent) bool, toggle func(ag skills.Agent, enable bool)) {
-	c := ui.Current()
+	_, p := curPalette()
 	ui.Row().Style(style.Gap(4), style.NoShrink(true)).Children(func() {
 		for _, ag := range agents {
 			st := sts[ag]
 			size := smallIcon()
 			tip := skillStateTip(L(), ag, st)
 			if st.State == skills.Unseen {
-				ui.Box().Style(style.Width(size), style.Height(size), style.Radius(size*0.26), style.Background(colors(currentTheme(c)).fill), style.NoShrink(true)).Tooltip(tip)
+				ui.Box().Style(style.Width(size), style.Height(size), style.Radius(size*0.26), style.Background(p.fill), style.NoShrink(true)).Tooltip(tip)
 				continue
 			}
 			can := toggle != nil && can(ag)
@@ -597,8 +604,7 @@ func skillStateTip(m locales.Messages, ag skills.Agent, st skills.Status) string
 
 // skillDetail 是右边的详情：来源和位置、完整说明、操作、用量和各家状态（技能名称显示在顶栏首个标签上）。
 func (a *app) skillDetail(sk skills.Skill) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	m := L()
 	ui.Column().Style(style.Padding(cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
 		var source func()
@@ -607,11 +613,10 @@ func (a *app) skillDetail(sk skills.Skill) {
 		}
 		metaRow(meta(scopeLabel(m, listScope(sk))), source, metaMono(iconFolder, shortPath(sk.Dir), sk.Dir))
 		if a.skills.updates.IsGone(sk) {
-			ui.Text(m.SkillsGoneNote()).
-				Style(style.FontSize(fsSmall), style.TextColor(colors(t).honey), style.LineHeight(1.45))
+			smallText(m.SkillsGoneNote(), p.honey, style.LineHeight(1.45))
 		}
 		if sk.Description != "" {
-			ui.Text(sk.Description).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Selectable()
+			bodyText(sk.Description, style.LineHeight(1.55)).Selectable()
 		}
 		a.skillDetailActions(sk)
 	})
@@ -688,8 +693,7 @@ func (a *app) skillDetailActions(sk skills.Skill) {
 }
 
 func skillDetailButton(icon *ui.SVG, label string, fg style.Color) ui.Element {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	_, p := curPalette()
 	b := ui.ButtonBase().Style(
 		style.Height(buttonBox()),
 		style.Padding(0, 8),
@@ -700,16 +704,15 @@ func skillDetailButton(icon *ui.SVG, label string, fg style.Color) ui.Element {
 		hoverColorTransition,
 	).Role(ui.RoleButton).Label(label)
 	b.Children(func() {
-		ui.Icon(icon).Style(style.FontSize(smallIcon()), style.TextColor(fg))
-		ui.Text(label).Style(style.FontSize(fsBody), style.TextColor(fg), style.SingleLine(true))
+		styledIcon(icon, smallIcon(), fg)
+		bodyText(label, style.TextColor(fg), style.SingleLine(true))
 	})
 	return pressable(b)
 }
 
 // skillAgentRow 是详情里一家的状态：色块、名字、状态，下面一行是原因和读到它的路径；能开关的行尾有开关。
 func (a *app) skillAgentRow(sk skills.Skill, ag skills.Agent, o skills.Options) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	m := L()
 	st := sk.Agents[ag]
 	ui.Row().Key("agent-"+ag.String()).Style(style.Padding(6, 0), style.Gap(12), style.Align(style.Start)).Children(func() {
@@ -719,31 +722,31 @@ func (a *app) skillAgentRow(sk skills.Skill, ag skills.Agent, o skills.Options) 
 		}
 		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1)).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(agentTitle(ag.String())).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)))
+				bodyText(agentTitle(ag.String()), style.FontWeight(style.Weight(fwMedium)))
 				color := style.Palette.TextMuted
 				switch st.State {
 				case skills.On:
-					color = colors(t).sage
+					color = p.sage
 				case skills.Shadowed:
-					color = colors(t).honey
+					color = p.honey
 				}
-				ui.Text(skillStateText(m, st.State)).Style(style.FontSize(fsSmall), style.TextColor(color))
+				smallText(skillStateText(m, st.State), color)
 				if st.Inferred && st.State != skills.Unseen {
-					ui.Text(m.SkillsInferred()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint)).Tooltip(m.McpInferredTip())
+					smallText(m.SkillsInferred(), p.faint).Tooltip(m.McpInferredTip())
 				}
 			})
 			if why := skillWhy(m, st); why != "" {
-				ui.Text(why).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+				mutedText(why, style.LineHeight(1.45))
 			}
 			if st.Via != "" {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Text(shortPath(st.Via)).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(colors(t).faint), style.MaxLines(2), style.Shrink(1))
+					smallText(shortPath(st.Via), p.faint, style.Font(monoFont), style.MaxLines(2), style.Shrink(1))
 					// Codex 报的是 SKILL.md 的路径
 					// 只看这条路径本身是不是链接：上级目录是链接（如 ~/.claude 链到 dotfiles）时它照样不是软链
 					if fi, err := os.Lstat(strings.TrimSuffix(st.Via, string(filepath.Separator)+"SKILL.md")); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 						ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Tooltip(m.SkillsSymlinkTip(shortPath(sk.Dir))).Children(func() {
-							ui.Icon(iconFolderLink).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
-							ui.Text(m.SkillsSymlink()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
+							styledIcon(iconFolderLink, fsSmall, p.faint)
+							smallText(m.SkillsSymlink(), p.faint)
 						})
 					}
 				})
@@ -798,9 +801,9 @@ func (a *app) skillIssues() {
 				ui.Column().Style(style.Padding(cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						cardTitle(k.title(m))
-						ui.Text(fmt.Sprint(len(items))).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+						mutedText(fmt.Sprint(len(items)), style.FontFeatures("tnum"))
 					})
-					ui.Text(k.about(m)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+					mutedText(k.about(m), style.LineHeight(1.5))
 					if k.kind == skills.RedundantLink && len(items) > 1 {
 						pressable(textButton(m.SkillsTrashAllLinks(len(items)))).OnClick(func() {
 							a.askTrashLinks(m, items)
@@ -821,7 +824,7 @@ func (a *app) issueRow(is skills.Issue) {
 	m := L()
 	ui.Column().Key(string(is.Kind)+is.Path+is.Other).Style(style.Padding(6, 0), style.Gap(2)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Text(is.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
+			bodyText(is.Name, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
 			for _, ag := range is.Agents {
 				agentTile(ag.String(), smallIcon())
 			}
@@ -868,7 +871,7 @@ func (a *app) issueRow(is skills.Issue) {
 		case skills.RedundantLink:
 			line = shortPath(is.Path) + " → " + shortPath(is.Other)
 		}
-		ui.Text(line).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(3))
+		mutedText(line, style.Font(monoFont), style.MaxLines(3))
 	})
 }
 
@@ -983,8 +986,7 @@ func scanRemoteProjectSkills(ctx context.Context, r appRequest, wsPath string) (
 
 // skillsPanel 是文件栏的「技能」页签：当前工作区的项目级技能（工作区和它往上到仓库根的各级目录里的），点一个打开 SKILL.md。
 func (a *app) skillsPanel(w *workspace) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, pal := curPalette()
 	m := L()
 	a.pollSkillsPanel(w)
 	p := &a.skillsTab
@@ -996,7 +998,7 @@ func (a *app) skillsPanel(w *workspace) {
 	}
 	slices.SortFunc(list, func(x, y skills.Skill) int { return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name)) })
 	if a.remoteHost() {
-		ui.Text(m.SkillsRemoteHint(a.hostName(m))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45), style.Padding(8, 12, 4, 12))
+		mutedText(m.SkillsRemoteHint(a.hostName(m)), style.LineHeight(1.45), style.Padding(8, 12, 4, 12))
 	} else {
 		ui.Row().Style(style.NoShrink(true), style.Padding(8, 12, 4, 12), style.Gap(8)).Children(func() {
 			pressable(textButton(m.SkillsNewEllipsis())).OnClick(func() {
@@ -1021,7 +1023,7 @@ func (a *app) skillsPanel(w *workspace) {
 				selectedBg(row, false)
 				row.Children(func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Text(sk.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1))
+						bodyText(sk.Name, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1))
 						if !a.remoteHost() {
 							skillMarks(sk, func(ag skills.Agent, enable bool) {
 								a.planSkillToggle(m, skills.Options{Home: homeDir, Dir: w.Path}, sk, ag, enable)
@@ -1029,13 +1031,13 @@ func (a *app) skillsPanel(w *workspace) {
 						}
 					})
 					if sk.Description != "" {
-						ui.Text(oneLine(sk.Description)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.MaxLines(2), style.LineHeight(1.35))
+						mutedText(oneLine(sk.Description), style.MaxLines(2), style.LineHeight(1.35))
 					}
 					rel := sk.Dir
 					if r, err := filepath.Rel(p.real, sk.Dir); err == nil && !strings.HasPrefix(r, "..") {
 						rel = r
 					}
-					ui.Text(rel).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(colors(t).faint), style.SingleLine(true))
+					smallText(rel, pal.faint, style.Font(monoFont), style.SingleLine(true))
 				})
 				row.OnClick(func() {
 					a.openFile(w, sk.File, 0, [2]int{})
@@ -1074,10 +1076,7 @@ func (a *app) applySkillChange(m locales.Messages, ch skills.Change) {
 			if err != nil {
 				a.err = m.SkillsChangeError(shortPath(ch.File), errtext.Text(err))
 			}
-			if a.skills.visible {
-				a.scanSkills()
-			}
-			a.skillsTab.poll.at = time.Time{}
+			a.reloadSkills()
 		})
 	}()
 }
@@ -1088,10 +1087,8 @@ func (a *app) skillChangeDialog() {
 	openSig := a.dialogOpenSig(&v.open)
 	ui.Dialog(openSig, func(_ ui.Element) {
 		a.reactive(func() {
-			c := ui.Current()
-			t := c.Theme()
+			t, p := curPalette()
 			m := L()
-			p := colors(t)
 			ch := v.ch
 			title := m.SkillsDisableTitle(agentTitle(ch.Agent.String()), ch.Skill)
 			if ch.Enable {
@@ -1104,7 +1101,7 @@ func (a *app) skillChangeDialog() {
 					if ch.Before == "" {
 						what = m.SkillsWillCreate()
 					}
-					ui.Text(what).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+					bodyText(what, style.TextColor(style.Palette.TextMuted))
 					ui.Text(shortPath(ch.File)).Style(style.FontSize(fsSmall), style.Font(monoFont)).Selectable()
 				})
 				ui.ScrollView().Style(style.MaxHeight(sz(260))).Children(func() {
@@ -1124,17 +1121,16 @@ func (a *app) skillChangeDialog() {
 								fg = style.Palette.TextMuted
 							}
 							row.Children(func() {
-								ui.Text(text).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(fg), style.LineHeight(1.5))
+								smallText(text, fg, style.Font(monoFont), style.LineHeight(1.5))
 							})
 						}
 					})
 				})
-				ui.Text(m.SkillsReopenNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-					pressable(textButton(m.CommonCancel())).OnClick(func() {
-						v.open = false
-						a.markDirty()
-					})
+				mutedText(m.SkillsReopenNote())
+				dialogFooter(m.CommonCancel(), func() {
+					v.open = false
+					a.markDirty()
+				}, func() {
 					pressable(accentButton(m.SkillsConfirmChange())).OnClick(func() {
 						v.open = false
 						a.markDirty()
@@ -1242,10 +1238,7 @@ func (a *app) askMergeDuplicate(m locales.Messages, is skills.Issue) {
 			if err != nil {
 				a.err = m.SkillsMergeError(is.Name, errtext.Text(err))
 			}
-			if a.skills.visible {
-				a.scanSkills()
-			}
-			a.skillsTab.poll.at = time.Time{}
+			a.reloadSkills()
 		})
 	})
 }
@@ -1271,10 +1264,7 @@ func (a *app) askLinkSkill(m locales.Messages, sk skills.Skill, ag skills.Agent,
 			if err != nil {
 				a.err = m.SkillsLinkError(errtext.Text(err))
 			}
-			if a.skills.visible {
-				a.scanSkills()
-			}
-			a.skillsTab.poll.at = time.Time{}
+			a.reloadSkills()
 		})
 	})
 }
@@ -1286,12 +1276,7 @@ func (a *app) trashPaths(m locales.Messages, paths []string) {
 			break
 		}
 	}
-	a.update(func() {
-		if a.skills.visible {
-			a.scanSkills()
-		}
-		a.skillsTab.poll.at = time.Time{}
-	})
+	a.update(a.reloadSkills)
 }
 
 // skillInstallView 是安装对话框：填好来源先列出里面的技能（npx skills add --list）再勾选，列不出来时退回手填名字。
@@ -1431,7 +1416,7 @@ func (a *app) skillInstallDialog() {
 				where = m.SkillsInstallProjectNote(a.workspaceTitle(m, w))
 			}
 			titleText(title, fsTitle)
-			ui.Text(where).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+			bodyText(where, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			srcIn := fieldInput(&v.source, m.SkillsSourcePlaceholder())
 			srcIn.Key("skill-install-source").AutoFocus()
 			srcIn.OnChange(a.markDirty)
@@ -1445,7 +1430,7 @@ func (a *app) skillInstallDialog() {
 			a.reactive(func() {
 				switch {
 				case v.listing:
-					ui.Text(m.SkillsListing()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					mutedText(m.SkillsListing())
 				case v.listedNow():
 					a.skillInstallPicker()
 				case v.failedNow() && v.noNPX:
@@ -1453,11 +1438,11 @@ func (a *app) skillInstallDialog() {
 					if skills.FindBrew() != "" {
 						text = m.SkillsNoNPXBrew()
 					}
-					ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.LineHeight(1.45))
+					smallText(text, style.Palette.Danger, style.LineHeight(1.45))
 				case v.failedNow():
-					ui.Text(m.SkillsListError(v.listErr)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.LineHeight(1.45)).Selectable()
+					smallText(m.SkillsListError(v.listErr), style.Palette.Danger, style.LineHeight(1.45)).Selectable()
 				default:
-					ui.Text(m.SkillsSourceHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
+					mutedText(m.SkillsSourceHint())
 				}
 			})
 			ui.Show(func() bool {
@@ -1471,26 +1456,25 @@ func (a *app) skillInstallDialog() {
 			})
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Switch(ptrSignal(&v.claude, a.markDirty), "").Label(m.SkillsAlsoClaude())
-				ui.Text(m.SkillsAlsoClaude()).Style(style.FontSize(fsBody))
+				bodyText(m.SkillsAlsoClaude())
 			})
-			ui.Text(m.SkillsClaudeNote()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+			mutedText(m.SkillsClaudeNote(), style.LineHeight(1.45))
 			a.reactive(func() {
-				t := ui.Current().Theme()
+				_, p := curPalette()
 				// 列出来了按勾选装；列不出来也能照手填的名字装，npx 在终端里会报出具体原因
 				ready := (v.listedNow() && slices.Contains(v.picked, true)) || (v.failedNow() && !v.noNPX)
 				if err := v.install().Check(); ready && err != nil {
 					ready = false
-					ui.Text(errtext.Text(err)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+					smallText(errtext.Text(err), style.Palette.Danger)
 				}
 				if ready {
-					ui.Text(skills.ShellLine(v.install().Args())).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.Padding(8, 12), style.Radius(rCard), style.Background(colors(t).code)).Selectable()
+					mutedText(skills.ShellLine(v.install().Args()), style.Font(monoFont), style.Padding(8, 12), style.Radius(rCard), style.Background(p.code)).Selectable()
 				}
-				ui.Text(m.SkillsScriptWarning()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted))
-				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-					pressable(textButton(m.CommonCancel())).OnClick(func() {
-						v.open = false
-						a.markDirty()
-					})
+				mutedText(m.SkillsScriptWarning())
+				dialogFooter(m.CommonCancel(), func() {
+					v.open = false
+					a.markDirty()
+				}, func() {
 					if v.failedNow() {
 						pressable(textButton(m.SkillsReload())).OnClick(runList)
 					}
@@ -1511,11 +1495,7 @@ func (a *app) skillInstallDialog() {
 					case !v.listedNow() && !v.failedNow():
 						label, action, enabled = m.SkillsList(), doList, canList()
 					}
-					run := ui.Box().Style(style.NoShrink(true))
-					if !enabled {
-						run.Disabled(true).Style(ui.LiveOpacity(0.5))
-					}
-					run.Children(func() {
+					disabledBox(!enabled, func() {
 						pressable(accentButton(label)).OnClick(func() {
 							switch action {
 							case doList:
@@ -1535,8 +1515,7 @@ func (a *app) skillInstallDialog() {
 
 // skillInstallPicker 是来源里的技能：只有一个时直接列出，多个时逐个勾选，默认全选，按来源给的组分开。
 func (a *app) skillInstallPicker() {
-	c := ui.Current()
-	t := c.Theme()
+	t, p := curPalette()
 	v := &a.skillInstall
 	item := func(i int, l skills.Listed, check bool) {
 		ui.Column().Key("skill:" + l.Name).Style(style.Gap(2)).Children(func() {
@@ -1544,14 +1523,14 @@ func (a *app) skillInstallPicker() {
 				if check {
 					ui.Checkbox(ptrSignal(&v.picked[i], a.markDirty), l.Name)
 				} else {
-					ui.Text(l.Name).Style(style.FontSize(fsBody), style.Font(monoFont))
+					bodyText(l.Name, style.Font(monoFont))
 				}
 				if v.installed[i] {
-					ui.Text(L().SkillsInstalled()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
+					smallText(L().SkillsInstalled(), p.faint)
 				}
 			})
 			if l.Description != "" {
-				d := ui.Text(l.Description).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45), style.MaxLines(2))
+				d := mutedText(l.Description, style.LineHeight(1.45), style.MaxLines(2))
 				if check {
 					// 和勾选框的文字对齐：mygo 的勾选框是 Space(4) 的框加 Space(2) 的间距
 					d.Style(style.Padding(0, 0, 0, t.Space(6)))
@@ -1560,7 +1539,7 @@ func (a *app) skillInstallPicker() {
 		})
 	}
 	if len(v.listed) == 1 {
-		ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(colors(t).fill)).Children(func() {
+		ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.fill)).Children(func() {
 			item(0, v.listed[0], false)
 		})
 		return
@@ -1572,7 +1551,7 @@ func (a *app) skillInstallPicker() {
 				for i, l := range v.listed {
 					if l.Group != group {
 						group = l.Group
-						ui.Text(group).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint), style.Padding(6, 0, 0, 0))
+						smallText(group, p.faint, style.Padding(6, 0, 0, 0))
 					}
 					item(i, l, true)
 				}
@@ -1657,7 +1636,7 @@ func (a *app) skillNewDialog() {
 		ui.Column().Style(style.Width(420), style.Gap(12)).Children(func() {
 			titleText(m.SkillsNewTitle(), fsTitle)
 			if w != nil {
-				ui.Text(m.SkillsNewNote(a.workspaceTitle(m, w))).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
+				bodyText(m.SkillsNewNote(a.workspaceTitle(m, w)), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.45))
 			}
 			in := fieldInput(&v.name, m.SkillsNewPlaceholder())
 			in.Key("skill-new-name").AutoFocus()
@@ -1667,18 +1646,13 @@ func (a *app) skillNewDialog() {
 				name := strings.TrimSpace(v.name)
 				valid := skillNameRe.MatchString(name)
 				if name != "" && !valid {
-					ui.Text(m.SkillsNewNameRule()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger))
+					smallText(m.SkillsNewNameRule(), style.Palette.Danger)
 				}
-				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
-					pressable(textButton(m.CommonCancel())).OnClick(func() {
-						v.open = false
-						a.markDirty()
-					})
-					create := ui.Box().Style(style.NoShrink(true))
-					if !valid {
-						create.Disabled(true).Style(ui.LiveOpacity(0.5))
-					}
-					create.Children(func() {
+				dialogFooter(m.CommonCancel(), func() {
+					v.open = false
+					a.markDirty()
+				}, func() {
+					disabledBox(!valid, func() {
 						pressable(accentButton(m.CommonNew())).OnClick(submit)
 					})
 				})
@@ -1702,14 +1676,13 @@ func skillTriggerText(l locales.Messages, m skills.Meta) (text, tip string) {
 
 // skillTrigger 是触发方式的小标签：手动的用强调色，和默认的自动区分开。
 func skillTrigger(m skills.Meta) {
-	c := ui.Current()
-	t := currentTheme(c)
+	_, p := curPalette()
 	text, tip := skillTriggerText(L(), m)
 	color := style.Palette.TextMuted
 	if m.ModelOff {
-		color = colors(t).honey
+		color = p.honey
 	}
-	ui.Text(text).Style(style.FontSize(fsSmall), style.TextColor(color)).Tooltip(tip)
+	smallText(text, color).Tooltip(tip)
 }
 
 // skillUseCard 是详情里的用量：次数、会话数、最后一次，和各家各用了几次。
@@ -1718,7 +1691,7 @@ func skillUseCard(st *history.SkillStat) {
 	ui.Column().Style(style.Padding(cardPad), style.Gap(8), style.NoShrink(true)).Children(func() {
 		cardTitle(m.SkillsUsageTitle())
 		if st == nil || st.Count == 0 {
-			ui.Text(m.SkillsNeverUsedNote()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
+			bodyText(m.SkillsNeverUsedNote(), style.TextColor(style.Palette.TextMuted))
 			return
 		}
 		metaRow(meta(m.SkillsUsedTimes(st.Count)), meta(m.SkillsSessions(st.Sessions)),
@@ -1731,7 +1704,7 @@ func skillUseCard(st *history.SkillStat) {
 				}
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					agentIcon(ag.String(), smallIcon())
-					ui.Text(fmt.Sprint(n)).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+					mutedText(fmt.Sprint(n), style.FontFeatures("tnum"))
 				}).Tooltip(m.SkillsAgentUsedTimes(agentTitle(ag.String()), n))
 			}
 		})

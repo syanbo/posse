@@ -10,23 +10,8 @@ import (
 	"posse/internal/skills"
 )
 
-// skillsReactive 在已被外层 a.reactive 包裹时直接执行，避免嵌套 ui.Dynamic 重复消费一次性标记并在重建时清空 postCtx；
-// 独立挂载（如单测直接渲染子视图）时才挂上 ui.Dynamic 并按需绑定窗口上下文。
-func (a *app) skillsReactive(fn func()) {
-	if a.sigs.inBuild > 0 {
-		fn()
-		return
-	}
-	if ui.InWindow() && a.sigs.postCtx.Load() == nil {
-		a.bindWindowCtx(ui.Current())
-	}
-	ui.Dynamic(func() {
-		a.sigs.track()
-		a.sigs.inBuild++
-		defer func() { a.sigs.inBuild-- }()
-		fn()
-	})
-}
+// skillsReactive 转调 a.reactive，供技能页及同包其它子视图共用。
+func (a *app) skillsReactive(fn func()) { a.reactive(fn) }
 
 func (a *app) skillsSidebar() {
 	s := &a.skills
@@ -138,9 +123,7 @@ func (a *app) skillsFilterMenu(filter *int, agents []skills.Agent) {
 				}
 			}
 			if a.skills.page == 0 {
-				item.Tail(func() {
-					ui.Text(strconv.Itoa(counts[i])).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
-				})
+				item.Tail(func() { mutedText(strconv.Itoa(counts[i]), style.FontFeatures("tnum")) })
 			}
 			if item.Chosen() {
 				*filter = i
@@ -187,7 +170,7 @@ func (a *app) skillsBoard() {
 		}
 	})
 	a.skillsReactive(func() {
-		c := ui.Current()
+		_, p := curPalette()
 		m := L()
 		var sk *skills.Skill
 		if s.page == 0 {
@@ -229,7 +212,7 @@ func (a *app) skillsBoard() {
 				a.closeBoardButton()
 			}
 		})
-		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Background(colors(c.Theme()).card)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Background(p.card)).Children(func() {
 			switch {
 			case s.page == 1:
 				a.mcpBody()
