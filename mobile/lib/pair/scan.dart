@@ -266,7 +266,7 @@ class _QrScanPageState extends State<QrScanPage> {
           Align(
             alignment: Alignment.bottomCenter,
             child: SafeArea(
-              minimum: const EdgeInsets.only(bottom: 16),
+              minimum: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               child: Wrap(
                 alignment: WrapAlignment.center,
                 spacing: 12,

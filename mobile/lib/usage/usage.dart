@@ -1117,6 +1117,22 @@ class _UsageSheetState extends State<UsageSheet> {
     );
     // 滚动区铺到屏幕底边，内容底下垫出安全区：滚到底时最后一行在 Home 条上方，滚动时内容从它后面经过
     final bottom = MediaQuery.paddingOf(context).bottom;
+    // 没有时间戳时返回空串，避免空 Text 在 Wrap 里折出空白行。
+    String metaFor(AgentUsage u) {
+      if ((u.agent == 'codex' &&
+              !_status.codexOff &&
+              (_status.codexReading || _refreshing)) ||
+          (u.agent == 'antigravity' && _status.antigravityReading)) {
+        return l.usageReading;
+      }
+      if (u.updatedAt.millisecondsSinceEpoch == 0) {
+        return '';
+      }
+      return u.stale(now)
+          ? l.usageOldReading(agoText(l, u.updatedAt, now))
+          : agoText(l, u.updatedAt, now);
+    }
+
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(20, 0, 20, 16 + bottom),
       child: Column(
@@ -1216,20 +1232,11 @@ class _UsageSheetState extends State<UsageSheet> {
                             ),
                         ],
                       ),
-                      Text(
-                        (u.agent == 'codex' &&
-                                    !_status.codexOff &&
-                                    (_status.codexReading || _refreshing)) ||
-                                (u.agent == 'antigravity' &&
-                                    _status.antigravityReading)
-                            ? l.usageReading
-                            : u.updatedAt.millisecondsSinceEpoch == 0
-                            ? ''
-                            : u.stale(now)
-                            ? l.usageOldReading(agoText(l, u.updatedAt, now))
-                            : agoText(l, u.updatedAt, now),
-                        style: TextStyle(fontSize: Fs.small, color: c.muted),
-                      ),
+                      if (metaFor(u) case final meta when meta.isNotEmpty)
+                        Text(
+                          meta,
+                          style: TextStyle(fontSize: Fs.small, color: c.muted),
+                        ),
                     ],
                   ),
                 ),
