@@ -302,8 +302,23 @@ func TestLarkCardsLegacyMigrationWithoutActions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LarkCard old row: %v", err)
 	}
-	if old.CardMsgID != "om_old" || len(old.Actions) != 0 || old.ActedAction != "" {
+	if old.CardMsgID != "om_old" || len(old.Actions) != 0 || old.ActedAction != "" || old.CardSpec != "" {
 		t.Fatalf("unexpected migrated legacy row: %+v", old)
+	}
+
+	// 验证新增的 card_spec 列可正常写入、读回与覆盖更新
+	spec := `{"schema":"2.0","header":{"template":"orange"},"body":{"elements":[{"tag":"markdown","content":"ok"}]}}`
+	old.Actions = []string{"确认回填"}
+	old.CardSpec = spec
+	if err := s.SaveLarkCard(old); err != nil {
+		t.Fatalf("SaveLarkCard with card_spec failed: %v", err)
+	}
+	reloaded, err := s.LarkCard("result", "x_old")
+	if err != nil {
+		t.Fatalf("LarkCard reload failed: %v", err)
+	}
+	if reloaded.CardSpec != spec || len(reloaded.Actions) != 1 || reloaded.Actions[0] != "确认回填" {
+		t.Fatalf("unexpected reloaded card_spec row: %+v", reloaded)
 	}
 }
 

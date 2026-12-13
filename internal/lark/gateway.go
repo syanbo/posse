@@ -2131,7 +2131,7 @@ func (g *Gateway) patchResultCardClosed(ctx context.Context, effBot BotConfig, c
 		body, ok = g.resultBodies[card.RefID]
 		g.mu.Unlock()
 	}
-	if !ok {
+	if !ok && card.CardSpec == "" {
 		return
 	}
 	snap, _ := g.host.ExecutionSnapshot(card.RefID)
@@ -2158,10 +2158,18 @@ func (g *Gateway) patchResultCardClosed(ctx context.Context, effBot BotConfig, c
 	}
 	agentLabel := FormatModelLabel(agentName, model, effort)
 	cardName := execCardTitle(effBot.Name, snap)
-	cardJSON, _ := BuildResultCard(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, nil, actedAction)
+	cardJSON, _, usedCustom := BuildResultCardWithSpec(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, card.CardSpec, nil, actedAction)
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := g.client.PatchCard(pctx, effBot.Profile, cardMsgID, cardJSON); err == nil {
+	err := g.client.PatchCard(pctx, effBot.Profile, cardMsgID, cardJSON)
+	if err != nil && usedCustom {
+		// 若飞书拒绝自定义卡片收拢补丁，自动降级为标准 Markdown 卡片重试，确保按钮一定被收拢。
+		fallbackJSON, _ := BuildResultCard(effBot.ID, cardName, agentLabel, wsLabel, card.RefID, "done", elapsed, snap.TraceCount, body, nil, actedAction)
+		fctx, fcancel := context.WithTimeout(ctx, 10*time.Second)
+		err = g.client.PatchCard(fctx, effBot.Profile, cardMsgID, fallbackJSON)
+		fcancel()
+	}
+	if err == nil {
 		g.mu.Lock()
 		delete(g.resultBodies, card.RefID)
 		g.mu.Unlock()
@@ -2355,6 +2363,11 @@ func isActiveExecState(st string) bool {
 
 // OnExecFinished 在讨论执行结束时刷新对应飞书卡片（或发送新卡片以实现桌面/手机→飞书反向同步）。
 func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string, actions ...string) {
+	g.OnExecFinishedWithCard(discKey, execID, outcome, body, "", actions...)
+}
+
+// OnExecFinishedWithCard 在 OnExecFinished 基础上支持透传 Agent 声明的富组件 Card 2.0 骨架（cardSpec）。
+func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpec string, actions ...string) {
 	binding, syncReplyTo, syncThreadID, ok := g.host.SyncTarget(discKey, execID, false)
 	if !ok {
 		return
@@ -2362,6 +2375,17 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string, actions 
 	bot, ok := g.botByID(binding.BotID)
 	if !ok || !bot.Enabled {
 		return
+	}
+	// 兜底解析正文末尾携带的 ```posse-lark 块（调用方若已预先剥离则此步为幂等空操作）。
+	if outcome == "done" && strings.TrimSpace(cardSpec) == "" {
+		cleanBody, parsedSpec, parsedActions := ParseResultDirective(body)
+		if parsedSpec != "" || len(parsedActions) > 0 {
+			body = cleanBody
+			cardSpec = parsedSpec
+			if len(actions) == 0 {
+				actions = parsedActions
+			}
+		}
 	}
 	var normActions []string
 	if outcome == "done" && len(actions) > 0 {
@@ -2395,7 +2419,20 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string, actions 
 	agentLabel := FormatModelLabel(agentName, model, effort)
 	cardName := execCardTitle(effBot.Name, snap)
 
-	cardJSON, truncated := BuildResultCard(effBot.ID, cardName, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body, normActions, "")
+	sanitizedSpec := ""
+	if outcome == "done" && strings.TrimSpace(cardSpec) != "" {
+		if s, ok := SanitizeResultCardSpec([]byte(cardSpec)); ok {
+			sanitizedSpec = s
+		}
+	}
+	cardJSON, truncated, usedCustom := BuildResultCardWithSpec(effBot.ID, cardName, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body, sanitizedSpec, normActions, "")
+	savedCardSpec := ""
+	if usedCustom {
+		savedCardSpec = sanitizedSpec
+	}
+	buildFallbackCard := func() (string, bool) {
+		return BuildResultCard(effBot.ID, cardName, agentLabel, wsLabel, execID, outcome, elapsed, snap.TraceCount, body, normActions, "")
+	}
 	if len(normActions) > 0 {
 		g.cacheResultBody(execID, body)
 	}
@@ -2504,10 +2541,25 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string, actions 
 	// 若期间插入了其他消息（或群聊因无历史权限/超时无法确认未插队），则在底部补发一条轻量纯文本引用原卡片，触发未读提醒并支持一键跳转。
 	// 原地更新失败时再降级走底部的「收拢旧卡 + 发新结果卡」。
 	if progressMsgID != "" && !inPlaceFailed {
-		if err := patchProgress(cardJSON, 10*time.Second); err == nil {
+		err := patchProgress(cardJSON, 10*time.Second)
+		if err != nil && usedCustom {
+			// 自定义富卡片被飞书接口拒绝时，原地降级为标准 Markdown 卡片（保留快捷按钮），避免丢消息或发双卡。
+			log.Printf("lark bot %s: custom result card rejected in place, degrading to markdown: %v", bot.Name, err)
+			fbJSON, fbTrunc := buildFallbackCard()
+			if fbErr := patchProgress(fbJSON, 10*time.Second); fbErr == nil {
+				err = nil
+				cardJSON = fbJSON
+				truncated = fbTrunc
+				usedCustom = false
+				savedCardSpec = ""
+			} else {
+				err = fbErr
+			}
+		}
+		if err == nil {
 			if err := g.host.SaveCard(store.LarkCard{
 				Kind: "result", RefID: execID, BotID: bot.ID, ChatID: binding.ChatID,
-				ReplyTo: replyTo, ThreadID: topic, CardMsgID: progressMsgID, DiscussionKey: discKey, Status: outcome, Actions: normActions,
+				ReplyTo: replyTo, ThreadID: topic, CardMsgID: progressMsgID, DiscussionKey: discKey, Status: outcome, Actions: normActions, CardSpec: savedCardSpec,
 			}); err != nil {
 				log.Printf("lark bot %s: save in-place result card: %v", bot.Name, err)
 			}
@@ -2560,23 +2612,39 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string, actions 
 	var resultMsgID string
 	var sendErr error
 	sentTopic, sentRoot := "", ""
-	if replyTo != "" {
-		rctx, rcancel := context.WithTimeout(context.Background(), 15*time.Second)
-		resultMsgID, sendErr = g.client.ReplyCard(rctx, bot.Profile, replyTo, inThread, cardJSON)
-		rcancel()
-		if sendErr == nil && inThread {
-			sentTopic = topic
-			sentRoot = rootID
-		}
-		if sendErr != nil {
+	sendCardPayload := func(payload string) (string, string, string, error) {
+		if replyTo != "" {
+			rctx, rcancel := context.WithTimeout(context.Background(), 15*time.Second)
+			msgID, err := g.client.ReplyCard(rctx, bot.Profile, replyTo, inThread, payload)
+			rcancel()
+			if err == nil {
+				if inThread {
+					return msgID, topic, rootID, nil
+				}
+				return msgID, "", "", nil
+			}
 			sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
-			resultMsgID, sendErr = g.client.SendCard(sctx, bot.Profile, binding.ChatID, cardJSON)
+			msgID, err = g.client.SendCard(sctx, bot.Profile, binding.ChatID, payload)
 			scancel()
+			return msgID, "", "", err
 		}
-	} else {
 		sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
-		resultMsgID, sendErr = g.client.SendCard(sctx, bot.Profile, binding.ChatID, cardJSON)
+		msgID, err := g.client.SendCard(sctx, bot.Profile, binding.ChatID, payload)
 		scancel()
+		return msgID, "", "", err
+	}
+	resultMsgID, sentTopic, sentRoot, sendErr = sendCardPayload(cardJSON)
+	if sendErr != nil && usedCustom {
+		log.Printf("lark bot %s: custom result card rejected on send, degrading to markdown: %v", bot.Name, sendErr)
+		fbJSON, fbTrunc := buildFallbackCard()
+		if fbID, fbTopic, fbRoot, fbErr := sendCardPayload(fbJSON); fbErr == nil {
+			resultMsgID, sentTopic, sentRoot, sendErr = fbID, fbTopic, fbRoot, nil
+			truncated = fbTrunc
+			usedCustom = false
+			savedCardSpec = ""
+		} else {
+			sendErr = fbErr
+		}
 	}
 	if sendErr != nil {
 		log.Printf("lark bot %s: send result card: %v", bot.Name, sendErr)
@@ -2584,7 +2652,7 @@ func (g *Gateway) OnExecFinished(discKey, execID, outcome, body string, actions 
 		g.markChatInterleaved(binding.ChatID, sentTopic, sentRoot, execID)
 		if err := g.host.SaveCard(store.LarkCard{
 			Kind: "result", RefID: execID, BotID: bot.ID, ChatID: binding.ChatID,
-			ReplyTo: replyTo, ThreadID: sentTopic, CardMsgID: resultMsgID, DiscussionKey: discKey, Status: outcome, Actions: normActions,
+			ReplyTo: replyTo, ThreadID: sentTopic, CardMsgID: resultMsgID, DiscussionKey: discKey, Status: outcome, Actions: normActions, CardSpec: savedCardSpec,
 		}); err != nil {
 			log.Printf("lark bot %s: save result card: %v", bot.Name, err)
 		}

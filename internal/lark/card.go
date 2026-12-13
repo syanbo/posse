@@ -213,7 +213,7 @@ func BuildProgressCardWithDraft(botID, botName, agentName, wsLabel, execID, stat
 	default:
 		lines = append(lines, tr("Working in Posse…"))
 	}
-	if d := strings.TrimSpace(draft); d != "" && !isNoReplyBody(d) {
+	if d := strings.TrimSpace(StripPartialResultDirective(draft)); d != "" && !isNoReplyBody(d) {
 		const maxRunes = 600
 		if r := []rune(d); len(r) > maxRunes {
 			d = "…" + string(r[len(r)-maxRunes:])
@@ -277,6 +277,19 @@ func BuildProgressClosedCard(botName, agentName, wsLabel, outcome, elapsed strin
 // BuildResultCard 生成执行结束后的最终结果卡片；若正文超长返回 truncated=true 供调用方补发完整 .md 文件。
 // 成功完结且提供 actions 时，在底部渲染一次性快捷后续按钮；点击触发或归档后传入 actedAction 收拢按钮并展示状态。
 func BuildResultCard(botID, botName, agentName, wsLabel, execID, outcome, elapsed string, traceCount int, body string, actions []string, actedAction string) (card string, truncated bool) {
+	card, truncated, _ = BuildResultCardWithSpec(botID, botName, agentName, wsLabel, execID, outcome, elapsed, traceCount, body, "", actions, actedAction)
+	return card, truncated
+}
+
+// BuildResultCardWithSpec 在 BuildResultCard 基础上支持合并 Agent 声明的富组件 Card 2.0 骨架（cardSpec）。
+// 当 outcome=="done" 且 cardSpec 有效且总体积未超限时采用自定义卡片并在底部追加页脚和快捷按钮，
+// custom=true 表示实际使用了自定义富组件卡片，供网关在飞书拒卡时自动降级回普通 Markdown 卡片。
+func BuildResultCardWithSpec(botID, botName, agentName, wsLabel, execID, outcome, elapsed string, traceCount int, body, cardSpec string, actions []string, actedAction string) (card string, truncated bool, custom bool) {
+	if outcome == "done" && strings.TrimSpace(cardSpec) != "" {
+		if richCard, ok := buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed, traceCount, cardSpec, actions, actedAction); ok {
+			return richCard, false, true
+		}
+	}
 	template := "green"
 	label := tr("Done")
 	switch outcome {
@@ -299,6 +312,96 @@ func BuildResultCard(botID, botName, agentName, wsLabel, execID, outcome, elapse
 		truncated = true
 		body = truncateUTF8(body, maxCardMarkdownBytes-160) + "\n\n---\n*" + tr("Output truncated; full report attached as Markdown file.") + "*"
 	}
+	elems := []any{mdElement(body)}
+	elems = append(elems, resultFooterElements(elapsed, traceCount)...)
+	elems = append(elems, resultActionElements(botID, execID, outcome, actions, actedAction)...)
+	return card20(cardTitle(botName, agentName, wsLabel, label), template, elems), truncated, false
+}
+
+func buildCustomResultCard(botID, botName, agentName, wsLabel, execID, elapsed string, traceCount int, cardSpec string, actions []string, actedAction string) (string, bool) {
+	sanitized, ok := SanitizeResultCardSpec([]byte(cardSpec))
+	if !ok {
+		return "", false
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(sanitized), &doc); err != nil {
+		return "", false
+	}
+	bodyMap, ok := doc["body"].(map[string]any)
+	if !ok {
+		return "", false
+	}
+	elems, ok := bodyMap["elements"].([]any)
+	if !ok || len(elems) == 0 {
+		return "", false
+	}
+
+	hdr, hasCustomHeader := doc["header"].(map[string]any)
+	customTitle := ""
+	if hasCustomHeader {
+		customTitle = extractTextContent(hdr["title"])
+	}
+	if customTitle == "" {
+		template := "green"
+		if hasCustomHeader {
+			if t, ok := hdr["template"].(string); ok && allowedCardHeaderTemplates[t] {
+				template = t
+			}
+		}
+		if !hasCustomHeader {
+			hdr = map[string]any{}
+		}
+		hdr["title"] = map[string]any{
+			"tag":     "plain_text",
+			"content": cardTitle(botName, agentName, wsLabel, tr("Done")),
+		}
+		hdr["template"] = template
+		doc["header"] = hdr
+	} else if _, hasTmpl := hdr["template"]; !hasTmpl {
+		hdr["template"] = "green"
+	}
+
+	var footerParts []string
+	if customTitle != "" {
+		if idMeta := cardIdentityMeta(botName, agentName, wsLabel); idMeta != "" {
+			footerParts = append(footerParts, idMeta)
+		}
+	}
+	if elapsed != "" {
+		footerParts = append(footerParts, elapsed)
+	}
+	if traceCount > 0 {
+		footerParts = append(footerParts, fmt.Sprintf("%d %s", traceCount, tr("tool calls")))
+	}
+	if len(footerParts) > 0 {
+		elems = append(elems, mdElement("<font color='grey'>"+strings.Join(footerParts, " · ")+"</font>"))
+	}
+	elems = append(elems, resultActionElements(botID, execID, "done", actions, actedAction)...)
+	bodyMap["elements"] = elems
+	doc["body"] = bodyMap
+
+	b, err := json.Marshal(doc)
+	if err != nil || len(b) > maxFinalCardBytes {
+		return "", false
+	}
+	return string(b), true
+}
+
+func cardIdentityMeta(botName, agentName, wsLabel string) string {
+	var parts []string
+	if s := strings.TrimSpace(botName); s != "" {
+		parts = append(parts, s)
+	}
+	if s := strings.TrimSpace(agentName); s != "" {
+		parts = append(parts, s)
+	}
+	if s := strings.TrimSpace(wsLabel); s != "" {
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func resultFooterElements(elapsed string, traceCount int) []any {
 	var footerParts []string
 	if elapsed != "" {
 		footerParts = append(footerParts, elapsed)
@@ -306,58 +409,65 @@ func BuildResultCard(botID, botName, agentName, wsLabel, execID, outcome, elapse
 	if traceCount > 0 {
 		footerParts = append(footerParts, fmt.Sprintf("%d %s", traceCount, tr("tool calls")))
 	}
-	elems := []any{mdElement(body)}
-	if len(footerParts) > 0 {
-		elems = append(elems, mdElement("<font color='grey'>"+strings.Join(footerParts, " · ")+"</font>"))
+	if len(footerParts) == 0 {
+		return nil
 	}
+	return []any{mdElement("<font color='grey'>" + strings.Join(footerParts, " · ") + "</font>")}
+}
+
+func resultActionElements(botID, execID, outcome string, actions []string, actedAction string) []any {
+	var elems []any
 	if outcome == "failed" || outcome == "interrupted" || outcome == "stopped" {
 		elems = append(elems, buttonRow(cbButton(tr("Retry"), "primary_filled", map[string]any{
 			"action": "exec_retry",
 			"botId":  botID,
 			"execId": execID,
 		})))
-	} else if outcome == "done" {
-		switch {
-		case actedAction == archivedActionSentinel:
-			elems = append(elems, mdElement("<font color='grey'>"+tr("This conversation was archived by /new; send a new message instead.")+"</font>"))
-		case actedAction != "":
-			safeAct := strings.ReplaceAll(oneLine(actedAction, store.MaxResultActionLen), "`", "'")
-			elems = append(elems, mdElement(fmt.Sprintf("**%s**: `%s`", tr("Triggered"), safeAct)))
-		case len(actions) > 0:
-			if shouldStackChoices(actions) {
-				for i, act := range actions {
-					typ := "default"
-					if i == 0 {
-						typ = "primary_filled"
-					}
-					btn := cbButton(oneLine(act, store.MaxResultActionLen), typ, map[string]any{
-						"action": "result_action",
-						"botId":  botID,
-						"execId": execID,
-						"idx":    strconv.Itoa(i),
-					})
-					btn["width"] = "fill"
-					elems = append(elems, btn)
+		return elems
+	}
+	if outcome != "done" {
+		return nil
+	}
+	switch {
+	case actedAction == archivedActionSentinel:
+		elems = append(elems, mdElement("<font color='grey'>"+tr("This conversation was archived by /new; send a new message instead.")+"</font>"))
+	case actedAction != "":
+		safeAct := strings.ReplaceAll(oneLine(actedAction, store.MaxResultActionLen), "`", "'")
+		elems = append(elems, mdElement(fmt.Sprintf("**%s**: `%s`", tr("Triggered"), safeAct)))
+	case len(actions) > 0:
+		if shouldStackChoices(actions) {
+			for i, act := range actions {
+				typ := "default"
+				if i == 0 {
+					typ = "primary_filled"
 				}
-			} else {
-				btns := make([]map[string]any, 0, len(actions))
-				for i, act := range actions {
-					typ := "default"
-					if i == 0 {
-						typ = "primary_filled"
-					}
-					btns = append(btns, cbButton(oneLine(act, store.MaxResultActionLen), typ, map[string]any{
-						"action": "result_action",
-						"botId":  botID,
-						"execId": execID,
-						"idx":    strconv.Itoa(i),
-					}))
-				}
-				elems = append(elems, buttonRow(btns...))
+				btn := cbButton(oneLine(act, store.MaxResultActionLen), typ, map[string]any{
+					"action": "result_action",
+					"botId":  botID,
+					"execId": execID,
+					"idx":    strconv.Itoa(i),
+				})
+				btn["width"] = "fill"
+				elems = append(elems, btn)
 			}
+		} else {
+			btns := make([]map[string]any, 0, len(actions))
+			for i, act := range actions {
+				typ := "default"
+				if i == 0 {
+					typ = "primary_filled"
+				}
+				btns = append(btns, cbButton(oneLine(act, store.MaxResultActionLen), typ, map[string]any{
+					"action": "result_action",
+					"botId":  botID,
+					"execId": execID,
+					"idx":    strconv.Itoa(i),
+				}))
+			}
+			elems = append(elems, buttonRow(btns...))
 		}
 	}
-	return card20(cardTitle(botName, agentName, wsLabel, label), template, elems), truncated
+	return elems
 }
 
 // BuildPermissionCard 生成工具权限审批卡片（支持待审批与已决两种状态，含「本会话允许同类」按钮）。

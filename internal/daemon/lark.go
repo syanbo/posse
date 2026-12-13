@@ -210,13 +210,17 @@ func (d *Daemon) larkLaunchOptions(discKey string) (permOverride string, externa
 }
 
 func (d *Daemon) larkOnExecFinished(discKey, execID, outcome, body string, actions ...string) {
+	d.larkOnExecFinishedWithCard(discKey, execID, outcome, body, "", actions...)
+}
+
+func (d *Daemon) larkOnExecFinishedWithCard(discKey, execID, outcome, body, cardSpec string, actions ...string) {
 	if execID != "" {
 		if x, err := d.store.Execution(execID); err == nil {
 			d.freezeExecModel(x.ID, x.Agent, x.Worker)
 		}
 	}
 	if gw := d.larkGateway(); gw != nil && discKey != "" && execID != "" {
-		go gw.OnExecFinished(discKey, execID, outcome, body, actions...)
+		go gw.OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpec, actions...)
 	}
 }
 

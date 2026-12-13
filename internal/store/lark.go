@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS lark_cards (
 	status TEXT NOT NULL DEFAULT '',
 	actions TEXT NOT NULL DEFAULT '',
 	acted_action TEXT NOT NULL DEFAULT '',
+	card_spec TEXT NOT NULL DEFAULT '',
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (kind, ref_id)
 );
@@ -119,6 +120,7 @@ type LarkCard struct {
 	Status        string    `json:"status,omitempty"`
 	Actions       []string  `json:"actions,omitempty"`
 	ActedAction   string    `json:"actedAction,omitempty"`
+	CardSpec      string    `json:"cardSpec,omitempty"`
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
@@ -246,13 +248,13 @@ func scanLarkBinding(row interface{ Scan(...any) error }) (LarkBinding, error) {
 	return b, err
 }
 
-const larkCardCols = `kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, actions, acted_action, updated_at`
+const larkCardCols = `kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, actions, acted_action, card_spec, updated_at`
 
 func scanLarkCard(row interface{ Scan(...any) error }) (LarkCard, error) {
 	var c LarkCard
 	var actionsRaw string
 	var updated int64
-	err := row.Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.ThreadID, &c.CardMsgID, &c.DiscussionKey, &c.Status, &actionsRaw, &c.ActedAction, &updated)
+	err := row.Scan(&c.Kind, &c.RefID, &c.BotID, &c.ChatID, &c.ReplyTo, &c.ThreadID, &c.CardMsgID, &c.DiscussionKey, &c.Status, &actionsRaw, &c.ActedAction, &c.CardSpec, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -277,8 +279,8 @@ func (s *Store) SaveLarkCard(c LarkCard) error {
 		}
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO lark_cards(kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, actions, acted_action, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO lark_cards(kind, ref_id, bot_id, chat_id, reply_to, thread_id, card_msg_id, discussion_key, status, actions, acted_action, card_spec, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(kind, ref_id) DO UPDATE SET
 			reply_to=excluded.reply_to,
 			thread_id=excluded.thread_id,
@@ -286,8 +288,9 @@ func (s *Store) SaveLarkCard(c LarkCard) error {
 			status=excluded.status,
 			actions=excluded.actions,
 			acted_action=excluded.acted_action,
+			card_spec=excluded.card_spec,
 			updated_at=excluded.updated_at`,
-		c.Kind, c.RefID, c.BotID, c.ChatID, c.ReplyTo, c.ThreadID, c.CardMsgID, c.DiscussionKey, c.Status, actionsRaw, c.ActedAction, ms(c.UpdatedAt))
+		c.Kind, c.RefID, c.BotID, c.ChatID, c.ReplyTo, c.ThreadID, c.CardMsgID, c.DiscussionKey, c.Status, actionsRaw, c.ActedAction, c.CardSpec, ms(c.UpdatedAt))
 	return err
 }
 

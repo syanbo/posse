@@ -13,6 +13,7 @@ import (
 	"posse/internal/agent"
 	"posse/internal/history"
 	"posse/internal/host"
+	"posse/internal/lark"
 	"posse/internal/nativechat"
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -95,7 +96,7 @@ func nativeUserMessageText(src store.ContextSource) string {
 
 // nativeBotStartPrompt 构造原生机器人冷启动首轮提示：包含角色身份、SOUL/MEMORY、权限/worktree 说明与用户首条消息，
 // 不注入任何 posse task done / posse discussion read 工具指令。
-func nativeBotStartPrompt(disc store.Discussion, m store.Member, src store.ContextSource, w store.Workspace, role *store.Bot, roleSoul, roleMemory string) string {
+func nativeBotStartPrompt(disc store.Discussion, m store.Member, src store.ContextSource, w store.Workspace, role *store.Bot, roleSoul, roleMemory string, hasLark bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %q.", m.Name)
 	if m.Role != "" {
@@ -120,6 +121,9 @@ func nativeBotStartPrompt(disc store.Discussion, m store.Member, src store.Conte
 		fmt.Fprintf(&b, "You work in git worktree branch %s (created from %s). Commit your changes on this branch for review.\n", w.Branch, w.BaseRef)
 	}
 	b.WriteString("Reply directly to the user in your normal response.\n")
+	if hasLark {
+		b.WriteString("When replying to Feishu, do NOT send duplicate cards via lark-cli. To attach one-shot quick-action buttons (up to 3 short labels) and/or a rich Feishu Card 2.0 layout (`header` + `body.elements`), append a trailing fenced JSON block tagged `posse-lark`, e.g. ```posse-lark\\n{\"actions\":[\"Confirm\"],\"card\":{\"schema\":\"2.0\",\"header\":...,\"body\":{\"elements\":[...]}}}\\n```; Posse will strip the block from desktop chat and render it in-place on the Feishu result card.\n")
+	}
 
 	// 冷启动（例如切换项目后首次对话，或 --resume 不可用回退冷启动）时补带近期对话背景，避免丢上下文。
 	if disc.Summary != "" {
@@ -320,18 +324,19 @@ func (d *Daemon) completeNativeBotRoundFromTranscript(s *session, disc store.Dis
 
 func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t store.Task, x store.Execution, reply string) bool {
 	now := time.Now()
-	summary := trimOneLine(reply, 120)
+	cleanReply, cardSpec, actions := lark.ParseResultDirective(reply)
+	summary := trimOneLine(cleanReply, 120)
 	doneMsg := store.Message{
 		ID:        store.NewID("m_"),
 		TaskID:    t.ID,
 		Kind:      "done",
-		Body:      reply,
+		Body:      cleanReply,
 		Outcome:   store.TaskDone,
 		CreatedAt: now,
 	}
 	_, err := d.store.FinishExecution(store.FinishInput{
 		RoundCheck: store.RoundCheck{TaskID: t.ID, Exec: x.ID, Worker: s.ID},
-		Body:       reply,
+		Body:       cleanReply,
 		Summary:    summary,
 		TaskMsg:    doneMsg,
 		At:         now,
@@ -351,7 +356,7 @@ func (d *Daemon) finalizeNativeBotRound(s *session, disc store.Discussion, t sto
 	d.finalizeTraceAsync(x.ID, s.ID)
 	d.taskNotify()
 	d.discKick()
-	d.larkOnExecFinished(disc.Key, x.ID, store.ExecDone, reply)
+	d.larkOnExecFinishedWithCard(disc.Key, x.ID, store.ExecDone, cleanReply, cardSpec, actions...)
 	return true
 }
 

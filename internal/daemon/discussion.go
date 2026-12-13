@@ -24,6 +24,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/collaboration"
+	"posse/internal/lark"
 	"posse/internal/nativechat"
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -358,7 +359,8 @@ func (d *Daemon) startRound(m store.Member, x store.Execution) {
 	nativePrompt := ""
 	if native {
 		nativePrompt = nativeUserMessageText(capturedSrc)
-		t.Spec = nativeBotStartPrompt(disc, m, capturedSrc, w, rolePtr, roleSoul, roleMemory)
+		_, hasLark := d.activeLarkBinding(disc.Key)
+		t.Spec = nativeBotStartPrompt(disc, m, capturedSrc, w, rolePtr, roleSoul, roleMemory, hasLark)
 	} else {
 		t.Spec = discWorkerPrompt(disc, m, t, cx, w, rolePtr, roleSoul)
 	}
@@ -3255,11 +3257,23 @@ func (d *Daemon) discDone(t store.Task, p taskDoneParams) (any, error) {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "reply is longer than %d KiB; put the rest in --report <file>", discMaxBody>>10)
 	}
 	var actions []string
-	if !p.Failed && len(p.Actions) > 0 {
-		var aerr error
-		actions, aerr = store.NormalizeResultActions(p.Actions)
-		if aerr != nil {
-			return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", aerr)
+	var cardSpec string
+	if !p.Failed {
+		if len(p.Actions) > 0 {
+			var aerr error
+			actions, aerr = store.NormalizeResultActions(p.Actions)
+			if aerr != nil {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", aerr)
+			}
+		}
+		// 兼容旧版 worker 在正文中附带 ```posse-lark 富卡片或快捷操作声明；显式 --action 优先。
+		cleanBody, parsedSpec, parsedActions := lark.ParseResultDirective(body)
+		if parsedSpec != "" || len(parsedActions) > 0 {
+			body = cleanBody
+			cardSpec = parsedSpec
+			if len(actions) == 0 {
+				actions = parsedActions
+			}
 		}
 	}
 	summary := strings.TrimSpace(p.Summary)
@@ -3297,7 +3311,7 @@ func (d *Daemon) discDone(t store.Task, p taskDoneParams) (any, error) {
 	} else if len(actions) == 0 {
 		d.maybeAutoHandoffPipeline(t.DiscussionID, p.Execution)
 	}
-	d.larkOnExecFinished(t.DiscussionID, p.Execution, outcome, body, actions...)
+	d.larkOnExecFinishedWithCard(t.DiscussionID, p.Execution, outcome, body, cardSpec, actions...)
 	t, _ = d.store.Task(t.ID)
 	return d.taskInfo(t, nil, nil), nil
 }

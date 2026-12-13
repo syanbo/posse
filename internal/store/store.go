@@ -214,6 +214,7 @@ func Open(path string) (*Store, error) {
 		{"lark_cards", "thread_id", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "actions", "TEXT NOT NULL DEFAULT ''"},
 		{"lark_cards", "acted_action", "TEXT NOT NULL DEFAULT ''"},
+		{"lark_cards", "card_spec", "TEXT NOT NULL DEFAULT ''"},
 		{"bots", "avatar", "TEXT NOT NULL DEFAULT ''"},
 		{"role_squads", "lead_bot_id", "TEXT NOT NULL DEFAULT ''"},
 		{"role_squads", "auto_handoff", "INTEGER NOT NULL DEFAULT 0"},
@@ -248,7 +249,10 @@ func Open(path string) (*Store, error) {
 	for _, c := range [][3]string{{"collab_intents", "config", "TEXT NOT NULL DEFAULT ''"}, {"collab_joined", "att_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"collab_joined", "profile_sent", "INTEGER NOT NULL DEFAULT 0"}, {"collab_people", "avatar", "TEXT NOT NULL DEFAULT ''"},
 		{"collab_people", "profile_rev", "INTEGER NOT NULL DEFAULT 0"}, {"collab_joined", "features", "TEXT NOT NULL DEFAULT ''"},
-		{"collab_people", "role", "TEXT NOT NULL DEFAULT ''"}, {"collab_invites", "role", "TEXT NOT NULL DEFAULT ''"}, {"collab_requests", "role", "TEXT NOT NULL DEFAULT ''"}} {
+		{"collab_people", "role", "TEXT NOT NULL DEFAULT ''"}, {"collab_invites", "role", "TEXT NOT NULL DEFAULT ''"}, {"collab_requests", "role", "TEXT NOT NULL DEFAULT ''"},
+		{"disc_members", "apply_pending", "INTEGER NOT NULL DEFAULT 0"},
+		{"disc_executions", "queue_order", "INTEGER NOT NULL DEFAULT 0"},
+		{"disc_messages", "card_json", "TEXT NOT NULL DEFAULT ''"}} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)
