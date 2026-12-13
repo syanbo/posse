@@ -1593,7 +1593,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             key: ValueKey('home-bot-new-$botId'),
             tooltip: l.botsNewParallelChat,
             padding: const EdgeInsets.all(6),
-            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            style: IconButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
             onPressed: () => unawaited(_createBotParallelChat(context, item)),
             icon: ReiconView(Reicons.add, size: Ic.small, color: c.muted),
           );
@@ -1649,20 +1652,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return RowTile(
       indent: _dividerInset,
       highlight: false,
-      leading: SizedBox(
-        width: 18,
-        height: 18,
-        child: Center(
-          child: Container(
-            width: 5,
-            height: 5,
-            decoration: BoxDecoration(
-              color: c.faint,
-              shape: BoxShape.circle,
-            ),
-          ),
-        ),
-      ),
       title: Text(
         title,
         maxLines: 1,
@@ -1892,23 +1881,22 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return RowTile(
       indent: _dividerInset,
       highlight: false,
-      leading: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        decoration: BoxDecoration(
-          color: c.soft(c.accent),
-          borderRadius: BorderRadius.circular(Rd.small),
-        ),
-        child: Text(
-          l.botLarkGroup,
-          style: TextStyle(fontSize: Fs.tiny, color: c.accent),
-        ),
-      ),
-      title: Text(
-        discText(grp, 'chatName'),
-        style: TextStyle(
-          fontSize: Fs.small,
-          fontWeight: unread ? Fw.bold : Fw.medium,
-        ),
+      title: Row(
+        children: [
+          LarkIcon(size: Ic.inline, semanticsLabel: l.botLarkGroup),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              discText(grp, 'chatName'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: Fs.small,
+                fontWeight: unread ? Fw.bold : Fw.medium,
+              ),
+            ),
+          ),
+        ],
       ),
       subtitle: questions || body.isNotEmpty
           ? Text(
@@ -3299,14 +3287,30 @@ class _ProjectHeader extends StatelessWidget {
               ],
               if (count > 0) ...[
                 const SizedBox(width: 8),
-                Text(
-                  '$count',
-                  style: TextStyle(
-                    fontSize: Fs.small,
-                    color: c.faint,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                // 无右侧圆形动作按钮时把计数居中放进同宽 32px 槽位，与草稿/项目卡片最右按钮及子行「+」垂线对齐
+                if (extraAction == null && onOpen == null)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 32),
+                    child: Center(
+                      child: Text(
+                        '$count',
+                        style: TextStyle(
+                          fontSize: Fs.small,
+                          color: c.faint,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  Text(
+                    '$count',
+                    style: TextStyle(
+                      fontSize: Fs.small,
+                      color: c.faint,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
-                ),
               ],
               if (extraAction case final action?) ...[
                 const SizedBox(width: 8),

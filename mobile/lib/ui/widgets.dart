@@ -173,6 +173,22 @@ class AgentTile extends StatelessWidget {
   }
 }
 
+/// 飞书（Lark）官方三色标志图标，复用与桌面端一致的 SVG，用于飞书群/会话行内标识。
+class LarkIcon extends StatelessWidget {
+  const LarkIcon({super.key, this.size = Ic.inline, this.semanticsLabel});
+
+  final double size;
+  final String? semanticsLabel;
+
+  @override
+  Widget build(BuildContext context) => SvgPicture.string(
+    brandLarkBadgeSvg,
+    width: size,
+    height: size,
+    semanticsLabel: semanticsLabel,
+  );
+}
+
 class _PathPainter extends CustomPainter {
   _PathPainter(this.path, this.color);
 
