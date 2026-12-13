@@ -35897,7 +35897,7 @@ func (msgs Messages) DiscPermRequired() string {
 	return Catalog.Format(msgs.locale, "discPermRequired", nil)
 }
 
-// DiscPermAllow says "Allow"
+// DiscPermAllow says "Allow once"
 // in the language the app shows.
 //
 // Discussion inline permission card: approve this tool call once.
@@ -35905,7 +35905,7 @@ func DiscPermAllow() string {
 	return i18n.Say(func(l string) string { return In(l).DiscPermAllow() })
 }
 
-// DiscPermAllow says "Allow"
+// DiscPermAllow says "Allow once"
 // in the language of msgs.
 //
 // Discussion inline permission card: approve this tool call once.
@@ -45909,4 +45909,1150 @@ func AvatarPackPixels() string {
 // Name of the Pixels built-in avatar pack.
 func (msgs Messages) AvatarPackPixels() string {
 	return Catalog.Format(msgs.locale, "avatarPackPixels", nil)
+}
+
+// DiscInspectorEnv says "Execution Environment"
+// in the language the app shows.
+//
+// Right inspector section heading for bot session execution environment.
+func DiscInspectorEnv() string {
+	return i18n.Say(func(l string) string { return In(l).DiscInspectorEnv() })
+}
+
+// DiscInspectorEnv says "Execution Environment"
+// in the language of msgs.
+//
+// Right inspector section heading for bot session execution environment.
+func (msgs Messages) DiscInspectorEnv() string {
+	return Catalog.Format(msgs.locale, "discInspectorEnv", nil)
+}
+
+// DiscInspectorSessionInfo says "Session Info"
+// in the language the app shows.
+//
+// Right inspector section heading for session metadata and lifecycle
+// actions.
+func DiscInspectorSessionInfo() string {
+	return i18n.Say(func(l string) string { return In(l).DiscInspectorSessionInfo() })
+}
+
+// DiscInspectorSessionInfo says "Session Info"
+// in the language of msgs.
+//
+// Right inspector section heading for session metadata and lifecycle
+// actions.
+func (msgs Messages) DiscInspectorSessionInfo() string {
+	return Catalog.Format(msgs.locale, "discInspectorSessionInfo", nil)
+}
+
+// DiscInspectorExpandAll says "Show all ({count})"
+// in the language the app shows.
+//
+// Button to expand a truncated tag list in the discussion right inspector.
+func DiscInspectorExpandAll(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DiscInspectorExpandAll(count) })
+}
+
+// DiscInspectorExpandAll says "Show all ({count})"
+// in the language of msgs.
+//
+// Button to expand a truncated tag list in the discussion right inspector.
+func (msgs Messages) DiscInspectorExpandAll(count int) string {
+	return Catalog.Format(msgs.locale, "discInspectorExpandAll", map[string]any{"count": count})
+}
+
+// DiscInspectorCollapse says "Show less"
+// in the language the app shows.
+//
+// Button to collapse an expanded tag list in the discussion right
+// inspector.
+func DiscInspectorCollapse() string {
+	return i18n.Say(func(l string) string { return In(l).DiscInspectorCollapse() })
+}
+
+// DiscInspectorCollapse says "Show less"
+// in the language of msgs.
+//
+// Button to collapse an expanded tag list in the discussion right
+// inspector.
+func (msgs Messages) DiscInspectorCollapse() string {
+	return Catalog.Format(msgs.locale, "discInspectorCollapse", nil)
+}
+
+// DiscSummaryGenerate says "Generate"
+// in the language the app shows.
+//
+// Button in the discussion right inspector to ask the bot to generate a
+// session summary.
+func DiscSummaryGenerate() string {
+	return i18n.Say(func(l string) string { return In(l).DiscSummaryGenerate() })
+}
+
+// DiscSummaryGenerate says "Generate"
+// in the language of msgs.
+//
+// Button in the discussion right inspector to ask the bot to generate a
+// session summary.
+func (msgs Messages) DiscSummaryGenerate() string {
+	return Catalog.Format(msgs.locale, "discSummaryGenerate", nil)
+}
+
+// DiscSummaryUpdate says "Update"
+// in the language the app shows.
+//
+// Button in the discussion right inspector to ask the bot to update the
+// session summary.
+func DiscSummaryUpdate() string {
+	return i18n.Say(func(l string) string { return In(l).DiscSummaryUpdate() })
+}
+
+// DiscSummaryUpdate says "Update"
+// in the language of msgs.
+//
+// Button in the discussion right inspector to ask the bot to update the
+// session summary.
+func (msgs Messages) DiscSummaryUpdate() string {
+	return Catalog.Format(msgs.locale, "discSummaryUpdate", nil)
+}
+
+// DiscSummaryEmpty says "No summary yet. Generate one so future turns carry compact context."
+// in the language the app shows.
+//
+// Empty state note in the discussion summary section.
+func DiscSummaryEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).DiscSummaryEmpty() })
+}
+
+// DiscSummaryEmpty says "No summary yet. Generate one so future turns carry compact context."
+// in the language of msgs.
+//
+// Empty state note in the discussion summary section.
+func (msgs Messages) DiscSummaryEmpty() string {
+	return Catalog.Format(msgs.locale, "discSummaryEmpty", nil)
+}
+
+// DiscSummaryPrompt says "Please summarize the key conclusions, changes, and open items of this conversation so far and save it as the discussi…"
+// in the language the app shows.
+//
+// Prompt sent to the bot when the user clicks Generate or Update summary.
+func DiscSummaryPrompt() string {
+	return i18n.Say(func(l string) string { return In(l).DiscSummaryPrompt() })
+}
+
+// DiscSummaryPrompt says "Please summarize the key conclusions, changes, and open items of this conversation so far and save it as the discussi…"
+// in the language of msgs.
+//
+// Prompt sent to the bot when the user clicks Generate or Update summary.
+func (msgs Messages) DiscSummaryPrompt() string {
+	return Catalog.Format(msgs.locale, "discSummaryPrompt", nil)
+}
+
+// DiscNewParallelNote says "Keep this chat intact and open a parallel thread."
+// in the language the app shows.
+//
+// Short explanation under Parallel Chat in the bot session inspector.
+func DiscNewParallelNote() string {
+	return i18n.Say(func(l string) string { return In(l).DiscNewParallelNote() })
+}
+
+// DiscNewParallelNote says "Keep this chat intact and open a parallel thread."
+// in the language of msgs.
+//
+// Short explanation under Parallel Chat in the bot session inspector.
+func (msgs Messages) DiscNewParallelNote() string {
+	return Catalog.Format(msgs.locale, "discNewParallelNote", nil)
+}
+
+// DiscNewParallelAction says "Parallel Chat"
+// in the language the app shows.
+//
+// Action button in the bot session inspector to open a parallel chat while
+// keeping the current one.
+func DiscNewParallelAction() string {
+	return i18n.Say(func(l string) string { return In(l).DiscNewParallelAction() })
+}
+
+// DiscNewParallelAction says "Parallel Chat"
+// in the language of msgs.
+//
+// Action button in the bot session inspector to open a parallel chat while
+// keeping the current one.
+func (msgs Messages) DiscNewParallelAction() string {
+	return Catalog.Format(msgs.locale, "discNewParallelAction", nil)
+}
+
+// DiscArchiveResetNote says "Archive this history and start fresh; SOUL.md and MEMORY.md are kept."
+// in the language the app shows.
+//
+// Short explanation under Archive & Reset in the bot session inspector.
+func DiscArchiveResetNote() string {
+	return i18n.Say(func(l string) string { return In(l).DiscArchiveResetNote() })
+}
+
+// DiscArchiveResetNote says "Archive this history and start fresh; SOUL.md and MEMORY.md are kept."
+// in the language of msgs.
+//
+// Short explanation under Archive & Reset in the bot session inspector.
+func (msgs Messages) DiscArchiveResetNote() string {
+	return Catalog.Format(msgs.locale, "discArchiveResetNote", nil)
+}
+
+// DiscArchiveResetConfirmTitle says "Archive and Start Fresh?"
+// in the language the app shows.
+//
+// Confirmation dialog title before archiving and resetting a bot direct
+// chat.
+func DiscArchiveResetConfirmTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DiscArchiveResetConfirmTitle() })
+}
+
+// DiscArchiveResetConfirmTitle says "Archive and Start Fresh?"
+// in the language of msgs.
+//
+// Confirmation dialog title before archiving and resetting a bot direct
+// chat.
+func (msgs Messages) DiscArchiveResetConfirmTitle() string {
+	return Catalog.Format(msgs.locale, "discArchiveResetConfirmTitle", nil)
+}
+
+// DiscArchiveResetConfirmBody says "Current messages will be archived (still readable in history) and a clean new chat will open. Bot SOUL.md and long-te…"
+// in the language the app shows.
+//
+// Confirmation dialog body explaining history and memory fate on Archive &
+// Reset.
+func DiscArchiveResetConfirmBody() string {
+	return i18n.Say(func(l string) string { return In(l).DiscArchiveResetConfirmBody() })
+}
+
+// DiscArchiveResetConfirmBody says "Current messages will be archived (still readable in history) and a clean new chat will open. Bot SOUL.md and long-te…"
+// in the language of msgs.
+//
+// Confirmation dialog body explaining history and memory fate on Archive &
+// Reset.
+func (msgs Messages) DiscArchiveResetConfirmBody() string {
+	return Catalog.Format(msgs.locale, "discArchiveResetConfirmBody", nil)
+}
+
+// DiscArchiveResetAction says "Archive & Reset"
+// in the language the app shows.
+//
+// Action button to archive the current bot chat and open a fresh one.
+func DiscArchiveResetAction() string {
+	return i18n.Say(func(l string) string { return In(l).DiscArchiveResetAction() })
+}
+
+// DiscArchiveResetAction says "Archive & Reset"
+// in the language of msgs.
+//
+// Action button to archive the current bot chat and open a fresh one.
+func (msgs Messages) DiscArchiveResetAction() string {
+	return Catalog.Format(msgs.locale, "discArchiveResetAction", nil)
+}
+
+// DiscBotGlobalSettings says "Global Bot Settings"
+// in the language the app shows.
+//
+// Button to open the global bot configuration window.
+func DiscBotGlobalSettings() string {
+	return i18n.Say(func(l string) string { return In(l).DiscBotGlobalSettings() })
+}
+
+// DiscBotGlobalSettings says "Global Bot Settings"
+// in the language of msgs.
+//
+// Button to open the global bot configuration window.
+func (msgs Messages) DiscBotGlobalSettings() string {
+	return Catalog.Format(msgs.locale, "discBotGlobalSettings", nil)
+}
+
+// DiscBotStatusIdle says "Idle"
+// in the language the app shows.
+//
+// Bot status badge in right inspector when idle.
+func DiscBotStatusIdle() string {
+	return i18n.Say(func(l string) string { return In(l).DiscBotStatusIdle() })
+}
+
+// DiscBotStatusIdle says "Idle"
+// in the language of msgs.
+//
+// Bot status badge in right inspector when idle.
+func (msgs Messages) DiscBotStatusIdle() string {
+	return Catalog.Format(msgs.locale, "discBotStatusIdle", nil)
+}
+
+// DiscQueueSend says "Queue"
+// in the language the app shows.
+//
+// Send button label when the bot is currently busy and the message will be
+// queued.
+func DiscQueueSend() string {
+	return i18n.Say(func(l string) string { return In(l).DiscQueueSend() })
+}
+
+// DiscQueueSend says "Queue"
+// in the language of msgs.
+//
+// Send button label when the bot is currently busy and the message will be
+// queued.
+func (msgs Messages) DiscQueueSend() string {
+	return Catalog.Format(msgs.locale, "discQueueSend", nil)
+}
+
+// DiscQueuePlaceholder says "Queue a follow-up message for {name}…"
+// in the language the app shows.
+//
+// Composer placeholder when the bot is busy.
+func DiscQueuePlaceholder(name string) string {
+	return i18n.Say(func(l string) string { return In(l).DiscQueuePlaceholder(name) })
+}
+
+// DiscQueuePlaceholder says "Queue a follow-up message for {name}…"
+// in the language of msgs.
+//
+// Composer placeholder when the bot is busy.
+func (msgs Messages) DiscQueuePlaceholder(name string) string {
+	return Catalog.Format(msgs.locale, "discQueuePlaceholder", map[string]any{"name": name})
+}
+
+// DiscConfigSessionScope says "Applies to this session only (does not modify global bot defaults)"
+// in the language the app shows.
+//
+// Tooltip noting that session composer pickers only affect the current
+// session.
+func DiscConfigSessionScope() string {
+	return i18n.Say(func(l string) string { return In(l).DiscConfigSessionScope() })
+}
+
+// DiscConfigSessionScope says "Applies to this session only (does not modify global bot defaults)"
+// in the language of msgs.
+//
+// Tooltip noting that session composer pickers only affect the current
+// session.
+func (msgs Messages) DiscConfigSessionScope() string {
+	return Catalog.Format(msgs.locale, "discConfigSessionScope", nil)
+}
+
+// DiscConfigPendingBanner says "Pending next round: {changes} (current round runs {active})"
+// in the language the app shows.
+//
+// Banner in composer showing config changes waiting for the current round
+// to finish.
+func DiscConfigPendingBanner(changes string, active string) string {
+	return i18n.Say(func(l string) string { return In(l).DiscConfigPendingBanner(changes, active) })
+}
+
+// DiscConfigPendingBanner says "Pending next round: {changes} (current round runs {active})"
+// in the language of msgs.
+//
+// Banner in composer showing config changes waiting for the current round
+// to finish.
+func (msgs Messages) DiscConfigPendingBanner(changes string, active string) string {
+	return Catalog.Format(msgs.locale, "discConfigPendingBanner", map[string]any{"changes": changes, "active": active})
+}
+
+// DiscConfigModelDefault says "Default ({model})"
+// in the language the app shows.
+//
+// Model picker option for inheriting default model with resolved name.
+func DiscConfigModelDefault(model string) string {
+	return i18n.Say(func(l string) string { return In(l).DiscConfigModelDefault(model) })
+}
+
+// DiscConfigModelDefault says "Default ({model})"
+// in the language of msgs.
+//
+// Model picker option for inheriting default model with resolved name.
+func (msgs Messages) DiscConfigModelDefault(model string) string {
+	return Catalog.Format(msgs.locale, "discConfigModelDefault", map[string]any{"model": model})
+}
+
+// DiscConfigModelAuto says "Default"
+// in the language the app shows.
+//
+// Model picker option for inheriting default model.
+func DiscConfigModelAuto() string {
+	return i18n.Say(func(l string) string { return In(l).DiscConfigModelAuto() })
+}
+
+// DiscConfigModelAuto says "Default"
+// in the language of msgs.
+//
+// Model picker option for inheriting default model.
+func (msgs Messages) DiscConfigModelAuto() string {
+	return Catalog.Format(msgs.locale, "discConfigModelAuto", nil)
+}
+
+// DiscConfigEffortAuto says "Auto"
+// in the language the app shows.
+//
+// Thinking effort picker option for default effort.
+func DiscConfigEffortAuto() string {
+	return i18n.Say(func(l string) string { return In(l).DiscConfigEffortAuto() })
+}
+
+// DiscConfigEffortAuto says "Auto"
+// in the language of msgs.
+//
+// Thinking effort picker option for default effort.
+func (msgs Messages) DiscConfigEffortAuto() string {
+	return Catalog.Format(msgs.locale, "discConfigEffortAuto", nil)
+}
+
+// DiscTaskBarRunning says "{name} is working"
+// in the language the app shows.
+//
+// Task bar status label while a bot member is running.
+func DiscTaskBarRunning(name string) string {
+	return i18n.Say(func(l string) string { return In(l).DiscTaskBarRunning(name) })
+}
+
+// DiscTaskBarRunning says "{name} is working"
+// in the language of msgs.
+//
+// Task bar status label while a bot member is running.
+func (msgs Messages) DiscTaskBarRunning(name string) string {
+	return Catalog.Format(msgs.locale, "discTaskBarRunning", map[string]any{"name": name})
+}
+
+// DiscTaskBarWaiting says "Waiting for answer"
+// in the language the app shows.
+//
+// Task bar status label when a question awaits user answer.
+func DiscTaskBarWaiting() string {
+	return i18n.Say(func(l string) string { return In(l).DiscTaskBarWaiting() })
+}
+
+// DiscTaskBarWaiting says "Waiting for answer"
+// in the language of msgs.
+//
+// Task bar status label when a question awaits user answer.
+func (msgs Messages) DiscTaskBarWaiting() string {
+	return Catalog.Format(msgs.locale, "discTaskBarWaiting", nil)
+}
+
+// DiscTaskBarApproval says "Approval needed ({count})"
+// in the language the app shows.
+//
+// Task bar status label when tool approvals are pending.
+func DiscTaskBarApproval(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DiscTaskBarApproval(count) })
+}
+
+// DiscTaskBarApproval says "Approval needed ({count})"
+// in the language of msgs.
+//
+// Task bar status label when tool approvals are pending.
+func (msgs Messages) DiscTaskBarApproval(count int) string {
+	return Catalog.Format(msgs.locale, "discTaskBarApproval", map[string]any{"count": count})
+}
+
+// DiscTaskBarConflict says "Workspace conflict"
+// in the language the app shows.
+//
+// Task bar status label when an execution is held for workspace conflict.
+func DiscTaskBarConflict() string {
+	return i18n.Say(func(l string) string { return In(l).DiscTaskBarConflict() })
+}
+
+// DiscTaskBarConflict says "Workspace conflict"
+// in the language of msgs.
+//
+// Task bar status label when an execution is held for workspace conflict.
+func (msgs Messages) DiscTaskBarConflict() string {
+	return Catalog.Format(msgs.locale, "discTaskBarConflict", nil)
+}
+
+// DiscTaskBarQueued says "{count} queued"
+// in the language the app shows.
+//
+// Task bar badge for queued executions.
+func DiscTaskBarQueued(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DiscTaskBarQueued(count) })
+}
+
+// DiscTaskBarQueued says "{count} queued"
+// in the language of msgs.
+//
+// Task bar badge for queued executions.
+func (msgs Messages) DiscTaskBarQueued(count int) string {
+	return Catalog.Format(msgs.locale, "discTaskBarQueued", map[string]any{"count": count})
+}
+
+// DiscTaskBarJump says "Jump"
+// in the language the app shows.
+//
+// Button in task bar to jump to the active or pending message.
+func DiscTaskBarJump() string {
+	return i18n.Say(func(l string) string { return In(l).DiscTaskBarJump() })
+}
+
+// DiscTaskBarJump says "Jump"
+// in the language of msgs.
+//
+// Button in task bar to jump to the active or pending message.
+func (msgs Messages) DiscTaskBarJump() string {
+	return Catalog.Format(msgs.locale, "discTaskBarJump", nil)
+}
+
+// DiscQueueHeader says "Queue ({count})"
+// in the language the app shows.
+//
+// Header of the pending queue strip above the composer.
+func DiscQueueHeader(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DiscQueueHeader(count) })
+}
+
+// DiscQueueHeader says "Queue ({count})"
+// in the language of msgs.
+//
+// Header of the pending queue strip above the composer.
+func (msgs Messages) DiscQueueHeader(count int) string {
+	return Catalog.Format(msgs.locale, "discQueueHeader", map[string]any{"count": count})
+}
+
+// DiscQueueMoveUp says "Move up"
+// in the language the app shows.
+//
+// Tooltip for moving a queued item earlier.
+func DiscQueueMoveUp() string {
+	return i18n.Say(func(l string) string { return In(l).DiscQueueMoveUp() })
+}
+
+// DiscQueueMoveUp says "Move up"
+// in the language of msgs.
+//
+// Tooltip for moving a queued item earlier.
+func (msgs Messages) DiscQueueMoveUp() string {
+	return Catalog.Format(msgs.locale, "discQueueMoveUp", nil)
+}
+
+// DiscQueueMoveDown says "Move down"
+// in the language the app shows.
+//
+// Tooltip for moving a queued item later.
+func DiscQueueMoveDown() string {
+	return i18n.Say(func(l string) string { return In(l).DiscQueueMoveDown() })
+}
+
+// DiscQueueMoveDown says "Move down"
+// in the language of msgs.
+//
+// Tooltip for moving a queued item later.
+func (msgs Messages) DiscQueueMoveDown() string {
+	return Catalog.Format(msgs.locale, "discQueueMoveDown", nil)
+}
+
+// DiscQueueRemove says "Remove from queue"
+// in the language the app shows.
+//
+// Tooltip for cancelling a queued item.
+func DiscQueueRemove() string {
+	return i18n.Say(func(l string) string { return In(l).DiscQueueRemove() })
+}
+
+// DiscQueueRemove says "Remove from queue"
+// in the language of msgs.
+//
+// Tooltip for cancelling a queued item.
+func (msgs Messages) DiscQueueRemove() string {
+	return Catalog.Format(msgs.locale, "discQueueRemove", nil)
+}
+
+// DiscDraftTruncated says "Earlier streaming content folded; full reply renders upon completion…"
+// in the language the app shows.
+//
+// Notice above a long streaming draft when earlier paragraphs are folded.
+func DiscDraftTruncated() string {
+	return i18n.Say(func(l string) string { return In(l).DiscDraftTruncated() })
+}
+
+// DiscDraftTruncated says "Earlier streaming content folded; full reply renders upon completion…"
+// in the language of msgs.
+//
+// Notice above a long streaming draft when earlier paragraphs are folded.
+func (msgs Messages) DiscDraftTruncated() string {
+	return Catalog.Format(msgs.locale, "discDraftTruncated", nil)
+}
+
+// DiscTraceTruncated says "Showing last {shown} of {total} events"
+// in the language the app shows.
+//
+// Notice in expanded execution trace when events exceed inline display cap.
+func DiscTraceTruncated(shown int, total int) string {
+	return i18n.Say(func(l string) string { return In(l).DiscTraceTruncated(shown, total) })
+}
+
+// DiscTraceTruncated says "Showing last {shown} of {total} events"
+// in the language of msgs.
+//
+// Notice in expanded execution trace when events exceed inline display cap.
+func (msgs Messages) DiscTraceTruncated(shown int, total int) string {
+	return Catalog.Format(msgs.locale, "discTraceTruncated", map[string]any{"shown": shown, "total": total})
+}
+
+// DiscTraceFailedCount says "{count} failed"
+// in the language the app shows.
+//
+// Badge in execution trace showing failed call count.
+func DiscTraceFailedCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DiscTraceFailedCount(count) })
+}
+
+// DiscTraceFailedCount says "{count} failed"
+// in the language of msgs.
+//
+// Badge in execution trace showing failed call count.
+func (msgs Messages) DiscTraceFailedCount(count int) string {
+	return Catalog.Format(msgs.locale, "discTraceFailedCount", map[string]any{"count": count})
+}
+
+// DiscTraceStatsTools says "{count} tools"
+// in the language the app shows.
+//
+// Badge in execution trace showing tool call count.
+func DiscTraceStatsTools(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DiscTraceStatsTools(count) })
+}
+
+// DiscTraceStatsTools says "{count} tools"
+// in the language of msgs.
+//
+// Badge in execution trace showing tool call count.
+func (msgs Messages) DiscTraceStatsTools(count int) string {
+	return Catalog.Format(msgs.locale, "discTraceStatsTools", map[string]any{"count": count})
+}
+
+// DiscTraceStatsCmds says "{count} cmds"
+// in the language the app shows.
+//
+// Badge in execution trace showing shell command count.
+func DiscTraceStatsCmds(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DiscTraceStatsCmds(count) })
+}
+
+// DiscTraceStatsCmds says "{count} cmds"
+// in the language of msgs.
+//
+// Badge in execution trace showing shell command count.
+func (msgs Messages) DiscTraceStatsCmds(count int) string {
+	return Catalog.Format(msgs.locale, "discTraceStatsCmds", map[string]any{"count": count})
+}
+
+// DiscPermFullCommand says "Show full command"
+// in the language the app shows.
+//
+// Toggle button on permission card to reveal the full command.
+func DiscPermFullCommand() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermFullCommand() })
+}
+
+// DiscPermFullCommand says "Show full command"
+// in the language of msgs.
+//
+// Toggle button on permission card to reveal the full command.
+func (msgs Messages) DiscPermFullCommand() string {
+	return Catalog.Format(msgs.locale, "discPermFullCommand", nil)
+}
+
+// DiscPermHideCommand says "Collapse command"
+// in the language the app shows.
+//
+// Toggle button on permission card to collapse the full command.
+func DiscPermHideCommand() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermHideCommand() })
+}
+
+// DiscPermHideCommand says "Collapse command"
+// in the language of msgs.
+//
+// Toggle button on permission card to collapse the full command.
+func (msgs Messages) DiscPermHideCommand() string {
+	return Catalog.Format(msgs.locale, "discPermHideCommand", nil)
+}
+
+// DiscPermWorkspaceLabel says "Directory"
+// in the language the app shows.
+//
+// Label showing the working directory on a permission card.
+func DiscPermWorkspaceLabel() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermWorkspaceLabel() })
+}
+
+// DiscPermWorkspaceLabel says "Directory"
+// in the language of msgs.
+//
+// Label showing the working directory on a permission card.
+func (msgs Messages) DiscPermWorkspaceLabel() string {
+	return Catalog.Format(msgs.locale, "discPermWorkspaceLabel", nil)
+}
+
+// DiscPermScopeOnce says "Single call only"
+// in the language the app shows.
+//
+// Hint explaining Allow once scope.
+func DiscPermScopeOnce() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermScopeOnce() })
+}
+
+// DiscPermScopeOnce says "Single call only"
+// in the language of msgs.
+//
+// Hint explaining Allow once scope.
+func (msgs Messages) DiscPermScopeOnce() string {
+	return Catalog.Format(msgs.locale, "discPermScopeOnce", nil)
+}
+
+// DiscPermScopeSession says "Session similar: {rule}"
+// in the language the app shows.
+//
+// Hint explaining session-similar approval scope.
+func DiscPermScopeSession(rule string) string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermScopeSession(rule) })
+}
+
+// DiscPermScopeSession says "Session similar: {rule}"
+// in the language of msgs.
+//
+// Hint explaining session-similar approval scope.
+func (msgs Messages) DiscPermScopeSession(rule string) string {
+	return Catalog.Format(msgs.locale, "discPermScopeSession", map[string]any{"rule": rule})
+}
+
+// DiscPermResolvedAllow says "Allowed"
+// in the language the app shows.
+//
+// Status text for an allowed permission echo.
+func DiscPermResolvedAllow() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermResolvedAllow() })
+}
+
+// DiscPermResolvedAllow says "Allowed"
+// in the language of msgs.
+//
+// Status text for an allowed permission echo.
+func (msgs Messages) DiscPermResolvedAllow() string {
+	return Catalog.Format(msgs.locale, "discPermResolvedAllow", nil)
+}
+
+// DiscPermResolvedAllowSession says "Allowed (session)"
+// in the language the app shows.
+//
+// Status text for a session-allowed permission echo.
+func DiscPermResolvedAllowSession() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermResolvedAllowSession() })
+}
+
+// DiscPermResolvedAllowSession says "Allowed (session)"
+// in the language of msgs.
+//
+// Status text for a session-allowed permission echo.
+func (msgs Messages) DiscPermResolvedAllowSession() string {
+	return Catalog.Format(msgs.locale, "discPermResolvedAllowSession", nil)
+}
+
+// DiscPermResolvedDeny says "Denied"
+// in the language the app shows.
+//
+// Status text for a denied permission echo.
+func DiscPermResolvedDeny() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermResolvedDeny() })
+}
+
+// DiscPermResolvedDeny says "Denied"
+// in the language of msgs.
+//
+// Status text for a denied permission echo.
+func (msgs Messages) DiscPermResolvedDeny() string {
+	return Catalog.Format(msgs.locale, "discPermResolvedDeny", nil)
+}
+
+// DiscPermResolvedTimeout says "Timed out"
+// in the language the app shows.
+//
+// Status text for a timed out permission echo.
+func DiscPermResolvedTimeout() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermResolvedTimeout() })
+}
+
+// DiscPermResolvedTimeout says "Timed out"
+// in the language of msgs.
+//
+// Status text for a timed out permission echo.
+func (msgs Messages) DiscPermResolvedTimeout() string {
+	return Catalog.Format(msgs.locale, "discPermResolvedTimeout", nil)
+}
+
+// DiscPermResolvedCancelled says "Cancelled"
+// in the language the app shows.
+//
+// Status text for a cancelled permission echo.
+func DiscPermResolvedCancelled() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermResolvedCancelled() })
+}
+
+// DiscPermResolvedCancelled says "Cancelled"
+// in the language of msgs.
+//
+// Status text for a cancelled permission echo.
+func (msgs Messages) DiscPermResolvedCancelled() string {
+	return Catalog.Format(msgs.locale, "discPermResolvedCancelled", nil)
+}
+
+// DiscPermResolvedTerminal says "Handled in terminal"
+// in the language the app shows.
+//
+// Status text when a permission prompt was answered directly in the desktop
+// terminal.
+func DiscPermResolvedTerminal() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermResolvedTerminal() })
+}
+
+// DiscPermResolvedTerminal says "Handled in terminal"
+// in the language of msgs.
+//
+// Status text when a permission prompt was answered directly in the desktop
+// terminal.
+func (msgs Messages) DiscPermResolvedTerminal() string {
+	return Catalog.Format(msgs.locale, "discPermResolvedTerminal", nil)
+}
+
+// DiscPermSourceDesktop says "Desktop"
+// in the language the app shows.
+//
+// Decision source label when resolved from desktop.
+func DiscPermSourceDesktop() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermSourceDesktop() })
+}
+
+// DiscPermSourceDesktop says "Desktop"
+// in the language of msgs.
+//
+// Decision source label when resolved from desktop.
+func (msgs Messages) DiscPermSourceDesktop() string {
+	return Catalog.Format(msgs.locale, "discPermSourceDesktop", nil)
+}
+
+// DiscPermSourceMobile says "Mobile"
+// in the language the app shows.
+//
+// Decision source label when resolved from mobile.
+func DiscPermSourceMobile() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermSourceMobile() })
+}
+
+// DiscPermSourceMobile says "Mobile"
+// in the language of msgs.
+//
+// Decision source label when resolved from mobile.
+func (msgs Messages) DiscPermSourceMobile() string {
+	return Catalog.Format(msgs.locale, "discPermSourceMobile", nil)
+}
+
+// DiscPermSourceFeishu says "Feishu"
+// in the language the app shows.
+//
+// Decision source label when resolved from Feishu.
+func DiscPermSourceFeishu() string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermSourceFeishu() })
+}
+
+// DiscPermSourceFeishu says "Feishu"
+// in the language of msgs.
+//
+// Decision source label when resolved from Feishu.
+func (msgs Messages) DiscPermSourceFeishu() string {
+	return Catalog.Format(msgs.locale, "discPermSourceFeishu", nil)
+}
+
+// DiscPermErrorRetry says "Decision failed: {err}"
+// in the language the app shows.
+//
+// Error text on permission card when submitting decision failed.
+func DiscPermErrorRetry(err string) string {
+	return i18n.Say(func(l string) string { return In(l).DiscPermErrorRetry(err) })
+}
+
+// DiscPermErrorRetry says "Decision failed: {err}"
+// in the language of msgs.
+//
+// Error text on permission card when submitting decision failed.
+func (msgs Messages) DiscPermErrorRetry(err string) string {
+	return Catalog.Format(msgs.locale, "discPermErrorRetry", map[string]any{"err": err})
+}
+
+// DiscContinueSharedConfirmBody says "Another round is actively using this directory. Continuing without an isolated worktree may overwrite files or cause …"
+// in the language the app shows.
+//
+// Confirmation body explaining the risk of continuing in a shared workspace
+// directory.
+func DiscContinueSharedConfirmBody() string {
+	return i18n.Say(func(l string) string { return In(l).DiscContinueSharedConfirmBody() })
+}
+
+// DiscContinueSharedConfirmBody says "Another round is actively using this directory. Continuing without an isolated worktree may overwrite files or cause …"
+// in the language of msgs.
+//
+// Confirmation body explaining the risk of continuing in a shared workspace
+// directory.
+func (msgs Messages) DiscContinueSharedConfirmBody() string {
+	return Catalog.Format(msgs.locale, "discContinueSharedConfirmBody", nil)
+}
+
+// DiscRetrySideEffectTitle says "Retry This Round?"
+// in the language the app shows.
+//
+// Confirmation title before retrying an interrupted or stopped execution.
+func DiscRetrySideEffectTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DiscRetrySideEffectTitle() })
+}
+
+// DiscRetrySideEffectTitle says "Retry This Round?"
+// in the language of msgs.
+//
+// Confirmation title before retrying an interrupted or stopped execution.
+func (msgs Messages) DiscRetrySideEffectTitle() string {
+	return Catalog.Format(msgs.locale, "discRetrySideEffectTitle", nil)
+}
+
+// DiscRetrySideEffectBody says "The previous attempt was interrupted or stopped mid-way and may have already edited files or run commands. Retry anyway?"
+// in the language the app shows.
+//
+// Confirmation body warning about potential duplicate side effects when
+// retrying.
+func DiscRetrySideEffectBody() string {
+	return i18n.Say(func(l string) string { return In(l).DiscRetrySideEffectBody() })
+}
+
+// DiscRetrySideEffectBody says "The previous attempt was interrupted or stopped mid-way and may have already edited files or run commands. Retry anyway?"
+// in the language of msgs.
+//
+// Confirmation body warning about potential duplicate side effects when
+// retrying.
+func (msgs Messages) DiscRetrySideEffectBody() string {
+	return Catalog.Format(msgs.locale, "discRetrySideEffectBody", nil)
+}
+
+// DiscChoiceNotePlaceholder says "Optional note to include with your choice…"
+// in the language the app shows.
+//
+// Optional note input placeholder on single-choice question cards.
+func DiscChoiceNotePlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).DiscChoiceNotePlaceholder() })
+}
+
+// DiscChoiceNotePlaceholder says "Optional note to include with your choice…"
+// in the language of msgs.
+//
+// Optional note input placeholder on single-choice question cards.
+func (msgs Messages) DiscChoiceNotePlaceholder() string {
+	return Catalog.Format(msgs.locale, "discChoiceNotePlaceholder", nil)
+}
+
+// DiscDeliverableFiles says "Changed files ({count})"
+// in the language the app shows.
+//
+// Label for real changed files attributed to this execution round.
+func DiscDeliverableFiles(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DiscDeliverableFiles(count) })
+}
+
+// DiscDeliverableFiles says "Changed files ({count})"
+// in the language of msgs.
+//
+// Label for real changed files attributed to this execution round.
+func (msgs Messages) DiscDeliverableFiles(count int) string {
+	return Catalog.Format(msgs.locale, "discDeliverableFiles", map[string]any{"count": count})
+}
+
+// DiscDeliverableTests says "Tests"
+// in the language the app shows.
+//
+// Label for real test runs attributed to this execution round.
+func DiscDeliverableTests() string {
+	return i18n.Say(func(l string) string { return In(l).DiscDeliverableTests() })
+}
+
+// DiscDeliverableTests says "Tests"
+// in the language of msgs.
+//
+// Label for real test runs attributed to this execution round.
+func (msgs Messages) DiscDeliverableTests() string {
+	return Catalog.Format(msgs.locale, "discDeliverableTests", nil)
+}
+
+// DiscTestPassed says "Passed"
+// in the language the app shows.
+//
+// Badge when a real test command succeeded.
+func DiscTestPassed() string {
+	return i18n.Say(func(l string) string { return In(l).DiscTestPassed() })
+}
+
+// DiscTestPassed says "Passed"
+// in the language of msgs.
+//
+// Badge when a real test command succeeded.
+func (msgs Messages) DiscTestPassed() string {
+	return Catalog.Format(msgs.locale, "discTestPassed", nil)
+}
+
+// DiscTestFailed says "Failed"
+// in the language the app shows.
+//
+// Badge when a real test command failed.
+func DiscTestFailed() string {
+	return i18n.Say(func(l string) string { return In(l).DiscTestFailed() })
+}
+
+// DiscTestFailed says "Failed"
+// in the language of msgs.
+//
+// Badge when a real test command failed.
+func (msgs Messages) DiscTestFailed() string {
+	return Catalog.Format(msgs.locale, "discTestFailed", nil)
+}
+
+// DiscTestUnknown says "Ran"
+// in the language the app shows.
+//
+// Badge when a real test command ran without explicit error status.
+func DiscTestUnknown() string {
+	return i18n.Say(func(l string) string { return In(l).DiscTestUnknown() })
+}
+
+// DiscTestUnknown says "Ran"
+// in the language of msgs.
+//
+// Badge when a real test command ran without explicit error status.
+func (msgs Messages) DiscTestUnknown() string {
+	return Catalog.Format(msgs.locale, "discTestUnknown", nil)
+}
+
+// DiscDeliverableOpenDiff says "Open Diff for {path}"
+// in the language the app shows.
+//
+// Tooltip on a changed file chip to open its Diff.
+func DiscDeliverableOpenDiff(path string) string {
+	return i18n.Say(func(l string) string { return In(l).DiscDeliverableOpenDiff(path) })
+}
+
+// DiscDeliverableOpenDiff says "Open Diff for {path}"
+// in the language of msgs.
+//
+// Tooltip on a changed file chip to open its Diff.
+func (msgs Messages) DiscDeliverableOpenDiff(path string) string {
+	return Catalog.Format(msgs.locale, "discDeliverableOpenDiff", map[string]any{"path": path})
+}
+
+// DiscExtCardBadge says "Feishu Card (Read-only)"
+// in the language the app shows.
+//
+// Badge header on a third-party read-only Feishu card.
+func DiscExtCardBadge() string {
+	return i18n.Say(func(l string) string { return In(l).DiscExtCardBadge() })
+}
+
+// DiscExtCardBadge says "Feishu Card (Read-only)"
+// in the language of msgs.
+//
+// Badge header on a third-party read-only Feishu card.
+func (msgs Messages) DiscExtCardBadge() string {
+	return Catalog.Format(msgs.locale, "discExtCardBadge", nil)
+}
+
+// DiscExtCardSnapshotNote says "Read-only snapshot · third-party interactive callbacks disabled"
+// in the language the app shows.
+//
+// Footer hint on a third-party read-only Feishu card.
+func DiscExtCardSnapshotNote() string {
+	return i18n.Say(func(l string) string { return In(l).DiscExtCardSnapshotNote() })
+}
+
+// DiscExtCardSnapshotNote says "Read-only snapshot · third-party interactive callbacks disabled"
+// in the language of msgs.
+//
+// Footer hint on a third-party read-only Feishu card.
+func (msgs Messages) DiscExtCardSnapshotNote() string {
+	return Catalog.Format(msgs.locale, "discExtCardSnapshotNote", nil)
+}
+
+// DiscExtCardOpenOriginal says "Open original message"
+// in the language the app shows.
+//
+// Link label to open a reliable original Feishu message URL.
+func DiscExtCardOpenOriginal() string {
+	return i18n.Say(func(l string) string { return In(l).DiscExtCardOpenOriginal() })
+}
+
+// DiscExtCardOpenOriginal says "Open original message"
+// in the language of msgs.
+//
+// Link label to open a reliable original Feishu message URL.
+func (msgs Messages) DiscExtCardOpenOriginal() string {
+	return Catalog.Format(msgs.locale, "discExtCardOpenOriginal", nil)
+}
+
+// DiscExtCardShowFallback says "Plain text"
+// in the language the app shows.
+//
+// Toggle to show plain text fallback of a third-party Feishu card.
+func DiscExtCardShowFallback() string {
+	return i18n.Say(func(l string) string { return In(l).DiscExtCardShowFallback() })
+}
+
+// DiscExtCardShowFallback says "Plain text"
+// in the language of msgs.
+//
+// Toggle to show plain text fallback of a third-party Feishu card.
+func (msgs Messages) DiscExtCardShowFallback() string {
+	return Catalog.Format(msgs.locale, "discExtCardShowFallback", nil)
+}
+
+// DiscExtCardHideFallback says "Hide plain text"
+// in the language the app shows.
+//
+// Toggle to hide plain text fallback of a third-party Feishu card.
+func DiscExtCardHideFallback() string {
+	return i18n.Say(func(l string) string { return In(l).DiscExtCardHideFallback() })
+}
+
+// DiscExtCardHideFallback says "Hide plain text"
+// in the language of msgs.
+//
+// Toggle to hide plain text fallback of a third-party Feishu card.
+func (msgs Messages) DiscExtCardHideFallback() string {
+	return Catalog.Format(msgs.locale, "discExtCardHideFallback", nil)
+}
+
+// DiscExtCardTemplateRef says "Template: {id}"
+// in the language the app shows.
+//
+// Metadata line showing template ID for a template Feishu card.
+func DiscExtCardTemplateRef(id string) string {
+	return i18n.Say(func(l string) string { return In(l).DiscExtCardTemplateRef(id) })
+}
+
+// DiscExtCardTemplateRef says "Template: {id}"
+// in the language of msgs.
+//
+// Metadata line showing template ID for a template Feishu card.
+func (msgs Messages) DiscExtCardTemplateRef(id string) string {
+	return Catalog.Format(msgs.locale, "discExtCardTemplateRef", map[string]any{"id": id})
+}
+
+// DiscExtCardEntityRef says "Card ID: {id}"
+// in the language the app shows.
+//
+// Metadata line showing card entity ID for an entity Feishu card.
+func DiscExtCardEntityRef(id string) string {
+	return i18n.Say(func(l string) string { return In(l).DiscExtCardEntityRef(id) })
+}
+
+// DiscExtCardEntityRef says "Card ID: {id}"
+// in the language of msgs.
+//
+// Metadata line showing card entity ID for an entity Feishu card.
+func (msgs Messages) DiscExtCardEntityRef(id string) string {
+	return Catalog.Format(msgs.locale, "discExtCardEntityRef", map[string]any{"id": id})
 }

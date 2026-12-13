@@ -155,6 +155,8 @@ class DiscussionState extends ChangeNotifier {
   List<DiscJson> members = [];
   List<DiscJson> executions = [];
   List<DiscJson> keys = [];
+  List<DiscJson> permissions = [];
+  List<DiscJson> resolvedPermissions = [];
   bool more = false;
   bool moreAfter = false;
   bool loading = false;
@@ -239,6 +241,8 @@ class DiscussionState extends ChangeNotifier {
     collab = discMap(result['collab']);
     live = discMap(result['live']);
     progress = discMap(result['progress']);
+    permissions = discList(result['permissions']);
+    resolvedPermissions = discList(result['resolvedPermissions']);
     members = replace
         ? discList(result['members'])
         : merge(members, discList(result['members']));

@@ -266,12 +266,12 @@ func (d *Daemon) applyRoleToMember(m store.Member, role store.Bot) (out store.Me
 	return d.commitMemberConfig(m, next)
 }
 
-// commitMemberConfig 写入成员新配置：Agent、模型、思考深度、权限或工作区变了且成员空闲时立即应用并关掉旧 worker，
-// 成员忙时先写配置、等下一个新 worker 生效（pending=true）；其余改动不打断现有 worker。
+// commitMemberConfig 写入成员新配置：Agent、模型、思考深度、权限或工作区变了（或已有待生效配置）且成员空闲时立即应用并关掉旧 worker，
+// 成员忙时（含 starting 尚未 BindWorker 的阶段）先写配置并标记 apply_pending=true，等当前轮次结束、下轮派发前自动轮换 worker 生效。
 func (d *Daemon) commitMemberConfig(m, next store.Member) (out store.Member, pending bool, err error) {
 	runtimeChanged := next.Agent != m.Agent || next.Model != m.Model || next.Effort != m.Effort ||
 		next.Permission != m.Permission || next.WorkspaceID != m.WorkspaceID
-	if runtimeChanged && m.Worker != "" {
+	if runtimeChanged || m.ApplyPending {
 		old, updated, aerr := d.store.UpdateMemberApplyNow(next)
 		if aerr == nil {
 			if old.Worker != "" {
@@ -283,13 +283,17 @@ func (d *Daemon) commitMemberConfig(m, next store.Member) (out store.Member, pen
 		if !errors.Is(aerr, store.ErrBusyMember) {
 			return m, false, aerr
 		}
-		pending = true
+		out, err = d.store.UpdateMemberWithPending(next, true)
+		if err != nil {
+			return m, false, err
+		}
+		return out, out.ApplyPending, nil
 	}
 	out, err = d.store.UpdateMember(next)
 	if err != nil {
 		return m, false, err
 	}
-	return out, pending, nil
+	return out, out.ApplyPending, nil
 }
 
 // resolveMemberOrRole 先在群聊活跃成员中查找；找不到时按全局角色库查找并按需自动入群。

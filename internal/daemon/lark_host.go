@@ -616,6 +616,10 @@ func (h larkHost) MatchesBotOrMember(bot lark.BotConfig, chatID, text string) bo
 }
 
 func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, attachments []string, isOwner bool) ([]string, error) {
+	return h.PostFromLarkWithCard(b, body, metaHeader, attachments, nil, isOwner)
+}
+
+func (h larkHost) PostFromLarkWithCard(b store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool) ([]string, error) {
 	disc, err := h.d.store.Discussion(b.DiscussionKey)
 	if err != nil {
 		return nil, err
@@ -690,6 +694,7 @@ func (h larkHost) PostFromLark(b store.LarkBinding, body, metaHeader string, att
 		Targets:     targets,
 		ClientID:    "lark-" + store.NewID(""),
 		Attachments: atts,
+		Card:        card,
 		At:          time.Now(),
 	})
 	if err != nil {
@@ -773,7 +778,19 @@ func (h larkHost) RetryExecution(execID string) (string, error) {
 }
 
 func (h larkHost) DecidePermission(permID, behavior, source string) bool {
-	return h.d.perms.Decide(permID, behavior, source)
+	ok := h.d.perms.Decide(permID, behavior, source)
+	if ok {
+		h.d.taskNotify()
+	}
+	return ok
+}
+
+func (h larkHost) PermissionStatus(permID string) (string, string, bool) {
+	r, ok := h.d.perms.ResolvedStatus(permID)
+	if !ok {
+		return "", "", false
+	}
+	return r.Behavior, r.Source, true
 }
 
 func (h larkHost) ExecutionSnapshot(execID string) (lark.ExecSnap, bool) {

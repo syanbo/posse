@@ -236,10 +236,11 @@ func applyGrokUpdateLine(raw []byte, off, end int64, seg **grokChatSeg, flush fu
 			return
 		}
 		flush()
-		if strings.TrimSpace(text) == "" {
+		isErr := update.Status == "failed"
+		if strings.TrimSpace(text) == "" && !isErr {
 			return
 		}
-		block := sanitizeBlock(ChatBlock{Type: "tool-result", Output: text, CallID: grokCallID(update.ToolCallID)})
+		block := sanitizeBlock(ChatBlock{Type: "tool-result", Output: text, IsError: isErr, CallID: grokCallID(update.ToolCallID)})
 		*built = append(*built, grokBuilt{
 			msg: ChatMessage{
 				ID: "line-" + strconv.FormatInt(off, 10), Role: "tool", Blocks: []ChatBlock{block},

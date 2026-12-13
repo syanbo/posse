@@ -5156,5 +5156,40 @@
   "avatarPackPixels": "Pixels",
   "@avatarPackPixels": {
     "description": "Name of the Pixels built-in avatar pack."
+  },
+  "discPermAllowSession": "Allow session",
+  "@discPermAllowSession": {
+    "description": "Discussion permission card: allow similar tool calls for the rest of this session."
+  },
+  "discPermAllowSessionRule": "Allow session: {rule}",
+  "@discPermAllowSessionRule": {
+    "description": "Discussion permission card: allow a specific permission rule for the rest of this session.",
+    "placeholders": {
+      "rule": {
+        "type": "String"
+      }
+    }
+  },
+  "discExtCardOpenOriginal": "Open original message",
+  "@discExtCardOpenOriginal": {
+    "description": "External card snapshot: link button to open the original message in the source platform."
+  },
+  "discExtCardTemplateRef": "Template: {id}",
+  "@discExtCardTemplateRef": {
+    "description": "External card snapshot: read-only template identifier metadata.",
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "discExtCardEntityRef": "Card ID: {id}",
+  "@discExtCardEntityRef": {
+    "description": "External card snapshot: read-only card entity identifier metadata.",
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
   }
 }

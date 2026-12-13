@@ -281,6 +281,53 @@ func (a *app) populateBotWorkspaceMenu(pm *popMenu, m locales.Messages, currentW
 	}
 }
 
+// resetBotDirectChatConfirmed 在用户已确认后执行 bot.chat.reset；可在 confirm 后台回调中安全调用。
+func (a *app) resetBotDirectChatConfirmed(roleID, discKey string) {
+	reqKey := roleID + "\x00" + discKey
+	// a.confirm 回调运行在后台协程，先回到界面线程检查并设置去重标记再发起 RPC。
+	a.update(func() {
+		owner := a.rolesOwner()
+		if owner == nil || owner.c == nil || owner.rolesWin.botChatResetting == reqKey {
+			return
+		}
+		owner.rolesWin.botChatResetting = reqKey
+		go owner.callBotChatReset(roleID, discKey, reqKey)
+	})
+}
+
+func (a *app) callBotChatReset(roleID, discKey, reqKey string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	var out struct {
+		Archived   string `json:"archived"`
+		Discussion struct {
+			Key string `json:"key"`
+		} `json:"discussion"`
+	}
+	err := a.c.Call(ctx, "bot.chat.reset", map[string]string{
+		"id":         roleID,
+		"discussion": discKey,
+	}, &out)
+	cancel()
+	a.update(func() {
+		if a.rolesWin.botChatResetting == reqKey {
+			a.rolesWin.botChatResetting = ""
+		}
+		if err != nil {
+			msg := errtext.Text(err)
+			a.err = msg
+			a.roles.err = msg
+			return
+		}
+		a.err = ""
+		a.roles.err = ""
+		a.discSeq.Store(0)
+		a.wakePoll()
+		if out.Discussion.Key != "" {
+			a.openDiscTab(out.Discussion.Key)
+		}
+	})
+}
+
 // resetBotDirectChat 执行 /new：归档当前 1:1 机器人会话（保留 SOUL/MEMORY），并无缝切入全新会话。
 // 若当前会话存在进行中的轮次，先弹窗确认以防误触打断。
 func (a *app) resetBotDirectChat(roleID, discKey string) {
@@ -307,50 +354,15 @@ func (a *app) resetBotDirectChat(roleID, discKey string) {
 			}
 		}
 	}
-	runReset := func() {
-		if owner.rolesWin.botChatResetting == reqKey {
-			return
-		}
-		owner.rolesWin.botChatResetting = reqKey
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			var out struct {
-				Archived   string `json:"archived"`
-				Discussion struct {
-					Key string `json:"key"`
-				} `json:"discussion"`
-			}
-			err := owner.c.Call(ctx, "bot.chat.reset", map[string]string{
-				"id":         roleID,
-				"discussion": discKey,
-			}, &out)
-			cancel()
-			owner.update(func() {
-				if owner.rolesWin.botChatResetting == reqKey {
-					owner.rolesWin.botChatResetting = ""
-				}
-				if err != nil {
-					msg := errtext.Text(err)
-					owner.err = msg
-					owner.roles.err = msg
-					return
-				}
-				owner.err = ""
-				owner.roles.err = ""
-				owner.discSeq.Store(0)
-				owner.wakePoll()
-				if out.Discussion.Key != "" {
-					owner.openDiscTab(out.Discussion.Key)
-				}
-			})
-		}()
-	}
 	if hasActive {
 		m := appL()
-		owner.confirm(m.BotsNewChat(), m.BotsNewChatActiveConfirm(), m.BotsNewChat(), runReset)
+		owner.confirm(m.BotsNewChat(), m.BotsNewChatActiveConfirm(), m.BotsNewChat(), func() {
+			owner.resetBotDirectChatConfirmed(roleID, discKey)
+		})
 		return
 	}
-	runReset()
+	owner.rolesWin.botChatResetting = reqKey
+	go owner.callBotChatReset(roleID, discKey, reqKey)
 }
 
 // unbindRoleFromLarkDM 解除指定飞书应用默认单聊对该机器人的绑定。

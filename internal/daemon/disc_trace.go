@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -167,10 +168,10 @@ func (d *Daemon) finalizeTraceAsync(execID, worker string) {
 	if d.store == nil || execID == "" {
 		return
 	}
-	var agentName, sessionID, reported string
+	var agentName, sessionID, reported, workDir string
 	if s := d.liveSession(worker); s != nil {
 		a := s.Agent()
-		agentName, sessionID, reported = s.agentName(), a.SessionID, a.TranscriptPath
+		agentName, sessionID, reported, workDir = s.agentName(), a.SessionID, a.TranscriptPath, s.Dir
 	}
 	go func() {
 		t, err := d.store.ExecTrace(execID)
@@ -186,9 +187,12 @@ func (d *Daemon) finalizeTraceAsync(execID, worker string) {
 		if reported == "" {
 			reported = t.TranscriptPath
 		}
-		if agentName == "" {
-			if x, err := d.store.Execution(execID); err == nil {
+		if x, err := d.store.Execution(execID); err == nil {
+			if agentName == "" {
 				agentName = x.Agent
+			}
+			if workDir == "" {
+				workDir = d.execWorkDir(x)
 			}
 		}
 		path := history.TranscriptPath(agentName, sessionID, reported)
@@ -199,13 +203,37 @@ func (d *Daemon) finalizeTraceAsync(execID, worker string) {
 		if err != nil {
 			return
 		}
-		d.store.FinalizeExecTrace(execID, agentName, sessionID, path, endOff, toStoreTrace(sum), count, time.Now())
+		stSum := toStoreTrace(sum, workDir)
+		if err := d.store.FinalizeExecTrace(execID, agentName, sessionID, path, endOff, stSum, count, time.Now()); err == nil && traceHasDeliverable(stSum, count) {
+			d.taskNotify()
+		}
 	}()
 }
 
-func toStoreTrace(in history.TraceSummary) store.ExecTraceSummary {
+func (d *Daemon) execWorkDir(x store.Execution) string {
+	if d.store == nil {
+		return ""
+	}
+	wsID := x.WorkspaceID
+	if wsID == "" && x.Discussion != "" {
+		if disc, err := d.store.Discussion(x.Discussion); err == nil {
+			wsID = disc.WorkspaceID
+		}
+	}
+	if wsID != "" {
+		if w, err := d.store.Workspace(wsID); err == nil && w.Path != "" {
+			return w.Path
+		}
+	}
+	if s := d.liveSession(x.Worker); s != nil {
+		return s.Dir
+	}
+	return ""
+}
+
+func toStoreTrace(in history.TraceSummary, workDir string) store.ExecTraceSummary {
 	out := store.ExecTraceSummary{
-		Tools: in.Tools, Commands: in.Commands, Skills: in.Skills, MCP: in.MCP, Web: in.Web,
+		Tools: in.Tools, Commands: in.Commands, Skills: in.Skills, MCP: in.MCP, Web: in.Web, Failed: in.Failed,
 	}
 	if len(in.Events) > 0 {
 		out.Events = make([]store.ExecTraceEvent, len(in.Events))
@@ -215,7 +243,92 @@ func toStoreTrace(in history.TraceSummary) store.ExecTraceSummary {
 			}
 		}
 	}
+	if len(in.Files) > 0 {
+		seen := map[string]int{}
+		cleanRoot := ""
+		if workDir != "" {
+			cleanRoot = evalPathSymlinks(workDir)
+		}
+		for _, f := range in.Files {
+			rel, ok := normalizeExecTracePath(f.Path, cleanRoot)
+			if !ok {
+				continue
+			}
+			if idx, exists := seen[rel]; exists {
+				out.Files[idx].Op = f.Op
+				continue
+			}
+			seen[rel] = len(out.Files)
+			out.Files = append(out.Files, store.ExecTraceFile{Path: rel, Op: f.Op})
+		}
+	}
+	if len(in.Tests) > 0 {
+		out.Tests = make([]store.ExecTraceTest, len(in.Tests))
+		for i, t := range in.Tests {
+			out.Tests[i] = store.ExecTraceTest{Command: t.Command, Status: t.Status}
+		}
+	}
 	return out
+}
+
+func traceHasDeliverable(sum store.ExecTraceSummary, count int) bool {
+	return count > 0 || len(sum.Files) > 0 || len(sum.Tests) > 0 ||
+		sum.Tools > 0 || sum.Commands > 0 || sum.Skills > 0 || sum.MCP > 0 || sum.Web > 0 || sum.Failed > 0
+}
+
+// evalPathSymlinks 解析路径（含尚未创建或已删除文件的最近祖先目录）上的软链，
+// 消除 macOS 下 /tmp 与 /private/tmp、/var 与 /private/var 等价前缀差异。
+func evalPathSymlinks(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return resolved
+	}
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+	}
+}
+
+// normalizeExecTracePath 仅保留可明确归属于本轮执行工作区的相对路径，过滤工作区外部与 .posse 内部文件。
+func normalizeExecTracePath(raw, workDir string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", false
+	}
+	if filepath.IsAbs(p) {
+		if workDir == "" {
+			return "", false
+		}
+		rel, err := filepath.Rel(evalPathSymlinks(workDir), evalPathSymlinks(p))
+		if err != nil {
+			return "", false
+		}
+		p = rel
+	} else {
+		p = filepath.Clean(p)
+	}
+	p = filepath.ToSlash(p)
+	if p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
+		return "", false
+	}
+	if p == ".posse" || strings.HasPrefix(p, ".posse/") {
+		return "", false
+	}
+	return p, true
 }
 
 // discExecTrace 返回本机拥有的某轮执行的过程摘要（进行中按起始偏移实时增量扫，结束后读已固化的快照）。
@@ -267,10 +380,12 @@ func (d *Daemon) discExecTrace(ctx context.Context, raw json.RawMessage) (any, e
 	if err != nil {
 		return store.ExecTrace{ExecID: x.ID, Agent: agentName, SessionID: sessionID}, nil
 	}
-	stSum := toStoreTrace(sum)
+	stSum := toStoreTrace(sum, d.execWorkDir(x))
 	if !store.ExecActive(x.State) && !store.ExecPending(x.State) {
 		// 已经结束但还没固化过（如老轮次或异步未落盘）：顺手固化
-		d.store.FinalizeExecTrace(x.ID, agentName, sessionID, path, endOff, stSum, count, now)
+		if err := d.store.FinalizeExecTrace(x.ID, agentName, sessionID, path, endOff, stSum, count, now); err == nil && traceHasDeliverable(stSum, count) {
+			d.taskNotify()
+		}
 		return store.ExecTrace{ExecID: x.ID, Agent: agentName, SessionID: sessionID, Summary: stSum, EventCount: count, Finalized: true, UpdatedAt: now}, nil
 	}
 	d.disc.trace.mu.Lock()

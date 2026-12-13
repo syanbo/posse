@@ -91,14 +91,16 @@ type Host interface {
 
 // PermNotice 描述一次挂起的权限请求，由 Daemon 经 PermWatcher 交给网关。
 type PermNotice struct {
-	ID         string
-	TerminalID string
-	Agent      string
-	Model      string
-	Effort     string
-	Tool       string
-	Summary    string
-	RuleLabel  string
+	ID          string
+	TerminalID  string
+	Agent       string
+	Model       string
+	Effort      string
+	Workspace   string
+	Tool        string
+	Summary     string
+	FullCommand string
+	RuleLabel   string
 }
 
 type activeCard struct {
@@ -146,12 +148,29 @@ type terminalExecFinder interface {
 	ExecutionForTerminal(termID string) (ExecSnap, bool)
 }
 
+// permissionStatusLookup 由 Daemon 实现，供飞书审批回调在已超时或被其他端抢先处理时查询终态并收口卡片。
+type permissionStatusLookup interface {
+	PermissionStatus(permID string) (behavior, source string, ok bool)
+}
+
+// cardPoster 由 Daemon 实现，把解析出的第三方只读卡片快照与正文一起写入讨论消息。
+type cardPoster interface {
+	PostFromLarkWithCard(binding store.LarkBinding, body, metaHeader string, attachments []string, card *store.ExternalCard, isOwner bool) (execIDs []string, err error)
+}
+
+// permPatchRetryWaits 控制审批卡片终态 Patch 失败后的有界重试退避（单测可改短）。
+var permPatchRetryWaits = []time.Duration{
+	250 * time.Millisecond,
+	750 * time.Millisecond,
+}
+
 type activePerm struct {
 	botID     string
 	profile   string
 	botName   string
 	agentName string
 	wsLabel   string
+	workDir   string
 	tool      string
 	summary   string
 	ruleLabel string
@@ -253,6 +272,8 @@ type Gateway struct {
 
 	mu                sync.Mutex
 	parentCtx         context.Context
+	stopCtx           context.Context
+	stopCancel        context.CancelFunc
 	cfg               Config
 	runners           map[string]*botRunner
 	activeCards       map[string]*activeCard       // execID -> 正在轮询更新的进度卡
@@ -295,10 +316,13 @@ type questionMem struct {
 }
 
 func NewGateway(home string, client Client, host Host) *Gateway {
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	return &Gateway{
 		client:            client,
 		host:              host,
 		home:              home,
+		stopCtx:           stopCtx,
+		stopCancel:        stopCancel,
 		debounceMax:       maxInboundDebounce,
 		runners:           map[string]*botRunner{},
 		activeCards:       map[string]*activeCard{},
@@ -313,6 +337,18 @@ func NewGateway(home string, client Client, host Host) *Gateway {
 	}
 }
 
+func (g *Gateway) backgroundCtx() context.Context {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopCtx != nil {
+		return g.stopCtx
+	}
+	if g.parentCtx != nil {
+		return g.parentCtx
+	}
+	return context.Background()
+}
+
 func (g *Gateway) now() time.Time {
 	if g.nowFn != nil {
 		return g.nowFn()
@@ -324,6 +360,10 @@ func (g *Gateway) now() time.Time {
 func (g *Gateway) Start(ctx context.Context, cfg Config) {
 	g.mu.Lock()
 	g.parentCtx = ctx
+	if g.stopCancel != nil {
+		g.stopCancel()
+	}
+	g.stopCtx, g.stopCancel = context.WithCancel(ctx)
 	if g.debounceWindow == 0 {
 		g.debounceWindow = defaultInboundDebounce
 	}
@@ -394,6 +434,10 @@ func (g *Gateway) Stop() {
 	if g.loopCancel != nil {
 		g.loopCancel()
 		g.loopCancel = nil
+	}
+	if g.stopCancel != nil {
+		g.stopCancel()
+		g.stopCancel = nil
 	}
 	runners := g.runners
 	g.runners = map[string]*botRunner{}
@@ -753,6 +797,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 	// 卡片消息（im.message.receive_v1 下 content 为原始 JSON）或缺少 sender_id 的机器人消息：
 	// 优先用 GetMessage 拉取可读渲染文本与真实发送者信息，并做防自循环第 3 道校验。
 	senderName := ""
+	var extCard *store.ExternalCard
 	if ev.MessageType == "interactive" || (botSender && ev.SenderID == "") || prefetched != nil {
 		var fetched FetchedMessage
 		var ferr error
@@ -791,9 +836,17 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 				}
 			}
 		}
-		if ev.MessageType == "interactive" && strings.HasPrefix(strings.TrimSpace(body), "{") {
-			if parsed := extractInteractiveCardText(body); parsed != "" {
-				body = parsed
+		if ev.MessageType == "interactive" {
+			var fetchedPtr *FetchedMessage
+			if hasFetched {
+				fCopy := fetched
+				fetchedPtr = &fCopy
+			}
+			if parsedCard, plain := ParseExternalCard(ev, fetchedPtr, senderName); parsedCard != nil {
+				extCard = parsedCard
+				if plain != "" {
+					body = plain
+				}
 			}
 		}
 	}
@@ -905,7 +958,16 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 	if len(contextBlocks) > 0 {
 		metaHeader = metaHeader + "\n\n" + strings.Join(contextBlocks, "\n\n")
 	}
-	execIDs, err := g.host.PostFromLark(binding, body, metaHeader, atts, isOwner)
+	var execIDs []string
+	if extCard != nil {
+		if cp, ok := g.host.(cardPoster); ok {
+			execIDs, err = cp.PostFromLarkWithCard(binding, body, metaHeader, atts, extCard, isOwner)
+		} else {
+			execIDs, err = g.host.PostFromLark(binding, body, metaHeader, atts, isOwner)
+		}
+	} else {
+		execIDs, err = g.host.PostFromLark(binding, body, metaHeader, atts, isOwner)
+	}
 	if err != nil {
 		if stagedBatch != nil {
 			g.closeStagedCard(ctx, stagedBatch, "cancelled")
@@ -1716,7 +1778,28 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 		case "perm_deny":
 			behavior = "deny"
 		}
-		g.host.DecidePermission(val["permId"], behavior, "feishu")
+		permID := strings.TrimSpace(val["permId"])
+		if permID == "" {
+			return
+		}
+		if !g.host.DecidePermission(permID, behavior, "feishu") {
+			// 审批已过期、已取消或在桌面/手机端抢先处理：查询权威终态并原地收拢卡片，杜绝残留死按钮。
+			resBehavior, resSource := "deny", "timeout"
+			found := false
+			if lookup, ok := g.host.(permissionStatusLookup); ok {
+				if b, s, ok := lookup.PermissionStatus(permID); ok {
+					resBehavior, resSource, found = b, s, true
+				}
+			}
+			// 内存缓存未命中（重启或环形缓冲淘汰）时回退读取持久化的卡片终态。
+			if !found {
+				if stored, serr := g.host.GetCard("perm", permID); serr == nil && stored.Status != "" && stored.Status != "waiting" {
+					resBehavior = stored.Status
+					resSource = stored.ActedAction
+				}
+			}
+			g.closeStalePermissionCard(ctx, bot, ev.ChatID, ev.MessageID, permID, resBehavior, resSource)
+		}
 
 	case "exec_stop":
 		if !isOwner {
@@ -1764,6 +1847,8 @@ func (g *Gateway) HandleCardAction(ctx context.Context, bot BotConfig, ev CardAc
 				if ev.MessageID != "" {
 					g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("This conversation was archived by /new; send a new message instead."))
 				}
+			} else if errors.Is(err, store.ErrRetried) && ev.MessageID != "" {
+				g.replyNotice(ctx, bot, ev.MessageID, false, bot.Name, "grey", tr("This execution has already been retried."))
 			}
 		} else if newID != "" && ev.MessageID != "" {
 			if snap, ok := g.host.ExecutionSnapshot(newID); ok {
@@ -2995,7 +3080,7 @@ func (g *Gateway) WatchPermission(req PermNotice) bool {
 		}
 	}
 	agentLabel := FormatModelLabel(req.Agent, model, effort)
-	cardJSON := BuildPermissionCard(effBot.ID, effBot.Name, agentLabel, wsLabel, req.ID, req.Tool, req.Summary, req.RuleLabel, "", "")
+	cardJSON := BuildPermissionCardWithContext(effBot.ID, effBot.Name, agentLabel, wsLabel, req.Workspace, req.ID, req.Tool, req.Summary, req.RuleLabel, "", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var cardMsgID string
@@ -3058,25 +3143,137 @@ func (g *Gateway) WatchPermission(req PermNotice) bool {
 	g.mu.Lock()
 	g.activePerms[req.ID] = &activePerm{
 		botID: effBot.ID, profile: effBot.Profile, botName: effBot.Name,
-		agentName: agentLabel, wsLabel: wsLabel, tool: req.Tool, summary: req.Summary, ruleLabel: req.RuleLabel, cardMsgID: cardMsgID,
+		agentName: agentLabel, wsLabel: wsLabel, workDir: req.Workspace, tool: req.Tool, summary: req.Summary, ruleLabel: req.RuleLabel, cardMsgID: cardMsgID,
 	}
 	g.mu.Unlock()
 	return true
 }
 
-// PermissionResolved 在审批被飞书、手机、桌面键入或超时解决后刷新飞书审批卡片。
+// PermissionResolved 在审批被飞书、手机、桌面键入或超时解决后刷新飞书审批卡片，并持久化终态与执行有界重试。
 func (g *Gateway) PermissionResolved(permID, behavior, source string) {
 	g.mu.Lock()
 	ap, ok := g.activePerms[permID]
 	delete(g.activePerms, permID)
 	g.mu.Unlock()
-	if !ok || ap.cardMsgID == "" {
+	var cardMsgID, profile, cardJSON string
+	if ok && ap.cardMsgID != "" {
+		cardMsgID = ap.cardMsgID
+		profile = ap.profile
+		cardJSON = BuildPermissionCardWithContext(ap.botID, ap.botName, ap.agentName, ap.wsLabel, ap.workDir, permID, ap.tool, ap.summary, ap.ruleLabel, behavior, source)
+	}
+	stored, hasStored := store.LarkCard{}, false
+	if sc, err := g.host.GetCard("perm", permID); err == nil {
+		stored, hasStored = sc, true
+		if cardMsgID == "" && sc.CardMsgID != "" {
+			if bot, found := g.botByID(sc.BotID); found {
+				effBot, _ := bot.EffectiveForChat(sc.ChatID)
+				cardMsgID = sc.CardMsgID
+				profile = effBot.Profile
+				cardJSON = BuildPermissionCardWithContext(effBot.ID, effBot.Name, "", "", "", permID, "", "", "", behavior, source)
+			}
+		}
+	}
+	if hasStored {
+		status := behavior
+		if status == "" {
+			status = source
+		}
+		if status == "" {
+			status = "resolved"
+		}
+		stored.Status = status
+		stored.ActedAction = source
+		_ = g.host.SaveCard(stored)
+	}
+	// 异步执行卡片 Patch 与有界重试，避免阻塞 agent 工具审批钩子返回；
+	// 在启动协程前快照退避表，避免与并发修改退避配置的单测产生数据竞争。
+	if cardMsgID != "" && cardJSON != "" {
+		baseCtx := g.backgroundCtx()
+		waits := permPatchRetryWaits
+		go g.patchPermissionCardWithRetry(baseCtx, waits, profile, cardMsgID, cardJSON)
+	}
+}
+
+func (g *Gateway) patchPermissionCardWithRetry(baseCtx context.Context, waits []time.Duration, profile, cardMsgID, cardJSON string) error {
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	var lastErr error
+	for attempt := 0; attempt <= len(waits); attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(waits[attempt-1])
+			select {
+			case <-baseCtx.Done():
+				timer.Stop()
+				return baseCtx.Err()
+			case <-timer.C:
+			}
+		}
+		if err := baseCtx.Err(); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
+		err := g.client.PatchCard(ctx, profile, cardMsgID, cardJSON)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+	}
+	return lastErr
+}
+
+// closeStalePermissionCard 在重复/过期/跨端并发的飞书审批回调到达时，把残留卡片原地刷新为终态。
+func (g *Gateway) closeStalePermissionCard(ctx context.Context, bot BotConfig, chatID, evMsgID, permID, behavior, source string) {
+	g.mu.Lock()
+	ap, hasActive := g.activePerms[permID]
+	delete(g.activePerms, permID)
+	g.mu.Unlock()
+
+	stored, hasStored := store.LarkCard{}, false
+	if sc, err := g.host.GetCard("perm", permID); err == nil {
+		stored, hasStored = sc, true
+	}
+
+	// 若内存活跃态已移除且持久化记录已处于终态，说明 PermissionResolved 已用完整上下文收口，
+	// 直接跳过空字段二次 Patch，避免把工具名、目录与命令摘要清空。
+	if !hasActive && hasStored && stored.Status != "" && stored.Status != "waiting" {
 		return
 	}
-	cardJSON := BuildPermissionCard(ap.botID, ap.botName, ap.agentName, ap.wsLabel, permID, ap.tool, ap.summary, ap.ruleLabel, behavior, source)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = g.client.PatchCard(ctx, ap.profile, ap.cardMsgID, cardJSON)
+
+	effBot, _ := bot.EffectiveForChat(chatID)
+	cardMsgID := ""
+	var cardJSON string
+	profile := effBot.Profile
+	if hasActive && ap.cardMsgID != "" {
+		cardMsgID = ap.cardMsgID
+		profile = ap.profile
+		cardJSON = BuildPermissionCardWithContext(ap.botID, ap.botName, ap.agentName, ap.wsLabel, ap.workDir, permID, ap.tool, ap.summary, ap.ruleLabel, behavior, source)
+	} else {
+		if hasStored && stored.CardMsgID != "" {
+			cardMsgID = stored.CardMsgID
+		} else {
+			cardMsgID = evMsgID
+		}
+		if cardMsgID != "" {
+			cardJSON = BuildPermissionCardWithContext(effBot.ID, effBot.Name, "", "", "", permID, "", "", "", behavior, source)
+		}
+	}
+	if cardMsgID != "" && cardJSON != "" {
+		_ = g.client.PatchCard(ctx, profile, cardMsgID, cardJSON)
+	}
+	if hasStored {
+		status := behavior
+		if status == "" {
+			status = source
+		}
+		if status == "" {
+			status = "resolved"
+		}
+		stored.Status = status
+		stored.ActedAction = source
+		_ = g.host.SaveCard(stored)
+	}
 }
 
 func (g *Gateway) replyNotice(ctx context.Context, bot BotConfig, msgID string, inThread bool, title, template, body string) {

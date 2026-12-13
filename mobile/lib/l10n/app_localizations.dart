@@ -6553,6 +6553,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Pixels'**
   String get avatarPackPixels;
+
+  /// Discussion permission card: allow similar tool calls for the rest of this session.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow session'**
+  String get discPermAllowSession;
+
+  /// Discussion permission card: allow a specific permission rule for the rest of this session.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow session: {rule}'**
+  String discPermAllowSessionRule(String rule);
+
+  /// External card snapshot: link button to open the original message in the source platform.
+  ///
+  /// In en, this message translates to:
+  /// **'Open original message'**
+  String get discExtCardOpenOriginal;
+
+  /// External card snapshot: read-only template identifier metadata.
+  ///
+  /// In en, this message translates to:
+  /// **'Template: {id}'**
+  String discExtCardTemplateRef(String id);
+
+  /// External card snapshot: read-only card entity identifier metadata.
+  ///
+  /// In en, this message translates to:
+  /// **'Card ID: {id}'**
+  String discExtCardEntityRef(String id);
 }
 
 class _AppLocalizationsDelegate

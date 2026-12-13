@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:scrollview_observer/scrollview_observer.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../chat/bubbles.dart';
@@ -717,6 +718,22 @@ class _DiscussionRoomState extends State<DiscussionRoom>
       );
     } catch (e) {
       if (mounted) setState(() => error = e);
+    }
+  }
+
+  /// 正在提交裁决的权限 ID，防连点重复发出 permission.decide。
+  final _decidingPerms = <String>{};
+
+  Future<void> decidePermission(String permId, String behavior) async {
+    if (permId.isEmpty || !writable || _decidingPerms.contains(permId)) return;
+    setState(() => _decidingPerms.add(permId));
+    try {
+      await action('permission.decide', {
+        'permId': permId,
+        'behavior': behavior,
+      });
+    } finally {
+      if (mounted) setState(() => _decidingPerms.remove(permId));
     }
   }
 

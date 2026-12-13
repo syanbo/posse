@@ -516,3 +516,80 @@ func TestPruneInvites(t *testing.T) {
 		t.Fatalf("left %v", left)
 	}
 }
+
+func TestCollabQueueOrderRetryAndSync(t *testing.T) {
+	host := openTestStore(t)
+	d, _ := newDiscussion(t, host)
+	if err := host.SetShared(d.Key, true, Profile{Name: "Host"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	fp := "peer-fp"
+	if err := host.CreateInvite(d.Key, "inv-q", "h-q", "", time.Now().Add(10*time.Minute), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.SubmitJoin(d.Key, "h-q", "rq-q", fp, "Peer", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.ApproveRequest("rq-q", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	mID, _, err := host.AddMemberOnce(Member{
+		ID: NewID("dmb_"), Discussion: d.Key, Name: "PeerBot", Agent: "claude",
+		Owner: fp, Generation: 1, CreatedAt: time.Now(),
+	}, "c-m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Truncate(time.Millisecond)
+	_, x1, _, err := host.PostMessage(PostInput{Discussion: d.Key, Body: "one", Target: mID, Author: fp, AuthorName: "Peer", Generation: 1, At: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, x2, _, err := host.PostMessage(PostInput{Discussion: d.Key, Body: "two", Target: mID, Author: fp, AuthorName: "Peer", Generation: 1, At: base.Add(time.Millisecond)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.CancelExecution(x1.ID); err != nil {
+		t.Fatal(err)
+	}
+	// 时钟略早的重试项必须排在已有 pending 项之后（QueueOrder > x2）
+	nx, err := host.OwnerRetry(d.Key, fp, 1, x1.ID, NewID("x_"), false, base)
+	if err != nil {
+		t.Fatalf("OwnerRetry: %v", err)
+	}
+	if nx.QueueOrder <= ms(x2.CreatedAt) {
+		t.Fatalf("OwnerRetry QueueOrder=%d want > %d", nx.QueueOrder, ms(x2.CreatedAt))
+	}
+
+	// 验证 ApplySync UPDATE 同步已变更的 queue_order 到加入者镜像库
+	mirror := openTestStore(t)
+	mirror.SetSelf("viewer")
+	if err := mirror.CreateMirror(Discussion{Key: d.Key, Host: d.Host, LocalID: d.LocalID, Title: d.Title, CreatedAt: base},
+		Joined{Room: d.Key, Host: d.Host, HostName: "Host", State: JoinedActive, Generation: 1, JoinedAt: base, UpdatedAt: base}); err != nil {
+		t.Fatal(err)
+	}
+	b1, err := host.SyncSince(d.Key, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mirror.ApplySync(d.Key, "viewer", b1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.ReorderMemberQueue(d.Key, mID, []string{nx.ID, x2.ID}); err != nil {
+		t.Fatal(err)
+	}
+	b2, err := host.SyncSince(d.Key, b1.Rev, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mirror.ApplySync(d.Key, "viewer", b2); err != nil {
+		t.Fatal(err)
+	}
+	qMirror, err := mirror.MemberQueue(mID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(qMirror) != 2 || qMirror[0].ID != nx.ID || qMirror[1].ID != x2.ID {
+		t.Fatalf("mirror queue order not synced: got %+v want [%s, %s]", qMirror, nx.ID, x2.ID)
+	}
+}

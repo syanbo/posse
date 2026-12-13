@@ -107,7 +107,9 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		"discussion.create": d.discCreate, "discussion.update": d.discUpdate, "discussion.archive": d.discArchive,
 		"discussion.answer": d.discAnswer, "discussion.key": d.discKey, "discussion.cancel": d.discCancel,
 		"discussion.stop": d.discStop, "discussion.retry": d.discRetry, "discussion.confirm": d.discConfirm,
-		"discussion.isolate": d.discIsolate, "discussion.member.add": d.discMemberAdd,
+		"discussion.isolate": d.discIsolate, "discussion.interrupt_prev": d.discInterruptPrev,
+		"discussion.permission.decide": d.discPermissionDecideMobile, "discussion.queue.reorder": d.discQueueReorder,
+		"discussion.member.add":    d.discMemberAdd,
 		"discussion.member.update": d.discMemberUpdate, "discussion.member.remove": d.discMemberRemove,
 		"discussion.member.restart": d.discMemberRestart, "discussion.member.resume": d.collabResume,
 		"discussion.share": d.collabShare, "discussion.invite": d.collabInvite, "discussion.decide": d.collabDecide,
@@ -115,8 +117,8 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 		"discussion.profile.get": d.profileGet, "discussion.profile.set": d.profileSet, "discussion.profile.avatar": d.profileAvatar,
 		"discussion.summary.clear": d.discSummaryClear, "discussion.execution.trace": d.discExecTrace,
 		"bot.avatar": d.roleAvatar, "role.avatar": d.roleAvatar,
-		"bot.chat.list": d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.create": d.roleChatCreate, "bot.chat.workspace": d.roleChatWorkspace, "bot.chat.reset": d.roleChatReset,
-		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.create": d.roleChatCreate, "role.chat.workspace": d.roleChatWorkspace, "role.chat.reset": d.roleChatReset,
+		"bot.chat.list": d.roleChatList, "bot.chat.open": d.roleChatOpen, "bot.chat.create": d.roleChatCreate, "bot.chat.workspace": d.roleChatWorkspace, "bot.chat.config": d.roleChatConfig, "bot.chat.reset": d.roleChatReset,
+		"role.chat.list": d.roleChatList, "role.chat.open": d.roleChatOpen, "role.chat.create": d.roleChatCreate, "role.chat.workspace": d.roleChatWorkspace, "role.chat.config": d.roleChatConfig, "role.chat.reset": d.roleChatReset,
 	}
 	fn := handlers[method]
 	if fn == nil {
@@ -178,14 +180,26 @@ func (h mobileHost) Discussions(ctx context.Context, device, method string, raw 
 }
 
 func (d *Daemon) mobileDiscOutput(v any) {
+	d.mobileDiscOutputKey(v, "")
+}
+
+func (d *Daemon) mobileDiscOutputKey(v any, parentKey string) {
 	switch x := v.(type) {
 	case []any:
 		for _, child := range x {
-			d.mobileDiscOutput(child)
+			d.mobileDiscOutputKey(child, parentKey)
 		}
 	case map[string]any:
 		delete(x, "projectPath")
-		delete(x, "path")
+		// 仅保留 deliverable/summary.files 里的相对工作区文件路径，其余对象（如附件磁盘路径）一律剥离 path。
+		if p, ok := x["path"].(string); ok {
+			if parentKey != "files" || filepath.IsAbs(p) {
+				delete(x, "path")
+			}
+		}
+		if ws, ok := x["workspace"].(string); ok && filepath.IsAbs(ws) {
+			x["workspace"] = filepath.Base(ws)
+		}
 		if report, ok := x["report"].(string); ok && report != "" {
 			x["hasReport"] = true
 		}
@@ -197,8 +211,8 @@ func (d *Daemon) mobileDiscOutput(v any) {
 				x["workspaceId"] = ""
 			}
 		}
-		for _, child := range x {
-			d.mobileDiscOutput(child)
+		for k, child := range x {
+			d.mobileDiscOutputKey(child, k)
 		}
 	}
 }

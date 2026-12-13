@@ -1244,4 +1244,297 @@ void main() {
       model.dispose();
     },
   );
+
+  testWidgets(
+    'execPermissionCard filters invalid ids, localizes allow_session, and enforces writable & in-flight lock',
+    (t) async {
+      final decideGate = Completer<void>();
+      var archived = false;
+      final rpc = DiscRpc();
+      rpc.handler = (method, params) async {
+        if (method == 'discussion.show') {
+          return {
+            'discussion': {
+              'key': 'room',
+              'title': 'Perm room',
+              'status': archived ? 'archived' : 'active',
+              'rev': 1,
+              'msgSeq': 1,
+            },
+            'members': [
+              {
+                'id': 'mb_1',
+                'name': 'Dev',
+                'agent': 'claude',
+                'owner': 'self',
+              },
+            ],
+            'messages': [
+              {
+                'id': 'm1',
+                'seq': 1,
+                'kind': 'user',
+                'authorName': 'Me',
+                'body': 'Run tests',
+                'createdAt': '2026-12-11T08:00:00Z',
+              },
+            ],
+            'executions': [
+              {
+                'id': 'ex_1',
+                'message': 'm1',
+                'member': 'mb_1',
+                'agent': 'claude',
+                'state': 'waiting',
+                'owner': 'self',
+              },
+            ],
+            'permissions': [
+              {
+                'id': '',
+                'execId': 'ex_1',
+                'tool': 'EmptyIdTool',
+                'summary': 'should be filtered out',
+              },
+              {
+                'id': 'perm_1',
+                'execId': 'ex_1',
+                'tool': 'Bash',
+                'summary': 'go test ./...',
+                'workspace': '/repo/posse',
+                'ruleLabel': 'Bash(go test)',
+              },
+            ],
+            'more': false,
+            'moreAfter': false,
+          };
+        }
+        if (method == 'discussion.permission.decide') {
+          await decideGate.future;
+          return {};
+        }
+        return {};
+      };
+
+      final model = DiscModel(rpc);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+
+      // 空 id 的权限项被过滤，仅渲染有效 perm_1；allow_session 带本地化前缀且单行省略
+      expect(find.textContaining('EmptyIdTool'), findsNothing);
+      final allowSessionText = find.text('本会话允许：Bash(go test)');
+      expect(allowSessionText, findsOneWidget);
+      expect(find.text('Bash(go test)'), findsNothing);
+      final labelWidget = t.widget<Text>(allowSessionText);
+      expect(labelWidget.maxLines, 1);
+      expect(labelWidget.overflow, TextOverflow.ellipsis);
+
+      final allowBtn = find.widgetWithText(FilledButton, '允许');
+      final sessionBtn = find.ancestor(
+        of: allowSessionText,
+        matching: find.byType(FilledButton),
+      );
+      final denyBtn = find.widgetWithText(OutlinedButton, '拒绝');
+      expect(t.widget<FilledButton>(allowBtn).onPressed, isNotNull);
+      expect(t.widget<FilledButton>(sessionBtn).onPressed, isNotNull);
+      expect(t.widget<OutlinedButton>(denyBtn).onPressed, isNotNull);
+
+      // 提交中禁用所有按钮，重复点击不会二次发 RPC
+      await t.tap(sessionBtn);
+      await t.pump();
+      expect(t.widget<FilledButton>(allowBtn).onPressed, isNull);
+      expect(t.widget<FilledButton>(sessionBtn).onPressed, isNull);
+      expect(t.widget<OutlinedButton>(denyBtn).onPressed, isNull);
+      await t.tap(sessionBtn, warnIfMissed: false);
+      await t.pump();
+      final decideCalls = rpc.calls
+          .where((c) => c.method == 'discussion.permission.decide')
+          .toList();
+      expect(decideCalls, hasLength(1));
+      expect(decideCalls.single.params['permId'], 'perm_1');
+      expect(decideCalls.single.params['behavior'], 'allow_session');
+
+      // 完成后解锁按钮
+      decideGate.complete();
+      await settle(t);
+      expect(t.widget<FilledButton>(allowBtn).onPressed, isNotNull);
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+
+      // writable == false（归档态）时禁用所有审批按钮
+      archived = true;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+      expect(t.widget<FilledButton>(allowBtn).onPressed, isNull);
+      expect(t.widget<FilledButton>(sessionBtn).onPressed, isNull);
+      expect(t.widget<OutlinedButton>(denyBtn).onPressed, isNull);
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+      model.dispose();
+    },
+  );
+
+  testWidgets(
+    'externalCardView renders safe links, metadata, fallback, filters empty fields, and falls back to message body',
+    (t) async {
+      final rpc = DiscRpc();
+      rpc.handler = (method, params) async {
+        if (method == 'discussion.show') {
+          return {
+            'discussion': {
+              'key': 'room',
+              'title': 'Cards',
+              'status': 'active',
+              'rev': 4,
+              'msgSeq': 4,
+            },
+            'members': <DiscJson>[],
+            'messages': [
+              {
+                'id': 'm1',
+                'seq': 1,
+                'kind': 'chat',
+                'authorName': 'OpsBot',
+                'body': 'plain summary should stay hidden when card renders',
+                'createdAt': '2026-12-11T08:00:00Z',
+                'card': {
+                  'fields': [
+                    {'label': '', 'value': ''},
+                    {'label': '   ', 'value': ''},
+                    {'label': 'Status', 'value': 'Passing'},
+                  ],
+                  'links': [
+                    {'label': 'Bad JS', 'url': 'javascript:alert(1)'},
+                    {'label': 'No Host', 'url': 'https://'},
+                    {'label': 'Build Log', 'url': 'https://ci.example.com/1'},
+                  ],
+                  'messageUrl': 'https://open.feishu.cn/msg/123',
+                  'templateId': 'AAq_tpl_1',
+                  'cardId': 'card_ent_9',
+                  'degradeNote': 'Read-only preview',
+                },
+              },
+              {
+                'id': 'm2',
+                'seq': 2,
+                'kind': 'chat',
+                'authorName': 'AlertBot',
+                'body': 'unused body',
+                'createdAt': '2026-12-11T08:01:00Z',
+                'card': {
+                  'source': 'AlertBot',
+                  'fallback': 'Fallback plain card snapshot',
+                  'messageUrl': 'file:///etc/passwd',
+                },
+              },
+              {
+                'id': 'm3',
+                'seq': 3,
+                'kind': 'chat',
+                'authorName': 'EmptyCardBot',
+                'body': 'Message body preserved when card has no content',
+                'createdAt': '2026-12-11T08:02:00Z',
+                'card': {
+                  'platform': 'lark',
+                  'readOnly': true,
+                  'fields': [
+                    {'label': '', 'value': ''},
+                  ],
+                  'links': [
+                    {'label': 'Unsafe', 'url': 'javascript:void(0)'},
+                  ],
+                },
+              },
+            ],
+            'executions': <DiscJson>[],
+            'more': false,
+            'moreAfter': false,
+          };
+        }
+        return {};
+      };
+
+      final model = DiscModel(rpc);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: DiscussionRoom(
+            api: DiscussionApi(model),
+            room: 'room',
+            self: 'self',
+          ),
+        ),
+      );
+      await settle(t);
+
+      // m1: 仅展示有效字段与安全 http/https 链接，过滤空字段与非法 scheme，并展示模板/实体元信息
+      expect(find.text('Status: Passing'), findsOneWidget);
+      expect(find.text('Build Log'), findsOneWidget);
+      expect(find.text('查看原消息'), findsOneWidget);
+      expect(find.text('Bad JS'), findsNothing);
+      expect(find.text('No Host'), findsNothing);
+      expect(find.text('模板：AAq_tpl_1'), findsOneWidget);
+      expect(find.text('卡片实体：card_ent_9'), findsOneWidget);
+      expect(find.text('Read-only preview'), findsOneWidget);
+      expect(
+        find.text('plain summary should stay hidden when card renders'),
+        findsNothing,
+      );
+
+      // source 和 title 都为空时，卡片内 Column 首项不应有多余顶部 SizedBox
+      final m1CardColumn = t.widget<Column>(
+        find
+            .ancestor(
+              of: find.text('Build Log'),
+              matching: find.byType(Column),
+            )
+            .first,
+      );
+      expect(m1CardColumn.children.first, isNot(isA<SizedBox>()));
+
+      // m2: body 和 fields 为空时渲染 fallback；非法 messageUrl 不渲染链接按钮（仅 m1 有 1 个查看原消息）
+      expect(find.text('Fallback plain card snapshot'), findsOneWidget);
+      expect(find.text('查看原消息'), findsOneWidget);
+
+      // m3: 卡片无可渲染内容时不吞掉消息正文
+      expect(
+        find.text('Message body preserved when card has no content'),
+        findsOneWidget,
+      );
+      expect(find.text('Unsafe'), findsNothing);
+
+      await t.pumpWidget(const SizedBox());
+      await settle(t);
+      model.dispose();
+    },
+  );
 }

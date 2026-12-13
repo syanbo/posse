@@ -1232,7 +1232,7 @@ func (s *Store) OwnerRetry(room, fp string, gen int64, execID, newID string, aba
 		}
 		nx = Execution{ID: newID, Discussion: room, Member: m.ID, Message: x.Message, RetryOf: x.ID, State: ExecQueued,
 			Agent: m.Agent, Model: m.Model, Effort: m.Effort, Role: m.Role, ConfigVersion: m.ConfigVersion, Rev: rev, CreatedAt: at,
-			Owner: m.Owner, Generation: m.Generation, Root: x.Root, Depth: x.Depth}
+			Owner: m.Owner, Generation: m.Generation, Root: x.Root, Depth: x.Depth, QueueOrder: nextMemberQueueOrder(tx, m.ID, ms(at))}
 		if err := insertExecution(tx, nx); errors.Is(err, ErrConflict) {
 			return ErrRetried
 		} else {
@@ -1965,8 +1965,8 @@ func (s *Store) ApplySync(room, self string, b SyncBatch) (bool, error) {
 			if x.EndedAt != nil {
 				ended = ms(*x.EndedAt)
 			}
-			res, err := tx.Exec(`UPDATE disc_executions SET state=?, reason=?, agent=?, model=?, effort=?, role=?, config_version=?, reply=?, started_at=?, ended_at=?, owner=?, generation=?, root=?, depth=?, rev=?
-				WHERE id=? AND discussion=?`, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.Role, x.ConfigVersion, x.Reply, started, ended, x.Owner, x.Generation, x.Root, x.Depth, rev, x.ID, room)
+			res, err := tx.Exec(`UPDATE disc_executions SET state=?, reason=?, agent=?, model=?, effort=?, role=?, config_version=?, reply=?, started_at=?, ended_at=?, owner=?, generation=?, root=?, depth=?, queue_order=?, rev=?
+				WHERE id=? AND discussion=?`, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.Role, x.ConfigVersion, x.Reply, started, ended, x.Owner, x.Generation, x.Root, x.Depth, x.QueueOrder, rev, x.ID, room)
 			if err != nil {
 				return err
 			}

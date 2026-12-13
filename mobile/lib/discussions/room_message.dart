@@ -77,6 +77,8 @@ extension _MessageViews on _DiscussionRoomState {
           (r) => r['kind'] == 'answer' && r['question'] == m['question'],
         );
     final body = discText(m, 'body');
+    final cardMap = discMap(m['card']);
+    final cardView = cardMap.isNotEmpty ? externalCardView(cardMap) : null;
     final align = mine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
     final tags = [
       for (final t in discTargets(m))
@@ -141,7 +143,9 @@ extension _MessageViews on _DiscussionRoomState {
                   children: [for (final t in tags) pill('@$t', c.accent)],
                 ),
               ),
-            if (body.trim().isNotEmpty)
+            if (cardView != null)
+              Padding(padding: indent(6), child: cardView)
+            else if (body.trim().isNotEmpty)
               Padding(
                 padding: indent(4),
                 // 不包 SelectionArea：长按整条消息出引用、标为关键、复制，选字会抢走长按
@@ -575,6 +579,344 @@ extension _MessageViews on _DiscussionRoomState {
     );
   }
 
+  /// 仅放行带有效主机的 http/https 外链，防止不可信卡片拉起非网页 scheme。
+  Uri? _safeExternalCardUri(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.host.isEmpty) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return null;
+    return uri;
+  }
+
+  Future<void> _openExternalCardUri(Uri uri) async {
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      // 外部浏览器拉起失败时静默忽略，不打断消息浏览。
+    }
+  }
+
+  Widget _externalCardLinkChip(
+    String label,
+    Uri uri, {
+    required bool accentBg,
+  }) {
+    final c = PosseColors.of(context);
+    return Material(
+      color: accentBg ? c.tint : c.wash,
+      borderRadius: BorderRadius.circular(Rd.button),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(Rd.button),
+        onTap: () => unawaited(_openExternalCardUri(uri)),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ReiconView(
+                Reicons.openExternal,
+                size: Ic.inline,
+                color: c.accent,
+              ),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: Fs.small, color: c.accent),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 第三方飞书只读卡片快照：仅结构化只读展示安全内容，不渲染可伪造交互按钮；
+  /// 无可展示字段时返回 null，交由消息正文兜底渲染。
+  Widget? externalCardView(DiscJson card) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final source = discText(card, 'source').trim();
+    final title = discText(card, 'title').trim();
+    final subtitle = discText(card, 'subtitle').trim();
+    final cardBody = discText(card, 'body').trim();
+    final fallback = discText(card, 'fallback').trim();
+    final templateId = discText(card, 'templateId').trim();
+    final cardId = discText(card, 'cardId').trim();
+    final note = discText(card, 'degradeNote').trim();
+    final validFields = <(String, String)>[
+      for (final f in discList(card['fields']))
+        if (discText(f, 'label').trim().isNotEmpty ||
+            discText(f, 'value').trim().isNotEmpty)
+          (discText(f, 'label').trim(), discText(f, 'value').trim()),
+    ];
+    final validLinks = <(String, Uri)>[
+      for (final lk in discList(card['links']))
+        if (_safeExternalCardUri(discText(lk, 'url')) case final uri?)
+          (
+            discText(lk, 'label').trim().isNotEmpty
+                ? discText(lk, 'label').trim()
+                : uri.toString(),
+            uri,
+          ),
+    ];
+    final messageUri = _safeExternalCardUri(discText(card, 'messageUrl'));
+    final hasCardContent =
+        title.isNotEmpty ||
+        subtitle.isNotEmpty ||
+        cardBody.isNotEmpty ||
+        validFields.isNotEmpty ||
+        fallback.isNotEmpty ||
+        validLinks.isNotEmpty ||
+        messageUri != null ||
+        templateId.isNotEmpty ||
+        cardId.isNotEmpty ||
+        note.isNotEmpty;
+    if (!hasCardContent) return null;
+
+    final sections = <Widget>[];
+    final headerParts = <Widget>[];
+    if (source.isNotEmpty) {
+      headerParts.add(
+        Text(
+          source,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: Fs.tiny, color: c.muted),
+        ),
+      );
+    }
+    if (title.isNotEmpty) {
+      if (headerParts.isNotEmpty) headerParts.add(const SizedBox(height: 4));
+      headerParts.add(
+        Text(
+          title,
+          style: TextStyle(
+            fontSize: Fs.body,
+            fontWeight: Fw.medium,
+            color: c.text,
+          ),
+        ),
+      );
+    }
+    if (subtitle.isNotEmpty) {
+      if (headerParts.isNotEmpty) headerParts.add(const SizedBox(height: 2));
+      headerParts.add(
+        Text(subtitle, style: TextStyle(fontSize: Fs.small, color: c.muted)),
+      );
+    }
+    if (headerParts.isNotEmpty) {
+      sections.add(
+        headerParts.length == 1
+            ? headerParts.first
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: headerParts,
+              ),
+      );
+    }
+    if (cardBody.isNotEmpty) {
+      sections.add(
+        MarkdownView(
+          cardBody,
+          style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
+        ),
+      );
+    }
+    if (validFields.isNotEmpty) {
+      sections.add(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < validFields.length; i++) ...[
+              if (i > 0) const SizedBox(height: 2),
+              Text(
+                validFields[i].$1.isNotEmpty && validFields[i].$2.isNotEmpty
+                    ? '${validFields[i].$1}: ${validFields[i].$2}'
+                    : (validFields[i].$1.isNotEmpty
+                          ? validFields[i].$1
+                          : validFields[i].$2),
+                style: TextStyle(fontSize: Fs.small, color: c.text),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+    if (cardBody.isEmpty && validFields.isEmpty && fallback.isNotEmpty) {
+      sections.add(
+        Text(
+          fallback,
+          style: TextStyle(fontSize: Fs.small, height: Lh.body, color: c.text),
+        ),
+      );
+    }
+    if (validLinks.isNotEmpty || messageUri != null) {
+      sections.add(
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final (label, uri) in validLinks)
+              _externalCardLinkChip(label, uri, accentBg: false),
+            if (messageUri != null)
+              _externalCardLinkChip(
+                l.discExtCardOpenOriginal,
+                messageUri,
+                accentBg: true,
+              ),
+          ],
+        ),
+      );
+    }
+    if (templateId.isNotEmpty || cardId.isNotEmpty) {
+      sections.add(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (templateId.isNotEmpty)
+              Text(
+                l.discExtCardTemplateRef(templateId),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: mono(Fs.tiny, color: c.muted),
+              ),
+            if (templateId.isNotEmpty && cardId.isNotEmpty)
+              const SizedBox(height: 2),
+            if (cardId.isNotEmpty)
+              Text(
+                l.discExtCardEntityRef(cardId),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: mono(Fs.tiny, color: c.muted),
+              ),
+          ],
+        ),
+      );
+    }
+    if (note.isNotEmpty) {
+      sections.add(
+        Text(note, style: TextStyle(fontSize: Fs.tiny, color: c.honey)),
+      );
+    }
+
+    final children = <Widget>[];
+    for (var i = 0; i < sections.length; i++) {
+      if (i > 0) children.add(const SizedBox(height: 6));
+      children.add(sections[i]);
+    }
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 340),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: c.fill,
+        borderRadius: BorderRadius.circular(Rd.button),
+        border: Border.all(color: c.line, width: 0.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: children,
+      ),
+    );
+  }
+
+  /// 手机端挂起权限审批卡片：复用 daemon 权威裁决接口（daemon 侧自动标记 source=mobile）。
+  Widget execPermissionCard(DiscJson perm, bool mine) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final permId = discText(perm, 'id');
+    final tool = discText(perm, 'tool');
+    final summary = discText(perm, 'summary');
+    final workspace = discText(perm, 'workspace');
+    final ruleLabel = discText(perm, 'ruleLabel').trim();
+    final canDecide =
+        writable && permId.isNotEmpty && !_decidingPerms.contains(permId);
+    return Padding(
+      padding: EdgeInsets.only(left: mine ? 0 : Ic.inline + 6, top: 6),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 340),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: c.soft(c.honey),
+          borderRadius: BorderRadius.circular(Rd.button),
+          border: Border.all(color: c.honey, width: 0.5),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              tool.isNotEmpty ? l.chatAllowTitle(tool) : l.chatAllow,
+              style: TextStyle(
+                fontSize: Fs.small,
+                fontWeight: Fw.medium,
+                color: c.honey,
+              ),
+            ),
+            if (workspace.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                workspace,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: mono(Fs.tiny, color: c.muted),
+              ),
+            ],
+            if (summary.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                summary,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: mono(Fs.tiny, color: c.text),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                FilledButton(
+                  style: answerStyle,
+                  onPressed: canDecide
+                      ? () => decidePermission(permId, 'allow')
+                      : null,
+                  child: Text(l.chatAllow),
+                ),
+                if (ruleLabel.isNotEmpty)
+                  FilledButton.tonal(
+                    style: answerStyle,
+                    onPressed: canDecide
+                        ? () => decidePermission(permId, 'allow_session')
+                        : null,
+                    child: Text(
+                      l.discPermAllowSessionRule(ruleLabel),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                OutlinedButton(
+                  style: answerStyle,
+                  onPressed: canDecide
+                      ? () => decidePermission(permId, 'deny')
+                      : null,
+                  child: Text(l.chatDeny),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget execDraftCard(DiscJson x, bool mine) {
     final c = PosseColors.of(context);
     final p = discMap(state.progress[discText(x, 'id')]);
@@ -831,6 +1173,14 @@ extension _MessageViews on _DiscussionRoomState {
         ),
         if (isActive && discMine(x, widget.self)) execProgressLine(x, mine),
         if (isActive && discMine(x, widget.self)) execDraftCard(x, mine),
+        if (isActive && discMine(x, widget.self))
+          for (final perm in state.permissions.where(
+            (p) =>
+                id.isNotEmpty &&
+                discText(p, 'execId') == id &&
+                discText(p, 'id').isNotEmpty,
+          ))
+            execPermissionCard(perm, mine),
         if (actions.isNotEmpty || showTrace)
           Padding(
             padding: EdgeInsets.only(left: mine ? 0 : Ic.inline + 6, top: 2),

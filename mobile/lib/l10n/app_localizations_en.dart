@@ -3847,4 +3847,25 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get avatarPackPixels => 'Pixels';
+
+  @override
+  String get discPermAllowSession => 'Allow session';
+
+  @override
+  String discPermAllowSessionRule(String rule) {
+    return 'Allow session: $rule';
+  }
+
+  @override
+  String get discExtCardOpenOriginal => 'Open original message';
+
+  @override
+  String discExtCardTemplateRef(String id) {
+    return 'Template: $id';
+  }
+
+  @override
+  String discExtCardEntityRef(String id) {
+    return 'Card ID: $id';
+  }
 }

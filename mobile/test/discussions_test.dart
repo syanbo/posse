@@ -236,4 +236,56 @@ void main() {
     expect(discInt(discMap(state.progress['x1']), 'subagents'), 1);
     state.dispose();
   });
+  test('DiscussionState parses permissions and resolvedPermissions across page and poll', () async {
+    var count = 0;
+    final state = DiscussionState((method, p) async {
+      if (count++ == 0) {
+        return {
+          ...page(2, [message(1)]),
+          'permissions': [
+            {
+              'id': 'perm_1',
+              'execId': 'ex_1',
+              'tool': 'Bash',
+              'summary': 'go test ./...',
+              'ruleLabel': 'Bash(go test)',
+            },
+          ],
+          'resolvedPermissions': [
+            {
+              'id': 'perm_0',
+              'tool': 'Read',
+              'behavior': 'allow',
+              'source': 'mobile',
+            },
+          ],
+        };
+      }
+      return {
+        ...page(3, [], delta: true),
+        'permissions': <DiscJson>[],
+        'resolvedPermissions': [
+          {
+            'id': 'perm_1',
+            'tool': 'Bash',
+            'behavior': 'allow_session',
+            'source': 'mobile',
+          },
+        ],
+      };
+    }, 'room');
+    await state.page();
+    expect(state.permissions, hasLength(1));
+    expect(state.permissions.single['id'], 'perm_1');
+    expect(state.permissions.single['ruleLabel'], 'Bash(go test)');
+    expect(state.resolvedPermissions, hasLength(1));
+    expect(state.resolvedPermissions.single['id'], 'perm_0');
+
+    await state.poll();
+    expect(state.permissions, isEmpty);
+    expect(state.resolvedPermissions, hasLength(1));
+    expect(state.resolvedPermissions.single['id'], 'perm_1');
+    expect(state.resolvedPermissions.single['behavior'], 'allow_session');
+    state.dispose();
+  });
 }

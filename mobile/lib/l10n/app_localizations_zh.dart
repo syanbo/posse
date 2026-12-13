@@ -3642,4 +3642,25 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get avatarPackPixels => '像素';
+
+  @override
+  String get discPermAllowSession => '本会话允许';
+
+  @override
+  String discPermAllowSessionRule(String rule) {
+    return '本会话允许：$rule';
+  }
+
+  @override
+  String get discExtCardOpenOriginal => '查看原消息';
+
+  @override
+  String discExtCardTemplateRef(String id) {
+    return '模板：$id';
+  }
+
+  @override
+  String discExtCardEntityRef(String id) {
+    return '卡片实体：$id';
+  }
 }

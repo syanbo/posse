@@ -1075,5 +1075,10 @@
   "avatarPackProfiles": "肖像",
   "avatarPackBloom": "水彩",
   "avatarPackStamps": "邮票",
-  "avatarPackPixels": "像素"
+  "avatarPackPixels": "像素",
+  "discPermAllowSession": "本会话允许",
+  "discPermAllowSessionRule": "本会话允许：{rule}",
+  "discExtCardOpenOriginal": "查看原消息",
+  "discExtCardTemplateRef": "模板：{id}",
+  "discExtCardEntityRef": "卡片实体：{id}"
 }

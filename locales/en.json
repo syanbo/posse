@@ -11615,7 +11615,7 @@
   "@discPermRequired": {
     "description": "Discussion execution card: header label for an inline tool permission approval request."
   },
-  "discPermAllow": "Allow",
+  "discPermAllow": "Allow once",
   "@discPermAllow": {
     "description": "Discussion inline permission card: approve this tool call once."
   },
@@ -14318,5 +14318,381 @@
   "avatarPackPixels": "Pixels",
   "@avatarPackPixels": {
     "description": "Name of the Pixels built-in avatar pack."
+  },
+  "discInspectorEnv": "Execution Environment",
+  "@discInspectorEnv": {
+    "description": "Right inspector section heading for bot session execution environment."
+  },
+  "discInspectorSessionInfo": "Session Info",
+  "@discInspectorSessionInfo": {
+    "description": "Right inspector section heading for session metadata and lifecycle actions."
+  },
+  "discInspectorExpandAll": "Show all ({count})",
+  "@discInspectorExpandAll": {
+    "description": "Button to expand a truncated tag list in the discussion right inspector.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discInspectorCollapse": "Show less",
+  "@discInspectorCollapse": {
+    "description": "Button to collapse an expanded tag list in the discussion right inspector."
+  },
+  "discSummaryGenerate": "Generate",
+  "@discSummaryGenerate": {
+    "description": "Button in the discussion right inspector to ask the bot to generate a session summary."
+  },
+  "discSummaryUpdate": "Update",
+  "@discSummaryUpdate": {
+    "description": "Button in the discussion right inspector to ask the bot to update the session summary."
+  },
+  "discSummaryEmpty": "No summary yet. Generate one so future turns carry compact context.",
+  "@discSummaryEmpty": {
+    "description": "Empty state note in the discussion summary section."
+  },
+  "discSummaryPrompt": "Please summarize the key conclusions, changes, and open items of this conversation so far and save it as the discussion summary.",
+  "@discSummaryPrompt": {
+    "description": "Prompt sent to the bot when the user clicks Generate or Update summary."
+  },
+  "discNewParallelNote": "Keep this chat intact and open a parallel thread.",
+  "@discNewParallelNote": {
+    "description": "Short explanation under Parallel Chat in the bot session inspector."
+  },
+  "discNewParallelAction": "Parallel Chat",
+  "@discNewParallelAction": {
+    "description": "Action button in the bot session inspector to open a parallel chat while keeping the current one."
+  },
+  "discArchiveResetNote": "Archive this history and start fresh; SOUL.md and MEMORY.md are kept.",
+  "@discArchiveResetNote": {
+    "description": "Short explanation under Archive & Reset in the bot session inspector."
+  },
+  "discArchiveResetConfirmTitle": "Archive and Start Fresh?",
+  "@discArchiveResetConfirmTitle": {
+    "description": "Confirmation dialog title before archiving and resetting a bot direct chat."
+  },
+  "discArchiveResetConfirmBody": "Current messages will be archived (still readable in history) and a clean new chat will open. Bot SOUL.md and long-term MEMORY.md are preserved.",
+  "@discArchiveResetConfirmBody": {
+    "description": "Confirmation dialog body explaining history and memory fate on Archive & Reset."
+  },
+  "discArchiveResetAction": "Archive & Reset",
+  "@discArchiveResetAction": {
+    "description": "Action button to archive the current bot chat and open a fresh one."
+  },
+  "discBotGlobalSettings": "Global Bot Settings",
+  "@discBotGlobalSettings": {
+    "description": "Button to open the global bot configuration window."
+  },
+  "discBotStatusIdle": "Idle",
+  "@discBotStatusIdle": {
+    "description": "Bot status badge in right inspector when idle."
+  },
+  "discQueueSend": "Queue",
+  "@discQueueSend": {
+    "description": "Send button label when the bot is currently busy and the message will be queued."
+  },
+  "discQueuePlaceholder": "Queue a follow-up message for {name}…",
+  "@discQueuePlaceholder": {
+    "description": "Composer placeholder when the bot is busy.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "discConfigSessionScope": "Applies to this session only (does not modify global bot defaults)",
+  "@discConfigSessionScope": {
+    "description": "Tooltip noting that session composer pickers only affect the current session."
+  },
+  "discConfigPendingBanner": "Pending next round: {changes} (current round runs {active})",
+  "@discConfigPendingBanner": {
+    "description": "Banner in composer showing config changes waiting for the current round to finish.",
+    "placeholders": {
+      "changes": {
+        "type": "String"
+      },
+      "active": {
+        "type": "String"
+      }
+    }
+  },
+  "discConfigModelDefault": "Default ({model})",
+  "@discConfigModelDefault": {
+    "description": "Model picker option for inheriting default model with resolved name.",
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "discConfigModelAuto": "Default",
+  "@discConfigModelAuto": {
+    "description": "Model picker option for inheriting default model."
+  },
+  "discConfigEffortAuto": "Auto",
+  "@discConfigEffortAuto": {
+    "description": "Thinking effort picker option for default effort."
+  },
+  "discTaskBarRunning": "{name} is working",
+  "@discTaskBarRunning": {
+    "description": "Task bar status label while a bot member is running.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "discTaskBarWaiting": "Waiting for answer",
+  "@discTaskBarWaiting": {
+    "description": "Task bar status label when a question awaits user answer."
+  },
+  "discTaskBarApproval": "Approval needed ({count})",
+  "@discTaskBarApproval": {
+    "description": "Task bar status label when tool approvals are pending.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discTaskBarConflict": "Workspace conflict",
+  "@discTaskBarConflict": {
+    "description": "Task bar status label when an execution is held for workspace conflict."
+  },
+  "discTaskBarQueued": "{count} queued",
+  "@discTaskBarQueued": {
+    "description": "Task bar badge for queued executions.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discTaskBarJump": "Jump",
+  "@discTaskBarJump": {
+    "description": "Button in task bar to jump to the active or pending message."
+  },
+  "discQueueHeader": "Queue ({count})",
+  "@discQueueHeader": {
+    "description": "Header of the pending queue strip above the composer.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discQueueMoveUp": "Move up",
+  "@discQueueMoveUp": {
+    "description": "Tooltip for moving a queued item earlier."
+  },
+  "discQueueMoveDown": "Move down",
+  "@discQueueMoveDown": {
+    "description": "Tooltip for moving a queued item later."
+  },
+  "discQueueRemove": "Remove from queue",
+  "@discQueueRemove": {
+    "description": "Tooltip for cancelling a queued item."
+  },
+  "discDraftTruncated": "Earlier streaming content folded; full reply renders upon completion…",
+  "@discDraftTruncated": {
+    "description": "Notice above a long streaming draft when earlier paragraphs are folded."
+  },
+  "discTraceTruncated": "Showing last {shown} of {total} events",
+  "@discTraceTruncated": {
+    "description": "Notice in expanded execution trace when events exceed inline display cap.",
+    "placeholders": {
+      "shown": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "discTraceFailedCount": "{count} failed",
+  "@discTraceFailedCount": {
+    "description": "Badge in execution trace showing failed call count.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discTraceStatsTools": "{count} tools",
+  "@discTraceStatsTools": {
+    "description": "Badge in execution trace showing tool call count.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discTraceStatsCmds": "{count} cmds",
+  "@discTraceStatsCmds": {
+    "description": "Badge in execution trace showing shell command count.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discPermFullCommand": "Show full command",
+  "@discPermFullCommand": {
+    "description": "Toggle button on permission card to reveal the full command."
+  },
+  "discPermHideCommand": "Collapse command",
+  "@discPermHideCommand": {
+    "description": "Toggle button on permission card to collapse the full command."
+  },
+  "discPermWorkspaceLabel": "Directory",
+  "@discPermWorkspaceLabel": {
+    "description": "Label showing the working directory on a permission card."
+  },
+  "discPermScopeOnce": "Single call only",
+  "@discPermScopeOnce": {
+    "description": "Hint explaining Allow once scope."
+  },
+  "discPermScopeSession": "Session similar: {rule}",
+  "@discPermScopeSession": {
+    "description": "Hint explaining session-similar approval scope.",
+    "placeholders": {
+      "rule": {
+        "type": "String"
+      }
+    }
+  },
+  "discPermResolvedAllow": "Allowed",
+  "@discPermResolvedAllow": {
+    "description": "Status text for an allowed permission echo."
+  },
+  "discPermResolvedAllowSession": "Allowed (session)",
+  "@discPermResolvedAllowSession": {
+    "description": "Status text for a session-allowed permission echo."
+  },
+  "discPermResolvedDeny": "Denied",
+  "@discPermResolvedDeny": {
+    "description": "Status text for a denied permission echo."
+  },
+  "discPermResolvedTimeout": "Timed out",
+  "@discPermResolvedTimeout": {
+    "description": "Status text for a timed out permission echo."
+  },
+  "discPermResolvedCancelled": "Cancelled",
+  "@discPermResolvedCancelled": {
+    "description": "Status text for a cancelled permission echo."
+  },
+  "discPermResolvedTerminal": "Handled in terminal",
+  "@discPermResolvedTerminal": {
+    "description": "Status text when a permission prompt was answered directly in the desktop terminal."
+  },
+  "discPermSourceDesktop": "Desktop",
+  "@discPermSourceDesktop": {
+    "description": "Decision source label when resolved from desktop."
+  },
+  "discPermSourceMobile": "Mobile",
+  "@discPermSourceMobile": {
+    "description": "Decision source label when resolved from mobile."
+  },
+  "discPermSourceFeishu": "Feishu",
+  "@discPermSourceFeishu": {
+    "description": "Decision source label when resolved from Feishu."
+  },
+  "discPermErrorRetry": "Decision failed: {err}",
+  "@discPermErrorRetry": {
+    "description": "Error text on permission card when submitting decision failed.",
+    "placeholders": {
+      "err": {
+        "type": "String"
+      }
+    }
+  },
+  "discContinueSharedConfirmBody": "Another round is actively using this directory. Continuing without an isolated worktree may overwrite files or cause Git conflicts.",
+  "@discContinueSharedConfirmBody": {
+    "description": "Confirmation body explaining the risk of continuing in a shared workspace directory."
+  },
+  "discRetrySideEffectTitle": "Retry This Round?",
+  "@discRetrySideEffectTitle": {
+    "description": "Confirmation title before retrying an interrupted or stopped execution."
+  },
+  "discRetrySideEffectBody": "The previous attempt was interrupted or stopped mid-way and may have already edited files or run commands. Retry anyway?",
+  "@discRetrySideEffectBody": {
+    "description": "Confirmation body warning about potential duplicate side effects when retrying."
+  },
+  "discChoiceNotePlaceholder": "Optional note to include with your choice…",
+  "@discChoiceNotePlaceholder": {
+    "description": "Optional note input placeholder on single-choice question cards."
+  },
+  "discDeliverableFiles": "Changed files ({count})",
+  "@discDeliverableFiles": {
+    "description": "Label for real changed files attributed to this execution round.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discDeliverableTests": "Tests",
+  "@discDeliverableTests": {
+    "description": "Label for real test runs attributed to this execution round."
+  },
+  "discTestPassed": "Passed",
+  "@discTestPassed": {
+    "description": "Badge when a real test command succeeded."
+  },
+  "discTestFailed": "Failed",
+  "@discTestFailed": {
+    "description": "Badge when a real test command failed."
+  },
+  "discTestUnknown": "Ran",
+  "@discTestUnknown": {
+    "description": "Badge when a real test command ran without explicit error status."
+  },
+  "discDeliverableOpenDiff": "Open Diff for {path}",
+  "@discDeliverableOpenDiff": {
+    "description": "Tooltip on a changed file chip to open its Diff.",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "discExtCardBadge": "Feishu Card (Read-only)",
+  "@discExtCardBadge": {
+    "description": "Badge header on a third-party read-only Feishu card."
+  },
+  "discExtCardSnapshotNote": "Read-only snapshot · third-party interactive callbacks disabled",
+  "@discExtCardSnapshotNote": {
+    "description": "Footer hint on a third-party read-only Feishu card."
+  },
+  "discExtCardOpenOriginal": "Open original message",
+  "@discExtCardOpenOriginal": {
+    "description": "Link label to open a reliable original Feishu message URL."
+  },
+  "discExtCardShowFallback": "Plain text",
+  "@discExtCardShowFallback": {
+    "description": "Toggle to show plain text fallback of a third-party Feishu card."
+  },
+  "discExtCardHideFallback": "Hide plain text",
+  "@discExtCardHideFallback": {
+    "description": "Toggle to hide plain text fallback of a third-party Feishu card."
+  },
+  "discExtCardTemplateRef": "Template: {id}",
+  "@discExtCardTemplateRef": {
+    "description": "Metadata line showing template ID for a template Feishu card.",
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "discExtCardEntityRef": "Card ID: {id}",
+  "@discExtCardEntityRef": {
+    "description": "Metadata line showing card entity ID for an entity Feishu card.",
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
   }
 }

@@ -767,3 +767,120 @@ func TestDiscussionSummaryMemberList(t *testing.T) {
 		t.Fatalf("updated role color = %d, want 5", list[0].MemberList[1].Color)
 	}
 }
+
+func TestQueueReorderMultiBarrierAndClockSkew(t *testing.T) {
+	s := openTestStore(t)
+	d, a := newDiscussion(t, s)
+	base := time.Now().Truncate(time.Millisecond)
+
+	// 同毫秒 3 条 queued 后紧跟一个 held 栅栏，再跟 2 条 queued：重排不得让任何项跨越 held 栅栏。
+	_, q1, _, _ := s.PostMessage(PostInput{Discussion: d.Key, Body: "q1", Target: a.ID, At: base})
+	_, q2, _, _ := s.PostMessage(PostInput{Discussion: d.Key, Body: "q2", Target: a.ID, At: base})
+	_, q3, _, _ := s.PostMessage(PostInput{Discussion: d.Key, Body: "q3", Target: a.ID, At: base})
+	_, h1, _, _ := s.PostMessage(PostInput{Discussion: d.Key, Body: "h1", Target: a.ID, At: base.Add(time.Millisecond)})
+	if _, err := s.HoldExecution(h1.ID, "concurrent"); err != nil {
+		t.Fatal(err)
+	}
+	_, q4, _, _ := s.PostMessage(PostInput{Discussion: d.Key, Body: "q4", Target: a.ID, At: base.Add(2 * time.Millisecond)})
+	_, q5, _, _ := s.PostMessage(PostInput{Discussion: d.Key, Body: "q5", Target: a.ID, At: base.Add(3 * time.Millisecond)})
+
+	// 尝试把 q5 挪到最前、把 q1 挪到最后：前后两段各自内部重排，绝不能越过 h1。
+	got, err := s.ReorderMemberQueue(d.Key, a.ID, []string{q5.ID, q3.ID, q4.ID, q2.ID, q1.ID})
+	if err != nil {
+		t.Fatalf("ReorderMemberQueue: %v", err)
+	}
+	want := []string{q3.ID, q2.ID, q1.ID, h1.ID, q5.ID, q4.ID}
+	if len(got) != len(want) {
+		t.Fatalf("queue len=%d want %d", len(got), len(want))
+	}
+	for i, wID := range want {
+		if got[i].ID != wID {
+			t.Fatalf("queue[%d]=%s want %s", i, got[i].ID, wID)
+		}
+	}
+
+	// 时钟回拨（新消息 created_at 早于已有 pending 项）仍必须排在队列末尾。
+	_, skew, _, err := s.PostMessage(PostInput{Discussion: d.Key, Body: "skew", Target: a.ID, At: base.Add(-10 * time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := s.MemberQueue(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q[len(q)-1].ID != skew.ID {
+		t.Fatalf("clock-skewed message jumped ahead of queue: last=%s want %s", q[len(q)-1].ID, skew.ID)
+	}
+}
+
+func TestBindWorkerPreservesPendingOnConfigAdvance(t *testing.T) {
+	s := openTestStore(t)
+	d, a := newDiscussion(t, s)
+	_, x, _, err := s.PostMessage(PostInput{Discussion: d.Key, Body: "run", Target: a.ID, At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID := NewID("k_")
+	_, ok, err := s.ClaimExecution(ClaimInput{
+		Exec: x.ID, TaskID: taskID, At: time.Now(),
+		Render: func(ContextSource) (string, []ContextEnd) { return "ctx", nil },
+	})
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	// starting 期间用户改配置，config_version 前进且 apply_pending=true
+	next := a
+	next.Model = "claude-opus-4-6"
+	if _, err := s.UpdateMemberWithPending(next, true); err != nil {
+		t.Fatal(err)
+	}
+	// 随后旧 worker 完成拉起并 BindWorker：不能把 apply_pending 清零！
+	if err := s.BindWorker(x.ID, Task{
+		ID: taskID, Title: "t", WorkspaceID: a.WorkspaceID, Worker: "t_w1",
+		Agent: a.Agent, Status: TaskRunning, DiscussionID: d.Key, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Member(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.ApplyPending {
+		t.Fatalf("BindWorker wiped apply_pending despite newer config_version: %+v", got)
+	}
+}
+
+func TestFinalizeExecTraceAdvancesRevForDeliverables(t *testing.T) {
+	s := openTestStore(t)
+	d, a := newDiscussion(t, s)
+	_, x, _, err := s.PostMessage(PostInput{Discussion: d.Key, Body: "run", Target: a.ID, At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeDisc, err := s.Discussion(d.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := ExecTraceSummary{
+		Tools: 1,
+		Files: []ExecTraceFile{{Path: "internal/app/foo.go", Op: "edit"}},
+		Tests: []ExecTraceTest{{Command: "go test ./...", Status: "passed"}},
+	}
+	if err := s.FinalizeExecTrace(x.ID, "claude", "sid1", "/tmp/sid1.jsonl", 100, sum, 2, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	afterDisc, err := s.Discussion(d.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDisc.Rev <= beforeDisc.Rev {
+		t.Fatalf("FinalizeExecTrace did not advance discussion rev: before=%d after=%d", beforeDisc.Rev, afterDisc.Rev)
+	}
+	_, changedExecs, _, err := s.DiscChanges(d.Key, beforeDisc.Rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changedExecs) != 1 || changedExecs[0].ID != x.ID {
+		t.Fatalf("DiscChanges(since=%d) did not return finalized exec: %+v", beforeDisc.Rev, changedExecs)
+	}
+}

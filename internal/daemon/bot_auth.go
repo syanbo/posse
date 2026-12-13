@@ -14,6 +14,7 @@ type roleCallerInfo struct {
 	TerminalID  string
 	BotID       string
 	IsReadOnly  bool
+	IsWorker    bool
 	IsLark      bool
 	IsSchedule  bool
 	FromPeerPID bool
@@ -64,9 +65,11 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 	if d.store != nil {
 		if d.store.IsLarkTerminal(callerID) {
 			info.IsLark = true
+			info.IsWorker = true
 		}
 		if sc, run, err := d.store.ScheduleByWorker(callerID); err == nil && run.Status == store.ScheduleRunRunning {
 			info.IsSchedule = true
+			info.IsWorker = true
 			if sc.BotID != "" {
 				info.BotID = sc.BotID
 			}
@@ -75,6 +78,7 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 			}
 		}
 		if m, err := d.store.MemberByWorker(callerID); err == nil {
+			info.IsWorker = true
 			if m.BotID != "" {
 				info.BotID = m.BotID
 			}
@@ -83,6 +87,7 @@ func (d *Daemon) resolveRoleCaller(ctx context.Context, callerParam string) (rol
 			}
 		}
 		if tasks, err := d.store.Tasks(store.TaskFilter{Worker: callerID}); err == nil && len(tasks) > 0 {
+			info.IsWorker = true
 			for i := len(tasks) - 1; i >= 0; i-- {
 				t := tasks[i]
 				if t.BotID != "" && info.BotID == "" {

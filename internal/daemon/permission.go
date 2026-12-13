@@ -15,15 +15,34 @@ import (
 
 // PermRequest 是一条挂起等待用户决策的工具权限请求（兼容 Antigravity PreToolUse 与 Claude PermissionRequest）。
 type PermRequest struct {
-	ID         string          `json:"id"`
-	TerminalID string          `json:"terminalId"`
-	Agent      string          `json:"agent"`
-	Tool       string          `json:"tool"`
-	Summary    string          `json:"summary"`
-	RuleKeys   []string        `json:"-"` // 用于「本会话允许同类」精确匹配（复合命令需每段均命中）
-	RuleLabel  string          `json:"ruleLabel,omitempty"`
-	Payload    json.RawMessage `json:"-"`
-	CreatedAt  time.Time       `json:"createdAt"`
+	ID          string          `json:"id"`
+	TerminalID  string          `json:"terminalId"`
+	Agent       string          `json:"agent"`
+	Tool        string          `json:"tool"`
+	Summary     string          `json:"summary"`
+	FullCommand string          `json:"fullCommand,omitempty"`
+	Workspace   string          `json:"workspace,omitempty"`
+	RuleKeys    []string        `json:"-"` // 用于「本会话允许同类」精确匹配（复合命令需每段均命中）
+	RuleLabel   string          `json:"ruleLabel,omitempty"`
+	Payload     json.RawMessage `json:"-"`
+	CreatedAt   time.Time       `json:"createdAt"`
+}
+
+// ResolvedPerm 记录近期已裁决（含超时/取消）的审批回显，供跨端状态同步与前端展示决策来源。
+type ResolvedPerm struct {
+	ID           string    `json:"id"`
+	TerminalID   string    `json:"terminalId"`
+	Agent        string    `json:"agent"`
+	Tool         string    `json:"tool"`
+	Summary      string    `json:"summary"`
+	FullCommand  string    `json:"fullCommand,omitempty"`
+	Workspace    string    `json:"workspace,omitempty"`
+	RuleLabel    string    `json:"ruleLabel,omitempty"`
+	Behavior     string    `json:"behavior"` // allow | deny | ""
+	Source       string    `json:"source"`   // desktop | desktop:session | mobile | mobile:session | feishu | feishu:session | timeout | cancelled
+	CreatedAt    time.Time `json:"createdAt"`
+	ResolvedAt   time.Time `json:"resolvedAt"`
+	isDiscussion bool      // 记录挂起时是否属于讨论 worker，避免任务结束后丢失讨论域隔离判定
 }
 
 // PermWatcher 由飞书网关等外部审批端实现，监听权限挂起与解除。
@@ -33,8 +52,11 @@ type PermWatcher interface {
 }
 
 type permWaiter struct {
-	req PermRequest
-	ch  chan permOutcome
+	req          PermRequest
+	ch           chan permOutcome
+	decided      bool
+	isDiscussion bool
+	outcome      permOutcome
 }
 
 type permOutcome struct {
@@ -42,16 +64,21 @@ type permOutcome struct {
 	source   string
 }
 
+const maxResolvedPerms = 200
+
 // permissionHub 在常驻进程内统一协调手机、桌面群聊与飞书的权限审批：任意一端先决定即放行，并通知其余端刷新卡片。
 type permissionHub struct {
-	mu           sync.Mutex
-	waits        map[string]*permWaiter
-	sessionRules map[string]map[string]bool // terminalID -> 已在本会话放行的同类规则键集合
-	watcher      PermWatcher
-	discWorker   func(terminalID string) bool
-	onChange     func()
-	rootsFor     func(terminalID string) agent.ScratchRoots // 按终端读取对应飞书机器人的只读白名单配置
-	timeout      time.Duration                              // 审批挂起时长，默认 3 分钟（测试可覆写）
+	mu            sync.Mutex
+	waits         map[string]*permWaiter
+	resolved      map[string]ResolvedPerm // reqID -> 最近已裁决记录（有界缓存）
+	resolvedOrder []string
+	sessionRules  map[string]map[string]bool // terminalID -> 已在本会话放行的同类规则键集合
+	watcher       PermWatcher
+	discWorker    func(terminalID string) bool
+	onChange      func()
+	rootsFor      func(terminalID string) agent.ScratchRoots // 按终端读取对应飞书机器人的只读白名单配置
+	workspaceFor  func(terminalID string) string             // 按终端读取工作目录，供审批卡展示作用域
+	timeout       time.Duration                              // 审批挂起时长，默认 3 分钟（测试可覆写）
 }
 
 func (h *permissionHub) ClearTerminal(terminalID string) {
@@ -70,19 +97,12 @@ func (h *permissionHub) CancelTerminal(terminalID string) {
 	}
 	h.mu.Lock()
 	delete(h.sessionRules, terminalID)
-	var pending []*permWaiter
 	for _, w := range h.waits {
 		if w != nil && w.req.TerminalID == terminalID {
-			pending = append(pending, w)
+			h.resolveLocked(w, "deny", "cancelled", false)
 		}
 	}
 	h.mu.Unlock()
-	for _, w := range pending {
-		select {
-		case w.ch <- permOutcome{behavior: "deny", source: "cancelled"}:
-		default:
-		}
-	}
 }
 
 // HasPending 报告该终端当前是否存在尚未裁决的权限审批挂起请求。
@@ -167,6 +187,115 @@ func (h *permissionHub) SetRootsResolver(fn func(terminalID string) agent.Scratc
 	h.mu.Unlock()
 }
 
+func (h *permissionHub) SetWorkspaceResolver(fn func(terminalID string) string) {
+	h.mu.Lock()
+	h.workspaceFor = fn
+	h.mu.Unlock()
+}
+
+func (h *permissionHub) workspaceForTerminal(terminalID string) string {
+	h.mu.Lock()
+	fn := h.workspaceFor
+	h.mu.Unlock()
+	if fn != nil && terminalID != "" {
+		return fn(terminalID)
+	}
+	return ""
+}
+
+func (h *permissionHub) recordResolvedLocked(req PermRequest, behavior, source string, isDiscussion bool) {
+	if h.resolved == nil {
+		h.resolved = map[string]ResolvedPerm{}
+	}
+	if _, exists := h.resolved[req.ID]; !exists {
+		h.resolvedOrder = append(h.resolvedOrder, req.ID)
+	}
+	h.resolved[req.ID] = ResolvedPerm{
+		ID:           req.ID,
+		TerminalID:   req.TerminalID,
+		Agent:        req.Agent,
+		Tool:         req.Tool,
+		Summary:      req.Summary,
+		FullCommand:  req.FullCommand,
+		Workspace:    req.Workspace,
+		RuleLabel:    req.RuleLabel,
+		Behavior:     behavior,
+		Source:       source,
+		CreatedAt:    req.CreatedAt,
+		ResolvedAt:   time.Now(),
+		isDiscussion: isDiscussion,
+	}
+	for len(h.resolvedOrder) > maxResolvedPerms {
+		evict := h.resolvedOrder[0]
+		h.resolvedOrder = h.resolvedOrder[1:]
+		delete(h.resolved, evict)
+	}
+}
+
+// resolveLocked 在持有 h.mu 时对单条审批完成唯一胜出裁决：只有将 decided 从 false 翻为 true 的调用方
+// 才能移除挂起记录、按需写入本会话白名单、同步记录终态并唤醒等待者，防止并发落败者污染白名单或丢失回显。
+func (h *permissionHub) resolveLocked(w *permWaiter, behavior, source string, allowSession bool) (bool, permOutcome) {
+	if w == nil {
+		return false, permOutcome{}
+	}
+	if w.decided {
+		return false, w.outcome
+	}
+	w.decided = true
+	w.outcome = permOutcome{behavior: behavior, source: source}
+	if h.waits[w.req.ID] == w {
+		delete(h.waits, w.req.ID)
+	}
+	if allowSession && w.req.TerminalID != "" && len(w.req.RuleKeys) > 0 {
+		if h.sessionRules == nil {
+			h.sessionRules = map[string]map[string]bool{}
+		}
+		if h.sessionRules[w.req.TerminalID] == nil {
+			h.sessionRules[w.req.TerminalID] = map[string]bool{}
+		}
+		for _, k := range w.req.RuleKeys {
+			h.sessionRules[w.req.TerminalID][k] = true
+		}
+	}
+	h.recordResolvedLocked(w.req, behavior, source, w.isDiscussion)
+	select {
+	case w.ch <- w.outcome:
+	default:
+	}
+	return true, w.outcome
+}
+
+// ResolvedStatus 查询某条审批请求的近期已裁决状态，供跨端重复/过期回调收口终态。
+func (h *permissionHub) ResolvedStatus(reqID string) (ResolvedPerm, bool) {
+	if reqID == "" {
+		return ResolvedPerm{}, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r, ok := h.resolved[reqID]
+	return r, ok
+}
+
+// ResolvedFor 返回指定终端集合上的近期已裁决审批（按裁决时间升序，最多保留最近 12 条）。
+func (h *permissionHub) ResolvedFor(terminals map[string]bool) []ResolvedPerm {
+	if len(terminals) == 0 {
+		return nil
+	}
+	h.mu.Lock()
+	var out []ResolvedPerm
+	for _, r := range h.resolved {
+		if terminals[r.TerminalID] {
+			out = append(out, r)
+		}
+	}
+	h.mu.Unlock()
+	slices.SortFunc(out, func(a, b ResolvedPerm) int { return a.ResolvedAt.Compare(b.ResolvedAt) })
+	if len(out) > 12 {
+		out = out[len(out)-12:]
+	}
+	return out
+}
+
 func (h *permissionHub) rootsForTerminal(terminalID string) agent.ScratchRoots {
 	h.mu.Lock()
 	fn := h.rootsFor
@@ -192,26 +321,10 @@ func (h *permissionHub) Decide(reqID, behavior, source string) bool {
 	if behavior != "allow" && behavior != "allow_session" && behavior != "deny" {
 		return false
 	}
-	h.mu.Lock()
-	w := h.waits[reqID]
-	if w != nil && behavior == "allow_session" && w.req.TerminalID != "" && len(w.req.RuleKeys) > 0 {
-		if h.sessionRules == nil {
-			h.sessionRules = map[string]map[string]bool{}
-		}
-		if h.sessionRules[w.req.TerminalID] == nil {
-			h.sessionRules[w.req.TerminalID] = map[string]bool{}
-		}
-		for _, k := range w.req.RuleKeys {
-			h.sessionRules[w.req.TerminalID][k] = true
-		}
-	}
-	h.mu.Unlock()
-	if w == nil {
-		return false
-	}
 	outBehavior := behavior
 	outSource := source
-	if behavior == "allow_session" {
+	allowSession := behavior == "allow_session"
+	if allowSession {
 		outBehavior = "allow"
 		if outSource != "" {
 			outSource += ":session"
@@ -219,12 +332,10 @@ func (h *permissionHub) Decide(reqID, behavior, source string) bool {
 			outSource = "session"
 		}
 	}
-	select {
-	case w.ch <- permOutcome{behavior: outBehavior, source: outSource}:
-		return true
-	default:
-		return false
-	}
+	h.mu.Lock()
+	won, _ := h.resolveLocked(h.waits[reqID], outBehavior, outSource, allowSession)
+	h.mu.Unlock()
+	return won
 }
 
 // Hold 同时协调飞书审批与手机审批。
@@ -239,22 +350,24 @@ func (h *permissionHub) Hold(
 	lastInput func() time.Time,
 ) string {
 	roots := h.rootsForTerminal(terminalID)
-	tool, summary, ruleKeys, ruleLabel := parsePermPayloadWithRoots(agentName, payload, roots)
+	tool, summary, fullCmd, ruleKeys, ruleLabel := parsePermPayloadDetailed(agentName, payload, roots)
 	if h.isSessionAllowed(terminalID, ruleKeys) {
 		return "allow"
 	}
 	var buf [12]byte
 	_, _ = rand.Read(buf[:])
 	req := PermRequest{
-		ID:         "perm_" + hex.EncodeToString(buf[:]),
-		TerminalID: terminalID,
-		Agent:      agentName,
-		Tool:       tool,
-		Summary:    summary,
-		RuleKeys:   ruleKeys,
-		RuleLabel:  ruleLabel,
-		Payload:    payload,
-		CreatedAt:  time.Now(),
+		ID:          "perm_" + hex.EncodeToString(buf[:]),
+		TerminalID:  terminalID,
+		Agent:       agentName,
+		Tool:        tool,
+		Summary:     summary,
+		FullCommand: fullCmd,
+		Workspace:   h.workspaceForTerminal(terminalID),
+		RuleKeys:    ruleKeys,
+		RuleLabel:   ruleLabel,
+		Payload:     payload,
+		CreatedAt:   time.Now(),
 	}
 
 	h.mu.Lock()
@@ -263,9 +376,9 @@ func (h *permissionHub) Hold(
 	onChange := h.onChange
 	h.mu.Unlock()
 
+	isDiscussion := isDisc != nil && isDisc(terminalID)
 	watchedByLark := watcher != nil && watcher.WatchPermission(req)
-	watchedByDisc := !watchedByLark && isDisc != nil && isDisc(terminalID)
-	if !watchedByLark && !watchedByDisc {
+	if !watchedByLark && !isDiscussion {
 		if mobileHold != nil {
 			return mobileHold(ctx)
 		}
@@ -278,18 +391,21 @@ func (h *permissionHub) Hold(
 	}
 
 	ch := make(chan permOutcome, 1)
+	w := &permWaiter{req: req, ch: ch, isDiscussion: isDiscussion}
 	h.mu.Lock()
 	if h.waits == nil {
 		h.waits = map[string]*permWaiter{}
 	}
-	h.waits[req.ID] = &permWaiter{req: req, ch: ch}
+	h.waits[req.ID] = w
 	h.mu.Unlock()
 	if onChange != nil {
 		onChange()
 	}
 	defer func() {
 		h.mu.Lock()
-		delete(h.waits, req.ID)
+		if h.waits[req.ID] == w {
+			delete(h.waits, req.ID)
+		}
 		h.mu.Unlock()
 		if onChange != nil {
 			onChange()
@@ -311,23 +427,28 @@ func (h *permissionHub) Hold(
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 
-	out := permOutcome{source: "timeout"}
+	var out permOutcome
 	for {
 		select {
 		case res := <-ch:
 			out = res
 			goto done
 		case <-holdCtx.Done():
+			behavior, source := "deny", "timeout"
 			if ctx.Err() != nil {
-				out.source = "cancelled"
-			} else {
-				// 群聊 / 飞书外部审批 3 分钟超时未决时按 fail-closed 返回 deny，避免后台不可见 PTY 回退交互确认框挂死。
-				out.behavior = "deny"
+				behavior, source = "", "cancelled"
 			}
+			// 群聊 / 飞书外部审批 3 分钟超时未决时按 fail-closed 返回 deny，避免后台不可见 PTY 回退交互确认框挂死；
+			// 若并发已有其他端胜出，则以胜出结果为准，不覆盖已记录终态。
+			h.mu.Lock()
+			_, out = h.resolveLocked(w, behavior, source, false)
+			h.mu.Unlock()
 			goto done
 		case <-tick.C:
 			if lastInput != nil && !lastInput().Equal(base) {
-				out.source = "desktop"
+				h.mu.Lock()
+				_, out = h.resolveLocked(w, "", "desktop", false)
+				h.mu.Unlock()
 				goto done
 			}
 		}
@@ -341,8 +462,13 @@ done:
 
 // parsePermPayloadWithRoots 从 Claude PermissionRequest 或 Antigravity PreToolUse 负载中提取工具名、摘要与本会话同类规则键。
 func parsePermPayloadWithRoots(agentName string, payload json.RawMessage, roots agent.ScratchRoots) (tool, summary string, ruleKeys []string, ruleLabel string) {
+	tool, summary, _, ruleKeys, ruleLabel = parsePermPayloadDetailed(agentName, payload, roots)
+	return
+}
+
+func parsePermPayloadDetailed(agentName string, payload json.RawMessage, roots agent.ScratchRoots) (tool, summary, fullCmd string, ruleKeys []string, ruleLabel string) {
 	if len(payload) == 0 {
-		return "", "", nil, ""
+		return "", "", "", nil, ""
 	}
 	var args map[string]any
 	if agentName == "antigravity" {
@@ -366,11 +492,12 @@ func parsePermPayloadWithRoots(agentName string, payload json.RawMessage, roots 
 		}
 	}
 	if tool == "" {
-		return "", "", nil, ""
+		return "", "", "", nil, ""
 	}
 	summary = permArgsSummary(args)
+	fullCmd = permArgsFull(args)
 	ruleKeys, ruleLabel = derivePermRuleWithRoots(tool, args, roots)
-	return tool, summary, ruleKeys, ruleLabel
+	return tool, summary, fullCmd, ruleKeys, ruleLabel
 }
 
 func derivePermRuleWithRoots(tool string, args map[string]any, roots agent.ScratchRoots) ([]string, string) {
@@ -545,6 +672,31 @@ func permArgsSummary(args map[string]any) string {
 	r := []rune(s)
 	if len(r) > 600 {
 		return string(r[:599]) + "…"
+	}
+	return s
+}
+
+// permArgsFull 提取未压扁的完整命令或工具参数，供审批卡展开审查（上限 8192 字符）。
+func permArgsFull(args map[string]any) string {
+	if len(args) == 0 {
+		return ""
+	}
+	const maxFull = 8192
+	for _, key := range []string{"CommandLine", "command", "cmd", "Path", "TargetFile", "file_path", "path", "url", "query"} {
+		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
+			s := strings.TrimSpace(v)
+			r := []rune(s)
+			if len(r) > maxFull {
+				return string(r[:maxFull-1]) + "…"
+			}
+			return s
+		}
+	}
+	b, _ := json.MarshalIndent(args, "", "  ")
+	s := strings.TrimSpace(string(b))
+	r := []rune(s)
+	if len(r) > maxFull {
+		return string(r[:maxFull-1]) + "…"
 	}
 	return s
 }

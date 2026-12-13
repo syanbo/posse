@@ -311,6 +311,8 @@ type Member struct {
 	NativeSessionID      string `json:"nativeSessionId,omitempty"`
 	NativeTranscriptPath string `json:"nativeTranscriptPath,omitempty"`
 	NativeCWD            string `json:"nativeCwd,omitempty"`
+	// ApplyPending 为 true 表示配置修改在成员忙时暂存，下一轮派发前自动轮换空闲 worker 使其真正生效。
+	ApplyPending bool `json:"applyPending,omitempty"`
 }
 
 // MsgKindNativePrompt 表示原生机器人会话直接注入 PTY 的本轮用户提示（deliver 不包装 posse task check）。
@@ -365,28 +367,62 @@ type TargetRef struct {
 	Execution string `json:"execution,omitempty"`
 }
 
+// CardField 是第三方只读卡片里的结构化键值字段。
+type CardField struct {
+	Label string `json:"label,omitempty"`
+	Value string `json:"value"`
+}
+
+// CardLink 是第三方只读卡片里经安全校验后的外链（仅允许 http/https）。
+type CardLink struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
+// ExternalCard 是外部平台（如飞书第三方机器人/应用）发来的只读结构化卡片快照。
+// 卡片内容严格作为不可信数据展示，不承载可伪造回调或可执行按钮。
+type ExternalCard struct {
+	Platform    string      `json:"platform,omitempty"`
+	Source      string      `json:"source,omitempty"`
+	Title       string      `json:"title,omitempty"`
+	Subtitle    string      `json:"subtitle,omitempty"`
+	Body        string      `json:"body,omitempty"`
+	Fields      []CardField `json:"fields,omitempty"`
+	Links       []CardLink  `json:"links,omitempty"`
+	SentAt      *time.Time  `json:"sentAt,omitempty"`
+	MessageID   string      `json:"messageId,omitempty"`
+	MessageURL  string      `json:"messageUrl,omitempty"`
+	TemplateID  string      `json:"templateId,omitempty"`
+	CardID      string      `json:"cardId,omitempty"`
+	Degraded    bool        `json:"degraded,omitempty"`
+	DegradeNote string      `json:"degradeNote,omitempty"`
+	Fallback    string      `json:"fallback,omitempty"`
+	ReadOnly    bool        `json:"readOnly,omitempty"`
+}
+
 type DiscMessage struct {
-	ID           string       `json:"id"`
-	Discussion   string       `json:"discussion"`
-	Seq          int64        `json:"seq"`
-	Kind         string       `json:"kind"`
-	AuthorMember string       `json:"authorMember,omitempty"`
-	AuthorName   string       `json:"authorName,omitempty"`
-	AuthorAgent  string       `json:"authorAgent,omitempty"`
-	Body         string       `json:"body"`
-	Quote        string       `json:"quote,omitempty"`
-	Target       string       `json:"target,omitempty"`
-	TargetName   string       `json:"targetName,omitempty"`
-	Targets      []TargetRef  `json:"targets,omitempty"`
-	Execution    string       `json:"execution,omitempty"`
-	Question     string       `json:"question,omitempty"` // 问题和回答对应的任务消息 ID
-	Report       string       `json:"report,omitempty"`
-	Outcome      string       `json:"outcome,omitempty"`
-	Attachments  []Attachment `json:"attachments,omitempty"`
-	ClientID     string       `json:"clientId,omitempty"`
-	KeyAt        *time.Time   `json:"keyAt,omitempty"`
-	Rev          int64        `json:"rev"`
-	CreatedAt    time.Time    `json:"createdAt"`
+	ID           string        `json:"id"`
+	Discussion   string        `json:"discussion"`
+	Seq          int64         `json:"seq"`
+	Kind         string        `json:"kind"`
+	AuthorMember string        `json:"authorMember,omitempty"`
+	AuthorName   string        `json:"authorName,omitempty"`
+	AuthorAgent  string        `json:"authorAgent,omitempty"`
+	Body         string        `json:"body"`
+	Quote        string        `json:"quote,omitempty"`
+	Target       string        `json:"target,omitempty"`
+	TargetName   string        `json:"targetName,omitempty"`
+	Targets      []TargetRef   `json:"targets,omitempty"`
+	Execution    string        `json:"execution,omitempty"`
+	Question     string        `json:"question,omitempty"` // 问题和回答对应的任务消息 ID
+	Report       string        `json:"report,omitempty"`
+	Outcome      string        `json:"outcome,omitempty"`
+	Attachments  []Attachment  `json:"attachments,omitempty"`
+	Card         *ExternalCard `json:"card,omitempty"`
+	ClientID     string        `json:"clientId,omitempty"`
+	KeyAt        *time.Time    `json:"keyAt,omitempty"`
+	Rev          int64         `json:"rev"`
+	CreatedAt    time.Time     `json:"createdAt"`
 	// AuthorID 是发言的人（安装身份指纹）；空是讨论房主本机的用户（第一阶段的消息）
 	AuthorID    string `json:"authorId,omitempty"`
 	Mention     string `json:"mention,omitempty"` // @ 的人（指纹）：只是提醒，不触发 Agent
@@ -454,6 +490,7 @@ type Execution struct {
 	Depth        int    `json:"depth,omitempty"`
 	TriggerExec  string `json:"triggerExec,omitempty"`  // 直接触发本轮的上游执行 ID（用于 AutoHandoff 防重）
 	PipelineStep int    `json:"pipelineStep,omitempty"` // 流水线自动交棒的独立计步（不撞死 MaxChainDepth）
+	QueueOrder   int64  `json:"queueOrder,omitempty"`   // 手动调整后的排队顺序键（0 表示按 created_at）
 }
 
 // --- 扫描
@@ -486,32 +523,34 @@ func scanDiscussion(row interface{ Scan(...any) error }) (Discussion, error) {
 	return d, err
 }
 
-const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,bot_id,permission,native_agent,native_session_id,native_transcript_path,native_cwd`
+const memberCols = `id,discussion,name,role,agent,model,effort,workspace_id,workspace_label,config_version,task_id,worker,worker_config,paused,recv_seq,removed_at,rev,created_at,owner,generation,access,bot_id,permission,native_agent,native_session_id,native_transcript_path,native_cwd,apply_pending`
 
 func scanMember(row interface{ Scan(...any) error }) (Member, error) {
 	var m Member
 	var created int64
 	var removed sql.NullInt64
+	var applyPending int
 	err := row.Scan(&m.ID, &m.Discussion, &m.Name, &m.Role, &m.Agent, &m.Model, &m.Effort, &m.WorkspaceID, &m.WorkspaceLabel, &m.ConfigVersion,
 		&m.TaskID, &m.Worker, &m.WorkerConfig, &m.Paused, &m.RecvSeq, &removed, &m.Rev, &created, &m.Owner, &m.Generation, &m.Access, &m.BotID, &m.Permission,
-		&m.NativeAgent, &m.NativeSessionID, &m.NativeTranscriptPath, &m.NativeCWD)
+		&m.NativeAgent, &m.NativeSessionID, &m.NativeTranscriptPath, &m.NativeCWD, &applyPending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
+	m.ApplyPending = applyPending != 0
 	m.CreatedAt = fromMS(created)
 	m.RemovedAt = optTime(removed)
 	return m, err
 }
 
-const dmsgCols = `id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,key_at,rev,created_at,author_id,mention,mention_name,key_by,choices,targets,multi`
+const dmsgCols = `id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,key_at,rev,created_at,author_id,mention,mention_name,key_by,choices,targets,multi,card_json`
 
 func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	var m DiscMessage
 	var created int64
 	var key sql.NullInt64
-	var atts, choices, targets string
+	var atts, choices, targets, cardRaw string
 	err := row.Scan(&m.ID, &m.Discussion, &m.Seq, &m.Kind, &m.AuthorMember, &m.AuthorName, &m.AuthorAgent, &m.Body, &m.Quote, &m.Target, &m.TargetName,
-		&m.Execution, &m.Question, &m.Report, &m.Outcome, &atts, &m.ClientID, &key, &m.Rev, &created, &m.AuthorID, &m.Mention, &m.MentionName, &m.KeyBy, &choices, &targets, &m.Multi)
+		&m.Execution, &m.Question, &m.Report, &m.Outcome, &atts, &m.ClientID, &key, &m.Rev, &created, &m.AuthorID, &m.Mention, &m.MentionName, &m.KeyBy, &choices, &targets, &m.Multi, &cardRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -524,19 +563,27 @@ func scanDiscMessage(row interface{ Scan(...any) error }) (DiscMessage, error) {
 	if targets != "" {
 		json.Unmarshal([]byte(targets), &m.Targets)
 	}
+	if cardRaw != "" {
+		var card ExternalCard
+		if json.Unmarshal([]byte(cardRaw), &card) == nil {
+			m.Card = &card
+		}
+	}
 	m.CreatedAt = fromMS(created)
 	m.KeyAt = optTime(key)
 	return m, err
 }
 
-const execCols = `id,discussion,member,message,retry_of,state,reason,task_id,worker,agent,model,effort,role,workspace_id,workspace_label,config_version,confirmed,length(CAST(context AS BLOB)),acked,reply,rev,created_at,started_at,ended_at,owner,generation,root,depth,trigger_exec,pipeline_step`
+const execCols = `id,discussion,member,message,retry_of,state,reason,task_id,worker,agent,model,effort,role,workspace_id,workspace_label,config_version,confirmed,length(CAST(context AS BLOB)),acked,reply,rev,created_at,started_at,ended_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order`
+
+const execQueueOrderSQL = `CASE WHEN queue_order > 0 THEN queue_order ELSE created_at END, created_at, rowid`
 
 func scanExecution(row interface{ Scan(...any) error }) (Execution, error) {
 	var x Execution
 	var created int64
 	var started, ended sql.NullInt64
 	err := row.Scan(&x.ID, &x.Discussion, &x.Member, &x.Message, &x.RetryOf, &x.State, &x.Reason, &x.TaskID, &x.Worker, &x.Agent, &x.Model, &x.Effort, &x.Role,
-		&x.WorkspaceID, &x.WorkspaceLabel, &x.ConfigVersion, &x.Confirmed, &x.ContextLen, &x.Acked, &x.Reply, &x.Rev, &created, &started, &ended, &x.Owner, &x.Generation, &x.Root, &x.Depth, &x.TriggerExec, &x.PipelineStep)
+		&x.WorkspaceID, &x.WorkspaceLabel, &x.ConfigVersion, &x.Confirmed, &x.ContextLen, &x.Acked, &x.Reply, &x.Rev, &created, &started, &ended, &x.Owner, &x.Generation, &x.Root, &x.Depth, &x.TriggerExec, &x.PipelineStep, &x.QueueOrder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return x, ErrNotFound
 	}
@@ -1041,6 +1088,16 @@ func (s *Store) ActiveMembers() ([]Member, error) {
 // UpdateMember 改成员配置。名字、职责只影响之后的显示和新 worker 的提示；agent、模型、思考深度、工作区、职责
 // 变了就把配置版本加一，已有 worker 继续用旧配置，下一个新 worker 才用新的。
 func (s *Store) UpdateMember(m Member) (Member, error) {
+	return s.updateMember(m, false)
+}
+
+// UpdateMemberWithPending 改成员配置；当 applyPending 为 true 且实际运行配置变化时，
+// 记下 apply_pending=1，供调度器在当前轮次结束、下轮开始前自动轮换空闲 worker 使其生效。
+func (s *Store) UpdateMemberWithPending(m Member, applyPending bool) (Member, error) {
+	return s.updateMember(m, applyPending)
+}
+
+func (s *Store) updateMember(m Member, applyPending bool) (Member, error) {
 	var out Member
 	err := s.withTx(func(tx *sql.Tx) error {
 		old, err := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=?`, m.ID))
@@ -1054,20 +1111,25 @@ func (s *Store) UpdateMember(m Member) (Member, error) {
 			return err
 		}
 		version := old.ConfigVersion
-		if old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role || old.Permission != m.Permission {
+		configChanged := old.Agent != m.Agent || old.Model != m.Model || old.Effort != m.Effort || old.WorkspaceID != m.WorkspaceID || old.Role != m.Role || old.Permission != m.Permission
+		if configChanged {
 			version++
+		}
+		pending := old.ApplyPending
+		if applyPending && (configChanged || (old.Worker != "" && version != old.WorkerConfig)) {
+			pending = true
 		}
 		rev, err := bump(tx, old.Discussion)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?,
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, apply_pending=?,
 			native_agent=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_agent END,
 			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
 			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
 			native_cwd=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_cwd END,
 			rev=? WHERE id=?`,
-			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission,
+			m.Name, m.Role, m.Agent, m.Model, m.Effort, m.WorkspaceID, m.WorkspaceLabel, version, m.Access, m.BotID, m.Permission, boolInt(pending),
 			m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID, m.Agent, m.WorkspaceID,
 			rev, m.ID); err != nil {
 			return err
@@ -1139,7 +1201,7 @@ func (s *Store) UpdateMemberApplyNow(m Member) (old, out Member, err error) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?,
+		if _, err := tx.Exec(`UPDATE disc_members SET name=?, role=?, agent=?, model=?, effort=?, workspace_id=?, workspace_label=?, config_version=?, access=?, bot_id=?, permission=?, apply_pending=0,
 			native_agent=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_agent END,
 			native_session_id=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_session_id END,
 			native_transcript_path=CASE WHEN agent!=? OR workspace_id!=? THEN '' ELSE native_transcript_path END,
@@ -1187,7 +1249,7 @@ func (s *Store) ReleaseWorker(id string, force bool) (Member, error) {
 			return err
 		}
 		// 重新启动不解除配置没确认的暂停：那要拥有者检查、保存设置
-		if _, err := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, paused=CASE WHEN paused IN (?,?) THEN paused ELSE '' END, rev=? WHERE id=?`,
+		if _, err := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused=CASE WHEN paused IN (?,?) THEN paused ELSE '' END, rev=? WHERE id=?`,
 			ConfigConflict, NeedsConfirm, rev, id); err != nil {
 			return err
 		}
@@ -1232,7 +1294,7 @@ func (s *Store) ReclaimIdleMemberWorker(memberID, expectedWorker string) (Member
 		if err != nil {
 			return err
 		}
-		res, err := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, rev=? WHERE id=? AND worker=?`, rev, memberID, expectedWorker)
+		res, err := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, rev=? WHERE id=? AND worker=?`, rev, memberID, expectedWorker)
 		if err != nil {
 			return err
 		}
@@ -1273,7 +1335,7 @@ func (s *Store) ReleaseDeadNativeWorker(memberID, expectedTaskID string) (bool, 
 		if active > 0 {
 			return nil
 		}
-		res, err := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0 WHERE id=? AND task_id=? AND removed_at IS NULL`, memberID, expectedTaskID)
+		res, err := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0 WHERE id=? AND task_id=? AND removed_at IS NULL`, memberID, expectedTaskID)
 		if err != nil {
 			return err
 		}
@@ -1404,7 +1466,7 @@ func (s *Store) ArchiveAndDrainDiscussion(key, reason string, at time.Time) (sto
 				}
 			}
 		}
-		if _, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, paused='', rev=? WHERE discussion=? AND removed_at IS NULL`, rev, key); uerr != nil {
+		if _, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused='', rev=? WHERE discussion=? AND removed_at IS NULL`, rev, key); uerr != nil {
 			return uerr
 		}
 		_, uerr := tx.Exec(`UPDATE discussions SET status=?, archived_at=? WHERE key=?`, DiscussionArchived, ms(at), key)
@@ -1470,7 +1532,7 @@ func (s *Store) DrainMemberForReset(memberID, reason string, at time.Time) (stop
 				return terr
 			}
 		}
-		_, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, paused=CASE WHEN paused IN (?,?) THEN paused ELSE '' END, rev=? WHERE id=?`,
+		_, uerr := tx.Exec(`UPDATE disc_members SET task_id='', worker='', worker_config=0, apply_pending=0, paused=CASE WHEN paused IN (?,?) THEN paused ELSE '' END, rev=? WHERE id=?`,
 			ConfigConflict, NeedsConfirm, rev, memberID)
 		return uerr
 	})
@@ -1488,6 +1550,7 @@ type PostInput struct {
 	Target      string
 	Targets     []string
 	Attachments []Attachment
+	Card        *ExternalCard // 外部平台只读结构化卡片快照
 	At          time.Time
 	ExecID      string
 	// 局域网协作：发言的人（指纹，空是房主本机的用户）、他的名字和成员代际，@ 的人（只提醒）
@@ -1667,7 +1730,7 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 			return err
 		}
 		msg = DiscMessage{ID: NewID("dm_") + NewID(""), Discussion: in.Discussion, Kind: DiscUser, Body: in.Body, Quote: in.Quote,
-			Attachments: in.Attachments, ClientID: in.ClientID, Rev: rev, CreatedAt: in.At,
+			Attachments: in.Attachments, Card: in.Card, ClientID: in.ClientID, Rev: rev, CreatedAt: in.At,
 			AuthorID: author, AuthorName: in.AuthorName, Mention: in.Mention, MentionName: mentionName}
 		if from.ID != "" {
 			msg.Kind, msg.AuthorMember, msg.AuthorName, msg.AuthorAgent = DiscDelegate, fromMember.ID, fromMember.Name, fromMember.Agent
@@ -1678,7 +1741,7 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 				x := Execution{Discussion: in.Discussion, Member: target.ID, Message: msg.ID, State: ExecQueued,
 					Agent: target.Agent, Model: target.Model, Effort: target.Effort, Role: target.Role, WorkspaceID: target.WorkspaceID,
 					WorkspaceLabel: target.WorkspaceLabel, ConfigVersion: target.ConfigVersion, Rev: rev, CreatedAt: in.At,
-					Owner: target.Owner, Generation: target.Generation}
+					Owner: target.Owner, Generation: target.Generation, QueueOrder: nextMemberQueueOrder(tx, target.ID, ms(in.At))}
 				if i == 0 && in.ExecID != "" {
 					x.ID = in.ExecID
 				}
@@ -1712,10 +1775,19 @@ func (s *Store) PostMessageMulti(in PostInput) (msg DiscMessage, execs []Executi
 	return
 }
 
+func nextMemberQueueOrder(tx querier, memberID string, createdMS int64) int64 {
+	var maxOrder int64
+	_ = tx.QueryRow(`SELECT COALESCE(MAX(CASE WHEN queue_order > 0 THEN queue_order ELSE created_at END), 0) FROM disc_executions WHERE member=? AND state IN `+inList(pendingStates), memberID).Scan(&maxOrder)
+	if maxOrder >= createdMS {
+		return maxOrder + 1
+	}
+	return 0
+}
+
 func insertExecution(tx querier, x Execution) error {
-	_, err := tx.Exec(`INSERT INTO disc_executions(id,discussion,member,message,retry_of,state,reason,agent,model,effort,role,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,root,depth,trigger_exec,pipeline_step)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		x.ID, x.Discussion, x.Member, x.Message, x.RetryOf, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.Role, x.WorkspaceID, x.WorkspaceLabel, x.ConfigVersion, x.Rev, ms(x.CreatedAt), x.Owner, x.Generation, x.Root, x.Depth, x.TriggerExec, x.PipelineStep)
+	_, err := tx.Exec(`INSERT INTO disc_executions(id,discussion,member,message,retry_of,state,reason,agent,model,effort,role,workspace_id,workspace_label,config_version,rev,created_at,owner,generation,root,depth,trigger_exec,pipeline_step,queue_order)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		x.ID, x.Discussion, x.Member, x.Message, x.RetryOf, x.State, x.Reason, x.Agent, x.Model, x.Effort, x.Role, x.WorkspaceID, x.WorkspaceLabel, x.ConfigVersion, x.Rev, ms(x.CreatedAt), x.Owner, x.Generation, x.Root, x.Depth, x.TriggerExec, x.PipelineStep, x.QueueOrder)
 	if isUnique(err) {
 		return fmt.Errorf("%w: execution for this message exists", ErrConflict)
 	}
@@ -1755,11 +1827,16 @@ func insertDiscMessageAt(tx querier, m *DiscMessage, source string) error {
 		b, _ := json.Marshal(m.Targets)
 		targets = string(b)
 	}
+	var cardRaw string
+	if m.Card != nil {
+		b, _ := json.Marshal(m.Card)
+		cardRaw = string(b)
+	}
 	multi := m.Multi && len(m.Choices) > 0
-	_, err := tx.Exec(`INSERT INTO disc_messages(id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,source,rev,created_at,author_id,mention,mention_name,key_at,key_by,choices,targets,multi)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := tx.Exec(`INSERT INTO disc_messages(id,discussion,seq,kind,author_member,author_name,author_agent,body,quote,target,target_name,execution,question,report,outcome,attachments,client_id,source,rev,created_at,author_id,mention,mention_name,key_at,key_by,choices,targets,multi,card_json)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.Discussion, m.Seq, m.Kind, m.AuthorMember, m.AuthorName, m.AuthorAgent, m.Body, m.Quote, m.Target, m.TargetName, m.Execution, m.Question,
-		m.Report, m.Outcome, atts, m.ClientID, source, m.Rev, ms(m.CreatedAt), m.AuthorID, m.Mention, m.MentionName, key, m.KeyBy, choices, targets, multi)
+		m.Report, m.Outcome, atts, m.ClientID, source, m.Rev, ms(m.CreatedAt), m.AuthorID, m.Mention, m.MentionName, key, m.KeyBy, choices, targets, multi, cardRaw)
 	if isUnique(err) {
 		return fmt.Errorf("%w: duplicate message", ErrConflict)
 	}
@@ -1922,8 +1999,8 @@ func (s *Store) SearchDiscussion(key, query string, limit int) ([]DiscMessage, e
 		return nil, nil
 	}
 	pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query) + "%"
-	return collect(s.reader(), scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND (body LIKE ? ESCAPE '\' OR attachments LIKE ? ESCAPE '\' OR author_name LIKE ? ESCAPE '\')
-		ORDER BY seq DESC LIMIT ?`, key, pat, pat, pat, limit)
+	return collect(s.reader(), scanDiscMessage, `SELECT `+dmsgCols+` FROM disc_messages WHERE discussion=? AND (body LIKE ? ESCAPE '\' OR attachments LIKE ? ESCAPE '\' OR author_name LIKE ? ESCAPE '\' OR card_json LIKE ? ESCAPE '\')
+		ORDER BY seq DESC LIMIT ?`, key, pat, pat, pat, pat, limit)
 }
 
 // --- 执行
@@ -1973,10 +2050,129 @@ func (s *Store) Executions(key string) ([]Execution, error) {
 	return collect(s.reader(), scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE discussion=? ORDER BY created_at, rowid`, key)
 }
 
-// MemberQueue 是成员还没结束的执行（进行中的和排队的），按入队先后。
+// MemberQueue 是成员还没结束的执行（进行中的和排队的），按队列顺序。
 func (s *Store) MemberQueue(memberID string) ([]Execution, error) {
 	return collect(s.reader(), scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+
-		inList(append(append([]string{}, activeStates...), pendingStates...))+` ORDER BY created_at, rowid`, memberID)
+		inList(append(append([]string{}, activeStates...), pendingStates...))+` ORDER BY `+execQueueOrderSQL, memberID)
+}
+
+// ReorderMemberQueue 在单事务内重排某个成员尚未开始（state=queued）的排队顺序。
+// 非 queued 项（held/blocked/claimed）充当栅栏：每个连续 queued 区间仅在区间内部按 execIDs 重排，
+// 未列出的 queued 项保持原相对顺序附在对应区间末尾，任何 queued 项都不能跨越前后栅栏。
+func (s *Store) ReorderMemberQueue(discussionKey, memberID string, execIDs []string) ([]Execution, error) {
+	var out []Execution
+	err := s.withTx(func(tx *sql.Tx) error {
+		if err := activeDiscussion(tx, discussionKey); err != nil {
+			return err
+		}
+		if mirror, err := isMirror(tx, discussionKey); err != nil {
+			return err
+		} else if mirror {
+			return fmt.Errorf("%w: queue in a joined discussion is ordered on its host", ErrConflict)
+		}
+		m, err := scanMember(tx.QueryRow(`SELECT `+memberCols+` FROM disc_members WHERE id=? AND discussion=?`, memberID, discussionKey))
+		if err != nil {
+			return err
+		}
+		if m.RemovedAt != nil {
+			return ErrMemberGone
+		}
+		pending, err := collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE discussion=? AND member=? AND state IN `+
+			inList(pendingStates)+` ORDER BY `+execQueueOrderSQL, discussionKey, memberID)
+		if err != nil {
+			return err
+		}
+		sortKey := func(x Execution) int64 {
+			if x.QueueOrder > 0 {
+				return x.QueueOrder
+			}
+			return ms(x.CreatedAt)
+		}
+		// 按非 queued 栅栏把 pending 切分为若干连续 queued 区间，各区间只在内部重排。
+		reordered := make([]Execution, 0, len(pending))
+		hasReorderableRun := false
+		for i := 0; i < len(pending); {
+			if pending[i].State != ExecQueued {
+				reordered = append(reordered, pending[i])
+				i++
+				continue
+			}
+			j := i
+			for j < len(pending) && pending[j].State == ExecQueued {
+				j++
+			}
+			run := pending[i:j]
+			if len(run) > 1 {
+				hasReorderableRun = true
+				runSet := make(map[string]Execution, len(run))
+				for _, x := range run {
+					runSet[x.ID] = x
+				}
+				added := make(map[string]bool, len(run))
+				for _, id := range execIDs {
+					if x, ok := runSet[id]; ok && !added[id] {
+						added[id] = true
+						reordered = append(reordered, x)
+					}
+				}
+				for _, x := range run {
+					if !added[x.ID] {
+						reordered = append(reordered, x)
+					}
+				}
+			} else {
+				reordered = append(reordered, run...)
+			}
+			i = j
+		}
+		if !hasReorderableRun {
+			out, err = collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+
+				inList(append(append([]string{}, activeStates...), pendingStates...))+` ORDER BY `+execQueueOrderSQL, memberID)
+			return err
+		}
+		rev, err := bump(tx, discussionKey)
+		if err != nil {
+			return err
+		}
+		// 沿最终顺序分配严格递增的 queue_order：若前面同毫秒重排推高了序号，同步顺延后续栅栏的 queue_order，防止越位。
+		var prevOrd int64
+		for i, x := range reordered {
+			k := sortKey(x)
+			if i == 0 {
+				if x.State != ExecQueued {
+					prevOrd = k
+					continue
+				}
+				ord := max(int64(1), k)
+				if _, err := tx.Exec(`UPDATE disc_executions SET queue_order=?, rev=? WHERE id=? AND state='queued'`, ord, rev, x.ID); err != nil {
+					return err
+				}
+				prevOrd = ord
+				continue
+			}
+			if x.State != ExecQueued {
+				if k > prevOrd {
+					prevOrd = k
+					continue
+				}
+				ord := prevOrd + 1
+				if _, err := tx.Exec(`UPDATE disc_executions SET queue_order=?, rev=? WHERE id=? AND state IN `+inList(pendingStates), ord, rev, x.ID); err != nil {
+					return err
+				}
+				prevOrd = ord
+				continue
+			}
+			ord := prevOrd + 1
+			if _, err := tx.Exec(`UPDATE disc_executions SET queue_order=?, rev=? WHERE id=? AND state='queued'`, ord, rev, x.ID); err != nil {
+				return err
+			}
+			prevOrd = ord
+		}
+		out, err = collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+
+			inList(append(append([]string{}, activeStates...), pendingStates...))+` ORDER BY `+execQueueOrderSQL, memberID)
+		return err
+	})
+	return out, err
 }
 
 // ActiveExecutions 是所有正在进行的轮次（同目录并发检查、启动对账）。
@@ -2152,7 +2348,8 @@ func (s *Store) RetryExecution(id, newID string, at time.Time) (Execution, error
 		}
 		nx = Execution{ID: newID, Discussion: x.Discussion, Member: m.ID, Message: x.Message, RetryOf: x.ID, State: ExecQueued,
 			Agent: m.Agent, Model: m.Model, Effort: m.Effort, Role: m.Role, WorkspaceID: m.WorkspaceID, WorkspaceLabel: m.WorkspaceLabel,
-			ConfigVersion: m.ConfigVersion, Rev: rev, CreatedAt: at, Owner: m.Owner, Generation: m.Generation, Root: x.Root, Depth: x.Depth}
+			ConfigVersion: m.ConfigVersion, Rev: rev, CreatedAt: at, Owner: m.Owner, Generation: m.Generation, Root: x.Root, Depth: x.Depth,
+			QueueOrder: nextMemberQueueOrder(tx, m.ID, ms(at))}
 		// 一轮只能重试一次（retry_of 唯一）：重复点、CLI 重跑都不会多排
 		if err := insertExecution(tx, nx); errors.Is(err, ErrConflict) {
 			return ErrRetried
@@ -2381,7 +2578,7 @@ func mergeFollowers(tx querier, x Execution, at time.Time) error {
 	if err != nil || head.Kind != DiscUser {
 		return err
 	}
-	queue, err := collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+inList(pendingStates)+` AND id!=? ORDER BY created_at, rowid`, x.Member, x.ID)
+	queue, err := collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+inList(pendingStates)+` AND id!=? ORDER BY `+execQueueOrderSQL, x.Member, x.ID)
 	if err != nil {
 		return err
 	}
@@ -2622,8 +2819,9 @@ func (s *Store) BindWorker(execID string, t Task) error {
 		if !ok {
 			return ErrStaleRound
 		}
-		_, err = tx.Exec(`UPDATE disc_members SET task_id=?, worker=?, worker_config=?, rev=(SELECT rev FROM discussions WHERE key=?) WHERE id=?`,
-			t.ID, t.Worker, x.ConfigVersion, x.Discussion, x.Member)
+		// 若 starting 期间用户改了配置导致 config_version 前进，必须保留 apply_pending=1，等本轮结束后换新 worker。
+		_, err = tx.Exec(`UPDATE disc_members SET task_id=?, worker=?, worker_config=?, apply_pending=CASE WHEN config_version != ? THEN 1 ELSE 0 END, rev=(SELECT rev FROM discussions WHERE key=?) WHERE id=?`,
+			t.ID, t.Worker, x.ConfigVersion, x.ConfigVersion, x.Discussion, x.Member)
 		return err
 	})
 }

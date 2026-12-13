@@ -169,8 +169,13 @@ func (b *discBoard) finishSend(key string, request *discDraftRequest, success bo
 		} else if d.answerQ == request.question {
 			d.answerQ = ""
 		}
-		if request.question != "" && d.multiAnswers != nil {
-			delete(d.multiAnswers, request.question)
+		if request.question != "" {
+			if d.multiAnswers != nil {
+				delete(d.multiAnswers, request.question)
+			}
+			if b.choiceNotes != nil {
+				delete(b.choiceNotes, request.question)
+			}
 		}
 	})
 }

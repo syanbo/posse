@@ -8,7 +8,9 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/errtext"
 	"posse/internal/lark"
+	"posse/internal/store"
 )
 
 // discMaxTargets 是一条消息最多同时 @ 的成员数，和 store.MaxTargets 一致。
@@ -37,12 +39,15 @@ type discExecTraceEvent struct {
 }
 
 type discExecTraceSummary struct {
-	Tools    int                  `json:"tools,omitempty"`
-	Commands int                  `json:"commands,omitempty"`
-	Skills   int                  `json:"skills,omitempty"`
-	MCP      int                  `json:"mcp,omitempty"`
-	Web      int                  `json:"web,omitempty"`
-	Events   []discExecTraceEvent `json:"events,omitempty"`
+	Tools    int                   `json:"tools,omitempty"`
+	Commands int                   `json:"commands,omitempty"`
+	Skills   int                   `json:"skills,omitempty"`
+	MCP      int                   `json:"mcp,omitempty"`
+	Web      int                   `json:"web,omitempty"`
+	Failed   int                   `json:"failed,omitempty"`
+	Events   []discExecTraceEvent  `json:"events,omitempty"`
+	Files    []store.ExecTraceFile `json:"files,omitempty"`
+	Tests    []store.ExecTraceTest `json:"tests,omitempty"`
 }
 
 type discExecTrace struct {
@@ -112,8 +117,8 @@ func (a *app) discProgressLine(p discProgress) {
 	})
 }
 
-// discLiveDraftBlock 在进行中的原生机器人执行卡内展示实时流式回复草稿，
-// 回合定稿后由正式 Markdown 回复消息无缝接替。
+// discLiveDraftBlock 在进行中的原生机器人执行卡内以 Markdown 原位渲染实时流式回复草稿，
+// 超长草稿按自然换行/段落边界折叠前段，避免突兀截断和定稿后的版式跳动。
 func (a *app) discLiveDraftBlock(execID, draft string) {
 	c := ui.Current()
 	text := strings.TrimSpace(draft)
@@ -121,13 +126,27 @@ func (a *app) discLiveDraftBlock(execID, draft string) {
 		return
 	}
 	const maxDraftRunes = 4000
+	truncated := false
 	if r := []rune(text); len(r) > maxDraftRunes {
-		text = "…\n" + string(r[len(r)-maxDraftRunes:])
+		truncated = true
+		tail := string(r[len(r)-maxDraftRunes:])
+		if idx := strings.Index(tail, "\n\n"); idx >= 0 && idx < len(tail)/2 {
+			tail = strings.TrimSpace(tail[idx+2:])
+		} else if idx := strings.IndexByte(tail, '\n'); idx >= 0 && idx < len(tail)/3 {
+			tail = strings.TrimSpace(tail[idx+1:])
+		}
+		text = tail
 	}
-	t := currentTheme(c)
+	t, m := currentTheme(c), L()
 	p := colors(t)
-	ui.Column().Key("draft-"+execID).Style(s.Padding(8, 12), s.Radius(rSmall), s.Background(p.card), s.BorderWidth(hairline), s.BorderColor(p.line), s.MinWidth(0)).Children(func() {
-		ui.Text(text).Style(s.FontSize(fsBody), s.TextColor(s.Palette.Text), s.LineHeight(1.5)).Selectable()
+	blocks := parseMarkdown(text)
+	ui.Column().Key("draft-"+execID).Style(s.Gap(6), s.Padding(8, 12), s.Radius(rSmall), s.Background(p.card), s.BorderWidth(hairline), s.BorderColor(p.line), s.MinWidth(0)).Children(func() {
+		if truncated {
+			ui.Text(m.DiscDraftTruncated()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
+		}
+		ui.Column().Key("draft-md-" + execID).Selectable().Children(func() {
+			mdView{size: a.mdSize()}.page(blocks)
+		})
 	})
 }
 
@@ -201,9 +220,10 @@ func (a *app) discTraceToggleAt(x discExec, openKey string, open bool) {
 }
 
 // discTracePanel 展开展示这一轮的工具/命令/技能/网页调用时间线（左侧细线缩进，不另画闭合框）。
-func (a *app) discTracePanel(x discExec) {
+func (a *app) discTracePanel(d *discDetail, x discExec) {
 	c := ui.Current()
 	t, m := currentTheme(c), L()
+	p := colors(t)
 	b := &a.disc
 	tr, has := b.traceData[x.ID]
 	active := x.State == "running" || x.State == "waiting"
@@ -217,20 +237,53 @@ func (a *app) discTracePanel(x discExec) {
 		}
 	}
 	ui.Row().Key("trace-panel-"+x.ID).Style(s.Gap(8), s.Padding(4, 0), s.MinWidth(0)).Children(func() {
-		ui.Box().Style(s.Width(2), s.AlignSelf(s.Stretch), s.Radius(full(2)), s.Background(colors(t).line), s.NoShrink(true))
-		ui.Column().Style(s.Gap(4), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
+		ui.Box().Style(s.Width(2), s.AlignSelf(s.Stretch), s.Radius(full(2)), s.Background(p.line), s.NoShrink(true))
+		ui.Column().Style(s.Gap(6), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
 			if !has && b.traceBusy[x.ID] {
 				ui.Text(m.DiscTraceLoading()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				return
+			}
+			// 汇总头：工具数、命令数、失败数与终端入口
+			if tr.Summary.Tools > 0 || tr.Summary.Commands > 0 || tr.Summary.Failed > 0 || (d != nil && d.alive(x)) {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					if tr.Summary.Tools > 0 {
+						discTag(m.DiscTraceStatsTools(tr.Summary.Tools), p.wash, s.Palette.TextMuted, s.FontFeatures("tnum"))
+					}
+					if tr.Summary.Commands > 0 {
+						discTag(m.DiscTraceStatsCmds(tr.Summary.Commands), p.wash, s.Palette.TextMuted, s.FontFeatures("tnum"))
+					}
+					if tr.Summary.Failed > 0 {
+						discTag(m.DiscTraceFailedCount(tr.Summary.Failed), soft(t, s.Palette.Danger), s.Palette.Danger, s.FontFeatures("tnum"))
+					}
+					if d != nil && d.alive(x) {
+						btn := ui.Row().Key("trace-term-"+x.ID).Style(
+							s.Gap(4), s.Padding(2, 6), s.Radius(rSmall), s.Align(s.Center),
+							s.Background(s.Transparent), s.Hover(s.Background(p.wash)), hoverColorTransition,
+						).Role(ui.RoleButton).Label(m.DiscOpenTerminal())
+						pressable(btn)
+						btn.Children(func() {
+							ui.Icon(iconTerminal).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent))
+							ui.Text(m.DiscOpenTerminal()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+						})
+						btn.OnClick(func() {
+							a.openDiscWorkerTerminal(x.WorkspaceID, x.Worker)
+							a.markDirty()
+						})
+					}
+				})
 			}
 			if len(tr.Summary.Events) == 0 {
 				ui.Text(m.DiscTraceEmpty()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				return
 			}
 			events := tr.Summary.Events
-			// 卡片里最多展最近 20 条，避免超长过程撑爆消息流；完整记录进终端看
+			totalEvents := max(tr.EventCount, len(events))
+			// 卡片里最多展最近 20 条，超限时明确提示已截断并可打开终端查看完整过程
 			if len(events) > 20 {
 				events = events[len(events)-20:]
+			}
+			if totalEvents > len(events) {
+				ui.Text(m.DiscTraceTruncated(len(events), totalEvents)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 			}
 			for i, ev := range events {
 				a.discTraceEventRow(x.ID, i, ev)
@@ -367,7 +420,8 @@ func discExecModelLabel(x discExec) string {
 	return lark.FormatModelLabel(x.Agent, x.Model, x.Effort)
 }
 
-// discPermCard 在执行卡内嵌展示待裁决的工具权限审批（复刻飞书审批卡的允许 / 本会话允许同类 / 拒绝闭环）。
+// discPermCard 在执行卡内嵌展示待裁决的工具权限审批：
+// 展示目录、工具、可展开的完整命令、明确单次/本会话同类/拒绝范围，防重提交并在失败时保留卡片可恢复。
 func (a *app) discPermCard(perm discPerm) {
 	c := ui.Current()
 	a = a.windowOwner()
@@ -375,6 +429,14 @@ func (a *app) discPermCard(perm discPerm) {
 	p := colors(t)
 	b := &a.disc
 	busy := b.permBusy[perm.ID]
+	fullText := strings.TrimSpace(perm.FullCommand)
+	if fullText == "" {
+		fullText = strings.TrimSpace(perm.Summary)
+	}
+	expanded := b.permExpanded[perm.ID]
+	needsExpand := strings.Count(fullText, "\n") >= 4 || len([]rune(fullText)) > 220
+	errMsg := b.permErr[perm.ID]
+
 	ui.Row().Key("perm-"+perm.ID).Style(s.Gap(8), s.Padding(8), s.Radius(rControl), s.Background(soft(t, p.honey)), s.Align(s.Stretch)).Children(func() {
 		ui.Box().Style(s.Width(3), s.AlignSelf(s.Stretch), s.Radius(full(3)), s.Background(p.honey), s.NoShrink(true))
 		ui.Column().Style(s.Gap(6), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
@@ -385,23 +447,71 @@ func (a *app) discPermCard(perm discPerm) {
 					ui.Text(perm.Tool).Style(s.FontSize(fsSmall), s.Font(monoFont), s.FontWeight(s.Weight(fwMedium)), s.TextColor(s.Palette.Text), s.Padding(2, 6), s.Radius(rSmall), s.Background(p.card), s.SingleLine(true), s.NoShrink(true))
 				}
 			})
-			if strings.TrimSpace(perm.Summary) != "" {
-				ui.Box().Style(s.Padding(6, 8), s.Radius(rSmall), s.Background(p.code)).Children(func() {
-					ui.Text(strings.TrimSpace(perm.Summary)).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.LineHeight(1.4), s.MaxLines(6)).Selectable()
+			if strings.TrimSpace(perm.Workspace) != "" {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text(m.DiscPermWorkspaceLabel()+":").Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					ui.Text(perm.Workspace).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Shrink(1), s.MinWidth(0)).Tooltip(perm.Workspace).Selectable()
 				})
+			}
+			if fullText != "" {
+				ui.Column().Style(s.Gap(4), s.Padding(6, 8), s.Radius(rSmall), s.Background(p.code)).Children(func() {
+					txt := ui.Text(fullText).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.Text), s.LineHeight(1.4)).Selectable()
+					if needsExpand && !expanded {
+						txt.Style(s.MaxLines(5))
+					}
+					if needsExpand {
+						lbl := m.DiscPermFullCommand()
+						if expanded {
+							lbl = m.DiscPermHideCommand()
+						}
+						btn := ui.Row().Key("perm-exp-"+perm.ID).Style(
+							s.Padding(2, 4), s.Radius(rSmall), s.Background(s.Transparent), s.Hover(s.Background(p.wash)), hoverColorTransition,
+						).Role(ui.RoleButton).Label(lbl)
+						pressable(btn)
+						btn.Children(func() { ui.Text(lbl).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Accent)) })
+						btn.OnClick(func() {
+							if b.permExpanded == nil {
+								b.permExpanded = map[string]bool{}
+							}
+							b.permExpanded[perm.ID] = !expanded
+							a.markDirty()
+						})
+					}
+				})
+			}
+			scopeText := m.DiscPermScopeOnce()
+			if perm.RuleLabel != "" {
+				scopeText = m.DiscPermScopeOnce() + " · " + m.DiscPermScopeSession(perm.RuleLabel)
+			}
+			ui.Text(scopeText).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.35))
+			if errMsg != "" {
+				ui.Text(m.DiscPermErrorRetry(errMsg)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
 			}
 			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 				decide := func(behavior string) {
+					if b.permBusy[perm.ID] {
+						return
+					}
 					if b.permBusy == nil {
 						b.permBusy = map[string]bool{}
 					}
 					b.permBusy[perm.ID] = true
+					delete(b.permErr, perm.ID)
 					a.markDirty()
 					q := a.discussionRequest()
 					go func() {
-						_ = q.call("discussion.permission.decide", map[string]any{"permId": perm.ID, "behavior": behavior}, nil, 10*time.Second)
-						// 用 a.update 而非 q.update，避免期间触发 jumpLatest 推进 discGen 导致 permBusy 永久残留。
-						a.update(func() { delete(a.disc.permBusy, perm.ID) })
+						err := q.call("discussion.permission.decide", map[string]any{"permId": perm.ID, "behavior": behavior}, nil, 10*time.Second)
+						a.update(func() {
+							delete(a.disc.permBusy, perm.ID)
+							if err != nil {
+								if a.disc.permErr == nil {
+									a.disc.permErr = map[string]string{}
+								}
+								a.disc.permErr[perm.ID] = errtext.Text(err)
+							} else {
+								delete(a.disc.permErr, perm.ID)
+							}
+						})
 						q.refresh()
 					}()
 				}
@@ -455,39 +565,43 @@ func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
 		wsLabel = a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)
 	}
 	dur := execDurationText(x, a.markDirty)
-	if modelLabel == "" && wsLabel == "" && dur == "" && !traceable {
+	hasDeliv := x.Deliverable != nil && (len(x.Deliverable.Files) > 0 || len(x.Deliverable.Tests) > 0)
+	if modelLabel == "" && wsLabel == "" && dur == "" && !traceable && !hasDeliv {
 		return
 	}
 	ui.Column().Key("reply-meta-"+msg.ID).Style(s.Gap(4), s.MinWidth(0)).Children(func() {
-		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			wrote := false
-			sep := func() {
-				if wrote {
-					ui.Text("·").Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
+		a.discDeliverableBar(d, x)
+		if modelLabel != "" || wsLabel != "" || dur != "" || traceable {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				wrote := false
+				sep := func() {
+					if wrote {
+						ui.Text("·").Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
+					}
+					wrote = true
 				}
-				wrote = true
-			}
-			if modelLabel != "" {
-				sep()
-				ui.Text(modelLabel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
-			}
-			if wsLabel != "" {
-				sep()
-				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(1), s.MinWidth(0)).Children(func() {
-					ui.Icon(iconBranch).Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
-					ui.Text(wsLabel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Shrink(1), s.MinWidth(0))
-				})
-			}
-			if dur != "" {
-				sep()
-				ui.Text(dur).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-			}
-			if traceable {
-				a.discTraceToggleAt(x, openKey, traceOpen)
-			}
-		})
+				if modelLabel != "" {
+					sep()
+					ui.Text(modelLabel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+				}
+				if wsLabel != "" {
+					sep()
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(1), s.MinWidth(0)).Children(func() {
+						ui.Icon(iconBranch).Style(s.FontSize(fsSmall), s.TextColor(p.faint), s.NoShrink(true))
+						ui.Text(wsLabel).Style(s.FontSize(fsSmall), s.Font(monoFont), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Shrink(1), s.MinWidth(0))
+					})
+				}
+				if dur != "" {
+					sep()
+					ui.Text(dur).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				}
+				if traceable {
+					a.discTraceToggleAt(x, openKey, traceOpen)
+				}
+			})
+		}
 		if traceOpen {
-			a.discTracePanel(x)
+			a.discTracePanel(d, x)
 		}
 	})
 }

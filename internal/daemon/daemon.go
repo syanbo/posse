@@ -817,6 +817,12 @@ func Run(ctx context.Context, cfg Config) error {
 		launcher: agent.Launcher{Exe: hookExe, Home: cfg.Home}, runtime: spawn.RuntimeDirFor(exe, cfg.Home, Edition),
 		awake: newAwake(cfg.Home), userZdotdir: userZdotdir(cfg.Home), host: host.Local{}}
 	d.perms.SetRootsResolver(d.larkReadOnlyRoots)
+	d.perms.SetWorkspaceResolver(func(terminalID string) string {
+		if s := d.liveSession(terminalID); s != nil {
+			return s.Dir
+		}
+		return ""
+	})
 	d.perms.SetDiscussionWatcher(d.isDiscussionWorkerTerminal, d.taskNotify)
 
 	if err := d.launcher.EnsureAntigravityHooks(); err != nil {
@@ -1268,6 +1274,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("discussion.retry", d.discRetry)
 	srv.Handle("discussion.confirm", d.discConfirm)
 	srv.Handle("discussion.isolate", d.discIsolate)
+	srv.Handle("discussion.queue.reorder", d.discQueueReorder)
 	srv.Handle("discussion.read", d.discRead)
 	srv.Handle("discussion.ack", d.discAck)
 	srv.Handle("discussion.pending", d.discPending)
@@ -1316,6 +1323,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("bot.chat.open", d.roleChatOpen)
 	srv.Handle("bot.chat.create", d.roleChatCreate)
 	srv.Handle("bot.chat.workspace", d.roleChatWorkspace)
+	srv.Handle("bot.chat.config", d.roleChatConfig)
 	srv.Handle("bot.chat.reset", d.roleChatReset)
 	srv.Handle("role.list", d.roleList)
 	srv.Handle("role.get", d.roleGet)
@@ -1336,6 +1344,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("role.chat.open", d.roleChatOpen)
 	srv.Handle("role.chat.create", d.roleChatCreate)
 	srv.Handle("role.chat.workspace", d.roleChatWorkspace)
+	srv.Handle("role.chat.config", d.roleChatConfig)
 	srv.Handle("role.chat.reset", d.roleChatReset)
 	srv.Handle("squad.list", d.squadList)
 	srv.Handle("squad.save", d.squadSave)

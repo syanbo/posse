@@ -35,6 +35,18 @@ type ExecTraceEvent struct {
 	Failed bool      `json:"failed,omitempty"` // 调用失败或被拒
 }
 
+// ExecTraceFile 是本轮执行中通过写入/编辑工具可靠改动的工作区内相对路径文件。
+type ExecTraceFile struct {
+	Path string `json:"path"`
+	Op   string `json:"op,omitempty"` // write | edit | delete
+}
+
+// ExecTraceTest 是本轮执行中真实运行过的测试命令及其结果。
+type ExecTraceTest struct {
+	Command string `json:"command"`
+	Status  string `json:"status"` // passed | failed | unknown
+}
+
 // ExecTraceSummary 是一轮执行的过程汇总与精简事件时间线。
 type ExecTraceSummary struct {
 	Tools    int              `json:"tools,omitempty"`
@@ -42,7 +54,22 @@ type ExecTraceSummary struct {
 	Skills   int              `json:"skills,omitempty"`
 	MCP      int              `json:"mcp,omitempty"`
 	Web      int              `json:"web,omitempty"`
+	Failed   int              `json:"failed,omitempty"`
 	Events   []ExecTraceEvent `json:"events,omitempty"`
+	Files    []ExecTraceFile  `json:"files,omitempty"`
+	Tests    []ExecTraceTest  `json:"tests,omitempty"`
+}
+
+// ExecTraceDeliverable 是随 discussion.show 批量下发的轻量交付摘要（不含完整时间线）。
+type ExecTraceDeliverable struct {
+	Tools    int             `json:"tools,omitempty"`
+	Commands int             `json:"commands,omitempty"`
+	Skills   int             `json:"skills,omitempty"`
+	MCP      int             `json:"mcp,omitempty"`
+	Web      int             `json:"web,omitempty"`
+	Failed   int             `json:"failed,omitempty"`
+	Files    []ExecTraceFile `json:"files,omitempty"`
+	Tests    []ExecTraceTest `json:"tests,omitempty"`
 }
 
 // ExecTrace 是本机保存的一轮执行过程锚点与摘要。
@@ -75,25 +102,51 @@ func (s *Store) SaveExecTraceAnchor(execID, agentName, sessionID, path string, s
 	return err
 }
 
-// FinalizeExecTrace 保存本轮结束时的偏移量与精简过程摘要。
+// FinalizeExecTrace 保存本轮结束时的偏移量与精简过程摘要；
+// 当落盘了真实过程事件或交付物（文件改动、测试结果等）且内容有新增/变化时，推进本机讨论与执行 rev，
+// 让桌面端与手机端的 discussion.show(since=prevRev) 增量拉取能收到迟到的异步固化结果。
 func (s *Store) FinalizeExecTrace(execID, agentName, sessionID, path string, endOffset int64, sum ExecTraceSummary, count int, at time.Time) error {
 	if execID == "" {
 		return nil
 	}
 	b, _ := json.Marshal(sum)
-	_, err := s.db.Exec(`INSERT INTO disc_exec_trace(exec_id,agent,session_id,transcript_path,end_offset,summary_json,event_count,finalized,updated_at)
-		VALUES(?,?,?,?,?,?,?,1,?)
-		ON CONFLICT(exec_id) DO UPDATE SET
-			agent=CASE WHEN excluded.agent!='' THEN excluded.agent ELSE disc_exec_trace.agent END,
-			session_id=CASE WHEN excluded.session_id!='' THEN excluded.session_id ELSE disc_exec_trace.session_id END,
-			transcript_path=CASE WHEN excluded.transcript_path!='' THEN excluded.transcript_path ELSE disc_exec_trace.transcript_path END,
-			end_offset=MAX(disc_exec_trace.end_offset, excluded.end_offset),
-			summary_json=excluded.summary_json,
-			event_count=excluded.event_count,
-			finalized=1,
-			updated_at=excluded.updated_at`,
-		execID, agentName, sessionID, path, endOffset, string(b), count, ms(at))
-	return err
+	sumJSON := string(b)
+	hasDeliverable := count > 0 || len(sum.Files) > 0 || len(sum.Tests) > 0 ||
+		sum.Tools > 0 || sum.Commands > 0 || sum.Skills > 0 || sum.MCP > 0 || sum.Web > 0 || sum.Failed > 0
+	return s.withTx(func(tx *sql.Tx) error {
+		var prevJSON string
+		var prevCount, prevFin int
+		prevExists := tx.QueryRow(`SELECT summary_json, event_count, finalized FROM disc_exec_trace WHERE exec_id=?`, execID).
+			Scan(&prevJSON, &prevCount, &prevFin) == nil
+
+		if _, err := tx.Exec(`INSERT INTO disc_exec_trace(exec_id,agent,session_id,transcript_path,end_offset,summary_json,event_count,finalized,updated_at)
+			VALUES(?,?,?,?,?,?,?,1,?)
+			ON CONFLICT(exec_id) DO UPDATE SET
+				agent=CASE WHEN excluded.agent!='' THEN excluded.agent ELSE disc_exec_trace.agent END,
+				session_id=CASE WHEN excluded.session_id!='' THEN excluded.session_id ELSE disc_exec_trace.session_id END,
+				transcript_path=CASE WHEN excluded.transcript_path!='' THEN excluded.transcript_path ELSE disc_exec_trace.transcript_path END,
+				end_offset=MAX(disc_exec_trace.end_offset, excluded.end_offset),
+				summary_json=excluded.summary_json,
+				event_count=excluded.event_count,
+				finalized=1,
+				updated_at=excluded.updated_at`,
+			execID, agentName, sessionID, path, endOffset, sumJSON, count, ms(at)); err != nil {
+			return err
+		}
+		if !hasDeliverable || (prevExists && prevFin != 0 && prevJSON == sumJSON && prevCount == count) {
+			return nil
+		}
+		var discKey string
+		if err := tx.QueryRow(`SELECT discussion FROM disc_executions WHERE id=?`, execID).Scan(&discKey); err != nil || discKey == "" {
+			return nil
+		}
+		rev, err := bump(tx, discKey)
+		if err != nil {
+			return nil
+		}
+		_, err = tx.Exec(`UPDATE disc_executions SET rev=? WHERE id=?`, rev, execID)
+		return err
+	})
 }
 
 // ExecTrace 读一轮执行的本机过程记录。
@@ -143,6 +196,50 @@ func (s *Store) ExecTraceCounts(execIDs []string) map[string]int {
 		var n int
 		if rows.Scan(&id, &n) == nil {
 			out[id] = n
+		}
+	}
+	return out
+}
+
+// ExecTraceDeliverables 批量取已固化执行轮次的轻量交付摘要（文件改动、测试结果与分类计数）。
+func (s *Store) ExecTraceDeliverables(execIDs []string) map[string]ExecTraceDeliverable {
+	out := map[string]ExecTraceDeliverable{}
+	if len(execIDs) == 0 {
+		return out
+	}
+	q := `SELECT exec_id, summary_json FROM disc_exec_trace WHERE finalized=1 AND summary_json!='' AND exec_id IN (?`
+	args := make([]any, len(execIDs))
+	args[0] = execIDs[0]
+	for i := 1; i < len(execIDs); i++ {
+		q += `,?`
+		args[i] = execIDs[i]
+	}
+	rows, err := s.reader().Query(q+`)`, args...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, raw string
+		if rows.Scan(&id, &raw) != nil || raw == "" {
+			continue
+		}
+		var sum ExecTraceSummary
+		if json.Unmarshal([]byte(raw), &sum) != nil {
+			continue
+		}
+		if sum.Tools == 0 && sum.Commands == 0 && sum.Skills == 0 && sum.MCP == 0 && sum.Web == 0 && sum.Failed == 0 && len(sum.Files) == 0 && len(sum.Tests) == 0 {
+			continue
+		}
+		out[id] = ExecTraceDeliverable{
+			Tools:    sum.Tools,
+			Commands: sum.Commands,
+			Skills:   sum.Skills,
+			MCP:      sum.MCP,
+			Web:      sum.Web,
+			Failed:   sum.Failed,
+			Files:    sum.Files,
+			Tests:    sum.Tests,
 		}
 	}
 	return out

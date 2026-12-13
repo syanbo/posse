@@ -76,6 +76,7 @@ type discMember struct {
 	Access                                                                                                      string // 还有谁能 @ 它：空是只有拥有者，all 是所有人，否则是逗号分隔的指纹
 	BotID                                                                                                       string // 关联的全局角色 ID（若有）
 	Permission                                                                                                  string // 成员权限档位（"" | ask | skip | readonly）
+	ApplyPending                                                                                                bool   // 忙时暂存的配置改动将在下一轮派发前自动轮换生效
 }
 
 type discAttachment struct {
@@ -88,6 +89,7 @@ type discMessage struct {
 	Seq, Rev                                                                                                                           int64
 	Targets                                                                                                                            []discTargetRef
 	Attachments                                                                                                                        []discAttachment
+	Card                                                                                                                               *store.ExternalCard
 	KeyAt                                                                                                                              *time.Time
 	CreatedAt                                                                                                                          time.Time
 	AuthorID, Mention, MentionName, KeyBy                                                                                              string
@@ -107,12 +109,13 @@ func (m discMessage) targetList() []discTargetRef {
 
 type discExec struct {
 	ID, Discussion, Member, Message, RetryOf, State, Reason, TaskID, Worker, Agent, Model, Effort, Role, WorkspaceID, WorkspaceLabel, Reply string
-	ConfigVersion, Rev                                                                                                                      int64
+	ConfigVersion, Rev, QueueOrder                                                                                                          int64
 	Confirmed, Terminal                                                                                                                     bool
 	ContextLen, Acked, TraceCount                                                                                                           int
 	CreatedAt                                                                                                                               time.Time
 	StartedAt, EndedAt                                                                                                                      *time.Time
 	Owner                                                                                                                                   string
+	Deliverable                                                                                                                             *store.ExecTraceDeliverable
 }
 
 type discList struct {
@@ -122,30 +125,47 @@ type discList struct {
 }
 
 type discPerm struct {
-	ID        string    `json:"id"`
-	ExecID    string    `json:"execId"`
-	Worker    string    `json:"worker"`
-	Member    string    `json:"member"`
-	Agent     string    `json:"agent"`
-	Tool      string    `json:"tool"`
-	Summary   string    `json:"summary"`
-	RuleLabel string    `json:"ruleLabel,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          string    `json:"id"`
+	ExecID      string    `json:"execId"`
+	Worker      string    `json:"worker"`
+	Member      string    `json:"member"`
+	Agent       string    `json:"agent"`
+	Tool        string    `json:"tool"`
+	Summary     string    `json:"summary"`
+	FullCommand string    `json:"fullCommand,omitempty"`
+	Workspace   string    `json:"workspace,omitempty"`
+	RuleLabel   string    `json:"ruleLabel,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+type discResolvedPerm struct {
+	ID         string    `json:"id"`
+	Worker     string    `json:"worker"`
+	Agent      string    `json:"agent"`
+	Tool       string    `json:"tool"`
+	Summary    string    `json:"summary"`
+	Workspace  string    `json:"workspace,omitempty"`
+	RuleLabel  string    `json:"ruleLabel,omitempty"`
+	Behavior   string    `json:"behavior"`
+	Source     string    `json:"source"`
+	CreatedAt  time.Time `json:"createdAt"`
+	ResolvedAt time.Time `json:"resolvedAt"`
 }
 
 type discView struct {
-	Discussion  discSummary
-	Members     []discMember
-	Messages    []discMessage
-	Executions  []discExec
-	Key         []discMessage
-	More        bool
-	MoreAfter   bool
-	Delta       bool
-	Live        map[string]string       // worker 终端 ID → agent 状态，"gone" 是终端不在了
-	Progress    map[string]discProgress // 活跃执行的实时进度（仅本机拥有）
-	Permissions []discPerm              // 活跃 worker 上挂起等待审批的工具权限请求（仅本机拥有）
-	Collab      *discCollab             // 局域网协作的状态：分享的、加入的讨论才有，每次都带
+	Discussion          discSummary
+	Members             []discMember
+	Messages            []discMessage
+	Executions          []discExec
+	Key                 []discMessage
+	More                bool
+	MoreAfter           bool
+	Delta               bool
+	Live                map[string]string       // worker 终端 ID → agent 状态，"gone" 是终端不在了
+	Progress            map[string]discProgress // 活跃执行的实时进度（仅本机拥有）
+	Permissions         []discPerm              // 活跃 worker 上挂起等待审批的工具权限请求（仅本机拥有）
+	ResolvedPermissions []discResolvedPerm      // 近期已裁决的工具权限回显（含决策来源）
+	Collab              *discCollab             // 局域网协作的状态：分享的、加入的讨论才有，每次都带
 }
 
 // discPoll 是一次轮询拿到的讨论数据：列表（序号没变时 Items 为空）和打开的讨论（全量或增量）。
@@ -193,6 +213,7 @@ type discDetail struct {
 	live             map[string]string                     // worker 终端的实时状态，每次轮询都换
 	progress         map[string]discProgress               // 本机活跃执行的实时进度，每次轮询都换
 	perms            []discPerm                            // 本机活跃 worker 上挂起等待裁决的权限请求，每次轮询都换
+	resolvedPerms    []discResolvedPerm                    // 近期已裁决的权限审批回显（含决策来源）
 	collab           *discCollab                           // 局域网协作的状态：分享的、加入的讨论才有，每次都带
 	scroll           *ui.ScrollState                       // 每个群聊独立的滚动状态，防止分屏双群聊共用 Handle 或切焦点跳顶
 	listEl           *ui.ListElement[discListItem, string] // 当前挂载的消息区虚拟列表（按群聊独立保持）
@@ -459,6 +480,19 @@ func (d *discDetail) answerBody(questionID string) (string, bool) {
 	return body, ok
 }
 
+// hasVisibleReply 报告某轮执行对应的回复消息是否已在当前消息窗口中可见，供请求行去重过程入口。
+func (d *discDetail) hasVisibleReply(execID string) bool {
+	if execID == "" {
+		return false
+	}
+	for _, m := range d.msgs {
+		if m.Kind == "reply" && m.Execution == execID {
+			return true
+		}
+	}
+	return false
+}
+
 // merge 把增量并进来：消息按 ID 替换或按序号插入，执行、成员按 ID 替换，关键消息跟着消息的标记增减。
 func (d *discDetail) merge(v discView) {
 	d.info = v.Discussion
@@ -497,7 +531,7 @@ func (d *discDetail) merge(v discView) {
 
 func newDiscDetail(v discView) *discDetail {
 	d := &discDetail{key: v.Discussion.Key, info: v.Discussion, msgs: v.Messages, members: v.Members, keyMsgs: v.Key, more: v.More,
-		moreAfter: v.MoreAfter, rev: v.Discussion.Rev, execs: map[string]discExec{}, md: map[string][]mdBlock{}, live: v.Live, progress: v.Progress, perms: v.Permissions, collab: v.Collab,
+		moreAfter: v.MoreAfter, rev: v.Discussion.Rev, execs: map[string]discExec{}, md: map[string][]mdBlock{}, live: v.Live, progress: v.Progress, perms: v.Permissions, resolvedPerms: v.ResolvedPermissions, collab: v.Collab,
 		follow: true}
 	for _, x := range v.Executions {
 		d.execs[x.ID] = x
@@ -593,11 +627,17 @@ type discBoard struct {
 	view ui.Rect // 消息区上一帧的位置：图片只解码看得见的
 
 	// 执行过程折叠状态和按需拉取的缓存（只在内存，不写 ui.json）
-	traceOpen map[string]bool
-	traceData map[string]discExecTrace
-	traceBusy map[string]bool
-	traceAt   map[string]time.Time
-	permBusy  map[string]bool
+	traceOpen         map[string]bool
+	traceData         map[string]discExecTrace
+	traceBusy         map[string]bool
+	traceAt           map[string]time.Time
+	permBusy          map[string]bool
+	permExpanded      map[string]bool
+	permErr           map[string]string
+	extCardFallback   map[string]bool
+	inspectorExpanded map[string]bool
+	choiceNotes       map[string]string
+	pendingWorker     map[string]discBotPendingInfo
 
 	// 会话内 Tab 栏（终端 / 文件 / Diff）、内嵌终端连接与右侧复用侧边栏当前页签
 	tabStates   map[string]*discTabState
@@ -746,15 +786,29 @@ func (a *app) applyDiscussions(p *discPoll) {
 			}
 		}
 		a.discLoaded = true
+		live := make(map[string]bool, len(b.list))
+		for _, s := range b.list {
+			live[s.Key] = true
+		}
 		if len(b.details) > 0 {
-			live := make(map[string]bool, len(b.list))
-			for _, s := range b.list {
-				live[s.Key] = true
-			}
-			for k := range b.details {
+			for k, detail := range b.details {
 				if !live[k] {
+					b.pruneRemovedDetailState(detail)
 					delete(b.details, k)
 				}
+			}
+		}
+		if b.d != nil && !live[b.d.key] {
+			b.pruneRemovedDetailState(b.d)
+		}
+		for k := range b.pendingWorker {
+			if !live[k] {
+				delete(b.pendingWorker, k)
+			}
+		}
+		for k := range b.inspectorExpanded {
+			if idx := strings.LastIndex(k, ":"); idx < 0 || !live[k[:idx]] {
+				delete(b.inspectorExpanded, k)
 			}
 		}
 		if b.sel != "" && a.discussion(b.sel) == nil {
@@ -783,6 +837,7 @@ func (a *app) applyDiscussions(p *discPoll) {
 			b.d.live = v.Live
 			b.d.progress = v.Progress
 			b.d.perms = v.Permissions
+			b.d.resolvedPerms = v.ResolvedPermissions
 			b.d.collab = v.Collab
 		}
 		if b.d != nil {
@@ -790,11 +845,18 @@ func (a *app) applyDiscussions(p *discPoll) {
 				b.details = map[string]*discDetail{}
 			}
 			b.details[b.d.key] = b.d
-			if len(b.multiAnswers) > 0 {
+			if len(b.multiAnswers) > 0 || len(b.choiceNotes) > 0 {
 				for _, msg := range b.d.msgs {
 					if msg.Kind == "answer" && msg.Question != "" {
 						delete(b.multiAnswers, msg.Question)
+						delete(b.choiceNotes, msg.Question)
 					}
+				}
+			}
+			if len(b.permExpanded) > 0 || len(b.permErr) > 0 {
+				for _, rp := range b.d.resolvedPerms {
+					delete(b.permExpanded, rp.ID)
+					delete(b.permErr, rp.ID)
 				}
 			}
 			a.advanceWantedDisc(b.sel, b.d.rev, p.gen)
@@ -815,6 +877,26 @@ func (a *app) applyDiscussions(p *discPoll) {
 		} else {
 			a.markDirty()
 		}
+	}
+}
+
+func (b *discBoard) pruneRemovedDetailState(detail *discDetail) {
+	if detail == nil {
+		return
+	}
+	for _, msg := range detail.msgs {
+		delete(b.extCardFallback, msg.ID)
+		if msg.Question != "" {
+			delete(b.choiceNotes, msg.Question)
+		}
+	}
+	for _, perm := range detail.perms {
+		delete(b.permExpanded, perm.ID)
+		delete(b.permErr, perm.ID)
+	}
+	for _, rp := range detail.resolvedPerms {
+		delete(b.permExpanded, rp.ID)
+		delete(b.permErr, rp.ID)
 	}
 }
 
@@ -1535,6 +1617,8 @@ func (a *app) discDetailView(d *discDetail, visible bool) {
 		}
 		a.discPausedBanner(d)
 		a.discPipelineHandoffBar(d)
+		a.discTaskBar(d)
+		a.discQueueStrip(d)
 		a.discComposer(d)
 	})
 }
@@ -1763,13 +1847,13 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 	// 自己发的话（发言、请求、回答）靠右、强调色淡底，和别人、Agent 的消息分开
 	own := !other && (msg.Kind == "user" || msg.Kind == "answer")
 	row := ui.Row().Key(msg.ID).Style(style.Gap(12), style.Align(style.Start), style.Padding(6, discMessagePadX), style.Radius(rControl))
-	// 消息不铺底色（操作统一收在右键菜单，@ 你的靠「@你」标签），只有跳过去时高亮一下
+	// 消息不铺底色（操作统一由行尾「更多」按钮与右键菜单提供，零悬停布局抖动），只有跳过去时高亮一下
 	if b.flash == msg.ID {
 		row.Style(style.Background(p.mark))
 	}
 	row.Children(func() {
 		if own {
-			a.discOwnMessage(d, msg)
+			a.discOwnMessage(row, d, msg, archived)
 			return
 		}
 		// 头像：绑定全局角色的成员显示角色圆形头像，其余成员显示 agent 图标，人是他的头像（没有画首字）；名字按身份取最新的
@@ -1789,10 +1873,12 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 			a.personAvatar(avatar, msg.AuthorID, author, tileMedium())
 		}
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6)).Children(func() {
-			// 行高固定为 compactBox()；悬停操作条采用绝对定位浮在右上角，出现与消失零高度变化。
+			// 行高固定为 compactBox()；固定尺寸更多按钮放在同行右侧，悬停零高度变化。
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.MinHeight(compactBox())).Children(func() {
 				bodyText(author, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
 				a.discMessageTags(d, msg, p.tint)
+				ui.Spacer()
+				a.discMessageMoreButton(row, d, msg, archived)
 			})
 			a.discMessageBody(d, msg, false)
 			if msg.Kind == "reply" {
@@ -1855,26 +1941,37 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 							})
 						})
 					} else {
-						// 复刻飞书卡片 2.0 单选自适应：超过 3 项或较长时纵向全宽排布，短选项横向折行；末尾「回答…」保持次级态
+						// 复刻飞书卡片 2.0 单选自适应：超过 3 项或较长时纵向全宽排布，短选项横向折行；支持可选附言与防重复提交
 						stacked := len(msg.Choices) > 0 && discShouldStackChoices(msg.Choices)
+						if b.choiceNotes == nil {
+							b.choiceNotes = map[string]string{}
+						}
+						choiceNoteSig := ui.NewSignal(b.choiceNotes[msg.Question])
 						sendChoice := func(ch string) {
-							if !b.sending {
-								b.sending = true
-								a.sendDiscAnswer(msg.Question, ch, false)
-								a.markDirty()
+							if b.sending {
+								return
 							}
+							ans := ch
+							if note := strings.TrimSpace(choiceNoteSig.Peek()); note != "" {
+								ans = ch + "\n\n" + note
+							}
+							a.sendDiscAnswer(msg.Question, ans, false)
+							a.markDirty()
 						}
 						renderCustom := func() {
 							custom := ui.ButtonBase().Key("answer-"+msg.ID).Style(
 								style.Height(sz(24)), style.Padding(0, 8, 0, 6), style.Gap(4), style.Radius(rRow), style.Align(style.Center),
 								style.Background(style.Transparent), style.Hover(style.Background(p.fill)), hoverColorTransition,
-							).Label(m.DiscAnswerEllipsis())
+							).Label(m.DiscAnswerEllipsis()).Disabled(b.sending)
 							pressable(custom)
 							custom.Children(func() {
 								styledIcon(iconPencil, fsSmall, style.Palette.Accent)
 								smallText(m.DiscAnswerEllipsis(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.Margin(0, 0, 2*cjkLift, 0), style.SingleLine(true))
 							})
 							custom.OnClick(func() {
+								if b.sending {
+									return
+								}
 								b.answerQ, b.quote = msg.Question, ""
 								b.clearRecipients()
 								a.markDirty()
@@ -1882,31 +1979,41 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 						}
 						ui.Row().Style(style.Gap(8), style.Padding(8, 12), style.Radius(rCard), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
 							accentBar(3, p.honey)
-							if stacked {
-								ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-									for i, choice := range msg.Choices {
-										ch := choice
-										btn := ui.ButtonBase().Key(fmt.Sprint("choice-", msg.ID, "-", i)).Style(
-											style.MinHeight(sz(28)), style.Padding(4, 12), style.Radius(rRow), style.Align(style.Center),
-											style.Background(p.fill), style.Hover(style.Background(p.fillHi)), hoverColorTransition,
-										).Label(ch)
-										pressable(btn)
-										btn.Children(func() {
-											ui.Text(ch).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-										})
-										btn.OnClick(func() { sendChoice(ch) })
-									}
-									ui.Row().Style(style.Align(style.Center)).Children(renderCustom)
-								})
-							} else {
-								ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-									for i, choice := range msg.Choices {
-										ch := choice
-										pressable(compactButton(ch)).Key(fmt.Sprint("choice-", msg.ID, "-", i)).OnClick(func() { sendChoice(ch) })
-									}
-									renderCustom()
-								})
-							}
+							ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+								if stacked {
+									ui.Column().Style(style.Gap(6), style.MinWidth(0)).Children(func() {
+										for i, choice := range msg.Choices {
+											ch := choice
+											btn := ui.ButtonBase().Key(fmt.Sprint("choice-", msg.ID, "-", i)).Style(
+												style.MinHeight(sz(28)), style.Padding(4, 12), style.Radius(rRow), style.Align(style.Center),
+												style.Background(p.fill), style.Hover(style.Background(p.fillHi)), hoverColorTransition,
+											).Label(ch).Disabled(b.sending)
+											pressable(btn)
+											btn.Children(func() {
+												ui.Text(ch).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+											})
+											btn.OnClick(func() { sendChoice(ch) })
+										}
+										ui.Row().Style(style.Align(style.Center)).Children(renderCustom)
+									})
+								} else {
+									ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+										for i, choice := range msg.Choices {
+											ch := choice
+											pressable(compactButton(ch).Disabled(b.sending)).Key(fmt.Sprint("choice-", msg.ID, "-", i)).OnClick(func() { sendChoice(ch) })
+										}
+										renderCustom()
+									})
+								}
+								if len(msg.Choices) > 0 {
+									fieldInputSig(choiceNoteSig, m.DiscChoiceNotePlaceholder()).Key("cnote-" + msg.ID).OnChange(func() {
+										if b.choiceNotes == nil {
+											b.choiceNotes = map[string]string{}
+										}
+										b.choiceNotes[msg.Question] = choiceNoteSig.Peek()
+									})
+								}
+							})
 						})
 					}
 				}
@@ -1930,48 +2037,19 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 // 覆盖 Selectable() 的内置编辑菜单，避免正文右键找不到「引用 / 标为关键」。
 func (a *app) discMessageContextMenu(target ui.Element, d *discDetail, msg discMessage, archived bool) {
 	contextMenu(target, func(pm *popMenu) {
-		m := L()
-		if !archived {
-			if pm.Item(m.DiscQuote()).Chosen() {
-				a.quoteDiscMessage(d, msg)
-			}
-			keyLabel := m.DiscMarkKey()
-			if msg.KeyAt != nil {
-				keyLabel = m.DiscUnmarkKey()
-			}
-			if pm.Item(keyLabel).Chosen() {
-				go a.discussionRequest().discCall("discussion.key", map[string]any{"message": msg.ID, "on": msg.KeyAt == nil})
-			}
-		}
-		if pm.Item(m.CommonCopy()).Chosen() {
-			text := msg.Body
-			if sels := target.SelectedTexts(); len(sels) > 0 {
-				var parts []string
-				for _, s := range sels {
-					if s.Text != "" {
-						parts = append(parts, s.Text)
-					}
-				}
-				if len(parts) > 0 {
-					text = strings.Join(parts, "\n")
-				}
-			}
-			mygo.Clipboard.WriteText(text)
-		}
-		if pm.Item(m.DiscCopyID()).Chosen() {
-			mygo.Clipboard.WriteText(msg.ID)
-		}
+		a.populateDiscMessageMenu(pm, target, d, msg, archived)
 	})
 }
 
 // discOwnMessage 是自己发的一条：靠右、最宽八成，用轻淡圆角气泡承载正文与引用，和成员回复自然分层。
-func (a *app) discOwnMessage(d *discDetail, msg discMessage) {
+func (a *app) discOwnMessage(rowEl ui.Element, d *discDetail, msg discMessage, archived bool) {
 	_, p := curPalette()
 	m := L()
 	ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Start), style.Justify(style.End)).Children(func() {
 			ui.Column().Key("own-col-"+msg.ID).Style(style.Gap(4), style.Align(style.End), style.MaxWidth(style.Percent(80)), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Justify(style.End), style.MinHeight(compactBox())).Children(func() {
+					a.discMessageMoreButton(rowEl, d, msg, archived)
 					a.discMessageTags(d, msg, p.tint)
 				})
 				ui.Column().Style(style.Gap(6), style.Padding(8, 12), style.Radius(rCard), style.Background(p.wash), style.Align(style.Stretch), style.MinWidth(0)).Children(func() {
@@ -2038,7 +2116,9 @@ func (a *app) discMessageBody(d *discDetail, msg discMessage, inBubble bool) {
 	if msg.Quote != "" {
 		a.quoteBlock(d, msg.Quote, inBubble)
 	}
-	if strings.TrimSpace(msg.Body) != "" {
+	if msg.Card != nil {
+		a.discExternalCard(d, msg, msg.Card)
+	} else if strings.TrimSpace(msg.Body) != "" {
 		archived := !d.writable()
 		if msg.Kind == "reply" || msg.Kind == "delegate" {
 			blocks, ok := d.md[msg.ID]
@@ -2281,8 +2361,10 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 		}
 	}
 	lost := !mine && x.Owner != "" && !d.online(x.Owner) && (x.State == "claimed" || x.State == "starting" || x.State == "running" || x.State == "waiting")
-	// 不用你处理的（结束了的，别人电脑上正常进行的）收成一行小字，不画卡片；要处理的才是卡片
-	settled := x.State == "done" || x.State == "cancelled" || x.State == "stopped" || x.State == "merged"
+	// 不用你处理的（已完成、已合并，或不可重试的已停止/已取消）收成一行小字；
+	// 仍可重试的 stopped/cancelled 保留在 execCard 中提供符合状态的恢复入口，避免提前 return 隐藏重试按钮。
+	canRetryStopped := mine && d.writable() && member != nil && member.RemovedAt == nil && !retried(d, x)
+	settled := x.State == "done" || x.State == "merged" || ((x.State == "cancelled" || x.State == "stopped") && !canRetryStopped)
 	if !lost && (accept == "" || accept == "accepted") && (settled || !mine && (x.State == "queued" || x.State == "claimed" || x.State == "starting" || x.State == "running")) {
 		a.execLine(d, x, name, text, glyph, mine, showMember)
 		return
@@ -2291,7 +2373,8 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 	if tr, ok := b.traceData[x.ID]; ok {
 		cached = &tr
 	}
-	traceable := canShowTrace(x, mine, cached)
+	// 已完成且回复消息已在窗口可见时，过程入口统一由回复底部的 discReplyFooter 承接，避免同一轮次重复出现两个过程开关。
+	traceable := canShowTrace(x, mine, cached) && !(x.State == "done" && d.hasVisibleReply(x.ID))
 	traceOpen := traceable && b.traceOpen[x.ID]
 	dur := execDurationText(x, a.markDirty)
 	var pendingPerms []discPerm
@@ -2369,11 +2452,15 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 			for _, perm := range pendingPerms {
 				a.discPermCard(perm)
 			}
+			a.discResolvedPermStrip(d, x)
 			if traceOpen {
-				a.discTracePanel(x)
+				a.discTracePanel(d, x)
 			}
 			if x.Reason != "" && x.State != "done" {
 				mutedText(execReason(m, x), style.LineHeight(1.45)).Selectable()
+			}
+			if x.State == "held" {
+				smallText(m.DiscContinueSharedConfirmBody(), p.honey, style.LineHeight(1.4))
 			}
 			// 别人电脑上的执行：拥有者没连着时照实写，不判成完成或失败
 			if lost {
@@ -2419,13 +2506,14 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 						go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
 					})
 				case "held":
-					pressable(compactAccentButton(m.DiscContinueAnyway())).OnClick(func() {
-						go a.discussionRequest().discCall("discussion.confirm", map[string]any{"execution": x.ID})
-					})
-					pressable(compactButton(m.DiscIsolate())).OnClick(func() {
+					// 同目录冲突默认优先引导新建独立 worktree；共用目录继续为次级按钮并明确提示冲突风险。
+					pressable(compactAccentButton(m.DiscIsolate()).Key("held-iso-" + x.ID)).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.isolate", map[string]any{"execution": x.ID})
 					})
-					pressable(compactButton(m.CommonCancel())).OnClick(func() {
+					pressable(compactButton(m.DiscContinueAnyway()).Key("held-cont-" + x.ID).Tooltip(m.DiscContinueSharedConfirmBody())).OnClick(func() {
+						go a.discussionRequest().discCall("discussion.confirm", map[string]any{"execution": x.ID})
+					})
+					pressable(compactButton(m.CommonCancel()).Key("held-cancel-" + x.ID)).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.cancel", map[string]any{"execution": x.ID})
 					})
 				case "running", "waiting":
@@ -2437,8 +2525,15 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 					})
 				case "failed", "interrupted", "stopped", "cancelled":
 					if member != nil && member.RemovedAt == nil && !retried(d, x) {
-						pressable(compactButton(m.CommonRetry())).OnClick(func() {
-							go a.discussionRequest().discCall("discussion.retry", map[string]any{"execution": x.ID})
+						pressable(compactButton(m.CommonRetry()).Key("retry-" + x.ID)).OnClick(func() {
+							q := a.discussionRequest()
+							if x.State == "interrupted" || x.State == "stopped" {
+								a.confirm(m.DiscRetrySideEffectTitle(), m.DiscRetrySideEffectBody(), m.CommonRetry(), func() {
+									q.discCall("discussion.retry", map[string]any{"execution": x.ID})
+								})
+								return
+							}
+							go q.discCall("discussion.retry", map[string]any{"execution": x.ID})
 						})
 					}
 				}
@@ -2456,7 +2551,8 @@ func (a *app) execLine(d *discDetail, x discExec, name, text, glyph string, mine
 	if tr, ok := b.traceData[x.ID]; ok {
 		cached = &tr
 	}
-	traceable := canShowTrace(x, mine, cached)
+	// 已完成且回复消息已在窗口可见时，过程入口统一由回复底部的 discReplyFooter 承接，避免同一轮次重复出现两个过程开关。
+	traceable := canShowTrace(x, mine, cached) && !(x.State == "done" && d.hasVisibleReply(x.ID))
 	traceOpen := traceable && b.traceOpen[x.ID]
 	dur := execDurationText(x, a.markDirty)
 	ui.Column().Key("exec-"+x.ID).Style(style.Gap(4), style.MinWidth(0)).Children(func() {
@@ -2496,7 +2592,7 @@ func (a *app) execLine(d *discDetail, x discExec, name, text, glyph string, mine
 			}
 		})
 		if traceOpen {
-			a.discTracePanel(x)
+			a.discTracePanel(d, x)
 		}
 	})
 }
@@ -2796,6 +2892,14 @@ func (a *app) discComposer(d *discDetail) {
 				return ""
 			}
 			directBot := singleDirectBotMember(d, members)
+			var directBotRole *store.Bot
+			if directBot != nil && d.info.BotID != "" {
+				directBotRole = roleByID(d.info.BotID)
+			}
+			if question == nil && directBot != nil && d.info.BotID != "" {
+				a.discBotPendingBanner(d, directBot)
+			}
+			botBusy := directBot != nil && d.activeExecForMember(directBot.ID, "") != nil
 			placeholder := m.DiscPlaceholder()
 			if question != nil {
 				placeholder = m.DiscAnswerPlaceholder()
@@ -2808,7 +2912,11 @@ func (a *app) discComposer(d *discDetail) {
 					placeholder = m.DiscPlaceholderToMany(nm, len(b.targets)-1)
 				}
 			} else if directBot != nil {
-				placeholder = m.DiscPlaceholderTo(directBot.Name)
+				if botBusy {
+					placeholder = m.DiscQueuePlaceholder(directBot.Name)
+				} else {
+					placeholder = m.DiscPlaceholderTo(directBot.Name)
+				}
 			}
 			in = ui.TextAreaBase(textSig).Placeholder(placeholder)
 			in.Key("disc-input").Label(placeholder).Style(style.Height(sz(56)), style.FontSize(fsBody))
@@ -2897,6 +3005,9 @@ func (a *app) discComposer(d *discDetail) {
 					pressable(iconButtonSized(iconPaperclip, m.DiscAttach(), compactBox(), smallIcon())).OnClick(func() {
 						a.pickAttachments(m)
 					})
+					if directBot != nil && d.info.BotID != "" {
+						a.discBotEnvBar(d, directBot, directBotRole)
+					}
 					a.discRenderTargetChips(d, b.targets, globalRoles, "target-chip-", func(id string) { b.removeTarget(id); a.markDirty() })
 					// 1:1 机器人直聊与单机器人飞书会话默认直达该机器人，隐藏多余的「所有人」切换菜单
 					if !(directBot != nil && d.collab == nil && len(b.targets) == 0 && b.mention == "") {
@@ -3002,6 +3113,8 @@ func (a *app) discComposer(d *discDetail) {
 				verb := m.DiscSend()
 				if question != nil {
 					verb = m.TasksReplyButton()
+				} else if botBusy && len(b.targets) == 0 && b.mention == "" {
+					verb = m.DiscQueueSend()
 				}
 				discSendButton(verb, a.withKey(verb, "sendMessage"), false).Disabled(func() bool {
 					return (strings.TrimSpace(textSig.Get()) == "" && (len(b.atts) == 0 || question != nil)) || b.sending
@@ -3289,6 +3402,7 @@ func (a *app) loadPage(key, mode string, params map[string]any, jump string) {
 				d.live = v.Live
 				d.progress = v.Progress
 				d.perms = v.Permissions
+				d.resolvedPerms = v.ResolvedPermissions
 			}
 			d.holdPlace()
 			switch mode {
@@ -3520,6 +3634,12 @@ func (a *app) discPanel(d *discDetail, compact bool) {
 	members := activeMembers(d)
 	ui.ScrollView().Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Padding(12, 12, cardPad, 12), style.Gap(16)).Children(func() {
+			// 1:1 机器人直聊采用专属信息层级（身份/状态 → 执行环境 → 摘要 → 关键消息 → 会话信息与归档/并行操作），
+			// 普通多人群聊与协作群完整保留既有详情面板不丢任何功能。
+			if d.info.BotID != "" {
+				a.discBotInspector(d, members, archived, compact)
+				return
+			}
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					cardTitle(m.DiscDetails()).Style(style.Grow(1))

@@ -38,15 +38,16 @@ type ChatMessage struct {
 
 // ChatBlock 是消息里的一块。Input 保持 JSON，空字段不出现。
 type ChatBlock struct {
-	Type    string          `json:"type"`
-	Text    string          `json:"text,omitempty"`
-	Name    string          `json:"name,omitempty"`
-	Input   json.RawMessage `json:"input,omitempty"`
-	CallID  string          `json:"callId,omitempty"`
-	Output  string          `json:"output,omitempty"`
-	IsError bool            `json:"isError,omitempty"`
-	Path    string          `json:"path,omitempty"`
-	URL     string          `json:"url,omitempty"`
+	Type     string          `json:"type"`
+	Text     string          `json:"text,omitempty"`
+	Name     string          `json:"name,omitempty"`
+	Input    json.RawMessage `json:"input,omitempty"`
+	CallID   string          `json:"callId,omitempty"`
+	Output   string          `json:"output,omitempty"`
+	IsError  bool            `json:"isError,omitempty"`
+	Path     string          `json:"path,omitempty"`
+	URL      string          `json:"url,omitempty"`
+	exitCode *int            // 仅供同包过程追踪确认真实退出码，不对外序列化
 }
 
 // ChatPage 是一页消息。BeforeOffset 是这一页第一条所在行的文件偏移，HasMore 表示它前面还有。
@@ -799,6 +800,8 @@ type codexPayload struct {
 		Text             string   `json:"text"`
 		Command          []string `json:"command"`
 		AggregatedOutput string   `json:"aggregated_output"`
+		ExitCode         *int     `json:"exit_code"`
+		Status           string   `json:"status"`
 		Content          []struct {
 			Text string `json:"text"`
 		} `json:"content"`
@@ -867,9 +870,15 @@ func codexFromPayload(p *codexPayload, off, at int64, paged bool) *ChatMessage {
 			Blocks: []ChatBlock{{Type: "tool-call", Name: p.Name, CallID: firstNonEmpty(p.CallID, p.ID), Input: in}},
 		}
 	case "function_call_output", "custom_tool_call_output":
+		out := codexOutput(p.Output)
+		code, hasCode, isErr := codexOutputStatus(p.Output, out)
+		blk := ChatBlock{Type: "tool-result", CallID: firstNonEmpty(p.CallID, p.ID), Output: out, IsError: isErr}
+		if hasCode {
+			blk.exitCode = &code
+		}
 		return &ChatMessage{
 			ID: chatID(id, "", off), Role: "tool", Timestamp: stamp(at), Source: "transcript", Offset: off,
-			Blocks: []ChatBlock{{Type: "tool-result", CallID: firstNonEmpty(p.CallID, p.ID), Output: codexOutput(p.Output)}},
+			Blocks: []ChatBlock{blk},
 		}
 	default:
 		return nil
@@ -930,6 +939,74 @@ func codexCallInput(p *codexPayload) json.RawMessage {
 	return nil
 }
 
+// codexOutputStatus 从 Codex 工具回执中解析结构化退出码与错误状态：
+// 仅采信 JSON metadata.exit_code / exit_code / is_error 或 Output: 之前的官方元数据头，绝不把普通标准输出误当成功退出码。
+func codexOutputStatus(raw json.RawMessage, text string) (exitCode int, hasCode bool, isErr bool) {
+	type outMeta struct {
+		ExitCode *int   `json:"exit_code"`
+		IsError  bool   `json:"is_error"`
+		Status   string `json:"status"`
+		Metadata *struct {
+			ExitCode *int `json:"exit_code"`
+		} `json:"metadata"`
+	}
+	parseMeta := func(b []byte) (int, bool, bool, bool) {
+		b = bytes.TrimSpace(b)
+		if len(b) == 0 || b[0] != '{' {
+			return 0, false, false, false
+		}
+		var m outMeta
+		if json.Unmarshal(b, &m) != nil {
+			return 0, false, false, false
+		}
+		if m.Metadata != nil && m.Metadata.ExitCode != nil {
+			code := *m.Metadata.ExitCode
+			return code, true, code != 0 || m.IsError, true
+		}
+		if m.ExitCode != nil {
+			code := *m.ExitCode
+			return code, true, code != 0 || m.IsError, true
+		}
+		if m.IsError || strings.EqualFold(m.Status, "failed") || strings.EqualFold(m.Status, "error") {
+			return 0, false, true, true
+		}
+		return 0, false, false, false
+	}
+	if code, ok, errFlag, matched := parseMeta(raw); matched {
+		return code, ok, errFlag
+	}
+	if code, ok, errFlag, matched := parseMeta([]byte(text)); matched {
+		return code, ok, errFlag
+	}
+	// 解析 Codex exec_command 纯文本元数据头（位于 Output: 之前），防止命令正文伪造退出码。
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "apply_patch verification failed") || strings.HasPrefix(trimmed, "Failed to apply patch") {
+		return 0, false, true
+	}
+	for _, line := range strings.Split(text, "\n") {
+		l := strings.TrimSpace(line)
+		if l == "Output:" {
+			break
+		}
+		low := strings.ToLower(l)
+		var numStr string
+		switch {
+		case strings.HasPrefix(low, "process exited with code "):
+			numStr = strings.TrimSpace(l[len("process exited with code "):])
+		case strings.HasPrefix(low, "exit code:"):
+			numStr = strings.TrimSpace(l[len("exit code:"):])
+		default:
+			continue
+		}
+		if fields := strings.Fields(numStr); len(fields) > 0 {
+			if n, err := strconv.Atoi(fields[0]); err == nil {
+				return n, true, n != 0
+			}
+		}
+	}
+	return 0, false, false
+}
+
 func codexItemLine(p *codexPayload, off, at int64) *ChatMessage {
 	it := p.Item
 	id := firstNonEmpty(it.ID, p.ID)
@@ -958,8 +1035,14 @@ func codexItemLine(p *codexPayload, off, at int64) *ChatMessage {
 	case "CommandExecution":
 		b, _ := json.Marshal(map[string]any{"command": it.Command})
 		blocks := []ChatBlock{{Type: "tool-call", Name: "shell", CallID: id, Input: b}}
-		if it.AggregatedOutput != "" {
-			blocks = append(blocks, ChatBlock{Type: "tool-result", CallID: id, Output: it.AggregatedOutput})
+		isErr := (it.ExitCode != nil && *it.ExitCode != 0) || strings.EqualFold(it.Status, "failed") || strings.EqualFold(it.Status, "declined")
+		if it.AggregatedOutput != "" || it.ExitCode != nil || isErr {
+			blk := ChatBlock{Type: "tool-result", CallID: id, Output: it.AggregatedOutput, IsError: isErr}
+			if it.ExitCode != nil {
+				c := *it.ExitCode
+				blk.exitCode = &c
+			}
+			blocks = append(blocks, blk)
 		}
 		return &ChatMessage{ID: chatID(id, "", off), Role: "assistant", Blocks: blocks, Timestamp: stamp(at), Source: "transcript", Offset: off}
 	default:

@@ -179,6 +179,28 @@ func (d *Daemon) dispatchMember(m store.Member) {
 		return
 	}
 	if m.TaskID != "" {
+		if m.ApplyPending {
+			// 忙时暂存了新配置：旧轮次结束后自动轮换空闲 worker，让新模型/深度/权限/工作区真正在本轮生效。
+			if t, terr := d.store.Task(m.TaskID); terr != nil || t.Status != store.TaskRunning {
+				old, rerr := d.store.ReleaseWorker(m.ID, true)
+				if rerr != nil {
+					log.Printf("discussion %s: release worker for pending config %s: %v", m.Discussion, m.ID, rerr)
+					return
+				}
+				if old.Worker != "" {
+					d.perms.ClearTerminal(old.Worker)
+					go d.destroyTerminal(old.Worker, 2*time.Second)
+				}
+				if fresh, ferr := d.store.Member(m.ID); ferr == nil {
+					m = fresh
+				} else {
+					m.TaskID, m.Worker, m.ApplyPending = "", "", false
+				}
+				d.startRound(m, x)
+				return
+			}
+			return
+		}
 		d.continueRound(m, x)
 		return
 	}
@@ -655,9 +677,13 @@ func renderContext(src store.ContextSource) (string, []store.ContextEnd) {
 			b.WriteString(" · key message")
 		}
 		fmt.Fprintf(&b, " · id %s ---\n", m.ID)
-		b.WriteString(m.Body)
-		if !strings.HasSuffix(m.Body, "\n") {
-			b.WriteString("\n")
+		if m.Card != nil {
+			writeExternalCardMessage(&b, m.Body, m.Card)
+		} else {
+			b.WriteString(m.Body)
+			if !strings.HasSuffix(m.Body, "\n") {
+				b.WriteString("\n")
+			}
 		}
 		if len(m.Choices) > 0 {
 			b.WriteString(store.ChoiceList(m.Choices, m.Multi) + "\n")
@@ -1261,20 +1287,38 @@ type discView struct {
 	Progress map[string]discProgress `json:"progress,omitempty"`
 	// Permissions 是当前讨论活跃 worker 上挂起等待裁决的工具权限请求，同样每次都带、不推版本
 	Permissions []discPermInfo `json:"permissions,omitempty"`
+	// ResolvedPermissions 是近期已裁决的工具权限回显（含决策来源），供跨端状态同步与 UI 回显
+	ResolvedPermissions []discResolvedPermInfo `json:"resolvedPermissions,omitempty"`
 	// Collab 是局域网协作的状态（共享的或加入的讨论才有），同样每次都带
 	Collab *discCollabInfo `json:"collab,omitempty"`
 }
 
 type discPermInfo struct {
-	ID        string    `json:"id"`
-	ExecID    string    `json:"execId"`
-	Worker    string    `json:"worker"`
-	Member    string    `json:"member"`
-	Agent     string    `json:"agent"`
-	Tool      string    `json:"tool"`
-	Summary   string    `json:"summary"`
-	RuleLabel string    `json:"ruleLabel,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          string    `json:"id"`
+	ExecID      string    `json:"execId"`
+	Worker      string    `json:"worker"`
+	Member      string    `json:"member"`
+	Agent       string    `json:"agent"`
+	Tool        string    `json:"tool"`
+	Summary     string    `json:"summary"`
+	FullCommand string    `json:"fullCommand,omitempty"`
+	Workspace   string    `json:"workspace,omitempty"`
+	RuleLabel   string    `json:"ruleLabel,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+type discResolvedPermInfo struct {
+	ID         string    `json:"id"`
+	Worker     string    `json:"worker"`
+	Agent      string    `json:"agent"`
+	Tool       string    `json:"tool"`
+	Summary    string    `json:"summary"`
+	Workspace  string    `json:"workspace,omitempty"`
+	RuleLabel  string    `json:"ruleLabel,omitempty"`
+	Behavior   string    `json:"behavior"`
+	Source     string    `json:"source"`
+	CreatedAt  time.Time `json:"createdAt"`
+	ResolvedAt time.Time `json:"resolvedAt"`
 }
 
 // discMemberInfo 是成员加上 worker 终端现在的状态。
@@ -1286,8 +1330,9 @@ type discMemberInfo struct {
 
 type discExecInfo struct {
 	store.Execution
-	Terminal   bool `json:"terminal"`             // worker 终端还在
-	TraceCount int  `json:"traceCount,omitempty"` // 本机已固化的过程事件数（仅拥有者可见）
+	Terminal    bool                        `json:"terminal"`              // worker 终端还在
+	TraceCount  int                         `json:"traceCount,omitempty"`  // 本机已固化的过程事件数（仅拥有者可见）
+	Deliverable *store.ExecTraceDeliverable `json:"deliverable,omitempty"` // 本轮可靠归属的真实文件改动与测试结果
 }
 
 func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1395,11 +1440,26 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 		}
 	}
 	traceCounts := d.store.ExecTraceCounts(ownIDs)
+	deliverables := d.store.ExecTraceDeliverables(ownIDs)
 	for _, x := range xs {
 		s := d.liveSession(x.Worker)
-		v.Executions = append(v.Executions, discExecInfo{Execution: x, Terminal: x.Worker != "" && s != nil && s.Running(), TraceCount: traceCounts[x.ID]})
+		var deliv *store.ExecTraceDeliverable
+		if d0, ok := deliverables[x.ID]; ok {
+			dCopy := d0
+			deliv = &dCopy
+		}
+		v.Executions = append(v.Executions, discExecInfo{
+			Execution:   x,
+			Terminal:    x.Worker != "" && s != nil && s.Running(),
+			TraceCount:  traceCounts[x.ID],
+			Deliverable: deliv,
+		})
 	}
 	v.Live = d.discLive(disc.Key)
+	allWorkers := map[string]bool{}
+	for wid := range v.Live {
+		allWorkers[wid] = true
+	}
 	if active, err := d.store.ActiveExecutions(); err == nil {
 		var inDisc []store.Execution
 		workerExec := map[string]store.Execution{}
@@ -1410,6 +1470,7 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 				if d.mine(ax.Owner) && ax.Worker != "" {
 					workerExec[ax.Worker] = ax
 					workerSet[ax.Worker] = true
+					allWorkers[ax.Worker] = true
 				}
 			}
 		}
@@ -1419,17 +1480,37 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 			for _, req := range reqs {
 				ax := workerExec[req.TerminalID]
 				v.Permissions = append(v.Permissions, discPermInfo{
-					ID:        req.ID,
-					ExecID:    ax.ID,
-					Worker:    req.TerminalID,
-					Member:    ax.Member,
-					Agent:     req.Agent,
-					Tool:      req.Tool,
-					Summary:   req.Summary,
-					RuleLabel: req.RuleLabel,
-					CreatedAt: req.CreatedAt,
+					ID:          req.ID,
+					ExecID:      ax.ID,
+					Worker:      req.TerminalID,
+					Member:      ax.Member,
+					Agent:       req.Agent,
+					Tool:        req.Tool,
+					Summary:     req.Summary,
+					FullCommand: req.FullCommand,
+					Workspace:   req.Workspace,
+					RuleLabel:   req.RuleLabel,
+					CreatedAt:   req.CreatedAt,
 				})
 			}
+		}
+	}
+	if resolved := d.perms.ResolvedFor(allWorkers); len(resolved) > 0 {
+		v.ResolvedPermissions = make([]discResolvedPermInfo, 0, len(resolved))
+		for _, r := range resolved {
+			v.ResolvedPermissions = append(v.ResolvedPermissions, discResolvedPermInfo{
+				ID:         r.ID,
+				Worker:     r.TerminalID,
+				Agent:      r.Agent,
+				Tool:       r.Tool,
+				Summary:    r.Summary,
+				Workspace:  r.Workspace,
+				RuleLabel:  r.RuleLabel,
+				Behavior:   r.Behavior,
+				Source:     r.Source,
+				CreatedAt:  r.CreatedAt,
+				ResolvedAt: r.ResolvedAt,
+			})
 		}
 	}
 	v.Collab = d.collabInfo(disc)
@@ -1515,19 +1596,25 @@ func (d *Daemon) discUpdate(ctx context.Context, raw json.RawMessage) (any, erro
 			if err := d.store.UpdateDiscussionWorkspace(disc.Key, proj.ID, proj.Name, proj.Path, w.ID, true); err != nil {
 				return nil, discError(err)
 			}
-			if ms, merr := d.store.Members(disc.Key); merr == nil {
-				for _, m := range ms {
-					if m.RemovedAt != nil || m.BotID != disc.BotID {
-						continue
-					}
-					next := m
-					next.WorkspaceID = w.ID
-					next.WorkspaceLabel = d.workspaceLabel(w)
-					if out, _, cerr := d.commitMemberConfig(m, next); cerr == nil {
-						d.refreshLarkBindingsForMember(out)
-					}
-					break
+			ms, merr := d.store.Members(disc.Key)
+			if merr != nil {
+				_ = d.store.UpdateDiscussionWorkspace(disc.Key, disc.ProjectID, disc.ProjectName, disc.ProjectPath, disc.WorkspaceID, disc.WorkspacePinned)
+				return nil, discError(merr)
+			}
+			for _, m := range ms {
+				if m.RemovedAt != nil || m.BotID != disc.BotID {
+					continue
 				}
+				next := m
+				next.WorkspaceID = w.ID
+				next.WorkspaceLabel = d.workspaceLabel(w)
+				out, _, cerr := d.commitMemberConfig(m, next)
+				if cerr != nil {
+					_ = d.store.UpdateDiscussionWorkspace(disc.Key, disc.ProjectID, disc.ProjectName, disc.ProjectPath, disc.WorkspaceID, disc.WorkspacePinned)
+					return nil, discError(cerr)
+				}
+				d.refreshLarkBindingsForMember(out)
+				break
 			}
 			wsID = w.ID
 		} else {
@@ -2595,6 +2682,15 @@ type discPermDecideParams struct {
 
 // discPermissionDecide 从桌面端群聊详情裁决某条挂起的工具权限审批（allow | allow_session | deny）。
 func (d *Daemon) discPermissionDecide(ctx context.Context, raw json.RawMessage) (any, error) {
+	return d.discPermissionDecideFrom(raw, "desktop")
+}
+
+// discPermissionDecideMobile 从手机端裁决挂起权限审批，由常驻进程权威标记来源为 mobile。
+func (d *Daemon) discPermissionDecideMobile(ctx context.Context, raw json.RawMessage) (any, error) {
+	return d.discPermissionDecideFrom(raw, "mobile")
+}
+
+func (d *Daemon) discPermissionDecideFrom(raw json.RawMessage, source string) (any, error) {
 	p, err := decodeRPC[discPermDecideParams](raw)
 	if err != nil {
 		return nil, err
@@ -2607,13 +2703,72 @@ func (d *Daemon) discPermissionDecide(ctx context.Context, raw json.RawMessage) 
 	}
 	tid := d.perms.TerminalFor(p.PermID)
 	if tid == "" || !d.isDiscussionWorkerTerminal(tid) {
-		return map[string]any{"decided": false}, nil
+		res := map[string]any{"decided": false}
+		if prev, ok := d.perms.ResolvedStatus(p.PermID); ok && (prev.isDiscussion || d.isDiscussionWorkerTerminal(prev.TerminalID)) {
+			res["resolved"] = prev
+		}
+		return res, nil
 	}
-	ok := d.perms.Decide(p.PermID, p.Behavior, "desktop")
+	ok := d.perms.Decide(p.PermID, p.Behavior, source)
 	if ok {
 		d.taskNotify()
 	}
-	return map[string]any{"decided": ok}, nil
+	res := map[string]any{"decided": ok}
+	if !ok {
+		if prev, exists := d.perms.ResolvedStatus(p.PermID); exists && (prev.isDiscussion || d.isDiscussionWorkerTerminal(prev.TerminalID)) {
+			res["resolved"] = prev
+		}
+	}
+	return res, nil
+}
+
+type discQueueReorderParams struct {
+	Discussion string   `json:"discussion"`
+	Member     string   `json:"member"`
+	Executions []string `json:"executions"`
+}
+
+// discQueueReorder 调整成员尚未开始（state=queued）的排队顺序，保证服务端与调度器一致生效。
+func (d *Daemon) discQueueReorder(ctx context.Context, raw json.RawMessage) (any, error) {
+	p, err := decodeRPC[discQueueReorderParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.userOnly(raw); err != nil {
+		return nil, err
+	}
+	disc, err := d.discussion(p.Discussion)
+	if err != nil {
+		return nil, err
+	}
+	memberID := strings.TrimSpace(p.Member)
+	if memberID == "" {
+		tid, derr := d.defaultDirectBotTarget(ctx, disc)
+		if derr != nil {
+			return nil, derr
+		}
+		memberID = tid
+	}
+	if memberID == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "member is required")
+	}
+	m, err := d.store.Member(memberID)
+	if err != nil {
+		return nil, discError(err)
+	}
+	if m.Discussion != disc.Key {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "member %s not in discussion", memberID)
+	}
+	if !d.mine(m.Owner) {
+		return nil, notYours(m.Name)
+	}
+	queue, err := d.store.ReorderMemberQueue(disc.Key, m.ID, p.Executions)
+	if err != nil {
+		return nil, discError(err)
+	}
+	d.taskNotify()
+	d.discKick()
+	return map[string]any{"executions": queue}, nil
 }
 
 // discRetry 为失败、中断、停止、取消的请求另排一轮；不自动重试。

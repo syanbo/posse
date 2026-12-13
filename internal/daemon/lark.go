@@ -29,14 +29,16 @@ func (a larkPermAdapter) WatchPermission(req PermRequest) bool {
 	cfgModel, cfgEffort := a.d.configuredModelForTerminal(req.TerminalID)
 	model, effort := a.d.resolveLarkModel("", req.Agent, cfgModel, cfgEffort, req.TerminalID, true)
 	return gw.WatchPermission(lark.PermNotice{
-		ID:         req.ID,
-		TerminalID: req.TerminalID,
-		Agent:      req.Agent,
-		Model:      model,
-		Effort:     effort,
-		Tool:       req.Tool,
-		Summary:    req.Summary,
-		RuleLabel:  req.RuleLabel,
+		ID:          req.ID,
+		TerminalID:  req.TerminalID,
+		Agent:       req.Agent,
+		Model:       model,
+		Effort:      effort,
+		Workspace:   req.Workspace,
+		Tool:        req.Tool,
+		Summary:     req.Summary,
+		FullCommand: req.FullCommand,
+		RuleLabel:   req.RuleLabel,
 	})
 }
 

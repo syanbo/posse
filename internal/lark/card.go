@@ -472,17 +472,31 @@ func resultActionElements(botID, execID, outcome string, actions []string, acted
 
 // BuildPermissionCard 生成工具权限审批卡片（支持待审批与已决两种状态，含「本会话允许同类」按钮）。
 func BuildPermissionCard(botID, botName, agentName, wsLabel, permID, tool, summary, ruleLabel, resolvedBehavior, resolvedSource string) string {
+	return BuildPermissionCardWithContext(botID, botName, agentName, wsLabel, "", permID, tool, summary, ruleLabel, resolvedBehavior, resolvedSource)
+}
+
+// BuildPermissionCardWithContext 在审批卡上补充执行目录与明确授权范围说明（单次 / 本会话同类 / 拒绝），并在已决态回显决策来源。
+func BuildPermissionCardWithContext(botID, botName, agentName, wsLabel, workDir, permID, tool, summary, ruleLabel, resolvedBehavior, resolvedSource string) string {
 	var lines []string
 	if tool != "" {
 		lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Tool"), tool))
+	}
+	if dir := strings.TrimSpace(workDir); dir != "" {
+		lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Directory"), dir))
+	} else if strings.TrimSpace(wsLabel) != "" {
+		lines = append(lines, fmt.Sprintf("**%s**: `%s`", tr("Workspace"), strings.TrimSpace(wsLabel)))
 	}
 	if summary != "" {
 		lines = append(lines, fmt.Sprintf("```\n%s\n```", summary))
 	}
 	if resolvedBehavior == "" && resolvedSource == "" {
-		lines = append(lines, "<font color='grey'>"+tr("Only the Posse owner can approve or deny. Expires in 3 minutes.")+"</font>")
+		if ruleLabel != "" {
+			lines = append(lines, fmt.Sprintf("<font color='grey'>%s: `%s` · %s</font>", tr("Session scope"), ruleLabel, tr("Only the Posse owner can approve or deny. Expires in 3 minutes.")))
+		} else {
+			lines = append(lines, "<font color='grey'>"+tr("Only the Posse owner can approve or deny. Expires in 3 minutes.")+"</font>")
+		}
 		btns := []map[string]any{
-			cbButton(tr("Allow"), "primary_filled", map[string]any{
+			cbButton(tr("Allow once"), "primary_filled", map[string]any{
 				"action": "perm_allow",
 				"botId":  botID,
 				"permId": permID,
@@ -520,13 +534,19 @@ func BuildPermissionCard(botID, botName, agentName, wsLabel, permID, tool, summa
 		}
 	case "deny":
 		template = "red"
-		status = tr("Denied")
+		if cleanSource == "timeout" {
+			status = tr("Timed out (denied)")
+		} else if cleanSource == "cancelled" {
+			status = tr("Cancelled")
+		} else {
+			status = tr("Denied")
+		}
 	default:
 		if resolvedSource == "desktop" {
 			status = tr("Handled in desktop terminal")
 		}
 	}
-	if cleanSource != "" && (resolvedBehavior == "allow" || resolvedBehavior == "deny") {
+	if cleanSource != "" && cleanSource != "timeout" && cleanSource != "cancelled" && (resolvedBehavior == "allow" || resolvedBehavior == "deny") {
 		status += " (" + cleanSource + ")"
 	}
 	if sessionScoped && ruleLabel != "" {

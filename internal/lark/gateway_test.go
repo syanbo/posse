@@ -611,8 +611,18 @@ func TestGatewayMessageSecurityCommandsAndReverseSync(t *testing.T) {
 		t.Fatalf("owner approval should decide allow, got %q", fh.decided["perm_1"])
 	}
 	gw.PermissionResolved("perm_1", "allow", "feishu")
-	if len(fc.patched) == 0 {
-		t.Fatal("expected resolved permission card patch")
+	deadline := time.Now().Add(time.Second)
+	for {
+		fc.mu.Lock()
+		n := len(fc.patched)
+		fc.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("expected resolved permission card patch")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	// 6. 问答卡片表单提交

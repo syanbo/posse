@@ -437,6 +437,62 @@ func (d *Daemon) roleChatCreate(ctx context.Context, raw json.RawMessage) (any, 
 	return botChatResult(disc, m, true, "create bot chat", err)
 }
 
+// botActiveWorkerConfig 描述成员当前仍在运行中的旧 worker 实际生效的运行参数，
+// 供界面在 pending=true 时诚实展示「本轮生效中」与「下轮待生效」的差异，绝不显示假成功。
+type botActiveWorkerConfig struct {
+	Worker         string `json:"worker,omitempty"`
+	Agent          string `json:"agent,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
+	Permission     string `json:"permission,omitempty"`
+	WorkspaceID    string `json:"workspaceId,omitempty"`
+	WorkspaceLabel string `json:"workspaceLabel,omitempty"`
+	ConfigVersion  int64  `json:"configVersion,omitempty"`
+}
+
+func (d *Daemon) activeWorkerConfigForMember(prevMember, curMember store.Member) *botActiveWorkerConfig {
+	worker := cmpOr(curMember.Worker, prevMember.Worker)
+	taskID := cmpOr(curMember.TaskID, prevMember.TaskID)
+	var activeExec *store.Execution
+	if xs, err := d.store.MemberQueue(curMember.ID); err == nil {
+		for i := range xs {
+			if store.ExecActive(xs[i].State) && (taskID == "" || xs[i].TaskID == taskID) {
+				activeExec = &xs[i]
+				break
+			}
+		}
+	}
+	if worker == "" && activeExec == nil {
+		return nil
+	}
+	// 兜底使用修改前的成员快照 prevMember，绝不把刚写入的新配置误报为旧运行中 worker 的生效配置。
+	cfg := &botActiveWorkerConfig{
+		Worker:         worker,
+		Agent:          prevMember.Agent,
+		Model:          prevMember.Model,
+		Effort:         prevMember.Effort,
+		Permission:     prevMember.Permission,
+		WorkspaceID:    prevMember.WorkspaceID,
+		WorkspaceLabel: prevMember.WorkspaceLabel,
+		ConfigVersion:  prevMember.WorkerConfig,
+	}
+	if taskID != "" {
+		if t, err := d.store.Task(taskID); err == nil && t.Permission != "" {
+			cfg.Permission = t.Permission
+		}
+	}
+	if activeExec != nil {
+		cfg.Worker = cmpOr(activeExec.Worker, cfg.Worker)
+		cfg.Agent = cmpOr(activeExec.Agent, cfg.Agent)
+		cfg.Model = activeExec.Model
+		cfg.Effort = activeExec.Effort
+		cfg.WorkspaceID = cmpOr(activeExec.WorkspaceID, cfg.WorkspaceID)
+		cfg.WorkspaceLabel = cmpOr(activeExec.WorkspaceLabel, cfg.WorkspaceLabel)
+		cfg.ConfigVersion = activeExec.ConfigVersion
+	}
+	return cfg
+}
+
 // roleChatWorkspace 为指定机器人并行会话切换工作项目/工作区（支持跨项目），同时更新会话与成员配置。
 func (d *Daemon) roleChatWorkspace(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
@@ -448,16 +504,53 @@ func (d *Daemon) roleChatWorkspace(ctx context.Context, raw json.RawMessage) (an
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	if err := d.rejectReadOnlyRoleMutation(ctx, p.Caller); err != nil {
-		return nil, err
-	}
-	discKey := strings.TrimSpace(p.Discussion)
 	wsSel := cmpOr(strings.TrimSpace(p.WorkspaceID), strings.TrimSpace(p.Workspace))
-	if discKey == "" {
-		return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion is required")
-	}
 	if wsSel == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "workspace is required")
+	}
+	return d.applyBotChatConfig(ctx, p.Caller, p.Discussion, &wsSel, nil, nil, nil)
+}
+
+// roleChatConfig 修改单条机器人直聊会话的运行环境配置（工作区、权限、模型、思考深度），
+// 仅作用于当前会话及其成员，绝不修改全局机器人默认配置或其他并行会话。
+func (d *Daemon) roleChatConfig(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Discussion  string  `json:"discussion"`
+		WorkspaceID *string `json:"workspaceId,omitempty"`
+		Workspace   *string `json:"workspace,omitempty"`
+		Permission  *string `json:"permission,omitempty"`
+		Model       *string `json:"model,omitempty"`
+		Effort      *string `json:"effort,omitempty"`
+		Caller      string  `json:"caller,omitempty"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	wsPtr := p.WorkspaceID
+	if wsPtr == nil {
+		wsPtr = p.Workspace
+	}
+	if wsPtr == nil && p.Permission == nil && p.Model == nil && p.Effort == nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "at least one config field is required")
+	}
+	return d.applyBotChatConfig(ctx, p.Caller, p.Discussion, wsPtr, p.Permission, p.Model, p.Effort)
+}
+
+func (d *Daemon) applyBotChatConfig(ctx context.Context, caller, discKey string, wsSel, permPtr, modelPtr, effortPtr *string) (any, error) {
+	// 拒绝所有 worker/任务/定时/飞书终端及只读会话调用，防止 ask 等受限 worker 自行提权到 skip 或篡改运行目录。
+	info, err := d.resolveRoleCaller(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsReadOnly {
+		return nil, rpc.Errorf(rpc.CodeConflict, "read-only session cannot modify bot chat config")
+	}
+	if info.IsWorker || info.IsLark || info.IsSchedule {
+		return nil, rpc.Errorf(rpc.CodeConflict, "worker terminal %s cannot modify bot chat config", info.TerminalID)
+	}
+	discKey = strings.TrimSpace(discKey)
+	if discKey == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "discussion is required")
 	}
 	disc, err := d.store.FindDiscussion(discKey)
 	if errors.Is(err, store.ErrNotFound) {
@@ -472,47 +565,103 @@ func (d *Daemon) roleChatWorkspace(ctx context.Context, raw json.RawMessage) (an
 	if disc.Status != store.DiscussionActive {
 		return nil, discError(store.ErrArchived)
 	}
-	w, err := d.workspace(wsSel)
-	if err != nil {
-		return nil, err
+
+	var targetWS store.Workspace
+	var targetProj store.Project
+	changeWS := false
+	if wsSel != nil {
+		sel := strings.TrimSpace(*wsSel)
+		if sel == "" {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "workspace is required")
+		}
+		w, werr := d.workspace(sel)
+		if werr != nil {
+			return nil, werr
+		}
+		targetWS = w
+		targetProj, _ = d.store.FindProject(w.ProjectID)
+		changeWS = true
 	}
-	proj, _ := d.store.FindProject(w.ProjectID)
+
+	if permPtr != nil {
+		rawPerm := strings.TrimSpace(*permPtr)
+		if rawPerm != "" && rawPerm != store.BotPermAsk && rawPerm != store.BotPermSkip && rawPerm != store.BotPermReadOnly {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid permission %q", rawPerm)
+		}
+	}
+
 	_, finish, err := d.beginWorkspaceOperation(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer finish()
-	if err := d.store.UpdateDiscussionWorkspace(disc.Key, proj.ID, proj.Name, proj.Path, w.ID, true); err != nil {
-		return nil, discError(err)
+
+	ms, merr := d.store.Members(disc.Key)
+	if merr != nil {
+		return nil, discError(merr)
 	}
-	var updatedMember store.Member
-	pending := false
-	if ms, merr := d.store.Members(disc.Key); merr == nil {
-		for _, m := range ms {
-			if m.RemovedAt != nil || m.BotID != disc.BotID {
-				continue
-			}
-			next := m
-			next.WorkspaceID = w.ID
-			next.WorkspaceLabel = d.workspaceLabel(w)
-			if out, wait, cerr := d.commitMemberConfig(m, next); cerr == nil {
-				updatedMember = out
-				pending = wait
-				d.refreshLarkBindingsForMember(out)
-			}
+	var targetMember store.Member
+	foundMember := false
+	for _, m := range ms {
+		if m.RemovedAt == nil && m.BotID == disc.BotID {
+			targetMember = m
+			foundMember = true
 			break
 		}
 	}
+	if !foundMember {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "bot member not found in discussion %q", disc.Key)
+	}
+
+	next := targetMember
+	if changeWS {
+		next.WorkspaceID = targetWS.ID
+		next.WorkspaceLabel = d.workspaceLabel(targetWS)
+	}
+	if permPtr != nil {
+		next.Permission = normalizeMemberPermission(*permPtr)
+	}
+	if next.Permission == store.BotPermReadOnly && !agent.SupportsHardReadOnly(targetMember.Agent) {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s does not support strict read-only mode", targetMember.Agent)
+	}
+	if modelPtr != nil {
+		next.Model = strings.TrimSpace(*modelPtr)
+	}
+	if effortPtr != nil {
+		next.Effort = strings.TrimSpace(*effortPtr)
+	}
+
+	if changeWS {
+		if err := d.store.UpdateDiscussionWorkspace(disc.Key, targetProj.ID, targetProj.Name, targetProj.Path, targetWS.ID, true); err != nil {
+			return nil, discError(err)
+		}
+	}
+	updatedMember, pending, cerr := d.commitMemberConfig(targetMember, next)
+	if cerr != nil {
+		if changeWS {
+			// 成员配置提交失败时回滚讨论工作区，绝不留下部分成功状态。
+			_ = d.store.UpdateDiscussionWorkspace(disc.Key, disc.ProjectID, disc.ProjectName, disc.ProjectPath, disc.WorkspaceID, disc.WorkspacePinned)
+		}
+		return nil, discError(cerr)
+	}
+	d.refreshLarkBindingsForMember(updatedMember)
+
 	savedD, err := d.store.Discussion(disc.Key)
 	if err != nil {
 		return nil, discError(err)
 	}
 	d.taskNotify()
-	return map[string]any{
+	res := map[string]any{
 		"discussion": savedD,
 		"member":     updatedMember,
 		"pending":    pending,
-	}, nil
+	}
+	if pending {
+		if aw := d.activeWorkerConfigForMember(targetMember, updatedMember); aw != nil {
+			res["activeWorker"] = aw
+		}
+	}
+	return res, nil
 }
 
 // roleChatOpen 幂等打开（或新建）指定机器人的 1:1 专属直聊。
