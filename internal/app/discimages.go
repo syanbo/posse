@@ -327,7 +327,8 @@ func (a *app) discImageDialog() {
 		}
 		return
 	}
-	p, m := colors(c.Theme()), L()
+	_, p := curPalette()
+	m := L()
 	abs := v.path
 	openSig := ptrSignal(&v.open, a.markDirty)
 	ui.Dialog(openSig, func(panel ui.Element) {

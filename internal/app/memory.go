@@ -239,19 +239,33 @@ func (a *app) loadMemory() {
 	}()
 }
 
+func (a *app) memoryTotalKB() int64 {
+	if a.remoteHost() {
+		return a.daemon.FootprintKB
+	}
+	return a.daemon.FootprintKB + a.selfKB + a.termKB
+}
+
 // memoryButton 是底栏右边的终端数和总内存（posse 自己加上终端里的程序），点开看各工作区。
 func (a *app) memoryButton() {
 	c := ui.Current()
 	t := currentTheme(c)
 	m := &a.mem
-	total := a.daemon.FootprintKB + a.selfKB + a.termKB
-	if a.remoteHost() {
-		total = a.daemon.FootprintKB
-	}
-	n := a.daemon.Running
 	bg := s.Transparent
 	if m.open {
 		bg = colors(t).wash
+	}
+	memText := func() string {
+		a.sigs.trackMem()
+		return mb(a.memoryTotalKB())
+	}
+	runText := func() string {
+		a.sigs.trackMem()
+		return fmt.Sprint(a.daemon.Running)
+	}
+	memLabel := func() string {
+		a.sigs.trackMem()
+		return L().MemoryButtonLabel(mb(a.memoryTotalKB()), a.daemon.Running)
 	}
 	b := ui.Row().Key("memory").Style(
 		s.Height(sz(24)),
@@ -262,13 +276,13 @@ func (a *app) memoryButton() {
 		s.Background(bg),
 		s.Hover(s.Background(colors(t).wash)),
 		hoverColorTransition,
-	).Role(ui.RoleButton).Label(L().MemoryButtonLabel(mb(total), n)).Tooltip(L().MemoryTip())
+	).Role(ui.RoleButton).Label(memLabel).Tooltip(L().MemoryTip())
 	b.Children(func() {
 		ui.Icon(iconMemory).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-		ui.Text(mb(total)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
+		ui.Text(memText).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
 		vline().Style(s.Height(12), s.Margin(0, 2))
 		ui.Icon(iconTerminal).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-		ui.Text(fmt.Sprint(n)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
+		ui.Text(runText).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
 	})
 	openSig := ptrSignal(&m.open, func() {
 		if !m.open {
@@ -350,7 +364,7 @@ func remoteMemoryRows(res rpc.DaemonMemoryResult) []memWorkspace {
 }
 
 func (a *app) memoryPanel() {
-	a.reactive(func() {
+	a.reactiveOn((*appSignals).memSig, func() {
 		l := L()
 		m := &a.mem
 		if a.remoteHost() {

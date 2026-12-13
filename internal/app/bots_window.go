@@ -722,7 +722,7 @@ func (a *app) rolesWindowView() {
 	owner := a.rolesOwner()
 	c.PresentMenus(owner.presentRolesMenu)
 	applyPosseThemes(c)
-	owner.reactive(func() {
+	owner.reactiveOn((*appSignals).rolesSig, func() {
 		applyPosseThemes(c)
 		owner.runPending()
 		if c.Vibrancy().Get() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {

@@ -642,7 +642,7 @@ func (a *app) reorderableUsage(e ui.Element, us []usage.Usage, agent string) {
 		if d.agent != agent {
 			a.state.UsageOrder = moveUsage(a.state.UsageOrder, us, d.agent, agent)
 			a.saveState()
-			a.markDirty()
+			a.markStatusDirty()
 		}
 	})
 }
@@ -654,7 +654,7 @@ func (a *app) planPanel(us []usage.Usage) {
 	now := time.Now()
 	us = sortUsages(us, a.state.UsageOrder)
 	// 打开的浮层也补查，不能靠后台更新恰好触发重建；失败时同样等一分钟再试。
-	ui.OnCleanup(c.After(time.Minute, a.markDirty))
+	ui.OnCleanup(c.After(time.Minute, a.markStatusDirty))
 	if st := a.daemon.Usage; a.c != nil && a.request().canWrite() && st != nil && !st.CodexOff && !slices.Contains(a.disabled, "codex") && (a.daemon.Agents == nil || slices.Contains(a.daemon.Agents, "codex")) && !a.planBusy && time.Since(a.planAutoAt) >= time.Minute {
 		a.planAutoAt = now
 		a.refreshPlanQuery(L(), map[string]any{"agent": "codex", "force": false})
@@ -670,7 +670,7 @@ func (a *app) planPanel(us []usage.Usage) {
 			} else if a.request().canWrite() {
 				pressable(iconButtonSized(iconRefresh, L().UsageRefreshTip(), buttonBox(), iconSize)).OnClick(func() {
 					a.refreshPlan(L())
-					a.markDirty()
+					a.markStatusDirty()
 				})
 			}
 			sel := 0
@@ -680,7 +680,7 @@ func (a *app) planPanel(us []usage.Usage) {
 			segmented(&sel, L().UsageDisplayLabel(), L().UsageUsed(), L().UsageRemaining()).OnChange(func() {
 				a.state.UsageRemaining = sel == 1
 				a.saveState()
-				a.markDirty()
+				a.markStatusDirty()
 			})
 		})
 		// 百分比一列按最长的写法定宽（英文的 Remaining 比中文长），各行的进度条一样长
@@ -848,7 +848,11 @@ func (a *app) refreshPlanQuery(m locales.Messages, params map[string]any) {
 		} else {
 			err = a.c.Call(ctx, "usage.refresh", params, &st)
 		}
-		a.update(func() {
+		mark := a.markStatusDirty
+		if err != nil {
+			mark = a.markDirty
+		}
+		a.updateScoped(mark, func() {
 			a.planBusy = false
 			if !r.current() {
 				return

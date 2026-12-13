@@ -83,6 +83,14 @@ func (r appRequest) update(fn func()) {
 	})
 }
 
+func (r appRequest) updateScoped(mark func(), fn func()) {
+	r.app.updateScoped(mark, func() {
+		if r.current() {
+			fn()
+		}
+	})
+}
+
 func (r appRequest) refresh() {
 	r.app.refreshRequest(r)
 }

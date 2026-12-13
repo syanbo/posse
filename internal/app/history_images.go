@@ -89,6 +89,7 @@ func (a *app) closeTargetPreviews() {
 	a.history.detail.closeImages()
 	a.clearParkedPreview()
 	a.resumingParked = nil
+	a.markDirty()
 }
 
 func parseHistoryMarkdown(src string) []mdBlock {

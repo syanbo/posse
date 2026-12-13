@@ -206,7 +206,7 @@ func (a *app) stepSettingsHistory(delta int) {
 	s.route = s.history[s.histIdx]
 	s.search = ""
 	owner.syncSettingsRouteSideEffects(s.route)
-	owner.invalidateAllWindows()
+	owner.invalidateWin(owner.settings.win)
 }
 
 func (a *app) settingsBack()    { a.stepSettingsHistory(-1) }
@@ -522,7 +522,7 @@ func (a *app) settingsWindowView() {
 	owner.bindShortcut("switchTheme", func() {
 		owner.openThemePicker(themePickerHostSettings)
 	})
-	owner.reactive(func() {
+	owner.reactiveOn((*appSignals).settingsSig, func() {
 		applyPosseThemes(c)
 		owner.runPending()
 		if c.Vibrancy().Get() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {

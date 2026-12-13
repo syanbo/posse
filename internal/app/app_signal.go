@@ -10,13 +10,20 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// appSignals 持有 mygo 1.0 保留式引擎驱动窗口刷新的版本信号。
-// 过渡期用于替代即时模式的 win.Invalidate()，随着各功能域完成细粒度信号化可逐步拆解。
+// appSignals 持有 mygo 1.0 保留式引擎驱动窗口刷新的细粒度域信号。
+// 高频局部更新（内存/终端数、底栏用量与防休眠、文件/Git 面板、讨论流、独立设置/角色窗）
+// 各自推进独立信号，避免无关子树重建与无障碍句柄抖动；全局结构变更仍经 markDirty 统一广播。
 type appSignals struct {
-	once    sync.Once
-	rev     *ui.Signal[uint64]
-	inBuild int
-	postCtx atomic.Pointer[ui.Context]
+	once        sync.Once
+	rev         *ui.Signal[uint64]
+	memRev      *ui.Signal[uint64]
+	statusRev   *ui.Signal[uint64]
+	filesRev    *ui.Signal[uint64]
+	discRev     *ui.Signal[uint64]
+	settingsRev *ui.Signal[uint64]
+	rolesRev    *ui.Signal[uint64]
+	inBuild     int
+	postCtx     atomic.Pointer[ui.Context]
 }
 
 // bindWindowCtx 记录当前挂载的窗口/Tester 上下文，供无窗口测试下后台 a.update 通过 c.Post 唤醒主线程消费 pending。
@@ -30,26 +37,62 @@ func (a *app) bindWindowCtx(c *ui.Context) {
 	})
 }
 
-func (g *appSignals) ensure() *ui.Signal[uint64] {
+func (g *appSignals) init() {
 	g.once.Do(func() {
 		g.rev = ui.NewSignal(uint64(1))
+		g.memRev = ui.NewSignal(uint64(1))
+		g.statusRev = ui.NewSignal(uint64(1))
+		g.filesRev = ui.NewSignal(uint64(1))
+		g.discRev = ui.NewSignal(uint64(1))
+		g.settingsRev = ui.NewSignal(uint64(1))
+		g.rolesRev = ui.NewSignal(uint64(1))
 	})
-	return g.rev
+}
+
+func (g *appSignals) ensure() *ui.Signal[uint64]      { g.init(); return g.rev }
+func (g *appSignals) memSig() *ui.Signal[uint64]      { g.init(); return g.memRev }
+func (g *appSignals) statusSig() *ui.Signal[uint64]   { g.init(); return g.statusRev }
+func (g *appSignals) filesSig() *ui.Signal[uint64]    { g.init(); return g.filesRev }
+func (g *appSignals) discSig() *ui.Signal[uint64]     { g.init(); return g.discRev }
+func (g *appSignals) settingsSig() *ui.Signal[uint64] { g.init(); return g.settingsRev }
+func (g *appSignals) rolesSig() *ui.Signal[uint64]    { g.init(); return g.rolesRev }
+
+func (g *appSignals) bumpOne(sig *ui.Signal[uint64]) {
+	if g.inBuild > 0 {
+		return
+	}
+	sig.Update(func(n uint64) uint64 { return n + 1 })
 }
 
 func (g *appSignals) bump() {
 	if g.inBuild > 0 {
 		return
 	}
-	sig := g.ensure()
-	sig.Update(func(n uint64) uint64 { return n + 1 })
+	g.init()
+	inc := func(n uint64) uint64 { return n + 1 }
+	g.rev.Update(inc)
+	g.memRev.Update(inc)
+	g.statusRev.Update(inc)
+	g.filesRev.Update(inc)
+	g.discRev.Update(inc)
+	g.settingsRev.Update(inc)
+	g.rolesRev.Update(inc)
 }
 
-func (g *appSignals) track() uint64 {
-	return g.ensure().Get()
+func (g *appSignals) track() uint64    { return g.ensure().Get() }
+func (g *appSignals) trackMem() uint64 { return g.memSig().Get() }
+
+func (a *app) bumpScoped(fn func(*appSignals)) {
+	if a == nil {
+		return
+	}
+	fn(&a.sigs)
+	if owner := a.windowOwner(); owner != nil && owner != a {
+		fn(&owner.sigs)
+	}
 }
 
-// markDirty 通知本机主窗口及挂载到该 app 的保留式子树刷新。
+// markDirty 通知本机主窗口及挂载到该 app 的全部保留式子树刷新。
 // 只在界面线程（或测试直接驱动）调用。
 func (a *app) markDirty() {
 	if a == nil {
@@ -61,8 +104,65 @@ func (a *app) markDirty() {
 	}
 }
 
-// invalidateWin 同时推进保留式信号并触发窗口重绘（用于替代 1.0 中仅重绘的 win.Invalidate）。
+// markMemoryDirty 仅刷新底栏内存/运行终端数字段及已打开的内存浮窗，零子树重建。
+func (a *app) markMemoryDirty() {
+	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.memSig()) })
+}
+
+// markStatusDirty 仅刷新底栏状态区（用量、防休眠、分支统计与内存），不重建侧栏/导航/文件/独立窗。
+func (a *app) markStatusDirty() {
+	a.bumpScoped(func(g *appSignals) {
+		g.bumpOne(g.statusSig())
+		g.bumpOne(g.memSig())
+	})
+}
+
+// markFilesDirty 仅刷新右侧文件/Git 面板及底栏分支统计，不重建侧栏/导航/标签栏/独立窗。
+func (a *app) markFilesDirty() {
+	a.bumpScoped(func(g *appSignals) {
+		g.bumpOne(g.filesSig())
+		g.bumpOne(g.statusSig())
+	})
+}
+
+// markDiscDirty 仅刷新当前群聊/讨论页面，不重建侧栏/导航/底栏/独立窗。
+func (a *app) markDiscDirty() {
+	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.discSig()) })
+}
+
+// markSettingsDirty 仅刷新独立设置窗口。
+func (a *app) markSettingsDirty() {
+	if a == nil {
+		return
+	}
+	owner := a.windowOwner()
+	owner.sigs.bumpOne(owner.sigs.settingsSig())
+}
+
+// markRolesDirty 仅刷新独立角色/机器人窗口。
+func (a *app) markRolesDirty() {
+	if a == nil {
+		return
+	}
+	owner := a.rolesOwner()
+	owner.sigs.bumpOne(owner.sigs.rolesSig())
+}
+
+// invalidateWin 同时推进对应窗口的保留式信号并触发窗口重绘（用于替代 1.0 中仅重绘的 win.Invalidate）。
 func (a *app) invalidateWin(win *mygo.Window) {
+	if a != nil && win != nil {
+		owner := a.windowOwner()
+		switch win {
+		case owner.settings.win:
+			a.markSettingsDirty()
+			win.Invalidate()
+			return
+		case owner.rolesWin.win:
+			a.markRolesDirty()
+			win.Invalidate()
+			return
+		}
+	}
 	a.markDirty()
 	if win != nil {
 		win.Invalidate()
@@ -93,6 +193,11 @@ func curPalette() (*ui.Theme, palette) {
 // reactive 在过渡期用 ui.Dynamic 绑定 app 级脏信号，确保依赖普通结构体字段的子树在状态变更时重建。
 // 注意：终端、编辑器、WebView、输入框等持久态控件不应放在高频重建的 reactive 内。
 func (a *app) reactive(fn func()) {
+	a.reactiveOn((*appSignals).ensure, fn)
+}
+
+// reactiveOn 用 ui.Dynamic 仅绑定指定域信号、窗口主题与减动效偏好，避免无关域刷新触发子树重建。
+func (a *app) reactiveOn(sel func(*appSignals) *ui.Signal[uint64], fn func()) {
 	if a.sigs.inBuild > 0 {
 		fn()
 		return
@@ -101,7 +206,7 @@ func (a *app) reactive(fn func()) {
 		a.bindWindowCtx(ui.Current())
 	}
 	ui.Dynamic(func() {
-		a.sigs.track()
+		sel(&a.sigs).Get()
 		if ui.InWindow() {
 			c := ui.Current()
 			_ = currentTheme(c)

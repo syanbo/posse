@@ -40,7 +40,7 @@ func (c nopConn) Close() error                { return nil }
 func state(s string) *agentState { return &agentState{Status: s} }
 
 // previewApp 构造一份有代表性的界面数据：等你处理、工作中、已完成、普通终端都有。
-func previewApp(t *testing.T) *app {
+func previewApp(t testing.TB) *app {
 	a := &app{
 		activeTerm:   map[string]string{},
 		sectionsOpen: map[string]*bool{},

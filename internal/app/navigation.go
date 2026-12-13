@@ -128,8 +128,7 @@ func (a *app) openWorkspaces() {
 }
 
 func (a *app) navigation() {
-	c := ui.Current()
-	p := colors(c.Theme())
+	_, p := curPalette()
 	local, target := a.windowOwner(), a.moduleOwner(workspacesBoardID)
 	sideBg, _, _ := chromeColors(local.state.ThemeMaterial)
 	// 顶栏的底线和右边的分隔线都避开红绿灯：底线接上侧栏和主区域顶栏的线，竖线从顶栏下面开始

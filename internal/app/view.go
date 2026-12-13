@@ -187,8 +187,12 @@ func (a *app) build() {
 
 	root := ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch))
 	root.Children(func() {
-		a.reactive(func() {
+		ui.DynamicOn(func() string {
 			ensureSynced()
+			return a.navViewKey(c)
+		}, func(string) {
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
 			a.navigation()
 		})
 		ui.Show(func() bool {
@@ -287,7 +291,9 @@ func (a *app) build() {
 						reactiveSynced(a.historyBoard)
 					case strings.HasPrefix(viewKey, "board:disc:"):
 						room := strings.TrimPrefix(viewKey, "board:disc:")
-						reactiveSynced(func() { a.groupChatPage(room) })
+						a.reactiveOn((*appSignals).discSig, func() {
+							a.groupChatPage(room)
+						})
 					case viewKey == "board:skills":
 						reactiveSynced(a.skillsBoard)
 					case viewKey == "board:preview":
@@ -317,8 +323,7 @@ func (a *app) build() {
 					})
 				})
 			})
-			a.reactive(func() {
-				ensureSynced()
+			a.reactiveOn((*appSignals).statusSig, func() {
 				var bw *workspace
 				if a.isMainWorkspaceSelected() {
 					if w := a.workspace(a.selected); w != nil && !(a.remoteHost() && a.remoteOffline()) {
@@ -328,8 +333,18 @@ func (a *app) build() {
 				a.statusBar(bw)
 			})
 		})
-		a.reactive(func() {
-			ensureSynced()
+		ui.DynamicOn(func() chromeKey {
+			rev := ensureSynced()
+			if a.windowOwner().pluginDev.docked == nil || a.remoteHost() {
+				return chromeKey{}
+			}
+			return chromeKey{rev, curTheme()}
+		}, func(k chromeKey) {
+			if k.rev == 0 {
+				return
+			}
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
 			a.pluginSurfaceDock()
 			if a.pluginDev.docked != nil && !a.pluginDev.docked.drawn {
 				a.closeDockedPluginSurface()
@@ -343,8 +358,20 @@ func (a *app) build() {
 		}, func() {
 			a.sidebarGrip()
 		})
-		a.reactive(func() {
-			ensureSynced()
+		ui.DynamicOn(func() chromeKey {
+			rev := ensureSynced()
+			owner := a.windowOwner()
+			if owner.pluginDev.docked == nil || a.remoteHost() {
+				owner.pluginDev.dockDrag = rightPanelDrag{}
+				return chromeKey{}
+			}
+			return chromeKey{rev, curTheme()}
+		}, func(k chromeKey) {
+			if k.rev == 0 {
+				return
+			}
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
 			a.pluginSurfaceGrip()
 		})
 	})
@@ -359,8 +386,12 @@ func (a *app) build() {
 		style.Gap(appNameGap),
 		style.Align(style.Center),
 	).Children(func() {
-		a.reactive(func() {
-			ensureSynced()
+		ui.DynamicOn(func() titleChromeKey {
+			rev := ensureSynced()
+			return a.titleChromeKey(c, rev)
+		}, func(titleChromeKey) {
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
 			name := titleText(appName(), fsBody).Style(style.Width(appNameWidth()), style.NoShrink(true))
 			if a.state.SidebarHidden || !a.workspaceModule() || a.state.SidebarGroup == sidebarByStatus || !a.scratchPinned() {
 				a.chatPickerView(name)
@@ -384,8 +415,18 @@ func (a *app) build() {
 			style.Padding(0, 0, hairline, 0),
 			style.Align(style.Center),
 		).Children(func() {
-			a.reactive(func() {
+			ui.DynamicOn(func() sidebarToggleKey {
 				ensureSynced()
+				return sidebarToggleKey{
+					hidden:   a.state.SidebarHidden,
+					theme:    curTheme(),
+					locale:   c.Locale(),
+					iconSize: iconSize,
+					keyHint:  a.withKey("", "toggleSidebar"),
+				}
+			}, func(sidebarToggleKey) {
+				a.sigs.inBuild++
+				defer func() { a.sigs.inBuild-- }()
 				a.sidebarButton()
 			})
 		})
@@ -401,9 +442,20 @@ func (a *app) build() {
 	a.sshAuthDialog()
 	a.sysMenuView()
 
-	// 其他功能域对话框随脏信号按需呈现。
-	a.reactive(func() {
-		ensureSynced()
+	// 其他功能域对话框由位掩码门控：无弹窗打开时返回零键，高频脏刷新零开销不构造任何弹窗节点。
+	ui.DynamicOn(func() dialogGateKey {
+		rev := ensureSynced()
+		mask := a.openDialogsMask()
+		if mask == 0 {
+			return dialogGateKey{}
+		}
+		return dialogGateKey{mask: mask, rev: rev, theme: curTheme(), locale: c.Locale()}
+	}, func(k dialogGateKey) {
+		if k.mask == 0 {
+			return
+		}
+		a.sigs.inBuild++
+		defer func() { a.sigs.inBuild-- }()
 		a.historyResumeDialog()
 		a.scheduleDialog()
 		a.newDiscussionDialog()
@@ -433,6 +485,135 @@ func boolFloat(on bool) float32 {
 		return 1
 	}
 	return 0
+}
+
+type titleChromeKey struct {
+	showPicker bool
+	pickerRev  uint64
+	theme      *ui.Theme
+	locale     string
+	fontSize   float32
+}
+
+type sidebarToggleKey struct {
+	hidden   bool
+	theme    *ui.Theme
+	locale   string
+	iconSize float32
+	keyHint  string
+}
+
+type dialogGateKey struct {
+	mask   uint32
+	rev    uint64
+	theme  *ui.Theme
+	locale string
+}
+
+func (a *app) titleChromeKey(c *ui.Context, rev uint64) titleChromeKey {
+	showPicker := a.state.SidebarHidden || !a.workspaceModule() || a.state.SidebarGroup == sidebarByStatus || !a.scratchPinned()
+	var pickerRev uint64
+	if showPicker && a.chatPicker != nil {
+		pickerRev = rev
+	}
+	return titleChromeKey{
+		showPicker: showPicker,
+		pickerRev:  pickerRev,
+		theme:      curTheme(),
+		locale:     c.Locale(),
+		fontSize:   fsBody,
+	}
+}
+
+// openDialogsMask 返回 22 个按需对话框的打开位掩码；全关时为 0，跳过整批对话框构造。
+func (a *app) openDialogsMask() uint32 {
+	owner := a.windowOwner()
+	var mask uint32
+	set := func(bit uint, on bool) {
+		if on {
+			mask |= 1 << bit
+		}
+	}
+	set(0, a.history.resumePicker != nil)
+	set(1, a.sched.editing)
+	set(2, a.disc.newOpen)
+	set(3, a.disc.edit.open)
+	set(4, a.disc.form.open)
+	set(5, a.rolesOwner().roles.multiPicker.open)
+	set(6, a.quick.open)
+	set(7, owner.themePick.open && owner.themePick.host == themePickerHostMain)
+	set(8, a.defPick.open)
+	set(9, a.push != nil && !a.confirming)
+	set(10, a.promptDlg != nil)
+	set(11, a.unsaved != nil)
+	set(12, a.rollback.open)
+	set(13, a.discView.open || a.discView.bm != nil || a.discView.path != "")
+	set(14, a.traces.open)
+	set(15, a.skillChange.open)
+	set(16, a.skillInstall.open)
+	set(17, a.skillRun.open || a.skillRun.request.app != nil)
+	set(18, a.skillNew.open)
+	set(19, a.targetDir != nil)
+	set(20, owner.pluginDev.wireless != nil)
+	set(21, owner.pluginDev.tool != nil)
+	return mask
+}
+
+// navViewKey 仅捕获全局导航栏依赖的状态，避免内存/用量/文件/输入等无关刷新重建导航磁贴与无障碍句柄。
+func (a *app) navViewKey(c *ui.Context) string {
+	local := a.windowOwner()
+	target := a.moduleOwner(taskBoardID)
+	activeID, targetID := localHostID, localHostID
+	if a.views != nil {
+		if act := a.views.active.Load(); act != nil {
+			activeID = act.viewID
+		}
+		if a.views.target != nil {
+			targetID = a.views.target.viewID
+		}
+	}
+	wsStatus := ""
+	if activeID == localHostID {
+		for _, w := range local.workspaces {
+			if _, st := local.terminalSummary(w.Terminals); statusRank(st) > statusRank(wsStatus) {
+				wsStatus = st
+			}
+		}
+	}
+	selBoard := ""
+	if isBoard(a.selected) {
+		selBoard = a.selected
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%p|%v|%s|%.1f|%s|%s|%s|%v|%s|%v|%v|%v|%v|%v|%v|%s|%d|",
+		curTheme(), reduceMotion(c), c.Locale(), iconSize, local.state.ThemeMaterial,
+		activeID, targetID, a.workspaceModule(), selBoard,
+		local.settingsOpen(), a.rolesOwner().rolesWindowOpen(),
+		a.staleApp && a.staleHidden, a.revealSel && selBoard != "",
+		local.hostMenu.openRequested, target.scheduleUnreadCount() > 0, wsStatus, len(a.navigationOrder()))
+	for _, id := range a.navigationOrder() {
+		b.WriteString(id)
+		b.WriteByte(',')
+	}
+	for _, h := range a.orderedHosts() {
+		var hView *app
+		if a.views != nil {
+			hView = a.views.all[h.ID]
+		}
+		offline, hStatus := false, ""
+		if hView != nil {
+			offline = hView.remoteOffline()
+			if activeID == h.ID {
+				for _, w := range hView.workspaces {
+					if _, st := hView.terminalSummary(w.Terminals); statusRank(st) > statusRank(hStatus) {
+						hStatus = st
+					}
+				}
+			}
+		}
+		fmt.Fprintf(&b, "|%s:%s:%v:%s", h.ID, h.Name, offline, hStatus)
+	}
+	return b.String()
 }
 
 func (a *app) isMainWorkspaceSelected() bool {
@@ -2819,7 +3000,7 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 					var lastFilesQuery string
 					var menuFreeze bool
 					ui.DynamicOn(func() chromeKey {
-						rev := ensureSynced()
+						rev := a.sigs.filesSig().Get()
 						curQuery := ""
 						if curW := a.workspace(wsID); curW != nil {
 							if v := a.files[curW.ID]; v != nil {

@@ -963,8 +963,29 @@ func (a *app) refreshRequest(q appRequest) {
 		}
 		return
 	}
-	prevErr := a.lastPoll != nil && a.lastPoll.err != ""
+	prevPoll := a.lastPoll
+	prevErr := prevPoll != nil && prevPoll.err != ""
 	a.lastPoll, a.lastPollClient = &r, q.client
+	// 若项目、工作区、任务、定时任务及常驻进程元信息都未变，仅内存/用量/防休眠变动时走细粒度信号，
+	// 避免每秒内存抖动重建侧栏、导航栏、标签栏、文件面板及独立设置/角色窗。
+	if !force && !changed && prevPoll != nil && r.err == "" && !prevErr && samePollCore(prevPoll, &r) {
+		memOnly := reflect.DeepEqual(prevPoll.awake, r.awake) && reflect.DeepEqual(prevPoll.usage, r.usage)
+		mark := a.markStatusDirty
+		if memOnly {
+			mark = a.markMemoryDirty
+		}
+		q.updateScoped(mark, func() {
+			a.daemon.FootprintKB = r.daemonKB
+			a.daemon.Running = r.running
+			a.daemon.Awake = r.awake
+			a.daemon.Usage = r.usage
+			a.selfKB, a.termKB = r.selfKB, r.termKB
+		})
+		if a.paneDue.Load() {
+			q.update(func() { a.prunePanes(time.Now()) })
+		}
+		return
+	}
 	q.update(func() {
 		if a.upgradeHandingOff.Load() && r.err != "" {
 			return
@@ -1019,6 +1040,17 @@ func samePoll(x, y *pollResult) bool {
 	a, b := *x, *y
 	a.daemonKB, a.selfKB, b.daemonKB, b.selfKB = 0, 0, 0, 0
 	a.termKB, b.termKB = 0, 0
+	return reflect.DeepEqual(a, b)
+}
+
+// samePollCore 比较除状态栏高频字段（内存、运行终端数、防休眠、套餐用量）之外的全部轮询结果。
+func samePollCore(x, y *pollResult) bool {
+	a, b := *x, *y
+	a.daemonKB, a.selfKB, a.termKB, b.daemonKB, b.selfKB, b.termKB = 0, 0, 0, 0, 0, 0
+	a.daemonMB, a.selfMB, a.totalMB, b.daemonMB, b.selfMB, b.totalMB = "", "", "", "", "", ""
+	a.running, b.running = 0, 0
+	a.awake, b.awake = nil, nil
+	a.usage, b.usage = nil, nil
 	return reflect.DeepEqual(a, b)
 }
 

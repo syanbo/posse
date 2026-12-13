@@ -749,7 +749,11 @@ func (a *app) startList(v *filesView) {
 		ctx, cancel := context.WithTimeout(a.windowContext(), 20*time.Second)
 		l, err := r.listFiles(ctx, root, repos, single, false)
 		cancel()
-		a.update(func() {
+		mark := a.markFilesDirty
+		if a.quick.open {
+			mark = a.markDirty
+		}
+		a.updateScoped(mark, func() {
 			if v.listGen != gen {
 				return
 			}
@@ -1676,12 +1680,21 @@ func (a *app) unsavedDialog() {
 
 // update 把 fn 交给界面线程执行。测试里没有窗口，先排着，下一帧开头执行（runPending）。
 func (a *app) update(fn func()) {
+	a.updateWith(a.markDirty, true, fn)
+}
+
+// updateScoped 在主线程执行 fn 后仅推进指定细粒度信号，不唤醒独立设置/角色窗重绘。
+func (a *app) updateScoped(mark func(), fn func()) {
+	a.updateWith(mark, false, fn)
+}
+
+func (a *app) updateWith(mark func(), notifyAux bool, fn func()) {
 	if a.win != nil {
 		owner := a.windowOwner()
 		a.win.Update(func() {
 			fn()
-			a.markDirty()
-			if owner != nil {
+			mark()
+			if notifyAux && owner != nil {
 				if owner.settings.win != nil {
 					owner.settings.win.Invalidate()
 				}
@@ -1693,7 +1706,10 @@ func (a *app) update(fn func()) {
 		return
 	}
 	a.pendingMu.Lock()
-	a.pending = append(a.pending, fn)
+	a.pending = append(a.pending, func() {
+		fn()
+		mark()
+	})
 	a.pendingMu.Unlock()
 	if c := a.sigs.postCtx.Load(); c != nil {
 		c.Post(a.runPending)
@@ -1711,7 +1727,6 @@ func (a *app) runPending() {
 	for _, fn := range fns {
 		fn()
 	}
-	a.markDirty()
 }
 
 // watchClose 拦住有未保存改动时的关窗口和退出（退出会先关窗口，同一个钩子就够了）。
@@ -1790,7 +1805,7 @@ func (a *app) startSearch(v *filesView, delay time.Duration) {
 	s.cancel = cancel
 	q := s.query
 	time.AfterFunc(delay, func() {
-		a.update(func() {
+		a.updateScoped(a.markFilesDirty, func() {
 			if s.gen != gen {
 				return
 			}
@@ -1819,7 +1834,7 @@ func (a *app) startSearch(v *filesView, delay time.Duration) {
 					trunc := false
 					if err == nil {
 						trunc, err = files.Search(ctx, l, q, overlay, func(hs []files.Hit) {
-							a.update(func() {
+							a.updateScoped(a.markFilesDirty, func() {
 								if s.gen == gen && r.current() {
 									s.hits = append(s.hits, hs...)
 									s.rows = searchRows(s.hits)
@@ -1827,7 +1842,7 @@ func (a *app) startSearch(v *filesView, delay time.Duration) {
 							})
 						})
 					}
-					a.update(func() {
+					a.updateScoped(a.markFilesDirty, func() {
 						if s.gen != gen {
 							return
 						}
