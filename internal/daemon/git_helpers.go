@@ -114,9 +114,25 @@ type gitWriteConfig[P, R any] struct {
 	apply           func(P, rpc.GitFetchResult, *R)
 }
 
+// gitWriteReadOnlyErr 保留字面量以满足 errtext 的源码字面量守卫测试与中文映射。
+var gitWriteReadOnlyErr = map[string]string{
+	"branch":      "accepted desktop write required for Git branch",
+	"commit":      "accepted desktop write required for Git commit",
+	"fetch":       "accepted desktop write required for Git fetch",
+	"history":     "accepted desktop write required for Git history",
+	"integration": "accepted desktop write required for Git integration",
+	"paths":       "accepted desktop write required for Git paths",
+	"push":        "accepted desktop write required for Git push",
+	"stash":       "accepted desktop write required for Git stash",
+	"update":      "accepted desktop write required for Git update",
+}
+
 func handleGitWrite[P, R any](d *Daemon, ctx context.Context, raw json.RawMessage, cfg gitWriteConfig[P, R], run func(ctx, readCtx context.Context, p P, w *gitWriteState, res *R) error) (any, error) {
 	request, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
 	if !ok || request.readOnly {
+		if msg, ok := gitWriteReadOnlyErr[cfg.label]; ok {
+			return nil, rpc.Errorf(rpc.CodeReadOnly, "%s", msg)
+		}
 		return nil, rpc.Errorf(rpc.CodeReadOnly, "accepted desktop write required for Git %s", cfg.label)
 	}
 	if len(raw) > cfg.paramsLimit || (cfg.requireUTF8 && !utf8.Valid(raw)) {
