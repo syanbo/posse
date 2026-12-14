@@ -884,3 +884,38 @@ func TestFinalizeExecTraceAdvancesRevForDeliverables(t *testing.T) {
 		t.Fatalf("DiscChanges(since=%d) did not return finalized exec: %+v", beforeDisc.Rev, changedExecs)
 	}
 }
+
+func TestClaimExecutionDoesNotMergeLarkMessages(t *testing.T) {
+	s := openTestStore(t)
+	d, a := newDiscussion(t, s)
+	now := time.Now()
+	_, x1, _, err := s.PostMessage(PostInput{Discussion: d.Key, Body: "报障 1", Target: a.ID, ClientID: "lark-msg-1", At: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, x2, _, err := s.PostMessage(PostInput{Discussion: d.Key, Body: "报障 2", Target: a.ID, ClientID: "lark-msg-2", At: now.Add(time.Millisecond)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotMore int
+	_, ok, err := s.ClaimExecution(ClaimInput{
+		Exec: x1.ID, TaskID: NewID("k_"), At: now.Add(2 * time.Millisecond),
+		Render: func(src ContextSource) (string, []ContextEnd) {
+			gotMore = len(src.More)
+			return src.Request.Body, nil
+		},
+	})
+	if err != nil || !ok {
+		t.Fatalf("claim x1: ok=%v err=%v", ok, err)
+	}
+	if gotMore != 0 {
+		t.Fatalf("lark messages must not be merged into one round, got More=%d", gotMore)
+	}
+	after2, err := s.Execution(x2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after2.State != ExecQueued {
+		t.Fatalf("second lark message state = %s, want %s (reason=%s)", after2.State, ExecQueued, after2.Reason)
+	}
+}

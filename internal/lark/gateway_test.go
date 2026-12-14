@@ -1060,8 +1060,9 @@ func TestGatewayNoMentionAllowlistAndPerChatAllowedUsers(t *testing.T) {
 		t.Fatalf("allowlisted user without @ should enter silent triage, posted=%d meta=%q", len(fh.posted), fh.lastMeta)
 	}
 
-	// 4. oc_triage：外部机器人事件只带 ou_bitable_bot（或空），经 GetMessage 拿到 cli_bitable 命中白名单 -> 放行且仅调 1 次 GetMessage
+	// 4. oc_triage：外部机器人事件只带 ou_bitable_bot（或空），经 GetMessage 拿到 cli_bitable 命中白名单 -> 放行、仅调 1 次 GetMessage，并立刻发进度卡
 	beforeGet := fc.getMsgCalls
+	beforeSent := len(fc.sent)
 	gw.HandleMessage(context.Background(), bot, MessageEvent{
 		MessageID: "om_bot_ok", ChatID: "oc_triage", ChatType: "group",
 		SenderID: "ou_bitable_bot", SenderType: "bot", MessageType: "interactive",
@@ -1069,6 +1070,12 @@ func TestGatewayNoMentionAllowlistAndPerChatAllowedUsers(t *testing.T) {
 	})
 	if len(fh.posted) != 3 || !strings.Contains(fh.lastBody, "崩溃详情") {
 		t.Fatalf("allowlisted bot matched via GetMessage app_id should trigger, posted=%d body=%q", len(fh.posted), fh.lastBody)
+	}
+	if strings.Contains(fh.lastMeta, "[Auto-triage]") {
+		t.Fatalf("explicitly allowlisted external bot should not enter silent auto-triage, meta=%q", fh.lastMeta)
+	}
+	if len(fc.sent) != beforeSent+1 || fc.sent[len(fc.sent)-1].target != "om_bot_ok" {
+		t.Fatalf("explicitly allowlisted external bot should immediately send progress card replying to om_bot_ok, sent=%+v", fc.sent[beforeSent:])
 	}
 	if fc.getMsgCalls-beforeGet != 1 {
 		t.Fatalf("expected prefetched GetMessage reused without duplicate call, got %d calls", fc.getMsgCalls-beforeGet)
@@ -1850,6 +1857,43 @@ func TestGatewayTextDebounceAndStageCoalescing(t *testing.T) {
 		fc.mu.Unlock()
 		if lastSent.target != "om_dt2" {
 			t.Fatalf("expected progress card replying to latest message om_dt2, got %q", lastSent.target)
+		}
+	})
+
+	t.Run("distinct parent replies do not coalesce in debounce window", func(t *testing.T) {
+		fc := &fakeClient{}
+		fh := newFakeHost()
+		gw := NewGateway(t.TempDir(), fc, fh)
+		gw.debounceWindow = 40 * time.Millisecond
+		gw.debounceMax = 300 * time.Millisecond
+		gw.Reload(Config{OwnerOpenID: "ou_owner", Bots: []BotConfig{bot}})
+		defer gw.Stop()
+
+		gw.HandleMessage(context.Background(), bot, MessageEvent{
+			MessageID: "om_rep_1", ParentID: "om_inc_1", ChatID: "oc_p2p_rep", ChatType: "p2p", SenderID: "ou_owner",
+			MessageType: "text", Content: "查第一条报障",
+		})
+		gw.HandleMessage(context.Background(), bot, MessageEvent{
+			MessageID: "om_rep_2", ParentID: "om_inc_2", ChatID: "oc_p2p_rep", ChatType: "p2p", SenderID: "ou_owner",
+			MessageType: "text", Content: "查第二条报障",
+		})
+
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			fh.mu.Lock()
+			n := len(fh.posted)
+			fh.mu.Unlock()
+			if n >= 2 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		fh.mu.Lock()
+		posted := append([]string(nil), fh.posted...)
+		fh.mu.Unlock()
+		if len(posted) != 2 || !strings.Contains(posted[0], "parent_id=om_inc_1") || !strings.Contains(posted[1], "parent_id=om_inc_2") {
+			t.Fatalf("distinct parent replies must dispatch separately in order, got %v", posted)
 		}
 	})
 
@@ -3388,6 +3432,15 @@ func TestExtractInteractiveCardTextAndHelpers(t *testing.T) {
 	}
 	if !hasSubstantiveProgress(ExecSnap{Subagents: 1}) {
 		t.Fatalf("active subagents must count as substantive progress")
+	}
+	if !hasSubstantiveProgress(ExecSnap{TraceCount: 1}) {
+		t.Fatalf("substantive live trace count must count as substantive progress")
+	}
+	if hasSubstantiveProgress(ExecSnap{Draft: "NO"}) || hasSubstantiveProgress(ExecSnap{Draft: "NO_REPLY"}) || hasSubstantiveProgress(ExecSnap{Draft: "NO_REPLY: 闲聊"}) {
+		t.Fatalf("NO_REPLY prefix or body draft must not count as substantive progress")
+	}
+	if !hasSubstantiveProgress(ExecSnap{Draft: "已定位根因，正在核对负责人。"}) {
+		t.Fatalf("non-NO_REPLY live draft must count as substantive progress")
 	}
 
 	// 进度卡携带实时流式草稿时展示正文片段，但过滤 NO_REPLY 静默标记

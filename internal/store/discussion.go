@@ -2578,6 +2578,11 @@ func mergeFollowers(tx querier, x Execution, at time.Time) error {
 	if err != nil || head.Kind != DiscUser {
 		return err
 	}
+	// 飞书网关入站消息每条都对应独立的飞书 message_id 与进度卡（短文本碎句已在网关防抖层合并），
+	// 不在这里按 AuthorID 二次排队合并，确保多条报障或独立消息一条对应一条回复。
+	if strings.HasPrefix(head.ClientID, "lark-") {
+		return nil
+	}
 	queue, err := collect(tx, scanExecution, `SELECT `+execCols+` FROM disc_executions WHERE member=? AND state IN `+inList(pendingStates)+` AND id!=? ORDER BY `+execQueueOrderSQL, x.Member, x.ID)
 	if err != nil {
 		return err
@@ -2592,7 +2597,7 @@ func mergeFollowers(tx querier, x Execution, at time.Time) error {
 		if err != nil {
 			return err
 		}
-		if fm.Kind != DiscUser || fm.AuthorID != head.AuthorID || fm.Seq < head.Seq {
+		if fm.Kind != DiscUser || fm.AuthorID != head.AuthorID || fm.Seq < head.Seq || strings.HasPrefix(fm.ClientID, "lark-") {
 			break
 		}
 		ids = append(ids, f.ID)

@@ -732,8 +732,10 @@ func (g *Gateway) handleMessage(ctx context.Context, bot BotConfig, ev MessageEv
 	}
 
 	// 多人免 @ 群中未显式 @ 本机器人（且非纯文本 @角色名 路由）的消息进入静默自主判断模式：
-	// 不预先发进度卡，由 Agent 自主决定直接回复 NO_REPLY 静默跳过还是开始干活/回复。
-	silentTriage := ev.ChatType == "group" && senderNoMention && effBot.TriggerPolicy != TriggerSelf && !matched && !matchedTextRole
+	// 不预先发进度卡，由 Agent 自主决定直接回复 NO_REPLY 静默跳过还是开始干活/回复；
+	// 管理员在免 @ 白名单（NoMentionAllowlist）中显式放行的外部机器人（如多维表格助手）属于定向自动触发源，直接发进度卡。
+	allowlistedBot := botSender && effBot.EffectiveNoMentionPolicy() == NoMentionAllowlist
+	silentTriage := ev.ChatType == "group" && senderNoMention && effBot.TriggerPolicy != TriggerSelf && !matched && !matchedTextRole && !allowlistedBot
 
 	// 默认直接引用回复在主聊天流；仅用户自己在飞书话题内发言时才回复在原话题里
 	inThread := topic != ""
@@ -3489,6 +3491,26 @@ func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic stri
 		maxWait = maxInboundDebounce
 	}
 	b := g.debounced[key]
+	// 同一人短时间内显式引用回复另一条不同消息（如连续引用两条报障单）：先同步派发完前一批次，再单独缓冲新消息，确保严格有序且不合并。
+	for b != nil && ev.ParentID != "" && b.ev.ParentID != ev.ParentID {
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+		delete(g.debounced, key)
+		prevCtx := g.parentCtx
+		prevBot := b.bot
+		prevEv := b.ev
+		prevTopic := b.topic
+		prevInThread := b.inThread
+		prevBody := strings.Join(b.bodies, "\n")
+		prevMsgIDs := append([]string(nil), b.msgIDs...)
+		prevSilent := b.silentTriage
+		prevBotSender := b.botSender
+		g.mu.Unlock()
+		g.dispatchDebouncedBatch(prevCtx, prevBot, prevEv, prevTopic, prevInThread, prevBody, prevMsgIDs, prevSilent, prevBotSender)
+		g.mu.Lock()
+		b = g.debounced[key]
+	}
 	if b == nil {
 		b = &debounceBatch{
 			bot:          bot,
@@ -3553,6 +3575,11 @@ func (g *Gateway) flushDebounced(key stagedKey, target *debounceBatch, seq uint6
 	botSender := target.botSender
 	g.mu.Unlock()
 
+	g.dispatchDebouncedBatch(ctx, bot, ev, topic, inThread, body, msgIDs, silentTriage, botSender)
+}
+
+func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, bot BotConfig, ev MessageEvent, topic string, inThread bool, body string, msgIDs []string, silentTriage, botSender bool) {
+
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -3605,7 +3632,7 @@ func (g *Gateway) flushDebounced(key stagedKey, target *debounceBatch, seq uint6
 			}
 		}
 	}
-	if effBot.TriggerPolicy == TriggerSelf {
+	if effBot.TriggerPolicy == TriggerSelf || (botSender && effBot.EffectiveNoMentionPolicy() == NoMentionAllowlist) {
 		silentTriage = false
 	}
 	bot = effBot
@@ -4265,18 +4292,32 @@ func isNoReplyBody(body string) bool {
 
 // hasSubstantiveProgress 判断免 @ 群自主判断轮次是否已经开始实质干活（而不只是在读取讨论消息或准备回报 NO_REPLY）。
 func hasSubstantiveProgress(snap ExecSnap) bool {
-	if snap.Subagents > 0 {
+	if snap.Subagents > 0 || snap.TraceCount > 0 {
 		return true
 	}
-	tool := strings.TrimSpace(snap.Tool)
-	if tool == "" {
-		return false
+	if tool := strings.TrimSpace(snap.Tool); tool != "" && !IsPosseControlTool(tool, snap.ToolInput) {
+		return true
 	}
-	return !isPosseControlTool(tool, snap.ToolInput)
+	return hasSubstantiveDraft(snap.Draft)
 }
 
-// isPosseControlTool 判断一次工具调用是否仅属于 Posse 讨论控制命令（读取本轮消息或汇报完成）。
-func isPosseControlTool(tool, input string) bool {
+// hasSubstantiveDraft 判断流式草稿是否已经产出不可能再收敛为 NO_REPLY 的实质正文。
+func hasSubstantiveDraft(draft string) bool {
+	s := strings.TrimSpace(StripPartialResultDirective(draft))
+	s = strings.Trim(s, "`\"'“”‘’")
+	s = strings.TrimSpace(s)
+	if s == "" || isNoReplyBody(s) {
+		return false
+	}
+	u := strings.ToUpper(s)
+	if len(u) < len("NO_REPLY") && strings.HasPrefix("NO_REPLY", u) {
+		return false
+	}
+	return true
+}
+
+// IsPosseControlTool 判断一次工具调用是否仅属于 Posse 讨论控制命令（读取本轮消息或汇报完成）。
+func IsPosseControlTool(tool, input string) bool {
 	lowTool := strings.ToLower(strings.TrimSpace(tool))
 	switch lowTool {
 	case "bash", "shell", "run_command", "run_shell_command", "execute_command", "terminal", "exec_command":

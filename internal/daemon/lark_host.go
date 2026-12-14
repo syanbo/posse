@@ -829,6 +829,29 @@ func (h larkHost) ExecutionSnapshot(execID string) (lark.ExecSnap, bool) {
 			snap.Subagents = p.Subagents
 			snap.Draft = p.Draft
 		}
+		// Antigravity 等不通过 hook 上报普通工具名的 agent，用实时轨迹补齐工具名与实质调用数。
+		if sum, _, ok := h.d.liveExecTrace(x); ok && len(sum.Events) > 0 {
+			substantiveCount := 0
+			var lastEv store.ExecTraceEvent
+			for _, ev := range sum.Events {
+				if lark.IsPosseControlTool(ev.Name, ev.Detail) {
+					continue
+				}
+				n := ev.Count
+				if n <= 0 {
+					n = 1
+				}
+				substantiveCount += n
+				lastEv = ev
+			}
+			if substantiveCount > snap.TraceCount {
+				snap.TraceCount = substantiveCount
+			}
+			if snap.Tool == "" && lastEv.Name != "" {
+				snap.Tool = lastEv.Name
+				snap.ToolInput = lastEv.Detail
+			}
+		}
 	}
 	return snap, true
 }

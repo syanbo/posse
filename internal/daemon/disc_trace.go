@@ -331,6 +331,52 @@ func normalizeExecTracePath(raw, workDir string) (string, bool) {
 	return p, true
 }
 
+// liveExecTrace 为进行中的本机执行提供带 1 秒热缓存的实时工具轨迹，供飞书进度卡与延迟升格复用。
+func (d *Daemon) liveExecTrace(x store.Execution) (store.ExecTraceSummary, int, bool) {
+	if d.store == nil || !d.mine(x.Owner) {
+		return store.ExecTraceSummary{}, 0, false
+	}
+	now := time.Now()
+	d.disc.trace.mu.Lock()
+	if d.disc.trace.liveRes == nil {
+		d.disc.trace.liveRes = map[string]discTraceLiveCache{}
+	}
+	if c, ok := d.disc.trace.liveRes[x.ID]; ok && now.Sub(c.at) < discTraceLiveTTL {
+		d.disc.trace.mu.Unlock()
+		return c.sum, c.count, true
+	}
+	d.disc.trace.mu.Unlock()
+
+	t, err := d.store.ExecTrace(x.ID)
+	if err != nil {
+		// 锚点尚未落库时绝不按 StartOffset=0 扫整个会话文件，防止复用长会话把上一轮历史工具误算进本轮。
+		return store.ExecTraceSummary{}, 0, false
+	}
+	if t.Finalized {
+		return t.Summary, t.EventCount, true
+	}
+	agentName, sessionID, reported := cmpOr(t.Agent, x.Agent), t.SessionID, t.TranscriptPath
+	if s := d.liveSession(x.Worker); s != nil {
+		a := s.Agent()
+		agentName = cmpOr(s.agentName(), agentName)
+		sessionID = cmpOr(a.SessionID, sessionID)
+		reported = cmpOr(a.TranscriptPath, reported)
+	}
+	path := history.TranscriptPath(agentName, sessionID, reported)
+	if path == "" {
+		return store.ExecTraceSummary{}, 0, false
+	}
+	sum, count, _, err := history.ScanTrace(agentName, sessionID, path, t.StartOffset, t.EndOffset)
+	if err != nil {
+		return store.ExecTraceSummary{}, 0, false
+	}
+	stSum := toStoreTrace(sum, d.execWorkDir(x))
+	d.disc.trace.mu.Lock()
+	d.disc.trace.liveRes[x.ID] = discTraceLiveCache{at: now, sum: stSum, count: count}
+	d.disc.trace.mu.Unlock()
+	return stSum, count, true
+}
+
 // discExecTrace 返回本机拥有的某轮执行的过程摘要（进行中按起始偏移实时增量扫，结束后读已固化的快照）。
 func (d *Daemon) discExecTrace(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
