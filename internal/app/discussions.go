@@ -1923,10 +1923,12 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 									}
 								})
 								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-									fieldInputSig(noteSig, m.DiscMultiNotePlaceholder()).Style(style.Grow(1)).OnChange(func() {
-										cur := b.multiDraft(msg.Question, len(msg.Choices))
-										cur.note = noteSig.Peek()
-										b.setMultiDraft(msg.Question, cur)
+									ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+										fieldInputSig(noteSig, m.DiscMultiNotePlaceholder()).OnChange(func() {
+											cur := b.multiDraft(msg.Question, len(msg.Choices))
+											cur.note = noteSig.Peek()
+											b.setMultiDraft(msg.Question, cur)
+										})
 									})
 									ready := func() bool {
 										cur := b.multiDraft(msg.Question, len(msg.Choices))

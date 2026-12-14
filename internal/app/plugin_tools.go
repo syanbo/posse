@@ -657,9 +657,11 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 	owner := a.windowOwner()
 	m := L()
 	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-		qIn := fieldInput(&ts.appQuery, m.DeviceToolSearchApps())
-		qIn.Key("apps-search").Style(style.Grow(1))
-		qIn.OnChange(owner.markDirty)
+		ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			qIn := fieldInput(&ts.appQuery, m.DeviceToolSearchApps())
+			qIn.Key("apps-search")
+			qIn.OnChange(owner.markDirty)
+		})
 		owner.reactive(func() {
 			textButton(m.DeviceToolInstallAPK()).Key("apps-install-apk").Disabled(ts.busy).OnClick(func() {
 				go func() {

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/gitx"
 	"posse/internal/history"
 )
 
@@ -351,4 +352,92 @@ func TestAccentButtonColorsAndDisabledStyle(t *testing.T) {
 			t.Fatalf("disabled %q text not legible over neutral fill: bg=(%d,%d,%d) maxText=(%d,%d,%d)", label, bgR, bgG, bgB, maxR, maxG, maxB)
 		}
 	}
+}
+
+// TestFieldInputsStretchWidth 防止无固定宽度的 fieldInput / fieldInputSig 在 Box(Align Center) 或 Row 下塌缩成 24px 空胶囊。
+func TestFieldInputsStretchWidth(t *testing.T) {
+	t.Run("logRefs", func(t *testing.T) {
+		a := previewApp(t)
+		offlineClient(t, a)
+		v := &filesView{
+			root: "/tmp/repo",
+			git: &gitState{
+				repo:     "/tmp/repo",
+				status:   &gitx.Status{Head: "main"},
+				branches: branchInfo{list: []gitx.Branch{{Name: "main", Current: true}}},
+			},
+		}
+		d := &fileDoc{log: &logDoc{root: "/tmp/repo"}}
+		tt := newTester(func() {
+			a.reactive(func() {
+				ui.Column().Style(style.Width(240), style.Height(400)).Children(func() {
+					a.logRefs(v, d)
+				})
+			})
+		}, 260, 420)
+		settle(tt)
+		r, ok := tt.Find(L().LogFilterRefs())
+		if !ok {
+			t.Fatalf("log refs filter input missing, texts=%v", tt.Texts())
+		}
+		if r.W < 180 {
+			t.Fatalf("log refs filter input collapsed: rect=%v (want width >= 180 in 240px column)", r)
+		}
+	})
+
+	t.Run("appsToolSearch", func(t *testing.T) {
+		a := previewApp(t)
+		offlineClient(t, a)
+		ts := &pluginToolState{kind: "apps"}
+		tt := newTester(func() {
+			a.reactive(func() {
+				ui.Column().Style(style.Width(420), style.Height(300)).Children(func() {
+					a.drawAppsToolBody(ts)
+				})
+			})
+		}, 440, 320)
+		settle(tt)
+		r, ok := tt.Find(L().DeviceToolSearchApps())
+		if !ok {
+			t.Fatalf("apps tool search input missing, texts=%v", tt.Texts())
+		}
+		if r.W < 200 {
+			t.Fatalf("apps tool search input collapsed: rect=%v (want width >= 200 in 420px dialog)", r)
+		}
+	})
+
+	t.Run("discMultiQuestionNote", func(t *testing.T) {
+		a := previewApp(t)
+		offlineClient(t, a)
+		previewDiscussion(a)
+		a.disc.d.execs = map[string]discExec{
+			"x_multi": {ID: "x_multi", State: "waiting"},
+		}
+		a.disc.d.msgs = []discMessage{{
+			ID:         "m_multi",
+			Seq:        1,
+			Kind:       "question",
+			AuthorName: "Architect",
+			Body:       "请选择执行方案",
+			Execution:  "x_multi",
+			Question:   "q_multi_1",
+			Choices:    []string{"方案 A", "方案 B"},
+			Multi:      true,
+		}}
+		tt := newTester(func() {
+			a.reactive(func() {
+				ui.Column().Style(style.Width(520), style.Height(400)).Children(func() {
+					a.discMessageRow(a.disc.d, a.disc.d.msgs[0])
+				})
+			})
+		}, 540, 420)
+		settle(tt)
+		r, ok := tt.Find(L().DiscMultiNotePlaceholder())
+		if !ok {
+			t.Fatalf("multi-choice note input missing, texts=%v", tt.Texts())
+		}
+		if r.W < 200 {
+			t.Fatalf("multi-choice note input collapsed: rect=%v (want width >= 200 in 520px row)", r)
+		}
+	})
 }

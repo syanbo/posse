@@ -23,7 +23,7 @@ func (a *app) logRefs(v *filesView, d *fileDoc) {
 	if ld.refsOpen == nil {
 		ld.refsOpen = map[string]bool{"local": true, "repos": true}
 	}
-	ui.Box().Style(style.Height(sz(40)), style.NoShrink(true), style.Padding(0, 8), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+	ui.Box().Style(style.Height(sz(40)), style.NoShrink(true), style.Padding(0, 8), style.Justify(style.Center)).Children(func() {
 		in := fieldInput(&ld.refQuery, L().LogFilterRefs())
 		in.Element.Key("log-ref-filter")
 		in.OnChange(a.markDirty)
