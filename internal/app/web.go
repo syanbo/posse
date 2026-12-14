@@ -658,12 +658,13 @@ func (d *fileDoc) isWebTab() bool {
 }
 
 // syncWeb 从 WebKit 读回地址和导航状态。只在主线程调。
-func (a *app) syncWeb(wd *webDoc) {
+func (a *app) syncWeb(wd *webDoc) bool {
 	if wd.firstURL != "" || !wd.viewLive() {
-		return
+		return false
 	}
 	wd.lastSync = time.Now()
 	p := wd.view.Page()
+	prevLoading, prevBack, prevForward, prevProgress, prevURL, prevAddr := wd.loading, wd.back, wd.forward, wd.progress, wd.url, wd.addr
 	wd.loading, wd.back, wd.forward = p.IsLoading(), p.CanGoBack(), p.CanGoForward()
 	if wd.loading {
 		if pr := p.EstimatedProgress(); pr > wd.progress {
@@ -685,6 +686,7 @@ func (a *app) syncWeb(wd *webDoc) {
 			a.recordWebHistoryVisit(wd.url, wd.title, a.workspaceForWebDoc(wd))
 		}
 	}
+	return wd.loading != prevLoading || wd.back != prevBack || wd.forward != prevForward || wd.progress != prevProgress || wd.url != prevURL || wd.addr != prevAddr
 }
 
 // loadWeb 在网页标签里跳到新网址：地址栏回车和 posse web goto 共用。只在主线程调。
@@ -913,25 +915,42 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 	wd.used = time.Now()
 	a.maybeProbeLoopbackRetry(wd)
 	a.pollWebDev(wd)
-	pollWait := webPoll
-	if wd.dev.open || wd.dev.picking {
-		pollWait = 250 * time.Millisecond
-	}
 	if wd.pollCancel != nil {
 		wd.pollCancel()
 		wd.pollCancel = nil
 	}
 	var cancel func()
+	var schedulePoll func()
 	done := false
-	cancel = c.After(pollWait, func() {
-		done = true
-		wd.pollCancel = nil
-		a.markDirty()
-	})
+	schedulePoll = func() {
+		wait := webPoll
+		if wd.dev.open || wd.dev.picking {
+			wait = 250 * time.Millisecond
+		}
+		cancel = c.After(wait, func() {
+			if done {
+				return
+			}
+			// 仅当页面导航态确实变化时才全局标脏；空闲网页原地重排轮询，避免每秒重建标签栏与菜单。
+			changed := a.syncWeb(wd)
+			a.maybeProbeLoopbackRetry(wd)
+			a.pollWebDev(wd)
+			if changed {
+				done = true
+				wd.pollCancel = nil
+				a.markDirty()
+				return
+			}
+			schedulePoll()
+		})
+	}
+	schedulePoll()
 	stop := func() {
 		if !done {
 			done = true
-			cancel()
+			if cancel != nil {
+				cancel()
+			}
 		}
 	}
 	wd.pollCancel = stop
@@ -1127,13 +1146,15 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 
 	// 主体区域（页面 + 可选底部开发者抽屉）。
 	body := ui.Column().Key("web-body").Style(style.Grow(1), style.Shrink(1))
-	bodyH := body.Bounds().H
+	bodySize := body.Size()
 	body.Children(func() {
 		stage := ui.Column().Key("web-viewport").Style(style.Grow(1), style.Shrink(1))
-		sb := stage.Bounds()
-		if sb.W > 100 && sb.H > 100 {
-			a.lastWebSize = mygo.Size{Width: int(sb.W), Height: int(sb.H)}
-		}
+		stageSize := stage.Size()
+		ui.Watch(stageSize.Get, func(sz ui.Size, _ ui.Size) {
+			if sz.Width > 100 && sz.Height > 100 {
+				a.lastWebSize = mygo.Size{Width: int(sz.Width), Height: int(sz.Height)}
+			}
+		})
 		stage.Children(func() {
 			switch {
 			case wd.crashed, wd.failed != "":
@@ -1184,7 +1205,7 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 			}
 		})
 		if wd.dev.open {
-			a.webDevDrawer(w, wd, bodyH)
+			a.webDevDrawer(w, wd, func() float32 { return bodySize.Get().Height })
 		}
 	})
 	if canFocus && d.focus {

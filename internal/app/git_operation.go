@@ -797,20 +797,34 @@ func (spec *gitWriteSpec[P, R]) consoleRow(a *app, s *targetGitOp[P, R], day str
 	})
 }
 
-// runGitRead 以换代守卫运行远端 Git 读取；旧回复不会覆盖新状态。
-func runGitRead[T any](a *app, read *gitRead, r appRequest, fetch func(context.Context) (T, error), apply func(T, error)) {
+// runGitReadWith 以换代守卫运行远端 Git 读取，并由 mark 控制刷新范围（传空回调可按需差分刷脏）。
+func runGitReadWith[T any](a *app, read *gitRead, r appRequest, mark func(), fetch func(context.Context) (T, error), apply func(T, error)) {
 	ctx, seq := read.start(r)
 	cancel := read.cancel
 	go func() {
 		defer cancel()
 		out, err := fetch(ctx)
-		a.update(func() {
+		if mark == nil {
+			a.update(func() {
+				if read.seq != seq {
+					return
+				}
+				apply(out, err)
+			})
+			return
+		}
+		a.updateScoped(mark, func() {
 			if read.seq != seq {
 				return
 			}
 			apply(out, err)
 		})
 	}()
+}
+
+// runGitRead 以换代守卫运行远端 Git 读取；旧回复不会覆盖新状态。
+func runGitRead[T any](a *app, read *gitRead, r appRequest, fetch func(context.Context) (T, error), apply func(T, error)) {
+	runGitReadWith(a, read, r, nil, fetch, apply)
 }
 
 // runTargetCall 以 30 秒超时在后台发起一次远端查询并回到 UI 线程应用。
@@ -825,7 +839,12 @@ func runTargetCall[T any](a *app, fetch func(context.Context) (T, error), apply 
 
 // runRepoRead 运行带仓库身份校验的远端读取，统一处理换代、过期、报错和身份变更。
 func runRepoRead[T any](a *app, read *gitRead, r appRequest, g *gitState, identity gitx.RepositoryIdentity, fetch func(context.Context) (T, error), onDone func(), stillCurrent func() bool, onErr func(error), resultID func(T) gitx.RepositoryIdentity, onOK func(T)) {
-	runGitRead(a, read, r, fetch, func(out T, err error) {
+	runRepoReadWith(a, read, r, nil, g, identity, fetch, onDone, stillCurrent, onErr, resultID, onOK)
+}
+
+// runRepoReadWith 与 runRepoRead 相同，允许调用方自定义刷脏策略（如周期状态轮询仅在变更时刷脏）。
+func runRepoReadWith[T any](a *app, read *gitRead, r appRequest, mark func(), g *gitState, identity gitx.RepositoryIdentity, fetch func(context.Context) (T, error), onDone func(), stillCurrent func() bool, onErr func(error), resultID func(T) gitx.RepositoryIdentity, onOK func(T)) {
+	runGitReadWith(a, read, r, mark, fetch, func(out T, err error) {
 		if onDone != nil {
 			onDone()
 		}
@@ -839,6 +858,9 @@ func runRepoRead[T any](a *app, read *gitRead, r appRequest, g *gitState, identi
 			return
 		}
 		if resultID != nil && !a.targetGitIdentity(g, resultID(out)) {
+			if mark != nil {
+				a.markDirty()
+			}
 			return
 		}
 		onOK(out)

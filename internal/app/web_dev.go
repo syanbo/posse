@@ -846,14 +846,16 @@ func formatErrorsForAgent(pageURL string, logs []webLogEntry, nets []webNetEntry
 
 // --- 底部 MyGo 原生开发者抽屉视图 ---
 
-func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
+func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH func() float32) {
 	t, p := curPalette()
 	m := L()
-	h := a.webDrawerHeight(availH)
 	canSend := a.request().canWrite()
 	target := a.resolveWebTermTarget(w)
 
-	panel := ui.Column().Key("web-dev-drawer").Style(style.Height(h), style.NoShrink(true), style.Background(p.card), style.BorderColor(p.line), style.BorderWidth(hairline, 0, 0, 0))
+	panel := ui.Column().Key("web-dev-drawer").Style(style.Height(func() float32 {
+		a.sigs.layoutSig().Get()
+		return a.webDrawerHeight(availH())
+	}), style.NoShrink(true), style.Background(p.card), style.BorderColor(p.line), style.BorderWidth(hairline, 0, 0, 0))
 	panel.Children(func() {
 		// 标题栏：分段切页 + 拾取准星 + 过滤/清空/发给终端 + 关闭。
 		ui.Row().Style(style.Height(sz(32)), style.NoShrink(true), style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
@@ -964,20 +966,23 @@ func (a *app) webDevDrawer(w *workspace, wd *webDoc, availH float32) {
 					return
 				}
 				dragStartY = ev.Window.Y
-				dragStartH = a.webDrawerHeight(availH)
+				dragStartH = a.webDrawerHeight(availH())
 				wd.dev.resizing = true
 				grip.Repaint()
 			case ui.PointerMove:
 				if wd.dev.resizing {
-					a.state.WebDrawerHeight = dragStartH - (ev.Window.Y - dragStartY)
-					a.markDirty()
+					next := dragStartH - (ev.Window.Y - dragStartY)
+					if next != a.state.WebDrawerHeight {
+						a.state.WebDrawerHeight = next
+						a.markLayoutDirty()
+					}
 				}
 			case ui.PointerRelease:
 				if wd.dev.resizing {
 					wd.dev.resizing = false
 					a.saveState()
 					grip.Repaint()
-					a.markDirty()
+					a.markLayoutDirty()
 				}
 			}
 		})

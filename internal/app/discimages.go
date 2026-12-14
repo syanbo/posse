@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"time"
 
 	"posse/internal/errtext"
 	"posse/internal/media"
@@ -48,6 +47,7 @@ type discThumbs struct {
 	m    map[string]*discThumb
 	tick int64
 	busy int
+	ver  uint64 // 缩略图解码完成/失败或进入视口命中缓存时递增，供 discStructHash 感知变化
 	// wanted 是这一帧已经要了几张（消息区每帧开头清零）：超过 discThumbKeep 的不再要，
 	// 看得见的比缓存多时不会互相挤掉、一直重解
 	wanted int
@@ -91,9 +91,10 @@ func (a *app) discThumb(path string, want bool) (*ui.Bitmap, float32, float32) {
 	v.busy++
 	go func() {
 		img, err := decodeDiscThumb(path)
-		a.update(func() {
+		a.updateScoped(a.markDiscDirty, func() {
 			v := &a.discThumbs
 			v.busy--
+			v.ver++
 			th.busy = false
 			if err != nil {
 				th.failed = true
@@ -176,24 +177,63 @@ func (v *discThumbs) evict() {
 // discImage 画一张图片附件：没解好时是同样大小的占位块，只解码看得见（含上下一段预取）的。
 // 点了在窗口里看大图，右键见 discImageMenu。
 func (a *app) discImage(key, abs string) {
+	c := ui.Current()
 	_, p := curPalette()
-	box := ui.Box().Key(key).Style(s.Radius(rControl), s.Background(p.fill), s.NoShrink(true)).Role(ui.RoleButton).Label(filepath.Base(abs))
-	// 位置是上一帧的：刚出现的还没排版，约一帧再看；消息区被挤成零高度时什么都看不见，不解也不约
-	r, view := box.Bounds(), a.disc.view
-	if r.W == 0 {
-		afterUI(30*time.Millisecond, a.markDirty)
-	}
-	want := r.W > 0 && view.H > 0 && r.Y+r.H >= view.Y-discThumbMargin && r.Y <= view.Y+view.H+discThumbMargin
-	bm, w, h := a.discThumb(abs, want)
+	bm, w, h := a.discThumb(abs, false)
 	if w == 0 {
 		w, h = float32(discThumbBox)*0.6, float32(discThumbBox)*0.45
 	}
-	box.Style(s.Width(w), s.Height(h)).Children(func() {
+	box := ui.Box().Key(key).Style(s.Width(w), s.Height(h), s.Radius(rControl), s.Background(p.fill), s.NoShrink(true)).Role(ui.RoleButton).Label(filepath.Base(abs))
+	box.Children(func() {
 		if bm != nil {
 			ui.Image(bm).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(rControl))
 		}
 		// 截图常是和消息底色一样的白底或黑底，用纯黑/纯白 10% 细边稳固边界
 		imageOutline(rControl)
+	})
+	// 1.0 保留式下新建节点构建期 Bounds 恒为 0：改为在首帧布局完成（Size 信号）及滚入视口（DrawOver）时按需触发一次解码，
+	// 彻底消除 30ms 定时 markDirty 死循环。
+	checked := false
+	retried := false
+	var checkVisible func()
+	checkVisible = func() {
+		if bm != nil || checked {
+			return
+		}
+		r, view := box.Bounds(), a.disc.view
+		if r.W <= 0 {
+			return
+		}
+		if view.H <= 0 {
+			// 外层消息列表的 box.Size() 监听可能排在本节点之后，同帧补检一次即可拿到真实视口。
+			if !retried && c != nil {
+				retried = true
+				c.Post(checkVisible)
+			}
+			return
+		}
+		if r.Y+r.H >= view.Y-discThumbMargin && r.Y <= view.Y+view.H+discThumbMargin {
+			checked = true
+			if nextBM, nextW, nextH := a.discThumb(abs, true); nextBM != nil && (nextBM != bm || nextW != w || nextH != h) {
+				a.discThumbs.ver++
+				a.markDiscDirty()
+			}
+		}
+	}
+	sizeSig := box.Size()
+	ui.Watch(sizeSig.Get, func(sz ui.Size, _ ui.Size) {
+		if sz.Width > 0 {
+			checkVisible()
+		}
+	})
+	box.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+		if bm != nil || checked || r.W <= 0 {
+			return
+		}
+		view := a.disc.view
+		if view.H > 0 && r.Y+r.H >= view.Y-discThumbMargin && r.Y <= view.Y+view.H+discThumbMargin && c != nil {
+			c.Post(checkVisible)
+		}
 	})
 	box.OnClick(func() { a.openDiscImage(abs); a.markDirty() })
 	a.discImageMenu(box, abs)

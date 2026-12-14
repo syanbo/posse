@@ -143,21 +143,39 @@ func (a *app) deviceStage(d *fileDoc) {
 	w, h := dev.size(wd.landscape)
 	const pad, caption = 16, 28
 	stage := ui.Column().Key("web-stage").Style(s.Grow(1), s.Align(s.Center), s.Padding(pad), s.Gap(8), s.Background(colors(t).band), s.BorderColor(colors(t).line), s.BorderWidth(hairline, 0, 0, 0))
-	b := stage.Bounds()
-	vw, vh, zoom := deviceView(w, h, deviceZoom(w, h, b.W-2*pad, b.H-2*pad-caption))
-	if zoom != wd.zoom {
-		wd.zoom = zoom
-		wd.view.Page().SetZoomFactor(zoom)
+	stageSize := stage.Size()
+	metricsOf := func(sz ui.Size) (vw, vh float32, zoom float64) {
+		return deviceView(w, h, deviceZoom(w, h, sz.Width-2*pad, sz.Height-2*pad-caption))
 	}
-	stage.Children(func() {
-		info := fmt.Sprintf("%s · %.0f×%.0f", dev.name, w, h)
-		if zoom < 1 {
-			info += fmt.Sprintf(" · %.0f%%", zoom*100)
+	syncZoom := func(sz ui.Size) {
+		_, _, zoom := metricsOf(sz)
+		if zoom != wd.zoom {
+			wd.zoom = zoom
+			if wd.viewLive() {
+				wd.view.Page().SetZoomFactor(zoom)
+			}
 		}
-		ui.Text(info).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+	}
+	ui.Watch(stageSize.Get, func(sz, _ ui.Size) {
+		if sz.Width > 0 && sz.Height > 0 {
+			syncZoom(sz)
+		}
+	})
+	stage.Children(func() {
+		ui.Text(func() string {
+			_, _, zoom := metricsOf(stageSize.Get())
+			info := fmt.Sprintf("%s · %.0f×%.0f", dev.name, w, h)
+			if zoom < 1 {
+				info += fmt.Sprintf(" · %.0f%%", zoom*100)
+			}
+			return info
+		}).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		// 边框画在外面一层：画在网页视图上会占掉里面的宽度，页面就比机型窄两三个像素
 		ui.Box().Style(s.NoShrink(true), s.Padding(hairline), s.Background(colors(t).line)).Children(func() {
-			ui.Box().Key("web-device-inner").Style(s.Width(vw), s.Height(vh)).Children(func() {
+			ui.Box().Key("web-device-inner").Style(
+				s.Width(func() float32 { vw, _, _ := metricsOf(stageSize.Get()); return vw }),
+				s.Height(func() float32 { _, vh, _ := metricsOf(stageSize.Get()); return vh }),
+			).Children(func() {
 				if wd.view != nil {
 					ui.WebView(wd.view).Key("web:"+d.path).Style(s.Width(s.Fill), s.Height(s.Fill))
 				}

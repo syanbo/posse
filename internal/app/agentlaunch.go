@@ -124,6 +124,7 @@ func (a *app) ensureAgentModels(ag string, refresh bool) {
 	reqID := modelReqSeq.Add(1)
 	a.modelReqGen[name] = reqID
 	a.modelLoading[name] = true
+	a.modelCatalogRev++
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 		defer cancel()
@@ -137,6 +138,7 @@ func (a *app) ensureAgentModels(ag string, refresh bool) {
 			if a.modelLoading != nil {
 				a.modelLoading[name] = false
 			}
+			a.modelCatalogRev++
 			if err != nil {
 				var re *rpc.Error
 				if errors.As(err, &re) && re.Code == rpc.CodeUnknown {
@@ -568,15 +570,78 @@ func (a *app) agentLaunchOverlay(anchor ui.Element, opts agentLaunchPanelOpts) (
 func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts) (locked bool) {
 	m := L()
 	name := agent.NormalizeName(opts.agent)
-	panelRev := ui.NewSignal(uint64(0)).OwnedWrite()
-	bumpPanel := func() {
-		panelRev.Update(func(n uint64) uint64 { return n + 1 })
-	}
-
 	curList := func() agent.ModelList { return a.modelCatalogs[name] }
 	curPref := func() agentLaunchPref { return opts.pref.clone() }
 	isModelInheriting := func() bool { return opts.allowInherit && opts.modelInherit != nil && *opts.modelInherit }
 	isEffortInheriting := func() bool { return opts.allowInherit && opts.effortInherit != nil && *opts.effortInherit }
+
+	type launchSyncSnap struct {
+		catalogRev   uint64
+		loading      bool
+		listLen      int
+		listDef      string
+		listErr      string
+		model        string
+		modelLabel   string
+		effort       string
+		fastState    int8 // 0=nil, 1=false, 2=true
+		modelInh     bool
+		effortInh    bool
+		query        string
+		theme        *ui.Theme
+		reduceMotion bool
+	}
+	curSnap := func() launchSyncSnap {
+		list := curList()
+		pref := curPref()
+		fastState := int8(0)
+		if pref.Fast != nil {
+			if *pref.Fast {
+				fastState = 2
+			} else {
+				fastState = 1
+			}
+		}
+		var th *ui.Theme
+		var rm bool
+		if ui.InWindow() {
+			c := ui.Current()
+			th = currentTheme(c)
+			rm = reduceMotion(c)
+		}
+		return launchSyncSnap{
+			catalogRev:   a.modelCatalogRev,
+			loading:      a.modelLoading[name],
+			listLen:      len(list.Models),
+			listDef:      list.DefaultModel,
+			listErr:      list.Error,
+			model:        pref.Model,
+			modelLabel:   pref.ModelLabel,
+			effort:       pref.Effort,
+			fastState:    fastState,
+			modelInh:     isModelInheriting(),
+			effortInh:    isEffortInheriting(),
+			query:        a.launchPanel.query,
+			theme:        th,
+			reduceMotion: rm,
+		}
+	}
+	panelRev := ui.NewSignal(uint64(0)).OwnedWrite()
+	lastSnap := ui.Untrack(curSnap)
+	bumpPanel := func() {
+		lastSnap = ui.Untrack(curSnap)
+		panelRev.Update(func(n uint64) uint64 { return n + 1 })
+	}
+	// 仅在模型目录、当前配置、搜索词或主题确实变化时刷新浮层芯片，避免无关全局 markDirty 销毁按下中的芯片。
+	ui.Watch(func() launchSyncSnap {
+		a.sigs.track()
+		return curSnap()
+	}, func(now, _ launchSyncSnap) {
+		if now != lastSnap {
+			lastSnap = now
+			panelRev.Update(func(n uint64) uint64 { return n + 1 })
+		}
+	})
 
 	applyChange := func(next agentLaunchPref) {
 		if opts.hideFast {
@@ -719,7 +784,6 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 			})
 			ui.Dynamic(func() {
 				panelRev.Get()
-				a.sigs.track()
 				if a.modelLoading[name] {
 					ui.Box().Style(s.Width(compactBox()), s.Height(compactBox()), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 						hexSpinner(smallIcon(), s.Palette.TextMuted, "")
@@ -737,7 +801,6 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		ui.ScrollView().Key("model-scroll-"+name).Style(s.MaxHeight(sz(216)), s.Gap(launchModelGap), s.Margin(0, -launchPanelPad, 0, 0), s.Padding(0, launchModelScrollGutter, 0, 0)).Children(func() {
 			ui.Dynamic(func() {
 				panelRev.Get()
-				a.sigs.track()
 				list := curList()
 				loading := a.modelLoading[name]
 				pref := curPref()
@@ -867,7 +930,6 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 
 		ui.Dynamic(func() {
 			panelRev.Get()
-			a.sigs.track()
 			list := curList()
 			pref := curPref()
 			effortInheriting := isEffortInheriting()
@@ -964,7 +1026,6 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 		}
 		ui.Dynamic(func() {
 			panelRev.Get()
-			a.sigs.track()
 			pref := curPref()
 			canReset := !pref.isEmpty() || (opts.allowInherit && (!isModelInheriting() || !isEffortInheriting()))
 			if opts.onLaunch == nil && !canReset {

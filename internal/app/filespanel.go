@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -280,6 +281,110 @@ func (a *app) setFilesPanelTab(tab string) {
 	}
 }
 
+// filesPanelContentHash 计算当前文件栏可见状态的紧凑指纹（零堆分配），
+// 让 markFilesDirty 在文件列表、Git 状态与改动计数都未变化时直接跳过整栏重建。
+func (a *app) filesPanelContentHash(w *workspace, mainRev, filesRev uint64) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	mixU64 := func(v uint64) {
+		h ^= v
+		h *= prime64
+	}
+	mixStr := func(s string) {
+		mixU64(uint64(len(s)))
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= prime64
+		}
+	}
+	mixBool := func(b bool) {
+		if b {
+			mixU64(1)
+		} else {
+			mixU64(0)
+		}
+	}
+
+	mixU64(mainRev)
+	tab := a.state.FilesPanelTab
+	mixStr(tab)
+	if w == nil {
+		return h
+	}
+	mixStr(w.ID)
+	mixBool(w.Missing)
+	if tab == tabHistory || tab == tabSkills {
+		mixU64(filesRev)
+		return h
+	}
+	v := a.files[w.ID]
+	if v == nil {
+		return h
+	}
+	mixU64(uint64(v.side))
+	mixU64(uint64(v.changeCount()))
+	mixBool(v.transfer != nil)
+	if v.transfer != nil {
+		mixStr(v.transfer.name)
+	}
+	mixU64(uint64(uintptr(unsafe.Pointer(v.cur))))
+	mixBool(revealable(v, v.cur))
+	if v.side == sideFiles {
+		mixBool(v.search.active())
+		if v.search.active() {
+			mixU64(uint64(v.search.gen))
+			mixBool(v.search.running)
+			mixU64(uint64(len(v.search.hits)))
+			mixU64(uint64(len(v.search.rows)))
+			mixStr(v.search.err)
+			mixStr(v.search.query.Text)
+			mixBool(v.search.query.MatchCase)
+			mixBool(v.search.query.Regex)
+			mixStr(v.search.query.Include)
+			mixStr(v.search.query.Exclude)
+			mixStr(v.search.query.Dir)
+		} else {
+			mixU64(uint64(uintptr(unsafe.Pointer(v.list))))
+			if v.listErr != nil {
+				mixStr(v.listErr.Error())
+			}
+			mixStr(v.treeSel)
+			mixStr(v.reveal)
+			var modMask uint64
+			for i, d := range v.docs {
+				if d.isModified() {
+					modMask ^= uint64(i+1) * prime64
+				}
+			}
+			mixU64(modMask)
+			mixU64(uint64(len(v.repos.list)))
+			for _, g := range v.repos.list {
+				mixU64(uint64(uintptr(unsafe.Pointer(g.status))))
+			}
+		}
+	} else {
+		mixU64(uint64(len(v.repos.list)))
+		for _, g := range v.repos.list {
+			mixU64(uint64(uintptr(unsafe.Pointer(g.status))))
+			mixU64(uint64(len(g.rows)))
+			mixU64(uint64(len(g.stashes)))
+			mixU64(uint64(len(g.picks)))
+			mixStr(g.err)
+			mixStr(g.busy)
+		}
+		if v.git != nil {
+			mixStr(v.git.repo)
+		}
+		mixU64(uint64(v.ch.tab))
+		mixBool(v.ch.amend)
+		mixU64(uint64(uintptr(unsafe.Pointer(v.ch.stash))))
+	}
+	return h
+}
+
 // filesPanel 画文件栏：顶上和标签栏一样高，放"历史""文件""技能"三个图标页签和开关按钮；文件下面一行是文件、检索、改动。
 // 左边缘拖动调宽（把手作为外层稳定 sibling 挂载，避免拖动触发刷新时自毁丢捕获）。
 func (a *app) filesPanel(w *workspace, opacity func() float32) {
@@ -290,6 +395,7 @@ func (a *app) filesPanel(w *workspace, opacity func() float32) {
 	col := ui.Column().Style(
 		style.Width(func() float32 {
 			a.sigs.filesSig().Get()
+			a.sigs.layoutSig().Get()
 			return a.filesPanelWidth()
 		}),
 		style.NoShrink(true),
@@ -441,7 +547,7 @@ func (a *app) filesPanelGrip() {
 		style.Top(0),
 		style.Bottom(0),
 		style.Right(func() float32 {
-			a.sigs.track()
+			a.sigs.layoutSig().Get()
 			return a.filesPanelWidth() - 2
 		}),
 		style.Width(6),
@@ -465,8 +571,11 @@ func (a *app) filesPanelGrip() {
 			if !a.resizingPanel {
 				return
 			}
-			a.state.FilesPanelWidth = min(max(filesPanelDragState.startW-(ev.Window.X-filesPanelDragState.startX), filesPanelMin), filesPanelMax)
-			a.markDirty()
+			next := min(max(filesPanelDragState.startW-(ev.Window.X-filesPanelDragState.startX), filesPanelMin), filesPanelMax)
+			if next != a.state.FilesPanelWidth {
+				a.state.FilesPanelWidth = next
+				a.markLayoutDirty()
+			}
 		case ui.PointerRelease, ui.PointerCancel:
 			if !a.resizingPanel {
 				return
@@ -474,7 +583,8 @@ func (a *app) filesPanelGrip() {
 			a.state.FilesPanelWidth = min(max(filesPanelDragState.startW-(ev.Window.X-filesPanelDragState.startX), filesPanelMin), filesPanelMax)
 			a.resizingPanel = false
 			a.saveState()
-			a.markDirty()
+			grip.Repaint()
+			a.markLayoutDirty()
 		}
 	})
 	grip.OnHover(func(in bool) {
@@ -492,8 +602,18 @@ type rightPanelDrag struct {
 	start, width, grabX float32
 }
 
-func (a *app) rightPanelGrip(drag *rightPanelDrag, width, maxWidth float32, preferred *float32) {
-	grip := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(width-splitGripWidth/2), style.Width(splitGripWidth), style.Cursor(style.CursorResizeEW)).KeepFocus()
+func (a *app) rightPanelGrip(drag *rightPanelDrag, widthFn, maxWidthFn func() float32, preferred *float32) {
+	grip := ui.Box().Style(
+		style.Position(style.Absolute),
+		style.Top(0),
+		style.Bottom(0),
+		style.Right(func() float32 {
+			a.sigs.layoutSig().Get()
+			return widthFn() - splitGripWidth/2
+		}),
+		style.Width(splitGripWidth),
+		style.Cursor(style.CursorResizeEW),
+	).KeepFocus()
 	var hovered bool
 	grip.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Button != 0 {
@@ -501,22 +621,29 @@ func (a *app) rightPanelGrip(drag *rightPanelDrag, width, maxWidth float32, pref
 		}
 		switch ev.Kind {
 		case ui.PointerPress:
-			*drag = rightPanelDrag{start: width, width: width, grabX: ev.X}
-			a.markDirty()
+			w := widthFn()
+			*drag = rightPanelDrag{start: w, width: w, grabX: ev.Window.X}
+			grip.Repaint()
 		case ui.PointerMove, ui.PointerRelease, ui.PointerCancel:
 			if drag.start == 0 {
 				return
 			}
-			// 把手会跟着栏移动；用当前画出的宽度和最初抓住的位置算，松手前的最后一段也算进去。
-			drag.width = min(max(width+drag.grabX-ev.X, filesPanelMin), maxWidth)
+			next := min(max(drag.start-(ev.Window.X-drag.grabX), filesPanelMin), maxWidthFn())
+			changed := next != drag.width
+			drag.width = next
 			if ev.Kind == ui.PointerRelease || ev.Kind == ui.PointerCancel {
 				if drag.width != drag.start {
 					*preferred = drag.width
 					a.saveState()
 				}
 				*drag = rightPanelDrag{}
+				grip.Repaint()
+				a.markLayoutDirty()
+				return
 			}
-			a.markDirty()
+			if changed {
+				a.markLayoutDirty()
+			}
 		}
 	})
 	grip.OnHover(func(in bool) {

@@ -110,10 +110,13 @@ func (a *app) changesView(w *workspace, v *filesView) {
 			mutedText(L().GitNoChanges(), style.Padding(12, 16))
 		})
 	} else {
+		menuHold := activeMenuHold()
 		list := ui.List(files, func(r changeRow) [6]any {
 			return [6]any{r.g.repo, r.repo, r.group, r.header, r.dir, r.entry.Path + r.stash.Ref + r.path}
 		}, func(r changeRow, _ ui.ListRow) {
-			a.changeRow(w, v, r)
+			withMenuHold(menuHold, func() {
+				a.changeRow(w, v, r)
+			})
 		}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
 		list.Focusable()
 		list.TrackScroll(ch.ensureList())

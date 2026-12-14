@@ -14,16 +14,19 @@ import (
 // 高频局部更新（内存/终端数、底栏用量与防休眠、文件/Git 面板、讨论流、独立设置/角色窗）
 // 各自推进独立信号，避免无关子树重建与无障碍句柄抖动；全局结构变更仍经 markDirty 统一广播。
 type appSignals struct {
-	once        sync.Once
-	rev         *ui.Signal[uint64]
-	memRev      *ui.Signal[uint64]
-	statusRev   *ui.Signal[uint64]
-	filesRev    *ui.Signal[uint64]
-	discRev     *ui.Signal[uint64]
-	settingsRev *ui.Signal[uint64]
-	rolesRev    *ui.Signal[uint64]
-	inBuild     int
-	postCtx     atomic.Pointer[ui.Context]
+	once            sync.Once
+	rev             *ui.Signal[uint64]
+	memRev          *ui.Signal[uint64]
+	statusRev       *ui.Signal[uint64]
+	filesRev        *ui.Signal[uint64]
+	discRev         *ui.Signal[uint64]
+	settingsRev     *ui.Signal[uint64]
+	rolesRev        *ui.Signal[uint64]
+	termCtxRev      *ui.Signal[uint64]
+	layoutRev       *ui.Signal[uint64]
+	hoverPreviewRev *ui.Signal[uint64]
+	inBuild         int
+	postCtx         atomic.Pointer[ui.Context]
 }
 
 // bindWindowCtx 记录当前挂载的窗口/Tester 上下文，供无窗口测试下后台 a.update 通过 c.Post 唤醒主线程消费 pending。
@@ -46,16 +49,22 @@ func (g *appSignals) init() {
 		g.discRev = ui.NewSignal(uint64(1))
 		g.settingsRev = ui.NewSignal(uint64(1))
 		g.rolesRev = ui.NewSignal(uint64(1))
+		g.termCtxRev = ui.NewSignal(uint64(1))
+		g.layoutRev = ui.NewSignal(uint64(1))
+		g.hoverPreviewRev = ui.NewSignal(uint64(1))
 	})
 }
 
-func (g *appSignals) ensure() *ui.Signal[uint64]      { g.init(); return g.rev }
-func (g *appSignals) memSig() *ui.Signal[uint64]      { g.init(); return g.memRev }
-func (g *appSignals) statusSig() *ui.Signal[uint64]   { g.init(); return g.statusRev }
-func (g *appSignals) filesSig() *ui.Signal[uint64]    { g.init(); return g.filesRev }
-func (g *appSignals) discSig() *ui.Signal[uint64]     { g.init(); return g.discRev }
-func (g *appSignals) settingsSig() *ui.Signal[uint64] { g.init(); return g.settingsRev }
-func (g *appSignals) rolesSig() *ui.Signal[uint64]    { g.init(); return g.rolesRev }
+func (g *appSignals) ensure() *ui.Signal[uint64]          { g.init(); return g.rev }
+func (g *appSignals) memSig() *ui.Signal[uint64]          { g.init(); return g.memRev }
+func (g *appSignals) statusSig() *ui.Signal[uint64]       { g.init(); return g.statusRev }
+func (g *appSignals) filesSig() *ui.Signal[uint64]        { g.init(); return g.filesRev }
+func (g *appSignals) discSig() *ui.Signal[uint64]         { g.init(); return g.discRev }
+func (g *appSignals) settingsSig() *ui.Signal[uint64]     { g.init(); return g.settingsRev }
+func (g *appSignals) rolesSig() *ui.Signal[uint64]        { g.init(); return g.rolesRev }
+func (g *appSignals) termCtxSig() *ui.Signal[uint64]      { g.init(); return g.termCtxRev }
+func (g *appSignals) layoutSig() *ui.Signal[uint64]       { g.init(); return g.layoutRev }
+func (g *appSignals) hoverPreviewSig() *ui.Signal[uint64] { g.init(); return g.hoverPreviewRev }
 
 func (g *appSignals) bumpOne(sig *ui.Signal[uint64]) {
 	if g.inBuild > 0 {
@@ -77,6 +86,8 @@ func (g *appSignals) bump() {
 	g.discRev.Update(inc)
 	g.settingsRev.Update(inc)
 	g.rolesRev.Update(inc)
+	g.layoutRev.Update(inc)
+	g.hoverPreviewRev.Update(inc)
 }
 
 func (g *appSignals) track() uint64    { return g.ensure().Get() }
@@ -157,6 +168,22 @@ func (a *app) markRolesDirty() {
 	}
 	owner := a.rolesOwner()
 	owner.sigs.bumpOne(owner.sigs.rolesSig())
+}
+
+// openTermContextMenu 在主线程打开指定终端内容区的自绘右键菜单，走独立信号不触发整窗重建。
+func (a *app) openTermContextMenu(id string, x, y float32) {
+	a.termCtx, a.termCtxID = menuState{open: true, x: x, y: y}, id
+	a.sigs.bumpOne(a.sigs.termCtxSig())
+}
+
+// markLayoutDirty 仅通知依赖面板宽度/分栏比例/抽屉高度的布局样式重算，拖动把手时不触发子树重建。
+func (a *app) markLayoutDirty() {
+	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.layoutSig()) })
+}
+
+// markHoverPreviewDirty 仅刷新终端悬停图片预览浮层，不触发整窗重建。
+func (a *app) markHoverPreviewDirty() {
+	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.hoverPreviewSig()) })
 }
 
 // invalidateWin 同时推进对应窗口的保留式信号并触发窗口重绘（用于替代 1.0 中仅重绘的 win.Invalidate）。

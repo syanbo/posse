@@ -306,6 +306,7 @@ type app struct {
 	usage              usageView             // 右侧"技能与工具"面板
 	cheat              cheatView             // 右侧"命令速查"面板
 	panelShown         float32               // 右侧面板滑入的进度，1 是停稳了
+	panelAnim          *ui.Animated          // 主窗口右侧浮层面板的动画源，供悬浮按钮与浮层零重建响应式读取
 	recent             recentView            // 右侧历史面板
 	skills             skillsView            // 侧栏的「技能」页
 	roles              rolesView             // 侧栏的「角色」页
@@ -435,6 +436,7 @@ type app struct {
 	renameQ              chan termNameRequest // 交给按顺序发改名的协程（renameWorker）
 	renameOnce           sync.Once
 	tabStripW            [maxColumns]float32        // 各栏标签栏能放标签的宽度，变了就把当前标签再滚进来
+	activeTabRef         [maxColumns]ui.Element     // 各栏当前激活标签节点，供标签栏缩窄后直接滚回视野
 	tabScroll            map[string]*ui.ScrollState // 各工作区分栏标签栏的横向滚动状态（按 工作区:分栏ID 隔离）
 	previewScroll        ui.ScrollState             // 临时预览顶栏标签的横向滚动状态
 	// overPanelButton 是这一帧指针是否在标签栏的面板按钮上：在按钮上按下交给按钮切换，不算点了面板外面
@@ -481,6 +483,7 @@ type app struct {
 
 	// 当前主机视图的 agent 模型目录缓存（按主机实例隔离，切主机不串台）
 	modelCatalogs           map[string]agent.ModelList
+	modelCatalogRev         uint64
 	modelLoading            map[string]bool
 	modelReqGen             map[string]uint64
 	modelsUnsupported       bool
@@ -1026,7 +1029,7 @@ func (a *app) refreshRequest(q appRequest) {
 			a.applySchedules(slices.Clone(r.schedules), r.schedDetail)
 		}
 		if !a.remoteHost() {
-			a.invalidatePluginDeviceWindows()
+			a.invalidateDetachedPluginWindows()
 			if a == a.windowOwner() {
 				a.onLocalDaemonPid(info.Pid)
 				a.syncScreenSaverDeskViewerFromPoll(info.DeskViewer, info.DeskSeq)
@@ -1955,7 +1958,7 @@ func (a *app) attachView(id string) *termView {
 		// 剪贴板里只有图片时 Cmd+V 拿不到文本：和 Orca 一样，由 Posse 把图片存成临时文件、粘贴它的路径，
 		// Claude 和 Codex 会把粘贴的图片路径当成附件。
 		ContextMenu: func(x, y float32) {
-			a.termCtx, a.termCtxID = menuState{open: true, x: x, y: y}, id
+			a.openTermContextMenu(id, x, y)
 		},
 		OnPaste: func(d transfer.Data) bool {
 			if v.term == nil {

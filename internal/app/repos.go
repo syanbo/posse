@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -354,6 +355,45 @@ func (a *app) pollReposBackground(w *workspace) {
 	a.pollReposMode(v, true)
 }
 
+// tickWorkspaceRepos 仅在定时到期时推进指定工作区的磁盘/Git 轮询，不触发无关整窗重建。
+func (a *app) tickWorkspaceRepos(wsID string) {
+	w := a.workspace(wsID)
+	if w == nil || w.Missing || a.selected != wsID {
+		return
+	}
+	if a.filesShown(w) {
+		a.filesTick(w)
+	} else {
+		a.pollReposBackground(w)
+	}
+}
+
+// tickRemoteGit 供远端工作区周期定时回调，推进当前工作区仓库轮询而不触发空闲整窗刷脏。
+func (a *app) tickRemoteGit() {
+	w := a.workspace(a.selected)
+	if w == nil || w.Missing || !a.remoteHost() || a.remoteOffline() {
+		return
+	}
+	a.tickWorkspaceRepos(w.ID)
+}
+
+func sameGitStatus(a, b *gitx.Status) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Head == b.Head &&
+		a.Commit == b.Commit &&
+		a.IndexID == b.IndexID &&
+		a.Upstream == b.Upstream &&
+		a.Ahead == b.Ahead &&
+		a.Behind == b.Behind &&
+		a.Operation == b.Operation &&
+		slices.Equal(a.Entries, b.Entries)
+}
+
 // pollReposMode 统一驱动前景（文件栏可见）与后台（文件栏关闭）两种档位的仓库扫描与状态轮询。
 func (a *app) pollReposMode(v *filesView, background bool) {
 	var c *ui.Context
@@ -368,13 +408,14 @@ func (a *app) pollReposMode(v *filesView, background bool) {
 	if background {
 		pollEvery = gitPollBgCurrent
 	}
+	tick := func() { a.tickWorkspaceRepos(v.wsID) }
 	localTarget := !a.remoteHost() && a.targetGitReady()
 	scanReady := true
 	if localTarget && rs.err != "" {
 		if wait := pollEvery - time.Since(rs.scanAt); wait > 0 {
 			scanReady = false
 			if c != nil {
-				rs.scheduleAfter(c, wait, a.markDirty)
+				rs.scheduleAfter(c, wait, tick)
 			}
 		}
 	}
@@ -387,7 +428,7 @@ func (a *app) pollReposMode(v *filesView, background bool) {
 			a.scanRepos(v)
 		}
 		if c != nil {
-			rs.scheduleAfter(c, pollEvery, a.markDirty)
+			rs.scheduleAfter(c, pollEvery, tick)
 		}
 		return
 	}
@@ -446,7 +487,7 @@ func (a *app) rescanDueEvery(v *filesView, pollEvery time.Duration) bool {
 		return true
 	} else {
 		if c != nil {
-			rs.scheduleAfter(c, min(wait, pollEvery), a.markDirty)
+			rs.scheduleAfter(c, min(wait, pollEvery), func() { a.tickWorkspaceRepos(v.wsID) })
 		}
 	}
 	if a.remoteHost() {
@@ -491,7 +532,7 @@ func (a *app) pollRepoMode(g *gitState, full, light bool) {
 				stashes, _ = gitx.Stashes(ctx, root)
 			}
 		}
-		a.update(func() {
+		a.updateScoped(func() {}, func() {
 			g.poll.done()
 			g.pollLight = false
 			if g.pollAgain {
@@ -499,15 +540,27 @@ func (a *app) pollRepoMode(g *gitState, full, light bool) {
 				g.poll.at = time.Time{}
 			}
 			if err != nil {
-				g.err = errtext.Text(err)
+				msg := errtext.Text(err)
+				if g.err != msg {
+					g.err = msg
+					a.markFilesDirty()
+				}
 				return
 			}
 			if st == nil {
 				return
 			}
 			old := g.status
+			oldErr := g.err
+			oldLight := g.statusLight
+			oldHead := g.head
+			oldStashes := g.stashes
 			g.err = ""
 			st.Entries = slices.DeleteFunc(st.Entries, func(e gitx.Entry) bool { return g.v.nestedEntry(g, e) })
+			statusChanged := !sameGitStatus(old, st)
+			headChanged := full && !maps.Equal(oldHead, head)
+			stashesChanged := full && !slices.Equal(oldStashes, stashes)
+			picksChanged := false
 			g.status = st
 			g.statusLight = light
 			g.upgradeDue = light
@@ -518,10 +571,25 @@ func (a *app) pollRepoMode(g *gitState, full, light bool) {
 			for p := range g.picks {
 				if !slices.ContainsFunc(st.Entries, func(e gitx.Entry) bool { return e.Path == p }) {
 					delete(g.picks, p)
+					picksChanged = true
 				}
 			}
-			g.rows = changeRows(g, st, g.stashes)
-			a.gitChanged(g, old)
+			changed := statusChanged || headChanged || stashesChanged || picksChanged || oldErr != "" || oldLight != light || g.rows == nil
+			if changed {
+				g.rows = changeRows(g, st, g.stashes)
+			}
+			openedPanel := a.gitChanged(g, old)
+			if !changed && !openedPanel {
+				return
+			}
+			// 标签栏启用 Git 按钮、分支弹窗已展开、冲突自动弹出文件栏或分支名切换时刷新整窗；其余仅刷新文件栏与底栏。
+			branchChanged := old == nil || old.Head != st.Head
+			branchPopOpen := a.branchPop != nil && a.branchPop.ws == g.v.wsID
+			if openedPanel || a.state.GitInTabBar || branchChanged || branchPopOpen {
+				a.markDirty()
+			} else {
+				a.markFilesDirty()
+			}
 		})
 	}()
 }
@@ -567,17 +635,20 @@ func (a *app) rescanRepos(v *filesView) {
 }
 
 // gitChanged 在一个仓库的状态变了之后更新依赖它的东西：打开的 diff 重读，编辑器的比较基准跟着 HEAD 走。
-func (a *app) gitChanged(g *gitState, old *gitx.Status) {
+// 返回是否因新出现冲突而自动打开了文件栏。
+func (a *app) gitChanged(g *gitState, old *gitx.Status) bool {
 	if a.remoteHost() {
-		return
+		return false
 	}
 	v := g.v
+	openedPanel := false
 	// 操作停在冲突上：切到改动，横幅在那里（多个仓库时每个仓库各一条）
 	if op := g.status.Operation; op != "" && (old == nil || old.Operation != op) {
 		v.side = sideChanges
 		// 刚停在冲突上（日志里 cherry-pick、分支弹窗里合并）：文件栏关着也打开，不然看不到继续 / 中止
 		if w := a.workspace(v.wsID); w != nil && old != nil {
 			a.openFilesPanel(w, sideChanges)
+			openedPanel = true
 		}
 	}
 	headMoved := old != nil && old.Commit != g.status.Commit
@@ -600,6 +671,7 @@ func (a *app) gitChanged(g *gitState, old *gitx.Status) {
 			}
 		}
 	}
+	return openedPanel
 }
 
 // relIn 返回文件所在的仓库和相对它根目录的路径；不在仓库里时 g 为 nil。

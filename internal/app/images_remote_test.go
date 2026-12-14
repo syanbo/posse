@@ -286,7 +286,7 @@ func TestRemoteImagesMenuKeepsDelayedAction(t *testing.T) {
 			x.a.images.bigKey = it.Key
 			tt := newTester(func() {
 				panelAnim := ui.NewAnimated(1, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
-				x.a.mainBody(x.a.workspace(x.a.selected), x.cur, panelAnim)
+				x.a.mainBody(x.a.selected, x.a.sigs.track, panelAnim)
 			}, 700, 500)
 			settleMenu(tt)
 			m := locales.In("zh-Hans")

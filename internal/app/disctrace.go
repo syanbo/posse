@@ -62,8 +62,12 @@ type discExecTrace struct {
 
 const discTraceRefreshInterval = 2 * time.Second
 
+func execDurationRunning(x discExec) bool {
+	return x.StartedAt != nil && x.EndedAt == nil && (x.State == "starting" || x.State == "running" || x.State == "waiting")
+}
+
 // execDurationText 把一轮执行的耗时格式化成紧凑等宽文字（如 18s、2m 15s、1h 05m）。
-// 进行中的轮次注册 c.After(time.Second, fn) 让耗时随时间推进。
+// 若传入 onTick，则为进行中轮次绑定可随卸载自动取消的 1s 定时器。
 func execDurationText(x discExec, onTick ...func()) string {
 	c := ui.Current()
 	if x.StartedAt == nil {
@@ -74,8 +78,8 @@ func execDurationText(x discExec, onTick ...func()) string {
 		dur = x.EndedAt.Sub(*x.StartedAt)
 	} else if x.State == "starting" || x.State == "running" || x.State == "waiting" {
 		dur = time.Since(*x.StartedAt)
-		if len(onTick) > 0 && onTick[0] != nil {
-			c.After(time.Second, onTick[0])
+		if len(onTick) > 0 && onTick[0] != nil && c != nil {
+			ui.OnCleanup(c.After(time.Second, onTick[0]))
 		}
 	} else {
 		return ""
@@ -92,6 +96,49 @@ func execDurationText(x discExec, onTick ...func()) string {
 	default:
 		return fmt.Sprintf("%dh %02dm", sec/3600, (sec%3600)/60)
 	}
+}
+
+// execDurationView 渲染单轮执行耗时：进行中轮次由局部 1s 信号驱动文本更新并随卸载清理定时器，
+// 零定时器泄漏且不触发讨论页或整窗重建。
+func execDurationView(x discExec, attrs ...s.Attr) {
+	initial := execDurationText(x)
+	if initial == "" {
+		return
+	}
+	if !execDurationRunning(x) {
+		ui.Text(initial).Style(attrs...)
+		return
+	}
+	c := ui.Current()
+	tick := ui.NewSignal(uint64(0))
+	if c != nil {
+		stopped := false
+		var cancel func()
+		var schedule func()
+		schedule = func() {
+			if stopped {
+				return
+			}
+			cancel = c.After(time.Second, func() {
+				if stopped {
+					return
+				}
+				tick.Update(func(n uint64) uint64 { return n + 1 })
+				schedule()
+			})
+		}
+		schedule()
+		ui.OnCleanup(func() {
+			stopped = true
+			if cancel != nil {
+				cancel()
+			}
+		})
+	}
+	ui.Text(func() string {
+		tick.Get()
+		return execDurationText(x)
+	}).Style(attrs...)
 }
 
 // discProgressLine 画进行中执行卡片里的单行实时活动摘要（工具名与参数、屏幕状态行、后台子代理数）。
@@ -233,7 +280,7 @@ func (a *app) discTracePanel(d *discDetail, x discExec) {
 			a.loadDiscTrace(x.ID, false)
 		}
 		if active {
-			c.After(discTraceRefreshInterval, a.markDirty)
+			ui.OnCleanup(c.After(discTraceRefreshInterval, a.markDiscDirty))
 		}
 	}
 	ui.Row().Key("trace-panel-"+x.ID).Style(s.Gap(8), s.Padding(4, 0), s.MinWidth(0)).Children(func() {
@@ -564,7 +611,7 @@ func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
 	if mine && x.WorkspaceLabel != "" {
 		wsLabel = a.workspaceRecordLabel(m, x.WorkspaceID, x.WorkspaceLabel)
 	}
-	dur := execDurationText(x, a.markDirty)
+	dur := execDurationText(x)
 	hasDeliv := x.Deliverable != nil && (len(x.Deliverable.Files) > 0 || len(x.Deliverable.Tests) > 0)
 	if modelLabel == "" && wsLabel == "" && dur == "" && !traceable && !hasDeliv {
 		return
@@ -593,7 +640,7 @@ func (a *app) discReplyFooter(d *discDetail, msg discMessage) {
 				}
 				if dur != "" {
 					sep()
-					ui.Text(dur).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					execDurationView(x, s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				}
 				if traceable {
 					a.discTraceToggleAt(x, openKey, traceOpen)

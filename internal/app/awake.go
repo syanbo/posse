@@ -67,38 +67,74 @@ func (a *app) awakeButton() {
 		return
 	}
 	t := currentTheme(c)
-	st := a.daemon.Awake
-	short := L().AwakeUnavailable()
-	if st != nil {
-		for _, m := range awakeModes {
-			if m.mode == st.Mode {
-				short = m.short(L())
+	type awakeSnap struct {
+		has    bool
+		active bool
+		mode   string
+		short  string
+		tip    string
+	}
+	snap := ui.NewMemo(func() awakeSnap {
+		a.sigs.statusSig().Get()
+		st := a.daemon.Awake
+		short := L().AwakeUnavailable()
+		mode := ""
+		active := false
+		if st != nil {
+			mode, active = st.Mode, st.Active
+			for _, m := range awakeModes {
+				if m.mode == st.Mode {
+					short = m.short(L())
+				}
 			}
 		}
-	}
-	tip := awakeTip(L(), st)
+		return awakeSnap{
+			has:    st != nil,
+			active: active,
+			mode:   mode,
+			short:  short,
+			tip:    awakeTip(L(), st),
+		}
+	})
+	initHas := snap.Peek().has
 	b := ui.Row().Key("awake").Style(s.Height(sz(24)), s.Padding(0, chipPad), s.Gap(6), s.Radius(rRow), s.Align(s.Center), s.Background(s.Transparent)).
-		Role(ui.RoleButton).Label(L().AwakeStatus(short)).Tooltip(tip)
-	if st != nil {
+		Role(ui.RoleButton).
+		Label(func() string { return L().AwakeStatus(snap.Get().short) }).
+		Tooltip(func() string { return snap.Get().tip })
+	if initHas {
 		b.Style(s.Hover(s.Background(colors(t).wash)), hoverColorTransition)
 	}
-	iconColor, textColor := s.Palette.TextMuted, s.Palette.TextMuted
-	if st != nil && st.Active {
-		iconColor = s.Palette.Accent
+	faint := colors(t).faint
+	iconColor := func() s.Color {
+		cur := snap.Get()
+		if !cur.has {
+			return faint
+		}
+		if cur.active {
+			return s.Palette.Accent
+		}
+		return s.Palette.TextMuted
 	}
-	if st == nil {
-		iconColor, textColor = colors(t).faint, colors(t).faint
+	textColor := func() s.Color {
+		if !snap.Get().has {
+			return faint
+		}
+		return s.Palette.TextMuted
 	}
 	b.Children(func() {
 		ui.Icon(iconCoffee).Style(s.FontSize(fsBody), s.TextColor(iconColor), s.NoShrink(true))
-		ui.Text(short).Style(s.FontSize(fsSmall), s.TextColor(textColor))
+		ui.Text(func() string { return snap.Get().short }).Style(s.FontSize(fsSmall), s.TextColor(textColor))
 	})
-	if st == nil || !a.request().canWrite() {
+	if !initHas || !a.request().canWrite() {
 		return
 	}
 	menuButton(b, func(m *popMenu) {
+		curMode := ""
+		if a.daemon.Awake != nil {
+			curMode = a.daemon.Awake.Mode
+		}
 		for _, o := range awakeModes {
-			if m.Item(o.item(L())).Checked(o.mode == st.Mode).Chosen() {
+			if m.Item(o.item(L())).Checked(o.mode == curMode).Chosen() {
 				a.setAwake(o.mode)
 			}
 		}

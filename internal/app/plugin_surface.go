@@ -279,14 +279,19 @@ func (a *app) findPluginSurfaceByDevice(pluginID, deviceID string) *pluginSurfac
 	return nil
 }
 
+func (a *app) invalidateDetachedPluginWindows() {
+	owner := a.windowOwner()
+	for _, slot := range owner.pluginDev.detached {
+		if slot != nil && slot.win != nil {
+			slot.win.Invalidate()
+		}
+	}
+}
+
 func (a *app) invalidatePluginDeviceWindows() {
 	owner := a.windowOwner()
 	owner.markDirty()
-	for _, slot := range owner.pluginDev.detached {
-		if slot != nil && slot.win != nil {
-			owner.invalidateWin(slot.win)
-		}
-	}
+	owner.invalidateDetachedPluginWindows()
 }
 
 // onPluginSurfaceFrame 在 plugin.subscribe 读协程中被调用，将最新帧拉取与位图更新调度回主线程，
@@ -320,7 +325,7 @@ func (a *app) onPluginSurfaceFrame(sig plugin.FrameSignal) {
 	st.mu.RUnlock()
 	if target != nil {
 		t := target
-		owner.runOnMain(func() {
+		owner.runOnMainQuiet(func() {
 			hadBitmap := t.bitmap != nil
 			if t.pullFrame() {
 				if !hadBitmap {
@@ -1062,6 +1067,7 @@ func (a *app) pluginSurfaceDock() {
 	ui.Row().Key("device-dock").Style(
 		style.Width(func() float32 {
 			owner.sigs.track()
+			owner.sigs.layoutSig().Get()
 			return owner.deviceDockWidth()
 		}),
 		style.NoShrink(true),
@@ -1088,6 +1094,7 @@ func (a *app) pluginSurfaceGrip() {
 		style.Bottom(0),
 		style.Right(func() float32 {
 			owner.sigs.track()
+			owner.sigs.layoutSig().Get()
 			return owner.deviceDockWidth() - splitGripWidth/2
 		}),
 		style.Width(splitGripWidth),
@@ -1111,8 +1118,11 @@ func (a *app) pluginSurfaceGrip() {
 			if drag.start == 0 {
 				return
 			}
-			drag.width = min(max(drag.start-(ev.Window.X-drag.grabX), deviceDockMin()), deviceDockMax())
-			owner.markDirty()
+			next := min(max(drag.start-(ev.Window.X-drag.grabX), deviceDockMin()), deviceDockMax())
+			if next != drag.width {
+				drag.width = next
+				owner.markLayoutDirty()
+			}
 		case ui.PointerRelease, ui.PointerCancel:
 			if drag.start == 0 {
 				return
@@ -1121,7 +1131,7 @@ func (a *app) pluginSurfaceGrip() {
 			owner.state.SurfaceDockWidth = w
 			owner.saveState()
 			*drag = rightPanelDrag{}
-			owner.markDirty()
+			owner.markLayoutDirty()
 		}
 	})
 }

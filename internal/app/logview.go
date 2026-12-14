@@ -827,18 +827,22 @@ func refChips(refs string) {
 	if len(names) == 0 {
 		return
 	}
-	shown := refsFit(names, box.Bounds().W)
+	boxSize := box.Size()
 	box.Children(func() {
-		for _, ref := range names[:shown] {
-			bg, fg := style.Palette.Surface, style.Palette.TextMuted
-			if ref.head {
-				bg, fg = p.tint, style.Palette.Accent
+		ui.DynamicOn(func() int {
+			return refsFit(names, boxSize.Get().Width)
+		}, func(shown int) {
+			for _, ref := range names[:shown] {
+				bg, fg := style.Palette.Surface, style.Palette.TextMuted
+				if ref.head {
+					bg, fg = p.tint, style.Palette.Accent
+				}
+				smallText(ref.name, fg, style.Font(monoFont), style.Padding(2, refPadX), style.Radius(rSmall), style.Background(bg), style.SingleLine(true), style.NoShrink(true), style.MaxWidth(refChipMaxW))
 			}
-			smallText(ref.name, fg, style.Font(monoFont), style.Padding(2, refPadX), style.Radius(rSmall), style.Background(bg), style.SingleLine(true), style.NoShrink(true), style.MaxWidth(refChipMaxW))
-		}
-		if shown < len(names) {
-			mutedText(fmt.Sprintf("+%d", len(names)-shown), style.NoShrink(true)).Tooltip(refs)
-		}
+			if shown < len(names) {
+				mutedText(fmt.Sprintf("+%d", len(names)-shown), style.NoShrink(true)).Tooltip(refs)
+			}
+		})
 	})
 }
 

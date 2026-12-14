@@ -663,19 +663,24 @@ func (a *app) discSubTabBody(d *discDetail, sub discSubTab) {
 				a.disc.focusTermID = ""
 				view.Focus()
 			}
-			if a.termCtxID == tv.id {
+			ui.DynamicOn(a.sigs.termCtxSig().Get, func(uint64) {
+				if a.termCtxID != tv.id || !a.termCtx.open {
+					return
+				}
 				readOnly, sel := false, ""
-				if a.termCtx.open && tv.term != nil {
+				if tv.term != nil {
 					readOnly, sel = tv.term.ReadOnly(), tv.term.Selection()
 				}
 				contextMenuAt(&a.termCtx, func(pm *popMenu) { a.termMenuSnapshot(m, pm, tv, tv.id, readOnly, sel) })
-			}
+			})
 			a.startingHint(tv, ti)
 			a.termFindBar(tv, ti)
 		})
 		a.termDrop(area, tv, ti.Agent)
 		a.linkCardView(area, tv.id)
-		a.hoverPreviewView(area, tv.id)
+		ui.DynamicOn(a.sigs.hoverPreviewSig().Get, func(uint64) {
+			a.hoverPreviewView(area, tv.id)
+		})
 		return
 	}
 

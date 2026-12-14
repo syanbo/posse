@@ -202,7 +202,7 @@ func (a *app) loadBig(it imageItem) {
 	id := v.term
 	go func() {
 		anim, img, info, err := decodeBig(it.Item)
-		a.update(func() {
+		a.updateScoped(a.markHoverPreviewDirty, func() {
 			v := &a.images
 			if v.term != id {
 				return
@@ -554,11 +554,11 @@ func (a *app) imageGroup(items []imageItem) {
 				if v.hover != item.Key {
 					v.hover = item.Key
 					a.loadBig(item)
-					a.markDirty()
+					a.markHoverPreviewDirty()
 				}
 			} else if v.hover == item.Key {
 				v.hover = ""
-				a.markDirty()
+				a.markHoverPreviewDirty()
 			}
 		})
 		card.OnClick(func() {

@@ -337,10 +337,13 @@ func (a *app) stashTabView(w *workspace, v *filesView, g *gitState, stashes []ch
 			top.Style(style.Grow(1))
 		}
 		top.Children(func() {
+			menuHold := activeMenuHold()
 			list := ui.List(stashes, func(r changeRow) [2]string {
 				return [2]string{r.g.repo, r.stash.Hash + ":" + r.stash.Ref}
 			}, func(r changeRow, _ ui.ListRow) {
-				a.stashRow(v, g, r.stash)
+				withMenuHold(menuHold, func() {
+					a.stashRow(v, g, r.stash)
+				})
 			}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
 			list.Focusable()
 			list.TrackScroll(ch.ensureStashLst())
@@ -482,10 +485,13 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 	}
 
 	rows := stashDisplayRows(sd)
+	menuHold := activeMenuHold()
 	list := ui.List(rows, func(r stashDisplayRow) [3]any {
 		return [3]any{r.kind, r.untracked, r.path}
 	}, func(r stashDisplayRow, _ ui.ListRow) {
-		a.stashDetailRow(w, v, g, sd, r, specs)
+		withMenuHold(menuHold, func() {
+			a.stashDetailRow(w, v, g, sd, r, specs)
+		})
 	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
 	list.Focusable()
 	list.TrackScroll(sd.ensureList())

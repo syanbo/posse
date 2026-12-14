@@ -255,17 +255,19 @@ func (a *app) memoryButton() {
 	if m.open {
 		bg = colors(t).wash
 	}
-	memText := func() string {
-		a.sigs.trackMem()
-		return mb(a.memoryTotalKB())
+	type memSnap struct {
+		mb      string
+		running int
 	}
-	runText := func() string {
+	snap := ui.NewMemo(func() memSnap {
 		a.sigs.trackMem()
-		return fmt.Sprint(a.daemon.Running)
-	}
+		return memSnap{mb: mb(a.memoryTotalKB()), running: a.daemon.Running}
+	})
+	memText := func() string { return snap.Get().mb }
+	runText := func() string { return fmt.Sprint(snap.Get().running) }
 	memLabel := func() string {
-		a.sigs.trackMem()
-		return L().MemoryButtonLabel(mb(a.memoryTotalKB()), a.daemon.Running)
+		cur := snap.Get()
+		return L().MemoryButtonLabel(cur.mb, cur.running)
 	}
 	b := ui.Row().Key("memory").Style(
 		s.Height(sz(24)),

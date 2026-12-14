@@ -808,20 +808,20 @@ func (a *app) onHoverLink(v *termView, link string) {
 	a.hoverImage = ""
 	if link == "" {
 		if prevImage != "" {
-			a.markDirty()
+			a.markHoverPreviewDirty()
 		}
 		return
 	}
 	path, local := a.linkPath(v, link)
 	if !local || path == "" || !isImagePath(path) {
 		if prevImage != "" {
-			a.markDirty()
+			a.markHoverPreviewDirty()
 		}
 		return
 	}
 	a.hoverImage, a.hoverTerm = path, v.id
 	if a.hoverImage != prevImage || a.hoverTerm != prevTerm {
-		a.markDirty()
+		a.markHoverPreviewDirty()
 	}
 	if a.previews[path] != nil || a.previewLoading[path] {
 		return
@@ -849,7 +849,7 @@ func (a *app) onHoverLink(v *termView, link string) {
 				}
 				a.hoverInfo[path] = info
 			}
-			a.markDirty()
+			a.markHoverPreviewDirty()
 		})
 	}()
 }

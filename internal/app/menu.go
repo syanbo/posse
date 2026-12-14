@@ -251,7 +251,57 @@ var (
 	menuStatesMu sync.Mutex
 	menuStates   = map[ui.Element]*menuState{}
 	menuBuilt    = map[menuMountKey][]*menuState{}
+	menuHolds    = map[ui.Element][]*dragHoldState{}
 )
+
+// withMenuHold 在构建子树期间登记外层暂缓重建锁，使该子树内挂载的所有菜单在打开期间阻止外层整体重建。
+func withMenuHold(h *dragHoldState, fn func()) {
+	if h == nil || !ui.InWindow() {
+		fn()
+		return
+	}
+	root := ui.Current().Root()
+	if root == (ui.Element{}) {
+		fn()
+		return
+	}
+	menuStatesMu.Lock()
+	menuHolds[root] = append(menuHolds[root], h)
+	menuStatesMu.Unlock()
+	defer func() {
+		menuStatesMu.Lock()
+		stack := menuHolds[root]
+		if n := len(stack); n > 1 {
+			menuHolds[root] = stack[:n-1]
+		} else {
+			delete(menuHolds, root)
+		}
+		menuStatesMu.Unlock()
+	}()
+	fn()
+}
+
+func currentMenuHold(root ui.Element) *dragHoldState {
+	if root == (ui.Element{}) {
+		return nil
+	}
+	menuStatesMu.Lock()
+	stack := menuHolds[root]
+	var h *dragHoldState
+	if len(stack) > 0 {
+		h = stack[len(stack)-1]
+	}
+	menuStatesMu.Unlock()
+	return h
+}
+
+// activeMenuHold 捕获当前窗口构建上下文的暂缓重建锁，供 ui.List 等延迟行构建器在排版阶段续接菜单保护。
+func activeMenuHold() *dragHoldState {
+	if !ui.InWindow() {
+		return nil
+	}
+	return currentMenuHold(ui.Current().Root())
+}
 
 // menuStateOf 返回挂在元素 e 上的菜单状态；组件卸载时自动取消定时器并回收条目。
 func menuStateOf(e ui.Element) *menuState {
@@ -339,6 +389,9 @@ func menuStateFor(e ui.Element, skip int, explicitKey string) *menuState {
 			target.adoptFrom(st)
 		}
 	})
+	if h := currentMenuHold(root); h != nil {
+		h.bindMenu(st)
+	}
 	return st
 }
 
@@ -506,12 +559,22 @@ func (st *menuState) reset() {
 
 // menuButton 让按钮点一下在下面弹出菜单（代替原生菜单按钮）。
 func menuButton(b ui.Element, build func(m *popMenu)) {
-	st := menuStateFor(b, 2, "")
+	menuButtonWith(b, 3, "", build)
+}
+
+// menuButtonKey 与 menuButton 相同，但用显式稳定 key 绑定跨重建身份并返回菜单状态（供外层暂缓重建）。
+func menuButtonKey(b ui.Element, key string, build func(m *popMenu)) *menuState {
+	return menuButtonWith(b, 3, key, build)
+}
+
+func menuButtonWith(b ui.Element, skip int, explicitKey string, build func(m *popMenu)) *menuState {
+	st := menuStateFor(b, skip, explicitKey)
 	b.OnClick(func() {
 		st.open = !st.open
 		st.reset()
 	})
 	menuAt(b, st, build)
+	return st
 }
 
 // menuAt 把菜单锚定到指定元素并按 st.open 决定显示，不拦截该元素自己的点击。

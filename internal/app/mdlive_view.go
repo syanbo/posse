@@ -258,6 +258,20 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 		bump := func() {
 			liveRev.Update(func(n uint64) uint64 { return n + 1 })
 		}
+		if d.ed.Buffer != nil {
+			// 分栏另一侧编辑共享源码缓冲区时，局部同步到实时编辑缓冲区而不触发整窗重建。
+			firstEd := true
+			ui.Watch(d.ed.Version, func(_, _ uint64) {
+				if firstEd {
+					firstEd = false
+					return
+				}
+				if d.ed.Buffer.Version() != d.liveSyncEdVer {
+					d.syncLiveFromEditor()
+					bump()
+				}
+			})
+		}
 
 		type mdLiveFrame struct {
 			doc    *mdLiveDoc

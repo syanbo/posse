@@ -207,7 +207,7 @@ func (a *app) loadTargetBig(it imageItem) {
 				img, _, err = media.ScaledImageBytes(data, bigWidth)
 			}
 		}
-		a.update(func() {
+		a.updateScoped(a.markHoverPreviewDirty, func() {
 			if !s.current() {
 				return
 			}

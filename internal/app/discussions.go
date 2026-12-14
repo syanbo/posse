@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unsafe"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -209,7 +210,8 @@ type discDetail struct {
 	// moreAfter 是读进来的不是最新的一段（定位到远处、往前翻丢掉了后面）：新消息不接上来，给「跳到最新」
 	moreAfter        bool
 	rev              int64
-	md               map[string][]mdBlock                  // 消息 ID → 解析好的 Markdown（正文不会改，解析一次），跟着窗口回收
+	md               map[string][]mdBlock                  // 消息 ID → 解析好的 Markdown，配合 mdBody 按正文变化增量重解析
+	mdBody           map[string]string                     // 消息 ID → 已解析的原文，用于流式正文更新时精准失效缓存
 	live             map[string]string                     // worker 终端的实时状态，每次轮询都换
 	progress         map[string]discProgress               // 本机活跃执行的实时进度，每次轮询都换
 	perms            []discPerm                            // 本机活跃 worker 上挂起等待裁决的权限请求，每次轮询都换
@@ -1719,15 +1721,18 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 			if d.moreAfter {
 				items = append(items, discListItem{kind: "newer"})
 			}
+			menuHold := activeMenuHold()
 			listEl := ui.List(items, discListItemKey, func(it discListItem, _ ui.ListRow) {
-				switch it.kind {
-				case "older":
-					discLoadPageRow("older", m.DiscLoadOlder(), b.older, func() { a.loadOlder(d.key); a.markDirty() })
-				case "newer":
-					discLoadPageRow("newer", m.DiscLoadNewer(), b.older, func() { a.loadNewer(d.key); a.markDirty() })
-				default:
-					a.discMessageRow(d, it.msg)
-				}
+				withMenuHold(menuHold, func() {
+					switch it.kind {
+					case "older":
+						discLoadPageRow("older", m.DiscLoadOlder(), b.older, func() { a.loadOlder(d.key); a.markDirty() })
+					case "newer":
+						discLoadPageRow("newer", m.DiscLoadNewer(), b.older, func() { a.loadNewer(d.key); a.markDirty() })
+					default:
+						a.discMessageRow(d, it.msg)
+					}
+				})
 			})
 			listEl.Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12, inset, 16, inset), style.Gap(16))
 			wantScrollEnd := followEnd || d.pendingScrollEnd
@@ -1823,7 +1828,7 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 	if b.flash != "" && time.Since(b.flashAt) > 2*time.Second {
 		b.flash = ""
 	} else if b.flash != "" {
-		afterUI(time.Second, a.markDirty)
+		ui.OnCleanup(afterUI(time.Second, a.markDiscDirty))
 	}
 }
 
@@ -2110,7 +2115,295 @@ func (a *app) discMessageTags(d *discDetail, msg discMessage, chip style.Color) 
 	mutedText(m.AppTime(msg.CreatedAt.Local()), style.FontFeatures("tnum"), style.NoShrink(true))
 }
 
+// discStructHash 计算当前讨论页的结构签名（零堆分配），涵盖除流式消息正文之外的全部可见结构状态；
+// 仅流式正文更新时哈希不变，由 discMessageBody 内部响应式文本/局部 Markdown 原地刷新，避免整页重建。
+func (a *app) discStructHash(roomKey string) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	mixU64 := func(v uint64) {
+		h ^= v
+		h *= prime64
+	}
+	mixStr := func(s string) {
+		mixU64(uint64(len(s)))
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= prime64
+		}
+	}
+	mixBool := func(b bool) {
+		if b {
+			mixU64(1)
+		} else {
+			mixU64(0)
+		}
+	}
+
+	b := &a.disc
+	d := a.discDetailFor(roomKey)
+	mixStr(roomKey)
+	mixBool(d != nil)
+	mixBool(b.panel)
+	mixStr(b.rightTab)
+	mixBool(b.sending)
+	mixBool(b.older)
+	mixStr(b.reveal)
+	mixStr(b.flash)
+	mixBool(b.flash != "" && time.Since(b.flashAt) <= 2*time.Second)
+	mixStr(b.quote)
+	mixStr(b.answerQ)
+	mixU64(a.discThumbs.ver)
+	mixU64(uint64(len(b.targets)))
+	for _, tgt := range b.targets {
+		mixStr(tgt)
+	}
+	mixU64(uint64(len(b.traceOpen)))
+	var traceOpenXor uint64
+	for k, open := range b.traceOpen {
+		if !open {
+			continue
+		}
+		th := uint64(offset64)
+		for i := 0; i < len(k); i++ {
+			th = (th ^ uint64(k[i])) * prime64
+		}
+		traceOpenXor ^= th
+	}
+	mixU64(traceOpenXor)
+	mixU64(uint64(len(b.traceData)))
+	var traceDataXor uint64
+	for k, td := range b.traceData {
+		th := uint64(offset64)
+		for i := 0; i < len(k); i++ {
+			th = (th ^ uint64(k[i])) * prime64
+		}
+		th = (th ^ uint64(td.EventCount)) * prime64
+		th = (th ^ uint64(td.UpdatedAt.UnixNano())) * prime64
+		if td.Finalized {
+			th = (th ^ 1) * prime64
+		}
+		th = (th ^ uint64(td.Summary.Tools)) * prime64
+		th = (th ^ uint64(td.Summary.Commands)) * prime64
+		th = (th ^ uint64(td.Summary.Skills)) * prime64
+		th = (th ^ uint64(td.Summary.MCP)) * prime64
+		th = (th ^ uint64(td.Summary.Web)) * prime64
+		th = (th ^ uint64(td.Summary.Failed)) * prime64
+		th = (th ^ uint64(len(td.Summary.Events))) * prime64
+		th = (th ^ uint64(len(td.Summary.Files))) * prime64
+		th = (th ^ uint64(len(td.Summary.Tests))) * prime64
+		traceDataXor ^= th
+	}
+	mixU64(traceDataXor)
+	if st := a.disc.tabStates[roomKey]; st != nil {
+		mixStr(st.active)
+		mixU64(uint64(len(st.tabs)))
+		for _, tab := range st.tabs {
+			mixStr(tab.key)
+			mixStr(tab.termID)
+			mixStr(tab.wsID)
+		}
+	}
+	if d == nil {
+		return h
+	}
+	mixStr(d.info.Title)
+	mixStr(d.info.Status)
+	mixStr(d.info.Description)
+	mixStr(d.info.Summary)
+	mixStr(d.info.SummaryBy)
+	mixStr(d.info.WorkspaceID)
+	mixStr(d.info.BotID)
+	mixStr(d.info.SquadMode)
+	mixStr(d.info.Joined)
+	mixBool(d.info.AutoHandoff)
+	mixBool(d.info.Lark)
+	mixU64(uint64(d.info.Requests))
+	mixBool(d.more)
+	mixBool(d.moreAfter)
+	mixBool(d.follow)
+	mixBool(d.pendingScrollEnd)
+	mixBool(d.pendingHoldPlace)
+	mixU64(uint64(len(d.msgs)))
+	for i := range d.msgs {
+		m := &d.msgs[i]
+		mixStr(m.ID)
+		mixU64(uint64(m.Seq))
+		mixStr(m.Kind)
+		mixStr(m.AuthorName)
+		mixStr(m.Outcome)
+		mixStr(m.Execution)
+		mixStr(m.Question)
+		mixStr(m.Quote)
+		mixStr(m.Report)
+		mixStr(m.Mention)
+		mixStr(m.KeyBy)
+		mixBool(strings.TrimSpace(m.Body) != "")
+		mixBool(m.KeyAt != nil)
+		mixU64(uint64(uintptr(unsafe.Pointer(m.Card))))
+		mixU64(uint64(len(m.Targets)))
+		mixU64(uint64(len(m.Attachments)))
+		mixU64(uint64(len(m.Choices)))
+	}
+	mixU64(uint64(len(d.keyMsgs)))
+	mixU64(uint64(len(d.members)))
+	for i := range d.members {
+		mem := &d.members[i]
+		mixStr(mem.ID)
+		mixStr(mem.Name)
+		mixStr(mem.Role)
+		mixStr(mem.Agent)
+		mixStr(mem.Model)
+		mixStr(mem.Effort)
+		mixStr(mem.WorkspaceLabel)
+		mixStr(mem.TaskID)
+		mixStr(mem.Worker)
+		mixStr(mem.Paused)
+		mixStr(mem.Permission)
+		mixStr(mem.Access)
+		mixBool(mem.ApplyPending)
+		mixU64(uint64(mem.ConfigVersion))
+		mixU64(uint64(mem.WorkerConfig))
+		mixBool(mem.RemovedAt != nil)
+		mixBool(mem.Terminal != nil)
+		if mem.Terminal != nil {
+			mixBool(mem.Terminal.Running)
+			if mem.Terminal.AgentState != nil {
+				mixStr(mem.Terminal.AgentState.Status)
+			}
+		}
+	}
+	// map 遍历顺序随机，用与顺序无关的异或混合执行项、实时状态与进度。
+	mixU64(uint64(len(d.execs)))
+	var execXor uint64
+	for id, x := range d.execs {
+		eh := uint64(offset64)
+		for i := 0; i < len(id); i++ {
+			eh = (eh ^ uint64(id[i])) * prime64
+		}
+		for i := 0; i < len(x.State); i++ {
+			eh = (eh ^ uint64(x.State[i])) * prime64
+		}
+		for i := 0; i < len(x.Reason); i++ {
+			eh = (eh ^ uint64(x.Reason[i])) * prime64
+		}
+		for i := 0; i < len(x.Reply); i++ {
+			eh = (eh ^ uint64(x.Reply[i])) * prime64
+		}
+		for i := 0; i < len(x.Worker); i++ {
+			eh = (eh ^ uint64(x.Worker[i])) * prime64
+		}
+		for i := 0; i < len(x.Model); i++ {
+			eh = (eh ^ uint64(x.Model[i])) * prime64
+		}
+		for i := 0; i < len(x.Effort); i++ {
+			eh = (eh ^ uint64(x.Effort[i])) * prime64
+		}
+		for i := 0; i < len(x.WorkspaceLabel); i++ {
+			eh = (eh ^ uint64(x.WorkspaceLabel[i])) * prime64
+		}
+		eh = (eh ^ uint64(x.TraceCount)) * prime64
+		eh = (eh ^ uint64(x.QueueOrder)) * prime64
+		eh = (eh ^ uint64(x.Acked)) * prime64
+		var flags uint64
+		if x.StartedAt != nil {
+			flags |= 1
+		}
+		if x.EndedAt != nil {
+			flags |= 2
+		}
+		if x.Deliverable != nil {
+			flags |= 4
+		}
+		if x.Confirmed {
+			flags |= 8
+		}
+		if x.Terminal {
+			flags |= 16
+		}
+		eh = (eh ^ flags) * prime64
+		execXor ^= eh
+	}
+	mixU64(execXor)
+	mixU64(uint64(len(d.progress)))
+	var progXor uint64
+	for id, pr := range d.progress {
+		ph := uint64(offset64)
+		for i := 0; i < len(id); i++ {
+			ph = (ph ^ uint64(id[i])) * prime64
+		}
+		for i := 0; i < len(pr.Tool); i++ {
+			ph = (ph ^ uint64(pr.Tool[i])) * prime64
+		}
+		for i := 0; i < len(pr.Phase); i++ {
+			ph = (ph ^ uint64(pr.Phase[i])) * prime64
+		}
+		for i := 0; i < len(pr.ToolInput); i++ {
+			ph = (ph ^ uint64(pr.ToolInput[i])) * prime64
+		}
+		for i := 0; i < len(pr.Draft); i++ {
+			ph = (ph ^ uint64(pr.Draft[i])) * prime64
+		}
+		ph = (ph ^ uint64(pr.Subagents)) * prime64
+		ph = (ph ^ uint64(pr.Events)) * prime64
+		progXor ^= ph
+	}
+	mixU64(progXor)
+	mixU64(uint64(len(d.perms)))
+	for i := range d.perms {
+		mixStr(d.perms[i].ID)
+		mixStr(d.perms[i].ExecID)
+		mixStr(d.perms[i].Tool)
+		mixStr(d.perms[i].Summary)
+	}
+	mixU64(uint64(len(d.resolvedPerms)))
+	for i := range d.resolvedPerms {
+		mixStr(d.resolvedPerms[i].ID)
+		mixStr(d.resolvedPerms[i].Behavior)
+		mixStr(d.resolvedPerms[i].Source)
+	}
+	mixBool(d.collab != nil)
+	if cl := d.collab; cl != nil {
+		mixStr(cl.State)
+		mixStr(cl.Error)
+		mixStr(cl.ListenError)
+		mixBool(cl.Host)
+		mixBool(cl.Shared)
+		mixBool(cl.Listening)
+		mixBool(cl.Connected)
+		mixU64(uint64(cl.Outbox))
+		mixU64(uint64(cl.Rejected))
+		mixU64(uint64(len(cl.Requests)))
+		mixU64(uint64(len(cl.Accepts)))
+		mixU64(uint64(len(cl.People)))
+		for i := range cl.People {
+			mixStr(cl.People[i].FP)
+			mixStr(cl.People[i].Name)
+			mixStr(cl.People[i].State)
+			mixStr(cl.People[i].Role)
+			mixBool(cl.People[i].Online)
+		}
+	}
+	mixU64(uint64(len(d.live)))
+	var liveXor uint64
+	for k, v := range d.live {
+		lh := uint64(offset64)
+		for i := 0; i < len(k); i++ {
+			lh = (lh ^ uint64(k[i])) * prime64
+		}
+		for i := 0; i < len(v); i++ {
+			lh = (lh ^ uint64(v[i])) * prime64
+		}
+		liveXor ^= lh
+	}
+	mixU64(liveXor)
+	return h
+}
+
 // discMessageBody 是一条消息的内容：引用、正文（回复按 Markdown）、报告文件、附件。
+// 正文通过 discSig 响应式读取，流式输出只更新当前消息文本或局部 Markdown，不重建整页。
 func (a *app) discMessageBody(d *discDetail, msg discMessage, inBubble bool) {
 	_, p := curPalette()
 	if msg.Quote != "" {
@@ -2120,16 +2413,38 @@ func (a *app) discMessageBody(d *discDetail, msg discMessage, inBubble bool) {
 		a.discExternalCard(d, msg, msg.Card)
 	} else if strings.TrimSpace(msg.Body) != "" {
 		archived := !d.writable()
-		if msg.Kind == "reply" || msg.Kind == "delegate" {
-			blocks, ok := d.md[msg.ID]
-			if !ok {
-				blocks = parseMarkdown(strings.TrimSpace(msg.Body))
-				d.md[msg.ID] = blocks
+		msgID := msg.ID
+		fallbackBody := msg.Body
+		liveBody := func() string {
+			a.sigs.discSig().Get()
+			if cur := d.msg(msgID); cur != nil {
+				return cur.Body
 			}
-			bodyEl := ui.Column().Key("body-md-" + msg.ID).Selectable().Children(func() { mdView{size: a.mdSize()}.page(blocks) })
+			return fallbackBody
+		}
+		if msg.Kind == "reply" || msg.Kind == "delegate" {
+			bodyEl := ui.Column().Key("body-md-" + msgID).Selectable()
+			bodyEl.Children(func() {
+				ui.DynamicOn(liveBody, func(raw string) {
+					trimmed := strings.TrimSpace(raw)
+					if d.md == nil {
+						d.md = map[string][]mdBlock{}
+					}
+					if d.mdBody == nil {
+						d.mdBody = map[string]string{}
+					}
+					blocks, ok := d.md[msgID]
+					if !ok || d.mdBody[msgID] != trimmed {
+						blocks = parseMarkdown(trimmed)
+						d.md[msgID] = blocks
+						d.mdBody[msgID] = trimmed
+					}
+					mdView{size: a.mdSize()}.page(blocks)
+				})
+			})
 			a.discMessageContextMenu(bodyEl, d, msg, archived)
 		} else {
-			bodyEl := bodyText(msg.Body, style.LineHeight(1.55)).Key("body-txt-" + msg.ID).Selectable()
+			bodyEl := ui.Text(liveBody).Style(style.FontSize(fsBody), style.LineHeight(1.55)).Key("body-txt-" + msgID).Selectable()
 			a.discMessageContextMenu(bodyEl, d, msg, archived)
 		}
 	}
@@ -2376,7 +2691,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 	// 已完成且回复消息已在窗口可见时，过程入口统一由回复底部的 discReplyFooter 承接，避免同一轮次重复出现两个过程开关。
 	traceable := canShowTrace(x, mine, cached) && !(x.State == "done" && d.hasVisibleReply(x.ID))
 	traceOpen := traceable && b.traceOpen[x.ID]
-	dur := execDurationText(x, a.markDirty)
+	dur := execDurationText(x)
 	var pendingPerms []discPerm
 	if mine && d.writable() && (x.State == "starting" || x.State == "running" || x.State == "waiting") {
 		pendingPerms = d.permsForExec(x.ID)
@@ -2425,7 +2740,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 				}
 				smallText(text, color, style.FontWeight(style.Weight(fwMedium)), style.NoShrink(true))
 				if dur != "" {
-					mutedText(dur, style.FontFeatures("tnum"), style.NoShrink(true))
+					execDurationView(x, style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"), style.NoShrink(true))
 				}
 				if modelLabel != "" {
 					discTag(modelLabel, p.fill, style.Palette.TextMuted, style.Font(monoFont), style.SingleLine(true))
@@ -2554,7 +2869,7 @@ func (a *app) execLine(d *discDetail, x discExec, name, text, glyph string, mine
 	// 已完成且回复消息已在窗口可见时，过程入口统一由回复底部的 discReplyFooter 承接，避免同一轮次重复出现两个过程开关。
 	traceable := canShowTrace(x, mine, cached) && !(x.State == "done" && d.hasVisibleReply(x.ID))
 	traceOpen := traceable && b.traceOpen[x.ID]
-	dur := execDurationText(x, a.markDirty)
+	dur := execDurationText(x)
 	ui.Column().Key("exec-"+x.ID).Style(style.Gap(4), style.MinWidth(0)).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			if showMember {
@@ -2572,7 +2887,7 @@ func (a *app) execLine(d *discDetail, x discExec, name, text, glyph string, mine
 			}
 			mutedText(text, style.NoShrink(true))
 			if dur != "" {
-				mutedText(dur, style.FontFeatures("tnum"), style.NoShrink(true))
+				execDurationView(x, style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"), style.NoShrink(true))
 			}
 			if traceable {
 				a.discTraceToggle(x, traceOpen)

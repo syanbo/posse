@@ -1446,6 +1446,7 @@ func (a *app) nodeView(w *workspace, n *nodeView) {
 			splitFlexBox(h, "k-"+kid.key).Style(
 				style.Grow(func() float32 {
 					a.sigs.track()
+					a.sigs.layoutSig().Get()
 					if cur := a.nodeAt(path); cur != nil && idx < len(cur.weight) {
 						return cur.weight[idx]
 					}
@@ -1495,6 +1496,7 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 	}
 	gripOffset := func() float32 {
 		a.sigs.track()
+		a.sigs.layoutSig().Get()
 		return calcAt(sizeSig.Get()) + hairline/2 - splitGripWidth/2
 	}
 	grip := ui.Box().Key(key).KeepFocus().Style(style.Position(style.Absolute))
@@ -1547,7 +1549,7 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 				a.splitDbl = key
 				a.gripDrawn = true
 				a.equalizeSplit(curW, curN)
-				a.markDirty()
+				a.markLayoutDirty()
 				return
 			}
 			lastPressAt, lastPressPos = now, pos
@@ -1563,7 +1565,7 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 				if absDiff(delta, 0) > 0.01 && a.applySplitResize(curW, curN, i, delta, curSize, false) {
 					a.splitDirty = true
 					a.gripDrawn = true
-					a.markDirty()
+					a.markLayoutDirty()
 				}
 			}
 		case ui.PointerRelease:
@@ -1572,7 +1574,7 @@ func (a *app) splitGrip(wsID string, box ui.Element, path []int, fallback *nodeV
 			}
 			if endResize() {
 				grip.Repaint()
-				a.markDirty()
+				a.markLayoutDirty()
 			}
 		}
 	})
@@ -1619,8 +1621,8 @@ func (a *app) cellView(w *workspace, i int) {
 		ui.DynamicOn(func() chromeKey {
 			rev := a.sigs.track()
 			stripHoldSig.Get()
-			// 标签按下或拖放排序期间暂缓重建标签栏，避免编辑器失焦或后台刷脏销毁拖拽源导致拖拽中断。
-			if hasStripRev && stripHold.active() {
+			// 标签按下、拖放排序或标签栏菜单打开期间暂缓重建标签栏，避免后台刷脏销毁拖拽源或重启浮层（主题切换仍即时生效）。
+			if hasStripRev && stripHold.active() && lastStripKey.theme == curTheme() {
 				return lastStripKey
 			}
 			lastStripKey = chromeKey{rev, curTheme()}
@@ -1633,7 +1635,9 @@ func (a *app) cellView(w *workspace, i int) {
 			if curW == nil || i >= len(a.cols) {
 				return
 			}
-			a.columnStripWithHold(curW, i, stripHold)
+			withMenuHold(stripHold, func() {
+				a.columnStripWithHold(curW, i, stripHold)
+			})
 			curCol := a.cols[i]
 			// 目录不在了：提示条在第一格的标签栏下面；空工作区页自己有这些按钮
 			if curW.Missing && i == 0 && (a.splitShown() || curCol.active == filesTabID || isDocKey(curCol.active) || a.panes[0] != nil || a.parkedPreviewCol(curW) == 0) {
@@ -1818,10 +1822,21 @@ func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState)
 
 			scroll, bandBg,
 		)
-		// 文件栏滑进来、窗口变窄之后，当前标签可能被挤到外面：宽度变了就再滚一次
-		if sw := strip.Bounds().W; i < maxColumns && sw != a.tabStripW[i] {
-			a.tabStripW[i], a.shownTab[i] = sw, ""
-		}
+		// 文件栏滑进来、窗口变窄之后，当前标签可能被挤到外面：监听真实布局宽度变化后直接滚回视野。
+		stripSize := strip.Size()
+		ui.Watch(stripSize.Get, func(sz, _ ui.Size) {
+			if i >= maxColumns || sz.Width <= 0 || sz.Width == a.tabStripW[i] {
+				return
+			}
+			prev := a.tabStripW[i]
+			a.tabStripW[i] = sz.Width
+			if prev > 0 {
+				a.shownTab[i] = ""
+				if el := a.activeTabRef[i]; el.Valid() {
+					el.ScrollIntoView(ui.ScrollIntoViewOptions{})
+				}
+			}
+		})
 		focused := i == a.pane
 		terms := map[string]terminalInfo{}
 		for _, t := range w.Terminals {

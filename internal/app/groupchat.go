@@ -159,6 +159,7 @@ func (a *app) groupChatsSidebar() bool {
 	m := L()
 	open := a.groupChatsOpenPtr()
 	questions, unread := a.discCounts()
+	discToggled := false
 
 	trailing := func() {
 		if !*open {
@@ -174,11 +175,12 @@ func (a *app) groupChatsSidebar() bool {
 				a.openRolesWindowNewBot()
 				a.markDirty()
 			})
-			before := *open
-			navDisclosure(open, m.GroupChatShow(), m.GroupChatHide())
-			if *open != before {
-				a.setGroupChatsOpen(*open)
-			}
+			a.navDisclosureOn(open, m.GroupChatShow(), m.GroupChatHide(), func(next bool) {
+				discToggled = true
+				afterUI(0, func() { discToggled = false })
+				a.setGroupChatsOpen(next)
+				a.markDirty()
+			})
 		})
 	}
 
@@ -186,7 +188,14 @@ func (a *app) groupChatsSidebar() bool {
 	head := ui.Row().Key("groupchats-head").Style(style.Height(sz(32)), style.Padding(0, navPad), style.Gap(8), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center)).
 		Label(m.GroupChatTitle()).Role(ui.RoleGroup)
 	selectedBg(head, false)
-	toggleOpen := func() { a.setGroupChatsOpen(!*open); a.markDirty() }
+	toggleOpen := func() {
+		if discToggled {
+			discToggled = false
+			return
+		}
+		a.setGroupChatsOpen(!*open)
+		a.markDirty()
+	}
 	head.Children(func() {
 		toggle := ui.Row().Key("groupchats-toggle").Style(style.Grow(1), style.Shrink(1), style.Gap(8), style.Align(style.Center), style.MinWidth(0)).
 			Role(ui.RoleButton).Focusable()
@@ -207,11 +216,11 @@ func (a *app) groupChatsSidebar() bool {
 		if a.loaded {
 			a.ensureRolesLoaded()
 			if wait := a.rolesRetryWait(); wait > 0 {
-				afterUI(wait, a.markDirty)
+				ui.OnCleanup(afterUI(wait, a.markDirty))
 			}
 			a.ensureLarkLoaded()
 			if wait := a.larkRetryWait(); wait > 0 {
-				afterUI(wait, a.markDirty)
+				ui.OnCleanup(afterUI(wait, a.markDirty))
 			}
 		}
 		roles := a.availableGlobalRoles()
@@ -826,7 +835,7 @@ func (a *app) maybeRevealRow(row ui.Element, selected bool) {
 // botChatSubRow 渲染机器人子树下的单条并行 1:1 会话：展示标题、最新预览与状态灯，工作项目收进悬停提示与右键菜单。
 func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, selected bool, primaryKey string) {
 	_, p := curPalette()
-	afterUI(30*time.Second, a.markDirty)
+	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
 	unread := a.discUnread(s)
 	wsLabel := a.botChatWorkspaceDisplay(m, s)
 	displayTitle := botChatDisplayTitle(m, r.Name, s, primaryKey)
@@ -919,7 +928,7 @@ func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 
 func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bool) {
 	_, p := curPalette()
-	afterUI(30*time.Second, a.markDirty)
+	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
 	unread := a.discUnread(s)
 	archived := s.Status == "archived"
 	row := ui.Column().Key("gc-"+s.Key).Style(style.Padding(8, navPad), style.Gap(4), style.Radius(rControl), style.Align(style.Stretch)).Role(ui.RoleButton).Label(s.Title).Focusable()

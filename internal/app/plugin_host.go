@@ -1143,6 +1143,16 @@ func (a *app) runOnMain(fn func()) {
 	owner.update(fn)
 }
 
+// runOnMainQuiet 仅切回主线程执行 fn，不自动触发全局 markDirty；供高频画面帧等局部重绘路径使用。
+func (a *app) runOnMainQuiet(fn func()) {
+	owner := a.windowOwner()
+	if owner.mainUpdate != nil {
+		owner.mainUpdate(fn)
+		return
+	}
+	owner.updateScoped(func() {}, fn)
+}
+
 func (a *app) runPluginBusyOp(id string, timeout time.Duration, clearNotice, reloadOnErr bool, work func(ctx context.Context, c *clientRef, home string) error) {
 	owner := a.windowOwner()
 	ph := &owner.plugins

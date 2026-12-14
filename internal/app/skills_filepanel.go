@@ -52,6 +52,7 @@ func (a *app) skillFileLayout(sk skills.Skill, content func()) {
 	drag := &rightPanelDrag{}
 	metrics := func() (w, maxWidth, width, slotW, shown float32, open, compact, visible, resizable bool) {
 		a.sigs.track()
+		a.sigs.layoutSig().Get()
 		w = rowSize.Get().Width
 		maxWidth = float32(filesPanelMax)
 		if w > 0 {
@@ -158,8 +159,18 @@ func (a *app) skillFileLayout(sk skills.Skill, content func()) {
 				_, _, _, _, _, _, _, _, resizable := metrics()
 				return resizable
 			}, func() {
-				_, maxWidth, width, _, _, _, _, _, _ := metrics()
-				a.rightPanelGrip(drag, width, maxWidth, &a.state.SkillPanelWidth)
+				a.rightPanelGrip(
+					drag,
+					func() float32 {
+						_, _, width, _, _, _, _, _, _ := metrics()
+						return width
+					},
+					func() float32 {
+						_, maxWidth, _, _, _, _, _, _, _ := metrics()
+						return maxWidth
+					},
+					&a.state.SkillPanelWidth,
+				)
 			})
 		})
 	})

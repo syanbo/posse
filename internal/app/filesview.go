@@ -63,49 +63,52 @@ func (a *app) treeView(w *workspace, v *filesView) {
 	}
 	marks := v.treeMarks()
 	// 外面包一层能聚焦的：点过文件树后焦点在它上面，⇧⌘F 凭此判断是在文件树上按的
+	menuHold := activeMenuHold()
 	ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false).Ref(&v.treeRef).Children(func() {
 		list := ui.List(rows, func(r files.Row) string { return r.Path }, func(r files.Row, _ ui.ListRow) {
-			ignored := v.list.Ignored(r.Path, r.Dir)
-			row := fileTreeRow(r, v.tree.Expanded(r.Path), r.Path == curPath, func(name ui.Element) {
-				if mark, ok := marks[r.Path]; ok && !ignored {
-					name.Style(style.TextColor(letterColor(mark)))
-					if !r.Dir {
-						name.Tooltip(gitStatusText(L(), mark))
+			withMenuHold(menuHold, func() {
+				ignored := v.list.Ignored(r.Path, r.Dir)
+				row := fileTreeRow(r, v.tree.Expanded(r.Path), r.Path == curPath, func(name ui.Element) {
+					if mark, ok := marks[r.Path]; ok && !ignored {
+						name.Style(style.TextColor(letterColor(mark)))
+						if !r.Dir {
+							name.Tooltip(gitStatusText(L(), mark))
+						}
 					}
-				}
+					if ignored {
+						name.Style(style.TextColor(style.Palette.TextMuted))
+					}
+					if modified[r.Path] {
+						dot(style.Palette.Accent).Tooltip(L().FilesUnsavedTip())
+					}
+				})
 				if ignored {
-					name.Style(style.TextColor(style.Palette.TextMuted))
+					row.Style(ui.LiveOpacity(0.7))
 				}
-				if modified[r.Path] {
-					dot(style.Palette.Accent).Tooltip(L().FilesUnsavedTip())
-				}
-			})
-			if ignored {
-				row.Style(ui.LiveOpacity(0.7))
-			}
-			row.OnClick(func() {
-				v.reveal = ""
-				if r.Dir {
-					a.toggleDir(v, r.Path)
-				} else {
-					a.previewFile(w, r.Path)
-				}
-				// 点文件会换当前文件，选中行记在换过之后，免得马上被当成"当前文件换了"
-				v.treeSel, v.treeSelDir, v.treeSelCur = r.Path, r.Dir, v.cur
-				a.markDirty()
-			})
-			row.OnPointer(func(ev ui.PointerEvent) {
-				if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 && !r.Dir {
+				row.OnClick(func() {
 					v.reveal = ""
-					a.openFile(w, r.Path, 0, [2]int{})
+					if r.Dir {
+						a.toggleDir(v, r.Path)
+					} else {
+						a.previewFile(w, r.Path)
+					}
+					// 点文件会换当前文件，选中行记在换过之后，免得马上被当成"当前文件换了"
 					v.treeSel, v.treeSelDir, v.treeSelCur = r.Path, r.Dir, v.cur
 					a.markDirty()
+				})
+				row.OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 && !r.Dir {
+						v.reveal = ""
+						a.openFile(w, r.Path, 0, [2]int{})
+						v.treeSel, v.treeSelDir, v.treeSelCur = r.Path, r.Dir, v.cur
+						a.markDirty()
+					}
+				})
+				a.pathMenu(row, w, v, r.Path, r.Dir)
+				if !a.remoteHost() {
+					a.dragPath(row, r.Path)
 				}
 			})
-			a.pathMenu(row, w, v, r.Path, r.Dir)
-			if !a.remoteHost() {
-				a.dragPath(row, r.Path)
-			}
 		}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
 		list.Element.TrackScroll(&v.treeScroll)
 		if revealIdx >= 0 {
@@ -368,6 +371,7 @@ func (a *app) searchView(w *workspace, v *filesView) {
 		return
 	}
 	rows, hits := s.rows, s.hits
+	menuHold := activeMenuHold()
 	list := ui.List(rows, func(r searchRow) [2]int {
 		h := 0
 		if r.header {
@@ -375,36 +379,38 @@ func (a *app) searchView(w *workspace, v *filesView) {
 		}
 		return [2]int{r.hit, h}
 	}, func(r searchRow, rowInfo ui.ListRow) {
-		h := hits[r.hit]
-		abs := filepath.Join(v.root, h.Path)
-		if r.header {
-			row := ui.Row().Style(style.Padding(8, 12, 4, 16), style.Gap(6), style.Align(style.Center))
-			row.Children(func() {
-				fileGlyph(h.Path, iconSize)
-				bodyText(filepath.Base(h.Path), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
-				if dir := filepath.Dir(h.Path); dir != "." {
-					mutedText(dir, style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
-				}
-				ui.Spacer()
-				mutedText(fmt.Sprint(r.count), style.FontFeatures("tnum"), style.NoShrink(true))
-			})
-			a.pathMenu(row, w, v, abs, false)
-			return
-		}
-		row := ui.Row().Key(rowInfo.Index()).Style(style.Margin(2, 6, 0, 6), style.Padding(4, 8, 4, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Start)).Role(ui.RoleButton)
-		selectedBg(row, false)
-		text, spans := trimHit(h)
-		row.Children(func() {
-			mutedText(fmt.Sprint(h.Line+1), style.FontFeatures("tnum"), style.Width(sz(30)), style.NoShrink(true), style.TextAlign(style.End))
-			ui.Spans(markSpans(text, spans, ui.Span{Style: style.Of(style.Font(monoFont), style.FontSize(fsSmall))}, p.mark)).Style(style.SingleLine(true), style.Shrink(1))
-		})
-		row.OnClick(func() {
-			var span [2]int
-			if len(h.Spans) > 0 {
-				span = h.Spans[0]
+		withMenuHold(menuHold, func() {
+			h := hits[r.hit]
+			abs := filepath.Join(v.root, h.Path)
+			if r.header {
+				row := ui.Row().Style(style.Padding(8, 12, 4, 16), style.Gap(6), style.Align(style.Center))
+				row.Children(func() {
+					fileGlyph(h.Path, iconSize)
+					bodyText(filepath.Base(h.Path), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+					if dir := filepath.Dir(h.Path); dir != "." {
+						mutedText(dir, style.Font(monoFont), style.SingleLine(true), style.Shrink(1))
+					}
+					ui.Spacer()
+					mutedText(fmt.Sprint(r.count), style.FontFeatures("tnum"), style.NoShrink(true))
+				})
+				a.pathMenu(row, w, v, abs, false)
+				return
 			}
-			a.openFile(w, abs, h.Line+1, span)
-			a.markDirty()
+			row := ui.Row().Key(rowInfo.Index()).Style(style.Margin(2, 6, 0, 6), style.Padding(4, 8, 4, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Start)).Role(ui.RoleButton)
+			selectedBg(row, false)
+			text, spans := trimHit(h)
+			row.Children(func() {
+				mutedText(fmt.Sprint(h.Line+1), style.FontFeatures("tnum"), style.Width(sz(30)), style.NoShrink(true), style.TextAlign(style.End))
+				ui.Spans(markSpans(text, spans, ui.Span{Style: style.Of(style.Font(monoFont), style.FontSize(fsSmall))}, p.mark)).Style(style.SingleLine(true), style.Shrink(1))
+			})
+			row.OnClick(func() {
+				var span [2]int
+				if len(h.Spans) > 0 {
+					span = h.Spans[0]
+				}
+				a.openFile(w, abs, h.Line+1, span)
+				a.markDirty()
+			})
 		})
 	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
 	list.Element.TrackScroll(&s.scroll)
@@ -513,14 +519,22 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 	c := ui.Current()
 	d.ed.ReadOnly = !a.canEditDoc(d)
 	if d.ed.Buffer != nil {
-		// 监听编辑器缓冲区版本变化，异步投递到下一帧刷新未保存计数与分栏预览，避免在 PointerDown 期间同步销毁 docBar 吞掉点击。
+		// 监听编辑器缓冲区版本变化：仅在未保存态/预览态翻转或改动浮卡打开时异步投递整窗刷新，
+		// 避免每次敲字重建整窗；分栏 Markdown 预览由各自局部监听 ed.Version 同步。
 		first := true
+		lastMod := d.isModified()
+		lastPreview := d.isPreview()
 		ui.Watch(d.ed.Version, func(_, _ uint64) {
 			if first {
 				first = false
 				return
 			}
-			c.Post(a.markDirty)
+			nowMod := d.isModified()
+			nowPreview := d.isPreview()
+			if nowMod != lastMod || nowPreview != lastPreview || d.change != nil {
+				lastMod, lastPreview = nowMod, nowPreview
+				c.Post(a.markDirty)
+			}
 		})
 	}
 	d.syncEditorFromLive()
@@ -1127,20 +1141,31 @@ func (a *app) markdownPreview(w *workspace, d *fileDoc, scope ui.Element) {
 }
 
 func (a *app) markdownFileView(d *fileDoc, scope ui.Element, view mdView) {
-	if v := d.ed.Buffer.Version(); d.md == nil || v != d.mdVer {
-		d.md, d.mdVer = parseMarkdownDoc(d.ed.Buffer.String()), v
-	}
 	f := &d.find
 	f.shortcuts(a, scope)
 	view.find, view.size = f, a.mdSize()
 	ui.Box().Style(style.Grow(1)).Children(func() {
-		f.begin()
 		ui.ScrollView().Key("md:"+d.path).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&d.mdScroll).Children(func() {
 			ui.Row().Style(style.Padding(20, 24, 32, 24), style.Justify(style.Center)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MaxWidth(820*view.size/defaultEditorFontSize)).Selectable().Children(func() { view.page(d.md) })
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MaxWidth(820*view.size/defaultEditorFontSize)).Selectable().Children(func() {
+					ui.DynamicOn(func() uint64 {
+						if d.ed.Buffer != nil {
+							return d.ed.Version()
+						}
+						return 0
+					}, func(uint64) {
+						if d.ed.Buffer != nil {
+							if v := d.ed.Buffer.Version(); d.md == nil || v != d.mdVer {
+								d.md, d.mdVer = parseMarkdownDoc(d.ed.Buffer.String()), v
+							}
+						}
+						f.begin()
+						view.page(d.md)
+						f.end()
+					})
+				})
 			})
 		})
-		f.end()
 		f.bar(a, scope)
 	})
 }

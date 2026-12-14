@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -207,7 +208,7 @@ func (a *app) pollTargetRepo(g *gitState, full bool) {
 	}
 	r, root, identity := a.request(), g.repo, g.identity
 	g.poll.busy = true
-	runRepoRead(a, &g.statusRead, r, g, identity,
+	runRepoReadWith(a, &g.statusRead, r, func() {}, g, identity,
 		func(ctx context.Context) (rpc.GitStatusResult, error) {
 			return r.client.GitStatus(ctx, rpc.GitStatusParams{Path: root, Full: full})
 		},
@@ -220,22 +221,51 @@ func (a *app) pollTargetRepo(g *gitState, full bool) {
 			}
 		},
 		func() bool { return a.targetGitCurrent(r, v) && v.repoAt(root) == g },
-		func(err error) { g.err = errtext.Text(err); a.showErr(g.err) },
+		func(err error) {
+			msg := errtext.Text(err)
+			if g.err != msg {
+				g.err = msg
+				a.showErr(g.err)
+				a.markDirty()
+			}
+		},
 		func(out rpc.GitStatusResult) gitx.RepositoryIdentity {
 			prev := g.err
 			g.err = ""
-			a.clearErr(prev)
+			if prev != "" {
+				a.clearErr(prev)
+				a.markDirty()
+			}
 			return out.Identity
 		},
 		func(out rpc.GitStatusResult) {
 			out.Status.Entries = slices.DeleteFunc(out.Status.Entries, func(e gitx.Entry) bool { return v.nestedEntry(g, e) })
 			old := g.status
+			oldLight := g.statusLight
+			oldHead := g.head
+			oldStashes := g.stashes
+			statusChanged := !sameGitStatus(old, out.Status)
+			headChanged := full && !maps.Equal(oldHead, out.Head)
+			stashesChanged := full && !slices.Equal(oldStashes, out.Stashes)
 			g.status, g.statusLight, g.upgradeDue = out.Status, !full, !full
 			if full {
 				g.head, g.stashes = out.Head, out.Stashes
 			}
-			g.rows = changeRows(g, g.status, g.stashes)
+			changed := statusChanged || headChanged || stashesChanged || oldLight != g.statusLight || g.rows == nil
+			if changed {
+				g.rows = changeRows(g, g.status, g.stashes)
+			}
 			a.targetGitChanged(g, old)
+			if !changed {
+				return
+			}
+			branchChanged := old == nil || (out.Status != nil && old.Head != out.Status.Head)
+			branchPopOpen := a.branchPop != nil && a.branchPop.ws == g.v.wsID
+			if a.state.GitInTabBar || branchChanged || branchPopOpen {
+				a.markDirty()
+			} else {
+				a.markFilesDirty()
+			}
 		},
 	)
 }

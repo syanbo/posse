@@ -366,6 +366,7 @@ func (a *app) scratchItem() bool {
 	group.Children(func() {
 		var plus ui.Element
 		var trailing func()
+		discToggled := false
 		if status != "" || running > 0 || writable || len(sessions) > 0 {
 			trailing = func() {
 				summaryTrailing(running, status)
@@ -380,11 +381,7 @@ func (a *app) scratchItem() bool {
 							a.scratchContextMenuAt(plus, w, "plus")
 						}
 						if len(sessions) > 0 {
-							before := *open
-							navDisclosure(open, l.SidebarShowSessions(len(sessions)), l.SidebarHideSessions(len(sessions)))
-							if *open != before {
-								a.setSectionOpen(w.ProjectID, *open)
-							}
+							a.sectionDisclosure(w.ProjectID, open, l.SidebarShowSessions(len(sessions)), l.SidebarHideSessions(len(sessions)), &discToggled)
 						}
 					})
 				}
@@ -393,7 +390,12 @@ func (a *app) scratchItem() bool {
 		icon := func() { a.projectGlyph(w.ProjectID, a.projIcons[w.ProjectID], iconScratch) }
 		wasSelected := a.selected == w.ID && a.activeDiscKey() == ""
 		row := a.navRowAt(w.ID, selected, icon, l.ChatTitle(), "", "", trailing)
+		getDragHold(a).bindPress(row)
 		row.OnClick(func() {
+			if discToggled {
+				discToggled = false
+				return
+			}
 			a.focusWorkspaceSurface(w)
 			if len(sessions) > 0 {
 				a.setSectionOpen(w.ProjectID, !*open || !wasSelected)

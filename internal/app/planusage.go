@@ -127,12 +127,228 @@ func (a *app) shownWord(m locales.Messages) string {
 // chipPad 是状态栏里文字按钮（用量、内存、防休眠）的左右内边距。
 const chipPad = 8
 
-// statusBar 位于主区域底部，与页面顶栏共用底色。
-// 左边是当前工作区的分支和 Git 日志开关（w 为 nil 或设置里放在标签栏时不画，见 branchButton）。右边是套餐用量（分支不在这里时在左边），每家只占一小段：图标和一个窗口（有 5 小时就是它，否则是第一个）的百分比，合起来是一个按钮，
-// 点开的浮窗里是各家所有窗口、重置时间这些详情和"已用 / 剩余"切换；最右边是终端和内存、防休眠。
+func (a *app) statusBarWorkspace() *workspace {
+	if !a.isMainWorkspaceSelected() {
+		return nil
+	}
+	if w := a.workspace(a.selected); w != nil && !(a.remoteHost() && a.remoteOffline()) {
+		return w
+	}
+	return nil
+}
+
+// statusBarView 是保留式常驻底栏外壳：各区按自身最小键隔离刷新，用量/防休眠/内存变化不重建整条底栏。
+func (a *app) statusBarView() {
+	c := ui.Current()
+	row := ui.Row().Style(
+		s.Height(footHeight),
+		s.Padding(0, trafficLightX-chipPad),
+		s.NoShrink(true),
+		s.Align(s.Center),
+		s.Overflow(s.Clip),
+		s.Background(func() s.Color {
+			a.sigs.track()
+			_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
+			return bandBg
+		}),
+		s.BorderColor(func() s.Color {
+			return colors(currentTheme(c)).line
+		}),
+		s.BorderWidth(hairline, 0, 0, 0),
+	).KeepFocus()
+	row.Children(func() {
+		// 左侧 Git 区（分支、日志、改动计数）：仅在工作区/分支/改动数/弹窗开关变化时重建，不被用量与内存刷脏打扰。
+		type statusGitKey struct {
+			wsID       string
+			offline    bool
+			inBar      bool
+			branch     string
+			branchRepo string
+			baseRef    string
+			ahead      int
+			behind     int
+			trAhead    int
+			trBehind   int
+			baseOK     bool
+			baseAhead  int
+			baseBehind int
+			logOpen    bool
+			popOpen    bool
+			chgTotal   int
+			chgConf    int
+			chgAdd     int
+			chgMod     int
+			chgDel     int
+			chgRepos   int
+			panelOpen  bool
+			theme      *ui.Theme
+			locale     string
+		}
+		ui.DynamicOn(func() statusGitKey {
+			// markDirty / markFilesDirty / markStatusDirty 均会推进 statusSig，单订阅避免重复求值。
+			a.sigs.statusSig().Get()
+			w := a.statusBarWorkspace()
+			offline := a.remoteOffline()
+			inBar := !a.state.GitInTabBar
+			k := statusGitKey{
+				offline: offline,
+				inBar:   inBar,
+				theme:   currentTheme(c),
+				locale:  c.Locale(),
+			}
+			if offline || w == nil {
+				a.branchPop = nil
+				return k
+			}
+			branch := a.gitBranch(w)
+			if branch == "" {
+				a.branchPop = nil
+				return k
+			}
+			k.wsID = w.ID
+			k.branch = branch
+			k.baseRef = w.BaseRef
+			if !inBar {
+				return k
+			}
+			k.logOpen = a.logPanelOpen()
+			k.popOpen = a.branchPop != nil && a.branchPop.ws == w.ID
+			if v := a.files[w.ID]; v != nil {
+				cs := v.changesSummary()
+				k.chgTotal, k.chgConf, k.chgAdd, k.chgMod, k.chgDel, k.chgRepos = cs.total, cs.conflicts, cs.added, cs.modified, cs.deleted, len(cs.repos)
+				k.panelOpen = a.filesPanelOpen() && a.state.FilesPanelTab == "" && v.side == sideChanges
+				if v.multiRepo() && !v.sameBranch(branch) {
+					k.branchRepo = v.repoName(v.git)
+				}
+				if g := v.git; g != nil {
+					if g.status != nil {
+						k.ahead, k.behind = g.status.Ahead, g.status.Behind
+					}
+					if tr := a.track[trackKey(w, g.repo)]; tr != nil {
+						k.trAhead, k.trBehind = tr.ahead, tr.behind
+						k.baseOK, k.baseAhead, k.baseBehind = tr.baseOK, tr.base.Ahead, tr.base.Behind
+					}
+				}
+			}
+			return k
+		}, func(k statusGitKey) {
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+			a.overBranchButton = false
+			if k.offline || k.wsID == "" || !k.inBar || k.branch == "" {
+				return
+			}
+			w := a.workspace(k.wsID)
+			if w == nil {
+				return
+			}
+			a.branchButton(w)
+			toggleIconButtonSized("git-log", iconGitLog, a.withKey(L().GitLogTitle(), "gitLog"), a.logPanelOpen(), sz(24), fsBody, rRow).OnClick(func() {
+				a.toggleLogPanel(w)
+				a.markDirty()
+			})
+			a.changesButton(w)
+		})
+
+		// 中间套餐用量区：仅在展示的 agent/窗口拓扑或弹窗开关变更时重建，百分比/文案原地响应式更新。
+		plan := ui.Row().Style(
+			s.Grow(1),
+			s.Shrink(1),
+			s.MinWidth(0),
+			s.Overflow(s.Clip),
+			s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				a.sigs.track()
+				if !a.state.GitInTabBar {
+					return s.Justify(s.End)
+				}
+				return s.Justify(s.Start)
+			}),
+		)
+		plan.Children(func() {
+			a.planButtonReactive()
+		})
+
+		// 右侧主机/设备/手机芯片：仅随全局结构信号更新，不随高频用量/内存/文件轮询重建。
+		type statusChipsKey struct {
+			rev    uint64
+			theme  *ui.Theme
+			locale string
+		}
+		ui.DynamicOn(func() statusChipsKey {
+			return statusChipsKey{rev: a.sigs.track(), theme: currentTheme(c), locale: c.Locale()}
+		}, func(statusChipsKey) {
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+			w := a.statusBarWorkspace()
+			offline := a.remoteOffline()
+			a.hostChip()
+			a.pluginDeviceChip(w)
+			if a.loaded && !offline {
+				a.mobileStatusChip()
+			} else {
+				a.mobile.statusPopOpen = false
+			}
+		})
+
+		// 内存与运行终端按钮：内部已订阅 memSig，外壳仅在可见性/浮窗开关/主题/语言变化时重建。
+		type statusMemKey struct {
+			show   bool
+			open   bool
+			theme  *ui.Theme
+			locale string
+		}
+		ui.DynamicOn(func() statusMemKey {
+			a.sigs.track()
+			return statusMemKey{
+				show:   a.loaded && !a.remoteOffline(),
+				open:   a.mem.open,
+				theme:  currentTheme(c),
+				locale: c.Locale(),
+			}
+		}, func(k statusMemKey) {
+			if !k.show {
+				return
+			}
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+			a.memoryButton()
+		})
+
+		// 防休眠按钮：文案与高亮色内部订阅 statusSig 原地更新，外壳仅在能力/主题/语言变化时重建。
+		type statusAwakeKey struct {
+			show     bool
+			platform string
+			has      bool
+			canWrite bool
+			theme    *ui.Theme
+			locale   string
+		}
+		ui.DynamicOn(func() statusAwakeKey {
+			a.sigs.statusSig().Get()
+			return statusAwakeKey{
+				show:     a.loaded && !a.remoteOffline(),
+				platform: a.targetPlatform(),
+				has:      a.daemon.Awake != nil,
+				canWrite: a.request().canWrite(),
+				theme:    currentTheme(c),
+				locale:   c.Locale(),
+			}
+		}, func(k statusAwakeKey) {
+			if !k.show {
+				return
+			}
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+			a.awakeButton()
+		})
+	})
+}
+
+// statusBar 保留兼容入口（供单测直接挂载指定工作区的底栏）。
 func (a *app) statusBar(w *workspace) {
 	c := ui.Current()
-	t := c.Theme()
+	t := currentTheme(c)
 	p := colors(t)
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	st := a.daemon.Usage
@@ -176,16 +392,10 @@ func (a *app) statusBar(w *workspace) {
 		})
 }
 
-// planButton 是状态栏左边的套餐用量按钮，没有读数时是一行说明。
-func (a *app) planButton(st *planStatus) {
-	c := ui.Current()
-	t := currentTheme(c)
-	p := colors(t)
+func (a *app) planShownUsages(st *planStatus) (shown []usage.Usage, hide bool) {
 	if st == nil || st.Off {
-		a.planOpen = false
-		return
+		return nil, true
 	}
-	var shown []usage.Usage
 	for _, u := range st.Usages {
 		if len(u.Windows) > 0 || u.AICredits != nil || (u.Agent == "antigravity" && st.AntigravityReading && u.Account != "") {
 			shown = append(shown, u)
@@ -193,18 +403,158 @@ func (a *app) planButton(st *planStatus) {
 	}
 	// 目标主机未安装任何 agent CLI 且无已有用量读数时，隐藏底部用量区域，不显示空的「Codex 尚未登录」或「暂无用量」。
 	if a.daemon.Agents != nil && len(a.daemon.Agents) == 0 && len(shown) == 0 {
-		a.planOpen = false
-		return
+		return nil, true
 	}
 	codexAvailable := a.daemon.Agents == nil || slices.Contains(a.daemon.Agents, "codex")
 	if codexAvailable && (st.CodexError != "" || st.CodexReading) && !slices.ContainsFunc(shown, func(u usage.Usage) bool { return u.Agent == "codex" }) {
 		shown = append(shown, usage.Usage{Agent: "codex"})
 	}
 	if len(shown) == 0 {
+		return nil, false
+	}
+	return sortUsages(shown, a.state.UsageOrder), false
+}
+
+func (a *app) planShapeHash(st *planStatus) (hash uint64, hide bool) {
+	if st == nil || st.Off {
+		return 0, true
+	}
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	mixU64 := func(v uint64) {
+		h ^= v
+		h *= prime64
+	}
+	mixStr := func(s string) {
+		mixU64(uint64(len(s)))
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= prime64
+		}
+	}
+	count := 0
+	hasCodex := false
+	for i := range st.Usages {
+		u := &st.Usages[i]
+		if len(u.Windows) > 0 || u.AICredits != nil || (u.Agent == "antigravity" && st.AntigravityReading && u.Account != "") {
+			count++
+			if u.Agent == "codex" {
+				hasCodex = true
+			}
+		}
+	}
+	if a.daemon.Agents != nil && len(a.daemon.Agents) == 0 && count == 0 {
+		return 0, true
+	}
+	codexAvailable := a.daemon.Agents == nil || slices.Contains(a.daemon.Agents, "codex")
+	addCodexStub := codexAvailable && (st.CodexError != "" || st.CodexReading) && !hasCodex
+	if addCodexStub {
+		count++
+	}
+	if count == 0 {
+		return 1, false
+	}
+	mixU64(uint64(len(a.state.UsageOrder)))
+	for _, ord := range a.state.UsageOrder {
+		mixStr(ord)
+	}
+	mixU64(uint64(count))
+	for i := range st.Usages {
+		u := &st.Usages[i]
+		if !(len(u.Windows) > 0 || u.AICredits != nil || (u.Agent == "antigravity" && st.AntigravityReading && u.Account != "")) {
+			continue
+		}
+		mixStr(u.Agent)
+		ws := headWindows(*u)
+		if len(ws) == 0 && u.AICredits != nil {
+			mixU64(100)
+		} else {
+			n := len(ws)
+			if n == 0 {
+				n = 1
+			}
+			mixU64(uint64(n))
+		}
+	}
+	if addCodexStub {
+		mixStr("codex")
+		mixU64(1)
+	}
+	if h == 0 {
+		h = 1
+	}
+	return h, false
+}
+
+// planButtonReactive 按用量拓扑键稳定挂载按钮结构，各窗口百分比与警示色由 statusSig 原地响应式更新。
+func (a *app) planButtonReactive() {
+	c := ui.Current()
+	type planKey struct {
+		offline bool
+		hide    bool
+		shape   uint64
+		open    bool
+		theme   *ui.Theme
+		locale  string
+	}
+	ui.DynamicOn(func() planKey {
+		a.sigs.statusSig().Get()
+		offline := a.remoteOffline()
+		if offline {
+			return planKey{offline: true, hide: true, theme: currentTheme(c), locale: c.Locale()}
+		}
+		shape, hide := a.planShapeHash(a.daemon.Usage)
+		if hide {
+			a.planOpen = false
+		}
+		return planKey{
+			hide:   hide,
+			shape:  shape,
+			open:   a.planOpen,
+			theme:  currentTheme(c),
+			locale: c.Locale(),
+		}
+	}, func(k planKey) {
+		if k.offline || k.hide {
+			return
+		}
+		a.sigs.inBuild++
+		defer func() { a.sigs.inBuild-- }()
+		a.planButton(a.daemon.Usage)
+	})
+}
+
+// lookupUsage 零分配按 agent 名直接查找最新用量快照。
+func (a *app) lookupUsage(agentName string) (usage.Usage, bool) {
+	st := a.daemon.Usage
+	if st == nil {
+		return usage.Usage{}, false
+	}
+	for i := range st.Usages {
+		if st.Usages[i].Agent == agentName {
+			return st.Usages[i], true
+		}
+	}
+	return usage.Usage{}, false
+}
+
+// planButton 是状态栏左边的套餐用量按钮，没有读数时是一行说明。
+func (a *app) planButton(st *planStatus) {
+	c := ui.Current()
+	t := currentTheme(c)
+	p := colors(t)
+	shown, hide := a.planShownUsages(st)
+	if hide {
+		a.planOpen = false
+		return
+	}
+	if len(shown) == 0 {
 		ui.Text(L().UsageEmpty()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(0, chipPad), s.SingleLine(true))
 		return
 	}
-	shown = sortUsages(shown, a.state.UsageOrder)
 	bg := s.Transparent
 	if a.planOpen {
 		bg = p.wash
@@ -222,30 +572,92 @@ func (a *app) planButton(st *planStatus) {
 	).Role(ui.RoleButton).Label(L().UsageTitle())
 	b.Children(func() {
 		for _, u := range shown {
+			agentName := u.Agent
 			ws := headWindows(u)
-			ui.Row().Key(u.Agent).Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).
+			ui.Row().Key(agentName).Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).
 				Children(func() {
-					agentIcon(u.Agent, smallIcon())
+					agentIcon(agentName, smallIcon())
 					if len(ws) == 0 && u.AICredits != nil {
-						ui.Text(L().UsageAICreditBalance(int(u.AICredits.Remaining), "")).
-							Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.SingleLine(true))
+						fallbackCredits := int(u.AICredits.Remaining)
+						creditsMemo := ui.NewMemo(func() int {
+							a.sigs.statusSig().Get()
+							if cur, ok := a.lookupUsage(agentName); ok && cur.AICredits != nil {
+								return int(cur.AICredits.Remaining)
+							}
+							return fallbackCredits
+						})
+						ui.Text(func() string {
+							return L().UsageAICreditBalance(creditsMemo.Get(), "")
+						}).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.SingleLine(true))
 						return
 					}
 					if len(ws) == 0 {
 						ws = []usage.Window{{Unknown: true}}
 					}
-					for i, w := range ws {
-						color := s.Palette.Text
-						if !w.Unknown && w.Percent >= planUrgent {
-							color = s.Palette.Danger
+					type winSnap struct {
+						short   string
+						percent string
+						urgent  bool
+					}
+					type agentWinsSnap struct {
+						n    int
+						wins [2]winSnap
+					}
+					initWins := ws
+					// 每家 agent 单一 Memo 一次性计算其展示窗口，多窗口共享同一结果，未变时跳过全部文本更新。
+					agentMemo := ui.NewMemo(func() agentWinsSnap {
+						a.sigs.statusSig().Get()
+						cws := initWins
+						if cur, ok := a.lookupUsage(agentName); ok {
+							cws = headWindows(cur)
+							if len(cws) == 0 {
+								cws = []usage.Window{{Unknown: true}}
+							}
 						}
+						var out agentWinsSnap
+						out.n = min(len(cws), len(out.wins))
+						for j := 0; j < out.n; j++ {
+							w := cws[j]
+							out.wins[j] = winSnap{
+								short:   windowChipShort(L(), w),
+								percent: planPercent(L(), a, w),
+								urgent:  !w.Unknown && w.Percent >= planUrgent,
+							}
+						}
+						return out
+					})
+					for i := range ws {
+						winIdx := i
 						cell := ui.Row().Key(fmt.Sprint("w-", i)).Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true))
 						if i > 0 {
 							cell.Style(s.Margin(0, 0, 0, 4))
 						}
 						cell.Children(func() {
-							ui.Text(windowChipShort(L(), w)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-							ui.Text(planPercent(L(), a, w)).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.TextColor(color), s.SingleLine(true))
+							ui.Text(func() string {
+								cur := agentMemo.Get()
+								if winIdx < cur.n {
+									return cur.wins[winIdx].short
+								}
+								return ""
+							}).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							ui.Text(func() string {
+								cur := agentMemo.Get()
+								if winIdx < cur.n {
+									return cur.wins[winIdx].percent
+								}
+								return ""
+							}).Style(
+								s.FontSize(fsSmall),
+								s.FontFeatures("tnum"),
+								s.TextColor(func() s.Color {
+									cur := agentMemo.Get()
+									if winIdx < cur.n && cur.wins[winIdx].urgent {
+										return s.Palette.Danger
+									}
+									return s.Palette.Text
+								}),
+								s.SingleLine(true),
+							)
 						})
 					}
 				})
@@ -255,7 +667,12 @@ func (a *app) planButton(st *planStatus) {
 	b.OnClick(func() {
 		openSig.Set(!a.planOpen)
 	})
-	ui.Popover(b, openSig, func(panel ui.Element) { a.planPanel(shown) })
+	ui.Popover(b, openSig, func(panel ui.Element) {
+		a.reactiveOn((*appSignals).statusSig, func() {
+			curShown, _ := a.planShownUsages(a.daemon.Usage)
+			a.planPanel(curShown)
+		})
+	})
 }
 
 // planWindows 是这一家要显示的窗口。Cursor 有分池时照它的控制台和 Magpie 只列两池：

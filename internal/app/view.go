@@ -93,6 +93,11 @@ func (a *app) build() {
 	ui.Effect(func() {
 		ensureSynced()
 		modalOpen := c.ModalOpen()
+		// 切离工作区页面（日程/历史/群聊/技能/空页）时及时释放图片面板位图；
+		// 仅在工作区内分栏或切换语言重建壳层时不中断进行中的图片操作。
+		if !a.isMainWorkspaceSelected() && a.images.term != "" {
+			a.closeImages()
+		}
 		if owner := a.windowOwner(); owner != nil {
 			owner.webModalOpen = modalOpen
 			webActive := a.currentWebDoc() != nil && !modalOpen
@@ -157,6 +162,12 @@ func (a *app) build() {
 	})
 
 	panelAnim := ui.NewAnimated(boolFloat(a.state.RightPanel != ""), ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
+	a.panelAnim = panelAnim
+	ui.OnCleanup(func() {
+		if a.panelAnim == panelAnim {
+			a.panelAnim = nil
+		}
+	})
 	ui.Watch(a.sigs.track, func(_, _ uint64) {
 		ensureSynced()
 		if a.state.RightPanel != "" {
@@ -164,9 +175,13 @@ func (a *app) build() {
 		}
 		panelAnim.Set(boolFloat(a.state.RightPanel != ""))
 	})
+	ui.Effect(func() {
+		a.panelShown = panelAnim.Get()
+	})
 
-	// 实时把侧栏和文件栏的动画进度同步回 app 字段，供 PTY 延迟重排与按钮避让读取。
+	// 实时把侧栏和文件栏的动画进度与拖拽宽度同步回 app 字段，供 PTY 延迟重排与按钮避让读取。
 	syncSlotState := func() (sideProgress, filesProgress float32) {
+		a.sigs.layoutSig().Get()
 		sideProgress = panelSlideProgress(sideAnim.Get())
 		a.sidebarShown = sideProgress
 		a.sidebarAnimating = a.hasContextSidebar() && !sideAnim.Settled()
@@ -184,16 +199,45 @@ func (a *app) build() {
 		return sideProgress, filesProgress
 	}
 	syncSlotState()
+	// 侧栏与文件栏滑移动画推进及落定时实时向可见终端同步 ResizeDeferred，
+	// 防止动画期间逐帧发 SIGWINCH 或落定后卡在冻结态。
+	ui.Effect(func() {
+		ensureSynced()
+		syncSlotState()
+		deferred := a.paneResizeDeferred()
+		for _, pv := range a.panes {
+			if pv != nil && pv.term != nil {
+				pv.term.SetResizeDeferred(deferred)
+			}
+		}
+	})
 
 	root := ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch))
 	root.Children(func() {
+		navHoldSig := ui.NewSignal(uint64(0))
+		navHold := &dragHoldState{bump: func() {
+			navHoldSig.Update(func(n uint64) uint64 { return n + 1 })
+		}}
+		var lastNavKey string
+		var lastNavTheme *ui.Theme
+		var hasNavKey bool
 		ui.DynamicOn(func() string {
 			ensureSynced()
-			return a.navViewKey(c)
+			navHoldSig.Get()
+			th := curTheme()
+			if hasNavKey && navHold.active() && lastNavTheme == th {
+				return lastNavKey
+			}
+			lastNavKey = a.navViewKey(c)
+			lastNavTheme = th
+			hasNavKey = true
+			return lastNavKey
 		}, func(string) {
 			a.sigs.inBuild++
 			defer func() { a.sigs.inBuild-- }()
-			a.navigation()
+			withMenuHold(navHold, func() {
+				a.navigation()
+			})
 		})
 		ui.Show(func() bool {
 			ensureSynced()
@@ -218,6 +262,7 @@ func (a *app) build() {
 					style.Left(0),
 					style.Width(func() float32 {
 						ensureSynced()
+						a.sigs.layoutSig().Get()
 						return a.sidebarWidth()
 					}),
 					style.Background(func() style.Color {
@@ -227,23 +272,29 @@ func (a *app) build() {
 					}),
 				).Children(func() {
 					sideScroll := ui.NewScrollState()
-					var lastSideKey [2]any
+					sideOpacity := func() float32 {
+						p, _ := syncSlotState()
+						return p
+					}
+					var lastSideKey chromeKey
 					var hasSideKey bool
-					ui.DynamicOn(func() [2]any {
+					ui.DynamicOn(func() chromeKey {
 						rev := ensureSynced()
 						holdSig.Get()
-						sideProgress, _ := syncSlotState()
-						// 侧栏行按下或拖放排序期间暂缓整棵侧栏重建，避免后台 Git/轮询刷脏销毁拖拽源导致拖拽中断。
-						if hasSideKey && hold.active() {
+						// 侧栏行按下、拖放排序或菜单打开期间暂缓整棵侧栏重建，避免后台刷脏打断交互（主题切换仍即时生效）。
+						// 滑移动画透明度由 LiveOpacity 合成层直接驱动，不把动画进度放进键中避免逐帧整树重建。
+						if hasSideKey && hold.active() && lastSideKey.theme == curTheme() {
 							return lastSideKey
 						}
-						lastSideKey = [2]any{chromeKey{rev, curTheme()}, sideProgress}
+						lastSideKey = chromeKey{rev, curTheme()}
 						hasSideKey = true
 						return lastSideKey
-					}, func(k [2]any) {
+					}, func(chromeKey) {
 						a.sigs.inBuild++
 						defer func() { a.sigs.inBuild-- }()
-						a.sidebarWithOpacity(k[1].(float32), sideScroll)
+						withMenuHold(hold, func() {
+							a.sidebarWithOpacity(sideOpacity, sideScroll)
+						})
 					})
 				})
 				ui.Show(func() bool {
@@ -285,8 +336,46 @@ func (a *app) build() {
 						a.reactive(a.historyBoard)
 					case strings.HasPrefix(viewKey, "board:disc:"):
 						room := strings.TrimPrefix(viewKey, "board:disc:")
-						a.reactiveOn((*appSignals).discSig, func() {
-							a.groupChatPage(room)
+						type discKey struct {
+							mainRev      uint64
+							structHash   uint64
+							theme        *ui.Theme
+							reduceMotion bool
+							locale       string
+						}
+						discHoldSig := ui.NewSignal(uint64(0))
+						discHold := &dragHoldState{bump: func() {
+							discHoldSig.Update(func(n uint64) uint64 { return n + 1 })
+						}}
+						var lastDiscKey discKey
+						var hasDiscKey bool
+						ui.DynamicOn(func() discKey {
+							// 仅订阅 discSig（markDirty 也会同步推进 discSig），Peek 主信号避免 unbatched markDirty 触发双次重建吞掉一次性的 reveal/ScrollTo。
+							a.sigs.discSig().Get()
+							mainRev := a.sigs.ensure().Peek()
+							discHoldSig.Get()
+							th := curTheme()
+							rm := reduceMotion(ui.Current())
+							// 讨论页内打开消息/成员菜单期间暂缓重建，防止后台轮询撕毁菜单（主题切换仍即时生效）。
+							// 流式正文更新时 structHash 保持不变，由消息正文内部响应式文本原地刷新，不重建整页。
+							if hasDiscKey && discHold.active() && lastDiscKey.theme == th {
+								return lastDiscKey
+							}
+							lastDiscKey = discKey{
+								mainRev:      mainRev,
+								structHash:   a.discStructHash(room),
+								theme:        th,
+								reduceMotion: rm,
+								locale:       c.Locale(),
+							}
+							hasDiscKey = true
+							return lastDiscKey
+						}, func(discKey) {
+							a.sigs.inBuild++
+							defer func() { a.sigs.inBuild-- }()
+							withMenuHold(discHold, func() {
+								a.groupChatPage(room)
+							})
 						})
 					case viewKey == "board:skills":
 						a.reactive(a.skillsBoard)
@@ -316,15 +405,7 @@ func (a *app) build() {
 					})
 				})
 			})
-			a.reactiveOn((*appSignals).statusSig, func() {
-				var bw *workspace
-				if a.isMainWorkspaceSelected() {
-					if w := a.workspace(a.selected); w != nil && !(a.remoteHost() && a.remoteOffline()) {
-						bw = w
-					}
-				}
-				a.statusBar(bw)
-			})
+			a.statusBarView()
 		})
 		ui.DynamicOn(func() chromeKey {
 			rev := ensureSynced()
@@ -710,8 +791,8 @@ func (a *app) syncFrame(c *ui.Context, gitPollCancel, rolesPollCancel *func()) {
 		a.saveState()
 	}
 	w := a.workspace(a.selected)
-	// 首次读取失败时还没有分支按钮，仍需定时重试。
-	syncPollTimer(c, gitPollCancel, w != nil && a.remoteHost(), gitPollEvery, a.markDirty)
+	// 首次读取失败或远端工作区空闲时按周期后台推进仓库轮询，不触发无关整窗刷脏。
+	syncPollTimer(c, gitPollCancel, w != nil && a.remoteHost(), gitPollEvery, a.tickRemoteGit)
 	if w != nil && w.ID != chatVirtualID {
 		a.lastWS = w.ID
 		if a.state.LastWorkspace != w.ID {
@@ -1277,14 +1358,14 @@ func (a *app) barInset() float32 {
 	return max(0, chromeRight-(navigationWidth()+a.sidebarSlotW))
 }
 
-// sidebarGrip 是侧栏右边缘的拖动条，松手才写 ui.json。
+// sidebarGrip 是侧栏右边缘的拖动条，拖动期间仅推进布局信号不重建整窗，松手写 ui.json。
 func (a *app) sidebarGrip() {
 	grip := ui.Box().Key("sidebar-grip").Style(
 		style.Position(style.Absolute),
 		style.Top(0),
 		style.Bottom(0),
 		style.Left(func() float32 {
-			a.sigs.track()
+			a.sigs.layoutSig().Get()
 			return navigationWidth() + a.sidebarWidth() - 2
 		}),
 		style.Width(6),
@@ -1313,14 +1394,14 @@ func (a *app) sidebarGrip() {
 			next := min(max(startW+(ev.Window.X-grabX), sidebarMin()), sidebarMax())
 			if next != a.state.SidebarWidth {
 				a.state.SidebarWidth = next
-				a.markDirty()
+				a.markLayoutDirty()
 			}
 		case ui.PointerRelease:
 			if a.resizingSide {
 				a.resizingSide = false
 				a.saveState()
 				grip.Repaint()
-				a.markDirty()
+				a.markLayoutDirty()
 			}
 		}
 	})
@@ -1339,16 +1420,16 @@ func titleHeight() float32 { c := ui.Current(); return max(c.TitleBar().Get().He
 // --- 侧栏
 
 func (a *app) sidebar() {
-	a.sidebarWithOpacity(1, nil)
+	a.sidebarWithOpacity(nil, nil)
 }
 
-func (a *app) sidebarWithOpacity(opacity float32, scroll *ui.ScrollState) {
+func (a *app) sidebarWithOpacity(opacity func() float32, scroll *ui.ScrollState) {
 	_, pal := curPalette()
 	// 顶栏只负责铺底色、画底线和拖窗口；应用名和侧栏开关由顶部浮层统一连续定位。
 	ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Align(style.Center), style.BorderColor(pal.line), style.BorderWidth(0, 0, hairline, 0)).DragWindow()
 
 	body := ui.Column().Style(style.Grow(1), style.MinHeight(0))
-	if opacity < 1 {
+	if opacity != nil {
 		body.Style(ui.LiveOpacity(opacity))
 	}
 	body.Children(func() {
@@ -1579,7 +1660,8 @@ func collapsible(shown float32, fn func()) {
 		inner.Children(fn)
 	})
 	if shown < 0.999 {
-		wrap.Style(style.Height(inner.Bounds().H*shown), ui.LiveOpacity(shown))
+		innerSize := inner.Size()
+		wrap.Style(style.Height(func() float32 { return innerSize.Get().Height * shown }), ui.LiveOpacity(shown))
 	}
 }
 
@@ -2221,15 +2303,84 @@ func (a *app) workspaceMenu(m *popMenu, w workspace) {
 	}
 }
 
-// dragHoldState 在侧栏行按下或拖放排序期间暂缓侧栏整体重建，防止后台轮询刷脏中途销毁拖拽源。
+// dragHoldState 在行按下、拖放排序或附属菜单打开期间暂缓外层整体重建，防止后台刷脏中途销毁交互节点或浮层。
 type dragHoldState struct {
 	press int
 	drag  int
+	menu  int
 	bump  func()
 }
 
 func (h *dragHoldState) active() bool {
-	return h != nil && (h.press > 0 || h.drag > 0)
+	return h != nil && (h.press > 0 || h.drag > 0 || h.menu > 0)
+}
+
+func (h *dragHoldState) bindPress(e ui.Element) {
+	if h == nil {
+		return
+	}
+	var pressed bool
+	release := func(bump bool) {
+		if !pressed {
+			return
+		}
+		pressed = false
+		if h.press > 0 {
+			h.press--
+		}
+		if bump && !h.active() && h.bump != nil {
+			h.bump()
+		}
+	}
+	e.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 && !pressed {
+				pressed = true
+				h.press++
+			}
+		case ui.PointerRelease:
+			release(true)
+		case ui.PointerCancel:
+			release(false)
+		}
+	})
+	ui.OnCleanup(func() {
+		release(false)
+	})
+}
+
+func (h *dragHoldState) bindMenu(st *menuState) {
+	if h == nil || st == nil {
+		return
+	}
+	st.ensure()
+	held := false
+	setHeld := func(on, bump bool) {
+		if on == held {
+			return
+		}
+		held = on
+		if on {
+			h.menu++
+		} else {
+			if h.menu > 0 {
+				h.menu--
+			}
+			if bump && !h.active() && h.bump != nil {
+				h.bump()
+			}
+		}
+	}
+	if st.openGenSig.Peek() > 0 {
+		setHeld(true, false)
+	}
+	ui.Watch(st.openGenSig.Get, func(gen, _ uint64) {
+		setHeld(gen > 0, true)
+	})
+	ui.OnCleanup(func() {
+		setHeld(false, false)
+	})
 }
 
 func (h *dragHoldState) bind(e ui.Element) {
@@ -2992,17 +3143,7 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).Children(func() {
 			ui.Column().Key("main-area").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 				a.columnsView(w)
-				a.reactive(func() {
-					curW := a.workspace(wsID)
-					if curW == nil {
-						return
-					}
-					a.mainBody(curW, a.currentTerminal(curW), panelAnim)
-					// 图片面板这一拍没画（收起了、换到别的页面或普通终端）就放掉位图
-					if !a.imagesDrawn && a.images.term != "" {
-						a.closeImages()
-					}
-				})
+				a.mainBody(wsID, ensureSynced, panelAnim)
 			})
 		})
 		filesOpacity := func() float32 {
@@ -3031,22 +3172,36 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 					style.Left(0),
 					style.Width(func() float32 {
 						ensureSynced()
+						a.sigs.layoutSig().Get()
 						return a.filesPanelWidth() + 1
 					}),
 					style.Align(style.Stretch),
 				).Children(func() {
 					vline()
+					filesHoldSig := ui.NewSignal(uint64(0))
+					filesHold := &dragHoldState{bump: func() {
+						filesHoldSig.Update(func(n uint64) uint64 { return n + 1 })
+					}}
 					var lastFilesKey filesPanelKey
 					var lastFilesQuery string
 					var lastChoseRev uint64
 					c := ui.Current()
 					ui.DynamicOn(func() filesPanelKey {
+						// 仅订阅 filesSig（markDirty 也会同步推进 filesSig），Peek 主信号避免 unbatched markDirty 触发双次重建。
 						rev := a.sigs.filesSig().Get()
+						mainRev := a.sigs.ensure().Peek()
+						filesHoldSig.Get()
+						curW := a.workspace(wsID)
 						curQuery := ""
-						if curW := a.workspace(wsID); curW != nil {
+						if curW != nil {
 							if v := a.files[curW.ID]; v != nil {
 								curQuery = v.search.query.Text
 							}
+						}
+						th := curTheme()
+						// 文件/Git/储藏右键菜单打开期间暂缓重建文件栏，防止后台刷新关闭无 key 列表菜单（主题切换仍即时生效）。
+						if lastFilesKey.rev != 0 && filesHold.active() && lastFilesKey.theme == th {
+							return lastFilesKey
 						}
 						// 系统编辑菜单打开期间，以及点击菜单项触发当拍（如全选/复制，检索词未变）时保留输入框，
 						// 避免重建破坏选区；按 Esc/点外面取消菜单不会推进 choseRev，不吞掉后续正常刷新。
@@ -3060,9 +3215,13 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 								return lastFilesKey
 							}
 						}
+						hash := a.filesPanelContentHash(curW, mainRev, rev)
+						if hash == 0 {
+							hash = 1
+						}
 						lastFilesKey = filesPanelKey{
-							rev:      rev,
-							theme:    curTheme(),
+							rev:      hash,
+							theme:    th,
 							locale:   c.Locale(),
 							vibrant:  c.Vibrancy().Get(),
 							material: a.windowOwner().state.ThemeMaterial,
@@ -3073,7 +3232,9 @@ func (a *app) mainWorkspaceShell(ensureSynced func() uint64, filesAnim, panelAni
 						a.sigs.inBuild++
 						defer func() { a.sigs.inBuild-- }()
 						if curW := a.workspace(wsID); curW != nil {
-							a.filesPanel(curW, filesOpacity)
+							withMenuHold(filesHold, func() {
+								a.filesPanel(curW, filesOpacity)
+							})
 						}
 					})
 				})
@@ -3113,7 +3274,11 @@ func (a *app) newTerminalButton(w *workspace, i int) {
 	if !a.request().canWrite() {
 		return
 	}
-	menuButton(iconButton(iconPlus, L().TabNewTerminal()), func(m *popMenu) {
+	key := fmt.Sprintf("new-term:%s:%d", w.ID, i)
+	if i >= 0 && i < len(a.cols) && a.cols[i].id != "" {
+		key = "new-term:" + a.cols[i].id
+	}
+	menuButtonKey(iconButton(iconPlus, L().TabNewTerminal()), key, func(m *popMenu) {
 		a.addAgentMenuItems(m, *w, i, true, true, false)
 		if m.Item(L().WebTabName()).Icon(iconGlobe).Keys(a.keyText("newWeb")).Chosen() {
 			if i >= 0 && i != a.pane {
@@ -3198,16 +3363,20 @@ func (a *app) sessionButtons(cur *terminalInfo, rightmost bool) {
 		})
 		return
 	}
-	right := float32(findBarRight - sessionColGap)
-	if rightmost && a.panelShown > 0 {
-		right += a.panelShown * (panelWidth + sessionColGap)
-	}
 	ours := a.state.RightPanel == panelImages || a.state.RightPanel == panelUsage || a.state.RightPanel == panelCheat
 	hovered := ui.NewSignal(false)
 	col := ui.Column().Key("session-buttons").Style(
 		style.Position(style.Absolute),
 		style.Top(8),
-		style.Right(right),
+		style.Right(func() float32 {
+			right := float32(findBarRight - sessionColGap)
+			if rightmost {
+				if shown := a.rightPanelShown(); shown > 0 {
+					right += shown * (panelWidth + sessionColGap)
+				}
+			}
+			return right
+		}),
 		style.Gap(2),
 		style.Padding(sessionColPad),
 		style.Radius(rControl),
@@ -3386,50 +3555,126 @@ func (a *app) reclaimSize(m locales.Messages, id string) {
 	}()
 }
 
-// mainBody 是标签栏下面的内容：终端、编辑器或空工作区，浮层面板浮在它上面。
-func (a *app) mainBody(w *workspace, cur *terminalInfo, panelAnim *ui.Animated) {
+// rightPanelShown 返回右侧浮层面板当前滑入进度；存在动画源时响应式读取，避免整树重建。
+func (a *app) rightPanelShown() float32 {
+	if a.panelAnim != nil {
+		return a.panelAnim.Get()
+	}
+	return a.panelShown
+}
+
+// mainBody 是标签栏下面的浮层容器：日志、分支弹窗与右侧滑入面板均浮在各格上方。
+// 右侧面板仅在可见性跨越阈值或落定态切换时挂载/重建，滑移动画全程走 LiveOpacity/LivePose 零重建合成。
+func (a *app) mainBody(wsID string, ensureSynced func() uint64, panelAnim *ui.Animated) {
 	// 右侧面板、Git 日志这些浮在标签栏下面，不挤压终端：终端宽度一变，程序就要按新列数重排输出。
 	// 这一层不接指针，底下的各格照常点得到
 	body := ui.Column().Key("overlays").Style(style.Position(style.Absolute), style.Top(titleHeight()), style.Left(0), style.Right(0), style.Bottom(0)).PassThrough(true)
-	if a.state.RightPanel != "" {
-		a.lastPanel = a.state.RightPanel
-	}
-	shown := panelAnim.Get()
-	a.panelShown = shown
+	ui.Effect(func() {
+		ensureSynced()
+		showing := panelAnim.Get() >= 0.01
+		curW := a.workspace(wsID)
+		var cur *terminalInfo
+		if curW != nil {
+			cur = a.currentTerminal(curW)
+		}
+		if a.state.RightPanel != "" {
+			a.lastPanel = a.state.RightPanel
+		}
+		// 图片面板已不可见（收起、切到别的面板或普通终端）时及时释放位图。
+		wantImages := showing && a.lastPanel == panelImages && cur != nil && cur.Agent != ""
+		if !wantImages && a.images.term != "" {
+			a.closeImages()
+		}
+	})
 	body.Children(func() {
-		a.logPanel(w, body)
-		a.branchPopupView(w)
-		if shown < 0.01 {
-			return
-		}
-		var panel ui.Element
-		drawn := false
-		switch a.lastPanel {
-		case panelUsage:
-			if cur != nil && cur.Agent != "" {
-				panel, drawn = a.usagePanel(cur), true
+		a.reactive(func() {
+			curW := a.workspace(wsID)
+			if curW == nil {
+				return
 			}
-		case panelCheat:
-			if cur != nil && cur.Agent != "" {
-				panel, drawn = a.cheatPanel(cur), true
+			a.logPanel(curW, body)
+			a.branchPopupView(curW)
+		})
+		ui.Show(func() bool { return panelAnim.Get() >= 0.01 }, func() {
+			panelHoldSig := ui.NewSignal(uint64(0))
+			panelHold := &dragHoldState{bump: func() {
+				panelHoldSig.Update(func(n uint64) uint64 { return n + 1 })
+			}}
+			type rightPanelKey struct {
+				rev     uint64
+				settled bool
+				theme   *ui.Theme
 			}
-		case panelImages:
-			if cur != nil && cur.Agent != "" {
-				panel, drawn = a.imagesPanel(cur), true
-				a.imagePreview(body)
-			}
-		}
-		if drawn {
-			panel.Style(ui.LiveOpacity(shown), ui.LivePose(style.Transform{X: (1 - shown) * 24}))
-			// 点面板外面任何地方都收起，这一下照常落到下面的终端或按钮上
-			panel.OnPressOutside(func() {
-				if a.state.RightPanel != "" && !a.overPanelButton && !(a.lastPanel == panelImages && a.images.menuActive) {
-					a.state.RightPanel = ""
-					a.saveState()
-					a.markDirty()
+			var lastKey rightPanelKey
+			var hasKey bool
+			// 仅在是否停稳（>=1，用于开启图片卡片拖拽）或业务状态变更时重建，滑移中间帧由 LiveOpacity/LivePose 合成；
+			// 面板内右键菜单打开期间暂缓重建，防止悬停或后台刷脏撕毁菜单。
+			ui.DynamicOn(func() rightPanelKey {
+				rev := ensureSynced()
+				settled := panelAnim.Get() >= 1
+				panelHoldSig.Get()
+				th := curTheme()
+				if hasKey && panelHold.active() && lastKey.theme == th {
+					return lastKey
 				}
+				lastKey = rightPanelKey{rev: rev, settled: settled, theme: th}
+				hasKey = true
+				return lastKey
+			}, func(k rightPanelKey) {
+				a.sigs.inBuild++
+				defer func() { a.sigs.inBuild-- }()
+				curW := a.workspace(wsID)
+				if curW == nil {
+					return
+				}
+				cur := a.currentTerminal(curW)
+				if a.state.RightPanel != "" {
+					a.lastPanel = a.state.RightPanel
+				}
+				if k.settled {
+					a.panelShown = 1
+				} else {
+					a.panelShown = panelAnim.Peek()
+				}
+				withMenuHold(panelHold, func() {
+					var panel ui.Element
+					drawn := false
+					switch a.lastPanel {
+					case panelUsage:
+						if cur != nil && cur.Agent != "" {
+							panel, drawn = a.usagePanel(cur), true
+						}
+					case panelCheat:
+						if cur != nil && cur.Agent != "" {
+							panel, drawn = a.cheatPanel(cur), true
+						}
+					case panelImages:
+						if cur != nil && cur.Agent != "" {
+							panel, drawn = a.imagesPanel(cur), true
+							ui.DynamicOn(a.sigs.hoverPreviewSig().Get, func(uint64) {
+								a.imagePreview(body)
+							})
+						}
+					}
+					if drawn {
+						panel.Style(
+							ui.LiveOpacity(panelAnim),
+							ui.LivePose(func() style.Transform {
+								return style.Transform{X: (1 - panelAnim.Get()) * 24}
+							}),
+						)
+						// 点面板外面任何地方都收起，这一下照常落到下面的终端或按钮上
+						panel.OnPressOutside(func() {
+							if a.state.RightPanel != "" && !a.overPanelButton && !(a.lastPanel == panelImages && a.images.menuActive) {
+								a.state.RightPanel = ""
+								a.saveState()
+								a.markDirty()
+							}
+						})
+					}
+				})
 			})
-		}
+		})
 	})
 }
 
@@ -3462,25 +3707,30 @@ func (a *app) termPane(i int, cur *terminalInfo) {
 				tv.Focus()
 			}
 		}
+		// 右键菜单由终端插件交来位置，Posse 自己画（termMenu）；独立订阅 termCtxSig，不被无关 markDirty 撕毁。
+		ui.DynamicOn(a.sigs.termCtxSig().Get, func(uint64) {
+			if a.termCtxID != v.id || !a.termCtx.open {
+				return
+			}
+			readOnly, sel := false, ""
+			if v.term != nil {
+				readOnly, sel = v.term.ReadOnly(), v.term.Selection()
+			}
+			contextMenuAt(&a.termCtx, func(m *popMenu) { a.termMenuSnapshot(L(), m, v, v.id, readOnly, sel) })
+		})
 		a.reactive(func() {
 			_, liveCur := a.findTerminal(v.id)
 			if liveCur == nil {
 				liveCur = cur
 			}
-			// 右键菜单由终端插件交来位置，Posse 自己画（termMenu）；同拍固定一次只读/选区快照防双遍构建错位
-			if a.termCtxID == v.id {
-				readOnly, sel := false, ""
-				if a.termCtx.open && v.term != nil {
-					readOnly, sel = v.term.ReadOnly(), v.term.Selection()
-				}
-				contextMenuAt(&a.termCtx, func(m *popMenu) { a.termMenuSnapshot(L(), m, v, v.id, readOnly, sel) })
-			}
-			a.startingHint(v, liveCur)
 			rightmost := i < len(a.cols) && a.cols[i].right
 			a.sessionButtons(liveCur, rightmost)
 			a.linkCardView(area, v.id)
+		})
+		ui.DynamicOn(a.sigs.hoverPreviewSig().Get, func(uint64) {
 			a.hoverPreviewView(area, v.id)
 		})
+		a.startingHint(v, cur)
 		a.termFindBar(v, cur)
 	})
 	ui.Watch(a.sigs.track, func(_, _ uint64) {
@@ -3501,29 +3751,46 @@ func (a *app) termPane(i int, cur *terminalInfo) {
 func (a *app) startingHint(v *termView, cur *terminalInfo) {
 	c := ui.Current()
 	const settle, giveUp = 300 * time.Millisecond, 20 * time.Second
-	if v.painted || !cur.Running {
+	if v.painted {
 		return
 	}
-	since := time.Since(v.attached)
-	if since > giveUp || strings.TrimSpace(v.term.Text()) != "" {
-		v.painted = true
-		return
-	}
-	cancel := c.After(100*time.Millisecond, func() { a.markDirty() })
-	ui.OnCleanup(cancel)
-	if since < settle {
-		return
-	}
+	tick := ui.NewSignal(uint64(0))
+	ui.Dynamic(func() {
+		tick.Get()
+		if v.painted {
+			return
+		}
+		_, liveCur := a.findTerminal(v.id)
+		if liveCur == nil {
+			liveCur = cur
+		}
+		if !liveCur.Running {
+			return
+		}
+		since := time.Since(v.attached)
+		if since > giveUp || strings.TrimSpace(v.term.Text()) != "" {
+			v.painted = true
+			return
+		}
+		cancel := c.After(100*time.Millisecond, func() {
+			tick.Update(func(n uint64) uint64 { return n + 1 })
+		})
+		ui.OnCleanup(cancel)
+		if since < settle {
+			return
+		}
+		_ = currentTheme(c)
 
-	name := L().TermName()
-	if cur.Agent != "" {
-		name = agentTitle(cur.Agent)
-	}
-	label := L().TermStarting(name)
-	ui.Box().Key("starting-hint").Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorDefault)).Children(func() {
-		ui.Column().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-			posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
-			bodyText(label, style.TextColor(style.Palette.TextMuted))
+		name := L().TermName()
+		if liveCur.Agent != "" {
+			name = agentTitle(liveCur.Agent)
+		}
+		label := L().TermStarting(name)
+		ui.Box().Key("starting-hint").Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorDefault)).Children(func() {
+			ui.Column().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+				posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
+				bodyText(label, style.TextColor(style.Palette.TextMuted))
+			})
 		})
 	})
 }
@@ -3551,57 +3818,73 @@ func (a *app) firstRun() {
 func (a *app) emptyWorkspace(w *workspace) {
 	sc := ui.ScrollView().Key("empty-workspace").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
 	size := sc.Size()
+	agents := a.agentChoices()
+	calcWidth := func(vp ui.Size) float32 {
+		if vp.Width > 0 && vp.Height > 0 {
+			a.emptyHeight, a.emptyWidth = vp.Height, vp.Width
+		}
+		width := float32(600)
+		if a.emptyWidth > 0 {
+			width = max(min(width, a.emptyWidth-2*emptyPad), launchTileMin())
+		}
+		return width
+	}
 	sc.Children(func() {
-		ui.DynamicOn(size.Get, func(viewport ui.Size) {
-			// 重挂载首帧尚未布局，沿用上次尺寸，避免磁贴先展开再折行。
-			if viewport.Width > 0 && viewport.Height > 0 {
-				a.emptyHeight, a.emptyWidth = viewport.Height, viewport.Width
-			}
-			a.emptyWorkspaceContent(w)
+		// 宽/高由响应式样式连续跟随窗口尺寸，仅在跨越磁贴列数阈值时重建网格。
+		ui.Column().Style(
+			style.MinHeight(func() float32 {
+				calcWidth(size.Get())
+				return a.emptyHeight
+			}),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.Padding(emptyPad),
+		).Children(func() {
+			ui.Column().Style(
+				style.Width(func() float32 { return calcWidth(size.Get()) }),
+				style.Gap(16),
+			).Children(func() {
+				a.emptyWorkspaceContent(w, agents, func() int {
+					return launchColumns(len(agents)+1, calcWidth(size.Get()), launchTileMin())
+				})
+			})
 		})
 	})
 }
 
-func (a *app) emptyWorkspaceContent(w *workspace) {
+func (a *app) emptyWorkspaceContent(w *workspace, agents []string, colsFn func() int) {
 	_, p := curPalette()
-	width := float32(600)
-	if a.emptyWidth > 0 {
-		width = max(min(width, a.emptyWidth-2*emptyPad), launchTileMin())
-	}
-	agents := a.agentChoices()
-	ui.Column().Style(style.MinHeight(a.emptyHeight), style.Align(style.Center), style.Justify(style.Center), style.Padding(emptyPad)).Children(func() {
-		ui.Column().Style(style.Width(width), style.Gap(16)).Children(func() {
-			ui.Row().Style(style.Gap(16), style.Padding(0, 4), style.Align(style.Center)).Children(func() {
-				tile(a.wsIcon(w), 52, p.tint, style.Palette.Accent)
-				ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1)).Children(func() {
-					titleText(a.workspaceTitle(L(), w), fsPage).Style(style.MaxLines(1))
-					var branch func()
-					// 加进来的 worktree 标题已经是分支
-					if w.Branch != "" && w.Branch != w.Shown {
-						branch = metaMono(iconBranch, w.Branch, "")
-					}
-					metaRow(metaMono(iconFolder, shortPath(w.Path), w.Path), branch)
-				})
-			})
-			if w.Missing {
-				a.missingActions(w)
-				return
+	ui.Row().Style(style.Gap(16), style.Padding(0, 4), style.Align(style.Center)).Children(func() {
+		tile(a.wsIcon(w), 52, p.tint, style.Palette.Accent)
+		ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1)).Children(func() {
+			titleText(a.workspaceTitle(L(), w), fsPage).Style(style.MaxLines(1))
+			var branch func()
+			// 加进来的 worktree 标题已经是分支
+			if w.Branch != "" && w.Branch != w.Shown {
+				branch = metaMono(iconBranch, w.Branch, "")
 			}
-			ui.Box().Style(style.Columns(style.Repeat(launchColumns(len(agents)+1, width, launchTileMin()), style.Fr(1))), style.Gap(launchGap)).Children(func() {
-				for _, ag := range agents {
-					a.launchTile(w, ag, agentVendor(ag))
-				}
-				a.launchTile(w, "", a.keyText("newTerminal"))
-			})
-			ui.Row().Style(style.Gap(12), style.Padding(2, 4), style.Justify(style.Center), style.Wrap(true)).Children(func() {
-				shortcutHint(a.keyText("newTerminal"), L().EmptyNewTerminal())
-				shortcutHint(a.keyText("newWorkspace"), L().EmptyNewWorkspace())
-				shortcutHint(keyActionByID("selectTab").text, L().EmptySwitchTerminal())
-				if w.ID != chatVirtualID {
-					shortcutHint(a.keyText("quickOpen"), L().EmptyOpenFile())
-				}
-			})
+			metaRow(metaMono(iconFolder, shortPath(w.Path), w.Path), branch)
 		})
+	})
+	if w.Missing {
+		a.missingActions(w)
+		return
+	}
+	ui.DynamicOn(colsFn, func(cols int) {
+		ui.Box().Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(launchGap)).Children(func() {
+			for _, ag := range agents {
+				a.launchTile(w, ag, agentVendor(ag))
+			}
+			a.launchTile(w, "", a.keyText("newTerminal"))
+		})
+	})
+	ui.Row().Style(style.Gap(12), style.Padding(2, 4), style.Justify(style.Center), style.Wrap(true)).Children(func() {
+		shortcutHint(a.keyText("newTerminal"), L().EmptyNewTerminal())
+		shortcutHint(a.keyText("newWorkspace"), L().EmptyNewWorkspace())
+		shortcutHint(keyActionByID("selectTab").text, L().EmptySwitchTerminal())
+		if w.ID != chatVirtualID {
+			shortcutHint(a.keyText("quickOpen"), L().EmptyOpenFile())
+		}
 	})
 }
 
@@ -4103,9 +4386,12 @@ func sessionID(t terminalInfo) string {
 // revealTab 在标签刚变成当前的那一帧把它滚进可见范围：标签多了要左右滚动时，切过去的那个不会藏在外面。
 // 只在切换时滚一次，用户自己滚开了不拉回来。
 func (a *app) revealTab(row ui.Element, i int, id string, active bool) {
-	if active && i < maxColumns && a.shownTab[i] != id {
-		a.shownTab[i] = id
-		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+	if active && i < maxColumns {
+		a.activeTabRef[i] = row
+		if a.shownTab[i] != id {
+			a.shownTab[i] = id
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		}
 	}
 }
 
