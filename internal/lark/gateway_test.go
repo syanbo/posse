@@ -3453,3 +3453,64 @@ func TestExtractInteractiveCardTextAndHelpers(t *testing.T) {
 		t.Fatalf("progress card must filter NO_REPLY draft, got %s", noReplyDraft)
 	}
 }
+
+type chatListFakeClient struct {
+	*fakeClient
+	calls int
+	chats []ChatInfo
+}
+
+func (c *chatListFakeClient) ListBotChats(_ context.Context, _ string) (ChatListResult, error) {
+	c.calls++
+	return ChatListResult{Chats: c.chats}, nil
+}
+
+func TestResolveDiscussionTitleHintPrefersGroupName(t *testing.T) {
+	fc := &chatListFakeClient{
+		fakeClient: &fakeClient{},
+		chats: []ChatInfo{
+			{ChatID: "oc_dynamic", Name: "研发报障总群"},
+			{ChatID: "oc_unnamed", Name: "oc_unnamed"},
+		},
+	}
+	gw := NewGateway(t.TempDir(), fc, newFakeHost())
+	bot := BotConfig{
+		ID:      "lbot_1",
+		Name:    "猎荒者",
+		Profile: "hunter",
+		Chats: []ChatOverride{{
+			ChatID: "oc_cfg",
+			Name:   "Hybrid bibi",
+		}},
+	}
+
+	// 1. 已配置飞书群名的群聊直接用群名，不触发 ListBotChats 网络拉取
+	if got := gw.resolveDiscussionTitleHint(context.Background(), bot, "oc_cfg", "group", "![Image](img_v3_abc)"); got != "Hybrid bibi" {
+		t.Fatalf("configured group title = %q, want Hybrid bibi", got)
+	}
+	if fc.calls != 0 {
+		t.Fatalf("configured group should not call ListBotChats, got %d calls", fc.calls)
+	}
+
+	// 2. 未在配置里记录群名的动态群，按需拉取一次并缓存，后续直接命中缓存
+	if got := gw.resolveDiscussionTitleHint(context.Background(), bot, "oc_dynamic", "group", "审查一下代码"); got != "研发报障总群" {
+		t.Fatalf("dynamic group title = %q, want 研发报障总群", got)
+	}
+	if got := gw.CachedChatName("hunter", "oc_dynamic"); got != "研发报障总群" {
+		t.Fatalf("CachedChatName = %q, want 研发报障总群", got)
+	}
+	if got := gw.resolveDiscussionTitleHint(context.Background(), bot, "oc_dynamic", "group", "第二条消息"); got != "研发报障总群" {
+		t.Fatalf("cached dynamic group title = %q, want 研发报障总群", got)
+	}
+	if fc.calls != 1 {
+		t.Fatalf("expected 1 cached ListBotChats call, got %d", fc.calls)
+	}
+
+	// 3. 群名缺失或单聊时回退到首条消息正文摘要
+	if got := gw.resolveDiscussionTitleHint(context.Background(), bot, "oc_unnamed", "group", "审查一下代码"); got != "审查一下代码" {
+		t.Fatalf("unnamed group fallback = %q, want 审查一下代码", got)
+	}
+	if got := gw.resolveDiscussionTitleHint(context.Background(), bot, "oc_cfg", "p2p", "私聊排查一下"); got != "私聊排查一下" {
+		t.Fatalf("p2p title = %q, want 私聊排查一下", got)
+	}
+}

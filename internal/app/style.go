@@ -1462,15 +1462,6 @@ func imageOutline(radius float32) ui.Element {
 	return ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.Radius(radius), style.Shadow(style.BoxShadow{Spread: hairline, Color: stroke, Inset: true})).PassThrough(true)
 }
 
-// unreadBadge 是侧栏与列表里统一的未读数字胶囊（等宽数字、强调色淡底，随字号撑开高度防大字裁切）。
-func unreadBadge(n int) ui.Element {
-	_, p := curPalette()
-	h := max(float32(16), sz(16))
-	return ui.Box().Style(style.MinHeight(h), style.MinWidth(h), style.Padding(0, 4), style.Radius(full(h)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(p.tint)).Children(func() {
-		ui.Text(fmt.Sprint(n)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.TextColor(style.Palette.Accent), style.SingleLine(true))
-	})
-}
-
 // fieldBorder 画聚焦框。没聚焦时用和底一样的颜色，看着没有框，尺寸却和聚焦时相同。
 func fieldBorder(box ui.Element, focused bool, fill, focus style.Color) {
 	if focused {

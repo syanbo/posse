@@ -58,7 +58,7 @@ type discSummary struct {
 	Requests                                                                                         int    // 房主：待批准的加入申请
 	Summary, SummaryBy                                                                               string // 成员写的讨论摘要和写它的成员
 	Lark                                                                                             bool   // 是否绑定了活跃的飞书渠道（结构化标识）
-	LarkBotID, LarkChatID, LarkChatType                                                              string
+	LarkBotID, LarkChatID, LarkChatType, LarkChatName                                                string
 	BotID                                                                                            string // 非空表示该会话是指定机器人的并行 1:1 会话
 	WorkspacePinned                                                                                  bool   // 该会话的工作项目是否由用户显式指定
 	ParentKey                                                                                        string // 父会话 key（预留多层会话树）
@@ -950,7 +950,7 @@ func (a *app) showDiscNotice(cur discSummary, title string) {
 	if a.screenSaverActive() {
 		return
 	}
-	n := mygo.NewNotification(mygo.NotificationOptions{ID: "posse-disc:" + cur.Key, Title: title, Body: cur.Title, Group: "discussions"})
+	n := mygo.NewNotification(mygo.NotificationOptions{ID: "posse-disc:" + cur.Key, Title: title, Body: a.discDisplayTitle(cur), Group: "discussions"})
 	go func() {
 		if err := n.Show(); err != nil {
 			log.Printf("notification: %v", err)
@@ -1428,7 +1428,8 @@ func (a *app) discHeaderInfo(d *discDetail) {
 				titleSize = fsBody
 			}
 			ui.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(8)).Children(func() {
-				titleText(d.info.Title, titleSize).Style(style.LineHeight(1), style.MaxLines(1), style.Shrink(1), style.MinWidth(0)).Selectable().Tooltip(d.info.Title)
+				dispTitle := a.discDetailTitle(d)
+				titleText(dispTitle, titleSize).Style(style.LineHeight(1), style.MaxLines(1), style.Shrink(1), style.MinWidth(0)).Selectable().Tooltip(dispTitle)
 				if archived && stacked {
 					styledIcon(iconArchive, fsSmall, style.Palette.TextMuted).Label(m.DiscArchivedBadge()).Tooltip(m.DiscArchivedBadge())
 				} else if archived {

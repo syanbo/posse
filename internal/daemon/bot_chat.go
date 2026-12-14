@@ -168,7 +168,7 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 				BotID:      s.LarkBotID,
 				BotName:    appName,
 				ChatID:     s.LarkChatID,
-				ChatName:   cmpOr(s.Title, s.LarkChatID),
+				ChatName:   cmpOr(resolveLarkGroupChatName(cfg, d.larkGateway(), s.LarkBotID, s.LarkChatID), cmpOr(s.Title, s.LarkChatID)),
 				Discussion: &cp,
 			})
 			usedDisc[s.Key] = true

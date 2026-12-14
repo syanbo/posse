@@ -321,8 +321,6 @@ const (
 	botSidebarSplitThreshold = 3
 	// botTreeGuideLeft 是机器人展开子树左侧竖向引导线的偏移（对齐折叠箭头槽中线）。
 	botTreeGuideLeft = 13
-	// botChatSubTextIndent 是子会话第二行相对图标的左对齐缩进（对齐第一行标题文字左缘）。
-	botChatSubTextIndent = 18
 )
 
 // botSidebarStats 汇总单个机器人在侧栏展示所需的未读、活跃与最新时间戳。
@@ -429,34 +427,6 @@ func (a *app) partitionSidebarRoles(roles []store.Bot, roleChats, roleGroups map
 	return hot, standby
 }
 
-func rolePermText(m locales.Messages, perm string) string {
-	switch perm {
-	case store.BotPermReadOnly:
-		return m.BotsPermReadOnly()
-	case store.BotPermSkip:
-		return m.BotsPermSkip()
-	default:
-		return m.BotsPermAsk()
-	}
-}
-
-// botSidebarTooltip 汇总机器人的权限、引擎、默认项目与飞书状态，供侧栏悬停查看而不在行内堆砌色块。
-func (a *app) botSidebarTooltip(m locales.Messages, r store.Bot, hasLark bool) string {
-	parts := []string{r.Name, rolePermText(m, r.Permission)}
-	if r.Agent != "" {
-		parts = append(parts, agentTitle(r.Agent))
-	}
-	if r.DefaultWorkspaceID != "" {
-		if w := a.workspace(r.DefaultWorkspaceID); w != nil {
-			parts = append(parts, m.BotsSidebarDefaultProject(a.botWorkspaceOptionLabel(m, *w)))
-		}
-	}
-	if hasLark {
-		parts = append(parts, m.BotsSidebarLarkLinked())
-	}
-	return strings.Join(parts, " · ")
-}
-
 func (a *app) buildBotContextMenu(pm *popMenu, m locales.Messages, r store.Bot) {
 	if pm.Item(m.BotsNewParallelChat()).Icon(iconPlus).Chosen() {
 		a.createBotChat(r.ID, "")
@@ -474,8 +444,13 @@ func (a *app) buildBotContextMenu(pm *popMenu, m locales.Messages, r store.Bot) 
 	}
 }
 
+// discUnreadCount 以与侧栏「草稿 / 项目」行尾数量一致的纯等宽次要文字样式渲染未读数。
+func discUnreadCount(m locales.Messages, n int) ui.Element {
+	return mutedText(fmt.Sprint(n), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true)).Tooltip(m.DiscUnreadTip(n))
+}
+
 // botTreeSection 渲染活跃区单个机器人的并行会话树：固定左侧折叠槽消除错位，飞书标收敛到头像角标，
-// 权限与详情收进悬停提示，右侧静止态只保留未读/状态灯，悬停无缝显露「+ / ···」快捷动作。
+// 右侧静止态只保留未读/状态灯，悬停无缝显露「+ / ···」快捷动作。
 func (a *app) botTreeSection(m locales.Messages, r store.Bot, chats, groups []discSummary, curKey string) {
 	ui.Column().Key("bot-sec-" + r.ID).Children(func() {
 		a.botTreeSectionInner(m, r, chats, groups, curKey)
@@ -488,7 +463,6 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 	st := a.computeBotSidebarStats(chats, groups, curKey)
 	hasChildren := st.hasChildren
 	hasLark := a.roleHasLarkDM(r.ID) || len(groups) > 0
-	tip := a.botSidebarTooltip(m, r, hasLark)
 
 	plusMenuKey := "bot-sb-plus:" + r.ID
 	moreMenuKey := "bot-sb-more:" + r.ID
@@ -529,7 +503,7 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 			return style.Transparent
 		}),
 		hoverColorTransition,
-	).Label(r.Name).Tooltip(tip).Role(ui.RoleGroup)
+	).Label(r.Name).Role(ui.RoleGroup)
 	head.OnHover(func(in bool) { headHovered.Set(in) })
 	head.Children(func() {
 		toggle := ui.Row().Key("bot-sb-toggle-"+r.ID).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.AlignSelf(style.Stretch), style.Gap(6), style.Align(style.Center)).Role(ui.RoleButton).Label(r.Name).Focusable()
@@ -562,7 +536,7 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 						statusGlyph(agent.StatusWorking, fsSmall)
 					}
 					if st.unread > 0 {
-						unreadBadge(st.unread).Tooltip(m.DiscUnreadTip(st.unread))
+						discUnreadCount(m, st.unread)
 					}
 				}
 			})
@@ -580,19 +554,21 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 		})
 
 		ui.Show(showActions, func() {
-			// 悬停或菜单展开时无缝显露「+ 新建并行会话」与「··· 更多」
-			plus := sidebarMiniPlusButton("bot-sb-new-"+r.ID, m.BotsNewParallelChat(), p.fill)
-			if len(a.workspaces) > 0 {
-				bindBotMenu(plus, plusMenuKey, plusMenuOpen, func(pm *popMenu) {
-					a.populateBotWorkspaceMenu(pm, m, "", r.DefaultWorkspaceID, true, func(wsID string) {
-						a.createBotChat(r.ID, wsID)
+			// 悬停或菜单展开时无缝显露「+ 新建并行会话」与「··· 更多」，与「机器人」头部的「+ / 折叠箭头」同间距并像素对齐
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				plus := sidebarMiniPlusButton("bot-sb-new-"+r.ID, m.BotsNewParallelChat(), p.fill)
+				if len(a.workspaces) > 0 {
+					bindBotMenu(plus, plusMenuKey, plusMenuOpen, func(pm *popMenu) {
+						a.populateBotWorkspaceMenu(pm, m, "", r.DefaultWorkspaceID, true, func(wsID string) {
+							a.createBotChat(r.ID, wsID)
+						})
 					})
-				})
-			} else {
-				plus.OnClick(func() { a.createBotChat(r.ID, ""); a.markDirty() })
-			}
-			more := pressable(iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall)).Key("bot-sb-more-" + r.ID)
-			bindBotMenu(more, moreMenuKey, moreMenuOpen, func(pm *popMenu) { a.buildBotContextMenu(pm, m, r) })
+				} else {
+					plus.OnClick(func() { a.createBotChat(r.ID, ""); a.markDirty() })
+				}
+				more := pressable(iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall)).Key("bot-sb-more-" + r.ID).Style(style.Margin(0, -navRightShift(), 0, 0))
+				bindBotMenu(more, moreMenuKey, moreMenuOpen, func(pm *popMenu) { a.buildBotContextMenu(pm, m, r) })
+			})
 		})
 	})
 	contextMenu(head, func(pm *popMenu) { a.buildBotContextMenu(pm, m, r) })
@@ -693,7 +669,6 @@ func (a *app) botStandbyCard(m locales.Messages, r store.Bot, chats, groups []di
 	_, p := curPalette()
 	totalChats := len(chats) + len(groups)
 	hasLark := a.roleHasLarkDM(r.ID) || len(groups) > 0
-	tip := a.botSidebarTooltip(m, r, hasLark)
 
 	ringBg := p.wash.Over(p.side)
 	card := ui.Row().Key("bot-drawer-card-"+r.ID).Style(
@@ -701,7 +676,7 @@ func (a *app) botStandbyCard(m locales.Messages, r store.Bot, chats, groups []di
 		style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center),
 		style.Background(p.wash), style.BorderWidth(hairline), style.BorderColor(style.Transparent),
 		style.Hover(style.Background(p.fill), style.BorderColor(p.line)), hoverColorTransition,
-	).Role(ui.RoleButton).Label(r.Name).Tooltip(tip).Focusable()
+	).Role(ui.RoleButton).Label(r.Name).Focusable()
 	card.Children(func() {
 		sessionTileWithBadges(smallIcon(), false, false, hasLark, ringBg, func() ui.Element {
 			return a.roleAvatar(r, smallIcon())
@@ -808,11 +783,8 @@ func discSummaryTime(s discSummary) time.Time {
 	return s.CreatedAt
 }
 
-// discRowStatusTail 渲染机器人子会话行尾的未读胶囊与状态灯/相对耗时。
+// discRowStatusTail 渲染机器人子会话行尾的状态灯/相对耗时与未读数。
 func discRowStatusTail(m locales.Messages, s discSummary, unread int, timeCol style.Color) {
-	if unread > 0 {
-		unreadBadge(unread).Tooltip(m.DiscUnreadTip(unread))
-	}
 	switch {
 	case s.Questions > 0:
 		statusGlyph(agent.StatusWaiting, fsSmall)
@@ -823,6 +795,9 @@ func discRowStatusTail(m locales.Messages, s discSummary, unread int, timeCol st
 			smallText(elapsed(m, at), timeCol, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
 		}
 	}
+	if unread > 0 {
+		discUnreadCount(m, unread)
+	}
 }
 
 func (a *app) maybeRevealRow(row ui.Element, selected bool) {
@@ -832,7 +807,59 @@ func (a *app) maybeRevealRow(row ui.Element, selected bool) {
 	}
 }
 
-// botChatSubRow 渲染机器人子树下的单条并行 1:1 会话：展示标题、最新预览与状态灯，工作项目收进悬停提示与右键菜单。
+// larkGroupChatName 按飞书群元数据与本地飞书应用配置解析飞书群名称（忽略空值或原样 chat_id）。
+func (a *app) larkGroupChatName(botID, chatID, knownName string) string {
+	chatID = strings.TrimSpace(chatID)
+	if name := strings.TrimSpace(knownName); name != "" && name != chatID {
+		return name
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" || chatID == "" {
+		return ""
+	}
+	for _, b := range a.lark.bots {
+		if b.ID != botID {
+			continue
+		}
+		if ov, ok := b.ChatOverrideOf(chatID); ok {
+			if name := strings.TrimSpace(ov.Name); name != "" && name != chatID {
+				return name
+			}
+		}
+		break
+	}
+	return ""
+}
+
+// discDisplayTitle 返回讨论在侧栏、标签与通知中的展示名：飞书群聊优先使用飞书群名称，避免首条图片或闲聊消息占位。
+func (a *app) discDisplayTitle(s discSummary) string {
+	if s.Lark && s.LarkChatType != "p2p" {
+		if name := a.larkGroupChatName(s.LarkBotID, s.LarkChatID, s.LarkChatName); name != "" {
+			return name
+		}
+	}
+	return s.Title
+}
+
+// discDetailTitle 返回讨论详情页顶栏与主对话标签的展示名。
+func (a *app) discDetailTitle(d *discDetail) string {
+	if d == nil {
+		return ""
+	}
+	if d.info.Lark && d.info.LarkChatType != "p2p" {
+		if name := a.larkGroupChatName(d.info.LarkBotID, d.info.LarkChatID, d.info.LarkChatName); name != "" {
+			return name
+		}
+		if s := a.discussion(d.key); s != nil {
+			if name := a.larkGroupChatName(s.LarkBotID, s.LarkChatID, s.LarkChatName); name != "" {
+				return name
+			}
+		}
+	}
+	return d.info.Title
+}
+
+// botChatSubRow 渲染机器人子树下的单条并行 1:1 会话：单行紧凑展示图标、标题与状态/未读，工作项目收进悬停提示与右键菜单。
 func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, selected bool, primaryKey string) {
 	_, p := curPalette()
 	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
@@ -840,36 +867,22 @@ func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, sele
 	wsLabel := a.botChatWorkspaceDisplay(m, s)
 	displayTitle := botChatDisplayTitle(m, r.Name, s, primaryKey)
 
-	row := ui.Column().Key("bot-chat-"+s.Key).Style(style.Padding(6, 8), style.Gap(4), style.Radius(rSmall), style.Align(style.Stretch)).Role(ui.RoleButton).Label(displayTitle).Focusable()
+	row := ui.Row().Key("bot-chat-"+s.Key).Style(style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(displayTitle).Focusable()
 	if wsLabel != "" {
 		row.Tooltip(wsLabel)
 	}
 	selectedBg(row, selected)
 	row.Children(func() {
-		// 第一行：渠道图标 + 会话标题 + 未读/状态灯/耗时
-		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-			if s.Lark {
-				larkIcon(smallIcon()-2, m.BotsLarkDmBadge())
-			} else {
-				styledIcon(iconDiscussion, fsSmall, style.Palette.TextMuted)
-			}
-			title := bodyText(displayTitle, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-			if selected {
-				title.Style(style.FontWeight(style.Weight(fwMedium)))
-			}
-			discRowStatusTail(m, s, unread, p.faint)
-		})
-		// 第二行：与标题左缘对齐的纯消息预览（1:1 机器人子树下不再重复机器人名前缀与项目标签）
-		ui.Row().Style(style.Gap(6), style.Padding(0, 0, 0, sz(botChatSubTextIndent)), style.Align(style.Center)).Children(func() {
-			sub, subColor := m.DiscNoMessages(), p.faint
-			switch {
-			case s.Questions > 0:
-				sub, subColor = m.DiscQuestionsWaiting(s.Questions), p.honey
-			case s.Last != nil:
-				sub = discPreviewBody(*s.Last)
-			}
-			smallText(sub, subColor, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-		})
+		if s.Lark {
+			larkIcon(smallIcon()-2, m.BotsLarkDmBadge())
+		} else {
+			styledIcon(iconChat, smallIcon()-2, style.Palette.Accent)
+		}
+		title := bodyText(displayTitle, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+		if selected {
+			title.Style(style.FontWeight(style.Weight(fwMedium)))
+		}
+		discRowStatusTail(m, s, unread, p.faint)
 	})
 	row.OnClick(func() { a.openDiscTab(s.Key); a.markDirty() })
 	contextMenu(row, func(pm *popMenu) {
@@ -898,16 +911,17 @@ func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, sele
 
 func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 	_, p := curPalette()
+	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
 	unread := a.discUnread(s)
-	row := ui.Row().Key("bot-lark-sub-"+s.Key).Style(style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(s.Title).Focusable()
+	displayTitle := a.discDisplayTitle(s)
+	row := ui.Row().Key("bot-lark-sub-"+s.Key).Style(style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(displayTitle).Focusable()
 	selectedBg(row, selected)
 	row.Children(func() {
 		larkIcon(smallIcon()-2, m.BotsLarkGroupBadge())
-		fg := style.Palette.TextMuted
+		title := bodyText(displayTitle, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		if selected {
-			fg = style.Palette.Text
+			title.Style(style.FontWeight(style.Weight(fwMedium)))
 		}
-		bodyText(s.Title, style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		discRowStatusTail(m, s, unread, p.faint)
 	})
 	row.OnClick(func() { a.openDiscTab(s.Key); a.markDirty() })
@@ -931,21 +945,22 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
 	unread := a.discUnread(s)
 	archived := s.Status == "archived"
-	row := ui.Column().Key("gc-"+s.Key).Style(style.Padding(8, navPad), style.Gap(4), style.Radius(rControl), style.Align(style.Stretch)).Role(ui.RoleButton).Label(s.Title).Focusable()
+	displayTitle := a.discDisplayTitle(s)
+	row := ui.Column().Key("gc-"+s.Key).Style(style.Padding(8, navPad), style.Gap(4), style.Radius(rControl), style.Align(style.Stretch)).Role(ui.RoleButton).Label(displayTitle).Focusable()
 	_, ringBg := sidebarCardColor(row, selected)
 	selectedBg(row, selected)
 	row.Children(func() {
-		// 第一行：标题 + 未读胶囊 + 等宽耗时
+		// 第一行：标题 + 相对耗时 + 未读数
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-			title := bodyText(s.Title, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			title := bodyText(displayTitle, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			if archived {
 				title.Style(style.TextColor(style.Palette.TextMuted))
 			}
-			if unread > 0 {
-				unreadBadge(unread).Tooltip(m.DiscUnreadTip(unread))
-			}
 			if at := discSummaryTime(s); !at.IsZero() {
-				mutedText(elapsed(m, at), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
+				smallText(elapsed(m, at), p.faint, style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
+			}
+			if unread > 0 {
+				discUnreadCount(m, unread)
 			}
 		})
 		// 第二行：优先判断待办提醒，未命中时再计算最近一条消息预览，避免无谓扫描长消息体
@@ -1030,10 +1045,10 @@ func (a *app) discDetailFor(roomKey string) *discDetail {
 
 func (a *app) discTabTitle(m locales.Messages, roomKey string) (string, bool, bool) {
 	if s := a.discussion(roomKey); s != nil {
-		return s.Title, s.Questions > 0, s.Active > 0
+		return a.discDisplayTitle(*s), s.Questions > 0, s.Active > 0
 	}
 	if d := a.discDetailFor(roomKey); d != nil {
-		return d.info.Title, d.info.Questions > 0, d.info.Active > 0
+		return a.discDetailTitle(d), d.info.Questions > 0, d.info.Active > 0
 	}
 	return m.GroupChatTitle(), false, false
 }
@@ -1093,11 +1108,12 @@ func (a *app) discTerminalBar(_ *workspace, term terminalInfo) {
 	}
 	_, p := curPalette()
 	m := L()
-	title := term.DiscussionTitle
+	title := ""
+	if s := a.discussion(term.DiscussionID); s != nil {
+		title = a.discDisplayTitle(*s)
+	}
 	if title == "" {
-		if s := a.discussion(term.DiscussionID); s != nil {
-			title = s.Title
-		}
+		title = term.DiscussionTitle
 	}
 	if title == "" {
 		title = m.GroupChatTitle()

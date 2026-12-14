@@ -282,9 +282,9 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatalf("expected all lark bindings deactivated after /new, got %d", len(left))
 	}
 
-	// 3. 飞书同事群：discussion.show 必须返回 Lark=true，且 /new 重置同事群时不得误创建/切入 1:1 私聊
+	// 3. 飞书同事群：discussion.show 与 discussion.list 必须返回 Lark=true 及飞书群名 LarkChatName，且 /new 重置同事群时不得误创建/切入 1:1 私聊
 	effGrp, _ := cfg.Bots[0].EffectiveForChat("oc_colleague_grp")
-	grpB, err := host.EnsureDiscussion(effGrp, "oc_colleague_grp", "group", "Colleague Group", true)
+	grpB, err := host.EnsureDiscussion(effGrp, "oc_colleague_grp", "group", "![Image](img_v3_legacy)", true)
 	if err != nil {
 		t.Fatalf("EnsureDiscussion group: %v", err)
 	}
@@ -294,8 +294,22 @@ func TestRoleChatSecurityIsolationAndMobileGateway(t *testing.T) {
 		t.Fatalf("discShow: %v", err)
 	}
 	showView := showAny.(discView)
-	if !showView.Discussion.Lark || showView.Discussion.LarkChatType != "group" {
-		t.Fatalf("discShow must populate Lark/LarkChatType, got %+v", showView.Discussion)
+	if !showView.Discussion.Lark || showView.Discussion.LarkChatType != "group" || showView.Discussion.LarkChatName != "Colleague Group" {
+		t.Fatalf("discShow must populate Lark/LarkChatType/LarkChatName, got %+v", showView.Discussion)
+	}
+	listAny, err := d.discList(ctx, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("discList: %v", err)
+	}
+	foundGrpName := ""
+	for _, it := range listAny.(map[string]any)["items"].([]store.DiscussionSummary) {
+		if it.Key == grpB.DiscussionKey {
+			foundGrpName = it.LarkChatName
+			break
+		}
+	}
+	if foundGrpName != "Colleague Group" {
+		t.Fatalf("discList must populate LarkChatName=%q, got %q", "Colleague Group", foundGrpName)
 	}
 	grpResetRaw, _ := json.Marshal(map[string]string{"discussion": grpB.DiscussionKey})
 	grpResetAny, err := d.roleChatReset(ctx, grpResetRaw)

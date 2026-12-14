@@ -260,9 +260,10 @@ type Discussion struct {
 	WorkspacePinned bool `json:"workspacePinned,omitempty"`
 	// ParentKey 非空表示该会话派生自另一条会话（用于并行会话树分组）。
 	ParentKey string `json:"parentKey,omitempty"`
-	// Lark 与 LarkChatType 仅在读取视图/摘要时由活跃 lark_bindings 填充，不独立落盘 discussions 表。
+	// Lark、LarkChatType 与 LarkChatName 仅在读取视图/摘要时由活跃 lark_bindings 与飞书配置填充，不独立落盘 discussions 表。
 	Lark         bool   `json:"lark,omitempty"`
 	LarkChatType string `json:"larkChatType,omitempty"`
+	LarkChatName string `json:"larkChatName,omitempty"`
 }
 
 // MaxSummary 是讨论摘要的长度上限（UTF-8 字节）：每一轮的上下文都带着它。

@@ -181,8 +181,7 @@ func scratchPlusButton(tip string, rightmost bool) ui.Element {
 		ui.Icon(iconPlus).Style(s.FontSize(fsSmall))
 	})
 	if rightmost {
-		shift := navEnd + navPad + miniBox()/2 - sideIconCenter()
-		b.Style(s.Margin(0, -shift, 0, 0))
+		b.Style(s.Margin(0, -navRightShift(), 0, 0))
 	}
 	return b
 }

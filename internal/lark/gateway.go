@@ -276,20 +276,31 @@ type Gateway struct {
 	stopCancel        context.CancelFunc
 	cfg               Config
 	runners           map[string]*botRunner
-	activeCards       map[string]*activeCard       // execID -> 正在轮询更新的进度卡
-	promptBriefs      map[string]string            // execID -> 原提问简短摘要，供重试后继续带出引用简介
-	resultBodies      map[string]string            // execID -> 带快捷按钮的结果卡正文缓存，作为 ExecutionReply 的兜底
-	resultActionLocks map[string]*resultActionLock // execID -> 串行化单张结果卡的按钮点击、回滚与 PatchCard
-	activePerms       map[string]*activePerm       // permID -> 正在等待审批的权限卡
-	qCards            map[string]questionMem       // questionID -> 提问卡片上下文
-	patchingQ         map[string]bool              // questionID -> 正在执行 PatchCard，防并发双重刷新；结束后释放
-	staged            map[stagedKey]*stagedBatch   // 单聊纯附件暂存，等待后续指令一并提交
-	debounced         map[stagedKey]*debounceBatch // 连续短文本入站防抖缓存
-	ctxIngested       map[string]*ctxWatermark     // bindingKey -> 最近已入库 Posse 的飞书群消息 ID（用于群聊上下文增量截断）
+	activeCards       map[string]*activeCard        // execID -> 正在轮询更新的进度卡
+	promptBriefs      map[string]string             // execID -> 原提问简短摘要，供重试后继续带出引用简介
+	resultBodies      map[string]string             // execID -> 带快捷按钮的结果卡正文缓存，作为 ExecutionReply 的兜底
+	resultActionLocks map[string]*resultActionLock  // execID -> 串行化单张结果卡的按钮点击、回滚与 PatchCard
+	activePerms       map[string]*activePerm        // permID -> 正在等待审批的权限卡
+	qCards            map[string]questionMem        // questionID -> 提问卡片上下文
+	patchingQ         map[string]bool               // questionID -> 正在执行 PatchCard，防并发双重刷新；结束后释放
+	staged            map[stagedKey]*stagedBatch    // 单聊纯附件暂存，等待后续指令一并提交
+	debounced         map[stagedKey]*debounceBatch  // 连续短文本入站防抖缓存
+	ctxIngested       map[string]*ctxWatermark      // bindingKey -> 最近已入库 Posse 的飞书群消息 ID（用于群聊上下文增量截断）
+	chatNames         map[string]*chatNameCacheSlot // profile -> 已加入飞书群名称缓存（用于动态群标题与侧栏展示）
 	loopCancel        context.CancelFunc
 }
 
-const maxCtxWatermarkIDs = 64
+const (
+	maxCtxWatermarkIDs   = 64
+	chatNameCacheTTL     = 10 * time.Minute
+	chatNameFailCooldown = 30 * time.Second
+	chatNameFetchLimit   = 3 * time.Second
+)
+
+type chatNameCacheSlot struct {
+	fetchedAt time.Time
+	names     map[string]string
+}
 
 type ctxWatermark struct {
 	bindingTag string
@@ -334,7 +345,110 @@ func NewGateway(home string, client Client, host Host) *Gateway {
 		staged:            map[stagedKey]*stagedBatch{},
 		debounced:         map[stagedKey]*debounceBatch{},
 		ctxIngested:       map[string]*ctxWatermark{},
+		chatNames:         map[string]*chatNameCacheSlot{},
 	}
+}
+
+// CachedChatName 返回指定飞书 profile 已缓存的群名称（无网络阻塞），供常驻进程回填动态群标题。
+func (g *Gateway) CachedChatName(profile, chatID string) string {
+	profile = strings.TrimSpace(profile)
+	chatID = strings.TrimSpace(chatID)
+	if profile == "" || chatID == "" {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if slot := g.chatNames[profile]; slot != nil {
+		return slot.names[chatID]
+	}
+	return ""
+}
+
+// resolveGroupChatName 按配置优先、缓存其次、按需拉取飞书群列表兜底的顺序解析飞书群名称。
+func (g *Gateway) resolveGroupChatName(ctx context.Context, bot BotConfig, chatID string) string {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return ""
+	}
+	if ov, ok := bot.ChatOverrideOf(chatID); ok {
+		if name := strings.TrimSpace(ov.Name); name != "" && name != chatID {
+			return name
+		}
+	}
+	profile := strings.TrimSpace(bot.Profile)
+	if profile == "" {
+		return ""
+	}
+	now := g.now()
+	g.mu.Lock()
+	slot := g.chatNames[profile]
+	if slot != nil {
+		if name := slot.names[chatID]; name != "" {
+			g.mu.Unlock()
+			return name
+		}
+		if now.Sub(slot.fetchedAt) < chatNameCacheTTL {
+			g.mu.Unlock()
+			return ""
+		}
+	}
+	g.mu.Unlock()
+
+	lister, ok := g.client.(interface {
+		ListBotChats(ctx context.Context, profile string) (ChatListResult, error)
+	})
+	if !ok {
+		return ""
+	}
+	cctx, cancel := context.WithTimeout(ctx, chatNameFetchLimit)
+	defer cancel()
+	res, err := lister.ListBotChats(cctx, profile)
+	if err != nil {
+		// 拉取失败时写入短暂冷却，保留已有缓存，避免动态群每条消息都阻塞重试 3 秒
+		g.mu.Lock()
+		if g.chatNames == nil {
+			g.chatNames = map[string]*chatNameCacheSlot{}
+		}
+		var prev map[string]string
+		if cur := g.chatNames[profile]; cur != nil {
+			prev = cur.names
+		}
+		g.chatNames[profile] = &chatNameCacheSlot{
+			fetchedAt: g.now().Add(-chatNameCacheTTL + chatNameFailCooldown),
+			names:     prev,
+		}
+		g.mu.Unlock()
+		return ""
+	}
+	names := make(map[string]string, len(res.Chats))
+	for _, ch := range res.Chats {
+		id := strings.TrimSpace(ch.ChatID)
+		name := strings.TrimSpace(ch.Name)
+		if id != "" && name != "" && name != id {
+			names[id] = name
+		}
+	}
+	g.mu.Lock()
+	if g.chatNames == nil {
+		g.chatNames = map[string]*chatNameCacheSlot{}
+	}
+	g.chatNames[profile] = &chatNameCacheSlot{fetchedAt: g.now(), names: names}
+	g.mu.Unlock()
+	return names[chatID]
+}
+
+// resolveDiscussionTitleHint 为新建飞书讨论选择标题提示：群聊优先使用飞书群名称，避免被首条图片或闲聊消息占位。
+func (g *Gateway) resolveDiscussionTitleHint(ctx context.Context, bot BotConfig, chatID, chatType, fallbackBody string) string {
+	if chatType == "group" {
+		if name := g.resolveGroupChatName(ctx, bot, chatID); name != "" {
+			return name
+		}
+	}
+	titleHint := oneLine(fallbackBody, 36)
+	if titleHint == "" {
+		titleHint = bot.Name
+	}
+	return titleHint
 }
 
 func (g *Gateway) backgroundCtx() context.Context {
@@ -902,10 +1016,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		return
 	}
 
-	titleHint := oneLine(body, 36)
-	if titleHint == "" {
-		titleHint = bot.Name
-	}
+	titleHint := g.resolveDiscussionTitleHint(ctx, bot, ev.ChatID, ev.ChatType, body)
 	owner := g.Config().OwnerOpenID
 	isOwner := !botSender && owner != "" && ev.SenderID == owner
 	binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, titleHint, isOwner)
@@ -3895,10 +4006,7 @@ func (g *Gateway) submitStagedBatch(ctx context.Context, bot BotConfig, b *stage
 		return
 	}
 	lastItem := items[len(items)-1]
-	titleHint := oneLine(lastItem.displayLabel(), 36)
-	if titleHint == "" {
-		titleHint = bot.Name
-	}
+	titleHint := g.resolveDiscussionTitleHint(ctx, bot, b.chatID, b.chatType, lastItem.displayLabel())
 	owner := g.Config().OwnerOpenID
 	isOwner := owner != "" && b.senderID == owner
 	binding, err := g.host.EnsureDiscussion(bot, b.chatID, b.chatType, titleHint, isOwner)

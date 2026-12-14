@@ -487,7 +487,8 @@ func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightRe
 	ui.Row().Key("disc-tab-strip").Style(s.Grow(1), s.Shrink(1), s.Basis(0), s.MinWidth(0), s.Gap(4), s.Align(s.Center), s.Overflow(s.ClipX)).Children(func() {
 		// 1. 主「对话」Tab（固定不可关闭，左右内边距对称）
 		chatActive := st.active == ""
-		chatRow := discFixedTabRow(d.info.Title, chatActive).Tooltip(d.info.Title)
+		chatTitle := a.discDetailTitle(d)
+		chatRow := discFixedTabRow(chatTitle, chatActive).Tooltip(chatTitle)
 		chatRow.Children(func() {
 			if d.info.Lark {
 				larkIcon(smallIcon(), m.BotsLarkDmBadge())
@@ -496,7 +497,7 @@ func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightRe
 			} else {
 				styledIcon(iconDiscussion, smallIcon(), s.Palette.TextMuted)
 			}
-			label := ui.Text(cmp.Or(d.info.Title, m.DiscTabChat())).Style(s.FontSize(fsSmall), s.SingleLine(true), s.MaxWidth(180))
+			label := ui.Text(cmp.Or(chatTitle, m.DiscTabChat())).Style(s.FontSize(fsSmall), s.SingleLine(true), s.MaxWidth(180))
 			tabText(label, chatActive)
 			if archived {
 				styledIcon(iconArchive, fsSmall, s.Palette.TextMuted)

@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
+	"posse/internal/lark"
 	"posse/internal/rpc"
 	"posse/internal/store"
 	"posse/locales"
@@ -1112,12 +1113,20 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	}
 	tt.MoveTo(iterRect.Center())
 	settle(tt)
-	if _, ok := tt.Find("新建并行会话"); !ok {
+	plusRect, ok := tt.Find("新建并行会话")
+	if !ok {
 		t.Fatal("expected hover '+' new parallel chat button")
 	}
 	moreRect, ok := tt.Find("更多")
 	if !ok {
 		t.Fatal("expected hover '···' more button")
+	}
+	// 机器人行悬停的「+ / ···」应与「机器人」分组头的「+ / 收起箭头」垂直像素对齐
+	if headerPlus, ok := tt.Find("新建机器人"); !ok || headerPlus.X != plusRect.X || headerPlus.W != plusRect.W {
+		t.Fatalf("bot hover '+' %v should align with header '+' %v (ok=%v)", plusRect, headerPlus, ok)
+	}
+	if headerToggle, ok := tt.Find("收起机器人"); !ok || headerToggle.X != moreRect.X || headerToggle.W != moreRect.W {
+		t.Fatalf("bot hover '···' %v should align with header chevron %v (ok=%v)", moreRect, headerToggle, ok)
 	}
 	tt.ClickAt(moreRect.Center())
 	settle(tt)
@@ -1352,5 +1361,130 @@ func TestPartitionSidebarRolesKeepsTopThreeStableWhenOneExpanded(t *testing.T) {
 	}
 	if hotAfter[0].ID != "b1" || hotAfter[1].ID != "b2" || hotAfter[2].ID != "b3" {
 		t.Fatalf("hot order shifted unexpectedly: %+v", hotAfter)
+	}
+}
+
+// TestBotSidebarUnreadCountMatchesDraftStyle 验证机器人行与子会话行的未读数与「草稿」数量使用一致的纯等宽文字样式，
+// 同时验证 1:1 子会话保持单行（与飞书群子行等高）且飞书群会话优先展示飞书群名称。
+func TestBotSidebarUnreadCountMatchesDraftStyle(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.chatDir = "/Users/x/Chat"
+	var chatWS workspace
+	for _, w := range a.workspaces {
+		if w.Path == a.chatDir {
+			chatWS = w
+			break
+		}
+	}
+	chatWS.Terminals = []terminalInfo{
+		{ID: "t_c1", WorkspaceID: chatWS.ID, Agent: "claude", Title: "草稿一", Running: true, AgentState: state("idle")},
+		{ID: "t_c2", WorkspaceID: chatWS.ID, Agent: "codex", Title: "草稿二", Running: true, AgentState: state("idle")},
+		{ID: "t_c3", WorkspaceID: chatWS.ID, Agent: "claude", Title: "草稿三", Running: true, AgentState: state("idle")},
+	}
+	a.projects = []project{{ID: chatWS.ProjectID, Name: chatWS.Project, Path: chatWS.Path}}
+	a.workspaces = []workspace{chatWS}
+	a.selected = chatWS.ID
+	a.indexWorkspaces()
+	a.setSectionOpen(chatWS.ProjectID, false)
+	a.setGroupChatsOpen(true)
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.lark.bots = []lark.BotConfig{{
+		ID: "lb_1", Name: "Keke", Profile: "keke",
+		Chats: []lark.ChatOverride{{
+			ChatID: "oc_group_1", Name: "Hybrid bibi", TargetBotID: "b_expanded",
+		}},
+	}}
+	now := time.Now()
+	a.roles.list = []store.Bot{
+		{ID: "b_collapsed", Name: "猎荒者", Agent: "claude", Color: 0},
+		{ID: "b_expanded", Name: "荷光者", Agent: "codex", Color: 1},
+	}
+	*a.botTreeOpenPtr("b_expanded") = true
+	a.disc.list = []discSummary{
+		{
+			Key: "fp/b1", Title: "排查构建", Status: "active", BotID: "b_collapsed", MsgSeq: 8, Members: 1,
+			CreatedAt: now.Add(-12 * time.Minute),
+			Last:      &discMessage{Kind: "reply", AuthorName: "猎荒者", Body: "已定位原因", CreatedAt: now.Add(-12 * time.Minute)},
+		},
+		{
+			Key: "fp/b2", Title: "荷光者", Status: "active", BotID: "b_expanded", MsgSeq: 5, Members: 1,
+			CreatedAt: now.Add(-22 * time.Hour),
+			Last:      &discMessage{Kind: "reply", AuthorName: "荷光者", Body: "不应渲染的第二行预览正文", CreatedAt: now.Add(-6 * time.Minute)},
+		},
+		{
+			Key: "fp/b2_lark", Title: "![Image](img_v3_0218c_abc)", Status: "active",
+			Lark: true, LarkBotID: "lb_1", LarkChatID: "oc_group_1", LarkChatType: "group",
+			MsgSeq: 7, Members: 1,
+			CreatedAt: now.Add(-49 * time.Minute),
+			Last:      &discMessage{Kind: "reply", AuthorName: "荷光者", Body: "已完成增量审查", CreatedAt: now.Add(-49 * time.Minute)},
+		},
+	}
+	a.state.DiscRead = map[string]int64{}
+
+	tt := newTester(func() {
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		})
+	}, 300, 420)
+	settle(tt)
+
+	draftRect, ok := tt.Find("3")
+	if !ok {
+		t.Fatal("draft running count '3' missing")
+	}
+	botRect, ok := tt.Find("8")
+	if !ok {
+		t.Fatal("collapsed bot unread count '8' missing")
+	}
+	subRect, ok := tt.Find("5")
+	if !ok {
+		t.Fatal("expanded bot sub-row unread count '5' missing")
+	}
+	larkUnreadRect, ok := tt.Find("7")
+	if !ok {
+		t.Fatal("expanded lark sub-row unread count '7' missing")
+	}
+	// 同为一位等宽数字 tnum 的纯文本：宽高应与草稿行数量完全一致（不再包胶囊底色撑大高度/宽度）
+	if botRect.W != draftRect.W || botRect.H != draftRect.H {
+		t.Fatalf("collapsed bot count rect %v does not match draft count size %v", botRect, draftRect)
+	}
+	if subRect.W != draftRect.W || subRect.H != draftRect.H {
+		t.Fatalf("expanded bot sub-row count rect %v does not match draft count size %v", subRect, draftRect)
+	}
+	if larkUnreadRect.W != draftRect.W || larkUnreadRect.H != draftRect.H {
+		t.Fatalf("expanded lark sub-row count rect %v does not match draft count size %v", larkUnreadRect, draftRect)
+	}
+	// 子会话行中相对耗时在左、未读数在右，避免两个数字相邻粘连
+	elapsedRect, ok := tt.Find("6 分钟")
+	if !ok {
+		t.Fatalf("expanded bot sub-row elapsed text missing, texts=%v", tt.Texts())
+	}
+	if elapsedRect.X+elapsedRect.W > subRect.X {
+		t.Fatalf("expected elapsed %v to sit before unread count %v", elapsedRect, subRect)
+	}
+	// 主聊天保持单行，不渲染第二行消息预览，且标题与飞书群子行左侧严格对齐
+	if tt.HasText("不应渲染的第二行预览正文") {
+		t.Fatalf("botChatSubRow should stay single-line without preview body, texts=%v", tt.Texts())
+	}
+	mainChatRect, ok := tt.Find("主聊天")
+	if !ok {
+		t.Fatalf("expected primary chat row '主聊天', texts=%v", tt.Texts())
+	}
+	// 飞书群会话优先展示飞书群名称，而非首条图片/闲聊消息占位标题
+	if tt.HasText("![Image](img_v3_0218c_abc)") {
+		t.Fatalf("lark group row should display Feishu group name instead of raw image markdown, texts=%v", tt.Texts())
+	}
+	larkGroupRect, ok := tt.Find("Hybrid bibi")
+	if !ok {
+		t.Fatalf("expected Feishu group name 'Hybrid bibi' in sidebar, texts=%v", tt.Texts())
+	}
+	if mainChatRect.X != larkGroupRect.X {
+		t.Fatalf("main chat title X=%g should align with lark group title X=%g", mainChatRect.X, larkGroupRect.X)
+	}
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "bot-sidebar-unread-count-light.png")
 	}
 }

@@ -1256,8 +1256,65 @@ func (d *Daemon) discList(ctx context.Context, raw json.RawMessage) (any, error)
 	if items == nil {
 		items = []store.DiscussionSummary{}
 	}
+	hasLarkGroup := false
+	for i := range items {
+		if items[i].Lark && items[i].LarkChatType == "group" {
+			hasLarkGroup = true
+			break
+		}
+	}
+	if hasLarkGroup {
+		cfg, gw := d.larkConfigAndGateway()
+		for i := range items {
+			if items[i].Lark && items[i].LarkChatType == "group" {
+				items[i].LarkChatName = resolveLarkGroupChatName(cfg, gw, items[i].LarkBotID, items[i].LarkChatID)
+			}
+		}
+	}
 	res["items"] = items
 	return res, nil
+}
+
+// larkConfigAndGateway 返回当前飞书配置与网关实例：网关运行中优先读内存配置，避免高频 RPC 反复读盘。
+func (d *Daemon) larkConfigAndGateway() (lark.Config, *lark.Gateway) {
+	gw := d.larkGateway()
+	if gw != nil {
+		if cfg := gw.Config(); len(cfg.Bots) > 0 {
+			return cfg, gw
+		}
+	}
+	d.lark.cfgMu.Lock()
+	cfg, _ := lark.LoadConfig(d.cfg.Home)
+	d.lark.cfgMu.Unlock()
+	return cfg, gw
+}
+
+// resolveLarkGroupChatName 按飞书应用与群 ID 解析已配置的飞书群名称，未配置时回退读取网关群名缓存。
+func resolveLarkGroupChatName(cfg lark.Config, gw *lark.Gateway, botID, chatID string) string {
+	botID = strings.TrimSpace(botID)
+	chatID = strings.TrimSpace(chatID)
+	if botID == "" || chatID == "" {
+		return ""
+	}
+	profile := ""
+	for _, b := range cfg.Bots {
+		if b.ID != botID {
+			continue
+		}
+		profile = b.Profile
+		if ov, ok := b.ChatOverrideOf(chatID); ok {
+			if name := strings.TrimSpace(ov.Name); name != "" && name != chatID {
+				return name
+			}
+		}
+		break
+	}
+	if profile != "" && gw != nil {
+		if name := strings.TrimSpace(gw.CachedChatName(profile, chatID)); name != "" && name != chatID {
+			return name
+		}
+	}
+	return ""
 }
 
 type discShowParams struct {
@@ -1347,6 +1404,10 @@ func (d *Daemon) discShow(ctx context.Context, raw json.RawMessage) (any, error)
 	if bindings, berr := d.store.LarkBindingsByDiscussion(disc.Key); berr == nil && len(bindings) > 0 {
 		disc.Lark = true
 		disc.LarkChatType = bindings[0].ChatType
+		if bindings[0].ChatType == "group" {
+			cfg, gw := d.larkConfigAndGateway()
+			disc.LarkChatName = resolveLarkGroupChatName(cfg, gw, bindings[0].BotID, bindings[0].ChatID)
+		}
 	}
 	if p.Message != "" {
 		m, err := d.store.DiscMessage(p.Message)

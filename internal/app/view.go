@@ -1742,16 +1742,17 @@ func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) 
 	return row
 }
 
+// navRightShift 是侧栏行尾最右侧 miniBox 按钮所需的右外边距补偿，使其中心对齐顶栏筛选/底栏齿轮一列。
+func navRightShift() float32 { return navEnd + navPad + miniBox()/2 - sideIconCenter() }
+
 // navDisclosure 是侧栏行尾的展开箭头：行尾的内容离行边 navPad、行离列表边 navEnd，箭头要再往右挪一点，
 // 才和顶栏、底栏的图标在一条线上。
 func navDisclosure(open *bool, expand, collapse string) {
-	shift := navEnd + navPad + miniBox()/2 - sideIconCenter()
-	disclosure(open, expand, collapse).Style(style.Margin(0, -shift, 0, 0))
+	disclosure(open, expand, collapse).Style(style.Margin(0, -navRightShift(), 0, 0))
 }
 
 func (a *app) navDisclosureOn(open *bool, expand, collapse string, onToggle func(bool)) {
-	shift := navEnd + navPad + miniBox()/2 - sideIconCenter()
-	disclosureOn(open, expand, collapse, onToggle).Style(style.Margin(0, -shift, 0, 0))
+	disclosureOn(open, expand, collapse, onToggle).Style(style.Margin(0, -navRightShift(), 0, 0))
 }
 
 // sideIconCenter 是侧栏右边一列图标的中线离侧栏右边缘的距离：顶栏的侧栏开关、底栏的齿轮（iconBarPad 让图标离边 trafficLightX），
