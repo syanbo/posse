@@ -13399,7 +13399,7 @@
   "@schedFieldTimezone": {
     "description": "Placeholder for the timezone input."
   },
-  "schedFieldPrecheck": "Optional precheck shell command (non-zero skips run with zero tokens)",
+  "schedFieldPrecheck": "Optional precheck shell command (exit 0 runs, 1 skips, other fails)",
   "@schedFieldPrecheck": {
     "description": "Placeholder for the precheck command input."
   },

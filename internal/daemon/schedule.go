@@ -509,14 +509,20 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 			d.failScheduleRun(sc, run, derr.Error())
 			return
 		}
-		exitCode, out, passed := runSchedulePrecheck(opCtx, dir, sc.PrecheckCmd, normalizePrecheckSec(sc.PrecheckSec))
+		preSec := normalizePrecheckSec(sc.PrecheckSec)
+		exitCode, out, outcome, preErr := runSchedulePrecheck(opCtx, dir, sc.PrecheckCmd, preSec)
 		run.PrecheckExit = &exitCode
 		run.PrecheckOut = out
-		if opCtx.Err() != nil && runCtx.Err() != nil {
-			// 已被 cancel_prev 或超时取消
+		if runCtx.Err() != nil {
+			// 已被 cancel_prev、外部超时强停或 daemon 停止取消
 			return
 		}
-		if !passed {
+		if errors.Is(opCtx.Err(), context.DeadlineExceeded) {
+			d.failScheduleRun(sc, run, formatPrecheckFailure(int(totalLimit/time.Second), exitCode, out, precheckTimedOut, preErr))
+			return
+		}
+		switch outcome {
+		case precheckSkipped:
 			endNow := d.schedNow()
 			skipMsg := fmt.Sprintf("Precheck exited with code %d; skipped agent run.", exitCode)
 			if sc.Agent == store.ScheduleAgentShell {
@@ -535,6 +541,9 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 				d.taskNotify()
 				d.schedKick()
 			}
+			return
+		case precheckFailed, precheckTimedOut:
+			d.failScheduleRun(sc, run, formatPrecheckFailure(preSec, exitCode, out, outcome, preErr))
 			return
 		}
 	}
@@ -1454,12 +1463,56 @@ func (l *limitedBuffer) String() string {
 	return s
 }
 
+type precheckOutcome uint8
+
+const (
+	precheckPassed precheckOutcome = iota
+	precheckSkipped
+	precheckFailed
+	precheckTimedOut
+)
+
 // runSchedulePrecheck 在独立进程组内执行门控 Shell，超时强杀整个进程组并使用有界缓存防止 OOM 或挂死管道。
-func runSchedulePrecheck(ctx context.Context, dir, cmdStr string, timeoutSec int) (exitCode int, output string, passed bool) {
+// 语义约定：exit 0 通过；正常启动并显式返回 exit 1 跳过；其余非 0 退出码、启动失败或自身超时均记失败。
+func runSchedulePrecheck(ctx context.Context, dir, cmdStr string, timeoutSec int) (exitCode int, output string, outcome precheckOutcome, runErr error) {
 	tctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
-	exitCode, output, err := runShellCommand(tctx, dir, cmdStr, append(os.Environ(), "GIT_TRACE2_EVENT=0"), schedMaxPrecheck)
-	return exitCode, output, exitCode == 0 && err == nil
+	exitCode, output, runErr = runShellCommand(tctx, dir, cmdStr, append(os.Environ(), "GIT_TRACE2_EVENT=0"), schedMaxPrecheck)
+	if exitCode == 0 && runErr == nil {
+		return exitCode, output, precheckPassed, nil
+	}
+	if errors.Is(tctx.Err(), context.DeadlineExceeded) {
+		return exitCode, output, precheckTimedOut, runErr
+	}
+	var ee *exec.ExitError
+	if errors.As(runErr, &ee) && exitCode == 1 {
+		return exitCode, output, precheckSkipped, runErr
+	}
+	return exitCode, output, precheckFailed, runErr
+}
+
+func formatPrecheckFailure(timeoutSec, exitCode int, out string, outcome precheckOutcome, runErr error) string {
+	trimmed := strings.TrimSpace(out)
+	if outcome == precheckTimedOut {
+		if trimmed == "" {
+			return fmt.Sprintf("Precheck timed out after %ds.", timeoutSec)
+		}
+		return fmt.Sprintf("Precheck timed out after %ds: %s", timeoutSec, firstLineSummary(trimmed, 180))
+	}
+	var ee *exec.ExitError
+	if errors.As(runErr, &ee) {
+		if trimmed == "" {
+			return fmt.Sprintf("Precheck failed with code %d.", exitCode)
+		}
+		return fmt.Sprintf("Precheck failed with code %d: %s", exitCode, firstLineSummary(trimmed, 180))
+	}
+	if trimmed != "" {
+		return fmt.Sprintf("Precheck failed to start: %s", firstLineSummary(trimmed, 180))
+	}
+	if runErr != nil {
+		return fmt.Sprintf("Precheck failed to start: %v", runErr)
+	}
+	return fmt.Sprintf("Precheck failed with code %d.", exitCode)
 }
 
 // runShellCommand 在独立进程组内执行脚本（默认 /bin/sh -c；首行带 #! 时写临时可执行脚本交由系统解析 shebang），

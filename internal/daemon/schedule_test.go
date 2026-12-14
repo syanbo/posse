@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -1004,5 +1005,82 @@ func TestSchedulePruneWorktreesDecoupledFromUnread(t *testing.T) {
 	}
 	if gotMerge, _ := d.store.ScheduleRun(mergeRunID); gotMerge.Unread {
 		t.Fatalf("expected workspace.merge to mark owned schedule run read")
+	}
+}
+
+func TestSchedulePrecheckFailureSemantics(t *testing.T) {
+	cur := time.Date(2026, 12, 4, 8, 59, 0, 0, time.UTC)
+	d, w, prompts, _ := newSchedDaemon(t, &cur)
+
+	runCase := func(name, cmd string, preSec int, triggerAt time.Time) store.ScheduleRun {
+		t.Helper()
+		sc := call(t, d.scheduleCreate, map[string]any{
+			"name":          name,
+			"enabled":       true,
+			"expr":          fmt.Sprintf("%d %d * * *", triggerAt.Minute(), triggerAt.Hour()),
+			"timezone":      "UTC",
+			"workspace":     w.ID,
+			"workspaceMode": store.ScheduleWSExisting,
+			"agent":         "claude",
+			"permission":    store.SchedulePermReadOnly,
+			"precheckCmd":   cmd,
+			"precheckSec":   preSec,
+			"prompt":        "Check",
+		}).(scheduleInfo)
+		cur = triggerAt.Add(5 * time.Second)
+		runs := waitScheduleRuns(t, d, sc.ID, func(rs []store.ScheduleRun) bool {
+			return len(rs) == 1 && !store.ScheduleRunActive(rs[0].Status)
+		})
+		call(t, d.scheduleUpdate, map[string]any{"id": sc.ID, "enabled": false})
+		return runs[0]
+	}
+
+	// exit 1：条件不满足正常跳过（静默、不标未读）
+	skipRun := runCase("Skip exit 1", "echo 'skip: weekend'; exit 1", 10, time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC))
+	if skipRun.Status != store.ScheduleRunSkippedPrecheck || skipRun.Unread {
+		t.Fatalf("exit 1 should skip silently: %+v", skipRun)
+	}
+	if skipRun.PrecheckExit == nil || *skipRun.PrecheckExit != 1 {
+		t.Fatalf("expected precheckExit=1, got %+v", skipRun.PrecheckExit)
+	}
+
+	// exit 2：真实预检故障 -> 记 failed、标未读并保留输出
+	errRun := runCase("Fail exit 2", "echo 'ERROR: lark-cli network EOF' >&2; exit 2", 10, time.Date(2026, 12, 4, 9, 10, 0, 0, time.UTC))
+	if errRun.Status != store.ScheduleRunFailed || !errRun.Unread {
+		t.Fatalf("exit 2 should fail and mark unread: %+v", errRun)
+	}
+	if errRun.PrecheckExit == nil || *errRun.PrecheckExit != 2 {
+		t.Fatalf("expected precheckExit=2, got %+v", errRun.PrecheckExit)
+	}
+	if !strings.Contains(errRun.Summary, "code 2") || !strings.Contains(errRun.Summary, "lark-cli network EOF") {
+		t.Fatalf("unexpected failure summary: %q", errRun.Summary)
+	}
+	if !strings.Contains(errRun.PrecheckOut, "lark-cli network EOF") {
+		t.Fatalf("expected precheckOut preserved, got %q", errRun.PrecheckOut)
+	}
+
+	// 命令不存在（exit 127）-> 记 failed、标未读
+	missingRun := runCase("Fail missing cmd", "/nonexistent-posse-precheck-binary", 10, time.Date(2026, 12, 4, 9, 20, 0, 0, time.UTC))
+	if missingRun.Status != store.ScheduleRunFailed || !missingRun.Unread {
+		t.Fatalf("missing command should fail and mark unread: %+v", missingRun)
+	}
+	if missingRun.PrecheckExit == nil || *missingRun.PrecheckExit != 127 {
+		t.Fatalf("expected precheckExit=127, got %+v", missingRun.PrecheckExit)
+	}
+
+	// Precheck 自身超时（exit 124）-> 记 failed、标未读
+	timeoutRun := runCase("Fail timeout", "sleep 5", 1, time.Date(2026, 12, 4, 9, 30, 0, 0, time.UTC))
+	if timeoutRun.Status != store.ScheduleRunFailed || !timeoutRun.Unread {
+		t.Fatalf("precheck timeout should fail and mark unread: %+v", timeoutRun)
+	}
+	if timeoutRun.PrecheckExit == nil || *timeoutRun.PrecheckExit != 124 {
+		t.Fatalf("expected precheckExit=124, got %+v", timeoutRun.PrecheckExit)
+	}
+	if !strings.Contains(timeoutRun.Summary, "timed out after 1s") {
+		t.Fatalf("unexpected timeout summary: %q", timeoutRun.Summary)
+	}
+
+	if len(*prompts) != 0 {
+		t.Fatalf("none of skipped/failed prechecks should launch agent, launched=%d", len(*prompts))
 	}
 }

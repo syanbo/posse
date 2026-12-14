@@ -42675,7 +42675,7 @@ func (msgs Messages) SchedFieldTimezone() string {
 	return Catalog.Format(msgs.locale, "schedFieldTimezone", nil)
 }
 
-// SchedFieldPrecheck says "Optional precheck shell command (non-zero skips run with zero tokens)"
+// SchedFieldPrecheck says "Optional precheck shell command (exit 0 runs, 1 skips, other fails)"
 // in the language the app shows.
 //
 // Placeholder for the precheck command input.
@@ -42683,7 +42683,7 @@ func SchedFieldPrecheck() string {
 	return i18n.Say(func(l string) string { return In(l).SchedFieldPrecheck() })
 }
 
-// SchedFieldPrecheck says "Optional precheck shell command (non-zero skips run with zero tokens)"
+// SchedFieldPrecheck says "Optional precheck shell command (exit 0 runs, 1 skips, other fails)"
 // in the language of msgs.
 //
 // Placeholder for the precheck command input.

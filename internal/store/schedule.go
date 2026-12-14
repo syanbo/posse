@@ -17,7 +17,7 @@ type Schedule struct {
 	Timezone       string     `json:"timezone,omitempty"`
 	GraceMinutes   int        `json:"graceMinutes"`            // 休眠唤醒宽限分钟数；0 表示不补跑，默认 30
 	OverlapPolicy  string     `json:"overlapPolicy"`           // skip | queue | cancel_prev
-	PrecheckCmd    string     `json:"precheckCmd,omitempty"`   // 定时触发前门控 Shell；非 0 退出记 skipped_precheck
+	PrecheckCmd    string     `json:"precheckCmd,omitempty"`   // 定时触发前门控 Shell；0 执行，1 记 skipped_precheck，其它退出码或超时记 failed
 	PrecheckSec    int        `json:"precheckSec"`             // Precheck 超时秒数，默认 60
 	ProjectID      string     `json:"projectId"`               // 所属项目 ID
 	WorkspaceID    string     `json:"workspaceId,omitempty"`   // existing 模式目标工作区，或 new-per-run 参考工作区
