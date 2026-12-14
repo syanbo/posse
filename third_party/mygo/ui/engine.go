@@ -1083,11 +1083,21 @@ func (e *engine) frame(now time.Time) {
 	}
 	e.instant = false
 	e.themeFades = e.themeFades[:0]
-	if e.moved != e.hoverMoved {
+	if e.moved != e.hoverMoved || e.hoverLost {
 		// What moved, as a list scrolling, brought another element under
 		// the pointer: the frame paints it hovering, not the one it left.
+		// Posse: when rehovering after a hovered node was retired or departed
+		// (e.hoverLost), apply hover without starting a fresh color fade so
+		// rebuilt rows paint hovered on frame 1 with zero flicker.
 		// What that changes, as a button showing on the row, lays out.
-		e.rehover()
+		if e.hoverLost {
+			saved := e.instant
+			e.instant = true
+			e.rehover()
+			e.instant = saved
+		} else {
+			e.rehover()
+		}
 		e.layout()
 	}
 	e.paint()

@@ -1552,7 +1552,10 @@ func (e *engine) gone(id nodeID) {
 		e.pressed = 0
 	}
 	if e.hovered != 0 && e.within(e.hovered, id) {
-		e.setHover(0)
+		// Posse: defer hover leave and cursor update to the next frame's
+		// pre-paint rehover so Dynamic rebuilds do not flash the default cursor.
+		e.hovered, e.hoverLost = 0, true
+		e.wake()
 	}
 }
 

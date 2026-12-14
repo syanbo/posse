@@ -642,16 +642,31 @@ func (e *engine) deepHit(p Point) nodeID {
 	return e.hitAny(e.root, p, 0, 0, false)
 }
 
+// layoutPendingLayers lays out freshly mounted interactive layers before a
+// PointerDown event hit-tests them (OnPressOutside watchers and pressOutside). (Posse)
+func (e *engine) layoutPendingLayers() {
+	if e.inFrame || e.width <= 0 || e.height <= 0 {
+		return
+	}
+	for _, l := range e.layers {
+		if l.open && l.flags&layerNoInput == 0 && !e.n(l.root).laid {
+			e.layout()
+			return
+		}
+	}
+}
+
 // pressOutside dismisses the layers a press at p is outside of, from the
 // top, and reports whether one of them took the press.
 func (e *engine) pressOutside(p Point) bool {
 	if len(e.layers) == 0 {
 		return false
 	}
+	e.layoutPendingLayers()
 	layers := slices.Clone(e.layers)
 	for i := len(layers) - 1; i >= 0; i-- {
 		l := layers[i]
-		if !l.open || l.flags&layerNoInput != 0 {
+		if !l.open || l.waits || l.flags&layerNoInput != 0 {
 			continue
 		}
 		if e.inPanel(l, p) || e.hitIn(l.root, p, 0, 0) != 0 ||

@@ -153,3 +153,110 @@ func TestDoubleTapAndPresentMenusAndModalOpen(t *testing.T) {
 	// 5. TextGeneration is exported and callable
 	_ = TextGeneration()
 }
+
+// TestDynamicRebuildKeepsHoverAndCursorWithoutFlicker 验证 Dynamic 重建被悬停节点时，
+// 既不瞬间把指针闪回默认箭头，也不在下一帧先画出未悬停底色再重新淡入。Posse。
+func TestDynamicRebuildKeepsHoverAndCursorWithoutFlicker(t *testing.T) {
+	rev := NewSignal(0)
+	base := s.RGB(28, 28, 27)
+	hov := s.RGB(40, 40, 39)
+	tr := Animate(&Transition{Animation: Animation{Duration: 120 * time.Millisecond}, Colors: true})
+
+	tt := NewTester(func() {
+		th := *DarkTheme()
+		th.PointerCursor = true
+		Current().SetTheme(&th)
+		DynamicOn(rev.Get, func(_ int) {
+			row := Box().Key("row").Style(
+				s.Width(200), s.Height(36),
+				s.Background(base), s.Hover(s.Background(hov)),
+				tr,
+			).OnClick(func() {})
+			row.Children(func() { Text("Draft") })
+		})
+	}, 240, 80)
+	tt.Frame()
+
+	pt := Point{100, 18}
+	tt.MoveTo(pt)
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if cur := tt.Cursor(); cur != s.CursorPointer {
+		t.Fatalf("initial hover cursor = %v, want CursorPointer", cur)
+	}
+	wantPx := tt.Image().RGBAAt(180, 18)
+
+	// 触发整棵 Dynamic 重建：帧前不应闪成默认箭头，下一帧应直接画成悬停底色。
+	rev.Set(1)
+	if cur := tt.Cursor(); cur != s.CursorPointer {
+		t.Fatalf("cursor flashed to %v immediately after Dynamic rebuild", cur)
+	}
+	tt.Frame()
+	if cur := tt.Cursor(); cur != s.CursorPointer {
+		t.Fatalf("cursor after rebuild Frame = %v, want CursorPointer", cur)
+	}
+	if gotPx := tt.Image().RGBAAt(180, 18); gotPx != wantPx {
+		t.Fatalf("rebuilt hovered row painted %v, want %v (unhovered flash)", gotPx, wantPx)
+	}
+}
+
+// TestPressBeforeUnlaidAttachedLayerDoesNotDismiss 验证新挂载的 AttachTo 浮层在首帧布局前收到点击时，
+// pressOutside 会先完成布局，不会把点击误判为浮层外从而关闭下层菜单。Posse。
+func TestPressBeforeUnlaidAttachedLayerDoesNotDismiss(t *testing.T) {
+	open := NewSignal(false)
+	clicked := false
+	tt := NewTester(func() {
+		Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20)).Children(func() {
+			anchor := Button("Open").Style(s.Width(80), s.Height(28)).OnClick(func() {
+				open.Set(true)
+			})
+			DynamicOn(open.Get, func(on bool) {
+				if !on {
+					return
+				}
+				AttachTo(anchor, Placement{Side: SideBottom, Align: s.Start, Offset: 4}, func(menu Element) {
+					menu.Style(s.Width(160), s.Height(80), s.Background(s.RGB(40, 40, 40)))
+					menu.OnPressOutside(func() { open.Set(false) })
+					menu.Children(func() {
+						item := Box().Style(s.Width(160), s.Height(32)).Children(func() { Text("Codex") })
+						AttachTo(item, Placement{Side: SideRight, Align: s.Start, Offset: 4}, func(sub Element) {
+							sub.Style(s.Width(140), s.Height(60), s.Background(s.RGB(50, 50, 50)))
+							sub.Children(func() {
+								Button("PickModel").Style(s.Width(120), s.Height(32)).OnClick(func() {
+									clicked = true
+								})
+							})
+						})
+					})
+				})
+			})
+		})
+	}, 500, 300)
+	tt.Frame()
+
+	// 先打开一次记住目标按钮位置，再关闭并重开但不跑 Frame（模拟 markDirty 重建后、首帧布局前到达的点击）。
+	open.Set(true)
+	tt.Frame()
+	r, ok := tt.Find("PickModel")
+	if !ok {
+		t.Fatal("PickModel not found")
+	}
+	pt := Point{r.X + r.W/2, r.Y + r.H/2}
+
+	open.Set(false)
+	tt.Frame()
+	open.Set(true)
+	// 不调用 tt.Frame()，直接在新浮层未布局时点击目标按钮。
+	tt.Press(pt, 0)
+	tt.Frame()
+	tt.Release(pt)
+	tt.Frame()
+
+	if !open.Peek() {
+		t.Fatal("unlaid attached layer dismissed menu on press inside its real bounds")
+	}
+	if !clicked {
+		t.Fatal("button inside freshly mounted attached layer did not receive OnClick")
+	}
+}

@@ -370,6 +370,11 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 	if ev.Kind == platform.PointerDown || ev.Kind == platform.WebViewPress {
 		e.modTapCancel()
 	}
+	if ev.Kind == platform.PointerDown {
+		// Posse: lay out freshly mounted interactive layers before PointerDown
+		// watchers (OnPressOutside) and pressOutside hit-test them.
+		e.layoutPendingLayers()
+	}
 	if ev.Kind == platform.KeyPressed || ev.Kind == platform.KeyReleased || ev.Kind == platform.SurfaceBlur {
 		e.byPosition(&ev)
 	}
@@ -842,6 +847,11 @@ func hoverHas(chain []movingRef, r movingRef) bool {
 // updateCursor shows the cursor of the innermost hovered node that sets
 // one.
 func (e *engine) updateCursor() {
+	if e.hoverLost {
+		// Posse: hovered node was just retired/departed; wait for pre-paint
+		// rehover instead of flashing the default cursor mid-rebuild.
+		return
+	}
 	c := style.CursorDefault
 	pointer := e.theme != nil && e.theme.PointerCursor
 	// Posse: Theme.PointerCursor 下应用内值拖拽显示抓握手形指针

@@ -134,7 +134,10 @@ func (el Element) PassThrough[V BoolValue](v V) Element {
 				return
 			}
 			e.inputOf(id).pass = on
-			e.rehover()
+			// Posse: avoid hit-testing an unlaid tree mid-rebuild when PassThrough is set during construction.
+			if e.n(id).laid {
+				e.rehover()
+			}
 		})
 	}
 	return el

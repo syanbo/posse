@@ -52,7 +52,10 @@ func (el Element) IgnoreInput[V BoolValue](v V) Element {
 			if on && e.focused != 0 && e.within(e.focused, id) {
 				e.setFocus(0, false)
 			}
-			e.rehover()
+			// Posse: avoid hit-testing an unlaid tree mid-rebuild when IgnoreInput is set during construction.
+			if e.n(id).laid {
+				e.rehover()
+			}
 		})
 	}
 	return el
