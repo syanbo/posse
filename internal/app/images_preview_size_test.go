@@ -5,6 +5,11 @@ import (
 	"image"
 	"image/png"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"posse/internal/media"
 )
 
 func TestImagePreviewWidthBalancedWideAndTall(t *testing.T) {
@@ -57,5 +62,68 @@ func TestImageBytesInfo(t *testing.T) {
 	}
 	if got := imageMetaText(info); got == "" {
 		t.Fatalf("expected non-empty imageMetaText")
+	}
+}
+
+// 右侧图片面板悬停高图（如 922×2000 解码位图）时，预览图按等比高度渲染，底栏元信息完整留在视口内。
+func TestImagePreviewViewRespectsFittedHeight(t *testing.T) {
+	a := previewApp(t)
+	bm := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 922, 2000)))
+	a.images.hover = "k1"
+	a.images.bigKey = "k1"
+	a.images.big = bm
+	a.images.bigInfo = imageInfo{w: 1179, h: 2556, format: "png", bytes: 420 * 1024}
+
+	tt := newTester(func() {
+		body := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+		body.Children(func() {
+			ui.DynamicOn(a.sigs.hoverPreviewSig().Get, func(uint64) {
+				a.imagePreview(body)
+			})
+		})
+	}, 1200, 800)
+	tt.Frame()
+	a.markHoverPreviewDirty()
+	tt.Frame()
+
+	meta := imageMetaText(a.images.bigInfo)
+	r, ok := tt.Find(meta)
+	if !ok {
+		t.Fatalf("image panel preview missing meta text %q; texts=%v", meta, tt.Texts())
+	}
+	if r.Y <= 0 || r.Y+r.H > 800 {
+		t.Fatalf("image panel preview meta overflowed viewport (raw bitmap height leaked): meta rect=%+v", r)
+	}
+}
+
+// 右侧图片面板列表里的竖屏长图缩略图（如 512×1110 位图）必须按 thumbMaxH（240pt）封顶高度，不能沿用位图原始像素高度留出大片空白。
+func TestImagesPanelThumbRespectsFittedHeight(t *testing.T) {
+	a := previewApp(t)
+	bm := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 512, 1110)))
+	cur := &terminalInfo{ID: "t1", Agent: "claude"}
+	a.images.term = cur.ID
+	a.images.poll.at = time.Now()
+	a.images.found = true
+	a.images.madeAll = 1
+	a.images.made = []imageItem{{
+		Item:  media.Item{Key: "k1", Label: "tall.png", Path: "/tmp/tall.png"},
+		thumb: bm,
+	}}
+
+	tt := newTester(func() {
+		ui.Box().Style(style.Width(panelWidth), style.Height(800)).Children(func() {
+			a.imagesPanel(cur)
+		})
+	}, panelWidth, 800)
+	tt.Frame()
+	tt.Frame()
+
+	r, ok := tt.Find("tall.png")
+	if !ok {
+		t.Fatalf("images panel missing label %q; texts=%v", "tall.png", tt.Texts())
+	}
+	// 头部 + 分段约 90pt，缩略图上限 240pt，文件名标签应在 400pt 以内；若漏传 Height 会被撑到 > 1100pt。
+	if r.Y <= 0 || r.Y+r.H > 450 {
+		t.Fatalf("images panel thumb height leaked raw bitmap height: label rect=%+v", r)
 	}
 }

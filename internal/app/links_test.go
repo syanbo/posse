@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"posse/internal/files"
 	"posse/internal/rpc"
@@ -772,6 +773,42 @@ func TestPlaceHoverPreview(t *testing.T) {
 	iw, ih := with.imgW, with.rect.H-2*hoverPreviewPad-hoverPreviewMeta
 	if d := iw/ih - 1600.0/900; d > 0.02 || d < -0.02 {
 		t.Fatalf("caption changed the picture aspect: %v", iw/ih)
+	}
+	if math.Abs(float64(with.imgH-ih)) > 0.5 {
+		t.Fatalf("imgH = %v, want %v", with.imgH, ih)
+	}
+}
+
+// 终端悬停高图（如手机竖屏截图 922×2000）时，ui.Image 显式按缩放高度布局，不能沿用位图原始像素高度把预览框撑出视口并留下大片空白。
+func TestHoverPreviewViewRespectsFittedHeight(t *testing.T) {
+	a := previewApp(t)
+	bm := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 922, 2000)))
+	const path = "/tmp/tall-phone.png"
+	a.hoverImage = path
+	a.hoverTerm = "t1"
+	a.previews = map[string]*ui.Bitmap{path: bm}
+	a.hoverInfo = map[string]imageInfo{path: {w: 1179, h: 2556, format: "png", bytes: 420 * 1024}}
+
+	tt := newTester(func() {
+		area := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+		area.Children(func() {
+			ui.DynamicOn(a.sigs.hoverPreviewSig().Get, func(uint64) {
+				a.hoverPreviewView(area, "t1")
+			})
+		})
+	}, 1000, 800)
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 200, Y: 400})
+	a.markHoverPreviewDirty()
+	tt.Frame()
+
+	meta := imageMetaText(a.hoverInfo[path])
+	r, ok := tt.Find(meta)
+	if !ok {
+		t.Fatalf("hover preview missing meta text %q; texts=%v", meta, tt.Texts())
+	}
+	if r.Y <= 0 || r.Y+r.H > 800 {
+		t.Fatalf("hover preview meta overflowed viewport (raw bitmap height leaked): meta rect=%+v", r)
 	}
 }
 

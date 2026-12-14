@@ -880,7 +880,7 @@ func (a *app) hoverPreviewView(area ui.Element, termID string) {
 		extra = hoverPreviewMeta
 	}
 	layout := placeHoverPreview(b.W, b.H, x, y, origW, origH, extra)
-	if layout.imgW <= 0 {
+	if layout.imgW <= 0 || layout.imgH <= 0 {
 		a.hoverPreviewAnimated = ""
 		return
 	}
@@ -894,7 +894,7 @@ func (a *app) hoverPreviewView(area ui.Element, termID string) {
 	}
 	box.Children(func() {
 		ui.Column().Style(style.Gap(4), style.Width(cardW), style.Align(style.Center)).Children(func() {
-			ui.Image(bm).Style(style.Width(layout.imgW), style.Radius(rRow))
+			ui.Image(bm).Style(style.Width(layout.imgW), style.Height(layout.imgH), style.Radius(rRow))
 			if info.w > 0 {
 				ui.Text(imageMetaText(info)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			}
@@ -928,6 +928,7 @@ const hoverPreviewPad = 6
 type hoverPreviewLayout struct {
 	rect ui.Rect
 	imgW float32
+	imgH float32
 }
 
 // placeHoverPreview 算悬停预览外框的位置和大小（相对终端区域 bw×bh，指针在 x,y，图片原图 iw×ih）。
@@ -956,6 +957,7 @@ func placeHoverPreview(bw, bh, x, y, iw, ih, extra float32) hoverPreviewLayout {
 		return hoverPreviewLayout{
 			rect: ui.Rect{X: x + side, Y: y + below, W: cw + pad, H: h + pad + extra},
 			imgW: w,
+			imgH: h,
 		}
 	}
 	clamp := func(v, size, limit float32) float32 { return max(edge, min(v, limit-size-edge)) }
@@ -974,6 +976,7 @@ func placeHoverPreview(bw, bh, x, y, iw, ih, extra float32) hoverPreviewLayout {
 		best = hoverPreviewLayout{
 			rect: ui.Rect{X: px, Y: py, W: boxW, H: boxH},
 			imgW: w,
+			imgH: h,
 		}
 	}
 	try(fullW, bh-(y+below)-edge-pad, func(w, h float32) (float32, float32) { return clamp(x+side, w, bw), y + below })
@@ -988,6 +991,7 @@ func placeHoverPreview(bw, bh, x, y, iw, ih, extra float32) hoverPreviewLayout {
 		return hoverPreviewLayout{
 			rect: ui.Rect{X: edge, Y: edge, W: cw + pad, H: h + pad + extra},
 			imgW: w,
+			imgH: h,
 		}
 	}
 	return best

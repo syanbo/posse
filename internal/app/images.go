@@ -524,12 +524,14 @@ func (a *app) imageGroup(items []imageItem) {
 				// 竖的截图按比例缩到限高，居中放，不让一张占满整栏
 				w, h := item.thumb.Size()
 				dw := float32(244)
-				if dh := dw * float32(h) / float32(max(w, 1)); dh > thumbMaxH {
+				dh := dw * float32(h) / float32(max(w, 1))
+				if dh > thumbMaxH {
 					dw = dw * thumbMaxH / dh
+					dh = thumbMaxH
 				}
 				ui.Row().Style(s.Justify(s.Center)).Children(func() {
 					ui.Box().Children(func() {
-						ui.Image(item.thumb).Style(s.Width(dw), s.Radius(rRow))
+						ui.Image(item.thumb).Style(s.Width(dw), s.Height(dh), s.Radius(rRow))
 						if item.Video {
 							playBadge()
 						}
@@ -628,6 +630,7 @@ func (a *app) imagePreview(body ui.Element) {
 		v.previewAnimatedKey = ""
 		return
 	}
+	dh := dw * float32(h) / float32(max(w, 1))
 	cardW := dw
 	if v.bigInfo.w > 0 {
 		availW := float32(imagePreviewMaxW)
@@ -649,7 +652,7 @@ func (a *app) imagePreview(body ui.Element) {
 		ui.Column().Style(s.Gap(4), s.Width(cardW), s.Align(s.Center)).Children(func() {
 			// 动图在外层的 Draw 里换帧，里面的图片画的就是这一帧
 			ui.Box().Draw(func(p *ui.Painter, r ui.Rect) { animate(p, anim) }).Children(func() {
-				ui.Image(v.big).Style(s.Width(dw), s.Radius(rSmall)) // 外框内边距 8：12 - 8
+				ui.Image(v.big).Style(s.Width(dw), s.Height(dh), s.Radius(rSmall)) // 外框内边距 8：12 - 8
 			})
 			if v.bigInfo.w > 0 {
 				mutedText(imageMetaText(v.bigInfo), s.SingleLine(true))

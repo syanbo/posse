@@ -753,7 +753,7 @@ func (r mdView) image(im *mdImg, link string, alone bool) {
 			if im.width.v > 0 && !im.width.pct && im.height.v > 0 && !im.height.pct {
 				ratio = im.width.v / im.height.v
 			}
-			img.Style(mygostyle.AspectRatio(ratio))
+			img.Style(mygostyle.Height(mygostyle.Auto), mygostyle.AspectRatio(ratio))
 		}
 		if im.alt != "" {
 			img.Label(im.alt)
