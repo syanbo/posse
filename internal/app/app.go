@@ -411,8 +411,9 @@ type app struct {
 	// viewed 按终端记 Codex 会话看过的图片路径，终端里只打印了文件名时靠它找到文件，见 viewed.go
 	viewed map[string]*viewedImages
 	// 悬停在终端里的图片链接上时预览：hoverImage 是图片路径，previews 是解码好的预览
-	hoverImage string
-	hoverTerm  string // 悬停的是哪个终端里的链接：分栏时预览只画在那一栏
+	hoverImage           string
+	hoverTerm            string // 悬停的是哪个终端里的链接：分栏时预览只画在那一栏
+	hoverPreviewAnimated string // 已播过入场动画的悬停预览图路径，避免同图重建重播淡入
 	// focusTerm 让下一帧把焦点交给终端：从文件栏拖文件进来后接着就能打字
 	focusTerm      bool
 	previews       map[string]*ui.Bitmap

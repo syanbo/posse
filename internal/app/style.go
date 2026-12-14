@@ -1071,21 +1071,40 @@ func activePaneBorderColor(t *ui.Theme) style.Color {
 	return t.Accent.Alpha(0.45)
 }
 
-// floating 是浮在内容上面的卡片（右侧面板、链接卡片、图片预览）：顶栏底色、描边和投影，位置由调用方定。
-// 深色下不画白框，用 1px 内高光（像边缘接到顶光）配深而散的投影；浅色下是细外环加投影。
-// 出现时淡入并从 97% 放大到原大（160ms，只播一次，之后不再请求帧）；自己带动画的调用方（右侧面板）
-// 之后再设 Opacity、Transform 会盖掉这里的。
-func floating(e ui.Element) ui.Element {
+// floatingStatic 应用与 floating 相同的浮层表面样式与默认指针（阻断空白区悬停/点击穿透到底层终端或编辑器），
+// 但不挂入场 Keyframes，供自带动画（右侧面板）或外层重建保活的浮层使用。
+func floatingStatic(e ui.Element) ui.Element {
 	_, p := curPalette()
-	opacity := ui.Keyframes(popInFrames, ui.KeyframeOptions{NonMotion: true})
-	scale := ui.Keyframes(popInScaleFrames)
 	e.Style(
 		style.Radius(rCard),
 		style.Background(p.raised),
+		style.Cursor(style.CursorDefault),
+	)
+	return elevFloat(e)
+}
+
+// floating 是浮在内容上面的卡片（链接卡片、图片预览、弹窗等）：顶栏底色、描边和投影，位置由调用方定。
+// 深色下不画白框，用 1px 内高光（像边缘接到顶光）配深而散的投影；浅色下是细外环加投影。
+// 出现时淡入并从 97% 放大到原大（160ms，只播一次）；自带 LiveOpacity/LivePose 的调用方（右侧面板）
+// 或会在打开期间原地重建的浮层应改用 floatingStatic / floatingOnce，避免重复绑定或重播闪透明。
+func floating(e ui.Element) ui.Element {
+	opacity := ui.Keyframes(popInFrames, ui.KeyframeOptions{NonMotion: true})
+	scale := ui.Keyframes(popInScaleFrames)
+	return floatingStatic(e).Style(
 		ui.LiveOpacity(opacity),
 		ui.LivePose(ui.AnimatedPose{Scale: scale}),
 	)
-	return elevFloat(e)
+}
+
+// floatingOnce 仅在首次显示时播放 floating 入场动画，同一次打开期间若因外层重建重新挂载则走 floatingStatic 保活。
+func floatingOnce(e ui.Element, shown *bool) ui.Element {
+	if shown != nil && *shown {
+		return floatingStatic(e)
+	}
+	if shown != nil {
+		*shown = true
+	}
+	return floating(e)
 }
 
 var (

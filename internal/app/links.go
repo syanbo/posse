@@ -470,6 +470,7 @@ type linkCard struct {
 	previewMaxH, previewH, chromeH float32
 	areaW, areaH                   float32
 	term                           string // 点的是哪个终端里的链接：分栏时卡片只画在那一栏
+	animated                       bool   // 本次打开已播过入场动画，布局回读或刷脏重建不再重播
 }
 
 const (
@@ -574,7 +575,7 @@ func (a *app) linkCardView(area ui.Element, termID string) {
 	if b.W > 0 {
 		x = max(8, min(x, b.W-width-8))
 	}
-	el := floating(ui.Column().Style(style.Position(style.Absolute), style.Left(x), style.Width(width), style.Padding(6), style.Gap(2)))
+	el := floatingOnce(ui.Column().Style(style.Position(style.Absolute), style.Left(x), style.Width(width), style.Padding(6), style.Gap(2)), &card.animated)
 	// 往空间大的一边弹：往上时卡片的下边贴着点击处上方，卡片多高都对得上；往下时顶边贴着点击处下方。
 	// 图片预览压到那一边放得下整张卡片，下面的按钮不被挤出窗口
 	const upGap, downGap, edge = 10, 14, 8
@@ -859,9 +860,13 @@ func (a *app) hoverPreviewView(area ui.Element, termID string) {
 	ptr := trackAreaPointer(area)
 	bm := a.previews[a.hoverImage]
 	if a.hoverImage == "" || bm == nil || a.linkCard != nil || a.hoverTerm != termID {
+		if a.hoverTerm == "" || a.hoverTerm == termID || a.hoverImage == "" || a.linkCard != nil {
+			a.hoverPreviewAnimated = ""
+		}
 		return
 	}
 	if !ptr.valid {
+		a.hoverPreviewAnimated = ""
 		return
 	}
 	x, y := ptr.x, ptr.y
@@ -878,10 +883,18 @@ func (a *app) hoverPreviewView(area ui.Element, termID string) {
 	}
 	layout := placeHoverPreview(b.W, b.H, x, y, origW, origH, extra)
 	if layout.imgW <= 0 {
+		a.hoverPreviewAnimated = ""
 		return
 	}
 	cardW := layout.rect.W - 2*hoverPreviewPad
-	floating(ui.Box().Style(style.Position(style.Absolute), style.Left(layout.rect.X), style.Top(layout.rect.Y), style.Padding(hoverPreviewPad))).Children(func() {
+	box := ui.Box().Style(style.Position(style.Absolute), style.Left(layout.rect.X), style.Top(layout.rect.Y), style.Padding(hoverPreviewPad)).IgnoreInput(true)
+	if a.hoverPreviewAnimated == a.hoverImage {
+		floatingStatic(box)
+	} else {
+		a.hoverPreviewAnimated = a.hoverImage
+		floating(box)
+	}
+	box.Children(func() {
 		ui.Column().Style(style.Gap(4), style.Width(cardW), style.Align(style.Center)).Children(func() {
 			ui.Image(bm).Style(style.Width(layout.imgW), style.Radius(rRow))
 			if info.w > 0 {

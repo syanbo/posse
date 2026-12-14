@@ -101,10 +101,11 @@ func atCandidatesWithRoles(d *discDetail, members []discMember, roles []store.Bo
 
 // atState 是输入框里 @ 候选的状态。
 type atState struct {
-	hot     int  // 高亮的一项
-	skip    int  // 按 Esc 关掉的那次 @ 的位置加一：接着打字不再弹，光标离开它（删掉、打了空格）后清掉
-	caretTo int  // 下一帧把光标放到这里（选了候选、改了正文之后），-1 是不动
-	focus   bool // 下一帧把焦点还给输入框（点了候选）
+	hot      int  // 高亮的一项
+	skip     int  // 按 Esc 关掉的那次 @ 的位置加一：接着打字不再弹，光标离开它（删掉、打了空格）后清掉
+	caretTo  int  // 下一帧把光标放到这里（选了候选、改了正文之后），-1 是不动
+	focus    bool // 下一帧把焦点还给输入框（点了候选）
+	animated bool // 本次弹出已播过入场动画，上下键切换或继续过滤不再重播
 }
 
 // pickAt 选中一项：
@@ -175,7 +176,7 @@ func (a *app) atPopup(d *discDetail, box ui.Element, cands []atCandidate, at int
 	b := &a.disc
 	hot := min(b.at.hot, len(cands)-1)
 	panel := ui.Column().Key("at-popup").Style(s.Position(s.Absolute), s.Left(12), s.Bottom(box.Bounds().H+6), s.Width(sz(300)), s.Padding(6), s.Gap(2))
-	floating(panel).Children(func() {
+	floatingOnce(panel, &b.at.animated).Children(func() {
 		for i, x := range cands {
 			x := x
 			row := ui.Row().Key(fmt.Sprint("at-", i)).Style(s.Gap(8), s.Padding(6, 8), s.Radius(rRow), s.Align(s.Center), hoverColorTransition).Role(ui.RoleButton)

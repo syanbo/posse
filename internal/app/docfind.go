@@ -12,13 +12,14 @@ import (
 // ⌘F 打开，回车、⌘G 下一个，⇧回车、⇧⌘G 上一个，Esc 关闭；不分大小写。
 // 命中由视图自己数：Markdown 预览在搭界面时按顺序数（total），Annotate 的行是按需搭的，预先算好。
 type docFind struct {
-	open   bool
-	query  string
-	cur    int  // 当前是第几个命中
-	n      int  // 上一帧数到的命中数，跳转按它算
-	total  int  // 这一帧正在数的命中数
-	focus  bool // 下一帧把焦点给输入框
-	scroll bool // 把当前命中滚进视野
+	open     bool
+	query    string
+	cur      int  // 当前是第几个命中
+	n        int  // 上一帧数到的命中数，跳转按它算
+	total    int  // 这一帧正在数的命中数
+	focus    bool // 下一帧把焦点给输入框
+	scroll   bool // 把当前命中滚进视野
+	animated bool // 本次打开已播过入场动画，输入检索词重建不再重播
 }
 
 // words 是交给 markRanges 的搜索词；栏关着或没输入时为空。
@@ -125,17 +126,18 @@ func (f *docFind) reveal(el ui.Element, from int) ui.Element {
 // 关闭时把键盘焦点还给所属文档容器 scope，避免焦点归零后再次按 ⌘F 或方向键失效。
 func (f *docFind) bar(a *app, scope ui.Element) {
 	if !f.open {
+		f.animated = false
 		return
 	}
 	a.findBar(findBarSpec{
 		key: "doc-find", label: L().FilesFind(), right: findBarRight,
-		query: &f.query, focus: &f.focus,
+		query: &f.query, focus: &f.focus, animated: &f.animated,
 		changed: func() { f.cur, f.scroll = 0, true },
 		submit:  func() { f.step(1) }, submitBack: func() { f.step(-1) },
 		up: func() { f.step(-1) }, down: func() { f.step(1) },
 		upTip: a.withKey(L().FilesFindPrevious(), "editor.findPrevious"), downTip: a.withKey(L().FilesFindNext(), "editor.findNext"),
 		close: func() {
-			f.open = false
+			f.open, f.animated = false, false
 			if scope != (ui.Element{}) {
 				scope.Focus()
 			}
@@ -161,6 +163,7 @@ type findBarSpec struct {
 	right      float32
 	query      *string
 	focus      *bool // 为真时这一帧把焦点给输入框
+	animated   *bool // 本次打开是否已播过入场动画
 	// changed 在输入框改了之后调用；submit、submitBack 是回车、⇧回车；up、down 是两个箭头按钮
 	changed, submit, submitBack, up, down, close func()
 	upTip, downTip                               string
@@ -176,8 +179,8 @@ func syncFieldBox(value *string, placeholder string, width float32, clearable bo
 
 // findBar 画浮在视图右上角的查找栏。
 func (a *app) findBar(s findBarSpec) {
-	panel := floating(ui.Column().Key(s.key).Style(style.Position(style.Absolute), style.Top(8), style.Right(s.right), style.Padding(4), style.Gap(2))).
-		Role(ui.RoleToolbar).Label(s.label).Style(style.Cursor(style.CursorDefault))
+	panel := floatingOnce(ui.Column().Key(s.key).Style(style.Position(style.Absolute), style.Top(8), style.Right(s.right), style.Padding(4), style.Gap(2)), s.animated).
+		Role(ui.RoleToolbar).Label(s.label)
 	panel.Children(func() {
 		ui.Row().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
 			in := syncFieldBox(s.query, s.label, 220, false, nil)

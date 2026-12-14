@@ -71,8 +71,9 @@ func (p *panelPoll) done() {
 const panelWidth = 280
 
 // rightPanel 是右侧面板的外框：浮在终端右侧的卡片，有标题和关闭按钮，body 自己决定滚动。
+// 滑入与淡入动画统一由 mainBody 的 panelAnim 驱动，外框用 floatingStatic 避免与 Keyframes 冲突。
 func (a *app) rightPanel(title string, body func()) ui.Element {
-	return floating(ui.Column().Style(s.Position(s.Absolute), s.Top(8), s.Right(8), s.Bottom(8), s.Width(panelWidth))).Children(func() {
+	return floatingStatic(ui.Column().Style(s.Position(s.Absolute), s.Top(8), s.Right(8), s.Bottom(8), s.Width(panelWidth))).Children(func() {
 		ui.Row().Style(s.Padding(16, 12, 12, 16), s.Gap(8), s.Align(s.Center)).Children(func() {
 			cardTitle(title).Style(s.Grow(1))
 			iconButtonSized(iconClose, L().CommonClose(), compactBox(), smallIcon()).OnClick(func() {

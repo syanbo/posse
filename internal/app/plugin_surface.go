@@ -116,17 +116,18 @@ type pluginSurfaceSession struct {
 	deviceName string
 	stateKey   string
 
-	mu          sync.Mutex
-	sessionID   string
-	conn        net.Conn
-	ring        *plugin.SHMRing
-	cancel      context.CancelFunc
-	closed      bool
-	result      plugin.SurfaceOpenResult
-	loading     bool
-	err         string
-	status      string
-	statusUntil time.Time
+	mu                  sync.Mutex
+	sessionID           string
+	conn                net.Conn
+	ring                *plugin.SHMRing
+	cancel              context.CancelFunc
+	closed              bool
+	result              plugin.SurfaceOpenResult
+	loading             bool
+	err                 string
+	status              string
+	statusUntil         time.Time
+	statusAnimatedUntil time.Time // 已播过入场动画的状态提示截止时间，防止 250ms 轮询反复重播淡入
 
 	buf             pluginSurfaceBuffer
 	bitmap          *ui.Bitmap
@@ -1255,10 +1256,19 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 
 			owner.reactive(func() {
 				if s.status != "" && time.Now().Before(s.statusUntil) {
-					floating(ui.Box().Style(style.Position(style.Absolute), style.Top(8), style.Left(pageGap), style.Padding(4, 8))).Children(func() {
+					toast := ui.Box().Style(style.Position(style.Absolute), style.Top(8), style.Left(pageGap), style.Padding(4, 8)).IgnoreInput(true)
+					if s.statusAnimatedUntil.Equal(s.statusUntil) {
+						floatingStatic(toast)
+					} else {
+						s.statusAnimatedUntil = s.statusUntil
+						floating(toast)
+					}
+					toast.Children(func() {
 						smallText(s.status, style.Palette.Text, style.SingleLine(true))
 					})
 					ui.OnCleanup(c.After(250*time.Millisecond, owner.markDirty))
+				} else {
+					s.statusAnimatedUntil = time.Time{}
 				}
 			})
 			ui.DynamicOn(func() *pluginCapturePreview {
@@ -1873,11 +1883,19 @@ func (a *app) pluginApprovalBar(pluginID, deviceID string) {
 		}
 	}
 	if req == nil {
+		owner.plugins.approvalAnimatedID = ""
 		return
 	}
 	m := L()
 
-	floating(ui.Row().Key("plugin-appr:"+req.ID).Style(style.Padding(8, 12), style.Gap(8), style.Align(style.Center))).Children(func() {
+	bar := ui.Row().Key("plugin-appr:"+req.ID).Style(style.Padding(8, 12), style.Gap(8), style.Align(style.Center))
+	if owner.plugins.approvalAnimatedID == req.ID {
+		floatingStatic(bar)
+	} else {
+		owner.plugins.approvalAnimatedID = req.ID
+		floating(bar)
+	}
+	bar.Children(func() {
 		smallText(m.DeviceApprovalPrompt(req.Summary), style.Palette.Text, style.Grow(1), style.Shrink(1))
 		pressable(accentButton(m.DeviceApprovalAllowOnce())).Style(style.NoShrink(true)).OnClick(func() {
 			owner.decidePluginApproval(req.ID, plugin.ApproveOnce)

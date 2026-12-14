@@ -622,3 +622,126 @@ func TestReviewWebDeviceStageScalesToViewport(t *testing.T) {
 		t.Fatalf("deviceStage zoom = %v, want < 1 to fit 460px viewport", wd.zoom)
 	}
 }
+
+// TestReviewRightPanelNoOpacityFlashAndBlocksTerminalCursor 验证右侧浮层面板：
+// 1. 滑入落定（settled 翻转）与打开后任意 markDirty 重建均不会重播 floating 的 0→1 透明闪烁；
+// 2. 指针悬停在面板空白区时保持默认箭头，不穿透到底层终端显示 I-beam（CursorText）。
+func TestReviewRightPanelNoOpacityFlashAndBlocksTerminalCursor(t *testing.T) {
+	a := previewApp(t)
+	previewHistory(a, "")
+	a.selected = "w1"
+	a.state.RightPanel = ""
+
+	tt := newPreviewTester(a, true)
+	settle(tt)
+
+	// 打开右侧面板并推进越过 180ms 滑入落定（触发 settled: false -> true 重建）。
+	a.state.RightPanel = panelUsage
+	a.markDirty()
+	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+
+	titleR, ok := tt.Find(L().UsageToolsTitle())
+	if !ok {
+		t.Fatalf("usage panel title not found; texts=%v", tt.Texts())
+	}
+	// 在标题文字矩形内挑最亮的字形像素（newPreviewTester 使用 2x 缩放，逻辑坐标需乘缩放比）：
+	// 面板打开时为高亮前景字，若重播 0→1 淡入或关闭会显著变暗。
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 1200
+	sampleX, sampleY := int((titleR.X+4)*scale), int((titleR.Y+titleR.H/2)*scale)
+	maxLuma := -1
+	for y := int(titleR.Y * scale); y < int((titleR.Y+titleR.H)*scale); y++ {
+		for x := int(titleR.X * scale); x < int((titleR.X+titleR.W)*scale); x++ {
+			c := img.RGBAAt(x, y)
+			luma := int(c.R) + int(c.G) + int(c.B)
+			if luma > maxLuma {
+				maxLuma, sampleX, sampleY = luma, x, y
+			}
+		}
+	}
+	wantPx := img.RGBAAt(sampleX, sampleY)
+
+	// 推进 16ms/33ms（若仍叠挂 floating Keyframes，此时会在 0→1 淡入低透明度处暴露闪烁）。
+	for _, dt := range []time.Duration{16 * time.Millisecond, 33 * time.Millisecond} {
+		tt.Advance(dt)
+		tt.Frame()
+		if got := tt.Image().RGBAAt(sampleX, sampleY); got != wantPx {
+			t.Fatalf("right panel flashed after settle+%v: got %v, want %v", dt, got, wantPx)
+		}
+	}
+
+	// 打开期间发生 markDirty 重建（模拟 3s 轮询或点击刷新），面板透明度必须保持稳定。
+	a.markDirty()
+	tt.Frame()
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	if got := tt.Image().RGBAAt(sampleX, sampleY); got != wantPx {
+		t.Fatalf("right panel flashed after markDirty rebuild: got %v, want %v", got, wantPx)
+	}
+
+	// cardTitle 带 Grow(1)，右端（titleR.X+titleR.W-8）即标题栏文字与关闭按钮之间的空白区；
+	// 指针移到标题栏空白处与面板下部空白区，必须返回默认箭头，不能透出终端的 CursorText。
+	blankX := titleR.X + titleR.W - 8
+	for _, pt := range []ui.Point{
+		{X: blankX, Y: titleR.Y + titleR.H/2},
+		{X: blankX, Y: titleR.Y + 320},
+	} {
+		tt.MoveTo(pt)
+		tt.Frame()
+		if cur := tt.Cursor(); cur != style.CursorDefault {
+			t.Fatalf("cursor over right panel blank area %v = %v, want CursorDefault", pt, cur)
+		}
+	}
+
+	// 确认采样点在关闭面板后确实露出不同底色，防止采样点落到面板外造成假阳性。
+	a.state.RightPanel = ""
+	a.markDirty()
+	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if closedPx := tt.Image().RGBAAt(sampleX, sampleY); closedPx == wantPx {
+		t.Fatalf("sample point (%d,%d) had identical color when closed: %v", sampleX, sampleY, closedPx)
+	}
+}
+
+// TestReviewFloatingOnceSurvivesRebuildWithoutFlash 验证 floatingOnce 仅首次打开播放入场动画，
+// 原地重建时保持完全不透明不闪白/闪透，并阻断空白区光标穿透下层文本控件。
+func TestReviewFloatingOnceSurvivesRebuildWithoutFlash(t *testing.T) {
+	rev := ui.NewSignal(0)
+	shown := false
+
+	tt := newTester(func() {
+		ui.Current().SetTheme(posseTheme(true))
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(240, 60, 60)), style.Cursor(style.CursorText)).Children(func() {
+			ui.DynamicOn(rev.Get, func(int) {
+				floatingOnce(ui.Column().Style(style.Position(style.Absolute), style.Top(20), style.Left(20), style.Width(200), style.Height(120)), &shown)
+			})
+		})
+	}, 300, 200)
+	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+
+	wantPx := tt.Image().RGBAAt(120, 80)
+	if wantPx.R > 100 {
+		t.Fatalf("floatingOnce did not cover red backdrop after settle: %v", wantPx)
+	}
+
+	// 触发外层重建：不应重新从 opacity=0 淡入露出底下的红底。
+	rev.Set(1)
+	tt.Frame()
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	if got := tt.Image().RGBAAt(120, 80); got != wantPx {
+		t.Fatalf("floatingOnce flashed on rebuild: got %v, want %v", got, wantPx)
+	}
+
+	// 空白区悬停应显示 CursorDefault，而非穿透到底层的 CursorText。
+	tt.MoveTo(ui.Point{X: 120, Y: 80})
+	tt.Frame()
+	if cur := tt.Cursor(); cur != style.CursorDefault {
+		t.Fatalf("cursor over floatingOnce blank area = %v, want CursorDefault", cur)
+	}
+}

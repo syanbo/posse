@@ -240,7 +240,7 @@ func (a *app) logPanel(w *workspace, body ui.Element) {
 	_, p := curPalette()
 	h := a.logPanelHeight(body.Bounds().H)
 	heightSig := ui.NewSignal(h)
-	panel := elevSheet(ui.Column().Key("log-panel").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(heightSig.Get), style.Background(p.card)))
+	panel := elevSheet(ui.Column().Key("log-panel").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(heightSig.Get), style.Background(p.card), style.Cursor(style.CursorDefault)))
 	panel.Children(func() {
 		ui.Row().Style(style.Height(sz(34)), style.NoShrink(true), style.Padding(0, 12, 0, 8), style.Gap(2), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
 			// 点 × 会在这次遍历里关掉文件历史：遍历副本

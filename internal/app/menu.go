@@ -695,13 +695,6 @@ func contextMenuOverlay(owner *ui.Element, st *menuState, build func(m *popMenu)
 	})
 }
 
-// floatingStatic 应用与 floating 相同的浮层表面样式，但不重播入场缩放/淡入动画（用于外层重建时原地保活已打开的菜单或面板）。
-func floatingStatic(e ui.Element) ui.Element {
-	_, p := curPalette()
-	e.Style(style.Radius(rCard), style.Background(p.raised))
-	return elevFloat(e)
-}
-
 // mountMenuPanel 挂载菜单浮层：配置样式、焦点、外部点击、键盘导航，并在信号驱动下渲染菜单项。
 func mountMenuPanel(panel ui.Element, st *menuState, build func(m *popMenu), gen uint64) {
 	st.panelEl = panel

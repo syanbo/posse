@@ -41,12 +41,13 @@ type imagesView struct {
 	menuActive bool            // 菜单在独立浮层中，按下菜单不能被当作面板外点击
 	menuOpen   int             // 当前处于打开态的右键菜单计数
 
-	hover   string // 悬停的图片的 key
-	big     *ui.Bitmap
-	bigAnim *animPlayer // 悬停的是动图：big 是它的位图
-	bigInfo imageInfo   // 原图像素、格式与文件大小，悬停预览底部显示
-	bigKey  string
-	bigBusy bool
+	hover              string // 悬停的图片的 key
+	big                *ui.Bitmap
+	bigAnim            *animPlayer // 悬停的是动图：big 是它的位图
+	bigInfo            imageInfo   // 原图像素、格式与文件大小，悬停预览底部显示
+	bigKey             string
+	bigBusy            bool
+	previewAnimatedKey string // 已播过入场动画的悬停预览图 key，避免同图刷新重播淡入
 }
 
 type imageItem struct {
@@ -613,6 +614,7 @@ func imagePreviewWidth(imgW, imgH, origW int, bodyW, bodyH, metaH float32) float
 func (a *app) imagePreview(body ui.Element) {
 	v := &a.images
 	if v.hover == "" || v.big == nil || v.bigKey != v.hover {
+		v.previewAnimatedKey = ""
 		return
 	}
 	w, h := v.big.Size()
@@ -623,6 +625,7 @@ func (a *app) imagePreview(body ui.Element) {
 	b := body.Bounds()
 	dw := imagePreviewWidth(w, h, v.bigInfo.w, b.W, b.H, metaH)
 	if dw <= 0 {
+		v.previewAnimatedKey = ""
 		return
 	}
 	cardW := dw
@@ -634,7 +637,14 @@ func (a *app) imagePreview(body ui.Element) {
 		// 超窄长图按高缩窄时，底栏保留足够宽度以完整展示分辨率/格式/大小
 		cardW = max(dw, min(availW, imagePreviewMetaW))
 	}
-	floating(ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Right(8+panelWidth+8), s.Padding(8))).Children(func() {
+	box := ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Right(8+panelWidth+8), s.Padding(8)).IgnoreInput(true)
+	if v.previewAnimatedKey == v.bigKey {
+		floatingStatic(box)
+	} else {
+		v.previewAnimatedKey = v.bigKey
+		floating(box)
+	}
+	box.Children(func() {
 		anim := v.bigAnim
 		ui.Column().Style(s.Gap(4), s.Width(cardW), s.Align(s.Center)).Children(func() {
 			// 动图在外层的 Draw 里换帧，里面的图片画的就是这一帧

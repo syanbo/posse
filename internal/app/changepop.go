@@ -15,9 +15,10 @@ import (
 // 上一处 / 下一处、回滚这一处、看这个文件的 diff、复制改之前的内容、只提交这一处，下面是改之前的内容。
 // 回滚改的是编辑器里的内容，和 ⌥⌘Z 一样可以撤销，保存后才写回磁盘。
 type changePop struct {
-	index   int
-	message string // "提交此更改"的提交信息
-	opened  bool   // 已经画过一帧：打开它的那次点击在卡片外面（色条上），不能当成点外面关掉
+	index    int
+	message  string // "提交此更改"的提交信息
+	opened   bool   // 已经画过一帧：打开它的那次点击在卡片外面（色条上），不能当成点外面关掉
+	animated bool   // 本次打开已播过入场动画，切换改动或输入提交信息不再重播
 }
 
 // changePopMax 是卡片里最多显示几行改之前的内容。
@@ -41,7 +42,7 @@ func (a *app) changePopup(w *workspace, v *filesView, d *fileDoc) {
 		last = ch.NewEnd - 1
 	}
 	t := currentTheme(c)
-	panel := floating(ui.Column().Key("change-pop").Style(s.Position(s.Absolute), s.Top(d.ed.LineBottom(last)+2), s.Left(36), s.Width(560), s.Padding(6), s.Gap(6)))
+	panel := floatingOnce(ui.Column().Key("change-pop").Style(s.Position(s.Absolute), s.Top(d.ed.LineBottom(last)+2), s.Left(36), s.Width(560), s.Padding(6), s.Gap(6)), &cp.animated)
 	panel.Children(func() {
 		ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
 			step := func(i int) {

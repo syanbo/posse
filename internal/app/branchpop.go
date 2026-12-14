@@ -28,9 +28,10 @@ type branchPopup struct {
 	query    string
 	querySig *ui.Signal[string]
 	// 搜索框里 ↑↓ 选中的分支（在 rows 里的位置，-1 是没选），回车检出；搜索时默认选第一个
-	hl     int
-	rows   []gitx.Branch // 上一帧列出来的分支，按显示顺序
-	scroll bool          // 下一帧把选中的分支滚进视野
+	hl       int
+	rows     []gitx.Branch // 上一帧列出来的分支，按显示顺序
+	scroll   bool          // 下一帧把选中的分支滚进视野
+	animated bool          // 本次打开已播过入场动画，搜索或刷脏重建不再重播
 }
 
 func (bp *branchPopup) ensureQuerySig() *ui.Signal[string] {
@@ -594,7 +595,7 @@ func (a *app) branchPopupView(w *workspace) {
 		slot.Style(style.Left(trafficLightX-chipPad), style.Justify(style.End))
 	}
 	slot.Children(func() {
-		panel = floating(ui.Column().Style(style.Width(widthSig.Get), style.MaxHeight(600), style.Shrink(1), style.MinHeight(0), style.Padding(6), style.Gap(2)))
+		panel = floatingOnce(ui.Column().Style(style.Width(widthSig.Get), style.MaxHeight(600), style.Shrink(1), style.MinHeight(0), style.Padding(6), style.Gap(2)), &bp.animated)
 		panel.Children(func() {
 			// 多个仓库：最上面选仓库，下面的分支和操作都是它的
 			if v.multiRepo() {

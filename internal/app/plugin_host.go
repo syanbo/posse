@@ -71,39 +71,40 @@ type pluginNewScriptDialog struct {
 }
 
 type pluginHostState struct {
-	loaded            bool
-	busyID            string
-	err               string
-	notice            string
-	plugins           []plugin.Installed
-	statuses          map[string]plugin.RuntimeStatus
-	scripts           []plugin.Script
-	lightList         []pluginThemeOption
-	darkList          []pluginThemeOption
-	families          []themeFamilyOption
-	themeImportName   string
-	themeImportErr    string
-	themeExportName   string
-	themeExportPath   string
-	themeExportErr    string
-	ghosttyChecked    bool
-	ghosttyName       string
-	ghosttyPath       string
-	winVib            mygo.Vibrancy
-	winTint           string
-	settingsVib       mygo.Vibrancy
-	settingsTint      string
-	rolesVib          mygo.Vibrancy
-	rolesTint         string
-	claudeSyncStatus  string
-	claudeSyncCurrent string
-	claudeSyncErr     string
-	claudeSyncMu      sync.Mutex
-	claudeSyncSeq     uint64
-	approvals         []plugin.ApprovalRequest
-	subCancel         context.CancelFunc
-	addDlg            *pluginAddDialog
-	scriptDlg         *pluginNewScriptDialog
+	loaded             bool
+	busyID             string
+	err                string
+	notice             string
+	plugins            []plugin.Installed
+	statuses           map[string]plugin.RuntimeStatus
+	scripts            []plugin.Script
+	lightList          []pluginThemeOption
+	darkList           []pluginThemeOption
+	families           []themeFamilyOption
+	themeImportName    string
+	themeImportErr     string
+	themeExportName    string
+	themeExportPath    string
+	themeExportErr     string
+	ghosttyChecked     bool
+	ghosttyName        string
+	ghosttyPath        string
+	winVib             mygo.Vibrancy
+	winTint            string
+	settingsVib        mygo.Vibrancy
+	settingsTint       string
+	rolesVib           mygo.Vibrancy
+	rolesTint          string
+	claudeSyncStatus   string
+	claudeSyncCurrent  string
+	claudeSyncErr      string
+	claudeSyncMu       sync.Mutex
+	claudeSyncSeq      uint64
+	approvals          []plugin.ApprovalRequest
+	approvalAnimatedID string // 已播过入场动画的审批条 ID，避免刷脏重建重播淡入
+	subCancel          context.CancelFunc
+	addDlg             *pluginAddDialog
+	scriptDlg          *pluginNewScriptDialog
 }
 
 // loadPluginsAndThemes 从本机 $POSSE_HOME/plugins 与 scripts 加载插件目录与 L0 主题并立即生效。

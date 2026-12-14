@@ -1343,6 +1343,7 @@ func (a *app) applySplitResize(w *workspace, n *nodeView, i int, d, size float32
 		case i + 1:
 			wt -= shift
 		}
+		n.weight[k] = wt
 		node.Kids[j].Share = wt * sum
 	}
 	a.setLayoutState(w.ID, st, save)
@@ -1364,8 +1365,13 @@ func (a *app) equalizeSplit(w *workspace, n *nodeView) {
 	for _, j := range n.at {
 		sum += node.Kids[j].weight()
 	}
-	for _, j := range n.at {
-		node.Kids[j].Share = sum / float32(len(n.at))
+	share := sum / float32(len(n.at))
+	wt := float32(1) / float32(len(n.at))
+	for k, j := range n.at {
+		node.Kids[j].Share = share
+		if k < len(n.weight) {
+			n.weight[k] = wt
+		}
 	}
 	a.setLayout(w.ID, st)
 }

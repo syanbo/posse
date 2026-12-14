@@ -3450,12 +3450,12 @@ func (a *app) discComposer(d *discDetail) {
 				atPos = -1
 			}
 			if atPos < 0 {
-				b.at.hot = 0
+				b.at.hot, b.at.animated = 0, false
 				return
 			}
 			cands := atCandidatesWithRoles(d, members, globalRoles, atQuery)
 			if len(cands) == 0 {
-				b.at.hot = 0
+				b.at.hot, b.at.animated = 0, false
 				return
 			}
 			b.at.hot = min(b.at.hot, len(cands)-1)
