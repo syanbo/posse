@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.86
+
+- 修复侧栏折叠过渡跳动并补齐同类重建动画保活：缓存折叠区域自然高度并将分组顶距移入折叠体内部，消除「草稿 / 机器人 / 项目」收起首帧闪塌回弹与尾帧 2pt 跳变；同步为技能详情页右侧文件栏保活滑移动画与容器宽度、为网页手机预览缓存舞台尺寸避免重建首帧闪回 100%，并将 Git 改动面板及回滚弹窗的目录折叠箭头迁至保活旋转过渡。
+- 修复高图在多处视图中的原始像素高度泄漏：为终端链接悬停预览、右侧图片面板缩略图与悬停大图显式传入等比缩放高度，并为 Markdown 预览图片补充 `Height(Auto)` 以使 `AspectRatio` 生效，解决竖屏长图撑出视口或留出大片空白的问题。
+
+### English
+
+- Fixed sidebar collapse jump glitches and preserved animations across reactive rebuilds: cached natural collapsible heights and moved group top spacing inside the clipped body to eliminate the first-frame collapse-to-zero bounce and final 2pt gap jump in Drafts, Bots, and Projects; also preserved slide animation and container width for the Skills file panel, cached stage size in mobile web preview to prevent 100% scale flashes on rebuild, and migrated Git changes and rollback directory chevrons to retained rotation transitions.
+- Fixed raw bitmap height leaks for tall images across views: passed explicit aspect-fitted heights for terminal hover previews as well as right-side Images panel thumbnails and hover previews, and added `Height(Auto)` to Markdown preview images so `AspectRatio` takes effect without overflowing the viewport or leaving blank space.
+
 ## 0.1.85
 
 - 新增底栏套餐用量简洁模式：隐藏各窗口短标签并改为紧凑双数比例（如 `13/9%`），悬停仍可查看完整窗口明细，并在用量浮层顶栏与设置页「Agent › 套餐用量」提供同步开关。
