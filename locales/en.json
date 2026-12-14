@@ -9442,6 +9442,14 @@
   "@usageDaemonRequired": {
     "description": "Plan Usage settings or status popover: label for DaemonRequired."
   },
+  "usageCompactLabel": "Compact Status Bar",
+  "@usageCompactLabel": {
+    "description": "Plan Usage settings: toggle label for compact bottom status bar mode."
+  },
+  "usageCompactTip": "Compact status bar: hide window labels and show compact ratios",
+  "@usageCompactTip": {
+    "description": "Plan Usage popover header: tooltip for compact bottom status bar toggle."
+  },
   "usageDisplayLabel": "Plan Usage Display",
   "@usageDisplayLabel": {
     "description": "Plan Usage settings or status popover: label for DisplayLabel."

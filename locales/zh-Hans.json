@@ -1752,6 +1752,8 @@
   "upgradeRunning": "常驻进程的版本和窗口不一致，正在更新常驻进程，终端不会断开…",
   "upgradeTooOld": "常驻进程的版本太旧，读不到项目，也不支持不断开终端的更新：到设置 › 关于 重启常驻进程。（{error}）",
   "usageCodexQuery": "查询 Codex 套餐用量",
+  "usageCompactLabel": "底栏简洁模式",
+  "usageCompactTip": "底栏简洁模式：隐藏窗口标签，仅显示紧凑比例",
   "usageGrokModels": "Grok 模型",
   "usageGrokModelsShort": "Grok",
   "usageGrokQuery": "查询 Grok 用量",

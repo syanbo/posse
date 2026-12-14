@@ -102,6 +102,7 @@ var (
 	iconInfo       = icon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.75v.01"/>`)
 	iconLocate     = icon(`<circle cx="12" cy="12" r="6.75"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><path d="M12 2.75v3.5M12 17.75v3.5M2.75 12h3.5M17.75 12h3.5"/>`) // 定位当前文件，照 WebStorm 的准星
 	iconCollapse   = icon(`<path d="m7.5 4.5 4.5 4.5 4.5-4.5M7.5 19.5l4.5-4.5 4.5 4.5"/>`)
+	iconCompact    = icon(`<path d="M3.5 12h6M6.5 9l3 3-3 3M20.5 12h-6M17.5 9l-3 3 3 3"/>`)
 	iconCode       = icon(`<path d="m8.5 7.5-4.5 4.5 4.5 4.5M15.5 7.5l4.5 4.5-4.5 4.5M13.25 5.5l-2.5 13"/>`)
 	iconEye        = icon(`<path d="M2.75 12S6 5.75 12 5.75 21.25 12 21.25 12 18 18.25 12 18.25 2.75 12 2.75 12z"/><circle cx="12" cy="12" r="2.75"/>`)
 	iconLock       = icon(`<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>`)

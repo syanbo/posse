@@ -526,3 +526,108 @@ func TestGrokHeadWindows(t *testing.T) {
 		t.Fatalf("zh plain chip short = %q", got)
 	}
 }
+
+func TestPlanCompactModeAndToggles(t *testing.T) {
+	now := time.Now()
+	future := now.Add(2 * time.Hour).UnixMilli()
+	a := previewApp(t)
+	offlineClient(t, a)
+	a.daemon.Usage = &planStatus{Usages: []usage.Usage{
+		{Agent: "antigravity", Windows: []usage.Window{
+			{QuotaID: "gemini-5h", Name: "Gemini Models", Minutes: 300, Percent: 13, ResetsAt: future},
+			{QuotaID: "gemini-weekly", Name: "Gemini Models", Minutes: 10080, Percent: 9, ResetsAt: future},
+		}},
+		{Agent: "codex", Windows: []usage.Window{
+			{Minutes: 300, Percent: 0, ResetsAt: future},
+			{Minutes: 10080, Percent: 11, ResetsAt: future},
+		}},
+		{Agent: "grok", Windows: []usage.Window{
+			{Name: "Auto", Minutes: 44640, Percent: 100},
+			{Name: "API", Minutes: 44640, Percent: 0},
+		}},
+		{Agent: "claude", Windows: []usage.Window{
+			{Minutes: 300, Percent: 20},
+			{Minutes: 10080, Percent: 0, Unknown: true},
+		}},
+	}}
+
+	tt := newTester(func() {
+		ui.Row().Children(func() {
+			a.planButtonReactive()
+		})
+	}, 900, 560)
+	tt.Frame()
+
+	// 1. 完整模式：显示各窗口短标签，记录总宽
+	fullPlan, ok := tt.Find(L().UsageTitle())
+	if !ok {
+		t.Fatalf("plan button missing in full mode: %v", tt.Texts())
+	}
+	if !tt.HasText("5h") || !tt.HasText("周") || !tt.HasText("Grok") {
+		t.Fatalf("expected window short labels in full mode, got %v", tt.Texts())
+	}
+
+	// 2. 打开浮层并点击顶栏「底栏简洁模式」按钮，立即切换到底栏紧凑双数（隐藏 5h/周/Grok/其他）
+	tt.ClickAt(fullPlan.Center())
+	settle(tt)
+	compactBtn, ok := tt.Find(L().UsageCompactTip())
+	if !ok {
+		t.Fatalf("compact toggle button missing in plan popover, texts=%v", tt.Texts())
+	}
+	tt.ClickAt(compactBtn.Center())
+	settle(tt)
+	if !a.state.UsageCompact {
+		t.Fatal("clicking popover compact button did not enable UsageCompact")
+	}
+
+	// 关闭浮层后校验底栏：不再有窗口短标签、双数以 / 连接、未知第二窗时第一窗保留 %、整体宽度明显收窄
+	a.planOpen = false
+	a.markStatusDirty()
+	settle(tt)
+	compactPlan, ok := tt.Find(L().UsageTitle())
+	if !ok {
+		t.Fatal("plan button missing in compact mode")
+	}
+	texts := tt.Texts()
+	for _, banned := range []string{"5h", "周", "Grok", "其他"} {
+		if slices.Contains(texts, banned) {
+			t.Fatalf("compact mode should hide window label %q, got %v", banned, texts)
+		}
+	}
+	for _, want := range []string{"13", "/", "9%", "100", "20%", "—"} {
+		if !slices.Contains(texts, want) {
+			t.Fatalf("compact mode missing %q, got %v", want, texts)
+		}
+	}
+	if compactPlan.W >= fullPlan.W*0.75 {
+		t.Fatalf("expected compact plan width %g < 75%% of full width %g", compactPlan.W, fullPlan.W)
+	}
+	// 紧凑模式下带 Tooltip 的子项不应阻断点击打开浮层
+	tt.ClickAt(compactPlan.Center())
+	settle(tt)
+	if !a.planOpen {
+		t.Fatal("clicking plan button in compact mode did not open popover")
+	}
+
+	// 验证跨主机视图偏好同步覆盖 UsageCompact
+	var copied uiState
+	copyWindowPreferences(&copied, a.state)
+	if !copied.UsageCompact {
+		t.Fatal("copyWindowPreferences did not preserve UsageCompact")
+	}
+
+	// 3. 设置页「底栏简洁模式」Switch 与浮层状态同步且可关闭
+	st := newTester(func() {
+		a.reactive(func() {
+			a.planSettings()
+		})
+	}, 520, 360)
+	st.Frame()
+	if err := st.Click(L().UsageCompactLabel()); err != nil {
+		t.Fatalf("click compact switch in planSettings failed: %v (texts=%v)", err, st.Texts())
+	}
+	settle(st)
+	if a.state.UsageCompact {
+		t.Fatal("toggling settings compact switch did not disable UsageCompact")
+	}
+}

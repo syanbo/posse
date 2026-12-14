@@ -497,6 +497,7 @@ func (a *app) planButtonReactive() {
 		hide    bool
 		shape   uint64
 		open    bool
+		compact bool
 		theme   *ui.Theme
 		locale  string
 	}
@@ -511,11 +512,12 @@ func (a *app) planButtonReactive() {
 			a.planOpen = false
 		}
 		return planKey{
-			hide:   hide,
-			shape:  shape,
-			open:   a.planOpen,
-			theme:  currentTheme(c),
-			locale: c.Locale(),
+			hide:    hide,
+			shape:   shape,
+			open:    a.planOpen,
+			compact: a.state.UsageCompact,
+			theme:   currentTheme(c),
+			locale:  c.Locale(),
 		}
 	}, func(k planKey) {
 		if k.offline || k.hide {
@@ -555,6 +557,11 @@ func (a *app) planButton(st *planStatus) {
 		ui.Text(L().UsageEmpty()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(0, chipPad), s.SingleLine(true))
 		return
 	}
+	compact := a.state.UsageCompact
+	gap := float32(12)
+	if compact {
+		gap = 10
+	}
 	bg := s.Transparent
 	if a.planOpen {
 		bg = p.wash
@@ -562,7 +569,7 @@ func (a *app) planButton(st *planStatus) {
 	b := ui.Row().Key("plan").Style(
 		s.Height(sz(26)),
 		s.Padding(0, chipPad),
-		s.Gap(12),
+		s.Gap(gap),
 		s.Radius(rRow),
 		s.Align(s.Center),
 		s.NoShrink(true),
@@ -574,76 +581,90 @@ func (a *app) planButton(st *planStatus) {
 		for _, u := range shown {
 			agentName := u.Agent
 			ws := headWindows(u)
-			ui.Row().Key(agentName).Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).
-				Children(func() {
-					agentIcon(agentName, smallIcon())
-					if len(ws) == 0 && u.AICredits != nil {
-						fallbackCredits := int(u.AICredits.Remaining)
-						creditsMemo := ui.NewMemo(func() int {
-							a.sigs.statusSig().Get()
-							if cur, ok := a.lookupUsage(agentName); ok && cur.AICredits != nil {
-								return int(cur.AICredits.Remaining)
-							}
-							return fallbackCredits
-						})
-						ui.Text(func() string {
-							return L().UsageAICreditBalance(creditsMemo.Get(), "")
-						}).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.SingleLine(true))
-						return
-					}
-					if len(ws) == 0 {
-						ws = []usage.Window{{Unknown: true}}
-					}
-					type winSnap struct {
-						short   string
-						percent string
-						urgent  bool
-					}
-					type agentWinsSnap struct {
-						n    int
-						wins [2]winSnap
-					}
-					initWins := ws
-					// 每家 agent 单一 Memo 一次性计算其展示窗口，多窗口共享同一结果，未变时跳过全部文本更新。
-					agentMemo := ui.NewMemo(func() agentWinsSnap {
+			item := ui.Row().Key(agentName).Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true))
+			item.Children(func() {
+				agentIcon(agentName, smallIcon())
+				if len(ws) == 0 && u.AICredits != nil {
+					fallbackCredits := int(u.AICredits.Remaining)
+					creditsMemo := ui.NewMemo(func() int {
 						a.sigs.statusSig().Get()
-						cws := initWins
-						if cur, ok := a.lookupUsage(agentName); ok {
-							cws = headWindows(cur)
-							if len(cws) == 0 {
-								cws = []usage.Window{{Unknown: true}}
-							}
+						if cur, ok := a.lookupUsage(agentName); ok && cur.AICredits != nil {
+							return int(cur.AICredits.Remaining)
 						}
-						var out agentWinsSnap
-						out.n = min(len(cws), len(out.wins))
-						for j := 0; j < out.n; j++ {
-							w := cws[j]
-							out.wins[j] = winSnap{
-								short:   windowChipShort(L(), w),
-								percent: planPercent(L(), a, w),
-								urgent:  !w.Unknown && w.Percent >= planUrgent,
-							}
-						}
-						return out
+						return fallbackCredits
 					})
-					for i := range ws {
-						winIdx := i
-						cell := ui.Row().Key(fmt.Sprint("w-", i)).Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true))
-						if i > 0 {
-							cell.Style(s.Margin(0, 0, 0, 4))
+					ui.Text(func() string {
+						return L().UsageAICreditBalance(creditsMemo.Get(), "")
+					}).Style(s.FontSize(fsSmall), s.FontFeatures("tnum"), s.SingleLine(true))
+					return
+				}
+				if len(ws) == 0 {
+					ws = []usage.Window{{Unknown: true}}
+				}
+				type winSnap struct {
+					short   string
+					percent string
+					compact string
+					urgent  bool
+				}
+				type agentWinsSnap struct {
+					n    int
+					wins [2]winSnap
+					tip  string
+				}
+				initWins := ws
+				// 每家 agent 单一 Memo 一次性计算其展示窗口，多窗口共享同一结果，未变时跳过全部文本更新。
+				agentMemo := ui.NewMemo(func() agentWinsSnap {
+					a.sigs.statusSig().Get()
+					cws := initWins
+					if cur, ok := a.lookupUsage(agentName); ok {
+						cws = headWindows(cur)
+						if len(cws) == 0 {
+							cws = []usage.Window{{Unknown: true}}
 						}
-						cell.Children(func() {
+					}
+					var out agentWinsSnap
+					out.n = min(len(cws), len(out.wins))
+					var tipParts []string
+					for j := 0; j < out.n; j++ {
+						w := cws[j]
+						short := windowChipShort(L(), w)
+						pct := planPercent(L(), a, w)
+						compactTxt := pct
+						if out.n >= 2 && j == 0 && !cws[0].Unknown && !cws[1].Unknown {
+							compactTxt = strings.TrimSuffix(pct, "%")
+						}
+						out.wins[j] = winSnap{
+							short:   short,
+							percent: pct,
+							compact: compactTxt,
+							urgent:  !w.Unknown && w.Percent >= planUrgent,
+						}
+						if compact {
+							if short != "" {
+								tipParts = append(tipParts, short+" "+pct)
+							} else {
+								tipParts = append(tipParts, pct)
+							}
+						}
+					}
+					if compact && len(tipParts) > 0 {
+						out.tip = agentTitle(agentName) + " · " + strings.Join(tipParts, " · ")
+					}
+					return out
+				})
+				if compact {
+					item.Tooltip(func() string { return agentMemo.Get().tip })
+					ui.Row().Key("compact-wins").Style(s.Gap(1), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						for i := range ws {
+							winIdx := i
+							if i > 0 {
+								ui.Text("/").Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							}
 							ui.Text(func() string {
 								cur := agentMemo.Get()
 								if winIdx < cur.n {
-									return cur.wins[winIdx].short
-								}
-								return ""
-							}).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-							ui.Text(func() string {
-								cur := agentMemo.Get()
-								if winIdx < cur.n {
-									return cur.wins[winIdx].percent
+									return cur.wins[winIdx].compact
 								}
 								return ""
 							}).Style(
@@ -658,9 +679,45 @@ func (a *app) planButton(st *planStatus) {
 								}),
 								s.SingleLine(true),
 							)
-						})
+						}
+					})
+					return
+				}
+				for i := range ws {
+					winIdx := i
+					cell := ui.Row().Key(fmt.Sprint("w-", i)).Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true))
+					if i > 0 {
+						cell.Style(s.Margin(0, 0, 0, 4))
 					}
-				})
+					cell.Children(func() {
+						ui.Text(func() string {
+							cur := agentMemo.Get()
+							if winIdx < cur.n {
+								return cur.wins[winIdx].short
+							}
+							return ""
+						}).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Text(func() string {
+							cur := agentMemo.Get()
+							if winIdx < cur.n {
+								return cur.wins[winIdx].percent
+							}
+							return ""
+						}).Style(
+							s.FontSize(fsSmall),
+							s.FontFeatures("tnum"),
+							s.TextColor(func() s.Color {
+								cur := agentMemo.Get()
+								if winIdx < cur.n && cur.wins[winIdx].urgent {
+									return s.Palette.Danger
+								}
+								return s.Palette.Text
+							}),
+							s.SingleLine(true),
+						)
+					})
+				}
+			})
 		}
 	})
 	openSig := ptrSignal(&a.planOpen, a.markDirty)
@@ -1080,6 +1137,11 @@ func (a *app) planPanel(us []usage.Usage) {
 	ui.Column().Style(s.MinWidth(420), s.Grow(1), s.AlignSelf(s.Stretch), s.Gap(12), s.Padding(8, usagePanelPadH, 6, usagePanelPadH)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			titleText(L().UsageTitle(), fsTitle).Style(s.Grow(1))
+			pressable(toggleIconButtonSized("plan-compact", iconCompact, L().UsageCompactTip(), a.state.UsageCompact, buttonBox(), iconSize, rControl)).OnClick(func() {
+				a.state.UsageCompact = !a.state.UsageCompact
+				a.saveState()
+				a.markStatusDirty()
+			})
 			// 查询进行中按钮换成转圈
 			if a.planBusy {
 				ui.Row().Key("plan-refreshing").Style(s.Width(buttonBox()), s.Height(buttonBox()), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center)).
@@ -1304,6 +1366,14 @@ func (a *app) planSettings() {
 		if st.Off {
 			return
 		}
+		compactSig := ui.NewSignal(a.state.UsageCompact)
+		settingsRow(L().UsageCompactLabel(), func() {
+			ui.Switch(compactSig, "").Key("usage-compact").Label(L().UsageCompactLabel()).OnChange(func() {
+				a.state.UsageCompact = compactSig.Peek()
+				a.saveState()
+				a.markStatusDirty()
+			})
+		})
 		// 上面关掉的 agent 常驻进程不查，它的查询开关也不列
 		grokSig, codexSig := ui.NewSignal(!st.CursorOff), ui.NewSignal(!st.CodexOff)
 		if !slices.Contains(a.disabled, "grok") {

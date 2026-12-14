@@ -29285,6 +29285,38 @@ func (msgs Messages) UsageDaemonRequired() string {
 	return Catalog.Format(msgs.locale, "usageDaemonRequired", nil)
 }
 
+// UsageCompactLabel says "Compact Status Bar"
+// in the language the app shows.
+//
+// Plan Usage settings: toggle label for compact bottom status bar mode.
+func UsageCompactLabel() string {
+	return i18n.Say(func(l string) string { return In(l).UsageCompactLabel() })
+}
+
+// UsageCompactLabel says "Compact Status Bar"
+// in the language of msgs.
+//
+// Plan Usage settings: toggle label for compact bottom status bar mode.
+func (msgs Messages) UsageCompactLabel() string {
+	return Catalog.Format(msgs.locale, "usageCompactLabel", nil)
+}
+
+// UsageCompactTip says "Compact status bar: hide window labels and show compact ratios"
+// in the language the app shows.
+//
+// Plan Usage popover header: tooltip for compact bottom status bar toggle.
+func UsageCompactTip() string {
+	return i18n.Say(func(l string) string { return In(l).UsageCompactTip() })
+}
+
+// UsageCompactTip says "Compact status bar: hide window labels and show compact ratios"
+// in the language of msgs.
+//
+// Plan Usage popover header: tooltip for compact bottom status bar toggle.
+func (msgs Messages) UsageCompactTip() string {
+	return Catalog.Format(msgs.locale, "usageCompactTip", nil)
+}
+
 // UsageDisplayLabel says "Plan Usage Display"
 // in the language the app shows.
 //
