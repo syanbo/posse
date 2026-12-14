@@ -903,7 +903,7 @@ const noCount = ^nodeID(0)
 // pointerDown presses the node under the pointer: focuses it, and tells
 // it.
 func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
-	e.pointer = p
+	e.pointer, e.pointerIn = p, true // Posse: 非激活窗口首点无前置 Move 时也须标记指针在窗内
 	e.setMods(mods)
 	// What the system counts of clicks in a row, as macOS by their time
 	// and place, starts over on another element than the last press's.
@@ -1040,6 +1040,9 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		e.pointerMoved(p, mods)
 	}
 	e.pointer = p
+	if !canceled {
+		e.pointerIn = true // Posse
+	}
 	e.setMods(mods)
 	if canceled {
 		// The menu waiting for the release chooses nothing.

@@ -144,6 +144,7 @@ type termView struct {
 	painted  bool
 	copySeq  atomic.Uint64 // 每次复制或远端复制转发递增，避免迟到的 RPC 覆盖更新的剪贴板内容
 	find     termFind
+	area     ui.Element // 终端容器节点，供 openLink 同步采样点击局部坐标
 }
 
 type app struct {
@@ -327,6 +328,8 @@ type app struct {
 	mobile             mobileView                // 设置窗口「手机」页与底栏在线浮窗状态
 	mem                memView                   // 底栏的内存浮窗
 	planOpen           bool                      // 状态栏的套餐用量详情
+	planScroll         ui.ScrollState            // 套餐用量浮层滚动位置（跨刷新保留）
+	scrollSlots        map[string]*keyedScroll   // 各响应式面板/浮层的持久化滚动位置槽位
 	emptyHeight        float32                   // 空工作区页滚动区上一帧的高度
 	emptyWidth         float32                   // 空工作区页滚动区上一帧的宽度
 	files              map[string]*filesView     // 工作区 ID → 文件标签

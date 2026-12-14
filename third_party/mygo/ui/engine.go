@@ -2031,6 +2031,29 @@ func (el Element) WindowToLocal(x, y float32) (lx, ly float32, ok bool) {
 	return x - r.X, y - r.Y, true
 }
 
+// Pointer returns the window's current pointer position mapped to el's local
+// box, and whether the pointer is inside the window over a laid-out element.
+// Unlike OnPointerMove, it is unaffected by inner children handling moves. (Posse)
+func (el Element) Pointer() (Point, bool) {
+	id := el.node()
+	if id == 0 {
+		return Point{}, false
+	}
+	e := el.c.e
+	if !e.pointerIn {
+		return Point{}, false
+	}
+	r := e.absRect(id)
+	if r.W <= 0 || r.H <= 0 {
+		return Point{}, false
+	}
+	lx, ly, ok := el.WindowToLocal(e.pointer.X, e.pointer.Y)
+	if !ok {
+		return Point{}, false
+	}
+	return Point{X: lx, Y: ly}, true
+}
+
 // LayoutBounds returns the element's box in the window, in DIPs, as the
 // layout gave it, before any pose moved it.
 func (el Element) LayoutBounds() Rect {

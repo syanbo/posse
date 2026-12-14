@@ -779,7 +779,7 @@ var issueKinds = []struct {
 // skillIssues 是体检结果，按类分组。
 func (a *app) skillIssues() {
 	m := L()
-	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollSlot("skill-issues", "issues")).Style(style.Grow(1)).Children(func() {
 		ui.Column().Children(func() {
 			for _, k := range issueKinds {
 				var items []skills.Issue
@@ -1003,7 +1003,7 @@ func (a *app) skillsPanel(w *workspace) {
 			})
 		})
 	}
-	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollSlot("skills-panel", w.ID)).Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Padding(8, 8, 16, 8), style.Gap(2)).Children(func() {
 			switch {
 			case p.poll.at.IsZero():

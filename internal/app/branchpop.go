@@ -643,7 +643,7 @@ func (a *app) branchPopupView(w *workspace) {
 			}
 			query := strings.ToLower(strings.TrimSpace(bp.query))
 			bp.rows = bp.rows[:0]
-			ui.ScrollView().Style(style.Grow(1), style.Shrink(1)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollSlot("branch-pop", w.ID+":"+query)).Style(style.Grow(1), style.Shrink(1)).Children(func() {
 				ui.Column().Style(style.Gap(2)).Children(func() {
 					if query == "" {
 						a.branchActions(w, v)

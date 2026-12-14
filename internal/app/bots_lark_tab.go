@@ -595,7 +595,8 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 	}
 
 	if l.editing {
-		ui.ScrollView().Key("rw-lark-bot-edit-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+		editKey := fmt.Sprint("lark-edit:", l.draft.ID, ":", l.botEditGen)
+		ui.ScrollView().Key("rw-lark-bot-edit-scroll").TrackScroll(owner.rolesWin.detailScroll.get(editKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 			ui.Column().Style(style.Padding(16, 16, 24, 16), style.Gap(12)).Children(func() {
 				if l.err != "" {
 					smallText(l.err, style.Palette.Danger)
@@ -637,7 +638,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 
 	hline()
 
-	ui.ScrollView().Key("rw-lark-detail-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+	ui.ScrollView().Key("rw-lark-detail-scroll").TrackScroll(owner.rolesWin.detailScroll.get("lark:"+bot.ID)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Padding(16), style.Gap(16)).Children(func() {
 			if l.err != "" {
 				rolesAlertBox(style.Palette.Danger, l.err)

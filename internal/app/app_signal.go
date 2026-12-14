@@ -297,3 +297,31 @@ func ptrSignal[T comparable](ptr *T, onChange func()) *ui.Signal[T] {
 	})
 	return sig
 }
+
+// keyedScroll 按键保留单个滚动槽位：键不变时跨保留式重建恢复滚动位置，
+// 键变化（切页/换搜索词/切对象）时重置回顶部，避免 map 无限增长。
+type keyedScroll struct {
+	key   string
+	state ui.ScrollState
+}
+
+func (k *keyedScroll) get(key string) *ui.ScrollState {
+	if k.key != key {
+		k.key = key
+		k.state = ui.ScrollState{}
+	}
+	return &k.state
+}
+
+// scrollSlot 返回指定滚动槽位在当前 key 下持久化的 ScrollState，用于跨 reactive 重建保住滚动位置。
+func (a *app) scrollSlot(slot, key string) *ui.ScrollState {
+	if a.scrollSlots == nil {
+		a.scrollSlots = map[string]*keyedScroll{}
+	}
+	ks := a.scrollSlots[slot]
+	if ks == nil {
+		ks = &keyedScroll{}
+		a.scrollSlots[slot] = ks
+	}
+	return ks.get(key)
+}

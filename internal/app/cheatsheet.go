@@ -136,7 +136,7 @@ func (a *app) cheatPanel(cur *terminalInfo) ui.Element {
 				})
 			}
 		})
-		ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollSlot("cheat", fmt.Sprint(tab, ":", q))).Style(style.Grow(1)).Children(func() {
 			ui.Column().Style(style.Padding(4, 12, 16, 12), style.Gap(16)).Children(func() {
 				shown := 0
 				for i := range cheatTabs {

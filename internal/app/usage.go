@@ -93,7 +93,7 @@ func (a *app) usagePanel(cur *terminalInfo) ui.Element {
 	u := &a.usage
 	m := L()
 	return a.rightPanel(m.UsageToolsTitle(), func() {
-		ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollSlot("usage-tools", cur.ID)).Style(style.Grow(1)).Children(func() {
 			ui.Column().Style(style.Padding(0, 12, 16, 12), style.Gap(12)).Children(func() {
 				switch {
 				case cur.Agent == "":

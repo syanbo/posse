@@ -720,7 +720,12 @@ func (a *app) planButton(st *planStatus) {
 			})
 		}
 	})
-	openSig := ptrSignal(&a.planOpen, a.markDirty)
+	openSig := ptrSignal(&a.planOpen, func() {
+		if a.planOpen {
+			a.planScroll = ui.ScrollState{}
+		}
+		a.markDirty()
+	})
 	b.OnClick(func() {
 		openSig.Set(!a.planOpen)
 	})
@@ -1169,7 +1174,7 @@ func (a *app) planPanel(us []usage.Usage) {
 		// 滚动区扩到 Popover 外框边缘让滚动条贴边，内部再缩回对齐顶栏并给滚动条留出间距；
 		// 分组间留白归进各自内边距，消除拖动经过分隔线时的空白死区，也让落点线正好落在分隔线上。
 		edge := usagePanelPadH + t.Space(1)
-		ui.ScrollView().Style(s.MaxHeight(planScrollMaxHeight()), s.Margin(-4, -edge, -4, -edge)).Children(func() {
+		ui.ScrollView().TrackScroll(&a.planScroll).Style(s.MaxHeight(planScrollMaxHeight()), s.Margin(-4, -edge, -4, -edge)).Children(func() {
 			ui.Column().Style(s.Padding(0, edge)).Children(func() {
 				for i, u := range us {
 					if i > 0 {

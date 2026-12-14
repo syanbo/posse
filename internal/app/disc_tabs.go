@@ -658,6 +658,7 @@ func (a *app) discSubTabBody(d *discDetail, sub discSubTab) {
 			area.Style(s.Padding(6, 4, 2, 12))
 		}
 		tv.dir = tv.term.Dir()
+		tv.area = area
 		area.Children(func() {
 			view := terminal.View(tv.term).Key("disc-term-"+tv.id).Style(s.Width(s.Fill), s.Height(s.Fill)).AutoFocus()
 			if a.disc.focusTermID == sub.termID {
@@ -676,12 +677,12 @@ func (a *app) discSubTabBody(d *discDetail, sub discSubTab) {
 			})
 			a.startingHint(tv, ti)
 			a.termFindBar(tv, ti)
+			a.linkCardView(area, tv.id)
+			ui.DynamicOn(a.sigs.hoverPreviewSig().Get, func(uint64) {
+				a.hoverPreviewView(area, tv.id)
+			})
 		})
 		a.termDrop(area, tv, ti.Agent)
-		a.linkCardView(area, tv.id)
-		ui.DynamicOn(a.sigs.hoverPreviewSig().Get, func(uint64) {
-			a.hoverPreviewView(area, tv.id)
-		})
 		return
 	}
 

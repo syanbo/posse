@@ -33,6 +33,7 @@ type memView struct {
 	remoteLegacyInstance string // 已确认不支持 daemon.memory 的远端实例 ID，同实例不再每 3 秒重复请求
 	remoteTruncated      bool   // 远端进程树查询触发预算截断
 	remoteErr            string
+	scroll               ui.ScrollState
 }
 
 type memWorkspace struct {
@@ -291,6 +292,7 @@ func (a *app) memoryButton() {
 			a.cancelMemoryLoad()
 		} else {
 			m.poll = panelPoll{}
+			m.scroll = ui.ScrollState{}
 		}
 		a.markDirty()
 	})
@@ -469,7 +471,7 @@ func (a *app) memoryTermRows(m *memView) {
 		}
 		// 滚动区扩到 Popover 外框边缘让滚动条贴边，内容再缩回来对齐标题并与滚动条留出间距
 		edge := 8 + t.Space(1)
-		ui.ScrollView().Style(s.MaxHeight(380), s.Margin(0, -edge)).Children(func() {
+		ui.ScrollView().TrackScroll(&m.scroll).Style(s.MaxHeight(380), s.Margin(0, -edge)).Children(func() {
 			ui.Column().Style(s.Gap(8), s.Padding(0, edge)).Children(func() {
 				for _, r := range m.rows {
 					ui.Column().Key(r.id).Children(func() {

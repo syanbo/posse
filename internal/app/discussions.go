@@ -3950,7 +3950,7 @@ func (a *app) discPanel(d *discDetail, compact bool) {
 	}
 	archived := !d.writable()
 	members := activeMembers(d)
-	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollSlot("disc-panel", d.key)).Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Padding(12, 12, cardPad, 12), style.Gap(16)).Children(func() {
 			// 1:1 机器人直聊采用专属信息层级（身份/状态 → 执行环境 → 摘要 → 关键消息 → 会话信息与归档/并行操作），
 			// 普通多人群聊与协作群完整保留既有详情面板不丢任何功能。
@@ -4480,7 +4480,7 @@ func (a *app) discSearchField(key string) {
 func (a *app) discSearchResults(d *discDetail, compact bool) {
 	_, p := curPalette()
 	b, m := &a.disc, L()
-	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollSlot("disc-search", d.key+":"+b.searchQ)).Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Padding(8), style.Gap(2)).Children(func() {
 			if len(b.hits) == 0 {
 				mutedText(m.DiscNoMatches(), style.Padding(8, 8))

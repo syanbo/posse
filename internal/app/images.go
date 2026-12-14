@@ -455,7 +455,7 @@ func (a *app) imagesPanel(cur *terminalInfo) ui.Element {
 				})
 			})
 		}
-		ui.ScrollView().Key(fmt.Sprint("images-", v.tab)).Style(s.Grow(1)).Children(func() {
+		ui.ScrollView().Key(fmt.Sprint("images-", v.tab)).TrackScroll(a.scrollSlot("images", fmt.Sprint(cur.ID, ":", v.tab))).Style(s.Grow(1)).Children(func() {
 			ui.Column().Style(s.Padding(0, 12, 16, 12), s.Gap(12)).Children(func() {
 				switch {
 				case !media.Supported(cur.Agent):

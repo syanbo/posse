@@ -14,7 +14,7 @@
 - **`ui` 保留式引擎补丁**：
   - `NoContextMenu()`（`node.go`、`menu.go`、`textselect.go`）：禁用 `Selectable` 默认系统右键菜单，同时不吞掉元素自身 `OnPointer` 右键事件（Posse 全部菜单为自绘）。
   - `InWindow()` 与跨窗口/外部信号刷新上下文恢复（`engine.go`、`reactive.go`、`flow.go`、`styleattrs.go`）：允许无窗口单测安全判断上下文，并让窗口外或另一窗口激活上下文中触发的 `Signal.Set` 在执行目标窗口的 `watchWhile`/`DynamicOn`/`NewMemo`/`bindValue`/`follow`/样式绑定时，按 `top != c` 切换并恢复归属窗口上下文（避免跨窗口错读主题与尺寸）。
-  - `ScrollState` 零值懒初始化（`scrollstate.go`）、`KeepFocus` 命中容器保护（`input.go`）、`DoubleTap`（`modtap.go`）、`PresentMenus`、Live Markdown `TextArea` 扩展（`TextGaps`/`TextBlocks`/`TextKey` 选区与替换）。
+  - `ScrollState` 零值懒初始化（`scrollstate.go`）、`Element.Pointer()` 局部指针查询与 `pointerDown`/`pointerUp` `pointerIn` 补齐（`engine.go`、`input.go`，不被内层子控件 `OnPointerMove` 截断，且非激活窗口首点无前置 Move 时也可读到点击坐标）、`KeepFocus` 命中容器保护（`input.go`）、`DoubleTap`（`modtap.go`）、`PresentMenus`、Live Markdown `TextArea` 扩展（`TextGaps`/`TextBlocks`/`TextKey` 选区与替换）。
   - 动态重建悬停与未布局浮层保护（`transition.go`、`engine.go`、`input.go`、`inputmore.go`、`accessprops.go`、`layer.go`）：`gone()` 将悬停清理延后到下一帧绘制前的即时 `rehover()`，`updateCursor()` 在 `e.hoverLost` 期间保持现有光标，`PassThrough`/`IgnoreInput` 构建期未布局时不提前 `rehover()`，避免 `Dynamic` 重建时闪烁默认箭头与未悬停底色；`PointerDown` 在 `OnPressOutside` watcher 与 `pressOutside()` 命中前先经 `layoutPendingLayers()` 完成新挂浮层布局并跳过 `l.waits` 浮层，防止 `0×0` 空框误关下层菜单。
 - **`ui.Tester` 虚拟时钟**：自 v0.5.5 起须用 `Advance` 推进时间，界面测试用 `until`/`settle`/`pass`。
 - **Metal 2-drawable 上限**：Posse 的闪烁光标 + 1s 轮询让上游 2s 空闲回收永不触发，2-drawable 上限省 ~30 MB；退出 `presentsWithTransaction` 须保留后台 `presenter` 暂存与 `caPass` 重入保护防 `nextDrawable` 1s 死锁。

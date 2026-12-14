@@ -56,6 +56,9 @@ type settingsWindowState struct {
 	search      string
 	focusSearch bool
 
+	sidebarScroll ui.ScrollState
+	bodyScroll    keyedScroll
+
 	confirming   bool
 	confirmTitle string
 	confirmBody  string
@@ -575,7 +578,7 @@ func (a *app) settingsWindowView() {
 				})
 
 				// 侧栏滚动列表：顶部 Posse 服务摘要行 + 细线 + 统一间距的素雅单色分类
-				ui.ScrollView().Key("settings-sidebar-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				ui.ScrollView().Key("settings-sidebar-scroll").TrackScroll(&s.sidebarScroll).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 					ui.Column().Style(style.Padding(0, 12, 16, 12), style.Gap(8)).Children(func() {
 						owner.settingsServiceHeroNav(topTab == settingsRouteAbout && strings.TrimSpace(s.search) == "")
 						hline().Style(style.Margin(0, 6))
@@ -597,7 +600,8 @@ func (a *app) settingsWindowView() {
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Background(canvasBg)).Children(func() {
 				owner.settingsDetailHeader(route)
 
-				ui.ScrollView().Key("settings-body:"+route+":"+strings.TrimSpace(s.search)).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				bodyKey := "settings-body:" + route + ":" + strings.TrimSpace(s.search)
+				ui.ScrollView().Key(bodyKey).TrackScroll(s.bodyScroll.get(bodyKey)).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 					ui.Column().Style(style.Padding(16, 24, 24, 24), style.Align(style.Center)).Children(func() {
 						ui.Column().Style(style.Width(style.Percent(100)), style.MaxWidth(settingsContentMaxWidth()), style.Gap(20)).Children(func() {
 							if q := strings.TrimSpace(s.search); q != "" {

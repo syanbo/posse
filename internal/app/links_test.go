@@ -171,6 +171,11 @@ func TestClickOpensLinkCard(t *testing.T) {
 	if !a.linkCard.placed {
 		t.Fatal("card not placed")
 	}
+	// 卡片坐标必须跟随被点击的链接，不能因内层终端截断 OnPointerMove 落回左上角 (0, 0)
+	if a.linkCard.x < 20 || a.linkCard.y < 10 {
+		t.Fatalf("plain click card anchored at top-left (%g, %g), expected near click", a.linkCard.x, a.linkCard.y)
+	}
+	firstCardY := a.linkCard.y
 	// 点卡片外面关掉
 	tt.ClickAt(ui.Point{X: 600, Y: 600})
 	tt.Frame()
@@ -181,6 +186,10 @@ func TestClickOpensLinkCard(t *testing.T) {
 	cmdClick(tt, termX(42), rowY(5))
 	if a.linkCard == nil || a.linkCard.path != sub || !a.linkCard.isDir {
 		t.Fatalf("Cmd+click on path: %+v", a.linkCard)
+	}
+	tt.Frame()
+	if !a.linkCard.placed || a.linkCard.y <= firstCardY+20 {
+		t.Fatalf("row 5 card y = %g (placed=%v), expected clearly below row 1 card y = %g", a.linkCard.y, a.linkCard.placed, firstCardY)
 	}
 	a.linkCard = nil
 	a.markDirty()

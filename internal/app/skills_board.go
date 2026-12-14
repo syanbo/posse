@@ -230,7 +230,7 @@ func (a *app) skillsBoard() {
 						a.skillDocumentView(*sk)
 						return
 					}
-					ui.ScrollView().Key("skill-info:"+sk.Dir).Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+					ui.ScrollView().Key("skill-info:"+sk.Dir).TrackScroll(a.scrollSlot("skill-info", sk.Dir)).Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 						ui.Column().Children(func() { a.skillDetail(*sk) })
 					})
 				})

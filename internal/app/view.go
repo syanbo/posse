@@ -3755,8 +3755,8 @@ func (a *app) termPane(i int, cur *terminalInfo) {
 		area.Style(style.Padding(6, 4, 2, 12))
 	}
 	v.dir = v.term.Dir()
+	v.area = area
 	v.term.SetResizeDeferred(a.paneResizeDeferred())
-	trackAreaPointer(area)
 	a.termDrop(area, v, cur.Agent)
 
 	var tv ui.Element

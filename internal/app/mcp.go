@@ -229,7 +229,7 @@ func (a *app) mcpBody() {
 	b := &s.mcpBrowse
 	b.ensureScrolls()
 	if b.issues {
-		ui.ScrollView().Key("mcp-health").Style(style.Grow(1), style.MinHeight(0), style.Background(colors(currentTheme(c)).card)).Children(func() {
+		ui.ScrollView().Key("mcp-health").TrackScroll(a.scrollSlot("mcp-health", "issues")).Style(style.Grow(1), style.MinHeight(0), style.Background(colors(currentTheme(c)).card)).Children(func() {
 			a.mcpIssues()
 		})
 		return

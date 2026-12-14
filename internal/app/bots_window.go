@@ -96,6 +96,9 @@ type rolesWindowState struct {
 	confirmDo            func()
 	confirmSecondaryDo   func()
 
+	masterScroll keyedScroll
+	detailScroll keyedScroll
+
 	sysMenu sysMenu
 }
 
@@ -813,7 +816,8 @@ func (a *app) rolesWindowView() {
 						rw.focusSearch = false
 					}
 
-					ui.ScrollView().Key("rw-master-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+					masterKey := fmt.Sprint(rw.tab, ":", strings.TrimSpace(rw.search))
+					ui.ScrollView().Key("rw-master-scroll").TrackScroll(rw.masterScroll.get(masterKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 						ui.Column().Style(style.Gap(4)).Children(func() {
 							switch rw.tab {
 							case 0:
@@ -1036,7 +1040,7 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 
 	hline()
 
-	ui.ScrollView().Key("rw-role-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+	ui.ScrollView().Key("rw-role-scroll").TrackScroll(owner.rolesWin.detailScroll.get("role:"+owner.rolesWin.selectedBotID)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Padding(16), style.Gap(16)).Disabled(f.busy).Children(func() {
 			if f.err != "" {
 				rolesAlertBox(style.Palette.Danger, f.err)
@@ -1387,7 +1391,7 @@ func (a *app) rolesDetailRepoPane(m locales.Messages) {
 
 	hline()
 
-	ui.ScrollView().Key("rw-repo-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+	ui.ScrollView().Key("rw-repo-scroll").TrackScroll(owner.rolesWin.detailScroll.get("repo:"+owner.rolesWin.selectedRepoPath)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Padding(16), style.Gap(12)).Children(func() {
 			rolesSectionCard(8, func() {
 				if r.Agent != "" {

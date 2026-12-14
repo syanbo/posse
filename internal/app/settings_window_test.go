@@ -177,3 +177,40 @@ func TestPreviewSettingsWindow(t *testing.T) {
 		a.state.Keys = nil
 	}
 }
+
+func TestSettingsWindowPreservesScrollAcrossRefresh(t *testing.T) {
+	a := previewApp(t)
+	a.home = ""
+	a.openSettingsRoute(settingsRouteAbout)
+
+	// 视口略低于正文高度，确保「Posse 服务」页可纵向滚动
+	tt := newTester(a.settingsWindowView, settingsWindowWidth, 280)
+	tt.Frame()
+
+	// 向下滚动 Posse 服务页，验证 MaxY > 0 且确实滚到了下方
+	a.settings.bodyScroll.state.ScrollTo(0, 180)
+	settle(tt)
+	beforeY := a.settings.bodyScroll.state.Y()
+	if beforeY < 40 {
+		t.Fatalf("expected settings service page to scroll down, got Y=%g (MaxY=%g)", beforeY, a.settings.bodyScroll.state.MaxY())
+	}
+
+	// 模拟升级进度回调或主窗口后台事件多次触发 markDirty / markSettingsDirty
+	for range 3 {
+		a.markDirty()
+		settle(tt)
+		a.markSettingsDirty()
+		settle(tt)
+	}
+	afterY := a.settings.bodyScroll.state.Y()
+	if afterY < beforeY-2 {
+		t.Fatalf("settings page jumped back toward top after refresh: before=%g after=%g", beforeY, afterY)
+	}
+
+	// 切换到其他设置分类时，新页面应从顶部开始
+	a.navigateSettings(settingsRouteGeneral)
+	settle(tt)
+	if y := a.settings.bodyScroll.state.Y(); y != 0 {
+		t.Fatalf("switching settings route should reset scroll to top, got Y=%g", y)
+	}
+}

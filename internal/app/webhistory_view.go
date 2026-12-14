@@ -242,7 +242,7 @@ func (a *app) webStartView(w *workspace, d *fileDoc, starred, recent []webHistor
 		return
 	}
 	ui.Column().Key("web-empty").Style(s.Grow(1), s.Shrink(1), s.Background(p.canvas)).Children(func() {
-		ui.ScrollView().Key("web-home-scroll").Style(s.Grow(1), s.Shrink(1)).Children(func() {
+		ui.ScrollView().Key("web-home-scroll").TrackScroll(a.scrollSlot("web-home", d.path+":"+strconv.Itoa(wd.homeFilter))).Style(s.Grow(1), s.Shrink(1)).Children(func() {
 			ui.Column().Style(s.Width(s.Percent(100)), s.Align(s.Center), s.Padding(20, 24)).Children(func() {
 				ui.Column().Style(s.Width(s.Percent(100)), s.MaxWidth(sz(720)), s.Gap(16)).Children(func() {
 					// 顶行：类型筛选 + 清空未星标历史

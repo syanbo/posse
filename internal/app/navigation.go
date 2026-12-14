@@ -156,7 +156,7 @@ func (a *app) navigationItems(local, target *app) {
 	}
 	onWorkspaces := a.workspaceModule()
 	order := a.navigationOrder()
-	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollSlot("nav", "nav")).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 		ui.Column().Style(style.Align(style.Center)).Children(func() {
 			secondary := false
 			for _, id := range order {

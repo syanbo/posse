@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -28,7 +27,33 @@ import (
 // 让单击和 Cmd+点击反过来（LinkClickOpens），也可以让直接打开和交给系统的按法互换（LinkSwapSystem），见 posseKeys。直接打开：网址在网页标签里打开（不是 http、https 的交给系统），文件在文件标签里
 // 打开、跳到 :行（本地网页在网页标签里打开），目录在文件栏中显示（不在当前工作区里的弹卡片）；交给系统：网址用默认浏览器，文件用默认程序，
 // 目录在访达中打开。卡片里是全部操作：图片带预览，可以打开、在文件栏或访达中显示、复制路径。
+// linkClickPos 记录点击链接瞬间相对终端容器的局部坐标，避免后续切窗、PointerLeave 或远端异步 stat 返回后丢失。
+type linkClickPos struct {
+	x, y float32
+	ok   bool
+}
+
+func termClickPos(v *termView) linkClickPos {
+	if v == nil {
+		return linkClickPos{}
+	}
+	pt, ok := v.area.Pointer()
+	if !ok {
+		return linkClickPos{}
+	}
+	b := v.area.Bounds()
+	x, y := pt.X, pt.Y
+	if b.W > 0 {
+		x = max(0, min(x, b.W))
+	}
+	if b.H > 0 {
+		y = max(0, min(y, b.H))
+	}
+	return linkClickPos{x: x, y: y, ok: true}
+}
+
 func (a *app) openLink(v *termView, link string, mods ui.Modifiers) bool {
+	clickPos := termClickPos(v)
 	system := mods&ui.Cmd != 0 && mods&ui.Shift != 0
 	direct := !system && (mods&ui.Cmd != 0) != a.state.LinkClickOpens
 	if a.state.LinkSwapSystem {
@@ -66,7 +91,7 @@ func (a *app) openLink(v *termView, link string, mods ui.Modifiers) bool {
 						return
 					}
 					if !stats[0].Stamp.Missing {
-						a.openResolvedLink(ws, termID, exact, 0, direct, system)
+						a.openResolvedLink(ws, termID, exact, 0, direct, system, clickPos)
 						return
 					}
 					if stats[1].Error != nil {
@@ -74,7 +99,7 @@ func (a *app) openLink(v *termView, link string, mods ui.Modifiers) bool {
 						return
 					}
 					if !stats[1].Stamp.Missing {
-						a.openResolvedLink(ws, termID, stripped, strippedLine, direct, system)
+						a.openResolvedLink(ws, termID, stripped, strippedLine, direct, system, clickPos)
 					}
 				})
 			}()
@@ -87,7 +112,7 @@ func (a *app) openLink(v *termView, link string, mods ui.Modifiers) bool {
 		case system:
 			return false
 		case !direct:
-			a.linkCard = &linkCard{url: link, ws: a.termWorkspace(v), term: v.id}
+			a.linkCard = &linkCard{url: link, ws: a.termWorkspace(v), term: v.id, x: clickPos.x, y: clickPos.y, placed: clickPos.ok}
 			a.markDirty()
 			return true
 		case isWebURL(link):
@@ -102,13 +127,16 @@ func (a *app) openLink(v *termView, link string, mods ui.Modifiers) bool {
 	if path == "" {
 		return true
 	}
-	a.openResolvedLink(a.termWorkspace(v), v.id, path, line, direct, system)
+	a.openResolvedLink(a.termWorkspace(v), v.id, path, line, direct, system, clickPos)
 	return true
 }
 
-func (a *app) openResolvedLink(ws *workspace, termID, path string, line int, direct, system bool) {
+func (a *app) openResolvedLink(ws *workspace, termID, path string, line int, direct, system bool, clickPos linkClickPos) {
 	card := a.newLinkCard(path, line)
 	card.ws, card.term = ws, termID
+	if clickPos.ok {
+		card.x, card.y, card.placed = clickPos.x, clickPos.y, true
+	}
 	switch {
 	case system && !a.remoteHost():
 		a.openPathExternal(card)
@@ -514,62 +542,32 @@ func (a *app) showLinkCard(card *linkCard) {
 	}
 }
 
-// areaPointerState 记录终端区域内最近一次指针局部坐标，供链接卡片与悬停图片预览定位。
-type areaPointerState struct {
-	x, y  float32
-	valid bool
-}
-
-var (
-	areaPointersMu sync.Mutex
-	areaPointers   = map[ui.Element]*areaPointerState{}
-)
-
-func trackAreaPointer(area ui.Element) *areaPointerState {
-	areaPointersMu.Lock()
-	if st, ok := areaPointers[area]; ok {
-		areaPointersMu.Unlock()
-		return st
-	}
-	st := &areaPointerState{}
-	areaPointers[area] = st
-	areaPointersMu.Unlock()
-	area.OnPointerMove(func(x, y float32) {
-		st.x, st.y, st.valid = x, y, true
-	})
-	area.OnHover(func(in bool) {
-		if !in {
-			st.valid = false
-		}
-	})
-	ui.OnCleanup(func() {
-		areaPointersMu.Lock()
-		delete(areaPointers, area)
-		areaPointersMu.Unlock()
-	})
-	return st
-}
-
 // linkCardView 画链接卡片。area 是终端区域，卡片按它定位；点卡片外面或按 Esc 关闭。
 func (a *app) linkCardView(area ui.Element, termID string) {
-	ptr := trackAreaPointer(area)
 	card := a.linkCard
 	if card == nil || card.term != "" && card.term != termID {
 		return
 	}
 	const width = 340
-	if !card.placed {
-		if ptr.valid {
-			card.x, card.y = ptr.x, ptr.y
-		}
-		card.placed = true
-	}
 	b := area.Bounds()
 	if b.W <= 0 && card.areaW > 0 {
 		b.W = card.areaW
 	}
 	if b.H <= 0 && card.areaH > 0 {
 		b.H = card.areaH
+	}
+	if !card.placed {
+		if pt, ok := area.Pointer(); ok {
+			x, y := pt.X, pt.Y
+			if b.W > 0 {
+				x = max(0, min(x, b.W))
+			}
+			if b.H > 0 {
+				y = max(0, min(y, b.H))
+			}
+			card.x, card.y = x, y
+		}
+		card.placed = true
 	}
 	x := card.x + 4
 	if b.W > 0 {
@@ -857,7 +855,6 @@ func (a *app) onHoverLink(v *termView, link string) {
 
 // hoverPreviewView 画悬停预览，位置和大小见 placeHoverPreview。弹出链接卡片时让位给卡片。
 func (a *app) hoverPreviewView(area ui.Element, termID string) {
-	ptr := trackAreaPointer(area)
 	bm := a.previews[a.hoverImage]
 	if a.hoverImage == "" || bm == nil || a.linkCard != nil || a.hoverTerm != termID {
 		if a.hoverTerm == "" || a.hoverTerm == termID || a.hoverImage == "" || a.linkCard != nil {
@@ -865,12 +862,13 @@ func (a *app) hoverPreviewView(area ui.Element, termID string) {
 		}
 		return
 	}
-	if !ptr.valid {
+	b := area.Bounds()
+	pt, ok := area.Pointer()
+	if !ok || pt.X < 0 || pt.Y < 0 || pt.X > b.W || pt.Y > b.H {
 		a.hoverPreviewAnimated = ""
 		return
 	}
-	x, y := ptr.x, ptr.y
-	b := area.Bounds()
+	x, y := pt.X, pt.Y
 	iw, ih := bm.Size()
 	info := a.hoverInfo[a.hoverImage]
 	origW, origH := float32(iw), float32(ih)

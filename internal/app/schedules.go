@@ -718,7 +718,7 @@ func (a *app) scheduleBoard() {
 	}
 	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(pageGap)).Children(func() {
 		if sel != nil && !a.sched.home {
-			ui.ScrollView().Style(style.Grow(1)).Children(func() { a.scheduleDetailView(*sel) })
+			ui.ScrollView().TrackScroll(a.scrollSlot("sched-detail", sel.ID)).Style(style.Grow(1)).Children(func() { a.scheduleDetailView(*sel) })
 			return
 		}
 		a.scheduleOverviewCard()
@@ -1029,7 +1029,7 @@ func (a *app) scheduleDialog() {
 		}
 		titleText(heading, fsTitle)
 
-		ui.ScrollView().Key("schedule-fields").Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
+		ui.ScrollView().Key("schedule-fields").TrackScroll(a.scrollSlot("sched-dialog", s.editID)).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
 			chooseWorkspaceTitle(&s.fWorkspace, a.workspaceChoices(m, a.workspaces))
 			fieldInput(&s.fName, m.SchedFieldName()).OnChange(a.markDirty).AutoFocus()
 
