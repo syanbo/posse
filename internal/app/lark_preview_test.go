@@ -204,6 +204,69 @@ func TestLarkChatEditorGroupContext(t *testing.T) {
 	}
 }
 
+func TestLarkChatEditorNarrowWindowNoOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		locale string
+		labels []string
+		items  []string
+	}{
+		{"zh-Hans", []string{"免 @ 直接触发", "触发权限", "群聊近期上下文"}, []string{"仅指定白名单", "全群可用", "近 30 条"}},
+		{"en", []string{"Direct Mode (No @ Required)", "Who Can Trigger", "Group Recent Context"}, []string{"Allowlist Only", "Anyone in Group", "30 msgs"}},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			a := previewApp(t)
+			a.openRolesWindowToLark("lbot_works")
+			a.roles.loaded = true
+			a.lark = larkUIState{
+				loaded:        true,
+				selectedBotID: "lbot_works",
+				bots: []lark.BotConfig{{
+					ID:                "lbot_works",
+					Name:              "Works",
+					Profile:           "cli_a945f8f32b38dcd4",
+					Enabled:           true,
+					WorkspaceID:       "w1",
+					TriggerPolicy:     lark.TriggerSelf,
+					GroupContextCount: 30,
+				}},
+				chatEditing:       true,
+				chatEditOriginTab: 1,
+				chatBotID:         "lbot_works",
+				chatDraft: lark.ChatOverride{
+					ChatID:    "oc_triage_1",
+					Name:      "Triage",
+					NoMention: true,
+				},
+			}
+			tt := newRolesPreviewTesterSize(a, true, rolesWindowMinWidth, 1080)
+			tt.SetLocale(tc.locale)
+			tt.Frame()
+			if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+				savePNG(t, tt, "lark-narrow-"+tc.locale+".png")
+			}
+			for _, lbl := range tc.labels {
+				r, ok := tt.Find(lbl)
+				if !ok {
+					t.Fatalf("missing label %q", lbl)
+				}
+				if r.H > 44 {
+					t.Errorf("label %q squished vertically: rect=%+v", lbl, r)
+				}
+			}
+			for _, label := range tc.items {
+				r, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("missing segment %q", label)
+				}
+				// 卡片有外层 16px + 内层 12px 留白，最右一段不应越过窗口右缘
+				if r.X+r.W > float32(rolesWindowMinWidth)-16 {
+					t.Errorf("segment %q overflows narrow roles window (%d): rect=%+v", label, rolesWindowMinWidth, r)
+				}
+			}
+		})
+	}
+}
+
 func TestPreviewLarkSessionBadge(t *testing.T) {
 	if os.Getenv("POSSE_PREVIEW_DIR") == "" {
 		t.Skip("set POSSE_PREVIEW_DIR to render previews")

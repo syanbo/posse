@@ -436,6 +436,76 @@ func TestReviewSidebarHoverAndScratchDisclosureSurviveMarkDirty(t *testing.T) {
 	}
 }
 
+// TestSingleWorkspaceProjectRowSwitchesAndCollapses 验证单工作区且含会话的项目行在点击时：
+// 1. 从其他工作区首次点击项目行会先切到该项目工作区（不被二次 OnClick 覆盖掉 focusWorkspaceSurface）；
+// 2. 再次点击同一项目行会正常收起会话列表并持久化 CollapsedSections，第三次点击重新展开。
+func TestSingleWorkspaceProjectRowSwitchesAndCollapses(t *testing.T) {
+	a := previewApp(t)
+	a.projects = []project{
+		{ID: "p1", Name: "posse", Path: "/tmp/posse"},
+		{ID: "p2", Name: "works", Path: "/tmp/works"},
+	}
+	a.workspaces = []workspace{
+		{
+			ID: "w1", ProjectID: "p1", Name: "main", Kind: "main", Path: "/tmp/posse",
+			Terminals: []terminalInfo{
+				{ID: "t1", Agent: "antigravity", Name: "UI 优化", Running: true},
+				{ID: "t2", Agent: "codex", Name: "代码审查", Running: true},
+			},
+		},
+		{
+			ID: "w2", ProjectID: "p2", Name: "main", Kind: "main", Path: "/tmp/works",
+			Terminals: []terminalInfo{
+				{ID: "t3", Agent: "claude", Name: "绩效对话", Running: true},
+			},
+		},
+	}
+	a.indexWorkspaces()
+	a.selected = "w2"
+	a.activeTerm = map[string]string{"w1": "t1", "w2": "t3"}
+
+	tt := newPreviewTester(a, true)
+	tt.Frame()
+	if !*a.sectionOpenPtr("p1") {
+		t.Fatal("expected p1 open initially")
+	}
+
+	clickPosse := func() {
+		r, ok := tt.Find("posse")
+		if !ok {
+			t.Fatal("posse row not found")
+		}
+		pt := ui.Point{X: r.X + 20, Y: r.Y + r.H/2}
+		tt.Press(pt, 0)
+		tt.Release(pt)
+		tt.Frame()
+	}
+
+	// 1. 当前在其他工作区 w2，首次点击 posse：切到 w1 并保持展开
+	clickPosse()
+	if a.selected != "w1" {
+		t.Fatalf("first click on posse selected=%q, want w1", a.selected)
+	}
+	if !*a.sectionOpenPtr("p1") {
+		t.Fatal("first click from another workspace should keep p1 open")
+	}
+
+	// 2. 已选中 w1 时再次点击 posse：收起并持久化到 CollapsedSections
+	clickPosse()
+	if *a.sectionOpenPtr("p1") {
+		t.Fatal("second click on posse did not collapse p1")
+	}
+	if !strings.Contains(strings.Join(a.state.CollapsedSections, ","), "p1") {
+		t.Fatalf("CollapsedSections = %v, want p1 persisted", a.state.CollapsedSections)
+	}
+
+	// 3. 第三次点击 posse：重新展开
+	clickPosse()
+	if !*a.sectionOpenPtr("p1") {
+		t.Fatal("third click on posse did not expand p1")
+	}
+}
+
 // TestReviewPluginSurfaceSubsequentFrameNoGlobalMarkDirty 验证设备投屏后续高频帧只做局部重绘，
 // 不会经 runOnMain 触发全局 markDirty 导致主窗口侧栏和标签栏高频重建。
 func TestReviewPluginSurfaceSubsequentFrameNoGlobalMarkDirty(t *testing.T) {

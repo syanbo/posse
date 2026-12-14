@@ -3237,7 +3237,8 @@ func (a *app) discComposer(d *discDetail) {
 				}
 			}
 			in = ui.TextAreaBase(textSig).Placeholder(placeholder)
-			in.Key("disc-input").Label(placeholder).Style(style.Height(sz(56)), style.FontSize(fsBody))
+			// 右侧扩到卡片内边距让滚动条贴边，再由自身右内边距把文字缩回，避免滚动条悬在中间且压字
+			in.Key("disc-input").Label(placeholder).Style(style.Height(sz(56)), style.FontSize(fsBody), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0))
 			in.OnFocus(func(focused bool) {
 				if focused {
 					b.inputFocusedKey = d.key

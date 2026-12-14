@@ -1242,11 +1242,17 @@ func fieldArea(value *string, placeholder string, height float32) *ui.TextAreaEl
 // fieldAreaSig 是绑定信号的多行输入框，供 1.0 细粒度信号化界面直接使用。
 func fieldAreaSig(sig *ui.Signal[string], placeholder string, height float32) *ui.TextAreaElement {
 	_, p := curPalette()
-	box := ui.Column().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.fill))
+	// 内边距放在 TextArea 自身而不是外层 box：这样自带滚动条贴近边框内侧，文字也留出右侧间距不压滚动条。
+	box := ui.Column().Style(style.Radius(rControl), style.Background(p.fill))
 	var in *ui.TextAreaElement
 	box.Children(func() {
 		in = ui.TextAreaBase(sig).Placeholder(placeholder)
-		in.Element.Label(placeholder).Style(style.FontSize(fsBody), style.Height(height))
+		in.Element.Label(placeholder).Style(
+			style.FontSize(fsBody),
+			style.Padding(8, 12),
+			style.Height(height+16),
+			style.Radius(max(rControl-focusRing, 0)),
+		)
 	})
 	fieldBorder(box, false, p.fill, style.Palette.Focus)
 	return in

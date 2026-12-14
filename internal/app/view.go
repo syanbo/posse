@@ -524,6 +524,7 @@ func (a *app) build() {
 		if k.mask == 0 {
 			return
 		}
+		a.scheduleDialog()
 		a.newDiscussionDialog()
 		a.tracesDialog()
 		a.skillChangeDialog()
@@ -549,7 +550,6 @@ func (a *app) build() {
 		a.sigs.inBuild++
 		defer func() { a.sigs.inBuild-- }()
 		a.historyResumeDialog()
-		a.scheduleDialog()
 		a.editDiscussionDialog()
 		a.memberDialog()
 		a.roleMultiPickerDialog()
@@ -635,7 +635,6 @@ func (a *app) openLegacyDialogsMask() uint32 {
 		}
 	}
 	set(0, a.history.resumePicker != nil)
-	set(1, a.sched.editing)
 	set(3, a.disc.edit.open)
 	set(4, a.disc.form.open)
 	set(5, a.rolesOwner().roles.multiPicker.open)
@@ -659,6 +658,7 @@ func (a *app) openSelfReactiveDialogsMask() uint32 {
 			mask |= 1 << bit
 		}
 	}
+	set(1, a.sched.editing)
 	set(2, a.disc.newOpen)
 	set(14, a.traces.open)
 	set(15, a.skillChange.open)
@@ -1605,15 +1605,17 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 				}
 			}
 			// 单击项目行就展开；已经选中并展开时再单击收起（当前看群聊 Tab 时点项目行切回工作区，不误折叠）
-			wasSelected := a.selected == head.ID && a.activeDiscKey() == ""
 			row := a.sidebarItem(head, p.Name, false, !*open, toggle)
 			handle = row
 			if len(sessions) > 0 {
+				w := head
 				row.OnClick(func() {
 					if discToggled {
 						discToggled = false
 						return
 					}
+					wasSelected := a.selected == w.ID && a.activeDiscKey() == ""
+					a.focusWorkspaceSurface(&w)
 					a.setSectionOpen(p.ID, !*open || !wasSelected)
 					a.markDirty()
 				})
@@ -2471,8 +2473,11 @@ func (h *dragHoldState) bindMenu(st *menuState) {
 	})
 }
 
-func (h *dragHoldState) bind(e ui.Element) {
+func (h *dragHoldState) bind(e ui.Element, onDrag func(bool)) {
 	if h == nil {
+		if onDrag != nil {
+			e.OnDragging(onDrag)
+		}
 		return
 	}
 	var pressed, dragging bool
@@ -2502,7 +2507,11 @@ func (h *dragHoldState) bind(e ui.Element) {
 			release(&pressed, &h.press, false)
 		}
 	})
+	// OnDragging 为单回调：合并业务回调，避免覆盖拖拽半透明反馈。
 	e.OnDragging(func(on bool) {
+		if onDrag != nil {
+			onDrag(on)
+		}
 		if on {
 			if !dragging {
 				dragging = true
@@ -2566,13 +2575,11 @@ func (a *app) reorderable(e, handle ui.Element, id string) {
 	}
 	e.Drag(projectDrag{id})
 	dragging := ui.NewSignal(false)
-	e.OnDragging(dragging.Set)
 	hold := getDragHold(a)
-	hold.bind(e)
+	hold.bind(e, dragging.Set)
 	if handle != (ui.Element{}) && handle != e {
 		handle.Drag(projectDrag{id})
-		handle.OnDragging(dragging.Set)
-		hold.bind(handle)
+		hold.bind(handle, dragging.Set)
 	}
 	dragDimOpacity(e, dragging)
 	overSide := ui.NewSignal(0) // 0=无，-1=前，1=后
@@ -2615,9 +2622,10 @@ type tabDrag struct{ ws, key string }
 func (a *app) reorderableTab(e ui.Element, w *workspace, key string, col int) {
 	e.Drag(tabDrag{w.ID, key})
 	dragging := ui.NewSignal(false)
-	e.OnDragging(dragging.Set)
 	if col < 0 {
-		getDragHold(a).bind(e)
+		getDragHold(a).bind(e, dragging.Set)
+	} else {
+		e.OnDragging(dragging.Set)
 	}
 	dragDimOpacity(e, dragging)
 	index := func(k string) int { return slices.Index(a.tabKeys(w), k) }

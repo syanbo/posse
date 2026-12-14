@@ -53,6 +53,7 @@ type schedulesView struct {
 
 	// 新建/编辑定时任务对话框
 	editing       bool
+	focusName     bool
 	submitting    bool
 	dialogGen     uint64
 	editID        string
@@ -193,6 +194,7 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 	}
 	s := &a.sched
 	s.editing = true
+	s.focusName = true
 	s.submitting = false
 	s.dialogGen++
 	gen := s.dialogGen
@@ -716,7 +718,7 @@ func (a *app) scheduleBoard() {
 		a.scheduleEmptyBoard()
 		return
 	}
-	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(pageGap)).Children(func() {
+	ui.Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 		if sel != nil && !a.sched.home {
 			ui.ScrollView().TrackScroll(a.scrollSlot("sched-detail", sel.ID)).Style(style.Grow(1)).Children(func() { a.scheduleDetailView(*sel) })
 			return
@@ -777,7 +779,7 @@ func (a *app) scheduleEmptyBoard() {
 
 func (a *app) scheduleOverviewCard() {
 	m := L()
-	scheduleEmptyCard(m.SchedTitle(), m.SchedHomeNote(), false, nil)
+	scheduleEmptyCard(m.SchedTitle(), m.SchedHomeNote(), true, nil)
 }
 
 func (a *app) scheduleDetailView(sc scheduleInfo) {
@@ -793,7 +795,7 @@ func (a *app) scheduleDetailView(sc scheduleInfo) {
 		})
 	}
 
-	ui.Column().Style(style.Gap(pageGap), style.Padding(0, 0, 16, 0)).Children(func() {
+	ui.Column().Style(style.Gap(pageGap), style.Padding(pageGap, pageGap, pageGap+16, pageGap)).Children(func() {
 		// 配置摘要卡片
 		a.block(m.SchedSectionConfig(), func() {
 			ui.Column().Style(style.Gap(8)).Children(func() {
@@ -1016,194 +1018,221 @@ func scheduleRunStatus(m locales.Messages, t *ui.Theme, status string) (string, 
 // --- 新建 / 编辑对话框
 
 func (a *app) scheduleDialog() {
-	m := L()
 	s := &a.sched
-	openSig := ptrSignal(&s.editing, a.markDirty)
+	openSig := a.dialogOpenSig(&s.editing)
 	ui.Dialog(openSig, func(panel ui.Element) {
 		c := ui.Current()
 		panel.Style(style.Width(560), style.MaxHeight(func() float32 { return c.Size().Get().Height - 2*dialogMargin }))
 
-		heading := m.SchedNewTitle()
-		if s.editID != "" {
-			heading = m.SchedEditTitle()
-		}
-		titleText(heading, fsTitle)
+		a.reactive(func() {
+			if !s.editing {
+				return
+			}
+			m := L()
+			heading := m.SchedNewTitle()
+			if s.editID != "" {
+				heading = m.SchedEditTitle()
+			}
+			titleText(heading, fsTitle)
 
-		ui.ScrollView().Key("schedule-fields").TrackScroll(a.scrollSlot("sched-dialog", s.editID)).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
-			chooseWorkspaceTitle(&s.fWorkspace, a.workspaceChoices(m, a.workspaces))
-			fieldInput(&s.fName, m.SchedFieldName()).OnChange(a.markDirty).AutoFocus()
+			ui.ScrollView().Key("schedule-fields").TrackScroll(a.scrollSlot("sched-dialog", s.editID)).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
+				chooseWorkspaceTitle(&s.fWorkspace, a.workspaceChoices(m, a.workspaces))
+				nameIn := fieldInput(&s.fName, m.SchedFieldName()).Key("sched-name").OnChange(a.markDirty)
+				if s.focusName {
+					s.focusName = false
+					nameIn.AutoFocus()
+				}
 
-			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-				for _, p := range []struct {
-					label string
-					expr  string
-				}{
-					{m.SchedPresetHourly(), "0 * * * *"},
-					{m.SchedPresetDaily(), "0 9 * * *"},
-					{m.SchedPresetWeekdays(), "0 9 * * 1-5"},
-					{m.SchedPresetWeekly(), "0 9 * * 1"},
-				} {
-					expr := p.expr
-					pressable(textButton(p.label)).OnClick(func() {
-						s.fExpr = expr
-						a.markDirty()
-					})
-				}
-			})
-			ui.Row().Style(style.Gap(8)).Children(func() {
-				field := func(value *string, hint string) {
-					ui.Column().Style(style.Basis(0), style.MinWidth(0), style.Grow(1)).Children(func() {
-						fieldInput(value, hint).OnChange(a.markDirty)
-					})
-				}
-				field(&s.fExpr, m.SchedFieldCron())
-				field(&s.fTimezone, m.SchedFieldTimezone())
-			})
-
-			if a == a.windowOwner() {
-				owner := a.rolesOwner()
-				var availRoles []store.Bot
-				if owner != nil {
-					availRoles = owner.roles.list
-				}
-				var boundRole *store.Bot
-				if s.fBotID != "" {
-					for i := range availRoles {
-						if availRoles[i].ID == s.fBotID {
-							boundRole = &availRoles[i]
-							break
-						}
-					}
-				}
-				if len(availRoles) > 0 {
-					ui.Column().Style(style.Gap(6)).Children(func() {
-						mutedText(m.SchedRoleLabel())
-						roleEscaped := a.roleSelectButton(roleSelectOpts{
-							key:       "sched-role-picker",
-							curBotID:  s.fBotID,
-							allowNone: true,
-							noneLabel: m.SchedRoleNone(),
-							fullWidth: true,
-							bordered:  true,
-							showPerm:  true,
-							onSelect: func(roleID string) {
-								s.fBotID = roleID
-								if rl := a.findGlobalRole(roleID); rl != nil && rl.Agent != "" {
-									s.fAgent = rl.Agent
-								}
-								a.markDirty()
-							},
+				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+					for _, p := range []struct {
+						label string
+						expr  string
+					}{
+						{m.SchedPresetHourly(), "0 * * * *"},
+						{m.SchedPresetDaily(), "0 9 * * *"},
+						{m.SchedPresetWeekdays(), "0 9 * * 1-5"},
+						{m.SchedPresetWeekly(), "0 9 * * 1"},
+					} {
+						expr := p.expr
+						pressable(textButton(p.label)).OnClick(func() {
+							s.fExpr = expr
+							a.markDirty()
 						})
-						if roleEscaped {
-							s.editing = true
-							ui.Current().Post(func() { openSig.Set(true) })
-						}
-						if boundRole != nil {
-							mutedText(m.SchedRoleInheritedHint())
-						}
-					})
-				}
-			} else {
-				s.fBotID = ""
-			}
-
-			isShell := s.fBotID == "" && s.fAgent == store.ScheduleAgentShell
-			if s.fBotID == "" {
-				baseChoices := a.agentChoices()
-				if len(baseChoices) == 0 {
-					baseChoices = agent.Known
-				}
-				choices := make([]string, 0, len(baseChoices)+1)
-				choices = append(choices, baseChoices...)
-				choices = append(choices, store.ScheduleAgentShell)
-				agIdx := max(0, slices.Index(choices, s.fAgent))
-				agLabels := make([]string, len(choices))
-				agLeads := make([]func(), len(choices))
-				for i, name := range choices {
-					name := name
-					agLabels[i] = scheduleAgentLabel(m, name)
-					if name == store.ScheduleAgentShell {
-						agLeads[i] = func() { agentIcon("", smallIcon()) }
-					} else {
-						agLeads[i] = func() { agentIcon(name, smallIcon()) }
 					}
-				}
-				segmentedIcons(&agIdx, m.TasksAssignTo(), 8, agLeads, agLabels...).OnChange(func() {
-					s.fAgent = choices[agIdx]
-					if s.fAgent != store.ScheduleAgentShell && s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
-						s.fPerm = 1
-					}
-					a.markDirty()
 				})
-				isShell = s.fAgent == store.ScheduleAgentShell
-			}
-			segmented(&s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting()).OnChange(a.markDirty)
-			if !isShell && s.fBotID == "" {
-				if agent.SupportsHardReadOnly(s.fAgent) {
-					segmented(&s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip()).OnChange(a.markDirty)
-				} else {
-					// 不支持硬只读的引擎（如 Grok）不展示只读项，避免提交必败组合
-					if s.fPerm == 0 {
-						s.fPerm = 1
+				ui.Row().Style(style.Gap(8)).Children(func() {
+					field := func(key string, value *string, hint string) {
+						ui.Column().Style(style.Basis(0), style.MinWidth(0), style.Grow(1)).Children(func() {
+							fieldInput(value, hint).Key(key).OnChange(a.markDirty)
+						})
 					}
-					pIdx := s.fPerm - 1
-					segmented(&pIdx, m.SchedPermLabel(), m.SchedPermAsk(), m.SchedPermSkip()).OnChange(func() {
-						s.fPerm = pIdx + 1
+					field("sched-cron", &s.fExpr, m.SchedFieldCron())
+					field("sched-tz", &s.fTimezone, m.SchedFieldTimezone())
+				})
+
+				if a == a.windowOwner() {
+					owner := a.rolesOwner()
+					var availRoles []store.Bot
+					if owner != nil {
+						availRoles = owner.roles.list
+					}
+					var boundRole *store.Bot
+					if s.fBotID != "" {
+						for i := range availRoles {
+							if availRoles[i].ID == s.fBotID {
+								boundRole = &availRoles[i]
+								break
+							}
+						}
+					}
+					if len(availRoles) > 0 {
+						ui.Column().Style(style.Gap(6)).Children(func() {
+							mutedText(m.SchedRoleLabel())
+							roleEscaped := a.roleSelectButton(roleSelectOpts{
+								key:       "sched-role-picker",
+								curBotID:  s.fBotID,
+								allowNone: true,
+								noneLabel: m.SchedRoleNone(),
+								fullWidth: true,
+								bordered:  true,
+								showPerm:  true,
+								onSelect: func(roleID string) {
+									s.fBotID = roleID
+									if rl := a.findGlobalRole(roleID); rl != nil && rl.Agent != "" {
+										s.fAgent = rl.Agent
+									}
+									a.markDirty()
+								},
+							})
+							if roleEscaped {
+								s.editing = true
+								ui.Current().Post(func() { openSig.Set(true) })
+							}
+							if boundRole != nil {
+								mutedText(m.SchedRoleInheritedHint())
+							}
+						})
+					}
+				} else {
+					s.fBotID = ""
+				}
+
+				isShell := s.fBotID == "" && s.fAgent == store.ScheduleAgentShell
+				if s.fBotID == "" {
+					baseChoices := a.agentChoices()
+					if len(baseChoices) == 0 {
+						baseChoices = agent.Known
+					}
+					choices := make([]string, 0, len(baseChoices)+1)
+					choices = append(choices, baseChoices...)
+					choices = append(choices, store.ScheduleAgentShell)
+					agIdx := max(0, slices.Index(choices, s.fAgent))
+					agLabels := make([]string, len(choices))
+					agLeads := make([]func(), len(choices))
+					for i, name := range choices {
+						name := name
+						agLabels[i] = scheduleAgentLabel(m, name)
+						if name == store.ScheduleAgentShell {
+							agLeads[i] = func() { agentIcon("", smallIcon()) }
+						} else {
+							agLeads[i] = func() { agentIcon(name, smallIcon()) }
+						}
+					}
+					segmentedIcons(&agIdx, m.TasksAssignTo(), 8, agLeads, agLabels...).OnChange(func() {
+						s.fAgent = choices[agIdx]
+						if s.fAgent != store.ScheduleAgentShell && s.fPerm == 0 && !agent.SupportsHardReadOnly(s.fAgent) {
+							s.fPerm = 1
+						}
 						a.markDirty()
 					})
+					isShell = s.fAgent == store.ScheduleAgentShell
 				}
-			}
-
-			fieldInput(&s.fPrecheck, m.SchedFieldPrecheck()).OnChange(a.markDirty)
-			promptHint := m.SchedFieldPrompt()
-			if isShell {
-				promptHint = m.SchedFieldScript()
-			}
-			fieldArea(&s.fPrompt, promptHint, 112).OnChange(a.markDirty)
-
-			if !isShell {
-				ui.Row().Style(style.Gap(16), style.Wrap(true)).Children(func() {
-					ui.Checkbox(ptrSignal(&s.fUseMemory, a.markDirty), m.SchedUseMemory()).Key("sched-mem")
-					ui.Checkbox(ptrSignal(&s.fNotifyMobile, a.markDirty), m.SchedNotifyMobile()).Key("sched-mob")
-				})
-			}
-
-			if len(s.larkTargets) > 0 {
-				opts := make([]string, 0, len(s.larkTargets)+1)
-				opts = append(opts, m.SchedLarkNone())
-				for _, lt := range s.larkTargets {
-					opts = append(opts, lt.Label)
+				segmented(&s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting()).OnChange(a.markDirty)
+				if !isShell && s.fBotID == "" {
+					if agent.SupportsHardReadOnly(s.fAgent) {
+						segmented(&s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip()).OnChange(a.markDirty)
+					} else {
+						// 不支持硬只读的引擎（如 Grok）不展示只读项，避免提交必败组合
+						if s.fPerm == 0 {
+							s.fPerm = 1
+						}
+						pIdx := s.fPerm - 1
+						segmented(&pIdx, m.SchedPermLabel(), m.SchedPermAsk(), m.SchedPermSkip()).OnChange(func() {
+							s.fPerm = pIdx + 1
+							a.markDirty()
+						})
+					}
 				}
-				if s.fLarkTarget >= len(opts) {
-					s.fLarkTarget = 0
-				}
-				segmented(&s.fLarkTarget, m.SchedLarkTarget(), opts...).OnChange(a.markDirty)
-			}
 
-			if s.editID == "" {
-				mutedText(m.SchedSavePausedHint())
-			}
-		})
-		ready := !s.submitting && a.request().canWrite() && (s.editID != "" || a.workspaceByLabel(s.fWorkspace) != nil) && strings.TrimSpace(s.fName) != "" && strings.TrimSpace(s.fExpr) != "" && strings.TrimSpace(s.fPrompt) != ""
-		submitBtn := func(btn ui.Element, runTest bool) {
-			pressable(btn.Disabled(!ready)).OnClick(func() {
-				if ready {
-					a.submitScheduleDialog(runTest)
-					a.markDirty()
+				fieldInput(&s.fPrecheck, m.SchedFieldPrecheck()).Key("sched-precheck").OnChange(a.markDirty)
+				promptHint := m.SchedFieldPrompt()
+				if isShell {
+					promptHint = m.SchedFieldScript()
+				}
+				fieldArea(&s.fPrompt, promptHint, 112).Key("sched-prompt").OnChange(a.markDirty)
+
+				if !isShell {
+					ui.Row().Style(style.Gap(16), style.Wrap(true)).Children(func() {
+						ui.Checkbox(ptrSignal(&s.fUseMemory, a.markDirty), m.SchedUseMemory()).Key("sched-mem")
+						ui.Checkbox(ptrSignal(&s.fNotifyMobile, a.markDirty), m.SchedNotifyMobile()).Key("sched-mob")
+					})
+				}
+
+				if len(s.larkTargets) > 0 {
+					if s.fLarkTarget < 0 || s.fLarkTarget > len(s.larkTargets) {
+						s.fLarkTarget = 0
+					}
+					keys := make([]string, 0, len(s.larkTargets)+1)
+					labels := make(map[string]string, len(s.larkTargets)+1)
+					keys = append(keys, "")
+					labels[""] = m.SchedLarkNone()
+					for i, lt := range s.larkTargets {
+						k := fmt.Sprintf("%d:%s:%s", i, lt.BotID, lt.ChatID)
+						keys = append(keys, k)
+						labels[k] = lt.Label
+					}
+					selSig := ui.NewSignal(keys[s.fLarkTarget])
+					ui.Column().Style(style.Gap(6)).Children(func() {
+						mutedText(m.SchedLarkTarget())
+						ui.SelectNamed(selSig, keys, func(v string) string {
+							if lbl, ok := labels[v]; ok {
+								return lbl
+							}
+							return m.SchedLarkNone()
+						}).Key("sched-lark-target").Label(m.SchedLarkTarget()).Style(style.Height(sz(32))).OnChange(func() {
+							if idx := slices.Index(keys, selSig.Peek()); idx >= 0 {
+								s.fLarkTarget = idx
+								a.markDirty()
+							}
+						})
+					})
+				}
+
+				if s.editID == "" {
+					mutedText(m.SchedSavePausedHint())
 				}
 			})
-		}
-		dialogFooter(m.CommonCancel(), func() {
-			s.editing = false
-			openSig.Set(false)
-			a.markDirty()
-		}, func() {
-			if s.editID == "" {
-				submitBtn(textButton(m.SchedSavePaused()), false)
-				submitBtn(accentButton(m.SchedSaveAndTest()), true)
-			} else {
-				submitBtn(accentButton(m.CommonSave()), false)
+			ready := !s.submitting && a.request().canWrite() && (s.editID != "" || a.workspaceByLabel(s.fWorkspace) != nil) && strings.TrimSpace(s.fName) != "" && strings.TrimSpace(s.fExpr) != "" && strings.TrimSpace(s.fPrompt) != ""
+			submitBtn := func(btn ui.Element, runTest bool) {
+				pressable(btn.Disabled(!ready)).OnClick(func() {
+					if ready {
+						a.submitScheduleDialog(runTest)
+						a.markDirty()
+					}
+				})
 			}
+			dialogFooter(m.CommonCancel(), func() {
+				s.editing = false
+				openSig.Set(false)
+				a.markDirty()
+			}, func() {
+				if s.editID == "" {
+					submitBtn(textButton(m.SchedSavePaused()), false)
+					submitBtn(accentButton(m.SchedSaveAndTest()), true)
+				} else {
+					submitBtn(accentButton(m.CommonSave()), false)
+				}
+			})
 		})
 	})
 }

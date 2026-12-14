@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"posse/internal/client"
 	"posse/internal/rpc"
 	"posse/internal/store"
@@ -448,5 +450,95 @@ func TestScheduleDialogCompactWindow(t *testing.T) {
 	}
 	if r, ok := tt.Find(m.SchedSaveAndTest()); !ok || r.Y+r.H > 600-dialogMargin {
 		t.Errorf("save action outside dialog: %v", r)
+	}
+}
+
+func TestScheduleDialogLarkTargetSelectAndFieldArea(t *testing.T) {
+	a := previewApp(t)
+	a.selected = taskBoardID
+	a.sched.larkTargets = []scheduleLarkTarget{
+		{BotID: "b1", BotName: "Keke", ChatID: "c1", Label: "Keke / AI 万宝箱"},
+		{BotID: "b1", BotName: "Keke", ChatID: "c2", Label: "Keke / Posse 迭代"},
+		{BotID: "b1", BotName: "Keke", ChatID: "c3", Label: "Keke / 前端外交官"},
+		{BotID: "b1", BotName: "Keke", ChatID: "c4", Label: "Keke / 报障排查"},
+		{BotID: "b1", BotName: "Keke", ChatID: "c5", Label: "Keke / 线上值班通知群"},
+	}
+	a.openScheduleDialog(nil)
+	a.sched.fName = "个人日报 · 20:30 草稿"
+	a.sched.fExpr = "30 20 * * *"
+	a.sched.fTimezone = "Asia/Shanghai"
+	a.sched.fPrecheck = "/opt/homebrew/bin/python3 /Users/dengbo/Desktop/AI/automations/frontend.py"
+	a.sched.fPrompt = strings.Join([]string{
+		"1. 汇总今日已完成的重点提交与线上排查记录。",
+		"2. 核对昨日遗留事项的当前状态与阻塞项。",
+		"3. 提炼 3～5 条核心重点工作，按「重点工作 | 状态 | 截止时间 | 进展说明」输出分条草稿，状态严格落入 B 列下拉枚举，截止时间留空；进展说明精简为一句话，只写核心结果与当前状态，不要写仓库名、分支名、打包/真机验证等过程细节。",
+		"4. 严格只读：禁止写入飞书表格、禁止发送飞书消息、禁止修改任何本地代码。输出今日日报文档链接与精简草稿，等待确认后再写入。",
+		"5. 若今日无新增有效产出，直接回复 NO_REPORT。",
+	}, "\n")
+
+	tt := newPreviewTesterSize(a, true, 900, 920)
+	tt.Frame()
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "schedules-dialog-lark-fixed.png")
+	}
+
+	m := locales.In("zh-Hans")
+	if !tt.HasText(m.SchedLarkTarget()) {
+		t.Fatalf("expected visible label %q for Lark target selector", m.SchedLarkTarget())
+	}
+	selRect, ok := tt.Find(m.SchedLarkTarget())
+	if !ok {
+		t.Fatalf("missing Lark target selector")
+	}
+	nameRect, ok := tt.Find(m.SchedFieldName())
+	if !ok {
+		t.Fatalf("missing name field")
+	}
+	promptRect, ok := tt.Find(m.SchedFieldPrompt())
+	if !ok {
+		t.Fatalf("missing prompt fieldArea")
+	}
+	// fieldArea 的 TextArea 应贴到外层聚焦框内侧（仅差 1px 边框），不能再被外层 12px padding 缩进导致滚动条悬空
+	nameOuterRight := nameRect.X + nameRect.W + 12
+	if promptRect.X+promptRect.W < nameOuterRight-2 {
+		t.Errorf("prompt TextArea right edge inset too far: prompt=%+v nameOuterRight=%g", promptRect, nameOuterRight)
+	}
+	// 下拉框与弹窗其它全宽控件对齐，不向右越界
+	if selRect.X+selRect.W > nameOuterRight+2 {
+		t.Errorf("Lark target select overflows dialog fields: sel=%+v nameOuterRight=%g", selRect, nameOuterRight)
+	}
+
+	// 打开下拉菜单并选择第 4 个群聊
+	if err := tt.Click(m.SchedLarkTarget()); err != nil {
+		t.Fatalf("open Lark target select: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Keke / 报障排查"); err != nil {
+		t.Fatalf("choose Lark target: %v", err)
+	}
+	tt.Frame()
+	if a.sched.fLarkTarget != 4 {
+		t.Fatalf("fLarkTarget = %d, want 4", a.sched.fLarkTarget)
+	}
+
+	// 点击提示词多行输入框并连续输入多行文本，每次 OnChange(markDirty) 重建弹窗时不应被名称框 AutoFocus 抢走焦点
+	a.sched.fName = ""
+	a.sched.fPrompt = ""
+	a.markDirty()
+	tt.Frame()
+	if err := tt.Click(m.SchedFieldPrompt()); err != nil {
+		t.Fatalf("click prompt fieldArea: %v", err)
+	}
+	tt.Frame()
+	tt.Type("第一行内容")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Type("第二行内容")
+	tt.Frame()
+	if a.sched.fPrompt != "第一行内容\n第二行内容" {
+		t.Fatalf("prompt typing stolen or lost: fPrompt=%q fName=%q", a.sched.fPrompt, a.sched.fName)
+	}
+	if a.sched.fName != "" {
+		t.Fatalf("name field unexpectedly received prompt input: %q", a.sched.fName)
 	}
 }

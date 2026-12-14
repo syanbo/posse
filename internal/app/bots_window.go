@@ -817,8 +817,8 @@ func (a *app) rolesWindowView() {
 					}
 
 					masterKey := fmt.Sprint(rw.tab, ":", strings.TrimSpace(rw.search))
-					ui.ScrollView().Key("rw-master-scroll").TrackScroll(rw.masterScroll.get(masterKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
-						ui.Column().Style(style.Gap(4)).Children(func() {
+					ui.ScrollView().Key("rw-master-scroll").TrackScroll(rw.masterScroll.get(masterKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Margin(0, -12)).Children(func() {
+						ui.Column().Style(style.Padding(0, 12), style.Gap(4)).Children(func() {
 							switch rw.tab {
 							case 0:
 								owner.rolesMasterRoleList(m)

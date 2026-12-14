@@ -28,10 +28,10 @@ func settingsCard(title, note string, body func()) {
 	})
 }
 
-// settingsRow 是左边名称、右边控件的一行。
+// settingsRow 是左边名称、右边控件的一行；窄宽下右侧控件过宽时折到下一行，避免左侧标题被挤成竖排单字或右侧越界。
 func settingsRow(label string, right func()) {
-	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		bodyText(label, style.Grow(1), style.Shrink(1))
+	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+		bodyText(label, style.Grow(1), style.Shrink(1), style.MinWidth(sz(104)))
 		right()
 	})
 }
