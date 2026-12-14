@@ -303,34 +303,35 @@ type app struct {
 	wantSched string
 
 	history            historyView
-	usage              usageView             // 右侧"技能与工具"面板
-	cheat              cheatView             // 右侧"命令速查"面板
-	panelShown         float32               // 右侧面板滑入的进度，1 是停稳了
-	panelAnim          *ui.Animated          // 主窗口右侧浮层面板的动画源，供悬浮按钮与浮层零重建响应式读取
-	recent             recentView            // 右侧历史面板
-	skills             skillsView            // 侧栏的「技能」页
-	roles              rolesView             // 侧栏的「角色」页
-	groupChatsOpen     *bool                 // 工作区侧栏置顶「群聊」分组是否展开
-	discArchivedOpen   bool                  // 群聊分组内「已归档」子项是否展开
-	botTreeOpen        map[string]*bool      // 侧栏各机器人并行会话树的展开状态（默认收起，打开/新建会话时自动展开）
-	botDrawerOpen      *bool                 // 侧栏「其他 N 个机器人」折叠抽屉是否展开
-	botHotPinned       map[string]bool       // 本次窗口生命周期内由用户从抽屉点开或新建过会话的机器人（保留在活跃区）
-	skillsTab          skillsPanelView       // 文件栏的「技能」页签
-	skillChange        skillChangeView       // 开关技能的确认框
-	skillInstall       skillInstallView      // 安装技能的对话框
-	skillRun           skillRunView          // 技能的安装、更新、删除：对话框里嵌终端跑命令
-	hiddenTerms        map[string]bool       // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
-	skillNew           skillNewView          // 新建项目技能的对话框
-	posseSkills        posseSkillsView       // Posse 自带技能装了没有（posseskills.go）
-	images             imagesView            // 右侧图片面板
-	mobile             mobileView            // 设置窗口「手机」页与底栏在线浮窗状态
-	mem                memView               // 底栏的内存浮窗
-	planOpen           bool                  // 状态栏的套餐用量详情
-	emptyHeight        float32               // 空工作区页滚动区上一帧的高度
-	emptyWidth         float32               // 空工作区页滚动区上一帧的宽度
-	files              map[string]*filesView // 工作区 ID → 文件标签
-	preview            *filesView            // 临时外部文件预览视图（不持久化到 ui.json）
-	cliInfo            cliinstall.Info       // 缓存的 CLI 安装状态，避免每帧系统调用
+	usage              usageView                 // 右侧"技能与工具"面板
+	cheat              cheatView                 // 右侧"命令速查"面板
+	panelShown         float32                   // 右侧面板滑入的进度，1 是停稳了
+	panelAnim          *ui.Animated              // 主窗口右侧浮层面板的动画源，供悬浮按钮与浮层零重建响应式读取
+	keptAnims          map[string]*keptAnimState // 跨 reactive 重建保活的折叠/箭头动画进度，避免局部重建打断过渡
+	recent             recentView                // 右侧历史面板
+	skills             skillsView                // 侧栏的「技能」页
+	roles              rolesView                 // 侧栏的「角色」页
+	groupChatsOpen     *bool                     // 工作区侧栏置顶「群聊」分组是否展开
+	discArchivedOpen   bool                      // 群聊分组内「已归档」子项是否展开
+	botTreeOpen        map[string]*bool          // 侧栏各机器人并行会话树的展开状态（默认收起，打开/新建会话时自动展开）
+	botDrawerOpen      *bool                     // 侧栏「其他 N 个机器人」折叠抽屉是否展开
+	botHotPinned       map[string]bool           // 本次窗口生命周期内由用户从抽屉点开或新建过会话的机器人（保留在活跃区）
+	skillsTab          skillsPanelView           // 文件栏的「技能」页签
+	skillChange        skillChangeView           // 开关技能的确认框
+	skillInstall       skillInstallView          // 安装技能的对话框
+	skillRun           skillRunView              // 技能的安装、更新、删除：对话框里嵌终端跑命令
+	hiddenTerms        map[string]bool           // 不进标签栏和侧栏的终端（技能命令的对话框里那个）
+	skillNew           skillNewView              // 新建项目技能的对话框
+	posseSkills        posseSkillsView           // Posse 自带技能装了没有（posseskills.go）
+	images             imagesView                // 右侧图片面板
+	mobile             mobileView                // 设置窗口「手机」页与底栏在线浮窗状态
+	mem                memView                   // 底栏的内存浮窗
+	planOpen           bool                      // 状态栏的套餐用量详情
+	emptyHeight        float32                   // 空工作区页滚动区上一帧的高度
+	emptyWidth         float32                   // 空工作区页滚动区上一帧的宽度
+	files              map[string]*filesView     // 工作区 ID → 文件标签
+	preview            *filesView                // 临时外部文件预览视图（不持久化到 ui.json）
+	cliInfo            cliinstall.Info           // 缓存的 CLI 安装状态，避免每帧系统调用
 	cliInfoLoaded      bool
 	cliInstallOpts     func() cliinstall.Options // 单测注入用，nil 时走默认配置
 	openMu             sync.Mutex

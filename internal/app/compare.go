@@ -893,29 +893,20 @@ func (a *app) tabDiffs(w *workspace, v *filesView, specs []diffSpec) (selected f
 }
 
 // treeChevron 渲染目录或分组行首的展开/收起指示箭头（仅指示，由整行接点击）。
-func treeChevron(open bool) {
-	turn := float32(0)
-	if open {
-		turn = 90
-	}
+func (a *app) treeChevron(key string, open bool) {
 	ui.Box().Style(style.Width(miniBox()), style.Height(miniBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-		ui.Icon(iconChevron).Style(
-			style.FontSize(fsSmall),
-			style.TextColor(style.Palette.TextMuted),
-			style.Rotate(turn),
-			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
-		)
+		a.chevronIcon(key, open, fsSmall, style.Palette.TextMuted)
 	})
 }
 
 // fileChangeDirRow 是提交与储藏改动树共用的目录行。
-func fileChangeDirRow(key, path, name string, depth, count int, open bool, hoverBg bool, onClick func()) ui.Element {
+func (a *app) fileChangeDirRow(key, path, name string, depth, count int, open bool, hoverBg bool, onClick func()) ui.Element {
 	row := ui.Row().Key(key).Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4+float32(depth)*treeIndent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(path)
 	if hoverBg {
 		selectedBg(row, false)
 	}
 	row.Children(func() {
-		treeChevron(open)
+		a.treeChevron("tree:"+key, open)
 		treeDirLabel(name, count, path)
 	})
 	if onClick != nil {
@@ -962,7 +953,7 @@ func (a *app) fileChangeList(scroll **ui.ScrollState, folded *map[string]bool, f
 	var list *ui.ListElement[treeRow, string]
 	list = ui.List(rows, func(r treeRow) string { return r.path }, func(r treeRow, _ ui.ListRow) {
 		if r.dir {
-			fileChangeDirRow(r.path, r.path, r.name, r.depth, len(r.files), !(*folded)[r.path], false, func() {
+			a.fileChangeDirRow(r.path, r.path, r.name, r.depth, len(r.files), !(*folded)[r.path], false, func() {
 				(*folded)[r.path] = !(*folded)[r.path]
 				a.markDirty()
 			})

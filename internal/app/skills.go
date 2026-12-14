@@ -494,7 +494,7 @@ func (a *app) skillTotals() {
 	hline().Style(style.Margin(0, iconBarPad(), 0, trafficLightX))
 }
 
-func skillGroupHeader(scope skills.Scope, label string, n int, open, topGap bool) ui.Element {
+func (a *app) skillGroupHeader(scope skills.Scope, label string, n int, open, topGap bool) ui.Element {
 	_, p := curPalette()
 	head := ui.Row().Key("skill-group:"+string(scope)).Style(
 		style.Padding(6, navPad),
@@ -509,14 +509,7 @@ func skillGroupHeader(scope skills.Scope, label string, n int, open, topGap bool
 		head.Style(style.Margin(6, 0, 0, 0))
 	}
 	head.Children(func() {
-		turn := float32(0)
-		if open {
-			turn = 90
-		}
-		styledIcon(iconChevron, fsSmall, style.Palette.TextMuted,
-			style.Rotate(turn),
-			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
-		)
+		a.chevronIcon("skill-group:"+string(scope), open, fsSmall, style.Palette.TextMuted)
 		mutedText(label, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 		smallText(fmt.Sprint(n), p.faint, style.FontFeatures("tnum"), style.NoShrink(true))
 	})

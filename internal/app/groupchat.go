@@ -175,7 +175,7 @@ func (a *app) groupChatsSidebar() bool {
 				a.openRolesWindowNewBot()
 				a.markDirty()
 			})
-			a.navDisclosureOn(open, m.GroupChatShow(), m.GroupChatHide(), func(next bool) {
+			a.navDisclosureOn("groupchats", open, m.GroupChatShow(), m.GroupChatHide(), func(next bool) {
 				discToggled = true
 				afterUI(0, func() { discToggled = false })
 				a.setGroupChatsOpen(next)
@@ -208,11 +208,7 @@ func (a *app) groupChatsSidebar() bool {
 	})
 	head.OnClick(toggleOpen)
 
-	target := float32(0)
-	if *open {
-		target = 1
-	}
-	collapsible(target, func() {
+	a.collapsible("groupchats", *open, 180*time.Millisecond, func() {
 		if a.loaded {
 			a.ensureRolesLoaded()
 			if wait := a.rolesRetryWait(); wait > 0 {
@@ -511,11 +507,12 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 			// 固定宽度折叠槽，保证有无子会话的机器人头像严格垂直对齐
 			ui.Box().Style(style.Width(sz(14)), style.Height(sz(14)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 				if hasChildren {
-					chev := iconChevron
+					turn := float32(0)
 					if *open {
-						chev = iconDown
+						turn = 90
 					}
-					ui.Icon(chev).Style(style.FontSize(fsSmall), style.TextColor(func() style.Color {
+					chevAnim := a.keptAnim("chev:bot:"+r.ID, turn, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
+					ui.Icon(iconChevron).Style(style.FontSize(fsSmall), ui.LivePose(ui.AnimatedPose{Rotate: chevAnim}), style.TextColor(func() style.Color {
 						if headHovered.Get() {
 							return style.Palette.TextMuted
 						}
@@ -576,11 +573,7 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 	if !hasChildren {
 		return
 	}
-	target := float32(0)
-	if *open {
-		target = 1
-	}
-	collapsible(target, func() {
+	a.collapsible("bot:"+r.ID, *open, 160*time.Millisecond, func() {
 		// 左侧 1px 竖向树引导线垂直对准折叠槽中线，右侧与分组头 navPad 对齐，同时释放标题与预览宽度
 		ui.Column().Style(style.Gap(2), style.Margin(2, 2, 4, sz(botTreeGuideLeft)), style.Padding(0, 0, 0, 8), style.BorderColor(p.line), style.BorderWidth(0, 0, 0, hairline)).Children(func() {
 			primaryKey := botPrimaryChatKey(chats, r.Name)
@@ -615,19 +608,11 @@ func (a *app) botStandbyDrawerInner(m locales.Messages, standby []store.Bot, rol
 	bar.Children(func() {
 		a.botDrawerAvatarStack(standby, ringBg)
 		mutedText(m.BotsSidebarOtherDrawer(len(standby)), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-		chev := iconChevron
-		if *open {
-			chev = iconDown
-		}
-		styledIcon(chev, fsSmall, p.faint)
+		a.chevronIcon("bot-drawer", *open, fsSmall, p.faint)
 	})
 	bar.OnClick(func() { *open = !*open; a.markDirty() })
 
-	target := float32(0)
-	if *open {
-		target = 1
-	}
-	collapsible(target, func() {
+	a.collapsible("bot-drawer", *open, 160*time.Millisecond, func() {
 		ui.Column().Style(style.Gap(4), style.Margin(4, navPad, 4, navPad)).Children(func() {
 			for i := 0; i < len(standby); i += 2 {
 				ui.Row().Style(style.Gap(6), style.Align(style.Stretch)).Children(func() {

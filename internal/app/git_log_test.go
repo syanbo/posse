@@ -526,3 +526,71 @@ func TestTargetGitLogPanelResumesPendingFilter(t *testing.T) {
 		t.Fatal("filter pending flag remained")
 	}
 }
+
+func TestLogPanelSlideAnimation(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	w := &a.workspaces[0]
+	w.Branch = "main"
+	v := a.filesFor(w)
+	v.repos.scanned = true
+	v.git.repo = w.Path
+	v.git.status = &gitx.Status{Head: "main"}
+	v.git.poll.at = time.Now()
+	v.git.branches = branchInfo{list: []gitx.Branch{{Name: "main", Current: true}}}
+	d := &fileDoc{fileDocument: &fileDocument{path: "log:", kind: docLog}, log: &logDoc{root: w.Path}}
+	v.logs = []*fileDoc{d}
+	v.logCur = d
+	a.selected = w.ID
+	a.setLogPanel(false)
+
+	tt := newTester(func() {
+		panelAnim := ui.NewAnimated(0, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
+		ui.Box().Style(s.Width(900), s.Height(600)).Children(func() {
+			a.mainBody(w.ID, a.sigs.track, panelAnim)
+		})
+	}, 900, 600)
+	tt.Frame()
+	if _, ok := tt.Find(L().LogFilterRefs()); ok {
+		t.Fatal("log panel should stay unmounted while closed")
+	}
+
+	// 打开：中段帧应在底部向上滑入，结束后落定到目标位置
+	a.setLogPanel(true)
+	a.markDirty()
+	tt.Frame()
+	tt.Advance(80 * time.Millisecond)
+	tt.Frame()
+	midOpen, ok := tt.Find(L().LogFilterRefs())
+	if !ok {
+		t.Fatal("log panel missing during opening animation")
+	}
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	settledOpen, ok := tt.Find(L().LogFilterRefs())
+	if !ok {
+		t.Fatalf("log panel missing after opening animation settled: midOpen=%v open=%v branch=%q texts=%v", midOpen, a.logPanelOpen(), a.gitBranch(w), tt.Texts())
+	}
+	if midOpen.Y <= settledOpen.Y {
+		t.Fatalf("expected opening mid-frame Y=%g > settled Y=%g", midOpen.Y, settledOpen.Y)
+	}
+
+	// 关闭：中段帧应向下滑出且仍挂载，结束后自动卸载
+	a.setLogPanel(false)
+	a.markDirty()
+	tt.Frame()
+	tt.Advance(80 * time.Millisecond)
+	tt.Frame()
+	midClose, ok := tt.Find(L().LogFilterRefs())
+	if !ok {
+		t.Fatal("log panel unmounted immediately instead of sliding out")
+	}
+	if midClose.Y <= settledOpen.Y {
+		t.Fatalf("expected closing mid-frame Y=%g > settled Y=%g", midClose.Y, settledOpen.Y)
+	}
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find(L().LogFilterRefs()); ok {
+		t.Fatal("log panel remained mounted after closing animation settled")
+	}
+}

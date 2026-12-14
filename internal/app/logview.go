@@ -220,18 +220,50 @@ func (a *app) logPanelHeight(avail float32) float32 {
 	return max(h, logPanelMin)
 }
 
+// logPanelHost 在主区域浮层容器里持久化驱动 Git 日志面板的 200ms 滑入/滑出动画，
+// 动画期间由 LivePose 合成位移，不触发布局重排，也不在普通 markDirty 时打断进度。
+func (a *app) logPanelHost(wsID string, body ui.Element, ensureSynced func() uint64) {
+	wantOpen := func() bool {
+		if a.remoteHost() && !a.targetGitReady() {
+			return false
+		}
+		curW := a.workspace(wsID)
+		return curW != nil && a.logPanelOpen() && a.gitBranch(curW) != ""
+	}
+	logAnim := ui.NewAnimated(boolFloat(wantOpen()), ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
+	ui.Watch(ensureSynced, func(_, _ uint64) {
+		logAnim.Set(boolFloat(wantOpen()))
+	})
+	ui.Box().Key("log-panel-clip").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Overflow(style.Clip)).PassThrough(true).Children(func() {
+		ui.Show(func() bool { return logAnim.Get() >= 0.01 }, func() {
+			a.reactive(func() {
+				curW := a.workspace(wsID)
+				if curW == nil {
+					return
+				}
+				a.logPanelView(curW, body, logAnim)
+			})
+		})
+	})
+}
+
 // logPanel 是从终端那一栏底边滑上来的 Git 日志浮层，照 WebStorm 底部的 Git 工具窗口：盖在终端上面、不改终端尺寸
 // （改了里面的程序要按新行数重排），点别处不收，只有隐藏按钮、⌘9 和标签栏的日志按钮开关。
 // 顶上一排是日志和文件历史的小标签，拖上边缘调高度。body 是终端那一栏，按它的高度限制浮层高度。
 func (a *app) logPanel(w *workspace, body ui.Element) {
-	if a.remoteHost() && !a.targetGitReady() {
-		return
-	}
-	if !a.logPanelOpen() || a.gitBranch(w) == "" {
+	a.logPanelView(w, body, nil)
+}
+
+func (a *app) logPanelView(w *workspace, body ui.Element, logAnim *ui.Animated) {
+	open := (!a.remoteHost() || a.targetGitReady()) && a.logPanelOpen() && a.gitBranch(w) != ""
+	if logAnim == nil && !open {
 		return
 	}
 	v := a.filesFor(w)
 	if v.logCur == nil {
+		if !open {
+			return
+		}
 		// 仓库还没找完时 openLog 排在 withRepos 后面：已经排了就不再每帧排一个，找完时一次开几十个 git log
 		if !v.logOpening {
 			a.openLog(w, "", "")
@@ -241,6 +273,14 @@ func (a *app) logPanel(w *workspace, body ui.Element) {
 	h := a.logPanelHeight(body.Bounds().H)
 	heightSig := ui.NewSignal(h)
 	panel := elevSheet(ui.Column().Key("log-panel").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(heightSig.Get), style.Background(p.card), style.Cursor(style.CursorDefault)))
+	if logAnim != nil {
+		panel.Style(ui.LivePose(func() style.Transform {
+			return style.Transform{Y: (1 - logAnim.Get()) * heightSig.Get()}
+		}))
+		if !open {
+			panel.IgnoreInput(true)
+		}
+	}
 	panel.Children(func() {
 		ui.Row().Style(style.Height(sz(34)), style.NoShrink(true), style.Padding(0, 12, 0, 8), style.Gap(2), style.Align(style.Center), style.Background(p.band), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).Children(func() {
 			// 点 × 会在这次遍历里关掉文件历史：遍历副本

@@ -1593,7 +1593,6 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 		a.setSectionOpen(p.ID, true)
 	}
 	group := ui.Column().Key(p.ID).Style(style.Gap(2), style.NoShrink(true))
-	shown := boolFloat(*open)
 	var handle ui.Element
 	group.Children(func() {
 		if !nested {
@@ -1619,11 +1618,11 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 					a.markDirty()
 				})
 			}
-			collapsible(shown, func() { a.workspaceSessionRows(head, sessions, nil) })
+			a.collapsible("proj:"+p.ID, *open, 180*time.Millisecond, func() { a.workspaceSessionRows(head, sessions, nil) })
 			return
 		}
 		handle = a.projectHeader(p, ws, open, reveal)
-		collapsible(shown, func() {
+		a.collapsible("proj:"+p.ID, *open, 180*time.Millisecond, func() {
 			links := &remoteLinks{handles: a.linkHandleMap()}
 			list := ui.Column().Style(style.Gap(2), style.Padding(0, 0, 0, navIndent))
 			list.Children(func() {
@@ -1647,22 +1646,95 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 	a.reorderable(group, handle, p.ID)
 }
 
-// collapsible 按展开的进度 shown（0 到 1）画 fn：完全展开时照常排，动画中裁到自然高度乘进度并跟着淡入淡出，
-// 收起后不画。自然高度取上一帧量到的，刚开始展开的第一帧还没量过，高度为 0，正好是动画的起点。
-func collapsible(shown float32, fn func()) {
-	if shown <= 0.001 {
-		return
+type keptAnimState struct {
+	val    float32
+	from   float32
+	target float32
+}
+
+// keptAnim 返回跨 reactive 重建保活的动画值：首次挂载停在 target；
+// target 变化时从上次进度平顺过渡，动画中途因 markDirty 重建时按剩余比例续播。
+func (a *app) keptAnim(key string, target float32, anim ui.Animation) *ui.Animated {
+	if a.keptAnims == nil {
+		a.keptAnims = map[string]*keptAnimState{}
 	}
-	wrap := ui.Column().Key("collapsible").Style(style.NoShrink(true), style.Overflow(style.Clip))
-	var inner ui.Element
-	wrap.Children(func() {
-		inner = ui.Column().Style(style.NoShrink(true), style.Gap(2))
-		inner.Children(fn)
-	})
-	if shown < 0.999 {
+	st, ok := a.keptAnims[key]
+	if !ok {
+		if len(a.keptAnims) >= 256 {
+			for k, v := range a.keptAnims {
+				if v.val == v.target {
+					delete(a.keptAnims, k)
+				}
+			}
+		}
+		st = &keptAnimState{val: target, from: target, target: target}
+		a.keptAnims[key] = st
+		return ui.NewAnimated(target, anim)
+	}
+	if st.target == target && st.val == target {
+		return ui.NewAnimated(target, anim)
+	}
+	x := ui.NewAnimated(st.val, anim)
+	if st.target != target {
+		st.from = st.val
+		st.target = target
+		x.Animate(target, anim)
+	} else {
+		dur := anim.Duration
+		if span := math.Abs(float64(st.target - st.from)); span > 0 {
+			// EaseOut 为三次缓出，剩余位移比例开立方对应剩余时间比例，避免重建续播尾部骤停。
+			remFrac := min(math.Abs(float64(st.target-st.val))/span, 1)
+			dur = max(time.Duration(float64(dur)*math.Cbrt(remFrac)), time.Millisecond)
+		}
+		resume := anim
+		resume.Duration = dur
+		x.Animate(target, resume)
+	}
+	if cur := x.Peek(); cur == target {
+		st.val = target
+		return x
+	}
+	ui.Watch(x.Get, func(v, _ float32) { st.val = v })
+	ui.OnCleanup(func() { st.val = x.Peek() })
+	return x
+}
+
+// chevronIcon 渲染带 150ms 旋转过渡的展开指示箭头，跨 reactive 重建保活角度。
+func (a *app) chevronIcon(key string, open bool, size float32, col style.Color) ui.Element {
+	turn := float32(0)
+	if open {
+		turn = 90
+	}
+	anim := a.keptAnim("chev:"+key, turn, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
+	return styledIcon(iconChevron, size, col, ui.LivePose(ui.AnimatedPose{Rotate: anim}))
+}
+
+// collapsible 按展开状态驱动平滑高度裁剪与淡入淡出：展开首帧即挂载以测量自然高度，
+// 动画中按自然高度乘进度裁剪，完全展开后恢复 Auto，收起结束后卸载。
+func (a *app) collapsible(key string, open bool, dur time.Duration, fn func()) {
+	anim := a.keptAnim("collapse:"+key, boolFloat(open), ui.Animation{Duration: dur, Ease: ui.EaseOut})
+	ui.Show(func() bool { return open || anim.Get() > 0.001 }, func() {
+		wrap := ui.Column().Key("collapsible").Style(style.NoShrink(true), style.Overflow(style.Clip))
+		if !open {
+			wrap.IgnoreInput(true)
+		}
+		var inner ui.Element
+		wrap.Children(func() {
+			inner = ui.Column().Style(style.NoShrink(true), style.Gap(2))
+			inner.Children(fn)
+		})
 		innerSize := inner.Size()
-		wrap.Style(style.Height(func() float32 { return innerSize.Get().Height * shown }), ui.LiveOpacity(shown))
-	}
+		wrap.Style(
+			style.Height(func() style.Length {
+				v := anim.Get()
+				if v >= 0.999 {
+					return style.Auto
+				}
+				return style.Px(innerSize.Get().Height * v)
+			}),
+			ui.LiveOpacity(anim),
+		)
+	})
 }
 
 // navIndent 是侧栏下一层相对上一层的缩进。
@@ -1691,7 +1763,7 @@ const navPad = 10
 const navEnd = 12
 
 func (a *app) sectionDisclosure(id string, open *bool, expand, collapse string, toggled *bool) {
-	a.navDisclosureOn(open, expand, collapse, func(next bool) {
+	a.navDisclosureOn("sec:"+id, open, expand, collapse, func(next bool) {
 		*toggled = true
 		afterUI(0, func() { *toggled = false })
 		a.setSectionOpen(id, next)
@@ -1745,26 +1817,18 @@ func (a *app) projectHeader(p project, ws []workspace, open *bool, reveal bool) 
 // navRightShift 是侧栏行尾最右侧 miniBox 按钮所需的右外边距补偿，使其中心对齐顶栏筛选/底栏齿轮一列。
 func navRightShift() float32 { return navEnd + navPad + miniBox()/2 - sideIconCenter() }
 
-// navDisclosure 是侧栏行尾的展开箭头：行尾的内容离行边 navPad、行离列表边 navEnd，箭头要再往右挪一点，
+// navDisclosureOn 是侧栏行尾的展开箭头：行尾的内容离行边 navPad、行离列表边 navEnd，箭头要再往右挪一点，
 // 才和顶栏、底栏的图标在一条线上。
-func navDisclosure(open *bool, expand, collapse string) {
-	disclosure(open, expand, collapse).Style(style.Margin(0, -navRightShift(), 0, 0))
-}
-
-func (a *app) navDisclosureOn(open *bool, expand, collapse string, onToggle func(bool)) {
-	disclosureOn(open, expand, collapse, onToggle).Style(style.Margin(0, -navRightShift(), 0, 0))
+func (a *app) navDisclosureOn(key string, open *bool, expand, collapse string, onToggle func(bool)) {
+	a.disclosureOn(key, open, expand, collapse, onToggle).Style(style.Margin(0, -navRightShift(), 0, 0))
 }
 
 // sideIconCenter 是侧栏右边一列图标的中线离侧栏右边缘的距离：顶栏的侧栏开关、底栏的齿轮（iconBarPad 让图标离边 trafficLightX），
 // 项目列表的筛选和各行的展开箭头都对着它。
 func sideIconCenter() float32 { return trafficLightX + iconSize/2 }
 
-// disclosure 是展开箭头，展开时转向下；expand、collapse 是收起和展开时的说明（"展开…""收起…"）。
-func disclosure(open *bool, expand, collapse string) ui.Element {
-	return disclosureOn(open, expand, collapse, nil)
-}
-
-func disclosureOn(open *bool, expand, collapse string, onToggle func(bool)) ui.Element {
+// disclosureOn 是展开箭头，展开时转向下；expand、collapse 是收起和展开时的说明（"展开…""收起…"）。
+func (a *app) disclosureOn(key string, open *bool, expand, collapse string, onToggle func(bool)) ui.Element {
 	label := expand
 	if *open {
 		label = collapse
@@ -1773,6 +1837,7 @@ func disclosureOn(open *bool, expand, collapse string, onToggle func(bool)) ui.E
 	if *open {
 		turn = 90
 	}
+	anim := a.keptAnim("chev:"+key, turn, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
 	b := ui.Box().Style(
 		style.Width(miniBox()),
 		style.Height(miniBox()),
@@ -1788,8 +1853,7 @@ func disclosureOn(open *bool, expand, collapse string, onToggle func(bool)) ui.E
 	b.Children(func() {
 		ui.Icon(iconChevron).Style(
 			style.FontSize(fsSmall),
-			style.Rotate(turn),
-			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
+			ui.LivePose(ui.AnimatedPose{Rotate: anim}),
 		)
 	})
 	b.OnClick(func() {
@@ -3588,12 +3652,12 @@ func (a *app) mainBody(wsID string, ensureSynced func() uint64, panelAnim *ui.An
 		}
 	})
 	body.Children(func() {
+		a.logPanelHost(wsID, body, ensureSynced)
 		a.reactive(func() {
 			curW := a.workspace(wsID)
 			if curW == nil {
 				return
 			}
-			a.logPanel(curW, body)
 			a.branchPopupView(curW)
 		})
 		ui.Show(func() bool { return panelAnim.Get() >= 0.01 }, func() {

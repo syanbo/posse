@@ -105,7 +105,7 @@ func (a *app) skillCatalogList() {
 	lst := ui.List(rows, func(r skillCatalogRow) string { return r.key }, func(r skillCatalogRow, rh ui.ListRow) {
 		i := rh.Index()
 		if r.skill < 0 {
-			skillGroupHeader(r.scope, scopeLabel(m, r.scope), r.count, s.isSkillGroupOpen(r.scope), i > 0).OnClick(func() {
+			a.skillGroupHeader(r.scope, scopeLabel(m, r.scope), r.count, s.isSkillGroupOpen(r.scope), i > 0).OnClick(func() {
 				s.toggleSkillGroup(r.scope)
 				a.markDirty()
 			})

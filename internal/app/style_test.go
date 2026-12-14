@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -440,4 +441,93 @@ func TestFieldInputsStretchWidth(t *testing.T) {
 			t.Fatalf("multi-choice note input collapsed: rect=%v (want width >= 200 in 520px row)", r)
 		}
 	})
+}
+
+// TestKeptCollapsibleAndChevronAnimations 验证跨 reactive 重建保活的折叠高度过渡与箭头旋转过渡。
+func TestKeptCollapsibleAndChevronAnimations(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	open := false
+
+	tt := newTester(func() {
+		a.reactive(func() {
+			ui.Column().Style(style.Width(260), style.Height(400)).Children(func() {
+				ui.Row().Key("hdr").Style(style.Height(30), style.Align(style.Center)).Children(func() {
+					a.chevronIcon("demo", open, fsSmall, style.Palette.TextMuted)
+					bodyText("分组头")
+				})
+				a.collapsible("demo", open, 180*time.Millisecond, func() {
+					ui.Box().Style(style.Height(80)).Children(func() { bodyText("子项内容") })
+				})
+				bodyText("底部锚点")
+			})
+		})
+	}, 280, 420)
+	tt.Frame()
+	closedAnchor, ok := tt.Find("底部锚点")
+	if !ok {
+		t.Fatal("anchor missing when collapsed")
+	}
+	if tt.HasText("子项内容") {
+		t.Fatal("collapsible body should stay unmounted while closed")
+	}
+
+	// 展开：中段帧应处于平滑展开过渡（锚点介于收起与完全展开之间），且中途 markDirty 不打断进度
+	open = true
+	a.markDirty()
+	tt.Frame()
+	tt.Advance(32 * time.Millisecond)
+	tt.Frame()
+	midAnchor, ok := tt.Find("底部锚点")
+	if !ok {
+		t.Fatal("anchor missing mid-open")
+	}
+	midChev := a.keptAnims["chev:demo"].val
+	if midChev <= 0 || midChev >= 90 {
+		t.Fatalf("expected chevron angle mid-open in (0, 90), got %g", midChev)
+	}
+	// 中途触发额外 markDirty 重建，进度不应归零或瞬间跳满
+	a.markDirty()
+	tt.Frame()
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	afterDirtyChev := a.keptAnims["chev:demo"].val
+	if afterDirtyChev <= midChev || afterDirtyChev >= 90 {
+		t.Fatalf("mid-animation rebuild disrupted chevron progress: before=%g after=%g", midChev, afterDirtyChev)
+	}
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	openAnchor, ok := tt.Find("底部锚点")
+	if !ok {
+		t.Fatal("anchor missing when settled open")
+	}
+	if !(midAnchor.Y > closedAnchor.Y && midAnchor.Y < openAnchor.Y) {
+		t.Fatalf("expected mid-open anchor Y=%g strictly between closed=%g and open=%g", midAnchor.Y, closedAnchor.Y, openAnchor.Y)
+	}
+	if got := a.keptAnims["chev:demo"].val; got != 90 {
+		t.Fatalf("expected settled open chevron angle 90, got %g", got)
+	}
+
+	// 收起：中段帧仍在挂载并平滑回缩，结束后卸载并回到收起位置
+	open = false
+	a.markDirty()
+	tt.Frame()
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	midCloseAnchor, ok := tt.Find("底部锚点")
+	if !ok {
+		t.Fatal("anchor missing mid-close")
+	}
+	if !(midCloseAnchor.Y < openAnchor.Y && midCloseAnchor.Y > closedAnchor.Y) {
+		t.Fatalf("expected mid-close anchor Y=%g strictly between closed=%g and open=%g", midCloseAnchor.Y, closedAnchor.Y, openAnchor.Y)
+	}
+	tt.Advance(240 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("子项内容") {
+		t.Fatal("collapsible body should unmount after closing settles")
+	}
+	finalAnchor, ok := tt.Find("底部锚点")
+	if !ok || finalAnchor.Y != closedAnchor.Y {
+		t.Fatalf("expected anchor back at closed Y=%g, got %v (ok=%v)", closedAnchor.Y, finalAnchor, ok)
+	}
 }

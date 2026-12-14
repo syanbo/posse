@@ -1329,14 +1329,7 @@ func (a *app) sessionList() {
 		head := ui.Row().Key("group:"+r.group).Style(style.Padding(8, navPad, 4, navPad), style.Gap(4), style.Radius(rRow), style.Align(style.Center)).
 			Role(ui.RoleButton).Label(label)
 		head.Children(func() {
-			turn := float32(0)
-			if open {
-				turn = 90
-			}
-			styledIcon(iconChevron, fsSmall, style.Palette.TextMuted,
-				style.Rotate(turn),
-				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
-			)
+			a.chevronIcon("hist-group:"+r.group, open, fsSmall, style.Palette.TextMuted)
 			mutedText(label, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(label)
 			mutedText(fmt.Sprint(r.count), style.FontFeatures("tnum"), style.NoShrink(true))
 		})
@@ -1513,14 +1506,7 @@ func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 							hoverColorTransition,
 						).Role(ui.RoleButton).Label(label).Tooltip(label)
 						btn.Children(func() {
-							turn := float32(0)
-							if open {
-								turn = 90
-							}
-							styledIcon(iconChevron, fsSmall, style.Palette.TextMuted,
-								style.Rotate(turn),
-								ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
-							)
+							a.chevronIcon("hist-child:"+key, open, fsSmall, style.Palette.TextMuted)
 							mutedText(fmt.Sprint(len(s.Children)), style.FontFeatures("tnum"))
 						})
 						btn.OnClick(func() {
@@ -1743,11 +1729,7 @@ func (a *app) historyFoldButton(d *historyDetail, key string, seq int, rotated b
 	row := ui.Row().Key(key).Style(style.Height(sz(26)), style.Padding(0, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton)
 	selectedBg(row, false)
 	row.Children(func() {
-		turn := float32(0)
-		if rotated {
-			turn = 90
-		}
-		styledIcon(iconChevron, fsSmall, style.Palette.TextMuted, style.Rotate(turn))
+		a.chevronIcon("hist-fold:"+key, rotated, fsSmall, style.Palette.TextMuted)
 		mutedText(label)
 	})
 	row.OnClick(func() {

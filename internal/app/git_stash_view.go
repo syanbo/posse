@@ -511,7 +511,7 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 		row := ui.Row().Key("stash-untracked-head").Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(title)
 		selectedBg(row, false)
 		row.Children(func() {
-			treeChevron(!sd.untrackedClosed)
+			a.treeChevron("stash-untracked", !sd.untrackedClosed)
 			mutedText(title, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
 			mutedText(fmt.Sprint(r.count), style.FontFeatures("tnum"), style.NoShrink(true))
 		})
@@ -526,7 +526,7 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 		if r.untracked {
 			folded = sd.untrackedFolded
 		}
-		fileChangeDirRow(fmt.Sprint("dir:", r.untracked, ":", r.path), r.path, r.name, r.depth, r.count, !folded[r.path], true, func() {
+		a.fileChangeDirRow(fmt.Sprint("dir:", r.untracked, ":", r.path), r.path, r.name, r.depth, r.count, !folded[r.path], true, func() {
 			folded[r.path] = !folded[r.path]
 			a.markDirty()
 		})
