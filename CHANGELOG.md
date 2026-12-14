@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.84
+
+- 修复升级 `mygo` 1.0 保留式 UI 引擎后的多项交互回归：消除侧栏悬停高亮与光标闪烁，修复未布局浮层误触发外部点击导致「+」启动菜单、Codex 模型配置右栏及各处右键菜单闪退或吞点击的问题；为终端内容区右键菜单拆分独立信号，并在导航栏、侧栏、标签栏、文件栏（含虚拟列表行）、右侧面板与讨论页统一接入菜单保活；同步修复草稿分组折叠回弹、讨论页图片缩略图解码、移动端网页缩放、Web 开发者抽屉限幅、标签栏自动滚动与定时器卸载泄漏。
+- 全面优化桌面端交互流畅度与高频刷新性能：侧栏与右侧浮层面板（用量 / 速查 / 图片）开关动画改走合成层零重建并恢复滑移期终端 `SetResizeDeferred` 实时同步；6 处面板与分栏拖动把手改用局部布局信号，代码编辑器连续敲字零整窗重建并支持分栏 Markdown 局部预览同步；空闲 Git/文件轮询、Web 导航同步与插件视频流后续帧静默免刷脏；讨论流式正文、文件栏与底栏（套餐用量 / 防休眠 / 内存）改结构指纹与原地响应式刷新，显著降低 CPU 占用与内存分配。
+
+### English
+
+- Fixed post-upgrade interaction regressions from the `mygo` 1.0 retained-mode UI engine: eliminated sidebar hover and cursor flicker, fixed clicks on unlaid popovers misfiring outside-press dismissal (resolving dropped clicks and sudden closes on the `+` launch menu, Codex model drawer, and context menus), isolated terminal context menus onto a dedicated signal, and added menu-hold protection across navigation, sidebar, tab strip, files panel (including virtual list rows), right overlays, and discussions; also fixed scratch disclosure collapse persistence, discussion image thumbnail decoding, mobile web preview scaling, web dev drawer clamping, tab-strip auto-reveal, and timer cleanups on unmount.
+- Significantly improved desktop UI responsiveness and high-frequency update performance: moved sidebar and right-panel (Usage / Cheat / Images) slide animations to zero-rebuild compositor layers with live terminal `SetResizeDeferred` sync, switched all 6 panel/split resize grips to local layout signals, eliminated full-window rebuilds while typing in the code editor (keeping split Markdown previews synced locally), silenced no-op background Git/file/web/plugin polls, and refactored discussion streaming, files panel, and status bar (plan usage / awake / memory) to structural fingerprinting and in-place reactive updates for drastically lower CPU usage and allocations.
+
 ## 0.1.83
 
 - 升级内置图形框架 `mygo` 至 1.0 保留式 UI 引擎并完成全仓桌面视图重构与高频信号拆分：显著降低轮询与窗口切换重绘开销，恢复系统深浅色无缝切换，同步裁剪冗余死代码并修复主题残色、空工作区裁剪、定时任务表单与多窗口并发竞态等问题。
