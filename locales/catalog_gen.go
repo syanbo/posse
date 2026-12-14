@@ -45767,38 +45767,6 @@ func (msgs Messages) BotsSidebarClickToStart() string {
 	return Catalog.Format(msgs.locale, "botsSidebarClickToStart", nil)
 }
 
-// BotsSidebarDefaultProject says "Default: {name}"
-// in the language the app shows.
-//
-// Default project segment inside the sidebar bot hover tooltip.
-func BotsSidebarDefaultProject(name string) string {
-	return i18n.Say(func(l string) string { return In(l).BotsSidebarDefaultProject(name) })
-}
-
-// BotsSidebarDefaultProject says "Default: {name}"
-// in the language of msgs.
-//
-// Default project segment inside the sidebar bot hover tooltip.
-func (msgs Messages) BotsSidebarDefaultProject(name string) string {
-	return Catalog.Format(msgs.locale, "botsSidebarDefaultProject", map[string]any{"name": name})
-}
-
-// BotsSidebarLarkLinked says "Feishu linked"
-// in the language the app shows.
-//
-// Feishu integration segment inside the sidebar bot hover tooltip.
-func BotsSidebarLarkLinked() string {
-	return i18n.Say(func(l string) string { return In(l).BotsSidebarLarkLinked() })
-}
-
-// BotsSidebarLarkLinked says "Feishu linked"
-// in the language of msgs.
-//
-// Feishu integration segment inside the sidebar bot hover tooltip.
-func (msgs Messages) BotsSidebarLarkLinked() string {
-	return Catalog.Format(msgs.locale, "botsSidebarLarkLinked", nil)
-}
-
 // AvatarPresetChoose says "Built-in"
 // in the language the app shows.
 //

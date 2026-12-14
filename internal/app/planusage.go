@@ -655,7 +655,7 @@ func (a *app) planButton(st *planStatus) {
 				})
 				if compact {
 					item.Tooltip(func() string { return agentMemo.Get().tip })
-					ui.Row().Key("compact-wins").Style(s.Gap(1), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Row().Key("compact-wins").Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 						for i := range ws {
 							winIdx := i
 							if i > 0 {

@@ -14278,19 +14278,6 @@
   "@botsSidebarClickToStart": {
     "description": "Compact caption on a standby bot card with no chats yet inside the sidebar drawer."
   },
-  "botsSidebarDefaultProject": "Default: {name}",
-  "@botsSidebarDefaultProject": {
-    "description": "Default project segment inside the sidebar bot hover tooltip.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "botsSidebarLarkLinked": "Feishu linked",
-  "@botsSidebarLarkLinked": {
-    "description": "Feishu integration segment inside the sidebar bot hover tooltip."
-  },
   "avatarPresetChoose": "Built-in",
   "@avatarPresetChoose": {
     "description": "Button label to open the built-in Winkfold avatar picker."

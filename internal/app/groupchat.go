@@ -563,7 +563,8 @@ func (a *app) botTreeSectionInner(m locales.Messages, r store.Bot, chats, groups
 				} else {
 					plus.OnClick(func() { a.createBotChat(r.ID, ""); a.markDirty() })
 				}
-				more := pressable(iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall)).Key("bot-sb-more-" + r.ID).Style(style.Margin(0, -navRightShift(), 0, 0))
+				more := pressable(iconButtonSized(iconMore, m.DiscMore(), miniBox(), fsSmall)).Key("bot-sb-more-" + r.ID)
+				more.Style(style.Margin(0, -navRightShift(), 0, 0))
 				bindBotMenu(more, moreMenuKey, moreMenuOpen, func(pm *popMenu) { a.buildBotContextMenu(pm, m, r) })
 			})
 		})

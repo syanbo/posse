@@ -2755,8 +2755,6 @@
   "botsSidebarOtherDrawer": "其他 {count} 个机器人",
   "botsSidebarChatCount": "{count} 条会话",
   "botsSidebarClickToStart": "点击发起",
-  "botsSidebarDefaultProject": "默认项目 {name}",
-  "botsSidebarLarkLinked": "已接入飞书",
   "avatarPresetChoose": "内置头像",
   "avatarPresetRandom": "随机",
   "avatarPresetTitle": "选择内置头像",
