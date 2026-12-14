@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net"
 	"os"
@@ -117,6 +118,9 @@ func (c *Client) EnsureDaemonContext(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if isTestProcess(exe) {
+		return fmt.Errorf("refusing to start daemon from test binary %q", exe)
+	}
 	if err := os.MkdirAll(c.Home, 0o700); err != nil {
 		return err
 	}
@@ -164,4 +168,15 @@ func (c *Client) EnsureDaemonContext(ctx context.Context) error {
 		}
 	}
 	return fmt.Errorf("daemon did not start; see %s", filepath.Join(c.Home, "daemon.log"))
+}
+
+// 禁止测试二进制把自己当成 posse daemon run 拉起，否则测试结束关闭 mock socket 后
+// 后台刷新的 EnsureDaemon 会脱离会话递归重跑整个单测包。
+func isTestProcess(exe string) bool {
+	return flag.Lookup("test.v") != nil || isTestExecutable(exe)
+}
+
+func isTestExecutable(exe string) bool {
+	base := strings.ToLower(filepath.Base(exe))
+	return strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe")
 }
