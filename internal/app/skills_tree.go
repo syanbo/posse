@@ -25,8 +25,13 @@ type skillFolder struct {
 }
 
 type skillTreeView struct {
-	roots map[string]*skillFolder
-	panel bool
+	roots         map[string]*skillFolder
+	panel         bool
+	panelAnimKey  string  // 关联当前技能目录，切换不同技能时重置文件栏滑移动画状态
+	panelAnimInit bool    // 首次构建落定在目标态，避免刚打开技能页时误播动画
+	panelAnimVal  float32 // 跨 skillsReactive 重建保活的文件栏滑移进度
+	panelAnimVel  float32 // 跨重建保活的弹簧速度
+	rowW          float32 // 跨重建缓存的布局容器宽度，避免重建首帧 row.Size().Width == 0 误判紧凑态或闪宽
 }
 
 func (v *skillTreeView) folder(root string) *skillFolder {

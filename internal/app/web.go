@@ -53,6 +53,7 @@ type webDoc struct {
 	landscape bool
 	zoom      float64
 	pageZoom  float64
+	stageSize ui.Size // 跨 reactive 重建缓存的手机预览舞台尺寸，避免首帧 stage.Size() 为 0 时闪跳回 100%
 	// 证书、权限、下载与环回自动重试状态
 	certHandlerOn  bool
 	certRetryOnce  bool

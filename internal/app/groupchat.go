@@ -184,131 +184,134 @@ func (a *app) groupChatsSidebar() bool {
 		})
 	}
 
-	// 头部行用 RoleGroup 容器，避免外层 RoleButton 吞掉子按钮，确保右侧「+ 新建机器人」与折叠箭头在无障碍树中独立可定位
-	head := ui.Row().Key("groupchats-head").Style(style.Height(sz(32)), style.Padding(0, navPad), style.Gap(8), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center)).
-		Label(m.GroupChatTitle()).Role(ui.RoleGroup)
-	selectedBg(head, false)
-	toggleOpen := func() {
-		if discToggled {
-			discToggled = false
-			return
-		}
-		a.setGroupChatsOpen(!*open)
-		a.markDirty()
-	}
-	head.Children(func() {
-		toggle := ui.Row().Key("groupchats-toggle").Style(style.Grow(1), style.Shrink(1), style.Gap(8), style.Align(style.Center), style.MinWidth(0)).
-			Role(ui.RoleButton).Focusable()
-		toggle.Children(func() {
-			styledIcon(iconRole, iconSize, style.Palette.Accent)
-			bodyText(m.GroupChatTitle(), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-		})
-		toggle.OnClick(toggleOpen)
-		trailing()
-	})
-	head.OnClick(toggleOpen)
-
-	a.collapsible("groupchats", *open, 180*time.Millisecond, func() {
-		if a.loaded {
-			a.ensureRolesLoaded()
-			if wait := a.rolesRetryWait(); wait > 0 {
-				ui.OnCleanup(afterUI(wait, a.markDirty))
-			}
-			a.ensureLarkLoaded()
-			if wait := a.larkRetryWait(); wait > 0 {
-				ui.OnCleanup(afterUI(wait, a.markDirty))
-			}
-		}
-		roles := a.availableGlobalRoles()
-		curKey := a.activeDiscKey()
-
-		// 收集每个机器人名下的全部并行 1:1 会话与活跃飞书同事群会话，彻底过滤旧多人群聊
-		usedDisc := map[string]bool{}
-		roleChats := make(map[string][]discSummary, len(roles))
-		roleGroups := map[string][]discSummary{}
-		for _, r := range roles {
-			chats := a.matchRoleDirectSummaries(r)
-			chats = orderBotChatsPrimaryFirst(chats, botPrimaryChatKey(chats, r.Name))
-			roleChats[r.ID] = chats
-			for _, dm := range chats {
-				usedDisc[dm.Key] = true
-			}
-		}
-		for _, s := range a.disc.list {
-			if s.Status == "archived" || s.Mirror || !s.Lark || usedDisc[s.Key] {
-				continue
-			}
-			matchedBotID := ""
-			// 优先从飞书应用 Chats 配置按 chatId 反查所属机器人
-			for _, b := range a.lark.bots {
-				if b.ID != s.LarkBotID {
-					continue
-				}
-				for _, ch := range b.Chats {
-					if ch.ChatID == s.LarkChatID {
-						matchedBotID = ch.TargetBotID
-						if matchedBotID == "" {
-							matchedBotID = b.TargetBotID
-						}
-						break
-					}
-				}
-				if matchedBotID != "" {
-					break
-				}
-			}
-			if matchedBotID == "" {
-				for _, mb := range s.MemberList {
-					if mb.BotID != "" {
-						matchedBotID = mb.BotID
-						break
-					}
-				}
-			}
-			if matchedBotID != "" && a.findGlobalRole(matchedBotID) != nil {
-				roleGroups[matchedBotID] = append(roleGroups[matchedBotID], s)
-				usedDisc[s.Key] = true
-			}
-		}
-		var orphanLark []discSummary
-		for _, s := range a.disc.list {
-			if s.Status == "archived" || s.Mirror || !s.Lark || usedDisc[s.Key] {
-				continue
-			}
-			orphanLark = append(orphanLark, s)
-		}
-
-		ui.Column().Style(style.Gap(2), style.Padding(2, 0, 2, 0)).Children(func() {
-			if len(roles) == 0 && len(orphanLark) == 0 {
-				ui.Row().Style(style.Height(sz(28)), style.Padding(0, navPad, 0, navIndent+navPad), style.Align(style.Center), style.Gap(8)).Children(func() {
-					smallText(m.GroupChatEmpty(), p.faint, style.SingleLine(true))
-					ui.Spacer()
-					pressable(textButton(m.BotsNew())).OnClick(func() { a.openRolesWindowNewBot(); a.markDirty() })
-				})
+	// 与草稿/项目分组一致，头部和折叠体包在无 Gap 容器里、顶距放进折叠体内，避免收起卸载时产生 2px 跳变
+	ui.Column().Key("groupchats-sec").Style(style.NoShrink(true)).Children(func() {
+		// 头部行用 RoleGroup 容器，避免外层 RoleButton 吞掉子按钮，确保右侧「+ 新建机器人」与折叠箭头在无障碍树中独立可定位
+		head := ui.Row().Key("groupchats-head").Style(style.Height(sz(32)), style.Padding(0, navPad), style.Gap(8), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center)).
+			Label(m.GroupChatTitle()).Role(ui.RoleGroup)
+		selectedBg(head, false)
+		toggleOpen := func() {
+			if discToggled {
+				discToggled = false
 				return
 			}
-			hotRoles, standbyRoles := a.partitionSidebarRoles(roles, roleChats, roleGroups, curKey)
-			if len(hotRoles) > 0 {
-				ui.Column().Style(style.Gap(2), style.Padding(0, 0, 0, 4)).Children(func() {
-					for _, r := range hotRoles {
-						a.botTreeSection(m, r, roleChats[r.ID], roleGroups[r.ID], curKey)
-					}
-				})
-			}
-			if len(standbyRoles) > 0 {
-				a.botStandbyDrawer(m, standbyRoles, roleChats, roleGroups)
-			}
-			if len(orphanLark) > 0 {
-				ui.Column().Style(style.Gap(2), style.Padding(0, 0, 0, navIndent)).Children(func() {
-					for i, os := range orphanLark {
-						if len(roles) > 0 || i > 0 {
-							hline().Style(style.Margin(2, navPad))
-						}
-						a.groupChatSidebarRow(m, os, curKey == os.Key)
-					}
-				})
-			}
+			a.setGroupChatsOpen(!*open)
+			a.markDirty()
+		}
+		head.Children(func() {
+			toggle := ui.Row().Key("groupchats-toggle").Style(style.Grow(1), style.Shrink(1), style.Gap(8), style.Align(style.Center), style.MinWidth(0)).
+				Role(ui.RoleButton).Focusable()
+			toggle.Children(func() {
+				styledIcon(iconRole, iconSize, style.Palette.Accent)
+				bodyText(m.GroupChatTitle(), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+			})
+			toggle.OnClick(toggleOpen)
+			trailing()
 		})
+		head.OnClick(toggleOpen)
+
+		a.collapsible("groupchats", *open, 180*time.Millisecond, func() {
+			if a.loaded {
+				a.ensureRolesLoaded()
+				if wait := a.rolesRetryWait(); wait > 0 {
+					ui.OnCleanup(afterUI(wait, a.markDirty))
+				}
+				a.ensureLarkLoaded()
+				if wait := a.larkRetryWait(); wait > 0 {
+					ui.OnCleanup(afterUI(wait, a.markDirty))
+				}
+			}
+			roles := a.availableGlobalRoles()
+			curKey := a.activeDiscKey()
+
+			// 收集每个机器人名下的全部并行 1:1 会话与活跃飞书同事群会话，彻底过滤旧多人群聊
+			usedDisc := map[string]bool{}
+			roleChats := make(map[string][]discSummary, len(roles))
+			roleGroups := map[string][]discSummary{}
+			for _, r := range roles {
+				chats := a.matchRoleDirectSummaries(r)
+				chats = orderBotChatsPrimaryFirst(chats, botPrimaryChatKey(chats, r.Name))
+				roleChats[r.ID] = chats
+				for _, dm := range chats {
+					usedDisc[dm.Key] = true
+				}
+			}
+			for _, s := range a.disc.list {
+				if s.Status == "archived" || s.Mirror || !s.Lark || usedDisc[s.Key] {
+					continue
+				}
+				matchedBotID := ""
+				// 优先从飞书应用 Chats 配置按 chatId 反查所属机器人
+				for _, b := range a.lark.bots {
+					if b.ID != s.LarkBotID {
+						continue
+					}
+					for _, ch := range b.Chats {
+						if ch.ChatID == s.LarkChatID {
+							matchedBotID = ch.TargetBotID
+							if matchedBotID == "" {
+								matchedBotID = b.TargetBotID
+							}
+							break
+						}
+					}
+					if matchedBotID != "" {
+						break
+					}
+				}
+				if matchedBotID == "" {
+					for _, mb := range s.MemberList {
+						if mb.BotID != "" {
+							matchedBotID = mb.BotID
+							break
+						}
+					}
+				}
+				if matchedBotID != "" && a.findGlobalRole(matchedBotID) != nil {
+					roleGroups[matchedBotID] = append(roleGroups[matchedBotID], s)
+					usedDisc[s.Key] = true
+				}
+			}
+			var orphanLark []discSummary
+			for _, s := range a.disc.list {
+				if s.Status == "archived" || s.Mirror || !s.Lark || usedDisc[s.Key] {
+					continue
+				}
+				orphanLark = append(orphanLark, s)
+			}
+
+			ui.Column().Style(style.Gap(2), style.Padding(2, 0, 2, 0)).Children(func() {
+				if len(roles) == 0 && len(orphanLark) == 0 {
+					ui.Row().Style(style.Height(sz(28)), style.Padding(0, navPad, 0, navIndent+navPad), style.Align(style.Center), style.Gap(8)).Children(func() {
+						smallText(m.GroupChatEmpty(), p.faint, style.SingleLine(true))
+						ui.Spacer()
+						pressable(textButton(m.BotsNew())).OnClick(func() { a.openRolesWindowNewBot(); a.markDirty() })
+					})
+					return
+				}
+				hotRoles, standbyRoles := a.partitionSidebarRoles(roles, roleChats, roleGroups, curKey)
+				if len(hotRoles) > 0 {
+					ui.Column().Style(style.Gap(2), style.Padding(0, 0, 0, 4)).Children(func() {
+						for _, r := range hotRoles {
+							a.botTreeSection(m, r, roleChats[r.ID], roleGroups[r.ID], curKey)
+						}
+					})
+				}
+				if len(standbyRoles) > 0 {
+					a.botStandbyDrawer(m, standbyRoles, roleChats, roleGroups)
+				}
+				if len(orphanLark) > 0 {
+					ui.Column().Style(style.Gap(2), style.Padding(0, 0, 0, navIndent)).Children(func() {
+						for i, os := range orphanLark {
+							if len(roles) > 0 || i > 0 {
+								hline().Style(style.Margin(2, navPad))
+							}
+							a.groupChatSidebarRow(m, os, curKey == os.Key)
+						}
+					})
+				}
+			})
+		}, style.Padding(2, 0, 0, 0))
 	})
 	return true
 }

@@ -486,11 +486,17 @@ func TestKeptCollapsibleAndChevronAnimations(t *testing.T) {
 	if midChev <= 0 || midChev >= 90 {
 		t.Fatalf("expected chevron angle mid-open in (0, 90), got %g", midChev)
 	}
-	// 中途触发额外 markDirty 重建，进度不应归零或瞬间跳满
+	// 中途触发额外 markDirty 重建并直接推进到下一帧，锚点与箭头均不得闪塌回零或跳满
 	a.markDirty()
-	tt.Frame()
 	tt.Advance(16 * time.Millisecond)
 	tt.Frame()
+	afterDirtyAnchor, ok := tt.Find("底部锚点")
+	if !ok {
+		t.Fatal("anchor missing after mid-open rebuild")
+	}
+	if !(afterDirtyAnchor.Y > midAnchor.Y) {
+		t.Fatalf("mid-open rebuild collapsed or stalled height: before=%g after=%g", midAnchor.Y, afterDirtyAnchor.Y)
+	}
 	afterDirtyChev := a.keptAnims["chev:demo"].val
 	if afterDirtyChev <= midChev || afterDirtyChev >= 90 {
 		t.Fatalf("mid-animation rebuild disrupted chevron progress: before=%g after=%g", midChev, afterDirtyChev)
@@ -508,18 +514,27 @@ func TestKeptCollapsibleAndChevronAnimations(t *testing.T) {
 		t.Fatalf("expected settled open chevron angle 90, got %g", got)
 	}
 
-	// 收起：中段帧仍在挂载并平滑回缩，结束后卸载并回到收起位置
+	// 收起：模拟真实点击后经过一个 vsync 间隔再渲染首帧（loops.run 先于首帧 layout 推进动画），
+	// 首帧不得因新建 inner.Size() 为 0 而闪塌到 closedAnchor.Y 再弹回，全过程应严格单调回缩。
 	open = false
 	a.markDirty()
+	tt.Advance(16 * time.Millisecond)
 	tt.Frame()
-	tt.Advance(60 * time.Millisecond)
+	firstCloseAnchor, ok := tt.Find("底部锚点")
+	if !ok {
+		t.Fatal("anchor missing on first close frame")
+	}
+	if !(firstCloseAnchor.Y < openAnchor.Y && firstCloseAnchor.Y > closedAnchor.Y) {
+		t.Fatalf("first close frame collapsed/jumped: first=%g open=%g closed=%g", firstCloseAnchor.Y, openAnchor.Y, closedAnchor.Y)
+	}
+	tt.Advance(44 * time.Millisecond)
 	tt.Frame()
 	midCloseAnchor, ok := tt.Find("底部锚点")
 	if !ok {
 		t.Fatal("anchor missing mid-close")
 	}
-	if !(midCloseAnchor.Y < openAnchor.Y && midCloseAnchor.Y > closedAnchor.Y) {
-		t.Fatalf("expected mid-close anchor Y=%g strictly between closed=%g and open=%g", midCloseAnchor.Y, closedAnchor.Y, openAnchor.Y)
+	if !(midCloseAnchor.Y < firstCloseAnchor.Y && midCloseAnchor.Y > closedAnchor.Y) {
+		t.Fatalf("close animation jumped backwards instead of shrinking monotonically: first=%g mid=%g closed=%g", firstCloseAnchor.Y, midCloseAnchor.Y, closedAnchor.Y)
 	}
 	tt.Advance(240 * time.Millisecond)
 	tt.Frame()
@@ -529,5 +544,116 @@ func TestKeptCollapsibleAndChevronAnimations(t *testing.T) {
 	finalAnchor, ok := tt.Find("底部锚点")
 	if !ok || finalAnchor.Y != closedAnchor.Y {
 		t.Fatalf("expected anchor back at closed Y=%g, got %v (ok=%v)", closedAnchor.Y, finalAnchor, ok)
+	}
+
+	// 再次展开（已有历史自然高度缓存）：首帧推进后即平滑起跳，不卡在 closedAnchor.Y
+	open = true
+	a.markDirty()
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	reopenFirstAnchor, ok := tt.Find("底部锚点")
+	if !ok {
+		t.Fatal("anchor missing on reopen first frame")
+	}
+	if !(reopenFirstAnchor.Y > closedAnchor.Y && reopenFirstAnchor.Y < openAnchor.Y) {
+		t.Fatalf("reopen first frame stalled at closed or overshot: first=%g closed=%g open=%g", reopenFirstAnchor.Y, closedAnchor.Y, openAnchor.Y)
+	}
+}
+
+// TestCollapsibleInitialOpenCollapseDoesNotFlashZero 验证启动时即处于展开态的分组（如「草稿」/已展开项目）
+// 首次点击收起且在下一帧 layout 前动画已推进时，不会因新建 inner.Size() 为 0 而首帧闪塌再弹回。
+func TestCollapsibleInitialOpenCollapseDoesNotFlashZero(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	open := true
+
+	tt := newTester(func() {
+		a.reactive(func() {
+			ui.Column().Style(style.Width(260), style.Height(400)).Children(func() {
+				ui.Column().Style(style.NoShrink(true)).Children(func() {
+					ui.Row().Key("hdr").Style(style.Height(30), style.Align(style.Center)).Children(func() {
+						bodyText("分组头")
+					})
+					a.collapsible("init-open", open, 180*time.Millisecond, func() {
+						ui.Box().Style(style.Height(80)).Children(func() { bodyText("子项内容") })
+					}, style.Padding(2, 0, 0, 0))
+				})
+				bodyText("底部锚点")
+			})
+		})
+	}, 280, 420)
+	tt.Frame()
+	openAnchor, ok := tt.Find("底部锚点")
+	if !ok {
+		t.Fatal("anchor missing when initially open")
+	}
+
+	open = false
+	a.markDirty()
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	prevY := openAnchor.Y
+	firstAnchor, ok := tt.Find("底部锚点")
+	if !ok {
+		t.Fatal("anchor missing on first close frame")
+	}
+	// 首帧应已开始回缩，但绝不能直接塌到 0（openAnchor.Y - 82）
+	if !(firstAnchor.Y < prevY && firstAnchor.Y > openAnchor.Y-50) {
+		t.Fatalf("initial-open close first frame collapsed: first=%g open=%g", firstAnchor.Y, openAnchor.Y)
+	}
+	prevY = firstAnchor.Y
+
+	// 逐帧步进直至收起结束，全程锚点 Y 必须单调递减，无回弹或尾帧突变
+	for range 16 {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		cur, ok := tt.Find("底部锚点")
+		if !ok {
+			t.Fatal("anchor missing during close")
+		}
+		if cur.Y > prevY+0.01 {
+			t.Fatalf("close animation bounced downward: prev=%g cur=%g", prevY, cur.Y)
+		}
+		prevY = cur.Y
+	}
+	if tt.HasText("子项内容") {
+		t.Fatal("collapsible body should unmount after closing settles")
+	}
+	// 总回缩位移应精确等于 80 + 2（顶距含在折叠体内，随动画一起归零）
+	if diff := (openAnchor.Y - prevY) - 82; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("expected total collapse delta 82, got %g (open=%g final=%g)", openAnchor.Y-prevY, openAnchor.Y, prevY)
+	}
+}
+
+// TestGitDisclosureKeptAnimation 验证 Git 面板的折叠箭头跨 reactive 重建仍保持 0°→90° 平滑过渡。
+func TestGitDisclosureKeptAnimation(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	open := false
+
+	tt := newTester(func() {
+		a.reactive(func() {
+			ui.Row().Style(style.Width(200), style.Height(40), style.Align(style.Center)).Children(func() {
+				a.gitDisclosure("demo-group", open, "展开分组", "收起分组", func() {
+					open = !open
+					a.markDirty()
+				})
+			})
+		})
+	}, 220, 60)
+	tt.Frame()
+	if err := tt.Click("展开分组"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	tt.Frame()
+	mid := a.keptAnims["chev:git:demo-group"].val
+	if !(mid > 0 && mid < 90) {
+		t.Fatalf("expected gitDisclosure mid-open angle in (0, 90), got %g", mid)
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if got := a.keptAnims["chev:git:demo-group"].val; got != 90 {
+		t.Fatalf("expected settled open angle 90, got %g", got)
 	}
 }

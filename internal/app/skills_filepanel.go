@@ -40,20 +40,40 @@ func (a *app) skillFilePanelButton() {
 func (a *app) skillFileLayout(sk skills.Skill, content func()) {
 	c := ui.Current()
 	p := colors(currentTheme(c))
+	tv := &a.skills.tree
+	target := boolFloat(tv.panel)
+	if !tv.panelAnimInit || tv.panelAnimKey != sk.Dir {
+		tv.panelAnimInit, tv.panelAnimKey = true, sk.Dir
+		tv.panelAnimVal, tv.panelAnimVel = target, 0
+	}
+	slide := ui.NewAnimated(tv.panelAnimVal, panelSlideAnim)
+	if tv.panelAnimVal != target || tv.panelAnimVel != 0 {
+		anim := panelSlideAnim
+		anim.Spring.Velocity = tv.panelAnimVel
+		slide.Animate(target, anim)
+	}
+	// 兼容外层未重建的场景：panel 变化时同样驱动当前 Animated 滑移。
+	ui.Watch(func() float32 {
+		a.sigs.track()
+		return boolFloat(tv.panel)
+	}, func(v, _ float32) {
+		slide.Set(v)
+	})
+	ui.Watch(slide.Get, func(v, _ float32) { tv.panelAnimVal, tv.panelAnimVel = v, slide.Velocity() })
+	ui.OnCleanup(func() { tv.panelAnimVal, tv.panelAnimVel = slide.Peek(), slide.Velocity() })
+
 	row := ui.Row().Key("skill-file-layout").Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0), s.Align(s.Stretch), s.Background(p.card), s.Overflow(s.Clip))
 	rowSize := row.Size()
-	slide := ui.AnimateTo(func() float32 {
-		a.sigs.track()
-		if a.skills.tree.panel {
-			return 1
+	ui.Watch(rowSize.Get, func(sz, _ ui.Size) {
+		if sz.Width > 0 {
+			tv.rowW = sz.Width
 		}
-		return 0
-	}, panelSlideAnim)
+	})
 	drag := &rightPanelDrag{}
 	metrics := func() (w, maxWidth, width, slotW, shown float32, open, compact, visible, resizable bool) {
 		a.sigs.track()
 		a.sigs.layoutSig().Get()
-		w = rowSize.Get().Width
+		w = cmp.Or(rowSize.Get().Width, tv.rowW)
 		maxWidth = float32(filesPanelMax)
 		if w > 0 {
 			maxWidth = min(maxWidth, w-sz(340))

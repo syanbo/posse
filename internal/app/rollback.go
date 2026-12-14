@@ -489,8 +489,9 @@ func (a *app) rollbackRowView(g *gitState, row treeRow) {
 	indent := 2 + float32(row.depth)*treeIndent
 	if row.dir {
 		state := r.pickState(row.files)
-		changeTreeDirRow(changeDirRowOpts{
+		a.changeTreeDirRow(changeDirRowOpts{
 			key:       "dir:" + row.path,
+			animKey:   "rb:" + row.path,
 			path:      row.path,
 			name:      row.name,
 			count:     len(row.files),

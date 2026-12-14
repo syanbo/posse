@@ -357,7 +357,7 @@ func (a *app) scratchItem() bool {
 		status = ""
 	}
 
-	group := ui.Column().Key("scratch:"+w.ProjectID).Style(s.Gap(2), s.NoShrink(true))
+	group := ui.Column().Key("scratch:" + w.ProjectID).Style(s.NoShrink(true))
 	group.Children(func() {
 		var plus ui.Element
 		var trailing func()
@@ -409,7 +409,7 @@ func (a *app) scratchItem() bool {
 			}
 			a.chatPickerView(anchor)
 		}
-		a.collapsible("scratch:"+w.ProjectID, *open, 180*time.Millisecond, func() { a.workspaceSessionRows(*w, sessions, nil) })
+		a.collapsible("scratch:"+w.ProjectID, *open, 180*time.Millisecond, func() { a.workspaceSessionRows(*w, sessions, nil) }, s.Padding(2, 0, 0, 0))
 	})
 	return true
 }

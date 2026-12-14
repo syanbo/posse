@@ -217,3 +217,80 @@ func TestSkillFilePanelSlideResizeAndCompactSelection(t *testing.T) {
 		t.Fatal("narrow panel did not yield to the selected file")
 	}
 }
+
+// TestSkillFilePanelReactiveSlideAndCompactNoFlash 验证 skillFileLayout 位于 skillsReactive 内部时：
+// 1. 开关文件栏触发 markDirty 重建仍能平滑滑入/滑出而不硬跳；
+// 2. 窄屏重建首帧沿用缓存宽度，不会因 row.Size().Width == 0 误判非紧凑态而顶偏主区。
+func TestSkillFilePanelReactiveSlideAndCompactNoFlash(t *testing.T) {
+	const wide = 1000
+	a := previewApp(t)
+	a.home = t.TempDir()
+	sk := skills.Skill{Name: "demo", Dir: t.TempDir()}
+	sk.File = filepath.Join(sk.Dir, "SKILL.md")
+	if err := os.WriteFile(sk.File, []byte("# Demo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tt := newTester(func() {
+		a.skillsReactive(func() {
+			a.runPending()
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				a.skillFilePanelButton()
+				a.skillFileLayout(sk, func() {
+					ui.Box().Style(style.Grow(1), style.Width(style.Fill)).Children(func() { ui.Text("main-body") })
+				})
+			})
+		})
+	}, wide, 600)
+	t.Cleanup(skillsWork.Wait)
+	tt.Frame()
+	tt.Frame()
+
+	label := a.withKey("开关文件栏", "filesPanel")
+	click(t, tt, label)
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	midOpen, ok := tt.Find("收起 demo")
+	if !ok {
+		t.Fatal("missing tree root mid-open under skillsReactive")
+	}
+	tt.Advance(450 * time.Millisecond)
+	tt.Frame()
+	endOpen, ok := tt.Find("收起 demo")
+	if !ok || endOpen.X >= midOpen.X {
+		t.Fatalf("skillsReactive file panel did not slide in: mid=%v end=%v", midOpen, endOpen)
+	}
+
+	// 收起也应平滑滑出而不是首帧直接消失
+	click(t, tt, label)
+	tt.Advance(50 * time.Millisecond)
+	tt.Frame()
+	midClose, ok := tt.Find("收起 demo")
+	if !ok || midClose.X <= endOpen.X {
+		t.Fatalf("skillsReactive file panel did not slide out: end=%v midClose=%v (ok=%v)", endOpen, midClose, ok)
+	}
+	tt.Advance(450 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("收起 demo") {
+		t.Fatal("file panel stayed mounted after closing")
+	}
+
+	// 窄屏展开后触发 markDirty 重建：主区应保持满宽、首帧不被误判成非 compact 挤窄
+	tt.Resize(440, 600)
+	tt.Frame()
+	click(t, tt, label)
+	tt.Advance(450 * time.Millisecond)
+	tt.Frame()
+	beforeMain, ok := tt.Find("main-body")
+	if !ok {
+		t.Fatal("missing main-body in compact mode")
+	}
+	a.markDirty()
+	tt.Frame()
+	afterMain, ok := tt.Find("main-body")
+	if !ok {
+		t.Fatal("missing main-body after compact rebuild")
+	}
+	if afterMain.W != beforeMain.W || afterMain.X != beforeMain.X {
+		t.Fatalf("compact rebuild flashed main geometry: before=%v after=%v", beforeMain, afterMain)
+	}
+}

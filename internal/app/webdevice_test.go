@@ -2,10 +2,14 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net"
 	"path/filepath"
 	"testing"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 
 	"posse/internal/rpc"
 )
@@ -84,5 +88,38 @@ func TestWebDeviceRequest(t *testing.T) {
 	}
 	if err := rpc.Call(ctx, path, "web.device", map[string]any{"device": "iphone", "workspace": "w1"}, nil); rpcCode(err) != rpc.CodeNotFound {
 		t.Fatalf("no web tab = %v, want not_found", err)
+	}
+}
+
+// TestDeviceStageRebuildDoesNotFlashFullScale 验证矮窗口缩放显示手机预览时，
+// 触发 reactive 重建后的首帧直接复用上次舞台尺寸，不闪跳回 100% 尺寸。
+func TestDeviceStageRebuildDoesNotFlashFullScale(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	d := &fileDoc{
+		fileDocument: &fileDocument{path: "web://1"},
+		web:          &webDoc{device: "iphone"},
+	}
+	tt := newTester(func() {
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				a.deviceStage(d)
+			})
+		})
+	}, 600, 460)
+	tt.Frame()
+	tt.Frame()
+	if !(d.web.zoom > 0 && d.web.zoom < 1) {
+		t.Fatalf("expected scaled zoom < 1 in 460px viewport, got %v", d.web.zoom)
+	}
+	wantPct := fmt.Sprintf("· %.0f%%", d.web.zoom*100)
+	if !tt.HasText(wantPct) {
+		t.Fatalf("device caption missing zoom %q before rebuild", wantPct)
+	}
+	// 触发 reactive 重建，首帧（仅跑 1 帧）文案中仍应保留相同缩放百分比，不闪回 100%
+	a.markDirty()
+	tt.Frame()
+	if !tt.HasText(wantPct) {
+		t.Fatalf("deviceStage flashed back to 100%% on first frame after rebuild (want %q, zoom=%v)", wantPct, d.web.zoom)
 	}
 }

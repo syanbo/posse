@@ -309,7 +309,7 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 		head.Children(func() {
 			// 箭头在最左边，点它或组名展开收起
 			title := groupTitles[r.group](L())
-			gitDisclosure(*open, L().GitExpandGroup(title), L().GitCollapseGroup(title), func() {
+			a.gitDisclosure(fmt.Sprintf("grp:%s:%d", g.repo, r.group), *open, L().GitExpandGroup(title), L().GitCollapseGroup(title), func() {
 				*open = !*open
 				a.markDirty()
 			})
@@ -444,8 +444,9 @@ func (a *app) changeDirRow(v *filesView, r changeRow) {
 	if showPick {
 		state = g.pickState(r.files)
 	}
-	row := changeTreeDirRow(changeDirRowOpts{
+	row := a.changeTreeDirRow(changeDirRowOpts{
 		key:       "dir:" + r.path,
+		animKey:   fmt.Sprintf("dir:%s:%d:%s", g.repo, r.group, r.path),
 		path:      r.path,
 		name:      r.name,
 		count:     len(r.files),
@@ -708,7 +709,7 @@ func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
 	name := v.repoName(g)
 	head := ui.Row().Style(style.Height(sz(28)), style.Padding(6, 12, 0, groupHeadPad), style.Gap(6), style.Align(style.Center))
 	head.Children(func() {
-		gitDisclosure(!g.closed, L().GitExpandGroup(name), L().GitCollapseGroup(name), func() {
+		a.gitDisclosure("repo:"+g.repo, !g.closed, L().GitExpandGroup(name), L().GitCollapseGroup(name), func() {
 			g.closed = !g.closed
 			a.markDirty()
 		})
@@ -1146,12 +1147,13 @@ func gitToggleIconButton(key string, icon *ui.SVG, label string, on bool, onClic
 	return b
 }
 
-// gitDisclosure 是分组与目录行首的展开/收起箭头按钮。
-func gitDisclosure(open bool, expand, collapse string, onToggle func()) ui.Element {
+// gitDisclosure 是分组与目录行首的展开/收起箭头按钮，跨 reactive 重建保活旋转过渡。
+func (a *app) gitDisclosure(key string, open bool, expand, collapse string, onToggle func()) ui.Element {
 	label, turn := expand, float32(0)
 	if open {
 		label, turn = collapse, 90
 	}
+	anim := a.keptAnim("chev:git:"+key, turn, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
 	b := ui.Box().Style(
 		style.Width(miniBox()),
 		style.Height(miniBox()),
@@ -1167,8 +1169,7 @@ func gitDisclosure(open bool, expand, collapse string, onToggle func()) ui.Eleme
 	b.Children(func() {
 		ui.Icon(iconChevron).Style(
 			style.FontSize(fsSmall),
-			style.Rotate(turn),
-			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Pose: true}),
+			ui.LivePose(ui.AnimatedPose{Rotate: anim}),
 		)
 	})
 	if onToggle != nil {
@@ -1206,6 +1207,7 @@ func treeDirLabel(name string, n int, tip string) {
 
 type changeDirRowOpts struct {
 	key       string
+	animKey   string
 	path      string
 	name      string
 	count     int
@@ -1219,7 +1221,7 @@ type changeDirRowOpts struct {
 
 // changeTreeDirRow 是改动列表与回滚对话框共用的目录行：整行悬停高亮、点击展开收起，
 // 左侧展开箭头与可选勾选框各自接住点击不误触整行。
-func changeTreeDirRow(o changeDirRowOpts) ui.Element {
+func (a *app) changeTreeDirRow(o changeDirRowOpts) ui.Element {
 	row := ui.Row().Key(o.key).Style(style.Height(sz(28)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, o.indent), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(o.path)
 	selectedBg(row, false)
 	toggle := func() {
@@ -1229,7 +1231,11 @@ func changeTreeDirRow(o changeDirRowOpts) ui.Element {
 		}
 	}
 	row.Children(func() {
-		gitDisclosure(!o.folded[o.path], L().GitExpandPath(o.path), L().GitCollapsePath(o.path), toggle)
+		animKey := o.animKey
+		if animKey == "" {
+			animKey = o.key
+		}
+		a.gitDisclosure(animKey, !o.folded[o.path], L().GitExpandPath(o.path), L().GitCollapsePath(o.path), toggle)
 		if o.showPick {
 			pickBox("dir:"+o.path, o.path, o.pickState, o.onPick)
 		}

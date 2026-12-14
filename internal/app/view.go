@@ -1592,7 +1592,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 	if reveal && a.revealSel && !*open && !a.keepCollapsedOnReveal() && (nested || a.selectedSession(a.workspace(a.selected)) != "") {
 		a.setSectionOpen(p.ID, true)
 	}
-	group := ui.Column().Key(p.ID).Style(style.Gap(2), style.NoShrink(true))
+	group := ui.Column().Key(p.ID).Style(style.NoShrink(true))
 	var handle ui.Element
 	group.Children(func() {
 		if !nested {
@@ -1618,7 +1618,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 					a.markDirty()
 				})
 			}
-			a.collapsible("proj:"+p.ID, *open, 180*time.Millisecond, func() { a.workspaceSessionRows(head, sessions, nil) })
+			a.collapsible("proj:"+p.ID, *open, 180*time.Millisecond, func() { a.workspaceSessionRows(head, sessions, nil) }, style.Padding(2, 0, 0, 0))
 			return
 		}
 		handle = a.projectHeader(p, ws, open, reveal)
@@ -1641,7 +1641,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 				color := pal.guide
 				list.DrawOver(func(p *ui.Painter, r ui.Rect) { links.draw(p, r, list, color) })
 			}
-		})
+		}, style.Padding(2, 0, 0, 0))
 	})
 	a.reorderable(group, handle, p.ID)
 }
@@ -1650,6 +1650,7 @@ type keptAnimState struct {
 	val    float32
 	from   float32
 	target float32
+	height float32 // collapsible 上次测得的自然高度，供跨 reactive 重建首帧直接衔接
 }
 
 // keptAnim 返回跨 reactive 重建保活的动画值：首次挂载停在 target；
@@ -1711,8 +1712,10 @@ func (a *app) chevronIcon(key string, open bool, size float32, col style.Color) 
 
 // collapsible 按展开状态驱动平滑高度裁剪与淡入淡出：展开首帧即挂载以测量自然高度，
 // 动画中按自然高度乘进度裁剪，完全展开后恢复 Auto，收起结束后卸载。
-func (a *app) collapsible(key string, open bool, dur time.Duration, fn func()) {
-	anim := a.keptAnim("collapse:"+key, boolFloat(open), ui.Animation{Duration: dur, Ease: ui.EaseOut})
+func (a *app) collapsible(key string, open bool, dur time.Duration, fn func(), innerStyles ...style.Attr) {
+	animKey := "collapse:" + key
+	anim := a.keptAnim(animKey, boolFloat(open), ui.Animation{Duration: dur, Ease: ui.EaseOut})
+	st := a.keptAnims[animKey]
 	ui.Show(func() bool { return open || anim.Get() > 0.001 }, func() {
 		wrap := ui.Column().Key("collapsible").Style(style.NoShrink(true), style.Overflow(style.Clip))
 		if !open {
@@ -1721,16 +1724,36 @@ func (a *app) collapsible(key string, open bool, dur time.Duration, fn func()) {
 		var inner ui.Element
 		wrap.Children(func() {
 			inner = ui.Column().Style(style.NoShrink(true), style.Gap(2))
+			if len(innerStyles) > 0 {
+				inner.Style(innerStyles...)
+			}
 			inner.Children(fn)
 		})
 		innerSize := inner.Size()
+		// 持续记录自然高度：reactive 重建后的首帧在 layout 之前 loops.run 会先推进动画，
+		// 此时新建 inner 的 Size 仍为 0，需要回退到上次高度才能平滑衔接而不闪塌为 0。
+		ui.Watch(innerSize.Get, func(sz ui.Size, _ ui.Size) {
+			if sz.Height > 0 && st != nil {
+				st.height = sz.Height
+			}
+		})
 		wrap.Style(
 			style.Height(func() style.Length {
 				v := anim.Get()
 				if v >= 0.999 {
 					return style.Auto
 				}
-				return style.Px(innerSize.Get().Height * v)
+				h := innerSize.Get().Height
+				if h <= 0 && st != nil {
+					h = st.height
+				}
+				if h <= 0 {
+					if !open {
+						return style.Auto
+					}
+					return style.Px(0)
+				}
+				return style.Px(h * v)
 			}),
 			ui.LiveOpacity(anim),
 		)
