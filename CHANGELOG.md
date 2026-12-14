@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.85
+
+- 新增底栏套餐用量简洁模式：隐藏各窗口短标签并改为紧凑双数比例（如 `13/9%`），悬停仍可查看完整窗口明细，并在用量浮层顶栏与设置页「Agent › 套餐用量」提供同步开关。
+- 修复多项桌面端交互与渲染异常：为独立设置窗口、机器人窗口、用量/内存浮层、主题编辑器及各主区长页持久化滚动位置，消除升级或后台刷新时自动跳回顶部的问题；改用引擎局部指针查询并在点击瞬间同步采样坐标，修复终端链接卡片跑偏左上角与会话内图片悬停不显示预览的问题；恢复底部 Git 日志面板滑入滑出、侧栏折叠与箭头旋转过渡动画，同步修复无固定宽度输入框塌缩、浮层重建闪透明、空白区光标穿透与分栏拖线权重不同步。
+- 优化机器人侧栏与飞书群聊协同：统一侧栏机器人数量样式与单行排版并优先展示飞书群名称；补齐免 `@` 白名单外部机器人进度卡并禁止飞书消息排队合并，同时禁止测试进程自举拉起常驻进程。
+
+### English
+
+- Added Compact Status Bar mode for Plan Usage: hides window short labels to show compact dual ratios (e.g. `13/9%`) with full details on hover, controlled by synchronized toggles in the Plan Usage popover header and Settings → Agent → Plan Usage.
+- Fixed multiple desktop interaction and rendering issues: persisted scroll state across retained-mode rebuilds in the standalone Settings and Bots windows, Plan Usage/Memory popovers, Theme Editor, and main panels so updates and background refreshes no longer jump pages back to the top; switched to engine local pointer lookup with synchronous click sampling to fix top-left link card offsets and missing image hover previews in terminals; restored slide transitions for the bottom Git log panel as well as sidebar collapse and chevron rotation animations, and fixed collapsed un-sized inputs, popover transparency flashes, blank-area cursor bleed, and split-divider weight sync.
+- Refined Bots sidebar layout and Feishu group collaboration: unified bot count styling and single-line chat rows while prioritizing Feishu group names; added progress cards for allowlisted external bots in no-@ groups, disabled Feishu message queue coalescing, and prevented test processes from auto-spawning the daemon.
+
 ## 0.1.84
 
 - 修复升级 `mygo` 1.0 保留式 UI 引擎后的多项交互回归：消除侧栏悬停高亮与光标闪烁，修复未布局浮层误触发外部点击导致「+」启动菜单、Codex 模型配置右栏及各处右键菜单闪退或吞点击的问题；为终端内容区右键菜单拆分独立信号，并在导航栏、侧栏、标签栏、文件栏（含虚拟列表行）、右侧面板与讨论页统一接入菜单保活；同步修复草稿分组折叠回弹、讨论页图片缩略图解码、移动端网页缩放、Web 开发者抽屉限幅、标签栏自动滚动与定时器卸载泄漏。
