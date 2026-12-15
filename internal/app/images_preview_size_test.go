@@ -13,18 +13,29 @@ import (
 )
 
 func TestImagePreviewWidthBalancedWideAndTall(t *testing.T) {
-	// 1440×860 视口下，1920×1080 按 2 倍图折算为 960×540，高图按高适配
+	// 1440×860 视口下，1920×1080 按 2 倍图折算为 960×540，高图按视口高度 80% 封顶
 	wideW := imagePreviewWidth(1920, 1080, 1920, 1440, 860, hoverPreviewMeta)
 	if wideW < 959 || wideW > 960.5 {
 		t.Fatalf("wide image preview width = %.1f, want 960", wideW)
 	}
 	tallW := imagePreviewWidth(1000, 1800, 1000, 1440, 860, hoverPreviewMeta)
 	tallH := tallW * 1800 / 1000
-	if tallH > 860-32-hoverPreviewMeta+0.5 {
-		t.Fatalf("tall image preview height %.1f overflows available height", tallH)
+	wantTallCardH := float32(860) * hoverPreviewMaxHeightRatio
+	if tallH+16+hoverPreviewMeta > wantTallCardH+0.5 || tallH+16+hoverPreviewMeta < wantTallCardH-1 {
+		t.Fatalf("tall image preview card height %.1f, want ~%.1f (80%% of 860)", tallH+16+hoverPreviewMeta, wantTallCardH)
 	}
 	if tallW > 500.5 {
 		t.Fatalf("tall image preview width = %.1f, should not exceed 500 (origW/2)", tallW)
+	}
+	// 4000×4000 方图在宽窗下不再被 960 截断，按视口高度 80% 渲染，超大屏下最高不超过 2000×2000pt
+	sqW := imagePreviewWidth(4000, 4000, 4000, 2200, 1300, hoverPreviewMeta)
+	wantSqH := float32(1300)*hoverPreviewMaxHeightRatio - 16 - hoverPreviewMeta
+	if sqW < wantSqH-1 || sqW > wantSqH+0.5 {
+		t.Fatalf("4000x4000 preview width in 2200x1300 = %.1f, want ~%.1f", sqW, wantSqH)
+	}
+	hugeW := imagePreviewWidth(4000, 4000, 6000, 3000, 2800, 0)
+	if hugeW < hoverPreviewMaxDim-0.5 || hugeW > hoverPreviewMaxDim+0.5 {
+		t.Fatalf("6000x6000 preview width in 3000x2800 = %.1f, want 2000", hugeW)
 	}
 	// 按 2 倍图折算：750×200 预览宽度不超过 375pt，小图 200×200 不超过 100pt，不强行放大
 	bannerW := imagePreviewWidth(750, 200, 750, 1440, 860, hoverPreviewMeta)

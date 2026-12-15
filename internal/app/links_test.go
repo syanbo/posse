@@ -713,13 +713,16 @@ func TestPlaceHoverPreview(t *testing.T) {
 		{"wide bottom", 300, 700, 1600, 900, false},
 		{"phone middle", 300, 400, 1179, 2556, true},
 		{"phone right edge", 950, 300, 1179, 2556, true},
-		{"long screenshot", 300, 100, 1000, 20000, true},
-		{"phone near top", 500, 30, 1179, 2556, true},
+		{"long screenshot", 300, 400, 1000, 20000, true},
+		{"phone near top", 500, 30, 1179, 2556, false},
 	} {
 		l := placeHoverPreview(bw, bh, tc.x, tc.y, tc.iw, tc.ih, 0)
 		r := l.rect
 		if r.X < 8 || r.Y < 8 || r.X+r.W > bw-8 || r.Y+r.H > bh-8 {
 			t.Errorf("%s: %+v outside area", tc.name, r)
+		}
+		if r.H > bh*hoverPreviewMaxHeightRatio+0.5 {
+			t.Errorf("%s: height %v exceeds 80%% of %v", tc.name, r.H, bh)
 		}
 		if tc.x >= r.X && tc.x <= r.X+r.W && tc.y >= r.Y && tc.y <= r.Y+r.H {
 			t.Errorf("%s: %+v covers pointer", tc.name, r)
@@ -732,15 +735,22 @@ func TestPlaceHoverPreview(t *testing.T) {
 			t.Errorf("%s: %+v side=%v", tc.name, r, side)
 		}
 	}
-	// 竖图用满终端的高度
-	if l := placeHoverPreview(bw, bh, 300, 400, 1179, 2556, 0); l.rect.H < bh-20 {
-		t.Errorf("phone preview only %v high", l.rect.H)
+	// 竖图按终端高度 80% 封顶（不再占满 100% 终端高度）
+	if l := placeHoverPreview(bw, bh, 300, 400, 1179, 2556, 0); math.Abs(float64(l.rect.H-bh*hoverPreviewMaxHeightRatio)) > 1 {
+		t.Errorf("phone preview height = %v, want ~%v (80%% of %v)", l.rect.H, bh*hoverPreviewMaxHeightRatio, bh)
 	}
-	// 宽随终端变：大终端里横图比原来的 360 宽，最多 800
-	if l := placeHoverPreview(2000, 1000, 500, 550, 2624, 2024, 0); l.rect.W < 700 || l.rect.W > hoverPreviewMaxWidth {
-		t.Errorf("wide preview in a big terminal is %v wide", l.rect.W)
+	// 4000×4000 大图在普通/大窗下不再被 bw/2 或 800pt 压小，按 2 倍图折算并受视口高 80% 约束，最大不超过 2000×2000pt
+	if l := placeHoverPreview(1200, 900, 200, 450, 4000, 4000, hoverPreviewMeta); l.imgW < 680 || math.Abs(float64(l.rect.H-900*hoverPreviewMaxHeightRatio)) > 1 {
+		t.Errorf("4000x4000 preview in 1200x900 = %+v, want ~688px image and 720px card height", l)
 	}
-	if l := placeHoverPreview(600, 800, 100, 100, 1600, 900, 0); l.rect.W > hoverPreviewMinWidth {
+	if l := placeHoverPreview(2600, 1400, 300, 500, 4000, 4000, hoverPreviewMeta); l.imgW < 1080 || math.Abs(float64(l.rect.H-1400*hoverPreviewMaxHeightRatio)) > 1 {
+		t.Errorf("4000x4000 preview in 2600x1400 = %+v, want ~1088px image and 1120px card height", l)
+	}
+	if l := placeHoverPreview(3000, 2800, 200, 500, 6000, 6000, 0); l.imgW > hoverPreviewMaxDim+0.5 || l.imgH > hoverPreviewMaxDim+0.5 || l.imgW < hoverPreviewMaxDim-0.5 {
+		t.Errorf("6000x6000 preview in 3000x2800 = %+v, want capped at 2000x2000", l)
+	}
+	// 窄终端仍完全留在终端区域内
+	if l := placeHoverPreview(600, 800, 100, 100, 1600, 900, 0); l.rect.W > 600-16+0.5 {
 		t.Errorf("preview in a narrow terminal is %v wide", l.rect.W)
 	}
 	// 按 2 倍图（@2x）折算上限：750×200 预览图片宽度不超过 375pt，小图 200×200 不超过 100pt

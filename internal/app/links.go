@@ -793,12 +793,11 @@ func linkCardItem(icon *ui.SVG, label, keys string, onClick func()) {
 
 // 鼠标停在终端里的图片链接上（Claude 的 [Image #N]、打印出来的图片路径）时，在指针旁边浮出预览。
 const (
-	hoverPreviewMinWidth = 360 // 预览宽度随终端变：终端宽的一半，夹在这两个数之间
-	hoverPreviewMaxWidth = 800
-	hoverPreviewPx       = 2 * hoverPreviewMaxWidth // 2 倍屏下最宽时的像素
-	hoverPreviewMaxPx    = 2000                     // 高的上限：2 倍屏下 1000pt，长截图不至于解出几十 MB
-	hoverPreviewKeep     = 2                        // 最多留几张解码好的预览，换终端时全部放掉
-	hoverPreviewMeta     = 20                       // 图下面尺寸那一行：间距 4 加一行小字
+	hoverPreviewMaxDim         = 2000                   // 按 2 倍图（@2x）折算的最大逻辑宽高（对应 4000×4000 物理像素）
+	hoverPreviewMaxHeightRatio = 0.8                    // 悬停预览卡片最高不超过终端/内容区域高度的 80%
+	hoverPreviewMaxPx          = 2 * hoverPreviewMaxDim // 4000：2 倍屏高清解码上限，保留 4000×4000 原像素且避免超长图撑爆纹理
+	hoverPreviewKeep           = 2                      // 最多留几张解码好的预览，换终端时全部放掉
+	hoverPreviewMeta           = 20                     // 图下面尺寸那一行：间距 4 加一行小字
 )
 
 // onHoverLink 是终端的悬停回调：持着终端的锁调用，只记下状态、在后台解码，不碰终端。
@@ -830,7 +829,7 @@ func (a *app) onHoverLink(v *termView, link string) {
 	}
 	a.previewLoading[path] = true
 	go func() {
-		img, err := media.FittedImage(path, hoverPreviewPx, hoverPreviewMaxPx)
+		img, err := media.FittedImage(path, hoverPreviewMaxPx, hoverPreviewMaxPx)
 		info := imageFileInfo(path)
 		a.win.Update(func() {
 			delete(a.previewLoading, path)
@@ -933,14 +932,14 @@ type hoverPreviewLayout struct {
 
 // placeHoverPreview 算悬停预览外框的位置和大小（相对终端区域 bw×bh，指针在 x,y，图片原图 iw×ih）。
 // 指针下方、上方、右边、左边四处各按剩下的空间等比缩放，取图最大的一处；一样大时按这个顺序，横图照旧在上下。
-// 竖图放在左右能用满终端的高度。预览不能盖住指针：盖住了指针就不在链接上，预览会来回闪。
-// 最宽是终端宽的一半（360 到 800），且按 2 倍图（@2x）不超过原图宽度的一半（小图不放大）。
+// 预览不能盖住指针：盖住了指针就不在链接上，预览会来回闪。
+// 按 2 倍图（@2x）渲染，图片逻辑宽高不超过 min(原图/2, 2000)（小图不放大），且预览卡片总高度不超过终端高度的 80%。
 // 有底部尺寸行（extra > 0）时，外框保留最小可读宽度，图片本身仍按 imgW 居中不拉伸。
 func placeHoverPreview(bw, bh, x, y, iw, ih, extra float32) hoverPreviewLayout {
 	const edge, below, above, side = 8, 20, 14, 12
 	pad := float32(2 * hoverPreviewPad)
-	maxW := min(max(bw/2, hoverPreviewMinWidth), hoverPreviewMaxWidth) - pad
-	maxW = min(maxW, iw/2)
+	maxW := min(iw/2, float32(hoverPreviewMaxDim))
+	maxH := min(ih/2, float32(hoverPreviewMaxDim))
 	cardWidth := func(imgW, limitW float32) float32 {
 		if extra <= 0 {
 			return imgW
@@ -949,7 +948,7 @@ func placeHoverPreview(bw, bh, x, y, iw, ih, extra float32) hoverPreviewLayout {
 	}
 	if bw <= 0 || bh <= 0 {
 		// 还没排版出尺寸：照旧放在指针右下
-		w, h := fitSize(iw, ih, maxW, maxW*4)
+		w, h := fitSize(iw, ih, maxW, maxH)
 		cw := w
 		if extra > 0 {
 			cw = max(w, imagePreviewMetaW)
@@ -962,10 +961,12 @@ func placeHoverPreview(bw, bh, x, y, iw, ih, extra float32) hoverPreviewLayout {
 	}
 	clamp := func(v, size, limit float32) float32 { return max(edge, min(v, limit-size-edge)) }
 	fullW, fullH := bw-2*edge-pad, bh-2*edge-pad
+	capH := min(fullH, max(bh*hoverPreviewMaxHeightRatio-pad, extra+40))
 	var best hoverPreviewLayout
 	var bestArea float32
 	try := func(dirAvailW, availH float32, at func(w, h float32) (float32, float32)) {
-		w, h := fitSize(iw, ih, min(maxW, dirAvailW), availH-extra)
+		availH = min(availH, capH)
+		w, h := fitSize(iw, ih, min(maxW, dirAvailW), min(maxH, availH-extra))
 		if w <= 0 || h <= 0 || w*h <= bestArea {
 			return
 		}
@@ -986,7 +987,8 @@ func placeHoverPreview(bw, bh, x, y, iw, ih, extra float32) hoverPreviewLayout {
 	if bestArea == 0 {
 		// 终端小到哪边都放不下：贴着左上角，至少看得见
 		limW := max(fullW, 40)
-		w, h := fitSize(iw, ih, min(limW, iw/2), max(fullH-extra, 40))
+		limH := max(min(fullH, bh*hoverPreviewMaxHeightRatio-pad)-extra, 40)
+		w, h := fitSize(iw, ih, min(limW, maxW), min(limH, maxH))
 		cw := cardWidth(w, limW)
 		return hoverPreviewLayout{
 			rect: ui.Rect{X: edge, Y: edge, W: cw + pad, H: h + pad + extra},

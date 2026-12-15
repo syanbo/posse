@@ -192,7 +192,7 @@ func (a *app) loadTargetBig(it imageItem) {
 			if anim != nil {
 				img = anim.cur
 			} else if !it.Video {
-				if pi, perr := media.DecodePreviewBytes(data, bigMaxPixels); perr == nil {
+				if pi, perr := media.FittedPreviewBytes(data, hoverPreviewMaxPx, hoverPreviewMaxPx); perr == nil {
 					img = pi.Img
 					if info.w == 0 {
 						info.w, info.h, info.format = pi.Size.X, pi.Size.Y, pi.Format

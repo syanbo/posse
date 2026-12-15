@@ -568,19 +568,29 @@ func decodeAny(data []byte) (image.Image, string, error) {
 	return nil, "", err
 }
 
+// FittedPreviewBytes 解码内存里的图片并等比缩到宽不超过 maxW、高不超过 maxH 像素（本来更小不放大），同时返回原图尺寸与格式。
+func FittedPreviewBytes(data []byte, maxW, maxH int) (PreviewImage, error) {
+	return decodeFitPreview(data, maxW, maxH)
+}
+
 func decodeScaled(data []byte, width int) (*image.RGBA, image.Point, error) {
 	return decodeFit(data, width, 0)
 }
 
 // decodeFit 缩到宽不超过 maxW、高不超过 maxH（0 是不限高）。
 func decodeFit(data []byte, maxW, maxH int) (*image.RGBA, image.Point, error) {
-	src, _, err := decodeAny(data)
+	pi, err := decodeFitPreview(data, maxW, maxH)
+	return pi.Img, pi.Size, err
+}
+
+func decodeFitPreview(data []byte, maxW, maxH int) (PreviewImage, error) {
+	src, format, err := decodeAny(data)
 	if err != nil {
-		return nil, image.Point{}, err
+		return PreviewImage{}, err
 	}
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w > maxW {
+	if maxW > 0 && w > maxW {
 		h = max(h*maxW/w, 1)
 		w = maxW
 	}
@@ -588,9 +598,19 @@ func decodeFit(data []byte, maxW, maxH int) (*image.RGBA, image.Point, error) {
 		w = max(w*maxH/h, 1)
 		h = maxH
 	}
+	if rgba, ok := src.(*image.RGBA); ok && w == b.Dx() && h == b.Dy() && b.Min == (image.Point{}) && rgba.Stride == 4*w {
+		return PreviewImage{Img: rgba, Size: b.Size(), Format: format}, nil
+	}
+	if b.Dx()*b.Dy() > 24<<20 && (w != b.Dx() || h != b.Dy()) {
+		return PreviewImage{Img: areaScale(src, w, h), Size: b.Size(), Format: format}, nil
+	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
-	return dst, b.Size(), nil
+	if w == b.Dx() && h == b.Dy() {
+		draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
+	} else {
+		draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+	}
+	return PreviewImage{Img: dst, Size: b.Size(), Format: format}, nil
 }
 
 // Decode 解码一张图片（视频取第一帧）并缩到最宽 width 像素。

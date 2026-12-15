@@ -57,12 +57,10 @@ type imageItem struct {
 
 const (
 	imagesRefresh     = 3 * time.Second
-	thumbWidth        = 512     // 2 倍屏下正好是面板宽度
-	bigWidth          = 1920    // 悬停放大的解码宽度，2 倍屏下 960pt 仍清晰
-	bigMaxPixels      = 4 << 20 // 悬停静图解码像素上限（约 16 MiB RGBA），避免超长竖图内存暴涨
-	imagePreviewMaxW  = 960     // 右侧图片面板悬停预览的最大宽度，让宽图与高图在宽窗下比例均衡
-	imagePreviewMetaW = 200     // 超窄长图与小图悬停时，底栏元信息的最小可读宽度
-	thumbMaxH         = 240     // 缩略图最高显示多少
+	thumbWidth        = 512  // 2 倍屏下正好是面板宽度
+	bigWidth          = 1920 // 动图与视频悬停放大的解码宽度，避免多帧内存暴涨
+	imagePreviewMetaW = 200  // 超窄长图与小图悬停时，底栏元信息的最小可读宽度
+	thumbMaxH         = 240  // 缩略图最高显示多少
 	// maxMadeImages 是面板里最多列几张 agent 生成的图片：用手机、浏览器的会话动辄几百张截图，缩略图都留着太占内存
 	maxMadeImages = 40
 	// thumbFlushEvery 是做缩略图时多久交给界面一批：一张约 20～50 ms，每张都重建界面太频繁
@@ -235,7 +233,7 @@ func imageBytesInfo(data []byte) imageInfo {
 }
 
 // decodeBig 解码悬停放大的那张图并返回原图元信息；动图给出播放器，img 是它的第一帧。
-// 静图按像素上限解码，避免超长截图在 1920px 宽下产生过大 RGBA 缓存；视频不展示缩略图伪装的原图属性。
+// 静图按 2 倍高清边长上限（hoverPreviewMaxPx）等比解码，保留 4000×4000 清晰度同时避免超长竖图撑爆内存；视频不展示缩略图伪装的原图属性。
 func decodeBig(it media.Item) (*animPlayer, *image.RGBA, imageInfo, error) {
 	if it.Video {
 		img, err := media.Decode(it, bigWidth)
@@ -252,7 +250,7 @@ func decodeBig(it media.Item) (*animPlayer, *image.RGBA, imageInfo, error) {
 		if anim, _, err := newAnimPlayer(b, bigWidth); anim != nil && err == nil {
 			return anim, anim.cur, info, nil
 		}
-		if pi, perr := media.DecodePreviewBytes(b, bigMaxPixels); perr == nil {
+		if pi, perr := media.FittedPreviewBytes(b, hoverPreviewMaxPx, hoverPreviewMaxPx); perr == nil {
 			if info.w == 0 {
 				info.w, info.h, info.format = pi.Size.X, pi.Size.Y, pi.Format
 			}
@@ -588,7 +586,7 @@ func playBadge() {
 func imagePreviewWidth(imgW, imgH, origW int, bodyW, bodyH, metaH float32) float32 {
 	w := float32(max(imgW, 1))
 	h := float32(max(imgH, 1))
-	maxW := float32(imagePreviewMaxW)
+	maxW := float32(hoverPreviewMaxDim)
 	if bodyW > 0 {
 		// 左边留 8，右边让开面板（8+panelWidth+8），卡片左右内边距各 8
 		availW := bodyW - 8 - (8 + panelWidth + 8) - 16
@@ -601,15 +599,17 @@ func imagePreviewWidth(imgW, imgH, origW int, bodyW, bodyH, metaH float32) float
 	if refW <= 0 {
 		refW = w
 	}
-	// 图片按 2 倍图（@2x）折算自然逻辑宽度，不强行放大超过原图宽度的一半（如 750px 最多 375pt）
+	refH := refW * h / w
+	// 图片按 2 倍图（@2x）折算自然逻辑尺寸，不强行放大超过原图的一半，且宽高不超过 2000pt
 	maxW = min(maxW, refW/2)
+	maxH := min(refH/2, float32(hoverPreviewMaxDim))
 	if bodyH > 0 {
-		// 上下各留 8，卡片上下内边距各 8，再扣掉底部尺寸元信息行高度
-		maxH := max(bodyH-32-metaH, 80)
-		dw, _ := fitSize(w, h, maxW, maxH)
-		return dw
+		// 预览卡片最高不超过内容区高度的 80%（且上下各留至少 8pt），再扣掉卡片上下内边距 16 与底部尺寸行高度
+		cardMaxH := min(bodyH-16, bodyH*hoverPreviewMaxHeightRatio)
+		maxH = min(maxH, max(cardMaxH-16-metaH, 80))
 	}
-	return maxW
+	dw, _ := fitSize(w, h, maxW, maxH)
+	return dw
 }
 
 // imagePreview 是悬停时浮在图片面板左边的大图：充分利用左侧可用宽与高，并显示原图像素/格式/文件大小。
@@ -633,7 +633,7 @@ func (a *app) imagePreview(body ui.Element) {
 	dh := dw * float32(h) / float32(max(w, 1))
 	cardW := dw
 	if v.bigInfo.w > 0 {
-		availW := float32(imagePreviewMaxW)
+		availW := float32(hoverPreviewMaxDim)
 		if b.W > 0 {
 			availW = max(b.W-8-(8+panelWidth+8)-16, dw)
 		}

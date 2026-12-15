@@ -400,3 +400,23 @@ func TestCursorScannerReadImages(t *testing.T) {
 		t.Fatal("SessionItemsContext should respect canceled context")
 	}
 }
+
+func TestFittedPreviewBytes(t *testing.T) {
+	_, raw := pngBase64(t, 400, 200)
+	// 在上限以内时保持原始像素不缩小，且返回原图尺寸与格式
+	same, err := FittedPreviewBytes(raw, 400, 400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same.Img.Bounds().Size() != image.Pt(400, 200) || same.Size != image.Pt(400, 200) || same.Format != "png" {
+		t.Fatalf("same = %+v (bounds %v)", same, same.Img.Bounds().Size())
+	}
+	// 超出上限时等比缩小，但 Size 仍记录原图尺寸
+	fit, err := FittedPreviewBytes(raw, 200, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fit.Img.Bounds().Size() != image.Pt(200, 100) || fit.Size != image.Pt(400, 200) {
+		t.Fatalf("fit = %+v (bounds %v)", fit, fit.Img.Bounds().Size())
+	}
+}
