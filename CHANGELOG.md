@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.87
+
+- 修复 `posse-rename` 改名后侧边历史迟迟不同步的问题：改名成功时立即直写历史索引与标题全文表并推进 `HistoryGen`，右侧历史面板打开时同步开启目录监视，同时补齐 Antigravity 标注文件（`annotations/*.pbtxt`）、Codex `session_index.jsonl` 与 Claude 待交标题的实时覆盖，改名约 1 秒内即可同步到侧边历史与搜索结果。
+- 修复多项 `mygo` 1.0 升级后的桌面端交互回归：合并分栏焦点标签底线（`tabMark`）与拖拽落点绘制避免互盖，修复新建工作区、讨论/成员编辑、定时任务、SSH 主机及角色多选等弹窗在后台刷新时抢焦点或跳回顶部的问题，同步补齐推送提交、历史恢复、定义跳转、技能变更、诊断日志等滚动区的状态持久化。
+- 优化多行输入框、定时任务弹窗与图片悬停预览体验：修复多行输入框与长面板滚动条紧贴文本的问题，定时任务飞书直推目标改为下拉选择以防窄窗溢出，修复单工作区项目点击收起失效与拖拽按住保活冲突，并统一终端与图片面板的静图悬停预览按 2 倍高清边长上限等比解码与缩放。
+
+### English
+
+- Fixed delayed sidebar history updates after `posse-rename`: renaming a session now updates `history.db` and its title FTS index immediately and advances `HistoryGen`, enables directory watching while the right-side History panel is open, and adds support for Antigravity `annotations/*.pbtxt`, Codex `session_index.jsonl`, and live overlay for pending Claude titles so sidebar history and search reflect new titles within ~1s.
+- Fixed multiple desktop regressions from the `mygo` 1.0 upgrade: combined split-pane focused tab underlines (`tabMark`) with drag drop-mark rendering so they no longer overwrite each other, prevented background refreshes from stealing focus or resetting scroll in New Workspace, Discussion/Member, Schedule, SSH Host, and Role Multi-Picker dialogs, and persisted scroll state across Push, History Resume, Definition, Skill Change, and Trace dialogs.
+- Refined multiline textareas, Schedule dialog layout, and hover image previews: fixed scrollbar-text overlap in multiline inputs and long panels, replaced overflowing Schedule Feishu target chips with a dropdown selector, fixed single-workspace project collapse clicks and drag-hold callback overwrites, and unified static hover image previews across terminals and the Images panel to decode and scale proportionally within a 2× retina dimension cap.
+
 ## 0.1.86
 
 - 修复侧栏折叠过渡跳动并补齐同类重建动画保活：缓存折叠区域自然高度并将分组顶距移入折叠体内部，消除「草稿 / 机器人 / 项目」收起首帧闪塌回弹与尾帧 2pt 跳变；同步为技能详情页右侧文件栏保活滑移动画与容器宽度、为网页手机预览缓存舞台尺寸避免重建首帧闪回 100%，并将 Git 改动面板及回滚弹窗的目录折叠箭头迁至保活旋转过渡。
