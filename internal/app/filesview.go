@@ -486,7 +486,7 @@ func toggleChipPad(label, tip string, on bool, pad float32) ui.Element {
 func (a *app) docEditorBindings() []editor.Binding {
 	base := a.editorBindings()
 	var out []editor.Binding
-	for _, id := range []string{"filesPanel", "commit"} {
+	for _, id := range []string{"filesPanel", "commit", "push"} {
 		for _, kc := range a.keysFor(id) {
 			if kc.thenKey != 0 {
 				continue
@@ -515,28 +515,219 @@ func (a *app) docEditorBindings() []editor.Binding {
 // --- 打开的文件
 
 // docArea 画一格里打开的文件 d。文件树、检索和改动在右边的文件栏里。
+func isPlainCodeEditorDoc(d *fileDoc) bool {
+	return d != nil && d.hist == nil && d.web == nil && d.comp == nil && d.diff == nil &&
+		d.kind == docText && d.blame == nil && !d.mdPreview() && !d.htmlPreview()
+}
+
+// docPaneView 是工作区与群聊文件/Diff 标签共用的内容承载器：
+// 纯代码编辑态下将 editor.View 稳定挂载在独立结构键内，避免后台轮询或无关 markDirty 重建编辑器导致光标/输入法抖动；
+// 顶栏、横幅、改动气泡与跳转提示各自在独立 reactive 槽内刷新。
+func (a *app) docPaneView(wsID, activeKey string, scope ui.Element, isFocusedPane func() bool, resolveWS func() *workspace) {
+	c := ui.Current()
+	type docPaneKey struct {
+		mode       string // "editor" | "other"
+		doc        *fileDoc
+		path       string
+		buf        *editor.Buffer
+		font       editor.Font
+		lineHeight float32
+		boldWeight int
+		theme      *ui.Theme
+		locale     string
+	}
+	resolve := func() (*workspace, *filesView, *fileDoc) {
+		curW := resolveWS()
+		if curW == nil {
+			return nil, nil, nil
+		}
+		v := a.filesFor(curW)
+		d := a.docByKey(curW, activeKey)
+		return curW, v, d
+	}
+	ui.DynamicOn(func() docPaneKey {
+		a.sigs.track()
+		_, _, d := resolve()
+		if isPlainCodeEditorDoc(d) {
+			d.syncEditorFromLive()
+			return docPaneKey{
+				mode:       "editor",
+				doc:        d,
+				path:       d.path,
+				buf:        d.ed.Buffer,
+				font:       a.editorFont(),
+				lineHeight: a.state.EditorLineHeight,
+				boldWeight: a.editorBoldWeight(),
+				theme:      curTheme(),
+				locale:     c.Locale(),
+			}
+		}
+		return docPaneKey{mode: "other"}
+	}, func(k docPaneKey) {
+		if k.mode != "editor" {
+			a.reactive(func() {
+				curW, v, d := resolve()
+				if curW == nil || d == nil {
+					a.filesEmpty()
+					return
+				}
+				if d.kind == docLoading && !d.started {
+					d.started = true
+					a.loadDoc(d)
+				}
+				focused := isFocusedPane()
+				if focused {
+					v.cur = d
+				}
+				a.docFocusPane = focused
+				a.docArea(curW, v, d, scope)
+				if d.focus && focused {
+					d.focus = false
+					scope.Focus()
+				}
+			})
+			ui.Watch(a.sigs.discSig().Get, func(_, _ uint64) {
+				_, _, dNow := resolve()
+				if dNow != nil && dNow.focus && isFocusedPane() {
+					dNow.focus = false
+					scope.Focus()
+				}
+			})
+			return
+		}
+		curW, v, d := resolve()
+		if curW == nil || d == nil {
+			a.filesEmpty()
+			return
+		}
+		a.reactive(func() {
+			wNow, vNow, dNow := resolve()
+			if wNow == nil || dNow == nil {
+				return
+			}
+			a.docBar(wNow, vNow, dNow)
+			a.docBanner(dNow)
+		})
+		syncEditorOpts := func(wNow *workspace, vNow *filesView) {
+			d.ed.ReadOnly = !a.canEditDoc(d)
+			d.syncEditorFromLive()
+			d.ed.Font, d.ed.LineHeight, d.ed.BoldWeight = a.editorFont(), a.state.EditorLineHeight, a.editorBoldWeight()
+			d.ed.Theme = editorTheme(k.theme.Dark)
+			d.ed.Bindings = a.docEditorBindings()
+			d.ed.OnChangeClick = func(i int, _ float32) {
+				d.change = &changePop{index: i}
+				a.markDirty()
+			}
+			m := locales.In(k.locale)
+			d.ed.OnDefinition = func(off int) {
+				if wLive := resolveWS(); wLive != nil {
+					a.goToDefinition(m, wLive, a.filesFor(wLive), d, off)
+					a.markDirty()
+				}
+			}
+			d.ed.LinkAt = func(off int) (int, int) { return linkRange(d, off) }
+			d.ed.Refresh()
+			if isFocusedPane() && vNow != nil {
+				vNow.cur = d
+			}
+		}
+		syncEditorOpts(curW, v)
+		a.watchDocEditorVersion(c, d)
+		var el ui.Element
+		ui.Box().Style(style.Grow(1)).Children(func() {
+			el = editor.View(&d.ed).Key("ed:"+d.path).Ref(&d.edRef).Style(style.Width(style.Fill), style.Height(style.Fill))
+			if d.shown == 0 && isFocusedPane() && !c.ModalOpen() && !a.filesPanelRef.FocusWithin() && !v.search.focus && !d.find.open {
+				el.AutoFocus()
+			}
+			if d.focus && isFocusedPane() {
+				if !c.ModalOpen() {
+					el.Focus()
+				}
+				d.focus = false
+			}
+			a.reactive(func() {
+				wNow, vNow, dNow := resolve()
+				if wNow == nil || dNow == nil {
+					return
+				}
+				a.changePopup(wNow, vNow, dNow)
+				if vNow.def.running && vNow.def.doc == dNow {
+					fadeHint("doc-hint", L().FilesFindingDefinition(vNow.def.word), time.Time{}, 12)
+				} else {
+					fadeHint("doc-hint", dNow.hint, dNow.hintAt, 12)
+				}
+			})
+		})
+		d.shown++
+		elSize := el.Size()
+		applyGoto := func() {
+			if d.gotoLine > 0 && elSize.Peek().Height > 0 {
+				gotoLine(d)
+				d.ed.Refresh()
+			}
+		}
+		ui.Watch(elSize.Get, func(sz, _ ui.Size) {
+			if sz.Height > 0 && d.gotoLine > 0 {
+				gotoLine(d)
+				d.ed.Refresh()
+			}
+		})
+		applyGoto()
+		ui.Watch(a.sigs.track, func(_, _ uint64) {
+			wNow, vNow, dNow := resolve()
+			if wNow == nil || dNow != d {
+				return
+			}
+			syncEditorOpts(wNow, vNow)
+			if d.focus && isFocusedPane() {
+				if !c.ModalOpen() {
+					el.Focus()
+				}
+				d.focus = false
+			}
+			applyGoto()
+		})
+		// 会话顶栏重复点击已激活文件标签仅推进 discSig：在此原地消费聚焦请求，不重建编辑器也不遗留悬空 focus。
+		ui.Watch(a.sigs.discSig().Get, func(_, _ uint64) {
+			_, _, dNow := resolve()
+			if dNow != d || !d.focus || !isFocusedPane() {
+				return
+			}
+			if !c.ModalOpen() {
+				el.Focus()
+			}
+			d.focus = false
+		})
+	})
+}
+
+func (a *app) watchDocEditorVersion(c *ui.Context, d *fileDoc) {
+	if d == nil || d.ed.Buffer == nil {
+		return
+	}
+	// 监听编辑器缓冲区版本变化：仅在未保存态/预览态翻转或改动浮卡打开时异步投递整窗刷新，
+	// 避免每次敲字重建整窗；分栏 Markdown 预览由各自局部监听 ed.Version 同步。
+	first := true
+	lastMod := d.isModified()
+	lastPreview := d.isPreview()
+	ui.Watch(d.ed.Version, func(_, _ uint64) {
+		if first {
+			first = false
+			return
+		}
+		nowMod := d.isModified()
+		nowPreview := d.isPreview()
+		if nowMod != lastMod || nowPreview != lastPreview || d.change != nil {
+			lastMod, lastPreview = nowMod, nowPreview
+			c.Post(a.markDirty)
+		}
+	})
+}
+
 func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) {
 	c := ui.Current()
 	d.ed.ReadOnly = !a.canEditDoc(d)
-	if d.ed.Buffer != nil {
-		// 监听编辑器缓冲区版本变化：仅在未保存态/预览态翻转或改动浮卡打开时异步投递整窗刷新，
-		// 避免每次敲字重建整窗；分栏 Markdown 预览由各自局部监听 ed.Version 同步。
-		first := true
-		lastMod := d.isModified()
-		lastPreview := d.isPreview()
-		ui.Watch(d.ed.Version, func(_, _ uint64) {
-			if first {
-				first = false
-				return
-			}
-			nowMod := d.isModified()
-			nowPreview := d.isPreview()
-			if nowMod != lastMod || nowPreview != lastPreview || d.change != nil {
-				lastMod, lastPreview = nowMod, nowPreview
-				c.Post(a.markDirty)
-			}
-		})
-	}
+	a.watchDocEditorVersion(c, d)
 	d.syncEditorFromLive()
 	if d.hist != nil {
 		a.historyDocView(w, v, d)
@@ -738,7 +929,7 @@ func docIcon(t *ui.Theme, d *fileDoc) (*ui.SVG, style.Color) {
 // documentTabRow 是项目和技能的文件标签共用的外观；点击、拖动和关闭由各自的标签栏处理。
 func documentTabRow(label string, active bool) ui.Element {
 	_, p := curPalette()
-	row := ui.Row().Style(style.Height(sz(28)), style.Padding(0, 4, 0, 8), style.Gap(6), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(label)
+	row := ui.Row().Style(style.Height(sz(28)), style.Padding(0, 4, 0, 8), style.Gap(6), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(label).KeepFocus()
 	if active {
 		return row.Style(style.Background(style.Palette.SurfacePressed), hoverColorTransition)
 	}

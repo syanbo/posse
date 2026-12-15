@@ -42,10 +42,14 @@ func (a *app) openTermFind(v *termView) {
 	}
 	f.open, f.focus = true, true
 	// 延后到下一帧挂载查找栏并聚焦输入框，同一批事件里紧跟 ⌘F 的按键由 termFindText/termFindKey 接住。
+	notify := a.markDirty
+	if v != nil && a.disc.termViews[v.id] == v {
+		notify = a.markDiscDirty
+	}
 	if c := a.sigs.postCtx.Load(); c != nil {
-		c.Post(a.markDirty)
+		c.Post(notify)
 	} else {
-		a.markDirty()
+		notify()
 	}
 }
 
@@ -93,6 +97,11 @@ func (a *app) termFindKey(v *termView, mods ui.Modifiers, key ui.Key) bool {
 func (a *app) closeTermFind(v *termView) {
 	v.find = termFind{query: v.find.query}
 	v.term.EndSearch()
+	if v != nil && a.disc.termViews[v.id] == v {
+		a.disc.focusTermID = v.id
+		a.markDiscDirty()
+		return
+	}
 	a.focusTerm = true
 	a.markDirty()
 }
@@ -101,6 +110,11 @@ func (a *app) closeTermFind(v *termView) {
 func (a *app) focusedFindingTerm() *termView {
 	for i := range min(len(a.cols), maxColumns) {
 		if v := a.panes[i]; v != nil && v.find.open && a.termAreaRef[i].FocusWithin() {
+			return v
+		}
+	}
+	for _, v := range a.disc.termViews {
+		if v != nil && v.find.open && v.area.FocusWithin() {
 			return v
 		}
 	}
@@ -134,6 +148,9 @@ func (a *app) termFindKeys() {
 func (a *app) termFindBar(v *termView, fallbackCur *terminalInfo) {
 	ui.Show(func() bool {
 		a.sigs.track()
+		if a.disc.termViews[v.id] == v {
+			a.sigs.discSig().Get()
+		}
 		return v.find.open
 	}, func() {
 		f := &v.find
@@ -283,7 +300,13 @@ func (a *app) termFindBar(v *termView, fallbackCur *terminalInfo) {
 				})
 			})
 		})
-		ui.Watch(a.sigs.track, func(_, _ uint64) {
+		ui.Watch(func() [2]uint64 {
+			disc := uint64(0)
+			if a.disc.termViews[v.id] == v {
+				disc = a.sigs.discSig().Get()
+			}
+			return [2]uint64{a.sigs.track(), disc}
+		}, func(_, _ [2]uint64) {
 			if !f.open {
 				return
 			}

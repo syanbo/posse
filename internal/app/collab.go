@@ -173,6 +173,18 @@ func (a *app) collabMeta(d *discDetail) {
 	})
 }
 
+// discCollabHidden 纯查询当前讨论是否因协作状态（待批准/被拒/被移出/离开中/只读访客）隐藏输入区，不产生界面元素。
+func discCollabHidden(d *discDetail) bool {
+	if d == nil || d.collab == nil || !d.info.Mirror {
+		return false
+	}
+	switch d.collab.State {
+	case "pending", "rejected", "removed", "leaving", "left":
+		return true
+	}
+	return d.guest()
+}
+
 // collabBanner 在输入区上面说清楚加入的讨论现在能不能发言：等批准、被移除、离线。返回输入区要不要隐藏。
 func (a *app) collabBanner(d *discDetail) (hide bool) {
 	cb := d.collab

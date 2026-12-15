@@ -1024,10 +1024,96 @@ func (a *app) scheduleDialog() {
 		c := ui.Current()
 		panel.Style(style.Width(560), style.MaxHeight(func() float32 { return c.Size().Get().Height - 2*dialogMargin }))
 
-		a.reactive(func() {
+		formRev := ui.NewSignal(uint64(0))
+		bumpForm := func() { formRev.Update(func(n uint64) uint64 { return n + 1 }) }
+
+		type schedDialogKey struct {
+			editing      bool
+			dialogGen    uint64
+			editID       string
+			submitting   bool
+			canWrite     bool
+			workspace    string
+			botID        string
+			agent        string
+			wsMode       int
+			perm         int
+			larkTarget   int
+			useMemory    bool
+			notifyMobile bool
+			optionsHash  uint64
+			theme        *ui.Theme
+			locale       string
+			reduceMotion bool
+		}
+		ui.DynamicOn(func() schedDialogKey {
+			a.sigs.track()
 			if !s.editing {
+				return schedDialogKey{}
+			}
+			const (
+				offset64 = 14695981039346656037
+				prime64  = 1099511628211
+			)
+			h := uint64(offset64)
+			mixU64 := func(v uint64) { h = (h ^ v) * prime64 }
+			mixStr := func(str string) {
+				mixU64(uint64(len(str)))
+				for i := 0; i < len(str); i++ {
+					h = (h ^ uint64(str[i])) * prime64
+				}
+			}
+			mixU64(uint64(len(a.workspaces)))
+			for i := range a.workspaces {
+				mixStr(a.workspaces[i].ID)
+				mixStr(a.workspaces[i].Label)
+			}
+			if a == a.windowOwner() {
+				if owner := a.rolesOwner(); owner != nil {
+					mixU64(uint64(len(owner.roles.list)))
+					for i := range owner.roles.list {
+						r := &owner.roles.list[i]
+						mixStr(r.ID)
+						mixStr(r.Name)
+						mixStr(r.Agent)
+						mixStr(r.Avatar)
+						mixStr(r.Permission)
+						mixU64(uint64(r.Color))
+					}
+				}
+			}
+			mixU64(uint64(len(s.larkTargets)))
+			for i := range s.larkTargets {
+				mixStr(s.larkTargets[i].BotID)
+				mixStr(s.larkTargets[i].ChatID)
+				mixStr(s.larkTargets[i].Label)
+			}
+			return schedDialogKey{
+				editing:      true,
+				dialogGen:    s.dialogGen,
+				editID:       s.editID,
+				submitting:   s.submitting,
+				canWrite:     a.request().canWrite(),
+				workspace:    s.fWorkspace,
+				botID:        s.fBotID,
+				agent:        s.fAgent,
+				wsMode:       s.fWSMode,
+				perm:         s.fPerm,
+				larkTarget:   s.fLarkTarget,
+				useMemory:    s.fUseMemory,
+				notifyMobile: s.fNotifyMobile,
+				optionsHash:  h,
+				theme:        curTheme(),
+				locale:       c.Locale(),
+				reduceMotion: reduceMotion(c),
+			}
+		}, func(k schedDialogKey) {
+			if !k.editing {
 				return
 			}
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+
 			m := L()
 			heading := m.SchedNewTitle()
 			if s.editID != "" {
@@ -1035,9 +1121,16 @@ func (a *app) scheduleDialog() {
 			}
 			titleText(heading, fsTitle)
 
+			nameSig := ptrSignal(&s.fName, bumpForm)
+			exprSig := ptrSignal(&s.fExpr, bumpForm)
+			tzSig := ptrSignal(&s.fTimezone, bumpForm)
+			precheckSig := ptrSignal(&s.fPrecheck, bumpForm)
+			promptSig := ptrSignal(&s.fPrompt, bumpForm)
+			var nameIn ui.Element
+
 			ui.ScrollView().Key("schedule-fields").TrackScroll(a.scrollSlot("sched-dialog", s.editID)).Style(style.MinHeight(0), style.Shrink(1), style.Gap(12), style.Margin(0, -12, 0, 0), style.Padding(0, 12, 0, 0)).Children(func() {
-				chooseWorkspaceTitle(&s.fWorkspace, a.workspaceChoices(m, a.workspaces))
-				nameIn := fieldInput(&s.fName, m.SchedFieldName()).Key("sched-name").OnChange(a.markDirty)
+				chooseWorkspaceTitle(&s.fWorkspace, a.workspaceChoices(m, a.workspaces), bumpForm)
+				nameIn = fieldInputSig(nameSig, m.SchedFieldName()).Key("sched-name")
 				if s.focusName {
 					s.focusName = false
 					nameIn.AutoFocus()
@@ -1056,18 +1149,18 @@ func (a *app) scheduleDialog() {
 						expr := p.expr
 						pressable(textButton(p.label)).OnClick(func() {
 							s.fExpr = expr
-							a.markDirty()
+							exprSig.Set(expr)
+							bumpForm()
 						})
 					}
 				})
 				ui.Row().Style(style.Gap(8)).Children(func() {
-					field := func(key string, value *string, hint string) {
-						ui.Column().Style(style.Basis(0), style.MinWidth(0), style.Grow(1)).Children(func() {
-							fieldInput(value, hint).Key(key).OnChange(a.markDirty)
-						})
-					}
-					field("sched-cron", &s.fExpr, m.SchedFieldCron())
-					field("sched-tz", &s.fTimezone, m.SchedFieldTimezone())
+					ui.Column().Style(style.Basis(0), style.MinWidth(0), style.Grow(1)).Children(func() {
+						fieldInputSig(exprSig, m.SchedFieldCron()).Key("sched-cron")
+					})
+					ui.Column().Style(style.Basis(0), style.MinWidth(0), style.Grow(1)).Children(func() {
+						fieldInputSig(tzSig, m.SchedFieldTimezone()).Key("sched-tz")
+					})
 				})
 
 				if a == a.windowOwner() {
@@ -1164,12 +1257,12 @@ func (a *app) scheduleDialog() {
 					}
 				}
 
-				fieldInput(&s.fPrecheck, m.SchedFieldPrecheck()).Key("sched-precheck").OnChange(a.markDirty)
+				fieldInputSig(precheckSig, m.SchedFieldPrecheck()).Key("sched-precheck")
 				promptHint := m.SchedFieldPrompt()
 				if isShell {
 					promptHint = m.SchedFieldScript()
 				}
-				fieldArea(&s.fPrompt, promptHint, 112).Key("sched-prompt").OnChange(a.markDirty)
+				fieldAreaSig(promptSig, promptHint, 112).Key("sched-prompt")
 
 				if !isShell {
 					ui.Row().Style(style.Gap(16), style.Wrap(true)).Children(func() {
@@ -1212,10 +1305,39 @@ func (a *app) scheduleDialog() {
 					mutedText(m.SchedSavePausedHint())
 				}
 			})
-			ready := !s.submitting && a.request().canWrite() && (s.editID != "" || a.workspaceByLabel(s.fWorkspace) != nil) && strings.TrimSpace(s.fName) != "" && strings.TrimSpace(s.fExpr) != "" && strings.TrimSpace(s.fPrompt) != ""
+			ui.Watch(a.sigs.track, func(_, _ uint64) {
+				if !s.editing {
+					return
+				}
+				changed := false
+				syncStr := func(sig *ui.Signal[string], val string) {
+					if sig.Peek() != val {
+						sig.Set(val)
+						changed = true
+					}
+				}
+				syncStr(nameSig, s.fName)
+				syncStr(exprSig, s.fExpr)
+				syncStr(tzSig, s.fTimezone)
+				syncStr(precheckSig, s.fPrecheck)
+				syncStr(promptSig, s.fPrompt)
+				if changed {
+					bumpForm()
+				}
+				if s.focusName && nameIn != (ui.Element{}) {
+					s.focusName = false
+					nameIn.Focus()
+				}
+			})
+			ready := func() bool {
+				return !s.submitting && a.request().canWrite() && (s.editID != "" || a.workspaceByLabel(s.fWorkspace) != nil) && strings.TrimSpace(s.fName) != "" && strings.TrimSpace(s.fExpr) != "" && strings.TrimSpace(s.fPrompt) != ""
+			}
 			submitBtn := func(btn ui.Element, runTest bool) {
-				pressable(btn.Disabled(!ready)).OnClick(func() {
-					if ready {
+				pressable(btn.Disabled(func() bool {
+					formRev.Get()
+					return !ready()
+				})).OnClick(func() {
+					if ready() {
 						a.submitScheduleDialog(runTest)
 						a.markDirty()
 					}

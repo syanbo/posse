@@ -1724,6 +1724,12 @@ func (a *app) updateWith(mark func(), notifyAux bool, fn func()) {
 }
 
 func (a *app) runPending() {
+	// 正在执行外层 reactive 构建且已有窗口 Post 上下文时，不要在构建中途截胡 pending：
+	// 回调里的 markDirty 会落在正在运行的 Effect 内而被忽略，导致同帧前序兄弟视图停在旧态；
+	// 留给 a.update 已排入的 c.Post(a.runPending) 在帧前安全消费。
+	if a.sigs.inBuild > 0 && a.sigs.postCtx.Load() != nil {
+		return
+	}
 	a.pendingMu.Lock()
 	fns := a.pending
 	a.pending = nil

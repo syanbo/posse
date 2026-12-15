@@ -529,54 +529,95 @@ func (a *app) settingsWindowView() {
 	})
 	owner.bindShortcut("editor.find", func() {
 		s.focusSearch = true
+		owner.markSettingsDirty()
 	})
 	owner.bindShortcut("switchTheme", func() {
 		owner.openThemePicker(themePickerHostSettings)
 	})
-	owner.reactiveOn((*appSignals).settingsSig, func() {
+
+	syncBg := func() {
 		if c.Vibrancy().Get() && normalizeThemeMaterial(owner.state.ThemeMaterial) != themeMaterialSolid {
 			c.Root().Style(style.Background(style.Transparent))
 		}
+	}
+	syncBg()
+	ui.Watch(owner.sigs.settingsSig().Get, func(_, _ uint64) { syncBg() })
 
-		_, p := curPalette()
-		m := L()
-		sideBg, _, canvasBg := chromeColors(owner.state.ThemeMaterial)
-		route := owner.settingsRoute()
-		topTab := settingsTopTab(route)
-		owner.setMobileVisible(owner.settingsOpen() && route == settingsRouteMobile && strings.TrimSpace(s.search) == "")
+	sideBgFn := func() style.Color {
+		owner.sigs.settingsSig().Get()
+		c.Vibrancy().Get()
+		bg, _, _ := chromeColors(owner.state.ThemeMaterial)
+		return bg
+	}
+	canvasBgFn := func() style.Color {
+		owner.sigs.settingsSig().Get()
+		c.Vibrancy().Get()
+		_, _, bg := chromeColors(owner.state.ThemeMaterial)
+		return bg
+	}
+	lineColorFn := func() style.Color {
+		owner.sigs.settingsSig().Get()
+		return colors(curTheme()).line
+	}
 
-		// 外层 Row 不铺底色，由左右两栏各自绘制 sideBg / canvasBg，避免开启玻璃材质时双层半透明叠加。
-		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
-			// 左侧导航栏（sideBg + 右侧细线）
-			ui.Column().Style(style.Width(settingsSidebarWidth()), style.NoShrink(true), style.Background(sideBg), style.BorderColor(p.line), style.BorderWidth(0, hairline, 0, 0)).Children(func() {
-				// 红绿灯拖拽占位区
-				ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true)).DragWindow()
+	type settingsSearchKey struct {
+		theme  *ui.Theme
+		locale string
+	}
 
-				// 全局设置搜索框
-				ui.Column().Style(style.Padding(0, 12, 8, 12), style.NoShrink(true)).Children(func() {
+	// 外层 Row 不铺底色，由左右两栏各自绘制 sideBg / canvasBg，避免开启玻璃材质时双层半透明叠加。
+	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+		// 左侧导航栏（sideBg + 右侧细线）：搜索框持久挂载不随 settingsSig 重建，输入仅刷设置窗不波及主窗。
+		ui.Column().Style(style.Width(settingsSidebarWidth()), style.NoShrink(true), style.Background(sideBgFn), style.BorderColor(lineColorFn), style.BorderWidth(0, hairline, 0, 0)).Children(func() {
+			// 红绿灯拖拽占位区
+			ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true)).DragWindow()
+
+			// 全局设置搜索框
+			ui.Column().Style(style.Padding(0, 12, 8, 12), style.NoShrink(true)).Children(func() {
+				ui.DynamicOn(func() settingsSearchKey {
+					owner.sigs.settingsSig().Get()
+					return settingsSearchKey{theme: curTheme(), locale: c.Locale()}
+				}, func(settingsSearchKey) {
+					_, p := curPalette()
+					m := L()
 					box := ui.Row().Style(style.Height(sz(30)), style.Padding(0, 4, 0, 8), style.Gap(6), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center))
+					fieldBorder(box, false, p.fill, style.Palette.Focus)
+					searchSig := ptrSignal(&s.search, owner.markSettingsDirty)
+					var in *ui.TextInputElement
 					box.Children(func() {
 						styledIcon(iconSearch, fsSmall, p.faint)
-						searchSig := ptrSignal(&s.search, owner.markDirty)
-						in := ui.TextInputBase(searchSig).Placeholder(m.SettingsSearchPlaceholder())
+						in = ui.TextInputBase(searchSig).Placeholder(m.SettingsSearchPlaceholder())
 						in.Element.Key("settings-search").Label(m.SettingsSearchPlaceholder()).
 							Style(style.FontSize(fsBody), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						if s.focusSearch {
 							in.AutoFocus()
 							s.focusSearch = false
 						}
-						if s.search != "" {
+						ui.Show(func() bool { return searchSig.Get() != "" }, func() {
 							iconButtonSized(iconClose, m.FieldClear(), compactBox(), smallIcon()).Style(style.NoShrink(true)).OnClick(func() {
 								s.search = ""
 								searchSig.Set("")
 								s.focusSearch = true
-								owner.markDirty()
+								owner.markSettingsDirty()
 							})
+						})
+					})
+					ui.Watch(owner.sigs.settingsSig().Get, func(_, _ uint64) {
+						if searchSig.Peek() != s.search {
+							searchSig.Set(s.search)
+						}
+						if s.focusSearch && in != nil {
+							s.focusSearch = false
+							in.Focus()
 						}
 					})
-					fieldBorder(box, false, p.fill, style.Palette.Focus)
 				})
+			})
 
+			owner.reactiveOn((*appSignals).settingsSig, func() {
+				m := L()
+				route := owner.settingsRoute()
+				topTab := settingsTopTab(route)
 				// 侧栏滚动列表：顶部 Posse 服务摘要行 + 细线 + 统一间距的素雅单色分类
 				ui.ScrollView().Key("settings-sidebar-scroll").TrackScroll(&s.sidebarScroll).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 					ui.Column().Style(style.Padding(0, 12, 16, 12), style.Gap(8)).Children(func() {
@@ -595,9 +636,13 @@ func (a *app) settingsWindowView() {
 					})
 				})
 			})
+		})
 
-			// 右侧主内容区
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Background(canvasBg)).Children(func() {
+		// 右侧主内容区
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Background(canvasBgFn)).Children(func() {
+			owner.reactiveOn((*appSignals).settingsSig, func() {
+				route := owner.settingsRoute()
+				owner.setMobileVisible(owner.settingsOpen() && route == settingsRouteMobile && strings.TrimSpace(s.search) == "")
 				owner.settingsDetailHeader(route)
 
 				bodyKey := "settings-body:" + route + ":" + strings.TrimSpace(s.search)
@@ -637,7 +682,9 @@ func (a *app) settingsWindowView() {
 				})
 			})
 		})
+	})
 
+	owner.reactiveOn((*appSignals).settingsSig, func() {
 		owner.pluginSettingsDialogs()
 		owner.themePickerDialog(themePickerHostSettings)
 		owner.themeEditorDialog()

@@ -1025,6 +1025,7 @@ func TestBotParallelChatTreeAndWorkspaceHeader(t *testing.T) {
 	}
 	// 3. 折叠该机器人节点后，两条并行子会话应隐藏
 	*a.botTreeOpenPtr("bot_dev") = false
+	a.markDirty()
 	settle(tt)
 	if tt.HasText("优化打包脚本") {
 		t.Fatal("expected parallel chat #2 to be hidden when bot tree is collapsed")

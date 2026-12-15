@@ -1125,34 +1125,88 @@ func discFloatingPill(key, label string, tnum bool, onClick func()) {
 	})
 }
 
-// discContentBody 是机器人/讨论会话的全高双栏布局（与工作区 main + filesPanel 同构）：
-// 左列为顶栏 + 正文，右栏通顶与工作区文件栏共用一套 titleHeight 顶栏与右上角固定开关按钮。
-func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) {
-	_, p := curPalette()
-	b, m := &a.disc, L()
+// discContentBody 是机器人/讨论会话的全高双栏布局（与工作区 mainWorkspaceShell 同构）：
+// 作为单房间的持久壳，仅在切换讨论房间时重建外框；顶栏、主区（会话终端/文档/聊天消息流与底部输入区）、
+// 右侧栏与开关按钮各自按最小结构键独立响应，避免后台轮询或普通 markDirty 销毁重建终端与输入框。
+func (a *app) discContentBody(roomKey string) {
+	c := ui.Current()
+	b := &a.disc
 	if b.bodyKey != roomKey {
 		b.bodyKey, b.bodyW = roomKey, 0
 	}
+	syncRoom := func() (*discDetail, *workspace) {
+		if b.sel != roomKey {
+			a.selectDiscussion(roomKey)
+		}
+		d := a.discDetailFor(roomKey)
+		if key, _ := a.wantedDisc(); key != roomKey {
+			var rev int64
+			if d != nil {
+				rev = d.rev
+			}
+			a.setWantedDisc(roomKey, rev)
+		}
+		discWS := a.discWorkspaceObj(d)
+		if discWS != nil && !discWS.Missing {
+			if a.discFilesShown(d, discWS) {
+				a.filesTick(discWS)
+			} else {
+				a.pollReposBackground(discWS)
+			}
+		}
+		if d != nil {
+			st := a.discTabsFor(d.key)
+			a.syncDiscLiveWorkerTabs(d, st)
+			a.pruneDiscSubTabs(d.key, st)
+		}
+		return d, discWS
+	}
+	initD, _ := syncRoom()
 	// 纯只读互斥兜底：工作区文件栏开着时不展开群聊详情栏，杜绝渲染期写盘与同屏双右栏
-	panelOpen := b.panel && d != nil && !a.filesPanelOpen()
-	target := float32(0)
-	if panelOpen {
-		target = 1
+	initPanelOpen := b.panel && initD != nil && !a.filesPanelOpen()
+	slideTarget := float32(0)
+	if initPanelOpen {
+		slideTarget = 1
 	}
 	if !b.panelAnimInit || b.panelAnimKey != roomKey {
 		b.panelAnimInit, b.panelAnimKey = true, roomKey
-		b.panelAnimVal, b.panelAnimVel = target, 0
+		b.panelAnimVal, b.panelAnimVel = slideTarget, 0
 	}
 	slide := ui.NewAnimated(b.panelAnimVal, panelSlideAnim)
-	if b.panelAnimVal != target || b.panelAnimVel != 0 {
+	if b.panelAnimVal != slideTarget || b.panelAnimVel != 0 {
 		anim := panelSlideAnim
 		anim.Spring.Velocity = b.panelAnimVel
-		slide.Animate(target, anim)
+		slide.Animate(slideTarget, anim)
 	}
+	syncPanelAnim := func() {
+		d := a.discDetailFor(roomKey)
+		panelOpen := b.panel && d != nil && !a.filesPanelOpen()
+		target := float32(0)
+		if panelOpen {
+			target = 1
+		}
+		if slideTarget != target {
+			slideTarget = target
+			slide.Animate(target, panelSlideAnim)
+		}
+	}
+	ui.Watch(a.sigs.discSig().Get, func(_, _ uint64) {
+		syncRoom()
+		syncPanelAnim()
+	})
 	ui.Watch(slide.Get, func(v, _ float32) { b.panelAnimVal, b.panelAnimVel = v, slide.Velocity() })
 	ui.OnCleanup(func() { b.panelAnimVal, b.panelAnimVel = slide.Peek(), slide.Velocity() })
 
-	body := ui.Row().Key("disc-body-"+roomKey).Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch), style.Background(p.card), style.Overflow(style.Clip))
+	discHoldSig := ui.NewSignal(uint64(0))
+	discHold := &dragHoldState{bump: func() {
+		discHoldSig.Update(func(n uint64) uint64 { return n + 1 })
+	}}
+
+	body := ui.Row().Key("disc-body-"+roomKey).Style(
+		style.Grow(1), style.MinHeight(0), style.Align(style.Stretch),
+		style.Background(func() style.Color { return colors(curTheme()).card }),
+		style.Overflow(style.Clip),
+	)
 	bodySize := body.Size()
 	ui.Watch(bodySize.Get, func(sz, _ ui.Size) {
 		if sz.Width > 0 && b.bodyKey == roomKey {
@@ -1162,11 +1216,16 @@ func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) 
 	drag := &b.panelDrag
 	dragRev := ui.NewSignal(uint64(0))
 	type panelMetrics struct {
-		w, maxWidth, width, slotW, shown      float32
-		compact, hasPanel, covered, resizable bool
+		w, maxWidth, width, slotW, shown                 float32
+		compact, hasDetail, panelOpen, hasPanel, covered bool
+		resizable                                        bool
 	}
 	metrics := func() (pm panelMetrics) {
+		a.sigs.discSig().Get()
 		dragRev.Get()
+		d := a.discDetailFor(roomKey)
+		pm.hasDetail = d != nil
+		pm.panelOpen = b.panel && pm.hasDetail && !a.filesPanelOpen()
 		pm.w = cmp.Or(bodySize.Get().Width, b.bodyW)
 		if pm.w <= 0 {
 			return
@@ -1174,7 +1233,7 @@ func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) 
 		pm.maxWidth = min(float32(filesPanelMax), pm.w-discMinMessages())
 		pm.compact = pm.maxWidth < filesPanelMin
 		pm.shown = panelSlideProgress(slide.Get())
-		pm.resizable = panelOpen && pm.shown >= 0.99 && !pm.compact
+		pm.resizable = pm.panelOpen && pm.shown >= 0.99 && !pm.compact
 		if !pm.resizable {
 			*drag = rightPanelDrag{}
 		}
@@ -1184,56 +1243,169 @@ func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) 
 			pm.width = min(max(preferred, filesPanelMin), pm.maxWidth)
 		}
 		pm.slotW = panelSlotWidth(pm.width, pm.shown)
-		pm.hasPanel = d != nil && (panelOpen || pm.slotW > 0)
+		pm.hasPanel = pm.hasDetail && (pm.panelOpen || pm.slotW > 0)
 		pm.covered = pm.compact && pm.hasPanel
 		return
 	}
 	rightReserve := func() float32 {
-		if d == nil {
+		pm := metrics()
+		if !pm.hasDetail {
 			return 0
 		}
-		pm := metrics()
 		if pm.w <= 0 || pm.compact {
 			return buttonBox()
 		}
 		return max(0, buttonBox()-pm.slotW)
 	}
+
+	type discSlotKey struct {
+		mainRev      uint64
+		filesRev     uint64
+		structHash   uint64
+		theme        *ui.Theme
+		reduceMotion bool
+		locale       string
+	}
+	type discMainPaneKey struct {
+		mode      string // "loading" | "term" | "doc" | "chat"
+		subKey    string
+		wsID      string
+		runGen    int64
+		running   bool
+		hasTV     bool
+		density   string
+		archived  bool
+		collabBlk bool
+		theme     *ui.Theme
+		locale    string
+	}
+	type discPanelBtnKey struct {
+		open   bool
+		theme  *ui.Theme
+		locale string
+	}
+
 	body.Children(func() {
 		ui.Show(func() bool { return metrics().w > 0 }, func() {
 			// 左列：顶栏 + 正文（加载中或消息流/子 Tab）；不随 compact 阈值切换重建，保留顶栏尺寸、滚动位置与输入焦点。
 			ui.Column().Key("disc-main-col").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).IgnoreInput(func() bool {
-				return metrics().covered && panelOpen
+				pm := metrics()
+				return pm.covered && pm.panelOpen
 			}).Children(func() {
-				a.discTopBar(d, discWS, roomKey, rightReserve)
-				if d == nil {
-					ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-						bodyText(m.CommonLoading(), style.TextColor(style.Palette.TextMuted))
+				var lastTopKey discSlotKey
+				var hasTopKey bool
+				ui.DynamicOn(func() discSlotKey {
+					a.sigs.discSig().Get()
+					mainRev := a.sigs.ensure().Peek()
+					discHoldSig.Get()
+					th := curTheme()
+					rm := reduceMotion(ui.Current())
+					if hasTopKey && discHold.active() && lastTopKey.theme == th {
+						return lastTopKey
+					}
+					lastTopKey = discSlotKey{
+						mainRev:      mainRev,
+						structHash:   a.discStructHash(roomKey),
+						theme:        th,
+						reduceMotion: rm,
+						locale:       c.Locale(),
+					}
+					hasTopKey = true
+					return lastTopKey
+				}, func(discSlotKey) {
+					a.sigs.inBuild++
+					defer func() { a.sigs.inBuild-- }()
+					d := a.discDetailFor(roomKey)
+					discWS := a.discWorkspaceObj(d)
+					withMenuHold(discHold, func() {
+						a.discTopBar(d, discWS, roomKey, rightReserve)
 					})
-					return
-				}
+				})
+
 				ui.Show(func() bool {
 					pm := metrics()
-					return !(pm.covered && pm.shown >= 1 && panelOpen)
+					return !(pm.covered && pm.shown >= 1 && pm.panelOpen)
 				}, func() {
-					st := a.discTabsFor(d.key)
-					a.syncDiscLiveWorkerTabs(d, st)
-					a.pruneDiscSubTabs(d.key, st)
-					subTab, hasSub := a.activeDiscSubTab(st)
 					ui.Row().Key("disc-main-area").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Align(style.Stretch)).IgnoreInput(func() bool {
-						return metrics().covered && panelOpen
+						pm := metrics()
+						return pm.covered && pm.panelOpen
 					}).Children(func() {
-						if hasSub {
-							// 切到终端或文件子 Tab 时立即作废未消费的回车发送标记，防止回到对话时延后误发
-							a.disc.enterSendKey, a.disc.enterSendText = "", ""
-							ui.Column().Key("disc-sub-pane").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-								a.discSubTabBody(d, subTab)
-							})
-						} else {
-							ui.Column().Key("disc-thread").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-								covered := ui.Untrack(func() bool { return metrics().covered })
-								a.discDetailView(d, !covered)
-							})
-						}
+						ui.DynamicOn(func() discMainPaneKey {
+							a.sigs.discSig().Get()
+							d := a.discDetailFor(roomKey)
+							if d == nil {
+								return discMainPaneKey{mode: "loading", theme: curTheme(), locale: c.Locale()}
+							}
+							st := a.discTabsFor(d.key)
+							a.syncDiscLiveWorkerTabs(d, st)
+							a.pruneDiscSubTabs(d.key, st)
+							if subTab, hasSub := a.activeDiscSubTab(st); hasSub {
+								if subTab.termID != "" {
+									_, ti := a.findTerminal(subTab.termID)
+									running := ti != nil && ti.Running
+									var runGen int64
+									if ti != nil {
+										runGen = ti.RunGen
+									}
+									var tv *termView
+									if running {
+										tv = a.discTermView(subTab.termID)
+									}
+									hasTV := running && tv != nil && tv.term != nil
+									k := discMainPaneKey{
+										mode:    "term",
+										subKey:  subTab.termID,
+										runGen:  runGen,
+										running: running,
+										hasTV:   hasTV,
+										density: normalizePaneDensity(a.windowOwner().state.PaneDensity),
+									}
+									if !running || !hasTV {
+										k.theme = curTheme()
+										k.locale = c.Locale()
+									}
+									return k
+								}
+								return discMainPaneKey{
+									mode:   "doc",
+									subKey: subTab.key,
+									wsID:   subTab.wsID,
+								}
+							}
+							return discMainPaneKey{
+								mode:      "chat",
+								archived:  d.info.Status == "archived",
+								collabBlk: discCollabHidden(d),
+							}
+						}, func(k discMainPaneKey) {
+							a.sigs.inBuild++
+							defer func() { a.sigs.inBuild-- }()
+							switch k.mode {
+							case "loading":
+								ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+									bodyText(L().CommonLoading(), style.TextColor(style.Palette.TextMuted))
+								})
+							case "term":
+								// 切到终端子 Tab 时立即作废未消费的回车发送标记，防止回到对话时延后误发
+								a.disc.enterSendKey, a.disc.enterSendText = "", ""
+								sub := discSubTab{key: discTermTabKey(k.subKey), termID: k.subKey}
+								ui.Column().Key("disc-sub-pane").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									a.discSubTabBody(roomKey, sub)
+								})
+							case "doc":
+								a.disc.enterSendKey, a.disc.enterSendText = "", ""
+								sub := discSubTab{key: k.subKey, wsID: k.wsID}
+								ui.Column().Key("disc-sub-pane").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									a.discSubTabBody(roomKey, sub)
+								})
+							default:
+								ui.Column().Key("disc-thread").Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+									a.discChatPaneView(roomKey, k.archived, k.collabBlk, discHold, discHoldSig, func() bool {
+										return ui.Untrack(func() bool { return metrics().covered })
+									})
+								})
+							}
+						})
 					})
 				})
 			})
@@ -1242,6 +1414,45 @@ func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) 
 			ui.Show(func() bool { return metrics().hasPanel }, func() {
 				panelWidth := func() float32 { return metrics().width }
 				panelOpacity := func() float32 { return metrics().shown }
+				mountSidebar := func(compact bool) {
+					var lastRightKey discSlotKey
+					var hasRightKey bool
+					ui.DynamicOn(func() discSlotKey {
+						a.sigs.discSig().Get()
+						filesRev := uint64(0)
+						if b.rightTab != discRightInfo {
+							filesRev = a.sigs.filesSig().Get()
+						}
+						mainRev := a.sigs.ensure().Peek()
+						discHoldSig.Get()
+						th := curTheme()
+						rm := reduceMotion(ui.Current())
+						if hasRightKey && discHold.active() && lastRightKey.theme == th {
+							return lastRightKey
+						}
+						lastRightKey = discSlotKey{
+							mainRev:      mainRev,
+							filesRev:     filesRev,
+							structHash:   a.discStructHash(roomKey),
+							theme:        th,
+							reduceMotion: rm,
+							locale:       c.Locale(),
+						}
+						hasRightKey = true
+						return lastRightKey
+					}, func(discSlotKey) {
+						a.sigs.inBuild++
+						defer func() { a.sigs.inBuild-- }()
+						d := a.discDetailFor(roomKey)
+						if d == nil {
+							return
+						}
+						discWS := a.discWorkspaceObj(d)
+						withMenuHold(discHold, func() {
+							a.discRightSidebar(d, discWS, panelWidth, panelOpacity, compact)
+						})
+					})
+				}
 				ui.DynamicOn(func() bool { return metrics().compact }, func(compact bool) {
 					if compact {
 						ui.Box().Key("disc-details-pane").Style(
@@ -1250,23 +1461,25 @@ func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) 
 							style.Width(panelWidth), style.Overflow(style.Clip),
 							style.Dynamic(func() style.Attr {
 								if metrics().shown < 1 {
-									return style.Of(style.BorderWidth(0, 0, 0, hairline), style.BorderColor(p.line))
+									return style.Of(style.BorderWidth(0, 0, 0, hairline), style.BorderColor(colors(curTheme()).line))
 								}
 								return style.Attr{}
 							}),
-						).IgnoreInput(!panelOpen).Children(func() {
-							a.discRightSidebar(d, discWS, panelWidth, panelOpacity, true)
+						).IgnoreInput(func() bool { return !metrics().panelOpen }).Children(func() {
+							mountSidebar(true)
 						})
 					} else {
 						ui.Box().Key("disc-details-pane").Style(
 							style.Width(func() float32 { return metrics().slotW }),
 							style.NoShrink(true), style.Overflow(style.Clip),
-						).IgnoreInput(!panelOpen).Children(func() {
+						).IgnoreInput(func() bool { return !metrics().panelOpen }).Children(func() {
 							ui.Box().Style(
 								style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0),
-								style.Width(panelWidth), style.BorderColor(p.line), style.BorderWidth(0, 0, 0, hairline),
+								style.Width(panelWidth),
+								style.BorderColor(func() style.Color { return colors(curTheme()).line }),
+								style.BorderWidth(0, 0, 0, hairline),
 							).Children(func() {
-								a.discRightSidebar(d, discWS, panelWidth, panelOpacity, false)
+								mountSidebar(false)
 							})
 						})
 						ui.Show(func() bool { return metrics().resizable }, func() {
@@ -1280,11 +1493,20 @@ func (a *app) discContentBody(d *discDetail, discWS *workspace, roomKey string) 
 			})
 
 			// 右侧栏开关始终固定在右上角（样式、高度与位置和工作区 filesPanelButton 严格一致）
-			if d != nil {
+			ui.Show(func() bool { return metrics().hasDetail }, func() {
 				ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Right(iconBarPad()), style.Height(titleHeight()), style.Padding(0, 0, hairline, 0), style.Align(style.Center)).Children(func() {
-					a.discPanelButton()
+					ui.DynamicOn(func() discPanelBtnKey {
+						a.sigs.discSig().Get()
+						return discPanelBtnKey{
+							open:   b.panel && !a.filesPanelOpen(),
+							theme:  curTheme(),
+							locale: c.Locale(),
+						}
+					}, func(discPanelBtnKey) {
+						a.discPanelButton()
+					})
 				})
-			}
+			})
 		})
 	})
 }
@@ -1594,35 +1816,126 @@ func (a *app) setDiscPanel(open bool) {
 	a.markDirty()
 }
 
-func (a *app) discDetailView(d *discDetail, visible bool) {
+func (a *app) discDetailUpper(d *discDetail, visible bool, col ui.Element) (hideComposer bool) {
 	m := L()
-	col := ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable()
 	consumeReadOnlyFocus := func() {
 		if a.disc.sel == d.key && a.disc.focusInput == d.key {
 			a.disc.focusInput = ""
 			col.Focus()
 		}
 	}
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() { a.discMessages(d, visible) })
+	if d.info.Status == "archived" {
+		consumeReadOnlyFocus()
+		hline()
+		ui.Row().Style(style.Padding(cardPad), style.Gap(8)).Children(func() {
+			bodyText(m.DiscArchivedNote(), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+			pressable(textButton(m.CommonRestore())).OnClick(func() { a.discArchive(d.key, false) })
+		})
+		return true
+	}
+	if a.collabBanner(d) {
+		consumeReadOnlyFocus()
+		return true
+	}
+	a.discPausedBanner(d)
+	a.discPipelineHandoffBar(d)
+	a.discTaskBar(d)
+	a.discQueueStrip(d)
+	return false
+}
+
+// discChatPaneView 将对话主区拆成「消息流/状态条」与「底部输入区」两个独立响应槽：
+// 后台进度、trace、消息流和无关 markDirty 只刷新上半区，底部输入框零重建、零焦点抖动。
+func (a *app) discChatPaneView(roomKey string, archived, collabBlk bool, discHold *dragHoldState, discHoldSig *ui.Signal[uint64], isCovered func() bool) {
+	c := ui.Current()
+	col := ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable()
 	col.Children(func() {
-		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() { a.discMessages(d, visible) })
-		if d.info.Status == "archived" {
-			consumeReadOnlyFocus()
-			hline()
-			ui.Row().Style(style.Padding(cardPad), style.Gap(8)).Children(func() {
-				bodyText(m.DiscArchivedNote(), style.TextColor(style.Palette.TextMuted), style.Grow(1))
-				pressable(textButton(m.CommonRestore())).OnClick(func() { a.discArchive(d.key, false) })
+		type threadKey struct {
+			mainRev      uint64
+			structHash   uint64
+			theme        *ui.Theme
+			reduceMotion bool
+			locale       string
+		}
+		var lastThread threadKey
+		var hasThread bool
+		ui.DynamicOn(func() threadKey {
+			a.sigs.discSig().Get()
+			mainRev := a.sigs.ensure().Peek()
+			discHoldSig.Get()
+			th := curTheme()
+			rm := reduceMotion(ui.Current())
+			if hasThread && discHold.active() && lastThread.theme == th {
+				return lastThread
+			}
+			lastThread = threadKey{
+				mainRev:      mainRev,
+				structHash:   a.discStructHash(roomKey),
+				theme:        th,
+				reduceMotion: rm,
+				locale:       c.Locale(),
+			}
+			hasThread = true
+			return lastThread
+		}, func(threadKey) {
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+			d := a.discDetailFor(roomKey)
+			if d == nil {
+				return
+			}
+			withMenuHold(discHold, func() {
+				a.discDetailUpper(d, !isCovered(), col)
 			})
-			return
+		})
+
+		if !archived && !collabBlk {
+			type composerKey struct {
+				hash         uint64
+				theme        *ui.Theme
+				reduceMotion bool
+				locale       string
+			}
+			var lastComposer composerKey
+			var hasComposer bool
+			ui.DynamicOn(func() composerKey {
+				a.sigs.discSig().Get()
+				discHoldSig.Get()
+				th := curTheme()
+				rm := reduceMotion(ui.Current())
+				if hasComposer && discHold.active() && lastComposer.theme == th {
+					return lastComposer
+				}
+				lastComposer = composerKey{
+					hash:         a.discComposerHash(roomKey),
+					theme:        th,
+					reduceMotion: rm,
+					locale:       c.Locale(),
+				}
+				hasComposer = true
+				return lastComposer
+			}, func(composerKey) {
+				a.sigs.inBuild++
+				defer func() { a.sigs.inBuild-- }()
+				d := a.discDetailFor(roomKey)
+				if d == nil || d.info.Status == "archived" || discCollabHidden(d) {
+					return
+				}
+				withMenuHold(discHold, func() {
+					a.discComposer(d)
+				})
+			})
 		}
-		if a.collabBanner(d) {
-			consumeReadOnlyFocus()
-			return
+	})
+}
+
+func (a *app) discDetailView(d *discDetail, visible bool) {
+	col := ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable()
+	col.Children(func() {
+		if !a.discDetailUpper(d, visible, col) {
+			a.discComposer(d)
 		}
-		a.discPausedBanner(d)
-		a.discPipelineHandoffBar(d)
-		a.discTaskBar(d)
-		a.discQueueStrip(d)
-		a.discComposer(d)
 	})
 }
 
@@ -2208,6 +2521,9 @@ func (a *app) discStructHash(roomKey string) uint64 {
 			mixStr(tab.termID)
 			mixStr(tab.wsID)
 		}
+	} else {
+		mixStr("")
+		mixU64(0)
 	}
 	if d == nil {
 		return h
@@ -2403,6 +2719,260 @@ func (a *app) discStructHash(roomKey string) uint64 {
 	}
 	mixU64(liveXor)
 	return h
+}
+
+// discComposerHash 计算底部输入区自身依赖的结构指纹（零堆分配），
+// 与消息流、执行进度/trace、缩略图及全局 mainRev 隔离，防止后台刷新或无关 markDirty 重建输入框造成焦点与光标抖动。
+func (a *app) discComposerHash(roomKey string) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	mixU64 := func(v uint64) {
+		h ^= v
+		h *= prime64
+	}
+	mixStr := func(s string) {
+		mixU64(uint64(len(s)))
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= prime64
+		}
+	}
+	mixBool := func(v bool) {
+		if v {
+			mixU64(1)
+		} else {
+			mixU64(0)
+		}
+	}
+
+	b := &a.disc
+	d := a.discDetailFor(roomKey)
+	mixStr(roomKey)
+	mixBool(d != nil)
+	if d == nil {
+		return h
+	}
+	focusedRoom := b.sel == d.key
+	members := activeMembers(d)
+	roles := a.availableGlobalRoles()
+	if focusedRoom {
+		// 先于指纹计算清洗失效的接收者/提及/问题引用，避免构建期原地改写草稿导致下一拍哈希跳变多重建一次输入框。
+		a.sanitizeDiscComposerDraft(d, members, roles)
+	}
+	mixBool(focusedRoom)
+	mixStr(d.info.Status)
+	mixStr(d.info.BotID)
+	mixStr(d.info.ProjectID)
+	mixStr(d.info.ProjectName)
+	mixStr(d.info.WorkspaceID)
+	mixBool(d.info.Lark)
+	mixBool(d.writable())
+	mixBool(d.hostRole())
+	mixBool(d.collab != nil)
+	if !focusedRoom {
+		dr := b.drafts[d.key]
+		mixStr(dr.text)
+		mixStr(dr.quote)
+		mixStr(dr.answerQ)
+		mixStr(dr.mention)
+		mixU64(uint64(len(dr.targets)))
+		for _, tgt := range dr.targets {
+			mixStr(tgt)
+		}
+		mixU64(uint64(len(dr.atts)))
+		for _, att := range dr.atts {
+			mixStr(att)
+		}
+	} else {
+		mixStr(b.quote)
+		if b.quote != "" {
+			if q := d.msg(b.quote); q != nil {
+				mixBool(true)
+				mixStr(q.AuthorName)
+				mixStr(q.Body)
+			} else {
+				mixBool(false)
+			}
+		}
+		mixStr(b.answerQ)
+		if b.answerQ != "" {
+			var q *discMessage
+			for i := range d.msgs {
+				if d.msgs[i].Kind == "question" && d.msgs[i].Question == b.answerQ {
+					q = &d.msgs[i]
+				}
+			}
+			if q != nil && !answered(d, *q) {
+				mixBool(true)
+				mixStr(q.ID)
+				mixStr(q.AuthorName)
+			} else {
+				mixBool(false)
+			}
+		}
+		mixStr(b.mention)
+		mixU64(uint64(len(b.targets)))
+		for _, tgt := range b.targets {
+			mixStr(tgt)
+		}
+		mixU64(uint64(len(b.atts)))
+		for _, att := range b.atts {
+			mixStr(att)
+		}
+	}
+
+	mixU64(uint64(len(members)))
+	for i := range members {
+		mem := &members[i]
+		mixStr(mem.ID)
+		mixStr(mem.Name)
+		mixStr(mem.BotID)
+		mixStr(mem.Agent)
+		mixStr(mem.Owner)
+		mixStr(mem.Access)
+		mixStr(mem.WorkspaceID)
+		mixStr(mem.WorkspaceLabel)
+		mixStr(mem.Permission)
+		mixStr(mem.Model)
+		mixStr(mem.Effort)
+		mixStr(mem.Worker)
+		mixStr(mem.TaskID)
+		mixBool(mem.ApplyPending)
+		mixU64(uint64(mem.ConfigVersion))
+		mixU64(uint64(mem.WorkerConfig))
+	}
+	if directBot := singleDirectBotMember(d, members); directBot != nil {
+		mixBool(true)
+		busyExec := d.activeExecForMember(directBot.ID, "")
+		mixBool(busyExec != nil)
+		if busyExec != nil {
+			mixStr(busyExec.WorkspaceID)
+			mixStr(busyExec.WorkspaceLabel)
+			mixStr(busyExec.Model)
+			mixStr(busyExec.Effort)
+		}
+		if aw, ok := b.pendingWorker[d.key]; ok {
+			mixBool(true)
+			mixStr(aw.Worker)
+			mixStr(aw.WorkspaceID)
+			mixStr(aw.WorkspaceLabel)
+			mixStr(aw.Model)
+			mixStr(aw.Effort)
+		} else {
+			mixBool(false)
+		}
+		if d.info.BotID != "" {
+			mixU64(uint64(len(a.projects)))
+			for i := range a.projects {
+				mixStr(a.projects[i].ID)
+				mixStr(a.projects[i].Name)
+			}
+			mixU64(uint64(len(a.workspaces)))
+			for i := range a.workspaces {
+				w := &a.workspaces[i]
+				mixStr(w.ID)
+				mixStr(w.ProjectID)
+				mixStr(w.Label)
+				mixStr(w.Branch)
+				mixBool(w.Missing)
+			}
+			mixU64(uint64(a.modelCatalogRev))
+			agName := agent.NormalizeName(directBot.Agent)
+			if list, ok := a.modelCatalogs[agName]; ok {
+				mixBool(true)
+				mixStr(list.DefaultModel)
+				mixStr(list.DefaultEffort)
+				mixBool(list.DefaultFast)
+				mixBool(list.SupportsFast)
+				mixU64(uint64(len(list.Efforts)))
+				for _, ef := range list.Efforts {
+					mixStr(ef)
+				}
+				mixU64(uint64(len(list.Models)))
+				for i := range list.Models {
+					mod := &list.Models[i]
+					mixStr(mod.ID)
+					mixStr(mod.Label)
+					mixStr(mod.DefaultEffort)
+					mixBool(mod.Default)
+					mixBool(mod.SupportsFast)
+					mixBool(mod.FastUnknown)
+					mixU64(uint64(len(mod.Efforts)))
+					for _, ef := range mod.Efforts {
+						mixStr(ef)
+					}
+				}
+			} else {
+				mixBool(false)
+			}
+		}
+	} else {
+		mixBool(false)
+	}
+	mixBool(a.roles.loaded)
+	mixU64(uint64(len(roles)))
+	for i := range roles {
+		r := &roles[i]
+		mixStr(r.ID)
+		mixStr(r.Name)
+		mixStr(r.Agent)
+		mixStr(r.Avatar)
+		mixU64(uint64(r.Color))
+		mixStr(r.DefaultWorkspaceID)
+		mixStr(r.Permission)
+	}
+	if cl := d.collab; cl != nil {
+		mixStr(cl.Self)
+		mixU64(uint64(len(cl.People)))
+		for i := range cl.People {
+			mixStr(cl.People[i].FP)
+			mixStr(cl.People[i].Name)
+			mixStr(cl.People[i].State)
+		}
+	}
+	return h
+}
+
+func (a *app) sanitizeDiscComposerDraft(d *discDetail, members []discMember, globalRoles []store.Bot) *discMessage {
+	b := &a.disc
+	roleExists := func(id string) bool {
+		for i := range globalRoles {
+			if globalRoles[i].ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if len(b.targets) > 0 {
+		var keep []string
+		for _, tid := range b.targets {
+			if slices.ContainsFunc(members, func(x discMember) bool { return x.ID == tid && d.canUse(x) }) || (d.writable() && roleExists(tid)) {
+				keep = append(keep, tid)
+			}
+		}
+		b.targets = keep
+		if b.autoTarget != "" && !b.hasTarget(b.autoTarget) {
+			b.autoTarget = ""
+		}
+	}
+	if b.mention != "" && d.person(b.mention) == nil {
+		b.mention = ""
+	}
+	var question *discMessage
+	if b.answerQ != "" {
+		for i := range d.msgs {
+			if d.msgs[i].Kind == "question" && d.msgs[i].Question == b.answerQ {
+				question = &d.msgs[i]
+			}
+		}
+		if question == nil || answered(d, *question) {
+			b.answerQ, question = "", nil
+		}
+	}
+	return question
 }
 
 // discMessageBody 是一条消息的内容：引用、正文（回复按 Markdown）、报告文件、附件。
@@ -3089,32 +3659,7 @@ func (a *app) discComposer(d *discDetail) {
 		return nil
 	}
 	members := activeMembers(d)
-	if len(b.targets) > 0 {
-		var keep []string
-		for _, tid := range b.targets {
-			if slices.ContainsFunc(members, func(x discMember) bool { return x.ID == tid && d.canUse(x) }) || (d.writable() && roleByID(tid) != nil) {
-				keep = append(keep, tid)
-			}
-		}
-		b.targets = keep
-		if b.autoTarget != "" && !b.hasTarget(b.autoTarget) {
-			b.autoTarget = ""
-		}
-	}
-	if b.mention != "" && d.person(b.mention) == nil {
-		b.mention = ""
-	}
-	var question *discMessage
-	if b.answerQ != "" {
-		for i := range d.msgs {
-			if d.msgs[i].Kind == "question" && d.msgs[i].Question == b.answerQ {
-				question = &d.msgs[i]
-			}
-		}
-		if question == nil || answered(d, *question) {
-			b.answerQ, question = "", nil
-		}
-	}
+	question := a.sanitizeDiscComposerDraft(d, members, globalRoles)
 	box := ui.Column().Style(style.Padding(8, discContentInset, discContentInset, discContentInset))
 	doSend := func() {
 		if b.sending || strings.TrimSpace(b.text) == "" && (len(b.atts) == 0 || question != nil) {
@@ -3158,6 +3703,8 @@ func (a *app) discComposer(d *discDetail) {
 	textSig := ptrSignal(&b.text, nil)
 	box.Children(func() {
 		card := ui.Column().Key("disc-composer-card").Style(style.Padding(8, 12), style.Gap(8))
+		// 先挂焦点样式再构子元素，确保子 TextArea 在挂载瞬间 Focus() 时外框首帧就带 FocusWithin 焦点环。
+		discComposerSurface(card, false)
 		var in *ui.TextAreaElement
 		atRev := ui.NewSignal(uint64(0))
 		card.Children(func() {
@@ -3398,7 +3945,8 @@ func (a *app) discComposer(d *discDetail) {
 								}
 								pm.Separator()
 								if pm.Item(m.BotsModalBrowseOrNew()).Icon(iconRole).Chosen() {
-									a.openDiscRoleRecipientsModal(d, members, m)
+									cur := cmp.Or(a.discDetailFor(roomKey), d)
+									a.openDiscRoleRecipientsModal(cur, activeMembers(cur), m)
 									a.markDirty()
 								}
 							}
@@ -3422,7 +3970,8 @@ func (a *app) discComposer(d *discDetail) {
 							if !botOrLark {
 								pm.Separator()
 								if pm.Item(m.DiscAddMemberEllipsis()).Icon(iconPlus).Chosen() {
-									a.openMemberForm(d, "")
+									cur := cmp.Or(a.discDetailFor(roomKey), d)
+									a.openMemberForm(cur, "")
 									a.markDirty()
 								}
 							}
@@ -3436,11 +3985,40 @@ func (a *app) discComposer(d *discDetail) {
 					verb = m.DiscQueueSend()
 				}
 				discSendButton(verb, a.withKey(verb, "sendMessage"), false).Disabled(func() bool {
+					a.sigs.discSig().Get()
 					return (strings.TrimSpace(textSig.Get()) == "" && (len(b.atts) == 0 || question != nil)) || b.sending
 				}).OnClick(doSend)
 			})
 		})
-		discComposerSurface(card, false)
+		// 原地同步外部文本清空/@选词光标/聚焦请求，避免为了一次聚焦或文本更新销毁重建 TextArea。
+		roomKey := d.key
+		ui.Watch(a.sigs.discSig().Get, func(_, _ uint64) {
+			if b.sel != roomKey || in == nil {
+				return
+			}
+			if b.enterSendKey != "" {
+				if b.enterSendKey == roomKey {
+					b.text = b.enterSendText
+					b.enterSendKey, b.enterSendText = "", ""
+					doSend()
+				} else {
+					b.enterSendKey, b.enterSendText = "", ""
+				}
+			}
+			if textSig.Peek() != b.text {
+				textSig.Set(b.text)
+			}
+			if b.at.caretTo >= 0 && b.at.focus {
+				in.SetTextSelection(b.at.caretTo, b.at.caretTo)
+				b.inputFocusedKey = roomKey
+				in.Focus()
+				b.at.caretTo, b.at.focus = -1, false
+			} else if b.focusInput == roomKey {
+				b.focusInput = ""
+				b.inputFocusedKey = roomKey
+				in.Focus()
+			}
+		})
 		ui.Dynamic(func() {
 			atRev.Get()
 			if question != nil || !in.Focused() || in.Composing() {

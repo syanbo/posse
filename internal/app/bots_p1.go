@@ -302,56 +302,61 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 				}
 			}
 
+			skillSearchRev := ui.NewSignal(uint64(0))
 			if len(opts) > 6 || f.skillSearch != "" {
-				fieldInput(&f.skillSearch, m.BotsSkillsSearchPlaceholder()).OnChange(owner.markDirty)
-			}
-
-			q := strings.ToLower(strings.TrimSpace(f.skillSearch))
-			var filtered []roleSkillOption
-			for _, opt := range opts {
-				if q != "" && !strings.Contains(strings.ToLower(opt.Name), q) && !strings.Contains(strings.ToLower(opt.Desc), q) {
-					continue
-				}
-				filtered = append(filtered, opt)
-			}
-
-			if len(filtered) == 0 {
-				ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.fill)).Children(func() {
-					ui.Text(m.BotsSkillsEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
+				fieldInput(&f.skillSearch, m.BotsSkillsSearchPlaceholder()).Key("role-skill-search").OnChange(func() {
+					skillSearchRev.Update(func(n uint64) uint64 { return n + 1 })
 				})
-			} else {
-				ui.Box().Key("role-skills-grid").Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8), style.Align(style.Stretch)).Children(func() {
-					for _, opt := range filtered {
-						mounted := slices.ContainsFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
-						atLimit := !mounted && len(f.skills) >= maxRoleSkillsUI
-						bg := p.fill
-						if mounted {
-							bg = p.tint
-						}
-						cell := ui.Row().Key("role-sk-"+opt.Name).Style(style.MinWidth(0), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(bg), hoverColorTransition).Role(ui.RoleCheckBox).Label(opt.Name).Checked(mounted).Disabled(atLimit).Focusable()
-						if !mounted && !atLimit {
-							cell.Style(style.Hover(style.Background(p.fillHi)))
-						}
-						cell.Children(func() {
-							roleSelectDot(mounted)
-							ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-								ui.Text(opt.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-								if opt.Desc != "" {
-									ui.Text(opt.Desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(opt.Desc)
-								}
-							})
-						})
-						cell.OnClick(func() {
-							if mounted {
-								f.skills = slices.DeleteFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
-							} else if len(f.skills) < maxRoleSkillsUI {
-								f.skills = append(f.skills, opt.Name)
-							}
-							owner.markDirty()
-						})
+			}
+
+			ui.DynamicOn(skillSearchRev.Get, func(uint64) {
+				q := strings.ToLower(strings.TrimSpace(f.skillSearch))
+				var filtered []roleSkillOption
+				for _, opt := range opts {
+					if q != "" && !strings.Contains(strings.ToLower(opt.Name), q) && !strings.Contains(strings.ToLower(opt.Desc), q) {
+						continue
 					}
-				})
-			}
+					filtered = append(filtered, opt)
+				}
+
+				if len(filtered) == 0 {
+					ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.fill)).Children(func() {
+						ui.Text(m.BotsSkillsEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
+					})
+				} else {
+					ui.Box().Key("role-skills-grid").Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8), style.Align(style.Stretch)).Children(func() {
+						for _, opt := range filtered {
+							mounted := slices.ContainsFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
+							atLimit := !mounted && len(f.skills) >= maxRoleSkillsUI
+							bg := p.fill
+							if mounted {
+								bg = p.tint
+							}
+							cell := ui.Row().Key("role-sk-"+opt.Name).Style(style.MinWidth(0), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(bg), hoverColorTransition).Role(ui.RoleCheckBox).Label(opt.Name).Checked(mounted).Disabled(atLimit).Focusable()
+							if !mounted && !atLimit {
+								cell.Style(style.Hover(style.Background(p.fillHi)))
+							}
+							cell.Children(func() {
+								roleSelectDot(mounted)
+								ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+									ui.Text(opt.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+									if opt.Desc != "" {
+										ui.Text(opt.Desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(opt.Desc)
+									}
+								})
+							})
+							cell.OnClick(func() {
+								if mounted {
+									f.skills = slices.DeleteFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
+								} else if len(f.skills) < maxRoleSkillsUI {
+									f.skills = append(f.skills, opt.Name)
+								}
+								owner.markRolesDirty()
+							})
+						}
+					})
+				}
+			})
 		})
 
 		// 2. 文件可写范围（仅非只读模式生效）
@@ -364,7 +369,7 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 			})
 		} else {
 			ui.Column().Style(style.Gap(6)).Children(func() {
-				roleChipListField(m, "role-wpath", m.BotsWritePathsLabel(), m.BotsWritePathsPlaceholder(), m.BotsWritePathsEmptyHint(), &f.writePaths, &f.newWritePath, owner.markDirty)
+				roleChipListField(m, "role-wpath", m.BotsWritePathsLabel(), m.BotsWritePathsPlaceholder(), m.BotsWritePathsEmptyHint(), &f.writePaths, &f.newWritePath, owner.markRolesDirty)
 				hintCol := p.faint
 				if f.agent == "codex" || f.agent == "grok" {
 					hintCol = p.honey
@@ -374,8 +379,8 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 		}
 
 		// 3. 只读主机白名单 & 受信脚本（透出后端已有字段）
-		roleChipListField(m, "role-host", m.BotsReadOnlyHostsLabel(), m.BotsReadOnlyHostsPlaceholder(), "", &f.readOnlyHosts, &f.newHost, owner.markDirty)
-		roleChipListField(m, "role-script", m.BotsTrustedScriptsLabel(), m.BotsTrustedScriptsPlaceholder(), "", &f.trustedScripts, &f.newScript, owner.markDirty)
+		roleChipListField(m, "role-host", m.BotsReadOnlyHostsLabel(), m.BotsReadOnlyHostsPlaceholder(), "", &f.readOnlyHosts, &f.newHost, owner.markRolesDirty)
+		roleChipListField(m, "role-script", m.BotsTrustedScriptsLabel(), m.BotsTrustedScriptsPlaceholder(), "", &f.trustedScripts, &f.newScript, owner.markRolesDirty)
 	})
 }
 
@@ -408,9 +413,11 @@ func roleChipListField(m locales.Messages, key, label, placeholder, emptyHint st
 			ui.Text(emptyHint).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
 		}
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			draftRev := ui.NewSignal(uint64(0))
 			var in *ui.TextInputElement
 			ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				in = fieldInput(draft, placeholder)
+				in.Element.Key(key + "-input")
 			})
 			add := func() {
 				v := strings.TrimSpace(*draft)
@@ -423,11 +430,16 @@ func roleChipListField(m locales.Messages, key, label, placeholder, emptyHint st
 				*draft = ""
 				notify()
 			}
-			in.OnChange(notify)
+			in.OnChange(func() {
+				draftRev.Update(func(n uint64) uint64 { return n + 1 })
+			})
 			in.OnSubmit(func() {
 				add()
 			})
-			pressable(textButton(m.BotsChipAdd())).Disabled(strings.TrimSpace(*draft) == "").OnClick(func() {
+			pressable(textButton(m.BotsChipAdd())).Disabled(func() bool {
+				draftRev.Get()
+				return strings.TrimSpace(*draft) == ""
+			}).OnClick(func() {
 				add()
 			})
 		})

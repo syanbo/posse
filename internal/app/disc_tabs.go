@@ -488,7 +488,7 @@ func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightRe
 		// 1. 主「对话」Tab（固定不可关闭，左右内边距对称）
 		chatActive := st.active == ""
 		chatTitle := a.discDetailTitle(d)
-		chatRow := discFixedTabRow(chatTitle, chatActive).Tooltip(chatTitle)
+		chatRow := discFixedTabRow(chatTitle, chatActive).KeepFocus().Tooltip(chatTitle)
 		chatRow.Children(func() {
 			if d.info.Lark {
 				larkIcon(smallIcon(), m.BotsLarkDmBadge())
@@ -508,6 +508,13 @@ func (a *app) discTabBar(d *discDetail, discWS *workspace, useTabs bool, rightRe
 			}
 		})
 		chatRow.OnClick(func() {
+			if st.active == "" {
+				if a.disc.inputFocusedKey != d.key {
+					a.disc.focusInput = d.key
+					a.markDiscDirty()
+				}
+				return
+			}
 			a.setDiscActiveTab(st, "")
 			a.disc.focusInput = d.key
 			a.markDirty()
@@ -543,9 +550,9 @@ func (a *app) discTerminalSubTab(roomKey string, st *discTabState, sub discSubTa
 	}
 	var row ui.Element
 	if running {
-		row = discFixedTabRow(title, active).Key("disc-term-tab-" + sub.termID).Tooltip(title)
+		row = discFixedTabRow(title, active).Key("disc-term-tab-" + sub.termID).KeepFocus().Tooltip(title)
 	} else {
-		row = documentTabRow(title, active).Key("disc-term-tab-" + sub.termID).Tooltip(title)
+		row = documentTabRow(title, active).Key("disc-term-tab-" + sub.termID).KeepFocus().Tooltip(title)
 	}
 	rowHovered := ui.NewSignal(false)
 	row.OnHover(func(in bool) { rowHovered.Set(in) })
@@ -582,6 +589,11 @@ func (a *app) discTerminalSubTab(roomKey string, st *discTabState, sub discSubTa
 		})
 	}
 	row.OnClick(func() {
+		if st.active == sub.key {
+			a.disc.focusTermID = sub.termID
+			a.markDiscDirty()
+			return
+		}
 		a.setDiscActiveTab(st, sub.key)
 		a.disc.focusTermID = sub.termID
 		a.markDirty()
@@ -603,7 +615,7 @@ func (a *app) discDocSubTab(roomKey string, w *workspace, st *discTabState, sub 
 	row := a.documentTab(doc, "", tip, active, func() {
 		a.closeDiscSubTab(roomKey, sub.key)
 		a.markDirty()
-	})
+	}).KeepFocus()
 	row.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind != ui.PointerPress {
 			return
@@ -620,6 +632,12 @@ func (a *app) discDocSubTab(roomKey string, w *workspace, st *discTabState, sub 
 	})
 	contextMenu(row, func(pm *popMenu) { a.docTabMenu(pm, v, doc) })
 	row.OnClick(func() {
+		if st.active == sub.key {
+			v.cur = doc
+			doc.focus = true
+			a.markDiscDirty()
+			return
+		}
 		a.setDiscActiveTab(st, sub.key)
 		v.cur = doc
 		doc.focus = true
@@ -628,93 +646,94 @@ func (a *app) discDocSubTab(roomKey string, w *workspace, st *discTabState, sub 
 }
 
 // discSubTabBody 渲染会话内当前激活的终端或文件/Diff 标签正文。
-func (a *app) discSubTabBody(d *discDetail, sub discSubTab) {
-	m := L()
+// 终端标签稳定挂载 terminal.View，不随普通 markDirty / 后台轮询重建（与工作区 termPane 同构），避免终端每帧黑闪。
+func (a *app) discSubTabBody(roomKey string, sub discSubTab) {
 	if sub.termID != "" {
-		_, ti := a.findTerminal(sub.termID)
-		if ti == nil || !ti.Running {
-			ui.Column().Key("disc-term-gone-"+sub.termID).Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(24), s.Background(s.Palette.Background)).Children(func() {
-				styledIcon(iconTerminal, fsPage, s.Palette.TextMuted)
-				bodyText(m.TermExited(), s.TextColor(s.Palette.TextMuted))
-				pressable(compactButton(m.GroupChatOpen())).OnClick(func() {
-					a.setDiscActiveTab(a.discTabsFor(d.key), "")
-					a.disc.focusInput = d.key
-					a.markDirty()
-				})
-			})
-			return
-		}
-		tv := a.discTermView(sub.termID)
-		if tv == nil || tv.term == nil {
-			ui.Column().Key("disc-term-loading-"+sub.termID).Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Background)).Children(func() {
-				mutedText(m.CommonLoading())
-			})
-			return
-		}
-		area := ui.Box().Key("disc-term-area-"+sub.termID).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Background(s.Palette.Background))
-		if normalizePaneDensity(a.windowOwner().state.PaneDensity) == paneDensityComfortable {
-			area.Style(s.Padding(8, 8, 6, 12))
-		} else {
-			area.Style(s.Padding(6, 4, 2, 12))
-		}
-		tv.dir = tv.term.Dir()
-		tv.area = area
-		area.Children(func() {
-			view := terminal.View(tv.term).Key("disc-term-"+tv.id).Style(s.Width(s.Fill), s.Height(s.Fill)).AutoFocus()
-			if a.disc.focusTermID == sub.termID {
-				a.disc.focusTermID = ""
-				view.Focus()
-			}
-			ui.DynamicOn(a.sigs.termCtxSig().Get, func(uint64) {
-				if a.termCtxID != tv.id || !a.termCtx.open {
-					return
-				}
-				readOnly, sel := false, ""
-				if tv.term != nil {
-					readOnly, sel = tv.term.ReadOnly(), tv.term.Selection()
-				}
-				contextMenuAt(&a.termCtx, func(pm *popMenu) { a.termMenuSnapshot(m, pm, tv, tv.id, readOnly, sel) })
-			})
-			a.startingHint(tv, ti)
-			a.termFindBar(tv, ti)
-			a.linkCardView(area, tv.id)
-			ui.DynamicOn(a.sigs.hoverPreviewSig().Get, func(uint64) {
-				a.hoverPreviewView(area, tv.id)
+		a.discTermSubTabBody(roomKey, sub)
+		return
+	}
+	a.discDocSubTabBody(roomKey, sub)
+}
+
+func (a *app) discTermSubTabBody(roomKey string, sub discSubTab) {
+	m := L()
+	_, ti := a.findTerminal(sub.termID)
+	if ti == nil || !ti.Running {
+		ui.Column().Key("disc-term-gone-"+sub.termID).Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(24), s.Background(s.Palette.Background)).Children(func() {
+			styledIcon(iconTerminal, fsPage, s.Palette.TextMuted)
+			bodyText(m.TermExited(), s.TextColor(s.Palette.TextMuted))
+			pressable(compactButton(m.GroupChatOpen())).OnClick(func() {
+				a.setDiscActiveTab(a.discTabsFor(roomKey), "")
+				a.disc.focusInput = roomKey
+				a.markDirty()
 			})
 		})
-		a.termDrop(area, tv, ti.Agent)
 		return
 	}
+	tv := a.discTermView(sub.termID)
+	if tv == nil || tv.term == nil {
+		ui.Column().Key("disc-term-loading-"+sub.termID).Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Background)).Children(func() {
+			mutedText(m.CommonLoading())
+		})
+		return
+	}
+	area := ui.Box().Key("disc-term-area-"+sub.termID).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Background(s.Palette.Background))
+	if normalizePaneDensity(a.windowOwner().state.PaneDensity) == paneDensityComfortable {
+		area.Style(s.Padding(8, 8, 6, 12))
+	} else {
+		area.Style(s.Padding(6, 4, 2, 12))
+	}
+	tv.dir = tv.term.Dir()
+	tv.area = area
+	var view ui.Element
+	area.Children(func() {
+		view = terminal.View(tv.term).Key("disc-term-"+tv.id).Style(s.Width(s.Fill), s.Height(s.Fill)).AutoFocus()
+		if a.disc.focusTermID == sub.termID {
+			a.disc.focusTermID = ""
+			view.Focus()
+		}
+		ui.DynamicOn(a.sigs.termCtxSig().Get, func(uint64) {
+			if a.termCtxID != tv.id || !a.termCtx.open {
+				return
+			}
+			readOnly, sel := false, ""
+			if tv.term != nil {
+				readOnly, sel = tv.term.ReadOnly(), tv.term.Selection()
+			}
+			contextMenuAt(&a.termCtx, func(pm *popMenu) { a.termMenuSnapshot(L(), pm, tv, tv.id, readOnly, sel) })
+		})
+		a.reactive(func() {
+			a.linkCardView(area, tv.id)
+		})
+		a.startingHint(tv, ti)
+		a.termFindBar(tv, ti)
+		ui.DynamicOn(a.sigs.hoverPreviewSig().Get, func(uint64) {
+			a.hoverPreviewView(area, tv.id)
+		})
+	})
+	a.termDrop(area, tv, ti.Agent)
+	ui.Watch(a.sigs.discSig().Get, func(_, _ uint64) {
+		if tv.term != nil {
+			tv.dir = tv.term.Dir()
+		}
+		if a.disc.focusTermID == sub.termID {
+			a.disc.focusTermID = ""
+			view.Focus()
+		}
+	})
+}
 
-	// 文件 / Diff 标签：直接复用 Posse 原生 docArea（完整编辑、Markdown 预览、Git Diff）
-	w := a.workspace(sub.wsID)
-	if w == nil {
-		w = a.discWorkspaceObj(d)
-	}
-	if w == nil {
-		a.filesEmpty()
-		return
-	}
-	v := a.filesFor(w)
-	doc := a.docByKey(w, sub.key)
-	if doc == nil {
-		a.filesEmpty()
-		return
-	}
-	if doc.kind == docLoading && !doc.started {
-		doc.started = true
-		a.loadDoc(doc)
-	}
-	v.cur = doc
-	a.docFocusPane = true
+func (a *app) discDocSubTabBody(roomKey string, sub discSubTab) {
+	// 文件 / Diff 标签：外框与纯代码编辑器稳定挂载，与工作区 columnBody 同构。
 	box := ui.Column().Key("disc-doc-body-"+sub.key).Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MinHeight(0), s.Background(s.Palette.Background)).Focusable()
 	box.Children(func() {
-		a.docArea(w, v, doc, box)
+		a.docPaneView(sub.wsID, sub.key, box, func() bool { return true }, func() *workspace {
+			if w := a.workspace(sub.wsID); w != nil {
+				return w
+			}
+			return a.discWorkspaceObj(a.discDetailFor(roomKey))
+		})
 	})
-	if doc.focus {
-		doc.focus = false
-		box.Focus()
-	}
 }
 
 // discRightSidebar 是机器人/讨论会话复用的右侧停靠栏，

@@ -1728,28 +1728,7 @@ func (a *app) columnBody(w *workspace, i int) {
 		// 能拿焦点：Markdown 预览、图片这些没有编辑器的，选中时（d.focus）也把键盘焦点从别格的终端拿过来
 		box := ui.Column().Key(activeKey).Style(style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Background(style.Palette.Background)).Focusable()
 		box.Children(func() {
-			a.reactive(func() {
-				curW := a.workspace(wsID)
-				if curW == nil {
-					return
-				}
-				v := a.filesFor(curW)
-				d := a.docByKey(curW, activeKey)
-				if d == nil {
-					a.filesEmpty()
-					return
-				}
-				if d.kind == docLoading && !d.started {
-					d.started = true
-					a.loadDoc(d)
-				}
-				a.docFocusPane = i == a.pane
-				a.docArea(curW, v, d, box)
-				if d.focus && i == a.pane {
-					d.focus = false
-					box.Focus()
-				}
-			})
+			a.docPaneView(wsID, activeKey, box, func() bool { return i == a.pane }, func() *workspace { return a.workspace(wsID) })
 		})
 	default:
 		_, term := a.findTerminal(col.active)

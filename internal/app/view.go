@@ -276,20 +276,44 @@ func (a *app) build() {
 						p, _ := syncSlotState()
 						return p
 					}
-					var lastSideKey chromeKey
+					type sideShellKey struct {
+						history bool
+						rev     uint64
+						theme   *ui.Theme
+					}
+					var lastSideKey sideShellKey
 					var hasSideKey bool
-					ui.DynamicOn(func() chromeKey {
+					ui.DynamicOn(func() sideShellKey {
 						rev := ensureSynced()
 						holdSig.Get()
-						// 侧栏行按下、拖放排序或菜单打开期间暂缓整棵侧栏重建，避免后台刷脏打断交互（主题切换仍即时生效）。
-						// 滑移动画透明度由 LiveOpacity 合成层直接驱动，不把动画进度放进键中避免逐帧整树重建。
-						if hasSideKey && hold.active() && lastSideKey.theme == curTheme() {
+						th := curTheme()
+						// 历史侧栏自己按细粒度信号拆分搜索框与列表，外层不随全局 rev 重建，避免后台刷脏打断搜索框焦点与输入法。
+						if a.selected == historyBoardID {
+							lastSideKey = sideShellKey{history: true, theme: th}
+							hasSideKey = true
 							return lastSideKey
 						}
-						lastSideKey = chromeKey{rev, curTheme()}
+						// 侧栏行按下、拖放排序或菜单打开期间暂缓整棵侧栏重建，避免后台刷脏打断交互（主题切换仍即时生效）。
+						// 滑移动画透明度由 LiveOpacity 合成层直接驱动，不把动画进度放进键中避免逐帧整树重建。
+						if hasSideKey && !lastSideKey.history && hold.active() && lastSideKey.theme == th {
+							return lastSideKey
+						}
+						lastSideKey = sideShellKey{rev: rev, theme: th}
 						hasSideKey = true
 						return lastSideKey
-					}, func(chromeKey) {
+					}, func(k sideShellKey) {
+						if k.history {
+							withMenuHold(hold, func() {
+								_, pal := curPalette()
+								ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Align(style.Center), style.BorderColor(pal.line), style.BorderWidth(0, 0, hairline, 0)).DragWindow()
+								body := ui.Column().Style(style.Grow(1), style.MinHeight(0), ui.LiveOpacity(sideOpacity))
+								body.Children(func() {
+									a.historySidebar()
+									a.reactive(a.sidebarNotices)
+								})
+							})
+							return
+						}
 						a.sigs.inBuild++
 						defer func() { a.sigs.inBuild-- }()
 						withMenuHold(hold, func() {
@@ -336,47 +360,7 @@ func (a *app) build() {
 						a.reactive(a.historyBoard)
 					case strings.HasPrefix(viewKey, "board:disc:"):
 						room := strings.TrimPrefix(viewKey, "board:disc:")
-						type discKey struct {
-							mainRev      uint64
-							structHash   uint64
-							theme        *ui.Theme
-							reduceMotion bool
-							locale       string
-						}
-						discHoldSig := ui.NewSignal(uint64(0))
-						discHold := &dragHoldState{bump: func() {
-							discHoldSig.Update(func(n uint64) uint64 { return n + 1 })
-						}}
-						var lastDiscKey discKey
-						var hasDiscKey bool
-						ui.DynamicOn(func() discKey {
-							// 仅订阅 discSig（markDirty 也会同步推进 discSig），Peek 主信号避免 unbatched markDirty 触发双次重建吞掉一次性的 reveal/ScrollTo。
-							a.sigs.discSig().Get()
-							mainRev := a.sigs.ensure().Peek()
-							discHoldSig.Get()
-							th := curTheme()
-							rm := reduceMotion(ui.Current())
-							// 讨论页内打开消息/成员菜单期间暂缓重建，防止后台轮询撕毁菜单（主题切换仍即时生效）。
-							// 流式正文更新时 structHash 保持不变，由消息正文内部响应式文本原地刷新，不重建整页。
-							if hasDiscKey && discHold.active() && lastDiscKey.theme == th {
-								return lastDiscKey
-							}
-							lastDiscKey = discKey{
-								mainRev:      mainRev,
-								structHash:   a.discStructHash(room),
-								theme:        th,
-								reduceMotion: rm,
-								locale:       c.Locale(),
-							}
-							hasDiscKey = true
-							return lastDiscKey
-						}, func(discKey) {
-							a.sigs.inBuild++
-							defer func() { a.sigs.inBuild-- }()
-							withMenuHold(discHold, func() {
-								a.groupChatPage(room)
-							})
-						})
+						a.groupChatPage(room)
 					case viewKey == "board:skills":
 						a.reactive(a.skillsBoard)
 					case viewKey == "board:preview":
@@ -2197,6 +2181,9 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 	previewTabShown := a.selected == w.ID && a.parkedPreview.wsID == w.ID && a.parkedPreview.termID == term.ID
 	renamingParked := term.Parked && a.renaming == term.ID && !previewTabShown
 	line := ui.Row().Key(key).Style(style.Align(style.Center), style.Radius(rControl), style.NoShrink(true)).Label(detail).Role(ui.RoleButton)
+	if selected && !renamingParked {
+		line.KeepFocus()
+	}
 	var bg style.Color
 	if status != "" {
 		selectedBg(line, selected)
@@ -2751,6 +2738,9 @@ func (a *app) navRowSizedMuted(key string, selected bool, icon func(), label str
 	}
 	row := ui.Row().Key(key).Style(style.Height(height), style.Padding(0, navPad), style.Gap(8), style.Radius(rControl), style.NoShrink(true), style.Align(style.Center)).
 		Label(label).Role(ui.RoleButton)
+	if selected {
+		row.KeepFocus()
+	}
 	selectedBg(row, selected)
 	row.Children(func() {
 		icon()
@@ -4177,6 +4167,8 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 	}
 	if renaming {
 		row.Style(style.BorderWidth(focusRing), style.BorderColor(style.Palette.Focus))
+	} else {
+		row.KeepFocus()
 	}
 	waiting := status == agent.StatusWaiting
 	iconAgent := displayAgent(term)

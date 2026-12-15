@@ -129,6 +129,7 @@ func TestFineGrainedSignalIsolation(t *testing.T) {
 
 	// 3. 讨论流式更新：仅刷新当前讨论页，不触发全量 syncFrame。
 	previewDiscussion(a)
+	a.disc.d.follow = true
 	a.markDirty()
 	ttMain.Frame()
 	discSeq := a.frameSeq

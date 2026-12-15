@@ -970,78 +970,137 @@ func (a *app) historyBoard() {
 	})
 }
 
-// historySidebar 是历史页的模块侧栏：标题行带按 agent 筛选，下面是搜索框、分组方式和会话列表。
+// historySidebar 是历史页的模块侧栏：标题行带按 agent 筛选，下面是独立持久搜索框、分组方式和会话列表。
 func (a *app) historySidebar() {
-	a.reactive(func() {
-		a.historySidebarBody()
+	c := ui.Current()
+	h := &a.history
+	histRev := ui.NewSignal(uint64(0))
+	bumpHist := func() { histRev.Update(func(n uint64) uint64 { return n + 1 }) }
+	histDynamic := func(fn func()) {
+		if ui.InWindow() && a.sigs.postCtx.Load() == nil {
+			a.bindWindowCtx(ui.Current())
+		}
+		ui.Dynamic(func() {
+			a.sigs.track()
+			histRev.Get()
+			if ui.InWindow() {
+				wc := ui.Current()
+				_ = curTheme()
+				_ = reduceMotion(wc)
+				_ = wc.Locale()
+			}
+			a.runPending()
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+			fn()
+		})
+	}
+
+	histDynamic(func() {
+		m := L()
+		waiting := h.showWaiting(bumpHist)
+		showIdx := h.showIndexing(bumpHist)
+		a.moduleHeader(a.moduleLabel(historyBoardID, m.HistoryTitle()), func() {
+			canSync := a.request().canWrite() && a.supportsTargetFeature("history.index.v1")
+			busy := (canSync && h.syncRequest != nil && h.syncRequest.current()) || showIdx || waiting
+			if busy {
+				tip := m.HistoryIndexing()
+				progress := ""
+				if showIdx && h.status.Progress.Total > 0 {
+					done, total := fmt.Sprint(h.status.Progress.Done), fmt.Sprint(h.status.Progress.Total)
+					tip = m.HistoryIndexingProgress(done, total)
+					progress = done + "/" + total
+				} else if waiting && !showIdx {
+					if strings.TrimSpace(h.query) != "" {
+						tip = m.HistorySearching()
+					} else {
+						tip = m.HistoryLoading()
+					}
+				}
+				// 进度与转圈固定留在顶栏行内，避免插在列表上方导致会话列表上下抖动。
+				ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Children(func() {
+					if progress != "" {
+						mutedText(progress, style.FontFeatures("tnum"), style.SingleLine(true))
+					}
+					ui.Box().Style(style.Width(compactBox()), style.Height(compactBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+						hexSpinner(fsBody, style.Palette.TextMuted, tip)
+					})
+				})
+			} else if canSync {
+				pressable(iconButtonSized(iconRefresh, m.HistorySync(), compactBox(), fsBody)).OnClick(func() {
+					a.syncHistory()
+					a.markDirty()
+				})
+			}
+			a.historyAgentMenu()
+		})
+	})
+
+	type histSearchKey struct {
+		theme  *ui.Theme
+		locale string
+		hk     string
+	}
+	ui.Column().Style(style.Padding(0, iconBarPad(), 8, trafficLightX), style.Gap(8), style.NoShrink(true)).Children(func() {
+		// 搜索框独立于列表与主窗 markDirty，避免输入与后台轮询反复重建输入框打断焦点与输入法。
+		ui.DynamicOn(func() histSearchKey {
+			a.sigs.track()
+			return histSearchKey{
+				theme:  curTheme(),
+				locale: c.Locale(),
+				hk:     a.keyText("historySearch"),
+			}
+		}, func(k histSearchKey) {
+			m := L()
+			querySig := ptrSignal(&h.query, nil)
+			// 系统搜索框的占位文字固定是英文 Search，这里用普通输入框
+			search := fieldInputSig(querySig, m.HistorySearchPlaceholder(k.hk))
+			search.Element.Key("history-search").Label(m.HistorySearchLabel())
+			if h.focusSearch {
+				h.focusSearch = false
+				search.AutoFocus()
+			}
+			search.OnChange(func() {
+				h.query = querySig.Peek()
+				a.searchHistory(250 * time.Millisecond)
+				bumpHist()
+			})
+			search.OnShortcut(0, ui.KeyEscape, func() {
+				if h.query != "" {
+					h.query = ""
+					querySig.Set("")
+					a.searchHistory(250 * time.Millisecond)
+					bumpHist()
+				}
+			})
+			ui.Watch(a.sigs.track, func(_, _ uint64) {
+				if querySig.Peek() != h.query {
+					querySig.Set(h.query)
+				}
+				if h.focusSearch {
+					h.focusSearch = false
+					search.Focus()
+				}
+			})
+		})
+		histDynamic(func() {
+			a.historyGroupSwitch()
+		})
+	})
+
+	histDynamic(func() {
+		a.historySidebarBody(bumpHist)
 	})
 }
 
-func (a *app) historySidebarBody() {
+func (a *app) historySidebarBody(onDue func()) {
 	h := &a.history
 	m := L()
-	waiting := h.showWaiting(a.markDirty)
-	showIdx := h.showIndexing(a.markDirty)
-	a.moduleHeader(a.moduleLabel(historyBoardID, m.HistoryTitle()), func() {
-		canSync := a.request().canWrite() && a.supportsTargetFeature("history.index.v1")
-		busy := (canSync && h.syncRequest != nil && h.syncRequest.current()) || showIdx || waiting
-		if busy {
-			tip := m.HistoryIndexing()
-			progress := ""
-			if showIdx && h.status.Progress.Total > 0 {
-				done, total := fmt.Sprint(h.status.Progress.Done), fmt.Sprint(h.status.Progress.Total)
-				tip = m.HistoryIndexingProgress(done, total)
-				progress = done + "/" + total
-			} else if waiting && !showIdx {
-				if strings.TrimSpace(h.query) != "" {
-					tip = m.HistorySearching()
-				} else {
-					tip = m.HistoryLoading()
-				}
-			}
-			// 进度与转圈固定留在顶栏行内，避免插在列表上方导致会话列表上下抖动。
-			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Children(func() {
-				if progress != "" {
-					mutedText(progress, style.FontFeatures("tnum"), style.SingleLine(true))
-				}
-				ui.Box().Style(style.Width(compactBox()), style.Height(compactBox()), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-					hexSpinner(fsBody, style.Palette.TextMuted, tip)
-				})
-			})
-		} else if canSync {
-			pressable(iconButtonSized(iconRefresh, m.HistorySync(), compactBox(), fsBody)).OnClick(func() {
-				a.syncHistory()
-				a.markDirty()
-			})
-		}
-		a.historyAgentMenu()
-	})
-	ui.Column().Style(style.Padding(0, iconBarPad(), 8, trafficLightX), style.Gap(8), style.NoShrink(true)).Children(func() {
-		// 系统搜索框的占位文字固定是英文 Search，这里用普通输入框
-		search := fieldInput(&h.query, m.HistorySearchPlaceholder(a.keyText("historySearch")))
-		search.Element.Label(m.HistorySearchLabel())
-		if h.focusSearch {
-			h.focusSearch = false
-			search.AutoFocus()
-		}
-		search.OnChange(func() {
-			a.searchHistory(250 * time.Millisecond)
-			a.markDirty()
-		})
-		search.OnShortcut(0, ui.KeyEscape, func() {
-			if h.query != "" {
-				h.query = ""
-				a.searchHistory(250 * time.Millisecond)
-				a.markDirty()
-			}
-		})
-		a.historyGroupSwitch()
-	})
 	searching := h.resQuery != ""
 	// 可以聚焦：点过列表后方向键归它
 	ui.Column().Style(style.Grow(1), style.MinHeight(0)).Focusable().FocusRing(false).Label(m.HistorySessionList()).Children(func() {
 		a.historyTotals()
-		a.historyNotice(searching)
+		a.historyNotice(searching, onDue)
 		if searching {
 			a.hitList()
 		} else {
@@ -1252,12 +1311,15 @@ func (h *historyView) showWaiting(onDue func()) bool {
 
 // historyNotice 是列表上方的一行说明：报错、退而求其次的结果，以及空列表时的首次加载/建索引说明。
 // 已有列表时，加载与建索引状态固定展示在顶栏，不在这里插入文本顶动列表。
-func (a *app) historyNotice(searching bool) {
+func (a *app) historyNotice(searching bool, onDue func()) {
 	h := &a.history
 	var msg string
 	hasList := len(h.sessions) > 0 || len(h.hits) > 0
-	waiting := !hasList && h.showWaiting(a.markDirty)
-	showIdx := !hasList && h.showIndexing(a.markDirty)
+	if onDue == nil {
+		onDue = a.markDirty
+	}
+	waiting := !hasList && h.showWaiting(onDue)
+	showIdx := !hasList && h.showIndexing(onDue)
 	m := L()
 	switch {
 	case h.failed != "":

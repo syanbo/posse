@@ -65,6 +65,7 @@ func (a *app) openDiscTab(roomKey string) {
 	if owner == nil {
 		owner = a
 	}
+	wasLocal := owner.views == nil || owner.views.active.Load() == owner
 	if owner.views != nil {
 		if owner.host != nil {
 			owner.host.prepareLocalReturn()
@@ -72,30 +73,51 @@ func (a *app) openDiscTab(roomKey string) {
 		owner.views.activate(localHostID)
 	}
 	tabKey := discTabKey(roomKey)
+	alreadyHere := wasLocal && owner.selected == tabKey && owner.disc.sel == roomKey
 	if curW := owner.workspace(owner.selected); curW != nil && curW.ID != chatVirtualID {
 		owner.lastWS = curW.ID
 		owner.blurVisibleWebView(curW, tabKey)
 	}
 	owner.selected, owner.revealSel, owner.revealKeepWS = tabKey, true, ""
+	sidebarChanged := false
 	if !*owner.groupChatsOpenPtr() {
 		owner.setGroupChatsOpen(true)
+		sidebarChanged = true
 	}
 	if s := owner.discussion(roomKey); s != nil {
-		if s.Status == "archived" {
+		if s.Status == "archived" && !owner.discArchivedOpen {
 			owner.discArchivedOpen = true
+			sidebarChanged = true
 		}
 		if s.BotID != "" {
 			owner.pinHotBot(s.BotID)
-			*owner.botTreeOpenPtr(s.BotID) = true
+			if p := owner.botTreeOpenPtr(s.BotID); !*p {
+				*p = true
+				sidebarChanged = true
+			}
 		} else if s.Lark {
 			for _, mb := range s.MemberList {
 				if mb.BotID != "" {
 					owner.pinHotBot(mb.BotID)
-					*owner.botTreeOpenPtr(mb.BotID) = true
+					if p := owner.botTreeOpenPtr(mb.BotID); !*p {
+						*p = true
+						sidebarChanged = true
+					}
 					break
 				}
 			}
 		}
+	}
+	if alreadyHere && !sidebarChanged {
+		st := owner.disc.tabStates[roomKey]
+		if st != nil && st.active != "" {
+			return
+		}
+		if owner.disc.inputFocusedKey != roomKey {
+			owner.disc.focusInput = roomKey
+			owner.markDiscDirty()
+		}
+		return
 	}
 	owner.selectDiscussion(roomKey)
 	owner.markDirty()
@@ -856,7 +878,7 @@ func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, sele
 	wsLabel := a.botChatWorkspaceDisplay(m, s)
 	displayTitle := botChatDisplayTitle(m, r.Name, s, primaryKey)
 
-	row := ui.Row().Key("bot-chat-"+s.Key).Style(style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(displayTitle).Focusable()
+	row := ui.Row().Key("bot-chat-"+s.Key).Style(style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(displayTitle).Focusable().KeepFocus()
 	if wsLabel != "" {
 		row.Tooltip(wsLabel)
 	}
@@ -873,7 +895,7 @@ func (a *app) botChatSubRow(m locales.Messages, r store.Bot, s discSummary, sele
 		}
 		discRowStatusTail(m, s, unread, p.faint)
 	})
-	row.OnClick(func() { a.openDiscTab(s.Key); a.markDirty() })
+	row.OnClick(func() { a.openDiscTab(s.Key) })
 	contextMenu(row, func(pm *popMenu) {
 		if pm.Item(m.DiscEditEllipsis()).Icon(iconPencil).Chosen() {
 			a.openDiscTab(s.Key)
@@ -903,7 +925,7 @@ func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 	ui.OnCleanup(afterUI(30*time.Second, a.markDirty))
 	unread := a.discUnread(s)
 	displayTitle := a.discDisplayTitle(s)
-	row := ui.Row().Key("bot-lark-sub-"+s.Key).Style(style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(displayTitle).Focusable()
+	row := ui.Row().Key("bot-lark-sub-"+s.Key).Style(style.Padding(6, 8), style.Gap(6), style.Radius(rSmall), style.Align(style.Center)).Role(ui.RoleButton).Label(displayTitle).Focusable().KeepFocus()
 	selectedBg(row, selected)
 	row.Children(func() {
 		larkIcon(smallIcon()-2, m.BotsLarkGroupBadge())
@@ -913,7 +935,7 @@ func (a *app) botLarkSubRow(m locales.Messages, s discSummary, selected bool) {
 		}
 		discRowStatusTail(m, s, unread, p.faint)
 	})
-	row.OnClick(func() { a.openDiscTab(s.Key); a.markDirty() })
+	row.OnClick(func() { a.openDiscTab(s.Key) })
 	contextMenu(row, func(pm *popMenu) {
 		if pm.Item(m.GroupChatOpen()).Icon(iconDiscussion).Chosen() {
 			a.openDiscTab(s.Key)
@@ -935,7 +957,7 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 	unread := a.discUnread(s)
 	archived := s.Status == "archived"
 	displayTitle := a.discDisplayTitle(s)
-	row := ui.Column().Key("gc-"+s.Key).Style(style.Padding(8, navPad), style.Gap(4), style.Radius(rControl), style.Align(style.Stretch)).Role(ui.RoleButton).Label(displayTitle).Focusable()
+	row := ui.Column().Key("gc-"+s.Key).Style(style.Padding(8, navPad), style.Gap(4), style.Radius(rControl), style.Align(style.Stretch)).Role(ui.RoleButton).Label(displayTitle).Focusable().KeepFocus()
 	_, ringBg := sidebarCardColor(row, selected)
 	selectedBg(row, selected)
 	row.Children(func() {
@@ -1002,7 +1024,7 @@ func (a *app) groupChatSidebarRow(m locales.Messages, s discSummary, selected bo
 			}
 		})
 	})
-	row.OnClick(func() { a.openDiscTab(s.Key); a.markDirty() })
+	row.OnClick(func() { a.openDiscTab(s.Key) })
 	contextMenu(row, func(pm *popMenu) {
 		if pm.Item(m.GroupChatOpen()).Icon(iconDiscussion).Chosen() {
 			a.openDiscTab(s.Key)
@@ -1045,27 +1067,7 @@ func (a *app) discTabTitle(m locales.Messages, roomKey string) (string, bool, bo
 // groupChatPage 是从工作区侧栏点开机器人/群聊后的独立单顶栏工作台视图：
 // 顶部提供类似项目区的 Tab 栏（主「对话」Tab + 可关闭的终端/文件/Diff Tab），右侧复用文件栏并在独立页签中承载会话详情。
 func (a *app) groupChatPage(roomKey string) {
-	b := &a.disc
-	if b.sel != roomKey {
-		a.selectDiscussion(roomKey)
-	}
-	d := a.discDetailFor(roomKey)
-	if key, _ := a.wantedDisc(); key != roomKey {
-		var rev int64
-		if d != nil {
-			rev = d.rev
-		}
-		a.setWantedDisc(roomKey, rev)
-	}
-	discWS := a.discWorkspaceObj(d)
-	if discWS != nil && !discWS.Missing {
-		if a.discFilesShown(d, discWS) {
-			a.filesTick(discWS)
-		} else {
-			a.pollReposBackground(discWS)
-		}
-	}
-	a.discContentBody(d, discWS, roomKey)
+	a.discContentBody(roomKey)
 }
 
 // --- 工作区侧栏默认折叠群聊后台终端 + 终端顶部回跳条 ---

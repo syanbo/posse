@@ -79,6 +79,8 @@ type rolesWindowState struct {
 	selectedBotID    string // "" | roleDraftID | 角色 ID
 	selectedRepoPath string
 	docTab           int // 0=SOUL.md | 1=MEMORY.md
+	formRev          *ui.Signal[uint64]
+	searchRev        *ui.Signal[uint64]
 
 	detailSeq        uint64
 	detailLoading    bool
@@ -711,6 +713,28 @@ func (a *app) rolesConfirmDialog() {
 	})
 }
 
+func (rw *rolesWindowState) formSig() *ui.Signal[uint64] {
+	if rw.formRev == nil {
+		rw.formRev = ui.NewSignal(uint64(1))
+	}
+	return rw.formRev
+}
+
+func (rw *rolesWindowState) bumpForm() {
+	rw.formSig().Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (rw *rolesWindowState) searchSig() *ui.Signal[uint64] {
+	if rw.searchRev == nil {
+		rw.searchRev = ui.NewSignal(uint64(1))
+	}
+	return rw.searchRev
+}
+
+func (rw *rolesWindowState) bumpSearch() {
+	rw.searchSig().Update(func(n uint64) uint64 { return n + 1 })
+}
+
 // rolesWindowView 渲染独立全局「角色与小队」窗口：顶栏 Tab + 单一主按钮 + 左栏列表 / 右栏直接编辑详情。
 func (a *app) rolesWindowView() {
 	c := ui.Current()
@@ -810,23 +834,26 @@ func (a *app) rolesWindowView() {
 						searchPH = m.BotsLarkSearchPlaceholder()
 					}
 					in := fieldInput(&rw.search, searchPH)
-					in.OnChange(owner.markDirty)
+					in.Element.Key("rw-search")
+					in.OnChange(rw.bumpSearch)
 					if rw.focusSearch {
 						in.AutoFocus()
 						rw.focusSearch = false
 					}
 
-					masterKey := fmt.Sprint(rw.tab, ":", strings.TrimSpace(rw.search))
-					ui.ScrollView().Key("rw-master-scroll").TrackScroll(rw.masterScroll.get(masterKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Margin(0, -12)).Children(func() {
-						ui.Column().Style(style.Padding(0, 12), style.Gap(4)).Children(func() {
-							switch rw.tab {
-							case 0:
-								owner.rolesMasterRoleList(m)
-							case 1:
-								owner.rolesMasterLarkList(m)
-							case 2:
-								owner.rolesMasterRepoList(m)
-							}
+					ui.DynamicOn(rw.searchSig().Get, func(uint64) {
+						masterKey := fmt.Sprint(rw.tab, ":", strings.TrimSpace(rw.search))
+						ui.ScrollView().Key("rw-master-scroll").TrackScroll(rw.masterScroll.get(masterKey)).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Margin(0, -12)).Children(func() {
+							ui.Column().Style(style.Padding(0, 12), style.Gap(4)).Children(func() {
+								switch rw.tab {
+								case 0:
+									owner.rolesMasterRoleList(m)
+								case 1:
+									owner.rolesMasterLarkList(m)
+								case 2:
+									owner.rolesMasterRepoList(m)
+								}
+							})
 						})
 					})
 
@@ -891,15 +918,22 @@ func (a *app) rolesMasterRoleList(m locales.Messages) {
 
 	if rw.selectedBotID == roleDraftID {
 		f := &owner.roles.form
-		draftName := cmp.Or(strings.TrimSpace(f.name), m.BotsNewTitle())
 		rolesDraftRow("rw-role-draft", func() {
 			draftAvatar := f.avatar
 			if f.avatarRemove {
 				draftAvatar = ""
 			}
-			owner.roleAvatarView(f.avatarPreview, draftAvatar, f.id, draftName, f.color, compactBox(), nil)
+			ui.DynamicOn(func() string {
+				rw.formSig().Get()
+				return cmp.Or(strings.TrimSpace(f.name), m.BotsNewTitle())
+			}, func(name string) {
+				owner.roleAvatarView(f.avatarPreview, draftAvatar, f.id, name, f.color, compactBox(), nil)
+			})
 			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				bodyText(draftName, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+				ui.Text(func() string {
+					rw.formSig().Get()
+					return cmp.Or(strings.TrimSpace(f.name), m.BotsNewTitle())
+				}).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 				mutedText(rolesDraftSubLabel(m, f.agent), style.SingleLine(true))
 			})
 			rolesSoftBadge(m.BotsDraftBadge(), p.honey)
@@ -987,55 +1021,67 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 	}
 	isDraft := rw.selectedBotID == roleDraftID
 	f := &owner.roles.form
-	dirty := owner.rolesFormHasUnsaved()
 
-	// 详情头部
-	rolesDetailHeader("rw-role-head", func() {
-		previewSHA := f.avatar
-		if f.avatarRemove {
-			previewSHA = ""
+	// 详情头部：仅监听表单局部信号 formRev，输入框打字时原地刷新标题、未保存徽标与保存按钮，不重建下方编辑表单。
+	type roleHeadKey struct {
+		title   string
+		dirty   bool
+		canSave bool
+	}
+	ui.DynamicOn(func() roleHeadKey {
+		rw.formSig().Get()
+		return roleHeadKey{
+			title:   cmp.Or(strings.TrimSpace(f.name), m.BotsNewTitle()),
+			dirty:   owner.rolesFormHasUnsaved() || f.legacyMigrated,
+			canSave: strings.TrimSpace(f.name) != "",
 		}
-		titleName := cmp.Or(strings.TrimSpace(f.name), m.BotsNewTitle())
-		owner.roleAvatarView(f.avatarPreview, previewSHA, f.id, titleName, f.color, tileMedium(), nil)
-		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				titleText(titleName, fsTitle)
-				rolePermBadge(m, rolePermFromIndex(f.permIdx))
-				if isDraft {
-					rolesSoftBadge(m.BotsDraftBadge(), p.honey)
-				} else if dirty || f.legacyMigrated {
-					rolesSoftBadge(m.BotsUnsavedBadge(), p.honey)
+	}, func(hk roleHeadKey) {
+		rolesDetailHeader("rw-role-head", func() {
+			previewSHA := f.avatar
+			if f.avatarRemove {
+				previewSHA = ""
+			}
+			owner.roleAvatarView(f.avatarPreview, previewSHA, f.id, hk.title, f.color, tileMedium(), nil)
+			ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					titleText(hk.title, fsTitle)
+					rolePermBadge(m, rolePermFromIndex(f.permIdx))
+					if isDraft {
+						rolesSoftBadge(m.BotsDraftBadge(), p.honey)
+					} else if hk.dirty {
+						rolesSoftBadge(m.BotsUnsavedBadge(), p.honey)
+					}
+				})
+				if !isDraft && f.id != "" {
+					smallText(f.id, p.faint, style.SingleLine(true))
 				}
 			})
-			if !isDraft && f.id != "" {
-				smallText(f.id, p.faint, style.SingleLine(true))
-			}
-		})
 
-		if isDraft {
-			pressable(textButton(m.CommonCancel())).Disabled(f.busy || f.aiBusy).OnClick(func() {
-				rw.selectedBotID = ""
-				owner.ensureRolesSelection()
-				owner.markDirty()
-			})
-			pressable(accentButton(m.CommonSave())).Disabled(f.busy || f.aiBusy || strings.TrimSpace(f.name) == "").OnClick(func() {
-				owner.saveRoleForm()
-				owner.markDirty()
-			})
-		} else {
-			pressable(textButton(m.BotsOpenDirectChat())).OnClick(func() { owner.openBotDirectChat(f.id) })
-			// 动作级工作区下拉：「启动终端 ▾」
-			owner.roleStartTerminalMenuButton(m, f.id)
-			if dirty || f.legacyMigrated {
-				pressable(accentButton(m.CommonSave())).Disabled(f.busy || strings.TrimSpace(f.name) == "").OnClick(func() {
+			if isDraft {
+				pressable(textButton(m.CommonCancel())).Disabled(f.busy || f.aiBusy).OnClick(func() {
+					rw.selectedBotID = ""
+					owner.ensureRolesSelection()
+					owner.markRolesDirty()
+				})
+				pressable(accentButton(m.CommonSave())).Disabled(f.busy || f.aiBusy || !hk.canSave).OnClick(func() {
 					owner.saveRoleForm()
 					owner.markDirty()
 				})
+			} else {
+				pressable(textButton(m.BotsOpenDirectChat())).OnClick(func() { owner.openBotDirectChat(f.id) })
+				// 动作级工作区下拉：「启动终端 ▾」
+				owner.roleStartTerminalMenuButton(m, f.id)
+				if hk.dirty {
+					pressable(accentButton(m.CommonSave())).Disabled(f.busy || !hk.canSave).OnClick(func() {
+						owner.saveRoleForm()
+						owner.markDirty()
+					})
+				}
+				pressable(pillDangerButton(m.CommonDelete())).Disabled(f.busy || owner.roles.busy).OnClick(func() {
+					owner.confirmDeleteRoleInWindow(m, f.id, hk.title)
+				})
 			}
-			pressable(pillDangerButton(m.CommonDelete())).Disabled(f.busy || owner.roles.busy).OnClick(func() {
-				owner.confirmDeleteRoleInWindow(m, f.id, titleName)
-			})
-		}
+		})
 	})
 
 	hline()
@@ -1175,21 +1221,23 @@ func (a *app) rolesAIGenerateCard(m locales.Messages, f *roleFormState) {
 		if f.aiBusy {
 			btnText = m.BotsAIGenRunning()
 		}
-		canGen := !f.aiBusy && strings.TrimSpace(f.aiPrompt) != ""
 		runGen := func() {
 			if !f.aiBusy && strings.TrimSpace(f.aiPrompt) != "" {
 				owner.generateRoleFromPrompt(m, string(c.Locale()))
-				owner.markDirty()
+				owner.markRolesDirty()
 			}
 		}
+		fieldBorder(box, false, p.line, style.Palette.Focus)
 		box.Children(func() {
 			styledIcon(iconSkill, smallIcon(), p.faint)
-			in := ui.TextInputBase(ptrSignal(&f.aiPrompt, owner.markDirty)).Placeholder(m.BotsAIGenPlaceholder())
+			in := ui.TextInputBase(ptrSignal(&f.aiPrompt, owner.rolesWin.bumpForm)).Placeholder(m.BotsAIGenPlaceholder())
 			in.Element.Key("role-ai-prompt").Label(m.BotsAIGenPlaceholder()).Style(style.FontSize(fsBody), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Disabled(f.aiBusy)
 			in.OnSubmit(runGen)
-			pressable(compactButton(btnText)).Disabled(!canGen).OnClick(runGen)
+			pressable(compactButton(btnText)).Disabled(func() bool {
+				owner.rolesWin.formSig().Get()
+				return f.aiBusy || strings.TrimSpace(f.aiPrompt) == ""
+			}).OnClick(runGen)
 		})
-		fieldBorder(box, false, p.line, style.Palette.Focus)
 		if f.aiNotice != "" {
 			smallText(f.aiNotice, p.sage)
 		}
@@ -1281,37 +1329,46 @@ func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
 
 	rolesSectionCard(12, func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			segmented(&rw.docTab, m.BotsSoulTab(), m.BotsSoulTab(), m.BotsMemoryTab()).OnChange(owner.markDirty)
+			segmented(&rw.docTab, m.BotsSoulTab(), m.BotsSoulTab(), m.BotsMemoryTab()).OnChange(owner.markRolesDirty)
 			ui.Spacer()
-			curText := f.soul
-			if rw.docTab == 1 {
-				curText = f.memory
-			}
-			smallText(m.BotsDocBudget(len(strings.TrimSpace(curText))), p.faint, style.FontFeatures("tnum"))
+			ui.Text(func() string {
+				rw.formSig().Get()
+				curText := f.soul
+				if rw.docTab == 1 {
+					curText = f.memory
+				}
+				return m.BotsDocBudget(len(strings.TrimSpace(curText)))
+			}).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.FontFeatures("tnum"))
 			if rw.docTab == 0 {
 				pressable(textButton(m.BotsSoulInsertTemplate())).OnClick(func() {
 					f.soul = m.BotsSoulTemplateBody(cmp.Or(strings.TrimSpace(f.name), m.BotsNewTitle()))
 					f.soulDirty = true
-					owner.markDirty()
+					owner.markRolesDirty()
 				})
-			} else if strings.TrimSpace(f.memory) != "" {
-				pressable(textButton(m.BotsMemoryClear())).OnClick(func() {
-					f.memory = ""
-					f.memoryDirty = true
-					owner.markDirty()
+			} else {
+				ui.Show(func() bool {
+					rw.formSig().Get()
+					return strings.TrimSpace(f.memory) != ""
+				}, func() {
+					pressable(textButton(m.BotsMemoryClear())).OnClick(func() {
+						f.memory = ""
+						f.memoryDirty = true
+						owner.markRolesDirty()
+					})
 				})
 			}
 		})
 
 		fileName, hint := "SOUL.md", m.BotsSoulHint()
 		if rw.docTab == 0 {
-			fieldArea(&f.soul, m.BotsSoulPlaceholder(), sz(168)).OnChange(func() { f.soulDirty = true; owner.markDirty() })
+			fieldArea(&f.soul, m.BotsSoulPlaceholder(), sz(168)).Key("role-soul").OnChange(func() { f.soulDirty = true; rw.bumpForm() })
 		} else {
 			fileName, hint = "MEMORY.md", m.BotsMemoryHint()
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				var in *ui.TextInputElement
 				ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 					in = fieldInput(&f.memoryQuick, m.BotsMemoryQuickPlaceholder())
+					in.Element.Key("role-memory-quick")
 				})
 				add := func() {
 					if strings.TrimSpace(f.memoryQuick) == "" {
@@ -1320,13 +1377,16 @@ func (a *app) rolesDocsCard(m locales.Messages, f *roleFormState) {
 					f.memory = appendRoleMemoryNote(f.memory, f.memoryQuick)
 					f.memoryQuick = ""
 					f.memoryDirty = true
-					owner.markDirty()
+					owner.markRolesDirty()
 				}
-				in.OnChange(owner.markDirty)
+				in.OnChange(rw.bumpForm)
 				in.OnSubmit(add)
-				pressable(textButton(m.BotsChipAdd())).Disabled(strings.TrimSpace(f.memoryQuick) == "").OnClick(add)
+				pressable(textButton(m.BotsChipAdd())).Disabled(func() bool {
+					rw.formSig().Get()
+					return strings.TrimSpace(f.memoryQuick) == ""
+				}).OnClick(add)
 			})
-			fieldArea(&f.memory, m.BotsMemoryPlaceholder(), sz(152)).OnChange(func() { f.memoryDirty = true; owner.markDirty() })
+			fieldArea(&f.memory, m.BotsMemoryPlaceholder(), sz(152)).Key("role-memory").OnChange(func() { f.memoryDirty = true; rw.bumpForm() })
 		}
 
 		// 底部档案路径与说明：已保存机器人点击路径直接在访达中打开 bots/<id>/ 文件夹
@@ -1446,7 +1506,12 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 				f.avatarPicker.toggle(previewRef, winkfold.DefaultPackBot)
 				owner.markDirty()
 			}, func() {
-				owner.roleAvatarView(f.avatarPreview, previewSHA, f.id, f.name, f.color, tileLarge(), nil)
+				ui.DynamicOn(func() string {
+					owner.rolesWin.formSig().Get()
+					return f.name
+				}, func(name string) {
+					owner.roleAvatarView(f.avatarPreview, previewSHA, f.id, name, f.color, tileLarge(), nil)
+				})
 			})
 			ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 				hasCustom := f.avatarPreview != nil || (f.avatar != "" && !f.avatarRemove)
@@ -1487,11 +1552,11 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 		ui.Row().Style(style.Gap(12)).Children(func() {
 			ui.Column().Style(style.Gap(4), style.Grow(1), style.Basis(0)).Children(func() {
 				rolesFieldLabel(m.BotsNameLabel())
-				fieldInput(&f.name, m.BotsNamePlaceholder()).OnChange(owner.markDirty)
+				fieldInput(&f.name, m.BotsNamePlaceholder()).Key("role-name").OnChange(owner.rolesWin.bumpForm)
 			})
 			ui.Column().Style(style.Gap(4), style.Grow(1), style.Basis(0)).Children(func() {
 				rolesFieldLabel(m.BotsSummaryLabel())
-				fieldInput(&f.desc, m.BotsSummaryPlaceholder()).OnChange(owner.markDirty)
+				fieldInput(&f.desc, m.BotsSummaryPlaceholder()).Key("role-desc").OnChange(owner.rolesWin.bumpForm)
 			})
 		})
 

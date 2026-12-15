@@ -1168,6 +1168,9 @@ func fieldBox(sig *ui.Signal[string], value *string, placeholder string, width, 
 		}
 	}
 	box := ui.Row().Style(attrs...)
+	// 边框算在高度里。聚焦才加上时框会高 2px，包着它的对话框跟着居中，整块跳一下；
+	// 先挂焦点样式再构子元素，确保首帧挂载即聚焦时外框立刻带焦点环。
+	fieldBorder(box, false, p.fill, style.Palette.Focus)
 	var in *ui.TextInputElement
 	box.Children(func() {
 		in = ui.TextInputBase(sig).Placeholder(placeholder)
@@ -1224,8 +1227,6 @@ func fieldBox(sig *ui.Signal[string], value *string, placeholder string, width, 
 			trailing()
 		}
 	})
-	// 边框算在高度里。聚焦才加上时框会高 2px，包着它的对话框跟着居中，整块跳一下。
-	fieldBorder(box, false, p.fill, style.Palette.Focus)
 	return in
 }
 
@@ -1244,6 +1245,7 @@ func fieldAreaSig(sig *ui.Signal[string], placeholder string, height float32) *u
 	_, p := curPalette()
 	// 内边距放在 TextArea 自身而不是外层 box：这样自带滚动条贴近边框内侧，文字也留出右侧间距不压滚动条。
 	box := ui.Column().Style(style.Radius(rControl), style.Background(p.fill))
+	fieldBorder(box, false, p.fill, style.Palette.Focus)
 	var in *ui.TextAreaElement
 	box.Children(func() {
 		in = ui.TextAreaBase(sig).Placeholder(placeholder)
@@ -1254,7 +1256,6 @@ func fieldAreaSig(sig *ui.Signal[string], placeholder string, height float32) *u
 			style.Radius(max(rControl-focusRing, 0)),
 		)
 	})
-	fieldBorder(box, false, p.fill, style.Palette.Focus)
 	return in
 }
 
