@@ -587,7 +587,7 @@ func (a *app) quickDialog() {
 			case n == 0:
 				ui.Text(m.FilesNoMatches()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 			default:
-				ui.ScrollView().Style(style.MaxHeight(420)).Children(func() {
+				ui.ScrollView().TrackScroll(a.scrollSlot("quick", fmt.Sprint(q.tab, ":", q.query))).Style(style.MaxHeight(420)).Children(func() {
 					ui.Column().Style(style.Gap(2)).Children(func() {
 						k := 0
 						for i, it := range items {

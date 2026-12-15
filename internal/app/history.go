@@ -640,6 +640,7 @@ type historyResumePicker struct {
 	request   appRequest
 	session   history.Session
 	onResumed func()
+	scroll    *ui.ScrollState
 }
 
 func (a *app) historyResumeDialog() {
@@ -662,7 +663,10 @@ func (a *app) historyResumeDialog() {
 	ui.Dialog(openSig, func(panel ui.Element) {
 		ui.Column().Style(style.Width(sz(440)), style.Gap(12)).Children(func() {
 			titleText(m.HistoryChooseWorkspace(), fsTitle)
-			ui.ScrollView().Style(style.MaxHeight(sz(320))).Children(func() {
+			if p.scroll == nil {
+				p.scroll = ui.NewScrollState()
+			}
+			ui.ScrollView().TrackScroll(p.scroll).Style(style.MaxHeight(sz(320))).Children(func() {
 				ui.Column().Style(style.Gap(4)).Children(func() {
 					any := false
 					for _, w := range a.workspaces {

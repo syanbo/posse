@@ -526,6 +526,9 @@ func (a *app) build() {
 		}
 		a.scheduleDialog()
 		a.newDiscussionDialog()
+		a.editDiscussionDialog()
+		a.memberDialog()
+		a.roleMultiPickerDialog()
 		a.tracesDialog()
 		a.skillChangeDialog()
 		a.skillInstallDialog()
@@ -550,9 +553,6 @@ func (a *app) build() {
 		a.sigs.inBuild++
 		defer func() { a.sigs.inBuild-- }()
 		a.historyResumeDialog()
-		a.editDiscussionDialog()
-		a.memberDialog()
-		a.roleMultiPickerDialog()
 		a.quickDialog()
 		a.themePickerDialog(themePickerHostMain)
 		a.defDialog()
@@ -635,9 +635,6 @@ func (a *app) openLegacyDialogsMask() uint32 {
 		}
 	}
 	set(0, a.history.resumePicker != nil)
-	set(3, a.disc.edit.open)
-	set(4, a.disc.form.open)
-	set(5, a.rolesOwner().roles.multiPicker.open)
 	set(6, a.quick.open)
 	set(7, owner.themePick.open && owner.themePick.host == themePickerHostMain)
 	set(8, a.defPick.open)
@@ -660,6 +657,9 @@ func (a *app) openSelfReactiveDialogsMask() uint32 {
 	}
 	set(1, a.sched.editing)
 	set(2, a.disc.newOpen)
+	set(3, a.disc.edit.open && a.disc.d != nil)
+	set(4, a.disc.form.open && a.disc.d != nil)
+	set(5, a.rolesOwner().roles.multiPicker.open)
 	set(14, a.traces.open)
 	set(15, a.skillChange.open)
 	set(16, a.skillInstall.open)
@@ -2249,7 +2249,7 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 	}
 	if where == "" && !renamingParked {
 		if ws := a.workspace(w.ID); ws != nil {
-			a.reorderableTab(row, ws, term.ID, -1)
+			a.reorderableTab(row, ws, term.ID, -1, false)
 		}
 	}
 	if !renamingParked {
@@ -2595,7 +2595,7 @@ func (a *app) reorderable(e, handle ui.Element, id string) {
 		}
 		e.Repaint()
 	})
-	dropMarkLive(e, overSide, false)
+	dropMarkLive(e, overSide, false, false)
 	e.OnDrop(func(d projectDrag, _ ui.Point) {
 		overSide.Set(0)
 		if d.id == id {
@@ -2619,7 +2619,7 @@ type tabDrag struct{ ws, key string }
 // reorderableTab 让标签栏的标签（col 是第几格）或侧栏的会话行（col 为 -1）可以拖动：
 // 拖到同类的标签上排序，终端的顺序标签栏和侧栏共用（ui.json 的 termOrder），文件的随打开的文件存；
 // 落在别的格的标签上还移进那一格。样子和拖项目一样，标签栏里的落点画成竖线。
-func (a *app) reorderableTab(e ui.Element, w *workspace, key string, col int) {
+func (a *app) reorderableTab(e ui.Element, w *workspace, key string, col int, marked bool) {
 	e.Drag(tabDrag{w.ID, key})
 	dragging := ui.NewSignal(false)
 	if col < 0 {
@@ -2649,7 +2649,7 @@ func (a *app) reorderableTab(e ui.Element, w *workspace, key string, col int) {
 		}
 		e.Repaint()
 	})
-	dropMarkLive(e, overSide, overAcross)
+	dropMarkLive(e, overSide, overAcross, marked)
 	e.OnDrop(func(g tabDrag, _ ui.Point) {
 		overSide.Set(0)
 		if g.ws != w.ID || g.key == key {
@@ -2692,9 +2692,13 @@ func (a *app) reorderTabs(w *workspace, from, to string) {
 	}
 }
 
-func dropMarkLive(e ui.Element, side *ui.Signal[int], across bool) {
+func dropMarkLive(e ui.Element, side *ui.Signal[int], across, marked bool) {
 	accent := style.Palette.Accent
+	// DrawOver 为单回调：把分栏焦点底线（tabMark）与拖拽落点线合在同一回调里，避免互盖。
 	e.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if marked {
+			p.Fill(ui.Rect{X: r.X + 8, Y: r.Y + r.H - 2, W: r.W - 16, H: 2}, accent, 1)
+		}
 		v := side.Peek()
 		if v == 0 {
 			return
@@ -3912,7 +3916,7 @@ func (a *app) firstRun() {
 }
 
 func (a *app) emptyWorkspace(w *workspace) {
-	sc := ui.ScrollView().Key("empty-workspace").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
+	sc := ui.ScrollView().Key("empty-workspace").TrackScroll(a.scrollSlot("empty-ws", w.ID)).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
 	size := sc.Size()
 	agents := a.agentChoices()
 	calcWidth := func(vp ui.Size) float32 {
@@ -4157,9 +4161,7 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 	}
 	row.OnHover(rowHovered.Set)
 	a.revealTab(row, i, term.ID, active)
-	if active && focused && a.splitShown() {
-		tabMark(row)
-	}
+	marked := active && focused && a.splitShown()
 	rowBg := t.Resolve(baseBg)
 	status := ""
 	if term.AgentState != nil && term.Running || term.Lost {
@@ -4271,8 +4273,12 @@ func (a *app) tab(w *workspace, term terminalInfo, i int, active, focused bool) 
 		})
 	})
 	// 改名时不能拖：在输入框里拖着选文字会变成拖标签
-	if !renaming {
-		a.reorderableTab(row, w, term.ID, i)
+	if renaming {
+		if marked {
+			tabMark(row)
+		}
+	} else {
+		a.reorderableTab(row, w, term.ID, i, marked)
 	}
 	row.OnClick(func() {
 		if i == a.parkedPreviewCol(w) {
@@ -4821,6 +4827,7 @@ func confirmButton(b ui.Element) ui.Element {
 func (a *app) newWorkspaceDialog() {
 	openSig := a.dialogOpenSig(&a.creating, func() { a.newLaunchOpen = false })
 	ui.Dialog(openSig, func(panel ui.Element) {
+		needFocus := true
 		a.reactive(func() {
 			if !a.creating {
 				return
@@ -4907,8 +4914,12 @@ func (a *app) newWorkspaceDialog() {
 					}
 				})
 				nameIn := fieldInput(&a.newName, m.NewWorkspaceNamePlaceholder())
+				nameIn.Key("newws-name")
 				nameIn.OnSubmit(submit)
-				nameIn.Element.AutoFocus()
+				if needFocus {
+					needFocus = false
+					nameIn.Element.AutoFocus()
+				}
 				labels := agentTitles(choices)
 				labels[0] = m.NewWorkspaceOnly()
 				leads := make([]func(), len(choices))
@@ -4939,7 +4950,9 @@ func (a *app) newWorkspaceDialog() {
 					} else {
 						a.newLaunchOpen = false
 					}
-					fieldInput(&a.newPrompt, m.NewWorkspacePromptPlaceholder()).OnSubmit(submit)
+					promptIn := fieldInput(&a.newPrompt, m.NewWorkspacePromptPlaceholder())
+					promptIn.Key("newws-prompt")
+					promptIn.OnSubmit(submit)
 				} else {
 					a.newLaunchOpen = false
 				}

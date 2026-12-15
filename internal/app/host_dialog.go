@@ -125,6 +125,8 @@ func (a *app) hostDialog() {
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
 		panel.Key("host-dialog")
+		focusGen := ^uint64(0)
+		addScroll := ui.NewScrollState()
 		ui.Watch(openSig.Get, func(on, prev bool) {
 			if prev && !on {
 				if d.saving {
@@ -241,6 +243,8 @@ func (a *app) hostDialog() {
 						scroll.TrackScroll(d.tabScroll[d.tab])
 					}
 					d.lastTab = d.tab
+				} else {
+					scroll.TrackScroll(addScroll)
 				}
 				if isEdit && !onOverview && d.overviewH > 0 {
 					overviewH := d.overviewH
@@ -264,7 +268,11 @@ func (a *app) hostDialog() {
 							inp := fieldInput(&d.target, m.HostFieldTargetPlaceholder()).OnChange(func() {
 								a.onHostTargetChanged(m, d)
 							}).OnSubmit(doSubmit)
-							inp.Element.Label(m.HostFieldTarget()).AutoFocus()
+							inp.Element.Key("host-target").Label(m.HostFieldTarget())
+							if focusGen != d.gen {
+								focusGen = d.gen
+								inp.Element.AutoFocus()
+							}
 							if msg := d.fieldErr["target"]; msg != "" {
 								smallText(msg, s.Palette.Danger)
 							} else {
@@ -328,7 +336,7 @@ func (a *app) hostDialog() {
 								d.nameTouched = strings.TrimSpace(d.name) != ""
 								revalidate()
 							}).OnSubmit(doSubmit)
-							inp.Element.Label(m.HostFieldName())
+							inp.Element.Key("host-name").Label(m.HostFieldName())
 							if msg := d.fieldErr["name"]; msg != "" {
 								smallText(msg, s.Palette.Danger)
 							}
@@ -363,7 +371,7 @@ func (a *app) hostDialog() {
 								})
 								ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 									inp := fieldInput(&d.icon, m.ProjectIconTextPlaceholder()).OnSubmit(doSubmit)
-									inp.Element.Label(m.HostFieldIcon())
+									inp.Element.Key("host-icon").Label(m.HostFieldIcon())
 								})
 							})
 							pickLabel := m.ProjectIconChooseImage()

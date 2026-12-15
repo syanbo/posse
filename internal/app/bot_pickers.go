@@ -151,118 +151,115 @@ func (a *app) roleMultiPickerDialog() {
 	c := ui.Current()
 	owner := a.rolesOwner()
 	mp := &owner.roles.multiPicker
-	if !mp.open {
-		return
-	}
-	closePicker := func() {
-		mp.open = false
+	openSig := owner.dialogOpenSig(&mp.open, func() {
 		mp.onConfirm = nil
-		owner.markDirty()
-	}
-	openSig := ui.NewSignal(true)
-	ui.Watch(openSig.Get, func(on, _ bool) {
-		if !on && mp.open {
-			closePicker()
-		}
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
 		panel.Key("role-multi-picker")
-		p, m := colors(currentTheme(c)), L()
-		roles := owner.availableGlobalRoles()
-		ui.Column().Style(s.Width(sz(380)), s.Gap(12)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				title := mp.title
-				if title == "" {
-					title = m.BotsModalPickRecipients()
-				}
-				titleText(title, fsTitle)
-				ui.Spacer()
-				iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall).OnClick(func() {
-					openSig.Set(false)
-				})
-			})
-
-			in := fieldInput(&mp.search, m.BotsPickMultiPlaceholder())
-			in.OnChange(owner.markDirty)
-			if mp.focusSearch {
-				in.AutoFocus()
-				mp.focusSearch = false
+		listScroll := ui.NewScrollState()
+		needFocus := true
+		owner.reactive(func() {
+			if !mp.open {
+				return
 			}
-
-			q := strings.ToLower(strings.TrimSpace(mp.search))
-			filtered := make([]store.Bot, 0, len(roles))
-			for _, r := range roles {
-				if q != "" &&
-					!strings.Contains(strings.ToLower(r.Name), q) &&
-					!strings.Contains(strings.ToLower(r.Description), q) &&
-					!strings.Contains(strings.ToLower(r.Agent), q) {
-					continue
-				}
-				filtered = append(filtered, r)
-			}
-
-			ui.ScrollView().Key("rmp-list").Style(s.MaxHeight(sz(280))).Children(func() {
-				ui.Column().Style(s.Gap(4)).Children(func() {
-					if len(filtered) == 0 {
-						ui.Text(m.BotsModalNoMatches()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
-						return
+			p, m := colors(currentTheme(c)), L()
+			roles := owner.availableGlobalRoles()
+			ui.Column().Style(s.Width(sz(380)), s.Gap(12)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					title := mp.title
+					if title == "" {
+						title = m.BotsModalPickRecipients()
 					}
-					for _, r := range filtered {
-						r := r
-						checked := slices.Contains(mp.selected, r.ID)
-						atLimit := !checked && mp.maxSelect > 0 && len(mp.selected) >= mp.maxSelect
-						row := ui.Row().Key("rmp-row-"+r.ID).Style(s.Padding(6, 8), s.Gap(8), s.Radius(rControl), s.Align(s.Center), hoverColorTransition).Role(ui.RoleButton).Focusable().Disabled(atLimit)
-						if checked {
-							row.Style(s.Background(p.tint))
-						} else {
-							row.Style(s.Background(s.Transparent), s.Hover(s.Background(p.wash)))
+					titleText(title, fsTitle)
+					ui.Spacer()
+					iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall).OnClick(func() {
+						openSig.Set(false)
+					})
+				})
+
+				in := fieldInput(&mp.search, m.BotsPickMultiPlaceholder()).Key("rmp-search")
+				in.OnChange(owner.markDirty)
+				if needFocus || mp.focusSearch {
+					in.AutoFocus()
+					needFocus = false
+					mp.focusSearch = false
+				}
+
+				q := strings.ToLower(strings.TrimSpace(mp.search))
+				filtered := make([]store.Bot, 0, len(roles))
+				for _, r := range roles {
+					if q != "" &&
+						!strings.Contains(strings.ToLower(r.Name), q) &&
+						!strings.Contains(strings.ToLower(r.Description), q) &&
+						!strings.Contains(strings.ToLower(r.Agent), q) {
+						continue
+					}
+					filtered = append(filtered, r)
+				}
+
+				ui.ScrollView().Key("rmp-list").TrackScroll(listScroll).Style(s.MaxHeight(sz(280))).Children(func() {
+					ui.Column().Style(s.Gap(4)).Children(func() {
+						if len(filtered) == 0 {
+							ui.Text(m.BotsModalNoMatches()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
+							return
 						}
-						row.Children(func() {
-							boxBg := p.fill
+						for _, r := range filtered {
+							r := r
+							checked := slices.Contains(mp.selected, r.ID)
+							atLimit := !checked && mp.maxSelect > 0 && len(mp.selected) >= mp.maxSelect
+							row := ui.Row().Key("rmp-row-"+r.ID).Style(s.Padding(6, 8), s.Gap(8), s.Radius(rControl), s.Align(s.Center), hoverColorTransition).Role(ui.RoleButton).Focusable().Disabled(atLimit)
 							if checked {
-								boxBg = s.Palette.Accent
+								row.Style(s.Background(p.tint))
+							} else {
+								row.Style(s.Background(s.Transparent), s.Hover(s.Background(p.wash)))
 							}
-							ui.Box().Style(s.Width(sz(16)), s.Height(sz(16)), s.Radius(rSmall), s.Background(boxBg), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+							row.Children(func() {
+								boxBg := p.fill
 								if checked {
-									ui.Icon(iconCheck).Style(s.FontSize(fsSmall), s.TextColor(white))
+									boxBg = s.Palette.Accent
 								}
+								ui.Box().Style(s.Width(sz(16)), s.Height(sz(16)), s.Radius(rSmall), s.Background(boxBg), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+									if checked {
+										ui.Icon(iconCheck).Style(s.FontSize(fsSmall), s.TextColor(white))
+									}
+								})
+								owner.roleAvatar(r, smallIcon())
+								ui.Column().Style(s.Gap(2), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
+									ui.Text(r.Name).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)), s.SingleLine(true))
+									if desc := strings.TrimSpace(r.Description); desc != "" {
+										ui.Text(desc).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+									}
+								})
+								roleMenuTail(m, r)
 							})
-							owner.roleAvatar(r, smallIcon())
-							ui.Column().Style(s.Gap(2), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
-								ui.Text(r.Name).Style(s.FontSize(fsBody), s.FontWeight(s.Weight(fwMedium)), s.SingleLine(true))
-								if desc := strings.TrimSpace(r.Description); desc != "" {
-									ui.Text(desc).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							row.OnClick(func() {
+								if checked {
+									mp.selected = slices.DeleteFunc(mp.selected, func(id string) bool { return id == r.ID })
+								} else if mp.maxSelect <= 0 || len(mp.selected) < mp.maxSelect {
+									mp.selected = append(mp.selected, r.ID)
 								}
+								owner.markDirty()
 							})
-							roleMenuTail(m, r)
-						})
-						row.OnClick(func() {
-							if checked {
-								mp.selected = slices.DeleteFunc(mp.selected, func(id string) bool { return id == r.ID })
-							} else if mp.maxSelect <= 0 || len(mp.selected) < mp.maxSelect {
-								mp.selected = append(mp.selected, r.ID)
-							}
-							owner.markDirty()
-						})
-					}
+						}
+					})
 				})
-			})
 
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
-				pressable(textButton(m.BotsManageMenu())).OnClick(func() {
-					openSig.Set(false)
-					owner.openRolesWindow()
-				})
-				ui.Spacer()
-				ui.Text(m.BotsModalSelectedCount(len(mp.selected))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				pressable(accentButton(m.BotsModalConfirm())).OnClick(func() {
-					cb := mp.onConfirm
-					picked := slices.Clone(mp.selected)
-					openSig.Set(false)
-					if cb != nil {
-						cb(picked)
-					}
-					owner.markDirty()
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+					pressable(textButton(m.BotsManageMenu())).OnClick(func() {
+						openSig.Set(false)
+						owner.openRolesWindow()
+					})
+					ui.Spacer()
+					ui.Text(m.BotsModalSelectedCount(len(mp.selected))).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					pressable(accentButton(m.BotsModalConfirm())).OnClick(func() {
+						cb := mp.onConfirm
+						picked := slices.Clone(mp.selected)
+						openSig.Set(false)
+						if cb != nil {
+							cb(picked)
+						}
+						owner.markDirty()
+					})
 				})
 			})
 		})

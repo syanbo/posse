@@ -813,9 +813,7 @@ func (a *app) docTab(w *workspace, v *filesView, d *fileDoc, detail string, i in
 		a.markDirty()
 	}).Key("tab:" + docKey(d))
 	a.revealTab(row, i, docKey(d), active)
-	if active && focused && a.splitShown() {
-		tabMark(row)
-	}
+	marked := active && focused && a.splitShown()
 	row.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind != ui.PointerPress {
 			return
@@ -830,7 +828,7 @@ func (a *app) docTab(w *workspace, v *filesView, d *fileDoc, detail string, i in
 		}
 	})
 	contextMenu(row, func(m *popMenu) { a.docTabMenu(m, v, d) })
-	a.reorderableTab(row, w, docKey(d), i)
+	a.reorderableTab(row, w, docKey(d), i, marked)
 	row.OnClick(func() {
 		if !(active && focused) {
 			prev := a.currentKey(w)

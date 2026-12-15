@@ -4575,12 +4575,6 @@ func (a *app) projectByName(name string) *project {
 	return nil
 }
 
-func (a *app) newDiscussionDialog() {
-	a.reactive(func() {
-		a.newDiscussionDialogBody()
-	})
-}
-
 func discLabeledField(label string, body func()) {
 	ui.Column().Style(style.Gap(6)).Children(func() {
 		if label != "" {
@@ -4605,76 +4599,83 @@ func (a *app) discWorkspacePicker(m locales.Messages, isGit bool, mode *int, wor
 	})
 }
 
-func (a *app) newDiscussionDialogBody() {
-	m := L()
+func (a *app) newDiscussionDialog() {
 	b := &a.disc
-	if !b.newOpen {
-		return
-	}
-	openSig := ptrSignal(&b.newOpen, a.markDirty)
+	openSig := a.dialogOpenSig(&b.newOpen)
 	ui.Dialog(openSig, func(_ ui.Element) {
-		titleSig := ptrSignal(&b.newTitle, nil)
-		worktreeSig := ptrSignal(&b.newWorktree, nil)
-		ui.Column().Style(style.Width(460), style.Gap(12)).Children(func() {
-			titleText(m.DiscNewTitle(), fsTitle)
-			fieldInputSig(titleSig, m.DiscTitlePlaceholder()).AutoFocus()
-			fieldArea(&b.newDesc, m.DiscDescPlaceholder(), 72)
-			discLabeledField(m.DiscProject(), func() {
-				a.projectSelect(&b.newProj, func() { b.newWS, b.newMode = "", 0; a.markDirty() })
-			})
-			p := a.projectByName(b.newProj)
-			isGit := p != nil && p.Kind == "git"
-			if !isGit {
-				b.newMode = 0
+		needFocus := true
+		a.reactive(func() {
+			if !b.newOpen {
+				return
 			}
-			if p != nil {
-				workspaces := a.byProject[p.ID]
-				if len(workspaces) > 0 && !slices.ContainsFunc(workspaces, func(w workspace) bool { return w.Label == b.newWS }) {
-					b.newWS = workspaces[0].Label
+			m := L()
+			titleSig := ptrSignal(&b.newTitle, nil)
+			worktreeSig := ptrSignal(&b.newWorktree, nil)
+			ui.Column().Style(style.Width(460), style.Gap(12)).Children(func() {
+				titleText(m.DiscNewTitle(), fsTitle)
+				titleIn := fieldInputSig(titleSig, m.DiscTitlePlaceholder()).Key("disc-new-title")
+				if needFocus {
+					needFocus = false
+					titleIn.AutoFocus()
 				}
-				a.discWorkspacePicker(m, isGit, &b.newMode, worktreeSig, &b.newWS, workspaces, m.DiscDefaultWorkspace(), m.DiscDefaultWorkspace(), m.DiscDefaultWorkspaceNote())
-			}
-			ready := func() bool {
-				return strings.TrimSpace(titleSig.Get()) != "" && p != nil && (b.newMode == 0 || strings.TrimSpace(worktreeSig.Get()) != "")
-			}
-			dialogFooter(m.CommonCancel(), func() {
-				b.newOpen, b.newBusy = false, false
-				openSig.Set(false)
-				a.markDirty()
-			}, func() {
-				pressable(accentButton(m.DiscCreate()).Disabled(func() bool { return !ready() || b.newBusy })).OnClick(func() {
-					if !ready() || b.newBusy {
-						return
+				fieldArea(&b.newDesc, m.DiscDescPlaceholder(), 72).Key("disc-new-desc")
+				discLabeledField(m.DiscProject(), func() {
+					a.projectSelect(&b.newProj, func() { b.newWS, b.newMode = "", 0; a.markDirty() })
+				})
+				p := a.projectByName(b.newProj)
+				isGit := p != nil && p.Kind == "git"
+				if !isGit {
+					b.newMode = 0
+				}
+				if p != nil {
+					workspaces := a.byProject[p.ID]
+					if len(workspaces) > 0 && !slices.ContainsFunc(workspaces, func(w workspace) bool { return w.Label == b.newWS }) {
+						b.newWS = workspaces[0].Label
 					}
-					b.newBusy = true
-					clientID := b.newClient
-					params := map[string]any{"title": strings.TrimSpace(b.newTitle), "description": strings.TrimSpace(b.newDesc), "project": p.ID, "clientId": clientID}
-					if isGit && b.newMode == 1 {
-						params["worktree"] = strings.TrimSpace(b.newWorktree)
-					} else if w := a.workspaceByLabel(b.newWS); w != nil {
-						params["workspace"] = w.ID
-					}
-					q := a.discussionRequest()
-					go func() {
-						var d discSummary
-						err := q.call("discussion.create", params, &d, 30*time.Second)
-						if err != nil {
-							q.update(func() {
-								if q.app.disc.newClient == clientID {
-									q.app.disc.newBusy = false
-								}
-							})
+					a.discWorkspacePicker(m, isGit, &b.newMode, worktreeSig, &b.newWS, workspaces, m.DiscDefaultWorkspace(), m.DiscDefaultWorkspace(), m.DiscDefaultWorkspaceNote())
+				}
+				ready := func() bool {
+					return strings.TrimSpace(titleSig.Get()) != "" && p != nil && (b.newMode == 0 || strings.TrimSpace(worktreeSig.Get()) != "")
+				}
+				dialogFooter(m.CommonCancel(), func() {
+					b.newOpen, b.newBusy = false, false
+					openSig.Set(false)
+					a.markDirty()
+				}, func() {
+					pressable(accentButton(m.DiscCreate()).Disabled(func() bool { return !ready() || b.newBusy })).OnClick(func() {
+						if !ready() || b.newBusy {
 							return
 						}
-						q.refresh()
-						q.update(func() {
-							if q.app.disc.newClient == clientID {
-								q.app.disc.newOpen, q.app.disc.newBusy = false, false
+						b.newBusy = true
+						clientID := b.newClient
+						params := map[string]any{"title": strings.TrimSpace(b.newTitle), "description": strings.TrimSpace(b.newDesc), "project": p.ID, "clientId": clientID}
+						if isGit && b.newMode == 1 {
+							params["worktree"] = strings.TrimSpace(b.newWorktree)
+						} else if w := a.workspaceByLabel(b.newWS); w != nil {
+							params["workspace"] = w.ID
+						}
+						q := a.discussionRequest()
+						go func() {
+							var d discSummary
+							err := q.call("discussion.create", params, &d, 30*time.Second)
+							if err != nil {
+								q.update(func() {
+									if q.app.disc.newClient == clientID {
+										q.app.disc.newBusy = false
+									}
+								})
+								return
 							}
-							q.app.openDiscussion(d.Key)
-						})
-					}()
-					a.markDirty()
+							q.refresh()
+							q.update(func() {
+								if q.app.disc.newClient == clientID {
+									q.app.disc.newOpen, q.app.disc.newBusy = false, false
+								}
+								q.app.openDiscussion(d.Key)
+							})
+						}()
+						a.markDirty()
+					})
 				})
 			})
 		})
@@ -4682,43 +4683,51 @@ func (a *app) newDiscussionDialogBody() {
 }
 
 func (a *app) editDiscussionDialog() {
-	m := L()
 	b := &a.disc
 	f := &b.edit
-	if !f.open || b.d == nil {
+	openSig := a.dialogOpenCondSig(func() bool { return f.open && b.d != nil }, func() {
 		f.open = false
-		return
-	}
-	d := b.d
-	openSig := ptrSignal(&f.open, a.markDirty)
+	})
 	ui.Dialog(openSig, func(_ ui.Element) {
-		titleSig := ptrSignal(&f.title, nil)
-		ui.Column().Style(style.Width(460), style.Gap(12)).Children(func() {
-			titleText(m.DiscEditTitle(), fsTitle)
-			fieldInputSig(titleSig, m.DiscTitlePlaceholder()).AutoFocus()
-			fieldArea(&f.desc, m.DiscDescPlaceholder(), 72)
-			discLabeledField(m.DiscDefaultWorkspace(), func() {
-				wsList := a.byProject[d.info.ProjectID]
-				if d.info.BotID != "" && len(a.workspaces) > 0 {
-					wsList = a.workspaces
+		needFocus := true
+		a.reactive(func() {
+			if !f.open || b.d == nil {
+				return
+			}
+			m := L()
+			d := b.d
+			titleSig := ptrSignal(&f.title, nil)
+			ui.Column().Style(style.Width(460), style.Gap(12)).Children(func() {
+				titleText(m.DiscEditTitle(), fsTitle)
+				titleIn := fieldInputSig(titleSig, m.DiscTitlePlaceholder()).Key("disc-edit-title")
+				if needFocus {
+					needFocus = false
+					titleIn.AutoFocus()
 				}
-				chooseWorkspaceTitle(&f.ws, a.workspaceChoices(m, wsList), a.markDirty)
-			})
-			ready := func() bool { return strings.TrimSpace(titleSig.Get()) != "" }
-			closeDialog := func() { f.open = false; openSig.Set(false); a.markDirty() }
-			dialogFooter(m.CommonCancel(), closeDialog, func() {
-				pressable(accentButton(m.CommonSave()).Disabled(func() bool { return !ready() })).OnClick(func() {
-					if !ready() {
-						return
+				fieldArea(&f.desc, m.DiscDescPlaceholder(), 72).Key("disc-edit-desc")
+				discLabeledField(m.DiscDefaultWorkspace(), func() {
+					wsList := a.byProject[d.info.ProjectID]
+					if d.info.BotID != "" && len(a.workspaces) > 0 {
+						wsList = a.workspaces
 					}
-					f.open = false
-					openSig.Set(false)
-					params := map[string]any{"discussion": d.key, "title": strings.TrimSpace(f.title), "description": strings.TrimSpace(f.desc)}
-					if w := a.workspaceByLabel(f.ws); w != nil {
-						params["workspace"] = w.ID
-					}
-					go a.discussionRequest().discCall("discussion.update", params)
-					a.markDirty()
+					chooseWorkspaceTitle(&f.ws, a.workspaceChoices(m, wsList), a.markDirty)
+				})
+				ready := func() bool { return strings.TrimSpace(titleSig.Get()) != "" }
+				closeDialog := func() { f.open = false; openSig.Set(false); a.markDirty() }
+				dialogFooter(m.CommonCancel(), closeDialog, func() {
+					pressable(accentButton(m.CommonSave()).Disabled(func() bool { return !ready() })).OnClick(func() {
+						if !ready() {
+							return
+						}
+						f.open = false
+						openSig.Set(false)
+						params := map[string]any{"discussion": d.key, "title": strings.TrimSpace(f.title), "description": strings.TrimSpace(f.desc)}
+						if w := a.workspaceByLabel(f.ws); w != nil {
+							params["workspace"] = w.ID
+						}
+						go a.discussionRequest().discCall("discussion.update", params)
+						a.markDirty()
+					})
 				})
 			})
 		})
@@ -4789,203 +4798,211 @@ func memberDefaultName(d *discDetail, choices []string, i int) string {
 }
 
 func (a *app) memberDialog() {
-	m := L()
 	b := &a.disc
 	f := &b.form
-	if !f.open || b.d == nil {
+	openSig := a.dialogOpenCondSig(func() bool { return f.open && b.d != nil }, func() {
 		f.open = false
-		return
-	}
-	d := b.d
-	editing := d.member(f.id)
-	openSig := ptrSignal(&f.open, a.markDirty)
+	})
 	ui.Dialog(openSig, func(_ ui.Element) {
-		nameSig := ptrSignal(&f.name, nil)
-		worktreeSig := ptrSignal(&f.worktree, nil)
-		ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
-			title := m.DiscAddMemberTitle()
-			if editing != nil {
-				title = m.DiscEditMemberTitle()
+		needFocus := true
+		a.reactive(func() {
+			if !f.open || b.d == nil {
+				return
 			}
-			titleText(title, fsTitle)
-			choices := a.discussionAgentChoices()
-			// 成员现在用的 agent 停用了或没检测到时也列出来：只改职责、名字时不悄悄换掉它
-			if editing != nil && editing.Agent != "" && !slices.Contains(choices, editing.Agent) {
-				choices = append(choices, editing.Agent)
-			}
-			// 可选列表变了（检测完、停用了一家）时选中的那家不见了：退到第一个，并显示出来
-			if len(choices) > 0 && !slices.Contains(choices, f.agent) {
-				f.agent = choices[0]
-			}
-			isGit := false
-			for _, p := range a.projects {
-				if p.ID == d.info.ProjectID && p.Kind == "git" {
-					isGit = true
+			m := L()
+			d := b.d
+			editing := d.member(f.id)
+			nameSig := ptrSignal(&f.name, nil)
+			worktreeSig := ptrSignal(&f.worktree, nil)
+			ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
+				title := m.DiscAddMemberTitle()
+				if editing != nil {
+					title = m.DiscEditMemberTitle()
 				}
-			}
-			// 提交了还没结果时不能改：成功只关掉发出去的那份，不会关掉没发出去的修改
-			wsChoices := a.byProject[d.info.ProjectID]
-			if d.info.Mirror {
-				// 加入的讨论：工作区在这台电脑上任选，只存本机
-				wsChoices = nil
+				titleText(title, fsTitle)
+				choices := a.discussionAgentChoices()
+				// 成员现在用的 agent 停用了或没检测到时也列出来：只改职责、名字时不悄悄换掉它
+				if editing != nil && editing.Agent != "" && !slices.Contains(choices, editing.Agent) {
+					choices = append(choices, editing.Agent)
+				}
+				// 可选列表变了（检测完、停用了一家）时选中的那家不见了：退到第一个，并显示出来
+				if len(choices) > 0 && !slices.Contains(choices, f.agent) {
+					f.agent = choices[0]
+				}
+				isGit := false
 				for _, p := range a.projects {
-					wsChoices = append(wsChoices, a.byProject[p.ID]...)
+					if p.ID == d.info.ProjectID && p.Kind == "git" {
+						isGit = true
+					}
 				}
-				if f.ws == "" && len(wsChoices) > 0 {
-					f.ws = wsChoices[0].Label
+				// 提交了还没结果时不能改：成功只关掉发出去的那份，不会关掉没发出去的修改
+				wsChoices := a.byProject[d.info.ProjectID]
+				if d.info.Mirror {
+					// 加入的讨论：工作区在这台电脑上任选，只存本机
+					wsChoices = nil
+					for _, p := range a.projects {
+						wsChoices = append(wsChoices, a.byProject[p.ID]...)
+					}
+					if f.ws == "" && len(wsChoices) > 0 {
+						f.ws = wsChoices[0].Label
+					}
 				}
-			}
-			ui.Column().Style(style.Gap(12)).Disabled(f.busy).Children(func() {
-				if editing == nil && a == a.windowOwner() {
-					a.ensureRolesLoaded()
-					choicesCopy := slices.Clone(choices)
-					wsChoicesCopy := slices.Clone(wsChoices)
-					discLabeledField(m.GroupChatRoleFromLibrary(), func() {
-						roleEscaped := a.roleSelectButton(roleSelectOpts{
-							key:       "member-role-tpl-picker",
-							curBotID:  f.roleID,
-							allowNone: true,
-							noneLabel: m.BotsModalTemplateNone(),
-							fullWidth: true,
-							bordered:  true,
-							showPerm:  true,
-							disabled:  f.busy,
-							onSelect: func(roleID string) {
-								if roleID == "" {
-									f.roleID, f.permission = "", ""
-									a.markDirty()
-									return
-								}
-								rc := a.findGlobalRole(roleID)
-								if rc == nil {
-									return
-								}
-								f.roleID, f.name, f.role, f.permission = rc.ID, rc.Name, rc.Description, rc.Permission
-								if rc.Agent != "" && slices.Contains(choicesCopy, rc.Agent) {
-									f.agent, f.model, f.effort, f.modelLabel = rc.Agent, rc.Model, rc.Effort, ""
-									if agentCanConfigureModel(f.agent) && a.modelsSupported() {
-										a.ensureAgentModels(f.agent, false)
+				ui.Column().Style(style.Gap(12)).Disabled(f.busy).Children(func() {
+					if editing == nil && a == a.windowOwner() {
+						a.ensureRolesLoaded()
+						choicesCopy := slices.Clone(choices)
+						wsChoicesCopy := slices.Clone(wsChoices)
+						discLabeledField(m.GroupChatRoleFromLibrary(), func() {
+							roleEscaped := a.roleSelectButton(roleSelectOpts{
+								key:       "member-role-tpl-picker",
+								curBotID:  f.roleID,
+								allowNone: true,
+								noneLabel: m.BotsModalTemplateNone(),
+								fullWidth: true,
+								bordered:  true,
+								showPerm:  true,
+								disabled:  f.busy,
+								onSelect: func(roleID string) {
+									if roleID == "" {
+										f.roleID, f.permission = "", ""
+										a.markDirty()
+										return
 									}
-								} else if rc.Agent == "" {
-									f.model, f.effort, f.modelLabel = "", "", ""
-								}
-								if rc.DefaultWorkspaceID != "" {
-									for _, wc := range wsChoicesCopy {
-										if wc.ID == rc.DefaultWorkspaceID {
-											f.ws, f.mode = wc.Label, 0
-											break
+									rc := a.findGlobalRole(roleID)
+									if rc == nil {
+										return
+									}
+									f.roleID, f.name, f.role, f.permission = rc.ID, rc.Name, rc.Description, rc.Permission
+									if rc.Agent != "" && slices.Contains(choicesCopy, rc.Agent) {
+										f.agent, f.model, f.effort, f.modelLabel = rc.Agent, rc.Model, rc.Effort, ""
+										if agentCanConfigureModel(f.agent) && a.modelsSupported() {
+											a.ensureAgentModels(f.agent, false)
 										}
+									} else if rc.Agent == "" {
+										f.model, f.effort, f.modelLabel = "", "", ""
+									}
+									if rc.DefaultWorkspaceID != "" {
+										for _, wc := range wsChoicesCopy {
+											if wc.ID == rc.DefaultWorkspaceID {
+												f.ws, f.mode = wc.Label, 0
+												break
+											}
+										}
+									}
+									a.markDirty()
+								},
+							})
+							if roleEscaped {
+								f.open = true
+								ui.Current().Post(func() { openSig.Set(true) })
+							}
+						})
+					}
+					if len(choices) == 0 {
+						bodyText(m.TasksNoAgents(), style.TextColor(style.Palette.TextMuted))
+					} else {
+						pickerEscaped := a.agentModelPicker(agentModelPickerOpts{
+							key:       "disc-agent-model",
+							label:     m.DiscAgent(),
+							choices:   choices,
+							curAgent:  f.agent,
+							curPref:   agentLaunchPref{Model: f.model, ModelLabel: f.modelLabel, Effort: f.effort},
+							fullWidth: true,
+							hideFast:  true,
+							disabled:  f.busy,
+							onSelect: func(ag string, pref agentLaunchPref, _, _, _, _ bool) {
+								changedAgent := ag != f.agent
+								f.agent = ag
+								f.model, f.modelLabel, f.effort = pref.Model, pref.ModelLabel, pref.Effort
+								if changedAgent && editing == nil {
+									if idx := slices.Index(choices, ag); idx >= 0 {
+										f.name = memberDefaultName(d, choices, idx)
 									}
 								}
 								a.markDirty()
 							},
 						})
-						if roleEscaped {
+						if pickerEscaped {
 							f.open = true
 							ui.Current().Post(func() { openSig.Set(true) })
 						}
-					})
-				}
-				if len(choices) == 0 {
-					bodyText(m.TasksNoAgents(), style.TextColor(style.Palette.TextMuted))
-				} else {
-					pickerEscaped := a.agentModelPicker(agentModelPickerOpts{
-						key:       "disc-agent-model",
-						label:     m.DiscAgent(),
-						choices:   choices,
-						curAgent:  f.agent,
-						curPref:   agentLaunchPref{Model: f.model, ModelLabel: f.modelLabel, Effort: f.effort},
-						fullWidth: true,
-						hideFast:  true,
-						disabled:  f.busy,
-						onSelect: func(ag string, pref agentLaunchPref, _, _, _, _ bool) {
-							changedAgent := ag != f.agent
-							f.agent = ag
-							f.model, f.modelLabel, f.effort = pref.Model, pref.ModelLabel, pref.Effort
-							if changedAgent && editing == nil {
-								if idx := slices.Index(choices, ag); idx >= 0 {
-									f.name = memberDefaultName(d, choices, idx)
-								}
-							}
-							a.markDirty()
-						},
-					})
-					if pickerEscaped {
-						f.open = true
-						ui.Current().Post(func() { openSig.Set(true) })
 					}
-				}
-				fieldInputSig(nameSig, m.DiscMemberNamePlaceholder()).AutoFocus()
-				fieldArea(&f.role, m.DiscRolePlaceholder(), 56)
-				if agentCanConfigureModel(f.agent) && !a.modelsSupported() {
-					ui.Row().Style(style.Gap(8)).Children(func() {
-						ui.Box().Style(style.Grow(1), style.Basis(0)).Children(func() { fieldInput(&f.model, m.DiscModelPlaceholder()) })
-						ui.Box().Style(style.Grow(1), style.Basis(0)).Children(func() { fieldInput(&f.effort, m.DiscEffortPlaceholder()) })
-					})
-				}
-				note := m.DiscSharedDirNote()
-				switch {
-				case d.info.Mirror:
-					note = m.CollabLocalWorkspaceNote()
-				case !isGit:
-					note = m.DiscNoGitNote()
-				}
-				a.discWorkspacePicker(m, isGit, &f.mode, worktreeSig, &f.ws, wsChoices, "", m.DiscWorkDir(), note)
-				if d.collab != nil {
-					a.memberAccessField(d, f)
-				}
-				if editing != nil && editing.TaskID != "" {
-					ui.Column().Style(style.Gap(6)).Children(func() {
-						ui.Checkbox(ptrSignal(&f.applyNow, a.markDirty), m.DiscApplyNow()).Key("apply-now")
-						mutedText(m.DiscApplyNowNote(), style.LineHeight(1.45))
-					})
-				}
-			})
-			ready := func() bool {
-				return len(choices) > 0 && strings.TrimSpace(nameSig.Get()) != "" && (f.mode == 0 || strings.TrimSpace(worktreeSig.Get()) != "") &&
-					(f.access != 2 || f.accessValue() != "")
-			}
-			dialogFooter(m.CommonCancel(), func() { f.open = false; openSig.Set(false); a.markDirty() }, func() {
-				verb := m.DiscAddMember()
-				if editing != nil {
-					verb = m.CommonSave()
-				}
-				pressable(accentButton(verb).Disabled(func() bool { return !ready() || f.busy })).OnClick(func() {
-					if !ready() || f.busy {
-						return
+					nameIn := fieldInputSig(nameSig, m.DiscMemberNamePlaceholder()).Key("disc-member-name")
+					if needFocus {
+						needFocus = false
+						nameIn.AutoFocus()
 					}
-					f.busy, f.sent = true, f.content()
-					modelName, effortName := strings.TrimSpace(f.model), strings.TrimSpace(f.effort)
-					if agentCanConfigureModel(f.agent) && a.modelsSupported() {
-						lm := a.resolvedPrefModel(f.agent, agentLaunchPref{Model: f.model, Effort: f.effort})
-						modelName, effortName = lm.Name, lm.Effort
+					fieldArea(&f.role, m.DiscRolePlaceholder(), 56).Key("disc-member-role")
+					if agentCanConfigureModel(f.agent) && !a.modelsSupported() {
+						ui.Row().Style(style.Gap(8)).Children(func() {
+							ui.Box().Style(style.Grow(1), style.Basis(0)).Children(func() { fieldInput(&f.model, m.DiscModelPlaceholder()) })
+							ui.Box().Style(style.Grow(1), style.Basis(0)).Children(func() { fieldInput(&f.effort, m.DiscEffortPlaceholder()) })
+						})
 					}
-					params := map[string]any{"discussion": d.key, "name": strings.TrimSpace(f.name), "role": strings.TrimSpace(f.role),
-						"agent": f.agent, "model": modelName, "effort": effortName}
-					if f.roleID != "" {
-						params["botId"] = f.roleID
+					note := m.DiscSharedDirNote()
+					switch {
+					case d.info.Mirror:
+						note = m.CollabLocalWorkspaceNote()
+					case !isGit:
+						note = m.DiscNoGitNote()
 					}
-					if f.permission != "" {
-						params["permission"] = f.permission
-					}
+					a.discWorkspacePicker(m, isGit, &f.mode, worktreeSig, &f.ws, wsChoices, "", m.DiscWorkDir(), note)
 					if d.collab != nil {
-						params["access"] = f.accessValue()
+						a.memberAccessField(d, f)
 					}
-					if f.mode == 1 && isGit {
-						params["worktree"] = strings.TrimSpace(f.worktree)
-					} else if w := a.workspaceByLabel(f.ws); w != nil {
-						params["workspace"] = w.ID
+					if editing != nil && editing.TaskID != "" {
+						ui.Column().Style(style.Gap(6)).Children(func() {
+							ui.Checkbox(ptrSignal(&f.applyNow, a.markDirty), m.DiscApplyNow()).Key("apply-now")
+							mutedText(m.DiscApplyNowNote(), style.LineHeight(1.45))
+						})
 					}
-					method := "discussion.member.add"
+				})
+				ready := func() bool {
+					return len(choices) > 0 && strings.TrimSpace(nameSig.Get()) != "" && (f.mode == 0 || strings.TrimSpace(worktreeSig.Get()) != "") &&
+						(f.access != 2 || f.accessValue() != "")
+				}
+				dialogFooter(m.CommonCancel(), func() { f.open = false; openSig.Set(false); a.markDirty() }, func() {
+					verb := m.DiscAddMember()
 					if editing != nil {
-						method = "discussion.member.update"
-						params["member"] = editing.ID
-						params["applyNow"] = f.applyNow
-					} else {
-						params["clientId"] = f.client
+						verb = m.CommonSave()
 					}
-					go a.discussionRequest().submitMemberForm(method, params, f.client)
-					a.markDirty()
+					pressable(accentButton(verb).Disabled(func() bool { return !ready() || f.busy })).OnClick(func() {
+						if !ready() || f.busy {
+							return
+						}
+						f.busy, f.sent = true, f.content()
+						modelName, effortName := strings.TrimSpace(f.model), strings.TrimSpace(f.effort)
+						if agentCanConfigureModel(f.agent) && a.modelsSupported() {
+							lm := a.resolvedPrefModel(f.agent, agentLaunchPref{Model: f.model, Effort: f.effort})
+							modelName, effortName = lm.Name, lm.Effort
+						}
+						params := map[string]any{"discussion": d.key, "name": strings.TrimSpace(f.name), "role": strings.TrimSpace(f.role),
+							"agent": f.agent, "model": modelName, "effort": effortName}
+						if f.roleID != "" {
+							params["botId"] = f.roleID
+						}
+						if f.permission != "" {
+							params["permission"] = f.permission
+						}
+						if d.collab != nil {
+							params["access"] = f.accessValue()
+						}
+						if f.mode == 1 && isGit {
+							params["worktree"] = strings.TrimSpace(f.worktree)
+						} else if w := a.workspaceByLabel(f.ws); w != nil {
+							params["workspace"] = w.ID
+						}
+						method := "discussion.member.add"
+						if editing != nil {
+							method = "discussion.member.update"
+							params["member"] = editing.ID
+							params["applyNow"] = f.applyNow
+						} else {
+							params["clientId"] = f.client
+						}
+						go a.discussionRequest().submitMemberForm(method, params, f.client)
+						a.markDirty()
+					})
 				})
 			})
 		})

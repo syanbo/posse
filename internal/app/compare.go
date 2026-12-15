@@ -1071,6 +1071,7 @@ type pushState struct {
 	reload                                       uint64 // 预览重读进行中又来一次时，只采用最后一次
 	followFrom                                   string // 右边还显示着这个旧顶端、换 diff 还没回来
 	followGen                                    uint64
+	commitsScroll                                *ui.ScrollState
 }
 
 // openPush 推送当前分支。
@@ -1368,7 +1369,10 @@ func (a *app) pushDialog() {
 						mutedText(label, style.Padding(4))
 						return
 					}
-					ui.ScrollView().Style(style.Grow(1)).Children(func() {
+					if ps.commitsScroll == nil {
+						ps.commitsScroll = ui.NewScrollState()
+					}
+					ui.ScrollView().TrackScroll(ps.commitsScroll).Style(style.Grow(1)).Children(func() {
 						// 行之间不留缝，左边的竖线才连得起来
 						ui.Column().Children(func() {
 							for i, ci := range plan.Commits {

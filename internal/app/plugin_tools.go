@@ -525,6 +525,7 @@ func (a *app) drawPrefsToolBody(ts *pluginToolState) {
 
 func (a *app) drawFilesToolBody(ts *pluginToolState) {
 	owner := a.windowOwner()
+	listScroll := ui.NewScrollState()
 	owner.reactive(func() {
 		_, pal := curPalette()
 		m := L()
@@ -551,7 +552,7 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 				}()
 			})
 		})
-		ui.ScrollView().Key("tool-files-list").Style(style.Height(sz(280)), style.Width(style.Fill)).Children(func() {
+		ui.ScrollView().Key("tool-files-list").TrackScroll(listScroll).Style(style.Height(sz(280)), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 				for _, e := range ts.entries {
 					entry := e
@@ -655,6 +656,7 @@ func (a *app) drawHotspotToolBody(ts *pluginToolState) {
 
 func (a *app) drawAppsToolBody(ts *pluginToolState) {
 	owner := a.windowOwner()
+	listScroll := ui.NewScrollState()
 	m := L()
 	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 		ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
@@ -684,7 +686,7 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 	owner.reactive(func() {
 		_, pal := curPalette()
 		q := strings.ToLower(strings.TrimSpace(ts.appQuery))
-		ui.ScrollView().Key("tool-apps-list").Style(style.Height(sz(280)), style.Width(style.Fill)).Children(func() {
+		ui.ScrollView().Key("tool-apps-list").TrackScroll(listScroll).Style(style.Height(sz(280)), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 				for _, item := range ts.apps {
 					appItem := item

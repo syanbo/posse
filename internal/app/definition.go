@@ -78,6 +78,7 @@ type defPick struct {
 	defs    []files.Definition
 	sel     int
 	moved   bool // 这一帧用方向键换了选中项，要滚到它
+	scroll  *ui.ScrollState
 }
 
 // goToDefinition 找编辑器 off 处标识符的定义。
@@ -328,7 +329,10 @@ func (a *app) defDialog() {
 				ui.Text(p.word).Style(style.FontSize(fsCode), style.FontWeight(style.Weight(fwBold)), style.Font(monoFont))
 				ui.Text(L().FilesDefinitionCount(n)).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted))
 			})
-			ui.ScrollView().Style(style.MaxHeight(400)).Children(func() {
+			if p.scroll == nil {
+				p.scroll = ui.NewScrollState()
+			}
+			ui.ScrollView().TrackScroll(p.scroll).Style(style.MaxHeight(400)).Children(func() {
 				ui.Column().Style(style.Gap(2)).Children(func() {
 					for i, d := range p.defs {
 						idx := i

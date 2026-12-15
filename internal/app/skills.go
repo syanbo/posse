@@ -1079,6 +1079,7 @@ func (a *app) skillChangeDialog() {
 	v := &a.skillChange
 	openSig := a.dialogOpenSig(&v.open)
 	ui.Dialog(openSig, func(_ ui.Element) {
+		diffScroll := ui.NewScrollState()
 		a.reactive(func() {
 			t, p := curPalette()
 			m := L()
@@ -1097,7 +1098,7 @@ func (a *app) skillChangeDialog() {
 					bodyText(what, style.TextColor(style.Palette.TextMuted))
 					ui.Text(shortPath(ch.File)).Style(style.FontSize(fsSmall), style.Font(monoFont)).Selectable()
 				})
-				ui.ScrollView().Style(style.MaxHeight(sz(260))).Children(func() {
+				ui.ScrollView().TrackScroll(diffScroll).Style(style.MaxHeight(sz(260))).Children(func() {
 					ui.Column().Style(style.Padding(8, 0), style.Radius(rCard), style.Background(p.code)).Children(func() {
 						for _, l := range skills.Diff(ch.Before, ch.After, 3) {
 							row := ui.Row().Style(style.Padding(0, 12))
@@ -1537,7 +1538,7 @@ func (a *app) skillInstallPicker() {
 		})
 		return
 	}
-	ui.ScrollView().Style(style.MaxHeight(280)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollSlot("skill-install-list", v.source)).Style(style.MaxHeight(280)).Children(func() {
 		ui.Column().Style(style.Gap(12)).Children(func() {
 			ui.CheckboxGroup(L().SkillsPickAll(len(v.listed)), func() {
 				group := ""
