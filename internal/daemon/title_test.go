@@ -14,6 +14,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/errtext"
+	"posse/internal/history"
 	"posse/internal/term"
 )
 
@@ -319,4 +320,75 @@ func TestRenameDatabaseWaitKeepsSessionResponsive(t *testing.T) {
 	if err != nil || rec.Title != "new custom name" || s.userName() != rec.Title {
 		t.Fatalf("name after unlock: %+v, %v", rec, err)
 	}
+}
+
+func TestSessionTitleSyncsHistoryImmediately(t *testing.T) {
+	d, w := newTestDaemon(t)
+	roots := t.TempDir()
+	d.cfg.HistoryRoots = &history.Roots{Home: roots}
+
+	// 1. 已入库的 Claude 会话：posse-rename 后无需等下一条消息或 15 秒刷新周期，history.list(staleOk) 与 history.search 应立即可见且 HistoryGen 推进。
+	sid1 := "11111111-1111-4111-8111-111111111111"
+	p1 := filepath.Join(roots, ".claude", "projects", "-work-proj", sid1+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(p1), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p1, []byte(
+		`{"type":"user","sessionId":"`+sid1+`","cwd":"`+w.Path+`","timestamp":"2026-12-15T01:00:00Z","message":{"role":"user","content":"旧问题"}}`+"\n"+
+			`{"type":"assistant","sessionId":"`+sid1+`","timestamp":"2026-12-15T01:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"旧回答"}]}}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.refreshHistory(context.Background(), true, 5*time.Second)
+	genBefore := d.historyGeneration()
+
+	s1, err := d.startTerminal(w, []string{"/bin/cat"}, "claude", 80, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.setAgent(s1, term.AgentState{Status: agent.StatusIdle, SessionID: sid1})
+
+	res1 := call(t, d.sessionTitle, map[string]any{"terminal": s1.ID, "title": "fix｜侧边历史立即同步"}).(sessionTitleResult)
+	if d.historyGeneration() <= genBefore {
+		t.Fatalf("HistoryGen did not advance after sessionTitle: before=%d after=%d", genBefore, d.historyGeneration())
+	}
+	list := call(t, d.historyList, map[string]any{"cwd": w.Path, "staleOk": true}).(historyListResult)
+	if len(list.Sessions) != 1 || list.Sessions[0].Title != res1.Title {
+		t.Fatalf("historyList(staleOk) after rename = %+v, want title %q", list.Sessions, res1.Title)
+	}
+	searchRes := call(t, d.historySearch, map[string]any{"query": "侧边历史立即同步", "staleOk": true}).(historySearchResult)
+	if len(searchRes.Hits) != 1 || searchRes.Hits[0].Title != res1.Title {
+		t.Fatalf("historySearch after rename = %+v, want title %q", searchRes.Hits, res1.Title)
+	}
+
+	// 2. 尚未入库的新会话：posse-rename 立刻触发后台增量索引，并在入库后补写新标题（不等待 15 秒）。
+	sid2 := "22222222-2222-4222-8222-222222222222"
+	p2 := filepath.Join(roots, ".claude", "projects", "-work-proj", sid2+".jsonl")
+	if err := os.WriteFile(p2, []byte(
+		`{"type":"user","sessionId":"`+sid2+`","cwd":"`+w.Path+`","timestamp":"2026-12-15T01:10:00Z","message":{"role":"user","content":"新会话首句"}}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := d.startTerminal(w, []string{"/bin/cat"}, "claude", 80, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.setAgent(s2, term.AgentState{Status: agent.StatusIdle, SessionID: sid2})
+	genBefore2 := d.historyGeneration()
+	res2 := call(t, d.sessionTitle, map[string]any{"terminal": s2.ID, "title": "feat｜新会话立刻入库"}).(sessionTitleResult)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if d.historyGeneration() > genBefore2 {
+			got := call(t, d.historyList, map[string]any{"cwd": w.Path, "staleOk": true}).(historyListResult)
+			for _, item := range got.Sessions {
+				if item.ID == sid2 && item.Title == res2.Title {
+					return
+				}
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	got := call(t, d.historyList, map[string]any{"cwd": w.Path, "staleOk": true}).(historyListResult)
+	t.Fatalf("brand-new renamed session did not sync to history: sessions=%+v want=%q", got.Sessions, res2.Title)
 }

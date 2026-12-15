@@ -261,6 +261,11 @@ func hashAntigravityBrain(ctx context.Context, sum interface{ Write([]byte) (int
 		}
 		*seenEntries++
 		hashPathInfo(sum, buf, p, false, info)
+		ann := filepath.Join(base, "annotations", entry.Name()+".pbtxt")
+		if ainfo, aerr := os.Stat(ann); aerr == nil && *seenEntries < historyWatchMaxEntries {
+			*seenEntries++
+			hashPathInfo(sum, buf, ann, false, ainfo)
+		}
 	}
 	return true
 }
@@ -286,6 +291,13 @@ func historyRootsSignature(ctx context.Context, roots []string) (uint64, bool) {
 				return 0, false
 			}
 			continue
+		}
+		if filepath.Base(walkRoot) == "sessions" && filepath.Base(filepath.Dir(walkRoot)) == ".codex" {
+			idxFile := filepath.Join(filepath.Dir(walkRoot), "session_index.jsonl")
+			if info, err := os.Stat(idxFile); err == nil && seenEntries < historyWatchMaxEntries {
+				seenEntries++
+				hashPathInfo(sum, &buf, idxFile, false, info)
+			}
 		}
 		transcriptOnly := isTranscriptProjectsRoot(walkRoot)
 		err := filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, err error) error {

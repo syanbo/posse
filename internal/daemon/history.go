@@ -31,21 +31,22 @@ const historyWait = 3 * time.Second
 // historyState 管理会话历史索引。索引在子进程（posse history index）里更新：
 // 首次要读几 GB 的会话文件，放在子进程里，常驻进程的内存不受影响，读完就还给系统。
 type historyState struct {
-	mu          sync.Mutex
-	idx         *history.Index // 常驻进程只读查询用的连接
-	running     chan struct{}  // 更新进行中时非空，结束时关闭
-	progress    history.Progress
-	lastRun     time.Time
-	lastErr     string
-	statsStamp  string
-	statsCache  history.Stats
-	revision    uint64                       // 删除使进行中的旧索引失效，不能把旧轮完成当作已刷新。
-	gen         uint64                       // 一轮索引做完就加一，历史页靠它刷新，不必每秒重查。
-	again       bool                         // 这一轮还在跑时目录又有变化，做完再来一轮。
-	pageUntil   time.Time                    // 历史页还开着的截止时间；过了就停掉目录监视。
-	watchStop   *historyWatch                // 非空表示正在监视会话目录。
-	watchRoots  func() []string              // 测试替换要监视的目录，免得盯上用户本机的会话。
-	moveToTrash func(string) (string, error) // 测试替换为隔离回收目录。
+	mu            sync.Mutex
+	idx           *history.Index // 常驻进程只读查询用的连接
+	running       chan struct{}  // 更新进行中时非空，结束时关闭
+	progress      history.Progress
+	lastRun       time.Time
+	lastErr       string
+	statsStamp    string
+	statsCache    history.Stats
+	pendingTitles map[liveSessionKey]string    // 刚改名时还未入库的会话标题，首轮索引入库后立刻补写并清除
+	revision      uint64                       // 删除使进行中的旧索引失效，不能把旧轮完成当作已刷新。
+	gen           uint64                       // 一轮索引做完就加一，历史页靠它刷新，不必每秒重查。
+	again         bool                         // 这一轮还在跑时目录又有变化，做完再来一轮。
+	pageUntil     time.Time                    // 历史页还开着的截止时间；过了就停掉目录监视。
+	watchStop     *historyWatch                // 非空表示正在监视会话目录。
+	watchRoots    func() []string              // 测试替换要监视的目录，免得盯上用户本机的会话。
+	moveToTrash   func(string) (string, error) // 测试替换为隔离回收目录。
 	// cancel 在常驻进程退出时停掉进行中的更新
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -148,6 +149,9 @@ func (d *Daemon) runHistoryUpdate(ctx context.Context, done chan struct{}, revis
 		h.progress = p
 		h.mu.Unlock()
 	})
+	if err == nil {
+		d.syncPendingTitlesToHistory(ctx)
+	}
 	h.mu.Lock()
 	h.running = nil
 	h.lastRun = time.Now()
@@ -341,6 +345,7 @@ func (d *Daemon) historySearch(ctx context.Context, raw json.RawMessage) (any, e
 	if hits == nil {
 		hits = []history.Hit{}
 	}
+	d.overlayLiveHitTitles(hits)
 	return historySearchResult{Hits: hits, Any: any, Status: d.historyStatus(ctx, indexing)}, nil
 }
 
@@ -356,6 +361,7 @@ func (d *Daemon) historyList(ctx context.Context, raw json.RawMessage) (any, err
 	if ss == nil {
 		ss = []history.Session{}
 	}
+	d.overlayLiveSessionTitles(ss)
 	haveRoots := p.Agent == "" && p.Cwd == "" && p.Limit == 0
 	return historyListResult{Sessions: ss, Status: d.historyStatusFrom(ctx, indexing, ss, haveRoots)}, nil
 }
@@ -480,6 +486,7 @@ func (d *Daemon) historyShow(ctx context.Context, raw json.RawMessage) (any, err
 	if msgs == nil {
 		msgs = []history.Message{}
 	}
+	d.overlayLiveSessionTitle(&s)
 	res := historyShowResult{Session: s, Messages: msgs}
 	if p.Context {
 		var value history.Context
@@ -516,6 +523,177 @@ func (d *Daemon) runningAgentSession(agentName, sid string) *session {
 		}
 	}
 	return nil
+}
+
+type liveSessionKey struct {
+	agent string
+	sid   string
+}
+
+func normalizeHistoryAgent(name string) string {
+	if name == "cursor" {
+		return "grok"
+	}
+	return name
+}
+
+func (d *Daemon) liveOverlayTitles() map[liveSessionKey]string {
+	var out map[liveSessionKey]string
+	d.history.mu.Lock()
+	if len(d.history.pendingTitles) > 0 {
+		out = maps.Clone(d.history.pendingTitles)
+	}
+	d.history.mu.Unlock()
+	d.mu.Lock()
+	for _, t := range d.terms {
+		if !t.Running() {
+			continue
+		}
+		st := t.Agent()
+		// Claude 改名后要等下一条消息才经 hook 落盘；交出前由运行态直接覆盖历史展示，
+		// 已交出或已原生落盘的会话交还给索引，避免遮住之后在 agent 内部做的 /rename。
+		if !st.TitlePending || st.SessionID == "" || st.Title == "" {
+			continue
+		}
+		ag := normalizeHistoryAgent(t.agentName())
+		if ag == "" {
+			continue
+		}
+		if out == nil {
+			out = map[liveSessionKey]string{}
+		}
+		out[liveSessionKey{agent: ag, sid: st.SessionID}] = st.Title
+	}
+	d.mu.Unlock()
+	return out
+}
+
+func applyLiveTitle(s *history.Session, live map[liveSessionKey]string) {
+	if s == nil || len(live) == 0 {
+		return
+	}
+	if t := live[liveSessionKey{agent: normalizeHistoryAgent(s.Agent), sid: s.ID}]; t != "" {
+		s.Title = t
+	}
+	for i := range s.Children {
+		applyLiveTitle(&s.Children[i], live)
+	}
+}
+
+func (d *Daemon) overlayLiveSessionTitles(ss []history.Session) {
+	live := d.liveOverlayTitles()
+	if len(live) == 0 {
+		return
+	}
+	for i := range ss {
+		applyLiveTitle(&ss[i], live)
+	}
+}
+
+func (d *Daemon) overlayLiveHitTitles(hits []history.Hit) {
+	live := d.liveOverlayTitles()
+	if len(live) == 0 {
+		return
+	}
+	for i := range hits {
+		applyLiveTitle(&hits[i].Session, live)
+	}
+}
+
+func (d *Daemon) overlayLiveSessionTitle(s *history.Session) {
+	live := d.liveOverlayTitles()
+	if len(live) == 0 {
+		return
+	}
+	applyLiveTitle(s, live)
+}
+
+func (d *Daemon) setHistorySessionTitle(ctx context.Context, agentName, sid, title string) (bool, error) {
+	dbPath := HistoryDBPath(d.cfg.Home)
+	if _, err := os.Stat(dbPath); err != nil {
+		return false, nil
+	}
+	idx, err := history.Open(dbPath)
+	if err != nil {
+		return false, err
+	}
+	defer idx.Close()
+	return idx.SetSessionTitle(ctx, agentName, sid, title)
+}
+
+// syncHistorySessionTitle 在 posse session title 成功后立刻同步 history.db 并推进 HistoryGen，
+// 让侧边历史与历史页不必等 15 秒刷新周期；未入库的新会话或索引并发进行时记下待补写并补一轮增量索引。
+func (d *Daemon) syncHistorySessionTitle(ctx context.Context, agentName, sid, title string) {
+	if sid == "" || title == "" {
+		return
+	}
+	key := liveSessionKey{agent: normalizeHistoryAgent(agentName), sid: sid}
+	updated, err := d.setHistorySessionTitle(ctx, agentName, sid, title)
+	if err != nil {
+		log.Printf("history set session title: %v", err)
+	}
+	h := &d.history
+	h.mu.Lock()
+	running := h.running != nil
+	if !updated || running {
+		if h.pendingTitles == nil {
+			h.pendingTitles = map[liveSessionKey]string{}
+		}
+		h.pendingTitles[key] = title
+	} else {
+		delete(h.pendingTitles, key)
+	}
+	if updated || h.idx != nil {
+		h.gen++
+	}
+	h.mu.Unlock()
+	if (!updated || running) && (d.cfg.HistoryRoots != nil || d.launcher.Exe != "") {
+		d.pokeHistory()
+	}
+}
+
+// syncPendingTitlesToHistory 在一轮增量索引完成后，把刚改名时尚未入库或与索引并发的会话标题补写进 history.db。
+func (d *Daemon) syncPendingTitlesToHistory(ctx context.Context) {
+	h := &d.history
+	h.mu.Lock()
+	if len(h.pendingTitles) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	pending := maps.Clone(h.pendingTitles)
+	h.mu.Unlock()
+
+	dbPath := HistoryDBPath(d.cfg.Home)
+	if _, err := os.Stat(dbPath); err != nil {
+		return
+	}
+	idx, err := history.Open(dbPath)
+	if err != nil {
+		return
+	}
+	defer idx.Close()
+
+	var applied []liveSessionKey
+	for k, title := range pending {
+		ok, err := idx.SetSessionTitle(ctx, k.agent, k.sid, title)
+		if err != nil {
+			log.Printf("history sync pending title: %v", err)
+			continue
+		}
+		if ok {
+			applied = append(applied, k)
+		}
+	}
+	if len(applied) == 0 {
+		return
+	}
+	h.mu.Lock()
+	for _, k := range applied {
+		if h.pendingTitles[k] == pending[k] {
+			delete(h.pendingTitles, k)
+		}
+	}
+	h.mu.Unlock()
 }
 
 type historyResumeParams struct {

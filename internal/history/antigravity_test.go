@@ -319,3 +319,75 @@ func TestAntigravitySharedMetaFastTouch(t *testing.T) {
 		t.Fatalf("unchanged session meta_mtime = %d, want %d", gotMtime, wantMtime)
 	}
 }
+
+func TestAntigravityAnnotationTitleOverridesMetadataCache(t *testing.T) {
+	home := t.TempDir()
+	sid := "44444444-4444-4444-8444-444444444444"
+	writeFile(t, AntigravityTranscriptPath(home, sid), `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-11-22T01:00:00Z","content":"<USER_REQUEST>hello</USER_REQUEST>"}`+"\n")
+	metaPath := filepath.Join(AntigravityBase(home), "cache", "conversation_metadata.json")
+	writeFile(t, metaPath, `{"conversations":{"`+sid+`":{"summary":{"ID":"`+sid+`","Title":"Stale Cache Title","WorkspaceURIs":["file:///work/app"],"UpdatedAt":"2026-11-22T01:00:00Z"}}}}`)
+
+	x := openIndex(t)
+	update(t, x, home)
+	s, err := x.Find(context.Background(), sid)
+	if err != nil || s.Title != "Stale Cache Title" {
+		t.Fatalf("initial = %+v %v", s, err)
+	}
+
+	// agy 改名写入 annotations/<UUID>.pbtxt 而 conversation_metadata.json 尚未刷新时，增量索引应立刻同步新标题。
+	annPath := filepath.Join(AntigravityBase(home), "annotations", sid+".pbtxt")
+	writeFile(t, annPath, "title: \"1215｜修复｜同步侧边历史\"\n")
+	update(t, x, home)
+	s, err = x.Find(context.Background(), sid)
+	if err != nil || s.Title != "1215｜修复｜同步侧边历史" {
+		t.Fatalf("after annotation rename = %+v %v", s, err)
+	}
+}
+
+func TestSetSessionTitleUpdatesSearchAndSurvivesIncrementalIndex(t *testing.T) {
+	home := t.TempDir()
+	sid := "55555555-5555-4555-8555-555555555555"
+	transcript := filepath.Join(home, ".claude", "projects", "-work-app", sid+".jsonl")
+	writeFile(t, transcript, strings.Join([]string{
+		`{"type":"user","sessionId":"` + sid + `","cwd":"/work/app","timestamp":"2026-12-15T01:00:00Z","message":{"role":"user","content":"原始提问"}}`,
+		`{"type":"assistant","sessionId":"` + sid + `","timestamp":"2026-12-15T01:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"收到"}]}}`,
+	}, "\n")+"\n")
+
+	x := openIndex(t)
+	update(t, x, home)
+
+	ok, err := x.SetSessionTitle(context.Background(), "claude", sid, "1215｜修复｜侧边历史同步")
+	if err != nil || !ok {
+		t.Fatalf("SetSessionTitle = %v, %v", ok, err)
+	}
+	s, err := x.Find(context.Background(), sid)
+	if err != nil || s.Title != "1215｜修复｜侧边历史同步" {
+		t.Fatalf("after SetSessionTitle = %+v, %v", s, err)
+	}
+	if hits := search(t, x, "侧边历史同步", SearchOptions{}); len(hits) != 1 || hits[0].Title != "1215｜修复｜侧边历史同步" {
+		t.Fatalf("search by renamed title = %+v", hits)
+	}
+
+	// 后续追加自动 ai-title 不能覆盖手动改名；只有显式 custom-title 才能覆盖。
+	f, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"ai-title","aiTitle":"自动生成的旧标题","sessionId":"` + sid + `"}` + "\n")
+	f.Close()
+	update(t, x, home)
+	if s, err := x.Find(context.Background(), sid); err != nil || s.Title != "1215｜修复｜侧边历史同步" {
+		t.Fatalf("ai-title clobbered manual title: %+v, %v", s, err)
+	}
+
+	f, err = os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"custom-title","customTitle":"原生再次改名","sessionId":"` + sid + `"}` + "\n")
+	f.Close()
+	update(t, x, home)
+	if s, err := x.Find(context.Background(), sid); err != nil || s.Title != "原生再次改名" {
+		t.Fatalf("explicit custom-title did not update: %+v, %v", s, err)
+	}
+}

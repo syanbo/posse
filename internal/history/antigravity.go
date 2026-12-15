@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/url"
 	"os"
@@ -433,23 +434,29 @@ func (p antigravityParser) line(raw []byte, st *fileState) []Message {
 }
 
 func (p antigravityParser) meta(path string, st *fileState) error {
+	base := filepath.Dir(filepath.Dir(path))
+	annTitle := antigravityAnnotationTitle(base, p.id)
 	var data *antigravityMetadata
+	var err error
 	if p.metaCache != nil {
-		var err error
 		data, err = p.metaCache.load(path)
-		if err != nil {
-			return err
-		}
 	} else {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
+		var b []byte
+		b, err = os.ReadFile(path)
+		if err == nil {
+			var parsed antigravityMetadata
+			if err = json.Unmarshal(b, &parsed); err == nil {
+				data = &parsed
+			}
 		}
-		var parsed antigravityMetadata
-		if err = json.Unmarshal(b, &parsed); err != nil {
-			return err
+	}
+	if err != nil {
+		if annTitle != "" && errors.Is(err, os.ErrNotExist) {
+			st.SessionID = p.id
+			st.Title, st.TitleManual = annTitle, true
+			return nil
 		}
-		data = &parsed
+		return err
 	}
 	st.SessionID = p.id
 	if m, ok := data.Conversations[p.id]; ok {
@@ -460,7 +467,11 @@ func (p antigravityParser) meta(path string, st *fileState) error {
 		if m.Summary.ParentConversationID != "" && m.Summary.ParentConversationID != p.id {
 			st.Parent = m.Summary.ParentConversationID
 		}
-		st.Title = m.Summary.Title
+		if annTitle != "" {
+			st.Title, st.TitleManual = annTitle, true
+		} else if !st.TitleManual {
+			st.Title = m.Summary.Title
+		}
 		st.Cwd = ""
 		for _, uri := range m.Summary.WorkspaceURIs {
 			dir := antigravityFileURI(uri)
@@ -470,6 +481,8 @@ func (p antigravityParser) meta(path string, st *fileState) error {
 			}
 		}
 		touch(st, parseTime(m.Summary.UpdatedAt))
+	} else if annTitle != "" {
+		st.Title, st.TitleManual = annTitle, true
 	}
 	return nil
 }

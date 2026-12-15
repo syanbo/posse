@@ -114,6 +114,9 @@ func (a *app) pollRecent(w *workspace) {
 	if a.daemon.HistoryGen != 0 && r.gen != a.daemon.HistoryGen && !r.poll.busy {
 		r.gen = a.daemon.HistoryGen
 		r.poll.at = time.Time{}
+		if strings.TrimSpace(r.query) != "" {
+			r.searchStale = true
+		}
 	}
 	if !r.poll.due(recentRefresh) {
 		return
@@ -361,6 +364,8 @@ func (a *app) recentAgentMenu(w *workspace) {
 
 // recentList 是文件栏的"历史"页：当前项目的会话，支持项目内搜索与按 agent 筛选，点一个在当前工作区顶部标签栏里直接查看。
 func (a *app) recentList(w *workspace) {
+	a.setRecentVisible(true)
+	ui.OnCleanup(func() { a.setRecentVisible(false) })
 	m := L()
 	r := &a.recent
 	ui.Row().Style(style.Padding(8, 8, 4, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {

@@ -348,6 +348,18 @@ func TestStatusParamsReportsHistoryPage(t *testing.T) {
 	if p["history"] != true {
 		t.Fatalf("params %v", p)
 	}
+	a.history.mu.Lock()
+	a.history.visible = false
+	a.history.mu.Unlock()
+	a.setRecentVisible(true)
+	p, _ = a.statusParams().(map[string]any)
+	if p["history"] != true {
+		t.Fatalf("recent panel open should report history=true, got %v", p)
+	}
+	a.setRecentVisible(false)
+	if a.statusParams() != nil {
+		t.Fatalf("recent panel closed should clear history param, got %v", a.statusParams())
+	}
 }
 
 // 列表不截断，搜索仍只取最相关的一批。分组条数才和顶上的总会话数一致。

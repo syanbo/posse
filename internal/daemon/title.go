@@ -96,6 +96,7 @@ func (d *Daemon) sessionTitle(ctx context.Context, raw json.RawMessage) (any, er
 		return nil, err
 	}
 	d.saveResumeFor(s, false, gen)
+	d.syncHistorySessionTitle(ctx, name, sid, title)
 	return sessionTitleResult{Title: title, Agent: name, Applies: applies}, nil
 }
 

@@ -227,7 +227,14 @@ func discoverAntigravity(r Roots) []source {
 	metaCache := &antigravityMetaCache{}
 	var out []source
 	for id, p := range best {
-		out = append(out, source{agent: "antigravity", transcript: p.path, meta: meta, parent: parents[id], parser: antigravityParser{id: id, full: &antigravityFull{path: p.path}, metaCache: metaCache}})
+		out = append(out, source{
+			agent:      "antigravity",
+			transcript: p.path,
+			meta:       meta,
+			extraMeta:  filepath.Join(base, "annotations", id+".pbtxt"),
+			parent:     parents[id],
+			parser:     antigravityParser{id: id, full: &antigravityFull{path: p.path}, metaCache: metaCache},
+		})
 	}
 	return out
 }

@@ -29,6 +29,7 @@ type source struct {
 	agent      string
 	transcript string
 	meta       string
+	extraMeta  string        // 单会话独立旁路元数据（如 agy 的 annotations/<UUID>.pbtxt）
 	cwd        func() string // 记录里没有目录时的备选（cursor 从项目目录名还原）
 	parser     parser
 	parent     string // 发现阶段就能确定的父会话 ID（Antigravity 摘要库）
@@ -316,6 +317,11 @@ func (x *Index) updateFileWithCache(ctx context.Context, src source, k knownFile
 			}
 		} else {
 			metaMtime = mtimeOf(src.meta)
+		}
+	}
+	if src.extraMeta != "" {
+		if extra := mtimeOf(src.extraMeta); extra != 0 {
+			metaMtime = metaMtime ^ (extra * 31)
 		}
 	}
 	if k.id != 0 && size == k.size && mtime == k.mtime && metaMtime == k.metaMtime {
@@ -815,6 +821,76 @@ func deleteMessages(ctx context.Context, tx *sql.Tx, session int64) error {
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE session=?`, session)
 	return err
+}
+
+// SetSessionTitle 立即把会话标题写进已入库的会话与标题全文索引，并标记 TitleManual，
+// 防止后续增量索引在原生文件尚未落盘前被自动标题或旧元数据缓存覆盖。返回是否命中了已入库会话。
+func (x *Index) SetSessionTitle(ctx context.Context, agentName, sessionID, title string) (bool, error) {
+	if agentName == "cursor" {
+		agentName = "grok"
+	}
+	title = strings.TrimSpace(title)
+	if agentName == "" || sessionID == "" || title == "" {
+		return false, nil
+	}
+	tx, err := x.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id, title, first_prompt, state FROM sessions WHERE agent=? AND session_id=?`, agentName, sessionID)
+	if err != nil {
+		return false, err
+	}
+	type target struct {
+		id    int64
+		title string
+		first string
+		state string
+	}
+	var todo []target
+	for rows.Next() {
+		var t target
+		if err := rows.Scan(&t.id, &t.title, &t.first, &t.state); err != nil {
+			rows.Close()
+			return false, err
+		}
+		todo = append(todo, t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if len(todo) == 0 {
+		return false, nil
+	}
+	upd, err := tx.PrepareContext(ctx, `UPDATE sessions SET title=?, state=? WHERE id=?`)
+	if err != nil {
+		return false, err
+	}
+	defer upd.Close()
+	for _, t := range todo {
+		var st fileState
+		if t.state != "" {
+			_ = json.Unmarshal([]byte(t.state), &st)
+		}
+		st.Title = title
+		st.TitleManual = true
+		stateJSON, err := json.Marshal(st)
+		if err != nil {
+			return false, err
+		}
+		if _, err := upd.ExecContext(ctx, title, string(stateJSON), t.id); err != nil {
+			return false, err
+		}
+		if err := setTitle(ctx, tx, t.id, title, t.first, st.Skip); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ForgetPath 从索引去掉这个路径。源记录已经删掉、这一轮 IDE 扫描又没读完时，列表也不会把它留着。

@@ -310,6 +310,7 @@ type app struct {
 	panelAnim          *ui.Animated              // 主窗口右侧浮层面板的动画源，供悬浮按钮与浮层零重建响应式读取
 	keptAnims          map[string]*keptAnimState // 跨 reactive 重建保活的折叠/箭头动画进度，避免局部重建打断过渡
 	recent             recentView                // 右侧历史面板
+	recentOpen         atomic.Int32              // 右侧历史面板挂载计数，供状态轮询通知常驻进程开启历史目录监视
 	skills             skillsView                // 侧栏的「技能」页
 	roles              rolesView                 // 侧栏的「角色」页
 	groupChatsOpen     *bool                     // 工作区侧栏置顶「群聊」分组是否展开
@@ -741,10 +742,21 @@ func (a *app) windowShown() bool {
 
 // statusParams 是轮询 daemon.status 的参数：带上终端在用的配色，常驻进程换到所有终端上，
 // 新终端也按它起（见 daemon 的 windowColors）；窗口还没画过时不带，免得先报错一套
+func (a *app) setRecentVisible(on bool) {
+	if on {
+		a.recentOpen.Add(1)
+	} else {
+		a.recentOpen.Add(-1)
+	}
+}
+
 func (a *app) statusParams() any {
 	a.history.mu.Lock()
 	open := a.history.visible
 	a.history.mu.Unlock()
+	if !open {
+		open = a.recentOpen.Load() > 0
+	}
 	p := map[string]any{}
 	if open {
 		p["history"] = true
