@@ -821,3 +821,44 @@ func TestResolveAndInstallFromURL(t *testing.T) {
 		t.Fatalf("unexpected installed plugin: %+v", inst)
 	}
 }
+
+func TestApprovalGateWildcardReclaim(t *testing.T) {
+	gate := NewApprovalGate()
+
+	// 1. 先给不带 -s 的通配设备（deviceID=""）授予本会话放行
+	done := make(chan error, 1)
+	reqCh := make(chan ApprovalRequest, 1)
+	go func() {
+		_, _, err := gate.Authorize(context.Background(), OfficialAndroid, "", "term-1", "tap 100 100", true, func(req ApprovalRequest) {
+			reqCh <- req
+		})
+		done <- err
+	}()
+	req := <-reqCh
+	if err := gate.Decide(req.ID, ApproveSession); err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Authorize wildcard session: %v", err)
+	}
+
+	// 2. 人工接管单台设备 SER1 必须同步撤销通配会话放行
+	gate.ReclaimControl(OfficialAndroid, "SER1")
+	if _, _, err := gate.Authorize(context.Background(), OfficialAndroid, "", "term-1", "tap 200 200", false, nil); err != ErrNoWindow {
+		t.Fatalf("expected wildcard sessionAllow to be revoked after single-device reclaim, got err=%v", err)
+	}
+
+	// 3. 对挂起中的通配审批请求，单机接管也必须立即拒绝取消
+	pendingErr := make(chan error, 1)
+	go func() {
+		_, _, err := gate.Authorize(context.Background(), OfficialAndroid, "", "term-2", "tap 300 300", true, func(req ApprovalRequest) {
+			reqCh <- req
+		})
+		pendingErr <- err
+	}()
+	<-reqCh
+	gate.ReclaimControl(OfficialAndroid, "SER1")
+	if err := <-pendingErr; err != ErrApprovalDenied {
+		t.Fatalf("expected pending wildcard request to be denied on reclaim, got %v", err)
+	}
+}

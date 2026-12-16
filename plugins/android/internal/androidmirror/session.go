@@ -28,7 +28,14 @@ type Client struct {
 	Video               *VideoOptions
 	bridgePort          int
 }
-type VideoOptions struct{ MaxSize, MaxFPS, BitRate int }
+type VideoOptions struct {
+	MaxSize           int
+	MaxFPS            int
+	BitRate           int
+	Encoder           string
+	ClipboardAutosync bool
+	ShowTouches       bool
+}
 type Device struct {
 	ID, Name, State, Transport string
 }
@@ -167,14 +174,27 @@ func (c Client) Open(ctx context.Context, serial string, control bool) (*Session
 }
 
 func (c Client) openVerified(ctx context.Context, serial string, control bool) (_ *Session, err error) {
-	v := VideoOptions{1280, 60, 8000000}
+	v := VideoOptions{MaxSize: 1280, MaxFPS: 60, BitRate: 8000000}
 	if c.Video != nil {
 		v = *c.Video
 	}
 	if v.MaxSize < 0 || v.MaxSize > 8192 || v.MaxFPS < 0 || v.MaxFPS > 240 || v.BitRate < 1 || v.BitRate > 200000000 {
 		return nil, errors.New("invalid Android video quality settings")
 	}
-	return c.openStream(ctx, serial, control, "h264", []string{"video_codec=h264", "audio=false", "max_size=" + strconv.Itoa(v.MaxSize), "max_fps=" + strconv.Itoa(v.MaxFPS), "video_bit_rate=" + strconv.Itoa(v.BitRate)})
+	mediaArgs := []string{
+		"video_codec=h264",
+		"audio=false",
+		"max_size=" + strconv.Itoa(v.MaxSize),
+		"max_fps=" + strconv.Itoa(v.MaxFPS),
+		"video_bit_rate=" + strconv.Itoa(v.BitRate),
+	}
+	if enc := strings.TrimSpace(v.Encoder); enc != "" {
+		mediaArgs = append(mediaArgs, "video_encoder="+enc)
+	}
+	if v.ShowTouches {
+		mediaArgs = append(mediaArgs, "show_touches=true")
+	}
+	return c.openStream(ctx, serial, control, "h264", v.ClipboardAutosync, mediaArgs)
 }
 
 func (c Client) OpenAudio(ctx context.Context, serial string) (*Session, error) {
@@ -188,10 +208,10 @@ func (c Client) OpenAudio(ctx context.Context, serial string) (*Session, error) 
 		return nil, err
 	}
 	// 单独的无控制会话只在播放或录制时开启；设备不支持回放采集也不会中断已有镜像。
-	return c.openStream(ctx, serial, false, "\x00raw", []string{"video=false", "audio=true", "audio_codec=raw", "audio_source=playback", "audio_dup=true"})
+	return c.openStream(ctx, serial, false, "\x00raw", false, []string{"video=false", "audio=true", "audio_codec=raw", "audio_source=playback", "audio_dup=true"})
 }
 
-func (c Client) openStream(ctx context.Context, serial string, control bool, wantCodec string, mediaArgs []string) (_ *Session, err error) {
+func (c Client) openStream(ctx context.Context, serial string, control bool, wantCodec string, clipboardAutosync bool, mediaArgs []string) (_ *Session, err error) {
 	var nonce [12]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
@@ -228,7 +248,7 @@ func (c Client) openStream(ctx context.Context, serial string, control bool, wan
 	// 控制模式沿用 scrcpy 默认的 power_on=true，避免息屏设备一直不出首帧；只看模式保持 power_on=false 不打扰手机。
 	args := []string{"-s", serial, "shell", "CLASSPATH=" + s.jar,
 		"app_process", "/", "com.genymobile.scrcpy.Server", "4.1", "scid=" + scid, "tunnel_forward=true",
-		"control=" + strconv.FormatBool(control), "power_on=" + strconv.FormatBool(control), "clipboard_autosync=" + strconv.FormatBool(wantCodec == ""), "send_device_meta=false", "log_level=warn"}
+		"control=" + strconv.FormatBool(control), "power_on=" + strconv.FormatBool(control), "clipboard_autosync=" + strconv.FormatBool(clipboardAutosync || wantCodec == ""), "send_device_meta=false", "log_level=warn"}
 	cmd, err := c.command(setup, context.WithoutCancel(life), append(args, mediaArgs...)...)
 	if err != nil {
 		return nil, err

@@ -7,11 +7,8 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"image"
-	"image/png"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,9 +18,9 @@ import (
 	"posse/internal/plugin"
 	"posse/plugins/android/internal/androidassets"
 	"posse/plugins/android/internal/androiddevice"
-	"posse/plugins/android/internal/androidmedia"
 	"posse/plugins/android/internal/androidmirror"
-	"posse/plugins/android/internal/androidvideo"
+	"posse/plugins/android/internal/androidruntime"
+	"posse/plugins/android/internal/androidthrottle"
 )
 
 //go:embed android_guide.md
@@ -35,24 +32,30 @@ const (
 	androidKeyBack         = 4
 	androidKeyPower        = 26
 	androidKeyAppSwitch    = 187
+	androidKeyPaste        = 279
 )
 
-type androidSurface struct {
-	id         string
-	serial     string
-	sess       *androidmirror.Session
-	dec        *androidvideo.Decoder
-	media      *androidmedia.Media
-	recordPath string
-	ring       *plugin.SHMRing
-	shmGen     uint64
-	cancel     context.CancelFunc
-	frameMu    sync.RWMutex
-	lastFrame  *image.RGBA
+type throttleStoreAdapter struct {
+	store *androidruntime.Store
+}
+
+func (a throttleStoreAdapter) SaveThrottleBackup(managedID string, bk androidthrottle.Backup) error {
+	return a.store.SaveThrottleBackup(managedID, bk.Port, bk.PrevProxy)
+}
+
+func (a throttleStoreAdapter) GetThrottleBackup(managedID string) (androidthrottle.Backup, bool) {
+	bk, ok := a.store.GetThrottleBackup(managedID)
+	return androidthrottle.Backup{Port: bk.Port, PrevProxy: bk.PrevProxy}, ok
+}
+
+func (a throttleStoreAdapter) ClearThrottleBackup(managedID string) error {
+	return a.store.ClearThrottleBackup(managedID)
 }
 
 type androidPluginServer struct {
-	conn *plugin.Conn
+	conn     *plugin.Conn
+	rt       *androidruntime.Runtime
+	throttle *androidthrottle.Manager
 
 	mu       sync.Mutex
 	surfaces map[string]*androidSurface
@@ -63,6 +66,27 @@ type androidPluginServer struct {
 	fps      int
 	bitrate  float64
 	audio    bool
+}
+
+func newAndroidPluginServer(conn *plugin.Conn, dataDir string) *androidPluginServer {
+	srv := &androidPluginServer{
+		conn:     conn,
+		surfaces: map[string]*androidSurface{},
+		snaps:    map[string]*deviceui.SnapshotStore{},
+		hds:      map[string]*androiddevice.HierarchyDaemon{},
+		maxSize:  1280,
+		fps:      60,
+		bitrate:  8,
+	}
+	srv.rt = androidruntime.NewRuntime(dataDir, srv.bridge, func() {
+		if srv.conn != nil {
+			_ = srv.conn.Notify("device.changed", map[string]string{"pluginId": plugin.OfficialAndroid})
+		}
+	})
+	srv.throttle = androidthrottle.NewManager(throttleStoreAdapter{store: srv.rt.Store})
+	def := srv.rt.Store.Defaults()
+	srv.maxSize, srv.fps, srv.bitrate, srv.audio = def.MaxSize, def.FPS, def.BitrateMbps, def.Audio
+	return srv
 }
 
 func main() {
@@ -83,27 +107,22 @@ func main() {
 	conn := plugin.NewConn(rawConn)
 	plugin.StartParentWatchdog(conn)
 
-	srv := &androidPluginServer{
-		conn:     conn,
-		surfaces: map[string]*androidSurface{},
-		snaps:    map[string]*deviceui.SnapshotStore{},
-		hds:      map[string]*androiddevice.HierarchyDaemon{},
-		maxSize:  1280,
-		fps:      60,
-		bitrate:  8,
-	}
+	srv := newAndroidPluginServer(conn, os.Getenv("POSSE_PLUGIN_DATA"))
 	srv.registerHandlers()
 
 	if err := conn.SendHello(plugin.HelloMessage{
 		ID:           plugin.OfficialAndroid,
-		Version:      "0.1.0",
+		Version:      "0.2.0",
 		Capabilities: []string{"device.surface", "cli.rpc"},
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "posse-plugin-android: hello failed: %v\n", err)
 		os.Exit(1)
 	}
+	srv.rt.Start()
 	conn.StartLoop()
 	<-conn.Done()
+	srv.rt.Stop()
+	srv.stopAllThrottles()
 	srv.closeAllSurfaces()
 }
 
@@ -115,6 +134,8 @@ func (s *androidPluginServer) registerHandlers() {
 	s.conn.Handle("device.connect", s.handleDeviceConnect)
 	s.conn.Handle("device.pair", s.handleDevicePair)
 	s.conn.Handle("device.disconnect", s.handleDeviceDisconnect)
+	s.conn.Handle("device.discover", s.handleDeviceDiscover)
+	s.conn.Handle("device.manage", s.handleDeviceManage)
 	s.conn.Handle("device.tool", s.handleDeviceTool)
 	s.conn.Handle("surface.open", s.handleSurfaceOpen)
 	s.conn.Handle("surface.close", s.handleSurfaceClose)
@@ -127,6 +148,14 @@ func (s *androidPluginServer) registerHandlers() {
 			s.closeAllSurfaces()
 		}
 	})
+}
+
+func (s *androidPluginServer) ensureStore() *androidruntime.Store {
+	if s.rt != nil && s.rt.Store != nil {
+		return s.rt.Store
+	}
+	s.rt = androidruntime.NewRuntime("", s.bridge, nil)
+	return s.rt.Store
 }
 
 func (s *androidPluginServer) bridge() (androidmirror.Client, error) {
@@ -150,28 +179,98 @@ func (s *androidPluginServer) bridge() (androidmirror.Client, error) {
 
 func (s *androidPluginServer) handleInit(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
+		DataDir  string         `json:"dataDir"`
 		Settings map[string]any `json:"settings"`
 	}
-	if len(raw) > 0 && json.Unmarshal(raw, &p) == nil && p.Settings != nil {
-		s.mu.Lock()
-		if v, ok := p.Settings["maxSize"].(float64); ok && v >= 0 {
-			s.maxSize = int(v)
+	if len(raw) > 0 && json.Unmarshal(raw, &p) == nil {
+		if p.Settings != nil {
+			store := s.ensureStore()
+			prefs := store.Defaults()
+			prevMax, prevFPS, prevBr := prefs.MaxSize, prefs.FPS, prefs.BitrateMbps
+			changed := false
+			explicitPreset := false
+			videoParamGiven := false
+			if v, ok := p.Settings["qualityPreset"].(string); ok && v != "" {
+				prefs.QualityPreset = v
+				explicitPreset = true
+				changed = true
+			}
+			if v, ok := p.Settings["maxSize"].(float64); ok && v >= 0 {
+				prefs.MaxSize = int(v)
+				videoParamGiven = true
+				changed = true
+			}
+			if v, ok := p.Settings["fps"].(float64); ok && v > 0 {
+				prefs.FPS = int(v)
+				videoParamGiven = true
+				changed = true
+			}
+			if v, ok := p.Settings["bitrateMbps"].(float64); ok && v > 0 {
+				prefs.BitrateMbps = v
+				videoParamGiven = true
+				changed = true
+			}
+			if v, ok := p.Settings["audio"].(bool); ok {
+				prefs.Audio = v
+				changed = true
+			}
+			if v, ok := p.Settings["clipboardMode"].(string); ok && v != "" {
+				prefs.ClipboardMode = v
+				changed = true
+			}
+			if changed {
+				// 宿主插件设置页只修改了 maxSize/fps/bitrateMbps 而未显式指定预设时，切为 custom 避免被 NormalizePrefs 回写覆盖。
+				if videoParamGiven && !explicitPreset {
+					if ms, f, br, ok := androidruntime.PresetValues(prefs.QualityPreset); !ok || ms != prefs.MaxSize || f != prefs.FPS || br != prefs.BitrateMbps {
+						prefs.QualityPreset = androidruntime.PresetCustom
+					}
+				}
+				prefs = androidruntime.NormalizePrefs(prefs)
+				_ = store.SetDefaults(prefs)
+				s.mu.Lock()
+				s.maxSize = prefs.MaxSize
+				s.fps = prefs.FPS
+				s.bitrate = prefs.BitrateMbps
+				s.audio = prefs.Audio
+				activeSurfs := make([]string, 0, len(s.surfaces))
+				for id := range s.surfaces {
+					activeSurfs = append(activeSurfs, id)
+				}
+				s.mu.Unlock()
+				if prefs.MaxSize != prevMax || prefs.FPS != prevFPS || prefs.BitrateMbps != prevBr {
+					for _, sid := range activeSurfs {
+						s.notifyState(plugin.SurfaceState{
+							SessionID:             sid,
+							Ready:                 true,
+							SettingsNeedReconnect: boolPtr(true),
+						})
+					}
+				}
+			}
 		}
-		if v, ok := p.Settings["fps"].(float64); ok && v > 0 {
-			s.fps = int(v)
-		}
-		if v, ok := p.Settings["bitrateMbps"].(float64); ok && v > 0 {
-			s.bitrate = v
-		}
-		if v, ok := p.Settings["audio"].(bool); ok {
-			s.audio = v
-		}
-		s.mu.Unlock()
 	}
 	return map[string]bool{"ok": true}, nil
 }
 
+func (s *androidPluginServer) stopAllThrottles() {
+	if s.throttle == nil {
+		return
+	}
+	cli, err := s.bridge()
+	if err != nil {
+		s.throttle.StopAll(context.Background(), nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s.throttle.StopAll(ctx, cli)
+}
+
 func (s *androidPluginServer) handleShutdown(_ context.Context, _ json.RawMessage) (any, error) {
+	if s.rt != nil {
+		s.rt.Stop()
+	}
+	s.stopAllThrottles()
 	s.closeAllSurfaces()
 	go func() {
 		time.Sleep(20 * time.Millisecond)
@@ -181,38 +280,27 @@ func (s *androidPluginServer) handleShutdown(_ context.Context, _ json.RawMessag
 }
 
 func (s *androidPluginServer) handleDeviceList(ctx context.Context, _ json.RawMessage) (any, error) {
-	cli, err := s.bridge()
-	if err != nil {
+	if s.rt == nil {
 		return map[string]any{"devices": []plugin.DeviceInfo{}}, nil
 	}
-	list, err := cli.Devices(ctx)
+	list, err := s.rt.ListDevices(ctx)
 	if err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
-	out := make([]plugin.DeviceInfo, 0, len(list))
-	for _, d := range list {
-		kind := "usb"
-		if d.Wireless() {
-			kind = "wifi"
+	// 设备上线时异步检查并还原因拔线/异常退出残留的弱网代理
+	if s.throttle != nil {
+		if cli, berr := s.bridge(); berr == nil {
+			for _, d := range list {
+				if d.Connected && d.Controllable && d.ManagedID != "" {
+					if _, hasBk := s.ensureStore().GetThrottleBackup(d.ManagedID); hasBk {
+						serial, mid := d.ID, d.ManagedID
+						go s.throttle.ReconcileDevice(context.Background(), cli, serial, mid)
+					}
+				}
+			}
 		}
-		state := d.State
-		if d.Ready() {
-			state = "online"
-		}
-		out = append(out, plugin.DeviceInfo{
-			PluginID:     plugin.OfficialAndroid,
-			Platform:     "android",
-			ID:           d.ID,
-			Name:         d.DisplayName(),
-			Model:        d.Name,
-			State:        state,
-			Kind:         kind,
-			Connected:    d.Ready(),
-			Controllable: d.Ready(),
-			StateKey:     "android-mirror-" + d.ID,
-		})
 	}
-	return map[string]any{"devices": out}, nil
+	return map[string]any{"devices": list}, nil
 }
 
 func (s *androidPluginServer) handleDeviceConnect(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -226,10 +314,16 @@ func (s *androidPluginServer) handleDeviceConnect(ctx context.Context, raw json.
 	if err != nil {
 		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
 	}
-	if err := cli.Connect(ctx, androidmirror.NormalizeWirelessAddress(p.Addr)); err != nil {
+	addr := androidmirror.NormalizeWirelessAddress(p.Addr)
+	if err := cli.Connect(ctx, addr); err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
-	return map[string]bool{"ok": true}, nil
+	managedID := ""
+	if s.rt != nil {
+		managedID = s.rt.ManagedIDForSerial(addr)
+	}
+	_ = s.ensureStore().RecordWireless(addr, managedID, "")
+	return map[string]any{"ok": true, "addr": addr}, nil
 }
 
 func (s *androidPluginServer) handleDevicePair(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -250,287 +344,62 @@ func (s *androidPluginServer) handleDevicePair(ctx context.Context, raw json.Raw
 	return map[string]bool{"ok": true}, nil
 }
 
-func (s *androidPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p plugin.SurfaceOpenParams
-	if err := json.Unmarshal(raw, &p); err != nil || p.DeviceID == "" {
-		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
-	}
-	cli, err := s.bridge()
-	if err != nil {
-		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
-	}
-	if p.MaxSize > 0 {
-		cli.Video.MaxSize = p.MaxSize
-	}
-	if p.FPS > 0 {
-		cli.Video.MaxFPS = p.FPS
-	}
-	if p.Bitrate > 0 {
-		cli.Video.BitRate = int(p.Bitrate * 1_000_000)
-	}
-	dec, err := androidvideo.NewDecoder()
-	if err != nil {
-		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
-	}
-	var ring *plugin.SHMRing
-	if p.SHMPath != "" {
-		ring, err = plugin.OpenSHMRingByPath(p.SHMPath)
-	} else {
-		ring, err = plugin.CreateSHMRing("", defaultSHMSlotCapacity)
-	}
-	if err != nil {
-		dec.Close()
-		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-	}
-	streamCtx, cancel := context.WithCancel(context.Background())
-	// 打开握手期间若 RPC 被取消，联动取消打开；握手完成后由 streamCtx 独立管理视频流生命周期。
-	stopCancel := context.AfterFunc(ctx, cancel)
-	sess, err := cli.Open(streamCtx, p.DeviceID, true)
-	stopCancel()
-	if err != nil {
-		cancel()
-		dec.Close()
-		_ = ring.Close()
-		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-	}
-
-	s.mu.Lock()
-	s.nextSeq++
-	sid := fmt.Sprintf("and_%d", s.nextSeq)
-	s.mu.Unlock()
-
-	media := androidmedia.New(streamCtx, cli, p.DeviceID)
-	s.mu.Lock()
-	autoAudio := s.audio
-	s.mu.Unlock()
-	if autoAudio {
-		_ = media.SetPlayback(true)
-	}
-	surf := &androidSurface{
-		id:     sid,
-		serial: p.DeviceID,
-		sess:   sess,
-		dec:    dec,
-		media:  media,
-		ring:   ring,
-		shmGen: 1,
-		cancel: cancel,
-	}
-
-	go s.pumpVideo(streamCtx, surf)
-
-	s.mu.Lock()
-	s.surfaces[sid] = surf
-	s.mu.Unlock()
-
-	return plugin.SurfaceOpenResult{
-		SessionID: sid,
-		SHMGen:    surf.shmGen,
-		Toolbar: []plugin.ToolbarItem{
-			{ID: "back", Title: "Back", Group: "primary"},
-			{ID: "home", Title: "Home", Group: "primary"},
-			{ID: "recent", Title: "Recents", Group: "primary"},
-			{ID: "power", Title: "Power", Group: "primary"},
-			{ID: "audio", Title: "Audio", Group: "primary", Active: autoAudio},
-			{ID: "record", Title: "Record", Group: "primary"},
-			{ID: "screenshot", Title: "Screenshot", Group: "primary"},
-			{ID: "prefs", Title: "Mirror Settings", Group: "overflow", ToolKind: "prefs"},
-			{ID: "files", Title: "Device Files", Group: "overflow", ToolKind: "files"},
-			{ID: "proxy", Title: "Wi-Fi Proxy", Group: "overflow", ToolKind: "proxy"},
-			{ID: "hotspot", Title: "Hotspot", Group: "overflow", ToolKind: "hotspot"},
-			{ID: "apps", Title: "Apps", Group: "overflow", ToolKind: "apps"},
-		},
-		Drop: plugin.SurfaceDropSpec{
-			Enabled:         true,
-			DualZones:       true,
-			TopZoneLabel:    "Photos",
-			BottomZoneLabel: "Downloads",
-		},
-		SupportsPinch:     true,
-		SupportsTilt:      true,
-		SupportsClipboard: true,
-		SupportsAudio:     true,
-	}, nil
-}
-
-func (s *androidPluginServer) pumpVideo(ctx context.Context, surf *androidSurface) {
-	defer s.closeSurface(surf.id)
-	for ctx.Err() == nil {
-		pkt, err := surf.sess.Next()
-		if err != nil {
-			return
-		}
-		if len(pkt.Data) == 0 {
-			continue
-		}
-		img, err := surf.dec.Decode(pkt.Data)
-		if err != nil || img == nil {
-			continue
-		}
-		b := img.Bounds()
-		w, h := b.Dx(), b.Dy()
-		if w <= 0 || h <= 0 {
-			continue
-		}
-		surf.frameMu.Lock()
-		surf.lastFrame = img
-		surf.frameMu.Unlock()
-		if surf.media != nil {
-			surf.media.Frame(img, pkt.PTS)
-		}
-		seq, werr := surf.ring.WriteRGBA(w, h, 0, time.Now().UnixNano(), img.Pix)
-		if werr != nil {
-			continue
-		}
-		_ = s.conn.Notify("surface.frame", plugin.FrameSignal{
-			SessionID: surf.id,
-			SHMGen:    surf.shmGen,
-			Seq:       seq,
-			Width:     w,
-			Height:    h,
-		})
-	}
-}
-
-func (s *androidPluginServer) handleSurfaceClose(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *androidPluginServer) handleDeviceDiscover(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		SessionID string `json:"sessionId"`
+		IncludeQR bool `json:"includeQr"`
 	}
 	_ = json.Unmarshal(raw, &p)
-	s.closeSurface(p.SessionID)
-	return map[string]bool{"ok": true}, nil
+	services := androidruntime.DiscoverWireless(ctx, 2200*time.Millisecond)
+	res := map[string]any{
+		"services": services,
+		"history":  s.ensureStore().WirelessHistory(),
+	}
+	if p.IncludeQR {
+		res["qr"] = androidruntime.GeneratePairingQR()
+	}
+	return res, nil
 }
 
-func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMessage) (any, error) {
-	var in plugin.SurfaceInput
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
-	}
-	surf := s.getSurface(in.SessionID)
-	if surf == nil || surf.sess == nil {
-		return nil, &plugin.RPCError{Code: "not_found", Message: "surface session not found"}
-	}
-	switch in.Kind {
-	case "touch":
-		act := androidmirror.Move
-		switch in.Action {
-		case "down":
-			act = androidmirror.Down
-		case "up":
-			act = androidmirror.Up
-		case "cancel":
-			act = androidmirror.Cancel
-		}
-		if err := surf.sess.TouchPointer(uint64(max(1, in.PointerID)), act, in.X, in.Y, in.Width, in.Height); err != nil {
-			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-		}
-	case "scroll":
-		if err := surf.sess.Scroll(in.X, in.Y, in.Width, in.Height, in.DeltaX, in.DeltaY); err != nil {
-			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-		}
-	case "text":
-		if err := surf.sess.Text(in.Text); err != nil {
-			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-		}
-	case "drop":
-		cli, err := s.bridge()
-		if err != nil {
-			return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
-		}
-		dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
-		var apks, files []string
-		for _, path := range in.Paths {
-			lower := strings.ToLower(path)
-			if strings.HasSuffix(lower, ".apk") || strings.HasSuffix(lower, ".apks") || strings.HasSuffix(lower, ".xapk") {
-				apks = append(apks, path)
-			} else {
-				files = append(files, path)
-			}
-		}
-		if len(apks) > 0 {
-			if err := dev.InstallPackages(ctx, apks, nil); err != nil {
-				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-			}
-		}
-		if len(files) > 0 {
-			remoteDir := "/sdcard/Download"
-			if in.DropZone == "top" {
-				remoteDir = "/sdcard/Pictures/Posse"
-			}
-			if err := dev.EnsureDir(ctx, remoteDir); err != nil {
-				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-			}
-			for _, f := range files {
-				if err := dev.Upload(ctx, f, remoteDir); err != nil {
-					return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-				}
-			}
-		}
-	}
-	return map[string]bool{"ok": true}, nil
-}
-
-func (s *androidPluginServer) handleToolbarAction(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *androidPluginServer) handleDeviceManage(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		SessionID string `json:"sessionId"`
-		ActionID  string `json:"actionId"`
+		Action    string `json:"action"` // "alias", "delete_device", "delete_history"
+		ManagedID string `json:"managedId"`
+		Alias     string `json:"alias"`
+		Addr      string `json:"addr"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
+	if err := json.Unmarshal(raw, &p); err != nil || p.Action == "" {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: "action required"}
 	}
-	surf := s.getSurface(p.SessionID)
-	if surf == nil || surf.sess == nil {
-		return nil, &plugin.RPCError{Code: "not_found", Message: "surface session not found"}
-	}
-	switch p.ActionID {
-	case "back":
-		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyBack)
-	case "home":
-		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyHome)
-	case "recent":
-		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyAppSwitch)
-	case "power":
-		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyPower)
-	case "audio":
-		playing, err := s.toggleSurfaceAudio(surf)
-		if err != nil {
+	store := s.ensureStore()
+	switch p.Action {
+	case "alias":
+		if p.ManagedID == "" {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "managedId required"}
+		}
+		if err := store.SetAlias(p.ManagedID, p.Alias); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
-		return map[string]any{"ok": true, "audio": playing}, nil
-	case "record":
-		res, err := s.toggleSurfaceRecord(surf)
-		if err != nil {
+	case "delete_device":
+		if p.ManagedID == "" {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "managedId required"}
+		}
+		if err := store.DeleteDevice(p.ManagedID); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
-		return res, nil
-	case "screenshot":
-		surf.frameMu.RLock()
-		img := surf.lastFrame
-		surf.frameMu.RUnlock()
-		if img == nil {
-			return nil, &plugin.RPCError{Code: "unavailable", Message: "no frame captured yet"}
+	case "delete_history":
+		if p.Addr == "" {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "addr required"}
 		}
-		homeDir, _ := os.UserHomeDir()
-		outDir := filepath.Join(homeDir, "Downloads", "Posse")
-		_ = os.MkdirAll(outDir, 0o755)
-		outPath := filepath.Join(outDir, fmt.Sprintf("Android-%s.png", time.Now().Format("20060102-150405")))
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, img); err != nil {
+		if err := store.RemoveWirelessHistory(p.Addr); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
-		if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
-			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-		}
-		return plugin.CaptureResult{
-			SessionID: surf.id,
-			Kind:      "screenshot",
-			Path:      outPath,
-			Width:     img.Bounds().Dx(),
-			Height:    img.Bounds().Dy(),
-		}, nil
 	default:
-		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unknown action %q", p.ActionID)}
+		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unknown manage action %q", p.Action)}
 	}
+	if s.conn != nil {
+		_ = s.conn.Notify("device.changed", map[string]string{"pluginId": plugin.OfficialAndroid})
+	}
+	return map[string]bool{"ok": true}, nil
 }
 
 func (s *androidPluginServer) handleCLIExec(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -566,72 +435,4 @@ func splitSerialFlag(args []string) (serial string, pos []string) {
 		pos = append(pos, args[i])
 	}
 	return serial, pos
-}
-
-func (s *androidPluginServer) getSurface(id string) *androidSurface {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.surfaces[id]
-}
-
-func (s *androidPluginServer) closeSurface(id string) {
-	s.mu.Lock()
-	surf, ok := s.surfaces[id]
-	delete(s.surfaces, id)
-	s.mu.Unlock()
-	if !ok || surf == nil {
-		return
-	}
-	if surf.media != nil {
-		_ = surf.media.Close()
-	}
-	if surf.cancel != nil {
-		surf.cancel()
-	}
-	if surf.sess != nil {
-		surf.sess.Close()
-	}
-	if surf.dec != nil {
-		surf.dec.Close()
-	}
-	if surf.ring != nil {
-		_ = surf.ring.Close()
-	}
-}
-
-func (s *androidPluginServer) closeAllSurfaces() {
-	s.mu.Lock()
-	list := make([]*androidSurface, 0, len(s.surfaces))
-	for id, surf := range s.surfaces {
-		list = append(list, surf)
-		delete(s.surfaces, id)
-	}
-	hds := make([]*androiddevice.HierarchyDaemon, 0, len(s.hds))
-	for k, hd := range s.hds {
-		hds = append(hds, hd)
-		delete(s.hds, k)
-	}
-	s.mu.Unlock()
-	for _, hd := range hds {
-		if hd != nil {
-			hd.Close()
-		}
-	}
-	for _, surf := range list {
-		if surf.media != nil {
-			_ = surf.media.Close()
-		}
-		if surf.cancel != nil {
-			surf.cancel()
-		}
-		if surf.sess != nil {
-			surf.sess.Close()
-		}
-		if surf.dec != nil {
-			surf.dec.Close()
-		}
-		if surf.ring != nil {
-			_ = surf.ring.Close()
-		}
-	}
 }

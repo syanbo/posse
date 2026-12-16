@@ -16,8 +16,10 @@ import (
 	"time"
 
 	"posse/internal/deviceui"
+	"posse/internal/plugin"
 	"posse/plugins/android/internal/androiddevice"
 	"posse/plugins/android/internal/androidmirror"
+	"posse/plugins/android/internal/androidthrottle"
 )
 
 type androidBatchStep struct {
@@ -191,7 +193,53 @@ func directionSwipeCoords(dir string, w, h int) (x1, y1, x2, y2 int, ok bool) {
 	}
 }
 
+func (s *androidPluginServer) mapPhysicalToSurface(ctx context.Context, dev androiddevice.Device, surf *androidSurface, x, y int) (sx, sy, sw, sh int, ok bool) {
+	if surf == nil || surf.sess == nil {
+		return 0, 0, 0, 0, false
+	}
+	surf.frameMu.RLock()
+	fw, fh := surf.frameW, surf.frameH
+	surf.frameMu.RUnlock()
+	if fw <= 0 || fh <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	pw, ph := s.androidDisplaySize(ctx, dev)
+	if pw <= 0 || ph <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	// 方向不一致时退回物理坐标 ADB 输入，避免横竖屏切换瞬间点偏。
+	if (pw > ph) != (fw > fh) {
+		return 0, 0, 0, 0, false
+	}
+	sx = max(0, min(fw-1, (x*fw)/pw))
+	sy = max(0, min(fh-1, (y*fh)/ph))
+	return sx, sy, fw, fh, true
+}
+
 func (s *androidPluginServer) performAndroidTap(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, pt image.Point, longPress, doubleTap bool) error {
+	if surf := s.findSurfaceBySerial(dev.Serial); surf != nil {
+		if sx, sy, sw, sh, ok := s.mapPhysicalToSurface(ctx, dev, surf, pt.X, pt.Y); ok {
+			s.notifyCursor(plugin.SurfaceCursor{SessionID: surf.id, Kind: "tap", X1: sx, Y1: sy, Width: sw, Height: sh})
+			tapOnce := func(hold time.Duration) error {
+				if err := surf.sess.Touch(androidmirror.Down, sx, sy, sw, sh); err != nil {
+					return err
+				}
+				time.Sleep(hold)
+				return surf.sess.Touch(androidmirror.Up, sx, sy, sw, sh)
+			}
+			if longPress {
+				return tapOnce(650 * time.Millisecond)
+			}
+			if doubleTap {
+				if err := tapOnce(35 * time.Millisecond); err != nil {
+					return err
+				}
+				time.Sleep(80 * time.Millisecond)
+				return tapOnce(35 * time.Millisecond)
+			}
+			return tapOnce(35 * time.Millisecond)
+		}
+	}
 	if longPress {
 		_, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "swipe",
 			strconv.Itoa(pt.X), strconv.Itoa(pt.Y), strconv.Itoa(pt.X), strconv.Itoa(pt.Y), "650")
@@ -212,6 +260,31 @@ func (s *androidPluginServer) performAndroidTap(ctx context.Context, cli android
 func (s *androidPluginServer) performAndroidSwipe(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, x1, y1, x2, y2, ms int) error {
 	if ms < 50 || ms > 3000 {
 		ms = 300
+	}
+	if surf := s.findSurfaceBySerial(dev.Serial); surf != nil {
+		sx1, sy1, sw, sh, ok1 := s.mapPhysicalToSurface(ctx, dev, surf, x1, y1)
+		sx2, sy2, _, _, ok2 := s.mapPhysicalToSurface(ctx, dev, surf, x2, y2)
+		if ok1 && ok2 {
+			s.notifyCursor(plugin.SurfaceCursor{SessionID: surf.id, Kind: "swipe", X1: sx1, Y1: sy1, X2: sx2, Y2: sy2, Width: sw, Height: sh, DurationMs: ms})
+			if err := surf.sess.Touch(androidmirror.Down, sx1, sy1, sw, sh); err != nil {
+				return err
+			}
+			steps := max(4, min(24, ms/16))
+			stepDur := time.Duration(ms/steps) * time.Millisecond
+			for i := 1; i <= steps; i++ {
+				if ctx.Err() != nil {
+					_ = surf.sess.Touch(androidmirror.Cancel, sx1, sy1, sw, sh)
+					return ctx.Err()
+				}
+				time.Sleep(stepDur)
+				cx := sx1 + ((sx2 - sx1) * i / steps)
+				cy := sy1 + ((sy2 - sy1) * i / steps)
+				if err := surf.sess.Touch(androidmirror.Move, cx, cy, sw, sh); err != nil {
+					return err
+				}
+			}
+			return surf.sess.Touch(androidmirror.Up, sx2, sy2, sw, sh)
+		}
 	}
 	_, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "swipe",
 		strconv.Itoa(x1), strconv.Itoa(y1), strconv.Itoa(x2), strconv.Itoa(y2), strconv.Itoa(ms))
@@ -247,7 +320,7 @@ func (s *androidPluginServer) performAndroidFill(ctx context.Context, cli androi
 	}
 	if text != "" {
 		if surf := s.findSurfaceBySerial(dev.Serial); surf != nil && surf.sess != nil {
-			if err := surf.sess.Paste(text); err != nil {
+			if err := s.pasteTextToSurface(surf, text, true); err != nil {
 				return err
 			}
 		} else {
@@ -396,7 +469,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		clean = append(clean, a)
 	}
 	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
-		fmt.Fprintln(out, "Usage: posse android <guide|devices|connect|pair|disconnect|observe|screenshot|tap|swipe|fill|key|wait|batch|install|launch|stop|open-url|top|logcat|push|pull> [options]")
+		fmt.Fprintln(out, "Usage: posse android <guide|devices|connect|pair|disconnect|observe|screenshot|tap|swipe|fill|key|wait|batch|install|launch|stop|clear-data|uninstall|open-url|top|logcat|info|network|crashes|rotate|throttle|push|pull|mkdir|rm|mv|find|read> [options]")
 		return 0
 	}
 	sub := clean[0]
@@ -1162,6 +1235,292 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		}
 		return emit(map[string]string{"logcat": text}, func() {
 			fmt.Fprintln(out, text)
+		})
+
+	case "info":
+		dev, err := resolveDevice(parseSerialFlag(rest))
+		if err != nil {
+			return fail(err)
+		}
+		info, err := dev.Details(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(info, func() {
+			fmt.Fprintf(out, "%s %s (Android %s, SDK %s, %s)\nScreen: %dx%d  Battery: %d%% (%s)\n",
+				info.Manufacturer, info.Model, info.OSVersion, info.SDKVersion, info.ABI,
+				info.ScreenWidth, info.ScreenHeight, info.BatteryLevel, info.BatteryStatus)
+		})
+
+	case "network":
+		dev, err := resolveDevice(parseSerialFlag(rest))
+		if err != nil {
+			return fail(err)
+		}
+		netInfo, err := dev.NetworkStatus(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(netInfo, func() {
+			fmt.Fprintf(out, "SSID: %s  IPv4: %s  Proxy: %s:%s  Airplane: %t\n",
+				netInfo.SSID, netInfo.IPv4, netInfo.ProxyHost, netInfo.ProxyPort, netInfo.Airplane)
+		})
+
+	case "crashes":
+		serial, pos := splitSerialFlag(rest)
+		lines := 120
+		if len(pos) > 0 {
+			if n, err := strconv.Atoi(pos[0]); err == nil && n > 0 {
+				lines = n
+			}
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		text, err := dev.Crashes(ctx, lines)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]string{"crashes": text}, func() {
+			fmt.Fprintln(out, text)
+		})
+
+	case "clear-data":
+		serial, pos := splitSerialFlag(rest)
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse android clear-data <package> [-s SERIAL]"))
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		if err := dev.ClearAppData(ctx, pos[0]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]bool{"cleared": true}, func() {
+			fmt.Fprintf(out, "Cleared app data for %s\n", pos[0])
+		})
+
+	case "uninstall":
+		serial, pos := splitSerialFlag(rest)
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse android uninstall <package> [-s SERIAL]"))
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		if err := dev.UninstallApp(ctx, pos[0]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]bool{"uninstalled": true}, func() {
+			fmt.Fprintf(out, "Uninstalled %s\n", pos[0])
+		})
+
+	case "mkdir":
+		serial, pos := splitSerialFlag(rest)
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse android mkdir <remote-dir> [-s SERIAL]"))
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		if err := dev.Mkdir(ctx, pos[0]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]bool{"ok": true}, func() {
+			fmt.Fprintf(out, "Created %s\n", pos[0])
+		})
+
+	case "rm":
+		serial, pos := splitSerialFlag(rest)
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse android rm <remote-path> [-s SERIAL]"))
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		if err := dev.RemovePath(ctx, pos[0]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]bool{"removed": true}, func() {
+			fmt.Fprintf(out, "Removed %s\n", pos[0])
+		})
+
+	case "mv":
+		serial, pos := splitSerialFlag(rest)
+		if len(pos) < 2 {
+			return fail(errors.New("usage: posse android mv <src> <dst> [-s SERIAL]"))
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		if err := dev.RenamePath(ctx, pos[0], pos[1]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]bool{"moved": true}, func() {
+			fmt.Fprintf(out, "Moved %s -> %s\n", pos[0], pos[1])
+		})
+
+	case "find":
+		serial, pos := splitSerialFlag(rest)
+		if len(pos) < 2 {
+			return fail(errors.New("usage: posse android find <remote-root> <query> [-s SERIAL]"))
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		matches, err := dev.FindFiles(ctx, pos[0], pos[1])
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"paths": matches}, func() {
+			for _, m := range matches {
+				fmt.Fprintln(out, m)
+			}
+		})
+
+	case "read":
+		serial, pos := splitSerialFlag(rest)
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse android read <remote-file> [-s SERIAL]"))
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		data, err := dev.ReadFileHead(ctx, pos[0], 64*1024)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]string{"content": string(data)}, func() {
+			_, _ = out.Write(data)
+		})
+
+	case "rotate":
+		dev, err := resolveDevice(parseSerialFlag(rest))
+		if err != nil {
+			return fail(err)
+		}
+		if surf := s.findSurfaceBySerial(dev.Serial); surf != nil && surf.sess != nil {
+			if err := surf.sess.Rotate(); err != nil {
+				return fail(err)
+			}
+		} else {
+			return fail(errors.New("open the Android mirror first to rotate via scrcpy"))
+		}
+		return emit(map[string]bool{"rotated": true}, func() {
+			fmt.Fprintln(out, "Rotated device")
+		})
+
+	case "throttle":
+		var serial, preset, upstream string
+		var downKBps, upKBps, latencyMs, jitterMs, dropPct int
+		var offline, hasCustom bool
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-s", "--serial":
+				if i+1 < len(rest) {
+					i++
+					serial = rest[i]
+				}
+			case "--down":
+				if i+1 < len(rest) {
+					i++
+					downKBps, _ = strconv.Atoi(rest[i])
+					hasCustom = true
+				}
+			case "--up":
+				if i+1 < len(rest) {
+					i++
+					upKBps, _ = strconv.Atoi(rest[i])
+					hasCustom = true
+				}
+			case "--latency", "--rtt":
+				if i+1 < len(rest) {
+					i++
+					latencyMs, _ = strconv.Atoi(rest[i])
+					hasCustom = true
+				}
+			case "--jitter":
+				if i+1 < len(rest) {
+					i++
+					jitterMs, _ = strconv.Atoi(rest[i])
+					hasCustom = true
+				}
+			case "--drop":
+				if i+1 < len(rest) {
+					i++
+					dropPct, _ = strconv.Atoi(rest[i])
+					hasCustom = true
+				}
+			case "--upstream":
+				if i+1 < len(rest) {
+					i++
+					upstream = rest[i]
+				}
+			case "--offline":
+				offline = true
+				hasCustom = true
+			default:
+				if preset == "" && !strings.HasPrefix(rest[i], "-") {
+					preset = strings.ToLower(strings.TrimSpace(rest[i]))
+				}
+			}
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		if s.throttle == nil {
+			return fail(errors.New("network throttle unavailable"))
+		}
+		if !hasCustom && upstream == "" && (preset == "" || preset == "status") {
+			st := s.throttle.Status(dev.Serial)
+			return emit(st, func() {
+				if !st.Active {
+					fmt.Fprintln(out, "Throttle: off")
+					return
+				}
+				fmt.Fprintf(out, "Throttle: %s (down=%d KB/s up=%d KB/s latency=%dms jitter=%dms drop=%d%% offline=%v conns=%d)\n",
+					st.Preset, st.DownKBps, st.UpKBps, st.LatencyMs, st.JitterMs, st.DropPct, st.Offline, st.ActiveConns)
+			})
+		}
+		if preset == "" && hasCustom {
+			preset = androidthrottle.PresetCustom
+		}
+		managedID := ""
+		if s.rt != nil {
+			managedID = s.rt.ManagedIDForSerial(dev.Serial)
+		}
+		st, err := s.throttle.Apply(ctx, cli, dev.Serial, managedID, androidthrottle.Profile{
+			Preset:    preset,
+			DownKBps:  downKBps,
+			UpKBps:    upKBps,
+			LatencyMs: latencyMs,
+			JitterMs:  jitterMs,
+			DropPct:   dropPct,
+			Offline:   offline,
+			Upstream:  upstream,
+		}, true)
+		if err != nil {
+			return fail(err)
+		}
+		if surf := s.findSurfaceBySerial(dev.Serial); surf != nil {
+			s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, Throttle: surfaceThrottleFromStatus(st)})
+		}
+		return emit(st, func() {
+			if !st.Active {
+				fmt.Fprintln(out, "Throttle disabled; restored device proxy")
+				return
+			}
+			fmt.Fprintf(out, "Throttle active: %s (down=%d KB/s up=%d KB/s latency=%dms jitter=%dms drop=%d%%)\n",
+				st.Preset, st.DownKBps, st.UpKBps, st.LatencyMs, st.JitterMs, st.DropPct)
 		})
 
 	default:

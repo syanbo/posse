@@ -47092,3 +47092,1221 @@ func DiscExtCardEntityRef(id string) string {
 func (msgs Messages) DiscExtCardEntityRef(id string) string {
 	return Catalog.Format(msgs.locale, "discExtCardEntityRef", map[string]any{"id": id})
 }
+
+// DeviceControlPower says "Power"
+// in the language the app shows.
+//
+// Toolbar button to press device power key.
+func DeviceControlPower() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceControlPower() })
+}
+
+// DeviceControlPower says "Power"
+// in the language of msgs.
+//
+// Toolbar button to press device power key.
+func (msgs Messages) DeviceControlPower() string {
+	return Catalog.Format(msgs.locale, "deviceControlPower", nil)
+}
+
+// DeviceControlRotate says "Rotate"
+// in the language the app shows.
+//
+// Toolbar button to rotate device screen.
+func DeviceControlRotate() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceControlRotate() })
+}
+
+// DeviceControlRotate says "Rotate"
+// in the language of msgs.
+//
+// Toolbar button to rotate device screen.
+func (msgs Messages) DeviceControlRotate() string {
+	return Catalog.Format(msgs.locale, "deviceControlRotate", nil)
+}
+
+// DeviceControlFitWindow says "Fit window to screen"
+// in the language the app shows.
+//
+// Toolbar button to snap the mirror window or docked pane to the exact
+// device screen aspect ratio.
+func DeviceControlFitWindow() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceControlFitWindow() })
+}
+
+// DeviceControlFitWindow says "Fit window to screen"
+// in the language of msgs.
+//
+// Toolbar button to snap the mirror window or docked pane to the exact
+// device screen aspect ratio.
+func (msgs Messages) DeviceControlFitWindow() string {
+	return Catalog.Format(msgs.locale, "deviceControlFitWindow", nil)
+}
+
+// DeviceControlScreenOff says "Screen-off control"
+// in the language the app shows.
+//
+// Toolbar button to keep controlling while turning off device display.
+func DeviceControlScreenOff() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceControlScreenOff() })
+}
+
+// DeviceControlScreenOff says "Screen-off control"
+// in the language of msgs.
+//
+// Toolbar button to keep controlling while turning off device display.
+func (msgs Messages) DeviceControlScreenOff() string {
+	return Catalog.Format(msgs.locale, "deviceControlScreenOff", nil)
+}
+
+// DeviceControlNotifications says "Notifications"
+// in the language the app shows.
+//
+// Toolbar button for notification shade popover.
+func DeviceControlNotifications() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceControlNotifications() })
+}
+
+// DeviceControlNotifications says "Notifications"
+// in the language of msgs.
+//
+// Toolbar button for notification shade popover.
+func (msgs Messages) DeviceControlNotifications() string {
+	return Catalog.Format(msgs.locale, "deviceControlNotifications", nil)
+}
+
+// DeviceControlMore says "More actions"
+// in the language the app shows.
+//
+// Toolbar button for quick actions popover.
+func DeviceControlMore() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceControlMore() })
+}
+
+// DeviceControlMore says "More actions"
+// in the language of msgs.
+//
+// Toolbar button for quick actions popover.
+func (msgs Messages) DeviceControlMore() string {
+	return Catalog.Format(msgs.locale, "deviceControlMore", nil)
+}
+
+// DeviceSoundPlayOnMac says "Play on this Mac"
+// in the language the app shows.
+//
+// Toggle for playing Android audio on Mac.
+func DeviceSoundPlayOnMac() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSoundPlayOnMac() })
+}
+
+// DeviceSoundPlayOnMac says "Play on this Mac"
+// in the language of msgs.
+//
+// Toggle for playing Android audio on Mac.
+func (msgs Messages) DeviceSoundPlayOnMac() string {
+	return Catalog.Format(msgs.locale, "deviceSoundPlayOnMac", nil)
+}
+
+// DeviceSoundMacVolume says "Mac volume"
+// in the language the app shows.
+//
+// Label for local Mac playback volume.
+func DeviceSoundMacVolume() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSoundMacVolume() })
+}
+
+// DeviceSoundMacVolume says "Mac volume"
+// in the language of msgs.
+//
+// Label for local Mac playback volume.
+func (msgs Messages) DeviceSoundMacVolume() string {
+	return Catalog.Format(msgs.locale, "deviceSoundMacVolume", nil)
+}
+
+// DeviceSoundDeviceVolume says "Phone media volume"
+// in the language the app shows.
+//
+// Label for Android media stream volume.
+func DeviceSoundDeviceVolume() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSoundDeviceVolume() })
+}
+
+// DeviceSoundDeviceVolume says "Phone media volume"
+// in the language of msgs.
+//
+// Label for Android media stream volume.
+func (msgs Messages) DeviceSoundDeviceVolume() string {
+	return Catalog.Format(msgs.locale, "deviceSoundDeviceVolume", nil)
+}
+
+// DeviceNotifExpand says "Expand notifications"
+// in the language the app shows.
+//
+// Action to expand Android notification panel.
+func DeviceNotifExpand() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceNotifExpand() })
+}
+
+// DeviceNotifExpand says "Expand notifications"
+// in the language of msgs.
+//
+// Action to expand Android notification panel.
+func (msgs Messages) DeviceNotifExpand() string {
+	return Catalog.Format(msgs.locale, "deviceNotifExpand", nil)
+}
+
+// DeviceNotifCollapse says "Collapse panels"
+// in the language the app shows.
+//
+// Action to collapse Android status bar panels.
+func DeviceNotifCollapse() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceNotifCollapse() })
+}
+
+// DeviceNotifCollapse says "Collapse panels"
+// in the language of msgs.
+//
+// Action to collapse Android status bar panels.
+func (msgs Messages) DeviceNotifCollapse() string {
+	return Catalog.Format(msgs.locale, "deviceNotifCollapse", nil)
+}
+
+// DeviceClipboardTitle says "Clipboard sync"
+// in the language the app shows.
+//
+// Title of clipboard sync popover.
+func DeviceClipboardTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceClipboardTitle() })
+}
+
+// DeviceClipboardTitle says "Clipboard sync"
+// in the language of msgs.
+//
+// Title of clipboard sync popover.
+func (msgs Messages) DeviceClipboardTitle() string {
+	return Catalog.Format(msgs.locale, "deviceClipboardTitle", nil)
+}
+
+// DeviceClipboardBidirectional says "Bidirectional"
+// in the language the app shows.
+//
+// Bidirectional clipboard sync mode.
+func DeviceClipboardBidirectional() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceClipboardBidirectional() })
+}
+
+// DeviceClipboardBidirectional says "Bidirectional"
+// in the language of msgs.
+//
+// Bidirectional clipboard sync mode.
+func (msgs Messages) DeviceClipboardBidirectional() string {
+	return Catalog.Format(msgs.locale, "deviceClipboardBidirectional", nil)
+}
+
+// DeviceClipboardSendOnly says "Mac to device only"
+// in the language the app shows.
+//
+// Send-only clipboard sync mode.
+func DeviceClipboardSendOnly() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceClipboardSendOnly() })
+}
+
+// DeviceClipboardSendOnly says "Mac to device only"
+// in the language of msgs.
+//
+// Send-only clipboard sync mode.
+func (msgs Messages) DeviceClipboardSendOnly() string {
+	return Catalog.Format(msgs.locale, "deviceClipboardSendOnly", nil)
+}
+
+// DeviceClipboardReceiveOnly says "Device to Mac only"
+// in the language the app shows.
+//
+// Receive-only clipboard sync mode.
+func DeviceClipboardReceiveOnly() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceClipboardReceiveOnly() })
+}
+
+// DeviceClipboardReceiveOnly says "Device to Mac only"
+// in the language of msgs.
+//
+// Receive-only clipboard sync mode.
+func (msgs Messages) DeviceClipboardReceiveOnly() string {
+	return Catalog.Format(msgs.locale, "deviceClipboardReceiveOnly", nil)
+}
+
+// DeviceClipboardOff says "Off"
+// in the language the app shows.
+//
+// Disabled clipboard sync mode.
+func DeviceClipboardOff() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceClipboardOff() })
+}
+
+// DeviceClipboardOff says "Off"
+// in the language of msgs.
+//
+// Disabled clipboard sync mode.
+func (msgs Messages) DeviceClipboardOff() string {
+	return Catalog.Format(msgs.locale, "deviceClipboardOff", nil)
+}
+
+// DeviceClipboardCopyNow says "Copy from device"
+// in the language the app shows.
+//
+// Button to copy device clipboard text to Mac.
+func DeviceClipboardCopyNow() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceClipboardCopyNow() })
+}
+
+// DeviceClipboardCopyNow says "Copy from device"
+// in the language of msgs.
+//
+// Button to copy device clipboard text to Mac.
+func (msgs Messages) DeviceClipboardCopyNow() string {
+	return Catalog.Format(msgs.locale, "deviceClipboardCopyNow", nil)
+}
+
+// DeviceClipboardSynced says "Clipboard synced from device"
+// in the language the app shows.
+//
+// Status message when device clipboard syncs to Mac.
+func DeviceClipboardSynced() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceClipboardSynced() })
+}
+
+// DeviceClipboardSynced says "Clipboard synced from device"
+// in the language of msgs.
+//
+// Status message when device clipboard syncs to Mac.
+func (msgs Messages) DeviceClipboardSynced() string {
+	return Catalog.Format(msgs.locale, "deviceClipboardSynced", nil)
+}
+
+// DeviceTouchFeedbackTitle says "Touch feedback"
+// in the language the app shows.
+//
+// Title of touch feedback popover.
+func DeviceTouchFeedbackTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceTouchFeedbackTitle() })
+}
+
+// DeviceTouchFeedbackTitle says "Touch feedback"
+// in the language of msgs.
+//
+// Title of touch feedback popover.
+func (msgs Messages) DeviceTouchFeedbackTitle() string {
+	return Catalog.Format(msgs.locale, "deviceTouchFeedbackTitle", nil)
+}
+
+// DeviceTouchLocal says "Canvas touch overlay"
+// in the language the app shows.
+//
+// Toggle for showing touch marks on mirror canvas.
+func DeviceTouchLocal() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceTouchLocal() })
+}
+
+// DeviceTouchLocal says "Canvas touch overlay"
+// in the language of msgs.
+//
+// Toggle for showing touch marks on mirror canvas.
+func (msgs Messages) DeviceTouchLocal() string {
+	return Catalog.Format(msgs.locale, "deviceTouchLocal", nil)
+}
+
+// DeviceTouchDevice says "Show touches on device"
+// in the language the app shows.
+//
+// Toggle for Android developer show touches setting.
+func DeviceTouchDevice() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceTouchDevice() })
+}
+
+// DeviceTouchDevice says "Show touches on device"
+// in the language of msgs.
+//
+// Toggle for Android developer show touches setting.
+func (msgs Messages) DeviceTouchDevice() string {
+	return Catalog.Format(msgs.locale, "deviceTouchDevice", nil)
+}
+
+// DeviceRebootTitle says "Restart device?"
+// in the language the app shows.
+//
+// Confirmation title before rebooting Android device.
+func DeviceRebootTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRebootTitle() })
+}
+
+// DeviceRebootTitle says "Restart device?"
+// in the language of msgs.
+//
+// Confirmation title before rebooting Android device.
+func (msgs Messages) DeviceRebootTitle() string {
+	return Catalog.Format(msgs.locale, "deviceRebootTitle", nil)
+}
+
+// DeviceRebootConfirm says "The device will restart immediately and the mirror session will disconnect."
+// in the language the app shows.
+//
+// Confirmation body before rebooting Android device.
+func DeviceRebootConfirm() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRebootConfirm() })
+}
+
+// DeviceRebootConfirm says "The device will restart immediately and the mirror session will disconnect."
+// in the language of msgs.
+//
+// Confirmation body before rebooting Android device.
+func (msgs Messages) DeviceRebootConfirm() string {
+	return Catalog.Format(msgs.locale, "deviceRebootConfirm", nil)
+}
+
+// DeviceRebootAction says "Restart device"
+// in the language the app shows.
+//
+// Action button to reboot Android device.
+func DeviceRebootAction() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRebootAction() })
+}
+
+// DeviceRebootAction says "Restart device"
+// in the language of msgs.
+//
+// Action button to reboot Android device.
+func (msgs Messages) DeviceRebootAction() string {
+	return Catalog.Format(msgs.locale, "deviceRebootAction", nil)
+}
+
+// DeviceScreenOffTitle says "Device screen is off"
+// in the language the app shows.
+//
+// Overlay title when Android display is off.
+func DeviceScreenOffTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceScreenOffTitle() })
+}
+
+// DeviceScreenOffTitle says "Device screen is off"
+// in the language of msgs.
+//
+// Overlay title when Android display is off.
+func (msgs Messages) DeviceScreenOffTitle() string {
+	return Catalog.Format(msgs.locale, "deviceScreenOffTitle", nil)
+}
+
+// DeviceScreenOffHint says "Click to wake"
+// in the language the app shows.
+//
+// Overlay hint when Android display is off.
+func DeviceScreenOffHint() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceScreenOffHint() })
+}
+
+// DeviceScreenOffHint says "Click to wake"
+// in the language of msgs.
+//
+// Overlay hint when Android display is off.
+func (msgs Messages) DeviceScreenOffHint() string {
+	return Catalog.Format(msgs.locale, "deviceScreenOffHint", nil)
+}
+
+// DeviceScreenWake says "Wake screen"
+// in the language the app shows.
+//
+// Button to wake Android display.
+func DeviceScreenWake() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceScreenWake() })
+}
+
+// DeviceScreenWake says "Wake screen"
+// in the language of msgs.
+//
+// Button to wake Android display.
+func (msgs Messages) DeviceScreenWake() string {
+	return Catalog.Format(msgs.locale, "deviceScreenWake", nil)
+}
+
+// DeviceScreenProtectedTitle says "Protected screen"
+// in the language the app shows.
+//
+// Overlay title for FLAG_SECURE protected screens.
+func DeviceScreenProtectedTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceScreenProtectedTitle() })
+}
+
+// DeviceScreenProtectedTitle says "Protected screen"
+// in the language of msgs.
+//
+// Overlay title for FLAG_SECURE protected screens.
+func (msgs Messages) DeviceScreenProtectedTitle() string {
+	return Catalog.Format(msgs.locale, "deviceScreenProtectedTitle", nil)
+}
+
+// DeviceScreenProtectedHint says "This screen blocks mirroring (FLAG_SECURE)"
+// in the language the app shows.
+//
+// Overlay hint for FLAG_SECURE protected screens.
+func DeviceScreenProtectedHint() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceScreenProtectedHint() })
+}
+
+// DeviceScreenProtectedHint says "This screen blocks mirroring (FLAG_SECURE)"
+// in the language of msgs.
+//
+// Overlay hint for FLAG_SECURE protected screens.
+func (msgs Messages) DeviceScreenProtectedHint() string {
+	return Catalog.Format(msgs.locale, "deviceScreenProtectedHint", nil)
+}
+
+// DeviceDisconnectedTitle says "Mirror disconnected"
+// in the language the app shows.
+//
+// Overlay title when mirror stream disconnects.
+func DeviceDisconnectedTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceDisconnectedTitle() })
+}
+
+// DeviceDisconnectedTitle says "Mirror disconnected"
+// in the language of msgs.
+//
+// Overlay title when mirror stream disconnects.
+func (msgs Messages) DeviceDisconnectedTitle() string {
+	return Catalog.Format(msgs.locale, "deviceDisconnectedTitle", nil)
+}
+
+// DeviceDropPhotos says "Drop here to import to Photos"
+// in the language the app shows.
+//
+// Upper drop zone label on Android mirror canvas.
+func DeviceDropPhotos() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceDropPhotos() })
+}
+
+// DeviceDropPhotos says "Drop here to import to Photos"
+// in the language of msgs.
+//
+// Upper drop zone label on Android mirror canvas.
+func (msgs Messages) DeviceDropPhotos() string {
+	return Catalog.Format(msgs.locale, "deviceDropPhotos", nil)
+}
+
+// DeviceDropDownloads says "Drop here to send to Downloads"
+// in the language the app shows.
+//
+// Lower drop zone label on Android mirror canvas.
+func DeviceDropDownloads() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceDropDownloads() })
+}
+
+// DeviceDropDownloads says "Drop here to send to Downloads"
+// in the language of msgs.
+//
+// Lower drop zone label on Android mirror canvas.
+func (msgs Messages) DeviceDropDownloads() string {
+	return Catalog.Format(msgs.locale, "deviceDropDownloads", nil)
+}
+
+// DeviceDropInstallAPK says "Drop to install APK"
+// in the language the app shows.
+//
+// Drop zone label when dragging APK packages.
+func DeviceDropInstallAPK() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceDropInstallAPK() })
+}
+
+// DeviceDropInstallAPK says "Drop to install APK"
+// in the language of msgs.
+//
+// Drop zone label when dragging APK packages.
+func (msgs Messages) DeviceDropInstallAPK() string {
+	return Catalog.Format(msgs.locale, "deviceDropInstallAPK", nil)
+}
+
+// DeviceStatusReady says "Connected"
+// in the language the app shows.
+//
+// Default ready status in mirror bottom bar.
+func DeviceStatusReady() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceStatusReady() })
+}
+
+// DeviceStatusReady says "Connected"
+// in the language of msgs.
+//
+// Default ready status in mirror bottom bar.
+func (msgs Messages) DeviceStatusReady() string {
+	return Catalog.Format(msgs.locale, "deviceStatusReady", nil)
+}
+
+// DeviceStatusAIActive says "AI controlling"
+// in the language the app shows.
+//
+// Badge when an agent is controlling the device.
+func DeviceStatusAIActive() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceStatusAIActive() })
+}
+
+// DeviceStatusAIActive says "AI controlling"
+// in the language of msgs.
+//
+// Badge when an agent is controlling the device.
+func (msgs Messages) DeviceStatusAIActive() string {
+	return Catalog.Format(msgs.locale, "deviceStatusAIActive", nil)
+}
+
+// DeviceStatusEndAI says "End"
+// in the language the app shows.
+//
+// Button to reclaim control from an agent.
+func DeviceStatusEndAI() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceStatusEndAI() })
+}
+
+// DeviceStatusEndAI says "End"
+// in the language of msgs.
+//
+// Button to reclaim control from an agent.
+func (msgs Messages) DeviceStatusEndAI() string {
+	return Catalog.Format(msgs.locale, "deviceStatusEndAI", nil)
+}
+
+// DeviceStatusApplySettings says "Apply settings"
+// in the language the app shows.
+//
+// Button in bottom bar to reconnect with updated video settings.
+func DeviceStatusApplySettings() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceStatusApplySettings() })
+}
+
+// DeviceStatusApplySettings says "Apply settings"
+// in the language of msgs.
+//
+// Button in bottom bar to reconnect with updated video settings.
+func (msgs Messages) DeviceStatusApplySettings() string {
+	return Catalog.Format(msgs.locale, "deviceStatusApplySettings", nil)
+}
+
+// DeviceStatusSoftwareFallback says "Software encoder"
+// in the language the app shows.
+//
+// Badge shown when mirror fell back to software H.264 encoder.
+func DeviceStatusSoftwareFallback() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceStatusSoftwareFallback() })
+}
+
+// DeviceStatusSoftwareFallback says "Software encoder"
+// in the language of msgs.
+//
+// Badge shown when mirror fell back to software H.264 encoder.
+func (msgs Messages) DeviceStatusSoftwareFallback() string {
+	return Catalog.Format(msgs.locale, "deviceStatusSoftwareFallback", nil)
+}
+
+// DeviceOfflineHistory says "Offline history"
+// in the language the app shows.
+//
+// Section title for offline device history.
+func DeviceOfflineHistory() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceOfflineHistory() })
+}
+
+// DeviceOfflineHistory says "Offline history"
+// in the language of msgs.
+//
+// Section title for offline device history.
+func (msgs Messages) DeviceOfflineHistory() string {
+	return Catalog.Format(msgs.locale, "deviceOfflineHistory", nil)
+}
+
+// DeviceWirelessDiscover says "Discover"
+// in the language the app shows.
+//
+// Tab for LAN wireless ADB discovery.
+func DeviceWirelessDiscover() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceWirelessDiscover() })
+}
+
+// DeviceWirelessDiscover says "Discover"
+// in the language of msgs.
+//
+// Tab for LAN wireless ADB discovery.
+func (msgs Messages) DeviceWirelessDiscover() string {
+	return Catalog.Format(msgs.locale, "deviceWirelessDiscover", nil)
+}
+
+// DeviceWirelessHistory says "History"
+// in the language the app shows.
+//
+// Tab for wireless ADB connection history.
+func DeviceWirelessHistory() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceWirelessHistory() })
+}
+
+// DeviceWirelessHistory says "History"
+// in the language of msgs.
+//
+// Tab for wireless ADB connection history.
+func (msgs Messages) DeviceWirelessHistory() string {
+	return Catalog.Format(msgs.locale, "deviceWirelessHistory", nil)
+}
+
+// DeviceWirelessScanning says "Scanning local network for wireless ADB…"
+// in the language the app shows.
+//
+// Loading hint while scanning mDNS wireless ADB.
+func DeviceWirelessScanning() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceWirelessScanning() })
+}
+
+// DeviceWirelessScanning says "Scanning local network for wireless ADB…"
+// in the language of msgs.
+//
+// Loading hint while scanning mDNS wireless ADB.
+func (msgs Messages) DeviceWirelessScanning() string {
+	return Catalog.Format(msgs.locale, "deviceWirelessScanning", nil)
+}
+
+// DeviceWirelessNoFound says "No wireless ADB services found. Enable Wireless debugging on your phone."
+// in the language the app shows.
+//
+// Empty state when mDNS wireless discovery finds nothing.
+func DeviceWirelessNoFound() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceWirelessNoFound() })
+}
+
+// DeviceWirelessNoFound says "No wireless ADB services found. Enable Wireless debugging on your phone."
+// in the language of msgs.
+//
+// Empty state when mDNS wireless discovery finds nothing.
+func (msgs Messages) DeviceWirelessNoFound() string {
+	return Catalog.Format(msgs.locale, "deviceWirelessNoFound", nil)
+}
+
+// DevicePresetSharp says "Sharp"
+// in the language the app shows.
+//
+// High resolution mirror quality preset.
+func DevicePresetSharp() string {
+	return i18n.Say(func(l string) string { return In(l).DevicePresetSharp() })
+}
+
+// DevicePresetSharp says "Sharp"
+// in the language of msgs.
+//
+// High resolution mirror quality preset.
+func (msgs Messages) DevicePresetSharp() string {
+	return Catalog.Format(msgs.locale, "devicePresetSharp", nil)
+}
+
+// DevicePresetBalanced says "Balanced"
+// in the language the app shows.
+//
+// Balanced mirror quality preset.
+func DevicePresetBalanced() string {
+	return i18n.Say(func(l string) string { return In(l).DevicePresetBalanced() })
+}
+
+// DevicePresetBalanced says "Balanced"
+// in the language of msgs.
+//
+// Balanced mirror quality preset.
+func (msgs Messages) DevicePresetBalanced() string {
+	return Catalog.Format(msgs.locale, "devicePresetBalanced", nil)
+}
+
+// DevicePresetSmooth says "Smooth"
+// in the language the app shows.
+//
+// Smooth low-bitrate mirror quality preset.
+func DevicePresetSmooth() string {
+	return i18n.Say(func(l string) string { return In(l).DevicePresetSmooth() })
+}
+
+// DevicePresetSmooth says "Smooth"
+// in the language of msgs.
+//
+// Smooth low-bitrate mirror quality preset.
+func (msgs Messages) DevicePresetSmooth() string {
+	return Catalog.Format(msgs.locale, "devicePresetSmooth", nil)
+}
+
+// DevicePresetCustom says "Custom"
+// in the language the app shows.
+//
+// Custom mirror quality preset.
+func DevicePresetCustom() string {
+	return i18n.Say(func(l string) string { return In(l).DevicePresetCustom() })
+}
+
+// DevicePresetCustom says "Custom"
+// in the language of msgs.
+//
+// Custom mirror quality preset.
+func (msgs Messages) DevicePresetCustom() string {
+	return Catalog.Format(msgs.locale, "devicePresetCustom", nil)
+}
+
+// DeviceScopeGlobal says "Global default"
+// in the language the app shows.
+//
+// Scope button for global mirror settings.
+func DeviceScopeGlobal() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceScopeGlobal() })
+}
+
+// DeviceScopeGlobal says "Global default"
+// in the language of msgs.
+//
+// Scope button for global mirror settings.
+func (msgs Messages) DeviceScopeGlobal() string {
+	return Catalog.Format(msgs.locale, "deviceScopeGlobal", nil)
+}
+
+// DeviceScopeDevice says "This device"
+// in the language the app shows.
+//
+// Scope button for per-device mirror settings.
+func DeviceScopeDevice() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceScopeDevice() })
+}
+
+// DeviceScopeDevice says "This device"
+// in the language of msgs.
+//
+// Scope button for per-device mirror settings.
+func (msgs Messages) DeviceScopeDevice() string {
+	return Catalog.Format(msgs.locale, "deviceScopeDevice", nil)
+}
+
+// DeviceResetOverride says "Use global default"
+// in the language the app shows.
+//
+// Button to clear per-device settings override.
+func DeviceResetOverride() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceResetOverride() })
+}
+
+// DeviceResetOverride says "Use global default"
+// in the language of msgs.
+//
+// Button to clear per-device settings override.
+func (msgs Messages) DeviceResetOverride() string {
+	return Catalog.Format(msgs.locale, "deviceResetOverride", nil)
+}
+
+// DeviceFilesNewFolder says "New folder"
+// in the language the app shows.
+//
+// Button to create a folder on device.
+func DeviceFilesNewFolder() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceFilesNewFolder() })
+}
+
+// DeviceFilesNewFolder says "New folder"
+// in the language of msgs.
+//
+// Button to create a folder on device.
+func (msgs Messages) DeviceFilesNewFolder() string {
+	return Catalog.Format(msgs.locale, "deviceFilesNewFolder", nil)
+}
+
+// DeviceFilesRename says "Rename"
+// in the language the app shows.
+//
+// Action to rename a file or folder on device.
+func DeviceFilesRename() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceFilesRename() })
+}
+
+// DeviceFilesRename says "Rename"
+// in the language of msgs.
+//
+// Action to rename a file or folder on device.
+func (msgs Messages) DeviceFilesRename() string {
+	return Catalog.Format(msgs.locale, "deviceFilesRename", nil)
+}
+
+// DeviceFilesDelete says "Delete"
+// in the language the app shows.
+//
+// Action to delete a file or folder on device.
+func DeviceFilesDelete() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceFilesDelete() })
+}
+
+// DeviceFilesDelete says "Delete"
+// in the language of msgs.
+//
+// Action to delete a file or folder on device.
+func (msgs Messages) DeviceFilesDelete() string {
+	return Catalog.Format(msgs.locale, "deviceFilesDelete", nil)
+}
+
+// DeviceFilesPreview says "Preview"
+// in the language the app shows.
+//
+// Action to Quick Look preview a file from device.
+func DeviceFilesPreview() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceFilesPreview() })
+}
+
+// DeviceFilesPreview says "Preview"
+// in the language of msgs.
+//
+// Action to Quick Look preview a file from device.
+func (msgs Messages) DeviceFilesPreview() string {
+	return Catalog.Format(msgs.locale, "deviceFilesPreview", nil)
+}
+
+// DeviceFilesNamePlaceholder says "Enter name…"
+// in the language the app shows.
+//
+// Input placeholder for new folder or rename.
+func DeviceFilesNamePlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceFilesNamePlaceholder() })
+}
+
+// DeviceFilesNamePlaceholder says "Enter name…"
+// in the language of msgs.
+//
+// Input placeholder for new folder or rename.
+func (msgs Messages) DeviceFilesNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "deviceFilesNamePlaceholder", nil)
+}
+
+// DeviceAppsThirdParty says "Third-party"
+// in the language the app shows.
+//
+// Filter chip for third-party Android apps.
+func DeviceAppsThirdParty() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceAppsThirdParty() })
+}
+
+// DeviceAppsThirdParty says "Third-party"
+// in the language of msgs.
+//
+// Filter chip for third-party Android apps.
+func (msgs Messages) DeviceAppsThirdParty() string {
+	return Catalog.Format(msgs.locale, "deviceAppsThirdParty", nil)
+}
+
+// DeviceAppsAll says "All"
+// in the language the app shows.
+//
+// Filter chip for all Android apps.
+func DeviceAppsAll() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceAppsAll() })
+}
+
+// DeviceAppsAll says "All"
+// in the language of msgs.
+//
+// Filter chip for all Android apps.
+func (msgs Messages) DeviceAppsAll() string {
+	return Catalog.Format(msgs.locale, "deviceAppsAll", nil)
+}
+
+// DeviceAppsClearData says "Clear data"
+// in the language the app shows.
+//
+// Action to clear app data on Android.
+func DeviceAppsClearData() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceAppsClearData() })
+}
+
+// DeviceAppsClearData says "Clear data"
+// in the language of msgs.
+//
+// Action to clear app data on Android.
+func (msgs Messages) DeviceAppsClearData() string {
+	return Catalog.Format(msgs.locale, "deviceAppsClearData", nil)
+}
+
+// DeviceAppsUninstall says "Uninstall"
+// in the language the app shows.
+//
+// Action to uninstall app on Android.
+func DeviceAppsUninstall() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceAppsUninstall() })
+}
+
+// DeviceAppsUninstall says "Uninstall"
+// in the language of msgs.
+//
+// Action to uninstall app on Android.
+func (msgs Messages) DeviceAppsUninstall() string {
+	return Catalog.Format(msgs.locale, "deviceAppsUninstall", nil)
+}
+
+// DeviceControlThrottle says "Network throttle"
+// in the language the app shows.
+//
+// Right rail button for Android weak network throttling popover.
+func DeviceControlThrottle() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceControlThrottle() })
+}
+
+// DeviceControlThrottle says "Network throttle"
+// in the language of msgs.
+//
+// Right rail button for Android weak network throttling popover.
+func (msgs Messages) DeviceControlThrottle() string {
+	return Catalog.Format(msgs.locale, "deviceControlThrottle", nil)
+}
+
+// DeviceThrottleOff says "Off"
+// in the language the app shows.
+//
+// Turn off Android network throttling.
+func DeviceThrottleOff() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottleOff() })
+}
+
+// DeviceThrottleOff says "Off"
+// in the language of msgs.
+//
+// Turn off Android network throttling.
+func (msgs Messages) DeviceThrottleOff() string {
+	return Catalog.Format(msgs.locale, "deviceThrottleOff", nil)
+}
+
+// DeviceThrottlePreset4GWeak says "4G Weak"
+// in the language the app shows.
+//
+// 4G weak network throttle preset.
+func DeviceThrottlePreset4GWeak() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottlePreset4GWeak() })
+}
+
+// DeviceThrottlePreset4GWeak says "4G Weak"
+// in the language of msgs.
+//
+// 4G weak network throttle preset.
+func (msgs Messages) DeviceThrottlePreset4GWeak() string {
+	return Catalog.Format(msgs.locale, "deviceThrottlePreset4GWeak", nil)
+}
+
+// DeviceThrottlePreset3G says "3G"
+// in the language the app shows.
+//
+// 3G slow network throttle preset.
+func DeviceThrottlePreset3G() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottlePreset3G() })
+}
+
+// DeviceThrottlePreset3G says "3G"
+// in the language of msgs.
+//
+// 3G slow network throttle preset.
+func (msgs Messages) DeviceThrottlePreset3G() string {
+	return Catalog.Format(msgs.locale, "deviceThrottlePreset3G", nil)
+}
+
+// DeviceThrottlePreset2G says "2G"
+// in the language the app shows.
+//
+// 2G very slow network throttle preset.
+func DeviceThrottlePreset2G() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottlePreset2G() })
+}
+
+// DeviceThrottlePreset2G says "2G"
+// in the language of msgs.
+//
+// 2G very slow network throttle preset.
+func (msgs Messages) DeviceThrottlePreset2G() string {
+	return Catalog.Format(msgs.locale, "deviceThrottlePreset2G", nil)
+}
+
+// DeviceThrottlePresetJitter says "Jitter"
+// in the language the app shows.
+//
+// High latency jitter and packet drop preset.
+func DeviceThrottlePresetJitter() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottlePresetJitter() })
+}
+
+// DeviceThrottlePresetJitter says "Jitter"
+// in the language of msgs.
+//
+// High latency jitter and packet drop preset.
+func (msgs Messages) DeviceThrottlePresetJitter() string {
+	return Catalog.Format(msgs.locale, "deviceThrottlePresetJitter", nil)
+}
+
+// DeviceThrottlePresetOffline says "Offline"
+// in the language the app shows.
+//
+// Blackhole offline timeout simulation preset.
+func DeviceThrottlePresetOffline() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottlePresetOffline() })
+}
+
+// DeviceThrottlePresetOffline says "Offline"
+// in the language of msgs.
+//
+// Blackhole offline timeout simulation preset.
+func (msgs Messages) DeviceThrottlePresetOffline() string {
+	return Catalog.Format(msgs.locale, "deviceThrottlePresetOffline", nil)
+}
+
+// DeviceThrottlePresetCustom says "Custom"
+// in the language the app shows.
+//
+// Custom network throttle parameters.
+func DeviceThrottlePresetCustom() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottlePresetCustom() })
+}
+
+// DeviceThrottlePresetCustom says "Custom"
+// in the language of msgs.
+//
+// Custom network throttle parameters.
+func (msgs Messages) DeviceThrottlePresetCustom() string {
+	return Catalog.Format(msgs.locale, "deviceThrottlePresetCustom", nil)
+}
+
+// DeviceThrottleDown says "Down (KB/s)"
+// in the language the app shows.
+//
+// Download bandwidth limit in KB/s.
+func DeviceThrottleDown() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottleDown() })
+}
+
+// DeviceThrottleDown says "Down (KB/s)"
+// in the language of msgs.
+//
+// Download bandwidth limit in KB/s.
+func (msgs Messages) DeviceThrottleDown() string {
+	return Catalog.Format(msgs.locale, "deviceThrottleDown", nil)
+}
+
+// DeviceThrottleUp says "Up (KB/s)"
+// in the language the app shows.
+//
+// Upload bandwidth limit in KB/s.
+func DeviceThrottleUp() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottleUp() })
+}
+
+// DeviceThrottleUp says "Up (KB/s)"
+// in the language of msgs.
+//
+// Upload bandwidth limit in KB/s.
+func (msgs Messages) DeviceThrottleUp() string {
+	return Catalog.Format(msgs.locale, "deviceThrottleUp", nil)
+}
+
+// DeviceThrottleLatency says "Latency (ms)"
+// in the language the app shows.
+//
+// Additional network latency in ms.
+func DeviceThrottleLatency() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottleLatency() })
+}
+
+// DeviceThrottleLatency says "Latency (ms)"
+// in the language of msgs.
+//
+// Additional network latency in ms.
+func (msgs Messages) DeviceThrottleLatency() string {
+	return Catalog.Format(msgs.locale, "deviceThrottleLatency", nil)
+}
+
+// DeviceThrottleJitter says "Jitter (ms)"
+// in the language the app shows.
+//
+// Latency jitter range in ms.
+func DeviceThrottleJitter() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottleJitter() })
+}
+
+// DeviceThrottleJitter says "Jitter (ms)"
+// in the language of msgs.
+//
+// Latency jitter range in ms.
+func (msgs Messages) DeviceThrottleJitter() string {
+	return Catalog.Format(msgs.locale, "deviceThrottleJitter", nil)
+}
+
+// DeviceThrottleDrop says "Drop (%)"
+// in the language the app shows.
+//
+// Random connection drop percentage.
+func DeviceThrottleDrop() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottleDrop() })
+}
+
+// DeviceThrottleDrop says "Drop (%)"
+// in the language of msgs.
+//
+// Random connection drop percentage.
+func (msgs Messages) DeviceThrottleDrop() string {
+	return Catalog.Format(msgs.locale, "deviceThrottleDrop", nil)
+}
+
+// DeviceThrottleUpstream says "Upstream proxy (optional, host:port)"
+// in the language the app shows.
+//
+// Optional upstream HTTP proxy for chaining Charles/Proxyman/Clash.
+func DeviceThrottleUpstream() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottleUpstream() })
+}
+
+// DeviceThrottleUpstream says "Upstream proxy (optional, host:port)"
+// in the language of msgs.
+//
+// Optional upstream HTTP proxy for chaining Charles/Proxyman/Clash.
+func (msgs Messages) DeviceThrottleUpstream() string {
+	return Catalog.Format(msgs.locale, "deviceThrottleUpstream", nil)
+}
+
+// DeviceThrottleHint says "Applies to this device's HTTP/HTTPS traffic only; restores automatically when closed."
+// in the language the app shows.
+//
+// Scope and auto-restore hint inside network throttle popover.
+func DeviceThrottleHint() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottleHint() })
+}
+
+// DeviceThrottleHint says "Applies to this device's HTTP/HTTPS traffic only; restores automatically when closed."
+// in the language of msgs.
+//
+// Scope and auto-restore hint inside network throttle popover.
+func (msgs Messages) DeviceThrottleHint() string {
+	return Catalog.Format(msgs.locale, "deviceThrottleHint", nil)
+}
+
+// DeviceThrottleBadge says "Throttle · {preset}"
+// in the language the app shows.
+//
+// Clickable active throttle badge in the surface bottom status bar.
+func DeviceThrottleBadge(preset string) string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottleBadge(preset) })
+}
+
+// DeviceThrottleBadge says "Throttle · {preset}"
+// in the language of msgs.
+//
+// Clickable active throttle badge in the surface bottom status bar.
+func (msgs Messages) DeviceThrottleBadge(preset string) string {
+	return Catalog.Format(msgs.locale, "deviceThrottleBadge", map[string]any{"preset": preset})
+}
+
+// DeviceThrottleConns says "{count} conns"
+// in the language the app shows.
+//
+// Active proxied connection count in network throttle popover.
+func DeviceThrottleConns(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DeviceThrottleConns(count) })
+}
+
+// DeviceThrottleConns says "{count} conns"
+// in the language of msgs.
+//
+// Active proxied connection count in network throttle popover.
+func (msgs Messages) DeviceThrottleConns(count int) string {
+	return Catalog.Format(msgs.locale, "deviceThrottleConns", map[string]any{"count": count})
+}

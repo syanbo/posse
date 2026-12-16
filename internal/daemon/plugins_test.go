@@ -101,3 +101,62 @@ func TestDaemonPluginRPCAndSubscribe(t *testing.T) {
 		t.Fatalf("daemon did not shut down cleanly")
 	}
 }
+
+func TestPluginCLIRequiresApprovalAndActiveCancel(t *testing.T) {
+	readOnly := [][]string{
+		nil,
+		{"devices"},
+		{"observe", "-s", "SER1"},
+		{"logcat", "--serial=SER1", "--lines", "50"},
+		{"info", "-s", "SER1"},
+		{"logs", "-u", "UDID1"},
+		{"throttle"},
+		{"throttle", "status", "-s", "SER1"},
+	}
+	for _, args := range readOnly {
+		if need, _, _ := pluginCLIRequiresApproval(args); need {
+			t.Fatalf("expected read-only args %v not to require approval", args)
+		}
+	}
+
+	mutating := []struct {
+		args   []string
+		device string
+	}{
+		{[]string{"tap", "-s", "SER1", "100", "200"}, "SER1"},
+		{[]string{"--serial=SER2", "fill", "e1", "hello"}, "SER2"},
+		{[]string{"logcat", "-s", "SER3", "--clear"}, "SER3"},
+		{[]string{"rm", "-s", "SER4", "/sdcard/a.txt"}, "SER4"},
+		{[]string{"throttle", "3g", "-s", "SER5"}, "SER5"},
+		{[]string{"throttle", "--down", "100", "-s", "SER6"}, "SER6"},
+		{[]string{"unknown-write-cmd"}, ""},
+	}
+	for _, tc := range mutating {
+		need, dev, summary := pluginCLIRequiresApproval(tc.args)
+		if !need || dev != tc.device || summary == "" {
+			t.Fatalf("pluginCLIRequiresApproval(%v) = (%v, %q, %q), want (true, %q, non-empty)", tc.args, need, dev, summary, tc.device)
+		}
+	}
+
+	d := &Daemon{}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	id1 := d.registerActivePluginCLI(plugin.OfficialAndroid, "SER1", "term-a", cancel1)
+	_ = d.registerActivePluginCLI(plugin.OfficialAndroid, "SER2", "term-a", cancel2)
+	id3 := d.registerActivePluginCLI(plugin.OfficialIOS, "UDID1", "term-b", cancel3)
+	defer d.unregisterActivePluginCLI(id3)
+
+	// Reclaim SER1 只取消 SER1 的在途 CLI，不影响 SER2 与 iOS
+	d.cancelActivePluginCLI(plugin.OfficialAndroid, "SER1")
+	if ctx1.Err() == nil || ctx2.Err() != nil || ctx3.Err() != nil {
+		t.Fatalf("reclaim SER1 cancel mismatch: ctx1=%v ctx2=%v ctx3=%v", ctx1.Err(), ctx2.Err(), ctx3.Err())
+	}
+	d.unregisterActivePluginCLI(id1)
+
+	// 终端退出只取消该终端发起的在途 CLI
+	d.cancelActivePluginCLIByTerminal("term-a")
+	if ctx2.Err() == nil || ctx3.Err() != nil {
+		t.Fatalf("terminal exit cancel mismatch: ctx2=%v ctx3=%v", ctx2.Err(), ctx3.Err())
+	}
+}

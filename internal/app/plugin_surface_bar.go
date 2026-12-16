@@ -1,0 +1,1425 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"math"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"posse/internal/errtext"
+	"posse/internal/plugin"
+	"posse/locales"
+)
+
+func deviceRightRailWidth() float32  { return sz(42) }
+func deviceRailButtonBox() float32   { return sz(34) }
+func deviceRailIconSize() float32    { return navigationIcon() }
+func deviceStatusBarHeight() float32 { return sz(28) }
+
+// surfaceHasAction 判断插件在 surface.open 返回的工具栏里是否声明了指定动作 ID。
+func surfaceHasAction(res plugin.SurfaceOpenResult, id string) bool {
+	for _, it := range res.Toolbar {
+		if it.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// surfaceHostWindow 返回当前画布所在的真实窗口（独立窗优先，否则主窗口）。
+func (s *pluginSurfaceSession) hostWindow(owner *app) *mygo.Window {
+	if s != nil && s.detachedWin != nil && s.detachedWin.win != nil {
+		return s.detachedWin.win
+	}
+	if owner != nil {
+		return owner.win
+	}
+	return nil
+}
+
+// surfaceTextClient 为设备画布提供原生 NSTextInputClient 与编辑菜单命令（复制/粘贴/全选/剪切/撤销/重做），
+// 完整承载 macOS 中文 IME 上屏与全部 Shift 符号输入，并同时兼容 Android 与 iOS 插件。
+type surfaceTextClient struct {
+	owner *app
+	sess  *pluginSurfaceSession
+	res   plugin.SurfaceOpenResult
+}
+
+func (tc *surfaceTextClient) InsertText(s string, _ bool, _, _ int) {
+	if s == "" || tc.sess == nil || tc.sess.disconnected {
+		return
+	}
+	tc.owner.reclaimPluginDevice(tc.sess.pluginID, tc.sess.deviceID)
+	tc.owner.sendSurfaceInput(tc.sess, plugin.SurfaceInput{
+		Kind: "text",
+		Text: s,
+	})
+}
+
+func (tc *surfaceTextClient) Compose(_ string, _ int, _ bool, _, _ int) {}
+func (tc *surfaceTextClient) EndComposition()                           {}
+
+func (tc *surfaceTextClient) TextInputState() ui.TextInputState {
+	box := tc.sess.screenRef.Bounds()
+	return ui.TextInputState{
+		Caret: ui.Rect{X: box.X + box.W/2, Y: box.Y + box.H - sz(32), W: 1, H: sz(18)},
+	}
+}
+
+func (tc *surfaceTextClient) Command(name string, run bool) bool {
+	if tc.sess == nil || tc.sess.disconnected {
+		return false
+	}
+	switch name {
+	case "copy":
+		if !tc.res.SupportsClipboard || !surfaceHasAction(tc.res, "clipboard") {
+			return false
+		}
+		if run {
+			tc.owner.invokeSurfaceActionWithPayload(tc.sess, "clipboard", map[string]string{"action": "copy"})
+		}
+		return true
+	case "paste":
+		if !tc.res.SupportsClipboard {
+			return false
+		}
+		if run {
+			tc.owner.pasteFromMacClipboard(tc.sess, tc.res)
+		}
+		return true
+	case "cut":
+		if run {
+			tc.owner.sendSurfaceInput(tc.sess, plugin.SurfaceInput{Kind: "key", Key: "x", Mods: uint32(ui.Ctrl)})
+		}
+		return true
+	case "selectAll":
+		if run {
+			tc.owner.sendSurfaceInput(tc.sess, plugin.SurfaceInput{Kind: "key", Key: "a", Mods: uint32(ui.Ctrl)})
+		}
+		return true
+	case "undo":
+		if run {
+			tc.owner.sendSurfaceInput(tc.sess, plugin.SurfaceInput{Kind: "key", Key: "z", Mods: uint32(ui.Ctrl)})
+		}
+		return true
+	case "redo":
+		if run {
+			tc.owner.sendSurfaceInput(tc.sess, plugin.SurfaceInput{Kind: "key", Key: "z", Mods: uint32(ui.Ctrl | ui.Shift)})
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// pasteFromMacClipboard 将 Mac 剪贴板中的文本或 PNG 图片粘贴到设备（图片通过 0600 临时文件异步传输，不占 RPC 帧上限、不阻塞触控队列）。
+func (a *app) pasteFromMacClipboard(s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
+	if s == nil || s.disconnected {
+		return
+	}
+	if txt := mygo.Clipboard.ReadText(); txt != "" {
+		a.sendSurfaceInput(s, plugin.SurfaceInput{Kind: "paste", Text: txt})
+		return
+	}
+	if s.platform == "android" && res.SupportsClipboard {
+		if pngBytes := mygo.Clipboard.ReadImage(); len(pngBytes) > 0 {
+			a.pasteClipboardImageToSurface(s, pngBytes)
+		}
+	}
+}
+
+func (a *app) pasteClipboardImageToSurface(s *pluginSurfaceSession, pngBytes []byte) {
+	if s == nil {
+		return
+	}
+	owner := a.windowOwner()
+	s.mu.Lock()
+	sid := s.sessionID
+	pid := s.pluginID
+	s.mu.Unlock()
+	if sid == "" {
+		return
+	}
+	c := owner.baseClient()
+	go func() {
+		f, err := os.CreateTemp("", "posse-clip-*.png")
+		if err != nil {
+			owner.runOnMainQuiet(func() {
+				s.setStatus(errtext.Text(err))
+				s.bumpState(owner)
+			})
+			return
+		}
+		tmpPath := f.Name()
+		defer os.Remove(tmpPath)
+		_ = f.Chmod(0o600)
+		if _, err := f.Write(pngBytes); err != nil {
+			_ = f.Close()
+			owner.runOnMainQuiet(func() {
+				s.setStatus(errtext.Text(err))
+				s.bumpState(owner)
+			})
+			return
+		}
+		if err := f.Close(); err != nil {
+			owner.runOnMainQuiet(func() {
+				s.setStatus(errtext.Text(err))
+				s.bumpState(owner)
+			})
+			return
+		}
+		rawPayload, _ := json.Marshal(map[string]string{"path": tmpPath})
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		err = c.Call(ctx, "plugin.surfaceAction", map[string]any{
+			"pluginId":  pid,
+			"sessionId": sid,
+			"actionId":  "paste_image",
+			"payload":   json.RawMessage(rawPayload),
+		}, nil)
+		if err != nil {
+			owner.runOnMainQuiet(func() {
+				s.setStatus(errtext.Text(err))
+				s.bumpState(owner)
+			})
+		}
+	}()
+}
+
+// drawPluginSurfaceRightRail 绘制对齐 AndroidMirror 风格的 44px 右侧竖向工具栏：
+// 顶部导航组（返回/主页/最近）→ 中部高频操作组（支持小屏滚动）→ 底部「更多」九宫格弹卡。
+// 所有 Popover 锚点均挂在稳定节点上，避免随每秒 FPS 推送销毁重建导致滑块断触。
+func (a *app) drawPluginSurfaceRightRail(s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
+	owner := a.windowOwner()
+	m := L()
+	_, pal := curPalette()
+	midScroll := ui.NewScrollState()
+
+	var navItems, midItems, moreItems []plugin.ToolbarItem
+	for _, it := range res.Toolbar {
+		switch it.Group {
+		case "nav":
+			navItems = append(navItems, it)
+		case "overflow":
+			moreItems = append(moreItems, it)
+		default:
+			midItems = append(midItems, it)
+		}
+	}
+
+	ui.Row().Style(style.NoShrink(true), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+		vline()
+		ui.Column().Style(
+			style.Width(deviceRightRailWidth()),
+			style.Height(style.Fill),
+			style.Background(pal.band),
+			style.Align(style.Center),
+		).Children(func() {
+			// 顶部导航区：返回 / 主页 / 最近
+			if len(navItems) > 0 {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0), style.Gap(6), style.Align(style.Center)).Children(func() {
+					for _, item := range navItems {
+						it := item
+						glyph := surfaceToolbarIcon(s, it)
+						label := surfaceToolbarLabel(m, it)
+						iconButtonSized(glyph, label, deviceRailButtonBox(), deviceRailIconSize()).Key("rail-" + it.ID).
+							Style(style.TextColor(style.Palette.Text)).
+							Disabled(func() bool {
+								s.trackState()
+								return s.disconnected || s.loading || s.err != "" || it.Disabled
+							}).
+							OnClick(func() {
+								owner.invokeSurfaceAction(s, it.ID)
+							})
+					}
+				})
+				hline()
+			}
+
+			// 中部高频控制区 + 「更多」入口（可滚动适配小窗，通栏分割线对齐原生工具条节奏）
+			ui.ScrollView().Key("rail-mid-"+s.deviceID).TrackScroll(midScroll).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0), style.Gap(6), style.Align(style.Center)).Children(func() {
+						for _, item := range midItems {
+							it := item
+							switch it.ID {
+							case "audio":
+								owner.drawSoundRailButton(s)
+							case "notifications":
+								owner.drawNotificationsRailButton(s)
+							case "record":
+								owner.drawRecordRailButton(s)
+							case "throttle":
+								owner.drawThrottleRailButton(s)
+							default:
+								glyph := surfaceToolbarIcon(s, it)
+								label := surfaceToolbarLabel(m, it)
+								btn := iconButtonSized(glyph, label, deviceRailButtonBox(), deviceRailIconSize()).Key("rail-" + it.ID).
+									Style(style.TextColor(style.Palette.Text)).
+									Disabled(func() bool {
+										s.trackState()
+										return s.disconnected || s.loading || s.err != "" || it.Disabled
+									})
+								if it.ID == "screen_off_control" {
+									btn.Style(style.Background(func() style.Color {
+										s.trackState()
+										if s.displayOff {
+											return pal.tint
+										}
+										return style.Transparent
+									}))
+								}
+								btn.OnClick(func() {
+									owner.invokeSurfaceAction(s, it.ID)
+								})
+								if it.ID == "rotate" {
+									iconButtonSized(iconFitWindow, m.DeviceControlFitWindow(), deviceRailButtonBox(), deviceRailIconSize()).Key("rail-fit-window").
+										Style(style.TextColor(style.Palette.Text)).
+										Disabled(func() bool {
+											s.trackState()
+											return s.frameW <= 0 || s.frameH <= 0
+										}).
+										OnClick(func() {
+											owner.fitPluginSurfaceWindow(s, true)
+										})
+								}
+							}
+						}
+					})
+					if len(moreItems) > 0 {
+						hline()
+						ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0), style.Gap(6), style.Align(style.Center)).Children(func() {
+							owner.drawQuickActionsRailButton(s, moreItems)
+						})
+					}
+				})
+			})
+
+			// 底部固定：快捷重连（对齐原生侧边栏底锚点）
+			hline()
+			ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0), style.Align(style.Center)).Children(func() {
+				iconButtonSized(iconRefresh, m.DeviceControlReconnect(), deviceRailButtonBox(), deviceRailIconSize()).Key("rail-reconnect").
+					Style(style.TextColor(style.Palette.Text)).
+					OnClick(func() {
+						owner.reconnectPluginSurface(s)
+					})
+			})
+		})
+	})
+}
+
+func (a *app) drawRecordRailButton(s *pluginSurfaceSession) {
+	owner := a.windowOwner()
+	m := L()
+	_, pal := curPalette()
+	ui.DynamicOn(func() bool {
+		s.trackState()
+		return s.recording
+	}, func(rec bool) {
+		glyph := iconVideoCamera
+		if rec {
+			glyph = iconPause
+		}
+		btn := iconButtonSized(glyph, m.DeviceRecord(), deviceRailButtonBox(), deviceRailIconSize()).Key("rail-record").
+			Style(style.TextColor(style.Palette.Text)).
+			Disabled(func() bool {
+				s.trackState()
+				return s.disconnected || s.loading || s.err != ""
+			})
+		if rec {
+			btn.Style(style.Background(pal.tint), style.TextColor(style.Palette.Danger))
+		}
+		btn.OnClick(func() {
+			owner.invokeSurfaceAction(s, "record")
+		})
+	})
+}
+
+func (a *app) drawSoundRailButton(s *pluginSurfaceSession) {
+	owner := a.windowOwner()
+	m := L()
+	_, pal := curPalette()
+	popSig := s.ensureSoundPopSig()
+	btn := ui.Box().Key("rail-audio-anchor").Style(
+		style.Width(deviceRailButtonBox()),
+		style.Height(deviceRailButtonBox()),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Background(func() style.Color {
+			s.trackState()
+			if s.audioOn || popSig.Get() {
+				return pal.tint
+			}
+			return style.Transparent
+		}),
+		style.Hover(style.Background(pal.wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(m.DeviceAudio()).Tooltip(m.DeviceAudio()).
+		Disabled(func() bool {
+			s.trackState()
+			return s.disconnected || s.loading || s.err != ""
+		})
+	btn.Children(func() {
+		ui.DynamicOn(func() bool {
+			s.trackState()
+			return s.audioOn
+		}, func(on bool) {
+			if on {
+				styledIcon(iconVolume, deviceRailIconSize(), style.Palette.Accent)
+			} else {
+				styledIcon(iconVolume, deviceRailIconSize(), style.Palette.Text)
+			}
+		})
+	})
+	btn.OnClick(func() {
+		next := !popSig.Peek()
+		s.soundPopOpen = next
+		popSig.Set(next)
+		if next {
+			s.closeOtherPopovers("sound")
+		}
+		s.bumpState(owner)
+	})
+	ui.Popover(btn, popSig, func(_ ui.Element) {
+		owner.drawSoundPopoverContent(s)
+	})
+}
+
+func throttlePresetLabel(m locales.Messages, preset string) string {
+	switch preset {
+	case "4g_weak":
+		return m.DeviceThrottlePreset4GWeak()
+	case "3g":
+		return m.DeviceThrottlePreset3G()
+	case "2g":
+		return m.DeviceThrottlePreset2G()
+	case "jitter":
+		return m.DeviceThrottlePresetJitter()
+	case "offline":
+		return m.DeviceThrottlePresetOffline()
+	case "custom":
+		return m.DeviceThrottlePresetCustom()
+	default:
+		return m.DeviceThrottleOff()
+	}
+}
+
+func formatThrottleRate(bps int64) string {
+	if bps < 1024 {
+		return fmt.Sprintf("%d B/s", bps)
+	}
+	if bps < 1024*1024 {
+		return fmt.Sprintf("%.0f KB/s", float64(bps)/1024)
+	}
+	return fmt.Sprintf("%.1f MB/s", float64(bps)/(1024*1024))
+}
+
+func (a *app) drawThrottleRailButton(s *pluginSurfaceSession) {
+	owner := a.windowOwner()
+	m := L()
+	_, pal := curPalette()
+	popSig := s.ensureThrottlePopSig()
+	btn := ui.Box().Key("rail-throttle-anchor").Style(
+		style.Width(deviceRailButtonBox()),
+		style.Height(deviceRailButtonBox()),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Background(func() style.Color {
+			s.trackState()
+			if s.throttleActive || popSig.Get() {
+				return pal.tint
+			}
+			return style.Transparent
+		}),
+		style.Hover(style.Background(pal.wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(m.DeviceControlThrottle()).Tooltip(m.DeviceControlThrottle()).
+		Disabled(func() bool {
+			s.trackState()
+			return s.disconnected || s.loading || s.err != ""
+		})
+	btn.Children(func() {
+		ui.DynamicOn(func() bool {
+			s.trackState()
+			return s.throttleActive
+		}, func(on bool) {
+			if on {
+				styledIcon(iconGauge, deviceRailIconSize(), style.Palette.Accent)
+			} else {
+				styledIcon(iconGauge, deviceRailIconSize(), style.Palette.Text)
+			}
+		})
+	})
+	btn.OnClick(func() {
+		next := !popSig.Peek()
+		s.throttlePopOpen = next
+		popSig.Set(next)
+		if next {
+			s.closeOtherPopovers("throttle")
+			s.syncThrottleInputSigs()
+		}
+		s.bumpState(owner)
+	})
+	ui.Popover(btn, popSig, func(_ ui.Element) {
+		owner.drawThrottlePopoverContent(s)
+	})
+}
+
+func (a *app) drawThrottlePopoverContent(s *pluginSurfaceSession) {
+	owner := a.windowOwner()
+	m := L()
+	_, pal := curPalette()
+	s.ensureThrottleInputSigs()
+
+	applyPreset := func(id string) {
+		if id == "off" {
+			s.throttleCustomOpen = false
+			owner.invokeSurfaceActionWithPayload(s, "throttle", map[string]any{"action": "off"})
+			s.bumpState(owner)
+			return
+		}
+		if id == "custom" {
+			s.throttleCustomOpen = true
+			s.bumpState(owner)
+			return
+		}
+		s.throttleCustomOpen = false
+		owner.invokeSurfaceActionWithPayload(s, "throttle", map[string]any{
+			"action":   "set",
+			"preset":   id,
+			"upstream": strings.TrimSpace(s.throttleUpProxySig.Peek()),
+		})
+		s.bumpState(owner)
+	}
+
+	applyCustom := func() {
+		downKBps, _ := strconv.Atoi(strings.TrimSpace(s.throttleDownSig.Peek()))
+		upKBps, _ := strconv.Atoi(strings.TrimSpace(s.throttleUpSig.Peek()))
+		latMs, _ := strconv.Atoi(strings.TrimSpace(s.throttleLatSig.Peek()))
+		jitMs, _ := strconv.Atoi(strings.TrimSpace(s.throttleJitSig.Peek()))
+		dropPct, _ := strconv.Atoi(strings.TrimSpace(s.throttleDropSig.Peek()))
+		owner.invokeSurfaceActionWithPayload(s, "throttle", map[string]any{
+			"action":    "set",
+			"preset":    "custom",
+			"downKBps":  max(0, downKBps),
+			"upKBps":    max(0, upKBps),
+			"latencyMs": max(0, latMs),
+			"jitterMs":  max(0, jitMs),
+			"dropPct":   min(100, max(0, dropPct)),
+			"upstream":  strings.TrimSpace(s.throttleUpProxySig.Peek()),
+		})
+	}
+
+	ui.Column().Style(style.Width(sz(300)), style.Gap(8), style.Padding(12)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			titleText(m.DeviceControlThrottle(), fsTitle).Style(style.Grow(1))
+			ui.DynamicOn(func() bool {
+				s.trackState()
+				return s.throttleActive
+			}, func(active bool) {
+				if active {
+					textButton(m.DeviceThrottleOff()).Key("thr-quick-off").OnClick(func() {
+						applyPreset("off")
+					})
+				}
+			})
+		})
+		hline()
+
+		// 预设一键切换（含关闭与自定义展开）
+		ui.Dynamic(func() {
+			s.trackState()
+			cur := cmp.Or(s.throttlePreset, "off")
+			if !s.throttleActive {
+				cur = "off"
+			}
+			presets := []struct {
+				id    string
+				label string
+			}{
+				{"off", m.DeviceThrottleOff()},
+				{"4g_weak", m.DeviceThrottlePreset4GWeak()},
+				{"3g", m.DeviceThrottlePreset3G()},
+				{"2g", m.DeviceThrottlePreset2G()},
+				{"jitter", m.DeviceThrottlePresetJitter()},
+				{"offline", m.DeviceThrottlePresetOffline()},
+				{"custom", m.DeviceThrottlePresetCustom()},
+			}
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+				for _, item := range presets {
+					it := item
+					btn := textButton(it.label).Key("thr-preset-" + it.id)
+					if (it.id == "custom" && (s.throttleCustomOpen || cur == "custom")) || (it.id != "custom" && cur == it.id) {
+						btn.Style(style.Background(pal.tint))
+					}
+					btn.OnClick(func() { applyPreset(it.id) })
+				}
+			})
+		})
+
+		// 自定义参数输入区：按开关状态门控，不受 1s 实时吞吐刷新重建，打字不丢焦点
+		ui.DynamicOn(func() bool {
+			s.trackState()
+			return s.throttleCustomOpen || (s.throttleActive && s.throttlePreset == "custom")
+		}, func(show bool) {
+			if !show {
+				return
+			}
+			hline()
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				numField := func(key, label string, sig *ui.Signal[string]) {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						mutedText(label, style.SingleLine(true))
+						in := fieldInputSig(sig, "0")
+						in.Key(key)
+						in.OnSubmit(applyCustom)
+					})
+				}
+				ui.Row().Style(style.Gap(6)).Children(func() {
+					numField("thr-down", m.DeviceThrottleDown(), s.throttleDownSig)
+					numField("thr-up", m.DeviceThrottleUp(), s.throttleUpSig)
+				})
+				ui.Row().Style(style.Gap(6)).Children(func() {
+					numField("thr-lat", m.DeviceThrottleLatency(), s.throttleLatSig)
+					numField("thr-jit", m.DeviceThrottleJitter(), s.throttleJitSig)
+					numField("thr-drop", m.DeviceThrottleDrop(), s.throttleDropSig)
+				})
+				upIn := fieldInputSig(s.throttleUpProxySig, m.DeviceThrottleUpstream())
+				upIn.Key("thr-upstream")
+				upIn.OnSubmit(applyCustom)
+				ui.Row().Style(style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+					pressable(accentButton(m.DeviceToolApply())).Key("thr-apply").OnClick(applyCustom)
+				})
+			})
+		})
+
+		// 活跃时展示实时速率、当前限速规格与连接数
+		ui.Dynamic(func() {
+			s.trackState()
+			if !s.throttleActive {
+				return
+			}
+			hline()
+			ui.Column().Style(style.Gap(4)).Children(func() {
+				if s.throttleOffline {
+					smallText(m.DeviceThrottlePresetOffline(), style.Palette.Danger)
+				} else {
+					spec := fmt.Sprintf("↓ %d KB/s · ↑ %d KB/s · %dms (±%dms)", s.throttleDownKBps, s.throttleUpKBps, s.throttleLatency, s.throttleJitter)
+					if s.throttleDropPct > 0 {
+						spec += fmt.Sprintf(" · %d%%", s.throttleDropPct)
+					}
+					mutedText(spec, style.FontFeatures("tnum"), style.SingleLine(true), style.Ellipsis("…"))
+					live := fmt.Sprintf("↓ %s · ↑ %s · %s", formatThrottleRate(s.throttleDownRate), formatThrottleRate(s.throttleUpRate), m.DeviceThrottleConns(s.throttleConns))
+					smallText(live, style.Palette.Accent, style.FontFeatures("tnum"), style.SingleLine(true), style.Ellipsis("…"))
+				}
+			})
+		})
+
+		mutedText(m.DeviceThrottleHint())
+	})
+}
+
+func (a *app) drawSoundPopoverContent(s *pluginSurfaceSession) {
+	owner := a.windowOwner()
+	m := L()
+	playSig := s.ensureAudioPlaySig()
+	macVolSig := s.ensureMacVolSig()
+	devVolSig := s.ensureDevVolSig()
+
+	ui.Column().Style(style.Width(sz(270)), style.Gap(8), style.Padding(12)).Children(func() {
+		titleText(m.DeviceAudio(), fsTitle)
+		ui.Dynamic(func() {
+			s.trackState()
+			if s.audioErr != "" {
+				smallText(errtext.Message(s.audioErr), style.Palette.Danger)
+			}
+		})
+		hline()
+		sw := ui.Switch(playSig, m.DeviceSoundPlayOnMac())
+		sw.Key("snd-play-mac").OnChange(func() {
+			want := playSig.Peek()
+			s.audioOn = want
+			owner.invokeSurfaceActionWithPayload(s, "audio", map[string]any{"enabled": want})
+			s.bumpState(owner)
+		})
+		ui.Column().Style(style.Gap(4)).Children(func() {
+			ui.Row().Style(style.Align(style.Center)).Children(func() {
+				mutedText(m.DeviceSoundMacVolume(), style.Grow(1))
+				ui.Dynamic(func() {
+					v := int(math.Round(macVolSig.Get()))
+					mutedText(fmt.Sprintf("%d%%", v), style.FontFeatures("tnum"))
+				})
+			})
+			sl := ui.Slider(macVolSig, 0, 100)
+			sl.Key("snd-mac-vol").Disabled(func() bool { return !playSig.Get() }).OnChange(func() {
+				v := int(math.Round(macVolSig.Peek()))
+				if v != s.audioVolume {
+					s.audioVolume = v
+					owner.scheduleSurfaceAudioVolume(s, v, false)
+				}
+			})
+		})
+		ui.DynamicOn(func() int {
+			s.trackState()
+			if s.deviceVol >= 0 && s.deviceVolMax > 0 {
+				return s.deviceVolMax
+			}
+			return 0
+		}, func(maxVol int) {
+			if maxVol <= 0 {
+				return
+			}
+			hline()
+			ui.Column().Style(style.Gap(4)).Children(func() {
+				ui.Row().Style(style.Align(style.Center)).Children(func() {
+					mutedText(m.DeviceSoundDeviceVolume(), style.Grow(1))
+					ui.Dynamic(func() {
+						v := int(math.Round(devVolSig.Get()))
+						mutedText(fmt.Sprintf("%d/%d", v, maxVol), style.FontFeatures("tnum"))
+					})
+				})
+				sl := ui.Slider(devVolSig, 0, float64(maxVol))
+				sl.Key("snd-dev-vol").OnChange(func() {
+					v := int(math.Round(devVolSig.Peek()))
+					if v != s.deviceVol {
+						s.deviceVol = v
+						owner.scheduleSurfaceAudioVolume(s, v, true)
+					}
+				})
+			})
+		})
+	})
+}
+
+// scheduleSurfaceAudioVolume 对滑块高频变更做 80ms 防抖合并，避免并发拉起大量 ADB 音量进程导致乱序回弹。
+func (a *app) scheduleSurfaceAudioVolume(s *pluginSurfaceSession, value int, isDevice bool) {
+	owner := a.windowOwner()
+	s.volMu.Lock()
+	if isDevice {
+		s.pendingDevVol = value
+		if s.devVolTimer != nil {
+			s.devVolTimer.Reset(80 * time.Millisecond)
+			s.volMu.Unlock()
+			return
+		}
+		s.devVolTimer = time.AfterFunc(80*time.Millisecond, func() {
+			s.volMu.Lock()
+			v := s.pendingDevVol
+			s.devVolTimer = nil
+			s.volMu.Unlock()
+			owner.invokeSurfaceActionWithPayload(s, "audio", map[string]any{"deviceVolume": v})
+		})
+	} else {
+		s.pendingMacVol = value
+		if s.macVolTimer != nil {
+			s.macVolTimer.Reset(60 * time.Millisecond)
+			s.volMu.Unlock()
+			return
+		}
+		s.macVolTimer = time.AfterFunc(60*time.Millisecond, func() {
+			s.volMu.Lock()
+			v := s.pendingMacVol
+			s.macVolTimer = nil
+			s.volMu.Unlock()
+			owner.invokeSurfaceActionWithPayload(s, "audio", map[string]any{"volume": v})
+		})
+	}
+	s.volMu.Unlock()
+}
+
+func (a *app) drawNotificationsRailButton(s *pluginSurfaceSession) {
+	owner := a.windowOwner()
+	m := L()
+	_, pal := curPalette()
+	popSig := s.ensureNotifPopSig()
+	btn := iconButtonSized(iconBellOutline, m.DeviceControlNotifications(), deviceRailButtonBox(), deviceRailIconSize()).Key("rail-notif").
+		Style(style.TextColor(style.Palette.Text), style.Background(func() style.Color {
+			if popSig.Get() {
+				return pal.tint
+			}
+			return style.Transparent
+		})).
+		Disabled(func() bool {
+			s.trackState()
+			return s.disconnected || s.loading || s.err != ""
+		})
+	btn.OnClick(func() {
+		next := !popSig.Peek()
+		s.notifPopOpen = next
+		popSig.Set(next)
+		if next {
+			s.closeOtherPopovers("notif")
+		}
+		s.bumpState(owner)
+	})
+	ui.Popover(btn, popSig, func(_ ui.Element) {
+		ui.Column().Style(style.Width(sz(240)), style.Gap(8), style.Padding(12)).Children(func() {
+			titleText(m.DeviceControlNotifications(), fsTitle)
+			hline()
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				textButton(m.DeviceNotifExpand()).Key("notif-expand").Style(style.Grow(1)).OnClick(func() {
+					s.notifPopOpen = false
+					popSig.Set(false)
+					owner.invokeSurfaceActionWithPayload(s, "notifications", map[string]string{"action": "expand"})
+				})
+				textButton(m.DeviceNotifCollapse()).Key("notif-collapse").Style(style.Grow(1)).OnClick(func() {
+					s.notifPopOpen = false
+					popSig.Set(false)
+					owner.invokeSurfaceActionWithPayload(s, "notifications", map[string]string{"action": "collapse"})
+				})
+			})
+		})
+	})
+}
+
+func (a *app) drawQuickActionsRailButton(s *pluginSurfaceSession, moreItems []plugin.ToolbarItem) {
+	owner := a.windowOwner()
+	m := L()
+	_, pal := curPalette()
+	popSig := s.ensureMorePopSig()
+	btn := iconButtonSized(iconMoreCircle, m.DeviceControlMore(), deviceRailButtonBox(), deviceRailIconSize()).Key("rail-more").
+		Style(style.TextColor(style.Palette.Text), style.Background(func() style.Color {
+			if popSig.Get() {
+				return pal.tint
+			}
+			return style.Transparent
+		}))
+	btn.OnClick(func() {
+		next := !popSig.Peek()
+		s.morePopOpen = next
+		s.morePage = "actions"
+		popSig.Set(next)
+		if next {
+			s.closeOtherPopovers("more")
+		}
+		s.bumpState(owner)
+	})
+	ui.Popover(btn, popSig, func(_ ui.Element) {
+		owner.drawQuickActionsPopover(s, moreItems)
+	})
+}
+
+func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugin.ToolbarItem) {
+	owner := a.windowOwner()
+	m := L()
+	_, pal := curPalette()
+	popSig := s.ensureMorePopSig()
+	hasMore := func(id string) bool {
+		for _, it := range moreItems {
+			if it.ID == id || it.ToolKind == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	ui.Column().Style(style.Width(sz(300)), style.Gap(8), style.Padding(12)).Children(func() {
+		ui.DynamicOn(func() string {
+			s.trackState()
+			return cmp.Or(s.morePage, "actions")
+		}, func(page string) {
+			switch page {
+			case "clipboard":
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					iconButtonSized(iconChevronLeft, m.DeviceControlBack(), compactBox(), smallIcon()).Key("more-back-clip").OnClick(func() {
+						s.morePage = "actions"
+						s.bumpState(owner)
+					})
+					titleText(m.DeviceClipboardTitle(), fsTitle)
+				})
+				hline()
+				modes := []struct {
+					id    string
+					label string
+				}{
+					{"bidirectional", m.DeviceClipboardBidirectional()},
+					{"send", m.DeviceClipboardSendOnly()},
+					{"receive", m.DeviceClipboardReceiveOnly()},
+					{"off", m.DeviceClipboardOff()},
+				}
+				ui.Dynamic(func() {
+					s.trackState()
+					ui.Column().Style(style.Gap(4)).Children(func() {
+						for _, item := range modes {
+							it := item
+							row := toolListRow("clip-mode-"+it.id, 8, pal)
+							if s.clipboardMode == it.id {
+								row.Style(style.Background(pal.tint))
+							}
+							row.Children(func() {
+								bodyText(it.label, style.Grow(1))
+								if s.clipboardMode == it.id {
+									styledIcon(iconCheck, fsBody, style.Palette.Accent)
+								}
+							})
+							row.OnClick(func() {
+								s.clipboardMode = it.id
+								owner.invokeSurfaceActionWithPayload(s, "clipboard", map[string]string{"action": "set_mode", "mode": it.id})
+								s.bumpState(owner)
+							})
+						}
+					})
+				})
+				hline()
+				textButton(m.DeviceClipboardCopyNow()).Key("clip-copy-now").
+					Disabled(func() bool {
+						s.trackState()
+						return s.disconnected || s.loading || s.err != ""
+					}).
+					OnClick(func() {
+						owner.invokeSurfaceActionWithPayload(s, "clipboard", map[string]string{"action": "pull"})
+					})
+
+			case "touch_feedback":
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					iconButtonSized(iconChevronLeft, m.DeviceControlBack(), compactBox(), smallIcon()).Key("more-back-touch").OnClick(func() {
+						s.morePage = "actions"
+						s.bumpState(owner)
+					})
+					titleText(m.DeviceTouchFeedbackTitle(), fsTitle)
+				})
+				hline()
+				localSig := s.ensureTouchLocalSig()
+				ui.Switch(localSig, m.DeviceTouchLocal()).Key("tf-local").OnChange(func() {
+					v := localSig.Peek()
+					s.touchFeedback = v
+					owner.invokeSurfaceActionWithPayload(s, "touch_feedback", map[string]any{"local": v})
+					s.bumpState(owner)
+				})
+				devSig := s.ensureTouchDeviceSig()
+				ui.Switch(devSig, m.DeviceTouchDevice()).Key("tf-device").
+					Disabled(func() bool {
+						s.trackState()
+						return s.disconnected || s.loading || s.err != ""
+					}).
+					OnChange(func() {
+						v := devSig.Peek()
+						s.showDeviceTouches = v
+						owner.invokeSurfaceActionWithPayload(s, "touch_feedback", map[string]any{"device": v})
+						s.bumpState(owner)
+					})
+
+			default: // "actions" 九宫格快捷面板（按插件声明的 overflow 项渲染）
+				titleText(m.DeviceControlMore(), fsTitle)
+				type gridTile struct {
+					id       string
+					title    string
+					glyph    *ui.SVG
+					accent   func() bool
+					needConn bool
+					onClick  func()
+				}
+				var tiles []gridTile
+				if hasMore("apps") {
+					tiles = append(tiles, gridTile{
+						id: "install", title: m.DeviceToolInstallAPK(), glyph: iconPlus, needConn: true,
+						onClick: func() {
+							s.morePopOpen = false
+							popSig.Set(false)
+							parent := s.hostWindow(owner)
+							go func() {
+								paths, err := openDialog(mygo.OpenDialogOptions{Parent: parent, Title: m.DeviceToolInstallAPK(), ButtonLabel: m.DeviceToolInstallAPK(), Multiple: true})
+								if err != nil || len(paths) == 0 {
+									return
+								}
+								owner.runOnMainQuiet(func() {
+									owner.sendSurfaceInput(s, plugin.SurfaceInput{Kind: "drop", Paths: paths})
+								})
+							}()
+						},
+					})
+				}
+				if hasMore("proxy") {
+					tiles = append(tiles, gridTile{
+						id: "proxy", title: m.DeviceToolProxy(), glyph: iconGlobe,
+						accent: func() bool { s.trackState(); return s.proxyActive }, needConn: true,
+						onClick: func() {
+							s.morePopOpen = false
+							popSig.Set(false)
+							owner.openPluginToolDialog(s, "proxy")
+						},
+					})
+				}
+				if hasMore("hotspot") {
+					tiles = append(tiles, gridTile{
+						id: "hotspot", title: m.DeviceToolHotspot(), glyph: iconWifi, needConn: true,
+						onClick: func() {
+							s.morePopOpen = false
+							popSig.Set(false)
+							owner.openPluginToolDialog(s, "hotspot")
+						},
+					})
+				}
+				if hasMore("apps") {
+					tiles = append(tiles, gridTile{
+						id: "apps", title: m.DeviceToolApps(), glyph: iconExtensions, needConn: true,
+						onClick: func() {
+							s.morePopOpen = false
+							popSig.Set(false)
+							owner.openPluginToolDialog(s, "apps")
+						},
+					})
+				}
+				if hasMore("files") {
+					tiles = append(tiles, gridTile{
+						id: "files", title: m.DeviceToolFiles(), glyph: iconFolder, needConn: true,
+						onClick: func() {
+							s.morePopOpen = false
+							popSig.Set(false)
+							owner.openPluginToolDialog(s, "files")
+						},
+					})
+				}
+				if hasMore("clipboard") {
+					tiles = append(tiles, gridTile{
+						id: "clipboard", title: m.DeviceClipboardTitle(), glyph: iconPaste,
+						accent: func() bool { s.trackState(); return s.clipboardMode != "" && s.clipboardMode != "off" },
+						onClick: func() {
+							s.morePage = "clipboard"
+							s.bumpState(owner)
+						},
+					})
+				}
+				if hasMore("touch_feedback") {
+					tiles = append(tiles, gridTile{
+						id: "touch", title: m.DeviceTouchFeedbackTitle(), glyph: iconLocate,
+						accent: func() bool { s.trackState(); return s.touchFeedback || s.showDeviceTouches },
+						onClick: func() {
+							s.morePage = "touch_feedback"
+							s.bumpState(owner)
+						},
+					})
+				}
+				if hasMore("prefs") {
+					tiles = append(tiles, gridTile{
+						id: "prefs", title: m.DeviceToolPrefs(), glyph: iconSettings,
+						onClick: func() {
+							s.morePopOpen = false
+							popSig.Set(false)
+							owner.openPluginToolDialog(s, "prefs")
+						},
+					})
+				}
+				if hasMore("reboot") {
+					tiles = append(tiles, gridTile{
+						id: "reboot", title: m.DeviceRebootAction(), glyph: iconRefresh, needConn: true,
+						onClick: func() {
+							s.morePopOpen = false
+							popSig.Set(false)
+							owner.pluginDev.rebootSess = s
+							owner.pluginDev.rebootWin = s.hostWindow(owner)
+							owner.markDirty()
+						},
+					})
+				}
+				for r := 0; r < len(tiles); r += 3 {
+					end := min(r+3, len(tiles))
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+						for _, tile := range tiles[r:end] {
+							t := tile
+							cell := ui.Column().Key("qa-"+t.id).Style(
+								style.Grow(1),
+								style.MinWidth(0),
+								style.Padding(8, 6),
+								style.Gap(6),
+								style.Radius(rRow),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Background(func() style.Color {
+									if t.accent != nil && t.accent() {
+										return pal.tint
+									}
+									return pal.fill
+								}),
+								style.Hover(style.Background(pal.wash)),
+								hoverColorTransition,
+							).Role(ui.RoleButton).Label(t.title).Disabled(func() bool {
+								if !t.needConn {
+									return false
+								}
+								s.trackState()
+								return s.disconnected || s.loading || s.err != ""
+							})
+							cell.Children(func() {
+								styledIcon(t.glyph, fsTitle, style.Palette.Text)
+								smallText(t.title, style.Palette.Text, style.SingleLine(true), style.Ellipsis("…"))
+							})
+							cell.OnClick(t.onClick)
+						}
+					})
+				}
+			}
+		})
+	})
+}
+
+// drawPluginSurfaceBottomBar 绘制对齐 AndroidMirror 的底部状态栏：
+// 仅订阅当前会话自身的 stateSig，彻底不触发主窗口全局 markDirty。
+func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail bool) {
+	c := ui.Current()
+	owner := a.windowOwner()
+	m := L()
+	_, pal := curPalette()
+
+	hline()
+	ui.Dynamic(func() {
+		s.trackState()
+		now := time.Now()
+		hasStatus := s.status != "" && now.Before(s.statusUntil)
+		if hasStatus {
+			rem := s.statusUntil.Sub(now)
+			if rem > 0 {
+				ui.OnCleanup(c.After(min(rem+20*time.Millisecond, 3500*time.Millisecond), func() {
+					s.bumpState(owner)
+				}))
+			}
+		}
+		ui.Row().Style(
+			style.NoShrink(true),
+			style.Width(style.Fill),
+			style.Height(deviceStatusBarHeight()),
+			style.Background(pal.band),
+			style.Align(style.Center),
+		).Children(func() {
+			// 左侧状态与快捷动作
+			ui.Row().Style(
+				style.Grow(1),
+				style.MinWidth(0),
+				style.Height(style.Fill),
+				style.Padding(0, 8),
+				style.Gap(8),
+				style.Align(style.Center),
+			).Children(func() {
+				if s.aiActive {
+					smallText(m.DeviceStatusAIActive(), style.Palette.Accent, style.NoShrink(true))
+					textButton(m.DeviceStatusEndAI()).Key("sb-end-ai").OnClick(func() {
+						s.aiActive = false
+						s.aiCursor = nil
+						owner.reclaimPluginDevice(s.pluginID, s.deviceID)
+						s.bumpState(owner)
+					})
+				}
+				switch {
+				case s.busyMessage != "":
+					smallText(errtext.Message(s.busyMessage), style.Palette.Text, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+					if s.busyProgress >= 0 && s.busyProgress <= 1 {
+						smallText(fmt.Sprintf("%d%%", int(math.Round(s.busyProgress*100))), style.Palette.TextMuted, style.FontFeatures("tnum"), style.NoShrink(true))
+					}
+					if s.canCancelBusy {
+						textButton(m.CommonCancel()).Key("sb-cancel-busy").OnClick(func() {
+							owner.sendSurfaceInput(s, plugin.SurfaceInput{Kind: "cancel_busy"})
+						})
+					}
+				case hasStatus:
+					smallText(errtext.Message(s.status), style.Palette.Text, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+				case s.disconnected:
+					smallText(m.DeviceDisconnectedTitle(), style.Palette.Danger, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+				case s.recording && s.recordElapsedSec > 0:
+					smallText(fmt.Sprintf("%s %02d:%02d", m.DeviceRecord(), s.recordElapsedSec/60, s.recordElapsedSec%60), style.Palette.Danger, style.FontFeatures("tnum"), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				default:
+					label := m.DeviceStatusReady()
+					if s.frameW > 0 && s.frameH > 0 {
+						label = fmt.Sprintf("%dx%d", s.frameW, s.frameH)
+					}
+					mutedText(label, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+				}
+
+				if s.throttleActive {
+					// 仅保留强调文字颜色不铺底色（悬停轻高亮），与底栏其余指标风格统一
+					pill := ui.Row().Key("sb-throttle-off").Style(
+						style.Padding(2, 6),
+						style.Gap(4),
+						style.Radius(rRow),
+						style.Align(style.Center),
+						style.Background(style.Transparent),
+						style.Hover(style.Background(pal.wash)),
+						style.NoShrink(true),
+						hoverColorTransition,
+					).Role(ui.RoleButton).Label(m.DeviceThrottleOff()).Tooltip(m.DeviceThrottleOff())
+					pill.Children(func() {
+						smallText(m.DeviceThrottleBadge(throttlePresetLabel(m, s.throttlePreset)), style.Palette.Accent, style.SingleLine(true))
+						smallText("×", style.Palette.Accent, style.SingleLine(true))
+					})
+					pill.OnClick(func() {
+						owner.invokeSurfaceActionWithPayload(s, "throttle", map[string]any{"action": "off"})
+					})
+				}
+				if s.qualityFallback != "" {
+					smallText(m.DeviceStatusSoftwareFallback(), style.Palette.Danger, style.NoShrink(true))
+				}
+				if s.settingsNeedReconnect {
+					textButton(m.DeviceStatusApplySettings()).Key("sb-apply-settings").OnClick(func() {
+						s.settingsNeedReconnect = false
+						owner.reconnectPluginSurface(s)
+					})
+				}
+			})
+
+			// 右下角实时 FPS 格子（与 44px 右侧工具栏对齐，静止画面如实显示 0 fps）
+			if hasRightRail {
+				vline()
+				fpsText := "—"
+				if !s.disconnected && s.hasFPS {
+					fpsText = fmt.Sprintf("%.0f", s.fps)
+				}
+				tip := fmt.Sprintf("%s FPS", fpsText)
+				if s.frameW > 0 && s.frameH > 0 {
+					tip = fmt.Sprintf("%dx%d · %s FPS · %s", s.frameW, s.frameH, fpsText, cmp.Or(s.encoderName, "H.264"))
+				}
+				ui.Box().Style(
+					style.Width(deviceRightRailWidth()),
+					style.Height(style.Fill),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.NoShrink(true),
+				).Tooltip(tip).Children(func() {
+					mutedText(fpsText+" FPS", style.FontFeatures("tnum"), style.SingleLine(true))
+				})
+			}
+		})
+	})
+}
+
+func (a *app) drawPluginRebootConfirmDialogFor(hostWin *mygo.Window) {
+	owner := a.windowOwner()
+	openSig := owner.dialogOpenCondSig(func() bool {
+		return owner.pluginDev.rebootSess != nil && owner.pluginDialogBelongsTo(owner.pluginDev.rebootWin, hostWin)
+	}, func() {
+		owner.pluginDev.rebootSess = nil
+		owner.pluginDev.rebootWin = nil
+	})
+	ui.Dialog(openSig, func(panel ui.Element) {
+		sess := owner.pluginDev.rebootSess
+		if sess == nil {
+			return
+		}
+		m := L()
+		innerW := responsiveDialogWidth(panel, sz(340))
+		ui.Column().Style(style.Width(innerW), style.Gap(12)).Children(func() {
+			titleText(m.DeviceRebootTitle(), fsTitle)
+			bodyText(m.DeviceRebootConfirm())
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+				pressable(textButton(m.CommonCancel())).Key("reboot-cancel").OnClick(func() {
+					owner.pluginDev.rebootSess = nil
+					owner.pluginDev.rebootWin = nil
+					owner.markDirty()
+				})
+				pressable(accentButton(m.DeviceRebootAction())).Key("reboot-confirm").OnClick(func() {
+					target := sess
+					owner.pluginDev.rebootSess = nil
+					owner.pluginDev.rebootWin = nil
+					owner.invokeSurfaceAction(target, "reboot")
+					owner.markDirty()
+				})
+			})
+		})
+	})
+}
+
+// drawSurfaceOverlayMarks 在视频画布上绘制本地按压/双指反馈圆环与 Agent 虚拟点击/滑动光标。
+func (a *app) drawSurfaceOverlayMarks(s *pluginSurfaceSession) {
+	_, pal := curPalette()
+	ui.Dynamic(func() {
+		s.trackState()
+		box := s.screenRef.Bounds()
+		if box.W <= 0 || box.H <= 0 || s.frameW <= 0 || s.frameH <= 0 {
+			return
+		}
+		toBox := func(px, py, fw, fh int) (float32, float32) {
+			if fw <= 0 || fh <= 0 {
+				return 0, 0
+			}
+			w, h := float32(fw), float32(fh)
+			sc := min(box.W/w, box.H/h)
+			ox := (box.W - w*sc) / 2
+			oy := (box.H - h*sc) / 2
+			return ox + float32(px)*sc, oy + float32(py)*sc
+		}
+		// 1. 本地触点/双指反馈
+		if s.touchFeedback && s.gesture.down {
+			pts := []image.Point{s.gesture.last}
+			if s.gesture.mode != surfaceGestureSingle {
+				pts = append(pts, mirrorSurfacePoint(s.gesture.last, s.gesture.size, s.gesture.mode))
+			}
+			for i, pt := range pts {
+				lx, ly := toBox(pt.X, pt.Y, s.gesture.size.X, s.gesture.size.Y)
+				const r float32 = 12
+				ui.Box().Key(fmt.Sprintf("tf-pt-%d", i)).Style(
+					style.Position(style.Absolute),
+					style.Left(lx-r),
+					style.Top(ly-r),
+					style.Width(r*2),
+					style.Height(r*2),
+					style.Radius(full(r*2)),
+					style.Background(pal.tint),
+					style.BorderWidth(2),
+					style.BorderColor(style.Palette.Accent),
+				).IgnoreInput(true)
+			}
+		}
+		// 2. Agent 虚拟操作光标
+		if s.aiCursor != nil && time.Now().Before(s.aiCursorUntil) {
+			cur := s.aiCursor
+			lx, ly := toBox(cur.X1, cur.Y1, cur.Width, cur.Height)
+			const r float32 = 14
+			ui.Box().Key("ai-cur-1").Style(
+				style.Position(style.Absolute),
+				style.Left(lx-r),
+				style.Top(ly-r),
+				style.Width(r*2),
+				style.Height(r*2),
+				style.Radius(full(r*2)),
+				style.Background(pal.tint),
+				style.BorderWidth(2),
+				style.BorderColor(style.Palette.Accent),
+			).IgnoreInput(true)
+			if cur.Kind == "swipe" {
+				ex, ey := toBox(cur.X2, cur.Y2, cur.Width, cur.Height)
+				const r2 float32 = 10
+				ui.Box().Key("ai-cur-2").Style(
+					style.Position(style.Absolute),
+					style.Left(ex-r2),
+					style.Top(ey-r2),
+					style.Width(r2*2),
+					style.Height(r2*2),
+					style.Radius(full(r2*2)),
+					style.BorderWidth(2),
+					style.BorderColor(style.Palette.Accent),
+				).IgnoreInput(true)
+			}
+		}
+	})
+}
+
+func (a *app) invokeSurfaceActionWithPayload(s *pluginSurfaceSession, actionID string, payload any) {
+	a.invokeSurfaceActionTimeout(s, actionID, payload, 15*time.Second)
+}
+
+func (a *app) invokeSurfaceActionTimeout(s *pluginSurfaceSession, actionID string, payload any, timeout time.Duration) {
+	if s == nil {
+		return
+	}
+	owner := a.windowOwner()
+	s.mu.Lock()
+	sid := s.sessionID
+	pid := s.pluginID
+	s.mu.Unlock()
+	if sid == "" {
+		return
+	}
+	var rawPayload json.RawMessage
+	if payload != nil {
+		rawPayload, _ = json.Marshal(payload)
+	}
+	c := owner.baseClient()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		var raw json.RawMessage
+		err := c.Call(ctx, "plugin.surfaceAction", map[string]any{
+			"pluginId":  pid,
+			"sessionId": sid,
+			"actionId":  actionID,
+			"payload":   rawPayload,
+		}, &raw)
+		owner.runOnMainQuiet(func() {
+			if err != nil {
+				s.setStatus(errtext.Text(err))
+				s.bumpState(owner)
+				return
+			}
+			var toggleRes struct {
+				Audio      *bool `json:"audio"`
+				Recording  *bool `json:"recording"`
+				DisplayOff *bool `json:"displayOff"`
+			}
+			if json.Unmarshal(raw, &toggleRes) == nil {
+				if toggleRes.Audio != nil {
+					s.audioOn = *toggleRes.Audio
+					s.syncAudioSignals()
+				}
+				if toggleRes.Recording != nil {
+					s.recording = *toggleRes.Recording
+				}
+				if toggleRes.DisplayOff != nil {
+					s.displayOff = *toggleRes.DisplayOff
+				}
+			}
+			var capRes plugin.CaptureResult
+			if json.Unmarshal(raw, &capRes) == nil && capRes.Path != "" {
+				if capRes.Kind == "recording" {
+					s.recording = false
+				}
+				owner.showPluginCapturePreview(s, capRes)
+			}
+			s.bumpState(owner)
+		})
+	}()
+}
+
+// surfaceControlKeyName 仅映射非字符控制/导航键（以及含 Ctrl/Alt 修饰键时的快捷键），
+// 普通文字、Shift 符号与中文 IME 均交给 ui.TextClient.InsertText 处理。
+func surfaceControlKeyName(ev ui.KeyEvent) string {
+	switch ev.Key {
+	case ui.KeyEnter:
+		return "enter"
+	case ui.KeyEscape:
+		return "escape"
+	case ui.KeyBackspace:
+		return "backspace"
+	case ui.KeyDelete:
+		return "delete"
+	case ui.KeyTab:
+		return "tab"
+	case ui.KeyUp:
+		return "up"
+	case ui.KeyDown:
+		return "down"
+	case ui.KeyLeft:
+		return "left"
+	case ui.KeyRight:
+		return "right"
+	case ui.KeyHome:
+		return "home"
+	case ui.KeyEnd:
+		return "end"
+	case ui.KeyPageUp:
+		return "pageup"
+	case ui.KeyPageDown:
+		return "pagedown"
+	}
+	if ev.Mods&(ui.Ctrl|ui.Alt) != 0 {
+		if ev.Key >= ui.KeyA && ev.Key <= ui.KeyZ {
+			return string(rune('a' + (ev.Key - ui.KeyA)))
+		}
+		if ev.Key >= ui.Key0 && ev.Key <= ui.Key9 {
+			return string(rune('0' + (ev.Key - ui.Key0)))
+		}
+	}
+	return ""
+}
+
+func isAPKFileList(paths []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	for _, p := range paths {
+		lower := strings.ToLower(p)
+		if !strings.HasSuffix(lower, ".apk") && !strings.HasSuffix(lower, ".apks") && !strings.HasSuffix(lower, ".apkm") && !strings.HasSuffix(lower, ".xapk") {
+			return false
+		}
+	}
+	return true
+}

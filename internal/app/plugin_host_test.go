@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 
 	"posse/internal/plugin"
 	"posse/internal/vt"
@@ -181,5 +183,193 @@ func TestPluginAddAndNewScriptFlows(t *testing.T) {
 	}
 	if a.plugins.addDlg != nil || len(a.plugins.plugins) != 2 {
 		t.Fatalf("installLocalPluginPath failed: addDlg=%+v plugins=%+v", a.plugins.addDlg, a.plugins.plugins)
+	}
+}
+
+func TestSurfaceInputQueueOrderingAndMoveCoalesce(t *testing.T) {
+	s := &pluginSurfaceSession{}
+	s.enqueueInput(plugin.SurfaceInput{Kind: "touch", Action: "down", PointerID: 1, X: 10, Y: 10})
+	s.enqueueInput(plugin.SurfaceInput{Kind: "touch", Action: "move", PointerID: 1, X: 20, Y: 20})
+	s.enqueueInput(plugin.SurfaceInput{Kind: "touch", Action: "move", PointerID: 1, X: 30, Y: 30})
+	s.enqueueInput(plugin.SurfaceInput{Kind: "touch", Action: "up", PointerID: 1, X: 30, Y: 30})
+	s.enqueueInput(plugin.SurfaceInput{Kind: "key", Key: "enter"})
+
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	if len(s.inputQueue) != 4 {
+		t.Fatalf("expected 4 coalesced inputs, got %d: %+v", len(s.inputQueue), s.inputQueue)
+	}
+	if s.inputQueue[0].Action != "down" || s.inputQueue[1].Action != "move" || s.inputQueue[1].X != 30 || s.inputQueue[2].Action != "up" || s.inputQueue[3].Kind != "key" {
+		t.Fatalf("unexpected input queue order: %+v", s.inputQueue)
+	}
+}
+
+func TestPluginSurfaceStateUpdatesAndAPKClassification(t *testing.T) {
+	a := &app{}
+	sess := &pluginSurfaceSession{pluginID: plugin.OfficialAndroid, deviceID: "ser1", sessionID: "and_1"}
+	a.pluginDev.docked = sess
+
+	fps58 := 58.0
+	audioOn := true
+	vol := 75
+	audioErr := "audio unavailable"
+	needRec := true
+	a.onPluginSurfaceState(plugin.SurfaceState{
+		SessionID:             "and_1",
+		Ready:                 true,
+		FPS:                   &fps58,
+		ScreenState:           "off",
+		AudioOn:               &audioOn,
+		AudioVolume:           &vol,
+		AudioError:            &audioErr,
+		ClipboardMode:         "send",
+		SettingsNeedReconnect: &needRec,
+		QualityFallback:       "hardware_fallback_software",
+	})
+	a.runPending()
+	if sess.fps != 58 || sess.screenState != "off" || !sess.audioOn || sess.audioVolume != 75 || sess.audioErr != audioErr || sess.clipboardMode != "send" || !sess.settingsNeedReconnect || sess.qualityFallback == "" {
+		t.Fatalf("unexpected surface state after update: %+v", sess)
+	}
+
+	// 验证显式 0 FPS 与空 AudioError 能清零旧状态
+	fps0 := 0.0
+	clearErr := ""
+	a.onPluginSurfaceState(plugin.SurfaceState{
+		SessionID:  "and_1",
+		FPS:        &fps0,
+		AudioError: &clearErr,
+	})
+	a.runPending()
+	if sess.fps != 0 || sess.audioErr != "" {
+		t.Fatalf("expected fps=0 and cleared audioErr, got fps=%v audioErr=%q", sess.fps, sess.audioErr)
+	}
+
+	// 验证弱网模拟状态同步与关闭清零
+	a.onPluginSurfaceState(plugin.SurfaceState{
+		SessionID: "and_1",
+		Throttle: &plugin.SurfaceThrottleState{
+			Active:      true,
+			Preset:      "3g",
+			DownKBps:    100,
+			UpKBps:      50,
+			LatencyMs:   250,
+			JitterMs:    50,
+			DropPct:     2,
+			DownRateBps: 81920,
+			UpRateBps:   4096,
+			ActiveConns: 3,
+		},
+	})
+	a.runPending()
+	if !sess.throttleActive || sess.throttlePreset != "3g" || sess.throttleDownKBps != 100 || sess.throttleConns != 3 {
+		t.Fatalf("unexpected throttle state: active=%v preset=%q down=%d conns=%d", sess.throttleActive, sess.throttlePreset, sess.throttleDownKBps, sess.throttleConns)
+	}
+	if formatThrottleRate(81920) != "80 KB/s" || formatThrottleRate(512) != "512 B/s" {
+		t.Fatalf("unexpected formatThrottleRate output")
+	}
+	a.onPluginSurfaceState(plugin.SurfaceState{
+		SessionID: "and_1",
+		Throttle:  &plugin.SurfaceThrottleState{Active: false, Preset: "off"},
+	})
+	a.runPending()
+	if sess.throttleActive || sess.throttlePreset != "off" {
+		t.Fatalf("expected throttle cleared, got active=%v preset=%q", sess.throttleActive, sess.throttlePreset)
+	}
+
+	if !isAPKFileList([]string{"/tmp/a.apk", "/tmp/b.xapk"}) || isAPKFileList([]string{"/tmp/a.apk", "/tmp/b.png"}) {
+		t.Fatal("unexpected isAPKFileList result")
+	}
+}
+
+func TestSurfaceTextClientAndActionGating(t *testing.T) {
+	a := &app{}
+	androidRes := plugin.SurfaceOpenResult{
+		SupportsClipboard: true,
+		Toolbar: []plugin.ToolbarItem{
+			{ID: "back"},
+			{ID: "home"},
+			{ID: "recent"},
+			{ID: "clipboard"},
+		},
+	}
+	iosRes := plugin.SurfaceOpenResult{
+		Toolbar: []plugin.ToolbarItem{
+			{ID: "home"},
+			{ID: "screenshot"},
+		},
+	}
+	androidSess := &pluginSurfaceSession{
+		pluginID: plugin.OfficialAndroid,
+		deviceID: "ser1",
+	}
+	if !surfaceHasAction(androidRes, "back") || surfaceHasAction(iosRes, "back") || surfaceHasAction(iosRes, "recent") {
+		t.Fatalf("unexpected surfaceHasAction gating")
+	}
+
+	// 验证控制键与 TextClient 的文字输入、编辑菜单路由
+	if got := surfaceControlKeyName(ui.KeyEvent{Key: ui.KeyEnter}); got != "enter" {
+		t.Fatalf("surfaceControlKeyName(Enter) = %q, want enter", got)
+	}
+	if got := surfaceControlKeyName(ui.KeyEvent{Key: ui.KeyA}); got != "" {
+		t.Fatalf("surfaceControlKeyName(KeyA) = %q, want empty", got)
+	}
+
+	tc := &surfaceTextClient{owner: a, sess: androidSess, res: androidRes}
+	tc.InsertText("你好!", false, 0, 0)
+	if !tc.Command("copy", false) || !tc.Command("selectAll", true) || !tc.Command("cut", true) || !tc.Command("undo", true) {
+		t.Fatalf("expected Edit menu commands to be supported")
+	}
+	if tc.Command("unknownCommand", false) {
+		t.Fatalf("unexpected unknownCommand support")
+	}
+	iosTC := &surfaceTextClient{owner: a, sess: androidSess, res: iosRes}
+	if iosTC.Command("copy", false) || iosTC.Command("paste", false) {
+		t.Fatalf("expected iOS without SupportsClipboard to disable copy/paste Edit commands")
+	}
+	androidSess.inputMu.Lock()
+	defer androidSess.inputMu.Unlock()
+	if len(androidSess.inputQueue) != 4 {
+		t.Fatalf("expected 4 queued inputs, got %d: %+v", len(androidSess.inputQueue), androidSess.inputQueue)
+	}
+	if androidSess.inputQueue[0].Kind != "text" || androidSess.inputQueue[0].Text != "你好!" {
+		t.Fatalf("unexpected InsertText input: %+v", androidSess.inputQueue[0])
+	}
+	if androidSess.inputQueue[1].Kind != "key" || androidSess.inputQueue[1].Key != "a" || androidSess.inputQueue[1].Mods != uint32(ui.Ctrl) ||
+		androidSess.inputQueue[2].Key != "x" || androidSess.inputQueue[3].Key != "z" {
+		t.Fatalf("unexpected Edit command inputs: %+v", androidSess.inputQueue[1:])
+	}
+
+	// 验证窗口归属隔离（避免主窗与独立窗同时渲染同一弹窗）
+	mainWin := &mygo.Window{}
+	detachedWin := &mygo.Window{}
+	a.win = mainWin
+	if !a.pluginDialogBelongsTo(nil, mainWin) || a.pluginDialogBelongsTo(nil, detachedWin) {
+		t.Fatalf("nil dialog hostWin should default to main window only")
+	}
+	if a.pluginDialogBelongsTo(detachedWin, mainWin) || !a.pluginDialogBelongsTo(detachedWin, detachedWin) {
+		t.Fatalf("detached dialog hostWin should render on detached window only")
+	}
+
+	// 验证重启确认弹窗已纳入主窗口自响应位掩码（bit 22）
+	if a.openSelfReactiveDialogsMask()&(1<<22) != 0 {
+		t.Fatalf("expected bit 22 clear when rebootSess is nil")
+	}
+	a.pluginDev.rebootSess = androidSess
+	if a.openSelfReactiveDialogsMask()&(1<<22) == 0 {
+		t.Fatalf("expected bit 22 set when rebootSess is non-nil")
+	}
+	a.pluginDev.rebootSess = nil
+
+	// 验证缺省 -s 的通配审批可匹配任意同插件投屏，且无投屏时由主窗口兜底接管
+	wildReq := plugin.ApprovalRequest{ID: "apr_1", PluginID: plugin.OfficialAndroid, DeviceID: "", Summary: "tap e1"}
+	if !pluginApprovalMatches(wildReq, plugin.OfficialAndroid, "SER1") {
+		t.Fatalf("wildcard approval request should match device surface SER1")
+	}
+	if a.pluginApprovalCoveredBySurface(wildReq) {
+		t.Fatalf("expected wildcard approval not covered when no surface is open")
+	}
+	a.pluginDev.docked = androidSess
+	if !a.pluginApprovalCoveredBySurface(wildReq) {
+		t.Fatalf("expected wildcard approval covered when docked android surface is open")
 	}
 }

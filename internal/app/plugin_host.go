@@ -1078,11 +1078,32 @@ func (a *app) readPluginEvents(ctx context.Context, conn interface{ Close() erro
 			if json.Unmarshal(ev.Params, &sig) == nil && sig.SessionID != "" {
 				a.onPluginSurfaceFrame(sig)
 			}
+		case "surface.state":
+			var st plugin.SurfaceState
+			if json.Unmarshal(ev.Params, &st) == nil && st.SessionID != "" {
+				a.onPluginSurfaceState(st)
+			}
+		case "surface.cursor":
+			var cur plugin.SurfaceCursor
+			if json.Unmarshal(ev.Params, &cur) == nil && cur.SessionID != "" {
+				a.onPluginSurfaceCursor(cur)
+			}
 		case "approval.request":
 			var req plugin.ApprovalRequest
 			if json.Unmarshal(ev.Params, &req) == nil && req.ID != "" {
 				a.runOnMain(func() {
 					a.plugins.approvals = append(a.plugins.approvals, req)
+				})
+			}
+		case "approval.resolved":
+			var res struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(ev.Params, &res) == nil && res.ID != "" {
+				a.runOnMain(func() {
+					a.plugins.approvals = slices.DeleteFunc(a.plugins.approvals, func(r plugin.ApprovalRequest) bool {
+						return r.ID == res.ID
+					})
 				})
 			}
 		}
@@ -1275,6 +1296,7 @@ func (a *app) decidePluginApproval(id string, dec plugin.ApprovalDecision) {
 	owner.plugins.approvals = slices.DeleteFunc(owner.plugins.approvals, func(r plugin.ApprovalRequest) bool {
 		return r.ID == id
 	})
+	owner.markDirty()
 	c := owner.baseClient()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

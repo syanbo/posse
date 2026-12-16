@@ -1,0 +1,1297 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"posse/internal/plugin"
+	"posse/plugins/android/internal/androiddevice"
+	"posse/plugins/android/internal/androidmedia"
+	"posse/plugins/android/internal/androidmirror"
+	"posse/plugins/android/internal/androidruntime"
+	"posse/plugins/android/internal/androidthrottle"
+	"posse/plugins/android/internal/androidvideo"
+)
+
+const softwareH264Encoder = "c2.android.avc.encoder"
+
+type androidSurface struct {
+	id        string
+	serial    string
+	managedID string
+	sess      *androidmirror.Session
+	dec       *androidvideo.Decoder
+	media     *androidmedia.Media
+	ring      *plugin.SHMRing
+	shmGen    uint64
+	cancel    context.CancelFunc
+	encoder   string
+	fallback  string
+
+	stateMu           sync.Mutex
+	recordPath        string
+	recordAt          time.Time
+	displayOff        bool
+	screenState       string
+	clipboardMode     string
+	lastSentClip      string
+	lastSentAt        time.Time
+	manualClipUntil   time.Time
+	clipSeq           uint64
+	touchFeedback     bool
+	showDeviceTouches bool
+	proxyActive       bool
+	deviceVol         int
+	deviceVolMax      int
+	busyCancel        context.CancelFunc
+	darkSince         time.Time
+	probedDark        bool
+	darkGen           uint64
+	lastSampleAt      time.Time
+	probingDark       atomic.Bool
+
+	frameMu      sync.RWMutex
+	lastFrame    *image.RGBA
+	frameW       int
+	frameH       int
+	firstFrameAt atomic.Int64
+}
+
+func float64Ptr(v float64) *float64 { return &v }
+func strPtr(v string) *string       { return &v }
+
+func (s *androidPluginServer) notifyState(st plugin.SurfaceState) {
+	if s.conn == nil || st.SessionID == "" {
+		return
+	}
+	_ = s.conn.Notify("surface.state", st)
+}
+
+func (s *androidPluginServer) notifyCursor(cur plugin.SurfaceCursor) {
+	if s.conn == nil || cur.SessionID == "" {
+		return
+	}
+	_ = s.conn.Notify("surface.cursor", cur)
+}
+
+func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
+
+func (s *androidPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p plugin.SurfaceOpenParams
+	if err := json.Unmarshal(raw, &p); err != nil || p.DeviceID == "" {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
+	}
+	cli, err := s.bridge()
+	if err != nil {
+		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+	}
+	managedID := ""
+	if s.rt != nil {
+		managedID = s.rt.ManagedIDForSerial(p.DeviceID)
+	}
+	prefs, _ := s.ensureStore().EffectivePrefs(managedID)
+	cli.Video = &androidmirror.VideoOptions{
+		MaxSize:           prefs.MaxSize,
+		MaxFPS:            prefs.FPS,
+		BitRate:           int(prefs.BitrateMbps * 1_000_000),
+		ClipboardAutosync: true,
+		ShowTouches:       prefs.ShowDeviceTouches,
+	}
+	if p.MaxSize > 0 {
+		cli.Video.MaxSize = p.MaxSize
+	}
+	if p.FPS > 0 {
+		cli.Video.MaxFPS = p.FPS
+	}
+	if p.Bitrate > 0 {
+		cli.Video.BitRate = int(p.Bitrate * 1_000_000)
+	}
+
+	dec, err := androidvideo.NewDecoder()
+	if err != nil {
+		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+	}
+	var ring *plugin.SHMRing
+	if p.SHMPath != "" {
+		ring, err = plugin.OpenSHMRingByPath(p.SHMPath)
+	} else {
+		ring, err = plugin.CreateSHMRing("", defaultSHMSlotCapacity)
+	}
+	if err != nil {
+		dec.Close()
+		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+	}
+
+	streamCtx, cancel := context.WithCancel(context.Background())
+	stopCancel := context.AfterFunc(ctx, cancel)
+	encoderName := "hardware"
+	fallbackReason := ""
+	sess, err := cli.Open(streamCtx, p.DeviceID, true)
+	if err != nil && ctx.Err() == nil {
+		// 硬编握手失败时自动尝试 Android 软件 H.264 编码器兜底一次（对齐 AndroidMirror）。
+		swCli := cli
+		swVideo := *cli.Video
+		swVideo.Encoder = softwareH264Encoder
+		swCli.Video = &swVideo
+		if swSess, swErr := swCli.Open(streamCtx, p.DeviceID, true); swErr == nil {
+			sess = swSess
+			err = nil
+			encoderName = softwareH264Encoder
+			fallbackReason = "hardware_fallback_software"
+		}
+	}
+	stopCancel()
+	if err != nil {
+		cancel()
+		dec.Close()
+		_ = ring.Close()
+		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+	}
+
+	s.mu.Lock()
+	s.nextSeq++
+	sid := fmt.Sprintf("and_%d", s.nextSeq)
+	s.mu.Unlock()
+
+	media := androidmedia.New(streamCtx, cli, p.DeviceID)
+	media.SetVolume(prefs.AudioVolume)
+	audioOn := false
+	if prefs.Audio {
+		if aerr := media.SetPlayback(true); aerr == nil {
+			audioOn = true
+		}
+	}
+
+	surf := &androidSurface{
+		id:                sid,
+		serial:            p.DeviceID,
+		managedID:         managedID,
+		sess:              sess,
+		dec:               dec,
+		media:             media,
+		ring:              ring,
+		shmGen:            1,
+		cancel:            cancel,
+		encoder:           encoderName,
+		fallback:          fallbackReason,
+		screenState:       "normal",
+		clipboardMode:     prefs.ClipboardMode,
+		touchFeedback:     prefs.TouchFeedback,
+		showDeviceTouches: prefs.ShowDeviceTouches,
+		deviceVol:         -1,
+		deviceVolMax:      15,
+	}
+
+	s.mu.Lock()
+	s.surfaces[sid] = surf
+	s.mu.Unlock()
+
+	go s.pumpVideo(streamCtx, cli, surf)
+	go s.pumpDeviceMessages(streamCtx, surf)
+	go s.pumpMediaNotices(streamCtx, surf)
+	go s.probeInitialDeviceState(streamCtx, cli, surf)
+
+	return plugin.SurfaceOpenResult{
+		SessionID:     sid,
+		SHMGen:        surf.shmGen,
+		ToolbarLayout: "right",
+		Toolbar:       androidToolbarItems(audioOn, false, false),
+		Drop: plugin.SurfaceDropSpec{
+			Enabled:         true,
+			DualZones:       true,
+			TopZoneLabel:    "Photos",
+			BottomZoneLabel: "Downloads",
+		},
+		SupportsPinch:     true,
+		SupportsTilt:      true,
+		SupportsClipboard: true,
+		SupportsAudio:     true,
+		AudioOn:           audioOn,
+		AudioVolume:       prefs.AudioVolume,
+		DeviceVolume:      -1,
+		DeviceVolumeMax:   15,
+		ClipboardMode:     prefs.ClipboardMode,
+		TouchFeedback:     prefs.TouchFeedback,
+		ShowDeviceTouches: prefs.ShowDeviceTouches,
+		DisplayOff:        false,
+		EncoderName:       encoderName,
+		QualityPreset:     prefs.QualityPreset,
+	}, nil
+}
+
+func androidToolbarItems(audioOn, recording, displayOff bool) []plugin.ToolbarItem {
+	return []plugin.ToolbarItem{
+		{ID: "back", Title: "Back", Group: "nav"},
+		{ID: "home", Title: "Home", Group: "nav"},
+		{ID: "recent", Title: "Recents", Group: "nav"},
+		{ID: "screenshot", Title: "Screenshot", Group: "primary"},
+		{ID: "record", Title: "Record", Group: "primary", Active: recording},
+		{ID: "power", Title: "Power", Group: "primary"},
+		{ID: "audio", Title: "Sound", Group: "primary", Active: audioOn},
+		{ID: "notifications", Title: "Notifications", Group: "primary"},
+		{ID: "screen_off_control", Title: "Screen Off Control", Group: "primary", Active: displayOff},
+		{ID: "rotate", Title: "Rotate", Group: "primary"},
+		{ID: "throttle", Title: "Network Throttle", Group: "primary"},
+		{ID: "apps", Title: "Launch App", Group: "overflow", ToolKind: "apps"},
+		{ID: "files", Title: "Device Files", Group: "overflow", ToolKind: "files"},
+		{ID: "proxy", Title: "Wi-Fi Proxy", Group: "overflow", ToolKind: "proxy"},
+		{ID: "hotspot", Title: "Hotspot", Group: "overflow", ToolKind: "hotspot"},
+		{ID: "clipboard", Title: "Clipboard", Group: "overflow", ToolKind: "clipboard"},
+		{ID: "touch_feedback", Title: "Touch Feedback", Group: "overflow", ToolKind: "touch_feedback"},
+		{ID: "prefs", Title: "Quality & Settings", Group: "overflow", ToolKind: "prefs"},
+		{ID: "reboot", Title: "Restart Device", Group: "overflow", ToolKind: "reboot"},
+	}
+}
+
+func (s *androidPluginServer) probeInitialDeviceState(ctx context.Context, cli androidmirror.Client, surf *androidSurface) {
+	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
+	st := plugin.SurfaceState{
+		SessionID:       surf.id,
+		Ready:           true,
+		EncoderName:     surf.encoder,
+		QualityFallback: surf.fallback,
+	}
+	if vol, err := dev.MediaVolume(pctx); err == nil {
+		surf.stateMu.Lock()
+		surf.deviceVol = vol.Current
+		surf.deviceVolMax = vol.Max
+		surf.stateMu.Unlock()
+		st.DeviceVolume = intPtr(vol.Current)
+		st.DeviceVolumeMax = intPtr(vol.Max)
+	}
+	if wp, err := dev.Proxy(pctx); err == nil {
+		active := strings.TrimSpace(wp.Host) != ""
+		surf.stateMu.Lock()
+		surf.proxyActive = active
+		surf.stateMu.Unlock()
+		st.ProxyActive = boolPtr(active)
+	}
+	if on, err := dev.Touches(pctx); err == nil {
+		surf.stateMu.Lock()
+		surf.showDeviceTouches = on
+		surf.stateMu.Unlock()
+		st.ShowDeviceTouches = boolPtr(on)
+	}
+	if s.throttle != nil {
+		ts := s.throttle.Status(surf.serial)
+		st.Throttle = surfaceThrottleFromStatus(ts)
+	}
+	s.notifyState(st)
+}
+
+func surfaceThrottleFromStatus(ts androidthrottle.Status) *plugin.SurfaceThrottleState {
+	return &plugin.SurfaceThrottleState{
+		Active:      ts.Active,
+		Preset:      ts.Preset,
+		DownKBps:    ts.DownKBps,
+		UpKBps:      ts.UpKBps,
+		LatencyMs:   ts.LatencyMs,
+		JitterMs:    ts.JitterMs,
+		DropPct:     ts.DropPct,
+		Offline:     ts.Offline,
+		Upstream:    ts.Upstream,
+		DownRateBps: ts.DownRateBps,
+		UpRateBps:   ts.UpRateBps,
+		ActiveConns: ts.ActiveConns,
+	}
+}
+
+func (s *androidPluginServer) pumpMediaNotices(ctx context.Context, surf *androidSurface) {
+	if surf.media == nil {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case err, ok := <-surf.media.Notices():
+			if !ok {
+				return
+			}
+			if err != nil {
+				playing, recording := surf.media.Status()
+				s.notifyState(plugin.SurfaceState{
+					SessionID:  surf.id,
+					Ready:      true,
+					AudioOn:    boolPtr(playing),
+					AudioError: strPtr(err.Error()),
+					Recording:  boolPtr(recording),
+				})
+			}
+		}
+	}
+}
+
+func (s *androidPluginServer) pumpDeviceMessages(ctx context.Context, surf *androidSurface) {
+	if surf.sess == nil {
+		return
+	}
+	_ = surf.sess.ReadDeviceMessages(func(text string) {
+		if ctx.Err() != nil {
+			return
+		}
+		surf.stateMu.Lock()
+		mode := surf.clipboardMode
+		manualAllowed := time.Now().Before(surf.manualClipUntil)
+		if manualAllowed {
+			surf.manualClipUntil = time.Time{}
+		}
+		isEcho := !manualAllowed && text == surf.lastSentClip && time.Since(surf.lastSentAt) < 4*time.Second
+		if !manualAllowed && mode != androidruntime.ClipboardBidirectional && mode != androidruntime.ClipboardReceiveOnly {
+			surf.stateMu.Unlock()
+			return
+		}
+		if isEcho {
+			surf.stateMu.Unlock()
+			return
+		}
+		surf.clipSeq++
+		seq := surf.clipSeq
+		surf.stateMu.Unlock()
+
+		s.notifyState(plugin.SurfaceState{
+			SessionID:     surf.id,
+			Ready:         true,
+			ClipboardText: text,
+			ClipboardSeq:  seq,
+		})
+	}, nil)
+}
+
+func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.Client, surf *androidSurface) {
+	var disconnectErr error
+	defer func() {
+		if ctx.Err() == nil {
+			msg := "Android mirror stream disconnected"
+			if disconnectErr != nil {
+				msg = disconnectErr.Error()
+			}
+			s.notifyState(plugin.SurfaceState{
+				SessionID:    surf.id,
+				Ready:        false,
+				Disconnected: true,
+				Error:        msg,
+			})
+		}
+		s.closeSurface(surf.id)
+	}()
+
+	// 每秒推送一次实时 FPS 与录屏计时。
+	var frameCount atomic.Int64
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				n := frameCount.Swap(0)
+				surf.frameMu.RLock()
+				w, h := surf.frameW, surf.frameH
+				surf.frameMu.RUnlock()
+				elapsed := 0
+				recording := false
+				if surf.media != nil {
+					_, recording = surf.media.Status()
+				}
+				surf.stateMu.Lock()
+				recAt := surf.recordAt
+				surf.stateMu.Unlock()
+				if recording && !recAt.IsZero() {
+					elapsed = max(1, int(time.Since(recAt).Seconds()))
+				}
+				st := plugin.SurfaceState{
+					SessionID:           surf.id,
+					Ready:               surf.firstFrameAt.Load() > 0,
+					FPS:                 float64Ptr(float64(n)),
+					Width:               w,
+					Height:              h,
+					Recording:           boolPtr(recording),
+					RecordingElapsedSec: elapsed,
+					EncoderName:         surf.encoder,
+					QualityFallback:     surf.fallback,
+				}
+				if s.throttle != nil {
+					if ts := s.throttle.Status(surf.serial); ts.Active {
+						st.Throttle = surfaceThrottleFromStatus(ts)
+					}
+				}
+				s.notifyState(st)
+			}
+		}
+	}()
+
+	for ctx.Err() == nil {
+		pkt, err := surf.sess.Next()
+		if err != nil {
+			disconnectErr = err
+			return
+		}
+		if len(pkt.Data) == 0 {
+			// scrcpy 4.1 尺寸变更/旋转包：主动重置 VideoToolbox 参数集与会话。
+			surf.dec.Reset()
+			continue
+		}
+		img, err := surf.dec.Decode(pkt.Data)
+		if err != nil || img == nil {
+			continue
+		}
+		b := img.Bounds()
+		w, h := b.Dx(), b.Dy()
+		if w <= 0 || h <= 0 {
+			continue
+		}
+		now := time.Now()
+		first := surf.firstFrameAt.CompareAndSwap(0, now.UnixNano())
+		surf.frameMu.Lock()
+		surf.lastFrame = img
+		surf.frameW = w
+		surf.frameH = h
+		surf.frameMu.Unlock()
+		frameCount.Add(1)
+
+		if first {
+			s.notifyState(plugin.SurfaceState{
+				SessionID:       surf.id,
+				Ready:           true,
+				Width:           w,
+				Height:          h,
+				EncoderName:     surf.encoder,
+				QualityFallback: surf.fallback,
+			})
+		}
+
+		s.observeDarkFrame(ctx, cli, surf, img, now)
+
+		if surf.media != nil {
+			surf.media.Frame(img, pkt.PTS)
+		}
+		seq, werr := surf.ring.WriteRGBA(w, h, 0, now.UnixNano(), img.Pix)
+		if werr != nil {
+			continue
+		}
+		_ = s.conn.Notify("surface.frame", plugin.FrameSignal{
+			SessionID: surf.id,
+			SHMGen:    surf.shmGen,
+			Seq:       seq,
+			Width:     w,
+			Height:    h,
+		})
+	}
+}
+
+// isNearBlackFrame 按 16x16 网格抽样像素亮度，判定帧是否近黑（息屏或 FLAG_SECURE）。
+func isNearBlackFrame(img *image.RGBA) bool {
+	if img == nil {
+		return false
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	const grid = 16
+	var darkCount, totalCount, sumLuma int
+	for gy := 0; gy < grid; gy++ {
+		y := b.Min.Y + (gy*h)/grid
+		for gx := 0; gx < grid; gx++ {
+			x := b.Min.X + (gx*w)/grid
+			i := img.PixOffset(x, y)
+			r, g, bl := int(img.Pix[i]), int(img.Pix[i+1]), int(img.Pix[i+2])
+			luma := (299*r + 587*g + 114*bl) / 1000
+			if luma <= 18 {
+				darkCount++
+			}
+			sumLuma += luma
+			totalCount++
+		}
+	}
+	return totalCount > 0 && darkCount*10 >= totalCount*9 && sumLuma/totalCount <= 18
+}
+
+func (s *androidPluginServer) observeDarkFrame(ctx context.Context, cli androidmirror.Client, surf *androidSurface, img *image.RGBA, now time.Time) {
+	surf.stateMu.Lock()
+	if now.Sub(surf.lastSampleAt) < 500*time.Millisecond {
+		surf.stateMu.Unlock()
+		return
+	}
+	surf.lastSampleAt = now
+	if !isNearBlackFrame(img) {
+		surf.darkSince = time.Time{}
+		surf.probedDark = false
+		surf.darkGen++
+		changed := surf.screenState != "normal"
+		surf.screenState = "normal"
+		surf.stateMu.Unlock()
+		if changed {
+			s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, ScreenState: "normal"})
+		}
+		return
+	}
+	if surf.darkSince.IsZero() {
+		surf.darkSince = now
+		surf.stateMu.Unlock()
+		return
+	}
+	shouldProbe := !surf.probedDark && now.Sub(surf.darkSince) >= 1800*time.Millisecond
+	probeGen := surf.darkGen
+	surf.stateMu.Unlock()
+	if !shouldProbe || !surf.probingDark.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer surf.probingDark.Store(false)
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
+		nextState := "normal"
+		if pwr, err := dev.DisplayPower(pctx); err == nil && pwr == androiddevice.DisplayOff {
+			nextState = "off"
+		} else if prot, err := dev.ScreenProtected(pctx); err == nil && prot {
+			nextState = "protected"
+		}
+		surf.stateMu.Lock()
+		// 探测期间若已收到亮帧（darkGen 推进），直接丢弃过期结果，避免把亮屏误盖为息屏遮罩。
+		if surf.darkGen != probeGen {
+			surf.stateMu.Unlock()
+			return
+		}
+		surf.probedDark = true
+		if nextState == "off" && surf.displayOff {
+			nextState = "normal"
+		}
+		changed := surf.screenState != nextState
+		surf.screenState = nextState
+		surf.stateMu.Unlock()
+		if changed {
+			s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, ScreenState: nextState})
+		}
+	}()
+}
+
+func (s *androidPluginServer) handleSurfaceClose(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	s.closeSurface(p.SessionID)
+	return map[string]bool{"ok": true}, nil
+}
+
+// surfaceKeyMap 将宿主标准按键名映射到 Android KeyEvent keycode。
+var surfaceKeyMap = map[string]int{
+	"enter": 66, "return": 66,
+	"escape": 111, "esc": 111,
+	"backspace": 67, "del": 67,
+	"delete": 112,
+	"tab":    61,
+	"space":  62,
+	"up":     19, "down": 20, "left": 21, "right": 22,
+	"home": 122, "end": 123, "pageup": 92, "pagedown": 93,
+	"a": 29, "b": 30, "c": 31, "d": 32, "e": 33, "f": 34, "g": 35,
+	"h": 36, "i": 37, "j": 38, "k": 39, "l": 40, "m": 41, "n": 42,
+	"o": 43, "p": 44, "q": 45, "r": 46, "s": 47, "t": 48, "u": 49,
+	"v": 50, "w": 51, "x": 52, "y": 53, "z": 54,
+	"0": 7, "1": 8, "2": 9, "3": 10, "4": 11, "5": 12, "6": 13, "7": 14, "8": 15, "9": 16,
+	"-": 69, "=": 70, "[": 71, "]": 72, "\\": 73, ";": 74, "'": 75, ",": 55, ".": 56, "/": 76, "`": 68,
+}
+
+func androidMetaFromMods(mods uint32) uint32 {
+	// mygo ui.Modifiers: Shift=1, Ctrl=2, Alt=4, Cmd=8
+	var meta uint32
+	if mods&1 != 0 {
+		meta |= 0x01 | 0x40 // META_SHIFT_ON | META_SHIFT_LEFT_ON
+	}
+	if mods&2 != 0 {
+		meta |= 0x1000 | 0x2000 // META_CTRL_ON | META_CTRL_LEFT_ON
+	}
+	if mods&4 != 0 {
+		meta |= 0x02 | 0x10 // META_ALT_ON | META_ALT_LEFT_ON
+	}
+	return meta
+}
+
+func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMessage) (any, error) {
+	var in plugin.SurfaceInput
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
+	}
+	surf := s.getSurface(in.SessionID)
+	if surf == nil || surf.sess == nil {
+		return nil, &plugin.RPCError{Code: "not_found", Message: "surface session not found"}
+	}
+	switch in.Kind {
+	case "touch":
+		act := androidmirror.Move
+		switch in.Action {
+		case "down":
+			act = androidmirror.Down
+		case "up":
+			act = androidmirror.Up
+		case "cancel":
+			act = androidmirror.Cancel
+		}
+		if err := surf.sess.TouchPointer(uint64(max(1, in.PointerID)), act, in.X, in.Y, in.Width, in.Height); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+	case "scroll":
+		if err := surf.sess.Scroll(in.X, in.Y, in.Width, in.Height, in.DeltaX, in.DeltaY); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+	case "key":
+		code, ok := surfaceKeyMap[strings.ToLower(strings.TrimSpace(in.Key))]
+		if !ok {
+			if c2, ok2 := parseAndroidKeyCode(in.Key); ok2 {
+				code, ok = c2, true
+			}
+		}
+		if !ok {
+			return map[string]bool{"ok": true}, nil
+		}
+		meta := androidMetaFromMods(in.Mods)
+		var rep uint32
+		if in.Repeat {
+			rep = 1
+		}
+		if err := surf.sess.KeyEvent(true, code, rep, meta); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		if err := surf.sess.KeyEvent(false, code, 0, meta); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+	case "keyup":
+		return map[string]bool{"ok": true}, nil
+	case "text":
+		if in.Text == "" {
+			return map[string]bool{"ok": true}, nil
+		}
+		// 可打印短 ASCII 走原生 INJECT_TEXT；含中文/emoji 或超长文本走剪贴板粘贴（避免丢字报错）。
+		if isSimpleASCII(in.Text) && len(in.Text) <= 240 {
+			if err := surf.sess.Text(in.Text); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+		} else {
+			if err := s.pasteTextToSurface(surf, in.Text, true); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+		}
+	case "paste":
+		if in.Text == "" {
+			return map[string]bool{"ok": true}, nil
+		}
+		pasteNow := in.Action != "sync_only"
+		if !pasteNow {
+			surf.stateMu.Lock()
+			mode := surf.clipboardMode
+			surf.stateMu.Unlock()
+			if mode != androidruntime.ClipboardBidirectional && mode != androidruntime.ClipboardSendOnly {
+				return map[string]bool{"ok": true}, nil
+			}
+		}
+		if err := s.pasteTextToSurface(surf, in.Text, pasteNow); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+	case "paste_image":
+		if in.ImageBase64 == "" {
+			return map[string]bool{"ok": true}, nil
+		}
+		pngBytes, err := base64.StdEncoding.DecodeString(in.ImageBase64)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "invalid base64 image"}
+		}
+		cli, err := s.bridge()
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+		}
+		dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
+		if err := dev.SetClipboardImage(ctx, pngBytes); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		if in.Action != "sync_only" {
+			_ = surf.sess.Key(androidKeyPaste)
+		}
+	case "cancel_busy":
+		surf.stateMu.Lock()
+		cancel := surf.busyCancel
+		surf.busyCancel = nil
+		surf.stateMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, BusyMessage: "", CanCancel: false, StatusMessage: "Cancelled"})
+	case "drop":
+		go s.handleSurfaceDrop(surf, in.Paths, in.DropZone)
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *androidPluginServer) pasteTextToSurface(surf *androidSurface, text string, paste bool) error {
+	surf.stateMu.Lock()
+	surf.clipSeq++
+	seq := surf.clipSeq
+	surf.lastSentClip = text
+	surf.lastSentAt = time.Now()
+	surf.stateMu.Unlock()
+	return surf.sess.WriteClipboard(seq, text, paste)
+}
+
+func isAPKPath(p string) bool {
+	lower := strings.ToLower(p)
+	return strings.HasSuffix(lower, ".apk") || strings.HasSuffix(lower, ".apks") || strings.HasSuffix(lower, ".apkm") || strings.HasSuffix(lower, ".xapk")
+}
+
+func isMediaPath(p string) bool {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".bmp", ".mp4", ".mov", ".mkv", ".webm", ".m4v":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *androidPluginServer) handleSurfaceDrop(surf *androidSurface, paths []string, dropZone string) {
+	if len(paths) == 0 {
+		return
+	}
+	cli, err := s.bridge()
+	if err != nil {
+		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, StatusMessage: err.Error()})
+		return
+	}
+	jobCtx, cancel := context.WithCancel(context.Background())
+	surf.stateMu.Lock()
+	if surf.busyCancel != nil {
+		surf.busyCancel()
+	}
+	surf.busyCancel = cancel
+	surf.stateMu.Unlock()
+	defer func() {
+		cancel()
+		surf.stateMu.Lock()
+		surf.busyCancel = nil
+		surf.stateMu.Unlock()
+	}()
+
+	dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
+	var apks, files []string
+	for _, p := range paths {
+		if isAPKPath(p) {
+			apks = append(apks, p)
+		} else {
+			files = append(files, p)
+		}
+	}
+	if len(apks) > 0 {
+		s.notifyState(plugin.SurfaceState{
+			SessionID:    surf.id,
+			Ready:        true,
+			BusyMessage:  fmt.Sprintf("Installing apps (%d)...", len(apks)),
+			BusyProgress: -1,
+			CanCancel:    true,
+		})
+		if err := dev.InstallPackages(jobCtx, apks, nil); err != nil {
+			msg := fmt.Sprintf("Install failed: %s", err.Error())
+			if errors.Is(err, context.Canceled) {
+				msg = "Install cancelled"
+			}
+			s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, BusyMessage: "", CanCancel: false, StatusMessage: msg})
+			return
+		}
+		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, BusyMessage: "", CanCancel: false, StatusMessage: "Apps installed"})
+	}
+	if len(files) > 0 {
+		toAlbum := dropZone == "top"
+		remoteDir := "/sdcard/Download"
+		if toAlbum {
+			remoteDir = "/sdcard/Pictures/Posse"
+		}
+		if err := dev.EnsureDir(jobCtx, remoteDir); err != nil {
+			s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, BusyMessage: "", CanCancel: false, StatusMessage: err.Error()})
+			return
+		}
+		for i, f := range files {
+			if jobCtx.Err() != nil {
+				return
+			}
+			name := filepath.Base(f)
+			s.notifyState(plugin.SurfaceState{
+				SessionID:    surf.id,
+				Ready:        true,
+				BusyMessage:  fmt.Sprintf("Transferring %s (%d/%d)", name, i+1, len(files)),
+				BusyProgress: float64(i) / float64(len(files)),
+				CanCancel:    true,
+			})
+			finalRemote, err := dev.UploadWithPolicy(jobCtx, f, remoteDir, androiddevice.ConflictKeepBoth, nil)
+			if err != nil {
+				msg := fmt.Sprintf("Transfer failed: %s", err.Error())
+				if errors.Is(err, context.Canceled) {
+					msg = "Transfer cancelled"
+				}
+				s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, BusyMessage: "", CanCancel: false, StatusMessage: msg})
+				return
+			}
+			if toAlbum && isMediaPath(f) {
+				scanTarget := finalRemote
+				if scanTarget == "" {
+					scanTarget = path.Join(remoteDir, name)
+				}
+				_ = dev.ScanMedia(jobCtx, scanTarget)
+			}
+		}
+		doneMsg := fmt.Sprintf("Saved to Downloads (%d)", len(files))
+		if toAlbum {
+			doneMsg = fmt.Sprintf("Imported to Photos (%d)", len(files))
+		}
+		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, BusyMessage: "", BusyProgress: 1, CanCancel: false, StatusMessage: doneMsg})
+	}
+}
+
+func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		SessionID string          `json:"sessionId"`
+		ActionID  string          `json:"actionId"`
+		Payload   json.RawMessage `json:"payload,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
+	}
+	surf := s.getSurface(p.SessionID)
+	if surf == nil || surf.sess == nil {
+		return nil, &plugin.RPCError{Code: "not_found", Message: "surface session not found"}
+	}
+	switch p.ActionID {
+	case "back":
+		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyBack)
+	case "home":
+		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyHome)
+	case "recent":
+		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyAppSwitch)
+	case "power":
+		return map[string]bool{"ok": true}, surf.sess.Key(androidKeyPower)
+	case "rotate":
+		return map[string]bool{"ok": true}, surf.sess.Rotate()
+	case "wake":
+		surf.stateMu.Lock()
+		surf.displayOff = false
+		surf.screenState = "waking"
+		surf.darkGen++
+		surf.probedDark = false
+		surf.darkSince = time.Time{}
+		surf.stateMu.Unlock()
+		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, ScreenState: "waking", DisplayOff: boolPtr(false)})
+		if err := surf.sess.WakeDisplay(); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		// 部分定制 ROM（如华为 HarmonyOS）在深度休眠时忽略 KEYCODE_WAKEUP；探测仍为息屏时补发一次电源键唤醒。
+		if cli, err := s.bridge(); err == nil {
+			dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
+			time.Sleep(150 * time.Millisecond)
+			pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			st, derr := dev.DisplayPower(pctx)
+			cancel()
+			if derr == nil && st == androiddevice.DisplayOff {
+				_ = surf.sess.Key(androidKeyPower)
+				_ = surf.sess.ResetVideo()
+			}
+		}
+		return map[string]bool{"ok": true}, nil
+	case "screen_off_control":
+		surf.stateMu.Lock()
+		nextOff := !surf.displayOff
+		surf.displayOff = nextOff
+		surf.stateMu.Unlock()
+		var err error
+		if nextOff {
+			err = surf.sess.DisplayPower(false)
+		} else {
+			err = surf.sess.WakeDisplay()
+		}
+		if err != nil {
+			surf.stateMu.Lock()
+			surf.displayOff = !nextOff
+			surf.stateMu.Unlock()
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, DisplayOff: boolPtr(nextOff)})
+		return map[string]any{"ok": true, "displayOff": nextOff}, nil
+	case "notifications":
+		var body struct {
+			Action string `json:"action"` // "expand" | "collapse"
+		}
+		_ = json.Unmarshal(p.Payload, &body)
+		expand := body.Action != "collapse"
+		if err := surf.sess.Notifications(expand); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		return map[string]bool{"ok": true}, nil
+	case "audio":
+		var body struct {
+			Enabled      *bool `json:"enabled,omitempty"`
+			Volume       *int  `json:"volume,omitempty"`
+			DeviceVolume *int  `json:"deviceVolume,omitempty"`
+		}
+		_ = json.Unmarshal(p.Payload, &body)
+		if body.DeviceVolume != nil {
+			cli, err := s.bridge()
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+			}
+			dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
+			vol, err := dev.SetMediaVolume(ctx, *body.DeviceVolume)
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			surf.stateMu.Lock()
+			surf.deviceVol = vol.Current
+			surf.deviceVolMax = vol.Max
+			surf.stateMu.Unlock()
+			s.notifyState(plugin.SurfaceState{
+				SessionID:       surf.id,
+				Ready:           true,
+				DeviceVolume:    intPtr(vol.Current),
+				DeviceVolumeMax: intPtr(vol.Max),
+			})
+			return map[string]any{"ok": true, "deviceVolume": vol.Current, "deviceVolumeMax": vol.Max}, nil
+		}
+		if body.Volume != nil && surf.media != nil {
+			v := min(100, max(0, *body.Volume))
+			surf.media.SetVolume(v)
+			s.persistSurfacePref(surf.managedID, func(d *androidruntime.MirrorPrefs) { d.AudioVolume = v })
+			s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, AudioVolume: intPtr(v)})
+			if body.Enabled == nil {
+				return map[string]any{"ok": true, "audioVolume": v}, nil
+			}
+		}
+		var playing bool
+		var err error
+		if body.Enabled != nil {
+			if surf.media == nil {
+				return nil, &plugin.RPCError{Code: "unavailable", Message: "audio engine unavailable"}
+			}
+			err = surf.media.SetPlayback(*body.Enabled)
+			playing = *body.Enabled
+		} else {
+			playing, err = s.toggleSurfaceAudio(surf)
+		}
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		s.persistSurfacePref(surf.managedID, func(d *androidruntime.MirrorPrefs) { d.Audio = playing })
+		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, AudioOn: boolPtr(playing), AudioError: strPtr("")})
+		return map[string]any{"ok": true, "audio": playing}, nil
+	case "paste_image":
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal(p.Payload, &body); err != nil || strings.TrimSpace(body.Path) == "" {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "path required"}
+		}
+		cleanPath := filepath.Clean(body.Path)
+		cleanTmp := filepath.Clean(os.TempDir())
+		base := filepath.Base(cleanPath)
+		if filepath.Dir(cleanPath) != cleanTmp || !strings.HasPrefix(base, "posse-clip-") || !strings.HasSuffix(base, ".png") {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "invalid temp image path"}
+		}
+		pngBytes, err := os.ReadFile(cleanPath)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		cli, err := s.bridge()
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+		}
+		dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
+		if err := dev.SetClipboardImage(ctx, pngBytes); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		_ = surf.sess.Key(androidKeyPaste)
+		return map[string]bool{"ok": true}, nil
+	case "clipboard":
+		var body struct {
+			Action string `json:"action"` // "set_mode" | "copy" | "pull"
+			Mode   string `json:"mode"`
+		}
+		_ = json.Unmarshal(p.Payload, &body)
+		switch body.Action {
+		case "copy":
+			surf.stateMu.Lock()
+			surf.manualClipUntil = time.Now().Add(5 * time.Second)
+			surf.stateMu.Unlock()
+			if err := surf.sess.RequestClipboard(1); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]bool{"ok": true}, nil
+		case "pull":
+			surf.stateMu.Lock()
+			surf.manualClipUntil = time.Now().Add(5 * time.Second)
+			surf.stateMu.Unlock()
+			if err := surf.sess.RequestClipboard(0); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]bool{"ok": true}, nil
+		default:
+			if body.Mode == "" {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: "clipboard mode required"}
+			}
+			surf.stateMu.Lock()
+			surf.clipboardMode = body.Mode
+			surf.stateMu.Unlock()
+			s.persistSurfacePref(surf.managedID, func(d *androidruntime.MirrorPrefs) { d.ClipboardMode = body.Mode })
+			s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, ClipboardMode: body.Mode})
+			return map[string]any{"ok": true, "clipboardMode": body.Mode}, nil
+		}
+	case "touch_feedback":
+		var body struct {
+			Local  *bool `json:"local,omitempty"`
+			Device *bool `json:"device,omitempty"`
+		}
+		_ = json.Unmarshal(p.Payload, &body)
+		st := plugin.SurfaceState{SessionID: surf.id, Ready: true}
+		if body.Local != nil {
+			v := *body.Local
+			surf.stateMu.Lock()
+			surf.touchFeedback = v
+			surf.stateMu.Unlock()
+			s.persistSurfacePref(surf.managedID, func(d *androidruntime.MirrorPrefs) { d.TouchFeedback = v })
+			st.TouchFeedback = boolPtr(v)
+		}
+		if body.Device != nil {
+			cli, err := s.bridge()
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+			}
+			dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
+			if err := dev.SetTouches(ctx, *body.Device); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			v := *body.Device
+			surf.stateMu.Lock()
+			surf.showDeviceTouches = v
+			surf.stateMu.Unlock()
+			s.persistSurfacePref(surf.managedID, func(d *androidruntime.MirrorPrefs) { d.ShowDeviceTouches = v })
+			st.ShowDeviceTouches = boolPtr(v)
+		}
+		s.notifyState(st)
+		return map[string]bool{"ok": true}, nil
+	case "reboot":
+		cli, err := s.bridge()
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+		}
+		dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
+		if err := dev.Reboot(ctx); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		return map[string]bool{"ok": true}, nil
+	case "record":
+		res, err := s.toggleSurfaceRecord(surf)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		return res, nil
+	case "throttle":
+		if s.throttle == nil {
+			return nil, &plugin.RPCError{Code: "unavailable", Message: "network throttle unavailable"}
+		}
+		var body struct {
+			Action    string `json:"action"` // "status" | "set" | "off"
+			Preset    string `json:"preset"`
+			DownKBps  int    `json:"downKBps"`
+			UpKBps    int    `json:"upKBps"`
+			LatencyMs int    `json:"latencyMs"`
+			JitterMs  int    `json:"jitterMs"`
+			DropPct   int    `json:"dropPct"`
+			Offline   bool   `json:"offline"`
+			Upstream  string `json:"upstream"`
+		}
+		_ = json.Unmarshal(p.Payload, &body)
+		switch strings.ToLower(strings.TrimSpace(body.Action)) {
+		case "", "status":
+			ts := s.throttle.Status(surf.serial)
+			macProxies, _, _ := androiddevice.MacProxyCandidates(ctx)
+			return map[string]any{
+				"throttle":   ts,
+				"macProxies": macProxies,
+			}, nil
+		case "off":
+			cli, err := s.bridge()
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+			}
+			if err := s.throttle.Stop(ctx, cli, surf.serial, false); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			ts := s.throttle.Status(surf.serial)
+			s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, Throttle: surfaceThrottleFromStatus(ts)})
+			return map[string]any{"ok": true, "throttle": ts}, nil
+		case "set":
+			cli, err := s.bridge()
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+			}
+			ts, err := s.throttle.Apply(ctx, cli, surf.serial, surf.managedID, androidthrottle.Profile{
+				Preset:    body.Preset,
+				DownKBps:  body.DownKBps,
+				UpKBps:    body.UpKBps,
+				LatencyMs: body.LatencyMs,
+				JitterMs:  body.JitterMs,
+				DropPct:   body.DropPct,
+				Offline:   body.Offline,
+				Upstream:  body.Upstream,
+			}, false)
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, Throttle: surfaceThrottleFromStatus(ts)})
+			return map[string]any{"ok": true, "throttle": ts}, nil
+		default:
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "unknown throttle action"}
+		}
+	case "screenshot":
+		surf.frameMu.RLock()
+		img := surf.lastFrame
+		surf.frameMu.RUnlock()
+		if img == nil {
+			return nil, &plugin.RPCError{Code: "unavailable", Message: "no frame captured yet"}
+		}
+		homeDir, _ := os.UserHomeDir()
+		outDir := filepath.Join(homeDir, "Downloads", "Posse")
+		_ = os.MkdirAll(outDir, 0o755)
+		outPath := filepath.Join(outDir, fmt.Sprintf("Android-%s.png", time.Now().Format("20060102-150405")))
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		return plugin.CaptureResult{
+			SessionID: surf.id,
+			Kind:      "screenshot",
+			Path:      outPath,
+			Width:     img.Bounds().Dx(),
+			Height:    img.Bounds().Dy(),
+		}, nil
+	default:
+		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unknown action %q", p.ActionID)}
+	}
+}
+
+func (s *androidPluginServer) persistSurfacePref(managedID string, mutate func(*androidruntime.MirrorPrefs)) {
+	store := s.ensureStore()
+	defs := store.Defaults()
+	mutate(&defs)
+	_ = store.SetDefaults(defs)
+	s.mu.Lock()
+	s.maxSize, s.fps, s.bitrate, s.audio = defs.MaxSize, defs.FPS, defs.BitrateMbps, defs.Audio
+	s.mu.Unlock()
+	if managedID != "" {
+		if eff, hasOv := store.EffectivePrefs(managedID); hasOv {
+			mutate(&eff)
+			ov := androidruntime.DeviceOverride{
+				QualityPreset:     &eff.QualityPreset,
+				MaxSize:           &eff.MaxSize,
+				FPS:               &eff.FPS,
+				BitrateMbps:       &eff.BitrateMbps,
+				Audio:             &eff.Audio,
+				AudioVolume:       &eff.AudioVolume,
+				ClipboardMode:     &eff.ClipboardMode,
+				TouchFeedback:     &eff.TouchFeedback,
+				ShowDeviceTouches: &eff.ShowDeviceTouches,
+				AutoReconnectWiFi: &eff.AutoReconnectWiFi,
+			}
+			_ = store.SetDeviceOverride(managedID, ov)
+		}
+	}
+}
+
+func (s *androidPluginServer) getSurface(id string) *androidSurface {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.surfaces[id]
+}
+
+func destroySurface(surf *androidSurface) {
+	if surf == nil {
+		return
+	}
+	surf.stateMu.Lock()
+	busyCancel := surf.busyCancel
+	surf.busyCancel = nil
+	surf.stateMu.Unlock()
+	if busyCancel != nil {
+		busyCancel()
+	}
+	if surf.media != nil {
+		_ = surf.media.Close()
+	}
+	if surf.cancel != nil {
+		surf.cancel()
+	}
+	if surf.sess != nil {
+		surf.sess.Close()
+	}
+	if surf.dec != nil {
+		surf.dec.Close()
+	}
+	if surf.ring != nil {
+		_ = surf.ring.Close()
+	}
+}
+
+func (s *androidPluginServer) closeSurface(id string) {
+	s.mu.Lock()
+	surf, ok := s.surfaces[id]
+	delete(s.surfaces, id)
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	// 关闭投屏时自动停止由界面开启的弱网模拟，避免遗忘导致手机断网/变慢
+	if s.throttle != nil && surf != nil {
+		if cli, err := s.bridge(); err == nil {
+			_ = s.throttle.Stop(context.Background(), cli, surf.serial, true)
+		}
+	}
+	destroySurface(surf)
+}
+
+func (s *androidPluginServer) closeAllSurfaces() {
+	s.mu.Lock()
+	list := make([]*androidSurface, 0, len(s.surfaces))
+	for id, surf := range s.surfaces {
+		list = append(list, surf)
+		delete(s.surfaces, id)
+	}
+	hds := make([]*androiddevice.HierarchyDaemon, 0, len(s.hds))
+	for k, hd := range s.hds {
+		hds = append(hds, hd)
+		delete(s.hds, k)
+	}
+	s.mu.Unlock()
+	for _, hd := range hds {
+		if hd != nil {
+			hd.Close()
+		}
+	}
+	for _, surf := range list {
+		destroySurface(surf)
+	}
+}

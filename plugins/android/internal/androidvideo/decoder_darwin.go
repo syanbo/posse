@@ -168,6 +168,20 @@ func (d *Decoder) reset() {
 	}
 }
 
+// Reset 清理当前 VideoToolbox 会话和已缓存 SPS/PPS 参数集，用于分辨率/旋转切换后的安全重建。
+func (d *Decoder) Reset() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer d.api.poolPop(d.api.poolPush())
+	d.reset()
+	d.sets = parameterSets{}
+}
+
 func (d *Decoder) Close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()

@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
+	"os/exec"
 	"path"
 	"strconv"
 	"strings"
@@ -17,20 +19,42 @@ import (
 	"posse/internal/plugin"
 )
 
+type wirelessDiscoveredService struct {
+	Name    string `json:"name"`
+	Kind    string `json:"kind"` // "connect" | "pair"
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	Address string `json:"address"`
+}
+
+type wirelessHistoryItem struct {
+	Addr       string `json:"addr"`
+	ManagedID  string `json:"managedId,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
+	LastUsed   int64  `json:"lastUsed"`
+}
+
 type pluginWirelessDialog struct {
-	pair   bool
-	addr   string
-	code   string
-	busy   bool
-	err    string
-	notice string
+	hostWin  *mygo.Window
+	tab      string // "discover", "connect", "pair", "history"
+	addr     string
+	code     string
+	addrSig  *ui.Signal[string]
+	codeSig  *ui.Signal[string]
+	busy     bool
+	scanning bool
+	services []wirelessDiscoveredService
+	history  []wirelessHistoryItem
+	err      string
+	notice   string
 }
 
 type deviceFileEntry struct {
-	Name  string `json:"name"`
-	Path  string `json:"path"`
-	IsDir bool   `json:"isDir"`
-	Size  int64  `json:"size"`
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	IsDir   bool   `json:"isDir"`
+	Size    int64  `json:"size"`
+	ModTime int64  `json:"modTime"`
 }
 
 type deviceProxyInfo struct {
@@ -48,24 +72,33 @@ type deviceAppEntry struct {
 }
 
 type pluginToolState struct {
+	hostWin    *mygo.Window
 	pluginID   string
 	deviceID   string
 	deviceName string
 	kind       string // "prefs", "files", "proxy", "hotspot", "apps"
 	sess       *pluginSurfaceSession
 	loading    bool
+	loadedSeq  uint64
 	busy       bool
 	err        string
 	notice     string
 
 	// prefs
+	prefScope   string // "global" | "device"
+	prefPreset  string // "sharp" | "balanced" | "smooth" | "custom"
+	hasOverride bool
 	maxSize     int
 	fps         int
 	bitrateMbps float64
 
 	// files
-	dir     string
-	entries []deviceFileEntry
+	dir           string
+	entries       []deviceFileEntry
+	mkdirOpen     bool
+	mkdirName     string
+	renamingPath  string
+	renamingValue string
 
 	// proxy
 	ssid       string
@@ -82,8 +115,9 @@ type pluginToolState struct {
 	hsEnabled  bool
 
 	// apps
-	appQuery string
-	apps     []deviceAppEntry
+	appQuery   string
+	appShowAll bool
+	apps       []deviceAppEntry
 }
 
 func (a *app) hasAndroidPlugin() bool {
@@ -99,8 +133,51 @@ func (a *app) hasAndroidPlugin() bool {
 func (a *app) openPluginWirelessDialog() {
 	owner := a.windowOwner()
 	owner.pluginDev.popOpen = false
-	owner.pluginDev.wireless = &pluginWirelessDialog{}
+	dlg := &pluginWirelessDialog{hostWin: owner.win, tab: "discover"}
+	owner.pluginDev.wireless = dlg
+	owner.discoverWirelessDevices(dlg)
 	owner.invalidateWin(owner.win)
+}
+
+func (a *app) discoverWirelessDevices(dlg *pluginWirelessDialog) {
+	if dlg == nil || dlg.scanning {
+		return
+	}
+	owner := a.windowOwner()
+	dlg.scanning = true
+	dlg.err = ""
+	owner.markDirty()
+	c := owner.baseClient()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		var raw json.RawMessage
+		err := c.Call(ctx, "plugin.deviceAction", map[string]any{
+			"pluginId": plugin.OfficialAndroid,
+			"method":   "device.discover",
+			"payload":  json.RawMessage(`{}`),
+		}, &raw)
+		owner.runOnMain(func() {
+			if owner.pluginDev.wireless != dlg {
+				return
+			}
+			dlg.scanning = false
+			if err != nil {
+				dlg.err = errtext.Text(err)
+				owner.markDirty()
+				return
+			}
+			var r struct {
+				Services []wirelessDiscoveredService `json:"services"`
+				History  []wirelessHistoryItem       `json:"history"`
+			}
+			if json.Unmarshal(raw, &r) == nil {
+				dlg.services = r.Services
+				dlg.history = r.History
+			}
+			owner.markDirty()
+		})
+	}()
 }
 
 func (a *app) submitPluginWireless() {
@@ -120,7 +197,7 @@ func (a *app) submitPluginWireless() {
 	owner.markDirty()
 	method := "device.connect"
 	payloadMap := map[string]string{"addr": addr}
-	if dlg.pair {
+	if dlg.tab == "pair" {
 		method = "device.pair"
 		payloadMap["code"] = code
 	}
@@ -144,16 +221,63 @@ func (a *app) submitPluginWireless() {
 				owner.markDirty()
 				return
 			}
-			if dlg.pair {
-				dlg.pair = false
+			if dlg.tab == "pair" {
+				dlg.tab = "connect"
 				dlg.code = ""
+				if dlg.codeSig != nil {
+					dlg.codeSig.Set("")
+				}
 				dlg.notice = addr
+				owner.discoverWirelessDevices(dlg)
 				owner.markDirty()
 				return
 			}
 			owner.pluginDev.wireless = nil
 			owner.refreshPluginDevices()
 			owner.markDirty()
+		})
+	}()
+}
+
+func (a *app) connectWirelessAddress(addr string) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return
+	}
+	owner := a.windowOwner()
+	payload, _ := json.Marshal(map[string]string{"addr": addr})
+	c := owner.baseClient()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = c.Call(ctx, "plugin.deviceAction", map[string]any{
+			"pluginId": plugin.OfficialAndroid,
+			"method":   "device.connect",
+			"payload":  json.RawMessage(payload),
+		}, nil)
+		owner.runOnMain(func() {
+			owner.refreshPluginDevices()
+		})
+	}()
+}
+
+func (a *app) deleteOfflineDeviceHistory(managedID string) {
+	if managedID == "" {
+		return
+	}
+	owner := a.windowOwner()
+	payload, _ := json.Marshal(map[string]string{"action": "delete_device", "managedId": managedID})
+	c := owner.baseClient()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_ = c.Call(ctx, "plugin.deviceAction", map[string]any{
+			"pluginId": plugin.OfficialAndroid,
+			"method":   "device.manage",
+			"payload":  json.RawMessage(payload),
+		}, nil)
+		owner.runOnMain(func() {
+			owner.refreshPluginDevices()
 		})
 	}()
 }
@@ -178,12 +302,16 @@ func (a *app) disconnectWirelessDevice(dev plugin.DeviceInfo) {
 
 func (a *app) openPluginToolDialog(s *pluginSurfaceSession, kind string) {
 	owner := a.windowOwner()
+	hostWin := s.hostWindow(owner)
 	ts := &pluginToolState{
+		hostWin:     hostWin,
 		pluginID:    s.pluginID,
 		deviceID:    s.deviceID,
 		deviceName:  s.deviceName,
 		kind:        kind,
 		sess:        s,
+		prefScope:   "global",
+		prefPreset:  "balanced",
 		dir:         "/sdcard",
 		maxSize:     1280,
 		fps:         60,
@@ -191,7 +319,7 @@ func (a *app) openPluginToolDialog(s *pluginSurfaceSession, kind string) {
 	}
 	owner.pluginDev.tool = ts
 	owner.reloadPluginTool(ts)
-	owner.invalidateWin(owner.win)
+	owner.invalidateWin(cmp.Or(hostWin, owner.win))
 }
 
 func (a *app) callDeviceTool(ts *pluginToolState, action string, data any, onDone func(json.RawMessage, error)) {
@@ -208,7 +336,7 @@ func (a *app) callDeviceTool(ts *pluginToolState, action string, data any, onDon
 	})
 	c := owner.baseClient()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		var res json.RawMessage
 		err := c.Call(ctx, "plugin.deviceAction", map[string]any{
@@ -260,17 +388,23 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 				return
 			}
 			decode(raw)
+			ts.loadedSeq++
 		})
 	}
 	switch ts.kind {
 	case "prefs":
 		load("get", nil, func(raw json.RawMessage) {
 			var r struct {
-				MaxSize     int     `json:"maxSize"`
-				FPS         int     `json:"fps"`
-				BitrateMbps float64 `json:"bitrateMbps"`
+				QualityPreset     string  `json:"qualityPreset"`
+				MaxSize           int     `json:"maxSize"`
+				FPS               int     `json:"fps"`
+				BitrateMbps       float64 `json:"bitrateMbps"`
+				HasDeviceOverride bool    `json:"hasDeviceOverride"`
 			}
 			if json.Unmarshal(raw, &r) == nil {
+				if r.QualityPreset != "" {
+					ts.prefPreset = r.QualityPreset
+				}
 				if r.MaxSize > 0 {
 					ts.maxSize = r.MaxSize
 				}
@@ -279,6 +413,10 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 				}
 				if r.BitrateMbps > 0 {
 					ts.bitrateMbps = r.BitrateMbps
+				}
+				ts.hasOverride = r.HasDeviceOverride
+				if r.HasDeviceOverride {
+					ts.prefScope = "device"
 				}
 			}
 		})
@@ -335,55 +473,200 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 	}
 }
 
-func (a *app) pluginDeviceDialogs() {
+func (a *app) pluginDialogBelongsTo(dialogWin, hostWin *mygo.Window) bool {
 	owner := a.windowOwner()
-	owner.drawPluginWirelessDialog()
-	owner.drawPluginToolDialog()
+	if dialogWin == nil {
+		return hostWin == nil || hostWin == owner.win
+	}
+	return dialogWin == hostWin
 }
 
-func (a *app) drawPluginWirelessDialog() {
+func (a *app) pluginDeviceDialogs() {
 	owner := a.windowOwner()
-	openSig := owner.dialogOpenCondSig(func() bool { return owner.pluginDev.wireless != nil }, func() {
+	owner.pluginDeviceDialogsFor(owner.win)
+}
+
+func (a *app) pluginDeviceDialogsFor(hostWin *mygo.Window) {
+	owner := a.windowOwner()
+	owner.drawPluginWirelessDialogFor(hostWin)
+	owner.drawPluginToolDialogFor(hostWin)
+	owner.drawPluginRebootConfirmDialogFor(hostWin)
+}
+
+// responsiveDialogWidth 按宿主窗口宽度收敛模态弹窗内容宽度，并同步调整 panel 的 MaxWidth，
+// 避免宽弹窗（如设备文件/应用管理）受默认 560px 上限挤压溢出，也避免在窄独立投屏窗内左右裁切。
+func responsiveDialogWidth(panel ui.Element, preferred float32) func() float32 {
+	c := ui.Current()
+	inner := func() float32 {
+		winW := c.Size().Get().Width
+		if winW <= 0 {
+			return preferred
+		}
+		// panel 左右 padding(20*2) + border(2) + 窗口外留白(24) ≈ 66
+		return min(preferred, max(winW-66, sz(240)))
+	}
+	panel.Style(
+		style.MinWidth(0),
+		style.MaxWidth(func() float32 { return inner() + 44 }),
+	)
+	return inner
+}
+
+func (a *app) drawPluginWirelessDialogFor(hostWin *mygo.Window) {
+	owner := a.windowOwner()
+	openSig := owner.dialogOpenCondSig(func() bool {
+		return owner.pluginDev.wireless != nil && owner.pluginDialogBelongsTo(owner.pluginDev.wireless.hostWin, hostWin)
+	}, func() {
 		owner.pluginDev.wireless = nil
 	})
-	ui.Dialog(openSig, func(_ ui.Element) {
+	ui.Dialog(openSig, func(panel ui.Element) {
 		dlg := owner.pluginDev.wireless
 		if dlg == nil {
 			return
 		}
+		if dlg.addrSig == nil {
+			dlg.addrSig = ptrSignal(&dlg.addr, nil)
+		}
+		if dlg.codeSig == nil {
+			dlg.codeSig = ptrSignal(&dlg.code, nil)
+		}
 		m := L()
-		ui.Column().Style(style.Width(sz(380)), style.Gap(12)).Children(func() {
-			titleText(m.DeviceWirelessTitle(), fsTitle)
+		innerW := responsiveDialogWidth(panel, sz(440))
+		ui.Column().Style(style.Width(innerW), style.Gap(12)).Children(func() {
 			owner.reactive(func() {
 				_, pal := curPalette()
-				ui.Row().Style(style.Gap(6)).Children(func() {
-					modeBtn := func(label, key string, isPair bool) {
-						b := textButton(label).Key(key)
-						if dlg.pair == isPair {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					titleText(m.DeviceWirelessTitle(), fsTitle).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+					iconButtonSized(iconRefresh, m.DeviceRefresh(), compactBox(), smallIcon()).Key("wl-scan-refresh").Disabled(dlg.scanning || dlg.busy).OnClick(func() {
+						owner.discoverWirelessDevices(dlg)
+					})
+					iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("wl-close").OnClick(func() {
+						owner.pluginDev.wireless = nil
+						owner.markDirty()
+					})
+				})
+				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+					tabBtn := func(label, tab string) {
+						b := textButton(label).Key("wl-tab-" + tab)
+						if dlg.tab == tab {
 							b.Style(style.Background(pal.tint))
 						}
 						b.OnClick(func() {
-							dlg.pair = isPair
+							dlg.tab = tab
 							dlg.err = ""
 							owner.markDirty()
 						})
 					}
-					modeBtn(m.DeviceWirelessConnect(), "wl-mode-conn", false)
-					modeBtn(m.DeviceWirelessPair(), "wl-mode-pair", true)
+					tabBtn(m.DeviceWirelessDiscover(), "discover")
+					tabBtn(m.DeviceWirelessConnect(), "connect")
+					tabBtn(m.DeviceWirelessPair(), "pair")
+					tabBtn(m.DeviceWirelessHistory(), "history")
 				})
 			})
-			addrIn := fieldInput(&dlg.addr, m.DeviceWirelessAddr())
-			addrIn.Key("wl-addr").AutoFocus()
-			addrIn.OnChange(owner.markDirty)
-			addrIn.OnSubmit(owner.submitPluginWireless)
-			ui.Show(func() bool {
+
+			// 仅在 tab 切换时重建主体，绝不因打字或状态刷新销毁重挂输入框导致抢焦点。
+			ui.DynamicOn(func() string {
 				owner.sigs.track()
-				return dlg.pair
-			}, func() {
-				codeIn := fieldInput(&dlg.code, m.DeviceWirelessCode())
-				codeIn.Key("wl-code")
-				codeIn.OnSubmit(owner.submitPluginWireless)
+				return dlg.tab
+			}, func(tab string) {
+				switch tab {
+				case "discover":
+					owner.reactive(func() {
+						_, pal := curPalette()
+						if dlg.scanning {
+							mutedText(m.DeviceWirelessScanning(), style.Padding(8, 0))
+						} else if len(dlg.services) == 0 {
+							mutedText(m.DeviceWirelessNoFound(), style.Padding(8, 0))
+						} else {
+							ui.Column().Style(style.Gap(4)).Children(func() {
+								for _, svc := range dlg.services {
+									sv := svc
+									row := toolListRow("wl-svc-"+sv.Address, 8, pal)
+									row.Children(func() {
+										styledIcon(iconWifi, fsBody, style.Palette.Accent)
+										ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+											bodyText(cmp.Or(sv.Name, sv.Address), style.SingleLine(true), style.Ellipsis("…"))
+											mutedText(sv.Address, style.SingleLine(true), style.Ellipsis("…"))
+										})
+										actionLabel := m.DeviceWirelessConnect()
+										if sv.Kind == "pair" {
+											actionLabel = m.DeviceWirelessPair()
+										}
+										textButton(actionLabel).Key("wl-use-" + sv.Address).Disabled(dlg.busy).OnClick(func() {
+											dlg.addr = sv.Address
+											dlg.addrSig.Set(sv.Address)
+											if sv.Kind == "pair" {
+												dlg.tab = "pair"
+												owner.markDirty()
+												return
+											}
+											dlg.tab = "connect"
+											owner.submitPluginWireless()
+										})
+									})
+								}
+							})
+						}
+					})
+
+				case "history":
+					owner.reactive(func() {
+						_, pal := curPalette()
+						if len(dlg.history) == 0 {
+							mutedText(m.DeviceEmpty(), style.Padding(8, 0))
+						} else {
+							ui.Column().Style(style.Gap(4)).Children(func() {
+								for _, h := range dlg.history {
+									item := h
+									row := toolListRow("wl-hist-"+item.Addr, 8, pal)
+									row.Children(func() {
+										styledIcon(iconWifi, fsBody, style.Palette.TextMuted)
+										ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+											bodyText(cmp.Or(item.DeviceName, item.Addr), style.SingleLine(true), style.Ellipsis("…"))
+											if item.DeviceName != "" {
+												mutedText(item.Addr, style.SingleLine(true), style.Ellipsis("…"))
+											}
+										})
+										textButton(m.DeviceWirelessConnect()).Key("wl-hconn-" + item.Addr).Disabled(dlg.busy).OnClick(func() {
+											dlg.addr = item.Addr
+											dlg.addrSig.Set(item.Addr)
+											dlg.tab = "connect"
+											owner.submitPluginWireless()
+										})
+									})
+								}
+							})
+						}
+					})
+
+				default:
+					ui.Column().Style(style.Gap(8)).Children(func() {
+						addrIn := ui.TextInput(dlg.addrSig).Placeholder(m.DeviceWirelessAddr())
+						addrIn.Element.Key("wl-addr").Style(style.Width(style.Fill), style.Height(sz(30))).AutoFocus()
+						addrIn.OnSubmit(owner.submitPluginWireless)
+						if tab == "pair" {
+							codeIn := ui.TextInput(dlg.codeSig).Placeholder(m.DeviceWirelessCode())
+							codeIn.Element.Key("wl-code").Style(style.Width(style.Fill), style.Height(sz(30)))
+							codeIn.OnSubmit(owner.submitPluginWireless)
+						}
+						ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+							pressable(textButton(m.CommonCancel())).Key("wl-cancel").OnClick(func() {
+								owner.pluginDev.wireless = nil
+								owner.markDirty()
+							})
+							label := m.DeviceWirelessConnect()
+							if tab == "pair" {
+								label = m.DeviceWirelessPair()
+							}
+							pressable(accentButton(label)).Key("wl-submit").Disabled(func() bool {
+								owner.sigs.track()
+								return dlg.busy || strings.TrimSpace(dlg.addrSig.Get()) == ""
+							}).OnClick(owner.submitPluginWireless)
+						})
+					})
+				}
 			})
+
 			owner.reactive(func() {
 				if dlg.err != "" {
 					smallText(dlg.err, style.Palette.Danger)
@@ -391,28 +674,19 @@ func (a *app) drawPluginWirelessDialog() {
 				if dlg.notice != "" {
 					smallText(dlg.notice, style.Palette.Accent)
 				}
-				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
-					pressable(textButton(m.CommonCancel())).Key("wl-cancel").OnClick(func() {
-						owner.pluginDev.wireless = nil
-						owner.markDirty()
-					})
-					label := m.DeviceWirelessConnect()
-					if dlg.pair {
-						label = m.DeviceWirelessPair()
-					}
-					pressable(accentButton(label)).Key("wl-submit").Disabled(dlg.busy || strings.TrimSpace(dlg.addr) == "").OnClick(owner.submitPluginWireless)
-				})
 			})
 		})
 	})
 }
 
-func (a *app) drawPluginToolDialog() {
+func (a *app) drawPluginToolDialogFor(hostWin *mygo.Window) {
 	owner := a.windowOwner()
-	openSig := owner.dialogOpenCondSig(func() bool { return owner.pluginDev.tool != nil }, func() {
+	openSig := owner.dialogOpenCondSig(func() bool {
+		return owner.pluginDev.tool != nil && owner.pluginDialogBelongsTo(owner.pluginDev.tool.hostWin, hostWin)
+	}, func() {
 		owner.pluginDev.tool = nil
 	})
-	ui.Dialog(openSig, func(_ ui.Element) {
+	ui.Dialog(openSig, func(panel ui.Element) {
 		ts := owner.pluginDev.tool
 		if ts == nil {
 			return
@@ -431,10 +705,15 @@ func (a *app) drawPluginToolDialog() {
 		case "apps":
 			title = m.DeviceToolApps()
 		}
-		ui.Column().Style(style.Width(sz(460)), style.Gap(12)).Children(func() {
+		prefW := sz(480)
+		if ts.kind == "files" || ts.kind == "apps" {
+			prefW = sz(540)
+		}
+		innerW := responsiveDialogWidth(panel, prefW)
+		ui.Column().Style(style.Width(innerW), style.Gap(12)).Children(func() {
 			owner.reactive(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					titleText(title, fsTitle).Style(style.Grow(1))
+					titleText(title, fsTitle).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 					iconButtonSized(iconRefresh, m.DeviceRefresh(), compactBox(), smallIcon()).Key("tool-refresh").Disabled(ts.loading || ts.busy).OnClick(func() {
 						owner.reloadPluginTool(ts)
 					})
@@ -484,34 +763,87 @@ func (a *app) drawPrefsToolBody(ts *pluginToolState) {
 	owner.reactive(func() {
 		_, pal := curPalette()
 		m := L()
-		optionRow := func(title, keyPrefix string, opts []int, cur int, set func(int)) {
-			mutedText(title)
-			ui.Row().Style(style.Gap(6)).Children(func() {
-				for _, opt := range opts {
-					v := opt
-					lbl := strconv.Itoa(v)
-					b := textButton(lbl).Key(keyPrefix + lbl)
-					if cur == v {
+		ui.Column().Style(style.Gap(8)).Children(func() {
+			// 作用域：全局默认 vs 仅当前设备覆盖
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				scopeBtn := func(label, sc string) {
+					b := textButton(label).Key("pref-scope-" + sc)
+					if ts.prefScope == sc {
 						b.Style(style.Background(pal.tint))
 					}
 					b.OnClick(func() {
-						set(v)
+						ts.prefScope = sc
 						owner.markDirty()
 					})
 				}
+				scopeBtn(m.DeviceScopeGlobal(), "global")
+				if ts.deviceID != "" {
+					scopeBtn(m.DeviceScopeDevice(), "device")
+				}
+				if ts.hasOverride {
+					ui.Box().Style(style.Grow(1))
+					textButton(m.DeviceResetOverride()).Key("pref-clear-ov").Disabled(ts.busy).OnClick(func() {
+						owner.runDeviceToolAction(ts, "clear_override", nil, true, func(_ json.RawMessage) {
+							ts.hasOverride = false
+							ts.prefScope = "global"
+							owner.reloadPluginTool(ts)
+						})
+					})
+				}
 			})
-		}
-		ui.Column().Style(style.Gap(8)).Children(func() {
-			optionRow(m.DeviceToolMaxSize(), "pref-sz-", []int{720, 1080, 1280, 1600}, ts.maxSize, func(v int) { ts.maxSize = v })
+
+			// 画质预设：清晰 / 均衡 / 流畅 / 自定义
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+				presetBtn := func(id, label string, maxSize, fps int, br float64) {
+					b := textButton(label).Key("pref-preset-" + id)
+					if ts.prefPreset == id {
+						b.Style(style.Background(pal.tint))
+					}
+					b.OnClick(func() {
+						ts.prefPreset = id
+						if maxSize > 0 {
+							ts.maxSize, ts.fps, ts.bitrateMbps = maxSize, fps, br
+						}
+						owner.markDirty()
+					})
+				}
+				presetBtn("sharp", m.DevicePresetSharp(), 1920, 60, 12)
+				presetBtn("balanced", m.DevicePresetBalanced(), 1280, 60, 8)
+				presetBtn("smooth", m.DevicePresetSmooth(), 960, 60, 4)
+				presetBtn("custom", m.DevicePresetCustom(), 0, 0, 0)
+			})
+
+			optionRow := func(title, keyPrefix string, opts []int, cur int, set func(int)) {
+				mutedText(title)
+				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+					for _, opt := range opts {
+						v := opt
+						lbl := strconv.Itoa(v)
+						b := textButton(lbl).Key(keyPrefix + lbl)
+						if cur == v {
+							b.Style(style.Background(pal.tint))
+						}
+						b.OnClick(func() {
+							ts.prefPreset = "custom"
+							set(v)
+							owner.markDirty()
+						})
+					}
+				})
+			}
+			optionRow(m.DeviceToolMaxSize(), "pref-sz-", []int{720, 960, 1280, 1600, 1920}, ts.maxSize, func(v int) { ts.maxSize = v })
 			optionRow(m.DeviceToolFPS(), "pref-fps-", []int{30, 60}, ts.fps, func(v int) { ts.fps = v })
 			optionRow(m.DeviceToolBitrate(), "pref-br-", []int{4, 8, 12, 16}, int(ts.bitrateMbps), func(v int) { ts.bitrateMbps = float64(v) })
+
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
 				pressable(accentButton(m.DeviceToolApply())).Key("pref-apply").Disabled(ts.busy).OnClick(func() {
 					owner.runDeviceToolAction(ts, "set", map[string]any{
-						"maxSize":     ts.maxSize,
-						"fps":         ts.fps,
-						"bitrateMbps": ts.bitrateMbps,
-					}, false, func(_ json.RawMessage) {
+						"scope":         ts.prefScope,
+						"qualityPreset": ts.prefPreset,
+						"maxSize":       ts.maxSize,
+						"fps":           ts.fps,
+						"bitrateMbps":   ts.bitrateMbps,
+					}, true, func(_ json.RawMessage) {
 						owner.pluginDev.tool = nil
 						if ts.sess != nil {
 							owner.reconnectPluginSurface(ts.sess)
@@ -523,21 +855,42 @@ func (a *app) drawPrefsToolBody(ts *pluginToolState) {
 	})
 }
 
+func formatByteSize(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	case n < 1024*1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	default:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1024*1024*1024))
+	}
+}
+
 func (a *app) drawFilesToolBody(ts *pluginToolState) {
 	owner := a.windowOwner()
 	listScroll := ui.NewScrollState()
+	mkdirSig := ui.NewSignal(ts.mkdirName)
+	renameSig := ui.NewSignal(ts.renamingValue)
 	owner.reactive(func() {
-		_, pal := curPalette()
 		m := L()
-		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			textButton(m.DeviceToolUp()).Key("tool-files-up").Disabled(ts.dir == "/" || ts.dir == "" || ts.loading).OnClick(func() {
 				ts.dir = path.Dir(strings.TrimSuffix(ts.dir, "/"))
 				owner.reloadPluginTool(ts)
 			})
 			mutedText(ts.dir, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+			textButton(m.DeviceFilesNewFolder()).Key("tool-files-mkdir").Disabled(ts.busy).OnClick(func() {
+				ts.mkdirOpen = !ts.mkdirOpen
+				ts.mkdirName = ""
+				mkdirSig.Set("")
+				owner.markDirty()
+			})
 			textButton(m.DeviceToolUpload()).Key("tool-files-upload").Disabled(ts.busy).OnClick(func() {
+				parent := cmp.Or(ts.hostWin, owner.win)
 				go func() {
-					paths, err := openDialog(mygo.OpenDialogOptions{Parent: owner.win, Title: m.DeviceToolUpload(), ButtonLabel: m.DeviceToolUpload()})
+					paths, err := openDialog(mygo.OpenDialogOptions{Parent: parent, Title: m.DeviceToolUpload(), ButtonLabel: m.DeviceToolUpload(), Multiple: true})
 					if err != nil || len(paths) == 0 {
 						return
 					}
@@ -545,14 +898,96 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 						if owner.pluginDev.tool != ts {
 							return
 						}
-						owner.runDeviceToolAction(ts, "upload", map[string]string{"source": paths[0], "dir": ts.dir}, false, func(_ json.RawMessage) {
+						owner.runDeviceToolAction(ts, "upload", map[string]any{"sources": paths, "dir": ts.dir, "policy": "keep_both"}, true, func(_ json.RawMessage) {
 							owner.reloadPluginTool(ts)
 						})
 					})
 				}()
 			})
 		})
-		ui.ScrollView().Key("tool-files-list").TrackScroll(listScroll).Style(style.Height(sz(280)), style.Width(style.Fill)).Children(func() {
+	})
+	// 输入行按开关/目标路径拆出，避免目录列表或 busy 刷新重建 TextInput 丢焦点。
+	ui.DynamicOn(func() bool {
+		owner.sigs.track()
+		return ts.mkdirOpen
+	}, func(open bool) {
+		if !open {
+			return
+		}
+		m := L()
+		submitMkdir := func() {
+			name := strings.TrimSpace(mkdirSig.Peek())
+			if name == "" || strings.Contains(name, "/") {
+				return
+			}
+			target := path.Join(ts.dir, name)
+			ts.mkdirOpen = false
+			ts.mkdirName = ""
+			mkdirSig.Set("")
+			owner.runDeviceToolAction(ts, "mkdir", map[string]string{"path": target}, true, func(_ json.RawMessage) {
+				owner.reloadPluginTool(ts)
+			})
+		}
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				in := fieldInputSig(mkdirSig, m.DeviceFilesNamePlaceholder())
+				in.Key("tool-mkdir-in")
+				in.OnChange(func() { ts.mkdirName = mkdirSig.Peek() })
+				in.OnSubmit(submitMkdir)
+			})
+			ui.Dynamic(func() {
+				owner.sigs.track()
+				name := strings.TrimSpace(mkdirSig.Get())
+				accentButton(m.DeviceToolApply()).Key("tool-mkdir-ok").Disabled(ts.busy || name == "").OnClick(submitMkdir)
+			})
+		})
+	})
+	ui.DynamicOn(func() string {
+		owner.sigs.track()
+		return ts.renamingPath
+	}, func(renamingPath string) {
+		if renamingPath == "" {
+			return
+		}
+		m := L()
+		submitRename := func() {
+			name := strings.TrimSpace(renameSig.Peek())
+			if name == "" || strings.Contains(name, "/") {
+				return
+			}
+			src := ts.renamingPath
+			dst := path.Join(path.Dir(src), name)
+			ts.renamingPath = ""
+			ts.renamingValue = ""
+			renameSig.Set("")
+			owner.runDeviceToolAction(ts, "rename", map[string]string{"source": src, "destination": dst}, true, func(_ json.RawMessage) {
+				owner.reloadPluginTool(ts)
+			})
+		}
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				in := fieldInputSig(renameSig, m.DeviceFilesNamePlaceholder())
+				in.Key("tool-rename-in")
+				in.OnChange(func() { ts.renamingValue = renameSig.Peek() })
+				in.OnSubmit(submitRename)
+			})
+			ui.Dynamic(func() {
+				owner.sigs.track()
+				name := strings.TrimSpace(renameSig.Get())
+				accentButton(m.DeviceFilesRename()).Key("tool-rename-ok").Disabled(ts.busy || name == "").OnClick(submitRename)
+			})
+			textButton(m.CommonCancel()).Key("tool-rename-cancel").OnClick(func() {
+				ts.renamingPath = ""
+				ts.renamingValue = ""
+				renameSig.Set("")
+				owner.markDirty()
+			})
+		})
+	})
+	owner.reactive(func() {
+		_, pal := curPalette()
+		m := L()
+		ui.ScrollView().Key("tool-files-list").TrackScroll(listScroll).Style(style.Height(sz(300)), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 				for _, e := range ts.entries {
 					entry := e
@@ -563,10 +998,25 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 							glyph = iconFolder
 						}
 						styledIcon(glyph, fsBody, style.Palette.TextMuted)
-						bodyText(entry.Name, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							bodyText(entry.Name, style.SingleLine(true), style.Ellipsis("…"))
+							if !entry.IsDir && entry.Size > 0 {
+								mutedText(formatByteSize(entry.Size), style.SingleLine(true))
+							}
+						})
 						if !entry.IsDir {
+							textButton(m.DeviceFilesPreview()).Key("pv-" + entry.Path).Disabled(ts.busy).OnClick(func() {
+								owner.runDeviceToolAction(ts, "preview", map[string]string{"source": entry.Path}, true, func(raw json.RawMessage) {
+									var r struct {
+										Path string `json:"path"`
+									}
+									if json.Unmarshal(raw, &r) == nil && r.Path != "" {
+										go func(p string) { _ = exec.Command("open", "--", p).Run() }(r.Path)
+									}
+								})
+							})
 							textButton(m.DeviceToolDownload()).Key("dl-" + entry.Path).Disabled(ts.busy).OnClick(func() {
-								owner.runDeviceToolAction(ts, "download", map[string]string{"source": entry.Path}, false, func(raw json.RawMessage) {
+								owner.runDeviceToolAction(ts, "download", map[string]string{"source": entry.Path}, true, func(raw json.RawMessage) {
 									var r struct {
 										Destination string `json:"destination"`
 									}
@@ -576,6 +1026,17 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 								})
 							})
 						}
+						textButton(m.DeviceFilesRename()).Key("rn-" + entry.Path).Disabled(ts.busy).OnClick(func() {
+							ts.renamingPath = entry.Path
+							ts.renamingValue = entry.Name
+							renameSig.Set(entry.Name)
+							owner.markDirty()
+						})
+						textButton(m.DeviceFilesDelete()).Key("rm-" + entry.Path).Disabled(ts.busy).OnClick(func() {
+							owner.runDeviceToolAction(ts, "delete", map[string]string{"path": entry.Path}, true, func(_ json.RawMessage) {
+								owner.reloadPluginTool(ts)
+							})
+						})
 					})
 					if entry.IsDir {
 						row.OnClick(func() {
@@ -591,8 +1052,11 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 
 func (a *app) drawProxyToolBody(ts *pluginToolState) {
 	owner := a.windowOwner()
-	owner.reactive(func() {
-		m := L()
+	m := L()
+	ui.DynamicOn(func() uint64 {
+		owner.sigs.track()
+		return ts.loadedSeq
+	}, func(_ uint64) {
 		ui.Column().Style(style.Gap(8)).Children(func() {
 			if ts.ssid != "" {
 				mutedText(ts.ssid)
@@ -600,25 +1064,29 @@ func (a *app) drawProxyToolBody(ts *pluginToolState) {
 			if len(ts.macProxies) > 0 {
 				textButton(m.DeviceToolUseMacProxy()).Key("proxy-use-mac").OnClick(func() {
 					ts.proxyHost, ts.proxyPort = ts.macProxies[0].Host, ts.macProxies[0].Port
+					ts.loadedSeq++
 					owner.markDirty()
 				})
 			}
 			fieldInput(&ts.proxyHost, m.DeviceToolProxyHost()).Key("proxy-host")
 			fieldInput(&ts.proxyPort, m.DeviceToolProxyPort()).Key("proxy-port")
 			fieldInput(&ts.proxyByps, m.DeviceToolProxyBypass()).Key("proxy-bypass")
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
-				pressable(textButton(m.DeviceToolClear())).Key("proxy-clear").Disabled(ts.busy).OnClick(func() {
-					owner.runDeviceToolAction(ts, "clear", nil, true, func(_ json.RawMessage) {
-						ts.proxyHost, ts.proxyPort, ts.proxyByps = "", "", ""
+			owner.reactive(func() {
+				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+					pressable(textButton(m.DeviceToolClear())).Key("proxy-clear").Disabled(ts.busy).OnClick(func() {
+						owner.runDeviceToolAction(ts, "clear", nil, true, func(_ json.RawMessage) {
+							ts.proxyHost, ts.proxyPort, ts.proxyByps = "", "", ""
+							ts.loadedSeq++
+						})
 					})
-				})
-				pressable(accentButton(m.DeviceToolApply())).Key("proxy-apply").Disabled(ts.busy).OnClick(func() {
-					owner.runDeviceToolAction(ts, "set", map[string]string{
-						"host":   ts.proxyHost,
-						"port":   ts.proxyPort,
-						"bypass": ts.proxyByps,
-					}, true, func(_ json.RawMessage) {
-						owner.reloadPluginTool(ts)
+					pressable(accentButton(m.DeviceToolApply())).Key("proxy-apply").Disabled(ts.busy).OnClick(func() {
+						owner.runDeviceToolAction(ts, "set", map[string]string{
+							"host":   ts.proxyHost,
+							"port":   ts.proxyPort,
+							"bypass": ts.proxyByps,
+						}, true, func(_ json.RawMessage) {
+							owner.reloadPluginTool(ts)
+						})
 					})
 				})
 			})
@@ -628,25 +1096,41 @@ func (a *app) drawProxyToolBody(ts *pluginToolState) {
 
 func (a *app) drawHotspotToolBody(ts *pluginToolState) {
 	owner := a.windowOwner()
-	owner.reactive(func() {
-		m := L()
+	m := L()
+	ui.DynamicOn(func() uint64 {
+		owner.sigs.track()
+		return ts.loadedSeq
+	}, func(_ uint64) {
 		ui.Column().Style(style.Gap(8)).Children(func() {
 			fieldInput(&ts.hsSSID, m.DeviceToolHotspotSSID()).Key("hs-ssid")
 			fieldInput(&ts.hsPass, m.DeviceToolHotspotPass()).Key("hs-pass")
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
-				label := m.DeviceToolHotspotOn()
-				if ts.hsEnabled {
-					label = m.DeviceToolHotspotOff()
-				}
-				pressable(accentButton(label)).Key("hs-toggle").Disabled(ts.busy).OnClick(func() {
-					owner.runDeviceToolAction(ts, "set", map[string]any{
-						"ssid":     ts.hsSSID,
-						"password": ts.hsPass,
-						"security": cmp.Or(ts.hsSecurity, "wpa2"),
-						"band":     cmp.Or(ts.hsBand, "auto"),
-						"enabled":  !ts.hsEnabled,
-					}, true, func(_ json.RawMessage) {
-						owner.reloadPluginTool(ts)
+			owner.reactive(func() {
+				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+					pressable(textButton(m.DeviceToolApply())).Key("hs-save").Disabled(ts.busy).OnClick(func() {
+						owner.runDeviceToolAction(ts, "set", map[string]any{
+							"ssid":     ts.hsSSID,
+							"password": ts.hsPass,
+							"security": cmp.Or(ts.hsSecurity, "wpa2"),
+							"band":     cmp.Or(ts.hsBand, "auto"),
+							"enabled":  ts.hsEnabled,
+						}, true, func(_ json.RawMessage) {
+							owner.reloadPluginTool(ts)
+						})
+					})
+					label := m.DeviceToolHotspotOn()
+					if ts.hsEnabled {
+						label = m.DeviceToolHotspotOff()
+					}
+					pressable(accentButton(label)).Key("hs-toggle").Disabled(ts.busy).OnClick(func() {
+						owner.runDeviceToolAction(ts, "set", map[string]any{
+							"ssid":     ts.hsSSID,
+							"password": ts.hsPass,
+							"security": cmp.Or(ts.hsSecurity, "wpa2"),
+							"band":     cmp.Or(ts.hsBand, "auto"),
+							"enabled":  !ts.hsEnabled,
+						}, true, func(_ json.RawMessage) {
+							owner.reloadPluginTool(ts)
+						})
 					})
 				})
 			})
@@ -666,8 +1150,9 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 		})
 		owner.reactive(func() {
 			textButton(m.DeviceToolInstallAPK()).Key("apps-install-apk").Disabled(ts.busy).OnClick(func() {
+				parent := cmp.Or(ts.hostWin, owner.win)
 				go func() {
-					paths, err := openDialog(mygo.OpenDialogOptions{Parent: owner.win, Title: m.DeviceToolInstallAPK(), ButtonLabel: m.DeviceToolInstallAPK(), Multiple: true})
+					paths, err := openDialog(mygo.OpenDialogOptions{Parent: parent, Title: m.DeviceToolInstallAPK(), ButtonLabel: m.DeviceToolInstallAPK(), Multiple: true})
 					if err != nil || len(paths) == 0 {
 						return
 					}
@@ -685,11 +1170,35 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 	})
 	owner.reactive(func() {
 		_, pal := curPalette()
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			b3 := textButton(m.DeviceAppsThirdParty()).Key("apps-filter-3p")
+			if !ts.appShowAll {
+				b3.Style(style.Background(pal.tint))
+			}
+			b3.OnClick(func() {
+				ts.appShowAll = false
+				owner.markDirty()
+			})
+			ba := textButton(m.DeviceAppsAll()).Key("apps-filter-all")
+			if ts.appShowAll {
+				ba.Style(style.Background(pal.tint))
+			}
+			ba.OnClick(func() {
+				ts.appShowAll = true
+				owner.markDirty()
+			})
+		})
+	})
+	owner.reactive(func() {
+		_, pal := curPalette()
 		q := strings.ToLower(strings.TrimSpace(ts.appQuery))
-		ui.ScrollView().Key("tool-apps-list").TrackScroll(listScroll).Style(style.Height(sz(280)), style.Width(style.Fill)).Children(func() {
+		ui.ScrollView().Key("tool-apps-list").TrackScroll(listScroll).Style(style.Height(sz(300)), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 				for _, item := range ts.apps {
 					appItem := item
+					if !ts.appShowAll && appItem.System {
+						continue
+					}
 					if q != "" && !strings.Contains(strings.ToLower(appItem.Name), q) && !strings.Contains(strings.ToLower(appItem.Package), q) {
 						continue
 					}
@@ -714,6 +1223,16 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 								}
 							})
 						})
+						textButton(m.DeviceAppsClearData()).Key("app-clear-" + appItem.Package).Disabled(ts.busy).OnClick(func() {
+							owner.runDeviceToolAction(ts, "clear", map[string]string{"package": appItem.Package}, true, nil)
+						})
+						if !appItem.System {
+							textButton(m.DeviceAppsUninstall()).Key("app-uninst-" + appItem.Package).Disabled(ts.busy).OnClick(func() {
+								owner.runDeviceToolAction(ts, "uninstall", map[string]string{"package": appItem.Package}, true, func(_ json.RawMessage) {
+									owner.reloadPluginTool(ts)
+								})
+							})
+						}
 					})
 				}
 			})

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -164,7 +165,61 @@ func (c Client) OpenClipboardMonitor(ctx context.Context, serial string) (*Sessi
 	if err := checkServer(c.ServerPath); err != nil {
 		return nil, err
 	}
-	return c.openStream(ctx, serial, true, "", []string{"video=false", "audio=false", "cleanup=false"})
+	return c.openStream(ctx, serial, true, "", true, []string{"video=false", "audio=false", "cleanup=false"})
+}
+
+// ReadDeviceMessages 持续读取当前主会话 control socket 推送的 scrcpy 设备消息（剪贴板变化/ACK/UHID）。
+// 调用方在同一会话上不可再混用同步 ReadClipboard/SetClipboard，以避免竞争同一个 reader。
+func (s *Session) ReadDeviceMessages(onClipboard func(text string), onAck func(seq uint64)) error {
+	if s.control == nil {
+		return errors.New("Android device is read-only")
+	}
+	r := bufio.NewReaderSize(s.control, maxClipboardMessage)
+	for {
+		msgType, err := r.ReadByte()
+		if err != nil {
+			return err
+		}
+		switch msgType {
+		case 0: // DEVICE_MSG_TYPE_CLIPBOARD
+			var lenBuf [4]byte
+			if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+				return err
+			}
+			n := binary.BigEndian.Uint32(lenBuf[:])
+			if n > maxClipboardMessage-5 {
+				return errors.New("invalid Android clipboard reply")
+			}
+			buf := make([]byte, n)
+			if _, err := io.ReadFull(r, buf); err != nil {
+				return err
+			}
+			if utf8.Valid(buf) && onClipboard != nil {
+				onClipboard(string(buf))
+			}
+		case 1: // DEVICE_MSG_TYPE_ACK_CLIPBOARD
+			var seqBuf [8]byte
+			if _, err := io.ReadFull(r, seqBuf[:]); err != nil {
+				return err
+			}
+			if onAck != nil {
+				onAck(binary.BigEndian.Uint64(seqBuf[:]))
+			}
+		case 2: // DEVICE_MSG_TYPE_UHID_OUTPUT
+			var hdr [4]byte
+			if _, err := io.ReadFull(r, hdr[:]); err != nil {
+				return err
+			}
+			n := int64(binary.BigEndian.Uint16(hdr[2:4]))
+			if n > 0 {
+				if _, err := io.CopyN(io.Discard, r, n); err != nil {
+					return err
+				}
+			}
+		default:
+			return errors.New("unknown Android device message type")
+		}
+	}
 }
 
 func (s *Session) NextClipboardText() (string, error) {

@@ -1,0 +1,921 @@
+package androidthrottle
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"posse/plugins/android/internal/androiddevice"
+)
+
+const (
+	PresetOff     = "off"
+	Preset4GWeak  = "4g_weak"
+	Preset3G      = "3g"
+	Preset2G      = "2g"
+	PresetJitter  = "jitter"
+	PresetOffline = "offline"
+	PresetCustom  = "custom"
+)
+
+// Profile 描述单台 Android 设备的弱网模拟参数（带宽单位均为 KB/s，0 表示不限速）。
+type Profile struct {
+	Preset    string `json:"preset"`
+	DownKBps  int    `json:"downKBps"`
+	UpKBps    int    `json:"upKBps"`
+	LatencyMs int    `json:"latencyMs"`
+	JitterMs  int    `json:"jitterMs"`
+	DropPct   int    `json:"dropPct"`
+	Offline   bool   `json:"offline"`
+	Upstream  string `json:"upstream,omitempty"`
+}
+
+// Status 返回当前设备弱网代理的完整运行状态与实时速率。
+type Status struct {
+	Active      bool   `json:"active"`
+	Preset      string `json:"preset"`
+	DownKBps    int    `json:"downKBps"`
+	UpKBps      int    `json:"upKBps"`
+	LatencyMs   int    `json:"latencyMs"`
+	JitterMs    int    `json:"jitterMs"`
+	DropPct     int    `json:"dropPct"`
+	Offline     bool   `json:"offline"`
+	Upstream    string `json:"upstream,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	DownRateBps int64  `json:"downRateBps"`
+	UpRateBps   int64  `json:"upRateBps"`
+	ActiveConns int    `json:"activeConns"`
+}
+
+// Backup 记录开启弱网前设备原有的全局代理，供关闭、崩溃或拔线重连后恢复。
+type Backup struct {
+	Port      int    `json:"port"`
+	PrevProxy string `json:"prevProxy"`
+}
+
+// PresetProfile 返回内置弱网预设对应的默认参数。
+func PresetProfile(preset string) (Profile, bool) {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "", PresetOff:
+		return Profile{Preset: PresetOff}, true
+	case Preset4GWeak, "4g":
+		return Profile{Preset: Preset4GWeak, DownKBps: 500, UpKBps: 200, LatencyMs: 120, JitterMs: 30, DropPct: 1}, true
+	case Preset3G:
+		return Profile{Preset: Preset3G, DownKBps: 100, UpKBps: 50, LatencyMs: 250, JitterMs: 50, DropPct: 2}, true
+	case Preset2G:
+		return Profile{Preset: Preset2G, DownKBps: 32, UpKBps: 16, LatencyMs: 500, JitterMs: 120, DropPct: 5}, true
+	case PresetJitter:
+		return Profile{Preset: PresetJitter, DownKBps: 200, UpKBps: 80, LatencyMs: 450, JitterMs: 350, DropPct: 12}, true
+	case PresetOffline:
+		return Profile{Preset: PresetOffline, Offline: true}, true
+	default:
+		return Profile{}, false
+	}
+}
+
+// Normalize 校验并规整弱网参数。
+func (p Profile) Normalize() (Profile, error) {
+	p.Preset = strings.ToLower(strings.TrimSpace(p.Preset))
+	if p.Preset == "" {
+		if p.Offline {
+			p.Preset = PresetOffline
+		} else if p.DownKBps == 0 && p.UpKBps == 0 && p.LatencyMs == 0 && p.JitterMs == 0 && p.DropPct == 0 {
+			p.Preset = PresetOff
+		} else {
+			p.Preset = PresetCustom
+		}
+	}
+	if p.Preset == PresetOff {
+		return Profile{Preset: PresetOff}, nil
+	}
+	if p.Preset != PresetCustom {
+		base, ok := PresetProfile(p.Preset)
+		if !ok {
+			return Profile{}, fmt.Errorf("unknown throttle preset %q", p.Preset)
+		}
+		// 若调用方同时传了上游代理，保留上游配置；其余使用预设值（除非显式覆盖）。
+		upstream := strings.TrimSpace(p.Upstream)
+		if p.DownKBps == 0 && p.UpKBps == 0 && p.LatencyMs == 0 && p.JitterMs == 0 && p.DropPct == 0 && !p.Offline {
+			p = base
+		} else {
+			p.Preset = base.Preset
+		}
+		p.Upstream = upstream
+	}
+	if p.DownKBps < 0 || p.UpKBps < 0 || p.LatencyMs < 0 || p.JitterMs < 0 {
+		return Profile{}, errors.New("throttle values must be non-negative")
+	}
+	if p.DownKBps > 1_000_000 {
+		p.DownKBps = 1_000_000
+	}
+	if p.UpKBps > 1_000_000 {
+		p.UpKBps = 1_000_000
+	}
+	if p.LatencyMs > 30_000 {
+		p.LatencyMs = 30_000
+	}
+	if p.JitterMs > 30_000 {
+		p.JitterMs = 30_000
+	}
+	if p.DropPct < 0 {
+		p.DropPct = 0
+	}
+	if p.DropPct > 100 {
+		p.DropPct = 100
+	}
+	p.Upstream = strings.TrimSpace(p.Upstream)
+	if p.Upstream != "" {
+		p.Upstream = strings.TrimPrefix(strings.TrimPrefix(p.Upstream, "http://"), "https://")
+		p.Upstream = strings.TrimSuffix(p.Upstream, "/")
+		host, portStr, err := net.SplitHostPort(p.Upstream)
+		if err != nil || host == "" {
+			return Profile{}, errors.New("upstream proxy must be host:port")
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return Profile{}, errors.New("upstream proxy port must be between 1 and 65535")
+		}
+	}
+	return p, nil
+}
+
+// tokenBucket 是按动态速率工作的纯 Go 字节令牌桶，用于平滑限速且支持运行中热改速率。
+type tokenBucket struct {
+	mu       sync.Mutex
+	tokens   float64
+	lastTick time.Time
+}
+
+func (b *tokenBucket) wait(ctx context.Context, bytes int, kbps int) error {
+	if kbps <= 0 || bytes <= 0 {
+		return nil
+	}
+	rate := float64(kbps) * 1024.0
+	burst := max(rate*0.15, 2048)
+	need := float64(bytes)
+
+	b.mu.Lock()
+	now := time.Now()
+	if b.lastTick.IsZero() {
+		b.lastTick = now
+		b.tokens = burst
+	} else {
+		elapsed := now.Sub(b.lastTick).Seconds()
+		if elapsed > 0 {
+			b.tokens = min(burst, b.tokens+elapsed*rate)
+			b.lastTick = now
+		}
+	}
+	if b.tokens >= need {
+		b.tokens -= need
+		b.mu.Unlock()
+		return nil
+	}
+	deficit := need - b.tokens
+	b.tokens = 0
+	b.lastTick = now
+	b.mu.Unlock()
+
+	waitDur := time.Duration(deficit / rate * float64(time.Second))
+	if waitDur < time.Millisecond {
+		waitDur = time.Millisecond
+	}
+	timer := time.NewTimer(waitDur)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// ProxyServer 是运行在 127.0.0.1 随机端口的 HTTP / HTTPS CONNECT 弱网代理。
+type ProxyServer struct {
+	ln     net.Listener
+	port   int
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.RWMutex
+	profile Profile
+
+	downBucket tokenBucket
+	upBucket   tokenBucket
+
+	connsMu sync.Mutex
+	conns   map[net.Conn]struct{}
+
+	downBytes atomic.Int64
+	upBytes   atomic.Int64
+
+	rateMu       sync.Mutex
+	lastRateAt   time.Time
+	lastDown     int64
+	lastUp       int64
+	downRateBps  int64
+	upRateBps    int64
+	activeConns  atomic.Int64
+	httpClient   *http.Client
+	closeOnce    sync.Once
+}
+
+// NewProxyServer 在本机回环地址启动弱网代理。
+func NewProxyServer(profile Profile) (*ProxyServer, error) {
+	norm, err := profile.Normalize()
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &ProxyServer{
+		ln:         ln,
+		port:       ln.Addr().(*net.TCPAddr).Port,
+		ctx:        ctx,
+		cancel:     cancel,
+		profile:    norm,
+		conns:      map[net.Conn]struct{}{},
+		lastRateAt: time.Now(),
+		httpClient: &http.Client{
+			Transport: &http.Transport{
+				Proxy:               nil,
+				DialContext:         (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				ForceAttemptHTTP2:   false,
+				MaxIdleConns:        32,
+				IdleConnTimeout:     30 * time.Second,
+				DisableCompression:  true,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+	go s.acceptLoop()
+	return s, nil
+}
+
+func (s *ProxyServer) Port() int { return s.port }
+
+func (s *ProxyServer) Profile() Profile {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.profile
+}
+
+// SetProfile 支持运行中热更新限速与延迟参数，无需重设手机代理。
+func (s *ProxyServer) SetProfile(profile Profile) error {
+	norm, err := profile.Normalize()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.profile = norm
+	s.mu.Unlock()
+	return nil
+}
+
+// Status 返回当前代理配置及最近窗口计算出的瞬时吞吐。
+func (s *ProxyServer) Status() Status {
+	p := s.Profile()
+	now := time.Now()
+	curDown := s.downBytes.Load()
+	curUp := s.upBytes.Load()
+
+	s.rateMu.Lock()
+	dt := now.Sub(s.lastRateAt).Seconds()
+	if dt >= 0.4 {
+		s.downRateBps = int64(float64(curDown-s.lastDown) / dt)
+		s.upRateBps = int64(float64(curUp-s.lastUp) / dt)
+		if s.downRateBps < 0 {
+			s.downRateBps = 0
+		}
+		if s.upRateBps < 0 {
+			s.upRateBps = 0
+		}
+		s.lastDown = curDown
+		s.lastUp = curUp
+		s.lastRateAt = now
+	}
+	downRate := s.downRateBps
+	upRate := s.upRateBps
+	s.rateMu.Unlock()
+
+	return Status{
+		Active:      p.Preset != PresetOff,
+		Preset:      p.Preset,
+		DownKBps:    p.DownKBps,
+		UpKBps:      p.UpKBps,
+		LatencyMs:   p.LatencyMs,
+		JitterMs:    p.JitterMs,
+		DropPct:     p.DropPct,
+		Offline:     p.Offline,
+		Upstream:    p.Upstream,
+		Port:        s.port,
+		DownRateBps: downRate,
+		UpRateBps:   upRate,
+		ActiveConns: int(s.activeConns.Load()),
+	}
+}
+
+func (s *ProxyServer) Close() {
+	s.closeOnce.Do(func() {
+		s.cancel()
+		_ = s.ln.Close()
+		s.connsMu.Lock()
+		for c := range s.conns {
+			_ = c.Close()
+		}
+		clear(s.conns)
+		s.connsMu.Unlock()
+		if tr, ok := s.httpClient.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+	})
+}
+
+func (s *ProxyServer) trackConn(c net.Conn) {
+	s.connsMu.Lock()
+	if s.ctx.Err() != nil {
+		s.connsMu.Unlock()
+		_ = c.Close()
+		return
+	}
+	s.conns[c] = struct{}{}
+	s.connsMu.Unlock()
+}
+
+func (s *ProxyServer) untrackConn(c net.Conn) {
+	s.connsMu.Lock()
+	delete(s.conns, c)
+	s.connsMu.Unlock()
+}
+
+func (s *ProxyServer) acceptLoop() {
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		s.trackConn(conn)
+		go s.serveConn(conn)
+	}
+}
+
+func (s *ProxyServer) applyDelay(ctx context.Context, p Profile) error {
+	delayMs := p.LatencyMs
+	if p.JitterMs > 0 {
+		delta := rand.IntN(2*p.JitterMs+1) - p.JitterMs
+		delayMs += delta
+	}
+	if delayMs <= 0 {
+		return nil
+	}
+	t := time.NewTimer(time.Duration(delayMs) * time.Millisecond)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func shouldDrop(dropPct int) bool {
+	if dropPct <= 0 {
+		return false
+	}
+	if dropPct >= 100 {
+		return true
+	}
+	return rand.IntN(100) < dropPct
+}
+
+func (s *ProxyServer) serveConn(client net.Conn) {
+	s.activeConns.Add(1)
+	defer func() {
+		s.activeConns.Add(-1)
+		s.untrackConn(client)
+		_ = client.Close()
+	}()
+
+	br := bufio.NewReader(client)
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		return
+	}
+
+	p := s.Profile()
+	// 断网黑洞模式：保持连接挂起直到客户端超时或弱网关闭，用于验证超时与重试态。
+	if p.Offline {
+		s.holdBlackhole(client)
+		return
+	}
+	if shouldDrop(p.DropPct) {
+		return
+	}
+	if err := s.applyDelay(s.ctx, p); err != nil {
+		return
+	}
+
+	if req.Method == http.MethodConnect {
+		s.handleConnect(client, br, req.Host)
+		return
+	}
+	s.handleHTTP(client, br, req)
+}
+
+func (s *ProxyServer) holdBlackhole(client net.Conn) {
+	// 监听对端关闭或服务停止，避免黑洞模式积累僵尸连接。
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 64)
+		for {
+			if _, err := client.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-done:
+			return
+		case <-ticker.C:
+			if !s.Profile().Offline {
+				return
+			}
+		}
+	}
+}
+
+func (s *ProxyServer) dialTarget(target string) (net.Conn, error) {
+	p := s.Profile()
+	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	if p.Upstream != "" {
+		upConn, err := dialer.DialContext(s.ctx, "tcp", p.Upstream)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(upConn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+		upBr := bufio.NewReader(upConn)
+		resp, err := http.ReadResponse(upBr, &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			_ = upConn.Close()
+			return nil, err
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			_ = upConn.Close()
+			return nil, fmt.Errorf("upstream proxy CONNECT failed: %s", resp.Status)
+		}
+		return &bufferedConn{Conn: upConn, r: upBr}, nil
+	}
+	return dialer.DialContext(s.ctx, "tcp", target)
+}
+
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (bc *bufferedConn) Read(p []byte) (int, error) {
+	return bc.r.Read(p)
+}
+
+func (s *ProxyServer) handleConnect(client net.Conn, clientReader *bufio.Reader, target string) {
+	if !strings.Contains(target, ":") {
+		target += ":443"
+	}
+	remote, err := s.dialTarget(target)
+	if err != nil {
+		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
+	s.trackConn(remote)
+	defer func() {
+		s.untrackConn(remote)
+		_ = remote.Close()
+	}()
+
+	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	// 上行：手机 -> 目标服务器
+	go func() {
+		defer wg.Done()
+		_ = s.throttledCopy(remote, clientReader, false)
+		if tc, ok := remote.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	// 下行：目标服务器 -> 手机
+	go func() {
+		defer wg.Done()
+		_ = s.throttledCopy(client, remote, true)
+		if tc, ok := client.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	wg.Wait()
+}
+
+func (s *ProxyServer) handleHTTP(client net.Conn, br *bufio.Reader, req *http.Request) {
+	for {
+		p := s.Profile()
+		if p.Offline {
+			s.holdBlackhole(client)
+			return
+		}
+		if shouldDrop(p.DropPct) {
+			return
+		}
+		if p.Upstream != "" {
+			s.forwardHTTPViaUpstream(client, req, p.Upstream)
+		} else {
+			s.forwardHTTPDirect(client, req)
+		}
+		if req.Close {
+			return
+		}
+		var err error
+		req, err = http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		p = s.Profile()
+		if err := s.applyDelay(s.ctx, p); err != nil {
+			return
+		}
+	}
+}
+
+func (s *ProxyServer) forwardHTTPDirect(client net.Conn, req *http.Request) {
+	outReq := req.Clone(s.ctx)
+	outReq.RequestURI = ""
+	if outReq.URL.Scheme == "" {
+		outReq.URL.Scheme = "http"
+	}
+	if outReq.URL.Host == "" {
+		outReq.URL.Host = req.Host
+	}
+	outReq.Header.Del("Proxy-Connection")
+	if outReq.Body != nil {
+		outReq.Body = &throttledReadCloser{
+			ReadCloser: outReq.Body,
+			server:     s,
+			down:       false,
+		}
+	}
+	resp, err := s.httpClient.Do(outReq)
+	if err != nil {
+		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
+	defer resp.Body.Close()
+
+	resp.Body = &throttledReadCloser{
+		ReadCloser: resp.Body,
+		server:     s,
+		down:       true,
+	}
+	_ = resp.Write(client)
+}
+
+func (s *ProxyServer) forwardHTTPViaUpstream(client net.Conn, req *http.Request, upstream string) {
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	upConn, err := dialer.DialContext(s.ctx, "tcp", upstream)
+	if err != nil {
+		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
+	s.trackConn(upConn)
+	defer func() {
+		s.untrackConn(upConn)
+		_ = upConn.Close()
+	}()
+	if req.Body != nil {
+		req.Body = &throttledReadCloser{
+			ReadCloser: req.Body,
+			server:     s,
+			down:       false,
+		}
+	}
+	if err := req.WriteProxy(upConn); err != nil {
+		return
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(upConn), req)
+	if err != nil {
+		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
+	defer resp.Body.Close()
+	resp.Body = &throttledReadCloser{
+		ReadCloser: resp.Body,
+		server:     s,
+		down:       true,
+	}
+	_ = resp.Write(client)
+}
+
+type throttledReadCloser struct {
+	io.ReadCloser
+	server *ProxyServer
+	down   bool
+}
+
+func (r *throttledReadCloser) Read(p []byte) (int, error) {
+	if len(p) > 4096 {
+		p = p[:4096]
+	}
+	n, err := r.ReadCloser.Read(p)
+	if n > 0 {
+		if werr := r.server.paceBytes(n, r.down); werr != nil {
+			return n, werr
+		}
+	}
+	return n, err
+}
+
+func (s *ProxyServer) paceBytes(n int, down bool) error {
+	p := s.Profile()
+	if p.Offline {
+		// 切到断网黑洞时阻塞直到恢复或断开
+		ticker := time.NewTicker(150 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return s.ctx.Err()
+			case <-ticker.C:
+				if !s.Profile().Offline {
+					return nil
+				}
+			}
+		}
+	}
+	if down {
+		s.downBytes.Add(int64(n))
+		return s.downBucket.wait(s.ctx, n, p.DownKBps)
+	}
+	s.upBytes.Add(int64(n))
+	return s.upBucket.wait(s.ctx, n, p.UpKBps)
+}
+
+func (s *ProxyServer) throttledCopy(dst io.Writer, src io.Reader, down bool) error {
+	buf := make([]byte, 4096)
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if err := s.paceBytes(n, down); err != nil {
+				return err
+			}
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return rerr
+		}
+	}
+}
+
+// BackupStore 用于持久化开启弱网前设备原有代理，防止插件异常退出或突然拔线留下残留。
+type BackupStore interface {
+	SaveThrottleBackup(managedID string, backup Backup) error
+	GetThrottleBackup(managedID string) (Backup, bool)
+	ClearThrottleBackup(managedID string) error
+}
+
+type activeDevice struct {
+	serial      string
+	managedID   string
+	server      *ProxyServer
+	prevProxy   string
+	fromCLI     bool
+}
+
+// Manager 管理每台已连接 Android 设备的独立弱网代理实例与 adb reverse 生命周期。
+type Manager struct {
+	opMu    sync.Mutex
+	mu      sync.Mutex
+	devices map[string]*activeDevice
+	store   BackupStore
+}
+
+func NewManager(store BackupStore) *Manager {
+	return &Manager{
+		devices: map[string]*activeDevice{},
+		store:   store,
+	}
+}
+
+func readDeviceGlobalProxy(ctx context.Context, bridge androiddevice.Bridge, serial string) (string, error) {
+	out, err := bridge.DeviceCommand(ctx, serial, "shell", "settings", "get", "global", "http_proxy")
+	if err != nil {
+		return "", err
+	}
+	val := strings.TrimSpace(out)
+	if val == "" || val == "null" || val == ":0" {
+		return "", nil
+	}
+	return val, nil
+}
+
+func writeDeviceGlobalProxy(ctx context.Context, bridge androiddevice.Bridge, serial, value string) error {
+	target := strings.TrimSpace(value)
+	if target == "" {
+		target = ":0"
+	}
+	_, err := bridge.DeviceCommand(ctx, serial, "shell", "settings", "put", "global", "http_proxy", target)
+	return err
+}
+
+// Apply 开启或热更新指定设备的弱网限速；若 preset 为 off 则关闭并恢复手机原代理。
+func (m *Manager) Apply(ctx context.Context, bridge androiddevice.Bridge, serial, managedID string, profile Profile, fromCLI bool) (Status, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	norm, err := profile.Normalize()
+	if err != nil {
+		return Status{}, err
+	}
+	if norm.Preset == PresetOff {
+		err := m.stopLocked(ctx, bridge, serial, false)
+		return Status{Active: false, Preset: PresetOff}, err
+	}
+
+	m.mu.Lock()
+	existing := m.devices[serial]
+	m.mu.Unlock()
+	if existing != nil {
+		if err := existing.server.SetProfile(norm); err != nil {
+			return Status{}, err
+		}
+		m.mu.Lock()
+		if existing == m.devices[serial] && fromCLI {
+			existing.fromCLI = true
+		}
+		m.mu.Unlock()
+		return existing.server.Status(), nil
+	}
+
+	prevProxy, err := readDeviceGlobalProxy(ctx, bridge, serial)
+	if err != nil {
+		return Status{}, fmt.Errorf("read device proxy: %w", err)
+	}
+	// 若之前意外残留了旧的 127.0.0.1 弱网代理，恢复使用持久化的原始备份
+	if m.store != nil && managedID != "" {
+		if bk, ok := m.store.GetThrottleBackup(managedID); ok && prevProxy == fmt.Sprintf("127.0.0.1:%d", bk.Port) {
+			prevProxy = bk.PrevProxy
+		}
+	}
+
+	srv, err := NewProxyServer(norm)
+	if err != nil {
+		return Status{}, err
+	}
+	port := srv.Port()
+	if m.store != nil && managedID != "" {
+		_ = m.store.SaveThrottleBackup(managedID, Backup{Port: port, PrevProxy: prevProxy})
+	}
+	if _, err := bridge.DeviceCommand(ctx, serial, "reverse", fmt.Sprintf("tcp:%d", port), fmt.Sprintf("tcp:%d", port)); err != nil {
+		srv.Close()
+		if m.store != nil && managedID != "" {
+			_ = m.store.ClearThrottleBackup(managedID)
+		}
+		return Status{}, fmt.Errorf("adb reverse failed: %w", err)
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	if err := writeDeviceGlobalProxy(ctx, bridge, serial, addr); err != nil {
+		_, _ = bridge.DeviceCommand(ctx, serial, "reverse", "--remove", fmt.Sprintf("tcp:%d", port))
+		srv.Close()
+		if m.store != nil && managedID != "" {
+			_ = m.store.ClearThrottleBackup(managedID)
+		}
+		return Status{}, fmt.Errorf("apply device proxy failed: %w", err)
+	}
+
+	m.mu.Lock()
+	if prev := m.devices[serial]; prev != nil {
+		prev.server.Close()
+	}
+	m.devices[serial] = &activeDevice{
+		serial:    serial,
+		managedID: managedID,
+		server:    srv,
+		prevProxy: prevProxy,
+		fromCLI:   fromCLI,
+	}
+	m.mu.Unlock()
+	return srv.Status(), nil
+}
+
+// Stop 关闭单台设备的弱网模拟并恢复其原代理与 adb reverse。
+// onlyIfNotCLI 为 true 时，仅停止由 UI 开启的弱网（避免关闭投屏误停 CLI 自动化测试开启的弱网）。
+func (m *Manager) Stop(ctx context.Context, bridge androiddevice.Bridge, serial string, onlyIfNotCLI bool) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	return m.stopLocked(ctx, bridge, serial, onlyIfNotCLI)
+}
+
+func (m *Manager) stopLocked(ctx context.Context, bridge androiddevice.Bridge, serial string, onlyIfNotCLI bool) error {
+	m.mu.Lock()
+	dev := m.devices[serial]
+	if dev == nil || (onlyIfNotCLI && dev.fromCLI) {
+		m.mu.Unlock()
+		return nil
+	}
+	delete(m.devices, serial)
+	m.mu.Unlock()
+
+	dev.server.Close()
+	if bridge == nil {
+		return nil
+	}
+	restoreCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	errProxy := writeDeviceGlobalProxy(restoreCtx, bridge, serial, dev.prevProxy)
+	_, _ = bridge.DeviceCommand(restoreCtx, serial, "reverse", "--remove", fmt.Sprintf("tcp:%d", dev.server.Port()))
+	if errProxy == nil && m.store != nil && dev.managedID != "" {
+		_ = m.store.ClearThrottleBackup(dev.managedID)
+	}
+	return errProxy
+}
+
+// StopAll 在插件退出时还原所有活跃弱网设备。
+func (m *Manager) StopAll(ctx context.Context, bridge androiddevice.Bridge) {
+	m.mu.Lock()
+	serials := make([]string, 0, len(m.devices))
+	for serial := range m.devices {
+		serials = append(serials, serial)
+	}
+	m.mu.Unlock()
+	for _, serial := range serials {
+		_ = m.Stop(ctx, bridge, serial, false)
+	}
+}
+
+// ReconcileDevice 在设备上线时自动检测并清理上次异常退出/拔线残留的弱网代理。
+func (m *Manager) ReconcileDevice(ctx context.Context, bridge androiddevice.Bridge, serial, managedID string) {
+	if bridge == nil || serial == "" || managedID == "" || m.store == nil {
+		return
+	}
+	m.mu.Lock()
+	_, active := m.devices[serial]
+	m.mu.Unlock()
+	if active {
+		return
+	}
+	bk, ok := m.store.GetThrottleBackup(managedID)
+	if !ok || bk.Port <= 0 {
+		return
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cur, err := readDeviceGlobalProxy(checkCtx, bridge, serial)
+	if err != nil {
+		return
+	}
+	if cur == fmt.Sprintf("127.0.0.1:%d", bk.Port) {
+		if err := writeDeviceGlobalProxy(checkCtx, bridge, serial, bk.PrevProxy); err == nil {
+			_, _ = bridge.DeviceCommand(checkCtx, serial, "reverse", "--remove", fmt.Sprintf("tcp:%d", bk.Port))
+			_ = m.store.ClearThrottleBackup(managedID)
+		}
+		return
+	}
+	// 手机代理已不是上次残留值，安全清理过期备份
+	_ = m.store.ClearThrottleBackup(managedID)
+}
+
+// Status 返回指定设备的弱网状态。
+func (m *Manager) Status(serial string) Status {
+	m.mu.Lock()
+	dev := m.devices[serial]
+	m.mu.Unlock()
+	if dev == nil {
+		return Status{Active: false, Preset: PresetOff}
+	}
+	return dev.server.Status()
+}

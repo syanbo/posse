@@ -83,3 +83,27 @@ func TestControlMessages(t *testing.T) {
 		t.Fatalf("queued key after cancellation: %v", err)
 	}
 }
+
+func TestReadDeviceMessagesClipboardAndAck(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := Session{control: client, ctx: ctx, cancel: cancel}
+
+	go func() {
+		// type 0 clipboard "hello" + type 1 ack seq=42 + type 2 uhid(len=2)
+		_, _ = server.Write([]byte{0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'})
+		_, _ = server.Write([]byte{1, 0, 0, 0, 0, 0, 0, 0, 42})
+		_, _ = server.Write([]byte{2, 0, 1, 0, 2, 0xaa, 0xbb})
+		_ = server.Close()
+	}()
+
+	var gotClip string
+	var gotAck uint64
+	_ = s.ReadDeviceMessages(func(text string) { gotClip = text }, func(seq uint64) { gotAck = seq })
+	if gotClip != "hello" || gotAck != 42 {
+		t.Fatalf("got clip=%q ack=%d; want hello, 42", gotClip, gotAck)
+	}
+}

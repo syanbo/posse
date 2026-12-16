@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -379,6 +380,128 @@ func (d *Daemon) pluginApprove(_ context.Context, raw json.RawMessage) (any, err
 	return map[string]bool{"ok": true}, nil
 }
 
+type pluginActiveCLICall struct {
+	pluginID   string
+	deviceID   string
+	terminalID string
+	cancel     context.CancelFunc
+}
+
+func (d *Daemon) registerActivePluginCLI(pluginID, deviceID, terminalID string, cancel context.CancelFunc) uint64 {
+	d.pluginCLIMu.Lock()
+	defer d.pluginCLIMu.Unlock()
+	if d.pluginCLIActive == nil {
+		d.pluginCLIActive = map[uint64]pluginActiveCLICall{}
+	}
+	d.pluginCLISeq++
+	id := d.pluginCLISeq
+	d.pluginCLIActive[id] = pluginActiveCLICall{
+		pluginID:   pluginID,
+		deviceID:   deviceID,
+		terminalID: terminalID,
+		cancel:     cancel,
+	}
+	return id
+}
+
+func (d *Daemon) unregisterActivePluginCLI(id uint64) {
+	d.pluginCLIMu.Lock()
+	delete(d.pluginCLIActive, id)
+	d.pluginCLIMu.Unlock()
+}
+
+func (d *Daemon) cancelActivePluginCLI(pluginID, deviceID string) {
+	d.pluginCLIMu.Lock()
+	var cancels []context.CancelFunc
+	for id, call := range d.pluginCLIActive {
+		if call.pluginID == pluginID && (deviceID == "" || call.deviceID == "" || call.deviceID == deviceID) {
+			cancels = append(cancels, call.cancel)
+			delete(d.pluginCLIActive, id)
+		}
+	}
+	d.pluginCLIMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+func (d *Daemon) cancelActivePluginCLIByTerminal(terminalID string) {
+	if terminalID == "" {
+		return
+	}
+	d.pluginCLIMu.Lock()
+	var cancels []context.CancelFunc
+	for id, call := range d.pluginCLIActive {
+		if call.terminalID == terminalID {
+			cancels = append(cancels, call.cancel)
+			delete(d.pluginCLIActive, id)
+		}
+	}
+	d.pluginCLIMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+// pluginCLIRequiresApproval 在服务端按只读子命令白名单判定设备插件 CLI 是否必须经 ApprovalGate 放行。
+func pluginCLIRequiresApproval(args []string) (needsApprove bool, deviceID string, summary string) {
+	var sub string
+	var secondPos string
+	var hasClearFlag bool
+	var hasMutationFlag bool
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case (arg == "-s" || arg == "--serial" || arg == "-u" || arg == "--udid") && i+1 < len(args):
+			i++
+			deviceID = args[i]
+			continue
+		case strings.HasPrefix(arg, "-s="):
+			deviceID = strings.TrimPrefix(arg, "-s=")
+			continue
+		case strings.HasPrefix(arg, "--serial="):
+			deviceID = strings.TrimPrefix(arg, "--serial=")
+			continue
+		case strings.HasPrefix(arg, "-u="):
+			deviceID = strings.TrimPrefix(arg, "-u=")
+			continue
+		case strings.HasPrefix(arg, "--udid="):
+			deviceID = strings.TrimPrefix(arg, "--udid=")
+			continue
+		case arg == "--clear":
+			hasClearFlag = true
+		case strings.HasPrefix(arg, "-"):
+			if arg != "--json" && arg != "-h" && arg != "--help" {
+				hasMutationFlag = true
+			}
+		default:
+			if sub == "" {
+				sub = strings.ToLower(arg)
+			} else if secondPos == "" {
+				secondPos = strings.ToLower(arg)
+			}
+		}
+	}
+	switch sub {
+	case "", "guide", "help", "devices", "observe", "wait", "top", "logs", "screenshot",
+		"info", "network", "crashes", "find", "read", "list", "status":
+		return false, deviceID, ""
+	case "logcat":
+		if !hasClearFlag {
+			return false, deviceID, ""
+		}
+	case "throttle":
+		if !hasMutationFlag && (secondPos == "" || secondPos == "status") {
+			return false, deviceID, ""
+		}
+	}
+	summary = sub
+	if len(args) > 1 {
+		summary = strings.Join(args[:min(len(args), 4)], " ")
+	}
+	return true, deviceID, summary
+}
+
 func (d *Daemon) pluginReclaim(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		PluginID string `json:"pluginId"`
@@ -388,6 +511,7 @@ func (d *Daemon) pluginReclaim(_ context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 	epoch := d.plugins.Approvals().ReclaimControl(p.PluginID, p.DeviceID)
+	d.cancelActivePluginCLI(p.PluginID, p.DeviceID)
 	return map[string]uint64{"writerEpoch": epoch}, nil
 }
 
@@ -408,15 +532,40 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	if p.NeedsApprove {
+	needsApprove := p.NeedsApprove
+	deviceID := p.DeviceID
+	summary := p.Summary
+	if inst, ok := d.plugins.Registry().Get(p.PluginID); ok &&
+		inst.Manifest.Contributes.DeviceProvider != nil &&
+		inst.Manifest.Contributes.DeviceProvider.SupportsApproveControl {
+		serverNeeds, parsedDev, parsedSummary := pluginCLIRequiresApproval(p.Args)
+		if serverNeeds {
+			needsApprove = true
+		}
+		if deviceID == "" {
+			deviceID = parsedDev
+		}
+		if summary == "" {
+			summary = parsedSummary
+		}
+	}
+	callCtx := ctx
+	var callCancel context.CancelFunc
+	var activeID uint64
+	if needsApprove {
+		if summary == "" {
+			summary = p.Command
+		}
+		var reqID string
 		_, _, err := d.plugins.Approvals().Authorize(
 			ctx,
 			p.PluginID,
-			p.DeviceID,
+			deviceID,
 			p.TerminalID,
-			p.Summary,
+			summary,
 			d.pluginSubs.hasControlWindow(),
 			func(req plugin.ApprovalRequest) {
+				reqID = req.ID
 				b, _ := json.Marshal(req)
 				d.pluginSubs.broadcast(pluginEventEnvelope{
 					PluginID: p.PluginID,
@@ -425,19 +574,36 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 				})
 			},
 		)
+		if reqID != "" {
+			b, _ := json.Marshal(map[string]string{"id": reqID})
+			d.pluginSubs.broadcast(pluginEventEnvelope{
+				PluginID: p.PluginID,
+				Event:    "approval.resolved",
+				Params:   b,
+			})
+		}
 		if err != nil {
 			if errors.Is(err, plugin.ErrNoWindow) {
 				return nil, rpc.Errorf("no_window", "%v", err)
 			}
 			return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
 		}
+		callCtx, callCancel = context.WithCancel(ctx)
+		activeID = d.registerActivePluginCLI(p.PluginID, deviceID, p.TerminalID, callCancel)
+		defer func() {
+			d.unregisterActivePluginCLI(activeID)
+			callCancel()
+		}()
 	}
 	var out struct {
 		Stdout   string `json:"stdout,omitempty"`
 		Stderr   string `json:"stderr,omitempty"`
 		ExitCode int    `json:"exitCode"`
 	}
-	if err := d.plugins.Call(ctx, p.PluginID, "cli.exec", p, &out); err != nil {
+	if err := d.plugins.Call(callCtx, p.PluginID, "cli.exec", p, &out); err != nil {
+		if errors.Is(callCtx.Err(), context.Canceled) && ctx.Err() == nil {
+			return nil, rpc.Errorf(rpc.CodeConflict, "device control reclaimed by user")
+		}
 		return nil, rpc.Errorf(rpc.CodeInternal, "%v", err)
 	}
 	return out, nil
@@ -484,7 +650,7 @@ func (d *Daemon) pluginDeviceAction(ctx context.Context, raw json.RawMessage) (a
 		return nil, err
 	}
 	switch p.Method {
-	case "device.boot", "device.shutdown", "device.connect", "device.pair", "device.disconnect", "device.tool":
+	case "device.boot", "device.shutdown", "device.connect", "device.pair", "device.disconnect", "device.discover", "device.manage", "device.tool":
 	default:
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported device action %q", p.Method)
 	}

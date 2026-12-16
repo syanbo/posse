@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +59,15 @@ func (b *pluginSurfaceBuffer) CopyFromSHM(ring *plugin.SHMRing) (*image.RGBA, pl
 	return img, meta, true, nil
 }
 
+// Reset 在锁保护下清空帧缓冲与序列号，禁止直接结构体赋值覆盖内部 sync.Mutex。
+func (b *pluginSurfaceBuffer) Reset() {
+	b.mu.Lock()
+	b.bufs = [2]*image.RGBA{}
+	b.next = 0
+	b.lastSeq = 0
+	b.mu.Unlock()
+}
+
 type pluginDeviceState struct {
 	mu          sync.RWMutex
 	devices     []plugin.DeviceInfo
@@ -70,6 +81,8 @@ type pluginDeviceState struct {
 	lastRefresh time.Time
 	wireless    *pluginWirelessDialog
 	tool        *pluginToolState
+	rebootSess  *pluginSurfaceSession
+	rebootWin   *mygo.Window
 }
 
 type pluginDetachedWindow struct {
@@ -125,27 +138,291 @@ type pluginSurfaceSession struct {
 	result              plugin.SurfaceOpenResult
 	loading             bool
 	err                 string
+	disconnected        bool
 	status              string
 	statusUntil         time.Time
 	statusAnimatedUntil time.Time // 已播过入场动画的状态提示截止时间，防止 250ms 轮询反复重播淡入
 
-	buf             pluginSurfaceBuffer
-	bitmap          *ui.Bitmap
-	lastFrame       *image.RGBA
-	frameW, frameH  int
-	drawn           bool
-	detachedWin     *pluginDetachedWindow
-	pinned          bool
-	audioOn         bool
-	recording       bool
-	screenRef       ui.Element
-	screenFocused   bool
-	draft           string
-	dropHot         bool
-	dropZone        string
-	gesture         surfaceGestureState
-	preview         *pluginCapturePreview
-	previewDragging bool
+	// 串行有序输入队列：确保 touch/move/up/key/scroll 严格按时间顺序送达插件，避免并发乱序。
+	inputMu     sync.Mutex
+	inputCond   *sync.Cond
+	inputQueue  []plugin.SurfaceInput
+	inputClosed bool
+	inputGen    uint64
+
+	// 会话局部响应式信号，避免每秒 FPS/状态推送触发主窗口全局 markDirty()。
+	stateSig       *ui.Signal[uint64]
+	soundPopSig    *ui.Signal[bool]
+	notifPopSig    *ui.Signal[bool]
+	morePopSig     *ui.Signal[bool]
+	throttlePopSig *ui.Signal[bool]
+	audioPlaySig   *ui.Signal[bool]
+	macVolSig      *ui.Signal[float64]
+	devVolSig      *ui.Signal[float64]
+	touchLocalSig  *ui.Signal[bool]
+	touchDeviceSig *ui.Signal[bool]
+
+	throttleDownSig    *ui.Signal[string]
+	throttleUpSig      *ui.Signal[string]
+	throttleLatSig     *ui.Signal[string]
+	throttleJitSig     *ui.Signal[string]
+	throttleDropSig    *ui.Signal[string]
+	throttleUpProxySig *ui.Signal[string]
+
+	volMu         sync.Mutex
+	macVolTimer   *time.Timer
+	devVolTimer   *time.Timer
+	pendingMacVol int
+	pendingDevVol int
+
+	buf                   pluginSurfaceBuffer
+	bitmap                *ui.Bitmap
+	lastFrame             *image.RGBA
+	frameW, frameH        int
+	fittedFrameW          int
+	fittedFrameH          int
+	drawn                 bool
+	detachedWin           *pluginDetachedWindow
+	pinned                bool
+	audioOn               bool
+	audioVolume           int
+	audioErr              string
+	deviceVol             int
+	deviceVolMax          int
+	recording             bool
+	recordElapsedSec      int
+	displayOff            bool
+	screenState           string // "normal", "off", "waking", "protected"
+	clipboardMode         string
+	lastRemoteClip        string
+	lastRemoteAt          time.Time
+	clipOff               func()
+	touchFeedback         bool
+	showDeviceTouches     bool
+	proxyActive           bool
+	fps                   float64
+	hasFPS                bool
+	encoderName           string
+	qualityFallback       string
+	settingsNeedReconnect bool
+	busyMessage           string
+	busyProgress          float64
+	canCancelBusy         bool
+	aiActive              bool
+	aiCursor              *plugin.SurfaceCursor
+	aiCursorUntil         time.Time
+	soundPopOpen          bool
+	notifPopOpen          bool
+	morePopOpen           bool
+	throttlePopOpen       bool
+	throttleCustomOpen    bool
+	throttleActive        bool
+	throttlePreset        string
+	throttleDownKBps      int
+	throttleUpKBps        int
+	throttleLatency       int
+	throttleJitter        int
+	throttleDropPct       int
+	throttleOffline       bool
+	throttleUpstream      string
+	throttleDownRate      int64
+	throttleUpRate        int64
+	throttleConns         int
+	morePage              string
+	screenRef             ui.Element
+	screenFocused         bool
+	draft                 string
+	dropHot               bool
+	dropZone              string
+	gesture               surfaceGestureState
+	preview               *pluginCapturePreview
+	previewDragging       bool
+}
+
+func (s *pluginSurfaceSession) ensureStateSig() *ui.Signal[uint64] {
+	if s.stateSig == nil {
+		s.stateSig = ui.NewSignal(uint64(1))
+	}
+	return s.stateSig
+}
+
+func (s *pluginSurfaceSession) trackState() {
+	s.ensureStateSig().Get()
+}
+
+// bumpState 仅推进当前画布局部信号并刷新所属窗口，不触动主窗口全局 markDirty。
+func (s *pluginSurfaceSession) bumpState(owner *app) {
+	if s == nil {
+		return
+	}
+	sig := s.ensureStateSig()
+	sig.Set(sig.Peek() + 1)
+	if s.detachedWin != nil && s.detachedWin.win != nil {
+		s.detachedWin.win.Invalidate()
+		return
+	}
+	if owner != nil && owner.win != nil {
+		owner.win.Invalidate()
+	}
+}
+
+func (s *pluginSurfaceSession) ensureSoundPopSig() *ui.Signal[bool] {
+	if s.soundPopSig == nil {
+		s.soundPopSig = ui.NewSignal(s.soundPopOpen)
+	}
+	return s.soundPopSig
+}
+
+func (s *pluginSurfaceSession) ensureNotifPopSig() *ui.Signal[bool] {
+	if s.notifPopSig == nil {
+		s.notifPopSig = ui.NewSignal(s.notifPopOpen)
+	}
+	return s.notifPopSig
+}
+
+func (s *pluginSurfaceSession) ensureMorePopSig() *ui.Signal[bool] {
+	if s.morePopSig == nil {
+		s.morePopSig = ui.NewSignal(s.morePopOpen)
+	}
+	return s.morePopSig
+}
+
+func (s *pluginSurfaceSession) ensureThrottlePopSig() *ui.Signal[bool] {
+	if s.throttlePopSig == nil {
+		s.throttlePopSig = ui.NewSignal(s.throttlePopOpen)
+	}
+	return s.throttlePopSig
+}
+
+func (s *pluginSurfaceSession) ensureThrottleInputSigs() {
+	if s.throttleDownSig == nil {
+		s.throttleDownSig = ui.NewSignal("100")
+	}
+	if s.throttleUpSig == nil {
+		s.throttleUpSig = ui.NewSignal("50")
+	}
+	if s.throttleLatSig == nil {
+		s.throttleLatSig = ui.NewSignal("250")
+	}
+	if s.throttleJitSig == nil {
+		s.throttleJitSig = ui.NewSignal("50")
+	}
+	if s.throttleDropSig == nil {
+		s.throttleDropSig = ui.NewSignal("0")
+	}
+	if s.throttleUpProxySig == nil {
+		s.throttleUpProxySig = ui.NewSignal(s.throttleUpstream)
+	}
+}
+
+func (s *pluginSurfaceSession) syncThrottleInputSigs() {
+	s.ensureThrottleInputSigs()
+	if s.throttleDownKBps > 0 {
+		s.throttleDownSig.Set(strconv.Itoa(s.throttleDownKBps))
+	}
+	if s.throttleUpKBps > 0 {
+		s.throttleUpSig.Set(strconv.Itoa(s.throttleUpKBps))
+	}
+	s.throttleLatSig.Set(strconv.Itoa(s.throttleLatency))
+	s.throttleJitSig.Set(strconv.Itoa(s.throttleJitter))
+	s.throttleDropSig.Set(strconv.Itoa(s.throttleDropPct))
+	s.throttleUpProxySig.Set(s.throttleUpstream)
+}
+
+func (s *pluginSurfaceSession) closeOtherPopovers(keep string) {
+	if keep != "sound" {
+		s.soundPopOpen = false
+		if s.soundPopSig != nil {
+			s.soundPopSig.Set(false)
+		}
+	}
+	if keep != "notif" {
+		s.notifPopOpen = false
+		if s.notifPopSig != nil {
+			s.notifPopSig.Set(false)
+		}
+	}
+	if keep != "more" {
+		s.morePopOpen = false
+		if s.morePopSig != nil {
+			s.morePopSig.Set(false)
+		}
+	}
+	if keep != "throttle" {
+		s.throttlePopOpen = false
+		if s.throttlePopSig != nil {
+			s.throttlePopSig.Set(false)
+		}
+	}
+}
+
+func (s *pluginSurfaceSession) ensureAudioPlaySig() *ui.Signal[bool] {
+	if s.audioPlaySig == nil {
+		s.audioPlaySig = ui.NewSignal(s.audioOn)
+	}
+	return s.audioPlaySig
+}
+
+func (s *pluginSurfaceSession) ensureMacVolSig() *ui.Signal[float64] {
+	if s.macVolSig == nil {
+		s.macVolSig = ui.NewSignal(float64(s.audioVolume))
+	}
+	return s.macVolSig
+}
+
+func (s *pluginSurfaceSession) ensureDevVolSig() *ui.Signal[float64] {
+	if s.devVolSig == nil {
+		s.devVolSig = ui.NewSignal(float64(max(0, s.deviceVol)))
+	}
+	return s.devVolSig
+}
+
+func (s *pluginSurfaceSession) ensureTouchLocalSig() *ui.Signal[bool] {
+	if s.touchLocalSig == nil {
+		s.touchLocalSig = ui.NewSignal(s.touchFeedback)
+	}
+	return s.touchLocalSig
+}
+
+func (s *pluginSurfaceSession) ensureTouchDeviceSig() *ui.Signal[bool] {
+	if s.touchDeviceSig == nil {
+		s.touchDeviceSig = ui.NewSignal(s.showDeviceTouches)
+	}
+	return s.touchDeviceSig
+}
+
+func (s *pluginSurfaceSession) syncAudioSignals() {
+	if s.audioPlaySig != nil && s.audioPlaySig.Peek() != s.audioOn {
+		s.audioPlaySig.Set(s.audioOn)
+	}
+	if s.macVolSig != nil && int(s.macVolSig.Peek()) != s.audioVolume {
+		s.macVolSig.Set(float64(s.audioVolume))
+	}
+	if s.devVolSig != nil && s.deviceVol >= 0 && int(s.devVolSig.Peek()) != s.deviceVol {
+		s.devVolSig.Set(float64(s.deviceVol))
+	}
+}
+
+func (s *pluginSurfaceSession) syncTouchSignals() {
+	if s.touchLocalSig != nil && s.touchLocalSig.Peek() != s.touchFeedback {
+		s.touchLocalSig.Set(s.touchFeedback)
+	}
+	if s.touchDeviceSig != nil && s.touchDeviceSig.Peek() != s.showDeviceTouches {
+		s.touchDeviceSig.Set(s.showDeviceTouches)
+	}
+}
+
+func (s *pluginSurfaceSession) stopVolumeTimers() {
+	s.volMu.Lock()
+	if s.macVolTimer != nil {
+		s.macVolTimer.Stop()
+		s.macVolTimer = nil
+	}
+	if s.devVolTimer != nil {
+		s.devVolTimer.Stop()
+		s.devVolTimer = nil
+	}
+	s.volMu.Unlock()
 }
 
 func (s *pluginSurfaceSession) detached() bool {
@@ -200,10 +477,17 @@ func (s *pluginSurfaceSession) closeResources() {
 	cancel := s.cancel
 	conn := s.conn
 	ring := s.ring
+	clipOff := s.clipOff
 	s.cancel = nil
 	s.conn = nil
 	s.ring = nil
+	s.clipOff = nil
 	s.mu.Unlock()
+	s.stopInputQueue()
+	s.stopVolumeTimers()
+	if clipOff != nil {
+		clipOff()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -213,6 +497,85 @@ func (s *pluginSurfaceSession) closeResources() {
 	if ring != nil {
 		_ = ring.Close()
 	}
+}
+
+func (s *pluginSurfaceSession) startInputQueue(owner *app) {
+	s.inputMu.Lock()
+	s.inputClosed = false
+	s.inputQueue = nil
+	s.inputGen++
+	gen := s.inputGen
+	if s.inputCond == nil {
+		s.inputCond = sync.NewCond(&s.inputMu)
+	}
+	s.inputCond.Broadcast()
+	s.inputMu.Unlock()
+	go func() {
+		for {
+			s.inputMu.Lock()
+			for len(s.inputQueue) == 0 && !s.inputClosed && s.inputGen == gen {
+				s.inputCond.Wait()
+			}
+			if s.inputClosed || s.inputGen != gen {
+				s.inputMu.Unlock()
+				return
+			}
+			in := s.inputQueue[0]
+			s.inputQueue = s.inputQueue[1:]
+			s.inputMu.Unlock()
+
+			s.mu.Lock()
+			sid := s.sessionID
+			pid := s.pluginID
+			s.mu.Unlock()
+			if sid == "" {
+				continue
+			}
+			in.SessionID = sid
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = owner.baseClient().Call(ctx, "plugin.surfaceInput", map[string]any{
+				"pluginId": pid,
+				"input":    in,
+			}, nil)
+			cancel()
+		}
+	}()
+}
+
+func (s *pluginSurfaceSession) stopInputQueue() {
+	s.inputMu.Lock()
+	s.inputClosed = true
+	s.inputGen++
+	s.inputQueue = nil
+	if s.inputCond != nil {
+		s.inputCond.Broadcast()
+	}
+	s.inputMu.Unlock()
+}
+
+func (s *pluginSurfaceSession) enqueueInput(in plugin.SurfaceInput) {
+	s.inputMu.Lock()
+	if s.inputClosed {
+		s.inputMu.Unlock()
+		return
+	}
+	// 高频 touch/move 合并同指针最新位置，避免积压拖慢响应。
+	if in.Kind == "touch" && in.Action == "move" && len(s.inputQueue) > 0 {
+		last := &s.inputQueue[len(s.inputQueue)-1]
+		if last.Kind == "touch" && last.Action == "move" && last.PointerID == in.PointerID {
+			*last = in
+			s.inputMu.Unlock()
+			return
+		}
+	}
+	if len(s.inputQueue) > 128 {
+		s.inputQueue = s.inputQueue[len(s.inputQueue)-64:]
+	}
+	s.inputQueue = append(s.inputQueue, in)
+	if s.inputCond != nil {
+		s.inputCond.Signal()
+	}
+	s.inputMu.Unlock()
 }
 
 // pullFrame 仅在主线程调用，确保 CopyFromSHM 的双缓冲切换与 ui.Bitmap.Update / Paint 完全串行无竞态。
@@ -295,40 +658,46 @@ func (a *app) invalidatePluginDeviceWindows() {
 	owner.invalidateDetachedPluginWindows()
 }
 
+func (a *app) findPluginSurfaceBySessionID(sessionID string) *pluginSurfaceSession {
+	owner := a.windowOwner()
+	st := &owner.pluginDev
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if st.docked != nil {
+		st.docked.mu.Lock()
+		match := st.docked.sessionID == sessionID
+		st.docked.mu.Unlock()
+		if match {
+			return st.docked
+		}
+	}
+	for _, slot := range st.detached {
+		if slot != nil && slot.sess != nil {
+			slot.sess.mu.Lock()
+			match := slot.sess.sessionID == sessionID
+			slot.sess.mu.Unlock()
+			if match {
+				return slot.sess
+			}
+		}
+	}
+	return nil
+}
+
 // onPluginSurfaceFrame 在 plugin.subscribe 读协程中被调用，将最新帧拉取与位图更新调度回主线程，
 // 首帧到位时触发保留式视图切换，后续高频帧仅局部重绘不重建控件树。
 func (a *app) onPluginSurfaceFrame(sig plugin.FrameSignal) {
 	owner := a.windowOwner()
-	st := &owner.pluginDev
-	st.mu.RLock()
-	var target *pluginSurfaceSession
-	if st.docked != nil {
-		st.docked.mu.Lock()
-		match := st.docked.sessionID == sig.SessionID
-		st.docked.mu.Unlock()
-		if match {
-			target = st.docked
-		}
-	}
-	if target == nil {
-		for _, slot := range st.detached {
-			if slot != nil && slot.sess != nil {
-				slot.sess.mu.Lock()
-				match := slot.sess.sessionID == sig.SessionID
-				slot.sess.mu.Unlock()
-				if match {
-					target = slot.sess
-					break
-				}
-			}
-		}
-	}
-	st.mu.RUnlock()
+	target := owner.findPluginSurfaceBySessionID(sig.SessionID)
 	if target != nil {
 		t := target
 		owner.runOnMainQuiet(func() {
 			hadBitmap := t.bitmap != nil
+			prevW, prevH := t.frameW, t.frameH
 			if t.pullFrame() {
+				if t.detached() && (t.frameW != prevW || t.frameH != prevH || t.fittedFrameW != t.frameW || t.fittedFrameH != t.frameH) {
+					owner.fitPluginSurfaceWindow(t, false)
+				}
 				if !hadBitmap {
 					t.invalidate(owner)
 				} else {
@@ -337,6 +706,155 @@ func (a *app) onPluginSurfaceFrame(sig plugin.FrameSignal) {
 			}
 		})
 	}
+}
+
+func (a *app) onPluginSurfaceState(st plugin.SurfaceState) {
+	owner := a.windowOwner()
+	target := owner.findPluginSurfaceBySessionID(st.SessionID)
+	if target == nil {
+		return
+	}
+	owner.runOnMainQuiet(func() {
+		needFullInvalidate := false
+		if st.FPS != nil {
+			target.fps = *st.FPS
+			target.hasFPS = true
+		} else if st.Disconnected {
+			target.fps = 0
+			target.hasFPS = false
+		}
+		if st.Width > 0 && st.Height > 0 {
+			sizeChanged := target.frameW != st.Width || target.frameH != st.Height
+			target.frameW = st.Width
+			target.frameH = st.Height
+			if sizeChanged && target.detached() {
+				owner.fitPluginSurfaceWindow(target, false)
+			}
+		}
+		if st.ScreenState != "" && target.screenState != st.ScreenState {
+			target.screenState = st.ScreenState
+		}
+		if st.DisplayOff != nil {
+			target.displayOff = *st.DisplayOff
+		}
+		if st.AudioOn != nil {
+			target.audioOn = *st.AudioOn
+		}
+		if st.AudioVolume != nil {
+			target.audioVolume = *st.AudioVolume
+		}
+		if st.AudioError != nil {
+			target.audioErr = *st.AudioError
+		}
+		if st.DeviceVolume != nil {
+			target.deviceVol = *st.DeviceVolume
+		}
+		if st.DeviceVolumeMax != nil {
+			target.deviceVolMax = *st.DeviceVolumeMax
+		}
+		target.syncAudioSignals()
+		if st.Recording != nil {
+			target.recording = *st.Recording
+			target.recordElapsedSec = st.RecordingElapsedSec
+		}
+		if st.ClipboardMode != "" {
+			target.clipboardMode = st.ClipboardMode
+		}
+		if st.ClipboardText != "" {
+			target.lastRemoteClip = st.ClipboardText
+			target.lastRemoteAt = time.Now()
+			mygo.Clipboard.WriteText(st.ClipboardText)
+			target.setStatus(L().DeviceClipboardSynced())
+		}
+		if st.TouchFeedback != nil {
+			target.touchFeedback = *st.TouchFeedback
+		}
+		if st.ShowDeviceTouches != nil {
+			target.showDeviceTouches = *st.ShowDeviceTouches
+		}
+		target.syncTouchSignals()
+		if st.ProxyActive != nil {
+			target.proxyActive = *st.ProxyActive
+		}
+		if st.SettingsNeedReconnect != nil {
+			target.settingsNeedReconnect = *st.SettingsNeedReconnect
+		}
+		if st.QualityFallback != "" {
+			target.qualityFallback = st.QualityFallback
+		}
+		if st.EncoderName != "" {
+			target.encoderName = st.EncoderName
+		}
+		if st.AIActive != nil {
+			target.aiActive = *st.AIActive
+		}
+		if st.Throttle != nil {
+			target.throttleActive = st.Throttle.Active
+			target.throttlePreset = st.Throttle.Preset
+			target.throttleDownKBps = st.Throttle.DownKBps
+			target.throttleUpKBps = st.Throttle.UpKBps
+			target.throttleLatency = st.Throttle.LatencyMs
+			target.throttleJitter = st.Throttle.JitterMs
+			target.throttleDropPct = st.Throttle.DropPct
+			target.throttleOffline = st.Throttle.Offline
+			target.throttleUpstream = st.Throttle.Upstream
+			target.throttleDownRate = st.Throttle.DownRateBps
+			target.throttleUpRate = st.Throttle.UpRateBps
+			target.throttleConns = st.Throttle.ActiveConns
+		}
+		if st.BusyMessage != "" || target.busyMessage != "" {
+			target.busyMessage = st.BusyMessage
+			target.busyProgress = st.BusyProgress
+			target.canCancelBusy = st.CanCancel
+		}
+		if st.StatusMessage != "" {
+			target.setStatus(st.StatusMessage)
+		}
+		if st.Disconnected {
+			if !target.disconnected {
+				needFullInvalidate = true
+			}
+			target.disconnected = true
+			if st.Error != "" {
+				target.err = errtext.Message(st.Error)
+			}
+		}
+		target.bumpState(owner)
+		if needFullInvalidate {
+			target.invalidate(owner)
+		}
+	})
+}
+
+func (a *app) onPluginSurfaceCursor(cur plugin.SurfaceCursor) {
+	owner := a.windowOwner()
+	target := owner.findPluginSurfaceBySessionID(cur.SessionID)
+	if target == nil {
+		return
+	}
+	owner.runOnMainQuiet(func() {
+		if cur.Kind == "clear" {
+			target.aiCursor = nil
+			target.aiActive = false
+			target.bumpState(owner)
+			return
+		}
+		cp := cur
+		target.aiActive = true
+		target.aiCursor = &cp
+		dur := 900 * time.Millisecond
+		if cur.DurationMs > 0 {
+			dur = time.Duration(cur.DurationMs)*time.Millisecond + 450*time.Millisecond
+		}
+		target.aiCursorUntil = time.Now().Add(dur)
+		target.bumpState(owner)
+		afterUI(dur+50*time.Millisecond, func() {
+			if target.aiCursor == &cp && !time.Now().Before(target.aiCursorUntil) {
+				target.aiCursor = nil
+				target.bumpState(owner)
+			}
+		})
+	})
 }
 
 // refreshPluginDevices 从本机 possed 聚合所有已启用设备插件的在线与离线设备列表。
@@ -492,16 +1010,26 @@ func (a *app) reconnectPluginSurface(sess *pluginSurfaceSession) {
 	oldCancel := sess.cancel
 	oldConn := sess.conn
 	oldRing := sess.ring
+	oldClipOff := sess.clipOff
 	sess.cancel = nil
 	sess.conn = nil
 	sess.ring = nil
+	sess.clipOff = nil
 	sess.sessionID = ""
 	sess.closed = false
 	sess.loading = true
+	sess.disconnected = false
 	sess.err = ""
+	sess.hasFPS = false
+	sess.fps = 0
 	ctx, cancel := context.WithCancel(context.Background())
 	sess.cancel = cancel
 	sess.mu.Unlock()
+	sess.stopInputQueue()
+	sess.stopVolumeTimers()
+	if oldClipOff != nil {
+		oldClipOff()
+	}
 	if oldCancel != nil {
 		oldCancel()
 	}
@@ -511,7 +1039,8 @@ func (a *app) reconnectPluginSurface(sess *pluginSurfaceSession) {
 	if oldRing != nil {
 		_ = oldRing.Close()
 	}
-	sess.buf = pluginSurfaceBuffer{}
+	sess.buf.Reset()
+	sess.bumpState(owner)
 	sess.invalidate(owner)
 	owner.connectPluginSurface(ctx, sess)
 }
@@ -586,7 +1115,76 @@ func (a *app) connectPluginSurface(ctx context.Context, sess *pluginSurfaceSessi
 		sess.err = ""
 		sess.mu.Unlock()
 
+		sess.startInputQueue(owner)
+
+		// 所有 UI 字段更新和剪贴板全局监听器注册均切回主线程，避免与渲染线程竞态及重连泄漏。
 		owner.runOnMain(func() {
+			sess.mu.Lock()
+			if sess.closed || ctx.Err() != nil || sess.conn != conn {
+				sess.mu.Unlock()
+				return
+			}
+			prevClip := sess.clipOff
+			sess.clipOff = nil
+			sess.mu.Unlock()
+			if prevClip != nil {
+				prevClip()
+			}
+
+			sess.disconnected = false
+			sess.screenState = "normal"
+			sess.audioOn = res.AudioOn
+			sess.audioVolume = cmp.Or(res.AudioVolume, 100)
+			sess.audioErr = ""
+			sess.deviceVol = res.DeviceVolume
+			sess.deviceVolMax = cmp.Or(res.DeviceVolumeMax, 15)
+			sess.displayOff = res.DisplayOff
+			sess.clipboardMode = cmp.Or(res.ClipboardMode, "bidirectional")
+			sess.touchFeedback = res.TouchFeedback
+			sess.showDeviceTouches = res.ShowDeviceTouches
+			sess.proxyActive = res.ProxyActive
+			sess.encoderName = res.EncoderName
+			sess.settingsNeedReconnect = false
+			sess.qualityFallback = ""
+			sess.hasFPS = false
+			sess.fps = 0
+			sess.syncAudioSignals()
+			sess.syncTouchSignals()
+
+			if res.SupportsClipboard && res.ToolbarLayout == "right" {
+				off := mygo.Clipboard.OnChanged(func() {
+					sess.mu.Lock()
+					closed := sess.closed || sess.conn != conn
+					sess.mu.Unlock()
+					if closed || sess.disconnected {
+						return
+					}
+					if sess.clipboardMode != "bidirectional" && sess.clipboardMode != "send" {
+						return
+					}
+					text := mygo.Clipboard.ReadText()
+					if text == "" {
+						return
+					}
+					if text == sess.lastRemoteClip && time.Since(sess.lastRemoteAt) < 4*time.Second {
+						return
+					}
+					owner.sendSurfaceInput(sess, plugin.SurfaceInput{
+						Kind:   "paste",
+						Action: "sync_only",
+						Text:   text,
+					})
+				})
+				sess.mu.Lock()
+				if sess.closed || ctx.Err() != nil || sess.conn != conn {
+					sess.mu.Unlock()
+					off()
+				} else {
+					sess.clipOff = off
+					sess.mu.Unlock()
+				}
+			}
+			sess.bumpState(owner)
 			sess.invalidate(owner)
 		})
 
@@ -690,6 +1288,82 @@ func (a *app) cancelSurfaceGesture(s *pluginSurfaceSession) {
 	a.sendSurfaceTouch(s, "cancel", g.last, g.size, g.mode)
 }
 
+// fitPluginSurfaceWindow 按当前手机画面比例贴合独立窗口或主窗内嵌面板宽度，并更新 macOS 独立窗等比拉伸锁定。
+func (a *app) fitPluginSurfaceWindow(s *pluginSurfaceSession, forceResize bool) {
+	if s == nil {
+		return
+	}
+	owner := a.windowOwner()
+	fw, fh := s.frameW, s.frameH
+	if (fw <= 0 || fh <= 0) && s.lastFrame != nil {
+		b := s.lastFrame.Bounds()
+		fw, fh = b.Dx(), b.Dy()
+	}
+	if fw <= 0 || fh <= 0 {
+		return
+	}
+	chromeH := float64(titleHeight()) + float64(deviceStatusBarHeight()) + 2
+	chromeW := 0.0
+	s.mu.Lock()
+	if s.result.ToolbarLayout == "right" {
+		chromeW = float64(deviceRightRailWidth()) + 1
+	}
+	s.mu.Unlock()
+
+	if s.detachedWin != nil && s.detachedWin.win != nil {
+		if !forceResize && s.fittedFrameW == fw && s.fittedFrameH == fh {
+			return
+		}
+		win := s.detachedWin.win
+		curW, curH := win.ContentSize()
+		if curH <= 0 {
+			curH = 760
+		}
+		targetH := curH
+		// 若手机发生竖屏 <-> 横屏旋转，按视觉面积切换目标高度避免画面被压扁
+		if s.fittedFrameW > 0 && s.fittedFrameH > 0 {
+			wasPortrait := s.fittedFrameH > s.fittedFrameW
+			nowPortrait := fh > fw
+			if wasPortrait != nowPortrait {
+				if nowPortrait {
+					targetH = min(max(curW, 640), 900)
+				} else {
+					targetH = min(max(int(float64(curW)*0.9), 380), 560)
+				}
+			}
+		}
+		canvasH := max(float64(targetH)-chromeH, 240)
+		targetW := int(math.Round(canvasH*float64(fw)/float64(fh) + chromeW))
+		if targetW > 1200 {
+			targetW = 1200
+			targetH = int(math.Round((float64(targetW)-chromeW)*float64(fh)/float64(fw) + chromeH))
+		}
+		if targetW < 240 {
+			targetW = 240
+			targetH = int(math.Round((float64(targetW)-chromeW)*float64(fh)/float64(fw) + chromeH))
+		}
+		targetH = min(max(targetH, 320), 1100)
+		s.fittedFrameW, s.fittedFrameH = fw, fh
+		win.SetContentSize(targetW, targetH)
+		win.SetAspectRatio(float64(targetW) / float64(targetH))
+		return
+	}
+
+	if !forceResize || owner.win == nil {
+		return
+	}
+	_, winH := owner.win.ContentSize()
+	if winH <= 0 {
+		return
+	}
+	canvasH := max(float64(winH)-chromeH, 240)
+	targetW := float32(math.Round(canvasH*float64(fw)/float64(fh) + chromeW))
+	targetW = min(max(targetW, deviceDockMin()), deviceDockMax())
+	owner.state.SurfaceDockWidth = targetW
+	owner.saveState()
+	owner.markLayoutDirty()
+}
+
 func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 	owner := a.windowOwner()
 	st := &owner.pluginDev
@@ -702,15 +1376,32 @@ func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 	st.detached = append(st.detached, slot)
 	st.mu.Unlock()
 	s.detachedWin = slot
+	s.fittedFrameW, s.fittedFrameH = 0, 0
 	owner.restoreMainTermFocus()
 
 	if owner.win != nil {
+		// 按手机实际宽高比贴合初始独立窗宽度，消除画面两侧多余黑边
+		winH := 760
+		winW := 400
+		if s.frameW > 0 && s.frameH > 0 {
+			canvasH := float64(winH) - float64(titleHeight()) - float64(deviceStatusBarHeight()) - 2
+			railW := 0.0
+			s.mu.Lock()
+			if s.result.ToolbarLayout == "right" {
+				railW = float64(deviceRightRailWidth()) + 1
+			}
+			s.mu.Unlock()
+			if canvasH > 200 {
+				fitted := int(math.Round(canvasH*float64(s.frameW)/float64(s.frameH) + railW))
+				winW = min(max(fitted, 240), 960)
+			}
+		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:                cmp.Or(s.deviceName, s.deviceID, appL().DeviceGroupTitle()),
-			Width:                400,
-			Height:               760,
-			MinWidth:             300,
-			MinHeight:            420,
+			Width:                winW,
+			Height:               winH,
+			MinWidth:             240,
+			MinHeight:            360,
 			Hidden:               true,
 			StateKey:             s.stateKey,
 			TitleBarStyle:        mygo.TitleBarHidden,
@@ -718,6 +1409,39 @@ func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 			Content:              ui.View(func() { owner.pluginDetachedView(slot) }),
 		})
 		slot.win = win
+		var resizeMu sync.Mutex
+		var resizeTimer *time.Timer
+		win.OnResize(func() {
+			// 拖拽拉伸结束后微调一次锁定比例，避免固定标题栏/侧栏高度在大跨度缩放下累积黑边
+			resizeMu.Lock()
+			if resizeTimer != nil {
+				resizeTimer.Stop()
+			}
+			resizeTimer = time.AfterFunc(220*time.Millisecond, func() {
+				owner.runOnMainQuiet(func() {
+					if slot.closing || slot.win == nil || slot.sess == nil || slot.sess.frameW <= 0 || slot.sess.frameH <= 0 {
+						return
+					}
+					_, h := slot.win.ContentSize()
+					if h <= 0 {
+						return
+					}
+					chromeH := float64(titleHeight()) + float64(deviceStatusBarHeight()) + 2
+					chromeW := 0.0
+					slot.sess.mu.Lock()
+					if slot.sess.result.ToolbarLayout == "right" {
+						chromeW = float64(deviceRightRailWidth()) + 1
+					}
+					slot.sess.mu.Unlock()
+					canvasH := max(float64(h)-chromeH, 200)
+					idealW := canvasH*float64(slot.sess.frameW)/float64(slot.sess.frameH) + chromeW
+					if idealW >= 240 && h > 0 {
+						slot.win.SetAspectRatio(idealW / float64(h))
+					}
+				})
+			})
+			resizeMu.Unlock()
+		})
 		win.OnShow(func() {
 			slot.shown = true
 			owner.invalidateWin(win)
@@ -738,6 +1462,11 @@ func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 		win.OnHide(func() { slot.shown = false })
 		win.OnMinimize(func() { slot.shown = false })
 		win.OnClosed(func() {
+			resizeMu.Lock()
+			if resizeTimer != nil {
+				resizeTimer.Stop()
+			}
+			resizeMu.Unlock()
 			slot.closing = true
 			slot.shown = false
 			slot.hiddenBySS = false
@@ -748,6 +1477,7 @@ func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 		if !owner.screenSaverBlocking() {
 			slot.hiddenBySS = false
 			win.Show()
+			owner.fitPluginSurfaceWindow(s, true)
 			win.Focus()
 		} else {
 			slot.shown = false
@@ -826,10 +1556,11 @@ func (a *app) pluginDetachedView(slot *pluginDetachedWindow) {
 	})
 	if slot != nil {
 		owner.sysMenuViewFor(&slot.sysMenu)
+		a.pluginDeviceDialogsFor(slot.win)
 	} else {
 		owner.sysMenuView()
+		a.pluginDeviceDialogsFor(owner.win)
 	}
-	a.pluginDeviceDialogs()
 }
 
 // deviceAwareWebAccel 在设备画布或独立设备窗聚焦时让出 ⌘R/⌘⇧R，避免菜单快捷键抢走设备重连/录屏。
@@ -931,15 +1662,23 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 		} else if len(st.devices) == 0 {
 			mutedText(m.DeviceEmpty(), style.Padding(4, 2))
 		} else {
-			// 按平台分组展示（Android / iOS / 其他）
+			// 按平台分组展示在线设备，历史离线设备单独折叠在底部
 			var platforms []string
 			grouped := map[string][]plugin.DeviceInfo{}
+			var offlineHistory []plugin.DeviceInfo
 			for _, d := range st.devices {
+				if d.Offline {
+					offlineHistory = append(offlineHistory, d)
+					continue
+				}
 				plat := cmp.Or(d.Platform, "device")
 				if _, ok := grouped[plat]; !ok {
 					platforms = append(platforms, plat)
 				}
 				grouped[plat] = append(grouped[plat], d)
+			}
+			if len(platforms) == 0 && len(offlineHistory) == 0 {
+				mutedText(m.DeviceEmpty(), style.Padding(4, 2))
 			}
 			for _, plat := range platforms {
 				label := strings.ToUpper(plat)
@@ -953,7 +1692,7 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 					for _, dev := range grouped[plat] {
 						d := dev
 						sess := owner.findPluginSurfaceByDevice(d.PluginID, d.ID)
-						active := sess != nil && sess.err == ""
+						active := sess != nil && sess.err == "" && !sess.disconnected
 						row := ui.Row().Key("pdev-"+d.PluginID+"-"+d.ID).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).
 							Role(ui.RoleButton).Label(cmp.Or(d.Name, d.ID)).Tooltip(d.ID)
 						switch {
@@ -974,7 +1713,11 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(dotColor), style.NoShrink(true))
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 								bodyText(cmp.Or(d.Name, d.ID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"))
-								mutedText(cmp.Or(d.OSVersion, d.Kind, d.State), style.SingleLine(true), style.Ellipsis("…"))
+								sub := cmp.Or(errtext.Message(d.StatusHint), strings.TrimSpace(d.OSVersion+" · "+d.Kind), d.State)
+								if d.StatusHint == "" && d.OSVersion == "" {
+									sub = cmp.Or(d.Kind, d.State)
+								}
+								mutedText(sub, style.SingleLine(true), style.Ellipsis("…"))
 							})
 							if d.State == "shutdown" && d.Platform == "ios" {
 								textButton(m.DeviceBoot()).Key("pdev-boot-" + d.ID).Disabled(st.bootingID != "").OnClick(func() {
@@ -995,6 +1738,30 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 								owner.markDirty()
 							})
 						}
+					}
+				})
+			}
+			if len(offlineHistory) > 0 {
+				mutedText(m.DeviceOfflineHistory(), style.FontWeight(style.Weight(fwMedium)), style.Padding(6, 4, 2, 4))
+				ui.Column().Style(style.Gap(2)).Children(func() {
+					for _, dev := range offlineHistory {
+						d := dev
+						row := toolListRow("poff-"+d.ManagedID, 8, pal)
+						row.Children(func() {
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(pal.faint), style.NoShrink(true))
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+								mutedText(cmp.Or(d.Name, d.ID), style.SingleLine(true), style.Ellipsis("…"))
+								mutedText(cmp.Or(d.OSVersion, d.Kind), style.SingleLine(true), style.Ellipsis("…"))
+							})
+							if d.Kind == "wifi" && strings.Contains(d.ID, ":") {
+								textButton(m.DeviceWirelessConnect()).Key("poff-conn-" + d.ManagedID).OnClick(func() {
+									owner.connectWirelessAddress(d.ID)
+								})
+							}
+							iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("poff-del-" + d.ManagedID).OnClick(func() {
+								owner.deleteOfflineDeviceHistory(d.ManagedID)
+							})
+						})
 					}
 				})
 			}
@@ -1166,7 +1933,8 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 				}
 				ui.Box().Style(style.Grow(1), style.MinWidth(0))
 				if s.detached() {
-					pin := iconButtonSized(iconPin, m.DevicePin(), compactBox(), smallIcon()).Key("dev-pin")
+					pin := iconButtonSized(iconPin, m.DevicePin(), sz(32), deviceRailIconSize()).Key("dev-pin").
+						Style(style.TextColor(style.Palette.Text))
 					if s.pinned {
 						pin.Style(style.Background(pal.tint))
 					}
@@ -1177,107 +1945,240 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 							owner.markDirty()
 						}
 					})
-					iconButtonSized(iconPanelRight, m.DeviceDock(), compactBox(), smallIcon()).Key("dev-dock-btn").OnClick(func() {
-						owner.dockPluginSurface(s)
-					})
+					iconButtonSized(iconPanelRight, m.DeviceDock(), sz(32), deviceRailIconSize()).Key("dev-dock-btn").
+						Style(style.TextColor(style.Palette.Text)).
+						OnClick(func() {
+							owner.dockPluginSurface(s)
+						})
 				} else {
-					iconButtonSized(iconOpen, m.DeviceDetach(), compactBox(), smallIcon()).Key("dev-detach-btn").OnClick(func() {
-						owner.detachPluginSurface(s)
-					})
-					iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("dev-close-btn").OnClick(func() {
-						owner.closePluginSurface(s)
-					})
+					iconButtonSized(iconOpen, m.DeviceDetach(), sz(32), deviceRailIconSize()).Key("dev-detach-btn").
+						Style(style.TextColor(style.Palette.Text)).
+						OnClick(func() {
+							owner.detachPluginSurface(s)
+						})
+					iconButtonSized(iconClose, m.CommonClose(), sz(32), deviceRailIconSize()).Key("dev-close-btn").
+						Style(style.TextColor(style.Palette.Text)).
+						OnClick(func() {
+							owner.closePluginSurface(s)
+						})
 				}
 			})
 		})
 		hline()
 
-		// 中央画布区（按状态分流，画布就绪后保持节点稳定不随高频帧重建）
-		ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Background(pal.canvas)).Children(func() {
-			type canvasPhase struct {
-				phase   int // 0=connecting, 1=error, 2=canvas
-				errText string
-				sid     string
-			}
-			ui.DynamicOn(func() canvasPhase {
-				owner.sigs.track()
-				s.pullFrame()
-				s.mu.Lock()
-				loading := s.loading
-				errText := s.err
-				sid := s.sessionID
-				s.mu.Unlock()
-				switch {
-				case errText != "":
-					return canvasPhase{phase: 1, errText: errText}
-				case loading || s.bitmap == nil:
-					return canvasPhase{phase: 0, sid: sid}
-				default:
-					return canvasPhase{phase: 2, sid: sid}
+		// 中央区域：当插件声明右侧工具栏（AndroidMirror 风格）时，左画布 + 右 44px 竖向工具栏；
+		// 其他插件（如 iOS）继续保持全宽画布 + 底部工具栏。
+		ui.Row().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
+			// 视频画布区用纯黑底色承接手机屏幕，避免窗口微调比例时左右露出灰黑条
+			ui.Box().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(style.RGB(0, 0, 0))).Children(func() {
+				type canvasPhase struct {
+					phase   int // 0=connecting, 1=error(no frame), 2=canvas
+					errText string
+					sid     string
 				}
-			}, func(cp canvasPhase) {
-				switch cp.phase {
-				case 1:
-					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(cardPad), style.Gap(pageGap)).Children(func() {
-						ui.Icon(iconPhone).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.TextMuted))
-						smallText(cp.errText, style.Palette.Danger)
-						textButton(m.CommonRetry()).Key("dev-retry").OnClick(func() {
-							owner.reconnectPluginSurface(s)
+				ui.DynamicOn(func() canvasPhase {
+					owner.sigs.track()
+					s.pullFrame()
+					s.mu.Lock()
+					loading := s.loading
+					errText := s.err
+					sid := s.sessionID
+					s.mu.Unlock()
+					switch {
+					case errText != "" && s.bitmap == nil:
+						return canvasPhase{phase: 1, errText: errText}
+					case loading || s.bitmap == nil:
+						return canvasPhase{phase: 0, sid: sid}
+					default:
+						return canvasPhase{phase: 2, sid: sid}
+					}
+				}, func(cp canvasPhase) {
+					switch cp.phase {
+					case 1:
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(cardPad), style.Gap(pageGap)).Children(func() {
+							ui.Icon(iconPhone).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.TextMuted))
+							smallText(cp.errText, style.Palette.Danger)
+							textButton(m.CommonRetry()).Key("dev-retry").OnClick(func() {
+								owner.reconnectPluginSurface(s)
+							})
 						})
-					})
-				case 0:
-					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
-						bodyText(m.DeviceConnecting(), style.TextColor(style.Palette.TextMuted))
-					})
-					if cp.sid != "" {
-						var cancel func()
-						var poll func()
-						poll = func() {
-							if s.pullFrame() {
-								s.invalidate(owner)
-								return
+					case 0:
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+							bodyText(m.DeviceConnecting(), style.TextColor(style.Palette.TextMuted))
+						})
+						if cp.sid != "" {
+							var cancel func()
+							var poll func()
+							poll = func() {
+								if s.pullFrame() {
+									s.invalidate(owner)
+									return
+								}
+								cancel = afterUI(80*time.Millisecond, poll)
 							}
 							cancel = afterUI(80*time.Millisecond, poll)
+							ui.OnCleanup(func() {
+								if cancel != nil {
+									cancel()
+								}
+							})
 						}
-						cancel = afterUI(80*time.Millisecond, poll)
-						ui.OnCleanup(func() {
-							if cancel != nil {
-								cancel()
+					default:
+						s.mu.Lock()
+						res := s.result
+						s.mu.Unlock()
+						owner.drawPluginSurfaceCanvas(s, res)
+					}
+				})
+
+				// 画面状态遮罩层：断连重连 / 息屏唤醒 / 隐私保护（FLAG_SECURE），仅订阅当前会话信号。
+				ui.Dynamic(func() {
+					s.trackState()
+					if s.bitmap == nil {
+						return
+					}
+					switch {
+					case s.disconnected || s.err != "":
+						ov := ui.Column().Key("ov-disconnected").Style(
+							style.Position(style.Absolute),
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+							style.Background(pal.scrim),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Padding(cardPad),
+							style.Gap(8),
+						)
+						// 消费断连遮罩背景的点击与滚轮，避免穿透命中下层画布。
+						ov.OnPointer(func(ui.PointerEvent) {})
+						ov.OnScroll(func(ui.ScrollEvent) bool { return true })
+						ov.Children(func() {
+							ui.Icon(iconPhone).Style(style.FontSize(tileMedium()), style.TextColor(white))
+							bodyText(m.DeviceDisconnectedTitle(), style.TextColor(white), style.FontWeight(style.Weight(fwMedium)))
+							if s.err != "" {
+								smallText(s.err, style.Palette.Danger)
 							}
+							pressable(accentButton(m.DeviceControlReconnect())).Key("ov-reconnect").OnClick(func() {
+								owner.reconnectPluginSurface(s)
+							})
+						})
+					case s.screenState == "off":
+						ov := ui.Column().Key("ov-screen-off").Style(
+							style.Position(style.Absolute),
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Padding(cardPad),
+						).Role(ui.RoleButton).Label(m.DeviceScreenWake())
+						ov.OnClick(func() {
+							owner.invokeSurfaceAction(s, "wake")
+						})
+						ov.Children(func() {
+							// 居中圆角息屏浮卡：点按任意区域直接唤醒，不放厚重大按钮
+							ui.Column().Style(
+								style.MinWidth(sz(156)),
+								style.Padding(16),
+								style.Gap(8),
+								style.Radius(rCard),
+								style.Background(pal.band),
+								style.BorderWidth(hairline),
+								style.BorderColor(pal.line),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Hover(style.Background(pal.wash)),
+								hoverColorTransition,
+							).Children(func() {
+								ui.Icon(iconMoonZzz).Style(style.FontSize(tileMedium()), style.TextColor(white))
+								bodyText(m.DeviceScreenOffTitle(), style.TextColor(white), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+								smallText(m.DeviceScreenOffHint(), style.Palette.TextMuted, style.SingleLine(true))
+							})
+						})
+					case s.screenState == "protected":
+						ui.Column().Key("ov-protected").Style(
+							style.Position(style.Absolute),
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Padding(cardPad),
+						).IgnoreInput(true).Children(func() {
+							ui.Column().Style(
+								style.MinWidth(sz(156)),
+								style.Padding(16),
+								style.Gap(8),
+								style.Radius(rCard),
+								style.Background(pal.band),
+								style.BorderWidth(hairline),
+								style.BorderColor(pal.line),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+							).Children(func() {
+								ui.Icon(iconLock).Style(style.FontSize(tileMedium()), style.TextColor(white))
+								bodyText(m.DeviceScreenProtectedTitle(), style.TextColor(white), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+								smallText(m.DeviceScreenProtectedHint(), style.Palette.TextMuted, style.SingleLine(true))
+							})
 						})
 					}
-				default:
+				})
+
+				// 本地触点/双指反馈 + Agent 虚拟点击/滑动光标叠层
+				owner.drawSurfaceOverlayMarks(s)
+
+				// 仅非右侧栏布局显示顶部浮层 toast（右侧栏布局已在底部状态栏展示，避免重复）
+				owner.reactive(func() {
+					s.trackState()
 					s.mu.Lock()
-					res := s.result
+					isRightRail := s.result.ToolbarLayout == "right"
 					s.mu.Unlock()
-					owner.drawPluginSurfaceCanvas(s, res)
-				}
+					if isRightRail {
+						return
+					}
+					if s.status != "" && time.Now().Before(s.statusUntil) {
+						toast := ui.Box().Style(style.Position(style.Absolute), style.Top(8), style.Left(pageGap), style.Padding(4, 8)).IgnoreInput(true)
+						if s.statusAnimatedUntil.Equal(s.statusUntil) {
+							floatingStatic(toast)
+						} else {
+							s.statusAnimatedUntil = s.statusUntil
+							floating(toast)
+						}
+						toast.Children(func() {
+							smallText(s.status, style.Palette.Text, style.SingleLine(true))
+						})
+						ui.OnCleanup(c.After(250*time.Millisecond, owner.markDirty))
+					} else {
+						s.statusAnimatedUntil = time.Time{}
+					}
+				})
+				ui.DynamicOn(func() *pluginCapturePreview {
+					owner.sigs.track()
+					return s.preview
+				}, func(pv *pluginCapturePreview) {
+					if pv != nil {
+						owner.drawPluginCapturePreview(s)
+					}
+				})
 			})
 
-			owner.reactive(func() {
-				if s.status != "" && time.Now().Before(s.statusUntil) {
-					toast := ui.Box().Style(style.Position(style.Absolute), style.Top(8), style.Left(pageGap), style.Padding(4, 8)).IgnoreInput(true)
-					if s.statusAnimatedUntil.Equal(s.statusUntil) {
-						floatingStatic(toast)
-					} else {
-						s.statusAnimatedUntil = s.statusUntil
-						floating(toast)
-					}
-					toast.Children(func() {
-						smallText(s.status, style.Palette.Text, style.SingleLine(true))
-					})
-					ui.OnCleanup(c.After(250*time.Millisecond, owner.markDirty))
-				} else {
-					s.statusAnimatedUntil = time.Time{}
-				}
-			})
-			ui.DynamicOn(func() *pluginCapturePreview {
+			// 右侧 44px 竖向工具栏（AndroidMirror 风格）
+			ui.DynamicOn(func() string {
 				owner.sigs.track()
-				return s.preview
-			}, func(pv *pluginCapturePreview) {
-				if pv != nil {
-					owner.drawPluginCapturePreview(s)
+				s.mu.Lock()
+				layout := s.result.ToolbarLayout
+				sid := s.sessionID
+				s.mu.Unlock()
+				if layout == "right" && sid != "" {
+					return sid
 				}
+				return ""
+			}, func(sid string) {
+				if sid == "" {
+					return
+				}
+				s.mu.Lock()
+				res := s.result
+				s.mu.Unlock()
+				owner.drawPluginSurfaceRightRail(s, res)
 			})
 		})
 
@@ -1286,26 +2187,31 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 			owner.pluginApprovalBar(s.pluginID, s.deviceID)
 		})
 
-		// 底部工具条与快捷文本输入
+		// 底部栏：右侧竖栏模式渲染 AndroidMirror 风格状态栏（含右下角 FPS）；否则渲染传统底栏
 		ui.DynamicOn(func() string {
 			owner.sigs.track()
 			s.mu.Lock()
-			ok := s.err == "" && !s.loading && s.sessionID != ""
+			ok := !s.loading && s.sessionID != ""
 			sid := s.sessionID
+			layout := s.result.ToolbarLayout
 			s.mu.Unlock()
 			if !ok {
 				return ""
 			}
-			return sid
-		}, func(sid string) {
-			if sid == "" {
+			return layout + ":" + sid
+		}, func(key string) {
+			if key == "" {
 				return
 			}
 			s.mu.Lock()
 			res := s.result
 			s.mu.Unlock()
-			hline()
-			owner.drawPluginSurfaceToolbar(s, res)
+			if res.ToolbarLayout == "right" {
+				owner.drawPluginSurfaceBottomBar(s, true)
+			} else if s.err == "" {
+				hline()
+				owner.drawPluginSurfaceToolbar(s, res)
+			}
 		})
 	})
 }
@@ -1335,28 +2241,51 @@ func mirrorSurfacePoint(pt, size image.Point, mode surfaceGestureMode) image.Poi
 func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
 	owner := a.windowOwner()
 	_, pal := curPalette()
-	screen := ui.Box().Key("dev-screen-"+s.deviceID).Style(style.Width(style.Fill), style.Height(style.Fill)).Ref(&s.screenRef).Focusable()
+	screen := ui.Box().Key("dev-screen-"+s.deviceID).Style(style.Width(style.Fill), style.Height(style.Fill)).Ref(&s.screenRef).
+		TextClient(&surfaceTextClient{owner: owner, sess: s, res: res})
 	screen.OnFocus(func(on bool) {
 		s.screenFocused = on
 		owner.refreshMenu()
 	})
 	dropHotSig := ui.NewSignal(s.dropHot)
+	dropZoneSig := ui.NewSignal(s.dropZone)
 	if res.Drop.Enabled {
-		dropOpts := transfer.DropOptions{
-			Formats:    []transfer.Format{transfer.FileList, transfer.URIList},
-			Operations: transfer.Copy,
-		}
-		screen.OnDataDragOver(func(_ transfer.Offer, over bool) {
+		// 使用成套 OnFileDragOver + OnFileDragMove + OnFileDrop，确保双热区悬停位置实时触发。
+		screen.OnFileDragOver(func(over bool) {
 			s.dropHot = over
 			dropHotSig.Set(over)
+			if !over {
+				s.dropZone = ""
+				dropZoneSig.Set("")
+			}
 		})
-		screen.OnDataDrop(dropOpts, func(drop transfer.Drop) {
+		screen.OnFileDragMove(func(at ui.Point) {
+			if !res.Drop.DualZones {
+				return
+			}
+			box := s.screenRef.Bounds()
+			_, ly, ok := s.screenRef.WindowToLocal(at.X, at.Y)
+			if !ok {
+				ly = at.Y - box.Y
+			}
+			zone := "bottom"
+			if box.H > 0 && ly < box.H/2 {
+				zone = "top"
+			}
+			if s.dropZone != zone {
+				s.dropZone = zone
+				dropZoneSig.Set(zone)
+			}
+		})
+		screen.OnFileDrop(func(paths []string) {
 			s.dropHot = false
 			dropHotSig.Set(false)
-			if paths, err := drop.Data.Files(); err == nil && len(paths) > 0 {
-				zone := ""
-				if res.Drop.DualZones {
-					zone = cmp.Or(s.dropZone, "bottom")
+			zone := cmp.Or(s.dropZone, "bottom")
+			s.dropZone = ""
+			dropZoneSig.Set("")
+			if len(paths) > 0 {
+				if isAPKFileList(paths) || !res.Drop.DualZones {
+					zone = ""
 				}
 				owner.sendSurfaceInput(s, plugin.SurfaceInput{
 					Kind:     "drop",
@@ -1369,11 +2298,50 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 
 	screen.Children(func() {
 		ui.Image(s.bitmap).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
-		ui.Show(func() bool { return dropHotSig.Get() && res.Drop.Enabled }, func() {
-			ui.Column().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.scrim), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
-				if res.Drop.DualZones {
-					bodyText(cmp.Or(res.Drop.TopZoneLabel, "Photos")+" / "+cmp.Or(res.Drop.BottomZoneLabel, "Downloads"), style.TextColor(white))
+		ui.Dynamic(func() {
+			if !dropHotSig.Get() || !res.Drop.Enabled {
+				return
+			}
+			m := L()
+			curZone := dropZoneSig.Get()
+			if !res.Drop.DualZones {
+				label := m.DeviceDropInstallAPK()
+				if res.Drop.AcceptDirs {
+					label = m.DeviceToolUpload()
 				}
+				ui.Column().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.scrim), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).IgnoreInput(true).Children(func() {
+					ui.Icon(iconPlus).Style(style.FontSize(tileMedium()), style.TextColor(white))
+					bodyText(label, style.TextColor(white), style.FontWeight(style.Weight(fwMedium)))
+				})
+				return
+			}
+			ui.Column().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.scrim), style.Padding(12), style.Gap(8)).IgnoreInput(true).Children(func() {
+				topActive := curZone == "top"
+				botActive := curZone != "top"
+				zoneBox := func(key string, active bool, glyph *ui.SVG, label string) {
+					bg := style.Transparent
+					border := pal.line
+					if active {
+						bg = pal.tint
+						border = style.Palette.Accent
+					}
+					ui.Column().Key(key).Style(
+						style.Grow(1),
+						style.Width(style.Fill),
+						style.Radius(rCard),
+						style.Background(bg),
+						style.BorderWidth(2),
+						style.BorderColor(border),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Gap(6),
+					).Children(func() {
+						ui.Icon(glyph).Style(style.FontSize(tileMedium()), style.TextColor(white))
+						bodyText(label, style.TextColor(white), style.FontWeight(style.Weight(fwMedium)))
+					})
+				}
+				zoneBox("drop-zone-top", topActive, iconImage, m.DeviceDropPhotos())
+				zoneBox("drop-zone-bot", botActive, iconFolder, m.DeviceDropDownloads())
 			})
 		})
 	})
@@ -1385,16 +2353,36 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 		return image.Pt(res.Width, res.Height)
 	}
 
-	// 处理画布快捷键
-	owner.bindShortcutIn(screen, "deviceBack", func() { owner.invokeSurfaceAction(s, "back") })
-	owner.bindShortcutIn(screen, "deviceHome", func() { owner.invokeSurfaceAction(s, "home") })
-	owner.bindShortcutIn(screen, "deviceRecent", func() { owner.invokeSurfaceAction(s, "recent") })
-	owner.bindShortcutIn(screen, "deviceCapture", func() { owner.invokeSurfaceAction(s, "screenshot") })
+	// 仅绑定插件实际声明支持的工具栏快捷键，保持与 posse.ios 兼容。
+	if surfaceHasAction(res, "back") {
+		owner.bindShortcutIn(screen, "deviceBack", func() { owner.invokeSurfaceAction(s, "back") })
+	}
+	if surfaceHasAction(res, "home") {
+		owner.bindShortcutIn(screen, "deviceHome", func() { owner.invokeSurfaceAction(s, "home") })
+	}
+	if surfaceHasAction(res, "recent") {
+		owner.bindShortcutIn(screen, "deviceRecent", func() { owner.invokeSurfaceAction(s, "recent") })
+	}
+	if surfaceHasAction(res, "screenshot") {
+		owner.bindShortcutIn(screen, "deviceCapture", func() { owner.invokeSurfaceAction(s, "screenshot") })
+	}
 	owner.bindShortcutIn(screen, "deviceReconnect", func() { owner.reconnectPluginSurface(s) })
 
 	screen.OnPointer(func(ev ui.PointerEvent) {
+		if s.disconnected {
+			return
+		}
 		switch ev.Kind {
 		case ui.PointerPress:
+			// 右键单击（未按 Ctrl）仅在插件声明支持 "back" 时触发返回；Ctrl+右键进入双指捏合。
+			if ev.Button == 1 && ev.Mods&ui.Ctrl == 0 {
+				if surfaceHasAction(res, "back") {
+					s.screenRef.Focus()
+					owner.reclaimPluginDevice(s.pluginID, s.deviceID)
+					owner.invokeSurfaceAction(s, "back")
+				}
+				return
+			}
 			if ev.Button != 0 && !(ev.Button == 1 && ev.Mods&ui.Ctrl != 0) {
 				return
 			}
@@ -1405,6 +2393,10 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 				return
 			}
 			s.screenRef.Focus()
+			if s.aiActive {
+				s.aiActive = false
+				s.aiCursor = nil
+			}
 			owner.reclaimPluginDevice(s.pluginID, s.deviceID)
 			mode := surfaceGestureSingle
 			if ev.Mods&ui.Ctrl != 0 && res.SupportsPinch {
@@ -1414,6 +2406,9 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			}
 			s.gesture = surfaceGestureState{down: true, mode: mode, last: pt, size: size, box: box}
 			owner.sendSurfaceTouch(s, "down", pt, size, mode)
+			if s.touchFeedback {
+				s.bumpState(owner)
+			}
 		case ui.PointerMove:
 			if !s.gesture.down {
 				return
@@ -1421,6 +2416,9 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			pt, _ := surfacePixel(s.gesture.box, s.gesture.size, ev.X, ev.Y)
 			s.gesture.last = pt
 			owner.sendSurfaceTouch(s, "move", pt, s.gesture.size, s.gesture.mode)
+			if s.touchFeedback {
+				s.bumpState(owner)
+			}
 		case ui.PointerRelease:
 			if !s.gesture.down {
 				return
@@ -1430,11 +2428,17 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			szPt := s.gesture.size
 			s.gesture = surfaceGestureState{}
 			owner.sendSurfaceTouch(s, "up", pt, szPt, mode)
+			if s.touchFeedback {
+				s.bumpState(owner)
+			}
 		case ui.PointerCancel:
 			owner.cancelSurfaceGesture(s)
 		}
 	})
 	screen.OnScroll(func(ev ui.ScrollEvent) bool {
+		if s.disconnected {
+			return true
+		}
 		if ev.Momentum {
 			return true
 		}
@@ -1458,43 +2462,24 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 		return true
 	})
 	screen.OnKey(func(ev ui.KeyEvent) bool {
-		if keyName := surfaceKeyName(ev.Key); keyName != "" {
+		if s.disconnected {
+			return false
+		}
+		// 保留系统级 Cmd 快捷键（编辑命令 copy/paste/cut/selectAll/undo/redo 由 TextClient.Command 接管）。
+		if ev.Mods&ui.Cmd != 0 {
+			return false
+		}
+		if keyName := surfaceControlKeyName(ev); keyName != "" {
 			owner.sendSurfaceInput(s, plugin.SurfaceInput{
-				Kind: "key",
-				Key:  keyName,
-				Mods: uint32(ev.Mods),
+				Kind:   "key",
+				Key:    keyName,
+				Mods:   uint32(ev.Mods),
+				Repeat: ev.Repeat,
 			})
 			return true
 		}
 		return false
 	})
-}
-
-func surfaceKeyName(k ui.Key) string {
-	switch k {
-	case ui.KeyEnter:
-		return "enter"
-	case ui.KeyEscape:
-		return "escape"
-	case ui.KeyBackspace:
-		return "backspace"
-	case ui.KeyDelete:
-		return "delete"
-	case ui.KeyTab:
-		return "tab"
-	case ui.KeyUp:
-		return "up"
-	case ui.KeyDown:
-		return "down"
-	case ui.KeyLeft:
-		return "left"
-	case ui.KeyRight:
-		return "right"
-	case ui.KeySpace:
-		return "space"
-	default:
-		return ""
-	}
 }
 
 func (a *app) drawPluginSurfaceToolbar(s *pluginSurfaceSession, res plugin.SurfaceOpenResult) {
@@ -1565,11 +2550,11 @@ func (a *app) drawPluginSurfaceToolbar(s *pluginSurfaceSession, res plugin.Surfa
 func surfaceToolbarIcon(s *pluginSurfaceSession, it plugin.ToolbarItem) *ui.SVG {
 	switch it.ID {
 	case "back":
-		return iconBack
+		return iconChevronLeft
 	case "home":
 		return iconHome
 	case "recent":
-		return iconPane
+		return iconRecents
 	case "audio":
 		if s != nil && s.audioOn {
 			return iconVolume
@@ -1579,13 +2564,19 @@ func surfaceToolbarIcon(s *pluginSurfaceSession, it plugin.ToolbarItem) *ui.SVG 
 		if s != nil && s.recording {
 			return iconPause
 		}
-		return iconPlay
+		return iconVideoCamera
 	case "screenshot":
-		return iconImage
+		return iconCamera
 	case "rotate":
-		return iconLoop
+		return iconRotateScreen
+	case "throttle":
+		return iconGauge
+	case "screen_off_control":
+		return iconPhoneLock
+	case "notifications":
+		return iconBellOutline
 	case "lock", "power":
-		return iconBolt
+		return iconPower
 	default:
 		return iconPhone
 	}
@@ -1605,6 +2596,16 @@ func surfaceToolbarLabel(m locales.Messages, it plugin.ToolbarItem) string {
 		return m.DeviceRecord()
 	case "screenshot":
 		return m.DeviceControlScreenshot()
+	case "power":
+		return m.DeviceControlPower()
+	case "rotate":
+		return m.DeviceControlRotate()
+	case "throttle":
+		return m.DeviceControlThrottle()
+	case "screen_off_control":
+		return m.DeviceControlScreenOff()
+	case "notifications":
+		return m.DeviceControlNotifications()
 	case "prefs":
 		return m.DeviceToolPrefs()
 	case "files":
@@ -1615,6 +2616,12 @@ func surfaceToolbarLabel(m locales.Messages, it plugin.ToolbarItem) string {
 		return m.DeviceToolHotspot()
 	case "apps":
 		return m.DeviceToolApps()
+	case "clipboard":
+		return m.DeviceClipboardTitle()
+	case "touch_feedback":
+		return m.DeviceTouchFeedbackTitle()
+	case "reboot":
+		return m.DeviceRebootAction()
 	default:
 		if it.TitleZh != "" && isChineseLocale() {
 			return it.TitleZh
@@ -1645,79 +2652,28 @@ func (a *app) sendSurfaceInput(s *pluginSurfaceSession, in plugin.SurfaceInput) 
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	sid := s.sessionID
-	pid := s.pluginID
-	s.mu.Unlock()
-	if sid == "" {
-		return
-	}
-	in.SessionID = sid
-	c := a.windowOwner().baseClient()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = c.Call(ctx, "plugin.surfaceInput", map[string]any{
-			"pluginId": pid,
-			"input":    in,
-		}, nil)
-	}()
+	s.enqueueInput(in)
 }
 
 func (a *app) invokeSurfaceAction(s *pluginSurfaceSession, actionID string) {
-	if s == nil {
-		return
-	}
-	owner := a.windowOwner()
-	s.mu.Lock()
-	sid := s.sessionID
-	pid := s.pluginID
-	s.mu.Unlock()
-	if sid == "" {
-		return
-	}
-	c := owner.baseClient()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		var raw json.RawMessage
-		err := c.Call(ctx, "plugin.surfaceAction", map[string]any{
-			"pluginId":  pid,
-			"sessionId": sid,
-			"actionId":  actionID,
-		}, &raw)
-		owner.runOnMain(func() {
-			if err != nil {
-				s.setStatus(errtext.Text(err))
-				s.invalidate(owner)
-				return
-			}
-			var toggleRes struct {
-				Audio     *bool `json:"audio"`
-				Recording *bool `json:"recording"`
-			}
-			if json.Unmarshal(raw, &toggleRes) == nil {
-				if toggleRes.Audio != nil {
-					s.audioOn = *toggleRes.Audio
-				}
-				if toggleRes.Recording != nil {
-					s.recording = *toggleRes.Recording
-				}
-			}
-			var capRes plugin.CaptureResult
-			if json.Unmarshal(raw, &capRes) == nil && capRes.Path != "" {
-				if capRes.Kind == "recording" {
-					s.recording = false
-				}
-				owner.showPluginCapturePreview(s, capRes)
-			}
-			s.invalidate(owner)
-		})
-	}()
+	a.invokeSurfaceActionWithPayload(s, actionID, nil)
 }
 
 func (a *app) reclaimPluginDevice(pluginID, deviceID string) {
-	c := a.windowOwner().baseClient()
+	owner := a.windowOwner()
+	before := len(owner.plugins.approvals)
+	if before > 0 {
+		owner.plugins.approvals = slices.DeleteFunc(owner.plugins.approvals, func(r plugin.ApprovalRequest) bool {
+			if r.PluginID != pluginID {
+				return false
+			}
+			return deviceID == "" || r.DeviceID == "" || r.DeviceID == deviceID
+		})
+		if len(owner.plugins.approvals) != before {
+			owner.markDirty()
+		}
+	}
+	c := owner.baseClient()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -1871,21 +2827,88 @@ func (a *app) drawPluginCapturePreview(s *pluginSurfaceSession) {
 	})
 }
 
+// pluginApprovalMatches 判断待审批请求是否匹配指定插件与设备（支持缺省 -s/-u 的通配 deviceID==""）。
+func pluginApprovalMatches(r plugin.ApprovalRequest, pluginID, deviceID string) bool {
+	return (pluginID == "" || r.PluginID == pluginID) && (deviceID == "" || r.DeviceID == "" || r.DeviceID == deviceID)
+}
+
+// pluginApprovalCoveredBySurface 判断该审批请求是否已在某个打开的内嵌或独立投屏面板内展示。
+func (a *app) pluginApprovalCoveredBySurface(r plugin.ApprovalRequest) bool {
+	owner := a.windowOwner()
+	if s := owner.pluginDev.docked; s != nil && pluginApprovalMatches(r, s.pluginID, s.deviceID) {
+		return true
+	}
+	for _, slot := range owner.pluginDev.detached {
+		if slot != nil && slot.sess != nil && pluginApprovalMatches(r, slot.sess.pluginID, slot.sess.deviceID) {
+			return true
+		}
+	}
+	return false
+}
+
+// drawGlobalPluginApprovalBar 在主窗口底部居中兜底展示未被任何已打开投屏面板覆盖的设备控制审批条，
+// 避免未打开投屏面板时 CLI 审批请求挂死。
+func (a *app) drawGlobalPluginApprovalBar() {
+	owner := a.windowOwner()
+	ui.DynamicOn(func() string {
+		owner.sigs.track()
+		for _, r := range owner.plugins.approvals {
+			if !owner.pluginApprovalCoveredBySurface(r) {
+				return r.ID
+			}
+		}
+		return ""
+	}, func(reqID string) {
+		if reqID == "" {
+			return
+		}
+		var req *plugin.ApprovalRequest
+		for i := range owner.plugins.approvals {
+			if owner.plugins.approvals[i].ID == reqID {
+				req = &owner.plugins.approvals[i]
+				break
+			}
+		}
+		if req == nil {
+			return
+		}
+		ui.Box().Style(
+			style.Position(style.Absolute),
+			style.Left(0),
+			style.Right(0),
+			style.Bottom(16),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+		).PassThrough(true).Children(func() {
+			ui.Box().Style(style.MaxWidth(sz(560))).Children(func() {
+				owner.renderPluginApprovalBarCard(*req)
+			})
+		})
+	})
+}
+
 // pluginApprovalBar 渲染统一设备画布底部的轻审批条（允许本次 / 本会话允许 / 拒绝）。
 func (a *app) pluginApprovalBar(pluginID, deviceID string) {
 	owner := a.windowOwner()
 	var req *plugin.ApprovalRequest
 	for i := range owner.plugins.approvals {
 		r := &owner.plugins.approvals[i]
-		if (pluginID == "" || r.PluginID == pluginID) && (deviceID == "" || r.DeviceID == deviceID) {
+		if pluginApprovalMatches(*r, pluginID, deviceID) {
 			req = r
 			break
 		}
 	}
 	if req == nil {
-		owner.plugins.approvalAnimatedID = ""
+		if len(owner.plugins.approvals) == 0 {
+			owner.plugins.approvalAnimatedID = ""
+		}
 		return
 	}
+	owner.renderPluginApprovalBarCard(*req)
+}
+
+func (a *app) renderPluginApprovalBarCard(req plugin.ApprovalRequest) {
+	owner := a.windowOwner()
 	m := L()
 
 	bar := ui.Row().Key("plugin-appr:"+req.ID).Style(style.Padding(8, 12), style.Gap(8), style.Align(style.Center))

@@ -637,6 +637,9 @@ type Daemon struct {
 	plugins         *plugin.Manager
 	pluginLockReady chan struct{}
 	pluginSubs      pluginSubHub
+	pluginCLIMu     sync.Mutex
+	pluginCLIActive map[uint64]pluginActiveCLICall
+	pluginCLISeq    uint64
 	noParked        bool
 	termLocksMu     sync.Mutex
 	termLocks       map[string]*termLockEntry

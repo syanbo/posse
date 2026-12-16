@@ -138,6 +138,12 @@ func (m *Media) stopPlayerLocked() {
 	}
 }
 
+func (m *Media) Volume() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.volume
+}
+
 func (m *Media) SetVolume(percent int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

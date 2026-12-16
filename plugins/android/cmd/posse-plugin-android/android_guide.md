@@ -37,7 +37,10 @@ posse android screenshot --annotate                      # visual fallback with 
 | `open-url <uri>` | Open a URL or app deep link (`ACTION_VIEW`). |
 | `top` | Print the current foreground package and Activity. |
 | `logcat [--pkg P] [--level V\|D\|I\|W\|E\|F] [--tag T] [--lines 100] [--since 30s] [--clear]` | Read recent logcat lines (or clear the buffer). |
-| `push <local-file> <remote-dir>` / `pull <remote> <local>` | Transfer files to or from the device (`push` places `<local-file>` inside `<remote-dir>`). |
+| `info` / `network` / `crashes [lines]` | Inspect device hardware/OS/battery details, Wi-Fi/proxy status, or recent crash logs. |
+| `clear-data <pkg>` / `uninstall <pkg>` / `rotate` | Clear app data (`pm clear`), uninstall third-party app, or rotate active mirror via scrcpy. |
+| `throttle [status\|off\|4g_weak\|3g\|2g\|jitter\|offline] [--down KB/s] [--up KB/s] [--latency ms] [--jitter ms] [--drop %] [--upstream host:port]` | Simulate weak network or blackhole offline mode for this Android device only via local HTTP/HTTPS proxy + `adb reverse` (auto-restores original proxy on off/exit). |
+| `push <local> <remote-dir>` / `pull <remote> <local>` / `mkdir` / `rm` / `mv` / `find` / `read` | Transfer and manage device files (`push`, `pull`, `mkdir`, `rm`, `mv`, `find <dir> <query>`, `read <file>`). |
 
 ## Rules & Limits
 

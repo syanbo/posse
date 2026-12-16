@@ -121,6 +121,68 @@ func (s *Session) Key(code int) error {
 	return s.write(msg[:])
 }
 
+// KeyEvent 发送单个按下或抬起按键事件，支持连按计数与 Android MetaState 修饰键位掩码。
+func (s *Session) KeyEvent(down bool, code int, repeat uint32, metaState uint32) error {
+	if code <= 0 || uint64(code) > math.MaxInt32 {
+		return errors.New("invalid Android key code")
+	}
+	var msg [14]byte
+	msg[0] = 0
+	if !down {
+		msg[1] = 1
+	}
+	binary.BigEndian.PutUint32(msg[2:], uint32(code))
+	binary.BigEndian.PutUint32(msg[6:], repeat)
+	binary.BigEndian.PutUint32(msg[10:], metaState)
+	return s.write(msg[:])
+}
+
+// KeyWithMeta 发送带修饰键的完整按键按下与抬起序列。
+func (s *Session) KeyWithMeta(code int, metaState uint32) error {
+	if code <= 0 || uint64(code) > math.MaxInt32 {
+		return errors.New("invalid Android key code")
+	}
+	var msg [28]byte
+	msg[0] = 0
+	msg[1] = 0
+	binary.BigEndian.PutUint32(msg[2:], uint32(code))
+	binary.BigEndian.PutUint32(msg[10:], metaState)
+	msg[14] = 0
+	msg[15] = 1
+	binary.BigEndian.PutUint32(msg[16:], uint32(code))
+	binary.BigEndian.PutUint32(msg[24:], metaState)
+	return s.write(msg[:])
+}
+
+// RequestClipboard 主动请求设备发送当前剪贴板文本（copyKey: 0=无, 1=先复制, 2=先剪切）。
+func (s *Session) RequestClipboard(copyKey byte) error {
+	if copyKey > 2 {
+		return errors.New("invalid Android clipboard copy key")
+	}
+	return s.write([]byte{8, copyKey})
+}
+
+// WriteClipboard 向设备写入文本剪贴板，paste=true 时紧接着在当前焦点执行粘贴。
+func (s *Session) WriteClipboard(seq uint64, text string, paste bool) error {
+	if !utf8.ValidString(text) || len(text) > (1<<18)-14 {
+		return errors.New("invalid Android clipboard text")
+	}
+	msg := make([]byte, 14+len(text))
+	msg[0] = 9
+	binary.BigEndian.PutUint64(msg[1:], seq)
+	if paste {
+		msg[9] = 1
+	}
+	binary.BigEndian.PutUint32(msg[10:], uint32(len(text)))
+	copy(msg[14:], text)
+	return s.write(msg)
+}
+
+// ResetVideo 请求 scrcpy-server 重新初始化视频编码流并发送关键帧。
+func (s *Session) ResetVideo() error {
+	return s.write([]byte{17})
+}
+
 func (s *Session) Wake() error { return s.Key(224) }
 
 // WakeDisplay 同时恢复 scrcpy 软关屏并发送物理唤醒键，覆盖软息屏与系统休眠。

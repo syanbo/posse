@@ -11,12 +11,13 @@ import (
 
 	"posse/internal/plugin"
 	"posse/plugins/android/internal/androiddevice"
+	"posse/plugins/android/internal/androidruntime"
 )
 
 type deviceToolRequest struct {
 	DeviceID string          `json:"deviceId"`
 	Tool     string          `json:"tool"`   // "prefs", "files", "proxy", "hotspot", "apps", "touches", "reboot"
-	Action   string          `json:"action"` // "get", "set", "list", "upload", "download", "clear", "launch", "stop", "install"
+	Action   string          `json:"action"` // "get", "set", "list", "upload", "download", "mkdir", "rename", "delete", "copy", "preview", "clear", "launch", "stop", "uninstall", "install"
 	Data     json.RawMessage `json:"data,omitempty"`
 }
 
@@ -37,7 +38,7 @@ func (s *androidPluginServer) handleDeviceDisconnect(ctx context.Context, raw js
 	return map[string]bool{"ok": true}, nil
 }
 
-// handleDeviceTool 统一承载 Android 溢出菜单的设备工具后端（偏好/文件/代理/热点/应用/触点/重启）。
+// handleDeviceTool 统一承载 Android 溢出菜单/弹出卡片的设备工具后端（偏好/文件/代理/热点/应用/触点/重启）。
 func (s *androidPluginServer) handleDeviceTool(ctx context.Context, raw json.RawMessage) (any, error) {
 	var req deviceToolRequest
 	if err := json.Unmarshal(raw, &req); err != nil || req.Tool == "" {
@@ -68,41 +69,39 @@ func (s *androidPluginServer) handleDeviceTool(ctx context.Context, raw json.Raw
 			if p.Dir == "" {
 				p.Dir = "/sdcard"
 			}
-			entries, err := dev.Files(ctx, p.Dir)
+			entries, err := dev.FilesRich(ctx, p.Dir)
 			if err != nil {
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 			}
-			type fileItem struct {
-				Name  string `json:"name"`
-				Path  string `json:"path"`
-				IsDir bool   `json:"isDir"`
-			}
-			out := make([]fileItem, 0, len(entries))
-			for _, e := range entries {
-				full := strings.TrimRight(p.Dir, "/") + "/" + e.Name
-				if p.Dir == "/" {
-					full = "/" + e.Name
-				}
-				out = append(out, fileItem{
-					Name:  e.Name,
-					Path:  full,
-					IsDir: e.Directory,
-				})
-			}
-			return map[string]any{"dir": p.Dir, "entries": out}, nil
+			return map[string]any{"dir": p.Dir, "entries": entries}, nil
 		case "upload":
 			var p struct {
-				Source string `json:"source"`
-				Dir    string `json:"dir"`
+				Source  string   `json:"source"`
+				Sources []string `json:"sources"`
+				Dir     string   `json:"dir"`
+				Policy  string   `json:"policy"`
 			}
-			if err := json.Unmarshal(req.Data, &p); err != nil || p.Source == "" || p.Dir == "" {
+			if err := json.Unmarshal(req.Data, &p); err != nil || p.Dir == "" {
 				return nil, &plugin.RPCError{Code: "bad_request", Message: "source and dir required"}
+			}
+			sources := p.Sources
+			if p.Source != "" {
+				sources = append([]string{p.Source}, sources...)
+			}
+			if len(sources) == 0 {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: "source required"}
 			}
 			if err := dev.EnsureDir(ctx, p.Dir); err != nil {
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 			}
-			if err := dev.Upload(ctx, p.Source, p.Dir); err != nil {
-				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			policy := androiddevice.ConflictPolicy(p.Policy)
+			if policy == "" {
+				policy = androiddevice.ConflictKeepBoth
+			}
+			for _, src := range sources {
+				if _, err := dev.UploadWithPolicy(ctx, src, p.Dir, policy, nil); err != nil {
+					return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+				}
 			}
 			return map[string]bool{"ok": true}, nil
 		case "download":
@@ -118,12 +117,82 @@ func (s *androidPluginServer) handleDeviceTool(ctx context.Context, raw json.Raw
 				homeDir, _ := os.UserHomeDir()
 				outDir := filepath.Join(homeDir, "Downloads", "Posse")
 				_ = os.MkdirAll(outDir, 0o755)
-				dst = filepath.Join(outDir, filepath.Base(p.Source))
+				dst = uniqueLocalDownloadPath(outDir, filepath.Base(p.Source))
 			}
 			if err := dev.Download(ctx, p.Source, dst); err != nil {
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 			}
 			return map[string]string{"destination": dst}, nil
+		case "preview":
+			var p struct {
+				Source string `json:"source"`
+			}
+			if err := json.Unmarshal(req.Data, &p); err != nil || p.Source == "" {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: "source required"}
+			}
+			previewDir := filepath.Join(os.TempDir(), "posse-android-preview")
+			_ = os.MkdirAll(previewDir, 0o700)
+			dst := filepath.Join(previewDir, fmt.Sprintf("%d-%s", time.Now().UnixNano(), filepath.Base(p.Source)))
+			if err := dev.Download(ctx, p.Source, dst); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]string{"path": dst}, nil
+		case "mkdir":
+			var p struct {
+				Path string `json:"path"`
+			}
+			if err := json.Unmarshal(req.Data, &p); err != nil || p.Path == "" {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: "path required"}
+			}
+			if err := dev.Mkdir(ctx, p.Path); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]bool{"ok": true}, nil
+		case "rename":
+			var p struct {
+				Source      string `json:"source"`
+				Destination string `json:"destination"`
+			}
+			if err := json.Unmarshal(req.Data, &p); err != nil || p.Source == "" || p.Destination == "" {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: "source and destination required"}
+			}
+			if err := dev.RenamePath(ctx, p.Source, p.Destination); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]bool{"ok": true}, nil
+		case "copy":
+			var p struct {
+				Source      string `json:"source"`
+				Destination string `json:"destination"`
+			}
+			if err := json.Unmarshal(req.Data, &p); err != nil || p.Source == "" || p.Destination == "" {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: "source and destination required"}
+			}
+			if err := dev.CopyPath(ctx, p.Source, p.Destination); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]bool{"ok": true}, nil
+		case "delete":
+			var p struct {
+				Path  string   `json:"path"`
+				Paths []string `json:"paths"`
+			}
+			if err := json.Unmarshal(req.Data, &p); err != nil {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
+			}
+			targets := p.Paths
+			if p.Path != "" {
+				targets = append([]string{p.Path}, targets...)
+			}
+			if len(targets) == 0 {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: "path required"}
+			}
+			for _, t := range targets {
+				if err := dev.RemovePath(ctx, t); err != nil {
+					return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+				}
+			}
+			return map[string]bool{"ok": true}, nil
 		default:
 			return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unknown files action %q", req.Action)}
 		}
@@ -159,6 +228,7 @@ func (s *androidPluginServer) handleDeviceTool(ctx context.Context, raw json.Raw
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 			}
 			after, _ := dev.Proxy(ctx)
+			s.syncProxyBadge(req.DeviceID, strings.TrimSpace(after.Host) != "")
 			return map[string]any{"ok": true, "proxy": after}, nil
 		case "clear":
 			before, err := dev.Proxy(ctx)
@@ -169,6 +239,7 @@ func (s *androidPluginServer) handleDeviceTool(ctx context.Context, raw json.Raw
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 			}
 			after, _ := dev.Proxy(ctx)
+			s.syncProxyBadge(req.DeviceID, false)
 			return map[string]any{"ok": true, "proxy": after}, nil
 		case "settings":
 			if err := dev.WiFiSettings(ctx); err != nil {
@@ -287,6 +358,28 @@ func (s *androidPluginServer) handleDeviceTool(ctx context.Context, raw json.Raw
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 			}
 			return map[string]bool{"ok": true}, nil
+		case "clear":
+			var p struct {
+				Package string `json:"package"`
+			}
+			if err := json.Unmarshal(req.Data, &p); err != nil || p.Package == "" {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: "package required"}
+			}
+			if err := dev.ClearAppData(ctx, p.Package); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]bool{"ok": true}, nil
+		case "uninstall":
+			var p struct {
+				Package string `json:"package"`
+			}
+			if err := json.Unmarshal(req.Data, &p); err != nil || p.Package == "" {
+				return nil, &plugin.RPCError{Code: "bad_request", Message: "package required"}
+			}
+			if err := dev.UninstallApp(ctx, p.Package); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]bool{"ok": true}, nil
 		case "install":
 			var p struct {
 				Paths []string `json:"paths"`
@@ -334,49 +427,141 @@ func (s *androidPluginServer) handleDeviceTool(ctx context.Context, raw json.Raw
 	return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unknown tool %q", req.Tool)}
 }
 
+func (s *androidPluginServer) syncProxyBadge(serial string, active bool) {
+	if surf := s.findSurfaceBySerial(serial); surf != nil {
+		surf.stateMu.Lock()
+		surf.proxyActive = active
+		surf.stateMu.Unlock()
+		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, ProxyActive: boolPtr(active)})
+	}
+}
+
 func (s *androidPluginServer) handlePrefsTool(req deviceToolRequest) (any, error) {
+	store := s.ensureStore()
+	managedID := ""
+	if req.DeviceID != "" && s.rt != nil {
+		managedID = s.rt.ManagedIDForSerial(req.DeviceID)
+	}
 	switch req.Action {
 	case "get", "":
-		s.mu.Lock()
-		res := map[string]any{
-			"maxSize":     s.maxSize,
-			"fps":         s.fps,
-			"bitrateMbps": s.bitrate,
-			"audio":       s.audio,
+		eff, hasOv := store.EffectivePrefs(managedID)
+		return map[string]any{
+			"qualityPreset":     eff.QualityPreset,
+			"maxSize":           eff.MaxSize,
+			"fps":               eff.FPS,
+			"bitrateMbps":       eff.BitrateMbps,
+			"audio":             eff.Audio,
+			"audioVolume":       eff.AudioVolume,
+			"clipboardMode":     eff.ClipboardMode,
+			"touchFeedback":     eff.TouchFeedback,
+			"showDeviceTouches": eff.ShowDeviceTouches,
+			"hasDeviceOverride": hasOv,
+		}, nil
+	case "clear_override":
+		if managedID != "" {
+			_ = store.ClearDeviceOverride(managedID)
 		}
-		s.mu.Unlock()
-		return res, nil
+		eff, _ := store.EffectivePrefs(managedID)
+		return map[string]any{
+			"qualityPreset":     eff.QualityPreset,
+			"maxSize":           eff.MaxSize,
+			"fps":               eff.FPS,
+			"bitrateMbps":       eff.BitrateMbps,
+			"audio":             eff.Audio,
+			"audioVolume":       eff.AudioVolume,
+			"clipboardMode":     eff.ClipboardMode,
+			"touchFeedback":     eff.TouchFeedback,
+			"showDeviceTouches": eff.ShowDeviceTouches,
+			"hasDeviceOverride": false,
+		}, nil
 	case "set":
 		var p struct {
-			MaxSize     int     `json:"maxSize"`
-			FPS         int     `json:"fps"`
-			BitrateMbps float64 `json:"bitrateMbps"`
-			Audio       *bool   `json:"audio,omitempty"`
+			Scope         string  `json:"scope"` // "global" | "device"
+			QualityPreset string  `json:"qualityPreset"`
+			MaxSize       int     `json:"maxSize"`
+			FPS           int     `json:"fps"`
+			BitrateMbps   float64 `json:"bitrateMbps"`
+			Audio         *bool   `json:"audio,omitempty"`
+			ClipboardMode string  `json:"clipboardMode,omitempty"`
 		}
 		if err := json.Unmarshal(req.Data, &p); err != nil {
 			return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 		}
-		s.mu.Lock()
-		if p.MaxSize >= 480 && p.MaxSize <= 2560 {
-			s.maxSize = p.MaxSize
+		base, _ := store.EffectivePrefs(managedID)
+		if p.Scope != "device" {
+			base = store.Defaults()
+		}
+		if p.QualityPreset != "" {
+			base.QualityPreset = p.QualityPreset
+			if ms, f, br, ok := androidruntime.PresetValues(p.QualityPreset); ok {
+				base.MaxSize, base.FPS, base.BitrateMbps = ms, f, br
+			}
+		} else if p.MaxSize > 0 || p.FPS > 0 || p.BitrateMbps > 0 {
+			base.QualityPreset = androidruntime.PresetCustom
+		}
+		if p.MaxSize == 0 || (p.MaxSize >= 480 && p.MaxSize <= 4096) {
+			if p.MaxSize > 0 || p.QualityPreset == androidruntime.PresetCustom {
+				base.MaxSize = p.MaxSize
+			}
 		}
 		if p.FPS >= 15 && p.FPS <= 120 {
-			s.fps = p.FPS
+			base.FPS = p.FPS
 		}
 		if p.BitrateMbps >= 1 && p.BitrateMbps <= 32 {
-			s.bitrate = p.BitrateMbps
+			base.BitrateMbps = p.BitrateMbps
 		}
 		if p.Audio != nil {
-			s.audio = *p.Audio
+			base.Audio = *p.Audio
 		}
-		res := map[string]any{
-			"maxSize":     s.maxSize,
-			"fps":         s.fps,
-			"bitrateMbps": s.bitrate,
-			"audio":       s.audio,
+		if p.ClipboardMode != "" {
+			base.ClipboardMode = p.ClipboardMode
 		}
-		s.mu.Unlock()
-		return res, nil
+		base = androidruntime.NormalizePrefs(base)
+		hasOv := false
+		if p.Scope == "device" && managedID != "" {
+			ov := androidruntime.DeviceOverride{
+				QualityPreset:     &base.QualityPreset,
+				MaxSize:           &base.MaxSize,
+				FPS:               &base.FPS,
+				BitrateMbps:       &base.BitrateMbps,
+				Audio:             &base.Audio,
+				AudioVolume:       &base.AudioVolume,
+				ClipboardMode:     &base.ClipboardMode,
+				TouchFeedback:     &base.TouchFeedback,
+				ShowDeviceTouches: &base.ShowDeviceTouches,
+				AutoReconnectWiFi: &base.AutoReconnectWiFi,
+			}
+			_ = store.SetDeviceOverride(managedID, ov)
+			hasOv = true
+		} else {
+			_ = store.SetDefaults(base)
+			if managedID != "" {
+				// 明确在全局作用域下应用时，清除该设备的旧单机覆盖，确保重连后立即生效。
+				_ = store.ClearDeviceOverride(managedID)
+			}
+			s.mu.Lock()
+			s.maxSize, s.fps, s.bitrate, s.audio = base.MaxSize, base.FPS, base.BitrateMbps, base.Audio
+			s.mu.Unlock()
+		}
+		if surf := s.findSurfaceBySerial(req.DeviceID); surf != nil {
+			s.notifyState(plugin.SurfaceState{
+				SessionID:             surf.id,
+				Ready:                 true,
+				SettingsNeedReconnect: boolPtr(true),
+			})
+		}
+		return map[string]any{
+			"qualityPreset":     base.QualityPreset,
+			"maxSize":           base.MaxSize,
+			"fps":               base.FPS,
+			"bitrateMbps":       base.BitrateMbps,
+			"audio":             base.Audio,
+			"audioVolume":       base.AudioVolume,
+			"clipboardMode":     base.ClipboardMode,
+			"touchFeedback":     base.TouchFeedback,
+			"showDeviceTouches": base.ShowDeviceTouches,
+			"hasDeviceOverride": hasOv,
+		}, nil
 	default:
 		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unknown prefs action %q", req.Action)}
 	}
@@ -400,11 +585,17 @@ func (s *androidPluginServer) toggleSurfaceRecord(surf *androidSurface) (any, er
 	}
 	_, recording := surf.media.Status()
 	if recording {
+		surf.stateMu.Lock()
 		path := surf.recordPath
+		surf.stateMu.Unlock()
 		if err := surf.media.StopRecording(); err != nil {
 			return nil, err
 		}
+		surf.stateMu.Lock()
 		surf.recordPath = ""
+		surf.recordAt = time.Time{}
+		surf.stateMu.Unlock()
+		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, Recording: boolPtr(false), RecordingElapsedSec: 0})
 		return plugin.CaptureResult{
 			SessionID: surf.id,
 			Kind:      "recording",
@@ -418,6 +609,26 @@ func (s *androidPluginServer) toggleSurfaceRecord(surf *androidSurface) (any, er
 	if err := surf.media.StartRecording(outPath); err != nil {
 		return nil, err
 	}
+	surf.stateMu.Lock()
 	surf.recordPath = outPath
+	surf.recordAt = time.Now()
+	surf.stateMu.Unlock()
+	s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, Recording: boolPtr(true), RecordingElapsedSec: 1})
 	return map[string]any{"recording": true, "path": outPath}, nil
+}
+
+func uniqueLocalDownloadPath(dir, name string) string {
+	target := filepath.Join(dir, name)
+	if _, err := os.Lstat(target); os.IsNotExist(err) {
+		return target
+	}
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 1; i <= 999; i++ {
+		cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if _, err := os.Lstat(cand); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, time.Now().Unix(), ext))
 }

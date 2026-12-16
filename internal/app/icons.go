@@ -178,4 +178,17 @@ var (
 	iconBell = brandIcon(`M5.25 9A6.75 6.75 0 0 1 12 2.25 6.75 6.75 0 0 1 18.75 9v3.75c0 .526.214 1.03.594 1.407l.53.532a.75.75 0 0 1-.53 1.28H4.656a.75.75 0 0 1-.53-1.28l.53-.532A1.989 1.989 0 0 0 5.25 12.75V9Zm6.75 12a3 3 0 0 0 2.996-2.825.75.75 0 0 0-.748-.8h-4.5a.75.75 0 0 0-.748.8A3 3 0 0 0 12 21Z`)
 	// 静止时钟表盘表示后台等待：主会话已空闲，仍有定时或后台任务挂起
 	iconClock = icon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.75"/>`)
+	// 速度仪表盘：Android 弱网模拟与限速开关
+	iconGauge = icon(`<path d="M4.25 16.5a8.5 8.5 0 1 1 15.5 0"/><path d="M12 13.5 16 9.5"/><circle cx="12" cy="14" r="1.5"/>`)
+	// 设备投屏右侧竖栏专用图标（语义直白、与 macOS 原生工具条观感统一）
+	iconRecents      = icon(`<rect x="4.5" y="9" width="15" height="10.5" rx="2"/><path d="M7 6.5h10M9 4h6"/>`)
+	iconCamera       = icon(`<path d="M4.25 8.75a2 2 0 0 1 2-2h2l1.25-2h5l1.25 2h2a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6.25a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.75" r="3"/>`)
+	iconVideoCamera  = icon(`<rect x="3.75" y="6.75" width="12" height="10.5" rx="2"/><path d="m15.75 10.5 4.5-2.5v8l-4.5-2.5z"/>`)
+	iconPower        = icon(`<path d="M12 4.25v7.25"/><path d="M7.35 6.85a7 7 0 1 0 9.3 0"/>`)
+	iconPhoneLock    = icon(`<rect x="6.5" y="3.5" width="11" height="17" rx="2"/><rect x="9.75" y="11" width="4.5" height="3.75" rx=".75"/><path d="M10.75 11v-1.25a1.25 1.25 0 0 1 2.5 0V11"/>`)
+	iconRotateScreen = icon(`<rect x="7" y="7.25" width="12.25" height="12.25" rx="2"/><path d="M4.75 11.25V8.25a3.5 3.5 0 0 1 3.5-3.5h2"/><path d="m8.5 3 2 1.75-2 1.75"/>`)
+	iconFitWindow    = icon(`<rect x="3.75" y="5.25" width="16.5" height="13.5" rx="2"/><path d="M10.5 11.25 7.25 8m0 0h2.5m-2.5 0v2.5M13.5 12.75 16.75 16m0 0h-2.5m2.5 0v-2.5"/>`)
+	iconMoreCircle   = icon(`<circle cx="12" cy="12" r="8.25"/><circle cx="8.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="12" r="1" fill="currentColor" stroke="none"/>`)
+	// 息屏休眠图标：实心弯月配休眠 Zz 符号
+	iconMoonZzz = brandIcon(`M11.6 7.5a6.4 6.4 0 1 0 6.6 8.3 5.1 5.1 0 0 1-6.6-8.3ZM15 4.5h3.8v.9l-2.4 2.7h2.5v1H15v-.9l2.4-2.7H15v-1Zm3.6 5.1h2.9v.8l-1.7 1.9h1.8v.8h-3v-.8l1.7-1.9h-1.7v-.8Z`)
 )

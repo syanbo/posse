@@ -386,6 +386,13 @@ func (s *iosPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMe
 			}
 		}
 
+	case "paste":
+		if in.Text != "" {
+			if err := surf.sess.PasteText(ctx, in.Text); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+		}
+
 	case "key":
 		usage := mapKeyNameToHID(in.Key)
 		if usage == 0 {
