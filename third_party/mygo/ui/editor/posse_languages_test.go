@@ -65,3 +65,55 @@ func TestArkTSLanguage(t *testing.T) {
 		start = tok.End
 	}
 }
+
+func TestJSONLLanguage(t *testing.T) {
+	for _, file := range []string{"transcript.jsonl", "logs/events.ndjson", "DATA.JSONL", "STREAM.NDJSON"} {
+		lang := LanguageFor(file)
+		if lang == nil || lang.Name != "JSONL" {
+			t.Fatalf("LanguageFor(%q) = %v, want JSONL", file, lang)
+		}
+	}
+	for _, alias := range []string{"jsonl", "ndjson", "JSONL", "NDJSON"} {
+		lang := LanguageNamed(alias)
+		if lang == nil || lang.Name != "JSONL" {
+			t.Fatalf("LanguageNamed(%q) = %v, want JSONL", alias, lang)
+		}
+	}
+	lang := LanguageFor("session.jsonl")
+	lines := []string{
+		`{"type":"user","url":"https://example.com","ok":true,"count":42}`,
+		`{"broken":"unterminated`,
+		`{"trailing":"escape\`,
+		`2026-12-16 ERROR failed scanning /var/log/*`,
+		`{"next":null,"items":["a","b"]}`,
+	}
+	var state uint64
+	var tokens [][]Token
+	for i, line := range lines {
+		var lineToks []Token
+		lineToks, state = lang.Tokenizer.Tokenize(line, state, nil)
+		if state != 0 {
+			t.Fatalf("line %d leaked lexer state %d to next JSONL record", i, state)
+		}
+		tokens = append(tokens, lineToks)
+	}
+	hasKind := func(lineIdx int, text string, want TokenKind) bool {
+		line := lines[lineIdx]
+		start := 0
+		for _, tok := range tokens[lineIdx] {
+			if tok.Kind == want && line[start:tok.End] == text {
+				return true
+			}
+			start = tok.End
+		}
+		return false
+	}
+	if !hasKind(0, `"type"`, TokenProperty) || !hasKind(0, `"user"`, TokenString) ||
+		!hasKind(0, `"https://example.com"`, TokenString) || !hasKind(0, "true", TokenConstant) ||
+		!hasKind(0, "42", TokenNumber) {
+		t.Fatalf("line 0 tokens = %+v", tokens[0])
+	}
+	if !hasKind(4, `"next"`, TokenProperty) || !hasKind(4, "null", TokenConstant) || !hasKind(4, `"a"`, TokenString) {
+		t.Fatalf("line 4 tokens after malformed/comment-like lines = %+v", tokens[4])
+	}
+}

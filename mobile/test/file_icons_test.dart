@@ -12,6 +12,8 @@ void main() {
       'internal/app/view.go': FileKind.go,
       'App.TSX': FileKind.ts,
       'package.json': FileKind.data,
+      'logs/session.jsonl': FileKind.data,
+      'events.ndjson': FileKind.data,
       'package-lock.json': FileKind.lock,
       'Cargo.lock': FileKind.lock,
       'Makefile': FileKind.shell,

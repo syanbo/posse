@@ -170,7 +170,7 @@ var kindByExt = map[string]fileKind{
 	".sh": kindShell, ".bash": kindShell, ".zsh": kindShell, ".fish": kindShell, ".ps1": kindShell, ".mk": kindShell,
 	".html": kindMarkup, ".htm": kindMarkup, ".xml": kindMarkup, ".svelte": kindMarkup, ".astro": kindMarkup,
 	".css": kindStyle, ".scss": kindStyle, ".sass": kindStyle, ".less": kindStyle,
-	".json": kindData, ".jsonc": kindData, ".json5": kindData, ".yaml": kindData, ".yml": kindData, ".toml": kindData,
+	".json": kindData, ".jsonc": kindData, ".json5": kindData, ".jsonl": kindData, ".ndjson": kindData, ".yaml": kindData, ".yml": kindData, ".toml": kindData,
 	".ini": kindData, ".conf": kindData, ".cfg": kindData, ".plist": kindData, ".env": kindData, ".mod": kindData,
 	".md": kindMarkdown, ".markdown": kindMarkdown, ".mdx": kindMarkdown,
 	".txt": kindText, ".log": kindText, ".rst": kindText,

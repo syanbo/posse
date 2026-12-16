@@ -13,6 +13,8 @@ func TestKindOf(t *testing.T) {
 		"App.TSX":                             kindTS,
 		"entry/src/main/ets/pages/Index.ets":  kindTS,
 		"package.json":                        kindData,
+		"logs/session.jsonl":                  kindData,
+		"events.ndjson":                       kindData,
 		"package-lock.json":                   kindLock,
 		"go.sum":                              kindLock,
 		"Cargo.lock":                          kindLock,

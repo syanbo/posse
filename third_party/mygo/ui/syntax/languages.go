@@ -199,6 +199,9 @@ func languageAlias(name string) string {
 		return "xml"
 	case "jsonc", "json5":
 		return "json"
+	// Posse: JSON Lines（ndjson / jsonl）走独立逐行无跨行状态的 jsonl 语言。
+	case "ndjson":
+		return "jsonl"
 	case "postgres", "postgresql", "mysql", "sqlite", "plsql":
 		return "sql"
 	case "ini", "cfg", "conf":
@@ -286,6 +289,13 @@ func makeLanguages() {
 		Name: "JSON", Extensions: []string{".json", ".jsonc", ".json5", ".webmanifest"}, Filenames: []string{".babelrc", ".eslintrc", "tsconfig.json"},
 		LineComment: "//", BlockComment: [2]string{"/*", "*/"}, Brackets: cBrackets, AutoClose: cAutoClose("\""), TabSize: 2,
 		Tokenizer: &jsonLexer{lexer{lineComments: []string{"//"}, blockComments: [][2]string{{"/*", "*/"}}, strings: []lexString{cString("\""), cString("'")},
+			words: words(TokenConstant, "true false null"), operators: ":"}},
+	}
+	// Posse: JSON Lines（.jsonl / .ndjson）每行独立为 JSON 记录，不开启 blockComments 避免残行 /* 跨行泄漏词法状态。
+	jsonl := &Language{
+		Name: "JSONL", Extensions: []string{".jsonl", ".ndjson"},
+		Brackets: cBrackets, AutoClose: cAutoClose("\""), TabSize: 2,
+		Tokenizer: &jsonLexer{lexer{strings: []lexString{cString("\""), cString("'")},
 			words: words(TokenConstant, "true false null"), operators: ":"}},
 	}
 	pyStrings := []lexString{}
@@ -667,6 +677,6 @@ func makeLanguages() {
 		DecreaseIndent: regexp.MustCompile(`^\s*(</|\{[/:])`),
 		Tokenizer:      &markupLexer{html: true, script: javascript.Tokenizer, style: css.Tokenizer, braces: true, ts: typescript.Tokenizer},
 	}
-	languageList = []*Language{goLang, javascript, typescript, arkts, json, python, rust, c, cpp, java, kotlin, scala, swift, dart, csharp,
+	languageList = []*Language{goLang, javascript, typescript, arkts, json, jsonl, python, rust, c, cpp, java, kotlin, scala, swift, dart, csharp,
 		shell, yaml, toml, sql, rLang, ruby, lua, php, css, html, erb, svelte, xml, markdown, diffLang, dockerfile, makefile, protobuf, graphql, zig, nix, jinja, hcl}
 }

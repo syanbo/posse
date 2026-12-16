@@ -168,6 +168,8 @@ const _byExt = {
   'json': 'json',
   'jsonc': 'json',
   'json5': 'json',
+  'jsonl': 'jsonl',
+  'ndjson': 'jsonl',
   'arb': 'json',
   'py': 'python',
   'pyi': 'python',
@@ -233,6 +235,7 @@ String? languageForFence(String info) {
   final name = info.trim().split(RegExp(r'\s')).first.toLowerCase();
   if (name.isEmpty) return null;
   final mapped = _fenceAlias[name] ?? name;
+  if (mapped == 'jsonl') return 'jsonl';
   return _hl.getLanguage(mapped) == null ? null : mapped;
 }
 
@@ -244,6 +247,8 @@ const _fenceAlias = {
   'svg': 'xml',
   'toml': 'ini',
   'jsonc': 'json',
+  'jsonl': 'jsonl',
+  'ndjson': 'jsonl',
   'tsx': 'typescript',
   'ets': 'typescript',
   'arkts': 'typescript',
@@ -254,6 +259,27 @@ const _fenceAlias = {
 /// 同步着色并按行切开。language 认不出、内容过大时返回 null。
 HlLines? highlightSync(String code, String? language) {
   if (language == null || code.length > highlightLimit) return null;
+  // JSON Lines 每行是独立记录，逐行调用 json 着色，避免单行未闭合引号或 /* 跨行污染后续记录。
+  if (language == 'jsonl') {
+    try {
+      final rawLines = code.split('\n');
+      final out = <List<Seg>>[];
+      for (final line in rawLines) {
+        if (line.isEmpty) {
+          out.add(const []);
+          continue;
+        }
+        final result = _hl.highlight(code: line, language: 'json');
+        final r = _LineRenderer();
+        result.render(r);
+        final rendered = r.finish();
+        out.add(rendered.isEmpty ? const [] : rendered.first);
+      }
+      return out;
+    } catch (_) {
+      return null;
+    }
+  }
   if (_hl.getLanguage(language) == null) return null;
   try {
     final result = _hl.highlight(code: code, language: language);
