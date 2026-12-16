@@ -657,3 +657,44 @@ func TestGitDisclosureKeptAnimation(t *testing.T) {
 		t.Fatalf("expected settled open angle 90, got %g", got)
 	}
 }
+
+// TestPosseLoaderResolvesPaletteToken 防止 posseLoader 对 style.Palette.Accent 等主题令牌直接调用 Mix，
+// 导致外圈六边形丢掉色相变成纯黑/纯灰。
+func TestPosseLoaderResolvesPaletteToken(t *testing.T) {
+	t.Cleanup(func() {
+		applyPluginThemeSet(nil, nil)
+	})
+	applyPluginThemeSet(nil, nil)
+
+	const w, h = 80, 80
+	tt := newTester(func() {
+		c := ui.Current()
+		th := posseTheme(false)
+		c.SetTheme(th)
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			posseLoader(48, style.Palette.Accent, true)
+		})
+	}, w, h)
+	tt.Frame()
+	img := tt.Image()
+
+	// 扫整张渲染图：点亮的外圈六边形应呈现暖色主题强调色（R 明显高于 B），且绝不能出现纯黑/深灰像素（R≈G≈B 且很暗）。
+	var warmLit int
+	for y := img.Rect.Min.Y; y < img.Rect.Max.Y; y++ {
+		for x := img.Rect.Min.X; x < img.Rect.Max.X; x++ {
+			px := img.RGBAAt(x, y)
+			if px.R == 255 && px.G == 255 && px.B == 255 {
+				continue
+			}
+			if px.R < 80 && px.G < 80 && px.B < 80 {
+				t.Fatalf("posseLoader painted near-black pixel RGB=(%d,%d,%d) at (%d,%d): Palette token was not resolved before Mix", px.R, px.G, px.B, x, y)
+			}
+			if int(px.R)-int(px.B) >= 60 {
+				warmLit++
+			}
+		}
+	}
+	if warmLit < 20 {
+		t.Fatalf("posseLoader missing accent-tinted hexagons: warmLit=%d", warmLit)
+	}
+}

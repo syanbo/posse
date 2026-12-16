@@ -3106,6 +3106,8 @@ func posseLoader(size float32, color style.Color, still bool) ui.Element {
 			path, _ := roundHexPath(x, y, rad)
 			p.FillPath(&path, fill)
 		}
+		// 局部遮蔽 color：既避免改写外层闭包变量影响后续换肤，也先解析 Palette 令牌避免 Mix/Alpha 丢色相。
+		color := p.Theme().Resolve(color)
 		dim := color.Alpha(0.18)
 		cell(cx, cy, color.Alpha(0.28))
 		phase := float32(0.2)
@@ -3141,6 +3143,7 @@ func hexSpinner(size float32, color style.Color, label string) ui.Element {
 		if rad <= 0 {
 			return
 		}
+		color := p.Theme().Resolve(color)
 		cx, cy := r.X+r.W/2, r.Y+r.H/2
 		outline, total := roundHexPath(cx, cy, rad)
 		p.StrokePath(&outline, stroke, color.Alpha(0.2))
