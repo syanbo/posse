@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.89
+
+- 重构 Android 真机插件（`posse.android` 0.2.0）并新增弱网模拟与右侧快捷栏：投屏界面新增右侧快捷工具栏（电源、旋转、贴合窗口、息屏控屏、通知栏、音量与声音路由、剪贴板双向同步、触点反馈、设备重启等），内置 HTTP/HTTPS 弱网模拟（预设挡位、可选上游代理串联，关闭时自动恢复），支持局域网无线调试发现、拖拽导入相册/下载/安装 APK、文件管理与应用清理/卸载，以及全局与单设备独立画质预设。
+- 修复实时 Markdown 编辑卡顿与同类响应式视图抖动：隔离实时 Markdown 编辑器与滚动容器的状态订阅（`ScrollState.PeekY`、`TextLines.Live`、`Dynamic` 保活），消除编辑长文档并滚动时 ~10Hz 布局振荡、闪跳与滚轮卡滞，同时同步隔离预览板、Diff 视图、文档内查找栏与远程落地页的响应式重绘。
+- 新增 `.jsonl` / `.ndjson`（JSON Lines）双端语法高亮与文件图标支持：桌面端与移动端为 `.jsonl` / `.ndjson` 提供独立按行高亮及 Markdown `jsonl`/`ndjson` 围栏代码块支持，单行未闭合引号、行尾反斜杠或孤立 `/*` 均不会跨行污染后续记录，文件树同步显示数据文件图标。
+
+### English
+
+- Refactored the Android device plugin (`posse.android` 0.2.0) with network throttling and a right-side control bar: added quick controls for power, rotation, fit-to-window, screen-off control, notification shade, audio/volume routing, bidirectional clipboard sync, touch feedback, and reboot; introduced HTTP/HTTPS network throttling with presets, optional upstream proxy chaining, and automatic restore on close; added LAN wireless debugging discovery, drag-and-drop photo/download/APK transfer, file and app management, and global/per-device stream presets.
+- Fixed live Markdown editor lag and similar retained-mode reactive jitter: isolated scroll and layout subscriptions (`ScrollState.PeekY`, `TextLines.Live`, focus-preserving `Dynamic`) to eliminate ~10Hz scroll/wrap oscillation and wheel stutter in long Markdown documents, and applied matching reactive isolation to the preview board, Diff view, document find bar, and remote landing card.
+- Added `.jsonl` / `.ndjson` (JSON Lines) syntax highlighting and file icons across desktop and mobile: added per-line JSONL highlighting and `jsonl`/`ndjson` Markdown fenced code block support so unterminated quotes, trailing backslashes, or stray `/*` on one line never bleed into subsequent records, and assigned the data file icon in file trees.
+
 ## 0.1.88
 
 - 推送提交弹窗、Git 日志与分支比较统一支持 WebStorm 式多提交多选与合并查看：支持 `⌘` 点选加减、`⇧` 区间多选、`⇧+↑/↓` 键盘扩展与收缩选区；推送弹窗支持点击顶部分支行或 `⌘A` 一键全选全部待推送提交，右侧实时聚合全部选中提交的净改动文件（含重命名与增删抵消）并直接打开跨提交合并 Diff，刷新或部分提交合入时自动收敛选区。
