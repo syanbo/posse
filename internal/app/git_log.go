@@ -65,7 +65,7 @@ func (a *app) readTargetLog(v *filesView, d *fileDoc, more bool, limit int, foll
 	if ld.repository != g {
 		ld.cancelTargetLog()
 		ld.repository = g
-		ld.commits, ld.graph, ld.commit, ld.hist = nil, nil, nil, nil
+		ld.commits, ld.graph, ld.commit, ld.picked, ld.anchor, ld.hist = nil, nil, nil, nil, "", nil
 		ld.baseline, ld.nextSkip, ld.more = "", 0, false
 		more = false
 	}
@@ -163,9 +163,11 @@ func (a *app) readTargetLog(v *filesView, d *fileDoc, more bool, limit int, foll
 				}
 				ld.hist.sel, ld.hist.diff = "", nil
 			}
-			if ld.commit != nil && !containsCommit(ld.commits, ld.commit.info.Hash) {
+			if ld.commit != nil && len(ld.commit.commits) > 1 {
+				a.reconcileMultiSelection(ld.root, ld.commits, &ld.picked, &ld.anchor, &ld.commit)
+			} else if ld.commit != nil && !containsCommit(ld.commits, ld.commit.info.Hash) {
 				ld.commit.read.stop()
-				ld.commit = nil
+				ld.commit, ld.picked, ld.anchor = nil, nil, ""
 			}
 			if follow {
 				a.followLogTip(v, d, prevTip)
@@ -245,6 +247,10 @@ func (a *app) selectTargetCommit(root string, holder **commitView, ci gitx.Commi
 }
 
 func (a *app) selectTargetCommits(root string, holder **commitView, commits []gitx.CommitInfo, focus gitx.CommitInfo) {
+	if ps := a.push; ps != nil && ps.remote && ps.root == root && &ps.commit == holder {
+		a.loadTargetPushCommits(ps, commits, focus)
+		return
+	}
 	for _, v := range a.files {
 		for _, d := range v.docs {
 			if d.comp != nil && &d.comp.commit == holder && d.comp.root == root {
@@ -252,8 +258,28 @@ func (a *app) selectTargetCommits(root string, holder **commitView, commits []gi
 				return
 			}
 		}
+		for _, d := range v.logs {
+			if &d.log.commit == holder && d.log.root == root {
+				a.loadTargetLogCommits(v, d, commits, focus)
+				return
+			}
+		}
 	}
 	a.targetFileUnsupported("git.commitFiles")
+}
+
+func (a *app) loadTargetLogCommits(v *filesView, d *fileDoc, commits []gitx.CommitInfo, focus gitx.CommitInfo) {
+	if !a.targetGitSession(v) || !slices.Contains(v.logs, d) {
+		return
+	}
+	ld := d.log
+	g := v.repoAt(ld.root)
+	if g == nil || ld.repository != g {
+		return
+	}
+	a.loadTargetCommitsView(g, g.repo, &ld.commit, commits, focus, nil, func(r appRequest) bool {
+		return a.targetLogCurrent(r, v, d, g)
+	})
 }
 
 func (a *app) loadTargetCommit(v *filesView, d *fileDoc, ci gitx.CommitInfo) {
@@ -284,7 +310,11 @@ func (a *app) resumeTargetLog(v *filesView, d *fileDoc) {
 		}
 	}
 	if cv := ld.commit; cv != nil && cv.files == nil && cv.err == "" && !cv.loading {
-		a.loadTargetCommit(v, d, cv.info)
+		if len(cv.commits) > 1 {
+			a.loadTargetLogCommits(v, d, cv.commits, cv.info)
+		} else {
+			a.loadTargetCommit(v, d, cv.info)
+		}
 	}
 	if h := ld.hist; h != nil && !h.resolved && !h.loading && h.err == "" && h.sel != "" {
 		a.retryTargetHistory(v, d)

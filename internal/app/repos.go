@@ -333,7 +333,10 @@ func (a *app) useRepo(v *filesView, g *gitState) {
 			if v.remote {
 				ld.cancelTargetLog()
 			}
-			ld.root, ld.filter.Branches, ld.head, ld.commit = g.repo, nil, true, nil
+			if ld.commit != nil {
+				ld.commit.read.stop()
+			}
+			ld.root, ld.filter.Branches, ld.head, ld.commit, ld.picked, ld.anchor = g.repo, nil, true, nil, nil, ""
 			ld.commits, ld.graph = nil, nil
 			a.loadLog(v, d, false)
 		}

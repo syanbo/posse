@@ -513,6 +513,7 @@ func (a *app) jumpToCommit(v *filesView, d *fileDoc, hash string) {
 	ld := d.log
 	if k := slices.IndexFunc(ld.commits, func(x gitx.CommitInfo) bool { return x.Hash == hash }); k >= 0 {
 		ld.jump = ""
+		ld.picked, ld.anchor = nil, ld.commits[k].Hash
 		a.selectCommit(ld.root, &ld.commit, ld.commits[k])
 		ld.scrollPending, ld.scrollTarget = true, k
 		ld.focusList = true

@@ -47,6 +47,8 @@ type logDoc struct {
 	gen           int
 	filterGen     int // 筛选输入的防抖计数（applyLogFilter）
 	commit        *commitView
+	picked        []string // ⌘、⇧ 多选的多个提交；空时选中的就是 commit
+	anchor        string   // ⇧ 点选或 ⇧+↑↓ 区间多选的锚点
 	list          *ui.ScrollState
 	listEl        ui.Element
 	refsOpen      map[string]bool // 左边分支树展开了哪些组："local"、"remote"、"tags"、"remote:<远端>"
@@ -437,7 +439,11 @@ func (a *app) readLog(v *filesView, d *fileDoc, more bool, limit int, follow boo
 			}
 			ld.err = ""
 			if err != nil {
+				if ld.commit != nil {
+					ld.commit.read.stop()
+				}
 				ld.err, ld.commits, ld.graph, ld.more = errtext.Text(err), nil, nil, false
+				ld.commit, ld.picked, ld.anchor = nil, nil, ""
 				d.kind = docLog
 				return
 			}
@@ -463,8 +469,15 @@ func (a *app) readLog(v *filesView, d *fileDoc, more bool, limit int, follow boo
 			} else {
 				ld.jump = ""
 			}
+			if ld.commit != nil && len(ld.commit.commits) > 1 {
+				a.reconcileMultiSelection(ld.root, ld.commits, &ld.picked, &ld.anchor, &ld.commit)
+			}
 			if follow {
 				a.followLogTip(v, d, prevTip)
+			}
+			if ld.commit != nil && len(ld.commit.commits) <= 1 && !containsCommit(ld.commits, ld.commit.info.Hash) {
+				ld.commit.read.stop()
+				ld.commit, ld.picked, ld.anchor = nil, nil, ""
 			}
 			d.kind = docLog
 		})
@@ -482,7 +495,8 @@ func (a *app) followLogTip(v *filesView, d *fileDoc, prev string) {
 	if ld.hist != nil && ld.hist.sel == prev {
 		a.selectHistory(v, d, next)
 	}
-	if ld.commit != nil && ld.commit.info.Hash == prev {
+	if ld.commit != nil && len(ld.commit.commits) <= 1 && ld.commit.info.Hash == prev {
+		ld.picked, ld.anchor = nil, next.Hash
 		a.selectCommit(ld.root, &ld.commit, next)
 	}
 	if w := a.workspace(v.wsID); w != nil {
@@ -672,8 +686,8 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 				list.Focus()
 				ld.focusList = false
 			}
-			// 焦点在列表里（点过一行）时 ↑↓ 换选中的提交，→ 到右边它改的文件，← 回左边的分支树，照 WebStorm 的日志
-			a.commitListKeys(ld.root, list.Element, func(j int) { list.ScrollTo(j, 0) }, commits, &ld.commit)
+			// 焦点在列表里（点过一行）时 ↑↓ 单选换提交，⇧+↑↓ 扩展/收缩多选，→ 到右边它改的文件，← 回左边的分支树，照 WebStorm 的日志
+			a.commitListKeys(ld.root, list.Element, func(j int) { list.ScrollTo(j, 0) }, commits, &ld.commit, &ld.picked, &ld.anchor)
 			list.OnShortcut(0, ui.KeyLeft, func() {
 				ld.refListEl.Focus()
 			})
@@ -688,24 +702,88 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 	})
 }
 
-// commitListKeys 是提交列表的方向键：↑↓ 换选中的提交，→ 让右边的文件列表拿焦点。
-func (a *app) commitListKeys(root string, list ui.Element, scrollTo func(int), commits []gitx.CommitInfo, holder **commitView) {
-	step := func(delta int) {
+// selected 返回日志里当前选中的提交哈希列表：多选时为 picked，否则为单选的 commit。
+func (ld *logDoc) selected() []string {
+	if len(ld.picked) > 0 {
+		return ld.picked
+	}
+	if ld.commit != nil {
+		return []string{ld.commit.info.Hash}
+	}
+	return nil
+}
+
+// clickLogCommit 按 WebStorm Git 日志交互处理提交点选：单击单选，⌘ 加减选，⇧ 区间多选。
+func (a *app) clickLogCommit(ld *logDoc, ci gitx.CommitInfo, mods ui.Modifiers) {
+	curFocus := ""
+	if ld.commit != nil {
+		curFocus = ld.commit.info.Hash
+	}
+	picked, anchor, ordered, focus := applyCommitSelection(ld.commits, ld.commits, ld.selected(), curFocus, ld.anchor, ci, mods)
+	ld.picked, ld.anchor = picked, anchor
+	switch len(ordered) {
+	case 0:
+		if ld.commit != nil {
+			ld.commit.read.stop()
+			ld.commit = nil
+		}
+	case 1:
+		a.selectCommit(ld.root, &ld.commit, ordered[0])
+	default:
+		a.selectCommits(ld.root, &ld.commit, ordered, focus)
+	}
+}
+
+// commitListKeys 是提交列表的方向键：↑↓ 单选换提交，⇧+↑↓ 扩展/收缩区间多选，→ 让右边的文件列表拿焦点。
+func (a *app) commitListKeys(root string, list ui.Element, scrollTo func(int), commits []gitx.CommitInfo, holder **commitView, picked *[]string, anchor *string) {
+	step := func(delta int, mods ui.Modifiers) {
 		cv := *holder
 		i := -1
 		if cv != nil {
 			i = slices.IndexFunc(commits, func(ci gitx.CommitInfo) bool { return ci.Hash == cv.info.Hash })
 		}
 		if j := i + delta; j >= 0 && j < len(commits) {
-			a.selectCommit(root, holder, commits[j])
+			if mods&ui.Shift != 0 && picked != nil && anchor != nil {
+				curSel := *picked
+				curFocus := ""
+				if cv != nil {
+					curFocus = cv.info.Hash
+					if len(curSel) == 0 {
+						curSel = []string{cv.info.Hash}
+					}
+				}
+				nextPicked, nextAnchor, ordered, focus := applyCommitSelection(commits, commits, curSel, curFocus, *anchor, commits[j], ui.Shift)
+				*picked, *anchor = nextPicked, nextAnchor
+				switch len(ordered) {
+				case 0:
+					if cv != nil {
+						cv.read.stop()
+						*holder = nil
+					}
+				case 1:
+					a.selectCommit(root, holder, ordered[0])
+				default:
+					a.selectCommits(root, holder, ordered, focus)
+				}
+			} else {
+				if picked != nil {
+					*picked = nil
+				}
+				if anchor != nil {
+					*anchor = commits[j].Hash
+				}
+				a.selectCommit(root, holder, commits[j])
+			}
 			if scrollTo != nil {
 				scrollTo(j)
 			}
 			a.markDirty()
 		}
 	}
-	list.OnShortcut(0, ui.KeyDown, func() { step(1) })
-	list.OnShortcut(0, ui.KeyUp, func() { step(-1) })
+	list.OnShortcut(0, ui.KeyDown, func() { step(1, 0) })
+	list.OnShortcut(0, ui.KeyUp, func() { step(-1, 0) })
+	list.OnShortcut(ui.Shift, ui.KeyDown, func() { step(1, ui.Shift) })
+	list.OnShortcut(ui.Shift, ui.KeyUp, func() { step(-1, ui.Shift) })
 	list.OnShortcut(0, ui.KeyRight, func() {
 		if cv := *holder; cv != nil {
 			cv.focus = true
@@ -825,7 +903,7 @@ func (a *app) logRow(w *workspace, v *filesView, d *fileDoc, ci gitx.CommitInfo,
 	ld := d.log
 	row := ui.Row().Key(ci.Hash).Style(style.Height(logRowH()), style.Padding(0, 16, 0, 16), style.Gap(8), style.Align(style.Center)).Role(ui.RoleButton).Label(ci.Subject)
 	// 底色和左边分支列表的行一样内缩、圆角、上下留缝；行本身不缩，提交图的线才连得上
-	bg := selectedColorAnim(row, ld.commit != nil && ld.commit.info.Hash == ci.Hash)
+	bg := selectedColorAnim(row, slices.Contains(ld.selected(), ci.Hash))
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
 		p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 1, W: r.W - 12, H: r.H - 2}, bg.Peek(), rRow)
 	})
@@ -844,7 +922,7 @@ func (a *app) logRow(w *workspace, v *filesView, d *fileDoc, ci gitx.CommitInfo,
 		mutedText(commitTime(L(), ci.Time), style.FontFeatures("tnum"), style.Width(commitTimeW()), style.NoShrink(true), style.TextAlign(style.End)).Tooltip(commitStamp(L(), ci.Time))
 	})
 	row.OnClick(func() {
-		a.selectCommit(ld.root, &ld.commit, ci)
+		a.clickLogCommit(ld, ci, ui.Current().Modifiers())
 		// 行是按钮、不拿焦点；焦点给列表，↑↓ 才能接着换
 		ld.listEl.Focus()
 		a.markDirty()

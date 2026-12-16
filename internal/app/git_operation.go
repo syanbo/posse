@@ -902,6 +902,72 @@ func (a *app) loadTargetCommitView(g *gitState, root string, holder **commitView
 	)
 }
 
+// loadTargetCommitsView 统一加载日志/比较/推送预览中的多提交聚合文件列表（commits 按从早到晚排列）。
+func (a *app) loadTargetCommitsView(g *gitState, root string, holder **commitView, commits []gitx.CommitInfo, focus gitx.CommitInfo, onSwitch func(), stillCurrent func(appRequest) bool) {
+	if g == nil || len(commits) == 0 {
+		return
+	}
+	if len(commits) == 1 {
+		a.loadTargetCommitView(g, root, holder, commits[0], onSwitch, stillCurrent, true)
+		return
+	}
+	if *holder != nil {
+		(*holder).read.stop()
+	}
+	if onSwitch != nil {
+		onSwitch()
+	}
+	ordered := slices.Clone(commits)
+	if focus.Hash == "" {
+		focus = ordered[len(ordered)-1]
+	}
+	cv := &commitView{root: root, info: focus, commits: ordered, loading: true}
+	*holder = cv
+	r, identity := a.request(), g.identity
+	type multiOut struct {
+		identity gitx.RepositoryIdentity
+		commits  []gitx.CommitInfo
+		files    [][]gitx.FileChange
+		bases    []string
+	}
+	runRepoRead(a, &cv.read, r, g, identity,
+		func(ctx context.Context) (multiOut, error) {
+			res := multiOut{
+				commits: make([]gitx.CommitInfo, len(ordered)),
+				files:   make([][]gitx.FileChange, len(ordered)),
+				bases:   make([]string, len(ordered)),
+			}
+			for i, c := range ordered {
+				out, err := r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: c.Hash})
+				if err != nil {
+					return multiOut{}, err
+				}
+				if res.identity == (gitx.RepositoryIdentity{}) {
+					res.identity = out.Identity
+				} else if out.Identity != res.identity {
+					return multiOut{}, rpc.Errorf(rpc.CodeConflict, "repository identity changed")
+				}
+				res.commits[i] = out.Commit
+				res.files[i] = out.Files
+				res.bases[i] = out.DiffBase
+			}
+			return res, nil
+		},
+		func() { cv.loading = false },
+		func() bool { return stillCurrent(r) && *holder == cv },
+		func(err error) { cv.err = errtext.Text(err); a.err = cv.err },
+		func(out multiOut) gitx.RepositoryIdentity { return out.identity },
+		func(out multiOut) {
+			contiguous := commitsContiguous(out.commits)
+			files, specs := mergeMultiCommitFiles(root, out.commits, out.files, out.bases, contiguous)
+			cv.commits = out.commits
+			cv.files = files
+			cv.multiSpecs = specs
+			cv.err = ""
+		},
+	)
+}
+
 func readGitPathVersions(ctx context.Context, r appRequest, root string, includeOrig bool, groups ...[]rpc.GitPath) error {
 	for _, group := range groups {
 		for i := range group {

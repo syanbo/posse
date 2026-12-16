@@ -36,7 +36,7 @@ func (ps *pushState) cancelTargetPush() {
 func (ps *pushState) invalidateTargetPush() {
 	ps.cancelTargetPush()
 	ps.clearDetail()
-	ps.commit, ps.preview, ps.plan, ps.loaded = nil, nil, gitx.PushPlan{}, false
+	ps.commit, ps.picked, ps.anchor, ps.preview, ps.plan, ps.loaded = nil, nil, "", nil, gitx.PushPlan{}, false
 	ps.resume = true
 }
 
@@ -158,7 +158,7 @@ func (a *app) loadTargetPush(ps *pushState) {
 				if ps.commit != nil {
 					ps.commit.read.stop()
 				}
-				ps.plan, ps.preview, ps.commit, ps.loaded = gitx.PushPlan{}, nil, nil, false
+				ps.plan, ps.preview, ps.commit, ps.picked, ps.anchor, ps.loaded = gitx.PushPlan{}, nil, nil, nil, "", false
 				ps.branch = res.branch
 			}
 			if res.detached {
@@ -183,7 +183,7 @@ func (a *app) loadTargetPush(ps *pushState) {
 				if ps.commit != nil {
 					ps.commit.read.stop()
 				}
-				ps.commit = nil
+				ps.commit, ps.picked, ps.anchor = nil, nil, ""
 			}
 			ps.preview, ps.plan, ps.loaded, ps.err = &out.PushPreviewRead, out.Plan, true, ""
 			ps.previewIdentity = out.Identity
@@ -228,7 +228,11 @@ func (a *app) resumeTargetPush(ps *pushState) {
 		a.loadTargetPush(ps)
 	}
 	if cv := ps.commit; cv != nil && !cv.loading && cv.files == nil && cv.err == "" {
-		a.loadTargetPushCommit(ps, cv.info)
+		if len(cv.commits) > 1 {
+			a.loadTargetPushCommits(ps, cv.commits, cv.info)
+		} else {
+			a.loadTargetPushCommit(ps, cv.info)
+		}
 	}
 	if d := ps.detail; d != nil && !d.diff.loading && !d.diff.loaded && d.err == "" {
 		a.loadDiff(ps.view, d)
@@ -244,6 +248,17 @@ func (a *app) loadTargetPushCommit(ps *pushState, ci gitx.CommitInfo) {
 	a.loadTargetCommitView(g, ps.root, &ps.commit, ci, ps.clearDetail, func(r appRequest) bool {
 		return a.targetPushCurrent(r, ps, g)
 	}, false)
+}
+
+func (a *app) loadTargetPushCommits(ps *pushState, commits []gitx.CommitInfo, focus gitx.CommitInfo) {
+	v := ps.view
+	if a.push != ps || !a.targetGitSession(v) || v.push != ps || ps.repository != v.repoAt(ps.root) {
+		return
+	}
+	g := ps.repository
+	a.loadTargetCommitsView(g, ps.root, &ps.commit, commits, focus, ps.clearDetail, func(r appRequest) bool {
+		return a.targetPushCurrent(r, ps, g)
+	})
 }
 
 // retargetTargetPushDetail 把远端推送预览右边的 diff 换成新提交里的同一个文件。
@@ -284,6 +299,7 @@ func (a *app) retargetTargetPushDetail(ps *pushState, v *filesView, info gitx.Co
 			}
 			base := out.DiffBase
 			ps.commit = &commitView{info: out.Commit, root: ps.root, files: out.Files, diffBase: &base}
+			ps.picked, ps.anchor = nil, out.Commit.Hash
 			for i, f := range out.Files {
 				if f.Path == rel {
 					a.pushShow(v, ps, i, true)

@@ -383,10 +383,11 @@ func (a *app) followCompareSelection(cd *compareDoc, prevOther, prevCur string) 
 		return
 	}
 	if info, ok := commitByHash(list, tip); ok {
+		cd.picked, cd.anchor = nil, info.Hash
 		a.selectCommit(cd.root, &cd.commit, info)
 		return
 	}
-	cd.commit = nil
+	cd.commit, cd.picked, cd.anchor = nil, nil, ""
 }
 
 // syncCompareFileDiff 重读「和工作区比较」打开的 diff。分支名会在 refsChanged 里重读；
@@ -503,7 +504,7 @@ func (a *app) selectCommits(root string, holder **commitView, commits []gitx.Com
 	if focus.Hash == "" {
 		focus = commits[len(commits)-1]
 	}
-	if a.remoteHost() {
+	if a.remoteHost() || a.push != nil && a.push.remote && holder == &a.push.commit {
 		a.selectTargetCommits(root, holder, commits, focus)
 		return
 	}
@@ -986,74 +987,158 @@ func selectedCommitsInOrder(all []gitx.CommitInfo, picked []string) []gitx.Commi
 	return out
 }
 
-// clickCommit 照 WebStorm 处理点选：单击只选这一个，⌘ 点加上或去掉，⇧ 点选上从起点到这里的一段。
-// 多选只在同一边里，点另一边的提交从头选。all 是这一边全部的提交，shown 是筛选后显示的。
-func (a *app) clickCommit(v *filesView, cd *compareDoc, all, shown []gitx.CommitInfo, ci gitx.CommitInfo, mods ui.Modifiers) {
-	sel := cd.selected()
+// applyCommitSelection 按 WebStorm 语义处理提交列表中的单击、⌘ 切换与 ⇧ 区间多选。
+// 返回更新后的 picked、anchor、按从早到晚排列的 ordered 以及当前焦点提交 focus。
+func applyCommitSelection(all, shown []gitx.CommitInfo, curSel []string, curFocus, curAnchor string, ci gitx.CommitInfo, mods ui.Modifiers) (picked []string, anchor string, ordered []gitx.CommitInfo, focus gitx.CommitInfo) {
 	// 按全部提交判断：选中的被搜索藏起来时也还是同一边
-	samePane := len(sel) > 0 && slices.ContainsFunc(all, func(x gitx.CommitInfo) bool { return x.Hash == sel[0] })
+	samePane := len(curSel) > 0 && slices.ContainsFunc(all, func(x gitx.CommitInfo) bool { return x.Hash == curSel[0] })
 	switch {
 	case mods&ui.Cmd != 0 && samePane:
-		if i := slices.Index(sel, ci.Hash); i >= 0 {
-			cd.picked = slices.Delete(slices.Clone(sel), i, i+1)
-			if len(cd.picked) == 0 {
-				if cd.commit != nil {
-					cd.commit.read.stop()
-					cd.commit = nil
+		if i := slices.Index(curSel, ci.Hash); i >= 0 {
+			next := slices.Delete(slices.Clone(curSel), i, i+1)
+			ordered = selectedCommitsInOrder(all, next)
+			switch len(ordered) {
+			case 0:
+				return nil, "", nil, gitx.CommitInfo{}
+			case 1:
+				return nil, ordered[0].Hash, ordered, ordered[0]
+			default:
+				picked = make([]string, len(ordered))
+				for k, c := range ordered {
+					picked[k] = c.Hash
 				}
-				cd.picked = nil
-				return
-			}
-			ordered := selectedCommitsInOrder(all, cd.picked)
-			if len(ordered) == 0 {
-				if cd.commit != nil {
-					cd.commit.read.stop()
-					cd.commit = nil
+				focus = ordered[len(ordered)-1]
+				if curFocus != "" && curFocus != ci.Hash {
+					if cur, ok := commitByHash(ordered, curFocus); ok {
+						focus = cur
+					}
 				}
-				cd.picked = nil
-				return
-			}
-			focus := ordered[len(ordered)-1]
-			if cd.commit != nil && cd.commit.info.Hash != ci.Hash {
-				if cur, ok := commitByHash(ordered, cd.commit.info.Hash); ok {
-					focus = cur
+				anchor = curAnchor
+				if _, ok := commitByHash(ordered, anchor); !ok {
+					anchor = focus.Hash
 				}
+				return picked, anchor, ordered, focus
 			}
-			if len(ordered) == 1 {
-				cd.picked = nil
-				a.selectCommit(cd.root, &cd.commit, ordered[0])
-			} else {
-				a.selectCommits(cd.root, &cd.commit, ordered, focus)
-			}
-			return
 		}
-		cd.picked = append(slices.Clone(sel), ci.Hash)
-		cd.anchor = ci.Hash
-		ordered := selectedCommitsInOrder(all, cd.picked)
-		a.selectCommits(cd.root, &cd.commit, ordered, ci)
-		return
+		next := append(slices.Clone(curSel), ci.Hash)
+		ordered = selectedCommitsInOrder(all, next)
+		if len(ordered) == 1 {
+			return nil, ordered[0].Hash, ordered, ordered[0]
+		}
+		picked = make([]string, len(ordered))
+		for k, c := range ordered {
+			picked[k] = c.Hash
+		}
+		return picked, ci.Hash, ordered, ci
 	case mods&ui.Shift != 0 && samePane:
-		from := slices.IndexFunc(shown, func(x gitx.CommitInfo) bool { return x.Hash == cd.anchor })
 		to := slices.IndexFunc(shown, func(x gitx.CommitInfo) bool { return x.Hash == ci.Hash })
+		if to < 0 {
+			return nil, ci.Hash, []gitx.CommitInfo{ci}, ci
+		}
+		from := slices.IndexFunc(shown, func(x gitx.CommitInfo) bool { return x.Hash == curAnchor })
+		if from < 0 && curFocus != "" {
+			from = slices.IndexFunc(shown, func(x gitx.CommitInfo) bool { return x.Hash == curFocus })
+		}
 		if from < 0 {
 			from = to
 		}
-		cd.picked = nil
+		anchor = curAnchor
+		if anchor == "" || slices.IndexFunc(shown, func(x gitx.CommitInfo) bool { return x.Hash == anchor }) < 0 {
+			anchor = shown[from].Hash
+		}
+		rangeHashes := make([]string, 0, max(from, to)-min(from, to)+1)
 		for _, x := range shown[min(from, to) : max(from, to)+1] {
-			cd.picked = append(cd.picked, x.Hash)
+			rangeHashes = append(rangeHashes, x.Hash)
 		}
-		ordered := selectedCommitsInOrder(all, cd.picked)
+		ordered = selectedCommitsInOrder(all, rangeHashes)
 		if len(ordered) == 1 {
-			cd.picked = nil
-			a.selectCommit(cd.root, &cd.commit, ordered[0])
-		} else {
-			a.selectCommits(cd.root, &cd.commit, ordered, ci)
+			return nil, anchor, ordered, ordered[0]
 		}
-		return
+		picked = make([]string, len(ordered))
+		for k, c := range ordered {
+			picked[k] = c.Hash
+		}
+		return picked, anchor, ordered, ci
 	default:
-		cd.picked, cd.anchor = nil, ci.Hash
+		return nil, ci.Hash, []gitx.CommitInfo{ci}, ci
 	}
-	a.selectCommit(cd.root, &cd.commit, ci)
+}
+
+// reconcileMultiSelection 在提交列表刷新后按存活提交重新收敛多选集合与右侧 commitView，
+// 返回选区是否发生了变化（用于调用方决定是否关闭旧的内嵌 diff）。
+func (a *app) reconcileMultiSelection(root string, all []gitx.CommitInfo, picked *[]string, anchor *string, holder **commitView) bool {
+	cv := *holder
+	if cv == nil || len(cv.commits) <= 1 {
+		return false
+	}
+	hashes := *picked
+	if len(hashes) == 0 {
+		hashes = make([]string, len(cv.commits))
+		for i, c := range cv.commits {
+			hashes[i] = c.Hash
+		}
+	}
+	ordered := selectedCommitsInOrder(all, hashes)
+	switch len(ordered) {
+	case 0:
+		cv.read.stop()
+		*holder, *picked, *anchor = nil, nil, ""
+		return true
+	case 1:
+		*picked, *anchor = nil, ordered[0].Hash
+		a.selectCommit(root, holder, ordered[0])
+		return true
+	default:
+		nextPicked := make([]string, len(ordered))
+		for i, c := range ordered {
+			nextPicked[i] = c.Hash
+		}
+		*picked = nextPicked
+		focus := ordered[len(ordered)-1]
+		if cur, ok := commitByHash(ordered, cv.info.Hash); ok {
+			focus = cur
+		}
+		if _, ok := commitByHash(ordered, *anchor); !ok {
+			*anchor = focus.Hash
+		}
+		same := len(ordered) == len(cv.commits)
+		if same {
+			for i := range ordered {
+				if ordered[i].Hash != cv.commits[i].Hash {
+					same = false
+					break
+				}
+			}
+		}
+		if !same {
+			a.selectCommits(root, holder, ordered, focus)
+			return true
+		}
+		cv.info = focus
+		return false
+	}
+}
+
+// clickCommit 照 WebStorm 处理点选：单击只选这一个，⌘ 点加上或去掉，⇧ 点选上从起点到这里的一段。
+// 多选只在同一边里，点另一边的提交从头选。all 是这一边全部的提交，shown 是筛选后显示的。
+func (a *app) clickCommit(v *filesView, cd *compareDoc, all, shown []gitx.CommitInfo, ci gitx.CommitInfo, mods ui.Modifiers) {
+	curFocus := ""
+	if cd.commit != nil {
+		curFocus = cd.commit.info.Hash
+	}
+	picked, anchor, ordered, focus := applyCommitSelection(all, shown, cd.selected(), curFocus, cd.anchor, ci, mods)
+	cd.picked, cd.anchor = picked, anchor
+	switch len(ordered) {
+	case 0:
+		if cd.commit != nil {
+			cd.commit.read.stop()
+			cd.commit = nil
+		}
+	case 1:
+		a.selectCommit(cd.root, &cd.commit, ordered[0])
+	default:
+		a.selectCommits(cd.root, &cd.commit, ordered, focus)
+	}
 }
 
 // matchCommit 报告提交的信息、作者里有没有 q（不分大小写），或者哈希以 q 开头。q 已经是小写。
@@ -1139,23 +1224,25 @@ func (a *app) commitPane(v *filesView, cd *compareDoc, scroll **ui.ScrollState, 
 	list.Focusable()
 	list.TrackScroll(*scroll)
 	*listEl = list.Element
-	// ↑↓ 在这一栏里换选中的提交（只选一个），→ 到右边它改的文件
+	// ↑↓ 单选移动，⇧+↑↓ 扩展/收缩连续多选，→ 到右边它改的文件
 	curIdx := func() int {
 		if cd.commit != nil {
 			return slices.IndexFunc(commits, func(x gitx.CommitInfo) bool { return x.Hash == cd.commit.info.Hash })
 		}
 		return -1
 	}
-	move := func(j int) {
+	move := func(j int, mods ui.Modifiers) {
 		cur := curIdx()
 		if j >= 0 && j < len(commits) && j != cur {
-			a.clickCommit(v, cd, all, commits, commits[j], 0)
+			a.clickCommit(v, cd, all, commits, commits[j], mods)
 			list.ScrollTo(j, 0)
 			a.markDirty()
 		}
 	}
-	list.OnShortcut(0, ui.KeyDown, func() { move(curIdx() + 1) })
-	list.OnShortcut(0, ui.KeyUp, func() { move(max(curIdx()-1, 0)) })
+	list.OnShortcut(0, ui.KeyDown, func() { move(curIdx()+1, 0) })
+	list.OnShortcut(0, ui.KeyUp, func() { move(max(curIdx()-1, 0), 0) })
+	list.OnShortcut(ui.Shift, ui.KeyDown, func() { move(curIdx()+1, ui.Shift) })
+	list.OnShortcut(ui.Shift, ui.KeyUp, func() { move(max(curIdx()-1, 0), ui.Shift) })
 	list.OnShortcut(0, ui.KeyRight, func() {
 		if curIdx() >= 0 && cd.commit != nil {
 			cd.commit.focus = true
@@ -1234,26 +1321,31 @@ func commitStamp(m locales.Messages, at time.Time) string {
 	return m.AppTimestamp(at.Format("2006-01-02"), at)
 }
 
+// commitMultiHeader 渲染多选提交时的摘要头部（已选中 N 个提交 + 最多 3 条提交摘要）。
+func commitMultiHeader(m locales.Messages, cv *commitView) {
+	bodyText(m.CompareSelectedCommits(len(cv.commits)), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.35))
+	const maxShown = 3
+	shown := min(len(cv.commits), maxShown)
+	// 按从新到旧列出前几条选中提交摘要，和左侧提交列表视觉顺序一致
+	for i := 0; i < shown; i++ {
+		c := cv.commits[len(cv.commits)-1-i]
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			mutedText(shortCommitHash(c.Hash), style.Font(monoFont), style.NoShrink(true))
+			mutedText(c.Subject, style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+		})
+	}
+	if extra := len(cv.commits) - shown; extra > 0 {
+		mutedText(m.CompareSelectedMore(extra))
+	}
+}
+
 // commitDetail 是选中提交的说明和它改的文件，点文件看这个提交里的改动。
 // live 说明打开的 diff 不挡住这里（日志浮层），↑↓ 才直接打开；back 是在文件列表里按 ← 时回到哪，nil 时不处理。
 func (a *app) commitDetail(w *workspace, v *filesView, cv *commitView, live bool, back func()) {
 	m := L()
 	ui.Column().Style(style.Padding(12, 16, 8, 16), style.Gap(4), style.NoShrink(true)).Children(func() {
 		if len(cv.commits) > 1 {
-			bodyText(m.CompareSelectedCommits(len(cv.commits)), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.35))
-			const maxShown = 3
-			shown := min(len(cv.commits), maxShown)
-			// 按从新到旧列出前几条选中提交摘要，和左侧提交列表视觉顺序一致
-			for i := 0; i < shown; i++ {
-				c := cv.commits[len(cv.commits)-1-i]
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					mutedText(shortCommitHash(c.Hash), style.Font(monoFont), style.NoShrink(true))
-					mutedText(c.Subject, style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
-				})
-			}
-			if extra := len(cv.commits) - shown; extra > 0 {
-				mutedText(m.CompareSelectedMore(extra))
-			}
+			commitMultiHeader(m, cv)
 			return
 		}
 		ci := cv.info
@@ -1283,7 +1375,11 @@ func (a *app) commitDetail(w *workspace, v *filesView, cv *commitView, live bool
 				}
 				for _, d := range v.logs {
 					if d.log.commit == cv {
-						a.loadTargetCommit(v, d, cv.info)
+						if len(cv.commits) > 1 {
+							a.loadTargetLogCommits(v, d, cv.commits, cv.info)
+						} else {
+							a.loadTargetCommit(v, d, cv.info)
+						}
 						break
 					}
 				}
@@ -1487,6 +1583,9 @@ type pushState struct {
 	loaded                                       bool
 	err                                          string
 	commit                                       *commitView
+	picked                                       []string // ⌘、⇧ 或点击分支行多选的多个提交；空时选中的就是 commit
+	anchor                                       string   // ⇧ 点选或 ⇧+↑↓ 区间多选的锚点
+	listEl                                       ui.Element
 	detail                                       *fileDoc // 右边看着的文件 diff，不在文档区里（文档区的 diff 会被对话框挡住）
 	tags                                         bool
 	pushing                                      bool
@@ -1577,6 +1676,7 @@ func (a *app) loadLocalPush(ps *pushState) {
 					ps.commit.read.stop()
 					ps.commit = nil
 				}
+				ps.picked, ps.anchor = nil, ""
 				ps.clearDetail()
 				return
 			}
@@ -1586,17 +1686,79 @@ func (a *app) loadLocalPush(ps *pushState) {
 	}()
 }
 
-// followPushTip 把正看着的、将要推送的最新提交对齐到新的最新提交。更早的提交保持不动。
-func (a *app) followPushTip(ps *pushState, prev string) {
-	if prev == "" {
+// selected 返回推送弹窗里当前选中的提交哈希列表：多选时为 picked，否则为单选的 commit。
+func (ps *pushState) selected() []string {
+	if len(ps.picked) > 0 {
+		return ps.picked
+	}
+	if ps.commit != nil {
+		return []string{ps.commit.info.Hash}
+	}
+	return nil
+}
+
+// clickPushCommit 按 WebStorm 推送弹窗交互处理提交点选：单击单选，⌘ 加减选，⇧ 区间多选。
+func (a *app) clickPushCommit(ps *pushState, ci gitx.CommitInfo, mods ui.Modifiers) {
+	curFocus := ""
+	if ps.commit != nil {
+		curFocus = ps.commit.info.Hash
+	}
+	picked, anchor, ordered, focus := applyCommitSelection(ps.plan.Commits, ps.plan.Commits, ps.selected(), curFocus, ps.anchor, ci, mods)
+	ps.picked, ps.anchor = picked, anchor
+	ps.clearDetail()
+	switch len(ordered) {
+	case 0:
+		if ps.commit != nil {
+			ps.commit.read.stop()
+			ps.commit = nil
+		}
+	case 1:
+		a.selectCommit(ps.root, &ps.commit, ordered[0])
+	default:
+		a.selectCommits(ps.root, &ps.commit, ordered, focus)
+	}
+}
+
+// selectAllPushCommits 照 WebStorm 推送弹窗选中顶部分支行或按 ⌘A：一次选中全部待推送提交以合并查看总改动。
+func (a *app) selectAllPushCommits(ps *pushState) {
+	commits := ps.plan.Commits
+	if len(commits) == 0 {
 		return
 	}
+	ps.clearDetail()
+	if len(commits) == 1 {
+		ps.picked, ps.anchor = nil, commits[0].Hash
+		a.selectCommit(ps.root, &ps.commit, commits[0])
+		return
+	}
+	allHashes := make([]string, len(commits))
+	for i, c := range commits {
+		allHashes[i] = c.Hash
+	}
+	ordered := selectedCommitsInOrder(commits, allHashes)
+	// 锚点放首行、焦点放末行，使 [anchor..focus] 覆盖完整区间，按 ⇧+↑ 可从末行平滑逐条收缩。
+	ps.picked, ps.anchor = allHashes, commits[0].Hash
+	a.selectCommits(ps.root, &ps.commit, ordered, commits[len(commits)-1])
+}
+
+// followPushTip 把正看着的、将要推送的最新提交对齐到新的最新提交；多选时按存活提交重新收敛。
+func (a *app) followPushTip(ps *pushState, prev string) {
 	if len(ps.plan.Commits) == 0 {
 		if ps.commit != nil {
 			ps.commit.read.stop()
 			ps.commit = nil
 		}
+		ps.picked, ps.anchor = nil, ""
 		ps.clearDetail()
+		return
+	}
+	if ps.commit != nil && len(ps.commit.commits) > 1 {
+		if a.reconcileMultiSelection(ps.root, ps.plan.Commits, &ps.picked, &ps.anchor, &ps.commit) {
+			ps.clearDetail()
+		}
+		return
+	}
+	if prev == "" {
 		return
 	}
 	next := ps.plan.Commits[0]
@@ -1615,6 +1777,7 @@ func (a *app) followPushTip(ps *pushState, prev string) {
 		return
 	}
 	if next.Hash != prev && ps.commit != nil && ps.commit.info.Hash == prev {
+		ps.picked, ps.anchor = nil, next.Hash
 		if ps.remote {
 			a.loadTargetPushCommit(ps, next)
 		} else {
@@ -1624,7 +1787,7 @@ func (a *app) followPushTip(ps *pushState, prev string) {
 	}
 	if ps.commit != nil && !containsCommit(ps.plan.Commits, ps.commit.info.Hash) {
 		ps.commit.read.stop()
-		ps.commit = nil
+		ps.commit, ps.picked, ps.anchor = nil, nil, ""
 		ps.clearDetail()
 	}
 }
@@ -1665,7 +1828,7 @@ func (a *app) retargetPushDetail(ps *pushState, info gitx.CommitInfo, rel string
 			}
 			ps.followFrom = ""
 			cv := &commitView{info: info, root: ps.root, files: files}
-			ps.commit = cv
+			ps.commit, ps.picked, ps.anchor = cv, nil, info.Hash
 			for i, f := range files {
 				if f.Path == rel {
 					a.pushShow(v, ps, i, true)
@@ -1766,8 +1929,20 @@ func (a *app) pushDialog() {
 						smallText(ps.err, style.Palette.Danger, style.Padding(4), style.LineHeight(1.4))
 						return
 					}
-					ui.Row().Style(style.Gap(6), style.Padding(2, 4, 8, 4)).Children(func() {
-						ui.Text(plan.Branch+" → "+plan.Remote+" : "+plan.RemoteBranch).Style(style.FontSize(fsCode), style.Font(monoFont), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
+					sel := ps.selected()
+					branchLine := plan.Branch + " → " + plan.Remote + " : " + plan.RemoteBranch
+					allSelected := len(plan.Commits) > 0 && len(sel) == len(plan.Commits)
+					branchRow := ui.Row().Key("push-branch-header").Style(style.Gap(6), style.Padding(4, 8), style.Margin(0, 6, 4, 6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(branchLine)
+					if len(plan.Commits) > 0 {
+						selectedBg(branchRow, allSelected)
+						branchRow.OnClick(func() {
+							a.selectAllPushCommits(ps)
+							ps.listEl.Focus()
+							a.markDirty()
+						})
+					}
+					branchRow.Children(func() {
+						ui.Text(branchLine).Style(style.FontSize(fsCode), style.Font(monoFont), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
 						if plan.NewBranch {
 							label := L().CompareNewBranch()
 							if ps.remote {
@@ -1794,17 +1969,47 @@ func (a *app) pushDialog() {
 					if ps.commitsScroll == nil {
 						ps.commitsScroll = ui.NewScrollState()
 					}
-					ui.ScrollView().TrackScroll(ps.commitsScroll).Style(style.Grow(1)).Children(func() {
-						// 行之间不留缝，左边的竖线才连得起来
-						ui.Column().Children(func() {
-							for i, ci := range plan.Commits {
-								commitRow(ci, ps.commit != nil && ps.commit.info.Hash == ci.Hash, i == 0, i == len(plan.Commits)-1, laneColor(t, 0)).OnClick(func() {
-									a.selectCommit(ps.root, &ps.commit, ci)
-									ps.clearDetail()
-									a.markDirty()
-								})
-							}
+					commits := plan.Commits
+					var list *ui.ListElement[gitx.CommitInfo, string]
+					list = ui.List(commits, func(ci gitx.CommitInfo) string { return ci.Hash }, func(ci gitx.CommitInfo, r ui.ListRow) {
+						i := r.Index()
+						commitRow(ci, slices.Contains(sel, ci.Hash), i == 0, i == len(commits)-1, laneColor(t, 0)).OnClick(func() {
+							a.clickPushCommit(ps, ci, ui.Current().Modifiers())
+							list.Focus()
+							a.markDirty()
 						})
+					}).Style(style.Grow(1))
+					list.Key("push-commits")
+					list.Focusable()
+					list.TrackScroll(ps.commitsScroll)
+					ps.listEl = list.Element
+					curIdx := func() int {
+						if ps.commit != nil {
+							return slices.IndexFunc(commits, func(x gitx.CommitInfo) bool { return x.Hash == ps.commit.info.Hash })
+						}
+						return -1
+					}
+					move := func(j int, mods ui.Modifiers) {
+						cur := curIdx()
+						if j >= 0 && j < len(commits) && j != cur {
+							a.clickPushCommit(ps, commits[j], mods)
+							list.ScrollTo(j, 0)
+							a.markDirty()
+						}
+					}
+					list.OnShortcut(0, ui.KeyDown, func() { move(curIdx()+1, 0) })
+					list.OnShortcut(0, ui.KeyUp, func() { move(max(curIdx()-1, 0), 0) })
+					list.OnShortcut(ui.Shift, ui.KeyDown, func() { move(curIdx()+1, ui.Shift) })
+					list.OnShortcut(ui.Shift, ui.KeyUp, func() { move(max(curIdx()-1, 0), ui.Shift) })
+					list.OnShortcut(ui.Cmd, ui.KeyA, func() {
+						a.selectAllPushCommits(ps)
+						a.markDirty()
+					})
+					list.OnShortcut(0, ui.KeyRight, func() {
+						if ps.commit != nil {
+							ps.commit.focus = true
+							a.markDirty()
+						}
 					})
 				})
 				a.paneDivider("push-list-grip", &a.state.PushListWidth, pushListPane, 1)
@@ -1821,14 +2026,22 @@ func (a *app) pushDialog() {
 					}
 					cv := ps.commit
 					ui.Column().Style(style.Padding(4, 16, 6, 16), style.Gap(4), style.NoShrink(true)).Children(func() {
+						if len(cv.commits) > 1 {
+							commitMultiHeader(L(), cv)
+							return
+						}
 						bodyText(cv.info.Subject, style.FontWeight(style.Weight(fwMedium)))
-						mutedText(cv.info.Hash[:10]+"  "+cv.info.Author, style.Font(monoFont))
+						mutedText(cv.info.Hash[:min(len(cv.info.Hash), 10)]+"  "+cv.info.Author, style.Font(monoFont))
 					})
 					if cv.err != "" {
 						smallText(cv.err, style.Palette.Danger, style.Padding(6, 16))
 						if ps.remote {
 							pressable(textButton(L().CommonRefresh())).Disabled(cv.loading).OnClick(func() {
-								a.loadTargetPushCommit(ps, cv.info)
+								if len(cv.commits) > 1 {
+									a.loadTargetPushCommits(ps, cv.commits, cv.info)
+								} else {
+									a.loadTargetPushCommit(ps, cv.info)
+								}
 								a.markDirty()
 							})
 						}
@@ -1837,9 +2050,11 @@ func (a *app) pushDialog() {
 						if cv.err == "" {
 							mutedText(L().CommonLoading(), style.Padding(6, 16))
 						}
+					} else if len(cv.files) == 0 && len(cv.commits) > 1 {
+						mutedText(L().CompareNoDifference(), style.Padding(6, 16))
 					} else {
 						selected := func(i int) bool { return ps.detail != nil && ps.detail.diff.rel == cv.files[i].Path }
-						a.fileChangeList(&cv.list, &cv.folded, cv.files, selected, func(i int) { a.pushShow(v, ps, i, true) }, fileListNav{})
+						a.fileChangeList(&cv.list, &cv.folded, cv.files, selected, func(i int) { a.pushShow(v, ps, i, true) }, fileListNav{focus: &cv.focus, back: func() { ps.listEl.Focus() }})
 					}
 				})
 				if ps.detail != nil {
