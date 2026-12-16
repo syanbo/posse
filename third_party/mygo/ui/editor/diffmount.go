@@ -397,6 +397,7 @@ func (d *DiffState) mountDivider() ui.Element {
 			return style.Background(bg)
 		})).
 		OnKey(func(k ui.KeyEvent) bool {
+			prev := d.Split
 			switch {
 			case k.Key == ui.KeyLeft && k.Mods == 0:
 				move(-step)
@@ -404,6 +405,10 @@ func (d *DiffState) mountDivider() ui.Element {
 				move(step)
 			default:
 				return false
+			}
+			// Posse: notify split ratio change after keyboard adjustment.
+			if d.OnSplitChange != nil && d.Split != 0 && d.Split != prev {
+				d.OnSplitChange(d.Split)
 			}
 			return true
 		})
@@ -459,14 +464,23 @@ func (d *DiffState) mountGrip() ui.Element {
 				move(dx)
 			}
 			if ev.Kind == ui.PointerRelease {
+				wasDragging := dragging
 				dragging = false
 				d.SplitDragging = false
 				held.Set(false)
+				// Posse: notify settled split ratio when pointer drag ends.
+				if wasDragging && d.OnSplitChange != nil && d.Split != 0 {
+					d.OnSplitChange(d.Split)
+				}
 			}
 		default:
+			wasDragging := dragging
 			dragging = false
 			d.SplitDragging = false
 			held.Set(false)
+			if wasDragging && d.OnSplitChange != nil && d.Split != 0 {
+				d.OnSplitChange(d.Split)
+			}
 		}
 	})
 }

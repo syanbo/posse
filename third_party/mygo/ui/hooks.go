@@ -456,13 +456,22 @@ func (el Element) OnScroll(fn func(ScrollEvent) bool) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		x := e.x(id)
+		prev := x.onScroll
 		x.appScroll = true
 		x.onScroll = func(dx, dy float32) bool {
 			ev := e.wheel
 			r := e.absRect(id)
 			ev.X -= r.X
 			ev.Y -= r.Y
-			return fn(ev)
+			if fn(ev) {
+				return true
+			}
+			// Fall through to any existing scroll handler (such as TextArea.scrollBy)
+			// when fn declines the event. (Posse)
+			if prev != nil {
+				return prev(dx, dy)
+			}
+			return false
 		}
 	}
 	return el

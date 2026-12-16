@@ -1740,7 +1740,7 @@ func (a *app) columnBody(w *workspace, i int) {
 				}
 				if a.remoteOffline() {
 					ui.Column().Key("pane-remote-offline").Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
-						a.remoteStatusCard(0)
+						a.remoteStatusCard(nil)
 					})
 					return
 				}

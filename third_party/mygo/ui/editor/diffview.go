@@ -76,6 +76,9 @@ type DiffState struct {
 	// 0.15 to 0.85, and SplitDragging reports while it is dragged (Posse).
 	Split         float32
 	SplitDragging bool
+	// OnSplitChange runs after a pointer drag finishes or a keyboard step
+	// adjusts the side-by-side split ratio (Posse).
+	OnSplitChange func(float32)
 	// FitContent makes the viewer as high as its lines, as a file of a
 	// list of them, rather than scrolling them itself. The containers
 	// around it scroll it: its find bar and go to line bring their text

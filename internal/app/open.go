@@ -178,74 +178,96 @@ func (a *app) closePreviewBoard() {
 }
 
 func (a *app) previewBoard() {
-	c := ui.Current()
-	m := L()
-	v := a.preview
-	if v != nil && len(v.docs) > 0 && a.windowShown() {
-		if v.poll.due(filesPollEvery) {
-			a.pollFiles(v)
+	// 顶栏标签与文件轮询放在独立 reactive 槽，正文走 docPaneViewWith 隔离，
+	// 避免全局 markDirty 重建临时预览板中的代码编辑器、实时 Markdown 与 Diff 视图。
+	a.reactive(func() {
+		c := ui.Current()
+		m := L()
+		v := a.preview
+		if v != nil && len(v.docs) > 0 && a.windowShown() {
+			if v.poll.due(filesPollEvery) {
+				a.pollFiles(v)
+			}
 		}
-	}
-	bar := a.band(func() {
-		if v == nil || len(v.docs) == 0 {
-			titleText(m.PreviewBoardTitle(), fsTitle)
-			ui.Spacer()
-		} else {
-			fadeHorizontalEdges(
-				ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.Shrink(1), s.Basis(0), s.MinWidth(0), s.Height(sz(28)), s.AlignSelf(s.Center)).Key("preview-tabs").TrackScroll(&a.previewScroll).
-					Scrollbars(false),
-				&a.previewScroll, colors(currentTheme(c)).band,
-			).Children(func() {
-				ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
-					for _, doc := range v.docs {
-						d := doc
-						active := d == v.cur
-						row := a.documentTab(d, "", shortPath(d.path), active, func() {
-							a.closeDoc(v, d)
-							a.markDirty()
-						}).Key("tab:" + d.path)
-						row.Role(ui.RoleTab).Checked(active)
-						row.OnPointer(func(ev ui.PointerEvent) {
-							if ev.Kind == ui.PointerPress && ev.Button == 2 {
+		bar := a.band(func() {
+			if v == nil || len(v.docs) == 0 {
+				titleText(m.PreviewBoardTitle(), fsTitle)
+				ui.Spacer()
+			} else {
+				fadeHorizontalEdges(
+					ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.Shrink(1), s.Basis(0), s.MinWidth(0), s.Height(sz(28)), s.AlignSelf(s.Center)).Key("preview-tabs").TrackScroll(&a.previewScroll).
+						Scrollbars(false),
+					&a.previewScroll, colors(currentTheme(c)).band,
+				).Children(func() {
+					ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+						for _, doc := range v.docs {
+							d := doc
+							active := d == v.cur
+							row := a.documentTab(d, "", shortPath(d.path), active, func() {
 								a.closeDoc(v, d)
 								a.markDirty()
-							}
-						})
-						contextMenu(row, func(pm *popMenu) { a.docTabMenu(pm, v, d) })
-						row.OnClick(func() {
-							if v.cur != d {
-								v.cur = d
-								d.focus = true
-								a.markDirty()
-							}
-						})
-					}
+							}).Key("tab:" + d.path)
+							row.Role(ui.RoleTab).Checked(active)
+							row.OnPointer(func(ev ui.PointerEvent) {
+								if ev.Kind == ui.PointerPress && ev.Button == 2 {
+									a.closeDoc(v, d)
+									a.markDirty()
+								}
+							})
+							contextMenu(row, func(pm *popMenu) { a.docTabMenu(pm, v, d) })
+							row.OnClick(func() {
+								if v.cur != d {
+									v.cur = d
+									d.focus = true
+									a.markDirty()
+								}
+							})
+						}
+					})
+				})
+			}
+			pressable(iconButton(iconClose, m.CommonClose())).OnClick(func() {
+				a.closePreviewBoard()
+				a.markDirty()
+			})
+		})
+		a.tabFileDrop(bar, nil, -1)
+	})
+	type previewBodyKey struct {
+		hasDoc bool
+		doc    *fileDoc
+		theme  *ui.Theme
+	}
+	ui.DynamicOn(func() previewBodyKey {
+		a.sigs.track()
+		if a.preview == nil || a.preview.cur == nil {
+			return previewBodyKey{}
+		}
+		return previewBodyKey{hasDoc: true, doc: a.preview.cur, theme: curTheme()}
+	}, func(k previewBodyKey) {
+		if !k.hasDoc {
+			a.reactive(func() {
+				c := ui.Current()
+				m := L()
+				t := c.Theme()
+				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
+					tile(iconFile, 48, colors(t).tint, s.Palette.Accent)
+					titleText(m.PreviewBoardEmpty(), fsTitle)
 				})
 			})
+			return
 		}
-		pressable(iconButton(iconClose, m.CommonClose())).OnClick(func() {
-			a.closePreviewBoard()
-			a.markDirty()
+		var panel ui.Element
+		panel = ui.Column().Key("preview-body").Style(s.Grow(1), s.MinHeight(0), s.Background(colors(k.theme).card)).Focusable()
+		panel.Children(func() {
+			a.docPaneViewWith(panel, func() bool { return true }, func() (*workspace, *filesView, *fileDoc) {
+				v := a.preview
+				if v == nil {
+					return nil, nil, nil
+				}
+				return nil, v, v.cur
+			})
 		})
-	})
-	a.tabFileDrop(bar, nil, -1)
-	if v == nil || v.cur == nil {
-		t := c.Theme()
-		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
-			tile(iconFile, 48, colors(t).tint, s.Palette.Accent)
-			titleText(m.PreviewBoardEmpty(), fsTitle)
-		})
-		return
-	}
-	if !v.cur.started && v.cur.kind == docLoading {
-		a.loadDoc(v.cur)
-	}
-	a.docFocusPane = true
-	defer func() { a.docFocusPane = false }()
-	var panel ui.Element
-	panel = ui.Column().Key("preview-body").Style(s.Grow(1), s.MinHeight(0), s.Background(colors(c.Theme()).card))
-	panel.Children(func() {
-		a.docArea(nil, v, v.cur, panel)
 	})
 }
 

@@ -420,7 +420,7 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 					d.mdImgs = newMDImages(filepath.Dir(d.path), sk.Dir)
 					d.mdImgs.readLocal = d.mdImgs.readSkillImage
 				}
-				scope := ui.Box().Key("skill-file-preview").Style(style.Grow(1), style.MinHeight(0), style.Direction(style.Vertical)).Focusable().FocusRing(false)
+				scope := ui.Box().Key("skill-file-preview").Style(style.Grow(1), style.MinHeight(0), style.Direction(style.Vertical))
 				scope.Children(func() {
 					view := mdView{imgs: d.mdImgs, fileLink: func(target string) func() {
 						rel, ok := skillLinkPath(sk.Dir, d.path, target)

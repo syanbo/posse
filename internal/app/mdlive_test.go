@@ -842,3 +842,404 @@ func TestMDLiveMatchesPreviewLayout(t *testing.T) {
 		t.Fatalf("preview vs live content pixel diff ratio = %.2f%% (%d/%d), want <= 3%%", ratio*100, diff, len(prevPx))
 	}
 }
+
+func TestMDLiveNoScrollOrWrapOscillationRebuild(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "RULES.md")
+	var b strings.Builder
+	b.WriteString("# 全局约定\n\n")
+	// 构造折叠态与展开态高度显著不同的代码块（点击展开后改变文档总高 maxY），用于验证不会触发 ScrollState 订阅死循环振荡。
+	b.WriteString("```go\nfmt.Println(\"hello\")\n```\n\n")
+	for i := range 50 {
+		b.WriteString("- 列表项 ")
+		b.WriteString(strings.Repeat("正文内容", 6))
+		b.WriteRune(rune('A' + i%26))
+		b.WriteString("\n")
+	}
+	if err := os.WriteFile(mdPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	tt := newTester(func() { a.build() }, 1040, 620)
+	v := a.filesFor(w)
+	v.cur.mdReadOnly = false
+	a.markDirty()
+	until(t, tt, "md loaded", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready() && v.cur.mdLive.ref.Bounds().W > 0
+	})
+	d := v.cur
+	settle(tt)
+
+	origRef := d.mdLive.ref
+	elRect := origRef.Bounds()
+
+	// 1. 滚动文档不应重建 TextArea（此前 d.mdScroll.Y() 订阅了 place 导致每帧滚动都重建）。
+	tt.Scroll(elRect.Center(), 0, 120)
+	tt.Frame()
+	tt.Frame()
+	if d.mdLive.ref != origRef {
+		t.Fatal("scrolling rebuilt markdownLiveView TextArea")
+	}
+	if d.mdLive.lines.Scroll() <= 0 {
+		t.Fatalf("expected scrollY > 0 after scroll, got lines.Scroll=%v peekY=%v height=%v bounds=%+v", d.mdLive.lines.Scroll(), d.mdScroll.PeekY(), d.mdLive.lines.Height(), elRect)
+	}
+
+	// 滚回顶部后点击会改变折行高度的列表项（第 2 行），连续多帧不得发生重建或高度振荡。
+	tt.Scroll(elRect.Center(), 0, -240)
+	settle(tt)
+	origRef = d.mdLive.ref
+	foldedH := d.mdLive.lines.LineHeight(2)
+	ox, oy, _ := d.mdLive.lines.ContentOrigin()
+	pr := d.mdLive.lines.ParaRect(2)
+	tt.ClickAt(ui.Point{X: elRect.X + ox + 40, Y: elRect.Y + oy - d.mdLive.lines.Scroll() + pr.Y + 8})
+	tt.Frame()
+	tt.Frame()
+	if d.mdLive.ref != origRef {
+		t.Fatal("clicking wrap-changing list line rebuilt markdownLiveView TextArea")
+	}
+	wantH := d.mdLive.lines.LineHeight(2)
+	if wantH == foldedH {
+		t.Fatalf("test fixture did not trigger folded vs unfolded wrap-height delta: foldedH=%v unfoldedH=%v", foldedH, wantH)
+	}
+	for i := range 8 {
+		tt.Frame()
+		if d.mdLive.ref != origRef {
+			t.Fatalf("frame %d: markdownLiveView TextArea rebuilt while idle on focused line", i)
+		}
+		if gotH := d.mdLive.lines.LineHeight(2); gotH != wantH {
+			t.Fatalf("frame %d: focused list line height oscillated: got %v, want %v", i, gotH, wantH)
+		}
+	}
+
+	// 2. 无关全局 markDirty 不应重建稳定挂载的 markdownLiveView。
+	a.markDirty()
+	tt.Frame()
+	if d.mdLive.ref != origRef {
+		t.Fatal("unrelated markDirty rebuilt markdownLiveView TextArea")
+	}
+	if !d.mdLive.ref.Focused() {
+		t.Fatal("markdownLiveView lost focus after unrelated markDirty")
+	}
+	// 3. 滚到底部（scrollY == maxY）时点击底部代码块展开/折叠也不应触发重建。
+	tt.Scroll(elRect.Center(), 0, 4000)
+	settle(tt)
+	if d.mdLive.lines.Scroll() <= 0 {
+		t.Fatalf("expected scrolled to bottom, got scroll=%v", d.mdLive.lines.Scroll())
+	}
+	bottomRef := d.mdLive.ref
+	a.markDirty()
+	tt.Frame()
+	if d.mdLive.ref != bottomRef {
+		t.Fatal("markdownLiveView rebuilt while scrolled at bottom")
+	}
+	for _, loc := range tt.Untracked() {
+		if strings.Contains(loc, "mdlive") || strings.Contains(loc, "scrollstate") || strings.Contains(loc, "filesview.go") {
+			t.Fatalf("unexpected untracked read: %s", loc)
+		}
+	}
+}
+
+func TestPreviewBoardDocPaneIsolation(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "GLOBAL.md")
+	content := "# 全局约定\n\n" + strings.Repeat("- 一条需要滚动查看的规则内容\n", 45)
+	if err := os.WriteFile(mdPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	a.openPreviewFile(mdPath, 0, [2]int{})
+	tt := newTester(func() { a.build() }, 1040, 620)
+	until(t, tt, "preview md loaded", func() bool {
+		return a.preview != nil && a.preview.cur != nil && a.preview.cur.kind == docText && a.preview.cur.ed.Buffer != nil
+	})
+	d := a.preview.cur
+	d.mdReadOnly = false
+	a.markDirty()
+	until(t, tt, "preview mdlive ready", func() bool {
+		return d.mdLive.lines.Ready() && d.mdLive.ref.Bounds().W > 0
+	})
+	settle(tt)
+
+	origRef := d.mdLive.ref
+	elRect := origRef.Bounds()
+	tt.ClickAt(elRect.Center())
+	tt.Frame()
+	if !origRef.Focused() {
+		t.Fatal("previewBoard markdownLiveView did not receive focus on click")
+	}
+
+	// 滚动与无关 markDirty 都不应重建 previewBoard 里的实时编辑器。
+	tt.Scroll(elRect.Center(), 0, 120)
+	tt.Frame()
+	a.markDirty()
+	tt.Frame()
+	if d.mdLive.ref != origRef {
+		t.Fatal("previewBoard rebuilt markdownLiveView on scroll or unrelated markDirty")
+	}
+	if !d.mdLive.ref.Focused() {
+		t.Fatal("previewBoard markdownLiveView lost focus after unrelated markDirty")
+	}
+
+	// 验证 previewBoard 中纯代码文件的 OnDefinition 在 w == nil 时仍可正常打开相对路径文件。
+	targetPath := filepath.Join(root, "target.go")
+	if err := os.WriteFile(targetPath, []byte("package main\nfunc target() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goPath := filepath.Join(root, "link.go")
+	if err := os.WriteFile(goPath, []byte("package main\n// ./target.go\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.openPreviewFile(goPath, 0, [2]int{})
+	a.markDirty()
+	until(t, tt, "preview go loaded", func() bool {
+		return a.preview != nil && a.preview.cur != nil && a.preview.cur.path == goPath && a.preview.cur.kind == docText && a.preview.cur.ed.OnDefinition != nil
+	})
+	settle(tt)
+	goDoc := a.preview.cur
+	pathOff := strings.Index(goDoc.ed.Buffer.String(), "./target.go")
+	goDoc.ed.OnDefinition(pathOff + 2)
+	settle(tt)
+	if a.preview.cur == nil || a.preview.cur.path != targetPath {
+		t.Fatalf("previewBoard code OnDefinition did not open relative file when w==nil: cur=%+v want=%q", a.preview.cur, targetPath)
+	}
+}
+
+func TestDiffPaneIsolationAcrossMarkDirty(t *testing.T) {
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	a.state.RightPanel = ""
+	w := &a.workspaces[0]
+	a.selected = w.ID
+	v := a.filesFor(w)
+	d := newFileDoc(filepath.Join(w.Path, "demo.go"))
+	d.kind = docDiff
+	d.diff = &diffDoc{
+		loaded: true,
+		state: editor.DiffState{
+			Layout: editor.DiffSplit,
+			Old:    editor.NewBuffer("package main\n\nfunc old() {}\n"),
+			New:    editor.NewBuffer("package main\n\nfunc next() {}\n"),
+		},
+	}
+	v.docs = append(v.docs, d)
+	v.cur = d
+	a.selectKey(w, docKey(d), true)
+
+	tt := newTester(func() { a.build() }, 1040, 620)
+	settle(tt)
+	beforeShown := d.shown
+	if beforeShown < 1 {
+		t.Fatalf("expected diff mounted before markDirty, got shown=%d", beforeShown)
+	}
+	d.diff.state.SplitDragging = true
+	a.markDirty()
+	tt.Frame()
+	a.markDirty()
+	tt.Frame()
+	if d.shown != beforeShown {
+		t.Fatalf("unrelated markDirty rebuilt DiffView: shown=%d -> %d", beforeShown, d.shown)
+	}
+	if !d.diff.state.SplitDragging {
+		t.Fatal("unrelated markDirty unmounted DiffView and cleared SplitDragging")
+	}
+	d.diff.state.SplitDragging = false
+
+	// 真实指针拖拽 Diff 分隔条松手后应立即保存 a.state.DiffSplit，且切换到新 Diff 文件直接沿用该比例。
+	a.state.DiffSplit = 0
+	left := navigationWidth()
+	gripX := left + (1040-left)/2
+	dragY := float32(320)
+	tt.Press(ui.Point{X: gripX, Y: dragY}, 0)
+	tt.Frame()
+	if !d.diff.state.SplitDragging {
+		t.Fatalf("press at DiffView divider center (%.1f, %.1f) did not start SplitDragging", gripX, dragY)
+	}
+	tt.MoveTo(ui.Point{X: gripX + 120, Y: dragY})
+	tt.Frame()
+	tt.Release(ui.Point{X: gripX + 120, Y: dragY})
+	tt.Frame()
+	if a.state.DiffSplit <= 0.52 {
+		t.Fatalf("expected DiffSplit > 0.52 saved immediately on pointer release, got %v (state.Split=%v)", a.state.DiffSplit, d.diff.state.Split)
+	}
+	savedSplit := a.state.DiffSplit
+	d2 := newFileDoc(filepath.Join(w.Path, "demo2.go"))
+	d2.kind = docDiff
+	d2.diff = &diffDoc{
+		loaded: true,
+		state: editor.DiffState{
+			Layout: editor.DiffSplit,
+			Old:    editor.NewBuffer("package main\nfunc a() {}\n"),
+			New:    editor.NewBuffer("package main\nfunc b() {}\n"),
+		},
+	}
+	v.docs = append(v.docs, d2)
+	v.cur = d2
+	a.selectKey(w, docKey(d2), true)
+	a.markDirty()
+	settle(tt)
+	if d2.diff.state.Split != savedSplit {
+		t.Fatalf("next diff doc did not inherit persisted DiffSplit: got %v, want %v", d2.diff.state.Split, savedSplit)
+	}
+}
+
+func TestDocFindShortcutNoScopeLeak(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "READ.md")
+	if err := os.WriteFile(mdPath, []byte("# 标题\n\nfoo one\n\nfoo two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	tt := newTester(func() { a.build() }, 1040, 620)
+	v := a.filesFor(w)
+	until(t, tt, "md loaded", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil
+	})
+	d := v.cur
+	d.mdReadOnly = true
+	a.markDirty()
+	settle(tt)
+
+	// 打开查找栏并经过多轮重建，再关闭查找栏：不得在持久 scope 上残留 editor.findNext 闭包拦截 ⌘G。
+	d.find.open, d.find.query = true, "foo"
+	for range 3 {
+		a.markDirty()
+		tt.Frame()
+	}
+	d.find.open = false
+	d.find.cur = 0
+	a.markDirty()
+	tt.Frame()
+
+	tt.Key(ui.Cmd, ui.KeyG)
+	tt.Frame()
+	if d.find.cur != 0 || d.find.scroll {
+		t.Fatalf("closed find bar shortcut leaked onto persistent scope: cur=%d scroll=%v", d.find.cur, d.find.scroll)
+	}
+}
+
+func TestRemoteLandingCardNoRebuildOnResize(t *testing.T) {
+	a := previewApp(t)
+	a.viewID = "remote-1"
+	a.loaded = false
+	builds := 0
+	tt := newTester(func() {
+		a.reactive(func() {
+			builds++
+			a.remoteLandingCard(&a.workspaces[0])
+		})
+	}, 960, 620)
+	settle(tt)
+	before := builds
+
+	tt.Resize(820, 620)
+	tt.Frame()
+	tt.Resize(700, 620)
+	tt.Frame()
+	if builds != before {
+		t.Fatalf("remoteLandingCard rebuilt on window resize: builds %d -> %d", before, builds)
+	}
+}
+
+func TestDocFindEscapeFocusReturnAndNoDeadzone(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "NOTE.md")
+	if err := os.WriteFile(mdPath, []byte("# 标题\n\nneedle one\n\nneedle two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 实时 Markdown 按 ⌘F 打开查找栏，按 Esc 关闭后焦点应直接回到实时编辑文本框 ta.Element。
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+	tt := newTester(func() { a.build() }, 1040, 620)
+	v := a.filesFor(w)
+	v.cur.mdReadOnly = false
+	a.markDirty()
+	until(t, tt, "mdlive ready", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdLive.lines.Ready() && v.cur.mdLive.ref.Bounds().W > 0
+	})
+	d := v.cur
+	settle(tt)
+
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !d.find.open {
+		t.Fatal("Cmd+F did not open find bar in mdlive")
+	}
+	d.find.query = "needle"
+	a.markDirty()
+	settle(tt)
+	if d.find.n != 2 || len(d.mdLive.findHits) != 2 {
+		t.Fatalf("mdlive initial find hits = (n=%d, hits=%d), want 2", d.find.n, len(d.mdLive.findHits))
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if d.find.open {
+		t.Fatal("Escape did not close find bar in mdlive")
+	}
+	if !d.mdLive.ref.Focused() {
+		t.Fatal("closing find bar in mdlive did not return focus to TextArea")
+	}
+	// 关闭查找栏并经过 f.open==false 求值后，再按 ⌘F 复用原搜索词必须重新命中而非误报无结果。
+	tt.Key(ui.Cmd, ui.KeyF)
+	settle(tt)
+	if !d.find.open || d.find.n != 2 || len(d.mdLive.findHits) != 2 {
+		t.Fatalf("reopening Cmd+F with retained query failed: open=%v n=%d hits=%d", d.find.open, d.find.n, len(d.mdLive.findHits))
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+
+	// 2. 模拟外部作废 d.mdImgs 与重载 loadSeq++：稳定挂载的 mdlive 应切换到新图片缓存而不继续持有已关闭旧缓存。
+	oldImgs := a.docImages(d, root)
+	oldImgs.close()
+	d.mdImgs = nil
+	d.loadSeq++
+	d.liveBuf.Replace(d.liveBuf.Len(), d.liveBuf.Len(), "\n![alt](missing.png)\n")
+	a.markDirty()
+	settle(tt)
+	if d.mdImgs == nil || d.mdImgs == oldImgs {
+		t.Fatalf("mdlive did not bind fresh mdImages after reload/invalidation: got %p old %p", d.mdImgs, oldImgs)
+	}
+
+	// 3. 只读 Markdown（模拟技能阅读器 a.docFocusPane == false 无窗口级兜底场景）：
+	// 按 Esc 关闭查找栏后焦点回到内层 box，再次按 ⌘F 必须可重新打开（无死区）。
+	d.mdReadOnly = true
+	a.markDirty()
+	settle(tt)
+	// 先模拟焦点在只读 Markdown 内层容器上打开、关闭并再次打开查找栏
+	tt.ClickAt(ui.Point{X: 520, Y: 300})
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !d.find.open {
+		t.Fatal("Cmd+F did not open find bar in read-only markdown")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if d.find.open {
+		t.Fatal("Escape did not close find bar in read-only markdown")
+	}
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
+	if !d.find.open {
+		t.Fatal("Cmd+F after Escape failed to reopen find bar in read-only markdown (focus deadzone)")
+	}
+}

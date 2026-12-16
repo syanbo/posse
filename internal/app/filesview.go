@@ -520,23 +520,18 @@ func isPlainCodeEditorDoc(d *fileDoc) bool {
 		d.kind == docText && d.blame == nil && !d.mdPreview() && !d.htmlPreview()
 }
 
-// docPaneView 是工作区与群聊文件/Diff 标签共用的内容承载器：
-// 纯代码编辑态下将 editor.View 稳定挂载在独立结构键内，避免后台轮询或无关 markDirty 重建编辑器导致光标/输入法抖动；
-// 顶栏、横幅、改动气泡与跳转提示各自在独立 reactive 槽内刷新。
+func (a *app) isLiveMarkdownDoc(d *fileDoc) bool {
+	return d != nil && d.hist == nil && d.web == nil && d.comp == nil && d.diff == nil &&
+		d.kind == docText && d.ed.Buffer != nil && d.blame == nil && d.mdPreview() && !d.mdReadOnly && a.canEditDoc(d)
+}
+
+func isDiffEditorDoc(d *fileDoc) bool {
+	return d != nil && d.hist == nil && d.web == nil && d.comp == nil && d.diff != nil && d.kind == docDiff
+}
+
+// docPaneView 是工作区与群聊文件/Diff 标签共用的内容承载器。
 func (a *app) docPaneView(wsID, activeKey string, scope ui.Element, isFocusedPane func() bool, resolveWS func() *workspace) {
-	c := ui.Current()
-	type docPaneKey struct {
-		mode       string // "editor" | "other"
-		doc        *fileDoc
-		path       string
-		buf        *editor.Buffer
-		font       editor.Font
-		lineHeight float32
-		boldWeight int
-		theme      *ui.Theme
-		locale     string
-	}
-	resolve := func() (*workspace, *filesView, *fileDoc) {
+	a.docPaneViewWith(scope, isFocusedPane, func() (*workspace, *filesView, *fileDoc) {
 		curW := resolveWS()
 		if curW == nil {
 			return nil, nil, nil
@@ -544,6 +539,61 @@ func (a *app) docPaneView(wsID, activeKey string, scope ui.Element, isFocusedPan
 		v := a.filesFor(curW)
 		d := a.docByKey(curW, activeKey)
 		return curW, v, d
+	})
+}
+
+// docPaneViewWith 将纯代码编辑、Markdown 实时编辑与 Diff 双栏编辑器稳定挂载在独立结构键内，
+// 避免后台轮询或无关 markDirty 重建编辑器导致光标/输入法/拖拽抖动与整页重排；
+// 工作区、讨论页与临时预览板共用同一隔离骨架，顶栏、横幅、改动气泡与跳转提示各自在独立 reactive 槽内刷新。
+func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resolve func() (*workspace, *filesView, *fileDoc)) {
+	c := ui.Current()
+	// 在持久外层 scope 上仅注册一次查找快捷键分发：无论焦点因 Tab 或切标签落在外层 scope 还是内层视图，
+	// 非焦点分栏格的 ⌘F/⌘G/⇧⌘G 均无死区，且不会在每次 markDirty 重建时向 scope 链式累积闭包。
+	if scope != (ui.Element{}) {
+		scope.OnKey(func(k ui.KeyEvent) bool {
+			if a.keyRec != nil {
+				return false
+			}
+			_, _, dNow := resolve()
+			if dNow == nil || (!dNow.mdPreview() && dNow.blame == nil) {
+				return false
+			}
+			if k.Mods == 0 && dNow.mdLive.ref.Focused() {
+				return false
+			}
+			f := &dNow.find
+			switch {
+			case a.keyIs("editor.find", k.Mods, k.Key):
+				f.open, f.focus, f.scroll = true, true, true
+				a.markDirty()
+				return true
+			case f.open && a.keyIs("editor.findNext", k.Mods, k.Key):
+				f.step(1)
+				a.markDirty()
+				return true
+			case f.open && a.keyIs("editor.findPrevious", k.Mods, k.Key):
+				f.step(-1)
+				a.markDirty()
+				return true
+			}
+			return false
+		})
+	}
+	type docPaneKey struct {
+		mode       string // "editor" | "mdlive" | "diff" | "other"
+		doc        *fileDoc
+		path       string
+		buf        *editor.Buffer
+		diff       *diffDoc
+		diffLayout editor.DiffLayout
+		diffOld    *editor.Buffer
+		diffNew    *editor.Buffer
+		font       editor.Font
+		lineHeight float32
+		boldWeight int
+		mdSize     float32
+		theme      *ui.Theme
+		locale     string
 	}
 	ui.DynamicOn(func() docPaneKey {
 		a.sigs.track()
@@ -562,12 +612,171 @@ func (a *app) docPaneView(wsID, activeKey string, scope ui.Element, isFocusedPan
 				locale:     c.Locale(),
 			}
 		}
+		if a.isLiveMarkdownDoc(d) {
+			return docPaneKey{
+				mode:   "mdlive",
+				doc:    d,
+				path:   d.path,
+				buf:    d.ed.Buffer,
+				mdSize: a.mdSize(),
+				theme:  curTheme(),
+				locale: c.Locale(),
+			}
+		}
+		if isDiffEditorDoc(d) {
+			return docPaneKey{
+				mode:       "diff",
+				doc:        d,
+				path:       d.path,
+				diff:       d.diff,
+				diffLayout: d.diff.state.Layout,
+				diffOld:    d.diff.state.Old,
+				diffNew:    d.diff.state.New,
+				font:       a.editorFont(),
+				lineHeight: a.state.EditorLineHeight,
+				boldWeight: a.editorBoldWeight(),
+				theme:      curTheme(),
+				locale:     c.Locale(),
+			}
+		}
 		return docPaneKey{mode: "other"}
 	}, func(k docPaneKey) {
+		if k.mode == "mdlive" {
+			curW, v, d := resolve()
+			if v == nil || d == nil {
+				a.filesEmpty()
+				return
+			}
+			a.reactive(func() {
+				wNow, vNow, dNow := resolve()
+				if vNow == nil || dNow == nil {
+					return
+				}
+				a.docBar(wNow, vNow, dNow)
+				a.docBanner(dNow)
+			})
+			d.ed.ReadOnly = false
+			if isFocusedPane() {
+				v.cur = d
+			}
+			a.watchDocEditorVersion(c, d)
+			a.markdownLiveViewWith(curW, d, scope, k.theme, locales.In(k.locale), isFocusedPane)
+			if d.focus && isFocusedPane() {
+				d.focus = false
+				scope.Focus()
+			}
+			ui.Watch(a.sigs.track, func(_, _ uint64) {
+				_, vNow, dNow := resolve()
+				if dNow != d {
+					return
+				}
+				if isFocusedPane() && vNow != nil {
+					vNow.cur = d
+				}
+				if d.focus && isFocusedPane() {
+					d.focus = false
+					scope.Focus()
+				}
+			})
+			ui.Watch(a.sigs.discSig().Get, func(_, _ uint64) {
+				_, _, dNow := resolve()
+				if dNow != d || !d.focus || !isFocusedPane() {
+					return
+				}
+				d.focus = false
+				scope.Focus()
+			})
+			return
+		}
+		if k.mode == "diff" {
+			_, v, d := resolve()
+			if v == nil || d == nil || d.diff == nil {
+				a.filesEmpty()
+				return
+			}
+			df := d.diff
+			saveSplit := func() {
+				if s := df.state.Split; !df.state.SplitDragging && s != 0 && s != a.state.DiffSplit {
+					a.state.DiffSplit = s
+					a.saveState()
+				}
+			}
+			a.reactive(func() {
+				wNow, vNow, dNow := resolve()
+				if vNow == nil || dNow == nil || dNow.diff == nil {
+					return
+				}
+				if vNow.remote && dNow.diff.worktreeBase != nil {
+					dNow.diff.drawn = true
+					if !dNow.diff.loaded && !dNow.diff.loading && dNow.diff.compareErr == "" && a.targetGitReady() {
+						a.loadTargetDiff(vNow, dNow)
+					}
+				}
+				a.diffBar(wNow, vNow, dNow)
+				if dNow.diff.compareErr != "" && dNow.diff.loaded {
+					smallText(dNow.diff.compareErr, style.Palette.Danger, style.Padding(6, 16))
+				}
+			})
+			a.syncDiffState(v, d, k.theme.Dark)
+			if isFocusedPane() {
+				v.cur = d
+			}
+			el := editor.DiffView(&df.state).Key(d.path).Style(style.Grow(1))
+			ui.OnCleanup(saveSplit)
+			a.reactive(func() {
+				_, vNow, dNow := resolve()
+				if vNow == nil || dNow == nil || dNow.diff == nil {
+					return
+				}
+				diffHint(dNow.diff)
+			})
+			d.shown++
+			elSize := el.Size()
+			applyJump := func() {
+				if !df.jumped && elSize.Peek().Height > 0 {
+					diffJump(df)
+				}
+			}
+			ui.Watch(elSize.Get, func(sz, _ ui.Size) {
+				if sz.Height > 0 && !df.jumped {
+					diffJump(df)
+				}
+			})
+			applyJump()
+			if d.focus && isFocusedPane() {
+				d.focus = false
+				scope.Focus()
+			}
+			ui.Watch(a.sigs.track, func(_, _ uint64) {
+				_, vNow, dNow := resolve()
+				if vNow == nil || dNow != d || dNow.diff != df {
+					return
+				}
+				a.syncDiffState(vNow, dNow, k.theme.Dark)
+				saveSplit()
+				if isFocusedPane() {
+					vNow.cur = d
+				}
+				if d.focus && isFocusedPane() {
+					d.focus = false
+					scope.Focus()
+				}
+				applyJump()
+			})
+			ui.Watch(a.sigs.discSig().Get, func(_, _ uint64) {
+				_, _, dNow := resolve()
+				if dNow != d || !d.focus || !isFocusedPane() {
+					return
+				}
+				d.focus = false
+				scope.Focus()
+			})
+			return
+		}
 		if k.mode != "editor" {
 			a.reactive(func() {
 				curW, v, d := resolve()
-				if curW == nil || d == nil {
+				if v == nil || d == nil {
 					a.filesEmpty()
 					return
 				}
@@ -596,13 +805,13 @@ func (a *app) docPaneView(wsID, activeKey string, scope ui.Element, isFocusedPan
 			return
 		}
 		curW, v, d := resolve()
-		if curW == nil || d == nil {
+		if v == nil || d == nil {
 			a.filesEmpty()
 			return
 		}
 		a.reactive(func() {
 			wNow, vNow, dNow := resolve()
-			if wNow == nil || dNow == nil {
+			if vNow == nil || dNow == nil {
 				return
 			}
 			a.docBar(wNow, vNow, dNow)
@@ -620,8 +829,8 @@ func (a *app) docPaneView(wsID, activeKey string, scope ui.Element, isFocusedPan
 			}
 			m := locales.In(k.locale)
 			d.ed.OnDefinition = func(off int) {
-				if wLive := resolveWS(); wLive != nil {
-					a.goToDefinition(m, wLive, a.filesFor(wLive), d, off)
+				if wLive, vLive, _ := resolve(); vLive != nil {
+					a.goToDefinition(m, wLive, vLive, d, off)
 					a.markDirty()
 				}
 			}
@@ -636,18 +845,18 @@ func (a *app) docPaneView(wsID, activeKey string, scope ui.Element, isFocusedPan
 		var el ui.Element
 		ui.Box().Style(style.Grow(1)).Children(func() {
 			el = editor.View(&d.ed).Key("ed:"+d.path).Ref(&d.edRef).Style(style.Width(style.Fill), style.Height(style.Fill))
-			if d.shown == 0 && isFocusedPane() && !c.ModalOpen() && !a.filesPanelRef.FocusWithin() && !v.search.focus && !d.find.open {
+			if d.shown == 0 && isFocusedPane() && !ui.Untrack(c.ModalOpen) && !ui.Untrack(a.filesPanelRef.FocusWithin) && !v.search.focus && !d.find.open {
 				el.AutoFocus()
 			}
 			if d.focus && isFocusedPane() {
-				if !c.ModalOpen() {
+				if !ui.Untrack(c.ModalOpen) {
 					el.Focus()
 				}
 				d.focus = false
 			}
 			a.reactive(func() {
 				wNow, vNow, dNow := resolve()
-				if wNow == nil || dNow == nil {
+				if vNow == nil || dNow == nil {
 					return
 				}
 				a.changePopup(wNow, vNow, dNow)
@@ -675,7 +884,7 @@ func (a *app) docPaneView(wsID, activeKey string, scope ui.Element, isFocusedPan
 		applyGoto()
 		ui.Watch(a.sigs.track, func(_, _ uint64) {
 			wNow, vNow, dNow := resolve()
-			if wNow == nil || dNow != d {
+			if vNow == nil || dNow != d {
 				return
 			}
 			syncEditorOpts(wNow, vNow)
@@ -830,11 +1039,11 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 			el := editor.View(&d.ed).Key("ed:"+d.path).Ref(&d.edRef).Style(style.Width(style.Fill), style.Height(style.Fill))
 			// 分栏时只有焦点格首次出现时自动拿焦点：别的格的编辑器一出现就拿走焦点，焦点格会跟着换过去；
 			// 有模态对话框盖在上面或焦点在文件栏/查找栏时绝不抢回焦点（1.0 保留式下每次 markDirty 都会重建此处）。
-			if d.shown == 0 && a.docFocusPane && !c.ModalOpen() && !a.filesPanelRef.FocusWithin() && !v.search.focus && !d.find.open {
+			if d.shown == 0 && a.docFocusPane && !ui.Untrack(c.ModalOpen) && !ui.Untrack(a.filesPanelRef.FocusWithin) && !v.search.focus && !d.find.open {
 				el.AutoFocus()
 			}
 			if d.focus {
-				if !c.ModalOpen() {
+				if !ui.Untrack(c.ModalOpen) {
 					el.Focus()
 				}
 				d.focus = false
@@ -1331,9 +1540,12 @@ func (a *app) markdownPreview(w *workspace, d *fileDoc, scope ui.Element) {
 
 func (a *app) markdownFileView(d *fileDoc, scope ui.Element, view mdView) {
 	f := &d.find
-	f.shortcuts(a, scope)
 	view.find, view.size = f, a.mdSize()
-	ui.Box().Style(style.Grow(1)).Children(func() {
+	box := ui.Box().Style(style.Grow(1)).Focusable().FocusRing(false)
+	// 查找快捷键与关闭焦点归还均落在随子树重建释放的 box 上，既不向持久外层 scope 叠加闭包，
+	// 也避免技能阅读器等场景关闭查找栏后焦点回到父级导致 ⌘F 死区。
+	f.shortcuts(a, box)
+	box.Children(func() {
 		ui.ScrollView().Key("md:"+d.path).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&d.mdScroll).Children(func() {
 			ui.Row().Style(style.Padding(20, 24, 32, 24), style.Justify(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MaxWidth(820*view.size/defaultEditorFontSize)).Selectable().Children(func() {
@@ -1355,7 +1567,7 @@ func (a *app) markdownFileView(d *fileDoc, scope ui.Element, view mdView) {
 				})
 			})
 		})
-		f.bar(a, scope)
+		f.bar(a, box)
 	})
 }
 

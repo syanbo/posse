@@ -74,6 +74,10 @@ func (s *ScrollState) X() float32 { s.ensure(); return s.place.Get().x }
 // Y returns how far the content is scrolled down from its top.
 func (s *ScrollState) Y() float32 { s.ensure(); return s.place.Get().y }
 
+// PeekY returns how far the content is scrolled down from its top without
+// subscribing the caller to scroll updates. (Posse)
+func (s *ScrollState) PeekY() float32 { s.ensure(); return s.place.Peek().y }
+
 // MaxX and MaxY return as far as X and Y go, as the content was laid
 // out: Y is MaxY at the end.
 func (s *ScrollState) MaxX() float32 { s.ensure(); return s.place.Get().maxX }

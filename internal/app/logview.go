@@ -1270,9 +1270,11 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 		return
 	}
 	f := &d.find
-	f.shortcuts(a, scope)
 	scrollRow := bd.findHits(f)
-	ui.Row().Style(style.Grow(1), style.Align(style.Stretch)).Children(func() {
+	root := ui.Row().Style(style.Grow(1), style.Align(style.Stretch)).Focusable().FocusRing(false)
+	// 查找快捷键与关闭焦点归还均落在随子树重建释放的 root 上，不向持久外层 scope 链式叠加 OnKey 闭包。
+	f.shortcuts(a, root)
+	root.Children(func() {
 		ui.Box().Style(style.Grow(1)).Children(func() {
 			type blameRowItem struct {
 				idx  int
@@ -1318,7 +1320,7 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 			if scrollRow >= 0 {
 				list.ScrollTo(scrollRow, 0)
 			}
-			f.bar(a, scope)
+			f.bar(a, root)
 		})
 		if bd.sel != nil {
 			detailW := a.paneWidthSig(&a.state.LogDetailWidth, logDetailPane)

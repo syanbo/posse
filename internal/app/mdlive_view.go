@@ -185,9 +185,14 @@ type mdLiveCardDraw struct {
 // markdownLiveView 渲染可编辑的 Markdown 实时预览视图（纯文本为单一真源，光标处展开源码）。
 func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 	c := ui.Current()
-	t := c.Theme()
+	a.markdownLiveViewWith(w, d, scope, c.Theme(), L(), func() bool { return a.docFocusPane })
+}
+
+// markdownLiveViewWith 允许调用方在 ui.DynamicOn 隔离槽中传入已跟踪的主题与语言，
+// 避免在非跟踪构建体里触发 UntrackedRead，同时将查找栏与快捷键隔离在局部响应式槽内。
+func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t *ui.Theme, m locales.Messages, isFocusedPane func() bool) {
+	c := ui.Current()
 	p := colors(t)
-	m := L()
 	d.syncLiveFromEditor()
 	doc := d.ensureLiveDoc()
 	if doc == nil {
@@ -196,19 +201,73 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 
 	lv := &d.mdLive
 	f := &d.find
-	f.shortcuts(a, scope)
 
 	mt := newMDLiveMetrics(a.mdSize())
-	wsPath := ""
-	if w != nil {
-		wsPath = w.Path
+	wsPathOf := func() string {
+		if w != nil {
+			return w.Path
+		}
+		return ""
 	}
-	imgs := a.docImages(d, wsPath)
 	edTheme := editorTheme(t.Dark)
 
 	// 依据外层容器宽度居中版心（最大 820 按字号缩放），最小左右留白与预览模式同为 24。
-	wrap := ui.Box().Style(s.Grow(1), s.MinHeight(0))
+	wrap := ui.Box().Style(s.Grow(1), s.MinHeight(0)).Focusable().FocusRing(false)
 	wrapSize := wrap.Size()
+	// 查找快捷键挂在 wrap（随视图卸载释放，不向持久外层 scope 链式叠加）与独立窗口级 DynamicOn 槽内。
+	wrap.OnKey(func(k ui.KeyEvent) bool {
+		if a.keyRec != nil {
+			return false
+		}
+		if k.Mods == 0 && lv.ref.Focused() {
+			return false
+		}
+		switch {
+		case a.keyIs("editor.find", k.Mods, k.Key):
+			f.open, f.focus, f.scroll = true, true, true
+			a.markDirty()
+			return true
+		case f.open && a.keyIs("editor.findNext", k.Mods, k.Key):
+			f.step(1)
+			a.markDirty()
+			return true
+		case f.open && a.keyIs("editor.findPrevious", k.Mods, k.Key):
+			f.step(-1)
+			a.markDirty()
+			return true
+		}
+		return false
+	})
+	type findShortcutKey struct {
+		open      bool
+		focusPane bool
+	}
+	ui.DynamicOn(func() findShortcutKey {
+		a.sigs.track()
+		return findShortcutKey{open: f.open, focusPane: isFocusedPane != nil && isFocusedPane()}
+	}, func(fk findShortcutKey) {
+		if !fk.focusPane {
+			return
+		}
+		a.bindShortcut("editor.find", func() {
+			if !a.focusInOtherPane() {
+				f.open, f.focus, f.scroll = true, true, true
+			}
+		})
+		if !fk.open {
+			return
+		}
+		a.bindShortcut("editor.findNext", func() {
+			if !a.focusInOtherPane() {
+				f.step(1)
+			}
+		})
+		a.bindShortcut("editor.findPrevious", func() {
+			if !a.focusInOtherPane() {
+				f.step(-1)
+			}
+		})
+	})
 	maxBody := 820 * mt.size / defaultEditorFontSize
 	layoutMetrics := func(w float32) (padX, contentW float32) {
 		if w > 0 {
@@ -250,14 +309,28 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 
 		lv.lines = linesReader.Peek()
 		// 元素首次构建或切回重建时若滚动位置仍在顶部，把光标置回文首，避免 TextAreaBuffer 默认落在文末把页面滚离顶部。
-		if !lv.lines.Ready() && d.mdScroll.Y() == 0 {
+		// 必须用 PeekY 避免把外层 Dynamic 订阅到 ScrollState.place，否则任何滚动或折行高度变化都会触发整视图重建甚至死循环振荡。
+		if !lv.lines.Ready() && d.mdScroll.PeekY() == 0 {
 			ta.SetTextSelection(0, 0)
 		}
 
 		liveRev := ui.NewSignal(uint64(0))
+		findStatusRev := ui.NewSignal(uint64(0))
 		bump := func() {
 			liveRev.Update(func(n uint64) uint64 { return n + 1 })
 		}
+		type findSnap struct {
+			open   bool
+			query  string
+			cur    int
+			scroll bool
+		}
+		lastFind := findSnap{open: f.open, query: f.query, cur: f.cur, scroll: f.scroll}
+		lastFindN := f.n
+		syncingFind := false
+		lastLoadSeq := d.loadSeq
+		lastImgs := d.mdImgs
+		lastViewGen := a.viewGeneration.Load()
 		if d.ed.Buffer != nil {
 			// 分栏另一侧编辑共享源码缓冲区时，局部同步到实时编辑缓冲区而不触发整窗重建。
 			firstEd := true
@@ -321,6 +394,7 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 				lv.updateFindHits(d.liveBuf, f.query)
 				f.total = len(lv.findHits)
 			} else {
+				lv.findQuery = ""
 				lv.findHits = lv.findHits[:0]
 			}
 			f.end()
@@ -339,6 +413,17 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 					selStart, selEnd = findHit[0], findHit[1]
 					selLineStart, selLineEnd = findLineStart, findLineEnd
 				}
+			}
+			lastFind = findSnap{open: f.open, query: f.query, cur: f.cur, scroll: f.scroll}
+			if f.open && f.n != lastFindN {
+				lastFindN = f.n
+				if !syncingFind {
+					c.Post(func() {
+						findStatusRev.Update(func(n uint64) uint64 { return n + 1 })
+					})
+				}
+			} else if !f.open {
+				lastFindN = f.n
 			}
 
 			lineActive := func(li int) bool {
@@ -506,23 +591,27 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 				}
 			}
 
-			// 4. 独立图片行
-			for ii := range curDoc.images {
-				im := curDoc.images[ii]
-				topGap := liveTopGap(curDoc, im.line, mt)
-				entry := imgs.get(im.img.src)
-				if !lineActive(im.line) && (entry.src != nil || !entry.done) {
-					ih := topGap + liveImageHeight(entry, contentW, mt)
-					blocks = append(blocks, ui.TextBlock{First: im.line, Last: im.line, Height: ih})
-					folds = append(folds, mdLiveFoldDraw{kind: foldImage, first: im.line, last: im.line, height: ih, topGap: topGap, img: entry, imgAlt: im.img.alt})
-					continue
-				}
-				if topGap > 0 {
-					gaps = append(gaps, ui.TextGap{Line: im.line, Before: topGap})
-				}
-				l := curDoc.lines[im.line]
-				if l.runeEnd > l.runeStart {
-					ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Font: monoFont, Size: mt.monoSize, Color: s.Palette.TextMuted})
+			// 4. 独立图片行（按需通过 docImages 获取最新缓存，避免远端重载或分栏作废旧 mdImgs 后卡死在占位态）
+			if len(curDoc.images) > 0 {
+				imgs := a.docImages(d, wsPathOf())
+				lastImgs = d.mdImgs
+				for ii := range curDoc.images {
+					im := curDoc.images[ii]
+					topGap := liveTopGap(curDoc, im.line, mt)
+					entry := imgs.get(im.img.src)
+					if !lineActive(im.line) && (entry.src != nil || !entry.done) {
+						ih := topGap + liveImageHeight(entry, contentW, mt)
+						blocks = append(blocks, ui.TextBlock{First: im.line, Last: im.line, Height: ih})
+						folds = append(folds, mdLiveFoldDraw{kind: foldImage, first: im.line, last: im.line, height: ih, topGap: topGap, img: entry, imgAlt: im.img.alt})
+						continue
+					}
+					if topGap > 0 {
+						gaps = append(gaps, ui.TextGap{Line: im.line, Before: topGap})
+					}
+					l := curDoc.lines[im.line]
+					if l.runeEnd > l.runeStart {
+						ranges = append(ranges, ui.TextRange{Start: l.runeStart, End: l.runeEnd, Font: monoFont, Size: mt.monoSize, Color: s.Palette.TextMuted})
+					}
 				}
 			}
 
@@ -758,6 +847,31 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 		ta.TextGaps(func() []ui.TextGap { return state.Get().gaps })
 		ta.TextBlocks(func() []ui.TextBlock { return state.Get().blocks })
 
+		// 稳定挂载在 DynamicOn 中时，局部感知查找栏状态、磁盘重载/图片缓存换代或外部缓冲区同步，不触发 TextArea 重建。
+		ui.Watch(a.sigs.track, func(_, _ uint64) {
+			dirty := false
+			if d.ed.Buffer != nil && d.ed.Buffer.Version() != d.liveSyncEdVer {
+				d.syncLiveFromEditor()
+				dirty = true
+			}
+			if curGen := a.viewGeneration.Load(); d.loadSeq != lastLoadSeq || d.mdImgs != lastImgs || curGen != lastViewGen || (a.remoteHost() && d.mdImgs != nil && !d.mdImgs.request.current()) {
+				lastLoadSeq, lastImgs, lastViewGen = d.loadSeq, d.mdImgs, curGen
+				dirty = true
+			}
+			curFind := findSnap{open: f.open, query: f.query, cur: f.cur, scroll: f.scroll}
+			findChanged := curFind != lastFind
+			if findChanged {
+				lastFind = curFind
+				dirty = true
+			}
+			if dirty {
+				syncingFind = findChanged
+				bump()
+				_ = state.Peek()
+				syncingFind = false
+			}
+		})
+
 		ta.OnChange(func() {
 			wasMod := d.modified
 			if d.syncEditorFromLive() {
@@ -806,7 +920,7 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 			if curDoc == nil {
 				return
 			}
-			lv.lines = linesReader.Peek()
+			lv.lines = linesReader.Peek().Live()
 			ox, oy, _ := lv.lines.ContentOrigin()
 			cx := lastPtrX - ox
 			cy := lastPtrY - oy + lv.lines.Scroll()
@@ -841,7 +955,7 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 			if curDoc == nil {
 				return false
 			}
-			lv.lines = linesReader.Peek()
+			lv.lines = linesReader.Peek().Live()
 			ox, oy, _ := lv.lines.ContentOrigin()
 			cx := ev.X - ox
 			cy := ev.Y - oy + lv.lines.Scroll()
@@ -891,7 +1005,7 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 
 		// 背景装饰层画在父容器 wrap 上（在子元素 TextArea 文字之前），避免覆盖 TextArea 自身的 Draw 回调。
 		wrap.Draw(func(painter *ui.Painter, rect ui.Rect) {
-			lv.lines = linesReader.Peek()
+			lv.lines = linesReader.Peek().Live()
 			fr := state.Peek()
 			if fr.doc == nil {
 				return
@@ -903,7 +1017,7 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 
 		// 前景覆盖层（在文字之后画：折叠的表格、Mermaid 图、图片、Frontmatter、分割线、复选框与列表圆点）
 		ta.Element.DrawOver(func(painter *ui.Painter, rect ui.Rect) {
-			lv.lines = linesReader.Peek()
+			lv.lines = linesReader.Peek().Live()
 			fr := state.Peek()
 			if fr.doc == nil {
 				return
@@ -913,7 +1027,13 @@ func (a *app) markdownLiveView(w *workspace, d *fileDoc, scope ui.Element) {
 			})
 		})
 
-		f.bar(a, scope)
+		a.reactive(func() {
+			if f.open {
+				findStatusRev.Get()
+			}
+			// 关闭查找栏直接把焦点还给实时编辑文本框，避免焦点落到外层 scope 后无法立刻继续编辑。
+			f.bar(a, ta.Element)
+		})
 	})
 }
 

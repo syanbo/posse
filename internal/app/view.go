@@ -376,7 +376,7 @@ func (a *app) build() {
 					case viewKey == "board:skills":
 						a.reactive(a.skillsBoard)
 					case viewKey == "board:preview":
-						a.reactive(a.previewBoard)
+						a.previewBoard()
 					case viewKey == "main:empty":
 						a.reactive(func() {
 							w := a.workspace(a.selected)

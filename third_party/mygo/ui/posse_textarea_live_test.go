@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
@@ -365,5 +366,126 @@ func TestTextGapFirstLineHang(t *testing.T) {
 	}
 	if pr.H < 30 {
 		t.Fatalf("expected wrapped multi-line height > 30, got %v", pr.H)
+	}
+}
+
+// TestScrollStatePeekYNoDynamicRebuild verifies ScrollState.PeekY reads the
+// current offset without subscribing an enclosing Dynamic to scroll updates. (Posse)
+func TestScrollStatePeekYNoDynamicRebuild(t *testing.T) {
+	buf := NewTextBuffer(strings.Repeat("line\n", 40))
+	var sc ScrollState
+	builds := 0
+	tt := NewTester(func() {
+		Dynamic(func() {
+			builds++
+			el := TextAreaBufferBase(buf)
+			el.Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(&sc)
+			if sc.PeekY() == 0 {
+				el.SetTextSelection(0, 0)
+			}
+		})
+	}, 260, 120)
+	tt.Frame()
+	tt.Scroll(Point{X: 120, Y: 60}, 0, 80)
+	tt.Frame()
+	tt.Frame()
+	if builds != 1 {
+		t.Fatalf("Dynamic rebuilt on scroll when using PeekY: builds=%d, want 1", builds)
+	}
+	if sc.PeekY() <= 0 {
+		t.Fatalf("PeekY = %v, want > 0 after scroll", sc.PeekY())
+	}
+}
+
+// TestTextLinesLiveReadyOnFirstDrawOver verifies TextLines.Live reflects the
+// just-painted layout inside DrawOver on the very first frame without waiting
+// for the after-frame TrackLines sync. (Posse)
+func TestTextLinesLiveReadyOnFirstDrawOver(t *testing.T) {
+	buf := NewTextBuffer("- first item\n- second item\n")
+	var firstReady bool
+	var firstLo, firstHi int
+	draws := 0
+	tt := NewTester(func() {
+		el := TextAreaBufferBase(buf)
+		el.Style(s.Width(s.Fill), s.Height(s.Fill))
+		lines := el.TrackLines()
+		el.Element.DrawOver(func(_ *Painter, _ Rect) {
+			draws++
+			if draws == 1 {
+				live := lines.Peek().Live()
+				firstReady = live.Ready()
+				firstLo, firstHi = live.Visible()
+			}
+		})
+	}, 260, 140)
+	tt.Frame()
+	if !firstReady || firstHi < firstLo {
+		t.Fatalf("first DrawOver Live() = (ready=%v, vis=%d..%d), want ready=true and non-empty visible range", firstReady, firstLo, firstHi)
+	}
+}
+
+// TestDynamicCarryBeforeFocusNotification verifies rebuilding a focused
+// TextArea via Dynamic carries its caret/selection before firing OnFocus. (Posse)
+func TestDynamicCarryBeforeFocusNotification(t *testing.T) {
+	buf := NewTextBuffer("alpha\nbeta\ngamma\n")
+	rev := NewSignal(0)
+	var seenOnFocus [2]int
+	var ta *TextAreaElement
+	tt := NewTester(func() {
+		Dynamic(func() {
+			rev.Get()
+			ta = TextAreaBufferBase(buf)
+			ta.Key("carry-focus").Style(s.Width(s.Fill), s.Height(s.Fill))
+			ta.Element.OnFocus(func(on bool) {
+				if on {
+					s0, s1 := ta.TextSelection()
+					seenOnFocus = [2]int{s0, s1}
+				}
+			})
+		})
+	}, 260, 140)
+	tt.Frame()
+	ta.Element.Focus()
+	ta.SetTextSelection(7, 7)
+	tt.Frame()
+
+	seenOnFocus = [2]int{-1, -1}
+	rev.Set(1)
+	tt.Frame()
+	if seenOnFocus != [2]int{7, 7} {
+		t.Fatalf("OnFocus saw selection %v after Dynamic rebuild, want [7 7]", seenOnFocus)
+	}
+}
+
+// TestElementOnScrollFallthroughToTextArea verifies Element.OnScroll chains to
+// a TextArea's built-in scrollBy when the callback returns false, and consumes
+// the scroll when it returns true. (Posse)
+func TestElementOnScrollFallthroughToTextArea(t *testing.T) {
+	buf := NewTextBuffer(strings.Repeat("line\n", 40))
+	var sc ScrollState
+	consume := false
+	tt := NewTester(func() {
+		el := TextAreaBufferBase(buf)
+		el.Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(&sc)
+		el.Element.OnScroll(func(ev ScrollEvent) bool {
+			return consume
+		})
+	}, 260, 120)
+	tt.Frame()
+
+	// Returning false must fall through to TextArea.scrollBy.
+	tt.Scroll(Point{X: 120, Y: 60}, 0, 80)
+	tt.Frame()
+	y1 := sc.PeekY()
+	if y1 <= 0 {
+		t.Fatalf("OnScroll returning false did not fall through to TextArea.scrollBy: y=%v", y1)
+	}
+
+	// Returning true must consume the scroll without moving TextArea.
+	consume = true
+	tt.Scroll(Point{X: 120, Y: 60}, 0, 80)
+	tt.Frame()
+	if y2 := sc.PeekY(); y2 != y1 {
+		t.Fatalf("OnScroll returning true still scrolled TextArea: y %v -> %v", y1, y2)
 	}
 }

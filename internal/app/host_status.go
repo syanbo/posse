@@ -273,9 +273,13 @@ func (a *app) remoteLandingCard(w *workspace) bool {
 	if !offline || a.hasActiveDocTab(w) {
 		return false
 	}
-	width := ui.Current().Size().Get().Width
-	available := width - navigationWidth() - 2*hostLandingPad - a.sidebarSlotW
-	minWidth := min(hostStatusCardMinWidth(), max(0, available))
+	c := ui.Current()
+	minWidth := func() float32 {
+		a.sigs.layoutSig().Get()
+		width := c.Size().Get().Width
+		available := width - navigationWidth() - 2*hostLandingPad - a.sidebarSlotWidth()
+		return min(hostStatusCardMinWidth(), max(0, available))
+	}
 	ui.Column().Key("remote-landing").Style(style.Grow(1)).Children(func() {
 		a.band(func() {})
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(hostLandingPad)).Children(func() {
@@ -285,7 +289,7 @@ func (a *app) remoteLandingCard(w *workspace) bool {
 	return true
 }
 
-func (a *app) remoteStatusCard(minWidth float32) {
+func (a *app) remoteStatusCard(minWidth func() float32) {
 	c := ui.Current()
 	_, p := curPalette()
 	m := L()
@@ -300,7 +304,11 @@ func (a *app) remoteStatusCard(minWidth float32) {
 			})
 		}
 	}
-	card := elevCard(ui.Column().Style(style.MinWidth(minWidth), style.MaxWidth(hostDialogWidth()), style.Padding(24), style.Gap(12), style.Radius(rCard), style.Background(p.card), style.Align(style.Center)))
+	cardStyle := []style.Attr{style.MaxWidth(hostDialogWidth()), style.Padding(24), style.Gap(12), style.Radius(rCard), style.Background(p.card), style.Align(style.Center)}
+	if minWidth != nil {
+		cardStyle = append(cardStyle, style.MinWidth(minWidth))
+	}
+	card := elevCard(ui.Column().Style(cardStyle...))
 	card.Children(func() {
 		if a.upgrading.Load() {
 			var onCancel func()

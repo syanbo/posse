@@ -349,15 +349,17 @@ func (d *dynamic) run(fn func()) {
 				return
 			}
 			if n := e.at(focus); n != 0 && e.n(n).flags&(flagFocusable|flagTextInput) != 0 {
-				e.setFocus(n, visible)
-				// A text input editing the same text goes on where the
-				// one before left it: its caret, its selection and its
-				// history of edits.
-				if x := e.ext[n]; x != nil && from != nil {
-					if c, ok := x.widget.(editCarrier); ok {
-						c.carry(from)
+				// Carry the previous text input's caret, selection and edit
+				// history before firing focus notifications so OnFocus/Focused
+				// observers read the restored selection instead of default EOF. (Posse)
+				if !e.disabledIn(n, 0) && e.shown(n) && !e.inert(n) {
+					if x := e.ext[n]; x != nil && from != nil {
+						if c, ok := x.widget.(editCarrier); ok {
+							c.carry(from)
+						}
 					}
 				}
+				e.setFocus(n, visible)
 			}
 		})
 	}

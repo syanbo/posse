@@ -198,6 +198,16 @@ func (l TextLines) Ready() bool {
 	return l.ed != nil && l.ready
 }
 
+// Live returns the text area's current layout snapshot at this point in the
+// frame without waiting for the after-frame TrackLines sync, for Draw/DrawOver
+// overlays that paint against the area's live scroll and visible lines. (Posse)
+func (l TextLines) Live() TextLines {
+	if l.ed == nil || !l.ed.alive() {
+		return l
+	}
+	return l.ed.textLines()
+}
+
 // Scroll returns the area's vertical scroll offset in DIPs. (Posse)
 func (l TextLines) Scroll() float32 {
 	return l.ScrollY
