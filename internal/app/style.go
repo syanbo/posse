@@ -1658,7 +1658,7 @@ func anchoredDialog(open *ui.Signal[bool], topRatio float32, fn func(panel ui.El
 			style.MinHeight(0),
 			style.Padding(20),
 			style.Gap(12),
-			style.Radius(12),
+			style.Radius(rCard),
 			style.Background(style.Palette.Background),
 			style.BorderWidth(1),
 			style.BorderColor(style.Palette.Border),

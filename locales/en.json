@@ -14854,7 +14854,7 @@
   "@deviceThrottleDrop": { "description": "Random connection drop percentage." },
   "deviceThrottleUpstream": "Upstream proxy (optional, host:port)",
   "@deviceThrottleUpstream": { "description": "Optional upstream HTTP proxy for chaining Charles/Proxyman/Clash." },
-  "deviceThrottleHint": "Applies to this device's HTTP/HTTPS traffic only; restores automatically when closed.",
+  "deviceThrottleHint": "Applies to this device’s HTTP/HTTPS traffic only; restores automatically when closed.",
   "@deviceThrottleHint": { "description": "Scope and auto-restore hint inside network throttle popover." },
   "deviceThrottleBadge": "Throttle · {preset}",
   "@deviceThrottleBadge": {

@@ -48263,7 +48263,7 @@ func (msgs Messages) DeviceThrottleUpstream() string {
 	return Catalog.Format(msgs.locale, "deviceThrottleUpstream", nil)
 }
 
-// DeviceThrottleHint says "Applies to this device's HTTP/HTTPS traffic only; restores automatically when closed."
+// DeviceThrottleHint says "Applies to this device’s HTTP/HTTPS traffic only; restores automatically when closed."
 // in the language the app shows.
 //
 // Scope and auto-restore hint inside network throttle popover.
@@ -48271,7 +48271,7 @@ func DeviceThrottleHint() string {
 	return i18n.Say(func(l string) string { return In(l).DeviceThrottleHint() })
 }
 
-// DeviceThrottleHint says "Applies to this device's HTTP/HTTPS traffic only; restores automatically when closed."
+// DeviceThrottleHint says "Applies to this device’s HTTP/HTTPS traffic only; restores automatically when closed."
 // in the language of msgs.
 //
 // Scope and auto-restore hint inside network throttle popover.
