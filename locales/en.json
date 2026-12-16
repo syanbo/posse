@@ -2533,6 +2533,24 @@
   "@compareSelectHint": {
     "description": "Tooltip of the cherry-pick button in the branch comparison when no commits are selected."
   },
+  "compareSelectedCommits": "{count, plural, one {# commit selected} other {# commits selected}}",
+  "@compareSelectedCommits": {
+    "description": "Header of the right-hand file panel in branch comparison when multiple commits are selected.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "compareSelectedMore": "+{count} more",
+  "@compareSelectedMore": {
+    "description": "Shown beneath the first few selected commit subjects in branch comparison when more commits are selected.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "compareSwap": "Swap Branches",
   "@compareSwap": {
     "description": "Tooltip of the icon button in the branch comparison that swaps the two branches."

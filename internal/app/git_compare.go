@@ -64,7 +64,7 @@ func (a *app) loadTargetCompare(v *filesView, d *fileDoc) {
 				return slices.ContainsFunc(cd.onlyOther, has) || slices.ContainsFunc(cd.onlyCur, has)
 			}
 			cd.picked = slices.DeleteFunc(cd.picked, func(h string) bool { return !contains(h) })
-			if cd.commit != nil && !contains(cd.commit.info.Hash) {
+			if cd.commit != nil && len(cd.commit.commits) <= 1 && !contains(cd.commit.info.Hash) {
 				moved := cd.commit.info.Hash == prevOther && cd.otherOID != prevOther || cd.commit.info.Hash == prevCur && cd.curOID != prevCur
 				if !moved {
 					cd.commit.read.stop()
@@ -94,7 +94,11 @@ func (a *app) resumeTargetCompare(v *filesView, d *fileDoc) {
 		a.loadCompare(v, d)
 	}
 	if cv := cd.commit; cv != nil && !cv.loading && cv.files == nil && cv.err == "" {
-		a.loadTargetCompareCommit(v, d, cv.info)
+		if len(cv.commits) > 1 {
+			a.loadTargetCompareCommits(v, d, cv.commits, cv.info)
+		} else {
+			a.loadTargetCompareCommit(v, d, cv.info)
+		}
 	}
 }
 
@@ -173,4 +177,64 @@ func (a *app) loadTargetCompareCommit(v *filesView, d *fileDoc, ci gitx.CommitIn
 	a.loadTargetCommitView(g, cd.root, &cd.commit, ci, nil, func(r appRequest) bool {
 		return a.targetCompareCurrent(r, v, d, cd, g)
 	}, false)
+}
+
+func (a *app) loadTargetCompareCommits(v *filesView, d *fileDoc, commits []gitx.CommitInfo, focus gitx.CommitInfo) {
+	if !a.targetGitSession(v) || !slices.Contains(v.docs, d) || d.comp == nil {
+		return
+	}
+	cd := d.comp
+	g := v.repoAt(cd.root)
+	if g == nil || cd.repository != g {
+		return
+	}
+	if cd.commit != nil {
+		cd.commit.read.stop()
+	}
+	ordered := slices.Clone(commits)
+	cv := &commitView{root: cd.root, info: focus, commits: ordered, loading: true}
+	cd.commit = cv
+	r, identity := a.request(), g.identity
+	type multiOut struct {
+		identity gitx.RepositoryIdentity
+		commits  []gitx.CommitInfo
+		files    [][]gitx.FileChange
+		bases    []string
+	}
+	runRepoRead(a, &cv.read, r, g, identity,
+		func(ctx context.Context) (multiOut, error) {
+			res := multiOut{
+				commits: make([]gitx.CommitInfo, len(ordered)),
+				files:   make([][]gitx.FileChange, len(ordered)),
+				bases:   make([]string, len(ordered)),
+			}
+			for i, c := range ordered {
+				out, err := r.client.GitCommitFiles(ctx, rpc.GitCommitFilesParams{Path: g.repo, Expected: identity, Hash: c.Hash})
+				if err != nil {
+					return multiOut{}, err
+				}
+				if res.identity == (gitx.RepositoryIdentity{}) {
+					res.identity = out.Identity
+				} else if out.Identity != res.identity {
+					return multiOut{}, rpc.Errorf(rpc.CodeConflict, "repository identity changed")
+				}
+				res.commits[i] = out.Commit
+				res.files[i] = out.Files
+				res.bases[i] = out.DiffBase
+			}
+			return res, nil
+		},
+		func() { cv.loading = false },
+		func() bool { return a.targetCompareCurrent(r, v, d, cd, g) && cd.commit == cv },
+		func(err error) { cv.err = errtext.Text(err); a.err = cv.err },
+		func(out multiOut) gitx.RepositoryIdentity { return out.identity },
+		func(out multiOut) {
+			contiguous := commitsContiguous(out.commits)
+			files, specs := mergeMultiCommitFiles(cd.root, out.commits, out.files, out.bases, contiguous)
+			cv.commits = out.commits
+			cv.files = files
+			cv.multiSpecs = specs
+			cv.err = ""
+		},
+	)
 }

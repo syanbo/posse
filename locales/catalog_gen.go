@@ -7231,6 +7231,42 @@ func (msgs Messages) CompareSelectHint() string {
 	return Catalog.Format(msgs.locale, "compareSelectHint", nil)
 }
 
+// CompareSelectedCommits says "{count, plural, one {# commit selected} other {# commits selected}}"
+// in the language the app shows.
+//
+// Header of the right-hand file panel in branch comparison when multiple
+// commits are selected.
+func CompareSelectedCommits(count int) string {
+	return i18n.Say(func(l string) string { return In(l).CompareSelectedCommits(count) })
+}
+
+// CompareSelectedCommits says "{count, plural, one {# commit selected} other {# commits selected}}"
+// in the language of msgs.
+//
+// Header of the right-hand file panel in branch comparison when multiple
+// commits are selected.
+func (msgs Messages) CompareSelectedCommits(count int) string {
+	return Catalog.Format(msgs.locale, "compareSelectedCommits", map[string]any{"count": count})
+}
+
+// CompareSelectedMore says "+{count} more"
+// in the language the app shows.
+//
+// Shown beneath the first few selected commit subjects in branch comparison
+// when more commits are selected.
+func CompareSelectedMore(count int) string {
+	return i18n.Say(func(l string) string { return In(l).CompareSelectedMore(count) })
+}
+
+// CompareSelectedMore says "+{count} more"
+// in the language of msgs.
+//
+// Shown beneath the first few selected commit subjects in branch comparison
+// when more commits are selected.
+func (msgs Messages) CompareSelectedMore(count int) string {
+	return Catalog.Format(msgs.locale, "compareSelectedMore", map[string]any{"count": count})
+}
+
 // CompareSwap says "Swap Branches"
 // in the language the app shows.
 //

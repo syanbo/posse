@@ -144,6 +144,12 @@ func (a *app) build() {
 	}
 	prevHasSide, initSide := sideTarget()
 	sideAnim := ui.NewAnimated(initSide, panelSlideAnim)
+	a.sideAnim = sideAnim
+	ui.OnCleanup(func() {
+		if a.sideAnim == sideAnim {
+			a.sideAnim = nil
+		}
+	})
 	ui.Watch(a.sigs.track, func(_, _ uint64) {
 		ensureSynced()
 		hasSide, target := sideTarget()
@@ -156,6 +162,12 @@ func (a *app) build() {
 	})
 
 	filesAnim := ui.NewAnimated(boolFloat(a.filesPanelOpen()), panelSlideAnim)
+	a.filesAnim = filesAnim
+	ui.OnCleanup(func() {
+		if a.filesAnim == filesAnim {
+			a.filesAnim = nil
+		}
+	})
 	ui.Watch(a.sigs.track, func(_, _ uint64) {
 		ensureSynced()
 		filesAnim.Set(boolFloat(a.filesPanelOpen()))
@@ -1327,6 +1339,27 @@ func appNameWidth() float32 {
 // appNameWidths 只在界面线程读写。
 var appNameWidths = map[[2]float32]float32{}
 
+// filesPanelSlotWidth 返回当前帧文件栏实际占位宽度，并自动订阅文件栏滑移动画与布局信号。
+func (a *app) filesPanelSlotWidth() float32 {
+	if a.filesAnim != nil {
+		a.sigs.layoutSig().Get()
+		return panelSlotWidth(a.filesPanelWidth()+1, panelSlideProgress(a.filesAnim.Get()))
+	}
+	return a.filesPanelSlotW
+}
+
+// sidebarSlotWidth 返回当前帧侧栏实际占位宽度，并自动订阅侧栏滑移动画与布局信号。
+func (a *app) sidebarSlotWidth() float32 {
+	if !a.hasContextSidebar() {
+		return 0
+	}
+	if a.sideAnim != nil {
+		a.sigs.layoutSig().Get()
+		return panelSlotWidth(a.sidebarWidth()+1, panelSlideProgress(a.sideAnim.Get()))
+	}
+	return a.sidebarSlotW
+}
+
 // barInset 是主区域顶栏左边需要避让红绿灯、应用名和侧栏开关的连续宽度：
 // 侧栏滑移途中按当前槽宽无缝互补，避免收起末帧或展开首帧跳动。
 func (a *app) barInset() float32 {
@@ -1336,7 +1369,7 @@ func (a *app) barInset() float32 {
 		lead += appNameGap + buttonBox()
 	}
 	chromeRight := c.TitleBar().Get().Left + titleGap + lead
-	return max(0, chromeRight-(navigationWidth()+a.sidebarSlotW))
+	return max(0, chromeRight-(navigationWidth()+a.sidebarSlotWidth()))
 }
 
 // sidebarGrip 是侧栏右边缘的拖动条，拖动期间仅推进布局信号不重建整窗，松手写 ui.json。
@@ -3379,24 +3412,34 @@ func (a *app) newTerminalButton(w *workspace, i int) {
 
 // tabBarButtons 是标签栏右边的按钮组：文件栏的开关；设置里选了标签栏时，前面是分支和 Git 日志（默认在状态栏左端：分支名长时标签栏放不下）。
 func (a *app) tabBarButtons(w *workspace) {
-	if a.state.GitInTabBar && a.gitBranch(w) != "" {
-		a.branchButton(w)
-		b := iconButton(iconGitLog, a.withKey(L().GitLogTitle(), "gitLog"))
-		if a.logPanelOpen() {
-			_, p := curPalette()
-			b.Style(style.Background(p.tint))
-		}
-		b.OnClick(func() {
-			a.toggleLogPanel(w)
-			a.markDirty()
+	hasGit := a.state.GitInTabBar && a.gitBranch(w) != ""
+	if hasGit {
+		ui.Row().Style(style.NoShrink(true), style.Gap(2), style.Align(style.Center)).Children(func() {
+			a.branchButton(w)
+			b := iconButton(iconGitLog, a.withKey(L().GitLogTitle(), "gitLog"))
+			if a.logPanelOpen() {
+				_, p := curPalette()
+				b.Style(style.Background(p.tint))
+			}
+			b.OnClick(func() {
+				a.toggleLogPanel(w)
+				a.markDirty()
+			})
+			a.changesButton(w)
 		})
-		a.changesButton(w)
 	}
 	// 图片、技能与工具、命令速查跟着会话走，放在终端右上角（sessionButtons）；历史按项目，在文件栏里
-	// 文件栏开关始终浮在工作区右上角（见 main），这里按文件栏当前槽宽连续互补留位，避免按钮跳动。
-	if reserve := max(0, buttonBox()-a.filesPanelSlotW); reserve > 0 {
-		ui.Box().Style(style.Width(reserve), style.NoShrink(true))
-	}
+	// 文件栏开关始终浮在工作区右上角（见 main），这里动态订阅文件栏滑移动画连续互补留位，避免收起后与 Git 按钮重叠。
+	ui.Box().Key("files-panel-reserve").Style(
+		style.Width(func() float32 {
+			need := buttonBox()
+			if hasGit {
+				need += 2
+			}
+			return max(0, need-a.filesPanelSlotWidth())
+		}),
+		style.NoShrink(true),
+	)
 }
 
 // 会话按钮那一列离右边 findBarRight-sessionColGap：盖在右上角的终端查找栏右移 sessionColWidth 就让开了它，

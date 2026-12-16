@@ -425,6 +425,8 @@
   "compareSearchLabel": "在 {branch} 独有的提交里按信息、哈希或作者筛选",
   "compareSelectCommit": "选一个提交看它改的文件",
   "compareSelectHint": "先选提交，⌘ 或 ⇧ 点可以多选",
+  "compareSelectedCommits": "已选中 {count} 个提交",
+  "compareSelectedMore": "另有 {count} 个提交",
   "compareSwap": "对调两边的分支",
   "compareWorkspaceFiles": "工作区和 {branch} 有 {count} 个文件不同",
   "emptyNewTerminal": "新建终端",

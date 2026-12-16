@@ -454,11 +454,16 @@ func (a *app) discTopBar(d *discDetail, discWS *workspace, roomKey string, right
 		a.pruneDiscSubTabs(d.key, st)
 		useTabs = isBotManagedDisc(d) || len(st.tabs) > 0
 	}
-	leftPad := 16 + a.barInset()
+	baseLeft := float32(16)
 	if useTabs {
-		leftPad = 8 + a.barInset()
+		baseLeft = 8
 	}
-	ui.Row().Key("disc-top-bar").Style(s.Height(titleHeight()), s.NoShrink(true), s.Padding(0, iconBarPad(), 0, leftPad), s.Gap(8), s.Align(s.Center), s.Background(bandBg), s.BorderColor(p.line), s.BorderWidth(0, 0, hairline, 0)).DragWindow().Children(func() {
+	ui.Row().Key("disc-top-bar").Style(
+		s.Height(titleHeight()),
+		s.NoShrink(true),
+		s.Dynamic(func() s.Attr { return s.Padding(0, iconBarPad(), 0, baseLeft+a.barInset()) }),
+		s.Gap(8), s.Align(s.Center), s.Background(bandBg), s.BorderColor(p.line), s.BorderWidth(0, 0, hairline, 0),
+	).DragWindow().Children(func() {
 		if d != nil {
 			a.discTabBar(d, discWS, useTabs, rightReserve)
 		} else {

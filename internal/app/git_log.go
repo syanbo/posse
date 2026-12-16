@@ -244,6 +244,18 @@ func (a *app) selectTargetCommit(root string, holder **commitView, ci gitx.Commi
 	a.targetFileUnsupported("git.commitFiles")
 }
 
+func (a *app) selectTargetCommits(root string, holder **commitView, commits []gitx.CommitInfo, focus gitx.CommitInfo) {
+	for _, v := range a.files {
+		for _, d := range v.docs {
+			if d.comp != nil && &d.comp.commit == holder && d.comp.root == root {
+				a.loadTargetCompareCommits(v, d, commits, focus)
+				return
+			}
+		}
+	}
+	a.targetFileUnsupported("git.commitFiles")
+}
+
 func (a *app) loadTargetCommit(v *filesView, d *fileDoc, ci gitx.CommitInfo) {
 	if !a.targetGitSession(v) || !slices.Contains(v.logs, d) {
 		return
@@ -285,6 +297,9 @@ func (a *app) resumeTargetLog(v *filesView, d *fileDoc) {
 }
 
 func (cv *commitView) diffSpecs() []diffSpec {
+	if cv.multiSpecs != nil {
+		return cv.multiSpecs
+	}
 	specs := commitSpecs(cv.root, cv.info, cv.files)
 	if cv.diffBase != nil {
 		for i := range specs {

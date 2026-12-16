@@ -53,19 +53,21 @@ type compareDoc struct {
 	listCurEl                      ui.Element
 }
 
-// commitView 是选中的一个提交和它改的文件。
+// commitView 是选中的一个或多个提交及改动文件；commits 长度 > 1 时为多选聚合视图（按提交先后从早到晚排列）。
 type commitView struct {
-	diffBase *string
-	read     gitRead
-	loading  bool
-	root     string // 仓库根目录
-	info     gitx.CommitInfo
-	files    []gitx.FileChange
-	err      string
-	list     *ui.ScrollState
-	folded   map[string]bool // 文件树里收起的目录
-	focus    bool            // 在提交列表里按了 →：文件列表建出来时拿焦点
-	cursor   string          // 键盘停在的文件（diff 会挡住列表时才用）
+	diffBase   *string
+	read       gitRead
+	loading    bool
+	root       string // 仓库根目录
+	info       gitx.CommitInfo
+	commits    []gitx.CommitInfo // 多选时的全部提交（commits[0] 最早、commits[len-1] 最新）；单选为空
+	multiSpecs []diffSpec        // 多选时与 files 一一对应的精确 diffSpec
+	files      []gitx.FileChange
+	err        string
+	list       *ui.ScrollState
+	folded     map[string]bool // 文件树里收起的目录
+	focus      bool            // 在提交列表里按了 →：文件列表建出来时拿焦点
+	cursor     string          // 键盘停在的文件（diff 会挡住列表时才用）
 }
 
 func compareKey(root, other, cur string, files bool) string {
@@ -313,10 +315,55 @@ func commitByHash(list []gitx.CommitInfo, hash string) (gitx.CommitInfo, bool) {
 	return gitx.CommitInfo{}, false
 }
 
-// followCompareSelection 让比较右边看着的提交跟着顶端走；新顶端不在列表里就收起。
+// followCompareSelection 让比较右边看着的提交跟着顶端走；多选时按刷新后的存活提交重新收敛。
 func (a *app) followCompareSelection(cd *compareDoc, prevOther, prevCur string) {
 	cv := cd.commit
 	if cv == nil {
+		return
+	}
+	if len(cv.commits) > 1 {
+		hashes := cd.picked
+		if len(hashes) == 0 {
+			hashes = make([]string, len(cv.commits))
+			for i, c := range cv.commits {
+				hashes[i] = c.Hash
+			}
+		}
+		ordered := selectedCommitsInOrder(cd.onlyOther, hashes)
+		if len(ordered) == 0 {
+			ordered = selectedCommitsInOrder(cd.onlyCur, hashes)
+		}
+		switch len(ordered) {
+		case 0:
+			cv.read.stop()
+			cd.commit, cd.picked = nil, nil
+		case 1:
+			cd.picked = nil
+			a.selectCommit(cd.root, &cd.commit, ordered[0])
+		default:
+			cd.picked = make([]string, len(ordered))
+			for i, c := range ordered {
+				cd.picked[i] = c.Hash
+			}
+			focus := ordered[len(ordered)-1]
+			if cur, ok := commitByHash(ordered, cv.info.Hash); ok {
+				focus = cur
+			}
+			same := len(ordered) == len(cv.commits)
+			if same {
+				for i := range ordered {
+					if ordered[i].Hash != cv.commits[i].Hash {
+						same = false
+						break
+					}
+				}
+			}
+			if !same {
+				a.selectCommits(cd.root, &cd.commit, ordered, focus)
+			} else {
+				cv.info = focus
+			}
+		}
 		return
 	}
 	var list []gitx.CommitInfo
@@ -405,24 +452,337 @@ func specSameBase(a, b diffSpec) bool {
 	return a.worktreeBase.baseline == b.worktreeBase.baseline && a.worktreeBase.revision == b.worktreeBase.revision
 }
 
-// selectCommit 选中提交，在后台读它改的文件。
+// selectCommit 选中单个提交，在后台读它改的文件。
 func (a *app) selectCommit(root string, holder **commitView, c gitx.CommitInfo) {
 	if a.remoteHost() || a.push != nil && a.push.remote && holder == &a.push.commit {
 		a.selectTargetCommit(root, holder, c)
 		return
 	}
+	if *holder != nil {
+		(*holder).read.stop()
+	}
 	cv := &commitView{info: c, root: root}
+	ctx, cancel := context.WithCancel(context.Background())
+	cv.read.cancel = cancel
 	*holder = cv
 	a.markDirty()
 	go func() {
-		files, err := gitx.CommitFiles(context.Background(), root, c.Hash)
+		defer cancel()
+		files, err := gitx.CommitFiles(ctx, root, c.Hash)
 		a.update(func() {
-			cv.files = files
+			if *holder != cv {
+				return
+			}
 			if err != nil {
 				cv.err = errtext.Text(err)
+				return
 			}
+			if files == nil {
+				files = []gitx.FileChange{}
+			}
+			cv.files = files
 		})
 	}()
+}
+
+// selectCommits 选中多个提交（commits 按提交先后从早到晚排列），聚合读取它们的改动文件与 Diff 范围。
+// focus 记录用户最后交互的提交，用于保持列表键盘游标与焦点回退位置。
+func (a *app) selectCommits(root string, holder **commitView, commits []gitx.CommitInfo, focus gitx.CommitInfo) {
+	if len(commits) == 0 {
+		if *holder != nil {
+			(*holder).read.stop()
+		}
+		*holder = nil
+		a.markDirty()
+		return
+	}
+	if len(commits) == 1 {
+		a.selectCommit(root, holder, commits[0])
+		return
+	}
+	if focus.Hash == "" {
+		focus = commits[len(commits)-1]
+	}
+	if a.remoteHost() {
+		a.selectTargetCommits(root, holder, commits, focus)
+		return
+	}
+	if *holder != nil {
+		(*holder).read.stop()
+	}
+	ordered := slices.Clone(commits)
+	cv := &commitView{info: focus, commits: ordered, root: root}
+	ctx, cancel := context.WithCancel(context.Background())
+	cv.read.cancel = cancel
+	*holder = cv
+	a.markDirty()
+	go func() {
+		defer cancel()
+		files, specs, err := loadLocalMultiCommitFiles(ctx, root, ordered)
+		a.update(func() {
+			if *holder != cv {
+				return
+			}
+			if err != nil {
+				cv.err = errtext.Text(err)
+				return
+			}
+			if files == nil {
+				files = []gitx.FileChange{}
+			}
+			cv.files = files
+			cv.multiSpecs = specs
+		})
+	}()
+}
+
+func shortCommitHash(hash string) string {
+	if len(hash) > 7 {
+		return hash[:7]
+	}
+	return hash
+}
+
+func firstCommitParent(c gitx.CommitInfo) string {
+	if len(c.Parents) > 0 {
+		return c.Parents[0]
+	}
+	return ""
+}
+
+// commitsContiguous 报告按时间从早到晚排列的提交是否沿第一父链首尾相连。
+func commitsContiguous(commits []gitx.CommitInfo) bool {
+	if len(commits) < 2 {
+		return false
+	}
+	for i := 1; i < len(commits); i++ {
+		if len(commits[i].Parents) == 0 || commits[i].Parents[0] != commits[i-1].Hash {
+			return false
+		}
+	}
+	return true
+}
+
+func commitRangeLabel(oldest, newest string) string {
+	return shortCommitHash(oldest) + "…" + shortCommitHash(newest)
+}
+
+func commitRangeSpecs(root, base string, commits []gitx.CommitInfo, files []gitx.FileChange) []diffSpec {
+	newest := commits[len(commits)-1].Hash
+	label := commitRangeLabel(commits[0].Hash, newest)
+	out := make([]diffSpec, len(files))
+	for i, f := range files {
+		oldRev := base
+		if f.Status == 'A' {
+			oldRev = ""
+		}
+		out[i] = diffSpec{root: root, rel: f.Path, orig: f.Orig, oldRev: oldRev, newRev: newest, label: label}
+	}
+	return out
+}
+
+func loadLocalMultiCommitFiles(ctx context.Context, root string, commits []gitx.CommitInfo) ([]gitx.FileChange, []diffSpec, error) {
+	contiguous := commitsContiguous(commits)
+	if contiguous {
+		if base := firstCommitParent(commits[0]); base != "" {
+			files, err := gitx.CommitRangeFiles(ctx, root, base, commits[len(commits)-1].Hash)
+			if err != nil {
+				return nil, nil, err
+			}
+			return files, commitRangeSpecs(root, base, commits, files), nil
+		}
+	}
+	perCommit := make([][]gitx.FileChange, len(commits))
+	bases := make([]string, len(commits))
+	for i, c := range commits {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		files, err := gitx.CommitFiles(ctx, root, c.Hash)
+		if err != nil {
+			return nil, nil, err
+		}
+		perCommit[i] = files
+		bases[i] = firstCommitParent(c)
+	}
+	files, specs := mergeMultiCommitFiles(root, commits, perCommit, bases, contiguous)
+	return files, specs, nil
+}
+
+// mergeMultiCommitFiles 按提交先后（commits[0] 最早 → commits[n-1] 最新）折叠多提交改动为唯一路径集合，
+// 并为每个文件生成精确的 diffSpec：连续区间用整段净 Diff，非连续多选对单提交文件仅 Diff 该提交。
+func mergeMultiCommitFiles(root string, commits []gitx.CommitInfo, perCommit [][]gitx.FileChange, bases []string, contiguous bool) ([]gitx.FileChange, []diffSpec) {
+	type mergedEntry struct {
+		path     string
+		orig     string
+		status   byte
+		firstIdx int
+		lastIdx  int
+		touches  int
+		removed  bool
+	}
+	var entries []*mergedEntry
+	byPath := make(map[string]int)
+
+	for ci := range commits {
+		for _, f := range perCommit[ci] {
+			if f.Status == 'R' && f.Orig != "" {
+				if idx, ok := byPath[f.Orig]; ok {
+					cur := entries[idx]
+					delete(byPath, f.Orig)
+					if dupIdx, dup := byPath[f.Path]; dup && dupIdx != idx {
+						dupEntry := entries[dupIdx]
+						if dupEntry.status == 'D' {
+							// 基线原有 target 先被删、随后另一文件重命名覆盖到 target：
+							// target 净效果为修改，原来源路径若存在于基线则记为删除（与 git diff --find-renames 一致）。
+							dupEntry.status = 'M'
+							dupEntry.orig = ""
+							dupEntry.firstIdx = min(dupEntry.firstIdx, cur.firstIdx)
+							dupEntry.lastIdx = ci
+							dupEntry.touches += cur.touches + 1
+							switch cur.status {
+							case 'A':
+								cur.removed = true
+							case 'R':
+								cur.status = 'D'
+								cur.path = cur.orig
+								cur.orig = ""
+								cur.lastIdx = ci
+								cur.touches++
+								byPath[cur.path] = idx
+							default:
+								cur.status = 'D'
+								cur.orig = ""
+								cur.lastIdx = ci
+								cur.touches++
+								byPath[cur.path] = idx
+							}
+							continue
+						}
+						dupEntry.removed = true
+						delete(byPath, f.Path)
+					}
+					switch cur.status {
+					case 'A':
+						cur.path = f.Path
+						cur.orig = ""
+					case 'R':
+						if f.Path == cur.orig {
+							cur.status = 'M'
+							cur.path = f.Path
+							cur.orig = ""
+						} else {
+							cur.path = f.Path
+						}
+					default:
+						cur.status = 'R'
+						cur.orig = cur.path
+						cur.path = f.Path
+					}
+					cur.lastIdx = ci
+					cur.touches++
+					byPath[cur.path] = idx
+					continue
+				}
+			}
+			if idx, ok := byPath[f.Path]; ok {
+				cur := entries[idx]
+				switch {
+				case cur.status == 'A' && f.Status == 'D':
+					cur.removed = true
+					delete(byPath, f.Path)
+				case cur.status == 'A':
+					cur.lastIdx = ci
+					cur.touches++
+				case cur.status == 'R' && f.Status == 'D':
+					delete(byPath, f.Path)
+					origPath := cur.orig
+					if existIdx, occupied := byPath[origPath]; occupied && existIdx != idx {
+						// 原路径在重命名后又建了新文件，旧文件随后被删：净效果归并为原路径被修改
+						exist := entries[existIdx]
+						exist.status = 'M'
+						exist.orig = ""
+						exist.firstIdx = min(exist.firstIdx, cur.firstIdx)
+						exist.lastIdx = ci
+						exist.touches += cur.touches + 1
+						cur.removed = true
+					} else {
+						cur.status = 'D'
+						cur.path = origPath
+						cur.orig = ""
+						cur.lastIdx = ci
+						cur.touches++
+						byPath[cur.path] = idx
+					}
+				case cur.status == 'D' && f.Status != 'D':
+					cur.status = 'M'
+					cur.orig = ""
+					cur.lastIdx = ci
+					cur.touches++
+				case f.Status == 'D':
+					cur.status = 'D'
+					cur.orig = ""
+					cur.lastIdx = ci
+					cur.touches++
+				default:
+					cur.lastIdx = ci
+					cur.touches++
+				}
+				continue
+			}
+			idx := len(entries)
+			entries = append(entries, &mergedEntry{
+				path:     f.Path,
+				orig:     f.Orig,
+				status:   f.Status,
+				firstIdx: ci,
+				lastIdx:  ci,
+				touches:  1,
+			})
+			byPath[f.Path] = idx
+		}
+	}
+
+	active := make([]*mergedEntry, 0, len(entries))
+	for _, e := range entries {
+		if !e.removed {
+			active = append(active, e)
+		}
+	}
+	slices.SortFunc(active, func(a, b *mergedEntry) int {
+		return strings.Compare(a.path, b.path)
+	})
+
+	files := make([]gitx.FileChange, len(active))
+	specs := make([]diffSpec, len(active))
+	rangeLabel := commitRangeLabel(commits[0].Hash, commits[len(commits)-1].Hash)
+	newestHash := commits[len(commits)-1].Hash
+	for i, e := range active {
+		fc := gitx.FileChange{Status: e.status, Path: e.path, Orig: e.orig}
+		files[i] = fc
+		var oldRev, newRev, label string
+		if contiguous {
+			oldRev = bases[0]
+			if fc.Status == 'A' {
+				oldRev = ""
+			}
+			newRev = newestHash
+			label = rangeLabel
+		} else {
+			oldRev = bases[e.firstIdx]
+			if fc.Status == 'A' {
+				oldRev = ""
+			}
+			newRev = commits[e.lastIdx].Hash
+			if e.touches > 1 {
+				label = commitRangeLabel(commits[e.firstIdx].Hash, newRev)
+			} else {
+				label = shortCommitHash(newRev)
+			}
+		}
+		specs[i] = diffSpec{root: root, rel: fc.Path, orig: fc.Orig, oldRev: oldRev, newRev: newRev, label: label}
+	}
+	return files, specs
 }
 
 // commitSpecs 是一个提交里各文件的 diff：父提交对比这个提交，根提交的旧一边是空的。
@@ -615,6 +975,17 @@ func (cd *compareDoc) selected() []string {
 	return nil
 }
 
+// selectedCommitsInOrder 按提交先后顺序（从早到晚）返回 all 里在 picked 中的提交。
+func selectedCommitsInOrder(all []gitx.CommitInfo, picked []string) []gitx.CommitInfo {
+	out := make([]gitx.CommitInfo, 0, len(picked))
+	for i := len(all) - 1; i >= 0; i-- {
+		if slices.Contains(picked, all[i].Hash) {
+			out = append(out, all[i])
+		}
+	}
+	return out
+}
+
 // clickCommit 照 WebStorm 处理点选：单击只选这一个，⌘ 点加上或去掉，⇧ 点选上从起点到这里的一段。
 // 多选只在同一边里，点另一边的提交从头选。all 是这一边全部的提交，shown 是筛选后显示的。
 func (a *app) clickCommit(v *filesView, cd *compareDoc, all, shown []gitx.CommitInfo, ci gitx.CommitInfo, mods ui.Modifiers) {
@@ -625,23 +996,42 @@ func (a *app) clickCommit(v *filesView, cd *compareDoc, all, shown []gitx.Commit
 	case mods&ui.Cmd != 0 && samePane:
 		if i := slices.Index(sel, ci.Hash); i >= 0 {
 			cd.picked = slices.Delete(slices.Clone(sel), i, i+1)
-			if cd.commit != nil && cd.commit.info.Hash == ci.Hash {
-				cd.commit.read.stop()
-				cd.commit = nil
-			}
 			if len(cd.picked) == 0 {
-				cd.picked = nil
-			} else if cd.commit == nil {
-				// 右边换成还选着的一个，不然只剩一个时就当没选
-				i := slices.IndexFunc(shown, func(x gitx.CommitInfo) bool { return slices.Contains(cd.picked, x.Hash) })
-				if i >= 0 {
-					a.selectCommit(cd.root, &cd.commit, shown[i])
+				if cd.commit != nil {
+					cd.commit.read.stop()
+					cd.commit = nil
 				}
+				cd.picked = nil
+				return
+			}
+			ordered := selectedCommitsInOrder(all, cd.picked)
+			if len(ordered) == 0 {
+				if cd.commit != nil {
+					cd.commit.read.stop()
+					cd.commit = nil
+				}
+				cd.picked = nil
+				return
+			}
+			focus := ordered[len(ordered)-1]
+			if cd.commit != nil && cd.commit.info.Hash != ci.Hash {
+				if cur, ok := commitByHash(ordered, cd.commit.info.Hash); ok {
+					focus = cur
+				}
+			}
+			if len(ordered) == 1 {
+				cd.picked = nil
+				a.selectCommit(cd.root, &cd.commit, ordered[0])
+			} else {
+				a.selectCommits(cd.root, &cd.commit, ordered, focus)
 			}
 			return
 		}
 		cd.picked = append(slices.Clone(sel), ci.Hash)
 		cd.anchor = ci.Hash
+		ordered := selectedCommitsInOrder(all, cd.picked)
+		a.selectCommits(cd.root, &cd.commit, ordered, ci)
+		return
 	case mods&ui.Shift != 0 && samePane:
 		from := slices.IndexFunc(shown, func(x gitx.CommitInfo) bool { return x.Hash == cd.anchor })
 		to := slices.IndexFunc(shown, func(x gitx.CommitInfo) bool { return x.Hash == ci.Hash })
@@ -652,6 +1042,14 @@ func (a *app) clickCommit(v *filesView, cd *compareDoc, all, shown []gitx.Commit
 		for _, x := range shown[min(from, to) : max(from, to)+1] {
 			cd.picked = append(cd.picked, x.Hash)
 		}
+		ordered := selectedCommitsInOrder(all, cd.picked)
+		if len(ordered) == 1 {
+			cd.picked = nil
+			a.selectCommit(cd.root, &cd.commit, ordered[0])
+		} else {
+			a.selectCommits(cd.root, &cd.commit, ordered, ci)
+		}
+		return
 	default:
 		cd.picked, cd.anchor = nil, ci.Hash
 	}
@@ -839,10 +1237,28 @@ func commitStamp(m locales.Messages, at time.Time) string {
 // commitDetail 是选中提交的说明和它改的文件，点文件看这个提交里的改动。
 // live 说明打开的 diff 不挡住这里（日志浮层），↑↓ 才直接打开；back 是在文件列表里按 ← 时回到哪，nil 时不处理。
 func (a *app) commitDetail(w *workspace, v *filesView, cv *commitView, live bool, back func()) {
-	ci := cv.info
+	m := L()
 	ui.Column().Style(style.Padding(12, 16, 8, 16), style.Gap(4), style.NoShrink(true)).Children(func() {
+		if len(cv.commits) > 1 {
+			bodyText(m.CompareSelectedCommits(len(cv.commits)), style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.35))
+			const maxShown = 3
+			shown := min(len(cv.commits), maxShown)
+			// 按从新到旧列出前几条选中提交摘要，和左侧提交列表视觉顺序一致
+			for i := 0; i < shown; i++ {
+				c := cv.commits[len(cv.commits)-1-i]
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					mutedText(shortCommitHash(c.Hash), style.Font(monoFont), style.NoShrink(true))
+					mutedText(c.Subject, style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+				})
+			}
+			if extra := len(cv.commits) - shown; extra > 0 {
+				mutedText(m.CompareSelectedMore(extra))
+			}
+			return
+		}
+		ci := cv.info
 		bodyText(ci.Subject, style.FontWeight(style.Weight(fwMedium)), style.LineHeight(1.35)).Selectable()
-		mutedText(ci.Hash[:10]+"  "+ci.Author+"  "+L().AppDigitsDateTime(ci.Time.Local().Format("2006-01-02"), ci.Time.Local()), style.Font(monoFont)).Selectable()
+		mutedText(ci.Hash[:min(len(ci.Hash), 10)]+"  "+ci.Author+"  "+m.AppDigitsDateTime(ci.Time.Local().Format("2006-01-02"), ci.Time.Local()), style.Font(monoFont)).Selectable()
 		if ci.Refs != "" {
 			mutedText(ci.Refs, style.SingleLine(true))
 		}
@@ -850,10 +1266,14 @@ func (a *app) commitDetail(w *workspace, v *filesView, cv *commitView, live bool
 	if cv.err != "" {
 		smallText(cv.err, style.Palette.Danger, style.Padding(6, 16))
 		if a.remoteHost() && !cv.loading {
-			pressable(textButton(L().CommonRefresh())).OnClick(func() {
+			pressable(textButton(m.CommonRefresh())).OnClick(func() {
 				for _, d := range v.docs {
 					if d.comp != nil && d.comp.commit == cv {
-						a.loadTargetCompareCommit(v, d, cv.info)
+						if len(cv.commits) > 1 {
+							a.loadTargetCompareCommits(v, d, cv.commits, cv.info)
+						} else {
+							a.loadTargetCompareCommit(v, d, cv.info)
+						}
 						break
 					}
 					if d.blame != nil && d.blame.sel == cv {
@@ -873,8 +1293,10 @@ func (a *app) commitDetail(w *workspace, v *filesView, cv *commitView, live bool
 	}
 	if cv.files == nil {
 		if cv.err == "" {
-			mutedText(L().CommonLoading(), style.Padding(6, 16))
+			mutedText(m.CommonLoading(), style.Padding(6, 16))
 		}
+	} else if len(cv.files) == 0 && len(cv.commits) > 1 {
+		mutedText(m.CompareNoDifference(), style.Padding(6, 16))
 	} else {
 		selected, open := a.tabDiffs(w, v, cv.diffSpecs())
 		nav := fileListNav{focus: &cv.focus, back: back}

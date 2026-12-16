@@ -1698,7 +1698,12 @@ func cardTitle(title string) ui.Element {
 func (a *app) band(fn func()) ui.Element {
 	_, p := curPalette()
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
-	return ui.Row().Style(style.Height(titleHeight()), style.NoShrink(true), style.Padding(0, 16, 0, 20+a.barInset()), style.Gap(8), style.Background(bandBg), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0)).DragWindow().Children(fn)
+	return ui.Row().Style(
+		style.Height(titleHeight()),
+		style.NoShrink(true),
+		style.Dynamic(func() style.Attr { return style.Padding(0, 16, 0, 20+a.barInset()) }),
+		style.Gap(8), style.Background(bandBg), style.BorderColor(p.line), style.BorderWidth(0, 0, hairline, 0),
+	).DragWindow().Children(fn)
 }
 
 // selectedBg 给列表里的一行加选中和悬停的底：选中是强调色淡底，不画竖条。

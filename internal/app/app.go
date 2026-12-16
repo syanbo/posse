@@ -308,6 +308,8 @@ type app struct {
 	cheat              cheatView                 // 右侧"命令速查"面板
 	panelShown         float32                   // 右侧面板滑入的进度，1 是停稳了
 	panelAnim          *ui.Animated              // 主窗口右侧浮层面板的动画源，供悬浮按钮与浮层零重建响应式读取
+	sideAnim           *ui.Animated              // 左侧栏滑移动画源，供顶栏 barInset 零重建连续避让
+	filesAnim          *ui.Animated              // 右侧文件栏滑移动画源，供标签栏按钮组零重建连续留位
 	keptAnims          map[string]*keptAnimState // 跨 reactive 重建保活的折叠/箭头动画进度，避免局部重建打断过渡
 	recent             recentView                // 右侧历史面板
 	recentOpen         atomic.Int32              // 右侧历史面板挂载计数，供状态轮询通知常驻进程开启历史目录监视

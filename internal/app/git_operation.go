@@ -876,7 +876,7 @@ func (a *app) loadTargetCommitView(g *gitState, root string, holder **commitView
 	if cv != nil {
 		cv.read.stop()
 	}
-	if cv == nil || cv.info.Hash != ci.Hash {
+	if cv == nil || cv.info.Hash != ci.Hash || len(cv.commits) > 1 {
 		if onSwitch != nil {
 			onSwitch()
 		}

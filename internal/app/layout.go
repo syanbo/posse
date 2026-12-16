@@ -1788,14 +1788,22 @@ func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState)
 	_, bandBg, _ := chromeColors(a.windowOwner().state.ThemeMaterial)
 	col := a.cols[i]
 	corner := col.top && col.right
-	left, right := float32(8), float32(4)
-	if col.top && col.left {
-		left += a.barInset()
-	}
+	baseLeft, right := float32(8), float32(4)
 	if corner {
 		right = iconBarPad()
 	}
-	seg := ui.Row().Key("strip").Style(style.Height(titleHeight()), style.NoShrink(true), style.Padding(0, right, 0, left), style.Gap(2), style.Align(style.Center), style.Background(bandBg), style.BorderColor(p.line), style.Overflow(style.Clip), style.BorderWidth(0, 0, hairline, 0))
+	seg := ui.Row().Key("strip").Style(
+		style.Height(titleHeight()),
+		style.NoShrink(true),
+		style.Dynamic(func() style.Attr {
+			left := baseLeft
+			if col.top && col.left {
+				left += a.barInset()
+			}
+			return style.Padding(0, right, 0, left)
+		}),
+		style.Gap(2), style.Align(style.Center), style.Background(bandBg), style.BorderColor(p.line), style.Overflow(style.Clip), style.BorderWidth(0, 0, hairline, 0),
+	)
 	if col.top {
 		seg.DragWindow()
 	}
@@ -1886,7 +1894,7 @@ func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState)
 			}
 		})
 		if corner {
-			ui.Row().Style(style.NoShrink(true), style.Gap(2), style.Align(style.Center)).Children(func() { a.tabBarButtons(w) })
+			ui.Row().Style(style.NoShrink(true), style.Align(style.Center)).Children(func() { a.tabBarButtons(w) })
 		}
 	})
 }

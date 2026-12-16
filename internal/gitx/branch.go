@@ -439,6 +439,15 @@ func CommitFiles(ctx context.Context, dir, hash string) ([]FileChange, error) {
 	return parseNameStatus(out), nil
 }
 
+// CommitRangeFiles 返回从 base 到 head 的净改动文件列表（含重命名检测）。
+func CommitRangeFiles(ctx context.Context, dir, base, head string) ([]FileChange, error) {
+	out, err := runRaw(ctx, dir, nil, nil, "diff", "--name-status", "-z", "--find-renames", base, head, "--")
+	if err != nil {
+		return nil, err
+	}
+	return parseNameStatus(out), nil
+}
+
 // WorktreeOf 把 for-each-ref 给的 worktree 路径（已解析符号链接）和 dir 比较，报告分支是否检出在别的 worktree 里。
 func WorktreeOf(b Branch, dir string) (other string, ok bool) {
 	if b.Worktree == "" {
