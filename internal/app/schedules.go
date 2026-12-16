@@ -1020,9 +1020,9 @@ func scheduleRunStatus(m locales.Messages, t *ui.Theme, status string) (string, 
 func (a *app) scheduleDialog() {
 	s := &a.sched
 	openSig := a.dialogOpenSig(&s.editing)
-	ui.Dialog(openSig, func(panel ui.Element) {
+	anchoredDialog(openSig, 0.06, func(panel ui.Element) {
 		c := ui.Current()
-		panel.Style(style.Width(560), style.MaxHeight(func() float32 { return c.Size().Get().Height - 2*dialogMargin }))
+		panel.Key("schedule-dialog").Style(style.Width(560))
 
 		formRev := ui.NewSignal(uint64(0))
 		bumpForm := func() { formRev.Update(func(n uint64) uint64 { return n + 1 }) }
@@ -1300,11 +1300,10 @@ func (a *app) scheduleDialog() {
 						})
 					})
 				}
-
-				if s.editID == "" {
-					mutedText(m.SchedSavePausedHint())
-				}
 			})
+			if s.editID == "" {
+				mutedText(m.SchedSavePausedHint(), style.NoShrink(true))
+			}
 			ui.Watch(a.sigs.track, func(_, _ uint64) {
 				if !s.editing {
 					return

@@ -32,6 +32,15 @@ const skillsBoardID = "skills"
 // dialogOpenSig 把过渡期的 bool 开关字段双向桥接到 1.0 的 *ui.Signal[bool]，
 // 供 ui.Dialog / ui.Popover 响应外部修改与点击遮罩/Esc 关闭。
 func (a *app) dialogOpenSig(ptr *bool, onClose ...func()) *ui.Signal[bool] {
+	if ui.InWindow() {
+		c := ui.Current()
+		if a.sigs.postCtx.Load() == nil {
+			a.bindWindowCtx(c)
+		}
+		if owner := a.windowOwner(); owner != nil && owner != a && owner.sigs.postCtx.Load() == nil {
+			owner.bindWindowCtx(c)
+		}
+	}
 	openSig := ui.NewSignal(*ptr)
 	ui.Watch(func() bool {
 		a.sigs.track()
@@ -59,6 +68,15 @@ func (a *app) dialogOpenSig(ptr *bool, onClose ...func()) *ui.Signal[bool] {
 
 // dialogOpenCondSig 为基于条件判断（如指针非 nil）的过渡期弹窗提供 1.0 *ui.Signal[bool] 桥接。
 func (a *app) dialogOpenCondSig(isOpen func() bool, onClose func()) *ui.Signal[bool] {
+	if ui.InWindow() {
+		c := ui.Current()
+		if a.sigs.postCtx.Load() == nil {
+			a.bindWindowCtx(c)
+		}
+		if owner := a.windowOwner(); owner != nil && owner != a && owner.sigs.postCtx.Load() == nil {
+			owner.bindWindowCtx(c)
+		}
+	}
 	openSig := ui.NewSignal(isOpen())
 	ui.Watch(func() bool {
 		a.sigs.track()

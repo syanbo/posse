@@ -1146,11 +1146,14 @@ var (
 )
 
 func fieldBox(sig *ui.Signal[string], value *string, placeholder string, width, minWidth float32, clearable bool, trailing func(), onClear ...func()) *ui.TextInputElement {
-	_, p := curPalette()
+	liveFill := func() style.Color {
+		_, pal := curPalette()
+		return pal.fill
+	}
 	attrs := []style.Attr{
 		style.Height(sz(30)),
 		style.Radius(rControl),
-		style.Background(p.fill),
+		style.Background(liveFill),
 		style.Align(style.Center),
 	}
 	if clearable {
@@ -1169,8 +1172,12 @@ func fieldBox(sig *ui.Signal[string], value *string, placeholder string, width, 
 	}
 	box := ui.Row().Style(attrs...)
 	// 边框算在高度里。聚焦才加上时框会高 2px，包着它的对话框跟着居中，整块跳一下；
-	// 先挂焦点样式再构子元素，确保首帧挂载即聚焦时外框立刻带焦点环。
-	fieldBorder(box, false, p.fill, style.Palette.Focus)
+	// 先挂焦点样式再构子元素，确保首帧挂载即聚焦时外框立刻带焦点环；边框色走动态绑定以随实时主题预览同步变色。
+	box.Style(
+		style.BorderWidth(focusRing),
+		style.BorderColor(liveFill),
+		style.FocusWithin(style.BorderColor(style.Palette.Focus)),
+	)
 	var in *ui.TextInputElement
 	box.Children(func() {
 		in = ui.TextInputBase(sig).Placeholder(placeholder)
@@ -1242,10 +1249,18 @@ func fieldArea(value *string, placeholder string, height float32) *ui.TextAreaEl
 
 // fieldAreaSig 是绑定信号的多行输入框，供 1.0 细粒度信号化界面直接使用。
 func fieldAreaSig(sig *ui.Signal[string], placeholder string, height float32) *ui.TextAreaElement {
-	_, p := curPalette()
+	liveFill := func() style.Color {
+		_, pal := curPalette()
+		return pal.fill
+	}
 	// 内边距放在 TextArea 自身而不是外层 box：这样自带滚动条贴近边框内侧，文字也留出右侧间距不压滚动条。
-	box := ui.Column().Style(style.Radius(rControl), style.Background(p.fill))
-	fieldBorder(box, false, p.fill, style.Palette.Focus)
+	box := ui.Column().Style(
+		style.Radius(rControl),
+		style.Background(liveFill),
+		style.BorderWidth(focusRing),
+		style.BorderColor(liveFill),
+		style.FocusWithin(style.BorderColor(style.Palette.Focus)),
+	)
 	var in *ui.TextAreaElement
 	box.Children(func() {
 		in = ui.TextAreaBase(sig).Placeholder(placeholder)
@@ -1376,8 +1391,10 @@ func elevSheet(e ui.Element) ui.Element {
 // hline、vline 是兄弟元素之间的分隔线；容器自己的上下左右边界用 BorderWidth(hairline, …)。
 // 列表、菜单里两组之间的线左右缩 6、上下留 4（Margin(4, 6)），和列表行的外边距对齐。
 func hline() ui.Element {
-	_, p := curPalette()
-	return ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(p.line))
+	return ui.Box().Style(style.Height(hairline), style.NoShrink(true), style.Background(func() style.Color {
+		_, pal := curPalette()
+		return pal.line
+	}))
 }
 
 func vline() ui.Element {
@@ -1615,10 +1632,46 @@ func emptyState(icon *ui.SVG, title, sub string, action func()) ui.Element {
 	})
 }
 
+// anchoredDialog 是顶偏置锚定的模态对话框（视觉样式与 ui.Dialog 一致，但垂直改为距顶固定比例锚定而非上下居中）：
+// 当页签切换或表单分支增删字段导致弹窗高度变化时，顶部标题、Tab 条与搜索框的 Y 坐标保持不动，彻底消除上下跳动。
+func anchoredDialog(open *ui.Signal[bool], topRatio float32, fn func(panel ui.Element)) {
+	if topRatio <= 0 {
+		topRatio = 0.11
+	}
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		c := ui.Current()
+		backdrop.Style(
+			style.Align(style.Center),
+			style.Justify(style.Start),
+			style.Background(style.RGBA(0, 0, 0, 0.4)),
+			style.Dynamic(func() style.Attr {
+				wh := c.Size().Get().Height
+				top := max(float32(20), min(wh*topRatio, float32(92)))
+				return style.Padding(top, 24, 24, 24)
+			}),
+		)
+		panel.Style(
+			style.MinWidth(280),
+			style.MaxWidth(560),
+			style.MaxHeight(style.Percent(100)),
+			style.Shrink(1),
+			style.MinHeight(0),
+			style.Padding(20),
+			style.Gap(12),
+			style.Radius(12),
+			style.Background(style.Palette.Background),
+			style.BorderWidth(1),
+			style.BorderColor(style.Palette.Border),
+			style.Shadow(style.BoxShadow{Y: 12, Blur: 40, Color: style.RGBA(0, 0, 0, 0.25)}),
+		)
+		fn(panel)
+	})
+}
+
 // dialogFooter 渲染对话框底部右对齐操作栏（取消按钮 + 主操作闭包，Gap(8)）。
 // primary 以闭包传入，确保主按钮在底部行上下文内挂载到同一行。
 func dialogFooter(cancelLabel string, onCancel func(), primary func()) ui.Element {
-	return ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0)).Children(func() {
+	return ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(8, 0, 0, 0), style.NoShrink(true)).Children(func() {
 		if cancelLabel != "" {
 			btn := pressable(textButton(cancelLabel))
 			if onCancel != nil {
@@ -2032,9 +2085,16 @@ func themeEditorHSVFromRGBA(c plugin.RGBA) (h, s, v float64) {
 
 // themeEditorBadge 是主题编辑器顶栏左上角的调色板圆角徽标容器。
 func themeEditorBadge() ui.Element {
-	_, p := curPalette()
 	s := themeEditorBadgeSize()
-	return ui.Box().Style(style.Width(s), style.Height(s), style.Radius(rControl), style.Background(p.tint), style.BorderWidth(hairline), style.BorderColor(style.Palette.Accent.Alpha(0.24)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+	return ui.Box().Style(
+		style.Width(s), style.Height(s), style.Radius(rControl),
+		style.Background(func() style.Color {
+			_, pal := curPalette()
+			return pal.tint
+		}),
+		style.BorderWidth(hairline), style.BorderColor(style.Palette.Accent.Alpha(0.24)),
+		style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+	).Children(func() {
 		styledIcon(iconPalette, navigationIcon(), style.Palette.Accent)
 	})
 }
@@ -2069,7 +2129,6 @@ func themeEditorSliderThumbRadius() float32 { return sz(6.5) }
 
 // themeEditorNameBox 为主题编辑器顶部标题输入盒提供常规细框与聚焦柔光描边，避免聚焦时挤动内容。
 func themeEditorNameBox(box ui.Element, focused bool) {
-	_, p := curPalette()
 	focusStyle := style.Of(
 		style.BorderColor(style.Palette.Focus),
 		style.Shadow(
@@ -2083,7 +2142,10 @@ func themeEditorNameBox(box ui.Element, focused bool) {
 	}
 	box.Style(
 		style.BorderWidth(hairline),
-		style.BorderColor(p.line),
+		style.BorderColor(func() style.Color {
+			_, pal := curPalette()
+			return pal.line
+		}),
 		style.FocusWithin(focusStyle),
 	)
 }
@@ -2292,15 +2354,68 @@ func segmentedIcons(sel *int, label string, pad float32, leads []func(), options
 	return segmentedCore(sel, label, nil, pad, leads, options...)
 }
 
+// segmentedSig 是持久信号版分段选择，供不随正文重建的常驻弹窗 Tab 条使用，保持平滑过渡与焦点连续性。
+func segmentedSig(sig *ui.Signal[int], label string, options ...string) ui.Element {
+	return segmentedSigCore(sig, nil, label, nil, 12, nil, false, nil, options...)
+}
+
+// segmentedSigKeepFocus 同 segmentedSig，但点击任意段时不抢走当前输入框焦点（如全局快速检索弹窗）。
+func segmentedSigKeepFocus(sig *ui.Signal[int], label string, options ...string) ui.Element {
+	return segmentedSigCore(sig, nil, label, nil, 12, nil, true, nil, options...)
+}
+
+// segmentedSigIcons 是带前置图标的持久信号版分段选择。
+func segmentedSigIcons(sig *ui.Signal[int], label string, pad float32, leads []func(), options ...string) ui.Element {
+	return segmentedSigCore(sig, nil, label, nil, pad, leads, false, nil, options...)
+}
+
+// segmentedSigDynamic 支持动态文案（如「设置 *」脏标）同时按 reserveLabels 锁定最小段宽，避免脏态变化引起分段宽抖动。
+func segmentedSigDynamic(sig *ui.Signal[int], label string, keepFocus bool, dynamicLabels []func() string, reserveLabels []string) ui.Element {
+	return segmentedSigCore(sig, nil, label, nil, 12, nil, keepFocus, dynamicLabels, reserveLabels...)
+}
+
 func segmentedCore(sel *int, label string, badges []int, pad float32, leads []func(), options ...string) ui.Element {
-	sig := ptrSignal(sel, nil)
-	_, p := curPalette()
-	group := ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(rControl), style.Background(p.fill), style.NoShrink(true)).Label(label).Role(ui.RoleRadioGroup)
+	return segmentedSigCore(ptrSignal(sel, nil), sel, label, badges, pad, leads, false, nil, options...)
+}
+
+func segmentedSigCore(sig *ui.Signal[int], sel *int, label string, badges []int, pad float32, leads []func(), keepFocus bool, dynamicLabels []func() string, options ...string) ui.Element {
+	group := ui.Row().Style(
+		style.Padding(2), style.Gap(2), style.Radius(rControl),
+		style.Background(func() style.Color {
+			_, pal := curPalette()
+			return pal.fill
+		}),
+		style.NoShrink(true),
+	).Label(label).Role(ui.RoleRadioGroup)
+	if keepFocus {
+		// 整条轨道均 KeepFocus，避免误点段间 2px 缝隙或外边距清空搜索框焦点。
+		group.KeepFocus()
+	} else {
+		group.FocusGroup(ui.Horizontal | ui.Vertical)
+	}
+	count := len(options)
+	segs := make([]ui.Element, count)
+	selectIdx := func(idx int, moveFocus bool) {
+		if idx < 0 || idx >= count {
+			return
+		}
+		if sig.Peek() != idx {
+			sig.Set(idx)
+			if sel != nil {
+				*sel = idx
+			}
+			group.SetChanged()
+		}
+		if moveFocus && !keepFocus && segs[idx] != (ui.Element{}) {
+			segs[idx].Focus()
+		}
+	}
 	group.Children(func() {
 		for i, o := range options {
-			// 被拉宽时（对话框里）各段平分多出来的宽度；Grow 会把起始宽度设成 0，
-			// 字长的一段（"只建工作区"）要按字宽给够，不然被截成省略号
-			tw, _ := measureText(o, style.FontSize(fsSmall), 0)
+			i := i
+			o := o
+			// 按激活态字重（fwMedium）测量最小段宽，防止英文长标签或重字重下切中加粗引起相邻段微幅横移。
+			tw, _ := measureText(o, style.Of(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium))), 0)
 			var lead func()
 			if i < len(leads) {
 				lead = leads[i]
@@ -2312,13 +2427,17 @@ func segmentedCore(sel *int, label string, badges []int, pad float32, leads []fu
 			if i < len(badges) {
 				n = badges[i]
 			}
+			var dynLabel func() string
+			if i < len(dynamicLabels) {
+				dynLabel = dynamicLabels[i]
+			}
 			name := o
 			if n > 0 {
-				bw, _ := measureText(fmt.Sprint(n), style.FontSize(fsSmall), 0)
+				bw, _ := measureText(fmt.Sprint(n), style.Of(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium))), 0)
 				tw += max(bw+10, 16) + 5
 				name = fmt.Sprintf("%s %d", o, n)
 			}
-			// 和列表选中项同一种强调色淡底，实心橙只留给主按钮
+			// 和列表选中项同一种强调色淡底，实心橙只留给主按钮；底色经动态闭包读取当前调色板以跟随实时主题切换。
 			seg := ui.Box().Key(fmt.Sprint("seg-", i)).Style(
 				style.Height(sz(24)),
 				style.Padding(0, pad),
@@ -2329,26 +2448,49 @@ func segmentedCore(sel *int, label string, badges []int, pad float32, leads []fu
 				style.Align(style.Center),
 				style.Justify(style.Center),
 				style.Cursor(style.CursorPointer),
-				style.Background(style.Transparent),
+				style.Background(func() style.Color {
+					if sig.Get() == i {
+						_, pal := curPalette()
+						return pal.tint
+					}
+					return style.Transparent
+				}),
 				style.TextColor(style.Palette.TextMuted),
 				style.Hover(style.TextColor(style.Palette.Text)),
-				style.Checked(style.Background(p.tint), style.TextColor(style.Palette.Text)),
+				style.Checked(style.TextColor(style.Palette.Text)),
 				hoverColorTransition,
-			).Label(name).Role(ui.RoleRadio).Checked(func() bool { return sig.Get() == i }).OnClick(func() {
-				if sig.Peek() != i {
-					sig.Set(i)
-					if sel != nil {
-						*sel = i
-					}
-					group.SetChanged()
-				}
+			).Role(ui.RoleRadio).Checked(func() bool { return sig.Get() == i }).OnClick(func() {
+				selectIdx(i, false)
 			})
+			if dynLabel != nil {
+				seg.Label(dynLabel)
+			} else {
+				seg.Label(name)
+			}
+			if keepFocus {
+				seg.KeepFocus()
+			} else {
+				seg.Focusable()
+				seg.OnShortcut(0, ui.KeyLeft, func() { selectIdx((i+count-1)%count, true) })
+				seg.OnShortcut(0, ui.KeyRight, func() { selectIdx((i+1)%count, true) })
+				seg.OnShortcut(0, ui.KeyHome, func() { selectIdx(0, true) })
+				seg.OnShortcut(0, ui.KeyEnd, func() { selectIdx(count-1, true) })
+				seg.OnShortcut(0, ui.KeyEnter, func() { selectIdx(i, false) })
+				seg.OnShortcut(0, ui.KeySpace, func() { selectIdx(i, false) })
+			}
+			segs[i] = seg
 			seg.Children(func() {
 				ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 					if lead != nil {
 						lead()
 					}
-					ui.Text(o).Style(
+					var txt ui.Element
+					if dynLabel != nil {
+						txt = ui.Text(dynLabel)
+					} else {
+						txt = ui.Text(o)
+					}
+					txt.Style(
 						style.FontSize(fsSmall),
 						style.FontWeight(func() style.Weight {
 							if sig.Get() == i {
@@ -2361,7 +2503,10 @@ func segmentedCore(sel *int, label string, badges []int, pad float32, leads []fu
 						style.SingleLine(true),
 					)
 					if n > 0 {
-						ui.Box().Style(style.Height(16), style.MinWidth(16), style.Padding(0, 4), style.Margin(0, 0, 0, 4), style.Radius(full(16)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(p.tint)).Children(func() {
+						ui.Box().Style(style.Height(16), style.MinWidth(16), style.Padding(0, 4), style.Margin(0, 0, 0, 4), style.Radius(full(16)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Background(func() style.Color {
+							_, pal := curPalette()
+							return pal.tint
+						})).Children(func() {
 							ui.Text(fmt.Sprint(n)).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.FontFeatures("tnum"), style.TextColor(style.Palette.Accent), style.SingleLine(true))
 						})
 					}

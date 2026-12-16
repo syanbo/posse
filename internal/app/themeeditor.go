@@ -672,36 +672,64 @@ func (a *app) finishDeleteCustomTheme(pluginID string, editorSeq uint64, err err
 // themeEditorDialog 渲染 Rex 风格可视化自定义主题编辑器弹框。
 func (a *app) themeEditorDialog() {
 	owner := a.windowOwner()
-	te := &owner.themeEdit
-	if !te.open {
-		return
+	if ui.InWindow() {
+		c := ui.Current()
+		if a.sigs.postCtx.Load() == nil {
+			a.bindWindowCtx(c)
+		}
+		if owner != nil && owner != a && owner.sigs.postCtx.Load() == nil {
+			owner.bindWindowCtx(c)
+		}
 	}
-	openSig := ui.NewSignal(true)
-	ui.Watch(openSig.Get, func(on, _ bool) {
-		if !on {
+	te := &owner.themeEdit
+	openSig := ui.NewSignal(te.open)
+	ui.Watch(func() bool {
+		owner.sigs.track()
+		owner.sigs.settingsSig().Get()
+		return te.open
+	}, func(on, _ bool) {
+		if openSig.Peek() != on {
+			openSig.Set(on)
+		}
+	})
+	ui.Watch(openSig.Get, func(on, prev bool) {
+		if prev && !on {
 			if te.saving {
 				openSig.Set(true)
 				return
 			}
-			owner.closeThemeEditor()
+			if te.open {
+				owner.closeThemeEditor()
+			}
 		}
 	})
-	ui.Dialog(openSig, func(panel ui.Element) {
+	anchoredDialog(openSig, 0.05, func(panel ui.Element) {
 		panel.Key("theme-editor").Style(style.MaxWidth(style.Percent(100)), style.MaxHeight(style.Percent(100)), style.Shrink(1), style.MinHeight(0))
-		t, p := curPalette()
 		m := L()
-		zh := isChineseLocale()
+		nameSig := ui.NewSignal(te.name)
+		ui.Watch(func() [2]uint64 {
+			return [2]uint64{owner.sigs.track(), owner.sigs.settingsSig().Get()}
+		}, func(_, _ [2]uint64) {
+			if !te.open {
+				return
+			}
+			if nameSig.Peek() != te.name {
+				nameSig.Set(te.name)
+			}
+		})
 		ui.Column().Style(style.Width(themeEditorModalWidth()), style.MaxWidth(style.Percent(100)), style.Shrink(1), style.MinHeight(0), style.Gap(8)).Children(func() {
-			// 1. 顶栏（固定不随滚动区卷走）：调色板徽标 + 标题输入框（带随机骰子）+ 浅/深色切换胶囊
+			// 1. 顶栏（常驻不随滚动区与深浅切换重建）：调色板徽标 + 标题输入框（带随机骰子）+ 浅/深色切换胶囊
 			ui.Row().Style(style.Gap(12), style.Align(style.Center), style.Padding(0, 0, 4, 0), style.NoShrink(true)).Children(func() {
 				themeEditorBadge()
-				nameBg := p.card
-				if t.Dark {
-					nameBg = p.fill
-				}
-				nameBox := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(themeEditorNameHeight()), style.Padding(0, 6, 0, 12), style.Gap(6), style.Radius(rControl), style.Background(nameBg), style.Align(style.Center))
+				nameBox := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(themeEditorNameHeight()), style.Padding(0, 6, 0, 12), style.Gap(6), style.Radius(rControl), style.Background(func() style.Color {
+					t, p := curPalette()
+					if t.Dark {
+						return p.fill
+					}
+					return p.card
+				}), style.Align(style.Center))
+				themeEditorNameBox(nameBox, false)
 				nameBox.Children(func() {
-					nameSig := ptrSignal(&te.name, nil)
 					nameIn := ui.TextInputBase(nameSig).Placeholder(m.ThemeEditorNamePlaceholder())
 					nameIn.Element.Key("te-name").Label(m.ThemeEditorNamePlaceholder()).
 						Style(style.FontSize(fsTitle), style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.MinWidth(0))
@@ -710,9 +738,10 @@ func (a *app) themeEditorDialog() {
 						te.focusName = false
 					}
 					nameIn.OnChange(func() {
+						te.name = nameSig.Peek()
 						te.err = ""
 						te.notice = ""
-						owner.markDirty()
+						owner.markSettingsDirty()
 					})
 					iconButtonSized(iconDice, m.ThemeEditorRandomName(), compactBox(), smallIcon()).
 						Tooltip(m.ThemeEditorRandomName()).OnClick(func() {
@@ -720,112 +749,127 @@ func (a *app) themeEditorDialog() {
 						nameSig.Set(te.name)
 						te.err = ""
 						te.notice = ""
+						owner.markSettingsDirty()
+					})
+				})
+
+				ui.Dynamic(func() {
+					owner.sigs.track()
+					owner.sigs.settingsSig().Get()
+					m := L()
+					badgeIcon := iconSun
+					badgeLabel := m.ThemeEditorLightBadge()
+					if te.dark {
+						badgeIcon = iconMoon
+						badgeLabel = m.ThemeEditorDarkBadge()
+					}
+					themeEditorAppearancePill(badgeIcon, badgeLabel).KeepFocus().OnClick(func() {
+						owner.themeEditorSetDark(m, !te.dark)
 						owner.markDirty()
 					})
 				})
-				themeEditorNameBox(nameBox, false)
-
-				badgeIcon := iconSun
-				badgeLabel := m.ThemeEditorLightBadge()
-				if te.dark {
-					badgeIcon = iconMoon
-					badgeLabel = m.ThemeEditorDarkBadge()
-				}
-				themeEditorAppearancePill(badgeIcon, badgeLabel).OnClick(func() {
-					owner.themeEditorSetDark(m, !te.dark)
-					owner.markDirty()
-				})
 			})
 
-			// 中间主体放入可滚动容器，确保最小窗口高度或大字号下底栏主操作按钮始终可见可点。
-			ui.ScrollView().Key("te-scroll").TrackScroll(&te.scroll).Style(style.Shrink(1), style.MinHeight(0)).Children(func() {
-				ui.Column().Style(style.Gap(8)).Children(func() {
-					// 2. Colors 标题行：左侧标题 + 基于预设下拉，右侧实时预览开关
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						bodyText(m.ThemeEditorColorsTitle(), style.FontWeight(style.Weight(fwBold)))
-						menuButton(compactButton(m.ThemeEditorSeedFrom()), func(pm *popMenu) {
-							for _, fam := range owner.plugins.families {
-								label := themeFamilyLabel(m, zh, fam)
-								if fam.Light != nil && fam.Dark != nil {
-									if pm.Item(label + " (" + m.SettingsThemeLight() + ")").Chosen() {
-										owner.themeEditorSeedFromPreset(fam.Light.Resolved)
-									}
-									if pm.Item(label + " (" + m.SettingsThemeDark() + ")").Chosen() {
-										owner.themeEditorSeedFromPreset(fam.Dark.Resolved)
-									}
-								} else if fam.Dark != nil {
-									if pm.Item(label).Chosen() {
-										owner.themeEditorSeedFromPreset(fam.Dark.Resolved)
-									}
-								} else if fam.Light != nil {
-									if pm.Item(label).Chosen() {
-										owner.themeEditorSeedFromPreset(fam.Light.Resolved)
+			// 中间主体与底栏独立响应：仅刷新色卡/反馈条，不重建顶栏标题输入与外层弹窗。
+			ui.Dynamic(func() {
+				owner.sigs.track()
+				owner.sigs.settingsSig().Get()
+				if !te.open {
+					return
+				}
+				t, p := curPalette()
+				m := L()
+				zh := isChineseLocale()
+				// 中间主体放入可滚动容器，确保最小窗口高度或大字号下底栏主操作按钮始终可见可点。
+				ui.ScrollView().Key("te-scroll").TrackScroll(&te.scroll).Style(style.Shrink(1), style.MinHeight(0)).Children(func() {
+					ui.Column().Style(style.Gap(8)).Children(func() {
+						// 2. Colors 标题行：左侧标题 + 基于预设下拉，右侧实时预览开关
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							bodyText(m.ThemeEditorColorsTitle(), style.FontWeight(style.Weight(fwBold)))
+							menuButton(compactButton(m.ThemeEditorSeedFrom()), func(pm *popMenu) {
+								for _, fam := range owner.plugins.families {
+									label := themeFamilyLabel(m, zh, fam)
+									if fam.Light != nil && fam.Dark != nil {
+										if pm.Item(label + " (" + m.SettingsThemeLight() + ")").Chosen() {
+											owner.themeEditorSeedFromPreset(fam.Light.Resolved)
+										}
+										if pm.Item(label + " (" + m.SettingsThemeDark() + ")").Chosen() {
+											owner.themeEditorSeedFromPreset(fam.Dark.Resolved)
+										}
+									} else if fam.Dark != nil {
+										if pm.Item(label).Chosen() {
+											owner.themeEditorSeedFromPreset(fam.Dark.Resolved)
+										}
+									} else if fam.Light != nil {
+										if pm.Item(label).Chosen() {
+											owner.themeEditorSeedFromPreset(fam.Light.Resolved)
+										}
 									}
 								}
-							}
+							})
+							ui.Spacer()
+							mutedText(m.ThemeEditorLivePreview())
+							prevSig := ui.NewSignal(te.preview)
+							ui.Switch(prevSig, "").Key("te-preview").Label(m.ThemeEditorLivePreview()).OnChange(func() {
+								te.preview = prevSig.Peek()
+								owner.applyActiveThemes()
+								owner.invalidateAllWindows()
+							})
 						})
-						ui.Spacer()
-						mutedText(m.ThemeEditorLivePreview())
-						prevSig := ui.NewSignal(te.preview)
-						ui.Switch(prevSig, "").Key("te-preview").Label(m.ThemeEditorLivePreview()).OnChange(func() {
-							te.preview = prevSig.Peek()
-							owner.applyActiveThemes()
-							owner.invalidateAllWindows()
+
+						// 3. 三组色卡容器（6 终端基础色 + 8 ANSI 标准色 + 8 ANSI 亮色）
+						settingsGroupCard().Style(style.Padding(8, 12), style.Gap(8)).Children(func() {
+							owner.themeEditorColorRow(m.ThemeEditorTerminalGroup(), 0, 6, 8)
+							owner.themeEditorColorRow(m.ThemeEditorANSIStandard(), themeSlotANSI0, 8, 6)
+							owner.themeEditorColorRow(m.ThemeEditorANSIBright(), themeSlotANSI0+8, 8, 6)
 						})
-					})
 
-					// 3. 三组色卡容器（6 终端基础色 + 8 ANSI 标准色 + 8 ANSI 亮色）
-					settingsGroupCard().Style(style.Padding(8, 12), style.Gap(8)).Children(func() {
-						owner.themeEditorColorRow(m.ThemeEditorTerminalGroup(), 0, 6, 8)
-						owner.themeEditorColorRow(m.ThemeEditorANSIStandard(), themeSlotANSI0, 8, 6)
-						owner.themeEditorColorRow(m.ThemeEditorANSIBright(), themeSlotANSI0+8, 8, 6)
-					})
+						// 4. 点击任一色块时展开的内嵌 HSV 调色板
+						if te.activeSlot >= 0 && te.activeSlot < themeSlotCount {
+							owner.themeEditorHSVPicker()
+						}
 
-					// 4. 点击任一色块时展开的内嵌 HSV 调色板
-					if te.activeSlot >= 0 && te.activeSlot < themeSlotCount {
-						owner.themeEditorHSVPicker()
+						// 5. 校验或保存/导出反馈条
+						if msg, key, col := te.err, "te-err", style.Palette.Danger; msg != "" {
+							ui.Row().Key(key).Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, col)), style.Align(style.Center)).Children(func() {
+								smallText(msg, col)
+							})
+						} else if te.notice != "" {
+							ui.Row().Key("te-notice").Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.sage)), style.Align(style.Center)).Children(func() {
+								smallText(te.notice, p.sage)
+							})
+						}
+					})
+				})
+
+				// 6. 底栏（固定）：左 还原 + 导出（+ 编辑态柔红删除胶囊），右 取消 + 保存并应用全圆角胶囊
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 0, 0, 0), style.NoShrink(true)).Children(func() {
+					dirty := te.isDirty()
+					pressable(pillGhostButton(m.ThemeEditorRevert(), !dirty || te.saving)).OnClick(func() {
+						owner.themeEditorRevert()
+					})
+					pressable(pillButton(m.ThemeEditorExport())).Disabled(te.saving).OnClick(func() {
+						owner.exportThemeEditor(m)
+					})
+					if te.editingPluginID != "" {
+						pressable(pillDangerButton(m.SettingsThemeDeleteMenu())).Disabled(te.saving).OnClick(func() {
+							pid := te.editingPluginID
+							delName := te.name
+							owner.settingsConfirm(
+								m.SettingsThemeDeleteTitle(delName),
+								m.SettingsThemeDeleteBody(),
+								m.CommonDelete(),
+								func() { owner.deleteCustomTheme(pid) },
+							)
+						})
 					}
-
-					// 5. 校验或保存/导出反馈条
-					if msg, key, col := te.err, "te-err", style.Palette.Danger; msg != "" {
-						ui.Row().Key(key).Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, col)), style.Align(style.Center)).Children(func() {
-							smallText(msg, col)
-						})
-					} else if te.notice != "" {
-						ui.Row().Key("te-notice").Style(style.Padding(8, 12), style.Radius(rControl), style.Background(soft(t, p.sage)), style.Align(style.Center)).Children(func() {
-							smallText(te.notice, p.sage)
-						})
-					}
-				})
-			})
-
-			// 6. 底栏（固定）：左 还原 + 导出（+ 编辑态柔红删除胶囊），右 取消 + 保存并应用全圆角胶囊
-			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 0, 0, 0), style.NoShrink(true)).Children(func() {
-				dirty := te.isDirty()
-				pressable(pillGhostButton(m.ThemeEditorRevert(), !dirty || te.saving)).OnClick(func() {
-					owner.themeEditorRevert()
-				})
-				pressable(pillButton(m.ThemeEditorExport())).Disabled(te.saving).OnClick(func() {
-					owner.exportThemeEditor(m)
-				})
-				if te.editingPluginID != "" {
-					pressable(pillDangerButton(m.SettingsThemeDeleteMenu())).Disabled(te.saving).OnClick(func() {
-						pid := te.editingPluginID
-						delName := te.name
-						owner.settingsConfirm(
-							m.SettingsThemeDeleteTitle(delName),
-							m.SettingsThemeDeleteBody(),
-							m.CommonDelete(),
-							func() { owner.deleteCustomTheme(pid) },
-						)
+					ui.Spacer()
+					pressable(pillButton(m.CommonCancel())).Disabled(te.saving).OnClick(func() {
+						owner.closeThemeEditor()
 					})
-				}
-				ui.Spacer()
-				pressable(pillButton(m.CommonCancel())).Disabled(te.saving).OnClick(func() {
-					owner.closeThemeEditor()
-				})
-				pressable(pillAccentButton(m.ThemeEditorSaveApply())).Disabled(te.saving).OnClick(func() {
-					owner.saveThemeEditor(m)
+					pressable(pillAccentButton(m.ThemeEditorSaveApply())).Disabled(te.saving).OnClick(func() {
+						owner.saveThemeEditor(m)
+					})
 				})
 			})
 		})

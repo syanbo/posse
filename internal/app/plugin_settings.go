@@ -217,81 +217,166 @@ func pluginDialogFooter(errText, cancelKey string, busy bool, onCancel func(), p
 
 func (a *app) drawPluginAddDialog() {
 	owner := a.windowOwner()
-	openSig := owner.dialogOpenCondSig(func() bool { return owner.plugins.addDlg != nil }, func() {
+	openSig := owner.dialogOpenCondSig(func() bool {
+		owner.sigs.settingsSig().Get()
+		return owner.plugins.addDlg != nil
+	}, func() {
 		owner.plugins.addDlg = nil
 	})
-	ui.Dialog(openSig, func(_ ui.Element) {
-		dlg := owner.plugins.addDlg
-		if dlg == nil {
-			return
-		}
-		m := L()
-		closeAdd := func() {
-			owner.plugins.addDlg = nil
-			owner.markDirty()
-		}
-		pickLocal := func(title string, isDir bool, filters []mygo.FileFilter) {
-			if dlg.busy {
+	anchoredDialog(openSig, 0.11, func(panel ui.Element) {
+		panel.Key("plugin-add-dialog")
+		ui.DynamicOn(func() *pluginAddDialog {
+			owner.sigs.track()
+			owner.sigs.settingsSig().Get()
+			return owner.plugins.addDlg
+		}, func(dlg *pluginAddDialog) {
+			if dlg == nil {
 				return
 			}
-			go func() {
-				paths, err := openDialog(mygo.OpenDialogOptions{
-					Parent:      owner.settingsDialogParent(),
-					Title:       title,
-					ButtonLabel: title,
-					Directory:   isDir,
-					Filters:     filters,
-				})
-				if err != nil || len(paths) == 0 {
+			m := L()
+			tabSig := ui.NewSignal(dlg.tab)
+			urlSig := ui.NewSignal(dlg.url)
+			tmplIDSig := ui.NewSignal(dlg.tmplID)
+			tmplKindSig := ui.NewSignal(dlg.tmplKind)
+			formRev := ui.NewSignal(uint64(0))
+			bumpForm := func() { formRev.Update(func(n uint64) uint64 { return n + 1 }) }
+
+			ui.Watch(func() [2]uint64 {
+				return [2]uint64{owner.sigs.track(), owner.sigs.settingsSig().Get()}
+			}, func(_, _ [2]uint64) {
+				if owner.plugins.addDlg != dlg {
 					return
 				}
-				owner.runOnMain(func() {
-					owner.installLocalPluginPath(paths[0], isDir)
-					owner.markDirty()
-				})
-			}()
-		}
-		ui.Column().Style(s.Width(sz(440)), s.Gap(12)).Children(func() {
-			titleText(m.PluginsAddTitle(), fsTitle)
-			segmented(&dlg.tab, m.PluginsAddTitle(),
-				m.PluginsAddTabLocal(), m.PluginsAddTabURL(), m.PluginsAddTabTemplate()).Key("plugin-add-tab").OnChange(func() {
-				dlg.err = ""
-				owner.markDirty()
+				changed := false
+				if tabSig.Peek() != dlg.tab {
+					tabSig.Set(dlg.tab)
+					changed = true
+				}
+				if urlSig.Peek() != dlg.url {
+					urlSig.Set(dlg.url)
+					changed = true
+				}
+				if tmplIDSig.Peek() != dlg.tmplID {
+					tmplIDSig.Set(dlg.tmplID)
+					changed = true
+				}
+				if tmplKindSig.Peek() != dlg.tmplKind {
+					tmplKindSig.Set(dlg.tmplKind)
+					changed = true
+				}
+				if changed {
+					bumpForm()
+				}
 			})
 
-			ui.DynamicOn(func() int {
-				owner.sigs.track()
-				return dlg.tab
-			}, func(tab int) {
-				switch tab {
-				case 0:
-					owner.reactive(func() {
-						mutedText(m.PluginsAddLocalNote())
-						ui.Row().Style(s.Gap(8)).Children(func() {
-							pressable(accentButton(m.PluginsAddChooseFolder())).Key("plugin-add-dir").Disabled(dlg.busy).OnClick(func() {
-								pickLocal(m.PluginsAddChooseFolder(), true, nil)
-							})
-							pressable(textButton(m.PluginsAddChooseArchive())).Key("plugin-add-arc").Disabled(dlg.busy).OnClick(func() {
-								title := m.PluginsAddChooseArchive()
-								pickLocal(title, false, []mygo.FileFilter{{Name: title, Extensions: []string{"zip", "gz", "tgz"}}})
-							})
-						})
-						pluginDialogFooter(dlg.err, "plugin-add-cancel-0", dlg.busy, closeAdd, nil)
+			closeAdd := func() {
+				owner.plugins.addDlg = nil
+				openSig.Set(false)
+				owner.markDirty()
+			}
+			pickLocal := func(title string, isDir bool, filters []mygo.FileFilter) {
+				if dlg.busy {
+					return
+				}
+				go func() {
+					paths, err := openDialog(mygo.OpenDialogOptions{
+						Parent:      owner.settingsDialogParent(),
+						Title:       title,
+						ButtonLabel: title,
+						Directory:   isDir,
+						Filters:     filters,
 					})
-
-				case 1:
-					submitURL := func() {
-						if !dlg.busy && strings.TrimSpace(dlg.url) != "" {
-							owner.installPluginURL()
-							owner.markDirty()
-						}
+					if err != nil || len(paths) == 0 {
+						return
 					}
-					mutedText(m.PluginsAddURLNote())
-					urlIn := fieldInput(&dlg.url, m.PluginsAddURLPlaceholder())
-					urlIn.Key("plugin-add-url").AutoFocus()
-					urlIn.OnChange(owner.markDirty)
-					urlIn.OnSubmit(submitURL)
-					owner.reactive(func() {
+					owner.runOnMain(func() {
+						owner.installLocalPluginPath(paths[0], isDir)
+						owner.markDirty()
+					})
+				}()
+			}
+			submitURL := func() {
+				if !dlg.busy && strings.TrimSpace(dlg.url) != "" {
+					owner.installPluginURL()
+					owner.markDirty()
+				}
+			}
+			submitTmpl := func() {
+				if !dlg.busy && strings.TrimSpace(dlg.tmplID) != "" {
+					owner.createPluginTemplate()
+					owner.markDirty()
+				}
+			}
+			ui.Column().Style(s.Width(sz(440)), s.MaxWidth(s.Percent(100)), s.Shrink(1), s.MinHeight(0), s.Gap(12)).Children(func() {
+				titleText(m.PluginsAddTitle(), fsTitle)
+				// 顶部分段常驻；表单正文区与底栏分离，表单槽按最小稳态高度对齐（英文两行说明或报错时可向下安全撑开且支持滚动兜底）。
+				segmentedSig(tabSig, m.PluginsAddTitle(),
+					m.PluginsAddTabLocal(), m.PluginsAddTabURL(), m.PluginsAddTabTemplate()).Key("plugin-add-tab").OnChange(func() {
+					dlg.tab = tabSig.Peek()
+					dlg.err = ""
+					bumpForm()
+				})
+
+				ui.ScrollView().Key("plugin-add-scroll").Style(s.Shrink(1), s.MinHeight(0)).Children(func() {
+					ui.Column().Style(s.MinHeight(sz(116)), s.Gap(12)).Children(func() {
+						ui.DynamicOn(tabSig.Get, func(tab int) {
+							switch tab {
+							case 0:
+								mutedText(m.PluginsAddLocalNote())
+								ui.Row().Style(s.Gap(8)).Children(func() {
+									pressable(accentButton(m.PluginsAddChooseFolder())).Key("plugin-add-dir").Disabled(func() bool {
+										owner.sigs.track()
+										owner.sigs.settingsSig().Get()
+										return dlg.busy
+									}).OnClick(func() {
+										pickLocal(m.PluginsAddChooseFolder(), true, nil)
+									})
+									pressable(textButton(m.PluginsAddChooseArchive())).Key("plugin-add-arc").Disabled(func() bool {
+										owner.sigs.track()
+										owner.sigs.settingsSig().Get()
+										return dlg.busy
+									}).OnClick(func() {
+										title := m.PluginsAddChooseArchive()
+										pickLocal(title, false, []mygo.FileFilter{{Name: title, Extensions: []string{"zip", "gz", "tgz"}}})
+									})
+								})
+
+							case 1:
+								mutedText(m.PluginsAddURLNote())
+								urlIn := fieldBox(urlSig, &dlg.url, m.PluginsAddURLPlaceholder(), 0, 0, false, nil)
+								urlIn.Key("plugin-add-url").AutoFocus()
+								urlIn.OnChange(func() {
+									dlg.url = urlSig.Peek()
+									bumpForm()
+								})
+								urlIn.OnSubmit(submitURL)
+
+							case 2:
+								mutedText(m.PluginsAddTemplateNote())
+								segmentedSig(tmplKindSig, m.PluginsAddTabTemplate(),
+									m.PluginsAddTemplateTheme(), m.PluginsAddTemplateCLI()).Key("plugin-add-tmpl-kind").OnChange(func() {
+									dlg.tmplKind = tmplKindSig.Peek()
+									bumpForm()
+								})
+								idIn := fieldBox(tmplIDSig, &dlg.tmplID, m.PluginsAddTemplateID(), 0, 0, false, nil)
+								idIn.Key("plugin-add-tmpl-id").AutoFocus()
+								idIn.OnChange(func() {
+									dlg.tmplID = tmplIDSig.Peek()
+									bumpForm()
+								})
+								idIn.OnSubmit(submitTmpl)
+							}
+						})
+					})
+				})
+
+				ui.Dynamic(func() {
+					owner.sigs.track()
+					owner.sigs.settingsSig().Get()
+					formRev.Get()
+					tab := tabSig.Get()
+					switch tab {
+					case 1:
 						pluginDialogFooter(dlg.err, "plugin-add-cancel-1", dlg.busy, closeAdd, func() {
 							label := m.PluginsInstall()
 							if dlg.busy {
@@ -300,29 +385,15 @@ func (a *app) drawPluginAddDialog() {
 							canSubmit := !dlg.busy && strings.TrimSpace(dlg.url) != ""
 							pressable(accentButton(label)).Key("plugin-add-submit-url").Disabled(!canSubmit).OnClick(submitURL)
 						})
-					})
-
-				case 2:
-					submitTmpl := func() {
-						if !dlg.busy && strings.TrimSpace(dlg.tmplID) != "" {
-							owner.createPluginTemplate()
-							owner.markDirty()
-						}
-					}
-					mutedText(m.PluginsAddTemplateNote())
-					segmented(&dlg.tmplKind, m.PluginsAddTabTemplate(),
-						m.PluginsAddTemplateTheme(), m.PluginsAddTemplateCLI()).Key("plugin-add-tmpl-kind")
-					idIn := fieldInput(&dlg.tmplID, m.PluginsAddTemplateID())
-					idIn.Key("plugin-add-tmpl-id").AutoFocus()
-					idIn.OnChange(owner.markDirty)
-					idIn.OnSubmit(submitTmpl)
-					owner.reactive(func() {
+					case 2:
 						pluginDialogFooter(dlg.err, "plugin-add-cancel-2", dlg.busy, closeAdd, func() {
 							canSubmit := !dlg.busy && strings.TrimSpace(dlg.tmplID) != ""
 							pressable(accentButton(m.PluginsAddCreate())).Key("plugin-add-submit-tmpl").Disabled(!canSubmit).OnClick(submitTmpl)
 						})
-					})
-				}
+					default:
+						pluginDialogFooter(dlg.err, "plugin-add-cancel-0", dlg.busy, closeAdd, nil)
+					}
+				})
 			})
 		})
 	})
@@ -330,33 +401,89 @@ func (a *app) drawPluginAddDialog() {
 
 func (a *app) drawPluginNewScriptDialog() {
 	owner := a.windowOwner()
-	openSig := owner.dialogOpenCondSig(func() bool { return owner.plugins.scriptDlg != nil }, func() {
+	openSig := owner.dialogOpenCondSig(func() bool {
+		owner.sigs.settingsSig().Get()
+		return owner.plugins.scriptDlg != nil
+	}, func() {
 		owner.plugins.scriptDlg = nil
 	})
-	ui.Dialog(openSig, func(_ ui.Element) {
-		dlg := owner.plugins.scriptDlg
-		if dlg == nil {
-			return
-		}
-		m := L()
-		ui.Column().Style(s.Width(sz(460)), s.Gap(12)).Children(func() {
-			titleText(m.PluginsNewScriptTitle(), fsTitle)
-			nameIn := fieldInput(&dlg.name, m.PluginsNewScriptName())
-			nameIn.Key("plugin-script-name").AutoFocus()
-			nameIn.OnChange(owner.markDirty)
-			fieldInput(&dlg.title, m.PluginsNewScriptDisplayTitle()).Key("plugin-script-title")
-			fieldArea(&dlg.body, m.PluginsNewScriptBody(), sz(140)).Key("plugin-script-body")
-			owner.reactive(func() {
-				pluginDialogFooter(dlg.err, "plugin-script-cancel", dlg.busy, func() {
-					owner.plugins.scriptDlg = nil
-					owner.markDirty()
-				}, func() {
-					canSubmit := !dlg.busy && strings.TrimSpace(dlg.name) != ""
-					pressable(accentButton(m.PluginsAddCreate())).Key("plugin-script-create").Disabled(!canSubmit).OnClick(func() {
-						if canSubmit {
-							owner.submitNewUserScript()
-							owner.markDirty()
-						}
+	anchoredDialog(openSig, 0.11, func(panel ui.Element) {
+		panel.Key("plugin-new-script-dialog")
+		ui.DynamicOn(func() *pluginNewScriptDialog {
+			owner.sigs.track()
+			owner.sigs.settingsSig().Get()
+			return owner.plugins.scriptDlg
+		}, func(dlg *pluginNewScriptDialog) {
+			if dlg == nil {
+				return
+			}
+			m := L()
+			nameSig := ui.NewSignal(dlg.name)
+			titleSig := ui.NewSignal(dlg.title)
+			bodySig := ui.NewSignal(dlg.body)
+			formRev := ui.NewSignal(uint64(0))
+			bumpForm := func() { formRev.Update(func(n uint64) uint64 { return n + 1 }) }
+
+			ui.Watch(func() [2]uint64 {
+				return [2]uint64{owner.sigs.track(), owner.sigs.settingsSig().Get()}
+			}, func(_, _ [2]uint64) {
+				if owner.plugins.scriptDlg != dlg {
+					return
+				}
+				changed := false
+				if nameSig.Peek() != dlg.name {
+					nameSig.Set(dlg.name)
+					changed = true
+				}
+				if titleSig.Peek() != dlg.title {
+					titleSig.Set(dlg.title)
+					changed = true
+				}
+				if bodySig.Peek() != dlg.body {
+					bodySig.Set(dlg.body)
+					changed = true
+				}
+				if changed {
+					bumpForm()
+				}
+			})
+
+			ui.Column().Style(s.Width(sz(460)), s.MaxWidth(s.Percent(100)), s.Shrink(1), s.MinHeight(0), s.Gap(12)).Children(func() {
+				titleText(m.PluginsNewScriptTitle(), fsTitle)
+				ui.ScrollView().Key("plugin-script-scroll").Style(s.Shrink(1), s.MinHeight(0)).Children(func() {
+					ui.Column().Style(s.Gap(12)).Children(func() {
+						nameIn := fieldBox(nameSig, &dlg.name, m.PluginsNewScriptName(), 0, 0, false, nil)
+						nameIn.Key("plugin-script-name").AutoFocus()
+						nameIn.OnChange(func() {
+							dlg.name = nameSig.Peek()
+							bumpForm()
+						})
+						titleIn := fieldBox(titleSig, &dlg.title, m.PluginsNewScriptDisplayTitle(), 0, 0, false, nil)
+						titleIn.Key("plugin-script-title").OnChange(func() {
+							dlg.title = titleSig.Peek()
+						})
+						bodyIn := fieldAreaSig(bodySig, m.PluginsNewScriptBody(), sz(140))
+						bodyIn.Key("plugin-script-body").OnChange(func() {
+							dlg.body = bodySig.Peek()
+						})
+					})
+				})
+				ui.Dynamic(func() {
+					owner.sigs.track()
+					owner.sigs.settingsSig().Get()
+					formRev.Get()
+					pluginDialogFooter(dlg.err, "plugin-script-cancel", dlg.busy, func() {
+						owner.plugins.scriptDlg = nil
+						openSig.Set(false)
+						owner.markDirty()
+					}, func() {
+						canSubmit := !dlg.busy && strings.TrimSpace(dlg.name) != ""
+						pressable(accentButton(m.PluginsAddCreate())).Key("plugin-script-create").Disabled(!canSubmit).OnClick(func() {
+							if canSubmit {
+								owner.submitNewUserScript()
+								owner.markDirty()
+							}
+						})
 					})
 				})
 			})

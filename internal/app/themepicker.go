@@ -215,103 +215,135 @@ func (a *app) previewThemeOption(fam themeFamilyOption) {
 func (a *app) themePickerDialog(host int) {
 	owner := a.windowOwner()
 	tp := &owner.themePick
-	if !tp.open || tp.host != host {
-		return
-	}
-	t, p := curPalette()
-	m := L()
-	zh := isChineseLocale()
-
-	openSig := ui.NewSignal(true)
-	ui.Watch(openSig.Get, func(on, _ bool) {
-		if !on && tp.open {
-			owner.cancelThemePicker()
+	openSig := owner.dialogOpenCondSig(func() bool {
+		if host == themePickerHostSettings {
+			owner.sigs.settingsSig().Get()
 		}
+		return tp.open && tp.host == host
+	}, func() {
+		owner.cancelThemePicker()
 	})
-	ui.Dialog(openSig, func(panel ui.Element) {
-		col := ui.Column().Style(style.Width(sz(480)), style.Gap(8))
+	anchoredDialog(openSig, 0.10, func(panel ui.Element) {
+		panel.Key("theme-picker-dialog")
+		m := L()
+		zh := isChineseLocale()
+		querySig := ui.NewSignal(tp.query)
+		pickerRev := ui.NewSignal(uint64(0))
+		bumpPicker := func() { pickerRev.Update(func(n uint64) uint64 { return n + 1 }) }
+
+		ui.Watch(func() [2]uint64 {
+			sec := uint64(0)
+			if host == themePickerHostSettings {
+				sec = owner.sigs.settingsSig().Get()
+			}
+			return [2]uint64{owner.sigs.track(), sec}
+		}, func(_, _ [2]uint64) {
+			if !tp.open || tp.host != host {
+				return
+			}
+			if querySig.Peek() != tp.query {
+				querySig.Set(tp.query)
+				bumpPicker()
+			}
+		})
+
+		onQueryChanged := func() {
+			tp.query = querySig.Peek()
+			tp.lastQuery = tp.query
+			tp.sel = 0
+			tp.moved = true
+			curItems := owner.filterThemeFamilies(L(), isChineseLocale(), tp.query)
+			if len(curItems) > 0 {
+				// 搜索词变动或清空后，立即将实时预览同步到当前高亮项并通知全窗应用新主题。
+				owner.previewThemeOption(curItems[0])
+				owner.invalidateAllWindows()
+			}
+			bumpPicker()
+		}
+		stepSel := func(delta int) {
+			curItems := owner.filterThemeFamilies(L(), isChineseLocale(), tp.query)
+			if len(curItems) == 0 {
+				return
+			}
+			tp.sel = (tp.sel + delta + len(curItems)) % len(curItems)
+			tp.moved = true
+			owner.previewThemeOption(curItems[tp.sel])
+			owner.invalidateAllWindows()
+			bumpPicker()
+		}
+
+		c := ui.Current()
+		col := ui.Column().Style(style.Width(sz(480)), style.MaxWidth(style.Percent(100)), style.Shrink(1), style.MinHeight(0), style.Gap(8))
 		col.Children(func() {
-			// 标题与外观快速切换胶囊（跟随系统 / 浅色 / 深色）
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			// 标题与外观快速切换胶囊（跟随系统 / 浅色 / 深色）：独立常驻，切换外观时不重建外层弹窗与搜索框。
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				titleText(m.ThemePickerTitle(), fsTitle).Style(style.TextColor(style.Palette.Text), style.SingleLine(true))
 				ui.Spacer()
-				selMode := max(0, slices.Index(themeSources, tp.previewTheme))
 				modes := [3]string{m.SettingsThemeSystem(), m.SettingsThemeLight(), m.SettingsThemeDark()}
-				ui.Row().Key("tp-modes").Style(style.Padding(2), style.Gap(2), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
+				modeSig := ui.NewSignal(max(0, slices.Index(themeSources, tp.previewTheme)))
+				ui.Watch(func() [3]uint64 {
+					sec := uint64(0)
+					if host == themePickerHostSettings {
+						sec = owner.sigs.settingsSig().Get()
+					}
+					return [3]uint64{owner.sigs.track(), sec, pickerRev.Get()}
+				}, func(_, _ [3]uint64) {
+					idx := max(0, slices.Index(themeSources, tp.previewTheme))
+					if modeSig.Peek() != idx {
+						modeSig.Set(idx)
+					}
+				})
+				ui.Row().Key("tp-modes").Style(style.Padding(2), style.Gap(2), style.Radius(rControl), style.Background(style.Palette.Surface), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					for i, lbl := range modes {
 						idx := i
-						active := idx == selMode
-						b := ui.ButtonBase().Key("tp-mode:"+themeSources[idx]).Style(style.Padding(2, 8), style.Radius(rRow)).Label(lbl)
-						if active {
-							b.Style(style.Background(p.card))
-						} else {
-							b.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition)
-						}
+						lbl := lbl
+						b := ui.ButtonBase().Key("tp-mode:"+themeSources[idx]).KeepFocus().Checked(func() bool { return modeSig.Get() == idx }).Style(
+							style.Padding(2, 8),
+							style.Radius(rRow),
+							style.Background(style.Transparent),
+							style.Hover(style.Background(style.Palette.SurfaceHover)),
+							style.Checked(style.Background(style.Palette.Background)),
+							hoverColorTransition,
+						).Label(lbl)
 						b.Children(func() {
-							if active {
-								smallText(lbl, style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-							} else {
-								mutedText(lbl, style.SingleLine(true))
-							}
+							ui.Text(lbl).Style(
+								style.FontSize(fsSmall),
+								style.SingleLine(true),
+								style.TextColor(func() style.Color {
+									if modeSig.Get() == idx {
+										return style.Palette.Text
+									}
+									return style.Palette.TextMuted
+								}),
+								style.FontWeight(func() style.Weight {
+									if modeSig.Get() == idx {
+										return style.Weight(fwMedium)
+									}
+									return style.Weight(fwBody)
+								}),
+							)
 						})
 						b.OnClick(func() {
-							if !active {
+							if tp.previewTheme != themeSources[idx] {
 								tp.previewTheme = themeSources[idx]
+								modeSig.Set(idx)
 								owner.applyActiveThemes()
-								owner.markDirty()
+								bumpPicker()
+								owner.invalidateAllWindows()
 							}
 						})
 					}
 				})
 			})
 
-			items := owner.filterThemeFamilies(m, zh, tp.query)
-			queryChanged := tp.query != tp.lastQuery
-			if queryChanged {
-				tp.lastQuery = tp.query
-				tp.sel = 0
-				tp.moved = true
-			}
-			if len(items) == 0 {
-				tp.sel = 0
-			} else if tp.sel >= len(items) {
-				tp.sel = 0
-			} else if tp.sel < 0 {
-				tp.sel = len(items) - 1
-			}
-			if queryChanged && len(items) > 0 {
-				// 搜索词变动或清空后，立即将实时预览同步到当前高亮项，避免高亮与窗口画面脱节。
-				owner.previewThemeOption(items[tp.sel])
-			}
-
-			onQueryChanged := func() {
-				tp.lastQuery = tp.query
-				tp.sel = 0
-				tp.moved = true
-				curItems := owner.filterThemeFamilies(m, zh, tp.query)
-				if len(curItems) > 0 {
-					// 搜索词变动或清空后，立即将实时预览同步到当前高亮项，避免高亮与窗口画面脱节。
-					owner.previewThemeOption(curItems[0])
-				}
-				owner.markDirty()
-			}
-			stepSel := func(delta int) {
-				curItems := owner.filterThemeFamilies(m, zh, tp.query)
-				if len(curItems) == 0 {
-					return
-				}
-				tp.sel = (tp.sel + delta + len(curItems)) % len(curItems)
-				tp.moved = true
-				owner.previewThemeOption(curItems[tp.sel])
-				owner.markDirty()
-			}
-			in := clearableField(&tp.query, m.ThemePickerPlaceholder(), onQueryChanged)
+			in := fieldBox(querySig, &tp.query, m.ThemePickerPlaceholder(), 0, 0, true, nil, onQueryChanged)
+			in.Element.Key("theme-picker-search")
 			in.AutoFocus()
 			in.OnChange(onQueryChanged)
 			in.OnShortcut(0, ui.KeyDown, func() { stepSel(1) })
 			in.OnShortcut(0, ui.KeyUp, func() { stepSel(-1) })
 			in.OnSubmit(func() {
-				curItems := owner.filterThemeFamilies(m, zh, tp.query)
+				curItems := owner.filterThemeFamilies(L(), isChineseLocale(), tp.query)
 				if len(curItems) > 0 && (tp.userPickedFamily || tp.previewingID != "") {
 					idx := min(max(tp.sel, 0), len(curItems)-1)
 					owner.previewThemeOption(curItems[idx])
@@ -319,84 +351,121 @@ func (a *app) themePickerDialog(host int) {
 				owner.commitThemePicker()
 			})
 
-			tagPill := func(text string, vPad float32) {
-				ui.Box().Style(style.Padding(vPad, 6), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
-					mutedText(text, style.SingleLine(true))
-				})
-			}
-			listH := sz(340)
-			if len(items) == 0 {
-				ui.Row().Style(style.Height(listH), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					bodyText(m.ThemePickerEmpty(), style.TextColor(style.Palette.TextMuted))
-				})
-			} else {
-				rowH := sz(46)
-				if tp.scroll == nil {
-					tp.scroll = ui.NewScrollState()
+			ui.Dynamic(func() {
+				owner.sigs.track()
+				if host == themePickerHostSettings {
+					owner.sigs.settingsSig().Get()
 				}
-				list := ui.List(items, func(f themeFamilyOption) string { return f.ID }, func(fam themeFamilyOption, lr ui.ListRow) {
-					i := lr.Index()
-					selected := i == tp.sel
-					isOrig := owner.isThemeFamilySelectedState(fam, owner.state.ThemeLight, owner.state.ThemeDark, owner.state.ThemeSplit)
-					wantDark := t.Dark || fam.AlwaysDark
-					bgCol, _, accCol, dots := familyPreviewColors(fam, wantDark)
-					c1, c2 := p.sage, p.sky
-					if len(dots) >= 3 {
-						c1, c2 = dots[1], dots[2]
-					}
-					borderCol := p.line
+				pickerRev.Get()
+				if !tp.open || tp.host != host {
+					return
+				}
+				t, p := curPalette()
+				m := L()
+				zh := isChineseLocale()
+				items := owner.filterThemeFamilies(m, zh, tp.query)
+				queryChanged := tp.query != tp.lastQuery
+				if queryChanged {
+					tp.lastQuery = tp.query
+					tp.sel = 0
+					tp.moved = true
+				}
+				if len(items) == 0 {
+					tp.sel = 0
+				} else if tp.sel >= len(items) {
+					tp.sel = 0
+				} else if tp.sel < 0 {
+					tp.sel = len(items) - 1
+				}
+				if queryChanged && len(items) > 0 {
+					// 搜索词变动或清空后，立即将实时预览同步到当前高亮项，避免高亮与窗口画面脱节。
+					owner.previewThemeOption(items[tp.sel])
+				}
 
-					row := ui.Row().Key("tp-row:"+fam.ID).Style(style.Height(rowH), style.Padding(0, 8), style.Gap(12), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleOption).Checked(selected).Label(themeFamilyLabel(m, zh, fam))
-					selectedBg(row, selected)
-					// 仅当指针真实位移时才让悬停接管选中项，避免方向键滚动列表时静止光标把高亮拉回去。
-					row.OnPointerMove(func(x, y float32) {
-						b := row.Bounds()
-						wx, wy := b.X+x, b.Y+y
-						moved := tp.hasPointer && (wx != tp.lastPointerX || wy != tp.lastPointerY)
-						tp.lastPointerX, tp.lastPointerY, tp.hasPointer = wx, wy, true
-						if moved && tp.sel != i {
-							tp.sel = i
-							owner.previewThemeOption(fam)
-							owner.markDirty()
-						}
+				tagPill := func(text string, vPad float32) {
+					ui.Box().Style(style.Padding(vPad, 6), style.Radius(rSmall), style.Background(p.fill), style.NoShrink(true)).Children(func() {
+						mutedText(text, style.SingleLine(true))
 					})
-					row.Children(func() {
-						dot := ui.Box().Style(style.Width(sz(38)), style.Height(sz(24)), style.Radius(rRow), style.NoShrink(true))
-						dot.Draw(func(painter *ui.Painter, r ui.Rect) {
-							paintThemePickerDot(painter, r, bgCol, accCol, c1, c2, borderCol)
-						})
-						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-								bodyText(themeFamilyLabel(m, zh, fam), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Shrink(1))
-								if isOrig {
-									tagPill(m.ThemePickerCurrentTag(), 0)
-								}
-							})
-							if desc := themeFamilyDesc(m, zh, fam); desc != "" {
-								mutedText(desc, style.SingleLine(true))
+				}
+				listH := func() float32 {
+					wh := c.Size().Get().Height
+					return max(sz(140), min(sz(340), wh-sz(260)))
+				}
+				if len(items) == 0 {
+					ui.Row().Style(style.Height(listH), style.Shrink(1), style.MinHeight(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						bodyText(m.ThemePickerEmpty(), style.TextColor(style.Palette.TextMuted))
+					})
+				} else {
+					rowH := sz(46)
+					if tp.scroll == nil {
+						tp.scroll = ui.NewScrollState()
+					}
+					list := ui.List(items, func(f themeFamilyOption) string { return f.ID }, func(fam themeFamilyOption, lr ui.ListRow) {
+						i := lr.Index()
+						selected := i == tp.sel
+						isOrig := owner.isThemeFamilySelectedState(fam, owner.state.ThemeLight, owner.state.ThemeDark, owner.state.ThemeSplit)
+						wantDark := t.Dark || fam.AlwaysDark
+						bgCol, _, accCol, dots := familyPreviewColors(fam, wantDark)
+						c1, c2 := p.sage, p.sky
+						if len(dots) >= 3 {
+							c1, c2 = dots[1], dots[2]
+						}
+						borderCol := p.line
+
+						row := ui.Row().Key("tp-row:"+fam.ID).Style(style.Height(rowH), style.Padding(0, 8), style.Gap(12), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleOption).Checked(selected).Label(themeFamilyLabel(m, zh, fam))
+						selectedBg(row, selected)
+						// 仅当指针真实位移时才让悬停接管选中项，避免方向键滚动列表时静止光标把高亮拉回去。
+						row.OnPointerMove(func(x, y float32) {
+							b := row.Bounds()
+							wx, wy := b.X+x, b.Y+y
+							moved := tp.hasPointer && (wx != tp.lastPointerX || wy != tp.lastPointerY)
+							tp.lastPointerX, tp.lastPointerY, tp.hasPointer = wx, wy, true
+							if moved && tp.sel != i {
+								tp.sel = i
+								owner.previewThemeOption(fam)
+								owner.invalidateAllWindows()
+								bumpPicker()
 							}
 						})
-						if fam.AlwaysDark {
-							tagPill(m.SettingsThemeAlwaysDarkBadge(), 2)
-						} else if !fam.Builtin {
-							tagPill(m.ThemePickerPluginTag(), 2)
-						}
-					})
-					row.OnClick(func() {
-						tp.sel = i
-						owner.previewThemeOption(fam)
-						owner.commitThemePicker()
-					})
-				}).RowHeight(rowH).Style(style.Height(listH))
-				list.Key("theme-picker-list")
-				list.TrackScroll(tp.scroll)
-				fadeEdges(list.Element, tp.scroll, style.Palette.Background)
-				if tp.moved {
-					list.ScrollTo(tp.sel, style.Center)
-					tp.moved = false
+						row.Children(func() {
+							dot := ui.Box().Style(style.Width(sz(38)), style.Height(sz(24)), style.Radius(rRow), style.NoShrink(true))
+							dot.Draw(func(painter *ui.Painter, r ui.Rect) {
+								paintThemePickerDot(painter, r, bgCol, accCol, c1, c2, borderCol)
+							})
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+									bodyText(themeFamilyLabel(m, zh, fam), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Shrink(1))
+									if isOrig {
+										tagPill(m.ThemePickerCurrentTag(), 0)
+									}
+								})
+								if desc := themeFamilyDesc(m, zh, fam); desc != "" {
+									mutedText(desc, style.SingleLine(true))
+								}
+							})
+							if fam.AlwaysDark {
+								tagPill(m.SettingsThemeAlwaysDarkBadge(), 2)
+							} else if !fam.Builtin {
+								tagPill(m.ThemePickerPluginTag(), 2)
+							}
+						})
+						row.OnClick(func() {
+							tp.sel = i
+							owner.previewThemeOption(fam)
+							owner.commitThemePicker()
+						})
+					}).RowHeight(rowH).Style(style.Height(listH), style.Shrink(1), style.MinHeight(0))
+					list.Key("theme-picker-list")
+					list.TrackScroll(tp.scroll)
+					fadeEdges(list.Element, tp.scroll, style.Palette.Background)
+					if tp.moved {
+						list.ScrollTo(tp.sel, style.Center)
+						tp.moved = false
+					}
 				}
-			}
+			})
 
+			_ = zh
 			hline()
 			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 				mutedText(m.ThemePickerHintPreview(), style.SingleLine(true))

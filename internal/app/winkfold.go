@@ -251,84 +251,106 @@ func winkfoldClickablePreview(key string, radius float32, tip string, disabled b
 }
 
 // winkfoldPickerPanel 渲染可复用的内置 Winkfold 头像选择面板：
-// 顶部切换全部 6 套风格，下方可滚动网格直接点选。
+// 顶部切换全部 6 套风格，下方固定高度可滚动网格直接点选，切换风格不重建顶部分类条也不引起外层弹窗跳高。
 func winkfoldPickerPanel(key string, st *winkfoldPickerState, currentRef string, defaultPack winkfold.Pack, round bool, onPick func(ref string)) {
 	if st == nil {
 		return
 	}
-	ui.Dynamic(func() {
+	type wfKey struct {
+		open   bool
+		theme  *ui.Theme
+		locale string
+	}
+	c := ui.Current()
+	ui.DynamicOn(func() wfKey {
 		st.track()
 		if !st.open {
+			return wfKey{}
+		}
+		return wfKey{open: true, theme: curTheme(), locale: c.Locale()}
+	}, func(k wfKey) {
+		if !k.open {
 			return
 		}
-		c := ui.Current()
-		p, m := colors(c.Theme()), L()
-		pack := st.activePack(currentRef, defaultPack)
-		st.pack = pack
-		selectedItem, hasSelected := winkfold.ParseRef(currentRef)
+		p, m := colors(k.theme), L()
+		packSig := ui.NewSignal(st.activePack(currentRef, defaultPack))
+		st.pack = packSig.Peek()
+		ui.Watch(func() winkfold.Pack {
+			st.track()
+			if !st.open {
+				return packSig.Peek()
+			}
+			return st.activePack(currentRef, defaultPack)
+		}, func(cur, _ winkfold.Pack) {
+			if packSig.Peek() != cur {
+				packSig.Set(cur)
+			}
+		})
 
 		ui.Column().Key(key+"-panel").Style(style.Padding(12, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.BorderWidth(hairline), style.BorderColor(p.line)).Label(m.AvatarPresetTitle()).
 			Children(func() {
 				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 					for _, pk := range winkfold.Packs {
 						pk := pk
-						active := pk == pack
 						lbl := winkfoldPackLabel(m, pk)
-						pill := ui.Row().Key(key+"-pack-"+string(pk)).Style(
+						pill := ui.Row().Key(key+"-pack-"+string(pk)).Checked(func() bool { return packSig.Get() == pk }).Style(
 							style.Height(sz(24)), style.Padding(0, 8), style.Radius(rControl), style.Align(style.Center),
 							style.BorderWidth(hairline),
+							style.Background(style.Transparent),
+							style.TextColor(style.Palette.TextMuted),
+							style.BorderColor(style.Transparent),
+							style.Hover(style.Background(p.wash), style.TextColor(style.Palette.Text)),
+							style.Checked(style.Background(p.tint), style.TextColor(style.Palette.Accent), style.BorderColor(style.Palette.Accent)),
 							hoverColorTransition,
 						).Role(ui.RoleButton).Label(lbl)
-						if active {
-							pill.Style(style.Background(p.tint), style.TextColor(style.Palette.Accent), style.BorderColor(style.Palette.Accent))
-						} else {
-							pill.Style(
-								style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted), style.BorderColor(style.Transparent),
-								style.Hover(style.Background(p.wash), style.TextColor(style.Palette.Text)),
-							)
-						}
 						pill.Children(func() {
 							ui.Text(lbl).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 						})
 						pressable(pill).OnClick(func() {
 							st.pack = pk
+							packSig.Set(pk)
 							st.bump()
 						})
 					}
 				})
 
-				items := winkfold.InPack(pack)
-				cellSize := sz(38)
-				imgSize := sz(30)
-				var imgRadius float32 = rSmall
-				if round {
-					imgRadius = full(imgSize)
-				}
-				ui.ScrollView().Key(key + "-scroll-" + string(pack)).Style(style.MaxHeight(sz(168))).Children(func() {
-					ui.Row().Style(style.Gap(6), style.Wrap(true), style.Padding(2, 2)).Children(func() {
-						for _, it := range items {
-							it := it
-							selected := hasSelected && selectedItem.ID == it.ID
-							cell := ui.Box().Key(key+"-item-"+it.ID).Style(
-								style.Width(cellSize), style.Height(cellSize), style.Radius(rControl), style.Align(style.Center), style.Justify(style.Center),
-								style.BorderWidth(1.5),
-								hoverColorTransition,
-							).Role(ui.RoleButton).Label(it.Name).Tooltip(it.Name)
-							if selected {
-								cell.Style(style.Background(p.tint), style.BorderColor(style.Palette.Accent))
-							} else {
-								cell.Style(style.Background(style.Transparent), style.BorderColor(style.Transparent), style.Hover(style.Background(p.wash)))
-							}
-							cell.Children(func() {
-								winkfoldAvatarImage(it, imgSize, imgRadius)
-							})
-							pressable(cell).OnClick(func() {
-								if onPick != nil {
-									onPick(it.Ref())
+				ui.Dynamic(func() {
+					st.track()
+					pack := packSig.Get()
+					selectedItem, hasSelected := winkfold.ParseRef(currentRef)
+					items := winkfold.InPack(pack)
+					cellSize := sz(38)
+					imgSize := sz(30)
+					var imgRadius float32 = rSmall
+					if round {
+						imgRadius = full(imgSize)
+					}
+					ui.ScrollView().Key(key + "-scroll-" + string(pack)).Style(style.Height(sz(168))).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Wrap(true), style.Padding(2, 2)).Children(func() {
+							for _, it := range items {
+								it := it
+								selected := hasSelected && selectedItem.ID == it.ID
+								cell := ui.Box().Key(key+"-item-"+it.ID).Style(
+									style.Width(cellSize), style.Height(cellSize), style.Radius(rControl), style.Align(style.Center), style.Justify(style.Center),
+									style.BorderWidth(1.5),
+									hoverColorTransition,
+								).Role(ui.RoleButton).Label(it.Name).Tooltip(it.Name)
+								if selected {
+									cell.Style(style.Background(p.tint), style.BorderColor(style.Palette.Accent))
+								} else {
+									cell.Style(style.Background(style.Transparent), style.BorderColor(style.Transparent), style.Hover(style.Background(p.wash)))
 								}
-								st.bump()
-							})
-						}
+								cell.Children(func() {
+									winkfoldAvatarImage(it, imgSize, imgRadius)
+								})
+								pressable(cell).OnClick(func() {
+									if onPick != nil {
+										onPick(it.Ref())
+									}
+									st.bump()
+								})
+							}
+						})
 					})
 				})
 			})

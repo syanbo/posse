@@ -374,288 +374,357 @@ func recentMatches(v *filesView, l *files.List, limit int) []files.Match {
 
 func (a *app) quickDialog() {
 	q := &a.quick
-	if !q.open {
-		return
+	if ui.InWindow() && a.sigs.postCtx.Load() == nil {
+		a.bindWindowCtx(ui.Current())
 	}
-	w := a.workspace(q.ws)
-	if w == nil {
-		a.closeQuick()
-		return
-	}
-	v := a.filesFor(w)
-	a.reportListErr(v)
-
-	m := L()
-	openSig := ui.NewSignal(true)
-	ui.Watch(openSig.Get, func(open, _ bool) {
-		if !open {
-			a.closeQuick()
-			a.markDirty()
+	openSig := a.dialogOpenCondSig(func() bool {
+		if !q.open {
+			return false
 		}
+		if a.workspace(q.ws) == nil {
+			a.closeQuick()
+			return false
+		}
+		return true
+	}, func() {
+		a.closeQuick()
 	})
-	ui.Dialog(openSig, func(panel ui.Element) {
-		panel.Style(style.MaxWidth(style.Percent(100)))
-		ui.Column().Style(style.Width(600), style.Gap(8)).Children(func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				segmentedBadges(&q.tab, m.QuickTitle(), nil, m.QuickTabAll(), m.QuickTabFiles(), m.QuickTabSymbols(), m.QuickTabActions(), m.QuickTabText()).OnChange(func() {
-					q.sel = 0
-					a.markDirty()
+	anchoredDialog(openSig, 0.11, func(panel ui.Element) {
+		panel.Key("quick-dialog").Style(style.MaxWidth(style.Percent(100)))
+		m := L()
+		tabSig := ui.NewSignal(q.tab)
+		querySig := ui.NewSignal(q.query)
+		quickRev := ui.NewSignal(uint64(0))
+		bumpQuick := func() { quickRev.Update(func(n uint64) uint64 { return n + 1 }) }
+
+		var pickCount int
+		var submitPick func(int)
+
+		ui.Watch(a.sigs.track, func(_, _ uint64) {
+			if !q.open {
+				return
+			}
+			changed := false
+			if tabSig.Peek() != q.tab {
+				tabSig.Set(q.tab)
+				changed = true
+			}
+			if querySig.Peek() != q.query {
+				querySig.Set(q.query)
+				changed = true
+			}
+			if changed {
+				bumpQuick()
+			}
+		})
+
+		ui.Column().Style(style.Width(600), style.MaxWidth(style.Percent(100)), style.Shrink(1), style.MinHeight(0), style.Gap(8)).Children(func() {
+			// 顶栏分页与右侧开关独立常驻：切 Tab 或条件芯片显隐都不重建分段条，也不抢搜索框焦点。
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				segmentedSigKeepFocus(tabSig, m.QuickTitle(), m.QuickTabAll(), m.QuickTabFiles(), m.QuickTabSymbols(), m.QuickTabActions(), m.QuickTabText()).Key("quick-tabs").OnChange(func() {
+					q.tab, q.sel = tabSig.Peek(), 0
+					bumpQuick()
 				})
 				ui.Spacer()
-				if q.tab == quickAll || q.tab == quickFiles {
-					toggleChip(m.QuickIncludeIgnored(), m.QuickIncludeIgnoredTip(), q.all).OnClick(func() {
-						a.toggleQuickAll(v)
-						a.markDirty()
-					})
-				}
-				if q.tab == quickSymbols {
-					toggleChip(m.QuickTypesOnly(), m.QuickTypesOnlyTip(), q.typesOnly).OnClick(func() {
-						q.typesOnly, q.sel = !q.typesOnly, 0
-						a.markDirty()
-					})
-				}
-			})
-			placeholder := m.QuickPlaceholderAll()
-			switch q.tab {
-			case quickFiles:
-				placeholder = m.FilesQuickOpenPlaceholder()
-			case quickActions:
-				placeholder = m.QuickPlaceholderActions()
-			case quickText:
-				placeholder = m.FilesSearchPlaceholder()
-			case quickSymbols:
-				placeholder = m.QuickPlaceholderSymbols()
-			}
-			in := syncFieldBox(&q.query, placeholder, 0, true, nil, func() {
-				a.markDirty()
-			})
-			in.Focus()
-			in.AutoFocus()
-			in.OnChange(func() {
-				a.markDirty()
-			})
-			in.OnShortcut(0, ui.KeyTab, func() {
-				q.tab, q.sel = (q.tab+1)%quickTabs, 0
-				a.markDirty()
-			})
-			in.OnShortcut(ui.Shift, ui.KeyTab, func() {
-				q.tab, q.sel = (q.tab+quickTabs-1)%quickTabs, 0
-				a.markDirty()
-			})
-
-			// 文件：路径:行号 跳行；allList 还没列好时先用项目清单
-			path, line := files.SplitLine(q.query)
-			l := v.list
-			if q.all && q.allList != nil {
-				l = q.allList
-			}
-			wantFiles := q.tab == quickAll || q.tab == quickFiles
-			if wantFiles && l != nil && (q.list != l || q.key != path) {
-				if path == "" {
-					q.matches = recentMatches(v, l, 50)
-				} else {
-					q.matches = files.Fuzzy(l.Files, path, 50)
-				}
-				q.key, q.list, q.sel = path, l, 0
-			}
-			var items []quickItem
-			addFiles := func(n int) {
-				for i := range min(n, len(q.matches)) {
-					items = append(items, quickItem{file: &q.matches[i]})
-				}
-			}
-			acts := []paletteAction(nil)
-			if q.tab == quickAll || q.tab == quickActions {
-				acts = a.matchActions(m, w, q.query)
-			}
-			if q.tab == quickAll || q.tab == quickText {
-				a.syncQuickText(v, q.query)
-			}
-			if q.tab == quickAll || q.tab == quickSymbols {
-				// "所有"页里的符号一组不分类型，只看类型是符号页自己的开关
-				a.syncQuickSymbols(v, path, q.typesOnly && q.tab == quickSymbols)
-			}
-			syms := q.sym.syms
-			addSyms := func(n int) {
-				for i := range min(n, len(syms)) {
-					items = append(items, quickItem{sym: &syms[i]})
-				}
-			}
-			hits := q.text.hits
-			addHits := func(n int) {
-				for i := range min(n, len(hits)) {
-					items = append(items, quickItem{hit: &hits[i]})
-				}
-			}
-			addActs := func(n int) {
-				for i := range min(n, len(acts)) {
-					items = append(items, quickItem{act: &acts[i]})
-				}
-			}
-			switch q.tab {
-			case quickFiles:
-				addFiles(50)
-			case quickActions:
-				addActs(len(acts))
-			case quickText:
-				addHits(quickTextMax)
-			case quickSymbols:
-				addSyms(len(syms))
-			default:
-				// 每组只列前几条，标题点了换到那一页看全部
-				if len(q.matches) > 0 {
-					items = append(items, quickItem{header: m.QuickTabFiles(), tab: quickFiles})
-					addFiles(5)
-				}
-				if len(syms) > 0 {
-					items = append(items, quickItem{header: m.QuickTabSymbols(), tab: quickSymbols})
-					addSyms(5)
-				}
-				if len(acts) > 0 {
-					items = append(items, quickItem{header: m.QuickTabActions(), tab: quickActions})
-					addActs(5)
-				}
-				if len(hits) > 0 {
-					items = append(items, quickItem{header: m.QuickTabText(), tab: quickText})
-					addHits(5)
-				}
-			}
-			var pickable []int
-			for i, it := range items {
-				if it.header == "" {
-					pickable = append(pickable, i)
-				}
-			}
-			n := len(pickable)
-			q.sel = min(q.sel, max(n-1, 0))
-			submitPick := func(idx int) {
-				if idx < 0 || idx >= n {
-					return
-				}
-				q.sel = idx
-				it := items[pickable[q.sel]]
-				root := v.root
-				if l != nil {
-					root = l.Root
-				}
-				openSig.Set(false)
-				a.closeQuick()
-				switch {
-				case it.file != nil:
-					a.openFile(w, filepath.Join(root, it.file.Path), line, [2]int{})
-				case it.hit != nil:
-					var span [2]int
-					if len(it.hit.Spans) > 0 {
-						span = it.hit.Spans[0]
+				ui.Dynamic(func() {
+					a.sigs.track()
+					quickRev.Get()
+					tab := tabSig.Get()
+					w := a.workspace(q.ws)
+					if w == nil {
+						return
 					}
-					a.openFile(w, filepath.Join(v.root, it.hit.Path), it.hit.Line+1, span)
-				case it.sym != nil:
-					a.openFile(w, filepath.Join(v.root, it.sym.Path), it.sym.Line+1, it.sym.Span)
-				default:
-					it.act.run(a, m, w)
-				}
-				a.markDirty()
-			}
-			in.OnShortcut(0, ui.KeyDown, func() {
-				if n > 0 {
-					q.sel, q.moved = (q.sel+1)%n, true
-					a.markDirty()
-				}
-			})
-			in.OnShortcut(0, ui.KeyUp, func() {
-				if n > 0 {
-					q.sel, q.moved = (q.sel+n-1)%n, true
-					a.markDirty()
-				}
-			})
-			in.OnSubmit(func() {
-				submitPick(q.sel)
-			})
-			switch {
-			case q.tab != quickActions && l == nil && v.listing && !(a.remoteHost() && (q.tab == quickText || q.tab == quickSymbols || q.tab == quickAll)):
-				ui.Text(m.FilesListing()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
-			case q.tab == quickText && q.text.err != "":
-				ui.Text(q.text.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(4, 2))
-			case q.tab == quickText && strings.TrimSpace(q.query) == "":
-				ui.Text(m.QuickTextHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
-			case q.tab == quickSymbols && q.sym.err != "":
-				ui.Text(q.sym.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(4, 2))
-			case q.tab == quickSymbols && strings.TrimSpace(q.query) == "":
-				ui.Text(m.QuickSymbolsHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
-			case n == 0 && (q.sym.running && (q.tab == quickSymbols || q.tab == quickAll) || q.text.running && (q.tab == quickText || q.tab == quickAll)):
-				ui.Text(m.FilesSearching()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
-			case n == 0:
-				ui.Text(m.FilesNoMatches()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
-			default:
-				ui.ScrollView().TrackScroll(a.scrollSlot("quick", fmt.Sprint(q.tab, ":", q.query))).Style(style.MaxHeight(420)).Children(func() {
-					ui.Column().Style(style.Gap(2)).Children(func() {
-						k := 0
-						for i, it := range items {
-							if it.header != "" {
-								targetTab := it.tab
-								quickHeader(it.header, func() {
-									q.tab, q.sel = targetTab, 0
-									a.markDirty()
-								})
-								continue
-							}
-							selected := k < n && pickable[k] == i && k == q.sel
-							idx := k
-							var row ui.Element
-							switch {
-							case it.file != nil:
-								row = quickRow(*it.file, selected, q.moved)
-							case it.hit != nil:
-								row = quickHitRow(*it.hit, selected, q.moved)
-							case it.sym != nil:
-								row = quickSymRow(*it.sym, strings.TrimSpace(path), selected, q.moved)
-							default:
-								row = a.actionRow(m, *it.act, selected, q.moved)
-							}
-							row.OnClick(func() {
-								submitPick(idx)
-							})
-							k++
-						}
-					})
-				})
-			}
-			q.moved = false
-			// 底下一行是选中文件的完整路径；文本页右边是"在文件栏中查看全部"，交给文件栏的检索
-			showAll := q.tab == quickText && strings.TrimSpace(q.query) != ""
-			if n > 0 || showAll {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(0, 4)).Children(func() {
-					footer := ""
-					if n > 0 {
-						switch it := items[pickable[q.sel]]; {
-						case it.file != nil && l != nil:
-							footer = shortPath(filepath.Join(l.Root, it.file.Path))
-						case it.hit != nil:
-							footer = shortPath(filepath.Join(v.root, it.hit.Path))
-						case it.sym != nil:
-							footer = shortPath(filepath.Join(v.root, it.sym.Path))
-						}
+					v := a.filesFor(w)
+					if tab == quickAll || tab == quickFiles {
+						toggleChip(m.QuickIncludeIgnored(), m.QuickIncludeIgnoredTip(), q.all).KeepFocus().OnClick(func() {
+							a.toggleQuickAll(v)
+							bumpQuick()
+						})
 					}
-					if dir := v.search.query.Dir; showAll && dir != "" && footer == "" {
-						footer = m.FilesSearchScope(filepath.ToSlash(dir))
-					}
-					ui.Text(footer).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
-					ui.Spacer()
-					if showAll {
-						label := m.QuickTextShowAll()
-						if q.text.more {
-							label = m.QuickTextShowAllMore(quickTextMax)
-						}
-						ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.NoShrink(true)).Role(ui.RoleButton).OnClick(func() {
-							query := q.query
-							openSig.Set(false)
-							a.closeQuick()
-							a.searchText(w, query)
-							a.markDirty()
+					if tab == quickSymbols {
+						toggleChip(m.QuickTypesOnly(), m.QuickTypesOnlyTip(), q.typesOnly).KeepFocus().OnClick(func() {
+							q.typesOnly, q.sel = !q.typesOnly, 0
+							bumpQuick()
 						})
 					}
 				})
+			})
+
+			placeholderFn := func() string {
+				switch tabSig.Get() {
+				case quickFiles:
+					return m.FilesQuickOpenPlaceholder()
+				case quickActions:
+					return m.QuickPlaceholderActions()
+				case quickText:
+					return m.FilesSearchPlaceholder()
+				case quickSymbols:
+					return m.QuickPlaceholderSymbols()
+				default:
+					return m.QuickPlaceholderAll()
+				}
 			}
+			in := fieldBox(querySig, &q.query, "", 0, 0, true, nil, func() {
+				bumpQuick()
+			})
+			in.Placeholder(placeholderFn)
+			in.Element.Key("quick-search").Label(placeholderFn)
+			in.Focus()
+			in.AutoFocus()
+			in.OnChange(func() {
+				q.query = querySig.Peek()
+				bumpQuick()
+			})
+			in.OnShortcut(0, ui.KeyTab, func() {
+				q.tab, q.sel = (q.tab+1)%quickTabs, 0
+				tabSig.Set(q.tab)
+				bumpQuick()
+			})
+			in.OnShortcut(ui.Shift, ui.KeyTab, func() {
+				q.tab, q.sel = (q.tab+quickTabs-1)%quickTabs, 0
+				tabSig.Set(q.tab)
+				bumpQuick()
+			})
+			in.OnShortcut(0, ui.KeyDown, func() {
+				if pickCount > 0 {
+					q.sel, q.moved = (q.sel+1)%pickCount, true
+					bumpQuick()
+				}
+			})
+			in.OnShortcut(0, ui.KeyUp, func() {
+				if pickCount > 0 {
+					q.sel, q.moved = (q.sel+pickCount-1)%pickCount, true
+					bumpQuick()
+				}
+			})
+			in.OnSubmit(func() {
+				if submitPick != nil {
+					submitPick(q.sel)
+				}
+			})
+
+			ui.Dynamic(func() {
+				a.sigs.track()
+				quickRev.Get()
+				tabSig.Get()
+				querySig.Get()
+				if !q.open {
+					return
+				}
+				w := a.workspace(q.ws)
+				if w == nil {
+					return
+				}
+				v := a.filesFor(w)
+				a.reportListErr(v)
+				m := L()
+
+				// 文件：路径:行号 跳行；allList 还没列好时先用项目清单
+				path, line := files.SplitLine(q.query)
+				l := v.list
+				if q.all && q.allList != nil {
+					l = q.allList
+				}
+				wantFiles := q.tab == quickAll || q.tab == quickFiles
+				if wantFiles && l != nil && (q.list != l || q.key != path) {
+					if path == "" {
+						q.matches = recentMatches(v, l, 50)
+					} else {
+						q.matches = files.Fuzzy(l.Files, path, 50)
+					}
+					q.key, q.list, q.sel = path, l, 0
+				}
+				var items []quickItem
+				addFiles := func(n int) {
+					for i := range min(n, len(q.matches)) {
+						items = append(items, quickItem{file: &q.matches[i]})
+					}
+				}
+				acts := []paletteAction(nil)
+				if q.tab == quickAll || q.tab == quickActions {
+					acts = a.matchActions(m, w, q.query)
+				}
+				if q.tab == quickAll || q.tab == quickText {
+					a.syncQuickText(v, q.query)
+				}
+				if q.tab == quickAll || q.tab == quickSymbols {
+					// "所有"页里的符号一组不分类型，只看类型是符号页自己的开关
+					a.syncQuickSymbols(v, path, q.typesOnly && q.tab == quickSymbols)
+				}
+				syms := q.sym.syms
+				addSyms := func(n int) {
+					for i := range min(n, len(syms)) {
+						items = append(items, quickItem{sym: &syms[i]})
+					}
+				}
+				hits := q.text.hits
+				addHits := func(n int) {
+					for i := range min(n, len(hits)) {
+						items = append(items, quickItem{hit: &hits[i]})
+					}
+				}
+				addActs := func(n int) {
+					for i := range min(n, len(acts)) {
+						items = append(items, quickItem{act: &acts[i]})
+					}
+				}
+				switch q.tab {
+				case quickFiles:
+					addFiles(50)
+				case quickActions:
+					addActs(len(acts))
+				case quickText:
+					addHits(quickTextMax)
+				case quickSymbols:
+					addSyms(len(syms))
+				default:
+					// 每组只列前几条，标题点了换到那一页看全部
+					if len(q.matches) > 0 {
+						items = append(items, quickItem{header: m.QuickTabFiles(), tab: quickFiles})
+						addFiles(5)
+					}
+					if len(syms) > 0 {
+						items = append(items, quickItem{header: m.QuickTabSymbols(), tab: quickSymbols})
+						addSyms(5)
+					}
+					if len(acts) > 0 {
+						items = append(items, quickItem{header: m.QuickTabActions(), tab: quickActions})
+						addActs(5)
+					}
+					if len(hits) > 0 {
+						items = append(items, quickItem{header: m.QuickTabText(), tab: quickText})
+						addHits(5)
+					}
+				}
+				var pickable []int
+				for i, it := range items {
+					if it.header == "" {
+						pickable = append(pickable, i)
+					}
+				}
+				n := len(pickable)
+				q.sel = min(q.sel, max(n-1, 0))
+				pickCount = n
+				submitPick = func(idx int) {
+					if idx < 0 || idx >= n {
+						return
+					}
+					q.sel = idx
+					it := items[pickable[q.sel]]
+					root := v.root
+					if l != nil {
+						root = l.Root
+					}
+					openSig.Set(false)
+					a.closeQuick()
+					switch {
+					case it.file != nil:
+						a.openFile(w, filepath.Join(root, it.file.Path), line, [2]int{})
+					case it.hit != nil:
+						var span [2]int
+						if len(it.hit.Spans) > 0 {
+							span = it.hit.Spans[0]
+						}
+						a.openFile(w, filepath.Join(v.root, it.hit.Path), it.hit.Line+1, span)
+					case it.sym != nil:
+						a.openFile(w, filepath.Join(v.root, it.sym.Path), it.sym.Line+1, it.sym.Span)
+					default:
+						it.act.run(a, m, w)
+					}
+					a.markDirty()
+				}
+				switch {
+				case q.tab != quickActions && l == nil && v.listing && !(a.remoteHost() && (q.tab == quickText || q.tab == quickSymbols || q.tab == quickAll)):
+					ui.Text(m.FilesListing()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
+				case q.tab == quickText && q.text.err != "":
+					ui.Text(q.text.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(4, 2))
+				case q.tab == quickText && strings.TrimSpace(q.query) == "":
+					ui.Text(m.QuickTextHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
+				case q.tab == quickSymbols && q.sym.err != "":
+					ui.Text(q.sym.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(4, 2))
+				case q.tab == quickSymbols && strings.TrimSpace(q.query) == "":
+					ui.Text(m.QuickSymbolsHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
+				case n == 0 && (q.sym.running && (q.tab == quickSymbols || q.tab == quickAll) || q.text.running && (q.tab == quickText || q.tab == quickAll)):
+					ui.Text(m.FilesSearching()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
+				case n == 0:
+					ui.Text(m.FilesNoMatches()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
+				default:
+					c := ui.Current()
+					ui.ScrollView().TrackScroll(a.scrollSlot("quick", fmt.Sprint(q.tab, ":", q.query))).Style(style.Shrink(1), style.MinHeight(0), style.MaxHeight(func() float32 {
+						wh := c.Size().Get().Height
+						return max(sz(140), min(float32(420), wh-sz(220)))
+					})).Children(func() {
+						ui.Column().Style(style.Gap(2)).Children(func() {
+							k := 0
+							for i, it := range items {
+								if it.header != "" {
+									targetTab := it.tab
+									quickHeader(it.header, func() {
+										q.tab, q.sel = targetTab, 0
+										tabSig.Set(q.tab)
+										bumpQuick()
+										in.Focus()
+									})
+									continue
+								}
+								selected := k < n && pickable[k] == i && k == q.sel
+								idx := k
+								var row ui.Element
+								switch {
+								case it.file != nil:
+									row = quickRow(*it.file, selected, q.moved)
+								case it.hit != nil:
+									row = quickHitRow(*it.hit, selected, q.moved)
+								case it.sym != nil:
+									row = quickSymRow(*it.sym, strings.TrimSpace(path), selected, q.moved)
+								default:
+									row = a.actionRow(m, *it.act, selected, q.moved)
+								}
+								row.OnClick(func() {
+									submitPick(idx)
+								})
+								k++
+							}
+						})
+					})
+				}
+				q.moved = false
+				// 底下一行是选中文件的完整路径；文本页右边是"在文件栏中查看全部"，交给文件栏的检索
+				showAll := q.tab == quickText && strings.TrimSpace(q.query) != ""
+				if n > 0 || showAll {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(0, 4)).Children(func() {
+						footer := ""
+						if n > 0 {
+							switch it := items[pickable[q.sel]]; {
+							case it.file != nil && l != nil:
+								footer = shortPath(filepath.Join(l.Root, it.file.Path))
+							case it.hit != nil:
+								footer = shortPath(filepath.Join(v.root, it.hit.Path))
+							case it.sym != nil:
+								footer = shortPath(filepath.Join(v.root, it.sym.Path))
+							}
+						}
+						if dir := v.search.query.Dir; showAll && dir != "" && footer == "" {
+							footer = m.FilesSearchScope(filepath.ToSlash(dir))
+						}
+						ui.Text(footer).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+						ui.Spacer()
+						if showAll {
+							label := m.QuickTextShowAll()
+							if q.text.more {
+								label = m.QuickTextShowAllMore(quickTextMax)
+							}
+							ui.Text(label).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent), style.NoShrink(true)).Role(ui.RoleButton).OnClick(func() {
+								query := q.query
+								openSig.Set(false)
+								a.closeQuick()
+								a.searchText(w, query)
+								a.markDirty()
+							})
+						}
+					})
+				}
+			})
 		})
 	})
 }
@@ -700,7 +769,7 @@ func quickHeader(title string, onMore func()) {
 	ui.Row().Key("head-"+title).Style(style.Padding(6, 12, 2, 12), style.Align(style.Center)).Children(func() {
 		ui.Text(title).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		ui.Spacer()
-		more := ui.Text(L().QuickMore()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent)).Role(ui.RoleButton)
+		more := ui.Text(L().QuickMore()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Accent)).Role(ui.RoleButton).KeepFocus()
 		if onMore != nil {
 			more.OnClick(onMore)
 		}

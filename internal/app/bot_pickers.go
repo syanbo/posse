@@ -154,37 +154,65 @@ func (a *app) roleMultiPickerDialog() {
 	openSig := owner.dialogOpenSig(&mp.open, func() {
 		mp.onConfirm = nil
 	})
-	ui.Dialog(openSig, func(panel ui.Element) {
+	anchoredDialog(openSig, 0.11, func(panel ui.Element) {
 		panel.Key("role-multi-picker")
 		listScroll := ui.NewScrollState()
-		needFocus := true
-		owner.reactive(func() {
+		searchSig := ui.NewSignal(mp.search)
+		searchRev := ui.NewSignal(uint64(0))
+		bumpSearch := func() { searchRev.Update(func(n uint64) uint64 { return n + 1 }) }
+		m := L()
+		var in *ui.TextInputElement
+
+		ui.Watch(func() [2]uint64 {
+			return [2]uint64{owner.sigs.track(), owner.sigs.rolesSig().Get()}
+		}, func(_, _ [2]uint64) {
 			if !mp.open {
 				return
 			}
-			p, m := colors(currentTheme(c)), L()
-			roles := owner.availableGlobalRoles()
-			ui.Column().Style(s.Width(sz(380)), s.Gap(12)).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					title := mp.title
-					if title == "" {
-						title = m.BotsModalPickRecipients()
+			if searchSig.Peek() != mp.search {
+				searchSig.Set(mp.search)
+				bumpSearch()
+			}
+			if mp.focusSearch && in != nil {
+				mp.focusSearch = false
+				in.Focus()
+			}
+		})
+
+		ui.Column().Style(s.Width(sz(380)), s.MaxWidth(s.Percent(100)), s.Shrink(1), s.MinHeight(0), s.Gap(12)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Text(func() string {
+					owner.sigs.track()
+					owner.sigs.rolesSig().Get()
+					if mp.title != "" {
+						return mp.title
 					}
-					titleText(title, fsTitle)
-					ui.Spacer()
-					iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall).OnClick(func() {
-						openSig.Set(false)
-					})
+					return L().BotsModalPickRecipients()
+				}).Style(s.FontSize(fsTitle), s.FontWeight(s.Weight(fwBold)), s.TextColor(s.Palette.Text))
+				ui.Spacer()
+				iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall).OnClick(func() {
+					openSig.Set(false)
 				})
+			})
 
-				in := fieldInput(&mp.search, m.BotsPickMultiPlaceholder()).Key("rmp-search")
-				in.OnChange(owner.markDirty)
-				if needFocus || mp.focusSearch {
-					in.AutoFocus()
-					needFocus = false
-					mp.focusSearch = false
+			in = fieldBox(searchSig, &mp.search, m.BotsPickMultiPlaceholder(), 0, 0, false, nil)
+			in.Key("rmp-search")
+			in.OnChange(func() {
+				mp.search = searchSig.Peek()
+				bumpSearch()
+			})
+			in.AutoFocus()
+			mp.focusSearch = false
+
+			ui.Dynamic(func() {
+				owner.sigs.track()
+				owner.sigs.rolesSig().Get()
+				searchRev.Get()
+				if !mp.open {
+					return
 				}
-
+				p, m := colors(currentTheme(c)), L()
+				roles := owner.availableGlobalRoles()
 				q := strings.ToLower(strings.TrimSpace(mp.search))
 				filtered := make([]store.Bot, 0, len(roles))
 				for _, r := range roles {
@@ -197,7 +225,10 @@ func (a *app) roleMultiPickerDialog() {
 					filtered = append(filtered, r)
 				}
 
-				ui.ScrollView().Key("rmp-list").TrackScroll(listScroll).Style(s.MaxHeight(sz(280))).Children(func() {
+				ui.ScrollView().Key("rmp-list").TrackScroll(listScroll).Style(s.Shrink(1), s.MinHeight(0), s.MaxHeight(func() float32 {
+					wh := c.Size().Get().Height
+					return max(sz(120), min(sz(280), wh-sz(240)))
+				})).Children(func() {
 					ui.Column().Style(s.Gap(4)).Children(func() {
 						if len(filtered) == 0 {
 							ui.Text(m.BotsModalNoMatches()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.Padding(12, 8))
@@ -238,13 +269,13 @@ func (a *app) roleMultiPickerDialog() {
 								} else if mp.maxSelect <= 0 || len(mp.selected) < mp.maxSelect {
 									mp.selected = append(mp.selected, r.ID)
 								}
-								owner.markDirty()
+								bumpSearch()
 							})
 						}
 					})
 				})
 
-				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0), s.NoShrink(true)).Children(func() {
 					pressable(textButton(m.BotsManageMenu())).OnClick(func() {
 						openSig.Set(false)
 						owner.openRolesWindow()

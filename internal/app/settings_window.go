@@ -369,40 +369,41 @@ func (a *app) settingsConfirm(title, body, verb string, do func()) {
 func (a *app) settingsConfirmDialog() {
 	owner := a.windowOwner()
 	s := &owner.settings
-	if !s.confirming {
-		return
-	}
-	openSig := ui.NewSignal(true)
-	ui.Watch(openSig.Get, func(on, _ bool) {
-		if !on && s.confirming {
-			s.confirming = false
-			s.confirmDo = nil
-			owner.markDirty()
-		}
+	openSig := owner.dialogOpenCondSig(func() bool {
+		owner.sigs.settingsSig().Get()
+		return s.confirming
+	}, func() {
+		s.confirming = false
+		s.confirmDo = nil
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
 		panel.Key("settings-confirm")
-		m := L()
-		ui.Column().Style(style.Width(sz(380)), style.Gap(12)).Children(func() {
-			titleText(s.confirmTitle, fsTitle)
-			if s.confirmBody != "" {
-				bodyText(s.confirmBody, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+		owner.reactiveOn((*appSignals).settingsSig, func() {
+			if !s.confirming {
+				return
 			}
-			dialogFooter(m.CommonCancel(), func() {
-				s.confirming = false
-				s.confirmDo = nil
-				openSig.Set(false)
-				owner.markDirty()
-			}, func() {
-				pressable(accentButton(s.confirmVerb)).OnClick(func() {
-					do := s.confirmDo
+			m := L()
+			ui.Column().Style(style.Width(sz(380)), style.Gap(12)).Children(func() {
+				titleText(s.confirmTitle, fsTitle)
+				if s.confirmBody != "" {
+					bodyText(s.confirmBody, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+				}
+				dialogFooter(m.CommonCancel(), func() {
 					s.confirming = false
 					s.confirmDo = nil
 					openSig.Set(false)
 					owner.markDirty()
-					if do != nil {
-						do()
-					}
+				}, func() {
+					pressable(accentButton(s.confirmVerb)).OnClick(func() {
+						do := s.confirmDo
+						s.confirming = false
+						s.confirmDo = nil
+						openSig.Set(false)
+						owner.markDirty()
+						if do != nil {
+							do()
+						}
+					})
 				})
 			})
 		})
@@ -684,12 +685,11 @@ func (a *app) settingsWindowView() {
 		})
 	})
 
-	owner.reactiveOn((*appSignals).settingsSig, func() {
-		owner.pluginSettingsDialogs()
-		owner.themePickerDialog(themePickerHostSettings)
-		owner.themeEditorDialog()
-		owner.settingsConfirmDialog()
-	})
+	// 设置窗口内各模态框直接挂在顶层，由各自 openSig 自响应显隐，避免切 Tab 或输入触发 settingsSig 时销毁整颗 Dialog。
+	owner.pluginSettingsDialogs()
+	owner.themePickerDialog(themePickerHostSettings)
+	owner.themeEditorDialog()
+	owner.settingsConfirmDialog()
 	owner.sysMenuViewFor(&s.sysMenu)
 }
 

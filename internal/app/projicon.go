@@ -292,6 +292,15 @@ func (a *app) projectIconDialog() {
 		}
 		return true
 	}
+	if ui.InWindow() {
+		c := ui.Current()
+		if a.sigs.postCtx.Load() == nil {
+			a.bindWindowCtx(c)
+		}
+		if owner := a.windowOwner(); owner != nil && owner != a && owner.sigs.postCtx.Load() == nil {
+			owner.bindWindowCtx(c)
+		}
+	}
 	openSig := ui.NewSignal(isOpen())
 	ui.Watch(func() bool {
 		a.sigs.track()
@@ -301,7 +310,8 @@ func (a *app) projectIconDialog() {
 			openSig.Set(on)
 		}
 	})
-	ui.Dialog(openSig, func(panel ui.Element) {
+	anchoredDialog(openSig, 0.10, func(panel ui.Element) {
+		panel.Key("project-icon-dialog")
 		e := &a.iconEdit
 		cancel := func() {
 			e.open = false
@@ -340,77 +350,81 @@ func (a *app) projectIconDialog() {
 				a.markDirty()
 			}
 		})
-		ui.Column().Style(s.Width(420), s.Gap(12)).Children(func() {
+		ui.Column().Style(s.Width(420), s.MaxWidth(s.Percent(100)), s.Shrink(1), s.MinHeight(0), s.Gap(12)).Children(func() {
 			m := L()
 			titleText(m.ProjectIconTitle(), fsTitle)
-			a.reactive(func() {
-				c := ui.Current()
-				t, m := c.Theme(), L()
-				displayName := a.projectTitle(m, e.project)
-				defaultIcon := a.projectDefaultIcon(e.project.ID)
-				curRef := ""
-				if strings.TrimSpace(e.text) == "" && e.image == "" {
-					curRef = e.avatar
-				}
-				// 照侧栏项目行的样子预览（点击预览行同样可展开/收起内置头像）
-				previewRow := ui.Row().Key("proj-icon-preview").Style(s.Height(sz(32)), s.Padding(0, navPad), s.Gap(8), s.Radius(rControl), s.Background(colors(t).fill), s.Align(s.Center)).Role(ui.RoleButton).Label(m.AvatarPresetChoose()).Tooltip(m.AvatarPresetChoose())
-				previewRow.Children(func() {
-					a.projectGlyph(e.project.ID, e.draft(), defaultIcon)
-					ui.Text(displayName).Style(s.FontSize(fsBody), s.SingleLine(true))
-				})
-				pressable(previewRow).OnClick(func() {
-					e.picker.toggle(curRef, winkfold.DefaultPackProject)
-					a.markDirty()
+			ui.ScrollView().Key("proj-icon-scroll").Style(s.Shrink(1), s.MinHeight(0)).Children(func() {
+				ui.Column().Style(s.Gap(12)).Children(func() {
+					a.reactive(func() {
+						c := ui.Current()
+						t, m := c.Theme(), L()
+						displayName := a.projectTitle(m, e.project)
+						defaultIcon := a.projectDefaultIcon(e.project.ID)
+						curRef := ""
+						if strings.TrimSpace(e.text) == "" && e.image == "" {
+							curRef = e.avatar
+						}
+						// 照侧栏项目行的样子预览（点击预览行同样可展开/收起内置头像）
+						previewRow := ui.Row().Key("proj-icon-preview").Style(s.Height(sz(32)), s.Padding(0, navPad), s.Gap(8), s.Radius(rControl), s.Background(colors(t).fill), s.Align(s.Center)).Role(ui.RoleButton).Label(m.AvatarPresetChoose()).Tooltip(m.AvatarPresetChoose())
+						previewRow.Children(func() {
+							a.projectGlyph(e.project.ID, e.draft(), defaultIcon)
+							ui.Text(displayName).Style(s.FontSize(fsBody), s.SingleLine(true))
+						})
+						pressable(previewRow).OnClick(func() {
+							e.picker.toggle(curRef, winkfold.DefaultPackProject)
+							a.markDirty()
+						})
+					})
+					in := fieldInputSig(textSig, m.ProjectIconTextPlaceholder()).OnSubmit(submit)
+					in.Element.AutoFocus()
+					a.reactive(func() {
+						m := L()
+						displayName := a.projectTitle(m, e.project)
+						curRef := ""
+						if strings.TrimSpace(e.text) == "" && e.image == "" {
+							curRef = e.avatar
+						}
+						pickLabel := m.ProjectIconChooseImage()
+						if e.picking {
+							pickLabel = m.ProjectIconChoosing()
+						}
+						winkfoldActionBar(winkfoldActionOpts{
+							key:         "proj-icon",
+							picker:      &e.picker,
+							currentRef:  curRef,
+							defaultPack: winkfold.DefaultPackProject,
+							pickLabel:   pickLabel,
+							picking:     e.picking,
+							hasCustom:   e.draft() != (projectIcon{}),
+							resetLabel:  m.CommonResetToDefault(),
+							onRandom: func(ref string) {
+								a.dropIconFile(e.image, e.project.ID)
+								e.image, e.text = "", ""
+								e.avatar = ref
+								a.markDirty()
+							},
+							onPickImage: func() {
+								e.picking = true
+								a.markDirty()
+								go a.pickProjectIcon(m, e.project, displayName)
+							},
+							onReset: func() {
+								a.dropIconFile(e.image, e.project.ID)
+								e.image, e.text, e.avatar = "", "", ""
+								a.markDirty()
+							},
+						})
+						winkfoldPickerPanel("proj-icon-wf", &e.picker, curRef, winkfold.DefaultPackProject, false, func(ref string) {
+							a.dropIconFile(e.image, e.project.ID)
+							e.image, e.text = "", ""
+							e.avatar = ref
+							a.markDirty()
+						})
+					})
+					ui.Text(m.ProjectIconCopyNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				})
 			})
-			in := fieldInputSig(textSig, m.ProjectIconTextPlaceholder()).OnSubmit(submit)
-			in.Element.AutoFocus()
-			a.reactive(func() {
-				m := L()
-				displayName := a.projectTitle(m, e.project)
-				curRef := ""
-				if strings.TrimSpace(e.text) == "" && e.image == "" {
-					curRef = e.avatar
-				}
-				pickLabel := m.ProjectIconChooseImage()
-				if e.picking {
-					pickLabel = m.ProjectIconChoosing()
-				}
-				winkfoldActionBar(winkfoldActionOpts{
-					key:         "proj-icon",
-					picker:      &e.picker,
-					currentRef:  curRef,
-					defaultPack: winkfold.DefaultPackProject,
-					pickLabel:   pickLabel,
-					picking:     e.picking,
-					hasCustom:   e.draft() != (projectIcon{}),
-					resetLabel:  m.CommonResetToDefault(),
-					onRandom: func(ref string) {
-						a.dropIconFile(e.image, e.project.ID)
-						e.image, e.text = "", ""
-						e.avatar = ref
-						a.markDirty()
-					},
-					onPickImage: func() {
-						e.picking = true
-						a.markDirty()
-						go a.pickProjectIcon(m, e.project, displayName)
-					},
-					onReset: func() {
-						a.dropIconFile(e.image, e.project.ID)
-						e.image, e.text, e.avatar = "", "", ""
-						a.markDirty()
-					},
-				})
-				winkfoldPickerPanel("proj-icon-wf", &e.picker, curRef, winkfold.DefaultPackProject, false, func(ref string) {
-					a.dropIconFile(e.image, e.project.ID)
-					e.image, e.text = "", ""
-					e.avatar = ref
-					a.markDirty()
-				})
-			})
-			ui.Text(m.ProjectIconCopyNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
-			ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(8, 0, 0, 0)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(8, 0, 0, 0), s.NoShrink(true)).Children(func() {
 				pressable(textButton(m.CommonCancel())).OnClick(cancel)
 				pressable(accentButton(m.ProjectIconDone())).OnClick(submit)
 			})

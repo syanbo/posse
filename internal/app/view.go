@@ -485,13 +485,15 @@ func (a *app) build() {
 		})
 	})
 
-	// Domain 1 稳定保留式对话框直接挂在顶层，避免后台脏刷新打断焦点与关闭动画。
+	// Domain 1 稳定保留式对话框直接挂在顶层，避免后台脏刷新与主题切换打断焦点、实时预览和关闭动画。
 	a.newWorkspaceDialog()
 	a.joinDialog()
 	a.inviteDialog()
 	a.confirmDialog()
 	a.projectIconDialog()
 	a.hostDialog()
+	a.quickDialog()
+	a.themePickerDialog(themePickerHostMain)
 	a.sshAuthDialog()
 	a.sysMenuView()
 
@@ -537,8 +539,6 @@ func (a *app) build() {
 		a.sigs.inBuild++
 		defer func() { a.sigs.inBuild-- }()
 		a.historyResumeDialog()
-		a.quickDialog()
-		a.themePickerDialog(themePickerHostMain)
 		a.defDialog()
 		a.pushDialog()
 		a.promptDialog()
@@ -611,7 +611,6 @@ func (a *app) titleChromeKey(c *ui.Context, rev uint64) titleChromeKey {
 
 // openLegacyDialogsMask 返回依赖 rev 重建的过渡期对话框位掩码。
 func (a *app) openLegacyDialogsMask() uint32 {
-	owner := a.windowOwner()
 	var mask uint32
 	set := func(bit uint, on bool) {
 		if on {
@@ -619,8 +618,6 @@ func (a *app) openLegacyDialogsMask() uint32 {
 		}
 	}
 	set(0, a.history.resumePicker != nil)
-	set(6, a.quick.open)
-	set(7, owner.themePick.open && owner.themePick.host == themePickerHostMain)
 	set(8, a.defPick.open)
 	set(9, a.push != nil && !a.confirming)
 	set(10, a.promptDlg != nil)
@@ -4818,7 +4815,8 @@ func confirmButton(b ui.Element) ui.Element {
 
 func (a *app) newWorkspaceDialog() {
 	openSig := a.dialogOpenSig(&a.creating, func() { a.newLaunchOpen = false })
-	ui.Dialog(openSig, func(panel ui.Element) {
+	anchoredDialog(openSig, 0.11, func(panel ui.Element) {
+		panel.Key("new-workspace-dialog")
 		needFocus := true
 		a.reactive(func() {
 			if !a.creating {
@@ -4826,8 +4824,8 @@ func (a *app) newWorkspaceDialog() {
 			}
 			m := L()
 			// 英文的 agent 选择条（"Workspace Only" 加四家带图标 agent）在 440 里偏挤，给到 480
-			ui.Column().Style(style.Width(480), style.Gap(12)).Children(func() {
-				titleText(m.NewWorkspaceTitle(), fsTitle)
+			ui.Column().Style(style.Width(480), style.MaxWidth(style.Percent(100)), style.Gap(12), style.Shrink(1), style.MinHeight(0)).Children(func() {
+				titleText(m.NewWorkspaceTitle(), fsTitle).Style(style.NoShrink(true))
 				kind := ""
 				if p := a.projectByName(a.newProject); p != nil {
 					kind = p.Kind
@@ -4880,74 +4878,78 @@ func (a *app) newWorkspaceDialog() {
 					}
 					go a.newRequest.createWorkspace(m, params)
 				}
-				ui.Column().Style(style.Gap(6)).Children(func() {
-					a.projectSelect(&a.newProject)
-					hint := m.NewWorkspaceFolderHint()
-					switch {
-					case kind == "git":
-						hint = m.NewWorkspaceGitHint()
-					case len(picked) > 0:
-						hint = m.NewWorkspaceReposHint(len(picked))
-					case len(repos) > 0:
-						hint = m.NewWorkspacePickReposHint()
-					}
-					mutedText(hint)
-					if len(repos) > 0 {
-						ui.Row().Style(style.Wrap(true), style.Gap(12), style.Padding(4, 0, 0, 0)).Children(func() {
-							for _, repo := range repos {
-								r := repo
-								sig := ui.NewSignal(a.newRepos[r])
-								ui.Checkbox(sig, r).Key("repo:" + r).OnChange(func() {
-									a.newRepos[r] = sig.Peek()
-									a.markDirty()
+				ui.ScrollView().Style(style.Shrink(1), style.MinHeight(0)).Children(func() {
+					ui.Column().Style(style.Gap(12), style.Padding(2, 0)).Children(func() {
+						ui.Column().Style(style.Gap(6)).Children(func() {
+							a.projectSelect(&a.newProject)
+							hint := m.NewWorkspaceFolderHint()
+							switch {
+							case kind == "git":
+								hint = m.NewWorkspaceGitHint()
+							case len(picked) > 0:
+								hint = m.NewWorkspaceReposHint(len(picked))
+							case len(repos) > 0:
+								hint = m.NewWorkspacePickReposHint()
+							}
+							mutedText(hint)
+							if len(repos) > 0 {
+								ui.Row().Style(style.Wrap(true), style.Gap(12), style.Padding(4, 0, 0, 0)).Children(func() {
+									for _, repo := range repos {
+										r := repo
+										sig := ui.NewSignal(a.newRepos[r])
+										ui.Checkbox(sig, r).Key("repo:" + r).OnChange(func() {
+											a.newRepos[r] = sig.Peek()
+											a.markDirty()
+										})
+									}
 								})
 							}
 						})
-					}
+						nameIn := fieldInput(&a.newName, m.NewWorkspaceNamePlaceholder())
+						nameIn.Key("newws-name")
+						nameIn.OnSubmit(submit)
+						if needFocus {
+							needFocus = false
+							nameIn.Element.AutoFocus()
+						}
+						labels := agentTitles(choices)
+						labels[0] = m.NewWorkspaceOnly()
+						leads := make([]func(), len(choices))
+						for i := 1; i < len(choices); i++ {
+							ag := choices[i]
+							leads[i] = func() { agentIcon(ag, smallIcon()) }
+						}
+						segmentedIcons(&a.newAgent, m.NewWorkspaceStartWith(), 8, leads, labels...).OnChange(a.markDirty)
+						if a.newAgent != 0 {
+							selAg := choices[a.newAgent]
+							if agentCanConfigureModel(selAg) && a.modelsSupported() {
+								if a.newLaunch == nil {
+									a.newLaunch = map[string]agentLaunchPref{}
+								}
+								pref := a.newLaunch[selAg]
+								var pickerEscaped bool
+								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+									bodyText(m.LaunchModelOption(), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+									ui.Spacer()
+									pickerEscaped = a.dialogModelChip("newws-model-"+selAg, selAg, &pref, &a.newLaunchOpen)
+								})
+								a.newLaunch[selAg] = pref
+								if pickerEscaped {
+									// 右栏模型浮层消费 Esc 后不关闭外层新建工作区 Dialog
+									a.creating = true
+									ui.Current().Post(func() { openSig.Set(true) })
+								}
+							} else {
+								a.newLaunchOpen = false
+							}
+							promptIn := fieldInput(&a.newPrompt, m.NewWorkspacePromptPlaceholder())
+							promptIn.Key("newws-prompt")
+							promptIn.OnSubmit(submit)
+						} else {
+							a.newLaunchOpen = false
+						}
+					})
 				})
-				nameIn := fieldInput(&a.newName, m.NewWorkspaceNamePlaceholder())
-				nameIn.Key("newws-name")
-				nameIn.OnSubmit(submit)
-				if needFocus {
-					needFocus = false
-					nameIn.Element.AutoFocus()
-				}
-				labels := agentTitles(choices)
-				labels[0] = m.NewWorkspaceOnly()
-				leads := make([]func(), len(choices))
-				for i := 1; i < len(choices); i++ {
-					ag := choices[i]
-					leads[i] = func() { agentIcon(ag, smallIcon()) }
-				}
-				segmentedIcons(&a.newAgent, m.NewWorkspaceStartWith(), 8, leads, labels...).OnChange(a.markDirty)
-				if a.newAgent != 0 {
-					selAg := choices[a.newAgent]
-					if agentCanConfigureModel(selAg) && a.modelsSupported() {
-						if a.newLaunch == nil {
-							a.newLaunch = map[string]agentLaunchPref{}
-						}
-						pref := a.newLaunch[selAg]
-						var pickerEscaped bool
-						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-							bodyText(m.LaunchModelOption(), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
-							ui.Spacer()
-							pickerEscaped = a.dialogModelChip("newws-model-"+selAg, selAg, &pref, &a.newLaunchOpen)
-						})
-						a.newLaunch[selAg] = pref
-						if pickerEscaped {
-							// 右栏模型浮层消费 Esc 后不关闭外层新建工作区 Dialog
-							a.creating = true
-							ui.Current().Post(func() { openSig.Set(true) })
-						}
-					} else {
-						a.newLaunchOpen = false
-					}
-					promptIn := fieldInput(&a.newPrompt, m.NewWorkspacePromptPlaceholder())
-					promptIn.Key("newws-prompt")
-					promptIn.OnSubmit(submit)
-				} else {
-					a.newLaunchOpen = false
-				}
 				dialogFooter(m.CommonCancel(), func() {
 					a.creating = false
 					a.newLaunchOpen = false
