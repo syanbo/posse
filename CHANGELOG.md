@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.88
+
+- 推送提交弹窗、Git 日志与分支比较统一支持 WebStorm 式多提交多选与合并查看：支持 `⌘` 点选加减、`⇧` 区间多选、`⇧+↑/↓` 键盘扩展与收缩选区；推送弹窗支持点击顶部分支行或 `⌘A` 一键全选全部待推送提交，右侧实时聚合全部选中提交的净改动文件（含重命名与增删抵消）并直接打开跨提交合并 Diff，刷新或部分提交合入时自动收敛选区。
+- 全面消除弹窗 Tab 切换与输入区重绘抖动：为全局快速检索、主题选择器、插件管理、SSH 主机、定时任务、新建工作区、讨论/成员编辑及项目图标等弹窗引入顶锚定（`anchoredDialog`）与持久化信号分段条（`segmentedSig`），切 Tab、实时预览深浅色主题、切换分支表单与 6 套 Winkfold 头像风格时顶部坐标零漂移、搜索框焦点不断，小窗 18pt 字号下滚动区自动收缩不裁切底栏；同步隔离讨论页终端与输入区响应槽并消除编辑器/侧栏重绘抖动。
+- 修复顶栏按钮重叠与加载动画配色：将文件栏与左侧栏滑移动画源接入顶栏按钮留位与 `barInset()` 动态绑定，彻底解决「Git 放顶栏」模式下收起文件栏后 Git 日志图标与悬浮文件栏开关重叠、以及收起侧栏后左侧避让滞后的问题；修复 `posseLoader` / `hexSpinner` 直接对主题令牌色混色导致六边形加载动画变黑变灰的问题。
+
+### English
+
+- Unified WebStorm-style multi-commit selection and combined file diffs across the Push Commits dialog, Git Log, and Branch Compare: supports `⌘`-click toggle, `⇧`-click range selection, and `⇧+↑/↓` keyboard range expansion/contraction; the Push dialog also supports clicking the top branch header or pressing `⌘A` to select all outgoing commits, aggregating net file changes (including rename chains and add/delete cancellations) and opening combined diffs directly in place while reconciling selections cleanly on refresh.
+- Eliminated modal tab-switching and composer jitter across desktop dialogs: introduced top-anchored dialogs (`anchoredDialog`) and signal-backed segmented controls (`segmentedSig`) for Search Everywhere, Theme Picker, Plugin Settings, SSH Host, Schedule, New Workspace, Discussion/Member, and Project Icon dialogs so switching tabs, live-previewing themes, toggling conditional form sections, and switching Winkfold avatar packs keep zero vertical drift and preserve search focus while shrinking cleanly inside compact 18pt windows; also isolated Discussion terminal and composer reactive slots to prevent input/editor repaint jitter.
+- Fixed top-bar icon overlap and loader tinting: bound tab-bar button reserve and `barInset()` reactively to the files-panel and sidebar slide animations, preventing the Git Log icon from overlapping the floating files-panel toggle after closing the panel (and eliminating stale left-inset lag on sidebar collapse) when Git controls are in the tab bar; resolved palette color tokens before alpha/mix operations in `posseLoader` and `hexSpinner` so loading hexagons retain theme accent colors.
+
 ## 0.1.87
 
 - 修复 `posse-rename` 改名后侧边历史迟迟不同步的问题：改名成功时立即直写历史索引与标题全文表并推进 `HistoryGen`，右侧历史面板打开时同步开启目录监视，同时补齐 Antigravity 标注文件（`annotations/*.pbtxt`）、Codex `session_index.jsonl` 与 Claude 待交标题的实时覆盖，改名约 1 秒内即可同步到侧边历史与搜索结果。
