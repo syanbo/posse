@@ -2,11 +2,14 @@ package daemon
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -225,5 +228,158 @@ func TestDeskWatchAuthAndCrossClientIsolation(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("deskWatchOpen did not exit after client closed stream")
+	}
+}
+
+type fakeDaemonClipboard struct {
+	mu    sync.Mutex
+	count int64
+	item  desk.ClipboardItem
+	ok    bool
+}
+
+func (f *fakeDaemonClipboard) ChangeCount() (int64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.count, true
+}
+
+func (f *fakeDaemonClipboard) Read() (desk.ClipboardItem, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.ok {
+		return desk.ClipboardItem{}, false
+	}
+	return f.item, true
+}
+
+func (f *fakeDaemonClipboard) Write(item desk.ClipboardItem) (int64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.count++
+	f.item = item
+	f.ok = true
+	return f.count, true
+}
+
+func (f *fakeDaemonClipboard) setUserCopy(mime string, data []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.count++
+	f.item = desk.ClipboardItem{MIME: mime, Data: data, Hash: desk.ClipboardHash(mime, data)}
+	f.ok = true
+}
+
+// TestDeskWatchBidirectionalClipboardSync 验证受鉴权 desk.watch.open 双向控制流的剪贴板同步（绕过 desktopOperation 缓存，不回环）。
+func TestDeskWatchBidirectionalClipboardSync(t *testing.T) {
+	if !deskHostSupported("darwin", Edition) {
+		t.Skip("desk.v1 not advertised in this edition")
+	}
+	cb := &fakeDaemonClipboard{
+		count: 5,
+		item:  desk.ClipboardItem{MIME: desk.ClipboardMIMEText, Data: []byte("stale")},
+		ok:    true,
+	}
+	d := &Daemon{instanceID: "inst-cb"}
+	d.desk.clipboard = cb
+	var spawnedArgs []string
+	withDeskSpawn(t, func(args []string) (deskProc, error) {
+		spawnedArgs = append([]string(nil), args...)
+		return newFakeDeskProc(t, []desk.Frame{configFrame()}, true), nil
+	})
+	d.desktop.mu.Lock()
+	d.desktop.concurrent = map[string]*desktopSession{
+		"client-cb": {clientID: "client-cb", label: "MacBook", epoch: 1, expires: time.Now().Add(time.Minute)},
+	}
+	d.desktop.mu.Unlock()
+
+	srvConn, cliConn := net.Pipe()
+	defer cliConn.Close()
+
+	params, _ := json.Marshal(deskWatchOpenParams{
+		Desktop:    &rpc.DesktopIdentity{ClientID: "client-cb", InstanceID: "inst-cb", Epoch: 1},
+		Device:     "MacBook",
+		Width:      1920,
+		Height:     1080,
+		HideCursor: true,
+		Audio:      true,
+		Clipboard:  true,
+	})
+	openDone := make(chan error, 1)
+	go func() {
+		openDone <- d.deskWatchOpen(context.Background(), params, srvConn, bufio.NewReader(srvConn))
+		srvConn.Close()
+	}()
+
+	cliReader := bufio.NewReader(cliConn)
+	line, err := cliReader.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read ready: %v", err)
+	}
+	var readyResp struct {
+		Result deskWatchReadyEvent `json:"result"`
+	}
+	if err := json.Unmarshal(line, &readyResp); err != nil {
+		t.Fatalf("unmarshal ready: %v", err)
+	}
+	if !readyResp.Result.Cursor || !readyResp.Result.Audio || !readyResp.Result.Clipboard {
+		t.Fatalf("expected Wave 2B capabilities advertised, got %+v", readyResp.Result)
+	}
+	joined := strings.Join(spawnedArgs, " ")
+	if !strings.Contains(joined, "--hide-cursor") || !strings.Contains(joined, "--audio") {
+		t.Fatalf("expected helper args to include --hide-cursor and --audio, got %q", joined)
+	}
+
+	// 1. 远端主机用户复制文本 -> 观看端应从控制流收到 clipboard 事件
+	cb.setUserCopy(desk.ClipboardMIMEText, []byte("copied-on-remote-mac"))
+	var gotEv deskWatchClipboardMsg
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = cliConn.SetReadDeadline(deadline)
+		l, rerr := cliReader.ReadBytes('\n')
+		if rerr != nil {
+			t.Fatalf("read stream event: %v", rerr)
+		}
+		var ev deskWatchClipboardMsg
+		if json.Unmarshal(l, &ev) == nil && ev.Type == "clipboard" {
+			gotEv = ev
+			break
+		}
+	}
+	decoded, err := base64.StdEncoding.DecodeString(gotEv.DataB64)
+	if err != nil || gotEv.MIME != desk.ClipboardMIMEText || !bytes.Equal(decoded, []byte("copied-on-remote-mac")) {
+		t.Fatalf("got remote clipboard = (%+v, %q, %v)", gotEv, string(decoded), err)
+	}
+
+	// 2. 观看端通过同一双向控制流写入文本 -> 远端剪贴板同步更新
+	msgBytes, _ := json.Marshal(deskWatchClipboardMsg{
+		Type:    "clipboard",
+		MIME:    desk.ClipboardMIMEText,
+		DataB64: base64.StdEncoding.EncodeToString([]byte("copied-on-viewer-mac")),
+		Hash:    desk.ClipboardHash(desk.ClipboardMIMEText, []byte("copied-on-viewer-mac")),
+	})
+	if _, err := cliConn.Write(append(msgBytes, '\n')); err != nil {
+		t.Fatalf("write viewer clipboard: %v", err)
+	}
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		item, ok := cb.Read()
+		if ok && bytes.Equal(item.Data, []byte("copied-on-viewer-mac")) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if item, ok := cb.Read(); !ok || !bytes.Equal(item.Data, []byte("copied-on-viewer-mac")) {
+		t.Fatalf("remote clipboard not updated, got (%+v, %v)", item, ok)
+	}
+
+	cliConn.Close()
+	select {
+	case err := <-openDone:
+		if err != nil {
+			t.Fatalf("deskWatchOpen exit: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("deskWatchOpen did not exit")
 	}
 }

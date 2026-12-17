@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net"
 	"os/exec"
 	"runtime"
@@ -42,6 +43,9 @@ type deskWatchOpenParams struct {
 	VirtualWidth   int                  `json:"virtualWidth,omitempty"`
 	VirtualHeight  int                  `json:"virtualHeight,omitempty"`
 	VirtualHiDPI   *bool                `json:"virtualHiDPI,omitempty"`
+	HideCursor     bool                 `json:"hideCursor,omitempty"`
+	Audio          bool                 `json:"audio,omitempty"`
+	Clipboard      bool                 `json:"clipboard,omitempty"`
 	ExcludeWindows []uint32             `json:"excludeWindows,omitempty"`
 }
 
@@ -62,7 +66,23 @@ type deskWatchReadyEvent struct {
 	Resolution     bool   `json:"resolution"`
 	InputExt       bool   `json:"inputExt"`
 	VirtualDisplay bool   `json:"virtualDisplay"`
+	Cursor         bool   `json:"cursor"`
+	Audio          bool   `json:"audio"`
+	Clipboard      bool   `json:"clipboard"`
 }
+
+// deskWatchClipboardMsg 在 desk.watch.open 受鉴权双向控制流上传输跨机剪贴板条目（绕过 desktopOperation 缓存与配额）。
+type deskWatchClipboardMsg struct {
+	Type    string `json:"type"`
+	MIME    string `json:"mime"`
+	DataB64 string `json:"dataB64"`
+	Hash    string `json:"hash,omitempty"`
+}
+
+const (
+	deskWatchMaxClientLine = 8 << 20 // 8 MiB（4 MiB PNG 的 Base64 约 5.3 MiB + JSON 封装）
+	deskClipboardPollEvery = 350 * time.Millisecond
+)
 
 // DeskStatusInfo 是 desk.status RPC 返回的脱敏运行诊断快照（供 posse desk status 与排障使用）。
 type DeskStatusInfo struct {
@@ -255,6 +275,8 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 		VirtualWidth:     p.VirtualWidth,
 		VirtualHeight:    p.VirtualHeight,
 		VirtualHiDPI:     hiDPI,
+		HideCursor:       p.HideCursor,
+		CaptureAudio:     p.Audio,
 		ExcludeWindows:   p.ExcludeWindows,
 	}
 
@@ -331,6 +353,9 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 		Resolution:     true,
 		InputExt:       true,
 		VirtualDisplay: true,
+		Cursor:         p.HideCursor,
+		Audio:          p.Audio,
+		Clipboard:      p.Clipboard,
 	}
 	if len(ready.RelayToken) > 0 {
 		readyEv.RelayTokenB64 = base64.StdEncoding.EncodeToString(ready.RelayToken)
@@ -359,14 +384,64 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 		}
 	}
 
+	var cbSync *desk.ClipboardSyncer
+	if p.Clipboard {
+		cbSync = desk.NewClipboardSyncer(d.desk.clipboard)
+		cbSync.SyncInitial()
+		go func() {
+			tick := time.NewTicker(deskClipboardPollEvery)
+			defer tick.Stop()
+			for {
+				select {
+				case <-watchCtx.Done():
+					return
+				case <-ended:
+					return
+				case <-tick.C:
+					item, ok := cbSync.Poll()
+					if !ok {
+						continue
+					}
+					msg := deskWatchClipboardMsg{
+						Type:    "clipboard",
+						MIME:    item.MIME,
+						DataB64: base64.StdEncoding.EncodeToString(item.Data),
+						Hash:    item.Hash,
+					}
+					if err := writeLine(msg); err != nil {
+						cancelWatch()
+						return
+					}
+				}
+			}
+		}()
+	}
+
 	peerClosed := make(chan struct{})
 	go func() {
 		defer close(peerClosed)
-		buf := make([]byte, 32)
+		reader := bufio.NewReaderSize(conn, 64*1024)
 		for {
-			if _, err := conn.Read(buf); err != nil {
+			line, err := readBoundedLine(reader, deskWatchMaxClientLine)
+			if err != nil {
 				return
 			}
+			if cbSync == nil || len(line) == 0 {
+				continue
+			}
+			var msg deskWatchClipboardMsg
+			if json.Unmarshal(line, &msg) != nil || msg.Type != "clipboard" {
+				continue
+			}
+			data, derr := base64.StdEncoding.DecodeString(msg.DataB64)
+			if derr != nil || !desk.ValidateClipboardItem(msg.MIME, data) {
+				continue
+			}
+			cbSync.ApplyRemote(desk.ClipboardItem{
+				MIME: msg.MIME,
+				Data: data,
+				Hash: msg.Hash,
+			})
 		}
 	}()
 
@@ -377,6 +452,24 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 	case <-watchCtx.Done():
 	}
 	return nil
+}
+
+// readBoundedLine 从流中读取一行以 '\n' 结尾的 JSON，单行超过 maxBytes 时直接返回错误防内存膨胀。
+func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, isPrefix, err := r.ReadLine()
+		if err != nil {
+			return nil, err
+		}
+		if len(out)+len(frag) > maxBytes {
+			return nil, io.ErrShortBuffer
+		}
+		out = append(out, frag...)
+		if !isPrefix {
+			return out, nil
+		}
+	}
 }
 
 func desktopCallerClientID(ctx context.Context) (string, bool) {

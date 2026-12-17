@@ -83,7 +83,8 @@ type deskState struct {
 	doneCh    chan struct{} // 当前代次清理协程退出时关闭
 	control   io.Writer     // 正在观看时的加锁控制管道，用于热更新排除窗口
 	statsFn   func() desk.CastStats
-	watch     *deskWatchActive // 当前桌面观看端句柄（手机观看时为 nil）
+	watch     *deskWatchActive      // 当前桌面观看端句柄（手机观看时为 nil）
+	clipboard desk.ClipboardBackend // 仅测试可注入隔离剪贴板后端，nil 时走系统剪贴板
 	// excludeWindows 是本机隐私屏保等需在整屏采集时排除的 CGWindowID，跨重启保留至窗口清除；
 	// sessionExclude 是当前观看会话私有排除列表（如本机环回观看窗），随会话结束/抢占清空。
 	excludeWindows    []uint32
@@ -106,6 +107,8 @@ type deskStartRequest struct {
 	VirtualWidth     int
 	VirtualHeight    int
 	VirtualHiDPI     bool
+	HideCursor       bool
+	CaptureAudio     bool
 	ExcludeWindows   []uint32 // 会话私有排除窗口（如本机环回观看窗）
 }
 
@@ -245,6 +248,12 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		if !req.VirtualHiDPI {
 			args = append(args, "--virtual-hidpi=false")
 		}
+	}
+	if req.HideCursor {
+		args = append(args, "--hide-cursor")
+	}
+	if req.CaptureAudio {
+		args = append(args, "--audio")
 	}
 	// 测试用：在 iOS 模拟器上看时排除模拟器窗口，不然它被录进画面形成回环
 	for _, id := range strings.Split(os.Getenv("POSSE_DESK_EXCLUDE"), ",") {
