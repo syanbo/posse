@@ -126,6 +126,11 @@ func (d *Daemon) deskWatchDrop(ctx context.Context, raw json.RawMessage, conn ne
 		return rpc.Errorf("busy", "another file drop is already in progress")
 	}
 	defer active.dropActive.Store(false)
+	// SF-3-3：将本次拖拽的取消闭包绑定到活跃观看会话，一旦观看结束或被 Force 抢占立刻中断上传并回滚。
+	if !active.registerDropCancel(func() { cancelDrop(); _ = conn.Close() }) {
+		return rpc.Errorf(rpc.CodeReadOnly, "desktop watch session mismatch or inactive")
+	}
+	defer active.clearDropCancel()
 
 	dropDir := strings.TrimSpace(dropDirOverride)
 	if dropDir == "" {
@@ -147,15 +152,18 @@ func (d *Daemon) deskWatchDrop(ctx context.Context, raw json.RawMessage, conn ne
 	_, _ = rand.Read(idRaw[:])
 	dropID := "drop_" + hex.EncodeToString(idRaw[:])
 
-	// 为所有顶层文件/文件夹预先分配不冲突的目标名，防覆盖用户既有文件。
+	// MF-3-1：同批次使用 reservedTops 记录已预留顶层名，防止两个同名冲突项被分配到同一目标名造成静默互覆盖。
+	reservedTops := make(map[string]bool, len(plan.topOrder))
 	topMap := make(map[string]string, len(plan.topOrder))
+	topIndex := make(map[string]int, len(plan.topOrder))
 	topAbsPaths := make([]string, 0, len(plan.topOrder))
 	for _, origTop := range plan.topOrder {
-		allocTop, aerr := desk.AllocateDropTopName(root, origTop)
+		allocTop, aerr := desk.AllocateDropTopName(root, origTop, reservedTops)
 		if aerr != nil {
 			return rpc.Errorf(rpc.CodeInternal, "allocate target name: %v", aerr)
 		}
 		topMap[origTop] = allocTop
+		topIndex[origTop] = len(topAbsPaths)
 		topAbsPaths = append(topAbsPaths, filepath.Join(dropDir, allocTop))
 	}
 
@@ -189,19 +197,20 @@ func (d *Daemon) deskWatchDrop(ctx context.Context, raw json.RawMessage, conn ne
 		if completed {
 			return
 		}
+		// MF-3-1：所有失败回滚均严格经由受限 os.Root 执行，且只清理本次真正创建出的顶层目录/文件。
 		for _, allocTop := range createdTops {
-			_ = os.RemoveAll(filepath.Join(dropDir, allocTop))
+			_ = root.RemoveAll(allocTop)
 		}
 	}
 	defer cleanupPartial()
 
-	remapRel := func(rel string) (allocTop, dstRel string) {
+	remapRel := func(rel string) (origTop, allocTop, dstRel string) {
 		head, tail, hasTail := strings.Cut(rel, "/")
 		allocTop = topMap[head]
 		if !hasTail {
-			return allocTop, allocTop
+			return head, allocTop, allocTop
 		}
-		return allocTop, allocTop + "/" + tail
+		return head, allocTop, allocTop + "/" + tail
 	}
 
 	buf := make([]byte, desk.DropChunkSize)
@@ -214,10 +223,32 @@ func (d *Daemon) deskWatchDrop(ctx context.Context, raw json.RawMessage, conn ne
 			_ = writeEvent(deskWatchDropEvent{Type: "error", DropID: dropID, Message: "transfer cancelled"})
 			return nil
 		}
-		allocTop, dstRel := remapRel(entry.RelPath)
+		origTop, allocTop, dstRel := remapRel(entry.RelPath)
 		dstOS := filepath.FromSlash(dstRel)
 		if entry.IsDir {
-			if err := root.MkdirAll(dstOS, 0o755); err != nil {
+			// 顶层目录用原子 root.Mkdir 独占创建，避免传输前瞬间外部新建同名目录被误并入或误回滚。
+			if dstRel == allocTop {
+				if err := root.Mkdir(dstOS, 0o755); err != nil {
+					if !errors.Is(err, os.ErrExist) {
+						_ = writeEvent(deskWatchDropEvent{Type: "error", DropID: dropID, Message: fmt.Sprintf("create dir: %v", err)})
+						return nil
+					}
+					freshTop, ferr := desk.AllocateDropTopName(root, origTop, reservedTops)
+					if ferr != nil {
+						_ = writeEvent(deskWatchDropEvent{Type: "error", DropID: dropID, Message: fmt.Sprintf("reallocate dir: %v", ferr)})
+						return nil
+					}
+					if merr := root.Mkdir(filepath.FromSlash(freshTop), 0o755); merr != nil {
+						_ = writeEvent(deskWatchDropEvent{Type: "error", DropID: dropID, Message: fmt.Sprintf("create dir: %v", merr)})
+						return nil
+					}
+					allocTop = freshTop
+					topMap[origTop] = freshTop
+					if pos, ok := topIndex[origTop]; ok {
+						topAbsPaths[pos] = filepath.Join(dropDir, freshTop)
+					}
+				}
+			} else if err := root.MkdirAll(dstOS, 0o755); err != nil {
 				_ = writeEvent(deskWatchDropEvent{Type: "error", DropID: dropID, Message: fmt.Sprintf("create dir: %v", err)})
 				return nil
 			}
@@ -243,7 +274,6 @@ func (d *Daemon) deskWatchDrop(ctx context.Context, raw json.RawMessage, conn ne
 			_ = writeEvent(deskWatchDropEvent{Type: "error", DropID: dropID, Message: fmt.Sprintf("open temp file: %v", err)})
 			return nil
 		}
-		markCreatedTop(allocTop)
 
 		hasher := sha256.New()
 		remaining := entry.Size
@@ -299,11 +329,30 @@ func (d *Daemon) deskWatchDrop(ctx context.Context, raw json.RawMessage, conn ne
 			_ = writeEvent(deskWatchDropEvent{Type: "error", DropID: dropID, Message: fmt.Sprintf("checksum mismatch for %s", entry.RelPath)})
 			return nil
 		}
+		// MF-3-1：顶层普通文件在 Rename 前复核目标是否被并发外部进程抢先创建；若冲突则重分配安全名，
+		// 且仅在 Rename 成功之后再登记 markCreatedTop，杜绝覆盖或失败回滚误删外部既有文件。
+		if parentDir == "." || parentDir == "" {
+			if _, lerr := root.Lstat(dstOS); !errors.Is(lerr, os.ErrNotExist) {
+				freshTop, ferr := desk.AllocateDropTopName(root, origTop, reservedTops)
+				if ferr != nil {
+					_ = root.Remove(partOS)
+					_ = writeEvent(deskWatchDropEvent{Type: "error", DropID: dropID, Message: fmt.Sprintf("reallocate target name: %v", ferr)})
+					return nil
+				}
+				allocTop = freshTop
+				dstOS = filepath.FromSlash(freshTop)
+				topMap[origTop] = freshTop
+				if pos, ok := topIndex[origTop]; ok {
+					topAbsPaths[pos] = filepath.Join(dropDir, freshTop)
+				}
+			}
+		}
 		if err := root.Rename(partOS, dstOS); err != nil {
 			_ = root.Remove(partOS)
 			_ = writeEvent(deskWatchDropEvent{Type: "error", DropID: dropID, Message: fmt.Sprintf("finalize file: %v", err)})
 			return nil
 		}
+		markCreatedTop(allocTop)
 		filesDone++
 		lastProgressBytes = bytesDone
 		_ = writeEvent(deskWatchDropEvent{

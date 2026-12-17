@@ -104,13 +104,24 @@ func DefaultDropDir() (string, error) {
 	return filepath.Join(home, "Downloads", DropDirName), nil
 }
 
-// AllocateDropTopName 在受限根目录 root 内为顶层文件或文件夹分配不冲突的安全名称，避免覆盖用户已有文件。
-func AllocateDropTopName(root *os.Root, baseName string) (string, error) {
+// AllocateDropTopName 在受限根目录 root 内为顶层文件或文件夹分配不冲突的安全名称，避免覆盖用户已有文件；
+// 同时核对并登记同批次预留名集合 reserved（MF-3-1），防止单次拖拽内多个同名文件互相覆盖。
+func AllocateDropTopName(root *os.Root, baseName string, reserved map[string]bool) (string, error) {
 	clean, err := SanitizeDropRelPath(baseName)
 	if err != nil || strings.ContainsRune(clean, '/') {
 		return "", fmt.Errorf("invalid top-level drop name %q", baseName)
 	}
-	if _, err := root.Lstat(clean); errors.Is(err, os.ErrNotExist) {
+	isTaken := func(name string) bool {
+		if reserved != nil && reserved[name] {
+			return true
+		}
+		_, lerr := root.Lstat(name)
+		return !errors.Is(lerr, os.ErrNotExist)
+	}
+	if !isTaken(clean) {
+		if reserved != nil {
+			reserved[clean] = true
+		}
 		return clean, nil
 	}
 	ext := path.Ext(clean)
@@ -124,11 +135,52 @@ func AllocateDropTopName(root *os.Root, baseName string) (string, error) {
 			maxStem := max(1, 255-len(ext)-len(fmt.Sprintf(" (%d)", i)))
 			cand = fmt.Sprintf("%s (%d)%s", stem[:min(len(stem), maxStem)], i, ext)
 		}
-		if _, err := root.Lstat(cand); errors.Is(err, os.ErrNotExist) {
+		if !isTaken(cand) {
+			if reserved != nil {
+				reserved[cand] = true
+			}
 			return cand, nil
 		}
 	}
 	return "", fmt.Errorf("too many name collisions for %q", baseName)
+}
+
+func uniqueSegmentName(rawBase string, taken map[string]bool) (string, error) {
+	// 将 macOS Finder 文件名中的冒号（APFS 用 : 存储显示名里的 /）规整为下划线，并避开同级重名。
+	base := strings.TrimSpace(strings.ReplaceAll(rawBase, ":", "_"))
+	if base == "" || base == "." || base == ".." {
+		base = "file"
+	}
+	if len(base) > 255 {
+		ext := path.Ext(base)
+		stem := strings.TrimSuffix(base, ext)
+		maxStem := max(1, 255-len(ext))
+		base = stem[:min(len(stem), maxStem)] + ext
+	}
+	if _, err := SanitizeDropRelPath(base); err != nil {
+		return "", err
+	}
+	if !taken[base] {
+		taken[base] = true
+		return base, nil
+	}
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		stem, ext = base, ""
+	}
+	for i := 2; i <= 9999; i++ {
+		cand := fmt.Sprintf("%s (%d)%s", stem, i, ext)
+		if len(cand) > 255 {
+			maxStem := max(1, 255-len(ext)-len(fmt.Sprintf(" (%d)", i)))
+			cand = fmt.Sprintf("%s (%d)%s", stem[:min(len(stem), maxStem)], i, ext)
+		}
+		if !taken[cand] {
+			taken[cand] = true
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("too many name collisions for %q", rawBase)
 }
 
 // ScanDropPaths 扫描本地拖入的文件或目录，生成安全相对路径清单并计算每个普通文件的 SHA-256。
@@ -141,28 +193,7 @@ func ScanDropPaths(localPaths []string) (entries []DropFileMeta, localByRel map[
 		return nil, nil, 0, 0, fmt.Errorf("too many dropped items (%d > %d)", len(localPaths), MaxDropTopItems)
 	}
 	localByRel = map[string]string{}
-	usedTop := map[string]int{}
-	uniqueTop := func(rawBase string) (string, error) {
-		// 将 macOS 文件名里的冒号等特殊字符规整为安全段名
-		base := strings.TrimSpace(strings.ReplaceAll(rawBase, ":", "_"))
-		if base == "" || base == "." || base == ".." {
-			base = "file"
-		}
-		if _, err := SanitizeDropRelPath(base); err != nil {
-			return "", err
-		}
-		n := usedTop[base]
-		usedTop[base] = n + 1
-		if n == 0 {
-			return base, nil
-		}
-		ext := path.Ext(base)
-		stem := strings.TrimSuffix(base, ext)
-		if stem == "" {
-			stem, ext = base, ""
-		}
-		return fmt.Sprintf("%s (%d)%s", stem, n+1, ext), nil
-	}
+	takenTop := map[string]bool{}
 
 	addRegular := func(rel, abs string, size int64) error {
 		if len(entries) >= MaxDropEntries {
@@ -198,7 +229,7 @@ func ScanDropPaths(localPaths []string) (entries []DropFileMeta, localByRel map[
 			skippedSymlinks++
 			continue
 		}
-		topName, uerr := uniqueTop(filepath.Base(abs))
+		topName, uerr := uniqueSegmentName(filepath.Base(abs), takenTop)
 		if uerr != nil {
 			return nil, nil, 0, skippedSymlinks, uerr
 		}
@@ -212,11 +243,13 @@ func ScanDropPaths(localPaths []string) (entries []DropFileMeta, localByRel map[
 			skippedSymlinks++
 			continue
 		}
-		// 递归扫描目录，始终以 Lstat 跳过符号链接，防止软链越界。
+		// 递归扫描目录，始终以 Lstat 跳过符号链接，并对各层子目录/文件名做一致的冒号规整与同级重名避让（SF-3-3）。
 		if len(entries) >= MaxDropEntries {
 			return nil, nil, 0, skippedSymlinks, fmt.Errorf("drop exceeds max %d entries", MaxDropEntries)
 		}
 		entries = append(entries, DropFileMeta{RelPath: topName, IsDir: true})
+		dirRelMap := map[string]string{abs: topName}
+		takenByDir := map[string]map[string]bool{}
 		err = filepath.WalkDir(abs, func(cur string, d fs.DirEntry, werr error) error {
 			if werr != nil {
 				return werr
@@ -231,12 +264,20 @@ func ScanDropPaths(localPaths []string) (entries []DropFileMeta, localByRel map[
 				}
 				return nil
 			}
-			relOS, rerr := filepath.Rel(abs, cur)
-			if rerr != nil {
-				return rerr
+			parentRel, ok := dirRelMap[filepath.Dir(cur)]
+			if !ok {
+				return fmt.Errorf("missing parent mapping for %q", cur)
 			}
-			rel := topName + "/" + filepath.ToSlash(relOS)
-			rel, serr := SanitizeDropRelPath(rel)
+			sibs := takenByDir[parentRel]
+			if sibs == nil {
+				sibs = map[string]bool{}
+				takenByDir[parentRel] = sibs
+			}
+			segName, uerr := uniqueSegmentName(d.Name(), sibs)
+			if uerr != nil {
+				return uerr
+			}
+			rel, serr := SanitizeDropRelPath(parentRel + "/" + segName)
 			if serr != nil {
 				return serr
 			}
@@ -244,6 +285,7 @@ func ScanDropPaths(localPaths []string) (entries []DropFileMeta, localByRel map[
 				if len(entries) >= MaxDropEntries {
 					return fmt.Errorf("drop exceeds max %d entries", MaxDropEntries)
 				}
+				dirRelMap[cur] = rel
 				entries = append(entries, DropFileMeta{RelPath: rel, IsDir: true})
 				return nil
 			}

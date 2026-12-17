@@ -194,6 +194,94 @@ func TestDeskWatchDropEndToEndAndGuards(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dropRoot, "corrupt.bin")); !os.IsNotExist(err) {
 		t.Fatalf("corrupt.bin should not exist after checksum failure")
 	}
+
+	// 5. MF-3-1：同批次碰撞（hello.txt 与 hello (2).txt 同时到来，磁盘已有 hello.txt + hello (2).txt）
+	// 必须分别落盘为独立不冲突文件，绝不静默互覆盖。
+	batchA := []byte("batch-A")
+	batchB := []byte("batch-B")
+	sumA := sha256.Sum256(batchA)
+	sumB := sha256.Sum256(batchB)
+	srv3, cli3 := net.Pipe()
+	defer cli3.Close()
+	batchParams, _ := json.Marshal(deskWatchDropParams{
+		Desktop: &rpc.DesktopIdentity{ClientID: "cli-drop", InstanceID: "inst-drop", Epoch: 1},
+		WatchID: "dw_test_drop",
+		Files: []desk.DropFileMeta{
+			{RelPath: "hello.txt", Size: int64(len(batchA)), SHA256: hex.EncodeToString(sumA[:])},
+			{RelPath: "hello (2).txt", Size: int64(len(batchB)), SHA256: hex.EncodeToString(sumB[:])},
+		},
+	})
+	done3 := make(chan error, 1)
+	go func() {
+		done3 <- d.deskWatchDrop(context.Background(), batchParams, srv3, bufio.NewReader(srv3))
+		_ = srv3.Close()
+	}()
+	cr3 := bufio.NewReader(cli3)
+	if _, err := cr3.ReadBytes('\n'); err != nil {
+		t.Fatalf("read ready3: %v", err)
+	}
+	go func() {
+		_, _ = cli3.Write(batchA)
+		_, _ = cli3.Write(batchB)
+	}()
+	var ev3 deskWatchDropEvent
+	for {
+		line, rerr := cr3.ReadBytes('\n')
+		if rerr != nil {
+			t.Fatalf("read batch event: %v", rerr)
+		}
+		if json.Unmarshal(line, &ev3) == nil && ev3.Type == "done" {
+			break
+		}
+	}
+	<-done3
+	if len(ev3.SavedPaths) != 2 || ev3.SavedPaths[0] == ev3.SavedPaths[1] {
+		t.Fatalf("same-batch collision produced duplicate paths: %+v", ev3.SavedPaths)
+	}
+	gotA, _ := os.ReadFile(ev3.SavedPaths[0])
+	gotB, _ := os.ReadFile(ev3.SavedPaths[1])
+	if string(gotA) != string(batchA) || string(gotB) != string(batchB) {
+		t.Fatalf("same-batch files corrupted/overwritten: got (%q, %q)", string(gotA), string(gotB))
+	}
+
+	// 6. MF-3-1 + SF-3-3：传输期间外部进程并发创建同名顶层文件，随后因观看会话结束中止传输，
+	// 严禁误删外部文件，且观看取消必须立刻中断在途传输。
+	srv4, cli4 := net.Pipe()
+	defer cli4.Close()
+	cancelParams, _ := json.Marshal(deskWatchDropParams{
+		Desktop: &rpc.DesktopIdentity{ClientID: "cli-drop", InstanceID: "inst-drop", Epoch: 1},
+		WatchID: "dw_test_drop",
+		Files: []desk.DropFileMeta{
+			{RelPath: "external.txt", Size: 1024, SHA256: hex.EncodeToString(sumA[:])},
+		},
+	})
+	done4 := make(chan error, 1)
+	go func() {
+		done4 <- d.deskWatchDrop(context.Background(), cancelParams, srv4, bufio.NewReader(srv4))
+		_ = srv4.Close()
+	}()
+	cr4 := bufio.NewReader(cli4)
+	if _, err := cr4.ReadBytes('\n'); err != nil {
+		t.Fatalf("read ready4: %v", err)
+	}
+	// 传输阻塞期间外部进程抢先创建了 external.txt，随后模拟观看被抢占触发 cancelActiveDrop
+	extPath := filepath.Join(dropRoot, "external.txt")
+	if err := os.WriteFile(extPath, []byte("created-by-user"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.desk.mu.Lock()
+	w := d.desk.watch
+	d.desk.mu.Unlock()
+	w.cancelActiveDrop()
+	select {
+	case <-done4:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected cancelActiveDrop to abort in-flight deskWatchDrop immediately")
+	}
+	extBody, err := os.ReadFile(extPath)
+	if err != nil || string(extBody) != "created-by-user" {
+		t.Fatalf("concurrent external file was damaged/removed by rollback: (%q, %v)", string(extBody), err)
+	}
 }
 
 func TestDeskDirectAllowMethodIncludesWatchDrop(t *testing.T) {

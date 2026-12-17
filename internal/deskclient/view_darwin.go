@@ -851,57 +851,60 @@ func extractDraggedFilePaths(sender objc.ID) []string {
 	if sender == 0 || vAPI.clsString == 0 {
 		return nil
 	}
-	pb := vAPI.getPtr(sender, objc.RegisterName("draggingPasteboard"))
-	if pb == 0 {
-		return nil
-	}
 	var out []string
-	seen := map[string]bool{}
-	add := func(p string) {
-		if p == "" || seen[p] {
+	// NH-3-2：局部自动释放池即时回收大批量拖拽时产生的临时 NSString / NSURL。
+	vAPI.withPool(func() {
+		pb := vAPI.getPtr(sender, objc.RegisterName("draggingPasteboard"))
+		if pb == 0 {
 			return
 		}
-		seen[p] = true
-		out = append(out, p)
-	}
-
-	selStrForType := objc.RegisterName("stringForType:")
-	selURLWithStr := objc.RegisterName("URLWithString:")
-	selFilePathURL := objc.RegisterName("filePathURL")
-	selPath := objc.RegisterName("path")
-	selCount := objc.RegisterName("count")
-	selObjAt := objc.RegisterName("objectAtIndex:")
-
-	if items := vAPI.getPtr(pb, objc.RegisterName("pasteboardItems")); items != 0 {
-		tFileURL := vAPI.makeNSString("public.file-url")
-		n := vAPI.getInt(items, selCount)
-		for i := range n {
-			it := vAPI.objAt(items, selObjAt, i)
-			if it == 0 {
-				continue
+		seen := map[string]bool{}
+		add := func(p string) {
+			if p == "" || seen[p] {
+				return
 			}
-			rawURL := vAPI.initWithObj(it, selStrForType, tFileURL)
-			if rawURL == 0 || vAPI.clsURL == 0 {
-				continue
-			}
-			u := vAPI.initWithObj(vAPI.clsURL, selURLWithStr, rawURL)
-			if u == 0 {
-				continue
-			}
-			if resolved := vAPI.getPtr(u, selFilePathURL); resolved != 0 {
-				u = resolved
-			}
-			add(vAPI.goString(vAPI.getPtr(u, selPath)))
+			seen[p] = true
+			out = append(out, p)
 		}
-	}
-	if len(out) == 0 {
-		if arr := vAPI.initWithObj(pb, objc.RegisterName("propertyListForType:"), vAPI.makeNSString("NSFilenamesPboardType")); arr != 0 {
-			n := vAPI.getInt(arr, selCount)
+
+		selStrForType := objc.RegisterName("stringForType:")
+		selURLWithStr := objc.RegisterName("URLWithString:")
+		selFilePathURL := objc.RegisterName("filePathURL")
+		selPath := objc.RegisterName("path")
+		selCount := objc.RegisterName("count")
+		selObjAt := objc.RegisterName("objectAtIndex:")
+
+		if items := vAPI.getPtr(pb, objc.RegisterName("pasteboardItems")); items != 0 {
+			tFileURL := vAPI.makeNSString("public.file-url")
+			n := vAPI.getInt(items, selCount)
 			for i := range n {
-				add(vAPI.goString(vAPI.objAt(arr, selObjAt, i)))
+				it := vAPI.objAt(items, selObjAt, i)
+				if it == 0 {
+					continue
+				}
+				rawURL := vAPI.initWithObj(it, selStrForType, tFileURL)
+				if rawURL == 0 || vAPI.clsURL == 0 {
+					continue
+				}
+				u := vAPI.initWithObj(vAPI.clsURL, selURLWithStr, rawURL)
+				if u == 0 {
+					continue
+				}
+				if resolved := vAPI.getPtr(u, selFilePathURL); resolved != 0 {
+					u = resolved
+				}
+				add(vAPI.goString(vAPI.getPtr(u, selPath)))
 			}
 		}
-	}
+		if len(out) == 0 {
+			if arr := vAPI.initWithObj(pb, objc.RegisterName("propertyListForType:"), vAPI.makeNSString("NSFilenamesPboardType")); arr != 0 {
+				n := vAPI.getInt(arr, selCount)
+				for i := range n {
+					add(vAPI.goString(vAPI.objAt(arr, selObjAt, i)))
+				}
+			}
+		}
+	})
 	return out
 }
 

@@ -144,7 +144,24 @@ func (dw *deskViewerWindow) runFileDrop(
 		finishNotice(errtext.Text(err))
 		return
 	}
-	topCount := len(paths)
+	// NH-3-1：按实际入列的顶层项计数（自动扣除被跳过的顶层符号链接），反馈数量更准确。
+	topSeen := map[string]bool{}
+	for _, e := range entries {
+		top, _, _ := strings.Cut(e.RelPath, "/")
+		if top != "" {
+			topSeen[top] = true
+		}
+	}
+	topCount := len(topSeen)
+	if topCount == 0 {
+		topCount = len(paths)
+	}
+	dw.mu.Lock()
+	if dw.sessionGen == gen {
+		dw.dropCount = topCount
+	}
+	dw.mu.Unlock()
+	dw.invalidateNotice()
 
 	var ready deskDropReadyResp
 	conn, br, err := cli.Open(ctx, "desk.watch.drop", map[string]any{

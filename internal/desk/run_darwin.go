@@ -713,14 +713,8 @@ func (e *engine) setFPS(fps uint32) {
 		e.logf("frame rate %d: no answer from ScreenCaptureKit", fps)
 		return
 	}
-	e.encMu.Lock()
-	if e.enc != 0 {
-		e.mac.withPool(func() {
-			n := e.mac.numLong(e.mac.clsNumber, e.mac.sel("numberWithLongLong:"), int64(fps))
-			e.mac.vtSet(e.enc, e.mac.keyFPS, uintptr(n))
-		})
-	}
-	e.encMu.Unlock()
+	// SF-3-2：不在 encodeMu 锁外直接调用 vtSet(keyFPS)，仅置 fpsDirty 交由下一帧 encodeFrame 内的 applyStillProfile
+	// 按当前运动/静止状态串行更新，消除与编码器属性设置的并发竞态及静止帧误覆写。
 	e.fpsDirty.Store(true)
 	e.logf("frame rate cap %d", fps)
 }
@@ -927,13 +921,10 @@ func (e *engine) sampleLTRToken(sample uintptr) (int64, bool) {
 	return token, true
 }
 
-// initialBitrate 是新开编码器的码率：父进程设过就沿用它。降、升分辨率和切屏都会重开编码器，
-// 按新画面的起始码率开的话，慢链路上第一个关键帧就大得发不完。
+// initialBitrate 是新开编码器的码率：切屏或自适应缩放重开编码器时延续当前已生效码率（SF-3-2），
+// 避免消费 bitrateSet 标记后回退至初始 PictureBitrate。
 func (e *engine) initialBitrate() uint32 {
-	if e.bitrateSet.Load() {
-		return e.bitrate.Load()
-	}
-	return PictureBitrate(e.width, e.height)
+	return e.currentBitrate()
 }
 
 func (e *engine) currentBitrate() uint32 {

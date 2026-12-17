@@ -165,6 +165,7 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 
 	var prevCancel context.CancelFunc
 	var prevDone chan struct{}
+	var prevWatch *deskWatchActive
 	replacing := false
 
 	d.desk.mu.Lock()
@@ -179,6 +180,7 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 		replacing = d.desk.cancel != nil
 		prevCancel = d.desk.cancel
 		prevDone = d.desk.doneCh
+		prevWatch = d.desk.watch
 		d.desk.takenOver = true
 		d.desk.gen++
 		d.desk.cancel = nil
@@ -196,6 +198,9 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 	d.desk.sessionExclude = desk.NormalizeWindowIDs(req.ExcludeWindows)
 	d.desk.mu.Unlock()
 
+	if prevWatch != nil {
+		prevWatch.cancelActiveDrop()
+	}
 	if prevCancel != nil {
 		prevCancel()
 	}
@@ -480,7 +485,9 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		byUser := isCurrent && d.desk.stopped
 		takenOver := !isCurrent
 		var endSeq uint64
+		var endedWatch *deskWatchActive
 		if isCurrent {
+			endedWatch = d.desk.watch
 			d.desk.viewer, d.desk.locked, d.desk.cancel, d.desk.doneCh, d.desk.control, d.desk.statsFn, d.desk.watch, d.desk.sessionExclude, d.desk.stopped = "", false, nil, nil, nil, nil, nil, nil, false
 			d.desk.congestion = desk.CongestionSnapshot{}
 			for id, ch := range d.desk.dropWaiters {
@@ -491,6 +498,9 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 			endSeq = d.desk.seq
 		}
 		d.desk.mu.Unlock()
+		if endedWatch != nil {
+			endedWatch.cancelActiveDrop()
+		}
 		if isCurrent {
 			d.deskAwake(false)
 			d.deskBroadcast(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: endSeq})

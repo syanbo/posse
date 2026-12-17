@@ -28,6 +28,46 @@ type deskWatchActive struct {
 	clientID   string
 	ready      deskStartReady
 	dropActive atomic.Bool // 限制单观看会话同时最多一个在途跨机拖拽传输
+	dropMu     sync.Mutex
+	dropClosed bool
+	dropCancel context.CancelFunc
+}
+
+func (w *deskWatchActive) registerDropCancel(cancel context.CancelFunc) bool {
+	if w == nil {
+		return false
+	}
+	w.dropMu.Lock()
+	defer w.dropMu.Unlock()
+	if w.dropClosed {
+		return false
+	}
+	w.dropCancel = cancel
+	return true
+}
+
+func (w *deskWatchActive) clearDropCancel() {
+	if w == nil {
+		return
+	}
+	w.dropMu.Lock()
+	w.dropCancel = nil
+	w.dropMu.Unlock()
+}
+
+// cancelActiveDrop 在观看流结束或被 Force 抢占时立即中止该会话在途的跨机拖拽传输（SF-3-3）。
+func (w *deskWatchActive) cancelActiveDrop() {
+	if w == nil {
+		return
+	}
+	w.dropMu.Lock()
+	w.dropClosed = true
+	cancel := w.dropCancel
+	w.dropCancel = nil
+	w.dropMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 type deskWatchOpenParams struct {
@@ -343,6 +383,7 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 	}
 	d.desk.mu.Unlock()
 	defer func() {
+		active.cancelActiveDrop()
 		d.desk.mu.Lock()
 		if d.desk.watch == active {
 			d.desk.watch = nil

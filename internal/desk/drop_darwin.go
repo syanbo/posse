@@ -56,6 +56,7 @@ type dropMacAPI struct {
 
 type activeDropSession struct {
 	panel   objc.ID
+	cleaned bool // 2.5s 超时清理已执行但 CoreDrag 尚未回调 endedAtPoint 时置 true，由 endedAtPoint 负责最终 release(source)
 	done    chan uint64
 	endOnce sync.Once
 	mac     *macAPI
@@ -122,11 +123,15 @@ func (a *dropMacAPI) load(m *macAPI) error {
 					Fn: func(self objc.ID, _ objc.SEL, _ objc.ID, _ dropNSPoint) {
 						dropSessionsM.Lock()
 						st := dropSessions[self]
+						var panel objc.ID
+						if st != nil {
+							panel = st.panel
+						}
 						dropSessionsM.Unlock()
-						if st != nil && st.panel != 0 {
+						if panel != 0 {
 							// 拖拽一启动立刻让透明无焦点面板忽略鼠标并退场，确保后续落点直达下方真实目标窗口。
-							a.sendBool(st.panel, objc.RegisterName("setIgnoresMouseEvents:"), true)
-							a.sendPtr(st.panel, objc.RegisterName("orderOut:"), 0)
+							a.sendBool(panel, objc.RegisterName("setIgnoresMouseEvents:"), true)
+							a.sendPtr(panel, objc.RegisterName("orderOut:"), 0)
 						}
 					},
 				},
@@ -136,14 +141,29 @@ func (a *dropMacAPI) load(m *macAPI) error {
 						dropSessionsM.Lock()
 						st := dropSessions[self]
 						delete(dropSessions, self)
-						dropSessionsM.Unlock()
+						var (
+							panel          objc.ID
+							alreadyCleaned bool
+							macRef         *macAPI
+						)
 						if st != nil {
-							if st.panel != 0 {
-								a.sendPtr(st.panel, objc.RegisterName("orderOut:"), 0)
-							}
+							panel = st.panel
+							st.panel = 0
+							alreadyCleaned = st.cleaned
+							macRef = st.mac
+						}
+						dropSessionsM.Unlock()
+						if panel != 0 {
+							a.sendPtr(panel, objc.RegisterName("orderOut:"), 0)
+						}
+						if st != nil {
 							st.endOnce.Do(func() {
 								st.done <- op
 							})
+						}
+						// MF-3-2：若 2.5s 超时先触发 cleanBlk，source 的 release 被延后到此回调执行，杜绝 CoreDrag 悬垂指针 UAF。
+						if alreadyCleaned && macRef != nil {
+							macRef.release(self, macRef.sel("release"))
 						}
 					},
 				},
@@ -246,11 +266,29 @@ func (e *engine) runFileDrop(req DropRequest) DropResult {
 
 	done := make(chan uint64, 1)
 	started := make(chan bool, 1)
-	var srcObj objc.ID
-	var panelObj objc.ID
+	blkDone := make(chan struct{})
+	var (
+		startMu  sync.Mutex
+		aborted  bool
+		didStart bool
+		srcObj   objc.ID
+		panelObj objc.ID
+	)
 
-	// 必须在主线程创建 NSPanel 并调用 beginDraggingSessionWithItems:event:source:
-	blk := objc.NewBlock(func(objc.Block) {
+	// 必须在主线程创建 NSPanel 并调用 beginDraggingSessionWithItems:event:source:。
+	// MF-3-2：通过 startMu 严密序列化超时取消与 beginDraggingSession 启动边界：
+	// - 若调用方先超时置 aborted=true，晚到的 Block 直接放弃启动并释放局部对象，绝不留孤儿面板/拖放会话；
+	// - 若 Block 先置 didStart=true 并启动拖放，超时分支会同步等 started 并完整走 cleanBlk 清理；
+	// - blkDone 在 Block 完全返回 ObjC 后再由后台协程调用 blk.Release()，零泄漏且零自释放重入。
+	var blk objc.Block
+	blk = objc.NewBlock(func(objc.Block) {
+		defer close(blkDone)
+		startMu.Lock()
+		if aborted {
+			startMu.Unlock()
+			return
+		}
+		startMu.Unlock()
 		e.mac.withPool(func() {
 			dropAPI.ensureDropAppReady(e.mac)
 			if dropAPI.clsPanel == 0 || dropAPI.clsURL == 0 || dropAPI.clsDragItem == 0 || dropAPI.clsEvent == 0 {
@@ -366,6 +404,19 @@ func (e *engine) runFileDrop(req DropRequest) DropResult {
 			}
 
 			src := e.mac.init(e.mac.alloc(objc.ID(dropAPI.srcClass), e.mac.sel("alloc")), e.mac.sel("init"))
+			startMu.Lock()
+			if aborted {
+				startMu.Unlock()
+				dropAPI.sendPtr(panel, objc.RegisterName("orderOut:"), 0)
+				dropAPI.sendVoid(panel, objc.RegisterName("close"))
+				e.mac.release(panel, e.mac.sel("release"))
+				e.mac.release(src, e.mac.sel("release"))
+				started <- false
+				return
+			}
+			didStart = true
+			startMu.Unlock()
+
 			st := &activeDropSession{panel: panel, done: done, mac: e.mac}
 			dropSessionsM.Lock()
 			dropSessions[src] = st
@@ -388,6 +439,7 @@ func (e *engine) runFileDrop(req DropRequest) DropResult {
 				delete(dropSessions, src)
 				dropSessionsM.Unlock()
 				dropAPI.sendPtr(panel, objc.RegisterName("orderOut:"), 0)
+				dropAPI.sendVoid(panel, objc.RegisterName("close"))
 				e.mac.release(panel, e.mac.sel("release"))
 				e.mac.release(src, e.mac.sel("release"))
 				started <- false
@@ -401,32 +453,61 @@ func (e *engine) runFileDrop(req DropRequest) DropResult {
 	})
 	e.mac.perform(e.mac.mainLoop(), e.mac.commonModes, uintptr(blk))
 	e.mac.wake(e.mac.mainLoop())
+	go func() {
+		<-blkDone
+		blk.Release()
+	}()
 
 	okStart := false
 	select {
 	case okStart = <-started:
-		blk.Release()
 	case <-time.After(1500 * time.Millisecond):
-		res.Reason = "main_loop_timeout"
-		return res
+		startMu.Lock()
+		aborted = true
+		alreadyStarted := didStart
+		startMu.Unlock()
+		if !alreadyStarted {
+			res.Reason = "main_loop_timeout"
+			return res
+		}
+		okStart = <-started
 	}
 	if !okStart {
 		res.Reason = "drag_session_unavailable"
 		return res
 	}
 
-	// 后台按真实时间序投递拖动与松手事件，确保下方真实目标窗口收到 draggingEntered -> performDragOperation
+	// SF-3-1：合成鼠标拖动/松手协程监听 stopSynth 并在 runFileDrop 返回前汇合退出，避免提前结束时向实时会话注入迟到事件。
+	stopSynth := make(chan struct{})
+	synthDone := make(chan struct{})
 	go func() {
+		defer close(synthDone)
+		waitStep := func(d time.Duration) bool {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-stopSynth:
+				return false
+			case <-t.C:
+				return true
+			}
+		}
 		nudge := cgPoint{X: cgPt.X + 4, Y: cgPt.Y + 4}
-		time.Sleep(35 * time.Millisecond)
+		if !waitStep(35 * time.Millisecond) {
+			return
+		}
 		in.mu.Lock()
 		in.postMouse(cgMouseLeftDragged, nudge, cgButtonLeft, 1)
 		in.mu.Unlock()
-		time.Sleep(45 * time.Millisecond)
+		if !waitStep(45 * time.Millisecond) {
+			return
+		}
 		in.mu.Lock()
 		in.postMouse(cgMouseLeftDragged, cgPt, cgButtonLeft, 1)
 		in.mu.Unlock()
-		time.Sleep(45 * time.Millisecond)
+		if !waitStep(45 * time.Millisecond) {
+			return
+		}
 		in.mu.Lock()
 		in.postMouse(cgMouseLeftUp, cgPt, cgButtonLeft, 1)
 		in.mu.Unlock()
@@ -439,30 +520,46 @@ func (e *engine) runFileDrop(req DropRequest) DropResult {
 	case <-time.After(2500 * time.Millisecond):
 		timedOut = true
 	}
+	close(stopSynth)
+	<-synthDone
 
-	// 统一在主线程清理 panel 与 source 引用，防止超时泄漏
-	cleanupDone := make(chan struct{}, 1)
-	cleanBlk := objc.NewBlock(func(objc.Block) {
+	// MF-3-2：统一在主线程清理 panel 与 source 引用；
+	// 若 2.5s 超时时 CoreDrag 尚未回调 endedAtPoint（dropSessions[srcObj] 仍在表中），仅置 st.cleaned=true
+	// 把最终 release(srcObj) 交由 endedAtPoint 回调执行，防止释放 CoreDrag 弱持有的 source 引发 UAF。
+	cleanupDone := make(chan struct{})
+	var cleanBlk objc.Block
+	cleanBlk = objc.NewBlock(func(objc.Block) {
+		defer close(cleanupDone)
 		e.mac.withPool(func() {
+			var releaseSrc bool
 			if srcObj != 0 {
 				dropSessionsM.Lock()
-				delete(dropSessions, srcObj)
+				if st, stillActive := dropSessions[srcObj]; stillActive && st != nil {
+					st.panel = 0
+					st.cleaned = true
+				} else {
+					releaseSrc = true
+				}
 				dropSessionsM.Unlock()
-				e.mac.release(srcObj, e.mac.sel("release"))
 			}
 			if panelObj != 0 {
 				dropAPI.sendPtr(panelObj, objc.RegisterName("orderOut:"), 0)
 				dropAPI.sendVoid(panelObj, objc.RegisterName("close"))
 				e.mac.release(panelObj, e.mac.sel("release"))
 			}
+			if releaseSrc {
+				e.mac.release(srcObj, e.mac.sel("release"))
+			}
 		})
-		cleanupDone <- struct{}{}
 	})
 	e.mac.perform(e.mac.mainLoop(), e.mac.commonModes, uintptr(cleanBlk))
 	e.mac.wake(e.mac.mainLoop())
+	go func() {
+		<-cleanupDone
+		cleanBlk.Release()
+	}()
 	select {
 	case <-cleanupDone:
-		cleanBlk.Release()
 	case <-time.After(time.Second):
 	}
 
