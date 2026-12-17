@@ -105,15 +105,20 @@ type engine struct {
 	pendMu sync.Mutex
 	pend   map[uint64]*stamp
 
-	// 最近采到的一帧（retain 着）和它交给的编码器。画面停住后 refine 把它再编几遍补清楚
-	lastMu      sync.Mutex
-	last        uintptr
-	lastSession uintptr
-	lastAt      time.Time
-	refineLeft  int
-	wake        chan struct{}
-	// 采集回调和 refine 都交帧，编号和时间戳要按交的顺序递增
-	encodeMu sync.Mutex
+	// 最近采到的一帧（retain 着）和它交给的编码器。画面停住后 refine 切换至静止收敛档补清文字
+	lastMu          sync.Mutex
+	last            uintptr
+	lastSession     uintptr
+	lastAt          time.Time
+	refineLeft      int
+	refinePass      int
+	wake            chan struct{}
+	congestionLevel atomic.Uint32 // 链路拥塞档位（CtrlCongestion），严重拥塞时跳过静止补帧
+	// 采集回调和 refine 都交帧，编号、时间戳与静止/运动编码配置切换均由 encodeMu 串行保护
+	encodeMu     sync.Mutex
+	stillApplied bool
+	stillSession uintptr
+	fpsDirty     atomic.Bool
 
 	statMu  sync.Mutex
 	samples []time.Duration
@@ -715,6 +720,7 @@ func (e *engine) setFPS(fps uint32) {
 		})
 	}
 	e.encMu.Unlock()
+	e.fpsDirty.Store(true)
 	e.logf("frame rate cap %d", fps)
 }
 
@@ -929,7 +935,21 @@ func (e *engine) initialBitrate() uint32 {
 	return PictureBitrate(e.width, e.height)
 }
 
+func (e *engine) currentBitrate() uint32 {
+	if e.bitrateSet.Load() {
+		return e.bitrate.Load()
+	}
+	if b := e.bitrate.Load(); b > 0 {
+		return b
+	}
+	return PictureBitrate(e.width, e.height)
+}
+
 func (e *engine) applyBitrate(session uintptr, bits uint32) {
+	e.applyBitrateMode(session, bits, false)
+}
+
+func (e *engine) applyBitrateMode(session uintptr, bits uint32, still bool) {
 	if bits < rateFloor {
 		bits = rateFloor
 	}
@@ -942,9 +962,9 @@ func (e *engine) applyBitrate(session uintptr, bits uint32) {
 		if st := m.vtSet(session, m.keyBitrate, uintptr(num)); st != 0 {
 			e.logf("average bitrate rejected (%d)", st)
 		}
-		// 100ms 窗口的字节数 = 码率 / 80。硬件低延迟编码器对关键帧不一定守这个上限，设失败要看得见。
-		bytes := m.numLong(m.clsNumber, m.sel("numberWithLongLong:"), int64(bits)/80)
-		secs := m.numDouble(m.clsNumber, m.sel("numberWithDouble:"), 0.1)
+		limitBytes, windowSecs := dataRateLimitWindow(bits, still)
+		bytes := m.numLong(m.clsNumber, m.sel("numberWithLongLong:"), limitBytes)
+		secs := m.numDouble(m.clsNumber, m.sel("numberWithDouble:"), windowSecs)
 		ids := [2]uintptr{uintptr(bytes), uintptr(secs)}
 		arr := m.arrayCount(m.clsArray, m.sel("arrayWithObjects:count:"), unsafe.Pointer(&ids[0]), 2)
 		st := m.vtSet(session, m.keyLimits, uintptr(arr))
@@ -952,6 +972,33 @@ func (e *engine) applyBitrate(session uintptr, bits uint32) {
 			e.logf("data rate limits rejected (%d)", st)
 		}
 	})
+}
+
+// applyStillProfile 在 encodeMu 内切换 VideoToolbox 的静止文字收敛配置与正常低延迟运动配置。
+func (e *engine) applyStillProfile(session uintptr, still bool) {
+	if e.stillSession != session {
+		e.stillSession = session
+		e.stillApplied = false
+	}
+	dirty := e.fpsDirty.Swap(false)
+	if still == e.stillApplied && !dirty {
+		return
+	}
+	fps := e.fpsCap.Load()
+	if fps == 0 {
+		fps = 60
+	}
+	targetFPS := fps
+	if still {
+		targetFPS = stillRefineFPS(fps)
+	}
+	m := e.mac
+	m.withPool(func() {
+		n := m.numLong(m.clsNumber, m.sel("numberWithLongLong:"), int64(targetFPS))
+		m.vtSet(session, m.keyFPS, uintptr(n))
+	})
+	e.applyBitrateMode(session, e.currentBitrate(), still)
+	e.stillApplied = still
 }
 
 // onSample 收一个样本。stream 是交来样本的流：不是现在这个流的（换屏、缩放后旧流队列里还没跑完的）不编，
@@ -1017,16 +1064,9 @@ func (e *engine) holdEncoderFor(stream uintptr) uintptr {
 	return e.enc
 }
 
-// refineFrames、refineIdle：画面停住后把最后一帧按采集节奏再编 refineFrames 遍。
-// ScreenCaptureKit 画面不变就不交新帧，停下前那帧是动着的时候按每帧的码率预算编的，不补就一直糊着。
-// 编码器拿同一张图对着上一帧的重建结果编残差，一遍比一遍清楚（Sunshine 这类画面不动也照常出帧的，
-// 就是这样变清楚的）：实测 6 Mbps、1920×1080 的文字截图，滚动停下那帧亮度 PSNR 37 dB，
-// 再编 10 遍 42.7、40 遍 47.9，和 20 Mbps 直接编的 48.4 差不多，40 遍共约 300 KB，码率控制照样管着。
+// refineIdle：画面停住后至少等待的静默时长（配合 stillRefineBudget/stillRefineInterval 做静止文字收敛）。
 // 停住的判定至少等 3 个采集间隔：帧率上限降到 10 帧时动着的画面也是 100ms 一帧，插进去补会抢走每帧的预算。
-const (
-	refineFrames = 40
-	refineIdle   = 100 * time.Millisecond
-)
+const refineIdle = 100 * time.Millisecond
 
 func (e *engine) refineWait() time.Duration {
 	fps := e.fpsCap.Load()
@@ -1042,7 +1082,7 @@ func (e *engine) keepLast(img, session uintptr) {
 	e.mac.cfRetain(session)
 	e.lastMu.Lock()
 	oldImg, oldSession := e.last, e.lastSession
-	e.last, e.lastSession, e.lastAt, e.refineLeft = img, session, time.Now(), refineFrames
+	e.last, e.lastSession, e.lastAt, e.refineLeft, e.refinePass = img, session, time.Now(), stillRefineBudget, 0
 	e.lastMu.Unlock()
 	e.dropLast(oldImg, oldSession)
 	select {
@@ -1080,18 +1120,29 @@ func (e *engine) refine() {
 	}
 }
 
-// refineOnce 等一个采集间隔，到了停住的时候补编一遍。还有要补的（包括还没停住）返回 true。
+// refineOnce 等画面真正停住后，按静止收敛节奏切换低 ExpectedFrameRate + 0.25s 突发窗口补清文字。
 func (e *engine) refineOnce() bool {
 	fps := e.fpsCap.Load()
 	if fps == 0 {
 		fps = 60
 	}
+	e.lastMu.Lock()
+	pass := e.refinePass
+	e.lastMu.Unlock()
+	wait := stillRefineInterval(fps, pass)
 	select {
 	case <-e.stop:
 		return false
-	case <-time.After(time.Second / time.Duration(fps)):
+	case <-time.After(wait):
 	}
 	if e.stopping.Load() || e.dropping.Load() {
+		return false
+	}
+	// 严重拥塞时暂停静止文字补帧，优先把带宽留给实时交互画面与恢复包。
+	if CongestionLevel(e.congestionLevel.Load()) >= CongestionSevere {
+		e.lastMu.Lock()
+		e.refineLeft = 0
+		e.lastMu.Unlock()
 		return false
 	}
 	session := e.holdEncoder()
@@ -1117,9 +1168,10 @@ func (e *engine) refineOnce() bool {
 		return false
 	}
 	e.refineLeft--
+	e.refinePass++
 	e.mac.cfRetain(img)
 	e.lastMu.Unlock()
-	e.encode(img, session)
+	e.encodeFrame(img, session, true)
 	e.mac.cfRelease(img)
 	return true
 }
@@ -1138,12 +1190,19 @@ func nextPTS(last, now int64) int64 {
 	return now
 }
 
-// encode 把一帧交给编码器，不管 img 的引用计数。
+// encode 把一帧运动画面交给编码器，不管 img 的引用计数。
 func (e *engine) encode(img, session uintptr) {
+	e.encodeFrame(img, session, false)
+}
+
+// encodeFrame 在 encodeMu 保护下将一帧交给编码器；still=true 时临时切入静止文字收敛档，
+// 运动帧到来时立刻切回低延迟运动档。
+func (e *engine) encodeFrame(img, session uintptr, still bool) {
 	e.encodeMu.Lock()
 	defer e.encodeMu.Unlock()
+	e.applyStillProfile(session, still)
 	if e.bitrateSet.CompareAndSwap(true, false) {
-		e.applyBitrate(session, e.bitrate.Load())
+		e.applyBitrateMode(session, e.bitrate.Load(), still)
 	}
 	now := time.Now()
 	e.lastPTS = nextPTS(e.lastPTS, now.Sub(e.born).Nanoseconds())
@@ -1178,11 +1237,15 @@ func (e *engine) encode(img, session uintptr) {
 	if fps == 0 {
 		fps = 60
 	}
+	frameFPS := fps
+	if still {
+		frameFPS = stillRefineFPS(fps)
+	}
 	var flags uint32
 	var status int32
-	// 时长无效时 DataRateLimits 不生效，第一帧关键帧会远超 100ms 窗口。
+	// 时长无效时 DataRateLimits 不生效，第一帧关键帧会远超窗口上限。
 	if !wantKey && len(acked) == 0 && !st.ltrRefresh {
-		status = e.mac.vtEncode(session, img, cmMake(st.pts, ptsScale), cmMake(1, int32(fps)), 0, uintptr(st.number), &flags)
+		status = e.mac.vtEncode(session, img, cmMake(st.pts, ptsScale), cmMake(1, int32(frameFPS)), 0, uintptr(st.number), &flags)
 	} else {
 		e.mac.withPool(func() {
 			var keys, vals [3]uintptr
@@ -1214,7 +1277,7 @@ func (e *engine) encode(img, session uintptr) {
 			} else if n > 1 {
 				props = uintptr(e.mac.dictN(e.mac.clsDict, e.mac.sel("dictionaryWithObjects:forKeys:count:"), unsafe.Pointer(&vals[0]), unsafe.Pointer(&keys[0]), n))
 			}
-			status = e.mac.vtEncode(session, img, cmMake(st.pts, ptsScale), cmMake(1, int32(fps)), props, uintptr(st.number), &flags)
+			status = e.mac.vtEncode(session, img, cmMake(st.pts, ptsScale), cmMake(1, int32(frameFPS)), props, uintptr(st.number), &flags)
 		})
 	}
 	st.returned.Store(true)
@@ -1645,6 +1708,8 @@ func (e *engine) control() {
 					e.writeDisplays()
 				}()
 			}
+		case CtrlCongestion:
+			e.congestionLevel.Store(uint32(c.Congestion))
 		}
 	}
 }

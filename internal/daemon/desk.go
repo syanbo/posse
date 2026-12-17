@@ -72,19 +72,22 @@ type deskSubscriber struct {
 type deskState struct {
 	takeoverMu sync.Mutex // 串行化启动与 Force 抢占，防并发互相踩踏
 
-	mu        sync.Mutex
-	viewer    string // 正在看的设备名字，空是没人在看
-	locked    bool   // 采集子进程最近报告的 macOS 锁屏状态
-	seq       uint64 // viewer/locked 变更及广播单调序号，供本机 GUI 过滤旧轮询快照
-	gen       uint64 // 活跃观看会话代次，用于 Force 抢占时隔离旧清理协程
-	stopped   bool   // 是桌面手机页点了停止
-	takenOver bool   // 已被新观看端以 Force 抢占接管
-	cancel    context.CancelFunc
-	doneCh    chan struct{} // 当前代次清理协程退出时关闭
-	control   io.Writer     // 正在观看时的加锁控制管道，用于热更新排除窗口
-	statsFn   func() desk.CastStats
-	watch     *deskWatchActive      // 当前桌面观看端句柄（手机观看时为 nil）
-	clipboard desk.ClipboardBackend // 仅测试可注入隔离剪贴板后端，nil 时走系统剪贴板
+	mu         sync.Mutex
+	viewer     string // 正在看的设备名字，空是没人在看
+	locked     bool   // 采集子进程最近报告的 macOS 锁屏状态
+	seq        uint64 // viewer/locked 变更及广播单调序号，供本机 GUI 过滤旧轮询快照
+	gen        uint64 // 活跃观看会话代次，用于 Force 抢占时隔离旧清理协程
+	stopped    bool   // 是桌面手机页点了停止
+	takenOver  bool   // 已被新观看端以 Force 抢占接管
+	cancel     context.CancelFunc
+	doneCh     chan struct{} // 当前代次清理协程退出时关闭
+	control    io.Writer     // 正在观看时的加锁控制管道，用于热更新排除窗口
+	statsFn    func() desk.CastStats
+	congestion desk.CongestionSnapshot // 实时远程桌面链路拥塞状态，供后台大文件上传协同退让
+	pacerOnce  sync.Once
+	pacer      *desk.CongestionPacer
+	watch      *deskWatchActive      // 当前桌面观看端句柄（手机观看时为 nil）
+	clipboard  desk.ClipboardBackend // 仅测试可注入隔离剪贴板后端，nil 时走系统剪贴板
 	// excludeWindows 是本机隐私屏保等需在整屏采集时排除的 CGWindowID，跨重启保留至窗口清除；
 	// sessionExclude 是当前观看会话私有排除列表（如本机环回观看窗），随会话结束/抢占清空。
 	excludeWindows     []uint32
@@ -398,6 +401,13 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 				}
 				d.desk.mu.Unlock()
 			},
+			OnCongestion: func(snap desk.CongestionSnapshot) {
+				d.desk.mu.Lock()
+				if d.desk.gen == myGen {
+					d.desk.congestion = snap
+				}
+				d.desk.mu.Unlock()
+			},
 			OnInput: desk.NewInputForwarderWithHook(control, d.deskOnInputEvents),
 			OnDisplays: func(ds desk.Displays) {
 				notify(mobile.DeskEvent{Type: "displays", Current: ds.Current, Displays: ds.List, Window: ds.Window, Gone: ds.Gone})
@@ -455,6 +465,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		var endSeq uint64
 		if isCurrent {
 			d.desk.viewer, d.desk.locked, d.desk.cancel, d.desk.doneCh, d.desk.control, d.desk.statsFn, d.desk.watch, d.desk.sessionExclude, d.desk.stopped = "", false, nil, nil, nil, nil, nil, nil, false
+			d.desk.congestion = desk.CongestionSnapshot{}
 			d.desk.seq++
 			endSeq = d.desk.seq
 		}
@@ -998,4 +1009,27 @@ func (d *Daemon) deskRelay() deskrelay.Config {
 		log.Printf("desk: %v", err)
 	}
 	return cfg
+}
+
+// deskCongestion 返回当前远程桌面流的实时拥塞快照；无活跃观看会话时返回 CongestionNone。
+func (d *Daemon) deskCongestion() desk.CongestionSnapshot {
+	if d == nil {
+		return desk.CongestionSnapshot{}
+	}
+	d.desk.mu.Lock()
+	snap := d.desk.congestion
+	d.desk.mu.Unlock()
+	return snap
+}
+
+// paceBulkTransfer 在远程桌面流处于拥塞状态时为后台文件保存、图片粘贴与跨机拖拽做协作式带宽退让；
+// 无桌面流或链路顺畅时零阻塞直接返回。
+func (d *Daemon) paceBulkTransfer(ctx context.Context, bytes int) error {
+	if d == nil || bytes <= 0 {
+		return ctx.Err()
+	}
+	d.desk.pacerOnce.Do(func() {
+		d.desk.pacer = desk.NewCongestionPacer(d.deskCongestion)
+	})
+	return d.desk.pacer.Wait(ctx, bytes)
 }

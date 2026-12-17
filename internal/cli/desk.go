@@ -56,6 +56,9 @@ func cmdDeskStatus(e *env, args []string) error {
 			fmt.Fprintf(e.out, "Bitrate: %.2f Mbps\n", float64(st.Bitrate)/1_000_000)
 			fmt.Fprintf(e.out, "RTT: %d ms\n", st.RTTMs)
 			fmt.Fprintf(e.out, "Loss: %.2f%%\n", st.LossRate*100)
+			if st.CongestionLevel > 0 {
+				fmt.Fprintf(e.out, "Congestion: %s\n", st.CongestionLevel.String())
+			}
 			fmt.Fprintf(e.out, "Recovery: resent=%d refused=%d ltr_refresh=%d keyframes=%d drops=%d\n", st.Resent, st.ResendRefused, st.Refreshes, st.Keyframes, st.QueueDrops)
 		}
 	})

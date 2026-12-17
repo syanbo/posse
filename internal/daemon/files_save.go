@@ -66,7 +66,11 @@ func (d *Daemon) filesSave(ctx context.Context, raw json.RawMessage) (any, error
 	version, err := files.WriteFileChecked(ctx, p.Path, p.Expected, func(w io.Writer) error {
 		for offset := 0; offset < len(p.Data); {
 			end := min(offset+(64<<10), len(p.Data))
-			if _, err := w.Write(p.Data[offset:end]); err != nil {
+			chunk := p.Data[offset:end]
+			if err := d.paceBulkTransfer(ctx, len(chunk)); err != nil {
+				return err
+			}
+			if _, err := w.Write(chunk); err != nil {
 				return err
 			}
 			offset = end

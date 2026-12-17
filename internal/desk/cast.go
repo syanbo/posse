@@ -113,31 +113,35 @@ type CastConfig struct {
 	DirectMaxBitrate uint32
 	// OnStatsReady 在 Serve 启动后回传一个线程安全的实时诊断快照读取函数，供 posse desk status 查询。
 	OnStatsReady func(func() CastStats)
+	// OnCongestion 在每次链路拥塞评估变化（或退出清零）时回调，供常驻进程对后台文件/图片上传做拥塞退让。
+	OnCongestion func(CongestionSnapshot)
 }
 
 // CastStats 描述当前远程桌面流媒体发送侧的实时脱敏诊断快照。
 type CastStats struct {
-	Codec         string  `json:"codec"`
-	Width         int     `json:"width,omitempty"`
-	Height        int     `json:"height,omitempty"`
-	FullWidth     int     `json:"fullWidth,omitempty"`
-	FullHeight    int     `json:"fullHeight,omitempty"`
-	FPS           uint32  `json:"fps"`
-	PinnedFPS     uint32  `json:"pinnedFps,omitempty"`
-	Resolution    uint32  `json:"resolution,omitempty"`
-	Scale         uint32  `json:"scale,omitempty"`
-	Bitrate       uint32  `json:"bitrate"`
-	Direct        bool    `json:"direct"`
-	Relay         bool    `json:"relay"`
-	RTTMs         int64   `json:"rttMs,omitempty"`
-	LossRate      float64 `json:"lossRate,omitempty"`
-	Resent        int     `json:"resent"`
-	ResendRefused int     `json:"resendRefused"`
-	Refreshes     int     `json:"refreshes"`
-	Keyframes     int     `json:"keyframes"`
-	QueueDrops    int     `json:"queueDrops"`
-	MaxQueued     int     `json:"maxQueued"`
-	AckedFrame    uint64  `json:"ackedFrame,omitempty"`
+	Codec           string          `json:"codec"`
+	Width           int             `json:"width,omitempty"`
+	Height          int             `json:"height,omitempty"`
+	FullWidth       int             `json:"fullWidth,omitempty"`
+	FullHeight      int             `json:"fullHeight,omitempty"`
+	FPS             uint32          `json:"fps"`
+	PinnedFPS       uint32          `json:"pinnedFps,omitempty"`
+	Resolution      uint32          `json:"resolution,omitempty"`
+	Scale           uint32          `json:"scale,omitempty"`
+	Bitrate         uint32          `json:"bitrate"`
+	Direct          bool            `json:"direct"`
+	Relay           bool            `json:"relay"`
+	RTTMs           int64           `json:"rttMs,omitempty"`
+	LossRate        float64         `json:"lossRate,omitempty"`
+	Congested       bool            `json:"congested,omitempty"`
+	CongestionLevel CongestionLevel `json:"congestionLevel,omitempty"`
+	Resent          int             `json:"resent"`
+	ResendRefused   int             `json:"resendRefused"`
+	Refreshes       int             `json:"refreshes"`
+	Keyframes       int             `json:"keyframes"`
+	QueueDrops      int             `json:"queueDrops"`
+	MaxQueued       int             `json:"maxQueued"`
+	AckedFrame      uint64          `json:"ackedFrame,omitempty"`
 }
 
 // ResolutionChange 的结果只表示控制管道写入结果，采集重建失败仍由观看流报告。
@@ -178,7 +182,7 @@ func Serve(frames io.Reader, control io.Writer, cfg CastConfig) error {
 	}
 	c := &caster{
 		conn: cfg.Conn, sealAEAD: sealAEAD, openAEAD: openAEAD, control: control,
-		onStatus: cfg.OnStatus, onDisplays: cfg.OnDisplays, onWindows: cfg.OnWindows, onInput: cfg.OnInput, verbose: cfg.Verbose, isRelay: cfg.IsRelay,
+		onStatus: cfg.OnStatus, onDisplays: cfg.OnDisplays, onWindows: cfg.OnWindows, onInput: cfg.OnInput, onCongestion: cfg.OnCongestion, verbose: cfg.Verbose, isRelay: cfg.IsRelay,
 		bitrate: start, directCeil: directCeil, fps: 60, autoFPS: 60, pinned: PinnedFPS(int64(cfg.FPS)), fullBit: start, codec: CodecHEVC,
 		resolution: PinnedResolution(int64(cfg.Resolution)),
 		stopped:    make(chan struct{}), quietDeadline: now.Add(helloWait),
@@ -217,6 +221,9 @@ func Serve(frames io.Reader, control io.Writer, cfg CastConfig) error {
 		errRun = c.stopErr
 	}
 	c.stop(errRun)
+	if c.onCongestion != nil {
+		c.onCongestion(CongestionSnapshot{Level: CongestionNone, UpdatedAt: time.Now()})
+	}
 	c.mu.Lock()
 	drops, queued, rate, refreshes, keyframes := c.dropped, c.maxQueued, c.bitrate, c.refreshCount, c.keyframeCount
 	c.mu.Unlock()
@@ -312,6 +319,7 @@ type caster struct {
 	onDisplays         func(Displays)
 	onWindows          func([]byte)
 	onInput            func([]byte) uint64
+	onCongestion       func(CongestionSnapshot)
 	verbose            bool
 	inputAck           uint64
 	peer               net.Addr
@@ -345,6 +353,7 @@ type caster struct {
 	beatCount          uint64
 	curW, curH         int // 当前输出尺寸（经缩放后），mu 保护
 	lastLoss           float64
+	congestion         CongestionSnapshot
 	haveConfig         bool
 	direct             bool   // 手机直连（不经中转）：起始码率和上限放开到 DirectBitrate、rateCeil；mu 保护
 	scale              uint32 // 告诉子进程的长边除数，码率落到 15 帧那档及以下时为 2；fpsMu 保护
@@ -1028,22 +1037,24 @@ func (c *caster) stats() CastStats {
 		codec = "h264"
 	}
 	st := CastStats{
-		Codec:      codec,
-		Width:      c.curW,
-		Height:     c.curH,
-		FullWidth:  c.fullW,
-		FullHeight: c.fullH,
-		FPS:        c.fps,
-		PinnedFPS:  c.pinned,
-		Bitrate:    c.bitrate,
-		Direct:     c.direct,
-		RTTMs:      c.rttEst.Milliseconds(),
-		LossRate:   c.lastLoss,
-		Refreshes:  c.refreshCount,
-		Keyframes:  c.keyframeCount,
-		QueueDrops: c.dropped,
-		MaxQueued:  c.maxQueued,
-		AckedFrame: c.ackedFrame,
+		Codec:           codec,
+		Width:           c.curW,
+		Height:          c.curH,
+		FullWidth:       c.fullW,
+		FullHeight:      c.fullH,
+		FPS:             c.fps,
+		PinnedFPS:       c.pinned,
+		Bitrate:         c.bitrate,
+		Direct:          c.direct,
+		RTTMs:           c.rttEst.Milliseconds(),
+		LossRate:        c.lastLoss,
+		Congested:       c.congestion.Level != CongestionNone,
+		CongestionLevel: c.congestion.Level,
+		Refreshes:       c.refreshCount,
+		Keyframes:       c.keyframeCount,
+		QueueDrops:      c.dropped,
+		MaxQueued:       c.maxQueued,
+		AckedFrame:      c.ackedFrame,
 	}
 	c.mu.Unlock()
 	c.peerMu.Lock()
@@ -1187,8 +1198,26 @@ func (c *caster) onReport(plain []byte) {
 	// 帧率上限降下来以后帧间隔本来就长，和采集节奏的估计比要按上限算，不然把降帧当成排队
 	base := max(c.sendGap, time.Second/time.Duration(max(c.fps, 1)))
 	d := c.rate.add(now, loss, packets, gap, base)
+	var (
+		congChanged bool
+		congSnap    CongestionSnapshot
+	)
 	if d.evaluated {
 		c.lastLoss = d.loss
+		var cutAge time.Duration
+		if !c.rate.lastCut.IsZero() {
+			cutAge = now.Sub(c.rate.lastCut)
+		}
+		level := EvaluateCongestion(d, cutAge)
+		congChanged = level != c.congestion.Level
+		congSnap = CongestionSnapshot{
+			Level:     level,
+			LossRate:  d.loss,
+			QueueMs:   d.queue.Milliseconds(),
+			Bitrate:   d.bitrate,
+			UpdatedAt: now,
+		}
+		c.congestion = congSnap
 	}
 	if d.changed {
 		c.bitrate = d.bitrate
@@ -1202,6 +1231,12 @@ func (c *caster) onReport(plain []byte) {
 	}
 	if !d.evaluated {
 		return
+	}
+	if congChanged && c.control != nil {
+		_ = WriteControl(c.control, Control{Kind: CtrlCongestion, Congestion: congSnap.Level})
+	}
+	if c.onCongestion != nil && (congChanged || congSnap.Level != CongestionNone) {
+		c.onCongestion(congSnap)
 	}
 	action := "hold"
 	if d.changed && d.bitrate < d.from {

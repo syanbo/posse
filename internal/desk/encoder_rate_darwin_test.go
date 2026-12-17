@@ -182,6 +182,48 @@ func TestMovieDuration(t *testing.T) {
 	}
 }
 
+// TestStillRefinementSharpensAndRestoresMotionRate 验证静止文字收敛可切入低帧率大突发档并正常出帧，
+// 随后新运动帧到来时立刻还原运动档且时间戳严格单调递增。
+func TestStillRefinementSharpensAndRestoresMotionRate(t *testing.T) {
+	e := synthEngine(t, 60, 6_000_000)
+	s := newScreenLike(t, e.width, e.height)
+	s.draw(1)
+	e.encodeFrame(s.buf, e.enc, false)
+	if e.stillApplied {
+		t.Fatal("motion frame should keep stillApplied=false")
+	}
+	pts1 := e.lastPTS
+
+	// 连续切入静止文字收敛补编 4 帧
+	for range 4 {
+		time.Sleep(50 * time.Millisecond)
+		e.encodeFrame(s.buf, e.enc, true)
+	}
+	if !e.stillApplied {
+		t.Fatal("expected still refinement to set stillApplied=true")
+	}
+	ptsStill := e.lastPTS
+	if ptsStill <= pts1 {
+		t.Fatalf("still PTS did not advance: %d -> %d", pts1, ptsStill)
+	}
+
+	// 新运动帧到来必须立即切回低延迟运动档
+	s.draw(2)
+	time.Sleep(20 * time.Millisecond)
+	e.encodeFrame(s.buf, e.enc, false)
+	if e.stillApplied {
+		t.Fatal("expected motion frame to restore stillApplied=false")
+	}
+	if e.lastPTS <= ptsStill {
+		t.Fatalf("motion PTS did not advance after still: %d -> %d", ptsStill, e.lastPTS)
+	}
+	e.mac.vtComplete(e.enc, cmTime{})
+	time.Sleep(150 * time.Millisecond)
+	if len(e.got) < 5 {
+		t.Fatalf("expected >= 5 encoded frames across motion->still->motion, got %d", len(e.got))
+	}
+}
+
 // mvhdSeconds 读 QuickTime 文件 moov/mvhd 里的时长。
 func mvhdSeconds(b []byte) (float64, bool) {
 	for i := 0; i+4 <= len(b); {

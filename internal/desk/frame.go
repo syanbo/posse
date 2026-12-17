@@ -232,6 +232,7 @@ const (
 	CtrlVirtualDisplay byte = 14 // 负载 JSON VirtualDisplaySpec：创建/调整/销毁原生虚拟显示器
 	CtrlMatchMode      byte = 15 // 负载 JSON MatchModeRequest：将物理屏或虚拟屏切到目标逻辑分辨率与 HiDPI
 	CtrlRestoreMode    byte = 16 // 负载 JSON RestoreModeRequest：还原已修改的显示器模式
+	CtrlCongestion     byte = 17 // 负载 1 字节 CongestionLevel：通知采集子进程当前链路拥塞档位以抑制静止补帧
 )
 
 // Control 是父进程写给子进程的一条控制。码率只在 CtrlBitrate 时有意义，单位是比特每秒。
@@ -254,6 +255,7 @@ type Control struct {
 	VirtualDisplay *VirtualDisplaySpec
 	MatchMode      *MatchModeRequest
 	RestoreMode    *RestoreModeRequest
+	Congestion     CongestionLevel
 }
 
 // WriteControl 写成 4 字节长度加内容。长度包含类型字节。
@@ -322,6 +324,8 @@ func WriteControl(w io.Writer, c Control) error {
 			return err
 		}
 		body = append([]byte{c.Kind}, raw...)
+	case CtrlCongestion:
+		body = []byte{c.Kind, byte(c.Congestion)}
 	default:
 		body = []byte{c.Kind}
 	}
@@ -429,6 +433,11 @@ func ReadControl(r io.Reader) (Control, error) {
 			return Control{}, err
 		}
 		c.RestoreMode = &req
+	case CtrlCongestion:
+		if len(buf) != 2 {
+			return Control{}, fmt.Errorf("desk: control %d has %d bytes, want 2", c.Kind, len(buf))
+		}
+		c.Congestion = CongestionLevel(buf[1])
 	}
 	return c, nil
 }
