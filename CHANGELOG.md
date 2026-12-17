@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.90
+
+- 升级内置 iOS 插件（`posse.ios` 0.2.0）并支持模拟器与 USB 物理真机全链路研发调试：模拟器对齐右侧快捷工具栏、磁吸外挂窗、本地 `.mov` 录屏、拖媒体进相册、一键打开沙盒、实时日志与测试环境面板（深浅色、状态栏、定位、Face ID、隐私权限、抓包根证书）；USB 真机支持 L1 免签名即插即看 60fps 画面、48kHz 音频、录屏、`.ipa`/`.app` 装包、启停、实时 `syslog`、崩溃日志与开发包沙盒导出，并内嵌自研 Swift `PosseIOSRunner` 提供 L2 画布手势点控、统一 `posse ios` Agent CLI 与 Xcode/钥匙串双源前置体检引导（`runner doctor` / `runner init`）。
+- 新增纯 Go 原生远程桌面与免 SSH QUIC 直连：支持主机端 4K120 硬件编码、HiDPI 虚拟显示器、零延迟本地光标、Opus 系统音频、双向剪贴板防环、钥匙串记住密码与浮层权限/解锁引导，支持离线主机直接打开、跨机原生文件双向拖拽（含远端窗口边缘拖出本机与通知条一键访达显示、静止文字清晰度收敛与后台拥塞退让），以及免 SSH 多流 QUIC 直连、局域网自动发现、跨网段中继 WoL 与内置 Tailscale 代理桥。
+- 完善官方插件更新与日常工作流体验：官方插件支持检查更新、一键更新与构建版本同步，移除设备操控审批弹窗并统一采用磁吸外挂设备窗；定时任务新增复用上次会话开关与自动轮换，接入 Grok 2.x hooks；补齐局部刷脏隔离边界与后台文件/仓库轮询定时续链，并在分支列表隐藏远端已删除且未检出的本地分支。
+
+### English
+
+- Upgraded the built-in iOS plugin (`posse.ios` 0.2.0) for end-to-end iOS Simulator and USB physical iPhone development: Simulators now feature the right-side quick toolbar, snapped companion window, local `.mov` recording, media drag-and-drop to Photos, one-click sandbox container opening, live logs, and a Test Environment panel (appearance, clean status bar, GPS, Face ID, privacy reset, HTTPS root CA); USB physical iPhones support zero-signing L1 60fps mirroring, 48kHz audio, recording, `.ipa`/`.app` install, app launch/stop, live USB syslog, crash logs, and dev container export, plus an embedded self-developed Swift `PosseIOSRunner` for L2 touch control, unified `posse ios` Agent CLI, and Xcode/Keychain preflight onboarding (`runner doctor` / `runner init`).
+- Added native pure-Go Remote Desk and SSH-free QUIC direct connections: delivers 4K120 host encoding, HiDPI virtual displays, zero-latency local cursor rendering, Opus system audio, loop-free bidirectional clipboard sync, Keychain password memory, floating permission/unlock overlays, offline host launch, bidirectional cross-machine native file drag-and-drop (including drag-out from remote window edges with Reveal in Finder, still-text clarity convergence, and congestion pacing), plus multi-stream QUIC direct connect, LAN discovery, cross-subnet relayed WoL, and a built-in Tailscale proxy bridge.
+- Improved official plugin updates and desktop workflow reliability: added official plugin update checks, one-click updates, and build version sync; removed device-control approval prompts in favor of snapped companion windows; added session reuse and auto-rotation to Schedules; added Grok 2.x hooks; tightened reactive dirty-isolation and background file/repo polling chains, and hid un-checked-out local branches already deleted on the remote.
+
 ## 0.1.89
 
 - 重构 Android 真机插件（`posse.android` 0.2.0）并新增弱网模拟与右侧快捷栏：投屏界面新增右侧快捷工具栏（电源、旋转、贴合窗口、息屏控屏、通知栏、音量与声音路由、剪贴板双向同步、触点反馈、设备重启等），内置 HTTP/HTTPS 弱网模拟（预设挡位、可选上游代理串联，关闭时自动恢复），支持局域网无线调试发现、拖拽导入相册/下载/安装 APK、文件管理与应用清理/卸载，以及全局与单设备独立画质预设。
