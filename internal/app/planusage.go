@@ -269,7 +269,7 @@ func (a *app) statusBarView() {
 			a.planButtonReactive()
 		})
 
-		// 右侧主机/设备/手机芯片：仅随全局结构信号更新，不随高频用量/内存/文件轮询重建。
+		// 右侧主机/手机芯片随全局结构信号更新；设备插件芯片独立订阅 deviceSig，避免 device.changed 触发整窗 markDirty。
 		type statusChipsKey struct {
 			rev    uint64
 			theme  *ui.Theme
@@ -280,11 +280,21 @@ func (a *app) statusBarView() {
 		}, func(statusChipsKey) {
 			a.sigs.inBuild++
 			defer func() { a.sigs.inBuild-- }()
-			w := a.statusBarWorkspace()
-			offline := a.remoteOffline()
 			a.hostChip()
-			a.pluginDeviceChip(w)
-			if a.loaded && !offline {
+		})
+		ui.DynamicOn(func() statusChipsKey {
+			return statusChipsKey{rev: a.sigs.deviceSig().Get(), theme: currentTheme(c), locale: c.Locale()}
+		}, func(statusChipsKey) {
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+			a.pluginDeviceChip(a.statusBarWorkspace())
+		})
+		ui.DynamicOn(func() statusChipsKey {
+			return statusChipsKey{rev: a.sigs.track(), theme: currentTheme(c), locale: c.Locale()}
+		}, func(statusChipsKey) {
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
+			if a.loaded && !a.remoteOffline() {
 				a.mobileStatusChip()
 			} else {
 				a.mobile.statusPopOpen = false

@@ -3415,29 +3415,104 @@ func (a *app) newTerminalButton(w *workspace, i int) {
 }
 
 // tabBarButtons 是标签栏右边的按钮组：文件栏的开关；设置里选了标签栏时，前面是分支和 Git 日志（默认在状态栏左端：分支名长时标签栏放不下）。
+// 独立订阅 statusSig（由 markFilesDirty / markStatusDirty 推进），使 GitInTabBar 启用时文件改动与 ahead/behind 刷新不升级为全局 markDirty。
 func (a *app) tabBarButtons(w *workspace) {
-	hasGit := a.state.GitInTabBar && a.gitBranch(w) != ""
-	if hasGit {
+	c := ui.Current()
+	wsID := w.ID
+	type tabGitKey struct {
+		hasGit     bool
+		wsID       string
+		branch     string
+		baseRef    string
+		branchRepo string
+		ahead      int
+		behind     int
+		trAhead    int
+		trBehind   int
+		baseOK     bool
+		baseAhead  int
+		baseBehind int
+		logOpen    bool
+		popOpen    bool
+		chgTotal   int
+		chgConf    int
+		chgAdd     int
+		chgMod     int
+		chgDel     int
+		chgRepos   int
+		panelOpen  bool
+		theme      *ui.Theme
+		locale     string
+	}
+	ui.DynamicOn(func() tabGitKey {
+		a.sigs.statusSig().Get()
+		curW := a.workspace(wsID)
+		k := tabGitKey{
+			theme:  currentTheme(c),
+			locale: c.Locale(),
+		}
+		if curW == nil || !a.state.GitInTabBar {
+			return k
+		}
+		branch := a.gitBranch(curW)
+		if branch == "" {
+			return k
+		}
+		k.hasGit = true
+		k.wsID = curW.ID
+		k.branch = branch
+		k.baseRef = curW.BaseRef
+		k.logOpen = a.logPanelOpen()
+		k.popOpen = a.branchPop != nil && a.branchPop.ws == curW.ID
+		if v := a.files[curW.ID]; v != nil {
+			cs := v.changesSummary()
+			k.chgTotal, k.chgConf, k.chgAdd, k.chgMod, k.chgDel, k.chgRepos = cs.total, cs.conflicts, cs.added, cs.modified, cs.deleted, len(cs.repos)
+			k.panelOpen = a.filesPanelOpen() && a.state.FilesPanelTab == "" && v.side == sideChanges
+			if v.multiRepo() && !v.sameBranch(branch) {
+				k.branchRepo = v.repoName(v.git)
+			}
+			if g := v.git; g != nil {
+				if g.status != nil {
+					k.ahead, k.behind = g.status.Ahead, g.status.Behind
+				}
+				if tr := a.track[trackKey(curW, g.repo)]; tr != nil {
+					k.trAhead, k.trBehind = tr.ahead, tr.behind
+					k.baseOK, k.baseAhead, k.baseBehind = tr.baseOK, tr.base.Ahead, tr.base.Behind
+				}
+			}
+		}
+		return k
+	}, func(k tabGitKey) {
+		if !k.hasGit {
+			return
+		}
+		curW := a.workspace(k.wsID)
+		if curW == nil {
+			return
+		}
+		a.sigs.inBuild++
+		defer func() { a.sigs.inBuild-- }()
 		ui.Row().Style(style.NoShrink(true), style.Gap(2), style.Align(style.Center)).Children(func() {
-			a.branchButton(w)
+			a.branchButton(curW)
 			b := iconButton(iconGitLog, a.withKey(L().GitLogTitle(), "gitLog"))
 			if a.logPanelOpen() {
 				_, p := curPalette()
 				b.Style(style.Background(p.tint))
 			}
 			b.OnClick(func() {
-				a.toggleLogPanel(w)
+				a.toggleLogPanel(curW)
 				a.markDirty()
 			})
-			a.changesButton(w)
+			a.changesButton(curW)
 		})
-	}
+	})
 	// 图片、技能与工具、命令速查跟着会话走，放在终端右上角（sessionButtons）；历史按项目，在文件栏里
 	// 文件栏开关始终浮在工作区右上角（见 main），这里动态订阅文件栏滑移动画连续互补留位，避免收起后与 Git 按钮重叠。
 	ui.Box().Key("files-panel-reserve").Style(
 		style.Width(func() float32 {
+			a.sigs.statusSig().Get()
 			need := buttonBox()
-			if hasGit {
+			if curW := a.workspace(wsID); curW != nil && a.state.GitInTabBar && a.gitBranch(curW) != "" {
 				need += 2
 			}
 			return max(0, need-a.filesPanelSlotWidth())
@@ -3735,9 +3810,10 @@ func (a *app) mainBody(wsID string, ensureSynced func() uint64, panelAnim *ui.An
 				panelHoldSig.Update(func(n uint64) uint64 { return n + 1 })
 			}}
 			type rightPanelKey struct {
-				rev     uint64
-				settled bool
-				theme   *ui.Theme
+				rev      uint64
+				panelRev uint64
+				settled  bool
+				theme    *ui.Theme
 			}
 			var lastKey rightPanelKey
 			var hasKey bool
@@ -3745,13 +3821,14 @@ func (a *app) mainBody(wsID string, ensureSynced func() uint64, panelAnim *ui.An
 			// 面板内右键菜单打开期间暂缓重建，防止悬停或后台刷脏撕毁菜单。
 			ui.DynamicOn(func() rightPanelKey {
 				rev := ensureSynced()
+				panelRev := a.sigs.panelSig().Get()
 				settled := panelAnim.Get() >= 1
 				panelHoldSig.Get()
 				th := curTheme()
 				if hasKey && panelHold.active() && lastKey.theme == th {
 					return lastKey
 				}
-				lastKey = rightPanelKey{rev: rev, settled: settled, theme: th}
+				lastKey = rightPanelKey{rev: rev, panelRev: panelRev, settled: settled, theme: th}
 				hasKey = true
 				return lastKey
 			}, func(k rightPanelKey) {

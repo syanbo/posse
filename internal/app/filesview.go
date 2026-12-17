@@ -525,6 +525,11 @@ func (a *app) isLiveMarkdownDoc(d *fileDoc) bool {
 		d.kind == docText && d.ed.Buffer != nil && d.blame == nil && d.mdPreview() && !d.mdReadOnly && a.canEditDoc(d)
 }
 
+func (a *app) isReadOnlyMarkdownDoc(d *fileDoc) bool {
+	return d != nil && d.hist == nil && d.web == nil && d.comp == nil && d.diff == nil &&
+		d.kind == docText && d.ed.Buffer != nil && d.blame == nil && d.mdPreview() && (d.mdReadOnly || !a.canEditDoc(d))
+}
+
 func isDiffEditorDoc(d *fileDoc) bool {
 	return d != nil && d.hist == nil && d.web == nil && d.comp == nil && d.diff != nil && d.kind == docDiff
 }
@@ -580,7 +585,7 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 		})
 	}
 	type docPaneKey struct {
-		mode       string // "editor" | "mdlive" | "diff" | "other"
+		mode       string // "editor" | "mdlive" | "mdpreview" | "diff" | "other"
 		doc        *fileDoc
 		path       string
 		buf        *editor.Buffer
@@ -615,6 +620,18 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 		if a.isLiveMarkdownDoc(d) {
 			return docPaneKey{
 				mode:   "mdlive",
+				doc:    d,
+				path:   d.path,
+				buf:    d.ed.Buffer,
+				mdSize: a.mdSize(),
+				theme:  curTheme(),
+				locale: c.Locale(),
+			}
+		}
+		if a.isReadOnlyMarkdownDoc(d) {
+			d.syncEditorFromLive()
+			return docPaneKey{
+				mode:   "mdpreview",
 				doc:    d,
 				path:   d.path,
 				buf:    d.ed.Buffer,
@@ -670,6 +687,54 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 				if dNow != d {
 					return
 				}
+				if isFocusedPane() && vNow != nil {
+					vNow.cur = d
+				}
+				if d.focus && isFocusedPane() {
+					d.focus = false
+					scope.Focus()
+				}
+			})
+			ui.Watch(a.sigs.discSig().Get, func(_, _ uint64) {
+				_, _, dNow := resolve()
+				if dNow != d || !d.focus || !isFocusedPane() {
+					return
+				}
+				d.focus = false
+				scope.Focus()
+			})
+			return
+		}
+		if k.mode == "mdpreview" {
+			curW, v, d := resolve()
+			if v == nil || d == nil {
+				a.filesEmpty()
+				return
+			}
+			a.reactive(func() {
+				wNow, vNow, dNow := resolve()
+				if vNow == nil || dNow == nil {
+					return
+				}
+				a.docBar(wNow, vNow, dNow)
+				a.docBanner(dNow)
+			})
+			d.ed.ReadOnly = !a.canEditDoc(d)
+			if isFocusedPane() {
+				v.cur = d
+			}
+			a.watchDocEditorVersion(c, d)
+			a.markdownPreviewWith(curW, d, scope, k.theme, locales.In(k.locale), isFocusedPane)
+			if d.focus && isFocusedPane() {
+				d.focus = false
+				scope.Focus()
+			}
+			ui.Watch(a.sigs.track, func(_, _ uint64) {
+				_, vNow, dNow := resolve()
+				if dNow != d {
+					return
+				}
+				d.ed.ReadOnly = !a.canEditDoc(d)
 				if isFocusedPane() && vNow != nil {
 					vNow.cur = d
 				}
@@ -924,6 +989,7 @@ func (a *app) watchDocEditorVersion(c *ui.Context, d *fileDoc) {
 			first = false
 			return
 		}
+		d.notifyBufEdit()
 		nowMod := d.isModified()
 		nowPreview := d.isPreview()
 		if nowMod != lastMod || nowPreview != lastPreview || d.change != nil {
@@ -1524,37 +1590,158 @@ func isMarkdown(path string) bool {
 // markdownPreview 用历史页的 Markdown 渲染显示文档，只在内容变了之后重新解析。
 // 版心随字号等比放宽，放大后一行的字数不变。
 func (a *app) markdownPreview(w *workspace, d *fileDoc, scope ui.Element) {
-	m := L()
+	c := ui.Current()
+	a.markdownPreviewWith(w, d, scope, currentTheme(c), L(), func() bool { return a.docFocusPane })
+}
+
+// markdownPreviewWith 允许调用方在 ui.DynamicOn 隔离槽中传入已跟踪的主题与语言，
+// 避免无关全局 markDirty 重建只读 Markdown 预览树导致滚动条闪现、表格首帧折行跳动与选区丢失。
+func (a *app) markdownPreviewWith(w *workspace, d *fileDoc, scope ui.Element, t *ui.Theme, m locales.Messages, isFocusedPane func() bool) {
 	wsPath := ""
 	if w != nil {
 		wsPath = w.Path
 	}
-	a.markdownFileView(d, scope, mdView{
-		imgs: a.docImages(d, wsPath),
+	a.markdownFileViewWith(d, scope, mdView{
+		theme: t,
+		msg:   &m,
 		wiki: func(target string) {
 			a.openWiki(m, w, d.path, target)
 			a.markDirty()
 		},
+	}, isFocusedPane, func() *mdImages {
+		return a.docImages(d, wsPath)
 	})
 }
 
 func (a *app) markdownFileView(d *fileDoc, scope ui.Element, view mdView) {
+	a.markdownFileViewWith(d, scope, view, func() bool { return a.docFocusPane }, nil)
+}
+
+func (a *app) markdownFileViewWith(d *fileDoc, scope ui.Element, view mdView, isFocusedPane func() bool, refreshImgs func() *mdImages) {
+	c := ui.Current()
 	f := &d.find
 	view.find, view.size = f, a.mdSize()
+	if refreshImgs != nil {
+		view.imgs = refreshImgs()
+	}
 	box := ui.Box().Style(style.Grow(1)).Focusable().FocusRing(false)
-	// 查找快捷键与关闭焦点归还均落在随子树重建释放的 box 上，既不向持久外层 scope 叠加闭包，
+	// 查找快捷键挂在随视图卸载释放的 box 上，既不向持久外层 scope 叠加闭包，
 	// 也避免技能阅读器等场景关闭查找栏后焦点回到父级导致 ⌘F 死区。
-	f.shortcuts(a, box)
+	box.OnKey(func(k ui.KeyEvent) bool {
+		if a.keyRec != nil {
+			return false
+		}
+		switch {
+		case a.keyIs("editor.find", k.Mods, k.Key):
+			f.open, f.focus, f.scroll = true, true, true
+			a.markDirty()
+			return true
+		case f.open && a.keyIs("editor.findNext", k.Mods, k.Key):
+			f.step(1)
+			a.markDirty()
+			return true
+		case f.open && a.keyIs("editor.findPrevious", k.Mods, k.Key):
+			f.step(-1)
+			a.markDirty()
+			return true
+		}
+		return false
+	})
+	type findShortcutKey struct {
+		open      bool
+		focusPane bool
+	}
+	ui.DynamicOn(func() findShortcutKey {
+		a.sigs.track()
+		return findShortcutKey{open: f.open, focusPane: isFocusedPane != nil && isFocusedPane()}
+	}, func(fk findShortcutKey) {
+		if !fk.focusPane {
+			return
+		}
+		a.bindShortcut("editor.find", func() {
+			if !a.focusInOtherPane() {
+				f.open, f.focus, f.scroll = true, true, true
+			}
+		})
+		if !fk.open {
+			return
+		}
+		a.bindShortcut("editor.findNext", func() {
+			if !a.focusInOtherPane() {
+				f.step(1)
+			}
+		})
+		a.bindShortcut("editor.findPrevious", func() {
+			if !a.focusInOtherPane() {
+				f.step(-1)
+			}
+		})
+	})
+
+	type findSnap struct {
+		open   bool
+		query  string
+		cur    int
+		scroll bool
+	}
+	pageRev := ui.NewSignal(uint64(0))
+	findStatusRev := ui.NewSignal(uint64(0))
+	lastFind := findSnap{open: f.open, query: f.query, cur: f.cur, scroll: f.scroll}
+	lastFindN := f.n
+	lastLoadSeq := d.loadSeq
+	lastImgs := d.mdImgs
+	lastViewGen := a.viewGeneration.Load()
+
+	// 稳定挂载在 DynamicOn 中时，局部感知查找状态变化与磁盘重载/图片缓存换代，不重建外层 ScrollView。
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		dirty := false
+		if refreshImgs != nil {
+			if curGen := a.viewGeneration.Load(); d.loadSeq != lastLoadSeq || d.mdImgs != lastImgs || curGen != lastViewGen || (a.remoteHost() && d.mdImgs != nil && !d.mdImgs.request.current()) {
+				lastLoadSeq, lastViewGen = d.loadSeq, curGen
+				view.imgs = refreshImgs()
+				lastImgs = d.mdImgs
+				dirty = true
+			}
+		}
+		curFind := findSnap{open: f.open, query: f.query, cur: f.cur, scroll: f.scroll}
+		if curFind.open != lastFind.open || (curFind.open && curFind != lastFind) {
+			lastFind = curFind
+			dirty = true
+		}
+		if d.ed.Buffer != nil && d.ed.Buffer.Version() != d.mdVer {
+			dirty = true
+		}
+		if dirty {
+			pageRev.Update(func(n uint64) uint64 { return n + 1 })
+		}
+	})
+
 	box.Children(func() {
-		ui.ScrollView().Key("md:"+d.path).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&d.mdScroll).Children(func() {
+		ui.ScrollView().Key("md:"+d.path).Ref(&d.mdPreviewRef).Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(&d.mdScroll).Children(func() {
 			ui.Row().Style(style.Padding(20, 24, 32, 24), style.Justify(style.Center)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MaxWidth(820*view.size/defaultEditorFontSize)).Selectable().Children(func() {
-					ui.DynamicOn(func() uint64 {
+				col := ui.Column().Style(style.Grow(1), style.Shrink(1), style.MaxWidth(820*view.size/defaultEditorFontSize)).Selectable()
+				colSize := col.Size()
+				view.availWidth = func() float32 {
+					if w := colSize.Peek().Width; w > 0 {
+						d.mdColW = w
+						return w
+					}
+					return d.mdColW
+				}
+				col.Children(func() {
+					type mdPageKey struct {
+						edVer   uint64
+						pageRev uint64
+					}
+					ui.DynamicOn(func() mdPageKey {
+						var edVer uint64
 						if d.ed.Buffer != nil {
-							return d.ed.Version()
+							_ = d.ed.Version()
+							_ = d.bufRevSig().Get()
+							edVer = d.ed.Buffer.Version()
 						}
-						return 0
-					}, func(uint64) {
+						return mdPageKey{edVer: edVer, pageRev: pageRev.Get()}
+					}, func(mdPageKey) {
 						if d.ed.Buffer != nil {
 							if v := d.ed.Buffer.Version(); d.md == nil || v != d.mdVer {
 								d.md, d.mdVer = parseMarkdownDoc(d.ed.Buffer.String()), v
@@ -1563,11 +1750,25 @@ func (a *app) markdownFileView(d *fileDoc, scope ui.Element, view mdView) {
 						f.begin()
 						view.page(d.md)
 						f.end()
+						lastFind = findSnap{open: f.open, query: f.query, cur: f.cur, scroll: f.scroll}
+						if f.open && f.n != lastFindN {
+							lastFindN = f.n
+							c.Post(func() {
+								findStatusRev.Update(func(n uint64) uint64 { return n + 1 })
+							})
+						} else if !f.open {
+							lastFindN = f.n
+						}
 					})
 				})
 			})
 		})
-		f.bar(a, box)
+		a.reactive(func() {
+			if f.open {
+				findStatusRev.Get()
+			}
+			f.bar(a, box)
+		})
 	})
 }
 

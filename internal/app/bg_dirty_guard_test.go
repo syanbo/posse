@@ -1,0 +1,186 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"posse/internal/gitx"
+)
+
+// TestBackgroundGitTraceDoesNotBumpGlobalRev 验证后台 git 命令追踪：
+// 1. 日志浮层未打开时静默记录，不推进全局 rev 也不推进 gitConsoleSig；
+// 2. 日志浮层打开时仅推进 gitConsoleSig，全局 rev 仍零增长。
+func TestBackgroundGitTraceDoesNotBumpGlobalRev(t *testing.T) {
+	a := previewApp(t)
+	prevTrace := gitx.Trace
+	t.Cleanup(func() { gitx.Trace = prevTrace })
+	a.traceGit()
+
+	beforeRev := a.sigs.ensure().Peek()
+	beforeConsole := a.sigs.gitConsoleSig().Peek()
+
+	gitx.Trace(gitx.Run{ID: 101, Op: "status", Dir: "/tmp/repo", Args: []string{"status"}, Start: time.Now(), Done: true})
+	a.runPending()
+
+	if len(a.gitRuns) != 1 || a.gitRuns[0].ID != 101 {
+		t.Fatalf("gitx.Trace did not record run: %+v", a.gitRuns)
+	}
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("closed git console bumped global rev: %d -> %d", beforeRev, got)
+	}
+	if got := a.sigs.gitConsoleSig().Peek(); got != beforeConsole {
+		t.Fatalf("closed git console bumped gitConsoleSig: %d -> %d", beforeConsole, got)
+	}
+
+	a.setLogPanel(true)
+	beforeRev = a.sigs.ensure().Peek()
+	beforeConsole = a.sigs.gitConsoleSig().Peek()
+
+	gitx.Trace(gitx.Run{ID: 102, Op: "status", Dir: "/tmp/repo", Args: []string{"status"}, Start: time.Now(), Done: true})
+	a.runPending()
+
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("open git console bumped global rev: %d -> %d", beforeRev, got)
+	}
+	if got := a.sigs.gitConsoleSig().Peek(); got != beforeConsole+1 {
+		t.Fatalf("open git console did not bump gitConsoleSig: %d -> %d", beforeConsole, got)
+	}
+}
+
+// TestBackgroundGitInTabBarAndScopedSignalsNoRebuild 验证启用 GitInTabBar 后，
+// 仓库改动轮询、分支 ahead/behind 轮询、设备刷新与右侧面板刷新均不推进全局 rev，也不重建主文档视图。
+func TestBackgroundGitInTabBarAndScopedSignalsNoRebuild(t *testing.T) {
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	a.state.GitInTabBar = true
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q", "-b", "main")
+	gitRun(t, root, "config", "user.name", "Test")
+	gitRun(t, root, "config", "user.email", "test@example.com")
+	mdPath := filepath.Join(root, "README.md")
+	if err := os.WriteFile(mdPath, []byte("# 标题\n\n| 列 | 说明 |\n| --- | --- |\n| 1 | 内容描述 |\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "add", "README.md")
+	gitRun(t, root, "commit", "-q", "-m", "init")
+
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	tt := newTester(func() { a.build() }, 1200, 720)
+	v := a.filesFor(w)
+	until(t, tt, "repo and md ready", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdPreviewRef != (ui.Element{}) && v.git.status != nil
+	})
+	settle(tt)
+
+	origRef := v.cur.mdPreviewRef
+	beforeRev := a.sigs.ensure().Peek()
+	beforeStatus := a.sigs.statusSig().Peek()
+
+	// 1. 仓库出现新未跟踪文件并轮询：GitInTabBar 模式下应仅走 markFilesDirty（推进 statusSig/filesSig），不推进全局 rev。
+	if err := os.WriteFile(filepath.Join(root, "extra.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v.git.poll.at = time.Time{}
+	a.pollRepoMode(v.git, true, false)
+	until(t, tt, "git status updated", func() bool {
+		return v.git.status != nil && len(v.git.status.Entries) >= 1
+	})
+	settle(tt)
+
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("GitInTabBar file change bumped global rev: %d -> %d", beforeRev, got)
+	}
+	if got := a.sigs.statusSig().Peek(); got <= beforeStatus {
+		t.Fatalf("GitInTabBar file change did not bump statusSig: %d -> %d", beforeStatus, got)
+	}
+	if v.cur.mdPreviewRef != origRef {
+		t.Fatal("GitInTabBar git status refresh rebuilt read-only markdown preview")
+	}
+
+	// 2. pollTrack 在结果无变化时不得推进全局 rev 也不重建预览。
+	tr := a.pollTrack(w)
+	tr.poll.at = time.Time{}
+	a.pollTrack(w)
+	until(t, tt, "pollTrack done", func() bool { return !tr.poll.busy })
+	settle(tt)
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("pollTrack bumped global rev: %d -> %d", beforeRev, got)
+	}
+	if v.cur.mdPreviewRef != origRef {
+		t.Fatal("pollTrack rebuilt read-only markdown preview")
+	}
+
+	// 3. 设备芯片与右侧抽屉局部信号不推进全局 rev，也不重建主文档视图。
+	beforeDev := a.sigs.deviceSig().Peek()
+	beforePanel := a.sigs.panelSig().Peek()
+	a.markDeviceDirty()
+	a.markRightPanelDirty()
+	tt.Frame()
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("device/right-panel dirty bumped global rev: %d -> %d", beforeRev, got)
+	}
+	if a.sigs.deviceSig().Peek() != beforeDev+1 || a.sigs.panelSig().Peek() != beforePanel+1 {
+		t.Fatal("scoped device/panel signals did not advance")
+	}
+	if v.cur.mdPreviewRef != origRef {
+		t.Fatal("scoped device/panel dirty rebuilt read-only markdown preview")
+	}
+}
+
+// TestBackgroundPrunePanesNoopAndOffBoardDiscNoGlobalRevBump 验证：
+// 1. prunePanes 未发生实际布局清理时返回 false；
+// 2. 不在讨论页时后台仅更新讨论详情（列表未变）只推 discSig，不推全局 rev。
+func TestBackgroundPrunePanesNoopAndOffBoardDiscNoGlobalRevBump(t *testing.T) {
+	a := previewApp(t)
+	w := &a.workspaces[0]
+	a.selected = w.ID
+	a.state.Panes = map[string]layoutState{
+		w.ID: {
+			Root: paneNode{ID: "p1", Tabs: []string{"t-gone"}, Active: "t-gone"},
+		},
+	}
+	now := time.Now()
+	if a.prunePanes(now) {
+		t.Fatal("first prunePanes should only mark grace timestamp and return false")
+	}
+	if a.prunePanes(now.Add(time.Second)) {
+		t.Fatal("prunePanes within grace period should return false")
+	}
+	if !a.prunePanes(now.Add(paneGoneAfter + time.Second)) {
+		t.Fatal("prunePanes after grace period should drop gone tab and return true")
+	}
+
+	// 后台讨论仅更新详情且讨论列表未变时，不在讨论页也不得推进全局 rev。
+	previewDiscussion(a)
+	a.selected = w.ID
+	a.discLoaded = true
+	room := a.disc.d.key
+	a.disc.sel = room
+	gen := a.discGen()
+	beforeRev := a.sigs.ensure().Peek()
+	beforeDisc := a.sigs.discSig().Peek()
+
+	a.applyDiscussions(&discPoll{
+		key:   room,
+		gen:   gen,
+		since: a.disc.d.rev,
+		view: &discView{
+			Delta: true,
+			Live:  map[string]string{"t1": "working"},
+		},
+	})
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("off-board background discussion detail update bumped global rev: %d -> %d", beforeRev, got)
+	}
+	if got := a.sigs.discSig().Peek(); got != beforeDisc+1 {
+		t.Fatalf("off-board background discussion detail update did not bump discSig: %d -> %d", beforeDisc, got)
+	}
+}

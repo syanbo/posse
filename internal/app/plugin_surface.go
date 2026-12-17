@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -908,13 +909,20 @@ func (a *app) refreshPluginDevices() {
 			st.refreshing = false
 			st.lastRefresh = time.Now()
 			if err != nil {
-				st.err = errtext.Text(err)
-				owner.markDirty()
+				nextErr := errtext.Text(err)
+				if st.err != nextErr || st.popOpen {
+					st.err = nextErr
+					owner.markDeviceDirty()
+				}
 				return
 			}
+			next := sortPluginDevices(res.Devices)
+			changed := st.err != "" || !reflect.DeepEqual(st.devices, next)
 			st.err = ""
-			st.devices = sortPluginDevices(res.Devices)
-			owner.markDirty()
+			st.devices = next
+			if changed || st.popOpen {
+				owner.markDeviceDirty()
+			}
 		})
 	}()
 }
@@ -1921,10 +1929,19 @@ func (a *app) pluginDeviceChip(w *workspace) {
 		if st.popOpen {
 			owner.refreshPluginDevices()
 		}
-		owner.markDirty()
+		owner.markDeviceDirty()
 	})
 	ui.Popover(b, popSig, func(_ ui.Element) {
-		owner.reactive(func() {
+		ui.Dynamic(func() {
+			owner.sigs.deviceSig().Get()
+			if ui.InWindow() {
+				wc := ui.Current()
+				_ = currentTheme(wc)
+				_ = reduceMotion(wc)
+				_ = wc.Locale()
+			}
+			owner.sigs.inBuild++
+			defer func() { owner.sigs.inBuild-- }()
 			owner.pluginDevicesPopover(w)
 		})
 	})
@@ -2423,8 +2440,9 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 				owner.drawSurfaceOverlayMarks(s)
 
 				// 仅非右侧栏布局显示顶部浮层 toast（右侧栏布局已在底部状态栏展示，避免重复）
-				owner.reactive(func() {
+				ui.Dynamic(func() {
 					s.trackState()
+					_ = curTheme()
 					s.mu.Lock()
 					isRightRail := s.result.ToolbarLayout == "right"
 					s.mu.Unlock()
@@ -2442,7 +2460,7 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 						toast.Children(func() {
 							smallText(s.status, style.Palette.Text, style.SingleLine(true))
 						})
-						ui.OnCleanup(c.After(250*time.Millisecond, owner.markDirty))
+						ui.OnCleanup(c.After(250*time.Millisecond, func() { s.bumpState(owner) }))
 					} else {
 						s.statusAnimatedUntil = time.Time{}
 					}

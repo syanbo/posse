@@ -377,6 +377,30 @@ func (a *app) filesPanelContentHash(w *workspace, mainRev, filesRev uint64) uint
 		}
 		if v.git != nil {
 			mixStr(v.git.repo)
+			mixBool(baseRepository(w, v))
+			if tr := a.track[trackKey(w, v.git.repo)]; tr != nil {
+				mixU64(uint64(tr.ahead))
+				mixU64(uint64(tr.behind))
+				mixBool(tr.baseOK)
+				mixStr(tr.baseErr)
+				mixStr(tr.basePrediction)
+				mixStr(tr.baseReason)
+				mixU64(uint64(tr.base.Ahead))
+				mixU64(uint64(tr.base.Behind))
+				mixU64(uint64(len(tr.base.Conflicts)))
+			}
+			if bt := v.git.baseTrack; bt != nil {
+				mixStr(bt.ref)
+				mixStr(bt.baseline)
+				mixBool(bt.track.baseOK)
+				mixBool(bt.track.poll.busy)
+				mixStr(bt.track.baseErr)
+				mixStr(bt.track.basePrediction)
+				mixStr(bt.track.baseReason)
+				mixU64(uint64(bt.track.base.Ahead))
+				mixU64(uint64(bt.track.base.Behind))
+				mixU64(uint64(len(bt.track.base.Conflicts)))
+			}
 		}
 		mixU64(uint64(v.ch.tab))
 		mixBool(v.ch.amend)

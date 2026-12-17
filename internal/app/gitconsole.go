@@ -29,9 +29,17 @@ import (
 const gitConsoleMax = 500
 
 // traceGit 读回上次留下的记录，再让 gitx 把命令报给界面线程。
+// 日志浮层未打开时只静默落库，不推进全局 markDirty，避免后台 git 轮询反向引爆整窗刷新。
 func (a *app) traceGit() {
 	a.loadGitRuns()
-	gitx.Trace = func(r gitx.Run) { a.update(func() { a.addGitRun(r) }) }
+	gitx.Trace = func(r gitx.Run) {
+		a.updateScoped(func() {}, func() {
+			a.addGitRun(r)
+			if a.logPanelOpen() {
+				a.markGitConsoleDirty()
+			}
+		})
+	}
 }
 
 func gitConsolePath(home string) string { return filepath.Join(home, "git-console.jsonl") }
@@ -165,7 +173,7 @@ type termGitRun struct {
 
 // addTermRuns 把终端里的命令按时间排进记录。编号取负的序号，和界面的不撞；
 // initial 是窗口打开后第一次取的历史，里面失败的不再标红点。
-func (a *app) addTermRuns(recs []termGitRun, initial bool) {
+func (a *app) addTermRuns(recs []termGitRun, initial bool) bool {
 	var nudgeDirs []string
 	for _, x := range recs {
 		if x.Start.Before(a.state.GitConsoleCleared) {
@@ -200,17 +208,18 @@ func (a *app) addTermRuns(recs []termGitRun, initial bool) {
 		a.gitRuns = slices.Insert(a.gitRuns, i, r)
 	}
 	a.trimGitRuns()
-	a.nudgeReposForDirs(nudgeDirs)
+	return a.nudgeReposForDirs(nudgeDirs)
 }
 
 // nudgeReposForDirs 在终端或手机跑完 git 命令后，让对应仓库下一帧立刻重读状态，不等后台轮询周期。
-func (a *app) nudgeReposForDirs(dirs []string) {
+func (a *app) nudgeReposForDirs(dirs []string) bool {
 	if len(dirs) == 0 || len(a.files) == 0 {
-		return
+		return false
 	}
 	under := func(dir, root string) bool {
 		return root != "" && (dir == root || strings.HasPrefix(dir, root+string(filepath.Separator)))
 	}
+	nudged := false
 	for _, v := range a.files {
 		if v == nil || !v.repos.scanned {
 			continue
@@ -226,6 +235,7 @@ func (a *app) nudgeReposForDirs(dirs []string) {
 			if !matched {
 				continue
 			}
+			nudged = true
 			if g.poll.busy {
 				g.pollAgain = true
 			} else {
@@ -233,6 +243,7 @@ func (a *app) nudgeReposForDirs(dirs []string) {
 			}
 		}
 	}
+	return nudged
 }
 
 // flagConsoleErr 记下 dir 里有没看过的失败命令。
@@ -816,5 +827,13 @@ func (a *app) pollGitTraceRequest(ctx context.Context, seq int64, q appRequest) 
 	initial := !a.traceLoaded
 	a.traceLoaded = true
 	a.traceSeq = res.Seq
-	q.update(func() { a.addTermRuns(res.Records, initial) })
+	q.updateScoped(func() {}, func() {
+		nudged := a.addTermRuns(res.Records, initial)
+		if a.logPanelOpen() {
+			a.markGitConsoleDirty()
+		}
+		if nudged {
+			a.markFilesDirty()
+		}
+	})
 }

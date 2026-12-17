@@ -83,8 +83,9 @@ type fileDocument struct {
 	imgInfo        imageInfo
 	md             []mdBlock
 	mdVer          uint64
-	mdImgs         *mdImages      // 最后一份视图关闭时释放预览图片。
-	liveBuf        *ui.TextBuffer // Markdown 实时编辑共享缓冲区，与 ed.Buffer 双向增量同步
+	bufRev         *ui.Signal[uint64] // 共享缓冲区的编辑代号：任一分栏视图编辑时唤醒同文档只读预览同步
+	mdImgs         *mdImages          // 最后一份视图关闭时释放预览图片。
+	liveBuf        *ui.TextBuffer     // Markdown 实时编辑共享缓冲区，与 ed.Buffer 双向增量同步
 	liveSyncEdVer  uint64
 	liveSyncBufVer uint64
 	liveDoc        *mdLiveDoc
@@ -103,16 +104,18 @@ type fileDoc struct {
 	// transient 是预览标签（照 Orca）：文件树里单击打开，再单击别的文件就被换掉；双击、改了内容就常驻
 	transient bool
 	// ephemeral 是经外部拖入项目 Tab 栏打开的工作区外临时预览文件：不写入 ui.json，重开窗口后不残留
-	ephemeral  bool
-	ed         editor.State
-	iv         imageView
-	vv         videoView
-	preview    bool           // Markdown 和网页处于渲染态（非源码）：打开时默认是，跳到某一行时切回源码
-	mdReadOnly bool           // Markdown 在 preview 为真时，true 为纯只读预览，false 为实时预览编辑
-	mdLive     mdLiveView     // Markdown 实时编辑每视图状态
-	page       *htmlPage      // 网页预览的页面，第一次显示预览时建，关掉标签时销毁
-	mdScroll   ui.ScrollState // 预览的滚动位置：切走后元素状态被回收，回来靠它接着看
-	find       docFind        // Markdown 预览和 Annotate 的查找栏（编辑器有自己的）
+	ephemeral    bool
+	ed           editor.State
+	iv           imageView
+	vv           videoView
+	preview      bool           // Markdown 和网页处于渲染态（非源码）：打开时默认是，跳到某一行时切回源码
+	mdReadOnly   bool           // Markdown 在 preview 为真时，true 为纯只读预览，false 为实时预览编辑
+	mdLive       mdLiveView     // Markdown 实时编辑每视图状态
+	page         *htmlPage      // 网页预览的页面，第一次显示预览时建，关掉标签时销毁
+	mdScroll     ui.ScrollState // 预览的滚动位置：切走后元素状态被回收，回来靠它接着看
+	mdPreviewRef ui.Element     // 只读 Markdown 预览的滚动容器引用，便于测试验证挂载稳定性
+	mdColW       float32        // 只读 Markdown 预览版心上次量到的宽度，重载或切回首帧防表格限宽闪跳
+	find         docFind        // Markdown 预览和 Annotate 的查找栏（编辑器有自己的）
 	// gotoLine、gotoSpan 是加载后要跳到的行（从 1 起）和要选中的字节范围（行内），0 表示不跳
 	gotoLine int
 	gotoSpan [2]int
@@ -152,6 +155,20 @@ func (d *fileDoc) addView(id int) *fileDoc {
 	}
 	d.views = append(d.views, view)
 	return view
+}
+
+func (d *fileDocument) bufRevSig() *ui.Signal[uint64] {
+	if d.bufRev == nil {
+		d.bufRev = ui.NewSignal(uint64(0))
+	}
+	return d.bufRev
+}
+
+func (d *fileDocument) notifyBufEdit() {
+	if d == nil || d.bufRev == nil {
+		return
+	}
+	d.bufRev.Update(func(n uint64) uint64 { return n + 1 })
 }
 
 func (d *fileDoc) documentViews() []*fileDoc {
@@ -1700,7 +1717,9 @@ func (a *app) updateWith(mark func(), notifyAux bool, fn func()) {
 		owner := a.windowOwner()
 		a.win.Update(func() {
 			fn()
-			mark()
+			if mark != nil {
+				mark()
+			}
 			if notifyAux && owner != nil {
 				if owner.settings.win != nil {
 					owner.settings.win.Invalidate()
@@ -1715,7 +1734,9 @@ func (a *app) updateWith(mark func(), notifyAux bool, fn func()) {
 	a.pendingMu.Lock()
 	a.pending = append(a.pending, func() {
 		fn()
-		mark()
+		if mark != nil {
+			mark()
+		}
 	})
 	a.pendingMu.Unlock()
 	if c := a.sigs.postCtx.Load(); c != nil {

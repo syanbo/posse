@@ -699,77 +699,90 @@ func (r mdView) media(b mdBlock) {
 // 包在链接里的图片点了打开链接。
 func (r mdView) image(im *mdImg, link string, alone bool) {
 	c := ui.Current()
-	t := currentTheme(c)
-	var e mdImgEntry
-	if r.imgs != nil {
-		e = r.imgs.get(im.src)
+	t := r.themeOf(c)
+	type mdImgKey struct {
+		src    ui.ImageSource
+		w, h   float32
+		hasErr bool
+		done   bool
 	}
-	var el ui.Element
-	if e.src == nil {
-		label := im.alt
-		if label == "" {
-			label = L().MarkdownImage()
-		}
-		el = ui.Row().Style(mygostyle.Padding(r.gapEm(2), r.gapEm(8)), mygostyle.Radius(rSmall), mygostyle.Background(codeBackground(t)), mygostyle.Shrink(1)).Children(func() {
-			ui.Text(label).Style(mygostyle.FontSize(r.small()), mygostyle.TextColor(mygostyle.Palette.TextMuted))
-		})
-		if e.err != nil {
-			el.Tooltip(im.src)
-		}
-	} else {
-		var imgEl *ui.ImageElement
-		switch src := e.src.(type) {
-		case *ui.Bitmap:
-			imgEl = ui.Image(src)
-		case *ui.SVG:
-			imgEl = ui.Image(src)
-		default:
-			imgSrc := e.src
-			imgEl = ui.Image(func() ui.ImageSource { return imgSrc })
-		}
-		img := imgEl.Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.Shrink(1))
-		w, h := e.w, e.h
-		switch {
-		case im.width.pct:
-			img.Style(mygostyle.Width(mygostyle.Percent(im.width.v)))
-			w = 0
-		case im.width.v > 0:
-			if im.height.v > 0 && !im.height.pct {
-				h = im.height.v * w / im.width.v
+	render := func(k mdImgKey) {
+		var el ui.Element
+		if k.src == nil {
+			label := im.alt
+			if label == "" {
+				label = r.msgOf().MarkdownImage()
 			}
-			w = im.width.v
-		case im.height.v > 0 && !im.height.pct && h > 0:
-			w = w * im.height.v / h
-		}
-		switch {
-		case w > 0 && alone:
-			// 定宽的元素在窄的分栏里缩不下去，会把整列撑宽：改成铺满一行、最宽到原图
-			img.Style(mygostyle.Width(mygostyle.Percent(100)), mygostyle.MaxWidth(w))
-		case w > 0:
-			img.Style(mygostyle.Width(w))
-		}
-		if e.w > 0 && e.h > 0 {
-			ratio := e.w / e.h
-			if im.width.v > 0 && !im.width.pct && im.height.v > 0 && !im.height.pct {
-				ratio = im.width.v / im.height.v
+			el = ui.Row().Style(mygostyle.Padding(r.gapEm(2), r.gapEm(8)), mygostyle.Radius(rSmall), mygostyle.Background(codeBackground(t)), mygostyle.Shrink(1)).Children(func() {
+				ui.Text(label).Style(mygostyle.FontSize(r.small()), mygostyle.TextColor(mygostyle.Palette.TextMuted))
+			})
+			if k.hasErr {
+				el.Tooltip(im.src)
 			}
-			img.Style(mygostyle.Height(mygostyle.Auto), mygostyle.AspectRatio(ratio))
+		} else {
+			var imgEl *ui.ImageElement
+			switch src := k.src.(type) {
+			case *ui.Bitmap:
+				imgEl = ui.Image(src)
+			case *ui.SVG:
+				imgEl = ui.Image(src)
+			default:
+				imgSrc := k.src
+				imgEl = ui.Image(func() ui.ImageSource { return imgSrc })
+			}
+			img := imgEl.Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.Shrink(1))
+			w, h := k.w, k.h
+			switch {
+			case im.width.pct:
+				img.Style(mygostyle.Width(mygostyle.Percent(im.width.v)))
+				w = 0
+			case im.width.v > 0:
+				if im.height.v > 0 && !im.height.pct {
+					h = im.height.v * w / im.width.v
+				}
+				w = im.width.v
+			case im.height.v > 0 && !im.height.pct && h > 0:
+				w = w * im.height.v / h
+			}
+			switch {
+			case w > 0 && alone:
+				// 定宽的元素在窄的分栏里缩不下去，会把整列撑宽：改成铺满一行、最宽到原图
+				img.Style(mygostyle.Width(mygostyle.Percent(100)), mygostyle.MaxWidth(w))
+			case w > 0:
+				img.Style(mygostyle.Width(w))
+			}
+			if k.w > 0 && k.h > 0 {
+				ratio := k.w / k.h
+				if im.width.v > 0 && !im.width.pct && im.height.v > 0 && !im.height.pct {
+					ratio = im.width.v / im.height.v
+				}
+				img.Style(mygostyle.Height(mygostyle.Auto), mygostyle.AspectRatio(ratio))
+			}
+			if im.alt != "" {
+				img.Label(im.alt)
+			}
+			if im.title != "" {
+				img.Tooltip(im.title)
+			}
+			el = img
 		}
-		if im.alt != "" {
-			img.Label(im.alt)
+		if open := r.localLink(link); open != nil {
+			el.Style(mygostyle.Cursor(mygostyle.CursorPointer)).OnClick(open)
+		} else if webURL(link) {
+			el.Style(mygostyle.Cursor(mygostyle.CursorPointer)).OnClick(func() {
+				c.OpenURL(link)
+			})
 		}
-		if im.title != "" {
-			img.Tooltip(im.title)
-		}
-		el = img
 	}
-	if open := r.localLink(link); open != nil {
-		el.Style(mygostyle.Cursor(mygostyle.CursorPointer)).OnClick(open)
-	} else if webURL(link) {
-		el.Style(mygostyle.Cursor(mygostyle.CursorPointer)).OnClick(func() {
-			c.OpenURL(link)
-		})
+	if r.imgs == nil {
+		render(mdImgKey{})
+		return
 	}
+	// 每张图片在独立 DynamicOn 槽内订阅 mdImages.rev，异步解码完成时只原地替换该图片节点，不重建整篇文档。
+	ui.DynamicOn(func() mdImgKey {
+		e := r.imgs.get(im.src)
+		return mdImgKey{src: e.src, w: e.w, h: e.h, hasErr: e.err != nil, done: e.done}
+	}, render)
 }
 
 // grid 搭 HTML 表格：列宽照 width 写的（百分比按比例分，像素固定），没写的平分剩下的；
@@ -779,7 +792,7 @@ func (r mdView) grid(g *mdGrid) {
 	if g.cols == 0 {
 		return
 	}
-	t := currentTheme(c)
+	t := r.themeOf(c)
 	tracks := make([]mygostyle.Track, g.cols)
 	var pct float32
 	free := 0
@@ -828,7 +841,9 @@ func (r mdView) grid(g *mdGrid) {
 				if stripe(ri, head) {
 					box.Style(mygostyle.Background(codeBackground(t)))
 				}
-				box.Children(func() { r.page(cell.blocks) })
+				inner := r
+				inner.availWidth = nil
+				box.Children(func() { inner.page(cell.blocks) })
 			}
 		}
 	})
@@ -853,7 +868,7 @@ func (r mdView) details(b mdBlock) {
 			summary := b.inlines
 			if summary == nil {
 				// 没写 <summary> 的照浏览器写"详细信息"
-				summary = []mdInline{{text: L().MarkdownDetails()}}
+				summary = []mdInline{{text: r.msgOf().MarkdownDetails()}}
 			}
 			r.inline(summary).Style(mygostyle.FontSize(r.body()), mygostyle.LineHeight(r.lead())).Unselectable()
 		})

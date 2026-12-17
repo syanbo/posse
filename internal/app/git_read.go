@@ -261,7 +261,7 @@ func (a *app) pollTargetRepo(g *gitState, full bool) {
 			}
 			branchChanged := old == nil || (out.Status != nil && old.Head != out.Status.Head)
 			branchPopOpen := a.branchPop != nil && a.branchPop.ws == g.v.wsID
-			if a.state.GitInTabBar || branchChanged || branchPopOpen {
+			if branchChanged || branchPopOpen {
 				a.markDirty()
 			} else {
 				a.markFilesDirty()

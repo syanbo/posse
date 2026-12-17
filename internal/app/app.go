@@ -990,7 +990,11 @@ func (a *app) refreshRequest(q appRequest) {
 	force := a.pollForce.Swap(false)
 	if !force && !changed && a.lastPoll != nil && samePoll(a.lastPoll, &r) {
 		if r.err == "" && a.paneDue.Load() {
-			q.update(func() { a.prunePanes(time.Now()) })
+			q.updateScoped(func() {}, func() {
+				if a.prunePanes(time.Now()) {
+					a.markDirty()
+				}
+			})
 		}
 		return
 	}
@@ -1013,7 +1017,11 @@ func (a *app) refreshRequest(q appRequest) {
 			a.selfKB, a.termKB = r.selfKB, r.termKB
 		})
 		if a.paneDue.Load() {
-			q.update(func() { a.prunePanes(time.Now()) })
+			q.updateScoped(func() {}, func() {
+				if a.prunePanes(time.Now()) {
+					a.markDirty()
+				}
+			})
 		}
 		return
 	}

@@ -874,11 +874,7 @@ func (a *app) applyDiscussions(p *discPoll) {
 		return
 	}
 	if viewApplied {
-		if isDiscKey(a.selected) {
-			a.markDiscDirty()
-		} else {
-			a.markDirty()
-		}
+		a.markDiscDirty()
 	}
 }
 

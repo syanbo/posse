@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -70,18 +71,24 @@ func (a *app) pollUsage(cur *terminalInfo) {
 			found = true
 			data, err = scanner.Scan()
 		}
-		a.update(func() {
+		a.updateScoped(func() {}, func() {
 			u := &a.usage
 			if u.version != version {
 				return
 			}
 			u.poll.done()
-			u.scanner, u.found = scanner, found
-			u.err = ""
+			nextErr := ""
 			if err != nil {
-				u.err = errtext.Text(err)
-			} else {
+				nextErr = errtext.Text(err)
+			}
+			changed := u.found != found || u.err != nextErr || (err == nil && !reflect.DeepEqual(u.data, data))
+			u.scanner, u.found = scanner, found
+			u.err = nextErr
+			if err == nil {
 				u.data = data
+			}
+			if changed {
+				a.markRightPanelDirty()
 			}
 		})
 	}()

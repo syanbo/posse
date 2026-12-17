@@ -80,13 +80,14 @@ func (a *app) loadTargetBase(w *workspace, v *filesView, g *gitState) {
 	s := g.baseTrack
 	r, id, base, previous, old := a.request(), g.identity, s.ref, s.baseline, s.result
 	s.request, s.resume, s.track.poll.busy = r, false, true
-	runGitRead(a, &s.read, r,
+	runGitReadWith(a, &s.read, r, func() {},
 		func(ctx context.Context) (rpc.GitDivergenceResult, error) {
 			return r.client.GitDivergence(ctx, rpc.GitDivergenceParams{Path: g.repo, Expected: id, BaseRef: base, PreviousBaseline: previous})
 		},
 		func(out rpc.GitDivergenceResult, err error) {
 			s.track.poll.done()
 			if !a.targetBaseCurrent(r, v, g, s) || g.identity != id {
+				a.markFilesDirty()
 				return
 			}
 			if err == nil && out.Unchanged && (!s.track.baseOK || previous == "" || out.Baseline != previous || out.Head != old.Head || out.Base != old.Base) {
@@ -95,17 +96,27 @@ func (a *app) loadTargetBase(w *workspace, v *filesView, g *gitState) {
 			if err != nil {
 				s.track.baseErr = errtext.Text(err)
 				a.err = s.track.baseErr
+				a.markDirty()
 				return
 			}
 			if !a.targetGitIdentity(g, out.Identity) {
 				return
 			}
+			changed := !s.track.baseOK || s.track.baseErr != "" || !out.Unchanged
 			if !out.Unchanged {
 				s.result = out.DivergenceRead
 				s.track.base = gitx.Divergence{Head: out.Head, Base: out.Base, Ahead: out.Ahead, Behind: out.Behind, Conflicts: out.Conflicts}
 				s.track.basePrediction, s.track.baseReason = out.Prediction, out.Reason
 			}
 			s.baseline, s.track.baseOK, s.track.baseErr = out.Baseline, true, ""
+			if !changed {
+				return
+			}
+			if a.branchPop != nil && a.branchPop.ws == v.wsID {
+				a.markDirty()
+			} else {
+				a.markFilesDirty()
+			}
 		},
 	)
 }

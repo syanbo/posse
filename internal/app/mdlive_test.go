@@ -6,10 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"posse/internal/files"
+	"posse/internal/skills"
 	"posse/locales"
 )
 
@@ -1241,5 +1243,175 @@ func TestDocFindEscapeFocusReturnAndNoDeadzone(t *testing.T) {
 	tt.Frame()
 	if !d.find.open {
 		t.Fatal("Cmd+F after Escape failed to reopen find bar in read-only markdown (focus deadzone)")
+	}
+}
+
+func TestReadOnlyMarkdownPreviewNoRebuildAndNoTableBounce(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "QA.md")
+	if err := os.WriteFile(filepath.Join(root, "dot.png"), historyImagePNG(t, 4, 4), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	b.WriteString("# iOS / App Store 合规能力融合 QA 验收报告\n\n")
+	b.WriteString("## 验收矩阵总览\n\n")
+	b.WriteString("| 验收项 | 结论 | 关键耗时 | 核心实测结果 |\n")
+	b.WriteString("| --- | --- | --- | --- |\n")
+	b.WriteString("| 1. Git 基线保护 | PASS | - | 验收前后 git status -sb 完全一致（31 项 M，7 项 ??） |\n")
+	b.WriteString("| 2. 静态分析与竞态测试 | PASS | 0.286s + 56.829s | go vet 零告警；7 个测试包 -race 全通过，实包样本未跳过 |\n")
+	b.WriteString("| 3. 无 CGO 构建与依赖核验 | PASS | 1.893s + 0.289s | 双二进制均仅链接 4 个系统库，无第三方动态库依赖 |\n")
+	b.WriteString("| 4. CLI 端到端 | PASS | 4.8s / 18s / 8ms | 单双包/纯源码/脱敏/软链隔离/模板与防误覆盖全通过 |\n\n")
+	b.WriteString("## 逐项实测证据\n\n")
+	b.WriteString("![ok](dot.png)\n\n")
+	for i := range 35 {
+		b.WriteString("- 实测条目 ")
+		b.WriteString(strings.Repeat("证据内容", 6))
+		b.WriteRune(rune('A' + i%26))
+		b.WriteString("\n")
+	}
+	if err := os.WriteFile(mdPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	tt := newTester(func() { a.build() }, 1280, 720)
+	v := a.filesFor(w)
+	until(t, tt, "md preview loaded", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdReadOnly && v.cur.mdPreviewRef != (ui.Element{})
+	})
+	d := v.cur
+	if entry := waitHistoryImage(t, d.mdImgs, "dot.png"); entry.err != nil || entry.w != 4 || entry.h != 4 {
+		t.Fatalf("preview image load failed: %+v", entry)
+	}
+	settle(tt)
+
+	origRef := d.mdPreviewRef
+	// 滚到表格下方，使「逐项实测证据」位于视口内且表格在视口上方：若表格首帧退化为 360px 限宽折行，下方标题会立刻下跳一帧再弹回。
+	tt.Scroll(origRef.Bounds().Center(), 0, 320)
+	settle(tt)
+	if d.mdScroll.PeekY() <= 0 {
+		t.Fatalf("expected preview scrolled down, got y=%v", d.mdScroll.PeekY())
+	}
+	baseRect, ok := tt.Find("逐项实测证据")
+	if !ok {
+		t.Fatal("section heading not found after scroll")
+	}
+
+	// 1. 连续多轮无关全局 markDirty（模拟后台状态轮询）：不得重建 ScrollView，标题 Y 坐标不得跳动。
+	for i := range 5 {
+		a.markDirty()
+		tt.Frame()
+		if d.mdPreviewRef != origRef {
+			t.Fatalf("tick %d: unrelated markDirty rebuilt read-only markdown ScrollView", i)
+		}
+		got, ok := tt.Find("逐项实测证据")
+		if !ok || got.Y != baseRect.Y {
+			t.Fatalf("tick %d: heading bounced on markDirty: got=%+v wantY=%v", i, got, baseRect.Y)
+		}
+	}
+
+	// 2. 打开查找栏输入关键词并关闭：外层 ScrollView 保持稳定，且首帧/次帧表格宽度一致不引发下方标题跳动。
+	d.find.open, d.find.query, d.find.scroll = true, "实测条目", false
+	a.markDirty()
+	tt.Frame()
+	if d.mdPreviewRef != origRef {
+		t.Fatal("opening find rebuilt read-only markdown ScrollView")
+	}
+	if d.find.n != 35 {
+		t.Fatalf("read-only markdown find hits = %d, want 35", d.find.n)
+	}
+	frame1, ok := tt.Find("逐项实测证据")
+	if !ok || frame1.Y != baseRect.Y {
+		t.Fatalf("heading jumped on find frame 1: got=%+v wantY=%v", frame1, baseRect.Y)
+	}
+	tt.Frame()
+	frame2, ok := tt.Find("逐项实测证据")
+	if !ok || frame2.Y != baseRect.Y {
+		t.Fatalf("heading jumped on find frame 2: got=%+v wantY=%v", frame2, baseRect.Y)
+	}
+	d.find.open = false
+	a.markDirty()
+	settle(tt)
+	if d.mdPreviewRef != origRef {
+		t.Fatal("closing find rebuilt read-only markdown ScrollView")
+	}
+
+	// 3. 模拟外部修改缓冲区重新解析文档（生成全新 mdTableSize）：借助版心宽度兜底，首帧与次帧标题 Y 坐标仍零跳动。
+	endOff := d.ed.Buffer.Len()
+	d.ed.Buffer.Edit(editor.Edit{Start: endOff, End: endOff, Text: "- 新增一行实测记录\n"})
+	tt.Frame()
+	reload1, ok := tt.Find("逐项实测证据")
+	if !ok || reload1.Y != baseRect.Y {
+		t.Fatalf("heading bounced on reload frame 1 (table width fallback failed): got=%+v wantY=%v", reload1, baseRect.Y)
+	}
+	tt.Frame()
+	reload2, ok := tt.Find("逐项实测证据")
+	if !ok || reload2.Y != baseRect.Y {
+		t.Fatalf("heading bounced on reload frame 2: got=%+v wantY=%v", reload2, baseRect.Y)
+	}
+
+	// 4. 临时预览板只读 Markdown 同样不随无关 markDirty 重建。
+	a.openPreviewFile(mdPath, 0, [2]int{})
+	until(t, tt, "preview board md loaded", func() bool {
+		return a.preview != nil && a.preview.cur != nil && a.preview.cur.kind == docText && a.preview.cur.mdReadOnly && a.preview.cur.mdPreviewRef != (ui.Element{})
+	})
+	settle(tt)
+	pbRef := a.preview.cur.mdPreviewRef
+	a.markDirty()
+	tt.Frame()
+	if a.preview.cur.mdPreviewRef != pbRef {
+		t.Fatal("previewBoard rebuilt read-only markdown ScrollView on unrelated markDirty")
+	}
+
+	for _, loc := range tt.Untracked() {
+		if strings.Contains(loc, "filesview.go") || strings.Contains(loc, "markdown.go") || strings.Contains(loc, "markdown_html.go") || strings.Contains(loc, "mdimage.go") {
+			t.Fatalf("unexpected untracked read in read-only markdown preview: %s", loc)
+		}
+	}
+}
+
+func TestSkillReaderMarkdownPreviewNoRebuildOnMarkDirty(t *testing.T) {
+	dir := t.TempDir()
+	sk := skills.Skill{Dir: dir, File: filepath.Join(dir, "SKILL.md")}
+	body := "# 技能说明\n\n| 列 | 说明 |\n| --- | --- |\n| 1 | 这是一段用于验证技能阅读器不随全局刷脏重建的长文本内容描述 |\n\n## 正文\n\n" + strings.Repeat("- 列表条目内容\n", 40)
+	if err := os.WriteFile(sk.File, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := previewApp(t)
+	a.workspaces = nil
+	a.selected = skillsBoardID
+	r := &a.skills.reader
+	t.Cleanup(r.close)
+	a.readSkillDocument(sk, sk.File)
+
+	tt := newTester(func() {
+		a.runPending()
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			a.skillDocumentView(sk)
+		})
+	}, 960, 540)
+	until(t, tt, "skill md preview loaded", func() bool {
+		return r.doc != nil && r.doc.kind == docText && r.doc.mdPreviewRef != (ui.Element{})
+	})
+	settle(tt)
+
+	origRef := r.doc.mdPreviewRef
+	a.markDirty()
+	tt.Frame()
+	a.markDirty()
+	tt.Frame()
+	if r.doc.mdPreviewRef != origRef {
+		t.Fatal("skillDocumentView rebuilt markdown preview ScrollView on unrelated markDirty")
+	}
+	for _, loc := range tt.Untracked() {
+		if strings.Contains(loc, "skills_reader.go") || strings.Contains(loc, "filesview.go") || strings.Contains(loc, "markdown.go") || strings.Contains(loc, "markdown_html.go") {
+			t.Fatalf("unexpected untracked read in skill reader markdown preview: %s", loc)
+		}
 	}
 }

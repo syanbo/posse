@@ -278,11 +278,11 @@ const paneGoneAfter = 30 * time.Second
 
 // prunePanes 清理分栏记录：工作区删了的整份删掉；格里的终端不在列表里超过 paneGoneAfter 的拿掉
 // （别处关掉、自己退出的终端），不然 ui.json 和每帧的查找随历史终端数一直增长。
-func (a *app) prunePanes(now time.Time) {
+func (a *app) prunePanes(now time.Time) bool {
 	if len(a.state.Panes) == 0 {
 		a.paneGone = nil
 		a.paneDue.Store(false)
-		return
+		return false
 	}
 	seen := map[string]bool{}
 	changed := false
@@ -329,6 +329,7 @@ func (a *app) prunePanes(now time.Time) {
 			previewPane := a.parkedPreviewPaneID(w)
 			prune(&st, func(l *paneNode) bool { return len(l.Tabs) > 0 || (previewPane != "" && l.ID == previewPane) })
 			a.setLayout(wsID, st)
+			changed = true
 		}
 	}
 	for k := range a.paneGone {
@@ -340,6 +341,7 @@ func (a *app) prunePanes(now time.Time) {
 	if changed {
 		a.saveState()
 	}
+	return changed
 }
 
 // renameColumnKey 把格里的标签键 from 原地换成 to（预览标签被下一次单击换掉时），不挪格。

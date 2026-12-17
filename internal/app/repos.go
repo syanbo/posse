@@ -585,10 +585,10 @@ func (a *app) pollRepoMode(g *gitState, full, light bool) {
 			if !changed && !openedPanel {
 				return
 			}
-			// 标签栏启用 Git 按钮、分支弹窗已展开、冲突自动弹出文件栏或分支名切换时刷新整窗；其余仅刷新文件栏与底栏。
+			// 仅分支弹窗已展开、冲突自动弹出文件栏或分支名切换时刷新整窗；其余（含 GitInTabBar）仅刷新文件栏与顶栏/底栏状态槽。
 			branchChanged := old == nil || old.Head != st.Head
 			branchPopOpen := a.branchPop != nil && a.branchPop.ws == g.v.wsID
-			if openedPanel || a.state.GitInTabBar || branchChanged || branchPopOpen {
+			if openedPanel || branchChanged || branchPopOpen {
 				a.markDirty()
 			} else {
 				a.markFilesDirty()

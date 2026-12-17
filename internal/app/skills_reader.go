@@ -332,26 +332,30 @@ func (a *app) skillDocumentModeButton() {
 }
 
 func (a *app) skillDocumentView(sk skills.Skill) {
+	c := ui.Current()
 	if ui.InWindow() && a.sigs.postCtx.Load() == nil {
-		a.bindWindowCtx(ui.Current())
+		a.bindWindowCtx(c)
 	}
 	type skillDocKey struct {
-		source     bool
+		mode       string // "source" | "mdpreview" | "other"
 		doc        *fileDoc
 		path       string
 		buf        *editor.Buffer
+		skillDir   string
 		font       editor.Font
 		lineHeight float32
 		boldWeight int
+		mdSize     float32
 		keysVer    int
 		theme      *ui.Theme
+		locale     string
 	}
 	ui.DynamicOn(func() skillDocKey {
 		a.sigs.track()
 		d := a.skills.reader.doc
 		if d != nil && d.kind == docText && !d.mdPreview() {
 			return skillDocKey{
-				source:     true,
+				mode:       "source",
 				doc:        d,
 				path:       d.path,
 				buf:        d.ed.Buffer,
@@ -362,9 +366,21 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 				theme:      curTheme(),
 			}
 		}
-		return skillDocKey{}
+		if d != nil && d.kind == docText && d.ed.Buffer != nil && d.mdPreview() {
+			return skillDocKey{
+				mode:     "mdpreview",
+				doc:      d,
+				path:     d.path,
+				buf:      d.ed.Buffer,
+				skillDir: sk.Dir,
+				mdSize:   a.mdSize(),
+				theme:    curTheme(),
+				locale:   c.Locale(),
+			}
+		}
+		return skillDocKey{mode: "other"}
 	}, func(k skillDocKey) {
-		if k.source {
+		if k.mode == "source" {
 			d := k.doc
 			f := k.font
 			d.ed.Font = editor.Font{Family: f.Family, Size: f.Size, Weight: f.Weight, Italic: f.Italic, Features: f.Features, Antialiased: f.Antialiased}
@@ -372,6 +388,35 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 			d.ed.Bindings = a.editorBindings()
 			d.ed.Theme = editorTheme(k.theme.Dark)
 			editor.View(&d.ed).Key("skill-source:"+d.path).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
+			return
+		}
+		if k.mode == "mdpreview" {
+			d := k.doc
+			scope := ui.Box().Key("skill-file-preview").Style(style.Grow(1), style.MinHeight(0), style.Direction(style.Vertical))
+			scope.Children(func() {
+				msg := locales.In(k.locale)
+				view := mdView{
+					theme: k.theme,
+					msg:   &msg,
+					fileLink: func(target string) func() {
+						rel, ok := skillLinkPath(k.skillDir, d.path, target)
+						if !ok {
+							return nil
+						}
+						return func() {
+							a.openSkillLink(sk, rel)
+							a.markDirty()
+						}
+					},
+				}
+				a.markdownFileViewWith(d, scope, view, nil, func() *mdImages {
+					if d.mdImgs == nil {
+						d.mdImgs = newMDImages(filepath.Dir(d.path), k.skillDir)
+						d.mdImgs.readLocal = d.mdImgs.readSkillImage
+					}
+					return d.mdImgs
+				})
+			})
 			return
 		}
 		ui.Dynamic(func() {

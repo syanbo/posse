@@ -25,6 +25,9 @@ type appSignals struct {
 	termCtxRev      *ui.Signal[uint64]
 	layoutRev       *ui.Signal[uint64]
 	hoverPreviewRev *ui.Signal[uint64]
+	gitConsoleRev   *ui.Signal[uint64]
+	deviceRev       *ui.Signal[uint64]
+	panelRev        *ui.Signal[uint64]
 	inBuild         int
 	postCtx         atomic.Pointer[ui.Context]
 }
@@ -52,6 +55,9 @@ func (g *appSignals) init() {
 		g.termCtxRev = ui.NewSignal(uint64(1))
 		g.layoutRev = ui.NewSignal(uint64(1))
 		g.hoverPreviewRev = ui.NewSignal(uint64(1))
+		g.gitConsoleRev = ui.NewSignal(uint64(1))
+		g.deviceRev = ui.NewSignal(uint64(1))
+		g.panelRev = ui.NewSignal(uint64(1))
 	})
 }
 
@@ -65,6 +71,9 @@ func (g *appSignals) rolesSig() *ui.Signal[uint64]        { g.init(); return g.r
 func (g *appSignals) termCtxSig() *ui.Signal[uint64]      { g.init(); return g.termCtxRev }
 func (g *appSignals) layoutSig() *ui.Signal[uint64]       { g.init(); return g.layoutRev }
 func (g *appSignals) hoverPreviewSig() *ui.Signal[uint64] { g.init(); return g.hoverPreviewRev }
+func (g *appSignals) gitConsoleSig() *ui.Signal[uint64]   { g.init(); return g.gitConsoleRev }
+func (g *appSignals) deviceSig() *ui.Signal[uint64]       { g.init(); return g.deviceRev }
+func (g *appSignals) panelSig() *ui.Signal[uint64]        { g.init(); return g.panelRev }
 
 func (g *appSignals) bumpOne(sig *ui.Signal[uint64]) {
 	if g.inBuild > 0 {
@@ -88,6 +97,9 @@ func (g *appSignals) bump() {
 	g.rolesRev.Update(inc)
 	g.layoutRev.Update(inc)
 	g.hoverPreviewRev.Update(inc)
+	g.gitConsoleRev.Update(inc)
+	g.deviceRev.Update(inc)
+	g.panelRev.Update(inc)
 }
 
 func (g *appSignals) track() uint64    { return g.ensure().Get() }
@@ -184,6 +196,21 @@ func (a *app) markLayoutDirty() {
 // markHoverPreviewDirty 仅刷新终端悬停图片预览浮层，不触发整窗重建。
 func (a *app) markHoverPreviewDirty() {
 	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.hoverPreviewSig()) })
+}
+
+// markGitConsoleDirty 仅刷新 Git 日志浮层中的操作记录与错误标记，不触发主工作区重建。
+func (a *app) markGitConsoleDirty() {
+	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.gitConsoleSig()) })
+}
+
+// markDeviceDirty 仅刷新底栏设备插件芯片与设备弹窗，不触发主工作区重建。
+func (a *app) markDeviceDirty() {
+	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.deviceSig()) })
+}
+
+// markRightPanelDirty 仅刷新终端右侧抽屉面板（技能与工具/图片），不触发主工作区重建。
+func (a *app) markRightPanelDirty() {
+	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.panelSig()) })
 }
 
 // invalidateWin 同时推进对应窗口的保留式信号并触发窗口重绘（用于替代 1.0 中仅重绘的 win.Invalidate）。

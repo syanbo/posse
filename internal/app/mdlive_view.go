@@ -333,16 +333,27 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 		lastViewGen := a.viewGeneration.Load()
 		if d.ed.Buffer != nil {
 			// 分栏另一侧编辑共享源码缓冲区时，局部同步到实时编辑缓冲区而不触发整窗重建。
-			firstEd := true
-			ui.Watch(d.ed.Version, func(_, _ uint64) {
-				if firstEd {
-					firstEd = false
-					return
-				}
+			syncSibling := func(_, _ uint64) {
 				if d.ed.Buffer.Version() != d.liveSyncEdVer {
 					d.syncLiveFromEditor()
 					bump()
 				}
+			}
+			firstEd := true
+			ui.Watch(d.ed.Version, func(prev, next uint64) {
+				if firstEd {
+					firstEd = false
+					return
+				}
+				syncSibling(prev, next)
+			})
+			firstBuf := true
+			ui.Watch(d.bufRevSig().Get, func(prev, next uint64) {
+				if firstBuf {
+					firstBuf = false
+					return
+				}
+				syncSibling(prev, next)
 			})
 		}
 
@@ -875,6 +886,7 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 		ta.OnChange(func() {
 			wasMod := d.modified
 			if d.syncEditorFromLive() {
+				d.notifyBufEdit()
 				bump()
 				if d.isModified() != wasMod {
 					a.markDirty()

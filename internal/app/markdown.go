@@ -20,6 +20,7 @@ import (
 
 	"posse/internal/errtext"
 	"posse/internal/mermaid/diagram"
+	"posse/locales"
 )
 
 // 只用 goldmark 的解析器得到语法树，再转成下面这套简单结构缓存起来，每帧按它搭界面。
@@ -409,14 +410,32 @@ func wikiLinks(ins []mdInline) []mdInline {
 
 // mdView 把解析好的 Markdown 搭成界面，words 是要标出来的搜索词。
 type mdView struct {
-	words    []string
-	depth    int                 // 列表嵌套层数
-	find     *docFind            // 文件预览的查找栏：命中按搭界面的顺序编号，当前那个换深底色、滚进视野
-	size     float32             // 正文字号（编辑器字号），0 跟界面字号；标题、代码按它的倍数
-	text     float32             // 当前这段文字的字号（标题里是标题字号），行内代码这类按它的倍数；0 是正文
-	wiki     func(target string) // 点 [[名字]] 时打开它；为空时只上色、点不了
-	fileLink func(string) func() // 文件阅读区可接管文档里的相对路径。
-	imgs     *mdImages           // 文件预览载入图片；为空时图片只显示说明文字
+	words      []string
+	depth      int                 // 列表嵌套层数
+	inset      float32             // 引用块/列表嵌套带来的水平缩进，首帧估算表格可用宽时扣减
+	availWidth func() float32      // 外层稳定版心宽度（Peek），首帧表格尚无自身尺寸时避免按 360px 限宽闪跳
+	theme      *ui.Theme           // 非空时优先使用调用方在隔离键内已跟踪的主题，避免非跟踪构建期读取信号
+	msg        *locales.Messages   // 非空时优先使用调用方在隔离键内已跟踪的译文集
+	find       *docFind            // 文件预览的查找栏：命中按搭界面的顺序编号，当前那个换深底色、滚进视野
+	size       float32             // 正文字号（编辑器字号），0 跟界面字号；标题、代码按它的倍数
+	text       float32             // 当前这段文字的字号（标题里是标题字号），行内代码这类按它的倍数；0 是正文
+	wiki       func(target string) // 点 [[名字]] 时打开它；为空时只上色、点不了
+	fileLink   func(string) func() // 文件阅读区可接管文档里的相对路径。
+	imgs       *mdImages           // 文件预览载入图片；为空时图片只显示说明文字
+}
+
+func (r mdView) themeOf(c *ui.Context) *ui.Theme {
+	if r.theme != nil {
+		return r.theme
+	}
+	return currentTheme(c)
+}
+
+func (r mdView) msgOf() locales.Messages {
+	if r.msg != nil {
+		return *r.msg
+	}
+	return L()
 }
 
 // 排版照 GitHub 的 Markdown 样式（github-markdown-css）：那里正文 16px，其余字号、间距多写成正文的倍数，
@@ -463,7 +482,7 @@ func (r mdView) textSize() float32 { return cmp.Or(r.text, r.body()) }
 
 func (r mdView) block(b mdBlock) {
 	c := ui.Current()
-	t := currentTheme(c)
+	t := r.themeOf(c)
 	switch b.kind {
 	case mdPara:
 		if hasImage([]mdBlock{b}) {
@@ -493,7 +512,9 @@ func (r mdView) block(b mdBlock) {
 						if !b.alertInline {
 							ui.Box().Style(mygostyle.Height(r.gapEm(16)), mygostyle.NoShrink(true))
 						}
-						r.page(b.blocks)
+						inner := r
+						inner.inset += r.em(4) + 2*r.gapEm(12)
+						inner.page(b.blocks)
 					}
 				})
 			})
@@ -502,7 +523,9 @@ func (r mdView) block(b mdBlock) {
 		// 左边一条 .25em 的竖线，内容隔 1em、用次要色
 		ui.Row().Style(mygostyle.Align(mygostyle.Stretch), mygostyle.Gap(r.gapEm(16))).Children(func() {
 			ui.Box().Style(mygostyle.Width(r.em(4)), mygostyle.NoShrink(true), mygostyle.Background(colors(t).line))
-			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.TextColor(mygostyle.Palette.TextMuted)).Children(func() { r.page(b.blocks) })
+			inner := r
+			inner.inset += r.em(4) + r.gapEm(16)
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.TextColor(mygostyle.Palette.TextMuted)).Children(func() { inner.page(b.blocks) })
 		})
 	case mdList:
 		r.list(b)
@@ -527,7 +550,7 @@ func (r mdView) block(b mdBlock) {
 // headingBlock 搭标题：行高 1.25，一二级下面有一条细线、和字隔 .3em，六级用次要色。
 func (r mdView) headingBlock(b mdBlock) {
 	c := ui.Current()
-	t := currentTheme(c)
+	t := r.themeOf(c)
 	size := r.heading(b.level)
 	box := ui.Column()
 	if b.level <= 2 {
@@ -553,7 +576,7 @@ func (r mdView) headingBlock(b mdBlock) {
 // 复制按钮照 GitHub 悬停时浮在右上角；mermaid 代码块画成图，按钮多一个源码和图的切换。
 func (r mdView) codeBlock(b mdBlock) {
 	c := ui.Current()
-	t := currentTheme(c)
+	t := r.themeOf(c)
 	isMermaid := strings.EqualFold(b.lang, "mermaid")
 	pad := r.gapEm(16)
 	hovered := ui.NewSignal(false)
@@ -616,6 +639,8 @@ func (r mdView) list(b mdBlock) {
 	}
 	inner := r
 	inner.depth++
+	inner.inset += width
+	t := r.themeOf(ui.Current())
 	ui.Column().Style(mygostyle.Gap(r.gapEm(4))).Children(func() {
 		for i, it := range b.items {
 			ui.Row().Style(mygostyle.Align(mygostyle.Start)).Children(func() {
@@ -625,7 +650,7 @@ func (r mdView) list(b mdBlock) {
 					return
 				}
 				if it.check != 0 {
-					listCheckbox(width, r.body(), r.lead(), it.check == 2)
+					listCheckbox(width, r.body(), r.lead(), it.check == 2, t)
 					inner.item(it.blocks)
 					return
 				}
@@ -683,9 +708,7 @@ func listDot(width, size, lead float32, depth int) {
 }
 
 // listCheckbox 画任务列表的勾选框，与实时编辑模式共用同一矢量样式。
-func listCheckbox(width, size, lead float32, checked bool) {
-	c := ui.Current()
-	t := currentTheme(c)
+func listCheckbox(width, size, lead float32, checked bool, t *ui.Theme) {
 	side := size * 14 / 16
 	gap := size * 6 / 16
 	ui.Box().Style(mygostyle.Width(width), mygostyle.Height(size*lead), mygostyle.NoShrink(true)).Role(ui.RoleCheckBox).Checked(checked).
@@ -728,6 +751,7 @@ func (r mdView) cellPad() float32 { return 2*r.cellPadX() + 1 }
 type mdTableSize struct {
 	min, max []float32
 	key      [2]float32
+	avail    float32
 }
 
 // table 搭表格。横向滚动容器给内容的宽度没有上限，表格会按最宽排、长句不再折行，
@@ -736,6 +760,7 @@ type mdTableSize struct {
 // 连拆不开的词都放不下的，长句的列最宽 360、短的按内容，整张左右滚。
 func (r mdView) table(b mdBlock) {
 	c := ui.Current()
+	t := r.themeOf(c)
 	cols := 0
 	for _, row := range b.rows {
 		cols = max(cols, len(row))
@@ -752,8 +777,23 @@ func (r mdView) table(b mdBlock) {
 	}
 	scroll := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX))
 	scrollSize := scroll.Size()
+	availOf := func() float32 {
+		if avail := scrollSize.Get().Width; avail > 0 {
+			size.avail = avail
+			return avail
+		}
+		if size.avail > 0 {
+			return size.avail
+		}
+		if r.availWidth != nil {
+			if w := r.availWidth() - r.inset; w > 0 {
+				return w
+			}
+		}
+		return 0
+	}
 	scroll.Style(mygostyle.PaddingBottom(func() float32 {
-		avail := scrollSize.Get().Width
+		avail := availOf()
 		if avail > 0 && sumMin > avail {
 			return 12 // 滚动条画在表格下面，不压着最后一行
 		}
@@ -762,7 +802,7 @@ func (r mdView) table(b mdBlock) {
 	scroll.Children(func() {
 		ui.Box().Style(
 			mygostyle.Columns(func() mygostyle.TrackList {
-				avail := scrollSize.Get().Width
+				avail := availOf()
 				tracks := make([]mygostyle.Track, cols)
 				switch {
 				case avail > 0 && sumMax <= avail:
@@ -783,7 +823,7 @@ func (r mdView) table(b mdBlock) {
 				return mygostyle.Tracks(tracks...)
 			}),
 			mygostyle.BorderWidth(hairline),
-			mygostyle.BorderColor(colors(currentTheme(c)).line),
+			mygostyle.BorderColor(colors(t).line),
 		).Children(func() { r.cells(b, cols) })
 	})
 }
@@ -863,7 +903,7 @@ func wideRune(ch rune) bool {
 // cells 搭表格的格子：照 GitHub 每格四边都有线，表头加粗，表体的偶数行垫底色。
 func (r mdView) cells(b mdBlock, cols int) {
 	c := ui.Current()
-	t := currentTheme(c)
+	t := r.themeOf(c)
 	for ri, row := range b.rows {
 		for ci := range cols {
 			var cell []mdInline
@@ -968,7 +1008,7 @@ func (r mdView) inlineEl(ins []mdInline) ui.Element {
 
 func (r mdView) inlineSpan(in mdInline) ui.Span {
 	c := ui.Current()
-	t := currentTheme(c)
+	t := r.themeOf(c)
 	var attrs []mygostyle.Attr
 	if in.style&mdBold != 0 {
 		attrs = append(attrs, mygostyle.FontWeight(mygostyle.Weight(fwBold)))
@@ -1003,7 +1043,7 @@ func (r mdView) spans(in mdInline) []ui.Span {
 // marked 把 text 里的命中铺上底色；有查找栏时顺带给命中编号，当前那个用深一点的底。
 func (r mdView) marked(text string, base ui.Span) []ui.Span {
 	c := ui.Current()
-	p := colors(currentTheme(c))
+	p := colors(r.themeOf(c))
 	if r.find == nil {
 		return markSpans(text, markRanges(text, r.words), base, p.mark)
 	}
@@ -1096,7 +1136,7 @@ func tokenizeMarkdownCode(code, lang string) []mdCodeToken {
 // 保证跨词法边界的搜索词（如 "call.method"）也能完整命中并高亮。
 func (r mdView) codeContent(b mdBlock) {
 	c := ui.Current()
-	t := currentTheme(c)
+	t := r.themeOf(c)
 	p := colors(t)
 	var marks [][2]int
 	from := 0

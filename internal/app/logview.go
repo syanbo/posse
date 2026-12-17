@@ -239,6 +239,7 @@ func (a *app) logPanelHost(wsID string, body ui.Element, ensureSynced func() uin
 	ui.Box().Key("log-panel-clip").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Overflow(style.Clip)).PassThrough(true).Children(func() {
 		ui.Show(func() bool { return logAnim.Get() >= 0.01 }, func() {
 			a.reactive(func() {
+				a.sigs.gitConsoleSig().Get()
 				curW := a.workspace(wsID)
 				if curW == nil {
 					return

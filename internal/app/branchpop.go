@@ -157,14 +157,27 @@ func (a *app) pollTrack(w *workspace) *trackInfo {
 			if own {
 				base, baseOK = pollBase(context.Background(), &ws, &prev)
 			}
-			a.update(func() {
+			a.updateScoped(func() {}, func() {
+				changed := tr.ahead != ahead || tr.behind != behind || tr.baseOK != baseOK || !sameDivergence(tr.base, base)
 				tr.ahead, tr.behind = ahead, behind
 				tr.base, tr.baseOK = base, baseOK
 				tr.poll.done()
+				if !changed {
+					return
+				}
+				if a.branchPop != nil && a.branchPop.ws == ws.ID {
+					a.markDirty()
+				} else {
+					a.markFilesDirty()
+				}
 			})
 		}()
 	}
 	return tr
+}
+
+func sameDivergence(a, b gitx.Divergence) bool {
+	return a.Head == b.Head && a.Base == b.Base && a.Ahead == b.Ahead && a.Behind == b.Behind && slices.Equal(a.Conflicts, b.Conflicts)
 }
 
 // trackKey 是 a.track 的键：工作区和它的当前仓库。
