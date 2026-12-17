@@ -3068,5 +3068,21 @@
   "deskViewerPullProgress": "正在从远端拖出 {count} 项 · {percent}%",
   "deskViewerPullProgressPaced": "正在从远端拖出 {count} 项 · {percent}%（已为画面退让带宽）",
   "deskViewerPullDone": "已从远端拖出 {count} 项到本机",
-  "deskViewerPullCancelled": "已取消远端文件拖出。"
+  "deskViewerPullCancelled": "已取消远端文件拖出。",
+  "deviceToolRunner": "真机点控 (Runner)",
+  "deviceRunnerStatusRunning": "Runner 运行中",
+  "deviceRunnerStatusStopped": "Runner 未启动",
+  "deviceRunnerIdentities": "Apple 签名 Team（Xcode 与钥匙串）",
+  "deviceRunnerNoIdentities": "未检测到 Apple 签名 Team：请打开 Xcode → 设置 → Accounts 登录 Apple ID（免费个人账号即可）。",
+  "deviceRunnerPreflight": "前置环境体检",
+  "deviceRunnerOpenXcode": "打开 Xcode",
+  "deviceRunnerFreeTeam": "免费个人账号",
+  "deviceRunnerAutoSign": "Xcode 自动签发",
+  "deviceRunnerTeamID": "Apple Team ID",
+  "deviceRunnerBundleID": "Runner 包名 (Bundle ID)",
+  "deviceRunnerSave": "保存配置",
+  "deviceRunnerBuildAndStart": "编译并启用",
+  "deviceRunnerRebuild": "重新编译",
+  "deviceRunnerStop": "停止 Runner",
+  "deviceRunnerHint": "首次在真机启用点控需先在 iPhone 开启「开发者模式」，并在「设置 → 通用 → VPN 与设备管理」信任当前开发者描述文件。"
 }

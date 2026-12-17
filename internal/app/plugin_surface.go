@@ -2978,6 +2978,8 @@ func surfaceToolbarLabel(m locales.Messages, it plugin.ToolbarItem) string {
 		return m.DeviceToolLogs()
 	case "sim_env":
 		return m.DeviceToolSimEnv()
+	case "runner":
+		return m.DeviceToolRunner()
 	case "shake":
 		return m.DeviceControlShake()
 	case "clipboard":

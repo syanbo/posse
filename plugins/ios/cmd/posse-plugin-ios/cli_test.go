@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"posse/internal/deviceui"
+	"posse/plugins/ios/internal/iosrunner"
 	"posse/plugins/ios/internal/iossim"
 )
 
@@ -129,6 +133,49 @@ func TestUniqueLocalDownloadPath(t *testing.T) {
 	if second != filepath.Join(dir, "crash-1.ips") {
 		t.Fatalf("second = %q", second)
 	}
+}
+
+func TestDecimateDragPathAndOutcomeUnknown(t *testing.T) {
+	raw := make([]iosrunner.PathPoint, 0, 50)
+	for i := range 50 {
+		raw = append(raw, iosrunner.PathPoint{X: float64(i * 5), Y: 100, TMs: i * 60})
+	}
+	dec := decimateDragPath(raw, 18)
+	if len(dec) != 18 {
+		t.Fatalf("len(dec) = %d, want 18", len(dec))
+	}
+	if dec[0].X != 0 || dec[len(dec)-1].X != raw[len(raw)-1].X {
+		t.Fatalf("endpoints not preserved: first=%+v last=%+v", dec[0], dec[len(dec)-1])
+	}
+	if dec[len(dec)-1].TMs > 1500 {
+		t.Fatalf("duration exceeded 1500ms clamp: %d", dec[len(dec)-1].TMs)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	werr := wrapPhysicalWriteErr(ctx, errors.New("canceled"))
+	if !strings.Contains(werr.Error(), "outcome_unknown=true") || !strings.Contains(werr.Error(), "retry_safe=false") {
+		t.Fatalf("plain-text outcomeUnknownError missing hint: %q", werr.Error())
+	}
+	js, ok := emitOutcomeUnknownJSON(werr)
+	if !ok || !strings.Contains(js, `"outcome_unknown":true`) || !strings.Contains(js, `"retry_safe":false`) {
+		t.Fatalf("emitOutcomeUnknownJSON = (%q, %v)", js, ok)
+	}
+}
+
+func TestPhysicalGestureAggCloseNoPanicAndLiftedTrails(t *testing.T) {
+	// 并发 close() 与 enqueue() 绝不得触发 send on closed channel panic。
+	g := newPhysicalGestureAgg()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			g.enqueue(func() {})
+		}
+	}()
+	g.close()
+	<-done
+	g.enqueue(func() {})
 }
 
 func TestParsePhysicalVirtualPath(t *testing.T) {

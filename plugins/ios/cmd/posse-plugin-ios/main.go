@@ -23,6 +23,7 @@ import (
 	"posse/internal/deviceui"
 	"posse/internal/plugin"
 	"posse/plugins/ios/internal/iosdevice"
+	"posse/plugins/ios/internal/iosrunner"
 	"posse/plugins/ios/internal/iossim"
 )
 
@@ -49,6 +50,7 @@ type iosSurface struct {
 	encoderName    string
 	sess           *iossim.Session
 	physCap        *iosdevice.CaptureSession
+	physGest       *physicalGestureAgg
 	ring           *plugin.SHMRing
 	shmGen         uint64
 	media          *devicemedia.Media
@@ -71,7 +73,8 @@ type iosSurface struct {
 }
 
 type iosPluginServer struct {
-	conn *plugin.Conn
+	conn   *plugin.Conn
+	runner *iosrunner.Manager
 
 	mu         sync.Mutex
 	logOpMu    sync.Mutex
@@ -110,6 +113,7 @@ func main() {
 
 	srv := &iosPluginServer{
 		conn:       conn,
+		runner:     iosrunner.NewManager(iosrunner.DefaultDataDir()),
 		surfaces:   map[string]*iosSurface{},
 		snaps:      map[string]*deviceui.SnapshotStore{},
 		logStreams: map[string]logStreamHandle{},
@@ -121,7 +125,7 @@ func main() {
 
 	if err := conn.SendHello(plugin.HelloMessage{
 		ID:           plugin.OfficialIOS,
-		Version:      "0.1.0",
+		Version:      "0.2.0",
 		Capabilities: []string{"device.surface", "cli.rpc"},
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "posse-plugin-ios: hello failed: %v\n", err)
@@ -134,6 +138,7 @@ func main() {
 		<-conn.Done()
 		srv.closeAllSurfaces()
 		srv.stopAllLogStreams()
+		srv.runner.CloseAll()
 		close(stopCh)
 		stopMainRunLoop()
 		close(done)
@@ -160,6 +165,7 @@ func (s *iosPluginServer) registerHandlers() {
 		if event == "surface.stopAllStreams" {
 			s.closeAllSurfaces()
 			s.stopAllLogStreams()
+			s.runner.CloseAll()
 		}
 	})
 }
@@ -184,6 +190,7 @@ func (s *iosPluginServer) handleInit(_ context.Context, raw json.RawMessage) (an
 func (s *iosPluginServer) handleShutdown(_ context.Context, _ json.RawMessage) (any, error) {
 	s.closeAllSurfaces()
 	s.stopAllLogStreams()
+	s.runner.CloseAll()
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		os.Exit(0)
@@ -378,6 +385,7 @@ func (s *iosPluginServer) openPhysicalSurface(ctx context.Context, sid string, p
 		udid:          phys.UDID,
 		physical:      true,
 		encoderName:   "CoreMediaIO",
+		physGest:      newPhysicalGestureAgg(),
 		ring:          ring,
 		shmGen:        1,
 		ctx:           surfCtx,
@@ -401,6 +409,7 @@ func (s *iosPluginServer) openPhysicalSurface(ctx context.Context, sid string, p
 		},
 	})
 	if err != nil {
+		surf.physGest.close()
 		surf.media.Close()
 		surfCancel()
 		_ = ring.Close()
@@ -421,19 +430,19 @@ func (s *iosPluginServer) openPhysicalSurface(ctx context.Context, sid string, p
 		ToolbarLayout: "right",
 		EncoderName:   "CoreMediaIO",
 		SupportsAudio: capSess.HasAudio(),
+		SupportsPinch: true,
 		AudioVolume:   100,
 		ClipboardMode: "off",
-		ActionBanner: &plugin.SurfaceBanner{
-			Text: "View-only (USB L1)",
-			Tone: "info",
-		},
+		ActionBanner:  s.physicalActionBanner(phys.UDID),
 		Toolbar: []plugin.ToolbarItem{
+			{ID: "home", Title: "Home", Icon: "home", Group: "primary"},
 			{ID: "screenshot", Title: "Screenshot", Icon: "camera", Group: "primary"},
 			{ID: "record", Title: "Record", Icon: "record", Group: "primary"},
 			{ID: "audio", Title: "Audio", Icon: "audio", Group: "primary"},
 			{ID: "apps", Title: "Apps", ToolKind: "apps", Group: "overflow"},
 			{ID: "logs", Title: "Live Logs", ToolKind: "logs", Group: "overflow"},
 			{ID: "files", Title: "Files", ToolKind: "files", Group: "overflow"},
+			{ID: "runner", Title: "Touch Control (Runner)", ToolKind: "runner", Group: "overflow"},
 		},
 		Drop: plugin.SurfaceDropSpec{
 			Enabled:    true,
@@ -806,7 +815,23 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 		}, nil
 	}
 	if surf.physical {
-		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("action %q requires Runner L2 on physical iPhone", p.ActionID)}
+		if p.ActionID == "home" {
+			sess := s.runner.ActiveSession(surf.udid)
+			if sess == nil {
+				cfg, _ := iosrunner.LoadConfig(s.runnerDataDir())
+				if strings.TrimSpace(cfg.TeamID) != "" {
+					s.triggerRunnerColdStart(surf)
+					return map[string]bool{"ok": true}, nil
+				}
+				return nil, &plugin.RPCError{Code: "unavailable", Message: "configure an Apple signing team in Runner Setup first"}
+			}
+			sess.Touch()
+			if err := sess.Client.Key(ctx, "home", ""); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]bool{"ok": true}, nil
+		}
+		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unsupported physical iPhone action %q", p.ActionID)}
 	}
 	tc, _ := iossim.DiscoverToolchain("")
 	switch p.ActionID {
@@ -826,57 +851,6 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 		return s.handleClipboardAction(ctx, tc, surf, p.Payload)
 	default:
 		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unknown action %q", p.ActionID)}
-	}
-}
-
-func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *iosSurface, in plugin.SurfaceInput) (any, error) {
-	switch in.Kind {
-	case "drop":
-		cli := iosdevice.NewClient("")
-		var pkgs []string
-		for _, p := range in.Paths {
-			ext := strings.ToLower(filepath.Ext(p))
-			if ext == ".app" || ext == ".ipa" {
-				pkgs = append(pkgs, p)
-			}
-		}
-		if len(pkgs) == 0 {
-			return nil, &plugin.RPCError{Code: "bad_request", Message: "drop an .ipa or .app package to install on physical iPhone"}
-		}
-		for _, p := range pkgs {
-			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-				st.BusyMessage = fmt.Sprintf("Installing %s…", filepath.Base(p))
-				st.BusyProgress = -1
-			})
-			err := cli.InstallApp(ctx, surf.udid, p)
-			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-				st.BusyMessage = ""
-				if err == nil {
-					st.StatusMessage = fmt.Sprintf("Installed %s", filepath.Base(p))
-				}
-			})
-			if err != nil {
-				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-			}
-		}
-		return map[string]bool{"ok": true}, nil
-	case "touch":
-		if in.Action == "down" {
-			surf.stateMu.Lock()
-			notify := time.Since(surf.lastViewHintAt) >= 3*time.Second
-			if notify {
-				surf.lastViewHintAt = time.Now()
-			}
-			surf.stateMu.Unlock()
-			if notify {
-				s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-					st.StatusMessage = "View-only (USB L1)"
-				})
-			}
-		}
-		return map[string]bool{"ok": true}, nil
-	default:
-		return map[string]bool{"ok": true}, nil
 	}
 }
 
@@ -1080,7 +1054,7 @@ func resolveBootedSimulator(ctx context.Context, tc iossim.Toolchain, want strin
 		if devs, perr := iosdevice.NewClient("").ListUSBDevices(ctx); perr == nil {
 			for _, p := range devs {
 				if iosdevice.SameUDID(p.UDID, want) || strings.EqualFold(p.Name, want) || strings.EqualFold(p.DisplayName(), want) {
-					return iossim.Device{}, fmt.Errorf("USB physical iPhone %q is currently view-only (L1); interactive UI commands require a simulator or M3 Runner", p.DisplayName())
+					return iossim.Device{}, fmt.Errorf("this command is only supported on iOS simulators; %q is a USB physical iPhone", p.DisplayName())
 				}
 			}
 		}
@@ -1088,7 +1062,7 @@ func resolveBootedSimulator(ctx context.Context, tc iossim.Toolchain, want strin
 	}
 	if len(booted) == 0 {
 		if devs, perr := iosdevice.NewClient("").ListUSBDevices(ctx); perr == nil && len(devs) > 0 {
-			return iossim.Device{}, errors.New("no booted iOS simulator found; connected USB iPhone is currently view-only (L1) and supports devices/apps/install/launch/stop/logs/crashes/pull/screenshot")
+			return iossim.Device{}, errors.New("no booted iOS simulator found (this command is simulator-only)")
 		}
 		return iossim.Device{}, errors.New("no booted iOS simulator found")
 	}
@@ -1159,6 +1133,12 @@ func (s *iosPluginServer) closeSurface(id string) {
 	}
 	surf.cancel()
 	s.stopLogStream(surf.udid)
+	if surf.physGest != nil {
+		surf.physGest.close()
+	}
+	if surf.physical && s.runner != nil {
+		s.runner.StopSession(surf.udid)
+	}
 	if surf.media != nil {
 		_ = surf.media.Close()
 	}
@@ -1183,6 +1163,9 @@ func (s *iosPluginServer) closeAllSurfaces() {
 	s.mu.Unlock()
 	for _, surf := range list {
 		surf.cancel()
+		if surf.physGest != nil {
+			surf.physGest.close()
+		}
 		if surf.media != nil {
 			_ = surf.media.Close()
 		}

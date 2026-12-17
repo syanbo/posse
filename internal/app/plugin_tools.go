@@ -81,6 +81,25 @@ type deviceLogEntry struct {
 	Message string `json:"message"`
 }
 
+type deviceRunnerTeam struct {
+	TeamID   string `json:"teamId"`
+	Name     string `json:"name"`
+	TeamType string `json:"teamType,omitempty"`
+	Free     bool   `json:"free,omitempty"`
+	CertSHA1 string `json:"certSha1,omitempty"`
+	CertName string `json:"certName,omitempty"`
+	NotAfter string `json:"notAfter,omitempty"`
+	HasCert  bool   `json:"hasCert"`
+}
+
+type deviceRunnerCheck struct {
+	ID     string `json:"id"`
+	Status string `json:"status"` // "ok" | "warn" | "fail"
+	Label  string `json:"label"`
+	Detail string `json:"detail,omitempty"`
+	Fix    string `json:"fix,omitempty"`
+}
+
 type pluginToolState struct {
 	hostWin    *mygo.Window
 	pluginID   string
@@ -150,6 +169,16 @@ type pluginToolState struct {
 	simLng            string
 	simFaceIDEnrolled bool
 	simPrivacyBundle  string
+
+	// runner (iOS physical L2 touch control)
+	runnerTeamID   string
+	runnerBundleID string
+	runnerCertSHA1 string
+	runnerCertName string
+	runnerRunning  bool
+	runnerPort     int
+	runnerTeams    []deviceRunnerTeam
+	runnerChecks   []deviceRunnerCheck
 }
 
 func (a *app) hasAndroidPlugin() bool {
@@ -410,8 +439,13 @@ func (a *app) callDeviceToolOpts(ts *pluginToolState, action string, data any, d
 		"data":     rawData,
 	})
 	c := owner.baseClient()
+	timeout := 45 * time.Second
+	if ts.kind == "runner" && (action == "start" || action == "build") {
+		// 首次冷编译 Runner + 挂载 DDI 装机可能超过 45s，按需放宽至 180s。
+		timeout = 180 * time.Second
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		var res json.RawMessage
 		err := c.Call(ctx, "plugin.deviceAction", map[string]any{
@@ -423,7 +457,9 @@ func (a *app) callDeviceToolOpts(ts *pluginToolState, action string, data any, d
 			if owner.pluginDev.tool != ts {
 				return
 			}
-			onDone(res, err)
+			if onDone != nil {
+				onDone(res, err)
+			}
 			if dirty {
 				owner.markDirty()
 			}
@@ -588,6 +624,38 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 				}
 				if r.Lng != "" {
 					ts.simLng = r.Lng
+				}
+			}
+		})
+	case "runner":
+		load("status", nil, func(raw json.RawMessage) {
+			var r struct {
+				TeamID   string              `json:"teamId"`
+				BundleID string              `json:"bundleId"`
+				CertSHA1 string              `json:"certSha1"`
+				CertName string              `json:"certName"`
+				Running  bool                `json:"running"`
+				Port     int                 `json:"port"`
+				Teams    []deviceRunnerTeam  `json:"teams"`
+				Checks   []deviceRunnerCheck `json:"checks"`
+			}
+			if json.Unmarshal(raw, &r) == nil {
+				ts.runnerTeamID = r.TeamID
+				ts.runnerBundleID = r.BundleID
+				ts.runnerCertSHA1 = r.CertSHA1
+				ts.runnerCertName = r.CertName
+				ts.runnerRunning = r.Running
+				ts.runnerPort = r.Port
+				ts.runnerTeams = r.Teams
+				ts.runnerChecks = r.Checks
+				// 若尚未保存配置但 Xcode/钥匙串已有可用 Team，预填建议 Team ID 与默认包名。
+				if ts.runnerTeamID == "" && len(r.Teams) > 0 {
+					ts.runnerTeamID = r.Teams[0].TeamID
+					ts.runnerCertSHA1 = r.Teams[0].CertSHA1
+					ts.runnerCertName = r.Teams[0].Name
+					if ts.runnerTeamID != "" && ts.runnerBundleID == "" {
+						ts.runnerBundleID = "app.posse.iosrunner." + strings.ToLower(ts.runnerTeamID)
+					}
 				}
 			}
 		})
@@ -831,9 +899,11 @@ func (a *app) drawPluginToolDialogFor(hostWin *mygo.Window) {
 			title = m.DeviceToolLogs()
 		case "sim_env":
 			title = m.DeviceToolSimEnv()
+		case "runner":
+			title = m.DeviceToolRunner()
 		}
 		prefW := sz(480)
-		if ts.kind == "files" || ts.kind == "apps" {
+		if ts.kind == "files" || ts.kind == "apps" || ts.kind == "runner" {
 			prefW = sz(540)
 		} else if ts.kind == "logs" {
 			prefW = sz(640)
@@ -874,6 +944,8 @@ func (a *app) drawPluginToolDialogFor(hostWin *mygo.Window) {
 				owner.drawLogsToolBody(ts)
 			case "sim_env":
 				owner.drawSimEnvToolBody(ts)
+			case "runner":
+				owner.drawRunnerToolBody(ts)
 			}
 		})
 	})
@@ -1852,6 +1924,176 @@ func (a *app) drawSimEnvToolBody(ts *pluginToolState) {
 								})
 							})
 						}()
+					})
+				})
+			})
+		})
+	})
+}
+
+func (a *app) drawRunnerToolBody(ts *pluginToolState) {
+	owner := a.windowOwner()
+	m := L()
+	idScroll := ui.NewScrollState()
+
+	owner.reactive(func() {
+		_, pal := curPalette()
+		statusLabel := m.DeviceRunnerStatusStopped()
+		statusColor := style.Palette.TextMuted
+		if ts.runnerRunning {
+			statusLabel = m.DeviceRunnerStatusRunning()
+			if ts.runnerPort > 0 {
+				statusLabel = fmt.Sprintf("%s (127.0.0.1:%d)", statusLabel, ts.runnerPort)
+			}
+			statusColor = style.Palette.Accent
+		}
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			smallText(statusLabel, statusColor, style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+			if ts.runnerRunning {
+				textButton(m.DeviceRunnerStop()).Key("runner-stop").Disabled(ts.busy).OnClick(func() {
+					owner.runDeviceToolAction(ts, "stop", nil, true, func(_ json.RawMessage) {
+						ts.runnerRunning = false
+						ts.runnerPort = 0
+					})
+				})
+			}
+		})
+
+		if len(ts.runnerChecks) > 0 {
+			needXcodeBtn := false
+			ui.Column().Style(style.Gap(4)).Children(func() {
+				mutedText(m.DeviceRunnerPreflight())
+				for _, item := range ts.runnerChecks {
+					ch := item
+					if ch.Status == "fail" && (ch.ID == "xcode" || ch.ID == "signing") {
+						needXcodeBtn = true
+					}
+					badge := "✓"
+					badgeColor := style.Palette.Accent
+					if ch.Status == "warn" {
+						badge = "!"
+						badgeColor = style.Palette.Warning
+					} else if ch.Status == "fail" {
+						badge = "✕"
+						badgeColor = style.Palette.Danger
+					}
+					ui.Column().Style(style.Gap(2)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							smallText(badge, badgeColor, style.NoShrink(true))
+							smallText(errtext.Message(ch.Label), style.Palette.Text, style.NoShrink(true))
+							if ch.Detail != "" {
+								smallText(errtext.Message(ch.Detail), style.Palette.TextMuted, style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+							}
+						})
+						if ch.Fix != "" {
+							smallText(errtext.Message(ch.Fix), style.Palette.Danger, style.Padding(0, 0, 0, 14))
+						}
+					})
+				}
+				if needXcodeBtn {
+					ui.Row().Style(style.Gap(6), style.Padding(2, 0, 0, 0)).Children(func() {
+						textButton(m.DeviceRunnerOpenXcode()).Key("runner-open-xcode").Disabled(ts.busy).OnClick(func() {
+							owner.runDeviceToolAction(ts, "open_xcode", nil, false, nil)
+						})
+					})
+				}
+			})
+		}
+
+		ui.Column().Style(style.Gap(6)).Children(func() {
+			mutedText(m.DeviceRunnerIdentities())
+			if len(ts.runnerTeams) == 0 {
+				smallText(m.DeviceRunnerNoIdentities(), style.Palette.TextMuted)
+			} else {
+				ui.ScrollView().Key("runner-id-list").TrackScroll(idScroll).Style(style.MaxHeight(sz(132)), style.Width(style.Fill)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+						for _, item := range ts.runnerTeams {
+							tm := item
+							selected := ts.runnerTeamID != "" && strings.EqualFold(ts.runnerTeamID, tm.TeamID)
+							row := toolListRow("runner-team-"+tm.TeamID, 8, pal)
+							if selected {
+								row.Style(style.Background(pal.tint))
+							}
+							row.Children(func() {
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+									bodyText(cmp.Or(tm.Name, tm.TeamID), style.SingleLine(true), style.Ellipsis("…"))
+									metaParts := []string{tm.TeamID}
+									if tm.Free {
+										metaParts = append(metaParts, m.DeviceRunnerFreeTeam())
+									} else if tm.TeamType != "" && tm.TeamType != "Keychain" {
+										metaParts = append(metaParts, tm.TeamType)
+									}
+									if tm.HasCert && tm.NotAfter != "" {
+										metaParts = append(metaParts, tm.NotAfter)
+									} else if !tm.HasCert {
+										metaParts = append(metaParts, m.DeviceRunnerAutoSign())
+									}
+									mutedText(strings.Join(metaParts, " · "), style.SingleLine(true), style.Ellipsis("…"))
+								})
+							})
+							row.OnClick(func() {
+								ts.runnerTeamID = tm.TeamID
+								ts.runnerCertSHA1 = tm.CertSHA1
+								ts.runnerCertName = tm.Name
+								if ts.runnerBundleID == "" || strings.HasPrefix(ts.runnerBundleID, "app.posse.iosrunner") {
+									ts.runnerBundleID = "app.posse.iosrunner." + strings.ToLower(tm.TeamID)
+								}
+								ts.loadedSeq++
+								owner.markDirty()
+							})
+						}
+					})
+				})
+			}
+		})
+	})
+
+	hline()
+
+	ui.DynamicOn(func() uint64 {
+		owner.sigs.track()
+		return ts.loadedSeq
+	}, func(_ uint64) {
+		ui.Column().Style(style.Gap(8)).Children(func() {
+			fieldInput(&ts.runnerTeamID, m.DeviceRunnerTeamID()).Key("runner-team-id")
+			fieldInput(&ts.runnerBundleID, m.DeviceRunnerBundleID()).Key("runner-bundle-id")
+			smallText(m.DeviceRunnerHint(), style.Palette.TextMuted)
+			owner.reactive(func() {
+				buildPayload := func(force bool) map[string]any {
+					team := strings.TrimSpace(ts.runnerTeamID)
+					certSHA1 := ""
+					certName := ""
+					// 仅当手动编辑后的 TeamID 与当前缓存证书所属 Team 仍一致时才附带指纹，避免手改 Team 携带旧指纹错配。
+					for _, tm := range ts.runnerTeams {
+						if strings.EqualFold(tm.TeamID, team) {
+							certSHA1 = strings.TrimSpace(tm.CertSHA1)
+							certName = strings.TrimSpace(tm.Name)
+							break
+						}
+					}
+					return map[string]any{
+						"teamId":       team,
+						"bundleId":     strings.TrimSpace(ts.runnerBundleID),
+						"certSha1":     certSHA1,
+						"certName":     certName,
+						"forceRebuild": force,
+					}
+				}
+				ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+					pressable(textButton(m.DeviceRunnerSave())).Key("runner-save").Disabled(ts.busy).OnClick(func() {
+						owner.runDeviceToolAction(ts, "save", buildPayload(false), true, func(_ json.RawMessage) {
+							owner.reloadPluginTool(ts)
+						})
+					})
+					pressable(textButton(m.DeviceRunnerRebuild())).Key("runner-rebuild").Disabled(ts.busy).OnClick(func() {
+						owner.runDeviceToolAction(ts, "start", buildPayload(true), true, func(_ json.RawMessage) {
+							owner.reloadPluginTool(ts)
+						})
+					})
+					pressable(accentButton(m.DeviceRunnerBuildAndStart())).Key("runner-start").Disabled(ts.busy).OnClick(func() {
+						owner.runDeviceToolAction(ts, "start", buildPayload(false), true, func(_ json.RawMessage) {
+							owner.reloadPluginTool(ts)
+						})
 					})
 				})
 			})

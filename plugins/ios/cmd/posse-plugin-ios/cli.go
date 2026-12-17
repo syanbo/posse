@@ -256,10 +256,30 @@ func findTextMatchNodes(obs *deviceui.Observation, query string) []deviceui.Node
 			partial = append(partial, n)
 		}
 	}
-	if len(exact) > 0 {
-		return exact
+	rank := func(list []deviceui.Node) []deviceui.Node {
+		screenArea := obs.Width * obs.Height
+		score := func(n deviceui.Node) int {
+			s := 0
+			if n.HasTrait("clickable") {
+				s += 100
+			}
+			area := (n.Bounds.Right - n.Bounds.Left) * (n.Bounds.Bottom - n.Bounds.Top)
+			if screenArea > 0 && area >= screenArea*8/10 {
+				s -= 200 // 避免命中铺满全屏的根容器
+			}
+			return s
+		}
+		for i := 1; i < len(list); i++ {
+			for j := i; j > 0 && score(list[j]) > score(list[j-1]); j-- {
+				list[j], list[j-1] = list[j-1], list[j]
+			}
+		}
+		return list
 	}
-	return partial
+	if len(exact) > 0 {
+		return rank(exact)
+	}
+	return rank(partial)
 }
 
 func absInt(v int) int {
@@ -516,7 +536,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		clean = append(clean, a)
 	}
 	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
-		fmt.Fprintln(out, "Usage: posse ios <guide|devices|apps|observe|screenshot|tap|tap-text|swipe|fill|key|wait|batch|boot|shutdown|install|uninstall|launch|stop|open-url|sim|logs|crashes|pull> [options]")
+		fmt.Fprintln(out, "Usage: posse ios <guide|devices|apps|runner|observe|screenshot|tap|tap-text|swipe|drag|pinch|fill|key|alert|perform|wait|batch|boot|shutdown|install|uninstall|launch|stop|open-url|sim|logs|crashes|pull> [options]")
 		return 0
 	}
 	sub := clean[0]
@@ -533,6 +553,10 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 	}
 	fail := func(err error) int {
 		if asJSON {
+			if raw, ok := emitOutcomeUnknownJSON(err); ok {
+				fmt.Fprintln(out, raw)
+				return 1
+			}
 			b, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]string{"message": err.Error()}})
 			fmt.Fprintln(out, string(b))
 			return 1
@@ -724,6 +748,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			fmt.Fprintf(out, "Uninstalled %s from %s\n", pos[0], dev.UDID)
 		})
 
+	case "runner":
+		return s.runRunnerCLI(ctx, rest, emit, fail, out)
+
 	case "launch":
 		udid, pos := parseDeviceAndPosArgs(rest, 2)
 		if len(pos) < 1 {
@@ -736,6 +763,14 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		var pid string
 		if dev.Physical {
 			pid, err = iosdevice.NewClient("").LaunchApp(ctx, dev.UDID, pos[0], pos[1:]...)
+			// App Store 等非开发签名包 devicectl launch 可能失败，若 Runner 已就绪则降级用 XCUIApplication.activate 拉起。
+			if err != nil && s.runner != nil {
+				if sess := s.runner.ActiveSession(dev.UDID); sess != nil {
+					if aerr := sess.Client.Activate(ctx, pos[0]); aerr == nil {
+						err = nil
+					}
+				}
+			}
 		} else {
 			if !requireSimToolchain() {
 				return fail(tcErr)
@@ -794,9 +829,26 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 
 	case "observe":
 		udid, useOCR, query, limit := parseObserveArgs(rest)
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		dev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
+		}
+		if dev.Physical {
+			filtered, _, partial, err := s.observePhysicalIOS(ctx, dev.PhysDev, useOCR, deviceui.FilterOptions{Query: query, Limit: limit})
+			if err != nil {
+				return fail(err)
+			}
+			if partial {
+				return emit(map[string]any{"partial": true, "observation": filtered}, func() {
+					fmt.Fprint(out, deviceui.FormatText(filtered))
+				})
+			}
+			return emit(filtered, func() {
+				fmt.Fprint(out, deviceui.FormatText(filtered))
+			})
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
 		}
 		filtered, _, err := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{Query: query, Limit: limit})
 		if err != nil {
@@ -842,20 +894,26 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			if err != nil {
 				return fail(err)
 			}
+			var outImg image.Image = img
+			if annotate {
+				if _, obs, _, oerr := s.observePhysicalIOS(ctx, dev.PhysDev, useOCR, deviceui.FilterOptions{}); oerr == nil && obs != nil {
+					outImg = deviceui.AnnotateFrame(img, obs)
+				}
+			}
 			var buf bytes.Buffer
 			if strings.HasSuffix(strings.ToLower(outPath), ".jpg") || strings.HasSuffix(strings.ToLower(outPath), ".jpeg") {
-				if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+				if err := jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: 85}); err != nil {
 					return fail(err)
 				}
 			} else {
-				if err := png.Encode(&buf, img); err != nil {
+				if err := png.Encode(&buf, outImg); err != nil {
 					return fail(err)
 				}
 			}
 			if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
 				return fail(err)
 			}
-			return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": false}, func() {
+			return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": annotate}, func() {
 				fmt.Fprintln(out, outPath)
 			})
 		}
@@ -938,10 +996,17 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if query == "" {
 			return fail(errors.New("usage: posse ios tap-text <text> [-u UDID] [--index N] [--ocr] [--long] [--double]"))
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
+		if anyDev.Physical {
+			return s.runPhysicalTapText(ctx, anyDev.PhysDev, query, idx, longPress, doubleTap, useOCR, noObserve, emit, fail, out)
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
+		dev := anyDev.SimDev
 		effectiveOCR := useOCR
 		_, obs1, err := s.observeIOS(ctx, tc, dev.UDID, effectiveOCR, deviceui.FilterOptions{})
 		if err != nil {
@@ -1019,10 +1084,17 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				pos = append(pos, rest[i])
 			}
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
+		if anyDev.Physical {
+			return s.runPhysicalTap(ctx, anyDev.PhysDev, pos, longPress, doubleTap, useOCR, noObserve, emit, fail, out)
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
+		dev := anyDev.SimDev
 		pt, rw, rh, _, err := s.resolveIOSPoint(dev.UDID, pos)
 		if err != nil {
 			return fail(err)
@@ -1069,10 +1141,17 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				pos = append(pos, rest[i])
 			}
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
+		if anyDev.Physical {
+			return s.runPhysicalSwipe(ctx, anyDev.PhysDev, pos, ms, useOCR, noObserve, emit, fail, out)
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
+		dev := anyDev.SimDev
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
 			var x1, y1, x2, y2 int
 			if len(pos) == 1 {
@@ -1106,6 +1185,227 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			}
 		})
 
+	case "drag":
+		var udid string
+		ms := 400
+		var useOCR, noObserve bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--ms":
+				if i+1 < len(rest) {
+					i++
+					ms, _ = strconv.Atoi(rest[i])
+				}
+			case "--ocr":
+				useOCR = true
+			case "--no-observe":
+				noObserve = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
+		if err != nil {
+			return fail(err)
+		}
+		if anyDev.Physical {
+			return s.runPhysicalSwipe(ctx, anyDev.PhysDev, pos, ms, useOCR, noObserve, emit, fail, out)
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
+		if len(pos) < 4 {
+			return fail(errors.New("usage: posse ios drag <x1 y1 x2 y2> [--ms 400] [-u UDID]"))
+		}
+		x1, e1 := strconv.Atoi(pos[0])
+		y1, e2 := strconv.Atoi(pos[1])
+		x2, e3 := strconv.Atoi(pos[2])
+		y2, e4 := strconv.Atoi(pos[3])
+		if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
+			return fail(errors.New("usage: posse ios drag <x1 y1 x2 y2> [--ms 400] [-u UDID]"))
+		}
+		if err := s.withIOSSession(ctx, tc, anyDev.UDID, func(sess *iossim.Session, w, h int) error {
+			return performIOSSwipe(ctx, sess, x1, y1, x2, y2, w, h, ms)
+		}); err != nil {
+			return fail(err)
+		}
+		obs := postObserve(anyDev.UDID, useOCR, noObserve)
+		return emit(map[string]any{"dragged": true, "observation": obs}, func() {
+			if f, ok := obs.(deviceui.FilteredObservation); ok {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			} else {
+				fmt.Fprintln(out, "Dragged")
+			}
+		})
+
+	case "pinch":
+		var udid string
+		ms := 300
+		var useOCR, noObserve bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--ms":
+				if i+1 < len(rest) {
+					i++
+					ms, _ = strconv.Atoi(rest[i])
+				}
+			case "--ocr":
+				useOCR = true
+			case "--no-observe":
+				noObserve = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		if len(pos) < 1 {
+			return fail(errors.New("usage: posse ios pinch <scale> [cx cy] [--ms 300] [-u UDID]"))
+		}
+		scale, serr := strconv.ParseFloat(pos[0], 64)
+		if serr != nil || scale <= 0 {
+			return fail(errors.New("scale must be a positive number (e.g. 1.8 or 0.5)"))
+		}
+		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		if err != nil {
+			return fail(err)
+		}
+		sess, err := s.ensurePhysicalRunner(ctx, physDev)
+		if err != nil {
+			return fail(err)
+		}
+		w, h := s.physicalFrameDimensions(physDev.UDID, sess)
+		cx, cy := w/2, h/2
+		if len(pos) >= 3 {
+			if x, e1 := strconv.Atoi(pos[1]); e1 == nil {
+				cx = x
+			}
+			if y, e2 := strconv.Atoi(pos[2]); e2 == nil {
+				cy = y
+			}
+		}
+		lcx, lcy := physPixelToLogical(image.Pt(cx, cy), w, h, sess)
+		if err := sess.Client.Pinch(ctx, lcx, lcy, scale, ms); err != nil {
+			return fail(wrapPhysicalWriteErr(ctx, err))
+		}
+		obs := s.postObservePhysical(ctx, physDev, useOCR, noObserve, false)
+		return emit(map[string]any{"pinched": true, "scale": scale, "observation": obs}, func() {
+			if f, ok := obs.(deviceui.FilteredObservation); ok {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			} else {
+				fmt.Fprintf(out, "Pinched scale=%.2f\n", scale)
+			}
+		})
+
+	case "alert":
+		var udid, label string
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--label":
+				if i+1 < len(rest) {
+					i++
+					label = rest[i]
+				}
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		act := "buttons"
+		if len(pos) > 0 {
+			act = pos[0]
+		}
+		if label == "" && len(pos) > 1 {
+			label = strings.Join(pos[1:], " ")
+		}
+		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		if err != nil {
+			return fail(err)
+		}
+		sess, err := s.ensurePhysicalRunner(ctx, physDev)
+		if err != nil {
+			return fail(err)
+		}
+		res, err := sess.Client.Alert(ctx, act, label)
+		if err != nil {
+			return fail(wrapPhysicalWriteErr(ctx, err))
+		}
+		return emit(res, func() {
+			if !res.Present {
+				fmt.Fprintln(out, "No active alert")
+				return
+			}
+			if res.Tapped != "" {
+				fmt.Fprintf(out, "Tapped alert button %q\n", res.Tapped)
+				return
+			}
+			fmt.Fprintf(out, "Alert %q buttons: %s\n", res.Title, strings.Join(res.Buttons, ", "))
+		})
+
+	case "perform":
+		var udid string
+		var valPtr *float64
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--value":
+				if i+1 < len(rest) {
+					i++
+					if v, verr := strconv.ParseFloat(rest[i], 64); verr == nil {
+						valPtr = &v
+					}
+				}
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		if len(pos) < 2 {
+			return fail(errors.New("usage: posse ios perform <toggle|adjust> <eN | x y> [--value 0..1] [-u UDID]"))
+		}
+		act := pos[0]
+		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		if err != nil {
+			return fail(err)
+		}
+		sess, err := s.ensurePhysicalRunner(ctx, physDev)
+		if err != nil {
+			return fail(err)
+		}
+		pt, rw, rh, _, err := s.resolveIOSPoint(physDev.UDID, pos[1:])
+		if err != nil {
+			return fail(err)
+		}
+		if rw <= 0 || rh <= 0 {
+			rw, rh = s.physicalFrameDimensions(physDev.UDID, sess)
+		}
+		lx, ly := physPixelToLogical(pt, rw, rh, sess)
+		if err := sess.Client.Perform(ctx, lx, ly, act, valPtr, ""); err != nil {
+			return fail(wrapPhysicalWriteErr(ctx, err))
+		}
+		return emit(map[string]any{"performed": act, "x": pt.X, "y": pt.Y}, func() {
+			fmt.Fprintf(out, "Performed %s at %d,%d\n", act, pt.X, pt.Y)
+		})
+
 	case "fill":
 		var udid string
 		var clearFirst, pressEnter, useOCR, noObserve bool
@@ -1132,10 +1432,17 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if len(pos) == 0 {
 			return fail(errors.New("usage: posse ios fill [eN | x y] <text> [--clear] [--enter]"))
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
+		if anyDev.Physical {
+			return s.runPhysicalFill(ctx, anyDev.PhysDev, pos, clearFirst, pressEnter, useOCR, noObserve, emit, fail, out)
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
+		dev := anyDev.SimDev
 		var target *image.Point
 		var rw, rh int
 		var text string
@@ -1209,10 +1516,17 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if len(pos) == 0 {
 			return fail(errors.New("usage: posse ios key <home|lock|enter|escape|backspace|tab|space|up|down|left|right>"))
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
+		if anyDev.Physical {
+			return s.runPhysicalKey(ctx, anyDev.PhysDev, pos[0], useOCR, noObserve, emit, fail, out)
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
+		dev := anyDev.SimDev
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, _, _ int) error {
 			return performIOSKey(ctx, sess, pos[0])
 		}); err != nil {
@@ -1298,10 +1612,17 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err != nil {
 			return fail(err)
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
+		if anyDev.Physical {
+			return s.runPhysicalWait(ctx, anyDev.PhysDev, mode, cond, useOCR, timeout, poll, emit, fail, out)
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
+		dev := anyDev.SimDev
 		deadline := time.Now().Add(timeout)
 		seenPresent := false
 		for {
@@ -1374,10 +1695,17 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err := json.Unmarshal([]byte(rawJSON), &steps); err != nil || len(steps) == 0 {
 			return fail(errors.New("provide a non-empty JSON array of steps via stdin or argument"))
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
+		if anyDev.Physical {
+			return s.runPhysicalBatch(ctx, anyDev.PhysDev, steps, useOCR, noObserve, emit, fail, out)
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
+		dev := anyDev.SimDev
 		anyPasswordFilled := false
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
 			for idx, st := range steps {

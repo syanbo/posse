@@ -97,6 +97,8 @@ func (s *iosPluginServer) handleDeviceTool(ctx context.Context, raw json.RawMess
 			return s.handlePhysicalLogsTool(ctx, phys.UDID, p.Action, p.Data)
 		case "files":
 			return s.handlePhysicalFilesTool(ctx, phys.UDID, p.Action, p.Data)
+		case "runner":
+			return s.handleRunnerTool(ctx, phys.UDID, p.Action, p.Data)
 		default:
 			return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unsupported physical device tool %q", p.Tool)}
 		}

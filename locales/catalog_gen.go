@@ -50888,3 +50888,273 @@ func DeskViewerPullCancelled() string {
 func (msgs Messages) DeskViewerPullCancelled() string {
 	return Catalog.Format(msgs.locale, "deskViewerPullCancelled", nil)
 }
+
+// DeviceToolRunner says "Touch Control (Runner)"
+// in the language the app shows.
+//
+// Title of the physical iPhone Runner signing and touch-control setup
+// dialog.
+func DeviceToolRunner() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceToolRunner() })
+}
+
+// DeviceToolRunner says "Touch Control (Runner)"
+// in the language of msgs.
+//
+// Title of the physical iPhone Runner signing and touch-control setup
+// dialog.
+func (msgs Messages) DeviceToolRunner() string {
+	return Catalog.Format(msgs.locale, "deviceToolRunner", nil)
+}
+
+// DeviceRunnerStatusRunning says "Runner active"
+// in the language the app shows.
+//
+// Status badge when PosseIOSRunner is active on the USB iPhone.
+func DeviceRunnerStatusRunning() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerStatusRunning() })
+}
+
+// DeviceRunnerStatusRunning says "Runner active"
+// in the language of msgs.
+//
+// Status badge when PosseIOSRunner is active on the USB iPhone.
+func (msgs Messages) DeviceRunnerStatusRunning() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerStatusRunning", nil)
+}
+
+// DeviceRunnerStatusStopped says "Runner idle"
+// in the language the app shows.
+//
+// Status badge when PosseIOSRunner is stopped on the USB iPhone.
+func DeviceRunnerStatusStopped() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerStatusStopped() })
+}
+
+// DeviceRunnerStatusStopped says "Runner idle"
+// in the language of msgs.
+//
+// Status badge when PosseIOSRunner is stopped on the USB iPhone.
+func (msgs Messages) DeviceRunnerStatusStopped() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerStatusStopped", nil)
+}
+
+// DeviceRunnerIdentities says "Apple Signing Teams (Xcode & Keychain)"
+// in the language the app shows.
+//
+// Section header listing Apple signing teams discovered from Xcode Accounts
+// and macOS Keychain.
+func DeviceRunnerIdentities() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerIdentities() })
+}
+
+// DeviceRunnerIdentities says "Apple Signing Teams (Xcode & Keychain)"
+// in the language of msgs.
+//
+// Section header listing Apple signing teams discovered from Xcode Accounts
+// and macOS Keychain.
+func (msgs Messages) DeviceRunnerIdentities() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerIdentities", nil)
+}
+
+// DeviceRunnerNoIdentities says "No Apple signing team found. Open Xcode → Settings → Accounts and sign in with your Apple ID (free Personal Team …"
+// in the language the app shows.
+//
+// Empty state shown when no Apple signing team is found in Xcode or
+// Keychain.
+func DeviceRunnerNoIdentities() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerNoIdentities() })
+}
+
+// DeviceRunnerNoIdentities says "No Apple signing team found. Open Xcode → Settings → Accounts and sign in with your Apple ID (free Personal Team …"
+// in the language of msgs.
+//
+// Empty state shown when no Apple signing team is found in Xcode or
+// Keychain.
+func (msgs Messages) DeviceRunnerNoIdentities() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerNoIdentities", nil)
+}
+
+// DeviceRunnerPreflight says "Environment Check"
+// in the language the app shows.
+//
+// Section label for the Runner preflight checklist in the Runner Setup
+// dialog.
+func DeviceRunnerPreflight() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerPreflight() })
+}
+
+// DeviceRunnerPreflight says "Environment Check"
+// in the language of msgs.
+//
+// Section label for the Runner preflight checklist in the Runner Setup
+// dialog.
+func (msgs Messages) DeviceRunnerPreflight() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerPreflight", nil)
+}
+
+// DeviceRunnerOpenXcode says "Open Xcode"
+// in the language the app shows.
+//
+// Button to open Xcode so the user can sign in with their Apple ID.
+func DeviceRunnerOpenXcode() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerOpenXcode() })
+}
+
+// DeviceRunnerOpenXcode says "Open Xcode"
+// in the language of msgs.
+//
+// Button to open Xcode so the user can sign in with their Apple ID.
+func (msgs Messages) DeviceRunnerOpenXcode() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerOpenXcode", nil)
+}
+
+// DeviceRunnerFreeTeam says "Personal Team (Free)"
+// in the language the app shows.
+//
+// Badge label for a free Apple ID Personal Team.
+func DeviceRunnerFreeTeam() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerFreeTeam() })
+}
+
+// DeviceRunnerFreeTeam says "Personal Team (Free)"
+// in the language of msgs.
+//
+// Badge label for a free Apple ID Personal Team.
+func (msgs Messages) DeviceRunnerFreeTeam() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerFreeTeam", nil)
+}
+
+// DeviceRunnerAutoSign says "Auto-sign via Xcode"
+// in the language the app shows.
+//
+// Meta tag when no local certificate exists yet and Xcode will create one
+// automatically.
+func DeviceRunnerAutoSign() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerAutoSign() })
+}
+
+// DeviceRunnerAutoSign says "Auto-sign via Xcode"
+// in the language of msgs.
+//
+// Meta tag when no local certificate exists yet and Xcode will create one
+// automatically.
+func (msgs Messages) DeviceRunnerAutoSign() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerAutoSign", nil)
+}
+
+// DeviceRunnerTeamID says "Apple Team ID"
+// in the language the app shows.
+//
+// Placeholder and label for Apple Developer Team ID input.
+func DeviceRunnerTeamID() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerTeamID() })
+}
+
+// DeviceRunnerTeamID says "Apple Team ID"
+// in the language of msgs.
+//
+// Placeholder and label for Apple Developer Team ID input.
+func (msgs Messages) DeviceRunnerTeamID() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerTeamID", nil)
+}
+
+// DeviceRunnerBundleID says "Runner Bundle ID"
+// in the language the app shows.
+//
+// Placeholder and label for PosseIOSRunner bundle identifier input.
+func DeviceRunnerBundleID() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerBundleID() })
+}
+
+// DeviceRunnerBundleID says "Runner Bundle ID"
+// in the language of msgs.
+//
+// Placeholder and label for PosseIOSRunner bundle identifier input.
+func (msgs Messages) DeviceRunnerBundleID() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerBundleID", nil)
+}
+
+// DeviceRunnerSave says "Save Config"
+// in the language the app shows.
+//
+// Button to persist Runner Team ID and Bundle ID configuration.
+func DeviceRunnerSave() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerSave() })
+}
+
+// DeviceRunnerSave says "Save Config"
+// in the language of msgs.
+//
+// Button to persist Runner Team ID and Bundle ID configuration.
+func (msgs Messages) DeviceRunnerSave() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerSave", nil)
+}
+
+// DeviceRunnerBuildAndStart says "Build & Enable"
+// in the language the app shows.
+//
+// Primary button to build, sign, and launch PosseIOSRunner on the USB
+// iPhone.
+func DeviceRunnerBuildAndStart() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerBuildAndStart() })
+}
+
+// DeviceRunnerBuildAndStart says "Build & Enable"
+// in the language of msgs.
+//
+// Primary button to build, sign, and launch PosseIOSRunner on the USB
+// iPhone.
+func (msgs Messages) DeviceRunnerBuildAndStart() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerBuildAndStart", nil)
+}
+
+// DeviceRunnerRebuild says "Rebuild"
+// in the language the app shows.
+//
+// Button to force-rebuild and re-sign PosseIOSRunner.
+func DeviceRunnerRebuild() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerRebuild() })
+}
+
+// DeviceRunnerRebuild says "Rebuild"
+// in the language of msgs.
+//
+// Button to force-rebuild and re-sign PosseIOSRunner.
+func (msgs Messages) DeviceRunnerRebuild() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerRebuild", nil)
+}
+
+// DeviceRunnerStop says "Stop Runner"
+// in the language the app shows.
+//
+// Button to stop the active PosseIOSRunner process on the USB iPhone.
+func DeviceRunnerStop() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerStop() })
+}
+
+// DeviceRunnerStop says "Stop Runner"
+// in the language of msgs.
+//
+// Button to stop the active PosseIOSRunner process on the USB iPhone.
+func (msgs Messages) DeviceRunnerStop() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerStop", nil)
+}
+
+// DeviceRunnerHint says "First-time launch requires Developer Mode enabled on iPhone and trusting your developer profile in Settings → Gener…"
+// in the language the app shows.
+//
+// Guidance note explaining iOS Developer Mode and profile trust
+// prerequisites.
+func DeviceRunnerHint() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerHint() })
+}
+
+// DeviceRunnerHint says "First-time launch requires Developer Mode enabled on iPhone and trusting your developer profile in Settings → Gener…"
+// in the language of msgs.
+//
+// Guidance note explaining iOS Developer Mode and profile trust
+// prerequisites.
+func (msgs Messages) DeviceRunnerHint() string {
+	return Catalog.Format(msgs.locale, "deviceRunnerHint", nil)
+}

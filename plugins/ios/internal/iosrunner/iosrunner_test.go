@@ -1,0 +1,292 @@
+package iosrunner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"howett.net/plist"
+)
+
+func TestEmbedAndMaterializeProject(t *testing.T) {
+	h1 := ProjectSourceHash()
+	h2 := ProjectSourceHash()
+	if len(h1) != 16 || h1 != h2 {
+		t.Fatalf("ProjectSourceHash = %q / %q", h1, h2)
+	}
+	dir := filepath.Join(t.TempDir(), "src")
+	if err := materializeProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{
+		"Info.plist",
+		"RunnerServer.swift",
+		"AXSnapshot.swift",
+		"InputSynthesizer.swift",
+		"AlertHandler.swift",
+		"PosseIOSRunner.xcodeproj/project.pbxproj",
+		"Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+	} {
+		fi, err := os.Stat(filepath.Join(dir, rel))
+		if err != nil || fi.Size() == 0 {
+			t.Fatalf("missing materialized file %s: %v", rel, err)
+		}
+	}
+}
+
+func TestConfigValidationAndPersistence(t *testing.T) {
+	if got := DefaultBundleID("MBNS5262S5"); got != "app.posse.iosrunner.mbns5262s5" {
+		t.Fatalf("DefaultBundleID = %q", got)
+	}
+	if err := ValidateTeamID("MBNS5262S5"); err != nil {
+		t.Fatalf("valid team ID rejected: %v", err)
+	}
+	if err := ValidateTeamID("-bad"); err == nil {
+		t.Fatal("expected leading-dash team ID to fail")
+	}
+	if err := ValidateBundleID("app.posse.iosrunner.mbns5262s5"); err != nil {
+		t.Fatalf("valid bundle ID rejected: %v", err)
+	}
+	if err := ValidateBundleID("../bad"); err == nil {
+		t.Fatal("expected bad bundle ID to fail")
+	}
+
+	dir := t.TempDir()
+	want := Config{TeamID: "MBNS5262S5", BundleID: "app.posse.iosrunner.mbns5262s5", CertSHA1: "AABB"}
+	if err := SaveConfig(dir, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadConfig(dir)
+	if err != nil || got != want {
+		t.Fatalf("LoadConfig = %+v, %v", got, err)
+	}
+	fi, err := os.Stat(filepath.Join(dir, "config.json"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 config.json perm, got %v err=%v", fi, err)
+	}
+}
+
+func TestClassifyRunnerError(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantCode string
+	}{
+		{"Device does not have Developer Mode enabled", "developer_mode_disabled"},
+		{"The developer profile has not been explicitly trusted", "profile_untrusted"},
+		{"You have reached the maximum number of apps for free development profiles", "free_account_limit"},
+		{"iPhone is locked; enter passcode", "device_untrusted"},
+		// 包含 /Contents/Developer 路径时，trust this computer 不得被误判为 profile_untrusted。
+		{"/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild: please trust this computer", "device_untrusted"},
+		{"Unable to mount Personalized Disk Image (DDI)", "ddi_unavailable"},
+		// 日志中含 adding/embedding 子串不得被误判为 ddi_unavailable。
+		{"adding embedded framework; Signing for PosseIOSRunner requires a development team", "signing_required"},
+		{"Signing for PosseIOSRunner requires a development team", "signing_required"},
+	}
+	for _, tc := range cases {
+		re := ClassifyRunnerError(tc.raw, nil)
+		if re.Code != tc.wantCode {
+			t.Fatalf("ClassifyRunnerError(%q) = %q, want %q", tc.raw, re.Code, tc.wantCode)
+		}
+	}
+}
+
+func TestWriteRuntimeXCTestRunInjectsToken(t *testing.T) {
+	baseDoc := map[string]any{
+		"TestConfigurations": []any{
+			map[string]any{
+				"TestTargets": []any{
+					map[string]any{
+						"BlueprintName":        "PosseIOSRunner",
+						"EnvironmentVariables": map[string]any{"EXISTING": "1"},
+					},
+				},
+			},
+		},
+	}
+	var buf bytes.Buffer
+	if err := plist.NewEncoderForFormat(&buf, plist.XMLFormat).Encode(baseDoc); err != nil {
+		t.Fatal(err)
+	}
+	basePath := filepath.Join(t.TempDir(), "PosseIOSRunner.xctestrun")
+	if err := os.WriteFile(basePath, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outPath, err := writeRuntimeXCTestRun(basePath, "secret-token-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(outPath)
+
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "secret-token-123") || !strings.Contains(string(raw), "TestingEnvironmentVariables") {
+		t.Fatalf("runtime xctestrun missing injected token/env:\n%s", string(raw))
+	}
+}
+
+func TestToDeviceUIObservationDesenseAndScaling(t *testing.T) {
+	var resp ObserveResponse
+	resp.OK = true
+	resp.Bundle = "com.example.demo"
+	resp.Scale = 3
+	resp.RootFrame.W = 393
+	resp.RootFrame.H = 852
+	resp.Nodes = []ObserveNode{
+		{
+			Type:    "Button",
+			Label:   "Sign In",
+			Enabled: true,
+			Frame:   [4]float64{20, 100, 200, 44},
+		},
+		{
+			Type:    "SecureTextField",
+			Label:   "Password",
+			Title:   "leaked-title",
+			Value:   "supersecret",
+			Enabled: true,
+			Focused: true,
+			Secure:  true,
+			Traits:  []string{"password", "focused"},
+			Frame:   [4]float64{20, 40, 200, 40},
+		},
+	}
+	obs := ToDeviceUIObservation(resp, 786, 1704) // 2x physical canvas
+	if obs.Width != 786 || obs.Height != 1704 || len(obs.Nodes) != 2 {
+		t.Fatalf("unexpected obs: %+v", obs)
+	}
+	if obs.Nodes[0].Bounds.Left != 40 || obs.Nodes[0].Bounds.Right != 440 {
+		t.Fatalf("scaled button bounds = %+v", obs.Nodes[0].Bounds)
+	}
+	if obs.Nodes[1].Text != "" || !obs.Nodes[1].HasTrait("password") {
+		t.Fatalf("secure field was not desensed: %+v", obs.Nodes[1])
+	}
+}
+
+func TestClientTokenHeaderAndCancelStatus(t *testing.T) {
+	var gotToken string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("X-Posse-Token")
+		if r.URL.Path == "/tap" {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "canceled": true, "error": "action canceled by user takeover"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "ready": true, "pid": 42})
+	}))
+	defer srv.Close()
+
+	c := &Client{token: "tok-xyz", http: srv.Client()}
+	// 直接复用测试服务器 Transport 走内存回环验证鉴权头与 409 取消处理。
+	origURL := srv.URL
+	c.http = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			clone := req.Clone(req.Context())
+			u, _ := http.NewRequestWithContext(req.Context(), req.Method, origURL+req.URL.RequestURI(), req.Body)
+			u.Header = clone.Header
+			return srv.Client().Transport.RoundTrip(u)
+		}),
+	}
+
+	st, err := c.Status(context.Background())
+	if err != nil || !st.Ready || st.PID != 42 || gotToken != "tok-xyz" {
+		t.Fatalf("Status = %+v err=%v token=%q", st, err, gotToken)
+	}
+	if err := c.Tap(context.Background(), 10, 20, false); err == nil || !strings.Contains(err.Error(), "canceled") {
+		t.Fatalf("expected 409 cancel error, got %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestParseAndMergeXcodeProvisioningTeams(t *testing.T) {
+	raw := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>IDEProvisioningTeams</key>
+  <dict>
+    <key>user@example.com</key>
+    <array>
+      <dict>
+        <key>isFreeProvisioningTeam</key><true/>
+        <key>teamID</key><string>FREE123456</string>
+        <key>teamName</key><string>Alice (Personal Team)</string>
+        <key>teamType</key><string>Personal Team</string>
+      </dict>
+      <dict>
+        <key>isFreeProvisioningTeam</key><false/>
+        <key>teamID</key><string>PAID999999</string>
+        <key>teamName</key><string>Acme Corp</string>
+        <key>teamType</key><string>Company</string>
+      </dict>
+    </array>
+  </dict>
+</dict></plist>`)
+	xt := parseXcodeProvisioningTeams(raw)
+	if len(xt) != 2 {
+		t.Fatalf("parseXcodeProvisioningTeams len = %d, want 2", len(xt))
+	}
+	merged := mergeSigningTeams([]SigningIdentity{
+		{SHA1: "AAAA", CommonName: "Apple Development: Alice", TeamID: "FREE123456"},
+	}, xt)
+	if len(merged) != 2 {
+		t.Fatalf("merged len = %d, want 2", len(merged))
+	}
+	// 付费 Team 排在前，且无证书的全新用户也能看到自己的 Team。
+	if merged[0].TeamID != "PAID999999" || merged[0].Free || merged[0].HasCert {
+		t.Fatalf("unexpected first team: %+v", merged[0])
+	}
+	if merged[1].TeamID != "FREE123456" || !merged[1].Free || !merged[1].HasCert || merged[1].CertSHA1 != "AAAA" {
+		t.Fatalf("unexpected second team: %+v", merged[1])
+	}
+}
+
+func TestValidateEmbeddedProvisioningProfileAndCacheKeyUDID(t *testing.T) {
+	k1 := ComputeCacheKey("src1", "TEAM1", "app.posse.iosrunner.team1", "00008120-000A084C01A1A01E", "Xcode 27.2")
+	k2 := ComputeCacheKey("src1", "TEAM1", "app.posse.iosrunner.team1", "00008110-000650201E61401E", "Xcode 27.2")
+	if k1 == k2 {
+		t.Fatalf("ComputeCacheKey must differentiate distinct device UDIDs: %q == %q", k1, k2)
+	}
+
+	writeProf := func(t *testing.T, exp time.Time, devices []string) string {
+		t.Helper()
+		var buf bytes.Buffer
+		doc := map[string]any{
+			"ExpirationDate":     exp,
+			"ProvisionedDevices": devices,
+		}
+		if err := plist.NewEncoderForFormat(&buf, plist.XMLFormat).Encode(doc); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(t.TempDir(), "embedded.mobileprovision")
+		wrapped := append([]byte("CMS-HEADER"), buf.Bytes()...)
+		wrapped = append(wrapped, []byte("CMS-TRAILER")...)
+		if err := os.WriteFile(p, wrapped, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	validProf := writeProf(t, now.Add(24*time.Hour), []string{"00008120-000A084C01A1A01E"})
+	if !validateEmbeddedProvisioningProfile(validProf, "00008120000a084c01a1a01e", now) {
+		t.Fatal("expected valid profile matching normalized UDID to pass")
+	}
+	if validateEmbeddedProvisioningProfile(validProf, "00008110-000650201E61401E", now) {
+		t.Fatal("expected profile missing target UDID to be rejected")
+	}
+	expiredProf := writeProf(t, now.Add(-1*time.Hour), []string{"00008120-000A084C01A1A01E"})
+	if validateEmbeddedProvisioningProfile(expiredProf, "00008120-000A084C01A1A01E", now) {
+		t.Fatal("expected expired 7-day profile to be rejected")
+	}
+}

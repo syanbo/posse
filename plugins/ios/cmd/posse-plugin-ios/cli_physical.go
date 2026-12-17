@@ -1,0 +1,833 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"strconv"
+	"strings"
+	"time"
+
+	"posse/internal/deviceui"
+	"posse/plugins/ios/internal/iosdevice"
+	"posse/plugins/ios/internal/iosrunner"
+	"posse/plugins/ios/internal/ocr"
+)
+
+// outcomeUnknownError 表示写请求已发往真机但在途被中断，调用方不得自动重试。
+type outcomeUnknownError struct {
+	err error
+}
+
+func (e *outcomeUnknownError) Error() string {
+	return e.err.Error() + " (outcome_unknown=true, retry_safe=false)"
+}
+func (e *outcomeUnknownError) Unwrap() error { return e.err }
+
+func wrapPhysicalWriteErr(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil || strings.Contains(strings.ToLower(err.Error()), "canceled") {
+		return &outcomeUnknownError{err: err}
+	}
+	return err
+}
+
+func (s *iosPluginServer) ensurePhysicalRunner(ctx context.Context, dev iosdevice.Device) (*iosrunner.Session, error) {
+	if s.runner == nil {
+		return nil, errors.New("Posse Runner manager is unavailable")
+	}
+	return s.runner.EnsureSession(ctx, dev.UDID, nil)
+}
+
+func (s *iosPluginServer) physicalFrameDimensions(udid string, sess *iosrunner.Session) (int, int) {
+	if surf := s.findSurfaceByUDID(udid); surf != nil {
+		surf.frameMu.RLock()
+		w, h := surf.lastW, surf.lastH
+		surf.frameMu.RUnlock()
+		if w > 0 && h > 0 {
+			return w, h
+		}
+	}
+	if sz, ok := s.snapshotStore(udid).PhysicalSize(0); ok && sz.X > 0 && sz.Y > 0 {
+		return sz.X, sz.Y
+	}
+	if sess != nil && sess.ScreenW > 0 && sess.ScreenH > 0 {
+		scale := sess.ScreenScale
+		if scale <= 0 {
+			scale = 3
+		}
+		return int(sess.ScreenW * scale), int(sess.ScreenH * scale)
+	}
+	return 1179, 2556
+}
+
+func physPixelToLogical(pt image.Point, w, h int, sess *iosrunner.Session) (float64, float64) {
+	return canvasToLogical(float64(pt.X), float64(pt.Y), w, h, sess)
+}
+
+// observePhysicalIOS 通过自研 PosseIOSRunner 读取真机 AX 树，并在非密码框聚焦时按需融合 Vision OCR。
+func (s *iosPluginServer) observePhysicalIOS(ctx context.Context, dev iosdevice.Device, useOCR bool, opts deviceui.FilterOptions) (deviceui.FilteredObservation, *deviceui.Observation, bool, error) {
+	return s.observePhysicalIOSWithPrivacy(ctx, dev, useOCR, false, opts)
+}
+
+func (s *iosPluginServer) observePhysicalIOSWithPrivacy(ctx context.Context, dev iosdevice.Device, useOCR, skipOCR bool, opts deviceui.FilterOptions) (deviceui.FilteredObservation, *deviceui.Observation, bool, error) {
+	sess, err := s.ensurePhysicalRunner(ctx, dev)
+	if err != nil {
+		return deviceui.FilteredObservation{}, nil, false, err
+	}
+	sess.Touch()
+
+	resp, err := sess.Client.Observe(ctx, "", 24, 400)
+	if err != nil {
+		return deviceui.FilteredObservation{}, nil, false, err
+	}
+	physW, physH := 0, 0
+	if surf := s.findSurfaceByUDID(dev.UDID); surf != nil {
+		surf.frameMu.RLock()
+		physW, physH = surf.lastW, surf.lastH
+		surf.frameMu.RUnlock()
+	}
+	obs := iosrunner.ToDeviceUIObservation(resp, physW, physH)
+
+	// 密码框 OCR 熔断：聚焦 SecureTextField 或刚填充过密码框时绝不截屏或跑 OCR。
+	if !skipOCR && !resp.HasFocusedSecureField && (useOCR || len(obs.Nodes) < 4) {
+		if frame, ferr := s.capturePhysicalFrame(ctx, dev); ferr == nil && frame != nil {
+			if boxes, oerr := ocr.RecognizeImage(ctx, frame, ocr.Options{Accurate: s.isOCRAccurate()}); oerr == nil && len(boxes) > 0 {
+				fb := frame.Bounds()
+				scaled := ocr.ScaleBoxes(boxes, fb.Dx(), fb.Dy(), obs.Width, obs.Height)
+				ocrObs := ocr.ToObservation(scaled, obs.Width, obs.Height, "vision-ocr")
+				if useOCR {
+					ocrObs.ForegroundPackage = resp.Bundle
+					obs = ocrObs
+				} else {
+					obs = mergeAXAndOCRObservation(obs, ocrObs)
+				}
+			}
+		}
+	}
+
+	// 部分降级快照（partial=true）不覆盖稳定 ref 索引，避免后续 tap eN 命中错位节点。
+	if !resp.Partial {
+		s.snapshotStore(dev.UDID).Save(obs, 0)
+	}
+	f, err := deviceui.Filter(obs, opts)
+	if err != nil {
+		return deviceui.FilteredObservation{}, nil, resp.Partial, err
+	}
+	return f, obs, resp.Partial, nil
+}
+
+func (s *iosPluginServer) postObservePhysical(ctx context.Context, dev iosdevice.Device, useOCR, noObserve, suppressOCR bool) any {
+	if noObserve || ctx.Err() != nil {
+		return nil
+	}
+	if err := sleepCtx(ctx, 180*time.Millisecond); err != nil {
+		return nil
+	}
+	if suppressOCR {
+		useOCR = false
+	}
+	f, _, _, err := s.observePhysicalIOSWithPrivacy(ctx, dev, useOCR, suppressOCR, deviceui.FilterOptions{})
+	if err != nil {
+		return nil
+	}
+	return f
+}
+
+func (s *iosPluginServer) runPhysicalTap(ctx context.Context, dev iosdevice.Device, pos []string, longPress, doubleTap, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+	sess, err := s.ensurePhysicalRunner(ctx, dev)
+	if err != nil {
+		return fail(err)
+	}
+	pt, rw, rh, _, err := s.resolveIOSPoint(dev.UDID, pos)
+	if err != nil {
+		return fail(err)
+	}
+	if rw <= 0 || rh <= 0 {
+		rw, rh = s.physicalFrameDimensions(dev.UDID, sess)
+	}
+	lx, ly := physPixelToLogical(pt, rw, rh, sess)
+	if longPress {
+		err = sess.Client.Press(ctx, lx, ly, 650)
+	} else {
+		err = sess.Client.Tap(ctx, lx, ly, doubleTap)
+	}
+	if err != nil {
+		return fail(wrapPhysicalWriteErr(ctx, err))
+	}
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false)
+	return emit(map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
+		if f, ok := obs.(deviceui.FilteredObservation); ok {
+			fmt.Fprint(out, deviceui.FormatText(f))
+		} else {
+			fmt.Fprintf(out, "Tapped %d,%d\n", pt.X, pt.Y)
+		}
+	})
+}
+
+func (s *iosPluginServer) runPhysicalTapText(ctx context.Context, dev iosdevice.Device, query string, idx int, longPress, doubleTap, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+	sess, err := s.ensurePhysicalRunner(ctx, dev)
+	if err != nil {
+		return fail(err)
+	}
+	effectiveOCR := useOCR
+	_, obs1, _, err := s.observePhysicalIOS(ctx, dev, effectiveOCR, deviceui.FilterOptions{})
+	if err != nil {
+		return fail(err)
+	}
+	matches := findTextMatchNodes(obs1, query)
+	if len(matches) == 0 && !effectiveOCR {
+		if _, ocrObs, _, oerr := s.observePhysicalIOS(ctx, dev, true, deviceui.FilterOptions{}); oerr == nil && ocrObs != nil {
+			obs1 = ocrObs
+			matches = findTextMatchNodes(obs1, query)
+			if len(matches) > 0 {
+				effectiveOCR = true
+			}
+		}
+	}
+	if idx < 0 || idx >= len(matches) {
+		return fail(fmt.Errorf("no element matching %q found", query))
+	}
+	pt := matches[idx].Bounds.Center()
+	rw, rh := obs1.Width, obs1.Height
+
+	// 双帧防抖核验（120ms 后复检）。
+	if err := sleepCtx(ctx, 120*time.Millisecond); err != nil {
+		return fail(err)
+	}
+	if _, obs2, _, oerr := s.observePhysicalIOS(ctx, dev, effectiveOCR, deviceui.FilterOptions{}); oerr == nil && obs2 != nil {
+		m2 := findTextMatchNodes(obs2, query)
+		if idx < len(m2) {
+			pt2 := m2[idx].Bounds.Center()
+			if absInt(pt2.X-pt.X) > 24 || absInt(pt2.Y-pt.Y) > 24 {
+				pt = pt2
+				rw, rh = obs2.Width, obs2.Height
+			}
+		}
+	}
+	lx, ly := physPixelToLogical(pt, rw, rh, sess)
+	if longPress {
+		err = sess.Client.Press(ctx, lx, ly, 650)
+	} else {
+		err = sess.Client.Tap(ctx, lx, ly, doubleTap)
+	}
+	if err != nil {
+		return fail(wrapPhysicalWriteErr(ctx, err))
+	}
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false)
+	return emit(map[string]any{"tapped": true, "query": query, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
+		if f, ok := obs.(deviceui.FilteredObservation); ok {
+			fmt.Fprint(out, deviceui.FormatText(f))
+		} else {
+			fmt.Fprintf(out, "Tapped %q at %d,%d\n", query, pt.X, pt.Y)
+		}
+	})
+}
+
+func (s *iosPluginServer) runPhysicalSwipe(ctx context.Context, dev iosdevice.Device, pos []string, ms int, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+	sess, err := s.ensurePhysicalRunner(ctx, dev)
+	if err != nil {
+		return fail(err)
+	}
+	w, h := s.physicalFrameDimensions(dev.UDID, sess)
+	var x1, y1, x2, y2 int
+	if len(pos) == 1 {
+		var ok bool
+		x1, y1, x2, y2, ok = iosSwipeCoords(pos[0], w, h)
+		if !ok {
+			return fail(fmt.Errorf("unknown swipe direction %q (use up|down|left|right)", pos[0]))
+		}
+	} else if len(pos) >= 4 {
+		var e1, e2, e3, e4 error
+		x1, e1 = strconv.Atoi(pos[0])
+		y1, e2 = strconv.Atoi(pos[1])
+		x2, e3 = strconv.Atoi(pos[2])
+		y2, e4 = strconv.Atoi(pos[3])
+		if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
+			return fail(errors.New("usage: posse ios swipe <x1 y1 x2 y2 | up|down|left|right> [--ms 300]"))
+		}
+	} else {
+		return fail(errors.New("usage: posse ios swipe <x1 y1 x2 y2 | up|down|left|right> [--ms 300]"))
+	}
+	lx1, ly1 := physPixelToLogical(image.Pt(x1, y1), w, h, sess)
+	lx2, ly2 := physPixelToLogical(image.Pt(x2, y2), w, h, sess)
+	if err := sess.Client.Swipe(ctx, lx1, ly1, lx2, ly2, ms); err != nil {
+		return fail(wrapPhysicalWriteErr(ctx, err))
+	}
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false)
+	return emit(map[string]any{"swiped": true, "observation": obs}, func() {
+		if f, ok := obs.(deviceui.FilteredObservation); ok {
+			fmt.Fprint(out, deviceui.FormatText(f))
+		} else {
+			fmt.Fprintln(out, "Swiped")
+		}
+	})
+}
+
+func (s *iosPluginServer) runPhysicalFill(ctx context.Context, dev iosdevice.Device, pos []string, clearFirst, pressEnter, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+	sess, err := s.ensurePhysicalRunner(ctx, dev)
+	if err != nil {
+		return fail(err)
+	}
+	var target *image.Point
+	var rw, rh int
+	var text string
+	var targetIsPassword bool
+	switch {
+	case len(pos) >= 2 && isIOSElementRef(pos[0]):
+		if node, _, rerr := s.snapshotStore(dev.UDID).ResolveRef(pos[0], 0); rerr == nil && node.HasTrait("password") {
+			targetIsPassword = true
+		}
+		pt, w, h, _, err := s.resolveIOSPoint(dev.UDID, pos[:1])
+		if err != nil {
+			return fail(err)
+		}
+		target = &pt
+		rw, rh = w, h
+		text = strings.Join(pos[1:], " ")
+	case len(pos) >= 3:
+		if x, err1 := strconv.Atoi(pos[0]); err1 == nil {
+			if y, err2 := strconv.Atoi(pos[1]); err2 == nil {
+				pt := image.Pt(x, y)
+				target = &pt
+				text = strings.Join(pos[2:], " ")
+				break
+			}
+		}
+		text = strings.Join(pos, " ")
+	default:
+		text = strings.Join(pos, " ")
+	}
+	req := iosrunner.TypeRequest{
+		Text:  text,
+		Clear: clearFirst,
+		Enter: pressEnter,
+	}
+	if target != nil {
+		if rw <= 0 || rh <= 0 {
+			rw, rh = s.physicalFrameDimensions(dev.UDID, sess)
+		}
+		lx, ly := physPixelToLogical(*target, rw, rh, sess)
+		req.X = &lx
+		req.Y = &ly
+	}
+	typeRes, err := sess.Client.Type(ctx, req)
+	if err != nil {
+		return fail(wrapPhysicalWriteErr(ctx, err))
+	}
+	if typeRes.FocusedSecure {
+		targetIsPassword = true
+	}
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, targetIsPassword)
+	return emit(map[string]any{"filled": true, "observation": obs}, func() {
+		if f, ok := obs.(deviceui.FilteredObservation); ok {
+			fmt.Fprint(out, deviceui.FormatText(f))
+		} else {
+			fmt.Fprintln(out, "Filled text")
+		}
+	})
+}
+
+func (s *iosPluginServer) runPhysicalKey(ctx context.Context, dev iosdevice.Device, keyName string, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+	sess, err := s.ensurePhysicalRunner(ctx, dev)
+	if err != nil {
+		return fail(err)
+	}
+	if err := sess.Client.Key(ctx, keyName, ""); err != nil {
+		return fail(wrapPhysicalWriteErr(ctx, err))
+	}
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false)
+	return emit(map[string]any{"key": keyName, "observation": obs}, func() {
+		if f, ok := obs.(deviceui.FilteredObservation); ok {
+			fmt.Fprint(out, deviceui.FormatText(f))
+		} else {
+			fmt.Fprintf(out, "Sent key %s\n", keyName)
+		}
+	})
+}
+
+func (s *iosPluginServer) runPhysicalWait(ctx context.Context, dev iosdevice.Device, mode string, cond deviceui.Condition, useOCR bool, timeout, poll time.Duration, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+	deadline := time.Now().Add(timeout)
+	seenPresent := false
+	for {
+		filtered, obs, _, err := s.observePhysicalIOS(ctx, dev, useOCR, deviceui.FilterOptions{})
+		if err == nil && obs != nil {
+			switch mode {
+			case "present":
+				if deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
+					return emit(map[string]any{"matched": true, "observation": filtered}, func() {
+						fmt.Fprint(out, deviceui.FormatText(filtered))
+					})
+				}
+			case "absent":
+				if abs, ok := deviceui.CheckAbsent(obs, []deviceui.Condition{cond}); ok && abs {
+					return emit(map[string]any{"matched": true, "observation": filtered}, func() {
+						fmt.Fprint(out, deviceui.FormatText(filtered))
+					})
+				}
+			case "absent_after_present":
+				if !seenPresent {
+					if deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
+						seenPresent = true
+					}
+				} else if abs, ok := deviceui.CheckAbsent(obs, []deviceui.Condition{cond}); ok && abs {
+					return emit(map[string]any{"matched": true, "observation": filtered}, func() {
+						fmt.Fprint(out, deviceui.FormatText(filtered))
+					})
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return fail(fmt.Errorf("timed out waiting for %s condition", mode))
+		}
+		if err := sleepCtx(ctx, poll); err != nil {
+			return fail(err)
+		}
+	}
+}
+
+func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.Device, steps []iosBatchStep, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+	sess, err := s.ensurePhysicalRunner(ctx, dev)
+	if err != nil {
+		return fail(err)
+	}
+	w, h := s.physicalFrameDimensions(dev.UDID, sess)
+	anyPasswordFilled := false
+	wrote := false
+	wrapBatchErr := func(err error) error {
+		if wrote {
+			return wrapPhysicalWriteErr(ctx, err)
+		}
+		return err
+	}
+	for idx, st := range steps {
+		if err := ctx.Err(); err != nil {
+			return fail(wrapBatchErr(err))
+		}
+		switch strings.ToLower(st.Action) {
+		case "tap":
+			var pt image.Point
+			tw, th := w, h
+			if st.Ref != "" {
+				node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
+				if err != nil {
+					return fail(fmt.Errorf("step %d (tap): %w", idx, err))
+				}
+				pt = node.Bounds.Center()
+				if sz.X > 0 && sz.Y > 0 {
+					tw, th = sz.X, sz.Y
+				}
+			} else {
+				pt = image.Pt(st.X, st.Y)
+			}
+			lx, ly := physPixelToLogical(pt, tw, th, sess)
+			wrote = true
+			var terr error
+			if st.Long {
+				terr = sess.Client.Press(ctx, lx, ly, 650)
+			} else {
+				terr = sess.Client.Tap(ctx, lx, ly, st.Double)
+			}
+			if terr != nil {
+				return fail(wrapPhysicalWriteErr(ctx, fmt.Errorf("step %d (tap): %w", idx, terr)))
+			}
+		case "swipe":
+			x1, y1, x2, y2 := st.X1, st.Y1, st.X2, st.Y2
+			if st.Direction != "" {
+				var ok bool
+				x1, y1, x2, y2, ok = iosSwipeCoords(st.Direction, w, h)
+				if !ok {
+					return fail(fmt.Errorf("step %d (swipe): unknown direction %q", idx, st.Direction))
+				}
+			}
+			lx1, ly1 := physPixelToLogical(image.Pt(x1, y1), w, h, sess)
+			lx2, ly2 := physPixelToLogical(image.Pt(x2, y2), w, h, sess)
+			wrote = true
+			if err := sess.Client.Swipe(ctx, lx1, ly1, lx2, ly2, st.Duration); err != nil {
+				return fail(wrapPhysicalWriteErr(ctx, fmt.Errorf("step %d (swipe): %w", idx, err)))
+			}
+		case "fill":
+			req := iosrunner.TypeRequest{Text: st.Text, Clear: st.Clear, Enter: st.Enter}
+			if st.Ref != "" {
+				node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
+				if err != nil {
+					return fail(fmt.Errorf("step %d (fill): %w", idx, err))
+				}
+				if node.HasTrait("password") {
+					anyPasswordFilled = true
+				}
+				tw, th := w, h
+				if sz.X > 0 && sz.Y > 0 {
+					tw, th = sz.X, sz.Y
+				}
+				lx, ly := physPixelToLogical(node.Bounds.Center(), tw, th, sess)
+				req.X, req.Y = &lx, &ly
+			} else if st.X > 0 || st.Y > 0 {
+				lx, ly := physPixelToLogical(image.Pt(st.X, st.Y), w, h, sess)
+				req.X, req.Y = &lx, &ly
+			}
+			wrote = true
+			typeRes, err := sess.Client.Type(ctx, req)
+			if err != nil {
+				return fail(wrapPhysicalWriteErr(ctx, fmt.Errorf("step %d (fill): %w", idx, err)))
+			}
+			if typeRes.FocusedSecure {
+				anyPasswordFilled = true
+			}
+		case "key":
+			wrote = true
+			if err := sess.Client.Key(ctx, st.Key, ""); err != nil {
+				return fail(wrapPhysicalWriteErr(ctx, fmt.Errorf("step %d (key): %w", idx, err)))
+			}
+		case "sleep":
+			d := time.Duration(st.SleepMs) * time.Millisecond
+			if d > 0 {
+				if err := sleepCtx(ctx, min(d, 10*time.Second)); err != nil {
+					return fail(wrapBatchErr(err))
+				}
+			}
+		case "wait":
+			spec := st.Present
+			mode := "present"
+			if spec == "" {
+				spec = st.Absent
+				mode = "absent"
+			}
+			cond, err := parseIOSWaitCondition(spec)
+			if err != nil {
+				return fail(fmt.Errorf("step %d (wait): %w", idx, err))
+			}
+			tout := time.Duration(st.TimeoutMs) * time.Millisecond
+			if tout <= 0 {
+				tout = 5 * time.Second
+			}
+			dl := time.Now().Add(tout)
+			matched := false
+			waitUseOCR := useOCR && !anyPasswordFilled
+			for !matched {
+				_, obs, _, oerr := s.observePhysicalIOSWithPrivacy(ctx, dev, waitUseOCR, anyPasswordFilled, deviceui.FilterOptions{})
+				if oerr == nil && obs != nil {
+					if mode == "present" && deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
+						matched = true
+						break
+					}
+					if mode == "absent" {
+						if abs, ok := deviceui.CheckAbsent(obs, []deviceui.Condition{cond}); ok && abs {
+							matched = true
+							break
+						}
+					}
+				}
+				if time.Now().After(dl) {
+					return fail(fmt.Errorf("step %d (wait): timed out", idx))
+				}
+				if err := sleepCtx(ctx, 250*time.Millisecond); err != nil {
+					return fail(wrapBatchErr(err))
+				}
+			}
+		default:
+			return fail(fmt.Errorf("step %d: unknown action %q", idx, st.Action))
+		}
+	}
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, anyPasswordFilled)
+	return emit(map[string]any{"steps": len(steps), "observation": obs}, func() {
+		if f, ok := obs.(deviceui.FilteredObservation); ok {
+			fmt.Fprint(out, deviceui.FormatText(f))
+		} else {
+			fmt.Fprintf(out, "Executed %d steps\n", len(steps))
+		}
+	})
+}
+
+func (s *iosPluginServer) runRunnerCLI(ctx context.Context, rest []string, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+	sub := "status"
+	args := rest
+	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+		sub = strings.ToLower(rest[0])
+		args = rest[1:]
+	}
+	var udid, teamID, bundleID, certSHA1 string
+	var force bool
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-u", "--udid":
+			if i+1 < len(args) {
+				i++
+				udid = args[i]
+			}
+		case "--team":
+			if i+1 < len(args) {
+				i++
+				teamID = args[i]
+			}
+		case "--bundle":
+			if i+1 < len(args) {
+				i++
+				bundleID = args[i]
+			}
+		case "--cert":
+			if i+1 < len(args) {
+				i++
+				certSHA1 = args[i]
+			}
+		case "--force", "--rebuild":
+			force = true
+		}
+	}
+	dataDir := s.runnerDataDir()
+	switch sub {
+	case "doctor":
+		rep := iosrunner.RunDoctor(ctx, dataDir, udid)
+		return emit(rep, func() {
+			for _, ch := range rep.Checks {
+				tag := "OK  "
+				if ch.Status == "warn" {
+					tag = "WARN"
+				} else if ch.Status == "fail" {
+					tag = "FAIL"
+				}
+				fmt.Fprintf(out, "[%s] %-22s %s\n", tag, ch.Label, ch.Detail)
+				if ch.Fix != "" {
+					fmt.Fprintf(out, "       fix: %s\n", ch.Fix)
+				}
+			}
+		})
+
+	case "init":
+		rep := iosrunner.RunDoctor(ctx, dataDir, udid)
+		for _, ch := range rep.Checks {
+			if ch.Status == "fail" && ch.ID != "runner_build" {
+				msg := fmt.Sprintf("%s: %s", ch.Label, ch.Detail)
+				if ch.Fix != "" {
+					msg += " — " + ch.Fix
+				}
+				return fail(errors.New(msg))
+			}
+		}
+		cfg, _ := iosrunner.LoadConfig(dataDir)
+		chosenTeam := teamID
+		chosenCert := certSHA1
+		chosenName := cfg.CertName
+		if chosenTeam == "" {
+			chosenTeam = cfg.TeamID
+		}
+		if chosenTeam == "" && len(rep.Teams) > 0 {
+			chosenTeam = rep.Teams[0].TeamID
+			chosenCert = rep.Teams[0].CertSHA1
+			chosenName = rep.Teams[0].Name
+		} else if chosenCert == "" {
+			for _, t := range rep.Teams {
+				if strings.EqualFold(t.TeamID, chosenTeam) {
+					chosenCert = t.CertSHA1
+					if chosenName == "" {
+						chosenName = t.Name
+					}
+					break
+				}
+			}
+		}
+		if err := iosrunner.ValidateTeamID(chosenTeam); err != nil {
+			return fail(errors.New("no signing team available; sign in with your Apple ID in Xcode -> Settings -> Accounts"))
+		}
+		chosenBundle := bundleID
+		if chosenBundle == "" {
+			if cfg.BundleID != "" && strings.EqualFold(cfg.TeamID, chosenTeam) {
+				chosenBundle = cfg.BundleID
+			} else {
+				chosenBundle = iosrunner.DefaultBundleID(chosenTeam)
+			}
+		}
+		if err := iosrunner.ValidateBundleID(chosenBundle); err != nil {
+			return fail(err)
+		}
+		if err := iosrunner.SaveConfig(dataDir, iosrunner.Config{
+			TeamID:   chosenTeam,
+			BundleID: chosenBundle,
+			CertSHA1: chosenCert,
+			CertName: chosenName,
+		}); err != nil {
+			return fail(err)
+		}
+		targetUDID := rep.DeviceUDID
+		if targetUDID == "" {
+			targetUDID = udid
+		}
+		buildRes, err := iosrunner.Build(ctx, iosrunner.BuildSpec{
+			DataDir:      dataDir,
+			UDID:         targetUDID,
+			TeamID:       chosenTeam,
+			BundleID:     chosenBundle,
+			CertSHA1:     chosenCert,
+			ForceRebuild: force,
+		})
+		if err != nil {
+			return fail(err)
+		}
+		sess, err := s.runner.EnsureSession(ctx, targetUDID, nil)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{
+			"ok":       true,
+			"udid":     sess.UDID,
+			"port":     sess.Port,
+			"teamId":   chosenTeam,
+			"bundleId": chosenBundle,
+			"cached":   buildRes.Cached,
+		}, func() {
+			fmt.Fprintf(out, "Posse Runner initialized & ready on %s (127.0.0.1:%d, team=%s, bundle=%s)\n", sess.UDID, sess.Port, chosenTeam, chosenBundle)
+		})
+
+	case "teams", "identities":
+		teams, err := iosrunner.ListSigningTeams(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"teams": teams}, func() {
+			if len(teams) == 0 {
+				fmt.Fprintln(out, "No Apple signing teams found in Xcode or Keychain (sign in via Xcode -> Settings -> Accounts)")
+				return
+			}
+			for _, t := range teams {
+				kind := t.TeamType
+				if t.Free {
+					kind = "Personal Team (Free)"
+				}
+				certState := "auto-sign via Xcode"
+				if t.HasCert {
+					certState = "cert=" + t.CertSHA1
+				}
+				fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", t.TeamID, t.Name, kind, certState)
+			}
+		})
+
+	case "status":
+		cfg, _ := iosrunner.LoadConfig(dataDir)
+		physDev, _ := s.resolvePhysicalIOSDevice(ctx, udid)
+		var active *iosrunner.Session
+		if physDev.UDID != "" && s.runner != nil {
+			active = s.runner.ActiveSession(physDev.UDID)
+		}
+		res := map[string]any{
+			"teamId":   cfg.TeamID,
+			"bundleId": cfg.BundleID,
+			"certSha1": cfg.CertSHA1,
+			"running":  active != nil,
+		}
+		if active != nil {
+			res["udid"] = active.UDID
+			res["port"] = active.Port
+		}
+		return emit(res, func() {
+			state := "stopped"
+			if active != nil {
+				state = fmt.Sprintf("running (port %d)", active.Port)
+			}
+			fmt.Fprintf(out, "Runner: %s  team=%s  bundle=%s\n", state, cfg.TeamID, cfg.BundleID)
+		})
+
+	case "setup":
+		if teamID == "" {
+			return fail(errors.New("usage: posse ios runner setup --team <TEAM_ID> [--bundle <BUNDLE_ID>] [--cert <SHA1>]"))
+		}
+		if err := iosrunner.ValidateTeamID(teamID); err != nil {
+			return fail(err)
+		}
+		if bundleID == "" {
+			bundleID = iosrunner.DefaultBundleID(teamID)
+		}
+		if err := iosrunner.ValidateBundleID(bundleID); err != nil {
+			return fail(err)
+		}
+		cfg := iosrunner.Config{TeamID: teamID, BundleID: bundleID, CertSHA1: certSHA1}
+		if err := iosrunner.SaveConfig(dataDir, cfg); err != nil {
+			return fail(err)
+		}
+		return emit(cfg, func() {
+			fmt.Fprintf(out, "Saved Runner signing config: team=%s bundle=%s\n", cfg.TeamID, cfg.BundleID)
+		})
+
+	case "build":
+		cfg, _ := iosrunner.LoadConfig(dataDir)
+		if teamID != "" {
+			cfg.TeamID = teamID
+		}
+		if bundleID != "" {
+			cfg.BundleID = bundleID
+		}
+		if certSHA1 != "" {
+			cfg.CertSHA1 = certSHA1
+		}
+		physDev, _ := s.resolvePhysicalIOSDevice(ctx, udid)
+		res, err := iosrunner.Build(ctx, iosrunner.BuildSpec{
+			DataDir:      dataDir,
+			UDID:         physDev.UDID,
+			TeamID:       cfg.TeamID,
+			BundleID:     cfg.BundleID,
+			CertSHA1:     cfg.CertSHA1,
+			ForceRebuild: force,
+		})
+		if err != nil {
+			return fail(err)
+		}
+		return emit(res, func() {
+			tag := "built"
+			if res.Cached {
+				tag = "cached"
+			}
+			fmt.Fprintf(out, "Runner %s: %s (team=%s bundle=%s)\n", tag, res.XCTestRunPath, res.TeamID, res.BundleID)
+		})
+
+	case "start":
+		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		if err != nil {
+			return fail(err)
+		}
+		sess, err := s.ensurePhysicalRunner(ctx, physDev)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"running": true, "udid": sess.UDID, "port": sess.Port, "teamId": sess.TeamID, "bundleId": sess.BundleID}, func() {
+			fmt.Fprintf(out, "Runner ready on %s (127.0.0.1:%d)\n", sess.UDID, sess.Port)
+		})
+
+	case "stop":
+		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		if err != nil {
+			if s.runner != nil {
+				s.runner.CloseAll()
+			}
+			return emit(map[string]any{"running": false}, func() {
+				fmt.Fprintln(out, "Stopped all Posse Runner sessions")
+			})
+		}
+		if s.runner != nil {
+			s.runner.StopSession(physDev.UDID)
+		}
+		return emit(map[string]any{"running": false, "udid": physDev.UDID}, func() {
+			fmt.Fprintf(out, "Stopped Posse Runner on %s\n", physDev.UDID)
+		})
+
+	default:
+		return fail(fmt.Errorf("unknown runner action %q (use doctor|init|status|teams|setup|build|start|stop)", sub))
+	}
+}
+
+func emitOutcomeUnknownJSON(err error) (string, bool) {
+	var ou *outcomeUnknownError
+	if !errors.As(err, &ou) {
+		return "", false
+	}
+	b, _ := json.Marshal(map[string]any{
+		"ok":              false,
+		"outcome_unknown": true,
+		"retry_safe":      false,
+		"error":           map[string]string{"message": err.Error()},
+	})
+	return string(b), true
+}
