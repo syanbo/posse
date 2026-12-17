@@ -428,6 +428,7 @@ func (a *app) settingsMobilePage() {
 	a.pollMobile()
 	a.mobileDeskCard()
 	a.mobilePairCard()
+	a.mobileDirectMacCard()
 	a.mobileTailscaleCard()
 	a.mobileRelayCard()
 	a.mobileDevices()

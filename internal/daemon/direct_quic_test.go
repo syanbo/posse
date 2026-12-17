@@ -293,3 +293,34 @@ func TestDeskReverseLoopSelfInstance(t *testing.T) {
 		t.Fatalf("self-loop deskWatchOpen err = %v, want desk_loop", err)
 	}
 }
+
+func TestDirectTSUDPProxyGuards(t *testing.T) {
+	d := &Daemon{}
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	// 非本机上下文（缺少 PeerPID）必须被拦截
+	rawValid, _ := json.Marshal(map[string]any{"target": "100.64.0.10:6788"})
+	err := d.directTSUDPRPC(context.Background(), rawValid, c1, bufio.NewReader(c1))
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != rpc.CodePermissionDenied {
+		t.Fatalf("non-local direct.ts.udp err = %v, want permission_denied", err)
+	}
+
+	localCtx := rpc.WithPeerPID(context.Background(), os.Getpid())
+	// 非 Tailscale CGNAT 地址必须拒绝，防止被滥用为任意 UDP 转发器
+	for _, badTarget := range []string{"192.168.1.5:6788", "127.0.0.1:6788", "8.8.8.8:53", "100.64.0.10:0", "invalid"} {
+		rawBad, _ := json.Marshal(map[string]any{"target": badTarget})
+		err := d.directTSUDPRPC(localCtx, rawBad, c1, bufio.NewReader(c1))
+		if !errors.As(err, &re) || re.Code != rpc.CodeBadRequest {
+			t.Fatalf("target %q err = %v, want bad_request", badTarget, err)
+		}
+	}
+
+	// 内置 tslink 未启动时返回 CodeNotFound，供调用方回退 OS UDP
+	err = d.directTSUDPRPC(localCtx, rawValid, c1, bufio.NewReader(c1))
+	if !errors.As(err, &re) || re.Code != rpc.CodeNotFound {
+		t.Fatalf("tslink stopped err = %v, want not_found", err)
+	}
+}

@@ -428,7 +428,12 @@ func (a *app) hostDialog() {
 										}).OnSubmit(doSubmit)
 										inp.Element.Key("host-peer-fp").Label(m.HostFieldPeerFingerprint())
 										if d.localFP != "" {
-											mutedText(m.HostLocalFingerprintNote(d.localFP), s.Font(monoFont), s.SingleLine(true), s.Ellipsis("…"))
+											ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+												mutedText(m.HostLocalFingerprintNote(d.localFP), s.Font(monoFont), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+												pressable(textButton(m.DirectCardCopyFP())).OnClick(func() {
+													c.WriteClipboard(d.localFP)
+												})
+											})
 										}
 										ui.Dynamic(func() {
 											formRev.Get()
@@ -755,14 +760,20 @@ func (a *app) hostDialog() {
 								})
 								if d.advanced {
 									ui.Column().Style(s.Gap(8)).Children(func() {
+										portPlaceholder := "22"
+										if isDirect {
+											portPlaceholder = "6788"
+										}
 										ui.Row().Style(s.Gap(8)).Children(func() {
-											ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-												mutedText(m.HostFieldUser())
-												fieldInput(&d.user, "").OnChange(revalidate).Element.Label(m.HostFieldUser())
-											})
+											if !isDirect {
+												ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+													mutedText(m.HostFieldUser())
+													fieldInput(&d.user, "").OnChange(revalidate).Element.Label(m.HostFieldUser())
+												})
+											}
 											ui.Column().Style(s.Width(sz(100)), s.NoShrink(true), s.Gap(4)).Children(func() {
 												mutedText(m.HostFieldPort())
-												fieldInputSig(portSig, "22").OnChange(func() {
+												fieldInputSig(portSig, portPlaceholder).OnChange(func() {
 													d.port = portSig.Peek()
 													d.portAuto = false
 													revalidate()
@@ -967,7 +978,7 @@ func (a *app) validateHostDialog(m locales.Messages, d *hostDialogState) (remote
 		d.fieldErr["port"] = m.HostErrPort()
 		d.advanced = true
 	}
-	if h.User != "" && strings.Contains(h.Target, "@") {
+	if h.EffectiveTransport() != remote.TransportDirect && h.User != "" && strings.Contains(h.Target, "@") {
 		d.fieldErr["user"] = m.HostErrUserConflict()
 		d.advanced = true
 	}

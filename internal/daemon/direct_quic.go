@@ -1,15 +1,20 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +25,7 @@ import (
 	"posse/internal/mquic"
 	"posse/internal/remote"
 	"posse/internal/rpc"
+	"posse/internal/tslink"
 )
 
 // DesktopPeer 描述一台已配对允许免 SSH 多流 QUIC 直连（posse-desktop/1）的桌面端节点。
@@ -31,12 +37,14 @@ type DesktopPeer struct {
 
 // DirectIdentityInfo 是 direct.identity RPC 的返回快照（仅含公开指纹与监听地址，不含私钥）。
 type DirectIdentityInfo struct {
-	Fingerprint string   `json:"fingerprint"`
-	Port        int      `json:"port"`
-	Hosts       []string `json:"hosts,omitempty"`
-	TSHost      string   `json:"tsHost,omitempty"`
-	Listening   bool     `json:"listening"`
-	Peers       int      `json:"peers"`
+	Fingerprint   string   `json:"fingerprint"`
+	Port          int      `json:"port"`
+	Hosts         []string `json:"hosts,omitempty"`
+	TSHost        string   `json:"tsHost,omitempty"`
+	Listening     bool     `json:"listening"`
+	ListenEnabled bool     `json:"listenEnabled"`
+	Advertising   bool     `json:"advertising"`
+	Peers         int      `json:"peers"`
 }
 
 type desktopPeersFile struct {
@@ -286,6 +294,7 @@ func (d *Daemon) registerDirect(srv *rpc.Server) {
 	srv.Handle("direct.listen.set", d.directListenSetRPC)
 	srv.Handle("direct.mdns.advertise", d.directMDNSAdvertiseRPC)
 	srv.Handle("direct.mdns.browse", d.directMDNSBrowseRPC)
+	srv.HandleStream("direct.ts.udp", d.directTSUDPRPC)
 	srv.Handle("desk.outgoingWatch.set", d.deskOutgoingWatchSetRPC)
 }
 
@@ -293,6 +302,8 @@ func (d *Daemon) directIdentityRPC(_ context.Context, _ json.RawMessage) (any, e
 	d.direct.mu.Lock()
 	id := d.direct.id
 	peers := len(d.direct.peers)
+	listenEnabled := d.direct.listenEnabled
+	advertising := d.direct.mdnsAdv != nil
 	d.direct.mu.Unlock()
 	if id == nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "desktop direct identity is not initialized")
@@ -312,12 +323,14 @@ func (d *Daemon) directIdentityRPC(_ context.Context, _ json.RawMessage) (any, e
 		hosts = mobile.LocalEndpoints()
 	}
 	return DirectIdentityInfo{
-		Fingerprint: id.Fingerprint,
-		Port:        port,
-		Hosts:       hosts,
-		TSHost:      tsHost,
-		Listening:   port > 0,
-		Peers:       peers,
+		Fingerprint:   id.Fingerprint,
+		Port:          port,
+		Hosts:         hosts,
+		TSHost:        tsHost,
+		Listening:     port > 0,
+		ListenEnabled: listenEnabled,
+		Advertising:   advertising,
+		Peers:         peers,
 	}, nil
 }
 
@@ -556,6 +569,117 @@ func (d *Daemon) directMDNSBrowseRPC(ctx context.Context, raw json.RawMessage) (
 		services = []remote.MDNSService{}
 	}
 	return map[string]any{"services": services}, nil
+}
+
+// directTSUDPRPC 为本机 GUI 进程提供受限的内置 Tailscale（tsnet）UDP 数据报转发桥（SF-2A-R2）：
+// 仅限本机 Unix Socket 非终端进程调用，且仅允许目标地址为 Tailscale CGNAT IPv4（100.64.0.0/10），
+// 使未安装系统 Tailscale.app、仅开启 Posse 内置用户态 tslink 的控端 Mac 也能免 SSH 直连 Tailnet 节点。
+func (d *Daemon) directTSUDPRPC(ctx context.Context, raw json.RawMessage, conn net.Conn, br *bufio.Reader) error {
+	if err := d.allowLocalAdmin(ctx, "direct.ts.udp"); err != nil {
+		return err
+	}
+	var p struct {
+		Target string `json:"target"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return err
+	}
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(p.Target))
+	if err != nil || !tslink.IsTailscaleIPString(host) {
+		return rpc.Errorf(rpc.CodeBadRequest, "target must be a valid Tailscale IPv4 host:port")
+	}
+	portNum, err := strconv.Atoi(portStr)
+	if err != nil || portNum < 1 || portNum > 65535 {
+		return rpc.Errorf(rpc.CodeBadRequest, "invalid target port")
+	}
+	targetAddr, err := net.ResolveUDPAddr("udp4", net.JoinHostPort(host, portStr))
+	if err != nil {
+		return rpc.Errorf(rpc.CodeBadRequest, "invalid target address: %v", err)
+	}
+	d.tsMu.Lock()
+	node := d.ts
+	d.tsMu.Unlock()
+	if node == nil || !node.IsRunning() {
+		return rpc.Errorf(rpc.CodeNotFound, "embedded Tailscale is not running")
+	}
+	pc, err := node.ListenPacket(0)
+	if err != nil {
+		return rpc.Errorf(rpc.CodeInternal, "tslink udp listen: %v", err)
+	}
+	defer pc.Close()
+
+	rpc.WriteResult(conn, map[string]any{"ok": true, "local": pc.LocalAddr().String()})
+
+	reader := br
+	if reader == nil {
+		reader = bufio.NewReader(conn)
+	}
+	done := make(chan struct{})
+	var closeOnce sync.Once
+	stopAll := func() {
+		closeOnce.Do(func() {
+			close(done)
+			_ = pc.Close()
+			_ = conn.Close()
+		})
+	}
+	defer stopAll()
+	go func() {
+		select {
+		case <-ctx.Done():
+			stopAll()
+		case <-done:
+		}
+	}()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	// 本地 Unix 流 -> tsnet UDP（每帧 2 字节大端长度 + UDP 载荷）
+	go func() {
+		defer wg.Done()
+		defer stopAll()
+		var hdr [2]byte
+		buf := make([]byte, 65535)
+		for {
+			if _, err := io.ReadFull(reader, hdr[:]); err != nil {
+				return
+			}
+			n := int(binary.BigEndian.Uint16(hdr[:]))
+			if n == 0 {
+				continue
+			}
+			if _, err := io.ReadFull(reader, buf[:n]); err != nil {
+				return
+			}
+			if _, err := pc.WriteTo(buf[:n], targetAddr); err != nil {
+				return
+			}
+		}
+	}()
+	// tsnet UDP -> 本地 Unix 流
+	go func() {
+		defer wg.Done()
+		defer stopAll()
+		buf := make([]byte, 2+65535)
+		for {
+			n, from, err := pc.ReadFrom(buf[2:])
+			if err != nil {
+				return
+			}
+			if u, ok := from.(*net.UDPAddr); ok && (!u.IP.Equal(targetAddr.IP) || u.Port != targetAddr.Port) {
+				continue
+			}
+			if n == 0 || n > 65535 {
+				continue
+			}
+			binary.BigEndian.PutUint16(buf[:2], uint16(n))
+			if _, err := conn.Write(buf[:2+n]); err != nil {
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	return nil
 }
 
 // deskCheckReverseLoop 实现 NH-4 反向控制防环：

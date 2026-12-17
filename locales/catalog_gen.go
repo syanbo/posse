@@ -49828,3 +49828,291 @@ func HostWoLSentRelay(subnet string) string {
 func (msgs Messages) HostWoLSentRelay(subnet string) string {
 	return Catalog.Format(msgs.locale, "hostWoLSentRelay", map[string]any{"subnet": subnet})
 }
+
+// HostUpgradeDirectNote says "In-place server upgrade requires an SSH connection."
+// in the language the app shows.
+//
+// Note in host overview when connected via Direct QUIC instead of SSH.
+func HostUpgradeDirectNote() string {
+	return i18n.Say(func(l string) string { return In(l).HostUpgradeDirectNote() })
+}
+
+// HostUpgradeDirectNote says "In-place server upgrade requires an SSH connection."
+// in the language of msgs.
+//
+// Note in host overview when connected via Direct QUIC instead of SSH.
+func (msgs Messages) HostUpgradeDirectNote() string {
+	return Catalog.Format(msgs.locale, "hostUpgradeDirectNote", nil)
+}
+
+// DirectCardTitle says "Mac-to-Mac Direct (SSH-Free)"
+// in the language the app shows.
+//
+// Title of the direct QUIC host-side pairing card in settings.
+func DirectCardTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardTitle() })
+}
+
+// DirectCardTitle says "Mac-to-Mac Direct (SSH-Free)"
+// in the language of msgs.
+//
+// Title of the direct QUIC host-side pairing card in settings.
+func (msgs Messages) DirectCardTitle() string {
+	return Catalog.Format(msgs.locale, "directCardTitle", nil)
+}
+
+// DirectCardNote says "Allow authorized Macs to connect directly over multi-stream mTLS QUIC without enabling Remote Login (SSH)."
+// in the language the app shows.
+//
+// Description of Mac-to-Mac direct QUIC pairing in settings.
+func DirectCardNote() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardNote() })
+}
+
+// DirectCardNote says "Allow authorized Macs to connect directly over multi-stream mTLS QUIC without enabling Remote Login (SSH)."
+// in the language of msgs.
+//
+// Description of Mac-to-Mac direct QUIC pairing in settings.
+func (msgs Messages) DirectCardNote() string {
+	return Catalog.Format(msgs.locale, "directCardNote", nil)
+}
+
+// DirectCardFingerprint says "This Mac Ed25519 Fingerprint"
+// in the language the app shows.
+//
+// Heading for the local Mac 64-char Ed25519 fingerprint.
+func DirectCardFingerprint() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardFingerprint() })
+}
+
+// DirectCardFingerprint says "This Mac Ed25519 Fingerprint"
+// in the language of msgs.
+//
+// Heading for the local Mac 64-char Ed25519 fingerprint.
+func (msgs Messages) DirectCardFingerprint() string {
+	return Catalog.Format(msgs.locale, "directCardFingerprint", nil)
+}
+
+// DirectCardCopyFP says "Copy fingerprint"
+// in the language the app shows.
+//
+// Button to copy the full 64-character Ed25519 fingerprint.
+func DirectCardCopyFP() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardCopyFP() })
+}
+
+// DirectCardCopyFP says "Copy fingerprint"
+// in the language of msgs.
+//
+// Button to copy the full 64-character Ed25519 fingerprint.
+func (msgs Messages) DirectCardCopyFP() string {
+	return Catalog.Format(msgs.locale, "directCardCopyFP", nil)
+}
+
+// DirectCardCopied says "Copied"
+// in the language the app shows.
+//
+// Temporary feedback after copying the fingerprint.
+func DirectCardCopied() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardCopied() })
+}
+
+// DirectCardCopied says "Copied"
+// in the language of msgs.
+//
+// Temporary feedback after copying the fingerprint.
+func (msgs Messages) DirectCardCopied() string {
+	return Catalog.Format(msgs.locale, "directCardCopied", nil)
+}
+
+// DirectCardListening says "Listening on UDP {port}"
+// in the language the app shows.
+//
+// Status shown when direct QUIC is actively listening on a UDP port.
+func DirectCardListening(port int) string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardListening(port) })
+}
+
+// DirectCardListening says "Listening on UDP {port}"
+// in the language of msgs.
+//
+// Status shown when direct QUIC is actively listening on a UDP port.
+func (msgs Messages) DirectCardListening(port int) string {
+	return Catalog.Format(msgs.locale, "directCardListening", map[string]any{"port": port})
+}
+
+// DirectCardNotListening says "Direct listener is off"
+// in the language the app shows.
+//
+// Status shown when direct QUIC listening is not active.
+func DirectCardNotListening() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardNotListening() })
+}
+
+// DirectCardNotListening says "Direct listener is off"
+// in the language of msgs.
+//
+// Status shown when direct QUIC listening is not active.
+func (msgs Messages) DirectCardNotListening() string {
+	return Catalog.Format(msgs.locale, "directCardNotListening", nil)
+}
+
+// DirectCardEnableListen says "Enable listening"
+// in the language the app shows.
+//
+// Button to enable direct QUIC listening.
+func DirectCardEnableListen() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardEnableListen() })
+}
+
+// DirectCardEnableListen says "Enable listening"
+// in the language of msgs.
+//
+// Button to enable direct QUIC listening.
+func (msgs Messages) DirectCardEnableListen() string {
+	return Catalog.Format(msgs.locale, "directCardEnableListen", nil)
+}
+
+// DirectCardDisableListen says "Disable listening"
+// in the language the app shows.
+//
+// Button to disable direct QUIC listening.
+func DirectCardDisableListen() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardDisableListen() })
+}
+
+// DirectCardDisableListen says "Disable listening"
+// in the language of msgs.
+//
+// Button to disable direct QUIC listening.
+func (msgs Messages) DirectCardDisableListen() string {
+	return Catalog.Format(msgs.locale, "directCardDisableListen", nil)
+}
+
+// DirectCardAdvertiseBtn says "Broadcast on LAN (2 min)"
+// in the language the app shows.
+//
+// Button to start on-demand anonymous mDNS broadcast for 2 minutes.
+func DirectCardAdvertiseBtn() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardAdvertiseBtn() })
+}
+
+// DirectCardAdvertiseBtn says "Broadcast on LAN (2 min)"
+// in the language of msgs.
+//
+// Button to start on-demand anonymous mDNS broadcast for 2 minutes.
+func (msgs Messages) DirectCardAdvertiseBtn() string {
+	return Catalog.Format(msgs.locale, "directCardAdvertiseBtn", nil)
+}
+
+// DirectCardStopAdvertise says "Stop LAN broadcast"
+// in the language the app shows.
+//
+// Button to stop an active on-demand mDNS broadcast.
+func DirectCardStopAdvertise() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardStopAdvertise() })
+}
+
+// DirectCardStopAdvertise says "Stop LAN broadcast"
+// in the language of msgs.
+//
+// Button to stop an active on-demand mDNS broadcast.
+func (msgs Messages) DirectCardStopAdvertise() string {
+	return Catalog.Format(msgs.locale, "directCardStopAdvertise", nil)
+}
+
+// DirectCardPeersHeading says "Authorized Macs"
+// in the language the app shows.
+//
+// Section title for authorized direct QUIC Mac peers.
+func DirectCardPeersHeading() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardPeersHeading() })
+}
+
+// DirectCardPeersHeading says "Authorized Macs"
+// in the language of msgs.
+//
+// Section title for authorized direct QUIC Mac peers.
+func (msgs Messages) DirectCardPeersHeading() string {
+	return Catalog.Format(msgs.locale, "directCardPeersHeading", nil)
+}
+
+// DirectCardPeerEmpty says "No authorized Macs yet. Add another Mac's 64-character fingerprint below."
+// in the language the app shows.
+//
+// Empty state when no direct QUIC desktop peers are paired.
+func DirectCardPeerEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardPeerEmpty() })
+}
+
+// DirectCardPeerEmpty says "No authorized Macs yet. Add another Mac's 64-character fingerprint below."
+// in the language of msgs.
+//
+// Empty state when no direct QUIC desktop peers are paired.
+func (msgs Messages) DirectCardPeerEmpty() string {
+	return Catalog.Format(msgs.locale, "directCardPeerEmpty", nil)
+}
+
+// DirectCardPeerFPPlaceholder says "Remote Mac 64-char Ed25519 fingerprint"
+// in the language the app shows.
+//
+// Placeholder for adding a remote Mac Ed25519 fingerprint.
+func DirectCardPeerFPPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardPeerFPPlaceholder() })
+}
+
+// DirectCardPeerFPPlaceholder says "Remote Mac 64-char Ed25519 fingerprint"
+// in the language of msgs.
+//
+// Placeholder for adding a remote Mac Ed25519 fingerprint.
+func (msgs Messages) DirectCardPeerFPPlaceholder() string {
+	return Catalog.Format(msgs.locale, "directCardPeerFPPlaceholder", nil)
+}
+
+// DirectCardPeerLabelPlaceholder says "Label (optional, e.g. MacBook Pro)"
+// in the language the app shows.
+//
+// Placeholder for optional peer label.
+func DirectCardPeerLabelPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardPeerLabelPlaceholder() })
+}
+
+// DirectCardPeerLabelPlaceholder says "Label (optional, e.g. MacBook Pro)"
+// in the language of msgs.
+//
+// Placeholder for optional peer label.
+func (msgs Messages) DirectCardPeerLabelPlaceholder() string {
+	return Catalog.Format(msgs.locale, "directCardPeerLabelPlaceholder", nil)
+}
+
+// DirectCardPeerAddBtn says "Authorize Mac"
+// in the language the app shows.
+//
+// Button to authorize a remote Mac fingerprint.
+func DirectCardPeerAddBtn() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardPeerAddBtn() })
+}
+
+// DirectCardPeerAddBtn says "Authorize Mac"
+// in the language of msgs.
+//
+// Button to authorize a remote Mac fingerprint.
+func (msgs Messages) DirectCardPeerAddBtn() string {
+	return Catalog.Format(msgs.locale, "directCardPeerAddBtn", nil)
+}
+
+// DirectCardPeerRevoke says "Revoke"
+// in the language the app shows.
+//
+// Button to revoke a paired Mac peer and immediately disconnect it.
+func DirectCardPeerRevoke() string {
+	return i18n.Say(func(l string) string { return In(l).DirectCardPeerRevoke() })
+}
+
+// DirectCardPeerRevoke says "Revoke"
+// in the language of msgs.
+//
+// Button to revoke a paired Mac peer and immediately disconnect it.
+func (msgs Messages) DirectCardPeerRevoke() string {
+	return Catalog.Format(msgs.locale, "directCardPeerRevoke", nil)
+}

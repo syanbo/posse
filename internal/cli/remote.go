@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -54,7 +55,7 @@ func cmdRemoteList(e *env, args []string) error {
 	}
 	return e.emit(hosts, func() {
 		for _, h := range hosts {
-			fmt.Fprintf(e.out, "%s\t%s\t%s\n", h.ID, h.Name, h.Target)
+			fmt.Fprintf(e.out, "%s\t%s\t%s\n", h.ID, h.Name, cmp.Or(h.Target, h.DirectAddr, h.TailscaleIP))
 		}
 	})
 }

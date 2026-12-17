@@ -156,7 +156,8 @@ type app struct {
 	sshAuth           *sshAuthentication // 窗口共用，只由 windowOwner 持有。
 	hosts             *hostConnections
 	hostMenu          hostMenuState
-	hostDlg           hostDialogState // 窗口共用，只由 windowOwner 持有
+	hostDlg           hostDialogState     // 窗口共用，只由 windowOwner 持有
+	direct            directSettingsState // 本机免 SSH 多流 QUIC 被控管理状态（仅由 windowOwner 持有）
 	connecting        bool
 	connectedHost     remote.Host     // 当前已连上 SSH 隧道时的真实主机快照（独立于弹窗编辑草稿）
 	platform          string          // 最近一次连上目标 daemon 时的操作系统（darwin/linux），断开后保留判断

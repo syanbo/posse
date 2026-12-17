@@ -583,6 +583,10 @@ func (a *app) hostOverviewUpgradeSection(owner *app, d *hostDialogState, target 
 		}
 		managed = info.Managed
 	}
+	if d.editing.EffectiveTransport() != remote.TransportSSH {
+		hostMutedNote(m.HostUpgradeDirectNote())
+		return
+	}
 	if edition != "" && edition != "headless" {
 		hostMutedNote(m.HostUpgradeFullAppNote())
 		return

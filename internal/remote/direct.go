@@ -47,7 +47,7 @@ func ConnectDirect(ctx context.Context, h Host, opts Options) (_ *Session, err e
 
 	opts.report(StageAuth, 0)
 	tlsCfg := mquic.DesktopClientTLS(id.Cert, fp)
-	qc, tr, err := dialDirectRace(ctx, h, tlsCfg, opts.DirectTSListen)
+	qc, tr, err := dialDirectRace(ctx, h, tlsCfg, opts.DirectTSListen, opts.LocalHome)
 	if err != nil {
 		return nil, fmt.Errorf("direct QUIC connect failed: %w", err)
 	}
@@ -129,10 +129,10 @@ type directDialCandidate struct {
 	dial  func(ctx context.Context) (*quic.Conn, *quic.Transport, error)
 }
 
+// directTailscalePort 解析 Tailscale 直连所用的 QUIC UDP 端口（SF-2A-R1）：
+// LAN 与 Tailscale 共享同一服务端 QUIC 端口，因此优先复用 DirectAddr 中显式端口，
+// 仅在未填 DirectAddr（纯 TailscaleIP 直连）时读取 Host.Port，否则回退 6788，防止残留 SSH 端口误拨。
 func directTailscalePort(h Host) int {
-	if h.Port > 0 {
-		return h.Port
-	}
 	if h.DirectAddr != "" {
 		if _, pStr, err := net.SplitHostPort(h.DirectAddr); err == nil {
 			if p, err := strconv.Atoi(pStr); err == nil && p > 0 {
@@ -140,10 +140,13 @@ func directTailscalePort(h Host) int {
 			}
 		}
 	}
+	if h.Port > 0 {
+		return h.Port
+	}
 	return defaultDirectPort
 }
 
-func dialDirectRace(ctx context.Context, h Host, tlsCfg *tls.Config, tsListen func(int) (net.PacketConn, error)) (*quic.Conn, *quic.Transport, error) {
+func dialDirectRace(ctx context.Context, h Host, tlsCfg *tls.Config, tsListen func(int) (net.PacketConn, error), localHome string) (*quic.Conn, *quic.Transport, error) {
 	var cands []directDialCandidate
 	if addr := strings.TrimSpace(h.DirectAddr); addr != "" {
 		cands = append(cands, directDialCandidate{
@@ -175,6 +178,16 @@ func dialDirectRace(ctx context.Context, h Host, tlsCfg *tls.Config, tsListen fu
 			cands = append(cands, directDialCandidate{
 				label: "ts:" + target,
 				dial: func(dctx context.Context) (*quic.Conn, *quic.Transport, error) {
+					// SF-2A-R2：若本机 possed 内置 tslink 正在运行，优先经 direct.ts.udp 桥接（无需系统 Tailscale.app），
+					// 否则无缝回退至系统 OS UDP（适配已安装系统 Tailscale.app 的场景）。
+					if localHome != "" {
+						if pc, perr := daemonTSPacketConn(dctx, localHome, target); perr == nil {
+							if udpAddr, aerr := net.ResolveUDPAddr("udp4", target); aerr == nil {
+								return mquic.DialDesktopOver(dctx, pc, udpAddr, tlsCfg.Clone(), mquic.DesktopTSConfig())
+							}
+							_ = pc.Close()
+						}
+					}
 					return mquic.DialDesktop(dctx, target, tlsCfg.Clone(), mquic.DesktopTSConfig())
 				},
 			})
