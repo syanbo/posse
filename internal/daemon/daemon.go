@@ -1124,6 +1124,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("server.autostart.set", d.serverAutostartSet)
 	srv.Handle("desk.stop", d.deskStop)
 	srv.Handle("desk.status", d.deskStatusRPC)
+	srv.Handle("desk.openSettings", d.deskOpenSettingsRPC)
 	srv.Handle("desk.excludeWindows", d.deskSetExcludeWindows)
 	srv.HandleStream("desk.subscribe", d.deskSubscribe)
 	srv.HandleStream("desk.watch.open", d.deskWatchOpen)

@@ -48855,7 +48855,7 @@ func (msgs Messages) DeskViewerPassthrough() string {
 	return Catalog.Format(msgs.locale, "deskViewerPassthrough", nil)
 }
 
-// DeskViewerPassthroughTooltip says "Forward system shortcuts to the remote Mac"
+// DeskViewerPassthroughTooltip says "Forward system shortcuts (Cmd+Tab, Spotlight, Spaces) to the remote Mac"
 // in the language the app shows.
 //
 // Tooltip describing system shortcut passthrough mode.
@@ -48863,7 +48863,7 @@ func DeskViewerPassthroughTooltip() string {
 	return i18n.Say(func(l string) string { return In(l).DeskViewerPassthroughTooltip() })
 }
 
-// DeskViewerPassthroughTooltip says "Forward system shortcuts to the remote Mac"
+// DeskViewerPassthroughTooltip says "Forward system shortcuts (Cmd+Tab, Spotlight, Spaces) to the remote Mac"
 // in the language of msgs.
 //
 // Tooltip describing system shortcut passthrough mode.
@@ -48871,7 +48871,7 @@ func (msgs Messages) DeskViewerPassthroughTooltip() string {
 	return Catalog.Format(msgs.locale, "deskViewerPassthroughTooltip", nil)
 }
 
-// DeskViewerPassthroughNeedPerm says "Grant Accessibility permission in System Settings to enable system shortcut passthrough."
+// DeskViewerPassthroughNeedPerm says "Grant Accessibility permission to Posse on this Mac to enable system shortcut passthrough."
 // in the language the app shows.
 //
 // Inline notice when local macOS Accessibility permission is missing for
@@ -48880,13 +48880,163 @@ func DeskViewerPassthroughNeedPerm() string {
 	return i18n.Say(func(l string) string { return In(l).DeskViewerPassthroughNeedPerm() })
 }
 
-// DeskViewerPassthroughNeedPerm says "Grant Accessibility permission in System Settings to enable system shortcut passthrough."
+// DeskViewerPassthroughNeedPerm says "Grant Accessibility permission to Posse on this Mac to enable system shortcut passthrough."
 // in the language of msgs.
 //
 // Inline notice when local macOS Accessibility permission is missing for
 // keyboard passthrough.
 func (msgs Messages) DeskViewerPassthroughNeedPerm() string {
 	return Catalog.Format(msgs.locale, "deskViewerPassthroughNeedPerm", nil)
+}
+
+// DeskViewerOpenLocalSettings says "Open This Mac’s Settings"
+// in the language the app shows.
+//
+// Button opening local macOS Accessibility settings.
+func DeskViewerOpenLocalSettings() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerOpenLocalSettings() })
+}
+
+// DeskViewerOpenLocalSettings says "Open This Mac’s Settings"
+// in the language of msgs.
+//
+// Button opening local macOS Accessibility settings.
+func (msgs Messages) DeskViewerOpenLocalSettings() string {
+	return Catalog.Format(msgs.locale, "deskViewerOpenLocalSettings", nil)
+}
+
+// DeskViewerOpenRemoteSettings says "Open Settings on {name}"
+// in the language the app shows.
+//
+// Button opening macOS Privacy settings on the remote Mac.
+func DeskViewerOpenRemoteSettings(name string) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerOpenRemoteSettings(name) })
+}
+
+// DeskViewerOpenRemoteSettings says "Open Settings on {name}"
+// in the language of msgs.
+//
+// Button opening macOS Privacy settings on the remote Mac.
+func (msgs Messages) DeskViewerOpenRemoteSettings(name string) string {
+	return Catalog.Format(msgs.locale, "deskViewerOpenRemoteSettings", map[string]any{"name": name})
+}
+
+// DeskViewerSettingsOpened says "Opened System Settings on {name}."
+// in the language the app shows.
+//
+// Notice shown after requesting System Settings to open on the remote Mac.
+func DeskViewerSettingsOpened(name string) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerSettingsOpened(name) })
+}
+
+// DeskViewerSettingsOpened says "Opened System Settings on {name}."
+// in the language of msgs.
+//
+// Notice shown after requesting System Settings to open on the remote Mac.
+func (msgs Messages) DeskViewerSettingsOpened(name string) string {
+	return Catalog.Format(msgs.locale, "deskViewerSettingsOpened", map[string]any{"name": name})
+}
+
+// DeskViewerNeedScreenTitle says "Allow Screen Recording on {name}"
+// in the language the app shows.
+//
+// Heading of the Screen Recording permission onboarding card.
+func DeskViewerNeedScreenTitle(name string) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerNeedScreenTitle(name) })
+}
+
+// DeskViewerNeedScreenTitle says "Allow Screen Recording on {name}"
+// in the language of msgs.
+//
+// Heading of the Screen Recording permission onboarding card.
+func (msgs Messages) DeskViewerNeedScreenTitle(name string) string {
+	return Catalog.Format(msgs.locale, "deskViewerNeedScreenTitle", map[string]any{"name": name})
+}
+
+// DeskViewerNeedScreenSteps says "1. On {name}, open System Settings → Privacy & Security → Screen & System Audio Recording and enable Posse.\n2. Re…"
+// in the language the app shows.
+//
+// Step-by-step instructions to grant Screen Recording permission on the
+// remote Mac.
+func DeskViewerNeedScreenSteps(name string) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerNeedScreenSteps(name) })
+}
+
+// DeskViewerNeedScreenSteps says "1. On {name}, open System Settings → Privacy & Security → Screen & System Audio Recording and enable Posse.\n2. Re…"
+// in the language of msgs.
+//
+// Step-by-step instructions to grant Screen Recording permission on the
+// remote Mac.
+func (msgs Messages) DeskViewerNeedScreenSteps(name string) string {
+	return Catalog.Format(msgs.locale, "deskViewerNeedScreenSteps", map[string]any{"name": name})
+}
+
+// DeskViewerCheckAgain says "Check Again"
+// in the language the app shows.
+//
+// Button to immediately retry connecting after granting remote Screen
+// Recording permission.
+func DeskViewerCheckAgain() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerCheckAgain() })
+}
+
+// DeskViewerCheckAgain says "Check Again"
+// in the language of msgs.
+//
+// Button to immediately retry connecting after granting remote Screen
+// Recording permission.
+func (msgs Messages) DeskViewerCheckAgain() string {
+	return Catalog.Format(msgs.locale, "deskViewerCheckAgain", nil)
+}
+
+// DeskViewerViewOnlyBadge says "View Only"
+// in the language the app shows.
+//
+// Compact toolbar badge shown when remote Mac lacks Accessibility
+// permission for mouse/keyboard control.
+func DeskViewerViewOnlyBadge() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerViewOnlyBadge() })
+}
+
+// DeskViewerViewOnlyBadge says "View Only"
+// in the language of msgs.
+//
+// Compact toolbar badge shown when remote Mac lacks Accessibility
+// permission for mouse/keyboard control.
+func (msgs Messages) DeskViewerViewOnlyBadge() string {
+	return Catalog.Format(msgs.locale, "deskViewerViewOnlyBadge", nil)
+}
+
+// DeskViewerViewOnlyTooltip says "Remote Mac needs Accessibility permission to allow mouse and keyboard control."
+// in the language the app shows.
+//
+// Tooltip for the View Only badge.
+func DeskViewerViewOnlyTooltip() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerViewOnlyTooltip() })
+}
+
+// DeskViewerViewOnlyTooltip says "Remote Mac needs Accessibility permission to allow mouse and keyboard control."
+// in the language of msgs.
+//
+// Tooltip for the View Only badge.
+func (msgs Messages) DeskViewerViewOnlyTooltip() string {
+	return Catalog.Format(msgs.locale, "deskViewerViewOnlyTooltip", nil)
+}
+
+// DeskViewerViewOnlyHint says "On {name}, enable Posse in Privacy & Security → Accessibility to control mouse & keyboard."
+// in the language the app shows.
+//
+// Menu item hint explaining how to exit View Only mode on the remote Mac.
+func DeskViewerViewOnlyHint(name string) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerViewOnlyHint(name) })
+}
+
+// DeskViewerViewOnlyHint says "On {name}, enable Posse in Privacy & Security → Accessibility to control mouse & keyboard."
+// in the language of msgs.
+//
+// Menu item hint explaining how to exit View Only mode on the remote Mac.
+func (msgs Messages) DeskViewerViewOnlyHint(name string) string {
+	return Catalog.Format(msgs.locale, "deskViewerViewOnlyHint", map[string]any{"name": name})
 }
 
 // DeskViewerLocked says "Screen Locked"

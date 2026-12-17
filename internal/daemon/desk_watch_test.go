@@ -178,6 +178,11 @@ func TestDeskWatchAuthAndCrossClientIsolation(t *testing.T) {
 		t.Fatalf("unexpected ready response: %s (%v)", line, err)
 	}
 
+	// 2b. desk.openSettings 必须拒绝白名单外的任意 pane 参数
+	if _, err := d.deskOpenSettingsRPC(context.Background(), json.RawMessage(`{"pane":"arbitrary"}`)); err == nil {
+		t.Fatal("deskOpenSettingsRPC accepted non-whitelisted pane")
+	}
+
 	// 3. client-B 未传 Force 打开必须返回结构化 *rpc.Error{Code: rpc.CodeBusy}（防止被包成 internal）
 	cb1, cb2 := net.Pipe()
 	busyParams, _ := json.Marshal(deskWatchOpenParams{

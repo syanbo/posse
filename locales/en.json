@@ -14950,10 +14950,43 @@
   },
   "deskViewerPassthrough": "Passthrough",
   "@deskViewerPassthrough": { "description": "Toolbar toggle for system shortcut passthrough mode." },
-  "deskViewerPassthroughTooltip": "Forward system shortcuts to the remote Mac",
+  "deskViewerPassthroughTooltip": "Forward system shortcuts (Cmd+Tab, Spotlight, Spaces) to the remote Mac",
   "@deskViewerPassthroughTooltip": { "description": "Tooltip describing system shortcut passthrough mode." },
-  "deskViewerPassthroughNeedPerm": "Grant Accessibility permission in System Settings to enable system shortcut passthrough.",
+  "deskViewerPassthroughNeedPerm": "Grant Accessibility permission to Posse on this Mac to enable system shortcut passthrough.",
   "@deskViewerPassthroughNeedPerm": { "description": "Inline notice when local macOS Accessibility permission is missing for keyboard passthrough." },
+  "deskViewerOpenLocalSettings": "Open This Mac’s Settings",
+  "@deskViewerOpenLocalSettings": { "description": "Button opening local macOS Accessibility settings." },
+  "deskViewerOpenRemoteSettings": "Open Settings on {name}",
+  "@deskViewerOpenRemoteSettings": {
+    "description": "Button opening macOS Privacy settings on the remote Mac.",
+    "placeholders": { "name": { "type": "String" } }
+  },
+  "deskViewerSettingsOpened": "Opened System Settings on {name}.",
+  "@deskViewerSettingsOpened": {
+    "description": "Notice shown after requesting System Settings to open on the remote Mac.",
+    "placeholders": { "name": { "type": "String" } }
+  },
+  "deskViewerNeedScreenTitle": "Allow Screen Recording on {name}",
+  "@deskViewerNeedScreenTitle": {
+    "description": "Heading of the Screen Recording permission onboarding card.",
+    "placeholders": { "name": { "type": "String" } }
+  },
+  "deskViewerNeedScreenSteps": "1. On {name}, open System Settings → Privacy & Security → Screen & System Audio Recording and enable Posse.\n2. Reopen Posse when prompted — this window will connect automatically.",
+  "@deskViewerNeedScreenSteps": {
+    "description": "Step-by-step instructions to grant Screen Recording permission on the remote Mac.",
+    "placeholders": { "name": { "type": "String" } }
+  },
+  "deskViewerCheckAgain": "Check Again",
+  "@deskViewerCheckAgain": { "description": "Button to immediately retry connecting after granting remote Screen Recording permission." },
+  "deskViewerViewOnlyBadge": "View Only",
+  "@deskViewerViewOnlyBadge": { "description": "Compact toolbar badge shown when remote Mac lacks Accessibility permission for mouse/keyboard control." },
+  "deskViewerViewOnlyTooltip": "Remote Mac needs Accessibility permission to allow mouse and keyboard control.",
+  "@deskViewerViewOnlyTooltip": { "description": "Tooltip for the View Only badge." },
+  "deskViewerViewOnlyHint": "On {name}, enable Posse in Privacy & Security → Accessibility to control mouse & keyboard.",
+  "@deskViewerViewOnlyHint": {
+    "description": "Menu item hint explaining how to exit View Only mode on the remote Mac.",
+    "placeholders": { "name": { "type": "String" } }
+  },
   "deskViewerLocked": "Screen Locked",
   "@deskViewerLocked": { "description": "Badge shown when the remote Mac is at the lock screen." },
   "deskViewerUnlock": "Unlock",

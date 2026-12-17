@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -107,6 +108,35 @@ func (d *Daemon) deskStatusRPC(_ context.Context, _ json.RawMessage) (any, error
 		}
 	}
 	return info, nil
+}
+
+// deskOpenSettingsRPC 在主机端打开指定的 macOS 系统隐私设置页（仅白名单 screen / accessibility，拦截托管终端调用）。
+func (d *Daemon) deskOpenSettingsRPC(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "desk.openSettings"); err != nil {
+		return nil, err
+	}
+	if runtime.GOOS != "darwin" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "system settings deep link is only supported on macOS")
+	}
+	var p struct {
+		Pane string `json:"pane"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	var targetURL string
+	switch p.Pane {
+	case "screen":
+		targetURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+	case "accessibility":
+		targetURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+	default:
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "unsupported settings pane: %s", p.Pane)
+	}
+	if err := exec.Command("open", targetURL).Start(); err != nil {
+		return nil, err
+	}
+	return map[string]any{"opened": p.Pane}, nil
 }
 
 // deskRejectTerminalPeer 拒绝托管终端内子进程越权本机发起桌面观看。

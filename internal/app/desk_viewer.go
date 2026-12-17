@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +38,7 @@ type deskViewerState int
 const (
 	deskViewerConnecting deskViewerState = iota
 	deskViewerStreaming
+	deskViewerNeedScreenPerm
 	deskViewerBusy
 	deskViewerTakenOver
 	deskViewerError
@@ -94,38 +97,40 @@ type deskViewerWindow struct {
 	closed      atomic.Bool
 	holdRelease func()
 
-	mu            sync.Mutex
-	state         deskViewerState
-	errText       string
-	busyText      string
-	noticeText    string
-	remoteLocked  bool
-	watchID       string
-	clientID      string
-	cli           *client.Client
-	streamConn    net.Conn
-	ctx           context.Context
-	cancel        context.CancelFunc
-	loopDone      chan struct{}
-	udpSess       *deskclient.Session
-	decoder       *deskclient.VideoDecoder
-	nativeView    *deskclient.NativeView
-	stats         deskclient.ClientStats
-	displays      []desk.Display
-	activeDisplay uint32
-	activeWindow  *desk.Window
-	windowList    []deskWatchWindowItem
-	windowLoading bool
-	pinnedFPS     uint32
-	pinnedRes     uint32
-	capPassword   bool
-	capVirtual    bool
-	capFPS        bool
-	capRes        bool
-	passthrough   bool
-	unlockOpen    bool
-	pwdInput      string
-	sessionGen    uint64
+	mu                sync.Mutex
+	state             deskViewerState
+	errText           string
+	busyText          string
+	noticeText        string
+	noticeLocalAccess bool
+	remoteLocked      bool
+	remoteNoAccess    bool
+	watchID           string
+	clientID          string
+	cli               *client.Client
+	streamConn        net.Conn
+	ctx               context.Context
+	cancel            context.CancelFunc
+	loopDone          chan struct{}
+	udpSess           *deskclient.Session
+	decoder           *deskclient.VideoDecoder
+	nativeView        *deskclient.NativeView
+	stats             deskclient.ClientStats
+	displays          []desk.Display
+	activeDisplay     uint32
+	activeWindow      *desk.Window
+	windowList        []deskWatchWindowItem
+	windowLoading     bool
+	pinnedFPS         uint32
+	pinnedRes         uint32
+	capPassword       bool
+	capVirtual        bool
+	capFPS            bool
+	capRes            bool
+	passthrough       bool
+	unlockOpen        bool
+	pwdInput          string
+	sessionGen        uint64
 }
 
 // openRemoteDesktop 打开或聚焦指定远程 Mac 的独立远程桌面观看窗口。
@@ -282,6 +287,8 @@ func (dw *deskViewerWindow) start(force bool) {
 	dw.errText = ""
 	dw.busyText = ""
 	dw.noticeText = ""
+	dw.noticeLocalAccess = false
+	dw.remoteNoAccess = false
 	dw.watchID = ""
 	dw.activeWindow = nil
 	ctx, cancel := context.WithCancel(dw.owner.windowContext())
@@ -463,20 +470,60 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	}
 
 	var ready deskWatchReady
-	conn, br, err := cli.Open(ctx, "desk.watch.open", params, &ready)
-	if err != nil {
-		var rerr *rpc.Error
-		if errors.As(err, &rerr) && rerr.Code == rpc.CodeBusy {
-			dw.mu.Lock()
-			if dw.sessionGen == gen {
-				dw.state = deskViewerBusy
-				dw.busyText = rerr.Message
-			}
-			dw.mu.Unlock()
-			dw.invalidate()
-			return
+	var conn net.Conn
+	var br *bufio.Reader
+	for {
+		var openErr error
+		conn, br, openErr = cli.Open(ctx, "desk.watch.open", params, &ready)
+		if openErr == nil {
+			break
 		}
-		dw.setError(gen, err)
+		var rerr *rpc.Error
+		if errors.As(openErr, &rerr) {
+			if rerr.Code == rpc.CodeBusy {
+				dw.mu.Lock()
+				if dw.sessionGen == gen {
+					dw.state = deskViewerBusy
+					dw.busyText = rerr.Message
+				}
+				dw.mu.Unlock()
+				dw.invalidate()
+				return
+			}
+			if rerr.Code == "permission_screen" {
+				// 方案 C：进入远端录屏权限引导卡，并保持 SSH 与 cli 在线支持一键唤起远端系统设置，
+				// 每 3 秒静默复检，对方勾选并重开 Posse 后自动接通画面。
+				dw.mu.Lock()
+				changed := dw.sessionGen == gen && dw.state != deskViewerNeedScreenPerm
+				if dw.sessionGen == gen {
+					dw.state = deskViewerNeedScreenPerm
+				}
+				dw.mu.Unlock()
+				if changed {
+					dw.invalidate()
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(3 * time.Second):
+					continue
+				}
+			}
+		}
+		// 若此前正处于等待远端授权重开 Posse.app 期间且连接断开，自动触发一轮无感重连
+		dw.mu.Lock()
+		wasWaitingPerm := dw.sessionGen == gen && dw.state == deskViewerNeedScreenPerm
+		dw.mu.Unlock()
+		if wasWaitingPerm && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+				dw.start(false)
+				return
+			}
+		}
+		dw.setError(gen, openErr)
 		return
 	}
 
@@ -643,12 +690,19 @@ func (dw *deskViewerWindow) readStreamEvents(ctx context.Context, gen uint64, br
 		}
 		switch ev.Type {
 		case "state":
-			dw.remoteLocked = ev.State == "locked"
-			if !dw.remoteLocked {
-				dw.unlockOpen = false
-				// SF-3：pwdInput 由 UI 主线程（fieldInput）独占读写，统一回主线程清零。
-				if dw.owner != nil && dw.win != nil {
-					dw.owner.runOnMainQuiet(func() { dw.pwdInput = "" })
+			switch ev.State {
+			case "no_accessibility":
+				dw.remoteNoAccess = true
+			case "accessibility":
+				dw.remoteNoAccess = false
+			case "locked", "unlocked":
+				dw.remoteLocked = ev.State == "locked"
+				if !dw.remoteLocked {
+					dw.unlockOpen = false
+					// SF-3：pwdInput 由 UI 主线程（fieldInput）独占读写，统一回主线程清零。
+					if dw.owner != nil && dw.win != nil {
+						dw.owner.runOnMainQuiet(func() { dw.pwdInput = "" })
+					}
 				}
 			}
 		case "displays":
@@ -929,12 +983,48 @@ func (dw *deskViewerWindow) togglePassthrough() {
 	if want && !ok {
 		dw.passthrough = false
 		dw.noticeText = appL().DeskViewerPassthroughNeedPerm()
+		dw.noticeLocalAccess = true
 	} else {
 		dw.passthrough = want && ok
 		dw.noticeText = ""
+		dw.noticeLocalAccess = false
 	}
 	dw.mu.Unlock()
 	dw.invalidate()
+}
+
+// openRemoteSettings 通过远端 daemon 的白名单 RPC 直接在远端 Mac 上打开对应系统隐私设置页。
+func (dw *deskViewerWindow) openRemoteSettings(pane string) {
+	dw.mu.Lock()
+	cli := dw.cli
+	ctx := dw.ctx
+	hostLabel := cmp.Or(dw.host.Name, dw.host.Target, dw.host.ID)
+	dw.mu.Unlock()
+	if cli == nil || ctx == nil {
+		return
+	}
+	go func() {
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		err := cli.Call(cctx, "desk.openSettings", map[string]any{"pane": pane}, nil)
+		dw.mu.Lock()
+		if err != nil {
+			dw.noticeText = errtext.Text(err)
+			dw.noticeLocalAccess = false
+		} else {
+			dw.noticeText = appL().DeskViewerSettingsOpened(hostLabel)
+			dw.noticeLocalAccess = false
+		}
+		dw.mu.Unlock()
+		dw.invalidate()
+	}()
+}
+
+func openLocalAccessibilitySettings() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").Start()
 }
 
 func (dw *deskViewerWindow) submitUnlockPassword() {
@@ -983,7 +1073,9 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 			dw.mu.Lock()
 			st := dw.state
 			noticeMsg := dw.noticeText
+			noticeLocalAccess := dw.noticeLocalAccess
 			locked := dw.remoteLocked
+			noAccess := dw.remoteNoAccess
 			capPwd := dw.capPassword
 			capVirtual := dw.capVirtual
 			capFPS := dw.capFPS
@@ -1041,6 +1133,30 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 						ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(pal.fill), style.NoShrink(true)).Children(func() {
 							mutedText(badge, style.FontFeatures("tnum"), style.SingleLine(true))
 						})
+					})
+				}
+
+				if noAccess && st == deskViewerStreaming {
+					hostLabel := cmp.Or(dw.host.Name, dw.host.Target, dw.host.ID)
+					voChip := ui.Row().Key("desk-viewonly-chip").Style(
+						style.Height(sz(22)),
+						style.Padding(0, 6),
+						style.Gap(4),
+						style.Radius(rRow),
+						style.Align(style.Center),
+						style.Background(pal.tint),
+						style.NoShrink(true),
+					).Role(ui.RoleButton).Label(m.DeskViewerViewOnlyBadge()).Tooltip(m.DeskViewerViewOnlyTooltip())
+					voChip.Children(func() {
+						styledIcon(iconEye, fsSmall, style.Palette.Accent)
+						smallText(m.DeskViewerViewOnlyBadge(), style.Palette.Accent, style.SingleLine(true))
+					})
+					menuButtonKey(voChip, "desk-viewonly-menu", func(menu *popMenu) {
+						menu.Item(m.DeskViewerViewOnlyHint(hostLabel)).Disabled(true)
+						menu.Separator()
+						if menu.Item(m.DeskViewerOpenRemoteSettings(hostLabel)).Icon(iconSettings).Chosen() {
+							dw.openRemoteSettings("accessibility")
+						}
 					})
 				}
 
@@ -1217,7 +1333,7 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 				}
 			})
 
-			// 提示条（如辅助功能权限提示或控制命令错误）
+			// 提示条（如本机辅助功能权限提示或控制命令反馈）
 			if noticeMsg != "" {
 				ui.Row().Style(
 					style.NoShrink(true),
@@ -1228,9 +1344,13 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 					style.Background(pal.fill),
 				).Children(func() {
 					smallText(noticeMsg, style.Palette.TextMuted, style.Grow(1), style.MinWidth(0))
+					if noticeLocalAccess {
+						pressable(textButton(m.DeskViewerOpenLocalSettings())).OnClick(openLocalAccessibilitySettings)
+					}
 					iconButton(iconClose, m.CommonClose()).OnClick(func() {
 						dw.mu.Lock()
 						dw.noticeText = ""
+						dw.noticeLocalAccess = false
 						dw.mu.Unlock()
 						dw.invalidate()
 					})
@@ -1286,6 +1406,16 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 				}
 			case deskViewerConnecting:
 				dw.centeredStatus(m.DeskViewerConnecting(), "", "", nil)
+			case deskViewerNeedScreenPerm:
+				hostLabel := cmp.Or(dw.host.Name, dw.host.Target, dw.host.ID)
+				dw.centeredStatusWithSecondary(
+					m.DeskViewerNeedScreenTitle(hostLabel),
+					m.DeskViewerNeedScreenSteps(hostLabel),
+					m.DeskViewerOpenRemoteSettings(hostLabel),
+					func() { dw.openRemoteSettings("screen") },
+					m.DeskViewerCheckAgain(),
+					func() { dw.start(false) },
+				)
 			case deskViewerBusy:
 				body := m.DeskViewerBusyBody()
 				if k.busyMsg != "" {
@@ -1314,6 +1444,10 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 }
 
 func (dw *deskViewerWindow) centeredStatus(title, detail, actionLabel string, onAction func()) {
+	dw.centeredStatusWithSecondary(title, detail, actionLabel, onAction, "", nil)
+}
+
+func (dw *deskViewerWindow) centeredStatusWithSecondary(title, detail, primaryLabel string, onPrimary func(), secondaryLabel string, onSecondary func()) {
 	ui.Column().Style(
 		style.Grow(1),
 		style.Width(style.Fill),
@@ -1324,10 +1458,17 @@ func (dw *deskViewerWindow) centeredStatus(title, detail, actionLabel string, on
 	).Children(func() {
 		bodyText(title, style.FontWeight(style.Weight(fwMedium)))
 		if detail != "" {
-			mutedText(detail, style.MaxWidth(sz(420)), style.TextAlign(style.Center))
+			mutedText(detail, style.MaxWidth(sz(460)), style.TextAlign(style.Center))
 		}
-		if actionLabel != "" && onAction != nil {
-			pressable(accentButton(actionLabel)).OnClick(onAction)
+		if (primaryLabel != "" && onPrimary != nil) || (secondaryLabel != "" && onSecondary != nil) {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				if primaryLabel != "" && onPrimary != nil {
+					pressable(accentButton(primaryLabel)).OnClick(onPrimary)
+				}
+				if secondaryLabel != "" && onSecondary != nil {
+					pressable(textButton(secondaryLabel)).OnClick(onSecondary)
+				}
+			})
 		}
 	})
 }
