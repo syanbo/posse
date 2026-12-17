@@ -215,7 +215,7 @@ func (a *app) mobileDirectMacCard() {
 				} else {
 					for _, peer := range ds.peers {
 						peer := peer
-						ui.Row().Key("direct-peer-"+peer.Fingerprint).Style(style.Gap(8), style.Align(style.Center), style.Padding(6, 10), style.Radius(rRow), style.Background(pal.fill)).Children(func() {
+						ui.Row().Key("direct-peer-"+peer.Fingerprint).Style(style.Gap(8), style.Align(style.Center), style.Padding(8, 12), style.Radius(rRow), style.Background(pal.fill)).Children(func() {
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 								title := peer.Label
 								if title == "" {

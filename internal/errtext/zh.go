@@ -178,7 +178,7 @@ var zh = [][2]string{
 	{"invalid host icon image", "主机图标文件无效"},
 	{"invalid SSH user", "SSH 用户名格式无效"},
 	{"specify SSH user either in target or separately", "SSH 用户名只需写在目标或用户名栏其中一处"},
-	{"SSH port must be between 1 and 65535", "SSH 端口须在 1 到 65535 之间"},
+	{"port must be between 1 and 65535", "端口须在 1 到 65535 之间"},
 	{"remote paths must be absolute or start with ~/", "远端路径须为绝对路径或以 ~/ 开头"},
 	{"too many pending terminal name changes; retry after they finish", "等待修改的终端名称过多，请稍后重试"},
 	{"only agent sessions can be pinned", "只有 Agent 会话才能固定"},
