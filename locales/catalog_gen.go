@@ -49929,7 +49929,7 @@ func (msgs Messages) DirectCardCopied() string {
 // in the language the app shows.
 //
 // Status shown when direct QUIC is actively listening on a UDP port.
-func DirectCardListening(port int) string {
+func DirectCardListening(port string) string {
 	return i18n.Say(func(l string) string { return In(l).DirectCardListening(port) })
 }
 
@@ -49937,7 +49937,7 @@ func DirectCardListening(port int) string {
 // in the language of msgs.
 //
 // Status shown when direct QUIC is actively listening on a UDP port.
-func (msgs Messages) DirectCardListening(port int) string {
+func (msgs Messages) DirectCardListening(port string) string {
 	return Catalog.Format(msgs.locale, "directCardListening", map[string]any{"port": port})
 }
 

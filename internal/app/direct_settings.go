@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,7 +96,7 @@ func (a *app) mobileDirectMacCard() {
 				statusTxt := m.DirectCardNotListening()
 				if ds.info.Listening && ds.info.Port > 0 {
 					dotColor = pal.sage
-					statusTxt = m.DirectCardListening(ds.info.Port)
+					statusTxt = m.DirectCardListening(strconv.Itoa(ds.info.Port))
 				}
 				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(full(7)), style.Background(dotColor))
 				ui.Text(statusTxt).Style(style.FontSize(fsBody), style.TextColor(style.Palette.Text), style.Grow(1))

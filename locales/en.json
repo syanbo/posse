@@ -15111,7 +15111,7 @@
   "directCardListening": "Listening on UDP {port}",
   "@directCardListening": {
     "description": "Status shown when direct QUIC is actively listening on a UDP port.",
-    "placeholders": { "port": { "type": "int" } }
+    "placeholders": { "port": { "type": "String" } }
   },
   "directCardNotListening": "Direct listener is off",
   "@directCardNotListening": { "description": "Status shown when direct QUIC listening is not active." },

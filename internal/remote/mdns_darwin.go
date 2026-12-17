@@ -398,7 +398,7 @@ func browseMDNS(ctx context.Context) ([]MDNSService, error) {
 				lcancel()
 				addrSet := map[string]struct{}{}
 				for _, ip := range ips {
-					if v4 := ip.To4(); v4 != nil && !v4.IsLoopback() {
+					if v4 := ip.To4(); v4 != nil && !v4.IsLoopback() && !v4.IsLinkLocalUnicast() && !v4.IsLinkLocalMulticast() {
 						s := v4.String()
 						if _, dup := addrSet[s]; !dup {
 							addrSet[s] = struct{}{}
