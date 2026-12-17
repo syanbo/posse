@@ -436,6 +436,22 @@ func (k *hostConnections) poolConnected(id string) bool {
 	return false
 }
 
+func (k *hostConnections) holdActive(id string) (*remote.Session, func()) {
+	if k == nil || k.closed {
+		return nil, nil
+	}
+	if p, ok := k.pool.(interface {
+		HoldActive(string) (*remote.Session, func(), error)
+	}); ok {
+		s, rel, err := p.HoldActive(id)
+		if err != nil {
+			return nil, nil
+		}
+		return s, rel
+	}
+	return nil, nil
+}
+
 func (k *hostConnections) disconnect(id string) {
 	if k.closed {
 		return

@@ -1,0 +1,1275 @@
+package app
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"posse/internal/client"
+	"posse/internal/desk"
+	"posse/internal/deskclient"
+	"posse/internal/errtext"
+	"posse/internal/remote"
+	"posse/internal/rpc"
+)
+
+type deskViewerState int
+
+const (
+	deskViewerConnecting deskViewerState = iota
+	deskViewerStreaming
+	deskViewerBusy
+	deskViewerTakenOver
+	deskViewerError
+	deskViewerClosed
+)
+
+type deskWatchWindowItem struct {
+	ID    uint32 `json:"id"`
+	Title string `json:"title"`
+	App   string `json:"app"`
+}
+
+type deskWatchReady struct {
+	Type           string `json:"type"`
+	WatchID        string `json:"watchId"`
+	Port           int    `json:"port"`
+	Codec          string `json:"codec"`
+	SecretB64      string `json:"secretB64"`
+	NonceB64       string `json:"nonceB64"`
+	TSHost         string `json:"tsHost,omitempty"`
+	TSPort         int    `json:"tsPort,omitempty"`
+	Relay          string `json:"relay,omitempty"`
+	RelayTokenB64  string `json:"relayTokenB64,omitempty"`
+	Nack           bool   `json:"nack"`
+	Password       bool   `json:"password"`
+	FPS            bool   `json:"fps"`
+	Resolution     bool   `json:"resolution"`
+	InputExt       bool   `json:"inputExt"`
+	VirtualDisplay bool   `json:"virtualDisplay"`
+}
+
+type deskWatchStreamEvent struct {
+	Type     string         `json:"type"`
+	State    string         `json:"state,omitempty"`
+	Reason   string         `json:"reason,omitempty"`
+	Current  uint32         `json:"current,omitempty"`
+	Displays []desk.Display `json:"displays,omitempty"`
+	Window   *desk.Window   `json:"window,omitempty"`
+	Gone     bool           `json:"gone,omitempty"`
+}
+
+// deskViewerWindow 管理一个独立的 Mac-to-Mac 远程桌面观看窗口。
+// 窗口持有独立的 Concurrent DesktopIdentity 与 remote.Connections.HoldActive，
+// 主窗口切回本机或其他主机时远程桌面会话不受影响。
+type deskViewerWindow struct {
+	owner       *app
+	host        remote.Host
+	udpHost     string
+	win         *mygo.Window
+	sysMenu     sysMenu
+	rev         *ui.Signal[uint64]
+	windowKey   atomic.Bool
+	hiddenBySS  bool
+	closing     atomic.Bool
+	closeOnce   sync.Once
+	holdRelease func()
+
+	mu            sync.Mutex
+	state         deskViewerState
+	errText       string
+	busyText      string
+	noticeText    string
+	remoteLocked  bool
+	watchID       string
+	clientID      string
+	cli           *client.Client
+	streamConn    net.Conn
+	ctx           context.Context
+	cancel        context.CancelFunc
+	loopDone      chan struct{}
+	udpSess       *deskclient.Session
+	decoder       *deskclient.VideoDecoder
+	nativeView    *deskclient.NativeView
+	stats         deskclient.ClientStats
+	displays      []desk.Display
+	activeDisplay uint32
+	activeWindow  *desk.Window
+	windowList    []deskWatchWindowItem
+	windowLoading bool
+	pinnedFPS     uint32
+	pinnedRes     uint32
+	capPassword   bool
+	capVirtual    bool
+	capFPS        bool
+	capRes        bool
+	passthrough   bool
+	unlockOpen    bool
+	pwdInput      string
+	sessionGen    uint64
+}
+
+// openRemoteDesktop 打开或聚焦指定远程 Mac 的独立远程桌面观看窗口。
+func (a *app) openRemoteDesktop(h remote.Host) {
+	owner := a.windowOwner()
+	for _, dw := range owner.deskViewers {
+		if dw != nil && !dw.closing.Load() && dw.host.ID == h.ID {
+			if dw.win != nil {
+				dw.win.Show()
+				dw.win.Focus()
+			}
+			return
+		}
+	}
+
+	sess, release := owner.hosts.holdActive(h.ID)
+	if sess == nil {
+		a.err = errtext.Text(errors.New("remote host is not connected"))
+		return
+	}
+	info := sess.CurrentInfo()
+	if info.Platform != "" && info.Platform != "darwin" {
+		release()
+		a.err = appL().DeskViewerUnsupportedPlatform()
+		return
+	}
+
+	cli := &client.Client{
+		Home:     info.Home,
+		UserHome: info.UserHome,
+		Platform: info.Platform,
+		Socket:   sess.Socket,
+		Remote:   true,
+	}
+	userHome, _ := os.UserHomeDir()
+	udpHost := resolveRemoteUDPHost(h, userHome)
+	owner.openDeskViewerWithClient(h, cli, udpHost, release)
+}
+
+func (a *app) openDeskViewerWithClient(h remote.Host, cli *client.Client, udpHost string, holdRelease func()) *deskViewerWindow {
+	owner := a.windowOwner()
+	dw := &deskViewerWindow{
+		owner:       owner,
+		host:        h,
+		udpHost:     udpHost,
+		rev:         ui.NewSignal(uint64(0)),
+		holdRelease: holdRelease,
+		state:       deskViewerConnecting,
+		cli:         cli,
+	}
+	owner.deskViewers = append(owner.deskViewers, dw)
+
+	if owner.win != nil {
+		title := appL().DeskViewerTitle(cmp.Or(h.Name, h.Target, h.ID))
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title:                title,
+			Width:                1280,
+			Height:               800,
+			MinWidth:             640,
+			MinHeight:            400,
+			Hidden:               true,
+			StateKey:             "desk-viewer-" + h.ID,
+			TitleBarStyle:        mygo.TitleBarHidden,
+			TrafficLightPosition: &mygo.Point{X: trafficLightX, Y: 13},
+			Content:              ui.View(func() { owner.deskViewerView(dw) }),
+		})
+		dw.win = win
+		win.OnShow(func() { owner.invalidateWin(win) })
+		win.OnRestore(func() { owner.invalidateWin(win) })
+		win.OnFocus(func() {
+			dw.windowKey.Store(true)
+			dw.mu.Lock()
+			nv := dw.nativeView
+			dw.mu.Unlock()
+			if nv != nil {
+				nv.SetWindowKey(true)
+			}
+		})
+		win.OnBlur(func() {
+			dw.windowKey.Store(false)
+			dw.mu.Lock()
+			nv := dw.nativeView
+			dw.mu.Unlock()
+			if nv != nil {
+				nv.SetWindowKey(false)
+			}
+		})
+		win.OnClosed(func() {
+			dw.closing.Store(true)
+			dw.close(false)
+		})
+		if !owner.screenSaverBlocking() {
+			dw.hiddenBySS = false
+			dw.windowKey.Store(true)
+			win.Show()
+			win.Focus()
+		} else {
+			dw.hiddenBySS = true
+		}
+	}
+
+	dw.start(false)
+	return dw
+}
+
+func (a *app) closeAllDeskViewers() {
+	owner := a.windowOwner()
+	for _, dw := range slices.Clone(owner.deskViewers) {
+		if dw != nil {
+			dw.close(true)
+		}
+	}
+}
+
+func (dw *deskViewerWindow) invalidate() {
+	if dw == nil || dw.owner == nil || dw.win == nil || dw.closing.Load() {
+		return
+	}
+	dw.owner.runOnMainQuiet(func() {
+		if dw.closing.Load() {
+			return
+		}
+		if dw.rev != nil {
+			dw.rev.Set(dw.rev.Peek() + 1)
+		}
+		dw.owner.invalidateWin(dw.win)
+	})
+}
+
+func (dw *deskViewerWindow) start(force bool) {
+	prevDone := dw.stopStreamOnly()
+
+	dw.mu.Lock()
+	dw.sessionGen++
+	gen := dw.sessionGen
+	dw.state = deskViewerConnecting
+	dw.errText = ""
+	dw.busyText = ""
+	dw.noticeText = ""
+	dw.watchID = ""
+	dw.activeWindow = nil
+	ctx, cancel := context.WithCancel(dw.owner.windowContext())
+	done := make(chan struct{})
+	dw.ctx = ctx
+	dw.cancel = cancel
+	dw.loopDone = done
+	cli := dw.cli
+	dw.mu.Unlock()
+	dw.invalidate()
+
+	go func() {
+		defer close(done)
+		// SF-3：重连时等待上一代 connectLoop 彻底关闭旧 UDP 与 VideoDecoder，避免双解码器争用同一 DisplayLayer
+		if prevDone != nil {
+			<-prevDone
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		dw.connectLoop(ctx, gen, cli, force)
+	}()
+}
+
+func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli *client.Client, force bool) {
+	if baseCli == nil {
+		dw.setError(gen, errors.New("remote client unavailable"))
+		return
+	}
+	// 1. 为远程桌面窗口申请独立 Concurrent 桌面租约，防止受主窗口切主机影响
+	var idBytes [8]byte
+	_, _ = rand.Read(idBytes[:])
+	clientID := "desk-viewer-" + hex.EncodeToString(idBytes[:])
+
+	cli := &client.Client{
+		Home:     baseCli.Home,
+		UserHome: baseCli.UserHome,
+		Platform: baseCli.Platform,
+		Socket:   baseCli.Socket,
+		Remote:   baseCli.Remote,
+	}
+
+	var info rpc.RemoteInfo
+	if err := cli.Call(ctx, "daemon.info", nil, &info); err != nil {
+		dw.setError(gen, err)
+		return
+	}
+	var taken rpc.DesktopState
+	takeReq := rpc.DesktopRequest{
+		InstanceID: info.InstanceID,
+		ClientID:   clientID,
+		Label:      windowClientLabel() + " (Desktop)",
+		Concurrent: true,
+	}
+	if err := cli.Call(ctx, "desktop.take", takeReq, &taken); err != nil {
+		dw.setError(gen, err)
+		return
+	}
+	ident := taken.Identity(clientID)
+	cli.Desktop = &ident
+
+	dw.mu.Lock()
+	if dw.sessionGen != gen || ctx.Err() != nil {
+		dw.mu.Unlock()
+		releaseDesktopIdentity(cli, ident)
+		return
+	}
+	dw.clientID = clientID
+	dw.cli = cli
+	dw.mu.Unlock()
+
+	defer releaseDesktopIdentity(cli, ident)
+
+	// 独立心跳保活（5s，daemon 租约 15s 超时）
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		tk := time.NewTicker(5 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+				hctx, hcancel := context.WithTimeout(ctx, 4*time.Second)
+				_ = cli.Call(hctx, "desktop.heartbeat", rpc.DesktopRequest{
+					InstanceID: ident.InstanceID,
+					ClientID:   ident.ClientID,
+					Epoch:      ident.Epoch,
+					Concurrent: true,
+				}, nil)
+				hcancel()
+			}
+		}
+	}()
+	defer func() { <-hbDone }()
+
+	// 2. 在主线程创建承载 AVSampleBufferDisplayLayer 的原生视图
+	nv, winNum, err := dw.ensureNativeView()
+	if err != nil {
+		dw.setError(gen, err)
+		return
+	}
+
+	// 3. 发起 desk.watch.open 流式 RPC
+	reqW, reqH := 1920, 1080
+	if dw.win != nil {
+		if w, h := dw.win.ContentSize(); w >= 640 && h >= 400 {
+			reqW, reqH = w*2, h*2 // Retina 2x 逻辑转像素预算
+		}
+	}
+	params := map[string]any{
+		"device":      windowClientLabel(),
+		"width":       reqW,
+		"height":      reqH,
+		"codecs":      []string{"hevc", "h264"},
+		"force":       force,
+		"autoVirtual": true,
+	}
+	if isLoopbackHost(dw.udpHost) && winNum > 0 {
+		params["excludeWindows"] = []uint32{winNum}
+	}
+
+	var ready deskWatchReady
+	conn, br, err := cli.Open(ctx, "desk.watch.open", params, &ready)
+	if err != nil {
+		var rerr *rpc.Error
+		if errors.As(err, &rerr) && rerr.Code == rpc.CodeBusy {
+			dw.mu.Lock()
+			if dw.sessionGen == gen {
+				dw.state = deskViewerBusy
+				dw.busyText = rerr.Message
+			}
+			dw.mu.Unlock()
+			dw.invalidate()
+			return
+		}
+		dw.setError(gen, err)
+		return
+	}
+
+	dw.mu.Lock()
+	if dw.sessionGen != gen || ctx.Err() != nil {
+		dw.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	dw.streamConn = conn
+	dw.watchID = ready.WatchID
+	dw.capPassword = ready.Password
+	dw.capVirtual = ready.VirtualDisplay
+	dw.capFPS = ready.FPS
+	dw.capRes = ready.Resolution
+	dw.mu.Unlock()
+
+	secret, err := base64.StdEncoding.DecodeString(ready.SecretB64)
+	if err != nil {
+		_ = conn.Close()
+		dw.setError(gen, err)
+		return
+	}
+	nonce, err := base64.StdEncoding.DecodeString(ready.NonceB64)
+	if err != nil {
+		_ = conn.Close()
+		dw.setError(gen, err)
+		return
+	}
+	var relayToken []byte
+	if ready.RelayTokenB64 != "" {
+		relayToken, _ = base64.StdEncoding.DecodeString(ready.RelayTokenB64)
+	}
+
+	// 4. 创建硬件 VideoToolbox 解码器并启动加密 UDP 会话
+	// SF-3：使用 atomic.Pointer 供 VideoToolbox 回调线程无竞态访问 udpSess。
+	var udpPtr atomic.Pointer[deskclient.Session]
+	dec, err := deskclient.NewVideoDecoder(
+		nv.DisplayLayer(),
+		func(ltr uint64) {
+			if s := udpPtr.Load(); s != nil {
+				s.ConfirmDecodedLTR(ltr)
+			}
+		},
+		func(w, h int) {
+			nv.SetVideoSize(w, h)
+		},
+		func() {
+			if s := udpPtr.Load(); s != nil {
+				s.RequestKeyframe()
+			}
+		},
+	)
+	if err != nil {
+		_ = conn.Close()
+		dw.setError(gen, err)
+		return
+	}
+
+	// 系统 Tailscale 路由通过 TSHost/TSPort 自动竞速；客户端内置 tsnet 拨号（TSListen）归属 Wave 2A。
+	udpCfg := deskclient.Config{
+		Host:       dw.udpHost,
+		Port:       ready.Port,
+		TSHost:     ready.TSHost,
+		TSPort:     ready.TSPort,
+		Relay:      ready.Relay,
+		RelayToken: relayToken,
+		Secret:     secret,
+		Nonce:      nonce,
+		OnFrame: func(f deskclient.AssembledFrame) {
+			_ = dec.Decode(f)
+		},
+		OnStats: func(st deskclient.ClientStats) {
+			dw.mu.Lock()
+			if dw.sessionGen == gen {
+				dw.stats = st
+			}
+			dw.mu.Unlock()
+			dw.invalidate()
+		},
+	}
+	if ready.Relay != "" {
+		watchID := ready.WatchID
+		udpCfg.OnPunch = func(pctx context.Context, publicAddr string) (string, error) {
+			var resp struct {
+				Addr string `json:"addr"`
+			}
+			if err := cli.Call(pctx, "desk.watch.punch", map[string]any{
+				"watchId": watchID,
+				"addr":    publicAddr,
+			}, &resp); err != nil {
+				return "", err
+			}
+			return resp.Addr, nil
+		}
+	}
+	udpSess, err := deskclient.Start(ctx, udpCfg)
+	if err != nil {
+		dec.Close()
+		_ = conn.Close()
+		dw.setError(gen, err)
+		return
+	}
+	udpPtr.Store(udpSess)
+
+	dw.mu.Lock()
+	if dw.sessionGen != gen || ctx.Err() != nil {
+		dw.mu.Unlock()
+		udpSess.Close()
+		dec.Close()
+		_ = conn.Close()
+		return
+	}
+	dw.udpSess = udpSess
+	dw.decoder = dec
+	dw.state = deskViewerStreaming
+	dw.mu.Unlock()
+	dw.invalidate()
+
+	defer func() {
+		udpSess.Close()
+		dec.Close()
+		_ = conn.Close()
+		dw.mu.Lock()
+		if dw.udpSess == udpSess {
+			dw.udpSess = nil
+		}
+		if dw.decoder == dec {
+			dw.decoder = nil
+		}
+		if dw.streamConn == conn {
+			dw.streamConn = nil
+		}
+		dw.mu.Unlock()
+	}()
+
+	// 5. 持续消费控制流推送的 state / displays / end 事件
+	dw.readStreamEvents(ctx, gen, br)
+}
+
+func (dw *deskViewerWindow) readStreamEvents(ctx context.Context, gen uint64, br *bufio.Reader) {
+	for {
+		line, err := br.ReadBytes('\n')
+		if err != nil {
+			if ctx.Err() == nil {
+				dw.mu.Lock()
+				if dw.sessionGen == gen && dw.state == deskViewerStreaming {
+					dw.state = deskViewerClosed
+				}
+				dw.mu.Unlock()
+				dw.invalidate()
+			}
+			return
+		}
+		var ev deskWatchStreamEvent
+		if json.Unmarshal(line, &ev) != nil {
+			continue
+		}
+		dw.mu.Lock()
+		if dw.sessionGen != gen {
+			dw.mu.Unlock()
+			return
+		}
+		switch ev.Type {
+		case "state":
+			dw.remoteLocked = ev.State == "locked"
+			if !dw.remoteLocked {
+				dw.unlockOpen = false
+				// SF-3：pwdInput 由 UI 主线程（fieldInput）独占读写，统一回主线程清零。
+				if dw.owner != nil && dw.win != nil {
+					dw.owner.runOnMainQuiet(func() { dw.pwdInput = "" })
+				}
+			}
+		case "displays":
+			dw.displays = slices.Clone(ev.Displays)
+			if ev.Current != 0 {
+				dw.activeDisplay = ev.Current
+			}
+			if ev.Gone {
+				dw.activeWindow = nil
+			} else {
+				dw.activeWindow = ev.Window
+			}
+		case "end":
+			if ev.Reason == "taken_over" {
+				dw.state = deskViewerTakenOver
+			} else if ev.Reason != "" && ev.Reason != "closed" {
+				dw.state = deskViewerError
+				dw.errText = ev.Reason
+			} else {
+				dw.state = deskViewerClosed
+			}
+			dw.mu.Unlock()
+			dw.invalidate()
+			return
+		}
+		dw.mu.Unlock()
+		dw.invalidate()
+	}
+}
+
+func (dw *deskViewerWindow) ensureNativeView() (*deskclient.NativeView, uint32, error) {
+	dw.mu.Lock()
+	existing := dw.nativeView
+	dw.mu.Unlock()
+	if existing != nil {
+		var winNum uint32
+		if dw.win != nil {
+			winNum = dw.win.NativeWindowID()
+		}
+		return existing, winNum, nil
+	}
+
+	type res struct {
+		nv  *deskclient.NativeView
+		err error
+	}
+	ch := make(chan res, 1)
+	create := func() {
+		nv, err := deskclient.NewNativeView(deskclient.NativeViewHandlers{
+			OnMove: func(x, y uint16) {
+				if s := dw.currentUDP(); s != nil {
+					s.SendMove(x, y)
+				}
+			},
+			OnButton: func(down bool, button, clicks byte, x, y uint16) {
+				if s := dw.currentUDP(); s != nil {
+					s.SendButton(down, button, clicks, x, y)
+				}
+			},
+			OnScroll: func(dx, dy int16) {
+				if s := dw.currentUDP(); s != nil {
+					s.SendScroll(dx, dy)
+				}
+			},
+			OnKey: func(down bool, hid uint16, mods byte) {
+				if s := dw.currentUDP(); s != nil {
+					s.SendKey(down, hid, mods)
+				}
+			},
+			OnMagnify: func(phase byte, x, y uint16, delta int16) {
+				if s := dw.currentUDP(); s != nil {
+					s.SendMagnify(phase, x, y, delta)
+				}
+			},
+			OnEscapeTap: func() {
+				dw.mu.Lock()
+				dw.passthrough = false
+				dw.mu.Unlock()
+				dw.invalidate()
+			},
+		})
+		ch <- res{nv: nv, err: err}
+	}
+	if dw.win != nil {
+		dw.owner.runOnMainQuiet(create)
+	} else {
+		create()
+	}
+	r := <-ch
+	if r.err != nil {
+		return nil, 0, r.err
+	}
+	if dw.closing.Load() {
+		cleanup := func() { r.nv.Close() }
+		if dw.win != nil {
+			dw.owner.runOnMainQuiet(cleanup)
+		} else {
+			cleanup()
+		}
+		return nil, 0, context.Canceled
+	}
+	r.nv.SetWindowKey(dw.windowKey.Load())
+	dw.mu.Lock()
+	dw.nativeView = r.nv
+	dw.mu.Unlock()
+	dw.invalidate()
+	var winNum uint32
+	if dw.win != nil {
+		winNum = dw.win.NativeWindowID()
+	}
+	return r.nv, winNum, nil
+}
+
+func (dw *deskViewerWindow) currentUDP() *deskclient.Session {
+	dw.mu.Lock()
+	defer dw.mu.Unlock()
+	return dw.udpSess
+}
+
+func (dw *deskViewerWindow) setError(gen uint64, err error) {
+	dw.mu.Lock()
+	if dw.sessionGen == gen {
+		dw.state = deskViewerError
+		dw.errText = errtext.Text(err)
+	}
+	dw.mu.Unlock()
+	dw.invalidate()
+}
+
+func (dw *deskViewerWindow) stopStreamOnly() chan struct{} {
+	dw.mu.Lock()
+	cancel := dw.cancel
+	conn := dw.streamConn
+	done := dw.loopDone
+	dw.cancel = nil
+	dw.streamConn = nil
+	dw.loopDone = nil
+	dw.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+	return done
+}
+
+// close 由主线程（OnClosed / App.OnQuit / 主窗关闭）调用，按严格顺序同步释放直通热键、解码器、NativeView 与窗口（MF-5）。
+func (dw *deskViewerWindow) close(closeWin bool) {
+	dw.closeOnce.Do(func() {
+		dw.closing.Store(true)
+		dw.stopStreamOnly()
+
+		dw.mu.Lock()
+		udp := dw.udpSess
+		dec := dw.decoder
+		nv := dw.nativeView
+		dw.udpSess = nil
+		dw.decoder = nil
+		dw.nativeView = nil
+		dw.mu.Unlock()
+		dw.pwdInput = ""
+
+		if nv != nil {
+			// 先同步停掉 CGEventTap，防止 OnQuit 期间异步调度被跳过导致全局热键残留
+			nv.SetPassthrough(false)
+		}
+		if udp != nil {
+			udp.Close()
+		}
+		if dec != nil {
+			dec.Close()
+		}
+		if nv != nil {
+			if handle := nv.NativeView(); handle != 0 {
+				mygo.ReleaseNativeView(handle)
+			}
+			nv.Close()
+		}
+
+		if dw.owner != nil {
+			dw.owner.deskViewers = slices.DeleteFunc(dw.owner.deskViewers, func(x *deskViewerWindow) bool {
+				return x == dw
+			})
+		}
+		if dw.holdRelease != nil {
+			rel := dw.holdRelease
+			dw.holdRelease = nil
+			go rel()
+		}
+		if closeWin && dw.win != nil {
+			dw.win.Close()
+		}
+	})
+}
+
+func releaseDesktopIdentity(cli *client.Client, ident rpc.DesktopIdentity) {
+	if cli == nil || ident.ClientID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = cli.Call(ctx, "desktop.release", rpc.DesktopRequest{
+		InstanceID: ident.InstanceID,
+		ClientID:   ident.ClientID,
+		Epoch:      ident.Epoch,
+		Concurrent: true,
+	}, nil)
+}
+
+// callWatch 异步发送 desk.watch.* 控制命令。
+func (dw *deskViewerWindow) callWatch(method string, params map[string]any, onDone func(json.RawMessage, error)) {
+	dw.mu.Lock()
+	cli := dw.cli
+	watchID := dw.watchID
+	ctx := dw.ctx
+	dw.mu.Unlock()
+	if cli == nil || watchID == "" || ctx == nil {
+		return
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	params["watchId"] = watchID
+	go func() {
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var raw json.RawMessage
+		err := cli.Call(cctx, method, params, &raw)
+		if onDone != nil {
+			onDone(raw, err)
+		} else if err != nil {
+			dw.mu.Lock()
+			dw.noticeText = errtext.Text(err)
+			dw.mu.Unlock()
+			dw.invalidate()
+		}
+	}()
+}
+
+func (dw *deskViewerWindow) fetchWindows() {
+	dw.mu.Lock()
+	if dw.windowLoading {
+		dw.mu.Unlock()
+		return
+	}
+	dw.windowLoading = true
+	dw.mu.Unlock()
+	dw.callWatch("desk.watch.windows", nil, func(raw json.RawMessage, err error) {
+		var resp struct {
+			Windows []deskWatchWindowItem `json:"windows"`
+		}
+		if err == nil {
+			_ = json.Unmarshal(raw, &resp)
+		}
+		dw.mu.Lock()
+		dw.windowLoading = false
+		if err == nil {
+			dw.windowList = resp.Windows
+		}
+		dw.mu.Unlock()
+		dw.invalidate()
+	})
+}
+
+func (dw *deskViewerWindow) togglePassthrough() {
+	dw.mu.Lock()
+	nv := dw.nativeView
+	want := !dw.passthrough
+	dw.mu.Unlock()
+	if nv == nil {
+		return
+	}
+	ok := nv.SetPassthrough(want)
+	dw.mu.Lock()
+	if want && !ok {
+		dw.passthrough = false
+		dw.noticeText = appL().DeskViewerPassthroughNeedPerm()
+	} else {
+		dw.passthrough = want && ok
+		dw.noticeText = ""
+	}
+	dw.mu.Unlock()
+	dw.invalidate()
+}
+
+func (dw *deskViewerWindow) submitUnlockPassword() {
+	dw.mu.Lock()
+	pwd := dw.pwdInput
+	dw.pwdInput = ""
+	udp := dw.udpSess
+	dw.unlockOpen = false
+	dw.mu.Unlock()
+	if pwd != "" && udp != nil {
+		udp.SendPassword(pwd)
+	}
+	dw.invalidate()
+}
+
+// deskViewerBodyKey 用于 ui.DynamicOn 隔离主画面区与顶栏高频指标刷新：
+// 进入 streaming 且 nativeView 句柄不变时，RTT/FPS 跳动不会触发 ui.NativeView 重建。
+type deskViewerBodyKey struct {
+	state   deskViewerState
+	nvPtr   uintptr
+	errMsg  string
+	busyMsg string
+}
+
+// deskViewerView 渲染独立远程桌面窗口（顶栏控制条 + 原生视频视图）。
+func (a *app) deskViewerView(dw *deskViewerWindow) {
+	c := ui.Current()
+	owner := a.windowOwner()
+	applyPosseThemes(c)
+	ui.Watch(owner.sigs.track, func(_, _ uint64) {
+		applyPosseThemes(c)
+	})
+	c.PresentMenus(dw.sysMenu.present)
+
+	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Background(style.Palette.Surface)).Children(func() {
+		// 顶栏 + 提示条 + 解锁条：随状态、链路指标与窗口全屏响应更新
+		ui.Dynamic(func() {
+			if dw.rev != nil {
+				dw.rev.Get()
+			}
+			owner.sigs.track()
+
+			m := L()
+			_, pal := curPalette()
+
+			dw.mu.Lock()
+			st := dw.state
+			stats := dw.stats
+			noticeMsg := dw.noticeText
+			locked := dw.remoteLocked
+			capPwd := dw.capPassword
+			capVirtual := dw.capVirtual
+			capFPS := dw.capFPS
+			capRes := dw.capRes
+			displays := slices.Clone(dw.displays)
+			activeDisp := dw.activeDisplay
+			activeWin := dw.activeWindow
+			winList := slices.Clone(dw.windowList)
+			pinnedFPS := dw.pinnedFPS
+			pinnedRes := dw.pinnedRes
+			passthrough := dw.passthrough
+			unlockOpen := dw.unlockOpen
+			dw.mu.Unlock()
+
+			tb := c.TitleBar().Get()
+			leftPad := float32(pageGap)
+			if tb.Left > 0 {
+				leftPad = tb.Left + titleGap
+			}
+			ui.Row().Style(
+				style.NoShrink(true),
+				style.Width(style.Fill),
+				style.Height(titleHeight()),
+				style.Padding(0, iconBarPad(), 0, leftPad),
+				style.Gap(6),
+				style.Align(style.Center),
+				style.Background(pal.band),
+			).DragWindow().Children(func() {
+				styledIcon(iconHost, fsBody, style.Palette.TextMuted)
+				bodyText(cmp.Or(dw.host.Name, dw.host.Target, dw.host.ID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+
+				// 实时链路与帧率徽章
+				if st == deskViewerStreaming {
+					routeLabel := m.DeskViewerRouteDirect()
+					switch stats.Route {
+					case "ts":
+						routeLabel = m.DeskViewerRouteTS()
+					case "relay":
+						routeLabel = m.DeskViewerRouteRelay()
+					}
+					badge := routeLabel
+					if stats.RTTMs > 0 {
+						badge += fmt.Sprintf(" · %dms", stats.RTTMs)
+					}
+					if stats.FPS >= 1 {
+						badge += fmt.Sprintf(" · %.0f fps", stats.FPS)
+					}
+					ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(pal.fill), style.NoShrink(true)).Children(func() {
+						mutedText(badge, style.FontFeatures("tnum"), style.SingleLine(true))
+					})
+				}
+
+				if locked && st == deskViewerStreaming {
+					lockChip := ui.Row().Key("desk-locked-chip").Style(
+						style.Height(sz(22)),
+						style.Padding(0, 6),
+						style.Gap(4),
+						style.Radius(rRow),
+						style.Align(style.Center),
+						style.Background(pal.tint),
+						style.NoShrink(true),
+					).Role(ui.RoleButton).Label(m.DeskViewerLocked())
+					lockChip.Children(func() {
+						styledIcon(iconLock, fsSmall, style.Palette.Accent)
+						smallText(m.DeskViewerLocked(), style.Palette.Accent, style.SingleLine(true))
+					})
+					if capPwd {
+						lockChip.OnClick(func() {
+							dw.mu.Lock()
+							dw.unlockOpen = !dw.unlockOpen
+							dw.mu.Unlock()
+							dw.invalidate()
+						})
+					}
+				}
+
+				ui.Box().Style(style.Grow(1), style.MinWidth(0))
+
+				// 显示器与虚拟屏/窗口菜单
+				if st == deskViewerStreaming {
+					dispBtn := iconButton(iconHost, m.DeskViewerDisplayMenu()).Tooltip(m.DeskViewerDisplayMenu())
+					menuButton(dispBtn, func(menu *popMenu) {
+						if len(winList) == 0 {
+							dw.fetchWindows()
+						}
+						for _, d := range displays {
+							label := fmt.Sprintf("#%d  %.0fx%.0f", d.ID, d.Width, d.Height)
+							if d.RefreshRate > 0 {
+								label += fmt.Sprintf(" @%.0fHz", d.RefreshRate)
+							}
+							if d.IsVirtual {
+								label += " · " + m.DeskViewerDisplayVirtualBadge()
+							}
+							checked := activeWin == nil && d.ID == activeDisp
+							if menu.Item(label).Checked(checked).Chosen() {
+								dw.callWatch("desk.watch.display", map[string]any{"id": d.ID}, nil)
+							}
+						}
+						if capVirtual {
+							menu.Separator()
+							hasVirtual := false
+							canRestore := false
+							for _, d := range displays {
+								if d.IsVirtual {
+									hasVirtual = true
+								}
+								if d.ID == activeDisp && d.CanRestore {
+									canRestore = true
+								}
+							}
+							if menu.Item(m.DeskViewerVirtualCreate1080()).Chosen() {
+								dw.callWatch("desk.watch.virtualDisplay", map[string]any{"width": 1920, "height": 1080, "hiDPI": true}, nil)
+							}
+							if menu.Item(m.DeskViewerVirtualCreate1440()).Chosen() {
+								dw.callWatch("desk.watch.virtualDisplay", map[string]any{"width": 2560, "height": 1440, "hiDPI": true}, nil)
+							}
+							if menu.Item(m.DeskViewerVirtualCreate4K()).Chosen() {
+								dw.callWatch("desk.watch.virtualDisplay", map[string]any{"width": 3840, "height": 2160, "hiDPI": true}, nil)
+							}
+							if hasVirtual {
+								if menu.Item(m.DeskViewerVirtualDestroy()).Danger().Chosen() {
+									dw.callWatch("desk.watch.virtualDisplay", map[string]any{"width": 0, "height": 0, "hiDPI": false}, nil)
+								}
+							}
+							if menu.Item(m.DeskViewerMatchScreen()).Chosen() {
+								w, h := 1920, 1080
+								if dw.win != nil {
+									if cw, ch := dw.win.ContentSize(); cw >= 640 && ch >= 400 {
+										w, h = cw, ch
+									}
+								}
+								dw.callWatch("desk.watch.matchMode", map[string]any{"display": activeDisp, "width": w, "height": h, "hiDPI": true}, nil)
+							}
+							if canRestore {
+								if menu.Item(m.DeskViewerRestoreDisplay()).Chosen() {
+									dw.callWatch("desk.watch.restoreMode", map[string]any{"display": activeDisp, "onlyIfUnchanged": true}, nil)
+								}
+							}
+						}
+						if len(winList) > 0 || activeWin != nil {
+							menu.Separator()
+							if activeWin != nil {
+								if menu.Item(m.DeskViewerWindowAll()).Chosen() {
+									if activeDisp != 0 {
+										dw.callWatch("desk.watch.display", map[string]any{"id": activeDisp}, nil)
+									}
+								}
+							}
+							menu.Submenu(m.DeskViewerWindowsHeader(), func(sub *popMenu) {
+								for _, w := range winList {
+									label := strings.TrimSpace(w.App + " — " + w.Title)
+									if w.Title == "" {
+										label = w.App
+									}
+									if label == "" {
+										label = "#" + strconv.FormatUint(uint64(w.ID), 10)
+									}
+									checked := activeWin != nil && activeWin.ID == w.ID
+									if sub.Item(label).Checked(checked).Chosen() {
+										dw.callWatch("desk.watch.window", map[string]any{"id": w.ID}, nil)
+									}
+								}
+							})
+						}
+					})
+
+					// 画质菜单（帧率 + 分辨率）
+					if capFPS || capRes {
+						qualBtn := iconButton(iconSliders, m.DeskViewerQualityMenu()).Tooltip(m.DeskViewerQualityMenu())
+						menuButton(qualBtn, func(menu *popMenu) {
+							if capFPS {
+								if menu.Item(m.DeskViewerFPSAuto()).Checked(pinnedFPS == 0).Chosen() {
+									dw.mu.Lock()
+									dw.pinnedFPS = 0
+									dw.mu.Unlock()
+									dw.callWatch("desk.watch.fps", map[string]any{"fps": 0}, nil)
+								}
+								for _, fps := range []uint32{15, 30, 60, 120} {
+									if menu.Item(m.DeskViewerFPSFixed(int(fps))).Checked(pinnedFPS == fps).Chosen() {
+										dw.mu.Lock()
+										dw.pinnedFPS = fps
+										dw.mu.Unlock()
+										dw.callWatch("desk.watch.fps", map[string]any{"fps": fps}, nil)
+									}
+								}
+							}
+							if capFPS && capRes {
+								menu.Separator()
+							}
+							if capRes {
+								if menu.Item(m.DeskViewerResAuto()).Checked(pinnedRes == 0).Chosen() {
+									dw.mu.Lock()
+									dw.pinnedRes = 0
+									dw.mu.Unlock()
+									dw.callWatch("desk.watch.resolution", map[string]any{"resolution": 0}, nil)
+								}
+								for _, res := range []uint32{720, 1080, 1440, 2160} {
+									if menu.Item(m.DeskViewerResFixed(int(res))).Checked(pinnedRes == res).Chosen() {
+										dw.mu.Lock()
+										dw.pinnedRes = res
+										dw.mu.Unlock()
+										dw.callWatch("desk.watch.resolution", map[string]any{"resolution": res}, nil)
+									}
+								}
+							}
+						})
+					}
+
+					// 系统快捷键直通开关
+					ptBtn := iconButton(iconKeyboard, m.DeskViewerPassthrough()).Tooltip(owner.withKey(m.DeskViewerPassthroughTooltip(), "deskReleaseKeys"))
+					if passthrough {
+						ptBtn.Style(style.Background(pal.tint), style.TextColor(style.Palette.Accent))
+					}
+					ptBtn.OnClick(dw.togglePassthrough)
+				}
+
+				// 全屏按钮
+				if dw.win != nil {
+					iconButton(iconFitWindow, m.DeskViewerFullscreen()).Tooltip(m.DeskViewerFullscreen()).OnClick(func() {
+						dw.win.ToggleFullScreen()
+					})
+				}
+			})
+
+			// 提示条（如辅助功能权限提示或控制命令错误）
+			if noticeMsg != "" {
+				ui.Row().Style(
+					style.NoShrink(true),
+					style.Width(style.Fill),
+					style.Padding(6, pageGap),
+					style.Gap(8),
+					style.Align(style.Center),
+					style.Background(pal.fill),
+				).Children(func() {
+					smallText(noticeMsg, style.Palette.TextMuted, style.Grow(1), style.MinWidth(0))
+					iconButton(iconClose, m.CommonClose()).OnClick(func() {
+						dw.mu.Lock()
+						dw.noticeText = ""
+						dw.mu.Unlock()
+						dw.invalidate()
+					})
+				})
+			}
+
+			// 锁屏密码解锁条
+			if unlockOpen && locked && st == deskViewerStreaming {
+				ui.Row().Style(
+					style.NoShrink(true),
+					style.Width(style.Fill),
+					style.Padding(8, pageGap),
+					style.Gap(8),
+					style.Align(style.Center),
+					style.Background(pal.band),
+				).Children(func() {
+					styledIcon(iconLock, fsBody, style.Palette.TextMuted)
+					fieldInput(&dw.pwdInput, m.DeskViewerPasswordPlaceholder()).Password(true).OnSubmit(dw.submitUnlockPassword).Style(style.Grow(1), style.MinWidth(0))
+					pressable(accentButton(m.DeskViewerUnlock())).OnClick(dw.submitUnlockPassword)
+				})
+			}
+		})
+
+		// 主画面区域：仅在状态或原生视图句柄变化时重建，避免高频统计刷新引起 NativeView 闪烁
+		ui.DynamicOn(func() deskViewerBodyKey {
+			if dw.rev != nil {
+				dw.rev.Get()
+			}
+			dw.mu.Lock()
+			var ptr uintptr
+			if dw.nativeView != nil {
+				ptr = dw.nativeView.NativeView()
+			}
+			k := deskViewerBodyKey{
+				state:   dw.state,
+				nvPtr:   ptr,
+				errMsg:  dw.errText,
+				busyMsg: dw.busyText,
+			}
+			dw.mu.Unlock()
+			return k
+		}, func(k deskViewerBodyKey) {
+			m := L()
+			switch k.state {
+			case deskViewerStreaming:
+				dw.mu.Lock()
+				nv := dw.nativeView
+				dw.mu.Unlock()
+				if nv != nil && k.nvPtr != 0 {
+					ui.NativeView(nv).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
+				} else {
+					dw.centeredStatus(m.DeskViewerConnecting(), "", "", nil)
+				}
+			case deskViewerConnecting:
+				dw.centeredStatus(m.DeskViewerConnecting(), "", "", nil)
+			case deskViewerBusy:
+				body := m.DeskViewerBusyBody()
+				if k.busyMsg != "" {
+					body = k.busyMsg
+				}
+				dw.centeredStatus(m.DeskViewerBusyTitle(), body, m.DeskViewerTakeOver(), func() {
+					dw.start(true)
+				})
+			case deskViewerTakenOver:
+				dw.centeredStatus(m.DeskViewerTakenOver(), "", m.DeskViewerReconnect(), func() {
+					dw.start(false)
+				})
+			case deskViewerError:
+				dw.centeredStatus(m.DeskViewerDisconnected(), k.errMsg, m.DeskViewerReconnect(), func() {
+					dw.start(false)
+				})
+			default:
+				dw.centeredStatus(m.DeskViewerDisconnected(), "", m.DeskViewerReconnect(), func() {
+					dw.start(false)
+				})
+			}
+		})
+	})
+
+	owner.sysMenuViewFor(&dw.sysMenu)
+}
+
+func (dw *deskViewerWindow) centeredStatus(title, detail, actionLabel string, onAction func()) {
+	ui.Column().Style(
+		style.Grow(1),
+		style.Width(style.Fill),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Gap(12),
+		style.Padding(24, 24),
+	).Children(func() {
+		bodyText(title, style.FontWeight(style.Weight(fwMedium)))
+		if detail != "" {
+			mutedText(detail, style.MaxWidth(sz(420)), style.TextAlign(style.Center))
+		}
+		if actionLabel != "" && onAction != nil {
+			pressable(accentButton(actionLabel)).OnClick(onAction)
+		}
+	})
+}
+
+// resolveRemoteUDPHost 从 SSH 目标中解析用于直连 UDP 的主机名/IP：
+// 先查 ~/.ssh/config 的无条件 HostName 别名映射，再剥离 user@ 与 IPv6 方括号。
+func resolveRemoteUDPHost(h remote.Host, userHome string) string {
+	raw := strings.TrimSpace(h.Target)
+	if raw == "" {
+		return ""
+	}
+	if at := strings.LastIndex(raw, "@"); at >= 0 {
+		raw = raw[at+1:]
+	}
+	raw = strings.TrimSpace(raw)
+	if userHome != "" {
+		for _, a := range remote.ConfigAliases(userHome) {
+			if strings.EqualFold(a.Name, raw) && a.HostName != "" {
+				raw = strings.TrimSpace(a.HostName)
+				break
+			}
+		}
+	}
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		raw = raw[1 : len(raw)-1]
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil && host != "" {
+		return host
+	}
+	return raw
+}

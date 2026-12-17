@@ -239,10 +239,17 @@ func (a *app) hostActionsBuild(m locales.Messages, h remote.Host, active bool) f
 	}
 	connecting, releasing := a.connecting, a.hostMenu.releasing != 0
 	upgrading, bgConnected := false, false
+	canRemoteDesk := false
+	if active {
+		canRemoteDesk = a.remoteHost() && a.remoteInfo != nil && slices.Contains(a.remoteInfo.Features, "desk.v1")
+	}
 	if a.views != nil {
 		if v := a.views.all[h.ID]; v != nil {
 			upgrading = v.upgrading.Load()
 			bgConnected = !active && v.host != nil && v.host.snapshot().Connected
+			if !active && bgConnected && v.remoteInfo != nil && slices.Contains(v.remoteInfo.Features, "desk.v1") {
+				canRemoteDesk = true
+			}
 		}
 	}
 	return func(menu *popMenu) {
@@ -270,6 +277,11 @@ func (a *app) hostActionsBuild(m locales.Messages, h remote.Host, active bool) f
 					a.selectRemoteHost(h)
 				}
 			default:
+				if canRemoteDesk {
+					if menu.Item(m.HostRemoteDesktop()).Icon(iconHost).Chosen() {
+						a.openRemoteDesktop(h)
+					}
+				}
 				if !s.Controlled {
 					if menu.Item(m.HostTake()).Disabled(releasing).Chosen() {
 						a.takeHost(m, s)
@@ -280,6 +292,11 @@ func (a *app) hostActionsBuild(m locales.Messages, h remote.Host, active bool) f
 				}
 			}
 		} else if bgConnected {
+			if canRemoteDesk {
+				if menu.Item(m.HostRemoteDesktop()).Icon(iconHost).Chosen() {
+					a.openRemoteDesktop(h)
+				}
+			}
 			if menu.Item(m.HostSwitchHere()).Chosen() {
 				a.openHost(h)
 			}
@@ -344,6 +361,11 @@ func (a *app) hostSwitchBuild(m locales.Messages) func(*popMenu) {
 					}
 				} else if s.Connected {
 					menu.Separator()
+					if ok && a.remoteInfo != nil && slices.Contains(a.remoteInfo.Features, "desk.v1") {
+						if menu.Item(m.HostRemoteDesktop()).Icon(iconHost).Chosen() {
+							a.openRemoteDesktop(selected)
+						}
+					}
 					if !s.Controlled {
 						if menu.Item(m.HostTake()).Disabled(releasing).Chosen() {
 							a.takeHost(m, s)

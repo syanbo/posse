@@ -132,6 +132,11 @@ func (a *app) invalidateAllWindows() {
 			owner.invalidateWin(slot.win)
 		}
 	}
+	for _, dw := range owner.deskViewers {
+		if dw != nil && dw.win != nil {
+			owner.invalidateWin(dw.win)
+		}
+	}
 }
 
 func (a *app) settingsRoute() string {

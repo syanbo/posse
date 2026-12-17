@@ -341,12 +341,13 @@ type app struct {
 	cliInfoLoaded      bool
 	cliInstallOpts     func() cliinstall.Options // 单测注入用，nil 时走默认配置
 	openMu             sync.Mutex
-	openReady          chan struct{}      // 本机首轮/重连同步完成后广播关闭
-	pendingOpens       []pendingOpenEntry // 冷启动或重连前到达的 OnOpenFile/OnOpenURL 请求队列
-	pluginDev          pluginDeviceState  // L3 通用设备画布插件状态（Android / iOS 等）
-	quick              quickOpen          // ⌘P 快速打开
-	defPick            defPick            // 几处同名定义的选择对话框（definition.go）
-	unsaved            *unsavedAsk        // 问要不要保存修改的对话框
+	openReady          chan struct{}       // 本机首轮/重连同步完成后广播关闭
+	pendingOpens       []pendingOpenEntry  // 冷启动或重连前到达的 OnOpenFile/OnOpenURL 请求队列
+	pluginDev          pluginDeviceState   // L3 通用设备画布插件状态（Android / iOS 等）
+	deskViewers        []*deskViewerWindow // 独立打开的 Mac 远程桌面观看窗口（仅 windowOwner 持有）
+	quick              quickOpen           // ⌘P 快速打开
+	defPick            defPick             // 几处同名定义的选择对话框（definition.go）
+	unsaved            *unsavedAsk         // 问要不要保存修改的对话框
 	unsavedSeq         uint64
 	confirmCancel      func()
 	confirmSeq         uint64
@@ -681,12 +682,14 @@ func Run(c *client.Client) error {
 		mygo.App.OnQuit(a.stopScreenSaver)
 		mygo.App.OnQuit(a.unregisterGlobalShortcuts)
 		mygo.App.OnQuit(a.closeAllPluginSurfaces)
+		mygo.App.OnQuit(a.closeAllDeskViewers)
 		mygo.App.OnQuit(a.closeSettingsWindow)
 		mygo.App.OnQuit(a.closeRolesWindowForce)
 		a.win.OnHide(a.closeDockedPluginSurface)
 		a.win.OnMinimize(a.closeDockedPluginSurface)
 		a.win.OnClosed(a.stopScreenSaver)
 		a.win.OnClosed(a.closeAllPluginSurfaces)
+		a.win.OnClosed(a.closeAllDeskViewers)
 		a.win.OnClosed(a.closeSettingsWindow)
 		a.win.OnClosed(a.closeRolesWindowForce)
 		a.win.OnRestore(a.win.Invalidate)

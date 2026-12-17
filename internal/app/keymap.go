@@ -103,6 +103,7 @@ var posseKeys = []keyAction{
 	{id: "deviceRecent", scope: scopeDevice, group: keyGroupDevice, groupLabel: locales.Messages.DeviceGroupTitle, label: locales.Messages.DeviceControlRecent, def: []keyCombo{k(ui.Ctrl, ui.KeyS)}},
 	{id: "deviceCapture", scope: scopeDevice, group: keyGroupDevice, groupLabel: locales.Messages.DeviceGroupTitle, label: locales.Messages.DeviceControlScreenshot, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyS)}},
 	{id: "deviceReconnect", scope: scopeDevice, group: keyGroupDevice, groupLabel: locales.Messages.DeviceGroupTitle, label: locales.Messages.DeviceControlReconnect, def: []keyCombo{k(ui.Cmd, ui.KeyR)}},
+	{id: "deskReleaseKeys", scope: scopeDevice, group: keyGroupDevice, groupLabel: locales.Messages.DeviceGroupTitle, label: locales.Messages.KeysDeskReleaseKeysLabel, def: []keyCombo{k(ui.Ctrl|ui.Alt, ui.KeyEscape)}, fixed: true, note: locales.Messages.KeysDeskReleaseKeysNote},
 
 	{id: "quickOpen", group: keyGroupFiles, groupLabel: locales.Messages.KeysGroupFiles, label: locales.Messages.KeysQuickOpenLabel, def: []keyCombo{k(ui.Cmd, ui.KeyP)}},
 	{id: "searchEverywhere", group: keyGroupFiles, groupLabel: locales.Messages.KeysGroupFiles, label: locales.Messages.KeysSearchEverywhereLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyP)}},

@@ -328,6 +328,11 @@ func (a *app) forEachAuxWindow(fn func(w *mygo.Window, hidden *bool)) {
 			fn(slot.win, &slot.hiddenBySS)
 		}
 	}
+	for _, dw := range slices.Clone(owner.deskViewers) {
+		if dw != nil && !dw.closing.Load() && dw.win != nil {
+			fn(dw.win, &dw.hiddenBySS)
+		}
+	}
 }
 
 func (a *app) hideAuxWindowsForScreenSaver() {

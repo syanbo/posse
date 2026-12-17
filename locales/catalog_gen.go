@@ -48406,3 +48406,613 @@ func PluginsUpdatedNotice(name string, version string) string {
 func (msgs Messages) PluginsUpdatedNotice(name string, version string) string {
 	return Catalog.Format(msgs.locale, "pluginsUpdatedNotice", map[string]any{"name": name, "version": version})
 }
+
+// HostRemoteDesktop says "Remote Desktop"
+// in the language the app shows.
+//
+// Menu item or button to open a detached Remote Desktop viewer window for a
+// connected remote Mac.
+func HostRemoteDesktop() string {
+	return i18n.Say(func(l string) string { return In(l).HostRemoteDesktop() })
+}
+
+// HostRemoteDesktop says "Remote Desktop"
+// in the language of msgs.
+//
+// Menu item or button to open a detached Remote Desktop viewer window for a
+// connected remote Mac.
+func (msgs Messages) HostRemoteDesktop() string {
+	return Catalog.Format(msgs.locale, "hostRemoteDesktop", nil)
+}
+
+// KeysDeskReleaseKeysLabel says "Release captured keys"
+// in the language the app shows.
+//
+// Shortcut label for releasing keyboard passthrough in the Remote Desktop
+// window.
+func KeysDeskReleaseKeysLabel() string {
+	return i18n.Say(func(l string) string { return In(l).KeysDeskReleaseKeysLabel() })
+}
+
+// KeysDeskReleaseKeysLabel says "Release captured keys"
+// in the language of msgs.
+//
+// Shortcut label for releasing keyboard passthrough in the Remote Desktop
+// window.
+func (msgs Messages) KeysDeskReleaseKeysLabel() string {
+	return Catalog.Format(msgs.locale, "keysDeskReleaseKeysLabel", nil)
+}
+
+// KeysDeskReleaseKeysNote says "Releases system shortcut passthrough in the Remote Desktop window."
+// in the language the app shows.
+//
+// Shortcut tooltip for releasing keyboard passthrough in the Remote Desktop
+// window.
+func KeysDeskReleaseKeysNote() string {
+	return i18n.Say(func(l string) string { return In(l).KeysDeskReleaseKeysNote() })
+}
+
+// KeysDeskReleaseKeysNote says "Releases system shortcut passthrough in the Remote Desktop window."
+// in the language of msgs.
+//
+// Shortcut tooltip for releasing keyboard passthrough in the Remote Desktop
+// window.
+func (msgs Messages) KeysDeskReleaseKeysNote() string {
+	return Catalog.Format(msgs.locale, "keysDeskReleaseKeysNote", nil)
+}
+
+// DeskViewerTitle says "{name} · Remote Desktop"
+// in the language the app shows.
+//
+// Window title of a detached Remote Desktop viewer.
+func DeskViewerTitle(name string) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerTitle(name) })
+}
+
+// DeskViewerTitle says "{name} · Remote Desktop"
+// in the language of msgs.
+//
+// Window title of a detached Remote Desktop viewer.
+func (msgs Messages) DeskViewerTitle(name string) string {
+	return Catalog.Format(msgs.locale, "deskViewerTitle", map[string]any{"name": name})
+}
+
+// DeskViewerConnecting says "Connecting to remote screen…"
+// in the language the app shows.
+//
+// Status shown while establishing a Remote Desktop stream.
+func DeskViewerConnecting() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerConnecting() })
+}
+
+// DeskViewerConnecting says "Connecting to remote screen…"
+// in the language of msgs.
+//
+// Status shown while establishing a Remote Desktop stream.
+func (msgs Messages) DeskViewerConnecting() string {
+	return Catalog.Format(msgs.locale, "deskViewerConnecting", nil)
+}
+
+// DeskViewerBusyTitle says "Screen is currently in use"
+// in the language the app shows.
+//
+// Heading shown when another viewer already holds the remote desktop
+// session.
+func DeskViewerBusyTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerBusyTitle() })
+}
+
+// DeskViewerBusyTitle says "Screen is currently in use"
+// in the language of msgs.
+//
+// Heading shown when another viewer already holds the remote desktop
+// session.
+func (msgs Messages) DeskViewerBusyTitle() string {
+	return Catalog.Format(msgs.locale, "deskViewerBusyTitle", nil)
+}
+
+// DeskViewerBusyBody says "Another viewer is currently controlling this Mac. Take over the session?"
+// in the language the app shows.
+//
+// Body text prompting user to take over an active remote desktop session.
+func DeskViewerBusyBody() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerBusyBody() })
+}
+
+// DeskViewerBusyBody says "Another viewer is currently controlling this Mac. Take over the session?"
+// in the language of msgs.
+//
+// Body text prompting user to take over an active remote desktop session.
+func (msgs Messages) DeskViewerBusyBody() string {
+	return Catalog.Format(msgs.locale, "deskViewerBusyBody", nil)
+}
+
+// DeskViewerTakeOver says "Take over"
+// in the language the app shows.
+//
+// Button to force take over an active remote desktop session.
+func DeskViewerTakeOver() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerTakeOver() })
+}
+
+// DeskViewerTakeOver says "Take over"
+// in the language of msgs.
+//
+// Button to force take over an active remote desktop session.
+func (msgs Messages) DeskViewerTakeOver() string {
+	return Catalog.Format(msgs.locale, "deskViewerTakeOver", nil)
+}
+
+// DeskViewerTakenOver says "Session was taken over by another viewer."
+// in the language the app shows.
+//
+// Notice shown when the current remote desktop session is taken over by
+// another client.
+func DeskViewerTakenOver() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerTakenOver() })
+}
+
+// DeskViewerTakenOver says "Session was taken over by another viewer."
+// in the language of msgs.
+//
+// Notice shown when the current remote desktop session is taken over by
+// another client.
+func (msgs Messages) DeskViewerTakenOver() string {
+	return Catalog.Format(msgs.locale, "deskViewerTakenOver", nil)
+}
+
+// DeskViewerDisconnected says "Remote desktop disconnected."
+// in the language the app shows.
+//
+// Notice shown when the remote desktop stream closes.
+func DeskViewerDisconnected() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDisconnected() })
+}
+
+// DeskViewerDisconnected says "Remote desktop disconnected."
+// in the language of msgs.
+//
+// Notice shown when the remote desktop stream closes.
+func (msgs Messages) DeskViewerDisconnected() string {
+	return Catalog.Format(msgs.locale, "deskViewerDisconnected", nil)
+}
+
+// DeskViewerReconnect says "Reconnect"
+// in the language the app shows.
+//
+// Button to reconnect a closed remote desktop viewer.
+func DeskViewerReconnect() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerReconnect() })
+}
+
+// DeskViewerReconnect says "Reconnect"
+// in the language of msgs.
+//
+// Button to reconnect a closed remote desktop viewer.
+func (msgs Messages) DeskViewerReconnect() string {
+	return Catalog.Format(msgs.locale, "deskViewerReconnect", nil)
+}
+
+// DeskViewerDisplayMenu says "Displays"
+// in the language the app shows.
+//
+// Toolbar button opening display, virtual display, and window capture
+// options.
+func DeskViewerDisplayMenu() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDisplayMenu() })
+}
+
+// DeskViewerDisplayMenu says "Displays"
+// in the language of msgs.
+//
+// Toolbar button opening display, virtual display, and window capture
+// options.
+func (msgs Messages) DeskViewerDisplayMenu() string {
+	return Catalog.Format(msgs.locale, "deskViewerDisplayMenu", nil)
+}
+
+// DeskViewerDisplayVirtualBadge says "Virtual"
+// in the language the app shows.
+//
+// Badge suffix marking a virtual display in the display selector.
+func DeskViewerDisplayVirtualBadge() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDisplayVirtualBadge() })
+}
+
+// DeskViewerDisplayVirtualBadge says "Virtual"
+// in the language of msgs.
+//
+// Badge suffix marking a virtual display in the display selector.
+func (msgs Messages) DeskViewerDisplayVirtualBadge() string {
+	return Catalog.Format(msgs.locale, "deskViewerDisplayVirtualBadge", nil)
+}
+
+// DeskViewerVirtualCreate1080 says "Create Virtual Display (1080p HiDPI)"
+// in the language the app shows.
+//
+// Menu action creating a 1920x1080 HiDPI virtual display on the remote Mac.
+func DeskViewerVirtualCreate1080() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerVirtualCreate1080() })
+}
+
+// DeskViewerVirtualCreate1080 says "Create Virtual Display (1080p HiDPI)"
+// in the language of msgs.
+//
+// Menu action creating a 1920x1080 HiDPI virtual display on the remote Mac.
+func (msgs Messages) DeskViewerVirtualCreate1080() string {
+	return Catalog.Format(msgs.locale, "deskViewerVirtualCreate1080", nil)
+}
+
+// DeskViewerVirtualCreate1440 says "Create Virtual Display (1440p HiDPI)"
+// in the language the app shows.
+//
+// Menu action creating a 2560x1440 HiDPI virtual display on the remote Mac.
+func DeskViewerVirtualCreate1440() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerVirtualCreate1440() })
+}
+
+// DeskViewerVirtualCreate1440 says "Create Virtual Display (1440p HiDPI)"
+// in the language of msgs.
+//
+// Menu action creating a 2560x1440 HiDPI virtual display on the remote Mac.
+func (msgs Messages) DeskViewerVirtualCreate1440() string {
+	return Catalog.Format(msgs.locale, "deskViewerVirtualCreate1440", nil)
+}
+
+// DeskViewerVirtualCreate4K says "Create Virtual Display (4K HiDPI)"
+// in the language the app shows.
+//
+// Menu action creating a 3840x2160 HiDPI virtual display on the remote Mac.
+func DeskViewerVirtualCreate4K() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerVirtualCreate4K() })
+}
+
+// DeskViewerVirtualCreate4K says "Create Virtual Display (4K HiDPI)"
+// in the language of msgs.
+//
+// Menu action creating a 3840x2160 HiDPI virtual display on the remote Mac.
+func (msgs Messages) DeskViewerVirtualCreate4K() string {
+	return Catalog.Format(msgs.locale, "deskViewerVirtualCreate4K", nil)
+}
+
+// DeskViewerVirtualDestroy says "Remove Virtual Display"
+// in the language the app shows.
+//
+// Menu action destroying the active Posse virtual display.
+func DeskViewerVirtualDestroy() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerVirtualDestroy() })
+}
+
+// DeskViewerVirtualDestroy says "Remove Virtual Display"
+// in the language of msgs.
+//
+// Menu action destroying the active Posse virtual display.
+func (msgs Messages) DeskViewerVirtualDestroy() string {
+	return Catalog.Format(msgs.locale, "deskViewerVirtualDestroy", nil)
+}
+
+// DeskViewerMatchScreen says "Match Window Resolution"
+// in the language the app shows.
+//
+// Menu action matching remote display resolution to the local viewer
+// window.
+func DeskViewerMatchScreen() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerMatchScreen() })
+}
+
+// DeskViewerMatchScreen says "Match Window Resolution"
+// in the language of msgs.
+//
+// Menu action matching remote display resolution to the local viewer
+// window.
+func (msgs Messages) DeskViewerMatchScreen() string {
+	return Catalog.Format(msgs.locale, "deskViewerMatchScreen", nil)
+}
+
+// DeskViewerRestoreDisplay says "Restore Original Resolution"
+// in the language the app shows.
+//
+// Menu action restoring the remote display to its previous mode.
+func DeskViewerRestoreDisplay() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerRestoreDisplay() })
+}
+
+// DeskViewerRestoreDisplay says "Restore Original Resolution"
+// in the language of msgs.
+//
+// Menu action restoring the remote display to its previous mode.
+func (msgs Messages) DeskViewerRestoreDisplay() string {
+	return Catalog.Format(msgs.locale, "deskViewerRestoreDisplay", nil)
+}
+
+// DeskViewerWindowAll says "Entire Display"
+// in the language the app shows.
+//
+// Menu item switching capture back from single window to the entire
+// display.
+func DeskViewerWindowAll() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerWindowAll() })
+}
+
+// DeskViewerWindowAll says "Entire Display"
+// in the language of msgs.
+//
+// Menu item switching capture back from single window to the entire
+// display.
+func (msgs Messages) DeskViewerWindowAll() string {
+	return Catalog.Format(msgs.locale, "deskViewerWindowAll", nil)
+}
+
+// DeskViewerWindowsHeader says "Capture Single Window"
+// in the language the app shows.
+//
+// Section header listing capturable remote windows.
+func DeskViewerWindowsHeader() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerWindowsHeader() })
+}
+
+// DeskViewerWindowsHeader says "Capture Single Window"
+// in the language of msgs.
+//
+// Section header listing capturable remote windows.
+func (msgs Messages) DeskViewerWindowsHeader() string {
+	return Catalog.Format(msgs.locale, "deskViewerWindowsHeader", nil)
+}
+
+// DeskViewerQualityMenu says "Quality"
+// in the language the app shows.
+//
+// Toolbar button opening FPS and resolution cap menu.
+func DeskViewerQualityMenu() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerQualityMenu() })
+}
+
+// DeskViewerQualityMenu says "Quality"
+// in the language of msgs.
+//
+// Toolbar button opening FPS and resolution cap menu.
+func (msgs Messages) DeskViewerQualityMenu() string {
+	return Catalog.Format(msgs.locale, "deskViewerQualityMenu", nil)
+}
+
+// DeskViewerFPSAuto says "FPS: Auto"
+// in the language the app shows.
+//
+// Menu item for automatic FPS pacing.
+func DeskViewerFPSAuto() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerFPSAuto() })
+}
+
+// DeskViewerFPSAuto says "FPS: Auto"
+// in the language of msgs.
+//
+// Menu item for automatic FPS pacing.
+func (msgs Messages) DeskViewerFPSAuto() string {
+	return Catalog.Format(msgs.locale, "deskViewerFPSAuto", nil)
+}
+
+// DeskViewerFPSFixed says "FPS: {fps}"
+// in the language the app shows.
+//
+// Menu item for a fixed FPS cap.
+func DeskViewerFPSFixed(fps int) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerFPSFixed(fps) })
+}
+
+// DeskViewerFPSFixed says "FPS: {fps}"
+// in the language of msgs.
+//
+// Menu item for a fixed FPS cap.
+func (msgs Messages) DeskViewerFPSFixed(fps int) string {
+	return Catalog.Format(msgs.locale, "deskViewerFPSFixed", map[string]any{"fps": fps})
+}
+
+// DeskViewerResAuto says "Resolution: Auto"
+// in the language the app shows.
+//
+// Menu item for automatic stream resolution.
+func DeskViewerResAuto() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerResAuto() })
+}
+
+// DeskViewerResAuto says "Resolution: Auto"
+// in the language of msgs.
+//
+// Menu item for automatic stream resolution.
+func (msgs Messages) DeskViewerResAuto() string {
+	return Catalog.Format(msgs.locale, "deskViewerResAuto", nil)
+}
+
+// DeskViewerResFixed says "Resolution: {res}p"
+// in the language the app shows.
+//
+// Menu item for a fixed stream resolution.
+func DeskViewerResFixed(res int) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerResFixed(res) })
+}
+
+// DeskViewerResFixed says "Resolution: {res}p"
+// in the language of msgs.
+//
+// Menu item for a fixed stream resolution.
+func (msgs Messages) DeskViewerResFixed(res int) string {
+	return Catalog.Format(msgs.locale, "deskViewerResFixed", map[string]any{"res": res})
+}
+
+// DeskViewerPassthrough says "Passthrough"
+// in the language the app shows.
+//
+// Toolbar toggle for system shortcut passthrough mode.
+func DeskViewerPassthrough() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPassthrough() })
+}
+
+// DeskViewerPassthrough says "Passthrough"
+// in the language of msgs.
+//
+// Toolbar toggle for system shortcut passthrough mode.
+func (msgs Messages) DeskViewerPassthrough() string {
+	return Catalog.Format(msgs.locale, "deskViewerPassthrough", nil)
+}
+
+// DeskViewerPassthroughTooltip says "Forward system shortcuts to the remote Mac"
+// in the language the app shows.
+//
+// Tooltip describing system shortcut passthrough mode.
+func DeskViewerPassthroughTooltip() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPassthroughTooltip() })
+}
+
+// DeskViewerPassthroughTooltip says "Forward system shortcuts to the remote Mac"
+// in the language of msgs.
+//
+// Tooltip describing system shortcut passthrough mode.
+func (msgs Messages) DeskViewerPassthroughTooltip() string {
+	return Catalog.Format(msgs.locale, "deskViewerPassthroughTooltip", nil)
+}
+
+// DeskViewerPassthroughNeedPerm says "Grant Accessibility permission in System Settings to enable system shortcut passthrough."
+// in the language the app shows.
+//
+// Inline notice when local macOS Accessibility permission is missing for
+// keyboard passthrough.
+func DeskViewerPassthroughNeedPerm() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPassthroughNeedPerm() })
+}
+
+// DeskViewerPassthroughNeedPerm says "Grant Accessibility permission in System Settings to enable system shortcut passthrough."
+// in the language of msgs.
+//
+// Inline notice when local macOS Accessibility permission is missing for
+// keyboard passthrough.
+func (msgs Messages) DeskViewerPassthroughNeedPerm() string {
+	return Catalog.Format(msgs.locale, "deskViewerPassthroughNeedPerm", nil)
+}
+
+// DeskViewerLocked says "Screen Locked"
+// in the language the app shows.
+//
+// Badge shown when the remote Mac is at the lock screen.
+func DeskViewerLocked() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerLocked() })
+}
+
+// DeskViewerLocked says "Screen Locked"
+// in the language of msgs.
+//
+// Badge shown when the remote Mac is at the lock screen.
+func (msgs Messages) DeskViewerLocked() string {
+	return Catalog.Format(msgs.locale, "deskViewerLocked", nil)
+}
+
+// DeskViewerUnlock says "Unlock"
+// in the language the app shows.
+//
+// Button to submit remote Mac unlock password.
+func DeskViewerUnlock() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerUnlock() })
+}
+
+// DeskViewerUnlock says "Unlock"
+// in the language of msgs.
+//
+// Button to submit remote Mac unlock password.
+func (msgs Messages) DeskViewerUnlock() string {
+	return Catalog.Format(msgs.locale, "deskViewerUnlock", nil)
+}
+
+// DeskViewerPasswordPlaceholder says "Enter remote Mac login password…"
+// in the language the app shows.
+//
+// Placeholder for the remote Mac lock-screen password field.
+func DeskViewerPasswordPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPasswordPlaceholder() })
+}
+
+// DeskViewerPasswordPlaceholder says "Enter remote Mac login password…"
+// in the language of msgs.
+//
+// Placeholder for the remote Mac lock-screen password field.
+func (msgs Messages) DeskViewerPasswordPlaceholder() string {
+	return Catalog.Format(msgs.locale, "deskViewerPasswordPlaceholder", nil)
+}
+
+// DeskViewerFullscreen says "Toggle Full Screen"
+// in the language the app shows.
+//
+// Tooltip for the viewer window fullscreen button.
+func DeskViewerFullscreen() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerFullscreen() })
+}
+
+// DeskViewerFullscreen says "Toggle Full Screen"
+// in the language of msgs.
+//
+// Tooltip for the viewer window fullscreen button.
+func (msgs Messages) DeskViewerFullscreen() string {
+	return Catalog.Format(msgs.locale, "deskViewerFullscreen", nil)
+}
+
+// DeskViewerRouteDirect says "LAN"
+// in the language the app shows.
+//
+// Short route label for direct LAN UDP connection.
+func DeskViewerRouteDirect() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerRouteDirect() })
+}
+
+// DeskViewerRouteDirect says "LAN"
+// in the language of msgs.
+//
+// Short route label for direct LAN UDP connection.
+func (msgs Messages) DeskViewerRouteDirect() string {
+	return Catalog.Format(msgs.locale, "deskViewerRouteDirect", nil)
+}
+
+// DeskViewerRouteTS says "Tailscale"
+// in the language the app shows.
+//
+// Short route label for Tailscale UDP connection.
+func DeskViewerRouteTS() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerRouteTS() })
+}
+
+// DeskViewerRouteTS says "Tailscale"
+// in the language of msgs.
+//
+// Short route label for Tailscale UDP connection.
+func (msgs Messages) DeskViewerRouteTS() string {
+	return Catalog.Format(msgs.locale, "deskViewerRouteTS", nil)
+}
+
+// DeskViewerRouteRelay says "Relay"
+// in the language the app shows.
+//
+// Short route label for UDP relay connection.
+func DeskViewerRouteRelay() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerRouteRelay() })
+}
+
+// DeskViewerRouteRelay says "Relay"
+// in the language of msgs.
+//
+// Short route label for UDP relay connection.
+func (msgs Messages) DeskViewerRouteRelay() string {
+	return Catalog.Format(msgs.locale, "deskViewerRouteRelay", nil)
+}
+
+// DeskViewerUnsupportedPlatform says "Remote Desktop is currently supported on macOS hosts."
+// in the language the app shows.
+//
+// Error message when attempting to open Remote Desktop on a non-macOS host.
+func DeskViewerUnsupportedPlatform() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerUnsupportedPlatform() })
+}
+
+// DeskViewerUnsupportedPlatform says "Remote Desktop is currently supported on macOS hosts."
+// in the language of msgs.
+//
+// Error message when attempting to open Remote Desktop on a non-macOS host.
+func (msgs Messages) DeskViewerUnsupportedPlatform() string {
+	return Catalog.Format(msgs.locale, "deskViewerUnsupportedPlatform", nil)
+}
