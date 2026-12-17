@@ -26,12 +26,21 @@ const (
 	EventText    byte = 7
 	// EventPassword 是锁屏密码：只在 ready 带 password: true 的 Mac 上发
 	EventPassword byte = 8
+	// EventMagnify 是双指缩放手势：只在 ready 带 inputExt: true 的 Mac 上发（phase: 1=begin, 2=change, 4=end）
+	EventMagnify byte = 9
 
 	// ScrollPerScreen 是滚动事件里一个主屏高度对应的单位数。
 	ScrollPerScreen = 4096
 
-	ButtonLeft  byte = 1
-	ButtonRight byte = 2
+	ButtonLeft    byte = 1
+	ButtonRight   byte = 2
+	ButtonMiddle  byte = 3
+	ButtonBack    byte = 4
+	ButtonForward byte = 5
+
+	MagnifyPhaseBegin  byte = 1
+	MagnifyPhaseChange byte = 2
+	MagnifyPhaseEnd    byte = 4
 
 	// 修饰键位与 HID boot protocol 一致。bit0–3 是左 Ctrl、Shift、Alt、GUI（⌘），bit4–7 是右侧。
 	ModLCtrl  byte = 1 << 0
@@ -76,6 +85,8 @@ type Event struct {
 	HID    uint16
 	Mods   byte
 	Text   string
+	Phase  byte
+	Delta  int16
 }
 
 // EncodeInput 编码一条 UDP input 包的明文。Swift 按这里的字节写，不要写成子进程控制管道的格式。
@@ -233,6 +244,19 @@ func DecodeInput(b []byte) ([]Event, error) {
 				return nil, errInput
 			}
 			out = append(out, Event{Kind: kind, Seq: seq, Text: string(raw)})
+		case EventMagnify:
+			if len(b)-p < 11 {
+				return nil, errInput
+			}
+			out = append(out, Event{
+				Kind:  kind,
+				Seq:   binary.LittleEndian.Uint32(b[p:]),
+				Phase: b[p+4],
+				X:     binary.LittleEndian.Uint16(b[p+5:]),
+				Y:     binary.LittleEndian.Uint16(b[p+7:]),
+				Delta: int16(binary.LittleEndian.Uint16(b[p+9:])),
+			})
+			p += 11
 		default:
 			return nil, errInput
 		}
@@ -263,6 +287,8 @@ func eventSize(ev Event) (int, error) {
 			return 0, errInput
 		}
 		return 7 + len(ev.Text), nil
+	case EventMagnify:
+		return 12, nil
 	default:
 		return 0, errInput
 	}
@@ -296,6 +322,12 @@ func appendEvent(buf []byte, ev Event) []byte {
 		buf = putU32(buf, ev.Seq)
 		buf = putU16(buf, uint16(len(ev.Text)))
 		buf = append(buf, ev.Text...)
+	case EventMagnify:
+		buf = putU32(buf, ev.Seq)
+		buf = append(buf, ev.Phase)
+		buf = putU16(buf, ev.X)
+		buf = putU16(buf, ev.Y)
+		buf = putU16(buf, uint16(ev.Delta))
 	}
 	return buf
 }

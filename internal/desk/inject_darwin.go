@@ -25,14 +25,25 @@ const (
 	cgMouseMoved        = 5
 	cgMouseLeftDragged  = 6
 	cgMouseRightDragged = 7
+	cgMouseOtherDown    = 25
+	cgMouseOtherUp      = 26
+	cgMouseOtherDragged = 27
+	cgEventGesture      = 29
 
-	cgButtonLeft  = 0
-	cgButtonRight = 1
+	cgButtonLeft    = 0
+	cgButtonRight   = 1
+	cgButtonCenter  = 2
+	cgButtonBack    = 3
+	cgButtonForward = 4
 
-	cgFieldClickState         = 1  // kCGMouseEventClickState
-	cgFieldKeyboardAutorepeat = 8  // kCGKeyboardEventAutorepeat
-	cgFieldScrollContinuous   = 88 // kCGScrollWheelEventIsContinuous
-	cgScrollPixel             = 0  // kCGScrollEventUnitPixel
+	cgFieldClickState         = 1   // kCGMouseEventClickState
+	cgFieldKeyboardAutorepeat = 8   // kCGKeyboardEventAutorepeat
+	cgFieldScrollContinuous   = 88  // kCGScrollWheelEventIsContinuous
+	cgFieldGestureSubtype     = 110 // kCGEventGestureSubtype (8 = magnify)
+	cgFieldGestureMagnify     = 113 // kCGEventGestureMagnification
+	cgFieldGesturePhase       = 132 // kCGEventGesturePhase
+	cgGestureSubtypeMagnify   = 8
+	cgScrollPixel             = 0 // kCGScrollEventUnitPixel
 
 	ucActionDisplay = 3
 	ucNoDeadKeys    = 1
@@ -89,12 +100,13 @@ type injector struct {
 	haveLayout bool
 	missing    bool
 
-	left, right bool
-	keys        map[uint16]bool
-	gate        MoveGate
-	source      uintptr
-	lastX       float64
-	lastY       float64
+	left, right  bool
+	otherButtons map[uint32]bool
+	keys         map[uint16]bool
+	gate         MoveGate
+	source       uintptr
+	lastX        float64
+	lastY        float64
 	// 滚动换成点之后不足 1 的部分，留给下一次，慢慢拖不会被取整吃掉
 	scrollX, scrollY float64
 }
@@ -269,7 +281,7 @@ func (in *injector) refreshBounds() {
 	if in.window != nil {
 		if id, _ := in.window(); id != 0 {
 			// 按着键时不换：拖标题栏时窗口跟着指针走，换了坐标窗口会越跑越远
-			if in.left || in.right {
+			if in.left || in.right || len(in.otherButtons) > 0 {
 				return
 			}
 			if w, ok := in.mac.windowInfo(id); ok && w.W >= 1 && w.H >= 1 {
@@ -303,18 +315,23 @@ func (in *injector) one(ev Event, now time.Time) {
 		}
 		typ := uint32(cgMouseMoved)
 		button := uint32(cgButtonLeft)
-		// 左键按着就是拖动；只按着右键走右键拖动；两个都按着算左键。
+		// 左键按着就是拖动；只按着右键走右键拖动；仅按中/侧键走 other 拖动。
 		if in.left {
 			typ = cgMouseLeftDragged
 		} else if in.right {
 			typ = cgMouseRightDragged
 			button = cgButtonRight
+		} else if b, ok := in.anyOtherButton(); ok {
+			typ = cgMouseOtherDragged
+			button = b
 		}
 		in.postMouse(typ, p, button, 0)
 	case EventDown, EventUp:
 		in.button(ev)
 	case EventScroll:
 		in.scroll(ev)
+	case EventMagnify:
+		in.magnify(ev)
 	case EventKeyDown, EventKeyUp:
 		in.key(ev)
 	case EventText:
@@ -403,6 +420,12 @@ func (in *injector) button(ev Event) {
 		button, downType, upType = cgButtonLeft, cgMouseLeftDown, cgMouseLeftUp
 	case ButtonRight:
 		button, downType, upType = cgButtonRight, cgMouseRightDown, cgMouseRightUp
+	case ButtonMiddle:
+		button, downType, upType = cgButtonCenter, cgMouseOtherDown, cgMouseOtherUp
+	case ButtonBack:
+		button, downType, upType = cgButtonBack, cgMouseOtherDown, cgMouseOtherUp
+	case ButtonForward:
+		button, downType, upType = cgButtonForward, cgMouseOtherDown, cgMouseOtherUp
 	default:
 		in.logf("unknown button %d", ev.Button)
 		return
@@ -415,19 +438,56 @@ func (in *injector) button(ev Event) {
 	if ev.Kind == EventDown {
 		in.front()
 		in.postMouse(downType, p, button, clicks)
-		if ev.Button == ButtonLeft {
+		switch ev.Button {
+		case ButtonLeft:
 			in.left = true
-		} else {
+		case ButtonRight:
 			in.right = true
+		default:
+			if in.otherButtons == nil {
+				in.otherButtons = map[uint32]bool{}
+			}
+			in.otherButtons[button] = true
 		}
 		return
 	}
 	in.postMouse(upType, p, button, clicks)
-	if ev.Button == ButtonLeft {
+	switch ev.Button {
+	case ButtonLeft:
 		in.left = false
-	} else {
+	case ButtonRight:
 		in.right = false
+	default:
+		delete(in.otherButtons, button)
 	}
+}
+
+func (in *injector) anyOtherButton() (uint32, bool) {
+	for _, b := range [...]uint32{cgButtonCenter, cgButtonBack, cgButtonForward} {
+		if in.otherButtons[b] {
+			return b, true
+		}
+	}
+	return 0, false
+}
+
+func (in *injector) magnify(ev Event) {
+	m := in.mac
+	if m.cgCreate == nil || m.cgSetType == nil || m.cgSetLoc == nil || m.cgSetInt == nil || m.cgSetDouble == nil || m.cgPost == nil {
+		return
+	}
+	p := in.point(ev.X, ev.Y)
+	e := m.cgCreate(in.source)
+	if e == 0 {
+		return
+	}
+	defer m.cfRelease(e)
+	m.cgSetType(e, cgEventGesture)
+	m.cgSetLoc(e, p)
+	m.cgSetInt(e, cgFieldGestureSubtype, cgGestureSubtypeMagnify)
+	m.cgSetInt(e, cgFieldGesturePhase, int64(ev.Phase))
+	m.cgSetDouble(e, cgFieldGestureMagnify, float64(ev.Delta)/1000.0)
+	m.cgPost(cgTapHID, e)
 }
 
 // front 在只看窗口、它不在最前（App 不在最前，或被别的窗口盖着）时先把窗口提上来：
@@ -790,6 +850,10 @@ func (in *injector) releaseAll() {
 	if in.right {
 		in.postMouse(cgMouseRightUp, p, cgButtonRight, 1)
 		in.right = false
+	}
+	for b := range in.otherButtons {
+		in.postMouse(cgMouseOtherUp, p, b, 1)
+		delete(in.otherButtons, b)
 	}
 	if in.source != 0 && in.mac.cfRelease != nil {
 		in.mac.cfRelease(in.source)

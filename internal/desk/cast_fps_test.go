@@ -47,7 +47,7 @@ func lastOf(cs []Control, kind byte) (Control, bool) {
 }
 
 func TestPinnedFPS(t *testing.T) {
-	for v, want := range map[int64]uint32{0: 0, 60: 60, 30: 30, 15: 15, 10: 0, 45: 0, -30: 0, 120: 0, 1 << 40: 0} {
+	for v, want := range map[int64]uint32{0: 0, 120: 120, 60: 60, 30: 30, 15: 15, 10: 0, 45: 0, -30: 0, 240: 0, 1 << 40: 0} {
 		if got := PinnedFPS(v); got != want {
 			t.Errorf("PinnedFPS(%d) = %d, want %d", v, got, want)
 		}

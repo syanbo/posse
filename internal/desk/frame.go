@@ -4,6 +4,7 @@ package desk
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,8 @@ const (
 	KindStatus    byte = 4
 	KindDisplays  byte = 5 // 负载是 Displays 的 JSON：开始时、切屏后、拔插或改分辨率后各发一次
 	KindWindows   byte = 6 // 负载是 Windows 的 JSON：回 CtrlWindows
+	KindAudio     byte = 7 // 预留：Opus 音频帧（Wave 2B）
+	KindCursor    byte = 8 // 预留：系统光标形态/位图变更（Wave 2B）
 
 	flagKeyframe byte = 1
 	flagLTR      byte = 2
@@ -114,7 +117,7 @@ func ReadFrame(r io.Reader) (Frame, error) {
 		CaptureUnixNano: int64(binary.LittleEndian.Uint64(hdr[16:24])),
 	}
 	switch f.Kind {
-	case KindVideo, KindHeartbeat, KindConfig, KindStatus, KindDisplays, KindWindows:
+	case KindVideo, KindHeartbeat, KindConfig, KindStatus, KindDisplays, KindWindows, KindAudio, KindCursor:
 	default:
 		return Frame{}, errKind
 	}
@@ -146,6 +149,9 @@ type Display struct {
 	PixelWidth  int     `json:"pw"`
 	PixelHeight int     `json:"ph"`
 	Main        bool    `json:"main,omitempty"`
+	IsVirtual   bool    `json:"isVirtual,omitempty"`
+	CanRestore  bool    `json:"canRestore,omitempty"`
+	RefreshRate float64 `json:"refreshRate,omitempty"`
 }
 
 // Displays 是 KindDisplays 负载：所有的屏和正在看的那块。只看一个窗口时 Window 是那个窗口，
@@ -223,6 +229,9 @@ const (
 	CtrlAckFrame       byte = 11 // 负载 8 字节小端 uint64：手机连续无损送解的最大帧号
 	CtrlLTRRefresh     byte = 12 // 请求优先用已确认 LTR 编无花屏恢复帧，无可用 LTR 时回退强制 IDR
 	CtrlExcludeWindows byte = 13 // 负载 N 个小端 uint32：整屏采集时排除的 CGWindowID（如隐私屏保遮罩窗）
+	CtrlVirtualDisplay byte = 14 // 负载 JSON VirtualDisplaySpec：创建/调整/销毁原生虚拟显示器
+	CtrlMatchMode      byte = 15 // 负载 JSON MatchModeRequest：将物理屏或虚拟屏切到目标逻辑分辨率与 HiDPI
+	CtrlRestoreMode    byte = 16 // 负载 JSON RestoreModeRequest：还原已修改的显示器模式
 )
 
 // Control 是父进程写给子进程的一条控制。码率只在 CtrlBitrate 时有意义，单位是比特每秒。
@@ -232,16 +241,19 @@ const (
 // Frame 只在 CtrlAckFrame 时有意义，是手机确认已连续送入解码器的最大帧号。
 // Windows 只在 CtrlExcludeWindows 时有意义，是整屏采集需排除的窗口 ID 列表。
 type Control struct {
-	Kind       byte
-	Bitrate    uint32
-	Events     []Event
-	Display    uint32
-	FPS        uint32
-	Scale      uint32
-	Window     uint32
-	Resolution uint32
-	Frame      uint64
-	Windows    []uint32
+	Kind           byte
+	Bitrate        uint32
+	Events         []Event
+	Display        uint32
+	FPS            uint32
+	Scale          uint32
+	Window         uint32
+	Resolution     uint32
+	Frame          uint64
+	Windows        []uint32
+	VirtualDisplay *VirtualDisplaySpec
+	MatchMode      *MatchModeRequest
+	RestoreMode    *RestoreModeRequest
 }
 
 // WriteControl 写成 4 字节长度加内容。长度包含类型字节。
@@ -283,6 +295,33 @@ func WriteControl(w io.Writer, c Control) error {
 		body = make([]byte, 1+len(ev))
 		body[0] = c.Kind
 		copy(body[1:], ev)
+	case CtrlVirtualDisplay:
+		if c.VirtualDisplay == nil {
+			return errors.New("desk: missing virtual display spec")
+		}
+		raw, err := json.Marshal(c.VirtualDisplay)
+		if err != nil {
+			return err
+		}
+		body = append([]byte{c.Kind}, raw...)
+	case CtrlMatchMode:
+		if c.MatchMode == nil {
+			return errors.New("desk: missing match mode request")
+		}
+		raw, err := json.Marshal(c.MatchMode)
+		if err != nil {
+			return err
+		}
+		body = append([]byte{c.Kind}, raw...)
+	case CtrlRestoreMode:
+		if c.RestoreMode == nil {
+			return errors.New("desk: missing restore mode request")
+		}
+		raw, err := json.Marshal(c.RestoreMode)
+		if err != nil {
+			return err
+		}
+		body = append([]byte{c.Kind}, raw...)
 	default:
 		body = []byte{c.Kind}
 	}
@@ -372,6 +411,24 @@ func ReadControl(r io.Reader) (Control, error) {
 			return Control{}, err
 		}
 		c.Events = ev
+	case CtrlVirtualDisplay:
+		var spec VirtualDisplaySpec
+		if err := json.Unmarshal(buf[1:], &spec); err != nil {
+			return Control{}, err
+		}
+		c.VirtualDisplay = &spec
+	case CtrlMatchMode:
+		var req MatchModeRequest
+		if err := json.Unmarshal(buf[1:], &req); err != nil {
+			return Control{}, err
+		}
+		c.MatchMode = &req
+	case CtrlRestoreMode:
+		var req RestoreModeRequest
+		if err := json.Unmarshal(buf[1:], &req); err != nil {
+			return Control{}, err
+		}
+		c.RestoreMode = &req
 	}
 	return c, nil
 }
@@ -399,7 +456,7 @@ func Fit(w, h, longEdge int) (int, int) {
 // PinnedResolution 将未知档位规整为自动。
 func PinnedResolution(v int64) uint32 {
 	switch v {
-	case 720, 1080, 1440:
+	case 720, 1080, 1440, 2160:
 		return uint32(v)
 	}
 	return 0

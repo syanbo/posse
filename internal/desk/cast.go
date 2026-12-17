@@ -22,8 +22,8 @@ const (
 	paceFloor = rateFloor * 6 / 5
 	// 排着的画面按发送节奏最多积压这么久，再多就丢普通帧、等关键帧
 	queueBudget = time.Second
-	// 留着最近发过的这么多个视频包给手机点名补发，按 RTP 序号取模放；8 Mbps 时约 1 秒
-	resendSlots = 1024
+	// 留着最近发过的这么多个视频包给对端点名补发，按 RTP 序号取模放；60 Mbps 时仍覆盖 >400ms 往返窗口
+	resendSlots = 4096
 	// 一秒内补发的量不超过发送节奏的这一份：链路真堵了时补发只会更堵，补不上就等关键帧
 	resendShare = 4
 	// 帧尾发出后短时间内无新帧时补发尾序号，让手机 4ms 内察觉尾包丢失
@@ -104,11 +104,40 @@ type CastConfig struct {
 	Verbose bool
 	// IsRelay 认出中转服务器的地址。手机同时向直连地址和中转发包时，直连还通就不换到中转
 	IsRelay func(net.Addr) bool
-	// FPS 是手机手选的帧率上限（60、30、15），0 是跟着码率自动选；FPSChanges 送来观看中的改动，取值同上
+	// FPS 是对端手选的帧率上限（120、60、30、15），0 是跟着码率自动选；FPSChanges 送来观看中的改动，取值同上
 	FPS               uint32
 	FPSChanges        <-chan uint32
 	Resolution        uint32
 	ResolutionChanges <-chan ResolutionChange
+	// DirectMaxBitrate 允许桌面端将直连码率上限提高到 DesktopMaxBitrate（60 Mbps），0 时沿用默认 40 Mbps。
+	DirectMaxBitrate uint32
+	// OnStatsReady 在 Serve 启动后回传一个线程安全的实时诊断快照读取函数，供 posse desk status 查询。
+	OnStatsReady func(func() CastStats)
+}
+
+// CastStats 描述当前远程桌面流媒体发送侧的实时脱敏诊断快照。
+type CastStats struct {
+	Codec         string  `json:"codec"`
+	Width         int     `json:"width,omitempty"`
+	Height        int     `json:"height,omitempty"`
+	FullWidth     int     `json:"fullWidth,omitempty"`
+	FullHeight    int     `json:"fullHeight,omitempty"`
+	FPS           uint32  `json:"fps"`
+	PinnedFPS     uint32  `json:"pinnedFps,omitempty"`
+	Resolution    uint32  `json:"resolution,omitempty"`
+	Scale         uint32  `json:"scale,omitempty"`
+	Bitrate       uint32  `json:"bitrate"`
+	Direct        bool    `json:"direct"`
+	Relay         bool    `json:"relay"`
+	RTTMs         int64   `json:"rttMs,omitempty"`
+	LossRate      float64 `json:"lossRate,omitempty"`
+	Resent        int     `json:"resent"`
+	ResendRefused int     `json:"resendRefused"`
+	Refreshes     int     `json:"refreshes"`
+	Keyframes     int     `json:"keyframes"`
+	QueueDrops    int     `json:"queueDrops"`
+	MaxQueued     int     `json:"maxQueued"`
+	AckedFrame    uint64  `json:"ackedFrame,omitempty"`
 }
 
 // ResolutionChange 的结果只表示控制管道写入结果，采集重建失败仍由观看流报告。
@@ -117,10 +146,10 @@ type ResolutionChange struct {
 	Done       chan error
 }
 
-// PinnedFPS 把手机报来的帧率规整成能手选的档位，别的值都当自动（0）。
+// PinnedFPS 把对端报来的帧率规整成能手选的档位，别的值都当自动（0）。
 func PinnedFPS(v int64) uint32 {
 	switch v {
-	case 60, 30, 15:
+	case 120, 60, 30, 15:
 		return uint32(v)
 	}
 	return 0
@@ -140,14 +169,24 @@ func Serve(frames io.Reader, control io.Writer, cfg CastConfig) error {
 	}
 	now := time.Now()
 	start := PictureBitrate(1920, 1080)
+	directCeil := cfg.DirectMaxBitrate
+	if directCeil == 0 {
+		directCeil = rateCeil
+	}
+	if directCeil > desktopRateCeil {
+		directCeil = desktopRateCeil
+	}
 	c := &caster{
 		conn: cfg.Conn, sealAEAD: sealAEAD, openAEAD: openAEAD, control: control,
 		onStatus: cfg.OnStatus, onDisplays: cfg.OnDisplays, onWindows: cfg.OnWindows, onInput: cfg.OnInput, verbose: cfg.Verbose, isRelay: cfg.IsRelay,
-		bitrate: start, fps: 60, autoFPS: 60, pinned: PinnedFPS(int64(cfg.FPS)), fullBit: start, codec: CodecHEVC,
+		bitrate: start, directCeil: directCeil, fps: 60, autoFPS: 60, pinned: PinnedFPS(int64(cfg.FPS)), fullBit: start, codec: CodecHEVC,
 		resolution: PinnedResolution(int64(cfg.Resolution)),
 		stopped:    make(chan struct{}), quietDeadline: now.Add(helloWait),
 	}
 	c.rate.reset(now, start, relayCeil)
+	if cfg.OnStatsReady != nil {
+		cfg.OnStatsReady(c.stats)
+	}
 	readDone := make(chan error, 1)
 	go func() { readDone <- c.readFrames(frames) }()
 	go c.recv()
@@ -270,11 +309,14 @@ type caster struct {
 	keySend            time.Duration // 上一个关键帧发了多久，关键帧请求的间隔按它拉长
 	mu                 sync.Mutex
 	bitrate            uint32
+	directCeil         uint32 // 直连模式下的码率上限，默认 rateCeil，桌面 4K120 可升至 desktopRateCeil
 	fps                uint32 // 告诉采集子进程的帧率上限：手选了是 pinned，否则是 autoFPS；mu 保护
 	autoFPS            uint32 // 按码率该用的帧率上限（fpsFor），手选时照样跟着码率算，画面减不减半看它；mu 保护
 	pinned             uint32 // 手机手选的帧率上限，0 是自动；mu 保护
 	fullBit            uint32 // 这个画面的满码率（PictureBitrate），帧率档位按它的比例算；mu 保护
 	fullW, fullH       int    // 这个画面不降分辨率时的尺寸，直连的起始码率按它算；mu 保护
+	curW, curH         int    // 当前输出尺寸（经缩放后），mu 保护
+	lastLoss           float64
 	haveConfig         bool
 	direct             bool   // 手机直连（不经中转）：起始码率和上限放开到 DirectBitrate、rateCeil；mu 保护
 	scale              uint32 // 告诉子进程的长边除数，码率落到 15 帧那档及以下时为 2；fpsMu 保护
@@ -807,7 +849,7 @@ func (c *caster) observeCapture() {
 	defer c.mu.Unlock()
 	if !c.lastCap.IsZero() {
 		d := now.Sub(c.lastCap)
-		if d >= 8*time.Millisecond && d < 100*time.Millisecond {
+		if d >= 4*time.Millisecond && d < 100*time.Millisecond {
 			if c.sendGap == 0 {
 				c.sendGap = d
 			} else {
@@ -922,9 +964,52 @@ func (c *caster) currentPeer() net.Addr {
 // startLocked 是新画面的起始码率和上限：直连照 Moonlight 给足，中转照旧从 PictureBitrate 起步。调用方持有 mu。
 func (c *caster) startLocked() (uint32, uint32) {
 	if c.direct {
-		return DirectBitrate(c.fullW, c.fullH), rateCeil
+		ceil := c.directCeil
+		if ceil == 0 {
+			ceil = rateCeil
+		}
+		return DirectBitrate(c.fullW, c.fullH), ceil
 	}
 	return PictureBitrate(c.fullW, c.fullH), relayCeil
+}
+
+func (c *caster) stats() CastStats {
+	c.mu.Lock()
+	codec := "hevc"
+	if c.codec == CodecH264 {
+		codec = "h264"
+	}
+	st := CastStats{
+		Codec:      codec,
+		Width:      c.curW,
+		Height:     c.curH,
+		FullWidth:  c.fullW,
+		FullHeight: c.fullH,
+		FPS:        c.fps,
+		PinnedFPS:  c.pinned,
+		Bitrate:    c.bitrate,
+		Direct:     c.direct,
+		RTTMs:      c.rttEst.Milliseconds(),
+		LossRate:   c.lastLoss,
+		Refreshes:  c.refreshCount,
+		Keyframes:  c.keyframeCount,
+		QueueDrops: c.dropped,
+		MaxQueued:  c.maxQueued,
+		AckedFrame: c.ackedFrame,
+	}
+	c.mu.Unlock()
+	c.peerMu.Lock()
+	st.Relay = c.peerRelay
+	c.peerMu.Unlock()
+	c.fpsMu.Lock()
+	st.Resolution = c.resolution
+	st.Scale = max(c.scale, 1)
+	c.fpsMu.Unlock()
+	c.histMu.Lock()
+	st.Resent = c.resent
+	st.ResendRefused = c.refused
+	c.histMu.Unlock()
+	return st
 }
 
 // setPath 在画面改走直连或中转时换上限。手机的 hello 常比第一个画面配置晚到，开头按中转起步，
@@ -1054,6 +1139,9 @@ func (c *caster) onReport(plain []byte) {
 	// 帧率上限降下来以后帧间隔本来就长，和采集节奏的估计比要按上限算，不然把降帧当成排队
 	base := max(c.sendGap, time.Second/time.Duration(max(c.fps, 1)))
 	d := c.rate.add(now, loss, packets, gap, base)
+	if d.evaluated {
+		c.lastLoss = d.loss
+	}
 	if d.changed {
 		c.bitrate = d.bitrate
 	}
@@ -1137,6 +1225,7 @@ func (c *caster) configure(cfg Config) {
 	defer c.fpsMu.Unlock()
 	c.mu.Lock()
 	c.codec = cfg.Codec
+	c.curW, c.curH = cfg.Width, cfg.Height
 	changed := !c.haveConfig || cfg.FullWidth != c.fullW || cfg.FullHeight != c.fullH
 	if changed {
 		c.fullW, c.fullH = cfg.FullWidth, cfg.FullHeight
@@ -1201,7 +1290,7 @@ func (c *caster) resync() {
 	c.mu.Unlock()
 	log.Printf("desk: helper restarted, bitrate %d, frame rate cap %d, picture scale 1/%d", bitrate, fps, max(c.scale, 1))
 	_ = WriteControl(c.control, Control{Kind: CtrlBitrate, Bitrate: bitrate})
-	if fps > 0 && fps < 60 {
+	if fps > 0 && fps != 60 {
 		_ = WriteControl(c.control, Control{Kind: CtrlFPS, FPS: fps})
 	}
 	_ = WriteControl(c.control, Control{Kind: CtrlResolution, Resolution: c.resolution, Scale: max(c.scale, 1)})

@@ -79,7 +79,7 @@ func TestInputReject(t *testing.T) {
 	if _, err := EncodeInput([]Event{long}); err == nil {
 		t.Fatal("long text accepted")
 	}
-	if _, err := EncodeInput([]Event{{Kind: 9}}); err == nil {
+	if _, err := EncodeInput([]Event{{Kind: 99}}); err == nil {
 		t.Fatal("unknown kind accepted")
 	}
 }

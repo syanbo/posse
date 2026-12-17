@@ -147,6 +147,9 @@ type macAPI struct {
 	cgKey         func(uintptr, uint16, bool) uintptr
 	cgSetInt      func(uintptr, uint32, int64)
 	cgGetInt      func(uintptr, uint32) int64
+	cgSetDouble   func(uintptr, uint32, float64)
+	cgSetType     func(uintptr, uint32)
+	cgSetLoc      func(uintptr, cgPoint)
 	cgSetFlags    func(uintptr, uint64)
 	cgUnicode     func(uintptr, uintptr, *uint16)
 	cgPost        func(uint32, uintptr)
@@ -412,6 +415,9 @@ func (m *macAPI) loadInput() {
 	m.cgKey = softFn[func(uintptr, uint16, bool) uintptr](cg, "CGEventCreateKeyboardEvent")
 	m.cgSetInt = softFn[func(uintptr, uint32, int64)](cg, "CGEventSetIntegerValueField")
 	m.cgGetInt = softFn[func(uintptr, uint32) int64](cg, "CGEventGetIntegerValueField")
+	m.cgSetDouble = softFn[func(uintptr, uint32, float64)](cg, "CGEventSetDoubleValueField")
+	m.cgSetType = softFn[func(uintptr, uint32)](cg, "CGEventSetType")
+	m.cgSetLoc = softFn[func(uintptr, cgPoint)](cg, "CGEventSetLocation")
 	m.cgSetFlags = softFn[func(uintptr, uint64)](cg, "CGEventSetFlags")
 	m.cgUnicode = softFn[func(uintptr, uintptr, *uint16)](cg, "CGEventKeyboardSetUnicodeString")
 	m.cgPost = softFn[func(uint32, uintptr)](cg, "CGEventPost")

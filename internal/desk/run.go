@@ -35,6 +35,13 @@ type Options struct {
 	Quiet bool
 	// Display 是开始时看哪块屏（CGDirectDisplayID），0 或已经不在了用主屏
 	Display uint32
+	// Home 是 Posse 数据目录，用于读写 desk-display-restore.json 持久化还原信息。
+	Home string
+	// AutoVirtual 在无头 Mac 无活跃物理屏时，自动于首帧前创建 HiDPI 虚拟屏。
+	AutoVirtual   bool
+	VirtualWidth  int
+	VirtualHeight int
+	VirtualHiDPI  bool
 }
 
 // Run 跑桌面子进程。非 macOS 直接报错。

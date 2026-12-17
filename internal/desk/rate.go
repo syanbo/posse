@@ -11,12 +11,15 @@ const (
 	// 差网络（4G、跨洋中转）也要撑住：RustDesk 能把码率压到好画质的十分之一上下。码率低到这一档时
 	// 帧率跟着降（fpsFor），每帧分到的比特数不至于太少
 	rateFloor = 400_000
-	// rateCeil 是直连的上限，relayCeil 是经中转的：中转服务器的带宽大家共用，上限照旧
-	rateCeil   = 40_000_000
-	relayCeil  = 20_000_000
-	rateWindow = time.Second
-	rateHold   = 500 * time.Millisecond
-	rateStable = 2 * time.Second
+	// rateCeil 是默认（手机）直连上限，desktopRateCeil 是桌面 4K/120fps 直连上限，relayCeil 是中转上限。
+	rateCeil        = 40_000_000
+	desktopRateCeil = 60_000_000
+	relayCeil       = 20_000_000
+	// DesktopMaxBitrate 导出给常驻进程在桌面端观看高分/高刷画面时配置直连上限。
+	DesktopMaxBitrate uint32 = desktopRateCeil
+	rateWindow               = time.Second
+	rateHold                 = 500 * time.Millisecond
+	rateStable               = 2 * time.Second
 	// 排队超过它算堵。Wi-Fi 平时抖十几毫秒，远程桌面多排 40 毫秒手上就能感觉到
 	rateQueueLate = 40 * time.Millisecond
 	// 一秒里至少这么多条报告带着排队延迟才判断排队：画面静止时一秒只有一两帧，画面一变的那个大帧
@@ -101,8 +104,11 @@ func (r *rateState) addQueue(q time.Duration) {
 
 // setCeiling 换上限（换了线路），码率超过新上限就压下来，其余记录不动。
 func (r *rateState) setCeiling(maxBit uint32) {
-	if maxBit > rateCeil || maxBit == 0 {
+	if maxBit == 0 {
 		maxBit = rateCeil
+	}
+	if maxBit > desktopRateCeil {
+		maxBit = desktopRateCeil
 	}
 	r.maxBit = maxBit
 	r.bitrate = min(r.bitrate, maxBit)
@@ -110,8 +116,11 @@ func (r *rateState) setCeiling(maxBit uint32) {
 }
 
 func (r *rateState) reset(now time.Time, bitrate, maxBit uint32) {
-	if maxBit > rateCeil || maxBit == 0 {
+	if maxBit == 0 {
 		maxBit = rateCeil
+	}
+	if maxBit > desktopRateCeil {
+		maxBit = desktopRateCeil
 	}
 	if bitrate < rateFloor {
 		bitrate = rateFloor
@@ -129,8 +138,8 @@ func (r *rateState) add(now time.Time, loss, packets uint32, gap, sendGap time.D
 	}
 	r.loss += loss
 	r.packets += packets
-	// 画面停住时帧间隔会到几百毫秒，那不是排队变长。
-	if gap >= 8*time.Millisecond && gap < 100*time.Millisecond {
+	// 画面停住时帧间隔会到几百毫秒，那不是排队变长；下限 4ms 以兼容 120fps（采集间隔 ~7.08ms）。
+	if gap >= 4*time.Millisecond && gap < 100*time.Millisecond {
 		r.gaps = append(r.gaps, gap)
 	}
 	d := rateDecision{bitrate: r.bitrate, from: r.bitrate}
@@ -186,8 +195,10 @@ func (r *rateState) add(now time.Time, loss, packets uint32, gap, sendGap time.D
 	if next < rateFloor {
 		next = rateFloor
 	}
-	if next > rateCeil {
-		next = rateCeil
+	if r.maxBit > 0 && next > r.maxBit {
+		next = r.maxBit
+	} else if next > desktopRateCeil {
+		next = desktopRateCeil
 	}
 	d.changed = next != r.bitrate
 	d.from = r.bitrate

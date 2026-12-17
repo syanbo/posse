@@ -135,6 +135,12 @@ type engine struct {
 
 	inMu sync.Mutex
 	in   *injector
+
+	vdispMu         sync.Mutex
+	vmon            *virtualMonitor
+	vmonID          atomic.Uint32
+	restoreStore    *DisplayRestoreStore
+	headlessRetried atomic.Bool
 }
 
 const (
@@ -192,7 +198,8 @@ func runDarwin(o Options) error {
 		mac: mac, opt: o, out: o.Frames,
 		pend: map[uint64]*stamp{}, stop: make(chan struct{}), wake: make(chan struct{}, 1),
 		nalLen: 4, born: time.Now(),
-		excludeWins: NormalizeWindowIDs(o.ExcludeWindows),
+		excludeWins:  NormalizeWindowIDs(o.ExcludeWindows),
+		restoreStore: NewDisplayRestoreStore(o.Home),
 	}
 	e.activePicture = pictureSetting(o.Resolution, 1)
 	e.picture.Store(e.activePicture)
@@ -299,6 +306,18 @@ func (e *engine) gotContent(content objc.ID, msg string) {
 	}
 	pw, ph := e.mac.displayPixels(chosen)
 	if display == 0 || pw < 2 || ph < 2 {
+		// 无头 Mac mini / 合盖 MacBook 尚无活跃屏时，在报错前按配置自动拉起 HiDPI 虚拟屏并重新枚举一次。
+		if (e.opt.AutoVirtual || (e.opt.VirtualWidth > 0 && e.opt.VirtualHeight > 0)) && e.headlessRetried.CompareAndSwap(false, true) {
+			spec := VirtualDisplaySpec{Width: e.opt.VirtualWidth, Height: e.opt.VirtualHeight, HiDPI: e.opt.VirtualHiDPI}
+			if spec.Width <= 0 || spec.Height <= 0 {
+				spec = VirtualDisplaySpec{Width: 1920, Height: 1080, HiDPI: true}
+			}
+			if err := e.setVirtualDisplay(spec); err == nil && e.vmonID.Load() != 0 {
+				e.opt.Display = e.vmonID.Load()
+				e.begin()
+				return
+			}
+		}
 		e.halt(fmt.Errorf("desk: no main display"))
 		return
 	}
@@ -597,7 +616,8 @@ func (e *engine) streamConfig() objc.ID {
 	m.setInt(cfg, m.sel("setQueueDepth:"), 5)
 	m.setU32(cfg, m.sel("setPixelFormat:"), pixel420v)
 	m.setInt(cfg, m.sel("setShowsCursor:"), 1)
-	m.setTime(cfg, m.sel("setMinimumFrameInterval:"), cmMake(1, int32(fps)))
+	// 比理论帧间隔短 15%（0.85/fps），避免 ScreenCaptureKit 节拍抖动导致掉半帧。
+	m.setTime(cfg, m.sel("setMinimumFrameInterval:"), cmMake(85, int32(fps)*100))
 	if m.keyMatrix709 != 0 {
 		m.setPtr(cfg, m.sel("setColorMatrix:"), m.keyMatrix709)
 	}
@@ -608,7 +628,7 @@ func (e *engine) streamConfig() objc.ID {
 // ScreenCaptureKit 按间隔丢帧，画面停住时最后一帧照样交出来。父进程只在变了时才发，这里不去重：
 // 上一次没改成功，同样的值再来还要再试。
 func (e *engine) setFPS(fps uint32) {
-	if fps == 0 || fps > 60 {
+	if fps == 0 || fps > 120 {
 		return
 	}
 	e.streamMu.Lock()
@@ -870,8 +890,8 @@ func (e *engine) applyBitrate(session uintptr, bits uint32) {
 	if bits < rateFloor {
 		bits = rateFloor
 	}
-	if bits > rateCeil {
-		bits = rateCeil
+	if bits > desktopRateCeil {
+		bits = desktopRateCeil
 	}
 	m := e.mac
 	m.withPool(func() {
@@ -1547,6 +1567,41 @@ func (e *engine) control() {
 			e.selectTarget(true, c.Window)
 		case CtrlExcludeWindows:
 			e.setExcludedWindows(c.Windows)
+		case CtrlVirtualDisplay:
+			if c.VirtualDisplay != nil {
+				spec := *c.VirtualDisplay
+				go func() {
+					if err := e.setVirtualDisplay(spec); err != nil {
+						e.logf("virtual display: %v", err)
+						return
+					}
+					if vid := e.vmonID.Load(); vid != 0 && spec.Width > 0 && spec.Height > 0 {
+						e.selectTarget(false, vid)
+					}
+					e.writeDisplays()
+				}()
+			}
+		case CtrlMatchMode:
+			if c.MatchMode != nil {
+				req := *c.MatchMode
+				go func() {
+					if err := e.matchDisplayMode(req); err != nil {
+						e.logf("match mode: %v", err)
+					}
+				}()
+			}
+		case CtrlRestoreMode:
+			if c.RestoreMode != nil {
+				req := *c.RestoreMode
+				go func() {
+					if err := e.restoreDisplayModes(req); err != nil {
+						e.logf("restore mode: %v", err)
+						return
+					}
+					_ = e.rebuildDisplay(0)
+					e.writeDisplays()
+				}()
+			}
 		}
 	}
 }
@@ -1573,6 +1628,7 @@ func (e *engine) haltIfCurrent(stream objc.ID, err error) {
 // halted 是 halt 置上 stopping 之后的部分。
 func (e *engine) halted(err error) {
 	e.releaseInput()
+	e.cleanupVirtualAndModes()
 	e.err = err
 	if err != nil {
 		e.logf("%s", err.Error())
@@ -1855,7 +1911,9 @@ func (e *engine) onDisplaysChanged() {
 // writeDisplays 把所有的屏、正在看的那块和只看的窗口报给父进程。
 func (e *engine) writeDisplays() {
 	var list []Display
-	e.mac.withPool(func() { list = e.displayList() })
+	e.mac.withPool(func() {
+		list = e.annotateDisplayMeta(e.displayList())
+	})
 	e.streamMu.Lock()
 	defer e.streamMu.Unlock()
 	b, err := json.Marshal(e.displaysLocked(list))

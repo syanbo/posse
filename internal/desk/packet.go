@@ -23,6 +23,9 @@ const (
 	PacketTail byte = 8
 	// PacketParity 是块级单包 XOR 奇偶冗余包（6 字节头 + bodyXor），供手机 0-RTT 还原块内单包丢失
 	PacketParity byte = 9
+	// PacketAudio / PacketCursor 预留给 Wave 2B 零依赖音频与本地光标形态同步；仅客户端宣告能力时下发
+	PacketAudio  byte = 10
+	PacketCursor byte = 11
 
 	// parityHeaderSize 是 PacketParity 明文头部长度：baseSeq(2B) + count(1B) + flags(1B) + lenXor(2B)
 	parityHeaderSize = 6
