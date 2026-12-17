@@ -164,6 +164,15 @@ func (a *app) pollFileChanges(v *filesView) {
 			} else if dirChanged {
 				a.markFilesDirty()
 			}
+			// 无论本轮是否发现变更，只要当前文件视图仍可见就续挂下一拍磁盘轮询，避免依赖全局 markDirty 才续链。
+			if v == a.preview {
+				if a.selected == previewBoardID && len(v.docs) > 0 && a.windowShown() {
+					v.poll.schedule(a.uiContext(), filesPollEvery, a.tickPreviewFiles)
+				}
+			} else if curW := a.workspace(v.wsID); curW != nil && !curW.Missing && a.selected == v.wsID && a.filesShown(curW) {
+				wsID := v.wsID
+				v.poll.schedule(a.uiContext(), filesPollEvery, func() { a.tickWorkspaceRepos(wsID) })
+			}
 		})
 	}()
 }

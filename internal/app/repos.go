@@ -217,6 +217,9 @@ func (a *app) scanRepos(v *filesView) {
 			}
 			if a.applyRepos(v, d, single, mod, identities) || prev != "" {
 				a.markDirty()
+			} else if curW := a.workspace(v.wsID); curW != nil && !curW.Missing && a.selected == v.wsID && a.files[v.wsID] == v {
+				// 重扫无变化跳过全局刷脏时，主动续推一次轮询确保 rescan/git/files 定时器不断链。
+				a.tickWorkspaceRepos(v.wsID)
 			}
 		})
 	}()
@@ -234,7 +237,8 @@ func (a *app) applyRepos(v *filesView, d gitx.Discovery, single bool, mod time.T
 	oldList, oldGit := rs.list, v.git
 	hadWaiting := len(rs.waiting) > 0
 	rs.scanning, rs.scanned, rs.partial, rs.single = false, true, d.Partial, single
-	rs.scanAt, rs.rootMod = time.Now(), mod
+	now := time.Now()
+	rs.scanAt, rs.statAt, rs.rootMod = now, now, mod
 	v.realRoot = d.RealPath
 	if v.realRoot == "" {
 		v.realRoot, _ = filepath.EvalSymlinks(v.root)
@@ -418,10 +422,7 @@ func sameGitStatus(a, b *gitx.Status) bool {
 
 // pollReposMode 统一驱动前景（文件栏可见）与后台（文件栏关闭）两种档位的仓库扫描与状态轮询。
 func (a *app) pollReposMode(v *filesView, background bool) {
-	var c *ui.Context
-	if ui.InWindow() {
-		c = ui.Current()
-	}
+	c := a.uiContext()
 	if a.remoteHost() && !a.targetGitSession(v) {
 		return
 	}
@@ -479,7 +480,7 @@ func (a *app) pollReposMode(v *filesView, background bool) {
 		} else if g == v.git {
 			every = gitPollEvery
 		}
-		if g.poll.due(every) {
+		if g.poll.dueCallback(c, every, tick) {
 			a.pollRepoMode(g, !background && g == v.git, background)
 		}
 	}
@@ -491,10 +492,7 @@ func (a *app) rescanDue(v *filesView) bool {
 }
 
 func (a *app) rescanDueEvery(v *filesView, pollEvery time.Duration) bool {
-	var c *ui.Context
-	if ui.InWindow() {
-		c = ui.Current()
-	}
+	c := a.uiContext()
 	if a.remoteHost() && !a.targetGitReady() {
 		return false
 	}
@@ -505,11 +503,15 @@ func (a *app) rescanDueEvery(v *filesView, pollEvery time.Duration) bool {
 	if rs.partial {
 		return false
 	}
+	tick := func() { a.tickWorkspaceRepos(v.wsID) }
 	if wait := repoRescanEvery - time.Since(rs.scanAt); wait <= 0 {
+		if c != nil {
+			rs.scheduleAfter(c, pollEvery, tick)
+		}
 		return true
 	} else {
 		if c != nil {
-			rs.scheduleAfter(c, min(wait, pollEvery), func() { a.tickWorkspaceRepos(v.wsID) })
+			rs.scheduleAfter(c, min(wait, pollEvery), tick)
 		}
 	}
 	if a.remoteHost() {
@@ -561,6 +563,7 @@ func (a *app) pollRepoMode(g *gitState, full, light bool) {
 				g.pollAgain = false
 				g.poll.at = time.Time{}
 			}
+			defer a.scheduleRepoPoll(g)
 			if err != nil {
 				msg := errtext.Text(err)
 				if g.err != msg {
@@ -614,6 +617,38 @@ func (a *app) pollRepoMode(g *gitState, full, light bool) {
 			}
 		})
 	}()
+}
+
+// scheduleRepoPoll 在仓库状态轮询结束后为当前激活工作区续挂下一次定时，
+// 避免结果无变化或仅触发局部刷脏时因未重建 mainWorkspaceShell 导致轮询链停转。
+func (a *app) scheduleRepoPoll(g *gitState) {
+	if g == nil || g.v == nil {
+		return
+	}
+	v := g.v
+	wsID := v.wsID
+	curW := a.workspace(wsID)
+	if curW == nil || curW.Missing || a.selected != wsID || a.files[wsID] != v {
+		return
+	}
+	if !slices.Contains(v.repos.list, g) {
+		return
+	}
+	if g.poll.at.IsZero() {
+		a.tickWorkspaceRepos(wsID)
+		return
+	}
+	bg := !a.filesShown(curW)
+	every := gitPollOther
+	if bg {
+		every = gitPollBgOther
+		if g == v.git {
+			every = gitPollBgCurrent
+		}
+	} else if g == v.git {
+		every = gitPollEvery
+	}
+	g.poll.schedule(a.uiContext(), every, func() { a.tickWorkspaceRepos(wsID) })
 }
 
 // refreshGit 在操作之后马上重读当前仓库的状态，不等下一次轮询。

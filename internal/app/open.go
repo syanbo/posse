@@ -177,6 +177,16 @@ func (a *app) closePreviewBoard() {
 	a.closeDocs(a.preview, slices.Clone(a.preview.docs))
 }
 
+func (a *app) tickPreviewFiles() {
+	v := a.preview
+	if v == nil || len(v.docs) == 0 || a.selected != previewBoardID || !a.windowShown() {
+		return
+	}
+	if v.poll.dueCallback(a.uiContext(), filesPollEvery, a.tickPreviewFiles) {
+		a.pollFiles(v)
+	}
+}
+
 func (a *app) previewBoard() {
 	// 顶栏标签与文件轮询放在独立 reactive 槽，正文走 docPaneViewWith 隔离，
 	// 避免全局 markDirty 重建临时预览板中的代码编辑器、实时 Markdown 与 Diff 视图。
@@ -184,11 +194,7 @@ func (a *app) previewBoard() {
 		c := ui.Current()
 		m := L()
 		v := a.preview
-		if v != nil && len(v.docs) > 0 && a.windowShown() {
-			if v.poll.due(filesPollEvery) {
-				a.pollFiles(v)
-			}
-		}
+		a.tickPreviewFiles()
 		bar := a.band(func() {
 			if v == nil || len(v.docs) == 0 {
 				titleText(m.PreviewBoardTitle(), fsTitle)

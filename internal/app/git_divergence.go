@@ -64,7 +64,7 @@ func (a *app) pollTargetTrack(w *workspace) *trackInfo {
 					a.pollTargetTrack(curW)
 				}
 			}
-			if !tr.poll.busy && (s.resume || tr.baseErr == "") && (s.resume || tr.poll.dueCallback(trackRefresh, onDue)) {
+			if !tr.poll.busy && (s.resume || tr.baseErr == "") && (s.resume || tr.poll.dueCallback(a.uiContext(), trackRefresh, onDue)) {
 				a.loadTargetBase(w, v, g)
 			}
 		}

@@ -54,18 +54,13 @@ func (a *app) pollUsage(cur *terminalInfo) {
 		u.poll.done()
 		*u = usageView{source: source, version: u.version + 1}
 	}
-	var ctxUI *ui.Context
-	if ui.InWindow() {
-		ctxUI = ui.Current()
-	} else {
-		ctxUI = a.sigs.postCtx.Load()
-	}
+	ctxUI := a.uiContext()
 	onDue := func() {
 		if a.state.RightPanel == panelUsage {
 			a.markRightPanelDirty()
 		}
 	}
-	if !usageSupported(cur.Agent) || !u.poll.dueCallback(usageRefresh, onDue) {
+	if !usageSupported(cur.Agent) || !u.poll.dueCallback(ctxUI, usageRefresh, onDue) {
 		return
 	}
 	version, scanner := u.version, u.scanner

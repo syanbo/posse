@@ -196,19 +196,14 @@ func (a *app) pollTrack(w *workspace) *trackInfo {
 		return tr
 	}
 	a.autoFetch(w, dir, tr)
-	var ctxUI *ui.Context
-	if ui.InWindow() {
-		ctxUI = ui.Current()
-	} else {
-		ctxUI = a.sigs.postCtx.Load()
-	}
+	ctxUI := a.uiContext()
 	wsID := w.ID
 	onDue := func() {
 		if curW := a.workspace(wsID); curW != nil && a.selected == wsID {
 			a.pollTrack(curW)
 		}
 	}
-	if tr.poll.dueCallback(trackRefresh, onDue) {
+	if tr.poll.dueCallback(ctxUI, trackRefresh, onDue) {
 		seq := tr.seq
 		ws, prev := *w, tr.base
 		// 基准分支是工作区自己那个仓库的：当前仓库是里面嵌套的仓库时不算

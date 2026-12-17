@@ -186,6 +186,8 @@ func (a *app) scanTargetRepos(v *filesView) {
 				oldPartial != rs.partial || oldSingle != rs.single || oldRealRoot != v.realRoot ||
 				oldGit != v.git || !slices.Equal(old, list) {
 				a.markDirty()
+			} else if curW := a.workspace(v.wsID); curW != nil && !curW.Missing && a.selected == v.wsID && a.files[v.wsID] == v {
+				a.tickWorkspaceRepos(v.wsID)
 			}
 		},
 	)
@@ -218,6 +220,7 @@ func (a *app) targetGitIdentity(g *gitState, identity gitx.RepositoryIdentity) b
 func (a *app) pollTargetRepo(g *gitState, full bool) {
 	v := g.v
 	if !a.targetGitSession(v) || v.repoAt(g.repo) != g || g.repo == "" {
+		g.poll.busy = false
 		return
 	}
 	r, root, identity := a.request(), g.repo, g.identity
@@ -242,6 +245,7 @@ func (a *app) pollTargetRepo(g *gitState, full bool) {
 				a.showErr(g.err)
 				a.markDirty()
 			}
+			a.scheduleRepoPoll(g)
 		},
 		func(out rpc.GitStatusResult) gitx.RepositoryIdentity {
 			prev := g.err
@@ -253,6 +257,7 @@ func (a *app) pollTargetRepo(g *gitState, full bool) {
 			return out.Identity
 		},
 		func(out rpc.GitStatusResult) {
+			defer a.scheduleRepoPoll(g)
 			out.Status.Entries = slices.DeleteFunc(out.Status.Entries, func(e gitx.Entry) bool { return v.nestedEntry(g, e) })
 			old := g.status
 			oldLight := g.statusLight

@@ -227,3 +227,92 @@ func TestBackgroundUsagePollNoFileClearsLoadingAndContinues(t *testing.T) {
 		}
 	}
 }
+
+// TestBackgroundPollingSurvivesRepoRescanWithoutMarkDirty 复现并守卫 >60s 静置后
+// rescanDueEvery 与 v.poll / g.poll 同拍到期且无变化跳过 markDirty 的场景：
+// 磁盘与 Git 周期定时器必须自动续挂不断链，后续外部文件改动无需手动交互即可刷新且全局 rev 零增长。
+func TestBackgroundPollingSurvivesRepoRescanWithoutMarkDirty(t *testing.T) {
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	a.state.GitInTabBar = true
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q", "-b", "main")
+	gitRun(t, root, "config", "user.name", "Test")
+	gitRun(t, root, "config", "user.email", "test@example.com")
+	mdPath := filepath.Join(root, "README.md")
+	if err := os.WriteFile(mdPath, []byte("# 标题\n\n| 列 | 说明 |\n| --- | --- |\n| 1 | 宽表静置轮询验证 |\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "add", "README.md")
+	gitRun(t, root, "commit", "-q", "-m", "init")
+
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.setFilesPanel(w.ProjectID, true)
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	tt := newTester(func() { a.build() }, 1200, 720)
+	v := a.filesFor(w)
+	until(t, tt, "initial repo, tree and md ready", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdPreviewRef != (ui.Element{}) &&
+			v.repos.scanned && !v.repos.scanning && v.git.status != nil && !v.git.poll.busy &&
+			v.treeRev > 0 && !v.poll.busy
+	})
+	settle(tt)
+
+	origRef := v.cur.mdPreviewRef
+	beforeRev := a.sigs.ensure().Peek()
+
+	// 模拟静置超过 repoRescanEvery(60s)：三条轮询同拍到期，且在非构建栈（!ui.InWindow()）触发一次空变更周期。
+	expired := time.Now().Add(-repoRescanEvery - time.Second)
+	if v.repos.afterCancel != nil {
+		v.repos.afterCancel()
+		v.repos.afterCancel = nil
+		v.repos.afterAt = time.Time{}
+	}
+	v.repos.scanAt = expired
+	v.poll.done()
+	v.poll.at = expired
+	v.git.poll.done()
+	v.git.poll.at = expired
+
+	a.tickWorkspaceRepos(w.ID)
+	until(t, tt, "no-op rescan + git + file polls finished", func() bool {
+		return !v.repos.scanning && !v.poll.busy && !v.git.poll.busy && !v.repos.scanAt.Equal(expired)
+	})
+	settle(tt)
+
+	if v.poll.cancel == nil || v.git.poll.cancel == nil || v.repos.afterCancel == nil {
+		t.Fatalf("polling timers broke after no-op >60s rescan: file=%v git=%v rescan=%v",
+			v.poll.cancel != nil, v.git.poll.cancel != nil, v.repos.afterCancel != nil)
+	}
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("no-op >60s rescan bumped global rev: %d -> %d", beforeRev, got)
+	}
+
+	// 不手动调用 pollFiles/pollRepoMode，也不触发 markDirty：仅写新文件并推进定时器时钟，确认后台自动刷新。
+	beforeTreeRev := v.treeRev
+	beforeStatus := a.sigs.statusSig().Peek()
+	if err := os.WriteFile(filepath.Join(root, "after_rescan.txt"), []byte("alive\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v.poll.at = time.Now().Add(-filesPollEvery - time.Second)
+	v.git.poll.at = time.Now().Add(-gitPollEvery - time.Second)
+	tt.Advance(2 * time.Second)
+
+	until(t, tt, "auto-scheduled timers detected new file", func() bool {
+		return v.git.status != nil && len(v.git.status.Entries) >= 1 && v.treeRev > beforeTreeRev
+	})
+	settle(tt)
+
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("auto-scheduled post-rescan refresh bumped global rev: %d -> %d", beforeRev, got)
+	}
+	if got := a.sigs.statusSig().Peek(); got <= beforeStatus {
+		t.Fatalf("auto-scheduled post-rescan refresh did not bump statusSig: %d -> %d", beforeStatus, got)
+	}
+	if v.cur.mdPreviewRef != origRef {
+		t.Fatal("auto-scheduled post-rescan refresh rebuilt read-only markdown preview")
+	}
+}

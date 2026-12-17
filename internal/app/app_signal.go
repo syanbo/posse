@@ -43,6 +43,17 @@ func (a *app) bindWindowCtx(c *ui.Context) {
 	})
 }
 
+// uiContext 返回当前窗口上下文；在定时器回调等非构建栈中回退到 postCtx，保证定时续约不因 !ui.InWindow() 断链。
+func (a *app) uiContext() *ui.Context {
+	if ui.InWindow() {
+		return ui.Current()
+	}
+	if a == nil {
+		return nil
+	}
+	return a.sigs.postCtx.Load()
+}
+
 func (g *appSignals) init() {
 	g.once.Do(func() {
 		g.rev = ui.NewSignal(uint64(1))

@@ -231,7 +231,8 @@ func (a *app) filesShown(w *workspace) bool {
 // filesTick 是文件内容看得见时每帧的事：到点轮询磁盘和 git，清单过期就重列，当前文件还没读就读。
 func (a *app) filesTick(w *workspace) {
 	v := a.filesFor(w)
-	if v.poll.due(filesPollEvery) {
+	wsID := w.ID
+	if v.poll.dueCallback(a.uiContext(), filesPollEvery, func() { a.tickWorkspaceRepos(wsID) }) {
 		a.pollFiles(v)
 	}
 	a.pollRepos(v)

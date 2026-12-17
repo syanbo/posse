@@ -85,7 +85,7 @@ func (a *app) pollImages(cur *terminalInfo) {
 	if v.term != cur.ID {
 		*v = imagesView{term: cur.ID}
 	}
-	if !media.Supported(cur.Agent) || !v.poll.dueCallback(imagesRefresh, func() {
+	if !media.Supported(cur.Agent) || !v.poll.dueCallback(a.uiContext(), imagesRefresh, func() {
 		if a.state.RightPanel == panelImages {
 			a.markRightPanelDirty()
 		}
