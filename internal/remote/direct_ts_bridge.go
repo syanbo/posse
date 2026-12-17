@@ -14,9 +14,9 @@ import (
 	"posse/internal/rpc"
 )
 
-// daemonTSPacketConn 通过本机 possed 的 direct.ts.udp 流式代理打开内置用户态 Tailscale（tsnet）UDP 通道，
-// 让 GUI 进程在不安装系统级 Tailscale.app 的情况下也能经内置 tslink 直连 100.64.x.x 节点（SF-2A-R2）。
-func daemonTSPacketConn(ctx context.Context, localHome, target string) (net.PacketConn, error) {
+// OpenLocalTSPacketConn 通过本机 possed 的 direct.ts.udp 流式代理打开内置用户态 Tailscale（tsnet）UDP 通道，
+// 让 GUI 进程在不安装系统级 Tailscale.app 的情况下也能经内置 tslink 直连 100.64.x.x 节点（SF-2A-R2 / SF-2A-F1）。
+func OpenLocalTSPacketConn(ctx context.Context, localHome, target string) (net.PacketConn, error) {
 	if localHome == "" {
 		return nil, errors.New("local home required")
 	}

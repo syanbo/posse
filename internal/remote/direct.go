@@ -181,7 +181,7 @@ func dialDirectRace(ctx context.Context, h Host, tlsCfg *tls.Config, tsListen fu
 					// SF-2A-R2：若本机 possed 内置 tslink 正在运行，优先经 direct.ts.udp 桥接（无需系统 Tailscale.app），
 					// 否则无缝回退至系统 OS UDP（适配已安装系统 Tailscale.app 的场景）。
 					if localHome != "" {
-						if pc, perr := daemonTSPacketConn(dctx, localHome, target); perr == nil {
+						if pc, perr := OpenLocalTSPacketConn(dctx, localHome, target); perr == nil {
 							if udpAddr, aerr := net.ResolveUDPAddr("udp4", target); aerr == nil {
 								return mquic.DialDesktopOver(dctx, pc, udpAddr, tlsCfg.Clone(), mquic.DesktopTSConfig())
 							}

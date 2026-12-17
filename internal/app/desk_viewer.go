@@ -32,6 +32,7 @@ import (
 	"posse/internal/errtext"
 	"posse/internal/remote"
 	"posse/internal/rpc"
+	"posse/internal/tslink"
 )
 
 type deskViewerState int
@@ -745,12 +746,30 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 		}
 	}
 
-	// 系统 Tailscale 路由通过 TSHost/TSPort 自动竞速；客户端内置 tsnet 拨号（TSListen）归属 Wave 2A。
+	// 系统 Tailscale 与 Posse 内置 tslink（direct.ts.udp 代理桥）均通过 TSHost/TSPort 与主 UDP 竞速（SF-2A-F1）。
+	tsHost, tsPort := ready.TSHost, ready.TSPort
+	if tsHost == "" && ready.Port > 0 && tslink.IsTailscaleIPString(dw.udpHost) {
+		tsHost, tsPort = dw.udpHost, ready.Port
+	}
+	var tsListen func(network, address string) (net.PacketConn, error)
+	if tsHost != "" && tsPort > 0 && dw.owner != nil && dw.owner.home != "" {
+		tsTarget := net.JoinHostPort(tsHost, strconv.Itoa(tsPort))
+		localHome := dw.owner.home
+		tsListen = func(network, address string) (net.PacketConn, error) {
+			dialCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if pc, err := remote.OpenLocalTSPacketConn(dialCtx, localHome, tsTarget); err == nil {
+				return pc, nil
+			}
+			return net.ListenPacket(network, address)
+		}
+	}
 	udpCfg := deskclient.Config{
 		Host:       dw.udpHost,
 		Port:       ready.Port,
-		TSHost:     ready.TSHost,
-		TSPort:     ready.TSPort,
+		TSHost:     tsHost,
+		TSPort:     tsPort,
+		TSListen:   tsListen,
 		Relay:      ready.Relay,
 		RelayToken: relayToken,
 		Secret:     secret,
