@@ -142,12 +142,11 @@ type CommandContribution struct {
 
 // DeviceProviderSpec 声明 L3 设备画布提供者元数据。
 type DeviceProviderSpec struct {
-	Platform               string `json:"platform"` // "android", "ios", etc.
-	Title                  string `json:"title"`
-	TitleZh                string `json:"titleZh,omitempty"`
-	Icon                   string `json:"icon,omitempty"`
-	SupportsHotplug        bool   `json:"supportsHotplug,omitempty"`
-	SupportsApproveControl bool   `json:"supportsApproveControl,omitempty"`
+	Platform        string `json:"platform"` // "android", "ios", etc.
+	Title           string `json:"title"`
+	TitleZh         string `json:"titleZh,omitempty"`
+	Icon            string `json:"icon,omitempty"`
+	SupportsHotplug bool   `json:"supportsHotplug,omitempty"`
 }
 
 // SettingSpec 定义静态 Schema 配置项，在“设置 → 插件”自动渲染，无需启动插件进程。

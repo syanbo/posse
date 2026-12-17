@@ -38,8 +38,7 @@
       "platform": "ios",
       "title": "iOS",
       "icon": "phone",
-      "supportsHotplug": true,
-      "supportsApproveControl": true
+      "supportsHotplug": true
     },
     "settings": [
       {

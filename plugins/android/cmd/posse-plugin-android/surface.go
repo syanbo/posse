@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -429,9 +430,8 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.C
 					QualityFallback:     surf.fallback,
 				}
 				if s.throttle != nil {
-					if ts := s.throttle.Status(surf.serial); ts.Active {
-						st.Throttle = surfaceThrottleFromStatus(ts)
-					}
+					// 无论当前是否开启弱网均同步 Throttle 状态，确保多画布或 CLI 关闭弱网时 UI 在 1s 内收敛。
+					st.Throttle = surfaceThrottleFromStatus(s.throttle.Status(surf.serial))
 				}
 				s.notifyState(st)
 			}
@@ -528,7 +528,8 @@ func isNearBlackFrame(img *image.RGBA) bool {
 
 func (s *androidPluginServer) observeDarkFrame(ctx context.Context, cli androidmirror.Client, surf *androidSurface, img *image.RGBA, now time.Time) {
 	surf.stateMu.Lock()
-	if now.Sub(surf.lastSampleAt) < 500*time.Millisecond {
+	// 非 normal 态（息屏/唤醒中/安全黑屏）下必须检查每一帧，防止亮屏静态尾帧落在 500ms 节流窗内导致遮罩卡住。
+	if surf.screenState == "normal" && now.Sub(surf.lastSampleAt) < 500*time.Millisecond {
 		surf.stateMu.Unlock()
 		return
 	}
@@ -889,27 +890,23 @@ func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.
 		return map[string]bool{"ok": true}, surf.sess.Rotate()
 	case "wake":
 		surf.stateMu.Lock()
+		prevDisplayOff := surf.displayOff
 		surf.displayOff = false
 		surf.screenState = "waking"
 		surf.darkGen++
 		surf.probedDark = false
 		surf.darkSince = time.Time{}
+		surf.lastSampleAt = time.Time{}
 		surf.stateMu.Unlock()
 		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, ScreenState: "waking", DisplayOff: boolPtr(false)})
-		if err := surf.sess.WakeDisplay(); err != nil {
+		cli, _ := s.bridge()
+		if err := s.wakeAndroidDevice(ctx, cli, surf.serial, surf); err != nil {
+			surf.stateMu.Lock()
+			surf.displayOff = prevDisplayOff
+			surf.screenState = "off"
+			surf.stateMu.Unlock()
+			s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, ScreenState: "off", DisplayOff: boolPtr(prevDisplayOff)})
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-		}
-		// 部分定制 ROM（如华为 HarmonyOS）在深度休眠时忽略 KEYCODE_WAKEUP；探测仍为息屏时补发一次电源键唤醒。
-		if cli, err := s.bridge(); err == nil {
-			dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
-			time.Sleep(150 * time.Millisecond)
-			pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			st, derr := dev.DisplayPower(pctx)
-			cancel()
-			if derr == nil && st == androiddevice.DisplayOff {
-				_ = surf.sess.Key(androidKeyPower)
-				_ = surf.sess.ResetVideo()
-			}
 		}
 		return map[string]bool{"ok": true}, nil
 	case "screen_off_control":
@@ -1292,6 +1289,52 @@ func (s *androidPluginServer) closeAllSurfaces() {
 		}
 	}
 	for _, surf := range list {
+		if s.throttle != nil && surf != nil {
+			if cli, err := s.bridge(); err == nil {
+				_ = s.throttle.Stop(context.Background(), cli, surf.serial, true)
+			}
+		}
 		destroySurface(surf)
 	}
+}
+
+// wakeAndroidDevice 统一处理投屏唤醒与 CLI `key wake`，并在定制 ROM（如华为 HarmonyOS）忽略 KEYCODE_WAKEUP 时以电源键兜底。
+func (s *androidPluginServer) wakeAndroidDevice(ctx context.Context, cli androidmirror.Client, serial string, surf *androidSurface) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if surf != nil && surf.sess != nil {
+		if err := surf.sess.WakeDisplay(); err != nil {
+			return err
+		}
+	} else {
+		if cli.ADBPath == "" {
+			return errors.New("android bridge unavailable")
+		}
+		if _, err := cli.DeviceCommand(ctx, serial, "shell", "input", "keyevent", "224"); err != nil {
+			return err
+		}
+	}
+	if cli.ADBPath == "" {
+		return nil
+	}
+	if err := sleepCtx(ctx, 150*time.Millisecond); err != nil {
+		return err
+	}
+	dev := androiddevice.Device{Bridge: cli, Serial: serial}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	st, derr := dev.DisplayPower(pctx)
+	cancel()
+	if derr == nil && st == androiddevice.DisplayOff {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if surf != nil && surf.sess != nil {
+			_ = surf.sess.Key(androidKeyPower)
+			_ = surf.sess.ResetVideo()
+		} else {
+			_, _ = cli.DeviceCommand(ctx, serial, "shell", "input", "keyevent", strconv.Itoa(androidKeyPower))
+		}
+	}
+	return nil
 }

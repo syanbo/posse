@@ -2,7 +2,7 @@
 
 Posse connects directly to local Android devices using its bundled ADB and scrcpy-server. Use `posse android` to inspect UI hierarchies, run touch/key actions, install/launch APKs, open deep links, read logcat, and capture screenshots without configuring any MCP server.
 
-Read-only commands (`devices`, `observe`, `wait`, `top`, `logcat`, `screenshot`) work without prompting when a local device is ready. Interactive write actions (`tap`, `swipe`, `fill`, `key`, `batch`) require control permission for this terminal: if not yet granted, Posse prompts the user in the window ("Allow once" / "Allow session" / "Deny") and automatically opens the Android mirror pane once allowed. Every command accepts `--json`, `-s <serial>`, and `--timeout <dur>`.
+All commands execute directly when a local Android device is ready (no interactive approval prompt is required). If the user clicks or drags on the Posse Android mirror canvas while an agent write action is in-flight, Posse immediately cancels the in-flight agent command and returns control to the user. Every command accepts `--json`, `-s <serial>`, and `--timeout <dur>`.
 
 ## Fast workflow (prefer UI tree + dev tools over blind screenshots)
 

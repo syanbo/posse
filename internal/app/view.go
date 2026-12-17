@@ -508,7 +508,6 @@ func (a *app) build() {
 	a.themePickerDialog(themePickerHostMain)
 	a.sshAuthDialog()
 	a.sysMenuView()
-	a.drawGlobalPluginApprovalBar()
 
 	// 自响应对话框仅按打开位掩码与主题/语言门控（不含 rev、不置 inBuild），
 	// 避免 markDirty 销毁内嵌终端（skillRunDialog）或打断对话框内部 reactive 与焦点。

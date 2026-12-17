@@ -43,7 +43,7 @@ func (a *app) pluginSettings() {
 		hasInstalledOfficial := false
 		for _, p := range ph.plugins {
 			installedSet[p.Manifest.ID] = true
-			if plugin.IsOfficialID(p.Manifest.ID) && p.State.Source != "link" {
+			if plugin.IsOfficialID(p.Manifest.ID) && p.State.Source != "link" && !p.IsSymlink {
 				hasInstalledOfficial = true
 			}
 		}
@@ -104,7 +104,7 @@ func (a *app) pluginSettings() {
 							smallText(statusLabel, statusColor)
 						})
 						ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Align(s.Center)).Children(func() {
-							if hasUpd && isOfficial {
+							if hasUpd && isOfficial && p.State.Source != "link" && !p.IsSymlink && plugin.CompareVersions(upd.Version, p.Manifest.Version) > 0 {
 								if ph.busyID == id {
 									accentButton(m.PluginsUpdating()).Disabled(true)
 								} else {

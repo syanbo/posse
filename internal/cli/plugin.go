@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -27,8 +28,7 @@ func (e *env) stopRunningPluginBeforeMutate(id string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = rpc.Call(ctx, e.socket, "plugin.stop", map[string]string{"id": id}, nil)
-	return nil
+	return rpc.Call(ctx, e.socket, "plugin.stop", map[string]string{"id": id}, nil)
 }
 
 func (e *env) reloadDaemonPlugins(id string) {
@@ -178,6 +178,25 @@ func cmdPluginUpdate(e *env, args []string) error {
 		if len(filtered) == 0 {
 			return fmt.Errorf("plugin %q is not installed", targetID)
 		}
+		target := filtered[0]
+		if target.State.Source == "link" || target.IsSymlink {
+			return e.emit(map[string]any{
+				"updates": []any{},
+				"updated": []any{},
+				"skipped": []map[string]string{{"id": targetID, "reason": "linked"}},
+			}, func() {
+				fmt.Fprintf(e.out, "Skipped %s (linked local plugin; unlink before updating).\n", targetID)
+			})
+		}
+		if !plugin.IsOfficialID(target.Manifest.ID) {
+			return e.emit(map[string]any{
+				"updates": []any{},
+				"updated": []any{},
+				"skipped": []map[string]string{{"id": targetID, "reason": "not_official"}},
+			}, func() {
+				fmt.Fprintf(e.out, "Skipped %s (not an official plugin).\n", targetID)
+			})
+		}
 		installed = filtered
 	}
 
@@ -209,8 +228,16 @@ func cmdPluginUpdate(e *env, args []string) error {
 		entryByID[item.ID] = item
 	}
 
-	var items []updateItem
-	for id, rm := range updates {
+	ids := make([]string, 0, len(updates))
+	for id := range updates {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+
+	items := make([]updateItem, 0, len(ids))
+	updatedIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		rm := updates[id]
 		item := updateItem{ID: id, From: currentVer[id], To: rm.Version}
 		if !*checkOnly {
 			entry, ok := entryByID[id]
@@ -229,10 +256,11 @@ func cmdPluginUpdate(e *env, args []string) error {
 			e.reloadDaemonPlugins(inst.Manifest.ID)
 			item.To = inst.Manifest.Version
 			item.Updated = true
+			updatedIDs = append(updatedIDs, id)
 		}
 		items = append(items, item)
 	}
-	return e.emit(map[string]any{"updates": items}, func() {
+	return e.emit(map[string]any{"updates": items, "updated": updatedIDs}, func() {
 		for _, it := range items {
 			if it.Updated {
 				fmt.Fprintf(e.out, "Updated %s: %s -> %s\n", it.ID, it.From, it.To)

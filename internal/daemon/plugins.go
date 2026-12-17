@@ -24,10 +24,8 @@ type pluginEventEnvelope struct {
 }
 
 type pluginSubscriber struct {
-	canWrite bool
-	ch       chan pluginEventEnvelope
-	frames   *plugin.FrameCoalescer
-	closed   chan struct{}
+	ch     chan pluginEventEnvelope
+	frames *plugin.FrameCoalescer
 }
 
 type pluginSubHub struct {
@@ -48,17 +46,6 @@ func (h *pluginSubHub) remove(sub *pluginSubscriber) {
 	h.mu.Lock()
 	delete(h.subs, sub)
 	h.mu.Unlock()
-}
-
-func (h *pluginSubHub) hasControlWindow() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for sub := range h.subs {
-		if sub.canWrite {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *pluginSubHub) broadcast(ev pluginEventEnvelope) {
@@ -141,8 +128,6 @@ func (d *Daemon) registerPlugins(srv *rpc.Server) {
 	srv.Handle("plugin.scripts", d.pluginScripts)
 	srv.Handle("plugin.setSettings", d.pluginSetSettings)
 	srv.Handle("plugin.devices", d.pluginDevices)
-	srv.Handle("plugin.approvals", d.pluginApprovals)
-	srv.Handle("plugin.approve", d.pluginApprove)
 	srv.Handle("plugin.reclaim", d.pluginReclaim)
 	srv.Handle("plugin.cliExec", d.pluginCLIExec)
 	srv.Handle("plugin.surfaceInput", d.pluginSurfaceInput)
@@ -362,24 +347,6 @@ func (d *Daemon) pluginDevices(ctx context.Context, _ json.RawMessage) (any, err
 	return map[string]any{"devices": all}, nil
 }
 
-func (d *Daemon) pluginApprovals(_ context.Context, _ json.RawMessage) (any, error) {
-	return map[string]any{"pending": d.plugins.Approvals().Pending()}, nil
-}
-
-func (d *Daemon) pluginApprove(_ context.Context, raw json.RawMessage) (any, error) {
-	var p struct {
-		ID       string                  `json:"id"`
-		Decision plugin.ApprovalDecision `json:"decision"`
-	}
-	if err := rpc.Decode(raw, &p); err != nil {
-		return nil, err
-	}
-	if err := d.plugins.Approvals().Decide(p.ID, p.Decision); err != nil {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "%v", err)
-	}
-	return map[string]bool{"ok": true}, nil
-}
-
 type pluginActiveCLICall struct {
 	pluginID   string
 	deviceID   string
@@ -443,8 +410,9 @@ func (d *Daemon) cancelActivePluginCLIByTerminal(terminalID string) {
 	}
 }
 
-// pluginCLIRequiresApproval 在服务端按只读子命令白名单判定设备插件 CLI 是否必须经 ApprovalGate 放行。
-func pluginCLIRequiresApproval(args []string) (needsApprove bool, deviceID string, summary string) {
+// pluginCLIIsMutating 判断设备插件 CLI 是否为写操作并提取目标设备 ID，
+// 仅用于在用户点击画布人工接管或终端退出时即时取消在途写命令（不阻塞审批）。
+func pluginCLIIsMutating(args []string) (mutating bool, deviceID string) {
 	var sub string
 	var secondPos string
 	var hasClearFlag bool
@@ -485,21 +453,17 @@ func pluginCLIRequiresApproval(args []string) (needsApprove bool, deviceID strin
 	switch sub {
 	case "", "guide", "help", "devices", "observe", "wait", "top", "logs", "screenshot",
 		"info", "network", "crashes", "find", "read", "list", "status":
-		return false, deviceID, ""
+		return false, deviceID
 	case "logcat":
 		if !hasClearFlag {
-			return false, deviceID, ""
+			return false, deviceID
 		}
 	case "throttle":
 		if !hasMutationFlag && (secondPos == "" || secondPos == "status") {
-			return false, deviceID, ""
+			return false, deviceID
 		}
 	}
-	summary = sub
-	if len(args) > 1 {
-		summary = strings.Join(args[:min(len(args), 4)], " ")
-	}
-	return true, deviceID, summary
+	return true, deviceID
 }
 
 func (d *Daemon) pluginReclaim(_ context.Context, raw json.RawMessage) (any, error) {
@@ -510,86 +474,40 @@ func (d *Daemon) pluginReclaim(_ context.Context, raw json.RawMessage) (any, err
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	epoch := d.plugins.Approvals().ReclaimControl(p.PluginID, p.DeviceID)
 	d.cancelActivePluginCLI(p.PluginID, p.DeviceID)
-	return map[string]uint64{"writerEpoch": epoch}, nil
+	return map[string]bool{"ok": true}, nil
 }
 
 func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		PluginID     string   `json:"pluginId"`
-		Command      string   `json:"command"`
-		Args         []string `json:"args"`
-		JSON         bool     `json:"json"`
-		Stdin        string   `json:"stdin,omitempty"`
-		WorkspaceID  string   `json:"workspaceId,omitempty"`
-		TerminalID   string   `json:"terminalId,omitempty"`
-		Cwd          string   `json:"cwd,omitempty"`
-		DeviceID     string   `json:"deviceId,omitempty"`
-		NeedsApprove bool     `json:"needsApprove,omitempty"`
-		Summary      string   `json:"summary,omitempty"`
+		PluginID    string   `json:"pluginId"`
+		Command     string   `json:"command"`
+		Args        []string `json:"args"`
+		JSON        bool     `json:"json"`
+		Stdin       string   `json:"stdin,omitempty"`
+		WorkspaceID string   `json:"workspaceId,omitempty"`
+		TerminalID  string   `json:"terminalId,omitempty"`
+		Cwd         string   `json:"cwd,omitempty"`
+		DeviceID    string   `json:"deviceId,omitempty"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	needsApprove := p.NeedsApprove
 	deviceID := p.DeviceID
-	summary := p.Summary
+	mutating := false
 	if inst, ok := d.plugins.Registry().Get(p.PluginID); ok &&
-		inst.Manifest.Contributes.DeviceProvider != nil &&
-		inst.Manifest.Contributes.DeviceProvider.SupportsApproveControl {
-		serverNeeds, parsedDev, parsedSummary := pluginCLIRequiresApproval(p.Args)
-		if serverNeeds {
-			needsApprove = true
-		}
+		inst.Manifest.Contributes.DeviceProvider != nil {
+		isWrite, parsedDev := pluginCLIIsMutating(p.Args)
+		mutating = isWrite
 		if deviceID == "" {
 			deviceID = parsedDev
 		}
-		if summary == "" {
-			summary = parsedSummary
-		}
 	}
 	callCtx := ctx
-	var callCancel context.CancelFunc
-	var activeID uint64
-	if needsApprove {
-		if summary == "" {
-			summary = p.Command
-		}
-		var reqID string
-		_, _, err := d.plugins.Approvals().Authorize(
-			ctx,
-			p.PluginID,
-			deviceID,
-			p.TerminalID,
-			summary,
-			d.pluginSubs.hasControlWindow(),
-			func(req plugin.ApprovalRequest) {
-				reqID = req.ID
-				b, _ := json.Marshal(req)
-				d.pluginSubs.broadcast(pluginEventEnvelope{
-					PluginID: p.PluginID,
-					Event:    "approval.request",
-					Params:   b,
-				})
-			},
-		)
-		if reqID != "" {
-			b, _ := json.Marshal(map[string]string{"id": reqID})
-			d.pluginSubs.broadcast(pluginEventEnvelope{
-				PluginID: p.PluginID,
-				Event:    "approval.resolved",
-				Params:   b,
-			})
-		}
-		if err != nil {
-			if errors.Is(err, plugin.ErrNoWindow) {
-				return nil, rpc.Errorf("no_window", "%v", err)
-			}
-			return nil, rpc.Errorf(rpc.CodeConflict, "%v", err)
-		}
+	if mutating {
+		var callCancel context.CancelFunc
 		callCtx, callCancel = context.WithCancel(ctx)
-		activeID = d.registerActivePluginCLI(p.PluginID, deviceID, p.TerminalID, callCancel)
+		activeID := d.registerActivePluginCLI(p.PluginID, deviceID, p.TerminalID, callCancel)
 		defer func() {
 			d.unregisterActivePluginCLI(activeID)
 			callCancel()
@@ -673,7 +591,7 @@ func (d *Daemon) pluginSurfaceViewers(_ context.Context, raw json.RawMessage) (a
 	return map[string]bool{"ok": true}, nil
 }
 
-// pluginSubscribe 为本机桌面窗口提供长连接事件流（替代高频轮询，用于设备状态、审批请求和帧合并唤醒）。
+// pluginSubscribe 为本机桌面窗口提供长连接事件流（替代高频轮询，用于设备状态与帧合并唤醒）。
 func (d *Daemon) pluginSubscribe(ctx context.Context, raw json.RawMessage, conn net.Conn, _ *bufio.Reader) error {
 	var p struct {
 		Desktop *rpc.DesktopIdentity `json:"desktop,omitempty"`
@@ -697,10 +615,8 @@ func (d *Daemon) pluginSubscribe(ctx context.Context, raw json.RawMessage, conn 
 	_ = conn.SetWriteDeadline(time.Time{})
 
 	sub := &pluginSubscriber{
-		canWrite: canWrite,
-		ch:       make(chan pluginEventEnvelope, 64),
-		frames:   plugin.NewFrameCoalescer(),
-		closed:   make(chan struct{}),
+		ch:     make(chan pluginEventEnvelope, 64),
+		frames: plugin.NewFrameCoalescer(),
 	}
 	d.pluginSubs.add(sub)
 	defer d.pluginSubs.remove(sub)

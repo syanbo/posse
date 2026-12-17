@@ -543,43 +543,6 @@ func TestInstallerOfficialSignedAndTarSlip(t *testing.T) {
 	}
 }
 
-func TestApprovalGateSemantics(t *testing.T) {
-	gate := NewApprovalGate()
-
-	// 无控制窗口时必须快速失败返回 ErrNoWindow
-	if _, _, err := gate.Authorize(context.Background(), OfficialIOS, "dev1", "t1", "tap", false, nil); !errors.Is(err, ErrNoWindow) {
-		t.Fatalf("expected ErrNoWindow, got %v", err)
-	}
-
-	// 本会话允许：同终端后续无需再弹，人工点击 ReclaimControl 立即失效
-	notified := make(chan ApprovalRequest, 1)
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := gate.Authorize(context.Background(), OfficialIOS, "dev1", "t1", "tap", true, func(req ApprovalRequest) {
-			notified <- req
-		})
-		done <- err
-	}()
-	req := <-notified
-	if err := gate.Decide(req.ID, ApproveSession); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatalf("Authorize failed: %v", err)
-	}
-	// 同终端直接放行（即使 hasControlWindow=false）
-	if dec, _, err := gate.Authorize(context.Background(), OfficialIOS, "dev1", "t1", "tap2", false, nil); err != nil || dec != ApproveSession {
-		t.Fatalf("expected cached session allow, got (%v, %v)", dec, err)
-	}
-	// 人工点击画布回收控制权后推进 writerEpoch 且撤销会话放行
-	if ep := gate.ReclaimControl(OfficialIOS, "dev1"); ep == 0 {
-		t.Fatalf("expected writerEpoch incremented")
-	}
-	if _, _, err := gate.Authorize(context.Background(), OfficialIOS, "dev1", "t1", "tap3", false, nil); !errors.Is(err, ErrNoWindow) {
-		t.Fatalf("expected session allow cleared after reclaim, got %v", err)
-	}
-}
-
 func writeTestTarGz(t *testing.T, outPath string, files map[string]string) {
 	t.Helper()
 	f, err := os.Create(outPath)
@@ -822,52 +785,12 @@ func TestResolveAndInstallFromURL(t *testing.T) {
 	}
 }
 
-func TestApprovalGateWildcardReclaim(t *testing.T) {
-	gate := NewApprovalGate()
-
-	// 1. 先给不带 -s 的通配设备（deviceID=""）授予本会话放行
-	done := make(chan error, 1)
-	reqCh := make(chan ApprovalRequest, 1)
-	go func() {
-		_, _, err := gate.Authorize(context.Background(), OfficialAndroid, "", "term-1", "tap 100 100", true, func(req ApprovalRequest) {
-			reqCh <- req
-		})
-		done <- err
-	}()
-	req := <-reqCh
-	if err := gate.Decide(req.ID, ApproveSession); err != nil {
-		t.Fatalf("Decide: %v", err)
-	}
-	if err := <-done; err != nil {
-		t.Fatalf("Authorize wildcard session: %v", err)
-	}
-
-	// 2. 人工接管单台设备 SER1 必须同步撤销通配会话放行
-	gate.ReclaimControl(OfficialAndroid, "SER1")
-	if _, _, err := gate.Authorize(context.Background(), OfficialAndroid, "", "term-1", "tap 200 200", false, nil); err != ErrNoWindow {
-		t.Fatalf("expected wildcard sessionAllow to be revoked after single-device reclaim, got err=%v", err)
-	}
-
-	// 3. 对挂起中的通配审批请求，单机接管也必须立即拒绝取消
-	pendingErr := make(chan error, 1)
-	go func() {
-		_, _, err := gate.Authorize(context.Background(), OfficialAndroid, "", "term-2", "tap 300 300", true, func(req ApprovalRequest) {
-			reqCh <- req
-		})
-		pendingErr <- err
-	}()
-	<-reqCh
-	gate.ReclaimControl(OfficialAndroid, "SER1")
-	if err := <-pendingErr; err != ErrApprovalDenied {
-		t.Fatalf("expected pending wildcard request to be denied on reclaim, got %v", err)
-	}
-}
-
 func TestCompareVersionsAndCheckOfficialUpdates(t *testing.T) {
 	if CompareVersions("0.2.0", "0.1.0") <= 0 ||
 		CompareVersions("0.10.0", "0.2.0") <= 0 ||
 		CompareVersions("v0.2.0", "0.2.0") != 0 ||
 		CompareVersions("0.2.0", "0.2.0-rc1") <= 0 ||
+		CompareVersions("0.2.0-rc.10", "0.2.0-rc.2") <= 0 ||
 		CompareVersions("0.1.0", "0.2.0") >= 0 {
 		t.Fatalf("CompareVersions returned unexpected ordering")
 	}
@@ -925,12 +848,13 @@ func TestCompareVersionsAndCheckOfficialUpdates(t *testing.T) {
 		t.Fatalf("expected only android 0.2.0 update, got %+v", updates)
 	}
 
-	// link 本地软链开发版不提示远端覆盖更新
+	// link 本地软链开发版（含未写入 plugins.json 的磁盘符号链接）不提示远端覆盖更新
 	linked := []Installed{
 		{Manifest: Manifest{ID: OfficialAndroid, Version: "0.1.0"}, State: EntryState{Source: "link"}},
+		{Manifest: Manifest{ID: OfficialAndroid, Version: "0.1.0"}, State: EntryState{Source: "local"}, IsSymlink: true},
 	}
 	updatesLinked, err := CheckOfficialUpdates(context.Background(), linked, catalog, pubB64, srv.Client())
 	if err != nil || len(updatesLinked) != 0 {
-		t.Fatalf("expected link plugin skipped, got updates=%+v err=%v", updatesLinked, err)
+		t.Fatalf("expected link/symlink plugin skipped, got updates=%+v err=%v", updatesLinked, err)
 	}
 }

@@ -359,17 +359,50 @@ func TestSurfaceTextClientAndActionGating(t *testing.T) {
 		t.Fatalf("expected bit 22 set when rebootSess is non-nil")
 	}
 	a.pluginDev.rebootSess = nil
+}
 
-	// 验证缺省 -s 的通配审批可匹配任意同插件投屏，且无投屏时由主窗口兜底接管
-	wildReq := plugin.ApprovalRequest{ID: "apr_1", PluginID: plugin.OfficialAndroid, DeviceID: "", Summary: "tap e1"}
-	if !pluginApprovalMatches(wildReq, plugin.OfficialAndroid, "SER1") {
-		t.Fatalf("wildcard approval request should match device surface SER1")
+func TestSnappedPluginSurfacePositionAndToggle(t *testing.T) {
+	wa := mygo.Rectangle{X: 0, Y: 25, Width: 1728, Height: 1055}
+
+	// 1. 常规窗口：紧贴主窗口右缘且顶部对齐
+	x, y := calcSnappedSurfacePos(mygo.Rectangle{X: 100, Y: 80, Width: 1000, Height: 760}, wa, 380, 760)
+	if x != 1100 || y != 80 {
+		t.Fatalf("normal snap pos = (%d,%d), want (1100,80)", x, y)
 	}
-	if a.pluginApprovalCoveredBySurface(wildReq) {
-		t.Fatalf("expected wildcard approval not covered when no surface is open")
+
+	// 2. 主窗口最大化贴近右缘：钳制在工作区右缘内且保持顶部与主窗对齐
+	x2, y2 := calcSnappedSurfacePos(mygo.Rectangle{X: 0, Y: 25, Width: 1728, Height: 1055}, wa, 380, 760)
+	if x2 != 1728-380 || y2 != 25 {
+		t.Fatalf("maximized snap pos = (%d,%d), want (%d,25)", x2, y2, 1728-380)
 	}
-	a.pluginDev.docked = androidSess
-	if !a.pluginApprovalCoveredBySurface(wildReq) {
-		t.Fatalf("expected wildcard approval covered when docked android surface is open")
+
+	// 3. 副屏（负坐标左屏）：仍在副屏工作区内正确对齐
+	leftWA := mygo.Rectangle{X: -1920, Y: 0, Width: 1920, Height: 1080}
+	x3, y3 := calcSnappedSurfacePos(mygo.Rectangle{X: -1800, Y: 40, Width: 1000, Height: 700}, leftWA, 360, 700)
+	if x3 != -800 || y3 != 40 {
+		t.Fatalf("secondary display snap pos = (%d,%d), want (-800,40)", x3, y3)
+	}
+
+	// 4. 解除吸附与重新吸附切换（多窗互斥仅保留一个吸附窗）
+	a := &app{}
+	s1 := &pluginSurfaceSession{pluginID: plugin.OfficialAndroid, deviceID: "ser1"}
+	s2 := &pluginSurfaceSession{pluginID: plugin.OfficialIOS, deviceID: "udid2"}
+	slot1 := &pluginDetachedWindow{snapped: true, sess: s1}
+	slot2 := &pluginDetachedWindow{snapped: false, sess: s2}
+	s1.detachedWin = slot1
+	s2.detachedWin = slot2
+	a.pluginDev.detached = []*pluginDetachedWindow{slot1, slot2}
+
+	a.detachPluginSurface(s1)
+	if slot1.snapped {
+		t.Fatalf("expected detachPluginSurface to unsnap slot1")
+	}
+	a.dockPluginSurface(s1)
+	if !slot1.snapped || slot2.snapped {
+		t.Fatalf("expected slot1 snapped and slot2 unsnapped")
+	}
+	a.dockPluginSurface(s2)
+	if slot1.snapped || !slot2.snapped {
+		t.Fatalf("expected docking slot2 to unsnap slot1")
 	}
 }

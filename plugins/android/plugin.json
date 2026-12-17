@@ -38,8 +38,7 @@
       "platform": "android",
       "title": "Android",
       "icon": "phone",
-      "supportsHotplug": true,
-      "supportsApproveControl": true
+      "supportsHotplug": true
     },
     "settings": [
       {

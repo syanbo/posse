@@ -58,10 +58,9 @@ type runningPlugin struct {
 
 // Manager 负责 possed 侧所有 RPC 插件的按需拉起、空闲休眠、优雅停止、内存聚合与交接锁门禁。
 type Manager struct {
-	reg       *Registry
-	opts      ManagerOptions
-	approvals *ApprovalGate
-	frames    *FrameCoalescer
+	reg    *Registry
+	opts   ManagerOptions
+	frames *FrameCoalescer
 
 	mu       sync.Mutex
 	running  map[string]*runningPlugin
@@ -77,22 +76,20 @@ func NewManager(reg *Registry, opts ManagerOptions) *Manager {
 		opts.Home = reg.Home()
 	}
 	m := &Manager{
-		reg:       reg,
-		opts:      opts,
-		approvals: NewApprovalGate(),
-		frames:    NewFrameCoalescer(),
-		running:   map[string]*runningPlugin{},
-		starting:  map[string]chan struct{}{},
-		lastErr:   map[string]string{},
-		stopCh:    make(chan struct{}),
+		reg:      reg,
+		opts:     opts,
+		frames:   NewFrameCoalescer(),
+		running:  map[string]*runningPlugin{},
+		starting: map[string]chan struct{}{},
+		lastErr:  map[string]string{},
+		stopCh:   make(chan struct{}),
 	}
 	go m.idleLoop()
 	return m
 }
 
-func (m *Manager) Registry() *Registry      { return m.reg }
-func (m *Manager) Approvals() *ApprovalGate { return m.approvals }
-func (m *Manager) Frames() *FrameCoalescer  { return m.frames }
+func (m *Manager) Registry() *Registry     { return m.reg }
+func (m *Manager) Frames() *FrameCoalescer { return m.frames }
 
 // WaitLockReady 在交接启动空档阻塞等待 possed.lock 拿到后再放行插件拉起，防止新旧两代插件并发双开。
 func (m *Manager) WaitLockReady(ctx context.Context) error {

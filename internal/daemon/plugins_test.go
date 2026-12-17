@@ -102,7 +102,7 @@ func TestDaemonPluginRPCAndSubscribe(t *testing.T) {
 	}
 }
 
-func TestPluginCLIRequiresApprovalAndActiveCancel(t *testing.T) {
+func TestPluginCLIIsMutatingAndActiveCancel(t *testing.T) {
 	readOnly := [][]string{
 		nil,
 		{"devices"},
@@ -114,8 +114,8 @@ func TestPluginCLIRequiresApprovalAndActiveCancel(t *testing.T) {
 		{"throttle", "status", "-s", "SER1"},
 	}
 	for _, args := range readOnly {
-		if need, _, _ := pluginCLIRequiresApproval(args); need {
-			t.Fatalf("expected read-only args %v not to require approval", args)
+		if mut, _ := pluginCLIIsMutating(args); mut {
+			t.Fatalf("expected read-only args %v not to be marked mutating", args)
 		}
 	}
 
@@ -132,9 +132,9 @@ func TestPluginCLIRequiresApprovalAndActiveCancel(t *testing.T) {
 		{[]string{"unknown-write-cmd"}, ""},
 	}
 	for _, tc := range mutating {
-		need, dev, summary := pluginCLIRequiresApproval(tc.args)
-		if !need || dev != tc.device || summary == "" {
-			t.Fatalf("pluginCLIRequiresApproval(%v) = (%v, %q, %q), want (true, %q, non-empty)", tc.args, need, dev, summary, tc.device)
+		mut, dev := pluginCLIIsMutating(tc.args)
+		if !mut || dev != tc.device {
+			t.Fatalf("pluginCLIIsMutating(%v) = (%v, %q), want (true, %q)", tc.args, mut, dev, tc.device)
 		}
 	}
 

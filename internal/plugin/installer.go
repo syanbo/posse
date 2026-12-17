@@ -220,7 +220,7 @@ func CompareVersions(a, b string) int {
 			return -1
 		}
 	}
-	// 相同主次修订号时，正式版高于预发布版
+	// 相同主次修订号时，正式版高于预发布版；预发布号按 SemVer 2.0.0 逐段比较（纯数字段按数值比较）。
 	switch {
 	case pa == pb:
 		return 0
@@ -228,11 +228,58 @@ func CompareVersions(a, b string) int {
 		return 1
 	case pb == "":
 		return -1
-	case pa > pb:
-		return 1
 	default:
+		return comparePrerelease(pa, pb)
+	}
+}
+
+func comparePrerelease(a, b string) int {
+	sa := strings.Split(a, ".")
+	sb := strings.Split(b, ".")
+	n := min(len(sa), len(sb))
+	for i := 0; i < n; i++ {
+		if sa[i] == sb[i] {
+			continue
+		}
+		na, erra := strconv.Atoi(sa[i])
+		nb, errb := strconv.Atoi(sb[i])
+		aNum := erra == nil && isAllDigits(sa[i])
+		bNum := errb == nil && isAllDigits(sb[i])
+		switch {
+		case aNum && bNum:
+			if na > nb {
+				return 1
+			}
+			return -1
+		case aNum && !bNum:
+			return -1
+		case !aNum && bNum:
+			return 1
+		case sa[i] > sb[i]:
+			return 1
+		default:
+			return -1
+		}
+	}
+	if len(sa) > len(sb) {
+		return 1
+	}
+	if len(sa) < len(sb) {
 		return -1
 	}
+	return 0
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // FetchOfficialManifest 拉取并 Ed25519 验签官方插件发布清单。
@@ -288,7 +335,7 @@ func CheckOfficialUpdates(ctx context.Context, installed []Installed, catalog []
 	var wg sync.WaitGroup
 
 	for _, p := range installed {
-		if p.State.Source == "link" {
+		if p.State.Source == "link" || p.IsSymlink {
 			continue
 		}
 		entry, ok := byID[p.Manifest.ID]

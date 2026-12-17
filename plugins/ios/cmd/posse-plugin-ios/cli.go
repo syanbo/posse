@@ -230,12 +230,35 @@ func (s *iosPluginServer) resolveIOSPoint(udid string, args []string) (pt image.
 	return image.Pt(x, y), w, h, args[2:], nil
 }
 
-func performIOSTap(sess *iossim.Session, pt image.Point, w, h int, longPress, doubleTap bool) error {
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func performIOSTap(ctx context.Context, sess *iossim.Session, pt image.Point, w, h int, longPress, doubleTap bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	tapOnce := func(hold time.Duration) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := sess.Touch(iossim.TouchDown, pt.X, pt.Y, w, h); err != nil {
 			return err
 		}
-		time.Sleep(hold)
+		if err := sleepCtx(ctx, hold); err != nil {
+			_ = sess.Touch(iossim.TouchUp, pt.X, pt.Y, w, h)
+			return err
+		}
 		return sess.Touch(iossim.TouchUp, pt.X, pt.Y, w, h)
 	}
 	if longPress {
@@ -245,13 +268,18 @@ func performIOSTap(sess *iossim.Session, pt image.Point, w, h int, longPress, do
 		if err := tapOnce(40 * time.Millisecond); err != nil {
 			return err
 		}
-		time.Sleep(70 * time.Millisecond)
+		if err := sleepCtx(ctx, 70*time.Millisecond); err != nil {
+			return err
+		}
 		return tapOnce(40 * time.Millisecond)
 	}
 	return tapOnce(40 * time.Millisecond)
 }
 
-func performIOSSwipe(sess *iossim.Session, x1, y1, x2, y2, w, h, ms int) error {
+func performIOSSwipe(ctx context.Context, sess *iossim.Session, x1, y1, x2, y2, w, h, ms int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if ms < 50 || ms > 3000 {
 		ms = 300
 	}
@@ -263,18 +291,34 @@ func performIOSSwipe(sess *iossim.Session, x1, y1, x2, y2, w, h, ms int) error {
 	if err := sess.Touch(iossim.TouchDown, x1, y1, w, h); err != nil {
 		return err
 	}
+	lastX, lastY := x1, y1
 	for i := 1; i <= steps; i++ {
+		if err := ctx.Err(); err != nil {
+			_ = sess.Touch(iossim.TouchUp, lastX, lastY, w, h)
+			return err
+		}
 		tx := x1 + (x2-x1)*i/steps
 		ty := y1 + (y2-y1)*i/steps
 		if err := sess.Touch(iossim.TouchMove, tx, ty, w, h); err != nil {
 			return err
 		}
-		time.Sleep(stepDelay)
+		lastX, lastY = tx, ty
+		if err := sleepCtx(ctx, stepDelay); err != nil {
+			_ = sess.Touch(iossim.TouchUp, lastX, lastY, w, h)
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		_ = sess.Touch(iossim.TouchUp, lastX, lastY, w, h)
+		return err
 	}
 	return sess.Touch(iossim.TouchUp, x2, y2, w, h)
 }
 
-func performIOSKey(sess *iossim.Session, keyName string) error {
+func performIOSKey(ctx context.Context, sess *iossim.Session, keyName string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	switch strings.ToLower(strings.TrimSpace(keyName)) {
 	case "home":
 		return sess.Button(iossim.ButtonHome)
@@ -290,22 +334,35 @@ func performIOSKey(sess *iossim.Session, keyName string) error {
 }
 
 func performIOSFill(ctx context.Context, sess *iossim.Session, target *image.Point, w, h int, text string, clearFirst, pressEnter bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if target != nil {
-		if err := performIOSTap(sess, *target, w, h, false, false); err != nil {
+		if err := performIOSTap(ctx, sess, *target, w, h, false, false); err != nil {
 			return err
 		}
-		time.Sleep(150 * time.Millisecond)
+		if err := sleepCtx(ctx, 150*time.Millisecond); err != nil {
+			return err
+		}
 	}
 	if clearFirst {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := sess.ReplaceFocusedText(ctx, text); err == nil {
 			if pressEnter {
-				time.Sleep(50 * time.Millisecond)
+				if err := sleepCtx(ctx, 50*time.Millisecond); err != nil {
+					return err
+				}
 				return sess.Key(iossim.HIDKeyEnter)
 			}
 			return nil
 		}
 	}
 	if text != "" {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		usedHID, err := sess.TypeTextFast(text)
 		if err != nil {
 			return err
@@ -317,7 +374,9 @@ func performIOSFill(ctx context.Context, sess *iossim.Session, target *image.Poi
 		}
 	}
 	if pressEnter {
-		time.Sleep(50 * time.Millisecond)
+		if err := sleepCtx(ctx, 50*time.Millisecond); err != nil {
+			return err
+		}
 		return sess.Key(iossim.HIDKeyEnter)
 	}
 	return nil
@@ -373,10 +432,12 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 	}
 
 	postObserve := func(udid string, useOCR, noObserve bool) any {
-		if noObserve {
+		if noObserve || ctx.Err() != nil {
 			return nil
 		}
-		time.Sleep(180 * time.Millisecond)
+		if err := sleepCtx(ctx, 180*time.Millisecond); err != nil {
+			return nil
+		}
 		if f, _, err := s.observeIOS(ctx, tc, udid, useOCR, deviceui.FilterOptions{}); err == nil {
 			return f
 		}
@@ -585,7 +646,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			if rw > 0 && rh > 0 {
 				w, h = rw, rh
 			}
-			return performIOSTap(sess, pt, w, h, longPress, doubleTap)
+			return performIOSTap(ctx, sess, pt, w, h, longPress, doubleTap)
 		}); err != nil {
 			return fail(err)
 		}
@@ -647,7 +708,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			} else {
 				return errors.New("usage: posse ios swipe <x1 y1 x2 y2 | up|down|left|right> [--ms 300]")
 			}
-			return performIOSSwipe(sess, x1, y1, x2, y2, w, h, ms)
+			return performIOSSwipe(ctx, sess, x1, y1, x2, y2, w, h, ms)
 		}); err != nil {
 			return fail(err)
 		}
@@ -759,7 +820,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			return fail(err)
 		}
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, _, _ int) error {
-			return performIOSKey(sess, pos[0])
+			return performIOSKey(ctx, sess, pos[0])
 		}); err != nil {
 			return fail(err)
 		}
@@ -893,6 +954,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
 			for idx, st := range steps {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				switch strings.ToLower(st.Action) {
 				case "tap":
 					var pt image.Point
@@ -909,7 +973,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 					} else {
 						pt = image.Pt(st.X, st.Y)
 					}
-					if err := performIOSTap(sess, pt, tw, th, st.Long, st.Double); err != nil {
+					if err := performIOSTap(ctx, sess, pt, tw, th, st.Long, st.Double); err != nil {
 						return fmt.Errorf("step %d (tap): %w", idx, err)
 					}
 				case "swipe":
@@ -921,7 +985,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 							return fmt.Errorf("step %d (swipe): unknown direction %q", idx, st.Direction)
 						}
 					}
-					if err := performIOSSwipe(sess, x1, y1, x2, y2, w, h, st.Duration); err != nil {
+					if err := performIOSSwipe(ctx, sess, x1, y1, x2, y2, w, h, st.Duration); err != nil {
 						return fmt.Errorf("step %d (swipe): %w", idx, err)
 					}
 				case "fill":
@@ -945,13 +1009,15 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 						return fmt.Errorf("step %d (fill): %w", idx, err)
 					}
 				case "key":
-					if err := performIOSKey(sess, st.Key); err != nil {
+					if err := performIOSKey(ctx, sess, st.Key); err != nil {
 						return fmt.Errorf("step %d (key): %w", idx, err)
 					}
 				case "sleep":
 					d := time.Duration(st.SleepMs) * time.Millisecond
 					if d > 0 {
-						time.Sleep(min(d, 10*time.Second))
+						if err := sleepCtx(ctx, min(d, 10*time.Second)); err != nil {
+							return err
+						}
 					}
 				case "wait":
 					timeout := time.Duration(st.TimeoutMs) * time.Millisecond
@@ -970,7 +1036,13 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 					}
 					deadline := time.Now().Add(timeout)
 					for {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
 						_, obs, err := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{})
+						if err != nil && ctx.Err() != nil {
+							return ctx.Err()
+						}
 						if err == nil && obs != nil {
 							if wantPresent && deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
 								break
@@ -984,7 +1056,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 						if time.Now().After(deadline) {
 							return fmt.Errorf("step %d (wait): timed out waiting for %q", idx, spec)
 						}
-						time.Sleep(300 * time.Millisecond)
+						if err := sleepCtx(ctx, 300*time.Millisecond); err != nil {
+							return err
+						}
 					}
 				default:
 					return fmt.Errorf("step %d: unknown action %q", idx, st.Action)
@@ -992,6 +1066,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			}
 			return nil
 		}); err != nil {
+			return fail(err)
+		}
+		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
 		obs := postObserve(dev.UDID, useOCR, noObserve)

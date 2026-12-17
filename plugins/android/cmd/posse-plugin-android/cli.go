@@ -216,15 +216,41 @@ func (s *androidPluginServer) mapPhysicalToSurface(ctx context.Context, dev andr
 	return sx, sy, fw, fh, true
 }
 
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (s *androidPluginServer) performAndroidTap(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, pt image.Point, longPress, doubleTap bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if surf := s.findSurfaceBySerial(dev.Serial); surf != nil {
 		if sx, sy, sw, sh, ok := s.mapPhysicalToSurface(ctx, dev, surf, pt.X, pt.Y); ok {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			s.notifyCursor(plugin.SurfaceCursor{SessionID: surf.id, Kind: "tap", X1: sx, Y1: sy, Width: sw, Height: sh})
 			tapOnce := func(hold time.Duration) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				if err := surf.sess.Touch(androidmirror.Down, sx, sy, sw, sh); err != nil {
 					return err
 				}
-				time.Sleep(hold)
+				if err := sleepCtx(ctx, hold); err != nil {
+					_ = surf.sess.Touch(androidmirror.Cancel, sx, sy, sw, sh)
+					return err
+				}
 				return surf.sess.Touch(androidmirror.Up, sx, sy, sw, sh)
 			}
 			if longPress {
@@ -234,11 +260,16 @@ func (s *androidPluginServer) performAndroidTap(ctx context.Context, cli android
 				if err := tapOnce(35 * time.Millisecond); err != nil {
 					return err
 				}
-				time.Sleep(80 * time.Millisecond)
+				if err := sleepCtx(ctx, 80*time.Millisecond); err != nil {
+					return err
+				}
 				return tapOnce(35 * time.Millisecond)
 			}
 			return tapOnce(35 * time.Millisecond)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if longPress {
 		_, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "swipe",
@@ -249,7 +280,9 @@ func (s *androidPluginServer) performAndroidTap(ctx context.Context, cli android
 		if _, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "tap", strconv.Itoa(pt.X), strconv.Itoa(pt.Y)); err != nil {
 			return err
 		}
-		time.Sleep(80 * time.Millisecond)
+		if err := sleepCtx(ctx, 80*time.Millisecond); err != nil {
+			return err
+		}
 		_, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "tap", strconv.Itoa(pt.X), strconv.Itoa(pt.Y))
 		return err
 	}
@@ -258,6 +291,9 @@ func (s *androidPluginServer) performAndroidTap(ctx context.Context, cli android
 }
 
 func (s *androidPluginServer) performAndroidSwipe(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, x1, y1, x2, y2, ms int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if ms < 50 || ms > 3000 {
 		ms = 300
 	}
@@ -265,6 +301,9 @@ func (s *androidPluginServer) performAndroidSwipe(ctx context.Context, cli andro
 		sx1, sy1, sw, sh, ok1 := s.mapPhysicalToSurface(ctx, dev, surf, x1, y1)
 		sx2, sy2, _, _, ok2 := s.mapPhysicalToSurface(ctx, dev, surf, x2, y2)
 		if ok1 && ok2 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			s.notifyCursor(plugin.SurfaceCursor{SessionID: surf.id, Kind: "swipe", X1: sx1, Y1: sy1, X2: sx2, Y2: sy2, Width: sw, Height: sh, DurationMs: ms})
 			if err := surf.sess.Touch(androidmirror.Down, sx1, sy1, sw, sh); err != nil {
 				return err
@@ -272,16 +311,19 @@ func (s *androidPluginServer) performAndroidSwipe(ctx context.Context, cli andro
 			steps := max(4, min(24, ms/16))
 			stepDur := time.Duration(ms/steps) * time.Millisecond
 			for i := 1; i <= steps; i++ {
-				if ctx.Err() != nil {
+				if err := sleepCtx(ctx, stepDur); err != nil {
 					_ = surf.sess.Touch(androidmirror.Cancel, sx1, sy1, sw, sh)
-					return ctx.Err()
+					return err
 				}
-				time.Sleep(stepDur)
 				cx := sx1 + ((sx2 - sx1) * i / steps)
 				cy := sy1 + ((sy2 - sy1) * i / steps)
 				if err := surf.sess.Touch(androidmirror.Move, cx, cy, sw, sh); err != nil {
 					return err
 				}
+			}
+			if err := ctx.Err(); err != nil {
+				_ = surf.sess.Touch(androidmirror.Cancel, sx2, sy2, sw, sh)
+				return err
 			}
 			return surf.sess.Touch(androidmirror.Up, sx2, sy2, sw, sh)
 		}
@@ -292,9 +334,15 @@ func (s *androidPluginServer) performAndroidSwipe(ctx context.Context, cli andro
 }
 
 func (s *androidPluginServer) performAndroidKey(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, keyName string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	code, ok := parseAndroidKeyCode(keyName)
 	if !ok {
 		return fmt.Errorf("unknown Android key %q", keyName)
+	}
+	if code == 224 {
+		return s.wakeAndroidDevice(ctx, cli, dev.Serial, s.findSurfaceBySerial(dev.Serial))
 	}
 	if surf := s.findSurfaceBySerial(dev.Serial); surf != nil && surf.sess != nil {
 		if err := surf.sess.Key(code); err == nil {
@@ -306,19 +354,32 @@ func (s *androidPluginServer) performAndroidKey(ctx context.Context, cli android
 }
 
 func (s *androidPluginServer) performAndroidFill(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, target *image.Point, text string, clearFirst, pressEnter bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if target != nil {
 		if err := s.performAndroidTap(ctx, cli, dev, *target, false, false); err != nil {
 			return err
 		}
-		time.Sleep(150 * time.Millisecond)
+		if err := sleepCtx(ctx, 150*time.Millisecond); err != nil {
+			return err
+		}
 	}
 	if clearFirst {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// Ctrl+A + Backspace 清空焦点输入框
 		_, _ = cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "keycombination", "113", "29")
 		_, _ = cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "keyevent", "67")
-		time.Sleep(80 * time.Millisecond)
+		if err := sleepCtx(ctx, 80*time.Millisecond); err != nil {
+			return err
+		}
 	}
 	if text != "" {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if surf := s.findSurfaceBySerial(dev.Serial); surf != nil && surf.sess != nil {
 			if err := s.pasteTextToSurface(surf, text, true); err != nil {
 				return err
@@ -344,7 +405,9 @@ func (s *androidPluginServer) performAndroidFill(ctx context.Context, cli androi
 		}
 	}
 	if pressEnter {
-		time.Sleep(60 * time.Millisecond)
+		if err := sleepCtx(ctx, 60*time.Millisecond); err != nil {
+			return err
+		}
 		return s.performAndroidKey(ctx, cli, dev, "enter")
 	}
 	return nil
@@ -528,10 +591,12 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 	}
 
 	postObserve := func(dev androiddevice.Device, noObserve bool) any {
-		if noObserve {
+		if noObserve || ctx.Err() != nil {
 			return nil
 		}
-		time.Sleep(180 * time.Millisecond)
+		if err := sleepCtx(ctx, 180*time.Millisecond); err != nil {
+			return nil
+		}
 		if f, _, err := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{}); err == nil {
 			return f
 		}
@@ -965,6 +1030,9 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 			return fail(err)
 		}
 		for idx, st := range steps {
+			if err := ctx.Err(); err != nil {
+				return fail(err)
+			}
 			switch strings.ToLower(st.Action) {
 			case "tap":
 				var pt image.Point
@@ -1016,7 +1084,9 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 			case "sleep":
 				d := time.Duration(st.SleepMs) * time.Millisecond
 				if d > 0 {
-					time.Sleep(min(d, 10*time.Second))
+					if err := sleepCtx(ctx, min(d, 10*time.Second)); err != nil {
+						return fail(err)
+					}
 				}
 			case "wait":
 				timeout := time.Duration(st.TimeoutMs) * time.Millisecond
@@ -1035,7 +1105,13 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				}
 				deadline := time.Now().Add(timeout)
 				for {
+					if err := ctx.Err(); err != nil {
+						return fail(err)
+					}
 					_, obs, err := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+					if err != nil && ctx.Err() != nil {
+						return fail(ctx.Err())
+					}
 					if err == nil && obs != nil {
 						if wantPresent && deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
 							break
@@ -1049,11 +1125,16 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 					if time.Now().After(deadline) {
 						return fail(fmt.Errorf("step %d (wait): timed out waiting for %q", idx, spec))
 					}
-					time.Sleep(250 * time.Millisecond)
+					if err := sleepCtx(ctx, 250*time.Millisecond); err != nil {
+						return fail(err)
+					}
 				}
 			default:
 				return fail(fmt.Errorf("step %d: unknown action %q", idx, st.Action))
 			}
+		}
+		if err := ctx.Err(); err != nil {
+			return fail(err)
 		}
 		obs := postObserve(dev, noObserve)
 		return emit(map[string]any{"steps": len(steps), "observation": obs}, func() {
@@ -1463,6 +1544,9 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				if i+1 < len(rest) {
 					i++
 					upstream = rest[i]
+					if strings.TrimSpace(upstream) != "" {
+						hasCustom = true
+					}
 				}
 			case "--offline":
 				offline = true

@@ -89,7 +89,7 @@ func (p Profile) Normalize() (Profile, error) {
 	if p.Preset == "" {
 		if p.Offline {
 			p.Preset = PresetOffline
-		} else if p.DownKBps == 0 && p.UpKBps == 0 && p.LatencyMs == 0 && p.JitterMs == 0 && p.DropPct == 0 {
+		} else if p.DownKBps == 0 && p.UpKBps == 0 && p.LatencyMs == 0 && p.JitterMs == 0 && p.DropPct == 0 && strings.TrimSpace(p.Upstream) == "" {
 			p.Preset = PresetOff
 		} else {
 			p.Preset = PresetCustom
@@ -149,11 +149,31 @@ func (p Profile) Normalize() (Profile, error) {
 	return p, nil
 }
 
-// tokenBucket 是按动态速率工作的纯 Go 字节令牌桶，用于平滑限速且支持运行中热改速率。
+// tokenBucket 是按动态速率工作的纯 Go 字节令牌桶，通过预约未来时刻保证单连接与多并发连接总吞吐贴合配置速率。
 type tokenBucket struct {
 	mu       sync.Mutex
 	tokens   float64
 	lastTick time.Time
+	lastKbps int
+}
+
+func (b *tokenBucket) onRateChange(newKbps int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if newKbps <= 0 {
+		b.lastTick = time.Time{}
+		b.tokens = 0
+		b.lastKbps = 0
+		return
+	}
+	now := time.Now()
+	// 热更新调高带宽时，按比例缩放尚未消耗完的旧低速预约时间，避免切高速后仍被旧债务阻塞。
+	if b.lastKbps > 0 && newKbps > b.lastKbps && b.lastTick.After(now) {
+		remain := b.lastTick.Sub(now)
+		scaled := time.Duration(float64(remain) * float64(b.lastKbps) / float64(newKbps))
+		b.lastTick = now.Add(scaled)
+	}
+	b.lastKbps = newKbps
 }
 
 func (b *tokenBucket) wait(ctx context.Context, bytes int, kbps int) error {
@@ -169,9 +189,16 @@ func (b *tokenBucket) wait(ctx context.Context, bytes int, kbps int) error {
 	if b.lastTick.IsZero() {
 		b.lastTick = now
 		b.tokens = burst
+		b.lastKbps = kbps
 	} else {
-		elapsed := now.Sub(b.lastTick).Seconds()
-		if elapsed > 0 {
+		if b.lastKbps > 0 && kbps > b.lastKbps && b.lastTick.After(now) {
+			remain := b.lastTick.Sub(now)
+			scaled := time.Duration(float64(remain) * float64(b.lastKbps) / float64(kbps))
+			b.lastTick = now.Add(scaled)
+		}
+		b.lastKbps = kbps
+		if now.After(b.lastTick) {
+			elapsed := now.Sub(b.lastTick).Seconds()
 			b.tokens = min(burst, b.tokens+elapsed*rate)
 			b.lastTick = now
 		}
@@ -183,12 +210,21 @@ func (b *tokenBucket) wait(ctx context.Context, bytes int, kbps int) error {
 	}
 	deficit := need - b.tokens
 	b.tokens = 0
-	b.lastTick = now
+	waitFrom := b.lastTick
+	if now.After(waitFrom) {
+		waitFrom = now
+	}
+	dur := time.Duration(deficit / rate * float64(time.Second))
+	if dur < time.Millisecond {
+		dur = time.Millisecond
+	}
+	readyAt := waitFrom.Add(dur)
+	b.lastTick = readyAt
+	waitDur := readyAt.Sub(now)
 	b.mu.Unlock()
 
-	waitDur := time.Duration(deficit / rate * float64(time.Second))
-	if waitDur < time.Millisecond {
-		waitDur = time.Millisecond
+	if waitDur <= 0 {
+		return nil
 	}
 	timer := time.NewTimer(waitDur)
 	defer timer.Stop()
@@ -219,15 +255,15 @@ type ProxyServer struct {
 	downBytes atomic.Int64
 	upBytes   atomic.Int64
 
-	rateMu       sync.Mutex
-	lastRateAt   time.Time
-	lastDown     int64
-	lastUp       int64
-	downRateBps  int64
-	upRateBps    int64
-	activeConns  atomic.Int64
-	httpClient   *http.Client
-	closeOnce    sync.Once
+	rateMu      sync.Mutex
+	lastRateAt  time.Time
+	lastDown    int64
+	lastUp      int64
+	downRateBps int64
+	upRateBps   int64
+	activeConns atomic.Int64
+	httpClient  *http.Client
+	closeOnce   sync.Once
 }
 
 // NewProxyServer 在本机回环地址启动弱网代理。
@@ -251,12 +287,12 @@ func NewProxyServer(profile Profile) (*ProxyServer, error) {
 		lastRateAt: time.Now(),
 		httpClient: &http.Client{
 			Transport: &http.Transport{
-				Proxy:               nil,
-				DialContext:         (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-				ForceAttemptHTTP2:   false,
-				MaxIdleConns:        32,
-				IdleConnTimeout:     30 * time.Second,
-				DisableCompression:  true,
+				Proxy:              nil,
+				DialContext:        (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				ForceAttemptHTTP2:  false,
+				MaxIdleConns:       32,
+				IdleConnTimeout:    30 * time.Second,
+				DisableCompression: true,
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
@@ -284,6 +320,8 @@ func (s *ProxyServer) SetProfile(profile Profile) error {
 	s.mu.Lock()
 	s.profile = norm
 	s.mu.Unlock()
+	s.downBucket.onRateChange(norm.DownKBps)
+	s.upBucket.onRateChange(norm.UpKBps)
 	return nil
 }
 
@@ -490,6 +528,10 @@ func (s *ProxyServer) dialTarget(target string) (net.Conn, error) {
 	return dialer.DialContext(s.ctx, "tcp", target)
 }
 
+type closeWriter interface {
+	CloseWrite() error
+}
+
 type bufferedConn struct {
 	net.Conn
 	r *bufio.Reader
@@ -499,13 +541,20 @@ func (bc *bufferedConn) Read(p []byte) (int, error) {
 	return bc.r.Read(p)
 }
 
+func (bc *bufferedConn) CloseWrite() error {
+	if cw, ok := bc.Conn.(closeWriter); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
 func (s *ProxyServer) handleConnect(client net.Conn, clientReader *bufio.Reader, target string) {
 	if !strings.Contains(target, ":") {
 		target += ":443"
 	}
 	remote, err := s.dialTarget(target)
 	if err != nil {
-		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
 	s.trackConn(remote)
@@ -523,17 +572,29 @@ func (s *ProxyServer) handleConnect(client net.Conn, clientReader *bufio.Reader,
 	// 上行：手机 -> 目标服务器
 	go func() {
 		defer wg.Done()
-		_ = s.throttledCopy(remote, clientReader, false)
-		if tc, ok := remote.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		if err := s.throttledCopy(remote, clientReader, false); err != nil {
+			_ = remote.Close()
+			_ = client.Close()
+			return
+		}
+		if cw, ok := remote.(closeWriter); ok {
+			_ = cw.CloseWrite()
+		} else {
+			_ = remote.Close()
 		}
 	}()
 	// 下行：目标服务器 -> 手机
 	go func() {
 		defer wg.Done()
-		_ = s.throttledCopy(client, remote, true)
-		if tc, ok := client.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		if err := s.throttledCopy(client, remote, true); err != nil {
+			_ = client.Close()
+			_ = remote.Close()
+			return
+		}
+		if cw, ok := client.(closeWriter); ok {
+			_ = cw.CloseWrite()
+		} else {
+			_ = client.Close()
 		}
 	}()
 	wg.Wait()
@@ -549,12 +610,13 @@ func (s *ProxyServer) handleHTTP(client net.Conn, br *bufio.Reader, req *http.Re
 		if shouldDrop(p.DropPct) {
 			return
 		}
+		var keepAlive bool
 		if p.Upstream != "" {
-			s.forwardHTTPViaUpstream(client, req, p.Upstream)
+			keepAlive = s.forwardHTTPViaUpstream(client, req, p.Upstream)
 		} else {
-			s.forwardHTTPDirect(client, req)
+			keepAlive = s.forwardHTTPDirect(client, req)
 		}
-		if req.Close {
+		if !keepAlive || req.Close {
 			return
 		}
 		var err error
@@ -569,7 +631,7 @@ func (s *ProxyServer) handleHTTP(client net.Conn, br *bufio.Reader, req *http.Re
 	}
 }
 
-func (s *ProxyServer) forwardHTTPDirect(client net.Conn, req *http.Request) {
+func (s *ProxyServer) forwardHTTPDirect(client net.Conn, req *http.Request) bool {
 	outReq := req.Clone(s.ctx)
 	outReq.RequestURI = ""
 	if outReq.URL.Scheme == "" {
@@ -588,8 +650,8 @@ func (s *ProxyServer) forwardHTTPDirect(client net.Conn, req *http.Request) {
 	}
 	resp, err := s.httpClient.Do(outReq)
 	if err != nil {
-		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-		return
+		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		return false
 	}
 	defer resp.Body.Close()
 
@@ -598,15 +660,18 @@ func (s *ProxyServer) forwardHTTPDirect(client net.Conn, req *http.Request) {
 		server:     s,
 		down:       true,
 	}
-	_ = resp.Write(client)
+	if err := resp.Write(client); err != nil {
+		return false
+	}
+	return !req.Close && !resp.Close
 }
 
-func (s *ProxyServer) forwardHTTPViaUpstream(client net.Conn, req *http.Request, upstream string) {
+func (s *ProxyServer) forwardHTTPViaUpstream(client net.Conn, req *http.Request, upstream string) bool {
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	upConn, err := dialer.DialContext(s.ctx, "tcp", upstream)
 	if err != nil {
-		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-		return
+		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		return false
 	}
 	s.trackConn(upConn)
 	defer func() {
@@ -621,12 +686,13 @@ func (s *ProxyServer) forwardHTTPViaUpstream(client net.Conn, req *http.Request,
 		}
 	}
 	if err := req.WriteProxy(upConn); err != nil {
-		return
+		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		return false
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(upConn), req)
 	if err != nil {
-		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-		return
+		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		return false
 	}
 	defer resp.Body.Close()
 	resp.Body = &throttledReadCloser{
@@ -634,7 +700,10 @@ func (s *ProxyServer) forwardHTTPViaUpstream(client net.Conn, req *http.Request,
 		server:     s,
 		down:       true,
 	}
-	_ = resp.Write(client)
+	if err := resp.Write(client); err != nil {
+		return false
+	}
+	return !req.Close && !resp.Close
 }
 
 type throttledReadCloser struct {
@@ -710,11 +779,11 @@ type BackupStore interface {
 }
 
 type activeDevice struct {
-	serial      string
-	managedID   string
-	server      *ProxyServer
-	prevProxy   string
-	fromCLI     bool
+	serial    string
+	managedID string
+	server    *ProxyServer
+	prevProxy string
+	fromCLI   bool
 }
 
 // Manager 管理每台已连接 Android 设备的独立弱网代理实例与 adb reverse 生命周期。
@@ -854,7 +923,11 @@ func (m *Manager) stopLocked(ctx context.Context, bridge androiddevice.Bridge, s
 	if bridge == nil {
 		return nil
 	}
-	restoreCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// 一旦已摘除本地代理，即使调用方 ctx 被取消（例如人工接管或超时）也必须完整还原手机全局代理，避免设备断网。
+	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	errProxy := writeDeviceGlobalProxy(restoreCtx, bridge, serial, dev.prevProxy)
 	_, _ = bridge.DeviceCommand(restoreCtx, serial, "reverse", "--remove", fmt.Sprintf("tcp:%d", dev.server.Port()))
@@ -882,6 +955,8 @@ func (m *Manager) ReconcileDevice(ctx context.Context, bridge androiddevice.Brid
 	if bridge == nil || serial == "" || managedID == "" || m.store == nil {
 		return
 	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 	m.mu.Lock()
 	_, active := m.devices[serial]
 	m.mu.Unlock()

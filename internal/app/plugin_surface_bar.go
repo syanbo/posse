@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -25,6 +26,21 @@ func deviceRightRailWidth() float32  { return sz(42) }
 func deviceRailButtonBox() float32   { return sz(34) }
 func deviceRailIconSize() float32    { return navigationIcon() }
 func deviceStatusBarHeight() float32 { return sz(28) }
+
+func isValidUpstreamProxy(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "http://"), "https://")
+	s = strings.TrimSuffix(s, "/")
+	host, portStr, err := net.SplitHostPort(s)
+	if err != nil || host == "" {
+		return false
+	}
+	port, err := strconv.Atoi(portStr)
+	return err == nil && port >= 1 && port <= 65535
+}
 
 // surfaceHasAction 判断插件在 surface.open 返回的工具栏里是否声明了指定动作 ID。
 func surfaceHasAction(res plugin.SurfaceOpenResult, id string) bool {
@@ -496,10 +512,14 @@ func (a *app) drawThrottlePopoverContent(s *pluginSurfaceSession) {
 			return
 		}
 		s.throttleCustomOpen = false
+		up := strings.TrimSpace(s.throttleUpProxySig.Peek())
+		if !isValidUpstreamProxy(up) {
+			up = s.throttleUpstream
+		}
 		owner.invokeSurfaceActionWithPayload(s, "throttle", map[string]any{
 			"action":   "set",
 			"preset":   id,
-			"upstream": strings.TrimSpace(s.throttleUpProxySig.Peek()),
+			"upstream": up,
 		})
 		s.bumpState(owner)
 	}

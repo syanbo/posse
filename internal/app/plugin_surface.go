@@ -86,13 +86,40 @@ type pluginDeviceState struct {
 }
 
 type pluginDetachedWindow struct {
-	win        *mygo.Window
-	shown      bool
-	focused    bool
-	closing    bool
-	hiddenBySS bool
-	sess       *pluginSurfaceSession
-	sysMenu    sysMenu
+	win             *mygo.Window
+	shown           bool
+	focused         bool
+	closing         bool
+	hiddenBySS      bool
+	snapped         bool
+	ignoreMoveMu    sync.Mutex
+	ignoreMoveUntil time.Time
+	lastBoundsW     int
+	lastBoundsH     int
+	sess            *pluginSurfaceSession
+	sysMenu         sysMenu
+}
+
+func (slot *pluginDetachedWindow) markIgnoreMove(d time.Duration) {
+	if slot == nil {
+		return
+	}
+	slot.ignoreMoveMu.Lock()
+	until := time.Now().Add(d)
+	if until.After(slot.ignoreMoveUntil) {
+		slot.ignoreMoveUntil = until
+	}
+	slot.ignoreMoveMu.Unlock()
+}
+
+func (slot *pluginDetachedWindow) isIgnoringMove() bool {
+	if slot == nil {
+		return false
+	}
+	slot.ignoreMoveMu.Lock()
+	ignoring := time.Now().Before(slot.ignoreMoveUntil)
+	slot.ignoreMoveMu.Unlock()
+	return ignoring
 }
 
 type pluginCapturePreview struct {
@@ -963,6 +990,9 @@ func (a *app) openPluginSurface(dev plugin.DeviceInfo) {
 		if existing.detachedWin != nil && existing.detachedWin.win != nil {
 			if !owner.screenSaverBlocking() {
 				existing.detachedWin.hiddenBySS = false
+				if existing.detachedWin.snapped {
+					owner.positionSnappedWindow(existing.detachedWin)
+				}
 				existing.detachedWin.win.Show()
 				existing.detachedWin.win.Focus()
 			} else if !existing.detachedWin.win.IsVisible() || existing.detachedWin.win.IsMinimized() {
@@ -977,6 +1007,13 @@ func (a *app) openPluginSurface(dev plugin.DeviceInfo) {
 	st := &owner.pluginDev
 	if st.docked != nil {
 		owner.closePluginSurface(st.docked)
+	}
+	// 磁吸外挂槽默认保持单台设备，避免切换设备时在主窗口右缘叠出多个完全重叠的窗口；
+	// 已被用户拖出或拆分的自由独立窗不受影响。
+	if owner.win != nil {
+		if prevSnapped := owner.findSnappedPluginSurface(); prevSnapped != nil && prevSnapped.sess != nil {
+			owner.closePluginSurface(prevSnapped.sess)
+		}
 	}
 
 	stateKey := dev.StateKey
@@ -993,10 +1030,14 @@ func (a *app) openPluginSurface(dev plugin.DeviceInfo) {
 		cancel:     cancel,
 		loading:    true,
 	}
-	st.mu.Lock()
-	st.docked = sess
-	st.mu.Unlock()
-	owner.invalidateWin(owner.win)
+	if owner.win != nil {
+		owner.openPluginSurfaceWindow(sess, true)
+	} else {
+		st.mu.Lock()
+		st.docked = sess
+		st.mu.Unlock()
+		owner.invalidateWin(owner.win)
+	}
 
 	owner.connectPluginSurface(ctx, sess)
 }
@@ -1143,6 +1184,11 @@ func (a *app) connectPluginSurface(ctx context.Context, sess *pluginSurfaceSessi
 			sess.touchFeedback = res.TouchFeedback
 			sess.showDeviceTouches = res.ShowDeviceTouches
 			sess.proxyActive = res.ProxyActive
+			sess.throttleActive = false
+			sess.throttlePreset = ""
+			sess.throttleDownRate = 0
+			sess.throttleUpRate = 0
+			sess.throttleConns = 0
 			sess.encoderName = res.EncoderName
 			sess.settingsNeedReconnect = false
 			sess.qualityFallback = ""
@@ -1342,10 +1388,16 @@ func (a *app) fitPluginSurfaceWindow(s *pluginSurfaceSession, forceResize bool) 
 			targetW = 240
 			targetH = int(math.Round((float64(targetW)-chromeW)*float64(fh)/float64(fw) + chromeH))
 		}
-		targetH = min(max(targetH, 320), 1100)
+		targetH = min(max(targetH, 360), 1100)
 		s.fittedFrameW, s.fittedFrameH = fw, fh
+		s.detachedWin.markIgnoreMove(220 * time.Millisecond)
 		win.SetContentSize(targetW, targetH)
 		win.SetAspectRatio(float64(targetW) / float64(targetH))
+		b := win.Bounds()
+		s.detachedWin.lastBoundsW, s.detachedWin.lastBoundsH = b.Width, b.Height
+		if s.detachedWin.snapped {
+			owner.positionSnappedWindow(s.detachedWin)
+		}
 		return
 	}
 
@@ -1364,170 +1416,404 @@ func (a *app) fitPluginSurfaceWindow(s *pluginSurfaceSession, forceResize bool) 
 	owner.markLayoutDirty()
 }
 
-func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
+const (
+	surfaceSnapGap        = 0  // 紧贴 Posse 主窗口右缘，顶部对齐
+	surfaceUnsnapDistance = 36 // 拖动吸附窗标题栏离开锚点超过此距离时自动解除吸附
+	surfaceResnapDistance = 24 // 自由独立窗松手落在主窗口右缘此距离内时自动磁吸贴合
+)
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// calcSnappedSurfacePos 计算吸附在主窗口右外侧、顶部对齐的目标窗口左上角坐标，并钳制在当前屏幕工作区内。
+func calcSnappedSurfacePos(mainBounds, workArea mygo.Rectangle, winW, winH int) (int, int) {
+	x := mainBounds.X + mainBounds.Width + surfaceSnapGap
+	y := mainBounds.Y
+	if workArea.Width > 0 && workArea.Height > 0 {
+		// 主窗口靠近屏幕右缘或最大化时，贴齐工作区右缘且仍保持顶部与主窗齐平，避免跑到屏幕外。
+		maxX := workArea.X + workArea.Width - winW
+		if x > maxX {
+			x = max(workArea.X, maxX)
+		}
+		if x < workArea.X {
+			x = workArea.X
+		}
+		maxY := workArea.Y + workArea.Height - winH
+		if y > maxY {
+			y = maxY
+		}
+		if y < workArea.Y {
+			y = workArea.Y
+		}
+	}
+	return x, y
+}
+
+func (a *app) displayWorkArea(bounds mygo.Rectangle) mygo.Rectangle {
+	if bounds.Width <= 0 || bounds.Height <= 0 {
+		return mygo.Screen.PrimaryDisplay().WorkArea
+	}
+	d := mygo.Screen.DisplayMatching(bounds)
+	if d.WorkArea.Width > 0 && d.WorkArea.Height > 0 {
+		return d.WorkArea
+	}
+	return mygo.Screen.PrimaryDisplay().WorkArea
+}
+
+func (a *app) findSnappedPluginSurface() *pluginDetachedWindow {
 	owner := a.windowOwner()
-	st := &owner.pluginDev
-	if s == nil || s.detached() || st.docked != s {
+	owner.pluginDev.mu.Lock()
+	defer owner.pluginDev.mu.Unlock()
+	for _, slot := range owner.pluginDev.detached {
+		if slot != nil && slot.snapped && !slot.closing {
+			return slot
+		}
+	}
+	return nil
+}
+
+func (a *app) positionSnappedWindow(slot *pluginDetachedWindow) {
+	owner := a.windowOwner()
+	if slot == nil || !slot.snapped || slot.closing || slot.win == nil || owner.win == nil {
 		return
 	}
-	slot := &pluginDetachedWindow{shown: true, sess: s}
+	if !owner.win.IsVisible() || owner.win.IsMinimized() {
+		return
+	}
+	mainB := owner.win.Bounds()
+	if mainB.Width <= 0 || mainB.Height <= 0 {
+		return
+	}
+	curB := slot.win.Bounds()
+	w, h := curB.Width, curB.Height
+	if w <= 0 || h <= 0 {
+		w, h = slot.win.ContentSize()
+	}
+	x, y := calcSnappedSurfacePos(mainB, owner.displayWorkArea(mainB), w, h)
+	slot.lastBoundsW, slot.lastBoundsH = curB.Width, curB.Height
+	if curB.X == x && curB.Y == y {
+		return
+	}
+	slot.markIgnoreMove(220 * time.Millisecond)
+	slot.win.SetPosition(x, y)
+}
+
+// syncSnappedPluginSurfaces 在主窗口移动、缩放或恢复时同步更新所有磁吸外挂设备窗位置。
+func (a *app) syncSnappedPluginSurfaces() {
+	owner := a.windowOwner()
+	if owner.win == nil {
+		return
+	}
+	owner.pluginDev.mu.Lock()
+	var snapped []*pluginDetachedWindow
+	for _, slot := range owner.pluginDev.detached {
+		if slot != nil && slot.snapped && !slot.closing && slot.win != nil {
+			snapped = append(snapped, slot)
+		}
+	}
+	owner.pluginDev.mu.Unlock()
+	for _, slot := range snapped {
+		owner.positionSnappedWindow(slot)
+	}
+}
+
+func (a *app) snapPluginSurfaceWindow(slot *pluginDetachedWindow) {
+	owner := a.windowOwner()
+	if slot == nil || slot.closing {
+		return
+	}
+	owner.pluginDev.mu.Lock()
+	var others []*pluginDetachedWindow
+	for _, other := range owner.pluginDev.detached {
+		if other != nil && other != slot && other.snapped {
+			other.snapped = false
+			others = append(others, other)
+		}
+	}
+	slot.snapped = true
+	owner.pluginDev.mu.Unlock()
+	for _, other := range others {
+		if other.win != nil {
+			owner.invalidateWin(other.win)
+		}
+	}
+	owner.positionSnappedWindow(slot)
+	if slot.win != nil {
+		owner.invalidateWin(slot.win)
+	}
+}
+
+func (a *app) openPluginSurfaceWindow(s *pluginSurfaceSession, snapped bool) {
+	owner := a.windowOwner()
+	st := &owner.pluginDev
+	if s == nil {
+		return
+	}
+	slot := &pluginDetachedWindow{shown: true, snapped: snapped, sess: s}
 	st.mu.Lock()
-	st.docked = nil
 	st.detached = append(st.detached, slot)
 	st.mu.Unlock()
 	s.detachedWin = slot
 	s.fittedFrameW, s.fittedFrameH = 0, 0
-	owner.restoreMainTermFocus()
 
-	if owner.win != nil {
-		// 按手机实际宽高比贴合初始独立窗宽度，消除画面两侧多余黑边
-		winH := 760
-		winW := 400
-		if s.frameW > 0 && s.frameH > 0 {
-			canvasH := float64(winH) - float64(titleHeight()) - float64(deviceStatusBarHeight()) - 2
-			railW := 0.0
-			s.mu.Lock()
-			if s.result.ToolbarLayout == "right" {
-				railW = float64(deviceRightRailWidth()) + 1
-			}
-			s.mu.Unlock()
-			if canvasH > 200 {
-				fitted := int(math.Round(canvasH*float64(s.frameW)/float64(s.frameH) + railW))
-				winW = min(max(fitted, 240), 960)
-			}
+	if owner.win == nil {
+		return
+	}
+
+	mainB := owner.win.Bounds()
+	workArea := owner.displayWorkArea(mainB)
+
+	// 按手机实际宽高比贴合初始窗口尺寸，消除画面多余黑边；吸附模式下高度默认贴合主窗口（上限 760）
+	winH := 760
+	if snapped && mainB.Height > 0 {
+		winH = min(max(mainB.Height, 480), 760)
+	}
+	if workArea.Height > 0 && winH > workArea.Height {
+		winH = max(360, workArea.Height)
+	}
+	winW := 400
+	if s.frameW > 0 && s.frameH > 0 {
+		canvasH := float64(winH) - float64(titleHeight()) - float64(deviceStatusBarHeight()) - 2
+		railW := 0.0
+		s.mu.Lock()
+		if s.result.ToolbarLayout == "right" {
+			railW = float64(deviceRightRailWidth()) + 1
 		}
-		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:                cmp.Or(s.deviceName, s.deviceID, appL().DeviceGroupTitle()),
-			Width:                winW,
-			Height:               winH,
-			MinWidth:             240,
-			MinHeight:            360,
-			Hidden:               true,
-			StateKey:             s.stateKey,
-			TitleBarStyle:        mygo.TitleBarHidden,
-			TrafficLightPosition: &mygo.Point{X: trafficLightX, Y: 13},
-			Content:              ui.View(func() { owner.pluginDetachedView(slot) }),
-		})
-		slot.win = win
-		var resizeMu sync.Mutex
-		var resizeTimer *time.Timer
-		win.OnResize(func() {
-			// 拖拽拉伸结束后微调一次锁定比例，避免固定标题栏/侧栏高度在大跨度缩放下累积黑边
-			resizeMu.Lock()
-			if resizeTimer != nil {
-				resizeTimer.Stop()
+		s.mu.Unlock()
+		if canvasH > 200 {
+			fitted := int(math.Round(canvasH*float64(s.frameW)/float64(s.frameH) + railW))
+			winW = min(max(fitted, 240), 960)
+		}
+	}
+
+	opts := mygo.WindowOptions{
+		Title:                cmp.Or(s.deviceName, s.deviceID, appL().DeviceGroupTitle()),
+		Width:                winW,
+		Height:               winH,
+		MinWidth:             240,
+		MinHeight:            360,
+		Hidden:               true,
+		Parent:               owner.win,
+		TitleBarStyle:        mygo.TitleBarHidden,
+		TrafficLightPosition: &mygo.Point{X: trafficLightX, Y: 13},
+		Content:              ui.View(func() { owner.pluginDetachedView(slot) }),
+	}
+	if snapped && mainB.Width > 0 && mainB.Height > 0 {
+		x, y := calcSnappedSurfacePos(mainB, workArea, winW, winH)
+		opts.Position = &mygo.Point{X: x, Y: y}
+	} else {
+		opts.StateKey = s.stateKey
+	}
+
+	win := mygo.NewWindow(opts)
+	slot.win = win
+
+	var resizeMu sync.Mutex
+	var resizeTimer *time.Timer
+	var moveTimer *time.Timer
+	var ignoreResizeUntil time.Time
+
+	win.OnMove(func() {
+		if slot.closing || slot.win == nil || owner.win == nil || slot.isIgnoringMove() {
+			return
+		}
+		b := slot.win.Bounds()
+		// 拖动左侧或顶侧边框缩放时 macOS 会同步触发 OnMove，尺寸发生变化说明是缩放而非拖离，不解除吸附。
+		if slot.lastBoundsW > 0 && slot.lastBoundsH > 0 && (b.Width != slot.lastBoundsW || b.Height != slot.lastBoundsH) {
+			slot.lastBoundsW, slot.lastBoundsH = b.Width, b.Height
+			return
+		}
+		slot.lastBoundsW, slot.lastBoundsH = b.Width, b.Height
+		mb := owner.win.Bounds()
+		if mb.Width <= 0 || mb.Height <= 0 {
+			return
+		}
+		snapX, snapY := calcSnappedSurfacePos(mb, owner.displayWorkArea(mb), b.Width, b.Height)
+		if slot.snapped {
+			if absInt(b.X-snapX) > surfaceUnsnapDistance || absInt(b.Y-snapY) > surfaceUnsnapDistance {
+				slot.snapped = false
+				owner.invalidateWin(slot.win)
 			}
-			resizeTimer = time.AfterFunc(220*time.Millisecond, func() {
-				owner.runOnMainQuiet(func() {
-					if slot.closing || slot.win == nil || slot.sess == nil || slot.sess.frameW <= 0 || slot.sess.frameH <= 0 {
-						return
-					}
-					_, h := slot.win.ContentSize()
-					if h <= 0 {
-						return
-					}
-					chromeH := float64(titleHeight()) + float64(deviceStatusBarHeight()) + 2
-					chromeW := 0.0
-					slot.sess.mu.Lock()
-					if slot.sess.result.ToolbarLayout == "right" {
-						chromeW = float64(deviceRightRailWidth()) + 1
-					}
-					slot.sess.mu.Unlock()
-					canvasH := max(float64(h)-chromeH, 200)
-					idealW := canvasH*float64(slot.sess.frameW)/float64(slot.sess.frameH) + chromeW
-					if idealW >= 240 && h > 0 {
-						slot.win.SetAspectRatio(idealW / float64(h))
-					}
-				})
+			return
+		}
+		// 自由窗口拖近主窗口右缘松手后自动磁吸贴合
+		resizeMu.Lock()
+		if moveTimer != nil {
+			moveTimer.Stop()
+		}
+		moveTimer = time.AfterFunc(260*time.Millisecond, func() {
+			owner.runOnMainQuiet(func() {
+				if slot.closing || slot.snapped || slot.win == nil || owner.win == nil || !owner.win.IsVisible() || owner.win.IsMinimized() {
+					return
+				}
+				cb := slot.win.Bounds()
+				cmb := owner.win.Bounds()
+				if cmb.Width <= 0 || cmb.Height <= 0 {
+					return
+				}
+				sx, sy := calcSnappedSurfacePos(cmb, owner.displayWorkArea(cmb), cb.Width, cb.Height)
+				if absInt(cb.X-sx) <= surfaceResnapDistance && absInt(cb.Y-sy) <= surfaceResnapDistance+8 {
+					owner.snapPluginSurfaceWindow(slot)
+				}
 			})
+		})
+		resizeMu.Unlock()
+	})
+
+	win.OnResize(func() {
+		// 拖拽拉伸结束后微调一次锁定比例与宽度，避免固定标题栏/侧栏高度在大跨度缩放下累积黑边
+		resizeMu.Lock()
+		if time.Now().Before(ignoreResizeUntil) {
 			resizeMu.Unlock()
-		})
-		win.OnShow(func() {
-			slot.shown = true
-			owner.invalidateWin(win)
-		})
-		win.OnRestore(func() {
-			slot.shown = true
-			owner.invalidateWin(win)
-		})
-		win.OnFocus(func() {
-			slot.focused = true
-			owner.refreshMenu()
-		})
-		win.OnBlur(func() {
-			slot.focused = false
-			owner.cancelSurfaceGesture(slot.sess)
-			owner.refreshMenu()
-		})
-		win.OnHide(func() { slot.shown = false })
-		win.OnMinimize(func() { slot.shown = false })
-		win.OnClosed(func() {
-			resizeMu.Lock()
-			if resizeTimer != nil {
-				resizeTimer.Stop()
-			}
-			resizeMu.Unlock()
-			slot.closing = true
-			slot.shown = false
-			slot.hiddenBySS = false
-			if slot.sess != nil {
-				owner.closePluginSurface(slot.sess)
-			}
-		})
-		if !owner.screenSaverBlocking() {
-			slot.hiddenBySS = false
-			win.Show()
-			owner.fitPluginSurfaceWindow(s, true)
-			win.Focus()
-		} else {
-			slot.shown = false
-			slot.hiddenBySS = true
+			return
 		}
+		if resizeTimer != nil {
+			resizeTimer.Stop()
+		}
+		resizeTimer = time.AfterFunc(220*time.Millisecond, func() {
+			owner.runOnMainQuiet(func() {
+				if slot.closing || slot.win == nil || slot.sess == nil || slot.sess.frameW <= 0 || slot.sess.frameH <= 0 {
+					return
+				}
+				w, h := slot.win.ContentSize()
+				if h <= 0 {
+					return
+				}
+				chromeH := float64(titleHeight()) + float64(deviceStatusBarHeight()) + 2
+				chromeW := 0.0
+				slot.sess.mu.Lock()
+				if slot.sess.result.ToolbarLayout == "right" {
+					chromeW = float64(deviceRightRailWidth()) + 1
+				}
+				slot.sess.mu.Unlock()
+				canvasH := max(float64(h)-chromeH, 200)
+				idealW := canvasH*float64(slot.sess.frameW)/float64(slot.sess.frameH) + chromeW
+				if idealW >= 240 && idealW <= 1200 && h > 0 {
+					targetW := int(math.Round(idealW))
+					if math.Abs(float64(w)-idealW) >= 2 {
+						resizeMu.Lock()
+						ignoreResizeUntil = time.Now().Add(180 * time.Millisecond)
+						resizeMu.Unlock()
+						slot.markIgnoreMove(220 * time.Millisecond)
+						slot.win.SetContentSize(targetW, h)
+					}
+					slot.win.SetAspectRatio(float64(targetW) / float64(h))
+				}
+				b := slot.win.Bounds()
+				slot.lastBoundsW, slot.lastBoundsH = b.Width, b.Height
+				if slot.snapped {
+					owner.positionSnappedWindow(slot)
+				}
+			})
+		})
+		resizeMu.Unlock()
+	})
+	win.OnShow(func() {
+		slot.shown = true
+		if slot.snapped {
+			owner.positionSnappedWindow(slot)
+		}
+		owner.invalidateWin(win)
+	})
+	win.OnRestore(func() {
+		slot.shown = true
+		if slot.snapped {
+			owner.positionSnappedWindow(slot)
+		}
+		owner.invalidateWin(win)
+	})
+	win.OnFocus(func() {
+		slot.focused = true
+		owner.refreshMenu()
+	})
+	win.OnBlur(func() {
+		slot.focused = false
+		owner.cancelSurfaceGesture(slot.sess)
+		owner.refreshMenu()
+	})
+	win.OnHide(func() { slot.shown = false })
+	win.OnMinimize(func() { slot.shown = false })
+	win.OnClosed(func() {
+		resizeMu.Lock()
+		if resizeTimer != nil {
+			resizeTimer.Stop()
+		}
+		if moveTimer != nil {
+			moveTimer.Stop()
+		}
+		resizeMu.Unlock()
+		slot.closing = true
+		slot.shown = false
+		slot.hiddenBySS = false
+		if slot.sess != nil {
+			owner.closePluginSurface(slot.sess)
+		}
+	})
+	if !owner.screenSaverBlocking() {
+		slot.hiddenBySS = false
+		slot.markIgnoreMove(300 * time.Millisecond)
+		win.Show()
+		if snapped {
+			owner.positionSnappedWindow(slot)
+		}
+		owner.fitPluginSurfaceWindow(s, true)
+		b := win.Bounds()
+		slot.lastBoundsW, slot.lastBoundsH = b.Width, b.Height
+		win.Focus()
+	} else {
+		slot.shown = false
+		slot.hiddenBySS = true
 	}
 	owner.invalidateWin(owner.win)
 }
 
-func (a *app) dockPluginSurface(s *pluginSurfaceSession) {
+func (a *app) detachPluginSurface(s *pluginSurfaceSession) {
 	owner := a.windowOwner()
 	st := &owner.pluginDev
-	if s == nil || !s.detached() {
+	if s == nil {
 		return
 	}
-	slot := s.detachedWin
-	prevDocked := st.docked
-	if prevDocked != nil && prevDocked != s {
-		st.mu.Lock()
-		slot.sess = prevDocked
-		prevDocked.detachedWin = slot
-		s.detachedWin = nil
-		st.docked = s
-		st.mu.Unlock()
+	// 磁吸外挂窗解除吸附为自由独立窗，轻微错开 16px 给出脱离反馈
+	if s.detachedWin != nil {
+		slot := s.detachedWin
+		if !slot.snapped {
+			return
+		}
+		slot.snapped = false
 		if slot.win != nil {
-			slot.win.SetTitle(cmp.Or(prevDocked.deviceName, prevDocked.deviceID, appL().DeviceGroupTitle()))
+			b := slot.win.Bounds()
+			wa := owner.displayWorkArea(b)
+			nx, ny := b.X+16, b.Y+16
+			if wa.Width > 0 && wa.Height > 0 {
+				nx = min(max(nx, wa.X), max(wa.X, wa.X+wa.Width-b.Width))
+				ny = min(max(ny, wa.Y), max(wa.Y, wa.Y+wa.Height-b.Height))
+			}
+			slot.markIgnoreMove(220 * time.Millisecond)
+			slot.win.SetPosition(nx, ny)
 			owner.invalidateWin(slot.win)
 		}
-		owner.invalidateWin(owner.win)
-		if owner.win != nil && !owner.screenSaverBlocking() {
-			owner.win.Show()
-			owner.win.Focus()
-		}
+		return
+	}
+	if st.docked != s {
 		return
 	}
 	st.mu.Lock()
-	slot.sess = nil
-	s.detachedWin = nil
-	st.docked = s
-	st.detached = slices.DeleteFunc(st.detached, func(x *pluginDetachedWindow) bool { return x == slot })
+	st.docked = nil
 	st.mu.Unlock()
-	if slot.win != nil && !slot.closing {
-		slot.closing = true
-		slot.win.Close()
+	owner.restoreMainTermFocus()
+	owner.openPluginSurfaceWindow(s, false)
+}
+
+func (a *app) dockPluginSurface(s *pluginSurfaceSession) {
+	owner := a.windowOwner()
+	if s == nil || s.detachedWin == nil {
+		return
 	}
-	owner.invalidateWin(owner.win)
-	if owner.win != nil && !owner.screenSaverBlocking() {
-		owner.win.Show()
-		owner.win.Focus()
-	}
+	owner.snapPluginSurfaceWindow(s.detachedWin)
 }
 
 func (a *app) pluginDetachedView(slot *pluginDetachedWindow) {
@@ -1933,7 +2219,7 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 				}
 				ui.Box().Style(style.Grow(1), style.MinWidth(0))
 				if s.detached() {
-					pin := iconButtonSized(iconPin, m.DevicePin(), sz(32), deviceRailIconSize()).Key("dev-pin").
+					pin := iconButtonSized(iconPin, m.DevicePin(), sz(32), iconSize).Key("dev-pin").
 						Style(style.TextColor(style.Palette.Text))
 					if s.pinned {
 						pin.Style(style.Background(pal.tint))
@@ -1945,18 +2231,26 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 							owner.markDirty()
 						}
 					})
-					iconButtonSized(iconPanelRight, m.DeviceDock(), sz(32), deviceRailIconSize()).Key("dev-dock-btn").
-						Style(style.TextColor(style.Palette.Text)).
-						OnClick(func() {
-							owner.dockPluginSurface(s)
-						})
+					if s.detachedWin != nil && s.detachedWin.snapped {
+						iconButtonSized(iconOpen, m.DeviceDetach(), sz(32), iconSize).Key("dev-detach-btn").
+							Style(style.TextColor(style.Palette.Text)).
+							OnClick(func() {
+								owner.detachPluginSurface(s)
+							})
+					} else {
+						iconButtonSized(iconPanelRight, m.DeviceDock(), sz(32), iconSize).Key("dev-dock-btn").
+							Style(style.TextColor(style.Palette.Text)).
+							OnClick(func() {
+								owner.dockPluginSurface(s)
+							})
+					}
 				} else {
-					iconButtonSized(iconOpen, m.DeviceDetach(), sz(32), deviceRailIconSize()).Key("dev-detach-btn").
+					iconButtonSized(iconOpen, m.DeviceDetach(), sz(32), iconSize).Key("dev-detach-btn").
 						Style(style.TextColor(style.Palette.Text)).
 						OnClick(func() {
 							owner.detachPluginSurface(s)
 						})
-					iconButtonSized(iconClose, m.CommonClose(), sz(32), deviceRailIconSize()).Key("dev-close-btn").
+					iconButtonSized(iconClose, m.CommonClose(), sz(32), iconSize).Key("dev-close-btn").
 						Style(style.TextColor(style.Palette.Text)).
 						OnClick(func() {
 							owner.closePluginSurface(s)
@@ -2180,11 +2474,6 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 				s.mu.Unlock()
 				owner.drawPluginSurfaceRightRail(s, res)
 			})
-		})
-
-		// 底部审批条
-		owner.reactive(func() {
-			owner.pluginApprovalBar(s.pluginID, s.deviceID)
 		})
 
 		// 底部栏：右侧竖栏模式渲染 AndroidMirror 风格状态栏（含右下角 FPS）；否则渲染传统底栏
@@ -2660,20 +2949,7 @@ func (a *app) invokeSurfaceAction(s *pluginSurfaceSession, actionID string) {
 }
 
 func (a *app) reclaimPluginDevice(pluginID, deviceID string) {
-	owner := a.windowOwner()
-	before := len(owner.plugins.approvals)
-	if before > 0 {
-		owner.plugins.approvals = slices.DeleteFunc(owner.plugins.approvals, func(r plugin.ApprovalRequest) bool {
-			if r.PluginID != pluginID {
-				return false
-			}
-			return deviceID == "" || r.DeviceID == "" || r.DeviceID == deviceID
-		})
-		if len(owner.plugins.approvals) != before {
-			owner.markDirty()
-		}
-	}
-	c := owner.baseClient()
+	c := a.windowOwner().baseClient()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -2824,112 +3100,5 @@ func (a *app) drawPluginCapturePreview(s *pluginSurfaceSession) {
 		if cancel != nil {
 			cancel()
 		}
-	})
-}
-
-// pluginApprovalMatches 判断待审批请求是否匹配指定插件与设备（支持缺省 -s/-u 的通配 deviceID==""）。
-func pluginApprovalMatches(r plugin.ApprovalRequest, pluginID, deviceID string) bool {
-	return (pluginID == "" || r.PluginID == pluginID) && (deviceID == "" || r.DeviceID == "" || r.DeviceID == deviceID)
-}
-
-// pluginApprovalCoveredBySurface 判断该审批请求是否已在某个打开的内嵌或独立投屏面板内展示。
-func (a *app) pluginApprovalCoveredBySurface(r plugin.ApprovalRequest) bool {
-	owner := a.windowOwner()
-	if s := owner.pluginDev.docked; s != nil && pluginApprovalMatches(r, s.pluginID, s.deviceID) {
-		return true
-	}
-	for _, slot := range owner.pluginDev.detached {
-		if slot != nil && slot.sess != nil && pluginApprovalMatches(r, slot.sess.pluginID, slot.sess.deviceID) {
-			return true
-		}
-	}
-	return false
-}
-
-// drawGlobalPluginApprovalBar 在主窗口底部居中兜底展示未被任何已打开投屏面板覆盖的设备控制审批条，
-// 避免未打开投屏面板时 CLI 审批请求挂死。
-func (a *app) drawGlobalPluginApprovalBar() {
-	owner := a.windowOwner()
-	ui.DynamicOn(func() string {
-		owner.sigs.track()
-		for _, r := range owner.plugins.approvals {
-			if !owner.pluginApprovalCoveredBySurface(r) {
-				return r.ID
-			}
-		}
-		return ""
-	}, func(reqID string) {
-		if reqID == "" {
-			return
-		}
-		var req *plugin.ApprovalRequest
-		for i := range owner.plugins.approvals {
-			if owner.plugins.approvals[i].ID == reqID {
-				req = &owner.plugins.approvals[i]
-				break
-			}
-		}
-		if req == nil {
-			return
-		}
-		ui.Box().Style(
-			style.Position(style.Absolute),
-			style.Left(0),
-			style.Right(0),
-			style.Bottom(16),
-			style.Align(style.Center),
-			style.Justify(style.Center),
-		).PassThrough(true).Children(func() {
-			ui.Box().Style(style.MaxWidth(sz(560))).Children(func() {
-				owner.renderPluginApprovalBarCard(*req)
-			})
-		})
-	})
-}
-
-// pluginApprovalBar 渲染统一设备画布底部的轻审批条（允许本次 / 本会话允许 / 拒绝）。
-func (a *app) pluginApprovalBar(pluginID, deviceID string) {
-	owner := a.windowOwner()
-	var req *plugin.ApprovalRequest
-	for i := range owner.plugins.approvals {
-		r := &owner.plugins.approvals[i]
-		if pluginApprovalMatches(*r, pluginID, deviceID) {
-			req = r
-			break
-		}
-	}
-	if req == nil {
-		if len(owner.plugins.approvals) == 0 {
-			owner.plugins.approvalAnimatedID = ""
-		}
-		return
-	}
-	owner.renderPluginApprovalBarCard(*req)
-}
-
-func (a *app) renderPluginApprovalBarCard(req plugin.ApprovalRequest) {
-	owner := a.windowOwner()
-	m := L()
-
-	bar := ui.Row().Key("plugin-appr:"+req.ID).Style(style.Padding(8, 12), style.Gap(8), style.Align(style.Center))
-	if owner.plugins.approvalAnimatedID == req.ID {
-		floatingStatic(bar)
-	} else {
-		owner.plugins.approvalAnimatedID = req.ID
-		floating(bar)
-	}
-	bar.Children(func() {
-		smallText(m.DeviceApprovalPrompt(req.Summary), style.Palette.Text, style.Grow(1), style.Shrink(1))
-		pressable(accentButton(m.DeviceApprovalAllowOnce())).Style(style.NoShrink(true)).OnClick(func() {
-			owner.decidePluginApproval(req.ID, plugin.ApproveOnce)
-		})
-		if req.TerminalID != "" {
-			pressable(textButton(m.DeviceApprovalAllowSession())).Style(style.NoShrink(true)).OnClick(func() {
-				owner.decidePluginApproval(req.ID, plugin.ApproveSession)
-			})
-		}
-		pressable(textButton(m.DeviceApprovalDeny())).Style(style.NoShrink(true)).OnClick(func() {
-			owner.decidePluginApproval(req.ID, plugin.ApproveDeny)
-		})
 	})
 }

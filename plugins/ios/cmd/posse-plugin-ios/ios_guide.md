@@ -2,7 +2,7 @@
 
 Posse connects natively to local iOS simulators via macOS CoreSimulator, SimulatorKit, AXPTranslator, and Vision OCR (zero XCTest runner, zero external MCP). Use `posse ios` to inspect UI hierarchies, run touch/key actions, capture screenshots, install/launch `.app` bundles, open deep links, read logs, and manage simulator state.
 
-Read-only commands (`devices`, `observe`, `screenshot`, `wait`, `apps`, `logs`) work without prompting when a local simulator is booted. Interactive write actions (`tap`, `swipe`, `fill`, `key`, `batch`) require control permission for this terminal: if not yet granted, Posse prompts the user in the window ("Allow once" / "Allow session" / "Deny") and automatically opens the iOS mirror pane once allowed. Every command accepts `--json`, `-u <udid>`, and `--timeout <dur>`.
+All commands execute directly when a local simulator is booted (no interactive approval prompt is required). If the user clicks or drags on the Posse iOS mirror canvas while an agent write action is in-flight, Posse immediately cancels the in-flight agent command and returns control to the user. Every command accepts `--json`, `-u <udid>`, and `--timeout <dur>`.
 
 ## Fast workflow (prefer UI tree + dev tools over blind screenshots)
 

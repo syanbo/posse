@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,43 +70,41 @@ type pluginNewScriptDialog struct {
 }
 
 type pluginHostState struct {
-	loaded             bool
-	busyID             string
-	err                string
-	notice             string
-	plugins            []plugin.Installed
-	statuses           map[string]plugin.RuntimeStatus
-	updates            map[string]plugin.ReleaseManifest
-	checkingUpdates    bool
-	updatesChecked     bool
-	scripts            []plugin.Script
-	lightList          []pluginThemeOption
-	darkList           []pluginThemeOption
-	families           []themeFamilyOption
-	themeImportName    string
-	themeImportErr     string
-	themeExportName    string
-	themeExportPath    string
-	themeExportErr     string
-	ghosttyChecked     bool
-	ghosttyName        string
-	ghosttyPath        string
-	winVib             mygo.Vibrancy
-	winTint            string
-	settingsVib        mygo.Vibrancy
-	settingsTint       string
-	rolesVib           mygo.Vibrancy
-	rolesTint          string
-	claudeSyncStatus   string
-	claudeSyncCurrent  string
-	claudeSyncErr      string
-	claudeSyncMu       sync.Mutex
-	claudeSyncSeq      uint64
-	approvals          []plugin.ApprovalRequest
-	approvalAnimatedID string // 已播过入场动画的审批条 ID，避免刷脏重建重播淡入
-	subCancel          context.CancelFunc
-	addDlg             *pluginAddDialog
-	scriptDlg          *pluginNewScriptDialog
+	loaded            bool
+	busyID            string
+	err               string
+	notice            string
+	plugins           []plugin.Installed
+	statuses          map[string]plugin.RuntimeStatus
+	updates           map[string]plugin.ReleaseManifest
+	checkingUpdates   bool
+	updatesChecked    bool
+	scripts           []plugin.Script
+	lightList         []pluginThemeOption
+	darkList          []pluginThemeOption
+	families          []themeFamilyOption
+	themeImportName   string
+	themeImportErr    string
+	themeExportName   string
+	themeExportPath   string
+	themeExportErr    string
+	ghosttyChecked    bool
+	ghosttyName       string
+	ghosttyPath       string
+	winVib            mygo.Vibrancy
+	winTint           string
+	settingsVib       mygo.Vibrancy
+	settingsTint      string
+	rolesVib          mygo.Vibrancy
+	rolesTint         string
+	claudeSyncStatus  string
+	claudeSyncCurrent string
+	claudeSyncErr     string
+	claudeSyncMu      sync.Mutex
+	claudeSyncSeq     uint64
+	subCancel         context.CancelFunc
+	addDlg            *pluginAddDialog
+	scriptDlg         *pluginNewScriptDialog
 }
 
 // loadPluginsAndThemes 从本机 $POSSE_HOME/plugins 与 scripts 加载插件目录与 L0 主题并立即生效。
@@ -987,18 +984,12 @@ func (a *app) refreshPluginStatuses() {
 		if err := c.Call(ctx, "plugin.list", nil, &listRes); err != nil {
 			return
 		}
-		var apprRes struct {
-			Pending []plugin.ApprovalRequest `json:"pending"`
-		}
-		_ = c.Call(ctx, "plugin.approvals", nil, &apprRes)
-
 		stMap := make(map[string]plugin.RuntimeStatus, len(listRes.Plugins))
 		for _, it := range listRes.Plugins {
 			stMap[it.ID] = it.Status
 		}
 		owner.runOnMain(func() {
 			owner.plugins.statuses = stMap
-			owner.plugins.approvals = apprRes.Pending
 		})
 	}()
 }
@@ -1090,24 +1081,6 @@ func (a *app) readPluginEvents(ctx context.Context, conn interface{ Close() erro
 			var cur plugin.SurfaceCursor
 			if json.Unmarshal(ev.Params, &cur) == nil && cur.SessionID != "" {
 				a.onPluginSurfaceCursor(cur)
-			}
-		case "approval.request":
-			var req plugin.ApprovalRequest
-			if json.Unmarshal(ev.Params, &req) == nil && req.ID != "" {
-				a.runOnMain(func() {
-					a.plugins.approvals = append(a.plugins.approvals, req)
-				})
-			}
-		case "approval.resolved":
-			var res struct {
-				ID string `json:"id"`
-			}
-			if json.Unmarshal(ev.Params, &res) == nil && res.ID != "" {
-				a.runOnMain(func() {
-					a.plugins.approvals = slices.DeleteFunc(a.plugins.approvals, func(r plugin.ApprovalRequest) bool {
-						return r.ID == res.ID
-					})
-				})
 			}
 		}
 	}
@@ -1218,7 +1191,7 @@ func (a *app) checkOfficialPluginUpdates(manual bool) {
 	copy(installed, ph.plugins)
 	hasCheckable := false
 	for _, p := range installed {
-		if plugin.IsOfficialID(p.Manifest.ID) && p.State.Source != "link" {
+		if plugin.IsOfficialID(p.Manifest.ID) && p.State.Source != "link" && !p.IsSymlink {
 			hasCheckable = true
 			break
 		}
@@ -1275,8 +1248,7 @@ func (a *app) installOrUpdateOfficialPlugin(entry plugin.OfficialEntry, isUpdate
 		reg, err := plugin.NewRegistry(home)
 		if err == nil {
 			installed, err = plugin.InstallOfficial(ctx, reg, entry, "", nil, func(id string) error {
-				_ = c.Call(ctx, "plugin.stop", map[string]string{"id": id}, nil)
-				return nil
+				return c.Call(ctx, "plugin.stop", map[string]string{"id": id}, nil)
 			})
 		}
 		if err == nil && len(installed.Manifest.Contributes.Skills) > 0 {
@@ -1364,20 +1336,6 @@ func (a *app) runUserScript(sc plugin.Script) {
 				owner.plugins.notice = msg
 			}
 		})
-	}()
-}
-
-func (a *app) decidePluginApproval(id string, dec plugin.ApprovalDecision) {
-	owner := a.windowOwner()
-	owner.plugins.approvals = slices.DeleteFunc(owner.plugins.approvals, func(r plugin.ApprovalRequest) bool {
-		return r.ID == id
-	})
-	owner.markDirty()
-	c := owner.baseClient()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = c.Call(ctx, "plugin.approve", map[string]any{"id": id, "decision": dec}, nil)
 	}()
 }
 
