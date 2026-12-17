@@ -47,6 +47,7 @@ var ReservedCLICommands = map[string]bool{
 	"open":       true,
 	"daemon":     true,
 	"desk":       true,
+	"direct":     true,
 	"remote":     true,
 	"server":     true,
 	"project":    true,

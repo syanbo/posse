@@ -371,6 +371,15 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 	if len(ready.RelayToken) > 0 {
 		readyEv.RelayTokenB64 = base64.StdEncoding.EncodeToString(ready.RelayToken)
 	}
+	var cbSync *desk.ClipboardSyncer
+	var cbEnabled atomic.Bool
+	if p.Clipboard {
+		cbEnabled.Store(true)
+		cbSync = desk.NewClipboardSyncer(d.desk.clipboard)
+		// 在发送 ready 首行之前记录剪贴板初始基线，防止 ready 返回后立刻发生的复制被误吞。
+		cbSync.SyncInitial()
+	}
+
 	writeMu.Lock()
 	_ = conn.SetWriteDeadline(time.Now().Add(deskSubscribeWriteTimeout))
 	rpc.WriteResult(conn, readyEv)
@@ -395,13 +404,8 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 		}
 	}
 
-	var cbSync *desk.ClipboardSyncer
-	var cbEnabled atomic.Bool
 	cbDone := make(chan struct{})
-	if p.Clipboard {
-		cbEnabled.Store(true)
-		cbSync = desk.NewClipboardSyncer(d.desk.clipboard)
-		cbSync.SyncInitial()
+	if cbSync != nil {
 		go func() {
 			defer close(cbDone)
 			tick := time.NewTicker(deskClipboardPollEvery)
