@@ -118,7 +118,7 @@ func (a *app) scanTargetRepos(v *filesView) {
 	rs, r := &v.repos, a.request()
 	rs.scanning = true
 	path, single := v.root, a.projectSingleRepo(v)
-	runGitRead(a, &rs.read, r,
+	runGitReadWith(a, &rs.read, r, func() {},
 		func(ctx context.Context) (rpc.GitDiscoverResult, error) {
 			return r.client.GitDiscover(ctx, rpc.GitDiscoverParams{Path: path, SingleRepo: single})
 		},
@@ -131,17 +131,23 @@ func (a *app) scanTargetRepos(v *filesView) {
 			if err != nil {
 				rs.err = errtext.Text(err)
 				a.showErr(rs.err)
+				a.markDirty()
 				return
 			}
 			prev := rs.err
 			rs.err = ""
 			a.clearErr(prev)
-			old := rs.list
+			wasScanned := rs.scanned
+			oldPartial, oldSingle, oldRealRoot := rs.partial, rs.single, v.realRoot
+			old, oldGit := rs.list, v.git
+			hadWaiting := len(rs.waiting) > 0
+			metaChanged := false
 			list := make([]*gitState, 0, len(out.Repos))
 			for _, repo := range out.Repos {
 				g := v.repoAt(repo.Root)
 				if g == nil || g.identity != repo.Identity {
 					g = &gitState{v: v, repo: repo.Root, identity: repo.Identity}
+					metaChanged = true
 				}
 				if op := a.workspaceMergeFor(g); op != nil && op.pending() {
 					a.holdWorkspaceMerge(op, g)
@@ -151,6 +157,9 @@ func (a *app) scanTargetRepos(v *filesView) {
 				}
 				if op := a.integrateFor(g); op != nil && op.pending() {
 					a.holdIntegrate(op, g)
+				}
+				if g.real != repo.Real || !slices.Equal(g.aliases, repo.Aliases) {
+					metaChanged = true
 				}
 				g.real, g.aliases, g.marksOf = repo.Real, repo.Aliases, nil
 				list = append(list, g)
@@ -172,6 +181,11 @@ func (a *app) scanTargetRepos(v *filesView) {
 			rs.waiting = nil
 			for _, fn := range waiting {
 				fn()
+			}
+			if !wasScanned || metaChanged || hadWaiting || prev != "" ||
+				oldPartial != rs.partial || oldSingle != rs.single || oldRealRoot != v.realRoot ||
+				oldGit != v.git || !slices.Equal(old, list) {
+				a.markDirty()
 			}
 		},
 	)

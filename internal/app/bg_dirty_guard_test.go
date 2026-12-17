@@ -3,12 +3,14 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/gitx"
+	"posse/locales"
 )
 
 // TestBackgroundGitTraceDoesNotBumpGlobalRev 验证后台 git 命令追踪：
@@ -75,23 +77,26 @@ func TestBackgroundGitInTabBarAndScopedSignalsNoRebuild(t *testing.T) {
 
 	tt := newTester(func() { a.build() }, 1200, 720)
 	v := a.filesFor(w)
-	until(t, tt, "repo and md ready", func() bool {
-		return v.cur != nil && v.cur.kind == docText && v.cur.mdPreviewRef != (ui.Element{}) && v.git.status != nil
+	until(t, tt, "repo, tree and md ready", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdPreviewRef != (ui.Element{}) && v.git.status != nil && v.treeRev > 0
 	})
 	settle(tt)
 
 	origRef := v.cur.mdPreviewRef
 	beforeRev := a.sigs.ensure().Peek()
 	beforeStatus := a.sigs.statusSig().Peek()
+	beforeTreeRev := v.treeRev
 
-	// 1. 仓库出现新未跟踪文件并轮询：GitInTabBar 模式下应仅走 markFilesDirty（推进 statusSig/filesSig），不推进全局 rev。
+	// 1. 仓库出现新未跟踪文件并轮询（仓库状态 + 目录树轮询）：均应仅走 markFilesDirty，不推进全局 rev。
 	if err := os.WriteFile(filepath.Join(root, "extra.txt"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	v.git.poll.at = time.Time{}
 	a.pollRepoMode(v.git, true, false)
-	until(t, tt, "git status updated", func() bool {
-		return v.git.status != nil && len(v.git.status.Entries) >= 1
+	v.poll.at = time.Time{}
+	a.pollFiles(v)
+	until(t, tt, "git status and tree updated", func() bool {
+		return v.git.status != nil && len(v.git.status.Entries) >= 1 && v.treeRev > beforeTreeRev
 	})
 	settle(tt)
 
@@ -182,5 +187,43 @@ func TestBackgroundPrunePanesNoopAndOffBoardDiscNoGlobalRevBump(t *testing.T) {
 	}
 	if got := a.sigs.discSig().Peek(); got != beforeDisc+1 {
 		t.Fatalf("off-board background discussion detail update did not bump discSig: %d -> %d", beforeDisc, got)
+	}
+}
+
+// TestBackgroundUsagePollNoFileClearsLoadingAndContinues 验证右侧「技能与工具」面板在尚无会话文件时：
+// 首次探测完成应立即退出「正在加载…」切到无文件提示（且不推进全局 rev、不产生 UntrackedRead）。
+func TestBackgroundUsagePollNoFileClearsLoadingAndContinues(t *testing.T) {
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	a.state.RightPanel = panelUsage
+	w := &a.workspaces[0]
+	w.Terminals = []terminalInfo{{
+		ID:          "t_usage_empty",
+		WorkspaceID: w.ID,
+		Agent:       "claude",
+		Title:       "Claude",
+		Running:     true,
+		AgentState:  &agentState{SessionID: "nonexistent-session-id-for-guard-test"},
+	}}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.selectKey(w, "t_usage_empty", true)
+
+	tt := newTester(func() { a.build() }, 1200, 720)
+	m := locales.In("zh-Hans")
+	beforeRev := a.sigs.ensure().Peek()
+	until(t, tt, "usage no-file state shown", func() bool {
+		return !a.usage.poll.busy && !a.usage.poll.at.IsZero() && tt.HasText(m.UsageToolsNoFile())
+	})
+	if tt.HasText(m.CommonLoading()) {
+		t.Fatal("usage panel stayed stuck on loading after empty initial probe")
+	}
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("usage poll empty probe bumped global rev: %d -> %d", beforeRev, got)
+	}
+	for _, loc := range tt.Untracked() {
+		if strings.Contains(loc, "usage.go") || strings.Contains(loc, "panels.go") || strings.Contains(loc, "images.go") {
+			t.Fatalf("unexpected untracked read in usage/right panel: %s", loc)
+		}
 	}
 }

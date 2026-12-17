@@ -127,6 +127,48 @@ func (tr *trackInfo) scheduleAfter(c *ui.Context, d time.Duration, fn func()) {
 // trackRefresh 是分支按钮多久重算一次传入、传出；只用本地已有的远端引用，几毫秒。
 const trackRefresh = 10 * time.Second
 
+// gitTrackKey 是底栏 statusGitKey 与顶栏 tabGitKey 共用的分支跟踪状态快照，
+// 同时覆盖本机 a.track 与远端 g.baseTrack.track 以及 baseTip 所需的冲突与预测字段。
+type gitTrackKey struct {
+	ahead          int
+	behind         int
+	baseOK         bool
+	baseAhead      int
+	baseBehind     int
+	baseConflicts  int
+	basePrediction string
+	baseReason     string
+	baseErr        string
+}
+
+func (a *app) gitTrackKeyFor(w *workspace, g *gitState) gitTrackKey {
+	if w == nil || g == nil {
+		return gitTrackKey{}
+	}
+	var tr *trackInfo
+	if a.remoteHost() {
+		if g.baseTrack != nil {
+			tr = &g.baseTrack.track
+		}
+	} else {
+		tr = a.track[trackKey(w, g.repo)]
+	}
+	if tr == nil {
+		return gitTrackKey{}
+	}
+	return gitTrackKey{
+		ahead:          tr.ahead,
+		behind:         tr.behind,
+		baseOK:         tr.baseOK,
+		baseAhead:      tr.base.Ahead,
+		baseBehind:     tr.base.Behind,
+		baseConflicts:  len(tr.base.Conflicts),
+		basePrediction: tr.basePrediction,
+		baseReason:     tr.baseReason,
+		baseErr:        tr.baseErr,
+	}
+}
+
 // pollTrack 在分支按钮画出来时调用，到点了在后台重算当前仓库的。
 func (a *app) pollTrack(w *workspace) *trackInfo {
 	if a.remoteHost() {
@@ -146,7 +188,19 @@ func (a *app) pollTrack(w *workspace) *trackInfo {
 		return tr
 	}
 	a.autoFetch(w, dir, tr)
-	if tr.poll.due(trackRefresh) {
+	var ctxUI *ui.Context
+	if ui.InWindow() {
+		ctxUI = ui.Current()
+	} else {
+		ctxUI = a.sigs.postCtx.Load()
+	}
+	wsID := w.ID
+	onDue := func() {
+		if curW := a.workspace(wsID); curW != nil && a.selected == wsID {
+			a.pollTrack(curW)
+		}
+	}
+	if tr.poll.dueCallback(trackRefresh, onDue) {
 		ws, prev := *w, tr.base
 		// 基准分支是工作区自己那个仓库的：当前仓库是里面嵌套的仓库时不算
 		own := filepath.Clean(dir) == filepath.Clean(w.Path)
@@ -163,6 +217,12 @@ func (a *app) pollTrack(w *workspace) *trackInfo {
 				tr.base, tr.baseOK = base, baseOK
 				tr.poll.done()
 				if !changed {
+					if a.selected == ws.ID {
+						if ctxUI == nil {
+							ctxUI = a.sigs.postCtx.Load()
+						}
+						tr.poll.schedule(ctxUI, trackRefresh, onDue)
+					}
 					return
 				}
 				if a.branchPop != nil && a.branchPop.ws == ws.ID {
@@ -213,6 +273,8 @@ func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
 	var c *ui.Context
 	if ui.InWindow() {
 		c = ui.Current()
+	} else {
+		c = a.sigs.postCtx.Load()
 	}
 	r := a.request()
 	if c == nil || w == nil || a.selected != w.ID || dir == "" || !r.current() || r.host != nil && !r.snapshot.Controlled {
@@ -223,10 +285,18 @@ func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
 	if v == nil || v.git.repo != dir || current == nil || current.Path != w.Path {
 		return
 	}
+	wsID := w.ID
+	retry := func() {
+		if curW := a.workspace(wsID); curW != nil && a.selected == wsID {
+			if cv := a.files[wsID]; cv != nil && cv.git.repo == dir {
+				a.autoFetch(curW, dir, tr)
+			}
+		}
+	}
 	rel := fetchRel(w, dir)
 	key := fetchKey(w.ProjectID, rel)
 	if wait := time.Until(a.fetchRetry[key]); wait > 0 {
-		tr.scheduleAfter(c, wait, a.markDirty)
+		tr.scheduleAfter(c, wait, retry)
 		return
 	}
 	if a.fetchRetry == nil {
@@ -241,17 +311,17 @@ func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
 			}
 		}
 		a.fetchRetry[key] = time.Now().Add(trackRefresh)
-		tr.scheduleAfter(c, trackRefresh, a.markDirty)
+		tr.scheduleAfter(c, trackRefresh, retry)
 		return
 	}
 	last, ok := a.fetchAt[key]
 	if wait := autoFetchEvery - time.Since(last); ok && wait > 0 {
-		tr.scheduleAfter(c, wait, a.markDirty)
+		tr.scheduleAfter(c, wait, retry)
 		return
 	}
-	// After 只约重绘，不会阻止其他原因触发的帧；单独记重试时间，避免每帧准备操作。
+	// After 只约定时回调，不会阻止其他原因触发的帧；单独记重试时间，避免每帧准备操作。
 	a.fetchRetry[key] = time.Now().Add(time.Second)
-	tr.scheduleAfter(c, time.Second, a.markDirty)
+	tr.scheduleAfter(c, time.Second, retry)
 	repos := a.fetchRepos(w.ProjectID, rel)
 	for _, g := range repos {
 		if g.busy != "" {
@@ -287,7 +357,7 @@ func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
 	go func() {
 		gitx.Fetch(ctx, dir)
 		cancel()
-		a.update(func() {
+		a.updateScoped(func() {}, func() {
 			tr.poll = panelPoll{}
 			a.refsChanged(project)
 			for _, g := range repos {
@@ -295,6 +365,14 @@ func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
 					g.busy, g.busyKind, g.cancel = "", "", nil
 					a.gitNext(g)
 				}
+			}
+			if curW := a.workspace(wsID); curW != nil && a.selected == wsID {
+				a.pollTrack(curW)
+			}
+			if a.branchPop != nil && a.branchPop.ws == wsID {
+				a.markDirty()
+			} else {
+				a.markFilesDirty()
 			}
 		})
 	}()

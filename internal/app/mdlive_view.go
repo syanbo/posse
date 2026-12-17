@@ -1039,10 +1039,20 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 			})
 		})
 
-		a.reactive(func() {
+		// 显式建独立 ui.Dynamic，避免外层 inBuild > 0 时 a.reactive 短路跳过 findStatusRev 订阅并产生 UntrackedRead。
+		ui.Dynamic(func() {
+			a.sigs.track()
+			if ui.InWindow() {
+				wc := ui.Current()
+				_ = currentTheme(wc)
+				_ = reduceMotion(wc)
+				_ = wc.Locale()
+			}
 			if f.open {
 				findStatusRev.Get()
 			}
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
 			// 关闭查找栏直接把焦点还给实时编辑文本框，避免焦点落到外层 scope 后无法立刻继续编辑。
 			f.bar(a, ta.Element)
 		})

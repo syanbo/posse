@@ -51,7 +51,11 @@ func (a *app) pollTargetImages(cur *terminalInfo) {
 		s = &targetImages{request: a.request(), source: source, ctx: ctx, cancel: cancel}
 		v.term, v.target = cur.ID, s
 	}
-	if !media.Supported(cur.Agent) || !v.poll.due(imagesRefresh) {
+	if !media.Supported(cur.Agent) || !v.poll.dueCallback(imagesRefresh, func() {
+		if a.state.RightPanel == panelImages {
+			a.markRightPanelDirty()
+		}
+	}) {
 		return
 	}
 	have := map[string]*ui.Bitmap{}

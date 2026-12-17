@@ -352,6 +352,7 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 	}
 	ui.DynamicOn(func() skillDocKey {
 		a.sigs.track()
+		a.runPending()
 		d := a.skills.reader.doc
 		if d != nil && d.kind == docText && !d.mdPreview() {
 			return skillDocKey{
@@ -458,27 +459,6 @@ func (a *app) skillDocumentView(sk skills.Skill) {
 			}
 			if note != "" {
 				ui.Text(note).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.Padding(cardPad)).Selectable()
-				return
-			}
-			if d.mdPreview() {
-				if d.mdImgs == nil {
-					d.mdImgs = newMDImages(filepath.Dir(d.path), sk.Dir)
-					d.mdImgs.readLocal = d.mdImgs.readSkillImage
-				}
-				scope := ui.Box().Key("skill-file-preview").Style(style.Grow(1), style.MinHeight(0), style.Direction(style.Vertical))
-				scope.Children(func() {
-					view := mdView{imgs: d.mdImgs, fileLink: func(target string) func() {
-						rel, ok := skillLinkPath(sk.Dir, d.path, target)
-						if !ok {
-							return nil
-						}
-						return func() {
-							a.openSkillLink(sk, rel)
-							a.markDirty()
-						}
-					}}
-					a.markdownFileView(d, scope, view)
-				})
 				return
 			}
 		})

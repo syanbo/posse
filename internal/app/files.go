@@ -325,6 +325,7 @@ type filesView struct {
 	// 文件路径要在两种写法之间换算（realPath、shownPath）
 	realRoot   string
 	tree       *files.Tree
+	treeRev    uint64 // 目录树条目更新代号：供 filesPanelContentHash 响应 markFilesDirty 局部刷新
 	treeScroll ui.ScrollState
 	recent     []string // 最近打开的文件（绝对路径，新的在前），随处搜索查询为空时先列
 	treeRef    ui.Element
@@ -685,20 +686,32 @@ func (a *app) loadDirs(v *filesView, dirs []string) {
 		ctx, cancel := context.WithTimeout(a.windowContext(), 20*time.Second)
 		out, err := r.readDirectories(ctx, dirs)
 		cancel()
-		r.update(func() {
+		r.updateScoped(func() {}, func() {
 			if current := a.files[v.wsID]; current != nil && current != v {
 				return
 			}
 			if err != nil {
 				if !errors.Is(err, context.Canceled) {
 					a.err = errtext.Text(err)
+					a.markDirty()
 				}
 				return
 			}
+			globalDirty := false
+			dirChanged := false
 			for _, item := range out {
 				if v.dirSeq[item.Path] == seqs[item.Path] {
-					a.applyDirectory(v, item)
+					if a.applyDirectory(v, item) {
+						globalDirty = true
+					} else {
+						dirChanged = true
+					}
 				}
+			}
+			if globalDirty {
+				a.markDirty()
+			} else if dirChanged {
+				a.markFilesDirty()
 			}
 		})
 	}()

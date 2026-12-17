@@ -59,6 +59,36 @@ func (p *panelPoll) due(every time.Duration) bool {
 	return true
 }
 
+func (p *panelPoll) schedule(c *ui.Context, wait time.Duration, onDue func()) {
+	if c == nil || onDue == nil || p.cancel != nil {
+		return
+	}
+	p.cancel = c.After(wait, func() {
+		p.cancel = nil
+		onDue()
+	})
+}
+
+// dueCallback 与 due 类似，但通过显式回调而非内部信号续期，
+// 供 DynamicOn 非跟踪渲染体调用，避免产生 UntrackedRead 或无订阅者导致周期轮询断链。
+func (p *panelPoll) dueCallback(every time.Duration, onDue func()) bool {
+	if p.busy {
+		return false
+	}
+	if wait := every - time.Since(p.at); wait > 0 {
+		if ui.InWindow() {
+			p.schedule(ui.Current(), wait, onDue)
+		}
+		return false
+	}
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
+	}
+	p.busy = true
+	return true
+}
+
 func (p *panelPoll) done() {
 	if p.cancel != nil {
 		p.cancel()

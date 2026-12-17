@@ -51,9 +51,21 @@ func (a *app) pollUsage(cur *terminalInfo) {
 	u := &a.usage
 	source := usageSource(cur)
 	if u.source != source {
+		u.poll.done()
 		*u = usageView{source: source, version: u.version + 1}
 	}
-	if !usageSupported(cur.Agent) || !u.poll.due(usageRefresh) {
+	var ctxUI *ui.Context
+	if ui.InWindow() {
+		ctxUI = ui.Current()
+	} else {
+		ctxUI = a.sigs.postCtx.Load()
+	}
+	onDue := func() {
+		if a.state.RightPanel == panelUsage {
+			a.markRightPanelDirty()
+		}
+	}
+	if !usageSupported(cur.Agent) || !u.poll.dueCallback(usageRefresh, onDue) {
 		return
 	}
 	version, scanner := u.version, u.scanner
@@ -76,12 +88,13 @@ func (a *app) pollUsage(cur *terminalInfo) {
 			if u.version != version {
 				return
 			}
+			firstDone := u.poll.at.IsZero()
 			u.poll.done()
 			nextErr := ""
 			if err != nil {
 				nextErr = errtext.Text(err)
 			}
-			changed := u.found != found || u.err != nextErr || (err == nil && !reflect.DeepEqual(u.data, data))
+			changed := firstDone || u.found != found || u.err != nextErr || (err == nil && !reflect.DeepEqual(u.data, data))
 			u.scanner, u.found = scanner, found
 			u.err = nextErr
 			if err == nil {
@@ -89,6 +102,12 @@ func (a *app) pollUsage(cur *terminalInfo) {
 			}
 			if changed {
 				a.markRightPanelDirty()
+			} else if a.state.RightPanel == panelUsage {
+				// 扫描结果无变化时不重绘面板，直接续挂下一拍 3 秒增量探测定时器。
+				if ctxUI == nil {
+					ctxUI = a.sigs.postCtx.Load()
+				}
+				u.poll.schedule(ctxUI, usageRefresh, onDue)
 			}
 		})
 	}()

@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/skills"
+	"posse/locales"
 )
 
 func (a *app) skillFilePanelButton() {
@@ -38,8 +39,11 @@ func (a *app) skillFilePanelButton() {
 }
 
 func (a *app) skillFileLayout(sk skills.Skill, content func()) {
-	c := ui.Current()
-	p := colors(currentTheme(c))
+	a.skillFileLayoutWith(sk, currentTheme(ui.Current()), L(), content)
+}
+
+func (a *app) skillFileLayoutWith(sk skills.Skill, t *ui.Theme, m locales.Messages, content func()) {
+	p := colors(t)
 	tv := &a.skills.tree
 	target := boolFloat(tv.panel)
 	if !tv.panelAnimInit || tv.panelAnimKey != sk.Dir {
@@ -165,7 +169,7 @@ func (a *app) skillFileLayout(sk skills.Skill, content func()) {
 				)
 				inner.Children(func() {
 					ui.Row().Style(s.NoShrink(true), s.Padding(8, cardPad)).Children(func() {
-						titleText(L().FilesPanelFilesTab(), fsBody)
+						titleText(m.FilesPanelFilesTab(), fsBody)
 					})
 					ui.DynamicOn(func() bool {
 						_, _, _, _, _, _, compact, _, _ := metrics()

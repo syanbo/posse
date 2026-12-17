@@ -347,6 +347,7 @@ func (a *app) filesPanelContentHash(w *workspace, mainRev, filesRev uint64) uint
 			mixStr(v.search.query.Exclude)
 			mixStr(v.search.query.Dir)
 		} else {
+			mixU64(v.treeRev)
 			mixU64(uint64(uintptr(unsafe.Pointer(v.list))))
 			if v.listErr != nil {
 				mixStr(v.listErr.Error())

@@ -197,7 +197,7 @@ func (a *app) scanRepos(v *filesView) {
 		} else {
 			d = gitx.Discover(context.Background(), root, !single)
 		}
-		a.update(func() {
+		a.updateScoped(func() {}, func() {
 			v.repos.scanning = false
 			if target && (!r.current() || a.files[v.wsID] != v || v.root != root) {
 				return
@@ -206,6 +206,7 @@ func (a *app) scanRepos(v *filesView) {
 				v.repos.scanAt = time.Now()
 				v.repos.err = errtext.Text(err)
 				a.showErr(v.repos.err)
+				a.markDirty()
 				return
 			}
 			prev := v.repos.err
@@ -214,31 +215,43 @@ func (a *app) scanRepos(v *filesView) {
 			if target {
 				v.repos.request = r
 			}
-			a.applyRepos(v, d, single, mod, identities)
+			if a.applyRepos(v, d, single, mod, identities) || prev != "" {
+				a.markDirty()
+			}
 		})
 	}()
 }
 
 // applyRepos 换上新找到的仓库：还在的沿用原来的状态（勾选、提交信息、排队的操作），没了的丢掉。
-func (a *app) applyRepos(v *filesView, d gitx.Discovery, single bool, mod time.Time, identities map[string]gitx.RepositoryIdentity) {
+// 返回仓库集合、当前仓库或元数据相对上次扫描是否发生变化，供调用方决定是否触发全局刷脏。
+func (a *app) applyRepos(v *filesView, d gitx.Discovery, single bool, mod time.Time, identities map[string]gitx.RepositoryIdentity) bool {
 	if a.remoteHost() {
-		return
+		return false
 	}
 	rs := &v.repos
+	wasScanned := rs.scanned
+	oldPartial, oldSingle, oldRealRoot := rs.partial, rs.single, v.realRoot
+	oldList, oldGit := rs.list, v.git
+	hadWaiting := len(rs.waiting) > 0
 	rs.scanning, rs.scanned, rs.partial, rs.single = false, true, d.Partial, single
 	rs.scanAt, rs.rootMod = time.Now(), mod
 	v.realRoot = d.RealPath
 	if v.realRoot == "" {
 		v.realRoot, _ = filepath.EvalSymlinks(v.root)
 	}
+	metaChanged := false
 	list := make([]*gitState, 0, len(d.Repos))
 	for _, r := range d.Repos {
 		g := v.repoAt(r.Root)
 		id := identities[r.Root]
 		if g == nil || id.Root != "" && g.identity.Root != "" && g.identity != id {
 			g = &gitState{v: v, repo: r.Root}
+			metaChanged = true
 		}
 		if id.Root != "" {
+			if g.identity != id {
+				metaChanged = true
+			}
 			g.identity = id
 		}
 		if operation := a.workspaceMergeFor(g); operation != nil && operation.pending() {
@@ -249,6 +262,9 @@ func (a *app) applyRepos(v *filesView, d gitx.Discovery, single bool, mod time.T
 		}
 		if operation := a.integrateFor(g); operation != nil && operation.pending() {
 			a.holdIntegrate(operation, g)
+		}
+		if g.real != r.Real || !slices.Equal(g.aliases, r.Aliases) {
+			metaChanged = true
 		}
 		g.aliases, g.real = r.Aliases, r.Real
 		list = append(list, g)
@@ -267,6 +283,9 @@ func (a *app) applyRepos(v *filesView, d gitx.Discovery, single bool, mod time.T
 	for _, fn := range waiting {
 		fn()
 	}
+	return !wasScanned || metaChanged || hadWaiting ||
+		oldPartial != rs.partial || oldSingle != rs.single || oldRealRoot != v.realRoot ||
+		oldGit != v.git || !slices.Equal(oldList, list)
 }
 
 // defaultRepo 是没有别的线索时的当前仓库：当前文件所在的，工作区本身所在的，或者第一个。

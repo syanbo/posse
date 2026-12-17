@@ -173,7 +173,7 @@ type termGitRun struct {
 
 // addTermRuns 把终端里的命令按时间排进记录。编号取负的序号，和界面的不撞；
 // initial 是窗口打开后第一次取的历史，里面失败的不再标红点。
-func (a *app) addTermRuns(recs []termGitRun, initial bool) bool {
+func (a *app) addTermRuns(recs []termGitRun, initial bool) []string {
 	var nudgeDirs []string
 	for _, x := range recs {
 		if x.Start.Before(a.state.GitConsoleCleared) {
@@ -211,19 +211,20 @@ func (a *app) addTermRuns(recs []termGitRun, initial bool) bool {
 	return a.nudgeReposForDirs(nudgeDirs)
 }
 
-// nudgeReposForDirs 在终端或手机跑完 git 命令后，让对应仓库下一帧立刻重读状态，不等后台轮询周期。
-func (a *app) nudgeReposForDirs(dirs []string) bool {
+// nudgeReposForDirs 在终端或手机跑完 git 命令后，让对应仓库立刻重读状态，不等后台轮询周期；返回受影响的工作区 ID 列表。
+func (a *app) nudgeReposForDirs(dirs []string) []string {
 	if len(dirs) == 0 || len(a.files) == 0 {
-		return false
+		return nil
 	}
 	under := func(dir, root string) bool {
 		return root != "" && (dir == root || strings.HasPrefix(dir, root+string(filepath.Separator)))
 	}
-	nudged := false
-	for _, v := range a.files {
+	var nudgedWS []string
+	for wsID, v := range a.files {
 		if v == nil || !v.repos.scanned {
 			continue
 		}
+		wsMatched := false
 		for _, g := range v.repos.list {
 			matched := false
 			for _, dir := range dirs {
@@ -235,15 +236,18 @@ func (a *app) nudgeReposForDirs(dirs []string) bool {
 			if !matched {
 				continue
 			}
-			nudged = true
+			wsMatched = true
 			if g.poll.busy {
 				g.pollAgain = true
 			} else {
 				g.poll.at = time.Time{}
 			}
 		}
+		if wsMatched {
+			nudgedWS = append(nudgedWS, wsID)
+		}
 	}
-	return nudged
+	return nudgedWS
 }
 
 // flagConsoleErr 记下 dir 里有没看过的失败命令。
@@ -828,12 +832,16 @@ func (a *app) pollGitTraceRequest(ctx context.Context, seq int64, q appRequest) 
 	a.traceLoaded = true
 	a.traceSeq = res.Seq
 	q.updateScoped(func() {}, func() {
-		nudged := a.addTermRuns(res.Records, initial)
+		nudgedWS := a.addTermRuns(res.Records, initial)
 		if a.logPanelOpen() {
 			a.markGitConsoleDirty()
 		}
-		if nudged {
-			a.markFilesDirty()
+		for _, wsID := range nudgedWS {
+			if wsID == a.selected {
+				a.tickWorkspaceRepos(wsID)
+			} else if w := a.workspace(wsID); w != nil && !w.Missing {
+				a.pollReposBackground(w)
+			}
 		}
 	})
 }

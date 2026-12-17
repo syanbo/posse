@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 
+	"github.com/egoist/mygo/ui"
+
 	"posse/internal/errtext"
 	"posse/internal/gitx"
 	"posse/internal/rpc"
@@ -56,7 +58,13 @@ func (a *app) pollTargetTrack(w *workspace) *trackInfo {
 			if s.request.app != nil && !s.request.current() {
 				g.cancelTargetBase()
 			}
-			if !tr.poll.busy && (s.resume || tr.baseErr == "") && (s.resume || tr.poll.due(trackRefresh)) {
+			wsID := w.ID
+			onDue := func() {
+				if curW := a.workspace(wsID); curW != nil && a.selected == wsID {
+					a.pollTargetTrack(curW)
+				}
+			}
+			if !tr.poll.busy && (s.resume || tr.baseErr == "") && (s.resume || tr.poll.dueCallback(trackRefresh, onDue)) {
 				a.loadTargetBase(w, v, g)
 			}
 		}
@@ -80,14 +88,27 @@ func (a *app) loadTargetBase(w *workspace, v *filesView, g *gitState) {
 	s := g.baseTrack
 	r, id, base, previous, old := a.request(), g.identity, s.ref, s.baseline, s.result
 	s.request, s.resume, s.track.poll.busy = r, false, true
+	var ctxUI *ui.Context
+	if ui.InWindow() {
+		ctxUI = ui.Current()
+	} else {
+		ctxUI = a.sigs.postCtx.Load()
+	}
 	runGitReadWith(a, &s.read, r, func() {},
 		func(ctx context.Context) (rpc.GitDivergenceResult, error) {
 			return r.client.GitDivergence(ctx, rpc.GitDivergenceParams{Path: g.repo, Expected: id, BaseRef: base, PreviousBaseline: previous})
 		},
 		func(out rpc.GitDivergenceResult, err error) {
 			s.track.poll.done()
-			if !a.targetBaseCurrent(r, v, g, s) || g.identity != id {
+			if !a.targetBaseCurrent(r, v, g, s) {
 				a.markFilesDirty()
+				return
+			}
+			if g.identity != id {
+				// 仓库身份在请求途中有换代且当前基准仍有效：直接按新身份补发一次比较，不依赖 UI 重绘间接拉起。
+				if curW := a.workspace(v.wsID); curW != nil {
+					a.loadTargetBase(curW, v, g)
+				}
 				return
 			}
 			if err == nil && out.Unchanged && (!s.track.baseOK || previous == "" || out.Baseline != previous || out.Head != old.Head || out.Base != old.Base) {
@@ -110,6 +131,16 @@ func (a *app) loadTargetBase(w *workspace, v *filesView, g *gitState) {
 			}
 			s.baseline, s.track.baseOK, s.track.baseErr = out.Baseline, true, ""
 			if !changed {
+				if a.selected == v.wsID {
+					if ctxUI == nil {
+						ctxUI = a.sigs.postCtx.Load()
+					}
+					s.track.poll.schedule(ctxUI, trackRefresh, func() {
+						if curW := a.workspace(v.wsID); curW != nil && a.selected == v.wsID {
+							a.pollTargetTrack(curW)
+						}
+					})
+				}
 				return
 			}
 			if a.branchPop != nil && a.branchPop.ws == v.wsID {

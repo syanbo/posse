@@ -185,12 +185,14 @@ func (r appRequest) readFile(ctx context.Context, path string) (files.Content, f
 	return files.ReadFileVersion(ctx, path)
 }
 
-func (a *app) applyDirectory(v *filesView, r rpc.FileDirectoryResult) {
+func (a *app) applyDirectory(v *filesView, r rpc.FileDirectoryResult) (hadErr bool) {
 	err := filePathError(r.Path, r.Error)
 	if err != nil && !os.IsNotExist(err) {
 		// 暂时读不到不等于目录消失，保留已有树及展开状态。
 		a.err = errtext.Text(err)
-		return
+		return true
 	}
 	v.tree.Set(r.Path, r.Entries, r.Stamp, err)
+	v.treeRev++
+	return false
 }

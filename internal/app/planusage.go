@@ -167,11 +167,7 @@ func (a *app) statusBarView() {
 			baseRef    string
 			ahead      int
 			behind     int
-			trAhead    int
-			trBehind   int
-			baseOK     bool
-			baseAhead  int
-			baseBehind int
+			track      gitTrackKey
 			logOpen    bool
 			popOpen    bool
 			chgTotal   int
@@ -224,10 +220,7 @@ func (a *app) statusBarView() {
 					if g.status != nil {
 						k.ahead, k.behind = g.status.Ahead, g.status.Behind
 					}
-					if tr := a.track[trackKey(w, g.repo)]; tr != nil {
-						k.trAhead, k.trBehind = tr.ahead, tr.behind
-						k.baseOK, k.baseAhead, k.baseBehind = tr.baseOK, tr.base.Ahead, tr.base.Behind
-					}
+					k.track = a.gitTrackKeyFor(w, g)
 				}
 			}
 			return k
@@ -282,9 +275,23 @@ func (a *app) statusBarView() {
 			defer func() { a.sigs.inBuild-- }()
 			a.hostChip()
 		})
-		ui.DynamicOn(func() statusChipsKey {
-			return statusChipsKey{rev: a.sigs.deviceSig().Get(), theme: currentTheme(c), locale: c.Locale()}
-		}, func(statusChipsKey) {
+		type deviceChipShellKey struct {
+			show   bool
+			theme  *ui.Theme
+			locale string
+		}
+		ui.DynamicOn(func() deviceChipShellKey {
+			a.sigs.track()
+			return deviceChipShellKey{
+				show:   !a.remoteHost() && !a.remoteOffline() && a.hasDeviceProviderPlugin(),
+				theme:  currentTheme(c),
+				locale: c.Locale(),
+			}
+		}, func(k deviceChipShellKey) {
+			if !k.show {
+				a.windowOwner().pluginDev.popOpen = false
+				return
+			}
 			a.sigs.inBuild++
 			defer func() { a.sigs.inBuild-- }()
 			a.pluginDeviceChip(a.statusBarWorkspace())

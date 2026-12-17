@@ -85,7 +85,11 @@ func (a *app) pollImages(cur *terminalInfo) {
 	if v.term != cur.ID {
 		*v = imagesView{term: cur.ID}
 	}
-	if !media.Supported(cur.Agent) || !v.poll.due(imagesRefresh) {
+	if !media.Supported(cur.Agent) || !v.poll.dueCallback(imagesRefresh, func() {
+		if a.state.RightPanel == panelImages {
+			a.markRightPanelDirty()
+		}
+	}) {
 		return
 	}
 	var sid, transcript string

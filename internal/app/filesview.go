@@ -1747,6 +1747,10 @@ func (a *app) markdownFileViewWith(d *fileDoc, scope ui.Element, view mdView, is
 								d.md, d.mdVer = parseMarkdownDoc(d.ed.Buffer.String()), v
 							}
 						}
+						if refreshImgs != nil {
+							view.imgs = refreshImgs()
+							lastImgs = d.mdImgs
+						}
 						f.begin()
 						view.page(d.md)
 						f.end()
@@ -1763,10 +1767,20 @@ func (a *app) markdownFileViewWith(d *fileDoc, scope ui.Element, view mdView, is
 				})
 			})
 		})
-		a.reactive(func() {
+		// 显式建独立 ui.Dynamic，避免外层 inBuild > 0 时 a.reactive 短路跳过 findStatusRev 订阅并产生 UntrackedRead。
+		ui.Dynamic(func() {
+			a.sigs.track()
+			if ui.InWindow() {
+				wc := ui.Current()
+				_ = currentTheme(wc)
+				_ = reduceMotion(wc)
+				_ = wc.Locale()
+			}
 			if f.open {
 				findStatusRev.Get()
 			}
+			a.sigs.inBuild++
+			defer func() { a.sigs.inBuild-- }()
 			f.bar(a, box)
 		})
 	})

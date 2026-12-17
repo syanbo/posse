@@ -374,7 +374,7 @@ func (a *app) build() {
 						room := strings.TrimPrefix(viewKey, "board:disc:")
 						a.groupChatPage(room)
 					case viewKey == "board:skills":
-						a.reactive(a.skillsBoard)
+						a.skillsBoard()
 					case viewKey == "board:preview":
 						a.previewBoard()
 					case viewKey == "main:empty":
@@ -3427,11 +3427,7 @@ func (a *app) tabBarButtons(w *workspace) {
 		branchRepo string
 		ahead      int
 		behind     int
-		trAhead    int
-		trBehind   int
-		baseOK     bool
-		baseAhead  int
-		baseBehind int
+		track      gitTrackKey
 		logOpen    bool
 		popOpen    bool
 		chgTotal   int
@@ -3475,10 +3471,7 @@ func (a *app) tabBarButtons(w *workspace) {
 				if g.status != nil {
 					k.ahead, k.behind = g.status.Ahead, g.status.Behind
 				}
-				if tr := a.track[trackKey(curW, g.repo)]; tr != nil {
-					k.trAhead, k.trBehind = tr.ahead, tr.behind
-					k.baseOK, k.baseAhead, k.baseBehind = tr.baseOK, tr.base.Ahead, tr.base.Behind
-				}
+				k.track = a.gitTrackKeyFor(curW, g)
 			}
 		}
 		return k

@@ -258,13 +258,17 @@ func (a *app) loadHead(v *filesView, d *fileDoc) {
 	d.headFor = commit
 	go func() {
 		b, err := gitx.Show(context.Background(), root, commit, rel)
-		a.update(func() {
+		a.updateScoped(func() {}, func() {
 			if d.kind != docText || d.ed.Buffer == nil {
 				return
 			}
+			changed := false
 			switch {
 			case errors.Is(err, gitx.ErrNotFound):
-				d.headBuf, d.ed.DiffBase = nil, nil
+				if d.headBuf != nil || d.ed.DiffBase != nil {
+					d.headBuf, d.ed.DiffBase = nil, nil
+					changed = true
+				}
 			case err == nil && !files.IsBinary(b):
 				if d.headBuf == nil {
 					d.headBuf = editor.NewBuffer(string(b))
@@ -272,6 +276,11 @@ func (a *app) loadHead(v *filesView, d *fileDoc) {
 					d.headBuf.Reset(string(b))
 				}
 				d.ed.DiffBase = d.headBuf
+				changed = true
+			}
+			if changed {
+				// DiffBase 仅影响该文档编辑器行号旁的改动标记，直接刷新编辑器即可，无需触发全局刷脏。
+				d.ed.Refresh()
 			}
 		})
 	}()

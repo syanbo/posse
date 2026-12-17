@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -1345,7 +1344,11 @@ func TestReadOnlyMarkdownPreviewNoRebuildAndNoTableBounce(t *testing.T) {
 	// 3. 模拟外部修改缓冲区重新解析文档（生成全新 mdTableSize）：借助版心宽度兜底，首帧与次帧标题 Y 坐标仍零跳动。
 	endOff := d.ed.Buffer.Len()
 	d.ed.Buffer.Edit(editor.Edit{Start: endOff, End: endOff, Text: "- 新增一行实测记录\n"})
+	d.notifyBufEdit()
 	tt.Frame()
+	if d.mdVer != d.ed.Buffer.Version() {
+		t.Fatalf("markdown preview did not reparse after buffer edit: mdVer=%d bufVer=%d", d.mdVer, d.ed.Buffer.Version())
+	}
 	reload1, ok := tt.Find("逐项实测证据")
 	if !ok || reload1.Y != baseRect.Y {
 		t.Fatalf("heading bounced on reload frame 1 (table width fallback failed): got=%+v wantY=%v", reload1, baseRect.Y)
@@ -1378,24 +1381,25 @@ func TestReadOnlyMarkdownPreviewNoRebuildAndNoTableBounce(t *testing.T) {
 
 func TestSkillReaderMarkdownPreviewNoRebuildOnMarkDirty(t *testing.T) {
 	dir := t.TempDir()
-	sk := skills.Skill{Dir: dir, File: filepath.Join(dir, "SKILL.md")}
+	sk := skills.Skill{Dir: dir, Name: "demo", File: filepath.Join(dir, "SKILL.md"), Scope: skills.ScopeUser}
 	body := "# 技能说明\n\n| 列 | 说明 |\n| --- | --- |\n| 1 | 这是一段用于验证技能阅读器不随全局刷脏重建的长文本内容描述 |\n\n## 正文\n\n" + strings.Repeat("- 列表条目内容\n", 40)
 	if err := os.WriteFile(sk.File, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a := previewApp(t)
-	a.workspaces = nil
+	a.state.SidebarHidden = true
 	a.selected = skillsBoardID
+	a.skills.visible = true
+	a.skills.loaded = true
+	a.skills.sel = sk.Dir
+	a.skills.cat = skills.Catalog{Skills: []skills.Skill{sk}}
 	r := &a.skills.reader
+	r.root = sk.Dir
 	t.Cleanup(r.close)
 	a.readSkillDocument(sk, sk.File)
 
-	tt := newTester(func() {
-		a.runPending()
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			a.skillDocumentView(sk)
-		})
-	}, 960, 540)
+	// 经由真实主窗口 a.build() -> skillsBoard() -> skillFileLayout -> skillDocumentView 验证完整隔离链路。
+	tt := newTester(func() { a.build() }, 1040, 620)
 	until(t, tt, "skill md preview loaded", func() bool {
 		return r.doc != nil && r.doc.kind == docText && r.doc.mdPreviewRef != (ui.Element{})
 	})
@@ -1407,10 +1411,21 @@ func TestSkillReaderMarkdownPreviewNoRebuildOnMarkDirty(t *testing.T) {
 	a.markDirty()
 	tt.Frame()
 	if r.doc.mdPreviewRef != origRef {
-		t.Fatal("skillDocumentView rebuilt markdown preview ScrollView on unrelated markDirty")
+		t.Fatal("skillsBoard/skillDocumentView rebuilt markdown preview ScrollView on unrelated markDirty")
+	}
+
+	// 在技能阅读器内打开查找栏并输入查询：外层 ScrollView 不重建、命中计数准确、且不得产生 findStatusRev 等未跟踪读取。
+	r.doc.find.open, r.doc.find.query, r.doc.find.scroll = true, "列表条目", false
+	a.markDirty()
+	settle(tt)
+	if r.doc.mdPreviewRef != origRef {
+		t.Fatal("opening find in skill reader rebuilt markdown preview ScrollView")
+	}
+	if r.doc.find.n != 40 {
+		t.Fatalf("skill reader find hits = %d, want 40", r.doc.find.n)
 	}
 	for _, loc := range tt.Untracked() {
-		if strings.Contains(loc, "skills_reader.go") || strings.Contains(loc, "filesview.go") || strings.Contains(loc, "markdown.go") || strings.Contains(loc, "markdown_html.go") {
+		if strings.Contains(loc, "skills_") || strings.Contains(loc, "filesview.go") || strings.Contains(loc, "markdown.go") || strings.Contains(loc, "markdown_html.go") {
 			t.Fatalf("unexpected untracked read in skill reader markdown preview: %s", loc)
 		}
 	}

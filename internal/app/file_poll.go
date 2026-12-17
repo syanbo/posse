@@ -116,20 +116,24 @@ func (a *app) pollFileChanges(v *filesView) {
 			if current := a.files[v.wsID]; current != nil && current != v {
 				return
 			}
-			changed := false
+			globalDirty := false
+			dirChanged := false
 			if err != nil {
 				a.err = errtext.Text(err)
-				changed = true
+				globalDirty = true
 			}
 			for _, failure := range failures {
 				a.err = errtext.Text(failure)
-				changed = true
+				globalDirty = true
 			}
 			for _, item := range dr {
 				for _, q := range dirs {
 					if q.path == item.Path && v.dirSeq[q.path] == q.seq {
-						a.applyDirectory(v, item)
-						changed = true
+						if a.applyDirectory(v, item) {
+							globalDirty = true
+						} else {
+							dirChanged = true
+						}
 						break
 					}
 				}
@@ -141,7 +145,7 @@ func (a *app) pollFileChanges(v *filesView) {
 				}
 				if item.err != nil {
 					a.err = errtext.Text(item.err)
-					changed = true
+					globalDirty = true
 					continue
 				}
 				clean := !d.isModified()
@@ -153,10 +157,12 @@ func (a *app) pollFileChanges(v *filesView) {
 				if clean && !item.stamp.Missing && !q.image {
 					d.baseVersion = item.version
 				}
-				changed = true
+				globalDirty = true
 			}
-			if changed {
+			if globalDirty {
 				a.markDirty()
+			} else if dirChanged {
+				a.markFilesDirty()
 			}
 		})
 	}()

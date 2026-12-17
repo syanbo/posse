@@ -896,7 +896,6 @@ func (a *app) refreshPluginDevices() {
 		return
 	}
 	st.refreshing = true
-	st.err = ""
 	c := owner.baseClient()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -1875,6 +1874,7 @@ func (a *app) deviceAwareWebAccel(id string) string {
 }
 
 // pluginDeviceChip 画在底部状态栏右侧，仅在本机模式且已装启用至少一个设备插件时出现。
+// 外壳稳定挂载不随 deviceSig 销毁，按钮高亮/文本与 Popover 内容各自在内部响应 deviceSig。
 func (a *app) pluginDeviceChip(w *workspace) {
 	if a.remoteHost() || a.remoteOffline() || !a.hasDeviceProviderPlugin() {
 		return
@@ -1886,18 +1886,6 @@ func (a *app) pluginDeviceChip(w *workspace) {
 	}
 	_, pal := curPalette()
 	m := L()
-	ready := readyPluginDevices(st.devices)
-	mirroring := len(owner.allPluginSurfaces()) > 0
-
-	iconColor, textColor := style.Palette.TextMuted, style.Palette.TextMuted
-	switch {
-	case st.err != "" && len(st.devices) == 0:
-		iconColor = style.Palette.Danger
-	case mirroring:
-		iconColor, textColor = style.Palette.Accent, style.Palette.Text
-	case len(ready) == 0:
-		iconColor = pal.faint
-	}
 
 	tip := m.DevicePopoverTitle()
 	b := ui.Row().Key("device-chip").Style(
@@ -1907,29 +1895,51 @@ func (a *app) pluginDeviceChip(w *workspace) {
 		style.Radius(rRow),
 		style.Align(style.Center),
 		style.NoShrink(true),
-		style.Background(style.Transparent),
+		style.Background(func() style.Color {
+			owner.sigs.deviceSig().Get()
+			if st.popOpen {
+				return pal.wash
+			}
+			return style.Transparent
+		}),
 		style.Hover(style.Background(pal.wash)),
 		hoverColorTransition,
 	).Role(ui.RoleButton).Label(tip).Tooltip(tip)
-	if st.popOpen {
-		b.Style(style.Background(pal.wash))
-	}
 	b.Children(func() {
-		styledIcon(iconPhone, fsBody, iconColor)
-		switch {
-		case len(ready) == 1:
-			smallText(cmp.Or(ready[0].Name, ready[0].ID), textColor, style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()))
-		case len(ready) > 1:
-			smallText(m.DeviceChipCount(len(ready)), textColor, style.FontFeatures("tnum"), style.SingleLine(true))
+		ui.Dynamic(func() {
+			owner.sigs.deviceSig().Get()
+			ready := readyPluginDevices(st.devices)
+			mirroring := len(owner.allPluginSurfaces()) > 0
+			iconColor, textColor := style.Palette.TextMuted, style.Palette.TextMuted
+			switch {
+			case st.err != "" && len(st.devices) == 0:
+				iconColor = style.Palette.Danger
+			case mirroring:
+				iconColor, textColor = style.Palette.Accent, style.Palette.Text
+			case len(ready) == 0:
+				iconColor = pal.faint
+			}
+			styledIcon(iconPhone, fsBody, iconColor)
+			switch {
+			case len(ready) == 1:
+				smallText(cmp.Or(ready[0].Name, ready[0].ID), textColor, style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(hostChipNameMax()))
+			case len(ready) > 1:
+				smallText(m.DeviceChipCount(len(ready)), textColor, style.FontFeatures("tnum"), style.SingleLine(true))
+			}
+		})
+	})
+	popSig := ptrSignal(&st.popOpen, owner.markDeviceDirty)
+	ui.Watch(owner.sigs.deviceSig().Get, func(_, _ uint64) {
+		if popSig.Peek() != st.popOpen {
+			popSig.Set(st.popOpen)
 		}
 	})
-	popSig := owner.dialogOpenSig(&st.popOpen)
 	b.OnClick(func() {
-		st.popOpen = !st.popOpen
-		if st.popOpen {
+		next := !st.popOpen
+		if next {
 			owner.refreshPluginDevices()
 		}
-		owner.markDeviceDirty()
+		popSig.Set(next)
 	})
 	ui.Popover(b, popSig, func(_ ui.Element) {
 		ui.Dynamic(func() {
@@ -1959,7 +1969,7 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 			iconButtonSized(iconRefresh, m.DeviceRefresh(), compactBox(), smallIcon()).Key("device-pop-refresh").Disabled(st.refreshing).OnClick(func() {
 				if !st.refreshing {
 					owner.refreshPluginDevices()
-					owner.markDirty()
+					owner.markDeviceDirty()
 				}
 			})
 		})

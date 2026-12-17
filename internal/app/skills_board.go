@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/skills"
+	"posse/locales"
 )
 
 // skillsReactive 转调 a.reactive，供技能页及同包其它子视图共用。
@@ -163,14 +164,16 @@ func (a *app) currentSkill() *skills.Skill {
 }
 
 func (a *app) skillsBoard() {
+	c := ui.Current()
 	s := &a.skills
 	a.bindShortcut("filesPanel", func() {
 		if s.page == 0 && !s.issues && a.currentSkill() != nil {
 			s.tree.panel = !s.tree.panel
 		}
 	})
+	// 顶栏标签与按钮放在独立 reactive 槽，正文按技能/阅读器结构键用 DynamicOn 隔离，
+	// 避免全局 markDirty 整棵卸载重建 skillFileLayout 与 skillDocumentView（Markdown 预览/代码编辑器）。
 	a.skillsReactive(func() {
-		_, p := curPalette()
 		m := L()
 		var sk *skills.Skill
 		if s.page == 0 {
@@ -212,26 +215,66 @@ func (a *app) skillsBoard() {
 				a.closeBoardButton()
 			}
 		})
+	})
+	type skillsBodyKey struct {
+		page         int
+		issues       bool
+		skillDir     string
+		hasReaderDoc bool
+		theme        *ui.Theme
+		locale       string
+	}
+	ui.DynamicOn(func() skillsBodyKey {
+		a.sigs.track()
+		k := skillsBodyKey{
+			page:   s.page,
+			issues: s.issues,
+			theme:  curTheme(),
+			locale: c.Locale(),
+		}
+		if s.page == 0 && !s.issues {
+			if sk := a.currentSkill(); sk != nil {
+				k.skillDir = sk.Dir
+				k.hasReaderDoc = s.reader.doc != nil
+			}
+		}
+		return k
+	}, func(k skillsBodyKey) {
+		p := colors(k.theme)
 		ui.Column().Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Background(p.card)).Children(func() {
 			switch {
-			case s.page == 1:
-				a.mcpBody()
-			case s.issues:
-				a.skillIssues()
-			case sk == nil:
-				note := m.SkillsNoMatch()
-				if !s.loaded {
-					note = m.CommonScanning()
-				}
-				ui.Box().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() { usageNote(note) })
+			case k.page == 1:
+				a.skillsReactive(func() { a.mcpBody() })
+			case k.issues:
+				a.skillsReactive(func() { a.skillIssues() })
+			case k.skillDir == "":
+				a.skillsReactive(func() {
+					m := L()
+					note := m.SkillsNoMatch()
+					if !s.loaded {
+						note = m.CommonScanning()
+					}
+					ui.Box().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() { usageNote(note) })
+				})
 			default:
-				a.skillFileLayout(*sk, func() {
-					if s.reader.doc != nil {
-						a.skillDocumentView(*sk)
+				sk := a.currentSkill()
+				if sk == nil {
+					return
+				}
+				curSk := *sk
+				a.skillFileLayoutWith(curSk, k.theme, locales.In(k.locale), func() {
+					if k.hasReaderDoc {
+						a.skillDocumentView(curSk)
 						return
 					}
-					ui.ScrollView().Key("skill-info:"+sk.Dir).TrackScroll(a.scrollSlot("skill-info", sk.Dir)).Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-						ui.Column().Children(func() { a.skillDetail(*sk) })
+					a.skillsReactive(func() {
+						live := a.currentSkill()
+						if live == nil {
+							return
+						}
+						ui.ScrollView().Key("skill-info:"+live.Dir).TrackScroll(a.scrollSlot("skill-info", live.Dir)).Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+							ui.Column().Children(func() { a.skillDetail(*live) })
+						})
 					})
 				})
 			}

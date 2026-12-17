@@ -58,7 +58,7 @@ func (a *app) loadTargetHead(v *filesView, d *fileDoc) {
 		out  rpc.GitFileResult
 		data []byte
 	}
-	runGitRead(a, &d.headRead, r,
+	runGitReadWith(a, &d.headRead, r, func() {},
 		func(ctx context.Context) (headResult, error) {
 			out, data, err := r.client.ReadGitFile(ctx, params)
 			return headResult{out, data}, err
@@ -72,14 +72,19 @@ func (a *app) loadTargetHead(v *filesView, d *fileDoc) {
 			if err != nil {
 				d.headFor = ""
 				a.err = errtext.Text(err)
+				a.markDirty()
 				return
 			}
 			if res.out.File.Missing || files.IsBinary(res.data) {
-				d.headBuf, d.ed.DiffBase = nil, nil
+				if d.headBuf != nil || d.ed.DiffBase != nil {
+					d.headBuf, d.ed.DiffBase = nil, nil
+					d.ed.Refresh()
+				}
 				return
 			}
 			d.headBuf = editor.NewBuffer(string(res.data))
 			d.ed.DiffBase = d.headBuf
+			d.ed.Refresh()
 		},
 	)
 }
