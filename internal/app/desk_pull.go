@@ -83,7 +83,7 @@ func (dw *deskViewerWindow) cancelActivePull() {
 	dw.pullCongestion = desk.CongestionNone
 	if wasBusy {
 		dw.noticeText = appL().DeskViewerPullCancelled()
-		dw.noticeLocalAccess = false
+		dw.clearNoticeActionsLocked()
 	}
 	dw.mu.Unlock()
 	if wasBusy {
@@ -106,16 +106,19 @@ func (dw *deskViewerWindow) handleDragOutResult(batchID uint64, succeeded, total
 	dw.pullBatchID = 0
 	dw.pullPercent = 0
 	dw.pullCongestion = desk.CongestionNone
+	lastPath := dw.pullLastPath
+	dw.pullLastPath = ""
 	switch {
 	case firstErr == nil && succeeded > 0:
 		dw.noticeText = appL().DeskViewerPullDone(succeeded)
-		dw.noticeLocalAccess = false
+		dw.clearNoticeActionsLocked()
+		dw.noticeLocalPath = lastPath
 	case errors.Is(firstErr, context.Canceled):
 		dw.noticeText = appL().DeskViewerPullCancelled()
-		dw.noticeLocalAccess = false
+		dw.clearNoticeActionsLocked()
 	case firstErr != nil:
 		dw.noticeText = errtext.Text(firstErr)
-		dw.noticeLocalAccess = false
+		dw.clearNoticeActionsLocked()
 	}
 	dw.mu.Unlock()
 	dw.invalidateNotice()
@@ -146,11 +149,12 @@ func (dw *deskViewerWindow) handleDragOutPull(batchCtx context.Context, req desk
 	if isNewBatch {
 		dw.pullPercent = basePct
 		dw.pullCongestion = desk.CongestionNone
+		dw.pullLastPath = ""
 	} else if basePct > dw.pullPercent {
 		dw.pullPercent = basePct
 	}
 	dw.noticeText = ""
-	dw.noticeLocalAccess = false
+	dw.clearNoticeActionsLocked()
 	dw.mu.Unlock()
 	dw.invalidateNotice()
 
@@ -196,6 +200,11 @@ func (dw *deskViewerWindow) handleDragOutPull(batchCtx context.Context, req desk
 
 	err = writePullStreamToDestination(pullCtx, conn, br, ready, req.DstPath, updateProgress)
 	if err == nil {
+		dw.mu.Lock()
+		if dw.sessionGen == gen && dw.pullBatchID == req.BatchID {
+			dw.pullLastPath = filepath.Clean(req.DstPath)
+		}
+		dw.mu.Unlock()
 		// 单个条目落地完成时把该条目份额推到满格，确保 0 字节文件或目录也能平滑推进总进度
 		updateProgress(1, 1, ready.Congestion)
 	}

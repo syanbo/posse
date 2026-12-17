@@ -1041,13 +1041,31 @@ func TestDeskViewerDragOutPullFileDirAndChecksumRollback(t *testing.T) {
 		t.Fatalf("percent after item 1/2 = %d, want 100", pctAfter1)
 	}
 
-	// 4. 结果汇总提示
+	// 4. 结果汇总提示与「在访达中显示」快捷按钮
 	dw.handleDragOutResult(multiBatchID, 2, 2, nil)
 	dw.mu.Lock()
 	gotNotice := dw.noticeText
 	busy := dw.pullBusy
+	gotLocalPath := dw.noticeLocalPath
 	dw.mu.Unlock()
-	if busy || gotNotice != m.DeskViewerPullDone(2) {
-		t.Fatalf("handleDragOutResult = (busy=%v, notice=%q), want %q", busy, gotNotice, m.DeskViewerPullDone(2))
+	if busy || gotNotice != m.DeskViewerPullDone(2) || gotLocalPath != filepath.Join(dstRoot, "multi-2.pdf") {
+		t.Fatalf("handleDragOutResult = (busy=%v, notice=%q, localPath=%q)", busy, gotNotice, gotLocalPath)
+	}
+	dw.noticeRev.Set(dw.noticeRev.Peek() + 1)
+	tt.Frame()
+	if !tt.HasText(m.CommonRevealInFinder()) {
+		t.Fatalf("expected Reveal in Finder action button on pull toast, texts=%v", tt.Texts())
+	}
+
+	// 5. 远端落盘通知也展示「在访达中显示」按钮
+	dw.mu.Lock()
+	dw.noticeText = m.DeskViewerDropSaved(1, "~/Downloads/Posse Drop")
+	dw.clearNoticeActionsLocked()
+	dw.noticeRemoteDropID = "drop_test_reveal"
+	dw.mu.Unlock()
+	dw.noticeRev.Set(dw.noticeRev.Peek() + 1)
+	tt.Frame()
+	if !tt.HasText(m.CommonRevealInFinder()) {
+		t.Fatalf("expected Reveal in Finder action button on remote drop toast, texts=%v", tt.Texts())
 	}
 }

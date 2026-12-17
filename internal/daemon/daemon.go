@@ -1188,6 +1188,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("desk.watch.virtualDisplay", d.deskWatchVirtualDisplay)
 	srv.Handle("desk.watch.matchMode", d.deskWatchMatchMode)
 	srv.Handle("desk.watch.restoreMode", d.deskWatchRestoreMode)
+	srv.Handle("desk.watch.revealDrop", d.deskWatchRevealDrop)
 	srv.Handle("daemon.handoff", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		return d.daemonHandoff(ctx, raw, stop)
 	})

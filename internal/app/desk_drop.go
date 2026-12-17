@@ -78,14 +78,14 @@ func (dw *deskViewerWindow) handleFileDrop(paths []string, x, y uint16) {
 	}
 	if !dw.capDrop {
 		dw.noticeText = appL().DeskViewerDropUnsupported()
-		dw.noticeLocalAccess = false
+		dw.clearNoticeActionsLocked()
 		dw.mu.Unlock()
 		dw.invalidateNotice()
 		return
 	}
 	if dw.dropBusy {
 		dw.noticeText = appL().DeskViewerDropBusy()
-		dw.noticeLocalAccess = false
+		dw.clearNoticeActionsLocked()
 		dw.mu.Unlock()
 		dw.invalidateNotice()
 		return
@@ -101,7 +101,7 @@ func (dw *deskViewerWindow) handleFileDrop(paths []string, x, y uint16) {
 	dw.dropCongestion = desk.CongestionNone
 	dw.dropCancel = dropCancel
 	dw.noticeText = ""
-	dw.noticeLocalAccess = false
+	dw.clearNoticeActionsLocked()
 	dw.mu.Unlock()
 	dw.invalidateNotice()
 
@@ -119,7 +119,7 @@ func (dw *deskViewerWindow) runFileDrop(
 	x, y uint16,
 ) {
 	defer cancel()
-	finishNotice := func(msg string) {
+	finishNotice := func(msg, remoteDropID string) {
 		dw.mu.Lock()
 		if dw.sessionGen == gen {
 			dw.dropBusy = false
@@ -128,7 +128,8 @@ func (dw *deskViewerWindow) runFileDrop(
 			dw.dropCongestion = desk.CongestionNone
 			if msg != "" {
 				dw.noticeText = msg
-				dw.noticeLocalAccess = false
+				dw.clearNoticeActionsLocked()
+				dw.noticeRemoteDropID = remoteDropID
 			}
 		}
 		dw.mu.Unlock()
@@ -138,10 +139,10 @@ func (dw *deskViewerWindow) runFileDrop(
 	entries, localByRel, totalBytes, _, err := desk.ScanDropPaths(paths)
 	if err != nil {
 		if ctx.Err() != nil {
-			finishNotice(appL().DeskViewerDropCancelled())
+			finishNotice(appL().DeskViewerDropCancelled(), "")
 			return
 		}
-		finishNotice(errtext.Text(err))
+		finishNotice(errtext.Text(err), "")
 		return
 	}
 	// NH-3-1：按实际入列的顶层项计数（自动扣除被跳过的顶层符号链接），反馈数量更准确。
@@ -173,10 +174,10 @@ func (dw *deskViewerWindow) runFileDrop(
 	}, &ready)
 	if err != nil {
 		if ctx.Err() != nil {
-			finishNotice(appL().DeskViewerDropCancelled())
+			finishNotice(appL().DeskViewerDropCancelled(), "")
 			return
 		}
-		finishNotice(errtext.Text(err))
+		finishNotice(errtext.Text(err), "")
 		return
 	}
 	defer conn.Close()
@@ -274,46 +275,50 @@ func (dw *deskViewerWindow) runFileDrop(
 	}()
 	if sendErr != nil {
 		if ctx.Err() != nil {
-			finishNotice(appL().DeskViewerDropCancelled())
+			finishNotice(appL().DeskViewerDropCancelled(), "")
 			return
 		}
 		// 若远端已返回结构化错误事件则优先展示远端错误原因
 		select {
 		case ev := <-doneEv:
 			if ev.Type == "error" && ev.Message != "" {
-				finishNotice(ev.Message)
+				finishNotice(ev.Message, "")
 				return
 			}
 		default:
 		}
-		finishNotice(errtext.Text(sendErr))
+		finishNotice(errtext.Text(sendErr), "")
 		return
 	}
 
 	select {
 	case ev := <-doneEv:
 		if ev.Type == "error" {
-			finishNotice(ev.Message)
+			finishNotice(ev.Message, "")
 			return
 		}
 		if ev.Delivered {
-			finishNotice(appL().DeskViewerDropDelivered(topCount))
+			finishNotice(appL().DeskViewerDropDelivered(topCount), "")
 			return
 		}
 		shortDir := formatRemoteDropDir(ev.SavedDir)
-		finishNotice(appL().DeskViewerDropSaved(topCount, shortDir))
+		dropID := strings.TrimSpace(ev.DropID)
+		if dropID == "" {
+			dropID = ready.DropID
+		}
+		finishNotice(appL().DeskViewerDropSaved(topCount, shortDir), dropID)
 	case rerr := <-readErrCh:
 		if ctx.Err() != nil {
-			finishNotice(appL().DeskViewerDropCancelled())
+			finishNotice(appL().DeskViewerDropCancelled(), "")
 			return
 		}
 		if errors.Is(rerr, io.EOF) {
-			finishNotice(appL().DeskViewerDropCancelled())
+			finishNotice(appL().DeskViewerDropCancelled(), "")
 			return
 		}
-		finishNotice(errtext.Text(rerr))
+		finishNotice(errtext.Text(rerr), "")
 	case <-ctx.Done():
-		finishNotice(appL().DeskViewerDropCancelled())
+		finishNotice(appL().DeskViewerDropCancelled(), "")
 	}
 }
 

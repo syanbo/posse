@@ -143,65 +143,68 @@ type deskViewerWindow struct {
 	closed         atomic.Bool
 	holdRelease    func()
 
-	mu                sync.Mutex
-	state             deskViewerState
-	errText           string
-	busyText          string
-	noticeText        string
-	noticeLocalAccess bool
-	remoteLocked      bool
-	remoteNoAccess    bool
-	remoteInstanceID  string
-	passwordSaved     bool
-	unlockBusyUntil   time.Time
-	unlockGateTimer   *time.Timer
-	pendingSave       *deskPendingPasswordSave
-	watchID           string
-	clientID          string
-	remoteIdent       rpc.DesktopIdentity
-	cli               *client.Client
-	streamConn        net.Conn
-	streamWriteMu     sync.Mutex
-	ctx               context.Context
-	cancel            context.CancelFunc
-	loopDone          chan struct{}
-	udpSess           *deskclient.Session
-	decoder           *deskclient.VideoDecoder
-	audioPlayer       *deskclient.AudioPlayer
-	nativeView        *deskclient.NativeView
-	cbSync            *desk.ClipboardSyncer
-	clipboardOn       atomic.Bool
-	audioMuted        atomic.Bool
-	stats             deskclient.ClientStats
-	displays          []desk.Display
-	activeDisplay     uint32
-	activeWindow      *desk.Window
-	windowList        []deskWatchWindowItem
-	windowLoading     bool
-	pinnedFPS         uint32
-	pinnedRes         uint32
-	capPassword       bool
-	capVirtual        bool
-	capFPS            bool
-	capRes            bool
-	capCursor         bool
-	capAudio          bool
-	capClipboard      bool
-	capDrop           bool
-	capDragOut        bool
-	dropHoverCount    int
-	dropBusy          bool
-	dropCount         int
-	dropPercent       int
-	dropCongestion    desk.CongestionLevel
-	dropCancel        context.CancelFunc
-	pullBusy          bool
-	pullBatchID       uint64
-	pullCount         int
-	pullPercent       int
-	pullCongestion    desk.CongestionLevel
-	passthrough       bool
-	sessionGen        uint64
+	mu                 sync.Mutex
+	state              deskViewerState
+	errText            string
+	busyText           string
+	noticeText         string
+	noticeLocalAccess  bool
+	noticeRemoteDropID string
+	noticeLocalPath    string
+	remoteLocked       bool
+	remoteNoAccess     bool
+	remoteInstanceID   string
+	passwordSaved      bool
+	unlockBusyUntil    time.Time
+	unlockGateTimer    *time.Timer
+	pendingSave        *deskPendingPasswordSave
+	watchID            string
+	clientID           string
+	remoteIdent        rpc.DesktopIdentity
+	cli                *client.Client
+	streamConn         net.Conn
+	streamWriteMu      sync.Mutex
+	ctx                context.Context
+	cancel             context.CancelFunc
+	loopDone           chan struct{}
+	udpSess            *deskclient.Session
+	decoder            *deskclient.VideoDecoder
+	audioPlayer        *deskclient.AudioPlayer
+	nativeView         *deskclient.NativeView
+	cbSync             *desk.ClipboardSyncer
+	clipboardOn        atomic.Bool
+	audioMuted         atomic.Bool
+	stats              deskclient.ClientStats
+	displays           []desk.Display
+	activeDisplay      uint32
+	activeWindow       *desk.Window
+	windowList         []deskWatchWindowItem
+	windowLoading      bool
+	pinnedFPS          uint32
+	pinnedRes          uint32
+	capPassword        bool
+	capVirtual         bool
+	capFPS             bool
+	capRes             bool
+	capCursor          bool
+	capAudio           bool
+	capClipboard       bool
+	capDrop            bool
+	capDragOut         bool
+	dropHoverCount     int
+	dropBusy           bool
+	dropCount          int
+	dropPercent        int
+	dropCongestion     desk.CongestionLevel
+	dropCancel         context.CancelFunc
+	pullBusy           bool
+	pullBatchID        uint64
+	pullCount          int
+	pullPercent        int
+	pullCongestion     desk.CongestionLevel
+	pullLastPath       string
+	passthrough        bool
+	sessionGen         uint64
 }
 
 // openRemoteDesktop 打开或聚焦指定远程 Mac 的独立远程桌面观看窗口。
@@ -384,7 +387,7 @@ func (dw *deskViewerWindow) startWithOptions(force, allowLoop bool) {
 	dw.errText = ""
 	dw.busyText = ""
 	dw.noticeText = ""
-	dw.noticeLocalAccess = false
+	dw.clearNoticeActionsLocked()
 	dw.remoteNoAccess = false
 	dw.pendingSave = nil
 	dw.clearUnlockGateLocked()
@@ -1183,6 +1186,7 @@ func (dw *deskViewerWindow) stopStreamOnly() chan struct{} {
 	dw.pullBatchID = 0
 	dw.pullPercent = 0
 	dw.pullCongestion = desk.CongestionNone
+	dw.pullLastPath = ""
 	dw.streamConn = nil
 	dw.loopDone = nil
 	dw.mu.Unlock()
@@ -1281,6 +1285,28 @@ func releaseDesktopIdentity(cli *client.Client, ident rpc.DesktopIdentity) {
 	}, nil)
 }
 
+func (dw *deskViewerWindow) clearNoticeActionsLocked() {
+	dw.noticeLocalAccess = false
+	dw.noticeRemoteDropID = ""
+	dw.noticeLocalPath = ""
+}
+
+// revealNoticeInFinder 响应底部结果通知条的「在访达中显示」按钮：
+// 远端落盘通知触发远端 desk.watch.revealDrop 打开远端访达并高亮选中文件；本机拖出落地通知则在本机访达定位文件。
+func (dw *deskViewerWindow) revealNoticeInFinder() {
+	dw.mu.Lock()
+	remoteDropID := dw.noticeRemoteDropID
+	localPath := dw.noticeLocalPath
+	dw.mu.Unlock()
+	if remoteDropID != "" {
+		dw.callWatch("desk.watch.revealDrop", map[string]any{"dropId": remoteDropID}, nil)
+		return
+	}
+	if localPath != "" {
+		mygo.Shell.ShowItemInFolder(localPath)
+	}
+}
+
 // callWatch 异步发送 desk.watch.* 控制命令。
 func (dw *deskViewerWindow) callWatch(method string, params map[string]any, onDone func(json.RawMessage, error)) {
 	dw.mu.Lock()
@@ -1305,7 +1331,7 @@ func (dw *deskViewerWindow) callWatch(method string, params map[string]any, onDo
 		} else if err != nil {
 			dw.mu.Lock()
 			dw.noticeText = errtext.Text(err)
-			dw.noticeLocalAccess = false
+			dw.clearNoticeActionsLocked()
 			dw.mu.Unlock()
 			dw.invalidateNotice()
 		}
@@ -1349,11 +1375,12 @@ func (dw *deskViewerWindow) togglePassthrough() {
 	if want && !ok {
 		dw.passthrough = false
 		dw.noticeText = appL().DeskViewerPassthroughNeedPerm()
+		dw.clearNoticeActionsLocked()
 		dw.noticeLocalAccess = true
 	} else {
 		dw.passthrough = want && ok
 		dw.noticeText = ""
-		dw.noticeLocalAccess = false
+		dw.clearNoticeActionsLocked()
 	}
 	dw.mu.Unlock()
 	dw.invalidate()
@@ -1377,10 +1404,10 @@ func (dw *deskViewerWindow) openRemoteSettings(pane string) {
 		dw.mu.Lock()
 		if err != nil {
 			dw.noticeText = errtext.Text(err)
-			dw.noticeLocalAccess = false
+			dw.clearNoticeActionsLocked()
 		} else {
 			dw.noticeText = appL().DeskViewerSettingsOpened(hostLabel)
-			dw.noticeLocalAccess = false
+			dw.clearNoticeActionsLocked()
 		}
 		dw.mu.Unlock()
 		dw.invalidateNotice()
@@ -1511,7 +1538,7 @@ func (dw *deskViewerWindow) handleRemoteLockState(state string) {
 			} else {
 				dw.noticeText = appL().DeskViewerPasswordSaveFailed()
 			}
-			dw.noticeLocalAccess = false
+			dw.clearNoticeActionsLocked()
 			dw.mu.Unlock()
 			dw.invalidateNotice()
 		}
@@ -1645,7 +1672,7 @@ func (dw *deskViewerWindow) forgetSavedPassword() {
 	dw.passwordSaved = false
 	dw.pendingSave = nil
 	dw.noticeText = appL().DeskViewerPasswordForgotten()
-	dw.noticeLocalAccess = false
+	dw.clearNoticeActionsLocked()
 	dw.mu.Unlock()
 
 	if dw.unlockOpenSig != nil {
@@ -2194,6 +2221,7 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 			dw.mu.Lock()
 			noticeMsg := dw.noticeText
 			noticeLocalAccess := dw.noticeLocalAccess
+			noticeCanReveal := dw.noticeRemoteDropID != "" || dw.noticeLocalPath != ""
 			dropHover := dw.dropHoverCount
 			dropBusy := dw.dropBusy
 			dropCount := dw.dropCount
@@ -2285,10 +2313,13 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 					if noticeLocalAccess {
 						pressable(textButton(m.DeskViewerOpenLocalSettings())).OnClick(openLocalAccessibilitySettings)
 					}
+					if noticeCanReveal {
+						pressable(textButton(m.CommonRevealInFinder())).Key("desk-notice-reveal").OnClick(dw.revealNoticeInFinder)
+					}
 					iconButton(iconClose, m.CommonClose()).OnClick(func() {
 						dw.mu.Lock()
 						dw.noticeText = ""
-						dw.noticeLocalAccess = false
+						dw.clearNoticeActionsLocked()
 						dw.mu.Unlock()
 						dw.invalidateNotice()
 					})

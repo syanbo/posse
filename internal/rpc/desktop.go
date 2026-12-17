@@ -54,7 +54,7 @@ func DesktopMethod(method string) (write, allowed bool) {
 		"task.start", "task.reply", "task.send", "task.close", "task.clear", "schedule.create", "schedule.update", "schedule.delete", "schedule.run", "schedule.markRead", "history.index", "history.resume", "history.trash", "files.save", "files.mkdir", "files.trash", "files.pasteImage", "files.pasteFile",
 		"awake.set", "usage.refresh", "server.autostart.set", "mobile.pair", "mobile.rm",
 		"plugin.reload", "plugin.enable", "plugin.disable", "plugin.stop", "plugin.setSettings", "plugin.reclaim", "plugin.surfaceInput", "plugin.surfaceAction", "plugin.surfaceViewers", "plugin.deviceAction",
-		"desk.openSettings", "desk.watch.punch", "desk.watch.display", "desk.watch.window", "desk.watch.fps", "desk.watch.resolution", "desk.watch.virtualDisplay", "desk.watch.matchMode", "desk.watch.restoreMode",
+		"desk.openSettings", "desk.watch.punch", "desk.watch.display", "desk.watch.window", "desk.watch.fps", "desk.watch.resolution", "desk.watch.virtualDisplay", "desk.watch.matchMode", "desk.watch.restoreMode", "desk.watch.revealDrop",
 		"wol.relay":
 		return true, true
 	default:

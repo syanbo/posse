@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -35,20 +37,27 @@ type deskDragOfferEntry struct {
 	createdAt     time.Time
 }
 
+type deskDropSavedRecord struct {
+	dir   string
+	paths []string
+}
+
 // deskWatchActive 绑定当前活跃桌面观看会话的归属 ClientID 与一次性 watchID，
 // 防止多桌面并发租约下跨客户端越权操控他人桌面流或切分辨率。
 type deskWatchActive struct {
-	watchID     string
-	clientID    string
-	ready       deskStartReady
-	dropActive  atomic.Bool // 限制单观看会话同时最多一个在途跨机拖拽传输
-	dropMu      sync.Mutex
-	dropClosed  bool
-	dropCancel  context.CancelFunc
-	pullCancels map[string]context.CancelFunc
-	dragOffers  map[string]*deskDragOfferEntry
-	dragOrder   []string
-	dragResetFn func()
+	watchID        string
+	clientID       string
+	ready          deskStartReady
+	dropActive     atomic.Bool // 限制单观看会话同时最多一个在途跨机拖拽传输
+	dropMu         sync.Mutex
+	dropClosed     bool
+	dropCancel     context.CancelFunc
+	pullCancels    map[string]context.CancelFunc
+	dragOffers     map[string]*deskDragOfferEntry
+	dragOrder      []string
+	dragResetFn    func()
+	dropSaved      map[string]deskDropSavedRecord
+	dropSavedOrder []string
 }
 
 func (w *deskWatchActive) registerDropCancel(cancel context.CancelFunc) bool {
@@ -171,6 +180,46 @@ func (w *deskWatchActive) resetDragBaseline() {
 	}
 }
 
+func (w *deskWatchActive) putDropSaved(dropID, dir string, paths []string) {
+	if w == nil || dropID == "" || dir == "" {
+		return
+	}
+	w.dropMu.Lock()
+	defer w.dropMu.Unlock()
+	if w.dropClosed {
+		return
+	}
+	if w.dropSaved == nil {
+		w.dropSaved = map[string]deskDropSavedRecord{}
+	}
+	w.dropSaved[dropID] = deskDropSavedRecord{
+		dir:   dir,
+		paths: slices.Clone(paths),
+	}
+	w.dropSavedOrder = append(w.dropSavedOrder, dropID)
+	for len(w.dropSavedOrder) > deskDragOfferMaxEntries {
+		evict := w.dropSavedOrder[0]
+		w.dropSavedOrder = w.dropSavedOrder[1:]
+		delete(w.dropSaved, evict)
+	}
+}
+
+func (w *deskWatchActive) lookupDropSaved(dropID string) (deskDropSavedRecord, bool) {
+	if w == nil || dropID == "" {
+		return deskDropSavedRecord{}, false
+	}
+	w.dropMu.Lock()
+	defer w.dropMu.Unlock()
+	if w.dropClosed || w.dropSaved == nil {
+		return deskDropSavedRecord{}, false
+	}
+	rec, ok := w.dropSaved[dropID]
+	if !ok {
+		return deskDropSavedRecord{}, false
+	}
+	return deskDropSavedRecord{dir: rec.dir, paths: slices.Clone(rec.paths)}, true
+}
+
 // cancelActiveDrop 在观看流结束或被 Force 抢占时立即中止该会话所有在途的上传/拉取传输并销毁拖拽令牌（SF-3-3）。
 func (w *deskWatchActive) cancelActiveDrop() {
 	if w == nil {
@@ -188,6 +237,8 @@ func (w *deskWatchActive) cancelActiveDrop() {
 	w.dragOffers = nil
 	w.dragOrder = nil
 	w.dragResetFn = nil
+	w.dropSaved = nil
+	w.dropSavedOrder = nil
 	w.dropMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -977,4 +1028,77 @@ func (d *Daemon) deskWatchRestoreMode(ctx context.Context, raw json.RawMessage) 
 		return nil, deskWatchRPCError(err)
 	}
 	return map[string]any{"ok": true}, nil
+}
+
+// deskWatchRevealDrop 在远端 Mac 的访达中打开本次拖拽落盘目录并高亮选中刚保存的文件。
+// 严格禁止接受客户端任意路径：仅允许凭本观看会话记录的 dropId（经 os.OpenRoot 核验非软链）或默认落盘目录拉起 open。
+func (d *Daemon) deskWatchRevealDrop(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "desk.watch.revealDrop"); err != nil {
+		return nil, err
+	}
+	if runtime.GOOS != "darwin" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "reveal in Finder is only supported on macOS")
+	}
+	var p struct {
+		WatchID string `json:"watchId"`
+		DropID  string `json:"dropId,omitempty"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	w, err := d.activeDeskWatch(ctx, p.WatchID)
+	if err != nil {
+		return nil, err
+	}
+
+	d.desk.mu.Lock()
+	dropDirOverride := d.desk.dropDir
+	revealFn := d.desk.revealDropFn
+	d.desk.mu.Unlock()
+
+	var args []string
+	if rec, ok := w.lookupDropSaved(strings.TrimSpace(p.DropID)); ok && rec.dir != "" {
+		if root, rerr := os.OpenRoot(rec.dir); rerr == nil {
+			valid := make([]string, 0, len(rec.paths))
+			for _, abs := range rec.paths {
+				base := filepath.Base(abs)
+				if base == "" || base == "." || base == ".." || filepath.Dir(abs) != rec.dir {
+					continue
+				}
+				if fi, lerr := root.Lstat(base); lerr == nil && fi.Mode()&os.ModeSymlink == 0 {
+					valid = append(valid, filepath.Join(rec.dir, base))
+				}
+			}
+			_ = root.Close()
+			if len(valid) > 0 {
+				args = append([]string{"-R", "--"}, valid...)
+			} else {
+				args = []string{"--", rec.dir}
+			}
+		}
+	}
+	if len(args) == 0 {
+		dir := strings.TrimSpace(dropDirOverride)
+		if dir == "" {
+			dir, err = desk.DefaultDropDir()
+			if err != nil {
+				return nil, rpc.Errorf(rpc.CodeInternal, "resolve drop directory: %v", err)
+			}
+		}
+		if fi, serr := os.Stat(dir); serr != nil || !fi.IsDir() {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "drop directory does not exist")
+		}
+		args = []string{"--", dir}
+	}
+
+	if revealFn != nil {
+		if err := revealFn(args); err != nil {
+			return nil, err
+		}
+		return map[string]any{"opened": true}, nil
+	}
+	if err := exec.Command("open", args...).Start(); err != nil {
+		return nil, err
+	}
+	return map[string]any{"opened": true}, nil
 }

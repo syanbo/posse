@@ -291,4 +291,60 @@ func TestDeskDirectAllowMethodIncludesWatchDrop(t *testing.T) {
 	if deskDirectAllowMethod("desk.watch.drop", false) {
 		t.Fatal("desk.watch.drop must only be allowed as a stream RPC")
 	}
+	if write, allowed := rpc.DesktopMethod("desk.watch.revealDrop"); !write || !allowed {
+		t.Fatalf("DesktopMethod(desk.watch.revealDrop) = (%v, %v), want (true, true)", write, allowed)
+	}
+}
+
+func TestDeskWatchRevealDropGuardsAndArgs(t *testing.T) {
+	dropRoot := t.TempDir()
+	savedFile := filepath.Join(dropRoot, "picked.pdf")
+	if err := os.WriteFile(savedFile, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symFile := filepath.Join(dropRoot, "escape-link.pdf")
+	if err := os.Symlink(savedFile, symFile); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotArgs []string
+	d := &Daemon{instanceID: "inst-rev"}
+	d.desk.dropDir = dropRoot
+	d.desk.revealDropFn = func(args []string) error {
+		gotArgs = append([]string(nil), args...)
+		return nil
+	}
+	active := &deskWatchActive{watchID: "dw_rev", clientID: "cli-rev"}
+	active.putDropSaved("drop_1", dropRoot, []string{savedFile, symFile})
+	d.desk.watch = active
+
+	// 1. 跨客户端调用必须拒绝
+	otherCtx := context.WithValue(context.Background(), desktopCallContext{}, desktopRequestContext{
+		identity: rpc.DesktopIdentity{ClientID: "cli-other", InstanceID: "inst-rev", Epoch: 1},
+	})
+	raw1, _ := json.Marshal(map[string]any{"watchId": "dw_rev", "dropId": "drop_1"})
+	if _, err := d.deskWatchRevealDrop(otherCtx, raw1); err == nil {
+		t.Fatal("expected cross-client revealDrop to be rejected")
+	}
+
+	// 2. 合法客户端按 dropId 打开：仅高亮非软链落盘文件
+	okCtx := context.WithValue(context.Background(), desktopCallContext{}, desktopRequestContext{
+		identity: rpc.DesktopIdentity{ClientID: "cli-rev", InstanceID: "inst-rev", Epoch: 1},
+	})
+	if _, err := d.deskWatchRevealDrop(okCtx, raw1); err != nil {
+		t.Fatalf("deskWatchRevealDrop: %v", err)
+	}
+	if len(gotArgs) != 3 || gotArgs[0] != "-R" || gotArgs[1] != "--" || gotArgs[2] != savedFile {
+		t.Fatalf("revealDrop args = %v, want [-R -- %s]", gotArgs, savedFile)
+	}
+
+	// 3. 未知 dropId 回退打开落盘目录
+	gotArgs = nil
+	raw2, _ := json.Marshal(map[string]any{"watchId": "dw_rev", "dropId": "drop_unknown"})
+	if _, err := d.deskWatchRevealDrop(okCtx, raw2); err != nil {
+		t.Fatalf("deskWatchRevealDrop fallback: %v", err)
+	}
+	if len(gotArgs) != 2 || gotArgs[0] != "--" || gotArgs[1] != dropRoot {
+		t.Fatalf("fallback revealDrop args = %v, want [-- %s]", gotArgs, dropRoot)
+	}
 }

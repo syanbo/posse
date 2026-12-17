@@ -72,25 +72,26 @@ type deskSubscriber struct {
 type deskState struct {
 	takeoverMu sync.Mutex // 串行化启动与 Force 抢占，防并发互相踩踏
 
-	mu          sync.Mutex
-	viewer      string // 正在看的设备名字，空是没人在看
-	locked      bool   // 采集子进程最近报告的 macOS 锁屏状态
-	seq         uint64 // viewer/locked 变更及广播单调序号，供本机 GUI 过滤旧轮询快照
-	gen         uint64 // 活跃观看会话代次，用于 Force 抢占时隔离旧清理协程
-	stopped     bool   // 是桌面手机页点了停止
-	takenOver   bool   // 已被新观看端以 Force 抢占接管
-	cancel      context.CancelFunc
-	doneCh      chan struct{} // 当前代次清理协程退出时关闭
-	control     io.Writer     // 正在观看时的加锁控制管道，用于热更新排除窗口
-	statsFn     func() desk.CastStats
-	congestion  desk.CongestionSnapshot // 实时远程桌面链路拥塞状态，供后台大文件上传协同退让
-	pacerOnce   sync.Once
-	pacer       *desk.CongestionPacer
-	dropDir     string // 仅测试可注入隔离拖拽落盘目录，空时走 ~/Downloads/Posse Drop
-	dropWaiters map[string]chan desk.DropResult
-	watch       *deskWatchActive           // 当前桌面观看端句柄（手机观看时为 nil）
-	clipboard   desk.ClipboardBackend      // 仅测试可注入隔离剪贴板后端，nil 时走系统剪贴板
-	dragPB      desk.DragPasteboardBackend // 仅测试可注入隔离拖拽剪贴板后端，nil 时走系统 NSPasteboardNameDrag
+	mu           sync.Mutex
+	viewer       string // 正在看的设备名字，空是没人在看
+	locked       bool   // 采集子进程最近报告的 macOS 锁屏状态
+	seq          uint64 // viewer/locked 变更及广播单调序号，供本机 GUI 过滤旧轮询快照
+	gen          uint64 // 活跃观看会话代次，用于 Force 抢占时隔离旧清理协程
+	stopped      bool   // 是桌面手机页点了停止
+	takenOver    bool   // 已被新观看端以 Force 抢占接管
+	cancel       context.CancelFunc
+	doneCh       chan struct{} // 当前代次清理协程退出时关闭
+	control      io.Writer     // 正在观看时的加锁控制管道，用于热更新排除窗口
+	statsFn      func() desk.CastStats
+	congestion   desk.CongestionSnapshot // 实时远程桌面链路拥塞状态，供后台大文件上传协同退让
+	pacerOnce    sync.Once
+	pacer        *desk.CongestionPacer
+	dropDir      string                    // 仅测试可注入隔离拖拽落盘目录，空时走 ~/Downloads/Posse Drop
+	revealDropFn func(args []string) error // 仅测试可注入替代 open 命令，nil 时调用系统 open -R
+	dropWaiters  map[string]chan desk.DropResult
+	watch        *deskWatchActive           // 当前桌面观看端句柄（手机观看时为 nil）
+	clipboard    desk.ClipboardBackend      // 仅测试可注入隔离剪贴板后端，nil 时走系统剪贴板
+	dragPB       desk.DragPasteboardBackend // 仅测试可注入隔离拖拽剪贴板后端，nil 时走系统 NSPasteboardNameDrag
 	// excludeWindows 是本机隐私屏保等需在整屏采集时排除的 CGWindowID，跨重启保留至窗口清除；
 	// sessionExclude 是当前观看会话私有排除列表（如本机环回观看窗），随会话结束/抢占清空。
 	excludeWindows     []uint32

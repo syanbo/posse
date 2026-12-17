@@ -370,6 +370,7 @@ func (d *Daemon) deskWatchDrop(ctx context.Context, raw json.RawMessage, conn ne
 		})
 	}
 	completed = true
+	active.putDropSaved(dropID, dropDir, topAbsPaths)
 
 	// 文件全部落盘校验后，通过 desk helper 在目标落点尝试原生 NSDraggingSession 投递；
 	// 若锁屏、缺辅助功能或目标窗口拒收，文件仍安全留在 dropDir 供用户使用。
