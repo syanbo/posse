@@ -60,6 +60,7 @@ type NativeView struct {
 	pointerInside atomic.Bool
 	cursorMu      sync.Mutex
 	remoteCursor  objc.ID
+	hiddenCursor  objc.ID
 	cursorCache   map[uint32]objc.ID
 }
 
@@ -443,9 +444,12 @@ func (nv *NativeView) Close() {
 	nv.stopEventTap()
 	nv.releaseAllHeld()
 
+	wasInside := nv.pointerInside.Swap(false)
 	nv.cursorMu.Lock()
 	cachedCursors := nv.cursorCache
 	nv.cursorCache = nil
+	hiddenCur := nv.hiddenCursor
+	nv.hiddenCursor = 0
 	nv.remoteCursor = 0
 	nv.cursorMu.Unlock()
 
@@ -457,10 +461,18 @@ func (nv *NativeView) Close() {
 	tapMu.Unlock()
 
 	vAPI.withPool(func() {
+		if wasInside && vAPI.clsCursor != 0 {
+			if arrow := standardNSCursor(desk.CursorStdArrow); arrow != 0 {
+				vAPI.voidCall(arrow, objc.RegisterName("set"))
+			}
+		}
 		for _, cur := range cachedCursors {
 			if cur != 0 {
 				vAPI.release(cur, objc.RegisterName("release"))
 			}
+		}
+		if hiddenCur != 0 {
+			vAPI.release(hiddenCur, objc.RegisterName("release"))
 		}
 		if mon != 0 {
 			vAPI.remMonitor(vAPI.clsEvent, objc.RegisterName("removeMonitor:"), mon)
@@ -951,6 +963,39 @@ func standardNSCursor(stdID byte) objc.ID {
 	return vAPI.getPtr(vAPI.clsCursor, objc.RegisterName(selName))
 }
 
+// transparent1x1PNG 是标准 1x1 全透明 RGBA PNG，用于 CursorKindHidden 仅在观看视图区内隐藏光标。
+var transparent1x1PNG = []byte{
+	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+	0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+	0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+	0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+	0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+	0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+}
+
+func (nv *NativeView) hiddenNSCursorLocked() objc.ID {
+	if nv.hiddenCursor != 0 {
+		return nv.hiddenCursor
+	}
+	if vAPI.clsData == 0 || vAPI.clsImage == 0 || vAPI.clsCursor == 0 {
+		return 0
+	}
+	data := vAPI.dataBytes(vAPI.clsData, objc.RegisterName("dataWithBytes:length:"), unsafe.Pointer(&transparent1x1PNG[0]), uintptr(len(transparent1x1PNG)))
+	if data == 0 {
+		return 0
+	}
+	img := vAPI.initWithObj(vAPI.alloc(vAPI.clsImage, objc.RegisterName("alloc")), objc.RegisterName("initWithData:"), data)
+	if img == 0 {
+		return 0
+	}
+	created := objc.Send[objc.ID](vAPI.alloc(vAPI.clsCursor, objc.RegisterName("alloc")), objc.RegisterName("initWithImage:hotSpot:"), img, nsPoint{})
+	vAPI.release(img, objc.RegisterName("release"))
+	if created != 0 {
+		nv.hiddenCursor = created
+	}
+	return created
+}
+
 // SetRemoteCursor 更新本地 0 延迟渲染的远端系统光标形态（须在主线程调用）。
 func (nv *NativeView) SetRemoteCursor(shape desk.CursorShape) {
 	if nv == nil || vAPI.clsCursor == 0 {
@@ -965,6 +1010,12 @@ func (nv *NativeView) SetRemoteCursor(shape desk.CursorShape) {
 	vAPI.withPool(func() {
 		var cur objc.ID
 		switch shape.Kind {
+		case desk.CursorKindHidden:
+			nv.cursorMu.Lock()
+			if nv.cursorCache != nil {
+				cur = nv.hiddenNSCursorLocked()
+			}
+			nv.cursorMu.Unlock()
 		case desk.CursorKindStandard:
 			cur = standardNSCursor(shape.StdID)
 		case desk.CursorKindCustomPNG:
@@ -989,7 +1040,11 @@ func (nv *NativeView) SetRemoteCursor(shape desk.CursorShape) {
 							if nv.cursorCache != nil {
 								if len(nv.cursorCache) >= 32 {
 									for k, old := range nv.cursorCache {
-										if old != 0 && old != nv.remoteCursor {
+										// MF-3：跳过当前正激活的光标时不从缓存移除，留待后续淘汰或 Close() 统一 release，避免 +1 泄漏。
+										if old == nv.remoteCursor {
+											continue
+										}
+										if old != 0 {
 											vAPI.release(old, objc.RegisterName("release"))
 										}
 										delete(nv.cursorCache, k)

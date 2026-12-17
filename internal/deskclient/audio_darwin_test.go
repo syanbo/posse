@@ -5,6 +5,7 @@ package deskclient
 import (
 	"encoding/binary"
 	"math"
+	"sync"
 	"testing"
 
 	"posse/internal/desk"
@@ -72,5 +73,71 @@ func TestAudioOpusEncodeDecodeRoundTrip(t *testing.T) {
 	}
 	if maxAbs < 0.25 {
 		t.Fatalf("decoded Opus PCM amplitude too low (%.4f), expected ~0.5 for 440Hz sine", maxAbs)
+	}
+}
+
+// TestAudioPlayerSeqFilterAndConcurrentCloseRace 验证 MF-1（Close/SetMuted/FeedPacket/回调并发无竞态无 UAF）
+// 与 SF-4（AudioPacket.Seq 乱序旧包过滤）。
+func TestAudioPlayerSeqFilterAndConcurrentCloseRace(t *testing.T) {
+	enc, err := desk.NewOpusEncoder()
+	if err != nil {
+		t.Fatalf("NewOpusEncoder: %v", err)
+	}
+	defer enc.Close()
+
+	samples := make([]float32, desk.AudioFrameSamples*2*2)
+	for i := range desk.AudioFrameSamples * 2 {
+		v := float32(0.3 * math.Sin(2*math.Pi*440*float64(i)/float64(desk.AudioSampleRate)))
+		samples[i*2] = v
+		samples[i*2+1] = v
+	}
+	pkts := enc.PushInterleaved(samples)
+	if len(pkts) < 2 {
+		t.Fatalf("expected >=2 encoded packets, got %d", len(pkts))
+	}
+
+	p, err := NewAudioPlayer()
+	if err != nil {
+		t.Skipf("AudioQueue output unavailable in this environment: %v", err)
+	}
+
+	// SF-4：先喂 Seq=10，再喂乱序旧包 Seq=9 与重复包 Seq=10，必须被丢弃且 lastSeq 保持 10
+	p.FeedPacket(desk.AudioPacket{Codec: desk.AudioCodecOpus, Channels: desk.AudioChannels, SampleRate: desk.AudioSampleRate, Seq: 10, Payload: pkts[0]})
+	p.FeedPacket(desk.AudioPacket{Codec: desk.AudioCodecOpus, Channels: desk.AudioChannels, SampleRate: desk.AudioSampleRate, Seq: 9, Payload: pkts[1]})
+	p.FeedPacket(desk.AudioPacket{Codec: desk.AudioCodecOpus, Channels: desk.AudioChannels, SampleRate: desk.AudioSampleRate, Seq: 10, Payload: pkts[1]})
+	p.mu.Lock()
+	gotSeq := p.lastSeq
+	p.mu.Unlock()
+	if gotSeq != 10 {
+		t.Fatalf("lastSeq = %d, want 10 (out-of-order/duplicate packets should be dropped)", gotSeq)
+	}
+
+	// MF-1：高并发同时执行 FeedPacket / SetMuted / Close，在 -race 下不得出现数据竞争、死锁或 UAF
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := uint16(11); i < 60; i++ {
+			p.FeedPacket(desk.AudioPacket{Codec: desk.AudioCodecOpus, Channels: desk.AudioChannels, SampleRate: desk.AudioSampleRate, Seq: i, Payload: pkts[int(i)%len(pkts)]})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 40 {
+			p.SetMuted(i%2 == 0)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		p.Close()
+	}()
+	wg.Wait()
+	// 二次 Close 幂等且不残留 ring 数据
+	p.Close()
+	p.mu.Lock()
+	rem := len(p.ring)
+	p.mu.Unlock()
+	if rem != 0 {
+		t.Fatalf("ring not empty after Close: %d", rem)
 	}
 }

@@ -142,7 +142,7 @@ type engine struct {
 	restoreStore    *DisplayRestoreStore
 	headlessRetried atomic.Bool
 
-	audioEnc *OpusEncoder
+	audioEnc atomic.Pointer[OpusEncoder]
 }
 
 const (
@@ -238,7 +238,7 @@ func runDarwin(o Options) error {
 		if enc, aerr := NewOpusEncoder(); aerr != nil {
 			e.logf("audio encoder unavailable, continuing video-only: %v", aerr)
 		} else {
-			e.audioEnc = enc
+			e.audioEnc.Store(enc)
 		}
 	}
 	// 控制管道和采集都等跑圈起来再开始。提前 CFRunLoopStop 停不住还没开始的跑圈。
@@ -603,7 +603,7 @@ func (e *engine) openStream(filter objc.ID) error {
 		m.releaseParts(parts)
 		return fmt.Errorf("desk: %s", msg)
 	}
-	if e.opt.CaptureAudio && e.audioEnc != nil {
+	if e.opt.CaptureAudio && e.audioEnc.Load() != nil {
 		aname := append([]byte("posse.desk.audio"), 0)
 		aqueue := m.queueCreate(unsafe.Pointer(&aname[0]), 0)
 		var aerr objc.ID
@@ -652,7 +652,7 @@ func (e *engine) streamConfig() objc.ID {
 		showsCursor = 0
 	}
 	m.setInt(cfg, m.sel("setShowsCursor:"), showsCursor)
-	if e.opt.CaptureAudio && e.audioEnc != nil {
+	if e.opt.CaptureAudio && e.audioEnc.Load() != nil {
 		m.setInt(cfg, m.sel("setCapturesAudio:"), 1)
 		m.setInt(cfg, m.sel("setSampleRate:"), int(AudioSampleRate))
 		m.setInt(cfg, m.sel("setChannelCount:"), int(AudioChannels))
@@ -1680,9 +1680,8 @@ func (e *engine) halted(err error) {
 	e.stopStream()
 	e.streamMu.Unlock()
 	e.closeEncoder()
-	if e.audioEnc != nil {
-		e.audioEnc.Close()
-		e.audioEnc = nil
+	if enc := e.audioEnc.Swap(nil); enc != nil {
+		enc.Close()
 	}
 	if e.mov != nil {
 		e.mov.finish(e.mac)
@@ -2272,10 +2271,11 @@ func streamDidOutput(_ objc.ID, _ objc.SEL, stream objc.ID, sample unsafe.Pointe
 }
 
 func (e *engine) onAudioSample(stream, sample uintptr) {
-	if e.stopping.Load() || e.audioEnc == nil || e.live.Load() != stream {
+	enc := e.audioEnc.Load()
+	if e.stopping.Load() || enc == nil || e.live.Load() != stream {
 		return
 	}
-	pkts := e.audioEnc.PushSampleBuffer(sample)
+	pkts := enc.PushSampleBuffer(sample)
 	if len(pkts) == 0 {
 		return
 	}
@@ -2286,7 +2286,7 @@ func (e *engine) onAudioSample(stream, sample uintptr) {
 			Codec:       AudioCodecOpus,
 			Channels:    AudioChannels,
 			SampleRate:  AudioSampleRate,
-			Seq:         e.audioEnc.NextSeq(),
+			Seq:         enc.NextSeq(),
 			TimestampMs: nowMs + uint32(i*20),
 			Payload:     opus,
 		})

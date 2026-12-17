@@ -7,13 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"net"
 	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"posse/internal/desk"
@@ -74,9 +74,10 @@ type deskWatchReadyEvent struct {
 // deskWatchClipboardMsg 在 desk.watch.open 受鉴权双向控制流上传输跨机剪贴板条目（绕过 desktopOperation 缓存与配额）。
 type deskWatchClipboardMsg struct {
 	Type    string `json:"type"`
-	MIME    string `json:"mime"`
-	DataB64 string `json:"dataB64"`
+	MIME    string `json:"mime,omitempty"`
+	DataB64 string `json:"dataB64,omitempty"`
 	Hash    string `json:"hash,omitempty"`
+	Enabled *bool  `json:"enabled,omitempty"`
 }
 
 const (
@@ -188,7 +189,7 @@ func deskWatchRPCError(err error) error {
 	return err
 }
 
-func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn net.Conn, _ *bufio.Reader) error {
+func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn net.Conn, br *bufio.Reader) error {
 	if err := d.deskRejectTerminalPeer(ctx, "desk.watch.open"); err != nil {
 		return err
 	}
@@ -385,10 +386,14 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 	}
 
 	var cbSync *desk.ClipboardSyncer
+	var cbEnabled atomic.Bool
+	cbDone := make(chan struct{})
 	if p.Clipboard {
+		cbEnabled.Store(true)
 		cbSync = desk.NewClipboardSyncer(d.desk.clipboard)
 		cbSync.SyncInitial()
 		go func() {
+			defer close(cbDone)
 			tick := time.NewTicker(deskClipboardPollEvery)
 			defer tick.Stop()
 			for {
@@ -398,6 +403,9 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 				case <-ended:
 					return
 				case <-tick.C:
+					if !cbEnabled.Load() {
+						continue
+					}
 					item, ok := cbSync.Poll()
 					if !ok {
 						continue
@@ -415,14 +423,20 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 				}
 			}
 		}()
+	} else {
+		close(cbDone)
 	}
 
+	// SF-1：复用 rpc.Server 传入的 *bufio.Reader 避免丢弃已预读字节，并在返回前收敛读写双协程。
+	reader := br
+	if reader == nil {
+		reader = bufio.NewReaderSize(conn, 64*1024)
+	}
 	peerClosed := make(chan struct{})
 	go func() {
 		defer close(peerClosed)
-		reader := bufio.NewReaderSize(conn, 64*1024)
 		for {
-			line, err := readBoundedLine(reader, deskWatchMaxClientLine)
+			line, err := rpc.ReadBoundedLine(reader, deskWatchMaxClientLine)
 			if err != nil {
 				return
 			}
@@ -430,18 +444,38 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 				continue
 			}
 			var msg deskWatchClipboardMsg
-			if json.Unmarshal(line, &msg) != nil || msg.Type != "clipboard" {
+			if json.Unmarshal(line, &msg) != nil {
 				continue
 			}
-			data, derr := base64.StdEncoding.DecodeString(msg.DataB64)
-			if derr != nil || !desk.ValidateClipboardItem(msg.MIME, data) {
-				continue
+			switch msg.Type {
+			case "clipboard_toggle":
+				if msg.Enabled != nil {
+					on := *msg.Enabled
+					cbEnabled.Store(on)
+					if on {
+						// SF-3：恢复同步时以当前系统剪贴板重新建基线，避免暂停期间本地复制内容失步或误推。
+						cbSync.SyncInitial()
+					}
+				}
+			case "clipboard":
+				if !cbEnabled.Load() || watchCtx.Err() != nil {
+					continue
+				}
+				select {
+				case <-ended:
+					return
+				default:
+				}
+				data, derr := base64.StdEncoding.DecodeString(msg.DataB64)
+				if derr != nil || !desk.ValidateClipboardItem(msg.MIME, data) {
+					continue
+				}
+				cbSync.ApplyRemote(desk.ClipboardItem{
+					MIME: msg.MIME,
+					Data: data,
+					Hash: msg.Hash,
+				})
 			}
-			cbSync.ApplyRemote(desk.ClipboardItem{
-				MIME: msg.MIME,
-				Data: data,
-				Hash: msg.Hash,
-			})
 		}
 	}()
 
@@ -451,25 +485,11 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 		cancelWatch()
 	case <-watchCtx.Done():
 	}
+	cancelWatch()
+	_ = conn.Close()
+	<-cbDone
+	<-peerClosed
 	return nil
-}
-
-// readBoundedLine 从流中读取一行以 '\n' 结尾的 JSON，单行超过 maxBytes 时直接返回错误防内存膨胀。
-func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
-	var out []byte
-	for {
-		frag, isPrefix, err := r.ReadLine()
-		if err != nil {
-			return nil, err
-		}
-		if len(out)+len(frag) > maxBytes {
-			return nil, io.ErrShortBuffer
-		}
-		out = append(out, frag...)
-		if !isPrefix {
-			return out, nil
-		}
-	}
 }
 
 func desktopCallerClientID(ctx context.Context) (string, bool) {

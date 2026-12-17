@@ -323,12 +323,15 @@ func (d *OpusDecoder) Close() {
 type AudioPlayer struct {
 	id     uintptr
 	dec    *OpusDecoder
+	qMu    sync.RWMutex // 保护 queue 使用期与 Close() 的安全回收边界（严禁持写锁调 AudioQueueStop）
 	queue  uintptr
 	muted  atomic.Bool
 	closed atomic.Bool
 
-	mu   sync.Mutex
-	ring [][]byte
+	mu      sync.Mutex
+	ring    [][]byte
+	lastSeq uint16
+	hasSeq  bool
 }
 
 func audioQueueOutputCallback(userData, queue uintptr, bufPtr unsafe.Pointer) {
@@ -338,7 +341,14 @@ func audioQueueOutputCallback(userData, queue uintptr, bufPtr unsafe.Pointer) {
 	audPlayMu.Lock()
 	p := audPlayByID[userData]
 	audPlayMu.Unlock()
+	// 先无锁快速判断 closed：AudioQueueStop(q, true) 期间同步退回缓冲时会进入此回调，
+	// 必须零锁直接返回以彻底规避与 Close() 的死锁。
 	if p == nil || p.closed.Load() {
+		return
+	}
+	p.qMu.RLock()
+	defer p.qMu.RUnlock()
+	if p.closed.Load() || p.queue == 0 || p.queue != queue {
 		return
 	}
 	buf := (*audioQueueBuffer)(bufPtr)
@@ -368,7 +378,7 @@ func audioQueueOutputCallback(userData, queue uintptr, bufPtr unsafe.Pointer) {
 		audDecAPI.memset(buf.AudioData, 0, uintptr(capBytes))
 		buf.AudioDataByteSize = uint32(capBytes)
 	}
-	_ = audDecAPI.aqEnqueue(queue, bufPtr, 0, nil)
+	_ = audDecAPI.aqEnqueue(p.queue, bufPtr, 0, nil)
 }
 
 func NewAudioPlayer() (*AudioPlayer, error) {
@@ -404,7 +414,9 @@ func NewAudioPlayer() (*AudioPlayer, error) {
 		dec.Close()
 		return nil, fmt.Errorf("deskclient: AudioQueueNewOutput failed (%d)", st)
 	}
+	p.qMu.Lock()
 	p.queue = q
+	p.qMu.Unlock()
 
 	// 预填 4 个 20ms 静音缓冲并启动，保证低延迟且无起播爆音
 	for range audioQueueBufCount {
@@ -429,11 +441,29 @@ func (p *AudioPlayer) FeedPacket(pkt desk.AudioPacket) {
 	if p == nil || p.closed.Load() || p.muted.Load() || pkt.Codec != desk.AudioCodecOpus {
 		return
 	}
+	// SF-4：过滤 UDP 窗口内乱序迟到的旧音频包，防止倒序送入有状态 Opus 解码器产生爆音。
+	p.mu.Lock()
+	if p.closed.Load() {
+		p.mu.Unlock()
+		return
+	}
+	if p.hasSeq && int16(pkt.Seq-p.lastSeq) <= 0 {
+		p.mu.Unlock()
+		return
+	}
+	p.lastSeq = pkt.Seq
+	p.hasSeq = true
+	p.mu.Unlock()
+
 	pcm, ok := p.dec.Decode(pkt.Payload)
 	if !ok || len(pcm) == 0 {
 		return
 	}
 	p.mu.Lock()
+	if p.closed.Load() {
+		p.mu.Unlock()
+		return
+	}
 	if len(p.ring) >= audioQueueMaxJitterFrames {
 		// 丢弃最旧帧保持实时低延迟
 		copy(p.ring, p.ring[1:])
@@ -455,9 +485,12 @@ func (p *AudioPlayer) SetMuted(muted bool) {
 		p.mu.Lock()
 		clear(p.ring)
 		p.ring = p.ring[:0]
+		p.hasSeq = false
 		p.mu.Unlock()
 	}
-	if p.queue != 0 {
+	p.qMu.RLock()
+	defer p.qMu.RUnlock()
+	if !p.closed.Load() && p.queue != 0 {
 		_ = audDecAPI.aqSetParam(p.queue, kAudioQueueParamVolume, vol)
 	}
 }
@@ -473,8 +506,12 @@ func (p *AudioPlayer) Close() {
 	if p == nil || !p.closed.CompareAndSwap(false, true) {
 		return
 	}
+	// MF-1：先等所有已越过 closed 初检的在途回调/SetMuted 退出 qMu 读锁，取出并清零 p.queue 后释放写锁，
+	// 再调用同步 AudioQueueStop/Dispose，避免持写锁触发同步退回回调死锁及悬垂 AudioQueueRef UAF。
+	p.qMu.Lock()
 	q := p.queue
 	p.queue = 0
+	p.qMu.Unlock()
 	if q != 0 {
 		_ = audDecAPI.aqStop(q, true)
 		_ = audDecAPI.aqDispose(q, true)

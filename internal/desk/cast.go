@@ -262,12 +262,25 @@ func (c *caster) sendBeat() {
 		binary.BigEndian.PutUint64(b[8:], ack)
 		_ = c.send(PacketBeat, b[:])
 	}
-	// 每 2 秒顺带重发一次 16B 标准光标形态（仅 8 B/s），丢包时自动自愈
+}
+
+// resendCursorOnBeat 仅由 1s 定时 beat() 驱动（不挂在高频输入 ACK 的 sendBeat 上）：
+// 新光标切换后前 2 秒快速补发 2 次以在 1–2s 内自愈首包丢包（含 >64B 自定义 PNG 光标），
+// 稳态下标准光标每 2 秒补发（~8 B/s），自定义 PNG 光标每 6 秒补发，确保任意丢包均可自愈且无冗余刷包。
+func (c *caster) resendCursorOnBeat() {
 	c.mu.Lock()
 	c.beatCount++
 	var cursorResend []byte
-	if c.beatCount%2 == 0 && len(c.lastCursor) > 0 && len(c.lastCursor) <= 64 {
-		cursorResend = c.lastCursor
+	if len(c.lastCursor) > 0 {
+		switch {
+		case c.cursorBurstLeft > 0:
+			c.cursorBurstLeft--
+			cursorResend = c.lastCursor
+		case len(c.lastCursor) <= 64 && c.beatCount%2 == 0:
+			cursorResend = c.lastCursor
+		case len(c.lastCursor) > 64 && c.beatCount%6 == 0:
+			cursorResend = c.lastCursor
+		}
 	}
 	c.mu.Unlock()
 	if len(cursorResend) > 0 {
@@ -285,6 +298,7 @@ func (c *caster) beat() {
 		case <-t.C:
 			if c.currentPeer() != nil && !c.paused() {
 				c.sendBeat()
+				c.resendCursorOnBeat()
 			}
 		}
 	}
@@ -326,7 +340,8 @@ type caster struct {
 	pinned             uint32 // 手机手选的帧率上限，0 是自动；mu 保护
 	fullBit            uint32 // 这个画面的满码率（PictureBitrate），帧率档位按它的比例算；mu 保护
 	fullW, fullH       int    // 这个画面不降分辨率时的尺寸，直连的起始码率按它算；mu 保护
-	lastCursor         []byte // 最近下发的 KindCursor 负载，hello 与周期心跳自愈用；mu 保护
+	lastCursor         []byte // 最近下发的 KindCursor 负载，hello 与 1s 定时自愈用；mu 保护
+	cursorBurstLeft    int    // 新光标下发后在随后定时节拍快速补发的剩余次数，确保自定义 PNG 丢包也能快速自愈
 	beatCount          uint64
 	curW, curH         int // 当前输出尺寸（经缩放后），mu 保护
 	lastLoss           float64
@@ -539,6 +554,7 @@ func (c *caster) readFrames(frames io.Reader) error {
 				cp := append([]byte(nil), f.Payload...)
 				c.mu.Lock()
 				c.lastCursor = cp
+				c.cursorBurstLeft = 2
 				c.mu.Unlock()
 				_ = c.send(PacketCursor, cp)
 			}

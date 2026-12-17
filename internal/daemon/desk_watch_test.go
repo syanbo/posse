@@ -373,6 +373,46 @@ func TestDeskWatchBidirectionalClipboardSync(t *testing.T) {
 		t.Fatalf("remote clipboard not updated, got (%+v, %v)", item, ok)
 	}
 
+	// 3. SF-3：观看端发送 clipboard_toggle(false) 暂停同步，暂停期间远端复制不得推送且不污染 lastHash；
+	// 恢复 clipboard_toggle(true) 后再次复制新内容照常推送。
+	off := false
+	toggleOff, _ := json.Marshal(deskWatchClipboardMsg{Type: "clipboard_toggle", Enabled: &off})
+	if _, err := cliConn.Write(append(toggleOff, '\n')); err != nil {
+		t.Fatalf("write clipboard_toggle off: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	cb.setUserCopy(desk.ClipboardMIMEText, []byte("secret-while-paused"))
+	_ = cliConn.SetReadDeadline(time.Now().Add(600 * time.Millisecond))
+	if extraLine, rerr := cliReader.ReadBytes('\n'); rerr == nil && bytes.Contains(extraLine, []byte("secret-while-paused")) {
+		t.Fatalf("paused clipboard leaked remote copy: %s", extraLine)
+	}
+	on := true
+	toggleOn, _ := json.Marshal(deskWatchClipboardMsg{Type: "clipboard_toggle", Enabled: &on})
+	if _, err := cliConn.Write(append(toggleOn, '\n')); err != nil {
+		t.Fatalf("write clipboard_toggle on: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	// 恢复后再次复制相同内容或新内容均应能正常推送（验证暂停期未提前把该哈希锁死）
+	cb.setUserCopy(desk.ClipboardMIMEText, []byte("resumed-copy"))
+	var resumedEv deskWatchClipboardMsg
+	deadline2 := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline2) {
+		_ = cliConn.SetReadDeadline(deadline2)
+		l, rerr := cliReader.ReadBytes('\n')
+		if rerr != nil {
+			t.Fatalf("read resumed clipboard event: %v", rerr)
+		}
+		var ev deskWatchClipboardMsg
+		if json.Unmarshal(l, &ev) == nil && ev.Type == "clipboard" {
+			resumedEv = ev
+			break
+		}
+	}
+	dec2, err := base64.StdEncoding.DecodeString(resumedEv.DataB64)
+	if err != nil || !bytes.Equal(dec2, []byte("resumed-copy")) {
+		t.Fatalf("resumed clipboard = (%+v, %q, %v), want resumed-copy", resumedEv, string(dec2), err)
+	}
+
 	cliConn.Close()
 	select {
 	case err := <-openDone:

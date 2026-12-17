@@ -274,7 +274,8 @@ func (e *OpusEncoder) PushInterleaved(samples []float32) [][]byte {
 		}
 		var pktDesc audioStreamPacketDescription
 		st := audAPI.convFillComplex(e.conv, audAPI.inputCB, e.id, &numPackets, &abl, &pktDesc)
-		if (st == 0 || st == errAudioNeedMoreData) && numPackets > 0 && pktDesc.DataByteSize > 0 && pktDesc.DataByteSize <= AudioMaxPayloadBytes {
+		if (st == 0 || st == errAudioNeedMoreData) && numPackets > 0 && pktDesc.DataByteSize > 0 &&
+			pktDesc.StartOffset >= 0 && pktDesc.StartOffset+int64(pktDesc.DataByteSize) <= AudioMaxPayloadBytes {
 			n := int(pktDesc.DataByteSize)
 			pkt := make([]byte, n)
 			audAPI.memcpy(unsafe.Pointer(&pkt[0]), uintptr(e.cOutBuf)+uintptr(pktDesc.StartOffset), uintptr(n))
@@ -348,6 +349,9 @@ func (e *OpusEncoder) PushSampleBuffer(sample uintptr) [][]byte {
 			inter[i*2+1] = v
 		}
 		return e.PushInterleaved(inter)
+	}
+	if asbd.ChannelsPerFrame != uint32(AudioChannels) {
+		return nil
 	}
 	floats := int(b0.DataByteSize) / 4
 	inter := make([]float32, floats)

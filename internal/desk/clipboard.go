@@ -28,6 +28,7 @@ var clipboardBlockedUTIs = []string{
 	"de.petermaurer.TransientPasteboardType",
 	"com.typeit4me.clipping",
 	"Pasteboard generator type",
+	"com.apple.is-remote-clipboard",
 	"public.file-url",
 	"NSFilenamesPboardType",
 }

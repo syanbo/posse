@@ -26,6 +26,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/client"
+	"posse/internal/daemon"
 	"posse/internal/desk"
 	"posse/internal/deskclient"
 	"posse/internal/errtext"
@@ -544,6 +545,15 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 		}
 	}
 	loopback := isLoopbackHost(dw.udpHost)
+	if !loopback && info.InstanceID != "" && dw.owner != nil && dw.owner.home != "" {
+		// NH-4：经本机 LAN / Tailscale IP 环回连自己时，通过对比本机 daemon InstanceID 同样识别环回并抑制剪贴板回环。
+		lctx, lcancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		var localInfo rpc.RemoteInfo
+		if err := rpc.Call(lctx, daemon.SocketPath(dw.owner.home), "daemon.info", nil, &localInfo); err == nil && localInfo.InstanceID == info.InstanceID {
+			loopback = true
+		}
+		lcancel()
+	}
 	params := map[string]any{
 		"device":      windowClientLabel(),
 		"width":       reqW,
@@ -851,9 +861,12 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	dw.readStreamEvents(ctx, gen, br)
 }
 
+const deskWatchMaxStreamLine = 8 << 20
+
 func (dw *deskViewerWindow) readStreamEvents(ctx context.Context, gen uint64, br *bufio.Reader) {
 	for {
-		line, err := br.ReadBytes('\n')
+		// MF-4：与服务端 deskWatchOpen 对称限制单行上限 8 MiB，防止远端异常不换行字节流引发本地 OOM。
+		line, err := rpc.ReadBoundedLine(br, deskWatchMaxStreamLine)
 		if err != nil {
 			if ctx.Err() == nil {
 				dw.mu.Lock()
@@ -1519,13 +1532,31 @@ func (dw *deskViewerWindow) toggleAudioMute() {
 func (dw *deskViewerWindow) toggleClipboardSync() {
 	on := !dw.clipboardOn.Load()
 	dw.clipboardOn.Store(on)
-	if on {
-		dw.mu.Lock()
-		cb := dw.cbSync
-		dw.mu.Unlock()
-		if cb != nil {
-			// 重新开启时以当前剪贴板为基线，避免暂停期间复制的内容瞬间覆盖远端
-			cb.SyncInitial()
+	dw.mu.Lock()
+	cb := dw.cbSync
+	conn := dw.streamConn
+	dw.mu.Unlock()
+	if on && cb != nil {
+		// 重新开启时以当前剪贴板为基线，避免暂停期间复制的内容瞬间覆盖远端
+		cb.SyncInitial()
+	}
+	if conn != nil {
+		// SF-3：通知远端同步启停剪贴板轮询，避免暂停期间远端继续跨网推送造成流量浪费与 lastHash 失步。
+		payload, err := json.Marshal(struct {
+			Type    string `json:"type"`
+			Enabled bool   `json:"enabled"`
+		}{
+			Type:    "clipboard_toggle",
+			Enabled: on,
+		})
+		if err == nil {
+			payload = append(payload, '\n')
+			go func() {
+				dw.streamWriteMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+				_, _ = conn.Write(payload)
+				dw.streamWriteMu.Unlock()
+			}()
 		}
 	}
 	dw.invalidate()

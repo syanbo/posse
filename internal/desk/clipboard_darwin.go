@@ -192,6 +192,40 @@ func SystemClipboard() ClipboardBackend {
 	return &darwinPasteboard{}
 }
 
+// SystemClipboardChangeCount 共享进程唯一 NSPasteboard 互斥锁读取系统剪贴板 changeCount。
+func SystemClipboardChangeCount() (int64, bool) {
+	return (&darwinPasteboard{}).ChangeCount()
+}
+
+// SystemClipboardText 共享进程唯一 NSPasteboard 互斥锁读取系统剪贴板 UTF-8 纯文本（不过滤敏感 UTI，供本机 daemon 既有调用方复用）。
+func SystemClipboardText(maxBytes int) (string, bool) {
+	if !loadDarwinClipboardAPI() {
+		return "", false
+	}
+	pbAPI.mu.Lock()
+	defer pbAPI.mu.Unlock()
+	var text string
+	var ok bool
+	pbAPI.withPool(func() {
+		pb := pbAPI.send0(pbAPI.clsNSPasteboard, pbAPI.selGeneralPasteboard)
+		if pb == 0 {
+			return
+		}
+		ut := pbAPI.nsStr("public.utf8-plain-text")
+		if ut == 0 {
+			return
+		}
+		nsData := pbAPI.sendObj(pb, pbAPI.selDataForType, ut)
+		raw, rok := pbAPI.nsDataBytes(nsData, maxBytes)
+		if !rok || len(raw) == 0 {
+			return
+		}
+		text = string(raw)
+		ok = true
+	})
+	return text, ok
+}
+
 func (d *darwinPasteboard) targetLocked() objc.ID {
 	if d.custom != 0 {
 		return d.custom
