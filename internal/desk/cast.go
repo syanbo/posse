@@ -115,6 +115,8 @@ type CastConfig struct {
 	OnStatsReady func(func() CastStats)
 	// OnCongestion 在每次链路拥塞评估变化（或退出清零）时回调，供常驻进程对后台文件/图片上传做拥塞退让。
 	OnCongestion func(CongestionSnapshot)
+	// OnDropResult 在采集子进程完成远端原生文件拖拽投递后回传结果（Wave 3）。
+	OnDropResult func(DropResult)
 }
 
 // CastStats 描述当前远程桌面流媒体发送侧的实时脱敏诊断快照。
@@ -182,7 +184,7 @@ func Serve(frames io.Reader, control io.Writer, cfg CastConfig) error {
 	}
 	c := &caster{
 		conn: cfg.Conn, sealAEAD: sealAEAD, openAEAD: openAEAD, control: control,
-		onStatus: cfg.OnStatus, onDisplays: cfg.OnDisplays, onWindows: cfg.OnWindows, onInput: cfg.OnInput, onCongestion: cfg.OnCongestion, verbose: cfg.Verbose, isRelay: cfg.IsRelay,
+		onStatus: cfg.OnStatus, onDisplays: cfg.OnDisplays, onWindows: cfg.OnWindows, onInput: cfg.OnInput, onCongestion: cfg.OnCongestion, onDropResult: cfg.OnDropResult, verbose: cfg.Verbose, isRelay: cfg.IsRelay,
 		bitrate: start, directCeil: directCeil, fps: 60, autoFPS: 60, pinned: PinnedFPS(int64(cfg.FPS)), fullBit: start, codec: CodecHEVC,
 		resolution: PinnedResolution(int64(cfg.Resolution)),
 		stopped:    make(chan struct{}), quietDeadline: now.Add(helloWait),
@@ -320,6 +322,7 @@ type caster struct {
 	onWindows          func([]byte)
 	onInput            func([]byte) uint64
 	onCongestion       func(CongestionSnapshot)
+	onDropResult       func(DropResult)
 	verbose            bool
 	inputAck           uint64
 	peer               net.Addr
@@ -566,6 +569,11 @@ func (c *caster) readFrames(frames io.Reader) error {
 				c.cursorBurstLeft = 2
 				c.mu.Unlock()
 				_ = c.send(PacketCursor, cp)
+			}
+		case KindDropResult:
+			var res DropResult
+			if json.Unmarshal(f.Payload, &res) == nil && c.onDropResult != nil {
+				c.onDropResult(res)
 			}
 		}
 	}

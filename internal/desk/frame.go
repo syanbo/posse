@@ -15,14 +15,15 @@ const (
 	frameMagic      = "HDF1"
 	frameHeaderSize = 32
 
-	KindVideo     byte = 1
-	KindHeartbeat byte = 2
-	KindConfig    byte = 3
-	KindStatus    byte = 4
-	KindDisplays  byte = 5 // 负载是 Displays 的 JSON：开始时、切屏后、拔插或改分辨率后各发一次
-	KindWindows   byte = 6 // 负载是 Windows 的 JSON：回 CtrlWindows
-	KindAudio     byte = 7 // 预留：Opus 音频帧（Wave 2B）
-	KindCursor    byte = 8 // 预留：系统光标形态/位图变更（Wave 2B）
+	KindVideo      byte = 1
+	KindHeartbeat  byte = 2
+	KindConfig     byte = 3
+	KindStatus     byte = 4
+	KindDisplays   byte = 5 // 负载是 Displays 的 JSON：开始时、切屏后、拔插或改分辨率后各发一次
+	KindWindows    byte = 6 // 负载是 Windows 的 JSON：回 CtrlWindows
+	KindAudio      byte = 7 // Opus 音频帧（Wave 2B）
+	KindCursor     byte = 8 // 系统光标形态/位图变更（Wave 2B）
+	KindDropResult byte = 9 // 负载是 DropResult 的 JSON：远端原生文件拖拽投递结果（Wave 3）
 
 	flagKeyframe byte = 1
 	flagLTR      byte = 2
@@ -117,7 +118,7 @@ func ReadFrame(r io.Reader) (Frame, error) {
 		CaptureUnixNano: int64(binary.LittleEndian.Uint64(hdr[16:24])),
 	}
 	switch f.Kind {
-	case KindVideo, KindHeartbeat, KindConfig, KindStatus, KindDisplays, KindWindows, KindAudio, KindCursor:
+	case KindVideo, KindHeartbeat, KindConfig, KindStatus, KindDisplays, KindWindows, KindAudio, KindCursor, KindDropResult:
 	default:
 		return Frame{}, errKind
 	}
@@ -233,6 +234,7 @@ const (
 	CtrlMatchMode      byte = 15 // 负载 JSON MatchModeRequest：将物理屏或虚拟屏切到目标逻辑分辨率与 HiDPI
 	CtrlRestoreMode    byte = 16 // 负载 JSON RestoreModeRequest：还原已修改的显示器模式
 	CtrlCongestion     byte = 17 // 负载 1 字节 CongestionLevel：通知采集子进程当前链路拥塞档位以抑制静止补帧
+	CtrlDropFiles      byte = 18 // 负载 JSON DropRequest：在远端目标落点发起原生文件拖拽投递（Wave 3）
 )
 
 // Control 是父进程写给子进程的一条控制。码率只在 CtrlBitrate 时有意义，单位是比特每秒。
@@ -256,6 +258,7 @@ type Control struct {
 	MatchMode      *MatchModeRequest
 	RestoreMode    *RestoreModeRequest
 	Congestion     CongestionLevel
+	Drop           *DropRequest
 }
 
 // WriteControl 写成 4 字节长度加内容。长度包含类型字节。
@@ -326,6 +329,15 @@ func WriteControl(w io.Writer, c Control) error {
 		body = append([]byte{c.Kind}, raw...)
 	case CtrlCongestion:
 		body = []byte{c.Kind, byte(c.Congestion)}
+	case CtrlDropFiles:
+		if c.Drop == nil {
+			return errors.New("desk: missing drop request")
+		}
+		raw, err := json.Marshal(c.Drop)
+		if err != nil {
+			return err
+		}
+		body = append([]byte{c.Kind}, raw...)
 	default:
 		body = []byte{c.Kind}
 	}
@@ -438,6 +450,12 @@ func ReadControl(r io.Reader) (Control, error) {
 			return Control{}, fmt.Errorf("desk: control %d has %d bytes, want 2", c.Kind, len(buf))
 		}
 		c.Congestion = CongestionLevel(buf[1])
+	case CtrlDropFiles:
+		var req DropRequest
+		if err := json.Unmarshal(buf[1:], &req); err != nil {
+			return Control{}, err
+		}
+		c.Drop = &req
 	}
 	return c, nil
 }

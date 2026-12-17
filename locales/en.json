@@ -15134,5 +15134,36 @@
   "directCardPeerAddBtn": "Authorize Mac",
   "@directCardPeerAddBtn": { "description": "Button to authorize a remote Mac fingerprint." },
   "directCardPeerRevoke": "Revoke",
-  "@directCardPeerRevoke": { "description": "Button to revoke a paired Mac peer and immediately disconnect it." }
+  "@directCardPeerRevoke": { "description": "Button to revoke a paired Mac peer and immediately disconnect it." },
+  "deskViewerDropHint": "Release to drop {count} item(s) onto remote Mac",
+  "@deskViewerDropHint": {
+    "description": "Overlay banner shown while dragging local files over the remote desktop window.",
+    "placeholders": { "count": { "type": "int" } }
+  },
+  "deskViewerDropProgress": "Sending {count} item(s) · {percent}%",
+  "@deskViewerDropProgress": {
+    "description": "Overlay progress indicator while streaming dropped files to remote Mac.",
+    "placeholders": { "count": { "type": "int" }, "percent": { "type": "int" } }
+  },
+  "deskViewerDropProgressPaced": "Sending {count} item(s) · {percent}% (yielding to video)",
+  "@deskViewerDropProgressPaced": {
+    "description": "Overlay progress indicator when file transfer is pacing down due to desktop stream congestion.",
+    "placeholders": { "count": { "type": "int" }, "percent": { "type": "int" } }
+  },
+  "deskViewerDropDelivered": "Dropped {count} item(s) into remote window",
+  "@deskViewerDropDelivered": {
+    "description": "Toast shown after dropped files were delivered into the remote macOS target window.",
+    "placeholders": { "count": { "type": "int" } }
+  },
+  "deskViewerDropSaved": "Saved {count} item(s) to remote {dir}",
+  "@deskViewerDropSaved": {
+    "description": "Toast shown when dropped files were saved into the remote fallback directory.",
+    "placeholders": { "count": { "type": "int" }, "dir": { "type": "String" } }
+  },
+  "deskViewerDropBusy": "Another file transfer is already in progress.",
+  "@deskViewerDropBusy": { "description": "Notice shown when attempting a second concurrent file drop." },
+  "deskViewerDropUnsupported": "Remote Posse does not support drag-and-drop file transfer yet.",
+  "@deskViewerDropUnsupported": { "description": "Notice shown when remote host lacks desk.watch.drop support." },
+  "deskViewerDropCancelled": "File drop cancelled.",
+  "@deskViewerDropCancelled": { "description": "Notice shown after cancelling an in-flight cross-Mac file drop." }
 }

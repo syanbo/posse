@@ -78,11 +78,11 @@ func directPeerFingerprint(ctx context.Context) (string, bool) {
 // deskDirectAllowMethod 实施 MF-v2-1 顶层方法白名单门禁：
 // 远端免 SSH 多流 QUIC（posse-desktop/1）严禁直通本机全量 rpc.Server，
 // 非流式仅放行握手与 desktop 租约/代理入口（业务读写全走 desktop.call + rpc.DesktopMethod），
-// 流式仅放行受鉴权的 terminal.attach 与 desk.watch.open。
+// 流式仅放行受鉴权的 terminal.attach、desk.watch.open 与 desk.watch.drop。
 func deskDirectAllowMethod(method string, stream bool) bool {
 	if stream {
 		switch method {
-		case "terminal.attach", "desk.watch.open":
+		case "terminal.attach", "desk.watch.open", "desk.watch.drop":
 			return true
 		default:
 			return false

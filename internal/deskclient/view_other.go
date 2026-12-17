@@ -16,6 +16,8 @@ type NativeViewHandlers struct {
 	OnMagnify    func(phase byte, x, y uint16, delta int16)
 	OnPointerHit func()
 	OnEscapeTap  func()
+	OnDragState  func(active bool, count int, x, y uint16)
+	OnFileDrop   func(paths []string, x, y uint16)
 }
 
 type NativeView struct{}

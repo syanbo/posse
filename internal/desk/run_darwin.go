@@ -148,6 +148,7 @@ type engine struct {
 	headlessRetried atomic.Bool
 
 	audioEnc atomic.Pointer[OpusEncoder]
+	dropMu   sync.Mutex
 }
 
 const (
@@ -1710,6 +1711,11 @@ func (e *engine) control() {
 			}
 		case CtrlCongestion:
 			e.congestionLevel.Store(uint32(c.Congestion))
+		case CtrlDropFiles:
+			if c.Drop != nil {
+				req := *c.Drop
+				go e.performFileDrop(req)
+			}
 		}
 	}
 }

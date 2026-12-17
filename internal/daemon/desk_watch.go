@@ -24,9 +24,10 @@ import (
 // deskWatchActive 绑定当前活跃桌面观看会话的归属 ClientID 与一次性 watchID，
 // 防止多桌面并发租约下跨客户端越权操控他人桌面流或切分辨率。
 type deskWatchActive struct {
-	watchID  string
-	clientID string
-	ready    deskStartReady
+	watchID    string
+	clientID   string
+	ready      deskStartReady
+	dropActive atomic.Bool // 限制单观看会话同时最多一个在途跨机拖拽传输
 }
 
 type deskWatchOpenParams struct {
@@ -72,6 +73,7 @@ type deskWatchReadyEvent struct {
 	Cursor         bool   `json:"cursor"`
 	Audio          bool   `json:"audio"`
 	Clipboard      bool   `json:"clipboard"`
+	Drop           bool   `json:"drop"`
 }
 
 // deskWatchClipboardMsg 在 desk.watch.open 受鉴权双向控制流上传输跨机剪贴板条目（绕过 desktopOperation 缓存与配额）。
@@ -367,6 +369,7 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 		Cursor:         p.HideCursor,
 		Audio:          p.Audio,
 		Clipboard:      p.Clipboard,
+		Drop:           true,
 	}
 	if len(ready.RelayToken) > 0 {
 		readyEv.RelayTokenB64 = base64.StdEncoding.EncodeToString(ready.RelayToken)

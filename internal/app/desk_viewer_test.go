@@ -1,13 +1,20 @@
 package app
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"image/jpeg"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"posse/internal/client"
+	"posse/internal/desk"
 	"posse/internal/deskclient"
 	"posse/internal/remote"
 	"posse/internal/rpc"
@@ -655,5 +662,151 @@ func TestDeskViewerWave2BToolbarControls(t *testing.T) {
 				_ = f.Close()
 			}
 		}
+	}
+}
+
+// TestDeskViewerWave3DragDropOverlayAndTransfer 验证跨机拖拽浮层、拥塞退让提示及流式上传全链路。
+func TestDeskViewerWave3DragDropOverlayAndTransfer(t *testing.T) {
+	owner := &app{viewID: localHostID}
+	dw := &deskViewerWindow{
+		owner:         owner,
+		host:          remote.Host{ID: "mac-w3", Name: "M2-Packer", DirectAddr: "172.31.10.6:6788", Transport: remote.TransportDirect},
+		rev:           ui.NewSignal(uint64(0)),
+		statsRev:      ui.NewSignal(uint64(0)),
+		noticeRev:     ui.NewSignal(uint64(0)),
+		unlockOpenSig: ui.NewSignal(false),
+		pwdSig:        ui.NewSignal(""),
+		rememberSig:   ui.NewSignal(false),
+		state:         deskViewerStreaming,
+		capDrop:       true,
+		stats:         deskclient.ClientStats{Route: "direct", RTTMs: 4, FPS: 60},
+	}
+
+	tt := newTester(func() {
+		owner.deskViewerView(dw)
+	}, 1100, 680)
+	defer tt.Close()
+	tt.SetDark(true)
+	tt.SetScale(2)
+	tt.Frame()
+
+	m := appL()
+	// 1. 拖入悬停提示浮层
+	dw.handleDragHover(true, 2)
+	dw.noticeRev.Set(dw.noticeRev.Peek() + 1)
+	tt.Frame()
+	if !tt.HasText(m.DeskViewerDropHint(2)) {
+		t.Fatalf("expected drop hover hint, texts=%v", tt.Texts())
+	}
+	dw.handleDragHover(false, 0)
+	dw.noticeRev.Set(dw.noticeRev.Peek() + 1)
+	tt.Frame()
+
+	// 2. 传输进度 + 拥塞退让提示浮层
+	dw.mu.Lock()
+	dw.dropBusy = true
+	dw.dropCount = 3
+	dw.dropPercent = 45
+	dw.dropCongestion = desk.CongestionSevere
+	dw.mu.Unlock()
+	dw.noticeRev.Set(dw.noticeRev.Peek() + 1)
+	tt.Frame()
+	if !tt.HasText(m.DeskViewerDropProgressPaced(3, 45)) {
+		t.Fatalf("expected paced drop progress text, texts=%v", tt.Texts())
+	}
+	dw.mu.Lock()
+	dw.dropBusy = false
+	dw.mu.Unlock()
+
+	// 3. 真实本地 Unix rpc.Server 验证流式上传与完成提示
+	sockDir, err := os.MkdirTemp("/tmp", "posse-w3drop-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "s")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	srv := rpc.NewServer()
+	var gotBytes []byte
+	var gotMu sync.Mutex
+	srv.HandleStream("desk.watch.drop", func(_ context.Context, raw json.RawMessage, conn net.Conn, br *bufio.Reader) error {
+		var p struct {
+			WatchID string              `json:"watchId"`
+			Files   []desk.DropFileMeta `json:"files"`
+		}
+		if err := rpc.Decode(raw, &p); err != nil {
+			return err
+		}
+		rpc.WriteResult(conn, deskDropReadyResp{DropID: "drop_mock", ChunkSize: desk.DropChunkSize})
+		r := br
+		if r == nil {
+			r = bufio.NewReader(conn)
+		}
+		buf := make([]byte, p.Files[0].Size)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return err
+		}
+		gotMu.Lock()
+		gotBytes = buf
+		gotMu.Unlock()
+		_ = json.NewEncoder(conn).Encode(deskDropStreamEvent{
+			Type:       "done",
+			DropID:     "drop_mock",
+			BytesDone:  int64(len(buf)),
+			TotalBytes: int64(len(buf)),
+			FilesDone:  1,
+			TotalFiles: 1,
+			Delivered:  true,
+		})
+		return nil
+	})
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	go func() { _ = srv.Serve(srvCtx, ln) }()
+
+	srcFile := filepath.Join(t.TempDir(), "hello.txt")
+	wantBody := []byte("wave3 cross-mac drag drop payload")
+	if err := os.WriteFile(srcFile, wantBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dwCtx, dwCancel := context.WithCancel(context.Background())
+	defer dwCancel()
+	dw.mu.Lock()
+	dw.ctx = dwCtx
+	dw.watchID = "dw_w3"
+	dw.remoteIdent = rpc.DesktopIdentity{ClientID: "cli-w3", InstanceID: "inst-w3", Epoch: 1}
+	dw.cli = &client.Client{Socket: sockPath}
+	dw.sessionGen = 1
+	dw.mu.Unlock()
+
+	dw.handleFileDrop([]string{srcFile}, 30000, 20000)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		dw.mu.Lock()
+		busy := dw.dropBusy
+		notice := dw.noticeText
+		dw.mu.Unlock()
+		if !busy && notice != "" {
+			if notice != m.DeskViewerDropDelivered(1) {
+				t.Fatalf("unexpected final notice = %q, want %q", notice, m.DeskViewerDropDelivered(1))
+			}
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	gotMu.Lock()
+	gotStr := string(gotBytes)
+	gotMu.Unlock()
+	if gotStr != string(wantBody) {
+		t.Fatalf("server received %q, want %q", gotStr, string(wantBody))
+	}
+	if got := formatRemoteDropDir("/Users/ddt/Downloads/Posse Drop"); got != "~/Downloads/Posse Drop" {
+		t.Fatalf("formatRemoteDropDir = %q", got)
 	}
 }

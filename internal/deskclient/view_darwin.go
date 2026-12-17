@@ -26,6 +26,8 @@ type NativeViewHandlers struct {
 	OnMagnify    func(phase byte, x, y uint16, delta int16)
 	OnPointerHit func() // 点击画面区时收起工具栏非模态浮层（SF-2）
 	OnEscapeTap  func() // 独立线程 CGEventTap 捕获逃生组合键时退出快捷键直通
+	OnDragState  func(active bool, count int, x, y uint16)
+	OnFileDrop   func(paths []string, x, y uint16)
 }
 
 // NativeView 是基于纯 Go + purego 的 macOS 原生远程桌面视频视图：
@@ -57,11 +59,12 @@ type NativeView struct {
 	tapDone      chan struct{}
 	tapCancel    func()
 
-	pointerInside atomic.Bool
-	cursorMu      sync.Mutex
-	remoteCursor  objc.ID
-	hiddenCursor  objc.ID
-	cursorCache   map[uint32]objc.ID
+	pointerInside  atomic.Bool
+	dragHoverCount atomic.Int32
+	cursorMu       sync.Mutex
+	remoteCursor   objc.ID
+	hiddenCursor   objc.ID
+	cursorCache    map[uint32]objc.ID
 }
 
 type nsPoint struct {
@@ -92,6 +95,8 @@ type viewRuntimeAPI struct {
 	clsCursor    objc.ID
 	clsImage     objc.ID
 	clsData      objc.ID
+	clsArray     objc.ID
+	clsURL       objc.ID
 
 	msgSend     uintptr
 	poolPush    func() unsafe.Pointer
@@ -108,6 +113,9 @@ type viewRuntimeAPI struct {
 	getU64      func(objc.ID, objc.SEL) uint64
 	getF64      func(objc.ID, objc.SEL) float64
 	nsStrUTF8   func(objc.ID, objc.SEL, unsafe.Pointer) objc.ID
+	utf8Str     func(objc.ID, objc.SEL) unsafe.Pointer
+	objAt       func(objc.ID, objc.SEL, int) objc.ID
+	arrayCount  func(objc.ID, objc.SEL, unsafe.Pointer, int) objc.ID
 	dataBytes   func(objc.ID, objc.SEL, unsafe.Pointer, uintptr) objc.ID
 	initWithObj func(objc.ID, objc.SEL, objc.ID) objc.ID
 	convertPt   func(objc.ID, objc.SEL, nsPoint, objc.ID) nsPoint
@@ -195,6 +203,9 @@ func (a *viewRuntimeAPI) load() error {
 		purego.RegisterFunc(&a.getU64, sendAddr)
 		purego.RegisterFunc(&a.getF64, sendAddr)
 		purego.RegisterFunc(&a.nsStrUTF8, sendAddr)
+		purego.RegisterFunc(&a.utf8Str, sendAddr)
+		purego.RegisterFunc(&a.objAt, sendAddr)
+		purego.RegisterFunc(&a.arrayCount, sendAddr)
 		purego.RegisterFunc(&a.dataBytes, sendAddr)
 		purego.RegisterFunc(&a.initWithObj, sendAddr)
 		purego.RegisterFunc(&a.convertPt, sendAddr)
@@ -238,6 +249,8 @@ func (a *viewRuntimeAPI) load() error {
 		a.clsCursor = objc.ID(objc.GetClass("NSCursor"))
 		a.clsImage = objc.ID(objc.GetClass("NSImage"))
 		a.clsData = objc.ID(objc.GetClass("NSData"))
+		a.clsArray = objc.ID(objc.GetClass("NSArray"))
+		a.clsURL = objc.ID(objc.GetClass("NSURL"))
 		if a.clsLayer == 0 {
 			a.err = errors.New("deskclient: AVSampleBufferDisplayLayer class unavailable")
 			return
@@ -273,6 +286,10 @@ func (a *viewRuntimeAPI) load() error {
 				{Cmd: objc.RegisterName("keyUp:"), Fn: viewKeyUp},
 				{Cmd: objc.RegisterName("flagsChanged:"), Fn: viewFlagsChanged},
 				{Cmd: objc.RegisterName("performKeyEquivalent:"), Fn: viewPerformKeyEquivalent},
+				{Cmd: objc.RegisterName("draggingEntered:"), Fn: viewDraggingEntered},
+				{Cmd: objc.RegisterName("draggingUpdated:"), Fn: viewDraggingUpdated},
+				{Cmd: objc.RegisterName("draggingExited:"), Fn: viewDraggingExited},
+				{Cmd: objc.RegisterName("performDragOperation:"), Fn: viewPerformDragOperation},
 			},
 		)
 		if err != nil {
@@ -316,6 +333,18 @@ func NewNativeView(h NativeViewHandlers) (*NativeView, error) {
 			if ta != 0 {
 				vAPI.setPtr(v, objc.RegisterName("addTrackingArea:"), uintptr(ta))
 				vAPI.release(ta, objc.RegisterName("release"))
+			}
+		}
+
+		// Wave 3：注册 Finder 文件拖拽接收类型，允许本机文件直接拖入远程桌面画面投递至远端窗口。
+		if vAPI.clsArray != 0 && vAPI.clsString != 0 {
+			types := [2]uintptr{
+				uintptr(vAPI.makeNSString("public.file-url")),
+				uintptr(vAPI.makeNSString("NSFilenamesPboardType")),
+			}
+			arr := vAPI.arrayCount(vAPI.clsArray, objc.RegisterName("arrayWithObjects:count:"), unsafe.Pointer(&types[0]), len(types))
+			if arr != 0 {
+				vAPI.setPtr(v, objc.RegisterName("registerForDraggedTypes:"), uintptr(arr))
 			}
 		}
 
@@ -784,6 +813,152 @@ func viewPerformKeyEquivalent(self objc.ID, _ objc.SEL, ev objc.ID) bool {
 		return true
 	}
 	nv.handleKeyEvent(ev, true)
+	return true
+}
+
+func (a *viewRuntimeAPI) makeNSString(s string) objc.ID {
+	b := append([]byte(s), 0)
+	return a.nsStrUTF8(a.clsString, objc.RegisterName("stringWithUTF8String:"), unsafe.Pointer(&b[0]))
+}
+
+func (a *viewRuntimeAPI) goString(obj objc.ID) string {
+	if obj == 0 || a.utf8Str == nil {
+		return ""
+	}
+	p := a.utf8Str(obj, objc.RegisterName("UTF8String"))
+	if p == nil {
+		return ""
+	}
+	var n int
+	for *(*byte)(unsafe.Add(p, n)) != 0 {
+		n++
+	}
+	return string(unsafe.Slice((*byte)(p), n))
+}
+
+func (nv *NativeView) dragNormPoint(sender objc.ID) (uint16, uint16) {
+	loc := vAPI.locInWin(sender, objc.RegisterName("draggingLocation"))
+	pt := vAPI.convertPt(nv.view, objc.RegisterName("convertPoint:fromView:"), loc, 0)
+	b := nv.viewBounds()
+	yTop := b.Size.H - pt.Y
+	nx, ny, _ := NormalizeVideoPoint(pt.X, yTop, b.Size.W, b.Size.H, float64(nv.videoW.Load()), float64(nv.videoH.Load()))
+	return nx, ny
+}
+
+// extractDraggedFilePaths 从 NSDraggingInfo 的拖拽剪贴板解析本机文件绝对路径，
+// 优先经 NSURL.filePathURL 解出 macOS Finder 的 file:///.file/id=... 引用路径。
+func extractDraggedFilePaths(sender objc.ID) []string {
+	if sender == 0 || vAPI.clsString == 0 {
+		return nil
+	}
+	pb := vAPI.getPtr(sender, objc.RegisterName("draggingPasteboard"))
+	if pb == 0 {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+
+	selStrForType := objc.RegisterName("stringForType:")
+	selURLWithStr := objc.RegisterName("URLWithString:")
+	selFilePathURL := objc.RegisterName("filePathURL")
+	selPath := objc.RegisterName("path")
+	selCount := objc.RegisterName("count")
+	selObjAt := objc.RegisterName("objectAtIndex:")
+
+	if items := vAPI.getPtr(pb, objc.RegisterName("pasteboardItems")); items != 0 {
+		tFileURL := vAPI.makeNSString("public.file-url")
+		n := vAPI.getInt(items, selCount)
+		for i := range n {
+			it := vAPI.objAt(items, selObjAt, i)
+			if it == 0 {
+				continue
+			}
+			rawURL := vAPI.initWithObj(it, selStrForType, tFileURL)
+			if rawURL == 0 || vAPI.clsURL == 0 {
+				continue
+			}
+			u := vAPI.initWithObj(vAPI.clsURL, selURLWithStr, rawURL)
+			if u == 0 {
+				continue
+			}
+			if resolved := vAPI.getPtr(u, selFilePathURL); resolved != 0 {
+				u = resolved
+			}
+			add(vAPI.goString(vAPI.getPtr(u, selPath)))
+		}
+	}
+	if len(out) == 0 {
+		if arr := vAPI.initWithObj(pb, objc.RegisterName("propertyListForType:"), vAPI.makeNSString("NSFilenamesPboardType")); arr != 0 {
+			n := vAPI.getInt(arr, selCount)
+			for i := range n {
+				add(vAPI.goString(vAPI.objAt(arr, selObjAt, i)))
+			}
+		}
+	}
+	return out
+}
+
+func viewDraggingEntered(self objc.ID, _ objc.SEL, sender objc.ID) uint64 {
+	nv := lookupView(self)
+	if nv == nil || nv.handlers.OnFileDrop == nil {
+		return 0
+	}
+	paths := extractDraggedFilePaths(sender)
+	if len(paths) == 0 {
+		nv.dragHoverCount.Store(0)
+		return 0
+	}
+	nv.dragHoverCount.Store(int32(len(paths)))
+	nx, ny := nv.dragNormPoint(sender)
+	if nv.handlers.OnDragState != nil {
+		nv.handlers.OnDragState(true, len(paths), nx, ny)
+	}
+	return 1 // NSDragOperationCopy
+}
+
+func viewDraggingUpdated(self objc.ID, _ objc.SEL, sender objc.ID) uint64 {
+	nv := lookupView(self)
+	if nv == nil || nv.handlers.OnFileDrop == nil {
+		return 0
+	}
+	n := int(nv.dragHoverCount.Load())
+	if n <= 0 {
+		return 0
+	}
+	return 1
+}
+
+func viewDraggingExited(self objc.ID, _ objc.SEL, _ objc.ID) {
+	if nv := lookupView(self); nv != nil {
+		nv.dragHoverCount.Store(0)
+		if nv.handlers.OnDragState != nil {
+			nv.handlers.OnDragState(false, 0, 0, 0)
+		}
+	}
+}
+
+func viewPerformDragOperation(self objc.ID, _ objc.SEL, sender objc.ID) bool {
+	nv := lookupView(self)
+	if nv == nil || nv.handlers.OnFileDrop == nil {
+		return false
+	}
+	nv.dragHoverCount.Store(0)
+	paths := extractDraggedFilePaths(sender)
+	nx, ny := nv.dragNormPoint(sender)
+	if nv.handlers.OnDragState != nil {
+		nv.handlers.OnDragState(false, 0, 0, 0)
+	}
+	if len(paths) == 0 {
+		return false
+	}
+	nv.handlers.OnFileDrop(paths, nx, ny)
 	return true
 }
 

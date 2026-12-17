@@ -50116,3 +50116,139 @@ func DirectCardPeerRevoke() string {
 func (msgs Messages) DirectCardPeerRevoke() string {
 	return Catalog.Format(msgs.locale, "directCardPeerRevoke", nil)
 }
+
+// DeskViewerDropHint says "Release to drop {count} item(s) onto remote Mac"
+// in the language the app shows.
+//
+// Overlay banner shown while dragging local files over the remote desktop
+// window.
+func DeskViewerDropHint(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDropHint(count) })
+}
+
+// DeskViewerDropHint says "Release to drop {count} item(s) onto remote Mac"
+// in the language of msgs.
+//
+// Overlay banner shown while dragging local files over the remote desktop
+// window.
+func (msgs Messages) DeskViewerDropHint(count int) string {
+	return Catalog.Format(msgs.locale, "deskViewerDropHint", map[string]any{"count": count})
+}
+
+// DeskViewerDropProgress says "Sending {count} item(s) · {percent}%"
+// in the language the app shows.
+//
+// Overlay progress indicator while streaming dropped files to remote Mac.
+func DeskViewerDropProgress(count int, percent int) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDropProgress(count, percent) })
+}
+
+// DeskViewerDropProgress says "Sending {count} item(s) · {percent}%"
+// in the language of msgs.
+//
+// Overlay progress indicator while streaming dropped files to remote Mac.
+func (msgs Messages) DeskViewerDropProgress(count int, percent int) string {
+	return Catalog.Format(msgs.locale, "deskViewerDropProgress", map[string]any{"count": count, "percent": percent})
+}
+
+// DeskViewerDropProgressPaced says "Sending {count} item(s) · {percent}% (yielding to video)"
+// in the language the app shows.
+//
+// Overlay progress indicator when file transfer is pacing down due to
+// desktop stream congestion.
+func DeskViewerDropProgressPaced(count int, percent int) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDropProgressPaced(count, percent) })
+}
+
+// DeskViewerDropProgressPaced says "Sending {count} item(s) · {percent}% (yielding to video)"
+// in the language of msgs.
+//
+// Overlay progress indicator when file transfer is pacing down due to
+// desktop stream congestion.
+func (msgs Messages) DeskViewerDropProgressPaced(count int, percent int) string {
+	return Catalog.Format(msgs.locale, "deskViewerDropProgressPaced", map[string]any{"count": count, "percent": percent})
+}
+
+// DeskViewerDropDelivered says "Dropped {count} item(s) into remote window"
+// in the language the app shows.
+//
+// Toast shown after dropped files were delivered into the remote macOS
+// target window.
+func DeskViewerDropDelivered(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDropDelivered(count) })
+}
+
+// DeskViewerDropDelivered says "Dropped {count} item(s) into remote window"
+// in the language of msgs.
+//
+// Toast shown after dropped files were delivered into the remote macOS
+// target window.
+func (msgs Messages) DeskViewerDropDelivered(count int) string {
+	return Catalog.Format(msgs.locale, "deskViewerDropDelivered", map[string]any{"count": count})
+}
+
+// DeskViewerDropSaved says "Saved {count} item(s) to remote {dir}"
+// in the language the app shows.
+//
+// Toast shown when dropped files were saved into the remote fallback
+// directory.
+func DeskViewerDropSaved(count int, dir string) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDropSaved(count, dir) })
+}
+
+// DeskViewerDropSaved says "Saved {count} item(s) to remote {dir}"
+// in the language of msgs.
+//
+// Toast shown when dropped files were saved into the remote fallback
+// directory.
+func (msgs Messages) DeskViewerDropSaved(count int, dir string) string {
+	return Catalog.Format(msgs.locale, "deskViewerDropSaved", map[string]any{"count": count, "dir": dir})
+}
+
+// DeskViewerDropBusy says "Another file transfer is already in progress."
+// in the language the app shows.
+//
+// Notice shown when attempting a second concurrent file drop.
+func DeskViewerDropBusy() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDropBusy() })
+}
+
+// DeskViewerDropBusy says "Another file transfer is already in progress."
+// in the language of msgs.
+//
+// Notice shown when attempting a second concurrent file drop.
+func (msgs Messages) DeskViewerDropBusy() string {
+	return Catalog.Format(msgs.locale, "deskViewerDropBusy", nil)
+}
+
+// DeskViewerDropUnsupported says "Remote Posse does not support drag-and-drop file transfer yet."
+// in the language the app shows.
+//
+// Notice shown when remote host lacks desk.watch.drop support.
+func DeskViewerDropUnsupported() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDropUnsupported() })
+}
+
+// DeskViewerDropUnsupported says "Remote Posse does not support drag-and-drop file transfer yet."
+// in the language of msgs.
+//
+// Notice shown when remote host lacks desk.watch.drop support.
+func (msgs Messages) DeskViewerDropUnsupported() string {
+	return Catalog.Format(msgs.locale, "deskViewerDropUnsupported", nil)
+}
+
+// DeskViewerDropCancelled says "File drop cancelled."
+// in the language the app shows.
+//
+// Notice shown after cancelling an in-flight cross-Mac file drop.
+func DeskViewerDropCancelled() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerDropCancelled() })
+}
+
+// DeskViewerDropCancelled says "File drop cancelled."
+// in the language of msgs.
+//
+// Notice shown after cancelling an in-flight cross-Mac file drop.
+func (msgs Messages) DeskViewerDropCancelled() string {
+	return Catalog.Format(msgs.locale, "deskViewerDropCancelled", nil)
+}

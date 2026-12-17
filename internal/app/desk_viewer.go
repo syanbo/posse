@@ -74,6 +74,7 @@ type deskWatchReady struct {
 	Cursor         bool   `json:"cursor"`
 	Audio          bool   `json:"audio"`
 	Clipboard      bool   `json:"clipboard"`
+	Drop           bool   `json:"drop"`
 }
 
 type deskWatchStreamEvent struct {
@@ -153,6 +154,7 @@ type deskViewerWindow struct {
 	pendingSave       *deskPendingPasswordSave
 	watchID           string
 	clientID          string
+	remoteIdent       rpc.DesktopIdentity
 	cli               *client.Client
 	streamConn        net.Conn
 	streamWriteMu     sync.Mutex
@@ -181,6 +183,13 @@ type deskViewerWindow struct {
 	capCursor         bool
 	capAudio          bool
 	capClipboard      bool
+	capDrop           bool
+	dropHoverCount    int
+	dropBusy          bool
+	dropCount         int
+	dropPercent       int
+	dropCongestion    desk.CongestionLevel
+	dropCancel        context.CancelFunc
 	passthrough       bool
 	sessionGen        uint64
 }
@@ -494,6 +503,7 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 		return
 	}
 	dw.clientID = clientID
+	dw.remoteIdent = ident
 	dw.remoteInstanceID = info.InstanceID
 	dw.cli = cli
 	pwKey := dw.passwordKeyLocked()
@@ -669,6 +679,7 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	dw.capCursor = ready.Cursor
 	dw.capAudio = ready.Audio
 	dw.capClipboard = ready.Clipboard
+	dw.capDrop = ready.Drop
 	dw.mu.Unlock()
 
 	// NH-4：向本机 daemon 登记当前正在主动观看的目标节点标识，供远端反向发起 desk.watch.open 时检测环回；退出时对称注销。
@@ -1060,6 +1071,12 @@ func (dw *deskViewerWindow) ensureNativeView() (*deskclient.NativeView, uint32, 
 				dw.mu.Unlock()
 				dw.invalidate()
 			},
+			OnDragState: func(active bool, count int, _, _ uint16) {
+				dw.handleDragHover(active, count)
+			},
+			OnFileDrop: func(paths []string, x, y uint16) {
+				dw.handleFileDrop(paths, x, y)
+			},
 		})
 		ch <- res{nv: nv, err: err}
 	}
@@ -1112,12 +1129,19 @@ func (dw *deskViewerWindow) setError(gen uint64, err error) {
 func (dw *deskViewerWindow) stopStreamOnly() chan struct{} {
 	dw.mu.Lock()
 	cancel := dw.cancel
+	dropCancel := dw.dropCancel
 	conn := dw.streamConn
 	done := dw.loopDone
 	dw.cancel = nil
+	dw.dropCancel = nil
+	dw.dropBusy = false
+	dw.dropHoverCount = 0
 	dw.streamConn = nil
 	dw.loopDone = nil
 	dw.mu.Unlock()
+	if dropCancel != nil {
+		dropCancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -2119,8 +2143,13 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 			dw.mu.Lock()
 			noticeMsg := dw.noticeText
 			noticeLocalAccess := dw.noticeLocalAccess
+			dropHover := dw.dropHoverCount
+			dropBusy := dw.dropBusy
+			dropCount := dw.dropCount
+			dropPct := dw.dropPercent
+			dropCong := dw.dropCongestion
 			dw.mu.Unlock()
-			if noticeMsg == "" {
+			if noticeMsg == "" && dropHover == 0 && !dropBusy {
 				return
 			}
 			m := L()
@@ -2132,6 +2161,41 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 				style.Right(0),
 				style.Justify(style.Center),
 			).PassThrough(true).Children(func() {
+				if dropHover > 0 {
+					ui.Row().Style(
+						style.Padding(8, 12),
+						style.Gap(8),
+						style.Align(style.Center),
+						style.Radius(rControl),
+						style.Background(pal.band),
+						style.BorderWidth(hairline),
+						style.BorderColor(style.Palette.Accent),
+						style.MaxWidth(sz(560)),
+					).Children(func() {
+						smallText(m.DeskViewerDropHint(dropHover), style.Palette.Accent, style.Shrink(1), style.MinWidth(0))
+					})
+					return
+				}
+				if dropBusy {
+					progText := m.DeskViewerDropProgress(dropCount, dropPct)
+					if dropCong >= desk.CongestionMild {
+						progText = m.DeskViewerDropProgressPaced(dropCount, dropPct)
+					}
+					ui.Row().Style(
+						style.Padding(6, 12),
+						style.Gap(8),
+						style.Align(style.Center),
+						style.Radius(rControl),
+						style.Background(pal.band),
+						style.BorderWidth(hairline),
+						style.BorderColor(pal.line),
+						style.MaxWidth(sz(560)),
+					).Children(func() {
+						smallText(progText, style.Palette.Text, style.Shrink(1), style.MinWidth(0))
+						pressable(textButton(m.CommonCancel())).OnClick(dw.cancelActiveDrop)
+					})
+					return
+				}
 				ui.Row().Style(
 					style.Padding(6, 12),
 					style.Gap(8),

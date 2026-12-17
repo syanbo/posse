@@ -3021,5 +3021,13 @@
   "directCardPeerFPPlaceholder": "对方 Mac 的 64 位十六进制 Ed25519 指纹",
   "directCardPeerLabelPlaceholder": "备注名（可选，例如 MacBook Pro）",
   "directCardPeerAddBtn": "授权此 Mac",
-  "directCardPeerRevoke": "吊销"
+  "directCardPeerRevoke": "吊销",
+  "deskViewerDropHint": "松开以向远端投递 {count} 项",
+  "deskViewerDropProgress": "正在投递 {count} 项 · {percent}%",
+  "deskViewerDropProgressPaced": "正在投递 {count} 项 · {percent}%（已为画面退让带宽）",
+  "deskViewerDropDelivered": "已向远端窗口投递 {count} 项",
+  "deskViewerDropSaved": "已保存 {count} 项至远端 {dir}",
+  "deskViewerDropBusy": "当前已有文件正在投递，请等待完成。",
+  "deskViewerDropUnsupported": "远端 Posse 版本暂不支持跨机文件拖拽。",
+  "deskViewerDropCancelled": "已取消跨机文件投递。"
 }
