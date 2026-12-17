@@ -84,18 +84,21 @@ type deskWatchStreamEvent struct {
 // 窗口持有独立的 Concurrent DesktopIdentity 与 remote.Connections.HoldActive，
 // 主窗口切回本机或其他主机时远程桌面会话不受影响。
 type deskViewerWindow struct {
-	owner       *app
-	host        remote.Host
-	udpHost     string
-	win         *mygo.Window
-	sysMenu     sysMenu
-	rev         *ui.Signal[uint64]
-	statsRev    *ui.Signal[uint64]
-	windowKey   atomic.Bool
-	hiddenBySS  bool
-	closing     atomic.Bool
-	closed      atomic.Bool
-	holdRelease func()
+	owner         *app
+	host          remote.Host
+	udpHost       string
+	win           *mygo.Window
+	sysMenu       sysMenu
+	rev           *ui.Signal[uint64]
+	statsRev      *ui.Signal[uint64]
+	noticeRev     *ui.Signal[uint64]
+	unlockOpenSig *ui.Signal[bool]
+	pwdSig        *ui.Signal[string]
+	windowKey     atomic.Bool
+	hiddenBySS    bool
+	closing       atomic.Bool
+	closed        atomic.Bool
+	holdRelease   func()
 
 	mu                sync.Mutex
 	state             deskViewerState
@@ -128,8 +131,6 @@ type deskViewerWindow struct {
 	capFPS            bool
 	capRes            bool
 	passthrough       bool
-	unlockOpen        bool
-	pwdInput          string
 	sessionGen        uint64
 }
 
@@ -173,14 +174,17 @@ func (a *app) openRemoteDesktop(h remote.Host) {
 func (a *app) openDeskViewerWithClient(h remote.Host, cli *client.Client, udpHost string, holdRelease func()) *deskViewerWindow {
 	owner := a.windowOwner()
 	dw := &deskViewerWindow{
-		owner:       owner,
-		host:        h,
-		udpHost:     udpHost,
-		rev:         ui.NewSignal(uint64(0)),
-		statsRev:    ui.NewSignal(uint64(0)),
-		holdRelease: holdRelease,
-		state:       deskViewerConnecting,
-		cli:         cli,
+		owner:         owner,
+		host:          h,
+		udpHost:       udpHost,
+		rev:           ui.NewSignal(uint64(0)),
+		statsRev:      ui.NewSignal(uint64(0)),
+		noticeRev:     ui.NewSignal(uint64(0)),
+		unlockOpenSig: ui.NewSignal(false),
+		pwdSig:        ui.NewSignal(""),
+		holdRelease:   holdRelease,
+		state:         deskViewerConnecting,
+		cli:           cli,
 	}
 	owner.deskViewers = append(owner.deskViewers, dw)
 
@@ -272,6 +276,22 @@ func (dw *deskViewerWindow) invalidateStats() {
 		}
 		if dw.statsRev != nil {
 			dw.statsRev.Set(dw.statsRev.Peek() + 1)
+		}
+		dw.win.Invalidate()
+	})
+}
+
+// invalidateNotice 仅刷新浮层提示 Toast 信号，不挤压视频区也不重建顶栏按钮。
+func (dw *deskViewerWindow) invalidateNotice() {
+	if dw == nil || dw.owner == nil || dw.win == nil || dw.closing.Load() {
+		return
+	}
+	dw.owner.runOnMainQuiet(func() {
+		if dw.closing.Load() {
+			return
+		}
+		if dw.noticeRev != nil {
+			dw.noticeRev.Set(dw.noticeRev.Peek() + 1)
 		}
 		dw.win.Invalidate()
 	})
@@ -696,12 +716,26 @@ func (dw *deskViewerWindow) readStreamEvents(ctx context.Context, gen uint64, br
 			case "accessibility":
 				dw.remoteNoAccess = false
 			case "locked", "unlocked":
+				wasLocked := dw.remoteLocked
 				dw.remoteLocked = ev.State == "locked"
-				if !dw.remoteLocked {
-					dw.unlockOpen = false
-					// SF-3：pwdInput 由 UI 主线程（fieldInput）独占读写，统一回主线程清零。
-					if dw.owner != nil && dw.win != nil {
-						dw.owner.runOnMainQuiet(func() { dw.pwdInput = "" })
+				capPwd := dw.capPassword
+				if dw.owner != nil && dw.win != nil {
+					if !dw.remoteLocked {
+						dw.owner.runOnMainQuiet(func() {
+							if dw.unlockOpenSig != nil {
+								dw.unlockOpenSig.Set(false)
+							}
+							if dw.pwdSig != nil {
+								dw.pwdSig.Set("")
+							}
+						})
+					} else if !wasLocked && capPwd {
+						// 首次进入锁屏态自动弹出浮层密码框（0 像素视频位移），方便直接输入解锁
+						dw.owner.runOnMainQuiet(func() {
+							if dw.unlockOpenSig != nil {
+								dw.unlockOpenSig.Set(true)
+							}
+						})
 					}
 				}
 			}
@@ -868,7 +902,12 @@ func (dw *deskViewerWindow) close(closeWin bool) {
 	dw.decoder = nil
 	dw.nativeView = nil
 	dw.mu.Unlock()
-	dw.pwdInput = ""
+	if dw.pwdSig != nil {
+		dw.pwdSig.Set("")
+	}
+	if dw.unlockOpenSig != nil {
+		dw.unlockOpenSig.Set(false)
+	}
 
 	if nv != nil {
 		// 先同步停掉 CGEventTap，防止 OnQuit 期间异步调度被跳过导致全局热键残留
@@ -940,8 +979,9 @@ func (dw *deskViewerWindow) callWatch(method string, params map[string]any, onDo
 		} else if err != nil {
 			dw.mu.Lock()
 			dw.noticeText = errtext.Text(err)
+			dw.noticeLocalAccess = false
 			dw.mu.Unlock()
-			dw.invalidate()
+			dw.invalidateNotice()
 		}
 	}()
 }
@@ -991,6 +1031,7 @@ func (dw *deskViewerWindow) togglePassthrough() {
 	}
 	dw.mu.Unlock()
 	dw.invalidate()
+	dw.invalidateNotice()
 }
 
 // openRemoteSettings 通过远端 daemon 的白名单 RPC 直接在远端 Mac 上打开对应系统隐私设置页。
@@ -1016,7 +1057,7 @@ func (dw *deskViewerWindow) openRemoteSettings(pane string) {
 			dw.noticeLocalAccess = false
 		}
 		dw.mu.Unlock()
-		dw.invalidate()
+		dw.invalidateNotice()
 	}()
 }
 
@@ -1028,16 +1069,20 @@ func openLocalAccessibilitySettings() {
 }
 
 func (dw *deskViewerWindow) submitUnlockPassword() {
+	var pwd string
+	if dw.pwdSig != nil {
+		pwd = dw.pwdSig.Peek()
+		dw.pwdSig.Set("")
+	}
+	if dw.unlockOpenSig != nil {
+		dw.unlockOpenSig.Set(false)
+	}
 	dw.mu.Lock()
-	pwd := dw.pwdInput
-	dw.pwdInput = ""
 	udp := dw.udpSess
-	dw.unlockOpen = false
 	dw.mu.Unlock()
 	if pwd != "" && udp != nil {
 		udp.SendPassword(pwd)
 	}
-	dw.invalidate()
 }
 
 // deskViewerBodyKey 用于 ui.DynamicOn 隔离主画面区与顶栏高频指标刷新：
@@ -1072,8 +1117,6 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 
 			dw.mu.Lock()
 			st := dw.state
-			noticeMsg := dw.noticeText
-			noticeLocalAccess := dw.noticeLocalAccess
 			locked := dw.remoteLocked
 			noAccess := dw.remoteNoAccess
 			capPwd := dw.capPassword
@@ -1086,7 +1129,6 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 			pinnedFPS := dw.pinnedFPS
 			pinnedRes := dw.pinnedRes
 			passthrough := dw.passthrough
-			unlockOpen := dw.unlockOpen
 			dw.mu.Unlock()
 
 			tb := c.TitleBar().Get()
@@ -1174,12 +1216,23 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 						styledIcon(iconLock, fsSmall, style.Palette.Accent)
 						smallText(m.DeskViewerLocked(), style.Palette.Accent, style.SingleLine(true))
 					})
-					if capPwd {
+					if capPwd && dw.unlockOpenSig != nil && dw.pwdSig != nil {
 						lockChip.OnClick(func() {
-							dw.mu.Lock()
-							dw.unlockOpen = !dw.unlockOpen
-							dw.mu.Unlock()
-							dw.invalidate()
+							dw.unlockOpenSig.Set(!dw.unlockOpenSig.Peek())
+						})
+						// 浮层解锁 Popover：锚定在「屏幕已锁定」胶囊下方，展开/收起不挤压视频区、零抖动
+						ui.Popover(lockChip, dw.unlockOpenSig, func(_ ui.Element) {
+							ui.Column().Style(style.Width(sz(280)), style.Padding(12), style.Gap(8)).Children(func() {
+								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+									styledIcon(iconLock, fsSmall, style.Palette.TextMuted)
+									smallText(m.DeskViewerLocked(), style.Palette.TextMuted, style.SingleLine(true))
+								})
+								in := fieldBox(dw.pwdSig, nil, m.DeskViewerPasswordPlaceholder(), sz(256), sz(256), false, nil).Password(true).OnSubmit(dw.submitUnlockPassword)
+								in.Focus()
+								ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+									pressable(accentButton(m.DeskViewerUnlock())).OnClick(dw.submitUnlockPassword)
+								})
+							})
 						})
 					}
 				}
@@ -1332,46 +1385,6 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 					})
 				}
 			})
-
-			// 提示条（如本机辅助功能权限提示或控制命令反馈）
-			if noticeMsg != "" {
-				ui.Row().Style(
-					style.NoShrink(true),
-					style.Width(style.Fill),
-					style.Padding(6, pageGap),
-					style.Gap(8),
-					style.Align(style.Center),
-					style.Background(pal.fill),
-				).Children(func() {
-					smallText(noticeMsg, style.Palette.TextMuted, style.Grow(1), style.MinWidth(0))
-					if noticeLocalAccess {
-						pressable(textButton(m.DeskViewerOpenLocalSettings())).OnClick(openLocalAccessibilitySettings)
-					}
-					iconButton(iconClose, m.CommonClose()).OnClick(func() {
-						dw.mu.Lock()
-						dw.noticeText = ""
-						dw.noticeLocalAccess = false
-						dw.mu.Unlock()
-						dw.invalidate()
-					})
-				})
-			}
-
-			// 锁屏密码解锁条
-			if unlockOpen && locked && st == deskViewerStreaming {
-				ui.Row().Style(
-					style.NoShrink(true),
-					style.Width(style.Fill),
-					style.Padding(8, pageGap),
-					style.Gap(8),
-					style.Align(style.Center),
-					style.Background(pal.band),
-				).Children(func() {
-					styledIcon(iconLock, fsBody, style.Palette.TextMuted)
-					fieldInput(&dw.pwdInput, m.DeskViewerPasswordPlaceholder()).Password(true).OnSubmit(dw.submitUnlockPassword).Style(style.Grow(1), style.MinWidth(0))
-					pressable(accentButton(m.DeskViewerUnlock())).OnClick(dw.submitUnlockPassword)
-				})
-			}
 		})
 
 		// 主画面区域：仅在状态或原生视图句柄变化时重建，避免高频统计刷新引起 NativeView 闪烁
@@ -1441,6 +1454,54 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 	})
 
 	owner.sysMenuViewFor(&dw.sysMenu)
+
+	// 浮层通知条：独立订阅 noticeRev 浮在顶栏下方，显示/隐藏不挤压视频区、零 UI 抖动
+	ui.Overlay(func() {
+		ui.Dynamic(func() {
+			if dw.noticeRev != nil {
+				dw.noticeRev.Get()
+			}
+			dw.mu.Lock()
+			noticeMsg := dw.noticeText
+			noticeLocalAccess := dw.noticeLocalAccess
+			dw.mu.Unlock()
+			if noticeMsg == "" {
+				return
+			}
+			m := L()
+			_, pal := curPalette()
+			ui.Row().Style(
+				style.Position(style.Absolute),
+				style.Top(titleHeight()+8),
+				style.Left(0),
+				style.Right(0),
+				style.Justify(style.Center),
+			).PassThrough(true).Children(func() {
+				ui.Row().Style(
+					style.Padding(6, 12),
+					style.Gap(8),
+					style.Align(style.Center),
+					style.Radius(rControl),
+					style.Background(pal.band),
+					style.BorderWidth(hairline),
+					style.BorderColor(pal.line),
+					style.MaxWidth(sz(560)),
+				).Children(func() {
+					smallText(noticeMsg, style.Palette.Text, style.Shrink(1), style.MinWidth(0))
+					if noticeLocalAccess {
+						pressable(textButton(m.DeskViewerOpenLocalSettings())).OnClick(openLocalAccessibilitySettings)
+					}
+					iconButton(iconClose, m.CommonClose()).OnClick(func() {
+						dw.mu.Lock()
+						dw.noticeText = ""
+						dw.noticeLocalAccess = false
+						dw.mu.Unlock()
+						dw.invalidateNotice()
+					})
+				})
+			})
+		})
+	})
 }
 
 func (dw *deskViewerWindow) centeredStatus(title, detail, actionLabel string, onAction func()) {
