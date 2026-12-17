@@ -109,3 +109,21 @@ func TestHostConnectionsHoldActiveMatchesRemotePool(t *testing.T) {
 		t.Fatalf("holdActive(missing) = (%v, %t), want (nil, false)", got, rel != nil)
 	}
 }
+
+// TestDeskViewerCloseReentrantSafe 验证关闭窗口期间同步触发重入 close(false) 绝不死锁主线程。
+func TestDeskViewerCloseReentrantSafe(t *testing.T) {
+	owner := &app{}
+	dw := &deskViewerWindow{owner: owner}
+	owner.deskViewers = []*deskViewerWindow{dw}
+	reentered := make(chan struct{})
+	dw.holdRelease = func() {
+		dw.close(false)
+		close(reentered)
+	}
+	dw.close(false)
+	dw.close(false)
+	<-reentered
+	if len(owner.deskViewers) != 0 {
+		t.Fatalf("deskViewers not cleared: %d", len(owner.deskViewers))
+	}
+}

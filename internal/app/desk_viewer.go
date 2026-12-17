@@ -91,7 +91,7 @@ type deskViewerWindow struct {
 	windowKey   atomic.Bool
 	hiddenBySS  bool
 	closing     atomic.Bool
-	closeOnce   sync.Once
+	closed      atomic.Bool
 	holdRelease func()
 
 	mu            sync.Mutex
@@ -194,8 +194,8 @@ func (a *app) openDeskViewerWithClient(h remote.Host, cli *client.Client, udpHos
 			Content:              ui.View(func() { owner.deskViewerView(dw) }),
 		})
 		dw.win = win
-		win.OnShow(func() { owner.invalidateWin(win) })
-		win.OnRestore(func() { owner.invalidateWin(win) })
+		win.OnShow(func() { win.Invalidate() })
+		win.OnRestore(func() { win.Invalidate() })
 		win.OnFocus(func() {
 			dw.windowKey.Store(true)
 			dw.mu.Lock()
@@ -252,11 +252,11 @@ func (dw *deskViewerWindow) invalidate() {
 		if dw.rev != nil {
 			dw.rev.Set(dw.rev.Peek() + 1)
 		}
-		dw.owner.invalidateWin(dw.win)
+		dw.win.Invalidate()
 	})
 }
 
-// invalidateStats 仅刷新顶栏 RTT/FPS 徽章信号，不重建顶栏按钮，避免 1 秒一跳打断悬停 Tooltip 或下拉菜单。
+// invalidateStats 仅刷新顶栏 RTT/FPS 徽章信号并重绘当前观看窗，不触发主窗口 markDirty 也不重建顶栏按钮。
 func (dw *deskViewerWindow) invalidateStats() {
 	if dw == nil || dw.owner == nil || dw.win == nil || dw.closing.Load() {
 		return
@@ -268,7 +268,7 @@ func (dw *deskViewerWindow) invalidateStats() {
 		if dw.statsRev != nil {
 			dw.statsRev.Set(dw.statsRev.Peek() + 1)
 		}
-		dw.owner.invalidateWin(dw.win)
+		dw.win.Invalidate()
 	})
 }
 
@@ -797,52 +797,55 @@ func (dw *deskViewerWindow) stopStreamOnly() chan struct{} {
 }
 
 // close 由主线程（OnClosed / App.OnQuit / 主窗关闭）调用，按严格顺序同步释放直通热键、解码器、NativeView 与窗口（MF-5）。
+// 使用 atomic.Bool 而非 sync.Once：dw.win.Close() 会同步触发 win.OnClosed 重入 dw.close(false)，
+// 使用 CAS 可确保重入立即返回而绝不死锁主线程。
 func (dw *deskViewerWindow) close(closeWin bool) {
-	dw.closeOnce.Do(func() {
-		dw.closing.Store(true)
-		dw.stopStreamOnly()
+	if !dw.closed.CompareAndSwap(false, true) {
+		return
+	}
+	dw.closing.Store(true)
+	dw.stopStreamOnly()
 
-		dw.mu.Lock()
-		udp := dw.udpSess
-		dec := dw.decoder
-		nv := dw.nativeView
-		dw.udpSess = nil
-		dw.decoder = nil
-		dw.nativeView = nil
-		dw.mu.Unlock()
-		dw.pwdInput = ""
+	dw.mu.Lock()
+	udp := dw.udpSess
+	dec := dw.decoder
+	nv := dw.nativeView
+	dw.udpSess = nil
+	dw.decoder = nil
+	dw.nativeView = nil
+	dw.mu.Unlock()
+	dw.pwdInput = ""
 
-		if nv != nil {
-			// 先同步停掉 CGEventTap，防止 OnQuit 期间异步调度被跳过导致全局热键残留
-			nv.SetPassthrough(false)
+	if nv != nil {
+		// 先同步停掉 CGEventTap，防止 OnQuit 期间异步调度被跳过导致全局热键残留
+		nv.SetPassthrough(false)
+	}
+	if udp != nil {
+		udp.Close()
+	}
+	if dec != nil {
+		dec.Close()
+	}
+	if nv != nil {
+		if handle := nv.NativeView(); handle != 0 {
+			mygo.ReleaseNativeView(handle)
 		}
-		if udp != nil {
-			udp.Close()
-		}
-		if dec != nil {
-			dec.Close()
-		}
-		if nv != nil {
-			if handle := nv.NativeView(); handle != 0 {
-				mygo.ReleaseNativeView(handle)
-			}
-			nv.Close()
-		}
+		nv.Close()
+	}
 
-		if dw.owner != nil {
-			dw.owner.deskViewers = slices.DeleteFunc(dw.owner.deskViewers, func(x *deskViewerWindow) bool {
-				return x == dw
-			})
-		}
-		if dw.holdRelease != nil {
-			rel := dw.holdRelease
-			dw.holdRelease = nil
-			go rel()
-		}
-		if closeWin && dw.win != nil {
-			dw.win.Close()
-		}
-	})
+	if dw.owner != nil {
+		dw.owner.deskViewers = slices.DeleteFunc(dw.owner.deskViewers, func(x *deskViewerWindow) bool {
+			return x == dw
+		})
+	}
+	if dw.holdRelease != nil {
+		rel := dw.holdRelease
+		dw.holdRelease = nil
+		go rel()
+	}
+	if closeWin && dw.win != nil {
+		dw.win.Close()
+	}
 }
 
 func releaseDesktopIdentity(cli *client.Client, ident rpc.DesktopIdentity) {
@@ -967,12 +970,12 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 	c.PresentMenus(dw.sysMenu.present)
 
 	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Background(style.Palette.Surface)).Children(func() {
-		// 顶栏 + 提示条 + 解锁条：随状态、链路指标与窗口全屏响应更新
+		// 顶栏 + 提示条 + 解锁条：仅订阅 dw.rev（不订阅主窗口 owner.sigs.track），
+		// 彻底隔离主窗口高频刷新与 FPS 跳动，确保按钮悬停态、Tooltip 和下拉菜单稳定不闪。
 		ui.Dynamic(func() {
 			if dw.rev != nil {
 				dw.rev.Get()
 			}
-			owner.sigs.track()
 
 			m := L()
 			_, pal := curPalette()

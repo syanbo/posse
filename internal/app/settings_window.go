@@ -134,7 +134,7 @@ func (a *app) invalidateAllWindows() {
 	}
 	for _, dw := range owner.deskViewers {
 		if dw != nil && dw.win != nil {
-			owner.invalidateWin(dw.win)
+			dw.invalidate()
 		}
 	}
 }
