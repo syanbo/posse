@@ -124,7 +124,19 @@ func (s *Server) drain(max time.Duration) {
 	}
 }
 
+// ServeConnWithFilter 在给定连接上处理单次 RPC 或流式请求，并在分发前经 allow 白名单校验；
+// 供免 SSH 多流 QUIC 直连等受限传输复用来施加顶层方法门禁，拒绝未放行方法并返回 permission_denied。
+func (s *Server) ServeConnWithFilter(parent context.Context, conn net.Conn, allow func(method string, stream bool) bool) {
+	s.active.Add(1)
+	defer s.active.Done()
+	s.serveConnWithFilter(parent, conn, allow)
+}
+
 func (s *Server) serveConn(parent context.Context, conn net.Conn) {
+	s.serveConnWithFilter(parent, conn, nil)
+}
+
+func (s *Server) serveConnWithFilter(parent context.Context, conn net.Conn, allow func(method string, stream bool) bool) {
 	defer conn.Close()
 	r := bufio.NewReader(conn)
 	line, err := r.ReadBytes('\n')
@@ -141,9 +153,17 @@ func (s *Server) serveConn(parent context.Context, conn net.Conn) {
 		streamCtx = WithPeerPID(streamCtx, pid)
 	}
 	if sh, ok := s.streams[req.Method]; ok {
+		if allow != nil && !allow(req.Method, true) {
+			writeResponse(conn, nil, Errorf(CodePermissionDenied, "method %q is not allowed on this transport", req.Method))
+			return
+		}
 		if err := sh(streamCtx, req.Params, conn, r); err != nil {
 			writeResponse(conn, nil, err)
 		}
+		return
+	}
+	if allow != nil && !allow(req.Method, false) {
+		writeResponse(conn, nil, Errorf(CodePermissionDenied, "method %q is not allowed on this transport", req.Method))
 		return
 	}
 	ctx, cancel := context.WithCancel(streamCtx)

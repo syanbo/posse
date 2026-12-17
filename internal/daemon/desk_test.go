@@ -16,6 +16,7 @@ import (
 
 	"posse/internal/desk"
 	"posse/internal/mobile"
+	"posse/internal/rpc"
 )
 
 // fakeDeskProc 照子进程的样子：先写 first 里的帧，再按 video 为真每 20ms 写一帧视频；控制管道读到 EOF 就退出。
@@ -378,7 +379,12 @@ func TestDeskExcludeWindows(t *testing.T) {
 		return teeDeskProc{p, ctl}, nil
 	})
 	d := &Daemon{}
-	if _, err := d.deskSetExcludeWindows(context.Background(), json.RawMessage(`{"windows":[502,501,502,0]}`)); err != nil {
+	localCtx := rpc.WithPeerPID(context.Background(), os.Getpid())
+	// MF-v2-1：无本机 PeerPID 时一律 Fail-Closed 拒绝（防非 Unix Socket 远端连接绕过）
+	if _, err := d.deskSetExcludeWindows(context.Background(), json.RawMessage(`{"windows":[501]}`)); err == nil {
+		t.Fatal("expected desk.excludeWindows without PeerPID to fail closed")
+	}
+	if _, err := d.deskSetExcludeWindows(localCtx, json.RawMessage(`{"windows":[502,501,502,0]}`)); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -400,10 +406,10 @@ func TestDeskExcludeWindows(t *testing.T) {
 	if seen := ctl.excludeWindowsSeen(t); len(seen) != 0 {
 		t.Fatalf("unexpected duplicate exclude control: %v", seen)
 	}
-	if _, err := d.deskSetExcludeWindows(context.Background(), json.RawMessage(`{"windows":[601]}`)); err != nil {
+	if _, err := d.deskSetExcludeWindows(localCtx, json.RawMessage(`{"windows":[601]}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.deskSetExcludeWindows(context.Background(), json.RawMessage(`{"windows":[]}`)); err != nil {
+	if _, err := d.deskSetExcludeWindows(localCtx, json.RawMessage(`{"windows":[]}`)); err != nil {
 		t.Fatal(err)
 	}
 	seen := ctl.excludeWindowsSeen(t)
@@ -411,7 +417,7 @@ func TestDeskExcludeWindows(t *testing.T) {
 		t.Fatalf("exclude controls = %v, want [[601] []]", seen)
 	}
 	// 拒绝经 desktop.call 转发的远端调用与超限输入
-	remoteCtx := context.WithValue(context.Background(), desktopCallContext{}, desktopRequestContext{})
+	remoteCtx := context.WithValue(localCtx, desktopCallContext{}, desktopRequestContext{})
 	if _, err := d.deskSetExcludeWindows(remoteCtx, json.RawMessage(`{"windows":[701]}`)); err == nil {
 		t.Fatal("expected remote desk.excludeWindows to be rejected")
 	}
@@ -420,7 +426,7 @@ func TestDeskExcludeWindows(t *testing.T) {
 		tooMany[i] = uint32(i + 1)
 	}
 	rawTooMany, _ := json.Marshal(map[string]any{"windows": tooMany})
-	if _, err := d.deskSetExcludeWindows(context.Background(), rawTooMany); err == nil {
+	if _, err := d.deskSetExcludeWindows(localCtx, rawTooMany); err == nil {
 		t.Fatal("expected > MaxExcludeWindows to be rejected")
 	}
 }
@@ -428,10 +434,14 @@ func TestDeskExcludeWindows(t *testing.T) {
 // desk.subscribe 仅限本机调用，并在手机发起系统密码解锁时先推 unlock_attempt、等 CtrlExcludeWindows 落管道后再下发 CtrlInput。
 func TestDeskSubscribeAndRemoteUnlockOrder(t *testing.T) {
 	d := &Daemon{}
-	remoteCtx := context.WithValue(context.Background(), desktopCallContext{}, desktopRequestContext{})
+	localCtx := rpc.WithPeerPID(context.Background(), os.Getpid())
+	remoteCtx := context.WithValue(localCtx, desktopCallContext{}, desktopRequestContext{})
 	c1, c2 := net.Pipe()
 	defer c1.Close()
 	defer c2.Close()
+	if err := d.deskSubscribe(context.Background(), nil, c1, bufio.NewReader(c1)); err == nil {
+		t.Fatal("expected desk.subscribe without PeerPID to fail closed")
+	}
 	if err := d.deskSubscribe(remoteCtx, nil, c1, bufio.NewReader(c1)); err == nil {
 		t.Fatal("expected remote desk.subscribe to be rejected")
 	}
@@ -449,7 +459,7 @@ func TestDeskSubscribeAndRemoteUnlockOrder(t *testing.T) {
 	srvConn, cliConn := net.Pipe()
 	defer srvConn.Close()
 	defer cliConn.Close()
-	subCtx, subCancel := context.WithCancel(context.Background())
+	subCtx, subCancel := context.WithCancel(localCtx)
 	defer subCancel()
 	go func() {
 		_ = d.deskSubscribe(subCtx, nil, srvConn, bufio.NewReader(srvConn))
@@ -508,7 +518,7 @@ func TestDeskSubscribeAndRemoteUnlockOrder(t *testing.T) {
 	go func() {
 		ev := readEvent("unlock_attempt")
 		gotAttempt <- ev
-		_, _ = d.deskSetExcludeWindows(context.Background(), json.RawMessage(`{"windows":[801,802]}`))
+		_, _ = d.deskSetExcludeWindows(localCtx, json.RawMessage(`{"windows":[801,802]}`))
 	}()
 
 	// 通过带钩子的前向器注入一条密码事件，验证控制管道中 CtrlExcludeWindows 严格早于 CtrlInput

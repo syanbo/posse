@@ -683,6 +683,9 @@ type Daemon struct {
 	media            mediaState
 	mobile           *mobile.Server
 	mobileReady      atomic.Bool
+	rpcSrv           *rpc.Server
+	direct           directQUICState
+	wol              wolState
 	remotePairs      remotePairManager
 	tsMu             sync.Mutex
 	tsAllowed        bool
@@ -998,9 +1001,13 @@ func Run(ctx context.Context, cfg Config) error {
 		cleanStalePluginTemp(cfg.Home)
 	}
 	d.initPlugins(in != nil)
-	// 先建好手机服务和未启动的内置 Tailscale 节点：两个 loop 里的状态变化会读 d.mobile 发推送
+	// 先建好手机服务、免 SSH 直连身份和未启动的内置 Tailscale 节点，并先完成 RPC 路由注册再开监听。
 	d.newTailscale()
+	d.initDirectQUIC()
 	d.newMobile()
+	srv := rpc.NewServer()
+	d.register(srv, cancel)
+	d.rpcSrv = srv
 	go d.agentLoop(ctx)
 	go d.detectLoop(ctx)
 	d.disc.settle = discSettle
@@ -1060,14 +1067,13 @@ func Run(ctx context.Context, cfg Config) error {
 	if in == nil && agent.RestoreAll(cfg.Home) {
 		go d.restoreAll()
 	}
-	srv := rpc.NewServer()
-	d.register(srv, cancel)
 	log.Printf("posse daemon %s (%s) listening on %s (pid %d)", Version, Build, sock, os.Getpid())
 	err = srv.Serve(ctx, d.ln)
 	d.stopPlugins()
 	d.larkStop()
 	d.collabStop()
 	d.mobileReady.Store(false)
+	d.closeDirectQUIC()
 	// 先停远程配对作业，让仍在连的手机流收到 restarting 帧并回收 SSH 进程组，再关闭手机传输层。
 	d.remotePairs.Close()
 	if d.mobile != nil {
@@ -1158,6 +1164,8 @@ func (d *Daemon) closeAll() {
 func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	d.registerRemote(srv)
 	d.registerDesktop(srv)
+	d.registerDirect(srv)
+	d.registerWoL(srv)
 	d.registerPlugins(srv)
 	srv.Handle("daemon.status", d.status)
 	srv.Handle("daemon.memory", d.daemonMemory)
@@ -1306,6 +1314,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("relay.clear", d.relayClear)
 	srv.Handle("relay.invite", d.relayInvite)
 	srv.Handle("tailscale.status", d.tailscaleStatus)
+	srv.Handle("tailscale.peers", d.tailscalePeers)
 	srv.Handle("tailscale.set", d.tailscaleSet)
 	srv.Handle("tailscale.login", d.tailscaleLogin)
 	srv.Handle("tailscale.reset", d.tailscaleReset)

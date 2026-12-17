@@ -30,23 +30,26 @@ type deskWatchActive struct {
 }
 
 type deskWatchOpenParams struct {
-	Desktop        *rpc.DesktopIdentity `json:"desktop"`
-	Device         string               `json:"device,omitempty"`
-	Width          int                  `json:"width"`
-	Height         int                  `json:"height"`
-	Codecs         []string             `json:"codecs,omitempty"`
-	Display        uint32               `json:"display,omitempty"`
-	FPS            uint32               `json:"fps,omitempty"`
-	Resolution     uint32               `json:"resolution,omitempty"`
-	Force          bool                 `json:"force,omitempty"`
-	AutoVirtual    bool                 `json:"autoVirtual,omitempty"`
-	VirtualWidth   int                  `json:"virtualWidth,omitempty"`
-	VirtualHeight  int                  `json:"virtualHeight,omitempty"`
-	VirtualHiDPI   *bool                `json:"virtualHiDPI,omitempty"`
-	HideCursor     bool                 `json:"hideCursor,omitempty"`
-	Audio          bool                 `json:"audio,omitempty"`
-	Clipboard      bool                 `json:"clipboard,omitempty"`
-	ExcludeWindows []uint32             `json:"excludeWindows,omitempty"`
+	Desktop           *rpc.DesktopIdentity `json:"desktop"`
+	Device            string               `json:"device,omitempty"`
+	Width             int                  `json:"width"`
+	Height            int                  `json:"height"`
+	Codecs            []string             `json:"codecs,omitempty"`
+	Display           uint32               `json:"display,omitempty"`
+	FPS               uint32               `json:"fps,omitempty"`
+	Resolution        uint32               `json:"resolution,omitempty"`
+	Force             bool                 `json:"force,omitempty"`
+	AutoVirtual       bool                 `json:"autoVirtual,omitempty"`
+	VirtualWidth      int                  `json:"virtualWidth,omitempty"`
+	VirtualHeight     int                  `json:"virtualHeight,omitempty"`
+	VirtualHiDPI      *bool                `json:"virtualHiDPI,omitempty"`
+	HideCursor        bool                 `json:"hideCursor,omitempty"`
+	Audio             bool                 `json:"audio,omitempty"`
+	Clipboard         bool                 `json:"clipboard,omitempty"`
+	ExcludeWindows    []uint32             `json:"excludeWindows,omitempty"`
+	CallerInstanceID  string               `json:"callerInstanceId,omitempty"`
+	CallerFingerprint string               `json:"callerFingerprint,omitempty"`
+	AllowLoop         bool                 `json:"allowLoop,omitempty"`
 }
 
 type deskWatchReadyEvent struct {
@@ -202,6 +205,13 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 	}
 	if p.Width <= 0 || p.Height <= 0 {
 		return rpc.Errorf(rpc.CodeBadRequest, "width and height must be positive")
+	}
+	callerFP := strings.ToLower(strings.TrimSpace(p.CallerFingerprint))
+	if peerFP, ok := directPeerFingerprint(ctx); ok && peerFP != "" {
+		callerFP = peerFP
+	}
+	if err := d.deskCheckReverseLoop(p.CallerInstanceID, callerFP, p.ExcludeWindows, p.AllowLoop); err != nil {
+		return err
 	}
 
 	c := &d.desktop

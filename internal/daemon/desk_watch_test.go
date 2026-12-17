@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -30,7 +31,7 @@ func TestDeskForceTakeoverPreservesScreenSaverContinuity(t *testing.T) {
 	srvConn, cliConn := net.Pipe()
 	defer srvConn.Close()
 	defer cliConn.Close()
-	subCtx, subCancel := context.WithCancel(context.Background())
+	subCtx, subCancel := context.WithCancel(rpc.WithPeerPID(context.Background(), os.Getpid()))
 	defer subCancel()
 	go func() { _ = d.deskSubscribe(subCtx, nil, srvConn, bufio.NewReader(srvConn)) }()
 

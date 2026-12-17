@@ -7,56 +7,146 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
+	"posse/internal/mquic"
 	"posse/internal/winkfold"
 )
 
+const (
+	TransportSSH    = "ssh"
+	TransportDirect = "direct"
+)
+
 type Host struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Target     string `json:"target"`
-	User       string `json:"user,omitempty"`
-	Port       int    `json:"port,omitempty"`
-	Executable string `json:"executable,omitempty"`
-	Home       string `json:"home,omitempty"`
-	Icon       string `json:"icon,omitempty"`
-	IconImage  string `json:"iconImage,omitempty"`
-	Avatar     string `json:"avatar,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Target          string `json:"target"`
+	User            string `json:"user,omitempty"`
+	Port            int    `json:"port,omitempty"`
+	Executable      string `json:"executable,omitempty"`
+	Home            string `json:"home,omitempty"`
+	Icon            string `json:"icon,omitempty"`
+	IconImage       string `json:"iconImage,omitempty"`
+	Avatar          string `json:"avatar,omitempty"`
+	Transport       string `json:"transport,omitempty"`       // "" 或 "ssh" 走 OpenSSH；"direct" 走免 SSH 多流 QUIC（posse-desktop/1）
+	PeerFingerprint string `json:"peerFingerprint,omitempty"` // 免 SSH 直连固化的远端 Ed25519 公钥 SHA-256 指纹（64 位小写 hex）
+	DirectAddr      string `json:"directAddr,omitempty"`      // 直连局域网/公网 UDP 地址（host:port）
+	TailscaleIP     string `json:"tailscaleIP,omitempty"`     // 直连 Tailscale IP
+	WoLMAC          string `json:"wolMac,omitempty"`          // 缓存的目标机物理网卡 MAC，用于同网段或跨网段中继唤醒
+	WoLSubnet       string `json:"wolSubnet,omitempty"`       // 缓存的目标机物理子网 CIDR（如 192.168.1.0/24）
+	WoLRelayHost    string `json:"wolRelayHost,omitempty"`    // 优先担任跨网段 WoL 中继的在线主机 ID
 }
 
-// SameConnection 判断两条主机记录的连接传输参数是否一致（忽略仅用于界面展示的名称与自定义图标）。
-func (h Host) SameConnection(other Host) bool {
+// EffectiveTransport 返回主机生效的传输方式，空值向后兼容视为 ssh。
+func (h Host) EffectiveTransport() string {
+	if h.Transport == TransportDirect {
+		return TransportDirect
+	}
+	return TransportSSH
+}
+
+// Equal 显式比对主机配置的全部字段，替代结构体 == 以便未来安全演进非可比字段。
+func (h Host) Equal(other Host) bool {
 	return h.ID == other.ID &&
+		h.Name == other.Name &&
 		h.Target == other.Target &&
 		h.User == other.User &&
 		h.Port == other.Port &&
 		h.Executable == other.Executable &&
-		h.Home == other.Home
+		h.Home == other.Home &&
+		h.Icon == other.Icon &&
+		h.IconImage == other.IconImage &&
+		h.Avatar == other.Avatar &&
+		h.Transport == other.Transport &&
+		h.PeerFingerprint == other.PeerFingerprint &&
+		h.DirectAddr == other.DirectAddr &&
+		h.TailscaleIP == other.TailscaleIP &&
+		h.WoLMAC == other.WoLMAC &&
+		h.WoLSubnet == other.WoLSubnet &&
+		h.WoLRelayHost == other.WoLRelayHost
+}
+
+// SameConnection 判断两条主机记录的连接传输参数是否一致（忽略仅用于界面展示的名称、图标与 WoL 缓存元数据）。
+func (h Host) SameConnection(other Host) bool {
+	return h.ID == other.ID &&
+		h.EffectiveTransport() == other.EffectiveTransport() &&
+		h.Target == other.Target &&
+		h.User == other.User &&
+		h.Port == other.Port &&
+		h.Executable == other.Executable &&
+		h.Home == other.Home &&
+		strings.EqualFold(h.PeerFingerprint, other.PeerFingerprint) &&
+		h.DirectAddr == other.DirectAddr &&
+		h.TailscaleIP == other.TailscaleIP
 }
 
 func (h Host) Validate() error {
 	if strings.TrimSpace(h.Name) == "" {
 		return errors.New("host name required")
 	}
-	if !validTarget(h.Target) {
-		return errors.New("invalid SSH target")
-	}
-	if h.User != "" && (!validTarget(h.User) || strings.ContainsAny(h.User, "@:[]")) {
-		return errors.New("invalid SSH user")
-	}
-	if h.User != "" && strings.Contains(h.Target, "@") {
-		return errors.New("specify SSH user either in target or separately")
+	if h.Transport != "" && h.Transport != TransportSSH && h.Transport != TransportDirect {
+		return fmt.Errorf("unsupported transport %q", h.Transport)
 	}
 	if h.Port < 0 || h.Port > 65535 {
-		return errors.New("SSH port must be between 1 and 65535")
+		return errors.New("port must be between 1 and 65535")
+	}
+	if h.PeerFingerprint != "" && !mquic.ValidFingerprint(strings.ToLower(strings.TrimSpace(h.PeerFingerprint))) {
+		return errors.New("invalid peer fingerprint")
+	}
+	if h.DirectAddr != "" {
+		host, portStr, err := net.SplitHostPort(h.DirectAddr)
+		if err != nil || strings.TrimSpace(host) == "" {
+			return errors.New("invalid direct address")
+		}
+		p, perr := strconv.Atoi(portStr)
+		if perr != nil || p < 1 || p > 65535 {
+			return errors.New("invalid direct address port")
+		}
+	}
+	if h.TailscaleIP != "" && net.ParseIP(strings.TrimSpace(h.TailscaleIP)) == nil {
+		return errors.New("invalid Tailscale IP")
+	}
+	if h.WoLMAC != "" {
+		mac, err := net.ParseMAC(strings.TrimSpace(h.WoLMAC))
+		if err != nil || len(mac) != 6 {
+			return errors.New("invalid Wake-on-LAN MAC address")
+		}
+	}
+	if h.WoLSubnet != "" {
+		if _, _, err := net.ParseCIDR(strings.TrimSpace(h.WoLSubnet)); err != nil {
+			return errors.New("invalid Wake-on-LAN subnet CIDR")
+		}
+	}
+	if h.EffectiveTransport() == TransportDirect {
+		if !mquic.ValidFingerprint(strings.ToLower(strings.TrimSpace(h.PeerFingerprint))) {
+			return errors.New("direct host requires peer fingerprint")
+		}
+		if h.DirectAddr == "" && h.TailscaleIP == "" {
+			return errors.New("direct host requires directAddr or tailscaleIP")
+		}
+		if h.Target != "" && !validTarget(h.Target) {
+			return errors.New("invalid SSH target")
+		}
+	} else {
+		if !validTarget(h.Target) {
+			return errors.New("invalid SSH target")
+		}
+		if h.User != "" && (!validTarget(h.User) || strings.ContainsAny(h.User, "@:[]")) {
+			return errors.New("invalid SSH user")
+		}
+		if h.User != "" && strings.Contains(h.Target, "@") {
+			return errors.New("specify SSH user either in target or separately")
+		}
 	}
 	for _, p := range []string{h.Executable, h.Home} {
 		if p != "" && ((!filepath.IsAbs(p) && !strings.HasPrefix(p, "~/")) || strings.ContainsAny(p, "\x00\r\n")) {
@@ -169,7 +259,7 @@ func PutUnique(home string, h Host, expected *Host) (Host, error) {
 		}
 		for i := range hosts {
 			if hosts[i].ID == h.ID {
-				if expected != nil && hosts[i] != *expected {
+				if expected != nil && !hosts[i].Equal(*expected) {
 					return nil, errors.New("host configuration changed; reopen the dialog to edit")
 				}
 				hosts[i] = h
@@ -188,7 +278,7 @@ func RemoveIf(home string, expected Host) error {
 		if i < 0 {
 			return nil, fmt.Errorf("host %q not found", expected.ID)
 		}
-		if hosts[i] != expected {
+		if !hosts[i].Equal(expected) {
 			return nil, errors.New("host configuration changed; reopen the dialog to edit")
 		}
 		return slices.Delete(hosts, i, i+1), nil

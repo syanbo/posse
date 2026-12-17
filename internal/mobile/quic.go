@@ -33,11 +33,17 @@ type TSProvider interface {
 
 // QUICOptions 由常驻进程给。Relay 每次用到时调用（读 desk.json，改了不用重启），返回中转地址和登记用的密钥；
 // ListenOut 开绑在物理网卡上的 socket，绕开接管默认路由的代理，为空或失败时照系统路由走；
-// Tailscale 提供可选的内置 Tailscale 节点，在同端口同时开放 QUIC 与首次扫码用的 WebSocket。
+// Tailscale 提供可选的内置 Tailscale 节点，在同端口同时开放 QUIC 与首次扫码用的 WebSocket；
+// DesktopCert / AllowDesktopPeer / HasDesktopPeers / OnDesktopConn 用于在共享 UDP 端口上经 ALPN 分流
+// Mac-to-Mac 免 SSH 多流 mTLS QUIC（posse-desktop/1），不影响手机单流协议（posse-mobile/1）。
 type QUICOptions struct {
-	Relay     func() deskrelay.Config
-	ListenOut func() (*net.UDPConn, error)
-	Tailscale TSProvider
+	Relay            func() deskrelay.Config
+	ListenOut        func() (*net.UDPConn, error)
+	Tailscale        TSProvider
+	DesktopCert      *tls.Certificate
+	AllowDesktopPeer func(fingerprint string) bool
+	HasDesktopPeers  func() bool
+	OnDesktopConn    func(qc *quic.Conn)
 }
 
 // quicState 是手机服务的 QUIC 这一侧：局域网上和 WebSocket 同一个端口号的 UDP，
@@ -91,6 +97,19 @@ func (s *Server) SetQUIC(o QUICOptions) {
 	s.q.mu.Unlock()
 }
 
+func (q *quicState) quicConfigLocked(ts bool) *quic.Config {
+	if q.opts.DesktopCert != nil && q.opts.AllowDesktopPeer != nil {
+		if ts {
+			return mquic.DesktopTSConfig()
+		}
+		return mquic.DesktopConfig()
+	}
+	if ts {
+		return mquic.TSConfig()
+	}
+	return mquic.Config()
+}
+
 // startQUIC 在 WebSocket 监听上之后调用（调用方持有 s.mu）。开不了只记日志：手机还能走 WebSocket。
 // 宿主 UDP 监听失败时不跳过内置 Tailscale 的独立 UDP/TCP 监听。
 func (s *Server) startQUIC(port int, httpSrv *http.Server) {
@@ -105,13 +124,16 @@ func (s *Server) startQUIC(port int, httpSrv *http.Server) {
 	if err != nil {
 		log.Printf("mobile: quic: %v", err)
 	} else {
+		if q.opts.DesktopCert != nil && q.opts.AllowDesktopPeer != nil && len(cfg.Certificates) > 0 {
+			cfg = mquic.SharedServerTLS(cfg.Certificates[0], q.opts.DesktopCert, q.opts.AllowDesktopPeer)
+		}
 		q.tls = cfg
 		pc, err := net.ListenUDP("udp", &net.UDPAddr{Port: port})
 		if err != nil {
 			log.Printf("mobile: quic: listen on udp %d: %v", port, err)
 		} else {
 			tr := &quic.Transport{Conn: pc}
-			ln, err := tr.Listen(q.tls, mquic.Config())
+			ln, err := tr.Listen(q.tls, q.quicConfigLocked(false))
 			if err != nil {
 				tr.Close()
 				pc.Close()
@@ -222,7 +244,7 @@ func (s *Server) syncTailscaleLocked(httpSrv *http.Server) {
 			needRetry = true
 		} else {
 			tr := &quic.Transport{Conn: pc}
-			ln, err := tr.Listen(q.tls, mquic.TSConfig())
+			ln, err := tr.Listen(q.tls, q.quicConfigLocked(true))
 			if err != nil {
 				tr.Close()
 				pc.Close()
@@ -449,7 +471,7 @@ func (s *Server) relayLockedWithErr(device string, checkCap bool) (*relayPath, e
 		}
 	}
 	tr := &quic.Transport{Conn: rc}
-	ln, err := tr.Listen(q.tls, mquic.Config())
+	ln, err := tr.Listen(q.tls, q.quicConfigLocked(false))
 	if err != nil {
 		rc.Close()
 		log.Printf("mobile: quic relay: %v", err)
@@ -531,9 +553,40 @@ func (s *Server) acceptQUIC(ln *quic.Listener, relay *net.UDPAddr) {
 				via = "relay"
 			}
 		}
+		if qc.ConnectionState().TLS.NegotiatedProtocol == mquic.DesktopALPN {
+			s.q.mu.Lock()
+			onDesktop := s.q.opts.OnDesktopConn
+			s.q.mu.Unlock()
+			if onDesktop == nil {
+				qc.CloseWithError(0, "desktop quic disabled")
+				continue
+			}
+			log.Printf("mobile: desktop quic connection from %s via %s", qc.RemoteAddr(), via)
+			go onDesktop(qc)
+			continue
+		}
 		log.Printf("mobile: quic connection from %s via %s", qc.RemoteAddr(), via)
 		go s.serveQUIC(qc)
 	}
+}
+
+// QUICPort 返回当前实际监听中的 QUIC UDP 端口（LAN 或内置 Tailscale），未监听返回 0。
+func (s *Server) QUICPort() int {
+	q := &s.q
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return 0
+	}
+	if q.lan != nil {
+		if a, ok := q.lan.Conn.LocalAddr().(*net.UDPAddr); ok {
+			return a.Port
+		}
+	}
+	if q.tsTr != nil {
+		return q.port
+	}
+	return 0
 }
 
 func (s *Server) serveQUIC(qc *quic.Conn) {

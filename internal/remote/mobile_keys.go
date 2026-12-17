@@ -29,10 +29,16 @@ func ValidMobilePublicKey(s string) bool {
 	return err == nil && len(raw) == 32 && base64.StdEncoding.EncodeToString(raw) == s
 }
 
-// ConnHash 返回当前主机传输参数的稳定哈希；编辑目标、用户、端口、远端 home 或程序路径后哈希必然变化，
-// 用于校验 host-mobile-keys.json 映射是否仍指向同一台机器。
+// ConnHash 返回当前主机传输参数的稳定哈希；编辑目标、用户、端口、远端 home、程序路径或直连参数后哈希必然变化，
+// 用于校验 host-mobile-keys.json 映射是否仍指向同一台机器。纯 SSH 主机保持既有哈希输入不变以向后兼容。
 func (h Host) ConnHash() string {
-	b, _ := json.Marshal([]any{h.Target, h.User, h.Port, h.Home, h.Executable})
+	var fields []any
+	if h.Transport == "" && h.PeerFingerprint == "" && h.DirectAddr == "" && h.TailscaleIP == "" {
+		fields = []any{h.Target, h.User, h.Port, h.Home, h.Executable}
+	} else {
+		fields = []any{h.Target, h.User, h.Port, h.Home, h.Executable, h.EffectiveTransport(), strings.ToLower(strings.TrimSpace(h.PeerFingerprint)), h.DirectAddr, h.TailscaleIP}
+	}
+	b, _ := json.Marshal(fields)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

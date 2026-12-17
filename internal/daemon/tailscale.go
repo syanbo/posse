@@ -283,3 +283,43 @@ func (d *Daemon) tailscaleReset(_ context.Context, _ json.RawMessage) (any, erro
 	}
 	return out, nil
 }
+
+// tailscalePeers 返回当前内置 Tailscale 节点可见的 Tailnet 候选节点列表（仅限本机调用）。
+func (d *Daemon) tailscalePeers(ctx context.Context, raw json.RawMessage) (any, error) {
+	if err := d.allowLocalAdmin(ctx, "tailscale.peers"); err != nil {
+		return nil, err
+	}
+	var p struct {
+		SameUserOnly bool `json:"sameUserOnly,omitempty"`
+	}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := rpc.Decode(raw, &p); err != nil {
+			return nil, err
+		}
+	}
+	d.tsMu.Lock()
+	node := d.ts
+	d.tsMu.Unlock()
+	if node == nil || !node.IsRunning() {
+		return map[string]any{"peers": []tslink.PeerInfo{}}, nil
+	}
+	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	peers, err := node.Peers(qctx)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "query tailscale peers: %v", err)
+	}
+	if p.SameUserOnly {
+		filtered := make([]tslink.PeerInfo, 0, len(peers))
+		for _, peer := range peers {
+			if peer.SameUser {
+				filtered = append(filtered, peer)
+			}
+		}
+		peers = filtered
+	}
+	if peers == nil {
+		peers = []tslink.PeerInfo{}
+	}
+	return map[string]any{"peers": peers}, nil
+}

@@ -87,13 +87,14 @@ type deskState struct {
 	clipboard desk.ClipboardBackend // 仅测试可注入隔离剪贴板后端，nil 时走系统剪贴板
 	// excludeWindows 是本机隐私屏保等需在整屏采集时排除的 CGWindowID，跨重启保留至窗口清除；
 	// sessionExclude 是当前观看会话私有排除列表（如本机环回观看窗），随会话结束/抢占清空。
-	excludeWindows    []uint32
-	sessionExclude    []uint32
-	excludeSeq        uint64
-	excludeAppliedSeq uint64        // 最近一次已写入 control 管道（或空闲落盘）的 excludeSeq
-	excludeNotify     chan struct{} // 每次非空 excludeWindows 落管道后关闭重建，唤醒等待预垫遮罩的锁屏解锁
-	excludeWriteMu    sync.Mutex    // 串行按序向 control 下发最新排除列表，防并发倒序
-	subs              map[*deskSubscriber]struct{}
+	excludeWindows     []uint32
+	sessionExclude     []uint32
+	excludeSeq         uint64
+	excludeAppliedSeq  uint64        // 最近一次已写入 control 管道（或空闲落盘）的 excludeSeq
+	excludeNotify      chan struct{} // 每次非空 excludeWindows 落管道后关闭重建，唤醒等待预垫遮罩的锁屏解锁
+	excludeWriteMu     sync.Mutex    // 串行按序向 control 下发最新排除列表，防并发倒序
+	subs               map[*deskSubscriber]struct{}
+	outgoingWatchPeers map[string]int // 本机主动向外发起的桌面观看目标（instanceID 或 fingerprint），仅用于 desk.watch.open 防环（NH-4）
 	// 最近一次知道的缺失授权：screen（屏幕录制）、accessibility（辅助功能）。只有看过一次才知道。
 	missing []string
 }
@@ -763,23 +764,34 @@ func (d *Daemon) deskUpdateExcludeWindows(ids []uint32) {
 	d.desk.mu.Unlock()
 }
 
-// deskAllowLocalGUI 检查本机 GUI 专属 RPC（desk.excludeWindows / desk.subscribe）：
-// 拒绝远端桌面转发、无头服务端，以及托管终端子进程越权直连 socket。
-func (d *Daemon) deskAllowLocalGUI(ctx context.Context, method string) error {
-	if isDesktopRequest(ctx) || Edition == "headless" {
+// allowLocalAdmin 要求调用必须来自本机 Unix Socket 非终端进程（无有效 PeerPID 一律 Fail-Closed 拒绝），
+// 防止经免 SSH QUIC 直连、desktop.call 转发或托管终端子进程越权操作本机管理接口。
+func (d *Daemon) allowLocalAdmin(ctx context.Context, method string) error {
+	if isDesktopRequest(ctx) {
 		return rpc.Errorf(rpc.CodePermissionDenied, "%s is local-only", method)
 	}
-	if peerPID, ok := rpc.PeerPID(ctx); ok && peerPID > 0 {
-		for _, s := range d.sessionsIn("") {
-			if s == nil || !s.Running() {
-				continue
-			}
-			if root := s.Pid(); root > 0 && isDescendantOrSamePID(root, peerPID) {
-				return rpc.Errorf(rpc.CodePermissionDenied, "%s is not available from terminal sessions", method)
-			}
+	peerPID, ok := rpc.PeerPID(ctx)
+	if !ok || peerPID <= 0 {
+		return rpc.Errorf(rpc.CodePermissionDenied, "%s requires a local unix socket peer", method)
+	}
+	for _, s := range d.sessionsIn("") {
+		if s == nil || !s.Running() {
+			continue
+		}
+		if root := s.Pid(); root > 0 && isDescendantOrSamePID(root, peerPID) {
+			return rpc.Errorf(rpc.CodePermissionDenied, "%s is not available from terminal sessions", method)
 		}
 	}
 	return nil
+}
+
+// deskAllowLocalGUI 检查本机 GUI 专属 RPC（desk.excludeWindows / desk.subscribe）：
+// 拒绝远端桌面转发、无头服务端、缺少本机 PeerPID 的非 Unix 连接（MF-v2-1 Fail-Closed），以及托管终端子进程越权直连 socket。
+func (d *Daemon) deskAllowLocalGUI(ctx context.Context, method string) error {
+	if Edition == "headless" {
+		return rpc.Errorf(rpc.CodePermissionDenied, "%s is local-only", method)
+	}
+	return d.allowLocalAdmin(ctx, method)
 }
 
 // deskSetExcludeWindows 接收本机窗口上报的屏保遮罩窗口 ID 列表（拒绝经 desktop.call 转发的远端调用）。

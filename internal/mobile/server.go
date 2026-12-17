@@ -138,8 +138,22 @@ func (s *Server) Start() error {
 		s.dropRelays(expired)
 	}
 	s.startTicketSweeper()
-	if !s.pair.paired() && !s.pair.hasActiveDedicated(time.Now()) {
+	hasDesktop := false
+	s.q.mu.Lock()
+	if s.q.opts.HasDesktopPeers != nil {
+		hasDesktop = s.q.opts.HasDesktopPeers()
+	}
+	s.q.mu.Unlock()
+	if !s.pair.paired() && !s.pair.hasActiveDedicated(time.Now()) && !hasDesktop {
 		return nil
+	}
+	return s.listen()
+}
+
+// EnsureDesktopListening 在新增桌面直连配对节点或开启被控直连时按需拉起共享端口监听。
+func (s *Server) EnsureDesktopListening() error {
+	if s.closing.Load() {
+		return errPairingClosed
 	}
 	return s.listen()
 }

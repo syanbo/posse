@@ -68,7 +68,7 @@ func TestConnectionsReuseAndConfig(t *testing.T) {
 	}
 	h.Home = "/changed/home"
 	next := openConnection(t, p, h)
-	if next == a || next.Host != h {
+	if next == a || !next.Host.Equal(h) {
 		t.Fatal("configuration change reused old target")
 	}
 	awaitConnectionClosed(t, a)

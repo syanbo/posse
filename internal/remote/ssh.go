@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"posse/internal/mquic"
 	"posse/internal/rpc"
 )
 
@@ -39,6 +41,8 @@ type Options struct {
 	InstallLaunchd        bool
 	InstallSystemd        bool
 	Required              []string
+	DirectIdentity        *mquic.DesktopIdentity
+	DirectTSListen        func(port int) (net.PacketConn, error)
 	config                string
 }
 
@@ -200,6 +204,9 @@ func openMaster(ctx context.Context, h Host, opts Options) (_ *Session, err erro
 }
 
 func Connect(ctx context.Context, h Host, opts Options) (_ *Session, err error) {
+	if h.EffectiveTransport() == TransportDirect {
+		return ConnectDirect(ctx, h, opts)
+	}
 	s, err := openMaster(ctx, h, opts)
 	if err != nil {
 		return nil, err

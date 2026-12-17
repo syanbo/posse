@@ -179,7 +179,15 @@ func (d *Daemon) newMobile() {
 		log.Printf("mobile: %v", err)
 		return
 	}
-	m.SetQUIC(mobile.QUICOptions{Relay: d.deskRelay, ListenOut: desk.ListenPhysical, Tailscale: daemonTSProvider{d}})
+	m.SetQUIC(mobile.QUICOptions{
+		Relay:            d.deskRelay,
+		ListenOut:        desk.ListenPhysical,
+		Tailscale:        daemonTSProvider{d},
+		DesktopCert:      d.directCert(),
+		AllowDesktopPeer: d.directAllowPeer,
+		HasDesktopPeers:  d.directHasPeers,
+		OnDesktopConn:    d.serveDesktopQUIC,
+	})
 	d.mobile = m
 }
 
