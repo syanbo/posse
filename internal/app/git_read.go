@@ -186,7 +186,7 @@ func (a *app) scanTargetRepos(v *filesView) {
 				oldPartial != rs.partial || oldSingle != rs.single || oldRealRoot != v.realRoot ||
 				oldGit != v.git || !slices.Equal(old, list) {
 				a.markDirty()
-			} else if curW := a.workspace(v.wsID); curW != nil && !curW.Missing && a.selected == v.wsID && a.files[v.wsID] == v {
+			} else if _, active, _ := a.activeWorkspacePoll(v.wsID); active && a.files[v.wsID] == v {
 				a.tickWorkspaceRepos(v.wsID)
 			}
 		},

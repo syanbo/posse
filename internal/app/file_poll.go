@@ -169,7 +169,7 @@ func (a *app) pollFileChanges(v *filesView) {
 				if a.selected == previewBoardID && len(v.docs) > 0 && a.windowShown() {
 					v.poll.schedule(a.uiContext(), filesPollEvery, a.tickPreviewFiles)
 				}
-			} else if curW := a.workspace(v.wsID); curW != nil && !curW.Missing && a.selected == v.wsID && a.filesShown(curW) {
+			} else if _, active, filesVisible := a.activeWorkspacePoll(v.wsID); active && filesVisible {
 				wsID := v.wsID
 				v.poll.schedule(a.uiContext(), filesPollEvery, func() { a.tickWorkspaceRepos(wsID) })
 			}

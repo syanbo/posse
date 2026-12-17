@@ -217,7 +217,7 @@ func (a *app) scanRepos(v *filesView) {
 			}
 			if a.applyRepos(v, d, single, mod, identities) || prev != "" {
 				a.markDirty()
-			} else if curW := a.workspace(v.wsID); curW != nil && !curW.Missing && a.selected == v.wsID && a.files[v.wsID] == v {
+			} else if _, active, _ := a.activeWorkspacePoll(v.wsID); active && a.files[v.wsID] == v {
 				// 重扫无变化跳过全局刷脏时，主动续推一次轮询确保 rescan/git/files 定时器不断链。
 				a.tickWorkspaceRepos(v.wsID)
 			}
@@ -381,13 +381,36 @@ func (a *app) pollReposBackground(w *workspace) {
 	a.pollReposMode(v, true)
 }
 
+// activePollWorkspace 返回当前页面（主工作区或激活的群聊/机器人会话页）关联的有效工作区及其文件前景可见态。
+func (a *app) activePollWorkspace() (w *workspace, filesVisible bool) {
+	if w = a.workspace(a.selected); w != nil && !w.Missing {
+		return w, a.filesShown(w)
+	}
+	if roomKey := a.activeDiscKey(); roomKey != "" {
+		d := a.discDetailFor(roomKey)
+		if discWS := a.discWorkspaceObj(d); discWS != nil && !discWS.Missing {
+			return discWS, a.discFilesShown(d, discWS)
+		}
+	}
+	return nil, false
+}
+
+// activeWorkspacePoll 报告 wsID 是否正由当前主工作区或当前群聊/机器人会话页激活驱动，以及文件视图是否处于前景可见态。
+func (a *app) activeWorkspacePoll(wsID string) (w *workspace, active, filesVisible bool) {
+	w, filesVisible = a.activePollWorkspace()
+	if w == nil || w.ID != wsID {
+		return nil, false, false
+	}
+	return w, true, filesVisible
+}
+
 // tickWorkspaceRepos 仅在定时到期时推进指定工作区的磁盘/Git 轮询，不触发无关整窗重建。
 func (a *app) tickWorkspaceRepos(wsID string) {
-	w := a.workspace(wsID)
-	if w == nil || w.Missing || a.selected != wsID {
+	w, active, filesVisible := a.activeWorkspacePoll(wsID)
+	if !active {
 		return
 	}
-	if a.filesShown(w) {
+	if filesVisible {
 		a.filesTick(w)
 	} else {
 		a.pollReposBackground(w)
@@ -396,11 +419,12 @@ func (a *app) tickWorkspaceRepos(wsID string) {
 
 // tickRemoteGit 供远端工作区周期定时回调，推进当前工作区仓库轮询而不触发空闲整窗刷脏。
 func (a *app) tickRemoteGit() {
-	w := a.workspace(a.selected)
-	if w == nil || w.Missing || !a.remoteHost() || a.remoteOffline() {
+	if !a.remoteHost() || a.remoteOffline() {
 		return
 	}
-	a.tickWorkspaceRepos(w.ID)
+	if w, _ := a.activePollWorkspace(); w != nil {
+		a.tickWorkspaceRepos(w.ID)
+	}
 }
 
 func sameGitStatus(a, b *gitx.Status) bool {
@@ -627,8 +651,8 @@ func (a *app) scheduleRepoPoll(g *gitState) {
 	}
 	v := g.v
 	wsID := v.wsID
-	curW := a.workspace(wsID)
-	if curW == nil || curW.Missing || a.selected != wsID || a.files[wsID] != v {
+	_, active, filesVisible := a.activeWorkspacePoll(wsID)
+	if !active || a.files[wsID] != v {
 		return
 	}
 	if !slices.Contains(v.repos.list, g) {
@@ -638,7 +662,7 @@ func (a *app) scheduleRepoPoll(g *gitState) {
 		a.tickWorkspaceRepos(wsID)
 		return
 	}
-	bg := !a.filesShown(curW)
+	bg := !filesVisible
 	every := gitPollOther
 	if bg {
 		every = gitPollBgOther

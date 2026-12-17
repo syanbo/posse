@@ -40,7 +40,8 @@ func baseRepository(w *workspace, v *filesView) bool {
 
 func (a *app) pollTargetTrack(w *workspace) *trackInfo {
 	v := a.filesFor(w)
-	a.pollReposMode(v, !a.filesShown(w))
+	_, active, filesVisible := a.activeWorkspacePoll(w.ID)
+	a.pollReposMode(v, !(active && filesVisible))
 	g := v.git
 	tr := &trackInfo{}
 	if baseRepository(w, v) {
@@ -60,7 +61,7 @@ func (a *app) pollTargetTrack(w *workspace) *trackInfo {
 			}
 			wsID := w.ID
 			onDue := func() {
-				if curW := a.workspace(wsID); curW != nil && a.selected == wsID {
+				if curW, ok, _ := a.activeWorkspacePoll(wsID); ok {
 					a.pollTargetTrack(curW)
 				}
 			}
@@ -131,12 +132,12 @@ func (a *app) loadTargetBase(w *workspace, v *filesView, g *gitState) {
 			}
 			s.baseline, s.track.baseOK, s.track.baseErr = out.Baseline, true, ""
 			if !changed {
-				if a.selected == v.wsID {
+				if _, ok, _ := a.activeWorkspacePoll(v.wsID); ok {
 					if ctxUI == nil {
 						ctxUI = a.sigs.postCtx.Load()
 					}
 					s.track.poll.schedule(ctxUI, trackRefresh, func() {
-						if curW := a.workspace(v.wsID); curW != nil && a.selected == v.wsID {
+						if curW, stillActive, _ := a.activeWorkspacePoll(v.wsID); stillActive {
 							a.pollTargetTrack(curW)
 						}
 					})

@@ -837,7 +837,7 @@ func (a *app) pollGitTraceRequest(ctx context.Context, seq int64, q appRequest) 
 			a.markGitConsoleDirty()
 		}
 		for _, wsID := range nudgedWS {
-			if wsID == a.selected {
+			if _, active, _ := a.activeWorkspacePoll(wsID); active {
 				a.tickWorkspaceRepos(wsID)
 			} else if w := a.workspace(wsID); w != nil && !w.Missing {
 				a.pollReposBackground(w)

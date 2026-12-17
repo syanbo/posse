@@ -199,7 +199,7 @@ func (a *app) pollTrack(w *workspace) *trackInfo {
 	ctxUI := a.uiContext()
 	wsID := w.ID
 	onDue := func() {
-		if curW := a.workspace(wsID); curW != nil && a.selected == wsID {
+		if curW, active, _ := a.activeWorkspacePoll(wsID); active {
 			a.pollTrack(curW)
 		}
 	}
@@ -224,7 +224,7 @@ func (a *app) pollTrack(w *workspace) *trackInfo {
 				tr.base, tr.baseOK = base, baseOK
 				tr.poll.done()
 				if !changed {
-					if a.selected == ws.ID {
+					if _, active, _ := a.activeWorkspacePoll(ws.ID); active {
 						if ctxUI == nil {
 							ctxUI = a.sigs.postCtx.Load()
 						}
@@ -277,24 +277,19 @@ func fetchRel(w *workspace, dir string) string {
 // autoFetch 到点了在后台 fetch 仓库 dir，失败不报错，下次再试。进行中占着这个仓库的 busy（分支弹窗的按钮转圈），
 // 免得和用户手动的 git 操作同时改引用。
 func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
-	var c *ui.Context
-	if ui.InWindow() {
-		c = ui.Current()
-	} else {
-		c = a.sigs.postCtx.Load()
-	}
+	c := a.uiContext()
 	r := a.request()
-	if c == nil || w == nil || a.selected != w.ID || dir == "" || !r.current() || r.host != nil && !r.snapshot.Controlled {
+	if c == nil || w == nil || dir == "" || !r.current() || r.host != nil && !r.snapshot.Controlled {
 		return
 	}
+	current, active, _ := a.activeWorkspacePoll(w.ID)
 	v := a.files[w.ID]
-	current := a.workspace(w.ID)
-	if v == nil || v.git.repo != dir || current == nil || current.Path != w.Path {
+	if !active || v == nil || v.git.repo != dir || current == nil || current.Path != w.Path {
 		return
 	}
 	wsID := w.ID
 	retry := func() {
-		if curW := a.workspace(wsID); curW != nil && a.selected == wsID {
+		if curW, ok, _ := a.activeWorkspacePoll(wsID); ok {
 			if cv := a.files[wsID]; cv != nil && cv.git.repo == dir {
 				a.autoFetch(curW, dir, tr)
 			}
@@ -377,7 +372,7 @@ func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
 				return ow != nil && (ow.ID == wsID || project != "" && ow.ProjectID == project)
 			}
 			// 同一项目的 worktree 共用远端引用：按当前激活工作区是否属于该项目决定是否立即重算。
-			if curW := a.workspace(a.selected); sameProject(curW) {
+			if curW, _ := a.activePollWorkspace(); sameProject(curW) {
 				a.pollTrack(curW)
 			}
 			branchPopSameProject := a.branchPop != nil && sameProject(a.workspace(a.branchPop.ws))

@@ -316,3 +316,82 @@ func TestBackgroundPollingSurvivesRepoRescanWithoutMarkDirty(t *testing.T) {
 		t.Fatal("auto-scheduled post-rescan refresh rebuilt read-only markdown preview")
 	}
 }
+
+// TestBackgroundDiscussionWorkspacePollingSurvivesIdle 验证机器人/群聊会话页（a.selected 为 disc:<room>）
+// 复用关联工作区的右栏文件/改动与只读 Markdown 子标签时，在无新聊天消息推进 discSig 的静置状态下，
+// 首拍及 >60s 重扫后定时器仍自动续链，外部写盘无需手动交互即可刷新文件树与 Git 改动且全局 rev 零增长。
+func TestBackgroundDiscussionWorkspacePollingSurvivesIdle(t *testing.T) {
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	root := t.TempDir()
+	gitRun(t, root, "init", "-q", "-b", "main")
+	gitRun(t, root, "config", "user.name", "Test")
+	gitRun(t, root, "config", "user.email", "test@example.com")
+	mdPath := filepath.Join(root, "README.md")
+	if err := os.WriteFile(mdPath, []byte("# 会话内文档\n\n| 列 | 说明 |\n| --- | --- |\n| 1 | 群聊子标签静置轮询验证 |\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "add", "README.md")
+	gitRun(t, root, "commit", "-q", "-m", "init")
+
+	w := &a.workspaces[0]
+	w.Path = root
+	a.indexWorkspaces()
+
+	previewDiscussion(a)
+	room := a.disc.d.key
+	a.disc.d.info.BotID = "bot_dev"
+	a.disc.d.info.WorkspaceID = w.ID
+	a.disc.list[0].BotID = "bot_dev"
+	a.disc.list[0].WorkspaceID = w.ID
+	a.disc.panel = true
+	a.disc.rightTab = discRightFiles
+	a.openDiscTab(room)
+	a.openDoc(w, mdPath, 0, [2]int{}, false)
+
+	tt := newTester(func() { a.build() }, 1280, 760)
+	v := a.filesFor(w)
+	until(t, tt, "discussion workspace repo, tree and md ready", func() bool {
+		return a.activeDiscKey() == room &&
+			v.cur != nil && v.cur.kind == docText && v.cur.mdPreviewRef != (ui.Element{}) &&
+			v.repos.scanned && !v.repos.scanning && v.git.status != nil && !v.git.poll.busy &&
+			v.treeRev > 0 && !v.poll.busy
+	})
+	settle(tt)
+
+	origRef := v.cur.mdPreviewRef
+	beforeRev := a.sigs.ensure().Peek()
+
+	// 校验首拍结束后群聊关联工作区已自动续挂文件、Git 与重扫三条定时器。
+	if v.poll.cancel == nil || v.git.poll.cancel == nil || v.repos.afterCancel == nil {
+		t.Fatalf("discussion workspace timers missing after initial poll: file=%v git=%v rescan=%v",
+			v.poll.cancel != nil, v.git.poll.cancel != nil, v.repos.afterCancel != nil)
+	}
+
+	// 模拟无新聊天消息静置超过 60s 后外部写盘：仅推进定时器时钟，不手动触发任何 poll 或 markDirty。
+	beforeTreeRev := v.treeRev
+	beforeFiles := a.sigs.filesSig().Peek()
+	if err := os.WriteFile(filepath.Join(root, "disc_idle_new.txt"), []byte("from worker\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	expired := time.Now().Add(-repoRescanEvery - time.Second)
+	v.repos.scanAt = expired
+	v.poll.at = expired
+	v.git.poll.at = expired
+	tt.Advance(2 * time.Second)
+
+	until(t, tt, "discussion workspace auto-polling detected new file", func() bool {
+		return v.git.status != nil && len(v.git.status.Entries) >= 1 && v.treeRev > beforeTreeRev
+	})
+	settle(tt)
+
+	if got := a.sigs.ensure().Peek(); got != beforeRev {
+		t.Fatalf("discussion workspace idle refresh bumped global rev: %d -> %d", beforeRev, got)
+	}
+	if got := a.sigs.filesSig().Peek(); got <= beforeFiles {
+		t.Fatalf("discussion workspace idle refresh did not bump filesSig: %d -> %d", beforeFiles, got)
+	}
+	if v.cur.mdPreviewRef != origRef {
+		t.Fatal("discussion workspace idle refresh rebuilt read-only markdown preview")
+	}
+}
