@@ -1,16 +1,25 @@
 package app
 
 import (
+	"cmp"
+	"context"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/daemon"
 	"posse/internal/errtext"
+	"posse/internal/mquic"
 	"posse/internal/remote"
+	"posse/internal/rpc"
+	"posse/internal/tslink"
 	"posse/internal/winkfold"
 	"posse/locales"
 )
@@ -20,7 +29,12 @@ type hostDialogState struct {
 	gen          uint64
 	tab          int         // hostTabOverview / hostTabMobile / hostTabSettings（仅编辑已有主机时有效）
 	editing      remote.Host // ID 为空表示添加
+	transport    string      // remote.TransportSSH 或 remote.TransportDirect
 	target       string
+	directAddr   string
+	tailscaleIP  string
+	peerFP       string
+	localFP      string
 	name         string
 	icon         string
 	iconImage    string
@@ -41,6 +55,9 @@ type hostDialogState struct {
 	err          string
 	aliases      []remote.Alias
 	aliasesDone  bool
+	tsPeers      []tslink.PeerInfo
+	mdnsServices []remote.MDNSService
+	mdnsScanning bool
 	overviewH    float32 // 概览页签的滚动区高度，供其余页签对齐以避免切换抖动
 	lastTab      int
 	tabScroll    [3]*ui.ScrollState
@@ -73,7 +90,11 @@ func (a *app) openHostDialogTab(editing remote.Host, tab int) {
 		gen:         nextGen,
 		tab:         tab,
 		editing:     editing,
+		transport:   editing.EffectiveTransport(),
 		target:      editing.Target,
+		directAddr:  editing.DirectAddr,
+		tailscaleIP: editing.TailscaleIP,
+		peerFP:      editing.PeerFingerprint,
 		name:        editing.Name,
 		icon:        editing.Icon,
 		iconImage:   editing.IconImage,
@@ -97,17 +118,43 @@ func (a *app) openHostDialogTab(editing remote.Host, tab int) {
 			a.refreshHostMobile(owner, d, false, false)
 		}
 	}
-	go func(gen uint64) {
+	go func(gen uint64, home string, isAdd bool) {
 		homeDir, _ := os.UserHomeDir()
 		aliases := remote.ConfigAliases(homeDir)
+		var localFP string
+		var tsPeers []tslink.PeerInfo
+		if home != "" {
+			sock := daemon.SocketPath(home)
+			qctx, qcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			var ident struct {
+				Fingerprint string `json:"fingerprint"`
+			}
+			if rpc.Call(qctx, sock, "direct.identity", nil, &ident) == nil {
+				localFP = ident.Fingerprint
+			}
+			if isAdd {
+				var peerResp struct {
+					Peers []tslink.PeerInfo `json:"peers"`
+				}
+				if rpc.Call(qctx, sock, "tailscale.peers", map[string]any{"sameUserOnly": true}, &peerResp) == nil {
+					if len(peerResp.Peers) > 6 {
+						peerResp.Peers = peerResp.Peers[:6]
+					}
+					tsPeers = peerResp.Peers
+				}
+			}
+			qcancel()
+		}
 		owner.update(func() {
 			if owner.hostDlg.open && owner.hostDlg.gen == gen {
 				owner.hostDlg.aliases = aliases
 				owner.hostDlg.aliasesDone = true
+				owner.hostDlg.localFP = localFP
+				owner.hostDlg.tsPeers = tsPeers
 				owner.markDirty()
 			}
 		})
-	}(nextGen)
+	}(nextGen, owner.home, editing.ID == "")
 	owner.markDirty()
 }
 
@@ -312,53 +359,236 @@ func (a *app) hostDialog() {
 								a.hostMobileTab(owner, d)
 								return
 							}
+							isDirect := d.transport == remote.TransportDirect
+							transportIdx := 0
+							if isDirect {
+								transportIdx = 1
+							}
+							transportSig := ui.NewSignal(transportIdx)
+							ui.Column().Style(s.Gap(4)).Children(func() {
+								hostSectionTitle(m.HostTransportLabel())
+								segmentedSig(transportSig, m.HostTransportLabel(), m.HostTransportSSH(), m.HostTransportDirect()).Key("host-transport").OnChange(func() {
+									if transportSig.Peek() == 1 {
+										d.transport = remote.TransportDirect
+									} else {
+										d.transport = remote.TransportSSH
+									}
+									d.fieldErr = map[string]string{}
+									a.markDirty()
+								})
+							})
 							targetSig := ui.NewSignal(d.target)
+							directAddrSig := ui.NewSignal(d.directAddr)
+							tsIPSig := ui.NewSignal(d.tailscaleIP)
+							peerFPSig := ui.NewSignal(d.peerFP)
 							nameSig := ui.NewSignal(d.name)
 							portSig := ui.NewSignal(d.port)
-							// SSH 目标
-							ui.Column().Style(s.Gap(4)).Children(func() {
-								hostSectionTitle(m.HostFieldTarget())
-								inp := fieldInputSig(targetSig, m.HostFieldTargetPlaceholder()).OnChange(func() {
-									d.target = targetSig.Peek()
-									prevAdv := d.advanced
-									a.onHostTargetChanged(m, d)
-									if targetSig.Peek() != d.target {
-										targetSig.Set(d.target)
-									}
-									if nameSig.Peek() != d.name {
-										nameSig.Set(d.name)
-									}
-									if portSig.Peek() != d.port {
-										portSig.Set(d.port)
-									}
-									if d.advanced != prevAdv {
-										a.markDirty()
-									} else {
-										bumpForm()
-									}
-								}).OnSubmit(doSubmit)
-								inp.Element.Key("host-target").Label(m.HostFieldTarget())
-								if focusGen != d.gen {
-									focusGen = d.gen
-									inp.Element.AutoFocus()
-								}
-								ui.Dynamic(func() {
-									formRev.Get()
-									if msg := d.fieldErr["target"]; msg != "" {
-										smallText(msg, s.Palette.Danger)
-									} else {
-										for _, hint := range d.hints {
-											mutedText(hint)
+							if isDirect {
+								// 免 SSH 多流 QUIC 直连地址与 Ed25519 指纹
+								ui.Column().Style(s.Gap(8)).Children(func() {
+									ui.Column().Style(s.Gap(4)).Children(func() {
+										hostSectionTitle(m.HostFieldDirectAddr())
+										inp := fieldInputSig(directAddrSig, m.HostFieldDirectAddrPlaceholder()).OnChange(func() {
+											d.directAddr = directAddrSig.Peek()
+											if !d.nameTouched && d.directAddr != "" {
+												if hostPart, _, err := net.SplitHostPort(strings.TrimSpace(d.directAddr)); err == nil && hostPart != "" {
+													d.name = remote.DeriveName(hostPart)
+													nameSig.Set(d.name)
+												}
+											}
+											revalidate()
+										}).OnSubmit(doSubmit)
+										inp.Element.Key("host-direct-addr").Label(m.HostFieldDirectAddr())
+										ui.Dynamic(func() {
+											formRev.Get()
+											if msg := d.fieldErr["directAddr"]; msg != "" {
+												smallText(msg, s.Palette.Danger)
+											}
+										})
+									})
+									ui.Column().Style(s.Gap(4)).Children(func() {
+										hostSectionTitle(m.HostFieldTailscaleIP())
+										inp := fieldInputSig(tsIPSig, m.HostFieldTailscaleIPPlaceholder()).OnChange(func() {
+											d.tailscaleIP = tsIPSig.Peek()
+											revalidate()
+										}).OnSubmit(doSubmit)
+										inp.Element.Key("host-ts-ip").Label(m.HostFieldTailscaleIP())
+										ui.Dynamic(func() {
+											formRev.Get()
+											if msg := d.fieldErr["tailscaleIP"]; msg != "" {
+												smallText(msg, s.Palette.Danger)
+											}
+										})
+									})
+									ui.Column().Style(s.Gap(4)).Children(func() {
+										hostSectionTitle(m.HostFieldPeerFingerprint())
+										inp := fieldInputSig(peerFPSig, m.HostFieldPeerFingerprintPlaceholder()).OnChange(func() {
+											d.peerFP = peerFPSig.Peek()
+											revalidate()
+										}).OnSubmit(doSubmit)
+										inp.Element.Key("host-peer-fp").Label(m.HostFieldPeerFingerprint())
+										if d.localFP != "" {
+											mutedText(m.HostLocalFingerprintNote(d.localFP), s.Font(monoFont), s.SingleLine(true), s.Ellipsis("…"))
 										}
-										if dup := a.duplicateEndpointName(d); dup != "" {
-											mutedText(m.HostDuplicateEndpoint(dup))
+										ui.Dynamic(func() {
+											formRev.Get()
+											if msg := d.fieldErr["peerFP"]; msg != "" {
+												smallText(msg, s.Palette.Danger)
+											}
+										})
+									})
+									// 按需局域网 mDNS 扫描（默认关闭，仅用户显式点击时触发）
+									if !isEdit {
+										ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+											scanLbl := m.HostMDNSScan()
+											if d.mdnsScanning {
+												scanLbl = m.HostMDNSScanning()
+											}
+											pressable(textButton(scanLbl).Disabled(d.mdnsScanning)).OnClick(func() {
+												if d.mdnsScanning || owner.home == "" {
+													return
+												}
+												d.mdnsScanning = true
+												gen := d.gen
+												a.markDirty()
+												go func() {
+													bctx, bcancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+													defer bcancel()
+													var resp struct {
+														Services []remote.MDNSService `json:"services"`
+													}
+													_ = rpc.Call(bctx, daemon.SocketPath(owner.home), "direct.mdns.browse", map[string]any{"timeoutMs": 1500}, &resp)
+													owner.update(func() {
+														if owner.hostDlg.open && owner.hostDlg.gen == gen {
+															owner.hostDlg.mdnsScanning = false
+															owner.hostDlg.mdnsServices = resp.Services
+															owner.markDirty()
+														}
+													})
+												}()
+											})
+										})
+										if len(d.mdnsServices) > 0 {
+											ui.Column().Style(s.Gap(4)).Children(func() {
+												mutedText(m.HostMDNSFound())
+												for _, svc := range d.mdnsServices {
+													svc := svc
+													ep := ""
+													if len(svc.Addrs) > 0 {
+														ep = fmt.Sprintf("%s:%d", svc.Addrs[0], svc.Port)
+													} else if svc.Host != "" {
+														ep = fmt.Sprintf("%s:%d", svc.Host, svc.Port)
+													}
+													if ep == "" {
+														continue
+													}
+													row := ui.Row().Key("mdns-svc-"+svc.AnonID).Style(
+														s.Height(sz(28)), s.Padding(0, 8), s.Gap(8), s.Radius(rRow),
+														s.Align(s.Center), s.Background(s.Transparent),
+														s.Hover(s.Background(p.wash)), hoverColorTransition,
+													).Role(ui.RoleButton).Label(ep)
+													row.Children(func() {
+														styledIcon(iconWifi, smallIcon(), s.Palette.TextMuted)
+														bodyText(svc.Instance, s.TextColor(s.Palette.Text), s.SingleLine(true), s.NoShrink(true))
+														mutedText(ep, s.Font(monoFont), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+													})
+													row.OnClick(func() {
+														d.directAddr = ep
+														directAddrSig.Set(ep)
+														if !d.nameTouched {
+															d.name = cmp.Or(svc.Host, svc.Instance)
+															nameSig.Set(d.name)
+														}
+														revalidate()
+													})
+												}
+											})
 										}
 									}
 								})
-							})
+							} else {
+								// SSH 目标
+								ui.Column().Style(s.Gap(4)).Children(func() {
+									hostSectionTitle(m.HostFieldTarget())
+									inp := fieldInputSig(targetSig, m.HostFieldTargetPlaceholder()).OnChange(func() {
+										d.target = targetSig.Peek()
+										prevAdv := d.advanced
+										a.onHostTargetChanged(m, d)
+										if targetSig.Peek() != d.target {
+											targetSig.Set(d.target)
+										}
+										if nameSig.Peek() != d.name {
+											nameSig.Set(d.name)
+										}
+										if portSig.Peek() != d.port {
+											portSig.Set(d.port)
+										}
+										if d.advanced != prevAdv {
+											a.markDirty()
+										} else {
+											bumpForm()
+										}
+									}).OnSubmit(doSubmit)
+									inp.Element.Key("host-target").Label(m.HostFieldTarget())
+									if focusGen != d.gen {
+										focusGen = d.gen
+										inp.Element.AutoFocus()
+									}
+									ui.Dynamic(func() {
+										formRev.Get()
+										if msg := d.fieldErr["target"]; msg != "" {
+											smallText(msg, s.Palette.Danger)
+										} else {
+											for _, hint := range d.hints {
+												mutedText(hint)
+											}
+											if dup := a.duplicateEndpointName(d); dup != "" {
+												mutedText(m.HostDuplicateEndpoint(dup))
+											}
+										}
+									})
+								})
+							}
 
-							// ~/.ssh/config 候选（仅添加时显示，最多 6 条，按目标前缀筛选）
-							if !isEdit {
+							// Tailnet 同账号候选设备（仅添加时显示，不将 RouteUnknown 误标为 DERP）
+							if !isEdit && len(d.tsPeers) > 0 {
+								ui.Column().Style(s.Gap(4)).Children(func() {
+									mutedText(m.HostTailnetPeers())
+									ui.Column().Style(s.Gap(2)).Children(func() {
+										for _, peer := range d.tsPeers {
+											peer := peer
+											label := cmp.Or(peer.HostName, peer.IP)
+											row := ui.Row().Key("ts-peer-"+peer.ID).Style(
+												s.Height(sz(28)), s.Padding(0, 8), s.Gap(8), s.Radius(rRow),
+												s.Align(s.Center), s.Background(s.Transparent),
+												s.Hover(s.Background(p.wash)), hoverColorTransition,
+											).Role(ui.RoleButton).Label(label)
+											row.Children(func() {
+												styledIcon(iconHost, smallIcon(), s.Palette.TextMuted)
+												bodyText(label, s.TextColor(s.Palette.Text), s.SingleLine(true), s.NoShrink(true))
+												mutedText(peer.IP, s.Font(monoFont), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+											})
+											row.OnClick(func() {
+												if d.transport == remote.TransportDirect {
+													d.tailscaleIP = peer.IP
+													tsIPSig.Set(peer.IP)
+												} else {
+													d.target = peer.IP
+													targetSig.Set(peer.IP)
+												}
+												if !d.nameTouched {
+													d.name = label
+													nameSig.Set(label)
+												}
+												revalidate()
+											})
+										}
+									})
+								})
+							}
+
+							// ~/.ssh/config 候选（仅添加 SSH 主机时显示，最多 6 条，按目标前缀筛选）
+							if !isEdit && !isDirect {
 								ui.Dynamic(func() {
 									formRev.Get()
 									filtered := filterAliases(d.aliases, d.target)
@@ -667,16 +897,32 @@ func (a *app) buildHostFromDialog(d *hostDialogState) (remote.Host, int, bool) {
 		}
 	}
 	h := remote.Host{
-		ID:         d.editing.ID,
-		Name:       name,
-		Target:     target,
-		User:       strings.TrimSpace(d.user),
-		Port:       portVal,
-		Home:       strings.TrimSpace(d.home),
-		Executable: strings.TrimSpace(d.exe),
-		Icon:       iconText,
-		IconImage:  iconImg,
-		Avatar:     avatar,
+		ID:              d.editing.ID,
+		Name:            name,
+		Target:          target,
+		User:            strings.TrimSpace(d.user),
+		Port:            portVal,
+		Home:            strings.TrimSpace(d.home),
+		Executable:      strings.TrimSpace(d.exe),
+		Icon:            iconText,
+		IconImage:       iconImg,
+		Avatar:          avatar,
+		DirectAddr:      strings.TrimSpace(d.directAddr),
+		TailscaleIP:     strings.TrimSpace(d.tailscaleIP),
+		PeerFingerprint: strings.ToLower(strings.TrimSpace(d.peerFP)),
+		WoLMAC:          d.editing.WoLMAC,
+		WoLSubnet:       d.editing.WoLSubnet,
+		WoLRelayHost:    d.editing.WoLRelayHost,
+	}
+	if d.transport == remote.TransportDirect {
+		h.Transport = remote.TransportDirect
+		if h.Name == "" {
+			if hostPart, _, err := net.SplitHostPort(h.DirectAddr); err == nil && hostPart != "" {
+				h.Name = remote.DeriveName(hostPart)
+			} else if h.TailscaleIP != "" {
+				h.Name = h.TailscaleIP
+			}
+		}
 	}
 	return h, portVal, portOK
 }
@@ -685,10 +931,29 @@ func (a *app) validateHostDialog(m locales.Messages, d *hostDialogState) (remote
 	d.fieldErr = map[string]string{}
 	d.err = ""
 	h, _, portOK := a.buildHostFromDialog(d)
-	if h.Target == "" {
-		d.fieldErr["target"] = m.HostErrTargetRequired()
-	} else if err := (remote.Host{Name: "x", Target: h.Target}).Validate(); err != nil {
-		d.fieldErr["target"] = m.HostErrTargetInvalid()
+	if h.EffectiveTransport() == remote.TransportDirect {
+		if !mquic.ValidFingerprint(h.PeerFingerprint) {
+			d.fieldErr["peerFP"] = m.HostErrPeerFingerprintRequired()
+		}
+		if h.DirectAddr == "" && h.TailscaleIP == "" {
+			d.fieldErr["directAddr"] = m.HostErrDirectAddrRequired()
+		}
+		if h.DirectAddr != "" {
+			hostPart, portStr, err := net.SplitHostPort(h.DirectAddr)
+			pNum, perr := strconv.Atoi(portStr)
+			if err != nil || strings.TrimSpace(hostPart) == "" || perr != nil || pNum < 1 || pNum > 65535 {
+				d.fieldErr["directAddr"] = m.HostErrDirectAddrInvalid()
+			}
+		}
+		if h.TailscaleIP != "" && net.ParseIP(h.TailscaleIP) == nil {
+			d.fieldErr["tailscaleIP"] = m.HostErrTailscaleIPInvalid()
+		}
+	} else {
+		if h.Target == "" {
+			d.fieldErr["target"] = m.HostErrTargetRequired()
+		} else if err := (remote.Host{Name: "x", Target: h.Target}).Validate(); err != nil {
+			d.fieldErr["target"] = m.HostErrTargetInvalid()
+		}
 	}
 	if h.Name != "" {
 		for _, existing := range a.windowOwner().hostMenu.hosts {
@@ -756,7 +1021,7 @@ func (a *app) editingLiveConnectionChanged(d *hostDialogState) bool {
 	if !portOK {
 		return true
 	}
-	return h.Target != d.editing.Target || h.User != d.editing.User || h.Port != d.editing.Port || h.Home != d.editing.Home || h.Executable != d.editing.Executable
+	return !h.SameConnection(d.editing)
 }
 
 func (a *app) submitHostDialog(m locales.Messages, d *hostDialogState, reconnectLive bool) {

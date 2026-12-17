@@ -295,6 +295,8 @@ func (s *mdnsResolveState) finish(res mdnsResolveResult) {
 	})
 }
 
+const maxMDNSResolveItems = 16
+
 func browseMDNS(ctx context.Context) ([]MDNSService, error) {
 	if err := initDNSSD(); err != nil {
 		return nil, err
@@ -304,6 +306,22 @@ func browseMDNS(ctx context.Context) ([]MDNSService, error) {
 		ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 	}
+	// SF-2A-3：将总超时拆分为收集窗口（75%，满足 RFC 6762 750ms 探测期）与解析窗口（25%），
+	// 解析与 LookupIP 均继承父 ctx，严格受调用方取消与总截止时间约束，且按 host 缓存 IP 解析并限制最大解析条目数。
+	browseBudget := 1500 * time.Millisecond
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 {
+			browseBudget = (rem * 3) / 4
+			if rem-browseBudget < 400*time.Millisecond && rem > 600*time.Millisecond {
+				browseBudget = rem - 400*time.Millisecond
+			}
+			if browseBudget > 3500*time.Millisecond {
+				browseBudget = 3500 * time.Millisecond
+			}
+		}
+	}
+	browseCtx, browseCancel := context.WithTimeout(ctx, browseBudget)
+	defer browseCancel()
 
 	st := &mdnsBrowseState{}
 	handle := registerMDNSHandle(st)
@@ -323,7 +341,7 @@ func browseMDNS(ctx context.Context) ([]MDNSService, error) {
 			return
 		}
 		for {
-			if ctx.Err() != nil {
+			if browseCtx.Err() != nil {
 				return
 			}
 			fds := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
@@ -341,15 +359,25 @@ func browseMDNS(ctx context.Context) ([]MDNSService, error) {
 			}
 		}
 	}()
+	if ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, ctx.Err()
+	}
 
 	items := st.snapshot()
 	if len(items) == 0 {
 		return nil, nil
 	}
+	if len(items) > maxMDNSResolveItems {
+		items = items[:maxMDNSResolveItems]
+	}
 
 	seen := map[string]MDNSService{}
+	ipCache := map[string][]string{}
 	for _, it := range items {
-		rctx, rcancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		if ctx.Err() != nil {
+			break
+		}
+		rctx, rcancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		res, err := resolveMDNSItem(rctx, it)
 		rcancel()
 		if err != nil || res.port <= 0 {
@@ -362,20 +390,25 @@ func browseMDNS(ctx context.Context) ([]MDNSService, error) {
 		hostClean := strings.TrimSuffix(strings.TrimSpace(res.host), ".")
 		var addrs []string
 		if hostClean != "" {
-			lctx, lcancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-			ips, _ := net.DefaultResolver.LookupIP(lctx, "ip4", hostClean)
-			lcancel()
-			addrSet := map[string]struct{}{}
-			for _, ip := range ips {
-				if v4 := ip.To4(); v4 != nil && !v4.IsLoopback() {
-					s := v4.String()
-					if _, dup := addrSet[s]; !dup {
-						addrSet[s] = struct{}{}
-						addrs = append(addrs, s)
+			if cached, ok := ipCache[hostClean]; ok {
+				addrs = cached
+			} else if ctx.Err() == nil {
+				lctx, lcancel := context.WithTimeout(ctx, 300*time.Millisecond)
+				ips, _ := net.DefaultResolver.LookupIP(lctx, "ip4", hostClean)
+				lcancel()
+				addrSet := map[string]struct{}{}
+				for _, ip := range ips {
+					if v4 := ip.To4(); v4 != nil && !v4.IsLoopback() {
+						s := v4.String()
+						if _, dup := addrSet[s]; !dup {
+							addrSet[s] = struct{}{}
+							addrs = append(addrs, s)
+						}
 					}
 				}
+				sort.Strings(addrs)
+				ipCache[hostClean] = addrs
 			}
-			sort.Strings(addrs)
 		}
 		prev, exists := seen[anonID]
 		if !exists {

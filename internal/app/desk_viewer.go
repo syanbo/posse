@@ -41,6 +41,7 @@ const (
 	deskViewerStreaming
 	deskViewerNeedScreenPerm
 	deskViewerBusy
+	deskViewerLoopConfirm
 	deskViewerTakenOver
 	deskViewerError
 	deskViewerClosed
@@ -350,6 +351,10 @@ func (dw *deskViewerWindow) invalidateNotice() {
 }
 
 func (dw *deskViewerWindow) start(force bool) {
+	dw.startWithOptions(force, false)
+}
+
+func (dw *deskViewerWindow) startWithOptions(force, allowLoop bool) {
 	prevDone := dw.stopStreamOnly()
 
 	dw.mu.Lock()
@@ -383,11 +388,11 @@ func (dw *deskViewerWindow) start(force bool) {
 		if ctx.Err() != nil {
 			return
 		}
-		dw.connectLoop(ctx, gen, cli, force)
+		dw.connectLoop(ctx, gen, cli, force, allowLoop)
 	}()
 }
 
-func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli *client.Client, force bool) {
+func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli *client.Client, force, allowLoop bool) {
 	var ownSess *remote.Session
 	var tempRelease func()
 	defer func() {
@@ -545,12 +550,17 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 		}
 	}
 	loopback := isLoopbackHost(dw.udpHost)
-	if !loopback && info.InstanceID != "" && dw.owner != nil && dw.owner.home != "" {
-		// NH-4：经本机 LAN / Tailscale IP 环回连自己时，通过对比本机 daemon InstanceID 同样识别环回并抑制剪贴板回环。
+	localInstanceID := ""
+	localSock := ""
+	if dw.owner != nil && dw.owner.home != "" {
+		localSock = daemon.SocketPath(dw.owner.home)
 		lctx, lcancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		var localInfo rpc.RemoteInfo
-		if err := rpc.Call(lctx, daemon.SocketPath(dw.owner.home), "daemon.info", nil, &localInfo); err == nil && localInfo.InstanceID == info.InstanceID {
-			loopback = true
+		if err := rpc.Call(lctx, localSock, "daemon.info", nil, &localInfo); err == nil {
+			localInstanceID = localInfo.InstanceID
+			if info.InstanceID != "" && localInstanceID == info.InstanceID {
+				loopback = true
+			}
 		}
 		lcancel()
 	}
@@ -564,6 +574,12 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 		"hideCursor":  true,
 		"audio":       true,
 		"clipboard":   !loopback,
+	}
+	if localInstanceID != "" {
+		params["callerInstanceId"] = localInstanceID
+	}
+	if allowLoop {
+		params["allowLoop"] = true
 	}
 	if loopback && winNum > 0 {
 		params["excludeWindows"] = []uint32{winNum}
@@ -585,6 +601,16 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 				if dw.sessionGen == gen {
 					dw.state = deskViewerBusy
 					dw.busyText = rerr.Message
+				}
+				dw.mu.Unlock()
+				dw.invalidate()
+				return
+			}
+			if rerr.Code == "desk_loop" {
+				// NH-4：检测到双向桌面反向环回，弹窗卡片等待用户显式二次确认（allowLoop=true）。
+				dw.mu.Lock()
+				if dw.sessionGen == gen {
+					dw.state = deskViewerLoopConfirm
 				}
 				dw.mu.Unlock()
 				dw.invalidate()
@@ -643,6 +669,31 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	dw.capAudio = ready.Audio
 	dw.capClipboard = ready.Clipboard
 	dw.mu.Unlock()
+
+	// NH-4：向本机 daemon 登记当前正在主动观看的目标节点标识，供远端反向发起 desk.watch.open 时检测环回；退出时对称注销。
+	if localSock != "" {
+		watchKeys := make([]string, 0, 2)
+		if fp := strings.ToLower(strings.TrimSpace(dw.host.PeerFingerprint)); fp != "" {
+			watchKeys = append(watchKeys, fp)
+		}
+		if info.InstanceID != "" {
+			watchKeys = append(watchKeys, info.InstanceID)
+		}
+		setOutgoing := func(active bool) {
+			for _, key := range watchKeys {
+				octx, ocancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				_ = rpc.Call(octx, localSock, "desk.outgoingWatch.set", map[string]any{
+					"peerKey": key,
+					"active":  active,
+				}, nil)
+				ocancel()
+			}
+		}
+		if len(watchKeys) > 0 {
+			setOutgoing(true)
+			defer setOutgoing(false)
+		}
+	}
 
 	secret, err := base64.StdEncoding.DecodeString(ready.SecretB64)
 	if err != nil {
@@ -2013,6 +2064,15 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 				dw.centeredStatus(m.DeskViewerBusyTitle(), body, m.DeskViewerTakeOver(), func() {
 					dw.start(true)
 				})
+			case deskViewerLoopConfirm:
+				dw.centeredStatusWithSecondary(
+					m.DeskViewerLoopTitle(),
+					m.DeskViewerLoopBody(),
+					m.DeskViewerLoopConfirm(),
+					func() { dw.startWithOptions(false, true) },
+					m.CommonClose(),
+					func() { dw.close(true) },
+				)
 			case deskViewerTakenOver:
 				dw.centeredStatus(m.DeskViewerTakenOver(), "", m.DeskViewerReconnect(), func() {
 					dw.start(false)
@@ -2136,9 +2196,21 @@ func deskLatencyColor(pal palette, rttMs int64, fallback style.Color) style.Colo
 	}
 }
 
-// resolveRemoteUDPHost 从 SSH 目标中解析用于直连 UDP 的主机名/IP：
-// 先查 ~/.ssh/config 的无条件 HostName 别名映射，再剥离 user@ 与 IPv6 方括号。
+// resolveRemoteUDPHost 从 SSH 目标或免 SSH 直连配置中解析用于直连 UDP 的主机名/IP：
+// 直连主机优先取 DirectAddr（剥离端口与 IPv6 方括号），其次取 TailscaleIP，最后回退 Target；
+// SSH 主机先查 ~/.ssh/config 的无条件 HostName 别名映射，再剥离 user@ 与 IPv6 方括号。
 func resolveRemoteUDPHost(h remote.Host, userHome string) string {
+	if h.EffectiveTransport() == remote.TransportDirect {
+		if addr := strings.TrimSpace(h.DirectAddr); addr != "" {
+			if host, _, err := net.SplitHostPort(addr); err == nil && host != "" {
+				return strings.Trim(host, "[]")
+			}
+			return strings.Trim(addr, "[]")
+		}
+		if tsIP := strings.TrimSpace(h.TailscaleIP); tsIP != "" {
+			return strings.Trim(tsIP, "[]")
+		}
+	}
 	raw := strings.TrimSpace(h.Target)
 	if raw == "" {
 		return ""

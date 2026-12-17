@@ -223,6 +223,10 @@ func SendWoL(macStr, subnetHint string) (WoLLANInfo, error) {
 	if err != nil {
 		return WoLLANInfo{}, err
 	}
+	localIP := net.ParseIP(target.IP).To4()
+	if localIP == nil {
+		return WoLLANInfo{}, errors.New("wol: invalid local IPv4 address")
+	}
 	bcastIP := net.ParseIP(target.Broadcast).To4()
 	if bcastIP == nil || bcastIP.Equal(net.IPv4bcast) {
 		return WoLLANInfo{}, errors.New("wol: invalid directed subnet broadcast address")
@@ -231,7 +235,7 @@ func SendWoL(macStr, subnetHint string) (WoLLANInfo, error) {
 	if err != nil {
 		return WoLLANInfo{}, err
 	}
-	if err := sendWoLPacket(ifc, bcastIP, pkt[:]); err != nil {
+	if err := sendWoLPacket(ifc, localIP, bcastIP, pkt[:]); err != nil {
 		return WoLLANInfo{}, err
 	}
 	return target, nil

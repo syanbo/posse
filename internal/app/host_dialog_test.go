@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/mquic"
 	"posse/internal/remote"
 	"posse/internal/rpc"
 	"posse/locales"
@@ -374,5 +375,49 @@ func TestRemoteDisconnectedCardAndStatusBar(t *testing.T) {
 	settle(tt)
 	if !tt.HasText(m.HostFailedTitle("bwh")) || !tt.HasText(m.CommonRetry()) {
 		t.Fatalf("error disconnected remote missing failure card or retry button: %v", tt.Texts())
+	}
+}
+
+func TestHostDialogDirectQUICAndWoLPreservation(t *testing.T) {
+	_, a, _, _, _, _ := connectionFixture(t)
+	m := locales.In("zh-Hans")
+	id, err := mquic.NewDesktopIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.openHostDialog(remote.Host{})
+	d := &a.hostDlg
+	d.transport = remote.TransportDirect
+	// 缺指纹与地址必须拦截
+	if _, ok := a.validateHostDialog(m, d); ok || d.fieldErr["peerFP"] == "" || d.fieldErr["directAddr"] == "" {
+		t.Fatalf("invalid direct host accepted: %+v", d.fieldErr)
+	}
+	d.peerFP = id.Fingerprint
+	d.directAddr = "192.168.1.20:6788"
+	d.tailscaleIP = "100.64.0.10"
+	d.name = "Studio"
+	h, ok := a.validateHostDialog(m, d)
+	if !ok || h.EffectiveTransport() != remote.TransportDirect || h.PeerFingerprint != id.Fingerprint {
+		t.Fatalf("valid direct host rejected: ok=%v host=%+v errs=%+v", ok, h, d.fieldErr)
+	}
+
+	// 编辑已有主机时必须完整保留已缓存的 WoL 字段，不因改名丢失
+	existing := remote.Host{
+		ID:              "h_studio",
+		Name:            "Studio",
+		Transport:       remote.TransportDirect,
+		PeerFingerprint: id.Fingerprint,
+		DirectAddr:      "192.168.1.20:6788",
+		WoLMAC:          "aa:bb:cc:dd:ee:ff",
+		WoLSubnet:       "192.168.1.0/24",
+	}
+	a.openHostDialog(existing)
+	a.hostDlg.name = "Studio Renamed"
+	built, _, portOK := a.buildHostFromDialog(&a.hostDlg)
+	if !portOK || built.WoLMAC != existing.WoLMAC || built.WoLSubnet != existing.WoLSubnet {
+		t.Fatalf("editing host lost WoL fields: %+v", built)
+	}
+	if !a.hostDialogDirty(&a.hostDlg) {
+		t.Fatal("expected renamed host dialog to be marked dirty")
 	}
 }

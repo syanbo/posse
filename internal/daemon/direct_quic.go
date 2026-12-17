@@ -40,8 +40,9 @@ type DirectIdentityInfo struct {
 }
 
 type desktopPeersFile struct {
-	Version int           `json:"version"`
-	Peers   []DesktopPeer `json:"peers"`
+	Version       int           `json:"version"`
+	ListenEnabled bool          `json:"listenEnabled,omitempty"`
+	Peers         []DesktopPeer `json:"peers"`
 }
 
 type directQUICState struct {
@@ -101,10 +102,12 @@ func (d *Daemon) initDirectQUIC() {
 		return
 	}
 	peers := map[string]DesktopPeer{}
+	listenEnabled := false
 	if d.cfg.Home != "" {
 		if b, err := os.ReadFile(d.desktopPeersPath()); err == nil {
 			var f desktopPeersFile
 			if err := json.Unmarshal(b, &f); err == nil && f.Version == 1 {
+				listenEnabled = f.ListenEnabled
 				for _, p := range f.Peers {
 					fp := strings.ToLower(strings.TrimSpace(p.Fingerprint))
 					if mquic.ValidFingerprint(fp) {
@@ -118,6 +121,7 @@ func (d *Daemon) initDirectQUIC() {
 	d.direct.mu.Lock()
 	d.direct.id = id
 	d.direct.peers = peers
+	d.direct.listenEnabled = listenEnabled
 	if d.direct.conns == nil {
 		d.direct.conns = map[*quic.Conn]string{}
 	}
@@ -166,7 +170,11 @@ func (d *Daemon) saveDesktopPeersLocked() error {
 		list = append(list, p)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Fingerprint < list[j].Fingerprint })
-	data, err := json.MarshalIndent(desktopPeersFile{Version: 1, Peers: list}, "", "  ")
+	data, err := json.MarshalIndent(desktopPeersFile{
+		Version:       1,
+		ListenEnabled: d.direct.listenEnabled,
+		Peers:         list,
+	}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -211,6 +219,12 @@ func (d *Daemon) serveDesktopQUIC(qc *quic.Conn) {
 	if d.direct.closed {
 		d.direct.mu.Unlock()
 		qc.CloseWithError(0, "host shutting down")
+		return
+	}
+	// SF-2A-2：持锁登记连接时在同一临界区复核 peers，关闭与 direct.peer.rm 之间的 TOCTOU 吊销逃逸窗口。
+	if _, stillAllowed := d.direct.peers[fp]; !stillAllowed {
+		d.direct.mu.Unlock()
+		qc.CloseWithError(1, "peer revoked")
 		return
 	}
 	if d.direct.conns == nil {
@@ -413,7 +427,11 @@ func (d *Daemon) directListenSetRPC(ctx context.Context, raw json.RawMessage) (a
 	}
 	d.direct.mu.Lock()
 	d.direct.listenEnabled = p.Enabled
+	saveErr := d.saveDesktopPeersLocked()
 	d.direct.mu.Unlock()
+	if saveErr != nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "save direct listen state: %v", saveErr)
+	}
 	if p.Enabled && d.mobile != nil {
 		if err := d.mobile.EnsureDesktopListening(); err != nil {
 			return nil, rpc.Errorf(rpc.CodeInternal, "start direct listener: %v", err)

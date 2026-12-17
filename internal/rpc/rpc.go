@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -136,10 +137,24 @@ func (s *Server) serveConn(parent context.Context, conn net.Conn) {
 	s.serveConnWithFilter(parent, conn, nil)
 }
 
+// RestrictedFirstLineLimit 是受限远端传输（如免 SSH 多流 QUIC）首行 RPC 请求的硬字节上限，
+// 覆盖最大合法 desktop.call（GitCommitParamsLimit + JSON 信封余量），防恶意不换行流耗尽服务端内存（MF-2A-2）。
+const RestrictedFirstLineLimit = GitCommitParamsLimit + (1 << 20)
+
 func (s *Server) serveConnWithFilter(parent context.Context, conn net.Conn, allow func(method string, stream bool) bool) {
 	defer conn.Close()
 	r := bufio.NewReader(conn)
-	line, err := r.ReadBytes('\n')
+	var line []byte
+	var err error
+	if allow != nil {
+		line, err = ReadBoundedLine(r, RestrictedFirstLineLimit)
+		if errors.Is(err, io.ErrShortBuffer) {
+			writeResponse(conn, nil, Errorf(CodeBadRequest, "request line exceeds limit"))
+			return
+		}
+	} else {
+		line, err = r.ReadBytes('\n')
+	}
 	if err != nil {
 		return
 	}

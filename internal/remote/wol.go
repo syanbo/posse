@@ -112,11 +112,5 @@ func RefreshHostWoLInfo(ctx context.Context, home, hostID string, caller WoLCall
 	if err != nil {
 		return Host{}, err
 	}
-	h, err := Find(home, hostID)
-	if err != nil {
-		return Host{}, err
-	}
-	h.WoLMAC = primary.MAC
-	h.WoLSubnet = primary.Subnet
-	return Put(home, h)
+	return UpdateHostWoL(home, hostID, primary.MAC, primary.Subnet)
 }

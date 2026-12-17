@@ -28,6 +28,11 @@ func TestWoLRelayRateLimitAndValidation(t *testing.T) {
 	}
 
 	raw, _ := json.Marshal(map[string]any{"mac": "aa:bb:cc:dd:ee:ff", "subnet": "172.31.10.0/24"})
+	// NH-2A-3：非法参数先报错且不消耗限流配额，紧随其后的合法请求必须立刻成功
+	badRaw0, _ := json.Marshal(map[string]any{"mac": "00:00:00:00:00:00"})
+	if _, err := d.wolRelayRPC(context.Background(), badRaw0); err == nil {
+		t.Fatal("expected zero MAC to be rejected")
+	}
 	// 第 1 次成功
 	res, err := d.wolRelayRPC(context.Background(), raw)
 	if err != nil {

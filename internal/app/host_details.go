@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,9 @@ type hostDetailState struct {
 	copiedKey      string
 	copiedAt       time.Time
 	copyCancel     func()
+	wolSending     bool
+	wolNotice      string
+	wolErr         string
 }
 
 func (a *app) cancelHostDetails() {
@@ -70,7 +74,11 @@ func (a *app) hostDialogDirty(d *hostDialogState) bool {
 	if d.editing.Port != 0 {
 		portStr = strconv.Itoa(d.editing.Port)
 	}
-	return strings.TrimSpace(d.target) != d.editing.Target ||
+	return d.transport != d.editing.EffectiveTransport() ||
+		strings.TrimSpace(d.target) != d.editing.Target ||
+		strings.TrimSpace(d.directAddr) != d.editing.DirectAddr ||
+		strings.TrimSpace(d.tailscaleIP) != d.editing.TailscaleIP ||
+		!strings.EqualFold(strings.TrimSpace(d.peerFP), d.editing.PeerFingerprint) ||
 		strings.TrimSpace(d.name) != d.editing.Name ||
 		strings.TrimSpace(d.icon) != d.editing.Icon ||
 		d.iconImage != d.editing.IconImage ||
@@ -265,15 +273,32 @@ func (a *app) hostOverviewTab(owner *app, d *hostDialogState) {
 		})
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			bodyText(h.Name, style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"))
-			mutedText(h.Target, style.Font(monoFont), style.SingleLine(true), style.Ellipsis("…"))
+			mutedText(cmp.Or(h.Target, h.DirectAddr, h.TailscaleIP), style.Font(monoFont), style.SingleLine(true), style.Ellipsis("…"))
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
 				dotColor, statusLabel := a.hostDetailStatusDisplay(m, target, isActive, connState)
 				hostStatusDotBox(dotColor)
 				mutedText(statusLabel, style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 			})
 		})
-		a.hostOverviewPrimaryAction(owner, d, target, isActive, connected, connState)
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			if !connected && h.WoLMAC != "" {
+				wakeLbl := m.HostWoLWakeBtn()
+				if d.detail.wolSending {
+					wakeLbl = m.HostWoLWaking()
+				}
+				pressable(textButton(wakeLbl).Disabled(d.detail.wolSending)).OnClick(func() {
+					a.triggerHostWoL(owner, d, h)
+				})
+			}
+			a.hostOverviewPrimaryAction(owner, d, target, isActive, connected, connState)
+		})
 	})
+
+	if d.detail.wolNotice != "" {
+		smallText(d.detail.wolNotice, p.sage)
+	} else if d.detail.wolErr != "" {
+		smallText(d.detail.wolErr, style.Palette.Danger)
+	}
 
 	if !isActive {
 		hostMutedNote(m.HostOverviewInactiveNote())
@@ -331,6 +356,76 @@ func (a *app) hostDetailStatusDisplay(m locales.Messages, target *app, isActive 
 	default:
 		return p.faint, m.HostDisconnected()
 	}
+}
+
+func (a *app) triggerHostWoL(owner *app, d *hostDialogState, h remote.Host) {
+	if d.detail.wolSending || h.WoLMAC == "" {
+		return
+	}
+	m := L()
+	gen := d.gen
+	d.detail.wolSending = true
+	d.detail.wolNotice = ""
+	d.detail.wolErr = ""
+	// 挑选可用的跨网段在线中继主机：优先显式配置的 WoLRelayHost，其次同子网在线主机，最后任意在线主机。
+	var relay remote.WoLCaller
+	if owner != nil && owner.views != nil {
+		pickClient := func(id string) remote.WoLCaller {
+			if id == "" || id == h.ID || id == localHostID {
+				return nil
+			}
+			v := owner.views.all[id]
+			if v == nil || v.host == nil {
+				return nil
+			}
+			snap := v.host.snapshot()
+			if snap.Connected && snap.Client != nil {
+				return snap.Client
+			}
+			return nil
+		}
+		if h.WoLRelayHost != "" {
+			relay = pickClient(h.WoLRelayHost)
+		}
+		if relay == nil && h.WoLSubnet != "" {
+			for _, cand := range owner.hostMenu.hosts {
+				if cand.ID != h.ID && cand.WoLSubnet == h.WoLSubnet {
+					if c := pickClient(cand.ID); c != nil {
+						relay = c
+						break
+					}
+				}
+			}
+		}
+		if relay == nil {
+			for _, cand := range owner.hostMenu.hosts {
+				if c := pickClient(cand.ID); c != nil {
+					relay = c
+					break
+				}
+			}
+		}
+	}
+	a.markDirty()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		res, err := remote.WakeHost(ctx, h, relay)
+		owner.update(func() {
+			if !owner.hostDlg.open || owner.hostDlg.gen != gen {
+				return
+			}
+			owner.hostDlg.detail.wolSending = false
+			if err != nil {
+				owner.hostDlg.detail.wolErr = errtext.Text(err)
+			} else if res.Via == "relay" {
+				owner.hostDlg.detail.wolNotice = m.HostWoLSentRelay(cmp.Or(res.Subnet, h.WoLSubnet))
+			} else {
+				owner.hostDlg.detail.wolNotice = m.HostWoLSentDirect(cmp.Or(res.Subnet, h.WoLSubnet))
+			}
+			owner.markDirty()
+		})
+	}()
 }
 
 func (a *app) hostOverviewPrimaryAction(owner *app, d *hostDialogState, target *app, isActive, connected bool, st hostConnState) {

@@ -192,11 +192,38 @@ func dialDirectRace(ctx context.Context, h Host, tlsCfg *tls.Config, tsListen fu
 		tr  *quic.Transport
 		err error
 	}
+	// NH-2A-1：多路径竞速时给首选物理 LAN 地址 100ms Happy Eyeballs 优先起拨窗口；
+	// 首选早败或满 100ms 后再并发起拨其余候选（Tailscale），确保同网段稳定优先走物理 LAN。
+	const directLANHeadStart = 100 * time.Millisecond
 	raceCtx, cancel := context.WithCancel(ctx)
 	ch := make(chan dialRes, len(cands))
-	for _, c := range cands {
+	primaryFail := make(chan struct{})
+	startCand := func(c directDialCandidate, isPrimary bool) {
+		go func() {
+			qc, tr, err := c.dial(raceCtx)
+			if isPrimary && err != nil {
+				close(primaryFail)
+			}
+			ch <- dialRes{qc: qc, tr: tr, err: err}
+		}()
+	}
+	startCand(cands[0], true)
+	for _, c := range cands[1:] {
 		cand := c
 		go func() {
+			timer := time.NewTimer(directLANHeadStart)
+			defer timer.Stop()
+			select {
+			case <-raceCtx.Done():
+				ch <- dialRes{err: raceCtx.Err()}
+				return
+			case <-primaryFail:
+			case <-timer.C:
+			}
+			if raceCtx.Err() != nil {
+				ch <- dialRes{err: raceCtx.Err()}
+				return
+			}
 			qc, tr, err := cand.dial(raceCtx)
 			ch <- dialRes{qc: qc, tr: tr, err: err}
 		}()

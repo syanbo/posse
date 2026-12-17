@@ -8,7 +8,7 @@ import (
 	"syscall"
 )
 
-func sendWoLPacket(ifc *net.Interface, bcastIP net.IP, payload []byte) error {
+func sendWoLPacket(ifc *net.Interface, _ net.IP, bcastIP net.IP, payload []byte) error {
 	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
 		var serr error
 		err := c.Control(func(fd uintptr) {

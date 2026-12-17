@@ -87,9 +87,6 @@ func (d *Daemon) wolRelayRPC(ctx context.Context, raw json.RawMessage) (any, err
 	if err := d.deskRejectTerminalPeer(ctx, "wol.relay"); err != nil {
 		return nil, err
 	}
-	if !d.wol.allow() {
-		return nil, rpc.Errorf(rpc.CodeBusy, "wol.relay rate limit exceeded; retry shortly")
-	}
 	var p struct {
 		MAC    string `json:"mac"`
 		Subnet string `json:"subnet,omitempty"`
@@ -97,6 +94,7 @@ func (d *Daemon) wolRelayRPC(ctx context.Context, raw json.RawMessage) (any, err
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	// NH-2A-3：先校验 MAC 与子网参数合法性再扣减限流令牌，避免误输参数耗尽合法唤醒配额。
 	if _, err := desk.ParseWoLMAC(p.MAC); err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
@@ -108,6 +106,9 @@ func (d *Daemon) wolRelayRPC(ctx context.Context, raw json.RawMessage) (any, err
 		if _, _, valid := desk.ValidWoLSubnet(ipNet); !valid {
 			return nil, rpc.Errorf(rpc.CodeBadRequest, "wol: subnet must be a valid IPv4 subnet with prefix /16../30")
 		}
+	}
+	if !d.wol.allow() {
+		return nil, rpc.Errorf(rpc.CodeBusy, "wol.relay rate limit exceeded; retry shortly")
 	}
 	sendFn := d.wol.send
 	if sendFn == nil {

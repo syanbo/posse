@@ -452,6 +452,10 @@ func (p *Connections) UpgradeActive(ctx context.Context, hostID string, opts Opt
 		p.mu.Unlock()
 		return rpc.RemoteInfo{}, false, errors.New("server upgrade is disabled when custom executable path is configured")
 	}
+	if s.Host.EffectiveTransport() != TransportSSH {
+		p.mu.Unlock()
+		return rpc.RemoteInfo{}, false, errors.New("server upgrade requires an SSH transport connection")
+	}
 	p.pinLocked(s)
 	p.work.Add(1)
 	p.mu.Unlock()

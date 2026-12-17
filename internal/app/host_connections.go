@@ -210,10 +210,28 @@ func (k *hostConnections) connectRemoteReady(h remote.Host, start bool, onReady 
 		if err != nil {
 			return
 		}
+		// 后台静默缓存目标主机的物理网卡 MAC/子网（仅原地更新 WoL 字段），供后续离线跨网段唤醒使用。
+		if homeDir := k.views.local.home; homeDir != "" {
+			if cli := a.host.snapshot().Client; cli != nil {
+				go func(hostID string, caller remote.WoLCaller) {
+					wctx, wcancel := context.WithTimeout(ctx, 3*time.Second)
+					defer wcancel()
+					if _, werr := remote.RefreshHostWoLInfo(wctx, homeDir, hostID, caller); werr == nil {
+						k.views.local.update(func() {
+							k.views.local.loadHostMenu()
+						})
+					}
+				}(h.ID, cli)
+			}
+		}
+		closeMsg := "SSH connection closed"
+		if h.EffectiveTransport() == remote.TransportDirect {
+			closeMsg = "direct connection closed"
+		}
 		select {
 		case <-ctx.Done():
 		case <-transport.done:
-			a.update(func() { k.failLive(live, errors.New("SSH connection closed")) })
+			a.update(func() { k.failLive(live, errors.New(closeMsg)) })
 		}
 	})
 }

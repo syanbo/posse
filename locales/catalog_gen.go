@@ -49418,3 +49418,413 @@ func DeskViewerUnsupportedPlatform() string {
 func (msgs Messages) DeskViewerUnsupportedPlatform() string {
 	return Catalog.Format(msgs.locale, "deskViewerUnsupportedPlatform", nil)
 }
+
+// DeskViewerLoopTitle says "Reverse Remote Desktop Loop Detected"
+// in the language the app shows.
+//
+// Title when opening Remote Desktop would create a reverse screen-sharing
+// loop.
+func DeskViewerLoopTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerLoopTitle() })
+}
+
+// DeskViewerLoopTitle says "Reverse Remote Desktop Loop Detected"
+// in the language of msgs.
+//
+// Title when opening Remote Desktop would create a reverse screen-sharing
+// loop.
+func (msgs Messages) DeskViewerLoopTitle() string {
+	return Catalog.Format(msgs.locale, "deskViewerLoopTitle", nil)
+}
+
+// DeskViewerLoopBody says "This Mac and the target Mac are already screen-sharing in reverse. Continue only if you intentionally want a mirrored…"
+// in the language the app shows.
+//
+// Explanation when a reverse remote desktop loop is detected.
+func DeskViewerLoopBody() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerLoopBody() })
+}
+
+// DeskViewerLoopBody says "This Mac and the target Mac are already screen-sharing in reverse. Continue only if you intentionally want a mirrored…"
+// in the language of msgs.
+//
+// Explanation when a reverse remote desktop loop is detected.
+func (msgs Messages) DeskViewerLoopBody() string {
+	return Catalog.Format(msgs.locale, "deskViewerLoopBody", nil)
+}
+
+// DeskViewerLoopConfirm says "Continue Anyway"
+// in the language the app shows.
+//
+// Button to confirm opening Remote Desktop despite a reverse loop warning.
+func DeskViewerLoopConfirm() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerLoopConfirm() })
+}
+
+// DeskViewerLoopConfirm says "Continue Anyway"
+// in the language of msgs.
+//
+// Button to confirm opening Remote Desktop despite a reverse loop warning.
+func (msgs Messages) DeskViewerLoopConfirm() string {
+	return Catalog.Format(msgs.locale, "deskViewerLoopConfirm", nil)
+}
+
+// HostTransportLabel says "Transport"
+// in the language the app shows.
+//
+// Section label for selecting SSH or Direct QUIC transport in the host
+// dialog.
+func HostTransportLabel() string {
+	return i18n.Say(func(l string) string { return In(l).HostTransportLabel() })
+}
+
+// HostTransportLabel says "Transport"
+// in the language of msgs.
+//
+// Section label for selecting SSH or Direct QUIC transport in the host
+// dialog.
+func (msgs Messages) HostTransportLabel() string {
+	return Catalog.Format(msgs.locale, "hostTransportLabel", nil)
+}
+
+// HostTransportSSH says "SSH"
+// in the language the app shows.
+//
+// Segmented option for standard OpenSSH host transport.
+func HostTransportSSH() string {
+	return i18n.Say(func(l string) string { return In(l).HostTransportSSH() })
+}
+
+// HostTransportSSH says "SSH"
+// in the language of msgs.
+//
+// Segmented option for standard OpenSSH host transport.
+func (msgs Messages) HostTransportSSH() string {
+	return Catalog.Format(msgs.locale, "hostTransportSSH", nil)
+}
+
+// HostTransportDirect says "Direct QUIC"
+// in the language the app shows.
+//
+// Segmented option for SSH-free multi-stream QUIC direct transport.
+func HostTransportDirect() string {
+	return i18n.Say(func(l string) string { return In(l).HostTransportDirect() })
+}
+
+// HostTransportDirect says "Direct QUIC"
+// in the language of msgs.
+//
+// Segmented option for SSH-free multi-stream QUIC direct transport.
+func (msgs Messages) HostTransportDirect() string {
+	return Catalog.Format(msgs.locale, "hostTransportDirect", nil)
+}
+
+// HostFieldDirectAddr says "Direct address (LAN / UDP)"
+// in the language the app shows.
+//
+// Label for the direct QUIC UDP host:port field.
+func HostFieldDirectAddr() string {
+	return i18n.Say(func(l string) string { return In(l).HostFieldDirectAddr() })
+}
+
+// HostFieldDirectAddr says "Direct address (LAN / UDP)"
+// in the language of msgs.
+//
+// Label for the direct QUIC UDP host:port field.
+func (msgs Messages) HostFieldDirectAddr() string {
+	return Catalog.Format(msgs.locale, "hostFieldDirectAddr", nil)
+}
+
+// HostFieldDirectAddrPlaceholder says "192.168.1.20:6788"
+// in the language the app shows.
+//
+// Placeholder for the direct QUIC UDP address input.
+func HostFieldDirectAddrPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).HostFieldDirectAddrPlaceholder() })
+}
+
+// HostFieldDirectAddrPlaceholder says "192.168.1.20:6788"
+// in the language of msgs.
+//
+// Placeholder for the direct QUIC UDP address input.
+func (msgs Messages) HostFieldDirectAddrPlaceholder() string {
+	return Catalog.Format(msgs.locale, "hostFieldDirectAddrPlaceholder", nil)
+}
+
+// HostFieldTailscaleIP says "Tailscale IP"
+// in the language the app shows.
+//
+// Label for the optional Tailscale IPv4 field for direct QUIC hosts.
+func HostFieldTailscaleIP() string {
+	return i18n.Say(func(l string) string { return In(l).HostFieldTailscaleIP() })
+}
+
+// HostFieldTailscaleIP says "Tailscale IP"
+// in the language of msgs.
+//
+// Label for the optional Tailscale IPv4 field for direct QUIC hosts.
+func (msgs Messages) HostFieldTailscaleIP() string {
+	return Catalog.Format(msgs.locale, "hostFieldTailscaleIP", nil)
+}
+
+// HostFieldTailscaleIPPlaceholder says "100.64.0.10"
+// in the language the app shows.
+//
+// Placeholder for the Tailscale IP input.
+func HostFieldTailscaleIPPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).HostFieldTailscaleIPPlaceholder() })
+}
+
+// HostFieldTailscaleIPPlaceholder says "100.64.0.10"
+// in the language of msgs.
+//
+// Placeholder for the Tailscale IP input.
+func (msgs Messages) HostFieldTailscaleIPPlaceholder() string {
+	return Catalog.Format(msgs.locale, "hostFieldTailscaleIPPlaceholder", nil)
+}
+
+// HostFieldPeerFingerprint says "Remote Ed25519 fingerprint"
+// in the language the app shows.
+//
+// Label for the paired remote Mac Ed25519 SHA-256 fingerprint input.
+func HostFieldPeerFingerprint() string {
+	return i18n.Say(func(l string) string { return In(l).HostFieldPeerFingerprint() })
+}
+
+// HostFieldPeerFingerprint says "Remote Ed25519 fingerprint"
+// in the language of msgs.
+//
+// Label for the paired remote Mac Ed25519 SHA-256 fingerprint input.
+func (msgs Messages) HostFieldPeerFingerprint() string {
+	return Catalog.Format(msgs.locale, "hostFieldPeerFingerprint", nil)
+}
+
+// HostFieldPeerFingerprintPlaceholder says "64-character hex SHA-256 fingerprint"
+// in the language the app shows.
+//
+// Placeholder for the Ed25519 fingerprint input.
+func HostFieldPeerFingerprintPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).HostFieldPeerFingerprintPlaceholder() })
+}
+
+// HostFieldPeerFingerprintPlaceholder says "64-character hex SHA-256 fingerprint"
+// in the language of msgs.
+//
+// Placeholder for the Ed25519 fingerprint input.
+func (msgs Messages) HostFieldPeerFingerprintPlaceholder() string {
+	return Catalog.Format(msgs.locale, "hostFieldPeerFingerprintPlaceholder", nil)
+}
+
+// HostLocalFingerprintNote says "This Mac fingerprint: {fp}"
+// in the language the app shows.
+//
+// Displays the local Mac Ed25519 fingerprint for mutual direct QUIC
+// pairing.
+func HostLocalFingerprintNote(fp string) string {
+	return i18n.Say(func(l string) string { return In(l).HostLocalFingerprintNote(fp) })
+}
+
+// HostLocalFingerprintNote says "This Mac fingerprint: {fp}"
+// in the language of msgs.
+//
+// Displays the local Mac Ed25519 fingerprint for mutual direct QUIC
+// pairing.
+func (msgs Messages) HostLocalFingerprintNote(fp string) string {
+	return Catalog.Format(msgs.locale, "hostLocalFingerprintNote", map[string]any{"fp": fp})
+}
+
+// HostErrPeerFingerprintRequired says "Enter a valid 64-character hex Ed25519 fingerprint."
+// in the language the app shows.
+//
+// Validation error when direct host fingerprint is missing or malformed.
+func HostErrPeerFingerprintRequired() string {
+	return i18n.Say(func(l string) string { return In(l).HostErrPeerFingerprintRequired() })
+}
+
+// HostErrPeerFingerprintRequired says "Enter a valid 64-character hex Ed25519 fingerprint."
+// in the language of msgs.
+//
+// Validation error when direct host fingerprint is missing or malformed.
+func (msgs Messages) HostErrPeerFingerprintRequired() string {
+	return Catalog.Format(msgs.locale, "hostErrPeerFingerprintRequired", nil)
+}
+
+// HostErrDirectAddrRequired says "Enter a Direct address or Tailscale IP."
+// in the language the app shows.
+//
+// Validation error when a direct host has neither directAddr nor
+// tailscaleIP.
+func HostErrDirectAddrRequired() string {
+	return i18n.Say(func(l string) string { return In(l).HostErrDirectAddrRequired() })
+}
+
+// HostErrDirectAddrRequired says "Enter a Direct address or Tailscale IP."
+// in the language of msgs.
+//
+// Validation error when a direct host has neither directAddr nor
+// tailscaleIP.
+func (msgs Messages) HostErrDirectAddrRequired() string {
+	return Catalog.Format(msgs.locale, "hostErrDirectAddrRequired", nil)
+}
+
+// HostErrDirectAddrInvalid says "Enter a valid host:port address (e.g. 192.168.1.20:6788)."
+// in the language the app shows.
+//
+// Validation error when directAddr is malformed.
+func HostErrDirectAddrInvalid() string {
+	return i18n.Say(func(l string) string { return In(l).HostErrDirectAddrInvalid() })
+}
+
+// HostErrDirectAddrInvalid says "Enter a valid host:port address (e.g. 192.168.1.20:6788)."
+// in the language of msgs.
+//
+// Validation error when directAddr is malformed.
+func (msgs Messages) HostErrDirectAddrInvalid() string {
+	return Catalog.Format(msgs.locale, "hostErrDirectAddrInvalid", nil)
+}
+
+// HostErrTailscaleIPInvalid says "Enter a valid IP address."
+// in the language the app shows.
+//
+// Validation error when tailscaleIP is malformed.
+func HostErrTailscaleIPInvalid() string {
+	return i18n.Say(func(l string) string { return In(l).HostErrTailscaleIPInvalid() })
+}
+
+// HostErrTailscaleIPInvalid says "Enter a valid IP address."
+// in the language of msgs.
+//
+// Validation error when tailscaleIP is malformed.
+func (msgs Messages) HostErrTailscaleIPInvalid() string {
+	return Catalog.Format(msgs.locale, "hostErrTailscaleIPInvalid", nil)
+}
+
+// HostTailnetPeers says "Tailnet devices"
+// in the language the app shows.
+//
+// Heading for discovered same-user Tailnet peers in the add host dialog.
+func HostTailnetPeers() string {
+	return i18n.Say(func(l string) string { return In(l).HostTailnetPeers() })
+}
+
+// HostTailnetPeers says "Tailnet devices"
+// in the language of msgs.
+//
+// Heading for discovered same-user Tailnet peers in the add host dialog.
+func (msgs Messages) HostTailnetPeers() string {
+	return Catalog.Format(msgs.locale, "hostTailnetPeers", nil)
+}
+
+// HostMDNSScan says "Scan LAN (mDNS)"
+// in the language the app shows.
+//
+// Button to run an on-demand local mDNS scan for nearby Posse hosts.
+func HostMDNSScan() string {
+	return i18n.Say(func(l string) string { return In(l).HostMDNSScan() })
+}
+
+// HostMDNSScan says "Scan LAN (mDNS)"
+// in the language of msgs.
+//
+// Button to run an on-demand local mDNS scan for nearby Posse hosts.
+func (msgs Messages) HostMDNSScan() string {
+	return Catalog.Format(msgs.locale, "hostMDNSScan", nil)
+}
+
+// HostMDNSScanning says "Scanning LAN…"
+// in the language the app shows.
+//
+// Status while an on-demand mDNS scan is in progress.
+func HostMDNSScanning() string {
+	return i18n.Say(func(l string) string { return In(l).HostMDNSScanning() })
+}
+
+// HostMDNSScanning says "Scanning LAN…"
+// in the language of msgs.
+//
+// Status while an on-demand mDNS scan is in progress.
+func (msgs Messages) HostMDNSScanning() string {
+	return Catalog.Format(msgs.locale, "hostMDNSScanning", nil)
+}
+
+// HostMDNSFound says "Nearby LAN (mDNS)"
+// in the language the app shows.
+//
+// Heading for services discovered via on-demand mDNS.
+func HostMDNSFound() string {
+	return i18n.Say(func(l string) string { return In(l).HostMDNSFound() })
+}
+
+// HostMDNSFound says "Nearby LAN (mDNS)"
+// in the language of msgs.
+//
+// Heading for services discovered via on-demand mDNS.
+func (msgs Messages) HostMDNSFound() string {
+	return Catalog.Format(msgs.locale, "hostMDNSFound", nil)
+}
+
+// HostWoLWakeBtn says "Wake (WoL)"
+// in the language the app shows.
+//
+// Button in host overview to send a Wake-on-LAN packet to an offline host.
+func HostWoLWakeBtn() string {
+	return i18n.Say(func(l string) string { return In(l).HostWoLWakeBtn() })
+}
+
+// HostWoLWakeBtn says "Wake (WoL)"
+// in the language of msgs.
+//
+// Button in host overview to send a Wake-on-LAN packet to an offline host.
+func (msgs Messages) HostWoLWakeBtn() string {
+	return Catalog.Format(msgs.locale, "hostWoLWakeBtn", nil)
+}
+
+// HostWoLWaking says "Waking…"
+// in the language the app shows.
+//
+// Button label while sending a Wake-on-LAN packet.
+func HostWoLWaking() string {
+	return i18n.Say(func(l string) string { return In(l).HostWoLWaking() })
+}
+
+// HostWoLWaking says "Waking…"
+// in the language of msgs.
+//
+// Button label while sending a Wake-on-LAN packet.
+func (msgs Messages) HostWoLWaking() string {
+	return Catalog.Format(msgs.locale, "hostWoLWaking", nil)
+}
+
+// HostWoLSentDirect says "Wake packet sent directly on {subnet}."
+// in the language the app shows.
+//
+// Confirmation when Wake-on-LAN was sent from the local physical interface.
+func HostWoLSentDirect(subnet string) string {
+	return i18n.Say(func(l string) string { return In(l).HostWoLSentDirect(subnet) })
+}
+
+// HostWoLSentDirect says "Wake packet sent directly on {subnet}."
+// in the language of msgs.
+//
+// Confirmation when Wake-on-LAN was sent from the local physical interface.
+func (msgs Messages) HostWoLSentDirect(subnet string) string {
+	return Catalog.Format(msgs.locale, "hostWoLSentDirect", map[string]any{"subnet": subnet})
+}
+
+// HostWoLSentRelay says "Wake packet relayed to {subnet}."
+// in the language the app shows.
+//
+// Confirmation when Wake-on-LAN was relayed via an online peer on the
+// target subnet.
+func HostWoLSentRelay(subnet string) string {
+	return i18n.Say(func(l string) string { return In(l).HostWoLSentRelay(subnet) })
+}
+
+// HostWoLSentRelay says "Wake packet relayed to {subnet}."
+// in the language of msgs.
+//
+// Confirmation when Wake-on-LAN was relayed via an online peer on the
+// target subnet.
+func (msgs Messages) HostWoLSentRelay(subnet string) string {
+	return Catalog.Format(msgs.locale, "hostWoLSentRelay", map[string]any{"subnet": subnet})
+}

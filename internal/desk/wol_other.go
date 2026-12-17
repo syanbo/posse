@@ -7,6 +7,6 @@ import (
 	"net"
 )
 
-func sendWoLPacket(*net.Interface, net.IP, []byte) error {
+func sendWoLPacket(*net.Interface, net.IP, net.IP, []byte) error {
 	return errors.New("wol: unsupported platform")
 }

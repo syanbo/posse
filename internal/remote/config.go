@@ -238,6 +238,31 @@ func Put(home string, h Host) (Host, error) {
 	return h, err
 }
 
+// UpdateHostWoL 在 hosts.lock 文件锁内仅原地更新目标主机的 WoL 缓存字段（MAC/Subnet），
+// 避免异步刷新 WoL 元数据时覆盖用户并发修改的名称、图标或连接地址（SF-2A-4）。
+func UpdateHostWoL(home, id, mac, subnet string) (Host, error) {
+	mac = strings.TrimSpace(mac)
+	subnet = strings.TrimSpace(subnet)
+	var updated Host
+	err := updateHosts(home, func(hosts []Host) ([]Host, error) {
+		for i := range hosts {
+			if hosts[i].ID == id {
+				cand := hosts[i]
+				cand.WoLMAC = mac
+				cand.WoLSubnet = subnet
+				if err := cand.Validate(); err != nil {
+					return nil, err
+				}
+				hosts[i] = cand
+				updated = cand
+				return hosts, nil
+			}
+		}
+		return nil, fmt.Errorf("host %q not found", id)
+	})
+	return updated, err
+}
+
 // PutUnique 在文件锁内同时校验名称唯一性与（编辑时的）原快照未变，供桌面弹窗安全读写。
 func PutUnique(home string, h Host, expected *Host) (Host, error) {
 	if err := h.Validate(); err != nil {

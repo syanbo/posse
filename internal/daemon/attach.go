@@ -42,6 +42,15 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 	if err := rpc.Decode(raw, &p); err != nil {
 		return err
 	}
+	// MF-2A-1：免 SSH 多流 QUIC 直连及任何缺乏本机 Unix PeerPID 的非本机连接严禁走 p.Desktop==nil 裸控回退，
+	// 防止对端无桌面租约即可隐身恢复或向宿主机 PTY 注入输入。
+	if p.Desktop == nil {
+		_, isDirect := directPeerFingerprint(ctx)
+		peerPID, hasPID := rpc.PeerPID(ctx)
+		if isDirect || !hasPID || peerPID <= 0 {
+			return rpc.Errorf(rpc.CodeReadOnly, "desktop identity is required for non-local terminal.attach")
+		}
+	}
 	s := d.liveSession(p.Terminal)
 	if s == nil {
 		done, err := d.beginDesktopRestore(p.Desktop)

@@ -38,8 +38,8 @@ func TestMDNSRegisterBrowseResolveDarwin(t *testing.T) {
 	}
 	defer adv.Close()
 
-	// 在真实 macOS mDNSResponder 上验证匿名服务广播、浏览、解析端口与 TXT id
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	// 在真实 macOS mDNSResponder 上验证匿名服务广播、浏览、解析端口与 TXT id（RFC 6762 新注册探测需 >=750ms）
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	services, err := BrowseMDNS(ctx)
 	if err != nil {

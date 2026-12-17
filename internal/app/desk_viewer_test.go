@@ -44,6 +44,22 @@ func TestResolveRemoteUDPHost(t *testing.T) {
 		}
 	}
 
+	// MF-2A-3：免 SSH 直连主机（Target 为空）必须正确提取 DirectAddr 主机或 TailscaleIP
+	directCases := []struct {
+		name string
+		h    remote.Host
+		want string
+	}{
+		{"lan ipv4", remote.Host{Transport: remote.TransportDirect, DirectAddr: "192.168.1.20:6788", TailscaleIP: "100.64.0.10"}, "192.168.1.20"},
+		{"lan ipv6", remote.Host{Transport: remote.TransportDirect, DirectAddr: "[fe80::1]:6788"}, "fe80::1"},
+		{"ts only", remote.Host{Transport: remote.TransportDirect, TailscaleIP: "100.64.0.25"}, "100.64.0.25"},
+	}
+	for _, tc := range directCases {
+		if got := resolveRemoteUDPHost(tc.h, home); got != tc.want {
+			t.Errorf("resolveRemoteUDPHost(direct %s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
 	if !isLoopbackHost("127.0.0.1") || !isLoopbackHost("localhost") || !isLoopbackHost("::1") {
 		t.Error("expected loopback hosts to be detected")
 	}

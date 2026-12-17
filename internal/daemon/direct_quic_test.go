@@ -37,6 +37,7 @@ func TestDirectQUICEndToEndAndMethodWhitelist(t *testing.T) {
 	srv.Handle("desk.excludeWindows", d.deskSetExcludeWindows)
 	srv.HandleStream("desk.subscribe", d.deskSubscribe)
 	srv.HandleStream("desk.watch.open", d.deskWatchOpen)
+	srv.HandleStream("terminal.attach", d.terminalAttach)
 	d.rpcSrv = srv
 
 	// 申请空闲端口，避免与宿主机正在运行的日常 Posse（6788）冲突。
@@ -148,6 +149,16 @@ func TestDirectQUICEndToEndAndMethodWhitelist(t *testing.T) {
 			t.Fatalf("desk.subscribe err = %v, want CodePermissionDenied", err)
 		}
 	}
+	// MF-2A-1：免 SSH 直连流调用 terminal.attach 时缺少 DesktopIdentity 必须返回 CodeReadOnly（严禁走旧版裸控回退）
+	if conn, _, err := rpc.Open(ctx, sess.Socket, "terminal.attach", terminalAttachParams{Terminal: "t_missing", Cols: 80, Rows: 24}, nil); err == nil {
+		conn.Close()
+		t.Fatal("expected terminal.attach without desktop identity over direct QUIC to be rejected")
+	} else {
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != rpc.CodeReadOnly {
+			t.Fatalf("terminal.attach without desktop err = %v, want CodeReadOnly", err)
+		}
+	}
 
 	// 4. 合法并发多流：申请 Concurrent 桌面租约，并发 20 次 desktop.call("direct.identity") 零队头阻塞
 	var st rpc.DesktopState
@@ -244,6 +255,17 @@ func TestDirectQUICEndToEndAndMethodWhitelist(t *testing.T) {
 	if s2, err := remote.Connect(reconnCtx, authHost, remote.Options{DirectIdentity: clientID}); err == nil {
 		s2.Close()
 		t.Fatal("expected revoked peer reconnect to fail")
+	}
+
+	// 7. SF-2A-4：direct.listen.set 开启态持久化到 desktop-peers.json，重启后仍保持可监听
+	onRaw, _ := json.Marshal(map[string]any{"enabled": true})
+	if _, err := d.directListenSetRPC(localCtx, onRaw); err != nil {
+		t.Fatalf("direct.listen.set: %v", err)
+	}
+	dReload := &Daemon{cfg: Config{Home: home}}
+	dReload.initDirectQUIC()
+	if !dReload.directHasPeers() {
+		t.Fatal("expected persisted listenEnabled=true to survive daemon reload")
 	}
 }
 
