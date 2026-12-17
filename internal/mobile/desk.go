@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 )
@@ -65,6 +66,15 @@ type DeskEvent struct {
 
 // DeskError 是订阅失败的理由，原样作为错误码交给手机（busy、locked、permission_screen 等）。
 func DeskError(code, msg string) error { return &rpcError{code, msg} }
+
+// DeskErrorParts 拆解由 DeskError 构造的结构化错误码与文案，便于桌面端 RPC 透传为 *rpc.Error。
+func DeskErrorParts(err error) (code, msg string, ok bool) {
+	var re *rpcError
+	if errors.As(err, &re) {
+		return re.code, re.msg, true
+	}
+	return "", "", false
+}
 
 // deskSecret 是派生 UDP 密钥的材料：这条连接两个方向的会话密钥，主机发出的在前。
 // 它们从不出现在线上，连接一断就作废。会话 ID 不能用：它明文写在每一帧的头里。

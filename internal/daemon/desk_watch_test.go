@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -177,7 +178,22 @@ func TestDeskWatchAuthAndCrossClientIsolation(t *testing.T) {
 		t.Fatalf("unexpected ready response: %s (%v)", line, err)
 	}
 
-	// 3. client-B 尝试越权操控 client-A 的 watchID 必须被拒绝
+	// 3. client-B 未传 Force 打开必须返回结构化 *rpc.Error{Code: rpc.CodeBusy}（防止被包成 internal）
+	cb1, cb2 := net.Pipe()
+	busyParams, _ := json.Marshal(deskWatchOpenParams{
+		Desktop: &rpc.DesktopIdentity{ClientID: "client-B", InstanceID: "inst-1", Epoch: 2},
+		Width:   1920,
+		Height:  1080,
+	})
+	busyErr := d.deskWatchOpen(context.Background(), busyParams, cb1, bufio.NewReader(cb1))
+	cb1.Close()
+	cb2.Close()
+	var rerr *rpc.Error
+	if !errors.As(busyErr, &rerr) || rerr.Code != rpc.CodeBusy {
+		t.Fatalf("expected *rpc.Error{Code: busy}, got %T (%v)", busyErr, busyErr)
+	}
+
+	// 4. client-B 尝试越权操控 client-A 的 watchID 必须被拒绝
 	ctxB := context.WithValue(context.Background(), desktopCallContext{}, desktopRequestContext{
 		identity: rpc.DesktopIdentity{ClientID: "client-B", InstanceID: "inst-1", Epoch: 2},
 	})

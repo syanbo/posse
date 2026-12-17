@@ -126,6 +126,18 @@ func (d *Daemon) deskRejectTerminalPeer(ctx context.Context, method string) erro
 
 // deskWatchOpen 面向 Mac 桌面端的流式远程桌面观看入口：
 // 强制要求有效 DesktopIdentity 并挂入 desktopWriter，租约吊销或流断开时立即停采。
+// deskWatchRPCError 将 desk 层返回的 mobile.DeskError 转为结构化 *rpc.Error，
+// 确保 desk.watch.open 返回的 busy / permission_screen 等错误码在客户端可通过 rpc.Error.Code 精确识别。
+func deskWatchRPCError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if code, msg, ok := mobile.DeskErrorParts(err); ok {
+		return rpc.Errorf(code, "%s", msg)
+	}
+	return err
+}
+
 func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn net.Conn, _ *bufio.Reader) error {
 	if err := d.deskRejectTerminalPeer(ctx, "desk.watch.open"); err != nil {
 		return err
@@ -251,7 +263,7 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 
 	ready, err := d.deskStartEx(watchCtx, startReq, notify)
 	if err != nil {
-		return err
+		return deskWatchRPCError(err)
 	}
 
 	active := &deskWatchActive{
@@ -384,7 +396,7 @@ func (d *Daemon) deskWatchPunch(ctx context.Context, raw json.RawMessage) (any, 
 	defer cancel()
 	addr, err := w.ready.Punch(pctx, p.Addr)
 	if err != nil {
-		return nil, err
+		return nil, deskWatchRPCError(err)
 	}
 	return map[string]string{"addr": addr}, nil
 }
@@ -405,7 +417,7 @@ func (d *Daemon) deskWatchDisplay(ctx context.Context, raw json.RawMessage) (any
 		return nil, err
 	}
 	if err := w.ready.Display(p.ID); err != nil {
-		return nil, err
+		return nil, deskWatchRPCError(err)
 	}
 	return map[string]any{"requested": p.ID}, nil
 }
@@ -421,7 +433,8 @@ func (d *Daemon) deskWatchWindows(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	return w.ready.Windows(ctx)
+	res, err := w.ready.Windows(ctx)
+	return res, deskWatchRPCError(err)
 }
 
 func (d *Daemon) deskWatchWindow(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -440,7 +453,7 @@ func (d *Daemon) deskWatchWindow(ctx context.Context, raw json.RawMessage) (any,
 		return nil, err
 	}
 	if err := w.ready.Window(p.ID); err != nil {
-		return nil, err
+		return nil, deskWatchRPCError(err)
 	}
 	return map[string]any{"requested": p.ID}, nil
 }
@@ -459,7 +472,7 @@ func (d *Daemon) deskWatchFPS(ctx context.Context, raw json.RawMessage) (any, er
 	}
 	fps := desk.PinnedFPS(int64(p.FPS))
 	if err := w.ready.FPS(fps); err != nil {
-		return nil, err
+		return nil, deskWatchRPCError(err)
 	}
 	return map[string]any{"fps": fps}, nil
 }
@@ -478,7 +491,7 @@ func (d *Daemon) deskWatchResolution(ctx context.Context, raw json.RawMessage) (
 	}
 	res := desk.PinnedResolution(int64(p.Resolution))
 	if err := w.ready.Resolution(ctx, res); err != nil {
-		return nil, err
+		return nil, deskWatchRPCError(err)
 	}
 	return map[string]any{"resolution": res}, nil
 }
@@ -499,7 +512,7 @@ func (d *Daemon) deskWatchVirtualDisplay(ctx context.Context, raw json.RawMessag
 	}
 	spec := desk.VirtualDisplaySpec{Width: p.Width, Height: p.Height, HiDPI: p.HiDPI}
 	if err := w.ready.VirtualDisplay(spec); err != nil {
-		return nil, err
+		return nil, deskWatchRPCError(err)
 	}
 	return map[string]any{"ok": true}, nil
 }
@@ -520,7 +533,7 @@ func (d *Daemon) deskWatchMatchMode(ctx context.Context, raw json.RawMessage) (a
 		return nil, err
 	}
 	if err := w.ready.MatchMode(desk.MatchModeRequest{Display: p.Display, Width: p.Width, Height: p.Height, HiDPI: p.HiDPI}); err != nil {
-		return nil, err
+		return nil, deskWatchRPCError(err)
 	}
 	return map[string]any{"ok": true}, nil
 }
@@ -539,7 +552,7 @@ func (d *Daemon) deskWatchRestoreMode(ctx context.Context, raw json.RawMessage) 
 		return nil, err
 	}
 	if err := w.ready.RestoreMode(desk.RestoreModeRequest{Display: p.Display, OnlyIfUnchanged: p.OnlyIfUnchanged}); err != nil {
-		return nil, err
+		return nil, deskWatchRPCError(err)
 	}
 	return map[string]any{"ok": true}, nil
 }
