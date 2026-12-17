@@ -21,16 +21,34 @@ import (
 	"posse/internal/rpc"
 )
 
+const (
+	deskDragOfferMaxEntries = 8
+	deskDragOfferTTL        = 3 * time.Minute
+	deskPullMaxConcurrent   = 4
+	deskDragSourcePollEvery = 100 * time.Millisecond
+)
+
+type deskDragOfferEntry struct {
+	token         string
+	approvedPaths []string
+	items         []desk.DragSourceItem
+	createdAt     time.Time
+}
+
 // deskWatchActive 绑定当前活跃桌面观看会话的归属 ClientID 与一次性 watchID，
 // 防止多桌面并发租约下跨客户端越权操控他人桌面流或切分辨率。
 type deskWatchActive struct {
-	watchID    string
-	clientID   string
-	ready      deskStartReady
-	dropActive atomic.Bool // 限制单观看会话同时最多一个在途跨机拖拽传输
-	dropMu     sync.Mutex
-	dropClosed bool
-	dropCancel context.CancelFunc
+	watchID     string
+	clientID    string
+	ready       deskStartReady
+	dropActive  atomic.Bool // 限制单观看会话同时最多一个在途跨机拖拽传输
+	dropMu      sync.Mutex
+	dropClosed  bool
+	dropCancel  context.CancelFunc
+	pullCancels map[string]context.CancelFunc
+	dragOffers  map[string]*deskDragOfferEntry
+	dragOrder   []string
+	dragResetFn func()
 }
 
 func (w *deskWatchActive) registerDropCancel(cancel context.CancelFunc) bool {
@@ -55,7 +73,105 @@ func (w *deskWatchActive) clearDropCancel() {
 	w.dropMu.Unlock()
 }
 
-// cancelActiveDrop 在观看流结束或被 Force 抢占时立即中止该会话在途的跨机拖拽传输（SF-3-3）。
+func (w *deskWatchActive) registerPullCancel(pullID string, cancel context.CancelFunc) (ok bool, busy bool) {
+	if w == nil || pullID == "" {
+		return false, false
+	}
+	w.dropMu.Lock()
+	defer w.dropMu.Unlock()
+	if w.dropClosed {
+		return false, false
+	}
+	if len(w.pullCancels) >= deskPullMaxConcurrent {
+		return false, true
+	}
+	if w.pullCancels == nil {
+		w.pullCancels = map[string]context.CancelFunc{}
+	}
+	w.pullCancels[pullID] = cancel
+	return true, false
+}
+
+func (w *deskWatchActive) clearPullCancel(pullID string) {
+	if w == nil || pullID == "" {
+		return
+	}
+	w.dropMu.Lock()
+	delete(w.pullCancels, pullID)
+	w.dropMu.Unlock()
+}
+
+func (w *deskWatchActive) putDragOffer(token string, approvedPaths []string, items []desk.DragSourceItem, now time.Time) {
+	if w == nil || token == "" || len(approvedPaths) == 0 {
+		return
+	}
+	w.dropMu.Lock()
+	defer w.dropMu.Unlock()
+	if w.dropClosed {
+		return
+	}
+	if w.dragOffers == nil {
+		w.dragOffers = map[string]*deskDragOfferEntry{}
+	}
+	w.dragOffers[token] = &deskDragOfferEntry{
+		token:         token,
+		approvedPaths: slices.Clone(approvedPaths),
+		items:         slices.Clone(items),
+		createdAt:     now,
+	}
+	w.dragOrder = append(w.dragOrder, token)
+	for len(w.dragOrder) > deskDragOfferMaxEntries {
+		evict := w.dragOrder[0]
+		w.dragOrder = w.dragOrder[1:]
+		delete(w.dragOffers, evict)
+	}
+}
+
+func (w *deskWatchActive) lookupDragOfferPath(token string, itemIndex int, now time.Time) (string, bool) {
+	if w == nil || token == "" || itemIndex < 0 {
+		return "", false
+	}
+	w.dropMu.Lock()
+	defer w.dropMu.Unlock()
+	if w.dropClosed || w.dragOffers == nil {
+		return "", false
+	}
+	entry, ok := w.dragOffers[token]
+	if !ok || entry == nil {
+		return "", false
+	}
+	if now.Sub(entry.createdAt) > deskDragOfferTTL {
+		delete(w.dragOffers, token)
+		return "", false
+	}
+	if itemIndex >= len(entry.approvedPaths) {
+		return "", false
+	}
+	return entry.approvedPaths[itemIndex], true
+}
+
+func (w *deskWatchActive) setDragResetFn(fn func()) {
+	if w == nil {
+		return
+	}
+	w.dropMu.Lock()
+	w.dragResetFn = fn
+	w.dropMu.Unlock()
+}
+
+func (w *deskWatchActive) resetDragBaseline() {
+	if w == nil {
+		return
+	}
+	w.dropMu.Lock()
+	fn := w.dragResetFn
+	w.dropMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// cancelActiveDrop 在观看流结束或被 Force 抢占时立即中止该会话所有在途的上传/拉取传输并销毁拖拽令牌（SF-3-3）。
 func (w *deskWatchActive) cancelActiveDrop() {
 	if w == nil {
 		return
@@ -64,9 +180,22 @@ func (w *deskWatchActive) cancelActiveDrop() {
 	w.dropClosed = true
 	cancel := w.dropCancel
 	w.dropCancel = nil
+	var pullCancels []context.CancelFunc
+	for _, fn := range w.pullCancels {
+		pullCancels = append(pullCancels, fn)
+	}
+	w.pullCancels = nil
+	w.dragOffers = nil
+	w.dragOrder = nil
+	w.dragResetFn = nil
 	w.dropMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	for _, fn := range pullCancels {
+		if fn != nil {
+			fn()
+		}
 	}
 }
 
@@ -87,6 +216,7 @@ type deskWatchOpenParams struct {
 	HideCursor        bool                 `json:"hideCursor,omitempty"`
 	Audio             bool                 `json:"audio,omitempty"`
 	Clipboard         bool                 `json:"clipboard,omitempty"`
+	DragOut           bool                 `json:"dragOut,omitempty"`
 	ExcludeWindows    []uint32             `json:"excludeWindows,omitempty"`
 	CallerInstanceID  string               `json:"callerInstanceId,omitempty"`
 	CallerFingerprint string               `json:"callerFingerprint,omitempty"`
@@ -114,6 +244,14 @@ type deskWatchReadyEvent struct {
 	Audio          bool   `json:"audio"`
 	Clipboard      bool   `json:"clipboard"`
 	Drop           bool   `json:"drop"`
+	DragOut        bool   `json:"dragOut"`
+}
+
+type deskWatchDragSourceMsg struct {
+	Type        string                `json:"type"` // "drag_source" | "drag_source_clear"
+	Token       string                `json:"token,omitempty"`
+	ChangeCount int64                 `json:"changeCount,omitempty"`
+	Items       []desk.DragSourceItem `json:"items,omitempty"`
 }
 
 // deskWatchClipboardMsg 在 desk.watch.open 受鉴权双向控制流上传输跨机剪贴板条目（绕过 desktopOperation 缓存与配额）。
@@ -391,6 +529,7 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 		d.desk.mu.Unlock()
 	}()
 
+	dragOutEnabled := p.DragOut && (runtime.GOOS == "darwin" || d.desk.dragPB != nil)
 	readyEv := deskWatchReadyEvent{
 		Type:           "ready",
 		WatchID:        watchID,
@@ -411,6 +550,7 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 		Audio:          p.Audio,
 		Clipboard:      p.Clipboard,
 		Drop:           true,
+		DragOut:        dragOutEnabled,
 	}
 	if len(ready.RelayToken) > 0 {
 		readyEv.RelayTokenB64 = base64.StdEncoding.EncodeToString(ready.RelayToken)
@@ -422,6 +562,14 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 		cbSync = desk.NewClipboardSyncer(d.desk.clipboard)
 		// 在发送 ready 首行之前记录剪贴板初始基线，防止 ready 返回后立刻发生的复制被误吞。
 		cbSync.SyncInitial()
+	}
+	var dragWatcher *desk.DragSourceWatcher
+	var dragProbeCh chan struct{}
+	if dragOutEnabled {
+		dragWatcher = desk.NewDragSourceWatcher(d.desk.dragPB)
+		dragWatcher.SyncInitial()
+		active.setDragResetFn(dragWatcher.SyncInitial)
+		dragProbeCh = make(chan struct{}, 1)
 	}
 
 	writeMu.Lock()
@@ -485,6 +633,68 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 		close(cbDone)
 	}
 
+	dragDone := make(chan struct{})
+	if dragWatcher != nil {
+		go func() {
+			defer close(dragDone)
+			tick := time.NewTicker(deskDragSourcePollEvery)
+			defer tick.Stop()
+			checkDrag := func() bool {
+				// 正在注入本机→远端拖拽时跳过检测，防止自身落盘注入回弹成拖出报价。
+				if active.dropActive.Load() {
+					return true
+				}
+				snap, changed := dragWatcher.Poll()
+				if !changed {
+					return true
+				}
+				items, approved := desk.BuildDragSourceOffer(snap.Paths)
+				if len(items) == 0 {
+					if err := writeLine(deskWatchDragSourceMsg{
+						Type:        "drag_source_clear",
+						ChangeCount: snap.ChangeCount,
+					}); err != nil {
+						cancelWatch()
+						return false
+					}
+					return true
+				}
+				var tokRaw [8]byte
+				_, _ = rand.Read(tokRaw[:])
+				token := "drg_" + hex.EncodeToString(tokRaw[:])
+				active.putDragOffer(token, approved, items, time.Now())
+				if err := writeLine(deskWatchDragSourceMsg{
+					Type:        "drag_source",
+					Token:       token,
+					ChangeCount: snap.ChangeCount,
+					Items:       items,
+				}); err != nil {
+					cancelWatch()
+					return false
+				}
+				return true
+			}
+			for {
+				select {
+				case <-watchCtx.Done():
+					return
+				case <-ended:
+					return
+				case <-dragProbeCh:
+					if !checkDrag() {
+						return
+					}
+				case <-tick.C:
+					if !checkDrag() {
+						return
+					}
+				}
+			}
+		}()
+	} else {
+		close(dragDone)
+	}
+
 	// SF-1：复用 rpc.Server 传入的 *bufio.Reader 避免丢弃已预读字节，并在返回前收敛读写双协程。
 	reader := br
 	if reader == nil {
@@ -498,7 +708,7 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 			if err != nil {
 				return
 			}
-			if cbSync == nil || len(line) == 0 {
+			if len(line) == 0 {
 				continue
 			}
 			var msg deskWatchClipboardMsg
@@ -506,7 +716,17 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 				continue
 			}
 			switch msg.Type {
+			case "drag_probe":
+				if dragProbeCh != nil {
+					select {
+					case dragProbeCh <- struct{}{}:
+					default:
+					}
+				}
 			case "clipboard_toggle":
+				if cbSync == nil {
+					continue
+				}
 				if msg.Enabled != nil {
 					on := *msg.Enabled
 					cbEnabled.Store(on)
@@ -516,7 +736,7 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 					}
 				}
 			case "clipboard":
-				if !cbEnabled.Load() || watchCtx.Err() != nil {
+				if cbSync == nil || !cbEnabled.Load() || watchCtx.Err() != nil {
 					continue
 				}
 				select {
@@ -546,6 +766,7 @@ func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn ne
 	cancelWatch()
 	_ = conn.Close()
 	<-cbDone
+	<-dragDone
 	<-peerClosed
 	return nil
 }

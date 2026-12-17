@@ -41,7 +41,8 @@ func (c *Client) Open(ctx context.Context, method string, params, out any) (net.
 		return nil, nil, rpc.Errorf(rpc.CodeReadOnly, "desktop identity required for the remote connection")
 	}
 	if c.Desktop != nil {
-		if method != "terminal.attach" && method != "plugin.subscribe" && method != "plugin.surfaceOpen" && method != "desk.watch.open" {
+		if method != "terminal.attach" && method != "plugin.subscribe" && method != "plugin.surfaceOpen" &&
+			method != "desk.watch.open" && method != "desk.watch.drop" && method != "desk.watch.pull" {
 			return nil, nil, rpc.Errorf(rpc.CodeUnknown, "method %q is not available through the desktop connection", method)
 		}
 		if (method == "plugin.subscribe" || method == "plugin.surfaceOpen") && c.Remote {

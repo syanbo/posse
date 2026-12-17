@@ -50822,3 +50822,69 @@ func DeviceKindIOSSim() string {
 func (msgs Messages) DeviceKindIOSSim() string {
 	return Catalog.Format(msgs.locale, "deviceKindIOSSim", nil)
 }
+
+// DeskViewerPullProgress says "Receiving {count} item(s) · {percent}%"
+// in the language the app shows.
+//
+// Progress text shown while pulling dragged files from remote Mac.
+func DeskViewerPullProgress(count int, percent int) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPullProgress(count, percent) })
+}
+
+// DeskViewerPullProgress says "Receiving {count} item(s) · {percent}%"
+// in the language of msgs.
+//
+// Progress text shown while pulling dragged files from remote Mac.
+func (msgs Messages) DeskViewerPullProgress(count int, percent int) string {
+	return Catalog.Format(msgs.locale, "deskViewerPullProgress", map[string]any{"count": count, "percent": percent})
+}
+
+// DeskViewerPullProgressPaced says "Receiving {count} item(s) · {percent}% (yielding to video)"
+// in the language the app shows.
+//
+// Progress text shown while pulling dragged files under desk link
+// congestion.
+func DeskViewerPullProgressPaced(count int, percent int) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPullProgressPaced(count, percent) })
+}
+
+// DeskViewerPullProgressPaced says "Receiving {count} item(s) · {percent}% (yielding to video)"
+// in the language of msgs.
+//
+// Progress text shown while pulling dragged files under desk link
+// congestion.
+func (msgs Messages) DeskViewerPullProgressPaced(count int, percent int) string {
+	return Catalog.Format(msgs.locale, "deskViewerPullProgressPaced", map[string]any{"count": count, "percent": percent})
+}
+
+// DeskViewerPullDone says "Saved {count} item(s) from remote Mac"
+// in the language the app shows.
+//
+// Toast shown after dragged files were saved from the remote Mac.
+func DeskViewerPullDone(count int) string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPullDone(count) })
+}
+
+// DeskViewerPullDone says "Saved {count} item(s) from remote Mac"
+// in the language of msgs.
+//
+// Toast shown after dragged files were saved from the remote Mac.
+func (msgs Messages) DeskViewerPullDone(count int) string {
+	return Catalog.Format(msgs.locale, "deskViewerPullDone", map[string]any{"count": count})
+}
+
+// DeskViewerPullCancelled says "File drag-out cancelled."
+// in the language the app shows.
+//
+// Notice shown after cancelling an in-flight remote-to-local file drag-out.
+func DeskViewerPullCancelled() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPullCancelled() })
+}
+
+// DeskViewerPullCancelled says "File drag-out cancelled."
+// in the language of msgs.
+//
+// Notice shown after cancelling an in-flight remote-to-local file drag-out.
+func (msgs Messages) DeskViewerPullCancelled() string {
+	return Catalog.Format(msgs.locale, "deskViewerPullCancelled", nil)
+}

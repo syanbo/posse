@@ -88,8 +88,9 @@ type deskState struct {
 	pacer       *desk.CongestionPacer
 	dropDir     string // 仅测试可注入隔离拖拽落盘目录，空时走 ~/Downloads/Posse Drop
 	dropWaiters map[string]chan desk.DropResult
-	watch       *deskWatchActive      // 当前桌面观看端句柄（手机观看时为 nil）
-	clipboard   desk.ClipboardBackend // 仅测试可注入隔离剪贴板后端，nil 时走系统剪贴板
+	watch       *deskWatchActive           // 当前桌面观看端句柄（手机观看时为 nil）
+	clipboard   desk.ClipboardBackend      // 仅测试可注入隔离剪贴板后端，nil 时走系统剪贴板
+	dragPB      desk.DragPasteboardBackend // 仅测试可注入隔离拖拽剪贴板后端，nil 时走系统 NSPasteboardNameDrag
 	// excludeWindows 是本机隐私屏保等需在整屏采集时排除的 CGWindowID，跨重启保留至窗口清除；
 	// sessionExclude 是当前观看会话私有排除列表（如本机环回观看窗），随会话结束/抢占清空。
 	excludeWindows     []uint32

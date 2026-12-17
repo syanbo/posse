@@ -125,7 +125,11 @@ func (d *Daemon) deskWatchDrop(ctx context.Context, raw json.RawMessage, conn ne
 	if !active.dropActive.CompareAndSwap(false, true) {
 		return rpc.Errorf("busy", "another file drop is already in progress")
 	}
-	defer active.dropActive.Store(false)
+	defer func() {
+		// 本机→远端拖拽注入会改写远端 NSPasteboardNameDrag，结束后立即重设基线防止回弹成远端拖出报价。
+		active.resetDragBaseline()
+		active.dropActive.Store(false)
+	}()
 	// SF-3-3：将本次拖拽的取消闭包绑定到活跃观看会话，一旦观看结束或被 Force 抢占立刻中断上传并回滚。
 	if !active.registerDropCancel(func() { cancelDrop(); _ = conn.Close() }) {
 		return rpc.Errorf(rpc.CodeReadOnly, "desktop watch session mismatch or inactive")

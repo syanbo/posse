@@ -15235,5 +15235,22 @@
   "deviceKindIOSUSB": "iPhone (USB)",
   "@deviceKindIOSUSB": { "description": "Subtitle badge in the device menu for a USB-connected physical iOS device." },
   "deviceKindIOSSim": "Simulator",
-  "@deviceKindIOSSim": { "description": "Subtitle badge in the device menu for a local iOS simulator." }
+  "@deviceKindIOSSim": { "description": "Subtitle badge in the device menu for a local iOS simulator." },
+  "deskViewerPullProgress": "Receiving {count} item(s) · {percent}%",
+  "@deskViewerPullProgress": {
+    "description": "Progress text shown while pulling dragged files from remote Mac.",
+    "placeholders": { "count": { "type": "int" }, "percent": { "type": "int" } }
+  },
+  "deskViewerPullProgressPaced": "Receiving {count} item(s) · {percent}% (yielding to video)",
+  "@deskViewerPullProgressPaced": {
+    "description": "Progress text shown while pulling dragged files under desk link congestion.",
+    "placeholders": { "count": { "type": "int" }, "percent": { "type": "int" } }
+  },
+  "deskViewerPullDone": "Saved {count} item(s) from remote Mac",
+  "@deskViewerPullDone": {
+    "description": "Toast shown after dragged files were saved from the remote Mac.",
+    "placeholders": { "count": { "type": "int" } }
+  },
+  "deskViewerPullCancelled": "File drag-out cancelled.",
+  "@deskViewerPullCancelled": { "description": "Notice shown after cancelling an in-flight remote-to-local file drag-out." }
 }

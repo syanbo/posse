@@ -1178,6 +1178,7 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.HandleStream("desk.subscribe", d.deskSubscribe)
 	srv.HandleStream("desk.watch.open", d.deskWatchOpen)
 	srv.HandleStream("desk.watch.drop", d.deskWatchDrop)
+	srv.HandleStream("desk.watch.pull", d.deskWatchPull)
 	srv.Handle("desk.watch.punch", d.deskWatchPunch)
 	srv.Handle("desk.watch.display", d.deskWatchDisplay)
 	srv.Handle("desk.watch.windows", d.deskWatchWindows)

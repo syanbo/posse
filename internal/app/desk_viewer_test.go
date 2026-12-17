@@ -3,6 +3,8 @@ package app
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"image/jpeg"
 	"io"
@@ -780,8 +782,9 @@ func TestDeskViewerWave3DragDropOverlayAndTransfer(t *testing.T) {
 	dw.mu.Lock()
 	dw.ctx = dwCtx
 	dw.watchID = "dw_w3"
-	dw.remoteIdent = rpc.DesktopIdentity{ClientID: "cli-w3", InstanceID: "inst-w3", Epoch: 1}
-	dw.cli = &client.Client{Socket: sockPath}
+	ident := rpc.DesktopIdentity{ClientID: "cli-w3", InstanceID: "inst-w3", Epoch: 1}
+	dw.remoteIdent = ident
+	dw.cli = &client.Client{Socket: sockPath, Desktop: &ident}
 	dw.sessionGen = 1
 	dw.mu.Unlock()
 
@@ -808,5 +811,200 @@ func TestDeskViewerWave3DragDropOverlayAndTransfer(t *testing.T) {
 	}
 	if got := formatRemoteDropDir("/Users/ddt/Downloads/Posse Drop"); got != "~/Downloads/Posse Drop" {
 		t.Fatalf("formatRemoteDropDir = %q", got)
+	}
+}
+
+func TestDeskViewerDragOutPullFileDirAndChecksumRollback(t *testing.T) {
+	owner := &app{viewID: localHostID}
+	dw := &deskViewerWindow{
+		owner:         owner,
+		host:          remote.Host{ID: "h-pull", Name: "M2-Packer", Target: "ddt@172.31.10.6"},
+		rev:           ui.NewSignal(uint64(0)),
+		statsRev:      ui.NewSignal(uint64(0)),
+		noticeRev:     ui.NewSignal(uint64(0)),
+		unlockOpenSig: ui.NewSignal(false),
+		pwdSig:        ui.NewSignal(""),
+		rememberSig:   ui.NewSignal(false),
+		state:         deskViewerStreaming,
+		capDragOut:    true,
+	}
+
+	tt := newTester(func() {
+		owner.deskViewerView(dw)
+	}, 1100, 720)
+	defer tt.Close()
+	tt.SetDark(true)
+	tt.SetScale(2)
+	tt.Frame()
+
+	// 1. 验证拖出进度浮层与拥塞退让提示不挤压顶部工具栏
+	m := appL()
+	dw.mu.Lock()
+	dw.pullBusy = true
+	dw.pullCount = 2
+	dw.pullPercent = 45
+	dw.pullCongestion = desk.CongestionMild
+	dw.mu.Unlock()
+	dw.noticeRev.Set(dw.noticeRev.Peek() + 1)
+	tt.Frame()
+	if !tt.HasText(m.DeskViewerPullProgressPaced(2, 45)) {
+		t.Fatalf("expected paced pull progress %q, texts=%v", m.DeskViewerPullProgressPaced(2, 45), tt.Texts())
+	}
+
+	// 2. 启动模拟 desk.watch.pull 服务端：item 0 单文件、item 1 目录、item 2 校验和损坏
+	sockDir, err := os.MkdirTemp("/tmp", "posse-pull-app-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "s")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	singleBody := []byte("remote-to-local dragged single file payload")
+	singleSum := sha256.Sum256(singleBody)
+	dirBody := []byte("remote-to-local dragged folder child payload")
+	dirSum := sha256.Sum256(dirBody)
+
+	srv := rpc.NewServer()
+	srv.HandleStream("desk.watch.pull", func(_ context.Context, raw json.RawMessage, conn net.Conn, _ *bufio.Reader) error {
+		var p struct {
+			Desktop   *rpc.DesktopIdentity `json:"desktop"`
+			WatchID   string               `json:"watchId"`
+			Token     string               `json:"token"`
+			ItemIndex int                  `json:"itemIndex"`
+		}
+		if err := rpc.Decode(raw, &p); err != nil {
+			return err
+		}
+		if p.Desktop == nil || p.Desktop.ClientID != "cli-pull" || p.WatchID != "dw_pull" || p.Token != "drg_ok" {
+			return rpc.Errorf(rpc.CodeReadOnly, "bad pull auth")
+		}
+		switch p.ItemIndex {
+		case 0:
+			rpc.WriteResult(conn, deskPullReadyResp{
+				PullID:     "pull_0",
+				ChunkSize:  desk.DropChunkSize,
+				IsDir:      false,
+				TopName:    "doc.pdf",
+				TotalBytes: int64(len(singleBody)),
+				Files:      []desk.PullFileMeta{{RelPath: "", Size: int64(len(singleBody))}},
+			})
+			_, _ = conn.Write(singleBody)
+			_ = json.NewEncoder(conn).Encode(deskPullStreamTrailer{Type: "file_done", RelPath: "", SHA256: hex.EncodeToString(singleSum[:])})
+			_ = json.NewEncoder(conn).Encode(deskPullStreamTrailer{Type: "done", BytesSent: int64(len(singleBody))})
+		case 1:
+			rpc.WriteResult(conn, deskPullReadyResp{
+				PullID:     "pull_1",
+				ChunkSize:  desk.DropChunkSize,
+				IsDir:      true,
+				TopName:    "bundle",
+				TotalBytes: int64(len(dirBody)),
+				Files: []desk.PullFileMeta{
+					{RelPath: "nested", IsDir: true},
+					{RelPath: "nested/readme.md", Size: int64(len(dirBody))},
+				},
+			})
+			_, _ = conn.Write(dirBody)
+			_ = json.NewEncoder(conn).Encode(deskPullStreamTrailer{Type: "file_done", RelPath: "nested/readme.md", SHA256: hex.EncodeToString(dirSum[:])})
+			_ = json.NewEncoder(conn).Encode(deskPullStreamTrailer{Type: "done", BytesSent: int64(len(dirBody))})
+		case 2:
+			rpc.WriteResult(conn, deskPullReadyResp{
+				PullID:     "pull_2",
+				ChunkSize:  desk.DropChunkSize,
+				IsDir:      false,
+				TopName:    "bad.bin",
+				TotalBytes: int64(len(singleBody)),
+				Files:      []desk.PullFileMeta{{RelPath: "", Size: int64(len(singleBody))}},
+			})
+			_, _ = conn.Write(singleBody)
+			_ = json.NewEncoder(conn).Encode(deskPullStreamTrailer{
+				Type:    "file_done",
+				RelPath: "",
+				SHA256:  "0000000000000000000000000000000000000000000000000000000000000000",
+			})
+		}
+		return nil
+	})
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	go func() { _ = srv.Serve(srvCtx, ln) }()
+
+	dwCtx, dwCancel := context.WithCancel(context.Background())
+	defer dwCancel()
+	ident := rpc.DesktopIdentity{ClientID: "cli-pull", InstanceID: "inst-pull", Epoch: 1}
+	dw.mu.Lock()
+	dw.ctx = dwCtx
+	dw.watchID = "dw_pull"
+	dw.remoteIdent = ident
+	dw.cli = &client.Client{Socket: sockPath, Desktop: &ident}
+	dw.sessionGen = 1
+	dw.mu.Unlock()
+
+	dstRoot := t.TempDir()
+
+	// 2a. 单文件拖出落地
+	dstFile := filepath.Join(dstRoot, "doc.pdf")
+	if err := dw.handleDragOutPull(context.Background(), deskclient.DragOutPullRequest{
+		BatchID:    1,
+		Token:      "drg_ok",
+		Item:       desk.DragSourceItem{Index: 0, Name: "doc.pdf"},
+		BatchCount: 1,
+		DstPath:    dstFile,
+	}); err != nil {
+		t.Fatalf("handleDragOutPull single: %v", err)
+	}
+	gotSingle, err := os.ReadFile(dstFile)
+	if err != nil || string(gotSingle) != string(singleBody) {
+		t.Fatalf("single dst = (%q, %v)", string(gotSingle), err)
+	}
+
+	// 2b. 目录拖出落地（含接收方预建空占位目录场景）
+	dstDir := filepath.Join(dstRoot, "bundle")
+	if err := os.Mkdir(dstDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := dw.handleDragOutPull(context.Background(), deskclient.DragOutPullRequest{
+		BatchID:    2,
+		Token:      "drg_ok",
+		Item:       desk.DragSourceItem{Index: 1, Name: "bundle", IsDir: true},
+		BatchCount: 1,
+		DstPath:    dstDir,
+	}); err != nil {
+		t.Fatalf("handleDragOutPull dir: %v", err)
+	}
+	gotNested, err := os.ReadFile(filepath.Join(dstDir, "nested", "readme.md"))
+	if err != nil || string(gotNested) != string(dirBody) {
+		t.Fatalf("nested dst = (%q, %v)", string(gotNested), err)
+	}
+
+	// 2c. SHA-256 损坏必须报错且不遗留任何 .posse-pull-* 临时文件
+	badDir := t.TempDir()
+	badDst := filepath.Join(badDir, "bad.bin")
+	if err := dw.handleDragOutPull(context.Background(), deskclient.DragOutPullRequest{
+		BatchID:    3,
+		Token:      "drg_ok",
+		Item:       desk.DragSourceItem{Index: 2, Name: "bad.bin"},
+		BatchCount: 1,
+		DstPath:    badDst,
+	}); err == nil {
+		t.Fatal("expected checksum mismatch error")
+	}
+	leftovers, err := os.ReadDir(badDir)
+	if err != nil || len(leftovers) != 0 {
+		t.Fatalf("expected clean rollback with 0 leftover files, got %v (err=%v)", leftovers, err)
+	}
+
+	// 3. 结果汇总提示
+	dw.handleDragOutResult(1, 2, 2, nil)
+	dw.mu.Lock()
+	gotNotice := dw.noticeText
+	busy := dw.pullBusy
+	dw.mu.Unlock()
+	if busy || gotNotice != m.DeskViewerPullDone(2) {
+		t.Fatalf("handleDragOutResult = (busy=%v, notice=%q), want %q", busy, gotNotice, m.DeskViewerPullDone(2))
 	}
 }

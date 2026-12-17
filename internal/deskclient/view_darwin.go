@@ -9,6 +9,7 @@ import (
 	"structs"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -19,15 +20,19 @@ import (
 
 // NativeViewHandlers 是原生桌面视频视图回传给业务层的输入与交互回调。
 type NativeViewHandlers struct {
-	OnMove       func(x, y uint16)
-	OnButton     func(down bool, button, clicks byte, x, y uint16)
-	OnScroll     func(dx, dy int16)
-	OnKey        func(down bool, hid uint16, mods byte)
-	OnMagnify    func(phase byte, x, y uint16, delta int16)
-	OnPointerHit func() // 点击画面区时收起工具栏非模态浮层（SF-2）
-	OnEscapeTap  func() // 独立线程 CGEventTap 捕获逃生组合键时退出快捷键直通
-	OnDragState  func(active bool, count int, x, y uint16)
-	OnFileDrop   func(paths []string, x, y uint16)
+	OnMove          func(x, y uint16)
+	OnButton        func(down bool, button, clicks byte, x, y uint16)
+	OnScroll        func(dx, dy int16)
+	OnKey           func(down bool, hid uint16, mods byte)
+	OnMagnify       func(phase byte, x, y uint16, delta int16)
+	OnPointerHit    func() // 点击画面区时收起工具栏非模态浮层（SF-2）
+	OnEscapeTap     func() // 独立线程 CGEventTap 捕获逃生组合键时退出快捷键直通
+	OnDragState     func(active bool, count int, x, y uint16)
+	OnFileDrop      func(paths []string, x, y uint16)
+	OnDragOutProbe  func()
+	OnDragOutStart  func(offer desk.DragSourceOffer, lastX, lastY uint16)
+	OnDragOutPull   DragOutPullHandler
+	OnDragOutResult func(batchID uint64, succeeded, total int, firstErr error)
 }
 
 // NativeView 是基于纯 Go + purego 的 macOS 原生远程桌面视频视图：
@@ -61,6 +66,11 @@ type NativeView struct {
 
 	pointerInside  atomic.Bool
 	dragHoverCount atomic.Int32
+	dragOutActive  atomic.Bool
+	dragOutMu      sync.Mutex
+	dragOut        dragOutTracker
+	dragOutQueue   objc.ID
+	dragOutBatches map[uint64]*dragOutBatch
 	cursorMu       sync.Mutex
 	remoteCursor   objc.ID
 	hiddenCursor   objc.ID
@@ -271,7 +281,7 @@ func (a *viewRuntimeAPI) load() error {
 				{Cmd: objc.RegisterName("mouseExited:"), Fn: viewMouseExited},
 				{Cmd: objc.RegisterName("cursorUpdate:"), Fn: viewCursorUpdate},
 				{Cmd: objc.RegisterName("mouseMoved:"), Fn: viewMouseMoved},
-				{Cmd: objc.RegisterName("mouseDragged:"), Fn: viewMouseMoved},
+				{Cmd: objc.RegisterName("mouseDragged:"), Fn: viewMouseDragged},
 				{Cmd: objc.RegisterName("rightMouseDragged:"), Fn: viewMouseMoved},
 				{Cmd: objc.RegisterName("otherMouseDragged:"), Fn: viewMouseMoved},
 				{Cmd: objc.RegisterName("mouseDown:"), Fn: viewMouseDown},
@@ -471,6 +481,7 @@ func (nv *NativeView) Close() {
 	nv.pointerInside.Store(false)
 	nv.passthrough.Store(false)
 	nv.stopEventTap()
+	nv.closeDragOut()
 	nv.releaseAllHeld()
 
 	wasInside := nv.pointerInside.Swap(false)
@@ -544,6 +555,10 @@ func (nv *NativeView) eventNormPoint(ev objc.ID) (uint16, uint16, bool) {
 }
 
 func (nv *NativeView) releaseAllHeld() {
+	nv.dragOutMu.Lock()
+	nv.dragOut.OnLeftUp()
+	nv.dragOutMu.Unlock()
+
 	nv.mu.Lock()
 	keys := make([]uint16, 0, len(nv.heldKeys))
 	for k := range nv.heldKeys {
@@ -666,10 +681,49 @@ func viewMouseMoved(self objc.ID, _ objc.SEL, ev objc.ID) {
 	nv.handlers.OnMove(nx, ny)
 }
 
+func viewMouseDragged(self objc.ID, _ objc.SEL, ev objc.ID) {
+	nv := lookupView(self)
+	if nv == nil {
+		return
+	}
+	if nv.handlers.OnDragOutPull != nil && !nv.dragOutActive.Load() {
+		loc := vAPI.locInWin(ev, objc.RegisterName("locationInWindow"))
+		pt := vAPI.convertPt(nv.view, objc.RegisterName("convertPoint:fromView:"), loc, 0)
+		b := nv.viewBounds()
+		nv.dragOutMu.Lock()
+		wantProbe, trigger := nv.dragOut.OnDragged(pt.X, pt.Y, b.Size.W, b.Size.H, time.Now())
+		nv.dragOutMu.Unlock()
+		if wantProbe && nv.handlers.OnDragOutProbe != nil {
+			go nv.handlers.OnDragOutProbe()
+		}
+		if trigger != nil && nv.beginLocalDragOut(self, ev, pt, trigger) {
+			return
+		}
+	}
+	if nv.handlers.OnMove == nil {
+		return
+	}
+	nx, ny, _ := nv.eventNormPoint(ev)
+	nv.handlers.OnMove(nx, ny)
+}
+
 func handleMouseBtn(self objc.ID, ev objc.ID, down bool, btn byte) {
 	nv := lookupView(self)
 	if nv == nil {
 		return
+	}
+	if btn == desk.ButtonLeft {
+		if down {
+			loc := vAPI.locInWin(ev, objc.RegisterName("locationInWindow"))
+			pt := vAPI.convertPt(nv.view, objc.RegisterName("convertPoint:fromView:"), loc, 0)
+			nv.dragOutMu.Lock()
+			nv.dragOut.OnLeftDown(pt.X, pt.Y)
+			nv.dragOutMu.Unlock()
+		} else {
+			nv.dragOutMu.Lock()
+			nv.dragOut.OnLeftUp()
+			nv.dragOutMu.Unlock()
+		}
 	}
 	if down {
 		if win := vAPI.getPtr(self, objc.RegisterName("window")); win != 0 {
@@ -910,7 +964,7 @@ func extractDraggedFilePaths(sender objc.ID) []string {
 
 func viewDraggingEntered(self objc.ID, _ objc.SEL, sender objc.ID) uint64 {
 	nv := lookupView(self)
-	if nv == nil || nv.handlers.OnFileDrop == nil {
+	if nv == nil || nv.handlers.OnFileDrop == nil || nv.dragOutActive.Load() {
 		return 0
 	}
 	paths := extractDraggedFilePaths(sender)
@@ -928,7 +982,7 @@ func viewDraggingEntered(self objc.ID, _ objc.SEL, sender objc.ID) uint64 {
 
 func viewDraggingUpdated(self objc.ID, _ objc.SEL, sender objc.ID) uint64 {
 	nv := lookupView(self)
-	if nv == nil || nv.handlers.OnFileDrop == nil {
+	if nv == nil || nv.handlers.OnFileDrop == nil || nv.dragOutActive.Load() {
 		return 0
 	}
 	n := int(nv.dragHoverCount.Load())
@@ -949,7 +1003,7 @@ func viewDraggingExited(self objc.ID, _ objc.SEL, _ objc.ID) {
 
 func viewPerformDragOperation(self objc.ID, _ objc.SEL, sender objc.ID) bool {
 	nv := lookupView(self)
-	if nv == nil || nv.handlers.OnFileDrop == nil {
+	if nv == nil || nv.handlers.OnFileDrop == nil || nv.dragOutActive.Load() {
 		return false
 	}
 	nv.dragHoverCount.Store(0)

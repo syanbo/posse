@@ -22,25 +22,34 @@ type darwinClipboardAPI struct {
 	clsNSString         objc.ID
 	clsNSData           objc.ID
 	clsNSBitmapImageRep objc.ID
+	clsNSURL            objc.ID
+	dragPasteboardName  objc.ID
 
-	selGeneralPasteboard objc.SEL
-	selUniquePasteboard  objc.SEL
-	selReleaseGlobally   objc.SEL
-	selChangeCount       objc.SEL
-	selClearContents     objc.SEL
-	selTypes             objc.SEL
-	selCount             objc.SEL
-	selObjectAtIndex     objc.SEL
-	selUTF8String        objc.SEL
-	selStringUTF8        objc.SEL
-	selDataForType       objc.SEL
-	selSetDataForType    objc.SEL
-	selDataWithBytes     objc.SEL
-	selDataEmpty         objc.SEL
-	selLength            objc.SEL
-	selBytes             objc.SEL
-	selImageRepWithData  objc.SEL
-	selRepUsingType      objc.SEL
+	selGeneralPasteboard   objc.SEL
+	selPasteboardWithName  objc.SEL
+	selUniquePasteboard    objc.SEL
+	selReleaseGlobally     objc.SEL
+	selChangeCount         objc.SEL
+	selClearContents       objc.SEL
+	selTypes               objc.SEL
+	selPasteboardItems     objc.SEL
+	selCount               objc.SEL
+	selObjectAtIndex       objc.SEL
+	selUTF8String          objc.SEL
+	selStringUTF8          objc.SEL
+	selDataForType         objc.SEL
+	selStringForType       objc.SEL
+	selPropertyListForType objc.SEL
+	selSetDataForType      objc.SEL
+	selDataWithBytes       objc.SEL
+	selDataEmpty           objc.SEL
+	selLength              objc.SEL
+	selBytes               objc.SEL
+	selImageRepWithData    objc.SEL
+	selRepUsingType        objc.SEL
+	selURLWithString       objc.SEL
+	selFilePathURL         objc.SEL
+	selPath                objc.SEL
 
 	send0       func(objc.ID, objc.SEL) objc.ID
 	sendVoid    func(objc.ID, objc.SEL)
@@ -73,7 +82,7 @@ func loadDarwinClipboardAPI() bool {
 	pbAPI.once.Do(func() {
 		objcLib, err1 := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 		_, err2 := purego.Dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
-		_, err3 := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		appKitLib, err3 := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 		sysLib, err4 := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
 			return
@@ -102,20 +111,28 @@ func loadDarwinClipboardAPI() bool {
 		a.clsNSString = objc.ID(objc.GetClass("NSString"))
 		a.clsNSData = objc.ID(objc.GetClass("NSData"))
 		a.clsNSBitmapImageRep = objc.ID(objc.GetClass("NSBitmapImageRep"))
+		a.clsNSURL = objc.ID(objc.GetClass("NSURL"))
 		if a.clsNSPasteboard == 0 || a.clsNSString == 0 || a.clsNSData == 0 {
 			return
 		}
+		if sym, serr := purego.Dlsym(appKitLib, "NSPasteboardNameDrag"); serr == nil && sym != 0 {
+			a.dragPasteboardName = objc.ID(readWord(sym))
+		}
 		a.selGeneralPasteboard = objc.RegisterName("generalPasteboard")
+		a.selPasteboardWithName = objc.RegisterName("pasteboardWithName:")
 		a.selUniquePasteboard = objc.RegisterName("pasteboardWithUniqueName")
 		a.selReleaseGlobally = objc.RegisterName("releaseGlobally")
 		a.selChangeCount = objc.RegisterName("changeCount")
 		a.selClearContents = objc.RegisterName("clearContents")
 		a.selTypes = objc.RegisterName("types")
+		a.selPasteboardItems = objc.RegisterName("pasteboardItems")
 		a.selCount = objc.RegisterName("count")
 		a.selObjectAtIndex = objc.RegisterName("objectAtIndex:")
 		a.selUTF8String = objc.RegisterName("UTF8String")
 		a.selStringUTF8 = objc.RegisterName("stringWithUTF8String:")
 		a.selDataForType = objc.RegisterName("dataForType:")
+		a.selStringForType = objc.RegisterName("stringForType:")
+		a.selPropertyListForType = objc.RegisterName("propertyListForType:")
 		a.selSetDataForType = objc.RegisterName("setData:forType:")
 		a.selDataWithBytes = objc.RegisterName("dataWithBytes:length:")
 		a.selDataEmpty = objc.RegisterName("data")
@@ -123,6 +140,9 @@ func loadDarwinClipboardAPI() bool {
 		a.selBytes = objc.RegisterName("bytes")
 		a.selImageRepWithData = objc.RegisterName("imageRepWithData:")
 		a.selRepUsingType = objc.RegisterName("representationUsingType:properties:")
+		a.selURLWithString = objc.RegisterName("URLWithString:")
+		a.selFilePathURL = objc.RegisterName("filePathURL")
+		a.selPath = objc.RegisterName("path")
 		a.ok = true
 	})
 	return pbAPI.ok
@@ -135,6 +155,10 @@ func (a *darwinClipboardAPI) nsStr(s string) objc.ID {
 }
 
 func (a *darwinClipboardAPI) goStr(ns objc.ID) string {
+	return a.goStrMax(ns, 512)
+}
+
+func (a *darwinClipboardAPI) goStrMax(ns objc.ID, limit int) string {
 	if ns == 0 {
 		return ""
 	}
@@ -144,7 +168,7 @@ func (a *darwinClipboardAPI) goStr(ns objc.ID) string {
 	}
 	// C 字符串以 NUL 结尾
 	var n int
-	for n < 512 {
+	for n < limit {
 		if *(*byte)(unsafe.Add(p, n)) == 0 {
 			break
 		}

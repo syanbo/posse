@@ -75,19 +75,23 @@ type deskWatchReady struct {
 	Audio          bool   `json:"audio"`
 	Clipboard      bool   `json:"clipboard"`
 	Drop           bool   `json:"drop"`
+	DragOut        bool   `json:"dragOut"`
 }
 
 type deskWatchStreamEvent struct {
-	Type     string         `json:"type"`
-	State    string         `json:"state,omitempty"`
-	Reason   string         `json:"reason,omitempty"`
-	Current  uint32         `json:"current,omitempty"`
-	Displays []desk.Display `json:"displays,omitempty"`
-	Window   *desk.Window   `json:"window,omitempty"`
-	Gone     bool           `json:"gone,omitempty"`
-	MIME     string         `json:"mime,omitempty"`
-	DataB64  string         `json:"dataB64,omitempty"`
-	Hash     string         `json:"hash,omitempty"`
+	Type        string                `json:"type"`
+	State       string                `json:"state,omitempty"`
+	Reason      string                `json:"reason,omitempty"`
+	Current     uint32                `json:"current,omitempty"`
+	Displays    []desk.Display        `json:"displays,omitempty"`
+	Window      *desk.Window          `json:"window,omitempty"`
+	Gone        bool                  `json:"gone,omitempty"`
+	MIME        string                `json:"mime,omitempty"`
+	DataB64     string                `json:"dataB64,omitempty"`
+	Hash        string                `json:"hash,omitempty"`
+	Token       string                `json:"token,omitempty"`
+	ChangeCount int64                 `json:"changeCount,omitempty"`
+	Items       []desk.DragSourceItem `json:"items,omitempty"`
 }
 
 const (
@@ -184,12 +188,17 @@ type deskViewerWindow struct {
 	capAudio          bool
 	capClipboard      bool
 	capDrop           bool
+	capDragOut        bool
 	dropHoverCount    int
 	dropBusy          bool
 	dropCount         int
 	dropPercent       int
 	dropCongestion    desk.CongestionLevel
 	dropCancel        context.CancelFunc
+	pullBusy          bool
+	pullCount         int
+	pullPercent       int
+	pullCongestion    desk.CongestionLevel
 	passthrough       bool
 	sessionGen        uint64
 }
@@ -585,6 +594,7 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 		"hideCursor":  true,
 		"audio":       true,
 		"clipboard":   !loopback,
+		"dragOut":     !loopback,
 	}
 	if localInstanceID != "" {
 		params["callerInstanceId"] = localInstanceID
@@ -680,6 +690,7 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	dw.capAudio = ready.Audio
 	dw.capClipboard = ready.Clipboard
 	dw.capDrop = ready.Drop
+	dw.capDragOut = ready.DragOut
 	dw.mu.Unlock()
 
 	// NH-4：向本机 daemon 登记当前正在主动观看的目标节点标识，供远端反向发起 desk.watch.open 时检测环回；退出时对称注销。
@@ -1003,6 +1014,24 @@ func (dw *deskViewerWindow) readStreamEvents(ctx context.Context, gen uint64, br
 				}
 			}
 			continue
+		case "drag_source":
+			nv := dw.nativeView
+			dw.mu.Unlock()
+			if nv != nil && ev.Token != "" && len(ev.Items) > 0 {
+				nv.SetRemoteDragOffer(&desk.DragSourceOffer{
+					Token:       ev.Token,
+					ChangeCount: ev.ChangeCount,
+					Items:       ev.Items,
+				})
+			}
+			continue
+		case "drag_source_clear":
+			nv := dw.nativeView
+			dw.mu.Unlock()
+			if nv != nil {
+				nv.SetRemoteDragOffer(nil)
+			}
+			continue
 		case "end":
 			if ev.Reason == "taken_over" {
 				dw.state = deskViewerTakenOver
@@ -1077,6 +1106,18 @@ func (dw *deskViewerWindow) ensureNativeView() (*deskclient.NativeView, uint32, 
 			OnFileDrop: func(paths []string, x, y uint16) {
 				dw.handleFileDrop(paths, x, y)
 			},
+			OnDragOutProbe: func() {
+				dw.sendDragOutProbe()
+			},
+			OnDragOutStart: func(offer desk.DragSourceOffer, lastX, lastY uint16) {
+				dw.handleDragOutStart(offer, lastX, lastY)
+			},
+			OnDragOutPull: func(ctx context.Context, req deskclient.DragOutPullRequest) error {
+				return dw.handleDragOutPull(ctx, req)
+			},
+			OnDragOutResult: func(batchID uint64, succeeded, total int, firstErr error) {
+				dw.handleDragOutResult(batchID, succeeded, total, firstErr)
+			},
 		})
 		ch <- res{nv: nv, err: err}
 	}
@@ -1130,15 +1171,23 @@ func (dw *deskViewerWindow) stopStreamOnly() chan struct{} {
 	dw.mu.Lock()
 	cancel := dw.cancel
 	dropCancel := dw.dropCancel
+	nv := dw.nativeView
 	conn := dw.streamConn
 	done := dw.loopDone
 	dw.cancel = nil
 	dw.dropCancel = nil
 	dw.dropBusy = false
 	dw.dropHoverCount = 0
+	dw.pullBusy = false
+	dw.pullPercent = 0
+	dw.pullCongestion = desk.CongestionNone
 	dw.streamConn = nil
 	dw.loopDone = nil
 	dw.mu.Unlock()
+	if nv != nil {
+		nv.SetRemoteDragOffer(nil)
+		nv.CancelDragOut()
+	}
 	if dropCancel != nil {
 		dropCancel()
 	}
@@ -2148,8 +2197,12 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 			dropCount := dw.dropCount
 			dropPct := dw.dropPercent
 			dropCong := dw.dropCongestion
+			pullBusy := dw.pullBusy
+			pullCount := dw.pullCount
+			pullPct := dw.pullPercent
+			pullCong := dw.pullCongestion
 			dw.mu.Unlock()
-			if noticeMsg == "" && dropHover == 0 && !dropBusy {
+			if noticeMsg == "" && dropHover == 0 && !dropBusy && !pullBusy {
 				return
 			}
 			m := L()
@@ -2193,6 +2246,26 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 					).Children(func() {
 						smallText(progText, style.Palette.Text, style.Shrink(1), style.MinWidth(0))
 						pressable(textButton(m.CommonCancel())).OnClick(dw.cancelActiveDrop)
+					})
+					return
+				}
+				if pullBusy {
+					progText := m.DeskViewerPullProgress(pullCount, pullPct)
+					if pullCong >= desk.CongestionMild {
+						progText = m.DeskViewerPullProgressPaced(pullCount, pullPct)
+					}
+					ui.Row().Style(
+						style.Padding(6, 12),
+						style.Gap(8),
+						style.Align(style.Center),
+						style.Radius(rControl),
+						style.Background(pal.band),
+						style.BorderWidth(hairline),
+						style.BorderColor(pal.line),
+						style.MaxWidth(sz(560)),
+					).Children(func() {
+						smallText(progText, style.Palette.Text, style.Shrink(1), style.MinWidth(0))
+						pressable(textButton(m.CommonCancel())).OnClick(dw.cancelActivePull)
 					})
 					return
 				}

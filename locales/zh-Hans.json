@@ -3064,5 +3064,9 @@
   "deviceSimCert": "抓包根证书",
   "deviceSimInstallCert": "安装根证书…",
   "deviceKindIOSUSB": "USB 真机",
-  "deviceKindIOSSim": "模拟器"
+  "deviceKindIOSSim": "模拟器",
+  "deskViewerPullProgress": "正在从远端拖出 {count} 项 · {percent}%",
+  "deskViewerPullProgressPaced": "正在从远端拖出 {count} 项 · {percent}%（已为画面退让带宽）",
+  "deskViewerPullDone": "已从远端拖出 {count} 项到本机",
+  "deskViewerPullCancelled": "已取消远端文件拖出。"
 }
