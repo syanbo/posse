@@ -48907,6 +48907,86 @@ func (msgs Messages) DeskViewerPassthroughTooltip() string {
 	return Catalog.Format(msgs.locale, "deskViewerPassthroughTooltip", nil)
 }
 
+// DeskViewerAudioMute says "Mute Remote Audio"
+// in the language the app shows.
+//
+// Toolbar button tooltip to mute remote Mac system audio.
+func DeskViewerAudioMute() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerAudioMute() })
+}
+
+// DeskViewerAudioMute says "Mute Remote Audio"
+// in the language of msgs.
+//
+// Toolbar button tooltip to mute remote Mac system audio.
+func (msgs Messages) DeskViewerAudioMute() string {
+	return Catalog.Format(msgs.locale, "deskViewerAudioMute", nil)
+}
+
+// DeskViewerAudioUnmute says "Unmute Remote Audio"
+// in the language the app shows.
+//
+// Toolbar button tooltip to unmute remote Mac system audio.
+func DeskViewerAudioUnmute() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerAudioUnmute() })
+}
+
+// DeskViewerAudioUnmute says "Unmute Remote Audio"
+// in the language of msgs.
+//
+// Toolbar button tooltip to unmute remote Mac system audio.
+func (msgs Messages) DeskViewerAudioUnmute() string {
+	return Catalog.Format(msgs.locale, "deskViewerAudioUnmute", nil)
+}
+
+// DeskViewerClipboardSync says "Clipboard Sync"
+// in the language the app shows.
+//
+// Toolbar button label for bidirectional clipboard synchronization.
+func DeskViewerClipboardSync() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerClipboardSync() })
+}
+
+// DeskViewerClipboardSync says "Clipboard Sync"
+// in the language of msgs.
+//
+// Toolbar button label for bidirectional clipboard synchronization.
+func (msgs Messages) DeskViewerClipboardSync() string {
+	return Catalog.Format(msgs.locale, "deskViewerClipboardSync", nil)
+}
+
+// DeskViewerClipboardOnTooltip says "Bidirectional clipboard sync enabled (click to pause)"
+// in the language the app shows.
+//
+// Tooltip when bidirectional clipboard sync is active.
+func DeskViewerClipboardOnTooltip() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerClipboardOnTooltip() })
+}
+
+// DeskViewerClipboardOnTooltip says "Bidirectional clipboard sync enabled (click to pause)"
+// in the language of msgs.
+//
+// Tooltip when bidirectional clipboard sync is active.
+func (msgs Messages) DeskViewerClipboardOnTooltip() string {
+	return Catalog.Format(msgs.locale, "deskViewerClipboardOnTooltip", nil)
+}
+
+// DeskViewerClipboardOffTooltip says "Bidirectional clipboard sync paused (click to resume)"
+// in the language the app shows.
+//
+// Tooltip when bidirectional clipboard sync is paused.
+func DeskViewerClipboardOffTooltip() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerClipboardOffTooltip() })
+}
+
+// DeskViewerClipboardOffTooltip says "Bidirectional clipboard sync paused (click to resume)"
+// in the language of msgs.
+//
+// Tooltip when bidirectional clipboard sync is paused.
+func (msgs Messages) DeskViewerClipboardOffTooltip() string {
+	return Catalog.Format(msgs.locale, "deskViewerClipboardOffTooltip", nil)
+}
+
 // DeskViewerPassthroughNeedPerm says "Grant Accessibility permission to Posse on this Mac to enable system shortcut passthrough."
 // in the language the app shows.
 //

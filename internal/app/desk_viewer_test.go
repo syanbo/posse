@@ -574,3 +574,70 @@ func TestDeskViewerPasswordRememberAndOneClickUnlock(t *testing.T) {
 		t.Fatalf("expected forgotten notice toast, texts=%v", tt.Texts())
 	}
 }
+
+// TestDeskViewerWave2BToolbarControls 验证音频静音与双向剪贴板同步顶栏开关交互及零抖动渲染。
+func TestDeskViewerWave2BToolbarControls(t *testing.T) {
+	owner := &app{viewID: localHostID}
+	dw := &deskViewerWindow{
+		owner:         owner,
+		host:          remote.Host{ID: "mac-w2b", Name: "M2-Packer", Target: "ddt@172.31.10.6"},
+		rev:           ui.NewSignal(uint64(0)),
+		statsRev:      ui.NewSignal(uint64(0)),
+		noticeRev:     ui.NewSignal(uint64(0)),
+		unlockOpenSig: ui.NewSignal(false),
+		pwdSig:        ui.NewSignal(""),
+		rememberSig:   ui.NewSignal(false),
+		state:         deskViewerStreaming,
+		capFPS:        true,
+		capRes:        true,
+		capCursor:     true,
+		capAudio:      true,
+		capClipboard:  true,
+		stats:         deskclient.ClientStats{Route: "direct", RTTMs: 5, FPS: 60},
+	}
+	dw.clipboardOn.Store(true)
+
+	tt := newTester(func() {
+		owner.deskViewerView(dw)
+	}, 1100, 680)
+	defer tt.Close()
+	tt.SetDark(true)
+	tt.SetScale(2)
+	tt.Frame()
+
+	m := appL()
+	if err := tt.Click(m.DeskViewerAudioMute()); err != nil {
+		t.Fatalf("click audio mute: %v", err)
+	}
+	dw.rev.Set(dw.rev.Peek() + 1)
+	tt.Frame()
+	if !dw.audioMuted.Load() {
+		t.Fatal("expected audioMuted == true after click")
+	}
+	if _, ok := tt.Find(m.DeskViewerAudioUnmute()); !ok {
+		t.Fatal("expected unmute button after muting")
+	}
+
+	if err := tt.Click(m.DeskViewerClipboardSync()); err != nil {
+		t.Fatalf("click clipboard sync toggle: %v", err)
+	}
+	dw.rev.Set(dw.rev.Peek() + 1)
+	tt.Frame()
+	if dw.clipboardOn.Load() {
+		t.Fatal("expected clipboard sync paused after click")
+	}
+
+	// 恢复开启态并输出顶栏验收截图
+	dw.audioMuted.Store(false)
+	dw.clipboardOn.Store(true)
+	dw.rev.Set(dw.rev.Peek() + 1)
+	tt.Frame()
+	if shotDir := os.Getenv("POSSE_SAVE_DESK_SHOTS"); shotDir != "" {
+		if img := tt.Image(); img != nil {
+			if f, err := os.Create(filepath.Join(shotDir, "qa-wave2b-toolbar.jpg")); err == nil {
+				_ = jpeg.Encode(f, img, &jpeg.Options{Quality: 86})
+				_ = f.Close()
+			}
+		}
+	}
+}

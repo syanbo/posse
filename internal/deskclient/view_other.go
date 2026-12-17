@@ -2,7 +2,11 @@
 
 package deskclient
 
-import "errors"
+import (
+	"errors"
+
+	"posse/internal/desk"
+)
 
 type NativeViewHandlers struct {
 	OnMove       func(x, y uint16)
@@ -20,14 +24,15 @@ func NewNativeView(NativeViewHandlers) (*NativeView, error) {
 	return nil, errors.New("deskclient: native viewer only supported on macOS")
 }
 
-func (*NativeView) NativeView() uintptr      { return 0 }
-func (*NativeView) DisplayLayer() uintptr    { return 0 }
-func (*NativeView) SetVideoSize(int, int)    {}
-func (*NativeView) WindowNumber() uint32     { return 0 }
-func (*NativeView) SetPassthrough(bool) bool { return false }
-func (*NativeView) PassthroughEnabled() bool { return false }
-func (*NativeView) SetWindowKey(bool)        {}
-func (*NativeView) Close()                   {}
+func (*NativeView) NativeView() uintptr              { return 0 }
+func (*NativeView) DisplayLayer() uintptr            { return 0 }
+func (*NativeView) SetVideoSize(int, int)            {}
+func (*NativeView) WindowNumber() uint32             { return 0 }
+func (*NativeView) SetPassthrough(bool) bool         { return false }
+func (*NativeView) PassthroughEnabled() bool         { return false }
+func (*NativeView) SetWindowKey(bool)                {}
+func (*NativeView) SetRemoteCursor(desk.CursorShape) {}
+func (*NativeView) Close()                           {}
 
 type VideoDecoder struct{}
 

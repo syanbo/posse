@@ -56,6 +56,11 @@ type NativeView struct {
 	tapStop      atomic.Bool
 	tapDone      chan struct{}
 	tapCancel    func()
+
+	pointerInside atomic.Bool
+	cursorMu      sync.Mutex
+	remoteCursor  objc.ID
+	cursorCache   map[uint32]objc.ID
 }
 
 type nsPoint struct {
@@ -83,6 +88,9 @@ type viewRuntimeAPI struct {
 	clsEvent     objc.ID
 	clsString    objc.ID
 	clsTrackArea objc.ID
+	clsCursor    objc.ID
+	clsImage     objc.ID
+	clsData      objc.ID
 
 	msgSend     uintptr
 	poolPush    func() unsafe.Pointer
@@ -90,6 +98,7 @@ type viewRuntimeAPI struct {
 	alloc       func(objc.ID, objc.SEL) objc.ID
 	init        func(objc.ID, objc.SEL) objc.ID
 	release     func(objc.ID, objc.SEL)
+	voidCall    func(objc.ID, objc.SEL)
 	setBool     func(objc.ID, objc.SEL, bool)
 	setPtr      func(objc.ID, objc.SEL, uintptr)
 	getPtr      func(objc.ID, objc.SEL) objc.ID
@@ -98,6 +107,8 @@ type viewRuntimeAPI struct {
 	getU64      func(objc.ID, objc.SEL) uint64
 	getF64      func(objc.ID, objc.SEL) float64
 	nsStrUTF8   func(objc.ID, objc.SEL, unsafe.Pointer) objc.ID
+	dataBytes   func(objc.ID, objc.SEL, unsafe.Pointer, uintptr) objc.ID
+	initWithObj func(objc.ID, objc.SEL, objc.ID) objc.ID
 	convertPt   func(objc.ID, objc.SEL, nsPoint, objc.ID) nsPoint
 	locInWin    func(objc.ID, objc.SEL) nsPoint
 	addMonitor  func(objc.ID, objc.SEL, uint64, uintptr) objc.ID
@@ -174,6 +185,7 @@ func (a *viewRuntimeAPI) load() error {
 		purego.RegisterFunc(&a.alloc, sendAddr)
 		purego.RegisterFunc(&a.init, sendAddr)
 		purego.RegisterFunc(&a.release, sendAddr)
+		purego.RegisterFunc(&a.voidCall, sendAddr)
 		purego.RegisterFunc(&a.setBool, sendAddr)
 		purego.RegisterFunc(&a.setPtr, sendAddr)
 		purego.RegisterFunc(&a.getPtr, sendAddr)
@@ -182,6 +194,8 @@ func (a *viewRuntimeAPI) load() error {
 		purego.RegisterFunc(&a.getU64, sendAddr)
 		purego.RegisterFunc(&a.getF64, sendAddr)
 		purego.RegisterFunc(&a.nsStrUTF8, sendAddr)
+		purego.RegisterFunc(&a.dataBytes, sendAddr)
+		purego.RegisterFunc(&a.initWithObj, sendAddr)
 		purego.RegisterFunc(&a.convertPt, sendAddr)
 		purego.RegisterFunc(&a.locInWin, sendAddr)
 		purego.RegisterFunc(&a.addMonitor, sendAddr)
@@ -220,6 +234,9 @@ func (a *viewRuntimeAPI) load() error {
 		a.clsEvent = objc.ID(objc.GetClass("NSEvent"))
 		a.clsString = objc.ID(objc.GetClass("NSString"))
 		a.clsTrackArea = objc.ID(objc.GetClass("NSTrackingArea"))
+		a.clsCursor = objc.ID(objc.GetClass("NSCursor"))
+		a.clsImage = objc.ID(objc.GetClass("NSImage"))
+		a.clsData = objc.ID(objc.GetClass("NSData"))
 		if a.clsLayer == 0 {
 			a.err = errors.New("deskclient: AVSampleBufferDisplayLayer class unavailable")
 			return
@@ -236,6 +253,9 @@ func (a *viewRuntimeAPI) load() error {
 				{Cmd: objc.RegisterName("acceptsFirstMouse:"), Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) bool { return true }},
 				{Cmd: objc.RegisterName("becomeFirstResponder"), Fn: viewBecomeFirstResponder},
 				{Cmd: objc.RegisterName("resignFirstResponder"), Fn: viewResignFirstResponder},
+				{Cmd: objc.RegisterName("mouseEntered:"), Fn: viewMouseEntered},
+				{Cmd: objc.RegisterName("mouseExited:"), Fn: viewMouseExited},
+				{Cmd: objc.RegisterName("cursorUpdate:"), Fn: viewCursorUpdate},
 				{Cmd: objc.RegisterName("mouseMoved:"), Fn: viewMouseMoved},
 				{Cmd: objc.RegisterName("mouseDragged:"), Fn: viewMouseMoved},
 				{Cmd: objc.RegisterName("rightMouseDragged:"), Fn: viewMouseMoved},
@@ -273,6 +293,7 @@ func NewNativeView(h NativeViewHandlers) (*NativeView, error) {
 		handlers:    h,
 		heldKeys:    map[uint16]bool{},
 		heldButtons: map[byte]bool{},
+		cursorCache: map[uint32]objc.ID{},
 	}
 	vAPI.withPool(func() {
 		v := vAPI.init(vAPI.alloc(objc.ID(vAPI.viewClass), objc.RegisterName("alloc")), objc.RegisterName("init"))
@@ -285,10 +306,10 @@ func NewNativeView(h NativeViewHandlers) (*NativeView, error) {
 		vAPI.setPtr(v, objc.RegisterName("setLayer:"), uintptr(layer))
 		vAPI.setBool(v, objc.RegisterName("setWantsLayer:"), true)
 
-		// MF-2：注册 NSTrackingArea（MouseMoved | ActiveInKeyWindow | InVisibleRect），
-		// 确保不按住鼠标键移动光标时也能稳定收到 mouseMoved: 事件。
+		// MF-2 + Wave 2B：注册 NSTrackingArea（MouseEnteredAndExited | MouseMoved | CursorUpdate | ActiveInKeyWindow | InVisibleRect），
+		// 确保移动光标能稳定收到 mouseMoved:，且 0 延迟本地光标能在进入/移动/离开视频区时即时切换与还原。
 		if vAPI.clsTrackArea != 0 {
-			const trackOpts = uint64(0x02 | 0x20 | 0x200)
+			const trackOpts = uint64(0x01 | 0x02 | 0x04 | 0x20 | 0x200)
 			ta := vAPI.alloc(vAPI.clsTrackArea, objc.RegisterName("alloc"))
 			ta = objc.Send[objc.ID](ta, objc.RegisterName("initWithRect:options:owner:userInfo:"), nsRect{}, trackOpts, v, objc.ID(0))
 			if ta != 0 {
@@ -417,9 +438,16 @@ func (nv *NativeView) Close() {
 
 	nv.focused.Store(false)
 	nv.windowKey.Store(false)
+	nv.pointerInside.Store(false)
 	nv.passthrough.Store(false)
 	nv.stopEventTap()
 	nv.releaseAllHeld()
+
+	nv.cursorMu.Lock()
+	cachedCursors := nv.cursorCache
+	nv.cursorCache = nil
+	nv.remoteCursor = 0
+	nv.cursorMu.Unlock()
 
 	viewsMu.Lock()
 	delete(viewsByID, v)
@@ -429,6 +457,11 @@ func (nv *NativeView) Close() {
 	tapMu.Unlock()
 
 	vAPI.withPool(func() {
+		for _, cur := range cachedCursors {
+			if cur != 0 {
+				vAPI.release(cur, objc.RegisterName("release"))
+			}
+		}
 		if mon != 0 {
 			vAPI.remMonitor(vAPI.clsEvent, objc.RegisterName("removeMonitor:"), mon)
 		}
@@ -882,4 +915,143 @@ func cgEventTapProc(_ uintptr, typ uint32, event uintptr, userInfo uintptr) uint
 		return 0
 	}
 	return event
+}
+
+func standardNSCursor(stdID byte) objc.ID {
+	if vAPI.clsCursor == 0 {
+		return 0
+	}
+	var selName string
+	switch stdID {
+	case desk.CursorStdIBeam:
+		selName = "IBeamCursor"
+	case desk.CursorStdPointingHand:
+		selName = "pointingHandCursor"
+	case desk.CursorStdOpenHand:
+		selName = "openHandCursor"
+	case desk.CursorStdClosedHand:
+		selName = "closedHandCursor"
+	case desk.CursorStdCrosshair:
+		selName = "crosshairCursor"
+	case desk.CursorStdResizeEW:
+		selName = "resizeLeftRightCursor"
+	case desk.CursorStdResizeNS:
+		selName = "resizeUpDownCursor"
+	case desk.CursorStdNotAllowed:
+		selName = "operationNotAllowedCursor"
+	case desk.CursorStdCopy:
+		selName = "dragCopyCursor"
+	case desk.CursorStdContextMenu:
+		selName = "contextualMenuCursor"
+	case desk.CursorStdIBeamVertical:
+		selName = "IBeamCursorForVerticalLayout"
+	default:
+		selName = "arrowCursor"
+	}
+	return vAPI.getPtr(vAPI.clsCursor, objc.RegisterName(selName))
+}
+
+// SetRemoteCursor 更新本地 0 延迟渲染的远端系统光标形态（须在主线程调用）。
+func (nv *NativeView) SetRemoteCursor(shape desk.CursorShape) {
+	if nv == nil || vAPI.clsCursor == 0 {
+		return
+	}
+	nv.mu.Lock()
+	closed := nv.closed
+	nv.mu.Unlock()
+	if closed {
+		return
+	}
+	vAPI.withPool(func() {
+		var cur objc.ID
+		switch shape.Kind {
+		case desk.CursorKindStandard:
+			cur = standardNSCursor(shape.StdID)
+		case desk.CursorKindCustomPNG:
+			nv.cursorMu.Lock()
+			if nv.cursorCache != nil {
+				cur = nv.cursorCache[shape.Hash]
+			}
+			nv.cursorMu.Unlock()
+			if cur == 0 && len(shape.PNG) > 0 && vAPI.clsData != 0 && vAPI.clsImage != 0 {
+				data := vAPI.dataBytes(vAPI.clsData, objc.RegisterName("dataWithBytes:length:"), unsafe.Pointer(&shape.PNG[0]), uintptr(len(shape.PNG)))
+				if data != 0 {
+					img := vAPI.initWithObj(vAPI.alloc(vAPI.clsImage, objc.RegisterName("alloc")), objc.RegisterName("initWithData:"), data)
+					if img != 0 {
+						if shape.Width > 0 && shape.Height > 0 {
+							objc.Send[uintptr](img, objc.RegisterName("setSize:"), nsSize{W: float64(shape.Width), H: float64(shape.Height)})
+						}
+						hot := nsPoint{X: float64(shape.HotX), Y: float64(shape.HotY)}
+						created := objc.Send[objc.ID](vAPI.alloc(vAPI.clsCursor, objc.RegisterName("alloc")), objc.RegisterName("initWithImage:hotSpot:"), img, hot)
+						vAPI.release(img, objc.RegisterName("release"))
+						if created != 0 {
+							nv.cursorMu.Lock()
+							if nv.cursorCache != nil {
+								if len(nv.cursorCache) >= 32 {
+									for k, old := range nv.cursorCache {
+										if old != 0 && old != nv.remoteCursor {
+											vAPI.release(old, objc.RegisterName("release"))
+										}
+										delete(nv.cursorCache, k)
+									}
+								}
+								nv.cursorCache[shape.Hash] = created
+								cur = created
+							} else {
+								vAPI.release(created, objc.RegisterName("release"))
+							}
+							nv.cursorMu.Unlock()
+						}
+					}
+				}
+			}
+			if cur == 0 {
+				cur = standardNSCursor(desk.CursorStdArrow)
+			}
+		default:
+			cur = standardNSCursor(desk.CursorStdArrow)
+		}
+
+		nv.cursorMu.Lock()
+		nv.remoteCursor = cur
+		nv.cursorMu.Unlock()
+		if nv.pointerInside.Load() && cur != 0 {
+			vAPI.voidCall(cur, objc.RegisterName("set"))
+		}
+	})
+}
+
+func (nv *NativeView) applyCurrentCursor() {
+	nv.cursorMu.Lock()
+	cur := nv.remoteCursor
+	nv.cursorMu.Unlock()
+	if cur == 0 {
+		cur = standardNSCursor(desk.CursorStdArrow)
+	}
+	if cur != 0 {
+		vAPI.voidCall(cur, objc.RegisterName("set"))
+	}
+}
+
+func viewMouseEntered(self objc.ID, _ objc.SEL, _ objc.ID) {
+	if nv := lookupView(self); nv != nil {
+		nv.pointerInside.Store(true)
+		nv.applyCurrentCursor()
+	}
+}
+
+func viewMouseExited(self objc.ID, _ objc.SEL, _ objc.ID) {
+	if nv := lookupView(self); nv != nil {
+		nv.pointerInside.Store(false)
+		if arrow := standardNSCursor(desk.CursorStdArrow); arrow != 0 {
+			vAPI.voidCall(arrow, objc.RegisterName("set"))
+		}
+	}
+}
+
+func viewCursorUpdate(self objc.ID, _ objc.SEL, _ objc.ID) {
+	if nv := lookupView(self); nv != nil {
+		nv.pointerInside.Store(true)
+		nv.applyCurrentCursor()
+	}
 }

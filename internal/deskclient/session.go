@@ -27,6 +27,8 @@ type Config struct {
 	Secret     []byte
 	Nonce      []byte
 	OnFrame    func(AssembledFrame)
+	OnAudio    func(desk.AudioPacket)
+	OnCursor   func(desk.CursorShape)
 	OnStats    func(ClientStats)
 	OnError    func(error)
 }
@@ -83,8 +85,9 @@ type Session struct {
 	lastFPS       float64
 	lastLossRate  float64
 
-	confirmedLTR atomic.Uint64
-	keyReqAt     atomic.Int64
+	confirmedLTR   atomic.Uint64
+	keyReqAt       atomic.Int64
+	lastCursorHash atomic.Uint32
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -468,6 +471,20 @@ func (s *Session) run(ctx context.Context) {
 				}
 			case desk.PacketBeat:
 				s.handleBeat(plain, now)
+			case desk.PacketAudio:
+				if s.cfg.OnAudio != nil {
+					if pkt, aerr := desk.DecodeAudioPacket(plain); aerr == nil {
+						s.cfg.OnAudio(pkt)
+					}
+				}
+			case desk.PacketCursor:
+				if s.cfg.OnCursor != nil {
+					if shape, cerr := desk.DecodeCursorShape(plain); cerr == nil {
+						if shape.Hash == 0 || s.lastCursorHash.Swap(shape.Hash) != shape.Hash {
+							s.cfg.OnCursor(shape)
+						}
+					}
+				}
 			}
 
 		case <-nackTick.C:

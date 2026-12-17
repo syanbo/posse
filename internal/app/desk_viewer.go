@@ -68,6 +68,9 @@ type deskWatchReady struct {
 	Resolution     bool   `json:"resolution"`
 	InputExt       bool   `json:"inputExt"`
 	VirtualDisplay bool   `json:"virtualDisplay"`
+	Cursor         bool   `json:"cursor"`
+	Audio          bool   `json:"audio"`
+	Clipboard      bool   `json:"clipboard"`
 }
 
 type deskWatchStreamEvent struct {
@@ -78,6 +81,9 @@ type deskWatchStreamEvent struct {
 	Displays []desk.Display `json:"displays,omitempty"`
 	Window   *desk.Window   `json:"window,omitempty"`
 	Gone     bool           `json:"gone,omitempty"`
+	MIME     string         `json:"mime,omitempty"`
+	DataB64  string         `json:"dataB64,omitempty"`
+	Hash     string         `json:"hash,omitempty"`
 }
 
 const (
@@ -146,12 +152,17 @@ type deskViewerWindow struct {
 	clientID          string
 	cli               *client.Client
 	streamConn        net.Conn
+	streamWriteMu     sync.Mutex
 	ctx               context.Context
 	cancel            context.CancelFunc
 	loopDone          chan struct{}
 	udpSess           *deskclient.Session
 	decoder           *deskclient.VideoDecoder
+	audioPlayer       *deskclient.AudioPlayer
 	nativeView        *deskclient.NativeView
+	cbSync            *desk.ClipboardSyncer
+	clipboardOn       atomic.Bool
+	audioMuted        atomic.Bool
 	stats             deskclient.ClientStats
 	displays          []desk.Display
 	activeDisplay     uint32
@@ -164,6 +175,9 @@ type deskViewerWindow struct {
 	capVirtual        bool
 	capFPS            bool
 	capRes            bool
+	capCursor         bool
+	capAudio          bool
+	capClipboard      bool
 	passthrough       bool
 	sessionGen        uint64
 }
@@ -222,6 +236,7 @@ func (a *app) openDeskViewerWithClient(h remote.Host, cli *client.Client, udpHos
 		state:         deskViewerConnecting,
 		cli:           cli,
 	}
+	dw.clipboardOn.Store(true)
 	owner.deskViewers = append(owner.deskViewers, dw)
 
 	if owner.win != nil {
@@ -528,6 +543,7 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 			reqW, reqH = w*2, h*2 // Retina 2x 逻辑转像素预算
 		}
 	}
+	loopback := isLoopbackHost(dw.udpHost)
 	params := map[string]any{
 		"device":      windowClientLabel(),
 		"width":       reqW,
@@ -535,8 +551,11 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 		"codecs":      []string{"hevc", "h264"},
 		"force":       force,
 		"autoVirtual": true,
+		"hideCursor":  true,
+		"audio":       true,
+		"clipboard":   !loopback,
 	}
-	if isLoopbackHost(dw.udpHost) && winNum > 0 {
+	if loopback && winNum > 0 {
 		params["excludeWindows"] = []uint32{winNum}
 	}
 
@@ -610,6 +629,9 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	dw.capVirtual = ready.VirtualDisplay
 	dw.capFPS = ready.FPS
 	dw.capRes = ready.Resolution
+	dw.capCursor = ready.Cursor
+	dw.capAudio = ready.Audio
+	dw.capClipboard = ready.Clipboard
 	dw.mu.Unlock()
 
 	secret, err := base64.StdEncoding.DecodeString(ready.SecretB64)
@@ -654,6 +676,14 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 		return
 	}
 
+	var audioPlayer *deskclient.AudioPlayer
+	if ready.Audio {
+		if ap, aerr := deskclient.NewAudioPlayer(); aerr == nil {
+			ap.SetMuted(dw.audioMuted.Load())
+			audioPlayer = ap
+		}
+	}
+
 	// 系统 Tailscale 路由通过 TSHost/TSPort 自动竞速；客户端内置 tsnet 拨号（TSListen）归属 Wave 2A。
 	udpCfg := deskclient.Config{
 		Host:       dw.udpHost,
@@ -676,6 +706,20 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 			dw.invalidateStats()
 		},
 	}
+	if audioPlayer != nil {
+		udpCfg.OnAudio = audioPlayer.FeedPacket
+	}
+	if ready.Cursor {
+		udpCfg.OnCursor = func(shape desk.CursorShape) {
+			if dw.owner != nil && dw.win != nil && !dw.closing.Load() {
+				dw.owner.runOnMainQuiet(func() {
+					if !dw.closing.Load() {
+						nv.SetRemoteCursor(shape)
+					}
+				})
+			}
+		}
+	}
 	if ready.Relay != "" {
 		watchID := ready.WatchID
 		udpCfg.OnPunch = func(pctx context.Context, publicAddr string) (string, error) {
@@ -693,6 +737,9 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	}
 	udpSess, err := deskclient.Start(ctx, udpCfg)
 	if err != nil {
+		if audioPlayer != nil {
+			audioPlayer.Close()
+		}
 		dec.Close()
 		_ = conn.Close()
 		dw.setError(gen, err)
@@ -700,9 +747,18 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	}
 	udpPtr.Store(udpSess)
 
+	var cbSync *desk.ClipboardSyncer
+	if ready.Clipboard {
+		cbSync = desk.NewClipboardSyncer(nil)
+		cbSync.SyncInitial()
+	}
+
 	dw.mu.Lock()
 	if dw.sessionGen != gen || ctx.Err() != nil {
 		dw.mu.Unlock()
+		if audioPlayer != nil {
+			audioPlayer.Close()
+		}
 		udpSess.Close()
 		dec.Close()
 		_ = conn.Close()
@@ -710,21 +766,80 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 	}
 	dw.udpSess = udpSess
 	dw.decoder = dec
+	dw.audioPlayer = audioPlayer
+	dw.cbSync = cbSync
 	dw.state = deskViewerStreaming
 	dw.mu.Unlock()
 	dw.invalidate()
 	dw.fetchWindows()
 
+	cbDone := make(chan struct{})
+	if cbSync != nil {
+		go func() {
+			defer close(cbDone)
+			tk := time.NewTicker(350 * time.Millisecond)
+			defer tk.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tk.C:
+					if !dw.clipboardOn.Load() {
+						continue
+					}
+					item, ok := cbSync.Poll()
+					if !ok {
+						continue
+					}
+					payload, err := json.Marshal(struct {
+						Type    string `json:"type"`
+						MIME    string `json:"mime"`
+						DataB64 string `json:"dataB64"`
+						Hash    string `json:"hash,omitempty"`
+					}{
+						Type:    "clipboard",
+						MIME:    item.MIME,
+						DataB64: base64.StdEncoding.EncodeToString(item.Data),
+						Hash:    item.Hash,
+					})
+					if err != nil {
+						continue
+					}
+					payload = append(payload, '\n')
+					dw.streamWriteMu.Lock()
+					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+					_, werr := conn.Write(payload)
+					dw.streamWriteMu.Unlock()
+					if werr != nil {
+						return
+					}
+				}
+			}
+		}()
+	} else {
+		close(cbDone)
+	}
+
 	defer func() {
 		udpSess.Close()
+		if audioPlayer != nil {
+			audioPlayer.Close()
+		}
 		dec.Close()
 		_ = conn.Close()
+		<-cbDone
 		dw.mu.Lock()
 		if dw.udpSess == udpSess {
 			dw.udpSess = nil
 		}
+		if dw.audioPlayer == audioPlayer {
+			dw.audioPlayer = nil
+		}
 		if dw.decoder == dec {
 			dw.decoder = nil
+		}
+		if dw.cbSync == cbSync {
+			dw.cbSync = nil
 		}
 		if dw.streamConn == conn {
 			dw.streamConn = nil
@@ -781,6 +896,19 @@ func (dw *deskViewerWindow) readStreamEvents(ctx context.Context, gen uint64, br
 			} else {
 				dw.activeWindow = ev.Window
 			}
+		case "clipboard":
+			cb := dw.cbSync
+			dw.mu.Unlock()
+			if cb != nil && dw.clipboardOn.Load() && ev.DataB64 != "" {
+				if data, derr := base64.StdEncoding.DecodeString(ev.DataB64); derr == nil && desk.ValidateClipboardItem(ev.MIME, data) {
+					cb.ApplyRemote(desk.ClipboardItem{
+						MIME: ev.MIME,
+						Data: data,
+						Hash: ev.Hash,
+					})
+				}
+			}
+			continue
 		case "end":
 			if ev.Reason == "taken_over" {
 				dw.state = deskViewerTakenOver
@@ -929,9 +1057,12 @@ func (dw *deskViewerWindow) close(closeWin bool) {
 	dw.mu.Lock()
 	udp := dw.udpSess
 	dec := dw.decoder
+	ap := dw.audioPlayer
 	nv := dw.nativeView
 	dw.udpSess = nil
 	dw.decoder = nil
+	dw.audioPlayer = nil
+	dw.cbSync = nil
 	dw.nativeView = nil
 	dw.pendingSave = nil
 	dw.clearUnlockGateLocked()
@@ -949,6 +1080,9 @@ func (dw *deskViewerWindow) close(closeWin bool) {
 	}
 	if udp != nil {
 		udp.Close()
+	}
+	if ap != nil {
+		ap.Close()
 	}
 	if dec != nil {
 		dec.Close()
@@ -1370,6 +1504,33 @@ func (dw *deskViewerWindow) forgetSavedPassword() {
 	dw.invalidateNotice()
 }
 
+func (dw *deskViewerWindow) toggleAudioMute() {
+	muted := !dw.audioMuted.Load()
+	dw.audioMuted.Store(muted)
+	dw.mu.Lock()
+	ap := dw.audioPlayer
+	dw.mu.Unlock()
+	if ap != nil {
+		ap.SetMuted(muted)
+	}
+	dw.invalidate()
+}
+
+func (dw *deskViewerWindow) toggleClipboardSync() {
+	on := !dw.clipboardOn.Load()
+	dw.clipboardOn.Store(on)
+	if on {
+		dw.mu.Lock()
+		cb := dw.cbSync
+		dw.mu.Unlock()
+		if cb != nil {
+			// 重新开启时以当前剪贴板为基线，避免暂停期间复制的内容瞬间覆盖远端
+			cb.SyncInitial()
+		}
+	}
+	dw.invalidate()
+}
+
 // deskViewerBodyKey 用于 ui.DynamicOn 隔离主画面区与顶栏高频指标刷新：
 // 进入 streaming 且 nativeView 句柄不变时，RTT/FPS 跳动不会触发 ui.NativeView 重建。
 type deskViewerBodyKey struct {
@@ -1410,6 +1571,10 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 			capVirtual := dw.capVirtual
 			capFPS := dw.capFPS
 			capRes := dw.capRes
+			capAudio := dw.capAudio
+			capClipboard := dw.capClipboard
+			audioMuted := dw.audioMuted.Load()
+			clipboardOn := dw.clipboardOn.Load()
 			displays := slices.Clone(dw.displays)
 			activeDisp := dw.activeDisplay
 			activeWin := dw.activeWindow
@@ -1720,6 +1885,34 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 								}
 							}
 						})
+					}
+
+					// 远端系统音频静音开关
+					if capAudio {
+						audioIcon := iconVolume
+						audioTip := m.DeskViewerAudioMute()
+						if audioMuted {
+							audioIcon = iconMute
+							audioTip = m.DeskViewerAudioUnmute()
+						}
+						audioBtn := iconButton(audioIcon, audioTip).Key("desk-audio-btn").Tooltip(audioTip)
+						if audioMuted {
+							audioBtn.Style(style.TextColor(pal.faint))
+						}
+						audioBtn.OnClick(dw.toggleAudioMute)
+					}
+
+					// 双向剪贴板同步开关（默认开启保持中性安静态，暂停时弱化显示，与静音按钮视觉一致）
+					if capClipboard {
+						clipTip := m.DeskViewerClipboardOnTooltip()
+						if !clipboardOn {
+							clipTip = m.DeskViewerClipboardOffTooltip()
+						}
+						clipBtn := iconButton(iconCopy, m.DeskViewerClipboardSync()).Key("desk-clip-btn").Tooltip(clipTip)
+						if !clipboardOn {
+							clipBtn.Style(style.TextColor(pal.faint))
+						}
+						clipBtn.OnClick(dw.toggleClipboardSync)
 					}
 
 					// 系统快捷键直通开关
