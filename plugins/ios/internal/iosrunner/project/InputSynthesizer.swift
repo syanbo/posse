@@ -142,42 +142,83 @@ enum InputSynthesizer {
         app.typeText(text)
     }
 
-    static func pressKey(key: String, bundle: String?) -> [String: Any] {
-        let low = key.lowercased()
-        switch low {
-        case "home":
-            XCUIDevice.shared.press(.home)
-            return ["ok": true, "key": "home"]
-        case "volumeup", "volume_up":
-            XCUIDevice.shared.press(.volumeUp)
-            return ["ok": true, "key": "volumeUp"]
-        case "volumedown", "volume_down":
-            XCUIDevice.shared.press(.volumeDown)
-            return ["ok": true, "key": "volumeDown"]
-        default:
-            let seq: String
-            switch low {
-            case "enter", "return": seq = "\n"
-            case "backspace", "delete": seq = XCUIKeyboardKey.delete.rawValue
-            case "tab": seq = "\t"
-            case "space": seq = " "
-            case "escape", "esc": seq = XCUIKeyboardKey.escape.rawValue
-            case "up": seq = XCUIKeyboardKey.upArrow.rawValue
-            case "down": seq = XCUIKeyboardKey.downArrow.rawValue
-            case "left": seq = XCUIKeyboardKey.leftArrow.rawValue
-            case "right": seq = XCUIKeyboardKey.rightArrow.rawValue
-            default:
-                if key.count == 1 {
-                    seq = key
-                } else {
-                    return ["ok": false, "error": "unsupported key \(key)"]
-                }
-            }
-            let targetBundle = (bundle != nil && !(bundle!.isEmpty)) ? bundle! : AXSnapshot.activeForegroundBundleID()
-            let app = XCUIApplication(bundleIdentifier: targetBundle)
-            sendTextToFocused(app: app, text: seq)
-            return ["ok": true, "key": key]
+    private static func sendKeyToFocused(app: XCUIApplication, key: String, flags: XCUIElement.KeyModifierFlags) {
+        let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == YES")).firstMatch
+        if focused.exists {
+            focused.typeKey(key, modifierFlags: flags)
+            return
         }
+        app.typeKey(key, modifierFlags: flags)
+    }
+
+    private static func parseModifierFlags(_ mods: [String]) -> XCUIElement.KeyModifierFlags {
+        var flags: XCUIElement.KeyModifierFlags = []
+        for raw in mods {
+            switch raw.lowercased() {
+            case "command", "cmd", "super", "meta":
+                flags.insert(.command)
+            case "shift":
+                flags.insert(.shift)
+            case "option", "alt":
+                flags.insert(.option)
+            case "control", "ctrl":
+                flags.insert(.control)
+            default:
+                break
+            }
+        }
+        return flags
+    }
+
+    static func pressKey(key: String, bundle: String?, mods: [String] = []) -> [String: Any] {
+        let low = key.lowercased()
+        let flags = parseModifierFlags(mods)
+        if flags.isEmpty {
+            switch low {
+            case "home":
+                XCUIDevice.shared.press(.home)
+                return ["ok": true, "key": "home"]
+            case "volumeup", "volume_up":
+                XCUIDevice.shared.press(.volumeUp)
+                return ["ok": true, "key": "volumeUp"]
+            case "volumedown", "volume_down":
+                XCUIDevice.shared.press(.volumeDown)
+                return ["ok": true, "key": "volumeDown"]
+            default:
+                break
+            }
+        }
+        let seq: String
+        switch low {
+        case "enter", "return": seq = flags.isEmpty ? "\n" : XCUIKeyboardKey.return.rawValue
+        case "backspace", "delete": seq = XCUIKeyboardKey.delete.rawValue
+        case "tab": seq = flags.isEmpty ? "\t" : XCUIKeyboardKey.tab.rawValue
+        case "space": seq = " "
+        case "escape", "esc": seq = XCUIKeyboardKey.escape.rawValue
+        case "up": seq = XCUIKeyboardKey.upArrow.rawValue
+        case "down": seq = XCUIKeyboardKey.downArrow.rawValue
+        case "left": seq = XCUIKeyboardKey.leftArrow.rawValue
+        case "right": seq = XCUIKeyboardKey.rightArrow.rawValue
+        case "cursor_home": seq = XCUIKeyboardKey.home.rawValue
+        case "end": seq = XCUIKeyboardKey.end.rawValue
+        case "pageup": seq = XCUIKeyboardKey.pageUp.rawValue
+        case "pagedown": seq = XCUIKeyboardKey.pageDown.rawValue
+        default:
+            if key.count == 1 {
+                // typeKey(_:modifierFlags:) 要求未移位的小写按键名。
+                seq = flags.isEmpty ? key : low
+            } else {
+                return ["ok": false, "error": "unsupported key \(key)"]
+            }
+        }
+        let targetBundle = (bundle != nil && !(bundle!.isEmpty)) ? bundle! : AXSnapshot.activeForegroundBundleID()
+        let app = XCUIApplication(bundleIdentifier: targetBundle)
+        if flags.isEmpty {
+            sendTextToFocused(app: app, text: seq)
+        } else {
+            sendKeyToFocused(app: app, key: seq, flags: flags)
+        }
+        return ["ok": true, "key": key, "mods": mods]
     }
 
     private static func normalizePathPoints(_ pts: [PathPoint]) -> [PathPoint] {

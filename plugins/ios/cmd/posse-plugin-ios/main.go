@@ -44,32 +44,37 @@ const (
 )
 
 type iosSurface struct {
-	id             string
-	udid           string
-	physical       bool
-	encoderName    string
-	sess           *iossim.Session
-	physCap        *iosdevice.CaptureSession
-	physGest       *physicalGestureAgg
-	ring           *plugin.SHMRing
-	shmGen         uint64
-	media          *devicemedia.Media
-	ctx            context.Context
-	cancel         context.CancelFunc
-	recordPath     string
-	clipboardMode  string
-	clipboardSeq   uint64
-	lastClipText   string
-	lastClipSentAt time.Time
-	lastViewHintAt time.Time
-	stateMu        sync.Mutex
-	scrollMu       sync.Mutex
-	scrollGen      uint64
-	frameMu        sync.RWMutex
-	lastW          int
-	lastH          int
-	lastFrame      *image.RGBA
-	frameCount     atomic.Uint64
+	id                string
+	udid              string
+	physical          bool
+	encoderName       string
+	sess              *iossim.Session
+	physCap           *iosdevice.CaptureSession
+	physGest          *physicalGestureAgg
+	ring              *plugin.SHMRing
+	shmGen            uint64
+	media             *devicemedia.Media
+	ctx               context.Context
+	cancel            context.CancelFunc
+	recordPath        string
+	clipboardMode     string
+	clipboardSeq      uint64
+	lastClipText      string
+	lastClipSentAt    time.Time
+	lastViewHintAt    time.Time
+	touchFeedback     bool
+	busyMessage       string
+	busyProgress      float64
+	lastLocked        int8 // -1=unknown, 0=unlocked, 1=locked
+	lockCheckInFlight atomic.Bool
+	stateMu           sync.Mutex
+	scrollMu          sync.Mutex
+	scrollGen         uint64
+	frameMu           sync.RWMutex
+	lastW             int
+	lastH             int
+	lastFrame         *image.RGBA
+	frameCount        atomic.Uint64
 }
 
 type iosPluginServer struct {
@@ -121,11 +126,12 @@ func main() {
 		fps:        60,
 		accurate:   true,
 	}
+	srv.runner.SetOnSessionStopped(srv.onRunnerSessionStopped)
 	srv.registerHandlers()
 
 	if err := conn.SendHello(plugin.HelloMessage{
 		ID:           plugin.OfficialIOS,
-		Version:      "0.2.0",
+		Version:      "0.2.1",
 		Capabilities: []string{"device.surface", "cli.rpc"},
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "posse-plugin-ios: hello failed: %v\n", err)
@@ -391,6 +397,8 @@ func (s *iosPluginServer) openPhysicalSurface(ctx context.Context, sid string, p
 		ctx:           surfCtx,
 		cancel:        surfCancel,
 		clipboardMode: "off",
+		touchFeedback: true,
+		lastLocked:    -1,
 	}
 	var capRef atomic.Pointer[iosdevice.CaptureSession]
 	surf.media = devicemedia.New(surfCtx, func(ctx context.Context) (devicemedia.AudioStream, error) {
@@ -425,23 +433,32 @@ func (s *iosPluginServer) openPhysicalSurface(ctx context.Context, sid string, p
 	go s.runSurfaceTelemetry(surf)
 
 	return plugin.SurfaceOpenResult{
-		SessionID:     sid,
-		SHMGen:        surf.shmGen,
-		ToolbarLayout: "right",
-		EncoderName:   "CoreMediaIO",
-		SupportsAudio: capSess.HasAudio(),
-		SupportsPinch: true,
-		AudioVolume:   100,
-		ClipboardMode: "off",
-		ActionBanner:  s.physicalActionBanner(phys.UDID),
+		SessionID:         sid,
+		SHMGen:            surf.shmGen,
+		ToolbarLayout:     "right",
+		EncoderName:       "CoreMediaIO",
+		SupportsAudio:     capSess.HasAudio(),
+		SupportsPinch:     true,
+		SupportsClipboard: true,
+		TouchFeedback:     true,
+		AudioVolume:       100,
+		DeviceVolume:      -1,
+		ClipboardMode:     "off",
+		ActionBanner:      s.physicalActionBanner(phys.UDID),
 		Toolbar: []plugin.ToolbarItem{
-			{ID: "home", Title: "Home", Icon: "home", Group: "primary"},
+			{ID: "back", Title: "Back", Icon: "back", Group: "nav"},
+			{ID: "home", Title: "Home", Icon: "home", Group: "nav"},
+			{ID: "recent", Title: "App Switcher", Icon: "recent", Group: "nav"},
 			{ID: "screenshot", Title: "Screenshot", Icon: "camera", Group: "primary"},
 			{ID: "record", Title: "Record", Icon: "record", Group: "primary"},
 			{ID: "audio", Title: "Audio", Icon: "audio", Group: "primary"},
+			{ID: "notifications", Title: "Notifications", Icon: "notifications", Group: "primary"},
+			{ID: "control_center", Title: "Control Center", Icon: "sliders", Group: "primary"},
+			{ID: "fit_window", Title: "Fit Window", Icon: "fit", Group: "primary"},
 			{ID: "apps", Title: "Apps", ToolKind: "apps", Group: "overflow"},
 			{ID: "logs", Title: "Live Logs", ToolKind: "logs", Group: "overflow"},
 			{ID: "files", Title: "Files", ToolKind: "files", Group: "overflow"},
+			{ID: "touch_feedback", Title: "Touch Feedback", Group: "overflow"},
 			{ID: "runner", Title: "Touch Control (Runner)", ToolKind: "runner", Group: "overflow"},
 		},
 		Drop: plugin.SurfaceDropSpec{
@@ -540,6 +557,14 @@ func (s *iosPluginServer) runSurfaceTelemetry(surf *iosSurface) {
 				}
 			}
 
+			if surf.physical {
+				runnerActive := s.runner != nil && s.runner.ActiveSession(surf.udid) != nil
+				needCheck := ticks == 1 || (runnerActive && ticks%3 == 0) || (!runnerActive && ((fps == 0 && ticks%4 == 0) || ticks%8 == 0))
+				if needCheck {
+					s.checkPhysicalLockStateAsync(surf)
+				}
+			}
+
 			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
 				st.FPS = &fps
 				st.Width = w
@@ -555,9 +580,32 @@ func (s *iosPluginServer) runSurfaceTelemetry(surf *iosSurface) {
 	}
 }
 
+func (s *iosPluginServer) setSurfaceBusy(surf *iosSurface, msg string, progress float64) {
+	if surf == nil {
+		return
+	}
+	surf.stateMu.Lock()
+	surf.busyMessage = msg
+	surf.busyProgress = progress
+	surf.stateMu.Unlock()
+	s.pushSurfaceState(surf, nil)
+}
+
+func (s *iosPluginServer) clearSurfaceBusy(surf *iosSurface) {
+	if surf == nil {
+		return
+	}
+	surf.stateMu.Lock()
+	surf.busyMessage = ""
+	surf.busyProgress = 0
+	surf.stateMu.Unlock()
+}
+
 func (s *iosPluginServer) pushSurfaceState(surf *iosSurface, fill func(*plugin.SurfaceState)) {
 	surf.stateMu.Lock()
 	clipMode := surf.clipboardMode
+	busyMsg := surf.busyMessage
+	busyProg := surf.busyProgress
 	surf.stateMu.Unlock()
 	enc := surf.encoderName
 	if enc == "" {
@@ -568,6 +616,8 @@ func (s *iosPluginServer) pushSurfaceState(surf *iosSurface, fill func(*plugin.S
 		Ready:         true,
 		EncoderName:   enc,
 		ClipboardMode: clipMode,
+		BusyMessage:   busyMsg,
+		BusyProgress:  busyProg,
 	}
 	if fill != nil {
 		fill(&st)
@@ -734,13 +784,10 @@ func (s *iosPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMe
 			return nil, &plugin.RPCError{Code: "bad_request", Message: "drop a .app bundle, photo/video, or root certificate"}
 		}
 		for _, p := range apps {
-			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-				st.BusyMessage = fmt.Sprintf("Installing %s…", filepath.Base(p))
-				st.BusyProgress = -1
-			})
+			s.setSurfaceBusy(surf, fmt.Sprintf("Installing %s…", filepath.Base(p)), -1)
 			err := tc.Install(ctx, surf.udid, p)
+			s.clearSurfaceBusy(surf)
 			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-				st.BusyMessage = ""
 				if err == nil {
 					st.StatusMessage = fmt.Sprintf("Installed %s", filepath.Base(p))
 				}
@@ -786,7 +833,23 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 		return s.handleRecordAction(surf)
 	}
 	if p.ActionID == "audio" {
-		return s.handleAudioAction(surf, p.Payload)
+		return s.handleAudioAction(ctx, surf, p.Payload)
+	}
+	if p.ActionID == "touch_feedback" && surf.physical {
+		var body struct {
+			Local *bool `json:"local,omitempty"`
+		}
+		_ = json.Unmarshal(p.Payload, &body)
+		if body.Local != nil {
+			local := *body.Local
+			surf.stateMu.Lock()
+			surf.touchFeedback = local
+			surf.stateMu.Unlock()
+			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+				st.TouchFeedback = &local
+			})
+		}
+		return map[string]bool{"ok": true}, nil
 	}
 	if p.ActionID == "screenshot" {
 		surf.frameMu.RLock()
@@ -815,23 +878,7 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 		}, nil
 	}
 	if surf.physical {
-		if p.ActionID == "home" {
-			sess := s.runner.ActiveSession(surf.udid)
-			if sess == nil {
-				cfg, _ := iosrunner.LoadConfig(s.runnerDataDir())
-				if strings.TrimSpace(cfg.TeamID) != "" {
-					s.triggerRunnerColdStart(surf)
-					return map[string]bool{"ok": true}, nil
-				}
-				return nil, &plugin.RPCError{Code: "unavailable", Message: "configure an Apple signing team in Runner Setup first"}
-			}
-			sess.Touch()
-			if err := sess.Client.Key(ctx, "home", ""); err != nil {
-				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-			}
-			return map[string]bool{"ok": true}, nil
-		}
-		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unsupported physical iPhone action %q", p.ActionID)}
+		return s.handlePhysicalToolbarAction(ctx, surf, p.ActionID, p.Payload)
 	}
 	tc, _ := iossim.DiscoverToolchain("")
 	switch p.ActionID {
@@ -854,15 +901,170 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 	}
 }
 
-func (s *iosPluginServer) handleAudioAction(surf *iosSurface, raw json.RawMessage) (any, error) {
+func (s *iosPluginServer) checkPhysicalLockStateAsync(surf *iosSurface) {
+	if surf == nil || !surf.physical || !surf.lockCheckInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer surf.lockCheckInFlight.Store(false)
+		var locked bool
+		var err error
+		if sess := s.runner.ActiveSession(surf.udid); sess != nil && sess.Client != nil {
+			lctx, lcancel := context.WithTimeout(surf.ctx, 800*time.Millisecond)
+			locked, err = sess.Client.Locked(lctx)
+			lcancel()
+		} else {
+			lctx, lcancel := context.WithTimeout(surf.ctx, 1800*time.Millisecond)
+			ls, lerr := iosdevice.NewClient("").QueryLockState(lctx, surf.udid)
+			lcancel()
+			locked = ls.PasscodeRequired
+			err = lerr
+		}
+		if err != nil || surf.ctx.Err() != nil {
+			return
+		}
+		next := int8(0)
+		if locked {
+			next = 1
+		}
+		surf.stateMu.Lock()
+		prev := surf.lastLocked
+		surf.lastLocked = next
+		surf.stateMu.Unlock()
+		if prev == next {
+			return
+		}
+		stateStr := "normal"
+		if locked {
+			stateStr = "locked"
+		}
+		s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+			st.ScreenState = stateStr
+		})
+	}()
+}
+
+func (s *iosPluginServer) requireOrStartPhysicalRunner(surf *iosSurface) (*iosrunner.Session, bool, error) {
+	if s.runner == nil || surf == nil {
+		return nil, false, &plugin.RPCError{Code: "unavailable", Message: "Posse Runner manager is unavailable"}
+	}
+	if sess := s.runner.ActiveSession(surf.udid); sess != nil {
+		sess.Touch()
+		return sess, false, nil
+	}
+	cfg, _ := iosrunner.LoadConfig(s.runnerDataDir())
+	if strings.TrimSpace(cfg.TeamID) != "" {
+		s.triggerRunnerColdStart(surf)
+		return nil, true, nil
+	}
+	return nil, false, &plugin.RPCError{Code: "unavailable", Message: "configure an Apple signing team in Runner Setup first"}
+}
+
+func (s *iosPluginServer) handlePhysicalToolbarAction(ctx context.Context, surf *iosSurface, actionID string, payload json.RawMessage) (any, error) {
+	if actionID == "activate_runner" {
+		if _, _, err := s.requireOrStartPhysicalRunner(surf); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+	}
+	sess, starting, err := s.requireOrStartPhysicalRunner(surf)
+	if err != nil {
+		return nil, err
+	}
+	if starting {
+		return map[string]bool{"ok": true}, nil
+	}
+	sw, sh := physicalLogicalScreen(surf, sess)
+	runAction := func(fn func(context.Context) error) (any, error) {
+		rerr := surf.physGest.runSync(ctx, func() error {
+			rctx, rcancel := context.WithTimeout(ctx, 4*time.Second)
+			defer rcancel()
+			_, _ = sess.Client.Cancel(rctx)
+			return fn(rctx)
+		})
+		if rerr != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: rerr.Error()}
+		}
+		return map[string]bool{"ok": true}, nil
+	}
+	switch actionID {
+	case "home":
+		return runAction(func(rctx context.Context) error {
+			return sess.Client.Key(rctx, "home", "")
+		})
+
+	case "back":
+		// iOS 交互式左缘右滑返回手势。
+		return runAction(func(rctx context.Context) error {
+			return sess.Client.Swipe(rctx, 2, sh*0.5, sw*0.58, sh*0.5, 220)
+		})
+
+	case "recent":
+		// 全面屏底部上滑并停顿 300ms 唤出多任务切换器。
+		pts := []iosrunner.PathPoint{
+			{X: sw * 0.5, Y: sh - 6, TMs: 0},
+			{X: sw * 0.5, Y: sh * 0.62, TMs: 240},
+			{X: sw * 0.5, Y: sh * 0.62, TMs: 540},
+		}
+		return runAction(func(rctx context.Context) error {
+			return sess.Client.DragPath(rctx, pts)
+		})
+
+	case "notifications":
+		var d struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(payload, &d)
+		return runAction(func(rctx context.Context) error {
+			if d.Action == "collapse" {
+				return sess.Client.Swipe(rctx, sw*0.5, sh-10, sw*0.5, sh*0.25, 220)
+			}
+			return sess.Client.Swipe(rctx, sw*0.25, 4, sw*0.25, sh*0.72, 260)
+		})
+
+	case "control_center":
+		return runAction(func(rctx context.Context) error {
+			return sess.Client.Swipe(rctx, sw*0.88, 4, sw*0.88, sh*0.48, 240)
+		})
+
+	default:
+		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unsupported physical iPhone action %q", actionID)}
+	}
+}
+
+func (s *iosPluginServer) handleAudioAction(ctx context.Context, surf *iosSurface, raw json.RawMessage) (any, error) {
 	if surf.media == nil || !surf.physical {
 		return nil, &plugin.RPCError{Code: "unavailable", Message: "device playback audio capture is unavailable"}
 	}
 	var body struct {
 		Enabled *bool `json:"enabled,omitempty"`
 		Volume  *int  `json:"volume,omitempty"`
+		Step    int   `json:"step,omitempty"`
 	}
 	_ = json.Unmarshal(raw, &body)
+	if body.Step != 0 {
+		sess, starting, err := s.requireOrStartPhysicalRunner(surf)
+		if err != nil {
+			return nil, err
+		}
+		if starting {
+			return map[string]bool{"ok": true}, nil
+		}
+		key := "volumeDown"
+		if body.Step > 0 {
+			key = "volumeUp"
+		}
+		rerr := surf.physGest.runSync(ctx, func() error {
+			rctx, rcancel := context.WithTimeout(ctx, 3*time.Second)
+			defer rcancel()
+			_, _ = sess.Client.Cancel(rctx)
+			return sess.Client.Key(rctx, key, "")
+		})
+		if rerr != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: rerr.Error()}
+		}
+		return map[string]bool{"ok": true}, nil
+	}
 	if body.Volume != nil {
 		surf.media.SetVolume(*body.Volume)
 	}

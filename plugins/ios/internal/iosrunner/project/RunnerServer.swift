@@ -370,7 +370,8 @@ final class PosseRunnerTest: XCTestCase {
                         return
                     }
                     let bundle = jsonBody["bundle"] as? String
-                    result = InputSynthesizer.pressKey(key: key, bundle: bundle)
+                    let mods = jsonBody["mods"] as? [String] ?? []
+                    result = InputSynthesizer.pressKey(key: key, bundle: bundle, mods: mods)
 
                 case ("POST", "/activate"):
                     guard let bundle = jsonBody["bundle"] as? String, !bundle.isEmpty else {

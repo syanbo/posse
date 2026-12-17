@@ -110,14 +110,15 @@ type Manager struct {
 	dataDir     string
 	idleTimeout time.Duration
 
-	mu          sync.Mutex
-	closed      bool
-	sessions    map[string]*Session
-	starting    map[string]chan struct{}
-	startCancel map[string]context.CancelFunc
-	stopGen     map[string]uint64
-	stopIdle    chan struct{}
-	stopOnce    sync.Once
+	mu               sync.Mutex
+	closed           bool
+	sessions         map[string]*Session
+	starting         map[string]chan struct{}
+	startCancel      map[string]context.CancelFunc
+	stopGen          map[string]uint64
+	onSessionStopped func(udid, reason string)
+	stopIdle         chan struct{}
+	stopOnce         sync.Once
 }
 
 func NewManager(dataDir string) *Manager {
@@ -139,6 +140,52 @@ func NewManager(dataDir string) *Manager {
 
 func (m *Manager) DataDir() string { return m.dataDir }
 
+// SetOnSessionStopped 注册 Runner 因空闲回收（"idle"）或进程意外退出（"exited"）而停止时的异步通知回调。
+func (m *Manager) SetOnSessionStopped(fn func(udid, reason string)) {
+	m.mu.Lock()
+	m.onSessionStopped = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifySessionStopped(udid, reason string) {
+	m.mu.Lock()
+	fn := m.onSessionStopped
+	m.mu.Unlock()
+	if fn != nil {
+		fn(udid, reason)
+	}
+}
+
+type stoppedEntry struct {
+	sess   *Session
+	reason string
+}
+
+func (m *Manager) reapStaleSessions(now time.Time) []stoppedEntry {
+	var stale []stoppedEntry
+	m.mu.Lock()
+	for k, s := range m.sessions {
+		s.mu.Lock()
+		idle := now.Sub(s.lastUsed)
+		s.mu.Unlock()
+		alive := s.alive()
+		if !alive || idle >= m.idleTimeout {
+			reason := "idle"
+			if !alive {
+				reason = "exited"
+			}
+			stale = append(stale, stoppedEntry{sess: s, reason: reason})
+			delete(m.sessions, k)
+		}
+	}
+	m.mu.Unlock()
+	for _, item := range stale {
+		item.sess.Close()
+		m.notifySessionStopped(item.sess.UDID, item.reason)
+	}
+	return stale
+}
+
 func (m *Manager) idleLoop() {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -147,24 +194,26 @@ func (m *Manager) idleLoop() {
 		case <-m.stopIdle:
 			return
 		case <-ticker.C:
-			var stale []*Session
-			now := time.Now()
-			m.mu.Lock()
-			for k, s := range m.sessions {
-				s.mu.Lock()
-				idle := now.Sub(s.lastUsed)
-				s.mu.Unlock()
-				if !s.alive() || idle >= m.idleTimeout {
-					stale = append(stale, s)
-					delete(m.sessions, k)
-				}
-			}
-			m.mu.Unlock()
-			for _, s := range stale {
-				s.Close()
-			}
+			m.reapStaleSessions(time.Now())
 		}
 	}
+}
+
+func (m *Manager) watchSessionExit(key string, sess *Session) {
+	if sess == nil || sess.done == nil {
+		return
+	}
+	<-sess.done
+	m.mu.Lock()
+	cur := m.sessions[key]
+	if cur != sess || m.closed {
+		m.mu.Unlock()
+		return
+	}
+	delete(m.sessions, key)
+	m.mu.Unlock()
+	sess.Close()
+	m.notifySessionStopped(sess.UDID, "exited")
 }
 
 // ActiveSession 返回当前已就绪的真机 Runner 会话（不会触发冷启动）。
@@ -239,6 +288,7 @@ func (m *Manager) EnsureSession(ctx context.Context, udid string, onProgress fun
 					go old.Close()
 				}
 				m.sessions[key] = sess
+				go m.watchSessionExit(key, sess)
 			}
 		}
 		close(waitCh)
@@ -302,11 +352,12 @@ func (m *Manager) startSession(ctx context.Context, udid string, onProgress func
 		onProgress("Preparing Posse Runner…")
 	}
 	buildRes, err := Build(ctx, BuildSpec{
-		DataDir:  m.dataDir,
-		UDID:     udid,
-		TeamID:   cfg.TeamID,
-		BundleID: cfg.BundleID,
-		CertSHA1: cfg.CertSHA1,
+		DataDir:    m.dataDir,
+		UDID:       udid,
+		TeamID:     cfg.TeamID,
+		BundleID:   cfg.BundleID,
+		CertSHA1:   cfg.CertSHA1,
+		OnProgress: onProgress,
 	})
 	if err != nil {
 		return nil, err
@@ -331,7 +382,11 @@ func (m *Manager) startSession(ctx context.Context, udid string, onProgress func
 	}()
 
 	if onProgress != nil {
-		onProgress("Launching Posse Runner on iPhone…")
+		if buildRes.Cached {
+			onProgress("Launching Posse Runner on iPhone…")
+		} else {
+			onProgress("2/3 Installing & launching Runner on iPhone…")
+		}
 	}
 
 	cmd := exec.Command("xcodebuild",
@@ -407,6 +462,14 @@ func (m *Manager) startSession(ctx context.Context, udid string, onProgress func
 	case <-time.After(45 * time.Second):
 		killProc()
 		return nil, ClassifyRunnerError(getLogs(), errors.New("timed out waiting for Posse Runner to become ready"))
+	}
+
+	if onProgress != nil {
+		if buildRes.Cached {
+			onProgress("Connecting to Posse Runner…")
+		} else {
+			onProgress("3/3 Connecting to Posse Runner…")
+		}
 	}
 
 	client := NewClient(udid, port, token)

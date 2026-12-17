@@ -28,7 +28,16 @@ type pointerTrail struct {
 	startY    float64
 	maxDistPx float64
 	points    []rawTouchPt
+	holdTimer *time.Timer
+	longFired bool
 }
+
+const (
+	defaultPhysicalHoldDelay   = 450 * time.Millisecond
+	defaultPhysicalScrollDelay = 45 * time.Millisecond
+	defaultPhysicalTextDelay   = 40 * time.Millisecond
+	maxPhysicalTextBatchBytes  = 64
+)
 
 type physicalGestureAgg struct {
 	mu          sync.Mutex
@@ -36,23 +45,41 @@ type physicalGestureAgg struct {
 	pointers    map[int]*pointerTrail
 	lifted      []*pointerTrail
 	hadTwoFing  bool
-	scrollX     float64
-	scrollY     float64
-	scrollDX    float64
-	scrollDY    float64
-	scrollW     int
-	scrollH     int
-	scrollTimer *time.Timer
-	execCh      chan func()
-	stopCh      chan struct{}
-	stopOnce    sync.Once
+	holdDelay   time.Duration
+	scrollDelay time.Duration
+	textDelay   time.Duration
+
+	// 滚轮 latest-wins 单槽合并：至多 1 个在途滑动 + 1 份最新增量，停手即停无惯性堆积。
+	scrollPending  bool
+	scrollInFlight bool
+	scrollX        float64
+	scrollY        float64
+	scrollDX       float64
+	scrollDY       float64
+	scrollW        int
+	scrollH        int
+	scrollSess     *iosrunner.Session
+	scrollDispatch func(x1, y1, x2, y2 float64, durMs int)
+	scrollTimer    *time.Timer
+
+	// 短窗文本合批：连续打字合并为单次 /type，并在 touch/key/paste 前强制刷盘保证顺序。
+	textBuf      strings.Builder
+	textTimer    *time.Timer
+	textDispatch func(text string)
+
+	execCh   chan func()
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 func newPhysicalGestureAgg() *physicalGestureAgg {
 	g := &physicalGestureAgg{
-		pointers: map[int]*pointerTrail{},
-		execCh:   make(chan func(), 16),
-		stopCh:   make(chan struct{}),
+		pointers:    map[int]*pointerTrail{},
+		holdDelay:   defaultPhysicalHoldDelay,
+		scrollDelay: defaultPhysicalScrollDelay,
+		textDelay:   defaultPhysicalTextDelay,
+		execCh:      make(chan func(), 64),
+		stopCh:      make(chan struct{}),
 	}
 	go func() {
 		for {
@@ -67,6 +94,39 @@ func newPhysicalGestureAgg() *physicalGestureAgg {
 	return g
 }
 
+func (g *physicalGestureAgg) stopAllHoldTimersLocked() {
+	for _, tr := range g.pointers {
+		if tr != nil && tr.holdTimer != nil {
+			tr.holdTimer.Stop()
+			tr.holdTimer = nil
+		}
+	}
+}
+
+func (g *physicalGestureAgg) cancelPendingScrollLocked() {
+	if g.scrollTimer != nil {
+		g.scrollTimer.Stop()
+		g.scrollTimer = nil
+	}
+	g.scrollPending = false
+	g.scrollDX = 0
+	g.scrollDY = 0
+}
+
+func (g *physicalGestureAgg) drainTextLocked() (string, func(string)) {
+	if g.textTimer != nil {
+		g.textTimer.Stop()
+		g.textTimer = nil
+	}
+	if g.textBuf.Len() == 0 {
+		return "", nil
+	}
+	str := g.textBuf.String()
+	g.textBuf.Reset()
+	fn := g.textDispatch
+	return str, fn
+}
+
 func (g *physicalGestureAgg) close() {
 	if g == nil {
 		return
@@ -74,10 +134,13 @@ func (g *physicalGestureAgg) close() {
 	g.stopOnce.Do(func() {
 		g.mu.Lock()
 		g.closed = true
-		if g.scrollTimer != nil {
-			g.scrollTimer.Stop()
-			g.scrollTimer = nil
+		g.stopAllHoldTimersLocked()
+		g.cancelPendingScrollLocked()
+		if g.textTimer != nil {
+			g.textTimer.Stop()
+			g.textTimer = nil
 		}
+		g.textBuf.Reset()
 		clear(g.pointers)
 		g.lifted = nil
 		g.hadTwoFing = false
@@ -86,22 +149,188 @@ func (g *physicalGestureAgg) close() {
 	})
 }
 
+// enqueueLocked 在持有 g.mu 时无阻塞入队，消除“先清空缓冲/放锁再入队”导致的定时刷盘与并发按键乱序竞态。
+func (g *physicalGestureAgg) enqueueLocked(fn func()) bool {
+	if g == nil || g.closed {
+		return false
+	}
+	select {
+	case <-g.stopCh:
+		return false
+	case g.execCh <- fn:
+		return true
+	default:
+		return false
+	}
+}
+
 // enqueue 安全投递串行手势任务；绝不关闭 execCh，避免关窗与在途触控/滚轮定时器竞态触发 send on closed channel。
-func (g *physicalGestureAgg) enqueue(fn func()) {
+func (g *physicalGestureAgg) enqueue(fn func()) bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	ok := g.enqueueLocked(fn)
+	g.mu.Unlock()
+	return ok
+}
+
+func (g *physicalGestureAgg) flushTextLocked() {
+	str, fn := g.drainTextLocked()
+	if str != "" && fn != nil {
+		g.enqueueLocked(func() { fn(str) })
+	}
+}
+
+// flushText 立即把尚未发出的短窗文本合批排入串行队列，保证随后的回车/退格/点击严格按序执行。
+func (g *physicalGestureAgg) flushText() {
 	if g == nil {
 		return
 	}
 	g.mu.Lock()
-	closed := g.closed
+	if !g.closed {
+		g.flushTextLocked()
+	}
 	g.mu.Unlock()
-	if closed {
-		return
+}
+
+// runSync 刷盘文本、取消待发滚轮后将同步动作按严格 FIFO 排入串行手势队列执行，避免与文本/手势的 /cancel 竞态。
+func (g *physicalGestureAgg) runSync(ctx context.Context, fn func() error) error {
+	if g == nil {
+		return fn()
+	}
+	resCh := make(chan error, 1)
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return context.Canceled
+	}
+	g.flushTextLocked()
+	g.cancelPendingScrollLocked()
+	ok := g.enqueueLocked(func() {
+		resCh <- fn()
+	})
+	g.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("gesture queue is busy")
 	}
 	select {
+	case err := <-resCh:
+		return err
 	case <-g.stopCh:
-	case g.execCh <- fn:
-	default:
+		return context.Canceled
+	case <-ctx.Done():
+		return ctx.Err()
 	}
+}
+
+func (g *physicalGestureAgg) recordText(txt string, dispatch func(string)) {
+	if g == nil || txt == "" || dispatch == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return
+	}
+	g.textBuf.WriteString(txt)
+	g.textDispatch = dispatch
+	if g.textBuf.Len() >= maxPhysicalTextBatchBytes {
+		g.flushTextLocked()
+	} else {
+		delay := g.textDelay
+		if delay <= 0 {
+			delay = defaultPhysicalTextDelay
+		}
+		if g.textTimer != nil {
+			g.textTimer.Reset(delay)
+		} else {
+			g.textTimer = time.AfterFunc(delay, g.flushText)
+		}
+	}
+	g.mu.Unlock()
+}
+
+func (g *physicalGestureAgg) recordScroll(x, y, dx, dy float64, w, h int, sess *iosrunner.Session, onStart func(), dispatch func(x1, y1, x2, y2 float64, durMs int)) {
+	if g == nil || dispatch == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return
+	}
+	g.flushTextLocked()
+	wasIdle := !g.scrollPending && !g.scrollInFlight && g.scrollTimer == nil
+	if wasIdle && onStart != nil {
+		g.enqueueLocked(onStart)
+	}
+	g.scrollX = x
+	g.scrollY = y
+	g.scrollW = w
+	g.scrollH = h
+	g.scrollSess = sess
+	g.scrollDispatch = dispatch
+	maxDX := max(240.0, float64(w)*0.75)
+	maxDY := max(240.0, float64(h)*0.75)
+	g.scrollDX = max(-maxDX, min(maxDX, g.scrollDX+dx))
+	g.scrollDY = max(-maxDY, min(maxDY, g.scrollDY+dy))
+	g.scrollPending = true
+	if !g.scrollInFlight && g.scrollTimer == nil {
+		delay := g.scrollDelay
+		if delay <= 0 {
+			delay = defaultPhysicalScrollDelay
+		}
+		g.scrollTimer = time.AfterFunc(delay, g.flushScroll)
+	}
+	g.mu.Unlock()
+}
+
+func (g *physicalGestureAgg) flushScroll() {
+	g.mu.Lock()
+	if g.closed || g.scrollInFlight || !g.scrollPending {
+		g.scrollTimer = nil
+		g.mu.Unlock()
+		return
+	}
+	x0, y0 := g.scrollX, g.scrollY
+	dx, dy := g.scrollDX, g.scrollDY
+	sw, sh := g.scrollW, g.scrollH
+	sess := g.scrollSess
+	dispatch := g.scrollDispatch
+	g.scrollDX, g.scrollDY = 0, 0
+	g.scrollPending = false
+	g.scrollTimer = nil
+	if math.Hypot(dx, dy) < 2 || dispatch == nil {
+		g.mu.Unlock()
+		return
+	}
+	if x0 <= 0 && sw > 0 {
+		x0 = float64(sw) / 2
+	}
+	if y0 <= 0 && sh > 0 {
+		y0 = float64(sh) / 2
+	}
+	lx1, ly1 := canvasToLogical(x0, y0, sw, sh, sess)
+	lx2, ly2 := canvasToLogical(x0+dx, y0+dy, sw, sh, sess)
+	g.scrollInFlight = true
+	ok := g.enqueueLocked(func() {
+		defer g.finishScroll()
+		dispatch(lx1, ly1, lx2, ly2, 180)
+	})
+	if !ok {
+		g.scrollInFlight = false
+	}
+	g.mu.Unlock()
+}
+
+func (g *physicalGestureAgg) finishScroll() {
+	g.mu.Lock()
+	g.scrollInFlight = false
+	if !g.closed && g.scrollPending && g.scrollTimer == nil {
+		g.scrollTimer = time.AfterFunc(8*time.Millisecond, g.flushScroll)
+	}
+	g.mu.Unlock()
 }
 
 // decimateDragPath 将离散采样轨迹抽稀为 2..maxPts 个点（常规拖曳保持 12..20 点），始终保留首尾点并钳制总时长 <= 1500ms。
@@ -174,6 +403,40 @@ func canvasToLogical(x, y float64, w, h int, sess *iosrunner.Session) (float64, 
 	return lx, ly
 }
 
+func physicalLogicalScreen(surf *iosSurface, sess *iosrunner.Session) (float64, float64) {
+	sw, sh := 393.0, 852.0
+	if sess != nil && sess.ScreenW > 0 && sess.ScreenH > 0 {
+		sw, sh = sess.ScreenW, sess.ScreenH
+	}
+	if surf != nil {
+		surf.frameMu.RLock()
+		fw, fh := surf.lastW, surf.lastH
+		surf.frameMu.RUnlock()
+		if fw > 0 && fh > 0 && ((fw > fh && sw < sh) || (fh > fw && sh < sw)) {
+			sw, sh = sh, sw
+		}
+	}
+	return sw, sh
+}
+
+// mapHostModsToRunnerMods 将宿主快捷键修饰位掩码映射为 PosseIOSRunner /key 的 mods 数组（Ctrl/Super 统一映射为 iOS Command）。
+func mapHostModsToRunnerMods(mods uint32) []string {
+	if mods == 0 {
+		return nil
+	}
+	var out []string
+	if mods&(hostModCtrl|hostModSuper) != 0 {
+		out = append(out, "command")
+	}
+	if mods&hostModShift != 0 {
+		out = append(out, "shift")
+	}
+	if mods&hostModAlt != 0 {
+		out = append(out, "option")
+	}
+	return out
+}
+
 func (s *iosPluginServer) physicalActionBanner(udid string) *plugin.SurfaceBanner {
 	if s.runner != nil && s.runner.ActiveSession(udid) != nil {
 		return nil
@@ -188,11 +451,33 @@ func (s *iosPluginServer) physicalActionBanner(udid string) *plugin.SurfaceBanne
 		}
 	}
 	return &plugin.SurfaceBanner{
-		Text:        "Touch control ready (tap to activate)",
-		ActionLabel: "Runner Setup",
-		ToolKind:    "runner",
+		Text:        "Touch control idle",
+		ActionLabel: "Activate",
+		ActionID:    "activate_runner",
 		Tone:        "info",
 	}
+}
+
+func (s *iosPluginServer) onRunnerSessionStopped(udid, reason string) {
+	surf := s.findSurfaceByUDID(udid)
+	if surf == nil || !surf.physical {
+		return
+	}
+	// Session.Close 期间若已有新会话拉起或正在冷启动，绝不用旧会话退出状态覆盖新会话。
+	if s.runner != nil && (s.runner.ActiveSession(udid) != nil || s.runner.IsStarting(udid)) {
+		return
+	}
+	msg := "Posse Runner stopped"
+	switch reason {
+	case "idle":
+		msg = "Posse Runner paused after 3m idle"
+	case "exited":
+		msg = "Posse Runner exited (click Activate to resume)"
+	}
+	s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+		st.StatusMessage = msg
+		st.ActionBanner = s.physicalActionBanner(surf.udid)
+	})
 }
 
 func (s *iosPluginServer) runnerDataDir() string {
@@ -200,18 +485,6 @@ func (s *iosPluginServer) runnerDataDir() string {
 		return s.runner.DataDir()
 	}
 	return iosrunner.DefaultDataDir()
-}
-
-// enqueuePhysicalCancel 通过手势串行队列发送 POST /cancel，严格保证先于紧随其后的用户手势执行，避免快点反杀自己。
-func (s *iosPluginServer) enqueuePhysicalCancel(surf *iosSurface, sess *iosrunner.Session) {
-	if surf == nil || sess == nil || sess.Client == nil || surf.physGest == nil {
-		return
-	}
-	surf.physGest.enqueue(func() {
-		ctx, cancel := context.WithTimeout(surf.ctx, 500*time.Millisecond)
-		defer cancel()
-		_, _ = sess.Client.Cancel(ctx)
-	})
 }
 
 func (s *iosPluginServer) triggerRunnerColdStart(surf *iosSurface) {
@@ -222,20 +495,14 @@ func (s *iosPluginServer) triggerRunnerColdStart(surf *iosSurface) {
 		return
 	}
 	go func() {
-		s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-			st.BusyMessage = "Launching Posse Runner on iPhone…"
-			st.BusyProgress = -1
-		})
+		s.setSurfaceBusy(surf, "Launching Posse Runner on iPhone…", -1)
 		ctx, cancel := context.WithTimeout(surf.ctx, 90*time.Second)
 		defer cancel()
 		_, err := s.runner.EnsureSession(ctx, surf.udid, func(msg string) {
-			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-				st.BusyMessage = msg
-				st.BusyProgress = -1
-			})
+			s.setSurfaceBusy(surf, msg, -1)
 		})
+		s.clearSurfaceBusy(surf)
 		s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-			st.BusyMessage = ""
 			if err != nil {
 				st.StatusMessage = err.Error()
 				st.ActionBanner = s.physicalActionBanner(surf.udid)
@@ -262,13 +529,10 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 			return nil, &plugin.RPCError{Code: "bad_request", Message: "drop an .ipa or .app package to install on physical iPhone"}
 		}
 		for _, p := range pkgs {
-			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-				st.BusyMessage = fmt.Sprintf("Installing %s…", filepath.Base(p))
-				st.BusyProgress = -1
-			})
+			s.setSurfaceBusy(surf, fmt.Sprintf("Installing %s…", filepath.Base(p)), -1)
 			err := cli.InstallApp(ctx, surf.udid, p)
+			s.clearSurfaceBusy(surf)
 			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
-				st.BusyMessage = ""
 				if err == nil {
 					st.StatusMessage = fmt.Sprintf("Installed %s", filepath.Base(p))
 				}
@@ -323,25 +587,56 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 
 		switch in.Action {
 		case "down":
-			s.enqueuePhysicalCancel(surf, sess)
 			g.mu.Lock()
 			if g.closed {
 				g.mu.Unlock()
 				return map[string]bool{"ok": true}, nil
 			}
+			g.flushTextLocked()
+			g.cancelPendingScrollLocked()
+			g.enqueueLocked(func() {
+				rctx, rcancel := context.WithTimeout(surf.ctx, 500*time.Millisecond)
+				defer rcancel()
+				_, _ = sess.Client.Cancel(rctx)
+			})
 			now := time.Now()
 			if len(g.pointers) == 0 {
 				g.lifted = nil
 				g.hadTwoFing = false
 			}
-			g.pointers[pid] = &pointerTrail{
+			tr := &pointerTrail{
 				startAt: now,
 				startX:  float64(in.X),
 				startY:  float64(in.Y),
 				points:  []rawTouchPt{{x: float64(in.X), y: float64(in.Y), tMs: 0}},
 			}
+			g.pointers[pid] = tr
 			if len(g.pointers)+len(g.lifted) >= 2 {
 				g.hadTwoFing = true
+				g.stopAllHoldTimersLocked()
+			} else {
+				// 单指静置 450ms 自动触发长按，不等松手即可在真机上弹出上下文菜单或抖动模式。
+				holdDelay := g.holdDelay
+				if holdDelay <= 0 {
+					holdDelay = defaultPhysicalHoldDelay
+				}
+				cw, ch := w, h
+				tr.holdTimer = time.AfterFunc(holdDelay, func() {
+					g.mu.Lock()
+					if g.closed || g.hadTwoFing || g.pointers[pid] != tr || tr.longFired || tr.maxDistPx > 6 {
+						g.mu.Unlock()
+						return
+					}
+					tr.longFired = true
+					tr.holdTimer = nil
+					lx, ly := canvasToLogical(tr.startX, tr.startY, cw, ch, sess)
+					g.enqueueLocked(func() {
+						rctx, rcancel := context.WithTimeout(surf.ctx, 3*time.Second)
+						defer rcancel()
+						_ = sess.Client.Press(rctx, lx, ly, 650)
+					})
+					g.mu.Unlock()
+				})
 			}
 			g.mu.Unlock()
 
@@ -352,6 +647,10 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 					dist := math.Hypot(float64(in.X)-tr.startX, float64(in.Y)-tr.startY)
 					if dist > tr.maxDistPx {
 						tr.maxDistPx = dist
+					}
+					if tr.maxDistPx > 6 && tr.holdTimer != nil {
+						tr.holdTimer.Stop()
+						tr.holdTimer = nil
 					}
 					tMs := int(time.Since(tr.startAt).Milliseconds())
 					if len(tr.points) < 256 {
@@ -364,6 +663,7 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 		case "cancel":
 			// 失焦或系统取消手势时直接丢弃未提交缓冲，绝不向真机发送残缺轨迹。
 			g.mu.Lock()
+			g.stopAllHoldTimersLocked()
 			clear(g.pointers)
 			g.lifted = nil
 			g.hadTwoFing = false
@@ -377,6 +677,10 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 			}
 			tr := g.pointers[pid]
 			if tr != nil {
+				if tr.holdTimer != nil {
+					tr.holdTimer.Stop()
+					tr.holdTimer = nil
+				}
 				dist := math.Hypot(float64(in.X)-tr.startX, float64(in.Y)-tr.startY)
 				if dist > tr.maxDistPx {
 					tr.maxDistPx = dist
@@ -406,6 +710,9 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 			g.mu.Unlock()
 
 			if twoFing && p1 != nil && p2 != nil {
+				if p1.longFired || p2.longFired {
+					return map[string]bool{"ok": true}, nil
+				}
 				s1x, s1y := canvasToLogical(p1.startX, p1.startY, w, h, sess)
 				s2x, s2y := canvasToLogical(p2.startX, p2.startY, w, h, sess)
 				e1 := p1.points[len(p1.points)-1]
@@ -427,7 +734,7 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 				return map[string]bool{"ok": true}, nil
 			}
 
-			if p1 == nil || len(p1.points) == 0 {
+			if p1 == nil || len(p1.points) == 0 || p1.longFired {
 				return map[string]bool{"ok": true}, nil
 			}
 			durMs := int(time.Since(p1.startAt).Milliseconds())
@@ -481,67 +788,29 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 			w, h = surf.lastW, surf.lastH
 			surf.frameMu.RUnlock()
 		}
-		needCancel := false
-		g.mu.Lock()
-		if g.closed {
-			g.mu.Unlock()
-			return map[string]bool{"ok": true}, nil
-		}
-		g.scrollX = float64(in.X)
-		g.scrollY = float64(in.Y)
-		g.scrollW = w
-		g.scrollH = h
-		g.scrollDX += in.DeltaX * 4
-		g.scrollDY += in.DeltaY * 4
-		if g.scrollTimer == nil {
-			needCancel = true
-			g.scrollTimer = time.AfterFunc(60*time.Millisecond, func() {
-				g.mu.Lock()
-				if g.closed {
-					g.scrollTimer = nil
-					g.mu.Unlock()
-					return
-				}
-				x0, y0 := g.scrollX, g.scrollY
-				dx, dy := g.scrollDX, g.scrollDY
-				sw, sh := g.scrollW, g.scrollH
-				g.scrollDX, g.scrollDY = 0, 0
-				g.scrollTimer = nil
-				g.mu.Unlock()
-				if math.Hypot(dx, dy) < 2 {
-					return
-				}
-				if x0 <= 0 && sw > 0 {
-					x0 = float64(sw) / 2
-				}
-				if y0 <= 0 && sh > 0 {
-					y0 = float64(sh) / 2
-				}
-				lx1, ly1 := canvasToLogical(x0, y0, sw, sh, sess)
-				lx2, ly2 := canvasToLogical(x0+dx, y0+dy, sw, sh, sess)
-				g.enqueue(func() {
-					rctx, rcancel := context.WithTimeout(surf.ctx, 3*time.Second)
-					defer rcancel()
-					_ = sess.Client.Swipe(rctx, lx1, ly1, lx2, ly2, 180)
-				})
-			})
-		}
-		g.mu.Unlock()
-		if needCancel {
-			s.enqueuePhysicalCancel(surf, sess)
-		}
+		g.recordScroll(float64(in.X), float64(in.Y), in.DeltaX*4, in.DeltaY*4, w, h, sess, func() {
+			rctx, rcancel := context.WithTimeout(surf.ctx, 500*time.Millisecond)
+			defer rcancel()
+			_, _ = sess.Client.Cancel(rctx)
+		}, func(x1, y1, x2, y2 float64, durMs int) {
+			rctx, rcancel := context.WithTimeout(surf.ctx, 3*time.Second)
+			defer rcancel()
+			_ = sess.Client.Swipe(rctx, x1, y1, x2, y2, durMs)
+		})
 		return map[string]bool{"ok": true}, nil
 
 	case "text":
 		sess := s.runner.ActiveSession(surf.udid)
-		if sess == nil || in.Text == "" {
+		if sess == nil || in.Text == "" || surf.physGest == nil {
 			return map[string]bool{"ok": true}, nil
 		}
 		sess.Touch()
-		_, _ = sess.Client.Cancel(ctx)
-		if _, err := sess.Client.Type(ctx, iosrunner.TypeRequest{Text: in.Text}); err != nil {
-			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-		}
+		surf.physGest.recordText(in.Text, func(batch string) {
+			rctx, rcancel := context.WithTimeout(surf.ctx, 4*time.Second)
+			defer rcancel()
+			_, _ = sess.Client.Cancel(rctx)
+			_, _ = sess.Client.Type(rctx, iosrunner.TypeRequest{Text: batch})
+		})
 		return map[string]bool{"ok": true}, nil
 
 	case "paste":
@@ -549,26 +818,50 @@ func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *
 			return map[string]bool{"ok": true}, nil
 		}
 		sess := s.runner.ActiveSession(surf.udid)
-		if sess == nil {
+		if sess == nil || surf.physGest == nil {
 			return map[string]bool{"ok": true}, nil
 		}
 		sess.Touch()
-		_, _ = sess.Client.Cancel(ctx)
-		if _, err := sess.Client.Type(ctx, iosrunner.TypeRequest{Text: in.Text}); err != nil {
-			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		g := surf.physGest
+		txt := in.Text
+		g.mu.Lock()
+		if !g.closed {
+			g.flushTextLocked()
+			g.enqueueLocked(func() {
+				rctx, rcancel := context.WithTimeout(surf.ctx, 6*time.Second)
+				defer rcancel()
+				_, _ = sess.Client.Cancel(rctx)
+				_, _ = sess.Client.Type(rctx, iosrunner.TypeRequest{Text: txt})
+			})
 		}
+		g.mu.Unlock()
 		return map[string]bool{"ok": true}, nil
 
 	case "key":
 		sess := s.runner.ActiveSession(surf.udid)
-		if sess == nil || in.Key == "" {
+		if sess == nil || in.Key == "" || surf.physGest == nil {
 			return map[string]bool{"ok": true}, nil
 		}
 		sess.Touch()
-		_, _ = sess.Client.Cancel(ctx)
-		if err := sess.Client.Key(ctx, in.Key, ""); err != nil {
-			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		g := surf.physGest
+		keyName := in.Key
+		// 宿主物理键盘 Home 键用于光标定位而非退出到 iPhone 主屏。
+		if strings.EqualFold(keyName, "home") {
+			keyName = "cursor_home"
 		}
+		mods := mapHostModsToRunnerMods(in.Mods)
+		g.mu.Lock()
+		if !g.closed {
+			g.flushTextLocked()
+			g.cancelPendingScrollLocked()
+			g.enqueueLocked(func() {
+				rctx, rcancel := context.WithTimeout(surf.ctx, 3*time.Second)
+				defer rcancel()
+				_, _ = sess.Client.Cancel(rctx)
+				_ = sess.Client.KeyWithMods(rctx, keyName, "", mods)
+			})
+		}
+		g.mu.Unlock()
 		return map[string]bool{"ok": true}, nil
 
 	default:
@@ -600,6 +893,10 @@ func (s *iosPluginServer) handleRunnerTool(ctx context.Context, udid, action str
 		}
 		if activeSess != nil {
 			res["port"] = activeSess.Port
+		}
+		if exp, daysLeft, ok := iosrunner.CachedBuildProfileExpiry(ctx, dataDir, udid); ok {
+			res["profileExpiresAt"] = exp.Format("2006-01-02")
+			res["profileDaysLeft"] = daysLeft
 		}
 		return res, nil
 
@@ -677,6 +974,18 @@ func (s *iosPluginServer) handleRunnerTool(ctx context.Context, udid, action str
 			}
 			_ = iosrunner.SaveConfig(dataDir, cfg)
 		}
+		surf := s.findSurfaceByUDID(udid)
+		reportProgress := func(msg string) {
+			if surf != nil && surf.physical {
+				s.setSurfaceBusy(surf, msg, -1)
+			}
+		}
+		if surf != nil && surf.physical {
+			defer func() {
+				s.clearSurfaceBusy(surf)
+				s.pushSurfaceState(surf, nil)
+			}()
+		}
 		if action == "build" || d.ForceRebuild {
 			res, err := iosrunner.Build(ctx, iosrunner.BuildSpec{
 				DataDir:      dataDir,
@@ -685,6 +994,7 @@ func (s *iosPluginServer) handleRunnerTool(ctx context.Context, udid, action str
 				BundleID:     cfg.BundleID,
 				CertSHA1:     cfg.CertSHA1,
 				ForceRebuild: d.ForceRebuild,
+				OnProgress:   reportProgress,
 			})
 			if err != nil {
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
@@ -693,11 +1003,12 @@ func (s *iosPluginServer) handleRunnerTool(ctx context.Context, udid, action str
 				return res, nil
 			}
 		}
-		sess, err := s.runner.EnsureSession(ctx, udid, nil)
+		sess, err := s.runner.EnsureSession(ctx, udid, reportProgress)
 		if err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
-		if surf := s.findSurfaceByUDID(udid); surf != nil && surf.physical {
+		if surf != nil && surf.physical {
+			s.clearSurfaceBusy(surf)
 			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
 				st.StatusMessage = "Touch control active (L2)"
 				st.ActionBanner = &plugin.SurfaceBanner{}

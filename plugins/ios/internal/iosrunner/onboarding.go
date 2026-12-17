@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"howett.net/plist"
 
@@ -327,12 +328,23 @@ func RunDoctor(ctx context.Context, dataDir, udid string) DoctorReport {
 		}
 		key := ComputeCacheKey(ProjectSourceHash(), cfg.TeamID, bundleID, targetUDID, detectXcodeVersion(ctx))
 		metaPath := filepath.Join(dataDir, "builds", key, "build.json")
-		if _, ok := loadValidCachedBuild(metaPath, targetUDID); ok {
+		if cached, ok := loadValidCachedBuild(metaPath, targetUDID); ok {
+			status := "ok"
+			detail := fmt.Sprintf("Cached (%s)", bundleID)
+			if prof, exists, perr := parseEmbeddedProvisioningProfile(filepath.Join(cached.RunnerAppPath, "embedded.mobileprovision")); exists && perr == nil && !prof.ExpirationDate.IsZero() {
+				daysLeft := ProfileDaysLeft(prof.ExpirationDate, time.Now())
+				if daysLeft <= 2 {
+					status = "warn"
+					detail = fmt.Sprintf("Cached (%s, profile expires in %d day(s))", bundleID, max(1, daysLeft))
+				} else if daysLeft <= 14 {
+					detail = fmt.Sprintf("Cached (%s, %d day(s) left)", bundleID, daysLeft)
+				}
+			}
 			rep.Checks = append(rep.Checks, DoctorCheck{
 				ID:     "runner_build",
-				Status: "ok",
+				Status: status,
 				Label:  "Posse Runner Build",
-				Detail: fmt.Sprintf("Cached (%s)", bundleID),
+				Detail: detail,
 			})
 		} else {
 			rep.Checks = append(rep.Checks, DoctorCheck{

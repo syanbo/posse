@@ -290,3 +290,79 @@ func TestValidateEmbeddedProvisioningProfileAndCacheKeyUDID(t *testing.T) {
 		t.Fatal("expected expired 7-day profile to be rejected")
 	}
 }
+
+func TestProfileDaysLeft(t *testing.T) {
+	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	if d := ProfileDaysLeft(time.Time{}, now); d != 0 {
+		t.Fatalf("zero exp days = %d, want 0", d)
+	}
+	if d := ProfileDaysLeft(now.Add(-time.Minute), now); d != 0 {
+		t.Fatalf("expired days = %d, want 0", d)
+	}
+	if d := ProfileDaysLeft(now.Add(2*time.Hour), now); d != 1 {
+		t.Fatalf("2h left days = %d, want 1", d)
+	}
+	if d := ProfileDaysLeft(now.Add(7*24*time.Hour), now); d != 7 {
+		t.Fatalf("7d left days = %d, want 7", d)
+	}
+}
+
+func TestManagerOnSessionStoppedIdleAndExit(t *testing.T) {
+	mgr := NewManager(t.TempDir())
+	defer mgr.CloseAll()
+	mgr.idleTimeout = 100 * time.Millisecond
+
+	type stopEv struct {
+		udid   string
+		reason string
+	}
+	evCh := make(chan stopEv, 4)
+	mgr.SetOnSessionStopped(func(udid, reason string) {
+		evCh <- stopEv{udid: udid, reason: reason}
+	})
+
+	// 1. 180s 空闲回收回调（reason="idle"）
+	sIdle := &Session{
+		UDID:     "00008120-000A084C01A1A01E",
+		done:     make(chan struct{}),
+		lastUsed: time.Now().Add(-time.Second),
+	}
+	close(sIdle.done)
+	// 先模拟活跃 session（未结束但超 idleTimeout）
+	sIdle.done = make(chan struct{})
+	mgr.mu.Lock()
+	mgr.sessions["00008120000a084c01a1a01e"] = sIdle
+	mgr.mu.Unlock()
+	mgr.reapStaleSessions(time.Now())
+
+	select {
+	case ev := <-evCh:
+		if ev.udid != sIdle.UDID || ev.reason != "idle" {
+			t.Fatalf("idle event = %+v, want udid=%q reason=idle", ev, sIdle.UDID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for idle stop callback")
+	}
+
+	// 2. Runner 进程意外退出回调（reason="exited"）
+	sExit := &Session{
+		UDID:     "00008110-000650201E61401E",
+		done:     make(chan struct{}),
+		lastUsed: time.Now(),
+	}
+	key := "00008110000650201e61401e"
+	mgr.mu.Lock()
+	mgr.sessions[key] = sExit
+	mgr.mu.Unlock()
+	go mgr.watchSessionExit(key, sExit)
+	close(sExit.done)
+
+	select {
+	case ev := <-evCh:
+		if ev.udid != sExit.UDID || ev.reason != "exited" {
+			t.Fatalf("exit event = %+v, want udid=%q reason=exited", ev, sExit.UDID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for exited stop callback")
+	}
+}

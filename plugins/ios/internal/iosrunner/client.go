@@ -265,7 +265,15 @@ func (c *Client) Type(ctx context.Context, req TypeRequest) (TypeResponse, error
 }
 
 func (c *Client) Key(ctx context.Context, key, bundle string) error {
-	return c.checkAction(ctx, "/key", map[string]any{"key": key, "bundle": bundle})
+	return c.KeyWithMods(ctx, key, bundle, nil)
+}
+
+func (c *Client) KeyWithMods(ctx context.Context, key, bundle string, mods []string) error {
+	body := map[string]any{"key": key, "bundle": bundle}
+	if len(mods) > 0 {
+		body["mods"] = mods
+	}
+	return c.checkAction(ctx, "/key", body)
 }
 
 func (c *Client) Activate(ctx context.Context, bundle string) error {

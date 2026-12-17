@@ -126,6 +126,7 @@ type pluginToolState struct {
 	dir           string
 	filesRoot     string
 	filesReadOnly bool
+	filesHint     string
 	entries       []deviceFileEntry
 	mkdirOpen     bool
 	mkdirName     string
@@ -171,14 +172,16 @@ type pluginToolState struct {
 	simPrivacyBundle  string
 
 	// runner (iOS physical L2 touch control)
-	runnerTeamID   string
-	runnerBundleID string
-	runnerCertSHA1 string
-	runnerCertName string
-	runnerRunning  bool
-	runnerPort     int
-	runnerTeams    []deviceRunnerTeam
-	runnerChecks   []deviceRunnerCheck
+	runnerTeamID          string
+	runnerBundleID        string
+	runnerCertSHA1        string
+	runnerCertName        string
+	runnerRunning         bool
+	runnerPort            int
+	runnerProfileExpires  string
+	runnerProfileDaysLeft int
+	runnerTeams           []deviceRunnerTeam
+	runnerChecks          []deviceRunnerCheck
 }
 
 func (a *app) hasAndroidPlugin() bool {
@@ -539,6 +542,7 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 				Dir      string            `json:"dir"`
 				Root     string            `json:"root,omitempty"`
 				ReadOnly bool              `json:"readOnly,omitempty"`
+				Hint     string            `json:"hint,omitempty"`
 				Entries  []deviceFileEntry `json:"entries"`
 			}
 			if json.Unmarshal(raw, &r) == nil {
@@ -549,6 +553,7 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 					ts.filesRoot = r.Root
 				}
 				ts.filesReadOnly = r.ReadOnly
+				ts.filesHint = r.Hint
 				ts.entries = r.Entries
 			}
 		})
@@ -630,14 +635,16 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 	case "runner":
 		load("status", nil, func(raw json.RawMessage) {
 			var r struct {
-				TeamID   string              `json:"teamId"`
-				BundleID string              `json:"bundleId"`
-				CertSHA1 string              `json:"certSha1"`
-				CertName string              `json:"certName"`
-				Running  bool                `json:"running"`
-				Port     int                 `json:"port"`
-				Teams    []deviceRunnerTeam  `json:"teams"`
-				Checks   []deviceRunnerCheck `json:"checks"`
+				TeamID           string              `json:"teamId"`
+				BundleID         string              `json:"bundleId"`
+				CertSHA1         string              `json:"certSha1"`
+				CertName         string              `json:"certName"`
+				Running          bool                `json:"running"`
+				Port             int                 `json:"port"`
+				ProfileExpiresAt string              `json:"profileExpiresAt"`
+				ProfileDaysLeft  int                 `json:"profileDaysLeft"`
+				Teams            []deviceRunnerTeam  `json:"teams"`
+				Checks           []deviceRunnerCheck `json:"checks"`
 			}
 			if json.Unmarshal(raw, &r) == nil {
 				ts.runnerTeamID = r.TeamID
@@ -646,6 +653,8 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 				ts.runnerCertName = r.CertName
 				ts.runnerRunning = r.Running
 				ts.runnerPort = r.Port
+				ts.runnerProfileExpires = r.ProfileExpiresAt
+				ts.runnerProfileDaysLeft = r.ProfileDaysLeft
 				ts.runnerTeams = r.Teams
 				ts.runnerChecks = r.Checks
 				// 若尚未保存配置但 Xcode/钥匙串已有可用 Team，预填建议 Team ID 与默认包名。
@@ -1201,6 +1210,9 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 	owner.reactive(func() {
 		_, pal := curPalette()
 		m := L()
+		if ts.filesHint != "" {
+			mutedText(errtext.Message(ts.filesHint))
+		}
 		ui.ScrollView().Key("tool-files-list").TrackScroll(listScroll).Style(style.Height(sz(300)), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 				for _, e := range ts.entries {
@@ -1949,6 +1961,13 @@ func (a *app) drawRunnerToolBody(ts *pluginToolState) {
 		}
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			smallText(statusLabel, statusColor, style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+			if ts.runnerProfileDaysLeft > 0 && ts.runnerProfileDaysLeft <= 14 {
+				fg := style.Palette.TextMuted
+				if ts.runnerProfileDaysLeft <= 2 {
+					fg = style.Palette.Warning
+				}
+				smallText(m.DeviceRunnerProfileDaysLeft(ts.runnerProfileDaysLeft), fg, style.NoShrink(true))
+			}
 			if ts.runnerRunning {
 				textButton(m.DeviceRunnerStop()).Key("runner-stop").Disabled(ts.busy).OnClick(func() {
 					owner.runDeviceToolAction(ts, "stop", nil, true, func(_ json.RawMessage) {
@@ -1958,6 +1977,14 @@ func (a *app) drawRunnerToolBody(ts *pluginToolState) {
 				})
 			}
 		})
+		if ts.sess != nil {
+			ui.Dynamic(func() {
+				ts.sess.trackState()
+				if ts.sess.busyMessage != "" {
+					smallText(errtext.Message(ts.sess.busyMessage), style.Palette.Accent)
+				}
+			})
+		}
 
 		if len(ts.runnerChecks) > 0 {
 			needXcodeBtn := false

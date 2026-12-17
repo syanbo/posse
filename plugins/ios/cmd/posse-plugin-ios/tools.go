@@ -298,7 +298,13 @@ func (s *iosPluginServer) handlePhysicalFilesTool(ctx context.Context, udid, act
 				{Name: "crashes", Path: "/crashes", IsDir: true},
 				{Name: "containers", Path: "/containers", IsDir: true},
 			}
-			return map[string]any{"dir": "/", "root": "/", "readOnly": true, "entries": entries}, nil
+			return map[string]any{
+				"dir":      "/",
+				"root":     "/",
+				"readOnly": true,
+				"hint":     "Read-only USB access: system crash logs (/crashes) and developer-signed app containers (/containers).",
+				"entries":  entries,
+			}, nil
 
 		case "containers_root":
 			apps, err := cli.ListApps(ctx, udid)
@@ -316,7 +322,17 @@ func (s *iosPluginServer) handlePhysicalFilesTool(ctx context.Context, udid, act
 					IsDir: true,
 				})
 			}
-			return map[string]any{"dir": "/containers", "root": "/", "readOnly": true, "entries": entries}, nil
+			hint := "Showing developer-signed apps with accessible sandbox containers."
+			if len(entries) == 0 {
+				hint = "No developer-signed apps found. iOS only exposes sandbox containers for apps built with a development certificate."
+			}
+			return map[string]any{
+				"dir":      "/containers",
+				"root":     "/",
+				"readOnly": true,
+				"hint":     hint,
+				"entries":  entries,
+			}, nil
 
 		case "domain":
 			items, err := cli.ListDomainFiles(ctx, udid, domainType, domainID, rel)

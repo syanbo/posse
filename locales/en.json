@@ -15284,5 +15284,16 @@
   "deviceRunnerStop": "Stop Runner",
   "@deviceRunnerStop": { "description": "Button to stop the active PosseIOSRunner process on the USB iPhone." },
   "deviceRunnerHint": "First-time launch requires Developer Mode enabled on iPhone and trusting your developer profile in Settings → General → VPN & Device Management.",
-  "@deviceRunnerHint": { "description": "Guidance note explaining iOS Developer Mode and profile trust prerequisites." }
+  "@deviceRunnerHint": { "description": "Guidance note explaining iOS Developer Mode and profile trust prerequisites." },
+  "deviceRunnerProfileDaysLeft": "Profile: {days}d left",
+  "@deviceRunnerProfileDaysLeft": {
+    "description": "Compact badge showing remaining days before the cached iOS provisioning profile expires.",
+    "placeholders": { "days": { "type": "int" } }
+  },
+  "deviceControlControlCenter": "Control Center",
+  "@deviceControlControlCenter": { "description": "Toolbar button to pull down iOS Control Center from top-right." },
+  "deviceScreenLockedTitle": "Device is locked",
+  "@deviceScreenLockedTitle": { "description": "Overlay title shown when the connected physical iPhone is passcode-locked." },
+  "deviceScreenLockedHint": "Unlock on device to continue",
+  "@deviceScreenLockedHint": { "description": "Overlay subtitle instructing the user to unlock the connected iPhone." }
 }

@@ -277,6 +277,16 @@ func (a *app) drawPluginSurfaceRightRail(s *pluginSurfaceSession, res plugin.Sur
 								owner.drawRecordRailButton(s)
 							case "throttle":
 								owner.drawThrottleRailButton(s)
+							case "fit_window":
+								iconButtonSized(iconFitWindow, m.DeviceControlFitWindow(), deviceRailButtonBox(), deviceRailIconSize()).Key("rail-fit-window").
+									Style(style.TextColor(style.Palette.Text)).
+									Disabled(func() bool {
+										s.trackState()
+										return s.frameW <= 0 || s.frameH <= 0
+									}).
+									OnClick(func() {
+										owner.fitPluginSurfaceWindow(s, true)
+									})
 							default:
 								glyph := surfaceToolbarIcon(s, it)
 								label := surfaceToolbarLabel(m, it)
@@ -298,7 +308,7 @@ func (a *app) drawPluginSurfaceRightRail(s *pluginSurfaceSession, res plugin.Sur
 								btn.OnClick(func() {
 									owner.invokeSurfaceAction(s, it.ID)
 								})
-								if it.ID == "rotate" {
+								if it.ID == "rotate" && !surfaceHasAction(res, "fit_window") {
 									iconButtonSized(iconFitWindow, m.DeviceControlFitWindow(), deviceRailButtonBox(), deviceRailIconSize()).Key("rail-fit-window").
 										Style(style.TextColor(style.Palette.Text)).
 										Disabled(func() bool {
@@ -720,6 +730,18 @@ func (a *app) drawSoundPopoverContent(s *pluginSurfaceSession) {
 				})
 			})
 		})
+		if s.platform == "ios" && s.deviceKind != "simulator" {
+			hline()
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				mutedText(m.DeviceSoundDeviceVolume(), style.Grow(1))
+				textButton("−").Key("snd-ios-vol-down").OnClick(func() {
+					owner.invokeSurfaceActionWithPayload(s, "audio", map[string]any{"step": -1})
+				})
+				textButton("+").Key("snd-ios-vol-up").OnClick(func() {
+					owner.invokeSurfaceActionWithPayload(s, "audio", map[string]any{"step": 1})
+				})
+			})
+		}
 	})
 }
 
@@ -918,18 +940,20 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					owner.invokeSurfaceActionWithPayload(s, "touch_feedback", map[string]any{"local": v})
 					s.bumpState(owner)
 				})
-				devSig := s.ensureTouchDeviceSig()
-				ui.Switch(devSig, m.DeviceTouchDevice()).Key("tf-device").
-					Disabled(func() bool {
-						s.trackState()
-						return s.disconnected || s.loading || s.err != ""
-					}).
-					OnChange(func() {
-						v := devSig.Peek()
-						s.showDeviceTouches = v
-						owner.invokeSurfaceActionWithPayload(s, "touch_feedback", map[string]any{"device": v})
-						s.bumpState(owner)
-					})
+				if s.platform != "ios" {
+					devSig := s.ensureTouchDeviceSig()
+					ui.Switch(devSig, m.DeviceTouchDevice()).Key("tf-device").
+						Disabled(func() bool {
+							s.trackState()
+							return s.disconnected || s.loading || s.err != ""
+						}).
+						OnChange(func() {
+							v := devSig.Peek()
+							s.showDeviceTouches = v
+							owner.invokeSurfaceActionWithPayload(s, "touch_feedback", map[string]any{"device": v})
+							s.bumpState(owner)
+						})
+				}
 
 			default: // "actions" 九宫格快捷面板（按插件声明的 overflow 项渲染）
 				titleText(m.DeviceControlMore(), fsTitle)
@@ -1332,15 +1356,43 @@ func (a *app) drawSurfaceOverlayMarks(s *pluginSurfaceSession) {
 			oy := (box.H - h*sc) / 2
 			return ox + float32(px)*sc, oy + float32(py)*sc
 		}
-		// 1. 本地触点/双指反馈
+		// 1. 本地触点/拖曳轨迹/双指反馈
 		if s.touchFeedback && s.gesture.down {
+			if s.gesture.mode == surfaceGestureSingle && len(s.gesture.trail) >= 2 {
+				trail := s.gesture.trail[:len(s.gesture.trail)-1]
+				for i, tp := range trail {
+					tx, ty := toBox(tp.X, tp.Y, s.gesture.size.X, s.gesture.size.Y)
+					ratio := float32(i+1) / float32(len(trail)+1)
+					dr := 2.5 + ratio*2.5
+					ui.Box().Key(fmt.Sprintf("tf-tr-%d", i)).Style(
+						style.Position(style.Absolute),
+						style.Left(tx-dr),
+						style.Top(ty-dr),
+						style.Width(dr*2),
+						style.Height(dr*2),
+						style.Radius(full(dr*2)),
+						style.Background(pal.tint),
+						style.BorderWidth(1),
+						style.BorderColor(style.Palette.Accent),
+					).IgnoreInput(true)
+				}
+			}
 			pts := []image.Point{s.gesture.last}
 			if s.gesture.mode != surfaceGestureSingle {
 				pts = append(pts, mirrorSurfacePoint(s.gesture.last, s.gesture.size, s.gesture.mode))
 			}
+			longActive := s.gesture.mode == surfaceGestureSingle &&
+				!s.gesture.startAt.IsZero() &&
+				time.Since(s.gesture.startAt) >= 450*time.Millisecond &&
+				s.gesture.maxDist <= 6
+			var r float32 = 12
+			var bw float32 = 2
+			if longActive {
+				r = 17
+				bw = 2.5
+			}
 			for i, pt := range pts {
 				lx, ly := toBox(pt.X, pt.Y, s.gesture.size.X, s.gesture.size.Y)
-				const r float32 = 12
 				ui.Box().Key(fmt.Sprintf("tf-pt-%d", i)).Style(
 					style.Position(style.Absolute),
 					style.Left(lx-r),
@@ -1349,7 +1401,7 @@ func (a *app) drawSurfaceOverlayMarks(s *pluginSurfaceSession) {
 					style.Height(r*2),
 					style.Radius(full(r*2)),
 					style.Background(pal.tint),
-					style.BorderWidth(2),
+					style.BorderWidth(bw),
 					style.BorderColor(style.Palette.Accent),
 				).IgnoreInput(true)
 			}

@@ -51158,3 +51158,71 @@ func DeviceRunnerHint() string {
 func (msgs Messages) DeviceRunnerHint() string {
 	return Catalog.Format(msgs.locale, "deviceRunnerHint", nil)
 }
+
+// DeviceRunnerProfileDaysLeft says "Profile: {days}d left"
+// in the language the app shows.
+//
+// Compact badge showing remaining days before the cached iOS provisioning
+// profile expires.
+func DeviceRunnerProfileDaysLeft(days int) string {
+	return i18n.Say(func(l string) string { return In(l).DeviceRunnerProfileDaysLeft(days) })
+}
+
+// DeviceRunnerProfileDaysLeft says "Profile: {days}d left"
+// in the language of msgs.
+//
+// Compact badge showing remaining days before the cached iOS provisioning
+// profile expires.
+func (msgs Messages) DeviceRunnerProfileDaysLeft(days int) string {
+	return Catalog.Format(msgs.locale, "deviceRunnerProfileDaysLeft", map[string]any{"days": days})
+}
+
+// DeviceControlControlCenter says "Control Center"
+// in the language the app shows.
+//
+// Toolbar button to pull down iOS Control Center from top-right.
+func DeviceControlControlCenter() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceControlControlCenter() })
+}
+
+// DeviceControlControlCenter says "Control Center"
+// in the language of msgs.
+//
+// Toolbar button to pull down iOS Control Center from top-right.
+func (msgs Messages) DeviceControlControlCenter() string {
+	return Catalog.Format(msgs.locale, "deviceControlControlCenter", nil)
+}
+
+// DeviceScreenLockedTitle says "Device is locked"
+// in the language the app shows.
+//
+// Overlay title shown when the connected physical iPhone is
+// passcode-locked.
+func DeviceScreenLockedTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceScreenLockedTitle() })
+}
+
+// DeviceScreenLockedTitle says "Device is locked"
+// in the language of msgs.
+//
+// Overlay title shown when the connected physical iPhone is
+// passcode-locked.
+func (msgs Messages) DeviceScreenLockedTitle() string {
+	return Catalog.Format(msgs.locale, "deviceScreenLockedTitle", nil)
+}
+
+// DeviceScreenLockedHint says "Unlock on device to continue"
+// in the language the app shows.
+//
+// Overlay subtitle instructing the user to unlock the connected iPhone.
+func DeviceScreenLockedHint() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceScreenLockedHint() })
+}
+
+// DeviceScreenLockedHint says "Unlock on device to continue"
+// in the language of msgs.
+//
+// Overlay subtitle instructing the user to unlock the connected iPhone.
+func (msgs Messages) DeviceScreenLockedHint() string {
+	return Catalog.Format(msgs.locale, "deviceScreenLockedHint", nil)
+}

@@ -142,12 +142,16 @@ const (
 )
 
 type surfaceGestureState struct {
-	down  bool
-	mode  surfaceGestureMode
-	last  image.Point
-	size  image.Point
-	box   ui.Rect
-	epoch uint64
+	down    bool
+	mode    surfaceGestureMode
+	start   image.Point
+	startAt time.Time
+	last    image.Point
+	maxDist float64
+	trail   []image.Point
+	size    image.Point
+	box     ui.Rect
+	epoch   uint64
 }
 
 type pluginSurfaceSession struct {
@@ -265,6 +269,7 @@ type pluginSurfaceSession struct {
 	dropHot               bool
 	dropZone              string
 	gesture               surfaceGestureState
+	gestureEpoch          uint64
 	preview               *pluginCapturePreview
 	previewDragging       bool
 }
@@ -1195,8 +1200,13 @@ func (a *app) connectPluginSurface(ctx context.Context, sess *pluginSurfaceSessi
 			sess.audioOn = res.AudioOn
 			sess.audioVolume = cmp.Or(res.AudioVolume, 100)
 			sess.audioErr = ""
-			sess.deviceVol = res.DeviceVolume
-			sess.deviceVolMax = cmp.Or(res.DeviceVolumeMax, 15)
+			if res.DeviceVolumeMax > 0 && res.DeviceVolume >= 0 {
+				sess.deviceVol = res.DeviceVolume
+				sess.deviceVolMax = res.DeviceVolumeMax
+			} else {
+				sess.deviceVol = -1
+				sess.deviceVolMax = 0
+			}
 			sess.displayOff = res.DisplayOff
 			sess.clipboardMode = cmp.Or(res.ClipboardMode, "bidirectional")
 			sess.touchFeedback = res.TouchFeedback
@@ -1359,6 +1369,9 @@ func (a *app) cancelSurfaceGesture(s *pluginSurfaceSession) {
 	g := s.gesture
 	s.gesture = surfaceGestureState{}
 	a.sendSurfaceTouch(s, "cancel", g.last, g.size, g.mode)
+	if s.touchFeedback {
+		s.bumpState(a.windowOwner())
+	}
 }
 
 // fitPluginSurfaceWindow 按当前手机画面比例贴合独立窗口或主窗内嵌面板宽度，并更新 macOS 独立窗等比拉伸锁定。
@@ -2439,9 +2452,34 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 								style.Hover(style.Background(pal.wash)),
 								hoverColorTransition,
 							).Children(func() {
-								ui.Icon(iconMoonZzz).Style(style.FontSize(tileMedium()), style.TextColor(white))
-								bodyText(m.DeviceScreenOffTitle(), style.TextColor(white), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+								ui.Icon(iconMoonZzz).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.Text))
+								bodyText(m.DeviceScreenOffTitle(), style.TextColor(style.Palette.Text), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 								smallText(m.DeviceScreenOffHint(), style.Palette.TextMuted, style.SingleLine(true))
+							})
+						})
+					case s.screenState == "locked":
+						ui.Column().Key("ov-locked").Style(
+							style.Position(style.Absolute),
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+							style.Align(style.Center),
+							style.Justify(style.Center),
+							style.Padding(cardPad),
+						).IgnoreInput(true).Children(func() {
+							ui.Column().Style(
+								style.MinWidth(sz(156)),
+								style.Padding(16),
+								style.Gap(8),
+								style.Radius(rCard),
+								style.Background(pal.band),
+								style.BorderWidth(hairline),
+								style.BorderColor(pal.line),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+							).Children(func() {
+								ui.Icon(iconLock).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.Text))
+								bodyText(m.DeviceScreenLockedTitle(), style.TextColor(style.Palette.Text), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+								smallText(m.DeviceScreenLockedHint(), style.Palette.TextMuted, style.SingleLine(true))
 							})
 						})
 					case s.screenState == "protected":
@@ -2464,8 +2502,8 @@ func (a *app) pluginSurfaceView(s *pluginSurfaceSession) {
 								style.Align(style.Center),
 								style.Justify(style.Center),
 							).Children(func() {
-								ui.Icon(iconLock).Style(style.FontSize(tileMedium()), style.TextColor(white))
-								bodyText(m.DeviceScreenProtectedTitle(), style.TextColor(white), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+								ui.Icon(iconLock).Style(style.FontSize(tileMedium()), style.TextColor(style.Palette.Text))
+								bodyText(m.DeviceScreenProtectedTitle(), style.TextColor(style.Palette.Text), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
 								smallText(m.DeviceScreenProtectedHint(), style.Palette.TextMuted, style.SingleLine(true))
 							})
 						})
@@ -2750,10 +2788,29 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			} else if ev.Mods&ui.Shift != 0 && res.SupportsTilt {
 				mode = surfaceGestureTilt
 			}
-			s.gesture = surfaceGestureState{down: true, mode: mode, last: pt, size: size, box: box}
+			s.gestureEpoch++
+			ep := s.gestureEpoch
+			s.gesture = surfaceGestureState{
+				down:    true,
+				mode:    mode,
+				start:   pt,
+				startAt: time.Now(),
+				last:    pt,
+				trail:   []image.Point{pt},
+				size:    size,
+				box:     box,
+				epoch:   ep,
+			}
 			owner.sendSurfaceTouch(s, "down", pt, size, mode)
 			if s.touchFeedback {
 				s.bumpState(owner)
+				if mode == surfaceGestureSingle {
+					afterUI(460*time.Millisecond, func() {
+						if s.gesture.down && s.gesture.epoch == ep {
+							s.bumpState(owner)
+						}
+					})
+				}
 			}
 		case ui.PointerMove:
 			if !s.gesture.down {
@@ -2761,6 +2818,20 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			}
 			pt, _ := surfacePixel(s.gesture.box, s.gesture.size, ev.X, ev.Y)
 			s.gesture.last = pt
+			if d := math.Hypot(float64(pt.X-s.gesture.start.X), float64(pt.Y-s.gesture.start.Y)); d > s.gesture.maxDist {
+				s.gesture.maxDist = d
+			}
+			if s.touchFeedback && s.gesture.mode == surfaceGestureSingle {
+				n := len(s.gesture.trail)
+				if n == 0 || math.Hypot(float64(pt.X-s.gesture.trail[n-1].X), float64(pt.Y-s.gesture.trail[n-1].Y)) >= 8 {
+					if n >= 24 {
+						copy(s.gesture.trail, s.gesture.trail[1:])
+						s.gesture.trail[n-1] = pt
+					} else {
+						s.gesture.trail = append(s.gesture.trail, pt)
+					}
+				}
+			}
 			owner.sendSurfaceTouch(s, "move", pt, s.gesture.size, s.gesture.mode)
 			if s.touchFeedback {
 				s.bumpState(owner)
@@ -2921,6 +2992,10 @@ func surfaceToolbarIcon(s *pluginSurfaceSession, it plugin.ToolbarItem) *ui.SVG 
 		return iconPhoneLock
 	case "notifications":
 		return iconBellOutline
+	case "control_center":
+		return iconSliders
+	case "fit_window":
+		return iconFitWindow
 	case "lock", "power":
 		return iconPower
 	case "shake":
@@ -2964,6 +3039,10 @@ func surfaceToolbarLabel(m locales.Messages, it plugin.ToolbarItem) string {
 		return m.DeviceControlScreenOff()
 	case "notifications":
 		return m.DeviceControlNotifications()
+	case "control_center":
+		return m.DeviceControlControlCenter()
+	case "fit_window":
+		return m.DeviceControlFitWindow()
 	case "prefs":
 		return m.DeviceToolPrefs()
 	case "files":

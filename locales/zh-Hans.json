@@ -3084,5 +3084,9 @@
   "deviceRunnerBuildAndStart": "编译并启用",
   "deviceRunnerRebuild": "重新编译",
   "deviceRunnerStop": "停止 Runner",
-  "deviceRunnerHint": "首次在真机启用点控需先在 iPhone 开启「开发者模式」，并在「设置 → 通用 → VPN 与设备管理」信任当前开发者描述文件。"
+  "deviceRunnerHint": "首次在真机启用点控需先在 iPhone 开启「开发者模式」，并在「设置 → 通用 → VPN 与设备管理」信任当前开发者描述文件。",
+  "deviceRunnerProfileDaysLeft": "签名剩余 {days} 天",
+  "deviceControlControlCenter": "控制中心",
+  "deviceScreenLockedTitle": "设备已锁屏",
+  "deviceScreenLockedHint": "请在设备上解锁后继续"
 }

@@ -44,6 +44,7 @@ type BuildSpec struct {
 	BundleID     string
 	CertSHA1     string
 	ForceRebuild bool
+	OnProgress   func(string)
 }
 
 // BuildResult 表示编译/签名完成并落盘缓存的 Runner 产物。
@@ -245,6 +246,10 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, error) {
 		}
 	}
 
+	if spec.OnProgress != nil {
+		spec.OnProgress("1/3 Compiling & signing Posse Runner…")
+	}
+
 	srcDir := filepath.Join(cacheDir, "src")
 	ddDir := filepath.Join(cacheDir, "dd")
 	if err := os.RemoveAll(srcDir); err != nil {
@@ -292,6 +297,9 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, error) {
 		certSHA1 = resolveTeamCertSHA1(ctx, teamID)
 	}
 	if certSHA1 != "" {
+		if spec.OnProgress != nil {
+			spec.OnProgress("2/3 Finalizing Posse Runner signature…")
+		}
 		// Xcode 在构建末尾会重写 -Runner.app/Info.plist，此处在构建完成后再注入图标/显示名并保留原 entitlements 重签外层 bundle。
 		if err := injectIconAndResign(ctx, srcDir, runnerApp, certSHA1); err != nil {
 			return BuildResult{}, fmt.Errorf("inject runner icon and resign: %w", err)
@@ -340,23 +348,39 @@ func loadValidCachedBuild(metaPath, targetUDID string) (BuildResult, bool) {
 	return res, true
 }
 
-func validateEmbeddedProvisioningProfile(profilePath, targetUDID string, now time.Time) bool {
+type embeddedProfileMeta struct {
+	ExpirationDate     time.Time `plist:"ExpirationDate"`
+	ProvisionedDevices []string  `plist:"ProvisionedDevices"`
+}
+
+func parseEmbeddedProvisioningProfile(profilePath string) (embeddedProfileMeta, bool, error) {
 	raw, err := os.ReadFile(profilePath)
 	if err != nil {
-		// 若无 mobileprovision 文件（例如测试桩或非真机产物），沿用文件存在性检查。
-		return os.IsNotExist(err)
+		if os.IsNotExist(err) {
+			return embeddedProfileMeta{}, false, nil
+		}
+		return embeddedProfileMeta{}, false, err
 	}
 	start := bytes.Index(raw, []byte("<plist"))
 	end := bytes.Index(raw, []byte("</plist>"))
 	if start < 0 || end < start {
-		return false
+		return embeddedProfileMeta{}, true, errors.New("malformed embedded.mobileprovision")
 	}
 	xmlData := raw[start : end+len("</plist>")]
-	var prof struct {
-		ExpirationDate     time.Time `plist:"ExpirationDate"`
-		ProvisionedDevices []string  `plist:"ProvisionedDevices"`
-	}
+	var prof embeddedProfileMeta
 	if _, err := plist.Unmarshal(xmlData, &prof); err != nil {
+		return embeddedProfileMeta{}, true, err
+	}
+	return prof, true, nil
+}
+
+func validateEmbeddedProvisioningProfile(profilePath, targetUDID string, now time.Time) bool {
+	prof, exists, err := parseEmbeddedProvisioningProfile(profilePath)
+	if !exists {
+		// 若无 mobileprovision 文件（例如测试桩或非真机产物），沿用文件存在性检查。
+		return err == nil
+	}
+	if err != nil {
 		return false
 	}
 	if !prof.ExpirationDate.IsZero() && prof.ExpirationDate.Before(now.Add(5*time.Minute)) {
@@ -375,6 +399,45 @@ func validateEmbeddedProvisioningProfile(profilePath, targetUDID string, now tim
 		}
 	}
 	return true
+}
+
+// ProfileDaysLeft 计算描述文件剩余天数（向上取整，过期返回 0）。
+func ProfileDaysLeft(exp, now time.Time) int {
+	if exp.IsZero() || !exp.After(now) {
+		return 0
+	}
+	rem := exp.Sub(now)
+	days := int(rem / (24 * time.Hour))
+	if rem%(24*time.Hour) > 0 {
+		days++
+	}
+	return max(1, days)
+}
+
+// CachedBuildProfileExpiry 查询当前已缓存 Runner 产物的描述文件到期时间与剩余天数。
+func CachedBuildProfileExpiry(ctx context.Context, dataDir, udid string) (time.Time, int, bool) {
+	if strings.TrimSpace(dataDir) == "" {
+		dataDir = DefaultDataDir()
+	}
+	cfg, err := LoadConfig(dataDir)
+	if err != nil || strings.TrimSpace(cfg.TeamID) == "" {
+		return time.Time{}, 0, false
+	}
+	bundleID := strings.TrimSpace(cfg.BundleID)
+	if bundleID == "" {
+		bundleID = DefaultBundleID(cfg.TeamID)
+	}
+	key := ComputeCacheKey(ProjectSourceHash(), cfg.TeamID, bundleID, udid, detectXcodeVersion(ctx))
+	metaPath := filepath.Join(dataDir, "builds", key, "build.json")
+	res, ok := loadValidCachedBuild(metaPath, udid)
+	if !ok {
+		return time.Time{}, 0, false
+	}
+	prof, exists, perr := parseEmbeddedProvisioningProfile(filepath.Join(res.RunnerAppPath, "embedded.mobileprovision"))
+	if !exists || perr != nil || prof.ExpirationDate.IsZero() {
+		return time.Time{}, 0, false
+	}
+	return prof.ExpirationDate, ProfileDaysLeft(prof.ExpirationDate, time.Now()), true
 }
 
 func extractBundleLeafCertSHA1(ctx context.Context, bundlePath string) string {
