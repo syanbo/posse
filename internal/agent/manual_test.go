@@ -51,20 +51,36 @@ func TestManualArgs(t *testing.T) {
 	if _, err := os.Stat(settings); err != nil {
 		t.Error("claude settings not written")
 	}
-	// grok 没有 hooks：新会话补 --session-id，好让常驻进程从参数里认出会话；自己指定了会话就不补
+	// grok 新会话补 --session-id 与 --plugin-dir；自己指定会话时只补 --plugin-dir，自己指定 --plugin-dir 时不重复注入
+	grokDir := GrokHookDir(l.Home)
 	got, _ = l.ManualArgs("grok", nil)
-	if len(got) != 2 || got[0] != "--session-id" || SessionFromArgs("grok", append([]string{"grok"}, got...)) != got[1] {
+	if len(got) != 4 || got[0] != "--session-id" || SessionFromArgs("grok", append([]string{"grok"}, got...)) != got[1] ||
+		got[2] != "--plugin-dir" || got[3] != grokDir {
 		t.Errorf("grok -> %q", got)
 	}
 	for _, args := range [][]string{{"-r", "a1b2"}, {"--resume"}, {"-c"}, {"--session-id=x"}} {
+		want := append([]string{"--plugin-dir", grokDir}, args...)
+		if got, _ := l.ManualArgs("grok", args); !slices.Equal(got, want) {
+			t.Errorf("grok %q -> %q, want %q", args, got, want)
+		}
+	}
+	// 用户自带其他 --plugin-dir 时与 Posse hook 目录并存；仅当已显式传入 Posse hook 目录时跳过重复注入
+	if got, _ := l.ManualArgs("grok", []string{"-c", "--plugin-dir", "/custom"}); !slices.Equal(got, []string{"--plugin-dir", grokDir, "-c", "--plugin-dir", "/custom"}) {
+		t.Errorf("grok with custom --plugin-dir -> %q", got)
+	}
+	for _, args := range [][]string{{"-c", "--plugin-dir", grokDir}, {"-c", "--plugin-dir=" + grokDir}} {
+		if got, _ := l.ManualArgs("grok", args); !slices.Equal(got, args) {
+			t.Errorf("grok with posse --plugin-dir %q -> %q", args, got)
+		}
+	}
+	for _, args := range [][]string{{"sessions", "list"}, {"-p", "hi"}, {"models"}, {"about"}, {"generate-rule"}, {"rule"}, {"--prompt-file", "p.txt"}, {"--prompt-file=p.txt"}, {"--prompt-json"}, {"--single=true"}} {
 		if got, _ := l.ManualArgs("grok", args); !slices.Equal(got, args) {
 			t.Errorf("grok %q -> %q", args, got)
 		}
 	}
-	for _, args := range [][]string{{"sessions", "list"}, {"-p", "hi"}, {"models"}} {
-		if got, _ := l.ManualArgs("grok", args); !slices.Equal(got, args) {
-			t.Errorf("grok %q -> %q", args, got)
-		}
+	// -- 之后的选项样字符串属于提示词，不应误触发 passthrough
+	if got, _ := l.ManualArgs("grok", []string{"-c", "--", "--version"}); !slices.Equal(got, []string{"--plugin-dir", grokDir, "-c", "--", "--version"}) {
+		t.Errorf("grok after -- -> %q", got)
 	}
 	got, _ = l.ManualArgs("codex", nil)
 	if len(got) < 2 || got[0] != "-c" || !strings.HasPrefix(got[1], "hooks.") {

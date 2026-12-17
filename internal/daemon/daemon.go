@@ -154,6 +154,8 @@ type session struct {
 	lastInterruptAt  time.Time // 最近一次在终端内键入 Esc / Ctrl+C 的时间，用于区分主动中断与未汇报停下
 	lastUserTypingAt time.Time // 最近一次真实键盘打字输入的时间（排除鼠标、焦点、终端查询应答）
 	lastRoundAt      time.Time // 最近一次向该 worker 派发讨论轮次的内存单调时间，避免与 SQLite 毫秒截断竞态
+	lastStopReply    string    // 本轮 Stop hook 携带的最后一条助手回复（未按状态摘要二次截断，受 Grok 32KB 载荷上限约束），作原生机器人日志缺失/滞后时的兜底
+	lastStopReplyAt  time.Time
 	pushAt           time.Time // 上次给手机推送这个终端的时间（push.go）
 }
 
@@ -236,6 +238,10 @@ func (s *session) noteRoundStart(at time.Time) {
 	if at.After(s.lastRoundAt) {
 		s.lastRoundAt = at
 	}
+	// 若本轮已在 BindWorker 期间极快产生 Stop 回复（时间戳严格晚于本轮起点），不可倒序擦除。
+	if s.lastStopReplyAt.IsZero() || !s.lastStopReplyAt.After(at) {
+		s.clearStopReplyLocked()
+	}
 	s.mu.Unlock()
 }
 
@@ -243,6 +249,34 @@ func (s *session) lastRoundStart() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastRoundAt
+}
+
+func (s *session) noteStopReplyLocked(reply string, at time.Time) {
+	reply = strings.TrimSpace(reply)
+	if reply == "" {
+		return
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	s.lastStopReply = reply
+	s.lastStopReplyAt = at
+}
+
+func (s *session) clearStopReplyLocked() {
+	s.lastStopReply, s.lastStopReplyAt = "", time.Time{}
+}
+
+func (s *session) roundStopReply(roundStart time.Time) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastStopReply == "" || s.lastStopReplyAt.IsZero() {
+		return ""
+	}
+	if !roundStart.IsZero() && s.lastStopReplyAt.Before(roundStart) {
+		return ""
+	}
+	return s.lastStopReply
 }
 
 func (s *session) antigravityBusy() bool {
@@ -254,6 +288,7 @@ func (s *session) antigravityBusy() bool {
 func (s *session) resetDiscTrackingLocked() {
 	s.lastBusyAt, s.lastIdleAt = time.Time{}, time.Time{}
 	s.lastInterruptAt, s.lastUserTypingAt, s.lastRoundAt = time.Time{}, time.Time{}, time.Time{}
+	s.lastStopReply, s.lastStopReplyAt = "", time.Time{}
 }
 
 func (s *session) userName() string {
@@ -831,6 +866,9 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := d.launcher.EnsureAntigravityHooks(); err != nil {
 		log.Printf("ensure antigravity hooks: %v", err)
 	}
+	if err := d.launcher.EnsureGrokHooks(); err != nil {
+		log.Printf("ensure grok hooks: %v", err)
+	}
 	botavatar.MigrateLegacy(cfg.Home)
 	d.migrateLegacyBotFiles()
 	d.syncRolePolicies()
@@ -880,6 +918,9 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		if herr := d.launcher.EnsureAntigravityHooks(); herr != nil {
 			log.Printf("ensure antigravity hooks: %v", herr)
+		}
+		if herr := d.launcher.EnsureGrokHooks(); herr != nil {
+			log.Printf("ensure grok hooks: %v", herr)
 		}
 		keep, ln = in.ids(), in.ln
 		// 回话成功才开始读 PTY：失败时旧进程恢复读，这边不能先读走输出

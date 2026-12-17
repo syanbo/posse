@@ -815,3 +815,273 @@ func TestNativeBotAntigravityDeliveredWorkingAndTranscriptFallback(t *testing.T)
 		t.Fatalf("expected no active executions after transcript fallback, got %+v", active)
 	}
 }
+
+// Grok 2.x 通过 --plugin-dir 上报 hooks 后：
+// 1. Stop 携带 transcript_path（指向落盘的 agent-transcripts jsonl）时能正常提取并持久化 NativeTranscriptPath；
+// 2. 续轮时即便 jsonl 导出超时或被压缩变小导致 ReadRoundReply 返回空，仍可用本轮 Stop 的未截断 last_assistant_message 定稿；
+// 3. shutdown Stop 与上一轮缓存的 last_assistant_message 绝不串扰下一轮（真正无回复停止时仍按 interrupted 结算）。
+func TestNativeBotGrokStopHookAndFallback(t *testing.T) {
+	oldGrace := discIdleInterruptGrace
+	oldWaits := nativeReplyRetryWaits
+	discIdleInterruptGrace = 20 * time.Millisecond
+	nativeReplyRetryWaits = []time.Duration{5 * time.Millisecond}
+	t.Cleanup(func() {
+		discIdleInterruptGrace = oldGrace
+		nativeReplyRetryWaits = oldWaits
+	})
+
+	d, w1 := newTestDaemon(t)
+	d.disc.settle = 0
+
+	bot, err := d.store.SaveBot(store.Bot{
+		Name: "AI 万宝箱", Agent: "grok", DefaultWorkspaceID: w1.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openRaw, err := d.roleChatOpen(context.Background(), mustJSON(map[string]any{"id": bot.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := openRaw.(map[string]any)["discussion"].(store.Discussion)
+	member := openRaw.(map[string]any)["member"].(store.Member)
+
+	const sid = "11111111-2222-3333-4444-555555555555"
+	trDir := filepath.Join(t.TempDir(), "projects", "work", "agent-transcripts", sid)
+	if err := os.MkdirAll(trDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(trDir, sid+".jsonl")
+
+	d.disc.launch = func(w store.Workspace, name string, m agent.Model, prompt string, env ...string) (*session, error) {
+		s, err := d.launchTerminalLocked(w, []string{"/bin/sh"}, name, 80, 24, store.Terminal{Cwd: w.Path, BotID: bot.ID}, env...)
+		if err != nil {
+			return nil, err
+		}
+		s.SetAgent(host.AgentState{
+			Status:    agent.StatusStarting,
+			SessionID: sid,
+			At:        time.Now(),
+		})
+		return s, nil
+	}
+
+	// 第 1 轮：冷启动后通过 Stop hook 携带 transcript_path 落盘并完成定稿
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "你好",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	m, err := d.store.Member(member.ID)
+	if err != nil || m.Worker == "" {
+		t.Fatalf("member worker not bound: %+v err=%v", m, err)
+	}
+	s := d.liveSession(m.Worker)
+	if s == nil {
+		t.Fatal("missing live worker session")
+	}
+
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": sid},
+	})
+	if err := os.WriteFile(transcript, []byte(
+		`{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\n你好\n</user_query>"}]}}`+"\n"+
+			`{"role":"assistant","message":{"content":[{"type":"text","text":"你好！第一轮从 transcript 正常读出。"}]}}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "Stop",
+		"payload": map[string]any{
+			"session_id":             sid,
+			"transcript_path":        transcript,
+			"last_assistant_message": "你好！第一轮从 transcript 正常读出。",
+		},
+	})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	msgs, _ := d.store.DiscMessages(disc.Key, 0, 20)
+	var replies []string
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			replies = append(replies, msg.Body)
+		}
+	}
+	if len(replies) != 1 || replies[0] != "你好！第一轮从 transcript 正常读出。" {
+		t.Fatalf("round 1 replies = %#v", replies)
+	}
+	freshMember, err := d.store.Member(member.ID)
+	if err != nil || freshMember.NativeTranscriptPath != transcript {
+		t.Fatalf("NativeTranscriptPath = %q, want %q (err=%v)", freshMember.NativeTranscriptPath, transcript, err)
+	}
+
+	// 第 2 轮：续轮时 transcript 文件未增长（模拟导出超时或压缩变小），应自动回退到本轮未截断的 Stop last_assistant_message
+	longReply := "刚回过啦，没有罢工：" + strings.Repeat("详细排查结论。", 60)
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "你为什么罢工了",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": sid},
+	})
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "Stop",
+		"payload": map[string]any{
+			"session_id":             sid,
+			"transcript_path":        transcript,
+			"last_assistant_message": longReply,
+		},
+	})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	msgs, _ = d.store.DiscMessages(disc.Key, 0, 20)
+	replies = nil
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			replies = append(replies, msg.Body)
+		}
+	}
+	if len(replies) != 2 || replies[1] != longReply {
+		t.Fatalf("round 2 replies = %#v, want untruncated stop fallback len=%d", replies, len(longReply))
+	}
+
+	// 第 3 轮：开始后若未产生任何新回复、只收到无正文的 Stop（或 shutdown Stop），不得复用第 2 轮的 lastStopReply
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "第三轮空停测试",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": sid},
+	})
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "Stop",
+		"payload": map[string]any{"session_id": sid, "reason": "shutdown", "last_assistant_message": "不应泄露"},
+	})
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "Stop",
+		"payload": map[string]any{"session_id": sid, "reason": "channel_closed", "last_assistant_message": "不应泄露2"},
+	})
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "Stop",
+		"payload": map[string]any{"session_id": sid},
+	})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	xs, _ := d.store.Executions(disc.Key)
+	if len(xs) < 3 {
+		t.Fatalf("expected 3 executions, got %d", len(xs))
+	}
+	lastExec := xs[len(xs)-1]
+	if lastExec.State != store.ExecInterrupted || lastExec.Reason != "worker stopped without reporting" {
+		t.Fatalf("round 3 exec = %+v, want interrupted (worker stopped without reporting)", lastExec)
+	}
+
+	// 第 4 轮：模拟续轮含工具调用——PostToolUse 先导出了带前导语+tool_use+tool_result 的中间 .jsonl，
+	// 终态导出滞后但 Stop 带回了完整 last_assistant_message；不得把前导语当最终回复，应采用 Stop 完整回复。
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "第四轮工具调用测试",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": sid},
+	})
+	if err := os.WriteFile(transcript, []byte(
+		`{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\n你好\n</user_query>"}]}}`+"\n"+
+			`{"role":"assistant","message":{"content":[{"type":"text","text":"你好！第一轮从 transcript 正常读出。"}]}}`+"\n"+
+			`{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\n第四轮工具调用测试\n</user_query>"}]}}`+"\n"+
+			`{"role":"assistant","message":{"content":[{"type":"text","text":"我先查看一下相关文件："},{"type":"tool_use","id":"tu-1","name":"Read","input":{"path":"a.go"}}]}}`+"\n"+
+			`{"role":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1","content":"package main"}]}}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const finalToolReply = "已检查完 a.go，根因在状态机分支，结论如下。"
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "Stop",
+		"payload": map[string]any{
+			"session_id":             sid,
+			"transcript_path":        transcript,
+			"last_assistant_message": finalToolReply,
+		},
+	})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	msgs, _ = d.store.DiscMessages(disc.Key, 0, 20)
+	replies = nil
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			replies = append(replies, msg.Body)
+		}
+	}
+	if len(replies) != 3 || replies[2] != finalToolReply {
+		t.Fatalf("round 4 replies = %#v, want %q (must not short-circuit on PostToolUse preamble)", replies, finalToolReply)
+	}
+
+	// 验证 SessionEnd 后迟到的 Stop(reason="channel_closed") 不会假复活已退出终端
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "SessionEnd",
+		"payload": map[string]any{"session_id": sid, "reason": "channel_closed"},
+	})
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "Stop",
+		"payload": map[string]any{"session_id": sid, "reason": "channel_closed", "last_assistant_message": "残留"},
+	})
+	if got := s.agentName(); got != "" {
+		t.Fatalf("terminal resurrected after SessionEnd + channel_closed Stop: agent=%q", got)
+	}
+}
+
+// 存量升级前的 Grok 2.x 原生机器人会话（有 NativeSessionID 但无有效 NativeTranscriptPath）
+// 不得走 --resume（Grok session/load 会忽略 --plugin-dir），必须回退冷启动绑定 hooks。
+func TestCanResumeNativeSessionGrokRequiresTranscript(t *testing.T) {
+	dir := t.TempDir()
+	w := store.Workspace{Path: dir}
+	base := store.Member{
+		Agent:           "grok",
+		NativeAgent:     "grok",
+		NativeSessionID: "11111111-2222-3333-4444-555555555555",
+		NativeCWD:       dir,
+	}
+	if canResumeNativeSession(base, w) {
+		t.Fatal("grok member without NativeTranscriptPath must not resume")
+	}
+	missing := base
+	missing.NativeTranscriptPath = filepath.Join(dir, "missing.jsonl")
+	if canResumeNativeSession(missing, w) {
+		t.Fatal("grok member with nonexistent NativeTranscriptPath must not resume")
+	}
+	validPath := filepath.Join(dir, "ok.jsonl")
+	if err := os.WriteFile(validPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	valid := base
+	valid.NativeTranscriptPath = validPath
+	if !canResumeNativeSession(valid, w) {
+		t.Fatal("grok member with existing NativeTranscriptPath should resume")
+	}
+	// 非 grok（如 claude）不受该限制
+	claude := base
+	claude.Agent = "claude"
+	claude.NativeAgent = "claude"
+	if !canResumeNativeSession(claude, w) {
+		t.Fatal("claude member with NativeSessionID should resume even without NativeTranscriptPath")
+	}
+}

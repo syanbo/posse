@@ -1598,7 +1598,7 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 			gen = s.markHooked(p.Agent, agent.SessionOf(p.Payload))
 		}
 	}
-	isIdleNotice := p.Agent == "claude" && p.Event == "Notification" && ok && st.Status == agent.StatusIdle
+	isIdleNotice := (p.Agent == "claude" || p.Agent == "grok") && p.Event == "Notification" && ok && st.Status == agent.StatusIdle
 	s.mu.Lock()
 	if !isIdleNotice {
 		// 60s idle_prompt 是纯空闲提醒而非进展信号，绝不能递增 hookSeq 误取消挂起的 Stop 续跑失败回退。
@@ -1645,19 +1645,27 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 		res.Deliver, deliverIDs = d.takeNudge(s.ID)
 	}
 	continued := res.Deliver != "" && agent.EndsTurn(p.Event)
-	// takeNudge 之后在同一 s.mu 临界区内读取最新 OSC、更新 Claude 后台等待瞬态并写入终端状态，
-	// 防止 takeNudge 期间刚落盘的 OSC done 被过期的 working 覆盖。
+	// takeNudge 之后在同一 s.mu 临界区内读取最新 OSC、更新本轮 Stop 回复缓存与 Claude/Grok 后台等待瞬态并写入终端状态，
+	// 防止 takeNudge 期间刚落盘的 OSC done 被过期的 working 覆盖，也避免旧代际迟到事件污染新会话缓存。
 	var prev, next host.AgentState
 	var updated bool
 	s.mu.Lock()
 	if gen == 0 || s.agentGen == gen {
+		switch {
+		case p.Event == "UserPromptSubmit" || p.Event == "SessionStart" || (p.Event == "Stop" && continued):
+			s.clearStopReplyLocked()
+		case p.Event == "Stop" && !continued && len(st.Subagents) == 0:
+			if lastMsg := agent.LastAssistantMessage(p.Payload); lastMsg != "" {
+				s.noteStopReplyLocked(lastMsg, st.At)
+			}
+		}
 		if continued {
 			st.Status = agent.StatusWorking // 交了提醒，agent 不停下，接着处理
 			st.BackgroundWait = false
 		} else {
 			st.Status = s.preferOSCLocked(st.Status)
 		}
-		if p.Agent == "claude" && s.agent == "claude" {
+		if (p.Agent == "claude" || p.Agent == "grok") && s.agent == p.Agent {
 			curSID := cmp.Or(st.SessionID, s.Agent().SessionID)
 			if s.claudeSessionBGWaitSID != "" && curSID != "" && s.claudeSessionBGWaitSID != curSID {
 				s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
@@ -1667,14 +1675,14 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 				// 已交由本轮续跑，切勿留下待补标记，免得上一轮残余 OSC done 误把续跑态标成后台等待。
 				s.claudePendingBGWait, s.claudePendingBGWaitSID = false, ""
 				s.claudeParkedBGWait, s.claudeParkedBGWaitSID = false, ""
-				if p.Event == "Stop" || (p.Event == "StopFailure" && !st.KeepBackgroundWait) {
+				if p.Event == "Stop" || ((p.Event == "StopFailure" || p.Event == "StopCancelled") && !st.KeepBackgroundWait) {
 					s.claudeSessionBGWait, s.claudeSessionBGWaitSID = hasBGWork, curSID
 				}
-			case p.Event == "Stop" || p.Event == "StopFailure":
+			case p.Event == "Stop" || p.Event == "StopFailure" || p.Event == "StopCancelled":
 				if p.Event == "Stop" || !st.KeepBackgroundWait {
 					s.claudeSessionBGWait, s.claudeSessionBGWaitSID = hasBGWork, curSID
 				} else if s.claudeSessionBGWait && len(st.Subagents) == 0 {
-					// StopFailure 未附带任务列表时，按当前会话已知的后台任务状态恢复。
+					// StopFailure/StopCancelled 未附带任务列表时，按当前会话已知的后台任务状态恢复。
 					rawBGWait = true
 					if st.Status == agent.StatusIdle {
 						st.BackgroundWait = true
@@ -1878,7 +1886,11 @@ func (d *Daemon) afterAgentWithBusy(s *session, prev host.AgentState, st host.Ag
 		go d.deliver(s.ID)
 		// 讨论 worker 汇报后停到输入框，下一轮这时才能派
 		d.discKick()
-		if (prev.Status == agent.StatusWorking || prev.Status == agent.StatusWaiting) &&
+		// OSC done 若比 Stop/StopFailure/StopCancelled hook 早到，会先推入 idle 并排入旧 idleAt 定时器；
+		// 随后回合结束 hook 刷新 lastIdleAt 后需补排一次复核，避免旧定时器因时间戳变化放弃而多等一轮 3s 巡检。
+		stopEnded := st.Event == "Stop" || st.Event == "StopFailure" || st.Event == "StopCancelled"
+		if ((prev.Status == agent.StatusWorking || prev.Status == agent.StatusWaiting) ||
+			(prev.Status == agent.StatusIdle && stopEnded)) &&
 			len(st.Subagents) == 0 {
 			_, gen := s.agentIdentity()
 			time.AfterFunc(discIdleInterruptGrace, func() {
@@ -1900,7 +1912,7 @@ func (d *Daemon) subagentStopped(s *session, id string) {
 		return
 	}
 	switch st.Event {
-	case "Stop", "StopFailure", "title", eventOSCStopped:
+	case "Stop", "StopFailure", "StopCancelled", "title", eventOSCStopped:
 	default:
 		return
 	}

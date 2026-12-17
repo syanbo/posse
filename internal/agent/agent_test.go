@@ -123,10 +123,11 @@ func TestCodexHookHash(t *testing.T) {
 func TestResume(t *testing.T) {
 	l := Launcher{Exe: "/bin/posse", Home: t.TempDir()}
 	SetPermissionMode(l.Home, PermissionAsk)
+	grokPlugin := Quote(GrokHookDir(l.Home))
 	for agent, want := range map[string]string{
 		"claude": "cd '/w/it'\\''s' && claude --settings '" + l.Home + "/claude-hooks.json' --append-system-prompt " + Quote(notesHint) + " --resume 'sid'",
-		"grok":   "cd '/w/it'\\''s' && grok --resume 'sid'",
-		"cursor": "cd '/w/it'\\''s' && grok --resume 'sid'",
+		"grok":   "cd '/w/it'\\''s' && grok --resume 'sid' --plugin-dir " + grokPlugin,
+		"cursor": "cd '/w/it'\\''s' && grok --resume 'sid' --plugin-dir " + grokPlugin,
 	} {
 		r, err := l.Resume(agent, "sid", "/w/it's")
 		if err != nil {

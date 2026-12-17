@@ -294,9 +294,14 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 			parts = append(parts, Quote(a))
 		}
 	case "grok":
-		// 状态靠 OSC 7501 和终端标题；会话 ID 预先指定（交互模式实测生效）
+		// 状态靠 hooks + OSC 7501 + 终端标题；会话 ID 预先指定，并通过 --plugin-dir 注入会话级 hooks
 		sessionID = newUUID()
 		parts = []string{"grok", "--session-id", sessionID}
+		if dir, err := l.writeGrokHooks(); err != nil {
+			return Launch{}, err
+		} else if dir != "" {
+			parts = append(parts, "--plugin-dir", Quote(dir))
+		}
 		if brief := strings.TrimSpace(m.RoleBrief); brief != "" {
 			parts = append(parts, "--rules", Quote(brief))
 		}
@@ -365,6 +370,11 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 		parts = append(parts, "resume", Quote(sessionID))
 	case "grok":
 		parts = []string{"grok", "--resume", Quote(sessionID)}
+		if dir, err := l.writeGrokHooks(); err != nil {
+			return Launch{}, err
+		} else if dir != "" {
+			parts = append(parts, "--plugin-dir", Quote(dir))
+		}
 		if brief := strings.TrimSpace(m.RoleBrief); brief != "" {
 			parts = append(parts, "--rules", Quote(brief))
 		}

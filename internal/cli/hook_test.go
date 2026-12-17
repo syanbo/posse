@@ -36,14 +36,14 @@ func TestPermissionDecision(t *testing.T) {
 
 // hook 参数不足也不能让 agent 看到失败：退出码 0，需要 JSON 的 agent 照样拿到 {}。
 func TestHookMissingArgs(t *testing.T) {
-	for _, args := range [][]string{nil, {"claude"}, {"cursor"}, {"antigravity"}} {
+	for _, args := range [][]string{nil, {"claude"}, {"cursor"}, {"antigravity"}, {"grok"}} {
 		var out, errOut bytes.Buffer
 		e := &env{out: &out, errOut: &errOut}
 		if err := cmdHook(e, args); err != nil {
 			t.Fatalf("%v: %v", args, err)
 		}
 		want := ""
-		if len(args) == 1 && (args[0] == "cursor" || args[0] == "antigravity") {
+		if len(args) == 1 && (args[0] == "cursor" || args[0] == "antigravity" || args[0] == "grok") {
 			want = "{}\n"
 		}
 		if out.String() != want {
@@ -649,5 +649,69 @@ func TestHookExternalApprovalEnv(t *testing.T) {
 	})
 	if holdCount != 4 || !strings.Contains(got, `"behavior":"deny"`) {
 		t.Fatalf("claude external approval error must fail-closed deny: holdCount=%d out=%q", holdCount, got)
+	}
+}
+
+func TestCmdHookGrokJSONContract(t *testing.T) {
+	dir, err := os.MkdirTemp("", "hk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deliver, brief string
+	srv := rpc.NewServer()
+	srv.Handle("hook.event", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"deliver": deliver, "brief": brief}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.Serve(ctx, ln)
+
+	t.Setenv("POSSE_TERMINAL_ID", "t_grok_1")
+	t.Setenv("POSSE_SOCKET", sock)
+
+	run := func(event, body string) string {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.WriteString(body)
+		_ = w.Close()
+		oldStdin := os.Stdin
+		os.Stdin = r
+		defer func() {
+			os.Stdin = oldStdin
+			_ = r.Close()
+		}()
+		var out, errOut bytes.Buffer
+		if err := cmdHook(&env{out: &out, errOut: &errOut}, []string{"grok", event}); err != nil {
+			t.Fatalf("cmdHook(grok, %s): %v", event, err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+
+	// 被动事件必须输出合法空对象 {}，避免 Grok 2.x 报空 stdout 失败
+	deliver = ""
+	if got := run("Stop", `{"session_id":"s1","last_assistant_message":"ok"}`); got != "{}" {
+		t.Fatalf("grok passive Stop stdout = %q, want {}", got)
+	}
+	// 带续跑提醒时输出 Grok Stop 的 block+reason JSON
+	deliver = "check inbox"
+	if got := run("Stop", `{"session_id":"s1"}`); got != `{"decision":"block","reason":"check inbox"}` {
+		t.Fatalf("grok deliver Stop stdout = %q", got)
+	}
+	// out.Brief 仅在 SessionStart 输出，Stop 绝不能因 Brief 误输出 decision=block 阻断回合结束
+	deliver = ""
+	brief = "recent context"
+	if got := run("Stop", `{"session_id":"s1"}`); got != "{}" {
+		t.Fatalf("grok Stop with brief stdout = %q, want {}", got)
+	}
+	if got := run("SessionStart", `{"session_id":"s1"}`); !strings.Contains(got, `"additionalContext":"recent context"`) {
+		t.Fatalf("grok SessionStart with brief stdout = %q", got)
 	}
 }

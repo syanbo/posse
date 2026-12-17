@@ -196,7 +196,7 @@ func (d *Daemon) onProgramStatus(id string, ps host.ProgramStatus) {
 	case status == agent.StatusIdle && stoppedByDeliveryFail && deliveryBGWait:
 		// 续跑失败走普通 done：仅当最新 statusLine 仍确认存在后台任务且无子 agent 时保留后台等待。
 		wantBG = s.agyTaskCount > 0 && s.agyRunningSubagents == 0
-	case status == agent.StatusIdle && name == "claude":
+	case status == agent.StatusIdle && (name == "claude" || name == "grok"):
 		curSID := s.Agent().SessionID
 		if s.claudePendingBGWait && (s.claudePendingBGWaitSID == "" || curSID == "" || s.claudePendingBGWaitSID == curSID) {
 			wantBG = true

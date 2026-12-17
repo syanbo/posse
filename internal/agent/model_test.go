@@ -176,12 +176,13 @@ func TestResumeWithModelArgs(t *testing.T) {
 		t.Fatalf("codex resume command order unexpected: %s", r.Command)
 	}
 
-	// Grok: --resume 带 --model / --reasoning-effort
+	// Grok: --resume 带 --plugin-dir / --model / --reasoning-effort
+	grokDir := Quote(GrokHookDir(l.Home))
 	r, err = l.ResumeWithModel("grok", "grok-1", "/repo", Model{Name: "grok-4.7", Effort: "high"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(r.Command, "grok --resume 'grok-1' --model 'grok-4.7' --reasoning-effort 'high'") {
+	if !strings.Contains(r.Command, "grok --resume 'grok-1' --plugin-dir "+grokDir+" --model 'grok-4.7' --reasoning-effort 'high'") {
 		t.Fatalf("grok resume command unexpected: %s", r.Command)
 	}
 
@@ -190,7 +191,7 @@ func TestResumeWithModelArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(r.Command, "grok --resume 'cur-1' --trust --model 'gpt-5.4-high-fast'") {
+	if !strings.Contains(r.Command, "grok --resume 'cur-1' --plugin-dir "+grokDir+" --trust --model 'gpt-5.4-high-fast'") {
 		t.Fatalf("cursor resume command unexpected: %s", r.Command)
 	}
 }

@@ -9,7 +9,7 @@ import (
 )
 
 // 用户在 posse 终端的 shell 里自己敲 claude、codex、grok 时，也带上和界面启动一样的 hooks
-// （grok 的 hooks 只能写进 ~/.grok，只补会话 ID）：
+// （grok 通过会话级 --plugin-dir 注入 hooks，同时为新会话补 --session-id）：
 // $POSSE_HOME/bin 里放同名脚本，转给 `posse agent exec`，由它补上参数再换成真正的程序。
 // 用户的 .zshrc 常把 ~/.local/bin 等目录插到 PATH 最前面，所以照 Ghostty 的 shell 集成，
 // 用 ZDOTDIR 让 zsh 先读 posse 的 .zshenv，在每次出提示符前把 $POSSE_HOME/bin 挪回最前。
@@ -93,9 +93,9 @@ var passthrough = map[string][]string{
 		"-p", "--print", "-v", "--version", "-h", "--help"},
 	"codex": {"exec", "e", "login", "logout", "mcp", "mcp-server", "app-server", "completion", "sandbox", "debug",
 		"apply", "a", "cloud", "features", "help", "proto", "-V", "--version", "-h", "--help"},
-	"grok": {"agent", "agent-host", "ah", "automations", "bedrock", "cloud", "dashboard", "env", "persist", "team", "whoami", "clone", "completions", "doctor", "du", "disk-usage", "export", "help", "inspect", "leader",
+	"grok": {"about", "agent", "agent-host", "ah", "automations", "bedrock", "cloud", "dashboard", "env", "generate-rule", "persist", "rule", "team", "whoami", "clone", "completions", "doctor", "du", "disk-usage", "export", "help", "inspect", "leader",
 		"login", "logout", "mcp", "memory", "models", "plugin", "sessions", "setup", "trace", "update", "usage",
-		"version", "v", "worker", "worktree", "wrap", "-p", "--single", "-v", "--version", "-h", "--help"},
+		"version", "v", "worker", "worktree", "wrap", "-p", "--prompt-file", "--prompt-json", "--single", "-v", "--version", "-h", "--help"},
 }
 
 // grokResumeFlags 说明用户自己指定了会话（继续哪个，或者新会话的 ID），不再补 --session-id。
@@ -109,8 +109,14 @@ func (l Launcher) ManualArgs(cmd string, args []string) ([]string, error) {
 	}
 	skip := passthrough[cmd]
 	for _, a := range args {
-		if strings.HasPrefix(a, "-") && slices.Contains(skip, a) {
-			return args, nil
+		if a == "--" {
+			break
+		}
+		if strings.HasPrefix(a, "-") {
+			flag, _, _ := strings.Cut(a, "=")
+			if slices.Contains(skip, flag) {
+				return args, nil
+			}
 		}
 	}
 	// 子命令只看第一个不是选项的参数，别处的是提示词
@@ -132,9 +138,17 @@ func (l Launcher) ManualArgs(cmd string, args []string) ([]string, error) {
 	case "codex":
 		extra = l.codexArgs()
 	case "grok":
-		// 常驻进程从 grok 进程的参数里读出会话 ID（SessionFromArgs），技能与工具面板凭它找会话文件
+		// 新会话补 --session-id 供常驻进程认出会话；同时按会话注入 --plugin-dir hooks，
+		// 让 Grok 2.x 触发 transcript 导出与回合状态上报，且不污染用户全局 ~/.grok/hooks/。
 		if !hasFlag(args, grokResumeFlags) {
-			extra = []string{"--session-id", newUUID()}
+			extra = append(extra, "--session-id", newUUID())
+		}
+		// Grok 支持多次传 --plugin-dir 合并，仅当已显式包含 Posse hook 目录时跳过；
+		// 写盘失败时降级跳过 --plugin-dir，仍保留 --session-id 与权限参数。
+		if !hasFlagValue(args, "--plugin-dir", GrokHookDir(l.Home)) {
+			if dir, err := l.writeGrokHooks(); err == nil && dir != "" {
+				extra = append(extra, "--plugin-dir", dir)
+			}
 		}
 	default:
 		return args, nil
@@ -151,6 +165,35 @@ func hasFlag(args, flags []string) bool {
 		}
 		flag, _, _ := strings.Cut(a, "=")
 		if slices.Contains(flags, flag) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasFlagValue 报告 args 里是否已传过取值等于 want 的 flag（含 --flag=v 与 --flag v），-- 之后的不算。
+func hasFlagValue(args []string, flag, want string) bool {
+	if want == "" {
+		return false
+	}
+	want = filepath.Clean(want)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return false
+		}
+		k, v, inline := strings.Cut(a, "=")
+		if k != flag {
+			continue
+		}
+		if !inline {
+			if i+1 >= len(args) {
+				return false
+			}
+			i++
+			v = args[i]
+		}
+		if v != "" && filepath.Clean(v) == want {
 			return true
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -299,6 +300,8 @@ func (d *Daemon) discResume(w store.Workspace, name, sessionID string, m agent.M
 }
 
 // canResumeNativeSession 判断该原生机器人成员是否满足安全 --resume 条件（同 agent、同目录、有已落盘会话 ID）。
+// Grok 2.x 的 --plugin-dir 仅在新建会话（session/new）时绑定，--resume（session/load）会静默忽略新传的 --plugin-dir；
+// 存量从未产出过 transcript 的旧会话必须回退冷启动，才能重新挂载 Posse hooks（保留近期摘要上下文）。
 func canResumeNativeSession(m store.Member, w store.Workspace) bool {
 	if m.NativeSessionID == "" {
 		return false
@@ -308,6 +311,15 @@ func canResumeNativeSession(m store.Member, w store.Workspace) bool {
 	}
 	if m.NativeCWD != "" && !samePath(m.NativeCWD, w.Path) {
 		return false
+	}
+	if agent.NormalizeName(m.Agent) == "grok" {
+		p := strings.TrimSpace(m.NativeTranscriptPath)
+		if p == "" {
+			return false
+		}
+		if fi, err := os.Stat(p); err != nil || fi.IsDir() {
+			return false
+		}
 	}
 	return true
 }
@@ -347,8 +359,16 @@ func (d *Daemon) syncMemberNativeSessionFor(m store.Member, s *session) {
 }
 
 // readNativeRoundReply 在原生回合结束后从本轮会话日志增量提取最终回复；
-// 若日志尚在落盘则短暂重试，仍为空时回退到本轮采集到的屏幕草稿。
+// 若日志尚在落盘或仍停留在中间工具调用步则短暂重试，仍未终态落盘时依次回退本轮 Stop 回复与屏幕草稿。
 func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execution) string {
+	var roundStart time.Time
+	if x.StartedAt != nil {
+		roundStart = *x.StartedAt
+	}
+	if r := s.lastRoundStart(); !r.IsZero() && (roundStart.IsZero() || !r.Before(roundStart)) {
+		roundStart = r
+	}
+	var partialReply string
 	readOnce := func() string {
 		var startOffset int64
 		var traceAgent, traceSID, tracePath string
@@ -366,11 +386,24 @@ func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execut
 			sid = cmp.Or(a.SessionID, sid)
 			reported = cmp.Or(a.TranscriptPath, reported)
 		}
-		reply, _, watch := nativechat.ReadRoundReply(agentName, sid, reported, startOffset)
+		reply, msgs, watch := nativechat.ReadRoundReply(agentName, sid, reported, startOffset)
 		if watch != "" && sid != "" {
 			_ = d.store.UpdateMemberNativeSession(m.ID, agentName, sid, watch, cmp.Or(s.origDir, s.Dir))
 		}
-		return strings.TrimSpace(reply)
+		reply = strings.TrimSpace(reply)
+		if reply == "" {
+			return ""
+		}
+		// Grok 2.x 在 PostToolUse 时就会提前导出中间 .jsonl；若末尾仍停留在未闭合工具调用或 tool_result，
+		// 不能把工具前导语误当最终回复短路 Stop.last_assistant_message 兜底。
+		if agentName == "grok" || s.roundStopReply(roundStart) != "" {
+			if terminal, ok := nativechat.TerminalRoundReply(msgs, startOffset == 0 || agentName == "grok"); ok {
+				return strings.TrimSpace(terminal)
+			}
+			partialReply = reply
+			return ""
+		}
+		return reply
 	}
 	if reply := readOnce(); reply != "" {
 		return reply
@@ -384,8 +417,15 @@ func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execut
 			return reply
 		}
 	}
-	// 兜底：若该引擎当前回合日志延迟写盘，但屏幕草稿已完整提取到回复，则采用最后一份草稿正文。
-	return strings.TrimSpace(d.peekNativeDraft(x.ID))
+	// 兜底 1：若本轮 Stop hook 已带回未截断的 last_assistant_message（如 Grok 2.x 终态导出超时或上下文压缩后文件变小），优先采用。
+	if stopReply := strings.TrimSpace(s.roundStopReply(roundStart)); stopReply != "" {
+		return stopReply
+	}
+	// 兜底 2：若该引擎当前回合日志延迟写盘，但屏幕草稿已完整提取到回复，则采用最后一份草稿正文。
+	if draft := strings.TrimSpace(d.peekNativeDraft(x.ID)); draft != "" {
+		return draft
+	}
+	return partialReply
 }
 
 // completeNativeBotRound 在原生机器人回合正常结束时提取本轮回复、写入讨论消息并推送飞书终态卡片。

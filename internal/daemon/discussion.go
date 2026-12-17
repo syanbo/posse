@@ -908,7 +908,7 @@ func (d *Daemon) checkDiscWorkerIdle(s *session, gen uint64, idleAt time.Time) {
 		intrActive := !intrAt.IsZero() && !intrAt.Before(roundStart) && (busyAt.IsZero() || !busyAt.After(intrAt))
 		interruptedInRound := intrActive && time.Since(intrAt) >= discIdleInterruptGrace
 		busyThenIdle := !busyAt.IsZero() && !busyAt.Before(roundStart) && !curIdle.IsZero() && curIdle.After(busyAt) && time.Since(curIdle) >= discIdleInterruptGrace
-		endedEvent := cur.Event == "Stop" || cur.Event == "StopFailure" || cur.Event == "Interrupt" ||
+		endedEvent := cur.Event == "Stop" || cur.Event == "StopFailure" || cur.Event == "StopCancelled" || cur.Event == "Interrupt" ||
 			cur.Event == eventAntigravityApprovePlanIdle || codexStopped
 		endedAfterStart := endedEvent && !curIdle.IsZero() && curIdle.After(roundStart) && time.Since(curIdle) >= discIdleInterruptGrace
 		if !busyThenIdle && !interruptedInRound && !endedAfterStart {

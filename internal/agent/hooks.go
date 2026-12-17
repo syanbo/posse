@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json"
 	"strings"
 	"unicode/utf8"
@@ -17,25 +18,74 @@ const (
 	StatusExited   = "exited"
 )
 
-// hookPayload 是 Claude Code、Codex hooks 输入里 posse 用到的字段。
+// hookPayload 是 Claude Code、Codex、Grok hooks 输入里 posse 用到的字段（兼容 Grok 同时附带的 camelCase 字段）。
 type hookPayload struct {
-	SessionID        string          `json:"session_id"`
-	TranscriptPath   string          `json:"transcript_path"`
-	AgentID          string          `json:"agent_id"`
-	IsInterrupt      bool            `json:"is_interrupt"` // 工具失败是因为用户中断了这一轮
-	Source           string          `json:"source"`
-	Reason           string          `json:"reason"`
-	Trigger          string          `json:"trigger"`
-	ToolName         string          `json:"tool_name"`
-	ToolInput        json.RawMessage `json:"tool_input"`
-	NotificationType string          `json:"notification_type"`
-	Message          string          `json:"message"`
-	LastMessage      string          `json:"last_assistant_message"`
-	Error            string          `json:"error"`
-	// BackgroundTasks 是 Claude 的 Stop 带的、这一轮结束时还在跑的后台任务
-	BackgroundTasks []backgroundTask `json:"background_tasks"`
-	// SessionCrons 是 Claude 的 Stop 带的当前会话活跃定时任务列表
-	SessionCrons []json.RawMessage `json:"session_crons"`
+	SessionID           string          `json:"session_id"`
+	SessionIDCamel      string          `json:"sessionId"`
+	TranscriptPath      string          `json:"transcript_path"`
+	TranscriptPathCamel string          `json:"transcriptPath"`
+	AgentID             string          `json:"agent_id"`
+	SubagentID          string          `json:"subagent_id"`
+	SubagentIDCamel     string          `json:"subagentId"`
+	SubagentType        string          `json:"subagent_type"`
+	SubagentTypeCamel   string          `json:"subagentType"`
+	IsInterrupt         bool            `json:"is_interrupt"` // 工具失败是因为用户中断了这一轮
+	IsInterruptCamel    bool            `json:"isInterrupt"`
+	Source              string          `json:"source"`
+	Reason              string          `json:"reason"`
+	Trigger             string          `json:"trigger"`
+	ToolName            string          `json:"tool_name"`
+	ToolNameCamel       string          `json:"toolName"`
+	ToolInput           json.RawMessage `json:"tool_input"`
+	ToolInputCamel      json.RawMessage `json:"toolInput"`
+	NotificationType    string          `json:"notification_type"`
+	NotificationCamel   string          `json:"notificationType"`
+	Message             string          `json:"message"`
+	LastMessage         string          `json:"last_assistant_message"`
+	LastMessageCamel    string          `json:"lastAssistantMessage"`
+	Error               string          `json:"error"`
+	ErrorDetails        string          `json:"error_details"`
+	ErrorDetailsCamel   string          `json:"errorDetails"`
+	// BackgroundTasks 是 Claude/Grok 的 Stop 带的、这一轮结束时还在跑的后台任务
+	BackgroundTasks      []backgroundTask `json:"background_tasks"`
+	BackgroundTasksCamel []backgroundTask `json:"backgroundTasks"`
+	// SessionCrons 是 Claude/Grok 的 Stop 带的当前会话活跃定时任务列表
+	SessionCrons      []json.RawMessage `json:"session_crons"`
+	SessionCronsCamel []json.RawMessage `json:"sessionCrons"`
+}
+
+func (p hookPayload) sessionID() string      { return cmp.Or(p.SessionID, p.SessionIDCamel) }
+func (p hookPayload) transcriptPath() string { return cmp.Or(p.TranscriptPath, p.TranscriptPathCamel) }
+func (p hookPayload) subagentID() string     { return cmp.Or(p.AgentID, p.SubagentID, p.SubagentIDCamel) }
+func (p hookPayload) isSubagent() bool {
+	return p.subagentID() != "" || p.SubagentType != "" || p.SubagentTypeCamel != ""
+}
+func (p hookPayload) isInterrupt() bool { return p.IsInterrupt || p.IsInterruptCamel }
+func (p hookPayload) toolName() string  { return cmp.Or(p.ToolName, p.ToolNameCamel) }
+func (p hookPayload) toolInput() json.RawMessage {
+	if len(p.ToolInput) > 0 {
+		return p.ToolInput
+	}
+	return p.ToolInputCamel
+}
+func (p hookPayload) notificationType() string {
+	return cmp.Or(p.NotificationType, p.NotificationCamel)
+}
+func (p hookPayload) lastMessage() string { return cmp.Or(p.LastMessage, p.LastMessageCamel) }
+func (p hookPayload) errorMessage() string {
+	return cmp.Or(p.ErrorDetails, p.ErrorDetailsCamel, p.Error)
+}
+func (p hookPayload) backgroundTasks() []backgroundTask {
+	if p.BackgroundTasks != nil {
+		return p.BackgroundTasks
+	}
+	return p.BackgroundTasksCamel
+}
+func (p hookPayload) sessionCrons() []json.RawMessage {
+	if p.SessionCrons != nil {
+		return p.SessionCrons
+	}
+	return p.SessionCronsCamel
 }
 
 type backgroundTask struct {
@@ -51,7 +101,7 @@ var agentTasks = map[string]bool{"subagent": true, "teammate": true, "workflow":
 // runningSubagents 取出还在跑的子 agent；没有时返回空切片（不是 nil），让状态换掉之前记的那份。
 func runningSubagents(p hookPayload) []string {
 	ids := []string{}
-	for _, t := range p.BackgroundTasks {
+	for _, t := range p.backgroundTasks() {
 		if agentTasks[t.Type] && t.Status == "running" && t.ID != "" {
 			ids = append(ids, t.ID)
 		}
@@ -59,12 +109,12 @@ func runningSubagents(p hookPayload) []string {
 	return ids
 }
 
-// hasClaudeBackgroundWait 报告 Claude 本轮结束时是否仍有非子 agent 后台任务（shell、monitor）或活跃定时任务。
+// hasClaudeBackgroundWait 报告 Claude/Grok 本轮结束时是否仍有非子 agent 后台任务（shell、monitor）或活跃定时任务。
 func hasClaudeBackgroundWait(p hookPayload) bool {
-	if len(p.SessionCrons) > 0 {
+	if len(p.sessionCrons()) > 0 {
 		return true
 	}
-	for _, t := range p.BackgroundTasks {
+	for _, t := range p.backgroundTasks() {
 		if !agentTasks[t.Type] && t.Status == "running" {
 			return true
 		}
@@ -72,26 +122,42 @@ func hasClaudeBackgroundWait(p hookPayload) bool {
 	return false
 }
 
-// HasBackgroundWork 报告本轮 Stop/StopFailure 载荷中是否带有非子 agent 后台任务（shell/monitor）或活跃定时任务。
+// isTeardownStop 报告 Stop 是否由会话关闭/通道断开并发触发（非正常回合结束）。
+func isTeardownStop(p hookPayload) bool {
+	return p.Reason == "shutdown" || p.Reason == "channel_closed"
+}
+
+// HasBackgroundWork 报告本轮 Stop/StopFailure/StopCancelled 载荷中是否带有非子 agent 后台任务（shell/monitor）或活跃定时任务。
 // 即使同时存在运行中子 agent，也返回 true，供常驻进程在最后一个子 agent 结束后转为后台等待。
 func HasBackgroundWork(agentName, event string, payload json.RawMessage) bool {
-	if agentName != "claude" || (event != "Stop" && event != "StopFailure") || len(payload) == 0 {
+	if (agentName != "claude" && agentName != "grok") || (event != "Stop" && event != "StopFailure" && event != "StopCancelled") || len(payload) == 0 {
 		return false
 	}
 	var p hookPayload
-	if json.Unmarshal(payload, &p) != nil || p.AgentID != "" {
+	if json.Unmarshal(payload, &p) != nil || p.isSubagent() || (event == "Stop" && isTeardownStop(p)) {
 		return false
 	}
 	return hasClaudeBackgroundWait(p)
 }
 
+// LastAssistantMessage 提取 Stop hook 载荷中未按状态摘要二次截断的最后一条助手回复正文（受 Grok 32KB 载荷上限约束）；
+// 关闭会话时的 shutdown/channel_closed Stop 或子 agent 事件返回空，避免污染正常回合回复兜底。
+func LastAssistantMessage(payload json.RawMessage) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	var p hookPayload
+	if json.Unmarshal(payload, &p) != nil || p.isSubagent() || isTeardownStop(p) {
+		return ""
+	}
+	return strings.TrimSpace(p.lastMessage())
+}
+
 // SessionOf 取 hook 事件里的会话 ID，没带时为空。
 func SessionOf(payload json.RawMessage) string {
-	var p struct {
-		SessionID string `json:"session_id"`
-	}
+	var p hookPayload
 	json.Unmarshal(payload, &p)
-	return p.SessionID
+	return p.sessionID()
 }
 
 // IsSubagentEvent 报告 hook 负载是否来自子 agent（不代表终端主会话）。
@@ -103,13 +169,13 @@ func IsSubagentEvent(payload json.RawMessage) bool {
 	if json.Unmarshal(payload, &p) != nil {
 		return false
 	}
-	return p.AgentID != ""
+	return p.isSubagent()
 }
 
 // IsExitEvent 报告原生的 hook 事件名是否为会话退出事件。
 func IsExitEvent(agentName, event string) bool {
 	switch agentName {
-	case "claude", "codex":
+	case "claude", "codex", "grok":
 		return event == "SessionEnd"
 	}
 	return false
@@ -121,19 +187,26 @@ func MapEvent(agentName, event string, payload json.RawMessage) (term.AgentState
 	if len(payload) > 0 {
 		json.Unmarshal(payload, &p)
 	}
-	st := term.AgentState{Event: event, SessionID: p.SessionID, TranscriptPath: p.TranscriptPath}
+	st := term.AgentState{Event: event, SessionID: p.sessionID(), TranscriptPath: p.transcriptPath()}
 	// 子 agent 的事件不代表主 agent 的状态
-	if p.AgentID != "" {
+	if p.isSubagent() {
 		return st, false
 	}
 	switch agentName {
-	case "claude":
-		st.Status = claudeStatus(event, p)
+	case "claude", "grok":
+		if agentName == "grok" {
+			st.Status = grokStatus(event, p)
+		} else {
+			st.Status = claudeStatus(event, p)
+		}
 		switch event {
-		case "Stop", "StopFailure":
+		case "Stop", "StopFailure", "StopCancelled":
+			if st.Status == "" {
+				return st, false
+			}
 			st.Subagents = runningSubagents(p)
-			if event == "StopFailure" && p.BackgroundTasks == nil && p.SessionCrons == nil {
-				// StopFailure 载荷不保证附带任务列表；两个字段都缺失时保留同会话既有后台等待标记。
+			if (event == "StopFailure" || event == "StopCancelled") && p.backgroundTasks() == nil && p.sessionCrons() == nil {
+				// StopFailure/StopCancelled 载荷不保证附带任务列表；两个字段都缺失时保留同会话既有后台等待标记。
 				st.KeepBackgroundWait = true
 			} else if len(st.Subagents) == 0 && hasClaudeBackgroundWait(p) {
 				st.BackgroundWait = true
@@ -157,41 +230,44 @@ func MapEvent(agentName, event string, payload json.RawMessage) (term.AgentState
 	if st.Status == "" {
 		return st, false
 	}
+	toolName := p.toolName()
+	toolInput := p.toolInput()
 	switch {
 	case st.Status == StatusWaiting && p.Message != "":
 		st.Message = p.Message
-	case st.Status == StatusWaiting && p.ToolName != "":
-		st.Message = p.ToolName
+	case st.Status == StatusWaiting && toolName != "":
+		st.Message = toolName
 	case event == "Stop":
-		st.Message = Truncate(p.LastMessage, 300)
+		st.Message = Truncate(p.lastMessage(), 300)
 	case event == "StopFailure":
-		st.Message = p.Error
+		st.Message = p.errorMessage()
 	}
 	if st.Status == StatusWaiting {
-		st.ToolName = p.ToolName
+		st.ToolName = toolName
 		switch {
-		case event == "PreToolUse" && (p.ToolName == claudeAskTool || p.ToolName == codexAskTool):
+		case event == "PreToolUse" && (toolName == claudeAskTool || toolName == grokCursorAskTool || toolName == codexAskTool):
 			// 答题卡要原样的 tool_input，手机按 questions 画选项
-			st.Prompt = string(p.ToolInput)
-		case event == "PermissionRequest" && p.ToolName != "":
-			summary := approvalSummary(p.ToolInput)
+			st.Prompt = string(toolInput)
+		case event == "PermissionRequest" && toolName != "":
+			summary := approvalSummary(toolInput)
 			st.ToolInput = summary
-			b, _ := json.Marshal(approvalPrompt{Approval: approvalBody{Tool: p.ToolName, Summary: summary}})
+			b, _ := json.Marshal(approvalPrompt{Approval: approvalBody{Tool: toolName, Summary: summary}})
 			st.Prompt = string(b)
 		}
 	}
 	return st, true
 }
 
-// SubagentStopped 认出 Claude 的 SubagentStop，返回结束的子 agent 的 ID。
+// SubagentStopped 认出 Claude/Grok 的 SubagentStop，返回结束的子 agent 的 ID。
 // 不认 SubagentStart：后台子 agent 不发它（2.1.306 实测），还在跑的以主线程 Stop 的 background_tasks 为准。
 func SubagentStopped(agentName, event string, payload json.RawMessage) (id string, ok bool) {
-	if agentName != "claude" || event != "SubagentStop" {
+	if (agentName != "claude" && agentName != "grok") || event != "SubagentStop" {
 		return "", false
 	}
 	var p hookPayload
 	json.Unmarshal(payload, &p)
-	return p.AgentID, p.AgentID != ""
+	id = p.subagentID()
+	return id, id != ""
 }
 
 // Parked 是主线程已经停下（回到输入框），只是还有子 agent 在跑：状态算工作中，但可以往终端里打提醒。
@@ -200,7 +276,7 @@ func Parked(st term.AgentState) bool {
 		return false
 	}
 	switch st.Event {
-	case "Stop", "StopFailure", "title", "osc-stop":
+	case "Stop", "StopFailure", "StopCancelled", "title", "osc-stop":
 		return true
 	}
 	return false
@@ -257,8 +333,9 @@ func cutRunes(s string, n int) string {
 
 // 向用户提问的工具：PreToolUse 只订阅它们（hook 的 matcher），据此记等待用户、给手机答题卡。
 const (
-	claudeAskTool = "AskUserQuestion"
-	codexAskTool  = "request_user_input"
+	claudeAskTool     = "AskUserQuestion"
+	grokCursorAskTool = "AskQuestion" // Grok 2.x Cursor 预设下 AskUserQuestion matcher 实际触发的工具名
+	codexAskTool      = "request_user_input"
 )
 
 func claudeStatus(event string, p hookPayload) string {
@@ -296,6 +373,44 @@ func claudeStatus(event string, p hookPayload) string {
 		case "prompt_input_exit", "logout", "other":
 			return StatusExited
 		}
+	}
+	return ""
+}
+
+func grokStatus(event string, p hookPayload) string {
+	switch event {
+	case "UserPromptSubmit", "PostToolUse", "PostToolUseFailure":
+		return StatusWorking
+	case "PreToolUse":
+		if p.toolName() == claudeAskTool || p.toolName() == grokCursorAskTool {
+			return StatusWaiting
+		}
+		return StatusWorking
+	case "Notification":
+		switch p.notificationType() {
+		case "permission_prompt", "elicitation_dialog":
+			return StatusWaiting
+		case "idle_prompt":
+			return StatusIdle
+		}
+	case "Stop":
+		// 会话结束时会与 SessionEnd 并发发一次 reason="shutdown"/"channel_closed" 的 Stop，不能当正常回合结束。
+		if isTeardownStop(p) {
+			return ""
+		}
+		return StatusIdle
+	case "StopFailure", "StopCancelled":
+		return StatusIdle
+	case "SessionStart":
+		if p.Source != "compact" {
+			return StatusIdle
+		}
+	case "PostCompact":
+		if p.Trigger == "manual" {
+			return StatusIdle
+		}
+	case "SessionEnd":
+		return StatusExited
 	}
 	return ""
 }
@@ -365,7 +480,8 @@ func TitleStatus(agentName, title, current string) (string, bool) {
 	return "", false
 }
 
-// HasHooks 报告这家 agent 是否用 hooks 跟踪状态。
+// HasHooks 报告这家 agent 是否要求先经 hook/键入开启回合才采信 OSC 7501 working。
+// Grok 1.x 与无 --plugin-dir 场景没有 hooks 且不会在冷启动误报 OSC working，保持 false 避免吞掉首轮 working。
 func HasHooks(agentName string) bool {
 	switch agentName {
 	case "claude", "codex", "antigravity":
@@ -419,11 +535,13 @@ func DeliversOn(agentName, event string, payload json.RawMessage) bool {
 	var p hookPayload
 	json.Unmarshal(payload, &p)
 	switch agentName + " " + event {
-	case "claude PostToolUse", "claude Stop", "codex PostToolUse", "codex Stop":
+	case "claude PostToolUse", "claude Stop", "codex PostToolUse", "codex Stop", "grok PostToolUse":
 		return true
+	case "grok Stop":
+		return !isTeardownStop(p)
 	// 用户中断这一轮时工具也报失败，这时交的上下文随这一轮丢掉：留给空闲后往终端里输入
-	case "claude PostToolUseFailure":
-		return !p.IsInterrupt
+	case "claude PostToolUseFailure", "grok PostToolUseFailure":
+		return !p.isInterrupt()
 	}
 	return false
 }
@@ -435,7 +553,7 @@ func EndsTurn(event string) bool { return event == "Stop" }
 func DeliveryOutput(agentName, event, text string) string {
 	var v any
 	switch {
-	case agentName == "codex" && event == "Stop":
+	case (agentName == "codex" || agentName == "grok") && event == "Stop":
 		v = map[string]string{"decision": "block", "reason": text}
 	case agentName == "antigravity" && event == "SessionStart":
 		v = map[string]any{"injectSteps": []map[string]map[string]string{

@@ -852,7 +852,7 @@ func readHookInput(r io.Reader, limit int) []byte {
 func cmdHook(e *env, args []string) error {
 	if len(args) < 2 {
 		fmt.Fprintln(e.errOut, "posse hook: usage: posse hook <agent> <event>")
-		if len(args) == 1 && (args[0] == "cursor" || args[0] == "antigravity") {
+		if len(args) == 1 && (args[0] == "cursor" || args[0] == "antigravity" || args[0] == "grok") {
 			fmt.Fprintln(e.out, "{}")
 		}
 		return nil
@@ -867,10 +867,10 @@ func cmdHook(e *env, args []string) error {
 	}
 	id := os.Getenv("POSSE_TERMINAL_ID")
 	payload := readHookInput(os.Stdin, maxHookPayload)
-	// agy 要从 stdout 读一个 JSON 回应，空对象表示不干预；
+	// agy 和 grok 要从 stdout 读一个 JSON 回应，空对象表示不干预；
 	// 其他 agent 不能有随意的输出，Claude 会把它注入模型上下文，只写它认的回应
 	hookReply := "{}"
-	if args[0] == "antigravity" {
+	if args[0] == "antigravity" || args[0] == "grok" {
 		defer func() { fmt.Fprintln(e.out, hookReply) }()
 	}
 	if id == "" {
@@ -1009,7 +1009,7 @@ func cmdHook(e *env, args []string) error {
 	}
 	// 常驻进程交来的任务提醒：工具做完时进上下文，本轮结束时让 agent 接着处理
 	if out.Deliver != "" {
-		if args[0] == "antigravity" {
+		if args[0] == "antigravity" || args[0] == "grok" {
 			hookReply = agent.DeliveryOutput(args[0], args[1], out.Deliver)
 		} else {
 			fmt.Fprintln(e.out, agent.DeliveryOutput(args[0], args[1], out.Deliver))
@@ -1026,7 +1026,7 @@ func cmdHook(e *env, args []string) error {
 	// 新会话：这个目录最近几条会话，给模型接着用
 	if out.Brief != "" {
 		line := agent.DeliveryOutput(args[0], args[1], out.Brief)
-		if args[0] == "antigravity" {
+		if args[0] == "antigravity" || args[0] == "grok" {
 			if args[1] == "SessionStart" {
 				hookReply = line
 			}
