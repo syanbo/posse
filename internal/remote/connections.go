@@ -26,6 +26,7 @@ type Connections struct {
 	pending      *connectionAttempt
 	idle         map[string]*idleConnection
 	pins         map[*Session]int
+	holds        map[*Session]int // 供独立远程桌面窗口保活底层隧道；不阻塞主窗口切回复用，仅延后 Park/TTL 关闭
 	pendingClose map[*Session]bool
 	work         sync.WaitGroup
 	limit        int
@@ -52,6 +53,7 @@ func NewConnections() *Connections {
 	return &Connections{
 		idle:         make(map[string]*idleConnection),
 		pins:         make(map[*Session]int),
+		holds:        make(map[*Session]int),
 		pendingClose: make(map[*Session]bool),
 		limit:        idleConnectionLimit,
 		ttl:          idleConnectionTTL,
@@ -368,7 +370,53 @@ func (p *Connections) unpin(s *Session) {
 		return
 	}
 	delete(p.pins, s)
-	if p.pendingClose[s] || p.closed {
+	if p.holds[s] == 0 && (p.pendingClose[s] || p.closed) {
+		delete(p.pendingClose, s)
+		p.work.Add(1)
+		go func() { defer p.work.Done(); s.Close() }()
+	}
+}
+
+// HoldActive 持有指定主机当前存活会话的引用，供独立远程桌面观看窗口在主窗口切走或 Park/TTL 淘汰时保持底层隧道存活；
+// 与升级用的 pins 隔离，不阻塞主窗口切回复用同一主机。调用方须在观看结束时调用返回的 release。
+func (p *Connections) HoldActive(hostID string) (*Session, func(), error) {
+	if hostID == "" {
+		return nil, nil, errors.New("host ID required")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, nil, context.Canceled
+	}
+	var s *Session
+	if p.active != nil && p.active.Host.ID == hostID && sessionAlive(p.active) {
+		s = p.active
+	} else if entry := p.idle[hostID]; entry != nil && sessionAlive(entry.session) {
+		s = entry.session
+	}
+	if s == nil {
+		return nil, nil, errors.New("remote host is not connected")
+	}
+	if p.holds == nil {
+		p.holds = make(map[*Session]int)
+	}
+	p.holds[s]++
+	var once sync.Once
+	release := func() {
+		once.Do(func() { p.unhold(s) })
+	}
+	return s, release, nil
+}
+
+func (p *Connections) unhold(s *Session) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.holds[s] > 1 {
+		p.holds[s]--
+		return
+	}
+	delete(p.holds, s)
+	if p.pins[s] == 0 && (p.pendingClose[s] || p.closed) {
 		delete(p.pendingClose, s)
 		p.work.Add(1)
 		go func() { defer p.work.Done(); s.Close() }()
@@ -463,7 +511,7 @@ func (p *Connections) UpgradeActive(ctx context.Context, hostID string, opts Opt
 }
 
 func (p *Connections) closeLocked(s *Session) {
-	if p.pins[s] > 0 {
+	if p.pins[s] > 0 || p.holds[s] > 0 {
 		if p.pendingClose == nil {
 			p.pendingClose = make(map[*Session]bool)
 		}

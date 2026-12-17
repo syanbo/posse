@@ -70,15 +70,24 @@ type deskSubscriber struct {
 }
 
 type deskState struct {
-	mu      sync.Mutex
-	viewer  string // 正在看的手机名字，空是没人在看
-	locked  bool   // 采集子进程最近报告的 macOS 锁屏状态
-	seq     uint64 // viewer/locked 变更及广播单调序号，供本机 GUI 过滤旧轮询快照
-	stopped bool   // 是桌面手机页点了停止
-	cancel  context.CancelFunc
-	control io.Writer // 正在观看时的加锁控制管道，用于热更新排除窗口
-	// excludeWindows 是本机隐私屏保等需在整屏采集时排除的 CGWindowID，跨重启保留至窗口清除。
+	takeoverMu sync.Mutex // 串行化启动与 Force 抢占，防并发互相踩踏
+
+	mu        sync.Mutex
+	viewer    string // 正在看的设备名字，空是没人在看
+	locked    bool   // 采集子进程最近报告的 macOS 锁屏状态
+	seq       uint64 // viewer/locked 变更及广播单调序号，供本机 GUI 过滤旧轮询快照
+	gen       uint64 // 活跃观看会话代次，用于 Force 抢占时隔离旧清理协程
+	stopped   bool   // 是桌面手机页点了停止
+	takenOver bool   // 已被新观看端以 Force 抢占接管
+	cancel    context.CancelFunc
+	doneCh    chan struct{} // 当前代次清理协程退出时关闭
+	control   io.Writer     // 正在观看时的加锁控制管道，用于热更新排除窗口
+	statsFn   func() desk.CastStats
+	watch     *deskWatchActive // 当前桌面观看端句柄（手机观看时为 nil）
+	// excludeWindows 是本机隐私屏保等需在整屏采集时排除的 CGWindowID，跨重启保留至窗口清除；
+	// sessionExclude 是当前观看会话私有排除列表（如本机环回观看窗），随会话结束/抢占清空。
 	excludeWindows    []uint32
+	sessionExclude    []uint32
 	excludeSeq        uint64
 	excludeAppliedSeq uint64        // 最近一次已写入 control 管道（或空闲落盘）的 excludeSeq
 	excludeNotify     chan struct{} // 每次非空 excludeWindows 落管道后关闭重建，唤醒等待预垫遮罩的锁屏解锁
@@ -86,6 +95,26 @@ type deskState struct {
 	subs              map[*deskSubscriber]struct{}
 	// 最近一次知道的缺失授权：screen（屏幕录制）、accessibility（辅助功能）。只有看过一次才知道。
 	missing []string
+}
+
+type deskStartRequest struct {
+	mobile.DeskRequest
+	MaxLongEdge      int
+	DirectMaxBitrate uint32
+	Force            bool
+	AutoVirtual      bool
+	VirtualWidth     int
+	VirtualHeight    int
+	VirtualHiDPI     bool
+	ExcludeWindows   []uint32 // 会话私有排除窗口（如本机环回观看窗）
+}
+
+type deskStartReady struct {
+	mobile.DeskReady
+	gen            uint64
+	VirtualDisplay func(desk.VirtualDisplaySpec) error
+	MatchMode      func(desk.MatchModeRequest) error
+	RestoreMode    func(desk.RestoreModeRequest) error
 }
 
 func (h mobileHost) Desk(ctx context.Context, req mobile.DeskRequest, notify func(mobile.DeskEvent)) (mobile.DeskReady, error) {
@@ -100,38 +129,122 @@ func deskHostSupported(goos, edition string) bool {
 }
 
 func (d *Daemon) deskStart(ctx context.Context, req mobile.DeskRequest, notify func(mobile.DeskEvent)) (mobile.DeskReady, error) {
-	if !deskHostSupported(runtime.GOOS, Edition) {
-		return mobile.DeskReady{}, mobile.DeskError("desk_unsupported", "remote desktop is not available on this host")
-	}
-	codec, err := deskCodec(req.Codecs)
+	res, err := d.deskStartEx(ctx, deskStartRequest{DeskRequest: req}, notify)
 	if err != nil {
 		return mobile.DeskReady{}, err
 	}
+	return res.DeskReady, nil
+}
+
+func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify func(mobile.DeskEvent)) (deskStartReady, error) {
+	if !deskHostSupported(runtime.GOOS, Edition) {
+		return deskStartReady{}, mobile.DeskError("desk_unsupported", "remote desktop is not available on this host")
+	}
+	codec, err := deskCodec(req.Codecs)
+	if err != nil {
+		return deskStartReady{}, err
+	}
+	d.desk.takeoverMu.Lock()
+	defer d.desk.takeoverMu.Unlock()
+
+	viewerName := req.Device
+	if viewerName == "" {
+		// 没报名字的手机：这个名字窗口和别的手机都会看到，常驻进程按用户选的语言写
+		viewerName = errtext.MessageIn(errtext.SystemLang(), srcDefaultViewer)
+	}
+
+	var prevCancel context.CancelFunc
+	var prevDone chan struct{}
+	replacing := false
+
 	d.desk.mu.Lock()
 	if d.desk.viewer != "" {
-		d.desk.mu.Unlock()
-		return mobile.DeskReady{}, mobile.DeskError("busy", fmt.Sprintf("%s is watching this computer’s desktop", d.desk.viewer))
+		if !req.Force {
+			curViewer := d.desk.viewer
+			d.desk.mu.Unlock()
+			return deskStartReady{}, mobile.DeskError("busy", fmt.Sprintf("%s is watching this computer’s desktop", curViewer))
+		}
+		// 原子代次抢占（MF-3）：推进代次并标记 takenOver，令旧清理协程抑制清空 viewer、
+		// 抑制 deskAwake(false) 与抑制空 Viewer:"" 广播，防止隐私屏保误触自动重锁或闪现桌面。
+		replacing = d.desk.cancel != nil
+		prevCancel = d.desk.cancel
+		prevDone = d.desk.doneCh
+		d.desk.takenOver = true
+		d.desk.gen++
+		d.desk.cancel = nil
+		d.desk.doneCh = nil
+		d.desk.control = nil
+		d.desk.statsFn = nil
+		d.desk.watch = nil
+		d.desk.sessionExclude = nil
 	}
-	d.desk.viewer = req.Device
-	if d.desk.viewer == "" {
-		// 没报名字的手机：这个名字窗口和别的手机都会看到，常驻进程按用户选的语言写
-		d.desk.viewer = errtext.MessageIn(errtext.SystemLang(), srcDefaultViewer)
-	}
+	myGen := d.desk.gen + 1
+	d.desk.gen = myGen
+	d.desk.viewer = viewerName
 	d.desk.stopped = false
+	d.desk.takenOver = false
+	d.desk.sessionExclude = desk.NormalizeWindowIDs(req.ExcludeWindows)
 	d.desk.mu.Unlock()
-	ready, err := d.deskLaunch(ctx, req, codec, notify)
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if prevDone != nil {
+		<-prevDone
+	}
+
+	ready, err := d.deskLaunch(ctx, req, codec, myGen, notify)
 	if err != nil {
 		d.desk.mu.Lock()
-		d.desk.viewer = ""
+		var broadcastClear bool
+		var clearSeq uint64
+		if d.desk.gen == myGen {
+			d.desk.viewer = ""
+			d.desk.locked = false
+			d.desk.cancel = nil
+			d.desk.doneCh = nil
+			d.desk.control = nil
+			d.desk.statsFn = nil
+			d.desk.watch = nil
+			d.desk.sessionExclude = nil
+			if replacing {
+				d.desk.seq++
+				clearSeq = d.desk.seq
+				broadcastClear = true
+			}
+		}
 		d.desk.mu.Unlock()
+		if broadcastClear {
+			d.deskAwake(false)
+			d.deskBroadcast(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: clearSeq})
+		}
 	}
 	return ready, err
 }
 
-func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec string, notify func(mobile.DeskEvent)) (mobile.DeskReady, error) {
-	args := []string{"--quiet", "--long-edge", strconv.Itoa(min(max(req.LongEdge, 2), 1920))}
+func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec string, myGen uint64, notify func(mobile.DeskEvent)) (deskStartReady, error) {
+	maxEdge := req.MaxLongEdge
+	if maxEdge <= 0 {
+		maxEdge = 1920
+	}
+	if maxEdge > 5120 {
+		maxEdge = 5120
+	}
+	args := []string{"--quiet", "--long-edge", strconv.Itoa(min(max(req.LongEdge, 2), maxEdge))}
 	if codec == "h264" {
 		args = append(args, "--codec", "h264")
+	}
+	if d.cfg.Home != "" {
+		args = append(args, "--home", d.cfg.Home)
+	}
+	if req.AutoVirtual {
+		args = append(args, "--auto-virtual")
+	}
+	if req.VirtualWidth > 0 && req.VirtualHeight > 0 {
+		args = append(args, "--virtual-width", strconv.Itoa(req.VirtualWidth), "--virtual-height", strconv.Itoa(req.VirtualHeight))
+		if !req.VirtualHiDPI {
+			args = append(args, "--virtual-hidpi=false")
+		}
 	}
 	// 测试用：在 iOS 模拟器上看时排除模拟器窗口，不然它被录进画面形成回环
 	for _, id := range strings.Split(os.Getenv("POSSE_DESK_EXCLUDE"), ",") {
@@ -139,12 +252,23 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 			args = append(args, "--exclude-app", id)
 		}
 	}
+	sessionExclude := desk.NormalizeWindowIDs(req.ExcludeWindows)
+	mergedExclude := func() []uint32 {
+		base := d.deskExcludeWindows()
+		if len(sessionExclude) == 0 {
+			return base
+		}
+		all := make([]uint32, 0, len(base)+len(sessionExclude))
+		all = append(all, base...)
+		all = append(all, sessionExclude...)
+		return desk.NormalizeWindowIDs(all)
+	}
 	var resolution atomic.Uint32
 	resolution.Store(desk.PinnedResolution(int64(req.Resolution)))
 	var lastSpawnMu sync.Mutex
 	var lastSpawnExclude []uint32
 	spawn := func(display uint32) (deskProc, []byte, byte, bool, error) {
-		exWins := d.deskExcludeWindows()
+		exWins := mergedExclude()
 		spawnArgs := append(deskSpawnArgs(args, display), "--resolution", strconv.Itoa(int(resolution.Load())))
 		for _, id := range exWins {
 			spawnArgs = append(spawnArgs, "--exclude-window", strconv.FormatUint(uint64(id), 10))
@@ -163,9 +287,9 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 	proc, head, status, initLocked, err := spawn(req.Display)
 	switch {
 	case status == desk.StatusNoScreen:
-		return mobile.DeskReady{}, mobile.DeskError("permission_screen", "Posse is not allowed to record the screen yet")
+		return deskStartReady{}, mobile.DeskError("permission_screen", "Posse is not allowed to record the screen yet")
 	case err != nil:
-		return mobile.DeskReady{}, mobile.DeskError("capture_failed", err.Error())
+		return deskStartReady{}, mobile.DeskError("capture_failed", err.Error())
 	}
 	abort := func() { stopDeskProc(proc) }
 	d.deskClearMissing("screen")
@@ -186,7 +310,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 	conn, err := desk.ListenRoutesWithOptions(routeOpts)
 	if err != nil {
 		abort()
-		return mobile.DeskReady{}, mobile.DeskError("capture_failed", err.Error())
+		return deskStartReady{}, mobile.DeskError("capture_failed", err.Error())
 	}
 	if conn.TSPort() == 0 {
 		tsHost = ""
@@ -195,11 +319,13 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 	if err != nil {
 		conn.Close()
 		abort()
-		return mobile.DeskReady{}, err
+		return deskStartReady{}, err
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	doneCh := make(chan struct{})
 	d.desk.mu.Lock()
 	d.desk.cancel = cancel
+	d.desk.doneCh = doneCh
 	d.desk.locked = initLocked
 	d.desk.seq++
 	viewer := d.desk.viewer
@@ -221,7 +347,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 	control := desk.LockWriter(helper)
 	// 子进程意外重启后在切换到新管道前立即重放当前最新的排除窗口集合，避免重启空档采到黑屏。
 	helper.onRestart = func(w io.Writer) error {
-		cur := d.deskExcludeWindows()
+		cur := mergedExclude()
 		lastSpawnMu.Lock()
 		same := slices.Equal(cur, lastSpawnExclude)
 		lastSpawnMu.Unlock()
@@ -234,8 +360,8 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 	d.desk.excludeWriteMu.Lock()
 	d.desk.mu.Lock()
 	d.desk.control = control
-	curExclude := slices.Clone(d.desk.excludeWindows)
 	d.desk.mu.Unlock()
+	curExclude := mergedExclude()
 	lastSpawnMu.Lock()
 	initExclude := slices.Clone(lastSpawnExclude)
 	lastSpawnMu.Unlock()
@@ -254,6 +380,14 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 			Conn: conn, ToMobile: toMobile, ToMac: toMac, IsRelay: conn.IsRelay,
 			FPS: req.FPS, FPSChanges: fpsChanges,
 			Resolution: req.Resolution, ResolutionChanges: resolutionChanges,
+			DirectMaxBitrate: req.DirectMaxBitrate,
+			OnStatsReady: func(fn func() desk.CastStats) {
+				d.desk.mu.Lock()
+				if d.desk.gen == myGen {
+					d.desk.statsFn = fn
+				}
+				d.desk.mu.Unlock()
+			},
 			OnInput: desk.NewInputForwarderWithHook(control, d.deskOnInputEvents),
 			OnDisplays: func(ds desk.Displays) {
 				notify(mobile.DeskEvent{Type: "displays", Current: ds.Current, Displays: ds.List, Window: ds.Window, Gone: ds.Gone})
@@ -286,6 +420,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 		})
 	}()
 	go func() {
+		defer close(doneCh)
 		var serveErr error
 		served := false
 		select {
@@ -302,19 +437,30 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 		frames.Close()
 		<-helper.done
 		cancel()
-		d.deskAwake(false)
+
 		d.desk.mu.Lock()
-		byUser := d.desk.stopped
-		d.desk.viewer, d.desk.locked, d.desk.cancel, d.desk.control, d.desk.stopped = "", false, nil, nil, false
-		d.desk.seq++
-		endSeq := d.desk.seq
+		isCurrent := d.desk.gen == myGen
+		byUser := isCurrent && d.desk.stopped
+		takenOver := !isCurrent
+		var endSeq uint64
+		if isCurrent {
+			d.desk.viewer, d.desk.locked, d.desk.cancel, d.desk.doneCh, d.desk.control, d.desk.statsFn, d.desk.watch, d.desk.sessionExclude, d.desk.stopped = "", false, nil, nil, nil, nil, nil, nil, false
+			d.desk.seq++
+			endSeq = d.desk.seq
+		}
 		d.desk.mu.Unlock()
-		d.deskBroadcast(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: endSeq})
+		if isCurrent {
+			d.deskAwake(false)
+			d.deskBroadcast(deskLocalEvent{Event: "viewer", Viewer: "", Locked: false, Seq: endSeq})
+		}
 		reason := deskEndReason(serveErr, byUser, ctx.Err() != nil)
+		if takenOver {
+			reason = "taken_over"
+		}
 		log.Printf("desk: %s stopped: %s (%v)", req.Device, reason, serveErr)
 		notify(mobile.DeskEvent{Type: "end", Reason: reason})
 	}()
-	ready := mobile.DeskReady{Port: port, Codec: codec, TSHost: tsHost, TSPort: conn.TSPort(), Relay: relay, RelayToken: relayToken,
+	base := mobile.DeskReady{Port: port, Codec: codec, TSHost: tsHost, TSPort: conn.TSPort(), Relay: relay, RelayToken: relayToken,
 		Display: func(id uint32) error {
 			return desk.WriteControl(control, desk.Control{Kind: desk.CtrlDisplay, Display: id})
 		},
@@ -375,9 +521,28 @@ func (d *Daemon) deskLaunch(ctx context.Context, req mobile.DeskRequest, codec s
 		},
 	}
 	if relay != "" {
-		ready.Punch = func(ctx context.Context, phone string) (string, error) {
+		base.Punch = func(ctx context.Context, phone string) (string, error) {
 			return deskPunch(ctx, conn, phone)
 		}
+	}
+	ready := deskStartReady{
+		DeskReady: base,
+		gen:       myGen,
+		VirtualDisplay: func(spec desk.VirtualDisplaySpec) error {
+			if err := spec.Validate(); err != nil {
+				return err
+			}
+			return desk.WriteControl(control, desk.Control{Kind: desk.CtrlVirtualDisplay, VirtualDisplay: &spec})
+		},
+		MatchMode: func(req desk.MatchModeRequest) error {
+			if req.Width <= 0 || req.Height <= 0 {
+				return mobile.DeskError("bad_params", "width and height must be positive")
+			}
+			return desk.WriteControl(control, desk.Control{Kind: desk.CtrlMatchMode, MatchMode: &req})
+		},
+		RestoreMode: func(req desk.RestoreModeRequest) error {
+			return desk.WriteControl(control, desk.Control{Kind: desk.CtrlRestoreMode, RestoreMode: &req})
+		},
 	}
 	return ready, nil
 }
@@ -528,6 +693,9 @@ func (d *Daemon) deskStatusWithSeq() (viewer string, missing []string, seq uint6
 
 // deskStop 是桌面手机页的「停止」。
 func (d *Daemon) deskStop(ctx context.Context, _ json.RawMessage) (any, error) {
+	if err := d.deskRejectTerminalPeer(ctx, "desk.stop"); err != nil {
+		return nil, err
+	}
 	d.desk.mu.Lock()
 	cancel := d.desk.cancel
 	if cancel != nil {
@@ -548,7 +716,7 @@ func (d *Daemon) deskExcludeWindows() []uint32 {
 	return slices.Clone(d.desk.excludeWindows)
 }
 
-// deskUpdateExcludeWindows 更新需排除的窗口 ID；若正在看桌面，串行按最新版本向控制管道热更新。
+// deskUpdateExcludeWindows 更新需排除的窗口 ID；若正在看桌面，串行按最新版本（含会话私有排除窗）向控制管道热更新。
 func (d *Daemon) deskUpdateExcludeWindows(ids []uint32) {
 	norm := desk.NormalizeWindowIDs(ids)
 	d.desk.mu.Lock()
@@ -565,6 +733,9 @@ func (d *Daemon) deskUpdateExcludeWindows(ids []uint32) {
 	d.desk.mu.Lock()
 	ctrl := d.desk.control
 	latest := slices.Clone(d.desk.excludeWindows)
+	if len(d.desk.sessionExclude) > 0 {
+		latest = desk.NormalizeWindowIDs(append(latest, d.desk.sessionExclude...))
+	}
 	latestSeq := d.desk.excludeSeq
 	d.desk.mu.Unlock()
 	if ctrl != nil {

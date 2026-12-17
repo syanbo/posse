@@ -146,6 +146,7 @@
   "deskEndGeneric": "连接已结束",
   "deskEndNoReport": "电脑没有收到画面报告",
   "deskEndStopped": "已在 Mac 上停止",
+  "deskEndTakenOver": "已被其他设备接管",
   "deskEndUnsubscribed": "已停止观看",
   "deskEnterPassword": "输入密码",
   "deskEntireScreen": "整块屏",

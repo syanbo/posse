@@ -539,6 +539,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskEndStopped => '已在 Mac 上停止';
 
   @override
+  String get deskEndTakenOver => '已被其他设备接管';
+
+  @override
   String get deskEndUnsubscribed => '已停止观看';
 
   @override

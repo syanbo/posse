@@ -557,6 +557,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskEndStopped => 'Stopped on the Mac';
 
   @override
+  String get deskEndTakenOver => 'Taken over by another device';
+
+  @override
   String get deskEndUnsubscribed => 'Stopped viewing';
 
   @override

@@ -765,6 +765,10 @@
   "@deskEndStopped": {
     "description": "Remote Desktop: banner when viewing was stopped from the Mac."
   },
+  "deskEndTakenOver": "Taken over by another device",
+  "@deskEndTakenOver": {
+    "description": "Remote Desktop: banner when another Mac or device took over the desktop session."
+  },
   "deskEndUnsubscribed": "Stopped viewing",
   "@deskEndUnsubscribed": {
     "description": "Remote Desktop: banner when this phone stopped viewing."

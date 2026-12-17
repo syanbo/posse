@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"posse/internal/rpc"
 )
 
 func fakeConnection(t *testing.T, h Host) *Session {
@@ -255,5 +257,55 @@ func TestConnectionsResumeStopsIdleTimer(t *testing.T) {
 	}
 	if p.Resume("missing") {
 		t.Fatal("Resume succeeded for unknown host")
+	}
+}
+
+func TestConnectionsHoldActiveKeepsTunnelAliveAndAllowsReopen(t *testing.T) {
+	p := NewConnections()
+	defer p.Close()
+
+	h := Host{ID: "mac-studio", Name: "Mac Studio", Target: "alice@studio"}
+	closedCh := make(chan struct{})
+	var closeOnce sync.Once
+	sess := NewTestSession(h, "/tmp/hold-test.sock", rpc.RemoteInfo{Platform: "darwin", Features: []string{"desk.v1"}}, func() {
+		closeOnce.Do(func() { close(closedCh) })
+	})
+	isClosed := func() bool {
+		select {
+		case <-closedCh:
+			return true
+		default:
+			return false
+		}
+	}
+	p.dial = func(context.Context, Host, Options) (*Session, error) { return sess, nil }
+	p.check = func(context.Context, *Session, Options) error { return nil }
+
+	if _, err := p.Open(context.Background(), h, Options{}); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	held, release, err := p.HoldActive(h.ID)
+	if err != nil || held != sess || release == nil {
+		t.Fatalf("HoldActive = (%v, %t, %v), want active session", held, release != nil, err)
+	}
+	// 主窗口切走 Park 或 Disconnect 时，因有远程桌面窗口持有，隧道不得断开
+	p.Park()
+	if isClosed() {
+		t.Fatal("held session closed on Park")
+	}
+	// 与升级 Pin 不同，HoldActive 不应阻断主窗口再次切回 Open 复用同一隧道
+	reopened, err := p.Open(context.Background(), h, Options{})
+	if err != nil || reopened != sess {
+		t.Fatalf("Open while held = (%v, %v), want reused session", reopened, err)
+	}
+	p.Disconnect(h.ID)
+	if isClosed() {
+		t.Fatal("held session closed on Disconnect before release")
+	}
+	release()
+	select {
+	case <-closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected deferred close once last HoldActive released")
 	}
 }

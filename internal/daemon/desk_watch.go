@@ -1,0 +1,545 @@
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"posse/internal/desk"
+	"posse/internal/mobile"
+	"posse/internal/rpc"
+)
+
+// deskWatchActive 绑定当前活跃桌面观看会话的归属 ClientID 与一次性 watchID，
+// 防止多桌面并发租约下跨客户端越权操控他人桌面流或切分辨率。
+type deskWatchActive struct {
+	watchID  string
+	clientID string
+	ready    deskStartReady
+}
+
+type deskWatchOpenParams struct {
+	Desktop        *rpc.DesktopIdentity `json:"desktop"`
+	Device         string               `json:"device,omitempty"`
+	Width          int                  `json:"width"`
+	Height         int                  `json:"height"`
+	Codecs         []string             `json:"codecs,omitempty"`
+	Display        uint32               `json:"display,omitempty"`
+	FPS            uint32               `json:"fps,omitempty"`
+	Resolution     uint32               `json:"resolution,omitempty"`
+	Force          bool                 `json:"force,omitempty"`
+	AutoVirtual    bool                 `json:"autoVirtual,omitempty"`
+	VirtualWidth   int                  `json:"virtualWidth,omitempty"`
+	VirtualHeight  int                  `json:"virtualHeight,omitempty"`
+	VirtualHiDPI   *bool                `json:"virtualHiDPI,omitempty"`
+	ExcludeWindows []uint32             `json:"excludeWindows,omitempty"`
+}
+
+type deskWatchReadyEvent struct {
+	Type           string `json:"type"`
+	WatchID        string `json:"watchId"`
+	Port           int    `json:"port"`
+	Codec          string `json:"codec"`
+	SecretB64      string `json:"secretB64"`
+	NonceB64       string `json:"nonceB64"`
+	TSHost         string `json:"tsHost,omitempty"`
+	TSPort         int    `json:"tsPort,omitempty"`
+	Relay          string `json:"relay,omitempty"`
+	RelayTokenB64  string `json:"relayTokenB64,omitempty"`
+	Nack           bool   `json:"nack"`
+	Password       bool   `json:"password"`
+	FPS            bool   `json:"fps"`
+	Resolution     bool   `json:"resolution"`
+	InputExt       bool   `json:"inputExt"`
+	VirtualDisplay bool   `json:"virtualDisplay"`
+}
+
+// DeskStatusInfo 是 desk.status RPC 返回的脱敏运行诊断快照（供 posse desk status 与排障使用）。
+type DeskStatusInfo struct {
+	Supported bool            `json:"supported"`
+	Active    bool            `json:"active"`
+	Viewer    string          `json:"viewer,omitempty"`
+	Locked    bool            `json:"locked"`
+	Missing   []string        `json:"missing,omitempty"`
+	Route     string          `json:"route,omitempty"`
+	Stats     *desk.CastStats `json:"stats,omitempty"`
+}
+
+func (d *Daemon) deskStatusRPC(_ context.Context, _ json.RawMessage) (any, error) {
+	supported := deskHostSupported(runtime.GOOS, Edition)
+	d.desk.mu.Lock()
+	active := d.desk.cancel != nil
+	viewer := ""
+	if active {
+		viewer = d.desk.viewer
+	}
+	locked := d.desk.locked
+	missing := slices.Clone(d.desk.missing)
+	statsFn := d.desk.statsFn
+	d.desk.mu.Unlock()
+
+	info := DeskStatusInfo{
+		Supported: supported,
+		Active:    active,
+		Viewer:    viewer,
+		Locked:    locked,
+		Missing:   missing,
+	}
+	if active && statsFn != nil {
+		st := statsFn()
+		info.Stats = &st
+		switch {
+		case st.Relay:
+			info.Route = "relay"
+		case st.Direct:
+			info.Route = "direct"
+		default:
+			info.Route = "connecting"
+		}
+	}
+	return info, nil
+}
+
+// deskRejectTerminalPeer 拒绝托管终端内子进程越权本机发起桌面观看。
+func (d *Daemon) deskRejectTerminalPeer(ctx context.Context, method string) error {
+	if peerPID, ok := rpc.PeerPID(ctx); ok && peerPID > 0 {
+		for _, s := range d.sessionsIn("") {
+			if s == nil || !s.Running() {
+				continue
+			}
+			if root := s.Pid(); root > 0 && isDescendantOrSamePID(root, peerPID) {
+				return rpc.Errorf(rpc.CodePermissionDenied, "%s is not available from terminal sessions", method)
+			}
+		}
+	}
+	return nil
+}
+
+// deskWatchOpen 面向 Mac 桌面端的流式远程桌面观看入口：
+// 强制要求有效 DesktopIdentity 并挂入 desktopWriter，租约吊销或流断开时立即停采。
+func (d *Daemon) deskWatchOpen(ctx context.Context, raw json.RawMessage, conn net.Conn, _ *bufio.Reader) error {
+	if err := d.deskRejectTerminalPeer(ctx, "desk.watch.open"); err != nil {
+		return err
+	}
+	var p deskWatchOpenParams
+	if err := rpc.Decode(raw, &p); err != nil {
+		return err
+	}
+	if p.Desktop == nil || p.Desktop.ClientID == "" || p.Desktop.InstanceID != d.instanceID {
+		return rpc.Errorf(rpc.CodeReadOnly, "valid desktop identity is required for desk.watch.open")
+	}
+	if p.Width <= 0 || p.Height <= 0 {
+		return rpc.Errorf(rpc.CodeBadRequest, "width and height must be positive")
+	}
+
+	c := &d.desktop
+	c.mu.Lock()
+	c.expireLocked()
+	legacy, sess := d.desktopSessionLocked(p.Desktop)
+	if !legacy && sess == nil {
+		c.mu.Unlock()
+		return rpc.Errorf(rpc.CodeReadOnly, "desktop session is not active")
+	}
+	label := strings.TrimSpace(p.Device)
+	if label == "" {
+		label = d.desktopLabelLocked(p.Desktop)
+	}
+	if label == "" {
+		label = "Mac"
+	}
+
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	writer := &desktopWriter{close: func() { cancelWatch(); _ = conn.Close() }}
+	if sess != nil {
+		if sess.writers == nil {
+			sess.writers = map[*desktopWriter]struct{}{}
+		}
+		sess.writers[writer] = struct{}{}
+	} else {
+		if c.writers == nil {
+			c.writers = map[*desktopWriter]struct{}{}
+		}
+		c.writers[writer] = struct{}{}
+	}
+	c.mu.Unlock()
+
+	defer func() {
+		cancelWatch()
+		c.mu.Lock()
+		if sess != nil {
+			delete(sess.writers, writer)
+		} else {
+			delete(c.writers, writer)
+		}
+		c.mu.Unlock()
+	}()
+
+	secret := make([]byte, 32)
+	nonce := make([]byte, 16)
+	watchIDRaw := make([]byte, 16)
+	_, _ = rand.Read(secret)
+	_, _ = rand.Read(nonce)
+	_, _ = rand.Read(watchIDRaw)
+	watchID := "dw_" + hex.EncodeToString(watchIDRaw)
+
+	hiDPI := true
+	if p.VirtualHiDPI != nil {
+		hiDPI = *p.VirtualHiDPI
+	}
+	startReq := deskStartRequest{
+		DeskRequest: mobile.DeskRequest{
+			Device:     label,
+			Secret:     secret,
+			Nonce:      nonce,
+			LongEdge:   max(p.Width, p.Height),
+			Codecs:     p.Codecs,
+			Display:    p.Display,
+			FPS:        desk.PinnedFPS(int64(p.FPS)),
+			Resolution: desk.PinnedResolution(int64(p.Resolution)),
+		},
+		MaxLongEdge:      5120,
+		DirectMaxBitrate: desk.DesktopMaxBitrate,
+		Force:            p.Force,
+		AutoVirtual:      p.AutoVirtual,
+		VirtualWidth:     p.VirtualWidth,
+		VirtualHeight:    p.VirtualHeight,
+		VirtualHiDPI:     hiDPI,
+		ExcludeWindows:   p.ExcludeWindows,
+	}
+
+	var writeMu sync.Mutex
+	writeLine := func(v any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(deskSubscribeWriteTimeout))
+		return json.NewEncoder(conn).Encode(v)
+	}
+
+	var nmu sync.Mutex
+	var held []mobile.DeskEvent
+	readySent := false
+	ended := make(chan struct{})
+	var endOnce sync.Once
+	markEnded := func() { endOnce.Do(func() { close(ended) }) }
+
+	notify := func(e mobile.DeskEvent) {
+		nmu.Lock()
+		if !readySent {
+			// SF-1：ready 首行写入前，包括早期 "end" 在内的所有事件一律入 held 队列，
+			// 确保绝不抢在 rpc.WriteResult(conn, readyEv) 之前或与其交错写入。
+			held = append(held, e)
+			nmu.Unlock()
+			return
+		}
+		nmu.Unlock()
+		if watchCtx.Err() == nil || e.Type == "end" {
+			_ = writeLine(e)
+		}
+		if e.Type == "end" {
+			markEnded()
+		}
+	}
+
+	ready, err := d.deskStartEx(watchCtx, startReq, notify)
+	if err != nil {
+		return err
+	}
+
+	active := &deskWatchActive{
+		watchID:  watchID,
+		clientID: p.Desktop.ClientID,
+		ready:    ready,
+	}
+	// SF-1：核对代次一致才写入 d.desk.watch，防止并发抢占时旧会话覆盖新会话句柄。
+	d.desk.mu.Lock()
+	if d.desk.gen == ready.gen {
+		d.desk.watch = active
+	}
+	d.desk.mu.Unlock()
+	defer func() {
+		d.desk.mu.Lock()
+		if d.desk.watch == active {
+			d.desk.watch = nil
+		}
+		d.desk.mu.Unlock()
+	}()
+
+	readyEv := deskWatchReadyEvent{
+		Type:           "ready",
+		WatchID:        watchID,
+		Port:           ready.Port,
+		Codec:          ready.Codec,
+		SecretB64:      base64.StdEncoding.EncodeToString(secret),
+		NonceB64:       base64.StdEncoding.EncodeToString(nonce),
+		TSHost:         ready.TSHost,
+		TSPort:         ready.TSPort,
+		Relay:          ready.Relay,
+		Nack:           true,
+		Password:       true,
+		FPS:            true,
+		Resolution:     true,
+		InputExt:       true,
+		VirtualDisplay: true,
+	}
+	if len(ready.RelayToken) > 0 {
+		readyEv.RelayTokenB64 = base64.StdEncoding.EncodeToString(ready.RelayToken)
+	}
+	writeMu.Lock()
+	_ = conn.SetWriteDeadline(time.Now().Add(deskSubscribeWriteTimeout))
+	rpc.WriteResult(conn, readyEv)
+	writeMu.Unlock()
+
+	nmu.Lock()
+	readySent = true
+	pending := held
+	held = nil
+	nmu.Unlock()
+	for _, ev := range pending {
+		if watchCtx.Err() != nil && ev.Type != "end" {
+			break
+		}
+		if err := writeLine(ev); err != nil {
+			cancelWatch()
+			return nil
+		}
+		if ev.Type == "end" {
+			markEnded()
+			break
+		}
+	}
+
+	peerClosed := make(chan struct{})
+	go func() {
+		defer close(peerClosed)
+		buf := make([]byte, 32)
+		for {
+			if _, err := conn.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	select {
+	case <-ended:
+	case <-peerClosed:
+		cancelWatch()
+	case <-watchCtx.Done():
+	}
+	return nil
+}
+
+func desktopCallerClientID(ctx context.Context) (string, bool) {
+	req, ok := ctx.Value(desktopCallContext{}).(desktopRequestContext)
+	if !ok || req.identity.ClientID == "" {
+		return "", false
+	}
+	return req.identity.ClientID, true
+}
+
+func (d *Daemon) activeDeskWatch(ctx context.Context, watchID string) (*deskWatchActive, error) {
+	if watchID == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "watchId is required")
+	}
+	clientID, ok := desktopCallerClientID(ctx)
+	if !ok {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "desktop identity required")
+	}
+	d.desk.mu.Lock()
+	w := d.desk.watch
+	d.desk.mu.Unlock()
+	if w == nil || w.watchID != watchID {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "desktop watch session not found")
+	}
+	if w.clientID != clientID {
+		return nil, rpc.Errorf(rpc.CodePermissionDenied, "watch session belongs to another desktop client")
+	}
+	return w, nil
+}
+
+func (d *Daemon) deskWatchPunch(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		WatchID string `json:"watchId"`
+		Addr    string `json:"addr"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	w, err := d.activeDeskWatch(ctx, p.WatchID)
+	if err != nil {
+		return nil, err
+	}
+	if w.ready.Punch == nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "relay punch unavailable")
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	addr, err := w.ready.Punch(pctx, p.Addr)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"addr": addr}, nil
+}
+
+func (d *Daemon) deskWatchDisplay(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		WatchID string `json:"watchId"`
+		ID      uint32 `json:"id"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.ID == 0 {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "display id is required")
+	}
+	w, err := d.activeDeskWatch(ctx, p.WatchID)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.ready.Display(p.ID); err != nil {
+		return nil, err
+	}
+	return map[string]any{"requested": p.ID}, nil
+}
+
+func (d *Daemon) deskWatchWindows(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		WatchID string `json:"watchId"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	w, err := d.activeDeskWatch(ctx, p.WatchID)
+	if err != nil {
+		return nil, err
+	}
+	return w.ready.Windows(ctx)
+}
+
+func (d *Daemon) deskWatchWindow(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		WatchID string `json:"watchId"`
+		ID      uint32 `json:"id"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.ID == 0 {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "window id is required")
+	}
+	w, err := d.activeDeskWatch(ctx, p.WatchID)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.ready.Window(p.ID); err != nil {
+		return nil, err
+	}
+	return map[string]any{"requested": p.ID}, nil
+}
+
+func (d *Daemon) deskWatchFPS(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		WatchID string `json:"watchId"`
+		FPS     uint32 `json:"fps"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	w, err := d.activeDeskWatch(ctx, p.WatchID)
+	if err != nil {
+		return nil, err
+	}
+	fps := desk.PinnedFPS(int64(p.FPS))
+	if err := w.ready.FPS(fps); err != nil {
+		return nil, err
+	}
+	return map[string]any{"fps": fps}, nil
+}
+
+func (d *Daemon) deskWatchResolution(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		WatchID    string `json:"watchId"`
+		Resolution uint32 `json:"resolution"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	w, err := d.activeDeskWatch(ctx, p.WatchID)
+	if err != nil {
+		return nil, err
+	}
+	res := desk.PinnedResolution(int64(p.Resolution))
+	if err := w.ready.Resolution(ctx, res); err != nil {
+		return nil, err
+	}
+	return map[string]any{"resolution": res}, nil
+}
+
+func (d *Daemon) deskWatchVirtualDisplay(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		WatchID string `json:"watchId"`
+		Width   int    `json:"width"`
+		Height  int    `json:"height"`
+		HiDPI   bool   `json:"hiDPI"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	w, err := d.activeDeskWatch(ctx, p.WatchID)
+	if err != nil {
+		return nil, err
+	}
+	spec := desk.VirtualDisplaySpec{Width: p.Width, Height: p.Height, HiDPI: p.HiDPI}
+	if err := w.ready.VirtualDisplay(spec); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+func (d *Daemon) deskWatchMatchMode(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		WatchID string `json:"watchId"`
+		Display uint32 `json:"display"`
+		Width   int    `json:"width"`
+		Height  int    `json:"height"`
+		HiDPI   bool   `json:"hiDPI"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	w, err := d.activeDeskWatch(ctx, p.WatchID)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.ready.MatchMode(desk.MatchModeRequest{Display: p.Display, Width: p.Width, Height: p.Height, HiDPI: p.HiDPI}); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+func (d *Daemon) deskWatchRestoreMode(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		WatchID         string `json:"watchId"`
+		Display         uint32 `json:"display"`
+		OnlyIfUnchanged bool   `json:"onlyIfUnchanged"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	w, err := d.activeDeskWatch(ctx, p.WatchID)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.ready.RestoreMode(desk.RestoreModeRequest{Display: p.Display, OnlyIfUnchanged: p.OnlyIfUnchanged}); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
+}

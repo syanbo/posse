@@ -21,6 +21,7 @@ String deskFailText(AppLocalizations l, String code) => switch (code) {
 String deskEndText(AppLocalizations l, String reason) => switch (reason) {
   'locked' => l.deskMacLocked,
   'stopped' => l.deskEndStopped,
+  'taken_over' => l.deskEndTakenOver,
   'unsubscribed' => l.deskEndUnsubscribed,
   'no_report' => l.deskEndNoReport,
   'capture_failed' => l.deskCaptureFailed,

@@ -974,6 +974,12 @@ abstract class AppLocalizations {
   /// **'Stopped on the Mac'**
   String get deskEndStopped;
 
+  /// Remote Desktop: banner when another Mac or device took over the desktop session.
+  ///
+  /// In en, this message translates to:
+  /// **'Taken over by another device'**
+  String get deskEndTakenOver;
+
   /// Remote Desktop: banner when this phone stopped viewing.
   ///
   /// In en, this message translates to:
