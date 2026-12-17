@@ -43033,6 +43033,42 @@ func (msgs Messages) SchedUseMemory() string {
 	return Catalog.Format(msgs.locale, "schedUseMemory", nil)
 }
 
+// SchedSessionReuse says "Reuse previous session when idle"
+// in the language the app shows.
+//
+// Checkbox label and summary badge to reuse the previous idle terminal
+// across scheduled runs in an existing workspace.
+func SchedSessionReuse() string {
+	return i18n.Say(func(l string) string { return In(l).SchedSessionReuse() })
+}
+
+// SchedSessionReuse says "Reuse previous session when idle"
+// in the language of msgs.
+//
+// Checkbox label and summary badge to reuse the previous idle terminal
+// across scheduled runs in an existing workspace.
+func (msgs Messages) SchedSessionReuse() string {
+	return Catalog.Format(msgs.locale, "schedSessionReuse", nil)
+}
+
+// SchedSessionReuseHint says "Continues in the previous idle terminal; starts a fresh session if busy, after 6 runs, or above 70% context."
+// in the language the app shows.
+//
+// Helper hint explaining automatic fallback and rotation for scheduled
+// session reuse.
+func SchedSessionReuseHint() string {
+	return i18n.Say(func(l string) string { return In(l).SchedSessionReuseHint() })
+}
+
+// SchedSessionReuseHint says "Continues in the previous idle terminal; starts a fresh session if busy, after 6 runs, or above 70% context."
+// in the language of msgs.
+//
+// Helper hint explaining automatic fallback and rotation for scheduled
+// session reuse.
+func (msgs Messages) SchedSessionReuseHint() string {
+	return Catalog.Format(msgs.locale, "schedSessionReuseHint", nil)
+}
+
 // SchedNotifyMobile says "Send mobile push notification on findings or failure"
 // in the language the app shows.
 //

@@ -13497,6 +13497,14 @@
   "@schedUseMemory": {
     "description": "Checkbox label to mount memory.md across runs."
   },
+  "schedSessionReuse": "Reuse previous session when idle",
+  "@schedSessionReuse": {
+    "description": "Checkbox label and summary badge to reuse the previous idle terminal across scheduled runs in an existing workspace."
+  },
+  "schedSessionReuseHint": "Continues in the previous idle terminal; starts a fresh session if busy, after 6 runs, or above 70% context.",
+  "@schedSessionReuseHint": {
+    "description": "Helper hint explaining automatic fallback and rotation for scheduled session reuse."
+  },
   "schedNotifyMobile": "Send mobile push notification on findings or failure",
   "@schedNotifyMobile": {
     "description": "Checkbox label to notify paired phones."

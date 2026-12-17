@@ -220,3 +220,68 @@ func TestScheduleCRUDAndIdempotency(t *testing.T) {
 		t.Fatalf("unexpected unread states after archive: old=%v new=%v future=%v", rOld.Unread, rNew.Unread, rFut.Unread)
 	}
 }
+
+func TestScheduleSessionReusePersistence(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "posse.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Truncate(time.Millisecond)
+	sc := Schedule{
+		ID:            NewID("sc_"),
+		Name:          "Daily digest",
+		Expr:          "30 20 * * *",
+		ProjectID:     "p_1",
+		WorkspaceID:   "w_1",
+		WorkspaceMode: ScheduleWSExisting,
+		SessionMode:   ScheduleSessionReuse,
+		Agent:         "antigravity",
+		Permission:    SchedulePermReadOnly,
+		Prompt:        "Draft report",
+		UseMemory:     true,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := st.AddSchedule(sc); err != nil {
+		t.Fatalf("add schedule: %v", err)
+	}
+	got, err := st.Schedule(sc.ID)
+	if err != nil {
+		t.Fatalf("get schedule: %v", err)
+	}
+	if got.SessionMode != ScheduleSessionReuse || got.SessionWorker != "" || got.SessionRuns != 0 {
+		t.Fatalf("unexpected initial session fields: %+v", got)
+	}
+
+	// SetScheduleSession 独立记录锚定终端与复用计数；随后 UpdateSchedule 不应覆写它们
+	if err := st.SetScheduleSession(sc.ID, "t_reuse_1", 2, now.Add(time.Minute)); err != nil {
+		t.Fatalf("set session: %v", err)
+	}
+	sc.Name = "Daily digest v2"
+	sc.UpdatedAt = now.Add(2 * time.Minute)
+	if err := st.UpdateSchedule(sc); err != nil {
+		t.Fatalf("update schedule: %v", err)
+	}
+	got, _ = st.Schedule(sc.ID)
+	if got.Name != "Daily digest v2" || got.SessionWorker != "t_reuse_1" || got.SessionRuns != 2 {
+		t.Fatalf("UpdateSchedule clobbered session state: %+v", got)
+	}
+
+	// ClearScheduleSessionIfWorker 仅匹配对应 worker 才清理
+	if err := st.ClearScheduleSessionIfWorker(sc.ID, "t_other", now.Add(3*time.Minute)); err != nil {
+		t.Fatalf("clear mismatch worker: %v", err)
+	}
+	got, _ = st.Schedule(sc.ID)
+	if got.SessionWorker != "t_reuse_1" || got.SessionRuns != 2 {
+		t.Fatalf("mismatched ClearScheduleSessionIfWorker should keep state: %+v", got)
+	}
+	if err := st.ClearScheduleSessionIfWorker(sc.ID, "t_reuse_1", now.Add(4*time.Minute)); err != nil {
+		t.Fatalf("clear matching worker: %v", err)
+	}
+	got, _ = st.Schedule(sc.ID)
+	if got.SessionWorker != "" || got.SessionRuns != 0 {
+		t.Fatalf("expected cleared session anchor, got %+v", got)
+	}
+}

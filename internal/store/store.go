@@ -180,7 +180,13 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
 	}
-	for _, c := range [][3]string{{"terminals", "pinned", "INTEGER NOT NULL DEFAULT 0"}, {"terminals", "run_gen", "INTEGER NOT NULL DEFAULT 0"}} {
+	for _, c := range [][3]string{
+		{"terminals", "pinned", "INTEGER NOT NULL DEFAULT 0"},
+		{"terminals", "run_gen", "INTEGER NOT NULL DEFAULT 0"},
+		{"schedules", "session_mode", "TEXT NOT NULL DEFAULT 'new'"},
+		{"schedules", "session_worker", "TEXT NOT NULL DEFAULT ''"},
+		{"schedules", "session_runs", "INTEGER NOT NULL DEFAULT 0"},
+	} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrate: %w", err)

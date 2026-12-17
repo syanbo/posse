@@ -2591,6 +2591,8 @@
   "schedPermAsk": "需审批",
   "schedPermSkip": "自动放行",
   "schedUseMemory": "启用跨次记忆（memory.md）",
+  "schedSessionReuse": "优先复用上次会话",
+  "schedSessionReuseHint": "优先在空闲的上次终端中继续；若终端忙碌、连续复用满 6 次或上下文达 70%，自动新开会话。",
   "schedNotifyMobile": "有产出或失败时推送手机通知",
   "schedLarkTarget": "飞书直推目标",
   "schedLarkNone": "不推送",

@@ -69,6 +69,7 @@ type schedulesView struct {
 	fBotID        string
 	fAgent        string
 	fWSMode       int // 0 new-per-run, 1 existing
+	fReuseSession bool
 	fPerm         int // 0 readonly, 1 ask, 2 skip
 	fPrecheck     string
 	fPrompt       string
@@ -216,6 +217,7 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 		} else {
 			s.fWSMode = 0
 		}
+		s.fReuseSession = edit.SessionMode == store.ScheduleSessionReuse && edit.WorkspaceMode == store.ScheduleWSExisting && edit.Agent != store.ScheduleAgentShell
 		switch edit.Permission {
 		case store.SchedulePermAsk:
 			s.fPerm = 1
@@ -260,6 +262,7 @@ func (a *app) openScheduleDialog(edit *scheduleInfo) {
 			s.fWorkspace = a.workspaces[0].Label
 		}
 		s.fWSMode = 0
+		s.fReuseSession = false
 		s.fPerm = 0
 		if !agent.SupportsHardReadOnly(s.fAgent) {
 			s.fPerm = 1
@@ -314,10 +317,15 @@ func (a *app) submitScheduleDialog(runTest bool) {
 	if s.fWSMode == 1 {
 		wsMode = store.ScheduleWSExisting
 	}
+	isShell := s.fBotID == "" && s.fAgent == store.ScheduleAgentShell
+	sessMode := store.ScheduleSessionNew
+	if wsMode == store.ScheduleWSExisting && !isShell && s.fReuseSession {
+		sessMode = store.ScheduleSessionReuse
+	}
 	perm := store.SchedulePermReadOnly
 	useMem := s.fUseMemory
 	notifyMob := s.fNotifyMobile
-	if s.fAgent == store.ScheduleAgentShell {
+	if isShell {
 		perm = ""
 		useMem = false
 		notifyMob = false
@@ -336,6 +344,7 @@ func (a *app) submitScheduleDialog(runTest bool) {
 		"expr":          strings.TrimSpace(s.fExpr),
 		"timezone":      strings.TrimSpace(s.fTimezone),
 		"workspaceMode": wsMode,
+		"sessionMode":   sessMode,
 		"precheckCmd":   strings.TrimSpace(s.fPrecheck),
 		"prompt":        strings.TrimSpace(s.fPrompt),
 		"useMemory":     useMem,
@@ -836,6 +845,9 @@ func (a *app) scheduleDetailView(sc scheduleInfo) {
 					if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
 						mutedText(m.SchedMetaWorktreeKeep(sc.KeepWorktrees), style.FontFeatures("tnum"))
 					}
+					if sc.Agent != store.ScheduleAgentShell && sc.SessionMode == store.ScheduleSessionReuse {
+						mutedText(m.SchedSessionReuse())
+					}
 					if sc.Agent != store.ScheduleAgentShell {
 						mutedText(schedulePermLabel(m, sc.Permission))
 					}
@@ -1037,6 +1049,7 @@ func (a *app) scheduleDialog() {
 			botID        string
 			agent        string
 			wsMode       int
+			reuseSession bool
 			perm         int
 			larkTarget   int
 			useMemory    bool
@@ -1098,6 +1111,7 @@ func (a *app) scheduleDialog() {
 				botID:        s.fBotID,
 				agent:        s.fAgent,
 				wsMode:       s.fWSMode,
+				reuseSession: s.fReuseSession,
 				perm:         s.fPerm,
 				larkTarget:   s.fLarkTarget,
 				useMemory:    s.fUseMemory,
@@ -1240,7 +1254,18 @@ func (a *app) scheduleDialog() {
 					})
 					isShell = s.fAgent == store.ScheduleAgentShell
 				}
-				segmented(&s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting()).OnChange(a.markDirty)
+				segmented(&s.fWSMode, m.TasksWorkDir(), m.SchedWSNewPerRun(), m.SchedWSExisting()).OnChange(func() {
+					if s.fWSMode != 1 {
+						s.fReuseSession = false
+					}
+					a.markDirty()
+				})
+				if !isShell && s.fWSMode == 1 {
+					ui.Column().Style(style.Gap(4)).Children(func() {
+						ui.Checkbox(ptrSignal(&s.fReuseSession, a.markDirty), m.SchedSessionReuse()).Key("sched-session-reuse")
+						mutedText(m.SchedSessionReuseHint())
+					})
+				}
 				if !isShell && s.fBotID == "" {
 					if agent.SupportsHardReadOnly(s.fAgent) {
 						segmented(&s.fPerm, m.SchedPermLabel(), m.SchedPermReadOnly(), m.SchedPermAsk(), m.SchedPermSkip()).OnChange(a.markDirty)

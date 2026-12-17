@@ -23,6 +23,7 @@ import (
 	"posse/internal/agent"
 	"posse/internal/cronx"
 	"posse/internal/gitx"
+	"posse/internal/history"
 	"posse/internal/lark"
 	"posse/internal/mobile"
 	"posse/internal/rpc"
@@ -30,16 +31,18 @@ import (
 )
 
 const (
-	schedTickInterval   = 15 * time.Second
-	schedMaxPrecheck    = 4 << 10  // Precheck 输出截断上限（4 KiB）
-	schedMaxShellOut    = 32 << 10 // 纯脚本模式合并 stdout/stderr 截断上限（32 KiB）
-	schedMaxMemoryRead  = 16 << 10 // 详情页单次读取 memory.md 上限
-	schedMaxMemoryWrite = 32 << 10 // worker 通过窄接口写入 memory.md 上限
-	schedDefaultGrace   = 30
-	schedDefaultPreSec  = 60
-	schedDefaultKeepWT  = 3
-	schedDefaultTimeS   = 900 // 单次运行默认硬超时 15 分钟
-	schedJitterGrace    = 90 * time.Second
+	schedTickInterval        = 15 * time.Second
+	schedMaxPrecheck         = 4 << 10  // Precheck 输出截断上限（4 KiB）
+	schedMaxShellOut         = 32 << 10 // 纯脚本模式合并 stdout/stderr 截断上限（32 KiB）
+	schedMaxMemoryRead       = 16 << 10 // 详情页单次读取 memory.md 上限
+	schedMaxMemoryWrite      = 32 << 10 // worker 通过窄接口写入 memory.md 上限
+	schedDefaultGrace        = 30
+	schedDefaultPreSec       = 60
+	schedDefaultKeepWT       = 3
+	schedDefaultTimeS        = 900 // 单次运行默认硬超时 15 分钟
+	schedJitterGrace         = 90 * time.Second
+	schedDefaultMaxReuseRuns = 6  // 同一复用会话连续承载的定时轮数上限，到达后自动轮换新会话
+	schedDefaultReuseMaxCtx  = 70 // 会话上下文占用率达到该阈值时自动轮换新会话
 )
 
 // schedState 是定时任务调度器在内存里的协调态；定义和运行记录全部持久化在 SQLite。
@@ -52,8 +55,12 @@ type schedState struct {
 	unreadGen atomic.Uint64                 // 定时任务产生新未读或手动标回未读时递增，供终端输入热路径 O(1) 跳过重复查库
 	kick      chan struct{}
 	// 测试注入钩子
-	now    func() time.Time
-	launch func(w store.Workspace, sc store.Schedule, run store.ScheduleRun, prompt string, env ...string) (*session, error)
+	now        func() time.Time
+	launch     func(w store.Workspace, sc store.Schedule, run store.ScheduleRun, prompt string, env ...string) (*session, error)
+	deliver    func(s *session, sc store.Schedule, run store.ScheduleRun, prompt string) error
+	contextPct func(s *session) (int, bool)
+	maxReuse   int
+	maxCtxPct  int
 }
 
 func (d *Daemon) schedNow() time.Time {
@@ -193,6 +200,7 @@ func (d *Daemon) timeoutScheduleRun(sc store.Schedule, run store.ScheduleRun, no
 	if run.TaskID != "" {
 		if t, err := d.store.Task(run.TaskID); err == nil {
 			_, _ = d.store.FinishTask(t.ID, store.TaskStopped, summary, "", now)
+			_ = d.store.ClearScheduleSessionIfWorker(sc.ID, t.Worker, now)
 			if s := d.liveSession(t.Worker); s != nil {
 				go d.closeSession(s, 2*time.Second)
 			}
@@ -388,6 +396,7 @@ func (d *Daemon) cancelScheduleRun(run store.ScheduleRun, now time.Time, reason 
 	if run.TaskID != "" {
 		if t, err := d.store.Task(run.TaskID); err == nil {
 			_, _ = d.store.FinishTask(t.ID, store.TaskStopped, reason, "", now)
+			_ = d.store.ClearScheduleSessionIfWorker(run.ScheduleID, t.Worker, now)
 			if s := d.liveSession(t.Worker); s != nil {
 				go d.closeSession(s, 2*time.Second)
 			}
@@ -575,7 +584,10 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		}
 	}
 
-	// 4. 构造 Task 与只读环境，并在 handoff.startMu.RLock() 内原子完成启动+绑库
+	// 4. 若开启会话复用，在拿 handoff 锁前先做无锁预检（避免在读锁内读磁盘上下文日志）
+	reuseSess, nextReuseRuns := d.reusableScheduleSession(sc, effective, w)
+
+	// 5. 构造 Task 与只读环境，并在 handoff.startMu.RLock() 内原子完成启动/复用+绑库
 	startNow := d.schedNow()
 	t := store.Task{
 		ID:          store.NewID("k_"),
@@ -604,6 +616,34 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		}
 		return
 	}
+
+	// 在锁内复核复用终端依然存活、空闲且无并发任务，否则无缝降级为新建会话。
+	if reuseSess != nil && d.canReuseSessionLocked(reuseSess, effective, w) {
+		t.Worker = reuseSess.ID
+		if err := d.store.AddTask(t); err != nil {
+			d.handoff.startMu.RUnlock()
+			d.failScheduleRun(sc, run, fmt.Sprintf("record task failed: %v", err))
+			return
+		}
+		marked, merr := d.store.MarkScheduleRunRunning(run.ID, t.ID, w.ID, false, run.PrecheckExit, run.PrecheckOut)
+		d.handoff.startMu.RUnlock()
+		if merr != nil || !marked {
+			// 复用终端归属历史上下文，取消时只结掉本次 task，不强关终端。
+			_, _ = d.store.FinishTask(t.ID, store.TaskStopped, "canceled during launch", "", d.schedNow())
+			return
+		}
+		reusePrompt := scheduleReusePromptWithRole(effective, run, t, memPath, nextReuseRuns, d.scheduleReuseCap(), rolePtr, roleMem)
+		if err := d.deliverScheduleReusePrompt(reuseSess, effective, run, t, reusePrompt, startNow); err != nil {
+			_, _ = d.store.FinishTask(t.ID, store.TaskFailed, err.Error(), "", d.schedNow())
+			d.failScheduleRun(sc, run, fmt.Sprintf("deliver to reused session failed: %v", err))
+			return
+		}
+		_ = d.store.SetScheduleSession(sc.ID, reuseSess.ID, nextReuseRuns, startNow)
+		_ = d.store.SetScheduleLastRun(sc.ID, startNow, startNow)
+		d.taskNotify()
+		return
+	}
+
 	var s *session
 	if d.sched.launch != nil {
 		s, err = d.sched.launch(w, effective, run, prompt, env...)
@@ -639,6 +679,9 @@ func (d *Daemon) executeScheduleRun(runCtx context.Context, cancel context.Cance
 		d.closeSession(s, 2*time.Second)
 		_, _ = d.store.FinishTask(t.ID, store.TaskStopped, "canceled during launch", "", d.schedNow())
 		return
+	}
+	if effective.SessionMode == store.ScheduleSessionReuse && effective.WorkspaceMode == store.ScheduleWSExisting {
+		_ = d.store.SetScheduleSession(sc.ID, s.ID, 1, startNow)
 	}
 
 	_ = d.store.SetScheduleLastRun(sc.ID, startNow, startNow)
@@ -1023,18 +1066,22 @@ func (d *Daemon) onScheduleTaskEnded(taskID, taskStatus, summary, report string,
 	if unread && (nextStatus == store.ScheduleRunNeedsReview || nextStatus == store.ScheduleRunFailed) {
 		d.notifyScheduleRun(sc, run)
 	}
-	// 静默完成后自动释放调度专属 worker 终端，避免终端与临时 worktree 长期滞留无法回收
+	// 静默完成后自动释放调度专属 worker 终端，避免终端与临时 worktree 长期滞留无法回收；
+	// 若当前任务开启了会话复用且该终端就是锚定会话，则保留空闲终端供下一轮复用。
 	if nextStatus == store.ScheduleRunSilentOK && run.TaskID != "" {
 		if t, terr := d.store.Task(run.TaskID); terr == nil && t.Worker != "" {
 			workerID := t.Worker
-			time.AfterFunc(3*time.Second, func() {
-				if s := d.liveSession(workerID); s != nil {
-					d.closeSession(s, 2*time.Second)
-				}
-				if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
-					d.pruneScheduleWorktrees(sc)
-				}
-			})
+			keepForReuse := sc.SessionMode == store.ScheduleSessionReuse && sc.SessionWorker == workerID
+			if !keepForReuse {
+				time.AfterFunc(3*time.Second, func() {
+					if s := d.liveSession(workerID); s != nil {
+						d.closeSession(s, 2*time.Second)
+					}
+					if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
+						d.pruneScheduleWorktrees(sc)
+					}
+				})
+			}
 		}
 	} else if sc.WorkspaceMode == store.ScheduleWSNewPerRun {
 		go d.pruneScheduleWorktrees(sc)
@@ -1656,6 +1703,186 @@ func scheduleWorkerPromptWithRole(sc store.Schedule, run store.ScheduleRun, t st
 	return b.String()
 }
 
+func scheduleReusePromptWithRole(sc store.Schedule, run store.ScheduleRun, t store.Task, memPath string, round, maxRounds int, role *store.Bot, roleMemory string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "New scheduled run (reusing this session, round %d/%d).\n", round, maxRounds)
+	fmt.Fprintf(&b, "Schedule: %s (%s)\nRun ID: %s (%s)\nTask ID: %s\n", sc.Name, sc.ID, run.ID, run.TriggerKind, t.ID)
+	if role != nil {
+		fmt.Fprintf(&b, "Active Posse Role: %s\n", role.Name)
+		if strings.TrimSpace(roleMemory) != "" {
+			b.WriteString(strings.TrimSpace(roleMemory))
+			b.WriteByte('\n')
+		}
+	}
+	if memPath != "" {
+		fmt.Fprintf(&b, "\nPersistent memory file across runs: %s\n", memPath)
+		b.WriteString("Before acting, re-read that file if needed so you stay consistent with previous runs.\n")
+		b.WriteString("Before finishing, update cross-run memory cleanly via: posse schedule memory-write --body \"<concise markdown>\"\n")
+	}
+	b.WriteString("\nWhen finished, report back for THIS run using the new Task ID:\n")
+	fmt.Fprintf(&b, "  posse task done %s --summary \"<concise summary>\" [--report <path-to-report-file>] [--failed] [--silent]\n", t.ID)
+	b.WriteString("If everything is healthy and there is nothing worth notifying the user about, pass --silent (or start the summary with NO_REPORT) so Posse archives this run silently.\n")
+	b.WriteString("Do not ask interactive questions unless strictly blocked.\n\n")
+	b.WriteString("Task instructions:\n")
+	b.WriteString(sc.Prompt)
+	b.WriteByte('\n')
+	return b.String()
+}
+
+func (d *Daemon) scheduleReuseCap() int {
+	if d.sched.maxReuse > 0 {
+		return d.sched.maxReuse
+	}
+	return schedDefaultMaxReuseRuns
+}
+
+func (d *Daemon) scheduleReuseCtxCap() int {
+	if d.sched.maxCtxPct > 0 {
+		return d.sched.maxCtxPct
+	}
+	return schedDefaultReuseMaxCtx
+}
+
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func (d *Daemon) scheduleSessionContextPct(s *session) (int, bool) {
+	if s == nil {
+		return 0, false
+	}
+	if d.sched.contextPct != nil {
+		return d.sched.contextPct(s)
+	}
+	ag := agent.NormalizeName(s.agentName())
+	a := s.Agent()
+	sid := strings.TrimSpace(a.SessionID)
+	path := history.TranscriptPath(ag, sid, a.TranscriptPath)
+	if sid != "" {
+		if ctx, ok := history.ReadReportedContext(d.cfg.Home, ag, sid, path); ok && (ctx.ReportedPercent != nil || ctx.Window > 0) {
+			return ctx.Percent(), true
+		}
+	}
+	if path != "" {
+		s.mu.Lock()
+		model := s.model
+		s.mu.Unlock()
+		if ctx, ok := history.ReadContext(ag, path, model); ok && (ctx.ReportedPercent != nil || ctx.Window > 0) {
+			return ctx.Percent(), true
+		}
+	}
+	return 0, false
+}
+
+func (d *Daemon) scheduleSessionIdle(s *session) bool {
+	if s == nil || !s.Running() {
+		return false
+	}
+	if s.antigravityBusy() {
+		return false
+	}
+	st := s.Agent()
+	if st.Status != agent.StatusIdle && !agent.Parked(st) {
+		return false
+	}
+	if lt := s.lastUserTyping(); !lt.IsZero() && time.Since(lt) < nudgeQuiet {
+		return false
+	}
+	if li := s.LastInput(); !li.IsZero() && time.Since(li) < nudgeQuiet {
+		return false
+	}
+	return true
+}
+
+func (d *Daemon) scheduleSessionMatchesConfig(s *session, effective store.Schedule, w store.Workspace) bool {
+	if s == nil || !s.Running() {
+		return false
+	}
+	if s.WorkspaceID != w.ID {
+		return false
+	}
+	if agent.NormalizeName(s.agentName()) != effective.Agent || !slices.Contains(agent.Known, effective.Agent) {
+		return false
+	}
+	if strings.TrimSpace(s.BotID) != strings.TrimSpace(effective.BotID) {
+		return false
+	}
+	ts, err := d.store.Tasks(store.TaskFilter{Worker: s.ID})
+	if err != nil || len(ts) == 0 {
+		return false
+	}
+	for _, task := range ts {
+		if task.Status == store.TaskRunning {
+			return false
+		}
+	}
+	last := ts[len(ts)-1]
+	return last.Agent == effective.Agent &&
+		last.WorkspaceID == w.ID &&
+		last.BotID == effective.BotID &&
+		last.Permission == effective.Permission &&
+		last.Model == effective.Model &&
+		last.Effort == effective.Effort &&
+		boolPtrEqual(last.Fast, effective.Fast)
+}
+
+func (d *Daemon) canReuseSessionLocked(s *session, effective store.Schedule, w store.Workspace) bool {
+	return d.scheduleSessionMatchesConfig(s, effective, w) && d.scheduleSessionIdle(s)
+}
+
+// reusableScheduleSession 检查是否可安全复用上一次锚定终端：存活、空闲、配置一致、未达轮数与上下文阈值。
+func (d *Daemon) reusableScheduleSession(sc, effective store.Schedule, w store.Workspace) (*session, int) {
+	if effective.SessionMode != store.ScheduleSessionReuse || effective.WorkspaceMode != store.ScheduleWSExisting || effective.Agent == store.ScheduleAgentShell {
+		return nil, 0
+	}
+	if d.store == nil {
+		return nil, 0
+	}
+	latest, err := d.store.Schedule(sc.ID)
+	if err != nil || latest.SessionMode != store.ScheduleSessionReuse || latest.SessionWorker == "" {
+		return nil, 0
+	}
+	s := d.liveSession(latest.SessionWorker)
+	if !d.canReuseSessionLocked(s, effective, w) {
+		return nil, 0
+	}
+	curRuns := latest.SessionRuns
+	if curRuns <= 0 {
+		curRuns = 1
+	}
+	if curRuns >= d.scheduleReuseCap() {
+		return nil, 0
+	}
+	if pct, ok := d.scheduleSessionContextPct(s); ok && pct >= d.scheduleReuseCtxCap() {
+		return nil, 0
+	}
+	return s, curRuns + 1
+}
+
+func (d *Daemon) deliverScheduleReusePrompt(s *session, sc store.Schedule, run store.ScheduleRun, t store.Task, prompt string, at time.Time) error {
+	if d.sched.deliver != nil {
+		return d.sched.deliver(s, sc, run, prompt)
+	}
+	msg := store.Message{
+		ID:        store.NewID("m_"),
+		TaskID:    t.ID,
+		Kind:      store.MsgKindNativePrompt,
+		Body:      prompt,
+		CreatedAt: at,
+	}
+	if err := d.store.AddMessage(msg); err != nil {
+		return err
+	}
+	go d.deliver(s.ID)
+	return nil
+}
+
 func mapSchedulePermission(p string) string {
 	switch strings.ToLower(strings.TrimSpace(p)) {
 	case store.SchedulePermSkip:
@@ -1713,6 +1940,17 @@ func normalizeWSMode(v string) string {
 		return store.ScheduleWSExisting
 	}
 	return store.ScheduleWSNewPerRun
+}
+
+func parseSessionMode(v string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", store.ScheduleSessionNew:
+		return store.ScheduleSessionNew, nil
+	case store.ScheduleSessionReuse:
+		return store.ScheduleSessionReuse, nil
+	default:
+		return "", rpc.Errorf(rpc.CodeBadRequest, "unsupported sessionMode %q (new, reuse)", v)
+	}
 }
 
 func normalizePerm(v string) string {
@@ -1777,6 +2015,7 @@ type scheduleCreateParams struct {
 	Project        string `json:"project"`
 	Workspace      string `json:"workspace"`
 	WorkspaceMode  string `json:"workspaceMode"`
+	SessionMode    string `json:"sessionMode,omitempty"`
 	BaseBranch     string `json:"baseBranch"`
 	KeepWorktrees  *int   `json:"keepWorktrees,omitempty"`
 	Bot            string `json:"bot,omitempty"`
@@ -1809,6 +2048,7 @@ type scheduleUpdateParams struct {
 	PrecheckSec    *int    `json:"precheckSec,omitempty"`
 	Workspace      *string `json:"workspace,omitempty"`
 	WorkspaceMode  *string `json:"workspaceMode,omitempty"`
+	SessionMode    *string `json:"sessionMode,omitempty"`
 	BaseBranch     *string `json:"baseBranch,omitempty"`
 	KeepWorktrees  *int    `json:"keepWorktrees,omitempty"`
 	Bot            *string `json:"bot,omitempty"`
@@ -2055,9 +2295,22 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "project or workspace required")
 	}
 
+	explicitNewPerRun := strings.EqualFold(strings.TrimSpace(p.WorkspaceMode), store.ScheduleWSNewPerRun)
 	wsMode := normalizeWSMode(p.WorkspaceMode)
 	if wsMode == store.ScheduleWSNewPerRun && proj.Kind != "git" && len(refWS.Repos) == 0 {
 		wsMode = store.ScheduleWSExisting
+	}
+	sessMode, err := parseSessionMode(p.SessionMode)
+	if err != nil {
+		return nil, err
+	}
+	if sessMode == store.ScheduleSessionReuse {
+		if isShell {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "session reuse is not supported for shell executor")
+		}
+		if explicitNewPerRun || wsMode != store.ScheduleWSExisting {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "session reuse requires workspace mode 'existing'")
+		}
 	}
 
 	grace := schedDefaultGrace
@@ -2109,6 +2362,7 @@ func (d *Daemon) scheduleCreate(_ context.Context, raw json.RawMessage) (any, er
 		ProjectID:      proj.ID,
 		WorkspaceID:    wsID,
 		WorkspaceMode:  wsMode,
+		SessionMode:    sessMode,
 		BaseBranch:     strings.TrimSpace(p.BaseBranch),
 		KeepWorktrees:  keepWT,
 		Agent:          p.Agent,
@@ -2148,6 +2402,7 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 		return nil, rpc.Errorf(rpc.CodeNotFound, "schedule not found")
 	}
 	wasEnabled := sc.Enabled
+	prevSessionConfig := sc
 	cronChanged := false
 	if p.Name != nil {
 		if n := strings.TrimSpace(*p.Name); n != "" {
@@ -2197,6 +2452,15 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 	}
 	if p.WorkspaceMode != nil {
 		sc.WorkspaceMode = normalizeWSMode(*p.WorkspaceMode)
+	}
+	explicitReuse := false
+	if p.SessionMode != nil {
+		sm, serr := parseSessionMode(*p.SessionMode)
+		if serr != nil {
+			return nil, serr
+		}
+		sc.SessionMode = sm
+		explicitReuse = sm == store.ScheduleSessionReuse
 	}
 	if p.BaseBranch != nil {
 		sc.BaseBranch = strings.TrimSpace(*p.BaseBranch)
@@ -2267,13 +2531,23 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 		sc.UseMemory = *p.UseMemory
 	}
 	if sc.Agent == store.ScheduleAgentShell {
+		if explicitReuse {
+			return nil, rpc.Errorf(rpc.CodeBadRequest, "session reuse is not supported for shell executor")
+		}
 		sc.Permission = ""
 		sc.UseMemory = false
 		sc.NotifyMobile = false
+		sc.SessionMode = store.ScheduleSessionNew
 		sc.Model = ""
 		sc.Effort = ""
 		sc.Fast = nil
 	} else {
+		if sc.WorkspaceMode != store.ScheduleWSExisting {
+			if explicitReuse {
+				return nil, rpc.Errorf(rpc.CodeBadRequest, "session reuse requires workspace mode 'existing'")
+			}
+			sc.SessionMode = store.ScheduleSessionNew
+		}
 		if sc.Permission == "" {
 			if agent.SupportsHardReadOnly(sc.Agent) {
 				sc.Permission = store.SchedulePermReadOnly
@@ -2316,8 +2590,23 @@ func (d *Daemon) scheduleUpdate(_ context.Context, raw json.RawMessage) (any, er
 		sc.NextRunAt = &nextSlot
 	}
 	sc.UpdatedAt = now
+	sessionConfigChanged := sc.SessionMode != prevSessionConfig.SessionMode ||
+		sc.WorkspaceMode != prevSessionConfig.WorkspaceMode ||
+		sc.ProjectID != prevSessionConfig.ProjectID ||
+		sc.WorkspaceID != prevSessionConfig.WorkspaceID ||
+		sc.Agent != prevSessionConfig.Agent ||
+		sc.BotID != prevSessionConfig.BotID ||
+		sc.Permission != prevSessionConfig.Permission ||
+		sc.Model != prevSessionConfig.Model ||
+		sc.Effort != prevSessionConfig.Effort ||
+		!boolPtrEqual(sc.Fast, prevSessionConfig.Fast)
 	if err := d.store.UpdateSchedule(sc); err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "update schedule: %v", err)
+	}
+	if sessionConfigChanged {
+		_ = d.store.SetScheduleSession(sc.ID, "", 0, now)
+		sc.SessionWorker = ""
+		sc.SessionRuns = 0
 	}
 	d.schedKick()
 	unread, _ := d.store.UnreadScheduleCounts()
@@ -2434,7 +2723,8 @@ func (d *Daemon) scheduleMemoryWrite(_ context.Context, raw json.RawMessage) (an
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "caller terminal required")
 	}
 	sc, run, err := d.store.ScheduleByWorker(callerID)
-	if err != nil || run.Status != store.ScheduleRunRunning {
+	isActiveReuse := err == nil && sc.SessionMode == store.ScheduleSessionReuse && sc.SessionWorker == callerID
+	if err != nil || (run.Status != store.ScheduleRunRunning && !isActiveReuse) {
 		return nil, rpc.Errorf(rpc.CodeConflict, "caller is not an active scheduled task worker")
 	}
 	if !sc.UseMemory {

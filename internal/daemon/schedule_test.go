@@ -1084,3 +1084,271 @@ func TestSchedulePrecheckFailureSemantics(t *testing.T) {
 		t.Fatalf("none of skipped/failed prechecks should launch agent, launched=%d", len(*prompts))
 	}
 }
+
+func TestScheduleSessionReuseLifecycleRotationAndFallback(t *testing.T) {
+	cur := time.Date(2026, 12, 16, 20, 0, 0, 0, time.UTC)
+	d, w, prompts, _ := newSchedDaemon(t, &cur)
+	d.sched.maxReuse = 2
+	d.sched.maxCtxPct = 70
+
+	var mu sync.Mutex
+	var delivered []struct {
+		worker string
+		prompt string
+	}
+	d.sched.deliver = func(s *session, sc store.Schedule, run store.ScheduleRun, prompt string) error {
+		mu.Lock()
+		delivered = append(delivered, struct {
+			worker string
+			prompt string
+		}{worker: s.ID, prompt: prompt})
+		mu.Unlock()
+		d.setAgent(s, term.AgentState{Status: agent.StatusWorking})
+		return nil
+	}
+	ctxPct := 25
+	d.sched.contextPct = func(s *session) (int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return ctxPct, true
+	}
+
+	// 1. 校验：new-per-run 与 shell 不允许开启 sessionMode=reuse
+	if _, err := callErr(d.scheduleCreate, map[string]any{
+		"name":          "Bad new-per-run reuse",
+		"expr":          "0 9 * * *",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSNewPerRun,
+		"sessionMode":   store.ScheduleSessionReuse,
+		"agent":         "claude",
+		"prompt":        "Check",
+	}); err == nil {
+		t.Fatalf("expected new-per-run + reuse rejected")
+	}
+	if _, err := callErr(d.scheduleCreate, map[string]any{
+		"name":          "Bad shell reuse",
+		"expr":          "0 9 * * *",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"sessionMode":   store.ScheduleSessionReuse,
+		"agent":         store.ScheduleAgentShell,
+		"prompt":        "echo hi",
+	}); err == nil {
+		t.Fatalf("expected shell + reuse rejected")
+	}
+
+	// 2. 创建 existing + reuse 任务，默认不开启则应为 new
+	info := call(t, d.scheduleCreate, map[string]any{
+		"name":          "Daily personal draft",
+		"expr":          "30 20 * * *",
+		"timezone":      "UTC",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"sessionMode":   store.ScheduleSessionReuse,
+		"agent":         "claude",
+		"permission":    store.SchedulePermReadOnly,
+		"prompt":        "Draft daily report",
+	}).(scheduleInfo)
+	if info.SessionMode != store.ScheduleSessionReuse {
+		t.Fatalf("expected sessionMode=reuse, got %q", info.SessionMode)
+	}
+
+	// 第 1 轮：冷启动新终端 t1（SessionRuns=1）
+	call(t, d.scheduleRun, map[string]any{"id": info.ID})
+	runs := waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	t1, err := d.store.Task(runs[0].TaskID)
+	if err != nil {
+		t.Fatalf("get task 1: %v", err)
+	}
+	s1 := d.liveSession(t1.Worker)
+	if s1 == nil {
+		t.Fatalf("expected live session for run 1")
+	}
+	scAfter1, _ := d.store.Schedule(info.ID)
+	if scAfter1.SessionWorker != s1.ID || scAfter1.SessionRuns != 1 {
+		t.Fatalf("expected session anchor (%s, 1), got (%s, %d)", s1.ID, scAfter1.SessionWorker, scAfter1.SessionRuns)
+	}
+
+	// 第 1 轮以 silent_ok 结束：复用模式下锚定终端必须保留，不能自动关闭
+	call(t, d.taskDone, map[string]any{"task": t1.ID, "caller": t1.Worker, "summary": "NO_REPORT", "silent": true})
+	waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunSilentOK
+	})
+	d.setAgent(s1, term.AgentState{Status: agent.StatusIdle})
+
+	// 会后在复用锚定终端里允许继续更新本任务 memory.md；无关终端必须被拒绝
+	call(t, d.scheduleMemoryWrite, map[string]any{"caller": s1.ID, "body": "confirmed round 1"})
+	if _, err := callErr(d.scheduleMemoryWrite, map[string]any{"caller": "t_stranger", "body": "hijack"}); err == nil {
+		t.Fatalf("unrelated terminal must not write schedule memory")
+	}
+	det := call(t, d.scheduleShow, map[string]any{"id": info.ID}).(scheduleDetail)
+	if det.Memory != "confirmed round 1" {
+		t.Fatalf("expected post-run memory write persisted, got %q", det.Memory)
+	}
+
+	// 第 2 轮：s1 空闲且未超阈值 -> 复用同一终端 s1（不触发新 launch，runs=2）
+	cur = cur.Add(time.Minute)
+	call(t, d.scheduleRun, map[string]any{"id": info.ID})
+	runs = waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 2 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	t2, err := d.store.Task(runs[0].TaskID)
+	if err != nil {
+		t.Fatalf("get task 2: %v", err)
+	}
+	if t2.Worker != s1.ID {
+		t.Fatalf("expected round 2 to reuse worker %s, got %s", s1.ID, t2.Worker)
+	}
+	if len(*prompts) != 1 {
+		t.Fatalf("expected launch count still 1 on reuse, got %d", len(*prompts))
+	}
+	mu.Lock()
+	if len(delivered) != 1 || delivered[0].worker != s1.ID || !strings.Contains(delivered[0].prompt, t2.ID) || !strings.Contains(delivered[0].prompt, "round 2/2") {
+		mu.Unlock()
+		t.Fatalf("unexpected reuse delivery: %+v", delivered)
+	}
+	mu.Unlock()
+	scAfter2, _ := d.store.Schedule(info.ID)
+	if scAfter2.SessionWorker != s1.ID || scAfter2.SessionRuns != 2 {
+		t.Fatalf("expected session anchor (%s, 2), got (%s, %d)", s1.ID, scAfter2.SessionWorker, scAfter2.SessionRuns)
+	}
+	call(t, d.taskDone, map[string]any{"task": t2.ID, "caller": t2.Worker, "summary": "draft ready"})
+	waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 2 && rs[0].Status == store.ScheduleRunNeedsReview
+	})
+	d.setAgent(s1, term.AgentState{Status: agent.StatusIdle})
+
+	// 第 3 轮：已达 maxReuse=2 上限 -> 自动轮换新开终端 s2（runs 重置为 1）
+	cur = cur.Add(time.Minute)
+	call(t, d.scheduleRun, map[string]any{"id": info.ID})
+	runs = waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 3 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	t3, _ := d.store.Task(runs[0].TaskID)
+	if t3.Worker == s1.ID {
+		t.Fatalf("expected rotation after maxReuse=2, still reused %s", s1.ID)
+	}
+	s2 := d.liveSession(t3.Worker)
+	scAfter3, _ := d.store.Schedule(info.ID)
+	if scAfter3.SessionWorker != s2.ID || scAfter3.SessionRuns != 1 {
+		t.Fatalf("expected rotated anchor (%s, 1), got (%s, %d)", s2.ID, scAfter3.SessionWorker, scAfter3.SessionRuns)
+	}
+	call(t, d.taskDone, map[string]any{"task": t3.ID, "caller": t3.Worker, "summary": "round 3 ok"})
+	waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 3 && rs[0].Status == store.ScheduleRunNeedsReview
+	})
+	d.setAgent(s2, term.AgentState{Status: agent.StatusIdle})
+
+	// 第 4 轮：上下文占用 >= 70% -> 即使 runs=1 且空闲，也自动轮换新开终端 s3
+	mu.Lock()
+	ctxPct = 75
+	mu.Unlock()
+	cur = cur.Add(time.Minute)
+	call(t, d.scheduleRun, map[string]any{"id": info.ID})
+	runs = waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 4 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	t4, _ := d.store.Task(runs[0].TaskID)
+	if t4.Worker == s2.ID {
+		t.Fatalf("expected context threshold rotation at 75%%, still reused %s", s2.ID)
+	}
+	s3 := d.liveSession(t4.Worker)
+	call(t, d.taskDone, map[string]any{"task": t4.ID, "caller": t4.Worker, "summary": "round 4 ok"})
+	waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 4 && rs[0].Status == store.ScheduleRunNeedsReview
+	})
+
+	// 第 5 轮：上下文恢复正常，但 s3 仍处于 working（用户正在对话）-> 忙降级新开终端 s4，不打断 s3
+	mu.Lock()
+	ctxPct = 20
+	mu.Unlock()
+	d.setAgent(s3, term.AgentState{Status: agent.StatusWorking})
+	cur = cur.Add(time.Minute)
+	call(t, d.scheduleRun, map[string]any{"id": info.ID})
+	runs = waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 5 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	t5, _ := d.store.Task(runs[0].TaskID)
+	if t5.Worker == s3.ID {
+		t.Fatalf("busy session %s must not be interrupted by scheduled run", s3.ID)
+	}
+	if !s3.Running() {
+		t.Fatalf("busy session %s must remain running on fallback", s3.ID)
+	}
+	call(t, d.taskDone, map[string]any{"task": t5.ID, "caller": t5.Worker, "summary": "round 5 ok"})
+	waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 5 && rs[0].Status == store.ScheduleRunNeedsReview
+	})
+
+	// 3. 配置变更重置锚点：修改模型后 SessionWorker 归零；切到 new-per-run 自动降回 sessionMode=new
+	updModel := call(t, d.scheduleUpdate, map[string]any{"id": info.ID, "model": "sonnet"}).(scheduleInfo)
+	if updModel.SessionWorker != "" || updModel.SessionRuns != 0 {
+		t.Fatalf("changing model must reset session anchor, got (%s, %d)", updModel.SessionWorker, updModel.SessionRuns)
+	}
+	if _, err := callErr(d.scheduleUpdate, map[string]any{
+		"id":            info.ID,
+		"workspaceMode": store.ScheduleWSNewPerRun,
+		"sessionMode":   store.ScheduleSessionReuse,
+	}); err == nil {
+		t.Fatalf("explicitly setting new-per-run + reuse on update must be rejected")
+	}
+	updWS := call(t, d.scheduleUpdate, map[string]any{"id": info.ID, "workspaceMode": store.ScheduleWSNewPerRun}).(scheduleInfo)
+	if updWS.SessionMode != store.ScheduleSessionNew {
+		t.Fatalf("switching to new-per-run should downgrade sessionMode to new, got %q", updWS.SessionMode)
+	}
+}
+
+func TestScheduleSessionReuseRealDeliverToPTY(t *testing.T) {
+	cur := time.Date(2026, 12, 16, 20, 30, 0, 0, time.UTC)
+	d, w, _, _ := newSchedDaemon(t, &cur)
+	// 不覆盖 d.sched.deliver，走真实 MsgKindNativePrompt + d.deliver(s.ID) PTY 注入链路
+	info := call(t, d.scheduleCreate, map[string]any{
+		"name":          "PTY reuse check",
+		"expr":          "30 20 * * *",
+		"timezone":      "UTC",
+		"workspace":     w.ID,
+		"workspaceMode": store.ScheduleWSExisting,
+		"sessionMode":   store.ScheduleSessionReuse,
+		"agent":         "claude",
+		"permission":    store.SchedulePermReadOnly,
+		"prompt":        "REUSE_MARKER_LINE",
+	}).(scheduleInfo)
+
+	call(t, d.scheduleRun, map[string]any{"id": info.ID})
+	runs := waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	t1, _ := d.store.Task(runs[0].TaskID)
+	s1 := d.liveSession(t1.Worker)
+	call(t, d.taskDone, map[string]any{"task": t1.ID, "caller": t1.Worker, "summary": "done 1"})
+	waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 1 && rs[0].Status == store.ScheduleRunNeedsReview
+	})
+	d.setAgent(s1, term.AgentState{Status: agent.StatusIdle})
+
+	cur = cur.Add(time.Minute)
+	call(t, d.scheduleRun, map[string]any{"id": info.ID})
+	runs = waitScheduleRuns(t, d, info.ID, func(rs []store.ScheduleRun) bool {
+		return len(rs) == 2 && rs[0].Status == store.ScheduleRunRunning && rs[0].TaskID != ""
+	})
+	t2, _ := d.store.Task(runs[0].TaskID)
+	if t2.Worker != s1.ID {
+		t.Fatalf("expected real deliver run to reuse %s, got %s", s1.ID, t2.Worker)
+	}
+	// 等待 deliver 把多行 prompt 真实写入 /bin/cat PTY 并回显到终端屏幕
+	deadline := time.Now().Add(3 * time.Second)
+	seen := false
+	for time.Now().Before(deadline) {
+		screen := strings.Join(s1.Screen(), "\n")
+		if strings.Contains(screen, "REUSE_MARKER_LINE") && strings.Contains(screen, t2.ID) {
+			seen = true
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !seen {
+		t.Fatalf("expected reused PTY screen to receive prompt and new task id %s; screen=%q", t2.ID, strings.Join(s1.Screen(), "\n"))
+	}
+}

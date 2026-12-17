@@ -542,3 +542,78 @@ func TestScheduleDialogLarkTargetSelectAndFieldArea(t *testing.T) {
 		t.Fatalf("name field unexpectedly received prompt input: %q", a.sched.fName)
 	}
 }
+
+func TestScheduleSessionReuseUI(t *testing.T) {
+	a := previewApp(t)
+	now := time.Date(2026, 12, 16, 20, 30, 0, 0, time.Local)
+	reuseSched := scheduleInfo{
+		Schedule: store.Schedule{
+			ID:            "sc_reuse",
+			Name:          "个人日报草稿",
+			Enabled:       true,
+			Expr:          "30 20 * * *",
+			WorkspaceMode: store.ScheduleWSExisting,
+			SessionMode:   store.ScheduleSessionReuse,
+			Agent:         "antigravity",
+			Permission:    store.SchedulePermReadOnly,
+			Prompt:        "生成今日日报草稿",
+			TimeoutSec:    900,
+			UseMemory:     true,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		},
+		ProjectName:   "Works",
+		WorkspaceName: "Works / main",
+	}
+	a.selected = taskBoardID
+	a.sched.list = []scheduleInfo{reuseSched}
+	a.sched.sel = reuseSched.ID
+	a.sched.detail = &scheduleDetail{scheduleInfo: reuseSched}
+
+	m := locales.In("zh-Hans")
+	tt := newPreviewTester(a, false)
+	tt.Frame()
+	if !tt.HasText(m.SchedSessionReuse()) {
+		t.Fatalf("expected detail card to display %q when sessionMode=reuse", m.SchedSessionReuse())
+	}
+
+	// 切回定时任务首页再测新建弹窗，避免背景详情卡片里的同名徽标干扰查找
+	a.showScheduleHome()
+	a.markDirty()
+
+	// 新建弹窗默认 new-per-run：应隐藏会话复用开关
+	a.openScheduleDialog(nil)
+	tt.Frame()
+	if _, ok := tt.Find(m.SchedSessionReuse()); ok {
+		t.Fatalf("new-per-run workspace mode must hide session reuse checkbox")
+	}
+	if tt.HasText(m.SchedSessionReuseHint()) {
+		t.Fatalf("new-per-run workspace mode must hide session reuse hint")
+	}
+
+	// 切到当前工作区：应展示会话复用开关和轮换说明
+	a.sched.fWSMode = 1
+	a.markDirty()
+	tt.Frame()
+	if _, ok := tt.Find(m.SchedSessionReuse()); !ok {
+		t.Fatalf("existing workspace mode must render session reuse checkbox")
+	}
+	if !tt.HasText(m.SchedSessionReuseHint()) {
+		t.Fatalf("existing workspace mode must render session reuse hint")
+	}
+
+	// 切到纯脚本模式：即便在当前工作区下也必须隐藏会话复用开关
+	a.sched.fAgent = store.ScheduleAgentShell
+	a.markDirty()
+	tt.Frame()
+	if _, ok := tt.Find(m.SchedSessionReuse()); ok {
+		t.Fatalf("shell schedule must hide session reuse checkbox")
+	}
+
+	// 编辑已有复用任务：打开时自动勾选 fReuseSession
+	a.openScheduleDialog(&reuseSched)
+	tt.Frame()
+	if !a.sched.fReuseSession {
+		t.Fatalf("expected fReuseSession=true when editing reuse schedule")
+	}
+}

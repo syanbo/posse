@@ -84,8 +84,16 @@ func cmdScheduleShow(e *env, args []string) error {
 				}
 				rolePart = "  role: " + roleLabel
 			}
-			fmt.Fprintf(e.out, "  agent: %s%s  permission: %s  workspace: %s (%s, keep %d)\n",
-				d.Agent, rolePart, d.Permission, d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
+			sessMode := d.SessionMode
+			if sessMode == "" {
+				sessMode = store.ScheduleSessionNew
+			}
+			sessPart := sessMode
+			if sessMode == store.ScheduleSessionReuse && d.SessionRuns > 0 {
+				sessPart = fmt.Sprintf("%s (runs=%d)", sessMode, d.SessionRuns)
+			}
+			fmt.Fprintf(e.out, "  agent: %s%s  permission: %s  session: %s  workspace: %s (%s, keep %d)\n",
+				d.Agent, rolePart, d.Permission, sessPart, d.WorkspaceName, d.WorkspaceMode, d.KeepWorktrees)
 		}
 		if d.PrecheckCmd != "" {
 			fmt.Fprintf(e.out, "  precheck: %s (timeout %ds)\n", d.PrecheckCmd, d.PrecheckSec)
@@ -114,7 +122,8 @@ func cmdScheduleCreate(e *env, args []string) error {
 	tz := fs.String("tz", "", "")
 	project := fs.String("project", "", "")
 	workspace := fs.String("workspace", "", "")
-	wsMode := fs.String("workspace-mode", store.ScheduleWSNewPerRun, "")
+	wsMode := fs.String("workspace-mode", "", "")
+	sessMode := fs.String("session-mode", store.ScheduleSessionNew, "")
 	baseBranch := fs.String("base", "", "")
 	keepWT := fs.Int("keep-worktrees", 3, "")
 	role := fs.String("role", "", "")
@@ -147,6 +156,8 @@ func cmdScheduleCreate(e *env, args []string) error {
 	if strings.TrimSpace(*name) == "" || strings.TrimSpace(*cronExpr) == "" || strings.TrimSpace(*prompt) == "" || (strings.TrimSpace(*ag) == "" && strings.TrimSpace(*role) == "") {
 		return need(nil, 1, "schedule create")
 	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 	useMem := !*noMemory
 	notifyMob := !*noMobile
 	params := map[string]any{
@@ -160,7 +171,7 @@ func cmdScheduleCreate(e *env, args []string) error {
 		"precheckSec":    *preSec,
 		"project":        *project,
 		"workspace":      *workspace,
-		"workspaceMode":  *wsMode,
+		"sessionMode":    *sessMode,
 		"baseBranch":     *baseBranch,
 		"keepWorktrees":  *keepWT,
 		"role":           *role,
@@ -174,6 +185,9 @@ func cmdScheduleCreate(e *env, args []string) error {
 		"notifyMobile":   notifyMob,
 		"notifyLarkBot":  *larkBot,
 		"notifyLarkChat": *larkChat,
+	}
+	if visited["workspace-mode"] {
+		params["workspaceMode"] = *wsMode
 	}
 	var out scheduleInfo
 	return e.do("schedule.create", params, &out, func() {
@@ -192,6 +206,7 @@ func cmdScheduleUpdate(e *env, args []string) error {
 	tz := fs.String("tz", "", "")
 	workspace := fs.String("workspace", "", "")
 	wsMode := fs.String("workspace-mode", "", "")
+	sessMode := fs.String("session-mode", "", "")
 	baseBranch := fs.String("base", "", "")
 	keepWT := fs.Int("keep-worktrees", 0, "")
 	role := fs.String("role", "", "")
@@ -251,6 +266,9 @@ func cmdScheduleUpdate(e *env, args []string) error {
 	}
 	if visited["workspace-mode"] {
 		params["workspaceMode"] = *wsMode
+	}
+	if visited["session-mode"] {
+		params["sessionMode"] = *sessMode
 	}
 	if visited["base"] {
 		params["baseBranch"] = *baseBranch

@@ -22,6 +22,9 @@ type Schedule struct {
 	ProjectID      string     `json:"projectId"`               // 所属项目 ID
 	WorkspaceID    string     `json:"workspaceId,omitempty"`   // existing 模式目标工作区，或 new-per-run 参考工作区
 	WorkspaceMode  string     `json:"workspaceMode"`           // new-per-run | existing
+	SessionMode    string     `json:"sessionMode"`             // new | reuse（仅 existing 且非 shell 生效）
+	SessionWorker  string     `json:"sessionWorker,omitempty"` // 当前复用锚定的 worker 终端 ID
+	SessionRuns    int        `json:"sessionRuns,omitempty"`   // 当前复用会话已连续运行的次数
 	BaseBranch     string     `json:"baseBranch,omitempty"`    // new-per-run 基准分支
 	KeepWorktrees  int        `json:"keepWorktrees"`           // new-per-run 自动保留最近 N 份临时 worktree，默认 3
 	Agent          string     `json:"agent"`                   // claude | codex | grok | antigravity | shell
@@ -72,6 +75,9 @@ const (
 
 	ScheduleWSNewPerRun = "new-per-run"
 	ScheduleWSExisting  = "existing"
+
+	ScheduleSessionNew   = "new"
+	ScheduleSessionReuse = "reuse"
 
 	SchedulePermReadOnly = "readonly"
 	SchedulePermAsk      = "ask"
@@ -128,6 +134,9 @@ CREATE TABLE IF NOT EXISTS schedules (
 	project_id TEXT NOT NULL,
 	workspace_id TEXT NOT NULL DEFAULT '',
 	workspace_mode TEXT NOT NULL DEFAULT 'new-per-run',
+	session_mode TEXT NOT NULL DEFAULT 'new',
+	session_worker TEXT NOT NULL DEFAULT '',
+	session_runs INTEGER NOT NULL DEFAULT 0,
 	base_branch TEXT NOT NULL DEFAULT '',
 	keep_worktrees INTEGER NOT NULL DEFAULT 3,
 	agent TEXT NOT NULL,
@@ -173,7 +182,7 @@ CREATE INDEX IF NOT EXISTS schedule_runs_status ON schedule_runs(status);
 CREATE INDEX IF NOT EXISTS schedule_runs_unread_task ON schedule_runs(task_id) WHERE unread=1;
 `
 
-const scheduleCols = `id,name,enabled,expr,timezone,grace_minutes,overlap_policy,precheck_cmd,precheck_sec,project_id,workspace_id,workspace_mode,base_branch,keep_worktrees,agent,bot_id,model,effort,fast,permission,prompt,timeout_sec,use_memory,notify_desktop,notify_mobile,notify_lark_bot,notify_lark_chat,next_run_at,last_run_at,created_at,updated_at`
+const scheduleCols = `id,name,enabled,expr,timezone,grace_minutes,overlap_policy,precheck_cmd,precheck_sec,project_id,workspace_id,workspace_mode,session_mode,session_worker,session_runs,base_branch,keep_worktrees,agent,bot_id,model,effort,fast,permission,prompt,timeout_sec,use_memory,notify_desktop,notify_mobile,notify_lark_bot,notify_lark_chat,next_run_at,last_run_at,created_at,updated_at`
 
 const scheduleRunCols = `id,schedule_id,trigger_kind,scheduled_at,started_at,ended_at,status,task_id,workspace_id,owned_workspace,precheck_exit,precheck_out,summary,report,unread,created_at`
 
@@ -184,7 +193,7 @@ func scanSchedule(row interface{ Scan(...any) error }) (Schedule, error) {
 	var created, updated int64
 	err := row.Scan(
 		&s.ID, &s.Name, &enabled, &s.Expr, &s.Timezone, &s.GraceMinutes, &s.OverlapPolicy,
-		&s.PrecheckCmd, &s.PrecheckSec, &s.ProjectID, &s.WorkspaceID, &s.WorkspaceMode, &s.BaseBranch, &s.KeepWorktrees,
+		&s.PrecheckCmd, &s.PrecheckSec, &s.ProjectID, &s.WorkspaceID, &s.WorkspaceMode, &s.SessionMode, &s.SessionWorker, &s.SessionRuns, &s.BaseBranch, &s.KeepWorktrees,
 		&s.Agent, &s.BotID, &s.Model, &s.Effort, &fast, &s.Permission, &s.Prompt, &s.TimeoutSec,
 		&useMem, &nDesk, &nMob, &s.NotifyLarkBot, &s.NotifyLarkChat, &nextRun, &lastRun, &created, &updated,
 	)
@@ -193,6 +202,9 @@ func scanSchedule(row interface{ Scan(...any) error }) (Schedule, error) {
 	}
 	if err != nil {
 		return s, err
+	}
+	if s.SessionMode == "" {
+		s.SessionMode = ScheduleSessionNew
 	}
 	s.Enabled = enabled != 0
 	s.UseMemory = useMem != 0
@@ -275,9 +287,13 @@ func boolInt(b bool) int {
 }
 
 func (s *Store) AddSchedule(sc Schedule) error {
-	_, err := s.db.Exec(`INSERT INTO schedules(`+scheduleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	sessMode := sc.SessionMode
+	if sessMode == "" {
+		sessMode = ScheduleSessionNew
+	}
+	_, err := s.db.Exec(`INSERT INTO schedules(`+scheduleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sc.ID, sc.Name, boolInt(sc.Enabled), sc.Expr, sc.Timezone, sc.GraceMinutes, sc.OverlapPolicy,
-		sc.PrecheckCmd, sc.PrecheckSec, sc.ProjectID, sc.WorkspaceID, sc.WorkspaceMode, sc.BaseBranch, sc.KeepWorktrees,
+		sc.PrecheckCmd, sc.PrecheckSec, sc.ProjectID, sc.WorkspaceID, sc.WorkspaceMode, sessMode, sc.SessionWorker, sc.SessionRuns, sc.BaseBranch, sc.KeepWorktrees,
 		sc.Agent, sc.BotID, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Prompt, sc.TimeoutSec,
 		boolInt(sc.UseMemory), boolInt(sc.NotifyDesktop), boolInt(sc.NotifyMobile), sc.NotifyLarkBot, sc.NotifyLarkChat,
 		nullableMS(sc.NextRunAt), nullableMS(sc.LastRunAt), ms(sc.CreatedAt), ms(sc.UpdatedAt),
@@ -286,15 +302,19 @@ func (s *Store) AddSchedule(sc Schedule) error {
 }
 
 func (s *Store) UpdateSchedule(sc Schedule) error {
+	sessMode := sc.SessionMode
+	if sessMode == "" {
+		sessMode = ScheduleSessionNew
+	}
 	res, err := s.db.Exec(`UPDATE schedules SET
 		name=?, enabled=?, expr=?, timezone=?, grace_minutes=?, overlap_policy=?,
-		precheck_cmd=?, precheck_sec=?, project_id=?, workspace_id=?, workspace_mode=?, base_branch=?, keep_worktrees=?,
+		precheck_cmd=?, precheck_sec=?, project_id=?, workspace_id=?, workspace_mode=?, session_mode=?, base_branch=?, keep_worktrees=?,
 		agent=?, bot_id=?, model=?, effort=?, fast=?, permission=?, prompt=?, timeout_sec=?,
 		use_memory=?, notify_desktop=?, notify_mobile=?, notify_lark_bot=?, notify_lark_chat=?,
 		next_run_at=?, last_run_at=?, updated_at=?
 		WHERE id=?`,
 		sc.Name, boolInt(sc.Enabled), sc.Expr, sc.Timezone, sc.GraceMinutes, sc.OverlapPolicy,
-		sc.PrecheckCmd, sc.PrecheckSec, sc.ProjectID, sc.WorkspaceID, sc.WorkspaceMode, sc.BaseBranch, sc.KeepWorktrees,
+		sc.PrecheckCmd, sc.PrecheckSec, sc.ProjectID, sc.WorkspaceID, sc.WorkspaceMode, sessMode, sc.BaseBranch, sc.KeepWorktrees,
 		sc.Agent, sc.BotID, sc.Model, sc.Effort, nullableBool(sc.Fast), sc.Permission, sc.Prompt, sc.TimeoutSec,
 		boolInt(sc.UseMemory), boolInt(sc.NotifyDesktop), boolInt(sc.NotifyMobile), sc.NotifyLarkBot, sc.NotifyLarkChat,
 		nullableMS(sc.NextRunAt), nullableMS(sc.LastRunAt), ms(sc.UpdatedAt), sc.ID,
@@ -306,6 +326,26 @@ func (s *Store) UpdateSchedule(sc Schedule) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetScheduleSession 独立更新当前复用会话的锚定终端与连续复用次数（不覆写配置或调度游标）。
+func (s *Store) SetScheduleSession(id, workerID string, runs int, updatedAt time.Time) error {
+	if runs < 0 {
+		runs = 0
+	}
+	_, err := s.db.Exec(`UPDATE schedules SET session_worker=?, session_runs=?, updated_at=? WHERE id=?`,
+		workerID, runs, ms(updatedAt), id)
+	return err
+}
+
+// ClearScheduleSessionIfWorker 仅当当前锚定的复用终端恰好为 workerID 时清空绑定，避免误清已轮换的新终端。
+func (s *Store) ClearScheduleSessionIfWorker(id, workerID string, updatedAt time.Time) error {
+	if id == "" || workerID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE schedules SET session_worker='', session_runs=0, updated_at=? WHERE id=? AND session_worker=?`,
+		ms(updatedAt), id, workerID)
+	return err
 }
 
 // SchedulesReferencingBot 返回所有绑定了指定全局机器人的定时任务（供删除机器人前冲突检查）。
@@ -472,12 +512,12 @@ func (s *Store) ScheduleRun(id string) (ScheduleRun, error) {
 }
 
 func (s *Store) ScheduleRunByTask(taskID string) (ScheduleRun, error) {
-	return scanScheduleRun(s.reader().QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE task_id=? ORDER BY created_at DESC LIMIT 1`, taskID))
+	return scanScheduleRun(s.reader().QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, taskID))
 }
 
 // ScheduleByWorker 按 worker 终端 ID 反查关联的定时任务与最近一次运行记录（供恢复/重启继承只读权限）。
 func (s *Store) ScheduleByWorker(workerID string) (Schedule, ScheduleRun, error) {
-	run, err := scanScheduleRun(s.reader().QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE task_id IN (SELECT id FROM tasks WHERE worker=?) ORDER BY created_at DESC LIMIT 1`, workerID))
+	run, err := scanScheduleRun(s.reader().QueryRow(`SELECT `+scheduleRunCols+` FROM schedule_runs WHERE task_id IN (SELECT id FROM tasks WHERE worker=?) ORDER BY created_at DESC, rowid DESC LIMIT 1`, workerID))
 	if err != nil {
 		return Schedule{}, ScheduleRun{}, err
 	}
