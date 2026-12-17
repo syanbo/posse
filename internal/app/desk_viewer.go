@@ -80,25 +80,54 @@ type deskWatchStreamEvent struct {
 	Gone     bool           `json:"gone,omitempty"`
 }
 
+const (
+	deskUnlockGateWait   = 3 * time.Second
+	deskUnlockSaveWindow = 15 * time.Second
+)
+
+// deskPendingPasswordSave 记录勾了「记住密码」但尚未确认解开的待保存密码：
+// 仅在远端 Mac 报告 password_typed 且 15 秒内收到 unlocked 时才写入系统钥匙串，防止输错或本机 Touch ID 解锁误存。
+type deskPendingPasswordSave struct {
+	key       string
+	password  string
+	sentAt    time.Time
+	waitTyped bool
+}
+
+func deskShouldSaveOnUnlock(p *deskPendingPasswordSave, now time.Time) bool {
+	return p != nil && !p.waitTyped && now.Sub(p.sentAt) <= deskUnlockSaveWindow
+}
+
+func deskPasswordKeychainService() string {
+	if appName() == "Posse Dev" {
+		return "com.dengbo.posse.dev.desk-password"
+	}
+	return "com.dengbo.posse.desk-password"
+}
+
 // deskViewerWindow 管理一个独立的 Mac-to-Mac 远程桌面观看窗口。
 // 窗口持有独立的 Concurrent DesktopIdentity 与 remote.Connections.HoldActive，
 // 主窗口切回本机或其他主机时远程桌面会话不受影响。
 type deskViewerWindow struct {
-	owner         *app
-	host          remote.Host
-	udpHost       string
-	win           *mygo.Window
-	sysMenu       sysMenu
-	rev           *ui.Signal[uint64]
-	statsRev      *ui.Signal[uint64]
-	noticeRev     *ui.Signal[uint64]
-	unlockOpenSig *ui.Signal[bool]
-	pwdSig        *ui.Signal[string]
-	windowKey     atomic.Bool
-	hiddenBySS    bool
-	closing       atomic.Bool
-	closed        atomic.Bool
-	holdRelease   func()
+	owner          *app
+	host           remote.Host
+	udpHost        string
+	win            *mygo.Window
+	sysMenu        sysMenu
+	rev            *ui.Signal[uint64]
+	statsRev       *ui.Signal[uint64]
+	noticeRev      *ui.Signal[uint64]
+	unlockOpenSig  *ui.Signal[bool]
+	pwdSig         *ui.Signal[string]
+	rememberSig    *ui.Signal[bool]
+	pwStore        deskclient.PasswordStore
+	nowFn          func() time.Time
+	sendPasswordFn func(string)
+	windowKey      atomic.Bool
+	hiddenBySS     bool
+	closing        atomic.Bool
+	closed         atomic.Bool
+	holdRelease    func()
 
 	mu                sync.Mutex
 	state             deskViewerState
@@ -108,6 +137,11 @@ type deskViewerWindow struct {
 	noticeLocalAccess bool
 	remoteLocked      bool
 	remoteNoAccess    bool
+	remoteInstanceID  string
+	passwordSaved     bool
+	unlockBusyUntil   time.Time
+	unlockGateTimer   *time.Timer
+	pendingSave       *deskPendingPasswordSave
 	watchID           string
 	clientID          string
 	cli               *client.Client
@@ -182,6 +216,8 @@ func (a *app) openDeskViewerWithClient(h remote.Host, cli *client.Client, udpHos
 		noticeRev:     ui.NewSignal(uint64(0)),
 		unlockOpenSig: ui.NewSignal(false),
 		pwdSig:        ui.NewSignal(""),
+		rememberSig:   ui.NewSignal(false),
+		pwStore:       deskclient.DefaultPasswordStore(deskPasswordKeychainService()),
 		holdRelease:   holdRelease,
 		state:         deskViewerConnecting,
 		cli:           cli,
@@ -309,6 +345,8 @@ func (dw *deskViewerWindow) start(force bool) {
 	dw.noticeText = ""
 	dw.noticeLocalAccess = false
 	dw.remoteNoAccess = false
+	dw.pendingSave = nil
+	dw.clearUnlockGateLocked()
 	dw.watchID = ""
 	dw.activeWindow = nil
 	ctx, cancel := context.WithCancel(dw.owner.windowContext())
@@ -434,8 +472,21 @@ func (dw *deskViewerWindow) connectLoop(ctx context.Context, gen uint64, baseCli
 		return
 	}
 	dw.clientID = clientID
+	dw.remoteInstanceID = info.InstanceID
 	dw.cli = cli
+	pwKey := dw.passwordKeyLocked()
+	store := dw.passwordStore()
 	dw.mu.Unlock()
+
+	// 在后台连接协程里预查钥匙串属性（仅查属性不读密文、不弹授权窗），确保首个 locked 事件到达前已知是否可一键解锁
+	if pwKey != "" {
+		hasSaved := store.Has(pwKey)
+		dw.mu.Lock()
+		if dw.sessionGen == gen {
+			dw.passwordSaved = hasSaved
+		}
+		dw.mu.Unlock()
+	}
 
 	defer releaseDesktopIdentity(cli, ident)
 
@@ -715,29 +766,10 @@ func (dw *deskViewerWindow) readStreamEvents(ctx context.Context, gen uint64, br
 				dw.remoteNoAccess = true
 			case "accessibility":
 				dw.remoteNoAccess = false
-			case "locked", "unlocked":
-				wasLocked := dw.remoteLocked
-				dw.remoteLocked = ev.State == "locked"
-				capPwd := dw.capPassword
-				if dw.owner != nil && dw.win != nil {
-					if !dw.remoteLocked {
-						dw.owner.runOnMainQuiet(func() {
-							if dw.unlockOpenSig != nil {
-								dw.unlockOpenSig.Set(false)
-							}
-							if dw.pwdSig != nil {
-								dw.pwdSig.Set("")
-							}
-						})
-					} else if !wasLocked && capPwd {
-						// 首次进入锁屏态自动弹出浮层密码框（0 像素视频位移），方便直接输入解锁
-						dw.owner.runOnMainQuiet(func() {
-							if dw.unlockOpenSig != nil {
-								dw.unlockOpenSig.Set(true)
-							}
-						})
-					}
-				}
+			case "locked", "unlocked", "password_typed":
+				dw.mu.Unlock()
+				dw.handleRemoteLockState(ev.State)
+				continue
 			}
 		case "displays":
 			dw.displays = slices.Clone(ev.Displays)
@@ -901,6 +933,8 @@ func (dw *deskViewerWindow) close(closeWin bool) {
 	dw.udpSess = nil
 	dw.decoder = nil
 	dw.nativeView = nil
+	dw.pendingSave = nil
+	dw.clearUnlockGateLocked()
 	dw.mu.Unlock()
 	if dw.pwdSig != nil {
 		dw.pwdSig.Set("")
@@ -1068,21 +1102,272 @@ func openLocalAccessibilitySettings() {
 	_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").Start()
 }
 
+func (dw *deskViewerWindow) now() time.Time {
+	if dw.nowFn != nil {
+		return dw.nowFn()
+	}
+	return time.Now()
+}
+
+func (dw *deskViewerWindow) passwordStore() deskclient.PasswordStore {
+	if dw.pwStore != nil {
+		return dw.pwStore
+	}
+	return deskclient.DefaultPasswordStore(deskPasswordKeychainService())
+}
+
+func (dw *deskViewerWindow) passwordKeyLocked() string {
+	return cmp.Or(dw.remoteInstanceID, dw.host.ID)
+}
+
+func (dw *deskViewerWindow) unlockGateBusyLocked(now time.Time) bool {
+	return !dw.unlockBusyUntil.IsZero() && now.Before(dw.unlockBusyUntil)
+}
+
+func (dw *deskViewerWindow) armUnlockGateLocked() {
+	if dw.unlockGateTimer != nil {
+		dw.unlockGateTimer.Stop()
+	}
+	dw.unlockBusyUntil = dw.now().Add(deskUnlockGateWait)
+	dw.unlockGateTimer = time.AfterFunc(deskUnlockGateWait, func() {
+		dw.mu.Lock()
+		dw.unlockBusyUntil = time.Time{}
+		dw.unlockGateTimer = nil
+		dw.mu.Unlock()
+		dw.invalidate()
+	})
+}
+
+func (dw *deskViewerWindow) clearUnlockGateLocked() {
+	if dw.unlockGateTimer != nil {
+		dw.unlockGateTimer.Stop()
+		dw.unlockGateTimer = nil
+	}
+	dw.unlockBusyUntil = time.Time{}
+}
+
+func (dw *deskViewerWindow) passwordSenderLocked() func(string) {
+	if dw.sendPasswordFn != nil {
+		return dw.sendPasswordFn
+	}
+	udp := dw.udpSess
+	if udp == nil {
+		return nil
+	}
+	return udp.SendPassword
+}
+
+// handleRemoteLockState 同步远端锁屏状态机并完成「解锁成功后写入钥匙串」闭环（对齐移动端 unlock.dart）。
+func (dw *deskViewerWindow) handleRemoteLockState(state string) {
+	switch state {
+	case "password_typed":
+		dw.mu.Lock()
+		if dw.pendingSave != nil {
+			dw.pendingSave.waitTyped = false
+		}
+		dw.mu.Unlock()
+		return
+
+	case "locked":
+		dw.mu.Lock()
+		wasLocked := dw.remoteLocked
+		dw.remoteLocked = true
+		capPwd := dw.capPassword
+		saved := dw.passwordSaved
+		dw.mu.Unlock()
+		if !wasLocked && capPwd && !saved && dw.owner != nil && dw.win != nil {
+			// 未记住密码时首次进入锁屏自动弹出浮层密码框（0 像素视频位移）；已记住密码时改由顶栏「一键解锁」直达不遮挡画面
+			dw.owner.runOnMainQuiet(func() {
+				if dw.rememberSig != nil {
+					dw.rememberSig.Set(false)
+				}
+				if dw.unlockOpenSig != nil {
+					dw.unlockOpenSig.Set(true)
+				}
+			})
+		}
+		dw.invalidate()
+		return
+
+	case "unlocked":
+		dw.mu.Lock()
+		dw.remoteLocked = false
+		dw.clearUnlockGateLocked()
+		pending := dw.pendingSave
+		dw.pendingSave = nil
+		now := dw.now()
+		store := dw.passwordStore()
+		dw.mu.Unlock()
+
+		if dw.owner != nil && dw.win != nil {
+			dw.owner.runOnMainQuiet(func() {
+				if dw.unlockOpenSig != nil {
+					dw.unlockOpenSig.Set(false)
+				}
+				if dw.pwdSig != nil {
+					dw.pwdSig.Set("")
+				}
+			})
+		}
+
+		if deskShouldSaveOnUnlock(pending, now) {
+			saved := store.Save(pending.key, pending.password)
+			dw.mu.Lock()
+			if saved {
+				dw.passwordSaved = true
+				dw.noticeText = appL().DeskViewerPasswordSaved()
+			} else {
+				dw.noticeText = appL().DeskViewerPasswordSaveFailed()
+			}
+			dw.noticeLocalAccess = false
+			dw.mu.Unlock()
+			dw.invalidateNotice()
+		}
+		dw.invalidate()
+	}
+}
+
+func (dw *deskViewerWindow) toggleUnlockPopover() {
+	if dw.unlockOpenSig == nil {
+		return
+	}
+	open := !dw.unlockOpenSig.Peek()
+	if open && dw.rememberSig != nil {
+		dw.mu.Lock()
+		saved := dw.passwordSaved
+		dw.mu.Unlock()
+		dw.rememberSig.Set(saved)
+	}
+	dw.unlockOpenSig.Set(open)
+}
+
 func (dw *deskViewerWindow) submitUnlockPassword() {
 	var pwd string
 	if dw.pwdSig != nil {
 		pwd = dw.pwdSig.Peek()
+	}
+	if pwd == "" {
+		return
+	}
+	remember := dw.rememberSig != nil && dw.rememberSig.Peek()
+
+	dw.mu.Lock()
+	if !dw.remoteLocked || !dw.capPassword || dw.unlockGateBusyLocked(dw.now()) {
+		dw.mu.Unlock()
+		return
+	}
+	send := dw.passwordSenderLocked()
+	if send == nil {
+		dw.mu.Unlock()
+		return
+	}
+	key := dw.passwordKeyLocked()
+	store := dw.passwordStore()
+	forgetOld := false
+	if remember && key != "" {
+		dw.pendingSave = &deskPendingPasswordSave{
+			key:       key,
+			password:  pwd,
+			sentAt:    dw.now(),
+			waitTyped: true,
+		}
+	} else {
+		dw.pendingSave = nil
+		if !remember && dw.passwordSaved && key != "" {
+			dw.passwordSaved = false
+			forgetOld = true
+		}
+	}
+	dw.armUnlockGateLocked()
+	dw.mu.Unlock()
+
+	if dw.pwdSig != nil {
 		dw.pwdSig.Set("")
 	}
 	if dw.unlockOpenSig != nil {
 		dw.unlockOpenSig.Set(false)
 	}
-	dw.mu.Lock()
-	udp := dw.udpSess
-	dw.mu.Unlock()
-	if pwd != "" && udp != nil {
-		udp.SendPassword(pwd)
+	if forgetOld {
+		store.Forget(key)
 	}
+	dw.invalidate()
+	send(pwd)
+}
+
+// unlockWithSavedPassword 从本机钥匙串读取已存密码并一键解锁（后台协程读取，不阻塞主线程）。
+func (dw *deskViewerWindow) unlockWithSavedPassword() {
+	dw.mu.Lock()
+	if !dw.remoteLocked || !dw.capPassword || !dw.passwordSaved || dw.unlockGateBusyLocked(dw.now()) {
+		dw.mu.Unlock()
+		return
+	}
+	key := dw.passwordKeyLocked()
+	store := dw.passwordStore()
+	gen := dw.sessionGen
+	dw.armUnlockGateLocked()
+	dw.mu.Unlock()
+
+	dw.invalidate()
+
+	go func() {
+		pwd, ok := store.Read(key)
+		if !ok || pwd == "" {
+			has := store.Has(key)
+			dw.mu.Lock()
+			if dw.sessionGen == gen {
+				dw.clearUnlockGateLocked()
+				dw.passwordSaved = has
+			}
+			dw.mu.Unlock()
+			if dw.owner != nil && dw.win != nil {
+				dw.owner.runOnMainQuiet(func() {
+					if dw.rememberSig != nil {
+						dw.rememberSig.Set(has)
+					}
+					if dw.unlockOpenSig != nil {
+						dw.unlockOpenSig.Set(true)
+					}
+				})
+			}
+			dw.invalidate()
+			return
+		}
+		dw.mu.Lock()
+		if dw.sessionGen != gen || !dw.remoteLocked || dw.closing.Load() {
+			dw.clearUnlockGateLocked()
+			dw.mu.Unlock()
+			return
+		}
+		send := dw.passwordSenderLocked()
+		dw.mu.Unlock()
+		if send != nil {
+			send(pwd)
+		}
+	}()
+}
+
+func (dw *deskViewerWindow) forgetSavedPassword() {
+	dw.mu.Lock()
+	key := dw.passwordKeyLocked()
+	store := dw.passwordStore()
+	dw.passwordSaved = false
+	dw.pendingSave = nil
+	dw.noticeText = appL().DeskViewerPasswordForgotten()
+	dw.noticeLocalAccess = false
+	dw.mu.Unlock()
+
+	if dw.unlockOpenSig != nil {
+		dw.unlockOpenSig.Set(false)
+	}
+	if dw.pwdSig != nil {
+		dw.pwdSig.Set("")
+	}
+	if dw.rememberSig != nil {
+		dw.rememberSig.Set(false)
+	}
+	store.Forget(key)
+	dw.invalidate()
+	dw.invalidateNotice()
 }
 
 // deskViewerBodyKey 用于 ui.DynamicOn 隔离主画面区与顶栏高频指标刷新：
@@ -1119,6 +1404,8 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 			st := dw.state
 			locked := dw.remoteLocked
 			noAccess := dw.remoteNoAccess
+			passwordSaved := dw.passwordSaved
+			unlockBusy := dw.unlockGateBusyLocked(dw.now())
 			capPwd := dw.capPassword
 			capVirtual := dw.capVirtual
 			capFPS := dw.capFPS
@@ -1173,34 +1460,81 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 				}
 
 				if locked && st == deskViewerStreaming {
-					lockChip := ui.Row().Key("desk-locked-chip").Style(
-						style.Height(sz(22)),
-						style.Padding(0, 6),
-						style.Gap(4),
-						style.Radius(rRow),
-						style.Align(style.Center),
-						style.Background(pal.tint),
-						style.NoShrink(true),
-					).Role(ui.RoleButton).Label(m.DeskViewerLocked())
-					lockChip.Children(func() {
-						styledIcon(iconLock, fsSmall, style.Palette.Accent)
-						smallText(m.DeskViewerLocked(), style.Palette.Accent, style.SingleLine(true))
-					})
-					if capPwd && dw.unlockOpenSig != nil && dw.pwdSig != nil {
-						lockChip.OnClick(func() {
-							dw.unlockOpenSig.Set(!dw.unlockOpenSig.Peek())
+					var popoverAnchor ui.Element
+					if capPwd && passwordSaved {
+						// 已在钥匙串记住此 Mac 密码：顶栏直接提供「一键解锁」按钮 + 右侧编辑/忘掉入口
+						unlockLabel := m.DeskViewerOneClickUnlock()
+						if unlockBusy {
+							unlockLabel = m.DeskViewerUnlocking()
+						}
+						quickChip := ui.Row().Key("desk-quick-unlock-chip").Style(
+							style.Height(sz(22)),
+							style.Padding(0, 8),
+							style.Gap(4),
+							style.Radius(rRow),
+							style.Align(style.Center),
+							style.Background(pal.tint),
+							style.NoShrink(true),
+						).Role(ui.RoleButton).Label(unlockLabel).Disabled(unlockBusy)
+						quickChip.Children(func() {
+							styledIcon(iconLock, fsSmall, style.Palette.Accent)
+							smallText(unlockLabel, style.Palette.Accent, style.SingleLine(true))
 						})
-						// 浮层解锁 Popover：锚定在「屏幕已锁定」胶囊下方，展开/收起不挤压视频区、零抖动
-						ui.Popover(lockChip, dw.unlockOpenSig, func(_ ui.Element) {
+						quickChip.OnClick(dw.unlockWithSavedPassword)
+
+						editBtn := iconButtonSized(iconMore, m.DeskViewerPasswordEditTooltip(), sz(22), fsSmall).Key("desk-unlock-edit-btn").Tooltip(m.DeskViewerPasswordEditTooltip())
+						editBtn.OnClick(dw.toggleUnlockPopover)
+						popoverAnchor = editBtn
+					} else {
+						lockLabel := m.DeskViewerLocked()
+						if unlockBusy {
+							lockLabel = m.DeskViewerUnlocking()
+						}
+						lockChip := ui.Row().Key("desk-locked-chip").Style(
+							style.Height(sz(22)),
+							style.Padding(0, 6),
+							style.Gap(4),
+							style.Radius(rRow),
+							style.Align(style.Center),
+							style.Background(pal.tint),
+							style.NoShrink(true),
+						).Role(ui.RoleButton).Label(lockLabel)
+						lockChip.Children(func() {
+							styledIcon(iconLock, fsSmall, style.Palette.Accent)
+							smallText(lockLabel, style.Palette.Accent, style.SingleLine(true))
+						})
+						if capPwd {
+							lockChip.OnClick(dw.toggleUnlockPopover)
+							popoverAnchor = lockChip
+						}
+					}
+
+					if capPwd && dw.unlockOpenSig != nil && dw.pwdSig != nil {
+						// 浮层解锁 Popover：锚定在锁屏/编辑控件下方，展开/收起不挤压视频区、零抖动
+						ui.Popover(popoverAnchor, dw.unlockOpenSig, func(_ ui.Element) {
 							ui.Column().Style(style.Width(sz(280)), style.Padding(12), style.Gap(8)).Children(func() {
-								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-									styledIcon(iconLock, fsSmall, style.Palette.TextMuted)
-									smallText(m.DeskViewerLocked(), style.Palette.TextMuted, style.SingleLine(true))
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+									ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+										styledIcon(iconLock, fsSmall, style.Palette.TextMuted)
+										smallText(m.DeskViewerLocked(), style.Palette.TextMuted, style.SingleLine(true))
+									})
+									if passwordSaved {
+										pressable(compactDangerButton(m.DeskViewerForgetPassword())).Key("desk-pwd-forget").OnClick(dw.forgetSavedPassword)
+									}
 								})
 								in := fieldBox(dw.pwdSig, nil, m.DeskViewerPasswordPlaceholder(), sz(256), sz(256), false, nil).Password(true).OnSubmit(dw.submitUnlockPassword)
 								in.Focus()
-								ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
-									pressable(accentButton(m.DeskViewerUnlock())).OnClick(dw.submitUnlockPassword)
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+									if dw.rememberSig != nil {
+										ui.Checkbox(dw.rememberSig, m.DeskViewerRememberPassword()).Key("desk-pwd-remember")
+									} else {
+										ui.Box()
+									}
+									btnLabel := m.DeskViewerUnlock()
+									if unlockBusy {
+										btnLabel = m.DeskViewerUnlocking()
+									}
+									pressable(accentButton(btnLabel).Disabled(unlockBusy)).Key("desk-pwd-submit").OnClick(dw.submitUnlockPassword)
 								})
 							})
 						})

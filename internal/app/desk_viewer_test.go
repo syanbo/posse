@@ -4,6 +4,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,6 +176,7 @@ func TestDeskViewerOnboardingAndZeroJitter(t *testing.T) {
 		noticeRev:     ui.NewSignal(uint64(0)),
 		unlockOpenSig: ui.NewSignal(false),
 		pwdSig:        ui.NewSignal(""),
+		rememberSig:   ui.NewSignal(false),
 		state:         deskViewerStreaming,
 		remoteLocked:  true,
 		capPassword:   true,
@@ -330,5 +332,245 @@ func TestDeskViewerOnboardingAndZeroJitter(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Fatalf("missing screen perm onboarding text %q, got=%v", want, tt.Texts())
 		}
+	}
+}
+
+type memPasswordStore struct {
+	mu   sync.Mutex
+	data map[string]string
+}
+
+func newMemPasswordStore() *memPasswordStore {
+	return &memPasswordStore{data: map[string]string{}}
+}
+
+func (s *memPasswordStore) Has(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.data[key]
+	return ok
+}
+
+func (s *memPasswordStore) Read(key string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.data[key]
+	return v, ok
+}
+
+func (s *memPasswordStore) Save(key, password string) bool {
+	if key == "" || password == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data[key] = password
+	return true
+}
+
+func (s *memPasswordStore) Forget(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.data, key)
+}
+
+// TestDeskViewerPasswordRememberAndOneClickUnlock 验证与移动端对齐的钥匙串记住密码与一键解锁完整闭环：
+// - 未收到 password_typed 或超过 15 秒才解锁时绝不误存密码；
+// - 3 秒防连点闸门阻止重复提交，unlocked 提前放行；
+// - password_typed + 15 秒内 unlocked 才写入密码存储；
+// - 已存密码后顶栏切换为「一键解锁」+ 编辑按钮，一键直发密码，支持 Popover 内「忘掉密码」与取消勾选记住密码。
+func TestDeskViewerPasswordRememberAndOneClickUnlock(t *testing.T) {
+	store := newMemPasswordStore()
+	curTime := time.Date(2026, 12, 17, 13, 45, 0, 0, time.UTC)
+	var timeMu sync.Mutex
+	now := func() time.Time {
+		timeMu.Lock()
+		defer timeMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		timeMu.Lock()
+		curTime = curTime.Add(d)
+		timeMu.Unlock()
+	}
+
+	sentCh := make(chan string, 8)
+	owner := &app{viewID: localHostID}
+	dw := &deskViewerWindow{
+		owner:            owner,
+		host:             remote.Host{ID: "mac-qa", Name: "M2-Packer", Target: "ddt@172.31.10.6"},
+		rev:              ui.NewSignal(uint64(0)),
+		statsRev:         ui.NewSignal(uint64(0)),
+		noticeRev:        ui.NewSignal(uint64(0)),
+		unlockOpenSig:    ui.NewSignal(false),
+		pwdSig:           ui.NewSignal(""),
+		rememberSig:      ui.NewSignal(false),
+		pwStore:          store,
+		nowFn:            now,
+		sendPasswordFn:   func(p string) { sentCh <- p },
+		state:            deskViewerStreaming,
+		remoteLocked:     true,
+		remoteInstanceID: "inst-m2-packer",
+		capPassword:      true,
+		capFPS:           true,
+		capRes:           true,
+		stats:            deskclient.ClientStats{Route: "direct", RTTMs: 5, FPS: 60},
+	}
+
+	tt := newTester(func() {
+		owner.deskViewerView(dw)
+	}, 1100, 680)
+	defer tt.Close()
+	tt.SetDark(true)
+	tt.SetScale(2)
+	tt.Frame()
+
+	shotDir := os.Getenv("POSSE_SAVE_DESK_SHOTS")
+	saveShot := func(name string) {
+		if shotDir == "" {
+			return
+		}
+		img := tt.Image()
+		if img == nil {
+			t.Fatalf("nil screenshot for %s", name)
+		}
+		f, err := os.Create(filepath.Join(shotDir, name))
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		defer f.Close()
+		if err := jpeg.Encode(f, img, &jpeg.Options{Quality: 86}); err != nil {
+			t.Fatalf("encode %s: %v", name, err)
+		}
+	}
+
+	m := appL()
+
+	// 1. 首次锁屏：点击「屏幕已锁定」展开 Popover，勾选「记住密码」并输入密码
+	if err := tt.Click(m.DeskViewerLocked()); err != nil {
+		t.Fatalf("click locked chip: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(m.DeskViewerRememberPassword()); err != nil {
+		t.Fatalf("click remember checkbox: %v", err)
+	}
+	tt.Frame()
+	if !dw.rememberSig.Peek() {
+		t.Fatalf("expected remember checkbox checked")
+	}
+	dw.pwdSig.Set("wrong-or-touchid")
+	tt.Frame()
+	saveShot("qa-unlock-remember.jpg")
+
+	// 1a. 提交后若未收到 password_typed 就解锁（例如本机 Touch ID），绝不写入钥匙串
+	dw.submitUnlockPassword()
+	if got := <-sentCh; got != "wrong-or-touchid" {
+		t.Fatalf("sent = %q, want wrong-or-touchid", got)
+	}
+	// 3 秒防连点闸门：立即重发必须被拦截
+	dw.pwdSig.Set("duplicate")
+	dw.submitUnlockPassword()
+	select {
+	case dup := <-sentCh:
+		t.Fatalf("expected 3s unlock gate to block duplicate send, got %q", dup)
+	default:
+	}
+	dw.pwdSig.Set("")
+
+	// 未经 password_typed 直接 unlocked -> 不存
+	dw.handleRemoteLockState("unlocked")
+	if store.Has("inst-m2-packer") {
+		t.Fatalf("must not save password when unlocked without password_typed")
+	}
+
+	// 1b. 重新锁屏，超时 >15s 解锁也不存
+	dw.handleRemoteLockState("locked")
+	dw.pwdSig.Set("stale-pw")
+	dw.rememberSig.Set(true)
+	dw.submitUnlockPassword()
+	<-sentCh
+	dw.handleRemoteLockState("password_typed")
+	advance(16 * time.Second)
+	dw.handleRemoteLockState("unlocked")
+	if store.Has("inst-m2-packer") {
+		t.Fatalf("must not save password after 15s save window expired")
+	}
+
+	// 2. 正常闭环：password_typed + 2s 内 unlocked -> 写入钥匙串，刷新顶栏为「一键解锁」
+	dw.handleRemoteLockState("locked")
+	dw.pwdSig.Set("real-mac-pw")
+	dw.rememberSig.Set(true)
+	dw.submitUnlockPassword()
+	if got := <-sentCh; got != "real-mac-pw" {
+		t.Fatalf("sent = %q, want real-mac-pw", got)
+	}
+	dw.handleRemoteLockState("password_typed")
+	advance(2 * time.Second)
+	dw.handleRemoteLockState("unlocked")
+
+	if got, ok := store.Read("inst-m2-packer"); !ok || got != "real-mac-pw" {
+		t.Fatalf("store.Read = (%q, %v), want (real-mac-pw, true)", got, ok)
+	}
+
+	// 再次锁屏：应直接展示「一键解锁」胶囊而非强制弹窗
+	dw.handleRemoteLockState("locked")
+	dw.rev.Set(dw.rev.Peek() + 1)
+	dw.noticeRev.Set(dw.noticeRev.Peek() + 1)
+	tt.Frame()
+	if !tt.HasText(m.DeskViewerOneClickUnlock()) {
+		t.Fatalf("expected One-Click Unlock pill on toolbar, texts=%v", tt.Texts())
+	}
+	saveShot("qa-oneclick-unlock-bar.jpg")
+
+	// 3. 点一次「一键解锁」：直接从钥匙串读出密码发送，不打开输入弹层
+	if err := tt.Click(m.DeskViewerOneClickUnlock()); err != nil {
+		t.Fatalf("click one-click unlock: %v", err)
+	}
+	select {
+	case got := <-sentCh:
+		if got != "real-mac-pw" {
+			t.Fatalf("one-click sent = %q, want real-mac-pw", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for one-click unlock password send")
+	}
+	if dw.unlockOpenSig.Peek() {
+		t.Fatalf("one-click unlock should not open manual password popover")
+	}
+
+	// 解锁完成放行闸门后，再次锁屏点编辑按钮 -> 展开带「忘掉密码」和预勾「记住密码」的 Popover
+	dw.handleRemoteLockState("unlocked")
+	dw.handleRemoteLockState("locked")
+	dw.noticeText = ""
+	dw.rev.Set(dw.rev.Peek() + 1)
+	dw.noticeRev.Set(dw.noticeRev.Peek() + 1)
+	tt.Frame()
+	if err := tt.Click(m.DeskViewerPasswordEditTooltip()); err != nil {
+		t.Fatalf("click password edit button: %v", err)
+	}
+	tt.Frame()
+	if !dw.rememberSig.Peek() {
+		t.Fatalf("expected remember checkbox pre-checked when password already saved")
+	}
+	if !tt.HasText(m.DeskViewerForgetPassword()) {
+		t.Fatalf("expected Forget button inside popover when password saved")
+	}
+	saveShot("qa-oneclick-unlock-edit-popover.jpg")
+
+	// 4. 点击「忘掉密码」-> 清空钥匙串，退回「屏幕已锁定」并弹出底部提示
+	if err := tt.Click(m.DeskViewerForgetPassword()); err != nil {
+		t.Fatalf("click forget password: %v", err)
+	}
+	dw.rev.Set(dw.rev.Peek() + 1)
+	dw.noticeRev.Set(dw.noticeRev.Peek() + 1)
+	tt.Frame()
+	if store.Has("inst-m2-packer") {
+		t.Fatalf("expected password removed from store after forget")
+	}
+	if !tt.HasText(m.DeskViewerLocked()) || tt.HasText(m.DeskViewerOneClickUnlock()) {
+		t.Fatalf("expected toolbar to revert from One-Click Unlock to Screen Locked, texts=%v", tt.Texts())
+	}
+	if !tt.HasText(m.DeskViewerPasswordForgotten()) {
+		t.Fatalf("expected forgotten notice toast, texts=%v", tt.Texts())
 	}
 }

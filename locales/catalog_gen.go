@@ -49071,6 +49071,142 @@ func (msgs Messages) DeskViewerUnlock() string {
 	return Catalog.Format(msgs.locale, "deskViewerUnlock", nil)
 }
 
+// DeskViewerOneClickUnlock says "One-Click Unlock"
+// in the language the app shows.
+//
+// Toolbar button that unlocks a locked remote Mac using the password saved
+// in Keychain.
+func DeskViewerOneClickUnlock() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerOneClickUnlock() })
+}
+
+// DeskViewerOneClickUnlock says "One-Click Unlock"
+// in the language of msgs.
+//
+// Toolbar button that unlocks a locked remote Mac using the password saved
+// in Keychain.
+func (msgs Messages) DeskViewerOneClickUnlock() string {
+	return Catalog.Format(msgs.locale, "deskViewerOneClickUnlock", nil)
+}
+
+// DeskViewerUnlocking says "Unlocking…"
+// in the language the app shows.
+//
+// Label shown while waiting for the remote Mac to unlock after sending the
+// password.
+func DeskViewerUnlocking() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerUnlocking() })
+}
+
+// DeskViewerUnlocking says "Unlocking…"
+// in the language of msgs.
+//
+// Label shown while waiting for the remote Mac to unlock after sending the
+// password.
+func (msgs Messages) DeskViewerUnlocking() string {
+	return Catalog.Format(msgs.locale, "deskViewerUnlocking", nil)
+}
+
+// DeskViewerRememberPassword says "Remember password"
+// in the language the app shows.
+//
+// Checkbox to save the remote Mac login password in macOS Keychain after
+// successful unlock.
+func DeskViewerRememberPassword() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerRememberPassword() })
+}
+
+// DeskViewerRememberPassword says "Remember password"
+// in the language of msgs.
+//
+// Checkbox to save the remote Mac login password in macOS Keychain after
+// successful unlock.
+func (msgs Messages) DeskViewerRememberPassword() string {
+	return Catalog.Format(msgs.locale, "deskViewerRememberPassword", nil)
+}
+
+// DeskViewerForgetPassword says "Forget"
+// in the language the app shows.
+//
+// Action to remove the saved remote Mac password from Keychain.
+func DeskViewerForgetPassword() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerForgetPassword() })
+}
+
+// DeskViewerForgetPassword says "Forget"
+// in the language of msgs.
+//
+// Action to remove the saved remote Mac password from Keychain.
+func (msgs Messages) DeskViewerForgetPassword() string {
+	return Catalog.Format(msgs.locale, "deskViewerForgetPassword", nil)
+}
+
+// DeskViewerPasswordEditTooltip says "Enter another password or forget saved password"
+// in the language the app shows.
+//
+// Tooltip for the button next to One-Click Unlock that opens manual
+// password entry or forget.
+func DeskViewerPasswordEditTooltip() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPasswordEditTooltip() })
+}
+
+// DeskViewerPasswordEditTooltip says "Enter another password or forget saved password"
+// in the language of msgs.
+//
+// Tooltip for the button next to One-Click Unlock that opens manual
+// password entry or forget.
+func (msgs Messages) DeskViewerPasswordEditTooltip() string {
+	return Catalog.Format(msgs.locale, "deskViewerPasswordEditTooltip", nil)
+}
+
+// DeskViewerPasswordSaved says "Login password saved to Keychain."
+// in the language the app shows.
+//
+// Toast notice shown after saving the verified unlock password to Keychain.
+func DeskViewerPasswordSaved() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPasswordSaved() })
+}
+
+// DeskViewerPasswordSaved says "Login password saved to Keychain."
+// in the language of msgs.
+//
+// Toast notice shown after saving the verified unlock password to Keychain.
+func (msgs Messages) DeskViewerPasswordSaved() string {
+	return Catalog.Format(msgs.locale, "deskViewerPasswordSaved", nil)
+}
+
+// DeskViewerPasswordSaveFailed says "Could not save password to Keychain."
+// in the language the app shows.
+//
+// Toast notice shown if saving the unlock password to Keychain fails.
+func DeskViewerPasswordSaveFailed() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPasswordSaveFailed() })
+}
+
+// DeskViewerPasswordSaveFailed says "Could not save password to Keychain."
+// in the language of msgs.
+//
+// Toast notice shown if saving the unlock password to Keychain fails.
+func (msgs Messages) DeskViewerPasswordSaveFailed() string {
+	return Catalog.Format(msgs.locale, "deskViewerPasswordSaveFailed", nil)
+}
+
+// DeskViewerPasswordForgotten says "Saved password forgotten."
+// in the language the app shows.
+//
+// Toast notice shown after deleting a saved password from Keychain.
+func DeskViewerPasswordForgotten() string {
+	return i18n.Say(func(l string) string { return In(l).DeskViewerPasswordForgotten() })
+}
+
+// DeskViewerPasswordForgotten says "Saved password forgotten."
+// in the language of msgs.
+//
+// Toast notice shown after deleting a saved password from Keychain.
+func (msgs Messages) DeskViewerPasswordForgotten() string {
+	return Catalog.Format(msgs.locale, "deskViewerPasswordForgotten", nil)
+}
+
 // DeskViewerPasswordPlaceholder says "Enter remote Mac login password…"
 // in the language the app shows.
 //
