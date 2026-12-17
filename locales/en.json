@@ -15231,5 +15231,9 @@
   "deviceSimCert": "HTTPS Root CA",
   "@deviceSimCert": { "description": "Section label for installing a debugging root certificate into the simulator keychain." },
   "deviceSimInstallCert": "Install Root CA…",
-  "@deviceSimInstallCert": { "description": "Button to pick and trust a root certificate (.cer/.crt/.pem) in the simulator." }
+  "@deviceSimInstallCert": { "description": "Button to pick and trust a root certificate (.cer/.crt/.pem) in the simulator." },
+  "deviceKindIOSUSB": "iPhone (USB)",
+  "@deviceKindIOSUSB": { "description": "Subtitle badge in the device menu for a USB-connected physical iOS device." },
+  "deviceKindIOSSim": "Simulator",
+  "@deviceKindIOSSim": { "description": "Subtitle badge in the device menu for a local iOS simulator." }
 }

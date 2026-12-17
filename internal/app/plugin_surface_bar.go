@@ -948,11 +948,15 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					openOpts := mygo.OpenDialogOptions{Title: installLabel, ButtonLabel: installLabel, Multiple: true}
 					if s.platform == "ios" {
 						installLabel = m.DeviceToolInstallApp()
+						exts := []string{"app"}
+						if s.deviceKind != "simulator" {
+							exts = []string{"app", "ipa"}
+						}
 						openOpts = mygo.OpenDialogOptions{
 							Title:       installLabel,
 							ButtonLabel: installLabel,
 							Multiple:    true,
-							Filters:     []mygo.FileFilter{{Name: "iOS App", Extensions: []string{"app"}}},
+							Filters:     []mygo.FileFilter{{Name: "iOS App", Extensions: exts}},
 						}
 					}
 					tiles = append(tiles, gridTile{
@@ -1191,6 +1195,24 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 					smallText(m.DeviceDisconnectedTitle(), style.Palette.Danger, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 				case s.recording && s.recordElapsedSec > 0:
 					smallText(fmt.Sprintf("%s %02d:%02d", m.DeviceRecord(), s.recordElapsedSec/60, s.recordElapsedSec%60), style.Palette.Danger, style.FontFeatures("tnum"), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				case s.actionBanner != nil && s.actionBanner.Text != "":
+					b := s.actionBanner
+					fg := style.Palette.TextMuted
+					if b.Tone == "warning" {
+						fg = style.Palette.Warning
+					} else if b.Tone == "info" {
+						fg = style.Palette.Accent
+					}
+					smallText(errtext.Message(b.Text), fg, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+					if b.ActionLabel != "" && (b.ToolKind != "" || b.ActionID != "") {
+						textButton(errtext.Message(b.ActionLabel)).Key("sb-banner-act").OnClick(func() {
+							if b.ToolKind != "" {
+								owner.openPluginToolDialog(s, b.ToolKind)
+							} else {
+								owner.invokeSurfaceAction(s, b.ActionID)
+							}
+						})
+					}
 				default:
 					label := m.DeviceStatusReady()
 					if s.frameW > 0 && s.frameH > 0 {

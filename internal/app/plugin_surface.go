@@ -155,6 +155,7 @@ type pluginSurfaceSession struct {
 	platform   string
 	deviceID   string
 	deviceName string
+	deviceKind string
 	stateKey   string
 
 	mu                  sync.Mutex
@@ -233,6 +234,7 @@ type pluginSurfaceSession struct {
 	encoderName           string
 	qualityFallback       string
 	settingsNeedReconnect bool
+	actionBanner          *plugin.SurfaceBanner
 	busyMessage           string
 	busyProgress          float64
 	canCancelBusy         bool
@@ -830,6 +832,14 @@ func (a *app) onPluginSurfaceState(st plugin.SurfaceState) {
 			target.throttleUpRate = st.Throttle.UpRateBps
 			target.throttleConns = st.Throttle.ActiveConns
 		}
+		if st.ActionBanner != nil {
+			if st.ActionBanner.Text == "" {
+				target.actionBanner = nil
+			} else {
+				cp := *st.ActionBanner
+				target.actionBanner = &cp
+			}
+		}
 		if st.BusyMessage != "" || target.busyMessage != "" {
 			target.busyMessage = st.BusyMessage
 			target.busyProgress = st.BusyProgress
@@ -1033,6 +1043,7 @@ func (a *app) openPluginSurface(dev plugin.DeviceInfo) {
 		platform:   dev.Platform,
 		deviceID:   dev.ID,
 		deviceName: cmp.Or(dev.Name, dev.ID),
+		deviceKind: dev.Kind,
 		stateKey:   stateKey,
 		cancel:     cancel,
 		loading:    true,
@@ -1197,6 +1208,12 @@ func (a *app) connectPluginSurface(ctx context.Context, sess *pluginSurfaceSessi
 			sess.throttleUpRate = 0
 			sess.throttleConns = 0
 			sess.encoderName = res.EncoderName
+			if res.ActionBanner != nil && res.ActionBanner.Text != "" {
+				cp := *res.ActionBanner
+				sess.actionBanner = &cp
+			} else {
+				sess.actionBanner = nil
+			}
 			sess.settingsNeedReconnect = false
 			sess.qualityFallback = ""
 			sess.hasFPS = false
@@ -2029,13 +2046,22 @@ func (a *app) pluginDevicesPopover(_ *workspace) {
 							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(full(6)), style.Background(dotColor), style.NoShrink(true))
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 								bodyText(cmp.Or(d.Name, d.ID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"))
-								sub := cmp.Or(errtext.Message(d.StatusHint), strings.TrimSpace(d.OSVersion+" · "+d.Kind), d.State)
+								kindLabel := d.Kind
+								if d.Platform == "ios" {
+									switch d.Kind {
+									case "usb":
+										kindLabel = m.DeviceKindIOSUSB()
+									case "simulator":
+										kindLabel = m.DeviceKindIOSSim()
+									}
+								}
+								sub := cmp.Or(errtext.Message(d.StatusHint), strings.TrimSpace(d.OSVersion+" · "+kindLabel), d.State)
 								if d.StatusHint == "" && d.OSVersion == "" {
-									sub = cmp.Or(d.Kind, d.State)
+									sub = cmp.Or(kindLabel, d.State)
 								}
 								mutedText(sub, style.SingleLine(true), style.Ellipsis("…"))
 							})
-							if d.State == "shutdown" && d.Platform == "ios" {
+							if d.State == "shutdown" && d.Kind == "simulator" {
 								textButton(m.DeviceBoot()).Key("pdev-boot-" + d.ID).Disabled(st.bootingID != "").OnClick(func() {
 									owner.bootPluginDevice(d)
 									owner.markDirty()

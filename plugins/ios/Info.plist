@@ -22,5 +22,7 @@
   <true/>
   <key>NSCameraUsageDescription</key>
   <string>Posse iOS plugin accesses USB-connected iPhone and iPad screen streams via CoreMediaIO.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Posse iOS plugin captures audio from USB-connected iPhone and iPad devices via CoreMediaIO.</string>
 </dict>
 </plist>

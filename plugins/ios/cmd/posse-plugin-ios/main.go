@@ -22,6 +22,7 @@ import (
 	"posse/internal/devicemedia"
 	"posse/internal/deviceui"
 	"posse/internal/plugin"
+	"posse/plugins/ios/internal/iosdevice"
 	"posse/plugins/ios/internal/iossim"
 )
 
@@ -44,7 +45,10 @@ const (
 type iosSurface struct {
 	id             string
 	udid           string
+	physical       bool
+	encoderName    string
 	sess           *iossim.Session
+	physCap        *iosdevice.CaptureSession
 	ring           *plugin.SHMRing
 	shmGen         uint64
 	media          *devicemedia.Media
@@ -55,6 +59,7 @@ type iosSurface struct {
 	clipboardSeq   uint64
 	lastClipText   string
 	lastClipSentAt time.Time
+	lastViewHintAt time.Time
 	stateMu        sync.Mutex
 	scrollMu       sync.Mutex
 	scrollGen      uint64
@@ -72,7 +77,7 @@ type iosPluginServer struct {
 	logOpMu    sync.Mutex
 	surfaces   map[string]*iosSurface
 	snaps      map[string]*deviceui.SnapshotStore
-	logStreams map[string]*iossim.LogStream
+	logStreams map[string]logStreamHandle
 	simEnv     map[string]simEnvState
 	nextSeq    uint64
 	fps        int
@@ -107,7 +112,7 @@ func main() {
 		conn:       conn,
 		surfaces:   map[string]*iosSurface{},
 		snaps:      map[string]*deviceui.SnapshotStore{},
-		logStreams: map[string]*iossim.LogStream{},
+		logStreams: map[string]logStreamHandle{},
 		simEnv:     map[string]simEnvState{},
 		fps:        60,
 		accurate:   true,
@@ -123,9 +128,18 @@ func main() {
 		os.Exit(1)
 	}
 	conn.StartLoop()
-	<-conn.Done()
-	srv.closeAllSurfaces()
-	srv.stopAllLogStreams()
+	stopCh := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		<-conn.Done()
+		srv.closeAllSurfaces()
+		srv.stopAllLogStreams()
+		close(stopCh)
+		stopMainRunLoop()
+		close(done)
+	}()
+	runMainRunLoop(stopCh)
+	<-done
 }
 
 func (s *iosPluginServer) registerHandlers() {
@@ -178,32 +192,51 @@ func (s *iosPluginServer) handleShutdown(_ context.Context, _ json.RawMessage) (
 }
 
 func (s *iosPluginServer) handleDeviceList(ctx context.Context, _ json.RawMessage) (any, error) {
-	tc, err := iossim.DiscoverToolchain("")
-	if err != nil {
-		return map[string]any{"devices": []plugin.DeviceInfo{}}, nil
-	}
-	sims, err := tc.ListDevices(ctx)
-	if err != nil {
-		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-	}
-	devices := make([]plugin.DeviceInfo, 0, len(sims))
-	for _, d := range sims {
-		state := "shutdown"
-		if d.Booted() {
-			state = "booted"
+	devices := make([]plugin.DeviceInfo, 0, 8)
+	// 1. USB 物理真机优先置顶展示（免签名即可 60fps 观看 + 研发工具箱）
+	if physList, err := iosdevice.NewClient("").ListUSBDevices(ctx); err == nil {
+		for _, d := range physList {
+			osVer := d.OSVersion
+			if osVer != "" && !strings.HasPrefix(strings.ToLower(osVer), "ios") {
+				osVer = "iOS " + osVer
+			}
+			devices = append(devices, plugin.DeviceInfo{
+				PluginID:     plugin.OfficialIOS,
+				Platform:     "ios",
+				ID:           d.UDID,
+				Name:         d.DisplayName(),
+				Model:        d.MarketingName,
+				OSVersion:    osVer,
+				State:        "online",
+				Kind:         "usb",
+				Connected:    true,
+				Controllable: true,
+				StateKey:     "ios-mirror-" + d.UDID,
+			})
 		}
-		devices = append(devices, plugin.DeviceInfo{
-			PluginID:     plugin.OfficialIOS,
-			Platform:     "ios",
-			ID:           d.UDID,
-			Name:         d.DisplayName(),
-			OSVersion:    d.Runtime,
-			State:        state,
-			Kind:         "simulator",
-			Connected:    d.Booted(),
-			Controllable: d.Booted(),
-			StateKey:     "ios-mirror-" + d.UDID,
-		})
+	}
+	// 2. 本机 iOS 模拟器
+	if tc, err := iossim.DiscoverToolchain(""); err == nil {
+		if sims, err := tc.ListDevices(ctx); err == nil {
+			for _, d := range sims {
+				state := "shutdown"
+				if d.Booted() {
+					state = "booted"
+				}
+				devices = append(devices, plugin.DeviceInfo{
+					PluginID:     plugin.OfficialIOS,
+					Platform:     "ios",
+					ID:           d.UDID,
+					Name:         d.DisplayName(),
+					OSVersion:    d.Runtime,
+					State:        state,
+					Kind:         "simulator",
+					Connected:    d.Booted(),
+					Controllable: d.Booted(),
+					StateKey:     "ios-mirror-" + d.UDID,
+				})
+			}
+		}
 	}
 	return map[string]any{"devices": devices}, nil
 }
@@ -247,11 +280,8 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 	if err := json.Unmarshal(raw, &p); err != nil || p.DeviceID == "" {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId required"}
 	}
-	tc, err := iossim.DiscoverToolchain("")
-	if err != nil {
-		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
-	}
 	var ring *plugin.SHMRing
+	var err error
 	if p.SHMPath != "" {
 		ring, err = plugin.OpenSHMRingByPath(p.SHMPath)
 	} else {
@@ -270,11 +300,22 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 	}
 	s.mu.Unlock()
 
+	if phys, isPhys := s.findPhysicalDevice(ctx, p.DeviceID); isPhys {
+		return s.openPhysicalSurface(ctx, sid, phys, maxSide, ring)
+	}
+
+	tc, err := iossim.DiscoverToolchain("")
+	if err != nil {
+		_ = ring.Close()
+		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
+	}
+
 	surfCtx, surfCancel := context.WithCancel(context.Background())
 	media := devicemedia.New(surfCtx, nil)
 	surf := &iosSurface{
 		id:            sid,
 		udid:          p.DeviceID,
+		encoderName:   "IOSurface",
 		ring:          ring,
 		shmGen:        1,
 		media:         media,
@@ -286,33 +327,7 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 	sess, err := iossim.OpenSession(ctx, tc, p.DeviceID, iossim.SessionOptions{
 		MaxLongSide: maxSide,
 		OnFrame: func(img *image.RGBA, _ iossim.DisplayInfo) {
-			if img == nil {
-				return
-			}
-			b := img.Bounds()
-			w, h := b.Dx(), b.Dy()
-			if w <= 0 || h <= 0 {
-				return
-			}
-			nowNs := time.Now().UnixNano()
-			surf.frameMu.Lock()
-			surf.lastW, surf.lastH = w, h
-			surf.lastFrame = img
-			surf.frameMu.Unlock()
-			surf.frameCount.Add(1)
-			media.Frame(img, nowNs/1000)
-
-			seq, werr := ring.WriteRGBA(w, h, 0, nowNs, img.Pix)
-			if werr != nil {
-				return
-			}
-			_ = s.conn.Notify("surface.frame", plugin.FrameSignal{
-				SessionID: sid,
-				SHMGen:    surf.shmGen,
-				Seq:       seq,
-				Width:     w,
-				Height:    h,
-			})
+			s.deliverSurfaceFrame(surf, img, time.Now().UnixNano())
 		},
 	})
 	if err != nil {
@@ -356,6 +371,107 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 	}, nil
 }
 
+func (s *iosPluginServer) openPhysicalSurface(ctx context.Context, sid string, phys iosdevice.Device, maxSide int, ring *plugin.SHMRing) (plugin.SurfaceOpenResult, error) {
+	surfCtx, surfCancel := context.WithCancel(context.Background())
+	surf := &iosSurface{
+		id:            sid,
+		udid:          phys.UDID,
+		physical:      true,
+		encoderName:   "CoreMediaIO",
+		ring:          ring,
+		shmGen:        1,
+		ctx:           surfCtx,
+		cancel:        surfCancel,
+		clipboardMode: "off",
+	}
+	var capRef atomic.Pointer[iosdevice.CaptureSession]
+	surf.media = devicemedia.New(surfCtx, func(ctx context.Context) (devicemedia.AudioStream, error) {
+		cs := capRef.Load()
+		if cs == nil {
+			return nil, errors.New("USB iPhone capture session is not ready")
+		}
+		return cs.OpenAudioReader(ctx)
+	})
+	capSess, err := iosdevice.OpenCapture(ctx, iosdevice.CaptureOptions{
+		UDID:        phys.UDID,
+		DeviceName:  phys.Name,
+		MaxLongSide: maxSide,
+		OnFrame: func(img *image.RGBA, ptsUs int64) {
+			s.deliverSurfaceFrame(surf, img, ptsUs*1000)
+		},
+	})
+	if err != nil {
+		surf.media.Close()
+		surfCancel()
+		_ = ring.Close()
+		return plugin.SurfaceOpenResult{}, &plugin.RPCError{Code: "internal", Message: err.Error()}
+	}
+	capRef.Store(capSess)
+	surf.physCap = capSess
+
+	s.mu.Lock()
+	s.surfaces[sid] = surf
+	s.mu.Unlock()
+
+	go s.runSurfaceTelemetry(surf)
+
+	return plugin.SurfaceOpenResult{
+		SessionID:     sid,
+		SHMGen:        surf.shmGen,
+		ToolbarLayout: "right",
+		EncoderName:   "CoreMediaIO",
+		SupportsAudio: capSess.HasAudio(),
+		AudioVolume:   100,
+		ClipboardMode: "off",
+		ActionBanner: &plugin.SurfaceBanner{
+			Text: "View-only (USB L1)",
+			Tone: "info",
+		},
+		Toolbar: []plugin.ToolbarItem{
+			{ID: "screenshot", Title: "Screenshot", Icon: "camera", Group: "primary"},
+			{ID: "record", Title: "Record", Icon: "record", Group: "primary"},
+			{ID: "audio", Title: "Audio", Icon: "audio", Group: "primary"},
+			{ID: "apps", Title: "Apps", ToolKind: "apps", Group: "overflow"},
+			{ID: "logs", Title: "Live Logs", ToolKind: "logs", Group: "overflow"},
+			{ID: "files", Title: "Files", ToolKind: "files", Group: "overflow"},
+		},
+		Drop: plugin.SurfaceDropSpec{
+			Enabled:    true,
+			AcceptDirs: true,
+		},
+	}, nil
+}
+
+func (s *iosPluginServer) deliverSurfaceFrame(surf *iosSurface, img *image.RGBA, nowNs int64) {
+	if img == nil {
+		return
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	surf.frameMu.Lock()
+	surf.lastW, surf.lastH = w, h
+	surf.lastFrame = img
+	surf.frameMu.Unlock()
+	surf.frameCount.Add(1)
+	if surf.media != nil {
+		surf.media.Frame(img, nowNs/1000)
+	}
+	seq, werr := surf.ring.WriteRGBA(w, h, 0, nowNs, img.Pix)
+	if werr != nil {
+		return
+	}
+	_ = s.conn.Notify("surface.frame", plugin.FrameSignal{
+		SessionID: surf.id,
+		SHMGen:    surf.shmGen,
+		Seq:       seq,
+		Width:     w,
+		Height:    h,
+	})
+}
+
 func (s *iosPluginServer) runSurfaceTelemetry(surf *iosSurface) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -391,8 +507,8 @@ func (s *iosPluginServer) runSurfaceTelemetry(surf *iosSurface) {
 
 			var clipText string
 			var clipSeq uint64
-			// 在 bidirectional / receive 模式下每 2 秒低频检查模拟器剪贴板变动并同步回 Mac（4s 回声抑制）。
-			if ticks%2 == 0 {
+			// 在模拟器 bidirectional / receive 模式下每 2 秒低频检查剪贴板变动并同步回 Mac（4s 回声抑制）。
+			if !surf.physical && ticks%2 == 0 {
 				surf.stateMu.Lock()
 				mode := surf.clipboardMode
 				sentAt := surf.lastClipSentAt
@@ -434,10 +550,14 @@ func (s *iosPluginServer) pushSurfaceState(surf *iosSurface, fill func(*plugin.S
 	surf.stateMu.Lock()
 	clipMode := surf.clipboardMode
 	surf.stateMu.Unlock()
+	enc := surf.encoderName
+	if enc == "" {
+		enc = "IOSurface"
+	}
 	st := plugin.SurfaceState{
 		SessionID:     surf.id,
 		Ready:         true,
-		EncoderName:   "IOSurface",
+		EncoderName:   enc,
 		ClipboardMode: clipMode,
 	}
 	if fill != nil {
@@ -461,8 +581,11 @@ func (s *iosPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMe
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 	}
 	surf := s.getSurface(in.SessionID)
-	if surf == nil || surf.sess == nil {
+	if surf == nil || (!surf.physical && surf.sess == nil) {
 		return nil, &plugin.RPCError{Code: "not_found", Message: "surface session not found"}
+	}
+	if surf.physical {
+		return s.handlePhysicalSurfaceInput(ctx, surf, in)
 	}
 
 	switch in.Kind {
@@ -647,28 +770,16 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 	}
 	surf := s.getSurface(p.SessionID)
-	if surf == nil || surf.sess == nil {
+	if surf == nil || (!surf.physical && surf.sess == nil) {
 		return nil, &plugin.RPCError{Code: "not_found", Message: "surface session not found"}
 	}
-	tc, _ := iossim.DiscoverToolchain("")
-	switch p.ActionID {
-	case "home":
-		return map[string]bool{"ok": true}, surf.sess.Button(iossim.ButtonHome)
-	case "lock":
-		return map[string]bool{"ok": true}, surf.sess.Button(iossim.ButtonLock)
-	case "rotate":
-		return map[string]bool{"ok": true}, tc.Rotate(ctx, surf.udid, "right")
-	case "shake":
-		return map[string]bool{"ok": true}, tc.Shake(ctx, surf.udid)
-	case "biometrics.match":
-		return map[string]bool{"ok": true}, tc.Biometrics(ctx, surf.udid, true)
-	case "biometrics.fail":
-		return map[string]bool{"ok": true}, tc.Biometrics(ctx, surf.udid, false)
-	case "clipboard":
-		return s.handleClipboardAction(ctx, tc, surf, p.Payload)
-	case "record":
+	if p.ActionID == "record" {
 		return s.handleRecordAction(surf)
-	case "screenshot":
+	}
+	if p.ActionID == "audio" {
+		return s.handleAudioAction(surf, p.Payload)
+	}
+	if p.ActionID == "screenshot" {
 		surf.frameMu.RLock()
 		img := surf.lastFrame
 		surf.frameMu.RUnlock()
@@ -693,9 +804,121 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 			Width:     img.Bounds().Dx(),
 			Height:    img.Bounds().Dy(),
 		}, nil
+	}
+	if surf.physical {
+		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("action %q requires Runner L2 on physical iPhone", p.ActionID)}
+	}
+	tc, _ := iossim.DiscoverToolchain("")
+	switch p.ActionID {
+	case "home":
+		return map[string]bool{"ok": true}, surf.sess.Button(iossim.ButtonHome)
+	case "lock":
+		return map[string]bool{"ok": true}, surf.sess.Button(iossim.ButtonLock)
+	case "rotate":
+		return map[string]bool{"ok": true}, tc.Rotate(ctx, surf.udid, "right")
+	case "shake":
+		return map[string]bool{"ok": true}, tc.Shake(ctx, surf.udid)
+	case "biometrics.match":
+		return map[string]bool{"ok": true}, tc.Biometrics(ctx, surf.udid, true)
+	case "biometrics.fail":
+		return map[string]bool{"ok": true}, tc.Biometrics(ctx, surf.udid, false)
+	case "clipboard":
+		return s.handleClipboardAction(ctx, tc, surf, p.Payload)
 	default:
 		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unknown action %q", p.ActionID)}
 	}
+}
+
+func (s *iosPluginServer) handlePhysicalSurfaceInput(ctx context.Context, surf *iosSurface, in plugin.SurfaceInput) (any, error) {
+	switch in.Kind {
+	case "drop":
+		cli := iosdevice.NewClient("")
+		var pkgs []string
+		for _, p := range in.Paths {
+			ext := strings.ToLower(filepath.Ext(p))
+			if ext == ".app" || ext == ".ipa" {
+				pkgs = append(pkgs, p)
+			}
+		}
+		if len(pkgs) == 0 {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "drop an .ipa or .app package to install on physical iPhone"}
+		}
+		for _, p := range pkgs {
+			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+				st.BusyMessage = fmt.Sprintf("Installing %s…", filepath.Base(p))
+				st.BusyProgress = -1
+			})
+			err := cli.InstallApp(ctx, surf.udid, p)
+			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+				st.BusyMessage = ""
+				if err == nil {
+					st.StatusMessage = fmt.Sprintf("Installed %s", filepath.Base(p))
+				}
+			})
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+		}
+		return map[string]bool{"ok": true}, nil
+	case "touch":
+		if in.Action == "down" {
+			surf.stateMu.Lock()
+			notify := time.Since(surf.lastViewHintAt) >= 3*time.Second
+			if notify {
+				surf.lastViewHintAt = time.Now()
+			}
+			surf.stateMu.Unlock()
+			if notify {
+				s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+					st.StatusMessage = "View-only (USB L1)"
+				})
+			}
+		}
+		return map[string]bool{"ok": true}, nil
+	default:
+		return map[string]bool{"ok": true}, nil
+	}
+}
+
+func (s *iosPluginServer) handleAudioAction(surf *iosSurface, raw json.RawMessage) (any, error) {
+	if surf.media == nil || !surf.physical {
+		return nil, &plugin.RPCError{Code: "unavailable", Message: "device playback audio capture is unavailable"}
+	}
+	var body struct {
+		Enabled *bool `json:"enabled,omitempty"`
+		Volume  *int  `json:"volume,omitempty"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	if body.Volume != nil {
+		surf.media.SetVolume(*body.Volume)
+	}
+	playing, _ := surf.media.Status()
+	target := playing
+	if body.Enabled != nil {
+		target = *body.Enabled
+	} else if body.Volume == nil {
+		target = !playing
+	}
+	if body.Enabled != nil || body.Volume == nil {
+		if err := surf.media.SetPlayback(target); err != nil {
+			errMsg := err.Error()
+			off := false
+			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+				st.AudioOn = &off
+				st.AudioError = &errMsg
+			})
+			return nil, &plugin.RPCError{Code: "internal", Message: errMsg}
+		}
+	}
+	playing, _ = surf.media.Status()
+	vol := surf.media.Volume()
+	emptyErr := ""
+	s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+		st.AudioOn = &playing
+		st.AudioVolume = &vol
+		st.AudioError = &emptyErr
+	})
+	return map[string]any{"audio": playing, "volume": vol}, nil
 }
 
 func (s *iosPluginServer) handleRecordAction(surf *iosSurface) (any, error) {
@@ -854,9 +1077,19 @@ func resolveBootedSimulator(ctx context.Context, tc iossim.Toolchain, want strin
 		}
 	}
 	if want != "" {
+		if devs, perr := iosdevice.NewClient("").ListUSBDevices(ctx); perr == nil {
+			for _, p := range devs {
+				if iosdevice.SameUDID(p.UDID, want) || strings.EqualFold(p.Name, want) || strings.EqualFold(p.DisplayName(), want) {
+					return iossim.Device{}, fmt.Errorf("USB physical iPhone %q is currently view-only (L1); interactive UI commands require a simulator or M3 Runner", p.DisplayName())
+				}
+			}
+		}
 		return iossim.Device{}, fmt.Errorf("iOS simulator %q not found", want)
 	}
 	if len(booted) == 0 {
+		if devs, perr := iosdevice.NewClient("").ListUSBDevices(ctx); perr == nil && len(devs) > 0 {
+			return iossim.Device{}, errors.New("no booted iOS simulator found; connected USB iPhone is currently view-only (L1) and supports devices/apps/install/launch/stop/logs/crashes/pull/screenshot")
+		}
 		return iossim.Device{}, errors.New("no booted iOS simulator found")
 	}
 	return booted[0], nil
@@ -929,6 +1162,9 @@ func (s *iosPluginServer) closeSurface(id string) {
 	if surf.media != nil {
 		_ = surf.media.Close()
 	}
+	if surf.physCap != nil {
+		_ = surf.physCap.Close()
+	}
 	if surf.sess != nil {
 		_ = surf.sess.Close()
 	}
@@ -949,6 +1185,9 @@ func (s *iosPluginServer) closeAllSurfaces() {
 		surf.cancel()
 		if surf.media != nil {
 			_ = surf.media.Close()
+		}
+		if surf.physCap != nil {
+			_ = surf.physCap.Close()
 		}
 		if surf.sess != nil {
 			_ = surf.sess.Close()

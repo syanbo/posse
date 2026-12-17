@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -95,5 +97,58 @@ func TestParseDeviceAndPosArgs(t *testing.T) {
 	u, pos = parseDeviceAndPosArgs([]string{"-u", "SIM1", "com.example.app", "--flag"}, 2)
 	if u != "SIM1" || !slices.Equal(pos, []string{"com.example.app", "--flag"}) {
 		t.Fatalf("-u flag = (%q, %v)", u, pos)
+	}
+	// 40 位纯 hex 真机 UDID 与 24 位归一化 UDID 均应被识别
+	hex40 := "0123456789abcdef0123456789abcdef01234567"
+	if !looksLikeUDID(hex40) || !looksLikeUDID("00008120-000A084C01A1A01E") || !looksLikeUDID("00008120000A084C01A1A01E") {
+		t.Fatal("looksLikeUDID should accept 40-hex, 8-16, and 24-hex UDIDs")
+	}
+	if looksLikeUDID("Retired") || looksLikeUDID("./build/Demo.app") || looksLikeUDID("com.example.app") {
+		t.Fatal("looksLikeUDID falsely accepted non-UDID token")
+	}
+	u, pos = parseDeviceAndPosArgs([]string{hex40, "Retired"}, 1)
+	if u != hex40 || !slices.Equal(pos, []string{"Retired"}) {
+		t.Fatalf("crashes positional 40-hex udid = (%q, %v)", u, pos)
+	}
+	u, pos = parseDeviceAndPosArgs([]string{"Retired"}, 1)
+	if u != "" || !slices.Equal(pos, []string{"Retired"}) {
+		t.Fatalf("crashes subdir without udid = (%q, %v)", u, pos)
+	}
+}
+
+func TestUniqueLocalDownloadPath(t *testing.T) {
+	dir := t.TempDir()
+	first := uniqueLocalDownloadPath(dir, "crash.ips")
+	if first != filepath.Join(dir, "crash.ips") {
+		t.Fatalf("first = %q", first)
+	}
+	if err := os.WriteFile(first, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second := uniqueLocalDownloadPath(dir, "crash.ips")
+	if second != filepath.Join(dir, "crash-1.ips") {
+		t.Fatalf("second = %q", second)
+	}
+}
+
+func TestParsePhysicalVirtualPath(t *testing.T) {
+	k, dt, did, rel, err := parsePhysicalVirtualPath("/")
+	if err != nil || k != "root" || dt != "" || did != "" || rel != "" {
+		t.Fatalf("root = (%q,%q,%q,%q,%v)", k, dt, did, rel, err)
+	}
+	k, dt, did, rel, err = parsePhysicalVirtualPath("/crashes/App-2026.ips")
+	if err != nil || k != "domain" || dt != "systemCrashLogs" || did != "" || rel != "App-2026.ips" {
+		t.Fatalf("crashes = (%q,%q,%q,%q,%v)", k, dt, did, rel, err)
+	}
+	k, dt, did, rel, err = parsePhysicalVirtualPath("/containers")
+	if err != nil || k != "containers_root" {
+		t.Fatalf("containers root = (%q,%v)", k, err)
+	}
+	k, dt, did, rel, err = parsePhysicalVirtualPath("/containers/com.laoyuegou.test/Documents/ACMDatabase.sqlite")
+	if err != nil || k != "domain" || dt != "appDataContainer" || did != "com.laoyuegou.test" || rel != "Documents/ACMDatabase.sqlite" {
+		t.Fatalf("containers file = (%q,%q,%q,%q,%v)", k, dt, did, rel, err)
+	}
+	if _, _, _, _, err := parsePhysicalVirtualPath("/unknown/foo"); err == nil {
+		t.Fatal("expected error for unsupported virtual path")
 	}
 }

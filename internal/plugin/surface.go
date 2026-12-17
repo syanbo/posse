@@ -51,6 +51,15 @@ type SurfaceDropSpec struct {
 	BottomZoneLabel string `json:"bottomZoneLabel,omitempty"`
 }
 
+// SurfaceBanner 描述画布底栏可选提示条（例如 USB 真机 L1 只读观看与启用点控引导）。
+type SurfaceBanner struct {
+	Text        string `json:"text"`
+	ActionID    string `json:"actionId,omitempty"`
+	ActionLabel string `json:"actionLabel,omitempty"`
+	ToolKind    string `json:"toolKind,omitempty"`
+	Tone        string `json:"tone,omitempty"` // "", "info", "warning"
+}
+
 // SurfaceOpenResult 是插件对 surface.open 的回复；若需要 SHM，插件紧随其后经 SCM_RIGHTS 发送匿名 SHM FD。
 type SurfaceOpenResult struct {
 	SessionID         string          `json:"sessionId"`
@@ -77,6 +86,7 @@ type SurfaceOpenResult struct {
 	EncoderName       string          `json:"encoderName,omitempty"`
 	QualityPreset     string          `json:"qualityPreset,omitempty"`
 	ProxyActive       bool            `json:"proxyActive,omitempty"`
+	ActionBanner      *SurfaceBanner  `json:"actionBanner,omitempty"`
 }
 
 // SurfaceState 由插件主动推送的画布运行状态。
@@ -114,6 +124,7 @@ type SurfaceState struct {
 	EncoderName           string                `json:"encoderName,omitempty"`
 	AIActive              *bool                 `json:"aiActive,omitempty"`
 	Throttle              *SurfaceThrottleState `json:"throttle,omitempty"`
+	ActionBanner          *SurfaceBanner        `json:"actionBanner,omitempty"`
 	Error                 string                `json:"error,omitempty"`
 	Toolbar               []ToolbarItem         `json:"toolbar,omitempty"`
 }

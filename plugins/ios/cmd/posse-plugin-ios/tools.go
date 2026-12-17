@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"posse/internal/plugin"
+	"posse/plugins/ios/internal/iosdevice"
 	"posse/plugins/ios/internal/iossim"
 )
 
@@ -18,6 +21,21 @@ type simEnvState struct {
 	Lat            string
 	Lng            string
 }
+
+type logStreamHandle interface {
+	ProcessFilter() string
+	Close()
+}
+
+type simLogHandle struct{ s *iossim.LogStream }
+
+func (h *simLogHandle) ProcessFilter() string { return h.s.ProcessFilter() }
+func (h *simLogHandle) Close()                { h.s.Close() }
+
+type physLogHandle struct{ s *iosdevice.SyslogStream }
+
+func (h *physLogHandle) ProcessFilter() string { return h.s.ProcessFilter() }
+func (h *physLogHandle) Close()                { h.s.Close() }
 
 func (s *iosPluginServer) getSimEnvState(udid string) simEnvState {
 	s.mu.Lock()
@@ -49,7 +67,7 @@ func (s *iosPluginServer) stopAllLogStreams() {
 	s.logOpMu.Lock()
 	defer s.logOpMu.Unlock()
 	s.mu.Lock()
-	all := make([]*iossim.LogStream, 0, len(s.logStreams))
+	all := make([]logStreamHandle, 0, len(s.logStreams))
 	for k, ls := range s.logStreams {
 		all = append(all, ls)
 		delete(s.logStreams, k)
@@ -70,6 +88,20 @@ func (s *iosPluginServer) handleDeviceTool(ctx context.Context, raw json.RawMess
 	if err := json.Unmarshal(raw, &p); err != nil || p.DeviceID == "" {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: "deviceId and tool required"}
 	}
+
+	if phys, isPhys := s.findPhysicalDevice(ctx, p.DeviceID); isPhys {
+		switch p.Tool {
+		case "apps":
+			return s.handlePhysicalAppsTool(ctx, phys.UDID, p.Action, p.Data)
+		case "logs":
+			return s.handlePhysicalLogsTool(ctx, phys.UDID, p.Action, p.Data)
+		case "files":
+			return s.handlePhysicalFilesTool(ctx, phys.UDID, p.Action, p.Data)
+		default:
+			return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unsupported physical device tool %q", p.Tool)}
+		}
+	}
+
 	tc, err := iossim.DiscoverToolchain("")
 	if err != nil {
 		return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
@@ -85,6 +117,281 @@ func (s *iosPluginServer) handleDeviceTool(ctx context.Context, raw json.RawMess
 	default:
 		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unsupported tool %q", p.Tool)}
 	}
+}
+
+func (s *iosPluginServer) handlePhysicalAppsTool(ctx context.Context, udid, action string, data json.RawMessage) (any, error) {
+	cli := iosdevice.NewClient("")
+	switch action {
+	case "list":
+		apps, err := cli.ListApps(ctx, udid)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		type appRow struct {
+			Name     string `json:"name"`
+			Package  string `json:"package"`
+			Activity string `json:"activity"`
+			System   bool   `json:"system"`
+		}
+		rows := make([]appRow, 0, len(apps))
+		for _, a := range apps {
+			name := a.Name
+			if name == "" {
+				name = a.BundleID
+			}
+			rows = append(rows, appRow{
+				Name:    name,
+				Package: a.BundleID,
+				System:  a.System,
+			})
+		}
+		canClear := false
+		return map[string]any{
+			"apps":             rows,
+			"canClearData":     canClear,
+			"canOpenContainer": false,
+		}, nil
+
+	case "install":
+		var d struct {
+			Paths []string `json:"paths"`
+		}
+		if err := json.Unmarshal(data, &d); err != nil || len(d.Paths) == 0 {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "paths required"}
+		}
+		for _, p := range d.Paths {
+			if err := cli.InstallApp(ctx, udid, p); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case "launch":
+		var d struct {
+			Target string `json:"target"`
+		}
+		if err := json.Unmarshal(data, &d); err != nil || d.Target == "" {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "target required"}
+		}
+		pid, err := cli.LaunchApp(ctx, udid, d.Target)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		return map[string]any{"ok": true, "pid": pid}, nil
+
+	case "stop":
+		var d struct {
+			Package string `json:"package"`
+		}
+		if err := json.Unmarshal(data, &d); err != nil || d.Package == "" {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "package required"}
+		}
+		if err := cli.TerminateApp(ctx, udid, d.Package); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		return map[string]bool{"ok": true}, nil
+
+	case "uninstall":
+		var d struct {
+			Package string `json:"package"`
+		}
+		if err := json.Unmarshal(data, &d); err != nil || d.Package == "" {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "package required"}
+		}
+		if err := cli.UninstallApp(ctx, udid, d.Package); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		return map[string]bool{"ok": true}, nil
+
+	default:
+		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unsupported apps action %q", action)}
+	}
+}
+
+func (s *iosPluginServer) handlePhysicalLogsTool(ctx context.Context, udid, action string, data json.RawMessage) (any, error) {
+	switch action {
+	case "start":
+		var d struct {
+			Process string `json:"process"`
+		}
+		_ = json.Unmarshal(data, &d)
+		s.logOpMu.Lock()
+		defer s.logOpMu.Unlock()
+		s.mu.Lock()
+		old := s.logStreams[udid]
+		delete(s.logStreams, udid)
+		s.mu.Unlock()
+		if old != nil {
+			old.Close()
+		}
+		ss, err := iosdevice.StartSyslogStream(ctx, udid, d.Process)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		s.mu.Lock()
+		s.logStreams[udid] = &physLogHandle{s: ss}
+		s.mu.Unlock()
+		entries, seq := ss.Poll(0)
+		return map[string]any{"entries": entries, "seq": seq}, nil
+
+	case "poll":
+		var d struct {
+			AfterSeq uint64 `json:"afterSeq"`
+			Process  string `json:"process"`
+		}
+		_ = json.Unmarshal(data, &d)
+		wantProc := strings.TrimSpace(d.Process)
+		s.logOpMu.Lock()
+		defer s.logOpMu.Unlock()
+		s.mu.Lock()
+		h := s.logStreams[udid]
+		s.mu.Unlock()
+		ph, ok := h.(*physLogHandle)
+		if !ok || ph == nil {
+			return map[string]any{"entries": []iosdevice.SyslogEntry{}, "seq": uint64(0), "stopped": true}, nil
+		}
+		if ph.ProcessFilter() != wantProc {
+			ph.Close()
+			next, err := iosdevice.StartSyslogStream(ctx, udid, wantProc)
+			if err != nil {
+				s.mu.Lock()
+				delete(s.logStreams, udid)
+				s.mu.Unlock()
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			s.mu.Lock()
+			s.logStreams[udid] = &physLogHandle{s: next}
+			s.mu.Unlock()
+			entries, seq := next.Poll(0)
+			return map[string]any{"entries": entries, "seq": seq, "reset": true}, nil
+		}
+		entries, seq := ph.s.Poll(d.AfterSeq)
+		return map[string]any{"entries": entries, "seq": seq}, nil
+
+	case "stop":
+		s.stopLogStream(udid)
+		return map[string]bool{"ok": true}, nil
+
+	default:
+		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unsupported logs action %q", action)}
+	}
+}
+
+func (s *iosPluginServer) handlePhysicalFilesTool(ctx context.Context, udid, action string, data json.RawMessage) (any, error) {
+	cli := iosdevice.NewClient("")
+	switch action {
+	case "list":
+		var d struct {
+			Dir string `json:"dir"`
+		}
+		_ = json.Unmarshal(data, &d)
+		cleanDir := path.Clean("/" + strings.TrimSpace(d.Dir))
+		kind, domainType, domainID, rel, err := parsePhysicalVirtualPath(cleanDir)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
+		}
+		switch kind {
+		case "root":
+			entries := []iosdevice.FileEntry{
+				{Name: "crashes", Path: "/crashes", IsDir: true},
+				{Name: "containers", Path: "/containers", IsDir: true},
+			}
+			return map[string]any{"dir": "/", "root": "/", "readOnly": true, "entries": entries}, nil
+
+		case "containers_root":
+			apps, err := cli.ListApps(ctx, udid)
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			var entries []iosdevice.FileEntry
+			for _, a := range apps {
+				if !a.ContainerAccessible {
+					continue
+				}
+				entries = append(entries, iosdevice.FileEntry{
+					Name:  a.BundleID,
+					Path:  "/containers/" + a.BundleID,
+					IsDir: true,
+				})
+			}
+			return map[string]any{"dir": "/containers", "root": "/", "readOnly": true, "entries": entries}, nil
+
+		case "domain":
+			items, err := cli.ListDomainFiles(ctx, udid, domainType, domainID, rel)
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			basePrefix := "/crashes"
+			if domainType == "appDataContainer" {
+				basePrefix = "/containers/" + domainID
+			}
+			for i := range items {
+				items[i].Path = path.Join(basePrefix, items[i].Path)
+			}
+			return map[string]any{"dir": cleanDir, "root": "/", "readOnly": true, "entries": items}, nil
+		}
+		return nil, &plugin.RPCError{Code: "bad_request", Message: "invalid virtual path"}
+
+	case "preview", "download":
+		var d struct {
+			Source string `json:"source"`
+		}
+		if err := json.Unmarshal(data, &d); err != nil || strings.TrimSpace(d.Source) == "" {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "source required"}
+		}
+		kind, domainType, domainID, rel, err := parsePhysicalVirtualPath(d.Source)
+		if err != nil || kind != "domain" || rel == "" {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "select a file under /crashes or /containers/<bundleId>"}
+		}
+		baseName := filepath.Base(rel)
+		if baseName == "." || baseName == "/" || baseName == "" {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "invalid file name"}
+		}
+		var dstPath, tmpDir string
+		if action == "preview" {
+			var terr error
+			tmpDir, terr = os.MkdirTemp("", "posse-ios-preview-*")
+			if terr != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: terr.Error()}
+			}
+			dstPath = filepath.Join(tmpDir, baseName)
+		} else {
+			homeDir, _ := os.UserHomeDir()
+			outDir := filepath.Join(homeDir, "Downloads", "Posse")
+			_ = os.MkdirAll(outDir, 0o755)
+			dstPath = uniqueLocalDownloadPath(outDir, baseName)
+		}
+		if err := cli.CopyFromDomain(ctx, udid, domainType, domainID, rel, dstPath); err != nil {
+			if tmpDir != "" {
+				_ = os.RemoveAll(tmpDir)
+			}
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		if action == "preview" {
+			return map[string]string{"path": dstPath}, nil
+		}
+		return map[string]string{"destination": dstPath}, nil
+
+	default:
+		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unsupported read-only files action %q", action)}
+	}
+}
+
+func uniqueLocalDownloadPath(dir, name string) string {
+	base := filepath.Base(name)
+	if base == "" || base == "." || base == string(os.PathSeparator) {
+		base = "download"
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	candidate := filepath.Join(dir, base)
+	for i := 1; i < 10000; i++ {
+		if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+		candidate = filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
+	}
+	return candidate
 }
 
 func (s *iosPluginServer) handleAppsTool(ctx context.Context, tc iossim.Toolchain, udid, action string, data json.RawMessage) (any, error) {
@@ -209,7 +516,7 @@ func (s *iosPluginServer) handleLogsTool(tc iossim.Toolchain, udid, action strin
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 		s.mu.Lock()
-		s.logStreams[udid] = ls
+		s.logStreams[udid] = &simLogHandle{s: ls}
 		s.mu.Unlock()
 		entries, seq := ls.Poll(0)
 		return map[string]any{"entries": entries, "seq": seq}, nil
@@ -224,14 +531,15 @@ func (s *iosPluginServer) handleLogsTool(tc iossim.Toolchain, udid, action strin
 		s.logOpMu.Lock()
 		defer s.logOpMu.Unlock()
 		s.mu.Lock()
-		ls := s.logStreams[udid]
+		h := s.logStreams[udid]
 		s.mu.Unlock()
+		sh, ok := h.(*simLogHandle)
 		// 严禁在流已停止后由在途 poll 隐式重建，杜绝关窗后子进程孤儿泄漏。
-		if ls == nil {
+		if !ok || sh == nil {
 			return map[string]any{"entries": []iossim.LogEntry{}, "seq": uint64(0), "stopped": true}, nil
 		}
-		if ls.ProcessFilter() != wantProc {
-			ls.Close()
+		if sh.ProcessFilter() != wantProc {
+			sh.Close()
 			next, err := tc.StartLogStream(context.Background(), udid, wantProc)
 			if err != nil {
 				s.mu.Lock()
@@ -240,12 +548,12 @@ func (s *iosPluginServer) handleLogsTool(tc iossim.Toolchain, udid, action strin
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 			}
 			s.mu.Lock()
-			s.logStreams[udid] = next
+			s.logStreams[udid] = &simLogHandle{s: next}
 			s.mu.Unlock()
 			entries, seq := next.Poll(0)
 			return map[string]any{"entries": entries, "seq": seq, "reset": true}, nil
 		}
-		entries, seq := ls.Poll(d.AfterSeq)
+		entries, seq := sh.s.Poll(d.AfterSeq)
 		return map[string]any{"entries": entries, "seq": seq}, nil
 
 	case "stop":

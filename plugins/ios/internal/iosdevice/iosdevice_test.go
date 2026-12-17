@@ -1,0 +1,254 @@
+package iosdevice
+
+import (
+	"archive/zip"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestNormalizeAndSameUDID(t *testing.T) {
+	if got := NormalizeUDID("00008120-000a084c01a1a01e"); got != "00008120000A084C01A1A01E" {
+		t.Fatalf("NormalizeUDID = %q", got)
+	}
+	if !SameUDID("00008120-000A084C01A1A01E", "00008120000a084c01a1a01e") {
+		t.Fatal("SameUDID should match across hyphen and case differences")
+	}
+	if SameUDID("", "") {
+		t.Fatal("empty UDIDs must not match")
+	}
+}
+
+func TestParseDevicectlUSBDevices(t *testing.T) {
+	raw := []byte(`{
+	  "result": {
+	    "devices": [
+	      {
+	        "identifier": "SIM-ID",
+	        "connectionProperties": {"transportType": "sameMachine", "pairingState": "paired"},
+	        "deviceProperties": {"name": "iPhone 18 Pro", "osVersionNumber": "27.2", "provider": "com.apple.CoreSimulator.SimulatorCoreDevicePlugin"},
+	        "hardwareProperties": {"udid": "B5FE03A4-8473-4725-87ED-3A03895C5F9E", "platform": "iOS"}
+	      },
+	      {
+	        "identifier": "WIFI-ID",
+	        "connectionProperties": {"transportType": "localNetwork", "pairingState": "paired"},
+	        "deviceProperties": {"name": "WiFi Phone", "osVersionNumber": "18.6"},
+	        "hardwareProperties": {"udid": "00008110-000650201E61401E", "platform": "iOS"}
+	      },
+	      {
+	        "identifier": "USB-ID",
+	        "connectionProperties": {"transportType": "wired", "pairingState": "paired"},
+	        "deviceProperties": {"name": "iPhone (2)", "osVersionNumber": "18.5", "developerModeStatus": "enabled"},
+	        "hardwareProperties": {"udid": "00008120-000A084C01A1A01E", "marketingName": "iPhone 15", "platform": "iOS"}
+	      }
+	    ]
+	  }
+	}`)
+	devs, err := parseDevicectlUSBDevices(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 1 || devs[0].UDID != "00008120-000A084C01A1A01E" || devs[0].DisplayName() != "iPhone (2) (iPhone 15)" {
+		t.Fatalf("unexpected devices: %+v", devs)
+	}
+}
+
+func TestParseDevicectlFilesImmediateChildren(t *testing.T) {
+	raw := []byte(`{
+	  "result": {
+	    "files": [
+	      {"name": "Documents", "relativePath": "Documents", "metadata": {"size": 64}, "resources": {"isDirectory": true}},
+	      {"name": "db.sqlite", "relativePath": "Documents/db.sqlite", "metadata": {"size": 4096}, "resources": {"isDirectory": false}},
+	      {"name": "a.ips", "relativePath": "a.ips", "metadata": {"size": 1024}, "resources": {"isDirectory": false}}
+	    ]
+	  }
+	}`)
+	root, err := parseDevicectlFiles(raw, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(root) != 2 || root[0].Name != "Documents" || !root[0].IsDir || root[1].Name != "a.ips" {
+		t.Fatalf("unexpected root entries: %+v", root)
+	}
+	sub, err := parseDevicectlFiles(raw, "Documents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub) != 1 || sub[0].Name != "db.sqlite" || sub[0].Path != "Documents/db.sqlite" {
+		t.Fatalf("unexpected sub entries: %+v", sub)
+	}
+}
+
+func TestExtractIPA(t *testing.T) {
+	ipaPath := filepath.Join(t.TempDir(), "Demo.ipa")
+	f, err := os.Create(ipaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("Payload/Demo.app/Info.plist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("plist-data"))
+	_ = zw.Close()
+	_ = f.Close()
+
+	appDir, cleanup, err := extractIPA(ipaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if filepath.Base(appDir) != "Demo.app" {
+		t.Fatalf("unexpected appDir: %q", appDir)
+	}
+	data, err := os.ReadFile(filepath.Join(appDir, "Info.plist"))
+	if err != nil || string(data) != "plist-data" {
+		t.Fatalf("extracted Info.plist = %q, %v", string(data), err)
+	}
+}
+
+func TestParseSyslogLine(t *testing.T) {
+	e := parseSyslogLine("Dec 17 17:50:12 iPhone SpringBoard(UIKitCore)[62] <Error>: failed to open")
+	if e.Time != "17:50:12" || e.Process != "SpringBoard" || e.Level != "error" || e.Message != "failed to open" {
+		t.Fatalf("unexpected syslog entry: %+v", e)
+	}
+	// 短数字主机名（与日期数字重叠）不得误切时间戳。
+	e2 := parseSyslogLine("Dec 17 17:50:12 17 MyApp[99] <Warning>: disk low")
+	if e2.Time != "17:50:12" || e2.Process != "MyApp" || e2.Level != "warn" || e2.Message != "disk low" {
+		t.Fatalf("numeric hostname syslog entry mismatch: %+v", e2)
+	}
+}
+
+func TestSplitSyslogChunk(t *testing.T) {
+	lines, rem := splitSyslogChunk("partial", []byte("-end\nline2\x00line3\r\ntail"))
+	if !slices.Equal(lines, []string{"partial-end", "line2", "line3"}) || rem != "tail" {
+		t.Fatalf("splitSyslogChunk = (%v, %q)", lines, rem)
+	}
+	oversized := strings.Repeat("a", maxSyslogPendingBytes+16)
+	lines2, rem2 := splitSyslogChunk("", []byte(oversized))
+	if len(lines2) != 1 || len(lines2[0]) != maxSyslogPendingBytes || rem2 != "" {
+		t.Fatalf("expected oversized pending flush at cap, got len=%d first=%d rem=%d", len(lines2), len(lines2[0]), len(rem2))
+	}
+}
+
+func TestExtractIPASymlinkZipSlipRejected(t *testing.T) {
+	makeIPA := func(t *testing.T, writeEntries func(zw *zip.Writer)) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "evil.ipa")
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(f)
+		writeEntries(zw)
+		_ = zw.Close()
+		_ = f.Close()
+		return p
+	}
+
+	// 1. 绝对路径软链逃逸必须拒绝
+	absIPA := makeIPA(t, func(zw *zip.Writer) {
+		h := &zip.FileHeader{Name: "Payload/Evil.app/out", Method: zip.Deflate}
+		h.SetMode(os.ModeSymlink | 0o777)
+		w, _ := zw.CreateHeader(h)
+		_, _ = w.Write([]byte("/etc"))
+	})
+	if _, cleanup, err := extractIPA(absIPA); err == nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		t.Fatal("expected absolute symlink ipa to be rejected")
+	}
+
+	// 2. 相对路径越界软链必须拒绝
+	relIPA := makeIPA(t, func(zw *zip.Writer) {
+		h := &zip.FileHeader{Name: "Payload/Evil.app/out", Method: zip.Deflate}
+		h.SetMode(os.ModeSymlink | 0o777)
+		w, _ := zw.CreateHeader(h)
+		_, _ = w.Write([]byte("../../../outside"))
+	})
+	if _, cleanup, err := extractIPA(relIPA); err == nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		t.Fatal("expected escaping relative symlink ipa to be rejected")
+	}
+
+	// 3. 合法包内相对软链与 0 权限普通文件归一化
+	okIPA := makeIPA(t, func(zw *zip.Writer) {
+		h1 := &zip.FileHeader{Name: "Payload/Demo.app/Info.plist", Method: zip.Deflate}
+		h1.SetMode(0) // perm == 0
+		w1, _ := zw.CreateHeader(h1)
+		_, _ = w1.Write([]byte("ok"))
+
+		h2 := &zip.FileHeader{Name: "Payload/Demo.app/DemoBin", Method: zip.Deflate}
+		h2.SetMode(0o755)
+		w2, _ := zw.CreateHeader(h2)
+		_, _ = w2.Write([]byte("#!/bin/sh"))
+
+		h3 := &zip.FileHeader{Name: "Payload/Demo.app/Current", Method: zip.Deflate}
+		h3.SetMode(os.ModeSymlink | 0o777)
+		w3, _ := zw.CreateHeader(h3)
+		_, _ = w3.Write([]byte("Info.plist"))
+	})
+	appDir, cleanup, err := extractIPA(okIPA)
+	if err != nil {
+		t.Fatalf("expected safe ipa to succeed, got %v", err)
+	}
+	defer cleanup()
+	if fi, err := os.Stat(filepath.Join(appDir, "Info.plist")); err != nil || fi.Mode().Perm() != fs.FileMode(0o644) {
+		t.Fatalf("expected 0644 sanitized perm, got %v err=%v", fi, err)
+	}
+	if fi, err := os.Stat(filepath.Join(appDir, "DemoBin")); err != nil || fi.Mode().Perm() != fs.FileMode(0o755) {
+		t.Fatalf("expected 0755 executable perm, got %v err=%v", fi, err)
+	}
+}
+
+func TestSelectIOSMuxedCandidateMultiDevice(t *testing.T) {
+	cands := []muxedCandidate{
+		{uniqueID: "00008120-000A084C01A1A01E", name: "iPhone 15", modelID: "iOS Device"},
+	}
+	// 指定另一台尚未就绪的 iPhone B 时，严禁串台命中 iPhone A。
+	if idx, ok := selectIOSMuxedCandidate(cands, "00008110-000650201E61401E", "iPhone 15"); ok || idx != -1 {
+		t.Fatalf("must not hijack other iPhone UDID, got idx=%d ok=%v", idx, ok)
+	}
+	// 归一化 UDID 精确命中。
+	if idx, ok := selectIOSMuxedCandidate(cands, "00008120000a084c01a1a01e", ""); !ok || idx != 0 {
+		t.Fatalf("expected normalized UDID match, got idx=%d ok=%v", idx, ok)
+	}
+	// 同名前缀不得误匹配，仅允许唯一精确名匹配。
+	twoUnknown := []muxedCandidate{
+		{uniqueID: "", name: "iPhone 16 Pro", modelID: "iOS Device"},
+		{uniqueID: "", name: "iPhone 16", modelID: "iOS Device"},
+	}
+	if idx, ok := selectIOSMuxedCandidate(twoUnknown, "", "iPhone"); ok || idx != -1 {
+		t.Fatalf("prefix name must not match multiple devices, got idx=%d ok=%v", idx, ok)
+	}
+	if idx, ok := selectIOSMuxedCandidate(twoUnknown, "", "iPhone 16"); !ok || idx != 1 {
+		t.Fatalf("exact unique name match failed, got idx=%d ok=%v", idx, ok)
+	}
+}
+
+func TestDevicectlArgsAndPathSafety(t *testing.T) {
+	got := buildDevicectlArgs([]string{"device", "process", "launch", "--device", "U1", "com.demo", "--", "-AppleLanguages", "(en)"}, "/tmp/out.json")
+	want := []string{"-q", "device", "process", "launch", "--device", "U1", "com.demo", "-j", "/tmp/out.json", "--", "-AppleLanguages", "(en)"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("buildDevicectlArgs = %v, want %v", got, want)
+	}
+	if err := validateNoLeadingDash("bundle id", "-l"); err == nil {
+		t.Fatal("expected leading dash bundle id to fail")
+	}
+	if _, err := sanitizeDomainSourcePath("../etc/passwd"); err == nil {
+		t.Fatal("expected .. path traversal to fail")
+	}
+	if clean, err := sanitizeDomainSourcePath("/Documents/a.sqlite"); err != nil || clean != "Documents/a.sqlite" {
+		t.Fatalf("sanitizeDomainSourcePath = %q, %v", clean, err)
+	}
+	if got := normalizeDeviceFileURL("file:///private/var/containers/Bundle/My%20App.app/"); got != "/var/containers/Bundle/My App.app" {
+		t.Fatalf("normalizeDeviceFileURL = %q", got)
+	}
+}

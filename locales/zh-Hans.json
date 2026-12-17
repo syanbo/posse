@@ -3062,5 +3062,7 @@
   "deviceSimPrivacyBundle": "包名（留空表示全部）",
   "deviceSimPrivacyResetAll": "重置全部",
   "deviceSimCert": "抓包根证书",
-  "deviceSimInstallCert": "安装根证书…"
+  "deviceSimInstallCert": "安装根证书…",
+  "deviceKindIOSUSB": "USB 真机",
+  "deviceKindIOSSim": "模拟器"
 }

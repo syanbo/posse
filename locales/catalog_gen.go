@@ -50788,3 +50788,37 @@ func DeviceSimInstallCert() string {
 func (msgs Messages) DeviceSimInstallCert() string {
 	return Catalog.Format(msgs.locale, "deviceSimInstallCert", nil)
 }
+
+// DeviceKindIOSUSB says "iPhone (USB)"
+// in the language the app shows.
+//
+// Subtitle badge in the device menu for a USB-connected physical iOS
+// device.
+func DeviceKindIOSUSB() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceKindIOSUSB() })
+}
+
+// DeviceKindIOSUSB says "iPhone (USB)"
+// in the language of msgs.
+//
+// Subtitle badge in the device menu for a USB-connected physical iOS
+// device.
+func (msgs Messages) DeviceKindIOSUSB() string {
+	return Catalog.Format(msgs.locale, "deviceKindIOSUSB", nil)
+}
+
+// DeviceKindIOSSim says "Simulator"
+// in the language the app shows.
+//
+// Subtitle badge in the device menu for a local iOS simulator.
+func DeviceKindIOSSim() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceKindIOSSim() })
+}
+
+// DeviceKindIOSSim says "Simulator"
+// in the language of msgs.
+//
+// Subtitle badge in the device menu for a local iOS simulator.
+func (msgs Messages) DeviceKindIOSSim() string {
+	return Catalog.Format(msgs.locale, "deviceKindIOSSim", nil)
+}

@@ -406,3 +406,56 @@ func TestSnappedPluginSurfacePositionAndToggle(t *testing.T) {
 		t.Fatalf("expected docking slot2 to unsnap slot1")
 	}
 }
+
+func TestPrepareSafeLocalFileAndAndroidFilesRoot(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "posse-safe-preview-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	// 1. 合法临时文件（即使原带 +x 权限）必须被放行并清除执行位为 0600
+	good := filepath.Join(tmpDir, "crash.ips")
+	if err := os.WriteFile(good, []byte("log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !prepareSafeLocalFile(good) {
+		t.Fatal("expected TempDir regular file to be allowed")
+	}
+	if fi, err := os.Lstat(good); err != nil || fi.Mode().Perm()&0o111 != 0 {
+		t.Fatalf("expected execute bits stripped, got mode=%v err=%v", fi.Mode(), err)
+	}
+
+	// 2. 危险后缀（.tool / .term / .dmg / .webloc）必须拦截
+	for _, name := range []string{"run.tool", "open.term", "disk.dmg", "link.webloc", "script.sh"} {
+		bad := filepath.Join(tmpDir, name)
+		if err := os.WriteFile(bad, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if prepareSafeLocalFile(bad) {
+			t.Fatalf("expected dangerous file %q to be rejected", name)
+		}
+	}
+
+	// 3. 符号链接必须拦截
+	sym := filepath.Join(tmpDir, "link.txt")
+	if err := os.Symlink(good, sym); err != nil {
+		t.Fatal(err)
+	}
+	if prepareSafeLocalFile(sym) {
+		t.Fatal("expected symlink preview file to be rejected")
+	}
+
+	// 4. 临时目录外的普通文件必须拦截
+	if prepareSafeLocalFile("/etc/hosts") {
+		t.Fatal("expected file outside TempDir to be rejected")
+	}
+
+	// 5. Android 文件弹窗初始目录为 /sdcard，但 filesRoot 必须为 "/"，保障可点击返回上级目录
+	a := &app{}
+	sess := &pluginSurfaceSession{pluginID: plugin.OfficialAndroid, deviceID: "ser1"}
+	a.openPluginToolDialog(sess, "files")
+	if a.pluginDev.tool == nil || a.pluginDev.tool.dir != "/sdcard" || a.pluginDev.tool.filesRoot != "/" {
+		t.Fatalf("unexpected Android files dialog state: %+v", a.pluginDev.tool)
+	}
+}

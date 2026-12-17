@@ -86,6 +86,7 @@ type pluginToolState struct {
 	pluginID   string
 	deviceID   string
 	deviceName string
+	deviceKind string
 	kind       string // "prefs", "files", "proxy", "hotspot", "apps", "logs", "sim_env"
 	sess       *pluginSurfaceSession
 	loading    bool
@@ -104,6 +105,8 @@ type pluginToolState struct {
 
 	// files
 	dir           string
+	filesRoot     string
+	filesReadOnly bool
 	entries       []deviceFileEntry
 	mkdirOpen     bool
 	mkdirName     string
@@ -363,16 +366,22 @@ func (a *app) openPluginToolDialog(s *pluginSurfaceSession, kind string) {
 		owner.closePluginToolDialog()
 	}
 	hostWin := s.hostWindow(owner)
+	initialDir := "/sdcard"
+	if s.pluginID == plugin.OfficialIOS {
+		initialDir = "/"
+	}
 	ts := &pluginToolState{
 		hostWin:         hostWin,
 		pluginID:        s.pluginID,
 		deviceID:        s.deviceID,
 		deviceName:      s.deviceName,
+		deviceKind:      s.deviceKind,
 		kind:            kind,
 		sess:            s,
 		prefScope:       "global",
 		prefPreset:      "balanced",
-		dir:             "/sdcard",
+		dir:             initialDir,
+		filesRoot:       "/",
 		maxSize:         1280,
 		fps:             60,
 		bitrateMbps:     8,
@@ -491,13 +500,19 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 	case "files":
 		load("list", map[string]string{"dir": ts.dir}, func(raw json.RawMessage) {
 			var r struct {
-				Dir     string            `json:"dir"`
-				Entries []deviceFileEntry `json:"entries"`
+				Dir      string            `json:"dir"`
+				Root     string            `json:"root,omitempty"`
+				ReadOnly bool              `json:"readOnly,omitempty"`
+				Entries  []deviceFileEntry `json:"entries"`
 			}
 			if json.Unmarshal(raw, &r) == nil {
 				if r.Dir != "" {
 					ts.dir = r.Dir
 				}
+				if r.Root != "" {
+					ts.filesRoot = r.Root
+				}
+				ts.filesReadOnly = r.ReadOnly
 				ts.entries = r.Entries
 			}
 		})
@@ -995,34 +1010,42 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 	owner.reactive(func() {
 		m := L()
 		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-			textButton(m.DeviceToolUp()).Key("tool-files-up").Disabled(ts.dir == "/" || ts.dir == "" || ts.loading).OnClick(func() {
-				ts.dir = path.Dir(strings.TrimSuffix(ts.dir, "/"))
+			rootDir := cmp.Or(ts.filesRoot, "/")
+			atRoot := ts.dir == "" || ts.dir == "/" || ts.dir == rootDir
+			textButton(m.DeviceToolUp()).Key("tool-files-up").Disabled(atRoot || ts.loading).OnClick(func() {
+				parent := path.Dir(strings.TrimSuffix(ts.dir, "/"))
+				if parent == "." || parent == "" {
+					parent = rootDir
+				}
+				ts.dir = parent
 				owner.reloadPluginTool(ts)
 			})
 			mutedText(ts.dir, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
-			textButton(m.DeviceFilesNewFolder()).Key("tool-files-mkdir").Disabled(ts.busy).OnClick(func() {
-				ts.mkdirOpen = !ts.mkdirOpen
-				ts.mkdirName = ""
-				mkdirSig.Set("")
-				owner.markDirty()
-			})
-			textButton(m.DeviceToolUpload()).Key("tool-files-upload").Disabled(ts.busy).OnClick(func() {
-				parent := cmp.Or(ts.hostWin, owner.win)
-				go func() {
-					paths, err := openDialog(mygo.OpenDialogOptions{Parent: parent, Title: m.DeviceToolUpload(), ButtonLabel: m.DeviceToolUpload(), Multiple: true})
-					if err != nil || len(paths) == 0 {
-						return
-					}
-					owner.runOnMain(func() {
-						if owner.pluginDev.tool != ts {
+			if !ts.filesReadOnly {
+				textButton(m.DeviceFilesNewFolder()).Key("tool-files-mkdir").Disabled(ts.busy).OnClick(func() {
+					ts.mkdirOpen = !ts.mkdirOpen
+					ts.mkdirName = ""
+					mkdirSig.Set("")
+					owner.markDirty()
+				})
+				textButton(m.DeviceToolUpload()).Key("tool-files-upload").Disabled(ts.busy).OnClick(func() {
+					parent := cmp.Or(ts.hostWin, owner.win)
+					go func() {
+						paths, err := openDialog(mygo.OpenDialogOptions{Parent: parent, Title: m.DeviceToolUpload(), ButtonLabel: m.DeviceToolUpload(), Multiple: true})
+						if err != nil || len(paths) == 0 {
 							return
 						}
-						owner.runDeviceToolAction(ts, "upload", map[string]any{"sources": paths, "dir": ts.dir, "policy": "keep_both"}, true, func(_ json.RawMessage) {
-							owner.reloadPluginTool(ts)
+						owner.runOnMain(func() {
+							if owner.pluginDev.tool != ts {
+								return
+							}
+							owner.runDeviceToolAction(ts, "upload", map[string]any{"sources": paths, "dir": ts.dir, "policy": "keep_both"}, true, func(_ json.RawMessage) {
+								owner.reloadPluginTool(ts)
+							})
 						})
-					})
-				}()
-			})
+					}()
+				})
+			}
 		})
 	})
 	// 输入行按开关/目标路径拆出，避免目录列表或 busy 刷新重建 TextInput 丢焦点。
@@ -1129,7 +1152,7 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 									var r struct {
 										Path string `json:"path"`
 									}
-									if json.Unmarshal(raw, &r) == nil && r.Path != "" {
+									if json.Unmarshal(raw, &r) == nil && prepareSafeLocalFile(r.Path) {
 										go func(p string) { _ = exec.Command("open", "--", p).Run() }(r.Path)
 									}
 								})
@@ -1145,17 +1168,19 @@ func (a *app) drawFilesToolBody(ts *pluginToolState) {
 								})
 							})
 						}
-						textButton(m.DeviceFilesRename()).Key("rn-" + entry.Path).Disabled(ts.busy).OnClick(func() {
-							ts.renamingPath = entry.Path
-							ts.renamingValue = entry.Name
-							renameSig.Set(entry.Name)
-							owner.markDirty()
-						})
-						textButton(m.DeviceFilesDelete()).Key("rm-" + entry.Path).Disabled(ts.busy).OnClick(func() {
-							owner.runDeviceToolAction(ts, "delete", map[string]string{"path": entry.Path}, true, func(_ json.RawMessage) {
-								owner.reloadPluginTool(ts)
+						if !ts.filesReadOnly {
+							textButton(m.DeviceFilesRename()).Key("rn-" + entry.Path).Disabled(ts.busy).OnClick(func() {
+								ts.renamingPath = entry.Path
+								ts.renamingValue = entry.Name
+								renameSig.Set(entry.Name)
+								owner.markDirty()
 							})
-						})
+							textButton(m.DeviceFilesDelete()).Key("rm-" + entry.Path).Disabled(ts.busy).OnClick(func() {
+								owner.runDeviceToolAction(ts, "delete", map[string]string{"path": entry.Path}, true, func(_ json.RawMessage) {
+									owner.reloadPluginTool(ts)
+								})
+							})
+						}
 					})
 					if entry.IsDir {
 						row.OnClick(func() {
@@ -1272,11 +1297,15 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 			openOpts := mygo.OpenDialogOptions{Title: installLabel, ButtonLabel: installLabel, Multiple: true}
 			if ts.pluginID == plugin.OfficialIOS {
 				installLabel = m.DeviceToolInstallApp()
+				exts := []string{"app"}
+				if ts.deviceKind != "simulator" {
+					exts = []string{"app", "ipa"}
+				}
 				openOpts = mygo.OpenDialogOptions{
 					Title:       installLabel,
 					ButtonLabel: installLabel,
 					Multiple:    true,
-					Filters:     []mygo.FileFilter{{Name: "iOS App", Extensions: []string{"app"}}},
+					Filters:     []mygo.FileFilter{{Name: "iOS App", Extensions: exts}},
 				}
 			}
 			textButton(installLabel).Key("apps-install-apk").Disabled(ts.busy).OnClick(func() {
@@ -1396,6 +1425,54 @@ func isSafeLocalDir(p string) bool {
 	}
 	fi, err := os.Stat(clean)
 	return err == nil && fi.IsDir()
+}
+
+func isSafeLocalFile(p string) bool {
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	clean := filepath.Clean(p)
+	lower := strings.ToLower(clean)
+	for _, ext := range []string{
+		".app", ".pkg", ".mpkg", ".dmg", ".xip",
+		".command", ".terminal", ".term", ".tool",
+		".sh", ".zsh", ".bash", ".scpt", ".applescript", ".osascript",
+		".workflow", ".action",
+		".webloc", ".inetloc", ".fileloc", ".url",
+	} {
+		if strings.HasSuffix(lower, ext) {
+			return false
+		}
+	}
+	// 用 Lstat 拒绝符号链接，避免预览路径指向宿主机任意目标。
+	fi, err := os.Lstat(clean)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	// 仅允许打开位于系统临时目录下的预览文件。
+	tmpRoot, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		return false
+	}
+	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(clean))
+	if err != nil {
+		return false
+	}
+	cleanTmp := filepath.Clean(tmpRoot)
+	cleanParent := filepath.Clean(resolvedParent)
+	if cleanParent != cleanTmp && !strings.HasPrefix(cleanParent, cleanTmp+string(os.PathSeparator)) {
+		return false
+	}
+	return true
+}
+
+// prepareSafeLocalFile 校验本地预览文件安全性，并剥离所有可执行权限位以防止被 LaunchServices 当作 Unix 可执行文件启动。
+func prepareSafeLocalFile(p string) bool {
+	if !isSafeLocalFile(p) {
+		return false
+	}
+	clean := filepath.Clean(p)
+	return os.Chmod(clean, 0o600) == nil
 }
 
 func (a *app) pollDeviceLogs(ts *pluginToolState) {

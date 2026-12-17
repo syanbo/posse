@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"posse/internal/deviceui"
+	"posse/plugins/ios/internal/iosdevice"
 	"posse/plugins/ios/internal/iossim"
 	"posse/plugins/ios/internal/ocr"
 )
@@ -58,7 +59,7 @@ func (s *iosPluginServer) findSurfaceByUDID(udid string) *iosSurface {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, surf := range s.surfaces {
-		if surf != nil && surf.udid == udid {
+		if surf != nil && iosdevice.SameUDID(surf.udid, udid) {
 			return surf
 		}
 	}
@@ -515,7 +516,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		clean = append(clean, a)
 	}
 	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
-		fmt.Fprintln(out, "Usage: posse ios <guide|devices|observe|screenshot|tap|tap-text|swipe|fill|key|wait|batch|boot|shutdown|install|uninstall|launch|stop|open-url|sim|logs> [options]")
+		fmt.Fprintln(out, "Usage: posse ios <guide|devices|apps|observe|screenshot|tap|tap-text|swipe|fill|key|wait|batch|boot|shutdown|install|uninstall|launch|stop|open-url|sim|logs|crashes|pull> [options]")
 		return 0
 	}
 	sub := clean[0]
@@ -542,16 +543,16 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 
 	if sub == "guide" {
 		if len(rest) > 0 && rest[0] == "--skill" {
-			fmt.Fprint(out, "---\nname: posse-ios\ndescription: \"Inspect, debug, and control local iOS simulators with posse ios.\"\n---\n\nBefore running any `posse ios` command, run `posse ios guide`.\n")
+			fmt.Fprint(out, "---\nname: posse-ios\ndescription: \"Inspect, debug, and control local iOS simulators and USB physical iPhones with posse ios.\"\n---\n\nBefore running any `posse ios` command, run `posse ios guide`.\n")
 			return 0
 		}
 		fmt.Fprint(out, iosGuide)
 		return 0
 	}
 
-	tc, err := iossim.DiscoverToolchain("")
-	if err != nil {
-		return fail(err)
+	tc, tcErr := iossim.DiscoverToolchain("")
+	requireSimToolchain := func() bool {
+		return tcErr == nil
 	}
 
 	postObserve := func(udid string, useOCR, noObserve bool) any {
@@ -582,17 +583,73 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 
 	switch sub {
 	case "devices":
-		sims, err := tc.ListDevices(ctx)
+		physList, _ := iosdevice.NewClient("").ListUSBDevices(ctx)
+		var sims []iossim.Device
+		if requireSimToolchain() {
+			sims, _ = tc.ListDevices(ctx)
+		}
+		type devRow struct {
+			UDID    string `json:"udid"`
+			Name    string `json:"name"`
+			Runtime string `json:"runtime"`
+			State   string `json:"state"`
+			Kind    string `json:"kind"`
+		}
+		rows := make([]devRow, 0, len(physList)+len(sims))
+		for _, d := range physList {
+			rt := d.OSVersion
+			if rt != "" && !strings.HasPrefix(strings.ToLower(rt), "ios") {
+				rt = "iOS " + rt
+			}
+			rows = append(rows, devRow{UDID: d.UDID, Name: d.DisplayName(), Runtime: rt, State: "Online", Kind: "usb"})
+		}
+		for _, d := range sims {
+			rows = append(rows, devRow{UDID: d.UDID, Name: d.Name, Runtime: d.Runtime, State: d.State, Kind: "simulator"})
+		}
+		return emit(map[string]any{"devices": rows}, func() {
+			for _, d := range rows {
+				fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", d.UDID, d.Name, d.Runtime, d.State, d.Kind)
+			}
+		})
+
+	case "apps":
+		udid, _ := parseDeviceAndPosArgs(rest, 1)
+		dev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
-		return emit(map[string]any{"devices": sims}, func() {
-			for _, d := range sims {
-				fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", d.UDID, d.Name, d.Runtime, d.State)
+		if dev.Physical {
+			apps, err := iosdevice.NewClient("").ListApps(ctx, dev.UDID)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(map[string]any{"udid": dev.UDID, "kind": "usb", "apps": apps}, func() {
+				for _, a := range apps {
+					scope := "user"
+					if a.System {
+						scope = "system"
+					}
+					fmt.Fprintf(out, "%s\t%s\t%s\tcontainer=%v\n", a.BundleID, a.Name, scope, a.ContainerAccessible)
+				}
+			})
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
+		apps, err := tc.ListApps(ctx, dev.UDID)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"udid": dev.UDID, "kind": "simulator", "apps": apps}, func() {
+			for _, a := range apps {
+				fmt.Fprintf(out, "%s\t%s\t%s\n", a.BundleID, a.Name, a.Type)
 			}
 		})
 
 	case "boot":
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
 		if len(rest) == 0 {
 			return fail(errors.New("usage: posse ios boot <udid>"))
 		}
@@ -604,6 +661,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		})
 
 	case "shutdown":
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
 		if len(rest) == 0 {
 			return fail(errors.New("usage: posse ios shutdown <udid>"))
 		}
@@ -617,14 +677,23 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 	case "install":
 		udid, pos := parseDeviceAndPosArgs(rest, 2)
 		if len(pos) < 1 {
-			return fail(errors.New("usage: posse ios install [udid] <app-path> [-u UDID]"))
+			return fail(errors.New("usage: posse ios install [udid] <app-or-ipa-path> [-u UDID]"))
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		dev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
-		if err := tc.Install(ctx, dev.UDID, pos[0]); err != nil {
-			return fail(err)
+		if dev.Physical {
+			if err := iosdevice.NewClient("").InstallApp(ctx, dev.UDID, pos[0]); err != nil {
+				return fail(err)
+			}
+		} else {
+			if !requireSimToolchain() {
+				return fail(tcErr)
+			}
+			if err := tc.Install(ctx, dev.UDID, pos[0]); err != nil {
+				return fail(err)
+			}
 		}
 		return emit(map[string]any{"installed": true, "udid": dev.UDID}, func() {
 			fmt.Fprintf(out, "Installed %s on %s\n", pos[0], dev.UDID)
@@ -635,12 +704,21 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if len(pos) < 1 {
 			return fail(errors.New("usage: posse ios uninstall [udid] <bundle-id> [-u UDID]"))
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		dev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
-		if err := tc.Uninstall(ctx, dev.UDID, pos[0]); err != nil {
-			return fail(err)
+		if dev.Physical {
+			if err := iosdevice.NewClient("").UninstallApp(ctx, dev.UDID, pos[0]); err != nil {
+				return fail(err)
+			}
+		} else {
+			if !requireSimToolchain() {
+				return fail(tcErr)
+			}
+			if err := tc.Uninstall(ctx, dev.UDID, pos[0]); err != nil {
+				return fail(err)
+			}
 		}
 		return emit(map[string]any{"uninstalled": true, "udid": dev.UDID}, func() {
 			fmt.Fprintf(out, "Uninstalled %s from %s\n", pos[0], dev.UDID)
@@ -651,11 +729,19 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if len(pos) < 1 {
 			return fail(errors.New("usage: posse ios launch [udid] <bundle-id> [args...] [-u UDID]"))
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		dev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
-		pid, err := tc.Launch(ctx, dev.UDID, pos[0], pos[1:]...)
+		var pid string
+		if dev.Physical {
+			pid, err = iosdevice.NewClient("").LaunchApp(ctx, dev.UDID, pos[0], pos[1:]...)
+		} else {
+			if !requireSimToolchain() {
+				return fail(tcErr)
+			}
+			pid, err = tc.Launch(ctx, dev.UDID, pos[0], pos[1:]...)
+		}
 		if err != nil {
 			return fail(err)
 		}
@@ -668,11 +754,19 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if len(pos) < 1 {
 			return fail(errors.New("usage: posse ios stop [udid] <bundle-id> [-u UDID]"))
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		dev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
-		if err := tc.Terminate(ctx, dev.UDID, pos[0]); err != nil {
+		if dev.Physical {
+			err = iosdevice.NewClient("").TerminateApp(ctx, dev.UDID, pos[0])
+		} else {
+			if !requireSimToolchain() {
+				return fail(tcErr)
+			}
+			err = tc.Terminate(ctx, dev.UDID, pos[0])
+		}
+		if err != nil {
 			return fail(err)
 		}
 		return emit(map[string]any{"stopped": true, "udid": dev.UDID}, func() {
@@ -680,6 +774,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		})
 
 	case "open-url":
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
 		udid, pos := parseDeviceAndPosArgs(rest, 2)
 		if len(pos) < 1 {
 			return fail(errors.New("usage: posse ios open-url [udid] <url> [-u UDID]"))
@@ -730,7 +827,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				useOCR = true
 			}
 		}
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		dev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
@@ -739,6 +836,31 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}
 		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 			return fail(err)
+		}
+		if dev.Physical {
+			img, err := s.capturePhysicalFrame(ctx, dev.PhysDev)
+			if err != nil {
+				return fail(err)
+			}
+			var buf bytes.Buffer
+			if strings.HasSuffix(strings.ToLower(outPath), ".jpg") || strings.HasSuffix(strings.ToLower(outPath), ".jpeg") {
+				if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+					return fail(err)
+				}
+			} else {
+				if err := png.Encode(&buf, img); err != nil {
+					return fail(err)
+				}
+			}
+			if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
+				return fail(err)
+			}
+			return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": false}, func() {
+				fmt.Fprintln(out, outPath)
+			})
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
 		}
 		if !annotate {
 			if err := tc.Screenshot(ctx, dev.UDID, outPath); err != nil {
@@ -1525,12 +1647,56 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		})
 
 	case "logs":
-		udid, _ := parseScreenshotArgs(rest)
-		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		var udid, proc string
+		lines := 100
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "-p", "--process":
+				if i+1 < len(rest) {
+					i++
+					proc = rest[i]
+				}
+			case "--lines":
+				if i+1 < len(rest) {
+					i++
+					if n, err := strconv.Atoi(rest[i]); err == nil && n > 0 {
+						lines = n
+					}
+				}
+			}
+		}
+		dev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
-		logs, err := tc.ReadLogs(ctx, dev.UDID, "1m", "", 100)
+		if dev.Physical {
+			entries, err := iosdevice.ReadSyslogSnapshot(ctx, dev.UDID, proc, 1500*time.Millisecond, lines)
+			if err != nil {
+				return fail(err)
+			}
+			var sb strings.Builder
+			for _, e := range entries {
+				fmt.Fprintf(&sb, "%s [%s] %s\n", e.Time, e.Process, e.Message)
+			}
+			return emit(map[string]any{"udid": dev.UDID, "entries": entries, "logs": sb.String()}, func() {
+				fmt.Fprint(out, sb.String())
+			})
+		}
+		if !requireSimToolchain() {
+			return fail(tcErr)
+		}
+		pred := ""
+		if strings.TrimSpace(proc) != "" {
+			escaped := strings.ReplaceAll(strings.TrimSpace(proc), `\`, `\\`)
+			escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+			pred = fmt.Sprintf(`process CONTAINS[cd] "%s"`, escaped)
+		}
+		logs, err := tc.ReadLogs(ctx, dev.UDID, "1m", pred, lines)
 		if err != nil {
 			return fail(err)
 		}
@@ -1538,8 +1704,125 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			fmt.Fprintln(out, logs)
 		})
 
+	case "crashes":
+		udid, pos := parseDeviceAndPosArgs(rest, 1)
+		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		if err != nil {
+			return fail(err)
+		}
+		subDir := ""
+		if len(pos) > 0 {
+			subDir = pos[0]
+		}
+		files, err := iosdevice.NewClient("").ListDomainFiles(ctx, physDev.UDID, "systemCrashLogs", "", subDir)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"udid": physDev.UDID, "files": files}, func() {
+			for _, f := range files {
+				typ := "file"
+				if f.IsDir {
+					typ = "dir"
+				}
+				fmt.Fprintf(out, "%s\t%d\t/crashes/%s\n", typ, f.Size, f.Path)
+			}
+		})
+
+	case "pull":
+		var udid, outPath string
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "-o", "--out":
+				if i+1 < len(rest) {
+					i++
+					outPath = rest[i]
+				}
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse ios pull [-u UDID] </crashes/... | /containers/<bundleId>/...> [-o dest]"))
+		}
+		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		if err != nil {
+			return fail(err)
+		}
+		kind, domainType, domainID, rel, err := parsePhysicalVirtualPath(pos[0])
+		if err != nil || kind != "domain" || rel == "" {
+			return fail(errors.New("remote path must be under /crashes/... or /containers/<bundleId>/..."))
+		}
+		if outPath == "" {
+			homeDir, _ := os.UserHomeDir()
+			outDir := filepath.Join(homeDir, "Downloads", "Posse")
+			_ = os.MkdirAll(outDir, 0o755)
+			outPath = uniqueLocalDownloadPath(outDir, filepath.Base(rel))
+		}
+		if err := iosdevice.NewClient("").CopyFromDomain(ctx, physDev.UDID, domainType, domainID, rel, outPath); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"udid": physDev.UDID, "source": pos[0], "destination": outPath}, func() {
+			fmt.Fprintln(out, outPath)
+		})
+
 	default:
 		return fail(fmt.Errorf("unknown subcommand %q (run `posse ios guide`)", sub))
+	}
+}
+
+func (s *iosPluginServer) capturePhysicalFrame(ctx context.Context, dev iosdevice.Device) (*image.RGBA, error) {
+	if surf := s.findSurfaceByUDID(dev.UDID); surf != nil {
+		// 画布刚打开尚未出首帧时短暂等待现有流首帧，避免再开第二路 CoreMediaIO 争抢独占采集输入。
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			surf.frameMu.RLock()
+			img := surf.lastFrame
+			surf.frameMu.RUnlock()
+			if img != nil {
+				return img, nil
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-surf.ctx.Done():
+				goto openStandalone
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+openStandalone:
+	ch := make(chan *image.RGBA, 1)
+	capSess, err := iosdevice.OpenCapture(ctx, iosdevice.CaptureOptions{
+		UDID:         dev.UDID,
+		DeviceName:   dev.Name,
+		DisableAudio: true,
+		OnFrame: func(img *image.RGBA, _ int64) {
+			select {
+			case ch <- img:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer capSess.Close()
+	select {
+	case img := <-ch:
+		return img, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(4 * time.Second):
+		return nil, errors.New("timed out waiting for USB iPhone video frame")
 	}
 }
 
@@ -1568,6 +1851,37 @@ func parseObserveArgs(args []string) (udid string, useOCR bool, query string, li
 	return udid, useOCR, query, limit
 }
 
+// looksLikeUDID 判断参数是否形似模拟器 UUID（36 位）、8-16 位连字符真机 UDID 或 24/40 位纯十六进制真机 UDID。
+func looksLikeUDID(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.ContainsAny(s, "/:\\. \t\r\n") {
+		return false
+	}
+	isHex := func(str string) bool {
+		if str == "" {
+			return false
+		}
+		for i := 0; i < len(str); i++ {
+			c := str[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+		return true
+	}
+	switch len(s) {
+	case 24, 40:
+		return isHex(s)
+	case 25:
+		return s[8] == '-' && isHex(s[:8]) && isHex(s[9:])
+	case 36:
+		return s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-' &&
+			isHex(s[:8]) && isHex(s[9:13]) && isHex(s[14:18]) && isHex(s[19:23]) && isHex(s[24:])
+	default:
+		return false
+	}
+}
+
 func parseDeviceAndPosArgs(args []string, legacyMinWithUDID int) (udid string, pos []string) {
 	for i := 0; i < len(args); i++ {
 		if (args[i] == "-u" || args[i] == "--udid") && i+1 < len(args) {
@@ -1585,8 +1899,8 @@ func parseDeviceAndPosArgs(args []string, legacyMinWithUDID int) (udid string, p
 		}
 		pos = append(pos, args[i])
 	}
-	// 兼容旧式 `<udid> <arg>` 位置写法：仅当未传 -u 且首个位置参数形似 UDID（无路径/URL/点号）时提取为 udid。
-	if udid == "" && len(pos) >= legacyMinWithUDID && len(pos[0]) >= 24 && strings.Contains(pos[0], "-") && !strings.ContainsAny(pos[0], "/:\\.") {
+	// 兼容旧式 `<udid> <arg>` 位置写法：仅当未传 -u 且首个位置参数形似 UDID 时提取为 udid。
+	if udid == "" && len(pos) >= legacyMinWithUDID && looksLikeUDID(pos[0]) {
 		udid = pos[0]
 		pos = pos[1:]
 	}
