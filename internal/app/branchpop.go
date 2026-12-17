@@ -101,8 +101,16 @@ type trackInfo struct {
 	baseOK                              bool
 	basePrediction, baseReason, baseErr string
 	poll                                panelPoll
+	seq                                 uint64
 	afterCancel                         func()
 	afterAt                             time.Time
+}
+
+// resetPoll 取消旧定时并递增代号，使在途的旧 AheadBehind 协程回写时被丢弃。
+func (tr *trackInfo) resetPoll() {
+	tr.seq++
+	tr.poll.done()
+	tr.poll.at = time.Time{}
 }
 
 func (tr *trackInfo) scheduleAfter(c *ui.Context, d time.Duration, fn func()) {
@@ -201,6 +209,7 @@ func (a *app) pollTrack(w *workspace) *trackInfo {
 		}
 	}
 	if tr.poll.dueCallback(trackRefresh, onDue) {
+		seq := tr.seq
 		ws, prev := *w, tr.base
 		// 基准分支是工作区自己那个仓库的：当前仓库是里面嵌套的仓库时不算
 		own := filepath.Clean(dir) == filepath.Clean(w.Path)
@@ -212,6 +221,9 @@ func (a *app) pollTrack(w *workspace) *trackInfo {
 				base, baseOK = pollBase(context.Background(), &ws, &prev)
 			}
 			a.updateScoped(func() {}, func() {
+				if tr.seq != seq {
+					return
+				}
 				changed := tr.ahead != ahead || tr.behind != behind || tr.baseOK != baseOK || !sameDivergence(tr.base, base)
 				tr.ahead, tr.behind = ahead, behind
 				tr.base, tr.baseOK = base, baseOK
@@ -358,7 +370,7 @@ func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
 		gitx.Fetch(ctx, dir)
 		cancel()
 		a.updateScoped(func() {}, func() {
-			tr.poll = panelPoll{}
+			tr.resetPoll()
 			a.refsChanged(project)
 			for _, g := range repos {
 				if g.busyKind == gitFetch {
@@ -366,10 +378,15 @@ func (a *app) autoFetch(w *workspace, dir string, tr *trackInfo) {
 					a.gitNext(g)
 				}
 			}
-			if curW := a.workspace(wsID); curW != nil && a.selected == wsID {
+			sameProject := func(ow *workspace) bool {
+				return ow != nil && (ow.ID == wsID || project != "" && ow.ProjectID == project)
+			}
+			// 同一项目的 worktree 共用远端引用：按当前激活工作区是否属于该项目决定是否立即重算。
+			if curW := a.workspace(a.selected); sameProject(curW) {
 				a.pollTrack(curW)
 			}
-			if a.branchPop != nil && a.branchPop.ws == wsID {
+			branchPopSameProject := a.branchPop != nil && sameProject(a.workspace(a.branchPop.ws))
+			if branchPopSameProject {
 				a.markDirty()
 			} else {
 				a.markFilesDirty()

@@ -279,8 +279,12 @@ func (a *app) loadHead(v *filesView, d *fileDoc) {
 				changed = true
 			}
 			if changed {
-				// DiffBase 仅影响该文档编辑器行号旁的改动标记，直接刷新编辑器即可，无需触发全局刷脏。
+				// DiffBase 仅影响该文档编辑器行号旁的改动标记，直接刷新编辑器即可，无需触发全局刷脏；
+				// 若行号旁改动气泡正打开，再补发全局刷新以同步重算或收起浮卡。
 				d.ed.Refresh()
+				if d.change != nil {
+					a.markDirty()
+				}
 			}
 		})
 	}()

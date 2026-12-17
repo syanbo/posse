@@ -123,7 +123,7 @@ func (a *app) refsChanged(projectID string) {
 		}
 		for _, g := range v.repos.list {
 			if tr := a.track[trackKey(&w, g.repo)]; tr != nil {
-				tr.poll = panelPoll{}
+				tr.resetPoll()
 			}
 			if g.branches.list != nil {
 				a.loadBranches(g)

@@ -79,12 +79,18 @@ func (a *app) loadTargetHead(v *filesView, d *fileDoc) {
 				if d.headBuf != nil || d.ed.DiffBase != nil {
 					d.headBuf, d.ed.DiffBase = nil, nil
 					d.ed.Refresh()
+					if d.change != nil {
+						a.markDirty()
+					}
 				}
 				return
 			}
 			d.headBuf = editor.NewBuffer(string(res.data))
 			d.ed.DiffBase = d.headBuf
 			d.ed.Refresh()
+			if d.change != nil {
+				a.markDirty()
+			}
 		},
 	)
 }
