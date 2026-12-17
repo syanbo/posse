@@ -2955,7 +2955,7 @@
   "deskViewerCheckAgain": "立即重试",
   "deskViewerViewOnlyBadge": "仅观看",
   "deskViewerViewOnlyTooltip": "远端 Mac 尚未开启辅助功能，当前仅可观看无法控制键鼠",
-  "deskViewerViewOnlyHint": "请在 {name} 开启「辅助功能」权限以启用键鼠控制",
+  "deskViewerViewOnlyHint": "在 {name} 开启「辅助功能」后可操控",
   "deskViewerLocked": "屏幕已锁定",
   "deskViewerUnlock": "解锁",
   "deskViewerPasswordPlaceholder": "输入远端 Mac 登录密码…",

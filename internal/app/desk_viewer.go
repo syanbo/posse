@@ -1473,7 +1473,7 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 
 	owner.sysMenuViewFor(&dw.sysMenu)
 
-	// 浮层通知条：独立订阅 noticeRev 浮在顶栏下方，显示/隐藏不挤压视频区、零 UI 抖动
+	// 浮层通知条：独立订阅 noticeRev 浮在窗口底部居中，显示/隐藏不挤压视频区，且不遮挡顶部菜单、解锁 Popover 与 Tooltip
 	ui.Overlay(func() {
 		ui.Dynamic(func() {
 			if dw.noticeRev != nil {
@@ -1490,7 +1490,7 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 			_, pal := curPalette()
 			ui.Row().Style(
 				style.Position(style.Absolute),
-				style.Top(titleHeight()+8),
+				style.Bottom(16),
 				style.Left(0),
 				style.Right(0),
 				style.Justify(style.Center),

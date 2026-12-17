@@ -14982,7 +14982,7 @@
   "@deskViewerViewOnlyBadge": { "description": "Compact toolbar badge shown when remote Mac lacks Accessibility permission for mouse/keyboard control." },
   "deskViewerViewOnlyTooltip": "Remote Mac needs Accessibility permission to allow mouse and keyboard control.",
   "@deskViewerViewOnlyTooltip": { "description": "Tooltip for the View Only badge." },
-  "deskViewerViewOnlyHint": "On {name}, enable Posse in Privacy & Security → Accessibility to control mouse & keyboard.",
+  "deskViewerViewOnlyHint": "Enable Accessibility on {name} to control",
   "@deskViewerViewOnlyHint": {
     "description": "Menu item hint explaining how to exit View Only mode on the remote Mac.",
     "placeholders": { "name": { "type": "String" } }

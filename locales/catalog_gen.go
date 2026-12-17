@@ -49023,7 +49023,7 @@ func (msgs Messages) DeskViewerViewOnlyTooltip() string {
 	return Catalog.Format(msgs.locale, "deskViewerViewOnlyTooltip", nil)
 }
 
-// DeskViewerViewOnlyHint says "On {name}, enable Posse in Privacy & Security → Accessibility to control mouse & keyboard."
+// DeskViewerViewOnlyHint says "Enable Accessibility on {name} to control"
 // in the language the app shows.
 //
 // Menu item hint explaining how to exit View Only mode on the remote Mac.
@@ -49031,7 +49031,7 @@ func DeskViewerViewOnlyHint(name string) string {
 	return i18n.Say(func(l string) string { return In(l).DeskViewerViewOnlyHint(name) })
 }
 
-// DeskViewerViewOnlyHint says "On {name}, enable Posse in Privacy & Security → Accessibility to control mouse & keyboard."
+// DeskViewerViewOnlyHint says "Enable Accessibility on {name} to control"
 // in the language of msgs.
 //
 // Menu item hint explaining how to exit View Only mode on the remote Mac.
