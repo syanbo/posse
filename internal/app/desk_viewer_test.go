@@ -7,6 +7,8 @@ import (
 
 	"posse/internal/remote"
 	"posse/internal/rpc"
+
+	"github.com/egoist/mygo/style"
 )
 
 func TestResolveRemoteUDPHost(t *testing.T) {
@@ -125,5 +127,30 @@ func TestDeskViewerCloseReentrantSafe(t *testing.T) {
 	<-reentered
 	if len(owner.deskViewers) != 0 {
 		t.Fatalf("deskViewers not cleared: %d", len(owner.deskViewers))
+	}
+}
+
+func TestDeskStatusColorsMatchMobileSemantics(t *testing.T) {
+	pal := currentThemeSet().palDark
+	if got := deskRouteColor(pal, "direct"); got != pal.sage {
+		t.Fatalf("direct color = %v, want sage", got)
+	}
+	if got := deskRouteColor(pal, "ts"); got != pal.sky {
+		t.Fatalf("ts color = %v, want sky", got)
+	}
+	if got := deskRouteColor(pal, "relay"); got != pal.honey {
+		t.Fatalf("relay color = %v, want honey", got)
+	}
+	if got := deskLatencyColor(pal, 0, pal.sky); got != pal.sky {
+		t.Fatalf("unmeasured rtt color = %v, want fallback sky", got)
+	}
+	if got := deskLatencyColor(pal, 12, pal.honey); got != pal.sage {
+		t.Fatalf("12ms color = %v, want sage", got)
+	}
+	if got := deskLatencyColor(pal, 200, pal.sage); got != style.Palette.TextMuted {
+		t.Fatalf("200ms color = %v, want TextMuted", got)
+	}
+	if got := deskLatencyColor(pal, 350, pal.sage); got != pal.honey {
+		t.Fatalf("350ms color = %v, want honey", got)
 	}
 }

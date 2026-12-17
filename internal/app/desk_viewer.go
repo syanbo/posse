@@ -1148,36 +1148,6 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 				styledIcon(iconHost, fsBody, style.Palette.TextMuted)
 				bodyText(cmp.Or(dw.host.Name, dw.host.Target, dw.host.ID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 
-				// 实时链路与帧率徽章：独立订阅 statsRev，每秒刷新不重建右侧任何按钮和 Tooltip
-				if st == deskViewerStreaming {
-					ui.Dynamic(func() {
-						if dw.statsRev != nil {
-							dw.statsRev.Get()
-						}
-						dw.mu.Lock()
-						stats := dw.stats
-						dw.mu.Unlock()
-
-						routeLabel := m.DeskViewerRouteDirect()
-						switch stats.Route {
-						case "ts":
-							routeLabel = m.DeskViewerRouteTS()
-						case "relay":
-							routeLabel = m.DeskViewerRouteRelay()
-						}
-						badge := routeLabel
-						if stats.RTTMs > 0 {
-							badge += fmt.Sprintf(" · %dms", stats.RTTMs)
-						}
-						if stats.FPS >= 1 {
-							badge += fmt.Sprintf(" · %.0f fps", stats.FPS)
-						}
-						ui.Box().Style(style.Padding(2, 6), style.Radius(rSmall), style.Background(pal.fill), style.NoShrink(true)).Children(func() {
-							mutedText(badge, style.FontFeatures("tnum"), style.SingleLine(true))
-						})
-					})
-				}
-
 				if noAccess && st == deskViewerStreaming {
 					hostLabel := cmp.Or(dw.host.Name, dw.host.Target, dw.host.ID)
 					voChip := ui.Row().Key("desk-viewonly-chip").Style(
@@ -1238,6 +1208,54 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 				}
 
 				ui.Box().Style(style.Grow(1), style.MinWidth(0))
+
+				// 实时链路与帧率胶囊：放在右侧（Grow 弹性占位之后），数字宽窄变化只向左侧弹性区吸收，
+				// 不会挤动左侧「屏幕已锁定」解锁 Popover，也不会挤动右侧控制按钮；配色与移动端 DeskStatusPill 对齐。
+				if st == deskViewerStreaming {
+					ui.Dynamic(func() {
+						if dw.statsRev != nil {
+							dw.statsRev.Get()
+						}
+						dw.mu.Lock()
+						stats := dw.stats
+						dw.mu.Unlock()
+
+						dm := L()
+						_, curPal := curPalette()
+						routeLabel := dm.DeskViewerRouteDirect()
+						switch stats.Route {
+						case "ts":
+							routeLabel = dm.DeskViewerRouteTS()
+						case "relay":
+							routeLabel = dm.DeskViewerRouteRelay()
+						}
+						routeColor := deskRouteColor(curPal, stats.Route)
+						rttColor := deskLatencyColor(curPal, stats.RTTMs, routeColor)
+
+						ui.Row().Key("desk-stats-pill").Style(
+							style.Height(sz(22)),
+							style.Padding(0, 8),
+							style.Gap(6),
+							style.Align(style.Center),
+							style.Radius(rRow),
+							style.Background(curPal.fill),
+							style.NoShrink(true),
+						).Children(func() {
+							ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+								styledIcon(iconWifi, fsSmall, rttColor)
+								if stats.RTTMs > 0 {
+									smallText(fmt.Sprintf("%dms", stats.RTTMs), rttColor, style.FontFeatures("tnum"), style.SingleLine(true))
+								}
+							})
+							if stats.FPS >= 1 {
+								smallText(fmt.Sprintf("%.0f fps", stats.FPS), style.Palette.TextMuted, style.FontFeatures("tnum"), style.SingleLine(true))
+							}
+							smallText(routeLabel, routeColor, style.SingleLine(true))
+						})
+					})
+
+					ui.Box().Style(style.Width(hairline), style.Height(sz(14)), style.Background(pal.line), style.Margin(0, 2, 0, 2), style.NoShrink(true))
+				}
 
 				// 显示器与虚拟屏/窗口菜单
 				if st == deskViewerStreaming {
@@ -1532,6 +1550,32 @@ func (dw *deskViewerWindow) centeredStatusWithSecondary(title, detail, primaryLa
 			})
 		}
 	})
+}
+
+// deskRouteColor 按传输链路类型返回语义色（直连绿色、Tailscale 蓝色、中继琥珀色）。
+func deskRouteColor(pal palette, route string) style.Color {
+	switch route {
+	case "ts":
+		return pal.sky
+	case "relay":
+		return pal.honey
+	default:
+		return pal.sage
+	}
+}
+
+// deskLatencyColor 与移动端 latencyColor 对齐：<150ms 绿色、150~299ms 中性灰、>=300ms 琥珀色。
+func deskLatencyColor(pal palette, rttMs int64, fallback style.Color) style.Color {
+	switch {
+	case rttMs <= 0:
+		return fallback
+	case rttMs < 150:
+		return pal.sage
+	case rttMs < 300:
+		return style.Palette.TextMuted
+	default:
+		return pal.honey
+	}
 }
 
 // resolveRemoteUDPHost 从 SSH 目标中解析用于直连 UDP 的主机名/IP：
