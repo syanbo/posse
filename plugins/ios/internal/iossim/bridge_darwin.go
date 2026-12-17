@@ -1216,6 +1216,7 @@ func (s *Session) trySetFocusedAXValue(text string) bool {
 func walkAXTree(root objc.ID, maxDepth, maxNodes int) []RawAXNode {
 	selResp := objc.RegisterName("respondsToSelector:")
 	selRole := objc.RegisterName("accessibilityRole")
+	selSubrole := objc.RegisterName("accessibilitySubrole")
 	selLabel := objc.RegisterName("accessibilityLabel")
 	selTitle := objc.RegisterName("accessibilityTitle")
 	selIdent := objc.RegisterName("accessibilityIdentifier")
@@ -1240,6 +1241,9 @@ func walkAXTree(root objc.ID, maxDepth, maxNodes int) []RawAXNode {
 		n.Enabled = true
 		if objc.Send[bool](e, selResp, selRole) {
 			n.Role = goStr(objc.Send[objc.ID](e, selRole))
+		}
+		if objc.Send[bool](e, selResp, selSubrole) {
+			n.Subrole = goStr(objc.Send[objc.ID](e, selSubrole))
 		}
 		if objc.Send[bool](e, selResp, selLabel) {
 			n.Label = goStr(objc.Send[objc.ID](e, selLabel))

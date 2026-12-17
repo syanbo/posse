@@ -1,4 +1,4 @@
-package androidmedia
+package devicemedia
 
 import (
 	"errors"
@@ -30,14 +30,14 @@ type recording struct {
 
 func newRecording(path string, first frame, sound bool) (*recording, error) {
 	if path == "" || first.pixels == nil {
-		return nil, errors.New("invalid Android recording destination or first frame")
+		return nil, errors.New("invalid device recording destination or first frame")
 	}
 	old, err := os.Lstat(path)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
 	if old != nil && !old.Mode().IsRegular() {
-		return nil, errors.New("invalid Android recording destination or first frame")
+		return nil, errors.New("invalid device recording destination or first frame")
 	}
 	dir, err := os.MkdirTemp(filepath.Dir(path), ".posse-recording-")
 	if err != nil {
@@ -136,7 +136,7 @@ func installMovie(stage, path string, before os.FileInfo) error {
 		}
 	}
 	// 一段录制可能很长。目标在保存框关闭后被别的软件占用或改写时，两份都保留。
-	file, err := os.CreateTemp(filepath.Dir(path), "Android-recording-*.mov")
+	file, err := os.CreateTemp(filepath.Dir(path), "device-recording-*.mov")
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func installMovie(stage, path string, before os.FileInfo) error {
 		_ = os.Remove(alt)
 		return err
 	}
-	return fmt.Errorf("Android recording target changed; recording saved to %s", alt)
+	return fmt.Errorf("device recording target changed; recording saved to %s", alt)
 }
 
 func fitFrame(dst, src *image.RGBA) {

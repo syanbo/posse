@@ -50252,3 +50252,539 @@ func DeskViewerDropCancelled() string {
 func (msgs Messages) DeskViewerDropCancelled() string {
 	return Catalog.Format(msgs.locale, "deskViewerDropCancelled", nil)
 }
+
+// DeviceToolInstallApp says "Install App…"
+// in the language the app shows.
+//
+// Action to pick and install an app bundle (.app/.ipa) on an iOS device.
+func DeviceToolInstallApp() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceToolInstallApp() })
+}
+
+// DeviceToolInstallApp says "Install App…"
+// in the language of msgs.
+//
+// Action to pick and install an app bundle (.app/.ipa) on an iOS device.
+func (msgs Messages) DeviceToolInstallApp() string {
+	return Catalog.Format(msgs.locale, "deviceToolInstallApp", nil)
+}
+
+// DeviceToolLogs says "Live Logs"
+// in the language the app shows.
+//
+// Title of the live device log viewer dialog.
+func DeviceToolLogs() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceToolLogs() })
+}
+
+// DeviceToolLogs says "Live Logs"
+// in the language of msgs.
+//
+// Title of the live device log viewer dialog.
+func (msgs Messages) DeviceToolLogs() string {
+	return Catalog.Format(msgs.locale, "deviceToolLogs", nil)
+}
+
+// DeviceToolSimEnv says "Test Environment"
+// in the language the app shows.
+//
+// Title of the iOS simulator test environment dialog.
+func DeviceToolSimEnv() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceToolSimEnv() })
+}
+
+// DeviceToolSimEnv says "Test Environment"
+// in the language of msgs.
+//
+// Title of the iOS simulator test environment dialog.
+func (msgs Messages) DeviceToolSimEnv() string {
+	return Catalog.Format(msgs.locale, "deviceToolSimEnv", nil)
+}
+
+// DeviceControlShake says "Shake"
+// in the language the app shows.
+//
+// Toolbar button to trigger a shake gesture on an iOS simulator.
+func DeviceControlShake() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceControlShake() })
+}
+
+// DeviceControlShake says "Shake"
+// in the language of msgs.
+//
+// Toolbar button to trigger a shake gesture on an iOS simulator.
+func (msgs Messages) DeviceControlShake() string {
+	return Catalog.Format(msgs.locale, "deviceControlShake", nil)
+}
+
+// DeviceAppsOpenContainer says "Sandbox"
+// in the language the app shows.
+//
+// Button in the apps dialog to reveal an iOS simulator app data container
+// in Finder.
+func DeviceAppsOpenContainer() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceAppsOpenContainer() })
+}
+
+// DeviceAppsOpenContainer says "Sandbox"
+// in the language of msgs.
+//
+// Button in the apps dialog to reveal an iOS simulator app data container
+// in Finder.
+func (msgs Messages) DeviceAppsOpenContainer() string {
+	return Catalog.Format(msgs.locale, "deviceAppsOpenContainer", nil)
+}
+
+// DeviceLogsProcess says "Process filter…"
+// in the language the app shows.
+//
+// Placeholder for filtering device logs by process name.
+func DeviceLogsProcess() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceLogsProcess() })
+}
+
+// DeviceLogsProcess says "Process filter…"
+// in the language of msgs.
+//
+// Placeholder for filtering device logs by process name.
+func (msgs Messages) DeviceLogsProcess() string {
+	return Catalog.Format(msgs.locale, "deviceLogsProcess", nil)
+}
+
+// DeviceLogsKeyword says "Keyword filter…"
+// in the language the app shows.
+//
+// Placeholder for filtering device logs by keyword.
+func DeviceLogsKeyword() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceLogsKeyword() })
+}
+
+// DeviceLogsKeyword says "Keyword filter…"
+// in the language of msgs.
+//
+// Placeholder for filtering device logs by keyword.
+func (msgs Messages) DeviceLogsKeyword() string {
+	return Catalog.Format(msgs.locale, "deviceLogsKeyword", nil)
+}
+
+// DeviceLogsAll says "All"
+// in the language the app shows.
+//
+// Filter pill showing all device log levels.
+func DeviceLogsAll() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceLogsAll() })
+}
+
+// DeviceLogsAll says "All"
+// in the language of msgs.
+//
+// Filter pill showing all device log levels.
+func (msgs Messages) DeviceLogsAll() string {
+	return Catalog.Format(msgs.locale, "deviceLogsAll", nil)
+}
+
+// DeviceLogsInfo says "Info"
+// in the language the app shows.
+//
+// Filter pill showing Info level device logs.
+func DeviceLogsInfo() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceLogsInfo() })
+}
+
+// DeviceLogsInfo says "Info"
+// in the language of msgs.
+//
+// Filter pill showing Info level device logs.
+func (msgs Messages) DeviceLogsInfo() string {
+	return Catalog.Format(msgs.locale, "deviceLogsInfo", nil)
+}
+
+// DeviceLogsWarn says "Warn"
+// in the language the app shows.
+//
+// Filter pill showing Warn level device logs.
+func DeviceLogsWarn() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceLogsWarn() })
+}
+
+// DeviceLogsWarn says "Warn"
+// in the language of msgs.
+//
+// Filter pill showing Warn level device logs.
+func (msgs Messages) DeviceLogsWarn() string {
+	return Catalog.Format(msgs.locale, "deviceLogsWarn", nil)
+}
+
+// DeviceLogsError says "Error"
+// in the language the app shows.
+//
+// Filter pill showing Error level device logs.
+func DeviceLogsError() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceLogsError() })
+}
+
+// DeviceLogsError says "Error"
+// in the language of msgs.
+//
+// Filter pill showing Error level device logs.
+func (msgs Messages) DeviceLogsError() string {
+	return Catalog.Format(msgs.locale, "deviceLogsError", nil)
+}
+
+// DeviceLogsPause says "Pause"
+// in the language the app shows.
+//
+// Button to pause live device log streaming.
+func DeviceLogsPause() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceLogsPause() })
+}
+
+// DeviceLogsPause says "Pause"
+// in the language of msgs.
+//
+// Button to pause live device log streaming.
+func (msgs Messages) DeviceLogsPause() string {
+	return Catalog.Format(msgs.locale, "deviceLogsPause", nil)
+}
+
+// DeviceLogsResume says "Resume"
+// in the language the app shows.
+//
+// Button to resume live device log streaming.
+func DeviceLogsResume() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceLogsResume() })
+}
+
+// DeviceLogsResume says "Resume"
+// in the language of msgs.
+//
+// Button to resume live device log streaming.
+func (msgs Messages) DeviceLogsResume() string {
+	return Catalog.Format(msgs.locale, "deviceLogsResume", nil)
+}
+
+// DeviceLogsCopy says "Copy"
+// in the language the app shows.
+//
+// Button to copy visible device logs to the clipboard.
+func DeviceLogsCopy() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceLogsCopy() })
+}
+
+// DeviceLogsCopy says "Copy"
+// in the language of msgs.
+//
+// Button to copy visible device logs to the clipboard.
+func (msgs Messages) DeviceLogsCopy() string {
+	return Catalog.Format(msgs.locale, "deviceLogsCopy", nil)
+}
+
+// DeviceLogsEmpty says "Waiting for log entries…"
+// in the language the app shows.
+//
+// Empty state text inside the live device log viewer.
+func DeviceLogsEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceLogsEmpty() })
+}
+
+// DeviceLogsEmpty says "Waiting for log entries…"
+// in the language of msgs.
+//
+// Empty state text inside the live device log viewer.
+func (msgs Messages) DeviceLogsEmpty() string {
+	return Catalog.Format(msgs.locale, "deviceLogsEmpty", nil)
+}
+
+// DeviceSimAppearance says "Appearance"
+// in the language the app shows.
+//
+// Section label for switching simulator Light/Dark appearance.
+func DeviceSimAppearance() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimAppearance() })
+}
+
+// DeviceSimAppearance says "Appearance"
+// in the language of msgs.
+//
+// Section label for switching simulator Light/Dark appearance.
+func (msgs Messages) DeviceSimAppearance() string {
+	return Catalog.Format(msgs.locale, "deviceSimAppearance", nil)
+}
+
+// DeviceSimLight says "Light"
+// in the language the app shows.
+//
+// Button to switch simulator appearance to Light mode.
+func DeviceSimLight() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimLight() })
+}
+
+// DeviceSimLight says "Light"
+// in the language of msgs.
+//
+// Button to switch simulator appearance to Light mode.
+func (msgs Messages) DeviceSimLight() string {
+	return Catalog.Format(msgs.locale, "deviceSimLight", nil)
+}
+
+// DeviceSimDark says "Dark"
+// in the language the app shows.
+//
+// Button to switch simulator appearance to Dark mode.
+func DeviceSimDark() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimDark() })
+}
+
+// DeviceSimDark says "Dark"
+// in the language of msgs.
+//
+// Button to switch simulator appearance to Dark mode.
+func (msgs Messages) DeviceSimDark() string {
+	return Catalog.Format(msgs.locale, "deviceSimDark", nil)
+}
+
+// DeviceSimStatusBar says "Status Bar"
+// in the language the app shows.
+//
+// Section label for simulator status bar overrides.
+func DeviceSimStatusBar() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimStatusBar() })
+}
+
+// DeviceSimStatusBar says "Status Bar"
+// in the language of msgs.
+//
+// Section label for simulator status bar overrides.
+func (msgs Messages) DeviceSimStatusBar() string {
+	return Catalog.Format(msgs.locale, "deviceSimStatusBar", nil)
+}
+
+// DeviceSimStatusBarClean says "Clean 9:41"
+// in the language the app shows.
+//
+// Button to set a clean 9:41 full-signal simulator status bar.
+func DeviceSimStatusBarClean() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimStatusBarClean() })
+}
+
+// DeviceSimStatusBarClean says "Clean 9:41"
+// in the language of msgs.
+//
+// Button to set a clean 9:41 full-signal simulator status bar.
+func (msgs Messages) DeviceSimStatusBarClean() string {
+	return Catalog.Format(msgs.locale, "deviceSimStatusBarClean", nil)
+}
+
+// DeviceSimStatusBarReset says "Reset"
+// in the language the app shows.
+//
+// Button to reset simulator status bar overrides.
+func DeviceSimStatusBarReset() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimStatusBarReset() })
+}
+
+// DeviceSimStatusBarReset says "Reset"
+// in the language of msgs.
+//
+// Button to reset simulator status bar overrides.
+func (msgs Messages) DeviceSimStatusBarReset() string {
+	return Catalog.Format(msgs.locale, "deviceSimStatusBarReset", nil)
+}
+
+// DeviceSimLocation says "Simulated Location"
+// in the language the app shows.
+//
+// Section label for setting simulator GPS coordinates.
+func DeviceSimLocation() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimLocation() })
+}
+
+// DeviceSimLocation says "Simulated Location"
+// in the language of msgs.
+//
+// Section label for setting simulator GPS coordinates.
+func (msgs Messages) DeviceSimLocation() string {
+	return Catalog.Format(msgs.locale, "deviceSimLocation", nil)
+}
+
+// DeviceSimLat says "Latitude"
+// in the language the app shows.
+//
+// Placeholder for latitude input.
+func DeviceSimLat() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimLat() })
+}
+
+// DeviceSimLat says "Latitude"
+// in the language of msgs.
+//
+// Placeholder for latitude input.
+func (msgs Messages) DeviceSimLat() string {
+	return Catalog.Format(msgs.locale, "deviceSimLat", nil)
+}
+
+// DeviceSimLng says "Longitude"
+// in the language the app shows.
+//
+// Placeholder for longitude input.
+func DeviceSimLng() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimLng() })
+}
+
+// DeviceSimLng says "Longitude"
+// in the language of msgs.
+//
+// Placeholder for longitude input.
+func (msgs Messages) DeviceSimLng() string {
+	return Catalog.Format(msgs.locale, "deviceSimLng", nil)
+}
+
+// DeviceSimFaceID says "Face ID"
+// in the language the app shows.
+//
+// Section label for simulator biometric authentication controls.
+func DeviceSimFaceID() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimFaceID() })
+}
+
+// DeviceSimFaceID says "Face ID"
+// in the language of msgs.
+//
+// Section label for simulator biometric authentication controls.
+func (msgs Messages) DeviceSimFaceID() string {
+	return Catalog.Format(msgs.locale, "deviceSimFaceID", nil)
+}
+
+// DeviceSimFaceIDEnroll says "Enrolled"
+// in the language the app shows.
+//
+// Button to toggle simulator biometric enrollment.
+func DeviceSimFaceIDEnroll() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimFaceIDEnroll() })
+}
+
+// DeviceSimFaceIDEnroll says "Enrolled"
+// in the language of msgs.
+//
+// Button to toggle simulator biometric enrollment.
+func (msgs Messages) DeviceSimFaceIDEnroll() string {
+	return Catalog.Format(msgs.locale, "deviceSimFaceIDEnroll", nil)
+}
+
+// DeviceSimFaceIDMatch says "Match"
+// in the language the app shows.
+//
+// Button to simulate a matching Face ID scan.
+func DeviceSimFaceIDMatch() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimFaceIDMatch() })
+}
+
+// DeviceSimFaceIDMatch says "Match"
+// in the language of msgs.
+//
+// Button to simulate a matching Face ID scan.
+func (msgs Messages) DeviceSimFaceIDMatch() string {
+	return Catalog.Format(msgs.locale, "deviceSimFaceIDMatch", nil)
+}
+
+// DeviceSimFaceIDNonMatch says "Non-Match"
+// in the language the app shows.
+//
+// Button to simulate a failing Face ID scan.
+func DeviceSimFaceIDNonMatch() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimFaceIDNonMatch() })
+}
+
+// DeviceSimFaceIDNonMatch says "Non-Match"
+// in the language of msgs.
+//
+// Button to simulate a failing Face ID scan.
+func (msgs Messages) DeviceSimFaceIDNonMatch() string {
+	return Catalog.Format(msgs.locale, "deviceSimFaceIDNonMatch", nil)
+}
+
+// DeviceSimPrivacy says "Privacy Permissions"
+// in the language the app shows.
+//
+// Section label for resetting simulator app privacy permissions.
+func DeviceSimPrivacy() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimPrivacy() })
+}
+
+// DeviceSimPrivacy says "Privacy Permissions"
+// in the language of msgs.
+//
+// Section label for resetting simulator app privacy permissions.
+func (msgs Messages) DeviceSimPrivacy() string {
+	return Catalog.Format(msgs.locale, "deviceSimPrivacy", nil)
+}
+
+// DeviceSimPrivacyBundle says "Bundle ID (empty = all)"
+// in the language the app shows.
+//
+// Placeholder for target app bundle ID when resetting simulator privacy
+// permissions.
+func DeviceSimPrivacyBundle() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimPrivacyBundle() })
+}
+
+// DeviceSimPrivacyBundle says "Bundle ID (empty = all)"
+// in the language of msgs.
+//
+// Placeholder for target app bundle ID when resetting simulator privacy
+// permissions.
+func (msgs Messages) DeviceSimPrivacyBundle() string {
+	return Catalog.Format(msgs.locale, "deviceSimPrivacyBundle", nil)
+}
+
+// DeviceSimPrivacyResetAll says "Reset All"
+// in the language the app shows.
+//
+// Button to reset all simulator privacy permissions.
+func DeviceSimPrivacyResetAll() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimPrivacyResetAll() })
+}
+
+// DeviceSimPrivacyResetAll says "Reset All"
+// in the language of msgs.
+//
+// Button to reset all simulator privacy permissions.
+func (msgs Messages) DeviceSimPrivacyResetAll() string {
+	return Catalog.Format(msgs.locale, "deviceSimPrivacyResetAll", nil)
+}
+
+// DeviceSimCert says "HTTPS Root CA"
+// in the language the app shows.
+//
+// Section label for installing a debugging root certificate into the
+// simulator keychain.
+func DeviceSimCert() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimCert() })
+}
+
+// DeviceSimCert says "HTTPS Root CA"
+// in the language of msgs.
+//
+// Section label for installing a debugging root certificate into the
+// simulator keychain.
+func (msgs Messages) DeviceSimCert() string {
+	return Catalog.Format(msgs.locale, "deviceSimCert", nil)
+}
+
+// DeviceSimInstallCert says "Install Root CA…"
+// in the language the app shows.
+//
+// Button to pick and trust a root certificate (.cer/.crt/.pem) in the
+// simulator.
+func DeviceSimInstallCert() string {
+	return i18n.Say(func(l string) string { return In(l).DeviceSimInstallCert() })
+}
+
+// DeviceSimInstallCert says "Install Root CA…"
+// in the language of msgs.
+//
+// Button to pick and trust a root certificate (.cer/.crt/.pem) in the
+// simulator.
+func (msgs Messages) DeviceSimInstallCert() string {
+	return Catalog.Format(msgs.locale, "deviceSimInstallCert", nil)
+}

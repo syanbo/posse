@@ -16,8 +16,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"posse/internal/devicemedia"
 	"posse/internal/deviceui"
 	"posse/internal/plugin"
 	"posse/plugins/ios/internal/iossim"
@@ -26,31 +28,61 @@ import (
 //go:embed ios_guide.md
 var iosGuide string
 
-const defaultSHMSlotCapacity = 2048 * 2048 * 4
+const (
+	defaultSHMSlotCapacity = 2048 * 2048 * 4
+
+	// 对应 third_party/mygo/internal/platform/surface.go 的 Modifiers 位掩码。
+	hostModShift uint32 = 1 << 0
+	hostModCtrl  uint32 = 1 << 1
+	hostModAlt   uint32 = 1 << 2
+	hostModSuper uint32 = 1 << 3
+
+	hidLeftGUI uint32 = 0xE3
+	hidLeftAlt uint32 = 0xE2
+)
 
 type iosSurface struct {
-	id        string
-	udid      string
-	sess      *iossim.Session
-	ring      *plugin.SHMRing
-	shmGen    uint64
-	scrollMu  sync.Mutex
-	scrollGen uint64
-	frameMu   sync.RWMutex
-	lastW     int
-	lastH     int
-	lastFrame *image.RGBA
+	id             string
+	udid           string
+	sess           *iossim.Session
+	ring           *plugin.SHMRing
+	shmGen         uint64
+	media          *devicemedia.Media
+	ctx            context.Context
+	cancel         context.CancelFunc
+	recordPath     string
+	clipboardMode  string
+	clipboardSeq   uint64
+	lastClipText   string
+	lastClipSentAt time.Time
+	stateMu        sync.Mutex
+	scrollMu       sync.Mutex
+	scrollGen      uint64
+	frameMu        sync.RWMutex
+	lastW          int
+	lastH          int
+	lastFrame      *image.RGBA
+	frameCount     atomic.Uint64
 }
 
 type iosPluginServer struct {
 	conn *plugin.Conn
 
-	mu       sync.Mutex
-	surfaces map[string]*iosSurface
-	snaps    map[string]*deviceui.SnapshotStore
-	nextSeq  uint64
-	fps      int
-	accurate bool
+	mu         sync.Mutex
+	logOpMu    sync.Mutex
+	surfaces   map[string]*iosSurface
+	snaps      map[string]*deviceui.SnapshotStore
+	logStreams map[string]*iossim.LogStream
+	simEnv     map[string]simEnvState
+	nextSeq    uint64
+	fps        int
+	accurate   bool
+}
+
+func (s *iosPluginServer) isOCRAccurate() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accurate
 }
 
 func main() {
@@ -72,11 +104,13 @@ func main() {
 	plugin.StartParentWatchdog(conn)
 
 	srv := &iosPluginServer{
-		conn:     conn,
-		surfaces: map[string]*iosSurface{},
-		snaps:    map[string]*deviceui.SnapshotStore{},
-		fps:      60,
-		accurate: true,
+		conn:       conn,
+		surfaces:   map[string]*iosSurface{},
+		snaps:      map[string]*deviceui.SnapshotStore{},
+		logStreams: map[string]*iossim.LogStream{},
+		simEnv:     map[string]simEnvState{},
+		fps:        60,
+		accurate:   true,
 	}
 	srv.registerHandlers()
 
@@ -91,6 +125,7 @@ func main() {
 	conn.StartLoop()
 	<-conn.Done()
 	srv.closeAllSurfaces()
+	srv.stopAllLogStreams()
 }
 
 func (s *iosPluginServer) registerHandlers() {
@@ -100,6 +135,7 @@ func (s *iosPluginServer) registerHandlers() {
 	s.conn.Handle("device.list", s.handleDeviceList)
 	s.conn.Handle("device.boot", s.handleDeviceBoot)
 	s.conn.Handle("device.shutdown", s.handleDeviceShutdown)
+	s.conn.Handle("device.tool", s.handleDeviceTool)
 	s.conn.Handle("surface.open", s.handleSurfaceOpen)
 	s.conn.Handle("surface.close", s.handleSurfaceClose)
 	s.conn.Handle("surface.input", s.handleSurfaceInput)
@@ -109,6 +145,7 @@ func (s *iosPluginServer) registerHandlers() {
 	s.conn.OnEvent(func(event string, _ json.RawMessage) {
 		if event == "surface.stopAllStreams" {
 			s.closeAllSurfaces()
+			s.stopAllLogStreams()
 		}
 	})
 }
@@ -132,6 +169,7 @@ func (s *iosPluginServer) handleInit(_ context.Context, raw json.RawMessage) (an
 
 func (s *iosPluginServer) handleShutdown(_ context.Context, _ json.RawMessage) (any, error) {
 	s.closeAllSurfaces()
+	s.stopAllLogStreams()
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		os.Exit(0)
@@ -232,11 +270,17 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 	}
 	s.mu.Unlock()
 
+	surfCtx, surfCancel := context.WithCancel(context.Background())
+	media := devicemedia.New(surfCtx, nil)
 	surf := &iosSurface{
-		id:     sid,
-		udid:   p.DeviceID,
-		ring:   ring,
-		shmGen: 1,
+		id:            sid,
+		udid:          p.DeviceID,
+		ring:          ring,
+		shmGen:        1,
+		media:         media,
+		ctx:           surfCtx,
+		cancel:        surfCancel,
+		clipboardMode: "bidirectional",
 	}
 
 	sess, err := iossim.OpenSession(ctx, tc, p.DeviceID, iossim.SessionOptions{
@@ -250,11 +294,15 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 			if w <= 0 || h <= 0 {
 				return
 			}
+			nowNs := time.Now().UnixNano()
 			surf.frameMu.Lock()
 			surf.lastW, surf.lastH = w, h
 			surf.lastFrame = img
 			surf.frameMu.Unlock()
-			seq, werr := ring.WriteRGBA(w, h, 0, time.Now().UnixNano(), img.Pix)
+			surf.frameCount.Add(1)
+			media.Frame(img, nowNs/1000)
+
+			seq, werr := ring.WriteRGBA(w, h, 0, nowNs, img.Pix)
 			if werr != nil {
 				return
 			}
@@ -268,6 +316,8 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 		},
 	})
 	if err != nil {
+		media.Close()
+		surfCancel()
 		_ = ring.Close()
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
@@ -277,17 +327,25 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 	s.surfaces[sid] = surf
 	s.mu.Unlock()
 
+	go s.runSurfaceTelemetry(surf)
+
 	return plugin.SurfaceOpenResult{
-		SessionID: sid,
-		SHMGen:    surf.shmGen,
+		SessionID:     sid,
+		SHMGen:        surf.shmGen,
+		ToolbarLayout: "right",
+		EncoderName:   "IOSurface",
+		ClipboardMode: surf.clipboardMode,
 		Toolbar: []plugin.ToolbarItem{
-			{ID: "home", Title: "Home", Icon: "home", Group: "primary"},
+			{ID: "home", Title: "Home", Icon: "home", Group: "nav"},
+			{ID: "screenshot", Title: "Screenshot", Icon: "camera", Group: "primary"},
+			{ID: "record", Title: "Record", Icon: "record", Group: "primary"},
 			{ID: "lock", Title: "Lock", Icon: "lock", Group: "primary"},
 			{ID: "rotate", Title: "Rotate", Icon: "rotate", Group: "primary"},
-			{ID: "screenshot", Title: "Screenshot", Icon: "camera", Group: "primary"},
+			{ID: "apps", Title: "Apps", ToolKind: "apps", Group: "overflow"},
+			{ID: "logs", Title: "Live Logs", ToolKind: "logs", Group: "overflow"},
+			{ID: "sim_env", Title: "Test Environment", ToolKind: "sim_env", Group: "overflow"},
+			{ID: "clipboard", Title: "Clipboard", Group: "overflow"},
 			{ID: "shake", Title: "Shake", Group: "overflow"},
-			{ID: "biometrics.match", Title: "Biometrics Match", Group: "overflow"},
-			{ID: "biometrics.fail", Title: "Biometrics Fail", Group: "overflow"},
 		},
 		Drop: plugin.SurfaceDropSpec{
 			Enabled:    true,
@@ -296,6 +354,96 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 		SupportsPinch:     true,
 		SupportsClipboard: true,
 	}, nil
+}
+
+func (s *iosPluginServer) runSurfaceTelemetry(surf *iosSurface) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var prevFrames uint64
+	var ticks int
+	prevTime := time.Now()
+	for {
+		select {
+		case <-surf.ctx.Done():
+			return
+		case noticeErr := <-surf.media.Notices():
+			if noticeErr != nil {
+				s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+					st.StatusMessage = noticeErr.Error()
+				})
+			}
+		case now := <-ticker.C:
+			ticks++
+			curFrames := surf.frameCount.Load()
+			dt := now.Sub(prevTime).Seconds()
+			var fps float64
+			if dt > 0 {
+				fps = float64(curFrames-prevFrames) / dt
+			}
+			prevFrames = curFrames
+			prevTime = now
+
+			surf.frameMu.RLock()
+			w, h := surf.lastW, surf.lastH
+			surf.frameMu.RUnlock()
+			_, rec := surf.media.Status()
+			recSec := surf.media.RecordingElapsedSec()
+
+			var clipText string
+			var clipSeq uint64
+			// 在 bidirectional / receive 模式下每 2 秒低频检查模拟器剪贴板变动并同步回 Mac（4s 回声抑制）。
+			if ticks%2 == 0 {
+				surf.stateMu.Lock()
+				mode := surf.clipboardMode
+				sentAt := surf.lastClipSentAt
+				prevClip := surf.lastClipText
+				surf.stateMu.Unlock()
+				if (mode == "bidirectional" || mode == "receive") && (sentAt.IsZero() || now.Sub(sentAt) >= 4*time.Second) {
+					if tc, err := iossim.DiscoverToolchain(""); err == nil {
+						pctx, pcancel := context.WithTimeout(surf.ctx, 800*time.Millisecond)
+						txt, rerr := tc.ReadPasteboard(pctx, surf.udid)
+						pcancel()
+						if rerr == nil && txt != "" && txt != prevClip {
+							surf.stateMu.Lock()
+							surf.lastClipText = txt
+							surf.clipboardSeq++
+							clipText = txt
+							clipSeq = surf.clipboardSeq
+							surf.stateMu.Unlock()
+						}
+					}
+				}
+			}
+
+			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+				st.FPS = &fps
+				st.Width = w
+				st.Height = h
+				st.Recording = &rec
+				st.RecordingElapsedSec = recSec
+				if clipSeq > 0 {
+					st.ClipboardText = clipText
+					st.ClipboardSeq = clipSeq
+				}
+			})
+		}
+	}
+}
+
+func (s *iosPluginServer) pushSurfaceState(surf *iosSurface, fill func(*plugin.SurfaceState)) {
+	surf.stateMu.Lock()
+	clipMode := surf.clipboardMode
+	surf.stateMu.Unlock()
+	st := plugin.SurfaceState{
+		SessionID:     surf.id,
+		Ready:         true,
+		EncoderName:   "IOSurface",
+		ClipboardMode: clipMode,
+	}
+	if fill != nil {
+		fill(&st)
+	}
+	_ = s.conn.Notify("surface.state", st)
 }
 
 func (s *iosPluginServer) handleSurfaceClose(_ context.Context, raw json.RawMessage) (any, error) {
@@ -387,18 +535,49 @@ func (s *iosPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMe
 		}
 
 	case "paste":
-		if in.Text != "" {
-			if err := surf.sess.PasteText(ctx, in.Text); err != nil {
-				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-			}
+		if in.Text == "" {
+			return map[string]bool{"ok": true}, nil
 		}
+		// 宿主在 Mac 剪贴板变动时会静默发送 Action="sync_only"，此时仅同步剪贴板绝不触发 Cmd+V。
+		if in.Action == "sync_only" {
+			surf.stateMu.Lock()
+			mode := surf.clipboardMode
+			surf.stateMu.Unlock()
+			if mode != "bidirectional" && mode != "send" {
+				return map[string]bool{"ok": true}, nil
+			}
+			tc, err := iossim.DiscoverToolchain("")
+			if err == nil && tc.CopyPasteboard(ctx, surf.udid, in.Text) == nil {
+				surf.stateMu.Lock()
+				surf.lastClipText = in.Text
+				surf.lastClipSentAt = time.Now()
+				surf.stateMu.Unlock()
+			}
+			return map[string]bool{"ok": true}, nil
+		}
+		if err := surf.sess.PasteText(ctx, in.Text); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		surf.stateMu.Lock()
+		surf.lastClipText = in.Text
+		surf.lastClipSentAt = time.Now()
+		surf.stateMu.Unlock()
 
 	case "key":
 		usage := mapKeyNameToHID(in.Key)
 		if usage == 0 {
 			return map[string]bool{"ok": true}, nil
 		}
-		if err := surf.sess.Key(usage); err != nil {
+		mods := mapHostModsToIOSHID(in.Mods)
+		if len(mods) > 0 {
+			if err := surf.sess.KeyChord(mods, usage); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			// 剪切快捷键（Cmd/Ctrl+X）后主动同步模拟器剪贴板回 Mac。
+			if strings.EqualFold(in.Key, "x") && in.Mods&(hostModCtrl|hostModSuper) != 0 {
+				go s.pullPasteboardIfReceive(surf)
+			}
+		} else if err := surf.sess.Key(usage); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 
@@ -407,12 +586,52 @@ func (s *iosPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMe
 		if err != nil {
 			return nil, &plugin.RPCError{Code: "unavailable", Message: err.Error()}
 		}
+		var apps, mediaPaths, certs []string
 		for _, p := range in.Paths {
-			if strings.HasSuffix(strings.ToLower(p), ".app") {
-				if err := tc.Install(ctx, surf.udid, p); err != nil {
-					return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-				}
+			ext := strings.ToLower(filepath.Ext(p))
+			switch ext {
+			case ".app":
+				apps = append(apps, p)
+			case ".png", ".jpg", ".jpeg", ".heic", ".gif", ".webp", ".mov", ".mp4", ".m4v", ".vcf":
+				mediaPaths = append(mediaPaths, p)
+			case ".cer", ".crt", ".pem", ".der":
+				certs = append(certs, p)
 			}
+		}
+		if len(apps) == 0 && len(mediaPaths) == 0 && len(certs) == 0 {
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "drop a .app bundle, photo/video, or root certificate"}
+		}
+		for _, p := range apps {
+			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+				st.BusyMessage = fmt.Sprintf("Installing %s…", filepath.Base(p))
+				st.BusyProgress = -1
+			})
+			err := tc.Install(ctx, surf.udid, p)
+			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+				st.BusyMessage = ""
+				if err == nil {
+					st.StatusMessage = fmt.Sprintf("Installed %s", filepath.Base(p))
+				}
+			})
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+		}
+		if len(mediaPaths) > 0 {
+			if err := tc.AddMedia(ctx, surf.udid, mediaPaths...); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+				st.StatusMessage = fmt.Sprintf("Added %d media item(s) to Photos", len(mediaPaths))
+			})
+		}
+		for _, c := range certs {
+			if err := tc.AddRootCert(ctx, surf.udid, c); err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+				st.StatusMessage = fmt.Sprintf("Trusted root certificate %s", filepath.Base(c))
+			})
 		}
 	}
 	return map[string]bool{"ok": true}, nil
@@ -420,8 +639,9 @@ func (s *iosPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMe
 
 func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		SessionID string `json:"sessionId"`
-		ActionID  string `json:"actionId"`
+		SessionID string          `json:"sessionId"`
+		ActionID  string          `json:"actionId"`
+		Payload   json.RawMessage `json:"payload,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
@@ -444,6 +664,10 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 		return map[string]bool{"ok": true}, tc.Biometrics(ctx, surf.udid, true)
 	case "biometrics.fail":
 		return map[string]bool{"ok": true}, tc.Biometrics(ctx, surf.udid, false)
+	case "clipboard":
+		return s.handleClipboardAction(ctx, tc, surf, p.Payload)
+	case "record":
+		return s.handleRecordAction(surf)
 	case "screenshot":
 		surf.frameMu.RLock()
 		img := surf.lastFrame
@@ -471,6 +695,129 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 		}, nil
 	default:
 		return nil, &plugin.RPCError{Code: "bad_request", Message: fmt.Sprintf("unknown action %q", p.ActionID)}
+	}
+}
+
+func (s *iosPluginServer) handleRecordAction(surf *iosSurface) (any, error) {
+	_, recording := surf.media.Status()
+	if recording {
+		surf.stateMu.Lock()
+		outPath := surf.recordPath
+		surf.recordPath = ""
+		surf.stateMu.Unlock()
+		if err := surf.media.StopRecording(); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		rec := false
+		s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+			st.Recording = &rec
+			st.RecordingElapsedSec = 0
+		})
+		surf.frameMu.RLock()
+		w, h := surf.lastW, surf.lastH
+		surf.frameMu.RUnlock()
+		return plugin.CaptureResult{
+			SessionID: surf.id,
+			Kind:      "recording",
+			Path:      outPath,
+			Width:     w,
+			Height:    h,
+		}, nil
+	}
+
+	homeDir, _ := os.UserHomeDir()
+	outDir := filepath.Join(homeDir, "Downloads", "Posse")
+	_ = os.MkdirAll(outDir, 0o755)
+	outPath := filepath.Join(outDir, fmt.Sprintf("iOS-%s.mov", time.Now().Format("20060102-150405")))
+	if err := surf.media.StartRecording(outPath); err != nil {
+		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+	}
+	surf.stateMu.Lock()
+	surf.recordPath = outPath
+	surf.stateMu.Unlock()
+	rec := true
+	s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+		st.Recording = &rec
+		st.RecordingElapsedSec = 0
+	})
+	return map[string]any{"recording": true}, nil
+}
+
+func (s *iosPluginServer) pullPasteboardIfReceive(surf *iosSurface) {
+	surf.stateMu.Lock()
+	mode := surf.clipboardMode
+	surf.stateMu.Unlock()
+	if mode != "bidirectional" && mode != "receive" {
+		return
+	}
+	select {
+	case <-surf.ctx.Done():
+		return
+	case <-time.After(140 * time.Millisecond):
+	}
+	tc, err := iossim.DiscoverToolchain("")
+	if err != nil {
+		return
+	}
+	pctx, pcancel := context.WithTimeout(surf.ctx, 1200*time.Millisecond)
+	defer pcancel()
+	text, err := tc.ReadPasteboard(pctx, surf.udid)
+	if err != nil || text == "" {
+		return
+	}
+	surf.stateMu.Lock()
+	if text == surf.lastClipText {
+		surf.stateMu.Unlock()
+		return
+	}
+	surf.lastClipText = text
+	surf.clipboardSeq++
+	seq := surf.clipboardSeq
+	surf.stateMu.Unlock()
+	s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+		st.ClipboardText = text
+		st.ClipboardSeq = seq
+	})
+}
+
+func (s *iosPluginServer) handleClipboardAction(ctx context.Context, tc iossim.Toolchain, surf *iosSurface, raw json.RawMessage) (any, error) {
+	var d struct {
+		Action string `json:"action"`
+		Mode   string `json:"mode"`
+	}
+	_ = json.Unmarshal(raw, &d)
+	switch d.Action {
+	case "set_mode":
+		switch d.Mode {
+		case "bidirectional", "send", "receive", "off":
+			surf.stateMu.Lock()
+			surf.clipboardMode = d.Mode
+			surf.stateMu.Unlock()
+			s.pushSurfaceState(surf, nil)
+		}
+		return map[string]bool{"ok": true}, nil
+	case "copy":
+		// 发送 iOS Cmd+C 后拉回模拟器剪贴板到 Mac。
+		_ = surf.sess.KeyChord([]uint32{hidLeftGUI}, 0x06) // Cmd+C
+		time.Sleep(120 * time.Millisecond)
+		fallthrough
+	case "pull":
+		text, err := tc.ReadPasteboard(ctx, surf.udid)
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		surf.stateMu.Lock()
+		surf.lastClipText = text
+		surf.clipboardSeq++
+		seq := surf.clipboardSeq
+		surf.stateMu.Unlock()
+		s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
+			st.ClipboardText = text
+			st.ClipboardSeq = seq
+		})
+		return map[string]any{"ok": true, "text": text}, nil
+	default:
+		return map[string]bool{"ok": true}, nil
 	}
 }
 
@@ -513,6 +860,24 @@ func resolveBootedSimulator(ctx context.Context, tc iossim.Toolchain, want strin
 		return iossim.Device{}, errors.New("no booted iOS simulator found")
 	}
 	return booted[0], nil
+}
+
+// mapHostModsToIOSHID 将宿主的 Ctrl/Cmd 编辑快捷键统一映射为 iOS Cmd (LeftGUI 0xE3)。
+func mapHostModsToIOSHID(mods uint32) []uint32 {
+	if mods == 0 {
+		return nil
+	}
+	var out []uint32
+	if mods&(hostModCtrl|hostModSuper) != 0 {
+		out = append(out, hidLeftGUI)
+	}
+	if mods&hostModShift != 0 {
+		out = append(out, iossim.HIDKeyLeftShift)
+	}
+	if mods&hostModAlt != 0 {
+		out = append(out, hidLeftAlt)
+	}
+	return out
 }
 
 func mapKeyNameToHID(k string) uint32 {
@@ -559,6 +924,11 @@ func (s *iosPluginServer) closeSurface(id string) {
 	if !ok || surf == nil {
 		return
 	}
+	surf.cancel()
+	s.stopLogStream(surf.udid)
+	if surf.media != nil {
+		_ = surf.media.Close()
+	}
 	if surf.sess != nil {
 		_ = surf.sess.Close()
 	}
@@ -576,6 +946,10 @@ func (s *iosPluginServer) closeAllSurfaces() {
 	}
 	s.mu.Unlock()
 	for _, surf := range list {
+		surf.cancel()
+		if surf.media != nil {
+			_ = surf.media.Close()
+		}
 		if surf.sess != nil {
 			_ = surf.sess.Close()
 		}

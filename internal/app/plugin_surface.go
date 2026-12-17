@@ -1274,6 +1274,9 @@ func (a *app) closePluginSurface(sess *pluginSurfaceSession) {
 	}
 	st.mu.Unlock()
 
+	if owner.pluginDev.tool != nil && owner.pluginDev.tool.sess == sess {
+		owner.closePluginToolDialog()
+	}
 	sess.detachedWin = nil
 	sess.closeResources()
 	if detachedSlot != nil && detachedSlot.win != nil && !detachedSlot.closing {
@@ -2866,6 +2869,18 @@ func surfaceToolbarIcon(s *pluginSurfaceSession, it plugin.ToolbarItem) *ui.SVG 
 		return iconBellOutline
 	case "lock", "power":
 		return iconPower
+	case "shake":
+		return iconRefresh
+	case "logs":
+		return iconTerminal
+	case "sim_env":
+		return iconAppearance
+	case "apps":
+		return iconExtensions
+	case "files":
+		return iconFolder
+	case "clipboard":
+		return iconPaste
 	default:
 		return iconPhone
 	}
@@ -2885,7 +2900,7 @@ func surfaceToolbarLabel(m locales.Messages, it plugin.ToolbarItem) string {
 		return m.DeviceRecord()
 	case "screenshot":
 		return m.DeviceControlScreenshot()
-	case "power":
+	case "lock", "power":
 		return m.DeviceControlPower()
 	case "rotate":
 		return m.DeviceControlRotate()
@@ -2905,6 +2920,12 @@ func surfaceToolbarLabel(m locales.Messages, it plugin.ToolbarItem) string {
 		return m.DeviceToolHotspot()
 	case "apps":
 		return m.DeviceToolApps()
+	case "logs":
+		return m.DeviceToolLogs()
+	case "sim_env":
+		return m.DeviceToolSimEnv()
+	case "shake":
+		return m.DeviceControlShake()
 	case "clipboard":
 		return m.DeviceClipboardTitle()
 	case "touch_feedback":

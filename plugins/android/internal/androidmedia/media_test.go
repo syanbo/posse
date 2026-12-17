@@ -3,28 +3,25 @@ package androidmedia
 import (
 	"testing"
 
-	"github.com/egoist/mygo/audio"
 	"posse/plugins/android/internal/androidmirror"
 )
 
-func TestLocalPlaybackVolume(t *testing.T) {
+func TestAndroidMediaWrapper(t *testing.T) {
 	m := New(t.Context(), androidmirror.Client{}, "phone")
 	defer m.Close()
-	if m.volume != 100 {
-		t.Fatal("initial volume is not full")
+	if m.Volume() != 100 {
+		t.Fatalf("initial volume = %d, want 100", m.Volume())
 	}
-	m.SetVolume(-1)
-	if m.volume != 0 || m.player != nil {
-		t.Fatal("volume started playback")
+	m.SetVolume(-5)
+	if m.Volume() != 0 {
+		t.Fatalf("clamped volume = %d, want 0", m.Volume())
 	}
-	m.speaker = newPCMSource()
-	m.player = audio.NewPlayer(m.speaker)
-	global := audio.Volume()
-	for _, v := range []int{140, 35, 0} {
-		m.SetVolume(v)
-		want := min(v, 100)
-		if m.volume != want || m.player.Volume() != float64(want)/100 || audio.Volume() != global {
-			t.Fatalf("volume %d affected the wrong output", v)
-		}
+	m.SetVolume(150)
+	if m.Volume() != 100 {
+		t.Fatalf("clamped volume = %d, want 100", m.Volume())
+	}
+	playing, rec := m.Status()
+	if playing || rec {
+		t.Fatalf("unexpected initial status playing=%v rec=%v", playing, rec)
 	}
 }

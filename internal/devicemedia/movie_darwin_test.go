@@ -1,4 +1,4 @@
-package androidmedia
+package devicemedia
 
 import (
 	"bytes"
@@ -72,6 +72,37 @@ func TestMovieAudioAndRotatedVideo(t *testing.T) {
 	}
 }
 
+func TestMovieVideoOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "video-only.mov")
+	m := New(t.Context(), nil)
+	defer m.Close()
+	f := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	for i := 0; i < len(f.Pix); i += 4 {
+		f.Pix[i+2] = 255
+		f.Pix[i+3] = 255
+	}
+	m.Frame(f, 0)
+	if err := m.StartRecording(path); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 5; i++ {
+		time.Sleep(15 * time.Millisecond)
+		m.Frame(f, int64(i)*15000)
+	}
+	if err := m.StopRecording(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tag := range []string{"moov", "mdat", "avc1"} {
+		if !bytes.Contains(data, []byte(tag)) {
+			t.Fatalf("video-only movie lacks %s", tag)
+		}
+	}
+}
+
 func TestPCMScale(t *testing.T) {
 	s := newPCMSource()
 	defer s.close()
@@ -112,7 +143,7 @@ func TestChangedRecordingTargetIsPreserved(t *testing.T) {
 		if err != nil || string(content) != "changed" {
 			t.Fatal("replaced an unrelated target")
 		}
-		alts, err := filepath.Glob(filepath.Join(dir, "Android-recording-*.mov"))
+		alts, err := filepath.Glob(filepath.Join(dir, "device-recording-*.mov"))
 		if err != nil || len(alts) != 1 {
 			t.Fatal("recording was not retained")
 		}

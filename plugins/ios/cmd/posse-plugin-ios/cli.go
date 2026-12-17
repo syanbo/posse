@@ -105,28 +105,67 @@ func (s *iosPluginServer) withIOSSession(ctx context.Context, tc iossim.Toolchai
 }
 
 func (s *iosPluginServer) observeIOS(ctx context.Context, tc iossim.Toolchain, udid string, useOCR bool, opts deviceui.FilterOptions) (deviceui.FilteredObservation, *deviceui.Observation, error) {
+	return s.observeIOSWithPrivacy(ctx, tc, udid, useOCR, false, opts)
+}
+
+// hasFocusedPasswordFieldNow 快速检查当前设备 AX 树中是否存在聚焦中的密码输入框（支持有/无 GUI 投屏会话）。
+func (s *iosPluginServer) hasFocusedPasswordFieldNow(ctx context.Context, tc iossim.Toolchain, udid string) (*deviceui.Observation, bool) {
+	var axObs *deviceui.Observation
+	var err error
+	if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
+		axObs, err = surf.sess.Observe(ctx)
+	} else {
+		axObs, err = iossim.ObserveHeadless(ctx, tc, udid)
+	}
+	if err != nil || axObs == nil {
+		return nil, false
+	}
+	return axObs, iossim.HasFocusedPasswordField(axObs)
+}
+
+// observeIOSWithPrivacy 执行无障碍树与 Vision OCR 采集：
+// 1) 当 skipOCR 为 true 或无障碍树中存在聚焦中的密码框时，强制熔断 OCR 防止明文密码泄露（无论是否有 GUI 会话）；
+// 2) 当未显式指定 --ocr 且无障碍树节点稀少（如 Flutter/Unity/自绘 Canvas）时，自动融合 OCR 补齐可点击文字。
+func (s *iosPluginServer) observeIOSWithPrivacy(ctx context.Context, tc iossim.Toolchain, udid string, useOCR, skipOCR bool, opts deviceui.FilterOptions) (deviceui.FilteredObservation, *deviceui.Observation, error) {
 	var obs *deviceui.Observation
 	var err error
-	if useOCR {
+	accurate := s.isOCRAccurate()
+	captureOCR := func() (*deviceui.Observation, error) {
 		tmpPath := filepath.Join(os.TempDir(), fmt.Sprintf("posse-ios-ocr-%d.png", time.Now().UnixNano()))
 		defer os.Remove(tmpPath)
 		if err := tc.Screenshot(ctx, udid, tmpPath); err != nil {
-			return deviceui.FilteredObservation{}, nil, err
+			return nil, err
 		}
 		f, err := os.Open(tmpPath)
 		if err != nil {
-			return deviceui.FilteredObservation{}, nil, err
+			return nil, err
 		}
 		cfg, _, derr := image.DecodeConfig(f)
 		f.Close()
 		if derr != nil {
-			return deviceui.FilteredObservation{}, nil, derr
+			return nil, derr
 		}
-		boxes, err := ocr.RecognizeFile(ctx, tmpPath, ocr.Options{Accurate: s.accurate})
+		boxes, err := ocr.RecognizeFile(ctx, tmpPath, ocr.Options{Accurate: accurate})
 		if err != nil {
-			return deviceui.FilteredObservation{}, nil, err
+			return nil, err
 		}
-		obs = ocr.ToObservation(boxes, cfg.Width, cfg.Height, "ocr")
+		return ocr.ToObservation(boxes, cfg.Width, cfg.Height, "ocr"), nil
+	}
+
+	if useOCR {
+		// 即使显式传了 --ocr，如果检测到聚焦密码框（含无头 CLI）或刚向密码框填充过，仍强制熔断 OCR。
+		if skipOCR {
+			return deviceui.FilteredObservation{}, nil, errors.New("OCR suppressed for password input")
+		}
+		if axObs, focusedPW := s.hasFocusedPasswordFieldNow(ctx, tc, udid); focusedPW {
+			obs = axObs
+		}
+		if obs == nil {
+			obs, err = captureOCR()
+			if err != nil {
+				return deviceui.FilteredObservation{}, nil, err
+			}
+		}
 	} else {
 		if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
 			obs, err = surf.sess.Observe(ctx)
@@ -136,6 +175,11 @@ func (s *iosPluginServer) observeIOS(ctx context.Context, tc iossim.Toolchain, u
 		if err != nil {
 			return deviceui.FilteredObservation{}, nil, err
 		}
+		if !skipOCR && !iossim.HasFocusedPasswordField(obs) && len(obs.Nodes) < 3 {
+			if ocrObs, oerr := captureOCR(); oerr == nil && ocrObs != nil && len(ocrObs.Nodes) > 0 {
+				obs = mergeAXAndOCRObservation(obs, ocrObs)
+			}
+		}
 	}
 	s.snapshotStore(udid).Save(obs, 0)
 	filtered, err := deviceui.Filter(obs, opts)
@@ -143,6 +187,85 @@ func (s *iosPluginServer) observeIOS(ctx context.Context, tc iossim.Toolchain, u
 		return deviceui.FilteredObservation{}, nil, err
 	}
 	return filtered, obs, nil
+}
+
+// mergeAXAndOCRObservation 在 AX 节点稀少时将不重叠的 OCR 文字节点同时补充进 Nodes 与 AllNodes 并重新编号，
+// 确保 wait --present / --absent（遍历 AllNodes）与 observe/tap（遍历 Nodes）口径一致。
+func mergeAXAndOCRObservation(ax, ocrObs *deviceui.Observation) *deviceui.Observation {
+	if ax == nil {
+		return ocrObs
+	}
+	if ocrObs == nil || len(ocrObs.Nodes) == 0 {
+		return ax
+	}
+	merged := *ax
+	merged.Source = ax.Source + "+ocr"
+	if merged.Width <= 0 {
+		merged.Width = ocrObs.Width
+	}
+	if merged.Height <= 0 {
+		merged.Height = ocrObs.Height
+	}
+	nodes := make([]deviceui.Node, 0, len(ax.Nodes)+len(ocrObs.Nodes))
+	nodes = append(nodes, ax.Nodes...)
+	allNodes := make([]deviceui.Node, 0, len(ax.AllNodes)+len(ocrObs.Nodes))
+	if len(ax.AllNodes) > 0 {
+		allNodes = append(allNodes, ax.AllNodes...)
+	} else {
+		allNodes = append(allNodes, ax.Nodes...)
+	}
+	for _, cand := range ocrObs.Nodes {
+		c := cand.Bounds.Center()
+		dup := false
+		for _, exist := range ax.Nodes {
+			if c.X >= exist.Bounds.Left && c.X <= exist.Bounds.Right &&
+				c.Y >= exist.Bounds.Top && c.Y <= exist.Bounds.Bottom {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			nodes = append(nodes, cand)
+			allNodes = append(allNodes, cand)
+		}
+	}
+	for i := range nodes {
+		nodes[i].Ref = fmt.Sprintf("e%d", i+1)
+	}
+	merged.Nodes = nodes
+	merged.AllNodes = allNodes
+	return &merged
+}
+
+func findTextMatchNodes(obs *deviceui.Observation, query string) []deviceui.Node {
+	if obs == nil {
+		return nil
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return nil
+	}
+	var exact, partial []deviceui.Node
+	for _, n := range obs.Nodes {
+		t := strings.ToLower(strings.TrimSpace(n.Text))
+		l := strings.ToLower(strings.TrimSpace(n.Label))
+		if t == q || l == q {
+			exact = append(exact, n)
+		} else if (t != "" && strings.Contains(t, q)) || (l != "" && strings.Contains(l, q)) {
+			partial = append(partial, n)
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	return partial
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func isIOSElementRef(s string) bool {
@@ -392,7 +515,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		clean = append(clean, a)
 	}
 	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
-		fmt.Fprintln(out, "Usage: posse ios <guide|devices|observe|screenshot|tap|swipe|fill|key|wait|batch|boot|shutdown|install|launch|stop|open-url|sim|logs> [options]")
+		fmt.Fprintln(out, "Usage: posse ios <guide|devices|observe|screenshot|tap|tap-text|swipe|fill|key|wait|batch|boot|shutdown|install|uninstall|launch|stop|open-url|sim|logs> [options]")
 		return 0
 	}
 	sub := clean[0]
@@ -444,6 +567,19 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		return nil
 	}
 
+	postObserveSafe := func(udid string, useOCR, noObserve, skipOCR bool) any {
+		if noObserve || ctx.Err() != nil {
+			return nil
+		}
+		if err := sleepCtx(ctx, 180*time.Millisecond); err != nil {
+			return nil
+		}
+		if f, _, err := s.observeIOSWithPrivacy(ctx, tc, udid, useOCR && !skipOCR, skipOCR, deviceui.FilterOptions{}); err == nil {
+			return f
+		}
+		return nil
+	}
+
 	switch sub {
 	case "devices":
 		sims, err := tc.ListDevices(ctx)
@@ -479,48 +615,84 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		})
 
 	case "install":
-		if len(rest) < 2 {
-			return fail(errors.New("usage: posse ios install <udid> <app-path>"))
+		udid, pos := parseDeviceAndPosArgs(rest, 2)
+		if len(pos) < 1 {
+			return fail(errors.New("usage: posse ios install [udid] <app-path> [-u UDID]"))
 		}
-		if err := tc.Install(ctx, rest[0], rest[1]); err != nil {
-			return fail(err)
-		}
-		return emit(map[string]bool{"installed": true}, func() {
-			fmt.Fprintf(out, "Installed %s on %s\n", rest[1], rest[0])
-		})
-
-	case "launch":
-		if len(rest) < 2 {
-			return fail(errors.New("usage: posse ios launch <udid> <bundle-id>"))
-		}
-		pid, err := tc.Launch(ctx, rest[0], rest[1], rest[2:]...)
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
 		if err != nil {
 			return fail(err)
 		}
-		return emit(map[string]string{"pid": pid}, func() {
-			fmt.Fprintf(out, "Launched %s (%s)\n", rest[1], pid)
+		if err := tc.Install(ctx, dev.UDID, pos[0]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"installed": true, "udid": dev.UDID}, func() {
+			fmt.Fprintf(out, "Installed %s on %s\n", pos[0], dev.UDID)
+		})
+
+	case "uninstall":
+		udid, pos := parseDeviceAndPosArgs(rest, 2)
+		if len(pos) < 1 {
+			return fail(errors.New("usage: posse ios uninstall [udid] <bundle-id> [-u UDID]"))
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		if err := tc.Uninstall(ctx, dev.UDID, pos[0]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"uninstalled": true, "udid": dev.UDID}, func() {
+			fmt.Fprintf(out, "Uninstalled %s from %s\n", pos[0], dev.UDID)
+		})
+
+	case "launch":
+		udid, pos := parseDeviceAndPosArgs(rest, 2)
+		if len(pos) < 1 {
+			return fail(errors.New("usage: posse ios launch [udid] <bundle-id> [args...] [-u UDID]"))
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		pid, err := tc.Launch(ctx, dev.UDID, pos[0], pos[1:]...)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]string{"pid": pid, "udid": dev.UDID}, func() {
+			fmt.Fprintf(out, "Launched %s (%s)\n", pos[0], pid)
 		})
 
 	case "stop":
-		if len(rest) < 2 {
-			return fail(errors.New("usage: posse ios stop <udid> <bundle-id>"))
+		udid, pos := parseDeviceAndPosArgs(rest, 2)
+		if len(pos) < 1 {
+			return fail(errors.New("usage: posse ios stop [udid] <bundle-id> [-u UDID]"))
 		}
-		if err := tc.Terminate(ctx, rest[0], rest[1]); err != nil {
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
 			return fail(err)
 		}
-		return emit(map[string]bool{"stopped": true}, func() {
-			fmt.Fprintf(out, "Stopped %s on %s\n", rest[1], rest[0])
+		if err := tc.Terminate(ctx, dev.UDID, pos[0]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"stopped": true, "udid": dev.UDID}, func() {
+			fmt.Fprintf(out, "Stopped %s on %s\n", pos[0], dev.UDID)
 		})
 
 	case "open-url":
-		if len(rest) < 2 {
-			return fail(errors.New("usage: posse ios open-url <udid> <url>"))
+		udid, pos := parseDeviceAndPosArgs(rest, 2)
+		if len(pos) < 1 {
+			return fail(errors.New("usage: posse ios open-url [udid] <url> [-u UDID]"))
 		}
-		if err := tc.OpenURL(ctx, rest[0], rest[1]); err != nil {
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
 			return fail(err)
 		}
-		return emit(map[string]bool{"opened": true}, func() {
-			fmt.Fprintf(out, "Opened %s on %s\n", rest[1], rest[0])
+		if err := tc.OpenURL(ctx, dev.UDID, pos[0]); err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"opened": true, "udid": dev.UDID}, func() {
+			fmt.Fprintf(out, "Opened %s on %s\n", pos[0], dev.UDID)
 		})
 
 	case "observe":
@@ -609,6 +781,97 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}
 		return emit(map[string]any{"udid": dev.UDID, "path": outPath, "annotated": true}, func() {
 			fmt.Fprintln(out, outPath)
+		})
+
+	case "tap-text":
+		var udid string
+		var longPress, doubleTap, useOCR, noObserve bool
+		idx := 0
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "--index":
+				if i+1 < len(rest) {
+					i++
+					idx, _ = strconv.Atoi(rest[i])
+				}
+			case "--long":
+				longPress = true
+			case "--double":
+				doubleTap = true
+			case "--ocr":
+				useOCR = true
+			case "--no-observe":
+				noObserve = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		query := strings.TrimSpace(strings.Join(pos, " "))
+		if query == "" {
+			return fail(errors.New("usage: posse ios tap-text <text> [-u UDID] [--index N] [--ocr] [--long] [--double]"))
+		}
+		dev, err := resolveBootedSimulator(ctx, tc, udid)
+		if err != nil {
+			return fail(err)
+		}
+		effectiveOCR := useOCR
+		_, obs1, err := s.observeIOS(ctx, tc, dev.UDID, effectiveOCR, deviceui.FilterOptions{})
+		if err != nil {
+			return fail(err)
+		}
+		matches := findTextMatchNodes(obs1, query)
+		if len(matches) == 0 && !effectiveOCR && !iossim.HasFocusedPasswordField(obs1) {
+			if _, ocrObs, oerr := s.observeIOS(ctx, tc, dev.UDID, true, deviceui.FilterOptions{}); oerr == nil {
+				obs1 = ocrObs
+				matches = findTextMatchNodes(obs1, query)
+				if len(matches) > 0 {
+					effectiveOCR = true
+				}
+			}
+		}
+		if idx < 0 || idx >= len(matches) {
+			return fail(fmt.Errorf("no element matching %q found", query))
+		}
+		targetNode := matches[idx]
+		pt := targetNode.Bounds.Center()
+		rw, rh := obs1.Width, obs1.Height
+
+		// 双帧防抖核验：120ms 后沿用首帧命中的同源通道（AX 或 OCR）复检一次。
+		if err := sleepCtx(ctx, 120*time.Millisecond); err != nil {
+			return fail(err)
+		}
+		if _, obs2, oerr := s.observeIOS(ctx, tc, dev.UDID, effectiveOCR, deviceui.FilterOptions{}); oerr == nil && obs2 != nil {
+			m2 := findTextMatchNodes(obs2, query)
+			if idx < len(m2) {
+				pt2 := m2[idx].Bounds.Center()
+				if absInt(pt2.X-pt.X) > 24 || absInt(pt2.Y-pt.Y) > 24 {
+					pt = pt2
+					rw, rh = obs2.Width, obs2.Height
+				}
+			}
+		}
+
+		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
+			if rw > 0 && rh > 0 {
+				w, h = rw, rh
+			}
+			return performIOSTap(ctx, sess, pt, w, h, longPress, doubleTap)
+		}); err != nil {
+			return fail(err)
+		}
+		obs := postObserve(dev.UDID, useOCR, noObserve)
+		return emit(map[string]any{"tapped": true, "query": query, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
+			if f, ok := obs.(deviceui.FilteredObservation); ok {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			} else {
+				fmt.Fprintf(out, "Tapped %q at %d,%d\n", query, pt.X, pt.Y)
+			}
 		})
 
 	case "tap":
@@ -754,8 +1017,12 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		var target *image.Point
 		var rw, rh int
 		var text string
+		var targetIsPassword bool
 		switch {
 		case len(pos) >= 2 && isIOSElementRef(pos[0]):
+			if node, _, rerr := s.snapshotStore(dev.UDID).ResolveRef(pos[0], 0); rerr == nil && node.HasTrait("password") {
+				targetIsPassword = true
+			}
 			pt, w, h, _, err := s.resolveIOSPoint(dev.UDID, pos[:1])
 			if err != nil {
 				return fail(err)
@@ -776,6 +1043,11 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		default:
 			text = strings.Join(pos, " ")
 		}
+		if !targetIsPassword {
+			if _, focusedPW := s.hasFocusedPasswordFieldNow(ctx, tc, dev.UDID); focusedPW {
+				targetIsPassword = true
+			}
+		}
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
 			if rw > 0 && rh > 0 {
 				w, h = rw, rh
@@ -784,7 +1056,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev.UDID, useOCR, noObserve)
+		obs := postObserveSafe(dev.UDID, useOCR, noObserve, targetIsPassword)
 		return emit(map[string]any{"filled": true, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -834,7 +1106,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		})
 
 	case "wait":
-		var udid, presentSpec, absentSpec string
+		var udid, presentSpec, absentSpec, absentAfterSpec string
 		var useOCR bool
 		timeout := 10 * time.Second
 		poll := 300 * time.Millisecond
@@ -857,6 +1129,11 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 					i++
 					absentSpec = rest[i]
 				}
+			case "--absent-after-present":
+				if i+1 < len(rest) {
+					i++
+					absentAfterSpec = rest[i]
+				}
 			case "--timeout":
 				if i+1 < len(rest) {
 					i++
@@ -873,13 +1150,27 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				}
 			}
 		}
-		if (presentSpec == "" && absentSpec == "") || (presentSpec != "" && absentSpec != "") {
-			return fail(errors.New("specify exactly one of --present or --absent"))
+		specCount := 0
+		if presentSpec != "" {
+			specCount++
 		}
-		wantPresent := presentSpec != ""
+		if absentSpec != "" {
+			specCount++
+		}
+		if absentAfterSpec != "" {
+			specCount++
+		}
+		if specCount != 1 {
+			return fail(errors.New("specify exactly one of --present, --absent, or --absent-after-present"))
+		}
+		mode := "present"
 		spec := presentSpec
-		if !wantPresent {
+		if absentSpec != "" {
+			mode = "absent"
 			spec = absentSpec
+		} else if absentAfterSpec != "" {
+			mode = "absent_after_present"
+			spec = absentAfterSpec
 		}
 		cond, err := parseIOSWaitCondition(spec)
 		if err != nil {
@@ -890,17 +1181,30 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			return fail(err)
 		}
 		deadline := time.Now().Add(timeout)
+		seenPresent := false
 		for {
 			filtered, obs, err := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{})
 			if err == nil && obs != nil {
-				if wantPresent && deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
-					return emit(map[string]any{"matched": true, "observation": filtered}, func() {
-						fmt.Fprint(out, deviceui.FormatText(filtered))
-					})
-				}
-				if !wantPresent {
+				switch mode {
+				case "present":
+					if deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
+						return emit(map[string]any{"matched": true, "observation": filtered}, func() {
+							fmt.Fprint(out, deviceui.FormatText(filtered))
+						})
+					}
+				case "absent":
 					if abs, ok := deviceui.CheckAbsent(obs, []deviceui.Condition{cond}); abs && ok {
 						return emit(map[string]any{"matched": true, "observation": filtered}, func() {
+							fmt.Fprint(out, deviceui.FormatText(filtered))
+						})
+					}
+				case "absent_after_present":
+					if !seenPresent {
+						if deviceui.CheckPresent(obs, []deviceui.Condition{cond}) {
+							seenPresent = true
+						}
+					} else if abs, ok := deviceui.CheckAbsent(obs, []deviceui.Condition{cond}); abs && ok {
+						return emit(map[string]any{"matched": true, "seenPresent": true, "observation": filtered}, func() {
 							fmt.Fprint(out, deviceui.FormatText(filtered))
 						})
 					}
@@ -952,6 +1256,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err != nil {
 			return fail(err)
 		}
+		anyPasswordFilled := false
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
 			for idx, st := range steps {
 				if err := ctx.Err(); err != nil {
@@ -996,14 +1301,24 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 						if err != nil {
 							return fmt.Errorf("step %d (fill): %w", idx, err)
 						}
+						if node.HasTrait("password") {
+							anyPasswordFilled = true
+						}
 						pt := node.Bounds.Center()
 						target = &pt
 						if sz.X > 0 && sz.Y > 0 {
 							tw, th = sz.X, sz.Y
 						}
-					} else if st.X > 0 || st.Y > 0 {
-						pt := image.Pt(st.X, st.Y)
-						target = &pt
+					} else {
+						if st.X > 0 || st.Y > 0 {
+							pt := image.Pt(st.X, st.Y)
+							target = &pt
+						}
+						if !anyPasswordFilled {
+							if _, focusedPW := s.hasFocusedPasswordFieldNow(ctx, tc, dev.UDID); focusedPW {
+								anyPasswordFilled = true
+							}
+						}
 					}
 					if err := performIOSFill(ctx, sess, target, tw, th, st.Text, st.Clear, st.Enter); err != nil {
 						return fmt.Errorf("step %d (fill): %w", idx, err)
@@ -1039,7 +1354,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 						if err := ctx.Err(); err != nil {
 							return err
 						}
-						_, obs, err := s.observeIOS(ctx, tc, dev.UDID, useOCR, deviceui.FilterOptions{})
+						_, obs, err := s.observeIOSWithPrivacy(ctx, tc, dev.UDID, useOCR && !anyPasswordFilled, anyPasswordFilled, deviceui.FilterOptions{})
 						if err != nil && ctx.Err() != nil {
 							return ctx.Err()
 						}
@@ -1071,7 +1386,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev.UDID, useOCR, noObserve)
+		obs := postObserveSafe(dev.UDID, useOCR, noObserve, anyPasswordFilled)
 		return emit(map[string]any{"steps": len(steps), "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -1092,7 +1407,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			pos = append(pos, rest[i])
 		}
 		if len(pos) == 0 {
-			return fail(errors.New("usage: posse ios sim <rotate|shake|biometrics|appearance|location|privacy> [args...] [-u UDID]"))
+			return fail(errors.New("usage: posse ios sim <rotate|shake|biometrics|appearance|location|privacy|status-bar|cert|addmedia|container> [args...] [-u UDID]"))
 		}
 		dev, err := resolveBootedSimulator(ctx, tc, udid)
 		if err != nil {
@@ -1112,9 +1427,15 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				return fail(err)
 			}
 		case "biometrics":
-			match := len(pos) < 2 || pos[1] != "fail"
-			if err := tc.Biometrics(ctx, dev.UDID, match); err != nil {
-				return fail(err)
+			if len(pos) > 1 && (pos[1] == "enroll" || pos[1] == "unenroll") {
+				if err := tc.BiometricsEnroll(ctx, dev.UDID, pos[1] == "enroll"); err != nil {
+					return fail(err)
+				}
+			} else {
+				match := len(pos) < 2 || pos[1] != "fail"
+				if err := tc.Biometrics(ctx, dev.UDID, match); err != nil {
+					return fail(err)
+				}
 			}
 		case "appearance":
 			if len(pos) < 2 {
@@ -1141,12 +1462,61 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				return fail(errors.New("usage: posse ios sim location <lat> <lon> | clear"))
 			}
 		case "privacy":
-			if len(pos) < 4 {
-				return fail(errors.New("usage: posse ios sim privacy <grant|revoke|reset> <service> <bundle-id>"))
+			if len(pos) < 3 {
+				return fail(errors.New("usage: posse ios sim privacy <grant|revoke|reset> <service> [bundle-id]"))
 			}
-			if err := tc.Privacy(ctx, dev.UDID, pos[1], pos[2], pos[3]); err != nil {
+			bundle := ""
+			if len(pos) >= 4 {
+				bundle = pos[3]
+			}
+			if err := tc.Privacy(ctx, dev.UDID, pos[1], pos[2], bundle); err != nil {
 				return fail(err)
 			}
+		case "status-bar":
+			if len(pos) >= 2 && pos[1] == "clear" {
+				if err := tc.StatusBarClear(ctx, dev.UDID); err != nil {
+					return fail(err)
+				}
+			} else {
+				if err := tc.StatusBarOverride(ctx, dev.UDID,
+					"--time", "9:41",
+					"--batteryState", "charged",
+					"--batteryLevel", "100",
+					"--wifiBars", "3",
+					"--cellularBars", "4",
+				); err != nil {
+					return fail(err)
+				}
+			}
+		case "cert":
+			if len(pos) < 2 {
+				return fail(errors.New("usage: posse ios sim cert <root-cert-path>"))
+			}
+			if err := tc.AddRootCert(ctx, dev.UDID, pos[1]); err != nil {
+				return fail(err)
+			}
+		case "addmedia":
+			if len(pos) < 2 {
+				return fail(errors.New("usage: posse ios sim addmedia <path...>"))
+			}
+			if err := tc.AddMedia(ctx, dev.UDID, pos[1:]...); err != nil {
+				return fail(err)
+			}
+		case "container":
+			if len(pos) < 2 {
+				return fail(errors.New("usage: posse ios sim container <bundle-id> [data|app|groups]"))
+			}
+			kind := "data"
+			if len(pos) >= 3 {
+				kind = pos[2]
+			}
+			dir, err := tc.AppContainer(ctx, dev.UDID, pos[1], kind)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(map[string]any{"udid": dev.UDID, "bundleId": pos[1], "container": kind, "path": dir}, func() {
+				fmt.Fprintln(out, dir)
+			})
 		default:
 			return fail(fmt.Errorf("unknown sim action %q", pos[0]))
 		}
@@ -1196,6 +1566,31 @@ func parseObserveArgs(args []string) (udid string, useOCR bool, query string, li
 		}
 	}
 	return udid, useOCR, query, limit
+}
+
+func parseDeviceAndPosArgs(args []string, legacyMinWithUDID int) (udid string, pos []string) {
+	for i := 0; i < len(args); i++ {
+		if (args[i] == "-u" || args[i] == "--udid") && i+1 < len(args) {
+			i++
+			udid = args[i]
+			continue
+		}
+		if strings.HasPrefix(args[i], "-u=") {
+			udid = strings.TrimPrefix(args[i], "-u=")
+			continue
+		}
+		if strings.HasPrefix(args[i], "--udid=") {
+			udid = strings.TrimPrefix(args[i], "--udid=")
+			continue
+		}
+		pos = append(pos, args[i])
+	}
+	// 兼容旧式 `<udid> <arg>` 位置写法：仅当未传 -u 且首个位置参数形似 UDID（无路径/URL/点号）时提取为 udid。
+	if udid == "" && len(pos) >= legacyMinWithUDID && len(pos[0]) >= 24 && strings.Contains(pos[0], "-") && !strings.ContainsAny(pos[0], "/:\\.") {
+		udid = pos[0]
+		pos = pos[1:]
+	}
+	return udid, pos
 }
 
 func parseScreenshotArgs(args []string) (udid, outPath string) {

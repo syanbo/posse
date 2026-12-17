@@ -8,16 +8,17 @@ All commands execute directly when a local simulator is booted (no interactive a
 
 ```bash
 posse ios devices                                         # list available iOS simulators
-posse ios sim boot <udid>                                 # boot a simulator if needed
-posse ios install ./build/MyApp.app                       # install .app bundle
+posse ios boot <udid>                                     # boot a simulator if needed
+posse ios install ./build/MyApp.app                       # install .app bundle on booted simulator (or pass -u <udid>)
 posse ios launch com.example.myapp                        # launch app
 posse ios open-url "myapp://detail/42"                    # jump directly via deep link
-posse ios observe                                         # compact UI tree with [e1]..[eN] refs
+posse ios observe                                         # compact UI tree with [e1]..[eN] refs (auto-merges OCR when AX is sparse)
 posse ios observe --ocr                                   # local Vision OCR fallback for canvas/Flutter/games
 posse ios tap e4                                          # tap e4 and return fresh UI tree
+posse ios tap-text "Continue"                             # find text (AX/OCR), verify 2 frames, and tap
 posse ios fill e1 "search text" --enter                   # focus, paste UTF-8 text, press Enter
 posse ios wait --present text="Results" --timeout 8s      # poll UI tree until condition matches
-posse ios wait --ocr-present "Success" --timeout 8s       # poll local Vision OCR until text appears
+posse ios wait --absent-after-present "Loading"           # wait until transient spinner appears and disappears
 posse ios screenshot --annotate                           # visual fallback with [eN] boxes
 ```
 
@@ -29,17 +30,18 @@ posse ios screenshot --annotate                           # visual fallback with
 | `observe [--query Q] [--limit N] [--ocr]` | Read the current UI tree via AXPTranslator (or local Vision OCR with `--ocr`). Prints compact lines with `[eN]` refs and physical `bounds`. |
 | `screenshot [-o path] [--annotate] [--ocr]` | Save the current simulator frame as JPEG to `$TMPDIR` (or `-o`) and print its path and size. `--annotate` overlays `[eN]` boxes. |
 | `tap <eN \| x y> [--long \| --double] [--no-observe]` | Tap an element ref from the latest `observe` or physical pixel coordinates. Returns the updated UI tree by default. |
+| `tap-text <text> [--index N] [--ocr] [--long \| --double] [--no-observe]` | Locate matching text via AX (with OCR fallback), verify stability across two frames, and tap its center. |
 | `swipe <x1 y1 x2 y2 \| up\|down\|left\|right> [--ms 300] [--no-observe]` | Swipe by physical coordinates or screen direction. Returns the updated UI tree by default. |
-| `fill <eN \| x y> <text> [--clear] [--enter] [--no-observe]` | Focus target input, optionally clear it, write UTF-8 text (via AX / pasteboard), and optionally press Enter. |
-| `key <home\|lock\|siri\|side\|volumeUp\|volumeDown\|enter\|del\|tab\|escape> [--no-observe]` | Send an iOS hardware or keyboard key. |
-| `wait [--present C] [--absent C] [--ocr-present T] [--ocr-absent T] [--timeout 10s] [--poll 250ms]` | Poll UI tree and/or local Vision OCR until all conditions match. Exit code 3 on timeout. |
-| `batch [--no-observe]` | Read a JSON array of steps (`tap`, `swipe`, `fill`, `key`, `wait`) from stdin and run sequentially under one control lock. |
-| `install <path>` / `uninstall <bundleId>` | Install a `.app` bundle or uninstall an app. |
-| `launch <bundleId>` / `stop <bundleId>` | Launch or terminate an app on the simulator. |
+| `fill <eN \| x y> <text> [--clear] [--enter] [--no-observe]` | Focus target input, optionally clear it, write UTF-8 text (via AX / pasteboard), and optionally press Enter. Automatically suppresses OCR on password fields. |
+| `key <home\|lock\|enter\|backspace\|tab\|space\|escape\|up\|down\|left\|right> [--no-observe]` | Send an iOS hardware or keyboard key. |
+| `wait [--present C \| --absent C \| --absent-after-present C] [--ocr] [--timeout 10s] [--poll 300ms]` | Poll UI tree (or Vision OCR with `--ocr`) until the condition matches. |
+| `batch [--no-observe]` | Read a JSON array of steps (`tap`, `swipe`, `fill`, `key`, `sleep`, `wait`) from stdin and run sequentially. |
+| `boot <udid>` / `shutdown <udid>` | Boot or shut down a simulator. |
+| `install <path>` / `uninstall <bundleId>` | Install a `.app` bundle or uninstall an app (defaults to booted simulator; accepts `-u <udid>` or legacy `<udid> <arg>`). |
+| `launch <bundleId> [args...]` / `stop <bundleId>` | Launch or terminate an app on the simulator. |
 | `open-url <uri>` | Open a URL or app deep link on the simulator. |
-| `apps` | List installed apps on the simulator. |
-| `logs [--last 30s] [--predicate P] [--lines 100]` | Read recent unified logs from the simulator. |
-| `sim boot\|shutdown\|erase\|appearance\|rotate\|shake\|biometrics\|location\|privacy\|status-bar\|container` | Manage simulator lifecycle, appearance, orientation rotation, shake gesture, Face ID/Touch ID match/fail, simulated GPS, privacy permissions, status bar overrides, and app container paths. |
+| `logs` | Read recent unified logs from the simulator. |
+| `sim rotate\|shake\|biometrics\|appearance\|location\|privacy\|status-bar\|cert\|addmedia\|container` | Manage simulator orientation, shake gesture, Face ID (`enroll\|unenroll\|match\|fail`), appearance, GPS location, privacy permissions, clean status bar, trusted HTTPS root CA certificates (`cert`), media library import (`addmedia`), and app sandbox container paths (`container`). |
 
 ## Rules & Limits
 

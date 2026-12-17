@@ -1,4 +1,4 @@
-package androidmedia
+package devicemedia
 
 import (
 	"errors"
@@ -105,7 +105,7 @@ func (a *movieAPI) settings(items map[string]objc.ID) (objc.ID, error) {
 	for key, value := range items {
 		k := a.lookup(a.av, key)
 		if k == nil || *k == 0 || value == 0 {
-			return 0, errors.New("Android recording format is unavailable")
+			return 0, errors.New("device recording format is unavailable")
 		}
 		d.Send(sel("setObject:forKey:"), value, *k)
 	}
@@ -118,13 +118,13 @@ type nativeMovie struct {
 	format                                  uintptr
 }
 
-func movieErr(rc int32) error { return fmt.Errorf("Android movie encoder error %d", rc) }
+func movieErr(rc int32) error { return fmt.Errorf("device movie encoder error %d", rc) }
 func (m *nativeMovie) failure() error {
 	e := m.writer.Send(sel("error"))
 	if e != 0 {
-		return fmt.Errorf("Android movie writer error %d", int(e.Send(sel("code"))))
+		return fmt.Errorf("device movie writer error %d", int(e.Send(sel("code"))))
 	}
-	return errors.New("could not write Android recording")
+	return errors.New("could not write device recording")
 }
 
 func openMovie(path string, size image.Point, withAudio bool) (movieWriter, error) {
@@ -138,7 +138,7 @@ func openMovie(path string, size image.Point, withAudio bool) (movieWriter, erro
 	var nsErr objc.ID
 	m.writer = klass("AVAssetWriter").Send(sel("alloc")).Send(sel("initWithURL:fileType:error:"), url, ns("com.apple.quicktime-movie"), &nsErr)
 	if m.writer == 0 {
-		return nil, errors.New("could not create Android recording")
+		return nil, errors.New("could not create device recording")
 	}
 	ok := false
 	defer func() {
@@ -223,6 +223,7 @@ func (m *nativeMovie) video(img *image.RGBA, t int64) error {
 	}
 	return nil
 }
+
 func (m *nativeMovie) audio(p []byte, t int64) error {
 	if len(p) == 0 || m.audioInput == 0 {
 		return nil
@@ -253,12 +254,13 @@ func (m *nativeMovie) audio(p []byte, t int64) error {
 	}
 	return nil
 }
+
 func (m *nativeMovie) finish(last *image.RGBA, t int64) error {
 	defer m.pop(m.push())
 	if m.audioInput != 0 {
 		m.audioInput.Send(sel("markAsFinished"))
 	}
-	// 静止屏幕没有新的 scrcpy 帧，用末帧覆盖到点击停止的时刻。
+	// 静止屏幕没有新帧时，用末帧覆盖到点击停止的时刻。
 	if err := m.waitForVideo(); err != nil {
 		return err
 	}
@@ -292,6 +294,7 @@ func (m *nativeMovie) waitForVideo() error {
 	}
 	return nil
 }
+
 func (m *nativeMovie) close() {
 	defer m.pop(m.push())
 	if m.writer != 0 {

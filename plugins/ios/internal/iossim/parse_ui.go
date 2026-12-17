@@ -12,6 +12,7 @@ import (
 // RawAXNode 是从 AXPTranslator 读取的单个 iOS 无障碍节点（逻辑点坐标）。
 type RawAXNode struct {
 	Role       string
+	Subrole    string
 	Label      string
 	Title      string
 	Identifier string
@@ -35,6 +36,11 @@ func BuildObservation(raw []RawAXNode, width, height int, scale float64, foregro
 
 	for _, r := range raw {
 		typ, traits := mapAXRole(r.Role)
+		isPassword := isSecureAXNode(r.Role, r.Subrole)
+		if isPassword {
+			typ = "input"
+			traits = []string{"clickable", "editable", "password"}
+		}
 		if r.Role == "AXApplication" && foreground == "" {
 			if lbl := strings.TrimSpace(r.Label); lbl != "" {
 				foreground = lbl
@@ -63,16 +69,24 @@ func BuildObservation(raw []RawAXNode, width, height int, scale float64, foregro
 		val := strings.TrimSpace(r.Value)
 		ident := strings.TrimSpace(r.Identifier)
 
-		text := title
-		if text == "" {
-			text = val
-		}
-		if text == "" && label != "" {
-			text = label
-			label = ""
-		}
-		if label == text {
-			label = ""
+		var text string
+		if isPassword {
+			// 密码框严禁回传明文或掩码值，仅保留占位标签与 password trait。
+			if label == val {
+				label = ""
+			}
+		} else {
+			text = title
+			if text == "" {
+				text = val
+			}
+			if text == "" && label != "" {
+				text = label
+				label = ""
+			}
+			if label == text {
+				label = ""
+			}
 		}
 
 		if !r.Enabled {
@@ -113,6 +127,31 @@ func BuildObservation(raw []RawAXNode, width, height int, scale float64, foregro
 		Nodes:             meaningful,
 		AllNodes:          all,
 	}
+}
+
+func isSecureAXNode(role, subrole string) bool {
+	if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(subrole), "securetextfield")
+}
+
+// HasFocusedPasswordField 判断当前无障碍树中是否存在聚焦中的密码输入框，用于熔断 Vision OCR 防明文泄露。
+func HasFocusedPasswordField(obs *deviceui.Observation) bool {
+	if obs == nil {
+		return false
+	}
+	for _, n := range obs.AllNodes {
+		if n.HasTrait("password") && n.HasTrait("focused") {
+			return true
+		}
+	}
+	for _, n := range obs.Nodes {
+		if n.HasTrait("password") && n.HasTrait("focused") {
+			return true
+		}
+	}
+	return false
 }
 
 func mapAXRole(role string) (string, []string) {

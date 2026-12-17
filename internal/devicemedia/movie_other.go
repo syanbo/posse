@@ -1,6 +1,6 @@
 //go:build !darwin
 
-package androidmedia
+package devicemedia
 
 import (
 	"errors"
@@ -11,5 +11,5 @@ import (
 func moveNewMovie(src, dst string) error { return os.Link(src, dst) }
 
 func openMovie(string, image.Point, bool) (movieWriter, error) {
-	return nil, errors.New("Android movie recording requires macOS")
+	return nil, errors.New("device movie recording requires macOS")
 }

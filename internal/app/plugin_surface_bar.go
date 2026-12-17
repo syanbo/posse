@@ -942,15 +942,28 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					onClick  func()
 				}
 				var tiles []gridTile
+				handled := map[string]bool{}
 				if hasMore("apps") {
+					installLabel := m.DeviceToolInstallAPK()
+					openOpts := mygo.OpenDialogOptions{Title: installLabel, ButtonLabel: installLabel, Multiple: true}
+					if s.platform == "ios" {
+						installLabel = m.DeviceToolInstallApp()
+						openOpts = mygo.OpenDialogOptions{
+							Title:       installLabel,
+							ButtonLabel: installLabel,
+							Multiple:    true,
+							Filters:     []mygo.FileFilter{{Name: "iOS App", Extensions: []string{"app"}}},
+						}
+					}
 					tiles = append(tiles, gridTile{
-						id: "install", title: m.DeviceToolInstallAPK(), glyph: iconPlus, needConn: true,
+						id: "install", title: installLabel, glyph: iconPlus, needConn: true,
 						onClick: func() {
 							s.morePopOpen = false
 							popSig.Set(false)
-							parent := s.hostWindow(owner)
+							opts := openOpts
+							opts.Parent = s.hostWindow(owner)
 							go func() {
-								paths, err := openDialog(mygo.OpenDialogOptions{Parent: parent, Title: m.DeviceToolInstallAPK(), ButtonLabel: m.DeviceToolInstallAPK(), Multiple: true})
+								paths, err := openDialog(opts)
 								if err != nil || len(paths) == 0 {
 									return
 								}
@@ -962,6 +975,7 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					})
 				}
 				if hasMore("proxy") {
+					handled["proxy"] = true
 					tiles = append(tiles, gridTile{
 						id: "proxy", title: m.DeviceToolProxy(), glyph: iconGlobe,
 						accent: func() bool { s.trackState(); return s.proxyActive }, needConn: true,
@@ -973,6 +987,7 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					})
 				}
 				if hasMore("hotspot") {
+					handled["hotspot"] = true
 					tiles = append(tiles, gridTile{
 						id: "hotspot", title: m.DeviceToolHotspot(), glyph: iconWifi, needConn: true,
 						onClick: func() {
@@ -983,6 +998,7 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					})
 				}
 				if hasMore("apps") {
+					handled["apps"] = true
 					tiles = append(tiles, gridTile{
 						id: "apps", title: m.DeviceToolApps(), glyph: iconExtensions, needConn: true,
 						onClick: func() {
@@ -993,6 +1009,7 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					})
 				}
 				if hasMore("files") {
+					handled["files"] = true
 					tiles = append(tiles, gridTile{
 						id: "files", title: m.DeviceToolFiles(), glyph: iconFolder, needConn: true,
 						onClick: func() {
@@ -1003,6 +1020,7 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					})
 				}
 				if hasMore("clipboard") {
+					handled["clipboard"] = true
 					tiles = append(tiles, gridTile{
 						id: "clipboard", title: m.DeviceClipboardTitle(), glyph: iconPaste,
 						accent: func() bool { s.trackState(); return s.clipboardMode != "" && s.clipboardMode != "off" },
@@ -1013,6 +1031,7 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					})
 				}
 				if hasMore("touch_feedback") {
+					handled["touch_feedback"] = true
 					tiles = append(tiles, gridTile{
 						id: "touch", title: m.DeviceTouchFeedbackTitle(), glyph: iconLocate,
 						accent: func() bool { s.trackState(); return s.touchFeedback || s.showDeviceTouches },
@@ -1023,6 +1042,7 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					})
 				}
 				if hasMore("prefs") {
+					handled["prefs"] = true
 					tiles = append(tiles, gridTile{
 						id: "prefs", title: m.DeviceToolPrefs(), glyph: iconSettings,
 						onClick: func() {
@@ -1033,6 +1053,7 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 					})
 				}
 				if hasMore("reboot") {
+					handled["reboot"] = true
 					tiles = append(tiles, gridTile{
 						id: "reboot", title: m.DeviceRebootAction(), glyph: iconRefresh, needConn: true,
 						onClick: func() {
@@ -1041,6 +1062,28 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 							owner.pluginDev.rebootSess = s
 							owner.pluginDev.rebootWin = s.hostWindow(owner)
 							owner.markDirty()
+						},
+					})
+				}
+				// 动态渲染插件声明的其它 overflow 项（例如 iOS 的实时日志、调试环境、摇一摇等）
+				for _, item := range moreItems {
+					if handled[item.ID] {
+						continue
+					}
+					it := item
+					tiles = append(tiles, gridTile{
+						id:       it.ID,
+						title:    surfaceToolbarLabel(m, it),
+						glyph:    surfaceToolbarIcon(s, it),
+						needConn: true,
+						onClick: func() {
+							s.morePopOpen = false
+							popSig.Set(false)
+							if it.ToolKind != "" {
+								owner.openPluginToolDialog(s, it.ToolKind)
+							} else {
+								owner.invokeSurfaceAction(s, it.ID)
+							}
 						},
 					})
 				}

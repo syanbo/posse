@@ -102,9 +102,9 @@ func TestMessage(t *testing.T) {
 		{"nothing merged:\nworktree b has uncommitted changes; commit them first\nrepository a is on branch dev, not main; switch it before merging",
 			"一个仓库都没有合并：\nworktree b 有未提交的改动，先提交\n仓库 a 在分支 dev 上，不是 main，先切过去再合并"},
 		{"a: worktree removed but branch not found\nb: git failed", "a：worktree 删掉了，但是branch not found\nb: git failed"},
-		{"Android recording target changed; recording saved to /tmp/demo.mov", "录屏目标文件有改动，本次录屏已另存到 /tmp/demo.mov"},
-		{"Android movie writer error 3", "Android 录屏文件写入出错（3）"},
-		{"Android movie encoder error -12903", "Android 录屏编码器出错（-12903）"},
+		{"device recording target changed; recording saved to /tmp/demo.mov", "录屏目标文件有改动，本次录屏已另存到 /tmp/demo.mov"},
+		{"device movie writer error 3", "设备录屏文件写入出错（3）"},
+		{"device movie encoder error -12903", "设备录屏编码器出错（-12903）"},
 	}
 	for _, c := range cases {
 		if got := MessageIn(ZH, c.in); got != c.want {

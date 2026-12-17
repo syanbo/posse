@@ -114,27 +114,34 @@ func TestPluginCLIIsMutatingAndActiveCancel(t *testing.T) {
 		{"throttle", "status", "-s", "SER1"},
 	}
 	for _, args := range readOnly {
-		if mut, _ := pluginCLIIsMutating(args); mut {
+		if mut, _ := pluginCLIIsMutating(plugin.OfficialAndroid, args); mut {
 			t.Fatalf("expected read-only args %v not to be marked mutating", args)
 		}
 	}
 
 	mutating := []struct {
-		args   []string
-		device string
+		pluginID string
+		args     []string
+		device   string
 	}{
-		{[]string{"tap", "-s", "SER1", "100", "200"}, "SER1"},
-		{[]string{"--serial=SER2", "fill", "e1", "hello"}, "SER2"},
-		{[]string{"logcat", "-s", "SER3", "--clear"}, "SER3"},
-		{[]string{"rm", "-s", "SER4", "/sdcard/a.txt"}, "SER4"},
-		{[]string{"throttle", "3g", "-s", "SER5"}, "SER5"},
-		{[]string{"throttle", "--down", "100", "-s", "SER6"}, "SER6"},
-		{[]string{"unknown-write-cmd"}, ""},
+		{plugin.OfficialAndroid, []string{"tap", "-s", "SER1", "100", "200"}, "SER1"},
+		{plugin.OfficialAndroid, []string{"--serial=SER2", "fill", "e1", "hello"}, "SER2"},
+		{plugin.OfficialAndroid, []string{"logcat", "-s", "SER3", "--clear"}, "SER3"},
+		{plugin.OfficialAndroid, []string{"rm", "-s", "SER4", "/sdcard/a.txt"}, "SER4"},
+		{plugin.OfficialAndroid, []string{"throttle", "3g", "-s", "SER5"}, "SER5"},
+		{plugin.OfficialAndroid, []string{"throttle", "--down", "100", "-s", "SER6"}, "SER6"},
+		// Android 单设备省略 -s 时第二参数是 APK 路径/包名，deviceID 必须留空以匹配人工接管取消
+		{plugin.OfficialAndroid, []string{"install", "/tmp/demo.apk"}, ""},
+		{plugin.OfficialAndroid, []string{"launch", "com.example.app"}, ""},
+		{plugin.OfficialIOS, []string{"wait", "-u", "SIM-1", "--present", "Login"}, "SIM-1"},
+		{plugin.OfficialIOS, []string{"install", "B5FE03A4-8473-4725-87ED-3A03895C5F9E", "/tmp/Demo.app"}, "B5FE03A4-8473-4725-87ED-3A03895C5F9E"},
+		{plugin.OfficialIOS, []string{"install", "/tmp/Demo.app"}, ""},
+		{plugin.OfficialIOS, []string{"unknown-write-cmd"}, ""},
 	}
 	for _, tc := range mutating {
-		mut, dev := pluginCLIIsMutating(tc.args)
+		mut, dev := pluginCLIIsMutating(tc.pluginID, tc.args)
 		if !mut || dev != tc.device {
-			t.Fatalf("pluginCLIIsMutating(%v) = (%v, %q), want (true, %q)", tc.args, mut, dev, tc.device)
+			t.Fatalf("pluginCLIIsMutating(%q, %v) = (%v, %q), want (true, %q)", tc.pluginID, tc.args, mut, dev, tc.device)
 		}
 	}
 

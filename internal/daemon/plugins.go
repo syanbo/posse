@@ -412,9 +412,10 @@ func (d *Daemon) cancelActivePluginCLIByTerminal(terminalID string) {
 
 // pluginCLIIsMutating 判断设备插件 CLI 是否为写操作并提取目标设备 ID，
 // 仅用于在用户点击画布人工接管或终端退出时即时取消在途写命令（不阻塞审批）。
-func pluginCLIIsMutating(args []string) (mutating bool, deviceID string) {
+func pluginCLIIsMutating(pluginID string, args []string) (mutating bool, deviceID string) {
 	var sub string
 	var secondPos string
+	var secondPosRaw string
 	var hasClearFlag bool
 	var hasMutationFlag bool
 	for i := 0; i < len(args); i++ {
@@ -447,11 +448,24 @@ func pluginCLIIsMutating(args []string) (mutating bool, deviceID string) {
 				sub = strings.ToLower(arg)
 			} else if secondPos == "" {
 				secondPos = strings.ToLower(arg)
+				secondPosRaw = arg
+			}
+		}
+	}
+	// 仅 iOS 插件的历史位置语法支持把第二参数作为 <udid>；Android 单设备省略 -s 时第二参数是路径/包名，绝不能当作 deviceID。
+	if deviceID == "" && pluginID == plugin.OfficialIOS && secondPosRaw != "" {
+		switch sub {
+		case "boot", "shutdown":
+			deviceID = secondPosRaw
+		case "install", "uninstall", "launch", "stop", "open-url":
+			// 仅当看起来像 UDID（非路径、非 URL、且同时传了第 3 位置参数）时提取，兼容单参数默认命中当前模拟器。
+			if looksLikeIOSUDID(secondPosRaw) {
+				deviceID = secondPosRaw
 			}
 		}
 	}
 	switch sub {
-	case "", "guide", "help", "devices", "observe", "wait", "top", "logs", "screenshot",
+	case "", "guide", "help", "devices", "observe", "top", "logs", "screenshot",
 		"info", "network", "crashes", "find", "read", "list", "status":
 		return false, deviceID
 	case "logcat":
@@ -464,6 +478,14 @@ func pluginCLIIsMutating(args []string) (mutating bool, deviceID string) {
 		}
 	}
 	return true, deviceID
+}
+
+func looksLikeIOSUDID(s string) bool {
+	if s == "" || strings.ContainsAny(s, "/:\\.") {
+		return false
+	}
+	// 模拟器 UUID (36 chars with '-') 或真机 24/40 位 UDID（允许带 '-'）
+	return len(s) >= 24 && strings.Contains(s, "-")
 }
 
 func (d *Daemon) pluginReclaim(_ context.Context, raw json.RawMessage) (any, error) {
@@ -497,7 +519,7 @@ func (d *Daemon) pluginCLIExec(ctx context.Context, raw json.RawMessage) (any, e
 	mutating := false
 	if inst, ok := d.plugins.Registry().Get(p.PluginID); ok &&
 		inst.Manifest.Contributes.DeviceProvider != nil {
-		isWrite, parsedDev := pluginCLIIsMutating(p.Args)
+		isWrite, parsedDev := pluginCLIIsMutating(p.PluginID, p.Args)
 		mutating = isWrite
 		if deviceID == "" {
 			deviceID = parsedDev

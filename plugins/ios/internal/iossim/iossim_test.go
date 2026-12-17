@@ -160,3 +160,41 @@ func TestLiveSimulatorPurego(t *testing.T) {
 		t.Logf("Vision OCR (Fast): boxes=%d, elapsed=%s", len(boxes), time.Since(t1))
 	}
 }
+
+func TestSecureTextFieldDesenseAndFocusedPassword(t *testing.T) {
+	raw := []RawAXNode{
+		{Role: "AXTextField", Subrole: "AXSecureTextField", Label: "Password", Value: "s3cr3t!", X: 10, Y: 20, W: 200, H: 40, Enabled: true, Focused: true},
+		{Role: "AXTextField", Label: "Email", Value: "alice@example.com", X: 10, Y: 80, W: 200, H: 40, Enabled: true, Focused: false},
+	}
+	obs := BuildObservation(raw, 1179, 2556, 3, "com.example.app", "axp-translator")
+	if len(obs.Nodes) != 2 {
+		t.Fatalf("expected 2 nodes, got %d", len(obs.Nodes))
+	}
+	pw := obs.Nodes[0]
+	if pw.Text != "" {
+		t.Fatalf("password node leaked text: %q", pw.Text)
+	}
+	if !pw.HasTrait("password") || !pw.HasTrait("focused") {
+		t.Fatalf("password node traits = %v, want password+focused", pw.Traits)
+	}
+	if !HasFocusedPasswordField(obs) {
+		t.Fatal("expected HasFocusedPasswordField to return true")
+	}
+
+	raw[0].Focused = false
+	obs2 := BuildObservation(raw, 1179, 2556, 3, "com.example.app", "axp-translator")
+	if HasFocusedPasswordField(obs2) {
+		t.Fatal("expected HasFocusedPasswordField to return false when unfocused")
+	}
+}
+
+func TestParseCompactLogLine(t *testing.T) {
+	e := parseCompactLogLine("2026-12-17 18:10:01.123456 E SpringBoard[1234:5678] [UI] something failed")
+	if e.Time != "18:10:01.123" || e.Process != "SpringBoard" || e.Level != "error" || e.Message != "[UI] something failed" {
+		t.Fatalf("unexpected parsed log entry: %+v", e)
+	}
+	w := parseCompactLogLine("2026-12-17 18:10:02.000 W MyApp[42:99] slow query")
+	if w.Level != "warn" || w.Process != "MyApp" || w.Message != "slow query" {
+		t.Fatalf("unexpected warn log entry: %+v", w)
+	}
+}

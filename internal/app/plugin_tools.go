@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -71,12 +73,20 @@ type deviceAppEntry struct {
 	System   bool   `json:"system"`
 }
 
+type deviceLogEntry struct {
+	Seq     uint64 `json:"seq"`
+	Time    string `json:"time,omitempty"`
+	Process string `json:"process,omitempty"`
+	Level   string `json:"level,omitempty"` // "debug" | "info" | "warn" | "error"
+	Message string `json:"message"`
+}
+
 type pluginToolState struct {
 	hostWin    *mygo.Window
 	pluginID   string
 	deviceID   string
 	deviceName string
-	kind       string // "prefs", "files", "proxy", "hotspot", "apps"
+	kind       string // "prefs", "files", "proxy", "hotspot", "apps", "logs", "sim_env"
 	sess       *pluginSurfaceSession
 	loading    bool
 	loadedSeq  uint64
@@ -115,9 +125,28 @@ type pluginToolState struct {
 	hsEnabled  bool
 
 	// apps
-	appQuery   string
-	appShowAll bool
-	apps       []deviceAppEntry
+	appQuery            string
+	appShowAll          bool
+	appCanClearData     bool
+	appCanOpenContainer bool
+	apps                []deviceAppEntry
+
+	// logs
+	logEntries []deviceLogEntry
+	logSeq     uint64
+	logProcess string
+	logKeyword string
+	logLevel   string // "", "info", "warn", "error"
+	logPaused  bool
+	logPolling bool
+
+	// sim_env
+	simAppearance     string // "light" | "dark"
+	simStatusClean    bool
+	simLat            string
+	simLng            string
+	simFaceIDEnrolled bool
+	simPrivacyBundle  string
 }
 
 func (a *app) hasAndroidPlugin() bool {
@@ -300,22 +329,55 @@ func (a *app) disconnectWirelessDevice(dev plugin.DeviceInfo) {
 	}()
 }
 
+func (a *app) closePluginToolDialog() {
+	owner := a.windowOwner()
+	old := owner.pluginDev.tool
+	if old == nil {
+		return
+	}
+	owner.pluginDev.tool = nil
+	if old.kind == "logs" {
+		payload, _ := json.Marshal(map[string]any{
+			"deviceId": old.deviceID,
+			"tool":     "logs",
+			"action":   "stop",
+		})
+		c := owner.baseClient()
+		pid := old.pluginID
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = c.Call(ctx, "plugin.deviceAction", map[string]any{
+				"pluginId": pid,
+				"method":   "device.tool",
+				"payload":  json.RawMessage(payload),
+			}, nil)
+		}()
+	}
+	owner.markDirty()
+}
+
 func (a *app) openPluginToolDialog(s *pluginSurfaceSession, kind string) {
 	owner := a.windowOwner()
+	if owner.pluginDev.tool != nil {
+		owner.closePluginToolDialog()
+	}
 	hostWin := s.hostWindow(owner)
 	ts := &pluginToolState{
-		hostWin:     hostWin,
-		pluginID:    s.pluginID,
-		deviceID:    s.deviceID,
-		deviceName:  s.deviceName,
-		kind:        kind,
-		sess:        s,
-		prefScope:   "global",
-		prefPreset:  "balanced",
-		dir:         "/sdcard",
-		maxSize:     1280,
-		fps:         60,
-		bitrateMbps: 8,
+		hostWin:         hostWin,
+		pluginID:        s.pluginID,
+		deviceID:        s.deviceID,
+		deviceName:      s.deviceName,
+		kind:            kind,
+		sess:            s,
+		prefScope:       "global",
+		prefPreset:      "balanced",
+		dir:             "/sdcard",
+		maxSize:         1280,
+		fps:             60,
+		bitrateMbps:     8,
+		appCanClearData: true,
+		simAppearance:   "light",
 	}
 	owner.pluginDev.tool = ts
 	owner.reloadPluginTool(ts)
@@ -323,6 +385,10 @@ func (a *app) openPluginToolDialog(s *pluginSurfaceSession, kind string) {
 }
 
 func (a *app) callDeviceTool(ts *pluginToolState, action string, data any, onDone func(json.RawMessage, error)) {
+	a.callDeviceToolOpts(ts, action, data, true, onDone)
+}
+
+func (a *app) callDeviceToolOpts(ts *pluginToolState, action string, data any, dirty bool, onDone func(json.RawMessage, error)) {
 	owner := a.windowOwner()
 	var rawData json.RawMessage
 	if data != nil {
@@ -349,7 +415,9 @@ func (a *app) callDeviceTool(ts *pluginToolState, action string, data any, onDon
 				return
 			}
 			onDone(res, err)
-			owner.markDirty()
+			if dirty {
+				owner.markDirty()
+			}
 		})
 	}()
 }
@@ -462,10 +530,50 @@ func (a *app) reloadPluginTool(ts *pluginToolState) {
 	case "apps":
 		load("list", nil, func(raw json.RawMessage) {
 			var r struct {
-				Apps []deviceAppEntry `json:"apps"`
+				Apps             []deviceAppEntry `json:"apps"`
+				CanClearData     *bool            `json:"canClearData,omitempty"`
+				CanOpenContainer bool             `json:"canOpenContainer,omitempty"`
 			}
 			if json.Unmarshal(raw, &r) == nil {
 				ts.apps = r.Apps
+				if r.CanClearData != nil {
+					ts.appCanClearData = *r.CanClearData
+				}
+				ts.appCanOpenContainer = r.CanOpenContainer
+			}
+		})
+	case "logs":
+		load("start", map[string]any{"process": strings.TrimSpace(ts.logProcess)}, func(raw json.RawMessage) {
+			var r struct {
+				Entries []deviceLogEntry `json:"entries"`
+				Seq     uint64           `json:"seq"`
+			}
+			if json.Unmarshal(raw, &r) == nil {
+				ts.logEntries = r.Entries
+				ts.logSeq = r.Seq
+			}
+		})
+	case "sim_env":
+		load("get", nil, func(raw json.RawMessage) {
+			var r struct {
+				Appearance     string `json:"appearance"`
+				StatusClean    bool   `json:"statusClean"`
+				FaceIDEnrolled bool   `json:"faceIdEnrolled"`
+				Lat            string `json:"lat"`
+				Lng            string `json:"lng"`
+			}
+			if json.Unmarshal(raw, &r) == nil {
+				if r.Appearance != "" {
+					ts.simAppearance = r.Appearance
+				}
+				ts.simStatusClean = r.StatusClean
+				ts.simFaceIDEnrolled = r.FaceIDEnrolled
+				if r.Lat != "" {
+					ts.simLat = r.Lat
+				}
+				if r.Lng != "" {
+					ts.simLng = r.Lng
+				}
 			}
 		})
 	default:
@@ -684,7 +792,7 @@ func (a *app) drawPluginToolDialogFor(hostWin *mygo.Window) {
 	openSig := owner.dialogOpenCondSig(func() bool {
 		return owner.pluginDev.tool != nil && owner.pluginDialogBelongsTo(owner.pluginDev.tool.hostWin, hostWin)
 	}, func() {
-		owner.pluginDev.tool = nil
+		owner.closePluginToolDialog()
 	})
 	ui.Dialog(openSig, func(panel ui.Element) {
 		ts := owner.pluginDev.tool
@@ -704,10 +812,18 @@ func (a *app) drawPluginToolDialogFor(hostWin *mygo.Window) {
 			title = m.DeviceToolHotspot()
 		case "apps":
 			title = m.DeviceToolApps()
+		case "logs":
+			title = m.DeviceToolLogs()
+		case "sim_env":
+			title = m.DeviceToolSimEnv()
 		}
 		prefW := sz(480)
 		if ts.kind == "files" || ts.kind == "apps" {
 			prefW = sz(540)
+		} else if ts.kind == "logs" {
+			prefW = sz(640)
+		} else if ts.kind == "sim_env" {
+			prefW = sz(520)
 		}
 		innerW := responsiveDialogWidth(panel, prefW)
 		ui.Column().Style(style.Width(innerW), style.Gap(12)).Children(func() {
@@ -718,8 +834,7 @@ func (a *app) drawPluginToolDialogFor(hostWin *mygo.Window) {
 						owner.reloadPluginTool(ts)
 					})
 					iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).Key("tool-close").OnClick(func() {
-						owner.pluginDev.tool = nil
-						owner.markDirty()
+						owner.closePluginToolDialog()
 					})
 				})
 				if ts.err != "" {
@@ -740,6 +855,10 @@ func (a *app) drawPluginToolDialogFor(hostWin *mygo.Window) {
 				owner.drawHotspotToolBody(ts)
 			case "apps":
 				owner.drawAppsToolBody(ts)
+			case "logs":
+				owner.drawLogsToolBody(ts)
+			case "sim_env":
+				owner.drawSimEnvToolBody(ts)
 			}
 		})
 	})
@@ -1149,10 +1268,22 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 			qIn.OnChange(owner.markDirty)
 		})
 		owner.reactive(func() {
-			textButton(m.DeviceToolInstallAPK()).Key("apps-install-apk").Disabled(ts.busy).OnClick(func() {
-				parent := cmp.Or(ts.hostWin, owner.win)
+			installLabel := m.DeviceToolInstallAPK()
+			openOpts := mygo.OpenDialogOptions{Title: installLabel, ButtonLabel: installLabel, Multiple: true}
+			if ts.pluginID == plugin.OfficialIOS {
+				installLabel = m.DeviceToolInstallApp()
+				openOpts = mygo.OpenDialogOptions{
+					Title:       installLabel,
+					ButtonLabel: installLabel,
+					Multiple:    true,
+					Filters:     []mygo.FileFilter{{Name: "iOS App", Extensions: []string{"app"}}},
+				}
+			}
+			textButton(installLabel).Key("apps-install-apk").Disabled(ts.busy).OnClick(func() {
+				opts := openOpts
+				opts.Parent = cmp.Or(ts.hostWin, owner.win)
 				go func() {
-					paths, err := openDialog(mygo.OpenDialogOptions{Parent: parent, Title: m.DeviceToolInstallAPK(), ButtonLabel: m.DeviceToolInstallAPK(), Multiple: true})
+					paths, err := openDialog(opts)
 					if err != nil || len(paths) == 0 {
 						return
 					}
@@ -1223,9 +1354,23 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 								}
 							})
 						})
-						textButton(m.DeviceAppsClearData()).Key("app-clear-" + appItem.Package).Disabled(ts.busy).OnClick(func() {
-							owner.runDeviceToolAction(ts, "clear", map[string]string{"package": appItem.Package}, true, nil)
-						})
+						if ts.appCanOpenContainer {
+							textButton(m.DeviceAppsOpenContainer()).Key("app-sandbox-" + appItem.Package).Disabled(ts.busy).OnClick(func() {
+								owner.runDeviceToolAction(ts, "open_container", map[string]string{"package": appItem.Package}, true, func(raw json.RawMessage) {
+									var r struct {
+										Path string `json:"path"`
+									}
+									if json.Unmarshal(raw, &r) == nil && isSafeLocalDir(r.Path) {
+										go func(p string) { _ = exec.Command("open", "--", p).Run() }(r.Path)
+									}
+								})
+							})
+						}
+						if ts.appCanClearData {
+							textButton(m.DeviceAppsClearData()).Key("app-clear-" + appItem.Package).Disabled(ts.busy).OnClick(func() {
+								owner.runDeviceToolAction(ts, "clear", map[string]string{"package": appItem.Package}, true, nil)
+							})
+						}
 						if !appItem.System {
 							textButton(m.DeviceAppsUninstall()).Key("app-uninst-" + appItem.Package).Disabled(ts.busy).OnClick(func() {
 								owner.runDeviceToolAction(ts, "uninstall", map[string]string{"package": appItem.Package}, true, func(_ json.RawMessage) {
@@ -1235,6 +1380,403 @@ func (a *app) drawAppsToolBody(ts *pluginToolState) {
 						}
 					})
 				}
+			})
+		})
+	})
+}
+
+func isSafeLocalDir(p string) bool {
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	clean := filepath.Clean(p)
+	lower := strings.ToLower(clean)
+	if strings.HasSuffix(lower, ".app") || strings.HasSuffix(lower, ".pkg") || strings.HasSuffix(lower, ".command") || strings.HasSuffix(lower, ".terminal") {
+		return false
+	}
+	fi, err := os.Stat(clean)
+	return err == nil && fi.IsDir()
+}
+
+func (a *app) pollDeviceLogs(ts *pluginToolState) {
+	if ts == nil || ts.loading || ts.logPaused || ts.logPolling {
+		return
+	}
+	owner := a.windowOwner()
+	if owner.pluginDev.tool != ts {
+		return
+	}
+	ts.logPolling = true
+	owner.callDeviceToolOpts(ts, "poll", map[string]any{
+		"afterSeq": ts.logSeq,
+		"process":  strings.TrimSpace(ts.logProcess),
+	}, false, func(raw json.RawMessage, err error) {
+		ts.logPolling = false
+		if err != nil {
+			ts.err = errtext.Text(err)
+			owner.markDirty()
+			return
+		}
+		var r struct {
+			Entries []deviceLogEntry `json:"entries"`
+			Seq     uint64           `json:"seq"`
+			Reset   bool             `json:"reset"`
+		}
+		if json.Unmarshal(raw, &r) == nil {
+			changed := false
+			if r.Reset {
+				ts.logEntries = r.Entries
+				ts.logSeq = r.Seq
+				changed = true
+			} else {
+				if len(r.Entries) > 0 {
+					ts.logEntries = append(ts.logEntries, r.Entries...)
+					if len(ts.logEntries) > 500 {
+						ts.logEntries = ts.logEntries[len(ts.logEntries)-500:]
+					}
+					changed = true
+				}
+				if r.Seq > ts.logSeq {
+					ts.logSeq = r.Seq
+				}
+			}
+			if changed {
+				owner.markDirty()
+			}
+		}
+	})
+}
+
+func (a *app) drawLogsToolBody(ts *pluginToolState) {
+	owner := a.windowOwner()
+	c := ui.Current()
+	listScroll := ui.NewScrollState()
+	m := L()
+
+	// 挂载期独立自调度 600ms 轮询环，避免被全局 owner.markDirty() 重建打断饿死。
+	stopped := false
+	var cancelTimer func()
+	var schedule func()
+	schedule = func() {
+		if stopped || owner.pluginDev.tool != ts {
+			return
+		}
+		cancelTimer = c.After(600*time.Millisecond, func() {
+			if stopped || owner.pluginDev.tool != ts {
+				return
+			}
+			owner.pollDeviceLogs(ts)
+			schedule()
+		})
+	}
+	schedule()
+	ui.OnCleanup(func() {
+		stopped = true
+		if cancelTimer != nil {
+			cancelTimer()
+		}
+	})
+
+	// 顶部进程/关键词过滤与操作按钮（稳定挂在输入框上，不随日志增量重建）
+	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			pIn := fieldInput(&ts.logProcess, m.DeviceLogsProcess())
+			pIn.Key("logs-process")
+			pIn.OnChange(owner.markDirty)
+		})
+		ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			kIn := fieldInput(&ts.logKeyword, m.DeviceLogsKeyword())
+			kIn.Key("logs-keyword")
+			kIn.OnChange(owner.markDirty)
+		})
+	})
+
+	owner.reactive(func() {
+		_, pal := curPalette()
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			levels := []struct{ id, label string }{
+				{"", m.DeviceLogsAll()},
+				{"info", m.DeviceLogsInfo()},
+				{"warn", m.DeviceLogsWarn()},
+				{"error", m.DeviceLogsError()},
+			}
+			for _, lv := range levels {
+				it := lv
+				b := textButton(it.label).Key("logs-lvl-" + cmp.Or(it.id, "all"))
+				if ts.logLevel == it.id {
+					b.Style(style.Background(pal.tint))
+				}
+				b.OnClick(func() {
+					ts.logLevel = it.id
+					owner.markDirty()
+				})
+			}
+			ui.Box().Style(style.Grow(1))
+			pauseLabel := m.DeviceLogsPause()
+			if ts.logPaused {
+				pauseLabel = m.DeviceLogsResume()
+			}
+			textButton(pauseLabel).Key("logs-pause").OnClick(func() {
+				ts.logPaused = !ts.logPaused
+				if !ts.logPaused {
+					owner.pollDeviceLogs(ts)
+				}
+				owner.markDirty()
+			})
+			textButton(m.DeviceToolClear()).Key("logs-clear").OnClick(func() {
+				ts.logEntries = nil
+				owner.markDirty()
+			})
+			textButton(m.DeviceLogsCopy()).Key("logs-copy").OnClick(func() {
+				lines := filteredLogLines(ts)
+				if len(lines) > 0 {
+					mygo.Clipboard.WriteText(strings.Join(lines, "\n"))
+				}
+			})
+		})
+
+		filtered := filteredLogEntries(ts)
+		ui.ScrollView().Key("tool-logs-list").TrackScroll(listScroll).Style(
+			style.Height(sz(340)),
+			style.Width(style.Fill),
+			style.Padding(8),
+			style.Radius(rRow),
+			style.Background(pal.fill),
+		).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+				if len(filtered) == 0 {
+					mutedText(m.DeviceLogsEmpty())
+					return
+				}
+				for i, entry := range filtered {
+					fg := style.Palette.Text
+					switch strings.ToLower(entry.Level) {
+					case "error", "fault":
+						fg = style.Palette.Danger
+					case "warn", "warning":
+						fg = style.Palette.Warning
+					case "debug":
+						fg = style.Palette.TextMuted
+					}
+					line := formatLogEntry(entry)
+					smallText(line, fg, style.Font(monoFont), style.MaxLines(3)).Key(fmt.Sprintf("log-%d-%d", entry.Seq, i))
+				}
+			})
+		})
+	})
+}
+
+func filteredLogEntries(ts *pluginToolState) []deviceLogEntry {
+	proc := strings.ToLower(strings.TrimSpace(ts.logProcess))
+	kw := strings.ToLower(strings.TrimSpace(ts.logKeyword))
+	lvl := strings.ToLower(ts.logLevel)
+	out := make([]deviceLogEntry, 0, len(ts.logEntries))
+	for _, e := range ts.logEntries {
+		if proc != "" && !strings.Contains(strings.ToLower(e.Process), proc) {
+			continue
+		}
+		if kw != "" && !strings.Contains(strings.ToLower(e.Message), kw) && !strings.Contains(strings.ToLower(e.Process), kw) {
+			continue
+		}
+		if lvl != "" && strings.ToLower(e.Level) != lvl {
+			if !(lvl == "error" && strings.ToLower(e.Level) == "fault") {
+				continue
+			}
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func filteredLogLines(ts *pluginToolState) []string {
+	entries := filteredLogEntries(ts)
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, formatLogEntry(e))
+	}
+	return out
+}
+
+func formatLogEntry(e deviceLogEntry) string {
+	var b strings.Builder
+	if e.Time != "" {
+		b.WriteString(e.Time)
+		b.WriteByte(' ')
+	}
+	if e.Process != "" {
+		b.WriteByte('[')
+		b.WriteString(e.Process)
+		b.WriteString("] ")
+	}
+	b.WriteString(e.Message)
+	return b.String()
+}
+
+func (a *app) drawSimEnvToolBody(ts *pluginToolState) {
+	owner := a.windowOwner()
+	m := L()
+	ui.DynamicOn(func() uint64 {
+		owner.sigs.track()
+		return ts.loadedSeq
+	}, func(_ uint64) {
+		ui.Column().Style(style.Gap(12)).Children(func() {
+			// 外观模式 + 状态栏
+			owner.reactive(func() {
+				_, pal := curPalette()
+				ui.Column().Style(style.Gap(6)).Children(func() {
+					mutedText(m.DeviceSimAppearance())
+					ui.Row().Style(style.Gap(6)).Children(func() {
+						lightBtn := textButton(m.DeviceSimLight()).Key("sim-app-light").Disabled(ts.busy)
+						if ts.simAppearance == "light" {
+							lightBtn.Style(style.Background(pal.tint))
+						}
+						lightBtn.OnClick(func() {
+							owner.runDeviceToolAction(ts, "appearance", map[string]string{"mode": "light"}, true, func(_ json.RawMessage) {
+								ts.simAppearance = "light"
+							})
+						})
+						darkBtn := textButton(m.DeviceSimDark()).Key("sim-app-dark").Disabled(ts.busy)
+						if ts.simAppearance == "dark" {
+							darkBtn.Style(style.Background(pal.tint))
+						}
+						darkBtn.OnClick(func() {
+							owner.runDeviceToolAction(ts, "appearance", map[string]string{"mode": "dark"}, true, func(_ json.RawMessage) {
+								ts.simAppearance = "dark"
+							})
+						})
+					})
+				})
+
+				ui.Column().Style(style.Gap(6)).Children(func() {
+					mutedText(m.DeviceSimStatusBar())
+					ui.Row().Style(style.Gap(6)).Children(func() {
+						cleanBtn := textButton(m.DeviceSimStatusBarClean()).Key("sim-sb-clean").Disabled(ts.busy)
+						if ts.simStatusClean {
+							cleanBtn.Style(style.Background(pal.tint))
+						}
+						cleanBtn.OnClick(func() {
+							owner.runDeviceToolAction(ts, "status_bar", map[string]string{"mode": "clean"}, true, func(_ json.RawMessage) {
+								ts.simStatusClean = true
+							})
+						})
+						textButton(m.DeviceSimStatusBarReset()).Key("sim-sb-reset").Disabled(ts.busy).OnClick(func() {
+							owner.runDeviceToolAction(ts, "status_bar", map[string]string{"mode": "clear"}, true, func(_ json.RawMessage) {
+								ts.simStatusClean = false
+							})
+						})
+					})
+				})
+			})
+
+			hline()
+
+			// 模拟定位
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				mutedText(m.DeviceSimLocation())
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+						fieldInput(&ts.simLat, m.DeviceSimLat()).Key("sim-lat")
+					})
+					ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+						fieldInput(&ts.simLng, m.DeviceSimLng()).Key("sim-lng")
+					})
+					owner.reactive(func() {
+						accentButton(m.DeviceToolApply()).Key("sim-loc-apply").Disabled(ts.busy).OnClick(func() {
+							owner.runDeviceToolAction(ts, "location", map[string]string{
+								"lat": strings.TrimSpace(ts.simLat),
+								"lng": strings.TrimSpace(ts.simLng),
+							}, true, nil)
+						})
+						textButton(m.DeviceToolClear()).Key("sim-loc-clear").Disabled(ts.busy).OnClick(func() {
+							owner.runDeviceToolAction(ts, "location", map[string]string{"action": "clear"}, true, func(_ json.RawMessage) {
+								ts.simLat, ts.simLng = "", ""
+								ts.loadedSeq++
+							})
+						})
+					})
+				})
+			})
+
+			hline()
+
+			// Face ID 生物识别模拟
+			owner.reactive(func() {
+				_, pal := curPalette()
+				ui.Column().Style(style.Gap(6)).Children(func() {
+					mutedText(m.DeviceSimFaceID())
+					ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+						enrollBtn := textButton(m.DeviceSimFaceIDEnroll()).Key("sim-fid-enroll").Disabled(ts.busy)
+						if ts.simFaceIDEnrolled {
+							enrollBtn.Style(style.Background(pal.tint))
+						}
+						enrollBtn.OnClick(func() {
+							next := !ts.simFaceIDEnrolled
+							owner.runDeviceToolAction(ts, "biometric", map[string]any{"action": "enroll", "enrolled": next}, true, func(_ json.RawMessage) {
+								ts.simFaceIDEnrolled = next
+							})
+						})
+						textButton(m.DeviceSimFaceIDMatch()).Key("sim-fid-match").Disabled(ts.busy).OnClick(func() {
+							owner.runDeviceToolAction(ts, "biometric", map[string]any{"action": "match"}, true, nil)
+						})
+						textButton(m.DeviceSimFaceIDNonMatch()).Key("sim-fid-nomatch").Disabled(ts.busy).OnClick(func() {
+							owner.runDeviceToolAction(ts, "biometric", map[string]any{"action": "non_match"}, true, nil)
+						})
+					})
+				})
+			})
+
+			hline()
+
+			// 隐私权限重置 + 抓包根证书导入
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				mutedText(m.DeviceSimPrivacy())
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+						fieldInput(&ts.simPrivacyBundle, m.DeviceSimPrivacyBundle()).Key("sim-priv-bundle")
+					})
+					owner.reactive(func() {
+						textButton(m.DeviceSimPrivacyResetAll()).Key("sim-priv-reset").Disabled(ts.busy).OnClick(func() {
+							owner.runDeviceToolAction(ts, "privacy", map[string]string{
+								"action":  "reset",
+								"service": "all",
+								"bundle":  strings.TrimSpace(ts.simPrivacyBundle),
+							}, true, nil)
+						})
+					})
+				})
+			})
+
+			owner.reactive(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					mutedText(m.DeviceSimCert(), style.Grow(1))
+					textButton(m.DeviceSimInstallCert()).Key("sim-add-cert").Disabled(ts.busy).OnClick(func() {
+						parent := cmp.Or(ts.hostWin, owner.win)
+						go func() {
+							paths, err := openDialog(mygo.OpenDialogOptions{
+								Parent:      parent,
+								Title:       m.DeviceSimInstallCert(),
+								ButtonLabel: m.DeviceSimInstallCert(),
+								Filters:     []mygo.FileFilter{{Name: "Certificate", Extensions: []string{"cer", "crt", "pem", "der"}}},
+							})
+							if err != nil || len(paths) == 0 {
+								return
+							}
+							owner.runOnMain(func() {
+								if owner.pluginDev.tool != ts {
+									return
+								}
+								owner.runDeviceToolAction(ts, "add_cert", map[string]string{"path": paths[0]}, true, func(raw json.RawMessage) {
+									var r struct {
+										Notice string `json:"notice"`
+									}
+									if json.Unmarshal(raw, &r) == nil && r.Notice != "" {
+										ts.notice = r.Notice
+									}
+								})
+							})
+						}()
+					})
+				})
 			})
 		})
 	})

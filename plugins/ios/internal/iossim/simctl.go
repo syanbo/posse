@@ -398,6 +398,47 @@ func (tc Toolchain) SetAppearance(ctx context.Context, udid, mode string) error 
 	return err
 }
 
+func (tc Toolchain) GetAppearance(ctx context.Context, udid string) (string, error) {
+	out, err := tc.runSimctl(ctx, nil, "ui", udid, "appearance")
+	if err != nil {
+		return "", err
+	}
+	mode := strings.ToLower(strings.TrimSpace(string(out)))
+	if mode != "dark" && mode != "light" {
+		return "light", nil
+	}
+	return mode, nil
+}
+
+// AddMedia 将照片、视频或联系人导入模拟器相册/通讯录。
+func (tc Toolchain) AddMedia(ctx context.Context, udid string, paths ...string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	args := append([]string{"addmedia", udid}, paths...)
+	_, err := tc.runSimctl(ctx, nil, args...)
+	return err
+}
+
+// AddRootCert 将自签或抓包工具根证书安装进模拟器受信任根证书库。
+func (tc Toolchain) AddRootCert(ctx context.Context, udid, certPath string) error {
+	_, err := tc.runSimctl(ctx, nil, "keychain", udid, "add-root-cert", certPath)
+	return err
+}
+
+// BiometricsEnroll 切换模拟器生物识别（Face ID / Touch ID）录入状态。
+func (tc Toolchain) BiometricsEnroll(ctx context.Context, udid string, enrolled bool) error {
+	val := "0"
+	if enrolled {
+		val = "1"
+	}
+	if _, err := tc.runSimctl(ctx, nil, "spawn", udid, "notifyutil", "-s", "com.apple.BiometricKit.enrollmentChanged", val); err != nil {
+		return err
+	}
+	_, err := tc.runSimctl(ctx, nil, "spawn", udid, "notifyutil", "-p", "com.apple.BiometricKit.enrollmentChanged")
+	return err
+}
+
 func (tc Toolchain) SetLocation(ctx context.Context, udid string, lat, lon float64) error {
 	_, err := tc.runSimctl(ctx, nil, "location", udid, "set", fmt.Sprintf("%.6f,%.6f", lat, lon))
 	return err
