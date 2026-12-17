@@ -81,6 +81,15 @@ func TestHostActionsIncludesRemoteDesktopOnlyWhenDeskV1Advertised(t *testing.T) 
 	if !hasLabel(aMac.hostActionsBuild(m, h, true), m.HostRemoteDesktop()) {
 		t.Fatal("darwin host advertising desk.v1 should show Remote Desktop action")
 	}
+
+	// 未连接的离线远端主机也应直接显示「远程桌面」入口（支持一键直连而不切走主窗口）
+	aOffline := &app{
+		viewID: localHostID,
+		host:   newHostSession(localHostID, "test"),
+	}
+	if !hasLabel(aOffline.hostActionsBuild(m, h, false), m.HostRemoteDesktop()) {
+		t.Fatal("disconnected remote host should show Remote Desktop action for direct launch")
+	}
 }
 
 // TestHostConnectionsHoldActiveMatchesRemotePool 验证 hostConnections.holdActive 与真实 *remote.Connections.HoldActive

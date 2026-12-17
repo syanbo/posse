@@ -15,6 +15,7 @@ import (
 	"posse/internal/client"
 	"posse/internal/errtext"
 	"posse/internal/remote"
+	"posse/internal/rpc"
 	"posse/locales"
 )
 
@@ -239,19 +240,21 @@ func (a *app) hostActionsBuild(m locales.Messages, h remote.Host, active bool) f
 	}
 	connecting, releasing := a.connecting, a.hostMenu.releasing != 0
 	upgrading, bgConnected := false, false
-	canRemoteDesk := false
+	var cachedInfo *rpc.RemoteInfo
 	if active {
-		canRemoteDesk = a.remoteHost() && a.remoteInfo != nil && slices.Contains(a.remoteInfo.Features, "desk.v1")
+		cachedInfo = a.remoteInfo
 	}
 	if a.views != nil {
 		if v := a.views.all[h.ID]; v != nil {
 			upgrading = v.upgrading.Load()
 			bgConnected = !active && v.host != nil && v.host.snapshot().Connected
-			if !active && bgConnected && v.remoteInfo != nil && slices.Contains(v.remoteInfo.Features, "desk.v1") {
-				canRemoteDesk = true
+			if !active && cachedInfo == nil {
+				cachedInfo = v.remoteInfo
 			}
 		}
 	}
+	// 未连接时也允许直接发起远程桌面（独立后台建连，不切换主窗口）；仅当已明确探测到主机不支持 desk.v1（如 Linux）时隐藏。
+	canRemoteDesk := h.ID != localHostID && (cachedInfo == nil || slices.Contains(cachedInfo.Features, "desk.v1"))
 	return func(menu *popMenu) {
 		if h.ID == localHostID {
 			if active && a.host != nil && s.Connected && !s.Controlled {
@@ -273,6 +276,11 @@ func (a *app) hostActionsBuild(m locales.Messages, h remote.Host, active bool) f
 					a.windowOwner().hosts.disconnect(h.ID)
 				}
 			case !s.Connected:
+				if canRemoteDesk {
+					if menu.Item(m.HostRemoteDesktop()).Icon(iconHost).Disabled(upgrading).Chosen() {
+						a.openRemoteDesktop(h)
+					}
+				}
 				if menu.Item(m.HostReconnect()).Disabled(upgrading).Chosen() {
 					a.selectRemoteHost(h)
 				}
@@ -304,6 +312,11 @@ func (a *app) hostActionsBuild(m locales.Messages, h remote.Host, active bool) f
 				a.windowOwner().hosts.disconnect(h.ID)
 			}
 		} else {
+			if canRemoteDesk {
+				if menu.Item(m.HostRemoteDesktop()).Icon(iconHost).Disabled(upgrading).Chosen() {
+					a.openRemoteDesktop(h)
+				}
+			}
 			if menu.Item(m.HostConnect()).Disabled(upgrading).Chosen() {
 				a.selectRemoteHost(h)
 			}
