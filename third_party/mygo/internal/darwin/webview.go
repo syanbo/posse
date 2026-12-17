@@ -92,7 +92,8 @@ func (s *surface) EmbedView(view uintptr) (platform.WebView, error) {
 		v.clip = msgInitRect(send(class("MyGoClipView"), "alloc"), sel("initWithFrame:"), NSRect{})
 		send(v.clip, "setWantsLayer:", 1)
 		send(send(v.clip, "layer"), "setMasksToBounds:", 1)
-		send(v.clip, "setAutoresizingMask:", nsViewMinYMargin)
+		// Posse：与 NewWebView 一致禁自动伸缩掩码，避免宿主高度变化时 AppKit 私自偏移与 placedClip 缓存失配。
+		send(v.clip, "setAutoresizingMask:", 0)
 		send(v.clip, "setHidden:", 1)
 		v.pane = msgInitRect(send(class("MyGoClipView"), "alloc"), sel("initWithFrame:"), NSRect{})
 		send(v.pane, "setWantsLayer:", 1)

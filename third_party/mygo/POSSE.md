@@ -23,3 +23,4 @@
 - **`updater_stage.go` 拆分为 `Stage` + 立即交接**：覆盖 `.app` 会失效未用 TCC，Posse 换包后立即 `daemon handoff` 而非等退出。
 - **`nsString`/`cfString` 逐字节替换 `U+FFFD`**：防 GBK 文件触发 `NSInvalidArgumentException`，同时保持 UTF-16 长度与 `rope` 一致。
 - **`DiffState` 扩展**（`ui/editor/diffmount.go`、`diffview.go`）：`IgnoreWhitespace` 故意不忽略空行（忽略会破坏并排 diff 对齐）；`Split`（0..1）同步到 `SplitPercent` 并在清零为 `0` 时重置 `SplitPercent`；新增 `OnSplitChange` 在拖拽松手与方向键调整后立即回调持久化比例；分隔条 `mountGrip` 注册 `ui.OnCleanup`，拖拽中途卸载时清理 `SplitDragging` 与按压态。
+- **`ui.NativeView` 宿主接线与布局补丁**（`native_view.go`、`internal/darwin/webview.go`、`posse_nativeview_test.go`）：vendoring 裁剪了上游 `native/` 后在 `native_view.go` 初始化 `viewhost.Embed` 并暴露 `ReleaseNativeView`，使原生 `NSView` 可通过 `ui.NativeView` 零拷贝嵌入窗口并按序摘除释放；同时将 `darwin` `EmbedView` 中 `v.clip` 的 `setAutoresizingMask:` 改为 `0`（对齐 `NewWebView` 补丁），防窗口缩放时 `placedClip` 缓存失配引起跳动。
