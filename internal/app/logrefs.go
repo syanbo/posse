@@ -51,6 +51,9 @@ func (a *app) logRefs(v *filesView, d *fileDoc) {
 	picked := func(ref string) bool { return slices.Contains(ld.filter.Branches, ref) }
 	var local, remote []gitx.Branch
 	for _, b := range g.branches.list {
+		if a.branchHidden(g, b) && !picked(branchRef(b)) {
+			continue
+		}
 		if !match(b.Name) {
 			continue
 		}

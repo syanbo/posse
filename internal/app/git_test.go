@@ -3854,3 +3854,105 @@ func TestGitChangeTreeIndent(t *testing.T) {
 		t.Fatalf("clicking directory checkbox unexpected state: on=%v folded=%v", a.rollback.on, a.rollback.folded)
 	}
 }
+
+// 远端已删除且未检出的本地分支不出现在分支弹窗和日志分支树里；当前分支与在别的 worktree 检出的分支保留，且菜单不再提供无效的「更新」。
+func TestBranchListHidesGoneLocalBranches(t *testing.T) {
+	a := previewApp(t)
+	root := branchWorkspace(t, a)
+	gitRun(t, root, "branch", "-m", "main", "cur-gone")
+	gitRun(t, root, "branch", "-m", "feat", "gone-stale")
+	w := &a.workspaces[0]
+	tt := newTester(a.build, 1200, 760)
+	tt.Frame()
+	a.openBranches(w)
+	v := a.files[w.ID]
+	until(t, tt, "branches", func() bool { return v.git.branches.list != nil && tt.HasText("本地") })
+
+	// 构造：当前分支 cur-gone（gone）、未检出旧分支 gone-stale（gone）、别的 worktree 检出的 agent（gone）、纯本地分支 local-only。
+	for i := range v.git.branches.list {
+		switch v.git.branches.list[i].Name {
+		case "cur-gone":
+			v.git.branches.list[i].Upstream = "origin/cur-gone"
+			v.git.branches.list[i].Gone = true
+		case "gone-stale":
+			v.git.branches.list[i].Upstream = "origin/gone-stale"
+			v.git.branches.list[i].Gone = true
+		case "agent":
+			v.git.branches.list[i].Upstream = "origin/agent"
+			v.git.branches.list[i].Gone = true
+		}
+	}
+	v.git.branches.list = append(v.git.branches.list, gitx.Branch{Name: "local-only"})
+	v.git.branches.recent = []string{"gone-stale", "cur-gone"}
+	a.markDirty()
+	tt.Frame()
+
+	if tt.HasText("gone-stale") {
+		t.Fatalf("gone local branch gone-stale should be hidden from branch popup: %v", tt.Texts())
+	}
+	if !tt.HasText("cur-gone") || !tt.HasText("agent") || !tt.HasText("local-only") {
+		t.Fatalf("current/worktree/local-only branches should remain visible: %v", tt.Texts())
+	}
+	if !tt.HasText(locales.In("zh-Hans").BranchRemoteDeleted()) {
+		t.Fatalf("current gone branch should still show remote-deleted badge: %v", tt.Texts())
+	}
+	// 搜索时同样不出现已隐藏的 gone 本地分支
+	a.branchPop.query = "gone-stale"
+	a.markDirty()
+	tt.Frame()
+	if len(a.branchPop.rows) != 0 || !tt.HasText(locales.In("zh-Hans").BranchNoMatch("gone-stale")) {
+		t.Fatalf("searching should not reveal hidden gone local branch: rows=%+v texts=%v", a.branchPop.rows, tt.Texts())
+	}
+	a.branchPop.query = ""
+	a.markDirty()
+	tt.Frame()
+
+	// 当前分支远端已删除时，点「更新项目」报无可用上游，菜单里不提供「更新」
+	if err := tt.Click(locales.In("zh-Hans").BranchUpdateProject()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.err != locales.In("zh-Hans").BranchNoUpstream() {
+		t.Fatalf("update project on gone current branch err=%q", a.err)
+	}
+	if err := tt.Click("cur-gone"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.In("zh-Hans").BranchShowInLog()) {
+		t.Fatalf("branch menu did not open for cur-gone: %v", tt.Texts())
+	}
+	if slices.Contains(tt.Texts(), locales.In("zh-Hans").BranchUpdate()) {
+		t.Fatalf("gone branch menu should not offer Update: %v", tt.Texts())
+	}
+
+	// Git 日志左侧分支树：默认隐藏 gone 的 gone-stale，但保留 current/worktree 分支，以及已被选中的筛选项
+	a.branchPop = nil
+	a.openLog(w, "", "")
+	until(t, tt, "log open", func() bool { return v.logCur != nil && v.logCur.kind == docLog && !v.logCur.log.loading })
+	// openLog 可能触发过重读，重新标记本测试的分支状态
+	for i := range v.git.branches.list {
+		switch v.git.branches.list[i].Name {
+		case "gone-stale":
+			v.git.branches.list[i].Upstream = "origin/gone-stale"
+			v.git.branches.list[i].Gone = true
+		case "agent":
+			v.git.branches.list[i].Upstream = "origin/agent"
+			v.git.branches.list[i].Gone = true
+		}
+	}
+	a.markDirty()
+	tt.Frame()
+	if tt.HasText("gone-stale") {
+		t.Fatalf("log refs should hide unpicked gone local branch gone-stale (repo=%s): %v", root, tt.Texts())
+	}
+	if !tt.HasText("agent") {
+		t.Fatalf("log refs should keep worktree branch agent: %v", tt.Texts())
+	}
+	v.logCur.log.filter.Branches = []string{"refs/heads/gone-stale"}
+	a.markDirty()
+	tt.Frame()
+	if !tt.HasText("gone-stale") {
+		t.Fatalf("log refs should keep gone branch while actively picked: %v", tt.Texts())
+	}
+}

@@ -889,7 +889,7 @@ func (a *app) branchActions(w *workspace, v *filesView) {
 		case cancel != "":
 			g.cancel()
 		case updating:
-		case cur.Upstream == "":
+		case cur.Upstream == "" || cur.Gone:
 			a.err = m.BranchNoUpstream()
 		default:
 			a.updateBranch(m, v, m.BranchUpdateProject(), cur)
@@ -934,6 +934,24 @@ func currentBranch(list []gitx.Branch) (gitx.Branch, bool) {
 		return gitx.Branch{}, false
 	}
 	return list[i], true
+}
+
+// branchOtherWorktree 报告分支 b 是否正检出在别的 worktree 里。
+func (a *app) branchOtherWorktree(g *gitState, b gitx.Branch) (string, bool) {
+	if a.remoteHost() {
+		return b.Worktree, b.Worktree != "" && b.Worktree != g.repo && b.Worktree != g.real
+	}
+	return gitx.WorktreeOf(b, g.repo)
+}
+
+// branchHidden 报告本地分支 b 是否因远端已删除且未在任何工作区检出，应从分支列表中隐藏。
+// 当前分支与在别的 worktree 检出着的分支保留，避免隐藏正在使用的分支。
+func (a *app) branchHidden(g *gitState, b gitx.Branch) bool {
+	if b.Remote || !b.Gone || b.Current {
+		return false
+	}
+	_, inOther := a.branchOtherWorktree(g, b)
+	return !inOther
 }
 
 // branchGroups 画最近、本地、远端三组分支；远端按远端名分组。query 非空时只列名字含它的。
@@ -986,7 +1004,7 @@ func (a *app) branchGroups(w *workspace, v *filesView, query string) {
 	var recent []gitx.Branch
 	if query == "" {
 		for _, name := range g.branches.recent {
-			if i := slices.IndexFunc(list, func(b gitx.Branch) bool { return !b.Remote && b.Name == name }); i >= 0 {
+			if i := slices.IndexFunc(list, func(b gitx.Branch) bool { return !b.Remote && b.Name == name }); i >= 0 && !a.branchHidden(g, list[i]) {
 				recent = append(recent, list[i])
 			}
 		}
@@ -1000,7 +1018,7 @@ func (a *app) branchGroups(w *workspace, v *filesView, query string) {
 	remotes := map[string][]gitx.Branch{}
 	var remoteNames []string
 	for _, b := range list {
-		if !match(b) {
+		if a.branchHidden(g, b) || !match(b) {
 			continue
 		}
 		if !b.Remote {
@@ -1050,10 +1068,7 @@ func (a *app) branchRow(w *workspace, v *filesView, b gitx.Branch, group string)
 	_, p := curPalette()
 	g := v.git
 	cur, _ := currentBranch(g.branches.list)
-	other, inOther := b.Worktree, b.Worktree != "" && b.Worktree != g.repo && b.Worktree != g.real
-	if !a.remoteHost() {
-		other, inOther = gitx.WorktreeOf(b, g.repo)
-	}
+	other, inOther := a.branchOtherWorktree(g, b)
 	otherWs := a.workspaceAt(other)
 	// 左边多缩进一些，分支图标和组标题的文字对齐，一眼看出属于哪一组
 	row := ui.Row().Key(group+":"+b.Name).Style(style.Height(sz(28)), style.Padding(0, 12, 0, 24), style.Gap(8), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(b.Name)
@@ -1221,7 +1236,7 @@ func (a *app) branchMenu(m *popMenu, w *workspace, v *filesView, b, cur gitx.Bra
 			a.branchPop = nil
 			a.openLog(w, branchRef(b), "")
 		}
-		if a.branchControls() && !b.Remote && b.Upstream != "" && !inOther {
+		if a.branchControls() && !b.Remote && b.Upstream != "" && !b.Gone && !inOther {
 			if act, cancel := branchUpdateItem(m, L(), v.git, b); act {
 				if cancel {
 					v.git.cancel()
@@ -1304,7 +1319,7 @@ func (a *app) branchMenu(m *popMenu, w *workspace, v *filesView, b, cur gitx.Bra
 		done()
 		a.openLog(w, branchRef(b), "")
 	}
-	if a.branchControls() && !b.Remote && b.Upstream != "" && !inOther {
+	if a.branchControls() && !b.Remote && b.Upstream != "" && !b.Gone && !inOther {
 		if act, cancel := branchUpdateItem(m, lm, v.git, b); act {
 			switch {
 			case cancel:

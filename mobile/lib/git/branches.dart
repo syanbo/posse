@@ -17,6 +17,7 @@ class GitBranch {
     this.upstream = '',
     this.ahead = 0,
     this.behind = 0,
+    this.gone = false,
     this.time = 0,
     this.elsewhere = '',
     this.workspace = '',
@@ -28,6 +29,9 @@ class GitBranch {
   final String upstream;
   final int ahead;
   final int behind;
+
+  /// 跟踪的远端分支已被删除。
+  final bool gone;
 
   /// 最后一次提交的时间（Unix 秒），按它排新旧。
   final int time;
@@ -74,6 +78,7 @@ GitBranchList parseGitBranches(Map<String, dynamic> raw) {
         upstream: b['upstream'] as String? ?? '',
         ahead: n(b['ahead']),
         behind: n(b['behind']),
+        gone: b['gone'] == true,
         time: n(b['time']),
         elsewhere: b['elsewhere'] as String? ?? '',
         workspace: b['workspace'] as String? ?? '',
@@ -107,23 +112,25 @@ GitCheckoutResult parseGitCheckout(Map<String, dynamic> raw) =>
       confirm: raw['confirm'] as String? ?? '',
     );
 
-/// 分支列表要显示的两组：本地的当前分支在最前、其余按最近提交排；远程的去掉本地已有同名分支的
-/// （切过去就是那个本地分支），同样按最近提交排。[query] 不分大小写地筛名字。
+/// 分支列表要显示的两组：本地的当前分支在最前、其余按最近提交排（远端已删除且未检出的本地分支不列）；
+/// 远程的去掉本地已有同名分支的（切过去就是那个本地分支），同样按最近提交排。[query] 不分大小写地筛名字。
 (List<GitBranch>, List<GitBranch>) branchGroups(
   List<GitBranch> all,
   String query,
 ) {
   final q = query.trim().toLowerCase();
   bool match(GitBranch b) => q.isEmpty || b.name.toLowerCase().contains(q);
+  bool visibleLocal(GitBranch b) =>
+      !b.remote && (!b.gone || b.current || b.elsewhere.isNotEmpty);
   final localNames = {
     for (final b in all)
-      if (!b.remote) b.name,
+      if (visibleLocal(b)) b.name,
   };
   int byTime(GitBranch a, GitBranch b) => b.time.compareTo(a.time);
   final local =
       [
         for (final b in all)
-          if (!b.remote && match(b)) b,
+          if (visibleLocal(b) && match(b)) b,
       ]..sort(
         (a, b) => a.current != b.current ? (a.current ? -1 : 1) : byTime(a, b),
       );
@@ -401,7 +408,7 @@ class _BranchSheetState extends State<_BranchSheet> {
       sub = name != null
           ? l.gitBranchInWorkspace(name)
           : l.gitBranchInWorktree(b.elsewhere.split('/').last);
-    } else if (b.upstream.isNotEmpty) {
+    } else if (b.upstream.isNotEmpty && !b.gone) {
       sub = [
         l.gitTracking(b.upstream),
         if (b.ahead > 0) l.gitAhead(b.ahead),

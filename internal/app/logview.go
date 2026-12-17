@@ -830,8 +830,13 @@ func (a *app) logFilterBar(v *filesView, d *fileDoc) {
 			}
 			m.Separator()
 			for _, b := range g.branches.list {
-				if m.Item(b.Name).Checked(slices.Contains(ld.filter.Branches, branchRef(b))).Chosen() {
-					ld.filter.Branches, ld.head = []string{branchRef(b)}, false
+				ref := branchRef(b)
+				checked := slices.Contains(ld.filter.Branches, ref)
+				if a.branchHidden(g, b) && !checked {
+					continue
+				}
+				if m.Item(b.Name).Checked(checked).Chosen() {
+					ld.filter.Branches, ld.head = []string{ref}, false
 					a.loadLog(v, d, false)
 					a.markDirty()
 				}

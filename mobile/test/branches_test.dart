@@ -35,6 +35,42 @@ void main() {
     expect(r2.map((b) => b.name), ['origin/new']);
   });
 
+  test('hides unattached gone local branches, keeps current and elsewhere', () {
+    final list = parseGitBranches({
+      'head': 'cur-gone',
+      'operation': '',
+      'branches': [
+        {
+          'name': 'cur-gone',
+          'current': true,
+          'time': 10,
+          'upstream': 'origin/cur-gone',
+          'gone': true,
+        },
+        {
+          'name': 'stale',
+          'time': 20,
+          'upstream': 'origin/stale',
+          'gone': true,
+        },
+        {
+          'name': 'wt-gone',
+          'time': 5,
+          'upstream': 'origin/wt-gone',
+          'gone': true,
+          'elsewhere': '/w/wt-gone',
+          'workspace': 'p1::w3',
+        },
+        {'name': 'local-only', 'time': 1},
+      ],
+    });
+    expect(list.branches[1].gone, isTrue);
+    final (local, _) = branchGroups(list.branches, '');
+    expect(local.map((b) => b.name), ['cur-gone', 'wt-gone', 'local-only']);
+    final (qLocal, _) = branchGroups(list.branches, 'stale');
+    expect(qLocal, isEmpty);
+  });
+
   testWidgets('tap the branch card, confirm while an agent works, switch', (
     tester,
   ) async {
