@@ -141,6 +141,8 @@ type engine struct {
 	vmonID          atomic.Uint32
 	restoreStore    *DisplayRestoreStore
 	headlessRetried atomic.Bool
+
+	audioEnc *OpusEncoder
 }
 
 const (
@@ -232,11 +234,21 @@ func runDarwin(o Options) error {
 		e.axWait = true
 	}
 	e.force.Store(true)
+	if o.CaptureAudio {
+		if enc, aerr := NewOpusEncoder(); aerr != nil {
+			e.logf("audio encoder unavailable, continuing video-only: %v", aerr)
+		} else {
+			e.audioEnc = enc
+		}
+	}
 	// 控制管道和采集都等跑圈起来再开始。提前 CFRunLoopStop 停不住还没开始的跑圈。
 	boot := objc.NewBlock(func(objc.Block) {
 		go e.control()
 		go e.ticker()
 		go e.refine()
+		if o.HideCursor {
+			go e.cursorLoop()
+		}
 		if o.Seconds > 0 {
 			time.AfterFunc(time.Duration(o.Seconds)*time.Second, func() { e.halt(nil) })
 		}
@@ -542,6 +554,7 @@ func (e *engine) refreshDisplayFilter() {
 type streamParts struct {
 	filter, del objc.ID
 	queue       uintptr
+	audioQueue  uintptr
 }
 
 // releaseParts 放掉一个已经停下、放掉的流用过的东西。先在样本队列上排一个空任务等它跑完：
@@ -549,6 +562,9 @@ type streamParts struct {
 func (m *macAPI) releaseParts(p streamParts) {
 	if p.queue != 0 {
 		m.queueSync(p.queue, 0, drainCallback())
+	}
+	if p.audioQueue != 0 {
+		m.queueSync(p.audioQueue, 0, drainCallback())
 	}
 	if p.filter != 0 {
 		m.release(p.filter, m.sel("release"))
@@ -558,6 +574,9 @@ func (m *macAPI) releaseParts(p streamParts) {
 	}
 	if p.queue != 0 {
 		m.queueRelease(p.queue)
+	}
+	if p.audioQueue != 0 {
+		m.queueRelease(p.audioQueue)
 	}
 }
 
@@ -583,6 +602,19 @@ func (e *engine) openStream(filter objc.ID) error {
 		m.release(stream, m.sel("release"))
 		m.releaseParts(parts)
 		return fmt.Errorf("desk: %s", msg)
+	}
+	if e.opt.CaptureAudio && e.audioEnc != nil {
+		aname := append([]byte("posse.desk.audio"), 0)
+		aqueue := m.queueCreate(unsafe.Pointer(&aname[0]), 0)
+		var aerr objc.ID
+		if m.addOutput(stream, m.sel("addStreamOutput:type:sampleHandlerQueue:error:"), del, 1, aqueue, &aerr) {
+			parts.audioQueue = aqueue
+		} else {
+			if aerr != 0 {
+				e.logf("audio output unavailable: %s", m.goString(m.init(aerr, m.sel("localizedDescription"))))
+			}
+			m.queueRelease(aqueue)
+		}
 	}
 	e.stream = stream
 	e.parts = parts
@@ -615,7 +647,18 @@ func (e *engine) streamConfig() objc.ID {
 	// keepLast 一直留着一帧给 refine，编码器异步编着的也占着，3 个不够轮转
 	m.setInt(cfg, m.sel("setQueueDepth:"), 5)
 	m.setU32(cfg, m.sel("setPixelFormat:"), pixel420v)
-	m.setInt(cfg, m.sel("setShowsCursor:"), 1)
+	showsCursor := 1
+	if e.opt.HideCursor {
+		showsCursor = 0
+	}
+	m.setInt(cfg, m.sel("setShowsCursor:"), showsCursor)
+	if e.opt.CaptureAudio && e.audioEnc != nil {
+		m.setInt(cfg, m.sel("setCapturesAudio:"), 1)
+		m.setInt(cfg, m.sel("setSampleRate:"), int(AudioSampleRate))
+		m.setInt(cfg, m.sel("setChannelCount:"), int(AudioChannels))
+		// 本机环回调试时自动排除自身进程输出，避免产生声学回授
+		m.setInt(cfg, m.sel("setExcludesCurrentProcessAudio:"), 1)
+	}
 	// 比理论帧间隔短 15%（0.85/fps），避免 ScreenCaptureKit 节拍抖动导致掉半帧。
 	m.setTime(cfg, m.sel("setMinimumFrameInterval:"), cmMake(85, int32(fps)*100))
 	if m.keyMatrix709 != 0 {
@@ -1637,6 +1680,10 @@ func (e *engine) halted(err error) {
 	e.stopStream()
 	e.streamMu.Unlock()
 	e.closeEncoder()
+	if e.audioEnc != nil {
+		e.audioEnc.Close()
+		e.audioEnc = nil
+	}
 	if e.mov != nil {
 		e.mov.finish(e.mac)
 	}
@@ -2213,10 +2260,100 @@ func (e *engine) stopStream() {
 }
 
 func streamDidOutput(_ objc.ID, _ objc.SEL, stream objc.ID, sample unsafe.Pointer, typ int) {
-	if typ != 0 || sample == nil || active == nil {
+	if sample == nil || active == nil {
 		return
 	}
-	active.onSample(uintptr(stream), uintptr(sample))
+	switch typ {
+	case 0:
+		active.onSample(uintptr(stream), uintptr(sample))
+	case 1:
+		active.onAudioSample(uintptr(stream), uintptr(sample))
+	}
+}
+
+func (e *engine) onAudioSample(stream, sample uintptr) {
+	if e.stopping.Load() || e.audioEnc == nil || e.live.Load() != stream {
+		return
+	}
+	pkts := e.audioEnc.PushSampleBuffer(sample)
+	if len(pkts) == 0 {
+		return
+	}
+	nowMs := uint32(time.Since(e.born).Milliseconds())
+	nowNs := time.Now().UnixNano()
+	for i, opus := range pkts {
+		wire, err := EncodeAudioPacket(AudioPacket{
+			Codec:       AudioCodecOpus,
+			Channels:    AudioChannels,
+			SampleRate:  AudioSampleRate,
+			Seq:         e.audioEnc.NextSeq(),
+			TimestampMs: nowMs + uint32(i*20),
+			Payload:     opus,
+		})
+		if err != nil {
+			continue
+		}
+		e.write(Frame{
+			Kind:            KindAudio,
+			CaptureUnixNano: nowNs,
+			Payload:         wire,
+		})
+	}
+}
+
+// cursorLoop 仅在 HideCursor 启用时运行：优先用零分配 CGSCurrentCursorSeed 检测变化，变化时下发 KindCursor。
+func (e *engine) cursorLoop() {
+	_, hasSeed := CurrentCursorSeed()
+	interval := 33 * time.Millisecond
+	if !hasSeed {
+		interval = 100 * time.Millisecond
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+
+	var lastSeed int32
+	var hasLastSeed bool
+	var lastHash uint32
+
+	emit := func() {
+		shape, ok := CaptureSystemCursor()
+		if !ok || shape.Hash == 0 || shape.Hash == lastHash {
+			return
+		}
+		wire, err := EncodeCursorShape(shape)
+		if err != nil {
+			return
+		}
+		lastHash = shape.Hash
+		e.write(Frame{
+			Kind:            KindCursor,
+			CaptureUnixNano: time.Now().UnixNano(),
+			Payload:         wire,
+		})
+	}
+	emit()
+
+	for {
+		select {
+		case <-e.stop:
+			return
+		case <-tick.C:
+			if e.stopping.Load() {
+				return
+			}
+			if hasSeed {
+				seed, ok := CurrentCursorSeed()
+				if ok {
+					if hasLastSeed && seed == lastSeed {
+						continue
+					}
+					lastSeed = seed
+					hasLastSeed = true
+				}
+			}
+			emit()
+		}
+	}
 }
 
 func screenLocked(_ objc.ID, _ objc.SEL, _ objc.ID) {

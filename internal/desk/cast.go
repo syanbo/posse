@@ -256,12 +256,23 @@ func (c *caster) sendBeat() {
 		binary.BigEndian.PutUint64(b[16:24], echoMonoUs)
 		binary.BigEndian.PutUint32(b[24:28], holdUs)
 		_ = c.send(PacketBeat, b[:])
-		return
+	} else {
+		var b [16]byte
+		binary.BigEndian.PutUint64(b[:8], uint64(now.UnixNano()))
+		binary.BigEndian.PutUint64(b[8:], ack)
+		_ = c.send(PacketBeat, b[:])
 	}
-	var b [16]byte
-	binary.BigEndian.PutUint64(b[:8], uint64(now.UnixNano()))
-	binary.BigEndian.PutUint64(b[8:], ack)
-	_ = c.send(PacketBeat, b[:])
+	// 每 2 秒顺带重发一次 16B 标准光标形态（仅 8 B/s），丢包时自动自愈
+	c.mu.Lock()
+	c.beatCount++
+	var cursorResend []byte
+	if c.beatCount%2 == 0 && len(c.lastCursor) > 0 && len(c.lastCursor) <= 64 {
+		cursorResend = c.lastCursor
+	}
+	c.mu.Unlock()
+	if len(cursorResend) > 0 {
+		_ = c.send(PacketCursor, cursorResend)
+	}
 }
 
 func (c *caster) beat() {
@@ -315,7 +326,9 @@ type caster struct {
 	pinned             uint32 // 手机手选的帧率上限，0 是自动；mu 保护
 	fullBit            uint32 // 这个画面的满码率（PictureBitrate），帧率档位按它的比例算；mu 保护
 	fullW, fullH       int    // 这个画面不降分辨率时的尺寸，直连的起始码率按它算；mu 保护
-	curW, curH         int    // 当前输出尺寸（经缩放后），mu 保护
+	lastCursor         []byte // 最近下发的 KindCursor 负载，hello 与周期心跳自愈用；mu 保护
+	beatCount          uint64
+	curW, curH         int // 当前输出尺寸（经缩放后），mu 保护
 	lastLoss           float64
 	haveConfig         bool
 	direct             bool   // 手机直连（不经中转）：起始码率和上限放开到 DirectBitrate、rateCeil；mu 保护
@@ -516,6 +529,19 @@ func (c *caster) readFrames(frames io.Reader) error {
 			}
 		case KindVideo:
 			c.submit(f)
+		case KindAudio:
+			// 音频帧绕过视频发送队列与拥塞窗口直发，确保低延迟实时播放
+			if !c.paused() && len(f.Payload) > 0 {
+				_ = c.send(PacketAudio, f.Payload)
+			}
+		case KindCursor:
+			if len(f.Payload) > 0 {
+				cp := append([]byte(nil), f.Payload...)
+				c.mu.Lock()
+				c.lastCursor = cp
+				c.mu.Unlock()
+				_ = c.send(PacketCursor, cp)
+			}
 		}
 	}
 }
@@ -917,6 +943,12 @@ func (c *caster) recv() {
 			if !c.seenHello {
 				c.seenHello = true
 				c.quietDeadline = time.Now().Add(reportQuiet)
+			}
+			c.mu.Lock()
+			cur := c.lastCursor
+			c.mu.Unlock()
+			if len(cur) > 0 {
+				_ = c.send(PacketCursor, cur)
 			}
 			log.Printf("desk: hello from %s", addr)
 		case PacketReport:

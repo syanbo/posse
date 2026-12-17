@@ -82,6 +82,8 @@ type deskOpts struct {
 	virtualWidth   int
 	virtualHeight  int
 	virtualHiDPI   bool
+	hideCursor     bool
+	captureAudio   bool
 }
 
 func deskFlags(args []string) (deskOpts, error) {
@@ -105,6 +107,8 @@ func deskFlags(args []string) (deskOpts, error) {
 	fs.IntVar(&o.virtualWidth, "virtual-width", 0, "")
 	fs.IntVar(&o.virtualHeight, "virtual-height", 0, "")
 	fs.BoolVar(&o.virtualHiDPI, "virtual-hidpi", true, "")
+	fs.BoolVar(&o.hideCursor, "hide-cursor", false, "")
+	fs.BoolVar(&o.captureAudio, "audio", false, "")
 	var ex multiFlag
 	fs.Var(&ex, "exclude-app", "")
 	var exWin multiFlag
@@ -183,6 +187,12 @@ func (o deskOpts) helperArgs() []string {
 			args = append(args, "--virtual-hidpi=false")
 		}
 	}
+	if o.hideCursor {
+		args = append(args, "--hide-cursor")
+	}
+	if o.captureAudio {
+		args = append(args, "--audio")
+	}
 	return args
 }
 
@@ -191,7 +201,7 @@ func cmdDeskHelper(_ *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	return desk.Run(desk.Options{Seconds: o.seconds, Codec: o.codec, Bench: o.bench, Probe: o.probe, Mov: o.mov, SelfTest: o.selfTest, InputTest: o.inputTest, Quiet: o.quiet, LongEdge: o.longEdge, Resolution: desk.PinnedResolution(int64(o.resolution)), Exclude: o.exclude, ExcludeWindows: o.excludeWindows, Display: uint32(o.display), Home: o.home, AutoVirtual: o.autoVirtual, VirtualWidth: o.virtualWidth, VirtualHeight: o.virtualHeight, VirtualHiDPI: o.virtualHiDPI})
+	return desk.Run(desk.Options{Seconds: o.seconds, Codec: o.codec, Bench: o.bench, Probe: o.probe, Mov: o.mov, SelfTest: o.selfTest, InputTest: o.inputTest, Quiet: o.quiet, LongEdge: o.longEdge, Resolution: desk.PinnedResolution(int64(o.resolution)), Exclude: o.exclude, ExcludeWindows: o.excludeWindows, Display: uint32(o.display), Home: o.home, AutoVirtual: o.autoVirtual, VirtualWidth: o.virtualWidth, VirtualHeight: o.virtualHeight, VirtualHiDPI: o.virtualHiDPI, HideCursor: o.hideCursor, CaptureAudio: o.captureAudio})
 }
 
 func cmdDeskSpawn(_ *env, args []string) error {

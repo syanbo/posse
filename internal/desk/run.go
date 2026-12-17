@@ -42,6 +42,10 @@ type Options struct {
 	VirtualWidth  int
 	VirtualHeight int
 	VirtualHiDPI  bool
+	// HideCursor 隐藏视频流内光标并经 KindCursor 独立下发形态，供观看端 0 延迟本地渲染。
+	HideCursor bool
+	// CaptureAudio 开启 ScreenCaptureKit 系统音频采集并经 AudioToolbox Opus 编码下发 KindAudio。
+	CaptureAudio bool
 }
 
 // Run 跑桌面子进程。非 macOS 直接报错。
