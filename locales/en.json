@@ -14865,5 +14865,26 @@
   "@deviceThrottleConns": {
     "description": "Active proxied connection count in network throttle popover.",
     "placeholders": { "count": { "type": "int" } }
+  },
+  "pluginsCheckUpdates": "Check updates",
+  "@pluginsCheckUpdates": { "description": "Button to check official plugins for newer signed releases." },
+  "pluginsCheckingUpdates": "Checking…",
+  "@pluginsCheckingUpdates": { "description": "Button label while checking official plugin updates." },
+  "pluginsUpdateTo": "Update to {version}",
+  "@pluginsUpdateTo": {
+    "description": "Button to update an installed official plugin to a newer version.",
+    "placeholders": { "version": { "type": "String" } }
+  },
+  "pluginsUpdating": "Updating…",
+  "@pluginsUpdating": { "description": "Button label while updating an installed official plugin." },
+  "pluginsUpToDate": "All official plugins are up to date.",
+  "@pluginsUpToDate": { "description": "Notice shown after manual check finds no newer official plugin versions." },
+  "pluginsUpdatedNotice": "Updated {name} to {version}.",
+  "@pluginsUpdatedNotice": {
+    "description": "Notice shown after an official plugin finishes updating.",
+    "placeholders": {
+      "name": { "type": "String" },
+      "version": { "type": "String" }
+    }
   }
 }

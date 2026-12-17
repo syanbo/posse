@@ -77,6 +77,9 @@ type pluginHostState struct {
 	notice             string
 	plugins            []plugin.Installed
 	statuses           map[string]plugin.RuntimeStatus
+	updates            map[string]plugin.ReleaseManifest
+	checkingUpdates    bool
+	updatesChecked     bool
 	scripts            []plugin.Script
 	lightList          []pluginThemeOption
 	darkList           []pluginThemeOption
@@ -1205,21 +1208,88 @@ func (a *app) runPluginBusyOp(id string, timeout time.Duration, clearNotice, rel
 	}()
 }
 
+func (a *app) checkOfficialPluginUpdates(manual bool) {
+	owner := a.windowOwner()
+	ph := &owner.plugins
+	if ph.checkingUpdates {
+		return
+	}
+	installed := make([]plugin.Installed, len(ph.plugins))
+	copy(installed, ph.plugins)
+	hasCheckable := false
+	for _, p := range installed {
+		if plugin.IsOfficialID(p.Manifest.ID) && p.State.Source != "link" {
+			hasCheckable = true
+			break
+		}
+	}
+	if !hasCheckable {
+		ph.updatesChecked = true
+		if manual {
+			ph.notice = L().PluginsUpToDate()
+			owner.markDirty()
+		}
+		return
+	}
+	ph.checkingUpdates = true
+	ph.updatesChecked = true
+	if manual {
+		ph.err = ""
+		ph.notice = ""
+		owner.markDirty()
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		found, err := plugin.CheckOfficialUpdates(ctx, installed, plugin.OfficialCatalog(), "", nil)
+		owner.runOnMain(func() {
+			owner.plugins.checkingUpdates = false
+			if len(found) > 0 {
+				owner.plugins.updates = found
+			} else if err == nil {
+				owner.plugins.updates = nil
+			}
+			if manual {
+				if err != nil {
+					owner.plugins.err = errtext.Text(err)
+				} else if len(found) == 0 {
+					owner.plugins.notice = L().PluginsUpToDate()
+				}
+			}
+		})
+	}()
+}
+
 func (a *app) installOfficialPlugin(entry plugin.OfficialEntry) {
+	a.installOrUpdateOfficialPlugin(entry, false)
+}
+
+func (a *app) updateOfficialPlugin(entry plugin.OfficialEntry) {
+	a.installOrUpdateOfficialPlugin(entry, true)
+}
+
+func (a *app) installOrUpdateOfficialPlugin(entry plugin.OfficialEntry, isUpdate bool) {
+	owner := a.windowOwner()
+	var installed plugin.Installed
 	a.runPluginBusyOp(entry.ID, 2*time.Minute, true, false, func(ctx context.Context, c *clientRef, home string) error {
 		reg, err := plugin.NewRegistry(home)
-		var inst plugin.Installed
 		if err == nil {
-			inst, err = plugin.InstallOfficial(ctx, reg, entry, "", nil, func(id string) error {
+			installed, err = plugin.InstallOfficial(ctx, reg, entry, "", nil, func(id string) error {
 				_ = c.Call(ctx, "plugin.stop", map[string]string{"id": id}, nil)
 				return nil
 			})
 		}
-		if err == nil && len(inst.Manifest.Contributes.Skills) > 0 {
-			_ = plugin.SyncPluginSkills("", inst)
+		if err == nil && len(installed.Manifest.Contributes.Skills) > 0 {
+			_ = plugin.SyncPluginSkills("", installed)
 		}
 		if err == nil {
 			_ = c.Call(ctx, "plugin.reload", map[string]string{"id": entry.ID}, nil)
+			owner.runOnMain(func() {
+				delete(owner.plugins.updates, entry.ID)
+				if isUpdate && installed.Manifest.Version != "" {
+					owner.plugins.notice = L().PluginsUpdatedNotice(installed.Manifest.DisplayName(isChineseLocale()), installed.Manifest.Version)
+				}
+			})
 		}
 		return err
 	})
@@ -1247,6 +1317,7 @@ func (a *app) stopPluginProcess(id string) {
 }
 
 func (a *app) removePluginByID(id string) {
+	owner := a.windowOwner()
 	a.runPluginBusyOp(id, 10*time.Second, false, true, func(ctx context.Context, c *clientRef, home string) error {
 		_ = c.Call(ctx, "plugin.stop", map[string]string{"id": id}, nil)
 		reg, err := plugin.NewRegistry(home)
@@ -1262,6 +1333,11 @@ func (a *app) removePluginByID(id string) {
 			}
 		}
 		_ = c.Call(ctx, "plugin.reload", map[string]string{"id": id}, nil)
+		if err == nil {
+			owner.runOnMain(func() {
+				delete(owner.plugins.updates, id)
+			})
+		}
 		return err
 	})
 }

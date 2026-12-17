@@ -19,6 +19,9 @@ func (a *app) pluginSettings() {
 		owner.loadPluginsAndThemes()
 		owner.refreshPluginStatuses()
 	}
+	if !ph.updatesChecked {
+		owner.checkOfficialPluginUpdates(false)
+	}
 	owner.reactive(func() {
 		_, pal := curPalette()
 		m := L()
@@ -37,19 +40,36 @@ func (a *app) pluginSettings() {
 
 		// 1. 插件列表（已安装插件在前，官方插件带「官方」标识；未安装的官方插件排在下方可直接一键安装）
 		installedSet := make(map[string]bool, len(ph.plugins))
+		hasInstalledOfficial := false
 		for _, p := range ph.plugins {
 			installedSet[p.Manifest.ID] = true
+			if plugin.IsOfficialID(p.Manifest.ID) && p.State.Source != "link" {
+				hasInstalledOfficial = true
+			}
 		}
+		officialByID := make(map[string]plugin.OfficialEntry)
 		var availableOfficial []plugin.OfficialEntry
 		for _, off := range plugin.OfficialCatalog() {
+			officialByID[off.ID] = off
 			if !installedSet[off.ID] {
 				availableOfficial = append(availableOfficial, off)
 			}
 		}
 
 		settingsSection(m.PluginsInstalledTitle(), m.PluginsInstalledNote(), func() {
-			pressable(compactButton(m.PluginsOpenFolder())).Key("plugins-open-folder").OnClick(func() {
-				owner.openLocalDir(plugin.PluginsDir(owner.home))
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				if hasInstalledOfficial {
+					lbl := m.PluginsCheckUpdates()
+					if ph.checkingUpdates {
+						lbl = m.PluginsCheckingUpdates()
+					}
+					pressable(compactButton(lbl).Disabled(ph.checkingUpdates || ph.busyID != "")).Key("plugins-check-updates").OnClick(func() {
+						owner.checkOfficialPluginUpdates(true)
+					})
+				}
+				pressable(compactButton(m.PluginsOpenFolder())).Key("plugins-open-folder").OnClick(func() {
+					owner.openLocalDir(plugin.PluginsDir(owner.home))
+				})
 			})
 		}, func() {
 			ui.Column().Style(s.Padding(12, cardPad), s.Gap(12)).Children(func() {
@@ -66,6 +86,8 @@ func (a *app) pluginSettings() {
 					case st.Running:
 						statusLabel, statusColor = m.PluginsStatusRunning(formatPluginMemory(st.MemoryKB)), pal.sage
 					}
+					upd, hasUpd := ph.updates[id]
+					offEntry, isOfficial := officialByID[id]
 
 					ui.Row().Key("inst:"+id).Style(s.Gap(8), s.Align(s.Center), s.Padding(6, 0)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -82,6 +104,18 @@ func (a *app) pluginSettings() {
 							smallText(statusLabel, statusColor)
 						})
 						ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+							if hasUpd && isOfficial {
+								if ph.busyID == id {
+									accentButton(m.PluginsUpdating()).Disabled(true)
+								} else {
+									pressable(accentButton(m.PluginsUpdateTo(upd.Version)).Disabled(ph.busyID != "")).Key("upd:" + id).OnClick(func() {
+										if ph.busyID == "" {
+											owner.updateOfficialPlugin(offEntry)
+											owner.markDirty()
+										}
+									})
+								}
+							}
 							if st.Running {
 								pressable(textButton(m.PluginsStop())).OnClick(func() {
 									owner.stopPluginProcess(id)

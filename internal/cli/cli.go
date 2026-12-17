@@ -222,6 +222,7 @@ func init() {
 		{"plugin init", "Scaffold a new custom plugin or script", "<id> [--template theme|script|cli] [--dir DIR]", cmdPluginInit},
 		{"plugin link", "Link a local plugin directory for development", "<dir>", cmdPluginLink},
 		{"plugin install", "Install an official plugin, local directory, or archive", "<id | dir | archive> [--sha256 HASH]", cmdPluginInstall},
+		{"plugin update", "Check or update installed official plugins", "[id] [--check]", cmdPluginUpdate},
 		{"plugin list", "List installed plugins and official catalog", "", cmdPluginList},
 		{"plugin enable", "Enable an installed plugin and sync its skills", "<id>", cmdPluginSetEnabled(true)},
 		{"plugin disable", "Disable an installed plugin and stop its process", "<id>", cmdPluginSetEnabled(false)},

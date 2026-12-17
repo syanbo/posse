@@ -151,6 +151,98 @@ func cmdPluginInstall(e *env, args []string) error {
 	})
 }
 
+func cmdPluginUpdate(e *env, args []string) error {
+	fs := flag.NewFlagSet("plugin update", flag.ContinueOnError)
+	checkOnly := fs.Bool("check", false, "only check for available updates without installing")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	targetID := ""
+	if len(pos) > 0 {
+		targetID = pos[0]
+	}
+	reg, err := plugin.NewRegistry(e.home)
+	if err != nil {
+		return err
+	}
+	installed := reg.List()
+	if targetID != "" {
+		var filtered []plugin.Installed
+		for _, p := range installed {
+			if p.Manifest.ID == targetID {
+				filtered = append(filtered, p)
+				break
+			}
+		}
+		if len(filtered) == 0 {
+			return fmt.Errorf("plugin %q is not installed", targetID)
+		}
+		installed = filtered
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	catalog := plugin.OfficialCatalog()
+	updates, err := plugin.CheckOfficialUpdates(ctx, installed, catalog, "", nil)
+	if err != nil {
+		return err
+	}
+	if len(updates) == 0 {
+		return e.emit(map[string]any{"updates": []any{}, "updated": []any{}}, func() {
+			fmt.Fprintln(e.out, "All official plugins are up to date.")
+		})
+	}
+
+	type updateItem struct {
+		ID      string `json:"id"`
+		From    string `json:"from"`
+		To      string `json:"to"`
+		Updated bool   `json:"updated"`
+	}
+	currentVer := map[string]string{}
+	for _, p := range installed {
+		currentVer[p.Manifest.ID] = p.Manifest.Version
+	}
+	entryByID := map[string]plugin.OfficialEntry{}
+	for _, item := range catalog {
+		entryByID[item.ID] = item
+	}
+
+	var items []updateItem
+	for id, rm := range updates {
+		item := updateItem{ID: id, From: currentVer[id], To: rm.Version}
+		if !*checkOnly {
+			entry, ok := entryByID[id]
+			if !ok {
+				continue
+			}
+			inst, uerr := plugin.InstallOfficial(ctx, reg, entry, "", nil, e.stopRunningPluginBeforeMutate)
+			if uerr != nil {
+				return uerr
+			}
+			if len(inst.Manifest.Contributes.Skills) > 0 {
+				if serr := plugin.SyncPluginSkills("", inst); serr != nil {
+					fmt.Fprintf(e.errOut, "posse: warning: failed to sync skills for %s: %v\n", inst.Manifest.ID, serr)
+				}
+			}
+			e.reloadDaemonPlugins(inst.Manifest.ID)
+			item.To = inst.Manifest.Version
+			item.Updated = true
+		}
+		items = append(items, item)
+	}
+	return e.emit(map[string]any{"updates": items}, func() {
+		for _, it := range items {
+			if it.Updated {
+				fmt.Fprintf(e.out, "Updated %s: %s -> %s\n", it.ID, it.From, it.To)
+			} else {
+				fmt.Fprintf(e.out, "Update available for %s: %s -> %s\n", it.ID, it.From, it.To)
+			}
+		}
+	})
+}
+
 func cmdPluginList(e *env, args []string) error {
 	if _, err := parse(flag.NewFlagSet("plugin list", flag.ContinueOnError), args); err != nil {
 		return err

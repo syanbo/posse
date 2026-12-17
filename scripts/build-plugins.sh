@@ -86,10 +86,13 @@ patch_dev_plist() {
 build_ios() {
   local dir="$OUT_BASE/posse.ios"
   local app="$dir/bin/PossePluginIOS.app"
+  local ver
+  ver="$(plutil -extract version raw "$ROOT/plugins/ios/plugin.json")"
   rm -rf "$dir"
   mkdir -p "$app/Contents/MacOS" "$dir/skills"
   cp "$ROOT/plugins/ios/plugin.json" "$dir/plugin.json"
   cp "$ROOT/plugins/ios/Info.plist" "$app/Contents/Info.plist"
+  plutil -replace CFBundleShortVersionString -string "$ver" "$app/Contents/Info.plist"
   patch_dev_plist "$app/Contents/Info.plist" "com.dengbo.posse.dev.plugin.ios" "Posse Plugin iOS Dev"
   cp -R "$ROOT/plugins/ios/skills/posse-ios" "$dir/skills/"
   (cd "$ROOT" && GOARCH="$ARCH" GOOS=darwin go build -ldflags="$LDFLAGS" -o "$app/Contents/MacOS/posse-plugin-ios" ./plugins/ios/cmd/posse-plugin-ios)
@@ -101,10 +104,13 @@ build_ios() {
 build_android() {
   local dir="$OUT_BASE/posse.android"
   local app="$dir/bin/PossePluginAndroid.app"
+  local ver
+  ver="$(plutil -extract version raw "$ROOT/plugins/android/plugin.json")"
   rm -rf "$dir"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/android" "$dir/skills"
   cp "$ROOT/plugins/android/plugin.json" "$dir/plugin.json"
   cp "$ROOT/plugins/android/Info.plist" "$app/Contents/Info.plist"
+  plutil -replace CFBundleShortVersionString -string "$ver" "$app/Contents/Info.plist"
   patch_dev_plist "$app/Contents/Info.plist" "com.dengbo.posse.dev.plugin.android" "Posse Plugin Android Dev"
   cp -R "$ROOT/plugins/android/skills/posse-android" "$dir/skills/"
   cp "$ROOT/plugins/android/resources/darwin-$ARCH/android/adb" "$app/Contents/Resources/android/adb"

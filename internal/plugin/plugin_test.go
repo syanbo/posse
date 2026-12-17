@@ -862,3 +862,75 @@ func TestApprovalGateWildcardReclaim(t *testing.T) {
 		t.Fatalf("expected pending wildcard request to be denied on reclaim, got %v", err)
 	}
 }
+
+func TestCompareVersionsAndCheckOfficialUpdates(t *testing.T) {
+	if CompareVersions("0.2.0", "0.1.0") <= 0 ||
+		CompareVersions("0.10.0", "0.2.0") <= 0 ||
+		CompareVersions("v0.2.0", "0.2.0") != 0 ||
+		CompareVersions("0.2.0", "0.2.0-rc1") <= 0 ||
+		CompareVersions("0.1.0", "0.2.0") >= 0 {
+		t.Fatalf("CompareVersions returned unexpected ordering")
+	}
+
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	plat := runtime.GOOS + "-" + runtime.GOARCH
+
+	androidManifest := ReleaseManifest{
+		ID:      OfficialAndroid,
+		Version: "0.2.0",
+		Assets:  map[string]ReleaseAsset{plat: {URL: "https://example.com/android.zip", SHA256: "abc"}},
+	}
+	if err := SignReleaseManifest(&androidManifest, priv); err != nil {
+		t.Fatal(err)
+	}
+	iosManifest := ReleaseManifest{
+		ID:      OfficialIOS,
+		Version: "0.1.0",
+		Assets:  map[string]ReleaseAsset{plat: {URL: "https://example.com/ios.zip", SHA256: "def"}},
+	}
+	if err := SignReleaseManifest(&iosManifest, priv); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/android.json":
+			_ = json.NewEncoder(w).Encode(androidManifest)
+		case "/ios.json":
+			_ = json.NewEncoder(w).Encode(iosManifest)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	catalog := []OfficialEntry{
+		{ID: OfficialAndroid, ManifestURL: srv.URL + "/android.json"},
+		{ID: OfficialIOS, ManifestURL: srv.URL + "/ios.json"},
+	}
+	installed := []Installed{
+		{Manifest: Manifest{ID: OfficialAndroid, Version: "0.1.0"}, State: EntryState{Source: "official"}},
+		{Manifest: Manifest{ID: OfficialIOS, Version: "0.1.0"}, State: EntryState{Source: "official"}},
+	}
+
+	updates, err := CheckOfficialUpdates(context.Background(), installed, catalog, pubB64, srv.Client())
+	if err != nil {
+		t.Fatalf("CheckOfficialUpdates: %v", err)
+	}
+	if len(updates) != 1 || updates[OfficialAndroid].Version != "0.2.0" {
+		t.Fatalf("expected only android 0.2.0 update, got %+v", updates)
+	}
+
+	// link 本地软链开发版不提示远端覆盖更新
+	linked := []Installed{
+		{Manifest: Manifest{ID: OfficialAndroid, Version: "0.1.0"}, State: EntryState{Source: "link"}},
+	}
+	updatesLinked, err := CheckOfficialUpdates(context.Background(), linked, catalog, pubB64, srv.Client())
+	if err != nil || len(updatesLinked) != 0 {
+		t.Fatalf("expected link plugin skipped, got updates=%+v err=%v", updatesLinked, err)
+	}
+}

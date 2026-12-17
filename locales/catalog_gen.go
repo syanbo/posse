@@ -48310,3 +48310,99 @@ func DeviceThrottleConns(count int) string {
 func (msgs Messages) DeviceThrottleConns(count int) string {
 	return Catalog.Format(msgs.locale, "deviceThrottleConns", map[string]any{"count": count})
 }
+
+// PluginsCheckUpdates says "Check updates"
+// in the language the app shows.
+//
+// Button to check official plugins for newer signed releases.
+func PluginsCheckUpdates() string {
+	return i18n.Say(func(l string) string { return In(l).PluginsCheckUpdates() })
+}
+
+// PluginsCheckUpdates says "Check updates"
+// in the language of msgs.
+//
+// Button to check official plugins for newer signed releases.
+func (msgs Messages) PluginsCheckUpdates() string {
+	return Catalog.Format(msgs.locale, "pluginsCheckUpdates", nil)
+}
+
+// PluginsCheckingUpdates says "Checking…"
+// in the language the app shows.
+//
+// Button label while checking official plugin updates.
+func PluginsCheckingUpdates() string {
+	return i18n.Say(func(l string) string { return In(l).PluginsCheckingUpdates() })
+}
+
+// PluginsCheckingUpdates says "Checking…"
+// in the language of msgs.
+//
+// Button label while checking official plugin updates.
+func (msgs Messages) PluginsCheckingUpdates() string {
+	return Catalog.Format(msgs.locale, "pluginsCheckingUpdates", nil)
+}
+
+// PluginsUpdateTo says "Update to {version}"
+// in the language the app shows.
+//
+// Button to update an installed official plugin to a newer version.
+func PluginsUpdateTo(version string) string {
+	return i18n.Say(func(l string) string { return In(l).PluginsUpdateTo(version) })
+}
+
+// PluginsUpdateTo says "Update to {version}"
+// in the language of msgs.
+//
+// Button to update an installed official plugin to a newer version.
+func (msgs Messages) PluginsUpdateTo(version string) string {
+	return Catalog.Format(msgs.locale, "pluginsUpdateTo", map[string]any{"version": version})
+}
+
+// PluginsUpdating says "Updating…"
+// in the language the app shows.
+//
+// Button label while updating an installed official plugin.
+func PluginsUpdating() string {
+	return i18n.Say(func(l string) string { return In(l).PluginsUpdating() })
+}
+
+// PluginsUpdating says "Updating…"
+// in the language of msgs.
+//
+// Button label while updating an installed official plugin.
+func (msgs Messages) PluginsUpdating() string {
+	return Catalog.Format(msgs.locale, "pluginsUpdating", nil)
+}
+
+// PluginsUpToDate says "All official plugins are up to date."
+// in the language the app shows.
+//
+// Notice shown after manual check finds no newer official plugin versions.
+func PluginsUpToDate() string {
+	return i18n.Say(func(l string) string { return In(l).PluginsUpToDate() })
+}
+
+// PluginsUpToDate says "All official plugins are up to date."
+// in the language of msgs.
+//
+// Notice shown after manual check finds no newer official plugin versions.
+func (msgs Messages) PluginsUpToDate() string {
+	return Catalog.Format(msgs.locale, "pluginsUpToDate", nil)
+}
+
+// PluginsUpdatedNotice says "Updated {name} to {version}."
+// in the language the app shows.
+//
+// Notice shown after an official plugin finishes updating.
+func PluginsUpdatedNotice(name string, version string) string {
+	return i18n.Say(func(l string) string { return In(l).PluginsUpdatedNotice(name, version) })
+}
+
+// PluginsUpdatedNotice says "Updated {name} to {version}."
+// in the language of msgs.
+//
+// Notice shown after an official plugin finishes updating.
+func (msgs Messages) PluginsUpdatedNotice(name string, version string) string {
+	return Catalog.Format(msgs.locale, "pluginsUpdatedNotice", map[string]any{"name": name, "version": version})
+}

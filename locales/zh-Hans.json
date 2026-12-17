@@ -2911,5 +2911,11 @@
   "deviceThrottleUpstream": "上游代理（可选，host:port）",
   "deviceThrottleHint": "仅作用于当前真机 HTTP/HTTPS 流量，关闭投屏自动恢复。",
   "deviceThrottleBadge": "弱网 · {preset}",
-  "deviceThrottleConns": "{count} 连接"
+  "deviceThrottleConns": "{count} 连接",
+  "pluginsCheckUpdates": "检查更新",
+  "pluginsCheckingUpdates": "检查中…",
+  "pluginsUpdateTo": "更新到 {version}",
+  "pluginsUpdating": "更新中…",
+  "pluginsUpToDate": "所有官方插件均已是最新版本。",
+  "pluginsUpdatedNotice": "已将 {name} 更新到 {version}。"
 }

@@ -18,7 +18,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -191,40 +193,146 @@ func InstallFromArchive(reg *Registry, archivePath, expectedSHA256, source strin
 	return commitStagedPlugin(reg, m, root, source, stopBeforeReplace)
 }
 
-// InstallOfficial 从官方 R2 签名清单（含 Ed25519 验签）按当前平台下载并安装官方插件。
-func InstallOfficial(ctx context.Context, reg *Registry, entry OfficialEntry, pubKeyB64 string, httpClient *http.Client, stopBeforeReplace func(id string) error) (Installed, error) {
+// CompareVersions 按语义化版本号比较 a 与 b（忽略前导 v；a > b 返回 1，相等返回 0，a < b 返回 -1）。
+func CompareVersions(a, b string) int {
+	parse := func(raw string) ([3]int, string) {
+		s := strings.TrimSpace(raw)
+		s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
+		if idx := strings.IndexByte(s, '+'); idx >= 0 {
+			s = s[:idx]
+		}
+		core, pre, _ := strings.Cut(s, "-")
+		var nums [3]int
+		parts := strings.Split(core, ".")
+		for i := 0; i < len(parts) && i < 3; i++ {
+			n, _ := strconv.Atoi(parts[i])
+			nums[i] = n
+		}
+		return nums, pre
+	}
+	na, pa := parse(a)
+	nb, pb := parse(b)
+	for i := 0; i < 3; i++ {
+		if na[i] != nb[i] {
+			if na[i] > nb[i] {
+				return 1
+			}
+			return -1
+		}
+	}
+	// 相同主次修订号时，正式版高于预发布版
+	switch {
+	case pa == pb:
+		return 0
+	case pa == "":
+		return 1
+	case pb == "":
+		return -1
+	case pa > pb:
+		return 1
+	default:
+		return -1
+	}
+}
+
+// FetchOfficialManifest 拉取并 Ed25519 验签官方插件发布清单。
+func FetchOfficialManifest(ctx context.Context, entry OfficialEntry, pubKeyB64 string, httpClient *http.Client) (ReleaseManifest, error) {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 60 * time.Second}
+		httpClient = &http.Client{Timeout: 20 * time.Second}
 	}
 	if pubKeyB64 == "" {
 		pubKeyB64 = DefaultOfficialPublicKey
 	}
 	rawPub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pubKeyB64))
 	if err != nil || len(rawPub) != ed25519.PublicKeySize {
-		return Installed{}, errors.New("invalid official plugin public key")
+		return ReleaseManifest{}, errors.New("invalid official plugin public key")
 	}
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, entry.ManifestURL, nil)
 	if err != nil {
-		return Installed{}, err
+		return ReleaseManifest{}, err
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return Installed{}, fmt.Errorf("fetch plugin manifest: %w", err)
+		return ReleaseManifest{}, fmt.Errorf("fetch plugin manifest: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return Installed{}, fmt.Errorf("fetch plugin manifest: http %d", resp.StatusCode)
+		return ReleaseManifest{}, fmt.Errorf("fetch plugin manifest: http %d", resp.StatusCode)
 	}
 	var rm ReleaseManifest
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rm); err != nil {
-		return Installed{}, fmt.Errorf("decode release manifest: %w", err)
+		return ReleaseManifest{}, fmt.Errorf("decode release manifest: %w", err)
 	}
 	if err := VerifyReleaseManifest(rm, ed25519.PublicKey(rawPub)); err != nil {
-		return Installed{}, err
+		return ReleaseManifest{}, err
 	}
 	if rm.ID != entry.ID {
-		return Installed{}, fmt.Errorf("release manifest id %q does not match %q", rm.ID, entry.ID)
+		return ReleaseManifest{}, fmt.Errorf("release manifest id %q does not match %q", rm.ID, entry.ID)
+	}
+	return rm, nil
+}
+
+// CheckOfficialUpdates 并发检查已安装的官方插件（跳过 link 本地软链开发版）是否有已签名且适配当前平台的新版本。
+func CheckOfficialUpdates(ctx context.Context, installed []Installed, catalog []OfficialEntry, pubKeyB64 string, httpClient *http.Client) (map[string]ReleaseManifest, error) {
+	if len(catalog) == 0 {
+		catalog = OfficialCatalog()
+	}
+	byID := make(map[string]OfficialEntry, len(catalog))
+	for _, entry := range catalog {
+		byID[entry.ID] = entry
+	}
+	platformKey := runtime.GOOS + "-" + runtime.GOARCH
+	updates := map[string]ReleaseManifest{}
+	var mu sync.Mutex
+	var firstErr error
+	var wg sync.WaitGroup
+
+	for _, p := range installed {
+		if p.State.Source == "link" {
+			continue
+		}
+		entry, ok := byID[p.Manifest.ID]
+		if !ok {
+			continue
+		}
+		curVer := p.Manifest.Version
+		wg.Add(1)
+		go func(e OfficialEntry, cur string) {
+			defer wg.Done()
+			rm, err := FetchOfficialManifest(ctx, e, pubKeyB64, httpClient)
+			if err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+				return
+			}
+			if _, hasAsset := rm.Assets[platformKey]; !hasAsset {
+				return
+			}
+			if CompareVersions(rm.Version, cur) > 0 {
+				mu.Lock()
+				updates[e.ID] = rm
+				mu.Unlock()
+			}
+		}(entry, curVer)
+	}
+	wg.Wait()
+	if len(updates) == 0 && firstErr != nil {
+		return updates, firstErr
+	}
+	return updates, nil
+}
+
+// InstallOfficial 从官方发布签名清单（含 Ed25519 验签）按当前平台下载并安装官方插件。
+func InstallOfficial(ctx context.Context, reg *Registry, entry OfficialEntry, pubKeyB64 string, httpClient *http.Client, stopBeforeReplace func(id string) error) (Installed, error) {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 60 * time.Second}
+	}
+	rm, err := FetchOfficialManifest(ctx, entry, pubKeyB64, httpClient)
+	if err != nil {
+		return Installed{}, err
 	}
 
 	key := runtime.GOOS + "-" + runtime.GOARCH
