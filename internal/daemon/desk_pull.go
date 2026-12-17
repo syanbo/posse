@@ -133,13 +133,25 @@ func (d *Daemon) deskWatchPull(ctx context.Context, raw json.RawMessage, conn ne
 		return rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
 
-	rootDir := approvedPath
-	if !isDir {
-		rootDir = filepath.Dir(approvedPath)
-	}
-	root, err := os.OpenRoot(rootDir)
-	if err != nil {
-		return rpc.Errorf(rpc.CodeInternal, "open pull root: %v", err)
+	// SF-DO-1：目录根也经 parentRoot.OpenRoot 打开以强制施加 O_NOFOLLOW，封堵扫描与打开之间的目录软链替换窗口。
+	var root *os.Root
+	if isDir {
+		parentRoot, perr := os.OpenRoot(filepath.Dir(approvedPath))
+		if perr != nil {
+			return rpc.Errorf(rpc.CodeInternal, "open pull parent root: %v", perr)
+		}
+		subRoot, serr := parentRoot.OpenRoot(filepath.Base(approvedPath))
+		_ = parentRoot.Close()
+		if serr != nil {
+			return rpc.Errorf(rpc.CodeBadRequest, "open pull directory root: %v", serr)
+		}
+		root = subRoot
+	} else {
+		var rerr error
+		root, rerr = os.OpenRoot(filepath.Dir(approvedPath))
+		if rerr != nil {
+			return rpc.Errorf(rpc.CodeInternal, "open pull root: %v", rerr)
+		}
 	}
 	defer root.Close()
 
@@ -185,6 +197,11 @@ func (d *Daemon) deskWatchPull(ctx context.Context, raw json.RawMessage, conn ne
 		}
 		f, oerr := root.Open(srcRel)
 		if oerr != nil {
+			return nil
+		}
+		// SF-DO-1：对已打开的描述符做 f.Stat() 复核，防止 Lstat 与 Open 之间被替换为命名管道（FIFO）造成读阻塞。
+		if st, serr := f.Stat(); serr != nil || !st.Mode().IsRegular() {
+			_ = f.Close()
 			return nil
 		}
 		hasher := sha256.New()

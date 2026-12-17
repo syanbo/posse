@@ -124,10 +124,22 @@ func (w *DragSourceWatcher) Poll() (DragSourceSnapshot, bool) {
 
 // InferDragItemUTI 根据文件名扩展名与目录标志推导 macOS NSFilePromiseProvider 所需的 UTI。
 func InferDragItemUTI(name string, isDir bool) string {
+	ext := strings.ToLower(path.Ext(name))
 	if isDir {
-		return "public.folder"
+		switch ext {
+		case ".app":
+			return "com.apple.application-bundle"
+		case ".rtfd":
+			return "com.apple.rtfd"
+		case ".xcodeproj":
+			return "com.apple.xcode.project"
+		case ".xcworkspace", ".framework", ".bundle":
+			return "com.apple.package"
+		default:
+			return "public.folder"
+		}
 	}
-	switch strings.ToLower(path.Ext(name)) {
+	switch ext {
 	case ".png":
 		return "public.png"
 	case ".jpg", ".jpeg":

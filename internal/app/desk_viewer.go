@@ -196,6 +196,7 @@ type deskViewerWindow struct {
 	dropCongestion    desk.CongestionLevel
 	dropCancel        context.CancelFunc
 	pullBusy          bool
+	pullBatchID       uint64
 	pullCount         int
 	pullPercent       int
 	pullCongestion    desk.CongestionLevel
@@ -1179,6 +1180,7 @@ func (dw *deskViewerWindow) stopStreamOnly() chan struct{} {
 	dw.dropBusy = false
 	dw.dropHoverCount = 0
 	dw.pullBusy = false
+	dw.pullBatchID = 0
 	dw.pullPercent = 0
 	dw.pullCongestion = desk.CongestionNone
 	dw.streamConn = nil

@@ -605,6 +605,12 @@ func (nv *NativeView) handleKeyEvent(ev objc.ID, down bool) {
 		delete(nv.heldKeys, hid)
 	}
 	nv.mu.Unlock()
+	// NH-DO-1：远端拖拽过程中用户按 Esc 取消拖拽时，同步清空本地已装载报价，防止仍按住左键移出窗口误触发。
+	if down && hid == 0x29 {
+		nv.dragOutMu.Lock()
+		nv.dragOut.SetOffer(nil)
+		nv.dragOutMu.Unlock()
+	}
 	if nv.handlers.OnKey != nil {
 		nv.handlers.OnKey(down, hid, mods)
 	}

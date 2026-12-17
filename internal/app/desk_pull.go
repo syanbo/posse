@@ -77,16 +77,33 @@ func (dw *deskViewerWindow) handleDragOutStart(_ desk.DragSourceOffer, lastX, la
 func (dw *deskViewerWindow) cancelActivePull() {
 	dw.mu.Lock()
 	nv := dw.nativeView
+	wasBusy := dw.pullBusy
+	dw.pullBusy = false
+	dw.pullPercent = 0
+	dw.pullCongestion = desk.CongestionNone
+	if wasBusy {
+		dw.noticeText = appL().DeskViewerPullCancelled()
+		dw.noticeLocalAccess = false
+	}
 	dw.mu.Unlock()
+	if wasBusy {
+		dw.invalidateNotice()
+	}
 	if nv != nil {
 		nv.CancelDragOut()
 	}
 }
 
-// handleDragOutResult 在整批 NSFilePromiseProvider 兑现完毕后收口底部进度条并展示结果提示。
-func (dw *deskViewerWindow) handleDragOutResult(_ uint64, succeeded, total int, firstErr error) {
+// handleDragOutResult 在整批 NSFilePromiseProvider 兑现完毕、取消或超时收口后更新底部浮层（MF-DO-2）。
+func (dw *deskViewerWindow) handleDragOutResult(batchID uint64, succeeded, total int, firstErr error) {
 	dw.mu.Lock()
+	// 仅收口当前活跃批次，防止迟到的旧批次回调误清正在进行的新批次进度条。
+	if dw.pullBatchID != 0 && batchID != 0 && batchID != dw.pullBatchID {
+		dw.mu.Unlock()
+		return
+	}
 	dw.pullBusy = false
+	dw.pullBatchID = 0
 	dw.pullPercent = 0
 	dw.pullCongestion = desk.CongestionNone
 	switch {
@@ -108,6 +125,10 @@ func (dw *deskViewerWindow) handleDragOutResult(_ uint64, succeeded, total int, 
 // 打开受鉴权 desk.watch.pull 流式 RPC，按清单读取远端字节并校验 SHA-256，
 // 通过受限 os.OpenRoot 写入临时文件/目录并原子重命名至 Finder 指定的目标路径。
 func (dw *deskViewerWindow) handleDragOutPull(batchCtx context.Context, req deskclient.DragOutPullRequest) error {
+	batchCount := max(1, req.BatchCount)
+	ordinal := max(0, min(batchCount-1, req.ItemOrdinal))
+	basePct := ordinal * 100 / batchCount
+
 	dw.mu.Lock()
 	if dw.state != deskViewerStreaming || dw.cli == nil || dw.watchID == "" || dw.ctx == nil {
 		dw.mu.Unlock()
@@ -118,10 +139,16 @@ func (dw *deskViewerWindow) handleDragOutPull(batchCtx context.Context, req desk
 	ident := dw.remoteIdent
 	watchCtx := dw.ctx
 	gen := dw.sessionGen
+	isNewBatch := !dw.pullBusy || dw.pullBatchID != req.BatchID
 	dw.pullBusy = true
-	dw.pullCount = max(1, req.BatchCount)
-	dw.pullPercent = 0
-	dw.pullCongestion = desk.CongestionNone
+	dw.pullBatchID = req.BatchID
+	dw.pullCount = batchCount
+	if isNewBatch {
+		dw.pullPercent = basePct
+		dw.pullCongestion = desk.CongestionNone
+	} else if basePct > dw.pullPercent {
+		dw.pullPercent = basePct
+	}
 	dw.noticeText = ""
 	dw.noticeLocalAccess = false
 	dw.mu.Unlock()
@@ -147,21 +174,32 @@ func (dw *deskViewerWindow) handleDragOutPull(batchCtx context.Context, req desk
 	stopConn := context.AfterFunc(pullCtx, func() { _ = conn.Close() })
 	defer stopConn()
 
+	// SF-DO-2：多文件串行拖出时将单文件进度映射到 [ordinal/batchCount, (ordinal+1)/batchCount]，保持整批进度单调递增。
 	updateProgress := func(bytesDone, totalBytes int64, cong desk.CongestionLevel) {
-		pct := 0
+		itemPct := 0
 		if totalBytes > 0 {
-			pct = int(min(100, bytesDone*100/totalBytes))
+			itemPct = int(min(100, bytesDone*100/totalBytes))
+		} else {
+			itemPct = 100
 		}
+		overallPct := min(100, (ordinal*100+itemPct)/batchCount)
 		dw.mu.Lock()
-		if dw.sessionGen == gen {
-			dw.pullPercent = pct
+		if dw.sessionGen == gen && dw.pullBatchID == req.BatchID {
+			if overallPct > dw.pullPercent {
+				dw.pullPercent = overallPct
+			}
 			dw.pullCongestion = cong
 		}
 		dw.mu.Unlock()
 		dw.invalidateNotice()
 	}
 
-	return writePullStreamToDestination(pullCtx, conn, br, ready, req.DstPath, updateProgress)
+	err = writePullStreamToDestination(pullCtx, conn, br, ready, req.DstPath, updateProgress)
+	if err == nil {
+		// 单个条目落地完成时把该条目份额推到满格，确保 0 字节文件或目录也能平滑推进总进度
+		updateProgress(1, 1, ready.Congestion)
+	}
+	return err
 }
 
 func writePullStreamToDestination(

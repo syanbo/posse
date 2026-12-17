@@ -17,11 +17,12 @@ const (
 
 // DragOutPullRequest 描述 macOS Finder/目标应用兑现 NSFilePromiseProvider 时交给业务层的单条目拉取参数。
 type DragOutPullRequest struct {
-	BatchID    uint64
-	Token      string
-	Item       desk.DragSourceItem
-	BatchCount int
-	DstPath    string
+	BatchID     uint64
+	Token       string
+	Item        desk.DragSourceItem
+	ItemOrdinal int
+	BatchCount  int
+	DstPath     string
 }
 
 // DragOutPullHandler 由上层观看窗实现，负责将单个远端文件/目录安全流式拉取至目标应用指定的 DstPath。

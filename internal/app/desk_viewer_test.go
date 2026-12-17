@@ -998,8 +998,51 @@ func TestDeskViewerDragOutPullFileDirAndChecksumRollback(t *testing.T) {
 		t.Fatalf("expected clean rollback with 0 leftover files, got %v (err=%v)", leftovers, err)
 	}
 
-	// 3. 结果汇总提示
-	dw.handleDragOutResult(1, 2, 2, nil)
+	// 3. SF-DO-2 & MF-DO-2 回归：多文件串行拉取进度单调递增，且跨批次迟到结果不误清当前批次
+	multiBatchID := uint64(42)
+	if err := dw.handleDragOutPull(context.Background(), deskclient.DragOutPullRequest{
+		BatchID:     multiBatchID,
+		Token:       "drg_ok",
+		Item:        desk.DragSourceItem{Index: 0, Name: "doc.pdf"},
+		ItemOrdinal: 0,
+		BatchCount:  2,
+		DstPath:     filepath.Join(dstRoot, "multi-1.pdf"),
+	}); err != nil {
+		t.Fatalf("multi item 0: %v", err)
+	}
+	dw.mu.Lock()
+	pctAfter0 := dw.pullPercent
+	dw.mu.Unlock()
+	if pctAfter0 != 50 {
+		t.Fatalf("percent after item 0/2 = %d, want 50", pctAfter0)
+	}
+	// 迟到的旧批次回调不得误清当前批次 42
+	dw.handleDragOutResult(999, 1, 1, nil)
+	dw.mu.Lock()
+	stillBusy := dw.pullBusy
+	dw.mu.Unlock()
+	if !stillBusy {
+		t.Fatal("stale batch result cleared active pullBatchID 42")
+	}
+	if err := dw.handleDragOutPull(context.Background(), deskclient.DragOutPullRequest{
+		BatchID:     multiBatchID,
+		Token:       "drg_ok",
+		Item:        desk.DragSourceItem{Index: 0, Name: "doc.pdf"},
+		ItemOrdinal: 1,
+		BatchCount:  2,
+		DstPath:     filepath.Join(dstRoot, "multi-2.pdf"),
+	}); err != nil {
+		t.Fatalf("multi item 1: %v", err)
+	}
+	dw.mu.Lock()
+	pctAfter1 := dw.pullPercent
+	dw.mu.Unlock()
+	if pctAfter1 != 100 {
+		t.Fatalf("percent after item 1/2 = %d, want 100", pctAfter1)
+	}
+
+	// 4. 结果汇总提示
+	dw.handleDragOutResult(multiBatchID, 2, 2, nil)
 	dw.mu.Lock()
 	gotNotice := dw.noticeText
 	busy := dw.pullBusy

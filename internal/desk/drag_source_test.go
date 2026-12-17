@@ -64,6 +64,13 @@ func TestDragSourceWatcherAndOfferBuild(t *testing.T) {
 	if items[2].Name != "sub" || !items[2].IsDir || items[2].UTI != "public.folder" {
 		t.Fatalf("items[2] = %+v, want folder sub", items[2])
 	}
+	// NH-DO-2：验证常见 macOS 包目录 UTI 推导
+	if got := InferDragItemUTI("Demo.app", true); got != "com.apple.application-bundle" {
+		t.Fatalf("InferDragItemUTI(.app) = %q", got)
+	}
+	if got := InferDragItemUTI("Notes.rtfd", true); got != "com.apple.rtfd" {
+		t.Fatalf("InferDragItemUTI(.rtfd) = %q", got)
+	}
 
 	// 非文件拖拽（如拖选文本）：应回报 changed=true 但 paths 为空，供调用方清空旧报价
 	pb.count = 12

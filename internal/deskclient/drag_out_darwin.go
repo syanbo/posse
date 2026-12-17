@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	dragOutIdleExpireTimeout   = 20 * time.Second
-	dragOutNextPromiseTimeout  = 30 * time.Second
+	// MF-DO-1：过期超时对齐服务端 deskDragOfferTTL（3 分钟），避免用户在 Finder 同名冲突弹窗停留超过 20s 误过期。
+	dragOutIdleExpireTimeout   = 3 * time.Minute
+	dragOutNextPromiseTimeout  = 3 * time.Minute
+	dragOutErrSettleTimeout    = 2 * time.Second
 	dragOutOperationCopyMask   = uint64(1)
 	dragOutNSErrorDomain       = "com.dengbo.posse.dragout"
 	dragOutLocalizedDescKey    = "NSLocalizedDescription"
@@ -39,6 +41,11 @@ type dragOutObjCAPI struct {
 	clsSrc         objc.Class
 	clsPromiseDel  objc.Class
 
+	// MF-DO-1：NSFilePromiseProvider.delegate 为 AppKit weak 引用，使用进程级常驻单例 delegate 与兜底串行队列，
+	// 确保任何存活于 Finder 中的 Promise 在观看窗关闭或超时后仍可安全回调并回传 NSError，杜绝 weak 悬空与返回 nil 队列崩溃。
+	sharedDelegate objc.ID
+	fallbackQueue  objc.ID
+
 	beginDrag   func(objc.ID, objc.SEL, objc.ID, objc.ID, objc.ID) objc.ID
 	initPromise func(objc.ID, objc.SEL, objc.ID, objc.ID) objc.ID
 	dictWithObj func(objc.ID, objc.SEL, objc.ID, objc.ID) objc.ID
@@ -51,7 +58,6 @@ type dragOutBatch struct {
 	nv        *NativeView
 	token     string
 	items     []desk.DragSourceItem
-	delegate  objc.ID
 	providers []objc.ID
 
 	ctx    context.Context
@@ -60,6 +66,7 @@ type dragOutBatch struct {
 	mu          sync.Mutex
 	finalized   bool
 	dropped     bool
+	reported    bool
 	started     int
 	finished    int
 	succeeded   int
@@ -175,6 +182,20 @@ func (a *dragOutObjCAPI) load() error {
 			return
 		}
 		a.clsPromiseDel = delCls
+
+		vAPI.withPool(func() {
+			a.sharedDelegate = vAPI.init(vAPI.alloc(objc.ID(delCls), objc.RegisterName("alloc")), objc.RegisterName("init"))
+			q := vAPI.init(vAPI.alloc(a.clsOpQueue, objc.RegisterName("alloc")), objc.RegisterName("init"))
+			if q != 0 {
+				a.setInt(q, objc.RegisterName("setMaxConcurrentOperationCount:"), 1)
+				vAPI.setPtr(q, objc.RegisterName("setName:"), uintptr(vAPI.makeNSString("com.dengbo.posse.dragout.fallback")))
+				a.fallbackQueue = q
+			}
+		})
+		if a.sharedDelegate == 0 || a.fallbackQueue == 0 {
+			a.err = errors.New("deskclient: failed to initialize drag-out singleton delegate/queue")
+			return
+		}
 	})
 	return a.err
 }
@@ -256,6 +277,29 @@ func (nv *NativeView) ensureDragOutQueueLocked() objc.ID {
 	return q
 }
 
+// reportOnce 确保每个曾启动过拉取的批次无论正常完成、用户中途取消还是目标应用仅兑现部分 Promise，
+// 都会且仅会向业务层回调一次 OnDragOutResult，杜绝底部 pullBusy 浮层永久卡死（MF-DO-2）。
+func (b *dragOutBatch) reportOnce(fallbackErr error) {
+	b.mu.Lock()
+	if b.reported || b.started == 0 {
+		b.mu.Unlock()
+		return
+	}
+	b.reported = true
+	succeeded := b.succeeded
+	total := len(b.items)
+	reportErr := b.firstErr
+	if reportErr == nil {
+		reportErr = fallbackErr
+	}
+	nv := b.nv
+	b.mu.Unlock()
+
+	if nv != nil && nv.handlers.OnDragOutResult != nil {
+		nv.handlers.OnDragOutResult(b.id, succeeded, total, reportErr)
+	}
+}
+
 func (b *dragOutBatch) finalize() {
 	b.mu.Lock()
 	if b.finalized {
@@ -267,11 +311,15 @@ func (b *dragOutBatch) finalize() {
 		b.expireTimer.Stop()
 		b.expireTimer = nil
 	}
-	del := b.delegate
 	provs := b.providers
-	b.delegate = 0
 	b.providers = nil
 	b.mu.Unlock()
+
+	var ctxErr error
+	if b.ctx != nil {
+		ctxErr = b.ctx.Err()
+	}
+	b.reportOnce(ctxErr)
 
 	if b.cancel != nil {
 		b.cancel()
@@ -294,9 +342,6 @@ func (b *dragOutBatch) finalize() {
 			if p != 0 {
 				vAPI.release(p, objc.RegisterName("release"))
 			}
-		}
-		if del != 0 {
-			vAPI.release(del, objc.RegisterName("release"))
 		}
 	})
 }
@@ -358,14 +403,17 @@ func filePromiseOperationQueue(_ objc.ID, _ objc.SEL, provider objc.ID) objc.ID 
 	dragOutMu.Lock()
 	entry := dragOutPromise[provider]
 	dragOutMu.Unlock()
-	if entry == nil || entry.batch == nil || entry.batch.nv == nil {
-		return 0
+	if entry != nil && entry.batch != nil && entry.batch.nv != nil {
+		nv := entry.batch.nv
+		nv.dragOutMu.Lock()
+		q := nv.dragOutQueue
+		nv.dragOutMu.Unlock()
+		if q != 0 {
+			return q
+		}
 	}
-	nv := entry.batch.nv
-	nv.dragOutMu.Lock()
-	q := nv.dragOutQueue
-	nv.dragOutMu.Unlock()
-	return q
+	// MF-DO-1：永不返回 0，确保会话已关闭或过期后的迟到 Promise 仍可安全调度并回传 NSError。
+	return dragOutAPI.fallbackQueue
 }
 
 // filePromiseWriteToURL 运行在后台串行 NSOperationQueue 线程中，不阻塞 Finder 或 Posse 主线程；
@@ -393,6 +441,7 @@ func filePromiseWriteToURL(_ objc.ID, _ objc.SEL, provider objc.ID, dstURL objc.
 			batch.expireTimer.Stop()
 			batch.expireTimer = nil
 		}
+		ordinal := batch.started
 		batch.started++
 		batch.mu.Unlock()
 
@@ -411,11 +460,12 @@ func filePromiseWriteToURL(_ objc.ID, _ objc.SEL, provider objc.ID, dstURL objc.
 			pullErr = errors.New("drag-out pull handler unavailable")
 		} else {
 			pullErr = nv.handlers.OnDragOutPull(batch.ctx, DragOutPullRequest{
-				BatchID:    batch.id,
-				Token:      batch.token,
-				Item:       entry.item,
-				BatchCount: len(batch.items),
-				DstPath:    dstPath,
+				BatchID:     batch.id,
+				Token:       batch.token,
+				Item:        entry.item,
+				ItemOrdinal: ordinal,
+				BatchCount:  len(batch.items),
+				DstPath:     dstPath,
 			})
 		}
 
@@ -428,18 +478,20 @@ func filePromiseWriteToURL(_ objc.ID, _ objc.SEL, provider objc.ID, dstURL objc.
 		} else if batch.firstErr == nil {
 			batch.firstErr = pullErr
 		}
-		allDone := batch.finished >= len(batch.items)
-		succeeded := batch.succeeded
-		firstErr := batch.firstErr
+		cancelled := batch.ctx.Err() != nil
+		allDone := batch.finished >= len(batch.items) || cancelled
 		if !allDone && !batch.finalized {
-			batch.armExpireTimerLocked(dragOutNextPromiseTimeout)
+			if pullErr != nil {
+				// MF-DO-2：首文件失败后 Finder 通常直接中止后续条目，缩短收口等待避免浮层久挂。
+				batch.armExpireTimerLocked(dragOutErrSettleTimeout)
+			} else {
+				batch.armExpireTimerLocked(dragOutNextPromiseTimeout)
+			}
 		}
 		batch.mu.Unlock()
 
 		if allDone {
-			if nv.handlers.OnDragOutResult != nil {
-				nv.handlers.OnDragOutResult(batch.id, succeeded, len(batch.items), firstErr)
-			}
+			batch.reportOnce(batch.ctx.Err())
 			batch.finalize()
 		}
 	})
@@ -526,19 +578,18 @@ func (nv *NativeView) beginLocalDragOut(self objc.ID, ev objc.ID, pt nsPoint, of
 			return
 		}
 
-		del := vAPI.init(vAPI.alloc(objc.ID(dragOutAPI.clsPromiseDel), objc.RegisterName("alloc")), objc.RegisterName("init"))
+		del := dragOutAPI.sharedDelegate
 		if del == 0 {
 			return
 		}
 		bctx, bcancel := context.WithCancel(context.Background())
 		batch := &dragOutBatch{
-			id:       dragOutSeq.Add(1),
-			nv:       nv,
-			token:    offer.Token,
-			items:    append([]desk.DragSourceItem(nil), offer.Items...),
-			delegate: del,
-			ctx:      bctx,
-			cancel:   bcancel,
+			id:     dragOutSeq.Add(1),
+			nv:     nv,
+			token:  offer.Token,
+			items:  append([]desk.DragSourceItem(nil), offer.Items...),
+			ctx:    bctx,
+			cancel: bcancel,
 		}
 
 		dragItems := make([]uintptr, 0, len(offer.Items))
@@ -583,7 +634,6 @@ func (nv *NativeView) beginLocalDragOut(self objc.ID, ev objc.ID, pt nsPoint, of
 		}
 		if len(dragItems) == 0 {
 			bcancel()
-			vAPI.release(del, objc.RegisterName("release"))
 			return
 		}
 		batch.items = acceptedItems
