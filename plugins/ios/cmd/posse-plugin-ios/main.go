@@ -131,7 +131,7 @@ func main() {
 
 	if err := conn.SendHello(plugin.HelloMessage{
 		ID:           plugin.OfficialIOS,
-		Version:      "0.2.1",
+		Version:      "0.2.2",
 		Capabilities: []string{"device.surface", "cli.rpc"},
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "posse-plugin-ios: hello failed: %v\n", err)
