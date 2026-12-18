@@ -166,7 +166,7 @@ ensure_dev_plugins() {
 	elif [ ! -x "$pdir/posse.ios/bin/PossePluginIOS.app/Contents/MacOS/posse-plugin-ios" ] ||
 		[ ! -x "$pdir/posse.android/bin/PossePluginAndroid.app/Contents/MacOS/posse-plugin-android" ]; then
 		need=1
-	elif [ -n "$(find "$repo/plugins" "$repo/internal/devicemedia" "$repo/internal/deviceui" "$repo/internal/plugin" "$repo/internal/procmem" "$repo/internal/spawn" "$repo/scripts/build-plugins.sh" "$repo/go.mod" "$repo/go.sum" "$repo/mygo.json" -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+	elif [ -n "$(find "$repo/plugins" "$repo/internal/devicemedia" "$repo/internal/deviceocr" "$repo/internal/deviceui" "$repo/internal/plugin" "$repo/internal/procmem" "$repo/internal/spawn" "$repo/scripts/build-plugins.sh" "$repo/go.mod" "$repo/go.sum" "$repo/mygo.json" -newer "$stamp" -print -quit 2>/dev/null)" ]; then
 		need=1
 	fi
 

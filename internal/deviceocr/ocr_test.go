@@ -1,7 +1,9 @@
 package deviceocr
 
 import (
+	"context"
 	"image"
+	"runtime"
 	"testing"
 )
 
@@ -35,5 +37,17 @@ func TestUTF16SubstringRangesAndProportionalFallback(t *testing.T) {
 	sub := proportionalSubRect(image.Rect(100, 200, 430, 240), rgs[0][0], rgs[0][1], uint64(len(line)))
 	if sub.Min.X <= 250 || sub.Max.X >= 400 || sub.Min.Y != 200 || sub.Max.Y != 240 {
 		t.Fatalf("unexpected proportional subrect: %v", sub)
+	}
+}
+
+func TestRecognizeImageRepeatedCallsDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" || !Available() {
+		t.Skip("Vision OCR requires darwin")
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	for i := 1; i <= 3; i++ {
+		if _, err := RecognizeImage(context.Background(), img, Options{Accurate: true}); err != nil {
+			t.Fatalf("RecognizeImage call %d failed: %v", i, err)
+		}
 	}
 }

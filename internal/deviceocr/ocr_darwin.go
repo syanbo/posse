@@ -184,6 +184,11 @@ func recognizeInternal(ctx context.Context, img *image.RGBA, query string, opts 
 		}
 		defer objc.Send[uintptr](req, objc.RegisterName("release"))
 
+		// 显式使用 VNRecognizeTextRequestRevision2：避免部分 macOS Apple Silicon 上
+		// Revision 3 首次调用后污染进程 E5RT 状态导致后续识别报 CRImageReaderError error 1，
+		// 同时完整保留中英文高精度识别与 boundingBoxForRange:error: 子串定位。
+		objc.Send[uintptr](req, objc.RegisterName("setRevision:"), uint64(2))
+
 		// VNRequestTextRecognitionLevelAccurate=0, Fast=1
 		level := int64(1)
 		if opts.Accurate {
