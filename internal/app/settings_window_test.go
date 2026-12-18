@@ -131,12 +131,12 @@ func TestSettingsHasNoLarkAndBotsWindowHostsLarkApps(t *testing.T) {
 		t.Fatal("settings search should not include Feishu entries")
 	}
 
-	// 在 Bots 窗口「飞书应用」Tab 添加应用并取消
+	// 在 Bots 窗口「飞书」Tab 添加连接并取消
 	a.openRolesWindowToLark("")
 	ttBots := newRolesPreviewTesterSize(a, false, rolesWindowWidth, rolesWindowHeight)
 	ttBots.Frame()
-	if err := ttBots.Click("添加应用"); err != nil {
-		t.Fatalf("click add app: %v", err)
+	if err := ttBots.Click("添加连接"); err != nil {
+		t.Fatalf("click add connection: %v", err)
 	}
 	ttBots.Frame()
 	if !a.lark.editing || !ttBots.HasText("接待机器人") {

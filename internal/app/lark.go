@@ -921,11 +921,20 @@ func (a *app) larkChatEditorDialog() {
 	anchoredDialog(openSig, 0.06, func(panel ui.Element) {
 		panel.Key("lark-chat-editor-dialog")
 		c := ui.Current()
+		dialogMotion := ui.Animate(&ui.Transition{
+			Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.12}},
+			ExitDuration: 140 * time.Millisecond,
+			Opacity:      true,
+			Pose:         true,
+		})
 		panel.Style(
 			style.Dynamic(func() style.Attr {
 				return style.Width(min(sz(620), max(c.Size().Get().Width-48, sz(420))))
 			}),
 			style.MaxWidth(sz(640)),
+			dialogMotion,
+			style.Enter(style.Of(style.Opacity(0), style.Scale(0.95), style.Translate(0, 10))),
+			style.Exit(style.Of(style.Opacity(0), style.Scale(0.96), style.Translate(0, 6))),
 		)
 		ui.Watch(openSig.Get, func(on, prev bool) {
 			if prev && !on && l.chatEditing {
@@ -937,10 +946,25 @@ func (a *app) larkChatEditorDialog() {
 				owner.markDirty()
 			}
 		})
-		owner.reactiveOn((*appSignals).rolesSig, func() {
-			if !l.chatEditing {
-				return
+		// 仅在编辑态开启时推送内容更新，关闭播放退场动画期间保留表单快照避免瞬间闪空。
+		contentRev := ui.NewSignal(uint64(0))
+		ui.Watch(owner.sigs.rolesSig().Get, func(_, _ uint64) {
+			if l.chatEditing {
+				contentRev.Set(contentRev.Peek() + 1)
 			}
+		})
+		type chatDialogKey struct {
+			rev    uint64
+			theme  *ui.Theme
+			locale string
+		}
+		ui.DynamicOn(func() chatDialogKey {
+			return chatDialogKey{
+				rev:    contentRev.Get(),
+				theme:  curTheme(),
+				locale: c.Locale(),
+			}
+		}, func(_ chatDialogKey) {
 			owner.larkChatEditorBody()
 		})
 	})
@@ -955,16 +979,22 @@ func (a *app) larkChatEditorBody() {
 	if l.chatScroll == nil {
 		l.chatScroll = ui.NewScrollState()
 	}
-	title := m.LarkAddChat()
-	if !l.chatEditIsNew {
-		title = m.LarkEditChat()
-	}
 	var parentBot lark.BotConfig
 	for _, b := range l.bots {
 		if b.ID == l.chatBotID {
 			parentBot = b
 			break
 		}
+	}
+	title := m.LarkAddChat()
+	if parentBot.IsUserMode() {
+		if l.chatEditIsNew {
+			title = m.LarkUserAddChat()
+		} else {
+			title = m.LarkUserEditChat()
+		}
+	} else if !l.chatEditIsNew {
+		title = m.LarkEditChat()
 	}
 
 	// 顶部固定标题栏

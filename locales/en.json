@@ -11415,7 +11415,7 @@
   "@larkOwnerLabel": {
     "description": "Label for the Feishu owner open_id used to authorize approvals and stop buttons."
   },
-  "larkAddBot": "Add App",
+  "larkAddBot": "Add Connection",
   "@larkAddBot": {
     "description": "Button to add a new Feishu app configuration."
   },
@@ -11423,7 +11423,7 @@
   "@larkRefresh": {
     "description": "Button to reload Feishu app statuses and lark-cli profiles."
   },
-  "larkEmpty": "No Feishu apps yet (uses a local lark-cli profile).",
+  "larkEmpty": "No Feishu connections yet (uses a local lark-cli profile).",
   "@larkEmpty": {
     "description": "Empty state text in Feishu Apps."
   },
@@ -12713,7 +12713,7 @@
   "@larkBindRole": {
     "description": "Label for choosing a global bot bound to a Feishu app or group route."
   },
-  "botsTabLarkApps": "Feishu Apps",
+  "botsTabLarkApps": "Feishu",
   "@botsTabLarkApps": {
     "description": "Segmented tab in the Bots window for Feishu apps and group routing."
   },
@@ -13870,7 +13870,7 @@
   "@botsNewChatActiveConfirm": {
     "description": "Confirmation message when starting a new bot chat while a round is still active."
   },
-  "botsLarkSearchPlaceholder": "Search by app name or profile…",
+  "botsLarkSearchPlaceholder": "Search by name or profile…",
   "@botsLarkSearchPlaceholder": {
     "description": "Search input placeholder in the Feishu Apps tab of the Bots window."
   },
@@ -14945,5 +14945,10 @@
   "larkUserP2PWakeHint": "Messages from this colleague trigger directly without @; draft review is recommended.",
   "larkChatSearchPrompt": "{count} chats synced — type a group or colleague name to search",
   "larkChatSearchNoMatch": "No matching chats",
-  "larkChatSearchMore": "Showing top {shown} of {total} matches — type more to narrow"
+  "larkChatSearchMore": "Showing top {shown} of {total} matches — type more to narrow",
+  "larkUserChatsTitle": "Groups & DMs",
+  "larkUserChatsHint": "Configure role and outbound mode per group or colleague DM",
+  "larkUserAddChat": "Add Chat",
+  "larkUserEditChat": "Edit Chat",
+  "larkUserChatsEmpty": "No chats bound yet. Click Add Chat to pick a Feishu group or colleague DM."
 }

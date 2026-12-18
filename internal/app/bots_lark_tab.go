@@ -711,19 +711,23 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 				}
 			}
 
-			// 全部同事群分身总览卡
+			// 全部群/私聊分身总览卡
 			rolesSectionCard(12, func() {
+				chatsTitle, chatsHint, addChatLabel, chatsEmpty := m.LarkChatsTitle(), m.LarkChatsHint(), m.LarkAddChat(), m.LarkChatsEmpty()
+				if bot.IsUserMode() {
+					chatsTitle, chatsHint, addChatLabel, chatsEmpty = m.LarkUserChatsTitle(), m.LarkUserChatsHint(), m.LarkUserAddChat(), m.LarkUserChatsEmpty()
+				}
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					rolesFieldLabel(m.LarkChatsTitle())
-					smallText(m.LarkChatsHint(), p.faint, style.Shrink(1))
+					rolesFieldLabel(chatsTitle)
+					smallText(chatsHint, p.faint, style.Shrink(1))
 					ui.Spacer()
-					pressable(compactButton(m.LarkAddChat())).OnClick(func() {
+					pressable(compactButton(addChatLabel)).OnClick(func() {
 						owner.openLarkChatEditor(bot.ID, lark.ChatOverride{}, true)
 						owner.markDirty()
 					})
 				})
 				if len(bot.Chats) == 0 {
-					smallText(m.LarkChatsEmpty(), p.faint)
+					smallText(chatsEmpty, p.faint)
 				}
 				for _, ch := range bot.Chats {
 					ov := ch

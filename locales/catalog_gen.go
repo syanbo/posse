@@ -35153,7 +35153,7 @@ func (msgs Messages) LarkOwnerLabel() string {
 	return Catalog.Format(msgs.locale, "larkOwnerLabel", nil)
 }
 
-// LarkAddBot says "Add App"
+// LarkAddBot says "Add Connection"
 // in the language the app shows.
 //
 // Button to add a new Feishu app configuration.
@@ -35161,7 +35161,7 @@ func LarkAddBot() string {
 	return Catalog.Say("larkAddBot", nil)
 }
 
-// LarkAddBot says "Add App"
+// LarkAddBot says "Add Connection"
 // in the language of msgs.
 //
 // Button to add a new Feishu app configuration.
@@ -35185,7 +35185,7 @@ func (msgs Messages) LarkRefresh() string {
 	return Catalog.Format(msgs.locale, "larkRefresh", nil)
 }
 
-// LarkEmpty says "No Feishu apps yet (uses a local lark-cli profile)."
+// LarkEmpty says "No Feishu connections yet (uses a local lark-cli profile)."
 // in the language the app shows.
 //
 // Empty state text in Feishu Apps.
@@ -35193,7 +35193,7 @@ func LarkEmpty() string {
 	return Catalog.Say("larkEmpty", nil)
 }
 
-// LarkEmpty says "No Feishu apps yet (uses a local lark-cli profile)."
+// LarkEmpty says "No Feishu connections yet (uses a local lark-cli profile)."
 // in the language of msgs.
 //
 // Empty state text in Feishu Apps.
@@ -40115,7 +40115,7 @@ func (msgs Messages) LarkBindRole() string {
 	return Catalog.Format(msgs.locale, "larkBindRole", nil)
 }
 
-// BotsTabLarkApps says "Feishu Apps"
+// BotsTabLarkApps says "Feishu"
 // in the language the app shows.
 //
 // Segmented tab in the Bots window for Feishu apps and group routing.
@@ -40123,7 +40123,7 @@ func BotsTabLarkApps() string {
 	return Catalog.Say("botsTabLarkApps", nil)
 }
 
-// BotsTabLarkApps says "Feishu Apps"
+// BotsTabLarkApps says "Feishu"
 // in the language of msgs.
 //
 // Segmented tab in the Bots window for Feishu apps and group routing.
@@ -44245,7 +44245,7 @@ func (msgs Messages) BotsNewChatActiveConfirm() string {
 	return Catalog.Format(msgs.locale, "botsNewChatActiveConfirm", nil)
 }
 
-// BotsLarkSearchPlaceholder says "Search by app name or profile…"
+// BotsLarkSearchPlaceholder says "Search by name or profile…"
 // in the language the app shows.
 //
 // Search input placeholder in the Feishu Apps tab of the Bots window.
@@ -44253,7 +44253,7 @@ func BotsLarkSearchPlaceholder() string {
 	return Catalog.Say("botsLarkSearchPlaceholder", nil)
 }
 
-// BotsLarkSearchPlaceholder says "Search by app name or profile…"
+// BotsLarkSearchPlaceholder says "Search by name or profile…"
 // in the language of msgs.
 //
 // Search input placeholder in the Feishu Apps tab of the Bots window.
@@ -50215,4 +50215,64 @@ func LarkChatSearchMore(shown string, total string) string {
 // in the language of msgs.
 func (msgs Messages) LarkChatSearchMore(shown string, total string) string {
 	return Catalog.Format(msgs.locale, "larkChatSearchMore", map[string]any{"shown": shown, "total": total})
+}
+
+// LarkUserChatsTitle says "Groups & DMs"
+// in the language the app shows.
+func LarkUserChatsTitle() string {
+	return Catalog.Say("larkUserChatsTitle", nil)
+}
+
+// LarkUserChatsTitle says "Groups & DMs"
+// in the language of msgs.
+func (msgs Messages) LarkUserChatsTitle() string {
+	return Catalog.Format(msgs.locale, "larkUserChatsTitle", nil)
+}
+
+// LarkUserChatsHint says "Configure role and outbound mode per group or colleague DM"
+// in the language the app shows.
+func LarkUserChatsHint() string {
+	return Catalog.Say("larkUserChatsHint", nil)
+}
+
+// LarkUserChatsHint says "Configure role and outbound mode per group or colleague DM"
+// in the language of msgs.
+func (msgs Messages) LarkUserChatsHint() string {
+	return Catalog.Format(msgs.locale, "larkUserChatsHint", nil)
+}
+
+// LarkUserAddChat says "Add Chat"
+// in the language the app shows.
+func LarkUserAddChat() string {
+	return Catalog.Say("larkUserAddChat", nil)
+}
+
+// LarkUserAddChat says "Add Chat"
+// in the language of msgs.
+func (msgs Messages) LarkUserAddChat() string {
+	return Catalog.Format(msgs.locale, "larkUserAddChat", nil)
+}
+
+// LarkUserEditChat says "Edit Chat"
+// in the language the app shows.
+func LarkUserEditChat() string {
+	return Catalog.Say("larkUserEditChat", nil)
+}
+
+// LarkUserEditChat says "Edit Chat"
+// in the language of msgs.
+func (msgs Messages) LarkUserEditChat() string {
+	return Catalog.Format(msgs.locale, "larkUserEditChat", nil)
+}
+
+// LarkUserChatsEmpty says "No chats bound yet. Click Add Chat to pick a Feishu group or colleague DM."
+// in the language the app shows.
+func LarkUserChatsEmpty() string {
+	return Catalog.Say("larkUserChatsEmpty", nil)
+}
+
+// LarkUserChatsEmpty says "No chats bound yet. Click Add Chat to pick a Feishu group or colleague DM."
+// in the language of msgs.
+func (msgs Messages) LarkUserChatsEmpty() string {
+	return Catalog.Format(msgs.locale, "larkUserChatsEmpty", nil)
 }
