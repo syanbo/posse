@@ -11588,10 +11588,6 @@
   "@larkChatSearchPlaceholder": {
     "description": "Placeholder for the group picker search input."
   },
-  "larkChatSearchButton": "Search",
-  "@larkChatSearchButton": {
-    "description": "Button beside the group search input to refresh joined groups from Feishu and apply the filter."
-  },
   "larkChatLoading": "Loading joined groups…",
   "@larkChatLoading": {
     "description": "Loading message while fetching groups the bot has joined."
@@ -14906,49 +14902,221 @@
   "deviceScreenLockedHint": "Unlock on device to continue",
   "@deviceScreenLockedHint": { "description": "Overlay subtitle instructing the user to unlock the connected iPhone." },
   "larkIdentityMode": "Identity mode",
+  "@larkIdentityMode": {
+    "description": "Form label for choosing between Bot app and Personal Feishu persona identity mode."
+  },
   "larkIdentityBot": "Bot app",
+  "@larkIdentityBot": {
+    "description": "Segmented option selecting standard Feishu Bot app WebSocket mode."
+  },
   "larkIdentityBotBadge": "App",
+  "@larkIdentityBotBadge": {
+    "description": "Compact badge identifying a standard Feishu Bot app connection."
+  },
   "larkIdentityUser": "Personal Feishu",
+  "@larkIdentityUser": {
+    "description": "Segmented option selecting personal Feishu user persona mode."
+  },
   "larkIdentityUserBadge": "Personal",
+  "@larkIdentityUserBadge": {
+    "description": "Compact badge identifying a personal Feishu user persona connection."
+  },
   "larkPollInterval": "Poll interval",
+  "@larkPollInterval": {
+    "description": "Form label for the personal Feishu message polling interval."
+  },
   "larkPollSeconds": "{seconds}s",
+  "@larkPollSeconds": {
+    "description": "Duration option in seconds for the personal Feishu polling interval.",
+    "placeholders": {
+      "seconds": {
+        "type": "String",
+        "example": "20"
+      }
+    }
+  },
   "larkUserReplyTrigger": "Wake scope",
+  "@larkUserReplyTrigger": {
+    "description": "Form label for selecting which group messages wake the personal Feishu persona."
+  },
   "larkUserTriggerMentionOnly": "@me only",
+  "@larkUserTriggerMentionOnly": {
+    "description": "Wake scope option triggering only when the user is explicitly @mentioned."
+  },
   "larkUserTriggerMentionOrReply": "@me or reply",
+  "@larkUserTriggerMentionOrReply": {
+    "description": "Wake scope option triggering when @mentioned or replied to."
+  },
   "larkUserTriggerAll": "All messages",
+  "@larkUserTriggerAll": {
+    "description": "Wake scope option triggering on all group messages."
+  },
   "larkUserOutboundMode": "Outbound mode",
+  "@larkUserOutboundMode": {
+    "description": "Form label for choosing draft review or automatic sending for personal Feishu replies."
+  },
   "larkUserOutboundDraft": "Draft review",
+  "@larkUserOutboundDraft": {
+    "description": "Outbound mode requiring manual approval before sending replies."
+  },
   "larkUserOutboundAuto": "Auto send",
+  "@larkUserOutboundAuto": {
+    "description": "Outbound mode sending personal Feishu replies automatically."
+  },
   "larkUserReplyPrefix": "Reply prefix",
+  "@larkUserReplyPrefix": {
+    "description": "Form label for the optional prefix prepended to automated personal Feishu replies."
+  },
   "larkUserReplyPrefixPlaceholder": "Leave empty for no prefix (default 🤖：)",
+  "@larkUserReplyPrefixPlaceholder": {
+    "description": "Placeholder text for the automated reply prefix input."
+  },
   "larkUserStopSlop": "stop-slop --chat gate",
+  "@larkUserStopSlop": {
+    "description": "Toggle label enabling the stop-slop chat style gate before sending replies."
+  },
   "larkUserStopSlopRetry": "Gate retry limit",
+  "@larkUserStopSlopRetry": {
+    "description": "Form label for the maximum number of automatic rewrite attempts when the style gate rejects a draft."
+  },
   "larkUserDraftsTitle": "Pending drafts",
+  "@larkUserDraftsTitle": {
+    "description": "Section title listing personal Feishu reply drafts awaiting user review."
+  },
   "larkUserDraftSend": "Send",
+  "@larkUserDraftSend": {
+    "description": "Action button to approve and send a pending personal Feishu draft."
+  },
   "larkUserDraftSkip": "Skip",
+  "@larkUserDraftSkip": {
+    "description": "Action button to dismiss a pending personal Feishu draft without sending."
+  },
   "larkUserDraftsCount": "{count} pending",
+  "@larkUserDraftsCount": {
+    "description": "Badge showing the number of pending personal Feishu reply drafts.",
+    "placeholders": {
+      "count": {
+        "type": "String",
+        "example": "3"
+      }
+    }
+  },
   "settingsStyleTitle": "Personal chat style",
+  "@settingsStyleTitle": {
+    "description": "Settings section title for personal Feishu chat style calibration and stop-slop status."
+  },
   "settingsStyleNote": "Personal Feishu personas read this style profile before drafting and run stop-slop --chat before sending.",
+  "@settingsStyleNote": {
+    "description": "Explanatory note in settings describing how the personal chat style file and stop-slop gate work."
+  },
   "settingsStyleFileReady": "Loaded ({count} rules)",
+  "@settingsStyleFileReady": {
+    "description": "Status text showing the personal chat style file is loaded with its rule count.",
+    "placeholders": {
+      "count": {
+        "type": "String",
+        "example": "11"
+      }
+    }
+  },
   "settingsStyleFileMissing": "Not created yet",
+  "@settingsStyleFileMissing": {
+    "description": "Status text shown when the personal chat style file has not been created yet."
+  },
   "settingsStyleCheckerLabel": "stop-slop checker",
+  "@settingsStyleCheckerLabel": {
+    "description": "Settings row label displaying installation status of the stop-slop CLI checker."
+  },
   "settingsStyleCheckerMissing": "Not installed",
+  "@settingsStyleCheckerMissing": {
+    "description": "Status text shown when the stop-slop CLI binary is not found."
+  },
   "settingsStyleOpenFile": "Open style file",
+  "@settingsStyleOpenFile": {
+    "description": "Button to open the personal chat style markdown file in Posse preview."
+  },
   "settingsStyleRefresh": "Refresh",
+  "@settingsStyleRefresh": {
+    "description": "Button to refresh personal chat style file and stop-slop checker status."
+  },
   "larkUserResumeLoop": "Resume",
+  "@larkUserResumeLoop": {
+    "description": "Button to clear the consecutive auto-reply safety brake and resume auto replies for a chat."
+  },
   "larkChatTypeLabel": "Chat type",
+  "@larkChatTypeLabel": {
+    "description": "Form label for selecting whether a bound personal Feishu chat is a group or 1:1 DM."
+  },
   "larkChatTypeAll": "All",
+  "@larkChatTypeAll": {
+    "description": "Filter tab showing both group chats and 1:1 DMs."
+  },
   "larkChatTypeP2P": "DM",
+  "@larkChatTypeP2P": {
+    "description": "Filter tab and badge label for a 1:1 colleague direct message chat."
+  },
   "larkChatTypeGroup": "Group",
+  "@larkChatTypeGroup": {
+    "description": "Filter tab and option label for a Feishu group chat."
+  },
   "larkChatPickUserLabel": "Select a Feishu group or colleague DM",
+  "@larkChatPickUserLabel": {
+    "description": "Section label above the group and colleague DM picker in personal Feishu mode."
+  },
   "larkChatSearchUserPlaceholder": "Filter by group, colleague name, or oc_…",
+  "@larkChatSearchUserPlaceholder": {
+    "description": "Placeholder text for searching Feishu groups and colleague DMs."
+  },
   "larkUserP2PWakeHint": "Messages from this colleague trigger directly without @; draft review is recommended.",
+  "@larkUserP2PWakeHint": {
+    "description": "Guidance note explaining that designated colleague 1:1 DMs trigger without @mention."
+  },
   "larkChatSearchPrompt": "{count} chats synced — type a group or colleague name to search",
+  "@larkChatSearchPrompt": {
+    "description": "Prompt instructing the user to type a keyword when many synced chats are hidden before searching.",
+    "placeholders": {
+      "count": {
+        "type": "String",
+        "example": "120"
+      }
+    }
+  },
   "larkChatSearchNoMatch": "No matching chats",
+  "@larkChatSearchNoMatch": {
+    "description": "Empty state shown when no synced Feishu chats match the search query."
+  },
   "larkChatSearchMore": "Showing top {shown} of {total} matches — type more to narrow",
+  "@larkChatSearchMore": {
+    "description": "Notice shown when search results are truncated to the top visible matches.",
+    "placeholders": {
+      "shown": {
+        "type": "String",
+        "example": "15"
+      },
+      "total": {
+        "type": "String",
+        "example": "42"
+      }
+    }
+  },
   "larkUserChatsTitle": "Groups & DMs",
+  "@larkUserChatsTitle": {
+    "description": "Section title for bound Feishu groups and colleague DMs under a personal Feishu connection."
+  },
   "larkUserChatsHint": "Configure role and outbound mode per group or colleague DM",
+  "@larkUserChatsHint": {
+    "description": "Subtitle explaining per-chat configuration under a personal Feishu connection."
+  },
   "larkUserAddChat": "Add Chat",
+  "@larkUserAddChat": {
+    "description": "Button to add a new group or colleague DM binding under a personal Feishu connection."
+  },
   "larkUserEditChat": "Edit Chat",
-  "larkUserChatsEmpty": "No chats bound yet. Click Add Chat to pick a Feishu group or colleague DM."
+  "@larkUserEditChat": {
+    "description": "Modal title when editing a group or colleague DM binding under a personal Feishu connection."
+  },
+  "larkUserChatsEmpty": "No chats bound yet. Click Add Chat to pick a Feishu group or colleague DM.",
+  "@larkUserChatsEmpty": {
+    "description": "Empty state text when a personal Feishu connection has no bound groups or colleague DMs."
+  }
 }

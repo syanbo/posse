@@ -2152,7 +2152,6 @@
   "larkChatNoMentionAllowlistBadge": "白名单免 @",
   "larkChatPickLabel": "已加入的飞书群",
   "larkChatSearchPlaceholder": "按群名或 Chat ID 筛选…",
-  "larkChatSearchButton": "搜索",
   "larkChatLoading": "正在拉取飞书应用已加入的群…",
   "larkChatNoneJoined": "没有找到已加入的群。请先把飞书应用拉进群后点刷新，或手动填写 Chat ID。",
   "larkChatHasMore": "仅展示最近活跃的群；若未找到可手动输入 Chat ID。",

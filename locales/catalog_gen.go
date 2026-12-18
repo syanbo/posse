@@ -35843,24 +35843,6 @@ func (msgs Messages) LarkChatSearchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "larkChatSearchPlaceholder", nil)
 }
 
-// LarkChatSearchButton says "Search"
-// in the language the app shows.
-//
-// Button beside the group search input to refresh joined groups from Feishu
-// and apply the filter.
-func LarkChatSearchButton() string {
-	return Catalog.Say("larkChatSearchButton", nil)
-}
-
-// LarkChatSearchButton says "Search"
-// in the language of msgs.
-//
-// Button beside the group search input to refresh joined groups from Feishu
-// and apply the filter.
-func (msgs Messages) LarkChatSearchButton() string {
-	return Catalog.Format(msgs.locale, "larkChatSearchButton", nil)
-}
-
 // LarkChatLoading says "Loading joined groups…"
 // in the language the app shows.
 //
@@ -49727,552 +49709,780 @@ func (msgs Messages) DeviceScreenLockedHint() string {
 
 // LarkIdentityMode says "Identity mode"
 // in the language the app shows.
+//
+// Form label for choosing between Bot app and Personal Feishu persona
+// identity mode.
 func LarkIdentityMode() string {
 	return Catalog.Say("larkIdentityMode", nil)
 }
 
 // LarkIdentityMode says "Identity mode"
 // in the language of msgs.
+//
+// Form label for choosing between Bot app and Personal Feishu persona
+// identity mode.
 func (msgs Messages) LarkIdentityMode() string {
 	return Catalog.Format(msgs.locale, "larkIdentityMode", nil)
 }
 
 // LarkIdentityBot says "Bot app"
 // in the language the app shows.
+//
+// Segmented option selecting standard Feishu Bot app WebSocket mode.
 func LarkIdentityBot() string {
 	return Catalog.Say("larkIdentityBot", nil)
 }
 
 // LarkIdentityBot says "Bot app"
 // in the language of msgs.
+//
+// Segmented option selecting standard Feishu Bot app WebSocket mode.
 func (msgs Messages) LarkIdentityBot() string {
 	return Catalog.Format(msgs.locale, "larkIdentityBot", nil)
 }
 
 // LarkIdentityBotBadge says "App"
 // in the language the app shows.
+//
+// Compact badge identifying a standard Feishu Bot app connection.
 func LarkIdentityBotBadge() string {
 	return Catalog.Say("larkIdentityBotBadge", nil)
 }
 
 // LarkIdentityBotBadge says "App"
 // in the language of msgs.
+//
+// Compact badge identifying a standard Feishu Bot app connection.
 func (msgs Messages) LarkIdentityBotBadge() string {
 	return Catalog.Format(msgs.locale, "larkIdentityBotBadge", nil)
 }
 
 // LarkIdentityUser says "Personal Feishu"
 // in the language the app shows.
+//
+// Segmented option selecting personal Feishu user persona mode.
 func LarkIdentityUser() string {
 	return Catalog.Say("larkIdentityUser", nil)
 }
 
 // LarkIdentityUser says "Personal Feishu"
 // in the language of msgs.
+//
+// Segmented option selecting personal Feishu user persona mode.
 func (msgs Messages) LarkIdentityUser() string {
 	return Catalog.Format(msgs.locale, "larkIdentityUser", nil)
 }
 
 // LarkIdentityUserBadge says "Personal"
 // in the language the app shows.
+//
+// Compact badge identifying a personal Feishu user persona connection.
 func LarkIdentityUserBadge() string {
 	return Catalog.Say("larkIdentityUserBadge", nil)
 }
 
 // LarkIdentityUserBadge says "Personal"
 // in the language of msgs.
+//
+// Compact badge identifying a personal Feishu user persona connection.
 func (msgs Messages) LarkIdentityUserBadge() string {
 	return Catalog.Format(msgs.locale, "larkIdentityUserBadge", nil)
 }
 
 // LarkPollInterval says "Poll interval"
 // in the language the app shows.
+//
+// Form label for the personal Feishu message polling interval.
 func LarkPollInterval() string {
 	return Catalog.Say("larkPollInterval", nil)
 }
 
 // LarkPollInterval says "Poll interval"
 // in the language of msgs.
+//
+// Form label for the personal Feishu message polling interval.
 func (msgs Messages) LarkPollInterval() string {
 	return Catalog.Format(msgs.locale, "larkPollInterval", nil)
 }
 
 // LarkPollSeconds says "{seconds}s"
 // in the language the app shows.
+//
+// Duration option in seconds for the personal Feishu polling interval.
 func LarkPollSeconds(seconds string) string {
 	return Catalog.Say("larkPollSeconds", map[string]any{"seconds": seconds})
 }
 
 // LarkPollSeconds says "{seconds}s"
 // in the language of msgs.
+//
+// Duration option in seconds for the personal Feishu polling interval.
 func (msgs Messages) LarkPollSeconds(seconds string) string {
 	return Catalog.Format(msgs.locale, "larkPollSeconds", map[string]any{"seconds": seconds})
 }
 
 // LarkUserReplyTrigger says "Wake scope"
 // in the language the app shows.
+//
+// Form label for selecting which group messages wake the personal Feishu
+// persona.
 func LarkUserReplyTrigger() string {
 	return Catalog.Say("larkUserReplyTrigger", nil)
 }
 
 // LarkUserReplyTrigger says "Wake scope"
 // in the language of msgs.
+//
+// Form label for selecting which group messages wake the personal Feishu
+// persona.
 func (msgs Messages) LarkUserReplyTrigger() string {
 	return Catalog.Format(msgs.locale, "larkUserReplyTrigger", nil)
 }
 
 // LarkUserTriggerMentionOnly says "@me only"
 // in the language the app shows.
+//
+// Wake scope option triggering only when the user is explicitly @mentioned.
 func LarkUserTriggerMentionOnly() string {
 	return Catalog.Say("larkUserTriggerMentionOnly", nil)
 }
 
 // LarkUserTriggerMentionOnly says "@me only"
 // in the language of msgs.
+//
+// Wake scope option triggering only when the user is explicitly @mentioned.
 func (msgs Messages) LarkUserTriggerMentionOnly() string {
 	return Catalog.Format(msgs.locale, "larkUserTriggerMentionOnly", nil)
 }
 
 // LarkUserTriggerMentionOrReply says "@me or reply"
 // in the language the app shows.
+//
+// Wake scope option triggering when @mentioned or replied to.
 func LarkUserTriggerMentionOrReply() string {
 	return Catalog.Say("larkUserTriggerMentionOrReply", nil)
 }
 
 // LarkUserTriggerMentionOrReply says "@me or reply"
 // in the language of msgs.
+//
+// Wake scope option triggering when @mentioned or replied to.
 func (msgs Messages) LarkUserTriggerMentionOrReply() string {
 	return Catalog.Format(msgs.locale, "larkUserTriggerMentionOrReply", nil)
 }
 
 // LarkUserTriggerAll says "All messages"
 // in the language the app shows.
+//
+// Wake scope option triggering on all group messages.
 func LarkUserTriggerAll() string {
 	return Catalog.Say("larkUserTriggerAll", nil)
 }
 
 // LarkUserTriggerAll says "All messages"
 // in the language of msgs.
+//
+// Wake scope option triggering on all group messages.
 func (msgs Messages) LarkUserTriggerAll() string {
 	return Catalog.Format(msgs.locale, "larkUserTriggerAll", nil)
 }
 
 // LarkUserOutboundMode says "Outbound mode"
 // in the language the app shows.
+//
+// Form label for choosing draft review or automatic sending for personal
+// Feishu replies.
 func LarkUserOutboundMode() string {
 	return Catalog.Say("larkUserOutboundMode", nil)
 }
 
 // LarkUserOutboundMode says "Outbound mode"
 // in the language of msgs.
+//
+// Form label for choosing draft review or automatic sending for personal
+// Feishu replies.
 func (msgs Messages) LarkUserOutboundMode() string {
 	return Catalog.Format(msgs.locale, "larkUserOutboundMode", nil)
 }
 
 // LarkUserOutboundDraft says "Draft review"
 // in the language the app shows.
+//
+// Outbound mode requiring manual approval before sending replies.
 func LarkUserOutboundDraft() string {
 	return Catalog.Say("larkUserOutboundDraft", nil)
 }
 
 // LarkUserOutboundDraft says "Draft review"
 // in the language of msgs.
+//
+// Outbound mode requiring manual approval before sending replies.
 func (msgs Messages) LarkUserOutboundDraft() string {
 	return Catalog.Format(msgs.locale, "larkUserOutboundDraft", nil)
 }
 
 // LarkUserOutboundAuto says "Auto send"
 // in the language the app shows.
+//
+// Outbound mode sending personal Feishu replies automatically.
 func LarkUserOutboundAuto() string {
 	return Catalog.Say("larkUserOutboundAuto", nil)
 }
 
 // LarkUserOutboundAuto says "Auto send"
 // in the language of msgs.
+//
+// Outbound mode sending personal Feishu replies automatically.
 func (msgs Messages) LarkUserOutboundAuto() string {
 	return Catalog.Format(msgs.locale, "larkUserOutboundAuto", nil)
 }
 
 // LarkUserReplyPrefix says "Reply prefix"
 // in the language the app shows.
+//
+// Form label for the optional prefix prepended to automated personal Feishu
+// replies.
 func LarkUserReplyPrefix() string {
 	return Catalog.Say("larkUserReplyPrefix", nil)
 }
 
 // LarkUserReplyPrefix says "Reply prefix"
 // in the language of msgs.
+//
+// Form label for the optional prefix prepended to automated personal Feishu
+// replies.
 func (msgs Messages) LarkUserReplyPrefix() string {
 	return Catalog.Format(msgs.locale, "larkUserReplyPrefix", nil)
 }
 
 // LarkUserReplyPrefixPlaceholder says "Leave empty for no prefix (default 🤖：)"
 // in the language the app shows.
+//
+// Placeholder text for the automated reply prefix input.
 func LarkUserReplyPrefixPlaceholder() string {
 	return Catalog.Say("larkUserReplyPrefixPlaceholder", nil)
 }
 
 // LarkUserReplyPrefixPlaceholder says "Leave empty for no prefix (default 🤖：)"
 // in the language of msgs.
+//
+// Placeholder text for the automated reply prefix input.
 func (msgs Messages) LarkUserReplyPrefixPlaceholder() string {
 	return Catalog.Format(msgs.locale, "larkUserReplyPrefixPlaceholder", nil)
 }
 
 // LarkUserStopSlop says "stop-slop --chat gate"
 // in the language the app shows.
+//
+// Toggle label enabling the stop-slop chat style gate before sending
+// replies.
 func LarkUserStopSlop() string {
 	return Catalog.Say("larkUserStopSlop", nil)
 }
 
 // LarkUserStopSlop says "stop-slop --chat gate"
 // in the language of msgs.
+//
+// Toggle label enabling the stop-slop chat style gate before sending
+// replies.
 func (msgs Messages) LarkUserStopSlop() string {
 	return Catalog.Format(msgs.locale, "larkUserStopSlop", nil)
 }
 
 // LarkUserStopSlopRetry says "Gate retry limit"
 // in the language the app shows.
+//
+// Form label for the maximum number of automatic rewrite attempts when the
+// style gate rejects a draft.
 func LarkUserStopSlopRetry() string {
 	return Catalog.Say("larkUserStopSlopRetry", nil)
 }
 
 // LarkUserStopSlopRetry says "Gate retry limit"
 // in the language of msgs.
+//
+// Form label for the maximum number of automatic rewrite attempts when the
+// style gate rejects a draft.
 func (msgs Messages) LarkUserStopSlopRetry() string {
 	return Catalog.Format(msgs.locale, "larkUserStopSlopRetry", nil)
 }
 
 // LarkUserDraftsTitle says "Pending drafts"
 // in the language the app shows.
+//
+// Section title listing personal Feishu reply drafts awaiting user review.
 func LarkUserDraftsTitle() string {
 	return Catalog.Say("larkUserDraftsTitle", nil)
 }
 
 // LarkUserDraftsTitle says "Pending drafts"
 // in the language of msgs.
+//
+// Section title listing personal Feishu reply drafts awaiting user review.
 func (msgs Messages) LarkUserDraftsTitle() string {
 	return Catalog.Format(msgs.locale, "larkUserDraftsTitle", nil)
 }
 
 // LarkUserDraftSend says "Send"
 // in the language the app shows.
+//
+// Action button to approve and send a pending personal Feishu draft.
 func LarkUserDraftSend() string {
 	return Catalog.Say("larkUserDraftSend", nil)
 }
 
 // LarkUserDraftSend says "Send"
 // in the language of msgs.
+//
+// Action button to approve and send a pending personal Feishu draft.
 func (msgs Messages) LarkUserDraftSend() string {
 	return Catalog.Format(msgs.locale, "larkUserDraftSend", nil)
 }
 
 // LarkUserDraftSkip says "Skip"
 // in the language the app shows.
+//
+// Action button to dismiss a pending personal Feishu draft without sending.
 func LarkUserDraftSkip() string {
 	return Catalog.Say("larkUserDraftSkip", nil)
 }
 
 // LarkUserDraftSkip says "Skip"
 // in the language of msgs.
+//
+// Action button to dismiss a pending personal Feishu draft without sending.
 func (msgs Messages) LarkUserDraftSkip() string {
 	return Catalog.Format(msgs.locale, "larkUserDraftSkip", nil)
 }
 
 // LarkUserDraftsCount says "{count} pending"
 // in the language the app shows.
+//
+// Badge showing the number of pending personal Feishu reply drafts.
 func LarkUserDraftsCount(count string) string {
 	return Catalog.Say("larkUserDraftsCount", map[string]any{"count": count})
 }
 
 // LarkUserDraftsCount says "{count} pending"
 // in the language of msgs.
+//
+// Badge showing the number of pending personal Feishu reply drafts.
 func (msgs Messages) LarkUserDraftsCount(count string) string {
 	return Catalog.Format(msgs.locale, "larkUserDraftsCount", map[string]any{"count": count})
 }
 
 // SettingsStyleTitle says "Personal chat style"
 // in the language the app shows.
+//
+// Settings section title for personal Feishu chat style calibration and
+// stop-slop status.
 func SettingsStyleTitle() string {
 	return Catalog.Say("settingsStyleTitle", nil)
 }
 
 // SettingsStyleTitle says "Personal chat style"
 // in the language of msgs.
+//
+// Settings section title for personal Feishu chat style calibration and
+// stop-slop status.
 func (msgs Messages) SettingsStyleTitle() string {
 	return Catalog.Format(msgs.locale, "settingsStyleTitle", nil)
 }
 
 // SettingsStyleNote says "Personal Feishu personas read this style profile before drafting and run stop-slop --chat before sending."
 // in the language the app shows.
+//
+// Explanatory note in settings describing how the personal chat style file
+// and stop-slop gate work.
 func SettingsStyleNote() string {
 	return Catalog.Say("settingsStyleNote", nil)
 }
 
 // SettingsStyleNote says "Personal Feishu personas read this style profile before drafting and run stop-slop --chat before sending."
 // in the language of msgs.
+//
+// Explanatory note in settings describing how the personal chat style file
+// and stop-slop gate work.
 func (msgs Messages) SettingsStyleNote() string {
 	return Catalog.Format(msgs.locale, "settingsStyleNote", nil)
 }
 
 // SettingsStyleFileReady says "Loaded ({count} rules)"
 // in the language the app shows.
+//
+// Status text showing the personal chat style file is loaded with its rule
+// count.
 func SettingsStyleFileReady(count string) string {
 	return Catalog.Say("settingsStyleFileReady", map[string]any{"count": count})
 }
 
 // SettingsStyleFileReady says "Loaded ({count} rules)"
 // in the language of msgs.
+//
+// Status text showing the personal chat style file is loaded with its rule
+// count.
 func (msgs Messages) SettingsStyleFileReady(count string) string {
 	return Catalog.Format(msgs.locale, "settingsStyleFileReady", map[string]any{"count": count})
 }
 
 // SettingsStyleFileMissing says "Not created yet"
 // in the language the app shows.
+//
+// Status text shown when the personal chat style file has not been created
+// yet.
 func SettingsStyleFileMissing() string {
 	return Catalog.Say("settingsStyleFileMissing", nil)
 }
 
 // SettingsStyleFileMissing says "Not created yet"
 // in the language of msgs.
+//
+// Status text shown when the personal chat style file has not been created
+// yet.
 func (msgs Messages) SettingsStyleFileMissing() string {
 	return Catalog.Format(msgs.locale, "settingsStyleFileMissing", nil)
 }
 
 // SettingsStyleCheckerLabel says "stop-slop checker"
 // in the language the app shows.
+//
+// Settings row label displaying installation status of the stop-slop CLI
+// checker.
 func SettingsStyleCheckerLabel() string {
 	return Catalog.Say("settingsStyleCheckerLabel", nil)
 }
 
 // SettingsStyleCheckerLabel says "stop-slop checker"
 // in the language of msgs.
+//
+// Settings row label displaying installation status of the stop-slop CLI
+// checker.
 func (msgs Messages) SettingsStyleCheckerLabel() string {
 	return Catalog.Format(msgs.locale, "settingsStyleCheckerLabel", nil)
 }
 
 // SettingsStyleCheckerMissing says "Not installed"
 // in the language the app shows.
+//
+// Status text shown when the stop-slop CLI binary is not found.
 func SettingsStyleCheckerMissing() string {
 	return Catalog.Say("settingsStyleCheckerMissing", nil)
 }
 
 // SettingsStyleCheckerMissing says "Not installed"
 // in the language of msgs.
+//
+// Status text shown when the stop-slop CLI binary is not found.
 func (msgs Messages) SettingsStyleCheckerMissing() string {
 	return Catalog.Format(msgs.locale, "settingsStyleCheckerMissing", nil)
 }
 
 // SettingsStyleOpenFile says "Open style file"
 // in the language the app shows.
+//
+// Button to open the personal chat style markdown file in Posse preview.
 func SettingsStyleOpenFile() string {
 	return Catalog.Say("settingsStyleOpenFile", nil)
 }
 
 // SettingsStyleOpenFile says "Open style file"
 // in the language of msgs.
+//
+// Button to open the personal chat style markdown file in Posse preview.
 func (msgs Messages) SettingsStyleOpenFile() string {
 	return Catalog.Format(msgs.locale, "settingsStyleOpenFile", nil)
 }
 
 // SettingsStyleRefresh says "Refresh"
 // in the language the app shows.
+//
+// Button to refresh personal chat style file and stop-slop checker status.
 func SettingsStyleRefresh() string {
 	return Catalog.Say("settingsStyleRefresh", nil)
 }
 
 // SettingsStyleRefresh says "Refresh"
 // in the language of msgs.
+//
+// Button to refresh personal chat style file and stop-slop checker status.
 func (msgs Messages) SettingsStyleRefresh() string {
 	return Catalog.Format(msgs.locale, "settingsStyleRefresh", nil)
 }
 
 // LarkUserResumeLoop says "Resume"
 // in the language the app shows.
+//
+// Button to clear the consecutive auto-reply safety brake and resume auto
+// replies for a chat.
 func LarkUserResumeLoop() string {
 	return Catalog.Say("larkUserResumeLoop", nil)
 }
 
 // LarkUserResumeLoop says "Resume"
 // in the language of msgs.
+//
+// Button to clear the consecutive auto-reply safety brake and resume auto
+// replies for a chat.
 func (msgs Messages) LarkUserResumeLoop() string {
 	return Catalog.Format(msgs.locale, "larkUserResumeLoop", nil)
 }
 
 // LarkChatTypeLabel says "Chat type"
 // in the language the app shows.
+//
+// Form label for selecting whether a bound personal Feishu chat is a group
+// or 1:1 DM.
 func LarkChatTypeLabel() string {
 	return Catalog.Say("larkChatTypeLabel", nil)
 }
 
 // LarkChatTypeLabel says "Chat type"
 // in the language of msgs.
+//
+// Form label for selecting whether a bound personal Feishu chat is a group
+// or 1:1 DM.
 func (msgs Messages) LarkChatTypeLabel() string {
 	return Catalog.Format(msgs.locale, "larkChatTypeLabel", nil)
 }
 
 // LarkChatTypeAll says "All"
 // in the language the app shows.
+//
+// Filter tab showing both group chats and 1:1 DMs.
 func LarkChatTypeAll() string {
 	return Catalog.Say("larkChatTypeAll", nil)
 }
 
 // LarkChatTypeAll says "All"
 // in the language of msgs.
+//
+// Filter tab showing both group chats and 1:1 DMs.
 func (msgs Messages) LarkChatTypeAll() string {
 	return Catalog.Format(msgs.locale, "larkChatTypeAll", nil)
 }
 
 // LarkChatTypeP2P says "DM"
 // in the language the app shows.
+//
+// Filter tab and badge label for a 1:1 colleague direct message chat.
 func LarkChatTypeP2P() string {
 	return Catalog.Say("larkChatTypeP2P", nil)
 }
 
 // LarkChatTypeP2P says "DM"
 // in the language of msgs.
+//
+// Filter tab and badge label for a 1:1 colleague direct message chat.
 func (msgs Messages) LarkChatTypeP2P() string {
 	return Catalog.Format(msgs.locale, "larkChatTypeP2P", nil)
 }
 
 // LarkChatTypeGroup says "Group"
 // in the language the app shows.
+//
+// Filter tab and option label for a Feishu group chat.
 func LarkChatTypeGroup() string {
 	return Catalog.Say("larkChatTypeGroup", nil)
 }
 
 // LarkChatTypeGroup says "Group"
 // in the language of msgs.
+//
+// Filter tab and option label for a Feishu group chat.
 func (msgs Messages) LarkChatTypeGroup() string {
 	return Catalog.Format(msgs.locale, "larkChatTypeGroup", nil)
 }
 
 // LarkChatPickUserLabel says "Select a Feishu group or colleague DM"
 // in the language the app shows.
+//
+// Section label above the group and colleague DM picker in personal Feishu
+// mode.
 func LarkChatPickUserLabel() string {
 	return Catalog.Say("larkChatPickUserLabel", nil)
 }
 
 // LarkChatPickUserLabel says "Select a Feishu group or colleague DM"
 // in the language of msgs.
+//
+// Section label above the group and colleague DM picker in personal Feishu
+// mode.
 func (msgs Messages) LarkChatPickUserLabel() string {
 	return Catalog.Format(msgs.locale, "larkChatPickUserLabel", nil)
 }
 
 // LarkChatSearchUserPlaceholder says "Filter by group, colleague name, or oc_…"
 // in the language the app shows.
+//
+// Placeholder text for searching Feishu groups and colleague DMs.
 func LarkChatSearchUserPlaceholder() string {
 	return Catalog.Say("larkChatSearchUserPlaceholder", nil)
 }
 
 // LarkChatSearchUserPlaceholder says "Filter by group, colleague name, or oc_…"
 // in the language of msgs.
+//
+// Placeholder text for searching Feishu groups and colleague DMs.
 func (msgs Messages) LarkChatSearchUserPlaceholder() string {
 	return Catalog.Format(msgs.locale, "larkChatSearchUserPlaceholder", nil)
 }
 
 // LarkUserP2PWakeHint says "Messages from this colleague trigger directly without @; draft review is recommended."
 // in the language the app shows.
+//
+// Guidance note explaining that designated colleague 1:1 DMs trigger
+// without @mention.
 func LarkUserP2PWakeHint() string {
 	return Catalog.Say("larkUserP2PWakeHint", nil)
 }
 
 // LarkUserP2PWakeHint says "Messages from this colleague trigger directly without @; draft review is recommended."
 // in the language of msgs.
+//
+// Guidance note explaining that designated colleague 1:1 DMs trigger
+// without @mention.
 func (msgs Messages) LarkUserP2PWakeHint() string {
 	return Catalog.Format(msgs.locale, "larkUserP2PWakeHint", nil)
 }
 
 // LarkChatSearchPrompt says "{count} chats synced — type a group or colleague name to search"
 // in the language the app shows.
+//
+// Prompt instructing the user to type a keyword when many synced chats are
+// hidden before searching.
 func LarkChatSearchPrompt(count string) string {
 	return Catalog.Say("larkChatSearchPrompt", map[string]any{"count": count})
 }
 
 // LarkChatSearchPrompt says "{count} chats synced — type a group or colleague name to search"
 // in the language of msgs.
+//
+// Prompt instructing the user to type a keyword when many synced chats are
+// hidden before searching.
 func (msgs Messages) LarkChatSearchPrompt(count string) string {
 	return Catalog.Format(msgs.locale, "larkChatSearchPrompt", map[string]any{"count": count})
 }
 
 // LarkChatSearchNoMatch says "No matching chats"
 // in the language the app shows.
+//
+// Empty state shown when no synced Feishu chats match the search query.
 func LarkChatSearchNoMatch() string {
 	return Catalog.Say("larkChatSearchNoMatch", nil)
 }
 
 // LarkChatSearchNoMatch says "No matching chats"
 // in the language of msgs.
+//
+// Empty state shown when no synced Feishu chats match the search query.
 func (msgs Messages) LarkChatSearchNoMatch() string {
 	return Catalog.Format(msgs.locale, "larkChatSearchNoMatch", nil)
 }
 
 // LarkChatSearchMore says "Showing top {shown} of {total} matches — type more to narrow"
 // in the language the app shows.
+//
+// Notice shown when search results are truncated to the top visible
+// matches.
 func LarkChatSearchMore(shown string, total string) string {
 	return Catalog.Say("larkChatSearchMore", map[string]any{"shown": shown, "total": total})
 }
 
 // LarkChatSearchMore says "Showing top {shown} of {total} matches — type more to narrow"
 // in the language of msgs.
+//
+// Notice shown when search results are truncated to the top visible
+// matches.
 func (msgs Messages) LarkChatSearchMore(shown string, total string) string {
 	return Catalog.Format(msgs.locale, "larkChatSearchMore", map[string]any{"shown": shown, "total": total})
 }
 
 // LarkUserChatsTitle says "Groups & DMs"
 // in the language the app shows.
+//
+// Section title for bound Feishu groups and colleague DMs under a personal
+// Feishu connection.
 func LarkUserChatsTitle() string {
 	return Catalog.Say("larkUserChatsTitle", nil)
 }
 
 // LarkUserChatsTitle says "Groups & DMs"
 // in the language of msgs.
+//
+// Section title for bound Feishu groups and colleague DMs under a personal
+// Feishu connection.
 func (msgs Messages) LarkUserChatsTitle() string {
 	return Catalog.Format(msgs.locale, "larkUserChatsTitle", nil)
 }
 
 // LarkUserChatsHint says "Configure role and outbound mode per group or colleague DM"
 // in the language the app shows.
+//
+// Subtitle explaining per-chat configuration under a personal Feishu
+// connection.
 func LarkUserChatsHint() string {
 	return Catalog.Say("larkUserChatsHint", nil)
 }
 
 // LarkUserChatsHint says "Configure role and outbound mode per group or colleague DM"
 // in the language of msgs.
+//
+// Subtitle explaining per-chat configuration under a personal Feishu
+// connection.
 func (msgs Messages) LarkUserChatsHint() string {
 	return Catalog.Format(msgs.locale, "larkUserChatsHint", nil)
 }
 
 // LarkUserAddChat says "Add Chat"
 // in the language the app shows.
+//
+// Button to add a new group or colleague DM binding under a personal Feishu
+// connection.
 func LarkUserAddChat() string {
 	return Catalog.Say("larkUserAddChat", nil)
 }
 
 // LarkUserAddChat says "Add Chat"
 // in the language of msgs.
+//
+// Button to add a new group or colleague DM binding under a personal Feishu
+// connection.
 func (msgs Messages) LarkUserAddChat() string {
 	return Catalog.Format(msgs.locale, "larkUserAddChat", nil)
 }
 
 // LarkUserEditChat says "Edit Chat"
 // in the language the app shows.
+//
+// Modal title when editing a group or colleague DM binding under a personal
+// Feishu connection.
 func LarkUserEditChat() string {
 	return Catalog.Say("larkUserEditChat", nil)
 }
 
 // LarkUserEditChat says "Edit Chat"
 // in the language of msgs.
+//
+// Modal title when editing a group or colleague DM binding under a personal
+// Feishu connection.
 func (msgs Messages) LarkUserEditChat() string {
 	return Catalog.Format(msgs.locale, "larkUserEditChat", nil)
 }
 
 // LarkUserChatsEmpty says "No chats bound yet. Click Add Chat to pick a Feishu group or colleague DM."
 // in the language the app shows.
+//
+// Empty state text when a personal Feishu connection has no bound groups or
+// colleague DMs.
 func LarkUserChatsEmpty() string {
 	return Catalog.Say("larkUserChatsEmpty", nil)
 }
 
 // LarkUserChatsEmpty says "No chats bound yet. Click Add Chat to pick a Feishu group or colleague DM."
 // in the language of msgs.
+//
+// Empty state text when a personal Feishu connection has no bound groups or
+// colleague DMs.
 func (msgs Messages) LarkUserChatsEmpty() string {
 	return Catalog.Format(msgs.locale, "larkUserChatsEmpty", nil)
 }

@@ -654,7 +654,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 					}
 				}
 				if len(pending) > 0 {
-					rolesSectionCard(10, func() {
+					rolesSectionCard(8, func() {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 							rolesFieldLabel(m.LarkUserDraftsTitle())
 							rolesSoftBadge(m.LarkUserDraftsCount(fmt.Sprint(len(pending))), p.honey)
@@ -663,7 +663,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 							draft := dr
 							editPtr := owner.draftEditPtr(draft)
 							paused := isUserLoopPaused(st, draft.ChatID)
-							ui.Column().Key("rw-lark-draft-"+draft.ID).Style(style.Padding(10, 12), style.Gap(6), style.Radius(rControl), style.Background(p.fill)).Children(func() {
+							ui.Column().Key("rw-lark-draft-"+draft.ID).Style(style.Padding(8, 12), style.Gap(6), style.Radius(rControl), style.Background(p.fill)).Children(func() {
 								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 									bodyText(cmp.Or(draft.ChatName, draft.ChatID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
 									if draft.SenderName != "" {
