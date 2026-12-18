@@ -23,6 +23,7 @@ var hanAllowed = []struct{ file, sub, why string }{
 	{"internal/cli/cli.go", "MMDD｜类型｜摘要", "posse session title 的用法里的标题格式"},
 	{"internal/cli/session.go", "MMDD｜类型｜摘要", "posse session title 的用法里的标题格式"},
 	{"internal/history/history.go", "", "SQL 里的注释"},
+	{"plugins/ios/cmd/posse-plugin-ios/fill_sim.go", "", "匹配中文系统下 iOS 原生编辑菜单与剪贴板授权按钮文案（粘贴 / 允许粘贴），非 Posse 界面文字"},
 }
 
 // 常驻进程、CLI 和各内部包不产出中文界面文字：报错和说明写英文源文本，界面一侧经本包或 locales 翻译。

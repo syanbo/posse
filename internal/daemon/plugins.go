@@ -473,7 +473,7 @@ func pluginCLIIsMutating(pluginID string, args []string) (mutating bool, deviceI
 			return false, deviceID
 		}
 	case "throttle":
-		if !hasMutationFlag && (secondPos == "" || secondPos == "status") {
+		if !hasMutationFlag && (secondPos == "" || secondPos == "status" || secondPos == "list" || secondPos == "ls" || secondPos == "presets" || secondPos == "profiles") {
 			return false, deviceID
 		}
 	}

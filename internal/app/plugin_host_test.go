@@ -540,3 +540,28 @@ func TestPluginSurfaceAICursorLifecycleAndAutoIdleClear(t *testing.T) {
 		t.Fatalf("expected AIActive=true state to auto-clear after idle timeout")
 	}
 }
+
+func TestSurfaceThrottlePresetLabel(t *testing.T) {
+	m := L()
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", m.DeviceThrottleOff()},
+		{"off", m.DeviceThrottleOff()},
+		{"4g_weak", m.DeviceThrottlePreset4GWeak()},
+		{"3g", m.DeviceThrottlePreset3G()},
+		{"edge", "EDGE"},
+		{"2g", m.DeviceThrottlePreset2G()},
+		{"jitter", m.DeviceThrottlePresetJitter()},
+		{"dns", "DNS 3s"},
+		{"offline", m.DeviceThrottlePresetOffline()},
+		{"custom", m.DeviceThrottlePresetCustom()},
+		{"SlowNetworkLTE", "LTE"},
+	}
+	for _, tc := range cases {
+		if got := throttlePresetLabel(m, tc.in); got != tc.want {
+			t.Errorf("throttlePresetLabel(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

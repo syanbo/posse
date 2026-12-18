@@ -613,6 +613,66 @@ func parseDevicectlApps(raw []byte) ([]AppInfo, error) {
 	return out, nil
 }
 
+// ListRuntimes 通过 simctl list runtimes -j 列出本机已安装的 Simulator Runtime 映射（按平台与版本降序排列）。
+func (tc Toolchain) ListRuntimes(ctx context.Context) ([]RuntimeInfo, error) {
+	out, err := tc.runSimctl(ctx, nil, "list", "runtimes", "-j")
+	if err != nil {
+		return nil, err
+	}
+	return parseSimctlRuntimes(out)
+}
+
+func parseSimctlRuntimes(raw []byte) ([]RuntimeInfo, error) {
+	var payload struct {
+		Runtimes []struct {
+			Identifier   string `json:"identifier"`
+			Name         string `json:"name"`
+			Version      string `json:"version"`
+			BuildVersion string `json:"buildversion"`
+			Platform     string `json:"platform"`
+			IsAvailable  bool   `json:"isAvailable"`
+		} `json:"runtimes"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("parse simctl runtimes: %w", err)
+	}
+	out := make([]RuntimeInfo, 0, len(payload.Runtimes))
+	for _, r := range payload.Runtimes {
+		if r.Identifier == "" && r.Name == "" {
+			continue
+		}
+		out = append(out, RuntimeInfo{
+			Identifier:   r.Identifier,
+			Name:         r.Name,
+			Version:      r.Version,
+			BuildVersion: r.BuildVersion,
+			Platform:     r.Platform,
+			Available:    r.IsAvailable,
+		})
+	}
+	slices.SortStableFunc(out, func(a, b RuntimeInfo) int {
+		if a.Available != b.Available {
+			if a.Available {
+				return -1
+			}
+			return 1
+		}
+		aIOS := strings.EqualFold(a.Platform, "iOS") || strings.HasPrefix(strings.ToLower(a.Name), "ios")
+		bIOS := strings.EqualFold(b.Platform, "iOS") || strings.HasPrefix(strings.ToLower(b.Name), "ios")
+		if aIOS != bIOS {
+			if aIOS {
+				return -1
+			}
+			return 1
+		}
+		if c := compareVersionNums(parseVersionNums(b.Version), parseVersionNums(a.Version)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return out, nil
+}
+
 // ReadLogs 读取模拟器最近日志（通过 simctl spawn log show）。
 func (tc Toolchain) ReadLogs(ctx context.Context, udid, last, predicate string, maxLines int) (string, error) {
 	if last == "" {

@@ -122,19 +122,35 @@ func (s *iosPluginServer) observePhysicalIOSWithPrivacy(ctx context.Context, dev
 	return f, obs, resp.Partial, nil
 }
 
-func (s *iosPluginServer) postObservePhysical(ctx context.Context, dev iosdevice.Device, useOCR, noObserve, suppressOCR bool) any {
+func (s *iosPluginServer) postObservePhysical(ctx context.Context, dev iosdevice.Device, useOCR, noObserve, suppressOCR bool, settle time.Duration) any {
 	if noObserve || ctx.Err() != nil {
 		return nil
 	}
-	if err := sleepCtx(ctx, 180*time.Millisecond); err != nil {
+	waitDur := 180 * time.Millisecond
+	if settle > 0 {
+		waitDur = min(settle, 5*time.Second)
+	}
+	if err := sleepCtx(ctx, waitDur); err != nil {
 		return nil
 	}
 	if suppressOCR {
 		useOCR = false
 	}
-	f, _, _, err := s.observePhysicalIOSWithPrivacy(ctx, dev, useOCR, suppressOCR, deviceui.FilterOptions{})
+	f, obs, _, err := s.observePhysicalIOSWithPrivacy(ctx, dev, useOCR, suppressOCR, deviceui.FilterOptions{})
 	if err != nil {
 		return nil
+	}
+	if settle == 0 && !useOCR && obs != nil && len(obs.Nodes) <= 2 {
+		if err := sleepCtx(ctx, 260*time.Millisecond); err == nil {
+			f2, obs2, partial2, err2 := s.observePhysicalIOSWithPrivacy(ctx, dev, useOCR, suppressOCR, deviceui.FilterOptions{})
+			if err2 == nil && obs2 != nil && len(obs2.Nodes) >= len(obs.Nodes) {
+				return f2
+			}
+			// 若未采用复采快照且复采覆写了 snapshotStore，回写已返回的 obs 保证 [eN] 引用一致。
+			if err2 == nil && !partial2 {
+				s.snapshotStore(dev.UDID).Save(obs, 0)
+			}
+		}
 	}
 	return f
 }
@@ -149,7 +165,7 @@ func iosTapCursorSpec(longPress, doubleTap bool) (string, int) {
 	return "tap", 0
 }
 
-func (s *iosPluginServer) runPhysicalTap(ctx context.Context, dev iosdevice.Device, pos []string, longPress, doubleTap, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+func (s *iosPluginServer) runPhysicalTap(ctx context.Context, dev iosdevice.Device, pos []string, longPress, doubleTap, useOCR, noObserve bool, settle time.Duration, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
 	sess, err := s.ensurePhysicalRunner(ctx, dev)
 	if err != nil {
 		return fail(err)
@@ -172,7 +188,7 @@ func (s *iosPluginServer) runPhysicalTap(ctx context.Context, dev iosdevice.Devi
 	if err != nil {
 		return fail(wrapPhysicalWriteErr(ctx, err))
 	}
-	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false)
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false, settle)
 	return emit(map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
 		if f, ok := obs.(deviceui.FilteredObservation); ok {
 			fmt.Fprint(out, deviceui.FormatText(f))
@@ -182,7 +198,7 @@ func (s *iosPluginServer) runPhysicalTap(ctx context.Context, dev iosdevice.Devi
 	})
 }
 
-func (s *iosPluginServer) runPhysicalTapText(ctx context.Context, dev iosdevice.Device, query string, idx int, longPress, doubleTap, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+func (s *iosPluginServer) runPhysicalTapText(ctx context.Context, dev iosdevice.Device, query string, idx int, longPress, doubleTap, useOCR, noObserve bool, settle time.Duration, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
 	sess, err := s.ensurePhysicalRunner(ctx, dev)
 	if err != nil {
 		return fail(err)
@@ -233,7 +249,7 @@ func (s *iosPluginServer) runPhysicalTapText(ctx context.Context, dev iosdevice.
 	if err != nil {
 		return fail(wrapPhysicalWriteErr(ctx, err))
 	}
-	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false)
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false, settle)
 	return emit(map[string]any{"tapped": true, "query": query, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
 		if f, ok := obs.(deviceui.FilteredObservation); ok {
 			fmt.Fprint(out, deviceui.FormatText(f))
@@ -243,7 +259,7 @@ func (s *iosPluginServer) runPhysicalTapText(ctx context.Context, dev iosdevice.
 	})
 }
 
-func (s *iosPluginServer) runPhysicalSwipe(ctx context.Context, dev iosdevice.Device, pos []string, ms int, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+func (s *iosPluginServer) runPhysicalSwipe(ctx context.Context, dev iosdevice.Device, pos []string, ms int, useOCR, noObserve bool, settle time.Duration, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
 	sess, err := s.ensurePhysicalRunner(ctx, dev)
 	if err != nil {
 		return fail(err)
@@ -274,7 +290,7 @@ func (s *iosPluginServer) runPhysicalSwipe(ctx context.Context, dev iosdevice.De
 	if err := sess.Client.Swipe(ctx, lx1, ly1, lx2, ly2, ms); err != nil {
 		return fail(wrapPhysicalWriteErr(ctx, err))
 	}
-	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false)
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false, settle)
 	return emit(map[string]any{"swiped": true, "observation": obs}, func() {
 		if f, ok := obs.(deviceui.FilteredObservation); ok {
 			fmt.Fprint(out, deviceui.FormatText(f))
@@ -284,7 +300,7 @@ func (s *iosPluginServer) runPhysicalSwipe(ctx context.Context, dev iosdevice.De
 	})
 }
 
-func (s *iosPluginServer) runPhysicalFill(ctx context.Context, dev iosdevice.Device, pos []string, clearFirst, pressEnter, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+func (s *iosPluginServer) runPhysicalFill(ctx context.Context, dev iosdevice.Device, pos []string, clearFirst, pressEnter, useOCR, noObserve bool, settle time.Duration, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
 	sess, err := s.ensurePhysicalRunner(ctx, dev)
 	if err != nil {
 		return fail(err)
@@ -339,7 +355,7 @@ func (s *iosPluginServer) runPhysicalFill(ctx context.Context, dev iosdevice.Dev
 	if typeRes.FocusedSecure {
 		targetIsPassword = true
 	}
-	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, targetIsPassword)
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, targetIsPassword, settle)
 	return emit(map[string]any{"filled": true, "observation": obs}, func() {
 		if f, ok := obs.(deviceui.FilteredObservation); ok {
 			fmt.Fprint(out, deviceui.FormatText(f))
@@ -349,7 +365,7 @@ func (s *iosPluginServer) runPhysicalFill(ctx context.Context, dev iosdevice.Dev
 	})
 }
 
-func (s *iosPluginServer) runPhysicalKey(ctx context.Context, dev iosdevice.Device, keyName string, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
+func (s *iosPluginServer) runPhysicalKey(ctx context.Context, dev iosdevice.Device, keyName string, useOCR, noObserve bool, settle time.Duration, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
 	sess, err := s.ensurePhysicalRunner(ctx, dev)
 	if err != nil {
 		return fail(err)
@@ -357,7 +373,7 @@ func (s *iosPluginServer) runPhysicalKey(ctx context.Context, dev iosdevice.Devi
 	if err := sess.Client.Key(ctx, keyName, ""); err != nil {
 		return fail(wrapPhysicalWriteErr(ctx, err))
 	}
-	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false)
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false, settle)
 	return emit(map[string]any{"key": keyName, "observation": obs}, func() {
 		if f, ok := obs.(deviceui.FilteredObservation); ok {
 			fmt.Fprint(out, deviceui.FormatText(f))
@@ -561,8 +577,14 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 		default:
 			return fail(fmt.Errorf("step %d: unknown action %q", idx, st.Action))
 		}
+		if st.SettleMs > 0 {
+			settleDur := time.Duration(min(st.SettleMs, 5000)) * time.Millisecond
+			if err := sleepCtx(ctx, settleDur); err != nil {
+				return fail(wrapBatchErr(err))
+			}
+		}
 	}
-	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, anyPasswordFilled)
+	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, anyPasswordFilled, 0)
 	return emit(map[string]any{"steps": len(steps), "observation": obs}, func() {
 		if f, ok := obs.(deviceui.FilteredObservation); ok {
 			fmt.Fprint(out, deviceui.FormatText(f))

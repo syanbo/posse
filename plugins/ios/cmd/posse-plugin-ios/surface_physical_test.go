@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"posse/plugins/ios/internal/ioscond"
 	"posse/plugins/ios/internal/iosrunner"
 )
 
@@ -210,5 +211,40 @@ func TestPhysicalGestureRunSyncOrdersAfterFlushedText(t *testing.T) {
 	want := []string{"text:hello", "toolbar:home"}
 	if !slices.Equal(events, want) {
 		t.Fatalf("events = %v, want %v", events, want)
+	}
+}
+
+func TestIOSThrottleSurfaceMappingAndFormat(t *testing.T) {
+	dnsSt := ioscond.Status{
+		Active:      true,
+		Preset:      "dns",
+		ProfileID:   "SlowNetworkHighLatencyDNS",
+		ProfileName: "High Latency DNS",
+		DNSDelayMs:  3000,
+	}
+	surfSt := surfaceThrottleFromIOSStatus(dnsSt)
+	if !surfSt.Active || surfSt.Preset != "dns" || surfSt.LatencyMs != 3000 || surfSt.Offline {
+		t.Fatalf("surfaceThrottleFromIOSStatus(dns) = %+v", surfSt)
+	}
+	if got := formatIOSThrottleSpec(dnsSt); got != "DNS +3000ms" {
+		t.Fatalf("formatIOSThrottleSpec(dns) = %q, want %q", got, "DNS +3000ms")
+	}
+
+	jitterSt := ioscond.Status{
+		Active:    true,
+		Preset:    "jitter",
+		ProfileID: "SlowNetworkVeryBadNetwork",
+		DownKBps:  125,
+		UpKBps:    125,
+		LatencyMs: 500,
+		DropPct:   10,
+	}
+	if got := formatIOSThrottleSpec(jitterSt); got != "down=125 KB/s up=125 KB/s latency=500ms loss=10%" {
+		t.Fatalf("formatIOSThrottleSpec(jitter) = %q", got)
+	}
+
+	offSt := ioscond.Status{Active: true, Preset: "offline", Offline: true, DropPct: 100}
+	if got := formatIOSThrottleSpec(offSt); got != "100% packet loss / offline" {
+		t.Fatalf("formatIOSThrottleSpec(offline) = %q", got)
 	}
 }

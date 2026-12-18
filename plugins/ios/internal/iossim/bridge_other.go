@@ -29,6 +29,8 @@ func (s *Session) Scroll(float64, float64) error                            { re
 func (s *Session) Button(ButtonKind) error                                  { return ErrUnavailable }
 func (s *Session) Key(uint32) error                                         { return ErrUnavailable }
 func (s *Session) KeyChord([]uint32, uint32) error                          { return ErrUnavailable }
+func (s *Session) CopyPasteboard(context.Context, string) error             { return ErrUnavailable }
+func (s *Session) TrySetFocusedAXValue(string) bool                         { return false }
 func (s *Session) PasteText(context.Context, string) error                  { return ErrUnavailable }
 func (s *Session) ReplaceFocusedText(context.Context, string) error         { return ErrUnavailable }
 func (s *Session) Observe(context.Context) (*deviceui.Observation, error) {

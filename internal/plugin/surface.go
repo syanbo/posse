@@ -182,6 +182,14 @@ type SurfaceCursor struct {
 	DurationMs int    `json:"durationMs,omitempty"`
 }
 
+// SurfacePresentEvent 由插件主动推送，请求本机 Posse 桌面端打开并聚焦指定设备的 L3 画布窗口。
+type SurfacePresentEvent struct {
+	DeviceID string `json:"deviceId"`
+	Name     string `json:"name,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+}
+
 // CaptureResult 是截图或录屏结果，供宿主弹出 6 秒可拖拽预览浮卡。
 type CaptureResult struct {
 	SessionID string `json:"sessionId"`

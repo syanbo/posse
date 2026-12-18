@@ -736,7 +736,7 @@ func (a *app) allPluginSurfaces() []*pluginSurfaceSession {
 
 func (a *app) findPluginSurfaceByDevice(pluginID, deviceID string) *pluginSurfaceSession {
 	for _, s := range a.allPluginSurfaces() {
-		if s.pluginID == pluginID && s.deviceID == deviceID {
+		if s.pluginID == pluginID && strings.EqualFold(s.deviceID, deviceID) {
 			return s
 		}
 	}
@@ -1094,6 +1094,45 @@ func (a *app) bootPluginDevice(dev plugin.DeviceInfo) {
 	}()
 }
 
+// onPluginSurfacePresent 响应插件主动发起的 surface.present 事件，在主线程打开或聚焦对应设备的画布窗口。
+func (a *app) onPluginSurfacePresent(pluginID string, req plugin.SurfacePresentEvent) {
+	owner := a.windowOwner()
+	if owner == nil || req.DeviceID == "" {
+		return
+	}
+	a.runOnMain(func() {
+		if owner.screenSaverBlocking() {
+			return
+		}
+		dev := plugin.DeviceInfo{
+			PluginID:     pluginID,
+			Platform:     req.Platform,
+			ID:           req.DeviceID,
+			Name:         cmp.Or(req.Name, req.DeviceID),
+			Kind:         req.Kind,
+			State:        "online",
+			Connected:    true,
+			Controllable: true,
+		}
+		owner.pluginDev.mu.RLock()
+		for _, d := range owner.pluginDev.devices {
+			if d.PluginID == pluginID && strings.EqualFold(d.ID, req.DeviceID) {
+				dev = d
+				break
+			}
+		}
+		owner.pluginDev.mu.RUnlock()
+		owner.openPluginSurface(dev)
+		if existing := owner.findPluginSurfaceByDevice(dev.PluginID, dev.ID); existing != nil && existing.detachedWin != nil && existing.detachedWin.win != nil {
+			existing.detachedWin.win.Show()
+			existing.detachedWin.win.Focus()
+		} else if owner.win != nil {
+			owner.win.Show()
+			owner.win.Focus()
+		}
+	})
+}
+
 // openPluginSurface 打开或聚焦指定设备的 L3 画布会话，建立 plugin.surfaceOpen 流并经 SCM_RIGHTS 接收匿名 SHM FD。
 func (a *app) openPluginSurface(dev plugin.DeviceInfo) {
 	owner := a.windowOwner()
@@ -1114,6 +1153,9 @@ func (a *app) openPluginSurface(dev plugin.DeviceInfo) {
 			}
 		} else {
 			owner.invalidateWin(owner.win)
+		}
+		if !existing.loading && (existing.err != "" || existing.disconnected) {
+			owner.reconnectPluginSurface(existing)
 		}
 		return
 	}

@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +18,8 @@ import (
 
 	ocr "posse/internal/deviceocr"
 	"posse/internal/deviceui"
+	"posse/internal/plugin"
+	"posse/plugins/ios/internal/ioscond"
 	"posse/plugins/ios/internal/iosdevice"
 	"posse/plugins/ios/internal/iossim"
 )
@@ -41,6 +44,7 @@ type iosBatchStep struct {
 	Present   string `json:"present,omitempty"`
 	Absent    string `json:"absent,omitempty"`
 	TimeoutMs int    `json:"timeoutMs,omitempty"`
+	SettleMs  int    `json:"settleMs,omitempty"`
 	SleepMs   int    `json:"sleepMs,omitempty"`
 }
 
@@ -66,24 +70,36 @@ func (s *iosPluginServer) findSurfaceByUDID(udid string) *iosSurface {
 	return nil
 }
 
-// withIOSSession 优先复用已打开的投屏会话，否则打开短暂的 IndigoHID 会话并在回调结束后关闭。
-func (s *iosPluginServer) withIOSSession(ctx context.Context, tc iossim.Toolchain, udid string, fn func(*iossim.Session, int, int) error) error {
-	if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
+// resolveSimulatorPhysicalSize 按物理屏幕分辨率返回 (w, h)，与 observe 坐标空间保持一致；
+// 绝不优先使用被 MaxLongSide 缩放过的投屏推流帧尺寸 surf.lastW/lastH，避免坐标模式点击偏飞。
+func (s *iosPluginServer) resolveSimulatorPhysicalSize(udid string, sess *iossim.Session, surf *iosSurface) (int, int) {
+	if sz, ok := s.snapshotStore(udid).PhysicalSize(0); ok && sz.X > 0 && sz.Y > 0 {
+		return sz.X, sz.Y
+	}
+	if sess != nil {
+		disp := sess.ActiveDisplayInfo()
+		if w, h := disp.OrientedWidth(), disp.OrientedHeight(); w > 0 && h > 0 {
+			return w, h
+		}
+		if disp.Width > 0 && disp.Height > 0 {
+			return disp.Width, disp.Height
+		}
+	}
+	if surf != nil {
 		surf.frameMu.RLock()
 		w, h := surf.lastW, surf.lastH
 		surf.frameMu.RUnlock()
-		if w <= 0 || h <= 0 {
-			if sz, ok := s.snapshotStore(udid).PhysicalSize(0); ok && sz.X > 0 && sz.Y > 0 {
-				w, h = sz.X, sz.Y
-			}
+		if w > 0 && h > 0 {
+			return w, h
 		}
-		if w <= 0 || h <= 0 {
-			disp := surf.sess.ActiveDisplayInfo()
-			w, h = disp.Width, disp.Height
-		}
-		if w <= 0 || h <= 0 {
-			w, h = 1179, 2556
-		}
+	}
+	return 1179, 2556
+}
+
+// withIOSSession 优先复用已打开的投屏会话，否则打开短暂的 IndigoHID 会话并在回调结束后关闭。
+func (s *iosPluginServer) withIOSSession(ctx context.Context, tc iossim.Toolchain, udid string, fn func(*iossim.Session, int, int) error) error {
+	if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
+		w, h := s.resolveSimulatorPhysicalSize(udid, surf.sess, surf)
 		return fn(surf.sess, w, h)
 	}
 	sess, err := iossim.OpenSession(ctx, tc, udid, iossim.SessionOptions{MaxLongSide: 1280})
@@ -91,17 +107,7 @@ func (s *iosPluginServer) withIOSSession(ctx context.Context, tc iossim.Toolchai
 		return err
 	}
 	defer sess.Close()
-	w, h := 0, 0
-	if sz, ok := s.snapshotStore(udid).PhysicalSize(0); ok && sz.X > 0 && sz.Y > 0 {
-		w, h = sz.X, sz.Y
-	}
-	if w <= 0 || h <= 0 {
-		disp := sess.ActiveDisplayInfo()
-		w, h = disp.Width, disp.Height
-	}
-	if w <= 0 || h <= 0 {
-		w, h = 1179, 2556
-	}
+	w, h := s.resolveSimulatorPhysicalSize(udid, sess, nil)
 	return fn(sess, w, h)
 }
 
@@ -477,55 +483,6 @@ func performIOSKey(ctx context.Context, sess *iossim.Session, keyName string) er
 	}
 }
 
-func performIOSFill(ctx context.Context, sess *iossim.Session, target *image.Point, w, h int, text string, clearFirst, pressEnter bool) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if target != nil {
-		if err := performIOSTap(ctx, sess, *target, w, h, false, false); err != nil {
-			return err
-		}
-		if err := sleepCtx(ctx, 150*time.Millisecond); err != nil {
-			return err
-		}
-	}
-	if clearFirst {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := sess.ReplaceFocusedText(ctx, text); err == nil {
-			if pressEnter {
-				if err := sleepCtx(ctx, 50*time.Millisecond); err != nil {
-					return err
-				}
-				return sess.Key(iossim.HIDKeyEnter)
-			}
-			return nil
-		}
-	}
-	if text != "" {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		usedHID, err := sess.TypeTextFast(text)
-		if err != nil {
-			return err
-		}
-		if !usedHID {
-			if err := sess.PasteText(ctx, text); err != nil {
-				return err
-			}
-		}
-	}
-	if pressEnter {
-		if err := sleepCtx(ctx, 50*time.Millisecond); err != nil {
-			return err
-		}
-		return sess.Key(iossim.HIDKeyEnter)
-	}
-	return nil
-}
-
 func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON bool, stdin string, out, errOut *bytes.Buffer) int {
 	var clean []string
 	for _, a := range args {
@@ -536,7 +493,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		clean = append(clean, a)
 	}
 	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
-		fmt.Fprintln(out, "Usage: posse ios <guide|devices|apps|runner|observe|screenshot|tap|tap-text|swipe|drag|pinch|fill|key|alert|perform|wait|batch|boot|shutdown|install|uninstall|launch|stop|open-url|sim|logs|crashes|pull> [options]")
+		fmt.Fprintln(out, "Usage: posse ios <guide|devices|apps|runner|open|observe|screenshot|tap|tap-text|swipe|drag|pinch|fill|key|alert|perform|wait|batch|boot|shutdown|install|uninstall|launch|stop|open-url|sim|throttle|logs|crashes|pull> [options]")
 		return 0
 	}
 	sub := clean[0]
@@ -579,38 +536,52 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		return tcErr == nil
 	}
 
-	postObserve := func(udid string, useOCR, noObserve bool) any {
+	postObserveSafe := func(udid string, useOCR, noObserve, skipOCR bool, settle time.Duration) any {
 		if noObserve || ctx.Err() != nil {
 			return nil
 		}
-		if err := sleepCtx(ctx, 180*time.Millisecond); err != nil {
+		waitDur := 180 * time.Millisecond
+		if settle > 0 {
+			waitDur = min(settle, 5*time.Second)
+		}
+		if err := sleepCtx(ctx, waitDur); err != nil {
 			return nil
 		}
-		if f, _, err := s.observeIOS(ctx, tc, udid, useOCR, deviceui.FilterOptions{}); err == nil {
-			return f
+		f, obs, err := s.observeIOSWithPrivacy(ctx, tc, udid, useOCR && !skipOCR, skipOCR, deviceui.FilterOptions{})
+		if err != nil {
+			return nil
 		}
-		return nil
+		// 未显式指定 --settle 且首帧节点极少（常见于页面转场过渡帧）时，短暂等待后复采一次避免半截空树。
+		if settle == 0 && !useOCR && obs != nil && len(obs.Nodes) <= 2 {
+			if err := sleepCtx(ctx, 260*time.Millisecond); err == nil {
+				f2, obs2, err2 := s.observeIOSWithPrivacy(ctx, tc, udid, false, skipOCR, deviceui.FilterOptions{})
+				if err2 == nil && obs2 != nil && len(obs2.Nodes) >= len(obs.Nodes) {
+					return f2
+				}
+				// 未采用复采快照时回写已返回的 obs，防止 snapshotStore 与返回的 [eN] ref 错位。
+				if err2 == nil {
+					s.snapshotStore(udid).Save(obs, 0)
+				}
+			}
+		}
+		return f
 	}
 
-	postObserveSafe := func(udid string, useOCR, noObserve, skipOCR bool) any {
-		if noObserve || ctx.Err() != nil {
-			return nil
-		}
-		if err := sleepCtx(ctx, 180*time.Millisecond); err != nil {
-			return nil
-		}
-		if f, _, err := s.observeIOSWithPrivacy(ctx, tc, udid, useOCR && !skipOCR, skipOCR, deviceui.FilterOptions{}); err == nil {
-			return f
-		}
-		return nil
+	postObserve := func(udid string, useOCR, noObserve bool, settle time.Duration) any {
+		return postObserveSafe(udid, useOCR, noObserve, false, settle)
 	}
 
 	switch sub {
 	case "devices":
 		physList, _ := iosdevice.NewClient("").ListUSBDevices(ctx)
 		var sims []iossim.Device
+		var tcSummary *iossim.ToolchainSummary
 		if requireSimToolchain() {
 			sims, _ = tc.ListDevices(ctx)
+			if asJSON {
+				sum := tc.InspectSummary(ctx)
+				tcSummary = &sum
+			}
 		}
 		type devRow struct {
 			UDID    string `json:"udid"`
@@ -630,9 +601,104 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		for _, d := range sims {
 			rows = append(rows, devRow{UDID: d.UDID, Name: d.Name, Runtime: d.Runtime, State: d.State, Kind: "simulator"})
 		}
-		return emit(map[string]any{"devices": rows}, func() {
+		payload := map[string]any{"devices": rows}
+		if tcSummary != nil {
+			payload["toolchain"] = tcSummary
+		}
+		return emit(payload, func() {
 			for _, d := range rows {
 				fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", d.UDID, d.Name, d.Runtime, d.State, d.Kind)
+			}
+		})
+
+	case "open", "show":
+		var udid string
+		var useGUI bool
+		for i := 0; i < len(rest); i++ {
+			switch {
+			case rest[i] == "-u" || rest[i] == "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case strings.HasPrefix(rest[i], "-u="):
+				udid = strings.TrimPrefix(rest[i], "-u=")
+			case strings.HasPrefix(rest[i], "--udid="):
+				udid = strings.TrimPrefix(rest[i], "--udid=")
+			case rest[i] == "--gui":
+				useGUI = true
+			default:
+				if udid == "" && !strings.HasPrefix(rest[i], "-") {
+					udid = rest[i]
+				}
+			}
+		}
+		dev, err := s.resolveAnyIOSDevice(ctx, udid)
+		if err != nil {
+			return fail(err)
+		}
+		kind := "simulator"
+		if dev.Physical {
+			kind = "usb"
+		} else {
+			if !requireSimToolchain() {
+				return fail(tcErr)
+			}
+			if !dev.SimDev.Booted() {
+				if err := tc.Boot(ctx, dev.UDID); err != nil {
+					return fail(err)
+				}
+				// 冷启动模拟器后等待显示端口就绪并通知宿主刷新设备列表，避免 surface.open 立刻撞上未就绪的 framebuffer。
+				readyDeadline := time.Now().Add(8 * time.Second)
+				for time.Now().Before(readyDeadline) {
+					if disps, derr := tc.ListDisplays(ctx, dev.UDID); derr == nil && len(disps) > 0 {
+						break
+					}
+					if err := sleepCtx(ctx, 250*time.Millisecond); err != nil {
+						return fail(err)
+					}
+				}
+				if s.conn != nil {
+					_ = s.conn.Notify("device.changed", map[string]string{"deviceId": dev.UDID})
+				}
+			}
+		}
+		if useGUI {
+			if dev.Physical {
+				return fail(errors.New("--gui is only supported for simulators; omit --gui to open USB iPhone in Posse"))
+			}
+			cmd := exec.CommandContext(ctx, "open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", dev.UDID)
+			if outBytes, err := cmd.CombinedOutput(); err != nil {
+				return fail(fmt.Errorf("open Simulator.app: %v (%s)", err, strings.TrimSpace(string(outBytes))))
+			}
+			return emit(map[string]any{"opened": true, "mode": "simulator-app", "udid": dev.UDID, "name": dev.Name, "kind": kind}, func() {
+				fmt.Fprintf(out, "Opened %s (%s) in Simulator.app\n", dev.Name, dev.UDID)
+			})
+		}
+		notified := false
+		if s.conn != nil {
+			if err := s.conn.Notify("surface.present", plugin.SurfacePresentEvent{
+				DeviceID: dev.UDID,
+				Name:     dev.Name,
+				Platform: "ios",
+				Kind:     kind,
+			}); err != nil {
+				return fail(fmt.Errorf("notify Posse to open surface: %w", err))
+			}
+			notified = true
+		}
+		opened := s.findSurfaceByUDID(dev.UDID) != nil
+		for i := 0; !opened && i < 20; i++ {
+			if err := sleepCtx(ctx, 100*time.Millisecond); err != nil {
+				return fail(err)
+			}
+			opened = s.findSurfaceByUDID(dev.UDID) != nil
+		}
+		return emit(map[string]any{"opened": opened, "notified": notified, "mode": "posse", "udid": dev.UDID, "name": dev.Name, "kind": kind}, func() {
+			if opened {
+				fmt.Fprintf(out, "Opened %s (%s) in Posse\n", dev.Name, dev.UDID)
+			} else {
+				fmt.Fprintf(out, "Requested Posse to open %s (%s) (if the Posse window is not running, pass --gui to open Simulator.app)\n", dev.Name, dev.UDID)
 			}
 		})
 
@@ -965,6 +1031,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 
 	case "tap-text":
 		var udid string
+		var settle time.Duration
 		var longPress, doubleTap, useOCR, noObserve bool
 		idx := 0
 		var pos []string
@@ -989,19 +1056,26 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			case "--no-observe":
 				noObserve = true
 			default:
+				if d, ok, perr := parseSettleArg(rest, &i); ok {
+					if perr != nil {
+						return fail(perr)
+					}
+					settle = d
+					continue
+				}
 				pos = append(pos, rest[i])
 			}
 		}
 		query := strings.TrimSpace(strings.Join(pos, " "))
 		if query == "" {
-			return fail(errors.New("usage: posse ios tap-text <text> [-u UDID] [--index N] [--ocr] [--long] [--double]"))
+			return fail(errors.New("usage: posse ios tap-text <text> [-u UDID] [--index N] [--ocr] [--long] [--double] [--settle 300ms]"))
 		}
 		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
 		if anyDev.Physical {
-			return s.runPhysicalTapText(ctx, anyDev.PhysDev, query, idx, longPress, doubleTap, useOCR, noObserve, emit, fail, out)
+			return s.runPhysicalTapText(ctx, anyDev.PhysDev, query, idx, longPress, doubleTap, useOCR, noObserve, settle, emit, fail, out)
 		}
 		if !requireSimToolchain() {
 			return fail(tcErr)
@@ -1054,7 +1128,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev.UDID, useOCR, noObserve)
+		obs := postObserve(dev.UDID, useOCR, noObserve, settle)
 		return emit(map[string]any{"tapped": true, "query": query, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -1065,6 +1139,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 
 	case "tap":
 		var udid string
+		var settle time.Duration
 		var longPress, doubleTap, useOCR, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -1083,6 +1158,13 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			case "--no-observe":
 				noObserve = true
 			default:
+				if d, ok, perr := parseSettleArg(rest, &i); ok {
+					if perr != nil {
+						return fail(perr)
+					}
+					settle = d
+					continue
+				}
 				pos = append(pos, rest[i])
 			}
 		}
@@ -1091,7 +1173,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			return fail(err)
 		}
 		if anyDev.Physical {
-			return s.runPhysicalTap(ctx, anyDev.PhysDev, pos, longPress, doubleTap, useOCR, noObserve, emit, fail, out)
+			return s.runPhysicalTap(ctx, anyDev.PhysDev, pos, longPress, doubleTap, useOCR, noObserve, settle, emit, fail, out)
 		}
 		if !requireSimToolchain() {
 			return fail(tcErr)
@@ -1111,7 +1193,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev.UDID, useOCR, noObserve)
+		obs := postObserve(dev.UDID, useOCR, noObserve, settle)
 		return emit(map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -1123,6 +1205,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 	case "swipe":
 		var udid string
 		ms := 300
+		var settle time.Duration
 		var useOCR, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -1142,6 +1225,13 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			case "--no-observe":
 				noObserve = true
 			default:
+				if d, ok, perr := parseSettleArg(rest, &i); ok {
+					if perr != nil {
+						return fail(perr)
+					}
+					settle = d
+					continue
+				}
 				pos = append(pos, rest[i])
 			}
 		}
@@ -1150,7 +1240,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			return fail(err)
 		}
 		if anyDev.Physical {
-			return s.runPhysicalSwipe(ctx, anyDev.PhysDev, pos, ms, useOCR, noObserve, emit, fail, out)
+			return s.runPhysicalSwipe(ctx, anyDev.PhysDev, pos, ms, useOCR, noObserve, settle, emit, fail, out)
 		}
 		if !requireSimToolchain() {
 			return fail(tcErr)
@@ -1181,7 +1271,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev.UDID, useOCR, noObserve)
+		obs := postObserve(dev.UDID, useOCR, noObserve, settle)
 		return emit(map[string]any{"swiped": true, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -1193,6 +1283,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 	case "drag":
 		var udid string
 		ms := 400
+		var settle time.Duration
 		var useOCR, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -1212,6 +1303,13 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			case "--no-observe":
 				noObserve = true
 			default:
+				if d, ok, perr := parseSettleArg(rest, &i); ok {
+					if perr != nil {
+						return fail(perr)
+					}
+					settle = d
+					continue
+				}
 				pos = append(pos, rest[i])
 			}
 		}
@@ -1220,7 +1318,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			return fail(err)
 		}
 		if anyDev.Physical {
-			return s.runPhysicalSwipe(ctx, anyDev.PhysDev, pos, ms, useOCR, noObserve, emit, fail, out)
+			return s.runPhysicalSwipe(ctx, anyDev.PhysDev, pos, ms, useOCR, noObserve, settle, emit, fail, out)
 		}
 		if !requireSimToolchain() {
 			return fail(tcErr)
@@ -1241,7 +1339,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(anyDev.UDID, useOCR, noObserve)
+		obs := postObserve(anyDev.UDID, useOCR, noObserve, settle)
 		return emit(map[string]any{"dragged": true, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -1253,6 +1351,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 	case "pinch":
 		var udid string
 		ms := 300
+		var settle time.Duration
 		var useOCR, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -1272,6 +1371,13 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			case "--no-observe":
 				noObserve = true
 			default:
+				if d, ok, perr := parseSettleArg(rest, &i); ok {
+					if perr != nil {
+						return fail(perr)
+					}
+					settle = d
+					continue
+				}
 				pos = append(pos, rest[i])
 			}
 		}
@@ -1304,7 +1410,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err := sess.Client.Pinch(ctx, lcx, lcy, scale, ms); err != nil {
 			return fail(wrapPhysicalWriteErr(ctx, err))
 		}
-		obs := s.postObservePhysical(ctx, physDev, useOCR, noObserve, false)
+		obs := s.postObservePhysical(ctx, physDev, useOCR, noObserve, false, settle)
 		return emit(map[string]any{"pinched": true, "scale": scale, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -1414,6 +1520,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 
 	case "fill":
 		var udid string
+		var settle time.Duration
 		var clearFirst, pressEnter, useOCR, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -1432,18 +1539,25 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			case "--no-observe":
 				noObserve = true
 			default:
+				if d, ok, perr := parseSettleArg(rest, &i); ok {
+					if perr != nil {
+						return fail(perr)
+					}
+					settle = d
+					continue
+				}
 				pos = append(pos, rest[i])
 			}
 		}
 		if len(pos) == 0 {
-			return fail(errors.New("usage: posse ios fill [eN | x y] <text> [--clear] [--enter]"))
+			return fail(errors.New("usage: posse ios fill [eN | x y] <text> [--clear] [--enter] [--settle 300ms]"))
 		}
 		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
 		if anyDev.Physical {
-			return s.runPhysicalFill(ctx, anyDev.PhysDev, pos, clearFirst, pressEnter, useOCR, noObserve, emit, fail, out)
+			return s.runPhysicalFill(ctx, anyDev.PhysDev, pos, clearFirst, pressEnter, useOCR, noObserve, settle, emit, fail, out)
 		}
 		if !requireSimToolchain() {
 			return fail(tcErr)
@@ -1452,7 +1566,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		var target *image.Point
 		var rw, rh int
 		var text string
-		var targetIsPassword bool
+		var targetIsPassword, targetByCoord bool
 		switch {
 		case len(pos) >= 2 && isIOSElementRef(pos[0]):
 			if node, _, rerr := s.snapshotStore(dev.UDID).ResolveRef(pos[0], 0); rerr == nil && node.HasTrait("password") {
@@ -1470,6 +1584,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				if y, err2 := strconv.Atoi(pos[1]); err2 == nil {
 					pt := image.Pt(x, y)
 					target = &pt
+					targetByCoord = true
 					text = strings.Join(pos[2:], " ")
 					break
 				}
@@ -1478,7 +1593,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		default:
 			text = strings.Join(pos, " ")
 		}
-		if !targetIsPassword {
+		if !targetIsPassword && target == nil {
 			if _, focusedPW := s.hasFocusedPasswordFieldNow(ctx, tc, dev.UDID); focusedPW {
 				targetIsPassword = true
 			}
@@ -1490,11 +1605,27 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			if target != nil {
 				s.notifyIOSPointCursor(dev.UDID, "tap", target.X, target.Y, w, h, 0)
 			}
-			return performIOSFill(ctx, sess, target, w, h, text, clearFirst, pressEnter)
+			filledPW, ferr := performIOSFillVerified(ctx, sess, simFillOptions{
+				Target:        target,
+				Width:         w,
+				Height:        h,
+				Text:          text,
+				ClearFirst:    clearFirst,
+				PressEnter:    pressEnter,
+				IsPassword:    targetIsPassword,
+				TargetByCoord: targetByCoord,
+				OnPasteboardWrite: func(txt string) {
+					s.markSimPasteboardEcho(dev.UDID, txt)
+				},
+			})
+			if filledPW {
+				targetIsPassword = true
+			}
+			return ferr
 		}); err != nil {
 			return fail(err)
 		}
-		obs := postObserveSafe(dev.UDID, useOCR, noObserve, targetIsPassword)
+		obs := postObserveSafe(dev.UDID, useOCR, noObserve, targetIsPassword, settle)
 		return emit(map[string]any{"filled": true, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -1505,6 +1636,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 
 	case "key":
 		var udid string
+		var settle time.Duration
 		var useOCR, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -1519,18 +1651,25 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			case "--no-observe":
 				noObserve = true
 			default:
+				if d, ok, perr := parseSettleArg(rest, &i); ok {
+					if perr != nil {
+						return fail(perr)
+					}
+					settle = d
+					continue
+				}
 				pos = append(pos, rest[i])
 			}
 		}
 		if len(pos) == 0 {
-			return fail(errors.New("usage: posse ios key <home|lock|enter|escape|backspace|tab|space|up|down|left|right>"))
+			return fail(errors.New("usage: posse ios key <home|lock|enter|escape|backspace|tab|space|up|down|left|right> [--settle 300ms]"))
 		}
 		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
 		if anyDev.Physical {
-			return s.runPhysicalKey(ctx, anyDev.PhysDev, pos[0], useOCR, noObserve, emit, fail, out)
+			return s.runPhysicalKey(ctx, anyDev.PhysDev, pos[0], useOCR, noObserve, settle, emit, fail, out)
 		}
 		if !requireSimToolchain() {
 			return fail(tcErr)
@@ -1541,7 +1680,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev.UDID, useOCR, noObserve)
+		obs := postObserve(dev.UDID, useOCR, noObserve, settle)
 		return emit(map[string]any{"key": pos[0], "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -1763,6 +1902,8 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				case "fill":
 					var target *image.Point
 					tw, th := w, h
+					stepPassword := false
+					stepByCoord := false
 					if st.Ref != "" {
 						node, sz, err := s.snapshotStore(dev.UDID).ResolveRef(st.Ref, 0)
 						if err != nil {
@@ -1770,6 +1911,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 						}
 						if node.HasTrait("password") {
 							anyPasswordFilled = true
+							stepPassword = true
 						}
 						pt := node.Bounds.Center()
 						target = &pt
@@ -1780,18 +1922,36 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 						if st.X > 0 || st.Y > 0 {
 							pt := image.Pt(st.X, st.Y)
 							target = &pt
+							stepByCoord = true
 						}
-						if !anyPasswordFilled {
+						if target == nil && !stepPassword {
 							if _, focusedPW := s.hasFocusedPasswordFieldNow(ctx, tc, dev.UDID); focusedPW {
 								anyPasswordFilled = true
+								stepPassword = true
 							}
 						}
 					}
 					if target != nil {
 						s.notifyIOSPointCursor(dev.UDID, "tap", target.X, target.Y, tw, th, 0)
 					}
-					if err := performIOSFill(ctx, sess, target, tw, th, st.Text, st.Clear, st.Enter); err != nil {
-						return fmt.Errorf("step %d (fill): %w", idx, err)
+					filledPW, ferr := performIOSFillVerified(ctx, sess, simFillOptions{
+						Target:        target,
+						Width:         tw,
+						Height:        th,
+						Text:          st.Text,
+						ClearFirst:    st.Clear,
+						PressEnter:    st.Enter,
+						IsPassword:    stepPassword,
+						TargetByCoord: stepByCoord,
+						OnPasteboardWrite: func(txt string) {
+							s.markSimPasteboardEcho(dev.UDID, txt)
+						},
+					})
+					if filledPW {
+						anyPasswordFilled = true
+					}
+					if ferr != nil {
+						return fmt.Errorf("step %d (fill): %w", idx, ferr)
 					}
 				case "key":
 					if err := performIOSKey(ctx, sess, st.Key); err != nil {
@@ -1848,6 +2008,12 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				default:
 					return fmt.Errorf("step %d: unknown action %q", idx, st.Action)
 				}
+				if st.SettleMs > 0 {
+					settleDur := time.Duration(min(st.SettleMs, 5000)) * time.Millisecond
+					if err := sleepCtx(ctx, settleDur); err != nil {
+						return err
+					}
+				}
 			}
 			return nil
 		}); err != nil {
@@ -1856,7 +2022,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
-		obs := postObserveSafe(dev.UDID, useOCR, noObserve, anyPasswordFilled)
+		obs := postObserveSafe(dev.UDID, useOCR, noObserve, anyPasswordFilled, 0)
 		return emit(map[string]any{"steps": len(steps), "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -1993,6 +2159,179 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		return emit(map[string]any{"ok": true, "action": pos[0]}, func() {
 			fmt.Fprintf(out, "Simulator %s: %s ok\n", dev.UDID, pos[0])
 		})
+
+	case "throttle":
+		if s.cond == nil {
+			return fail(errors.New("iOS network throttle is unavailable"))
+		}
+		var udid string
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch {
+			case rest[i] == "-h" || rest[i] == "--help":
+				fmt.Fprintln(out, "Usage: posse ios throttle <status|list|off|4g_weak|3g|edge|2g|jitter|dns|offline|SlowNetwork...> [-u UDID]")
+				return 0
+			case rest[i] == "-u" || rest[i] == "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case strings.HasPrefix(rest[i], "-u="):
+				udid = strings.TrimPrefix(rest[i], "-u=")
+			case strings.HasPrefix(rest[i], "--udid="):
+				udid = strings.TrimPrefix(rest[i], "--udid=")
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		if err != nil {
+			// 若用户传入了模拟器 UDID 或仅存在模拟器，给出明确的设备边界提示。
+			if requireSimToolchain() {
+				if sims, serr := tc.ListDevices(ctx); serr == nil {
+					for _, sim := range sims {
+						if udid != "" && (strings.EqualFold(sim.UDID, udid) || strings.EqualFold(sim.Name, udid)) {
+							return fail(fmt.Errorf("network throttle uses iOS ConditionInducer and is only supported on USB physical iPhones; %q is a simulator", sim.DisplayName()))
+						}
+					}
+					if udid == "" && len(sims) > 0 {
+						return fail(errors.New("network throttle uses iOS ConditionInducer and is only supported on USB physical iPhones (no USB physical iPhone connected)"))
+					}
+				}
+			}
+			return fail(err)
+		}
+
+		action := "status"
+		target := ""
+		if len(pos) > 0 {
+			switch strings.ToLower(strings.TrimSpace(pos[0])) {
+			case "status":
+				action = "status"
+			case "list", "ls", "presets", "profiles":
+				action = "list"
+			case "off", "none", "disable", "disabled", "stop", "reset":
+				action = "off"
+			case "set":
+				if len(pos) < 2 {
+					return fail(errors.New("usage: posse ios throttle <status|list|off|4g_weak|3g|edge|2g|jitter|dns|offline|SlowNetwork...> [-u UDID]"))
+				}
+				action = "set"
+				target = pos[1]
+			default:
+				action = "set"
+				target = pos[0]
+			}
+		}
+
+		switch action {
+		case "list":
+			conds, err := s.cond.List(ctx, physDev.UDID)
+			if err != nil {
+				return fail(err)
+			}
+			var netCond *ioscond.ConditionType
+			for i := range conds {
+				if conds[i].Identifier == ioscond.SlowNetworkConditionID {
+					netCond = &conds[i]
+					break
+				}
+			}
+			presets := ioscond.BuiltinPresets()
+			payload := map[string]any{
+				"udid":      physDev.UDID,
+				"presets":   presets,
+				"active":    netCond != nil && netCond.IsActive,
+				"condition": netCond,
+			}
+			if netCond != nil && netCond.ActiveProfile != "" {
+				payload["activeProfile"] = netCond.ActiveProfile
+			}
+			return emit(payload, func() {
+				fmt.Fprintln(out, "Built-in presets:")
+				for _, p := range presets {
+					spec := formatIOSThrottleSpec(ioscond.Status{
+						Active:     true,
+						Preset:     p.ID,
+						DownKBps:   p.DownKBps,
+						UpKBps:     p.UpKBps,
+						LatencyMs:  p.LatencyMs,
+						DropPct:    p.DropPct,
+						DNSDelayMs: p.DNSDelayMs,
+						Offline:    p.Offline,
+					})
+					fmt.Fprintf(out, "  %-10s -> %-28s (%s)\n", p.ID, p.ProfileID, spec)
+				}
+				if netCond != nil {
+					fmt.Fprintf(out, "\nDevice %s profiles (active=%v", netCond.Identifier, netCond.IsActive)
+					if netCond.ActiveProfile != "" {
+						fmt.Fprintf(out, ", activeProfile=%s", netCond.ActiveProfile)
+					}
+					fmt.Fprintln(out, "):")
+					for _, prof := range netCond.Profiles {
+						mark := " "
+						if netCond.IsActive && strings.EqualFold(netCond.ActiveProfile, prof.Identifier) {
+							mark = "*"
+						}
+						fmt.Fprintf(out, " %s %-30s %s\n", mark, prof.Identifier, prof.Name)
+					}
+				}
+			})
+
+		case "status":
+			st := s.cond.Status(physDev.UDID)
+			if !st.Active {
+				// 进程内无活跃记录时同步查一次设备实时状态，识别外部（如 Xcode）开启的弱网；查询失败时明确报错。
+				conds, lerr := s.cond.List(ctx, physDev.UDID)
+				if lerr != nil {
+					return fail(lerr)
+				}
+				for _, ct := range conds {
+					if ct.Identifier == ioscond.SlowNetworkConditionID && ct.IsActive {
+						st.Active = true
+						st.ProfileID = ct.ActiveProfile
+						st.Preset = ct.ActiveProfile
+						for _, prof := range ct.Profiles {
+							if strings.EqualFold(prof.Identifier, ct.ActiveProfile) {
+								st.ProfileName = prof.Name
+								break
+							}
+						}
+						break
+					}
+				}
+			}
+			return emit(map[string]any{"udid": physDev.UDID, "throttle": st}, func() {
+				if !st.Active {
+					fmt.Fprintln(out, "Throttle: off")
+					return
+				}
+				fmt.Fprintf(out, "Throttle: %s (profile=%s, %s)\n", st.Preset, st.ProfileID, formatIOSThrottleSpec(st))
+			})
+
+		case "off":
+			st, err := s.cond.Disable(ctx, physDev.UDID, false)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(map[string]any{"udid": physDev.UDID, "throttle": st}, func() {
+				fmt.Fprintln(out, "Throttle disabled; iOS network restored")
+			})
+
+		default: // "set"
+			st, err := s.cond.Enable(ctx, physDev.UDID, target, false)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(map[string]any{"udid": physDev.UDID, "throttle": st}, func() {
+				if !st.Active {
+					fmt.Fprintln(out, "Throttle disabled; iOS network restored")
+					return
+				}
+				fmt.Fprintf(out, "Throttle active: %s (profile=%s, %s)\n", st.Preset, st.ProfileID, formatIOSThrottleSpec(st))
+				fmt.Fprintln(out, "Note: kernel-level iOS ConditionInducer (affects this iPhone's TCP/UDP/DNS/QUIC only; auto-restores on off or USB disconnect).")
+			})
+		}
 
 	case "logs":
 		var udid, proc string
@@ -2271,4 +2610,58 @@ func parseScreenshotArgs(args []string) (udid, outPath string) {
 		}
 	}
 	return udid, outPath
+}
+
+func parseSettleArg(args []string, i *int) (time.Duration, bool, error) {
+	arg := args[*i]
+	var raw string
+	switch {
+	case arg == "--settle":
+		if *i+1 >= len(args) {
+			return 0, true, errors.New("--settle requires a duration value (e.g. --settle 300ms)")
+		}
+		*i++
+		raw = args[*i]
+	case strings.HasPrefix(arg, "--settle="):
+		raw = strings.TrimPrefix(arg, "--settle=")
+	default:
+		return 0, false, nil
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || d <= 0 {
+		return 0, true, fmt.Errorf("invalid --settle duration %q (use positive duration like 300ms or 1s)", raw)
+	}
+	return d, true, nil
+}
+
+func formatIOSThrottleSpec(st ioscond.Status) string {
+	if st.Offline {
+		return "100% packet loss / offline"
+	}
+	if st.DNSDelayMs > 0 && st.DownKBps == 0 && st.UpKBps == 0 {
+		return fmt.Sprintf("DNS +%dms", st.DNSDelayMs)
+	}
+	parts := make([]string, 0, 4)
+	if st.DownKBps > 0 {
+		parts = append(parts, fmt.Sprintf("down=%d KB/s", st.DownKBps))
+	}
+	if st.UpKBps > 0 {
+		parts = append(parts, fmt.Sprintf("up=%d KB/s", st.UpKBps))
+	}
+	if st.LatencyMs > 0 {
+		parts = append(parts, fmt.Sprintf("latency=%dms", st.LatencyMs))
+	}
+	if st.DropPct > 0 {
+		parts = append(parts, fmt.Sprintf("loss=%d%%", st.DropPct))
+	}
+	if st.DNSDelayMs > 0 {
+		parts = append(parts, fmt.Sprintf("dns=+%dms", st.DNSDelayMs))
+	}
+	if len(parts) == 0 {
+		if st.ProfileName != "" {
+			return st.ProfileName
+		}
+		return st.ProfileID
+	}
+	return strings.Join(parts, " ")
 }

@@ -13,6 +13,7 @@ import (
 	"howett.net/plist"
 
 	"posse/plugins/ios/internal/iosdevice"
+	"posse/plugins/ios/internal/iossim"
 )
 
 // SigningTeam 合并展示钥匙串已有证书与 Xcode 已登录账号（IDEProvisioningTeams），
@@ -39,12 +40,13 @@ type DoctorCheck struct {
 
 // DoctorReport 汇总当前本机与目标 USB iPhone 的 L2 就绪体检结果。
 type DoctorReport struct {
-	Ready      bool          `json:"ready"`
-	XcodePath  string        `json:"xcodePath,omitempty"`
-	DeviceUDID string        `json:"deviceUdid,omitempty"`
-	DeviceName string        `json:"deviceName,omitempty"`
-	Teams      []SigningTeam `json:"teams,omitempty"`
-	Checks     []DoctorCheck `json:"checks"`
+	Ready      bool                     `json:"ready"`
+	XcodePath  string                   `json:"xcodePath,omitempty"`
+	Toolchain  *iossim.ToolchainSummary `json:"toolchain,omitempty"`
+	DeviceUDID string                   `json:"deviceUdid,omitempty"`
+	DeviceName string                   `json:"deviceName,omitempty"`
+	Teams      []SigningTeam            `json:"teams,omitempty"`
+	Checks     []DoctorCheck            `json:"checks"`
 }
 
 // ListSigningTeams 合并枚举钥匙串开发证书与 Xcode 偏好设置中已登录的 Apple Team。
@@ -177,6 +179,7 @@ func detectXcodeDeveloperDir(ctx context.Context) (string, bool) {
 	if dir == "" {
 		return "", false
 	}
+	dir = filepath.Clean(dir)
 	// CommandLineTools 不包含 iOS SDK 与真机签名工具，必须指向完整 Xcode.app。
 	if strings.Contains(strings.ToLower(dir), "commandlinetools") {
 		return dir, false
@@ -194,15 +197,45 @@ func RunDoctor(ctx context.Context, dataDir, udid string) DoctorReport {
 	}
 	rep := DoctorReport{Ready: true}
 
-	// 1. 完整 Xcode 环境
+	// 1. 完整 Xcode 环境与多 Xcode / Simulator Runtime 诊断信息
 	xcodeDir, xcodeOK := detectXcodeDeveloperDir(ctx)
 	rep.XcodePath = xcodeDir
+	var tcSummary *iossim.ToolchainSummary
+	if tc, err := iossim.DiscoverToolchain(""); err == nil {
+		s := tc.InspectSummary(ctx)
+		tcSummary = &s
+		rep.Toolchain = tcSummary
+	}
 	if xcodeOK {
+		detail := fmt.Sprintf("%s (%s)", detectXcodeVersion(ctx), xcodeDir)
+		status := "ok"
+		fix := ""
+		if tcSummary != nil && len(tcSummary.InstalledXcodes) > 1 {
+			var others []string
+			for _, x := range tcSummary.InstalledXcodes {
+				if x.DeveloperDir != xcodeDir {
+					label := strings.TrimSpace(x.Version)
+					if label != "" {
+						others = append(others, fmt.Sprintf("Xcode %s", label))
+					} else {
+						others = append(others, filepath.Base(x.AppPath))
+					}
+				}
+			}
+			if len(others) > 0 {
+				detail += fmt.Sprintf(" | also installed: %s", strings.Join(others, ", "))
+			}
+			if tcSummary.DeveloperDir != "" && tcSummary.DeveloperDir != xcodeDir {
+				status = "warn"
+				fix = fmt.Sprintf("Posse simulator toolchain uses %s while xcode-select uses %s; set DEVELOPER_DIR or POSSE_XCODE_DIR if builds target a specific Xcode", tcSummary.DeveloperDir, xcodeDir)
+			}
+		}
 		rep.Checks = append(rep.Checks, DoctorCheck{
 			ID:     "xcode",
-			Status: "ok",
+			Status: status,
 			Label:  "Xcode",
-			Detail: detectXcodeVersion(ctx),
+			Detail: detail,
+			Fix:    fix,
 		})
 	} else {
 		rep.Ready = false
@@ -213,6 +246,27 @@ func RunDoctor(ctx context.Context, dataDir, udid string) DoctorReport {
 			Detail: "Full Xcode is required (Command Line Tools is not enough)",
 			Fix:    "Install Xcode from App Store and run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer",
 		})
+	}
+	if tcSummary != nil && len(tcSummary.Runtimes) > 0 {
+		var rtNames []string
+		for _, r := range tcSummary.Runtimes {
+			if !r.Available {
+				continue
+			}
+			if r.BuildVersion != "" {
+				rtNames = append(rtNames, fmt.Sprintf("%s (%s)", r.Name, r.BuildVersion))
+			} else {
+				rtNames = append(rtNames, r.Name)
+			}
+		}
+		if len(rtNames) > 0 {
+			rep.Checks = append(rep.Checks, DoctorCheck{
+				ID:     "sim_runtimes",
+				Status: "ok",
+				Label:  "Simulator Runtimes",
+				Detail: strings.Join(rtNames, ", "),
+			})
+		}
 	}
 
 	// 2. Apple 签名 Team（钥匙串证书 + Xcode 已登录账号）

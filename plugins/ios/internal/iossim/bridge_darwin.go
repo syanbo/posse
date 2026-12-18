@@ -942,6 +942,19 @@ func (s *Session) KeyChord(mods []uint32, usage uint32) error {
 	return nil
 }
 
+// CopyPasteboard 将 UTF-8 文本写入模拟器剪贴板，不触发粘贴按键。
+func (s *Session) CopyPasteboard(ctx context.Context, text string) error {
+	if text == "" {
+		return nil
+	}
+	return s.tc.CopyPasteboard(ctx, s.udid, text)
+}
+
+// TrySetFocusedAXValue 尝试通过无障碍接口直接写入当前聚焦输入框并精确读回校验。
+func (s *Session) TrySetFocusedAXValue(text string) bool {
+	return s.trySetFocusedAXValue(text)
+}
+
 // PasteText 在当前光标处粘贴任意 UTF-8 文本（含中文）：写入模拟器剪贴板后发送 ⌘V，不覆盖已有文本。
 func (s *Session) PasteText(ctx context.Context, text string) error {
 	if text == "" {

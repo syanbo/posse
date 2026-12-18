@@ -198,3 +198,24 @@ func TestParseCompactLogLine(t *testing.T) {
 		t.Fatalf("unexpected warn log entry: %+v", w)
 	}
 }
+
+func TestParseSimctlRuntimes(t *testing.T) {
+	raw := []byte(`{
+		"runtimes": [
+			{"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-11-0","name":"watchOS 11.0","version":"11.0","buildversion":"22R349","platform":"watchOS","isAvailable":true},
+			{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-26-4","name":"iOS 26.4.1","version":"26.4.1","buildversion":"23E254a","platform":"iOS","isAvailable":true},
+			{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","name":"iOS 27.2","version":"27.2","buildversion":"24C100","platform":"iOS","isAvailable":true},
+			{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-17-0","name":"iOS 17.0","version":"17.0","buildversion":"21A328","platform":"iOS","isAvailable":false}
+		]
+	}`)
+	rts, err := parseSimctlRuntimes(raw)
+	if err != nil {
+		t.Fatalf("parseSimctlRuntimes: %v", err)
+	}
+	if len(rts) != 4 {
+		t.Fatalf("len(rts) = %d, want 4", len(rts))
+	}
+	if rts[0].Name != "iOS 27.2" || rts[1].Name != "iOS 26.4.1" || rts[2].Name != "watchOS 11.0" || rts[3].Available {
+		t.Fatalf("unexpected runtime order: %+v", rts)
+	}
+}

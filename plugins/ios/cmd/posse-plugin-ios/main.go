@@ -22,6 +22,7 @@ import (
 	"posse/internal/devicemedia"
 	"posse/internal/deviceui"
 	"posse/internal/plugin"
+	"posse/plugins/ios/internal/ioscond"
 	"posse/plugins/ios/internal/iosdevice"
 	"posse/plugins/ios/internal/iosrunner"
 	"posse/plugins/ios/internal/iossim"
@@ -80,6 +81,7 @@ type iosSurface struct {
 type iosPluginServer struct {
 	conn   *plugin.Conn
 	runner *iosrunner.Manager
+	cond   *ioscond.Manager
 
 	mu         sync.Mutex
 	logOpMu    sync.Mutex
@@ -127,6 +129,7 @@ func main() {
 		accurate:   true,
 	}
 	srv.runner.SetOnSessionStopped(srv.onRunnerSessionStopped)
+	srv.cond = ioscond.NewManager(srv.onThrottleChanged)
 	srv.registerHandlers()
 
 	if err := conn.SendHello(plugin.HelloMessage{
@@ -144,6 +147,9 @@ func main() {
 		<-conn.Done()
 		srv.closeAllSurfaces()
 		srv.stopAllLogStreams()
+		if srv.cond != nil {
+			srv.cond.StopAll(context.Background())
+		}
 		srv.runner.CloseAll()
 		close(stopCh)
 		stopMainRunLoop()
@@ -169,6 +175,7 @@ func (s *iosPluginServer) registerHandlers() {
 
 	s.conn.OnEvent(func(event string, _ json.RawMessage) {
 		if event == "surface.stopAllStreams" {
+			// closeAllSurfaces 会按 onlyIfFromUI=true 仅清理界面开启的弱网，保留 CLI/Agent 正在运行的弱网会话。
 			s.closeAllSurfaces()
 			s.stopAllLogStreams()
 			s.runner.CloseAll()
@@ -196,6 +203,9 @@ func (s *iosPluginServer) handleInit(_ context.Context, raw json.RawMessage) (an
 func (s *iosPluginServer) handleShutdown(_ context.Context, _ json.RawMessage) (any, error) {
 	s.closeAllSurfaces()
 	s.stopAllLogStreams()
+	if s.cond != nil {
+		s.cond.StopAll(context.Background())
+	}
 	s.runner.CloseAll()
 	go func() {
 		time.Sleep(20 * time.Millisecond)
@@ -431,6 +441,19 @@ func (s *iosPluginServer) openPhysicalSurface(ctx context.Context, sid string, p
 	s.mu.Unlock()
 
 	go s.runSurfaceTelemetry(surf)
+	if s.cond != nil && s.cond.Status(phys.UDID).Active {
+		go func() {
+			select {
+			case <-surf.ctx.Done():
+				return
+			case <-time.After(120 * time.Millisecond):
+			}
+			// 实时重读当前状态而非推送旧快照，避免开窗瞬间刚关闭/切档的竞态回写。
+			if cur := s.cond.Status(phys.UDID); cur.Active {
+				s.onThrottleChanged(phys.UDID, cur)
+			}
+		}()
+	}
 
 	return plugin.SurfaceOpenResult{
 		SessionID:         sid,
@@ -455,6 +478,7 @@ func (s *iosPluginServer) openPhysicalSurface(ctx context.Context, sid string, p
 			{ID: "notifications", Title: "Notifications", Icon: "notifications", Group: "primary"},
 			{ID: "control_center", Title: "Control Center", Icon: "sliders", Group: "primary"},
 			{ID: "fit_window", Title: "Fit Window", Icon: "fit", Group: "primary"},
+			{ID: "throttle", Title: "Network Throttle", Icon: "throttle", Group: "primary"},
 			{ID: "apps", Title: "Apps", ToolKind: "apps", Group: "overflow"},
 			{ID: "logs", Title: "Live Logs", ToolKind: "logs", Group: "overflow"},
 			{ID: "files", Title: "Files", ToolKind: "files", Group: "overflow"},
@@ -571,6 +595,9 @@ func (s *iosPluginServer) runSurfaceTelemetry(surf *iosSurface) {
 				st.Height = h
 				st.Recording = &rec
 				st.RecordingElapsedSec = recSec
+				if surf.physical && s.cond != nil {
+					st.Throttle = surfaceThrottleFromIOSStatus(s.cond.Status(surf.udid))
+				}
 				if clipSeq > 0 {
 					st.ClipboardText = clipText
 					st.ClipboardSeq = clipSeq
@@ -1053,7 +1080,62 @@ func (s *iosPluginServer) requireOrStartPhysicalRunner(surf *iosSurface) (*iosru
 	return nil, false, &plugin.RPCError{Code: "unavailable", Message: "configure an Apple signing team in Runner Setup first"}
 }
 
+func surfaceThrottleFromIOSStatus(st ioscond.Status) *plugin.SurfaceThrottleState {
+	lat := st.LatencyMs
+	if lat == 0 && st.DNSDelayMs > 0 {
+		lat = st.DNSDelayMs
+	}
+	return &plugin.SurfaceThrottleState{
+		Active:    st.Active,
+		Preset:    st.Preset,
+		DownKBps:  st.DownKBps,
+		UpKBps:    st.UpKBps,
+		LatencyMs: lat,
+		DropPct:   st.DropPct,
+		Offline:   st.Offline,
+	}
+}
+
+func (s *iosPluginServer) onThrottleChanged(udid string, st ioscond.Status) {
+	surf := s.findSurfaceByUDID(udid)
+	if surf == nil || !surf.physical {
+		return
+	}
+	s.pushSurfaceState(surf, func(ss *plugin.SurfaceState) {
+		ss.Throttle = surfaceThrottleFromIOSStatus(st)
+	})
+}
+
 func (s *iosPluginServer) handlePhysicalToolbarAction(ctx context.Context, surf *iosSurface, actionID string, payload json.RawMessage) (any, error) {
+	// 弱网模拟走 USB ConditionInducer（L1 免签名），必须在 requireOrStartPhysicalRunner 之前处理。
+	if actionID == "throttle" {
+		if s.cond == nil {
+			return nil, &plugin.RPCError{Code: "unavailable", Message: "iOS network throttle is unavailable"}
+		}
+		var body struct {
+			Action string `json:"action"` // "status" | "set" | "off"
+			Preset string `json:"preset"`
+		}
+		_ = json.Unmarshal(payload, &body)
+		switch strings.ToLower(strings.TrimSpace(body.Action)) {
+		case "", "status":
+			return map[string]any{"throttle": s.cond.Status(surf.udid)}, nil
+		case "off":
+			st, err := s.cond.Disable(ctx, surf.udid, false)
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]any{"ok": true, "throttle": st}, nil
+		case "set":
+			st, err := s.cond.Enable(ctx, surf.udid, body.Preset, true)
+			if err != nil {
+				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+			}
+			return map[string]any{"ok": true, "throttle": st}, nil
+		default:
+			return nil, &plugin.RPCError{Code: "bad_request", Message: "unknown throttle action"}
+		}
+	}
 	if actionID == "activate_runner" {
 		if _, _, err := s.requireOrStartPhysicalRunner(surf); err != nil {
 			return nil, err
@@ -1233,6 +1315,17 @@ func (s *iosPluginServer) handleRecordAction(surf *iosSurface) (any, error) {
 		st.RecordingElapsedSec = 0
 	})
 	return map[string]any{"recording": true}, nil
+}
+
+func (s *iosPluginServer) markSimPasteboardEcho(udid, text string) {
+	surf := s.findSurfaceByUDID(udid)
+	if surf == nil || surf.physical {
+		return
+	}
+	surf.stateMu.Lock()
+	surf.lastClipText = text
+	surf.lastClipSentAt = time.Now()
+	surf.stateMu.Unlock()
 }
 
 func (s *iosPluginServer) pullPasteboardIfReceive(surf *iosSurface) {
@@ -1431,6 +1524,12 @@ func (s *iosPluginServer) closeSurface(id string) {
 	if surf.physGest != nil {
 		surf.physGest.close()
 	}
+	if surf.physical && s.cond != nil {
+		// 关闭投屏时仅自动恢复由界面开启的弱网，避免误关 CLI/Agent 正在执行的弱网测试；使用有界超时防拔线卡住关窗。
+		dctx, dcancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		_, _ = s.cond.Disable(dctx, surf.udid, true)
+		dcancel()
+	}
 	if surf.physical && s.runner != nil {
 		s.runner.StopSession(surf.udid)
 	}
@@ -1458,6 +1557,11 @@ func (s *iosPluginServer) closeAllSurfaces() {
 	s.mu.Unlock()
 	for _, surf := range list {
 		surf.cancel()
+		if surf.physical && s.cond != nil {
+			dctx, dcancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			_, _ = s.cond.Disable(dctx, surf.udid, true)
+			dcancel()
+		}
 		if surf.physGest != nil {
 			surf.physGest.close()
 		}

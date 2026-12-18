@@ -36,6 +36,36 @@ type Toolchain struct {
 	SimctlPath       string `json:"simctlPath,omitempty"`
 }
 
+// XcodeInfo 描述本机单个已安装 Xcode 实例的版本与激活状态。
+type XcodeInfo struct {
+	AppPath      string `json:"appPath"`
+	DeveloperDir string `json:"developerDir"`
+	Version      string `json:"version,omitempty"`
+	Selected     bool   `json:"selected,omitempty"` // xcode-select 当前指向
+	Active       bool   `json:"active,omitempty"`   // Posse 实际选用
+}
+
+// RuntimeInfo 描述本机已安装的 Simulator Runtime（如 iOS 27.2 / iOS 26.4.1）。
+type RuntimeInfo struct {
+	Identifier   string `json:"identifier"`
+	Name         string `json:"name"`
+	Version      string `json:"version"`
+	BuildVersion string `json:"buildVersion,omitempty"`
+	Platform     string `json:"platform,omitempty"`
+	Available    bool   `json:"available"`
+}
+
+// ToolchainSummary 汇总本机激活 Xcode、DEVELOPER_DIR 与已安装 Simulator Runtime，便于排查多 Xcode 编译错配。
+type ToolchainSummary struct {
+	DeveloperDir    string        `json:"developerDir,omitempty"`
+	XcodeSelectDir  string        `json:"xcodeSelectDir,omitempty"`
+	EnvDeveloperDir string        `json:"envDeveloperDir,omitempty"`
+	XcodeApp        string        `json:"xcodeApp,omitempty"`
+	XcodeVersion    string        `json:"xcodeVersion,omitempty"`
+	InstalledXcodes []XcodeInfo   `json:"installedXcodes,omitempty"`
+	Runtimes        []RuntimeInfo `json:"runtimes,omitempty"`
+}
+
 type xcodeCandidate struct {
 	appPath      string
 	developerDir string
@@ -44,14 +74,17 @@ type xcodeCandidate struct {
 	verNums      []int
 }
 
-// DiscoverToolchain 自动发现本机 Xcode 工具链；优先使用 preferredDeveloperDir（或 POSSE_XCODE_DIR），
+// DiscoverToolchain 自动发现本机 Xcode 工具链；按 preferredDeveloperDir > POSSE_XCODE_DIR > DEVELOPER_DIR 优先选用，
 // 否则扫描 /Applications/Xcode*.app 并优先选用版本号最高的 Xcode（如 Xcode 27），不修改系统 xcode-select。
 func DiscoverToolchain(preferredDeveloperDir string) (Toolchain, error) {
-	pref := strings.TrimSpace(preferredDeveloperDir)
-	if pref == "" {
-		pref = strings.TrimSpace(os.Getenv("POSSE_XCODE_DIR"))
-	}
-	if pref != "" {
+	for _, pref := range []string{
+		strings.TrimSpace(preferredDeveloperDir),
+		strings.TrimSpace(os.Getenv("POSSE_XCODE_DIR")),
+		strings.TrimSpace(os.Getenv("DEVELOPER_DIR")),
+	} {
+		if pref == "" {
+			continue
+		}
 		devDir := normalizeDeveloperDir(pref)
 		if cand, ok := inspectXcode(devDir); ok {
 			return buildToolchain(cand), nil
@@ -231,11 +264,92 @@ func compareVersionNums(a, b []int) int {
 func readXcodeSelectDir() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "xcode-select", "-p").Output()
+	cmd := exec.CommandContext(ctx, "xcode-select", "-p")
+	// 剥离 DEVELOPER_DIR 环境变量，避免 xcode-select -p 回显进程 env 从而污染系统实际 xcode-select 指向。
+	env := make([]string, 0, len(os.Environ()))
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "DEVELOPER_DIR=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = env
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// SelectedDeveloperDir 返回系统当前 xcode-select -p 指向的 DEVELOPER_DIR。
+func SelectedDeveloperDir() string {
+	return normalizeDeveloperDir(readXcodeSelectDir())
+}
+
+// ListInstalledXcodes 扫描本机全部已安装 Xcode（含 /Applications/Xcode*.app 与 xcode-select 指向），按版本降序返回。
+func ListInstalledXcodes(activeDeveloperDir string) []XcodeInfo {
+	return listInstalledXcodesWithSelected(activeDeveloperDir, SelectedDeveloperDir())
+}
+
+func listInstalledXcodesWithSelected(activeDeveloperDir, selDir string) []XcodeInfo {
+	actDir := normalizeDeveloperDir(activeDeveloperDir)
+	var cands []xcodeCandidate
+	seen := map[string]bool{}
+	add := func(devDir string) {
+		devDir = normalizeDeveloperDir(devDir)
+		if devDir == "" || seen[devDir] {
+			return
+		}
+		if cand, ok := inspectXcode(devDir); ok {
+			seen[devDir] = true
+			cands = append(cands, cand)
+		}
+	}
+	if matches, err := filepath.Glob("/Applications/Xcode*.app"); err == nil {
+		for _, app := range matches {
+			add(filepath.Join(app, "Contents", "Developer"))
+		}
+	}
+	if selDir != "" {
+		add(selDir)
+	}
+	if actDir != "" {
+		add(actDir)
+	}
+	slices.SortStableFunc(cands, func(a, b xcodeCandidate) int {
+		if c := compareVersionNums(b.verNums, a.verNums); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.appPath, a.appPath)
+	})
+	out := make([]XcodeInfo, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, XcodeInfo{
+			AppPath:      c.appPath,
+			DeveloperDir: c.developerDir,
+			Version:      c.version,
+			Selected:     selDir != "" && c.developerDir == selDir,
+			Active:       actDir != "" && c.developerDir == actDir,
+		})
+	}
+	return out
+}
+
+// InspectSummary 采集当前激活的 Xcode、DEVELOPER_DIR、全部已装 Xcode 与可用 Simulator Runtime 映射。
+func (tc Toolchain) InspectSummary(ctx context.Context) ToolchainSummary {
+	selDir := SelectedDeveloperDir()
+	sum := ToolchainSummary{
+		DeveloperDir:    tc.DeveloperDir,
+		XcodeSelectDir:  selDir,
+		EnvDeveloperDir: strings.TrimSpace(os.Getenv("DEVELOPER_DIR")),
+		XcodeApp:        tc.XcodeApp,
+		XcodeVersion:    tc.XcodeVersion,
+		InstalledXcodes: listInstalledXcodesWithSelected(tc.DeveloperDir, selDir),
+	}
+	if rts, err := tc.ListRuntimes(ctx); err == nil {
+		sum.Runtimes = rts
+	}
+	return sum
 }
 
 func isExecutable(path string) bool {

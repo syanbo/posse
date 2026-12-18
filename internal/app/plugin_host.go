@@ -1082,6 +1082,11 @@ func (a *app) readPluginEvents(ctx context.Context, conn interface{ Close() erro
 			if json.Unmarshal(ev.Params, &cur) == nil && cur.SessionID != "" {
 				a.onPluginSurfaceCursor(cur)
 			}
+		case "surface.present":
+			var req plugin.SurfacePresentEvent
+			if json.Unmarshal(ev.Params, &req) == nil && req.DeviceID != "" {
+				a.onPluginSurfacePresent(ev.PluginID, req)
+			}
 		}
 	}
 }

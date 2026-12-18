@@ -432,16 +432,22 @@ func throttlePresetLabel(m locales.Messages, preset string) string {
 		return m.DeviceThrottlePreset4GWeak()
 	case "3g":
 		return m.DeviceThrottlePreset3G()
+	case "edge":
+		return "EDGE"
 	case "2g":
 		return m.DeviceThrottlePreset2G()
 	case "jitter":
 		return m.DeviceThrottlePresetJitter()
+	case "dns":
+		return "DNS 3s"
 	case "offline":
 		return m.DeviceThrottlePresetOffline()
 	case "custom":
 		return m.DeviceThrottlePresetCustom()
-	default:
+	case "", "off":
 		return m.DeviceThrottleOff()
+	default:
+		return strings.TrimPrefix(preset, "SlowNetwork")
 	}
 }
 
@@ -511,6 +517,7 @@ func (a *app) drawThrottlePopoverContent(s *pluginSurfaceSession) {
 	owner := a.windowOwner()
 	m := L()
 	_, pal := curPalette()
+	isIOS := s.platform == "ios"
 	s.ensureThrottleInputSigs()
 
 	applyPreset := func(id string) {
@@ -520,21 +527,24 @@ func (a *app) drawThrottlePopoverContent(s *pluginSurfaceSession) {
 			s.bumpState(owner)
 			return
 		}
-		if id == "custom" {
+		if !isIOS && id == "custom" {
 			s.throttleCustomOpen = true
 			s.bumpState(owner)
 			return
 		}
 		s.throttleCustomOpen = false
-		up := strings.TrimSpace(s.throttleUpProxySig.Peek())
-		if !isValidUpstreamProxy(up) {
-			up = s.throttleUpstream
+		payload := map[string]any{
+			"action": "set",
+			"preset": id,
 		}
-		owner.invokeSurfaceActionWithPayload(s, "throttle", map[string]any{
-			"action":   "set",
-			"preset":   id,
-			"upstream": up,
-		})
+		if !isIOS {
+			up := strings.TrimSpace(s.throttleUpProxySig.Peek())
+			if !isValidUpstreamProxy(up) {
+				up = s.throttleUpstream
+			}
+			payload["upstream"] = up
+		}
+		owner.invokeSurfaceActionWithPayload(s, "throttle", payload)
 		s.bumpState(owner)
 	}
 
@@ -572,30 +582,45 @@ func (a *app) drawThrottlePopoverContent(s *pluginSurfaceSession) {
 		})
 		hline()
 
-		// 预设一键切换（含关闭与自定义展开）
+		// 预设一键切换（Android 含自定义展开；iOS 展示内核 ConditionInducer 预设）
 		ui.Dynamic(func() {
 			s.trackState()
 			cur := cmp.Or(s.throttlePreset, "off")
 			if !s.throttleActive {
 				cur = "off"
 			}
-			presets := []struct {
+			type throttlePresetItem struct {
 				id    string
 				label string
-			}{
-				{"off", m.DeviceThrottleOff()},
-				{"4g_weak", m.DeviceThrottlePreset4GWeak()},
-				{"3g", m.DeviceThrottlePreset3G()},
-				{"2g", m.DeviceThrottlePreset2G()},
-				{"jitter", m.DeviceThrottlePresetJitter()},
-				{"offline", m.DeviceThrottlePresetOffline()},
-				{"custom", m.DeviceThrottlePresetCustom()},
+			}
+			var presets []throttlePresetItem
+			if isIOS {
+				presets = []throttlePresetItem{
+					{"off", m.DeviceThrottleOff()},
+					{"4g_weak", m.DeviceThrottlePreset4GWeak()},
+					{"3g", m.DeviceThrottlePreset3G()},
+					{"edge", "EDGE"},
+					{"2g", m.DeviceThrottlePreset2G()},
+					{"jitter", m.DeviceThrottlePresetJitter()},
+					{"dns", "DNS 3s"},
+					{"offline", m.DeviceThrottlePresetOffline()},
+				}
+			} else {
+				presets = []throttlePresetItem{
+					{"off", m.DeviceThrottleOff()},
+					{"4g_weak", m.DeviceThrottlePreset4GWeak()},
+					{"3g", m.DeviceThrottlePreset3G()},
+					{"2g", m.DeviceThrottlePreset2G()},
+					{"jitter", m.DeviceThrottlePresetJitter()},
+					{"offline", m.DeviceThrottlePresetOffline()},
+					{"custom", m.DeviceThrottlePresetCustom()},
+				}
 			}
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 				for _, item := range presets {
 					it := item
 					btn := textButton(it.label).Key("thr-preset-" + it.id)
-					if (it.id == "custom" && (s.throttleCustomOpen || cur == "custom")) || (it.id != "custom" && cur == it.id) {
+					if (!isIOS && it.id == "custom" && (s.throttleCustomOpen || cur == "custom")) || (it.id != "custom" && cur == it.id) {
 						btn.Style(style.Background(pal.tint))
 					}
 					btn.OnClick(func() { applyPreset(it.id) })
@@ -603,10 +628,10 @@ func (a *app) drawThrottlePopoverContent(s *pluginSurfaceSession) {
 			})
 		})
 
-		// 自定义参数输入区：按开关状态门控，不受 1s 实时吞吐刷新重建，打字不丢焦点
+		// 自定义参数输入区：仅 Android 代理弱网支持；按开关状态门控，不受 1s 实时吞吐刷新重建，打字不丢焦点
 		ui.DynamicOn(func() bool {
 			s.trackState()
-			return s.throttleCustomOpen || (s.throttleActive && s.throttlePreset == "custom")
+			return !isIOS && (s.throttleCustomOpen || (s.throttleActive && s.throttlePreset == "custom"))
 		}, func(show bool) {
 			if !show {
 				return
@@ -639,7 +664,7 @@ func (a *app) drawThrottlePopoverContent(s *pluginSurfaceSession) {
 			})
 		})
 
-		// 活跃时展示实时速率、当前限速规格与连接数
+		// 活跃时展示当前限速规格（Android 额外展示代理实时吞吐与连接数）
 		ui.Dynamic(func() {
 			s.trackState()
 			if !s.throttleActive {
@@ -649,6 +674,20 @@ func (a *app) drawThrottlePopoverContent(s *pluginSurfaceSession) {
 			ui.Column().Style(style.Gap(4)).Children(func() {
 				if s.throttleOffline {
 					smallText(m.DeviceThrottlePresetOffline(), style.Palette.Danger)
+				} else if isIOS {
+					var spec string
+					isDNSPreset := s.throttlePreset == "dns" || strings.Contains(strings.ToLower(s.throttlePreset), "dns")
+					if isDNSPreset && s.throttleLatency > 0 {
+						spec = fmt.Sprintf("DNS +%dms", s.throttleLatency)
+					} else if s.throttleDownKBps > 0 || s.throttleUpKBps > 0 || s.throttleLatency > 0 || s.throttleDropPct > 0 {
+						spec = fmt.Sprintf("↓ %d KB/s · ↑ %d KB/s · %dms", s.throttleDownKBps, s.throttleUpKBps, s.throttleLatency)
+						if s.throttleDropPct > 0 {
+							spec += fmt.Sprintf(" · %d%%", s.throttleDropPct)
+						}
+					}
+					if spec != "" {
+						mutedText(spec, style.FontFeatures("tnum"), style.SingleLine(true), style.Ellipsis("…"))
+					}
 				} else {
 					spec := fmt.Sprintf("↓ %d KB/s · ↑ %d KB/s · %dms (±%dms)", s.throttleDownKBps, s.throttleUpKBps, s.throttleLatency, s.throttleJitter)
 					if s.throttleDropPct > 0 {
@@ -661,7 +700,12 @@ func (a *app) drawThrottlePopoverContent(s *pluginSurfaceSession) {
 			})
 		})
 
-		mutedText(m.DeviceThrottleHint())
+		if isIOS {
+			hint := "ConditionInducer · TCP / UDP / DNS"
+			mutedText(hint)
+		} else {
+			mutedText(m.DeviceThrottleHint())
+		}
 	})
 }
 
