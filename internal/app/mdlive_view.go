@@ -884,18 +884,26 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 		})
 
 		ta.OnChange(func() {
-			wasMod := d.modified
+			wasMod := d.reportedMod
 			if d.syncEditorFromLive() {
 				d.notifyBufEdit()
 				bump()
-				if d.isModified() != wasMod {
+				nowMod := d.isModified()
+				if nowMod != wasMod {
+					d.reportedMod = nowMod
 					a.markDirty()
 				}
 			} else {
 				bump()
 			}
 		})
-		ta.Element.OnFocus(func(bool) {
+		ta.Element.OnFocus(func(focused bool) {
+			// 未聚焦点击时引擎先 setFocus 再派发 PointerPress；获焦刷新延后到 Post，
+			// 避免旧光标处折叠块在 ed.indexAt 计算点击落点前提前展开偏移全文坐标。
+			if focused {
+				c.Post(bump)
+				return
+			}
 			bump()
 		})
 		// 文档状态或文本行布局变化时触发背景与前景覆盖层重绘，Draw 内部用 Peek 避免在绘制期订阅信号。
@@ -915,6 +923,11 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 		var lastPtrX, lastPtrY float32
 		ta.Element.OnPointer(func(ev ui.PointerEvent) {
 			lastPtrX, lastPtrY = ev.X, ev.Y
+			if ev.Button == 1 && ev.Kind == ui.PointerPress {
+				// 右键点击折叠块/隐藏标记移动光标后刷新展开态。
+				c.Post(bump)
+				return
+			}
 			if ev.Button != 0 {
 				return
 			}
@@ -937,10 +950,12 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 			cx := lastPtrX - ox
 			cy := lastPtrY - oy + lv.lines.Scroll()
 			if handleLiveCheckboxClick(d, curDoc, lv, cx, cy, ta) {
-				wasMod := d.modified
+				wasMod := d.reportedMod
 				d.syncEditorFromLive()
 				bump()
-				if d.isModified() != wasMod {
+				nowMod := d.isModified()
+				if nowMod != wasMod {
+					d.reportedMod = nowMod
 					a.markDirty()
 				}
 			} else if ui.Current().Modifiers()&ui.Cmd != 0 {
@@ -988,10 +1003,25 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 		})
 
 		// 智能回车（列表续行）与 Tab 缩进（基于回调当下最新文本，走 TextKey.Replace 支持 ⌘Z 撤销）
+		inCodeOrFrontmatter := func(pos int) bool {
+			curDoc := state.Peek().doc
+			if curDoc == nil {
+				return false
+			}
+			li := curDoc.lineAtRune(pos)
+			if li < 0 || li >= len(curDoc.info) {
+				return false
+			}
+			switch curDoc.info[li].kind {
+			case liveLineFrontmatter, liveLineFenceOpen, liveLineFenceBody, liveLineFenceClose:
+				return true
+			}
+			return false
+		}
 		ta.OnTextKey(func(k ui.TextKey) bool {
 			if k.Mods == 0 && k.Key == ui.KeyEnter {
 				s0, s1 := k.Selection()
-				if s0 == s1 {
+				if s0 == s1 && !inCodeOrFrontmatter(s0) {
 					if from, to, ins, ok := mdLiveContinueListAtText(k.Text(), s0); ok {
 						k.Replace(from, to, ins)
 						c.Post(bump)
@@ -1001,7 +1031,7 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 			}
 			if k.Key == ui.KeyTab && (k.Mods == 0 || k.Mods == ui.Shift) {
 				s0, s1 := k.Selection()
-				if s0 == s1 {
+				if s0 == s1 && !inCodeOrFrontmatter(s0) {
 					if from, to, ins, nextPos, ok := mdLiveIndentListAtText(k.Text(), s0, k.Mods == ui.Shift); ok {
 						k.Replace(from, to, ins)
 						k.SetSelection(nextPos, nextPos)

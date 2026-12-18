@@ -42,7 +42,10 @@ func (a *app) changePopup(w *workspace, v *filesView, d *fileDoc) {
 		last = ch.NewEnd - 1
 	}
 	t := currentTheme(c)
-	panel := floatingOnce(ui.Column().Key("change-pop").Style(s.Position(s.Absolute), s.Top(d.ed.LineBottom(last)+2), s.Left(36), s.Width(560), s.Padding(6), s.Gap(6)), &cp.animated)
+	panel := floatingOnce(ui.Column().Key("change-pop").Style(s.Position(s.Absolute), s.Top(func() float32 {
+		_ = d.ed.ScrollY()
+		return d.ed.LineBottom(last) + 2
+	}), s.Left(36), s.Width(560), s.Padding(6), s.Gap(6)), &cp.animated)
 	panel.Children(func() {
 		ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
 			step := func(i int) {

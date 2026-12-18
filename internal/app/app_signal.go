@@ -319,12 +319,53 @@ func afterUI(d time.Duration, fn func()) func() {
 }
 
 // ptrSignal 为过渡期的指针字段创建局部 Signal，在用户编辑或信号变化时自动写回 *ptr 并回调 onChange。
+type livePtrSigEntry struct {
+	sig  any
+	refs int
+}
+
+var (
+	livePtrSigsMu sync.Mutex
+	livePtrSigs   = map[any]*livePtrSigEntry{}
+)
+
+// ptrSignal 把外部值指针桥接成保留式 Signal：
+// 在窗口构建期对同一指针复用活跃中的 Signal（引用计数并随 OnCleanup 释放），
+// 使 Dynamic 重建时 TextInput/TextArea 的 carry() 保留光标、选区与撤销历史；
+// 若外部代码直接改写了 *ptr（与 sig.Peek() 不等），则重建新 Signal 同步新值。
 func ptrSignal[T comparable](ptr *T, onChange func()) *ui.Signal[T] {
 	var init T
 	if ptr != nil {
 		init = *ptr
 	}
-	sig := ui.NewSignal(init)
+	var sig *ui.Signal[T]
+	if ptr != nil && ui.InWindow() {
+		livePtrSigsMu.Lock()
+		ent := livePtrSigs[ptr]
+		if ent != nil {
+			if existing, ok := ent.sig.(*ui.Signal[T]); ok && existing.Peek() == init {
+				sig = existing
+				ent.refs++
+			}
+		}
+		if sig == nil {
+			sig = ui.NewSignal(init)
+			ent = &livePtrSigEntry{sig: sig, refs: 1}
+			livePtrSigs[ptr] = ent
+		}
+		livePtrSigsMu.Unlock()
+		curEnt := ent
+		ui.OnCleanup(func() {
+			livePtrSigsMu.Lock()
+			curEnt.refs--
+			if curEnt.refs <= 0 && livePtrSigs[ptr] == curEnt {
+				delete(livePtrSigs, ptr)
+			}
+			livePtrSigsMu.Unlock()
+		})
+	} else {
+		sig = ui.NewSignal(init)
+	}
 	ui.Watch(sig.Get, func(v, _ T) {
 		if ptr != nil && *ptr != v {
 			*ptr = v

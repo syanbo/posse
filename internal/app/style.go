@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
@@ -1193,16 +1194,14 @@ func fieldBox(sig *ui.Signal[string], value *string, placeholder string, width, 
 			liveFieldsMu.Unlock()
 			if prev != nil {
 				start, end := prev.TextSelection()
-				n := len(*value)
+				n := utf8.RuneCountInString(*value)
 				if start > n {
 					start = n
 				}
 				if end > n {
 					end = n
 				}
-				if start != end || start > 0 {
-					in.SetTextSelection(start, end)
-				}
+				in.SetTextSelection(start, end)
 			}
 			curIn := in
 			ui.OnCleanup(func() {

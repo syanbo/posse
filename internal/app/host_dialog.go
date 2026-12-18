@@ -377,12 +377,12 @@ func (a *app) hostDialog() {
 									a.markDirty()
 								})
 							})
-							targetSig := ui.NewSignal(d.target)
-							directAddrSig := ui.NewSignal(d.directAddr)
-							tsIPSig := ui.NewSignal(d.tailscaleIP)
-							peerFPSig := ui.NewSignal(d.peerFP)
-							nameSig := ui.NewSignal(d.name)
-							portSig := ui.NewSignal(d.port)
+							targetSig := ptrSignal(&d.target, nil)
+							directAddrSig := ptrSignal(&d.directAddr, nil)
+							tsIPSig := ptrSignal(&d.tailscaleIP, nil)
+							peerFPSig := ptrSignal(&d.peerFP, nil)
+							nameSig := ptrSignal(&d.name, nil)
+							portSig := ptrSignal(&d.port, nil)
 							if isDirect {
 								// 免 SSH 多流 QUIC 直连地址与 Ed25519 指纹
 								ui.Column().Style(s.Gap(8)).Children(func() {

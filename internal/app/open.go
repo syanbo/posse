@@ -109,10 +109,25 @@ func (a *app) previewView() *filesView {
 	return a.preview
 }
 
-// activeFilesView 返回当前激活的文件视图：支持常规工作区文件标签与外部临时预览板。
+// activeFilesView 返回当前激活的文件视图：支持常规工作区文件标签、讨论页文件子标签与外部临时预览板。
 func (a *app) activeFilesView(w *workspace) *filesView {
 	if a.selected == previewBoardID {
 		return a.preview
+	}
+	if isDiscKey(a.selected) {
+		roomKey := discRoomKey(a.selected)
+		if st := a.disc.tabStates[roomKey]; st != nil {
+			if sub, ok := a.activeDiscSubTab(st); ok && sub.termID == "" {
+				dw := a.workspace(sub.wsID)
+				if dw == nil {
+					dw = a.discWorkspaceObj(a.discDetailFor(roomKey))
+				}
+				if dw != nil {
+					return a.filesFor(dw)
+				}
+			}
+		}
+		return nil
 	}
 	if a.filesActive(w) {
 		return a.filesFor(w)

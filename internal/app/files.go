@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -91,11 +92,12 @@ type fileDocument struct {
 	liveDoc        *mdLiveDoc
 	liveDocVer     uint64
 	// 未保存判断按缓冲区版本缓存：Modified 在有改动时要整份比较文本
-	modVer   uint64
-	modStale bool
-	modified bool
-	started  bool       // 已经开始读文件
-	views    []*fileDoc // 只有拆出额外的视图时才登记，从此跟踪仍然打开的视图。
+	modVer      uint64
+	modStale    bool
+	modified    bool
+	reportedMod bool       // 最近一次通知主界面刷新时的未保存态；保存或重载时清零，防止二次编辑漏发脏标与关窗提醒
+	started     bool       // 已经开始读文件
+	views       []*fileDoc // 只有拆出额外的视图时才登记，从此跟踪仍然打开的视图。
 }
 
 type fileDoc struct {
@@ -1153,12 +1155,17 @@ func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
 		for i, view := range views {
 			pos := positions[i]
 			pos.Line = min(pos.Line, snap.LineCount()-1)
-			pos.Col = min(pos.Col, len(snap.Line(pos.Line)))
+			line := snap.Line(pos.Line)
+			pos.Col = min(pos.Col, len(line))
+			for pos.Col > 0 && pos.Col < len(line) && !utf8.RuneStart(line[pos.Col]) {
+				pos.Col--
+			}
 			off := snap.Offset(pos)
 			view.ed.ReadOnly = c.ReadOnly
 			view.ed.Select(off, off)
 		}
 		d.modStale = true
+		d.reportedMod = d.isModified()
 		if !a.remoteHost() && isHTML(d.path) {
 			a.updateLocalHTMLHistoryTitle(d.path, extractHTMLTitle(c.Text))
 		}
@@ -1173,6 +1180,7 @@ func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
 	}
 	d.resetLiveFromEditor()
 	d.modStale = true
+	d.reportedMod = d.isModified()
 	if !a.remoteHost() && isHTML(d.path) {
 		a.updateLocalHTMLHistoryTitle(d.path, extractHTMLTitle(c.Text))
 	}

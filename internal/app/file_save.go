@@ -223,6 +223,7 @@ func (d *fileDoc) savedSnapshot(s *fileSave, version files.Version) {
 	d.save, d.baseVersion = nil, version
 	d.base, d.seen = version.Stamp, version.Stamp
 	d.conflict, d.deleted, d.modStale = false, false, true
+	d.reportedMod = d.isModified()
 }
 
 // 未知结果只能先核对。即使内容不同，也结束本次保存动作；再次覆盖须重新发起并确认。

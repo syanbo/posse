@@ -665,6 +665,7 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 				return
 			}
 			a.reactive(func() {
+				a.sigs.filesSig().Get()
 				wNow, vNow, dNow := resolve()
 				if vNow == nil || dNow == nil {
 					return
@@ -712,6 +713,7 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 				return
 			}
 			a.reactive(func() {
+				a.sigs.filesSig().Get()
 				wNow, vNow, dNow := resolve()
 				if vNow == nil || dNow == nil {
 					return
@@ -767,6 +769,7 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 				}
 			}
 			a.reactive(func() {
+				a.sigs.filesSig().Get()
 				wNow, vNow, dNow := resolve()
 				if vNow == nil || dNow == nil || dNow.diff == nil {
 					return
@@ -875,6 +878,7 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 			return
 		}
 		a.reactive(func() {
+			a.sigs.filesSig().Get()
 			wNow, vNow, dNow := resolve()
 			if vNow == nil || dNow == nil {
 				return
@@ -893,6 +897,15 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 				a.markDirty()
 			}
 			m := locales.In(k.locale)
+			d.ed.OnInput = func(ev editor.InputEvent) bool {
+				// macOS 上 ⌥⇧F 若落到窗口快捷键会被 leavesToText 放行给输入法插入 Ï；在编辑器输入前先拦截。
+				if ev.Kind == editor.InputKeyDown && a.keyRec == nil && isJSON(d.path) && a.keyIs("formatJSON", ev.Mods, ev.Key) {
+					a.formatJSON(m, d)
+					a.markDirty()
+					return true
+				}
+				return false
+			}
 			d.ed.OnDefinition = func(off int) {
 				if wLive, vLive, _ := resolve(); vLive != nil {
 					a.goToDefinition(m, wLive, vLive, d, off)
@@ -920,6 +933,7 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 				d.focus = false
 			}
 			a.reactive(func() {
+				a.sigs.filesSig().Get()
 				wNow, vNow, dNow := resolve()
 				if vNow == nil || dNow == nil {
 					return
@@ -981,8 +995,9 @@ func (a *app) watchDocEditorVersion(c *ui.Context, d *fileDoc) {
 	}
 	// 监听编辑器缓冲区版本变化：仅在未保存态/预览态翻转或改动浮卡打开时异步投递整窗刷新，
 	// 避免每次敲字重建整窗；分栏 Markdown 预览由各自局部监听 ed.Version 同步。
+	// 使用共享字段 d.reportedMod 而非局部闭包变量，避免保存/重载（不递增 Buffer.version）后二次编辑漏发脏标与关窗提醒。
 	first := true
-	lastMod := d.isModified()
+	d.reportedMod = d.isModified()
 	lastPreview := d.isPreview()
 	ui.Watch(d.ed.Version, func(_, _ uint64) {
 		if first {
@@ -992,8 +1007,8 @@ func (a *app) watchDocEditorVersion(c *ui.Context, d *fileDoc) {
 		d.notifyBufEdit()
 		nowMod := d.isModified()
 		nowPreview := d.isPreview()
-		if nowMod != lastMod || nowPreview != lastPreview || d.change != nil {
-			lastMod, lastPreview = nowMod, nowPreview
+		if nowMod != d.reportedMod || nowPreview != lastPreview || d.change != nil {
+			d.reportedMod, lastPreview = nowMod, nowPreview
 			c.Post(a.markDirty)
 		}
 	})
@@ -1094,6 +1109,14 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 		}
 		// 界面语言在这一帧里取好：回调是按键时才调的，那时 c 已经不在构建里，取到的是英文
 		m := L()
+		d.ed.OnInput = func(ev editor.InputEvent) bool {
+			if ev.Kind == editor.InputKeyDown && a.keyRec == nil && isJSON(d.path) && a.keyIs("formatJSON", ev.Mods, ev.Key) {
+				a.formatJSON(m, d)
+				a.markDirty()
+				return true
+			}
+			return false
+		}
 		d.ed.OnDefinition = func(off int) {
 			a.goToDefinition(m, w, v, d, off)
 			a.markDirty()
