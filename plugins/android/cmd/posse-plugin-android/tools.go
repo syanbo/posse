@@ -614,7 +614,7 @@ func (s *androidPluginServer) toggleSurfaceRecord(surf *androidSurface) (any, er
 	surf.recordAt = time.Now()
 	surf.stateMu.Unlock()
 	s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, Recording: boolPtr(true), RecordingElapsedSec: 1})
-	return map[string]any{"recording": true, "path": outPath}, nil
+	return map[string]any{"recording": true}, nil
 }
 
 func uniqueLocalDownloadPath(dir, name string) string {

@@ -1746,7 +1746,7 @@ func (a *app) invokeSurfaceActionTimeout(s *pluginSurfaceSession, actionID strin
 				}
 			}
 			var capRes plugin.CaptureResult
-			if json.Unmarshal(raw, &capRes) == nil && capRes.Path != "" {
+			if json.Unmarshal(raw, &capRes) == nil && capRes.Path != "" && (capRes.Kind == "screenshot" || capRes.Kind == "recording") {
 				if capRes.Kind == "recording" {
 					s.recording = false
 				}
