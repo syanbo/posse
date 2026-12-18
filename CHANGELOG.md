@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.91
+
+- 升级内置设备插件（`posse.ios` 0.2.3、`posse.android` 0.2.1）：iOS USB 真机新增纯 Go `ConditionInducer` 内核级弱网模拟，优化模拟器输入、置前、手势反馈与诊断体验，修复真机 CoreMediaIO 开关 FourCC 与隐私 UUID 匹配及 Apple Silicon 连续 Vision OCR 报错；补齐模拟 AI 光标、息屏唤醒、录屏叠录、安卓 CLI 能力，并修复安卓开始录屏误弹截图卡片的问题。
+- 新增个人飞书分身模式并调整机器人弹窗布局：支持个人飞书分身、指定联系人私聊、口吻门禁与权限隔离；群与私聊分身编辑改为居中模态弹窗并补齐进退场动画，修复删除确认弹窗重建时重复弹出及弹窗切连接状态残留。
+- 升级桌面端界面图标与稳定性：升级内置 `mygo` 至 `v1.0.0-beta.14`，修复文本输入、代码编辑器与实时 Markdown 回归，以及关闭远程桌面次级窗口触发整机退出的越界 panic；接入 Kubai Icons（MyGo v1 适配并内置动画中间帧自动回收），升级左侧窄导航轨（悬停提亮、点击播放单次动效）、设置页侧栏与空状态大图标，统一空状态卡片尺寸消除切换抖动，并精简双端冗余文案。
+
+### English
+
+- Upgraded built-in device plugins (`posse.ios` 0.2.3, `posse.android` 0.2.1): added pure-Go `ConditionInducer` kernel-level network throttling for USB physical iPhones, improved iOS Simulator input, focus, gesture feedback, and diagnostics, fixed CoreMediaIO toggle FourCC / privacy UUID matching and Apple Silicon Vision OCR errors; refined simulated AI cursor, screen-off wake, recording overlays, Android CLI capabilities, and fixed a spurious screenshot toast when starting Android recording.
+- Added personal Feishu persona mode and updated Bots modals: supports personal Feishu personas, allowlisted direct-message contacts, tone guards, and permission isolation; moved group and direct-message persona editors into centered modals with enter/exit transitions, and fixed duplicate delete confirmations and stale connection state on modal switches.
+- Upgraded desktop icons and stability: updated vendored `mygo` to `v1.0.0-beta.14`, fixed text input, code editor, and live Markdown regressions plus an out-of-bounds panic when closing remote desktop windows that crashed the entire app; integrated Kubai Icons (adapted for MyGo v1 with automatic transient-frame pruning) across the left navigation rail (brighten on hover, one-shot click motion), Settings sidebar, and empty states, unified empty-state card dimensions to prevent switch jitter, and trimmed redundant UI copy across desktop and mobile.
+
 ## 0.1.90
 
 - 升级内置 iOS 插件（`posse.ios` 0.2.0）并支持模拟器与 USB 物理真机全链路研发调试：模拟器对齐右侧快捷工具栏、磁吸外挂窗、本地 `.mov` 录屏、拖媒体进相册、一键打开沙盒、实时日志与测试环境面板（深浅色、状态栏、定位、Face ID、隐私权限、抓包根证书）；USB 真机支持 L1 免签名即插即看 60fps 画面、48kHz 音频、录屏、`.ipa`/`.app` 装包、启停、实时 `syslog`、崩溃日志与开发包沙盒导出，并内嵌自研 Swift `PosseIOSRunner` 提供 L2 画布手势点控、统一 `posse ios` Agent CLI 与 Xcode/钥匙串双源前置体检引导（`runner doctor` / `runner init`）。
