@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,6 +66,9 @@ type avCaptureAPI struct {
 
 	delegateCls objc.Class
 	noopDrainCB uintptr
+
+	cmioMu      sync.Mutex
+	cmioEnabled bool
 }
 
 var (
@@ -142,19 +146,30 @@ func loadAVCaptureAPI() (*avCaptureAPI, error) {
 			return
 		}
 		a.delegateCls = cls
-
-		// 开启 CoreMediaIO iOS 屏幕采集虚拟设备暴露（每个进程开启一次即可）。
-		addr := cmioPropertyAddress{
-			Selector: 0x69736364, // 'iscd' kCMIOHardwarePropertyAllowScreenCaptureDevices
-			Scope:    0x676C6F62, // 'glob' kCMIOObjectPropertyScopeGlobal
-			Element:  0,
-		}
-		allow := uint32(1)
-		_ = a.cmioSetProp(1, &addr, 0, nil, 4, unsafe.Pointer(&allow))
-
 		avAPIInst = a
 	})
 	return avAPIInst, avAPIErr
+}
+
+// ensureScreenCaptureEnabled 每次失败后允许重试，避免 CoreMediaIO 瞬态错误永久锁死进程内所有后续投屏。
+func (a *avCaptureAPI) ensureScreenCaptureEnabled() error {
+	a.cmioMu.Lock()
+	defer a.cmioMu.Unlock()
+	if a.cmioEnabled {
+		return nil
+	}
+	// CMIOHardware.h 定义 kCMIOHardwarePropertyAllowScreenCaptureDevices = 'yes ' (0x79657320)。
+	addr := cmioPropertyAddress{
+		Selector: 0x79657320,
+		Scope:    0x676C6F62, // 'glob' kCMIOObjectPropertyScopeGlobal
+		Element:  0,
+	}
+	allow := uint32(1)
+	if st := a.cmioSetProp(1, &addr, 0, nil, 4, unsafe.Pointer(&allow)); st != 0 {
+		return fmt.Errorf("enable CoreMediaIO iOS screen capture failed: OSStatus %d", st)
+	}
+	a.cmioEnabled = true
+	return nil
 }
 
 // withPool 在锁定当前 OS 线程的前提下包裹单轮同步 ObjC 调用，避免 goroutine 跨线程迁移触发 libobjc AutoreleasePoolPage SIGABRT。
@@ -233,6 +248,9 @@ func (c *CaptureSession) HasAudio() bool {
 func OpenCapture(ctx context.Context, opts CaptureOptions) (*CaptureSession, error) {
 	a, err := loadAVCaptureAPI()
 	if err != nil {
+		return nil, err
+	}
+	if err := a.ensureScreenCaptureEnabled(); err != nil {
 		return nil, err
 	}
 
@@ -467,6 +485,24 @@ func ensureAudioPermission(ctx context.Context, a *avCaptureAPI) bool {
 }
 
 func discoverIOSMuxedDevice(ctx context.Context, a *avCaptureAPI, udid, deviceName string) (objc.ID, error) {
+	var (
+		usbCount   = -1
+		extraNames []string
+	)
+	if muxList, merr := ListMuxUSBDevices(ctx); merr == nil {
+		usbCount = len(muxList)
+		if strings.TrimSpace(udid) != "" {
+			for _, md := range muxList {
+				if SameUDID(md.SerialNumber, udid) {
+					if alt := queryLockdownUnauthDeviceName(ctx, md.DeviceID); alt != "" {
+						extraNames = append(extraNames, alt)
+					}
+					break
+				}
+			}
+		}
+	}
+
 	deadline := time.Now().Add(2500 * time.Millisecond)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -496,7 +532,7 @@ func discoverIOSMuxedDevice(ctx context.Context, a *avCaptureAPI, udid, deviceNa
 					modelID:  goNSString(d.Send(objc.RegisterName("modelID"))),
 				})
 			}
-			if idx, ok := selectIOSMuxedCandidate(cands, udid, deviceName); ok {
+			if idx, ok := selectIOSMuxedCandidateWithHint(cands, udid, deviceName, extraNames, usbCount); ok {
 				// retain 后再离开当前 autorelease pool，由调用方负责 release。
 				ids[idx].Send(objc.RegisterName("retain"))
 				found = ids[idx]

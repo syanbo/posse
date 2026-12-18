@@ -231,6 +231,46 @@ func TestSelectIOSMuxedCandidateMultiDevice(t *testing.T) {
 	if idx, ok := selectIOSMuxedCandidate(twoUnknown, "", "iPhone 16"); !ok || idx != 1 {
 		t.Fatalf("exact unique name match failed, got idx=%d ok=%v", idx, ok)
 	}
+	// macOS com.apple.cmio.guid.substitute 将硬件 UDID 替换为 32 位随机 RFC 4122 UUID 时，
+	// 单机场景必须正常命中，多机场景通过 lockdownd 补充名匹配且不得盲兜底串台。
+	if !looksLikeHardwareIOSUDID("00008120-000A084C01A1A01E") || !looksLikeHardwareIOSUDID("2b6f0cc904d137be2e1730235f5664094b831186") {
+		t.Fatal("expected valid hardware UDIDs to be recognized")
+	}
+	if looksLikeHardwareIOSUDID("647D3324-FA36-44D6-BDF7-F7C3BACFB076") {
+		t.Fatal("substituted CMIO UUID must not be treated as a hardware UDID")
+	}
+	subCand := []muxedCandidate{
+		{uniqueID: "647D3324-FA36-44D6-BDF7-F7C3BACFB076", name: "iPhone (5)", modelID: "iOS Device"},
+	}
+	if idx, ok := selectIOSMuxedCandidateWithHint(subCand, "00008120-000A084C01A1A01E", "iPhone (2)", []string{"iPhone (5)"}, 1); !ok || idx != 0 {
+		t.Fatalf("single USB iPhone with substituted CMIO UUID should match, got idx=%d ok=%v", idx, ok)
+	}
+	if idx, ok := selectIOSMuxedCandidateWithHint(subCand, "00008110-000650201E61401E", "iPhone B", nil, 2); ok || idx != -1 {
+		t.Fatalf("multi-USB iPhone B must not hijack substituted CMIO device A, got idx=%d ok=%v", idx, ok)
+	}
+	twoSub := []muxedCandidate{
+		{uniqueID: "647D3324-FA36-44D6-BDF7-F7C3BACFB076", name: "iPhone (5)", modelID: "iOS Device"},
+		{uniqueID: "99887766-1122-4333-8444-555566667777", name: "QA iPhone", modelID: "iOS Device"},
+	}
+	if idx, ok := selectIOSMuxedCandidateWithHint(twoSub, "00008120-000A084C01A1A01E", "iPhone (2)", []string{"iPhone (5)"}, 2); !ok || idx != 0 {
+		t.Fatalf("multi-USB substituted CMIO should match via lockdownd name, got idx=%d ok=%v", idx, ok)
+	}
+	// usbCount 未知(-1)时对指定 UDID 必须 fail-closed，且非 iOS 采集卡绝不能被盲选为目标 iPhone。
+	if idx, ok := selectIOSMuxedCandidateWithHint(subCand, "00008110-000650201E61401E", "Other", nil, -1); ok || idx != -1 {
+		t.Fatalf("unknown usbCount must fail-closed, got idx=%d ok=%v", idx, ok)
+	}
+	nonIOS := []muxedCandidate{{uniqueID: "USB-CAPTURE-CARD-1", name: "Elgato HD60 X", modelID: "UVC Video"}}
+	if idx, ok := selectIOSMuxedCandidateWithHint(nonIOS, "00008120-000A084C01A1A01E", "iPhone (2)", nil, 1); ok || idx != -1 {
+		t.Fatalf("non-iOS capture card must not be selected for target UDID, got idx=%d ok=%v", idx, ok)
+	}
+	// 实时 lockdownd 名称优先级高于可能过期的 devicectl 缓存名。
+	renamed := []muxedCandidate{
+		{uniqueID: "647D3324-FA36-44D6-BDF7-F7C3BACFB076", name: "iPhone (5)", modelID: "iOS Device"},
+		{uniqueID: "99887766-1122-4333-8444-555566667777", name: "iPhone (2)", modelID: "iOS Device"},
+	}
+	if idx, ok := selectIOSMuxedCandidateWithHint(renamed, "00008120-000A084C01A1A01E", "iPhone (2)", []string{"iPhone (5)"}, 2); !ok || idx != 0 {
+		t.Fatalf("live lockdownd name should beat stale devicectl name, got idx=%d ok=%v", idx, ok)
+	}
 }
 
 func TestDevicectlArgsAndPathSafety(t *testing.T) {

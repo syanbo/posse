@@ -27,14 +27,33 @@ type muxedCandidate struct {
 	modelID  string
 }
 
+// looksLikeHardwareIOSUDID 判断字符串是否为苹果物理硬件 UDID（A12+ 的 24 位十六进制或旧款的 40 位十六进制），
+// 从而将其与 macOS CoreMediaIO com.apple.cmio.guid.substitute 生成的 32 位随机 RFC 4122 UUID 区分开来。
+func looksLikeHardwareIOSUDID(s string) bool {
+	norm := NormalizeUDID(s)
+	if len(norm) != 24 && len(norm) != 40 {
+		return false
+	}
+	for i := 0; i < len(norm); i++ {
+		c := norm[i]
+		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 // selectIOSMuxedCandidate 按三层策略匹配目标 USB iOS 采集设备；当显式指定 udid 时，
-// 严禁命中带有不同非空 uniqueID 的其他真机，避免多台 iPhone 并存时串台。
+// 严禁命中带有不同硬件 UDID 的其他真机，避免多台 iPhone 并存时串台。
 func selectIOSMuxedCandidate(cands []muxedCandidate, udid, deviceName string) (int, bool) {
+	return selectIOSMuxedCandidateWithHint(cands, udid, deviceName, nil, 0)
+}
+
+func selectIOSMuxedCandidateWithHint(cands []muxedCandidate, udid, deviceName string, extraNames []string, usbCount int) (int, bool) {
 	if len(cands) == 0 {
 		return -1, false
 	}
 	udid = strings.TrimSpace(udid)
-	deviceName = strings.TrimSpace(deviceName)
 
 	// 1. 归一化 UDID 精确匹配。
 	if udid != "" {
@@ -45,10 +64,11 @@ func selectIOSMuxedCandidate(cands []muxedCandidate, udid, deviceName string) (i
 		}
 	}
 
-	// 若调用方指定了目标 UDID，剔除所有已明确属于其他 UDID 的候选设备。
+	// 若调用方指定了目标 UDID，剔除所有明确带有另一台设备硬件 UDID 的候选设备；
+	// macOS 隐私替换生成的 32 位随机 CMIO UUID（com.apple.cmio.guid.substitute）不含硬件 UDID，不得误剔。
 	eligible := make([]int, 0, len(cands))
 	for i, c := range cands {
-		if udid != "" && strings.TrimSpace(c.uniqueID) != "" && !SameUDID(c.uniqueID, udid) {
+		if udid != "" && looksLikeHardwareIOSUDID(c.uniqueID) && !SameUDID(c.uniqueID, udid) {
 			continue
 		}
 		eligible = append(eligible, i)
@@ -57,11 +77,20 @@ func selectIOSMuxedCandidate(cands []muxedCandidate, udid, deviceName string) (i
 		return -1, false
 	}
 
-	// 2. 设备名精确（忽略大小写）且唯一匹配。
-	if deviceName != "" {
+	// 2. 设备名精确（忽略大小写）且唯一匹配（优先匹配实时 lockdownd 名称，再回退 devicectl 缓存名）。
+	names := make([]string, 0, 1+len(extraNames))
+	for _, extra := range extraNames {
+		if n := strings.TrimSpace(extra); n != "" {
+			names = append(names, n)
+		}
+	}
+	if n := strings.TrimSpace(deviceName); n != "" {
+		names = append(names, n)
+	}
+	for _, wantName := range names {
 		var nameHits []int
 		for _, idx := range eligible {
-			if strings.EqualFold(strings.TrimSpace(cands[idx].name), deviceName) {
+			if strings.EqualFold(strings.TrimSpace(cands[idx].name), wantName) {
 				nameHits = append(nameHits, idx)
 			}
 		}
@@ -70,7 +99,12 @@ func selectIOSMuxedCandidate(cands []muxedCandidate, udid, deviceName string) (i
 		}
 	}
 
-	// 3. 仅剩单台 iOS 候选设备或单台候选设备时兜底。
+	// 指定 UDID 却既未命中 UDID 又未命中设备名时，仅在明确证实 USB 总线上只有 1 台真机时才允许兜底（fail-closed 防多机串台）。
+	if udid != "" && usbCount != 1 {
+		return -1, false
+	}
+
+	// 3. 单台 USB 真机场景下仅兜底具备 iOS 特征的候选，避免非 iOS muxed 采集卡抢占目标真机。
 	var iosHits []int
 	for _, idx := range eligible {
 		c := cands[idx]
@@ -83,7 +117,7 @@ func selectIOSMuxedCandidate(cands []muxedCandidate, udid, deviceName string) (i
 	if len(iosHits) == 1 {
 		return iosHits[0], true
 	}
-	if len(eligible) == 1 {
+	if udid == "" && len(eligible) == 1 {
 		return eligible[0], true
 	}
 	return -1, false

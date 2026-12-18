@@ -158,3 +158,32 @@ func StartLockdownService(ctx context.Context, udid, serviceName string) (net.Co
 	}
 	return sc, nil
 }
+
+// queryLockdownUnauthDeviceName 在不建立配对 TLS 会话的前提下快速读取 lockdownd 暴露的设备名。
+// macOS CoreMediaIO（iOSScreenCaptureAssistant）在启用 com.apple.cmio.guid.substitute 隐藏硬件 UDID 时，
+// localizedName 常与此名称一致（可能与 devicectl 缓存名不同），用于多机场景精确匹配。
+func queryLockdownUnauthDeviceName(ctx context.Context, deviceID int) string {
+	qctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+	lc, err := connectMuxDeviceID(qctx, deviceID, lockdownPort)
+	if err != nil {
+		return ""
+	}
+	defer lc.Close()
+	stop := bindConnTimeout(qctx, lc, 1200*time.Millisecond)
+	defer stop()
+	if err := sendLockdownPlist(lc, map[string]any{
+		"Label":   "posse-ios",
+		"Request": "GetValue",
+		"Key":     "DeviceName",
+	}); err != nil {
+		return ""
+	}
+	var resp struct {
+		Value string `plist:"Value"`
+	}
+	if _, err := recvLockdownPlist(lc, &resp); err != nil {
+		return ""
+	}
+	return resp.Value
+}
