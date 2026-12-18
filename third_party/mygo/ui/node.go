@@ -207,8 +207,8 @@ type nodeExt struct {
 	onMenu        func(at Point, keys bool)
 	noDefaultMenu bool
 	menuPress     func(target nodeID)
-	draw      func(p *Painter, r Rect)
-	drawOver  func(p *Painter, r Rect)
+	draw          func(p *Painter, r Rect)
+	drawOver      func(p *Painter, r Rect)
 	// scroll is the offset of a scroll container, content the size of what
 	// it scrolls.
 	scrollX, scrollY   float32
@@ -800,7 +800,7 @@ func (e *engine) recycle() {
 // node inside them that must: one word written per ancestor, stopping at
 // the first that knows already.
 func (e *engine) mark(id nodeID, bits uint32) {
-	if id == 0 {
+	if id == 0 || e.closed || int(id) >= len(e.nodes) {
 		return
 	}
 	if e.access {

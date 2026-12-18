@@ -573,6 +573,9 @@ func (p *platformView) leave() {
 		p.n.Close()
 		p.n = nil
 	}
+	if p.w == nil || p.w.e == nil || p.w.e.closed {
+		return
+	}
 	p.w.dirty = true
 	// The next frame, placing the views after it paints, lets it go.
 	p.w.e.mark(p.w.e.root, dirtyPaint)

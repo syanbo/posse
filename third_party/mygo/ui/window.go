@@ -1086,6 +1086,7 @@ func (e *engine) close() {
 	// element, a ScrollState or a FrameLoop, holds no more than the
 	// engine itself (#3374): the style table of a window open long grows
 	// to megabytes.
+	e.root = 0
 	e.nodes, e.texts, e.tcache, e.ext, e.inks = nil, nil, nil, nil, nil
 	e.keys, e.clips, e.free, e.retired = nil, nil, nil, nil
 	e.styles = styleTable{}
