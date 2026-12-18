@@ -409,7 +409,7 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 	var dms []lark.BotConfig
 	var grps []grpRef
 	for _, b := range l.bots {
-		if b.TargetBotID == roleID {
+		if !b.IsUserMode() && b.TargetBotID == roleID {
 			dms = append(dms, b)
 		}
 		for _, ch := range b.Chats {
@@ -680,7 +680,10 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 								if draft.SourceText != "" {
 									mutedText(draft.SourceText, style.SingleLine(true))
 								}
-								fieldArea(editPtr, m.LarkUserDraftsTitle(), sz(72)).Key("rw-lark-draft-text-" + draft.ID)
+								draftSig := ptrSignal(editPtr, nil)
+								fieldAreaSig(draftSig, m.LarkUserDraftsTitle(), sz(72)).Key("rw-lark-draft-text-" + draft.ID).OnChange(func() {
+									*editPtr = draftSig.Peek()
+								})
 								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 									if paused {
 										pressable(textButton(m.LarkUserResumeLoop())).OnClick(func() {
@@ -697,13 +700,16 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 											owner.markDirty()
 										})
 									}
-									sendBtn := accentButton(m.LarkUserDraftSend())
-									if !busy {
-										pressable(sendBtn).OnClick(func() {
-											owner.approveLarkDraft(draft.ID, *editPtr)
-											owner.markDirty()
-										})
-									}
+									pressable(accentButton(m.LarkUserDraftSend())).Disabled(func() bool {
+										return l.draftActing != "" || strings.TrimSpace(draftSig.Get()) == ""
+									}).OnClick(func() {
+										txt := strings.TrimSpace(draftSig.Peek())
+										if l.draftActing != "" || txt == "" {
+											return
+										}
+										owner.approveLarkDraft(draft.ID, txt)
+										owner.markDirty()
+									})
 								})
 							})
 						}
@@ -849,10 +855,10 @@ func (a *app) matchRoleDirectSummaries(r store.Bot) []discSummary {
 	return out
 }
 
-// roleHasLarkDM 报告该机器人是否已绑定任意飞书应用的默认单聊接待。
+// roleHasLarkDM 报告该机器人是否已绑定任意飞书应用的默认单聊接待（个人飞书分身不承接默认单聊）。
 func (a *app) roleHasLarkDM(roleID string) bool {
 	for _, b := range a.lark.bots {
-		if b.TargetBotID == roleID {
+		if !b.IsUserMode() && b.TargetBotID == roleID {
 			return true
 		}
 	}

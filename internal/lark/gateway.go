@@ -1070,7 +1070,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 
 	titleHint := g.resolveDiscussionTitleHint(ctx, bot, ev.ChatID, ev.ChatType, body)
 	owner := g.Config().OwnerOpenID
-	isOwner := !botSender && owner != "" && ev.SenderID == owner
+	isOwner := !bot.IsUserMode() && !botSender && owner != "" && ev.SenderID == owner
 	binding, err := g.host.EnsureDiscussion(bot, ev.ChatID, ev.ChatType, titleHint, isOwner)
 	if err != nil {
 		if stagedBatch != nil {

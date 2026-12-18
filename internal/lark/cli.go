@@ -876,6 +876,7 @@ func parseBotChats(out []byte) (ChatListResult, error) {
 				Description   string `json:"description"`
 				ChatMode      string `json:"chat_mode"`
 				ChatStatus    string `json:"chat_status"`
+				External      bool   `json:"external"`
 				P2PTargetType string `json:"p2p_target_type"`
 				P2PTargetID   string `json:"p2p_target_id"`
 			} `json:"chats"`
@@ -907,7 +908,10 @@ func parseBotChats(out []byte) (ChatListResult, error) {
 		chatType := "group"
 		peerID := ""
 		if strings.EqualFold(strings.TrimSpace(c.ChatMode), "p2p") {
-			// 个人分身私聊仅面向真人同事，自动跳过与机器人/系统通知的单聊会话。
+			// 个人分身私聊仅面向同租户真人同事，自动跳过机器人/系统通知及跨租户外部联系人单聊。
+			if c.External {
+				continue
+			}
 			if pt := strings.ToLower(strings.TrimSpace(c.P2PTargetType)); pt != "" && pt != "user" {
 				continue
 			}

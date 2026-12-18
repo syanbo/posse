@@ -639,6 +639,9 @@ func ValidateEffectiveBot(b BotConfig) error {
 		if err := ValidateChatType(rawCh.ChatType); err != nil {
 			return err
 		}
+		if !b.IsUserMode() && rawCh.IsP2P() {
+			return errors.New("p2p chat binding is only supported in personal Feishu (user) mode")
+		}
 	}
 	norm := NormalizeBot(b)
 	if norm.TargetBotID == "" && norm.Agent != "" {

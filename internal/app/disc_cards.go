@@ -234,7 +234,7 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 		}
 	} else if botID != "" {
 		for _, lb := range a.lark.bots {
-			if lb.TargetBotID == botID && lb.Enabled {
+			if !lb.IsUserMode() && lb.TargetBotID == botID && lb.Enabled {
 				larkLabel = cmp.Or(lb.Name, lb.Profile)
 				break
 			}

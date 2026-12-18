@@ -97,6 +97,7 @@ type larkUIState struct {
 	chatSendersErr      string
 	chatSenders         []lark.ChatSender
 	chatPrefixText      string
+	chatCtxUserSet      bool // 群/私聊编辑器中用户是否显式设置过近期上下文条数
 
 	// 个人飞书分身草稿审核与口吻状态
 	drafts        []lark.UserDraft
@@ -543,51 +544,25 @@ func (a *app) closeLarkChatEditor() {
 	a.invalidateRolesWindow()
 }
 
-func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool) {
+func (a *app) resetLarkChatSenders() {
 	l := &a.lark
-	a.closeLarkBotEditor()
-	l.chatEditGen++
-	l.chatScroll = ui.NewScrollState()
-	l.chatWSPickSeq++
-	l.chatWSPicking = false
-	l.chatWSErr = ""
-	l.chatEditing = true
-	l.chatEditOriginTab = a.rolesWin.tab
-	l.chatEditOriginBotID = a.rolesWin.selectedBotID
-	l.chatEditIsNew = isNew
-	l.chatBotID = botID
-	l.chatDraft = lark.NormalizeChatOverride(ov)
-	l.chatPrefixText = l.chatDraft.EffectiveReplyPrefix()
-	l.chatTypeFilter = 0
-	l.chatOrigModel = cloneOptStr(l.chatDraft.Model)
-	l.chatOrigEffort = cloneOptStr(l.chatDraft.Effort)
-	l.chatModelDirty = false
-	l.chatEffortDirty = false
-	l.chatSplitSuffix = false
-	l.chatAllowInput = ""
-	l.chatNoMentionInput = ""
-	if l.chatSendersBotID != botID || l.chatSendersChatID != l.chatDraft.ChatID {
-		l.chatSendersReqID++
-		l.chatSendersLoading = false
-		l.chatSendersLoaded = false
-		l.chatSendersErr = ""
-		l.chatSenders = nil
-		l.chatSendersBotID = ""
-		l.chatSendersChatID = ""
+	l.chatSendersReqID++
+	l.chatSendersLoading = false
+	l.chatSendersLoaded = false
+	l.chatSendersErr = ""
+	l.chatSenders = nil
+	l.chatSendersBotID = ""
+	l.chatSendersChatID = ""
+}
+
+func (a *app) applyLarkChatParentDefaults(parentBot lark.BotConfig, forceResetPolicy bool) {
+	l := &a.lark
+	// 群/私聊编辑器不展示黑盒「继承默认」：将空字段（或切换连接时的默认策略）展开为实际生效的显式值。
+	if l.chatDraft.TargetBotID == "" && parentBot.TargetBotID != "" {
+		l.chatDraft.TargetBotID = parentBot.TargetBotID
 	}
-	var parentBot lark.BotConfig
-	for _, b := range l.bots {
-		if b.ID == botID {
-			parentBot = b
-			break
-		}
-	}
-	// 群/私聊编辑器不展示黑盒「继承默认」：打开新建或老配置时，将空字段展开为实际生效的显式值。
 	if !parentBot.IsUserMode() {
-		if l.chatDraft.TargetBotID == "" && parentBot.TargetBotID != "" {
-			l.chatDraft.TargetBotID = parentBot.TargetBotID
-		}
-		if l.chatDraft.TriggerPolicy == "" {
+		if forceResetPolicy || l.chatDraft.TriggerPolicy == "" {
 			l.chatDraft.TriggerPolicy = parentBot.TriggerPolicy
 			if l.chatDraft.TriggerPolicy == "" {
 				l.chatDraft.TriggerPolicy = lark.TriggerSelf
@@ -601,13 +576,52 @@ func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool)
 			l.chatDraft.WorkspaceID = a.workspaces[0].ID
 		}
 	}
-	if l.chatDraft.GroupContextCount == nil {
+	if forceResetPolicy || l.chatDraft.GroupContextCount == nil {
 		ctxN := parentBot.GroupContextCount
 		if !parentBot.IsUserMode() && l.chatDraft.EffectiveNoMentionPolicy() == lark.NoMentionAll {
 			ctxN = 0
 		}
 		l.chatDraft.GroupContextCount = &ctxN
+		l.chatCtxUserSet = false
 	}
+}
+
+func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool) {
+	l := &a.lark
+	a.closeLarkBotEditor()
+	l.err = ""
+	l.chatEditGen++
+	l.chatScroll = ui.NewScrollState()
+	l.chatWSPickSeq++
+	l.chatWSPicking = false
+	l.chatWSErr = ""
+	l.chatEditing = true
+	l.chatEditOriginTab = a.rolesWin.tab
+	l.chatEditOriginBotID = a.rolesWin.selectedBotID
+	l.chatEditIsNew = isNew
+	l.chatBotID = botID
+	l.chatDraft = lark.NormalizeChatOverride(ov)
+	l.chatPrefixText = l.chatDraft.EffectiveReplyPrefix()
+	l.chatTypeFilter = 0
+	l.chatCtxUserSet = ov.GroupContextCount != nil
+	l.chatOrigModel = cloneOptStr(l.chatDraft.Model)
+	l.chatOrigEffort = cloneOptStr(l.chatDraft.Effort)
+	l.chatModelDirty = false
+	l.chatEffortDirty = false
+	l.chatSplitSuffix = false
+	l.chatAllowInput = ""
+	l.chatNoMentionInput = ""
+	if l.chatSendersBotID != botID || l.chatSendersChatID != l.chatDraft.ChatID {
+		a.resetLarkChatSenders()
+	}
+	var parentBot lark.BotConfig
+	for _, b := range l.bots {
+		if b.ID == botID {
+			parentBot = b
+			break
+		}
+	}
+	a.applyLarkChatParentDefaults(parentBot, false)
 	if l.chatDraft.ChatID != "" && (l.chatDraft.TriggerPolicy == lark.TriggerAllowlist || l.chatDraft.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist) {
 		a.loadLarkChatSenders(botID, l.chatDraft.ChatID)
 	}
@@ -806,7 +820,7 @@ func (a *app) larkBotEditor() {
 			a.larkWorkspaceRow("lark-f-ws", false, &d.WorkspaceID, a.lark.botWSPicking, a.lark.botWSErr, func() {
 				a.pickLarkWorkspaceFolder(m, larkPickBot)
 			})
-			a.larkRoleRow("lark-f-roleid", false, &d.TargetBotID)
+			a.larkRoleRow("lark-f-roleid", false, true, &d.TargetBotID)
 			if d.TargetBotID != "" {
 				mutedText(m.LarkRoleManagedHint())
 			} else {
@@ -887,6 +901,10 @@ func (a *app) larkBotEditor() {
 				a.lark.botAllowInput = ""
 				out := *d
 				out.AllowedUsers = append([]string(nil), d.AllowedUsers...)
+				if out.IsUserMode() && out.TargetBotID != "" {
+					// 个人分身连接层不承接默认单聊：清空连接级角色，存量未指定角色的子会话由服务端 larkBotSave 原子下沉。
+					out.TargetBotID = ""
+				}
 				if !a.lark.botModelDirty && !a.lark.botEffortDirty {
 					out.Model, out.Effort = a.lark.botOrigModel, a.lark.botOrigEffort
 				} else {
@@ -1038,7 +1056,21 @@ func (a *app) larkChatEditorBody() {
 						} else {
 							pressable(compactButton(name)).Key("rw-lapp-" + bot.ID).OnClick(func() {
 								l.chatBotID = bot.ID
+								l.chatListBotID = ""
+								l.chatList = nil
 								l.chatListLoaded = false
+								l.chatListHasMore = false
+								l.chatListErr = ""
+								l.chatSearch = ""
+								l.chatTypeFilter = 0
+								a.resetLarkChatSenders()
+								// 切换目标飞书连接时清空上一个连接的已选会话与类型，防止把私聊或另一应用的群串绑过来。
+								d.ChatID = ""
+								d.ChatType = ""
+								if l.chatNameAuto {
+									d.Name = ""
+								}
+								a.applyLarkChatParentDefaults(bot, true)
 								a.loadLarkBotChats(bot.ID)
 								a.markDirty()
 							})
@@ -1229,8 +1261,9 @@ func (a *app) larkChatEditorBody() {
 				a.markDirty()
 			})
 
-			// 3. 绑定接待机器人（显式选择具体全局角色或未绑定）
-			a.larkRoleRow("lark-cf-roleid", false, &d.TargetBotID)
+			// 3. 绑定接待机器人（普通应用若已绑默认单聊角色则后端空串会继承，不展示会静默回弹的「未绑定」项）
+			allowNoneRole := parentBot.IsUserMode() || parentBot.TargetBotID == ""
+			a.larkRoleRow("lark-cf-roleid", false, allowNoneRole, &d.TargetBotID)
 
 			// 4. 工作区（显式选择工作区，不含黑盒继承默认）
 			a.larkWorkspaceRow("lark-cf-ws", false, &d.WorkspaceID, l.chatWSPicking, l.chatWSErr, func() {
@@ -1259,11 +1292,23 @@ func (a *app) larkChatEditorBody() {
 							switch nmIdx {
 							case 1:
 								d.NoMention, d.NoMentionPolicy = true, lark.NoMentionAll
+								if !l.chatCtxUserSet {
+									zero := 0
+									d.GroupContextCount = &zero
+								}
 							case 2:
 								d.NoMention, d.NoMentionPolicy = true, lark.NoMentionAllowlist
+								if !l.chatCtxUserSet {
+									n := parentBot.GroupContextCount
+									d.GroupContextCount = &n
+								}
 								ensureChatSenders()
 							default:
 								d.NoMention, d.NoMentionPolicy = false, lark.NoMentionOff
+								if !l.chatCtxUserSet {
+									n := parentBot.GroupContextCount
+									d.GroupContextCount = &n
+								}
 							}
 							a.markDirty()
 						})
@@ -1336,10 +1381,11 @@ func (a *app) larkChatEditorBody() {
 						m.LarkGroupContextOff(), m.LarkGroupContextCount(10), m.LarkGroupContextCount(20), m.LarkGroupContextCount(30)).OnChange(func() {
 						n := ctxCounts[ctxIdx]
 						d.GroupContextCount = &n
+						l.chatCtxUserSet = true
 						a.markDirty()
 					})
 				})
-				if !parentBot.IsUserMode() && d.EffectiveNoMentionPolicy() == lark.NoMentionAll && d.GroupContextCount == nil {
+				if !parentBot.IsUserMode() && d.EffectiveNoMentionPolicy() == lark.NoMentionAll && !l.chatCtxUserSet && effCtx == 0 {
 					mutedText(m.LarkChatGroupContextNoMentionHint())
 				}
 			})
@@ -1414,9 +1460,15 @@ func (a *app) larkChatEditorBody() {
 		})
 	})
 
-	// 底部固定操作栏
-	canSave := strings.TrimSpace(d.ChatID) != "" && !l.saving && !l.chatWSPicking
-	dialogFooter(m.LarkCancel(), func() { a.closeLarkChatEditor(); a.markDirty() }, func() {
+	// 底部固定操作栏（保存或选文件夹期间禁止误关，与 Esc/遮罩守卫一致）
+	busy := l.saving || l.chatWSPicking
+	canSave := strings.TrimSpace(d.ChatID) != "" && !busy
+	cancelLabel := m.LarkCancel()
+	var onCancel func()
+	if !busy {
+		onCancel = func() { a.closeLarkChatEditor(); a.markDirty() }
+	}
+	dialogFooter(cancelLabel, onCancel, func() {
 		btn := accentButton(m.LarkSave())
 		if !canSave {
 			btn.Style(style.Opacity(0.45))
@@ -1471,7 +1523,7 @@ func (a *app) findGlobalRole(id string) *store.Bot {
 	return nil
 }
 
-func (a *app) larkRoleRow(key string, allowInherit bool, roleID *string) {
+func (a *app) larkRoleRow(key string, allowInherit, allowNone bool, roleID *string) {
 	m := L()
 	firstLabel := m.LarkRoleUnbound()
 	if allowInherit {
@@ -1481,7 +1533,7 @@ func (a *app) larkRoleRow(key string, allowInherit bool, roleID *string) {
 		a.roleSelectButton(roleSelectOpts{
 			key:       key,
 			curBotID:  *roleID,
-			allowNone: true,
+			allowNone: allowNone,
 			noneLabel: firstLabel,
 			onSelect: func(id string) {
 				*roleID = id

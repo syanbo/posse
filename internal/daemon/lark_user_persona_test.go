@@ -273,7 +273,27 @@ func TestDaemonUserPersonaP2PDoesNotReuseOwnerBotChat(t *testing.T) {
 	d.lark.mu.Lock()
 	d.lark.gw = gw
 	d.lark.mu.Unlock()
-	gw.Reload(lark.Config{SchemaVersion: lark.CurrentSchemaVersion, OwnerOpenID: "ou_owner", Bots: []lark.BotConfig{bot}})
+	// 故意将全局 OwnerOpenID 设为同事账号 ou_wang，模拟多 profile 场景（P1-1）：
+	// 个人飞书分身仍必须强制 isOwner=false，绝不提权或触发桌面轮次向同事私聊回写。
+	gw.Reload(lark.Config{SchemaVersion: lark.CurrentSchemaVersion, OwnerOpenID: "ou_wang", Bots: []lark.BotConfig{bot}})
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{
+		SchemaVersion: lark.CurrentSchemaVersion,
+		OwnerOpenID:   "ou_wang",
+		Bots:          []lark.BotConfig{bot},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 验证 P1-2：即使个人连接在配置中残留 TargetBotID，roleChatList 也不得将其暴露为角色的飞书单聊绑定
+	listRes, err := d.roleChatList(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("roleChatList failed: %v", err)
+	}
+	for _, it := range listRes.(map[string]any)["items"].([]roleChatItem) {
+		if it.Bot.ID == role.ID && it.LarkDMAppID != "" {
+			t.Fatalf("IdentityUser bot must not appear as role LarkDMAppID, got %q", it.LarkDMAppID)
+		}
+	}
 
 	ctx := context.Background()
 	if err := gw.PollUserBotOnce(ctx, bot, "ou_owner"); err != nil {
@@ -298,6 +318,10 @@ func TestDaemonUserPersonaP2PDoesNotReuseOwnerBotChat(t *testing.T) {
 	if binding.ChatType != "p2p" || binding.IsOwner {
 		t.Fatalf("unexpected colleague p2p binding metadata: chatType=%q isOwner=%v", binding.ChatType, binding.IsOwner)
 	}
+	// 验证 P1-1：桌面端在该讨论发起的无 exec 卡普通轮次，SyncTarget 必须拒绝回写到同事私聊
+	if _, _, _, ok := (larkHost{d: d}).SyncTarget(binding.DiscussionKey, "exec_desktop_only", false); ok {
+		t.Fatalf("desktop execution without lark exec card must NOT sync to colleague p2p chat")
+	}
 	disc, err := d.store.Discussion(binding.DiscussionKey)
 	if err != nil || disc.Title != "同事小王" {
 		t.Fatalf("expected colleague DM discussion titled 同事小王, got %+v (%v)", disc, err)
@@ -319,5 +343,83 @@ func TestDaemonUserPersonaP2PDoesNotReuseOwnerBotChat(t *testing.T) {
 	}
 	if len(uc.sentReplies) != 1 || uc.sentReplies[0] != "om_dm_ask=>🤖：刚更新了 你拉下最新分支看" {
 		t.Fatalf("unexpected sent replies: %+v", uc.sentReplies)
+	}
+}
+
+// TestLarkBotSaveUserModePushesDownRoleWithPreserveChats 验证 preserveChats=true 下切入个人分身清空连接级角色时，
+// 服务端原子将原连接默认角色下沉至空角色子会话，且不篡改已显式指定角色的子会话。
+func TestLarkBotSaveUserModePushesDownRoleWithPreserveChats(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	roleA, err := d.store.SaveBot(store.Bot{
+		Name:               "Default Role A",
+		Agent:              "claude",
+		Permission:         store.BotPermAsk,
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roleB, err := d.store.SaveBot(store.Bot{
+		Name:               "Custom Role B",
+		Agent:              "claude",
+		Permission:         store.BotPermAsk,
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := lark.NormalizeBot(lark.BotConfig{
+		ID:          "lbot_pushdown",
+		Name:        "App To User",
+		Profile:     "p_pd",
+		Enabled:     true,
+		TargetBotID: roleA.ID,
+		WorkspaceID: w.ID,
+		Chats: []lark.ChatOverride{
+			{ChatID: "oc_inherited", Name: "继承群"},
+			{ChatID: "oc_explicit", Name: "自定义群", TargetBotID: roleB.ID},
+		},
+	})
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{
+		SchemaVersion: lark.CurrentSchemaVersion,
+		OwnerOpenID:   "ou_owner",
+		Bots:          []lark.BotConfig{initial},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟桌面端 saveLarkBot（preserveChats=true，Chats 未回传）将连接切为个人分身并清空连接级 TargetBotID
+	req, _ := json.Marshal(map[string]any{
+		"preserveChats": true,
+		"bot": lark.BotConfig{
+			ID:           initial.ID,
+			Name:         initial.Name,
+			Profile:      initial.Profile,
+			Enabled:      true,
+			IdentityMode: lark.IdentityUser,
+			TargetBotID:  "",
+			WorkspaceID:  w.ID,
+		},
+	})
+	res, err := d.larkBotSave(context.Background(), req)
+	if err != nil {
+		t.Fatalf("larkBotSave failed: %v", err)
+	}
+	saved := res.(lark.BotConfig)
+	if !saved.IsUserMode() || saved.TargetBotID != "" {
+		t.Fatalf("expected user-mode bot with cleared TargetBotID, got mode=%q target=%q", saved.IdentityMode, saved.TargetBotID)
+	}
+	if len(saved.Chats) != 2 {
+		t.Fatalf("expected 2 preserved chats, got %+v", saved.Chats)
+	}
+	byID := map[string]lark.ChatOverride{}
+	for _, ch := range saved.Chats {
+		byID[ch.ChatID] = ch
+	}
+	if byID["oc_inherited"].TargetBotID != roleA.ID {
+		t.Fatalf("expected oc_inherited to receive pushed-down roleA %q, got %q", roleA.ID, byID["oc_inherited"].TargetBotID)
+	}
+	if byID["oc_explicit"].TargetBotID != roleB.ID {
+		t.Fatalf("expected oc_explicit to keep explicit roleB %q, got %q", roleB.ID, byID["oc_explicit"].TargetBotID)
 	}
 }

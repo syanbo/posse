@@ -580,7 +580,8 @@ func TestUserPersonaDesignatedP2PColleagueChat(t *testing.T) {
 		"ok": true,
 		"data": {
 			"chats": [
-				{"chat_id":"oc_dm_user","name":"同事小王","chat_mode":"p2p","chat_status":"normal","p2p_target_type":"user","p2p_target_id":"ou_wang"},
+				{"chat_id":"oc_dm_user","name":"同事小王","chat_mode":"p2p","chat_status":"normal","external":false,"p2p_target_type":"user","p2p_target_id":"ou_wang"},
+				{"chat_id":"oc_dm_ext","name":"外部联系人","chat_mode":"p2p","chat_status":"normal","external":true,"p2p_target_type":"user","p2p_target_id":"ou_ext"},
 				{"chat_id":"oc_dm_bot","name":"飞书机器人","chat_mode":"p2p","chat_status":"normal","p2p_target_type":"bot","p2p_target_id":"cli_bot"},
 				{"chat_id":"oc_grp_dead","name":"旧群","chat_mode":"group","chat_status":"dissolved"},
 				{"chat_id":"oc_grp_ok","name":"研发群","chat_mode":"group","chat_status":"normal"}
@@ -608,6 +609,12 @@ func TestUserPersonaDesignatedP2PColleagueChat(t *testing.T) {
 	}
 	if err := ValidateChatOverride(ChatOverride{ChatID: "oc_dm_user", ChatType: "p2p"}); err != nil {
 		t.Fatalf("expected p2p chatType valid: %v", err)
+	}
+	if err := ValidateEffectiveBot(BotConfig{
+		Profile: "p_bot",
+		Chats:   []ChatOverride{{ChatID: "oc_dm_user", ChatType: "p2p"}},
+	}); err == nil {
+		t.Fatalf("expected bot-mode p2p chat binding to be rejected")
 	}
 
 	// 3. 指定联系人私聊：同事不 @我 也直接触发、不走静默分流、产出草稿且真人手打自动作废

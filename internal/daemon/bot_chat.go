@@ -92,7 +92,7 @@ func (d *Daemon) roleChatList(ctx context.Context, _ json.RawMessage) (any, erro
 			}
 		}
 		for _, app := range cfg.Bots {
-			if app.TargetBotID == r.ID {
+			if !app.IsUserMode() && app.TargetBotID == r.ID {
 				if it.LarkDMAppID == "" {
 					it.LarkDMAppID = app.ID
 					it.LarkDMAppName = cmpOr(app.Name, app.Profile)

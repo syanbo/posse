@@ -207,6 +207,84 @@ func TestLarkChatEditorGroupContext(t *testing.T) {
 	}
 }
 
+func TestLarkChatEditorDialogSwitchConnectionAndCancelGuard(t *testing.T) {
+	a := previewApp(t)
+	a.roles.loaded = true
+	a.roles.list = []store.Bot{{ID: "role_1", Name: "Reviewer", Agent: "claude", DefaultWorkspaceID: "w1"}}
+	a.openRolesWindowToRole("role_1")
+	a.lark.loaded = true
+	a.lark.bots = []lark.BotConfig{
+		{
+			ID:           "lbot_user",
+			Name:         "个人号",
+			Profile:      "p_user",
+			Enabled:      true,
+			IdentityMode: lark.IdentityUser,
+		},
+		{
+			ID:                "lbot_app",
+			Name:              "应用号",
+			Profile:           "p_app",
+			Enabled:           true,
+			WorkspaceID:       "w1",
+			TargetBotID:       "role_1",
+			TriggerPolicy:     lark.TriggerGroup,
+			GroupContextCount: 20,
+		},
+	}
+	a.openLarkChatEditor("lbot_user", lark.ChatOverride{TargetBotID: "role_1"}, true)
+	a.lark.chatList = []lark.ChatInfo{{ChatID: "oc_dm_peer", ChatType: "p2p", Name: "同事小王"}}
+	a.lark.chatListLoaded = true
+	a.lark.chatDraft.ChatID = "oc_dm_peer"
+	a.lark.chatDraft.ChatType = "p2p"
+	a.lark.chatDraft.Name = "同事小王"
+	a.lark.chatSearch = "小王"
+
+	tt := newRolesPreviewTesterSize(a, true, rolesWindowWidth, 1080)
+	// P1-3：在弹窗内切换目标飞书连接，必须清空上一个连接的私聊 ID/类型/列表并展开新连接默认值
+	if err := tt.Click("应用号"); err != nil {
+		t.Fatalf("click switch connection: %v", err)
+	}
+	tt.Frame()
+	if a.lark.chatBotID != "lbot_app" {
+		t.Fatalf("chatBotID = %q, want lbot_app", a.lark.chatBotID)
+	}
+	if a.lark.chatDraft.ChatID != "" || a.lark.chatDraft.ChatType != "" || a.lark.chatDraft.Name != "" {
+		t.Fatalf("switching connection must clear previous chat selection: %+v", a.lark.chatDraft)
+	}
+	if len(a.lark.chatList) != 0 || a.lark.chatSearch != "" {
+		t.Fatalf("switching connection must reset chatList and chatSearch")
+	}
+	if a.lark.chatDraft.GroupContextCount == nil || *a.lark.chatDraft.GroupContextCount != 20 {
+		t.Fatalf("switching to lbot_app should apply its GroupContextCount=20, got %v", a.lark.chatDraft.GroupContextCount)
+	}
+	if a.lark.chatDraft.TriggerPolicy != lark.TriggerGroup {
+		t.Fatalf("switching to lbot_app should apply its TriggerPolicy=group, got %q", a.lark.chatDraft.TriggerPolicy)
+	}
+
+	// P2-2：切到「全部可触发者（NoMentionAll）」时在用户未手动设置上下文前自动归零并显示提示
+	if err := tt.Click("全部可触发者"); err != nil {
+		t.Fatalf("click NoMentionAll: %v", err)
+	}
+	tt.Frame()
+	if a.lark.chatDraft.GroupContextCount == nil || *a.lark.chatDraft.GroupContextCount != 0 {
+		t.Fatalf("NoMentionAll should auto-zero GroupContextCount, got %v", a.lark.chatDraft.GroupContextCount)
+	}
+	if !tt.HasText("全群免 @ 默认自动跳过拉取群聊近期上下文") {
+		t.Fatal("expected auto-skip group context hint in real openLarkChatEditor path")
+	}
+
+	// P2-1：保存进行中点击「取消」不得关闭弹窗
+	a.lark.saving = true
+	a.markDirty()
+	tt.Frame()
+	_ = tt.Click("取消")
+	tt.Frame()
+	if !a.lark.chatEditing {
+		t.Fatal("cancel button must not close dialog while saving")
+	}
+}
+
 func TestLarkChatEditorNarrowWindowNoOverflow(t *testing.T) {
 	for _, tc := range []struct {
 		locale string

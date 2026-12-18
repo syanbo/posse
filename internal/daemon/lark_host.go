@@ -181,6 +181,10 @@ func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
 }
 
 func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHint string, isOwner bool) (store.LarkBinding, error) {
+	if bot.IsUserMode() {
+		// 个人飞书分身面向外部同事，纵深强制 isOwner=false，杜绝多 Profile 场景误提权或触发 p2p 双向桌面回写。
+		isOwner = false
+	}
 	effBot, boundRole := h.d.resolveBotRole(bot)
 	fixedDiscKey := strings.TrimSpace(effBot.DiscussionKey)
 	ownerDM := !bot.IsUserMode() && chatType == "p2p" && isOwner && boundRole != nil

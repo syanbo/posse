@@ -128,10 +128,20 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 			prevBot = lark.CloneBot(cfg.Bots[i])
 			prevIdx = i
 			if p.PreserveChats {
-				bot.Chats = prevBot.Chats
+				bot.Chats = lark.CloneBot(prevBot).Chats
 			}
 			break
 		}
+	}
+	if prevIdx >= 0 && bot.IsUserMode() && bot.TargetBotID == "" && prevBot.TargetBotID != "" {
+		// 切入或保存个人分身清空连接级默认角色时，在服务端将原继承角色下沉至未显式指定角色的子会话，兼容 preserveChats=true/false。
+		chats := append([]lark.ChatOverride(nil), bot.Chats...)
+		for i := range chats {
+			if chats[i].TargetBotID == "" {
+				chats[i].TargetBotID = prevBot.TargetBotID
+			}
+		}
+		bot.Chats = chats
 	}
 	if err := d.validateEffectiveLarkBot(bot); err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
