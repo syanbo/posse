@@ -10,8 +10,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
+
+// Posse: 多架构并发打包 DMG 时串行化 hdiutil 挂载/转换段，避免同名卷标同时挂载引发 DiskArbitration 争用，
+// 同时保持耗时的 notarizeApp 与 notarize(dmg) 完全并发。
+var dmgMu sync.Mutex
 
 // finderHasCustomIcon is the Finder flag of folders with a custom icon.
 const finderHasCustomIcon = 0x0400
@@ -36,15 +41,8 @@ func dmgFileName(c *Config, goarch string) string {
 // needed.
 func buildDMG(c *Config, app, dir, goarch string, opts buildOptions) (_ string, err error) {
 	notary := c.MacOS.Notarize != nil && !opts.skipNotarize
-	// The app is notarized and stapled before it is copied into the image,
-	// so that the copy users drag to /Applications has its ticket, which
-	// Gatekeeper reads when it cannot ask Apple. Updates install the same
-	// stapled app.
-	if notary {
-		if err := notarizeApp(c.MacOS.Notarize, app); err != nil {
-			return "", err
-		}
-	}
+	// Posse: 合并为单次 DMG 公证（Apple 会递归公证包内 Posse.app 并签发两者票据），
+	// 公证完成后同时为 .dmg 与外侧 Posse.app 装订票据，供 .tar.gz 自动更新使用；若装订失败再回退独立公证 .app。
 	file := dmgFileName(c, goarch)
 	t := con.start("Creating " + file)
 	defer func() { t.end(err, "Created "+file) }()
@@ -85,48 +83,52 @@ func buildDMG(c *Config, app, dir, goarch string, opts buildOptions) (_ string, 
 		}
 	}
 	rw := filepath.Join(work, "rw.dmg")
-	if err := createDMG(c.MacOS.DMGTitle, src, rw); err != nil {
-		return "", err
-	}
-
-	// The writable image is mounted under /tmp, as create-dmg does with
-	// -mountrandom /tmp, not next to it: macOS writes a .fseventsd folder
-	// into volumes mounted under /Users, as in a project's build folder,
-	// a moment after they are mounted, after it would be removed, and the
-	// image would keep it (#3070). Not under $TMPDIR, which can be set
-	// to a folder in /Users.
-	mnt, err := os.MkdirTemp("/tmp", "mygo-dmg-")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(mnt)
-	disk, err := hdiutilAttachRetrying("-readwrite", "-noverify", "-noautoopen", "-nobrowse", "-mountpoint", mnt, rw)
-	if err != nil {
-		return "", err
-	}
-	attached := true
-	defer func() {
-		if attached {
-			_ = exec.Command("hdiutil", "detach", "-force", disk).Run()
-		}
-	}()
-	if hasIcon {
-		if err := setFinderFlags(mnt, finderHasCustomIcon); err != nil {
-			return "", err
-		}
-	}
-	// Created by macOS while the image is mounted.
-	_ = os.RemoveAll(filepath.Join(mnt, ".fseventsd"))
-	_ = os.RemoveAll(filepath.Join(mnt, ".Trashes"))
-	if err := hdiutilRetrying("detach", disk); err != nil {
-		return "", err
-	}
-	attached = false
-
-	// LZMA gives the smallest images; it needs macOS 10.15, below the
-	// minimum MyGo supports.
 	dmg := filepath.Join(dir, file)
-	if err := convertDMG(rw, dmg); err != nil {
+	if err := func() error {
+		dmgMu.Lock()
+		defer dmgMu.Unlock()
+		if err := createDMG(c.MacOS.DMGTitle, src, rw); err != nil {
+			return err
+		}
+
+		// The writable image is mounted under /tmp, as create-dmg does with
+		// -mountrandom /tmp, not next to it: macOS writes a .fseventsd folder
+		// into volumes mounted under /Users, as in a project's build folder,
+		// a moment after they are mounted, after it would be removed, and the
+		// image would keep it (#3070). Not under $TMPDIR, which can be set
+		// to a folder in /Users.
+		mnt, err := os.MkdirTemp("/tmp", "mygo-dmg-")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(mnt)
+		disk, err := hdiutilAttachRetrying("-readwrite", "-noverify", "-noautoopen", "-nobrowse", "-mountpoint", mnt, rw)
+		if err != nil {
+			return err
+		}
+		attached := true
+		defer func() {
+			if attached {
+				_ = exec.Command("hdiutil", "detach", "-force", disk).Run()
+			}
+		}()
+		if hasIcon {
+			if err := setFinderFlags(mnt, finderHasCustomIcon); err != nil {
+				return err
+			}
+		}
+		// Created by macOS while the image is mounted.
+		_ = os.RemoveAll(filepath.Join(mnt, ".fseventsd"))
+		_ = os.RemoveAll(filepath.Join(mnt, ".Trashes"))
+		if err := hdiutilRetrying("detach", disk); err != nil {
+			return err
+		}
+		attached = false
+
+		// LZMA gives the smallest images; it needs macOS 10.15, below the
+		// minimum MyGo supports.
+		return convertDMG(rw, dmg)
+	}(); err != nil {
 		return "", err
 	}
 	if opts.sign != "-" {
@@ -138,6 +140,9 @@ func buildDMG(c *Config, app, dir, goarch string, opts buildOptions) (_ string, 
 	t.done("Created " + file)
 	if notary {
 		if err := notarize(c.MacOS.Notarize, dmg); err != nil {
+			return "", err
+		}
+		if err := stapleAppAfterDMGNotary(c.MacOS.Notarize, app); err != nil {
 			return "", err
 		}
 	}
@@ -203,6 +208,8 @@ func hdiutilCreateArgs(fs, volume, src, out string) []string {
 // volume but could not eject the disk, when its mount point is gone.
 func hdiutilAttach(args ...string) (string, error) {
 	cmd := exec.Command("hdiutil", append([]string{"attach"}, args...)...)
+	// Posse: 固定英文 locale，确保重试逻辑能稳定识别系统错误信息。
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
 	var errOut strings.Builder
 	cmd.Stderr = &errOut
 	out, err := cmd.Output()
@@ -262,6 +269,17 @@ func attachedDisk(out string) (string, error) {
 	return "", errors.New("no device attached")
 }
 
+// Posse: 固定英文 locale，防止中文 macOS 下 hdiutil 输出「资源忙」绕过 Resource busy 重试判断。
+func hdiutilCommand(args ...string) error {
+	cmd := exec.Command("hdiutil", args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("hdiutil %s: %v\n%s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // hdiutilRetrying runs hdiutil, again while it fails with "Resource busy",
 // which hdiutil reports when a service such as Spotlight or an antivirus
 // holds an image, a file it reads or a volume it detaches: it waits 2, 4, 8
@@ -270,7 +288,7 @@ func attachedDisk(out string) (string, error) {
 func hdiutilRetrying(args ...string) error {
 	var first, err error
 	for i := range 5 {
-		if err = command("hdiutil", args...); err == nil {
+		if err = hdiutilCommand(args...); err == nil {
 			return nil
 		}
 		if first == nil {
@@ -290,12 +308,28 @@ func hdiutilRetrying(args ...string) error {
 }
 
 // hdiutilBusy reports whether hdiutil failed because a resource was busy.
+// Posse: 兼容中文 macOS 偶发忽略 LC_ALL=C 时输出的「资源忙」。
 func hdiutilBusy(err error) bool {
-	return strings.Contains(err.Error(), "Resource busy")
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "Resource busy") || strings.Contains(s, "资源忙")
 }
 
 // Require the domain and code in the same error record, with a complete code.
 var stapleNetworkLost = regexp.MustCompile(`\bError Domain=NSURLErrorDomain[ \t]+Code=-1005(?:[^0-9A-Za-z_.+-]|$)`)
+
+// Posse: DMG 公证刚 Accepted 后，包内 .app 票据在 CloudKit 同步偶有 1-2 秒延迟（exit status 65 / does not exist）。
+func stapleRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return stapleNetworkLost.MatchString(s) ||
+		strings.Contains(s, "status 65") ||
+		strings.Contains(s, "does not exist")
+}
 
 // stapleRetrying retries only a lost connection while retrieving Apple's ticket.
 func stapleRetrying(path string) error {
@@ -309,12 +343,28 @@ func stapleRetryingWith(path string, run func(string, ...string) error, sleep fu
 		if err == nil {
 			return nil
 		}
-		if i == 4 || !stapleNetworkLost.MatchString(err.Error()) {
+		if i == 4 || !stapleRetryable(err) {
 			return err
 		}
 		sleep(time.Duration(2<<i) * time.Second)
 	}
 	return err
+}
+
+// Posse: 单次 DMG 公证后直接对同 CDHash 的外侧 Posse.app 装订票据；若异常失败则回退单独公证 Posse.app。
+func stapleAppAfterDMGNotary(n *Notarize, app string) error {
+	return stapleAppAfterDMGNotaryWith(app, stapleRetrying, func(p string) error {
+		return notarizeApp(n, p)
+	})
+}
+
+func stapleAppAfterDMGNotaryWith(app string, stapleFn, fallbackNotarize func(string) error) error {
+	if err := stapleFn(app); err == nil {
+		return nil
+	} else {
+		warnf("Stapling %s after DMG notarization failed (%v); falling back to standalone app notarization", filepath.Base(app), err)
+	}
+	return fallbackNotarize(app)
 }
 
 // setFinderFlags sets the Finder flags of a file or folder, which are

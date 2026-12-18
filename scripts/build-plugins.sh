@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 构建官方插件产物（posse.ios / posse.android）：
-#   scripts/build-plugins.sh [--dev-link <posse-home>] [--arch arm64|amd64] [--sign <identity>] [--notarize <profile>] [--release <out-dir>]
+#   scripts/build-plugins.sh [--dev-link <posse-home>] [--arch arm64|amd64] [--sign <identity>] [--notarize <profile>] [--release <out-dir>] [--only <posse.ios|posse.android>]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,6 +16,7 @@ RELEASE_DIR=""
 NOTARIZE_PROFILE=""
 SIGN_ID="${POSSE_SIGN_IDENTITY:-}"
 OUT_BASE="$ROOT/build/plugins/darwin-$ARCH"
+ONLY_IDS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -24,7 +25,20 @@ while [[ $# -gt 0 ]]; do
     --sign)     SIGN_ID="$2"; shift 2 ;;
     --notarize) NOTARIZE_PROFILE="$2"; shift 2 ;;
     --release)  RELEASE_DIR="$2"; shift 2 ;;
+    --only)     ONLY_IDS+=("$2"); shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [[ ${#ONLY_IDS[@]} -eq 0 ]]; then
+  SELECTED_IDS=(posse.ios posse.android)
+else
+  SELECTED_IDS=("${ONLY_IDS[@]}")
+fi
+for id in "${SELECTED_IDS[@]}"; do
+  case "$id" in
+    posse.ios|posse.android) ;;
+    *) echo "unknown plugin id: $id" >&2; exit 2 ;;
   esac
 done
 
@@ -123,15 +137,29 @@ build_android() {
   echo "built posse.android -> $dir"
 }
 
-build_ios
-build_android
+build_pids=()
+for id in "${SELECTED_IDS[@]}"; do
+  case "$id" in
+    posse.ios)     build_ios & build_pids+=($!) ;;
+    posse.android) build_android & build_pids+=($!) ;;
+  esac
+done
+build_failed=0
+for pid in "${build_pids[@]}"; do
+  if ! wait "$pid"; then
+    build_failed=1
+  fi
+done
+if [[ "$build_failed" -ne 0 ]]; then
+  exit 1
+fi
 
 if [[ -n "$DEV_LINK_HOME" ]]; then
   pdir="$DEV_LINK_HOME/plugins"
   mkdir -p "$pdir"
   # 复制到 $DEV_LINK_HOME/plugins 而非软链回仓库（仓库可能在 ~/Desktop 等受保护目录下），
   # 且用隐藏暂存目录原子替换，避免覆盖运行中二进制或被插件扫描器读到半成品。
-  for id in posse.ios posse.android; do
+  for id in "${SELECTED_IDS[@]}"; do
     dest="$pdir/$id"
     stage="$pdir/.staging-$id"
     backup="$pdir/.backup-$id"
@@ -149,22 +177,38 @@ if [[ -n "$DEV_LINK_HOME" ]]; then
   echo "installed official dev plugins into $pdir"
 fi
 
+package_plugin() {
+  local id="$1"
+  local archive="$RELEASE_DIR/${id}-darwin-${ARCH}.zip"
+  rm -f "$archive"
+  (cd "$OUT_BASE" && ditto -c -k --sequesterRsrc --keepParent "$id" "$archive")
+  if [[ -n "$NOTARIZE_PROFILE" ]]; then
+    xcrun notarytool submit "$archive" --keychain-profile "$NOTARIZE_PROFILE" --wait
+    for app_bundle in "$OUT_BASE/$id/bin/"*.app; do
+      [[ -d "$app_bundle" ]] && xcrun stapler staple "$app_bundle"
+    done
+    rm -f "$archive"
+    (cd "$OUT_BASE" && ditto -c -k --sequesterRsrc --keepParent "$id" "$archive")
+  fi
+  shasum -a 256 "$archive" > "${archive}.sha256"
+  echo "packaged $archive"
+}
+
 if [[ -n "$RELEASE_DIR" ]]; then
   mkdir -p "$RELEASE_DIR"
   RELEASE_DIR="$(cd "$RELEASE_DIR" && pwd)"
-  for id in posse.ios posse.android; do
-    archive="$RELEASE_DIR/${id}-darwin-${ARCH}.zip"
-    rm -f "$archive"
-    (cd "$OUT_BASE" && ditto -c -k --sequesterRsrc --keepParent "$id" "$archive")
-    if [[ -n "$NOTARIZE_PROFILE" ]]; then
-      xcrun notarytool submit "$archive" --keychain-profile "$NOTARIZE_PROFILE" --wait
-      for app_bundle in "$OUT_BASE/$id/bin/"*.app; do
-        [[ -d "$app_bundle" ]] && xcrun stapler staple "$app_bundle"
-      done
-      rm -f "$archive"
-      (cd "$OUT_BASE" && ditto -c -k --sequesterRsrc --keepParent "$id" "$archive")
-    fi
-    shasum -a 256 "$archive" > "${archive}.sha256"
-    echo "packaged $archive"
+  pkg_pids=()
+  for id in "${SELECTED_IDS[@]}"; do
+    package_plugin "$id" &
+    pkg_pids+=($!)
   done
+  pkg_failed=0
+  for pid in "${pkg_pids[@]}"; do
+    if ! wait "$pid"; then
+      pkg_failed=1
+    fi
+  done
+  if [[ "$pkg_failed" -ne 0 ]]; then
+    exit 1
+  fi
 fi

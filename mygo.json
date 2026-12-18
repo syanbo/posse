@@ -14,7 +14,8 @@
   },
   "updates": {
     "publicKey": "XyNlKbJMuyckf118edk00zLSKEVR3mJWJAXEHNa34p8=",
-    "url": "https://posse.shaoyan.uk"
+    "url": "https://posse.shaoyan.uk",
+    "deltas": 1
   },
   "macos": {
     "minimumSystemVersion": "13.0",

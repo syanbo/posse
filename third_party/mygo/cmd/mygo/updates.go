@@ -15,10 +15,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	stdpath "path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/internal/update"
@@ -485,30 +487,133 @@ func writeDeltas(c *Config, key *signingKeys, stage, target string, entries []st
 		newDir, newEntries = filepath.Join(stage, entries[0]), nil
 	}
 	get := c.archiveGetter()
-	var files []string
+	pub := key.ed25519.Public().(ed25519.PublicKey)
+	type deltaResult struct {
+		base   update.Archive
+		name   string
+		path   string
+		delta  update.Delta
+		cached bool
+		skip   string
+		err    error
+	}
+	// Posse: 同架构多版本增量并发生成，并优先复用经大小与 Ed25519 验签的本地历史归档。
+	results := make([]deltaResult, len(bases))
+	var wg sync.WaitGroup
 	for i, base := range bases {
 		name := c.slug() + "-" + base.Version + "-to-" + c.Version + "-" + target + ".delta"
 		path, inside := deltaPath(stage, name)
 		if !inside {
-			warnf("No delta update from %s for %s: its delta path escapes the staging directory", base.Version, target)
+			results[i] = deltaResult{base: base, skip: "its delta path escapes the staging directory"}
 			continue
 		}
-		d, err := writeDelta(get, key, base, filepath.Join(work, strconv.Itoa(i)), path, update.File{App: c.Identifier, Target: target, Version: c.Version}, newDir, newEntries)
+		results[i] = deltaResult{base: base, name: name, path: path}
+		wg.Add(1)
+		go func(idx int, b update.Archive, outPath string) {
+			defer wg.Done()
+			localArchive := findVerifiedLocalArchive(c, target, b, pub)
+			d, err := writeDelta(get, key, b, localArchive, filepath.Join(work, strconv.Itoa(idx)), outPath, update.File{App: c.Identifier, Target: target, Version: c.Version}, newDir, newEntries)
+			results[idx].delta = d
+			results[idx].cached = localArchive != ""
+			results[idx].err = err
+		}(i, base, path)
+	}
+	wg.Wait()
+
+	var files []string
+	for _, r := range results {
 		switch {
-		case err != nil:
-			warnf("No delta update from %s for %s: %v", base.Version, target, err)
+		case r.skip != "":
+			warnf("No delta update from %s for %s: %s", r.base.Version, target, r.skip)
 			continue
-		case d.Size >= m.Size:
-			os.Remove(path)
-			logf("No delta update from %s for %s: it is not smaller than the archive", base.Version, target)
+		case r.err != nil:
+			warnf("No delta update from %s for %s: %v", r.base.Version, target, r.err)
+			continue
+		case r.delta.Size >= m.Size:
+			os.Remove(r.path)
+			logf("No delta update from %s for %s: it is not smaller than the archive", r.base.Version, target)
 			continue
 		}
-		d.URL = c.updateFile(name, false)
-		m.Deltas = append(m.Deltas, d)
-		files = append(files, path)
-		logf("Made the delta update from %s for %s: %s, instead of %s", base.Version, target, formatSize(d.Size), formatSize(m.Size))
+		r.delta.URL = c.updateFile(r.name, false)
+		m.Deltas = append(m.Deltas, r.delta)
+		files = append(files, r.path)
+		if r.cached {
+			logf("Made the delta update from %s for %s: %s, instead of %s (cached)", r.base.Version, target, formatSize(r.delta.Size), formatSize(m.Size))
+		} else {
+			logf("Made the delta update from %s for %s: %s, instead of %s", r.base.Version, target, formatSize(r.delta.Size), formatSize(m.Size))
+		}
 	}
 	return files, nil
+}
+
+// Posse: 查找本地同级发布目录（如 build/release/<ver>/<target>/）或 MYGO_DELTA_CACHE_DIR 中的历史归档，
+// 仅在字节数与 Ed25519 签名全部匹配时返回命中路径，防目录穿越与篡改。
+func findVerifiedLocalArchive(c *Config, target string, base update.Archive, pub ed25519.PublicKey) string {
+	archiveName := archiveFileNameFromURL(base.URL)
+	if archiveName == "" {
+		archiveName = c.slug() + "-" + base.Version + "-" + target + ".tar.gz"
+	}
+	var roots []string
+	if cacheDir := strings.TrimSpace(os.Getenv("MYGO_DELTA_CACHE_DIR")); cacheDir != "" {
+		roots = append(roots, cacheDir)
+	}
+	if outDir := c.path(c.Out); outDir != "" {
+		roots = append(roots, filepath.Dir(outDir))
+	}
+	for _, root := range roots {
+		candidates := []string{
+			filepath.Join(root, base.Version, target, archiveName),
+			filepath.Join(root, target, archiveName),
+			filepath.Join(root, archiveName),
+		}
+		for _, cand := range candidates {
+			if !deltaPathInside(root, cand) {
+				continue
+			}
+			if verifyLocalArchive(cand, base.Size, base.Signature, pub) {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func archiveFileNameFromURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	name := stdpath.Base(u.Path)
+	if name == "" || name == "." || name == "/" || name == ".." || strings.ContainsAny(name, `/\`) {
+		return ""
+	}
+	return name
+}
+
+func deltaPathInside(root, candidate string) bool {
+	rel, err := filepath.Rel(root, candidate)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func verifyLocalArchive(path string, size int64, signature string, pub ed25519.PublicKey) bool {
+	if size <= 0 || signature == "" {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+		return false
+	}
+	sum := sha256.New()
+	n, err := io.Copy(sum, io.LimitReader(f, size+1))
+	if err != nil || n != size {
+		return false
+	}
+	return update.Verify(pub, sum.Sum(nil), signature) == nil
 }
 
 // deltaPath joins name into stage, reporting false when the joined
@@ -523,16 +628,20 @@ func deltaPath(stage, name string) (string, bool) {
 	return path, true
 }
 
-// writeDelta downloads the archive of base into work with get, checks that
-// it is signed with key, and writes the delta from it to the app in newDir,
-// the delta file (its From is base's version), to path.
-func writeDelta(get archiveGetter, key *signingKeys, base update.Archive, work, path string, file update.File, newDir string, newEntries []string) (update.Delta, error) {
+// writeDelta downloads the archive of base into work with get (or reuses a
+// verified localArchive), checks that it is signed with key, and writes the
+// delta from it to the app in newDir, the delta file (its From is base's
+// version), to path.
+func writeDelta(get archiveGetter, key *signingKeys, base update.Archive, localArchive, work, path string, file update.File, newDir string, newEntries []string) (update.Delta, error) {
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		return update.Delta{}, err
 	}
-	archive := filepath.Join(work, "archive.tar.gz")
-	if err := fetchSigned(get, base.URL, base.Size, base.Signature, key.ed25519.Public().(ed25519.PublicKey), archive); err != nil {
-		return update.Delta{}, err
+	archive := localArchive
+	if archive == "" {
+		archive = filepath.Join(work, "archive.tar.gz")
+		if err := fetchSigned(get, base.URL, base.Size, base.Signature, key.ed25519.Public().(ed25519.PublicKey), archive); err != nil {
+			return update.Delta{}, err
+		}
 	}
 	f, err := os.Open(archive)
 	if err != nil {

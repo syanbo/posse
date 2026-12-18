@@ -6,7 +6,7 @@
 - **非仓库密钥路径（丢失将破坏原地更新）**：
   - Mac 更新私钥：`~/Library/Application Support/mygo/update-keys/`
   - Android 签名 keystore：`~/Library/Application Support/Posse/android/`（与 debug 签名不可覆盖安装，须卸载重配对）
-  - Cloudflare R2 存储桶 `posse-updates`（`https://posse.shaoyan.uk`），发布前确保 `npx wrangler login`。
+  - Cloudflare R2 存储桶 `posse-updates`（`https://posse.shaoyan.uk`），默认走缓存 `wrangler`（发布前确保 `npx wrangler login`）；若在 `~/Library/Application Support/Posse/r2.env`（`chmod 600`）写入 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`，`scripts/release.sh` 会自动切换纯 Go 并发 S3 直传并用服务端 `CopyObject` 写 `Posse.dmg`/`Posse-Intel.dmg`。
 - **应用图标**：源图 `design/icon-art.png`（满出血、无圆角）→ `design/Posse.icon`（关 glass/highlight/shadow）经 `actool` 编译为 `Assets.car`；预加圆角/留白会被新版 macOS 缩进底板。
 - **Android 许可文件**：`plugins/android/resources/darwin/android/licenses/NOTICE.txt` 为手工维护，`android-tools.sh refresh` 不得覆盖。
 - **iOS Ad Hoc**：须 iOS SDK ≥ 27.1（适配 `iPhone Duo` 展开内屏）且设备 UDID 已注册；build 号 = `commit_count + 8`（补偿开源前压平的 8 个合并提交）。

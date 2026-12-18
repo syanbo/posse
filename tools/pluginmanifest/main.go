@@ -35,6 +35,8 @@ func main() {
 
 func run(args []string) error {
 	fs := flag.NewFlagSet("pluginmanifest", flag.ContinueOnError)
+	verify := fs.Bool("verify", false, "verify an existing ReleaseManifest and print asset URLs")
+	manifestPath := fs.String("manifest", "", "manifest JSON path (for --verify)")
 	id := fs.String("id", "", "plugin id (e.g. posse.android)")
 	version := fs.String("version", "", "plugin version (e.g. 0.1.0)")
 	baseURL := fs.String("base-url", "", "download base URL without trailing slash")
@@ -48,6 +50,9 @@ func run(args []string) error {
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+	if *verify {
+		return verifyManifest(*manifestPath, *id, *version, *pubKey)
 	}
 	if *id == "" || *version == "" || *baseURL == "" || *outPath == "" || len(assets) == 0 {
 		return errors.New("required flags: --id, --version, --base-url, --out, and at least one --asset")
@@ -125,6 +130,41 @@ func run(args []string) error {
 		return err
 	}
 	return os.Rename(tmpPath, *outPath)
+}
+
+func verifyManifest(path, wantID, wantVersion, pubKeyB64 string) error {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(wantID) == "" || strings.TrimSpace(wantVersion) == "" {
+		return errors.New("required flags for --verify: --manifest, --id, --version")
+	}
+	rawPub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pubKeyB64))
+	if err != nil || len(rawPub) != ed25519.PublicKeySize {
+		return errors.New("invalid Ed25519 public key")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var m plugin.ReleaseManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	if err := plugin.VerifyReleaseManifest(m, ed25519.PublicKey(rawPub)); err != nil {
+		return err
+	}
+	if m.ID != strings.TrimSpace(wantID) {
+		return fmt.Errorf("manifest id %q != want %q", m.ID, wantID)
+	}
+	if m.Version != strings.TrimSpace(wantVersion) {
+		return fmt.Errorf("manifest version %q != want %q", m.Version, wantVersion)
+	}
+	for _, platform := range []string{"darwin-arm64", "darwin-amd64"} {
+		a, ok := m.Assets[platform]
+		if !ok || strings.TrimSpace(a.URL) == "" || strings.TrimSpace(a.SHA256) == "" {
+			return fmt.Errorf("manifest missing required asset %s", platform)
+		}
+		fmt.Println(a.URL)
+	}
+	return nil
 }
 
 func fileSHA256(path string) (string, int64, error) {

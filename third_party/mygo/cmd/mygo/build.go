@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -168,28 +169,57 @@ WebAssembly, named by its content: a static site, to serve from anywhere.`)
 	}
 
 	var built []string
-	for _, p := range targets {
-		if isWebPlatform(p) {
-			paths, err := buildWeb(c, opts)
+	if canParallelTargets(targets) {
+		// Posse: 多架构桌面目标（如 darwin/arm64 + darwin/amd64）并发构建与公证，隔离各自 Config 与 work 目录并保持产物顺序确定。
+		perTarget := make([][]string, len(targets))
+		errs := make([]error, len(targets))
+		var wg sync.WaitGroup
+		for i, p := range targets {
+			goos, goarch, _ := strings.Cut(p, "/")
+			tWork := filepath.Join(opts.work, goos+"-"+goarch)
+			if err := os.MkdirAll(tWork, 0o755); err != nil {
+				return err
+			}
+			cfg := *c
+			tOpts := opts
+			tOpts.work = tWork
+			wg.Add(1)
+			go func(idx int, targetCfg *Config, o, a string, targetOpts buildOptions) {
+				defer wg.Done()
+				perTarget[idx], errs[idx] = buildPlatform(targetCfg, o, a, targetOpts)
+			}(i, &cfg, goos, goarch, tOpts)
+		}
+		wg.Wait()
+		for i := range targets {
+			if errs[i] != nil {
+				return errs[i]
+			}
+			built = append(built, perTarget[i]...)
+		}
+	} else {
+		for _, p := range targets {
+			if isWebPlatform(p) {
+				paths, err := buildWeb(c, opts)
+				built = append(built, paths...)
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if mobile, ok := mobilePlatform(p); ok {
+				paths, err := mobile(c, opts)
+				built = append(built, paths...)
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			goos, goarch, _ := strings.Cut(p, "/")
+			paths, err := buildPlatform(c, goos, goarch, opts)
 			built = append(built, paths...)
 			if err != nil {
 				return err
 			}
-			continue
-		}
-		if mobile, ok := mobilePlatform(p); ok {
-			paths, err := mobile(c, opts)
-			built = append(built, paths...)
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		goos, goarch, _ := strings.Cut(p, "/")
-		paths, err := buildPlatform(c, goos, goarch, opts)
-		built = append(built, paths...)
-		if err != nil {
-			return err
 		}
 	}
 	if c.Updates != nil {
@@ -206,6 +236,26 @@ WebAssembly, named by its content: a static site, to serve from anywhere.`)
 		return publish(c, built)
 	}
 	return nil
+}
+
+// Posse: Windows 构建会在 opts.pkg 写入 .syso，故仅对多个非 Windows/web/mobile 桌面目标启用并发。
+func canParallelTargets(targets []string) bool {
+	if len(targets) <= 1 {
+		return false
+	}
+	for _, p := range targets {
+		if isWebPlatform(p) {
+			return false
+		}
+		if _, ok := mobilePlatform(p); ok {
+			return false
+		}
+		goos, _, _ := strings.Cut(p, "/")
+		if goos == "windows" {
+			return false
+		}
+	}
+	return true
 }
 
 // buildPlatforms checks the whole list before generation or a frontend build.
