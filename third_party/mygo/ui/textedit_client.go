@@ -199,7 +199,8 @@ func (ed *textEdit) SetMarkedText(r *TextInputRange, s string, selected TextInpu
 	selected.Start, selected.End = min(selected.Start, n), min(selected.End, n)
 	selected.Start = UTF16Len(s[:UTF16ByteOffset(s, selected.Start)])
 	selected.End = UTF16Len(s[:UTF16ByteOffset(s, selected.End)])
-	ed.composing, ed.composeSel = s, selected
+	ed.setComposing(s)
+	ed.composeSel = selected
 	ed.composeAt = utf8.RuneCountInString(s[:UTF16ByteOffset(s, selected.End)])
 	ed.goal = false
 	ed.changed()
@@ -303,14 +304,15 @@ func (ed *textEdit) IndexForPoint(p Point) (int, bool) {
 	}
 	if !ed.multi {
 		y = 1
+		k := ed.paraAt(y)
+		l := ed.layoutOf(k)
+		v := ed.start(k) + l.IndexAt(x, y-ed.paraTop(k))
+		return ed.virtualUnits(v), true
 	}
-	k := ed.paraAt(y)
-	l := ed.layoutOf(k)
-	v := ed.start(k) + l.IndexAt(x, y-ed.paraTop(k))
-	if ed.composing != "" && k > ed.paraOf(ed.caret) {
-		v += utf8.RuneCountInString(ed.composing)
-	}
-	return ed.virtualUnits(v), true
+	// Posse: delegate multi-line hit-testing to indexAtPos(virtual=true) so
+	// TextGap/TextBlock geometry, estimated-height convergence, and composing
+	// rune offsets in the caret's paragraph and beyond are all respected.
+	return ed.virtualUnits(ed.indexAtPos(x, y, true)), true
 }
 
 // describe tells assistive technology the text, the selection, what the

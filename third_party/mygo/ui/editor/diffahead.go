@@ -19,7 +19,7 @@ type DiffComparison struct {
 // whitespace-blind when ignoreSpace is set. It is safe to call from any
 // goroutine (Posse).
 func CompareTexts(old, new string, ignoreSpace bool) *DiffComparison {
-	m := diffModel{ignoreSpace: ignoreSpace, eol: true}
+	m := diffModel{ignoreWhitespace: ignoreSpace, eol: true}
 	o, n := lf(old), lf(new)
 	hunks := m.compare(rope.New(o), rope.New(n))
 	return &DiffComparison{old: o, new: n, hunks: hunks, ignoreSpace: ignoreSpace, eol: true}
@@ -35,7 +35,7 @@ func (d *DiffState) UseComparison(c *DiffComparison) { d.model.ahead = c }
 func (d *diffModel) takeAhead(oldText, newText rope.Text) bool {
 	c := d.ahead
 	d.ahead = nil
-	if c == nil || c.ignoreSpace != d.ignoreSpace || c.eol != d.eol ||
+	if c == nil || c.ignoreSpace != d.ignoreWhitespace || c.eol != d.eol ||
 		oldText.Len() != len(c.old) || newText.Len() != len(c.new) ||
 		oldText.String() != c.old || newText.String() != c.new {
 		return false

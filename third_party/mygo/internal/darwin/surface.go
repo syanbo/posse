@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"image"
 	pngenc "image/png"
+	"math"
 	"slices"
 	"strings"
 	"structs"
@@ -163,6 +164,7 @@ type surface struct {
 	cursor    platform.Cursor
 	inside    bool
 	swipe     swipeTrack
+	gesture   scrollGesture
 	// capture gives the content every key pressed first (CaptureKeys).
 	capture bool
 	// secondaryClick is set while the primary button is down for a secondary
@@ -181,10 +183,11 @@ type surface struct {
 	asciiInput bool
 	// asciiSource is the input source the user had before an ASCII field
 	// took the keyboard, which it puts back as it leaves.
-	asciiSource uintptr
-	marked      string
-	markedSel   nsRange
-	keyDown     bool // in interpretKeyEvents: text typed with the key
+	asciiSource  uintptr
+	marked       string
+	markedSel    nsRange
+	clientMarked bool // Posse: tracks whether active TextInputClient holds OS-initiated marked text
+	keyDown      bool // in interpretKeyEvents: text typed with the key
 	// withheld is the key keyDown: kept from the content while the input
 	// method composed, or Backspace, during interpretKeyEvents:
 	// doCommandBySelector: sends it if the input method ends the
@@ -206,6 +209,11 @@ type surface struct {
 	accessDead    bool
 	dataDrag      *macDataSource
 	dragOperation transfer.Operation
+	// dragFiles are the paths of the files dragged over the surface, read
+	// once per pasteboard and change count (dragFilesPB, dragFilesChange).
+	dragFilesPB     id
+	dragFilesChange int
+	dragFiles       []string
 	// pageDrag is the web view the drag came in over last, if any: its
 	// page takes the drag, and hears the rest of it (webViewAtDrag).
 	// pageDropped says the drop came, and the page took it: the rest of the
@@ -771,12 +779,12 @@ var cursorSelectors = map[platform.Cursor]string{
 	// implements it: the open hand is the nearest of AppKit's.
 	platform.CursorAllScroll: "openHandCursor",
 	// AppKit's own, which it keeps private, as WebKit uses them.
-	platform.CursorProgress: "busyButClickableCursor",
-	platform.CursorWait:     "_waitCursor",
-	platform.CursorHelp:     "_helpCursor",
-	platform.CursorZoomIn:   "_zoomInCursor",
-	platform.CursorZoomOut:  "_zoomOutCursor",
-	platform.CursorCell:     "_cellCursor",
+	platform.CursorProgress: spiBusyButClickableCursor,
+	platform.CursorWait:     spiWaitCursor,
+	platform.CursorHelp:     spiHelpCursor,
+	platform.CursorZoomIn:   spiZoomInCursor,
+	platform.CursorZoomOut:  spiZoomOutCursor,
+	platform.CursorCell:     spiCellCursor,
 }
 
 // cursorFallbacks are the cursors of older macOS for those it lacks, and
@@ -784,7 +792,7 @@ var cursorSelectors = map[platform.Cursor]string{
 var cursorFallbacks = map[platform.Cursor]string{
 	platform.CursorResizeColumn: "resizeLeftRightCursor",
 	platform.CursorResizeRow:    "resizeUpDownCursor",
-	platform.CursorWait:         "busyButClickableCursor",
+	platform.CursorWait:         spiBusyButClickableCursor,
 	platform.CursorCell:         "crosshairCursor",
 }
 
@@ -807,9 +815,9 @@ func (s *surface) applyCursor() {
 func nsCursor(c platform.Cursor) id {
 	cls := class("NSCursor")
 	if c == platform.CursorResizeNWSE || c == platform.CursorResizeNESW {
-		corner, older := uintptr(1|2), "_windowResizeNorthWestSouthEastCursor" // top left
+		corner, older := uintptr(1|2), spiWindowResizeNorthWestSouthEastCursor // top left
 		if c == platform.CursorResizeNESW {
-			corner, older = 1|8, "_windowResizeNorthEastSouthWestCursor" // top right
+			corner, older = 1|8, spiWindowResizeNorthEastSouthWestCursor // top right
 		}
 		if respondsTo(cls, "frameResizeCursorFromPosition:inDirections:") {
 			if cur := send(cls, "frameResizeCursorFromPosition:inDirections:", corner, 1|2); cur != 0 { // inward and outward
@@ -909,20 +917,34 @@ func (s *surface) SetTextInput(t platform.TextInputState) {
 	if t.Active {
 		s.blurred = platform.TextInputState{}
 	}
+	discard := false
 	if s.input.Client != t.Client && s.input.Active {
-		s.discardComposition()
+		discard = true
 	}
 	if s.input.Active && t.Active && t.NoInputMethod && !s.input.NoInputMethod {
 		// Input methods turned off give up what they composed.
-		s.discardComposition()
+		discard = true
 	}
-	if s.input.Active && !t.Active && s.marked != "" {
+	if s.input.Active && !t.Active && (s.marked != "" || s.clientMarked) {
+		discard = true
+	}
+	// Posse: if a TextInputClient cleared its own marked range internally
+	// (e.g. click, undo, buffer reset), discard AppKit's preedit so the next
+	// keystroke does not continue composing stale marked text.
+	if !discard && s.clientMarked {
+		if t.Client == nil {
+			discard = true
+		} else if _, ok := t.Client.MarkedRange(); !ok {
+			discard = true
+		}
+	}
+	if discard {
 		s.discardComposition()
 	}
 	moved := t.Active != s.input.Active || t.Caret != s.input.Caret
 	s.input = t
 	s.setASCIIInput(asciiInput(t))
-	if t.Active && moved {
+	if t.Active && moved && s.view != 0 {
 		send(send(s.view, "inputContext"), "invalidateCharacterCoordinates")
 	}
 }
@@ -1031,7 +1053,8 @@ func scrollWheel(s *surface, ev id) {
 	}
 	swipe := s.swipe.swiping(phase)
 	mods := eventMods(ev)
-	taken := s.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, DX: -dx, DY: -dy, Precise: precise, Momentum: momentum, Swipe: swipe, Mods: mods})
+	taken := s.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, DX: -dx, DY: -dy, Precise: precise, Momentum: momentum, Swipe: swipe,
+		Phase: s.gesture.phase(phase), Mods: mods})
 	if !swipe {
 		return
 	}
@@ -1111,14 +1134,46 @@ func (s *surface) mouse(kind platform.SurfaceEventKind, ev id, button int) {
 		s.overWeb = false
 	}
 	pointer, pressure := mouseDevice(ev)
-	s.send(platform.SurfaceEvent{Kind: kind, X: x, Y: y, Button: button, Clicks: sendInt(ev, "clickCount"), Mods: eventMods(ev), Pointer: pointer, Pressure: pressure})
+	var tiltX, tiltY, twist int
+	if pointer == platform.PointerPen && int16(sendInt(ev, "subtype")) == 1 {
+		tiltX, tiltY, twist = tabletAngles(ev)
+	}
+	s.send(platform.SurfaceEvent{Kind: kind, X: x, Y: y, Button: button, Clicks: sendInt(ev, "clickCount"), Mods: eventMods(ev),
+		Pointer: pointer, Pressure: pressure, Time: msgFloat(ev, sel("timestamp")) * 1000, TiltX: tiltX, TiltY: tiltY, Twist: twist})
+	if kind == platform.PointerDown {
+		s.syncClientMarked()
+	}
+}
+
+// tabletAngles returns the pen's angles of an event with a tablet's
+// point, as Pointer Events have them.
+func tabletAngles(ev id) (tiltX, tiltY, twist int) {
+	tiltX, tiltY = tabletTilt(msgPoint(ev, sel("tilt")))
+	return tiltX, tiltY, normalizeTwist(float64(msgFloat32(ev, sel("rotation"))))
+}
+
+// tabletTilt returns the degrees of AppKit's tilt, from -1 to 1 on each
+// axis. Its y grows upward, away from the user, whatever the view's
+// coordinates; Pointer Events' tiltY grows toward the user.
+func tabletTilt(tilt NSPoint) (x, y int) {
+	degrees := func(v float64) int { return max(-90, min(90, int(math.Round(v*90)))) }
+	return degrees(tilt.X), degrees(-tilt.Y)
+}
+
+// normalizeTwist returns an angle in degrees as one from 0 to 359.
+func normalizeTwist(degrees float64) int {
+	twist := int(math.Round(degrees)) % 360
+	if twist < 0 {
+		twist += 360
+	}
+	return twist
 }
 
 // mouseDevice returns the device of a mouse event, by its subtype, and its
 // pressure: a tablet's pen (NSEventSubtypeTabletPoint, or
-// TabletProximity as it comes near), whose pressure AppKit tells, or a
-// touch (NSEventSubtypeTouch). A mouse's pressure, 1 while a button is
-// down, and a Force Touch trackpad's, are left out: the content gives
+// TabletProximity as it comes near), whose pressure AppKit tells.
+// A mouse's pressure, 1 while a button is down, and a Force Touch
+// trackpad's, are left out: the content gives
 // devices without pressure Pointer Events' 0.5.
 func mouseDevice(ev id) (platform.PointerKind, float64) {
 	switch int16(sendInt(ev, "subtype")) {
@@ -1126,9 +1181,10 @@ func mouseDevice(ev id) (platform.PointerKind, float64) {
 		return platform.PointerPen, float64(msgFloat32(ev, sel("pressure")))
 	case 2: // NSEventSubtypeTabletProximity
 		return platform.PointerPen, 0
-	case 3: // NSEventSubtypeTouch
-		return platform.PointerTouch, 0
 	}
+	// NSEventSubtypeTouch also marks indirect trackpad mouse events. They
+	// must retain mouse semantics: touch input waits for a long press and
+	// turns ordinary dragging into scrolling instead of text selection.
 	return platform.PointerMouse, 0
 }
 
@@ -1140,7 +1196,9 @@ func (s *surface) tabletPoint(ev id) {
 	inWindow := msgRectToRect(s.w.win, sel("convertRectFromScreen:"), NSRect{Origin: p})
 	local := msgPointFromView(s.view, sel("convertPoint:fromView:"), inWindow.Origin, 0)
 	pressure := float64(msgFloat32(ev, sel("pressure")))
-	s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: local.X, Y: local.Y, Mods: eventMods(ev), Pointer: platform.PointerPen, Pressure: pressure})
+	tiltX, tiltY, twist := tabletAngles(ev)
+	s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: local.X, Y: local.Y, Mods: eventMods(ev), Pointer: platform.PointerPen,
+		Pressure: pressure, Time: msgFloat(ev, sel("timestamp")) * 1000, TiltX: tiltX, TiltY: tiltY, Twist: twist})
 }
 
 // macKeys maps virtual key codes that do not type a character.
@@ -1670,6 +1728,7 @@ func registerSurfaceClass() {
 			withheld := ime && (s.hasMarkedText() || key.Key == platform.KeyBackspace)
 			if !withheld {
 				s.send(key)
+				s.syncClientMarked()
 			}
 			// A key a handler acted on, as an editor's shortcut, types
 			// nothing as well, as AppKit's views leave interpretKeyEvents:

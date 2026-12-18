@@ -98,12 +98,17 @@ var editCommands = map[string]Command{"copy": Copy, "cut": Cut, "paste": Paste, 
 // for the menu to enable its item, and does it when run is set, as an
 // InputCommand the app's OnInput hears first.
 func (ed *editor) Command(name string, run bool) bool {
+	ed.followOptions()
 	cmd := editCommands[name]
 	if cmd == NoCommand {
 		return false
 	}
 	if run {
-		return ed.input(InputEvent{Kind: InputCommand, Text: name, Time: ed.c.Now()})
+		// What it did shows in the next frame, as a key's does: the
+		// buffer's edit is the editor's own, which watchBuffer leaves to it.
+		took := ed.input(InputEvent{Kind: InputCommand, Text: name, Time: ed.now()})
+		ed.afterInput()
+		return took
 	}
 	switch cmd {
 	case Cut, Paste:
@@ -195,6 +200,11 @@ func (ed *editor) regionAt(x, y float32) region {
 }
 
 func (ed *editor) pointerDown(ev InputEvent) bool {
+	if ed.markedActive {
+		// Posse: clicking ends any active IME composition so subsequent input
+		// edits at the clicked caret instead of replacing stale marked ranges.
+		ed.UnmarkText()
+	}
 	ed.pointer, ed.pointerIn = ui.Point{X: ev.X, Y: ev.Y}, true
 	ed.region = ed.regionAt(ev.X, ev.Y)
 	ed.hover.close()
@@ -211,6 +221,10 @@ func (ed *editor) pointerDown(ev InputEvent) bool {
 			ed.setSels([]sel{ed.newSel(off, off)}, revealNone)
 		}
 		return false
+	}
+	// A press on the scope headers pinned over the text goes to their line.
+	if ed.region != regionVScroll && ed.region != regionHScroll && ed.pressSticky(ev.Y) {
+		return true
 	}
 	switch ed.region {
 	case regionVScroll:
@@ -292,7 +306,7 @@ func (ed *editor) pointerDown(ev InputEvent) bool {
 // textAt returns the offset of the text at a point of the element, or -1
 // past the end of a line, below the last, or off the text.
 func (ed *editor) textAt(x, y float32) int {
-	if ed.regionAt(x, y) != regionText {
+	if ed.regionAt(x, y) != regionText || y < ed.stickyHeight() {
 		return -1
 	}
 	cx, cy := ed.toContent(x, y)
@@ -586,6 +600,15 @@ func (ed *editor) setScrollX(x float32) {
 	ed.scrollX = max(0, min(x, ed.maxScrollX()))
 }
 
+// laidScrollX is how far the content scrolls right as the last frame
+// laid it out: 0 before it is laid out and while the lines wrap.
+func (ed *editor) laidScrollX() float32 {
+	if ed.r.W <= 0 || ed.view.wrap {
+		return 0
+	}
+	return ed.maxScrollX()
+}
+
 // scrollbarPress grabs a thumb, or jumps to where the track was pressed.
 func (ed *editor) scrollbarPress(ev InputEvent, horizontal bool) bool {
 	t0, n := ed.bar(horizontal).Thumb()
@@ -745,7 +768,7 @@ func (ed *editor) foldPlaceholderAt(x float32, y float64) (int, bool) {
 	end := last.indent + last.width
 	g := v.heights.geometry(line)
 	rowTop := g.rows + float64(len(l.rows)-1)*float64(l.rowHeight)
-	if y >= rowTop && x >= end+4 && x <= end+4+v.charWidth*3+8 {
+	if y >= rowTop && y < rowTop+float64(l.rowHeight) && x >= end+4 && x <= end+4+v.charWidth*3+8 {
 		return line, true
 	}
 	return 0, false
@@ -772,6 +795,7 @@ func (ed *editor) Selection() ui.TextInputSelection {
 }
 
 func (ed *editor) MarkedRange() (ui.TextInputRange, bool) {
+	ed.sync()
 	if !ed.markedActive || len(ed.marked) == 0 {
 		return ui.TextInputRange{}, false
 	}
@@ -856,9 +880,11 @@ func (ed *editor) setMarkedText(r *ui.TextInputRange, s string, selected ui.Text
 	if ed.o.readOnly {
 		return
 	}
+	s = lf(s)
 	ts := ed.targets(r)
 	// Selected counts UTF-16 units of s.
-	sa, sz := utf16ByteOffset(s, selected.Start), utf16ByteOffset(s, selected.End)
+	selStart, selEnd := min(selected.Start, selected.End), max(selected.Start, selected.End)
+	sa, sz := utf16ByteOffset(s, selStart), utf16ByteOffset(s, selEnd)
 	ed.replaceRanges(ts, s, editCompose, sa, sz)
 	if b := ed.buf(); b != nil && s == "" {
 		b.dropCompose(ed)
@@ -934,9 +960,14 @@ func (ed *editor) replaceRanges(ts []ui.TextInputRange, s string, kind editKind,
 }
 
 func (ed *editor) UnmarkText() {
+	was := ed.markedActive || len(ed.marked) > 0
 	ed.markedActive, ed.marked = false, nil
 	if b := ed.buf(); b != nil {
 		b.endGroup()
+	}
+	if was {
+		// Posse: repaint retained lines so IME composition underline clears immediately.
+		ed.update()
 	}
 }
 
@@ -948,6 +979,8 @@ func (ed *editor) SetTextSelection(r ui.TextInputRange) {
 	ed.UnmarkText()
 	t := &ed.view.text
 	ed.setSels([]sel{ed.newSel(t.FromUTF16(r.Start), t.FromUTF16(r.End))}, revealFit)
+	// Posse: trigger relayout/repaint and selection notifications after programmatic move.
+	ed.afterInput()
 }
 
 func (ed *editor) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {

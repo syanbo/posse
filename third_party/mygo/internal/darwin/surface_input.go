@@ -174,6 +174,7 @@ func (s *surface) substring(r nsRange, actual *nsRange) id {
 func (s *surface) setMarkedText(text string, selected, replacement nsRange) {
 	if c := s.input.Client; c != nil {
 		c.SetMarkedText(clientRange(replacement), text, platform.TextRange{Start: int(selected.Location), End: int(selected.Location + selected.Length)})
+		_, s.clientMarked = c.MarkedRange()
 		return
 	}
 	ev := platform.SurfaceEvent{Kind: platform.TextComposition, Text: text, Caret: runesBefore(text, int(selected.Location))}
@@ -194,15 +195,39 @@ func (s *surface) setMarkedText(text string, selected, replacement nsRange) {
 	}
 }
 
+// discardMarkedText tells AppKit's input context to drop its composition.
+// Overridden in tests to observe platform IME cancellation without a window. (Posse)
+var discardMarkedText = func(view id) {
+	if view != 0 {
+		send(send(view, "inputContext"), "discardMarkedText")
+	}
+}
+
 // discardComposition has the input method give up its composition.
 func (s *surface) discardComposition() {
 	s.marked = ""
-	send(send(s.view, "inputContext"), "discardMarkedText")
+	s.clientMarked = false
+	discardMarkedText(s.view)
+}
+
+// syncClientMarked discards AppKit's composition immediately when the active
+// TextInputClient cleared its marked range internally. (Posse)
+func (s *surface) syncClientMarked() {
+	if !s.clientMarked {
+		return
+	}
+	if c := s.input.Client; c != nil {
+		if _, ok := c.MarkedRange(); ok {
+			return
+		}
+	}
+	s.discardComposition()
 }
 
 func (s *surface) insertText(text string, replacement nsRange) {
 	if c := s.textInput().Client; c != nil {
 		c.ReplaceText(clientRange(replacement), text)
+		_, s.clientMarked = c.MarkedRange()
 		return
 	}
 	ev := platform.SurfaceEvent{Kind: platform.TextInput, Text: text}
@@ -239,6 +264,7 @@ func (s *surface) hasMarkedText() bool {
 func (s *surface) unmarkText() {
 	if c := s.input.Client; c != nil {
 		c.UnmarkText()
+		s.clientMarked = false
 		return
 	}
 	if s.marked != "" {

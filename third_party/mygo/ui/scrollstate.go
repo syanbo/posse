@@ -216,6 +216,11 @@ func (s *ScrollState) apply(e *engine, id nodeID) {
 		e.layout()
 		return
 	}
+	if ed, ok := e.x(id).widget.(*textEdit); ok && ed.multi {
+		// Posse: measure paragraphs above wantAt[1] before reading maxY so
+		// wrapped Markdown/TextGaps restore does not clamp against 1-line estimates.
+		ed.premeasureTo(s.wantAt[1])
+	}
 	_, _, maxX, maxY, rtl := e.scrollLimits(id)
 	x, y := max(0, min(s.wantAt[0], maxX)), max(0, min(s.wantAt[1], maxY))
 	if rtl {

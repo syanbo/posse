@@ -267,9 +267,19 @@ func (h *windowHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
 		if ev.Drag != nil && (ev.Kind == platform.DataDragOver || ev.Kind == platform.DataDrop || ev.Kind == platform.DataDragLeave) {
 			c.Event(platform.SurfaceEvent{Kind: platform.FileDragLeave})
 		}
+		if ev.Kind == platform.DataDrop {
+			recordLocalDrop(ev.Drag)
+		}
 		return true
 	}
 	if d := ev.Drag; d != nil {
+		if d.Refused {
+			if ev.Kind == platform.DataDragOver || ev.Kind == platform.DataDrop {
+				c.Event(platform.SurfaceEvent{Kind: platform.FileDragLeave})
+			}
+			d.Operation = transfer.None
+			return false
+		}
 		switch ev.Kind {
 		case platform.DataDragLeave:
 			c.Event(platform.SurfaceEvent{Kind: platform.FileDragLeave})
@@ -294,6 +304,9 @@ func (h *windowHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
 				}
 				d.Formats = []transfer.Format{transfer.FileList}
 				if h.SurfaceEvent(fileEvent) {
+					if ev.Kind == platform.DataDrop {
+						recordLocalDrop(d)
+					}
 					return true
 				}
 			}

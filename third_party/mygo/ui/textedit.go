@@ -109,6 +109,11 @@ type textEdit struct {
 	topOff       float32
 	viewW, viewH float32
 	reveal       bool
+	// scrollToX and scrollToY are where ScrollTo scrolls a text area's
+	// text, while scrollPending: the next paint goes there, its width
+	// and view known then.
+	scrollToX, scrollToY float32
+	scrollPending        bool
 
 	// unit is what the press selects by (1 runes, 2 words, 3
 	// paragraphs with their newlines), and from and to what it selected
@@ -271,6 +276,9 @@ func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, m
 
 // load makes doc the text, laid out anew.
 func (ed *textEdit) load(doc rope.Text) {
+	// Posse: preserve multi-line scroll anchor across buffer reloads/undo
+	// instead of jumping back to the top of the document.
+	oldTop, oldOff := ed.top, ed.topOff
 	ed.doc = doc
 	clear(ed.paras)
 	n := ed.count()
@@ -281,7 +289,17 @@ func (ed *textEdit) load(doc rope.Text) {
 		ed.paras = ed.paras[:n]
 	}
 	ed.laid = 0
-	ed.top, ed.topOff = 0, 0
+	if ed.multi && n > 0 && oldTop > 0 {
+		if oldTop < n {
+			ed.top, ed.topOff = oldTop, oldOff
+		} else {
+			ed.top, ed.topOff = n-1, 0
+		}
+	} else if !ed.multi {
+		ed.top, ed.topOff = 0, 0
+	} else {
+		ed.top, ed.topOff = 0, max(oldOff, 0)
+	}
 	ed.appliedGaps = ed.appliedGaps[:0]
 	ed.appliedBlocks = ed.appliedBlocks[:0]
 	ed.reindex()
@@ -446,28 +464,27 @@ func (ed *textEdit) splice(from, to, n int) {
 		ed.appliedGaps = ed.appliedGaps[:w]
 	}
 	if len(ed.appliedBlocks) > 0 {
-		w := 0
+		// Posse: build into a new slice because splitting a >=3-line folded
+		// block produces 2 entries from 1 and must not overwrite unread entries
+		// or panic out of bounds.
+		next := make([]TextBlock, 0, len(ed.appliedBlocks)+1)
 		for _, blk := range ed.appliedBlocks {
 			if blk.Last < from {
-				ed.appliedBlocks[w] = blk
-				w++
+				next = append(next, blk)
 			} else if blk.First >= to {
 				blk.First += delta
 				blk.Last += delta
-				ed.appliedBlocks[w] = blk
-				w++
+				next = append(next, blk)
 			} else {
 				if blk.First < from {
-					ed.appliedBlocks[w] = TextBlock{First: blk.First, Last: from - 1, Height: blk.Height}
-					w++
+					next = append(next, TextBlock{First: blk.First, Last: from - 1, Height: blk.Height})
 				}
 				if blk.Last >= to {
-					ed.appliedBlocks[w] = TextBlock{First: from + n, Last: blk.Last + delta, Height: 0}
-					w++
+					next = append(next, TextBlock{First: from + n, Last: blk.Last + delta, Height: 0})
 				}
 			}
 		}
-		ed.appliedBlocks = ed.appliedBlocks[:w]
+		ed.appliedBlocks = next
 	}
 	ed.geo++
 	if cap(ed.paras) > 2*len(ed.paras)+64 {
@@ -1029,7 +1046,16 @@ func (ed *textEdit) caretParagraphRTL() bool {
 
 // indexAt returns the rune closest to (x, y) in the text.
 func (ed *textEdit) indexAt(x, y float32) int {
+	return ed.indexAtPos(x, y, false)
+}
+
+// indexAtPos returns the rune closest to (x, y); when virtual is true, offsets
+// include active IME composing text (for TextInputClient.IndexForPoint). (Posse)
+func (ed *textEdit) indexAtPos(x, y float32, virtual bool) int {
 	if ed.code != nil {
+		if virtual {
+			return min(ed.code.index(x), ed.virtualLen())
+		}
 		return min(ed.code.index(x), ed.n())
 	}
 	n := len(ed.paras)
@@ -1048,7 +1074,11 @@ func (ed *textEdit) indexAt(x, y float32) int {
 			k++
 		default:
 			if blk, ok := ed.blockOf(k); ok {
-				return ed.start(blk.First)
+				v := ed.start(blk.First)
+				if virtual && ed.composing != "" && blk.First > ed.paraOf(ed.caret) {
+					v += utf8.RuneCountInString(ed.composing)
+				}
+				return v
 			}
 			l := ed.layoutOf(k)
 			gap := ed.gapAt(k)
@@ -1072,16 +1102,33 @@ func (ed *textEdit) indexAt(x, y float32) int {
 					break
 				}
 			}
-			if ed.composing != "" && k == ed.paraOf(ed.caret) {
-				at := ed.caret - a
-				if cn := utf8.RuneCountInString(ed.composing); local > at+cn {
-					local -= cn
-				} else if local > at {
-					local = at
+			if ed.composing != "" {
+				cp := ed.paraOf(ed.caret)
+				cn := utf8.RuneCountInString(ed.composing)
+				if virtual {
+					if k == cp {
+						return a + max(0, min(local, b-a+cn))
+					}
+					v := a + max(0, min(local, b-a))
+					if k > cp {
+						v += cn
+					}
+					return v
+				}
+				if k == cp {
+					at := ed.caret - a
+					if local > at+cn {
+						local -= cn
+					} else if local > at {
+						local = at
+					}
 				}
 			}
 			return a + max(0, min(local, b-a))
 		}
+	}
+	if virtual {
+		return ed.virtualLen()
 	}
 	return ed.n()
 }
@@ -1272,6 +1319,8 @@ func (ed *textEdit) appChanged() {
 
 // moved repaints the input after the caret moved.
 func (ed *textEdit) moved() {
+	// The caret takes over from a ScrollTo on its way.
+	ed.e.stopScroll(ed.id)
 	ed.reveal = true
 	ed.revealAround()
 	ed.hist.last = editOther
@@ -1307,4 +1356,32 @@ func (ed *textEdit) alive() bool {
 	}
 	n := ed.e.n(ed.id)
 	return n.gen == ed.gen && n.flags&flagRemoved == 0
+}
+
+// ownScroll returns where a text area's text is scrolled to, or where a
+// ScrollTo the next paint makes takes it: Element.ScrollTo's offset.
+func (ed *textEdit) ownScroll() (x, y float32) {
+	if ed.scrollPending {
+		return ed.scrollToX, ed.scrollToY
+	}
+	if ed.noWrap {
+		lo, _ := ed.extentX(ed.viewW)
+		return ed.scrollX - lo, ed.scrollY
+	}
+	return ed.scrollX, ed.scrollY
+}
+
+// ownScrollTo scrolls a text area's text to (x, y), at the next paint,
+// as Element.ScrollTo does, without moving the caret or the selection:
+// a NoWrap area's sideways too. A single-line input does not scroll.
+func (ed *textEdit) ownScrollTo(x, y float32) {
+	if !ed.multi || !ed.alive() {
+		return
+	}
+	if x != x || y != y {
+		panic("ui: ScrollTo to NaN")
+	}
+	ed.scrollToX, ed.scrollToY, ed.scrollPending = x, y, true
+	ed.reveal = false
+	ed.e.mark(ed.id, dirtyPaint|dirtyAccess)
 }

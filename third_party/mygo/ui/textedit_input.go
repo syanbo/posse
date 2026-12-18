@@ -192,13 +192,16 @@ func (ed *textEdit) commit() {
 
 // restore makes the text and the selection those of s.
 func (ed *textEdit) restore(s textSnapshot) {
+	// Posse: capture previous ed.text before setText mutates it so commit()
+	// still detects the change and fires OnChange on Undo/Redo; also restore
+	// caret/anchor before commit() so Watch/OnChange observers see the updated selection.
+	prevText := ed.text
 	if ed.buf == nil {
 		ed.setText(s.doc.String())
 	} else {
 		ed.load(s.doc)
 	}
 	ed.doc = s.doc
-	ed.commit()
 	n := ed.n()
 	ed.caret, ed.anchor = min(s.caret, n), min(s.anchor, n)
 	if v := s.vis; v != nil && ed.caret == v.caret && ed.anchor == v.anchor {
@@ -206,8 +209,14 @@ func (ed *textEdit) restore(s textSnapshot) {
 		ed.vis = *v
 		ed.vis.ranges = slices.Clone(v.ranges)
 		ed.vis.root = ed.doc.Root()
+	} else {
+		ed.vis = visualSel{}
 	}
 	ed.goal = false
+	if ed.buf == nil {
+		ed.text = prevText
+	}
+	ed.commit()
 	ed.changed()
 }
 
@@ -484,6 +493,26 @@ func (ed *textEdit) editKey(k KeyEvent) bool {
 		ed.goal = ed.goal && vertical
 		ed.moved()
 	}
+	moveVertical := func(pos text.CaretPosition) {
+		ed.caret = max(0, min(pos.Index, n))
+		if !shift {
+			ed.anchor = ed.caret
+		}
+		if pos.Affinity == text.Upstream {
+			_, anchorAff := ed.affinities()
+			if !shift {
+				anchorAff = pos.Affinity
+			}
+			ed.vis = visualSel{caretAff: pos.Affinity, anchorAff: anchorAff, root: ed.doc.Root(), caret: ed.caret, anchor: ed.anchor}
+			if shift {
+				ed.vis.ranges = ed.visualRanges()
+			}
+		} else {
+			ed.vis = visualSel{}
+		}
+		ed.goal = true
+		ed.moved()
+	}
 	ed.relayout()
 	switch {
 	case (k.Key == KeyLeft || k.Key == KeyRight) && mods == 0:
@@ -526,9 +555,41 @@ func (ed *textEdit) editKey(k KeyEvent) bool {
 		move(0)
 	case k.Key == KeyEnd && mods == Ctrl, mac && k.Key == KeyDown && mods == Super:
 		move(n)
+	case (k.Key == KeyUp || k.Key == KeyDown) && mods == word:
+		// By paragraphs, as the rich text editor (package richtext): up
+		// to the start of the caret's paragraph, or the one before's when
+		// it is there; down to its end, or the one after's, on macOS
+		// (AppKit's moveParagraphForwardAndModifySelection:), and to the
+		// start of the next elsewhere, as Windows' rich edit controls.
+		// An input's are its start and its end. A selection collapses to
+		// its edge on the arrow's side first.
+		at := ed.caret
+		collapse := a != b && !shift
+		if collapse {
+			at = b
+			if k.Key == KeyUp {
+				at = a
+			}
+		}
+		p := ed.paraOf(at)
+		s, e := ed.edges(p)
+		switch {
+		case k.Key == KeyUp && (at > s || collapse):
+			move(s)
+		case k.Key == KeyUp:
+			s, _ = ed.edges(max(p-1, 0))
+			move(s)
+		case !mac:
+			move(e + 1)
+		case at < e || collapse:
+			move(e)
+		default:
+			_, e = ed.edges(min(p+1, ed.count()-1))
+			move(e)
+		}
 	case ed.multi && mods == 0 && (k.Key == KeyUp || k.Key == KeyDown):
 		vertical = true
-		move(ed.vertical(k.Key))
+		moveVertical(ed.vertical(k.Key))
 	case k.Key == KeyPageUp || k.Key == KeyPageDown:
 		// Alone they page a text area's text, and with Alt on macOS any
 		// input's, as NSTextView's pageDown:. With another modifier they
@@ -540,7 +601,7 @@ func (ed *textEdit) editKey(k KeyEvent) bool {
 		switch {
 		case ed.multi:
 			vertical = true
-			move(ed.vertical(k.Key))
+			moveVertical(ed.vertical(k.Key))
 		case k.Key == KeyPageUp:
 			move(0)
 		default:
@@ -592,7 +653,8 @@ func (ed *textEdit) editKey(k KeyEvent) bool {
 		ed.takeBack(shift)
 	case !mac && k.Key == KeyY && k.Mods == Ctrl:
 		ed.takeBack(true)
-	case k.Key == KeyEnter && (mods == 0 && !ed.multi || mods == Cmd && ed.multi):
+	// Posse: single-line Enter submits only without Shift so Shift+Enter reaches OnShortcut (e.g. find previous).
+	case k.Key == KeyEnter && (k.Mods == 0 && !ed.multi || mods == Cmd && ed.multi):
 		if ed.submit == nil {
 			return false
 		}
@@ -726,9 +788,9 @@ func editItems(readOnly, selectable bool) []string {
 }
 
 // vertical returns where Up, Down, Page Up or Page Down move the caret
-// to, keeping its x. For Up/Down it steps cleanly across TextGap vertical
-// padding and folded/zero-height TextBlocks. (Posse)
-func (ed *textEdit) vertical(key Key) int {
+// to, keeping its x and line affinity. For Up/Down it steps cleanly across
+// TextGap vertical padding and folded/zero-height TextBlocks. (Posse)
+func (ed *textEdit) vertical(key Key) text.CaretPosition {
 	x, y, h := ed.caretXY(ed.caret)
 	if !ed.goal {
 		ed.goalX, ed.goal = x, true
@@ -740,7 +802,7 @@ func (ed *textEdit) vertical(key Key) int {
 		}
 		n := len(ed.paras)
 		if n == 0 {
-			return 0
+			return text.CaretPosition{}
 		}
 		p := ed.paraOf(ed.caret)
 		if _, blocked := ed.blockOf(p); !blocked {
@@ -755,7 +817,7 @@ func (ed *textEdit) vertical(key Key) int {
 			if nextLine >= 0 && nextLine < len(l.Lines) {
 				row := &l.Lines[nextLine]
 				pos := l.PositionAt(ed.goalX-(gap.Left-gap.Hang), row.Y+row.Height/2)
-				return ed.start(p) + pos.Index
+				return text.CaretPosition{Index: ed.start(p) + pos.Index, Affinity: pos.Affinity}
 			}
 		}
 		q := p + dir
@@ -770,9 +832,9 @@ func (ed *textEdit) vertical(key Key) int {
 			if blk, ok := ed.blockOf(q); ok {
 				if blk.Height > 0 {
 					if dir < 0 {
-						return ed.start(blk.Last)
+						return text.CaretPosition{Index: ed.start(blk.Last)}
 					}
-					return ed.start(blk.First)
+					return text.CaretPosition{Index: ed.start(blk.First)}
 				}
 				if dir > 0 {
 					q = blk.Last + 1
@@ -788,16 +850,16 @@ func (ed *textEdit) vertical(key Key) int {
 				rowIdx = len(l.Lines) - 1
 			}
 			if len(l.Lines) == 0 {
-				return ed.start(q)
+				return text.CaretPosition{Index: ed.start(q)}
 			}
 			row := &l.Lines[rowIdx]
 			pos := l.PositionAt(ed.goalX-(gap.Left-gap.Hang), row.Y+row.Height/2)
-			return ed.start(q) + pos.Index
+			return text.CaretPosition{Index: ed.start(q) + pos.Index, Affinity: pos.Affinity}
 		}
 		if dir < 0 {
-			return 0
+			return text.CaretPosition{}
 		}
-		return ed.n()
+		return text.CaretPosition{Index: ed.n()}
 	}
 	page := max(ed.viewH-h, h)
 	var to float32
@@ -808,12 +870,12 @@ func (ed *textEdit) vertical(key Key) int {
 		to = y + h + page
 	}
 	if to < 0 {
-		return 0
+		return text.CaretPosition{}
 	}
 	if to >= ed.height() {
-		return ed.n()
+		return text.CaretPosition{Index: ed.n()}
 	}
-	return ed.indexAt(ed.goalX, to)
+	return text.CaretPosition{Index: ed.indexAt(ed.goalX, to)}
 }
 
 // pointer places the caret, and selects, as the pointer presses and drags

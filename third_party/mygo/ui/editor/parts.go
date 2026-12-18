@@ -40,6 +40,7 @@ type parts struct {
 	findBox, goBox                        ui.Element
 	barPad                                *ui.Signal[float32]
 	queryIn                               *ui.TextInputElement
+	replaceIn                             *ui.TextInputElement
 	goIn                                  ui.Element
 	caretAnchor, hoverAnchor, popupAnchor ui.Element
 	popupPanel                            ui.Element
@@ -245,6 +246,26 @@ func (ed *editor) barKey(k ui.KeyEvent) bool {
 		return true
 	case ed.findStepKey(k):
 		return true
+	case k.Key == ui.KeyEnter && ed.find.open && !ed.goTo.open:
+		// Posse: handle Shift+Enter / Alt+Enter / Cmd+Enter when bubbled from
+		// FindBar fields so custom RenderFindBar OnTextKey handlers are preserved.
+		if ed.parts.replaceIn != nil && ed.parts.replaceIn.Focused() && k.Mods == ui.Cmd {
+			ed.retry(func() bool { ed.find.replaceAll(ed); return true })
+			ed.update()
+			return true
+		}
+		if ed.parts.queryIn != nil && ed.parts.queryIn.Focused() {
+			switch k.Mods {
+			case ui.Shift:
+				ed.retry(func() bool { ed.find.step(ed, -1); return true })
+				ed.update()
+				return true
+			case ui.Alt:
+				ed.retry(func() bool { ed.find.selectAll(ed); return true })
+				ed.update()
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -257,18 +278,12 @@ func (ed *editor) findStepKey(k ui.KeyEvent) bool {
 		return false
 	}
 	d := 0
-	if isMac() {
-		switch {
-		case k.Key == ui.KeyG && k.Mods == ui.Cmd:
+	km := keymap{app: ed.o.bindings, def: defaultCodeBindings()}
+	if b, _ := km.lookup(nil, k.Mods, k.Key); b != nil {
+		switch b.Command {
+		case FindNext:
 			d = 1
-		case k.Key == ui.KeyG && k.Mods == ui.Shift|ui.Cmd:
-			d = -1
-		}
-	} else {
-		switch {
-		case k.Key == ui.KeyF3 && k.Mods == 0:
-			d = 1
-		case k.Key == ui.KeyF3 && k.Mods == ui.Shift:
+		case FindPrevious:
 			d = -1
 		}
 	}
@@ -580,6 +595,7 @@ func (f *FindBar) QueryInput(in *ui.TextInputElement) *ui.TextInputElement {
 // the match selected, Cmd+Enter all of them, and Escape closes the bar.
 // It returns in.
 func (f *FindBar) ReplacementInput(in *ui.TextInputElement) *ui.TextInputElement {
+	f.ed.parts.replaceIn = in
 	return in.OnSubmit(func() {
 		if f.c.Modifiers()&ui.Cmd != 0 {
 			f.ReplaceAll()

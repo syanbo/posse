@@ -1,6 +1,6 @@
 # third_party/mygo 维护与升级说明
 
-仓内 vendored `mygo`（当前基线 `v1.0.0-beta.12`，仅保留桌面端 `darwin/linux/windows` 构建，不保留 `ios`/`android`/`unsupported` 后端），具体改动散见各文件 `Posse` 注释及 `posse_*_test.go`。
+仓内 vendored `mygo`（当前基线 `v1.0.0-beta.14`，仅保留桌面端 `darwin/linux/windows` 构建，不保留 `ios`/`android`/`unsupported` 后端），具体改动散见各文件 `Posse` 注释及 `posse_*_test.go`。
 
 ## 升级步骤（三方合并）
 
@@ -24,3 +24,9 @@
 - **`nsString`/`cfString` 逐字节替换 `U+FFFD`**：防 GBK 文件触发 `NSInvalidArgumentException`，同时保持 UTF-16 长度与 `rope` 一致。
 - **`DiffState` 扩展**（`ui/editor/diffmount.go`、`diffview.go`）：`IgnoreWhitespace` 故意不忽略空行（忽略会破坏并排 diff 对齐）；`Split`（0..1）同步到 `SplitPercent` 并在清零为 `0` 时重置 `SplitPercent`；新增 `OnSplitChange` 在拖拽松手与方向键调整后立即回调持久化比例；分隔条 `mountGrip` 注册 `ui.OnCleanup`，拖拽中途卸载时清理 `SplitDragging` 与按压态。
 - **`ui.NativeView` 宿主接线与布局补丁**（`native_view.go`、`internal/darwin/webview.go`、`posse_nativeview_test.go`）：vendoring 裁剪了上游 `native/` 后在 `native_view.go` 初始化 `viewhost.Embed` 并暴露 `ReleaseNativeView`，使原生 `NSView` 可通过 `ui.NativeView` 零拷贝嵌入窗口并按序摘除释放；同时将 `darwin` `EmbedView` 中 `v.clip` 的 `setAutoresizingMask:` 改为 `0`（对齐 `NewWebView` 补丁），防窗口缩放时 `placedClip` 缓存失配引起跳动。
+- **桌面端裁剪 `internal/mobile/share`**（`device.go`）：桌面构建不保留 `internal/mobile/wire`，`OnOpenShare` 不注册 Android share 解码器。
+- **文本输入与代码编辑器内核补丁**（`ui/textedit*.go`、`ui/scrollstate.go`、`ui/scrollto.go`、`ui/flow.go`、`ui/engine.go`、`ui/textinput.go`、`ui/editor/{input,mount,parts,edit,editor}.go`、`internal/{darwin,windows,linux}/surface*.go`、`ui/posse_textedit_fix_test.go`、`ui/editor/posse_editor_fix_test.go`）：
+  - `textEdit.restore()` 在 `setText()` 前记录旧值并先恢复 `caret/anchor` 再 `commit()`，修复信号型输入框 Undo/Redo 跳过 `OnChange`；
+  - 单行 `TextInput` 仅在无修饰键时触发 `OnSubmit`，放行 `Shift+Enter` 至 `OnShortcut`（编辑器内置 `FindBar` 改经 `barKey` 接管冒泡的 `Shift+Enter`/`Alt+Enter`/`Cmd+Enter`，不覆盖自定义 `RenderFindBar` 的 `OnTextKey`）；
+  - `textEdit.splice()` 拆分折叠 `TextBlock` 改写新切片防越界 panic；`vertical()` 保留 `text.Upstream` 亲和性防折行按 `↑` 卡死；`load()` 保留多行滚动锚点；`ensureBoxMetrics`/`premeasureTo`/`scrollStateLimits`/`place` 统一经 `ownScroller` 首帧预测量折行段落并对齐 `NoWrap` 横向基准；`IndexForPoint` 多行复用 `indexAtPos(virtual=true)` 正确计入组合态偏移；`Dynamic.run` 在子输入框调 `Focus()`/`AutoFocus()` 时仍执行 `carry(from)`；
+  - `editor.onKey` 校验 `ed.focused` 防止查找/替换/跳转行栏按键穿透误改代码；`detach()` 清理 `focused`/拖拽态防切标签与缩放后光标隐身；`Command` 补调 `followOptions()` 与 `ed.now()`；`UnmarkText()`/`SetTextSelection()` 补刷新、`pointerDown`/`undo`/`resetForBuffer` 清理 IME 组合态；`tellTextInput` 与 `darwin`/`windows`/`linux` surface 跟踪 `clientMarked`，内部取消组合时同步通知平台丢弃预编辑。

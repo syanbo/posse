@@ -85,10 +85,14 @@ func (e *engine) updateTextInput() {
 // changed: a frame that left it as it was asks the host for nothing, as
 // IMM32's calls cost syscalls each on Windows.
 func (e *engine) tellTextInput(t platform.TextInputState) {
-	if e.sentInputSet && t == e.sentInput {
+	marked := false
+	if t.Client != nil {
+		_, marked = t.Client.MarkedRange()
+	}
+	if e.sentInputSet && t == e.sentInput && marked == e.sentClientMarked {
 		return
 	}
-	e.sentInput, e.sentInputSet = t, true
+	e.sentInput, e.sentInputSet, e.sentClientMarked = t, true, marked
 	e.host.setTextInput(t)
 }
 

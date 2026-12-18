@@ -155,10 +155,12 @@ func (s *surface) composed(ev platform.SurfaceEvent) {
 		}
 		if ev.Kind == platform.TextInput {
 			s.clientComposition.Replace(c, r, ev.Text)
+			s.clientMarked = false
 		} else {
 			s.clientComposition.Reset()
 			caret := platform.UTF16Len(string([]rune(ev.Text)[:min(ev.Caret, len([]rune(ev.Text)))]))
 			c.SetMarkedText(r, ev.Text, platform.TextRange{Start: caret, End: caret})
+			_, s.clientMarked = c.MarkedRange()
 		}
 		return
 	}

@@ -10,8 +10,9 @@ import (
 )
 
 type stubTextClient struct {
-	text string
-	got  platform.TextRange
+	text   string
+	got    platform.TextRange
+	marked *platform.TextRange
 }
 
 func (c *stubTextClient) TextForRange(r platform.TextRange) (string, platform.TextRange) {
@@ -20,12 +21,23 @@ func (c *stubTextClient) TextForRange(r platform.TextRange) (string, platform.Te
 	return c.text, platform.TextRange{Start: 0, End: u}
 }
 
-func (c *stubTextClient) Selection() platform.TextSelection       { return platform.TextSelection{} }
-func (c *stubTextClient) MarkedRange() (platform.TextRange, bool) { return platform.TextRange{}, false }
-func (c *stubTextClient) ReplaceText(*platform.TextRange, string) {}
-func (c *stubTextClient) SetMarkedText(*platform.TextRange, string, platform.TextRange) {
+func (c *stubTextClient) Selection() platform.TextSelection { return platform.TextSelection{} }
+func (c *stubTextClient) MarkedRange() (platform.TextRange, bool) {
+	if c.marked != nil {
+		return *c.marked, true
+	}
+	return platform.TextRange{}, false
 }
-func (c *stubTextClient) UnmarkText() {}
+func (c *stubTextClient) ReplaceText(*platform.TextRange, string) { c.marked = nil }
+func (c *stubTextClient) SetMarkedText(_ *platform.TextRange, s string, _ platform.TextRange) {
+	if s == "" {
+		c.marked = nil
+		return
+	}
+	r := platform.TextRange{Start: 0, End: len(utf16.Encode([]rune(s)))}
+	c.marked = &r
+}
+func (c *stubTextClient) UnmarkText() { c.marked = nil }
 func (c *stubTextClient) BoundsForRange(platform.TextRange) (platform.RectF, platform.TextRange, bool) {
 	return platform.RectF{}, platform.TextRange{}, false
 }
@@ -116,4 +128,44 @@ func TestPosseSurfaceSubstringInvalidUTF8AndOverflowRange(t *testing.T) {
 			t.Fatalf("attributedAccessString text = %q, want %q", got, "bcdef")
 		}
 	})
+}
+
+func TestPosseDarwinClientMarkedDiscard(t *testing.T) {
+	discards := 0
+	origDiscard := discardMarkedText
+	discardMarkedText = func(id) { discards++ }
+	t.Cleanup(func() { discardMarkedText = origDiscard })
+
+	client := &stubTextClient{text: "hello"}
+	state := platform.TextInputState{Active: true, Client: client}
+	s := &surface{input: state}
+
+	// Start OS-driven IME composition on client.
+	s.setMarkedText("ni", nsRange{Location: 2}, nsRange{Location: nsNotFound})
+	if !s.clientMarked {
+		t.Fatal("expected clientMarked=true after setMarkedText")
+	}
+	// While client still reports an active marked range, SetTextInput must not discard.
+	s.SetTextInput(state)
+	if discards != 0 || !s.clientMarked {
+		t.Fatalf("unexpected discard while marked range still active: discards=%d clientMarked=%v", discards, s.clientMarked)
+	}
+
+	// Client clears its marked range internally (e.g. pointer click or undo).
+	client.UnmarkText()
+	s.SetTextInput(state)
+	if discards != 1 || s.clientMarked {
+		t.Fatalf("SetTextInput did not discard OS IME after internal unmark: discards=%d clientMarked=%v", discards, s.clientMarked)
+	}
+
+	// Also verify synchronous syncClientMarked (used on PointerDown / KeyPressed).
+	s.setMarkedText("hao", nsRange{Location: 3}, nsRange{Location: nsNotFound})
+	if !s.clientMarked {
+		t.Fatal("expected clientMarked=true on second composition")
+	}
+	client.UnmarkText()
+	s.syncClientMarked()
+	if discards != 2 || s.clientMarked {
+		t.Fatalf("syncClientMarked did not discard OS IME immediately: discards=%d clientMarked=%v", discards, s.clientMarked)
+	}
 }
