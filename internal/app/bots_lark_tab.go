@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 
 	"posse/internal/errtext"
 	"posse/internal/lark"
@@ -573,7 +574,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 	}
 
 	if cur == nil {
-		emptyState(nil, m.LarkTitle(), m.LarkEmpty(), func() {
+		emptyStateKubai(kubai.MessagesSquare(), m.LarkTitle(), m.LarkEmpty(), func() {
 			pressable(accentButton(m.LarkAddBot())).OnClick(func() { owner.startNewLarkBot(); owner.markDirty() })
 		})
 		return

@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/kubai087/kubai-icons/packages/mygo/line"
 
 	"posse/internal/daemon"
 	"posse/locales"
@@ -71,20 +72,20 @@ type settingsWindowState struct {
 type settingsNavItem struct {
 	id    string
 	label func(locales.Messages) string
-	icon  *ui.SVG
+	icon  *line.Icon
 }
 
 // settingsNavItems 是独立设置窗口左侧的分类列表（顶部另有 Posse 服务摘要行，经细线分隔后以统一间距排列）。
 var settingsNavItems = []settingsNavItem{
-	{settingsRouteGeneral, locales.Messages.SettingsTabGeneral, iconSettings},
-	{settingsRouteAgent, locales.Messages.SettingsTabAgent, iconSkill},
-	{settingsRouteProfile, locales.Messages.SettingsTabProfile, iconPeople},
-	{settingsRouteAppearance, locales.Messages.SettingsTabAppearance, iconAppearance},
-	{settingsRouteTerminal, locales.Messages.SettingsTabTerminal, iconTerminal},
-	{settingsRouteKeys, locales.Messages.SettingsTabKeys, iconKeyboard},
-	{settingsRoutePlugins, locales.Messages.SettingsTabPlugins, iconExtensions},
-	{settingsRouteMobile, locales.Messages.MobileTitle, iconPhone},
-	{settingsRouteNotify, locales.Messages.SettingsTabNotify, iconBellOutline},
+	{settingsRouteGeneral, locales.Messages.SettingsTabGeneral, line.Settings()},
+	{settingsRouteAgent, locales.Messages.SettingsTabAgent, line.Sparkles()},
+	{settingsRouteProfile, locales.Messages.SettingsTabProfile, line.Users()},
+	{settingsRouteAppearance, locales.Messages.SettingsTabAppearance, line.Palette()},
+	{settingsRouteTerminal, locales.Messages.SettingsTabTerminal, line.Terminal()},
+	{settingsRouteKeys, locales.Messages.SettingsTabKeys, line.Keyboard()},
+	{settingsRoutePlugins, locales.Messages.SettingsTabPlugins, line.Puzzle()},
+	{settingsRouteMobile, locales.Messages.MobileTitle, line.Smartphone()},
+	{settingsRouteNotify, locales.Messages.SettingsTabNotify, line.Bell()},
 }
 
 func settingsTopTab(route string) string {
@@ -633,8 +634,22 @@ func (a *app) settingsWindowView() {
 							for _, item := range settingsNavItems {
 								it := item
 								selected := it.id == topTab && strings.TrimSpace(s.search) == ""
-								icon := func() { styledIcon(it.icon, iconSize, style.Palette.Accent) }
-								owner.navRowAt("settings-nav:"+it.id, selected, icon, it.label(m), "", "", nil).OnClick(func() {
+								var rowHover bool
+								var iconEl ui.Element
+								tr := settingsNavTrigger(it.id)
+								icon := func() {
+									iconEl = kubaiLineNavIcon(it.icon, iconSize, selected, func() bool { return rowHover }, tr)
+								}
+								row := owner.navRowAt("settings-nav:"+it.id, selected, icon, it.label(m), "", "", nil)
+								row.OnHover(func(in bool) {
+									rowHover = in
+									iconEl.Repaint()
+								}).OnPress(func(down bool) {
+									if down && tr != nil {
+										tr.Fire()
+										iconEl.Repaint()
+									}
+								}).OnClick(func() {
 									owner.navigateSettings(it.id)
 								})
 							}

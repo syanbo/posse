@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 
 	"posse/internal/mermaid/diagram"
 	"posse/internal/plugin"
@@ -1522,7 +1523,7 @@ func (a *app) isWorktree(w *workspace) bool {
 	return len(ws) > 0 && ws[0].Kind == "main" && filepath.Clean(ws[0].Path) != filepath.Clean(w.Path)
 }
 
-// wsIcon 是侧栏、空工作区页里工作区的图标：草稿用写字笔，worktree（含加进来的）是分支，其余是文件夹。
+// wsIcon 返回工作区在侧栏与标签里的单色图标：草稿是笔与底线，worktree 是分支，主工作区是文件夹。
 func (a *app) wsIcon(w *workspace) *ui.SVG {
 	if w != nil && (w.ID == chatVirtualID || a.isChat(w.ID)) {
 		return iconScratch
@@ -1569,7 +1570,16 @@ func card() ui.Element {
 // emptyCard 是页面没有内容时居中的说明卡片：只靠底色和画布分开，不描边。
 func emptyCard() ui.Element {
 	_, p := curPalette()
-	return ui.Column().Style(style.Background(p.card), style.Radius(rCard))
+	// 统一空状态卡片的最小宽高与内边距，让历史/定时任务/首次引导间切换时卡片轮廓与顶部图标不跳动。
+	return ui.Column().Style(
+		style.Background(p.card),
+		style.Radius(rCard),
+		style.MinWidth(sz(260)),
+		style.MaxWidth(440),
+		style.MinHeight(sz(192)),
+		style.Padding(24),
+		style.Gap(12),
+	)
 }
 
 // mutedText 返回小号次要说明文字（fsSmall + TextMuted），可追加额外样式。
@@ -1608,12 +1618,19 @@ func styledIcon(svg *ui.SVG, size float32, col style.Color, extra ...style.Attr)
 	return e
 }
 
-// emptyState 渲染居中空状态列（可选大色块图标、标题、副文案与操作区闭包）。
-func emptyState(icon *ui.SVG, title, sub string, action func()) ui.Element {
-	_, p := curPalette()
+// emptyStateKubai 渲染居中空状态列（顶部为 Kubai 拟物分层大图标，悬停带原生微动效）。
+func emptyStateKubai(icon *kubai.Icon, title, sub string, action func()) ui.Element {
+	var visual func()
+	if icon != nil {
+		visual = func() { kubaiEmptyIcon(icon, tileLarge(), style.Palette.Accent) }
+	}
+	return emptyStateVisual(visual, title, sub, action)
+}
+
+func emptyStateVisual(visual func(), title, sub string, action func()) ui.Element {
 	return ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(24, 16), style.Gap(12)).Children(func() {
-		if icon != nil {
-			tile(icon, tileLarge(), p.tint, style.Palette.Accent)
+		if visual != nil {
+			visual()
 		}
 		if sub != "" {
 			ui.Column().Style(style.Gap(6), style.Align(style.Center), style.MaxWidth(sz(380))).Children(func() {

@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 
 	"posse/internal/agent"
 	"posse/internal/store"
@@ -751,14 +752,13 @@ func (a *app) scheduleBoard() {
 }
 
 func scheduleEmptyCard(title, body string, padded bool, action func()) {
-	_, p := curPalette()
 	col := ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center))
 	if padded {
 		col.Style(style.Padding(pageGap))
 	}
 	col.Children(func() {
-		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(12)).Children(func() {
-			tile(iconSchedule, 48, p.tint, style.Palette.Accent)
+		emptyCard().Children(func() {
+			kubaiEmptyIcon(kubai.CalendarDaysCheck(), 48, style.Palette.Accent)
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				titleText(title, fsPage)
 				if body != "" {

@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 
 	"posse/internal/errtext"
 	"posse/internal/files"
@@ -1196,7 +1197,7 @@ func gotoLine(d *fileDoc) {
 }
 
 func (a *app) filesEmpty() {
-	emptyState(iconFile, L().FilesEmptyTitle(), "", func() {
+	emptyStateKubai(kubai.FolderOpen(), L().FilesEmptyTitle(), "", func() {
 		ui.Row().Style(style.Gap(12)).Children(func() {
 			shortcutHint(a.keyText("quickOpen"), L().FilesQuickOpenHint())
 			shortcutHint(a.keyText("searchFiles"), L().FilesSearchHint())

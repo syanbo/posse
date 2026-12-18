@@ -12,6 +12,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 
 	"posse/internal/cliinstall"
 	"posse/internal/errtext"
@@ -268,11 +269,9 @@ func (a *app) previewBoard() {
 	}, func(k previewBodyKey) {
 		if !k.hasDoc {
 			a.reactive(func() {
-				c := ui.Current()
 				m := L()
-				t := c.Theme()
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
-					tile(iconFile, 48, colors(t).tint, s.Palette.Accent)
+					kubaiEmptyIcon(kubai.FileText(), 48, s.Palette.Accent)
 					titleText(m.PreviewBoardEmpty(), fsTitle)
 				})
 			})

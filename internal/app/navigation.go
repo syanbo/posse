@@ -529,8 +529,15 @@ func navigationTile(key string, glyph *ui.SVG, text, label string, st tileState,
 		attrs = append(attrs, style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(p.wash), style.TextColor(style.Palette.Text)))
 	}
 	b := ui.Box().Key("navigation-" + key).Style(attrs...).Label(label).Role(ui.RoleButton).Focusable()
+	var tileHover bool
+	var iconEl ui.Element
+	lineIc := navigationRailLineIcon(key)
+	tr := railNavTrigger(key)
 	b.Children(func() {
-		if glyph != nil {
+		if lineIc != nil {
+			accent := st == tileSelected || st == tileCurrentHost
+			iconEl = kubaiLineNavIcon(lineIc, navigationRailIconSize(key), accent, func() bool { return tileHover }, tr)
+		} else if glyph != nil {
 			ui.Icon(glyph).Style(style.FontSize(navigationIcon()))
 		} else {
 			size := fsTitle
@@ -544,6 +551,20 @@ func navigationTile(key string, glyph *ui.SVG, text, label string, st tileState,
 			ui.Row().Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Align(style.Center)).Children(badge)
 		}
 	})
+	if lineIc != nil {
+		b.OnHover(func(in bool) {
+			tileHover = in
+			iconEl.Repaint()
+		})
+		if tr != nil {
+			b.OnPress(func(down bool) {
+				if down {
+					tr.Fire()
+					iconEl.Repaint()
+				}
+			})
+		}
+	}
 	return b
 }
 

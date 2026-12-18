@@ -18,4 +18,4 @@ go tool mygo vet && go tool mygo i18n check
 - 端到端测试绝不碰 `~/.posse`：CLI/daemon 用 `POSSE_HOME=/tmp/posse-e2e/home`；起 App 一律走 `scripts/dev.sh`（`PosseDev.app`，`~/.posse-dev`，端口 `6790`）。严禁原地覆盖正在运行的日常 `Posse.app`。
 - 内存验收看 `footprint -p <pid>` 的 `phys_footprint`，不看 RSS。
 - `main` 保持线性历史：先 `git rebase main` 重跑测试，再 `git merge --ff-only`。
-- 发布与 vendored 上游升级手册：`docs/release.md`、`third_party/mygo/POSSE.md`、`mobile/third_party/flterm/POSSE.md`。
+- 发布与 vendored 上游升级手册：`docs/release.md`、`third_party/mygo/POSSE.md`、`third_party/kubai-icons/POSSE.md`、`mobile/third_party/flterm/POSSE.md`。

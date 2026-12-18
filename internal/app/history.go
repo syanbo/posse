@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 
 	"posse/internal/agent"
 	"posse/internal/errtext"
@@ -1641,12 +1642,11 @@ func snippetText(hit history.Hit) ui.Element {
 }
 
 func (a *app) sessionDetail() {
-	_, p := curPalette()
 	h := &a.history
 	if h.sel == "" {
 		ui.Column().Style(style.Grow(1), style.Padding(pageGap), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			emptyCard().Style(style.MaxWidth(420), style.Padding(24), style.Gap(12)).Children(func() {
-				tile(iconHistory, 48, p.tint, style.Palette.Accent)
+			emptyCard().Children(func() {
+				kubaiEmptyIcon(kubai.History(), 48, style.Palette.Accent)
 				titleText(L().HistoryIntroTitle(), fsPage)
 				if n := h.status.Sessions; n > 0 {
 					mutedText(L().HistoryIndexedCount(n), style.FontFeatures("tnum"))

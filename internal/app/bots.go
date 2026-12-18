@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 
 	"posse/internal/botavatar"
 	"posse/internal/errtext"
@@ -603,11 +604,9 @@ func (a *app) rolesErrorBanner(m locales.Messages) {
 }
 
 func (a *app) rolesEmptyState(m locales.Messages) {
-	c := ui.Current()
 	owner := a.rolesOwner()
-	t := currentTheme(c)
 	ui.Column().Style(s.Padding(24, 16), s.Gap(12), s.Align(s.Center)).Children(func() {
-		tile(iconRole, tileLarge(), colors(t).tint, s.Palette.Accent)
+		kubaiEmptyIcon(kubai.BotSparkle(), tileLarge(), s.Palette.Accent)
 		titleText(m.BotsEmptyTitle(), fsTitle)
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			pressable(accentButton(m.BotsImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).OnClick(func() {

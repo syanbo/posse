@@ -4004,7 +4004,7 @@ func (a *app) firstRun() {
 	t, p := curPalette()
 	m := L()
 	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(16)).Children(func() {
+		emptyCard().Children(func() {
 			tile(iconHexOutline, 48, soft(t, p.honey), p.honey)
 			titleText(m.SidebarFirstRunTitle(), fsPage)
 			ui.Row().Style(style.Gap(8)).Children(func() {
@@ -4054,9 +4054,8 @@ func (a *app) emptyWorkspace(w *workspace) {
 }
 
 func (a *app) emptyWorkspaceContent(w *workspace, agents []string, colsFn func() int) {
-	_, p := curPalette()
 	ui.Row().Style(style.Gap(16), style.Padding(0, 4), style.Align(style.Center)).Children(func() {
-		tile(a.wsIcon(w), 52, p.tint, style.Palette.Accent)
+		kubaiEmptyIcon(a.wsKubaiIcon(w), 52, style.Palette.Accent)
 		ui.Column().Style(style.Gap(6), style.Grow(1), style.Shrink(1)).Children(func() {
 			titleText(a.workspaceTitle(L(), w), fsPage).Style(style.MaxLines(1))
 			var branch func()

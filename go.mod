@@ -8,7 +8,9 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v1.0.0-beta.14
+	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.2
+	github.com/kubai087/kubai-icons/packages/mygo v0.0.0-posse
 	github.com/quic-go/quic-go v0.64.1
 	github.com/yuin/goldmark v1.8.6
 	golang.org/x/crypto v0.59.0
@@ -16,6 +18,7 @@ require (
 	golang.org/x/net v0.62.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
+	howett.net/plist v1.0.1
 	modernc.org/quickjs v0.25.0
 	modernc.org/sqlite v1.60.1
 	rsc.io/qr v0.2.0
@@ -39,7 +42,6 @@ require (
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/hdevalence/ed25519consensus v0.2.0 // indirect
 	github.com/huin/goupnp v1.3.0 // indirect
 	github.com/jsimonetti/rtnetlink v1.4.2 // indirect
@@ -70,7 +72,6 @@ require (
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 	golang.zx2c4.com/wireguard/windows v1.0.1 // indirect
 	gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e // indirect
-	howett.net/plist v1.0.1 // indirect
 	modernc.org/libc v1.77.1 // indirect
 	modernc.org/libquickjs v0.13.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
@@ -79,4 +80,7 @@ require (
 
 tool github.com/egoist/mygo/cmd/mygo
 
-replace github.com/egoist/mygo => ./third_party/mygo
+replace (
+	github.com/egoist/mygo => ./third_party/mygo
+	github.com/kubai087/kubai-icons/packages/mygo => ./third_party/kubai-icons
+)
