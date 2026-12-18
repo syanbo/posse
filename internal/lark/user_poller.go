@@ -561,17 +561,23 @@ func (g *Gateway) pollUserChatOnce(ctx context.Context, uc UserClient, bot BotCo
 		}
 		repliedToMe := replyTarget != "" && slices.Contains(mineIDs, replyTarget)
 
+		isP2P := ch.IsP2P()
 		trigger := ch.EffectiveReplyTrigger()
 		shouldWake := false
 		silentTriage := false
-		switch trigger {
-		case UserTriggerMentionOnly:
-			shouldWake = mentionedMe
-		case UserTriggerAll:
+		if isP2P {
+			// 指定联系人 1:1 私聊中对方消息本来就是直接发给本人，无需 @ 即可触发且不走静默分流。
 			shouldWake = true
-			silentTriage = !mentionedMe && !repliedToMe
-		default: // UserTriggerMentionOrReply
-			shouldWake = mentionedMe || repliedToMe
+		} else {
+			switch trigger {
+			case UserTriggerMentionOnly:
+				shouldWake = mentionedMe
+			case UserTriggerAll:
+				shouldWake = true
+				silentTriage = !mentionedMe && !repliedToMe
+			default: // UserTriggerMentionOrReply
+				shouldWake = mentionedMe || repliedToMe
+			}
 		}
 		if !shouldWake {
 			continue
@@ -595,7 +601,7 @@ func (g *Gateway) pollUserChatOnce(ctx context.Context, uc UserClient, bot BotCo
 			EventID:     "userpoll:" + m.MessageID,
 			MessageID:   m.MessageID,
 			ChatID:      chatID,
-			ChatType:    "group",
+			ChatType:    ch.EffectiveChatType(),
 			RootID:      m.RootID,
 			ParentID:    parentID,
 			ReplyTo:     m.ReplyTo,
@@ -755,7 +761,7 @@ func (g *Gateway) handleUserModeExecFinished(discKey, execID, outcome, body stri
 				nextAttempt := attempt + 1
 				retryPrompt := BuildStyleRewritePrompt(cleanBody, res.Hits, nextAttempt, maxRetry)
 				_, styleContent, _ := LoadStyleProfile(effBot.EffectiveStylePath)
-				metaHeader := BuildUserPersonaHeader(styleContent, false)
+				metaHeader := BuildUserPersonaHeader(styleContent, binding.ChatType, false)
 				if newIDs, err := g.host.PostFromLark(binding, retryPrompt, metaHeader, nil, false); err == nil && len(newIDs) > 0 {
 					nextMeta := meta
 					nextMeta.BotID = bot.ID
@@ -793,7 +799,7 @@ func (g *Gateway) handleUserModeExecFinished(discKey, execID, outcome, body stri
 
 	// 2. 全自动直发模式（未因门禁降级）
 	if effBot.EffectiveOutboundMode == OutboundAuto && degradedReason == "" {
-		isAllMode := effBot.EffectiveReplyTrigger == UserTriggerAll
+		isAllMode := effBot.EffectiveChatType != "p2p" && effBot.EffectiveReplyTrigger == UserTriggerAll
 		if ticket, ok, count := g.beginUserSend(bot.ID, binding.ChatID, isAllMode, effBot.EffectiveLoopLimit); ok {
 			formatted := FormatUserReply(cleanBody, effBot.EffectiveReplyPrefix)
 			sentID, err := g.sendUserText(g.backgroundCtx(), bot.Profile, binding.ChatID, replyTo, inThread, formatted)
@@ -1150,7 +1156,7 @@ func (g *Gateway) userLoopStatusesLocked(bot BotConfig, nowMs int64) []UserLoopS
 	cutoff := nowMs - userAllLoopWindow.Milliseconds()
 	out := make([]UserLoopStatus, 0, len(bot.Chats))
 	for _, ch := range bot.Chats {
-		isAll := ch.EffectiveReplyTrigger() == UserTriggerAll
+		isAll := !ch.IsP2P() && ch.EffectiveReplyTrigger() == UserTriggerAll
 		limit := ch.EffectiveLoopLimit()
 		st := g.userState[userChatKey(bot.ID, ch.ChatID)]
 		count := 0

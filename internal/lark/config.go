@@ -61,6 +61,7 @@ type Config struct {
 // 其余旧版三态覆写字段仅用于读取迁移与兼容。
 type ChatOverride struct {
 	ChatID             string   `json:"chatId"`
+	ChatType           string   `json:"chatType,omitempty"`           // ""|"group" | "p2p"（指定联系人私聊）
 	Name               string   `json:"name,omitempty"`               // 路由绑定显示名（空=继承 bot.Name）
 	DiscussionKey      string   `json:"discussionKey,omitempty"`      // 绑定到已有 Posse 群聊（空=首次消息自动创建标准群聊）
 	TargetBotID        string   `json:"targetBotId,omitempty"`        // 绑定的全局机器人 ID（空=继承 app.TargetBotID；反序列化兼容旧 roleId）
@@ -85,6 +86,19 @@ type ChatOverride struct {
 	StopSlopEnabled  *bool   `json:"stopSlopEnabled,omitempty"`  // nil=user 模式默认开启
 	StopSlopMaxRetry *int    `json:"stopSlopMaxRetry,omitempty"` // nil=默认 2（0..3）
 	LoopLimit        int     `json:"loopLimit,omitempty"`        // <=0 默认 10
+}
+
+// IsP2P 报告该路由绑定是否为指定联系人的 1:1 私聊。
+func (c ChatOverride) IsP2P() bool {
+	return strings.EqualFold(strings.TrimSpace(c.ChatType), "p2p")
+}
+
+// EffectiveChatType 返回规范化的会话类型（"p2p" 或 "group"）。
+func (c ChatOverride) EffectiveChatType() string {
+	if c.IsP2P() {
+		return "p2p"
+	}
+	return "group"
 }
 
 // EffectiveReplyTrigger 返回个人分身模式下规范化的群唤醒策略。
@@ -201,9 +215,11 @@ func (c *ChatOverride) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ChatInfo 描述机器人已加入的一个飞书群，用于设置页一键选择群分身。
+// ChatInfo 描述机器人或个人账号已加入的一个飞书群或指定联系人私聊，用于设置页一键选择。
 type ChatInfo struct {
 	ChatID      string `json:"chatId"`
+	ChatType    string `json:"chatType,omitempty"` // "group" | "p2p"
+	PeerID      string `json:"peerId,omitempty"`   // p2p 对方 open_id
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 }
@@ -241,6 +257,7 @@ type BotConfig struct {
 	NoMentionAllowlist []string       `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 白名单
 
 	// 运行期 EffectiveForChat 合并后的个人飞书分身参数
+	EffectiveChatType      string `json:"-"`
 	EffectiveReplyTrigger  string `json:"-"`
 	EffectiveOutboundMode  string `json:"-"`
 	EffectiveReplyPrefix   string `json:"-"`
@@ -438,6 +455,11 @@ func CloneBot(b BotConfig) BotConfig {
 
 func NormalizeChatOverride(c ChatOverride) ChatOverride {
 	c.ChatID = strings.TrimSpace(c.ChatID)
+	if strings.EqualFold(strings.TrimSpace(c.ChatType), "p2p") {
+		c.ChatType = "p2p"
+	} else {
+		c.ChatType = ""
+	}
 	c.Name = strings.TrimSpace(c.Name)
 	c.DiscussionKey = strings.TrimSpace(c.DiscussionKey)
 	c.TargetBotID = strings.TrimSpace(c.TargetBotID)
@@ -573,6 +595,16 @@ func ValidateIdentityMode(raw string) error {
 	}
 }
 
+// ValidateChatType 校验会话绑定类型，仅接受空串、group 或 p2p。
+func ValidateChatType(raw string) error {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "group", "p2p":
+		return nil
+	default:
+		return fmt.Errorf("invalid chat type %q (group|p2p)", raw)
+	}
+}
+
 // ValidateChatOverride 校验按群分身的基础合法性（非空合法 chat_id；非空模型/思考深度覆写必须同时固定 Agent；自定义口吻路径须为绝对路径或 ~/...）。
 func ValidateChatOverride(c ChatOverride) error {
 	id := strings.TrimSpace(c.ChatID)
@@ -581,6 +613,9 @@ func ValidateChatOverride(c ChatOverride) error {
 	}
 	if strings.ContainsAny(id, " \t\r\n/\\") {
 		return fmt.Errorf("invalid chat ID %q", id)
+	}
+	if err := ValidateChatType(c.ChatType); err != nil {
+		return err
 	}
 	if sp := strings.TrimSpace(c.StyleProfilePath); sp != "" {
 		if strings.ContainsAny(sp, "\x00\r\n") {
@@ -600,6 +635,11 @@ func ValidateChatOverride(c ChatOverride) error {
 
 // ValidateEffectiveBot 校验机器人自身及所有群分身在合并后的生效模型/思考深度是否合法。
 func ValidateEffectiveBot(b BotConfig) error {
+	for _, rawCh := range b.Chats {
+		if err := ValidateChatType(rawCh.ChatType); err != nil {
+			return err
+		}
+	}
 	norm := NormalizeBot(b)
 	if norm.TargetBotID == "" && norm.Agent != "" {
 		if err := agent.ValidateModel(norm.Agent, agent.Model{Name: norm.Model, Effort: norm.Effort}); err != nil {
@@ -640,6 +680,7 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 	eff = NormalizeBot(b)
 	eff.NoMentionPolicy = NoMentionOff
 	eff.NoMentionAllowlist = nil
+	eff.EffectiveChatType = "group"
 	eff.EffectiveReplyTrigger = UserTriggerMentionOrReply
 	eff.EffectiveOutboundMode = OutboundDraft
 	eff.EffectiveReplyPrefix = DefaultReplyPrefix
@@ -701,6 +742,7 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 		// 仅白名单免 @ 模式下非白名单消息不会进会话，保留继承配置以便增量补齐上下文。
 		eff.GroupContextCount = 0
 	}
+	eff.EffectiveChatType = ov.EffectiveChatType()
 	eff.EffectiveReplyTrigger = ov.EffectiveReplyTrigger()
 	eff.EffectiveOutboundMode = ov.EffectiveOutboundMode()
 	eff.EffectiveReplyPrefix = ov.EffectiveReplyPrefix()

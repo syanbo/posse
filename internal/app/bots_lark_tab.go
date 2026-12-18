@@ -464,7 +464,11 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 			bot, ov := g.bot, g.ov
 			eff, noMention := bot.EffectiveForChat(ov.ChatID)
 			ui.Row().Key("rw-lgrp-"+bot.ID+"-"+ov.ChatID).Style(style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Background(p.fill), style.Align(style.Center)).Children(func() {
-				rolesBadge(m.BotsLarkGroupBadge(), p.tint, style.Palette.Accent)
+				if bot.IsUserMode() && ov.IsP2P() {
+					rolesSoftBadge(m.LarkChatTypeP2P(), p.sky)
+				} else {
+					rolesBadge(m.BotsLarkGroupBadge(), p.tint, style.Palette.Accent)
+				}
 				ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						bodyText(cmp.Or(ov.Name, ov.ChatID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
@@ -773,6 +777,9 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 						ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 								bodyText(cmp.Or(ov.Name, ov.ChatID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
+								if bot.IsUserMode() && ov.IsP2P() {
+									rolesSoftBadge(m.LarkChatTypeP2P(), p.sky)
+								}
 								larkChatModeBadge(m, bot, ov, eff, noMention, p)
 								if ov.Name != "" {
 									smallText(shortChatID(ov.ChatID), p.faint, style.Font(monoFont), style.NoShrink(true))
@@ -863,7 +870,7 @@ func (a *app) matchRoleDirectSummaries(r store.Bot) []discSummary {
 		}
 	}
 	for _, b := range a.lark.bots {
-		if b.TargetBotID != r.ID {
+		if b.TargetBotID != r.ID || b.IsUserMode() {
 			continue
 		}
 		for _, s := range a.disc.list {

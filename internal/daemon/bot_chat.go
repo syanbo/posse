@@ -249,7 +249,7 @@ func (d *Daemon) openOrCreateBotChatLocked(ctx context.Context, r store.Bot, exp
 	d.lark.cfgMu.Unlock()
 	if bindings, err := d.store.ListLarkBindings(""); err == nil {
 		for _, app := range cfg.Bots {
-			if app.TargetBotID != r.ID {
+			if app.TargetBotID != r.ID || app.IsUserMode() {
 				continue
 			}
 			for _, b := range bindings {

@@ -50096,3 +50096,123 @@ func LarkUserResumeLoop() string {
 func (msgs Messages) LarkUserResumeLoop() string {
 	return Catalog.Format(msgs.locale, "larkUserResumeLoop", nil)
 }
+
+// LarkChatTypeLabel says "Chat type"
+// in the language the app shows.
+func LarkChatTypeLabel() string {
+	return Catalog.Say("larkChatTypeLabel", nil)
+}
+
+// LarkChatTypeLabel says "Chat type"
+// in the language of msgs.
+func (msgs Messages) LarkChatTypeLabel() string {
+	return Catalog.Format(msgs.locale, "larkChatTypeLabel", nil)
+}
+
+// LarkChatTypeAll says "All"
+// in the language the app shows.
+func LarkChatTypeAll() string {
+	return Catalog.Say("larkChatTypeAll", nil)
+}
+
+// LarkChatTypeAll says "All"
+// in the language of msgs.
+func (msgs Messages) LarkChatTypeAll() string {
+	return Catalog.Format(msgs.locale, "larkChatTypeAll", nil)
+}
+
+// LarkChatTypeP2P says "DM"
+// in the language the app shows.
+func LarkChatTypeP2P() string {
+	return Catalog.Say("larkChatTypeP2P", nil)
+}
+
+// LarkChatTypeP2P says "DM"
+// in the language of msgs.
+func (msgs Messages) LarkChatTypeP2P() string {
+	return Catalog.Format(msgs.locale, "larkChatTypeP2P", nil)
+}
+
+// LarkChatTypeGroup says "Group"
+// in the language the app shows.
+func LarkChatTypeGroup() string {
+	return Catalog.Say("larkChatTypeGroup", nil)
+}
+
+// LarkChatTypeGroup says "Group"
+// in the language of msgs.
+func (msgs Messages) LarkChatTypeGroup() string {
+	return Catalog.Format(msgs.locale, "larkChatTypeGroup", nil)
+}
+
+// LarkChatPickUserLabel says "Select a Feishu group or colleague DM"
+// in the language the app shows.
+func LarkChatPickUserLabel() string {
+	return Catalog.Say("larkChatPickUserLabel", nil)
+}
+
+// LarkChatPickUserLabel says "Select a Feishu group or colleague DM"
+// in the language of msgs.
+func (msgs Messages) LarkChatPickUserLabel() string {
+	return Catalog.Format(msgs.locale, "larkChatPickUserLabel", nil)
+}
+
+// LarkChatSearchUserPlaceholder says "Filter by group, colleague name, or oc_…"
+// in the language the app shows.
+func LarkChatSearchUserPlaceholder() string {
+	return Catalog.Say("larkChatSearchUserPlaceholder", nil)
+}
+
+// LarkChatSearchUserPlaceholder says "Filter by group, colleague name, or oc_…"
+// in the language of msgs.
+func (msgs Messages) LarkChatSearchUserPlaceholder() string {
+	return Catalog.Format(msgs.locale, "larkChatSearchUserPlaceholder", nil)
+}
+
+// LarkUserP2PWakeHint says "Messages from this colleague trigger directly without @; draft review is recommended."
+// in the language the app shows.
+func LarkUserP2PWakeHint() string {
+	return Catalog.Say("larkUserP2PWakeHint", nil)
+}
+
+// LarkUserP2PWakeHint says "Messages from this colleague trigger directly without @; draft review is recommended."
+// in the language of msgs.
+func (msgs Messages) LarkUserP2PWakeHint() string {
+	return Catalog.Format(msgs.locale, "larkUserP2PWakeHint", nil)
+}
+
+// LarkChatSearchPrompt says "{count} chats synced — type a group or colleague name to search"
+// in the language the app shows.
+func LarkChatSearchPrompt(count string) string {
+	return Catalog.Say("larkChatSearchPrompt", map[string]any{"count": count})
+}
+
+// LarkChatSearchPrompt says "{count} chats synced — type a group or colleague name to search"
+// in the language of msgs.
+func (msgs Messages) LarkChatSearchPrompt(count string) string {
+	return Catalog.Format(msgs.locale, "larkChatSearchPrompt", map[string]any{"count": count})
+}
+
+// LarkChatSearchNoMatch says "No matching chats"
+// in the language the app shows.
+func LarkChatSearchNoMatch() string {
+	return Catalog.Say("larkChatSearchNoMatch", nil)
+}
+
+// LarkChatSearchNoMatch says "No matching chats"
+// in the language of msgs.
+func (msgs Messages) LarkChatSearchNoMatch() string {
+	return Catalog.Format(msgs.locale, "larkChatSearchNoMatch", nil)
+}
+
+// LarkChatSearchMore says "Showing top {shown} of {total} matches — type more to narrow"
+// in the language the app shows.
+func LarkChatSearchMore(shown string, total string) string {
+	return Catalog.Say("larkChatSearchMore", map[string]any{"shown": shown, "total": total})
+}
+
+// LarkChatSearchMore says "Showing top {shown} of {total} matches — type more to narrow"
+// in the language of msgs.
+func (msgs Messages) LarkChatSearchMore(shown string, total string) string {
+	return Catalog.Format(msgs.locale, "larkChatSearchMore", map[string]any{"shown": shown, "total": total})
+}

@@ -77,6 +77,7 @@ type larkUIState struct {
 	chatRoleMode        int  // 0=继承默认 | 1=自定义 | 2=无角色
 	chatRoleText        string
 	chatSearch          string
+	chatTypeFilter      int // 0=全部 | 1=私聊 | 2=群聊（个人分身选择器筛选）
 	chatShowManual      bool
 	chatListBotID       string
 	chatListReqID       uint64
@@ -554,6 +555,7 @@ func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool)
 	l.chatBotID = botID
 	l.chatDraft = lark.NormalizeChatOverride(ov)
 	l.chatPrefixText = l.chatDraft.EffectiveReplyPrefix()
+	l.chatTypeFilter = 0
 	l.chatOrigModel = cloneOptStr(l.chatDraft.Model)
 	l.chatOrigEffort = cloneOptStr(l.chatDraft.Effort)
 	l.chatModelDirty = false
@@ -890,21 +892,31 @@ func (a *app) larkChatEditor() {
 	}
 
 	settingsCard(title, "", func() {
-		// 1. 已加入飞书群一键选择器（免手抄 Chat ID）
+		// 1. 已加入飞书群（个人分身含同事私聊）一键选择器（免手抄 Chat ID）
 		if l.chatEditIsNew {
+			pickLabel := m.LarkChatPickLabel()
+			searchPH := m.LarkChatSearchPlaceholder()
+			if parentBot.IsUserMode() {
+				pickLabel = m.LarkChatPickUserLabel()
+				searchPH = m.LarkChatSearchUserPlaceholder()
+			}
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					bodyText(m.LarkChatPickLabel(), style.NoShrink(true))
+					bodyText(pickLabel, style.NoShrink(true))
 					ui.Spacer()
 					pressable(textButton(m.LarkChatManualToggle())).OnClick(func() { l.chatShowManual = !l.chatShowManual; a.markDirty() })
 				})
 				refreshChats := func() { a.loadLarkBotChats(l.chatBotID); a.markDirty() }
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Box().Style(style.Grow(1), style.Shrink(1)).Children(func() {
-						fieldInput(&l.chatSearch, m.LarkChatSearchPlaceholder()).OnChange(a.markDirty).OnSubmit(refreshChats)
+						fieldInput(&l.chatSearch, searchPH).OnChange(a.markDirty)
 					})
-					pressable(textButton(m.LarkChatSearchButton())).OnClick(refreshChats)
+					pressable(textButton(m.LarkRefresh())).OnClick(refreshChats)
 				})
+				if parentBot.IsUserMode() && len(l.chatList) > 0 {
+					segmented(&l.chatTypeFilter, m.LarkChatTypeLabel(),
+						m.LarkChatTypeAll(), m.LarkChatTypeP2P(), m.LarkChatTypeGroup()).OnChange(a.markDirty)
+				}
 				switch {
 				case l.chatListLoading:
 					mutedText(m.LarkChatLoading())
@@ -913,42 +925,98 @@ func (a *app) larkChatEditor() {
 				case len(l.chatList) == 0:
 					mutedText(m.LarkChatNoneJoined())
 				default:
-					// 统计同名群，遇重名时自动附短 ID 消歧
+					// 统计同名会话，遇重名时自动附短 ID 消歧
 					nameCount := map[string]int{}
+					scoped := make([]lark.ChatInfo, 0, len(l.chatList))
+					var selectedItem *lark.ChatInfo
 					for _, ch := range l.chatList {
 						nameCount[ch.Name]++
-					}
-					query := strings.ToLower(strings.TrimSpace(l.chatSearch))
-					ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-						for _, ch := range l.chatList {
-							item := ch
-							if query != "" && !strings.Contains(strings.ToLower(item.Name), query) && !strings.Contains(strings.ToLower(item.ChatID), query) {
+						if ch.ChatID == d.ChatID {
+							cp := ch
+							selectedItem = &cp
+						}
+						isP2P := strings.EqualFold(ch.ChatType, "p2p")
+						if parentBot.IsUserMode() {
+							if l.chatTypeFilter == 1 && !isP2P {
 								continue
 							}
-							label := item.Name
-							if nameCount[item.Name] > 1 {
-								label = item.Name + " (" + shortChatID(item.ChatID) + ")"
+							if l.chatTypeFilter == 2 && isP2P {
+								continue
 							}
-							var btn ui.Element
-							if d.ChatID == item.ChatID {
-								btn = compactTintButton(label)
+						}
+						scoped = append(scoped, ch)
+					}
+					renderChatChip := func(item lark.ChatInfo) {
+						isP2P := strings.EqualFold(item.ChatType, "p2p")
+						label := item.Name
+						if nameCount[item.Name] > 1 {
+							label = item.Name + " (" + shortChatID(item.ChatID) + ")"
+						}
+						if isP2P {
+							label = m.LarkChatTypeP2P() + " · " + label
+						}
+						var btn ui.Element
+						if d.ChatID == item.ChatID {
+							btn = compactTintButton(label)
+						} else {
+							btn = compactButton(label)
+						}
+						pressable(btn).OnClick(func() {
+							prevID := d.ChatID
+							d.ChatID = item.ChatID
+							if parentBot.IsUserMode() && isP2P {
+								d.ChatType = "p2p"
 							} else {
-								btn = compactButton(label)
+								d.ChatType = ""
 							}
-							pressable(btn).OnClick(func() {
-								prevID := d.ChatID
-								d.ChatID = item.ChatID
-								if l.chatNameAuto || strings.TrimSpace(d.Name) == "" {
-									d.Name = item.Name
-									l.chatNameAuto = true
-								}
-								if prevID != item.ChatID && (d.TriggerPolicy == lark.TriggerAllowlist || d.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist) {
-									a.loadLarkChatSenders(l.chatBotID, item.ChatID)
-								}
-								a.markDirty()
+							if l.chatNameAuto || strings.TrimSpace(d.Name) == "" {
+								d.Name = item.Name
+								l.chatNameAuto = true
+							}
+							if prevID != item.ChatID && (d.TriggerPolicy == lark.TriggerAllowlist || d.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist) {
+								a.loadLarkChatSenders(l.chatBotID, item.ChatID)
+							}
+							a.markDirty()
+						})
+					}
+					query := strings.ToLower(strings.TrimSpace(l.chatSearch))
+					searchOnly := parentBot.IsUserMode() || len(l.chatList) > 12
+					if searchOnly && query == "" {
+						if selectedItem != nil {
+							ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+								renderChatChip(*selectedItem)
 							})
 						}
-					})
+						mutedText(m.LarkChatSearchPrompt(fmt.Sprint(len(scoped))))
+					} else {
+						const maxVisibleChats = 15
+						matched := make([]lark.ChatInfo, 0, len(scoped))
+						for _, item := range scoped {
+							if query != "" &&
+								!strings.Contains(strings.ToLower(item.Name), query) &&
+								!strings.Contains(strings.ToLower(item.ChatID), query) &&
+								!strings.Contains(strings.ToLower(item.PeerID), query) {
+								continue
+							}
+							matched = append(matched, item)
+						}
+						if len(matched) == 0 {
+							mutedText(m.LarkChatSearchNoMatch())
+						} else {
+							visible := matched
+							if len(visible) > maxVisibleChats {
+								visible = visible[:maxVisibleChats]
+							}
+							ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+								for _, item := range visible {
+									renderChatChip(item)
+								}
+							})
+							if len(matched) > maxVisibleChats {
+								mutedText(m.LarkChatSearchMore(fmt.Sprint(maxVisibleChats), fmt.Sprint(len(matched))))
+							}
+						}
+					}
 					if l.chatListHasMore {
 						mutedText(m.LarkChatHasMore())
 					}
@@ -960,9 +1028,28 @@ func (a *app) larkChatEditor() {
 		if l.chatShowManual || !l.chatEditIsNew {
 			if l.chatEditIsNew {
 				larkLabeledInputRow(m.LarkChatIDLabel(), &d.ChatID, "oc_…", a.markDirty)
+				if parentBot.IsUserMode() {
+					ctIdx := 0
+					if d.IsP2P() {
+						ctIdx = 1
+					}
+					settingsRow(m.LarkChatTypeLabel(), func() {
+						segmented(&ctIdx, m.LarkChatTypeLabel(), m.LarkChatTypeGroup(), m.LarkChatTypeP2P()).OnChange(func() {
+							if ctIdx == 1 {
+								d.ChatType = "p2p"
+							} else {
+								d.ChatType = ""
+							}
+							a.markDirty()
+						})
+					})
+				}
 			} else {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					bodyText(m.LarkChatIDLabel(), style.NoShrink(true))
+					if parentBot.IsUserMode() && d.IsP2P() {
+						rolesSoftBadge(m.LarkChatTypeP2P(), p.sky)
+					}
 					ui.Spacer()
 					mutedText(d.ChatID, style.Font(monoFont))
 				})
@@ -1090,21 +1177,25 @@ func (a *app) larkChatEditor() {
 		})
 
 		if parentBot.IsUserMode() {
-			// 个人飞书分身专属配置：唤醒范围、出站策略、代发前缀、stop-slop --chat 门禁
-			rtIdx := 1
-			switch d.EffectiveReplyTrigger() {
-			case lark.UserTriggerMentionOnly:
-				rtIdx = 0
-			case lark.UserTriggerAll:
-				rtIdx = 2
-			}
-			settingsRow(m.LarkUserReplyTrigger(), func() {
-				segmented(&rtIdx, m.LarkUserReplyTrigger(),
-					m.LarkUserTriggerMentionOnly(), m.LarkUserTriggerMentionOrReply(), m.LarkUserTriggerAll()).OnChange(func() {
-					d.ReplyTrigger = []string{lark.UserTriggerMentionOnly, lark.UserTriggerMentionOrReply, lark.UserTriggerAll}[rtIdx]
-					a.markDirty()
+			// 个人飞书分身专属配置：私聊直响提示或群聊唤醒范围、出站策略、代发前缀、stop-slop --chat 门禁
+			if d.IsP2P() {
+				mutedText(m.LarkUserP2PWakeHint())
+			} else {
+				rtIdx := 1
+				switch d.EffectiveReplyTrigger() {
+				case lark.UserTriggerMentionOnly:
+					rtIdx = 0
+				case lark.UserTriggerAll:
+					rtIdx = 2
+				}
+				settingsRow(m.LarkUserReplyTrigger(), func() {
+					segmented(&rtIdx, m.LarkUserReplyTrigger(),
+						m.LarkUserTriggerMentionOnly(), m.LarkUserTriggerMentionOrReply(), m.LarkUserTriggerAll()).OnChange(func() {
+						d.ReplyTrigger = []string{lark.UserTriggerMentionOnly, lark.UserTriggerMentionOrReply, lark.UserTriggerAll}[rtIdx]
+						a.markDirty()
+					})
 				})
-			})
+			}
 
 			obIdx := 0
 			if d.EffectiveOutboundMode() == lark.OutboundAuto {
@@ -1166,6 +1257,8 @@ func (a *app) larkChatEditor() {
 				if parentBot.IsUserMode() {
 					v := l.chatPrefixText
 					out.ReplyPrefix = &v
+				} else {
+					out.ChatType = ""
 				}
 				out.Agent, out.Model, out.Effort, out.Role, out.PermissionMode = "", nil, nil, nil, ""
 				a.saveLarkChat(l.chatBotID, out, l.chatEditIsNew)

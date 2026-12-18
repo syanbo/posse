@@ -463,7 +463,7 @@ func (g *Gateway) resolveGroupChatName(ctx context.Context, bot BotConfig, chatI
 
 // resolveDiscussionTitleHint 为新建飞书讨论选择标题提示：群聊优先使用飞书群名称，避免被首条图片或闲聊消息占位。
 func (g *Gateway) resolveDiscussionTitleHint(ctx context.Context, bot BotConfig, chatID, chatType, fallbackBody string) string {
-	if chatType == "group" {
+	if chatType == "group" || bot.IsUserMode() {
 		if name := g.resolveGroupChatName(ctx, bot, chatID); name != "" {
 			return name
 		}
@@ -1084,7 +1084,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 
 	// 按当前讨论水位增量补齐群聊近期上下文（只拉上次进 Posse 之后未入库的群消息）
 	var contextBlocks []string
-	if ev.ChatType == "group" && bot.GroupContextCount > 0 {
+	if (ev.ChatType == "group" || bot.IsUserMode()) && bot.GroupContextCount > 0 {
 		if block := g.fetchGroupContext(ctx, bot, ident, binding, msgID, ev.ParentID, extraMsgIDs, bot.GroupContextCount); block != "" {
 			contextBlocks = append(contextBlocks, block)
 		}
@@ -1118,7 +1118,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
 	if bot.IsUserMode() {
 		_, styleContent, _ := LoadStyleProfile(bot.EffectiveStylePath)
-		metaHeader += "\n" + BuildUserPersonaHeader(styleContent, silentTriage)
+		metaHeader += "\n" + BuildUserPersonaHeader(styleContent, ev.ChatType, silentTriage)
 	} else if silentTriage {
 		metaHeader += "\n[Auto-triage] This group message did not directly @mention you. Decide based on your role whether you should respond or act on it. If no reply is needed (for example, colleagues chatting with each other, messages directed at someone else, or notices outside your scope), respond ONLY with `NO_REPLY` (or if reporting via `posse task done`, pass `--body \"NO_REPLY\"`) so Posse stays silent in Feishu."
 	}
@@ -1145,7 +1145,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		}
 		return
 	}
-	if ev.ChatType == "group" {
+	if ev.ChatType == "group" || bot.IsUserMode() {
 		g.recordGroupContextWatermark(binding, msgID, extraMsgIDs)
 	}
 	if stagedBatch != nil {

@@ -871,9 +871,13 @@ func parseBotChats(out []byte) (ChatListResult, error) {
 		OK   bool `json:"ok"`
 		Data struct {
 			Chats []struct {
-				ChatID      string `json:"chat_id"`
-				Name        string `json:"name"`
-				Description string `json:"description"`
+				ChatID        string `json:"chat_id"`
+				Name          string `json:"name"`
+				Description   string `json:"description"`
+				ChatMode      string `json:"chat_mode"`
+				ChatStatus    string `json:"chat_status"`
+				P2PTargetType string `json:"p2p_target_type"`
+				P2PTargetID   string `json:"p2p_target_id"`
 			} `json:"chats"`
 			HasMore bool `json:"has_more"`
 		} `json:"data"`
@@ -897,6 +901,19 @@ func parseBotChats(out []byte) (ChatListResult, error) {
 		if id == "" || seen[id] {
 			continue
 		}
+		if st := strings.ToLower(strings.TrimSpace(c.ChatStatus)); st != "" && st != "normal" {
+			continue
+		}
+		chatType := "group"
+		peerID := ""
+		if strings.EqualFold(strings.TrimSpace(c.ChatMode), "p2p") {
+			// 个人分身私聊仅面向真人同事，自动跳过与机器人/系统通知的单聊会话。
+			if pt := strings.ToLower(strings.TrimSpace(c.P2PTargetType)); pt != "" && pt != "user" {
+				continue
+			}
+			chatType = "p2p"
+			peerID = strings.TrimSpace(c.P2PTargetID)
+		}
 		seen[id] = true
 		name := strings.TrimSpace(c.Name)
 		if name == "" {
@@ -904,6 +921,8 @@ func parseBotChats(out []byte) (ChatListResult, error) {
 		}
 		chats = append(chats, ChatInfo{
 			ChatID:      id,
+			ChatType:    chatType,
+			PeerID:      peerID,
 			Name:        name,
 			Description: strings.TrimSpace(c.Description),
 		})
@@ -999,10 +1018,11 @@ func parseChatMembers(out []byte) ([]ChatSender, error) {
 	return outList, nil
 }
 
-// ListUserChats 拉取本机登录用户（--as user）已加入的飞书群列表。
+// ListUserChats 拉取本机登录用户（--as user）已加入的飞书群与真人同事私聊列表。
 func (c *CLIClient) ListUserChats(ctx context.Context, profile string) (ChatListResult, error) {
 	out, err := c.run(ctx, profile, "", nil,
 		"im", "+chat-list", "--as", "user",
+		"--types", "p2p,group",
 		"--page-all", "--page-size", "100", "--page-limit", "5", "--page-delay", "0",
 		"--sort", "active_time", "--format", "json")
 	if err != nil {

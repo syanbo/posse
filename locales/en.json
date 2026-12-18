@@ -14935,5 +14935,15 @@
   "settingsStyleCheckerMissing": "Not installed",
   "settingsStyleOpenFile": "Open style file",
   "settingsStyleRefresh": "Refresh",
-  "larkUserResumeLoop": "Resume"
+  "larkUserResumeLoop": "Resume",
+  "larkChatTypeLabel": "Chat type",
+  "larkChatTypeAll": "All",
+  "larkChatTypeP2P": "DM",
+  "larkChatTypeGroup": "Group",
+  "larkChatPickUserLabel": "Select a Feishu group or colleague DM",
+  "larkChatSearchUserPlaceholder": "Filter by group, colleague name, or oc_…",
+  "larkUserP2PWakeHint": "Messages from this colleague trigger directly without @; draft review is recommended.",
+  "larkChatSearchPrompt": "{count} chats synced — type a group or colleague name to search",
+  "larkChatSearchNoMatch": "No matching chats",
+  "larkChatSearchMore": "Showing top {shown} of {total} matches — type more to narrow"
 }

@@ -573,3 +573,121 @@ func TestUserAutoModeFailClosedLoopRollbackAndReload(t *testing.T) {
 		t.Fatalf("expected resumed loop status to clear Paused immediately, got %+v", statuses)
 	}
 }
+
+func TestUserPersonaDesignatedP2PColleagueChat(t *testing.T) {
+	// 1. parseBotChats 正确解析混合 p2p + group，并过滤非真人单聊与已解散群
+	rawJSON := []byte(`{
+		"ok": true,
+		"data": {
+			"chats": [
+				{"chat_id":"oc_dm_user","name":"同事小王","chat_mode":"p2p","chat_status":"normal","p2p_target_type":"user","p2p_target_id":"ou_wang"},
+				{"chat_id":"oc_dm_bot","name":"飞书机器人","chat_mode":"p2p","chat_status":"normal","p2p_target_type":"bot","p2p_target_id":"cli_bot"},
+				{"chat_id":"oc_grp_dead","name":"旧群","chat_mode":"group","chat_status":"dissolved"},
+				{"chat_id":"oc_grp_ok","name":"研发群","chat_mode":"group","chat_status":"normal"}
+			],
+			"has_more": false
+		}
+	}`)
+	parsed, err := parseBotChats(rawJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Chats) != 2 {
+		t.Fatalf("expected 2 valid chats (1 p2p user + 1 normal group), got %+v", parsed.Chats)
+	}
+	if parsed.Chats[0].ChatID != "oc_dm_user" || parsed.Chats[0].ChatType != "p2p" || parsed.Chats[0].PeerID != "ou_wang" {
+		t.Fatalf("unexpected p2p chat info: %+v", parsed.Chats[0])
+	}
+	if parsed.Chats[1].ChatID != "oc_grp_ok" || parsed.Chats[1].ChatType != "group" {
+		t.Fatalf("unexpected group chat info: %+v", parsed.Chats[1])
+	}
+
+	// 2. ChatType 校验
+	if err := ValidateChatOverride(ChatOverride{ChatID: "oc_dm_user", ChatType: "dm"}); err == nil {
+		t.Fatalf("expected invalid chatType error")
+	}
+	if err := ValidateChatOverride(ChatOverride{ChatID: "oc_dm_user", ChatType: "p2p"}); err != nil {
+		t.Fatalf("expected p2p chatType valid: %v", err)
+	}
+
+	// 3. 指定联系人私聊：同事不 @我 也直接触发、不走静默分流、产出草稿且真人手打自动作废
+	home := t.TempDir()
+	client := &fakeUserClient{
+		ownerID: "ou_me",
+		recentMsgs: map[string][]FetchedMessage{
+			"oc_dm_user": {{MessageID: "om_0", MessagePosition: json.Number("10")}},
+		},
+		polledMsgs: map[string][]FetchedMessage{},
+	}
+	host := &fakeUserHost{
+		binding: store.LarkBinding{
+			BotID:         "lbot_u_dm",
+			ChatID:        "oc_dm_user",
+			ChatType:      "p2p",
+			DiscussionKey: "disc_dm_wang",
+			MemberID:      "m_1",
+			Active:        true,
+		},
+	}
+	gw := NewGateway(home, client, host)
+	gw.styleCheckFn = func(context.Context, string, string) StyleCheckResult {
+		return StyleCheckResult{Passed: true}
+	}
+	bot := NormalizeBot(BotConfig{
+		ID:           "lbot_u_dm",
+		Profile:      "default",
+		Enabled:      true,
+		IdentityMode: IdentityUser,
+		Chats: []ChatOverride{{
+			ChatID:       "oc_dm_user",
+			ChatType:     "p2p",
+			Name:         "同事小王",
+			ReplyTrigger: UserTriggerMentionOnly, // 即使配置了 mention_only，私聊也应直接唤醒
+			OutboundMode: OutboundDraft,
+		}},
+	})
+	gw.Reload(Config{OwnerOpenID: "ou_me", Bots: []BotConfig{bot}})
+	ctx := context.Background()
+
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_me"); err != nil {
+		t.Fatal(err)
+	}
+	// 同事小王发普通私聊（无 @、无引用）
+	client.polledMsgs["oc_dm_user"] = []FetchedMessage{{
+		MessageID: "om_dm_1", MessagePosition: json.Number("11"), MsgType: "text",
+		Content: "测试环境今天能发版吗",
+		Sender:  FetchedSender{ID: "ou_wang", Name: "同事小王", SenderType: "user"},
+	}}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_me"); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.postedBody) != 1 {
+		t.Fatalf("expected p2p message without @mention to wake directly, posted=%d", len(host.postedBody))
+	}
+	if !strings.Contains(host.postedMeta[0], "1:1 direct message") || strings.Contains(host.postedMeta[0], "NO_REPLY") {
+		t.Fatalf("expected 1:1 DM header without silent triage NO_REPLY, got %q", host.postedMeta[0])
+	}
+	gw.OnExecFinishedWithCard("disc_user_1", "exec_1", "done", "可以 等我合完这个 PR 就推", "")
+	drafts := gw.ListUserDrafts("lbot_u_dm", "oc_dm_user", DraftStatusPending)
+	if len(drafts) != 1 || drafts[0].ChatName != "同事小王" {
+		t.Fatalf("expected 1 pending draft for 同事小王, got %+v", drafts)
+	}
+	// 安全阀状态在私聊下应按连续发送计数（WindowAll == false）
+	ls := gw.UserLoopStatuses("lbot_u_dm")
+	if len(ls) != 1 || ls[0].WindowAll {
+		t.Fatalf("expected p2p loop status WindowAll=false, got %+v", ls)
+	}
+
+	// 本人在飞书手打无前缀消息：自动作废该私聊草稿
+	client.polledMsgs["oc_dm_user"] = []FetchedMessage{{
+		MessageID: "om_dm_2", MessagePosition: json.Number("12"), MsgType: "text",
+		Content: "马上推",
+		Sender:  FetchedSender{ID: "ou_me", Name: "Me", SenderType: "user"},
+	}}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_me"); err != nil {
+		t.Fatal(err)
+	}
+	if len(gw.ListUserDrafts("lbot_u_dm", "oc_dm_user", DraftStatusPending)) != 0 {
+		t.Fatalf("expected p2p pending draft superseded after human reply")
+	}
+}

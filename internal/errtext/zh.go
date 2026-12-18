@@ -199,6 +199,7 @@ var zh = [][2]string{
 	{"accepted desktop write required for Git integration", "Git 整合操作需要已接受的桌面写入请求"},
 	{"invalid Git integration parameters", "Git 整合操作参数无效"},
 	{"invalid identity mode %q (bot|user)", "飞书身份模式无效：{1}（仅支持 bot 或 user）"},
+	{"invalid chat type %q (group|p2p)", "飞书会话类型无效：{1}（仅支持 group 或 p2p）"},
 	{"style profile path must be absolute or start with ~/: %q", "口吻文件路径必须为绝对路径或以 ~/ 开头：{1}"},
 	{"draft ID is required", "缺少草稿 ID"},
 	{"draft %s not found", "未找到草稿 {1}"},

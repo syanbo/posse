@@ -224,3 +224,100 @@ func TestDaemonUserPersonaEndToEndSyncTargetAndScheduleIsolation(t *testing.T) {
 		t.Fatalf("unexpected sent replies: %+v", uc.sentReplies)
 	}
 }
+
+// TestDaemonUserPersonaP2PDoesNotReuseOwnerBotChat 验证个人飞书分身的指定联系人私聊绝不混入主人本机角色直聊。
+func TestDaemonUserPersonaP2PDoesNotReuseOwnerBotChat(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	role, err := d.store.SaveBot(store.Bot{
+		Name:               "P2P Helper",
+		Agent:              "claude",
+		Permission:         store.BotPermAsk,
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 先建一条本机主人专属的 1:1 角色直聊
+	ownerChat, _, _, err := d.openOrCreateBotChat(context.Background(), role, "")
+	if err != nil {
+		t.Fatalf("openOrCreateBotChat failed: %v", err)
+	}
+
+	uc := &daemonTestUserClient{
+		ownerID: "ou_owner",
+		recentMsgs: map[string][]lark.FetchedMessage{
+			"oc_dm_peer": {{MessageID: "om_0", MessagePosition: json.Number("1")}},
+		},
+		polledMsgs: map[string][]lark.FetchedMessage{},
+	}
+	d.lark.client = uc
+	slopOff := false
+	bot := lark.NormalizeBot(lark.BotConfig{
+		ID:           "lbot_u_dm",
+		Name:         "Personal",
+		Profile:      "default",
+		Enabled:      true,
+		IdentityMode: lark.IdentityUser,
+		TargetBotID:  role.ID,
+		WorkspaceID:  w.ID,
+		Chats: []lark.ChatOverride{{
+			ChatID:          "oc_dm_peer",
+			ChatType:        "p2p",
+			Name:            "同事小王",
+			TargetBotID:     role.ID,
+			OutboundMode:    lark.OutboundDraft,
+			StopSlopEnabled: &slopOff,
+		}},
+	})
+	gw := lark.NewGateway(d.cfg.Home, uc, larkHost{d: d})
+	d.lark.mu.Lock()
+	d.lark.gw = gw
+	d.lark.mu.Unlock()
+	gw.Reload(lark.Config{SchemaVersion: lark.CurrentSchemaVersion, OwnerOpenID: "ou_owner", Bots: []lark.BotConfig{bot}})
+
+	ctx := context.Background()
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_owner"); err != nil {
+		t.Fatal(err)
+	}
+	uc.polledMsgs["oc_dm_peer"] = []lark.FetchedMessage{{
+		MessageID: "om_dm_ask", MessagePosition: json.Number("2"), MsgType: "text",
+		Content: "接口文档更新了吗",
+		Sender:  lark.FetchedSender{ID: "ou_wang", Name: "同事小王", SenderType: "user"},
+	}}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	binding, err := d.store.ActiveLarkBinding("lbot_u_dm", "oc_dm_peer")
+	if err != nil {
+		t.Fatalf("expected active binding for colleague p2p chat: %v", err)
+	}
+	if binding.DiscussionKey == ownerChat.Key {
+		t.Fatalf("colleague p2p chat must NOT reuse owner's 1:1 bot chat %q", ownerChat.Key)
+	}
+	if binding.ChatType != "p2p" || binding.IsOwner {
+		t.Fatalf("unexpected colleague p2p binding metadata: chatType=%q isOwner=%v", binding.ChatType, binding.IsOwner)
+	}
+	disc, err := d.store.Discussion(binding.DiscussionKey)
+	if err != nil || disc.Title != "同事小王" {
+		t.Fatalf("expected colleague DM discussion titled 同事小王, got %+v (%v)", disc, err)
+	}
+
+	execs, err := d.store.Executions(binding.DiscussionKey)
+	if err != nil || len(execs) == 0 {
+		t.Fatalf("expected execution created in SQLite: %v", err)
+	}
+	execID := execs[len(execs)-1].ID
+	gw.OnExecFinishedWithCard(binding.DiscussionKey, execID, "done", "刚更新了 你拉下最新分支看", "")
+	drafts := gw.ListUserDrafts("lbot_u_dm", "oc_dm_peer", lark.DraftStatusPending)
+	if len(drafts) != 1 || drafts[0].ChatName != "同事小王" {
+		t.Fatalf("expected 1 pending draft for 同事小王, got %+v", drafts)
+	}
+	approveReq, _ := json.Marshal(map[string]any{"id": drafts[0].ID})
+	if _, err := d.larkDraftApprove(ctx, approveReq); err != nil {
+		t.Fatalf("larkDraftApprove RPC failed: %v", err)
+	}
+	if len(uc.sentReplies) != 1 || uc.sentReplies[0] != "om_dm_ask=>🤖：刚更新了 你拉下最新分支看" {
+		t.Fatalf("unexpected sent replies: %+v", uc.sentReplies)
+	}
+}

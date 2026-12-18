@@ -216,7 +216,7 @@ func init() {
 		{"lark disable", "Disable a Feishu app", "<app>", cmdLarkToggle(false)},
 		{"lark rm", "Remove a Feishu app configuration", "<app>", cmdLarkRemove},
 		{"lark chat list", "List per-chat routing bindings of a Feishu app", "<app> [--joined]", cmdLarkChatList},
-		{"lark chat set", "Create or update a per-chat routing binding", "<app> <chatId> [--name N] [--role-id BOT] [--discussion KEY] [--workspace W] [--trigger self|allowlist|group] [--group-context N] [--no-mention true|false] [--reply-trigger mention_only|mention_or_reply|all] [--outbound draft|auto] [--prefix STR] [--style-path PATH] [--stop-slop true|false] [--stop-slop-retry N] [--loop-limit N]", cmdLarkChatSet},
+		{"lark chat set", "Create or update a per-chat routing binding", "<app> <chatId> [--chat-type group|p2p] [--name N] [--role-id BOT] [--discussion KEY] [--workspace W] [--trigger self|allowlist|group] [--group-context N] [--no-mention true|false] [--reply-trigger mention_only|mention_or_reply|all] [--outbound draft|auto] [--prefix STR] [--style-path PATH] [--stop-slop true|false] [--stop-slop-retry N] [--loop-limit N]", cmdLarkChatSet},
 		{"lark chat rm", "Remove a per-chat routing binding", "<app> <chatId>", cmdLarkChatRemove},
 		{"lark drafts", "List user-mode Feishu reply drafts awaiting review", "[--bot ID] [--chat ID] [--all]", cmdLarkDrafts},
 		{"lark draft approve", "Approve and send a user-mode Feishu draft", "<draftId> [--text STR] [--force]", cmdLarkDraftApprove},

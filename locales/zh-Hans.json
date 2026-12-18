@@ -3027,5 +3027,15 @@
   "settingsStyleCheckerMissing": "未安装",
   "settingsStyleOpenFile": "打开口吻文件",
   "settingsStyleRefresh": "刷新状态",
-  "larkUserResumeLoop": "恢复安全阀"
+  "larkUserResumeLoop": "恢复安全阀",
+  "larkChatTypeLabel": "会话类型",
+  "larkChatTypeAll": "全部",
+  "larkChatTypeP2P": "私聊",
+  "larkChatTypeGroup": "群聊",
+  "larkChatPickUserLabel": "选择飞书群或同事私聊",
+  "larkChatSearchUserPlaceholder": "按群名、同事名或 oc_… 过滤",
+  "larkUserP2PWakeHint": "指定联系人私聊中对方发来消息即触发，无需 @；建议保持草稿审核。",
+  "larkChatSearchPrompt": "已同步 {count} 个会话，输入群名或同事名搜索",
+  "larkChatSearchNoMatch": "没有匹配的会话",
+  "larkChatSearchMore": "仅显示前 {shown} 项（共匹配 {total} 项），继续输入以缩小范围"
 }

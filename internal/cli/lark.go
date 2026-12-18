@@ -542,7 +542,11 @@ func cmdLarkChatList(e *env, args []string) error {
 				if _, bound := bot.ChatOverrideOf(c.ChatID); bound {
 					mark = "*"
 				}
-				fmt.Fprintf(e.out, "%s %-24s  %s\n", mark, c.ChatID, c.Name)
+				if c.ChatType == "p2p" {
+					fmt.Fprintf(e.out, "%s %-24s  [p2p] %s\n", mark, c.ChatID, c.Name)
+				} else {
+					fmt.Fprintf(e.out, "%s %-24s  %s\n", mark, c.ChatID, c.Name)
+				}
 			}
 			if res.HasMore {
 				fmt.Fprintln(e.out, "(more chats not shown)")
@@ -597,8 +601,14 @@ func formatLarkChatRow(r larkChatRow) string {
 	if len(r.AllowedUsers) > 0 {
 		line += fmt.Sprintf("  allowUsers=%d", len(r.AllowedUsers))
 	}
-	if r.ReplyTrigger != "" || r.OutboundMode != "" || r.ReplyPrefix != nil || r.StopSlopEnabled != nil || r.LoopLimit > 0 {
-		line += fmt.Sprintf("  wake=%s  outbound=%s  slop=%v", r.EffectiveReplyTrigger(), r.EffectiveOutboundMode(), r.EffectiveStopSlopEnabled())
+	if r.IsP2P() {
+		line += "  type=p2p"
+	}
+	if r.IsP2P() || r.ReplyTrigger != "" || r.OutboundMode != "" || r.ReplyPrefix != nil || r.StopSlopEnabled != nil || r.LoopLimit > 0 {
+		if !r.IsP2P() {
+			line += fmt.Sprintf("  wake=%s", r.EffectiveReplyTrigger())
+		}
+		line += fmt.Sprintf("  outbound=%s  slop=%v", r.EffectiveOutboundMode(), r.EffectiveStopSlopEnabled())
 		if r.LoopLimit > 0 {
 			line += fmt.Sprintf("  loop=%d", r.EffectiveLoopLimit())
 		}
@@ -633,6 +643,7 @@ func larkBotNames(e *env, chats []lark.ChatOverride) map[string]string {
 
 func cmdLarkChatSet(e *env, args []string) error {
 	fs := flag.NewFlagSet("lark chat set", flag.ContinueOnError)
+	chatType := fs.String("chat-type", "", "chat type (group|p2p; p2p for user-mode 1:1 colleague DM)")
 	name := fs.String("name", "", "binding display name (empty inherits the bot name)")
 	roleFlag := fs.String("role", "", "global role ID or name (empty inherits the bot role)")
 	roleID := fs.String("role-id", "", "alias of --role: global role ID or name")
@@ -715,6 +726,12 @@ func cmdLarkChatSet(e *env, args []string) error {
 	// 常驻进程整条替换绑定，所以先取现值，只改显式传入的字段，旧版覆写字段原样带回
 	ov, _ := bot.ChatOverrideOf(chatID)
 	ov.ChatID = chatID
+	if visited["chat-type"] {
+		if err := lark.ValidateChatType(*chatType); err != nil {
+			return fmt.Errorf("lark chat set: %w", err)
+		}
+		ov.ChatType = strings.ToLower(strings.TrimSpace(*chatType))
+	}
 	if visited["name"] {
 		ov.Name = strings.TrimSpace(*name)
 	}

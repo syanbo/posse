@@ -183,7 +183,7 @@ func (h larkHost) BindingByTerminal(termID string) (store.LarkBinding, bool) {
 func (h larkHost) EnsureDiscussion(bot lark.BotConfig, chatID, chatType, titleHint string, isOwner bool) (store.LarkBinding, error) {
 	effBot, boundRole := h.d.resolveBotRole(bot)
 	fixedDiscKey := strings.TrimSpace(effBot.DiscussionKey)
-	ownerDM := chatType == "p2p" && isOwner && boundRole != nil
+	ownerDM := !bot.IsUserMode() && chatType == "p2p" && isOwner && boundRole != nil
 	if ownerDM {
 		h.d.botChatMu.Lock()
 		defer h.d.botChatMu.Unlock()
