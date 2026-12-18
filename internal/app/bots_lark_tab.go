@@ -419,16 +419,12 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 		}
 	}
 
-	inlineEditingThisRole := l.chatEditing && l.chatEditOriginTab == 0 && l.chatEditOriginBotID == roleID && owner.rolesWin.tab == 0
-
 	rolesSectionCard(12, func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			rolesFieldLabel(m.BotsLarkDeployTitle())
 			ui.Spacer()
 			if len(l.bots) == 0 {
 				pressable(textButton(m.BotsTabLarkApps())).OnClick(func() { owner.openRolesWindowToLark("") })
-			} else if inlineEditingThisRole {
-				pressable(textButton(m.CommonCancel())).OnClick(func() { owner.closeLarkChatEditor(); owner.markDirty() })
 			} else {
 				pressable(compactButton(m.BotsLarkDeployAdd())).OnClick(func() {
 					defWS := ""
@@ -443,7 +439,7 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 			}
 		})
 
-		if len(dms) == 0 && len(grps) == 0 && !inlineEditingThisRole {
+		if len(dms) == 0 && len(grps) == 0 {
 			smallText(m.BotsLarkDeployEmpty(), p.faint)
 		}
 
@@ -483,44 +479,6 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 				pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkChatEditor(bot.ID, ov, false); owner.markDirty() })
 				pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.deleteLarkChat(bot.ID, ov.ChatID); owner.markDirty() })
 			})
-		}
-
-		// 原地内联派驻编辑器（含多应用选择与公开群 MEMORY 隐私提示）
-		if inlineEditingThisRole {
-			if len(l.bots) > 1 {
-				ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-					mutedText(m.BotsTabLarkApps(), style.NoShrink(true))
-					for _, b := range l.bots {
-						bot := b
-						name := cmp.Or(bot.Name, bot.Profile)
-						if l.chatBotID == bot.ID {
-							pressable(compactTintButton(name)).Key("rw-lapp-" + bot.ID)
-						} else {
-							pressable(compactButton(name)).Key("rw-lapp-" + bot.ID).OnClick(func() {
-								l.chatBotID = bot.ID
-								l.chatListLoaded = false
-								owner.loadLarkBotChats(bot.ID)
-								owner.markDirty()
-							})
-						}
-					}
-				})
-			}
-			effTrig := l.chatDraft.TriggerPolicy
-			selectedUserMode := false
-			for _, b := range l.bots {
-				if b.ID == l.chatBotID {
-					selectedUserMode = b.IsUserMode()
-					if effTrig == "" {
-						effTrig = b.TriggerPolicy
-					}
-					break
-				}
-			}
-			if (selectedUserMode || (effTrig != "" && effTrig != lark.TriggerSelf)) && strings.TrimSpace(roleMemory) != "" {
-				rolesAlertBox(p.honey, m.BotsLarkPublicMemoryWarn())
-			}
-			owner.larkChatEditor()
 		}
 	})
 }
@@ -764,8 +722,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 						owner.markDirty()
 					})
 				})
-				editingHere := l.chatEditing && l.chatEditOriginTab == 1 && l.chatBotID == bot.ID
-				if len(bot.Chats) == 0 && !editingHere {
+				if len(bot.Chats) == 0 {
 					smallText(m.LarkChatsEmpty(), p.faint)
 				}
 				for _, ch := range bot.Chats {
@@ -809,9 +766,6 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 						pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkChatEditor(bot.ID, ov, false); owner.markDirty() })
 						pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.deleteLarkChat(bot.ID, ov.ChatID); owner.markDirty() })
 					})
-				}
-				if editingHere {
-					owner.larkChatEditor()
 				}
 			})
 		})

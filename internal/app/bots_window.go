@@ -893,6 +893,7 @@ func (a *app) rolesWindowView() {
 			})
 		})
 	})
+	owner.larkChatEditorDialog()
 	// 确认弹窗挂在顶层，由 dialogOpenCondSig 自响应显隐，避免 rolesSig 重建时把刚关闭的弹窗重新挂出。
 	owner.rolesConfirmDialog()
 	owner.rolesSysMenuView()
