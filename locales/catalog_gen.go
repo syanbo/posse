@@ -49724,3 +49724,375 @@ func DeviceScreenLockedHint() string {
 func (msgs Messages) DeviceScreenLockedHint() string {
 	return Catalog.Format(msgs.locale, "deviceScreenLockedHint", nil)
 }
+
+// LarkIdentityMode says "Identity mode"
+// in the language the app shows.
+func LarkIdentityMode() string {
+	return Catalog.Say("larkIdentityMode", nil)
+}
+
+// LarkIdentityMode says "Identity mode"
+// in the language of msgs.
+func (msgs Messages) LarkIdentityMode() string {
+	return Catalog.Format(msgs.locale, "larkIdentityMode", nil)
+}
+
+// LarkIdentityBot says "Bot app"
+// in the language the app shows.
+func LarkIdentityBot() string {
+	return Catalog.Say("larkIdentityBot", nil)
+}
+
+// LarkIdentityBot says "Bot app"
+// in the language of msgs.
+func (msgs Messages) LarkIdentityBot() string {
+	return Catalog.Format(msgs.locale, "larkIdentityBot", nil)
+}
+
+// LarkIdentityBotBadge says "App"
+// in the language the app shows.
+func LarkIdentityBotBadge() string {
+	return Catalog.Say("larkIdentityBotBadge", nil)
+}
+
+// LarkIdentityBotBadge says "App"
+// in the language of msgs.
+func (msgs Messages) LarkIdentityBotBadge() string {
+	return Catalog.Format(msgs.locale, "larkIdentityBotBadge", nil)
+}
+
+// LarkIdentityUser says "Personal Feishu"
+// in the language the app shows.
+func LarkIdentityUser() string {
+	return Catalog.Say("larkIdentityUser", nil)
+}
+
+// LarkIdentityUser says "Personal Feishu"
+// in the language of msgs.
+func (msgs Messages) LarkIdentityUser() string {
+	return Catalog.Format(msgs.locale, "larkIdentityUser", nil)
+}
+
+// LarkIdentityUserBadge says "Personal"
+// in the language the app shows.
+func LarkIdentityUserBadge() string {
+	return Catalog.Say("larkIdentityUserBadge", nil)
+}
+
+// LarkIdentityUserBadge says "Personal"
+// in the language of msgs.
+func (msgs Messages) LarkIdentityUserBadge() string {
+	return Catalog.Format(msgs.locale, "larkIdentityUserBadge", nil)
+}
+
+// LarkPollInterval says "Poll interval"
+// in the language the app shows.
+func LarkPollInterval() string {
+	return Catalog.Say("larkPollInterval", nil)
+}
+
+// LarkPollInterval says "Poll interval"
+// in the language of msgs.
+func (msgs Messages) LarkPollInterval() string {
+	return Catalog.Format(msgs.locale, "larkPollInterval", nil)
+}
+
+// LarkPollSeconds says "{seconds}s"
+// in the language the app shows.
+func LarkPollSeconds(seconds string) string {
+	return Catalog.Say("larkPollSeconds", map[string]any{"seconds": seconds})
+}
+
+// LarkPollSeconds says "{seconds}s"
+// in the language of msgs.
+func (msgs Messages) LarkPollSeconds(seconds string) string {
+	return Catalog.Format(msgs.locale, "larkPollSeconds", map[string]any{"seconds": seconds})
+}
+
+// LarkUserReplyTrigger says "Wake scope"
+// in the language the app shows.
+func LarkUserReplyTrigger() string {
+	return Catalog.Say("larkUserReplyTrigger", nil)
+}
+
+// LarkUserReplyTrigger says "Wake scope"
+// in the language of msgs.
+func (msgs Messages) LarkUserReplyTrigger() string {
+	return Catalog.Format(msgs.locale, "larkUserReplyTrigger", nil)
+}
+
+// LarkUserTriggerMentionOnly says "@me only"
+// in the language the app shows.
+func LarkUserTriggerMentionOnly() string {
+	return Catalog.Say("larkUserTriggerMentionOnly", nil)
+}
+
+// LarkUserTriggerMentionOnly says "@me only"
+// in the language of msgs.
+func (msgs Messages) LarkUserTriggerMentionOnly() string {
+	return Catalog.Format(msgs.locale, "larkUserTriggerMentionOnly", nil)
+}
+
+// LarkUserTriggerMentionOrReply says "@me or reply"
+// in the language the app shows.
+func LarkUserTriggerMentionOrReply() string {
+	return Catalog.Say("larkUserTriggerMentionOrReply", nil)
+}
+
+// LarkUserTriggerMentionOrReply says "@me or reply"
+// in the language of msgs.
+func (msgs Messages) LarkUserTriggerMentionOrReply() string {
+	return Catalog.Format(msgs.locale, "larkUserTriggerMentionOrReply", nil)
+}
+
+// LarkUserTriggerAll says "All messages"
+// in the language the app shows.
+func LarkUserTriggerAll() string {
+	return Catalog.Say("larkUserTriggerAll", nil)
+}
+
+// LarkUserTriggerAll says "All messages"
+// in the language of msgs.
+func (msgs Messages) LarkUserTriggerAll() string {
+	return Catalog.Format(msgs.locale, "larkUserTriggerAll", nil)
+}
+
+// LarkUserOutboundMode says "Outbound mode"
+// in the language the app shows.
+func LarkUserOutboundMode() string {
+	return Catalog.Say("larkUserOutboundMode", nil)
+}
+
+// LarkUserOutboundMode says "Outbound mode"
+// in the language of msgs.
+func (msgs Messages) LarkUserOutboundMode() string {
+	return Catalog.Format(msgs.locale, "larkUserOutboundMode", nil)
+}
+
+// LarkUserOutboundDraft says "Draft review"
+// in the language the app shows.
+func LarkUserOutboundDraft() string {
+	return Catalog.Say("larkUserOutboundDraft", nil)
+}
+
+// LarkUserOutboundDraft says "Draft review"
+// in the language of msgs.
+func (msgs Messages) LarkUserOutboundDraft() string {
+	return Catalog.Format(msgs.locale, "larkUserOutboundDraft", nil)
+}
+
+// LarkUserOutboundAuto says "Auto send"
+// in the language the app shows.
+func LarkUserOutboundAuto() string {
+	return Catalog.Say("larkUserOutboundAuto", nil)
+}
+
+// LarkUserOutboundAuto says "Auto send"
+// in the language of msgs.
+func (msgs Messages) LarkUserOutboundAuto() string {
+	return Catalog.Format(msgs.locale, "larkUserOutboundAuto", nil)
+}
+
+// LarkUserReplyPrefix says "Reply prefix"
+// in the language the app shows.
+func LarkUserReplyPrefix() string {
+	return Catalog.Say("larkUserReplyPrefix", nil)
+}
+
+// LarkUserReplyPrefix says "Reply prefix"
+// in the language of msgs.
+func (msgs Messages) LarkUserReplyPrefix() string {
+	return Catalog.Format(msgs.locale, "larkUserReplyPrefix", nil)
+}
+
+// LarkUserReplyPrefixPlaceholder says "Leave empty for no prefix (default 🤖：)"
+// in the language the app shows.
+func LarkUserReplyPrefixPlaceholder() string {
+	return Catalog.Say("larkUserReplyPrefixPlaceholder", nil)
+}
+
+// LarkUserReplyPrefixPlaceholder says "Leave empty for no prefix (default 🤖：)"
+// in the language of msgs.
+func (msgs Messages) LarkUserReplyPrefixPlaceholder() string {
+	return Catalog.Format(msgs.locale, "larkUserReplyPrefixPlaceholder", nil)
+}
+
+// LarkUserStopSlop says "stop-slop --chat gate"
+// in the language the app shows.
+func LarkUserStopSlop() string {
+	return Catalog.Say("larkUserStopSlop", nil)
+}
+
+// LarkUserStopSlop says "stop-slop --chat gate"
+// in the language of msgs.
+func (msgs Messages) LarkUserStopSlop() string {
+	return Catalog.Format(msgs.locale, "larkUserStopSlop", nil)
+}
+
+// LarkUserStopSlopRetry says "Gate retry limit"
+// in the language the app shows.
+func LarkUserStopSlopRetry() string {
+	return Catalog.Say("larkUserStopSlopRetry", nil)
+}
+
+// LarkUserStopSlopRetry says "Gate retry limit"
+// in the language of msgs.
+func (msgs Messages) LarkUserStopSlopRetry() string {
+	return Catalog.Format(msgs.locale, "larkUserStopSlopRetry", nil)
+}
+
+// LarkUserDraftsTitle says "Pending drafts"
+// in the language the app shows.
+func LarkUserDraftsTitle() string {
+	return Catalog.Say("larkUserDraftsTitle", nil)
+}
+
+// LarkUserDraftsTitle says "Pending drafts"
+// in the language of msgs.
+func (msgs Messages) LarkUserDraftsTitle() string {
+	return Catalog.Format(msgs.locale, "larkUserDraftsTitle", nil)
+}
+
+// LarkUserDraftSend says "Send"
+// in the language the app shows.
+func LarkUserDraftSend() string {
+	return Catalog.Say("larkUserDraftSend", nil)
+}
+
+// LarkUserDraftSend says "Send"
+// in the language of msgs.
+func (msgs Messages) LarkUserDraftSend() string {
+	return Catalog.Format(msgs.locale, "larkUserDraftSend", nil)
+}
+
+// LarkUserDraftSkip says "Skip"
+// in the language the app shows.
+func LarkUserDraftSkip() string {
+	return Catalog.Say("larkUserDraftSkip", nil)
+}
+
+// LarkUserDraftSkip says "Skip"
+// in the language of msgs.
+func (msgs Messages) LarkUserDraftSkip() string {
+	return Catalog.Format(msgs.locale, "larkUserDraftSkip", nil)
+}
+
+// LarkUserDraftsCount says "{count} pending"
+// in the language the app shows.
+func LarkUserDraftsCount(count string) string {
+	return Catalog.Say("larkUserDraftsCount", map[string]any{"count": count})
+}
+
+// LarkUserDraftsCount says "{count} pending"
+// in the language of msgs.
+func (msgs Messages) LarkUserDraftsCount(count string) string {
+	return Catalog.Format(msgs.locale, "larkUserDraftsCount", map[string]any{"count": count})
+}
+
+// SettingsStyleTitle says "Personal chat style"
+// in the language the app shows.
+func SettingsStyleTitle() string {
+	return Catalog.Say("settingsStyleTitle", nil)
+}
+
+// SettingsStyleTitle says "Personal chat style"
+// in the language of msgs.
+func (msgs Messages) SettingsStyleTitle() string {
+	return Catalog.Format(msgs.locale, "settingsStyleTitle", nil)
+}
+
+// SettingsStyleNote says "Personal Feishu personas read this style profile before drafting and run stop-slop --chat before sending."
+// in the language the app shows.
+func SettingsStyleNote() string {
+	return Catalog.Say("settingsStyleNote", nil)
+}
+
+// SettingsStyleNote says "Personal Feishu personas read this style profile before drafting and run stop-slop --chat before sending."
+// in the language of msgs.
+func (msgs Messages) SettingsStyleNote() string {
+	return Catalog.Format(msgs.locale, "settingsStyleNote", nil)
+}
+
+// SettingsStyleFileReady says "Loaded ({count} rules)"
+// in the language the app shows.
+func SettingsStyleFileReady(count string) string {
+	return Catalog.Say("settingsStyleFileReady", map[string]any{"count": count})
+}
+
+// SettingsStyleFileReady says "Loaded ({count} rules)"
+// in the language of msgs.
+func (msgs Messages) SettingsStyleFileReady(count string) string {
+	return Catalog.Format(msgs.locale, "settingsStyleFileReady", map[string]any{"count": count})
+}
+
+// SettingsStyleFileMissing says "Not created yet"
+// in the language the app shows.
+func SettingsStyleFileMissing() string {
+	return Catalog.Say("settingsStyleFileMissing", nil)
+}
+
+// SettingsStyleFileMissing says "Not created yet"
+// in the language of msgs.
+func (msgs Messages) SettingsStyleFileMissing() string {
+	return Catalog.Format(msgs.locale, "settingsStyleFileMissing", nil)
+}
+
+// SettingsStyleCheckerLabel says "stop-slop checker"
+// in the language the app shows.
+func SettingsStyleCheckerLabel() string {
+	return Catalog.Say("settingsStyleCheckerLabel", nil)
+}
+
+// SettingsStyleCheckerLabel says "stop-slop checker"
+// in the language of msgs.
+func (msgs Messages) SettingsStyleCheckerLabel() string {
+	return Catalog.Format(msgs.locale, "settingsStyleCheckerLabel", nil)
+}
+
+// SettingsStyleCheckerMissing says "Not installed"
+// in the language the app shows.
+func SettingsStyleCheckerMissing() string {
+	return Catalog.Say("settingsStyleCheckerMissing", nil)
+}
+
+// SettingsStyleCheckerMissing says "Not installed"
+// in the language of msgs.
+func (msgs Messages) SettingsStyleCheckerMissing() string {
+	return Catalog.Format(msgs.locale, "settingsStyleCheckerMissing", nil)
+}
+
+// SettingsStyleOpenFile says "Open style file"
+// in the language the app shows.
+func SettingsStyleOpenFile() string {
+	return Catalog.Say("settingsStyleOpenFile", nil)
+}
+
+// SettingsStyleOpenFile says "Open style file"
+// in the language of msgs.
+func (msgs Messages) SettingsStyleOpenFile() string {
+	return Catalog.Format(msgs.locale, "settingsStyleOpenFile", nil)
+}
+
+// SettingsStyleRefresh says "Refresh"
+// in the language the app shows.
+func SettingsStyleRefresh() string {
+	return Catalog.Say("settingsStyleRefresh", nil)
+}
+
+// SettingsStyleRefresh says "Refresh"
+// in the language of msgs.
+func (msgs Messages) SettingsStyleRefresh() string {
+	return Catalog.Format(msgs.locale, "settingsStyleRefresh", nil)
+}
+
+// LarkUserResumeLoop says "Resume"
+// in the language the app shows.
+func LarkUserResumeLoop() string {
+	return Catalog.Say("larkUserResumeLoop", nil)
+}
+
+// LarkUserResumeLoop says "Resume"
+// in the language of msgs.
+func (msgs Messages) LarkUserResumeLoop() string {
+	return Catalog.Format(msgs.locale, "larkUserResumeLoop", nil)
+}

@@ -1,0 +1,226 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"posse/internal/lark"
+	"posse/internal/store"
+)
+
+type daemonTestUserClient struct {
+	ownerID     string
+	recentMsgs  map[string][]lark.FetchedMessage
+	polledMsgs  map[string][]lark.FetchedMessage
+	sentReplies []string
+}
+
+func (c *daemonTestUserClient) Profiles(context.Context) ([]lark.ProfileInfo, error) { return nil, nil }
+func (c *daemonTestUserClient) OwnerOpenID(context.Context, string) (string, error) {
+	return c.ownerID, nil
+}
+func (c *daemonTestUserClient) Consume(ctx context.Context, _, _ string, _ func(), _ func([]byte)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+func (c *daemonTestUserClient) SendCard(context.Context, string, string, string) (string, error) {
+	return "om_card", nil
+}
+func (c *daemonTestUserClient) ReplyCard(context.Context, string, string, bool, string) (string, error) {
+	return "om_rcard", nil
+}
+func (c *daemonTestUserClient) ReplyText(context.Context, string, string, bool, string) (string, error) {
+	return "om_rtext", nil
+}
+func (c *daemonTestUserClient) PatchCard(context.Context, string, string, string) error { return nil }
+func (c *daemonTestUserClient) SendFile(context.Context, string, string, string) error  { return nil }
+func (c *daemonTestUserClient) DownloadResource(context.Context, string, string, string, string, string) (string, error) {
+	return "", nil
+}
+func (c *daemonTestUserClient) ListUserChats(context.Context, string) (lark.ChatListResult, error) {
+	return lark.ChatListResult{Chats: []lark.ChatInfo{{ChatID: "oc_real_grp", Name: "Real Group"}}}, nil
+}
+func (c *daemonTestUserClient) ListChatMessagesAsUser(_ context.Context, _, chatID string, _ time.Time, _ int) ([]lark.FetchedMessage, bool, error) {
+	return c.polledMsgs[chatID], false, nil
+}
+func (c *daemonTestUserClient) ListRecentMessagesAsUser(_ context.Context, _, chatID string, _ int) ([]lark.FetchedMessage, error) {
+	return c.recentMsgs[chatID], nil
+}
+func (c *daemonTestUserClient) ListChatMembersAsUser(context.Context, string, string) ([]lark.ChatSender, error) {
+	return nil, nil
+}
+func (c *daemonTestUserClient) GetMessageAsUser(context.Context, string, string, string) (lark.FetchedMessage, error) {
+	return lark.FetchedMessage{}, os.ErrNotExist
+}
+func (c *daemonTestUserClient) DownloadResourceAsUser(context.Context, string, string, string, string, string) (string, error) {
+	return "", nil
+}
+func (c *daemonTestUserClient) ReplyTextAsUser(_ context.Context, _, messageID string, _ bool, text string) (string, error) {
+	c.sentReplies = append(c.sentReplies, messageID+"=>"+text)
+	return "om_sent_real", nil
+}
+func (c *daemonTestUserClient) SendTextAsUser(_ context.Context, _, chatID, text string) (string, error) {
+	c.sentReplies = append(c.sentReplies, chatID+"=>"+text)
+	return "om_sent_real", nil
+}
+func (c *daemonTestUserClient) AddReactionAsUser(context.Context, string, string, string) error {
+	return nil
+}
+
+// TestLarkV3ConfigNotRemigratedOnV4Upgrade 验证 P1-1：存量 v3 配置升级到 v4 时不重跑 v1/v2 迁移、不篡改空 TargetBotID。
+func TestLarkV3ConfigNotRemigratedOnV4Upgrade(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	role, err := d.store.SaveBot(store.Bot{
+		Name:               "Group Role",
+		Agent:              "claude",
+		Permission:         store.BotPermAsk,
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v3 := lark.Config{
+		SchemaVersion: 3,
+		OwnerOpenID:   "ou_owner",
+		Bots: []lark.BotConfig{{
+			ID:      "bot_v3",
+			Name:    "V3 App",
+			Profile: "p_v3",
+			Enabled: true,
+			// 应用层故意不绑默认单聊角色，只绑群分身角色
+			Chats: []lark.ChatOverride{{
+				ChatID:      "oc_v3",
+				TargetBotID: role.ID,
+			}},
+		}},
+	}
+	if err := lark.SaveConfig(d.cfg.Home, v3); err != nil {
+		t.Fatal(err)
+	}
+	beforeRoles, _ := d.store.Bots()
+
+	got, err := migrateLarkConfigToRoles(d.cfg.Home, d.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Bots[0].TargetBotID != "" {
+		t.Fatalf("v3 empty TargetBotID must not be overwritten during v4 startup, got %q", got.Bots[0].TargetBotID)
+	}
+	afterRoles, _ := d.store.Bots()
+	if len(afterRoles) != len(beforeRoles) {
+		t.Fatalf("expected no extra roles created on v3 startup: before=%d after=%d", len(beforeRoles), len(afterRoles))
+	}
+	if _, err := os.Stat(filepath.Join(d.cfg.Home, "lark-bots.v1.bak.json")); !os.IsNotExist(err) {
+		t.Fatalf("v3 config must not produce lark-bots.v1.bak.json")
+	}
+}
+
+// TestDaemonUserPersonaEndToEndSyncTargetAndScheduleIsolation 验证真实 Daemon + SQLite + larkHost 闭环（覆盖 P0-2、P1-7）。
+func TestDaemonUserPersonaEndToEndSyncTargetAndScheduleIsolation(t *testing.T) {
+	d, w, _ := newDiscDaemon(t)
+	role, err := d.store.SaveBot(store.Bot{
+		Name:               "Support",
+		Agent:              "claude",
+		Permission:         store.BotPermAsk,
+		DefaultWorkspaceID: w.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := &daemonTestUserClient{
+		ownerID: "ou_owner",
+		recentMsgs: map[string][]lark.FetchedMessage{
+			"oc_real_grp": {{MessageID: "om_0", MessagePosition: json.Number("5")}},
+		},
+		polledMsgs: map[string][]lark.FetchedMessage{},
+	}
+	d.lark.client = uc
+
+	bot := lark.NormalizeBot(lark.BotConfig{
+		ID:           "lbot_u1",
+		Name:         "Personal",
+		Profile:      "default",
+		Enabled:      true,
+		IdentityMode: lark.IdentityUser,
+		TargetBotID:  role.ID,
+		WorkspaceID:  w.ID,
+		Chats: []lark.ChatOverride{{
+			ChatID:       "oc_real_grp",
+			Name:         "Real Group",
+			TargetBotID:  role.ID,
+			ReplyTrigger: lark.UserTriggerMentionOrReply,
+			OutboundMode: lark.OutboundDraft,
+		}},
+	})
+	if err := lark.SaveConfig(d.cfg.Home, lark.Config{
+		SchemaVersion: lark.CurrentSchemaVersion,
+		OwnerOpenID:   "ou_owner",
+		Bots:          []lark.BotConfig{bot},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 验证 P1-7：定时任务目标列表过滤掉个人飞书分身
+	rawTargets, err := d.scheduleLarkTargets(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if targets, ok := rawTargets.([]scheduleLarkTarget); !ok || len(targets) != 0 {
+		t.Fatalf("scheduleLarkTargets must exclude IdentityUser bots, got %+v", rawTargets)
+	}
+
+	// 启动真实 Gateway（关闭真实外部 stop-slop 避免环境依赖，用 StopSlopEnabled=false 聚焦测试真实 larkHost.SyncTarget + RPC）
+	slopOff := false
+	bot.Chats[0].StopSlopEnabled = &slopOff
+	gw := lark.NewGateway(d.cfg.Home, uc, larkHost{d: d})
+	d.lark.mu.Lock()
+	d.lark.gw = gw
+	d.lark.mu.Unlock()
+	gw.Reload(lark.Config{SchemaVersion: lark.CurrentSchemaVersion, OwnerOpenID: "ou_owner", Bots: []lark.BotConfig{bot}})
+
+	ctx := context.Background()
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_owner"); err != nil {
+		t.Fatal(err)
+	}
+	uc.polledMsgs["oc_real_grp"] = []lark.FetchedMessage{{
+		MessageID: "om_ask_1", MessagePosition: json.Number("6"), MsgType: "text",
+		Content:  "@我 接口挂了吗",
+		Sender:   lark.FetchedSender{ID: "ou_peer", Name: "Peer", SenderType: "user"},
+		Mentions: []lark.MessageMention{{ID: "ou_owner", Name: "Owner"}},
+	}}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 验证真实 lark_cards(kind="exec") 已写入且真实 larkHost.SyncTarget 可查回
+	binding, err := d.store.ActiveLarkBinding("lbot_u1", "oc_real_grp")
+	if err != nil {
+		t.Fatalf("expected active binding created by EnsureDiscussion: %v", err)
+	}
+	execs, err := d.store.Executions(binding.DiscussionKey)
+	if err != nil || len(execs) == 0 {
+		t.Fatalf("expected execution created in SQLite, got %d (%v)", len(execs), err)
+	}
+	execID := execs[len(execs)-1].ID
+	if _, replyTo, _, ok := (larkHost{d: d}).SyncTarget(binding.DiscussionKey, execID, false); !ok || replyTo != "om_ask_1" {
+		t.Fatalf("real larkHost.SyncTarget failed: ok=%v replyTo=%q", ok, replyTo)
+	}
+
+	// 终态回调通过真实 larkHost.SyncTarget 产出 pending 草稿，再通过 larkDraftApprove RPC 发出
+	gw.OnExecFinishedWithCard(binding.DiscussionKey, execID, "done", "刚看日志 请求没到服务端", "")
+	drafts := gw.ListUserDrafts("lbot_u1", "oc_real_grp", lark.DraftStatusPending)
+	if len(drafts) != 1 {
+		t.Fatalf("expected 1 pending draft through real larkHost, got %d", len(drafts))
+	}
+	approveReq, _ := json.Marshal(map[string]any{"id": drafts[0].ID})
+	if _, err := d.larkDraftApprove(ctx, approveReq); err != nil {
+		t.Fatalf("larkDraftApprove RPC failed: %v", err)
+	}
+	if len(uc.sentReplies) != 1 || uc.sentReplies[0] != "om_ask_1=>🤖：刚看日志 请求没到服务端" {
+		t.Fatalf("unexpected sent replies: %+v", uc.sentReplies)
+	}
+}

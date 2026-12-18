@@ -94,6 +94,15 @@ type larkUIState struct {
 	chatSendersLoaded   bool
 	chatSendersErr      string
 	chatSenders         []lark.ChatSender
+	chatPrefixText      string
+
+	// 个人飞书分身草稿审核与口吻状态
+	drafts        []lark.UserDraft
+	draftEdits    map[string]*string
+	draftActing   string
+	styleStatus   lark.StyleStatus
+	styleLoadedAt time.Time
+	styleLoading  bool
 }
 
 // ensureLarkLoaded 在尚未成功加载飞书应用配置时触发一次加载；首次失败后按退避间隔自动重试。
@@ -133,11 +142,15 @@ func (a *app) loadLark() {
 			Statuses    []lark.BotStatus `json:"statuses"`
 		}
 		err := a.c.Call(ctx, "lark.bots.list", nil, &listOut)
+		var draftOut struct {
+			Drafts []lark.UserDraft `json:"drafts"`
+		}
+		draftErr := a.c.Call(ctx, "lark.drafts.list", map[string]any{"status": lark.DraftStatusPending}, &draftOut)
 		var profOut struct {
 			OwnerOpenID string             `json:"ownerOpenId"`
 			Profiles    []lark.ProfileInfo `json:"profiles"`
 		}
-		_ = a.c.Call(ctx, "lark.profiles", nil, &profOut)
+		profErr := a.c.Call(ctx, "lark.profiles", nil, &profOut)
 		cancel()
 		a.update(func() {
 			a.lark.loading = false
@@ -154,7 +167,7 @@ func (a *app) loadLark() {
 			a.lark.err = ""
 			a.lark.revision = listOut.Revision
 			a.lark.owner = listOut.OwnerOpenID
-			if a.lark.owner == "" {
+			if a.lark.owner == "" && profErr == nil {
 				a.lark.owner = profOut.OwnerOpenID
 			}
 			a.lark.bots = listOut.Bots
@@ -162,7 +175,136 @@ func (a *app) loadLark() {
 			for _, st := range listOut.Statuses {
 				a.lark.statuses[st.ID] = st
 			}
-			a.lark.profiles = profOut.Profiles
+			if profErr == nil {
+				a.lark.profiles = profOut.Profiles
+			}
+			if draftErr == nil {
+				a.lark.drafts = draftOut.Drafts
+				if a.lark.draftEdits == nil {
+					a.lark.draftEdits = map[string]*string{}
+				}
+				alive := make(map[string]bool, len(draftOut.Drafts))
+				for _, dr := range draftOut.Drafts {
+					alive[dr.ID] = true
+					if _, exists := a.lark.draftEdits[dr.ID]; !exists {
+						txt := dr.DraftText
+						a.lark.draftEdits[dr.ID] = &txt
+					}
+				}
+				for id := range a.lark.draftEdits {
+					if !alive[id] {
+						delete(a.lark.draftEdits, id)
+					}
+				}
+			}
+		})
+	}()
+}
+
+func (a *app) draftEditPtr(d lark.UserDraft) *string {
+	if a.lark.draftEdits == nil {
+		a.lark.draftEdits = map[string]*string{}
+	}
+	if p, ok := a.lark.draftEdits[d.ID]; ok && p != nil {
+		return p
+	}
+	txt := d.DraftText
+	a.lark.draftEdits[d.ID] = &txt
+	return &txt
+}
+
+func (a *app) approveLarkDraft(draftID, editedText string) {
+	if a.lark.draftActing != "" || a.c == nil || strings.TrimSpace(draftID) == "" {
+		return
+	}
+	a.lark.draftActing = draftID
+	a.lark.err = ""
+	params := map[string]any{"id": draftID}
+	if trimmed := strings.TrimSpace(editedText); trimmed != "" {
+		params["text"] = trimmed
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		var out lark.UserDraft
+		err := a.c.Call(ctx, "lark.drafts.approve", params, &out)
+		cancel()
+		a.update(func() {
+			a.lark.draftActing = ""
+			if err != nil {
+				a.lark.err = errtext.Text(err)
+				return
+			}
+			delete(a.lark.draftEdits, draftID)
+			a.lark.err = ""
+			a.loadLark()
+		})
+	}()
+}
+
+func (a *app) skipLarkDraft(draftID string) {
+	if a.lark.draftActing != "" || a.c == nil || strings.TrimSpace(draftID) == "" {
+		return
+	}
+	a.lark.draftActing = draftID
+	a.lark.err = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		var out lark.UserDraft
+		err := a.c.Call(ctx, "lark.drafts.skip", map[string]any{"id": draftID}, &out)
+		cancel()
+		a.update(func() {
+			a.lark.draftActing = ""
+			if err != nil {
+				a.lark.err = errtext.Text(err)
+				return
+			}
+			a.lark.err = ""
+			a.loadLark()
+		})
+	}()
+}
+
+func (a *app) resumeLarkUserLoop(botID, chatID string) {
+	if a.c == nil || strings.TrimSpace(botID) == "" || strings.TrimSpace(chatID) == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		var out map[string]bool
+		err := a.c.Call(ctx, "lark.user.resume", map[string]any{"botId": botID, "chatId": chatID}, &out)
+		cancel()
+		a.update(func() {
+			if err != nil {
+				a.lark.err = errtext.Text(err)
+				return
+			}
+			a.lark.err = ""
+			a.loadLark()
+		})
+	}()
+}
+
+func (a *app) loadLarkStyleStatus() {
+	if a.lark.styleLoading {
+		return
+	}
+	a.lark.styleLoading = true
+	go func() {
+		var st lark.StyleStatus
+		if a.c != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			err := a.c.Call(ctx, "lark.style.status", nil, &st)
+			cancel()
+			if err != nil {
+				st = lark.InspectStyleStatus("")
+			}
+		} else {
+			st = lark.InspectStyleStatus("")
+		}
+		a.update(func() {
+			a.lark.styleLoading = false
+			a.lark.styleStatus = st
+			a.lark.styleLoadedAt = time.Now()
 		})
 	}()
 }
@@ -411,6 +553,7 @@ func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool)
 	l.chatEditIsNew = isNew
 	l.chatBotID = botID
 	l.chatDraft = lark.NormalizeChatOverride(ov)
+	l.chatPrefixText = l.chatDraft.EffectiveReplyPrefix()
 	l.chatOrigModel = cloneOptStr(l.chatDraft.Model)
 	l.chatOrigEffort = cloneOptStr(l.chatDraft.Effort)
 	l.chatModelDirty = false
@@ -575,6 +718,42 @@ func (a *app) larkBotEditor() {
 		title = m.LarkEditBot()
 	}
 	settingsCard(title, "", func() {
+		idIdx := 0
+		if d.IsUserMode() {
+			idIdx = 1
+		}
+		settingsRow(m.LarkIdentityMode(), func() {
+			segmented(&idIdx, m.LarkIdentityMode(), m.LarkIdentityBot(), m.LarkIdentityUser()).OnChange(func() {
+				if idIdx == 1 {
+					d.IdentityMode = lark.IdentityUser
+					if d.PollIntervalSec <= 0 {
+						d.PollIntervalSec = lark.DefaultPollIntervalSec
+					}
+				} else {
+					d.IdentityMode = ""
+					d.PollIntervalSec = 0
+				}
+				a.markDirty()
+			})
+		})
+		if d.IsUserMode() {
+			pollSecs := []int{10, 20, 30, 60}
+			pollIdx := 1
+			curSec := int(d.EffectivePollInterval().Seconds())
+			for i, sec := range pollSecs {
+				if curSec == sec {
+					pollIdx = i
+					break
+				}
+			}
+			settingsRow(m.LarkPollInterval(), func() {
+				segmented(&pollIdx, m.LarkPollInterval(),
+					m.LarkPollSeconds("10"), m.LarkPollSeconds("20"), m.LarkPollSeconds("30"), m.LarkPollSeconds("60")).OnChange(func() {
+					d.PollIntervalSec = pollSecs[pollIdx]
+					a.markDirty()
+				})
+			})
+		}
 		larkLabeledInputRow(m.LarkFieldName(), &d.Name, m.LarkFieldName(), a.markDirty)
 		larkLabeledInputRow(m.LarkFieldProfile(), &d.Profile, m.LarkFieldProfile(), a.markDirty)
 		if len(a.lark.profiles) > 0 {
@@ -625,23 +804,25 @@ func (a *app) larkBotEditor() {
 				})
 			})
 		}
-		trigIdx := 0
-		switch d.TriggerPolicy {
-		case lark.TriggerAllowlist:
-			trigIdx = 1
-		case lark.TriggerGroup:
-			trigIdx = 2
-		}
-		settingsRow(m.LarkFieldTrigger(), func() {
-			segmented(&trigIdx, m.LarkFieldTrigger(), m.LarkTriggerSelf(), m.LarkTriggerAllowlist(), m.LarkTriggerGroup()).OnChange(func() {
-				d.TriggerPolicy = []string{lark.TriggerSelf, lark.TriggerAllowlist, lark.TriggerGroup}[trigIdx]
-				a.markDirty()
+		if !d.IsUserMode() {
+			trigIdx := 0
+			switch d.TriggerPolicy {
+			case lark.TriggerAllowlist:
+				trigIdx = 1
+			case lark.TriggerGroup:
+				trigIdx = 2
+			}
+			settingsRow(m.LarkFieldTrigger(), func() {
+				segmented(&trigIdx, m.LarkFieldTrigger(), m.LarkTriggerSelf(), m.LarkTriggerAllowlist(), m.LarkTriggerGroup()).OnChange(func() {
+					d.TriggerPolicy = []string{lark.TriggerSelf, lark.TriggerAllowlist, lark.TriggerGroup}[trigIdx]
+					a.markDirty()
+				})
 			})
-		})
-		if d.TriggerPolicy == lark.TriggerAllowlist {
-			a.larkAllowlistEditor("lark-f-allow", &d.AllowedUsers, &a.lark.botAllowInput, m.LarkAllowlistOwnerHint(), d.ID, "")
+			if d.TriggerPolicy == lark.TriggerAllowlist {
+				a.larkAllowlistEditor("lark-f-allow", &d.AllowedUsers, &a.lark.botAllowInput, m.LarkAllowlistOwnerHint(), d.ID, "")
+			}
 		}
-		if d.TriggerPolicy != "" && d.TriggerPolicy != lark.TriggerSelf {
+		if d.IsUserMode() || (d.TriggerPolicy != "" && d.TriggerPolicy != lark.TriggerSelf) {
 			if br := a.findGlobalRole(d.TargetBotID); br != nil && len(br.TrustedScripts) > 0 {
 				smallText(m.LarkPublicTrustedScriptWarn(), p.honey)
 			}
@@ -808,63 +989,65 @@ func (a *app) larkChatEditor() {
 			}
 		}
 
-		// 5. 免 @ 直接触发（关闭 / 全部可触发者 / 仅指定白名单）
-		ui.Column().Style(style.Gap(6)).Children(func() {
-			nmIdx := 0
-			switch d.EffectiveNoMentionPolicy() {
-			case lark.NoMentionAll:
-				nmIdx = 1
-			case lark.NoMentionAllowlist:
-				nmIdx = 2
-			}
-			settingsRow(m.LarkChatNoMention(), func() {
-				segmented(&nmIdx, m.LarkChatNoMention(),
-					m.LarkGroupContextOff(), m.LarkChatNoMentionAll(), m.LarkChatNoMentionAllowlist()).OnChange(func() {
-					switch nmIdx {
-					case 1:
-						d.NoMention, d.NoMentionPolicy = true, lark.NoMentionAll
-					case 2:
-						d.NoMention, d.NoMentionPolicy = true, lark.NoMentionAllowlist
-						ensureChatSenders()
-					default:
-						d.NoMention, d.NoMentionPolicy = false, lark.NoMentionOff
-					}
-					a.markDirty()
+		if !parentBot.IsUserMode() {
+			// 5. 免 @ 直接触发（关闭 / 全部可触发者 / 仅指定白名单）
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				nmIdx := 0
+				switch d.EffectiveNoMentionPolicy() {
+				case lark.NoMentionAll:
+					nmIdx = 1
+				case lark.NoMentionAllowlist:
+					nmIdx = 2
+				}
+				settingsRow(m.LarkChatNoMention(), func() {
+					segmented(&nmIdx, m.LarkChatNoMention(),
+						m.LarkGroupContextOff(), m.LarkChatNoMentionAll(), m.LarkChatNoMentionAllowlist()).OnChange(func() {
+						switch nmIdx {
+						case 1:
+							d.NoMention, d.NoMentionPolicy = true, lark.NoMentionAll
+						case 2:
+							d.NoMention, d.NoMentionPolicy = true, lark.NoMentionAllowlist
+							ensureChatSenders()
+						default:
+							d.NoMention, d.NoMentionPolicy = false, lark.NoMentionOff
+						}
+						a.markDirty()
+					})
 				})
+				if d.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist {
+					mutedText(m.LarkChatNoMentionAllowlistHint())
+					a.larkAllowlistEditor("lark-cf-nm-allow", &d.NoMentionAllowlist, &l.chatNoMentionInput, m.LarkAllowlistOwnerHint(), l.chatBotID, d.ChatID)
+				} else {
+					mutedText(m.LarkChatNoMentionHint())
+				}
 			})
-			if d.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist {
-				mutedText(m.LarkChatNoMentionAllowlistHint())
-				a.larkAllowlistEditor("lark-cf-nm-allow", &d.NoMentionAllowlist, &l.chatNoMentionInput, m.LarkAllowlistOwnerHint(), l.chatBotID, d.ChatID)
-			} else {
-				mutedText(m.LarkChatNoMentionHint())
-			}
-		})
 
-		// 6. 触发权限（继承 / 仅自己 / 白名单 / 全群可用）
-		ui.Column().Style(style.Gap(6)).Children(func() {
-			trigIdx := 0
-			switch d.TriggerPolicy {
-			case lark.TriggerSelf:
-				trigIdx = 1
-			case lark.TriggerAllowlist:
-				trigIdx = 2
-			case lark.TriggerGroup:
-				trigIdx = 3
-			}
-			settingsRow(m.LarkFieldTrigger(), func() {
-				segmented(&trigIdx, m.LarkFieldTrigger(),
-					m.LarkInherit(), m.LarkTriggerSelf(), m.LarkTriggerAllowlist(), m.LarkTriggerGroup()).OnChange(func() {
-					d.TriggerPolicy = []string{"", lark.TriggerSelf, lark.TriggerAllowlist, lark.TriggerGroup}[trigIdx]
-					if d.TriggerPolicy == lark.TriggerAllowlist {
-						ensureChatSenders()
-					}
-					a.markDirty()
+			// 6. 触发权限（继承 / 仅自己 / 白名单 / 全群可用）
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				trigIdx := 0
+				switch d.TriggerPolicy {
+				case lark.TriggerSelf:
+					trigIdx = 1
+				case lark.TriggerAllowlist:
+					trigIdx = 2
+				case lark.TriggerGroup:
+					trigIdx = 3
+				}
+				settingsRow(m.LarkFieldTrigger(), func() {
+					segmented(&trigIdx, m.LarkFieldTrigger(),
+						m.LarkInherit(), m.LarkTriggerSelf(), m.LarkTriggerAllowlist(), m.LarkTriggerGroup()).OnChange(func() {
+						d.TriggerPolicy = []string{"", lark.TriggerSelf, lark.TriggerAllowlist, lark.TriggerGroup}[trigIdx]
+						if d.TriggerPolicy == lark.TriggerAllowlist {
+							ensureChatSenders()
+						}
+						a.markDirty()
+					})
 				})
+				if d.TriggerPolicy == lark.TriggerAllowlist {
+					a.larkAllowlistEditor("lark-cf-trig-allow", &d.AllowedUsers, &l.chatAllowInput, m.LarkAllowlistInheritHint(), l.chatBotID, d.ChatID)
+				}
 			})
-			if d.TriggerPolicy == lark.TriggerAllowlist {
-				a.larkAllowlistEditor("lark-cf-trig-allow", &d.AllowedUsers, &l.chatAllowInput, m.LarkAllowlistInheritHint(), l.chatBotID, d.ChatID)
-			}
-		})
+		}
 		effTrig := d.TriggerPolicy
 		if effTrig == "" {
 			effTrig = parentBot.TriggerPolicy
@@ -873,10 +1056,10 @@ func (a *app) larkChatEditor() {
 		if effBotID == "" {
 			effBotID = parentBot.TargetBotID
 		}
-		if d.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist && (effTrig == "" || effTrig == lark.TriggerSelf) {
+		if !parentBot.IsUserMode() && d.EffectiveNoMentionPolicy() == lark.NoMentionAllowlist && (effTrig == "" || effTrig == lark.TriggerSelf) {
 			smallText(m.LarkChatNoMentionSelfWarn(), p.honey)
 		}
-		if effTrig != "" && effTrig != lark.TriggerSelf {
+		if parentBot.IsUserMode() || (effTrig != "" && effTrig != lark.TriggerSelf) {
 			if cr := a.findGlobalRole(effBotID); cr != nil && len(cr.TrustedScripts) > 0 {
 				smallText(m.LarkPublicTrustedScriptWarn(), p.honey)
 			}
@@ -906,6 +1089,69 @@ func (a *app) larkChatEditor() {
 			}
 		})
 
+		if parentBot.IsUserMode() {
+			// 个人飞书分身专属配置：唤醒范围、出站策略、代发前缀、stop-slop --chat 门禁
+			rtIdx := 1
+			switch d.EffectiveReplyTrigger() {
+			case lark.UserTriggerMentionOnly:
+				rtIdx = 0
+			case lark.UserTriggerAll:
+				rtIdx = 2
+			}
+			settingsRow(m.LarkUserReplyTrigger(), func() {
+				segmented(&rtIdx, m.LarkUserReplyTrigger(),
+					m.LarkUserTriggerMentionOnly(), m.LarkUserTriggerMentionOrReply(), m.LarkUserTriggerAll()).OnChange(func() {
+					d.ReplyTrigger = []string{lark.UserTriggerMentionOnly, lark.UserTriggerMentionOrReply, lark.UserTriggerAll}[rtIdx]
+					a.markDirty()
+				})
+			})
+
+			obIdx := 0
+			if d.EffectiveOutboundMode() == lark.OutboundAuto {
+				obIdx = 1
+			}
+			settingsRow(m.LarkUserOutboundMode(), func() {
+				segmented(&obIdx, m.LarkUserOutboundMode(),
+					m.LarkUserOutboundDraft(), m.LarkUserOutboundAuto()).OnChange(func() {
+					if obIdx == 1 {
+						d.OutboundMode = lark.OutboundAuto
+					} else {
+						d.OutboundMode = lark.OutboundDraft
+					}
+					a.markDirty()
+				})
+			})
+
+			larkLabeledInputRow(m.LarkUserReplyPrefix(), &l.chatPrefixText, m.LarkUserReplyPrefixPlaceholder(), func() {
+				v := l.chatPrefixText
+				d.ReplyPrefix = &v
+				a.markDirty()
+			})
+
+			slopOn := d.EffectiveStopSlopEnabled()
+			slopSig := ui.NewSignal(slopOn)
+			settingsRow(m.LarkUserStopSlop(), func() {
+				ui.Switch(slopSig, "").Key("lark-cf-stopslop").Label(m.LarkUserStopSlop()).OnChange(func() {
+					v := slopSig.Peek()
+					d.StopSlopEnabled = &v
+					a.markDirty()
+				})
+			})
+			if d.EffectiveStopSlopEnabled() {
+				retryIdx := d.EffectiveStopSlopMaxRetry()
+				if retryIdx > 3 {
+					retryIdx = 3
+				}
+				settingsRow(m.LarkUserStopSlopRetry(), func() {
+					segmented(&retryIdx, m.LarkUserStopSlopRetry(), "0", "1", "2", "3").OnChange(func() {
+						v := retryIdx
+						d.StopSlopMaxRetry = &v
+						a.markDirty()
+					})
+				})
+			}
+		}
+
 		larkEditorFooter(m.LarkCancel(), func() { a.closeLarkChatEditor(); a.markDirty() },
 			strings.TrimSpace(d.ChatID) != "" && !l.saving && !l.chatWSPicking, m.LarkSave(), func() {
 				// 路由绑定（Layer 2）统一引用全局角色与目标群聊，不再保存冗余的三态 Agent/Model/Effort/Role/Permission 覆写
@@ -917,6 +1163,10 @@ func (a *app) larkChatEditor() {
 				out.GroupContextCount = cloneOptInt(d.GroupContextCount)
 				out.AllowedUsers = append([]string(nil), d.AllowedUsers...)
 				out.NoMentionAllowlist = append([]string(nil), d.NoMentionAllowlist...)
+				if parentBot.IsUserMode() {
+					v := l.chatPrefixText
+					out.ReplyPrefix = &v
+				}
 				out.Agent, out.Model, out.Effort, out.Role, out.PermissionMode = "", nil, nil, nil, ""
 				a.saveLarkChat(l.chatBotID, out, l.chatEditIsNew)
 				a.markDirty()

@@ -73,6 +73,9 @@ func (d *Daemon) larkBotSave(ctx context.Context, raw json.RawMessage) (any, err
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := lark.ValidateIdentityMode(p.Bot.IdentityMode); err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+	}
 	if err := lark.ValidateBotPolicy(p.Bot.ReadOnlyHosts, p.Bot.TrustedScripts); err != nil {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
 	}
@@ -247,6 +250,19 @@ func (d *Daemon) larkBotChats(ctx context.Context, raw json.RawMessage) (any, er
 	if !ok {
 		return nil, rpc.Errorf(rpc.CodeNotFound, "lark bot %s not found", p.BotID)
 	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if bot.IsUserMode() {
+		uc, ok := d.larkClient().(lark.UserClient)
+		if !ok {
+			return lark.ChatListResult{}, nil
+		}
+		res, err := uc.ListUserChats(cctx, bot.Profile)
+		if err != nil {
+			return nil, rpc.Errorf(rpc.CodeInternal, "lark user chats: %v", err)
+		}
+		return res, nil
+	}
 	type chatLister interface {
 		ListBotChats(ctx context.Context, profile string) (lark.ChatListResult, error)
 	}
@@ -254,8 +270,6 @@ func (d *Daemon) larkBotChats(ctx context.Context, raw json.RawMessage) (any, er
 	if !ok {
 		return lark.ChatListResult{}, nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	res, err := lister.ListBotChats(cctx, bot.Profile)
 	if err != nil {
 		return nil, rpc.Errorf(rpc.CodeInternal, "lark bot chats: %v", err)
@@ -310,6 +324,20 @@ func (d *Daemon) larkBotChatSenders(ctx context.Context, raw json.RawMessage) (a
 	defer cancel()
 
 	// 1. 优先拉取群内全部成员与机器人（涵盖未在最近 50 条发过言的外部机器人与同事）
+	if bot.IsUserMode() {
+		if uc, ok := d.larkClient().(lark.UserClient); ok {
+			if members, err := uc.ListChatMembersAsUser(cctx, bot.Profile, chatID); err == nil {
+				filtered := make([]lark.ChatSender, 0, len(members))
+				for _, m := range members {
+					if isSelf(m.ID, m.AltID) {
+						continue
+					}
+					filtered = append(filtered, m)
+				}
+				return lark.ChatSendersResult{Senders: filtered}, nil
+			}
+		}
+	}
 	type memberLister interface {
 		ListChatMembers(ctx context.Context, profile, chatID string) ([]lark.ChatSender, error)
 	}
@@ -526,7 +554,7 @@ func (d *Daemon) refreshLarkBindingsForMember(m store.Member) {
 }
 
 func larkRoutingChanged(a, b lark.BotConfig) bool {
-	return a.Profile != b.Profile || a.DiscussionKey != b.DiscussionKey
+	return a.Profile != b.Profile || a.DiscussionKey != b.DiscussionKey || a.IsUserMode() != b.IsUserMode()
 }
 
 // rebindLarkMember 不换群聊，只让活跃绑定改由当前生效配置对应的成员接待：绑了角色就让该角色入群（已在群里则复用）；
@@ -581,6 +609,7 @@ func (d *Daemon) rebindLarkMember(ctx context.Context, b store.LarkBinding, eff 
 
 func larkEffectiveRuntimeChanged(a, b lark.BotConfig) bool {
 	return a.Profile != b.Profile ||
+		a.IsUserMode() != b.IsUserMode() ||
 		a.TargetBotID != b.TargetBotID ||
 		a.DiscussionKey != b.DiscussionKey ||
 		a.WorkspaceID != b.WorkspaceID ||
@@ -728,4 +757,90 @@ func (d *Daemon) validateEffectiveLarkBot(bot lark.BotConfig) error {
 		}
 	}
 	return nil
+}
+
+func (d *Daemon) larkDraftsList(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID  string `json:"botId,omitempty"`
+		ChatID string `json:"chatId,omitempty"`
+		Status string `json:"status,omitempty"`
+	}
+	if len(raw) > 0 {
+		if err := rpc.Decode(raw, &p); err != nil {
+			return nil, err
+		}
+	}
+	gw := d.larkGateway()
+	if gw == nil {
+		return map[string]any{"drafts": []lark.UserDraft{}}, nil
+	}
+	return map[string]any{"drafts": gw.ListUserDrafts(p.BotID, p.ChatID, p.Status)}, nil
+}
+
+func (d *Daemon) larkDraftApprove(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID    string `json:"id"`
+		Text  string `json:"text,omitempty"`
+		Force bool   `json:"force,omitempty"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	gw := d.larkGateway()
+	if gw == nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "lark gateway not running")
+	}
+	draft, err := gw.ApproveUserDraft(ctx, p.ID, p.Text, p.Force)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+	}
+	return draft, nil
+}
+
+func (d *Daemon) larkDraftSkip(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	gw := d.larkGateway()
+	if gw == nil {
+		return nil, rpc.Errorf(rpc.CodeInternal, "lark gateway not running")
+	}
+	draft, err := gw.SkipUserDraft(p.ID)
+	if err != nil {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "%s", err.Error())
+	}
+	return draft, nil
+}
+
+func (d *Daemon) larkUserResume(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID  string `json:"botId"`
+		ChatID string `json:"chatId"`
+	}
+	if err := rpc.Decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.BotID) == "" || strings.TrimSpace(p.ChatID) == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "botId and chatId are required")
+	}
+	gw := d.larkGateway()
+	if gw != nil {
+		gw.ResumeUserLoopGuard(p.BotID, p.ChatID)
+	}
+	return map[string]bool{"resumed": true}, nil
+}
+
+func (d *Daemon) larkStyleStatus(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Path string `json:"path,omitempty"`
+	}
+	if len(raw) > 0 {
+		if err := rpc.Decode(raw, &p); err != nil {
+			return nil, err
+		}
+	}
+	return lark.InspectStyleStatus(p.Path), nil
 }

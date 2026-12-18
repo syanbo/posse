@@ -70,22 +70,55 @@ type FetchedSender struct {
 	OpenBotID  string `json:"open_bot_id"`
 	Name       string `json:"name"`
 	SenderType string `json:"sender_type"`
+	TenantKey  string `json:"tenant_key,omitempty"`
 }
 
 // FetchedMessage 对应 `lark-cli im +messages-mget` / `+chat-messages-list` 返回的单条消息。
 type FetchedMessage struct {
-	MessageID  string        `json:"message_id"`
-	MsgType    string        `json:"msg_type"`
-	CreateTime string        `json:"create_time"`
-	Content    string        `json:"content"`
-	Deleted    bool          `json:"deleted"`
-	Sender     FetchedSender `json:"sender"`
-	Resources  []struct {
+	MessageID       string           `json:"message_id"`
+	MsgType         string           `json:"msg_type"`
+	CreateTime      string           `json:"create_time"`
+	Content         string           `json:"content"`
+	Deleted         bool             `json:"deleted"`
+	ReplyTo         string           `json:"reply_to,omitempty"`
+	ParentID        string           `json:"parent_id,omitempty"`
+	RootID          string           `json:"root_id,omitempty"`
+	ThreadID        string           `json:"thread_id,omitempty"`
+	MessagePosition json.Number      `json:"message_position,omitempty"`
+	Mentions        []MessageMention `json:"mentions,omitempty"`
+	Sender          FetchedSender    `json:"sender"`
+	Resources       []struct {
 		Key       string `json:"key"`
 		Type      string `json:"type"`
 		LocalPath string `json:"local_path"`
 		Error     bool   `json:"error"`
 	} `json:"resources"`
+}
+
+// MessagePosInt 解析飞书返回的消息位置序号，无效时返回 (0, false)。
+func (m FetchedMessage) MessagePosInt() (int64, bool) {
+	raw := strings.TrimSpace(m.MessagePosition.String())
+	if raw == "" {
+		return 0, false
+	}
+	var n int64
+	if _, err := fmt.Sscanf(raw, "%d", &n); err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// UserClient 抽象以本机用户本人身份（--as user）访问飞书的能力，由 CLIClient 实现并支持单测注入。
+type UserClient interface {
+	ListUserChats(ctx context.Context, profile string) (ChatListResult, error)
+	ListChatMessagesAsUser(ctx context.Context, profile, chatID string, start time.Time, pageLimit int) (msgs []FetchedMessage, hasMore bool, err error)
+	ListRecentMessagesAsUser(ctx context.Context, profile, chatID string, limit int) ([]FetchedMessage, error)
+	ListChatMembersAsUser(ctx context.Context, profile, chatID string) ([]ChatSender, error)
+	GetMessageAsUser(ctx context.Context, profile, messageID, downloadDir string) (FetchedMessage, error)
+	DownloadResourceAsUser(ctx context.Context, profile, messageID, fileKey, kind, outDir string) (string, error)
+	ReplyTextAsUser(ctx context.Context, profile, messageID string, inThread bool, text string) (string, error)
+	SendTextAsUser(ctx context.Context, profile, chatID, text string) (string, error)
+	AddReactionAsUser(ctx context.Context, profile, messageID, emojiType string) error
 }
 
 type messageContextFetcher interface {
@@ -964,4 +997,253 @@ func parseChatMembers(out []byte) ([]ChatSender, error) {
 		})
 	}
 	return outList, nil
+}
+
+// ListUserChats 拉取本机登录用户（--as user）已加入的飞书群列表。
+func (c *CLIClient) ListUserChats(ctx context.Context, profile string) (ChatListResult, error) {
+	out, err := c.run(ctx, profile, "", nil,
+		"im", "+chat-list", "--as", "user",
+		"--page-all", "--page-size", "100", "--page-limit", "5", "--page-delay", "0",
+		"--sort", "active_time", "--format", "json")
+	if err != nil {
+		return ChatListResult{}, err
+	}
+	return parseBotChats(out)
+}
+
+// ListChatMessagesAsUser 按降序拉取最新群消息页（最多 pageLimit 页，每页 50 条），
+// 供个人飞书分身稳态轮询一直追到最新消息并按 cursor 截断，避免高频群卡在旧时间窗口前段。
+func (c *CLIClient) ListChatMessagesAsUser(ctx context.Context, profile, chatID string, start time.Time, pageLimit int) ([]FetchedMessage, bool, error) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return nil, false, errors.New("chat ID is required")
+	}
+	if pageLimit <= 0 {
+		pageLimit = 5
+	}
+	args := []string{
+		"im", "+chat-messages-list", "--as", "user",
+		"--chat-id", chatID,
+		"--order", "desc",
+		"--page-size", "50",
+		"--page-all", "--page-limit", fmt.Sprintf("%d", pageLimit), "--page-delay", "0",
+		"--no-reactions", "--format", "json",
+	}
+	if !start.IsZero() {
+		args = append(args, "--start", start.UTC().Format(time.RFC3339))
+	}
+	out, err := c.run(ctx, profile, "", nil, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	return parseFetchedMessagesPage(out)
+}
+
+// GetMessageAsUser 以本人身份拉取单条消息及其附件（供无机器人的个人分身群读取被引用父消息）。
+func (c *CLIClient) GetMessageAsUser(ctx context.Context, profile, messageID, downloadDir string) (FetchedMessage, error) {
+	if messageID == "" {
+		return FetchedMessage{}, errors.New("message ID is required")
+	}
+	args := []string{"im", "+messages-mget", "--as", "user", "--message-ids", messageID, "--no-reactions", "--format", "json"}
+	if downloadDir != "" {
+		if err := os.MkdirAll(downloadDir, 0o700); err != nil {
+			return FetchedMessage{}, err
+		}
+		args = append(args, "--download-resources")
+	}
+	out, err := c.run(ctx, profile, downloadDir, nil, args...)
+	if err != nil {
+		return FetchedMessage{}, err
+	}
+	msgs, err := parseFetchedMessages(out)
+	if err != nil {
+		return FetchedMessage{}, err
+	}
+	if len(msgs) == 0 {
+		return FetchedMessage{}, errors.New("message not found")
+	}
+	msg := msgs[0]
+	if downloadDir != "" {
+		for i := range msg.Resources {
+			if p := strings.TrimSpace(msg.Resources[i].LocalPath); p != "" && !filepath.IsAbs(p) {
+				msg.Resources[i].LocalPath = filepath.Join(downloadDir, p)
+			}
+		}
+	}
+	return msg, nil
+}
+
+// DownloadResourceAsUser 以本人身份下载消息中的图片或文件附件。
+func (c *CLIClient) DownloadResourceAsUser(ctx context.Context, profile, messageID, fileKey, kind, outDir string) (string, error) {
+	if kind != "image" {
+		kind = "file"
+	}
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		return "", err
+	}
+	name := filepath.Base(fileKey)
+	if name == "" || name == "." || name == "/" {
+		name = "resource"
+	}
+	out, err := c.run(ctx, profile, outDir, nil,
+		"im", "+messages-resources-download", "--as", "user",
+		"--message-id", messageID, "--file-key", fileKey, "--type", kind, "--output", name)
+	if err != nil {
+		return "", err
+	}
+	var env struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Path string `json:"path"`
+			File string `json:"file"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(out), &env) == nil && env.OK {
+		if p := env.Data.Path; p != "" {
+			if filepath.IsAbs(p) {
+				return p, nil
+			}
+			return filepath.Join(outDir, p), nil
+		}
+		if p := env.Data.File; p != "" {
+			if filepath.IsAbs(p) {
+				return p, nil
+			}
+			return filepath.Join(outDir, p), nil
+		}
+	}
+	matches, _ := filepath.Glob(filepath.Join(outDir, name+"*"))
+	if len(matches) > 0 {
+		return matches[0], nil
+	}
+	return filepath.Join(outDir, name), nil
+}
+
+// ListRecentMessagesAsUser 拉取用户可见群的最近 N 条消息（倒序，用于初始化游标与上下文补齐）。
+func (c *CLIClient) ListRecentMessagesAsUser(ctx context.Context, profile, chatID string, limit int) ([]FetchedMessage, error) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" || limit <= 0 {
+		return nil, nil
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	out, err := c.run(ctx, profile, "", nil,
+		"im", "+chat-messages-list", "--as", "user",
+		"--chat-id", chatID, "--order", "desc",
+		"--page-size", fmt.Sprintf("%d", limit),
+		"--no-reactions", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	return parseFetchedMessages(out)
+}
+
+// ListChatMembersAsUser 以本人身份拉取群成员，供白名单与 @mention 名字解析。
+func (c *CLIClient) ListChatMembersAsUser(ctx context.Context, profile, chatID string) ([]ChatSender, error) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return nil, nil
+	}
+	out, err := c.run(ctx, profile, "", nil,
+		"im", "+chat-members-list", "--as", "user",
+		"--chat-id", chatID,
+		"--page-all", "--page-limit", "5", "--page-delay", "0",
+		"--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	return parseChatMembers(out)
+}
+
+// ReplyTextAsUser 以本人身份回复纯文本消息；使用 --msg-type text --content JSON 避免首字符 @ 被 lark-cli 误判为文件。
+func (c *CLIClient) ReplyTextAsUser(ctx context.Context, profile, messageID string, inThread bool, text string) (string, error) {
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("reply text is required")
+	}
+	payload, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return "", err
+	}
+	args := []string{
+		"im", "+messages-reply", "--as", "user",
+		"--message-id", strings.TrimSpace(messageID),
+		"--msg-type", "text", "--content", "-",
+		"--format", "json",
+	}
+	if inThread {
+		args = append(args, "--reply-in-thread")
+	}
+	out, err := c.run(ctx, profile, "", payload, args...)
+	if err != nil {
+		return "", err
+	}
+	return parseLarkMessageID(out)
+}
+
+// SendTextAsUser 以本人身份向指定群发送纯文本消息。
+func (c *CLIClient) SendTextAsUser(ctx context.Context, profile, chatID, text string) (string, error) {
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("message text is required")
+	}
+	payload, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return "", err
+	}
+	out, err := c.run(ctx, profile, "", payload,
+		"im", "+messages-send", "--as", "user",
+		"--chat-id", strings.TrimSpace(chatID),
+		"--msg-type", "text", "--content", "-",
+		"--format", "json")
+	if err != nil {
+		return "", err
+	}
+	return parseLarkMessageID(out)
+}
+
+// AddReactionAsUser 以本人身份给指定消息贴表情（如 Typing），失败不阻塞主流程。
+func (c *CLIClient) AddReactionAsUser(ctx context.Context, profile, messageID, emojiType string) error {
+	messageID = strings.TrimSpace(messageID)
+	emojiType = strings.TrimSpace(emojiType)
+	if messageID == "" || emojiType == "" {
+		return nil
+	}
+	paramsJSON, err := json.Marshal(map[string]string{"message_id": messageID})
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(map[string]any{
+		"reaction_type": map[string]string{"emoji_type": emojiType},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = c.run(ctx, profile, "", body,
+		"im", "reactions", "create", "--as", "user",
+		"--params", string(paramsJSON),
+		"--data", "-", "--format", "json")
+	return err
+}
+
+func parseFetchedMessagesPage(out []byte) ([]FetchedMessage, bool, error) {
+	var env struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Messages []FetchedMessage `json:"messages"`
+			HasMore  bool             `json:"has_more"`
+		} `json:"data"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(out), &env); err != nil {
+		return nil, false, fmt.Errorf("parse lark messages response: %w", err)
+	}
+	if !env.OK {
+		if env.Error.Message != "" {
+			return nil, false, errors.New(env.Error.Message)
+		}
+		return nil, false, errors.New("lark messages API returned ok=false")
+	}
+	return env.Data.Messages, env.Data.HasMore, nil
 }

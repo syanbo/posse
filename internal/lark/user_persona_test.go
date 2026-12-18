@@ -1,0 +1,575 @@
+package lark
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"posse/internal/store"
+)
+
+type fakeUserClient struct {
+	mu          sync.Mutex
+	ownerID     string
+	recentMsgs  map[string][]FetchedMessage
+	polledMsgs  map[string][]FetchedMessage
+	fetchedByID map[string]FetchedMessage
+	sentReplies []string
+	sentTexts   []string
+	reactions   []string
+	cardsSent   int
+	nextSentSeq int
+	replyErr    error
+	replyDelay  time.Duration
+}
+
+func (f *fakeUserClient) Profiles(context.Context) ([]ProfileInfo, error) { return nil, nil }
+func (f *fakeUserClient) OwnerOpenID(context.Context, string) (string, error) {
+	return f.ownerID, nil
+}
+func (f *fakeUserClient) Consume(ctx context.Context, _, _ string, _ func(), _ func([]byte)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+func (f *fakeUserClient) SendCard(context.Context, string, string, string) (string, error) {
+	f.mu.Lock()
+	f.cardsSent++
+	f.mu.Unlock()
+	return "om_card", nil
+}
+func (f *fakeUserClient) ReplyCard(context.Context, string, string, bool, string) (string, error) {
+	f.mu.Lock()
+	f.cardsSent++
+	f.mu.Unlock()
+	return "om_rcard", nil
+}
+func (f *fakeUserClient) ReplyText(context.Context, string, string, bool, string) (string, error) {
+	return "om_rtext", nil
+}
+func (f *fakeUserClient) PatchCard(context.Context, string, string, string) error { return nil }
+func (f *fakeUserClient) SendFile(context.Context, string, string, string) error  { return nil }
+func (f *fakeUserClient) DownloadResource(context.Context, string, string, string, string, string) (string, error) {
+	return "", nil
+}
+
+func (f *fakeUserClient) ListUserChats(context.Context, string) (ChatListResult, error) {
+	return ChatListResult{Chats: []ChatInfo{{ChatID: "oc_dev", Name: "Dev Support"}}}, nil
+}
+func (f *fakeUserClient) ListChatMessagesAsUser(_ context.Context, _, chatID string, _ time.Time, _ int) ([]FetchedMessage, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]FetchedMessage(nil), f.polledMsgs[chatID]...), false, nil
+}
+func (f *fakeUserClient) ListRecentMessagesAsUser(_ context.Context, _, chatID string, _ int) ([]FetchedMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]FetchedMessage(nil), f.recentMsgs[chatID]...), nil
+}
+func (f *fakeUserClient) ListChatMembersAsUser(context.Context, string, string) ([]ChatSender, error) {
+	return nil, nil
+}
+func (f *fakeUserClient) GetMessageAsUser(_ context.Context, _, messageID, _ string) (FetchedMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if m, ok := f.fetchedByID[messageID]; ok {
+		return m, nil
+	}
+	return FetchedMessage{}, errors.New("not found")
+}
+func (f *fakeUserClient) DownloadResourceAsUser(context.Context, string, string, string, string, string) (string, error) {
+	return "", nil
+}
+func (f *fakeUserClient) ReplyTextAsUser(_ context.Context, _, messageID string, _ bool, text string) (string, error) {
+	f.mu.Lock()
+	delay := f.replyDelay
+	err := f.replyErr
+	f.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	if err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextSentSeq++
+	id := "om_sent_" + string(rune('0'+f.nextSentSeq))
+	f.sentReplies = append(f.sentReplies, messageID+"=>"+text)
+	return id, nil
+}
+func (f *fakeUserClient) SendTextAsUser(_ context.Context, _, chatID, text string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.replyErr != nil {
+		return "", f.replyErr
+	}
+	f.nextSentSeq++
+	id := "om_sent_" + string(rune('0'+f.nextSentSeq))
+	f.sentTexts = append(f.sentTexts, chatID+"=>"+text)
+	return id, nil
+}
+func (f *fakeUserClient) AddReactionAsUser(_ context.Context, _, messageID, emojiType string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reactions = append(f.reactions, messageID+":"+emojiType)
+	return nil
+}
+
+// fakeUserHost 严格模拟真实 larkHost.SyncTarget：群聊必须存在 kind="exec" 的 lark_cards 记录才返回 ok=true。
+type fakeUserHost struct {
+	mu         sync.Mutex
+	binding    store.LarkBinding
+	postedBody []string
+	postedMeta []string
+	execSeq    int
+	seenEvents map[string]bool
+	cards      map[string]store.LarkCard
+}
+
+func (h *fakeUserHost) EnabledAgents() []string    { return []string{"claude"} }
+func (h *fakeUserHost) Workspaces() []WorkspaceRef { return nil }
+func (h *fakeUserHost) EnsureDiscussion(bot BotConfig, chatID, chatType, _ string, _ bool) (store.LarkBinding, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.binding = store.LarkBinding{
+		BotID:          bot.ID,
+		ChatID:         chatID,
+		ChatType:       chatType,
+		DiscussionKey:  "disc_user_1",
+		MemberID:       "m_1",
+		PermissionMode: PermAsk,
+		Active:         true,
+	}
+	return h.binding, nil
+}
+func (h *fakeUserHost) ActiveBinding(string, string) (store.LarkBinding, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.binding, nil
+}
+func (h *fakeUserHost) BindingByDiscussion(string) (store.LarkBinding, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.binding, nil
+}
+func (h *fakeUserHost) SyncTarget(_ string, execID string, _ bool) (store.LarkBinding, string, string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.cards == nil {
+		return store.LarkBinding{}, "", "", false
+	}
+	c, ok := h.cards["exec:"+execID]
+	if !ok {
+		return store.LarkBinding{}, "", "", false
+	}
+	return h.binding, c.ReplyTo, c.ThreadID, true
+}
+func (h *fakeUserHost) BindingByTerminal(string) (store.LarkBinding, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.binding, true
+}
+func (h *fakeUserHost) SwitchAgent(b store.LarkBinding, _, _ string) (store.LarkBinding, error) {
+	return b, nil
+}
+func (h *fakeUserHost) SwitchWorkspace(b store.LarkBinding, _ string) (store.LarkBinding, error) {
+	return b, nil
+}
+func (h *fakeUserHost) ResetBinding(string, string) (bool, error) { return false, nil }
+func (h *fakeUserHost) PostFromLark(_ store.LarkBinding, body, metaHeader string, _ []string, _ bool) ([]string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.execSeq++
+	id := "exec_" + string(rune('0'+h.execSeq))
+	h.postedBody = append(h.postedBody, body)
+	h.postedMeta = append(h.postedMeta, metaHeader)
+	return []string{id}, nil
+}
+func (h *fakeUserHost) PostResultAction(store.LarkBinding, string, string, string, bool) ([]string, error) {
+	return nil, nil
+}
+func (h *fakeUserHost) MatchesBotOrMember(BotConfig, string, string) bool { return false }
+func (h *fakeUserHost) AnswerQuestion(string, string) error               { return nil }
+func (h *fakeUserHost) StopExecution(string) error                        { return nil }
+func (h *fakeUserHost) RetryExecution(string) (string, error)             { return "", nil }
+func (h *fakeUserHost) DecidePermission(string, string, string) bool      { return false }
+func (h *fakeUserHost) ExecutionSnapshot(string) (ExecSnap, bool)         { return ExecSnap{}, false }
+func (h *fakeUserHost) ExecutionReply(string) (string, bool)              { return "", false }
+func (h *fakeUserHost) ActiveExecutionFor(string) (ExecSnap, bool)        { return ExecSnap{}, false }
+func (h *fakeUserHost) SaveCard(c store.LarkCard) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.cards == nil {
+		h.cards = map[string]store.LarkCard{}
+	}
+	h.cards[c.Kind+":"+c.RefID] = c
+	return nil
+}
+func (h *fakeUserHost) GetCard(kind, refID string) (store.LarkCard, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c, ok := h.cards[kind+":"+refID]; ok {
+		return c, nil
+	}
+	return store.LarkCard{}, os.ErrNotExist
+}
+func (h *fakeUserHost) CardByMessageID(string) (store.LarkCard, error) {
+	return store.LarkCard{}, os.ErrNotExist
+}
+func (h *fakeUserHost) ClaimResultAction(string, string) (bool, store.LarkCard, error) {
+	return false, store.LarkCard{}, nil
+}
+func (h *fakeUserHost) ResetResultAction(string, string) error       { return nil }
+func (h *fakeUserHost) QuestionSnapshot(string) (QuestionSnap, bool) { return QuestionSnap{}, false }
+func (h *fakeUserHost) MarkEvent(botID, eventKey string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.seenEvents == nil {
+		h.seenEvents = map[string]bool{}
+	}
+	k := botID + "|" + eventKey
+	if h.seenEvents[k] {
+		return false, nil
+	}
+	h.seenEvents[k] = true
+	return true, nil
+}
+func (h *fakeUserHost) MarkBindingContext(string, string) error { return nil }
+
+func TestUserConfigDefaultsAndValidation(t *testing.T) {
+	if err := ValidateIdentityMode("usr"); err == nil {
+		t.Fatalf("expected invalid identity mode error")
+	}
+	if err := ValidateChatOverride(ChatOverride{ChatID: "oc_1", StyleProfilePath: "relative/style.md"}); err == nil {
+		t.Fatalf("expected relative styleProfilePath to fail validation")
+	}
+	if err := ValidateChatOverride(ChatOverride{ChatID: "oc_1", StyleProfilePath: "~/.config/stop-slop-zh/chat-style.md"}); err != nil {
+		t.Fatalf("expected ~/ styleProfilePath valid: %v", err)
+	}
+
+	emptyPrefix := ""
+	retry := 5
+	bot := NormalizeBot(BotConfig{
+		ID:              "u1",
+		Profile:         "default",
+		Enabled:         true,
+		IdentityMode:    "USER",
+		PollIntervalSec: 2,
+		Chats: []ChatOverride{
+			{
+				ChatID:           "oc_1",
+				OutboundMode:     "auto",
+				ReplyTrigger:     "all",
+				ReplyPrefix:      &emptyPrefix,
+				StopSlopMaxRetry: &retry,
+				LoopLimit:        80,
+			},
+			{ChatID: "oc_default"},
+		},
+	})
+	if !bot.IsUserMode() || bot.EffectivePollInterval() != 5*time.Second {
+		t.Fatalf("unexpected bot normalization: %+v", bot)
+	}
+	eff1, _ := bot.EffectiveForChat("oc_1")
+	if eff1.EffectiveOutboundMode != OutboundAuto || eff1.EffectiveReplyPrefix != "" || eff1.EffectiveStopSlopRetry != 3 || eff1.EffectiveLoopLimit != 50 {
+		t.Fatalf("unexpected eff1: %+v", eff1)
+	}
+	effDef, _ := bot.EffectiveForChat("oc_default")
+	if effDef.EffectiveOutboundMode != OutboundDraft || effDef.EffectiveReplyPrefix != DefaultReplyPrefix || !effDef.EffectiveStopSlop || effDef.EffectiveLoopLimit != DefaultLoopLimit {
+		t.Fatalf("unexpected effDef: %+v", effDef)
+	}
+
+	// 验证 StripReplyPrefix 兼容半角冒号与尾空格前缀
+	if got := StripReplyPrefix("🤖: 刚看日志", DefaultReplyPrefix); got != "刚看日志" {
+		t.Fatalf("expected half-width prefix stripped, got %q", got)
+	}
+	if got := StripReplyPrefix("[AI] ", "[AI] "); got != "" {
+		t.Fatalf("expected prefix-only text to strip to empty, got %q", got)
+	}
+}
+
+func TestUserPersonaDebounceSyncTargetGateAndHumanTakeover(t *testing.T) {
+	home := t.TempDir()
+	styleFile := filepath.Join(home, "chat-style.md")
+	if err := os.WriteFile(styleFile, []byte("# 聊天写法\n- [本人确认] 排查结论说到事实就停\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client := &fakeUserClient{
+		ownerID: "ou_me",
+		recentMsgs: map[string][]FetchedMessage{
+			"oc_dev": {
+				{MessageID: "om_old_me", MessagePosition: json.Number("9"), Sender: FetchedSender{ID: "ou_me", TenantKey: "t_1"}},
+				{MessageID: "om_old", MessagePosition: json.Number("10"), Sender: FetchedSender{ID: "ou_colleague"}},
+			},
+		},
+		polledMsgs: map[string][]FetchedMessage{},
+		fetchedByID: map[string]FetchedMessage{
+			"om_old_me": {MessageID: "om_old_me", Content: "昨天发过测试包", Sender: FetchedSender{ID: "ou_me", Name: "我"}},
+		},
+	}
+	host := &fakeUserHost{}
+	gw := NewGateway(home, client, host)
+	now := time.Date(2026, 12, 18, 14, 0, 0, 0, time.UTC)
+	gw.nowFn = func() time.Time { return now }
+	// 启用真实防抖窗口（覆盖 P0-1！）
+	gw.debounceWindow = 20 * time.Millisecond
+
+	gw.styleCheckFn = func(_ context.Context, text, _ string) StyleCheckResult {
+		if strings.Contains(text, "收到") {
+			return StyleCheckResult{
+				Passed: false,
+				Hits:   []StyleHit{{ID: "R4a", Level: "A", Name: "polite filler", Excerpt: "收到"}},
+			}
+		}
+		return StyleCheckResult{Passed: true}
+	}
+
+	bot := NormalizeBot(BotConfig{
+		ID:           "lbot_user",
+		Name:         "个人分身",
+		Profile:      "default",
+		Enabled:      true,
+		IdentityMode: IdentityUser,
+		// 注意：TriggerPolicy 故意保持默认 "self"，验证 P0-1 修复后防抖链路不再按机器人规则误丢消息
+		Chats: []ChatOverride{
+			{
+				ChatID:           "oc_dev",
+				Name:             "联调群",
+				ReplyTrigger:     UserTriggerMentionOrReply,
+				OutboundMode:     OutboundDraft,
+				StyleProfilePath: styleFile,
+			},
+		},
+	})
+	gw.mu.Lock()
+	gw.cfg = Config{OwnerOpenID: "ou_me", Bots: []BotConfig{bot}}
+	gw.mu.Unlock()
+
+	ctx := context.Background()
+	// 1. 首轮初始化：记录最大游标 10 并预热 MineIDs (om_old_me) 和 SelfTenant (t_1)
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_me"); err != nil {
+		t.Fatalf("first poll failed: %v", err)
+	}
+	if len(host.postedBody) != 0 {
+		t.Fatalf("expected 0 posts on initial cursor sync")
+	}
+
+	// 2. 次轮：同事直接回复启动前本人发的消息 om_old_me（同时带跨租户消息与机器人消息被过滤）
+	client.polledMsgs["oc_dev"] = []FetchedMessage{
+		{
+			MessageID: "om_other_tenant", MessagePosition: json.Number("11"), MsgType: "text",
+			Content: "@我 外部租户消息", Sender: FetchedSender{ID: "ou_ext", SenderType: "user", TenantKey: "t_other"},
+			Mentions: []MessageMention{{ID: "ou_me"}},
+		},
+		{
+			MessageID: "om_reply_old", MessagePosition: json.Number("12"), MsgType: "text",
+			Content: "测试包接口报 500 了吗", ReplyTo: "om_old_me",
+			Sender: FetchedSender{ID: "ou_colleague", Name: "同事A", SenderType: "user", TenantKey: "t_1"},
+		},
+	}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_me"); err != nil {
+		t.Fatalf("second poll failed: %v", err)
+	}
+	// 等待防抖到期派发
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		host.mu.Lock()
+		n := len(host.postedBody)
+		host.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	host.mu.Lock()
+	if len(host.postedBody) != 1 {
+		host.mu.Unlock()
+		t.Fatalf("expected 1 debounced post in user mode, got %d", len(host.postedBody))
+	}
+	meta0 := host.postedMeta[0]
+	host.mu.Unlock()
+
+	// 验证 P0-1(SenderName保留)、P1-4(ReplyTo->ParentID & GetMessageAsUser引用上下文)、P2-2(边界标签)
+	if !strings.Contains(meta0, "sender=同事A") || !strings.Contains(meta0, "parent_id=om_old_me") || !strings.Contains(meta0, "昨天发过测试包") || !strings.Contains(meta0, "<user_chat_style") {
+		t.Fatalf("unexpected metaHeader:\n%s", meta0)
+	}
+	if client.cardsSent != 0 {
+		t.Fatalf("user mode must never send Card 2.0, got %d", client.cardsSent)
+	}
+
+	// 3. 验证 P0-2：exec_1 写入了 lark_cards(kind="exec")，所以严格 SyncTarget 通过 -> 门禁拦截触发重写 -> exec_2 也写入 lark_cards
+	gw.OnExecFinishedWithCard("disc_user_1", "exec_1", "done", "收到，我查一下", "")
+	host.mu.Lock()
+	postCount := len(host.postedBody)
+	host.mu.Unlock()
+	if postCount != 2 {
+		t.Fatalf("expected retry post via strict SyncTarget, got %d posts", postCount)
+	}
+
+	// 4. 第二轮重写稿通过门禁 -> 落盘 pending 草稿且携带 SenderName
+	gw.OnExecFinishedWithCard("disc_user_1", "exec_2", "done", "刚看日志 请求没到服务端", "")
+	pending := gw.ListUserDrafts("lbot_user", "oc_dev", DraftStatusPending)
+	if len(pending) != 1 || pending[0].SenderName != "同事A" {
+		t.Fatalf("expected 1 pending draft with SenderName=同事A, got %+v", pending)
+	}
+
+	// 5. 验证 P1-5：并发 ApproveUserDraft 仅允许一次真正发送，另一次报错 "currently being sent"
+	client.replyDelay = 50 * time.Millisecond
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := gw.ApproveUserDraft(ctx, pending[0].ID, "", false)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	var okCnt, errCnt int
+	for e := range errs {
+		if e == nil {
+			okCnt++
+		} else {
+			errCnt++
+		}
+	}
+	if okCnt != 1 || errCnt != 1 || len(client.sentReplies) != 1 {
+		t.Fatalf("expected 1 success + 1 conflict on concurrent approve, got ok=%d err=%d sent=%d", okCnt, errCnt, len(client.sentReplies))
+	}
+	client.replyDelay = 0
+
+	// 6. 验证 P1-5 真人接管：即使恰有在途发送，不带 🤖： 前缀的本人消息仍准确触发接管并作废草稿
+	_ = host.SaveCard(store.LarkCard{Kind: "exec", RefID: "exec_9", BotID: "lbot_user", ChatID: "oc_dev", ReplyTo: "om_q2", DiscussionKey: "disc_user_1", Status: "user_pending"})
+	gw.recordUserExecMeta("exec_9", userRetryMeta{BotID: "lbot_user", ChatID: "oc_dev", ReplyTo: "om_q2", StartedAt: now})
+	gw.OnExecFinishedWithCard("disc_user_1", "exec_9", "done", "我看下，有结果告诉你", "")
+	if len(gw.ListUserDrafts("lbot_user", "oc_dev", DraftStatusPending)) != 1 {
+		t.Fatalf("expected pending draft before human reply")
+	}
+
+	now = now.Add(30 * time.Second)
+	gw.mu.Lock()
+	gw.userInFlight[userChatKey("lbot_user", "oc_dev")] = 1 // 模拟并发在途发送
+	gw.mu.Unlock()
+	client.polledMsgs["oc_dev"] = []FetchedMessage{
+		{
+			MessageID: "om_human_typed", MessagePosition: json.Number("13"), MsgType: "text",
+			Content: "我自己先回了", Sender: FetchedSender{ID: "ou_me", Name: "我", SenderType: "user"},
+		},
+	}
+	if err := gw.PollUserBotOnce(ctx, bot, "ou_me"); err != nil {
+		t.Fatalf("human takeover poll failed: %v", err)
+	}
+	if len(gw.ListUserDrafts("lbot_user", "oc_dev", DraftStatusPending)) != 0 {
+		t.Fatalf("expected pending draft superseded even when inFlight>0 because message lacks reply prefix")
+	}
+}
+
+func TestUserAutoModeFailClosedLoopRollbackAndReload(t *testing.T) {
+	home := t.TempDir()
+	client := &fakeUserClient{ownerID: "ou_me"}
+	host := &fakeUserHost{}
+	gw := NewGateway(home, client, host)
+
+	bot := NormalizeBot(BotConfig{
+		ID:           "lbot_auto",
+		Profile:      "default",
+		Enabled:      true,
+		IdentityMode: IdentityUser,
+		Chats: []ChatOverride{
+			{
+				ChatID:       "oc_sup",
+				OutboundMode: OutboundAuto,
+				LoopLimit:    2,
+			},
+		},
+	})
+	gw.mu.Lock()
+	gw.cfg = Config{OwnerOpenID: "ou_me", Bots: []BotConfig{bot}}
+	gw.mu.Unlock()
+	host.binding = store.LarkBinding{BotID: "lbot_auto", ChatID: "oc_sup", ChatType: "group", DiscussionKey: "disc_auto", MemberID: "m_1", Active: true}
+
+	// 1. P1-6：OutboundAuto 下 stop-slop 不可用 (Skipped=true) 必须 Fail-Closed 降级为草稿，不得直接发出
+	gw.styleCheckFn = func(context.Context, string, string) StyleCheckResult {
+		return StyleCheckResult{Passed: true, Skipped: true, SkipReason: "stop-slop binary not found"}
+	}
+	_ = host.SaveCard(store.LarkCard{Kind: "exec", RefID: "exec_fc", BotID: "lbot_auto", ChatID: "oc_sup", ReplyTo: "om_fc", DiscussionKey: "disc_auto"})
+	gw.OnExecFinishedWithCard("disc_auto", "exec_fc", "done", "关掉了 你那边看下", "")
+	if len(client.sentReplies) != 0 {
+		t.Fatalf("auto mode must fail-closed when stop-slop is unavailable")
+	}
+	fcDrafts := gw.ListUserDrafts("lbot_auto", "oc_sup", DraftStatusPending)
+	if len(fcDrafts) != 1 || !strings.Contains(fcDrafts[0].DegradedReason, "stop-slop gate unavailable") {
+		t.Fatalf("expected fail-closed draft, got %+v", fcDrafts)
+	}
+	_, _ = gw.SkipUserDraft(fcDrafts[0].ID)
+
+	// 2. P1-5：明确发送失败时回滚安全阀计数（不会累计锁死）；超时 unknown 不生成重复草稿
+	gw.styleCheckFn = func(context.Context, string, string) StyleCheckResult { return StyleCheckResult{Passed: true} }
+	client.replyErr = errors.New("temporary 502")
+	_ = host.SaveCard(store.LarkCard{Kind: "exec", RefID: "exec_err", BotID: "lbot_auto", ChatID: "oc_sup", ReplyTo: "om_err", DiscussionKey: "disc_auto"})
+	gw.OnExecFinishedWithCard("disc_auto", "exec_err", "done", "我看下", "")
+	if st := gw.UserLoopStatuses("lbot_auto"); len(st) != 1 || st[0].SentCount != 0 {
+		t.Fatalf("expected send error to roll back loop counter, got %+v", st)
+	}
+	for _, d := range gw.ListUserDrafts("lbot_auto", "oc_sup", DraftStatusPending) {
+		_, _ = gw.SkipUserDraft(d.ID)
+	}
+
+	client.replyErr = context.DeadlineExceeded
+	_ = host.SaveCard(store.LarkCard{Kind: "exec", RefID: "exec_to", BotID: "lbot_auto", ChatID: "oc_sup", ReplyTo: "om_to", DiscussionKey: "disc_auto"})
+	gw.OnExecFinishedWithCard("disc_auto", "exec_to", "done", "我看下", "")
+	if len(gw.ListUserDrafts("lbot_auto", "oc_sup", DraftStatusPending)) != 0 {
+		t.Fatalf("timeout unknown send must not create duplicate draft")
+	}
+	client.replyErr = nil
+
+	// 3. P1-3：Gateway.Reload 切换同一 Profile 的 IdentityMode 必须重建 Runner
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	botAsBot := bot
+	botAsBot.IdentityMode = IdentityBot
+	gw.Start(ctx, Config{OwnerOpenID: "ou_me", Bots: []BotConfig{botAsBot}})
+	gw.mu.Lock()
+	r1 := gw.runners["lbot_auto"]
+	gw.mu.Unlock()
+	gw.Reload(Config{OwnerOpenID: "ou_me", Bots: []BotConfig{bot}})
+	gw.mu.Lock()
+	r2 := gw.runners["lbot_auto"]
+	gw.mu.Unlock()
+	if r1 == nil || r2 == nil || r1 == r2 {
+		t.Fatalf("expected Reload to recreate runner when IdentityMode changes")
+	}
+	gw.Stop()
+
+	// 4. P0-3：验证格式检查文案全英文
+	res := CheckStyleGate(context.Background(), "/nonexistent-stop-slop", "## Heading\n- a\n- b\n- c", DefaultReplyPrefix)
+	if res.Passed || len(res.Hits) < 2 {
+		t.Fatalf("expected heading and bullet format hits, got %+v", res)
+	}
+
+	// 5. P2-B：Gateway.Status 携带实时 LoopStatuses，且 ResumeUserLoopGuard 后立即解除 Paused
+	gw2 := NewGateway(t.TempDir(), client, host)
+	gw2.Reload(Config{OwnerOpenID: "ou_me", Bots: []BotConfig{bot}})
+	gw2.mu.Lock()
+	st2 := gw2.userChatStateLocked("lbot_auto", "oc_sup")
+	st2.ConsecutiveSends = bot.Chats[0].EffectiveLoopLimit()
+	gw2.mu.Unlock()
+	statuses := gw2.Status()
+	if len(statuses) != 1 || len(statuses[0].LoopStatuses) != 1 || !statuses[0].LoopStatuses[0].Paused {
+		t.Fatalf("expected paused loop status in Gateway.Status, got %+v", statuses)
+	}
+	gw2.ResumeUserLoopGuard("lbot_auto", "oc_sup")
+	statuses = gw2.Status()
+	if len(statuses) != 1 || len(statuses[0].LoopStatuses) != 1 || statuses[0].LoopStatuses[0].Paused {
+		t.Fatalf("expected resumed loop status to clear Paused immediately, got %+v", statuses)
+	}
+}

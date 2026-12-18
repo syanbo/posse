@@ -468,7 +468,7 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 				ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						bodyText(cmp.Or(ov.Name, ov.ChatID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
-						larkNoMentionBadge(m, eff, noMention, p)
+						larkChatModeBadge(m, bot, ov, eff, noMention, p)
 					})
 					meta := cmp.Or(bot.Name, bot.Profile)
 					if wl := owner.larkWorkspaceLabel(m, eff.WorkspaceID); wl != "" {
@@ -503,15 +503,17 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 				})
 			}
 			effTrig := l.chatDraft.TriggerPolicy
-			if effTrig == "" {
-				for _, b := range l.bots {
-					if b.ID == l.chatBotID {
+			selectedUserMode := false
+			for _, b := range l.bots {
+				if b.ID == l.chatBotID {
+					selectedUserMode = b.IsUserMode()
+					if effTrig == "" {
 						effTrig = b.TriggerPolicy
-						break
 					}
+					break
 				}
 			}
-			if effTrig != "" && effTrig != lark.TriggerSelf && strings.TrimSpace(roleMemory) != "" {
+			if (selectedUserMode || (effTrig != "" && effTrig != lark.TriggerSelf)) && strings.TrimSpace(roleMemory) != "" {
 				rolesAlertBox(p.honey, m.BotsLarkPublicMemoryWarn())
 			}
 			owner.larkChatEditor()
@@ -560,6 +562,7 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 				}
 				mutedText(sub, style.Font(monoFont), style.SingleLine(true))
 			})
+			larkIdentityBadge(m, bot, p)
 		})
 		row.OnClick(func() {
 			l.selectedBotID = bot.ID
@@ -623,6 +626,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				titleText(cmp.Or(bot.Name, bot.Profile), fsTitle)
+				larkIdentityBadge(m, bot, p)
 				rolesSoftBadge(stateLabel, stateColor)
 			})
 			smallText(bot.Profile, p.faint, style.Font(monoFont), style.SingleLine(true))
@@ -677,6 +681,72 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 				}
 			})
 
+			// 个人飞书分身待审草稿卡（存在 pending 草稿时显示）
+			if bot.IsUserMode() {
+				var pending []lark.UserDraft
+				for _, dr := range l.drafts {
+					if dr.BotID == bot.ID && dr.Status == lark.DraftStatusPending {
+						pending = append(pending, dr)
+					}
+				}
+				if len(pending) > 0 {
+					rolesSectionCard(10, func() {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							rolesFieldLabel(m.LarkUserDraftsTitle())
+							rolesSoftBadge(m.LarkUserDraftsCount(fmt.Sprint(len(pending))), p.honey)
+						})
+						for _, dr := range pending {
+							draft := dr
+							editPtr := owner.draftEditPtr(draft)
+							paused := isUserLoopPaused(st, draft.ChatID)
+							ui.Column().Key("rw-lark-draft-"+draft.ID).Style(style.Padding(10, 12), style.Gap(6), style.Radius(rControl), style.Background(p.fill)).Children(func() {
+								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+									bodyText(cmp.Or(draft.ChatName, draft.ChatID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
+									if draft.SenderName != "" {
+										mutedText(draft.SenderName, style.SingleLine(true))
+									}
+									if draft.Prefix != "" {
+										smallText(draft.Prefix, p.faint, style.Font(monoFont), style.NoShrink(true))
+									}
+									ui.Spacer()
+									if draft.DegradedReason != "" {
+										smallText(draft.DegradedReason, p.honey, style.SingleLine(true))
+									}
+								})
+								if draft.SourceText != "" {
+									mutedText(draft.SourceText, style.SingleLine(true))
+								}
+								fieldArea(editPtr, m.LarkUserDraftsTitle(), sz(72)).Key("rw-lark-draft-text-" + draft.ID)
+								ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+									if paused {
+										pressable(textButton(m.LarkUserResumeLoop())).OnClick(func() {
+											owner.resumeLarkUserLoop(bot.ID, draft.ChatID)
+											owner.markDirty()
+										})
+									}
+									ui.Spacer()
+									busy := l.draftActing != ""
+									skipBtn := compactButton(m.LarkUserDraftSkip())
+									if !busy {
+										pressable(skipBtn).OnClick(func() {
+											owner.skipLarkDraft(draft.ID)
+											owner.markDirty()
+										})
+									}
+									sendBtn := accentButton(m.LarkUserDraftSend())
+									if !busy {
+										pressable(sendBtn).OnClick(func() {
+											owner.approveLarkDraft(draft.ID, *editPtr)
+											owner.markDirty()
+										})
+									}
+								})
+							})
+						}
+					})
+				}
+			}
+
 			// 全部同事群分身总览卡
 			rolesSectionCard(12, func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -703,7 +773,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 						ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 								bodyText(cmp.Or(ov.Name, ov.ChatID), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
-								larkNoMentionBadge(m, eff, noMention, p)
+								larkChatModeBadge(m, bot, ov, eff, noMention, p)
 								if ov.Name != "" {
 									smallText(shortChatID(ov.ChatID), p.faint, style.Font(monoFont), style.NoShrink(true))
 								}
@@ -721,6 +791,12 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 								}
 							})
 						})
+						if bot.IsUserMode() && isUserLoopPaused(st, ov.ChatID) {
+							pressable(textButton(m.LarkUserResumeLoop())).OnClick(func() {
+								owner.resumeLarkUserLoop(bot.ID, ov.ChatID)
+								owner.markDirty()
+							})
+						}
 						pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkChatEditor(bot.ID, ov, false); owner.markDirty() })
 						pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.deleteLarkChat(bot.ID, ov.ChatID); owner.markDirty() })
 					})
@@ -731,6 +807,38 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 			})
 		})
 	})
+}
+
+// larkIdentityBadge 区分展示飞书连接的身份模式：个人飞书分身（主强调色）与飞书应用机器人（信息蓝）。
+func larkIdentityBadge(m locales.Messages, bot lark.BotConfig, p palette) {
+	if bot.IsUserMode() {
+		rolesBadge(m.LarkIdentityUserBadge(), p.tint, style.Palette.Accent)
+		return
+	}
+	rolesSoftBadge(m.LarkIdentityBotBadge(), p.sky)
+}
+
+// larkChatModeBadge 按连接身份模式展示群聊徽章：个人飞书分身展示出站模式，机器人展示免 @ 触发状态。
+func larkChatModeBadge(m locales.Messages, bot lark.BotConfig, ov lark.ChatOverride, eff lark.BotConfig, noMention bool, p palette) {
+	if bot.IsUserMode() {
+		if ov.EffectiveOutboundMode() == lark.OutboundAuto {
+			rolesSoftBadge(m.LarkUserOutboundAuto(), p.sage)
+		} else {
+			rolesBadge(m.LarkUserOutboundDraft(), p.tint, style.Palette.Accent)
+		}
+		return
+	}
+	larkNoMentionBadge(m, eff, noMention, p)
+}
+
+// isUserLoopPaused 依据网关实时回报的 LoopStatuses 判断该同事群当前是否被防死循环安全阀暂停。
+func isUserLoopPaused(st lark.BotStatus, chatID string) bool {
+	for _, ls := range st.LoopStatuses {
+		if ls.ChatID == chatID && ls.Paused {
+			return true
+		}
+	}
+	return false
 }
 
 // isBotSidebarSummary 判断该讨论是否属于桌面侧栏可见的机器人 1:1 直聊或活跃飞书会话（彻底过滤旧多人群聊）。

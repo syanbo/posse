@@ -22,7 +22,8 @@ func migrateLarkConfigToRoles(home string, s *store.Store) (lark.Config, error) 
 	if err != nil {
 		return cfg, err
 	}
-	if s == nil || cfg.SchemaVersion >= lark.CurrentSchemaVersion {
+	// v3 -> v4 增量字段完全向后兼容，仅 v1/v2 配置需要执行角色抽取迁移；避免存量 v3 空 TargetBotID 被改写。
+	if s == nil || cfg.SchemaVersion >= 3 {
 		return cfg, nil
 	}
 	if len(cfg.Bots) == 0 {

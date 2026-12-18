@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -272,6 +273,59 @@ func (a *app) profileSettings() {
 			}
 			ui.Text(m.SettingsProfilePending(title, reason)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 		}
+	})
+
+	// 个人聊天口吻与 stop-slop 门禁状态（供个人飞书分身全局继承）
+	if a.lark.styleLoadedAt.IsZero() && !a.lark.styleLoading {
+		a.loadLarkStyleStatus()
+	}
+	st := a.lark.styleStatus
+	settingsCard(m.SettingsStyleTitle(), m.SettingsStyleNote(), func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			if st.StyleExists {
+				ui.Text(m.SettingsStyleFileReady(strconv.Itoa(st.RuleCount))).Style(s.FontSize(fsBody))
+			} else {
+				ui.Text(m.SettingsStyleFileMissing()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted))
+			}
+			ui.Spacer()
+			if st.StylePath != "" {
+				mutedText(st.StylePath, s.Font(monoFont), s.Shrink(1), s.SingleLine(true))
+			}
+		})
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(m.SettingsStyleCheckerLabel()).Style(s.FontSize(fsBody), s.NoShrink(true))
+			ui.Spacer()
+			if st.StopSlopReady {
+				mutedText(st.StopSlopVersion, s.Font(monoFont))
+			} else {
+				mutedText(m.SettingsStyleCheckerMissing())
+			}
+		})
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Spacer()
+			pressable(textButton(m.SettingsStyleRefresh())).OnClick(func() {
+				a.loadLarkStyleStatus()
+				a.markDirty()
+			})
+			if st.StyleExists && st.StylePath != "" {
+				stylePath := st.StylePath
+				pressable(compactButton(m.SettingsStyleOpenFile())).OnClick(func() {
+					owner := a.windowOwner()
+					if owner.views != nil && (owner.views.active.Load() != owner || owner.views.target != owner) {
+						if owner.host != nil {
+							owner.host.prepareLocalReturn()
+						}
+						owner.views.activate(localHostID)
+						owner.wakePoll()
+					}
+					owner.openPreviewFile(stylePath, 0, [2]int{})
+					if owner.win != nil {
+						owner.win.Show()
+						owner.win.Focus()
+					}
+				})
+			}
+		})
 	})
 }
 

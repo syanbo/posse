@@ -1431,8 +1431,8 @@ func (d *Daemon) notifyScheduleRun(sc store.Schedule, run store.ScheduleRun) {
 
 func (d *Daemon) sendScheduleLarkCard(sc store.Schedule, run store.ScheduleRun) {
 	bot, ok := d.larkBotByID(sc.NotifyLarkBot)
-	// 发送前复核机器人仍启用且目标群仍在绑定配置中
-	if !ok || !bot.Enabled || strings.TrimSpace(bot.Profile) == "" {
+	// 发送前复核机器人仍启用、非个人分身模式且目标群仍在绑定配置中
+	if !ok || !bot.Enabled || bot.IsUserMode() || strings.TrimSpace(bot.Profile) == "" {
 		return
 	}
 	chatAllowed := false
@@ -2761,7 +2761,7 @@ func (d *Daemon) scheduleLarkTargets(context.Context, json.RawMessage) (any, err
 	var out []scheduleLarkTarget
 	seen := map[string]bool{}
 	for _, bot := range cfg.Bots {
-		if !bot.Enabled || strings.TrimSpace(bot.Profile) == "" {
+		if !bot.Enabled || bot.IsUserMode() || strings.TrimSpace(bot.Profile) == "" {
 			continue
 		}
 		for _, ch := range bot.Chats {

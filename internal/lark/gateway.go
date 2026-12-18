@@ -221,6 +221,7 @@ type debounceBatch struct {
 	timer        *time.Timer
 	silentTriage bool
 	botSender    bool
+	prefetched   *FetchedMessage
 }
 
 type stagedAttachment struct {
@@ -265,10 +266,11 @@ type Gateway struct {
 	client             Client
 	host               Host
 	home               string
-	nowFn              func() time.Time // 单测可注入时钟
-	debounceWindow     time.Duration    // 连续短文本入站防抖静默窗；Start 默认开启 1.5s，单测默认 0 保持同步
-	debounceMax        time.Duration    // 单次防抖最大等待上限
-	identityRetryDelay time.Duration    // 机器人身份暂时不可用时不确定 @ 消息的重判间隔；默认 3s
+	nowFn              func() time.Time                                                // 单测可注入时钟
+	styleCheckFn       func(ctx context.Context, text, prefix string) StyleCheckResult // 单测可注入门禁检查
+	debounceWindow     time.Duration                                                   // 连续短文本入站防抖静默窗；Start 默认开启 1.5s，单测默认 0 保持同步
+	debounceMax        time.Duration                                                   // 单次防抖最大等待上限
+	identityRetryDelay time.Duration                                                   // 机器人身份暂时不可用时不确定 @ 消息的重判间隔；默认 3s
 
 	mu                sync.Mutex
 	parentCtx         context.Context
@@ -287,6 +289,11 @@ type Gateway struct {
 	debounced         map[stagedKey]*debounceBatch  // 连续短文本入站防抖缓存
 	ctxIngested       map[string]*ctxWatermark      // bindingKey -> 最近已入库 Posse 的飞书群消息 ID（用于群聊上下文增量截断）
 	chatNames         map[string]*chatNameCacheSlot // profile -> 已加入飞书群名称缓存（用于动态群标题与侧栏展示）
+	userState         map[string]*userChatState     // botID:chatID -> 个人分身轮询游标与安全阀状态
+	userDrafts        map[string]*UserDraft         // draftID -> 个人分身待审/历史草稿
+	userRetries       map[string]userRetryMeta      // execID -> 个人分身门禁重写上下文
+	sendingDrafts     map[string]bool               // draftID -> 正在执行 ApproveUserDraft 发送，防并发双发
+	userInFlight      map[string]int                // botID:chatID -> 正在途发送计数，辅助识别真人手打
 	loopCancel        context.CancelFunc
 }
 
@@ -328,7 +335,7 @@ type questionMem struct {
 
 func NewGateway(home string, client Client, host Host) *Gateway {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
-	return &Gateway{
+	gw := &Gateway{
 		client:            client,
 		host:              host,
 		home:              home,
@@ -346,7 +353,14 @@ func NewGateway(home string, client Client, host Host) *Gateway {
 		debounced:         map[stagedKey]*debounceBatch{},
 		ctxIngested:       map[string]*ctxWatermark{},
 		chatNames:         map[string]*chatNameCacheSlot{},
+		userState:         map[string]*userChatState{},
+		userDrafts:        map[string]*UserDraft{},
+		userRetries:       map[string]userRetryMeta{},
+		sendingDrafts:     map[string]bool{},
+		userInFlight:      map[string]int{},
 	}
+	gw.loadUserPersistence()
+	return gw
 }
 
 // CachedChatName 返回指定飞书 profile 已缓存的群名称（无网络阻塞），供常驻进程回填动态群标题。
@@ -394,15 +408,25 @@ func (g *Gateway) resolveGroupChatName(ctx context.Context, bot BotConfig, chatI
 	}
 	g.mu.Unlock()
 
-	lister, ok := g.client.(interface {
-		ListBotChats(ctx context.Context, profile string) (ChatListResult, error)
-	})
-	if !ok {
-		return ""
-	}
+	var res ChatListResult
+	var err error
 	cctx, cancel := context.WithTimeout(ctx, chatNameFetchLimit)
 	defer cancel()
-	res, err := lister.ListBotChats(cctx, profile)
+	if bot.IsUserMode() {
+		uc, ok := g.client.(UserClient)
+		if !ok {
+			return ""
+		}
+		res, err = uc.ListUserChats(cctx, profile)
+	} else {
+		lister, ok := g.client.(interface {
+			ListBotChats(ctx context.Context, profile string) (ChatListResult, error)
+		})
+		if !ok {
+			return ""
+		}
+		res, err = lister.ListBotChats(cctx, profile)
+	}
 	if err != nil {
 		// 拉取失败时写入短暂冷却，保留已有缓存，避免动态群每条消息都阻塞重试 3 秒
 		g.mu.Lock()
@@ -520,7 +544,11 @@ func (g *Gateway) Reload(cfg Config) {
 	}
 	for id, r := range g.runners {
 		nb, ok := want[id]
-		if !ok || r.cfg.Profile != nb.Profile {
+		r.mu.Lock()
+		oldProfile := r.cfg.Profile
+		oldUserMode := r.cfg.IsUserMode()
+		r.mu.Unlock()
+		if !ok || oldProfile != nb.Profile || oldUserMode != nb.IsUserMode() {
 			r.cancel()
 			delete(g.runners, id)
 		} else {
@@ -592,10 +620,27 @@ func (g *Gateway) Status() []BotStatus {
 	for k, v := range g.runners {
 		runners[k] = v
 	}
+	pendingByBot := map[string]int{}
+	loopsByBot := map[string][]UserLoopStatus{}
+	nowMs := g.now().UnixMilli()
+	for _, b := range bots {
+		if b.IsUserMode() {
+			pendingByBot[b.ID] = g.pendingDraftCountLocked(b.ID)
+			loopsByBot[b.ID] = g.userLoopStatusesLocked(b, nowMs)
+		}
+	}
 	g.mu.Unlock()
 	out := make([]BotStatus, 0, len(bots))
 	for _, b := range bots {
-		st := BotStatus{ID: b.ID, Name: b.Name, Profile: b.Profile, Enabled: b.Enabled}
+		st := BotStatus{
+			ID:            b.ID,
+			Name:          b.Name,
+			Profile:       b.Profile,
+			IdentityMode:  b.IdentityMode,
+			Enabled:       b.Enabled,
+			PendingDrafts: pendingByBot[b.ID],
+			LoopStatuses:  loopsByBot[b.ID],
+		}
 		if r := runners[b.ID]; r != nil {
 			r.mu.Lock()
 			st.Running = r.running
@@ -610,6 +655,13 @@ func (g *Gateway) Status() []BotStatus {
 }
 
 func (g *Gateway) runBot(ctx context.Context, r *botRunner) {
+	r.mu.Lock()
+	isUser := r.cfg.IsUserMode()
+	r.mu.Unlock()
+	if isUser {
+		g.runUserPoller(ctx, r)
+		return
+	}
 	// 异步预热机器人真实身份，不阻塞消息与卡片长连接订阅；
 	// 若首条群消息早于预热完成到达，refreshBotIdentity 的 singleflight 会无缝等待本次预热结束。
 	go g.refreshBotIdentity(ctx, r, true)
@@ -1024,7 +1076,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		if stagedBatch != nil {
 			g.closeStagedCard(ctx, stagedBatch, "cancelled")
 		}
-		if !silentTriage {
+		if !silentTriage && !bot.IsUserMode() {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
 		}
 		return
@@ -1064,7 +1116,10 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		metaParts = append(metaParts, "sender="+senderName)
 	}
 	metaHeader := "[Feishu " + strings.Join(metaParts, " ") + "]"
-	if silentTriage {
+	if bot.IsUserMode() {
+		_, styleContent, _ := LoadStyleProfile(bot.EffectiveStylePath)
+		metaHeader += "\n" + BuildUserPersonaHeader(styleContent, silentTriage)
+	} else if silentTriage {
 		metaHeader += "\n[Auto-triage] This group message did not directly @mention you. Decide based on your role whether you should respond or act on it. If no reply is needed (for example, colleagues chatting with each other, messages directed at someone else, or notices outside your scope), respond ONLY with `NO_REPLY` (or if reporting via `posse task done`, pass `--body \"NO_REPLY\"`) so Posse stays silent in Feishu."
 	}
 	// 将群上下文与引用父消息并入 metaHeader，保持 body 为纯净用户正文，避免前置 "[" 遮挡开头的 @角色名 路由。
@@ -1085,7 +1140,7 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		if stagedBatch != nil {
 			g.closeStagedCard(ctx, stagedBatch, "cancelled")
 		}
-		if !silentTriage {
+		if !silentTriage && !bot.IsUserMode() {
 			g.replyNotice(ctx, bot, msgID, inThread, tr("Error"), "red", err.Error())
 		}
 		return
@@ -1097,6 +1152,28 @@ func (g *Gateway) dispatchMessage(ctx context.Context, bot BotConfig, ident BotI
 		g.closeStagedCard(ctx, stagedBatch, "submitted")
 	}
 	brief := summarizePromptBrief(body, 28)
+	if bot.IsUserMode() {
+		startedAt := g.now()
+		for _, execID := range execIDs {
+			g.recordUserExecMeta(execID, userRetryMeta{
+				BotID:      bot.ID,
+				ChatID:     ev.ChatID,
+				ChatName:   titleHint,
+				ReplyTo:    msgID,
+				InThread:   inThread,
+				Topic:      topic,
+				SenderName: senderName,
+				SourceText: oneLine(body, 140),
+				StartedAt:  startedAt,
+			})
+			// 写入空 CardMsgID 的 exec 关联记录，确保真实 larkHost.SyncTarget 能定位飞书群与原消息（绝不发飞书卡）。
+			_ = g.host.SaveCard(store.LarkCard{
+				Kind: "exec", RefID: execID, BotID: bot.ID, ChatID: ev.ChatID,
+				ReplyTo: msgID, ThreadID: topic, DiscussionKey: binding.DiscussionKey, Status: "user_pending",
+			})
+		}
+		return
+	}
 	for _, execID := range execIDs {
 		target := execCardTarget{
 			execID: execID, chatID: ev.ChatID, topic: topic, rootID: ev.RootID,
@@ -2592,6 +2669,12 @@ func (g *Gateway) OnExecFinishedWithCard(discKey, execID, outcome, body, cardSpe
 		}
 	}
 	effBot, _ := bot.EffectiveForChat(binding.ChatID)
+	if bot.IsUserMode() {
+		topic := syncThreadID
+		inThread := binding.ChatType == "group" && topic != ""
+		g.handleUserModeExecFinished(discKey, execID, outcome, body, binding, bot, effBot, syncReplyTo, topic, inThread)
+		return
+	}
 	snap, _ := g.host.ExecutionSnapshot(execID)
 	elapsed := ""
 	if snap.StartedAt != nil && snap.EndedAt != nil {
@@ -2871,7 +2954,7 @@ func (g *Gateway) OnDesktopUserMessage(discKey, body string) {
 		return
 	}
 	bot, ok := g.botByID(binding.BotID)
-	if !ok || !bot.Enabled {
+	if !ok || !bot.Enabled || bot.IsUserMode() {
 		return
 	}
 	body = strings.TrimSpace(body)
@@ -2893,7 +2976,7 @@ func (g *Gateway) OnQuestion(discKey, execID, questionID, agentName, question st
 		return
 	}
 	bot, ok := g.botByID(binding.BotID)
-	if !ok || !bot.Enabled {
+	if !ok || !bot.Enabled || bot.IsUserMode() {
 		return
 	}
 	effBot, _ := bot.EffectiveForChat(binding.ChatID)
@@ -3180,7 +3263,7 @@ func (g *Gateway) WatchPermission(req PermNotice) bool {
 		return false
 	}
 	bot, ok := g.botByID(binding.BotID)
-	if !ok || !bot.Enabled {
+	if !ok || !bot.Enabled || bot.IsUserMode() {
 		return false
 	}
 	effBot, _ := bot.EffectiveForChat(binding.ChatID)
@@ -3588,6 +3671,10 @@ func isDebounceableTextEvent(ev MessageEvent, body string) bool {
 }
 
 func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool) {
+	g.enqueueTextDebounceWithPrefetched(bot, ev, topic, inThread, body, silentTriage, botSender, nil)
+}
+
+func (g *Gateway) enqueueTextDebounceWithPrefetched(bot BotConfig, ev MessageEvent, topic string, inThread bool, body string, silentTriage, botSender bool, prefetched *FetchedMessage) {
 	key := stagedKey{
 		botID:    bot.ID,
 		chatID:   ev.ChatID,
@@ -3617,8 +3704,9 @@ func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic stri
 		prevMsgIDs := append([]string(nil), b.msgIDs...)
 		prevSilent := b.silentTriage
 		prevBotSender := b.botSender
+		prevPrefetched := b.prefetched
 		g.mu.Unlock()
-		g.dispatchDebouncedBatch(prevCtx, prevBot, prevEv, prevTopic, prevInThread, prevBody, prevMsgIDs, prevSilent, prevBotSender)
+		g.dispatchDebouncedBatch(prevCtx, prevBot, prevEv, prevTopic, prevInThread, prevBody, prevMsgIDs, prevSilent, prevBotSender, prevPrefetched)
 		g.mu.Lock()
 		b = g.debounced[key]
 	}
@@ -3633,6 +3721,7 @@ func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic stri
 			firstAt:      now,
 			silentTriage: silentTriage,
 			botSender:    botSender,
+			prefetched:   prefetched,
 		}
 		g.debounced[key] = b
 	} else {
@@ -3651,6 +3740,9 @@ func (g *Gateway) enqueueTextDebounce(bot BotConfig, ev MessageEvent, topic stri
 		b.msgIDs = append(b.msgIDs, ev.MsgID())
 		b.silentTriage = b.silentTriage && silentTriage
 		b.botSender = b.botSender || botSender
+		if prefetched != nil {
+			b.prefetched = prefetched
+		}
 	}
 	b.seq++
 	seq := b.seq
@@ -3684,12 +3776,13 @@ func (g *Gateway) flushDebounced(key stagedKey, target *debounceBatch, seq uint6
 	msgIDs := append([]string(nil), target.msgIDs...)
 	silentTriage := target.silentTriage
 	botSender := target.botSender
+	prefetched := target.prefetched
 	g.mu.Unlock()
 
-	g.dispatchDebouncedBatch(ctx, bot, ev, topic, inThread, body, msgIDs, silentTriage, botSender)
+	g.dispatchDebouncedBatch(ctx, bot, ev, topic, inThread, body, msgIDs, silentTriage, botSender, prefetched)
 }
 
-func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, bot BotConfig, ev MessageEvent, topic string, inThread bool, body string, msgIDs []string, silentTriage, botSender bool) {
+func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, bot BotConfig, ev MessageEvent, topic string, inThread bool, body string, msgIDs []string, silentTriage, botSender bool, prefetched *FetchedMessage) {
 
 	if ctx == nil {
 		ctx = context.Background()
@@ -3700,6 +3793,14 @@ func (g *Gateway) dispatchDebouncedBatch(ctx context.Context, bot BotConfig, ev 
 	// 派发前严格复查最新机器人与群策略：机器人被删除、禁用、换 profile、关闭免 @ 或收紧白名单时，丢弃旧批次
 	latest, ok := g.botByID(bot.ID)
 	if !ok || !latest.Enabled || latest.Profile != bot.Profile {
+		return
+	}
+	if latest.IsUserMode() {
+		if _, bound := latest.ChatOverrideOf(ev.ChatID); !bound {
+			return
+		}
+		effBot, _ := latest.EffectiveForChat(ev.ChatID)
+		g.dispatchMessage(ctx, effBot, BotIdentity{}, ev, topic, inThread, body, silentTriage, false, msgIDs, prefetched)
 		return
 	}
 	effBot, noMention := latest.EffectiveForChat(ev.ChatID)
@@ -4071,7 +4172,17 @@ func (g *Gateway) downloadAttachmentsList(ctx context.Context, bot BotConfig, it
 		subDir := filepath.Join(dir, fmt.Sprintf("%d", i))
 		dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		if it.fileKey != "" {
-			p, err := g.client.DownloadResource(dctx, bot.Profile, it.msgID, it.fileKey, it.kind, subDir)
+			var p string
+			var err error
+			if bot.IsUserMode() {
+				if uc, ok := g.client.(UserClient); ok {
+					p, err = uc.DownloadResourceAsUser(dctx, bot.Profile, it.msgID, it.fileKey, it.kind, subDir)
+				} else {
+					err = errors.New("user client unavailable")
+				}
+			} else {
+				p, err = g.client.DownloadResource(dctx, bot.Profile, it.msgID, it.fileKey, it.kind, subDir)
+			}
 			cancel()
 			if err != nil || p == "" {
 				continue
@@ -4089,12 +4200,27 @@ func (g *Gateway) downloadAttachmentsList(ctx context.Context, bot BotConfig, it
 			continue
 		}
 		// 无 file_key 时回退通过 messages-mget 拉取附件，兼容仅含渲染文本的事件格式
-		fetcher, ok := g.client.(messageContextFetcher)
-		if !ok || it.msgID == "" {
+		if it.msgID == "" {
 			cancel()
 			continue
 		}
-		msg, err := fetcher.GetMessage(dctx, bot.Profile, it.msgID, subDir)
+		var msg FetchedMessage
+		var err error
+		if bot.IsUserMode() {
+			uc, ok := g.client.(UserClient)
+			if !ok {
+				cancel()
+				continue
+			}
+			msg, err = uc.GetMessageAsUser(dctx, bot.Profile, it.msgID, subDir)
+		} else {
+			fetcher, ok := g.client.(messageContextFetcher)
+			if !ok {
+				cancel()
+				continue
+			}
+			msg, err = fetcher.GetMessage(dctx, bot.Profile, it.msgID, subDir)
+		}
 		cancel()
 		if err != nil || msg.Deleted {
 			continue
@@ -4130,8 +4256,7 @@ func (g *Gateway) downloadEventAttachments(ctx context.Context, bot BotConfig, e
 }
 
 func (g *Gateway) fetchParentContext(ctx context.Context, bot BotConfig, parentID string) (block string, atts []string, tempDir string) {
-	fetcher, ok := g.client.(messageContextFetcher)
-	if !ok || parentID == "" {
+	if parentID == "" {
 		return "", nil, ""
 	}
 	dir, err := os.MkdirTemp("", "posse-lark-parent-*")
@@ -4139,7 +4264,28 @@ func (g *Gateway) fetchParentContext(ctx context.Context, bot BotConfig, parentI
 		dir = ""
 	}
 	fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	msg, err := fetcher.GetMessage(fctx, bot.Profile, parentID, dir)
+	var msg FetchedMessage
+	if bot.IsUserMode() {
+		uc, ok := g.client.(UserClient)
+		if !ok {
+			cancel()
+			if dir != "" {
+				_ = os.RemoveAll(dir)
+			}
+			return "", nil, ""
+		}
+		msg, err = uc.GetMessageAsUser(fctx, bot.Profile, parentID, dir)
+	} else {
+		fetcher, ok := g.client.(messageContextFetcher)
+		if !ok {
+			cancel()
+			if dir != "" {
+				_ = os.RemoveAll(dir)
+			}
+			return "", nil, ""
+		}
+		msg, err = fetcher.GetMessage(fctx, bot.Profile, parentID, dir)
+	}
 	cancel()
 	if err != nil || msg.Deleted {
 		if dir != "" {
@@ -4250,8 +4396,7 @@ func (g *Gateway) groupContextStopIDs(binding store.LarkBinding) (string, map[st
 }
 
 func (g *Gateway) fetchGroupContext(ctx context.Context, bot BotConfig, ident BotIdentity, binding store.LarkBinding, currentMsgID, parentID string, extraSkipIDs []string, count int) string {
-	fetcher, ok := g.client.(messageContextFetcher)
-	if !ok || binding.ChatID == "" || count <= 0 {
+	if binding.ChatID == "" || count <= 0 {
 		return ""
 	}
 	reqLimit := count + 8
@@ -4259,7 +4404,23 @@ func (g *Gateway) fetchGroupContext(ctx context.Context, bot BotConfig, ident Bo
 		reqLimit = 50
 	}
 	fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	msgs, err := fetcher.ListRecentMessages(fctx, bot.Profile, binding.ChatID, reqLimit)
+	var msgs []FetchedMessage
+	var err error
+	if bot.IsUserMode() {
+		uc, ok := g.client.(UserClient)
+		if !ok {
+			cancel()
+			return ""
+		}
+		msgs, err = uc.ListRecentMessagesAsUser(fctx, bot.Profile, binding.ChatID, reqLimit)
+	} else {
+		fetcher, ok := g.client.(messageContextFetcher)
+		if !ok {
+			cancel()
+			return ""
+		}
+		msgs, err = fetcher.ListRecentMessages(fctx, bot.Profile, binding.ChatID, reqLimit)
+	}
 	cancel()
 	if err != nil || len(msgs) == 0 {
 		return ""
@@ -4277,7 +4438,11 @@ func (g *Gateway) fetchGroupContext(ctx context.Context, bot BotConfig, ident Bo
 		}
 	}
 	lastCtxID, ingested := g.groupContextStopIDs(binding)
-	if ident.BotOpenID == "" && ident.BotAppID == "" {
+	var userSelfID string
+	var userSentIDs map[string]struct{}
+	if bot.IsUserMode() {
+		userSelfID, userSentIDs = g.userSelfFilterIDs(bot.ID, binding.ChatID)
+	} else if ident.BotOpenID == "" && ident.BotAppID == "" {
 		ident = g.botIdentity(ctx, bot.ID, bot.Profile)
 	}
 
@@ -4298,8 +4463,15 @@ func (g *Gateway) fetchGroupContext(ctx context.Context, bot BotConfig, ident Bo
 		if m.Deleted || strings.TrimSpace(m.Content) == "" {
 			continue
 		}
-		// 跳过本机器人自己发出的回复/卡片消息，其内容已在 Posse 讨论历史里
-		if isSelfSenderID(ident, m.Sender.ID) || isSelfSenderID(ident, m.Sender.OpenBotID) {
+		// 跳过本端已发出的回复/卡片消息，其内容已在 Posse 讨论历史里
+		if bot.IsUserMode() {
+			if _, isSent := userSentIDs[m.MessageID]; isSent {
+				continue
+			}
+			if userSelfID != "" && m.Sender.ID == userSelfID && HasReplyPrefix(m.Content, bot.EffectiveReplyPrefix) {
+				continue
+			}
+		} else if isSelfSenderID(ident, m.Sender.ID) || isSelfSenderID(ident, m.Sender.OpenBotID) {
 			continue
 		}
 		if m.MessageID != "" {

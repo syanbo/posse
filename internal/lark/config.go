@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"posse/internal/agent"
 )
@@ -27,7 +28,24 @@ const (
 	PermAsk  = "ask"  // 敏感工具走飞书/手机审批卡片（超时退回终端）
 	PermSkip = "skip" // 跳过工具审批
 
-	CurrentSchemaVersion = 3 // v3：纯连接 + 路由绑定引用全局角色库，白名单与执行能力统一收口到 Role
+	IdentityBot  = "bot"  // 飞书自建应用机器人长连接（--as bot）
+	IdentityUser = "user" // 个人飞书分身轮询（--as user）
+
+	OutboundDraft = "draft" // 草稿审核模式（仅推 Posse 主人确认后发出）
+	OutboundAuto  = "auto"  // 全自动直发模式（过门禁后直接发出）
+
+	UserTriggerMentionOnly    = "mention_only"     // 仅 @我 时唤醒
+	UserTriggerMentionOrReply = "mention_or_reply" // @我 或回复我时唤醒
+	UserTriggerAll            = "all"              // 同租户群内所有非本人/非机器人消息唤醒
+
+	DefaultPollIntervalSec  = 20
+	MinPollIntervalSec      = 5
+	MaxPollIntervalSec      = 120
+	DefaultLoopLimit        = 10
+	DefaultReplyPrefix      = "🤖："
+	DefaultStopSlopMaxRetry = 2
+
+	CurrentSchemaVersion = 4 // v4：支持个人飞书分身（--as user 轮询）、草稿审核与 stop-slop 门禁
 )
 
 // Config 存在 $POSSE_HOME/lark-bots.json，描述所有已配置的飞书机器人与全局主人身份。
@@ -58,6 +76,82 @@ type ChatOverride struct {
 	NoMention          bool     `json:"noMention,omitempty"`          // true=该群启用免 @（兼容旧版，与 NoMentionPolicy 保持同步）
 	NoMentionPolicy    string   `json:"noMentionPolicy,omitempty"`    // ""=兼容旧 NoMention | "off" | "all" | "allowlist"
 	NoMentionAllowlist []string `json:"noMentionAllowlist,omitempty"` // 免 @ 白名单（用户 open_id / 机器人 cli_xxx / ou_xxx）
+
+	// 个人飞书分身（IdentityUser）专属按群配置
+	ReplyTrigger     string  `json:"replyTrigger,omitempty"`     // ""=默认 mention_or_reply | "mention_only" | "mention_or_reply" | "all"
+	OutboundMode     string  `json:"outboundMode,omitempty"`     // ""=默认 draft | "draft" | "auto"
+	ReplyPrefix      *string `json:"replyPrefix,omitempty"`      // nil=默认 "🤖：" | ""=显式无前缀 | 非空=自定义前缀
+	StyleProfilePath string  `json:"styleProfilePath,omitempty"` // ""=默认 ~/.config/stop-slop-zh/chat-style.md
+	StopSlopEnabled  *bool   `json:"stopSlopEnabled,omitempty"`  // nil=user 模式默认开启
+	StopSlopMaxRetry *int    `json:"stopSlopMaxRetry,omitempty"` // nil=默认 2（0..3）
+	LoopLimit        int     `json:"loopLimit,omitempty"`        // <=0 默认 10
+}
+
+// EffectiveReplyTrigger 返回个人分身模式下规范化的群唤醒策略。
+func (c ChatOverride) EffectiveReplyTrigger() string {
+	switch strings.ToLower(strings.TrimSpace(c.ReplyTrigger)) {
+	case UserTriggerMentionOnly:
+		return UserTriggerMentionOnly
+	case UserTriggerAll:
+		return UserTriggerAll
+	case UserTriggerMentionOrReply:
+		return UserTriggerMentionOrReply
+	default:
+		if c.EffectiveNoMentionPolicy() == NoMentionAll {
+			return UserTriggerAll
+		}
+		return UserTriggerMentionOrReply
+	}
+}
+
+// EffectiveOutboundMode 返回个人分身模式下规范化的出站策略（draft | auto）。
+func (c ChatOverride) EffectiveOutboundMode() string {
+	if strings.EqualFold(strings.TrimSpace(c.OutboundMode), OutboundAuto) {
+		return OutboundAuto
+	}
+	return OutboundDraft
+}
+
+// EffectiveReplyPrefix 返回个人分身代发消息前缀（nil 默认 "🤖："，显式空串表示无前缀）。
+func (c ChatOverride) EffectiveReplyPrefix() string {
+	if c.ReplyPrefix == nil {
+		return DefaultReplyPrefix
+	}
+	return *c.ReplyPrefix
+}
+
+// EffectiveStopSlopEnabled 返回是否启用 stop-slop --chat 出站门禁（默认开启）。
+func (c ChatOverride) EffectiveStopSlopEnabled() bool {
+	if c.StopSlopEnabled == nil {
+		return true
+	}
+	return *c.StopSlopEnabled
+}
+
+// EffectiveStopSlopMaxRetry 返回门禁拦截后的最大自动重写次数（0..3，默认 2）。
+func (c ChatOverride) EffectiveStopSlopMaxRetry() int {
+	if c.StopSlopMaxRetry == nil {
+		return DefaultStopSlopMaxRetry
+	}
+	n := *c.StopSlopMaxRetry
+	if n < 0 {
+		return 0
+	}
+	if n > 3 {
+		return 3
+	}
+	return n
+}
+
+// EffectiveLoopLimit 返回该群防死循环发送上限（默认 10）。
+func (c ChatOverride) EffectiveLoopLimit() int {
+	if c.LoopLimit <= 0 {
+		return DefaultLoopLimit
+	}
+	if c.LoopLimit > 50 {
+		return 50
+	}
+	return c.LoopLimit
 }
 
 // EffectiveNoMentionPolicy 返回规范化后的免 @ 策略（off | all | allowlist）。
@@ -126,8 +220,10 @@ type BotConfig struct {
 	Name               string         `json:"name"`
 	Profile            string         `json:"profile"`
 	Enabled            bool           `json:"enabled"`
-	TargetBotID        string         `json:"targetBotId,omitempty"`   // 默认接待的全局机器人 ID（反序列化兼容旧 roleId）
-	DiscussionKey      string         `json:"discussionKey,omitempty"` // 合并路由绑定后的目标 Posse 群聊 key
+	IdentityMode       string         `json:"identityMode,omitempty"`    // ""|"bot" | "user"（个人飞书分身）
+	PollIntervalSec    int            `json:"pollIntervalSec,omitempty"` // user 模式轮询秒数（默认 20）
+	TargetBotID        string         `json:"targetBotId,omitempty"`     // 默认接待的全局机器人 ID（反序列化兼容旧 roleId）
+	DiscussionKey      string         `json:"discussionKey,omitempty"`   // 合并路由绑定后的目标 Posse 群聊 key
 	WorkspaceID        string         `json:"workspaceId,omitempty"`
 	Agent              string         `json:"agent,omitempty"`
 	Model              string         `json:"model,omitempty"`
@@ -143,6 +239,35 @@ type BotConfig struct {
 	Chats              []ChatOverride `json:"chats,omitempty"`          // 按群覆写配置（单机器人分身）
 	NoMentionPolicy    string         `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 策略（off | all | allowlist）
 	NoMentionAllowlist []string       `json:"-"`                        // 运行期 EffectiveForChat 合并后的免 @ 白名单
+
+	// 运行期 EffectiveForChat 合并后的个人飞书分身参数
+	EffectiveReplyTrigger  string `json:"-"`
+	EffectiveOutboundMode  string `json:"-"`
+	EffectiveReplyPrefix   string `json:"-"`
+	EffectiveStylePath     string `json:"-"`
+	EffectiveStopSlop      bool   `json:"-"`
+	EffectiveStopSlopRetry int    `json:"-"`
+	EffectiveLoopLimit     int    `json:"-"`
+}
+
+// IsUserMode 返回该连接是否为个人飞书分身模式（--as user 轮询）。
+func (b BotConfig) IsUserMode() bool {
+	return strings.EqualFold(strings.TrimSpace(b.IdentityMode), IdentityUser)
+}
+
+// EffectivePollInterval 返回个人分身轮询周期（限制在 5s..120s，默认 20s）。
+func (b BotConfig) EffectivePollInterval() time.Duration {
+	sec := b.PollIntervalSec
+	if sec <= 0 {
+		sec = DefaultPollIntervalSec
+	}
+	if sec < MinPollIntervalSec {
+		sec = MinPollIntervalSec
+	}
+	if sec > MaxPollIntervalSec {
+		sec = MaxPollIntervalSec
+	}
+	return time.Duration(sec) * time.Second
 }
 
 // UnmarshalJSON 兼容旧版 lark-bots.json 中应用层的 roleId 字段，平滑迁移到 TargetBotID。
@@ -174,15 +299,18 @@ type ProfileInfo struct {
 
 // BotStatus 报告单个机器人在常驻进程里的运行状态。
 type BotStatus struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Profile       string `json:"profile"`
-	Enabled       bool   `json:"enabled"`
-	Running       bool   `json:"running"`
-	MsgReady      bool   `json:"msgReady"`
-	CardReady     bool   `json:"cardReady"`
-	LastError     string `json:"lastError,omitempty"`
-	ActiveThreads int    `json:"activeThreads,omitempty"`
+	ID            string           `json:"id"`
+	Name          string           `json:"name"`
+	Profile       string           `json:"profile"`
+	IdentityMode  string           `json:"identityMode,omitempty"`
+	Enabled       bool             `json:"enabled"`
+	Running       bool             `json:"running"`
+	MsgReady      bool             `json:"msgReady"`
+	CardReady     bool             `json:"cardReady"`
+	LastError     string           `json:"lastError,omitempty"`
+	ActiveThreads int              `json:"activeThreads,omitempty"`
+	PendingDrafts int              `json:"pendingDrafts,omitempty"`
+	LoopStatuses  []UserLoopStatus `json:"loopStatuses,omitempty"`
 }
 
 func ConfigPath(home string) string { return filepath.Join(home, "lark-bots.json") }
@@ -248,6 +376,19 @@ func NormalizeBot(b BotConfig) BotConfig {
 	b.ID = strings.TrimSpace(b.ID)
 	b.Name = strings.TrimSpace(b.Name)
 	b.Profile = strings.TrimSpace(b.Profile)
+	if strings.EqualFold(strings.TrimSpace(b.IdentityMode), IdentityUser) {
+		b.IdentityMode = IdentityUser
+		if b.PollIntervalSec < 0 {
+			b.PollIntervalSec = 0
+		} else if b.PollIntervalSec > 0 && b.PollIntervalSec < MinPollIntervalSec {
+			b.PollIntervalSec = MinPollIntervalSec
+		} else if b.PollIntervalSec > MaxPollIntervalSec {
+			b.PollIntervalSec = MaxPollIntervalSec
+		}
+	} else {
+		b.IdentityMode = ""
+		b.PollIntervalSec = 0
+	}
 	b.TargetBotID = strings.TrimSpace(b.TargetBotID)
 	b.DiscussionKey = strings.TrimSpace(b.DiscussionKey)
 	b.WorkspaceID = strings.TrimSpace(b.WorkspaceID)
@@ -360,6 +501,41 @@ func NormalizeChatOverride(c ChatOverride) ChatOverride {
 		c.Role = nil
 		c.PermissionMode = ""
 	}
+	switch strings.ToLower(strings.TrimSpace(c.ReplyTrigger)) {
+	case UserTriggerMentionOnly, UserTriggerMentionOrReply, UserTriggerAll:
+		c.ReplyTrigger = strings.ToLower(strings.TrimSpace(c.ReplyTrigger))
+	default:
+		c.ReplyTrigger = ""
+	}
+	switch strings.ToLower(strings.TrimSpace(c.OutboundMode)) {
+	case OutboundDraft, OutboundAuto:
+		c.OutboundMode = strings.ToLower(strings.TrimSpace(c.OutboundMode))
+	default:
+		c.OutboundMode = ""
+	}
+	if c.ReplyPrefix != nil {
+		v := *c.ReplyPrefix
+		c.ReplyPrefix = &v
+	}
+	c.StyleProfilePath = strings.TrimSpace(c.StyleProfilePath)
+	if c.StopSlopEnabled != nil {
+		v := *c.StopSlopEnabled
+		c.StopSlopEnabled = &v
+	}
+	if c.StopSlopMaxRetry != nil {
+		n := *c.StopSlopMaxRetry
+		if n < 0 {
+			n = 0
+		} else if n > 3 {
+			n = 3
+		}
+		c.StopSlopMaxRetry = &n
+	}
+	if c.LoopLimit < 0 {
+		c.LoopLimit = 0
+	} else if c.LoopLimit > 50 {
+		c.LoopLimit = 50
+	}
 	return c
 }
 
@@ -387,7 +563,17 @@ func normalizeChatOverrides(in []ChatOverride) []ChatOverride {
 	return out
 }
 
-// ValidateChatOverride 校验按群分身的基础合法性（非空合法 chat_id；非空模型/思考深度覆写必须同时固定 Agent）。
+// ValidateIdentityMode 校验连接身份模式入参，仅接受空串、bot 或 user。
+func ValidateIdentityMode(raw string) error {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", IdentityBot, IdentityUser:
+		return nil
+	default:
+		return fmt.Errorf("invalid identity mode %q (bot|user)", raw)
+	}
+}
+
+// ValidateChatOverride 校验按群分身的基础合法性（非空合法 chat_id；非空模型/思考深度覆写必须同时固定 Agent；自定义口吻路径须为绝对路径或 ~/...）。
 func ValidateChatOverride(c ChatOverride) error {
 	id := strings.TrimSpace(c.ChatID)
 	if id == "" {
@@ -395,6 +581,14 @@ func ValidateChatOverride(c ChatOverride) error {
 	}
 	if strings.ContainsAny(id, " \t\r\n/\\") {
 		return fmt.Errorf("invalid chat ID %q", id)
+	}
+	if sp := strings.TrimSpace(c.StyleProfilePath); sp != "" {
+		if strings.ContainsAny(sp, "\x00\r\n") {
+			return fmt.Errorf("invalid style profile path %q", sp)
+		}
+		if !filepath.IsAbs(sp) && sp != "~" && !strings.HasPrefix(sp, "~/") {
+			return fmt.Errorf("style profile path must be absolute or start with ~/: %q", sp)
+		}
 	}
 	hasModel := c.Model != nil && strings.TrimSpace(*c.Model) != ""
 	hasEffort := c.Effort != nil && strings.TrimSpace(*c.Effort) != ""
@@ -446,6 +640,13 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 	eff = NormalizeBot(b)
 	eff.NoMentionPolicy = NoMentionOff
 	eff.NoMentionAllowlist = nil
+	eff.EffectiveReplyTrigger = UserTriggerMentionOrReply
+	eff.EffectiveOutboundMode = OutboundDraft
+	eff.EffectiveReplyPrefix = DefaultReplyPrefix
+	eff.EffectiveStylePath = ""
+	eff.EffectiveStopSlop = true
+	eff.EffectiveStopSlopRetry = DefaultStopSlopMaxRetry
+	eff.EffectiveLoopLimit = DefaultLoopLimit
 	ov, ok := eff.ChatOverrideOf(chatID)
 	if !ok {
 		return eff, false
@@ -500,6 +701,13 @@ func (b BotConfig) EffectiveForChat(chatID string) (eff BotConfig, noMention boo
 		// 仅白名单免 @ 模式下非白名单消息不会进会话，保留继承配置以便增量补齐上下文。
 		eff.GroupContextCount = 0
 	}
+	eff.EffectiveReplyTrigger = ov.EffectiveReplyTrigger()
+	eff.EffectiveOutboundMode = ov.EffectiveOutboundMode()
+	eff.EffectiveReplyPrefix = ov.EffectiveReplyPrefix()
+	eff.EffectiveStylePath = ov.StyleProfilePath
+	eff.EffectiveStopSlop = ov.EffectiveStopSlopEnabled()
+	eff.EffectiveStopSlopRetry = ov.EffectiveStopSlopMaxRetry()
+	eff.EffectiveLoopLimit = ov.EffectiveLoopLimit()
 	return eff, nmPolicy != NoMentionOff
 }
 

@@ -1371,6 +1371,11 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("lark.bots.chat.save", d.larkBotChatSave)
 	srv.Handle("lark.bots.chat.delete", d.larkBotChatDelete)
 	srv.Handle("lark.status", d.larkStatus)
+	srv.Handle("lark.drafts.list", d.larkDraftsList)
+	srv.Handle("lark.drafts.approve", d.larkDraftApprove)
+	srv.Handle("lark.drafts.skip", d.larkDraftSkip)
+	srv.Handle("lark.user.resume", d.larkUserResume)
+	srv.Handle("lark.style.status", d.larkStyleStatus)
 	// 全局机器人规范接口（bot.*）及向后兼容旧别名（role.*）
 	srv.Handle("bot.list", d.roleList)
 	srv.Handle("bot.get", d.roleGet)
