@@ -52,6 +52,7 @@ type Media struct {
 	speaker   *pcmSource
 	recording *recording
 	recStart  time.Time
+	overlays  overlayTracker
 	notices   chan error
 	closed    bool
 }
@@ -91,6 +92,57 @@ func (m *Media) RecordingElapsedSec() int {
 		return 0
 	}
 	return int(time.Since(m.recStart).Seconds())
+}
+
+// SetCursor 更新 AI 模拟鼠标动作状态；录屏开启时将自动叠录到视频画面中。
+func (m *Media) SetCursor(ev CursorOverlay) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.overlays.setCursor(ev, time.Now())
+	r := m.recording
+	m.mu.Unlock()
+	if r != nil {
+		r.wakeOverlay()
+	}
+}
+
+// SetTouch 更新用户本地触控反馈状态；录屏开启且 Enabled=true 时同步叠录触点与轨迹。
+func (m *Media) SetTouch(ev TouchOverlay) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.overlays.setTouch(ev, time.Now())
+	r := m.recording
+	m.mu.Unlock()
+	if r != nil {
+		r.wakeOverlay()
+	}
+}
+
+// ClearOverlays 清除当前 AI 光标与触控叠加层。
+func (m *Media) ClearOverlays() {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.overlays.clearAll(time.Now())
+	r := m.recording
+	m.mu.Unlock()
+	if r != nil {
+		r.wakeOverlay()
+	}
+}
+
+func (m *Media) overlaySnapshotAt(now time.Time) overlaySnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.overlays.snapshot(now)
 }
 
 // Frame 投递最新画面帧；pts 为微秒时间戳。
@@ -263,7 +315,7 @@ func (m *Media) StartRecording(path string) error {
 	first := m.latest
 	withAudio := m.sound != nil
 	m.mu.Unlock()
-	r, err := newRecording(path, first, withAudio)
+	r, err := newRecording(path, first, withAudio, m.overlaySnapshotAt)
 	if err != nil {
 		m.mu.Lock()
 		s := m.unusedAudioLocked()

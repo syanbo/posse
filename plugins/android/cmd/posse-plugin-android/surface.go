@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"posse/internal/devicemedia"
 	"posse/internal/plugin"
 	"posse/plugins/android/internal/androiddevice"
 	"posse/plugins/android/internal/androidmedia"
@@ -82,7 +83,22 @@ func (s *androidPluginServer) notifyState(st plugin.SurfaceState) {
 }
 
 func (s *androidPluginServer) notifyCursor(cur plugin.SurfaceCursor) {
-	if s.conn == nil || cur.SessionID == "" {
+	if cur.SessionID == "" {
+		return
+	}
+	if surf := s.getSurface(cur.SessionID); surf != nil && surf.media != nil {
+		surf.media.SetCursor(devicemedia.CursorOverlay{
+			Kind:       cur.Kind,
+			X1:         cur.X1,
+			Y1:         cur.Y1,
+			X2:         cur.X2,
+			Y2:         cur.Y2,
+			Width:      cur.Width,
+			Height:     cur.Height,
+			DurationMs: cur.DurationMs,
+		})
+	}
+	if s.conn == nil {
 		return
 	}
 	_ = s.conn.Notify("surface.cursor", cur)
@@ -393,7 +409,7 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.C
 		s.closeSurface(surf.id)
 	}()
 
-	// 每秒推送一次实时 FPS 与录屏计时。
+	// 每秒推送一次实时 FPS、录屏计时，并在 0 FPS 暗屏时驱动息屏/隐私黑屏探测。
 	var frameCount atomic.Int64
 	go func() {
 		ticker := time.NewTicker(time.Second)
@@ -404,9 +420,15 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.C
 				return
 			case <-ticker.C:
 				n := frameCount.Swap(0)
+				now := time.Now()
 				surf.frameMu.RLock()
 				w, h := surf.frameW, surf.frameH
+				lastImg := surf.lastFrame
 				surf.frameMu.RUnlock()
+				if n == 0 && lastImg != nil {
+					// 手机息屏时往往只发 1 帧黑帧随后 0 FPS，需在 1Hz 心跳里持续推进暗屏探测，否则唤醒浮卡永不弹出。
+					s.tickDarkScreen(ctx, cli, surf, lastImg, now)
+				}
 				elapsed := 0
 				recording := false
 				if surf.media != nil {
@@ -526,6 +548,24 @@ func isNearBlackFrame(img *image.RGBA) bool {
 	return totalCount > 0 && darkCount*10 >= totalCount*9 && sumLuma/totalCount <= 18
 }
 
+func (s *androidPluginServer) tickDarkScreen(ctx context.Context, cli androidmirror.Client, surf *androidSurface, lastImg *image.RGBA, now time.Time) {
+	if lastImg == nil || !isNearBlackFrame(lastImg) {
+		return
+	}
+	surf.stateMu.Lock()
+	if surf.darkSince.IsZero() {
+		surf.darkSince = now
+		surf.stateMu.Unlock()
+		return
+	}
+	shouldProbe := !surf.probedDark && now.Sub(surf.darkSince) >= 1500*time.Millisecond
+	probeGen := surf.darkGen
+	surf.stateMu.Unlock()
+	if shouldProbe {
+		s.launchDarkScreenProbe(ctx, cli, surf, probeGen)
+	}
+}
+
 func (s *androidPluginServer) observeDarkFrame(ctx context.Context, cli androidmirror.Client, surf *androidSurface, img *image.RGBA, now time.Time) {
 	surf.stateMu.Lock()
 	// 非 normal 态（息屏/唤醒中/安全黑屏）下必须检查每一帧，防止亮屏静态尾帧落在 500ms 节流窗内导致遮罩卡住。
@@ -551,22 +591,48 @@ func (s *androidPluginServer) observeDarkFrame(ctx context.Context, cli androidm
 		surf.stateMu.Unlock()
 		return
 	}
-	shouldProbe := !surf.probedDark && now.Sub(surf.darkSince) >= 1800*time.Millisecond
+	shouldProbe := !surf.probedDark && now.Sub(surf.darkSince) >= 1500*time.Millisecond
 	probeGen := surf.darkGen
 	surf.stateMu.Unlock()
-	if !shouldProbe || !surf.probingDark.CompareAndSwap(false, true) {
+	if shouldProbe {
+		s.launchDarkScreenProbe(ctx, cli, surf, probeGen)
+	}
+}
+
+func (s *androidPluginServer) launchDarkScreenProbe(ctx context.Context, cli androidmirror.Client, surf *androidSurface, probeGen uint64) {
+	if !surf.probingDark.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
 		defer surf.probingDark.Store(false)
-		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
+		surf.stateMu.Lock()
+		displayOff := surf.displayOff
+		surf.stateMu.Unlock()
+
 		dev := androiddevice.Device{Bridge: cli, Serial: surf.serial}
 		nextState := "normal"
-		if pwr, err := dev.DisplayPower(pctx); err == nil && pwr == androiddevice.DisplayOff {
+		conclusive := false
+		var pwr androiddevice.DisplayPowerState
+		var pwrErr error
+		if displayOff {
+			// 息屏控制期间 scrcpy 已关闭物理主屏，仅采信系统 mWakefulness 避免被 Display State=OFF 误判。
+			pwr, pwrErr = dev.PowerWakefulness(pctx)
+		} else {
+			pwr, pwrErr = dev.DisplayPower(pctx)
+		}
+		if pwrErr == nil && pwr == androiddevice.DisplayOff {
 			nextState = "off"
-		} else if prot, err := dev.ScreenProtected(pctx); err == nil && prot {
-			nextState = "protected"
+			conclusive = true
+		} else {
+			prot, protErr := dev.ScreenProtected(pctx)
+			if protErr == nil && prot {
+				nextState = "protected"
+				conclusive = true
+			} else if pwrErr == nil && pwr == androiddevice.DisplayOn && protErr == nil {
+				conclusive = true
+			}
 		}
 		surf.stateMu.Lock()
 		// 探测期间若已收到亮帧（darkGen 推进），直接丢弃过期结果，避免把亮屏误盖为息屏遮罩。
@@ -574,9 +640,11 @@ func (s *androidPluginServer) observeDarkFrame(ctx context.Context, cli androidm
 			surf.stateMu.Unlock()
 			return
 		}
-		surf.probedDark = true
-		if nextState == "off" && surf.displayOff {
-			nextState = "normal"
+		if conclusive {
+			surf.probedDark = true
+		} else {
+			// 探测超时或处于过渡态时不锁死 probedDark，延后 1.5s 再试避免错过真实休眠。
+			surf.darkSince = time.Now()
 		}
 		changed := surf.screenState != nextState
 		surf.screenState = nextState
@@ -639,7 +707,35 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 		return nil, &plugin.RPCError{Code: "not_found", Message: "surface session not found"}
 	}
 	switch in.Kind {
+	case "clear_cursor":
+		if surf.media != nil {
+			surf.media.SetCursor(devicemedia.CursorOverlay{Kind: "clear"})
+		}
+		return map[string]bool{"ok": true}, nil
 	case "touch":
+		if surf.media != nil {
+			if in.Action == "down" {
+				surf.media.SetCursor(devicemedia.CursorOverlay{Kind: "clear"})
+			}
+			surf.stateMu.Lock()
+			tf := surf.touchFeedback
+			surf.stateMu.Unlock()
+			w, h := in.Width, in.Height
+			if w <= 0 || h <= 0 {
+				surf.frameMu.RLock()
+				w, h = surf.frameW, surf.frameH
+				surf.frameMu.RUnlock()
+			}
+			surf.media.SetTouch(devicemedia.TouchOverlay{
+				PointerID: max(1, in.PointerID),
+				Action:    in.Action,
+				X:         in.X,
+				Y:         in.Y,
+				Width:     w,
+				Height:    h,
+				Enabled:   tf,
+			})
+		}
 		act := androidmirror.Move
 		switch in.Action {
 		case "down":
@@ -653,10 +749,16 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 	case "scroll":
+		if surf.media != nil {
+			surf.media.SetCursor(devicemedia.CursorOverlay{Kind: "clear"})
+		}
 		if err := surf.sess.Scroll(in.X, in.Y, in.Width, in.Height, in.DeltaX, in.DeltaY); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 	case "key":
+		if surf.media != nil {
+			surf.media.SetCursor(devicemedia.CursorOverlay{Kind: "clear"})
+		}
 		code, ok := surfaceKeyMap[strings.ToLower(strings.TrimSpace(in.Key))]
 		if !ok {
 			if c2, ok2 := parseAndroidKeyCode(in.Key); ok2 {
@@ -680,6 +782,9 @@ func (s *androidPluginServer) handleSurfaceInput(ctx context.Context, raw json.R
 	case "keyup":
 		return map[string]bool{"ok": true}, nil
 	case "text":
+		if surf.media != nil {
+			surf.media.SetCursor(devicemedia.CursorOverlay{Kind: "clear"})
+		}
 		if in.Text == "" {
 			return map[string]bool{"ok": true}, nil
 		}
@@ -1066,6 +1171,9 @@ func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.
 			surf.stateMu.Lock()
 			surf.touchFeedback = v
 			surf.stateMu.Unlock()
+			if !v && surf.media != nil {
+				surf.media.SetTouch(devicemedia.TouchOverlay{Enabled: false})
+			}
 			s.persistSurfacePref(surf.managedID, func(d *androidruntime.MirrorPrefs) { d.TouchFeedback = v })
 			st.TouchFeedback = boolPtr(v)
 		}
@@ -1108,15 +1216,16 @@ func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.
 			return nil, &plugin.RPCError{Code: "unavailable", Message: "network throttle unavailable"}
 		}
 		var body struct {
-			Action    string `json:"action"` // "status" | "set" | "off"
-			Preset    string `json:"preset"`
-			DownKBps  int    `json:"downKBps"`
-			UpKBps    int    `json:"upKBps"`
-			LatencyMs int    `json:"latencyMs"`
-			JitterMs  int    `json:"jitterMs"`
-			DropPct   int    `json:"dropPct"`
-			Offline   bool   `json:"offline"`
-			Upstream  string `json:"upstream"`
+			Action    string   `json:"action"` // "status" | "set" | "off"
+			Preset    string   `json:"preset"`
+			DownKBps  int      `json:"downKBps"`
+			UpKBps    int      `json:"upKBps"`
+			LatencyMs int      `json:"latencyMs"`
+			JitterMs  int      `json:"jitterMs"`
+			DropPct   int      `json:"dropPct"`
+			Offline   bool     `json:"offline"`
+			Upstream  string   `json:"upstream"`
+			Bypass    []string `json:"bypass"`
 		}
 		_ = json.Unmarshal(p.Payload, &body)
 		switch strings.ToLower(strings.TrimSpace(body.Action)) {
@@ -1152,6 +1261,7 @@ func (s *androidPluginServer) handleToolbarAction(ctx context.Context, raw json.
 				DropPct:   body.DropPct,
 				Offline:   body.Offline,
 				Upstream:  body.Upstream,
+				Bypass:    body.Bypass,
 			}, false)
 			if err != nil {
 				return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}

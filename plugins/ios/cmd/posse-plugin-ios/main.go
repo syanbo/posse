@@ -625,6 +625,62 @@ func (s *iosPluginServer) pushSurfaceState(surf *iosSurface, fill func(*plugin.S
 	_ = s.conn.Notify("surface.state", st)
 }
 
+func (s *iosPluginServer) notifyCursor(cur plugin.SurfaceCursor) {
+	if cur.SessionID == "" {
+		return
+	}
+	if surf := s.getSurface(cur.SessionID); surf != nil && surf.media != nil {
+		surf.media.SetCursor(devicemedia.CursorOverlay{
+			Kind:       cur.Kind,
+			X1:         cur.X1,
+			Y1:         cur.Y1,
+			X2:         cur.X2,
+			Y2:         cur.Y2,
+			Width:      cur.Width,
+			Height:     cur.Height,
+			DurationMs: cur.DurationMs,
+		})
+	}
+	if s.conn == nil {
+		return
+	}
+	_ = s.conn.Notify("surface.cursor", cur)
+}
+
+func (s *iosPluginServer) notifyIOSPointCursor(udid, kind string, x, y, w, h, durationMs int) {
+	surf := s.findSurfaceByUDID(udid)
+	if surf == nil || w <= 0 || h <= 0 {
+		return
+	}
+	s.notifyCursor(plugin.SurfaceCursor{
+		SessionID:  surf.id,
+		Kind:       kind,
+		X1:         x,
+		Y1:         y,
+		Width:      w,
+		Height:     h,
+		DurationMs: durationMs,
+	})
+}
+
+func (s *iosPluginServer) notifyIOSSwipeCursor(udid string, x1, y1, x2, y2, w, h, durationMs int) {
+	surf := s.findSurfaceByUDID(udid)
+	if surf == nil || w <= 0 || h <= 0 {
+		return
+	}
+	s.notifyCursor(plugin.SurfaceCursor{
+		SessionID:  surf.id,
+		Kind:       "swipe",
+		X1:         x1,
+		Y1:         y1,
+		X2:         x2,
+		Y2:         y2,
+		Width:      w,
+		Height:     h,
+		DurationMs: durationMs,
+	})
+}
+
 func (s *iosPluginServer) handleSurfaceClose(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		SessionID string `json:"sessionId"`
@@ -642,6 +698,40 @@ func (s *iosPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMe
 	surf := s.getSurface(in.SessionID)
 	if surf == nil || (!surf.physical && surf.sess == nil) {
 		return nil, &plugin.RPCError{Code: "not_found", Message: "surface session not found"}
+	}
+	if in.Kind == "clear_cursor" {
+		if surf.media != nil {
+			surf.media.SetCursor(devicemedia.CursorOverlay{Kind: "clear"})
+		}
+		return map[string]bool{"ok": true}, nil
+	}
+	if surf.media != nil {
+		switch in.Kind {
+		case "touch":
+			if in.Action == "down" {
+				surf.media.SetCursor(devicemedia.CursorOverlay{Kind: "clear"})
+			}
+			surf.stateMu.Lock()
+			tf := surf.touchFeedback
+			surf.stateMu.Unlock()
+			w, h := in.Width, in.Height
+			if w <= 0 || h <= 0 {
+				surf.frameMu.RLock()
+				w, h = surf.lastW, surf.lastH
+				surf.frameMu.RUnlock()
+			}
+			surf.media.SetTouch(devicemedia.TouchOverlay{
+				PointerID: max(1, in.PointerID),
+				Action:    in.Action,
+				X:         in.X,
+				Y:         in.Y,
+				Width:     w,
+				Height:    h,
+				Enabled:   tf,
+			})
+		case "scroll", "key", "text":
+			surf.media.SetCursor(devicemedia.CursorOverlay{Kind: "clear"})
+		}
 	}
 	if surf.physical {
 		return s.handlePhysicalSurfaceInput(ctx, surf, in)
@@ -845,6 +935,9 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 			surf.stateMu.Lock()
 			surf.touchFeedback = local
 			surf.stateMu.Unlock()
+			if !local && surf.media != nil {
+				surf.media.SetTouch(devicemedia.TouchOverlay{Enabled: false})
+			}
 			s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
 				st.TouchFeedback = &local
 			})

@@ -75,6 +75,10 @@ func (tc *surfaceTextClient) InsertText(s string, _ bool, _, _ int) {
 	if s == "" || tc.sess == nil || tc.sess.disconnected {
 		return
 	}
+	if tc.sess.aiActive {
+		tc.sess.clearAIPointer()
+		tc.sess.bumpState(tc.owner)
+	}
 	tc.owner.reclaimPluginDevice(tc.sess.pluginID, tc.sess.deviceID)
 	tc.owner.sendSurfaceInput(tc.sess, plugin.SurfaceInput{
 		Kind: "text",
@@ -1156,6 +1160,25 @@ func (a *app) drawQuickActionsPopover(s *pluginSurfaceSession, moreItems []plugi
 	})
 }
 
+// surfaceStatusBarAction 渲染对齐 DroidMirror 底栏风格的轻量无框强调操作按钮，
+// 避免传统带底色矩形按钮在 28px 细状态栏里显得拥挤生硬。
+func surfaceStatusBarAction(label, key string, pal palette) ui.Element {
+	btn := ui.Row().Key(key).Style(
+		style.Padding(2, 5),
+		style.Radius(rSmall),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.NoShrink(true),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(pal.wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label)
+	btn.Children(func() {
+		smallText(label, style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+	})
+	return btn
+}
+
 // drawPluginSurfaceBottomBar 绘制对齐 AndroidMirror 的底部状态栏：
 // 仅订阅当前会话自身的 stateSig，彻底不触发主窗口全局 markDirty。
 func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail bool) {
@@ -1189,15 +1212,18 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 				style.Grow(1),
 				style.MinWidth(0),
 				style.Height(style.Fill),
-				style.Padding(0, 8),
+				style.Padding(0, 10),
 				style.Gap(8),
 				style.Align(style.Center),
 			).Children(func() {
 				if s.aiActive {
-					smallText(m.DeviceStatusAIActive(), style.Palette.Accent, style.NoShrink(true))
-					textButton(m.DeviceStatusEndAI()).Key("sb-end-ai").OnClick(func() {
-						s.aiActive = false
-						s.aiCursor = nil
+					ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						styledIcon(iconSparkles, sz(12), style.Palette.Accent)
+						smallText(m.DeviceStatusAIActive(), style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+					})
+					surfaceStatusBarAction(m.DeviceStatusEndAI(), "sb-end-ai", pal).OnClick(func() {
+						s.clearAIPointer()
+						owner.sendSurfaceInput(s, plugin.SurfaceInput{Kind: "clear_cursor"})
 						owner.reclaimPluginDevice(s.pluginID, s.deviceID)
 						s.bumpState(owner)
 					})
@@ -1209,7 +1235,7 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 						smallText(fmt.Sprintf("%d%%", int(math.Round(s.busyProgress*100))), style.Palette.TextMuted, style.FontFeatures("tnum"), style.NoShrink(true))
 					}
 					if s.canCancelBusy {
-						textButton(m.CommonCancel()).Key("sb-cancel-busy").OnClick(func() {
+						surfaceStatusBarAction(m.CommonCancel(), "sb-cancel-busy", pal).OnClick(func() {
 							owner.sendSurfaceInput(s, plugin.SurfaceInput{Kind: "cancel_busy"})
 						})
 					}
@@ -1229,7 +1255,7 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 					}
 					smallText(errtext.Message(b.Text), fg, style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 					if b.ActionLabel != "" && (b.ToolKind != "" || b.ActionID != "") {
-						textButton(errtext.Message(b.ActionLabel)).Key("sb-banner-act").OnClick(func() {
+						surfaceStatusBarAction(errtext.Message(b.ActionLabel), "sb-banner-act", pal).OnClick(func() {
 							if b.ToolKind != "" {
 								owner.openPluginToolDialog(s, b.ToolKind)
 							} else {
@@ -1269,7 +1295,7 @@ func (a *app) drawPluginSurfaceBottomBar(s *pluginSurfaceSession, hasRightRail b
 					smallText(m.DeviceStatusSoftwareFallback(), style.Palette.Danger, style.NoShrink(true))
 				}
 				if s.settingsNeedReconnect {
-					textButton(m.DeviceStatusApplySettings()).Key("sb-apply-settings").OnClick(func() {
+					surfaceStatusBarAction(m.DeviceStatusApplySettings(), "sb-apply-settings", pal).OnClick(func() {
 						s.settingsNeedReconnect = false
 						owner.reconnectPluginSurface(s)
 					})
@@ -1337,31 +1363,32 @@ func (a *app) drawPluginRebootConfirmDialogFor(hostWin *mygo.Window) {
 	})
 }
 
-// drawSurfaceOverlayMarks 在视频画布上绘制本地按压/双指反馈圆环与 Agent 虚拟点击/滑动光标。
+// drawSurfaceOverlayMarks 在视频画布上绘制本地按压/双指反馈圆环与 Agent 模拟鼠标指针。
 func (a *app) drawSurfaceOverlayMarks(s *pluginSurfaceSession) {
-	_, pal := curPalette()
+	t, pal := curPalette()
+	toBox := func(box ui.Rect, px, py, fw, fh int) (float32, float32) {
+		if box.W <= 0 || box.H <= 0 || fw <= 0 || fh <= 0 {
+			return 0, 0
+		}
+		w, h := float32(fw), float32(fh)
+		sc := min(box.W/w, box.H/h)
+		ox := (box.W - w*sc) / 2
+		oy := (box.H - h*sc) / 2
+		return ox + float32(px)*sc, oy + float32(py)*sc
+	}
+
+	// 1. 本地触点/拖曳轨迹/双指反馈（按会话状态信号轻量刷新）
 	ui.Dynamic(func() {
 		s.trackState()
 		box := s.screenRef.Bounds()
 		if box.W <= 0 || box.H <= 0 || s.frameW <= 0 || s.frameH <= 0 {
 			return
 		}
-		toBox := func(px, py, fw, fh int) (float32, float32) {
-			if fw <= 0 || fh <= 0 {
-				return 0, 0
-			}
-			w, h := float32(fw), float32(fh)
-			sc := min(box.W/w, box.H/h)
-			ox := (box.W - w*sc) / 2
-			oy := (box.H - h*sc) / 2
-			return ox + float32(px)*sc, oy + float32(py)*sc
-		}
-		// 1. 本地触点/拖曳轨迹/双指反馈
 		if s.touchFeedback && s.gesture.down {
 			if s.gesture.mode == surfaceGestureSingle && len(s.gesture.trail) >= 2 {
 				trail := s.gesture.trail[:len(s.gesture.trail)-1]
 				for i, tp := range trail {
-					tx, ty := toBox(tp.X, tp.Y, s.gesture.size.X, s.gesture.size.Y)
+					tx, ty := toBox(box, tp.X, tp.Y, s.gesture.size.X, s.gesture.size.Y)
 					ratio := float32(i+1) / float32(len(trail)+1)
 					dr := 2.5 + ratio*2.5
 					ui.Box().Key(fmt.Sprintf("tf-tr-%d", i)).Style(
@@ -1392,7 +1419,7 @@ func (a *app) drawSurfaceOverlayMarks(s *pluginSurfaceSession) {
 				bw = 2.5
 			}
 			for i, pt := range pts {
-				lx, ly := toBox(pt.X, pt.Y, s.gesture.size.X, s.gesture.size.Y)
+				lx, ly := toBox(box, pt.X, pt.Y, s.gesture.size.X, s.gesture.size.Y)
 				ui.Box().Key(fmt.Sprintf("tf-pt-%d", i)).Style(
 					style.Position(style.Absolute),
 					style.Left(lx-r),
@@ -1406,37 +1433,252 @@ func (a *app) drawSurfaceOverlayMarks(s *pluginSurfaceSession) {
 				).IgnoreInput(true)
 			}
 		}
-		// 2. Agent 虚拟操作光标
-		if s.aiCursor != nil && time.Now().Before(s.aiCursorUntil) {
-			cur := s.aiCursor
-			lx, ly := toBox(cur.X1, cur.Y1, cur.Width, cur.Height)
-			const r float32 = 14
-			ui.Box().Key("ai-cur-1").Style(
-				style.Position(style.Absolute),
-				style.Left(lx-r),
-				style.Top(ly-r),
-				style.Width(r*2),
-				style.Height(r*2),
-				style.Radius(full(r*2)),
-				style.Background(pal.tint),
-				style.BorderWidth(2),
-				style.BorderColor(style.Palette.Accent),
-			).IgnoreInput(true)
-			if cur.Kind == "swipe" {
-				ex, ey := toBox(cur.X2, cur.Y2, cur.Width, cur.Height)
-				const r2 float32 = 10
-				ui.Box().Key("ai-cur-2").Style(
-					style.Position(style.Absolute),
-					style.Left(ex-r2),
-					style.Top(ey-r2),
-					style.Width(r2*2),
-					style.Height(r2*2),
-					style.Radius(full(r2*2)),
-					style.BorderWidth(2),
-					style.BorderColor(style.Palette.Accent),
-				).IgnoreInput(true)
-			}
+	})
+
+	// 2. Agent 模拟鼠标指针（参考 DroidMirror AutomationPointerView）：
+	// 常驻合成层经 LivePose/LiveOpacity 60fps 驱动平滑滑移、点击按压回弹、波纹扩散、滑动拖拽与空闲半透明驻留。
+	a.drawSurfaceAIPointerOverlay(s, t, pal, toBox)
+}
+
+func (a *app) drawSurfaceAIPointerOverlay(
+	s *pluginSurfaceSession,
+	t *ui.Theme,
+	pal palette,
+	toBox func(box ui.Rect, px, py, fw, fh int) (float32, float32),
+) {
+	glideAnim := ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut}
+	fadeAnim := ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true}
+	scaleAnim := ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}
+	rotAnim := ui.Animation{Duration: 320 * time.Millisecond, Ease: ui.EaseInOut}
+
+	ptrX := ui.NewAnimated(0, glideAnim)
+	ptrY := ui.NewAnimated(0, glideAnim)
+	ptrScale := ui.NewAnimated(1, scaleAnim)
+	ptrRotate := ui.NewAnimated(0, rotAnim)
+	ptrOpacity := ui.NewAnimated(0, fadeAnim)
+
+	ripX := ui.NewAnimated(0, ui.Animation{Duration: time.Millisecond})
+	ripY := ui.NewAnimated(0, ui.Animation{Duration: time.Millisecond})
+	ripScale := ui.NewAnimated(0.45, ui.Animation{Duration: 360 * time.Millisecond, Ease: ui.EaseOut})
+	ripOpacity := ui.NewAnimated(0, ui.Animation{Duration: 360 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true})
+
+	var lastGen uint64
+	hasPos := false
+	applyCursor := func() {
+		if !s.aiActive || s.aiCursor == nil {
+			ptrOpacity.Animate(0, fadeAnim)
+			ptrScale.Animate(1, scaleAnim)
+			ptrRotate.Animate(0, rotAnim)
+			hasPos = false
+			return
 		}
+		box := s.screenRef.Bounds()
+		if box.W <= 0 || box.H <= 0 {
+			return
+		}
+		cur := s.aiCursor
+		fw, fh := cur.Width, cur.Height
+		if fw <= 0 || fh <= 0 {
+			fw, fh = s.frameW, s.frameH
+		}
+		if fw <= 0 || fh <= 0 {
+			return
+		}
+		x1, y1 := toBox(box, cur.X1, cur.Y1, fw, fh)
+
+		// 仅状态切入 paused 驻留（未产生新动作）：光标柔和淡到 0.52 并摆正角度，停在原地等待下一次 AI 指令。
+		if !s.aiCursorActive {
+			if !hasPos {
+				ptrX.Jump(x1)
+				ptrY.Jump(y1)
+				hasPos = true
+			}
+			ptrOpacity.Animate(0.52, ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseInOut, NonMotion: true})
+			ptrScale.Animate(1, scaleAnim)
+			ptrRotate.Animate(0, rotAnim)
+			return
+		}
+
+		// 若同一动作重复触发 Watch（非新动作），避免重播点击动画。
+		if lastGen == s.aiCursorGen && hasPos {
+			return
+		}
+		lastGen = s.aiCursorGen
+
+		if !hasPos {
+			// 首次出现时从画布中心偏下柔和滑入目标点，符合视觉预期。
+			ptrX.Jump(box.W * 0.5)
+			ptrY.Jump(box.H * 0.55)
+			hasPos = true
+		}
+		curX, curY := ptrX.Peek(), ptrY.Peek()
+		dist := float32(math.Hypot(float64(x1-curX), float64(y1-curY)))
+		glideDur := time.Duration(min(220, max(90, int(dist*0.42)))) * time.Millisecond
+
+		ptrOpacity.Animate(1, fadeAnim)
+		// 活跃态轻柔摆动（对齐 DroidMirror ±10° 呼吸感，幅度收敛到 ±8° 保持克制）。
+		ptrRotate.Play([]ui.Keyframe{
+			{At: 0, Value: ptrRotate.Peek()},
+			{At: 220 * time.Millisecond, Value: 8, Ease: ui.EaseInOut},
+			{At: 640 * time.Millisecond, Value: -8, Ease: ui.EaseInOut},
+			{At: 1020 * time.Millisecond, Value: 0, Ease: ui.EaseInOut},
+		})
+
+		fireRipple := func(rx, ry float32, delay time.Duration) {
+			ripX.Jump(rx)
+			ripY.Jump(ry)
+			ripScale.Play([]ui.Keyframe{
+				{At: 0, Value: 0.45},
+				{At: 380 * time.Millisecond, Value: 1.65, Ease: ui.EaseOut},
+			}, ui.KeyframeOptions{Delay: delay})
+			ripOpacity.Play([]ui.Keyframe{
+				{At: 0, Value: 0.72},
+				{At: 380 * time.Millisecond, Value: 0, Ease: ui.EaseOut},
+			}, ui.KeyframeOptions{Delay: delay, NonMotion: true})
+		}
+
+		switch cur.Kind {
+		case "swipe":
+			x2, y2 := toBox(box, cur.X2, cur.Y2, fw, fh)
+			dragDur := time.Duration(max(160, min(cur.DurationMs, 1500))) * time.Millisecond
+			if cur.DurationMs <= 0 {
+				dragDur = 280 * time.Millisecond
+			}
+			reachAt := min(glideDur, 130*time.Millisecond)
+			holdEnd := reachAt + 40*time.Millisecond
+			dragEnd := holdEnd + dragDur
+
+			ptrX.Play([]ui.Keyframe{
+				{At: 0, Value: curX},
+				{At: reachAt, Value: x1, Ease: ui.EaseOut},
+				{At: holdEnd, Value: x1, Ease: ui.Linear},
+				{At: dragEnd, Value: x2, Ease: ui.Linear},
+			})
+			ptrY.Play([]ui.Keyframe{
+				{At: 0, Value: curY},
+				{At: reachAt, Value: y1, Ease: ui.EaseOut},
+				{At: holdEnd, Value: y1, Ease: ui.Linear},
+				{At: dragEnd, Value: y2, Ease: ui.Linear},
+			})
+			ptrScale.Play([]ui.Keyframe{
+				{At: 0, Value: 1},
+				{At: reachAt, Value: 1, Ease: ui.Linear},
+				{At: holdEnd, Value: 0.88, Ease: ui.EaseOut},
+				{At: dragEnd, Value: 0.88, Ease: ui.Linear},
+				{At: dragEnd + 110*time.Millisecond, Value: 1, Ease: ui.EaseOut},
+			})
+			fireRipple(x1, y1, reachAt)
+
+		case "press":
+			holdDur := time.Duration(max(350, min(cur.DurationMs, 1500))) * time.Millisecond
+			ptrX.Animate(x1, ui.Animation{Duration: glideDur, Ease: ui.EaseOut})
+			ptrY.Animate(y1, ui.Animation{Duration: glideDur, Ease: ui.EaseOut})
+			ptrScale.Play([]ui.Keyframe{
+				{At: 0, Value: 1},
+				{At: glideDur, Value: 1, Ease: ui.Linear},
+				{At: glideDur + 70*time.Millisecond, Value: 0.84, Ease: ui.EaseOut},
+				{At: glideDur + holdDur, Value: 0.84, Ease: ui.Linear},
+				{At: glideDur + holdDur + 120*time.Millisecond, Value: 1, Ease: ui.EaseOut},
+			})
+			fireRipple(x1, y1, glideDur)
+
+		case "double_tap":
+			ptrX.Animate(x1, ui.Animation{Duration: glideDur, Ease: ui.EaseOut})
+			ptrY.Animate(y1, ui.Animation{Duration: glideDur, Ease: ui.EaseOut})
+			ptrScale.Play([]ui.Keyframe{
+				{At: 0, Value: 1},
+				{At: glideDur, Value: 1, Ease: ui.Linear},
+				{At: glideDur + 55*time.Millisecond, Value: 0.86, Ease: ui.EaseOut},
+				{At: glideDur + 120*time.Millisecond, Value: 1, Ease: ui.EaseOut},
+				{At: glideDur + 185*time.Millisecond, Value: 0.86, Ease: ui.EaseOut},
+				{At: glideDur + 260*time.Millisecond, Value: 1, Ease: ui.EaseOut},
+			})
+			fireRipple(x1, y1, glideDur)
+
+		default: // "tap"
+			ptrX.Animate(x1, ui.Animation{Duration: glideDur, Ease: ui.EaseOut})
+			ptrY.Animate(y1, ui.Animation{Duration: glideDur, Ease: ui.EaseOut})
+			ptrScale.Play([]ui.Keyframe{
+				{At: 0, Value: 1},
+				{At: glideDur, Value: 1, Ease: ui.Linear},
+				{At: glideDur + 60*time.Millisecond, Value: 0.86, Ease: ui.EaseOut},
+				{At: glideDur + 170*time.Millisecond, Value: 1, Ease: ui.EaseOut},
+			})
+			fireRipple(x1, y1, glideDur)
+		}
+	}
+
+	// 若窗口拆出/停靠切换时 AI 已处于活跃态，挂载即同步当前位置。
+	applyCursor()
+	ui.Watch(s.ensureAICursorSig().Get, func(_, _ uint64) {
+		applyCursor()
+	})
+	if ui.InWindow() {
+		ui.Watch(ui.Current().Size().Get, func(_, _ ui.Size) {
+			if s.aiActive && !s.aiCursorActive && s.aiCursor != nil {
+				hasPos = false
+				applyCursor()
+			}
+		})
+	}
+
+	// 点击波纹层（独立于指针箭头，避免按压缩放相互干扰）
+	const ripSize float32 = 28
+	ui.Box().Key("ai-ptr-ripple").Style(
+		style.Position(style.Absolute),
+		style.Left(-ripSize/2),
+		style.Top(-ripSize/2),
+		style.Width(ripSize),
+		style.Height(ripSize),
+		style.Radius(full(ripSize)),
+		style.Background(pal.tint),
+		style.BorderWidth(2),
+		style.BorderColor(style.Palette.Accent),
+		ui.LivePose(ui.AnimatedPose{X: ripX, Y: ripY, Scale: ripScale}),
+		ui.LiveOpacity(ripOpacity),
+	).IgnoreInput(true)
+
+	// 模拟鼠标指针主体：底层强调色光晕 + 强调色填充箭头 + 白色描边（尖端对齐原点 (0,0)）
+	const ptrSize float32 = 22
+	glowColor := style.RGBA(t.Accent.R, t.Accent.G, t.Accent.B, 0.72)
+	glowOuter := style.RGBA(t.Accent.R, t.Accent.G, t.Accent.B, 0.42)
+	ui.Box().Key("ai-ptr-root").Style(
+		style.Position(style.Absolute),
+		style.Left(-4),
+		style.Top(-4),
+		style.Width(ptrSize),
+		style.Height(ptrSize),
+		ui.LivePose(ui.AnimatedPose{X: ptrX, Y: ptrY, Scale: ptrScale, Rotate: ptrRotate}),
+		ui.LiveOpacity(ptrOpacity),
+	).IgnoreInput(true).Children(func() {
+		ui.Box().Key("ai-ptr-glow").Style(
+			style.Position(style.Absolute),
+			style.Left(5),
+			style.Top(5),
+			style.Width(10),
+			style.Height(10),
+			style.Radius(full(10)),
+			style.Background(glowOuter),
+			style.Shadow(
+				style.BoxShadow{Blur: 6, Color: glowColor},
+				style.BoxShadow{Blur: 12, Color: glowOuter},
+			),
+		).IgnoreInput(true)
+		ui.Icon(iconAIPointerFill).Key("ai-ptr-fill").Style(
+			style.Position(style.Absolute),
+			style.Left(0),
+			style.Top(0),
+			style.FontSize(ptrSize),
+			style.TextColor(style.Palette.Accent),
+			ui.LiveOpacity(0.88),
+		).IgnoreInput(true)
+		ui.Icon(iconAIPointerOutline).Key("ai-ptr-stroke").Style(
+			style.Position(style.Absolute),
+			style.Left(0),
+			style.Top(0),
+			style.FontSize(ptrSize),
+			style.TextColor(white),
+		).IgnoreInput(true)
 	})
 }
 
@@ -1449,6 +1691,15 @@ func (a *app) invokeSurfaceActionTimeout(s *pluginSurfaceSession, actionID strin
 		return
 	}
 	owner := a.windowOwner()
+	switch actionID {
+	case "back", "home", "recent", "notifications", "control_center", "lock", "power", "rotate", "wake", "shake":
+		if s.aiActive {
+			s.clearAIPointer()
+			owner.sendSurfaceInput(s, plugin.SurfaceInput{Kind: "clear_cursor"})
+			owner.reclaimPluginDevice(s.pluginID, s.deviceID)
+			s.bumpState(owner)
+		}
+	}
 	s.mu.Lock()
 	sid := s.sessionID
 	pid := s.pluginID

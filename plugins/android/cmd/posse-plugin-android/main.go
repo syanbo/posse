@@ -40,12 +40,17 @@ type throttleStoreAdapter struct {
 }
 
 func (a throttleStoreAdapter) SaveThrottleBackup(managedID string, bk androidthrottle.Backup) error {
-	return a.store.SaveThrottleBackup(managedID, bk.Port, bk.PrevProxy)
+	return a.store.SaveThrottleBackup(managedID, bk.Port, bk.PrevProxy, bk.PrevBypass, bk.BypassSet)
 }
 
 func (a throttleStoreAdapter) GetThrottleBackup(managedID string) (androidthrottle.Backup, bool) {
 	bk, ok := a.store.GetThrottleBackup(managedID)
-	return androidthrottle.Backup{Port: bk.Port, PrevProxy: bk.PrevProxy}, ok
+	return androidthrottle.Backup{
+		Port:       bk.Port,
+		PrevProxy:  bk.PrevProxy,
+		PrevBypass: bk.PrevBypass,
+		BypassSet:  bk.BypassSet,
+	}, ok
 }
 
 func (a throttleStoreAdapter) ClearThrottleBackup(managedID string) error {

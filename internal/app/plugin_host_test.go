@@ -459,3 +459,84 @@ func TestPrepareSafeLocalFileAndAndroidFilesRoot(t *testing.T) {
 		t.Fatalf("unexpected Android files dialog state: %+v", a.pluginDev.tool)
 	}
 }
+
+func TestPluginSurfaceAICursorLifecycleAndAutoIdleClear(t *testing.T) {
+	origIdle := pluginAIIdleTimeout
+	pluginAIIdleTimeout = 120 * time.Millisecond
+	t.Cleanup(func() { pluginAIIdleTimeout = origIdle })
+
+	a := &app{}
+	sess := &pluginSurfaceSession{
+		pluginID:  plugin.OfficialAndroid,
+		deviceID:  "ser1",
+		sessionID: "and_1",
+	}
+	a.pluginDev.docked = sess
+
+	// 1. 收到 AI tap 光标：激活 AI 控制态与活跃光标态
+	a.onPluginSurfaceCursor(plugin.SurfaceCursor{
+		SessionID: "and_1",
+		Kind:      "tap",
+		X1:        200,
+		Y1:        400,
+		Width:     576,
+		Height:    1280,
+	})
+	a.runPending()
+	if !sess.aiActive || !sess.aiCursorActive || sess.aiCursor == nil {
+		t.Fatalf("expected active AI cursor, got active=%v cursorActive=%v cur=%+v", sess.aiActive, sess.aiCursorActive, sess.aiCursor)
+	}
+
+	// 2. 超过 activeDur+pluginAIIdleTimeout 无新指令后，自动退出 AI 控制态避免底栏永久残留
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		a.runPending()
+		if !sess.aiActive && sess.aiCursor == nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if sess.aiActive || sess.aiCursor != nil {
+		t.Fatalf("expected AI control to auto-clear after idle timeout, got active=%v cur=%+v", sess.aiActive, sess.aiCursor)
+	}
+
+	// 3. 收到 swipe 后用户主动调用 clearAIPointer，必须立即清空并不受旧定时器回写
+	a.onPluginSurfaceCursor(plugin.SurfaceCursor{
+		SessionID:  "and_1",
+		Kind:       "swipe",
+		X1:         200,
+		Y1:         900,
+		X2:         200,
+		Y2:         300,
+		Width:      576,
+		Height:     1280,
+		DurationMs: 260,
+	})
+	a.runPending()
+	if !sess.aiActive || !sess.aiCursorActive {
+		t.Fatalf("expected active AI swipe cursor")
+	}
+	sess.clearAIPointer()
+	if sess.aiActive || sess.aiCursorActive || sess.aiCursor != nil {
+		t.Fatalf("expected clearAIPointer to reset immediately")
+	}
+
+	// 4. 仅由 surface.state AIActive=true 开启的状态也必须在空闲后自动释放
+	on := true
+	a.onPluginSurfaceState(plugin.SurfaceState{SessionID: "and_1", AIActive: &on})
+	a.runPending()
+	if !sess.aiActive {
+		t.Fatalf("expected AIActive=true to activate aiActive")
+	}
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		a.runPending()
+		if !sess.aiActive {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if sess.aiActive {
+		t.Fatalf("expected AIActive=true state to auto-clear after idle timeout")
+	}
+}

@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
+	ocr "posse/internal/deviceocr"
 	"posse/internal/deviceui"
 	"posse/plugins/ios/internal/iosdevice"
 	"posse/plugins/ios/internal/iosrunner"
-	"posse/plugins/ios/internal/ocr"
 )
 
 // outcomeUnknownError 表示写请求已发往真机但在途被中断，调用方不得自动重试。
@@ -139,6 +139,16 @@ func (s *iosPluginServer) postObservePhysical(ctx context.Context, dev iosdevice
 	return f
 }
 
+func iosTapCursorSpec(longPress, doubleTap bool) (string, int) {
+	if longPress {
+		return "press", 650
+	}
+	if doubleTap {
+		return "double_tap", 0
+	}
+	return "tap", 0
+}
+
 func (s *iosPluginServer) runPhysicalTap(ctx context.Context, dev iosdevice.Device, pos []string, longPress, doubleTap, useOCR, noObserve bool, emit func(any, func()) int, fail func(error) int, out *bytes.Buffer) int {
 	sess, err := s.ensurePhysicalRunner(ctx, dev)
 	if err != nil {
@@ -151,6 +161,8 @@ func (s *iosPluginServer) runPhysicalTap(ctx context.Context, dev iosdevice.Devi
 	if rw <= 0 || rh <= 0 {
 		rw, rh = s.physicalFrameDimensions(dev.UDID, sess)
 	}
+	kind, durMs := iosTapCursorSpec(longPress, doubleTap)
+	s.notifyIOSPointCursor(dev.UDID, kind, pt.X, pt.Y, rw, rh, durMs)
 	lx, ly := physPixelToLogical(pt, rw, rh, sess)
 	if longPress {
 		err = sess.Client.Press(ctx, lx, ly, 650)
@@ -210,6 +222,8 @@ func (s *iosPluginServer) runPhysicalTapText(ctx context.Context, dev iosdevice.
 			}
 		}
 	}
+	kind, durMs := iosTapCursorSpec(longPress, doubleTap)
+	s.notifyIOSPointCursor(dev.UDID, kind, pt.X, pt.Y, rw, rh, durMs)
 	lx, ly := physPixelToLogical(pt, rw, rh, sess)
 	if longPress {
 		err = sess.Client.Press(ctx, lx, ly, 650)
@@ -254,6 +268,7 @@ func (s *iosPluginServer) runPhysicalSwipe(ctx context.Context, dev iosdevice.De
 	} else {
 		return fail(errors.New("usage: posse ios swipe <x1 y1 x2 y2 | up|down|left|right> [--ms 300]"))
 	}
+	s.notifyIOSSwipeCursor(dev.UDID, x1, y1, x2, y2, w, h, ms)
 	lx1, ly1 := physPixelToLogical(image.Pt(x1, y1), w, h, sess)
 	lx2, ly2 := physPixelToLogical(image.Pt(x2, y2), w, h, sess)
 	if err := sess.Client.Swipe(ctx, lx1, ly1, lx2, ly2, ms); err != nil {
@@ -312,6 +327,7 @@ func (s *iosPluginServer) runPhysicalFill(ctx context.Context, dev iosdevice.Dev
 		if rw <= 0 || rh <= 0 {
 			rw, rh = s.physicalFrameDimensions(dev.UDID, sess)
 		}
+		s.notifyIOSPointCursor(dev.UDID, "tap", target.X, target.Y, rw, rh, 0)
 		lx, ly := physPixelToLogical(*target, rw, rh, sess)
 		req.X = &lx
 		req.Y = &ly
@@ -425,6 +441,13 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 			} else {
 				pt = image.Pt(st.X, st.Y)
 			}
+			kind, durMs := "tap", 0
+			if st.Long {
+				kind, durMs = "press", 650
+			} else if st.Double {
+				kind = "double_tap"
+			}
+			s.notifyIOSPointCursor(dev.UDID, kind, pt.X, pt.Y, tw, th, durMs)
 			lx, ly := physPixelToLogical(pt, tw, th, sess)
 			wrote = true
 			var terr error
@@ -445,6 +468,7 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 					return fail(fmt.Errorf("step %d (swipe): unknown direction %q", idx, st.Direction))
 				}
 			}
+			s.notifyIOSSwipeCursor(dev.UDID, x1, y1, x2, y2, w, h, st.Duration)
 			lx1, ly1 := physPixelToLogical(image.Pt(x1, y1), w, h, sess)
 			lx2, ly2 := physPixelToLogical(image.Pt(x2, y2), w, h, sess)
 			wrote = true
@@ -465,10 +489,14 @@ func (s *iosPluginServer) runPhysicalBatch(ctx context.Context, dev iosdevice.De
 				if sz.X > 0 && sz.Y > 0 {
 					tw, th = sz.X, sz.Y
 				}
-				lx, ly := physPixelToLogical(node.Bounds.Center(), tw, th, sess)
+				pt := node.Bounds.Center()
+				s.notifyIOSPointCursor(dev.UDID, "tap", pt.X, pt.Y, tw, th, 0)
+				lx, ly := physPixelToLogical(pt, tw, th, sess)
 				req.X, req.Y = &lx, &ly
 			} else if st.X > 0 || st.Y > 0 {
-				lx, ly := physPixelToLogical(image.Pt(st.X, st.Y), w, h, sess)
+				pt := image.Pt(st.X, st.Y)
+				s.notifyIOSPointCursor(dev.UDID, "tap", pt.X, pt.Y, w, h, 0)
+				lx, ly := physPixelToLogical(pt, w, h, sess)
 				req.X, req.Y = &lx, &ly
 			}
 			wrote = true

@@ -30,37 +30,41 @@ const (
 
 // Profile 描述单台 Android 设备的弱网模拟参数（带宽单位均为 KB/s，0 表示不限速）。
 type Profile struct {
-	Preset    string `json:"preset"`
-	DownKBps  int    `json:"downKBps"`
-	UpKBps    int    `json:"upKBps"`
-	LatencyMs int    `json:"latencyMs"`
-	JitterMs  int    `json:"jitterMs"`
-	DropPct   int    `json:"dropPct"`
-	Offline   bool   `json:"offline"`
-	Upstream  string `json:"upstream,omitempty"`
+	Preset    string   `json:"preset"`
+	DownKBps  int      `json:"downKBps"`
+	UpKBps    int      `json:"upKBps"`
+	LatencyMs int      `json:"latencyMs"`
+	JitterMs  int      `json:"jitterMs"`
+	DropPct   int      `json:"dropPct"`
+	Offline   bool     `json:"offline"`
+	Upstream  string   `json:"upstream,omitempty"`
+	Bypass    []string `json:"bypass,omitempty"`
 }
 
 // Status 返回当前设备弱网代理的完整运行状态与实时速率。
 type Status struct {
-	Active      bool   `json:"active"`
-	Preset      string `json:"preset"`
-	DownKBps    int    `json:"downKBps"`
-	UpKBps      int    `json:"upKBps"`
-	LatencyMs   int    `json:"latencyMs"`
-	JitterMs    int    `json:"jitterMs"`
-	DropPct     int    `json:"dropPct"`
-	Offline     bool   `json:"offline"`
-	Upstream    string `json:"upstream,omitempty"`
-	Port        int    `json:"port,omitempty"`
-	DownRateBps int64  `json:"downRateBps"`
-	UpRateBps   int64  `json:"upRateBps"`
-	ActiveConns int    `json:"activeConns"`
+	Active      bool     `json:"active"`
+	Preset      string   `json:"preset"`
+	DownKBps    int      `json:"downKBps"`
+	UpKBps      int      `json:"upKBps"`
+	LatencyMs   int      `json:"latencyMs"`
+	JitterMs    int      `json:"jitterMs"`
+	DropPct     int      `json:"dropPct"`
+	Offline     bool     `json:"offline"`
+	Upstream    string   `json:"upstream,omitempty"`
+	Bypass      []string `json:"bypass,omitempty"`
+	Port        int      `json:"port,omitempty"`
+	DownRateBps int64    `json:"downRateBps"`
+	UpRateBps   int64    `json:"upRateBps"`
+	ActiveConns int      `json:"activeConns"`
 }
 
-// Backup 记录开启弱网前设备原有的全局代理，供关闭、崩溃或拔线重连后恢复。
+// Backup 记录开启弱网前设备原有的全局代理与绕过列表，供关闭、崩溃或拔线重连后恢复。
 type Backup struct {
-	Port      int    `json:"port"`
-	PrevProxy string `json:"prevProxy"`
+	Port       int    `json:"port"`
+	PrevProxy  string `json:"prevProxy"`
+	PrevBypass string `json:"prevBypass,omitempty"`
+	BypassSet  bool   `json:"bypassSet,omitempty"`
 }
 
 // PresetProfile 返回内置弱网预设对应的默认参数。
@@ -103,14 +107,16 @@ func (p Profile) Normalize() (Profile, error) {
 		if !ok {
 			return Profile{}, fmt.Errorf("unknown throttle preset %q", p.Preset)
 		}
-		// 若调用方同时传了上游代理，保留上游配置；其余使用预设值（除非显式覆盖）。
+		// 若调用方同时传了上游代理或域名旁路，保留它们；其余使用预设值（除非显式覆盖）。
 		upstream := strings.TrimSpace(p.Upstream)
+		bypass := p.Bypass
 		if p.DownKBps == 0 && p.UpKBps == 0 && p.LatencyMs == 0 && p.JitterMs == 0 && p.DropPct == 0 && !p.Offline {
 			p = base
 		} else {
 			p.Preset = base.Preset
 		}
 		p.Upstream = upstream
+		p.Bypass = bypass
 	}
 	if p.DownKBps < 0 || p.UpKBps < 0 || p.LatencyMs < 0 || p.JitterMs < 0 {
 		return Profile{}, errors.New("throttle values must be non-negative")
@@ -146,7 +152,99 @@ func (p Profile) Normalize() (Profile, error) {
 			return Profile{}, errors.New("upstream proxy port must be between 1 and 65535")
 		}
 	}
+	bypass, err := normalizeBypassList(p.Bypass)
+	if err != nil {
+		return Profile{}, err
+	}
+	p.Bypass = bypass
 	return p, nil
+}
+
+func normalizeBypassList(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	var out []string
+	for _, entry := range raw {
+		for _, part := range strings.Split(entry, ",") {
+			item := strings.ToLower(strings.TrimSpace(part))
+			if item == "" {
+				continue
+			}
+			if !validBypassPattern(item) {
+				return nil, fmt.Errorf("invalid bypass host pattern %q", item)
+			}
+			if _, ok := seen[item]; ok {
+				continue
+			}
+			seen[item] = struct{}{}
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+func validBypassPattern(item string) bool {
+	if len(item) == 0 || len(item) > 253 || strings.Contains(item, "..") {
+		return false
+	}
+	if _, _, err := net.ParseCIDR(item); err == nil {
+		return true
+	}
+	if net.ParseIP(item) != nil {
+		return true
+	}
+	trimmed := strings.TrimPrefix(strings.TrimPrefix(item, "*."), ".")
+	if trimmed == "" || strings.HasPrefix(trimmed, ".") || strings.HasSuffix(trimmed, ".") {
+		return false
+	}
+	for _, r := range trimmed {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func hostMatchesBypass(target string, patterns []string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
+	host := strings.TrimSpace(target)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if host == "" {
+		return false
+	}
+	ip := net.ParseIP(host)
+	for _, pat := range patterns {
+		if ip != nil {
+			if _, cidr, err := net.ParseCIDR(pat); err == nil && cidr.Contains(ip) {
+				return true
+			}
+			if patIP := net.ParseIP(pat); patIP != nil && patIP.Equal(ip) {
+				return true
+			}
+		}
+		if host == pat {
+			return true
+		}
+		if suffix, ok := strings.CutPrefix(pat, "*."); ok {
+			if host == suffix || strings.HasSuffix(host, "."+suffix) {
+				return true
+			}
+		}
+		if suffix, ok := strings.CutPrefix(pat, "."); ok {
+			if host == suffix || strings.HasSuffix(host, "."+suffix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // tokenBucket 是按动态速率工作的纯 Go 字节令牌桶，通过预约未来时刻保证单连接与多并发连接总吞吐贴合配置速率。
@@ -361,6 +459,7 @@ func (s *ProxyServer) Status() Status {
 		DropPct:     p.DropPct,
 		Offline:     p.Offline,
 		Upstream:    p.Upstream,
+		Bypass:      append([]string(nil), p.Bypass...),
 		Port:        s.port,
 		DownRateBps: downRate,
 		UpRateBps:   upRate,
@@ -456,20 +555,27 @@ func (s *ProxyServer) serveConn(client net.Conn) {
 	}
 
 	p := s.Profile()
-	// 断网黑洞模式：保持连接挂起直到客户端超时或弱网关闭，用于验证超时与重试态。
-	if p.Offline {
-		s.holdBlackhole(client)
-		return
+	targetHost := req.Host
+	if targetHost == "" && req.URL != nil {
+		targetHost = req.URL.Host
 	}
-	if shouldDrop(p.DropPct) {
-		return
-	}
-	if err := s.applyDelay(s.ctx, p); err != nil {
-		return
+	bypassed := hostMatchesBypass(targetHost, p.Bypass)
+	if !bypassed {
+		// 断网黑洞模式：保持连接挂起直到客户端超时或弱网关闭，用于验证超时与重试态。
+		if p.Offline {
+			s.holdBlackhole(client)
+			return
+		}
+		if shouldDrop(p.DropPct) {
+			return
+		}
+		if err := s.applyDelay(s.ctx, p); err != nil {
+			return
+		}
 	}
 
 	if req.Method == http.MethodConnect {
-		s.handleConnect(client, br, req.Host)
+		s.handleConnect(client, br, req.Host, bypassed)
 		return
 	}
 	s.handleHTTP(client, br, req)
@@ -548,7 +654,7 @@ func (bc *bufferedConn) CloseWrite() error {
 	return nil
 }
 
-func (s *ProxyServer) handleConnect(client net.Conn, clientReader *bufio.Reader, target string) {
+func (s *ProxyServer) handleConnect(client net.Conn, clientReader *bufio.Reader, target string, bypassed bool) {
 	if !strings.Contains(target, ":") {
 		target += ":443"
 	}
@@ -567,12 +673,20 @@ func (s *ProxyServer) handleConnect(client net.Conn, clientReader *bufio.Reader,
 		return
 	}
 
+	copyFn := func(dst io.Writer, src io.Reader, down bool) error {
+		if bypassed {
+			_, err := io.Copy(dst, src)
+			return err
+		}
+		return s.throttledCopy(dst, src, down)
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 	// 上行：手机 -> 目标服务器
 	go func() {
 		defer wg.Done()
-		if err := s.throttledCopy(remote, clientReader, false); err != nil {
+		if err := copyFn(remote, clientReader, false); err != nil {
 			_ = remote.Close()
 			_ = client.Close()
 			return
@@ -586,7 +700,7 @@ func (s *ProxyServer) handleConnect(client net.Conn, clientReader *bufio.Reader,
 	// 下行：目标服务器 -> 手机
 	go func() {
 		defer wg.Done()
-		if err := s.throttledCopy(client, remote, true); err != nil {
+		if err := copyFn(client, remote, true); err != nil {
 			_ = client.Close()
 			_ = remote.Close()
 			return
@@ -601,20 +715,34 @@ func (s *ProxyServer) handleConnect(client net.Conn, clientReader *bufio.Reader,
 }
 
 func (s *ProxyServer) handleHTTP(client net.Conn, br *bufio.Reader, req *http.Request) {
+	first := true
 	for {
 		p := s.Profile()
-		if p.Offline {
-			s.holdBlackhole(client)
-			return
+		targetHost := req.Host
+		if targetHost == "" && req.URL != nil {
+			targetHost = req.URL.Host
 		}
-		if shouldDrop(p.DropPct) {
-			return
+		bypassed := hostMatchesBypass(targetHost, p.Bypass)
+		if !bypassed {
+			if p.Offline {
+				s.holdBlackhole(client)
+				return
+			}
+			if !first {
+				if shouldDrop(p.DropPct) {
+					return
+				}
+				if err := s.applyDelay(s.ctx, p); err != nil {
+					return
+				}
+			}
 		}
+		first = false
 		var keepAlive bool
 		if p.Upstream != "" {
-			keepAlive = s.forwardHTTPViaUpstream(client, req, p.Upstream)
+			keepAlive = s.forwardHTTPViaUpstream(client, req, p.Upstream, bypassed)
 		} else {
-			keepAlive = s.forwardHTTPDirect(client, req)
+			keepAlive = s.forwardHTTPDirect(client, req, bypassed)
 		}
 		if !keepAlive || req.Close {
 			return
@@ -624,14 +752,10 @@ func (s *ProxyServer) handleHTTP(client net.Conn, br *bufio.Reader, req *http.Re
 		if err != nil {
 			return
 		}
-		p = s.Profile()
-		if err := s.applyDelay(s.ctx, p); err != nil {
-			return
-		}
 	}
 }
 
-func (s *ProxyServer) forwardHTTPDirect(client net.Conn, req *http.Request) bool {
+func (s *ProxyServer) forwardHTTPDirect(client net.Conn, req *http.Request, bypassed bool) bool {
 	outReq := req.Clone(s.ctx)
 	outReq.RequestURI = ""
 	if outReq.URL.Scheme == "" {
@@ -641,7 +765,7 @@ func (s *ProxyServer) forwardHTTPDirect(client net.Conn, req *http.Request) bool
 		outReq.URL.Host = req.Host
 	}
 	outReq.Header.Del("Proxy-Connection")
-	if outReq.Body != nil {
+	if !bypassed && outReq.Body != nil {
 		outReq.Body = &throttledReadCloser{
 			ReadCloser: outReq.Body,
 			server:     s,
@@ -655,10 +779,12 @@ func (s *ProxyServer) forwardHTTPDirect(client net.Conn, req *http.Request) bool
 	}
 	defer resp.Body.Close()
 
-	resp.Body = &throttledReadCloser{
-		ReadCloser: resp.Body,
-		server:     s,
-		down:       true,
+	if !bypassed {
+		resp.Body = &throttledReadCloser{
+			ReadCloser: resp.Body,
+			server:     s,
+			down:       true,
+		}
 	}
 	if err := resp.Write(client); err != nil {
 		return false
@@ -666,7 +792,7 @@ func (s *ProxyServer) forwardHTTPDirect(client net.Conn, req *http.Request) bool
 	return !req.Close && !resp.Close
 }
 
-func (s *ProxyServer) forwardHTTPViaUpstream(client net.Conn, req *http.Request, upstream string) bool {
+func (s *ProxyServer) forwardHTTPViaUpstream(client net.Conn, req *http.Request, upstream string, bypassed bool) bool {
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	upConn, err := dialer.DialContext(s.ctx, "tcp", upstream)
 	if err != nil {
@@ -678,7 +804,7 @@ func (s *ProxyServer) forwardHTTPViaUpstream(client net.Conn, req *http.Request,
 		s.untrackConn(upConn)
 		_ = upConn.Close()
 	}()
-	if req.Body != nil {
+	if !bypassed && req.Body != nil {
 		req.Body = &throttledReadCloser{
 			ReadCloser: req.Body,
 			server:     s,
@@ -695,10 +821,12 @@ func (s *ProxyServer) forwardHTTPViaUpstream(client net.Conn, req *http.Request,
 		return false
 	}
 	defer resp.Body.Close()
-	resp.Body = &throttledReadCloser{
-		ReadCloser: resp.Body,
-		server:     s,
-		down:       true,
+	if !bypassed {
+		resp.Body = &throttledReadCloser{
+			ReadCloser: resp.Body,
+			server:     s,
+			down:       true,
+		}
 	}
 	if err := resp.Write(client); err != nil {
 		return false
@@ -779,11 +907,13 @@ type BackupStore interface {
 }
 
 type activeDevice struct {
-	serial    string
-	managedID string
-	server    *ProxyServer
-	prevProxy string
-	fromCLI   bool
+	serial         string
+	managedID      string
+	server         *ProxyServer
+	prevProxy      string
+	prevBypass     string
+	bypassModified bool
+	fromCLI        bool
 }
 
 // Manager 管理每台已连接 Android 设备的独立弱网代理实例与 adb reverse 生命周期。
@@ -813,12 +943,39 @@ func readDeviceGlobalProxy(ctx context.Context, bridge androiddevice.Bridge, ser
 	return val, nil
 }
 
+// adb shell 会将参数按空格拼接后交由设备端 /system/bin/sh 解析，动态值必须做 POSIX 单引号转义。
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
 func writeDeviceGlobalProxy(ctx context.Context, bridge androiddevice.Bridge, serial, value string) error {
 	target := strings.TrimSpace(value)
 	if target == "" {
 		target = ":0"
 	}
-	_, err := bridge.DeviceCommand(ctx, serial, "shell", "settings", "put", "global", "http_proxy", target)
+	_, err := bridge.DeviceCommand(ctx, serial, "shell", "settings", "put", "global", "http_proxy", shellQuote(target))
+	return err
+}
+
+func readDeviceGlobalBypass(ctx context.Context, bridge androiddevice.Bridge, serial string) (string, error) {
+	out, err := bridge.DeviceCommand(ctx, serial, "shell", "settings", "get", "global", "global_http_proxy_exclusion_list")
+	if err != nil {
+		return "", err
+	}
+	val := strings.TrimSpace(out)
+	if val == "" || strings.EqualFold(val, "null") {
+		return "", nil
+	}
+	return val, nil
+}
+
+func writeDeviceGlobalBypass(ctx context.Context, bridge androiddevice.Bridge, serial, value string) error {
+	target := strings.TrimSpace(value)
+	if target == "" {
+		_, err := bridge.DeviceCommand(ctx, serial, "shell", "settings", "delete", "global", "global_http_proxy_exclusion_list")
+		return err
+	}
+	_, err := bridge.DeviceCommand(ctx, serial, "shell", "settings", "put", "global", "global_http_proxy_exclusion_list", shellQuote(target))
 	return err
 }
 
@@ -839,6 +996,38 @@ func (m *Manager) Apply(ctx context.Context, bridge androiddevice.Bridge, serial
 	existing := m.devices[serial]
 	m.mu.Unlock()
 	if existing != nil {
+		if len(norm.Bypass) > 0 {
+			if !existing.bypassModified {
+				prevBypass, berr := readDeviceGlobalBypass(ctx, bridge, serial)
+				if berr != nil {
+					return Status{}, fmt.Errorf("read device proxy bypass: %w", berr)
+				}
+				existing.prevBypass = prevBypass
+				existing.bypassModified = true
+				if m.store != nil && existing.managedID != "" {
+					_ = m.store.SaveThrottleBackup(existing.managedID, Backup{
+						Port:       existing.server.Port(),
+						PrevProxy:  existing.prevProxy,
+						PrevBypass: existing.prevBypass,
+						BypassSet:  true,
+					})
+				}
+			}
+			if werr := writeDeviceGlobalBypass(ctx, bridge, serial, strings.Join(norm.Bypass, ",")); werr != nil {
+				return Status{}, fmt.Errorf("apply device proxy bypass failed: %w", werr)
+			}
+		} else if existing.bypassModified {
+			if werr := writeDeviceGlobalBypass(ctx, bridge, serial, existing.prevBypass); werr != nil {
+				return Status{}, fmt.Errorf("restore device proxy bypass failed: %w", werr)
+			}
+			existing.bypassModified = false
+			if m.store != nil && existing.managedID != "" {
+				_ = m.store.SaveThrottleBackup(existing.managedID, Backup{
+					Port:      existing.server.Port(),
+					PrevProxy: existing.prevProxy,
+				})
+			}
+		}
 		if err := existing.server.SetProfile(norm); err != nil {
 			return Status{}, err
 		}
@@ -854,11 +1043,38 @@ func (m *Manager) Apply(ctx context.Context, bridge androiddevice.Bridge, serial
 	if err != nil {
 		return Status{}, fmt.Errorf("read device proxy: %w", err)
 	}
-	// 若之前意外残留了旧的 127.0.0.1 弱网代理，恢复使用持久化的原始备份
+	var prevBypass string
+	bypassModified := len(norm.Bypass) > 0
+	var inheritedBackup Backup
+	hasInheritedBackup := false
+	// 若之前意外残留了旧的 127.0.0.1 弱网代理，继承持久化原始备份并在后续失败时保底保留该备份。
 	if m.store != nil && managedID != "" {
 		if bk, ok := m.store.GetThrottleBackup(managedID); ok && prevProxy == fmt.Sprintf("127.0.0.1:%d", bk.Port) {
+			inheritedBackup = bk
+			hasInheritedBackup = true
 			prevProxy = bk.PrevProxy
+			if bk.BypassSet {
+				prevBypass = bk.PrevBypass
+				bypassModified = true
+			}
 		}
+	}
+	if len(norm.Bypass) > 0 && !(hasInheritedBackup && inheritedBackup.BypassSet) {
+		prevBypass, err = readDeviceGlobalBypass(ctx, bridge, serial)
+		if err != nil {
+			return Status{}, fmt.Errorf("read device proxy bypass: %w", err)
+		}
+	}
+
+	rollbackBackup := func() {
+		if m.store == nil || managedID == "" {
+			return
+		}
+		if hasInheritedBackup {
+			_ = m.store.SaveThrottleBackup(managedID, inheritedBackup)
+			return
+		}
+		_ = m.store.ClearThrottleBackup(managedID)
 	}
 
 	srv, err := NewProxyServer(norm)
@@ -867,23 +1083,47 @@ func (m *Manager) Apply(ctx context.Context, bridge androiddevice.Bridge, serial
 	}
 	port := srv.Port()
 	if m.store != nil && managedID != "" {
-		_ = m.store.SaveThrottleBackup(managedID, Backup{Port: port, PrevProxy: prevProxy})
+		_ = m.store.SaveThrottleBackup(managedID, Backup{
+			Port:       port,
+			PrevProxy:  prevProxy,
+			PrevBypass: prevBypass,
+			BypassSet:  bypassModified,
+		})
 	}
 	if _, err := bridge.DeviceCommand(ctx, serial, "reverse", fmt.Sprintf("tcp:%d", port), fmt.Sprintf("tcp:%d", port)); err != nil {
 		srv.Close()
-		if m.store != nil && managedID != "" {
-			_ = m.store.ClearThrottleBackup(managedID)
-		}
+		rollbackBackup()
 		return Status{}, fmt.Errorf("adb reverse failed: %w", err)
 	}
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	if err := writeDeviceGlobalProxy(ctx, bridge, serial, addr); err != nil {
 		_, _ = bridge.DeviceCommand(ctx, serial, "reverse", "--remove", fmt.Sprintf("tcp:%d", port))
 		srv.Close()
-		if m.store != nil && managedID != "" {
-			_ = m.store.ClearThrottleBackup(managedID)
-		}
+		rollbackBackup()
 		return Status{}, fmt.Errorf("apply device proxy failed: %w", err)
+	}
+	if len(norm.Bypass) > 0 {
+		if err := writeDeviceGlobalBypass(ctx, bridge, serial, strings.Join(norm.Bypass, ",")); err != nil {
+			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			errRestore := writeDeviceGlobalProxy(restoreCtx, bridge, serial, prevProxy)
+			_, _ = bridge.DeviceCommand(restoreCtx, serial, "reverse", "--remove", fmt.Sprintf("tcp:%d", port))
+			cancel()
+			srv.Close()
+			if errRestore == nil {
+				rollbackBackup()
+			}
+			return Status{}, fmt.Errorf("apply device proxy bypass failed: %w", err)
+		}
+	} else if bypassModified {
+		if err := writeDeviceGlobalBypass(ctx, bridge, serial, prevBypass); err == nil {
+			bypassModified = false
+			if m.store != nil && managedID != "" {
+				_ = m.store.SaveThrottleBackup(managedID, Backup{
+					Port:      port,
+					PrevProxy: prevProxy,
+				})
+			}
+		}
 	}
 
 	m.mu.Lock()
@@ -891,11 +1131,13 @@ func (m *Manager) Apply(ctx context.Context, bridge androiddevice.Bridge, serial
 		prev.server.Close()
 	}
 	m.devices[serial] = &activeDevice{
-		serial:    serial,
-		managedID: managedID,
-		server:    srv,
-		prevProxy: prevProxy,
-		fromCLI:   fromCLI,
+		serial:         serial,
+		managedID:      managedID,
+		server:         srv,
+		prevProxy:      prevProxy,
+		prevBypass:     prevBypass,
+		bypassModified: bypassModified,
+		fromCLI:        fromCLI,
 	}
 	m.mu.Unlock()
 	return srv.Status(), nil
@@ -930,11 +1172,16 @@ func (m *Manager) stopLocked(ctx context.Context, bridge androiddevice.Bridge, s
 	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	errProxy := writeDeviceGlobalProxy(restoreCtx, bridge, serial, dev.prevProxy)
+	var errBypass error
+	if dev.bypassModified {
+		errBypass = writeDeviceGlobalBypass(restoreCtx, bridge, serial, dev.prevBypass)
+	}
 	_, _ = bridge.DeviceCommand(restoreCtx, serial, "reverse", "--remove", fmt.Sprintf("tcp:%d", dev.server.Port()))
-	if errProxy == nil && m.store != nil && dev.managedID != "" {
+	restoreErr := errors.Join(errProxy, errBypass)
+	if restoreErr == nil && m.store != nil && dev.managedID != "" {
 		_ = m.store.ClearThrottleBackup(dev.managedID)
 	}
-	return errProxy
+	return restoreErr
 }
 
 // StopAll 在插件退出时还原所有活跃弱网设备。
@@ -974,11 +1221,22 @@ func (m *Manager) ReconcileDevice(ctx context.Context, bridge androiddevice.Brid
 		return
 	}
 	if cur == fmt.Sprintf("127.0.0.1:%d", bk.Port) {
-		if err := writeDeviceGlobalProxy(checkCtx, bridge, serial, bk.PrevProxy); err == nil {
+		errProxy := writeDeviceGlobalProxy(checkCtx, bridge, serial, bk.PrevProxy)
+		var errBypass error
+		if bk.BypassSet {
+			errBypass = writeDeviceGlobalBypass(checkCtx, bridge, serial, bk.PrevBypass)
+		}
+		if errProxy == nil && errBypass == nil {
 			_, _ = bridge.DeviceCommand(checkCtx, serial, "reverse", "--remove", fmt.Sprintf("tcp:%d", bk.Port))
 			_ = m.store.ClearThrottleBackup(managedID)
 		}
 		return
+	}
+	if bk.BypassSet {
+		// 代理已被人工改走但仍有未清理的旁路备份时，尝试先还原旁路再清理备份。
+		if err := writeDeviceGlobalBypass(checkCtx, bridge, serial, bk.PrevBypass); err != nil {
+			return
+		}
 	}
 	// 手机代理已不是上次残留值，安全清理过期备份
 	_ = m.store.ClearThrottleBackup(managedID)

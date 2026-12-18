@@ -1,6 +1,6 @@
 //go:build !darwin
 
-package ocr
+package deviceocr
 
 import (
 	"context"
@@ -14,5 +14,9 @@ func RecognizeFile(context.Context, string, Options) ([]Box, error) {
 }
 
 func RecognizeImage(context.Context, *image.RGBA, Options) ([]Box, error) {
+	return nil, ErrUnavailable
+}
+
+func FindTextBoxes(context.Context, *image.RGBA, string, Options) ([]Box, error) {
 	return nil, ErrUnavailable
 }

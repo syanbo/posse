@@ -1,6 +1,6 @@
 //go:build darwin
 
-package ocr
+package deviceocr
 
 import (
 	"context"
@@ -12,7 +12,9 @@ import (
 	_ "image/png"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -20,6 +22,8 @@ import (
 )
 
 type cgRect struct{ X, Y, W, H float64 }
+
+type nsRange struct{ Location, Length uint64 }
 
 type visionAPI struct {
 	clsString, clsArray, clsDict, clsHandler, clsReq objc.Class
@@ -88,6 +92,19 @@ func RecognizeFile(ctx context.Context, path string, opts Options) ([]Box, error
 }
 
 func RecognizeImage(ctx context.Context, img *image.RGBA, opts Options) ([]Box, error) {
+	return recognizeInternal(ctx, img, "", opts)
+}
+
+// FindTextBoxes 在图像中定位所有包含 query 子串的精确像素矩形（优先通过 Vision boundingBoxForRange:error: 精确定位长文本中的局部链接）。
+func FindTextBoxes(ctx context.Context, img *image.RGBA, query string, opts Options) ([]Box, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, errors.New("query text is required")
+	}
+	return recognizeInternal(ctx, img, q, opts)
+}
+
+func recognizeInternal(ctx context.Context, img *image.RGBA, query string, opts Options) ([]Box, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -103,6 +120,9 @@ func RecognizeImage(ctx context.Context, img *image.RGBA, opts Options) ([]Box, 
 		langs = []string{"zh-Hans", "en-US"}
 	}
 
+	if img.Bounds().Min != (image.Point{}) {
+		img = toRGBA(img)
+	}
 	w := img.Bounds().Dx()
 	h := img.Bounds().Dy()
 	stride := img.Stride
@@ -172,12 +192,16 @@ func RecognizeImage(ctx context.Context, img *image.RGBA, opts Options) ([]Box, 
 		objc.Send[uintptr](req, objc.RegisterName("setRecognitionLevel:"), level)
 		objc.Send[uintptr](req, objc.RegisterName("setUsesLanguageCorrection:"), true)
 
-		nsLangs := make([]objc.ID, len(langs))
-		for i, lang := range langs {
-			nsLangs[i] = nsString(api.clsString, lang)
+		nsLangs := make([]objc.ID, 0, len(langs))
+		for _, lang := range langs {
+			if id := nsString(api.clsString, lang); id != 0 {
+				nsLangs = append(nsLangs, id)
+			}
 		}
-		langArr := objc.Send[objc.ID](objc.ID(api.clsArray), objc.RegisterName("arrayWithObjects:count:"), unsafe.Pointer(&nsLangs[0]), uint64(len(nsLangs)))
-		objc.Send[uintptr](req, objc.RegisterName("setRecognitionLanguages:"), langArr)
+		if len(nsLangs) > 0 {
+			langArr := objc.Send[objc.ID](objc.ID(api.clsArray), objc.RegisterName("arrayWithObjects:count:"), unsafe.Pointer(&nsLangs[0]), uint64(len(nsLangs)))
+			objc.Send[uintptr](req, objc.RegisterName("setRecognitionLanguages:"), langArr)
+		}
 
 		reqArr := objc.Send[objc.ID](objc.ID(api.clsArray), objc.RegisterName("arrayWithObject:"), req)
 		var nsErr objc.ID
@@ -202,6 +226,7 @@ func RecognizeImage(ctx context.Context, img *image.RGBA, opts Options) ([]Box, 
 		selStr := objc.RegisterName("string")
 		selConf := objc.RegisterName("confidence")
 		selBox := objc.RegisterName("boundingBox")
+		selBoxForRange := objc.RegisterName("boundingBoxForRange:error:")
 
 		out = make([]Box, 0, count)
 		for i := range count {
@@ -223,11 +248,32 @@ func RecognizeImage(ctx context.Context, img *image.RGBA, opts Options) ([]Box, 
 			}
 			conf := objc.Send[float32](top, selConf)
 			box := objc.Send[cgRect](obs, selBox)
-			rect := visionBoxToRect(box.X, box.Y, box.W, box.H, w, h)
-			if rect.Empty() {
+			lineRect := visionBoxToRect(box.X, box.Y, box.W, box.H, w, h)
+			if lineRect.Empty() {
 				continue
 			}
-			out = append(out, Box{Text: txt, Confidence: conf, Bounds: rect})
+			if query == "" {
+				out = append(out, Box{Text: txt, Confidence: conf, Bounds: lineRect})
+				continue
+			}
+			ranges := utf16SubstringRanges(txt, query)
+			if len(ranges) == 0 {
+				continue
+			}
+			totalUTF16 := uint64(len(utf16.Encode([]rune(txt))))
+			for _, rg := range ranges {
+				subRect := image.Rectangle{}
+				var rangeErr objc.ID
+				subObs := objc.Send[objc.ID](top, selBoxForRange, nsRange{Location: rg[0], Length: rg[1]}, unsafe.Pointer(&rangeErr))
+				if subObs != 0 {
+					sb := objc.Send[cgRect](subObs, selBox)
+					subRect = visionBoxToRect(sb.X, sb.Y, sb.W, sb.H, w, h)
+				}
+				if subRect.Empty() {
+					subRect = proportionalSubRect(lineRect, rg[0], rg[1], totalUTF16)
+				}
+				out = append(out, Box{Text: query, Confidence: conf, Bounds: subRect})
+			}
 		}
 	}()
 

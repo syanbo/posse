@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 type testBridge func(context.Context, ...string) (string, error)
@@ -177,6 +178,9 @@ func TestDisplayPowerParsing(t *testing.T) {
 	if got := parsePowerWakefulness("  mWakefulness=Dozing\n"); got != DisplayOff {
 		t.Fatalf("Dozing = %v", got)
 	}
+	if got := parsePowerWakefulness("  mWakefulness=GoingToSleep\n"); got != DisplayOff {
+		t.Fatalf("GoingToSleep = %v", got)
+	}
 	if got := parsePowerWakefulness("  mWakefulness=Awake\n"); got != DisplayOn {
 		t.Fatalf("Awake = %v", got)
 	}
@@ -185,5 +189,94 @@ func TestDisplayPowerParsing(t *testing.T) {
 	}
 	if got := parseDisplayState("Display Id=0\n  Display State=ON\n"); got != DisplayOn {
 		t.Fatalf("primary ON = %v", got)
+	}
+}
+
+func TestReadFileFilterTruncationAndFindFilesRich(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "app.log")
+	content := "14:30 info start\n14:35 warn old\n14:44 error login failed\n14:45 error retry ok\n"
+	if err := os.WriteFile(logPath, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := fakeDevice(fakeFiles)
+
+	// 默认 head 截断应报告精确 TotalBytes 与 Truncated=true
+	headRes, err := d.ReadFile(t.Context(), logPath, ReadFileOptions{MaxBytes: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !headRes.Truncated || headRes.TotalBytes != int64(len(content)) || headRes.ShownBytes != 20 {
+		t.Fatalf("headRes = %+v, want truncated 20/%d", headRes, len(content))
+	}
+
+	// --tail N 返回最新行且未触发字节截断时 Truncated=false
+	tailRes, err := d.ReadFile(t.Context(), logPath, ReadFileOptions{TailLines: 2, MaxBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tailRes.Truncated || !strings.Contains(string(tailRes.Content), "14:45 error retry ok") || strings.Contains(string(tailRes.Content), "14:30") {
+		t.Fatalf("tailRes = %+v content=%q", tailRes, string(tailRes.Content))
+	}
+
+	// --grep + --tail 组合过滤
+	grepRes, err := d.ReadFile(t.Context(), logPath, ReadFileOptions{Grep: "error", TailLines: 1, MaxBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grepRes.Truncated || strings.TrimSpace(string(grepRes.Content)) != "14:45 error retry ok" {
+		t.Fatalf("grepRes = %+v content=%q", grepRes, string(grepRes.Content))
+	}
+
+	// grep 零匹配不应报错，但非法正则必须返回错误
+	missRes, err := d.ReadFile(t.Context(), logPath, ReadFileOptions{Grep: "no-such-token", MaxBytes: 1024})
+	if err != nil || len(missRes.Content) != 0 || missRes.Truncated {
+		t.Fatalf("missRes = %+v err=%v", missRes, err)
+	}
+	if _, err := d.ReadFile(t.Context(), logPath, ReadFileOptions{Grep: "[unclosed", Regex: true, MaxBytes: 1024}); err == nil {
+		t.Fatal("expected invalid regex to return error")
+	}
+
+	// 多字节 UTF-8 日志截断不应产生无效 UTF-8 续字节
+	utf8Path := filepath.Join(t.TempDir(), "zh.log")
+	if err := os.WriteFile(utf8Path, []byte("一二三四五六七八九十\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	zhTail, err := d.ReadFile(t.Context(), utf8Path, ReadFileOptions{TailLines: 5, MaxBytes: 10})
+	if err != nil || !zhTail.Truncated || !utf8.Valid(zhTail.Content) {
+		t.Fatalf("zhTail = %+v valid=%v err=%v", zhTail, utf8.Valid(zhTail.Content), err)
+	}
+
+	// FindFilesRich 返回文件大小与修改时间
+	rich, err := d.FindFilesRich(t.Context(), dir, ".log")
+	if err != nil || len(rich) != 1 || rich[0].Name != "app.log" || rich[0].Size != int64(len(content)) || rich[0].ModTime <= 0 {
+		t.Fatalf("FindFilesRich = %+v err=%v", rich, err)
+	}
+}
+
+func TestKeyguardDarkModeAndLaunchNoWait(t *testing.T) {
+	if locked, known := parseKeyguardLocked("KeyguardServiceDelegate\n  showing=true\n"); !known || !locked {
+		t.Fatalf("KeyguardServiceDelegate showing=true => locked=%v known=%v", locked, known)
+	}
+	if locked, known := parseKeyguardLocked("  isKeyguardLocked=false\n"); !known || locked {
+		t.Fatalf("isKeyguardLocked=false => locked=%v known=%v", locked, known)
+	}
+	if dark, known := parseDarkMode("Night mode: yes\n"); !known || !dark {
+		t.Fatalf("Night mode: yes => dark=%v known=%v", dark, known)
+	}
+	if dark, known := parseDarkMode("Night mode: no\n"); !known || dark {
+		t.Fatalf("Night mode: no => dark=%v known=%v", dark, known)
+	}
+
+	var gotArgs []string
+	d := fakeDevice(func(ctx context.Context, args ...string) (string, error) {
+		gotArgs = args
+		return "Starting: Intent { act=android.intent.action.MAIN cmp=com.demo/.Main }\n", nil
+	})
+	if err := d.LaunchTargetWithOptions(t.Context(), "com.demo/.Main", true); err != nil {
+		t.Fatalf("LaunchTargetWithOptions(noWait=true) err=%v", err)
+	}
+	if slices.Contains(gotArgs, "-W") {
+		t.Fatalf("noWait=true should omit -W, got %v", gotArgs)
 	}
 }

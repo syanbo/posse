@@ -466,7 +466,7 @@ func pluginCLIIsMutating(pluginID string, args []string) (mutating bool, deviceI
 	}
 	switch sub {
 	case "", "guide", "help", "devices", "observe", "top", "logs", "screenshot",
-		"info", "network", "crashes", "find", "read", "list", "status":
+		"info", "network", "crashes", "find", "read", "ls", "list", "status", "apps", "pull":
 		return false, deviceID
 	case "logcat":
 		if !hasClearFlag {

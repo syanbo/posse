@@ -55,6 +55,10 @@ func (d Device) activities(ctx context.Context) ([]string, error) {
 }
 
 func startResult(out string, err error) error {
+	return startResultMode(out, err, false)
+}
+
+func startResultMode(out string, err error, noWait bool) error {
 	if err != nil {
 		return err
 	}
@@ -65,7 +69,13 @@ func startResult(out string, err error) error {
 			confirmed = true
 			continue
 		}
-		if strings.HasPrefix(s, "Starting:") || strings.HasPrefix(s, "Activity:") ||
+		if strings.HasPrefix(s, "Starting:") {
+			if noWait {
+				confirmed = true
+			}
+			continue
+		}
+		if strings.HasPrefix(s, "Activity:") ||
 			strings.HasPrefix(s, "ThisTime:") || strings.HasPrefix(s, "TotalTime:") ||
 			strings.HasPrefix(s, "WaitTime:") || strings.HasPrefix(s, "LaunchState:") {
 			continue
@@ -81,10 +91,21 @@ func startResult(out string, err error) error {
 }
 
 func (d Device) Launch(ctx context.Context, activity string) error {
+	return d.LaunchWithOptions(ctx, activity, false)
+}
+
+// LaunchWithOptions 启动指定组件；noWait 为 true 时不传 -W，便于测试冷启动竞态。
+func (d Device) LaunchWithOptions(ctx context.Context, activity string, noWait bool) error {
 	if !component.MatchString(activity) {
 		return errors.New("invalid Android launcher activity")
 	}
-	return startResult(d.run(ctx, "shell", "am", "start", "-W", "--user", "current", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", quote(activity)))
+	args := []string{"shell", "am", "start"}
+	if !noWait {
+		args = append(args, "-W")
+	}
+	args = append(args, "--user", "current", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", quote(activity))
+	out, err := d.run(ctx, args...)
+	return startResultMode(out, err, noWait)
 }
 
 func (d Device) Hotspot(ctx context.Context) error {
@@ -171,10 +192,20 @@ const (
 	DisplayOff
 )
 
+// PowerWakefulness 仅读取 dumpsys power 的 mWakefulness 休眠状态，不回退到物理主屏显示电源状态。
+// 息屏控制期间物理主屏已由 scrcpy 熄灭，需用本接口区分系统真实休眠与深色界面。
+func (d Device) PowerWakefulness(ctx context.Context) (DisplayPowerState, error) {
+	out, err := d.run(ctx, "shell", "dumpsys", "power")
+	if err != nil {
+		return DisplayUnknown, err
+	}
+	return parsePowerWakefulness(out), nil
+}
+
 // DisplayPower 优先解析 dumpsys power 的 mWakefulness，失败时回退 dumpsys display 主屏状态。
 func (d Device) DisplayPower(ctx context.Context) (DisplayPowerState, error) {
-	if out, err := d.run(ctx, "shell", "dumpsys", "power"); err == nil {
-		if st := parsePowerWakefulness(out); st != DisplayUnknown {
+	if st, err := d.PowerWakefulness(ctx); err == nil {
+		if st != DisplayUnknown {
 			return st, nil
 		}
 	} else if ctx.Err() != nil {
@@ -198,7 +229,7 @@ func parsePowerWakefulness(out string) DisplayPowerState {
 			val = val[:cut]
 		}
 		switch strings.ToUpper(val) {
-		case "ASLEEP", "DOZING":
+		case "ASLEEP", "DOZING", "GOINGTOSLEEP":
 			return DisplayOff
 		case "AWAKE", "DREAMING":
 			return DisplayOn

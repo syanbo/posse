@@ -80,10 +80,12 @@ type WirelessHistoryEntry struct {
 	AutoConnect bool   `json:"autoConnect,omitempty"`
 }
 
-// ThrottleBackup 记录开启弱网前设备原有的全局代理，供异常断开/重启后自动还原。
+// ThrottleBackup 记录开启弱网前设备原有的全局代理与绕过列表，供异常断开/重启后自动还原。
 type ThrottleBackup struct {
-	Port      int    `json:"port"`
-	PrevProxy string `json:"prevProxy"`
+	Port       int    `json:"port"`
+	PrevProxy  string `json:"prevProxy"`
+	PrevBypass string `json:"prevBypass,omitempty"`
+	BypassSet  bool   `json:"bypassSet,omitempty"`
 }
 
 type persistedState struct {
@@ -457,7 +459,7 @@ func (s *Store) RemoveWirelessHistory(addr string) error {
 	return s.saveLocked()
 }
 
-func (s *Store) SaveThrottleBackup(managedID string, port int, prevProxy string) error {
+func (s *Store) SaveThrottleBackup(managedID string, port int, prevProxy, prevBypass string, bypassSet bool) error {
 	if managedID == "" {
 		return nil
 	}
@@ -466,7 +468,12 @@ func (s *Store) SaveThrottleBackup(managedID string, port int, prevProxy string)
 	if s.state.ThrottleBackups == nil {
 		s.state.ThrottleBackups = map[string]ThrottleBackup{}
 	}
-	s.state.ThrottleBackups[managedID] = ThrottleBackup{Port: port, PrevProxy: prevProxy}
+	s.state.ThrottleBackups[managedID] = ThrottleBackup{
+		Port:       port,
+		PrevProxy:  prevProxy,
+		PrevBypass: prevBypass,
+		BypassSet:  bypassSet,
+	}
 	return s.saveLocked()
 }
 

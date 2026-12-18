@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"posse/internal/deviceocr"
 	"posse/internal/deviceui"
 	"posse/internal/plugin"
 	"posse/plugins/android/internal/androiddevice"
@@ -25,6 +27,14 @@ import (
 type androidBatchStep struct {
 	Action    string `json:"action"`
 	Ref       string `json:"ref,omitempty"`
+	Where     string `json:"where,omitempty"`
+	Query     string `json:"query,omitempty"`
+	Label     string `json:"label,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Type      string `json:"type,omitempty"`
+	Trait     string `json:"trait,omitempty"`
+	Index     int    `json:"index,omitempty"`
+	OCR       bool   `json:"ocr,omitempty"`
 	X         int    `json:"x,omitempty"`
 	Y         int    `json:"y,omitempty"`
 	X1        int    `json:"x1,omitempty"`
@@ -42,6 +52,7 @@ type androidBatchStep struct {
 	Present   string `json:"present,omitempty"`
 	Absent    string `json:"absent,omitempty"`
 	TimeoutMs int    `json:"timeoutMs,omitempty"`
+	SettleMs  int    `json:"settleMs,omitempty"`
 	SleepMs   int    `json:"sleepMs,omitempty"`
 }
 
@@ -136,6 +147,252 @@ func (s *androidPluginServer) observeAndroid(ctx context.Context, cli androidmir
 	return filtered, obs, nil
 }
 
+func (s *androidPluginServer) captureAndroidFrame(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, preferLive bool) (image.Image, error) {
+	if preferLive {
+		if surf := s.findSurfaceBySerial(dev.Serial); surf != nil {
+			surf.frameMu.RLock()
+			img := surf.lastFrame
+			surf.frameMu.RUnlock()
+			if img != nil {
+				return img, nil
+			}
+		}
+	}
+	raw, err := cli.DeviceRaw(ctx, dev.Serial, "exec-out", "screencap", "-p")
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("decode screencap: %w", err)
+	}
+	return decoded, nil
+}
+
+func (s *androidPluginServer) androidOCRDimensions(ctx context.Context, dev androiddevice.Device, img image.Image) (srcW, srcH, dstW, dstH int) {
+	b := img.Bounds()
+	srcW, srcH = b.Dx(), b.Dy()
+	pw, ph := s.androidDisplaySize(ctx, dev)
+	if pw > 0 && ph > 0 {
+		if pw != ph && srcW != srcH && (pw > ph) != (srcW > srcH) {
+			pw, ph = ph, pw
+		}
+		return srcW, srcH, pw, ph
+	}
+	return srcW, srcH, srcW, srcH
+}
+
+func imageToRGBA(img image.Image) *image.RGBA {
+	if rgba, ok := img.(*image.RGBA); ok {
+		return rgba
+	}
+	b := img.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	draw.Draw(dst, dst.Bounds(), img, b.Min, draw.Src)
+	return dst
+}
+
+func (s *androidPluginServer) observeAndroidOCR(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, opts deviceui.FilterOptions) (deviceui.FilteredObservation, *deviceui.Observation, error) {
+	img, err := s.captureAndroidFrame(ctx, cli, dev, true)
+	if err != nil {
+		return deviceui.FilteredObservation{}, nil, err
+	}
+	boxes, err := deviceocr.RecognizeImage(ctx, imageToRGBA(img), deviceocr.Options{Accurate: true})
+	if err != nil {
+		return deviceui.FilteredObservation{}, nil, err
+	}
+	srcW, srcH, dstW, dstH := s.androidOCRDimensions(ctx, dev, img)
+	boxes = deviceocr.ScaleBoxes(boxes, srcW, srcH, dstW, dstH)
+	obs := deviceocr.ToObservation(boxes, dstW, dstH, "ocr")
+	if top, err := dev.TopActivity(ctx); err == nil && top.Package != "" {
+		obs.ForegroundPackage = top.Package
+	}
+	s.snapshotStore(dev.Serial).Save(obs, 0)
+	filtered, err := deviceui.Filter(obs, opts)
+	if err != nil {
+		return deviceui.FilteredObservation{}, nil, err
+	}
+	return filtered, obs, nil
+}
+
+func hasCondition(c deviceui.Condition) bool {
+	return c.Text != "" || c.Label != "" || c.ID != "" || c.Type != "" || c.Trait != ""
+}
+
+// matchNodesByCondition 先按精确条件在可交互节点与完整节点中匹配；
+// 若未命中且仅按文本/标签定位，则回退到大小写不敏感包含匹配以容忍空白差异。
+func matchNodesByCondition(obs *deviceui.Observation, cond deviceui.Condition) []deviceui.Node {
+	if obs == nil {
+		return nil
+	}
+	collect := func(nodes []deviceui.Node, fuzzy bool) []deviceui.Node {
+		var out []deviceui.Node
+		for _, n := range nodes {
+			if n.Bounds.Right <= n.Bounds.Left || n.Bounds.Bottom <= n.Bounds.Top {
+				continue
+			}
+			if !fuzzy {
+				if cond.Matches(n, obs.ForegroundPackage) {
+					out = append(out, n)
+				}
+				continue
+			}
+			if cond.ID != "" && n.ResourceID != cond.ID && n.CompactID(obs.ForegroundPackage) != cond.ID {
+				continue
+			}
+			if cond.Type != "" && !strings.EqualFold(n.Type, cond.Type) && !strings.EqualFold(n.ClassName, cond.Type) {
+				continue
+			}
+			if cond.Trait != "" && !n.HasTrait(cond.Trait) {
+				continue
+			}
+			if cond.Text != "" && !strings.Contains(strings.ToLower(strings.TrimSpace(n.Text)), strings.ToLower(strings.TrimSpace(cond.Text))) {
+				continue
+			}
+			if cond.Label != "" && !strings.Contains(strings.ToLower(strings.TrimSpace(n.Label)), strings.ToLower(strings.TrimSpace(cond.Label))) {
+				continue
+			}
+			out = append(out, n)
+		}
+		return out
+	}
+	if matches := collect(obs.Nodes, false); len(matches) > 0 {
+		return matches
+	}
+	if matches := collect(obs.AllNodes, false); len(matches) > 0 {
+		return matches
+	}
+	if cond.Text != "" || cond.Label != "" {
+		if matches := collect(obs.Nodes, true); len(matches) > 0 {
+			return matches
+		}
+		if matches := collect(obs.AllNodes, true); len(matches) > 0 {
+			return matches
+		}
+	}
+	return nil
+}
+
+func (s *androidPluginServer) resolveAndroidSelector(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, cond deviceui.Condition, index int, timeout time.Duration) (deviceui.Node, error) {
+	if err := cond.Validate(); err != nil {
+		return deviceui.Node{}, err
+	}
+	if index < 0 {
+		index = 0
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		_, obs, err := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+		if err == nil && obs != nil {
+			matches := matchNodesByCondition(obs, cond)
+			if index < len(matches) {
+				return matches[index], nil
+			}
+		} else if ctx.Err() != nil {
+			return deviceui.Node{}, ctx.Err()
+		}
+		if timeout <= 0 || time.Now().After(deadline) {
+			return deviceui.Node{}, fmt.Errorf("no UI element matched selector (index=%d)", index)
+		}
+		if err := sleepCtx(ctx, 200*time.Millisecond); err != nil {
+			return deviceui.Node{}, err
+		}
+	}
+}
+
+func isShortMatchText(full, query string) bool {
+	fullLen := len([]rune(strings.TrimSpace(full)))
+	qLen := len([]rune(strings.TrimSpace(query)))
+	return qLen > 0 && fullLen <= qLen*2+4
+}
+
+func (s *androidPluginServer) resolveAndroidTapText(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, query string, index int, forceOCR bool) (pt image.Point, source, matchedText string, err error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return image.Point{}, "", "", errors.New("tap-text requires a non-empty text query")
+	}
+	if index < 0 {
+		index = 0
+	}
+	if !forceOCR {
+		_, obs, oerr := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+		if oerr == nil && obs != nil {
+			lowQ := strings.ToLower(query)
+			var candidates []deviceui.Node
+			scan := func(nodes []deviceui.Node) {
+				for _, n := range nodes {
+					if n.Bounds.Right <= n.Bounds.Left || n.Bounds.Bottom <= n.Bounds.Top {
+						continue
+					}
+					var hit string
+					if n.Text != "" && strings.Contains(strings.ToLower(n.Text), lowQ) {
+						hit = n.Text
+					} else if n.Label != "" && strings.Contains(strings.ToLower(n.Label), lowQ) {
+						hit = n.Label
+					}
+					// 若命中超长富文本段落（如含 ClickableSpan 链接的协议声明），跳过整框点击并转入 Vision OCR 精确定位子串。
+					if hit != "" && isShortMatchText(hit, query) {
+						candidates = append(candidates, n)
+					}
+				}
+			}
+			scan(obs.Nodes)
+			if len(candidates) == 0 {
+				scan(obs.AllNodes)
+			}
+			if index < len(candidates) {
+				n := candidates[index]
+				txt := n.Text
+				if txt == "" {
+					txt = n.Label
+				}
+				return n.Bounds.Center(), "ui", txt, nil
+			}
+		}
+	}
+
+	findOCR := func() ([]deviceocr.Box, error) {
+		img, ferr := s.captureAndroidFrame(ctx, cli, dev, true)
+		if ferr != nil {
+			return nil, ferr
+		}
+		boxes, oerr := deviceocr.FindTextBoxes(ctx, imageToRGBA(img), query, deviceocr.Options{Accurate: true})
+		if oerr != nil {
+			return nil, oerr
+		}
+		srcW, srcH, dstW, dstH := s.androidOCRDimensions(ctx, dev, img)
+		return deviceocr.ScaleBoxes(boxes, srcW, srcH, dstW, dstH), nil
+	}
+	boxes, err := findOCR()
+	if err != nil {
+		return image.Point{}, "", "", err
+	}
+	if index >= len(boxes) {
+		return image.Point{}, "", "", fmt.Errorf("text %q not found on screen via OCR (found %d match(es))", query, len(boxes))
+	}
+	pick := boxes[index]
+	center := image.Pt((pick.Bounds.Min.X+pick.Bounds.Max.X)/2, (pick.Bounds.Min.Y+pick.Bounds.Max.Y)/2)
+	// 二次稳帧复核，避免滚动或页面动画中途点偏。
+	if err := sleepCtx(ctx, 120*time.Millisecond); err == nil {
+		if boxes2, err2 := findOCR(); err2 == nil && index < len(boxes2) {
+			p2 := boxes2[index]
+			c2 := image.Pt((p2.Bounds.Min.X+p2.Bounds.Max.X)/2, (p2.Bounds.Min.Y+p2.Bounds.Max.Y)/2)
+			dx, dy := c2.X-center.X, c2.Y-center.Y
+			if dx < 0 {
+				dx = -dx
+			}
+			if dy < 0 {
+				dy = -dy
+			}
+			if dx > 24 || dy > 24 {
+				center = c2
+				pick = p2
+			}
+		}
+	}
+	return center, "ocr", pick.Text, nil
+}
+
 func (s *androidPluginServer) resolveAndroidPoint(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, args []string) (pt image.Point, rest []string, err error) {
 	if len(args) == 0 {
 		return image.Point{}, nil, errors.New("target ref or x y coordinates required")
@@ -207,9 +464,13 @@ func (s *androidPluginServer) mapPhysicalToSurface(ctx context.Context, dev andr
 	if pw <= 0 || ph <= 0 {
 		return 0, 0, 0, 0, false
 	}
-	// 方向不一致时退回物理坐标 ADB 输入，避免横竖屏切换瞬间点偏。
+	// wm size 常固定返回竖屏尺寸；若横竖屏方向与视频流相反且目标坐标落在旋转后的物理画幅内，自动对齐方向。
 	if (pw > ph) != (fw > fh) {
-		return 0, 0, 0, 0, false
+		if pw != ph && fw != fh && x >= 0 && y >= 0 && x <= ph && y <= pw {
+			pw, ph = ph, pw
+		} else {
+			return 0, 0, 0, 0, false
+		}
 	}
 	sx = max(0, min(fw-1, (x*fw)/pw))
 	sy = max(0, min(fh-1, (y*fh)/ph))
@@ -239,7 +500,15 @@ func (s *androidPluginServer) performAndroidTap(ctx context.Context, cli android
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			s.notifyCursor(plugin.SurfaceCursor{SessionID: surf.id, Kind: "tap", X1: sx, Y1: sy, Width: sw, Height: sh})
+			kind := "tap"
+			durMs := 0
+			if longPress {
+				kind = "press"
+				durMs = 650
+			} else if doubleTap {
+				kind = "double_tap"
+			}
+			s.notifyCursor(plugin.SurfaceCursor{SessionID: surf.id, Kind: kind, X1: sx, Y1: sy, Width: sw, Height: sh, DurationMs: durMs})
 			tapOnce := func(hold time.Duration) error {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -474,24 +743,9 @@ func parseWaitCondition(spec string) (deviceui.Condition, error) {
 }
 
 func (s *androidPluginServer) captureAndroidScreenshot(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, outPath string, annotate bool) (string, int, int, error) {
-	var img image.Image
-	if surf := s.findSurfaceBySerial(dev.Serial); surf != nil {
-		surf.frameMu.RLock()
-		if surf.lastFrame != nil {
-			img = surf.lastFrame
-		}
-		surf.frameMu.RUnlock()
-	}
-	if img == nil {
-		raw, err := cli.DeviceRaw(ctx, dev.Serial, "exec-out", "screencap", "-p")
-		if err != nil {
-			return "", 0, 0, err
-		}
-		decoded, err := png.Decode(bytes.NewReader(raw))
-		if err != nil {
-			return "", 0, 0, fmt.Errorf("decode screencap: %w", err)
-		}
-		img = decoded
+	img, err := s.captureAndroidFrame(ctx, cli, dev, true)
+	if err != nil {
+		return "", 0, 0, err
 	}
 	if annotate {
 		_, obs, err := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
@@ -532,7 +786,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		clean = append(clean, a)
 	}
 	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
-		fmt.Fprintln(out, "Usage: posse android <guide|devices|connect|pair|disconnect|observe|screenshot|tap|swipe|fill|key|wait|batch|install|launch|stop|clear-data|uninstall|open-url|top|logcat|info|network|crashes|rotate|throttle|push|pull|mkdir|rm|mv|find|read> [options]")
+		fmt.Fprintln(out, "Usage: posse android <guide|devices|connect|pair|disconnect|observe|screenshot|tap|tap-text|swipe|fill|key|unlock|wait|batch|install|launch|stop|clear-data|uninstall|open-url|top|logcat|info|network|crashes|rotate|throttle|push|pull|ls|mkdir|rm|mv|find|read> [options]")
 		return 0
 	}
 	sub := clean[0]
@@ -590,17 +844,38 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		return androiddevice.Device{}, errors.New("no ready Android device connected")
 	}
 
-	postObserve := func(dev androiddevice.Device, noObserve bool) any {
+	postObserve := func(dev androiddevice.Device, noObserve bool, settle time.Duration) any {
 		if noObserve || ctx.Err() != nil {
 			return nil
 		}
-		if err := sleepCtx(ctx, 180*time.Millisecond); err != nil {
+		waitDur := 180 * time.Millisecond
+		if settle > 0 {
+			waitDur = min(settle, 5*time.Second)
+		}
+		if err := sleepCtx(ctx, waitDur); err != nil {
 			return nil
 		}
-		if f, _, err := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{}); err == nil {
-			return f
+		f, obs, err := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{})
+		if err != nil || obs == nil {
+			return nil
 		}
-		return nil
+		// 切 Tab 或路由转场瞬间常只剩底栏寥寥数个节点，自动补等一拍重抓避免返回半截空帧。
+		appNodes := 0
+		for _, n := range obs.Nodes {
+			if n.Package != "com.android.systemui" {
+				appNodes++
+			}
+		}
+		if (settle == 0 && appNodes <= 5) || !deviceui.HasReadableForegroundContent(obs) {
+			if err := sleepCtx(ctx, 260*time.Millisecond); err == nil {
+				if f2, obs2, err2 := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{}); err2 == nil && obs2 != nil {
+					if len(obs2.Nodes) >= len(obs.Nodes) {
+						return f2
+					}
+				}
+			}
+		}
+		return f
 	}
 
 	switch sub {
@@ -652,6 +927,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 
 	case "observe":
 		var serial, query string
+		var useOCR bool
 		limit := 0
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
@@ -670,13 +946,20 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 					i++
 					limit, _ = strconv.Atoi(rest[i])
 				}
+			case "--ocr":
+				useOCR = true
 			}
 		}
 		dev, err := resolveDevice(serial)
 		if err != nil {
 			return fail(err)
 		}
-		filtered, _, err := s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{Query: query, Limit: limit})
+		var filtered deviceui.FilteredObservation
+		if useOCR {
+			filtered, _, err = s.observeAndroidOCR(ctx, cli, dev, deviceui.FilterOptions{Query: query, Limit: limit})
+		} else {
+			filtered, _, err = s.observeAndroid(ctx, cli, dev, deviceui.FilterOptions{Query: query, Limit: limit})
+		}
 		if err != nil {
 			return fail(err)
 		}
@@ -716,7 +999,10 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		})
 
 	case "tap":
-		var serial string
+		var serial, whereSpec string
+		var cond deviceui.Condition
+		var index int
+		var timeout, settle time.Duration
 		var longPress, doubleTap, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -725,6 +1011,55 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				if i+1 < len(rest) {
 					i++
 					serial = rest[i]
+				}
+			case "--where":
+				if i+1 < len(rest) {
+					i++
+					whereSpec = rest[i]
+				}
+			case "--text":
+				if i+1 < len(rest) {
+					i++
+					cond.Text = rest[i]
+				}
+			case "--label":
+				if i+1 < len(rest) {
+					i++
+					cond.Label = rest[i]
+				}
+			case "--id":
+				if i+1 < len(rest) {
+					i++
+					cond.ID = rest[i]
+				}
+			case "--type":
+				if i+1 < len(rest) {
+					i++
+					cond.Type = rest[i]
+				}
+			case "--trait":
+				if i+1 < len(rest) {
+					i++
+					cond.Trait = rest[i]
+				}
+			case "--index":
+				if i+1 < len(rest) {
+					i++
+					index, _ = strconv.Atoi(rest[i])
+				}
+			case "--timeout":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						timeout = d
+					}
+				}
+			case "--settle":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						settle = d
+					}
 				}
 			case "--long":
 				longPress = true
@@ -736,18 +1071,56 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				pos = append(pos, rest[i])
 			}
 		}
+		if whereSpec != "" {
+			parsed, err := parseWaitCondition(whereSpec)
+			if err != nil {
+				return fail(err)
+			}
+			if cond.Text == "" {
+				cond.Text = parsed.Text
+			}
+			if cond.Label == "" {
+				cond.Label = parsed.Label
+			}
+			if cond.ID == "" {
+				cond.ID = parsed.ID
+			}
+			if cond.Type == "" {
+				cond.Type = parsed.Type
+			}
+			if cond.Trait == "" {
+				cond.Trait = parsed.Trait
+			}
+		}
+		if !hasCondition(cond) && len(pos) == 1 && !isElementRef(pos[0]) && strings.Contains(pos[0], "=") {
+			parsed, err := parseWaitCondition(pos[0])
+			if err != nil {
+				return fail(err)
+			}
+			cond = parsed
+			pos = nil
+		}
 		dev, err := resolveDevice(serial)
 		if err != nil {
 			return fail(err)
 		}
-		pt, _, err := s.resolveAndroidPoint(ctx, cli, dev, pos)
-		if err != nil {
-			return fail(err)
+		var pt image.Point
+		if hasCondition(cond) {
+			node, err := s.resolveAndroidSelector(ctx, cli, dev, cond, index, timeout)
+			if err != nil {
+				return fail(err)
+			}
+			pt = node.Bounds.Center()
+		} else {
+			pt, _, err = s.resolveAndroidPoint(ctx, cli, dev, pos)
+			if err != nil {
+				return fail(err)
+			}
 		}
 		if err := s.performAndroidTap(ctx, cli, dev, pt, longPress, doubleTap); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev, noObserve)
+		obs := postObserve(dev, noObserve, settle)
 		return emit(map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -756,9 +1129,78 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 			}
 		})
 
+	case "tap-text":
+		var serial string
+		var index int
+		var settle time.Duration
+		var forceOCR, longPress, doubleTap, noObserve bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-s", "--serial":
+				if i+1 < len(rest) {
+					i++
+					serial = rest[i]
+				}
+			case "--index":
+				if i+1 < len(rest) {
+					i++
+					index, _ = strconv.Atoi(rest[i])
+				}
+			case "--ocr":
+				forceOCR = true
+			case "--long":
+				longPress = true
+			case "--double":
+				doubleTap = true
+			case "--settle":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						settle = d
+					}
+				}
+			case "--no-observe":
+				noObserve = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		query := strings.TrimSpace(strings.Join(pos, " "))
+		if query == "" {
+			return fail(errors.New("usage: posse android tap-text <text> [--index N] [--ocr] [--long|--double] [--settle 300ms] [--no-observe]"))
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		pt, source, matchedText, err := s.resolveAndroidTapText(ctx, cli, dev, query, index, forceOCR)
+		if err != nil {
+			return fail(err)
+		}
+		if err := s.performAndroidTap(ctx, cli, dev, pt, longPress, doubleTap); err != nil {
+			return fail(err)
+		}
+		obs := postObserve(dev, noObserve, settle)
+		return emit(map[string]any{
+			"tapped":      true,
+			"x":           pt.X,
+			"y":           pt.Y,
+			"source":      source,
+			"matchedText": matchedText,
+			"observation": obs,
+		}, func() {
+			if f, ok := obs.(deviceui.FilteredObservation); ok {
+				fmt.Fprint(out, deviceui.FormatText(f))
+			} else {
+				fmt.Fprintf(out, "Tapped %q via %s at %d,%d\n", matchedText, source, pt.X, pt.Y)
+			}
+		})
+
 	case "swipe":
 		var serial string
 		ms := 300
+		var settle time.Duration
 		var noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -772,6 +1214,13 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				if i+1 < len(rest) {
 					i++
 					ms, _ = strconv.Atoi(rest[i])
+				}
+			case "--settle":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						settle = d
+					}
 				}
 			case "--no-observe":
 				noObserve = true
@@ -806,7 +1255,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err := s.performAndroidSwipe(ctx, cli, dev, x1, y1, x2, y2, ms); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev, noObserve)
+		obs := postObserve(dev, noObserve, settle)
 		return emit(map[string]any{"swiped": true, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -817,6 +1266,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 
 	case "fill":
 		var serial string
+		var settle time.Duration
 		var clearFirst, pressEnter, noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -825,6 +1275,13 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				if i+1 < len(rest) {
 					i++
 					serial = rest[i]
+				}
+			case "--settle":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						settle = d
+					}
 				}
 			case "--clear":
 				clearFirst = true
@@ -870,7 +1327,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err := s.performAndroidFill(ctx, cli, dev, target, text, clearFirst, pressEnter); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev, noObserve)
+		obs := postObserve(dev, noObserve, settle)
 		return emit(map[string]any{"filled": true, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -881,6 +1338,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 
 	case "key":
 		var serial string
+		var settle time.Duration
 		var noObserve bool
 		var pos []string
 		for i := 0; i < len(rest); i++ {
@@ -889,6 +1347,13 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				if i+1 < len(rest) {
 					i++
 					serial = rest[i]
+				}
+			case "--settle":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						settle = d
+					}
 				}
 			case "--no-observe":
 				noObserve = true
@@ -906,12 +1371,29 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err := s.performAndroidKey(ctx, cli, dev, pos[0]); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev, noObserve)
+		obs := postObserve(dev, noObserve, settle)
 		return emit(map[string]any{"key": pos[0], "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
 			} else {
 				fmt.Fprintf(out, "Sent key %s\n", pos[0])
+			}
+		})
+
+	case "unlock":
+		dev, err := resolveDevice(parseSerialFlag(rest))
+		if err != nil {
+			return fail(err)
+		}
+		res, err := dev.Unlock(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(res, func() {
+			if res.StillLocked {
+				fmt.Fprintln(out, "Screen awake, but device is still locked (PIN/pattern/biometric required)")
+			} else {
+				fmt.Fprintln(out, "Unlocked device")
 			}
 		})
 
@@ -997,6 +1479,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 
 	case "batch":
 		var serial, rawJSON string
+		var settle time.Duration
 		var noObserve bool
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
@@ -1004,6 +1487,13 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				if i+1 < len(rest) {
 					i++
 					serial = rest[i]
+				}
+			case "--settle":
+				if i+1 < len(rest) {
+					i++
+					if d, err := time.ParseDuration(rest[i]); err == nil && d > 0 {
+						settle = d
+					}
 				}
 			case "--no-observe":
 				noObserve = true
@@ -1029,6 +1519,32 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err != nil {
 			return fail(err)
 		}
+		buildStepCond := func(st androidBatchStep, includeText bool) (deviceui.Condition, error) {
+			var c deviceui.Condition
+			if st.Where != "" {
+				parsed, err := parseWaitCondition(st.Where)
+				if err != nil {
+					return c, err
+				}
+				c = parsed
+			}
+			if includeText && st.Text != "" {
+				c.Text = st.Text
+			}
+			if st.Label != "" {
+				c.Label = st.Label
+			}
+			if st.ID != "" {
+				c.ID = st.ID
+			}
+			if st.Type != "" {
+				c.Type = st.Type
+			}
+			if st.Trait != "" {
+				c.Trait = st.Trait
+			}
+			return c, nil
+		}
 		for idx, st := range steps {
 			if err := ctx.Err(); err != nil {
 				return fail(err)
@@ -1036,7 +1552,17 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 			switch strings.ToLower(st.Action) {
 			case "tap":
 				var pt image.Point
-				if st.Ref != "" {
+				cond, cerr := buildStepCond(st, true)
+				if cerr != nil {
+					return fail(fmt.Errorf("step %d (tap): %w", idx, cerr))
+				}
+				if hasCondition(cond) {
+					node, err := s.resolveAndroidSelector(ctx, cli, dev, cond, st.Index, time.Duration(st.TimeoutMs)*time.Millisecond)
+					if err != nil {
+						return fail(fmt.Errorf("step %d (tap): %w", idx, err))
+					}
+					pt = node.Bounds.Center()
+				} else if st.Ref != "" {
 					node, _, err := s.snapshotStore(dev.Serial).ResolveRef(st.Ref, 0)
 					if err != nil {
 						return fail(fmt.Errorf("step %d (%s): %w", idx, st.Action, err))
@@ -1047,6 +1573,18 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				}
 				if err := s.performAndroidTap(ctx, cli, dev, pt, st.Long, st.Double); err != nil {
 					return fail(fmt.Errorf("step %d (tap): %w", idx, err))
+				}
+			case "tap-text", "tap_text":
+				q := strings.TrimSpace(st.Query)
+				if q == "" {
+					q = strings.TrimSpace(st.Text)
+				}
+				pt, _, _, err := s.resolveAndroidTapText(ctx, cli, dev, q, st.Index, st.OCR)
+				if err != nil {
+					return fail(fmt.Errorf("step %d (tap-text): %w", idx, err))
+				}
+				if err := s.performAndroidTap(ctx, cli, dev, pt, st.Long, st.Double); err != nil {
+					return fail(fmt.Errorf("step %d (tap-text): %w", idx, err))
 				}
 			case "swipe":
 				x1, y1, x2, y2 := st.X1, st.Y1, st.X2, st.Y2
@@ -1063,7 +1601,18 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				}
 			case "fill":
 				var target *image.Point
-				if st.Ref != "" {
+				cond, cerr := buildStepCond(st, false)
+				if cerr != nil {
+					return fail(fmt.Errorf("step %d (fill): %w", idx, cerr))
+				}
+				if hasCondition(cond) {
+					node, err := s.resolveAndroidSelector(ctx, cli, dev, cond, st.Index, time.Duration(st.TimeoutMs)*time.Millisecond)
+					if err != nil {
+						return fail(fmt.Errorf("step %d (fill): %w", idx, err))
+					}
+					pt := node.Bounds.Center()
+					target = &pt
+				} else if st.Ref != "" {
 					node, _, err := s.snapshotStore(dev.Serial).ResolveRef(st.Ref, 0)
 					if err != nil {
 						return fail(fmt.Errorf("step %d (fill): %w", idx, err))
@@ -1132,11 +1681,16 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 			default:
 				return fail(fmt.Errorf("step %d: unknown action %q", idx, st.Action))
 			}
+			if st.SettleMs > 0 {
+				if err := sleepCtx(ctx, min(time.Duration(st.SettleMs)*time.Millisecond, 5*time.Second)); err != nil {
+					return fail(err)
+				}
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
-		obs := postObserve(dev, noObserve)
+		obs := postObserve(dev, noObserve, settle)
 		return emit(map[string]any{"steps": len(steps), "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
 				fmt.Fprint(out, deviceui.FormatText(f))
@@ -1198,18 +1752,33 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		})
 
 	case "launch":
-		serial, pos := splitSerialFlag(rest)
+		var serial string
+		var noWait bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-s", "--serial":
+				if i+1 < len(rest) {
+					i++
+					serial = rest[i]
+				}
+			case "--no-wait":
+				noWait = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
 		if len(pos) == 0 {
-			return fail(errors.New("usage: posse android launch <pkg|pkg/activity> [-s SERIAL]"))
+			return fail(errors.New("usage: posse android launch [--no-wait] <pkg|pkg/activity> [-s SERIAL]"))
 		}
 		dev, err := resolveDevice(serial)
 		if err != nil {
 			return fail(err)
 		}
-		if err := dev.LaunchTarget(ctx, pos[0]); err != nil {
+		if err := dev.LaunchTargetWithOptions(ctx, pos[0], noWait); err != nil {
 			return fail(err)
 		}
-		return emit(map[string]bool{"launched": true}, func() {
+		return emit(map[string]any{"launched": true, "noWait": noWait}, func() {
 			fmt.Fprintf(out, "Launched %s\n", pos[0])
 		})
 
@@ -1331,6 +1900,19 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 			fmt.Fprintf(out, "%s %s (Android %s, SDK %s, %s)\nScreen: %dx%d  Battery: %d%% (%s)\n",
 				info.Manufacturer, info.Model, info.OSVersion, info.SDKVersion, info.ABI,
 				info.ScreenWidth, info.ScreenHeight, info.BatteryLevel, info.BatteryStatus)
+			var qa []string
+			if info.ScreenOn != nil {
+				qa = append(qa, fmt.Sprintf("ScreenOn: %t", *info.ScreenOn))
+			}
+			if info.Locked != nil {
+				qa = append(qa, fmt.Sprintf("Locked: %t", *info.Locked))
+			}
+			if info.DarkMode != nil {
+				qa = append(qa, fmt.Sprintf("DarkMode: %t", *info.DarkMode))
+			}
+			if len(qa) > 0 {
+				fmt.Fprintln(out, strings.Join(qa, "  "))
+			}
 		})
 
 	case "network":
@@ -1345,6 +1927,19 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		return emit(netInfo, func() {
 			fmt.Fprintf(out, "SSID: %s  IPv4: %s  Proxy: %s:%s  Airplane: %t\n",
 				netInfo.SSID, netInfo.IPv4, netInfo.ProxyHost, netInfo.ProxyPort, netInfo.Airplane)
+			var cell []string
+			if netInfo.CellularData != nil {
+				cell = append(cell, fmt.Sprintf("CellularData: %t", *netInfo.CellularData))
+			}
+			if netInfo.SIMState != "" {
+				cell = append(cell, fmt.Sprintf("SIM: %s", netInfo.SIMState))
+			}
+			if netInfo.Operator != "" {
+				cell = append(cell, fmt.Sprintf("Operator: %s", netInfo.Operator))
+			}
+			if len(cell) > 0 {
+				fmt.Fprintln(out, strings.Join(cell, "  "))
+			}
 		})
 
 	case "crashes":
@@ -1447,14 +2042,100 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 			fmt.Fprintf(out, "Moved %s -> %s\n", pos[0], pos[1])
 		})
 
-	case "find":
-		serial, pos := splitSerialFlag(rest)
-		if len(pos) < 2 {
-			return fail(errors.New("usage: posse android find <remote-root> <query> [-s SERIAL]"))
+	case "ls":
+		var serial string
+		var longFmt bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-s", "--serial":
+				if i+1 < len(rest) {
+					i++
+					serial = rest[i]
+				}
+			case "-l", "--long":
+				longFmt = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse android ls [-l] <remote-dir> [-s SERIAL]"))
 		}
 		dev, err := resolveDevice(serial)
 		if err != nil {
 			return fail(err)
+		}
+		entries, err := dev.FilesRich(ctx, pos[0])
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"dir": pos[0], "entries": entries}, func() {
+			for _, e := range entries {
+				if longFmt {
+					kind := "f"
+					if e.Directory {
+						kind = "d"
+					}
+					ts := "-"
+					if e.ModTime > 0 {
+						ts = time.Unix(e.ModTime, 0).Format("2006-01-02 15:04:05")
+					}
+					fmt.Fprintf(out, "%s\t%d\t%s\t%s\n", kind, e.Size, ts, e.Name)
+				} else if e.Directory {
+					fmt.Fprintf(out, "%s/\n", e.Name)
+				} else {
+					fmt.Fprintln(out, e.Name)
+				}
+			}
+		})
+
+	case "find":
+		var serial string
+		var longFmt bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-s", "--serial":
+				if i+1 < len(rest) {
+					i++
+					serial = rest[i]
+				}
+			case "-l", "--long":
+				longFmt = true
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		if len(pos) < 2 {
+			return fail(errors.New("usage: posse android find [-l] <remote-root> <query> [-s SERIAL]"))
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		if longFmt {
+			entries, err := dev.FindFilesRich(ctx, pos[0], pos[1])
+			if err != nil {
+				return fail(err)
+			}
+			paths := make([]string, 0, len(entries))
+			for _, e := range entries {
+				paths = append(paths, e.Path)
+			}
+			return emit(map[string]any{"paths": paths, "entries": entries}, func() {
+				for _, e := range entries {
+					kind := "f"
+					if e.Directory {
+						kind = "d"
+					}
+					ts := "-"
+					if e.ModTime > 0 {
+						ts = time.Unix(e.ModTime, 0).Format("2006-01-02 15:04:05")
+					}
+					fmt.Fprintf(out, "%s\t%d\t%s\t%s\n", kind, e.Size, ts, e.Path)
+				}
+			})
 		}
 		matches, err := dev.FindFiles(ctx, pos[0], pos[1])
 		if err != nil {
@@ -1467,20 +2148,68 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		})
 
 	case "read":
-		serial, pos := splitSerialFlag(rest)
+		var serial, grepPat string
+		var tailLines, maxBytes int
+		var useRegex bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-s", "--serial":
+				if i+1 < len(rest) {
+					i++
+					serial = rest[i]
+				}
+			case "--tail", "-n":
+				if i+1 < len(rest) {
+					i++
+					tailLines, _ = strconv.Atoi(rest[i])
+				}
+			case "--grep":
+				if i+1 < len(rest) {
+					i++
+					grepPat = rest[i]
+				}
+			case "--regex", "-E":
+				useRegex = true
+			case "--max-bytes":
+				if i+1 < len(rest) {
+					i++
+					maxBytes, _ = strconv.Atoi(rest[i])
+				}
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
 		if len(pos) == 0 {
-			return fail(errors.New("usage: posse android read <remote-file> [-s SERIAL]"))
+			return fail(errors.New("usage: posse android read <remote-file> [--tail N] [--grep PAT] [--regex] [--max-bytes N] [-s SERIAL]"))
 		}
 		dev, err := resolveDevice(serial)
 		if err != nil {
 			return fail(err)
 		}
-		data, err := dev.ReadFileHead(ctx, pos[0], 64*1024)
+		res, err := dev.ReadFile(ctx, pos[0], androiddevice.ReadFileOptions{
+			TailLines: tailLines,
+			Grep:      grepPat,
+			Regex:     useRegex,
+			MaxBytes:  maxBytes,
+		})
 		if err != nil {
 			return fail(err)
 		}
-		return emit(map[string]string{"content": string(data)}, func() {
-			_, _ = out.Write(data)
+		return emit(map[string]any{
+			"content":    string(res.Content),
+			"shownBytes": res.ShownBytes,
+			"totalBytes": res.TotalBytes,
+			"truncated":  res.Truncated,
+		}, func() {
+			_, _ = out.Write(res.Content)
+			if res.Truncated {
+				if res.TotalBytes >= 0 {
+					fmt.Fprintf(errOut, "\n[truncated: showing %d of %d bytes — use --tail N, --grep <pat>, or --max-bytes N]\n", res.ShownBytes, res.TotalBytes)
+				} else {
+					fmt.Fprintf(errOut, "\n[truncated: showing %d bytes — use --tail N, --grep <pat>, or --max-bytes N]\n", res.ShownBytes)
+				}
+			}
 		})
 
 	case "rotate":
@@ -1501,6 +2230,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 
 	case "throttle":
 		var serial, preset, upstream string
+		var bypass []string
 		var downKBps, upKBps, latencyMs, jitterMs, dropPct int
 		var offline, hasCustom bool
 		for i := 0; i < len(rest); i++ {
@@ -1548,6 +2278,14 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 						hasCustom = true
 					}
 				}
+			case "--bypass":
+				if i+1 < len(rest) {
+					i++
+					if strings.TrimSpace(rest[i]) != "" {
+						bypass = append(bypass, rest[i])
+						hasCustom = true
+					}
+				}
 			case "--offline":
 				offline = true
 				hasCustom = true
@@ -1564,15 +2302,19 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if s.throttle == nil {
 			return fail(errors.New("network throttle unavailable"))
 		}
-		if !hasCustom && upstream == "" && (preset == "" || preset == "status") {
+		if !hasCustom && upstream == "" && len(bypass) == 0 && (preset == "" || preset == "status") {
 			st := s.throttle.Status(dev.Serial)
 			return emit(st, func() {
 				if !st.Active {
 					fmt.Fprintln(out, "Throttle: off")
 					return
 				}
-				fmt.Fprintf(out, "Throttle: %s (down=%d KB/s up=%d KB/s latency=%dms jitter=%dms drop=%d%% offline=%v conns=%d)\n",
-					st.Preset, st.DownKBps, st.UpKBps, st.LatencyMs, st.JitterMs, st.DropPct, st.Offline, st.ActiveConns)
+				extra := ""
+				if len(st.Bypass) > 0 {
+					extra = " bypass=" + strings.Join(st.Bypass, ",")
+				}
+				fmt.Fprintf(out, "Throttle: %s (down=%d KB/s up=%d KB/s latency=%dms jitter=%dms drop=%d%% offline=%v conns=%d%s)\n",
+					st.Preset, st.DownKBps, st.UpKBps, st.LatencyMs, st.JitterMs, st.DropPct, st.Offline, st.ActiveConns, extra)
 			})
 		}
 		if preset == "" && hasCustom {
@@ -1591,6 +2333,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 			DropPct:   dropPct,
 			Offline:   offline,
 			Upstream:  upstream,
+			Bypass:    bypass,
 		}, true)
 		if err != nil {
 			return fail(err)
@@ -1603,8 +2346,13 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 				fmt.Fprintln(out, "Throttle disabled; restored device proxy")
 				return
 			}
-			fmt.Fprintf(out, "Throttle active: %s (down=%d KB/s up=%d KB/s latency=%dms jitter=%dms drop=%d%%)\n",
-				st.Preset, st.DownKBps, st.UpKBps, st.LatencyMs, st.JitterMs, st.DropPct)
+			extra := ""
+			if len(st.Bypass) > 0 {
+				extra = " bypass=" + strings.Join(st.Bypass, ",")
+			}
+			fmt.Fprintf(out, "Throttle active: %s (down=%d KB/s up=%d KB/s latency=%dms jitter=%dms drop=%d%%%s)\n",
+				st.Preset, st.DownKBps, st.UpKBps, st.LatencyMs, st.JitterMs, st.DropPct, extra)
+			fmt.Fprintln(out, "Note: uses Android global http_proxy; anti-proxy SDKs (e.g. one-tap auth 600005) may still reject while throttle is active.")
 		})
 
 	default:

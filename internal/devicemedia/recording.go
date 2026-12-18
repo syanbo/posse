@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -20,15 +21,26 @@ type movieWriter interface {
 }
 
 type recording struct {
-	video    chan frame
-	sound    chan sample
-	done     chan struct{}
-	hasAudio bool
-	end      time.Time
-	err      error
+	video       chan frame
+	sound       chan sample
+	overlayWake chan struct{}
+	done        chan struct{}
+	hasAudio    bool
+	end         time.Time
+	err         error
 }
 
-func newRecording(path string, first frame, sound bool) (*recording, error) {
+func (r *recording) wakeOverlay() {
+	if r == nil || r.overlayWake == nil {
+		return
+	}
+	select {
+	case r.overlayWake <- struct{}{}:
+	default:
+	}
+}
+
+func newRecording(path string, first frame, sound bool, getOverlay func(time.Time) overlaySnapshot) (*recording, error) {
 	if path == "" || first.pixels == nil {
 		return nil, errors.New("invalid device recording destination or first frame")
 	}
@@ -43,20 +55,55 @@ func newRecording(path string, first frame, sound bool) (*recording, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &recording{video: make(chan frame, 2), sound: make(chan sample, 128), done: make(chan struct{}), hasAudio: sound}
+	r := &recording{
+		video:       make(chan frame, 2),
+		sound:       make(chan sample, 128),
+		overlayWake: make(chan struct{}, 1),
+		done:        make(chan struct{}),
+		hasAudio:    sound,
+	}
 	ready := make(chan error, 1)
 	go func() {
 		defer close(r.done)
 		defer os.RemoveAll(dir)
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		stage := filepath.Join(dir, "capture.mov")
+		ext := ".mov"
+		if strings.EqualFold(filepath.Ext(path), ".mp4") {
+			ext = ".mp4"
+		}
+		stage := filepath.Join(dir, "capture"+ext)
 		begin := time.Now()
 		size := first.pixels.Bounds().Size()
+		contentRect := image.Rect(0, 0, size.X, size.Y)
+		var compCanvas *image.RGBA
+		renderOverlay := func(src *image.RGBA, rect image.Rectangle, now time.Time) (*image.RGBA, time.Duration) {
+			if getOverlay == nil || src == nil {
+				return src, 0
+			}
+			snap := getOverlay(now)
+			if !snap.visible {
+				return src, snap.nextWake
+			}
+			if compCanvas == nil {
+				compCanvas = image.NewRGBA(image.Rect(0, 0, size.X, size.Y))
+			}
+			if src.Bounds() == compCanvas.Bounds() && src.Stride == compCanvas.Stride {
+				copy(compCanvas.Pix, src.Pix)
+			} else {
+				draw.Draw(compCanvas, compCanvas.Bounds(), src, src.Bounds().Min, draw.Src)
+			}
+			snap.draw(compCanvas, rect)
+			return compCanvas, snap.nextWake
+		}
+
 		writer, err := openMovie(stage, size, sound)
+		var nextWake time.Duration
 		if err == nil {
 			defer writer.close()
-			err = writer.video(first.pixels, 0)
+			var firstOut *image.RGBA
+			firstOut, nextWake = renderOverlay(first.pixels, contentRect, begin)
+			err = writer.video(firstOut, 0)
 		}
 		ready <- err
 		if err != nil {
@@ -77,11 +124,46 @@ func newRecording(path string, first frame, sound bool) (*recording, error) {
 		v, a := r.video, r.sound
 		lastFrame := first.pixels
 		var lastVideo, lastAudio int64 = 0, -1
+		var animTimer *time.Timer
+		var animCh <-chan time.Time
+		stopAnim := func() {
+			if animTimer != nil {
+				animTimer.Stop()
+				animTimer = nil
+			}
+			animCh = nil
+		}
+		defer stopAnim()
+		armAnim := func(d time.Duration) {
+			if d <= 0 || v == nil {
+				stopAnim()
+				return
+			}
+			if animTimer == nil {
+				animTimer = time.NewTimer(d)
+			} else {
+				if !animTimer.Stop() {
+					select {
+					case <-animTimer.C:
+					default:
+					}
+				}
+				animTimer.Reset(d)
+			}
+			animCh = animTimer.C
+		}
+		armAnim(nextWake)
+		var ovWake <-chan struct{} = r.overlayWake
+		if getOverlay == nil {
+			ovWake = nil
+		}
 		for v != nil || a != nil {
 			select {
 			case f, ok := <-v:
 				if !ok {
 					v = nil
+					ovWake = nil
+					stopAnim()
 					continue
 				}
 				t := max(lastVideo+1, stamp(f.pts, f.at))
@@ -90,12 +172,31 @@ func newRecording(path string, first frame, sound bool) (*recording, error) {
 					if canvas == nil {
 						canvas = image.NewRGBA(image.Rectangle{Max: size})
 					}
-					fitFrame(canvas, pixels)
+					contentRect = fitFrame(canvas, pixels)
 					pixels = canvas
+				} else {
+					contentRect = image.Rect(0, 0, size.X, size.Y)
 				}
-				r.err = writer.video(pixels, t)
+				outPixels, wake := renderOverlay(pixels, contentRect, f.at)
+				r.err = writer.video(outPixels, t)
 				lastFrame = pixels
 				lastVideo = t
+				armAnim(wake)
+			case <-ovWake:
+				now := time.Now()
+				t := max(lastVideo+1, now.Sub(begin).Microseconds())
+				outPixels, wake := renderOverlay(lastFrame, contentRect, now)
+				r.err = writer.video(outPixels, t)
+				lastVideo = t
+				armAnim(wake)
+			case <-animCh:
+				animCh = nil
+				now := time.Now()
+				t := max(lastVideo+1, now.Sub(begin).Microseconds())
+				outPixels, wake := renderOverlay(lastFrame, contentRect, now)
+				r.err = writer.video(outPixels, t)
+				lastVideo = t
+				armAnim(wake)
 			case p, ok := <-a:
 				if !ok {
 					a = nil
@@ -110,7 +211,8 @@ func newRecording(path string, first frame, sound bool) (*recording, error) {
 			}
 		}
 		duration := max(r.end.Sub(begin).Microseconds(), lastVideo+1, lastAudio, int64(1000))
-		if r.err = writer.finish(lastFrame, duration); r.err == nil {
+		finalOut, _ := renderOverlay(lastFrame, contentRect, r.end)
+		if r.err = writer.finish(finalOut, duration); r.err == nil {
 			r.err = installMovie(stage, path, old)
 		}
 	}()
@@ -136,7 +238,11 @@ func installMovie(stage, path string, before os.FileInfo) error {
 		}
 	}
 	// 一段录制可能很长。目标在保存框关闭后被别的软件占用或改写时，两份都保留。
-	file, err := os.CreateTemp(filepath.Dir(path), "device-recording-*.mov")
+	ext := filepath.Ext(stage)
+	if ext == "" {
+		ext = ".mov"
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), "device-recording-*"+ext)
 	if err != nil {
 		return err
 	}
@@ -151,7 +257,7 @@ func installMovie(stage, path string, before os.FileInfo) error {
 	return fmt.Errorf("device recording target changed; recording saved to %s", alt)
 }
 
-func fitFrame(dst, src *image.RGBA) {
+func fitFrame(dst, src *image.RGBA) image.Rectangle {
 	clear(dst.Pix)
 	to, from := dst.Bounds().Size(), src.Bounds().Size()
 	w, h := to.X, to.X*from.Y/from.X
@@ -159,5 +265,7 @@ func fitFrame(dst, src *image.RGBA) {
 		w, h = to.Y*from.X/from.Y, to.Y
 	}
 	x, y := (to.X-w)/2, (to.Y-h)/2
-	draw.ApproxBiLinear.Scale(dst, image.Rect(x, y, x+w, y+h), src, src.Bounds(), draw.Src, nil)
+	rect := image.Rect(x, y, x+w, y+h)
+	draw.ApproxBiLinear.Scale(dst, rect, src, src.Bounds(), draw.Src, nil)
+	return rect
 }

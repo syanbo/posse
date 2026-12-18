@@ -24,7 +24,7 @@ type VolumeState struct {
 	Max     int `json:"max"`
 }
 
-// DeviceDetails 描述设备基础硬件、系统与电量信息。
+// DeviceDetails 描述设备基础硬件、系统、电量与 QA 诊断状态。
 type DeviceDetails struct {
 	Serial         string `json:"serial"`
 	HardwareSerial string `json:"hardwareSerial,omitempty"`
@@ -38,15 +38,44 @@ type DeviceDetails struct {
 	ScreenHeight   int    `json:"screenHeight,omitempty"`
 	BatteryLevel   int    `json:"batteryLevel,omitempty"`
 	BatteryStatus  string `json:"batteryStatus,omitempty"`
+	ScreenOn       *bool  `json:"screenOn,omitempty"`
+	Locked         *bool  `json:"locked,omitempty"`
+	DarkMode       *bool  `json:"darkMode,omitempty"`
 }
 
-// NetworkInfo 描述设备当前无线网络和代理摘要。
+// NetworkInfo 描述设备当前无线网络、蜂窝/SIM 与代理摘要。
 type NetworkInfo struct {
-	SSID      string `json:"ssid,omitempty"`
-	IPv4      string `json:"ipv4,omitempty"`
-	ProxyHost string `json:"proxyHost,omitempty"`
-	ProxyPort string `json:"proxyPort,omitempty"`
-	Airplane  bool   `json:"airplane,omitempty"`
+	SSID         string `json:"ssid,omitempty"`
+	IPv4         string `json:"ipv4,omitempty"`
+	ProxyHost    string `json:"proxyHost,omitempty"`
+	ProxyPort    string `json:"proxyPort,omitempty"`
+	Airplane     bool   `json:"airplane,omitempty"`
+	CellularData *bool  `json:"cellularData,omitempty"`
+	SIMState     string `json:"simState,omitempty"`
+	Operator     string `json:"operator,omitempty"`
+}
+
+// ReadFileOptions 配置设备端文件读取过滤与截断上限。
+type ReadFileOptions struct {
+	TailLines int
+	Grep      string
+	Regex     bool
+	MaxBytes  int
+}
+
+// ReadFileResult 描述设备文件读取结果与截断元数据。
+type ReadFileResult struct {
+	Content    []byte `json:"-"`
+	TotalBytes int64  `json:"totalBytes"`
+	ShownBytes int    `json:"shownBytes"`
+	Truncated  bool   `json:"truncated"`
+}
+
+// UnlockResult 描述亮屏与滑动解锁操作的结果。
+type UnlockResult struct {
+	WokeScreen  bool `json:"wokeScreen"`
+	SwipedUp    bool `json:"swipedUp"`
+	StillLocked bool `json:"stillLocked"`
 }
 
 // FileEntryRich 包含完整元数据（大小与修改时间）的设备文件项。
@@ -189,10 +218,183 @@ func (d Device) Details(ctx context.Context) (DeviceDetails, error) {
 			}
 		}
 	}
+	if pwr, err := d.DisplayPower(ctx); err == nil && pwr != DisplayUnknown {
+		on := pwr == DisplayOn
+		info.ScreenOn = &on
+	}
+	if locked, known, err := d.KeyguardLocked(ctx); err == nil && known {
+		info.Locked = &locked
+	}
+	if dark, known, err := d.DarkMode(ctx); err == nil && known {
+		info.DarkMode = &dark
+	}
 	return info, nil
 }
 
-// NetworkStatus 读取设备当前 Wi-Fi SSID、IPv4 地址、飞行模式及 Wi-Fi 代理状态。
+// KeyguardLocked 检测当前设备是否停留在锁屏界面。
+func (d Device) KeyguardLocked(ctx context.Context) (bool, bool, error) {
+	if out, err := d.run(ctx, "shell", "dumpsys", "window", "policy"); err == nil {
+		if locked, known := parseKeyguardLocked(out); known {
+			return locked, true, nil
+		}
+	} else if ctx.Err() != nil {
+		return false, false, ctx.Err()
+	}
+	if out, err := d.run(ctx, "shell", "dumpsys", "window"); err == nil {
+		if locked, known := parseKeyguardLocked(out); known {
+			return locked, true, nil
+		}
+	} else if ctx.Err() != nil {
+		return false, false, ctx.Err()
+	}
+	return false, false, nil
+}
+
+func parseKeyguardLocked(out string) (bool, bool) {
+	inDelegate := false
+	inMonitor := false
+	for _, line := range strings.Split(out, "\n") {
+		s := strings.TrimSpace(line)
+		for _, key := range []string{"isKeyguardLocked=", "mShowingLockscreen=", "mDreamingLockscreen="} {
+			if idx := strings.Index(s, key); idx >= 0 {
+				val := strings.ToLower(strings.TrimSpace(s[idx+len(key):]))
+				if cut := strings.IndexAny(val, " \t\r,;"); cut >= 0 {
+					val = val[:cut]
+				}
+				if val == "true" {
+					return true, true
+				}
+				if val == "false" {
+					return false, true
+				}
+			}
+		}
+		if strings.HasPrefix(s, "KeyguardServiceDelegate") {
+			inDelegate, inMonitor = true, false
+			continue
+		}
+		if strings.HasPrefix(s, "KeyguardStateMonitor") {
+			inMonitor = true
+			continue
+		}
+		if inMonitor {
+			if v, ok := strings.CutPrefix(s, "mIsShowing="); ok {
+				v = strings.ToLower(strings.TrimSpace(v))
+				if v == "true" {
+					return true, true
+				}
+				if v == "false" {
+					return false, true
+				}
+			}
+		}
+		if inDelegate {
+			if v, ok := strings.CutPrefix(s, "showing="); ok {
+				v = strings.ToLower(strings.TrimSpace(v))
+				if v == "true" {
+					return true, true
+				}
+				if v == "false" {
+					return false, true
+				}
+			}
+		}
+	}
+	return false, false
+}
+
+// DarkMode 检测系统是否处于深色模式。
+func (d Device) DarkMode(ctx context.Context) (bool, bool, error) {
+	if out, err := d.run(ctx, "shell", "cmd", "uimode", "night"); err == nil {
+		if dark, known := parseDarkMode(out); known {
+			return dark, true, nil
+		}
+	} else if ctx.Err() != nil {
+		return false, false, ctx.Err()
+	}
+	if out, err := d.run(ctx, "shell", "settings", "get", "secure", "ui_night_mode"); err == nil {
+		switch strings.TrimSpace(out) {
+		case "2":
+			return true, true, nil
+		case "1":
+			return false, true, nil
+		}
+	} else if ctx.Err() != nil {
+		return false, false, ctx.Err()
+	}
+	return false, false, nil
+}
+
+func parseDarkMode(out string) (bool, bool) {
+	lower := strings.ToLower(out)
+	if strings.Contains(lower, "night mode: yes") {
+		return true, true
+	}
+	if strings.Contains(lower, "night mode: no") {
+		return false, true
+	}
+	return false, false
+}
+
+// Unlock 亮屏并划开无密码锁屏（含华为/HarmonyOS 电源键亮屏兜底）。
+func (d Device) Unlock(ctx context.Context) (UnlockResult, error) {
+	var res UnlockResult
+	pwr, _ := d.DisplayPower(ctx)
+	if pwr == DisplayOff || pwr == DisplayUnknown {
+		if _, err := d.run(ctx, "shell", "input", "keyevent", "224"); err != nil {
+			return res, err
+		}
+		res.WokeScreen = true
+		if err := sleepContext(ctx, 180*time.Millisecond); err != nil {
+			return res, err
+		}
+		if p2, err := d.DisplayPower(ctx); err == nil && p2 == DisplayOff {
+			_, _ = d.run(ctx, "shell", "input", "keyevent", "26")
+			if err := sleepContext(ctx, 220*time.Millisecond); err != nil {
+				return res, err
+			}
+		}
+	}
+	locked, known, _ := d.KeyguardLocked(ctx)
+	if locked || (!known && res.WokeScreen) {
+		// 先尝试 wm dismiss-keyguard，再补一记标准上划手势兼容定制锁屏。
+		_, _ = d.run(ctx, "shell", "wm", "dismiss-keyguard")
+		w, h, err := d.DisplaySize(ctx)
+		if err != nil || w <= 0 || h <= 0 {
+			w, h = 1080, 2400
+		}
+		x := w / 2
+		y1 := h * 82 / 100
+		y2 := h * 22 / 100
+		if _, err := d.run(ctx, "shell", "input", "swipe", strconv.Itoa(x), strconv.Itoa(y1), strconv.Itoa(x), strconv.Itoa(y2), "280"); err != nil {
+			return res, err
+		}
+		res.SwipedUp = true
+		if err := sleepContext(ctx, 350*time.Millisecond); err != nil {
+			return res, err
+		}
+	}
+	if after, knownAfter, _ := d.KeyguardLocked(ctx); knownAfter {
+		res.StillLocked = after
+	}
+	return res, nil
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// NetworkStatus 读取设备当前 Wi-Fi SSID、IPv4 地址、飞行模式、蜂窝/SIM 与代理状态。
 func (d Device) NetworkStatus(ctx context.Context) (NetworkInfo, error) {
 	info := NetworkInfo{}
 	if wp, err := d.Proxy(ctx); err == nil {
@@ -208,8 +410,35 @@ func (d Device) NetworkStatus(ctx context.Context) (NetworkInfo, error) {
 			}
 		}
 	}
-	if out, err := d.run(ctx, "shell", "settings", "get", "global", "airplane_mode_on"); err == nil {
-		info.Airplane = strings.TrimSpace(out) == "1"
+	const netScript = `printf 'air=%s\ncell=%s\nsim=%s\nop=%s\n' "$(settings get global airplane_mode_on 2>/dev/null)" "$(settings get global mobile_data 2>/dev/null)" "$(getprop gsm.sim.state 2>/dev/null)" "$(getprop gsm.operator.alpha 2>/dev/null)"`
+	if out, err := d.run(ctx, "shell", "sh", "-c", quote(netScript)); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if !ok {
+				continue
+			}
+			v = strings.TrimSpace(v)
+			switch k {
+			case "air":
+				info.Airplane = v == "1"
+			case "cell":
+				if v == "1" {
+					on := true
+					info.CellularData = &on
+				} else if v == "0" {
+					off := false
+					info.CellularData = &off
+				}
+			case "sim":
+				if v != "" && !strings.EqualFold(v, "null") {
+					info.SIMState = v
+				}
+			case "op":
+				if v != "" && !strings.EqualFold(v, "null") {
+					info.Operator = v
+				}
+			}
+		}
 	}
 	return info, nil
 }
@@ -391,19 +620,129 @@ func (d Device) CopyPath(ctx context.Context, src, dst string) error {
 	}
 }
 
+// ReadFile 读取设备文本文件，支持设备端 grep / tail 过滤并返回精确的总字节数与截断标记。
+func (d Device) ReadFile(ctx context.Context, remote string, opts ReadFileOptions) (ReadFileResult, error) {
+	if !validPath(remote) || remote == "/" {
+		return ReadFileResult{}, errors.New("invalid Android file path")
+	}
+	if strings.ContainsAny(opts.Grep, "\x00\n\r") {
+		return ReadFileResult{}, errors.New("invalid grep pattern")
+	}
+	maxBytes := opts.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = 64 * 1024
+	}
+	if maxBytes > 1024*1024 {
+		maxBytes = 1024 * 1024
+	}
+	limitPlusOne := strconv.Itoa(maxBytes + 1)
+	tailN := opts.TailLines
+	if tailN < 0 {
+		tailN = 0
+	}
+
+	var (
+		out string
+		err error
+	)
+	const sizePrefix = `[ -f "$1" ] && [ -r "$1" ] || exit 1; sz=$(stat -c '%s' "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null || echo -1); printf '%s\n' "$sz"; `
+	switch {
+	case opts.Grep == "" && tailN == 0:
+		script := sizePrefix + `head -c "$2" -- "$1"`
+		out, err = d.run(ctx, "shell", "sh", "-c", quote(script), "_", quote(remote), strconv.Itoa(maxBytes))
+	case opts.Grep == "" && tailN > 0:
+		script := sizePrefix + `tail -n "$2" -- "$1" | tail -c "$3"`
+		out, err = d.run(ctx, "shell", "sh", "-c", quote(script), "_", quote(remote), strconv.Itoa(tailN), limitPlusOne)
+	case opts.Grep != "" && tailN > 0:
+		flag := "-F"
+		validate := ""
+		if opts.Regex {
+			flag = "-E"
+			// 先校验正则语法，保留 grep 退出码 2 错误而不与“零匹配(退出码 1)”混淆。
+			validate = `grep -E -- "$2" /dev/null >/dev/null 2>&1; rc=$?; [ "$rc" -le 1 ] || exit "$rc"; `
+		}
+		script := sizePrefix + validate + `(grep ` + flag + ` -- "$2" "$1" 2>/dev/null || true) | tail -n "$3" | tail -c "$4"`
+		out, err = d.run(ctx, "shell", "sh", "-c", quote(script), "_", quote(remote), quote(opts.Grep), strconv.Itoa(tailN), limitPlusOne)
+	default: // opts.Grep != "" && tailN == 0
+		flag := "-F"
+		validate := ""
+		if opts.Regex {
+			flag = "-E"
+			validate = `grep -E -- "$2" /dev/null >/dev/null 2>&1; rc=$?; [ "$rc" -le 1 ] || exit "$rc"; `
+		}
+		script := sizePrefix + validate + `(grep ` + flag + ` -- "$2" "$1" 2>/dev/null || true) | head -c "$3"`
+		out, err = d.run(ctx, "shell", "sh", "-c", quote(script), "_", quote(remote), quote(opts.Grep), limitPlusOne)
+	}
+	if err != nil {
+		return ReadFileResult{}, err
+	}
+	sizeLine, body, ok := strings.Cut(out, "\n")
+	totalBytes := int64(-1)
+	if ok {
+		if n, perr := strconv.ParseInt(strings.TrimSpace(sizeLine), 10, 64); perr == nil {
+			totalBytes = n
+		}
+	} else {
+		body = out
+	}
+	data := []byte(body)
+	truncated := false
+	if opts.Grep == "" && tailN == 0 {
+		if totalBytes >= 0 {
+			truncated = int64(len(data)) < totalBytes
+		} else if len(data) >= maxBytes {
+			truncated = true
+		}
+		if truncated {
+			data = trimTrailingPartialUTF8(data)
+		}
+	} else if len(data) > maxBytes {
+		truncated = true
+		if tailN > 0 {
+			// tail 模式保留最新的 maxBytes 字节，并跳过切在多字节 UTF-8 中间的续字节。
+			data = trimLeadingPartialUTF8(data[len(data)-maxBytes:])
+		} else {
+			data = trimTrailingPartialUTF8(data[:maxBytes])
+		}
+	}
+	return ReadFileResult{
+		Content:    data,
+		TotalBytes: totalBytes,
+		ShownBytes: len(data),
+		Truncated:  truncated,
+	}, nil
+}
+
+func trimLeadingPartialUTF8(b []byte) []byte {
+	for len(b) > 0 && !utf8.RuneStart(b[0]) {
+		b = b[1:]
+	}
+	return b
+}
+
+func trimTrailingPartialUTF8(b []byte) []byte {
+	// 末尾最多 3 字节可能属于被截断的多字节 UTF-8 字符。
+	for n := 1; n <= 3 && n <= len(b); n++ {
+		if utf8.RuneStart(b[len(b)-n]) {
+			if r, sz := utf8.DecodeRune(b[len(b)-n:]); r == utf8.RuneError && sz == 1 {
+				return b[:len(b)-n]
+			}
+			break
+		}
+	}
+	return b
+}
+
 // ReadFileHead 读取设备文本文件开头片段（上限 256 KiB），用于诊断/预览。
 func (d Device) ReadFileHead(ctx context.Context, remote string, maxBytes int) ([]byte, error) {
-	if !validPath(remote) || remote == "/" {
-		return nil, errors.New("invalid Android file path")
-	}
 	if maxBytes <= 0 || maxBytes > 256*1024 {
 		maxBytes = 64 * 1024
 	}
-	out, err := d.run(ctx, "shell", "head", "-c", strconv.Itoa(maxBytes), quote(remote))
+	res, err := d.ReadFile(ctx, remote, ReadFileOptions{MaxBytes: maxBytes})
 	if err != nil {
 		return nil, err
 	}
-	return []byte(out), nil
+	return res.Content, nil
 }
 
 // FindFiles 按名称关键字在设备目录中查找文件（最多返回 200 条）。
@@ -428,6 +767,46 @@ func (d Device) FindFiles(ctx context.Context, root, query string) ([]string, er
 		}
 	}
 	return paths, nil
+}
+
+// FindFilesRich 按名称关键字查找文件并返回大小和修改时间（最多 200 条）。
+func (d Device) FindFilesRich(ctx context.Context, root, query string) ([]FileEntryRich, error) {
+	if !validPath(root) {
+		return nil, errors.New("invalid Android search root")
+	}
+	query = strings.TrimSpace(query)
+	if query == "" || strings.ContainsAny(query, "\x00\n\r") {
+		return nil, errors.New("invalid file search query")
+	}
+	const script = `find "$1" -maxdepth 6 -iname "*$2*" 2>/dev/null | head -n 200 | while IFS= read -r p; do [ -n "$p" ] || continue; if [ -d "$p" ]; then t=d; else t=f; fi; sz=$(stat -c '%s' "$p" 2>/dev/null || stat -f '%z' "$p" 2>/dev/null || echo 0); mt=$(stat -c '%Y' "$p" 2>/dev/null || stat -f '%m' "$p" 2>/dev/null || echo 0); printf '%s\t%s\t%s\t%s\000' "$t" "$sz" "$mt" "$p"; done`
+	out, err := d.run(ctx, "shell", "sh", "-c", quote(script), "_", quote(root), quote(query))
+	if err != nil {
+		return nil, err
+	}
+	var entries []FileEntryRich
+	for _, rec := range strings.Split(out, "\x00") {
+		if rec == "" || !utf8.ValidString(rec) {
+			continue
+		}
+		parts := strings.SplitN(rec, "\t", 4)
+		if len(parts) != 4 || (parts[0] != "d" && parts[0] != "f") {
+			continue
+		}
+		p := strings.TrimSpace(parts[3])
+		if !validPath(p) {
+			continue
+		}
+		sz, _ := strconv.ParseInt(parts[1], 10, 64)
+		mt, _ := strconv.ParseInt(parts[2], 10, 64)
+		entries = append(entries, FileEntryRich{
+			Name:      path.Base(p),
+			Path:      p,
+			Directory: parts[0] == "d",
+			Size:      sz,
+			ModTime:   mt,
+		})
+	}
+	return entries, nil
 }
 
 // UploadWithPolicy 上传单个本地文件或递归上传本地目录，支持冲突策略与逐文件进度回调；

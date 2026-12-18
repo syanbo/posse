@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
+	ocr "posse/internal/deviceocr"
 	"posse/internal/deviceui"
 	"posse/plugins/ios/internal/iosdevice"
 	"posse/plugins/ios/internal/iossim"
-	"posse/plugins/ios/internal/ocr"
 )
 
 type iosBatchStep struct {
@@ -1048,6 +1048,8 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			if rw > 0 && rh > 0 {
 				w, h = rw, rh
 			}
+			kind, durMs := iosTapCursorSpec(longPress, doubleTap)
+			s.notifyIOSPointCursor(dev.UDID, kind, pt.X, pt.Y, w, h, durMs)
 			return performIOSTap(ctx, sess, pt, w, h, longPress, doubleTap)
 		}); err != nil {
 			return fail(err)
@@ -1103,6 +1105,8 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			if rw > 0 && rh > 0 {
 				w, h = rw, rh
 			}
+			kind, durMs := iosTapCursorSpec(longPress, doubleTap)
+			s.notifyIOSPointCursor(dev.UDID, kind, pt.X, pt.Y, w, h, durMs)
 			return performIOSTap(ctx, sess, pt, w, h, longPress, doubleTap)
 		}); err != nil {
 			return fail(err)
@@ -1172,6 +1176,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			} else {
 				return errors.New("usage: posse ios swipe <x1 y1 x2 y2 | up|down|left|right> [--ms 300]")
 			}
+			s.notifyIOSSwipeCursor(dev.UDID, x1, y1, x2, y2, w, h, ms)
 			return performIOSSwipe(ctx, sess, x1, y1, x2, y2, w, h, ms)
 		}); err != nil {
 			return fail(err)
@@ -1231,6 +1236,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			return fail(errors.New("usage: posse ios drag <x1 y1 x2 y2> [--ms 400] [-u UDID]"))
 		}
 		if err := s.withIOSSession(ctx, tc, anyDev.UDID, func(sess *iossim.Session, w, h int) error {
+			s.notifyIOSSwipeCursor(anyDev.UDID, x1, y1, x2, y2, w, h, ms)
 			return performIOSSwipe(ctx, sess, x1, y1, x2, y2, w, h, ms)
 		}); err != nil {
 			return fail(err)
@@ -1481,6 +1487,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			if rw > 0 && rh > 0 {
 				w, h = rw, rh
 			}
+			if target != nil {
+				s.notifyIOSPointCursor(dev.UDID, "tap", target.X, target.Y, w, h, 0)
+			}
 			return performIOSFill(ctx, sess, target, w, h, text, clearFirst, pressEnter)
 		}); err != nil {
 			return fail(err)
@@ -1728,6 +1737,13 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 					} else {
 						pt = image.Pt(st.X, st.Y)
 					}
+					kind, durMs := "tap", 0
+					if st.Long {
+						kind, durMs = "press", 650
+					} else if st.Double {
+						kind = "double_tap"
+					}
+					s.notifyIOSPointCursor(dev.UDID, kind, pt.X, pt.Y, tw, th, durMs)
 					if err := performIOSTap(ctx, sess, pt, tw, th, st.Long, st.Double); err != nil {
 						return fmt.Errorf("step %d (tap): %w", idx, err)
 					}
@@ -1740,6 +1756,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 							return fmt.Errorf("step %d (swipe): unknown direction %q", idx, st.Direction)
 						}
 					}
+					s.notifyIOSSwipeCursor(dev.UDID, x1, y1, x2, y2, w, h, st.Duration)
 					if err := performIOSSwipe(ctx, sess, x1, y1, x2, y2, w, h, st.Duration); err != nil {
 						return fmt.Errorf("step %d (swipe): %w", idx, err)
 					}
@@ -1769,6 +1786,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 								anyPasswordFilled = true
 							}
 						}
+					}
+					if target != nil {
+						s.notifyIOSPointCursor(dev.UDID, "tap", target.X, target.Y, tw, th, 0)
 					}
 					if err := performIOSFill(ctx, sess, target, tw, th, st.Text, st.Clear, st.Enter); err != nil {
 						return fmt.Errorf("step %d (fill): %w", idx, err)

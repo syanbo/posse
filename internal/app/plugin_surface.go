@@ -32,6 +32,9 @@ import (
 
 const pluginCapturePreviewDuration = 6 * time.Second
 
+// pluginAIIdleTimeout 规定 AI 连续无新设备指令后自动退出「AI 控制中」并淡出模拟鼠标的超时，避免任务结束后状态栏永久残留。
+var pluginAIIdleTimeout = 12 * time.Second
+
 // pluginSurfaceBuffer 是窗口侧用于对接 L3 SHM 帧环的 Go 堆双缓冲适配器：
 // 持住 SHM readingSlot 期间将像素拷贝到自有 Go 堆 *image.RGBA 并立即释放槽位，
 // 确保传给 mygo ui.Bitmap.Update 的像素永远不指向 mmap 虚拟地址，彻底杜绝异步渲染撕裂与 munmap SIGSEGV。
@@ -245,6 +248,13 @@ type pluginSurfaceSession struct {
 	aiActive              bool
 	aiCursor              *plugin.SurfaceCursor
 	aiCursorUntil         time.Time
+	aiCursorSeq           uint64
+	aiCursorGen           uint64
+	aiIdleGen             uint64
+	aiCursorActive        bool
+	aiCursorSig           *ui.Signal[uint64]
+	aiPauseTimer          *time.Timer
+	aiIdleTimer           *time.Timer
 	soundPopOpen          bool
 	notifPopOpen          bool
 	morePopOpen           bool
@@ -279,6 +289,60 @@ func (s *pluginSurfaceSession) ensureStateSig() *ui.Signal[uint64] {
 		s.stateSig = ui.NewSignal(uint64(1))
 	}
 	return s.stateSig
+}
+
+func (s *pluginSurfaceSession) ensureAICursorSig() *ui.Signal[uint64] {
+	if s.aiCursorSig == nil {
+		s.aiCursorSig = ui.NewSignal(uint64(0))
+	}
+	return s.aiCursorSig
+}
+
+func (s *pluginSurfaceSession) stopAITimers() {
+	if s.aiPauseTimer != nil {
+		s.aiPauseTimer.Stop()
+		s.aiPauseTimer = nil
+	}
+	if s.aiIdleTimer != nil {
+		s.aiIdleTimer.Stop()
+		s.aiIdleTimer = nil
+	}
+}
+
+// clearAIPointer 立即结束当前会话的 AI 操控态与虚拟鼠标展示，并推进 aiCursorSig 触发淡出。
+func (s *pluginSurfaceSession) clearAIPointer() {
+	if s == nil {
+		return
+	}
+	s.stopAITimers()
+	s.aiActive = false
+	s.aiCursor = nil
+	s.aiCursorActive = false
+	s.aiCursorUntil = time.Time{}
+	s.aiCursorGen++
+	s.aiIdleGen++
+	s.aiCursorSeq++
+	if s.aiCursorSig != nil {
+		s.aiCursorSig.Set(s.aiCursorSeq)
+	}
+}
+
+// scheduleAIIdleClear 在指定时长后若无新的 AI 指令到来，自动切回主线程退出「AI 控制中」并淡出模拟鼠标。
+func (s *pluginSurfaceSession) scheduleAIIdleClear(owner *app, delay time.Duration) {
+	if s.aiIdleTimer != nil {
+		s.aiIdleTimer.Stop()
+	}
+	s.aiIdleGen++
+	idleGen := s.aiIdleGen
+	s.aiIdleTimer = time.AfterFunc(delay, func() {
+		owner.runOnMainQuiet(func() {
+			if s.aiIdleGen != idleGen || !s.aiActive {
+				return
+			}
+			s.clearAIPointer()
+			s.bumpState(owner)
+		})
+	})
 }
 
 func (s *pluginSurfaceSession) trackState() {
@@ -520,6 +584,7 @@ func (s *pluginSurfaceSession) closeResources() {
 	s.mu.Unlock()
 	s.stopInputQueue()
 	s.stopVolumeTimers()
+	s.stopAITimers()
 	if clipOff != nil {
 		clipOff()
 	}
@@ -821,7 +886,14 @@ func (a *app) onPluginSurfaceState(st plugin.SurfaceState) {
 			target.encoderName = st.EncoderName
 		}
 		if st.AIActive != nil {
-			target.aiActive = *st.AIActive
+			if !*st.AIActive {
+				if target.aiActive {
+					target.clearAIPointer()
+				}
+			} else {
+				target.aiActive = true
+				target.scheduleAIIdleClear(owner, pluginAIIdleTimeout)
+			}
 		}
 		if st.Throttle != nil {
 			target.throttleActive = st.Throttle.Active
@@ -877,26 +949,46 @@ func (a *app) onPluginSurfaceCursor(cur plugin.SurfaceCursor) {
 	}
 	owner.runOnMainQuiet(func() {
 		if cur.Kind == "clear" {
-			target.aiCursor = nil
-			target.aiActive = false
+			target.clearAIPointer()
 			target.bumpState(owner)
 			return
 		}
 		cp := cur
 		target.aiActive = true
 		target.aiCursor = &cp
-		dur := 900 * time.Millisecond
-		if cur.DurationMs > 0 {
-			dur = time.Duration(cur.DurationMs)*time.Millisecond + 450*time.Millisecond
+		target.aiCursorActive = true
+		target.aiCursorGen++
+		gen := target.aiCursorGen
+		target.aiCursorSeq++
+		if target.aiCursorSig != nil {
+			target.aiCursorSig.Set(target.aiCursorSeq)
 		}
-		target.aiCursorUntil = time.Now().Add(dur)
+
+		// 动作执行完毕后将光标转入半透明驻留态（模仿 DroidMirror paused 态），连续 12s 无新 AI 指令则自动退出 AI 控制态。
+		activeDur := 650 * time.Millisecond
+		if cur.Kind == "swipe" || cur.Kind == "press" {
+			activeDur = time.Duration(max(180, min(cur.DurationMs, 2000)))*time.Millisecond + 450*time.Millisecond
+		} else if cur.Kind == "double_tap" {
+			activeDur = 800 * time.Millisecond
+		}
+		target.aiCursorUntil = time.Now().Add(activeDur)
 		target.bumpState(owner)
-		afterUI(dur+50*time.Millisecond, func() {
-			if target.aiCursor == &cp && !time.Now().Before(target.aiCursorUntil) {
-				target.aiCursor = nil
+
+		target.stopAITimers()
+		target.aiPauseTimer = time.AfterFunc(activeDur, func() {
+			owner.runOnMainQuiet(func() {
+				if target.aiCursorGen != gen || !target.aiActive {
+					return
+				}
+				target.aiCursorActive = false
+				target.aiCursorSeq++
+				if target.aiCursorSig != nil {
+					target.aiCursorSig.Set(target.aiCursorSeq)
+				}
 				target.bumpState(owner)
-			}
+			})
 		})
+		target.scheduleAIIdleClear(owner, activeDur+pluginAIIdleTimeout)
 	})
 }
 
@@ -1089,6 +1181,7 @@ func (a *app) reconnectPluginSurface(sess *pluginSurfaceSession) {
 	ctx, cancel := context.WithCancel(context.Background())
 	sess.cancel = cancel
 	sess.mu.Unlock()
+	sess.clearAIPointer()
 	sess.stopInputQueue()
 	sess.stopVolumeTimers()
 	if oldClipOff != nil {
@@ -2778,8 +2871,8 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			}
 			s.screenRef.Focus()
 			if s.aiActive {
-				s.aiActive = false
-				s.aiCursor = nil
+				s.clearAIPointer()
+				s.bumpState(owner)
 			}
 			owner.reclaimPluginDevice(s.pluginID, s.deviceID)
 			mode := surfaceGestureSingle
@@ -2859,6 +2952,11 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 		if ev.Momentum {
 			return true
 		}
+		if s.aiActive {
+			s.clearAIPointer()
+			owner.reclaimPluginDevice(s.pluginID, s.deviceID)
+			s.bumpState(owner)
+		}
 		box := s.screenRef.Bounds()
 		size := currentSize()
 		pt, inside := surfacePixel(box, size, ev.X, ev.Y)
@@ -2887,6 +2985,11 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			return false
 		}
 		if keyName := surfaceControlKeyName(ev); keyName != "" {
+			if s.aiActive {
+				s.clearAIPointer()
+				owner.reclaimPluginDevice(s.pluginID, s.deviceID)
+				s.bumpState(owner)
+			}
 			owner.sendSurfaceInput(s, plugin.SurfaceInput{
 				Kind:   "key",
 				Key:    keyName,

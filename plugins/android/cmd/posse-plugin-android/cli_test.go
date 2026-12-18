@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"posse/internal/deviceui"
+	"posse/plugins/android/internal/androiddevice"
 	"posse/plugins/android/internal/androidmirror"
 )
 
@@ -88,5 +89,82 @@ func TestSleepCtxAndObserveDarkFrameWakeTail(t *testing.T) {
 	surf.stateMu.Unlock()
 	if gotState != "normal" {
 		t.Fatalf("expected screenState normal after bright wake frame within 50ms, got %q", gotState)
+	}
+}
+
+func TestSelectorMatchingAndShortMatchText(t *testing.T) {
+	obs := &deviceui.Observation{
+		ForegroundPackage: "com.demo.app",
+		Nodes: []deviceui.Node{
+			{Ref: "e1", Text: "退出登录", Type: "Button", ResourceID: "com.demo.app:id/btn_logout", Bounds: deviceui.Rect{Left: 100, Top: 200, Right: 500, Bottom: 300}},
+			{Ref: "e2", Label: "设置", Type: "ImageView", ResourceID: "com.demo.app:id/icon_settings", Bounds: deviceui.Rect{Left: 800, Top: 100, Right: 900, Bottom: 200}},
+			{Ref: "e3", Text: "登录即同意《中国联通认证服务协议》和《朵朵兔用户协议》和《隐私协议》", Type: "TextView", Bounds: deviceui.Rect{Left: 163, Top: 2338, Right: 1125, Bottom: 2438}},
+		},
+	}
+	obs.AllNodes = obs.Nodes
+
+	m1 := matchNodesByCondition(obs, deviceui.Condition{Text: "退出登录"})
+	if len(m1) != 1 || m1[0].Ref != "e1" {
+		t.Fatalf("exact text selector = %+v", m1)
+	}
+	m2 := matchNodesByCondition(obs, deviceui.Condition{ID: "icon_settings"})
+	if len(m2) != 1 || m2[0].Ref != "e2" {
+		t.Fatalf("compact id selector = %+v", m2)
+	}
+	// 模糊包含兜底（容忍前后空白与部分文案）
+	m3 := matchNodesByCondition(obs, deviceui.Condition{Text: "退出"})
+	if len(m3) != 1 || m3[0].Ref != "e1" {
+		t.Fatalf("fuzzy text selector = %+v", m3)
+	}
+	// 短按钮走 UI 树，超长富文本协议段必须判为非短匹配从而转交 OCR 子串精确定位
+	if !isShortMatchText("退出登录", "退出登录") || !isShortMatchText("去设置", "设置") {
+		t.Fatal("expected short button text to match UI tree")
+	}
+	if isShortMatchText("登录即同意《中国联通认证服务协议》和《朵朵兔用户协议》和《隐私协议》", "隐私协议") {
+		t.Fatal("expected long rich-text agreement paragraph to fall back to OCR substring")
+	}
+}
+
+func TestTickDarkScreenProbesAtZeroFPSWithDisplayOff(t *testing.T) {
+	darkImg := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	srv := &androidPluginServer{}
+	surf := &androidSurface{
+		id:          "s-sleep",
+		screenState: "normal",
+		displayOff:  true, // 模拟用户曾点过息屏控制，之后设备真实休眠停帧
+	}
+	t0 := time.Now().Add(-3 * time.Second)
+	// 第 1 帧黑帧记下 darkSince，之后停在 0 FPS
+	srv.observeDarkFrame(context.Background(), androidmirror.Client{}, surf, darkImg, t0)
+	// 1Hz 心跳推进到 2 秒后应触发暗屏探测；因无 ADB 探测失败（非确定结果），不应锁死 probedDark，而应推进 darkSince 等待下次重试。
+	srv.tickDarkScreen(context.Background(), androidmirror.Client{}, surf, darkImg, t0.Add(2*time.Second))
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		surf.stateMu.Lock()
+		advanced := surf.darkSince.After(t0)
+		probed := surf.probedDark
+		surf.stateMu.Unlock()
+		if advanced && !probed {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected inconclusive probe to advance darkSince without locking probedDark")
+}
+
+func TestLandscapeOCRDimensionsAndSurfaceMapping(t *testing.T) {
+	srv := &androidPluginServer{snaps: map[string]*deviceui.SnapshotStore{}}
+	// 模拟快照/wm size 为竖屏 1080x2400，但当前视频流帧为横屏 1280x576
+	srv.snapshotStore("SER-LAND").Save(&deviceui.Observation{Width: 1080, Height: 2400}, 0)
+	dev := androiddevice.Device{Serial: "SER-LAND"}
+	landImg := image.NewRGBA(image.Rect(0, 0, 1280, 576))
+	srcW, srcH, dstW, dstH := srv.androidOCRDimensions(context.Background(), dev, landImg)
+	if srcW != 1280 || srcH != 576 || dstW != 2400 || dstH != 1080 {
+		t.Fatalf("androidOCRDimensions = (%d,%d)->(%d,%d), want (1280,576)->(2400,1080)", srcW, srcH, dstW, dstH)
+	}
+	surf := &androidSurface{sess: &androidmirror.Session{}, frameW: 1280, frameH: 576}
+	sx, sy, sw, sh, ok := srv.mapPhysicalToSurface(context.Background(), dev, surf, 1200, 540)
+	if !ok || sw != 1280 || sh != 576 || sx != 640 || sy != 288 {
+		t.Fatalf("mapPhysicalToSurface = (%d,%d)/(%d,%d) ok=%v, want (640,288)/(1280,576)", sx, sy, sw, sh, ok)
 	}
 }

@@ -21,7 +21,6 @@ import (
 	"posse/internal/deviceui"
 )
 
-type cgPoint struct{ X, Y float64 }
 type cgRect struct{ X, Y, W, H float64 }
 
 type vImageBuffer struct {
@@ -722,16 +721,6 @@ func (s *Session) applyOrientationLocked(src *image.RGBA, orientation string) *i
 	return out
 }
 
-func scaleDims(w, h, maxLong int) (int, int) {
-	if maxLong <= 0 || (w <= maxLong && h <= maxLong) {
-		return w, h
-	}
-	if w >= h {
-		return maxLong, max(1, (h*maxLong)/w)
-	}
-	return max(1, (w*maxLong)/h), maxLong
-}
-
 // ActiveDisplayInfo 返回当前会话追踪的活跃屏幕信息。
 func (s *Session) ActiveDisplayInfo() DisplayInfo {
 	s.mu.Lock()
@@ -868,20 +857,6 @@ func (s *Session) TouchTwo(action TouchAction, x1, y1, x2, y2, w, h int) error {
 		)
 	})
 	return sendErr
-}
-
-func mapTouchPoint(x, y, w, h int, logW, logH float64, orientation string) cgPoint {
-	nx := max(0, min(1, float64(x)/float64(w)))
-	ny := max(0, min(1, float64(y)/float64(h)))
-	switch strings.ToLower(strings.TrimSpace(orientation)) {
-	case "rot180":
-		nx, ny = 1-nx, 1-ny
-	case "rot90":
-		nx, ny = ny, 1-nx
-	case "rot270":
-		nx, ny = 1-ny, nx
-	}
-	return cgPoint{X: nx * logW, Y: ny * logH}
 }
 
 // Button 发送物理按键事件（home / lock / siri / side / volumeUp / volumeDown）。

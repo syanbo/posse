@@ -35,12 +35,17 @@ type LogcatOptions struct {
 
 // LaunchTarget 启动完整组件名（pkg/activity）或仅包名（自动解析主入口 Activity）。
 func (d Device) LaunchTarget(ctx context.Context, target string) error {
+	return d.LaunchTargetWithOptions(ctx, target, false)
+}
+
+// LaunchTargetWithOptions 启动指定包名或组件；noWait 为 true 时异步返回不等待首帧。
+func (d Device) LaunchTargetWithOptions(ctx context.Context, target string, noWait bool) error {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return errors.New("specify an Android package or activity")
 	}
 	if strings.Contains(target, "/") {
-		return d.Launch(ctx, target)
+		return d.LaunchWithOptions(ctx, target, noWait)
 	}
 	if !packageNameRe.MatchString(target) {
 		return errors.New("invalid Android package name")
@@ -50,7 +55,7 @@ func (d Device) LaunchTarget(ctx context.Context, target string) error {
 		for _, line := range strings.Split(out, "\n") {
 			item := strings.TrimSpace(line)
 			if component.MatchString(item) {
-				return d.Launch(ctx, item)
+				return d.LaunchWithOptions(ctx, item, noWait)
 			}
 		}
 	}
@@ -63,7 +68,7 @@ func (d Device) LaunchTarget(ctx context.Context, target string) error {
 		prefix := target + "/"
 		for _, act := range activities {
 			if strings.HasPrefix(act, prefix) {
-				return d.Launch(ctx, act)
+				return d.LaunchWithOptions(ctx, act, noWait)
 			}
 		}
 	}

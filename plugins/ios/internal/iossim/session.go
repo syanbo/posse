@@ -2,7 +2,10 @@ package iossim
 
 import (
 	"image"
+	"strings"
 )
+
+type cgPoint struct{ X, Y float64 }
 
 // TouchAction 表示单指或多指触控阶段。
 type TouchAction uint8
@@ -39,4 +42,28 @@ func indigoTargetForDisplay(displayID uint32) uint32 {
 		return 0x32
 	}
 	return 0x40000000 | displayID
+}
+
+func mapTouchPoint(x, y, w, h int, logW, logH float64, orientation string) cgPoint {
+	nx := max(0, min(1, float64(x)/float64(w)))
+	ny := max(0, min(1, float64(y)/float64(h)))
+	switch strings.ToLower(strings.TrimSpace(orientation)) {
+	case "rot180":
+		nx, ny = 1-nx, 1-ny
+	case "rot90":
+		nx, ny = ny, 1-nx
+	case "rot270":
+		nx, ny = 1-ny, nx
+	}
+	return cgPoint{X: nx * logW, Y: ny * logH}
+}
+
+func scaleDims(w, h, maxLong int) (int, int) {
+	if maxLong <= 0 || (w <= maxLong && h <= maxLong) {
+		return w, h
+	}
+	if w >= h {
+		return maxLong, max(1, (h*maxLong)/w)
+	}
+	return max(1, (w*maxLong)/h), maxLong
 }

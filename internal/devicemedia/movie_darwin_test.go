@@ -22,7 +22,7 @@ func TestMovieAudioAndRotatedVideo(t *testing.T) {
 		f.Pix[i+3] = 255
 	}
 	start := time.Now()
-	r, err := newRecording(path, frame{f, 10000000, start}, true)
+	r, err := newRecording(path, frame{f, 10000000, start}, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +100,24 @@ func TestMovieVideoOnly(t *testing.T) {
 		if !bytes.Contains(data, []byte(tag)) {
 			t.Fatalf("video-only movie lacks %s", tag)
 		}
+	}
+
+	// .mp4 目标路径应使用标准 MPEG-4 容器（ftyp mp42/isom），而非改后缀的 QuickTime .mov。
+	mp4Path := filepath.Join(t.TempDir(), "video-only.mp4")
+	if err := m.StartRecording(mp4Path); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	m.Frame(f, 100000)
+	if err := m.StopRecording(); err != nil {
+		t.Fatal(err)
+	}
+	mp4Data, err := os.ReadFile(mp4Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(mp4Data[:min(64, len(mp4Data))], []byte("mp4")) {
+		t.Fatalf("expected MPEG-4 ftyp header for .mp4, got %q", mp4Data[:min(32, len(mp4Data))])
 	}
 }
 

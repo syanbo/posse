@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"posse/plugins/ios/internal/ocr"
+	ocr "posse/internal/deviceocr"
 )
 
 func TestParseSimctlDevices(t *testing.T) {

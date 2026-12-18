@@ -1,4 +1,4 @@
-package ocr
+package deviceocr
 
 import (
 	"errors"
@@ -6,6 +6,8 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"posse/internal/deviceui"
 )
@@ -34,8 +36,66 @@ func visionBoxToRect(x, y, w, h float64, imgW, imgH int) image.Rectangle {
 	right := int(math.Round((x + w) * float64(imgW)))
 	top := int(math.Round((1.0 - y - h) * float64(imgH)))
 	bottom := int(math.Round((1.0 - y) * float64(imgH)))
-	r := image.Rect(left, top, right, bottom).Intersect(image.Rect(0, 0, imgW, imgH))
-	return r
+	return image.Rect(left, top, right, bottom).Intersect(image.Rect(0, 0, imgW, imgH))
+}
+
+// utf16SubstringRanges 在原文中大小写不敏感地定位所有匹配子串的 UTF-16 偏移与长度（供 Vision boundingBoxForRange 使用）。
+func utf16SubstringRanges(text, query string) [][2]uint64 {
+	q := strings.TrimSpace(query)
+	if text == "" || q == "" {
+		return nil
+	}
+	origRunes := []rune(text)
+	lowRunes := make([]rune, len(origRunes))
+	for i, r := range origRunes {
+		lowRunes[i] = unicode.ToLower(r)
+	}
+	qOrig := []rune(q)
+	qRunes := make([]rune, len(qOrig))
+	for i, r := range qOrig {
+		qRunes[i] = unicode.ToLower(r)
+	}
+	if len(qRunes) == 0 || len(qRunes) > len(lowRunes) {
+		return nil
+	}
+	// 预计算每个 rune 对应的 UTF-16 偏移表。
+	utf16Off := make([]uint64, len(origRunes)+1)
+	for i, r := range origRunes {
+		utf16Off[i+1] = utf16Off[i] + uint64(utf16.RuneLen(r))
+	}
+	var out [][2]uint64
+	for i := 0; i <= len(lowRunes)-len(qRunes); i++ {
+		matched := true
+		for j := range qRunes {
+			if lowRunes[i+j] != qRunes[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			loc := utf16Off[i]
+			ln := utf16Off[i+len(qRunes)] - loc
+			if ln > 0 {
+				out = append(out, [2]uint64{loc, ln})
+			}
+			i += len(qRunes) - 1
+		}
+	}
+	return out
+}
+
+// proportionalSubRect 当 Vision 未返回精确子串框时，按 UTF-16 字符比例切分行矩形作为兜底定位。
+func proportionalSubRect(lineRect image.Rectangle, loc, length, totalUTF16 uint64) image.Rectangle {
+	if lineRect.Empty() || totalUTF16 == 0 || length == 0 {
+		return lineRect
+	}
+	w := float64(lineRect.Dx())
+	x1 := lineRect.Min.X + int(math.Round(w*float64(loc)/float64(totalUTF16)))
+	x2 := lineRect.Min.X + int(math.Round(w*float64(loc+length)/float64(totalUTF16)))
+	if x2 <= x1 {
+		x2 = x1 + 1
+	}
+	return image.Rect(x1, lineRect.Min.Y, x2, lineRect.Max.Y).Intersect(lineRect)
 }
 
 // ScaleBoxes 将 OCR 识别框从源帧尺寸映射到目标物理屏幕尺寸，保证与物理像素坐标空间一致。

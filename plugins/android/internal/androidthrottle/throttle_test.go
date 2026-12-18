@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -187,10 +189,11 @@ func (b *fakeBridge) DeviceCommand(ctx context.Context, _ string, args ...string
 		return b.proxyVal + "\n", nil
 	}
 	if len(args) >= 6 && args[0] == "shell" && args[1] == "settings" && args[2] == "put" && args[3] == "global" && args[4] == "http_proxy" {
-		if args[5] == ":0" {
+		val := evalADBShellValue(ctx, args[5])
+		if val == ":0" {
 			b.proxyVal = ""
 		} else {
-			b.proxyVal = args[5]
+			b.proxyVal = val
 		}
 		return "", nil
 	}
@@ -566,4 +569,151 @@ func TestManagerApplyReconcileMutexAndCanceledStopRestore(t *testing.T) {
 	if _, ok := store.GetThrottleBackup("hw-race"); ok {
 		t.Fatalf("expected backup cleared after Stop")
 	}
+}
+
+func TestThrottleBypassNormalizationPassthroughAndRestore(t *testing.T) {
+	// 1. 域名旁路规范化与匹配
+	p, err := (Profile{
+		Preset: Preset3G,
+		Bypass: []string{"*.aliyuncs.com, auth.demo.local", "AUTH.DEMO.LOCAL", "10.0.0.0/8"},
+	}).Normalize()
+	if err != nil {
+		t.Fatalf("Normalize bypass err=%v", err)
+	}
+	if len(p.Bypass) != 3 || p.Bypass[0] != "*.aliyuncs.com" || p.Bypass[1] != "auth.demo.local" || p.Bypass[2] != "10.0.0.0/8" {
+		t.Fatalf("unexpected normalized bypass: %#v", p.Bypass)
+	}
+	if _, err := (Profile{Preset: Preset3G, Bypass: []string{"bad;host"}}).Normalize(); err == nil {
+		t.Fatal("expected invalid bypass pattern to fail")
+	}
+	if !hostMatchesBypass("dypnsapi.aliyuncs.com:443", p.Bypass) || !hostMatchesBypass("10.1.2.3:80", p.Bypass) || hostMatchesBypass("api.example.com:443", p.Bypass) {
+		t.Fatal("hostMatchesBypass mismatch")
+	}
+
+	// 2. 命中 bypass 的主机在 DropPct=100 + 高延迟下依然直通零延迟
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("bypass-ok"))
+	}))
+	defer backend.Close()
+	srv, err := NewProxyServer(Profile{
+		Preset:    PresetCustom,
+		LatencyMs: 5000,
+		DropPct:   100,
+		Bypass:    []string{"127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", srv.Port()))
+	cli := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+		Timeout:   2 * time.Second,
+	}
+	resp, err := cli.Get(backend.URL)
+	if err != nil {
+		t.Fatalf("bypassed host failed through proxy: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(body) != "bypass-ok" {
+		t.Fatalf("unexpected bypassed body %q", string(body))
+	}
+
+	// 3. 设备级 global_http_proxy_exclusion_list 经真实 /bin/sh -c 还原 adb shell 拼接语义，验证通配符、空格与元字符安全备份与还原
+	var cmds []string
+	var curProxy, curBypass string
+	curBypass = "*.corp.local, localhost; echo should_not_exec"
+	bridge := fakeBridgeFunc(func(ctx context.Context, serial string, args ...string) (string, error) {
+		joined := strings.Join(args, " ")
+		cmds = append(cmds, joined)
+		switch {
+		case strings.Contains(joined, "settings get global http_proxy"):
+			if curProxy == "" {
+				return "null\n", nil
+			}
+			return curProxy + "\n", nil
+		case strings.Contains(joined, "settings put global http_proxy"):
+			curProxy = evalADBShellPut(t, ctx, args[1:])
+			return "", nil
+		case strings.Contains(joined, "settings get global global_http_proxy_exclusion_list"):
+			if curBypass == "" {
+				return "null\n", nil
+			}
+			return curBypass + "\n", nil
+		case strings.Contains(joined, "settings put global global_http_proxy_exclusion_list"):
+			curBypass = evalADBShellPut(t, ctx, args[1:])
+			return "", nil
+		case strings.Contains(joined, "settings delete global global_http_proxy_exclusion_list"):
+			curBypass = ""
+			return "", nil
+		default:
+			return "", nil
+		}
+	})
+	store := &fakeBackupStore{}
+	mgr := NewManager(store)
+	st, err := mgr.Apply(context.Background(), bridge, "SER-BYPASS", "hw-bypass", Profile{
+		Preset: Preset3G,
+		Bypass: []string{"*.aliyuncs.com", "localhost"},
+	}, true)
+	if err != nil || !st.Active || len(st.Bypass) != 2 {
+		t.Fatalf("Apply with bypass = %+v, err=%v", st, err)
+	}
+	if curBypass != "*.aliyuncs.com,localhost" {
+		t.Fatalf("device exclusion list = %q", curBypass)
+	}
+	if err := mgr.Stop(context.Background(), bridge, "SER-BYPASS", false); err != nil {
+		t.Fatalf("Stop err=%v", err)
+	}
+	if curBypass != "*.corp.local, localhost; echo should_not_exec" {
+		t.Fatalf("expected original exclusion list restored verbatim, got %q (cmds=%v)", curBypass, cmds)
+	}
+
+	// 4. 读取原 bypass 失败时必须中止 Apply；继承崩溃备份后 reverse 失败时必须保留原崩溃备份而非清空
+	errStore := &fakeBackupStore{}
+	origBk := Backup{Port: 41234, PrevProxy: "10.0.0.8:8888", PrevBypass: "corp.orig", BypassSet: true}
+	_ = errStore.SaveThrottleBackup("hw-crash", origBk)
+	failBridge := fakeBridgeFunc(func(ctx context.Context, serial string, args ...string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case strings.Contains(joined, "settings get global http_proxy"):
+			return "127.0.0.1:41234\n", nil
+		case strings.HasPrefix(joined, "reverse"):
+			return "", errors.New("usb reset")
+		default:
+			return "", nil
+		}
+	})
+	if _, err := NewManager(errStore).Apply(context.Background(), failBridge, "SER-CRASH", "hw-crash", Profile{Preset: Preset3G}, true); err == nil {
+		t.Fatal("expected Apply to fail on adb reverse error")
+	}
+	if got, ok := errStore.GetThrottleBackup("hw-crash"); !ok || got != origBk {
+		t.Fatalf("inherited crash backup was clobbered on rollback: ok=%v got=%+v want=%+v", ok, got, origBk)
+	}
+}
+
+func evalADBShellValue(ctx context.Context, rawArg string) string {
+	out, err := exec.CommandContext(ctx, "/bin/sh", "-c", "printf '%s' "+rawArg).Output()
+	if err != nil {
+		return rawArg
+	}
+	return string(out)
+}
+
+func evalADBShellPut(t *testing.T, ctx context.Context, shellArgs []string) string {
+	t.Helper()
+	// 用真实 /bin/sh -c 模拟 adb shell 空格拼接解析：若未正确引号转义，通配符展开/空格拆词/分号注入将改变参数数量或输出。
+	script := `settings() { [ "$#" -eq 4 ] || { echo "BAD_ARGC:$#" >&2; exit 9; }; printf '%s' "$4"; }; ` + strings.Join(shellArgs, " ")
+	out, err := exec.CommandContext(ctx, "/bin/sh", "-c", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("adb shell quoting failed for %q: %v (%s)", strings.Join(shellArgs, " "), err, string(out))
+	}
+	return string(out)
+}
+
+type fakeBridgeFunc func(context.Context, string, ...string) (string, error)
+
+func (f fakeBridgeFunc) DeviceCommand(ctx context.Context, serial string, args ...string) (string, error) {
+	return f(ctx, serial, args...)
 }

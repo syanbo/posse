@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -135,8 +137,12 @@ func openMovie(path string, size image.Point, withAudio bool) (movieWriter, erro
 	defer a.pop(a.push())
 	m := &nativeMovie{movieAPI: a}
 	url := klass("NSURL").Send(sel("fileURLWithPath:"), ns(path))
+	fileType := "com.apple.quicktime-movie"
+	if strings.EqualFold(filepath.Ext(path), ".mp4") {
+		fileType = "public.mpeg-4"
+	}
 	var nsErr objc.ID
-	m.writer = klass("AVAssetWriter").Send(sel("alloc")).Send(sel("initWithURL:fileType:error:"), url, ns("com.apple.quicktime-movie"), &nsErr)
+	m.writer = klass("AVAssetWriter").Send(sel("alloc")).Send(sel("initWithURL:fileType:error:"), url, ns(fileType), &nsErr)
 	if m.writer == 0 {
 		return nil, errors.New("could not create device recording")
 	}
