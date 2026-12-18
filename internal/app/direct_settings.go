@@ -85,10 +85,7 @@ func (a *app) mobileDirectMacCard() {
 
 	card().Style(style.Padding(20)).Children(func() {
 		ui.Column().Style(style.Gap(12)).Children(func() {
-			ui.Column().Style(style.Gap(4)).Children(func() {
-				cardTitle(m.DirectCardTitle())
-				ui.Text(m.DirectCardNote()).Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
-			})
+			cardTitle(m.DirectCardTitle())
 
 			// 1. 监听状态与实际端口 / 地址
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {

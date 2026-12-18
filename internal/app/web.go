@@ -1163,7 +1163,6 @@ func (a *app) webView(w *workspace, d *fileDoc) {
 				ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(24)).Children(func() {
 					if wd.crashed {
 						titleText(m.WebCrashedTitle(), fsTitle)
-						bodyText(m.WebCrashedDesc(), style.TextColor(style.Palette.TextMuted))
 					} else {
 						titleText(m.WebLoadFailed(wd.url), fsTitle)
 						bodyText(wd.failed, style.TextColor(style.Palette.TextMuted)).Selectable()

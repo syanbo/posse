@@ -448,8 +448,6 @@ func (a *app) memoryPanel() {
 			})
 			hline()
 			a.memoryTermRows(m)
-			ui.Text(l.MemoryNote()).
-				Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Padding(2, 0, 0, 0))
 		})
 	})
 }

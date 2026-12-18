@@ -801,8 +801,6 @@ func (a *app) hostDialog() {
 						reconnectLive := isEdit && !onInfoTab && a.editingLiveConnectionChanged(d)
 						if reconnectLive && upgrading {
 							smallText(m.HostUpgradeLockNote(), p.honey)
-						} else if reconnectLive {
-							mutedText(m.HostEditLiveNote())
 						}
 						if !onInfoTab && d.err != "" {
 							smallText(d.err, s.Palette.Danger)

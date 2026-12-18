@@ -119,9 +119,6 @@ func (a *app) skillsFilterMenu(filter *int, agents []skills.Agent) {
 			if i > 0 {
 				ag := agents[i-1]
 				item.Lead(func() { agentIcon(ag.String(), smallIcon()) })
-				if a.skills.page == 0 {
-					item.Tooltip(m.SkillsAgentCountTip(label))
-				}
 			}
 			if a.skills.page == 0 {
 				item.Tail(func() { mutedText(strconv.Itoa(counts[i]), style.FontFeatures("tnum")) })

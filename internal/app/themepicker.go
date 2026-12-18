@@ -52,26 +52,9 @@ func themeFamilyLabel(m locales.Messages, zh bool, f themeFamilyOption) string {
 	return f.ID
 }
 
-func themeFamilyDesc(m locales.Messages, zh bool, f themeFamilyOption) string {
+func themeFamilyDesc(zh bool, f themeFamilyOption) string {
 	if f.Builtin {
-		switch f.ID {
-		case "posse-warm":
-			return m.ThemeDescPosseWarm()
-		case "merino":
-			return m.ThemeDescMerino()
-		case "tokyo-night":
-			return m.ThemeDescTokyoNight()
-		case "claude":
-			return m.ThemeDescClaude()
-		case "coastal-linen":
-			return m.ThemeDescCoastalLinen()
-		case "grok-bot":
-			return m.ThemeDescGrokBot()
-		case "abyssal-trench":
-			return m.ThemeDescAbyssalTrench()
-		case "cathode-amber":
-			return m.ThemeDescCathodeAmber()
-		}
+		return ""
 	}
 	if zh && f.DescZh != "" {
 		return f.DescZh
@@ -184,7 +167,7 @@ func (a *app) filterThemeFamilies(m locales.Messages, zh bool, query string) []t
 	for _, fam := range owner.plugins.families {
 		hay := strings.ToLower(strings.Join([]string{
 			fam.ID, fam.Name, fam.NameZh, themeFamilyLabel(m, zh, fam),
-			fam.Desc, fam.DescZh, themeFamilyDesc(m, zh, fam), fam.PluginID,
+			fam.Desc, fam.DescZh, themeFamilyDesc(zh, fam), fam.PluginID,
 		}, " "))
 		if fam.AlwaysDark {
 			hay += " always dark " + strings.ToLower(m.SettingsThemeAlwaysDarkBadge())
@@ -439,7 +422,7 @@ func (a *app) themePickerDialog(host int) {
 										tagPill(m.ThemePickerCurrentTag(), 0)
 									}
 								})
-								if desc := themeFamilyDesc(m, zh, fam); desc != "" {
+								if desc := themeFamilyDesc(zh, fam); desc != "" {
 									mutedText(desc, style.SingleLine(true))
 								}
 							})
@@ -466,12 +449,6 @@ func (a *app) themePickerDialog(host int) {
 			})
 
 			_ = zh
-			hline()
-			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-				mutedText(m.ThemePickerHintPreview(), style.SingleLine(true))
-				mutedText(m.ThemePickerHintApply(), style.SingleLine(true))
-				mutedText(m.ThemePickerHintCancel(), style.SingleLine(true))
-			})
 		})
 	})
 }

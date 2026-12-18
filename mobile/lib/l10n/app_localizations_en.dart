@@ -61,7 +61,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chatEndedNote =>
-      'This session has ended; its transcript is kept. To keep going, start a new session from Home or restore it from History on the Mac.';
+      'Session ended. Resume it from History on the Mac.';
 
   @override
   String get chatFileEmpty => 'The file is empty';
@@ -206,8 +206,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatPickFromLibrary => 'Choose a Photo or Video';
 
   @override
-  String get chatPickFromLibraryMulti =>
-      'Choose Photos or Videos (Multiple Allowed)';
+  String get chatPickFromLibraryMulti => 'Choose Photos or Videos';
 
   @override
   String get chatReadFailed => 'Couldn’t read the session';
@@ -482,10 +481,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskConnectionDetails => 'Connection Details';
 
   @override
-  String get deskConnectionNote =>
-      'By default the picture goes to the connected computer by subscription, and the computer picks the port. This changes the UDP address, for debugging.';
-
-  @override
   String get deskConnectionSettings => 'Connection Settings';
 
   @override
@@ -682,8 +677,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskGestureClick => 'Click';
 
   @override
-  String get deskGestureDismiss =>
-      'Tap anywhere to close. Change the mode under Remote Desktop in Settings.';
+  String get deskGestureDismiss => 'Tap anywhere to close';
 
   @override
   String get deskGestureDrag => 'Drag';
@@ -836,8 +830,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskPasswordSaveFailed => 'Couldn’t save the password';
 
   @override
-  String get deskPasswordSaved =>
-      'Password saved. Next time the Mac locks, tap “Unlock”.';
+  String get deskPasswordSaved => 'Password saved';
 
   @override
   String get deskPathLan => 'Direct';
@@ -946,8 +939,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskToolbarHide => 'Hide Floating Controls';
 
   @override
-  String get deskToolbarHideNote =>
-      'Hide back, status, and toolbar; keep an edge button to restore';
+  String get deskToolbarHideNote => 'Keeps an edge button to restore';
 
   @override
   String get deskToolbarRestore => 'Show Controls';
@@ -965,12 +957,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskUnlocking => 'Unlocking…';
 
   @override
-  String get deskUnlockNote =>
-      'Enter the Mac’s login password. It’s typed on the lock screen, then Return is pressed.';
-
-  @override
   String get deskUnlockNoteRemember =>
-      'Enter the Mac’s login password. It’s typed on the lock screen, then Return is pressed. “Remember” stores it on this phone only.';
+      '“Remember” stores the password on this phone only.';
 
   @override
   String get deskUse => 'Use';
@@ -1125,19 +1113,11 @@ class AppLocalizationsEn extends AppLocalizations {
       'Couldn’t save to Photos. Try again later.';
 
   @override
-  String get filesSaveToAlbumNote =>
-      'Download to the phone and put it in the “Posse” album in Photos';
-
-  @override
   String get filesSaveToDownloads => 'Save to Downloads';
 
   @override
   String get filesSaveToDownloadsFailed =>
       'Couldn’t save to Downloads. Try again later.';
-
-  @override
-  String get filesSaveToDownloadsNote =>
-      'Download to the phone and put it in Downloads/Posse, where file managers can find it';
 
   @override
   String get filesSavedToAlbum => 'Saved to the “Posse” album in Photos';
@@ -1149,14 +1129,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get filesShare => 'Share';
-
-  @override
-  String get filesShareNote =>
-      'Download to the phone, then save it to Files or send it to another app with the share sheet';
-
-  @override
-  String get filesShareOtherNote =>
-      'Download to the phone and send it to another app';
 
   @override
   String get filesSource => 'Source';
@@ -1596,8 +1568,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get hostResOpenSession => 'Open';
 
   @override
-  String get hostResTruncated =>
-      'Some deep process trees were truncated to keep responses fast.';
+  String get hostResTruncated => 'Some deep process trees were truncated.';
 
   @override
   String hostResProcGroup(String name, int count) {
@@ -1686,9 +1657,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get keysBar => 'Key Bar';
 
   @override
-  String get keysBarNote => 'Drag to reorder; tap custom keys to edit.';
-
-  @override
   String get keysBuiltin => 'Built-in';
 
   @override
@@ -1749,16 +1717,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get keysNew => 'New Shortcut';
 
   @override
-  String get keysNewNote => 'Text snippet, shortcut, or special key';
-
-  @override
   String get keysPaste => 'Paste Clipboard';
 
   @override
   String get keysResetOrder => 'Restore Default Order';
 
   @override
-  String get keysResetOrderNote => 'Restore default order; keeps custom keys';
+  String get keysResetOrderNote => 'Keeps custom keys';
 
   @override
   String get keysRight => 'Arrow key: right';
@@ -1812,10 +1777,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get mermaidTimeout => 'Drawing the diagram timed out';
 
   @override
-  String get pairAddNote =>
-      'You can pair several Macs and connect to one at a time. Switch between them at the top of the home screen.';
-
-  @override
   String get pairAddTitle => 'Add a Mac';
 
   @override
@@ -1856,10 +1817,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get pairHideManual => 'Hide';
 
   @override
-  String get pairIntro =>
-      'Follow your agents’ progress, reply, and approve requests from your phone.';
-
-  @override
   String get pairManual => 'Enter Manually';
 
   @override
@@ -1884,13 +1841,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get pairStepOpenTitle => 'Open Posse on your Mac';
-
-  @override
-  String get pairStepScanDetail =>
-      'Or copy the pairing code on the Mac and paste it here';
-
-  @override
-  String get pairStepScanTitle => 'Scan the QR code';
 
   @override
   String get sessionCloseSession => 'Close Session';
@@ -1943,7 +1893,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionDetailLost => 'Not Restored: starts when you open it';
 
   @override
-  String get sessionDetailParked => 'Pinned: tap to view or resume';
+  String get sessionDetailParked => 'Pinned';
 
   @override
   String get sessionOpen => 'Open Session';
@@ -1981,10 +1931,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionMedia => 'Images & Videos';
 
   @override
-  String get sessionMediaNote =>
-      'Screenshots the agent took, generated images and videos, and pasted images';
-
-  @override
   String get sessionNew => 'New Session';
 
   @override
@@ -2000,8 +1946,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sessionPickWorkspace => 'Which Workspace';
 
   @override
-  String get sessionPromptHint =>
-      'First message (optional; you can say it later)';
+  String get sessionPromptHint => 'First message (optional)';
 
   @override
   String sessionStartChat(String agent) {
@@ -2037,10 +1982,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionTools => 'Skills & Tools';
-
-  @override
-  String get sessionToolsNote =>
-      'Skills, MCP servers, and command-line tools used';
 
   @override
   String get sessionWorkspace => 'Workspace';
@@ -2140,9 +2081,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get settingsKeysNote => 'Reorder or add custom keys';
-
-  @override
   String get settingsLanguageSystem => 'System';
 
   @override
@@ -2155,18 +2093,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsOpenChat => 'Chat';
 
   @override
-  String get settingsOpenChatNote =>
-      'Switch views anytime in the top right; shells always open in terminal.';
-
-  @override
   String get settingsOpenFirst => 'Open Sessions In';
 
   @override
   String get settingsOpenTerminal => 'Terminal';
-
-  @override
-  String get settingsOpenTerminalNote =>
-      'Switch back to chat anytime in the top right.';
 
   @override
   String settingsPairedCount(int count) {
@@ -2196,9 +2126,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsPushNoRelay =>
       'Configure Relay in Posse › Mobile on your computer first.';
-
-  @override
-  String get settingsPushOff => 'No notifications.';
 
   @override
   String get settingsPushOldComputer =>
@@ -2232,8 +2159,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Disconnects about 30s after leaving the app.';
 
   @override
-  String get settingsBackgroundKeepOn =>
-      'Keeps terminals connected in background. Uses more battery.';
+  String get settingsBackgroundKeepOn => 'Uses more battery.';
 
   @override
   String get settingsPushUnknown => 'Takes effect once connected to a Mac.';
@@ -2307,10 +2233,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tailscaleDisableBind => 'Follow system proxy / VPN routing';
 
   @override
-  String get tailscaleDisableBindNote =>
-      'Enable when Tailscale traffic must go through a proxy.';
-
-  @override
   String get tailscaleEnable => 'Enable Built-in Tailscale';
 
   @override
@@ -2357,10 +2279,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tailscaleNeedsLogin => 'Sign In Required';
 
   @override
-  String get tailscaleNeedsLoginNote =>
-      'Sign in to your Tailscale account in the browser to join your tailnet.';
-
-  @override
   String get tailscaleNote =>
       'Built-in node that doesn’t take the system VPN slot.';
 
@@ -2396,23 +2314,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tailscaleRunning => 'Connected';
 
   @override
-  String get tailscaleRunningNote =>
-      'Used automatically for Tailscale computer addresses.';
-
-  @override
   String get tailscaleSaved => 'Settings saved';
 
   @override
   String get tailscaleStarting => 'Starting';
 
   @override
-  String get tailscaleStartingNote => 'Starting the built-in Tailscale node…';
-
-  @override
   String get tailscaleStopped => 'Stopped';
-
-  @override
-  String get tailscaleStoppedNote => 'The built-in Tailscale node is stopped.';
 
   @override
   String get tailscaleTitle => 'Built-in Tailscale';
@@ -2495,7 +2403,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updateAndroidNote =>
-      'When the download finishes, the system asks you to confirm installing over the current app. Your pairings are kept. The first time, allow Posse to install apps in Settings.';
+      'Your pairings are kept. The first time, allow Posse to install apps in Settings.';
 
   @override
   String get updateBadPackage =>
@@ -2539,7 +2447,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updateIosNote =>
-      'After you tap Update, it downloads in the background and the Home Screen icon shows the progress. When it’s installed, the app switches to the new version. Your pairings are kept.';
+      'Downloads in the background; check progress on the Home Screen icon. Your pairings are kept.';
 
   @override
   String get updateOpening => 'Opening installer…';
@@ -2730,10 +2638,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get usageSheetNote =>
-      'Usage updates as agents run on the computer. When online queries are enabled, opening this sheet also checks Codex usage. Expired windows wait for a new reading.';
-
-  @override
   String usageShownPercent(String kind, String percent) {
     return '$kind $percent';
   }
@@ -2825,9 +2729,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get botLarkGroup => 'Feishu Group';
-
-  @override
-  String get botStartChat => 'Tap to start 1:1 chat';
 
   @override
   String get discArchived => 'Archived';
@@ -3057,7 +2958,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discDraftFilesExpired =>
-      'Select the attachment again to retry this message. Its request ID will be kept.';
+      'Select the attachment again to retry this message.';
 
   @override
   String get discReport => 'Read report';
@@ -3140,9 +3041,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get profileRemove => 'Remove Avatar';
 
   @override
-  String get profileCrop => 'Cropped to a square from the center after saving.';
-
-  @override
   String get profileSave => 'Save';
 
   @override
@@ -3171,9 +3069,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get discNoAgents => 'No agents on this computer';
-
-  @override
-  String get discRoleHint => 'What it is responsible for';
 
   @override
   String get discModelLabel => 'Model';
@@ -3405,10 +3300,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get voiceNativeNote =>
-      'Uses on-device speech recognition. Switch to a cloud engine for better code accuracy.';
-
-  @override
   String get voiceCloudNote =>
       'Transcribes directly via provider. Audio is deleted after; API key stays in keychain.';
 
@@ -3419,8 +3310,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get voiceApiKeyLabel => 'API Key';
 
   @override
-  String get voiceApiKeySavedHint =>
-      'Saved securely (enter a new key to replace)';
+  String get voiceApiKeySavedHint => 'Enter a new key to replace';
 
   @override
   String get voiceApiKeyEmptyHint => 'Paste your API key';
@@ -3467,10 +3357,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsTerminalDraftDefault => 'Persistent Voice & Draft Bar';
-
-  @override
-  String get settingsTerminalDraftDefaultNote =>
-      'Keep the multiline draft and voice bar pinned above terminal keys.';
 
   @override
   String get terminalKeyVoice => 'Draft / Voice';

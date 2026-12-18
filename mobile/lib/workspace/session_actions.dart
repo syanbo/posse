@@ -169,7 +169,6 @@ Future<String?> showSessionMore(
                     color: c.accent,
                   ),
                   title: Text(l.sessionMedia),
-                  subtitle: Text(l.sessionMediaNote),
                   onTap: () => Navigator.of(sheet).pop('media'),
                 ),
               if (tools)
@@ -181,7 +180,6 @@ Future<String?> showSessionMore(
                     color: c.accent,
                   ),
                   title: Text(l.sessionTools),
-                  subtitle: Text(l.sessionToolsNote),
                   onTap: () => Navigator.of(sheet).pop('tools'),
                 ),
               if (desk != null)

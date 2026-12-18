@@ -216,7 +216,7 @@ func (a *app) askTrashPath(m locales.Messages, v *filesView, path string, dir bo
 	a.confirmSeq++
 	seq := a.confirmSeq
 	name := filepath.Base(path)
-	body := m.FilesTrashBody()
+	body := ""
 	if dir {
 		body = m.FilesTrashDirBody()
 	}
@@ -465,8 +465,15 @@ func toggleChip(label, tip string, on bool) ui.Element {
 // toggleChipPad 是 toggleChip，两侧留白自定（放进输入框里的收窄些）。
 func toggleChipPad(label, tip string, on bool, pad float32) ui.Element {
 	_, p := curPalette()
+	a11y := tip
+	if a11y == "" {
+		a11y = label
+	}
 	b := ui.Box().Key("chip-"+label).Style(style.Height(sz(22)), style.Padding(0, pad), style.Radius(rSmall), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer)).
-		Role(ui.RoleButton).Label(tip).Tooltip(tip).Checked(on)
+		Role(ui.RoleButton).Label(a11y).Checked(on)
+	if tip != "" {
+		b.Tooltip(tip)
+	}
 	if on {
 		b.Style(style.Background(p.tint), style.TextColor(style.Palette.Accent), hoverColorTransition)
 	} else {

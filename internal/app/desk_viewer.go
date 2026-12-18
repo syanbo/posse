@@ -2178,11 +2178,7 @@ func (a *app) deskViewerView(dw *deskViewerWindow) {
 					func() { dw.start(false) },
 				)
 			case deskViewerBusy:
-				body := m.DeskViewerBusyBody()
-				if k.busyMsg != "" {
-					body = k.busyMsg
-				}
-				dw.centeredStatus(m.DeskViewerBusyTitle(), body, m.DeskViewerTakeOver(), func() {
+				dw.centeredStatus(m.DeskViewerBusyTitle(), k.busyMsg, m.DeskViewerTakeOver(), func() {
 					dw.start(true)
 				})
 			case deskViewerLoopConfirm:

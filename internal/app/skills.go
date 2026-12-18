@@ -788,7 +788,7 @@ var issueKinds = []struct {
 	kind         skills.IssueKind
 	title, about func(locales.Messages) string
 }{
-	{skills.BrokenLink, locales.Messages.SkillsIssueBrokenLink, locales.Messages.SkillsIssueBrokenLinkNote},
+	{skills.BrokenLink, locales.Messages.SkillsIssueBrokenLink, nil},
 	{skills.Duplicate, locales.Messages.SkillsIssueDuplicate, locales.Messages.SkillsIssueDuplicateNote},
 	{skills.LockMissing, locales.Messages.SkillsIssueLockMissing, locales.Messages.SkillsIssueLockMissingNote},
 	{skills.RedundantLink, locales.Messages.SkillsIssueRedundantLink, locales.Messages.SkillsIssueRedundantLinkNote},
@@ -814,7 +814,9 @@ func (a *app) skillIssues() {
 						cardTitle(k.title(m))
 						mutedText(fmt.Sprint(len(items)), style.FontFeatures("tnum"))
 					})
-					mutedText(k.about(m), style.LineHeight(1.5))
+					if k.about != nil {
+						mutedText(k.about(m), style.LineHeight(1.5))
+					}
 					if k.kind == skills.RedundantLink && len(items) > 1 {
 						pressable(textButton(m.SkillsTrashAllLinks(len(items)))).OnClick(func() {
 							a.askTrashLinks(m, items)
@@ -1211,7 +1213,7 @@ func (a *app) askTrashSkill(m locales.Messages, sk skills.Skill) {
 	for _, p := range paths {
 		list = append(list, shortPath(p))
 	}
-	a.confirm(m.SkillsTrashConfirm(sk.Name), m.SkillsTrashBody(strings.Join(list, "\n")), m.CommonMoveToTrash(), func() {
+	a.confirm(m.SkillsTrashConfirm(sk.Name), strings.Join(list, "\n"), m.CommonMoveToTrash(), func() {
 		a.trashPaths(m, paths)
 	})
 }
@@ -1269,7 +1271,7 @@ func mergeDuplicate(path, winner string) error {
 // askLinkSkill 确认后在 ag 读的目录里建一条指向 sk 的链接，让读不到它的这家读到。
 func (a *app) askLinkSkill(m locales.Messages, sk skills.Skill, ag skills.Agent, link string) {
 	name := agentTitle(ag.String())
-	body := m.SkillsLinkBody(name, shortPath(link), shortPath(sk.Dir))
+	body := m.SkillsLinkBody(shortPath(link), shortPath(sk.Dir))
 	a.confirm(m.SkillsLinkConfirm(name, sk.Name), body, m.SkillsLinkButton(), func() {
 		err := skills.MakeLink(link, sk.Dir)
 		a.update(func() {
@@ -1413,7 +1415,7 @@ func (a *app) skillInstallDialog() {
 			if brew := skills.FindBrew(); brew != "" && w != nil {
 				// 两个对话框不叠着：装好后再点「安装…」
 				v.open = false
-				a.askSkillCommand(m, m.SkillsInstallNode(), m.SkillsInstallNodeBody(), installNodeLine(brew), w, false)
+				a.askSkillCommand(m, m.SkillsInstallNode(), "", installNodeLine(brew), w, false)
 				a.skillRun.anyWS = true
 				a.startSkillRun(m)
 			} else {
@@ -1453,8 +1455,6 @@ func (a *app) skillInstallDialog() {
 					smallText(text, style.Palette.Danger, style.LineHeight(1.45))
 				case v.failedNow():
 					smallText(m.SkillsListError(v.listErr), style.Palette.Danger, style.LineHeight(1.45)).Selectable()
-				default:
-					mutedText(m.SkillsSourceHint())
 				}
 			})
 			ui.Show(func() bool {
@@ -1470,7 +1470,6 @@ func (a *app) skillInstallDialog() {
 				ui.Switch(ptrSignal(&v.claude, a.markDirty), "").Label(m.SkillsAlsoClaude())
 				bodyText(m.SkillsAlsoClaude())
 			})
-			mutedText(m.SkillsClaudeNote(), style.LineHeight(1.45))
 			a.reactive(func() {
 				_, p := curPalette()
 				// 列出来了按勾选装；列不出来也能照手填的名字装，npx 在终端里会报出具体原因

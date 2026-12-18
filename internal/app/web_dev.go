@@ -1094,7 +1094,6 @@ func (a *app) webDevElementBody(w *workspace, wd *webDoc, canSend bool, target *
 	info := wd.dev.picked
 	if info == nil || !info.Found {
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(16), style.Gap(8)).Children(func() {
-			mutedText(m.WebInspectEmpty())
 			canInspect := wd.hasCommittedOnce && wd.failed == "" && !wd.crashed
 			btn := pressable(textButton(m.WebInspectPick()))
 			if !canInspect {

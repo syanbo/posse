@@ -108,7 +108,7 @@ XFile _video(int n) =>
 Future<void> _pickVideos(WidgetTester tester) async {
   await tester.tap(find.byTooltip('发送图片'));
   await tester.pumpAndSettle();
-  await tester.tap(find.text('从相册选择照片或视频，可以多选'));
+  await tester.tap(find.text('从相册选择照片或视频'));
   await tester.pump();
 }
 

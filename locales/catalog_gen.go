@@ -35,7 +35,7 @@ type Messages struct{ locale string }
 // source language.
 func In(locale string) Messages { return Messages{locale} }
 
-// PushUnknown says "The previous Push result is unknown. Query the original operation or refresh the repository state to check."
+// PushUnknown says "Previous Push result is unknown."
 // in the language the app shows.
 //
 // A lost Push response must be queried using its original operation
@@ -44,7 +44,7 @@ func PushUnknown() string {
 	return Catalog.Say("pushUnknown", nil)
 }
 
-// PushUnknown says "The previous Push result is unknown. Query the original operation or refresh the repository state to check."
+// PushUnknown says "Previous Push result is unknown."
 // in the language of msgs.
 //
 // A lost Push response must be queried using its original operation
@@ -821,22 +821,6 @@ func (msgs Messages) HostSaveReconnect() string {
 	return Catalog.Format(msgs.locale, "hostSaveReconnect", nil)
 }
 
-// HostEditLiveNote says "Connection settings changed; saving will reconnect to apply them."
-// in the language the app shows.
-//
-// Hint when editing connection parameters of a connected host.
-func HostEditLiveNote() string {
-	return Catalog.Say("hostEditLiveNote", nil)
-}
-
-// HostEditLiveNote says "Connection settings changed; saving will reconnect to apply them."
-// in the language of msgs.
-//
-// Hint when editing connection parameters of a connected host.
-func (msgs Messages) HostEditLiveNote() string {
-	return Catalog.Format(msgs.locale, "hostEditLiveNote", nil)
-}
-
 // HostRemove says "Remove host"
 // in the language the app shows.
 //
@@ -1031,7 +1015,7 @@ func (msgs Messages) HostDisconnectedTitle(name string) string {
 	return Catalog.Format(msgs.locale, "hostDisconnectedTitle", map[string]any{"name": name})
 }
 
-// HostDisconnectedBody says "The remote daemon and terminals are still running in the background. Reconnect anytime to resume."
+// HostDisconnectedBody says "The remote daemon and terminals are still running in the background."
 // in the language the app shows.
 //
 // Explanation on the disconnected remote host card reassuring the user that
@@ -1040,7 +1024,7 @@ func HostDisconnectedBody() string {
 	return Catalog.Say("hostDisconnectedBody", nil)
 }
 
-// HostDisconnectedBody says "The remote daemon and terminals are still running in the background. Reconnect anytime to resume."
+// HostDisconnectedBody says "The remote daemon and terminals are still running in the background."
 // in the language of msgs.
 //
 // Explanation on the disconnected remote host card reassuring the user that
@@ -1211,7 +1195,7 @@ func (msgs Messages) HostMobileReadOnlyNote() string {
 	return Catalog.Format(msgs.locale, "hostMobileReadOnlyNote", nil)
 }
 
-// HostMobilePairNote says "Scan with Posse Mobile over LAN, Tailscale, or a custom address to pair directly with this remote host."
+// HostMobilePairNote says "Scan with Posse Mobile to connect directly to this remote host."
 // in the language the app shows.
 //
 // Description next to the QR code in the remote host Mobile pairing tab.
@@ -1219,7 +1203,7 @@ func HostMobilePairNote() string {
 	return Catalog.Say("hostMobilePairNote", nil)
 }
 
-// HostMobilePairNote says "Scan with Posse Mobile over LAN, Tailscale, or a custom address to pair directly with this remote host."
+// HostMobilePairNote says "Scan with Posse Mobile to connect directly to this remote host."
 // in the language of msgs.
 //
 // Description next to the QR code in the remote host Mobile pairing tab.
@@ -1701,7 +1685,7 @@ func (msgs Messages) HostResTermsMem() string {
 	return Catalog.Format(msgs.locale, "hostResTermsMem", nil)
 }
 
-// HostResTruncated says "Some deep process trees were truncated to keep the query responsive."
+// HostResTruncated says "Some deep process trees were truncated."
 // in the language the app shows.
 //
 // Notice when daemon.memory hit its process or size budget.
@@ -1709,7 +1693,7 @@ func HostResTruncated() string {
 	return Catalog.Say("hostResTruncated", nil)
 }
 
-// HostResTruncated says "Some deep process trees were truncated to keep the query responsive."
+// HostResTruncated says "Some deep process trees were truncated."
 // in the language of msgs.
 //
 // Notice when daemon.memory hit its process or size budget.
@@ -1815,7 +1799,7 @@ func (msgs Messages) HostOverviewSectionUpgrade() string {
 	return Catalog.Format(msgs.locale, "hostOverviewSectionUpgrade", nil)
 }
 
-// HostUpgradeHint says "Check for a newer headless server bundle and hot-upgrade without closing terminals."
+// HostUpgradeHint says "Hot upgrades preserve running terminals."
 // in the language the app shows.
 //
 // Description under the Server Update section before an update check has
@@ -1824,7 +1808,7 @@ func HostUpgradeHint() string {
 	return Catalog.Say("hostUpgradeHint", nil)
 }
 
-// HostUpgradeHint says "Check for a newer headless server bundle and hot-upgrade without closing terminals."
+// HostUpgradeHint says "Hot upgrades preserve running terminals."
 // in the language of msgs.
 //
 // Description under the Server Update section before an update check has
@@ -2171,7 +2155,7 @@ func (msgs Messages) FetchManual() string {
 	return Catalog.Format(msgs.locale, "fetchManual", nil)
 }
 
-// FetchUnknown says "The previous Fetch result is unknown. Query the original operation or refresh the current repository state."
+// FetchUnknown says "Previous Fetch result is unknown."
 // in the language the app shows.
 //
 // Unknown Fetch outcome; current refs cannot prove whether it succeeded.
@@ -2179,7 +2163,7 @@ func FetchUnknown() string {
 	return Catalog.Say("fetchUnknown", nil)
 }
 
-// FetchUnknown says "The previous Fetch result is unknown. Query the original operation or refresh the current repository state."
+// FetchUnknown says "Previous Fetch result is unknown."
 // in the language of msgs.
 //
 // Unknown Fetch outcome; current refs cannot prove whether it succeeded.
@@ -3761,7 +3745,7 @@ func (msgs Messages) AwakeOff() string {
 	return Catalog.Format(msgs.locale, "awakeOff", nil)
 }
 
-// AwakeOffTip says "Prevent Sleep is off. Your computer sleeps according to system settings."
+// AwakeOffTip says "Prevent Sleep is off"
 // in the language the app shows.
 //
 // Prevent Sleep settings or status button: tooltip for OffTip.
@@ -3769,7 +3753,7 @@ func AwakeOffTip() string {
 	return Catalog.Say("awakeOffTip", nil)
 }
 
-// AwakeOffTip says "Prevent Sleep is off. Your computer sleeps according to system settings."
+// AwakeOffTip says "Prevent Sleep is off"
 // in the language of msgs.
 //
 // Prevent Sleep settings or status button: tooltip for OffTip.
@@ -3987,24 +3971,6 @@ func BranchBaseNew(base string, count int) string {
 // the base branch. base is the base branch name.
 func (msgs Messages) BranchBaseNew(base string, count int) string {
 	return Catalog.Format(msgs.locale, "branchBaseNew", map[string]any{"base": base, "count": count})
-}
-
-// BranchBaseNewTip says "{count, plural, one {# new commit} other {# new commits}} on {base} not yet in this branch"
-// in the language the app shows.
-//
-// Tooltip of the incoming badge in the base row of the Changes view of a
-// worktree workspace. base is the base branch name.
-func BranchBaseNewTip(base string, count int) string {
-	return Catalog.Say("branchBaseNewTip", map[string]any{"base": base, "count": count})
-}
-
-// BranchBaseNewTip says "{count, plural, one {# new commit} other {# new commits}} on {base} not yet in this branch"
-// in the language of msgs.
-//
-// Tooltip of the incoming badge in the base row of the Changes view of a
-// worktree workspace. base is the base branch name.
-func (msgs Messages) BranchBaseNewTip(base string, count int) string {
-	return Catalog.Format(msgs.locale, "branchBaseNewTip", map[string]any{"base": base, "count": count})
 }
 
 // BranchButtonLabel says "Branch {branch}"
@@ -4541,22 +4507,6 @@ func (msgs Messages) BranchIncoming(count int) string {
 	return Catalog.Format(msgs.locale, "branchIncoming", map[string]any{"count": count})
 }
 
-// BranchIncomingTip says "{count, plural, one {# incoming commit (on the remote, not yet pulled)} other {# incoming commits (on the remote, not…"
-// in the language the app shows.
-//
-// Tooltip of the incoming arrow badge next to a branch.
-func BranchIncomingTip(count int) string {
-	return Catalog.Say("branchIncomingTip", map[string]any{"count": count})
-}
-
-// BranchIncomingTip says "{count, plural, one {# incoming commit (on the remote, not yet pulled)} other {# incoming commits (on the remote, not…"
-// in the language of msgs.
-//
-// Tooltip of the incoming arrow badge next to a branch.
-func (msgs Messages) BranchIncomingTip(count int) string {
-	return Catalog.Format(msgs.locale, "branchIncomingTip", map[string]any{"count": count})
-}
-
 // BranchLocal says "Local"
 // in the language the app shows.
 //
@@ -4751,7 +4701,7 @@ func (msgs Messages) BranchMergedBody(branch string) string {
 	return Catalog.Format(msgs.locale, "branchMergedBody", map[string]any{"branch": branch})
 }
 
-// BranchMergedBodyUntracked says "The worktree and branch {branch} still exist. Delete them if you no longer need them. Deleting also removes these unc…"
+// BranchMergedBodyUntracked says "The worktree and branch {branch} still exist. Deleting also removes these uncommitted files: {files}."
 // in the language the app shows.
 //
 // Same as branchMergedBody, when the worktree still has uncommitted files.
@@ -4760,7 +4710,7 @@ func BranchMergedBodyUntracked(branch string, files string) string {
 	return Catalog.Say("branchMergedBodyUntracked", map[string]any{"branch": branch, "files": files})
 }
 
-// BranchMergedBodyUntracked says "The worktree and branch {branch} still exist. Delete them if you no longer need them. Deleting also removes these unc…"
+// BranchMergedBodyUntracked says "The worktree and branch {branch} still exist. Deleting also removes these uncommitted files: {files}."
 // in the language of msgs.
 //
 // Same as branchMergedBody, when the worktree still has uncommitted files.
@@ -4989,22 +4939,6 @@ func BranchOutgoing(count int) string {
 // Line in the branch button tooltip: local commits not yet pushed.
 func (msgs Messages) BranchOutgoing(count int) string {
 	return Catalog.Format(msgs.locale, "branchOutgoing", map[string]any{"count": count})
-}
-
-// BranchOutgoingTip says "{count, plural, one {# outgoing commit (local, not yet pushed)} other {# outgoing commits (local, not yet pushed)}}"
-// in the language the app shows.
-//
-// Tooltip of the outgoing arrow badge next to a branch.
-func BranchOutgoingTip(count int) string {
-	return Catalog.Say("branchOutgoingTip", map[string]any{"count": count})
-}
-
-// BranchOutgoingTip says "{count, plural, one {# outgoing commit (local, not yet pushed)} other {# outgoing commits (local, not yet pushed)}}"
-// in the language of msgs.
-//
-// Tooltip of the outgoing arrow badge next to a branch.
-func (msgs Messages) BranchOutgoingTip(count int) string {
-	return Catalog.Format(msgs.locale, "branchOutgoingTip", map[string]any{"count": count})
 }
 
 // BranchPulled says "{branch}: pulled {count, plural, one {# commit} other {# commits}}"
@@ -8923,22 +8857,6 @@ func (msgs Messages) FilesTooLarge(size int) string {
 	return Catalog.Format(msgs.locale, "filesTooLarge", map[string]any{"size": size})
 }
 
-// FilesTrashBody says "The file will be moved to the Trash, where you can recover it."
-// in the language the app shows.
-//
-// Files: confirmation body for moving a file in the file tree to the Trash.
-func FilesTrashBody() string {
-	return Catalog.Say("filesTrashBody", nil)
-}
-
-// FilesTrashBody says "The file will be moved to the Trash, where you can recover it."
-// in the language of msgs.
-//
-// Files: confirmation body for moving a file in the file tree to the Trash.
-func (msgs Messages) FilesTrashBody() string {
-	return Catalog.Format(msgs.locale, "filesTrashBody", nil)
-}
-
 // FilesTrashConfirm says "Move {name} to the Trash?"
 // in the language the app shows.
 //
@@ -8957,7 +8875,7 @@ func (msgs Messages) FilesTrashConfirm(name string) string {
 	return Catalog.Format(msgs.locale, "filesTrashConfirm", map[string]any{"name": name})
 }
 
-// FilesTrashDirBody says "The folder and everything in it will be moved to the Trash, where you can recover them."
+// FilesTrashDirBody says "Everything inside this folder will also be moved to the Trash."
 // in the language the app shows.
 //
 // Files: confirmation body for moving a folder in the file tree to the
@@ -8966,7 +8884,7 @@ func FilesTrashDirBody() string {
 	return Catalog.Say("filesTrashDirBody", nil)
 }
 
-// FilesTrashDirBody says "The folder and everything in it will be moved to the Trash, where you can recover them."
+// FilesTrashDirBody says "Everything inside this folder will also be moved to the Trash."
 // in the language of msgs.
 //
 // Files: confirmation body for moving a folder in the file tree to the
@@ -10407,7 +10325,7 @@ func (msgs Messages) GitConsoleFailedCommands() string {
 	return Catalog.Format(msgs.locale, "gitConsoleFailedCommands", nil)
 }
 
-// GitConsoleInfo says "Git operations performed by Posse and their git commands, plus git commands that change repositories in Posse termina…"
+// GitConsoleInfo says "Records Git operations run by Posse and repository-modifying git commands from Posse terminals."
 // in the language the app shows.
 //
 // Tooltip of the info icon at the top of the Console explaining what it
@@ -10416,7 +10334,7 @@ func GitConsoleInfo() string {
 	return Catalog.Say("gitConsoleInfo", nil)
 }
 
-// GitConsoleInfo says "Git operations performed by Posse and their git commands, plus git commands that change repositories in Posse termina…"
+// GitConsoleInfo says "Records Git operations run by Posse and repository-modifying git commands from Posse terminals."
 // in the language of msgs.
 //
 // Tooltip of the info icon at the top of the Console explaining what it
@@ -10899,22 +10817,6 @@ func GitIgnoreWhitespace() string {
 // Toggle chip in diff toolbars (diff tab, Rollback, Push, file history).
 func (msgs Messages) GitIgnoreWhitespace() string {
 	return Catalog.Format(msgs.locale, "gitIgnoreWhitespace", nil)
-}
-
-// GitIgnoreWhitespaceTip says "Ignore lines that differ only in whitespace"
-// in the language the app shows.
-//
-// Tooltip of the Ignore Whitespace toggle in diff toolbars.
-func GitIgnoreWhitespaceTip() string {
-	return Catalog.Say("gitIgnoreWhitespaceTip", nil)
-}
-
-// GitIgnoreWhitespaceTip says "Ignore lines that differ only in whitespace"
-// in the language of msgs.
-//
-// Tooltip of the Ignore Whitespace toggle in diff toolbars.
-func (msgs Messages) GitIgnoreWhitespaceTip() string {
-	return Catalog.Format(msgs.locale, "gitIgnoreWhitespaceTip", nil)
 }
 
 // GitImageBefore says "Before"
@@ -11547,7 +11449,7 @@ func (msgs Messages) GitOperationFailed(operation string, error string) string {
 	return Catalog.Format(msgs.locale, "gitOperationFailed", map[string]any{"operation": operation, "error": error})
 }
 
-// GitOperationReady says "{operation} in progress. No conflicts remain; you can continue."
+// GitOperationReady says "{operation} in progress. No conflicts remain."
 // in the language the app shows.
 //
 // Banner in the Changes view while a rebase, merge and so on has no
@@ -11556,7 +11458,7 @@ func GitOperationReady(operation string) string {
 	return Catalog.Say("gitOperationReady", map[string]any{"operation": operation})
 }
 
-// GitOperationReady says "{operation} in progress. No conflicts remain; you can continue."
+// GitOperationReady says "{operation} in progress. No conflicts remain."
 // in the language of msgs.
 //
 // Banner in the Changes view while a rebase, merge and so on has no
@@ -12075,22 +11977,6 @@ func (msgs Messages) GitSideBySide() string {
 	return Catalog.Format(msgs.locale, "gitSideBySide", nil)
 }
 
-// GitSideBySideTip says "Compare side by side; turn off for unified view"
-// in the language the app shows.
-//
-// Tooltip of the Side-by-side toggle in diff toolbars.
-func GitSideBySideTip() string {
-	return Catalog.Say("gitSideBySideTip", nil)
-}
-
-// GitSideBySideTip says "Compare side by side; turn off for unified view"
-// in the language of msgs.
-//
-// Tooltip of the Side-by-side toggle in diff toolbars.
-func (msgs Messages) GitSideBySideTip() string {
-	return Catalog.Format(msgs.locale, "gitSideBySideTip", nil)
-}
-
 // GitSizeLines says "{size} · {count, plural, one {# line} other {# lines}}"
 // in the language the app shows.
 //
@@ -12199,7 +12085,7 @@ func (msgs Messages) GitStashApplyOperation() string {
 	return Catalog.Format(msgs.locale, "gitStashApplyOperation", nil)
 }
 
-// GitStashBody says "Save all changes, including unversioned files, in git stash and leave the workspace clean."
+// GitStashBody says "Stashes all changes, including untracked files."
 // in the language the app shows.
 //
 // Body of the Stash Changes dialog.
@@ -12207,7 +12093,7 @@ func GitStashBody() string {
 	return Catalog.Say("gitStashBody", nil)
 }
 
-// GitStashBody says "Save all changes, including unversioned files, in git stash and leave the workspace clean."
+// GitStashBody says "Stashes all changes, including untracked files."
 // in the language of msgs.
 //
 // Body of the Stash Changes dialog.
@@ -12679,7 +12565,7 @@ func (msgs Messages) HistoryAddAndContinue() string {
 	return Catalog.Format(msgs.locale, "historyAddAndContinue", nil)
 }
 
-// HistoryAddProjectBody says "No workspace in Posse contains this folder yet. Once it’s added, the session continues in that project."
+// HistoryAddProjectBody says "No workspace in Posse contains this folder yet."
 // in the language the app shows.
 //
 // History: body of the add-project confirmation.
@@ -12687,7 +12573,7 @@ func HistoryAddProjectBody() string {
 	return Catalog.Say("historyAddProjectBody", nil)
 }
 
-// HistoryAddProjectBody says "No workspace in Posse contains this folder yet. Once it’s added, the session continues in that project."
+// HistoryAddProjectBody says "No workspace in Posse contains this folder yet."
 // in the language of msgs.
 //
 // History: body of the add-project confirmation.
@@ -13145,22 +13031,6 @@ func HistoryIndexingProgress(done string, total string) string {
 // counts, shown without digit grouping.
 func (msgs Messages) HistoryIndexingProgress(done string, total string) string {
 	return Catalog.Format(msgs.locale, "historyIndexingProgress", map[string]any{"done": done, "total": total})
-}
-
-// HistoryIntroBody says "Find past conversations with agents here. Select one to continue it in Posse."
-// in the language the app shows.
-//
-// History: body of the placeholder card when no session is selected.
-func HistoryIntroBody() string {
-	return Catalog.Say("historyIntroBody", nil)
-}
-
-// HistoryIntroBody says "Find past conversations with agents here. Select one to continue it in Posse."
-// in the language of msgs.
-//
-// History: body of the placeholder card when no session is selected.
-func (msgs Messages) HistoryIntroBody() string {
-	return Catalog.Format(msgs.locale, "historyIntroBody", nil)
 }
 
 // HistoryIntroTitle says "Session History"
@@ -14163,7 +14033,7 @@ func (msgs Messages) KeysCloseSplitLabel() string {
 	return Catalog.Format(msgs.locale, "keysCloseSplitLabel", nil)
 }
 
-// KeysCloseSplitNote says "Merges all tabs into one pane without closing any."
+// KeysCloseSplitNote says "Does not close any tabs."
 // in the language the app shows.
 //
 // Keyboard Shortcuts settings: explanation for CloseSplitNote.
@@ -14171,7 +14041,7 @@ func KeysCloseSplitNote() string {
 	return Catalog.Say("keysCloseSplitNote", nil)
 }
 
-// KeysCloseSplitNote says "Merges all tabs into one pane without closing any."
+// KeysCloseSplitNote says "Does not close any tabs."
 // in the language of msgs.
 //
 // Keyboard Shortcuts settings: explanation for CloseSplitNote.
@@ -14195,22 +14065,6 @@ func (msgs Messages) KeysCloseTabLabel() string {
 	return Catalog.Format(msgs.locale, "keysCloseTabLabel", nil)
 }
 
-// KeysCloseTabNote says "Also updates the File menu shortcut."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for CloseTabNote.
-func KeysCloseTabNote() string {
-	return Catalog.Say("keysCloseTabNote", nil)
-}
-
-// KeysCloseTabNote says "Also updates the File menu shortcut."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for CloseTabNote.
-func (msgs Messages) KeysCloseTabNote() string {
-	return Catalog.Format(msgs.locale, "keysCloseTabNote", nil)
-}
-
 // KeysCloseWindowLabel says "Close Window"
 // in the language the app shows.
 //
@@ -14225,22 +14079,6 @@ func KeysCloseWindowLabel() string {
 // Keyboard Shortcuts settings: label for CloseWindowLabel.
 func (msgs Messages) KeysCloseWindowLabel() string {
 	return Catalog.Format(msgs.locale, "keysCloseWindowLabel", nil)
-}
-
-// KeysCloseWindowNote says "Also updates the File menu shortcut."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for CloseWindowNote.
-func KeysCloseWindowNote() string {
-	return Catalog.Say("keysCloseWindowNote", nil)
-}
-
-// KeysCloseWindowNote says "Also updates the File menu shortcut."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for CloseWindowNote.
-func (msgs Messages) KeysCloseWindowNote() string {
-	return Catalog.Format(msgs.locale, "keysCloseWindowNote", nil)
 }
 
 // KeysCommitLabel says "Commit"
@@ -16053,22 +15891,6 @@ func (msgs Messages) KeysNewChatLabel() string {
 	return Catalog.Format(msgs.locale, "keysNewChatLabel", nil)
 }
 
-// KeysNewChatNote says "Opens Drafts and starts a session with the default draft model. If no default is available, opens the model picker."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for NewChatNote.
-func KeysNewChatNote() string {
-	return Catalog.Say("keysNewChatNote", nil)
-}
-
-// KeysNewChatNote says "Opens Drafts and starts a session with the default draft model. If no default is available, opens the model picker."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for NewChatNote.
-func (msgs Messages) KeysNewChatNote() string {
-	return Catalog.Format(msgs.locale, "keysNewChatNote", nil)
-}
-
 // KeysNewTerminalLabel says "New Terminal"
 // in the language the app shows.
 //
@@ -16583,22 +16405,6 @@ func (msgs Messages) QuickSymbolKindVar() string {
 	return Catalog.Format(msgs.locale, "quickSymbolKindVar", nil)
 }
 
-// QuickSymbolsHint says "Type a name to find its declarations"
-// in the language the app shows.
-//
-// Search Everywhere, Symbols tab: shown while the search field is empty.
-func QuickSymbolsHint() string {
-	return Catalog.Say("quickSymbolsHint", nil)
-}
-
-// QuickSymbolsHint says "Type a name to find its declarations"
-// in the language of msgs.
-//
-// Search Everywhere, Symbols tab: shown while the search field is empty.
-func (msgs Messages) QuickSymbolsHint() string {
-	return Catalog.Format(msgs.locale, "quickSymbolsHint", nil)
-}
-
 // QuickTabSymbols says "Symbols"
 // in the language the app shows.
 //
@@ -16635,22 +16441,6 @@ func (msgs Messages) QuickTypesOnly() string {
 	return Catalog.Format(msgs.locale, "quickTypesOnly", nil)
 }
 
-// QuickTypesOnlyTip says "Only list classes, structs, interfaces, enums and other types"
-// in the language the app shows.
-//
-// Search Everywhere, Symbols tab: tooltip of the types only toggle.
-func QuickTypesOnlyTip() string {
-	return Catalog.Say("quickTypesOnlyTip", nil)
-}
-
-// QuickTypesOnlyTip says "Only list classes, structs, interfaces, enums and other types"
-// in the language of msgs.
-//
-// Search Everywhere, Symbols tab: tooltip of the types only toggle.
-func (msgs Messages) QuickTypesOnlyTip() string {
-	return Catalog.Format(msgs.locale, "quickTypesOnlyTip", nil)
-}
-
 // QuickTabText says "Text"
 // in the language the app shows.
 //
@@ -16667,22 +16457,6 @@ func QuickTabText() string {
 // also the group title on the All tab.
 func (msgs Messages) QuickTabText() string {
 	return Catalog.Format(msgs.locale, "quickTabText", nil)
-}
-
-// QuickTextHint says "Type text to find in files"
-// in the language the app shows.
-//
-// Search Everywhere, Text tab: shown while the search field is empty.
-func QuickTextHint() string {
-	return Catalog.Say("quickTextHint", nil)
-}
-
-// QuickTextHint says "Type text to find in files"
-// in the language of msgs.
-//
-// Search Everywhere, Text tab: shown while the search field is empty.
-func (msgs Messages) QuickTextHint() string {
-	return Catalog.Format(msgs.locale, "quickTextHint", nil)
 }
 
 // QuickTextShowAll says "Show all in Files panel"
@@ -16929,22 +16703,6 @@ func (msgs Messages) KeysSettingsLabel() string {
 	return Catalog.Format(msgs.locale, "keysSettingsLabel", nil)
 }
 
-// KeysSettingsNote says "Also updates the Posse menu shortcut."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for SettingsNote.
-func KeysSettingsNote() string {
-	return Catalog.Say("keysSettingsNote", nil)
-}
-
-// KeysSettingsNote says "Also updates the Posse menu shortcut."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for SettingsNote.
-func (msgs Messages) KeysSettingsNote() string {
-	return Catalog.Format(msgs.locale, "keysSettingsNote", nil)
-}
-
 // KeysSpaceKey says "Space"
 // in the language the app shows.
 //
@@ -16979,7 +16737,7 @@ func (msgs Messages) KeysSplitDownLabel() string {
 	return Catalog.Format(msgs.locale, "keysSplitDownLabel", nil)
 }
 
-// KeysSplitDownNote says "Adds a new terminal pane below the focused pane, up to four panes."
+// KeysSplitDownNote says "Up to four panes."
 // in the language the app shows.
 //
 // Keyboard Shortcuts settings: explanation for SplitDownNote.
@@ -16987,7 +16745,7 @@ func KeysSplitDownNote() string {
 	return Catalog.Say("keysSplitDownNote", nil)
 }
 
-// KeysSplitDownNote says "Adds a new terminal pane below the focused pane, up to four panes."
+// KeysSplitDownNote says "Up to four panes."
 // in the language of msgs.
 //
 // Keyboard Shortcuts settings: explanation for SplitDownNote.
@@ -17011,7 +16769,7 @@ func (msgs Messages) KeysSplitRightLabel() string {
 	return Catalog.Format(msgs.locale, "keysSplitRightLabel", nil)
 }
 
-// KeysSplitRightNote says "Adds a new terminal pane to the right of the focused pane, up to four panes."
+// KeysSplitRightNote says "Up to four panes."
 // in the language the app shows.
 //
 // Keyboard Shortcuts settings: explanation for SplitRightNote.
@@ -17019,7 +16777,7 @@ func KeysSplitRightNote() string {
 	return Catalog.Say("keysSplitRightNote", nil)
 }
 
-// KeysSplitRightNote says "Adds a new terminal pane to the right of the focused pane, up to four panes."
+// KeysSplitRightNote says "Up to four panes."
 // in the language of msgs.
 //
 // Keyboard Shortcuts settings: explanation for SplitRightNote.
@@ -17185,22 +16943,6 @@ func KeysTermCopySingleLineLabel() string {
 // Keyboard Shortcuts settings: label for TermCopySingleLineLabel.
 func (msgs Messages) KeysTermCopySingleLineLabel() string {
 	return Catalog.Format(msgs.locale, "keysTermCopySingleLineLabel", nil)
-}
-
-// KeysTermCopySingleLineNote says "Joins wrapped lines in the terminal selection into one line."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for TermCopySingleLineNote.
-func KeysTermCopySingleLineNote() string {
-	return Catalog.Say("keysTermCopySingleLineNote", nil)
-}
-
-// KeysTermCopySingleLineNote says "Joins wrapped lines in the terminal selection into one line."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for TermCopySingleLineNote.
-func (msgs Messages) KeysTermCopySingleLineNote() string {
-	return Catalog.Format(msgs.locale, "keysTermCopySingleLineNote", nil)
 }
 
 // KeysTermFindLabel says "Find in Terminal"
@@ -17395,22 +17137,6 @@ func (msgs Messages) KeysWebHardReloadLabel() string {
 	return Catalog.Format(msgs.locale, "keysWebHardReloadLabel", nil)
 }
 
-// KeysWebHardReloadNote says "Listed in the View menu."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for WebHardReloadNote.
-func KeysWebHardReloadNote() string {
-	return Catalog.Say("keysWebHardReloadNote", nil)
-}
-
-// KeysWebHardReloadNote says "Listed in the View menu."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for WebHardReloadNote.
-func (msgs Messages) KeysWebHardReloadNote() string {
-	return Catalog.Format(msgs.locale, "keysWebHardReloadNote", nil)
-}
-
 // KeysWebMobileLabel says "Toggle Mobile Preview"
 // in the language the app shows.
 //
@@ -17427,22 +17153,6 @@ func (msgs Messages) KeysWebMobileLabel() string {
 	return Catalog.Format(msgs.locale, "keysWebMobileLabel", nil)
 }
 
-// KeysWebMobileNote says "Listed in the View menu; uses the last selected device."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for WebMobileNote.
-func KeysWebMobileNote() string {
-	return Catalog.Say("keysWebMobileNote", nil)
-}
-
-// KeysWebMobileNote says "Listed in the View menu; uses the last selected device."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for WebMobileNote.
-func (msgs Messages) KeysWebMobileNote() string {
-	return Catalog.Format(msgs.locale, "keysWebMobileNote", nil)
-}
-
 // KeysWebReloadLabel says "Reload Page"
 // in the language the app shows.
 //
@@ -17457,22 +17167,6 @@ func KeysWebReloadLabel() string {
 // Keyboard Shortcuts settings: label for WebReloadLabel.
 func (msgs Messages) KeysWebReloadLabel() string {
 	return Catalog.Format(msgs.locale, "keysWebReloadLabel", nil)
-}
-
-// KeysWebReloadNote says "Listed in the View menu and works when the web page has focus. Only applies to web tabs."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for WebReloadNote.
-func KeysWebReloadNote() string {
-	return Catalog.Say("keysWebReloadNote", nil)
-}
-
-// KeysWebReloadNote says "Listed in the View menu and works when the web page has focus. Only applies to web tabs."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for WebReloadNote.
-func (msgs Messages) KeysWebReloadNote() string {
-	return Catalog.Format(msgs.locale, "keysWebReloadNote", nil)
 }
 
 // KeysZoomInLabel says "Increase Font Size"
@@ -18905,22 +18599,6 @@ func (msgs Messages) McpConfigCount(count int) string {
 	return Catalog.Format(msgs.locale, "mcpConfigCount", map[string]any{"count": count})
 }
 
-// McpConfigNote says "Environment variables and headers show names only, not values"
-// in the language the app shows.
-//
-// MCP details: note next to the Configuration title.
-func McpConfigNote() string {
-	return Catalog.Say("mcpConfigNote", nil)
-}
-
-// McpConfigNote says "Environment variables and headers show names only, not values"
-// in the language of msgs.
-//
-// MCP details: note next to the Configuration title.
-func (msgs Messages) McpConfigNote() string {
-	return Catalog.Format(msgs.locale, "mcpConfigNote", nil)
-}
-
 // McpConfigTitle says "Configuration"
 // in the language the app shows.
 //
@@ -19343,7 +19021,7 @@ func (msgs Messages) MemoryCounting() string {
 	return Catalog.Format(msgs.locale, "memoryCounting", nil)
 }
 
-// MemoryDaemon says "Daemon (hosts all terminals)"
+// MemoryDaemon says "Daemon"
 // in the language the app shows.
 //
 // Memory popover: row for the daemon.
@@ -19351,7 +19029,7 @@ func MemoryDaemon() string {
 	return Catalog.Say("memoryDaemon", nil)
 }
 
-// MemoryDaemon says "Daemon (hosts all terminals)"
+// MemoryDaemon says "Daemon"
 // in the language of msgs.
 //
 // Memory popover: row for the daemon.
@@ -19373,22 +19051,6 @@ func MemoryNoTerminals() string {
 // Memory popover: empty state.
 func (msgs Messages) MemoryNoTerminals() string {
 	return Catalog.Format(msgs.locale, "memoryNoTerminals", nil)
-}
-
-// MemoryNote says "Terminals are measured by process tree: the shell, the agent and the child processes it starts (such as MCP servers),…"
-// in the language the app shows.
-//
-// Memory popover: note at the bottom.
-func MemoryNote() string {
-	return Catalog.Say("memoryNote", nil)
-}
-
-// MemoryNote says "Terminals are measured by process tree: the shell, the agent and the child processes it starts (such as MCP servers),…"
-// in the language of msgs.
-//
-// Memory popover: note at the bottom.
-func (msgs Messages) MemoryNote() string {
-	return Catalog.Format(msgs.locale, "memoryNote", nil)
 }
 
 // MemoryTermPrograms says "Programs in Terminals"
@@ -19615,7 +19277,7 @@ func (msgs Messages) MenuWindow() string {
 	return Catalog.Format(msgs.locale, "menuWindow", nil)
 }
 
-// MobileAddressAuto says "Automatic (the phone tries all of this Mac’s addresses)"
+// MobileAddressAuto says "Automatic"
 // in the language the app shows.
 //
 // Mobile page: first item of the address picker.
@@ -19623,7 +19285,7 @@ func MobileAddressAuto() string {
 	return Catalog.Say("mobileAddressAuto", nil)
 }
 
-// MobileAddressAuto says "Automatic (the phone tries all of this Mac’s addresses)"
+// MobileAddressAuto says "Automatic"
 // in the language of msgs.
 //
 // Mobile page: first item of the address picker.
@@ -19775,22 +19437,6 @@ func (msgs Messages) MobileCopyCode() string {
 	return Catalog.Format(msgs.locale, "mobileCopyCode", nil)
 }
 
-// MobileCopyCodeTip says "If you can’t scan the code, paste it on the app’s pairing page"
-// in the language the app shows.
-//
-// Mobile page: tooltip of Copy Pairing Code.
-func MobileCopyCodeTip() string {
-	return Catalog.Say("mobileCopyCodeTip", nil)
-}
-
-// MobileCopyCodeTip says "If you can’t scan the code, paste it on the app’s pairing page"
-// in the language of msgs.
-//
-// Mobile page: tooltip of Copy Pairing Code.
-func (msgs Messages) MobileCopyCodeTip() string {
-	return Catalog.Format(msgs.locale, "mobileCopyCodeTip", nil)
-}
-
 // MobileDeskStop says "Stop"
 // in the language the app shows.
 //
@@ -19805,22 +19451,6 @@ func MobileDeskStop() string {
 // Mobile page, Remote Desktop card: button that stops the phone’s view.
 func (msgs Messages) MobileDeskStop() string {
 	return Catalog.Format(msgs.locale, "mobileDeskStop", nil)
-}
-
-// MobileDeskStopTip says "Disconnect this phone’s view and control"
-// in the language the app shows.
-//
-// Mobile page, Remote Desktop card: tooltip of Stop.
-func MobileDeskStopTip() string {
-	return Catalog.Say("mobileDeskStopTip", nil)
-}
-
-// MobileDeskStopTip says "Disconnect this phone’s view and control"
-// in the language of msgs.
-//
-// Mobile page, Remote Desktop card: tooltip of Stop.
-func (msgs Messages) MobileDeskStopTip() string {
-	return Catalog.Format(msgs.locale, "mobileDeskStopTip", nil)
 }
 
 // MobileDeskTitle says "Remote Desktop"
@@ -20139,22 +19769,6 @@ func (msgs Messages) MobileOthersNoteOnline(count int) string {
 	return Catalog.Format(msgs.locale, "mobileOthersNoteOnline", map[string]any{"count": count})
 }
 
-// MobilePairNote says "Scan with Posse Mobile, or copy and paste the pairing code."
-// in the language the app shows.
-//
-// Mobile page: instructions in the pairing card.
-func MobilePairNote() string {
-	return Catalog.Say("mobilePairNote", nil)
-}
-
-// MobilePairNote says "Scan with Posse Mobile, or copy and paste the pairing code."
-// in the language of msgs.
-//
-// Mobile page: instructions in the pairing card.
-func (msgs Messages) MobilePairNote() string {
-	return Catalog.Format(msgs.locale, "mobilePairNote", nil)
-}
-
 // MobilePairTitle says "Pair a New Phone"
 // in the language the app shows.
 //
@@ -20389,7 +20003,7 @@ func (msgs Messages) NewWorkspaceFolderHint() string {
 	return Catalog.Format(msgs.locale, "newWorkspaceFolderHint", nil)
 }
 
-// NewWorkspaceGitHint says "Creates a git worktree and a branch of the same name, so changes don’t interfere."
+// NewWorkspaceGitHint says "Creates a git worktree and a branch of the same name."
 // in the language the app shows.
 //
 // New Workspace dialog: note for a git project.
@@ -20397,7 +20011,7 @@ func NewWorkspaceGitHint() string {
 	return Catalog.Say("newWorkspaceGitHint", nil)
 }
 
-// NewWorkspaceGitHint says "Creates a git worktree and a branch of the same name, so changes don’t interfere."
+// NewWorkspaceGitHint says "Creates a git worktree and a branch of the same name."
 // in the language of msgs.
 //
 // New Workspace dialog: note for a git project.
@@ -20591,22 +20205,6 @@ func ProjectIconChoosing() string {
 // open.
 func (msgs Messages) ProjectIconChoosing() string {
 	return Catalog.Format(msgs.locale, "projectIconChoosing", nil)
-}
-
-// ProjectIconCopyNote says "The image is copied, so the original file can be deleted."
-// in the language the app shows.
-//
-// Project icon dialog: note under the buttons.
-func ProjectIconCopyNote() string {
-	return Catalog.Say("projectIconCopyNote", nil)
-}
-
-// ProjectIconCopyNote says "The image is copied, so the original file can be deleted."
-// in the language of msgs.
-//
-// Project icon dialog: note under the buttons.
-func (msgs Messages) ProjectIconCopyNote() string {
-	return Catalog.Format(msgs.locale, "projectIconCopyNote", nil)
 }
 
 // ProjectIconDone says "Done"
@@ -20867,22 +20465,6 @@ func (msgs Messages) RelayDenied() string {
 	return Catalog.Format(msgs.locale, "relayDenied", nil)
 }
 
-// RelayDeniedNote says "The relay doesn’t accept this invite code. Ask whoever sent it for a new one."
-// in the language the app shows.
-//
-// Mobile page, Relay card: note for the Invalid Invite Code state.
-func RelayDeniedNote() string {
-	return Catalog.Say("relayDeniedNote", nil)
-}
-
-// RelayDeniedNote says "The relay doesn’t accept this invite code. Ask whoever sent it for a new one."
-// in the language of msgs.
-//
-// Mobile page, Relay card: note for the Invalid Invite Code state.
-func (msgs Messages) RelayDeniedNote() string {
-	return Catalog.Format(msgs.locale, "relayDeniedNote", nil)
-}
-
 // RelayInviteCreate says "Create Invite Code"
 // in the language the app shows.
 //
@@ -20947,7 +20529,7 @@ func (msgs Messages) RelayInviteTitle() string {
 	return Catalog.Format(msgs.locale, "relayInviteTitle", nil)
 }
 
-// RelayNote says "Connect across networks via relay. Paste an invite code to enable."
+// RelayNote says "Connect back to this Mac across networks via relay."
 // in the language the app shows.
 //
 // Mobile page, Relay card: explanation when no relay is set.
@@ -20955,7 +20537,7 @@ func RelayNote() string {
 	return Catalog.Say("relayNote", nil)
 }
 
-// RelayNote says "Connect across networks via relay. Paste an invite code to enable."
+// RelayNote says "Connect back to this Mac across networks via relay."
 // in the language of msgs.
 //
 // Mobile page, Relay card: explanation when no relay is set.
@@ -21061,22 +20643,6 @@ func RelayRemoveConfirm() string {
 // Mobile page, Relay card: title of the confirmation removing the relay.
 func (msgs Messages) RelayRemoveConfirm() string {
 	return Catalog.Format(msgs.locale, "relayRemoveConfirm", nil)
-}
-
-// RelayRemoveTip says "Stop using the relay on this Mac"
-// in the language the app shows.
-//
-// Mobile page, Relay card: tooltip of Remove.
-func RelayRemoveTip() string {
-	return Catalog.Say("relayRemoveTip", nil)
-}
-
-// RelayRemoveTip says "Stop using the relay on this Mac"
-// in the language of msgs.
-//
-// Mobile page, Relay card: tooltip of Remove.
-func (msgs Messages) RelayRemoveTip() string {
-	return Catalog.Format(msgs.locale, "relayRemoveTip", nil)
 }
 
 // RelayRevoked says "Revoked"
@@ -22273,22 +21839,6 @@ func (msgs Messages) SettingsPermissionAsk() string {
 	return Catalog.Format(msgs.locale, "settingsPermissionAsk", nil)
 }
 
-// SettingsPermissionAskTip says "Ask before editing files or running commands."
-// in the language the app shows.
-//
-// Explains the Ask Each Time mode.
-func SettingsPermissionAskTip() string {
-	return Catalog.Say("settingsPermissionAskTip", nil)
-}
-
-// SettingsPermissionAskTip says "Ask before editing files or running commands."
-// in the language of msgs.
-//
-// Explains the Ask Each Time mode.
-func (msgs Messages) SettingsPermissionAskTip() string {
-	return Catalog.Format(msgs.locale, "settingsPermissionAskTip", nil)
-}
-
 // SettingsPermissionNote says "Applies to newly started agents only."
 // in the language the app shows.
 //
@@ -22451,7 +22001,7 @@ func (msgs Messages) SettingsRestoreAll() string {
 	return Catalog.Format(msgs.locale, "settingsRestoreAll", nil)
 }
 
-// SettingsRestoreNote says "When off, terminals restore on demand after restart. Turning on increases startup memory."
+// SettingsRestoreNote says "Restores on demand when off; increases startup memory when on."
 // in the language the app shows.
 //
 // Note of the Restore Terminals card.
@@ -22459,7 +22009,7 @@ func SettingsRestoreNote() string {
 	return Catalog.Say("settingsRestoreNote", nil)
 }
 
-// SettingsRestoreNote says "When off, terminals restore on demand after restart. Turning on increases startup memory."
+// SettingsRestoreNote says "Restores on demand when off; increases startup memory when on."
 // in the language of msgs.
 //
 // Note of the Restore Terminals card.
@@ -23029,22 +22579,6 @@ func (msgs Messages) SidebarDropProjectsConfirm(count int) string {
 	return Catalog.Format(msgs.locale, "sidebarDropProjectsConfirm", map[string]any{"count": count})
 }
 
-// SidebarFirstRunBody says "Posse organizes terminals and agents by project. Choose a folder as a project, then open terminals and agents in it."
-// in the language the app shows.
-//
-// First-run page body.
-func SidebarFirstRunBody() string {
-	return Catalog.Say("sidebarFirstRunBody", nil)
-}
-
-// SidebarFirstRunBody says "Posse organizes terminals and agents by project. Choose a folder as a project, then open terminals and agents in it."
-// in the language of msgs.
-//
-// First-run page body.
-func (msgs Messages) SidebarFirstRunBody() string {
-	return Catalog.Format(msgs.locale, "sidebarFirstRunBody", nil)
-}
-
 // SidebarFirstRunTitle says "Add Your First Project"
 // in the language the app shows.
 //
@@ -23389,7 +22923,7 @@ func (msgs Messages) SidebarShowWorkspaces(count int) string {
 	return Catalog.Format(msgs.locale, "sidebarShowWorkspaces", map[string]any{"count": count})
 }
 
-// SidebarUpdatedBody says "Reopen the window to apply. Until then, projects in Desktop and Documents may not be able to read files."
+// SidebarUpdatedBody says "Until you reopen the window, projects in Desktop and Documents may not be able to read files."
 // in the language the app shows.
 //
 // Sidebar notice body under “Posse Updated”.
@@ -23397,7 +22931,7 @@ func SidebarUpdatedBody() string {
 	return Catalog.Say("sidebarUpdatedBody", nil)
 }
 
-// SidebarUpdatedBody says "Reopen the window to apply. Until then, projects in Desktop and Documents may not be able to read files."
+// SidebarUpdatedBody says "Until you reopen the window, projects in Desktop and Documents may not be able to read files."
 // in the language of msgs.
 //
 // Sidebar notice body under “Posse Updated”.
@@ -23493,22 +23027,6 @@ func (msgs Messages) SidebarPosseSkillsBody() string {
 	return Catalog.Format(msgs.locale, "sidebarPosseSkillsBody", nil)
 }
 
-// SidebarPosseSkillsUpdateBody says "This version of Posse changed its built-in skills."
-// in the language the app shows.
-//
-// Sidebar notice body when the installed Posse skills are outdated.
-func SidebarPosseSkillsUpdateBody() string {
-	return Catalog.Say("sidebarPosseSkillsUpdateBody", nil)
-}
-
-// SidebarPosseSkillsUpdateBody says "This version of Posse changed its built-in skills."
-// in the language of msgs.
-//
-// Sidebar notice body when the installed Posse skills are outdated.
-func (msgs Messages) SidebarPosseSkillsUpdateBody() string {
-	return Catalog.Format(msgs.locale, "sidebarPosseSkillsUpdateBody", nil)
-}
-
 // SidebarPosseSkillsView says "Details"
 // in the language the app shows.
 //
@@ -23541,22 +23059,6 @@ func SidebarWorkspaces() string {
 // scrolling sidebar list.
 func (msgs Messages) SidebarWorkspaces() string {
 	return Catalog.Format(msgs.locale, "sidebarWorkspaces", nil)
-}
-
-// SkillsAgentCountTip says "Skills available to {agent}"
-// in the language the app shows.
-//
-// Skills page: tooltip of an agent’s count at the top of the list.
-func SkillsAgentCountTip(agent string) string {
-	return Catalog.Say("skillsAgentCountTip", map[string]any{"agent": agent})
-}
-
-// SkillsAgentCountTip says "Skills available to {agent}"
-// in the language of msgs.
-//
-// Skills page: tooltip of an agent’s count at the top of the list.
-func (msgs Messages) SkillsAgentCountTip(agent string) string {
-	return Catalog.Format(msgs.locale, "skillsAgentCountTip", map[string]any{"agent": agent})
 }
 
 // SkillsAgentFilter says "Filter by Agent"
@@ -23673,22 +23175,6 @@ func SkillsChecking() string {
 // Skills page toolbar: the Check for Updates button while checking.
 func (msgs Messages) SkillsChecking() string {
 	return Catalog.Format(msgs.locale, "skillsChecking", nil)
-}
-
-// SkillsClaudeNote says "Codex and Grok read .agents/skills, so installing there works for them; Claude only reads its own folder and needs a …"
-// in the language the app shows.
-//
-// Install dialog: note under the Also for Claude switch.
-func SkillsClaudeNote() string {
-	return Catalog.Say("skillsClaudeNote", nil)
-}
-
-// SkillsClaudeNote says "Codex and Grok read .agents/skills, so installing there works for them; Claude only reads its own folder and needs a …"
-// in the language of msgs.
-//
-// Install dialog: note under the Also for Claude switch.
-func (msgs Messages) SkillsClaudeNote() string {
-	return Catalog.Format(msgs.locale, "skillsClaudeNote", nil)
 }
 
 // SkillsClauseSeparator says ", "
@@ -23929,7 +23415,7 @@ func (msgs Messages) SkillsGoneLine(name string) string {
 	return Catalog.Format(msgs.locale, "skillsGoneLine", map[string]any{"name": name})
 }
 
-// SkillsGoneNote says "It’s no longer in its source (deleted, renamed or moved upstream), so npx skills update can’t update it. Check th…"
+// SkillsGoneNote says "No longer found in its upstream source; npx skills update can’t update it."
 // in the language the app shows.
 //
 // Skill details: warning for a skill that disappeared from its source.
@@ -23937,7 +23423,7 @@ func SkillsGoneNote() string {
 	return Catalog.Say("skillsGoneNote", nil)
 }
 
-// SkillsGoneNote says "It’s no longer in its source (deleted, renamed or moved upstream), so npx skills update can’t update it. Check th…"
+// SkillsGoneNote says "No longer found in its upstream source; npx skills update can’t update it."
 // in the language of msgs.
 //
 // Skill details: warning for a skill that disappeared from its source.
@@ -24067,22 +23553,6 @@ func (msgs Messages) SkillsInstallNode() string {
 	return Catalog.Format(msgs.locale, "skillsInstallNode", nil)
 }
 
-// SkillsInstallNodeBody says "Installs Node.js with Homebrew; installing skills needs the npx that comes with it."
-// in the language the app shows.
-//
-// Command dialog body when installing Node.js.
-func SkillsInstallNodeBody() string {
-	return Catalog.Say("skillsInstallNodeBody", nil)
-}
-
-// SkillsInstallNodeBody says "Installs Node.js with Homebrew; installing skills needs the npx that comes with it."
-// in the language of msgs.
-//
-// Command dialog body when installing Node.js.
-func (msgs Messages) SkillsInstallNodeBody() string {
-	return Catalog.Format(msgs.locale, "skillsInstallNodeBody", nil)
-}
-
 // SkillsInstallProjectNote says "Installs to .agents/skills in “{project}”, available only in this project."
 // in the language the app shows.
 //
@@ -24165,22 +23635,6 @@ func (msgs Messages) SkillsIssueBrokenLink() string {
 	return Catalog.Format(msgs.locale, "skillsIssueBrokenLink", nil)
 }
 
-// SkillsIssueBrokenLinkNote says "The folder the link points to no longer exists, so no agent can see it."
-// in the language the app shows.
-//
-// Skills health check: explanation under Broken Links.
-func SkillsIssueBrokenLinkNote() string {
-	return Catalog.Say("skillsIssueBrokenLinkNote", nil)
-}
-
-// SkillsIssueBrokenLinkNote says "The folder the link points to no longer exists, so no agent can see it."
-// in the language of msgs.
-//
-// Skills health check: explanation under Broken Links.
-func (msgs Messages) SkillsIssueBrokenLinkNote() string {
-	return Catalog.Format(msgs.locale, "skillsIssueBrokenLinkNote", nil)
-}
-
 // SkillsIssueDuplicate says "Name Conflicts"
 // in the language the app shows.
 //
@@ -24197,7 +23651,7 @@ func (msgs Messages) SkillsIssueDuplicate() string {
 	return Catalog.Format(msgs.locale, "skillsIssueDuplicate", nil)
 }
 
-// SkillsIssueDuplicateNote says "An agent sees two skills with the same name, and only the preferred one takes effect. You can merge them: the inactiv…"
+// SkillsIssueDuplicateNote says "An agent sees two skills with the same name, and only the preferred one takes effect."
 // in the language the app shows.
 //
 // Skills health check: explanation under Name Conflicts.
@@ -24205,7 +23659,7 @@ func SkillsIssueDuplicateNote() string {
 	return Catalog.Say("skillsIssueDuplicateNote", nil)
 }
 
-// SkillsIssueDuplicateNote says "An agent sees two skills with the same name, and only the preferred one takes effect. You can merge them: the inactiv…"
+// SkillsIssueDuplicateNote says "An agent sees two skills with the same name, and only the preferred one takes effect."
 // in the language of msgs.
 //
 // Skills health check: explanation under Name Conflicts.
@@ -24229,7 +23683,7 @@ func (msgs Messages) SkillsIssueLockMissing() string {
 	return Catalog.Format(msgs.locale, "skillsIssueLockMissing", nil)
 }
 
-// SkillsIssueLockMissingNote says "The npx skills lock file lists it, but no agent’s skill folder has it (it was probably deleted by hand). If you don…"
+// SkillsIssueLockMissingNote says "Listed in the npx skills lock file, but missing from all agent skill folders."
 // in the language the app shows.
 //
 // Skills health check: explanation under Lock File Mismatch.
@@ -24237,7 +23691,7 @@ func SkillsIssueLockMissingNote() string {
 	return Catalog.Say("skillsIssueLockMissingNote", nil)
 }
 
-// SkillsIssueLockMissingNote says "The npx skills lock file lists it, but no agent’s skill folder has it (it was probably deleted by hand). If you don…"
+// SkillsIssueLockMissingNote says "Listed in the npx skills lock file, but missing from all agent skill folders."
 // in the language of msgs.
 //
 // Skills health check: explanation under Lock File Mismatch.
@@ -24329,22 +23783,22 @@ func (msgs Messages) SkillsLastUsed(time_ string) string {
 	return Catalog.Format(msgs.locale, "skillsLastUsed", map[string]any{"time": time_})
 }
 
-// SkillsLinkBody says "Creates a link to it in a folder {agent} reads, without copying files:\n{link} → {target}\n\nUse this switch to turn i…"
+// SkillsLinkBody says "Creates a symlink without copying files:\n{link} → {target}"
 // in the language the app shows.
 //
 // Skills: confirmation body for linking a skill into a folder an agent
 // reads.
-func SkillsLinkBody(agent string, link string, target string) string {
-	return Catalog.Say("skillsLinkBody", map[string]any{"agent": agent, "link": link, "target": target})
+func SkillsLinkBody(link string, target string) string {
+	return Catalog.Say("skillsLinkBody", map[string]any{"link": link, "target": target})
 }
 
-// SkillsLinkBody says "Creates a link to it in a folder {agent} reads, without copying files:\n{link} → {target}\n\nUse this switch to turn i…"
+// SkillsLinkBody says "Creates a symlink without copying files:\n{link} → {target}"
 // in the language of msgs.
 //
 // Skills: confirmation body for linking a skill into a folder an agent
 // reads.
-func (msgs Messages) SkillsLinkBody(agent string, link string, target string) string {
-	return Catalog.Format(msgs.locale, "skillsLinkBody", map[string]any{"agent": agent, "link": link, "target": target})
+func (msgs Messages) SkillsLinkBody(link string, target string) string {
+	return Catalog.Format(msgs.locale, "skillsLinkBody", map[string]any{"link": link, "target": target})
 }
 
 // SkillsLinkButton says "Create Link"
@@ -24547,7 +24001,7 @@ func (msgs Messages) SkillsMergeConfirm(name string) string {
 	return Catalog.Format(msgs.locale, "skillsMergeConfirm", map[string]any{"name": name})
 }
 
-// SkillsMergeDiffBody says "The two copies differ: after merging, the agents that read this one switch to the active copy. Its content can be rec…"
+// SkillsMergeDiffBody says "The two copies differ; after merging, agents will use the active copy.\n\nMove to Trash: {path}\nReplace with a link to:…"
 // in the language the app shows.
 //
 // Skills health check: merge confirmation body when the copies differ.
@@ -24555,7 +24009,7 @@ func SkillsMergeDiffBody(path string, target string) string {
 	return Catalog.Say("skillsMergeDiffBody", map[string]any{"path": path, "target": target})
 }
 
-// SkillsMergeDiffBody says "The two copies differ: after merging, the agents that read this one switch to the active copy. Its content can be rec…"
+// SkillsMergeDiffBody says "The two copies differ; after merging, agents will use the active copy.\n\nMove to Trash: {path}\nReplace with a link to:…"
 // in the language of msgs.
 //
 // Skills health check: merge confirmation body when the copies differ.
@@ -24785,7 +24239,7 @@ func (msgs Messages) SkillsNewNameRule() string {
 	return Catalog.Format(msgs.locale, "skillsNewNameRule", nil)
 }
 
-// SkillsNewNote says "Created in .agents/skills of “{project}”, with a link in .claude/skills for Claude, so all five agents can use it."
+// SkillsNewNote says "Creates in .agents/skills of “{project}” with a symlink in .claude/skills."
 // in the language the app shows.
 //
 // New Project Skill dialog: note under the title.
@@ -24793,7 +24247,7 @@ func SkillsNewNote(project string) string {
 	return Catalog.Say("skillsNewNote", map[string]any{"project": project})
 }
 
-// SkillsNewNote says "Created in .agents/skills of “{project}”, with a link in .claude/skills for Claude, so all five agents can use it."
+// SkillsNewNote says "Creates in .agents/skills of “{project}” with a symlink in .claude/skills."
 // in the language of msgs.
 //
 // New Project Skill dialog: note under the title.
@@ -24887,7 +24341,7 @@ func (msgs Messages) SkillsNoMatch() string {
 	return Catalog.Format(msgs.locale, "skillsNoMatch", nil)
 }
 
-// SkillsNoNPXBrew says "npx not found: installing skills needs the npx that comes with Node.js. Click “Install Node.js” to install it wit…"
+// SkillsNoNPXBrew says "npx (bundled with Node.js) not found. Install Node.js via Homebrew first."
 // in the language the app shows.
 //
 // Install dialog: error when npx is missing and Homebrew is available.
@@ -24896,7 +24350,7 @@ func SkillsNoNPXBrew() string {
 	return Catalog.Say("skillsNoNPXBrew", nil)
 }
 
-// SkillsNoNPXBrew says "npx not found: installing skills needs the npx that comes with Node.js. Click “Install Node.js” to install it wit…"
+// SkillsNoNPXBrew says "npx (bundled with Node.js) not found. Install Node.js via Homebrew first."
 // in the language of msgs.
 //
 // Install dialog: error when npx is missing and Homebrew is available.
@@ -24905,7 +24359,7 @@ func (msgs Messages) SkillsNoNPXBrew() string {
 	return Catalog.Format(msgs.locale, "skillsNoNPXBrew", nil)
 }
 
-// SkillsNoNPXDownload says "npx not found: installing skills needs the npx that comes with Node.js. Download it from nodejs.org, then click “Re…"
+// SkillsNoNPXDownload says "npx (bundled with Node.js) not found. Install Node.js from nodejs.org first."
 // in the language the app shows.
 //
 // Install dialog: error when npx is missing and Homebrew is not available.
@@ -24914,7 +24368,7 @@ func SkillsNoNPXDownload() string {
 	return Catalog.Say("skillsNoNPXDownload", nil)
 }
 
-// SkillsNoNPXDownload says "npx not found: installing skills needs the npx that comes with Node.js. Download it from nodejs.org, then click “Re…"
+// SkillsNoNPXDownload says "npx (bundled with Node.js) not found. Install Node.js from nodejs.org first."
 // in the language of msgs.
 //
 // Install dialog: error when npx is missing and Homebrew is not available.
@@ -25557,7 +25011,7 @@ func (msgs Messages) SkillsPosseUpdateRunTitle() string {
 	return Catalog.Format(msgs.locale, "skillsPosseUpdateRunTitle", nil)
 }
 
-// SkillsPosseRunBody says "npx skills installs {names} from Posse into ~/.agents/skills, which Codex and Grok read; Claude reads them through li…"
+// SkillsPosseRunBody says "Installs {names} into ~/.agents/skills."
 // in the language the app shows.
 //
 // Body of the dialog that installs or updates Posse's skills. names is
@@ -25566,7 +25020,7 @@ func SkillsPosseRunBody(names string) string {
 	return Catalog.Say("skillsPosseRunBody", map[string]any{"names": names})
 }
 
-// SkillsPosseRunBody says "npx skills installs {names} from Posse into ~/.agents/skills, which Codex and Grok read; Claude reads them through li…"
+// SkillsPosseRunBody says "Installs {names} into ~/.agents/skills."
 // in the language of msgs.
 //
 // Body of the dialog that installs or updates Posse's skills. names is
@@ -25809,22 +25263,6 @@ func (msgs Messages) SkillsSourceFailedLine(source string, error string) string 
 	return Catalog.Format(msgs.locale, "skillsSourceFailedLine", map[string]any{"source": source, "error": error})
 }
 
-// SkillsSourceHint says "Enter a source and press Return to list its skills, then choose."
-// in the language the app shows.
-//
-// Install dialog: hint before listing.
-func SkillsSourceHint() string {
-	return Catalog.Say("skillsSourceHint", nil)
-}
-
-// SkillsSourceHint says "Enter a source and press Return to list its skills, then choose."
-// in the language of msgs.
-//
-// Install dialog: hint before listing.
-func (msgs Messages) SkillsSourceHint() string {
-	return Catalog.Format(msgs.locale, "skillsSourceHint", nil)
-}
-
 // SkillsSourcePlaceholder says "Source: owner/repo, URL or local folder"
 // in the language the app shows.
 //
@@ -26059,24 +25497,6 @@ func (msgs Messages) SkillsTrashAllLinks(count int) string {
 	return Catalog.Format(msgs.locale, "skillsTrashAllLinks", map[string]any{"count": count})
 }
 
-// SkillsTrashBody says "These will be moved to the Trash, where you can recover them:\n{paths}"
-// in the language the app shows.
-//
-// Skills: confirmation body for moving a skill to the Trash. paths is one
-// path per line.
-func SkillsTrashBody(paths string) string {
-	return Catalog.Say("skillsTrashBody", map[string]any{"paths": paths})
-}
-
-// SkillsTrashBody says "These will be moved to the Trash, where you can recover them:\n{paths}"
-// in the language of msgs.
-//
-// Skills: confirmation body for moving a skill to the Trash. paths is one
-// path per line.
-func (msgs Messages) SkillsTrashBody(paths string) string {
-	return Catalog.Format(msgs.locale, "skillsTrashBody", map[string]any{"paths": paths})
-}
-
 // SkillsTrashConfirm says "Move {name} to the Trash?"
 // in the language the app shows.
 //
@@ -26125,7 +25545,7 @@ func (msgs Messages) SkillsTrashLinkTip() string {
 	return Catalog.Format(msgs.locale, "skillsTrashLinkTip", nil)
 }
 
-// SkillsTrashLinksBody says "Only the links themselves are moved; the folders they point to stay. You can recover them from the Trash:\n{paths}"
+// SkillsTrashLinksBody says "Only the links themselves are moved; the folders they point to stay:\n{paths}"
 // in the language the app shows.
 //
 // Skills health check: confirmation body for moving links. paths is one
@@ -26134,7 +25554,7 @@ func SkillsTrashLinksBody(paths string) string {
 	return Catalog.Say("skillsTrashLinksBody", map[string]any{"paths": paths})
 }
 
-// SkillsTrashLinksBody says "Only the links themselves are moved; the folders they point to stay. You can recover them from the Trash:\n{paths}"
+// SkillsTrashLinksBody says "Only the links themselves are moved; the folders they point to stay:\n{paths}"
 // in the language of msgs.
 //
 // Skills health check: confirmation body for moving links. paths is one
@@ -26607,7 +26027,7 @@ func (msgs Messages) TabMergePanes() string {
 	return Catalog.Format(msgs.locale, "tabMergePanes", nil)
 }
 
-// TabMissingBody says "It may have been deleted, moved, or be on an external drive that isn’t connected. If it moved, locate the folder; i…"
+// TabMissingBody says "Removing it from Posse leaves files on disk and branches untouched."
 // in the language the app shows.
 //
 // Empty workspace page: body of the card when the folder is gone.
@@ -26615,7 +26035,7 @@ func TabMissingBody() string {
 	return Catalog.Say("tabMissingBody", nil)
 }
 
-// TabMissingBody says "It may have been deleted, moved, or be on an external drive that isn’t connected. If it moved, locate the folder; i…"
+// TabMissingBody says "Removing it from Posse leaves files on disk and branches untouched."
 // in the language of msgs.
 //
 // Empty workspace page: body of the card when the folder is gone.
@@ -27035,22 +26455,6 @@ func (msgs Messages) TabSplitMax() string {
 	return Catalog.Format(msgs.locale, "tabSplitMax", nil)
 }
 
-// TabSplitMaxBody says "Drag the tab into an existing pane, or merge the panes first"
-// in the language the app shows.
-//
-// Warning toast body under “Up to four panes”.
-func TabSplitMaxBody() string {
-	return Catalog.Say("tabSplitMaxBody", nil)
-}
-
-// TabSplitMaxBody says "Drag the tab into an existing pane, or merge the panes first"
-// in the language of msgs.
-//
-// Warning toast body under “Up to four panes”.
-func (msgs Messages) TabSplitMaxBody() string {
-	return Catalog.Format(msgs.locale, "tabSplitMaxBody", nil)
-}
-
 // TabSplitMoveDown says "Split and Move Down"
 // in the language the app shows.
 //
@@ -27281,24 +26685,6 @@ func (msgs Messages) TailscaleDisableBind() string {
 	return Catalog.Format(msgs.locale, "tailscaleDisableBind", nil)
 }
 
-// TailscaleDisableBindNote says "Enable when Tailscale traffic must go through a proxy."
-// in the language the app shows.
-//
-// Mobile page, Built-in Tailscale card: helper note under the proxy routing
-// switch.
-func TailscaleDisableBindNote() string {
-	return Catalog.Say("tailscaleDisableBindNote", nil)
-}
-
-// TailscaleDisableBindNote says "Enable when Tailscale traffic must go through a proxy."
-// in the language of msgs.
-//
-// Mobile page, Built-in Tailscale card: helper note under the proxy routing
-// switch.
-func (msgs Messages) TailscaleDisableBindNote() string {
-	return Catalog.Format(msgs.locale, "tailscaleDisableBindNote", nil)
-}
-
 // TailscaleError says "Error"
 // in the language the app shows.
 //
@@ -27425,24 +26811,6 @@ func (msgs Messages) TailscaleNeedsLogin() string {
 	return Catalog.Format(msgs.locale, "tailscaleNeedsLogin", nil)
 }
 
-// TailscaleNeedsLoginNote says "Sign in with your Tailscale account in the browser to join your tailnet."
-// in the language the app shows.
-//
-// Mobile page, Built-in Tailscale card: note for the Sign In Required
-// state.
-func TailscaleNeedsLoginNote() string {
-	return Catalog.Say("tailscaleNeedsLoginNote", nil)
-}
-
-// TailscaleNeedsLoginNote says "Sign in with your Tailscale account in the browser to join your tailnet."
-// in the language of msgs.
-//
-// Mobile page, Built-in Tailscale card: note for the Sign In Required
-// state.
-func (msgs Messages) TailscaleNeedsLoginNote() string {
-	return Catalog.Format(msgs.locale, "tailscaleNeedsLoginNote", nil)
-}
-
 // TailscaleNote says "Connect remotely without installing the Tailscale app."
 // in the language the app shows.
 //
@@ -27495,24 +26863,6 @@ func TailscaleOpenLogin() string {
 // Tailscale sign-in URL in the browser.
 func (msgs Messages) TailscaleOpenLogin() string {
 	return Catalog.Format(msgs.locale, "tailscaleOpenLogin", nil)
-}
-
-// TailscaleOpenLoginTip says "Open the Tailscale sign-in link in your default browser"
-// in the language the app shows.
-//
-// Mobile page, Built-in Tailscale card: tooltip for the Open Login Page
-// button.
-func TailscaleOpenLoginTip() string {
-	return Catalog.Say("tailscaleOpenLoginTip", nil)
-}
-
-// TailscaleOpenLoginTip says "Open the Tailscale sign-in link in your default browser"
-// in the language of msgs.
-//
-// Mobile page, Built-in Tailscale card: tooltip for the Open Login Page
-// button.
-func (msgs Messages) TailscaleOpenLoginTip() string {
-	return Catalog.Format(msgs.locale, "tailscaleOpenLoginTip", nil)
 }
 
 // TailscaleRefreshLogin says "Refresh Link"
@@ -27605,24 +26955,6 @@ func (msgs Messages) TailscaleResetLocalOnly(reason string) string {
 	return Catalog.Format(msgs.locale, "tailscaleResetLocalOnly", map[string]any{"reason": reason})
 }
 
-// TailscaleResetTip says "Sign out and clear local built-in Tailscale keys"
-// in the language the app shows.
-//
-// Mobile page, Built-in Tailscale card: tooltip for the Reset Identity
-// button.
-func TailscaleResetTip() string {
-	return Catalog.Say("tailscaleResetTip", nil)
-}
-
-// TailscaleResetTip says "Sign out and clear local built-in Tailscale keys"
-// in the language of msgs.
-//
-// Mobile page, Built-in Tailscale card: tooltip for the Reset Identity
-// button.
-func (msgs Messages) TailscaleResetTip() string {
-	return Catalog.Format(msgs.locale, "tailscaleResetTip", nil)
-}
-
 // TailscaleRunning says "Connected"
 // in the language the app shows.
 //
@@ -27677,24 +27009,6 @@ func (msgs Messages) TailscaleStarting() string {
 	return Catalog.Format(msgs.locale, "tailscaleStarting", nil)
 }
 
-// TailscaleStartingNote says "Starting the built-in Tailscale node…"
-// in the language the app shows.
-//
-// Mobile page, Built-in Tailscale card: note shown while the built-in
-// Tailscale node is starting.
-func TailscaleStartingNote() string {
-	return Catalog.Say("tailscaleStartingNote", nil)
-}
-
-// TailscaleStartingNote says "Starting the built-in Tailscale node…"
-// in the language of msgs.
-//
-// Mobile page, Built-in Tailscale card: note shown while the built-in
-// Tailscale node is starting.
-func (msgs Messages) TailscaleStartingNote() string {
-	return Catalog.Format(msgs.locale, "tailscaleStartingNote", nil)
-}
-
 // TailscaleStopped says "Stopped"
 // in the language the app shows.
 //
@@ -27711,24 +27025,6 @@ func TailscaleStopped() string {
 // is stopped.
 func (msgs Messages) TailscaleStopped() string {
 	return Catalog.Format(msgs.locale, "tailscaleStopped", nil)
-}
-
-// TailscaleStoppedNote says "The built-in Tailscale node is stopped."
-// in the language the app shows.
-//
-// Mobile page, Built-in Tailscale card: note shown when the node is
-// stopped.
-func TailscaleStoppedNote() string {
-	return Catalog.Say("tailscaleStoppedNote", nil)
-}
-
-// TailscaleStoppedNote says "The built-in Tailscale node is stopped."
-// in the language of msgs.
-//
-// Mobile page, Built-in Tailscale card: note shown when the node is
-// stopped.
-func (msgs Messages) TailscaleStoppedNote() string {
-	return Catalog.Format(msgs.locale, "tailscaleStoppedNote", nil)
 }
 
 // TailscaleTitle says "Built-in Tailscale"
@@ -28781,7 +28077,7 @@ func (msgs Messages) TrashMoveError(error string) string {
 	return Catalog.Format(msgs.locale, "trashMoveError", map[string]any{"error": error})
 }
 
-// TrashSessionBody says "The session files will be moved to the Trash, where you can recover them. It will also disappear from {agent}’s own…"
+// TrashSessionBody says "It will also disappear from {agent}’s own resume list."
 // in the language the app shows.
 //
 // History: confirmation body for moving a session to the Trash.
@@ -28789,7 +28085,7 @@ func TrashSessionBody(agent string) string {
 	return Catalog.Say("trashSessionBody", map[string]any{"agent": agent})
 }
 
-// TrashSessionBody says "The session files will be moved to the Trash, where you can recover them. It will also disappear from {agent}’s own…"
+// TrashSessionBody says "It will also disappear from {agent}’s own resume list."
 // in the language of msgs.
 //
 // History: confirmation body for moving a session to the Trash.
@@ -29041,7 +28337,7 @@ func (msgs Messages) UpdatePermissionRequired() string {
 	return Catalog.Format(msgs.locale, "updatePermissionRequired", nil)
 }
 
-// UpdateReadyNote says "{version} is ready. Restart to update; terminals will stay connected."
+// UpdateReadyNote says "{version} is ready"
 // in the language the app shows.
 //
 // About settings update card or sidebar update notice: explanation for
@@ -29050,7 +28346,7 @@ func UpdateReadyNote(version string) string {
 	return Catalog.Say("updateReadyNote", map[string]any{"version": version})
 }
 
-// UpdateReadyNote says "{version} is ready. Restart to update; terminals will stay connected."
+// UpdateReadyNote says "{version} is ready"
 // in the language of msgs.
 //
 // About settings update card or sidebar update notice: explanation for
@@ -29337,22 +28633,6 @@ func (msgs Messages) UsageCompactLabel() string {
 	return Catalog.Format(msgs.locale, "usageCompactLabel", nil)
 }
 
-// UsageCompactTip says "Compact status bar: hide window labels and show compact ratios"
-// in the language the app shows.
-//
-// Plan Usage popover header: tooltip for compact bottom status bar toggle.
-func UsageCompactTip() string {
-	return Catalog.Say("usageCompactTip", nil)
-}
-
-// UsageCompactTip says "Compact status bar: hide window labels and show compact ratios"
-// in the language of msgs.
-//
-// Plan Usage popover header: tooltip for compact bottom status bar toggle.
-func (msgs Messages) UsageCompactTip() string {
-	return Catalog.Format(msgs.locale, "usageCompactTip", nil)
-}
-
 // UsageDisplayLabel says "Plan Usage Display"
 // in the language the app shows.
 //
@@ -29609,7 +28889,7 @@ func (msgs Messages) UsageRefreshError(error string) string {
 	return Catalog.Format(msgs.locale, "usageRefreshError", map[string]any{"error": error})
 }
 
-// UsageRefreshNote says "Codex checks online when this panel opens. Refresh to check now. Claude only reads its own cache."
+// UsageRefreshNote says "Claude reads its local cache only."
 // in the language the app shows.
 //
 // Plan Usage settings or status popover: explanation for RefreshNote.
@@ -29617,7 +28897,7 @@ func UsageRefreshNote() string {
 	return Catalog.Say("usageRefreshNote", nil)
 }
 
-// UsageRefreshNote says "Codex checks online when this panel opens. Refresh to check now. Claude only reads its own cache."
+// UsageRefreshNote says "Claude reads its local cache only."
 // in the language of msgs.
 //
 // Plan Usage settings or status popover: explanation for RefreshNote.
@@ -29791,22 +29071,6 @@ func UsageResetInMinutes(count int) string {
 // Plan Usage: the window resets within an hour. count is the minutes left.
 func (msgs Messages) UsageResetInMinutes(count int) string {
 	return Catalog.Format(msgs.locale, "usageResetInMinutes", map[string]any{"count": count})
-}
-
-// UsageSettingsNote says "When off, hides usage and stops polling. Updates from local logs or signed-in accounts."
-// in the language the app shows.
-//
-// Plan Usage settings or status popover: explanation for SettingsNote.
-func UsageSettingsNote() string {
-	return Catalog.Say("usageSettingsNote", nil)
-}
-
-// UsageSettingsNote says "When off, hides usage and stops polling. Updates from local logs or signed-in accounts."
-// in the language of msgs.
-//
-// Plan Usage settings or status popover: explanation for SettingsNote.
-func (msgs Messages) UsageSettingsNote() string {
-	return Catalog.Format(msgs.locale, "usageSettingsNote", nil)
 }
 
 // UsageShares says "This week’s usage: {shares}{stale}"
@@ -30765,22 +30029,6 @@ func (msgs Messages) KeysWebDevToolsLabel() string {
 	return Catalog.Format(msgs.locale, "keysWebDevToolsLabel", nil)
 }
 
-// KeysWebDevToolsNote says "Listed in the View menu; opens or closes Web Inspector for the active web tab."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for WebDevToolsNote.
-func KeysWebDevToolsNote() string {
-	return Catalog.Say("keysWebDevToolsNote", nil)
-}
-
-// KeysWebDevToolsNote says "Listed in the View menu; opens or closes Web Inspector for the active web tab."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for WebDevToolsNote.
-func (msgs Messages) KeysWebDevToolsNote() string {
-	return Catalog.Format(msgs.locale, "keysWebDevToolsNote", nil)
-}
-
 // KeysWebFindLabel says "Find in Web Page"
 // in the language the app shows.
 //
@@ -30797,22 +30045,6 @@ func (msgs Messages) KeysWebFindLabel() string {
 	return Catalog.Format(msgs.locale, "keysWebFindLabel", nil)
 }
 
-// KeysWebFindNote says "Listed in the View menu when a web tab is active."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for WebFindNote.
-func KeysWebFindNote() string {
-	return Catalog.Say("keysWebFindNote", nil)
-}
-
-// KeysWebFindNote says "Listed in the View menu when a web tab is active."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for WebFindNote.
-func (msgs Messages) KeysWebFindNote() string {
-	return Catalog.Format(msgs.locale, "keysWebFindNote", nil)
-}
-
 // KeysWebInspectLabel says "Pick Element in Web Page"
 // in the language the app shows.
 //
@@ -30827,22 +30059,6 @@ func KeysWebInspectLabel() string {
 // Keyboard Shortcuts settings: label for WebInspectLabel.
 func (msgs Messages) KeysWebInspectLabel() string {
 	return Catalog.Format(msgs.locale, "keysWebInspectLabel", nil)
-}
-
-// KeysWebInspectNote says "Listed in the View menu; toggles element inspection in the active web tab."
-// in the language the app shows.
-//
-// Keyboard Shortcuts settings: explanation for WebInspectNote.
-func KeysWebInspectNote() string {
-	return Catalog.Say("keysWebInspectNote", nil)
-}
-
-// KeysWebInspectNote says "Listed in the View menu; toggles element inspection in the active web tab."
-// in the language of msgs.
-//
-// Keyboard Shortcuts settings: explanation for WebInspectNote.
-func (msgs Messages) KeysWebInspectNote() string {
-	return Catalog.Format(msgs.locale, "keysWebInspectNote", nil)
 }
 
 // WebMore says "More Actions"
@@ -30909,24 +30125,6 @@ func WebCrashedTitle() string {
 // unexpectedly.
 func (msgs Messages) WebCrashedTitle() string {
 	return Catalog.Format(msgs.locale, "webCrashedTitle", nil)
-}
-
-// WebCrashedDesc says "The web content process terminated unexpectedly."
-// in the language the app shows.
-//
-// Web tab: description shown when the WebKit content process terminates
-// unexpectedly.
-func WebCrashedDesc() string {
-	return Catalog.Say("webCrashedDesc", nil)
-}
-
-// WebCrashedDesc says "The web content process terminated unexpectedly."
-// in the language of msgs.
-//
-// Web tab: description shown when the WebKit content process terminates
-// unexpectedly.
-func (msgs Messages) WebCrashedDesc() string {
-	return Catalog.Format(msgs.locale, "webCrashedDesc", nil)
 }
 
 // WebAutoRetry says "Waiting for {addr} to start…"
@@ -31371,22 +30569,6 @@ func WebInspectHint() string {
 // Web element picker banner hint.
 func (msgs Messages) WebInspectHint() string {
 	return Catalog.Format(msgs.locale, "webInspectHint", nil)
-}
-
-// WebInspectEmpty says "Click Pick Element to capture DOM, styles and screenshot."
-// in the language the app shows.
-//
-// Web developer drawer element tab: empty state before picking an element.
-func WebInspectEmpty() string {
-	return Catalog.Say("webInspectEmpty", nil)
-}
-
-// WebInspectEmpty says "Click Pick Element to capture DOM, styles and screenshot."
-// in the language of msgs.
-//
-// Web developer drawer element tab: empty state before picking an element.
-func (msgs Messages) WebInspectEmpty() string {
-	return Catalog.Format(msgs.locale, "webInspectEmpty", nil)
 }
 
 // WebInspectParent says "Parent"
@@ -32143,7 +31325,7 @@ func (msgs Messages) DiscArchiveBlockedBody(list string) string {
 	return Catalog.Format(msgs.locale, "discArchiveBlockedBody", map[string]any{"list": list})
 }
 
-// DiscArchiveBody says "It becomes read-only: no new messages, requests, members or key marks. History and attachments stay. Terminals are no…"
+// DiscArchiveBody says "The discussion becomes read-only. History, attachments, and terminals are kept, and you can restore it later."
 // in the language the app shows.
 //
 // Archive confirmation body.
@@ -32151,7 +31333,7 @@ func DiscArchiveBody() string {
 	return Catalog.Say("discArchiveBody", nil)
 }
 
-// DiscArchiveBody says "It becomes read-only: no new messages, requests, members or key marks. History and attachments stay. Terminals are no…"
+// DiscArchiveBody says "The discussion becomes read-only. History, attachments, and terminals are kept, and you can restore it later."
 // in the language of msgs.
 //
 // Archive confirmation body.
@@ -32361,22 +31543,6 @@ func (msgs Messages) DiscCleanNothing() string {
 	return Catalog.Format(msgs.locale, "discCleanNothing", nil)
 }
 
-// DiscCleanNothingBody says "This discussion has no attachment files left on disk."
-// in the language the app shows.
-//
-// Clean attachments: body when nothing is left.
-func DiscCleanNothingBody() string {
-	return Catalog.Say("discCleanNothingBody", nil)
-}
-
-// DiscCleanNothingBody says "This discussion has no attachment files left on disk."
-// in the language of msgs.
-//
-// Clean attachments: body when nothing is left.
-func (msgs Messages) DiscCleanNothingBody() string {
-	return Catalog.Format(msgs.locale, "discCleanNothingBody", nil)
-}
-
 // DiscColon says ": "
 // in the language the app shows.
 //
@@ -32509,22 +31675,6 @@ func DiscDefaultWorkspace() string {
 // Discussion dialogs: label of the default workspace choice.
 func (msgs Messages) DiscDefaultWorkspace() string {
 	return Catalog.Format(msgs.locale, "discDefaultWorkspace", nil)
-}
-
-// DiscDefaultWorkspaceNote says "New members work here unless you pick another workspace or a new worktree."
-// in the language the app shows.
-//
-// New Discussion dialog: note under the default workspace.
-func DiscDefaultWorkspaceNote() string {
-	return Catalog.Say("discDefaultWorkspaceNote", nil)
-}
-
-// DiscDefaultWorkspaceNote says "New members work here unless you pick another workspace or a new worktree."
-// in the language of msgs.
-//
-// New Discussion dialog: note under the default workspace.
-func (msgs Messages) DiscDefaultWorkspaceNote() string {
-	return Catalog.Format(msgs.locale, "discDefaultWorkspaceNote", nil)
 }
 
 // DiscDescPlaceholder says "Description (optional): goal, background, constraints"
@@ -33111,22 +32261,6 @@ func (msgs Messages) DiscNoMatches() string {
 	return Catalog.Format(msgs.locale, "discNoMatches", nil)
 }
 
-// DiscNoMembers says "Add agents as members, then @ one of them to send it a request."
-// in the language the app shows.
-//
-// Discussion side panel: empty member list.
-func DiscNoMembers() string {
-	return Catalog.Say("discNoMembers", nil)
-}
-
-// DiscNoMembers says "Add agents as members, then @ one of them to send it a request."
-// in the language of msgs.
-//
-// Discussion side panel: empty member list.
-func (msgs Messages) DiscNoMembers() string {
-	return Catalog.Format(msgs.locale, "discNoMembers", nil)
-}
-
 // DiscNoMessages says "No messages yet"
 // in the language the app shows.
 //
@@ -33143,7 +32277,7 @@ func (msgs Messages) DiscNoMessages() string {
 	return Catalog.Format(msgs.locale, "discNoMessages", nil)
 }
 
-// DiscNoMessagesHint says "Write a message below. A plain message wakes nobody; @ a member to send it a request."
+// DiscNoMessagesHint says "A plain message wakes nobody; @ a member to send it a request."
 // in the language the app shows.
 //
 // Discussion: hint in an empty discussion.
@@ -33151,7 +32285,7 @@ func DiscNoMessagesHint() string {
 	return Catalog.Say("discNoMessagesHint", nil)
 }
 
-// DiscNoMessagesHint says "Write a message below. A plain message wakes nobody; @ a member to send it a request."
+// DiscNoMessagesHint says "A plain message wakes nobody; @ a member to send it a request."
 // in the language of msgs.
 //
 // Discussion: hint in an empty discussion.
@@ -33529,22 +32663,6 @@ func (msgs Messages) DiscSend() string {
 	return Catalog.Format(msgs.locale, "discSend", nil)
 }
 
-// DiscSharedDirNote says "Members in the same directory may overwrite each other; Posse asks before running two at once there."
-// in the language the app shows.
-//
-// Member dialog note under the workspace choice.
-func DiscSharedDirNote() string {
-	return Catalog.Say("discSharedDirNote", nil)
-}
-
-// DiscSharedDirNote says "Members in the same directory may overwrite each other; Posse asks before running two at once there."
-// in the language of msgs.
-//
-// Member dialog note under the workspace choice.
-func (msgs Messages) DiscSharedDirNote() string {
-	return Catalog.Format(msgs.locale, "discSharedDirNote", nil)
-}
-
 // DiscShowPanel says "Show Details"
 // in the language the app shows.
 //
@@ -33757,22 +32875,6 @@ func DiscWorkDir() string {
 // Member dialog: label of the workspace choice.
 func (msgs Messages) DiscWorkDir() string {
 	return Catalog.Format(msgs.locale, "discWorkDir", nil)
-}
-
-// DiscWorktreeNote says "A new git worktree in this project, kept for you to review and merge."
-// in the language the app shows.
-//
-// Member dialog note under the worktree name.
-func DiscWorktreeNote() string {
-	return Catalog.Say("discWorktreeNote", nil)
-}
-
-// DiscWorktreeNote says "A new git worktree in this project, kept for you to review and merge."
-// in the language of msgs.
-//
-// Member dialog note under the worktree name.
-func (msgs Messages) DiscWorktreeNote() string {
-	return Catalog.Format(msgs.locale, "discWorktreeNote", nil)
 }
 
 // DiscYou says "You"
@@ -34043,7 +33145,7 @@ func (msgs Messages) CollabGuestLabel() string {
 	return Catalog.Format(msgs.locale, "collabGuestLabel", nil)
 }
 
-// CollabGuestNote says "You joined as a viewer: you can read this discussion but not post."
+// CollabGuestNote says "You joined as a viewer and can’t post."
 // in the language the app shows.
 //
 // Discussion: note shown in place of the message input for a person who
@@ -34052,7 +33154,7 @@ func CollabGuestNote() string {
 	return Catalog.Say("collabGuestNote", nil)
 }
 
-// CollabGuestNote says "You joined as a viewer: you can read this discussion but not post."
+// CollabGuestNote says "You joined as a viewer and can’t post."
 // in the language of msgs.
 //
 // Discussion: note shown in place of the message input for a person who
@@ -34127,7 +33229,7 @@ func (msgs Messages) CollabInviteGuestNote() string {
 	return Catalog.Format(msgs.locale, "collabInviteGuestNote", nil)
 }
 
-// CollabInviteNote says "Single use, valid until {at, date, ::jm}. Posse does not send it: copy it and send it with your own chat tool. You st…"
+// CollabInviteNote says "Single use, valid until {at, date, ::jm}. You still approve each request."
 // in the language the app shows.
 //
 // Invite dialog explanation. at is the expiry time.
@@ -34135,7 +33237,7 @@ func CollabInviteNote(at time.Time) string {
 	return Catalog.Say("collabInviteNote", map[string]any{"at": at})
 }
 
-// CollabInviteNote says "Single use, valid until {at, date, ::jm}. Posse does not send it: copy it and send it with your own chat tool. You st…"
+// CollabInviteNote says "Single use, valid until {at, date, ::jm}. You still approve each request."
 // in the language of msgs.
 //
 // Invite dialog explanation. at is the expiry time.
@@ -34529,7 +33631,7 @@ func (msgs Messages) CollabOffline() string {
 	return Catalog.Format(msgs.locale, "collabOffline", nil)
 }
 
-// CollabOfflineBody says "You can read what was synced and keep drafts. Requests already running on this Mac finish; their results are sent whe…"
+// CollabOfflineBody says "Requests already running on this Mac finish; their results are sent when the connection is back."
 // in the language the app shows.
 //
 // Banner body when a joined discussion lost its connection.
@@ -34537,7 +33639,7 @@ func CollabOfflineBody() string {
 	return Catalog.Say("collabOfflineBody", nil)
 }
 
-// CollabOfflineBody says "You can read what was synced and keep drafts. Requests already running on this Mac finish; their results are sent whe…"
+// CollabOfflineBody says "Requests already running on this Mac finish; their results are sent when the connection is back."
 // in the language of msgs.
 //
 // Banner body when a joined discussion lost its connection.
@@ -34805,7 +33907,7 @@ func (msgs Messages) CollabRemovedNote() string {
 	return Catalog.Format(msgs.locale, "collabRemovedNote", nil)
 }
 
-// CollabRemovePersonBody says "They can no longer read new messages, download attachments or report results. Their agents leave the discussion and u…"
+// CollabRemovePersonBody says "What they already downloaded stays with them, and processes already running on their computer won’t be stopped. Joi…"
 // in the language the app shows.
 //
 // Remove person confirm body.
@@ -34813,7 +33915,7 @@ func CollabRemovePersonBody() string {
 	return Catalog.Say("collabRemovePersonBody", nil)
 }
 
-// CollabRemovePersonBody says "They can no longer read new messages, download attachments or report results. Their agents leave the discussion and u…"
+// CollabRemovePersonBody says "What they already downloaded stays with them, and processes already running on their computer won’t be stopped. Joi…"
 // in the language of msgs.
 //
 // Remove person confirm body.
@@ -35439,22 +34541,6 @@ func (msgs Messages) SettingsProfileImages() string {
 	return Catalog.Format(msgs.locale, "settingsProfileImages", nil)
 }
 
-// SettingsProfileCrop says "Cropped to a square from the center."
-// in the language the app shows.
-//
-// Hint below the avatar preview after choosing an image, before saving.
-func SettingsProfileCrop() string {
-	return Catalog.Say("settingsProfileCrop", nil)
-}
-
-// SettingsProfileCrop says "Cropped to a square from the center."
-// in the language of msgs.
-//
-// Hint below the avatar preview after choosing an image, before saving.
-func (msgs Messages) SettingsProfileCrop() string {
-	return Catalog.Format(msgs.locale, "settingsProfileCrop", nil)
-}
-
 // SettingsProfilePending says "Not yet in “{title}”: {reason}"
 // in the language the app shows.
 //
@@ -36049,22 +35135,6 @@ func (msgs Messages) LarkTitle() string {
 	return Catalog.Format(msgs.locale, "larkTitle", nil)
 }
 
-// LarkNote says "Connect local lark-cli apps to Posse bots (one app can route multiple group chats to different bots)."
-// in the language the app shows.
-//
-// Card note explaining how Feishu apps work.
-func LarkNote() string {
-	return Catalog.Say("larkNote", nil)
-}
-
-// LarkNote says "Connect local lark-cli apps to Posse bots (one app can route multiple group chats to different bots)."
-// in the language of msgs.
-//
-// Card note explaining how Feishu apps work.
-func (msgs Messages) LarkNote() string {
-	return Catalog.Format(msgs.locale, "larkNote", nil)
-}
-
 // LarkOwnerLabel says "Owner Open ID"
 // in the language the app shows.
 //
@@ -36115,7 +35185,7 @@ func (msgs Messages) LarkRefresh() string {
 	return Catalog.Format(msgs.locale, "larkRefresh", nil)
 }
 
-// LarkEmpty says "No Feishu apps configured yet. Add one using a local lark-cli profile."
+// LarkEmpty says "No Feishu apps yet (uses a local lark-cli profile)."
 // in the language the app shows.
 //
 // Empty state text in Feishu Apps.
@@ -36123,7 +35193,7 @@ func LarkEmpty() string {
 	return Catalog.Say("larkEmpty", nil)
 }
 
-// LarkEmpty says "No Feishu apps configured yet. Add one using a local lark-cli profile."
+// LarkEmpty says "No Feishu apps yet (uses a local lark-cli profile)."
 // in the language of msgs.
 //
 // Empty state text in Feishu Apps.
@@ -36579,22 +35649,6 @@ func (msgs Messages) LarkFieldRolePlaceholder() string {
 	return Catalog.Format(msgs.locale, "larkFieldRolePlaceholder", nil)
 }
 
-// LarkFieldRoleHint says "Injected into the bot’s discussion prompt (supports multiple lines)"
-// in the language the app shows.
-//
-// Helper hint under the Role & Instructions label.
-func LarkFieldRoleHint() string {
-	return Catalog.Say("larkFieldRoleHint", nil)
-}
-
-// LarkFieldRoleHint says "Injected into the bot’s discussion prompt (supports multiple lines)"
-// in the language of msgs.
-//
-// Helper hint under the Role & Instructions label.
-func (msgs Messages) LarkFieldRoleHint() string {
-	return Catalog.Format(msgs.locale, "larkFieldRoleHint", nil)
-}
-
 // LarkClear says "Clear"
 // in the language the app shows.
 //
@@ -36675,7 +35729,7 @@ func (msgs Messages) LarkChatsHint() string {
 	return Catalog.Format(msgs.locale, "larkChatsHint", nil)
 }
 
-// LarkChatsEmpty says "No group personas yet. Add one here, or run /mention off in a Feishu group."
+// LarkChatsEmpty says "No group personas yet. You can also run /mention off in a Feishu group."
 // in the language the app shows.
 //
 // Empty state text when a bot has no per-group overrides.
@@ -36683,7 +35737,7 @@ func LarkChatsEmpty() string {
 	return Catalog.Say("larkChatsEmpty", nil)
 }
 
-// LarkChatsEmpty says "No group personas yet. Add one here, or run /mention off in a Feishu group."
+// LarkChatsEmpty says "No group personas yet. You can also run /mention off in a Feishu group."
 // in the language of msgs.
 //
 // Empty state text when a bot has no per-group overrides.
@@ -36987,7 +36041,7 @@ func (msgs Messages) LarkChatNoMentionHint() string {
 	return Catalog.Format(msgs.locale, "larkChatNoMentionHint", nil)
 }
 
-// LarkChatNoMentionAllowlistHint says "Only you and the listed users/bots can trigger without @mention; other allowed members can still @mention the bot."
+// LarkChatNoMentionAllowlistHint says "Other allowed members can still @mention the bot."
 // in the language the app shows.
 //
 // Helper hint shown when no-mention mode is set to allowlist only.
@@ -36995,7 +36049,7 @@ func LarkChatNoMentionAllowlistHint() string {
 	return Catalog.Say("larkChatNoMentionAllowlistHint", nil)
 }
 
-// LarkChatNoMentionAllowlistHint says "Only you and the listed users/bots can trigger without @mention; other allowed members can still @mention the bot."
+// LarkChatNoMentionAllowlistHint says "Other allowed members can still @mention the bot."
 // in the language of msgs.
 //
 // Helper hint shown when no-mention mode is set to allowlist only.
@@ -37053,7 +36107,7 @@ func (msgs Messages) LarkAllowlistAdd() string {
 	return Catalog.Format(msgs.locale, "larkAllowlistAdd", nil)
 }
 
-// LarkAllowlistOwnerHint says "You are always allowed. Paste ou_… / cli_… IDs or pick from group members and bots."
+// LarkAllowlistOwnerHint says "You are always allowed."
 // in the language the app shows.
 //
 // Helper hint for a trigger or no-mention allowlist editor.
@@ -37061,7 +36115,7 @@ func LarkAllowlistOwnerHint() string {
 	return Catalog.Say("larkAllowlistOwnerHint", nil)
 }
 
-// LarkAllowlistOwnerHint says "You are always allowed. Paste ou_… / cli_… IDs or pick from group members and bots."
+// LarkAllowlistOwnerHint says "You are always allowed."
 // in the language of msgs.
 //
 // Helper hint for a trigger or no-mention allowlist editor.
@@ -37117,7 +36171,7 @@ func (msgs Messages) LarkAllowlistLoadingSenders() string {
 	return Catalog.Format(msgs.locale, "larkAllowlistLoadingSenders", nil)
 }
 
-// LarkAllowlistNoSenders says "No other members or bots found in this group. You can still enter IDs manually."
+// LarkAllowlistNoSenders says "No other members or bots found in this group."
 // in the language the app shows.
 //
 // Empty state when recent group messages contain no other senders.
@@ -37125,7 +36179,7 @@ func LarkAllowlistNoSenders() string {
 	return Catalog.Say("larkAllowlistNoSenders", nil)
 }
 
-// LarkAllowlistNoSenders says "No other members or bots found in this group. You can still enter IDs manually."
+// LarkAllowlistNoSenders says "No other members or bots found in this group."
 // in the language of msgs.
 //
 // Empty state when recent group messages contain no other senders.
@@ -37147,22 +36201,6 @@ func LarkAllowlistBotTag() string {
 // Short tag marking a bot sender in the allowlist picker.
 func (msgs Messages) LarkAllowlistBotTag() string {
 	return Catalog.Format(msgs.locale, "larkAllowlistBotTag", nil)
-}
-
-// LarkChatEffectHint says "Changes take effect on the next message."
-// in the language the app shows.
-//
-// Note explaining when group persona changes take effect.
-func LarkChatEffectHint() string {
-	return Catalog.Say("larkChatEffectHint", nil)
-}
-
-// LarkChatEffectHint says "Changes take effect on the next message."
-// in the language of msgs.
-//
-// Note explaining when group persona changes take effect.
-func (msgs Messages) LarkChatEffectHint() string {
-	return Catalog.Format(msgs.locale, "larkChatEffectHint", nil)
 }
 
 // LaunchSearchModels says "Search {agent} models or enter ID…"
@@ -37717,7 +36755,7 @@ func (msgs Messages) PluginsScriptsNote() string {
 	return Catalog.Format(msgs.locale, "pluginsScriptsNote", nil)
 }
 
-// PluginsScriptsEmpty says "No executable scripts yet. Click New Script… above to create one."
+// PluginsScriptsEmpty says "No executable scripts yet"
 // in the language the app shows.
 //
 // Empty state text when no executable user scripts exist.
@@ -37725,7 +36763,7 @@ func PluginsScriptsEmpty() string {
 	return Catalog.Say("pluginsScriptsEmpty", nil)
 }
 
-// PluginsScriptsEmpty says "No executable scripts yet. Click New Script… above to create one."
+// PluginsScriptsEmpty says "No executable scripts yet"
 // in the language of msgs.
 //
 // Empty state text when no executable user scripts exist.
@@ -38981,7 +38019,7 @@ func (msgs Messages) PluginsAddTabTemplate() string {
 	return Catalog.Format(msgs.locale, "pluginsAddTabTemplate", nil)
 }
 
-// PluginsAddLocalNote says "Choose an unpacked plugin folder (containing plugin.json) or a .zip / .tar.gz plugin archive."
+// PluginsAddLocalNote says "Plugin folders must contain plugin.json."
 // in the language the app shows.
 //
 // Helper text for local plugin installation.
@@ -38989,7 +38027,7 @@ func PluginsAddLocalNote() string {
 	return Catalog.Say("pluginsAddLocalNote", nil)
 }
 
-// PluginsAddLocalNote says "Choose an unpacked plugin folder (containing plugin.json) or a .zip / .tar.gz plugin archive."
+// PluginsAddLocalNote says "Plugin folders must contain plugin.json."
 // in the language of msgs.
 //
 // Helper text for local plugin installation.
@@ -39029,22 +38067,6 @@ func (msgs Messages) PluginsAddChooseArchive() string {
 	return Catalog.Format(msgs.locale, "pluginsAddChooseArchive", nil)
 }
 
-// PluginsAddURLNote says "Enter a GitHub repository (owner/repo) or a direct https:// link to a .zip or .tar.gz plugin archive."
-// in the language the app shows.
-//
-// Helper text for URL/GitHub plugin installation.
-func PluginsAddURLNote() string {
-	return Catalog.Say("pluginsAddURLNote", nil)
-}
-
-// PluginsAddURLNote says "Enter a GitHub repository (owner/repo) or a direct https:// link to a .zip or .tar.gz plugin archive."
-// in the language of msgs.
-//
-// Helper text for URL/GitHub plugin installation.
-func (msgs Messages) PluginsAddURLNote() string {
-	return Catalog.Format(msgs.locale, "pluginsAddURLNote", nil)
-}
-
 // PluginsAddURLPlaceholder says "owner/repo or https://…/plugin.zip"
 // in the language the app shows.
 //
@@ -39059,22 +38081,6 @@ func PluginsAddURLPlaceholder() string {
 // Placeholder for plugin GitHub repo or archive URL.
 func (msgs Messages) PluginsAddURLPlaceholder() string {
 	return Catalog.Format(msgs.locale, "pluginsAddURLPlaceholder", nil)
-}
-
-// PluginsAddTemplateNote says "Create an editable starter plugin right inside $POSSE_HOME/plugins and open its folder."
-// in the language the app shows.
-//
-// Helper text for creating a plugin template.
-func PluginsAddTemplateNote() string {
-	return Catalog.Say("pluginsAddTemplateNote", nil)
-}
-
-// PluginsAddTemplateNote says "Create an editable starter plugin right inside $POSSE_HOME/plugins and open its folder."
-// in the language of msgs.
-//
-// Helper text for creating a plugin template.
-func (msgs Messages) PluginsAddTemplateNote() string {
-	return Catalog.Format(msgs.locale, "pluginsAddTemplateNote", nil)
 }
 
 // PluginsAddTemplateID says "Plugin ID (e.g. my-theme)"
@@ -39287,22 +38293,6 @@ func (msgs Messages) BotsEmptyTitle() string {
 	return Catalog.Format(msgs.locale, "botsEmptyTitle", nil)
 }
 
-// BotsEmptyNote says "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or depl…"
-// in the language the app shows.
-//
-// Empty state description on the bots page.
-func BotsEmptyNote() string {
-	return Catalog.Say("botsEmptyNote", nil)
-}
-
-// BotsEmptyNote says "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or depl…"
-// in the language of msgs.
-//
-// Empty state description on the bots page.
-func (msgs Messages) BotsEmptyNote() string {
-	return Catalog.Format(msgs.locale, "botsEmptyNote", nil)
-}
-
 // BotsPermReadOnly says "Read-only"
 // in the language the app shows.
 //
@@ -39367,38 +38357,6 @@ func BotsPermLabel() string {
 // Field label for role permission level.
 func (msgs Messages) BotsPermLabel() string {
 	return Catalog.Format(msgs.locale, "botsPermLabel", nil)
-}
-
-// BotsPermReadOnlyHint says "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts."
-// in the language the app shows.
-//
-// Helper hint explaining the read-only role permission.
-func BotsPermReadOnlyHint() string {
-	return Catalog.Say("botsPermReadOnlyHint", nil)
-}
-
-// BotsPermReadOnlyHint says "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts."
-// in the language of msgs.
-//
-// Helper hint explaining the read-only role permission.
-func (msgs Messages) BotsPermReadOnlyHint() string {
-	return Catalog.Format(msgs.locale, "botsPermReadOnlyHint", nil)
-}
-
-// BotsPermAskHint says "Confirms file edits and risky commands before execution."
-// in the language the app shows.
-//
-// Helper hint explaining the ask role permission.
-func BotsPermAskHint() string {
-	return Catalog.Say("botsPermAskHint", nil)
-}
-
-// BotsPermAskHint says "Confirms file edits and risky commands before execution."
-// in the language of msgs.
-//
-// Helper hint explaining the ask role permission.
-func (msgs Messages) BotsPermAskHint() string {
-	return Catalog.Format(msgs.locale, "botsPermAskHint", nil)
 }
 
 // BotsPermSkipHint says "Runs commands and edits files without asking for approval."
@@ -39675,7 +38633,7 @@ func (msgs Messages) BotsDeleteConfirm(name string) string {
 	return Catalog.Format(msgs.locale, "botsDeleteConfirm", map[string]any{"name": name})
 }
 
-// BotsDeleteConfirmBody says "This permanently removes the role from your global library. Existing discussions keep their history."
+// BotsDeleteConfirmBody says "Existing discussions keep their history."
 // in the language the app shows.
 //
 // Confirmation dialog body when deleting a global role.
@@ -39683,7 +38641,7 @@ func BotsDeleteConfirmBody() string {
 	return Catalog.Say("botsDeleteConfirmBody", nil)
 }
 
-// BotsDeleteConfirmBody says "This permanently removes the role from your global library. Existing discussions keep their history."
+// BotsDeleteConfirmBody says "Existing discussions keep their history."
 // in the language of msgs.
 //
 // Confirmation dialog body when deleting a global role.
@@ -39757,22 +38715,6 @@ func BotsAvatarPickTitle() string {
 // File chooser dialog title when picking a custom role avatar.
 func (msgs Messages) BotsAvatarPickTitle() string {
 	return Catalog.Format(msgs.locale, "botsAvatarPickTitle", nil)
-}
-
-// BotsAvatarHint says "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle."
-// in the language the app shows.
-//
-// Helper hint below the role avatar buttons.
-func BotsAvatarHint() string {
-	return Catalog.Say("botsAvatarHint", nil)
-}
-
-// BotsAvatarHint says "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle."
-// in the language of msgs.
-//
-// Helper hint below the role avatar buttons.
-func (msgs Messages) BotsAvatarHint() string {
-	return Catalog.Format(msgs.locale, "botsAvatarHint", nil)
 }
 
 // BotsAvatarImageError says "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB."
@@ -39875,7 +38817,7 @@ func (msgs Messages) BotsModalSelectedCount(count int) string {
 	return Catalog.Format(msgs.locale, "botsModalSelectedCount", map[string]any{"count": count})
 }
 
-// BotsModalNoMatches says "No matching roles. Create one right here."
+// BotsModalNoMatches says "No matching roles"
 // in the language the app shows.
 //
 // Empty search result text inside the unified role modal.
@@ -39883,7 +38825,7 @@ func BotsModalNoMatches() string {
 	return Catalog.Say("botsModalNoMatches", nil)
 }
 
-// BotsModalNoMatches says "No matching roles. Create one right here."
+// BotsModalNoMatches says "No matching roles"
 // in the language of msgs.
 //
 // Empty search result text inside the unified role modal.
@@ -40231,7 +39173,7 @@ func (msgs Messages) BotsWritePathsReadOnlyHint() string {
 	return Catalog.Format(msgs.locale, "botsWritePathsReadOnlyHint", nil)
 }
 
-// BotsWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity."
+// BotsWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace."
 // in the language the app shows.
 //
 // Hint shown when no write path restrictions are configured.
@@ -40239,7 +39181,7 @@ func BotsWritePathsEmptyHint() string {
 	return Catalog.Say("botsWritePathsEmptyHint", nil)
 }
 
-// BotsWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity."
+// BotsWritePathsEmptyHint says "Leave empty to allow editing any file in the workspace."
 // in the language of msgs.
 //
 // Hint shown when no write path restrictions are configured.
@@ -40395,7 +39337,7 @@ func (msgs Messages) BotsMemoryPlaceholder() string {
 	return Catalog.Format(msgs.locale, "botsMemoryPlaceholder", nil)
 }
 
-// BotsMemoryQuickPlaceholder says "Quickly append one note (Enter to add)…"
+// BotsMemoryQuickPlaceholder says "Append a note…"
 // in the language the app shows.
 //
 // Placeholder for the single-line quick note input in the role memory tab.
@@ -40403,7 +39345,7 @@ func BotsMemoryQuickPlaceholder() string {
 	return Catalog.Say("botsMemoryQuickPlaceholder", nil)
 }
 
-// BotsMemoryQuickPlaceholder says "Quickly append one note (Enter to add)…"
+// BotsMemoryQuickPlaceholder says "Append a note…"
 // in the language of msgs.
 //
 // Placeholder for the single-line quick note input in the role memory tab.
@@ -40573,22 +39515,6 @@ func (msgs Messages) BotsDiscardTitle() string {
 	return Catalog.Format(msgs.locale, "botsDiscardTitle", nil)
 }
 
-// BotsDiscardBody says "Your edits haven’t been saved yet. Discard them or save before leaving?"
-// in the language the app shows.
-//
-// Confirm dialog body when leaving a dirty role or squad form.
-func BotsDiscardBody() string {
-	return Catalog.Say("botsDiscardBody", nil)
-}
-
-// BotsDiscardBody says "Your edits haven’t been saved yet. Discard them or save before leaving?"
-// in the language of msgs.
-//
-// Confirm dialog body when leaving a dirty role or squad form.
-func (msgs Messages) BotsDiscardBody() string {
-	return Catalog.Format(msgs.locale, "botsDiscardBody", nil)
-}
-
 // BotsDiscardVerb says "Discard"
 // in the language the app shows.
 //
@@ -40621,7 +39547,7 @@ func (msgs Messages) BotsUsageTitle() string {
 	return Catalog.Format(msgs.locale, "botsUsageTitle", nil)
 }
 
-// BotsUsageEmpty says "Not referenced by any chat, schedule, Feishu app, or running terminal."
+// BotsUsageEmpty says "Not in use"
 // in the language the app shows.
 //
 // Text shown when a role has zero active references.
@@ -40629,7 +39555,7 @@ func BotsUsageEmpty() string {
 	return Catalog.Say("botsUsageEmpty", nil)
 }
 
-// BotsUsageEmpty says "Not referenced by any chat, schedule, Feishu app, or running terminal."
+// BotsUsageEmpty says "Not in use"
 // in the language of msgs.
 //
 // Text shown when a role has zero active references.
@@ -40749,7 +39675,7 @@ func (msgs Messages) BotsDeleteBlockedBody(refs string) string {
 	return Catalog.Format(msgs.locale, "botsDeleteBlockedBody", map[string]any{"refs": refs})
 }
 
-// BotsDeleteImpactBody says "Removes bots/{id}/ (SOUL.md and MEMORY.md) and updates bot-policies.json. {impact}"
+// BotsDeleteImpactBody says "Permanently deletes bots/{id}/ (SOUL.md and MEMORY.md). {impact}"
 // in the language the app shows.
 //
 // Delete confirmation body explaining file cleanup and discussion/squad
@@ -40758,7 +39684,7 @@ func BotsDeleteImpactBody(id string, impact string) string {
 	return Catalog.Say("botsDeleteImpactBody", map[string]any{"id": id, "impact": impact})
 }
 
-// BotsDeleteImpactBody says "Removes bots/{id}/ (SOUL.md and MEMORY.md) and updates bot-policies.json. {impact}"
+// BotsDeleteImpactBody says "Permanently deletes bots/{id}/ (SOUL.md and MEMORY.md). {impact}"
 // in the language of msgs.
 //
 // Delete confirmation body explaining file cleanup and discussion/squad
@@ -40799,7 +39725,7 @@ func (msgs Messages) BotsMemoryTab() string {
 	return Catalog.Format(msgs.locale, "botsMemoryTab", nil)
 }
 
-// BotsSoulHint says "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below."
+// BotsSoulHint says "Hard safety boundaries are enforced by WritePaths below."
 // in the language the app shows.
 //
 // Helper hint under the SOUL.md editor.
@@ -40807,7 +39733,7 @@ func BotsSoulHint() string {
 	return Catalog.Say("botsSoulHint", nil)
 }
 
-// BotsSoulHint says "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below."
+// BotsSoulHint says "Hard safety boundaries are enforced by WritePaths below."
 // in the language of msgs.
 //
 // Helper hint under the SOUL.md editor.
@@ -40879,22 +39805,6 @@ func BotsSummaryLabel() string {
 // pickers.
 func (msgs Messages) BotsSummaryLabel() string {
 	return Catalog.Format(msgs.locale, "botsSummaryLabel", nil)
-}
-
-// BotsSummaryPlaceholder says "Short summary shown in lists and pickers…"
-// in the language the app shows.
-//
-// Placeholder for the single-line role summary input.
-func BotsSummaryPlaceholder() string {
-	return Catalog.Say("botsSummaryPlaceholder", nil)
-}
-
-// BotsSummaryPlaceholder says "Short summary shown in lists and pickers…"
-// in the language of msgs.
-//
-// Placeholder for the single-line role summary input.
-func (msgs Messages) BotsSummaryPlaceholder() string {
-	return Catalog.Format(msgs.locale, "botsSummaryPlaceholder", nil)
 }
 
 // BotsLegacyMigratedNotice says "Multi-line responsibilities were prefilled into SOUL.md — click Save to finish migrating."
@@ -41459,7 +40369,7 @@ func (msgs Messages) KeysScreenSaverLabel() string {
 	return Catalog.Format(msgs.locale, "keysScreenSaverLabel", nil)
 }
 
-// KeysScreenSaverNote says "Global shortcut to cover all displays with a privacy screen saver, and to unlock in shortcut mode."
+// KeysScreenSaverNote says "Global shortcut; press again to unlock in shortcut mode."
 // in the language the app shows.
 //
 // Shortcuts list: tooltip explaining the privacy screen saver global
@@ -41468,7 +40378,7 @@ func KeysScreenSaverNote() string {
 	return Catalog.Say("keysScreenSaverNote", nil)
 }
 
-// KeysScreenSaverNote says "Global shortcut to cover all displays with a privacy screen saver, and to unlock in shortcut mode."
+// KeysScreenSaverNote says "Global shortcut; press again to unlock in shortcut mode."
 // in the language of msgs.
 //
 // Shortcuts list: tooltip explaining the privacy screen saver global
@@ -41511,7 +40421,7 @@ func (msgs Messages) ScreenSaverTitle() string {
 	return Catalog.Format(msgs.locale, "screenSaverTitle", nil)
 }
 
-// ScreenSaverNote says "Full-screen cover for privacy while tasks run. Does not replace system lock; requires Posse window open."
+// ScreenSaverNote says "Does not replace system lock; requires the Posse window to stay open."
 // in the language the app shows.
 //
 // Settings › Keep Awake: helper note explaining privacy screen saver
@@ -41520,7 +40430,7 @@ func ScreenSaverNote() string {
 	return Catalog.Say("screenSaverNote", nil)
 }
 
-// ScreenSaverNote says "Full-screen cover for privacy while tasks run. Does not replace system lock; requires Posse window open."
+// ScreenSaverNote says "Does not replace system lock; requires the Posse window to stay open."
 // in the language of msgs.
 //
 // Settings › Keep Awake: helper note explaining privacy screen saver
@@ -41615,24 +40525,6 @@ func ScreenSaverRelockOnDisconnect() string {
 // phone disconnects.
 func (msgs Messages) ScreenSaverRelockOnDisconnect() string {
 	return Catalog.Format(msgs.locale, "screenSaverRelockOnDisconnect", nil)
-}
-
-// ScreenSaverRelockOnDisconnectNote says "Lock macOS when the phone disconnects."
-// in the language the app shows.
-//
-// Settings helper text explaining optional macOS re-lock when the phone
-// disconnects.
-func ScreenSaverRelockOnDisconnectNote() string {
-	return Catalog.Say("screenSaverRelockOnDisconnectNote", nil)
-}
-
-// ScreenSaverRelockOnDisconnectNote says "Lock macOS when the phone disconnects."
-// in the language of msgs.
-//
-// Settings helper text explaining optional macOS re-lock when the phone
-// disconnects.
-func (msgs Messages) ScreenSaverRelockOnDisconnectNote() string {
-	return Catalog.Format(msgs.locale, "screenSaverRelockOnDisconnectNote", nil)
 }
 
 // ScreenSaverStyle says "Display"
@@ -41783,22 +40675,6 @@ func (msgs Messages) ScreenSaverAutoDisplayNote() string {
 	return Catalog.Format(msgs.locale, "screenSaverAutoDisplayNote", nil)
 }
 
-// ScreenSaverAutoAlwaysNote says "Covers the screen after the idle timeout."
-// in the language the app shows.
-//
-// Settings helper text when idle auto-start is always enabled.
-func ScreenSaverAutoAlwaysNote() string {
-	return Catalog.Say("screenSaverAutoAlwaysNote", nil)
-}
-
-// ScreenSaverAutoAlwaysNote says "Covers the screen after the idle timeout."
-// in the language of msgs.
-//
-// Settings helper text when idle auto-start is always enabled.
-func (msgs Messages) ScreenSaverAutoAlwaysNote() string {
-	return Catalog.Format(msgs.locale, "screenSaverAutoAlwaysNote", nil)
-}
-
 // ScreenSaverIdle says "After Idle"
 // in the language the app shows.
 //
@@ -41919,7 +40795,7 @@ func (msgs Messages) ScreenSaverShortcutLabel() string {
 	return Catalog.Format(msgs.locale, "screenSaverShortcutLabel", nil)
 }
 
-// ScreenSaverShortcutHint says "Current: {keys} (toggle shield on or off)"
+// ScreenSaverShortcutHint says "Current: {keys}"
 // in the language the app shows.
 //
 // Settings helper text displaying the current global shortcut in shortcut
@@ -41928,7 +40804,7 @@ func ScreenSaverShortcutHint(keys string) string {
 	return Catalog.Say("screenSaverShortcutHint", map[string]any{"keys": keys})
 }
 
-// ScreenSaverShortcutHint says "Current: {keys} (toggle shield on or off)"
+// ScreenSaverShortcutHint says "Current: {keys}"
 // in the language of msgs.
 //
 // Settings helper text displaying the current global shortcut in shortcut
@@ -42323,23 +41199,7 @@ func (msgs Messages) SchedEmptyTitle() string {
 	return Catalog.Format(msgs.locale, "schedEmptyTitle", nil)
 }
 
-// SchedEmptyBody says "Run recurring background checks in isolated git worktrees with zero-token prechecks, cross-run memory, and quiet inbo…"
-// in the language the app shows.
-//
-// Empty state description on the scheduled tasks page.
-func SchedEmptyBody() string {
-	return Catalog.Say("schedEmptyBody", nil)
-}
-
-// SchedEmptyBody says "Run recurring background checks in isolated git worktrees with zero-token prechecks, cross-run memory, and quiet inbo…"
-// in the language of msgs.
-//
-// Empty state description on the scheduled tasks page.
-func (msgs Messages) SchedEmptyBody() string {
-	return Catalog.Format(msgs.locale, "schedEmptyBody", nil)
-}
-
-// SchedHomeNote says "Select a scheduled task on the left to inspect its run inbox, memory, or trigger a test run."
+// SchedHomeNote says "Select a scheduled task on the left"
 // in the language the app shows.
 //
 // Overview card body when schedules exist but none is selected.
@@ -42347,7 +41207,7 @@ func SchedHomeNote() string {
 	return Catalog.Say("schedHomeNote", nil)
 }
 
-// SchedHomeNote says "Select a scheduled task on the left to inspect its run inbox, memory, or trigger a test run."
+// SchedHomeNote says "Select a scheduled task on the left"
 // in the language of msgs.
 //
 // Overview card body when schedules exist but none is selected.
@@ -42679,7 +41539,7 @@ func (msgs Messages) SchedSectionRuns() string {
 	return Catalog.Format(msgs.locale, "schedSectionRuns", nil)
 }
 
-// SchedRunsEmpty says "No runs yet. Click Run Now to test permissions and output before enabling."
+// SchedRunsEmpty says "No runs yet."
 // in the language the app shows.
 //
 // Placeholder text when a schedule has no recorded runs yet.
@@ -42687,7 +41547,7 @@ func SchedRunsEmpty() string {
 	return Catalog.Say("schedRunsEmpty", nil)
 }
 
-// SchedRunsEmpty says "No runs yet. Click Run Now to test permissions and output before enabling."
+// SchedRunsEmpty says "No runs yet."
 // in the language of msgs.
 //
 // Placeholder text when a schedule has no recorded runs yet.
@@ -43051,7 +41911,7 @@ func (msgs Messages) SchedSessionReuse() string {
 	return Catalog.Format(msgs.locale, "schedSessionReuse", nil)
 }
 
-// SchedSessionReuseHint says "Continues in the previous idle terminal; starts a fresh session if busy, after 6 runs, or above 70% context."
+// SchedSessionReuseHint says "Starts a fresh session if busy, after 6 runs, or above 70% context."
 // in the language the app shows.
 //
 // Helper hint explaining automatic fallback and rotation for scheduled
@@ -43060,7 +41920,7 @@ func SchedSessionReuseHint() string {
 	return Catalog.Say("schedSessionReuseHint", nil)
 }
 
-// SchedSessionReuseHint says "Continues in the previous idle terminal; starts a fresh session if busy, after 6 runs, or above 70% context."
+// SchedSessionReuseHint says "Starts a fresh session if busy, after 6 runs, or above 70% context."
 // in the language of msgs.
 //
 // Helper hint explaining automatic fallback and rotation for scheduled
@@ -43115,22 +41975,6 @@ func SchedLarkNone() string {
 // Option label when no Lark push destination is selected.
 func (msgs Messages) SchedLarkNone() string {
 	return Catalog.Format(msgs.locale, "schedLarkNone", nil)
-}
-
-// SchedSavePausedHint says "New schedules start paused so you can test permissions and output first."
-// in the language the app shows.
-//
-// Hint text at the bottom of the new schedule dialog.
-func SchedSavePausedHint() string {
-	return Catalog.Say("schedSavePausedHint", nil)
-}
-
-// SchedSavePausedHint says "New schedules start paused so you can test permissions and output first."
-// in the language of msgs.
-//
-// Hint text at the bottom of the new schedule dialog.
-func (msgs Messages) SchedSavePausedHint() string {
-	return Catalog.Format(msgs.locale, "schedSavePausedHint", nil)
 }
 
 // SchedSavePaused says "Save (Paused)"
@@ -43669,7 +42513,7 @@ func (msgs Messages) OpenURLAddProjectConfirm(path string) string {
 	return Catalog.Format(msgs.locale, "openURLAddProjectConfirm", map[string]any{"path": path})
 }
 
-// OpenURLAddProjectBody says "Opened via a posse:// link. Posse will add this folder to your projects and switch to its main workspace."
+// OpenURLAddProjectBody says "Opened via a posse:// link."
 // in the language the app shows.
 //
 // Confirmation explanation before adding a folder opened via a posse://
@@ -43678,7 +42522,7 @@ func OpenURLAddProjectBody() string {
 	return Catalog.Say("openURLAddProjectBody", nil)
 }
 
-// OpenURLAddProjectBody says "Opened via a posse:// link. Posse will add this folder to your projects and switch to its main workspace."
+// OpenURLAddProjectBody says "Opened via a posse:// link."
 // in the language of msgs.
 //
 // Confirmation explanation before adding a folder opened via a posse://
@@ -44189,58 +43033,6 @@ func (msgs Messages) ThemePickerEmpty() string {
 	return Catalog.Format(msgs.locale, "themePickerEmpty", nil)
 }
 
-// ThemePickerHintPreview says "↑↓ Preview"
-// in the language the app shows.
-//
-// Footer keyboard hint for arrow-key live preview in the color theme
-// switcher.
-func ThemePickerHintPreview() string {
-	return Catalog.Say("themePickerHintPreview", nil)
-}
-
-// ThemePickerHintPreview says "↑↓ Preview"
-// in the language of msgs.
-//
-// Footer keyboard hint for arrow-key live preview in the color theme
-// switcher.
-func (msgs Messages) ThemePickerHintPreview() string {
-	return Catalog.Format(msgs.locale, "themePickerHintPreview", nil)
-}
-
-// ThemePickerHintApply says "Enter Apply"
-// in the language the app shows.
-//
-// Footer keyboard hint for confirming the selected color theme.
-func ThemePickerHintApply() string {
-	return Catalog.Say("themePickerHintApply", nil)
-}
-
-// ThemePickerHintApply says "Enter Apply"
-// in the language of msgs.
-//
-// Footer keyboard hint for confirming the selected color theme.
-func (msgs Messages) ThemePickerHintApply() string {
-	return Catalog.Format(msgs.locale, "themePickerHintApply", nil)
-}
-
-// ThemePickerHintCancel says "Esc Cancel"
-// in the language the app shows.
-//
-// Footer keyboard hint for cancelling and restoring the previous color
-// theme.
-func ThemePickerHintCancel() string {
-	return Catalog.Say("themePickerHintCancel", nil)
-}
-
-// ThemePickerHintCancel says "Esc Cancel"
-// in the language of msgs.
-//
-// Footer keyboard hint for cancelling and restoring the previous color
-// theme.
-func (msgs Messages) ThemePickerHintCancel() string {
-	return Catalog.Format(msgs.locale, "themePickerHintCancel", nil)
-}
-
 // ThemePickerPluginTag says "Plugin"
 // in the language the app shows.
 //
@@ -44271,134 +43063,6 @@ func ThemePickerCurrentTag() string {
 // Badge identifying the currently active theme in the theme picker.
 func (msgs Messages) ThemePickerCurrentTag() string {
 	return Catalog.Format(msgs.locale, "themePickerCurrentTag", nil)
-}
-
-// ThemeDescPosseWarm says "Warm grey with terracotta accent"
-// in the language the app shows.
-//
-// Short description for the built-in Posse Default color theme.
-func ThemeDescPosseWarm() string {
-	return Catalog.Say("themeDescPosseWarm", nil)
-}
-
-// ThemeDescPosseWarm says "Warm grey with terracotta accent"
-// in the language of msgs.
-//
-// Short description for the built-in Posse Default color theme.
-func (msgs Messages) ThemeDescPosseWarm() string {
-	return Catalog.Format(msgs.locale, "themeDescPosseWarm", nil)
-}
-
-// ThemeDescMerino says "Crisp graphite and cobalt blue"
-// in the language the app shows.
-//
-// Short description for the built-in Merino color theme.
-func ThemeDescMerino() string {
-	return Catalog.Say("themeDescMerino", nil)
-}
-
-// ThemeDescMerino says "Crisp graphite and cobalt blue"
-// in the language of msgs.
-//
-// Short description for the built-in Merino color theme.
-func (msgs Messages) ThemeDescMerino() string {
-	return Catalog.Format(msgs.locale, "themeDescMerino", nil)
-}
-
-// ThemeDescTokyoNight says "Midnight indigo and lavender"
-// in the language the app shows.
-//
-// Short description for the built-in Tokyo Night color theme.
-func ThemeDescTokyoNight() string {
-	return Catalog.Say("themeDescTokyoNight", nil)
-}
-
-// ThemeDescTokyoNight says "Midnight indigo and lavender"
-// in the language of msgs.
-//
-// Short description for the built-in Tokyo Night color theme.
-func (msgs Messages) ThemeDescTokyoNight() string {
-	return Catalog.Format(msgs.locale, "themeDescTokyoNight", nil)
-}
-
-// ThemeDescClaude says "Ivory and near-black, with Claude’s orange"
-// in the language the app shows.
-//
-// Short description for the built-in Claude color theme.
-func ThemeDescClaude() string {
-	return Catalog.Say("themeDescClaude", nil)
-}
-
-// ThemeDescClaude says "Ivory and near-black, with Claude’s orange"
-// in the language of msgs.
-//
-// Short description for the built-in Claude color theme.
-func (msgs Messages) ThemeDescClaude() string {
-	return Catalog.Format(msgs.locale, "themeDescClaude", nil)
-}
-
-// ThemeDescCoastalLinen says "Warm linen paper and sea teal"
-// in the language the app shows.
-//
-// Short description for the built-in Coastal Linen color theme.
-func ThemeDescCoastalLinen() string {
-	return Catalog.Say("themeDescCoastalLinen", nil)
-}
-
-// ThemeDescCoastalLinen says "Warm linen paper and sea teal"
-// in the language of msgs.
-//
-// Short description for the built-in Coastal Linen color theme.
-func (msgs Messages) ThemeDescCoastalLinen() string {
-	return Catalog.Format(msgs.locale, "themeDescCoastalLinen", nil)
-}
-
-// ThemeDescGrokBot says "Grok Bot’s Sand: monochrome, with its blue"
-// in the language the app shows.
-//
-// Short description for the built-in Grok Bot color theme.
-func ThemeDescGrokBot() string {
-	return Catalog.Say("themeDescGrokBot", nil)
-}
-
-// ThemeDescGrokBot says "Grok Bot’s Sand: monochrome, with its blue"
-// in the language of msgs.
-//
-// Short description for the built-in Grok Bot color theme.
-func (msgs Messages) ThemeDescGrokBot() string {
-	return Catalog.Format(msgs.locale, "themeDescGrokBot", nil)
-}
-
-// ThemeDescAbyssalTrench says "Deep ocean navy and cyan glow"
-// in the language the app shows.
-//
-// Short description for the built-in Abyssal Trench color theme.
-func ThemeDescAbyssalTrench() string {
-	return Catalog.Say("themeDescAbyssalTrench", nil)
-}
-
-// ThemeDescAbyssalTrench says "Deep ocean navy and cyan glow"
-// in the language of msgs.
-//
-// Short description for the built-in Abyssal Trench color theme.
-func (msgs Messages) ThemeDescAbyssalTrench() string {
-	return Catalog.Format(msgs.locale, "themeDescAbyssalTrench", nil)
-}
-
-// ThemeDescCathodeAmber says "Warm phosphor amber terminal"
-// in the language the app shows.
-//
-// Short description for the built-in Cathode Amber color theme.
-func ThemeDescCathodeAmber() string {
-	return Catalog.Say("themeDescCathodeAmber", nil)
-}
-
-// ThemeDescCathodeAmber says "Warm phosphor amber terminal"
-// in the language of msgs.
-//
-// Short description for the built-in Cathode Amber color theme.
-func (msgs Messages) ThemeDescCathodeAmber() string {
-	return Catalog.Format(msgs.locale, "themeDescCathodeAmber", nil)
 }
 
 // SettingsThemeImport says "Import…"
@@ -45017,7 +43681,7 @@ func (msgs Messages) SettingsThemeDeleteTitle(name string) string {
 	return Catalog.Format(msgs.locale, "settingsThemeDeleteTitle", map[string]any{"name": name})
 }
 
-// SettingsThemeDeleteBody says "This removes the local theme plugin from disk. Built-in themes are unaffected."
+// SettingsThemeDeleteBody says "This removes the local theme plugin from disk."
 // in the language the app shows.
 //
 // Confirmation dialog body when deleting a custom or imported theme.
@@ -45025,7 +43689,7 @@ func SettingsThemeDeleteBody() string {
 	return Catalog.Say("settingsThemeDeleteBody", nil)
 }
 
-// SettingsThemeDeleteBody says "This removes the local theme plugin from disk. Built-in themes are unaffected."
+// SettingsThemeDeleteBody says "This removes the local theme plugin from disk."
 // in the language of msgs.
 //
 // Confirmation dialog body when deleting a custom or imported theme.
@@ -45821,24 +44485,6 @@ func (msgs Messages) BotsSidebarChatCount(count int) string {
 	return Catalog.Format(msgs.locale, "botsSidebarChatCount", map[string]any{"count": count})
 }
 
-// BotsSidebarClickToStart says "Start chat"
-// in the language the app shows.
-//
-// Compact caption on a standby bot card with no chats yet inside the
-// sidebar drawer.
-func BotsSidebarClickToStart() string {
-	return Catalog.Say("botsSidebarClickToStart", nil)
-}
-
-// BotsSidebarClickToStart says "Start chat"
-// in the language of msgs.
-//
-// Compact caption on a standby bot card with no chats yet inside the
-// sidebar drawer.
-func (msgs Messages) BotsSidebarClickToStart() string {
-	return Catalog.Format(msgs.locale, "botsSidebarClickToStart", nil)
-}
-
 // AvatarPresetChoose says "Built-in"
 // in the language the app shows.
 //
@@ -46119,22 +44765,6 @@ func (msgs Messages) DiscSummaryPrompt() string {
 	return Catalog.Format(msgs.locale, "discSummaryPrompt", nil)
 }
 
-// DiscNewParallelNote says "Keep this chat intact and open a parallel thread."
-// in the language the app shows.
-//
-// Short explanation under Parallel Chat in the bot session inspector.
-func DiscNewParallelNote() string {
-	return Catalog.Say("discNewParallelNote", nil)
-}
-
-// DiscNewParallelNote says "Keep this chat intact and open a parallel thread."
-// in the language of msgs.
-//
-// Short explanation under Parallel Chat in the bot session inspector.
-func (msgs Messages) DiscNewParallelNote() string {
-	return Catalog.Format(msgs.locale, "discNewParallelNote", nil)
-}
-
 // DiscNewParallelAction says "Parallel Chat"
 // in the language the app shows.
 //
@@ -46151,22 +44781,6 @@ func DiscNewParallelAction() string {
 // keeping the current one.
 func (msgs Messages) DiscNewParallelAction() string {
 	return Catalog.Format(msgs.locale, "discNewParallelAction", nil)
-}
-
-// DiscArchiveResetNote says "Archive this history and start fresh; SOUL.md and MEMORY.md are kept."
-// in the language the app shows.
-//
-// Short explanation under Archive & Reset in the bot session inspector.
-func DiscArchiveResetNote() string {
-	return Catalog.Say("discArchiveResetNote", nil)
-}
-
-// DiscArchiveResetNote says "Archive this history and start fresh; SOUL.md and MEMORY.md are kept."
-// in the language of msgs.
-//
-// Short explanation under Archive & Reset in the bot session inspector.
-func (msgs Messages) DiscArchiveResetNote() string {
-	return Catalog.Format(msgs.locale, "discArchiveResetNote", nil)
 }
 
 // DiscArchiveResetConfirmTitle says "Archive and Start Fresh?"
@@ -46187,7 +44801,7 @@ func (msgs Messages) DiscArchiveResetConfirmTitle() string {
 	return Catalog.Format(msgs.locale, "discArchiveResetConfirmTitle", nil)
 }
 
-// DiscArchiveResetConfirmBody says "Current messages will be archived (still readable in history) and a clean new chat will open. Bot SOUL.md and long-te…"
+// DiscArchiveResetConfirmBody says "Archived history remains readable; SOUL.md and MEMORY.md are preserved."
 // in the language the app shows.
 //
 // Confirmation dialog body explaining history and memory fate on Archive &
@@ -46196,7 +44810,7 @@ func DiscArchiveResetConfirmBody() string {
 	return Catalog.Say("discArchiveResetConfirmBody", nil)
 }
 
-// DiscArchiveResetConfirmBody says "Current messages will be archived (still readable in history) and a clean new chat will open. Bot SOUL.md and long-te…"
+// DiscArchiveResetConfirmBody says "Archived history remains readable; SOUL.md and MEMORY.md are preserved."
 // in the language of msgs.
 //
 // Confirmation dialog body explaining history and memory fate on Archive &
@@ -46287,7 +44901,7 @@ func (msgs Messages) DiscQueuePlaceholder(name string) string {
 	return Catalog.Format(msgs.locale, "discQueuePlaceholder", map[string]any{"name": name})
 }
 
-// DiscConfigSessionScope says "Applies to this session only (does not modify global bot defaults)"
+// DiscConfigSessionScope says "Applies to this session only"
 // in the language the app shows.
 //
 // Tooltip noting that session composer pickers only affect the current
@@ -46296,7 +44910,7 @@ func DiscConfigSessionScope() string {
 	return Catalog.Say("discConfigSessionScope", nil)
 }
 
-// DiscConfigSessionScope says "Applies to this session only (does not modify global bot defaults)"
+// DiscConfigSessionScope says "Applies to this session only"
 // in the language of msgs.
 //
 // Tooltip noting that session composer pickers only affect the current
@@ -46659,22 +45273,6 @@ func (msgs Messages) DiscPermWorkspaceLabel() string {
 	return Catalog.Format(msgs.locale, "discPermWorkspaceLabel", nil)
 }
 
-// DiscPermScopeOnce says "Single call only"
-// in the language the app shows.
-//
-// Hint explaining Allow once scope.
-func DiscPermScopeOnce() string {
-	return Catalog.Say("discPermScopeOnce", nil)
-}
-
-// DiscPermScopeOnce says "Single call only"
-// in the language of msgs.
-//
-// Hint explaining Allow once scope.
-func (msgs Messages) DiscPermScopeOnce() string {
-	return Catalog.Format(msgs.locale, "discPermScopeOnce", nil)
-}
-
 // DiscPermScopeSession says "Session similar: {rule}"
 // in the language the app shows.
 //
@@ -46853,24 +45451,6 @@ func (msgs Messages) DiscPermErrorRetry(err string) string {
 	return Catalog.Format(msgs.locale, "discPermErrorRetry", map[string]any{"err": err})
 }
 
-// DiscContinueSharedConfirmBody says "Another round is actively using this directory. Continuing without an isolated worktree may overwrite files or cause …"
-// in the language the app shows.
-//
-// Confirmation body explaining the risk of continuing in a shared workspace
-// directory.
-func DiscContinueSharedConfirmBody() string {
-	return Catalog.Say("discContinueSharedConfirmBody", nil)
-}
-
-// DiscContinueSharedConfirmBody says "Another round is actively using this directory. Continuing without an isolated worktree may overwrite files or cause …"
-// in the language of msgs.
-//
-// Confirmation body explaining the risk of continuing in a shared workspace
-// directory.
-func (msgs Messages) DiscContinueSharedConfirmBody() string {
-	return Catalog.Format(msgs.locale, "discContinueSharedConfirmBody", nil)
-}
-
 // DiscRetrySideEffectTitle says "Retry This Round?"
 // in the language the app shows.
 //
@@ -47031,22 +45611,6 @@ func DiscExtCardBadge() string {
 // Badge header on a third-party read-only Feishu card.
 func (msgs Messages) DiscExtCardBadge() string {
 	return Catalog.Format(msgs.locale, "discExtCardBadge", nil)
-}
-
-// DiscExtCardSnapshotNote says "Read-only snapshot · third-party interactive callbacks disabled"
-// in the language the app shows.
-//
-// Footer hint on a third-party read-only Feishu card.
-func DiscExtCardSnapshotNote() string {
-	return Catalog.Say("discExtCardSnapshotNote", nil)
-}
-
-// DiscExtCardSnapshotNote says "Read-only snapshot · third-party interactive callbacks disabled"
-// in the language of msgs.
-//
-// Footer hint on a third-party read-only Feishu card.
-func (msgs Messages) DiscExtCardSnapshotNote() string {
-	return Catalog.Format(msgs.locale, "discExtCardSnapshotNote", nil)
 }
 
 // DiscExtCardOpenOriginal says "Open original message"
@@ -47481,22 +46045,6 @@ func DeviceRebootTitle() string {
 // Confirmation title before rebooting Android device.
 func (msgs Messages) DeviceRebootTitle() string {
 	return Catalog.Format(msgs.locale, "deviceRebootTitle", nil)
-}
-
-// DeviceRebootConfirm says "The device will restart immediately and the mirror session will disconnect."
-// in the language the app shows.
-//
-// Confirmation body before rebooting Android device.
-func DeviceRebootConfirm() string {
-	return Catalog.Say("deviceRebootConfirm", nil)
-}
-
-// DeviceRebootConfirm says "The device will restart immediately and the mirror session will disconnect."
-// in the language of msgs.
-//
-// Confirmation body before rebooting Android device.
-func (msgs Messages) DeviceRebootConfirm() string {
-	return Catalog.Format(msgs.locale, "deviceRebootConfirm", nil)
 }
 
 // DeviceRebootAction says "Restart device"
@@ -48479,24 +47027,6 @@ func (msgs Messages) KeysDeskReleaseKeysLabel() string {
 	return Catalog.Format(msgs.locale, "keysDeskReleaseKeysLabel", nil)
 }
 
-// KeysDeskReleaseKeysNote says "Releases system shortcut passthrough in the Remote Desktop window."
-// in the language the app shows.
-//
-// Shortcut tooltip for releasing keyboard passthrough in the Remote Desktop
-// window.
-func KeysDeskReleaseKeysNote() string {
-	return Catalog.Say("keysDeskReleaseKeysNote", nil)
-}
-
-// KeysDeskReleaseKeysNote says "Releases system shortcut passthrough in the Remote Desktop window."
-// in the language of msgs.
-//
-// Shortcut tooltip for releasing keyboard passthrough in the Remote Desktop
-// window.
-func (msgs Messages) KeysDeskReleaseKeysNote() string {
-	return Catalog.Format(msgs.locale, "keysDeskReleaseKeysNote", nil)
-}
-
 // DeskViewerTitle says "{name} · Remote Desktop"
 // in the language the app shows.
 //
@@ -48545,22 +47075,6 @@ func DeskViewerBusyTitle() string {
 // session.
 func (msgs Messages) DeskViewerBusyTitle() string {
 	return Catalog.Format(msgs.locale, "deskViewerBusyTitle", nil)
-}
-
-// DeskViewerBusyBody says "Another viewer is currently controlling this Mac. Take over the session?"
-// in the language the app shows.
-//
-// Body text prompting user to take over an active remote desktop session.
-func DeskViewerBusyBody() string {
-	return Catalog.Say("deskViewerBusyBody", nil)
-}
-
-// DeskViewerBusyBody says "Another viewer is currently controlling this Mac. Take over the session?"
-// in the language of msgs.
-//
-// Body text prompting user to take over an active remote desktop session.
-func (msgs Messages) DeskViewerBusyBody() string {
-	return Catalog.Format(msgs.locale, "deskViewerBusyBody", nil)
 }
 
 // DeskViewerTakeOver says "Take over"
@@ -48955,7 +47469,7 @@ func (msgs Messages) DeskViewerClipboardSync() string {
 	return Catalog.Format(msgs.locale, "deskViewerClipboardSync", nil)
 }
 
-// DeskViewerClipboardOnTooltip says "Bidirectional clipboard sync enabled (click to pause)"
+// DeskViewerClipboardOnTooltip says "Bidirectional clipboard sync enabled"
 // in the language the app shows.
 //
 // Tooltip when bidirectional clipboard sync is active.
@@ -48963,7 +47477,7 @@ func DeskViewerClipboardOnTooltip() string {
 	return Catalog.Say("deskViewerClipboardOnTooltip", nil)
 }
 
-// DeskViewerClipboardOnTooltip says "Bidirectional clipboard sync enabled (click to pause)"
+// DeskViewerClipboardOnTooltip says "Bidirectional clipboard sync enabled"
 // in the language of msgs.
 //
 // Tooltip when bidirectional clipboard sync is active.
@@ -48971,7 +47485,7 @@ func (msgs Messages) DeskViewerClipboardOnTooltip() string {
 	return Catalog.Format(msgs.locale, "deskViewerClipboardOnTooltip", nil)
 }
 
-// DeskViewerClipboardOffTooltip says "Bidirectional clipboard sync paused (click to resume)"
+// DeskViewerClipboardOffTooltip says "Bidirectional clipboard sync paused"
 // in the language the app shows.
 //
 // Tooltip when bidirectional clipboard sync is paused.
@@ -48979,7 +47493,7 @@ func DeskViewerClipboardOffTooltip() string {
 	return Catalog.Say("deskViewerClipboardOffTooltip", nil)
 }
 
-// DeskViewerClipboardOffTooltip says "Bidirectional clipboard sync paused (click to resume)"
+// DeskViewerClipboardOffTooltip says "Bidirectional clipboard sync paused"
 // in the language of msgs.
 //
 // Tooltip when bidirectional clipboard sync is paused.
@@ -49437,7 +47951,7 @@ func (msgs Messages) DeskViewerLoopTitle() string {
 	return Catalog.Format(msgs.locale, "deskViewerLoopTitle", nil)
 }
 
-// DeskViewerLoopBody says "This Mac and the target Mac are already screen-sharing in reverse. Continue only if you intentionally want a mirrored…"
+// DeskViewerLoopBody says "This Mac and the target Mac are already screen-sharing in reverse; continuing may cause an infinite mirrored view."
 // in the language the app shows.
 //
 // Explanation when a reverse remote desktop loop is detected.
@@ -49445,7 +47959,7 @@ func DeskViewerLoopBody() string {
 	return Catalog.Say("deskViewerLoopBody", nil)
 }
 
-// DeskViewerLoopBody says "This Mac and the target Mac are already screen-sharing in reverse. Continue only if you intentionally want a mirrored…"
+// DeskViewerLoopBody says "This Mac and the target Mac are already screen-sharing in reverse; continuing may cause an infinite mirrored view."
 // in the language of msgs.
 //
 // Explanation when a reverse remote desktop loop is detected.
@@ -49861,22 +48375,6 @@ func (msgs Messages) DirectCardTitle() string {
 	return Catalog.Format(msgs.locale, "directCardTitle", nil)
 }
 
-// DirectCardNote says "Allow authorized Macs to connect directly over multi-stream mTLS QUIC without enabling Remote Login (SSH)."
-// in the language the app shows.
-//
-// Description of Mac-to-Mac direct QUIC pairing in settings.
-func DirectCardNote() string {
-	return Catalog.Say("directCardNote", nil)
-}
-
-// DirectCardNote says "Allow authorized Macs to connect directly over multi-stream mTLS QUIC without enabling Remote Login (SSH)."
-// in the language of msgs.
-//
-// Description of Mac-to-Mac direct QUIC pairing in settings.
-func (msgs Messages) DirectCardNote() string {
-	return Catalog.Format(msgs.locale, "directCardNote", nil)
-}
-
 // DirectCardFingerprint says "This Mac Ed25519 Fingerprint"
 // in the language the app shows.
 //
@@ -50037,7 +48535,7 @@ func (msgs Messages) DirectCardPeersHeading() string {
 	return Catalog.Format(msgs.locale, "directCardPeersHeading", nil)
 }
 
-// DirectCardPeerEmpty says "No authorized Macs yet. Add another Mac's 64-character fingerprint below."
+// DirectCardPeerEmpty says "No authorized Macs yet."
 // in the language the app shows.
 //
 // Empty state when no direct QUIC desktop peers are paired.
@@ -50045,7 +48543,7 @@ func DirectCardPeerEmpty() string {
 	return Catalog.Say("directCardPeerEmpty", nil)
 }
 
-// DirectCardPeerEmpty says "No authorized Macs yet. Add another Mac's 64-character fingerprint below."
+// DirectCardPeerEmpty says "No authorized Macs yet."
 // in the language of msgs.
 //
 // Empty state when no direct QUIC desktop peers are paired.

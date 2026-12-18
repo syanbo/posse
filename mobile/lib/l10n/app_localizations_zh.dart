@@ -60,7 +60,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatEarlierMessages => '更早的消息';
 
   @override
-  String get chatEndedNote => '这个会话已经结束，记录还在。要继续请在首页新建会话，或者在电脑的历史页恢复。';
+  String get chatEndedNote => '会话已结束，可在电脑端历史页恢复。';
 
   @override
   String get chatFileEmpty => '文件是空的';
@@ -199,7 +199,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatPickFromLibrary => '从相册选择照片或视频';
 
   @override
-  String get chatPickFromLibraryMulti => '从相册选择照片或视频，可以多选';
+  String get chatPickFromLibraryMulti => '从相册选择照片或视频';
 
   @override
   String get chatReadFailed => '读会话失败';
@@ -465,10 +465,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskConnectionDetails => '连接详情';
 
   @override
-  String get deskConnectionNote =>
-      '默认走订阅。画面发到现在连着的电脑，端口由电脑分配。这里改的是 UDP 地址，留着调试。';
-
-  @override
   String get deskConnectionSettings => '连接设置';
 
   @override
@@ -655,7 +651,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskGestureClick => '单击';
 
   @override
-  String get deskGestureDismiss => '点任意处关掉，模式在设置「看桌面」里换';
+  String get deskGestureDismiss => '点任意处关闭';
 
   @override
   String get deskGestureDrag => '拖动';
@@ -805,7 +801,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskPasswordSaveFailed => '没能记住密码';
 
   @override
-  String get deskPasswordSaved => '已记住密码，下次锁屏点「解锁」即可';
+  String get deskPasswordSaved => '已记住密码';
 
   @override
   String get deskPathLan => '直连';
@@ -913,7 +909,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskToolbarHide => '隐藏浮动控件';
 
   @override
-  String get deskToolbarHideNote => '隐藏返回、状态与工具条，留出右侧恢复钮';
+  String get deskToolbarHideNote => '保留右侧恢复钮';
 
   @override
   String get deskToolbarRestore => '恢复控件';
@@ -931,10 +927,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskUnlocking => '正在解锁…';
 
   @override
-  String get deskUnlockNote => '输入 Mac 的登录密码，发到锁屏界面后自动回车';
-
-  @override
-  String get deskUnlockNoteRemember => '输入 Mac 的登录密码，发到锁屏界面后自动回车。勾「记住」只存在这台手机上';
+  String get deskUnlockNoteRemember => '「记住」仅将密码保存在本机';
 
   @override
   String get deskUse => '使用';
@@ -1071,16 +1064,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get filesSaveToAlbumFailed => '没存进相册，稍后再试';
 
   @override
-  String get filesSaveToAlbumNote => '下载到手机，放进相册的「Posse」相簿';
-
-  @override
   String get filesSaveToDownloads => '存到下载';
 
   @override
   String get filesSaveToDownloadsFailed => '没存进下载目录，稍后再试';
-
-  @override
-  String get filesSaveToDownloadsNote => '下载到手机，放进「下载/Posse」，文件管理里能找到';
 
   @override
   String get filesSavedToAlbum => '已存到相册的「Posse」相簿';
@@ -1092,12 +1079,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get filesShare => '分享';
-
-  @override
-  String get filesShareNote => '下载到手机，用系统分享存到\"文件\"或发给别的 App';
-
-  @override
-  String get filesShareOtherNote => '下载到手机，发给别的 App';
 
   @override
   String get filesSource => '源码';
@@ -1520,7 +1501,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hostResOpenSession => '打开会话';
 
   @override
-  String get hostResTruncated => '部分深层进程树已截断，以保证响应速度。';
+  String get hostResTruncated => '部分深层进程树已截断。';
 
   @override
   String hostResProcGroup(String name, int count) {
@@ -1607,9 +1588,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get keysBar => '快捷键栏';
 
   @override
-  String get keysBarNote => '拖动右侧把手排序，点击自定义键可编辑。';
-
-  @override
   String get keysBuiltin => '内置';
 
   @override
@@ -1669,16 +1647,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get keysNew => '新建快捷键';
 
   @override
-  String get keysNewNote => '常用文字、组合键或特殊键';
-
-  @override
   String get keysPaste => '粘贴剪贴板';
 
   @override
   String get keysResetOrder => '恢复默认顺序';
 
   @override
-  String get keysResetOrderNote => '恢复内置排列，保留自定义键';
+  String get keysResetOrderNote => '保留自定义键';
 
   @override
   String get keysRight => '方向键：右';
@@ -1732,9 +1707,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mermaidTimeout => '画图超时';
 
   @override
-  String get pairAddNote => '可以配对多台电脑，同一时间连其中一台，在首页顶部切换。';
-
-  @override
   String get pairAddTitle => '添加电脑';
 
   @override
@@ -1772,9 +1744,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get pairHideManual => '收起';
 
   @override
-  String get pairIntro => '在手机上看 agent 的进展、回复和批准请求。';
-
-  @override
   String get pairManual => '手动输入';
 
   @override
@@ -1797,12 +1766,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get pairStepOpenTitle => '在电脑上打开 Posse';
-
-  @override
-  String get pairStepScanDetail => '或者在电脑上复制配对码，回来粘贴';
-
-  @override
-  String get pairStepScanTitle => '扫描二维码';
 
   @override
   String get sessionCloseSession => '关闭会话';
@@ -1854,7 +1817,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionDetailLost => '未恢复，点开时拉起';
 
   @override
-  String get sessionDetailParked => '已固定，点开查看或恢复';
+  String get sessionDetailParked => '已固定';
 
   @override
   String get sessionOpen => '打开会话';
@@ -1892,9 +1855,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionMedia => '图片与视频';
 
   @override
-  String get sessionMediaNote => 'agent 截的图、生成的图片和视频，粘贴过的图片';
-
-  @override
   String get sessionNew => '新建会话';
 
   @override
@@ -1910,7 +1870,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sessionPickWorkspace => '在哪个工作区';
 
   @override
-  String get sessionPromptHint => '第一句话（可以不写，进去再说）';
+  String get sessionPromptHint => '第一句话（可选）';
 
   @override
   String sessionStartChat(String agent) {
@@ -1946,9 +1906,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionTools => '技能与工具';
-
-  @override
-  String get sessionToolsNote => '用到的技能、MCP 和命令行程序';
 
   @override
   String get sessionWorkspace => '工作区';
@@ -2043,9 +2000,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get settingsKeysNote => '调整排序或添加自定义键';
-
-  @override
   String get settingsLanguageSystem => '跟随系统';
 
   @override
@@ -2058,16 +2012,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsOpenChat => '对话';
 
   @override
-  String get settingsOpenChatNote => '可在会话右上角随时切换；普通终端始终打开终端。';
-
-  @override
   String get settingsOpenFirst => '点开会话时先看';
 
   @override
   String get settingsOpenTerminal => '终端';
-
-  @override
-  String get settingsOpenTerminalNote => '可在会话右上角随时切回对话视图。';
 
   @override
   String settingsPairedCount(int count) {
@@ -2093,9 +2041,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsPushNoRelay => '需在电脑端「手机 › 外网中转」配置后才能推送。';
-
-  @override
-  String get settingsPushOff => '不推送通知。';
 
   @override
   String get settingsPushOldComputer => '更新这台电脑上的 Posse，才能独立控制通知和角标。';
@@ -2125,7 +2070,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBackgroundKeepOff => '切到后台后约 30 秒自动断开。';
 
   @override
-  String get settingsBackgroundKeepOn => '切到后台后保持终端在线，会增加耗电。';
+  String get settingsBackgroundKeepOn => '会增加耗电。';
 
   @override
   String get settingsPushUnknown => '连上电脑后生效。';
@@ -2197,9 +2142,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get tailscaleDisableBind => '跟随系统代理或 VPN 路由';
 
   @override
-  String get tailscaleDisableBindNote => '需经代理访问 Tailscale 时开启。';
-
-  @override
   String get tailscaleEnable => '开启内置 Tailscale';
 
   @override
@@ -2239,9 +2181,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get tailscaleNeedsLogin => '需要登录';
 
   @override
-  String get tailscaleNeedsLoginNote => '在浏览器中登录你的 Tailscale 账号以加入网络。';
-
-  @override
   String get tailscaleNote => '独立内置节点，不占用系统 VPN，可与代理工具共存。';
 
   @override
@@ -2275,22 +2214,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get tailscaleRunning => '已连接';
 
   @override
-  String get tailscaleRunningNote => '连接电脑的 Tailscale 地址时自动生效。';
-
-  @override
   String get tailscaleSaved => '设置已保存';
 
   @override
   String get tailscaleStarting => '正在启动';
 
   @override
-  String get tailscaleStartingNote => '正在启动内置 Tailscale 节点…';
-
-  @override
   String get tailscaleStopped => '已停止';
-
-  @override
-  String get tailscaleStoppedNote => '内置 Tailscale 节点已停止。';
 
   @override
   String get tailscaleTitle => '内置 Tailscale';
@@ -2370,8 +2300,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get updateAndroidNote =>
-      '下载完系统会弹出安装确认，覆盖安装，配对不会丢。第一次更新要在系统设置里允许 Posse 安装应用。';
+  String get updateAndroidNote => '更新不丢配对；首次更新需在系统设置中允许安装应用。';
 
   @override
   String get updateBadPackage => '打不开安装：安装包不在更新目录里';
@@ -2412,7 +2341,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get updateInstallDenied => '要在系统设置里允许 Posse 安装应用，才能更新';
 
   @override
-  String get updateIosNote => '点安装后在后台下载，回到主屏幕能在图标上看到进度，装好后 App 会自动换成新版，配对不会丢。';
+  String get updateIosNote => '后台下载，可在主屏幕图标查看进度，更新不丢配对。';
 
   @override
   String get updateOpening => '正在打开安装…';
@@ -2587,10 +2516,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get usageSheetNote =>
-      '电脑上的 agent 运行时顺带更新；开启在线查询时，打开详情也会补查 Codex；窗口过期后等待新读数。';
-
-  @override
   String usageShownPercent(String kind, String percent) {
     return '$kind $percent';
   }
@@ -2670,9 +2595,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get botLarkGroup => '飞书群';
-
-  @override
-  String get botStartChat => '点击开始 1:1 对话';
 
   @override
   String get discArchived => '已归档';
@@ -2897,7 +2819,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get discStateRevoked => '资格已撤销';
 
   @override
-  String get discDraftFilesExpired => '请重新选择附件后重试，消息请求 ID 会保留。';
+  String get discDraftFilesExpired => '请重新选择附件后重试。';
 
   @override
   String get discReport => '查看汇报文件';
@@ -2979,9 +2901,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get profileRemove => '移除头像';
 
   @override
-  String get profileCrop => '保存后从中间裁成正方形。';
-
-  @override
   String get profileSave => '保存';
 
   @override
@@ -3009,9 +2928,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get discNoAgents => '这台电脑上没有可用的 Agent';
-
-  @override
-  String get discRoleHint => '它负责什么';
 
   @override
   String get discModelLabel => '模型';
@@ -3226,9 +3142,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get voiceNativeNote => '使用系统内置识别；如需更高代码术语准确率，可切换云端引擎。';
-
-  @override
   String get voiceCloudNote => '直连所选服务商转写，音频用完即删，Key 存于系统钥匙串。';
 
   @override
@@ -3238,7 +3151,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get voiceApiKeyLabel => 'API Key';
 
   @override
-  String get voiceApiKeySavedHint => '已安全保存（输入新 Key 可覆盖）';
+  String get voiceApiKeySavedHint => '输入新 Key 可覆盖';
 
   @override
   String get voiceApiKeyEmptyHint => '粘贴 API Key';
@@ -3284,9 +3197,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsTerminalDraftDefault => '常驻语音与草稿输入栏';
-
-  @override
-  String get settingsTerminalDraftDefaultNote => '在终端快捷键栏上方常驻多行与语音输入栏。';
 
   @override
   String get terminalKeyVoice => '草稿 / 语音';

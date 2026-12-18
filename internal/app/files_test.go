@@ -1216,7 +1216,7 @@ func TestTrashFromTree(t *testing.T) {
 	}
 	chooseMenu(t, tt, "删除…")
 	until(t, tt, "trash confirmation", func() bool { return a.confirming })
-	if !a.confirming || a.confirmTitle != "把 main.go 移到废纸篓？" || a.confirmBody != "文件会移到废纸篓，可以从那里找回。" {
+	if !a.confirming || a.confirmTitle != "把 main.go 移到废纸篓？" || a.confirmBody != "" {
 		t.Fatalf("confirm %v %q %q", a.confirming, a.confirmTitle, a.confirmBody)
 	}
 	a.confirming = false
@@ -1412,7 +1412,7 @@ func TestSearchEverywhereSymbols(t *testing.T) {
 	tt.Frame()
 	tt.Type("tree")
 	until(t, tt, "tree", func() bool { return !a.quick.sym.running && len(a.quick.sym.syms) > 0 })
-	if err := tt.Click("只列类、结构体、接口、枚举这类类型"); err != nil {
+	if err := tt.Click("只看类型"); err != nil {
 		t.Fatal(err)
 	}
 	until(t, tt, "types", func() bool {

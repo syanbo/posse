@@ -82,7 +82,7 @@ func (a *app) baseRow(w *workspace, v *filesView) {
 		case d.Ahead == 0 && d.Behind == 0:
 			ui.Text(m.CompareNoDifference()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		default:
-			baseBadge(iconFetch, incomingColor(t), d.Behind, m.BranchBaseNewTip(base, d.Behind))
+			baseBadge(iconFetch, incomingColor(t), d.Behind, m.BranchBaseNew(base, d.Behind))
 			baseBadge(iconPush, colors(t).sage, d.Ahead, m.BranchBaseAhead(d.Ahead, base))
 		}
 		if len(d.Conflicts) > 0 {

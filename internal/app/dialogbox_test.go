@@ -27,17 +27,17 @@ func TestScheduleDialogFocusKeepsPlace(t *testing.T) {
 	if math.Abs(float64(again.X-title.X)) > 0.5 || math.Abs(float64(again.Y-title.Y)) > 0.5 {
 		t.Fatalf("dialog jumped %v → %v", title, again)
 	}
-	hint, ok := tt.Find("新建后默认处于暂停态，建议先试跑确认权限与效果再启用。")
+	btn, ok := tt.Find("保存（暂停）")
 	if !ok {
-		t.Fatal("no hint")
+		t.Fatal("no save button")
 	}
 	if err := tt.Click("任务名称，例如：工作日早间单测巡检"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	hint2, _ := tt.Find("新建后默认处于暂停态，建议先试跑确认权限与效果再启用。")
-	if math.Abs(float64(hint2.Y-hint.Y)) > 0.5 {
-		t.Fatalf("hint jumped %v → %v", hint, hint2)
+	btn2, _ := tt.Find("保存（暂停）")
+	if math.Abs(float64(btn2.Y-btn.Y)) > 0.5 {
+		t.Fatalf("save button jumped %v → %v", btn, btn2)
 	}
 }
 

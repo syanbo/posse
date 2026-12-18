@@ -711,25 +711,7 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                             ),
                           ),
                         ],
-                        const SizedBox(height: 8),
-                        Text(
-                          l.tailscaleRunningNote,
-                          style: TextStyle(
-                            fontSize: Fs.small,
-                            height: Lh.body,
-                            color: c.muted,
-                          ),
-                        ),
                       ] else if (st.needsLogin) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          l.tailscaleNeedsLoginNote,
-                          style: TextStyle(
-                            fontSize: Fs.small,
-                            height: Lh.body,
-                            color: c.muted,
-                          ),
-                        ),
                         const SizedBox(height: 12),
                         if (st.authUrl.isNotEmpty) ...[
                           FilledButton.icon(
@@ -793,27 +775,8 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                             color: c.muted,
                           ),
                         ),
-                      ] else if (st.state == 'starting') ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          l.tailscaleStartingNote,
-                          style: TextStyle(
-                            fontSize: Fs.small,
-                            height: Lh.body,
-                            color: c.muted,
-                          ),
-                        ),
-                      ] else if (st.state == 'stopped') ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          l.tailscaleStoppedNote,
-                          style: TextStyle(
-                            fontSize: Fs.small,
-                            height: Lh.body,
-                            color: c.muted,
-                          ),
-                        ),
-                      ] else ...[
+                      ] else if (st.state != 'starting' &&
+                          st.state != 'stopped') ...[
                         const SizedBox(height: 8),
                         Text(
                           l.tailscaleNote,
@@ -958,15 +921,6 @@ class _TailscaleSettingsScreenState extends State<TailscaleSettingsScreen> {
                                   }),
                           ),
                         ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        l.tailscaleDisableBindNote,
-                        style: TextStyle(
-                          fontSize: Fs.small,
-                          height: Lh.body,
-                          color: c.muted,
-                        ),
                       ),
                       if (_advancedError != null &&
                           _advancedError!.isNotEmpty) ...[

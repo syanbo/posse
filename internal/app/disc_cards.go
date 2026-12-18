@@ -167,24 +167,20 @@ func (a *app) discBotInspector(d *discDetail, members []discMember, archived, co
 			}
 		})
 		if !archived && d.hostRole() && d.info.BotID != "" {
-			ui.Column().Style(style.Gap(6), style.Padding(4, 0, 0, 0)).Children(func() {
-				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-					pressable(compactButton(m.DiscNewParallelAction()).Key("bot-ins-parallel")).OnClick(func() {
-						a.createBotChat(d.info.BotID, d.info.WorkspaceID)
-					})
-					pressable(compactButton(m.DiscArchiveResetAction()).Key("bot-ins-reset")).OnClick(func() {
-						owner := a.rolesOwner()
-						if owner == nil {
-							return
-						}
-						botID, discKey := d.info.BotID, d.key
-						a.confirm(m.DiscArchiveResetConfirmTitle(), m.DiscArchiveResetConfirmBody(), m.DiscArchiveResetAction(), func() {
-							owner.resetBotDirectChatConfirmed(botID, discKey)
-						})
+			ui.Row().Style(style.Gap(6), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
+				pressable(compactButton(m.DiscNewParallelAction()).Key("bot-ins-parallel")).OnClick(func() {
+					a.createBotChat(d.info.BotID, d.info.WorkspaceID)
+				})
+				pressable(compactButton(m.DiscArchiveResetAction()).Key("bot-ins-reset")).OnClick(func() {
+					owner := a.rolesOwner()
+					if owner == nil {
+						return
+					}
+					botID, discKey := d.info.BotID, d.key
+					a.confirm(m.DiscArchiveResetConfirmTitle(), m.DiscArchiveResetConfirmBody(), m.DiscArchiveResetAction(), func() {
+						owner.resetBotDirectChatConfirmed(botID, discKey)
 					})
 				})
-				mutedText(m.DiscNewParallelNote(), style.LineHeight(1.35))
-				mutedText(m.DiscArchiveResetNote(), style.LineHeight(1.35))
 			})
 		}
 	})
@@ -1293,10 +1289,9 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 					ui.Text(card.Fallback).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.4)).Selectable()
 				})
 			}
-			// 底栏：只读快照提示 + 纯文本回退开关
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				mutedText(m.DiscExtCardSnapshotNote(), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				if strings.TrimSpace(card.Fallback) != "" {
+			if strings.TrimSpace(card.Fallback) != "" {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Spacer()
 					lbl := m.DiscExtCardShowFallback()
 					if showFallback {
 						lbl = m.DiscExtCardHideFallback()
@@ -1313,8 +1308,8 @@ func (a *app) discExternalCard(d *discDetail, msg discMessage, card *store.Exter
 						b.extCardFallback[msg.ID] = !showFallback
 						a.markDirty()
 					})
-				}
-			})
+				})
+			}
 		})
 	})
 }

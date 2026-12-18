@@ -1144,12 +1144,12 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	tt.ClickAt(ui.Point{X: 4, Y: 4})
 	settle(tt)
 
-	// 3. 展开底部抽屉，显示 2 列紧凑卡片（含「1 条会话」和「点击发起」）
+	// 3. 展开底部抽屉，显示 2 列紧凑卡片（含「1 条会话」和无会话机器人卡片）
 	if err := tt.Click("其他 4 个机器人"); err != nil {
 		t.Fatalf("click standby drawer failed: %v", err)
 	}
 	settle(tt)
-	if !tt.HasText("架构师") || !tt.HasText("前端") || !tt.HasText("1 条会话") || !tt.HasText("点击发起") {
+	if !tt.HasText("架构师") || !tt.HasText("前端") || !tt.HasText("1 条会话") {
 		t.Fatalf("expanded drawer cards missing expected content, texts=%v", tt.Texts())
 	}
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {

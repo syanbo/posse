@@ -3493,13 +3493,13 @@ class _DeskPageState extends State<DeskPage>
                           color: c.text,
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        auto == null || auto.isEmpty
-                            ? context.l10n.deskNoComputer
-                            : context.l10n.deskConnectionNote,
-                        style: TextStyle(fontSize: Fs.small, color: c.muted),
-                      ),
+                      if (auto == null || auto.isEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          context.l10n.deskNoComputer,
+                          style: TextStyle(fontSize: Fs.small, color: c.muted),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                       Row(
                         children: [

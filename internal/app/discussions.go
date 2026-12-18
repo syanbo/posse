@@ -3343,9 +3343,6 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 			if x.Reason != "" && x.State != "done" {
 				mutedText(execReason(m, x), style.LineHeight(1.45)).Selectable()
 			}
-			if x.State == "held" {
-				smallText(m.DiscContinueSharedConfirmBody(), p.honey, style.LineHeight(1.4))
-			}
 			// 别人电脑上的执行：拥有者没连着时照实写，不判成完成或失败
 			if lost {
 				smallText(m.CollabExecLost(), p.honey, style.LineHeight(1.45))
@@ -3394,7 +3391,7 @@ func (a *app) execCard(d *discDetail, x discExec, showMember bool) {
 					pressable(compactAccentButton(m.DiscIsolate()).Key("held-iso-" + x.ID)).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.isolate", map[string]any{"execution": x.ID})
 					})
-					pressable(compactButton(m.DiscContinueAnyway()).Key("held-cont-" + x.ID).Tooltip(m.DiscContinueSharedConfirmBody())).OnClick(func() {
+					pressable(compactButton(m.DiscContinueAnyway()).Key("held-cont-" + x.ID)).OnClick(func() {
 						go a.discussionRequest().discCall("discussion.confirm", map[string]any{"execution": x.ID})
 					})
 					pressable(compactButton(m.CommonCancel()).Key("held-cancel-" + x.ID)).OnClick(func() {
@@ -4461,7 +4458,7 @@ func (q discussionRequest) askCleanAttachments(m locales.Messages, key string) {
 	}
 	q.update(func() {
 		if len(files) == 0 {
-			a.confirm(m.DiscCleanNothing(), m.DiscCleanNothingBody(), m.CommonOk(), func() {})
+			a.confirm(m.DiscCleanNothing(), "", m.CommonOk(), func() {})
 			return
 		}
 		var names []string
@@ -4589,9 +4586,6 @@ func (a *app) discPanel(d *discDetail, compact bool) {
 						})
 					}
 				})
-				if len(members) == 0 {
-					mutedText(m.DiscNoMembers(), style.LineHeight(1.5))
-				}
 				for _, mem := range members {
 					a.memberRow(d, mem)
 				}
@@ -5165,10 +5159,11 @@ func (a *app) discWorkspacePicker(m locales.Messages, isGit bool, mode *int, wor
 		}
 		if isGit && *mode == 1 {
 			fieldInputSig(worktreeSig, m.TasksBranchPlaceholder())
-			mutedText(m.DiscWorktreeNote(), style.LineHeight(1.45))
 		} else {
 			chooseWorkspaceTitle(ws, a.workspaceChoices(m, wsList), a.markDirty)
-			mutedText(existingNote, style.LineHeight(1.45))
+			if existingNote != "" {
+				mutedText(existingNote, style.LineHeight(1.45))
+			}
 		}
 	})
 }
@@ -5209,7 +5204,7 @@ func (a *app) newDiscussionDialog() {
 							if len(workspaces) > 0 && !slices.ContainsFunc(workspaces, func(w workspace) bool { return w.Label == b.newWS }) {
 								b.newWS = workspaces[0].Label
 							}
-							a.discWorkspacePicker(m, isGit, &b.newMode, worktreeSig, &b.newWS, workspaces, m.DiscDefaultWorkspace(), m.DiscDefaultWorkspace(), m.DiscDefaultWorkspaceNote())
+							a.discWorkspacePicker(m, isGit, &b.newMode, worktreeSig, &b.newWS, workspaces, m.DiscDefaultWorkspace(), m.DiscDefaultWorkspace(), "")
 						}
 					})
 				})
@@ -5520,7 +5515,7 @@ func (a *app) memberDialog() {
 								ui.Box().Style(style.Grow(1), style.Basis(0)).Children(func() { fieldInput(&f.effort, m.DiscEffortPlaceholder()) })
 							})
 						}
-						note := m.DiscSharedDirNote()
+						note := ""
 						switch {
 						case d.info.Mirror:
 							note = m.CollabLocalWorkspaceNote()

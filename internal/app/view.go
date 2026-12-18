@@ -2843,7 +2843,7 @@ func sideNotice(danger bool, title, body string, onClose func(), actions func())
 				iconButtonSized(iconClose, L().SidebarDismissNotice(), compactBox(), smallIcon()).OnClick(onClose)
 			}
 		})
-		if title != "" {
+		if title != "" && body != "" {
 			mutedText(body, style.LineHeight(1.45))
 		}
 		if actions != nil {
@@ -4006,10 +4006,7 @@ func (a *app) firstRun() {
 	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 		emptyCard().Style(style.MaxWidth(440), style.Padding(24), style.Gap(16)).Children(func() {
 			tile(iconHexOutline, 48, soft(t, p.honey), p.honey)
-			ui.Column().Style(style.Gap(6)).Children(func() {
-				titleText(m.SidebarFirstRunTitle(), fsPage)
-				bodyText(m.SidebarFirstRunBody(), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
-			})
+			titleText(m.SidebarFirstRunTitle(), fsPage)
 			ui.Row().Style(style.Gap(8)).Children(func() {
 				pressable(accentButton(m.SidebarAddProject())).OnClick(func() {
 					go a.addProject(m)

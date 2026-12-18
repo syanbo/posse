@@ -1159,7 +1159,7 @@ func (a *app) planPanel(us []usage.Usage) {
 	ui.Column().Style(s.MinWidth(420), s.Grow(1), s.AlignSelf(s.Stretch), s.Gap(12), s.Padding(8, usagePanelPadH, 6, usagePanelPadH)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			titleText(L().UsageTitle(), fsTitle).Style(s.Grow(1))
-			pressable(toggleIconButtonSized("plan-compact", iconCompact, L().UsageCompactTip(), a.state.UsageCompact, buttonBox(), iconSize, rControl)).OnClick(func() {
+			pressable(toggleIconButtonSized("plan-compact", iconCompact, L().UsageCompactLabel(), a.state.UsageCompact, buttonBox(), iconSize, rControl)).OnClick(func() {
 				a.state.UsageCompact = !a.state.UsageCompact
 				a.saveState()
 				a.markStatusDirty()
@@ -1374,7 +1374,7 @@ func (a *app) refreshPlanQuery(m locales.Messages, params map[string]any) {
 // planSettings 控制 Cursor 用量和 Codex 在线额度查询，本地会话读数仍可更新。
 func (a *app) planSettings() {
 	st := a.daemon.Usage
-	settingsCard(L().UsageTitle(), L().UsageSettingsNote(), func() {
+	settingsCard(L().UsageTitle(), "", func() {
 		if st == nil {
 			ui.Text(L().UsageDaemonRequired()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted))
 			return

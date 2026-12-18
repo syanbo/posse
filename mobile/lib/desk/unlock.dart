@@ -95,35 +95,37 @@ class _PasswordSheetState extends State<_PasswordSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 8,
+              if (widget.canRemember || widget.saved)
+                Row(
+                  children: [
+                    if (widget.canRemember)
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 8,
+                          ),
+                          child: Text(
+                            l.deskUnlockNoteRemember,
+                            style: TextStyle(fontSize: Fs.small, color: c.muted),
+                          ),
+                        ),
+                      )
+                    else
+                      const Spacer(),
+                    if (widget.saved)
+                      TextButton(
+                        key: const Key('desk-password-forget'),
+                        onPressed: () =>
+                            Navigator.of(context)
+                                .pop((password: null, remember: false)),
+                        child: Text(
+                          l.deskForgetPassword,
+                          style: TextStyle(color: c.danger),
+                        ),
                       ),
-                      child: Text(
-                        widget.canRemember
-                            ? l.deskUnlockNoteRemember
-                            : l.deskUnlockNote,
-                        style: TextStyle(fontSize: Fs.small, color: c.muted),
-                      ),
-                    ),
-                  ),
-                  if (widget.saved)
-                    TextButton(
-                      key: const Key('desk-password-forget'),
-                      onPressed: () =>
-                          Navigator.of(context)
-                              .pop((password: null, remember: false)),
-                      child: Text(
-                        l.deskForgetPassword,
-                        style: TextStyle(color: c.danger),
-                      ),
-                    ),
-                ],
-              ),
+                  ],
+                ),
               const SizedBox(height: 8),
               Row(
                 children: [

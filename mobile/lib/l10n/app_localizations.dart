@@ -185,7 +185,7 @@ abstract class AppLocalizations {
   /// Chat: shown in place of the message box after the session ended.
   ///
   /// In en, this message translates to:
-  /// **'This session has ended; its transcript is kept. To keep going, start a new session from Home or restore it from History on the Mac.'**
+  /// **'Session ended. Resume it from History on the Mac.'**
   String get chatEndedNote;
 
   /// Chat and Terminal: error when uploading an empty file.
@@ -395,7 +395,7 @@ abstract class AppLocalizations {
   /// Chat: item in the attach sheet that opens the photo library with multiple selection.
   ///
   /// In en, this message translates to:
-  /// **'Choose Photos or Videos (Multiple Allowed)'**
+  /// **'Choose Photos or Videos'**
   String get chatPickFromLibraryMulti;
 
   /// Chat: notice when the session stream reports an error without a message.
@@ -872,12 +872,6 @@ abstract class AppLocalizations {
   /// **'Connection Details'**
   String get deskConnectionDetails;
 
-  /// Remote Desktop › connection settings sheet: explanation.
-  ///
-  /// In en, this message translates to:
-  /// **'By default the picture goes to the connected computer by subscription, and the computer picks the port. This changes the UDP address, for debugging.'**
-  String get deskConnectionNote;
-
   /// Remote Desktop › connection settings sheet: title.
   ///
   /// In en, this message translates to:
@@ -1169,7 +1163,7 @@ abstract class AppLocalizations {
   /// Remote Desktop › gesture help: note at the bottom.
   ///
   /// In en, this message translates to:
-  /// **'Tap anywhere to close. Change the mode under Remote Desktop in Settings.'**
+  /// **'Tap anywhere to close'**
   String get deskGestureDismiss;
 
   /// Remote Desktop › gesture help: action name.
@@ -1469,7 +1463,7 @@ abstract class AppLocalizations {
   /// Remote Desktop: short note over the picture.
   ///
   /// In en, this message translates to:
-  /// **'Password saved. Next time the Mac locks, tap “Unlock”.'**
+  /// **'Password saved'**
   String get deskPasswordSaved;
 
   /// Remote Desktop › debug panel: the picture comes over the local network.
@@ -1679,7 +1673,7 @@ abstract class AppLocalizations {
   /// Remote Desktop › settings: subtitle explaining how to restore hidden floating controls.
   ///
   /// In en, this message translates to:
-  /// **'Hide back, status, and toolbar; keep an edge button to restore'**
+  /// **'Keeps an edge button to restore'**
   String get deskToolbarHideNote;
 
   /// Remote Desktop: tooltip for the edge button that restores hidden controls.
@@ -1712,16 +1706,10 @@ abstract class AppLocalizations {
   /// **'Unlocking…'**
   String get deskUnlocking;
 
-  /// Remote Desktop › unlock sheet: explanation.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter the Mac’s login password. It’s typed on the lock screen, then Return is pressed.'**
-  String get deskUnlockNote;
-
   /// Remote Desktop › unlock sheet: explanation when the password can be remembered.
   ///
   /// In en, this message translates to:
-  /// **'Enter the Mac’s login password. It’s typed on the lock screen, then Return is pressed. “Remember” stores it on this phone only.'**
+  /// **'“Remember” stores the password on this phone only.'**
   String get deskUnlockNoteRemember;
 
   /// Remote Desktop › connection settings sheet: button that applies the address.
@@ -1982,12 +1970,6 @@ abstract class AppLocalizations {
   /// **'Couldn’t save to Photos. Try again later.'**
   String get filesSaveToAlbumFailed;
 
-  /// Save sheet: subtitle of Save to Photos.
-  ///
-  /// In en, this message translates to:
-  /// **'Download to the phone and put it in the “Posse” album in Photos'**
-  String get filesSaveToAlbumNote;
-
   /// Save sheet and viewer (Android): action that saves a file to Downloads/Posse.
   ///
   /// In en, this message translates to:
@@ -1999,12 +1981,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Couldn’t save to Downloads. Try again later.'**
   String get filesSaveToDownloadsFailed;
-
-  /// Save sheet (Android): subtitle of Save to Downloads.
-  ///
-  /// In en, this message translates to:
-  /// **'Download to the phone and put it in Downloads/Posse, where file managers can find it'**
-  String get filesSaveToDownloadsNote;
 
   /// Save: brief notice after saving to the photo library.
   ///
@@ -2023,18 +1999,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Share'**
   String get filesShare;
-
-  /// Save sheet: subtitle of Share when it is the main action.
-  ///
-  /// In en, this message translates to:
-  /// **'Download to the phone, then save it to Files or send it to another app with the share sheet'**
-  String get filesShareNote;
-
-  /// Save sheet: subtitle of Share as the second action.
-  ///
-  /// In en, this message translates to:
-  /// **'Download to the phone and send it to another app'**
-  String get filesShareOtherNote;
 
   /// File viewer: button that switches a Markdown file from preview to source.
   ///
@@ -2771,7 +2735,7 @@ abstract class AppLocalizations {
   /// Host details: note shown when process memory tree was truncated.
   ///
   /// In en, this message translates to:
-  /// **'Some deep process trees were truncated to keep responses fast.'**
+  /// **'Some deep process trees were truncated.'**
   String get hostResTruncated;
 
   /// Host details: grouped process name with instance count inside an expanded terminal.
@@ -2912,12 +2876,6 @@ abstract class AppLocalizations {
   /// **'Key Bar'**
   String get keysBar;
 
-  /// Key bar settings: note under the list.
-  ///
-  /// In en, this message translates to:
-  /// **'Drag to reorder; tap custom keys to edit.'**
-  String get keysBarNote;
-
   /// Key bar settings: subtitle of a built-in key.
   ///
   /// In en, this message translates to:
@@ -3032,12 +2990,6 @@ abstract class AppLocalizations {
   /// **'New Shortcut'**
   String get keysNew;
 
-  /// Key bar settings: subtitle of New Shortcut.
-  ///
-  /// In en, this message translates to:
-  /// **'Text snippet, shortcut, or special key'**
-  String get keysNewNote;
-
   /// Key bar settings: built-in Paste key.
   ///
   /// In en, this message translates to:
@@ -3053,7 +3005,7 @@ abstract class AppLocalizations {
   /// Key bar settings: subtitle of Restore Default Order.
   ///
   /// In en, this message translates to:
-  /// **'Restore default order; keeps custom keys'**
+  /// **'Keeps custom keys'**
   String get keysResetOrderNote;
 
   /// Key bar settings: built-in arrow key.
@@ -3146,12 +3098,6 @@ abstract class AppLocalizations {
   /// **'Drawing the diagram timed out'**
   String get mermaidTimeout;
 
-  /// Pairing page: description when adding another Mac.
-  ///
-  /// In en, this message translates to:
-  /// **'You can pair several Macs and connect to one at a time. Switch between them at the top of the home screen.'**
-  String get pairAddNote;
-
   /// Pairing page title when adding another Mac.
   ///
   /// In en, this message translates to:
@@ -3218,12 +3164,6 @@ abstract class AppLocalizations {
   /// **'Hide'**
   String get pairHideManual;
 
-  /// Pairing page: description on first launch.
-  ///
-  /// In en, this message translates to:
-  /// **'Follow your agents’ progress, reply, and approve requests from your phone.'**
-  String get pairIntro;
-
   /// Button on the pairing page and the camera scanner: type the pairing code.
   ///
   /// In en, this message translates to:
@@ -3271,18 +3211,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open Posse on your Mac'**
   String get pairStepOpenTitle;
-
-  /// Pairing page: detail of step 2.
-  ///
-  /// In en, this message translates to:
-  /// **'Or copy the pairing code on the Mac and paste it here'**
-  String get pairStepScanDetail;
-
-  /// Pairing page: title of step 2.
-  ///
-  /// In en, this message translates to:
-  /// **'Scan the QR code'**
-  String get pairStepScanTitle;
 
   /// Session More sheet: closes an agent session.
   ///
@@ -3365,7 +3293,7 @@ abstract class AppLocalizations {
   /// Home session row: a pinned agent session that was closed to save memory; tapping it resumes the session.
   ///
   /// In en, this message translates to:
-  /// **'Pinned: tap to view or resume'**
+  /// **'Pinned'**
   String get sessionDetailParked;
 
   /// Session actions sheet: opens and resumes a parked pinned session.
@@ -3434,12 +3362,6 @@ abstract class AppLocalizations {
   /// **'Images & Videos'**
   String get sessionMedia;
 
-  /// Session More sheet: subtitle of Images & Videos.
-  ///
-  /// In en, this message translates to:
-  /// **'Screenshots the agent took, generated images and videos, and pasted images'**
-  String get sessionMediaNote;
-
   /// New Session sheet title and the home tooltip of its button.
   ///
   /// In en, this message translates to:
@@ -3473,7 +3395,7 @@ abstract class AppLocalizations {
   /// New Session: placeholder of the first message field.
   ///
   /// In en, this message translates to:
-  /// **'First message (optional; you can say it later)'**
+  /// **'First message (optional)'**
   String get sessionPromptHint;
 
   /// New Session: button when an agent is chosen. agent is the agent’s name.
@@ -3541,12 +3463,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Skills & Tools'**
   String get sessionTools;
-
-  /// Session More sheet: subtitle of Skills & Tools.
-  ///
-  /// In en, this message translates to:
-  /// **'Skills, MCP servers, and command-line tools used'**
-  String get sessionToolsNote;
 
   /// New Session: title of the workspace section.
   ///
@@ -3704,12 +3620,6 @@ abstract class AppLocalizations {
   /// **'{count, plural, one {{count} custom key} other {{count} custom keys}}'**
   String settingsKeysCustom(int count);
 
-  /// Settings › Terminal › Shortcuts: subtitle when there are no custom keys.
-  ///
-  /// In en, this message translates to:
-  /// **'Reorder or add custom keys'**
-  String get settingsKeysNote;
-
   /// Settings › Language: option that follows the phone's language.
   ///
   /// In en, this message translates to:
@@ -3734,12 +3644,6 @@ abstract class AppLocalizations {
   /// **'Chat'**
   String get settingsOpenChat;
 
-  /// Settings › Open Sessions In: note when Chat is chosen.
-  ///
-  /// In en, this message translates to:
-  /// **'Switch views anytime in the top right; shells always open in terminal.'**
-  String get settingsOpenChatNote;
-
   /// Settings: section title choosing whether a session opens in chat or terminal.
   ///
   /// In en, this message translates to:
@@ -3751,12 +3655,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Terminal'**
   String get settingsOpenTerminal;
-
-  /// Settings › Open Sessions In: note when Terminal is chosen.
-  ///
-  /// In en, this message translates to:
-  /// **'Switch back to chat anytime in the top right.'**
-  String get settingsOpenTerminalNote;
 
   /// Settings › Mac: subtitle counting paired Macs.
   ///
@@ -3793,12 +3691,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Configure Relay in Posse › Mobile on your computer first.'**
   String get settingsPushNoRelay;
-
-  /// Settings › Notifications: note when both switches are off.
-  ///
-  /// In en, this message translates to:
-  /// **'No notifications.'**
-  String get settingsPushOff;
 
   /// Settings › Notifications: note when the Mac doesn't support push.
   ///
@@ -3857,7 +3749,7 @@ abstract class AppLocalizations {
   /// Settings › Background: note when the switch is on.
   ///
   /// In en, this message translates to:
-  /// **'Keeps terminals connected in background. Uses more battery.'**
+  /// **'Uses more battery.'**
   String get settingsBackgroundKeepOn;
 
   /// Settings › Notifications: note before the phone has connected to a Mac.
@@ -3986,12 +3878,6 @@ abstract class AppLocalizations {
   /// **'Follow system proxy / VPN routing'**
   String get tailscaleDisableBind;
 
-  /// Settings › Built-in Tailscale: helper note under the proxy routing switch.
-  ///
-  /// In en, this message translates to:
-  /// **'Enable when Tailscale traffic must go through a proxy.'**
-  String get tailscaleDisableBindNote;
-
   /// Settings › Built-in Tailscale: main switch label.
   ///
   /// In en, this message translates to:
@@ -4070,12 +3956,6 @@ abstract class AppLocalizations {
   /// **'Sign In Required'**
   String get tailscaleNeedsLogin;
 
-  /// Settings › Built-in Tailscale: helper note when browser authentication is needed.
-  ///
-  /// In en, this message translates to:
-  /// **'Sign in to your Tailscale account in the browser to join your tailnet.'**
-  String get tailscaleNeedsLoginNote;
-
   /// Settings › Built-in Tailscale: explanation shown when built-in Tailscale is off.
   ///
   /// In en, this message translates to:
@@ -4136,12 +4016,6 @@ abstract class AppLocalizations {
   /// **'Connected'**
   String get tailscaleRunning;
 
-  /// Settings › Built-in Tailscale: helper note when connected.
-  ///
-  /// In en, this message translates to:
-  /// **'Used automatically for Tailscale computer addresses.'**
-  String get tailscaleRunningNote;
-
   /// Settings › Built-in Tailscale: brief notice after saving advanced settings.
   ///
   /// In en, this message translates to:
@@ -4154,23 +4028,11 @@ abstract class AppLocalizations {
   /// **'Starting'**
   String get tailscaleStarting;
 
-  /// Settings › Built-in Tailscale: helper note while starting.
-  ///
-  /// In en, this message translates to:
-  /// **'Starting the built-in Tailscale node…'**
-  String get tailscaleStartingNote;
-
   /// Settings › Built-in Tailscale: status label when stopped.
   ///
   /// In en, this message translates to:
   /// **'Stopped'**
   String get tailscaleStopped;
-
-  /// Settings › Built-in Tailscale: helper note when stopped.
-  ///
-  /// In en, this message translates to:
-  /// **'The built-in Tailscale node is stopped.'**
-  String get tailscaleStoppedNote;
 
   /// Settings: section and screen title for the embedded Tailscale node.
   ///
@@ -4283,7 +4145,7 @@ abstract class AppLocalizations {
   /// Update sheet (Android): note under the button.
   ///
   /// In en, this message translates to:
-  /// **'When the download finishes, the system asks you to confirm installing over the current app. Your pairings are kept. The first time, allow Posse to install apps in Settings.'**
+  /// **'Your pairings are kept. The first time, allow Posse to install apps in Settings.'**
   String get updateAndroidNote;
 
   /// Update sheet (Android): error when the downloaded package is in an unexpected place.
@@ -4349,7 +4211,7 @@ abstract class AppLocalizations {
   /// Update sheet (iOS): note under the button.
   ///
   /// In en, this message translates to:
-  /// **'After you tap Update, it downloads in the background and the Home Screen icon shows the progress. When it’s installed, the app switches to the new version. Your pairings are kept.'**
+  /// **'Downloads in the background; check progress on the Home Screen icon. Your pairings are kept.'**
   String get updateIosNote;
 
   /// Update sheet (Android): button label when the download finished.
@@ -4580,12 +4442,6 @@ abstract class AppLocalizations {
   /// **'This week’s usage: {shares}{stale}'**
   String usageShares(String shares, String stale);
 
-  /// Plan Usage sheet: note at the bottom.
-  ///
-  /// In en, this message translates to:
-  /// **'Usage updates as agents run on the computer. When online queries are enabled, opening this sheet also checks Codex usage. Expired windows wait for a new reading.'**
-  String get usageSheetNote;
-
   /// Plan Usage sheet: percentage after a bar; kind is Used or Remaining, percent includes %.
   ///
   /// In en, this message translates to:
@@ -4729,12 +4585,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Feishu Group'**
   String get botLarkGroup;
-
-  /// Mobile bots: subtitle for a bot without an active 1:1 chat yet.
-  ///
-  /// In en, this message translates to:
-  /// **'Tap to start 1:1 chat'**
-  String get botStartChat;
 
   /// Mobile discussions: Archived
   ///
@@ -5183,7 +5033,7 @@ abstract class AppLocalizations {
   /// Mobile discussions: Select the attachment again to retry this message. Its request ID will be kept.
   ///
   /// In en, this message translates to:
-  /// **'Select the attachment again to retry this message. Its request ID will be kept.'**
+  /// **'Select the attachment again to retry this message.'**
   String get discDraftFilesExpired;
 
   /// Open the report attached to a discussion reply
@@ -5324,12 +5174,6 @@ abstract class AppLocalizations {
   /// **'Remove Avatar'**
   String get profileRemove;
 
-  /// Profile screen: hint below the preview after picking an image, before saving.
-  ///
-  /// In en, this message translates to:
-  /// **'Cropped to a square from the center after saving.'**
-  String get profileCrop;
-
   /// Profile screen: save the name and avatar.
   ///
   /// In en, this message translates to:
@@ -5383,12 +5227,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No agents on this computer'**
   String get discNoAgents;
-
-  /// Mobile discussions: placeholder of the agent member's role field
-  ///
-  /// In en, this message translates to:
-  /// **'What it is responsible for'**
-  String get discRoleHint;
 
   /// Mobile discussions: label of the agent member's model field
   ///
@@ -5768,12 +5606,6 @@ abstract class AppLocalizations {
   /// **'{engine} · API key needed'**
   String voiceSummaryCloudMissing(String engine);
 
-  /// Privacy and usage note for system on-device voice recognition.
-  ///
-  /// In en, this message translates to:
-  /// **'Uses on-device speech recognition. Switch to a cloud engine for better code accuracy.'**
-  String get voiceNativeNote;
-
   /// Privacy and storage note for cloud BYOK voice recognition.
   ///
   /// In en, this message translates to:
@@ -5795,7 +5627,7 @@ abstract class AppLocalizations {
   /// Placeholder in the API key field when a key is already stored.
   ///
   /// In en, this message translates to:
-  /// **'Saved securely (enter a new key to replace)'**
+  /// **'Enter a new key to replace'**
   String get voiceApiKeySavedHint;
 
   /// Placeholder in the API key field when no key is stored.
@@ -5887,12 +5719,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Persistent Voice & Draft Bar'**
   String get settingsTerminalDraftDefault;
-
-  /// Note explaining the default terminal staged draft bar toggle.
-  ///
-  /// In en, this message translates to:
-  /// **'Keep the multiline draft and voice bar pinned above terminal keys.'**
-  String get settingsTerminalDraftDefaultNote;
 
   /// Label in key bar settings for the built-in staged draft and voice input button.
   ///

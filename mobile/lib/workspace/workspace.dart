@@ -173,22 +173,21 @@ class _PairScreenState extends State<PairScreen> {
                 color: c.text,
               ),
             ),
-            const SizedBox(height: 8),
-            Text(
-              widget.adding ? l.pairAddNote : l.pairIntro,
-              style: TextStyle(
-                fontSize: Fs.body,
-                height: Lh.body,
-                color: c.muted,
-              ),
-            ),
             const SizedBox(height: 24),
             Section(
               inset: 52,
               margin: const EdgeInsets.only(bottom: 20),
               children: [
-                _step(context, 1, l.pairStepOpenTitle, l.pairStepOpenDetail),
-                _step(context, 2, l.pairStepScanTitle, l.pairStepScanDetail),
+                RowTile(
+                  chevron: false,
+                  leading: ReiconView(
+                    Reicons.desktop,
+                    size: Ic.button,
+                    color: c.accent,
+                  ),
+                  title: Text(l.pairStepOpenTitle),
+                  subtitle: Text(l.pairStepOpenDetail),
+                ),
               ],
             ),
             if (canScan) ...[
@@ -238,29 +237,6 @@ class _PairScreenState extends State<PairScreen> {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _step(BuildContext context, int n, String title, String detail) {
-    final c = PosseColors.of(context);
-    return RowTile(
-      chevron: false,
-      leading: Container(
-        width: 26,
-        height: 26,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(color: c.tint, shape: BoxShape.circle),
-        child: Text(
-          '$n',
-          style: TextStyle(
-            fontSize: Fs.small,
-            fontWeight: Fw.bold,
-            color: c.accent,
-          ),
-        ),
-      ),
-      title: Text(title),
-      subtitle: Text(detail),
     );
   }
 }
@@ -1530,9 +1506,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ? l.discWaiting
         : body.isNotEmpty
         ? body
-        : desc.isNotEmpty
-        ? desc
-        : l.botStartChat;
+        : desc;
     final state = multi
         ? AgentState.none
         : questions
@@ -1581,12 +1555,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             discText(bot, 'name'),
             style: TextStyle(fontWeight: boldName ? Fw.bold : Fw.medium),
           );
-    final subtitleWidget = Text(
-      preview,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(color: questions ? c.honey : null),
-    );
+    final subtitleWidget = preview.isEmpty
+        ? null
+        : Text(
+            preview,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: questions ? c.honey : null),
+          );
     final newBtn = botId.isEmpty
         ? null
         : IconButton(
@@ -1718,7 +1694,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       final desc = discText(bot, 'description');
       final sub = chats.isNotEmpty
           ? l.botsChatCount(chats.length)
-          : (desc.isNotEmpty ? desc : l.botStartChat);
+          : desc;
       final rpcCall = model.rpc?.call;
       return Expanded(
         child: Material(
@@ -1760,16 +1736,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                             color: c.text,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          sub,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: Fs.tiny,
-                            color: c.muted,
+                        if (sub.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            sub,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: Fs.tiny,
+                              color: c.muted,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),

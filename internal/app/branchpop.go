@@ -454,10 +454,10 @@ func trackBadge(ahead, behind int, showCount bool) {
 		})
 	}
 	if behind > 0 {
-		item(iconFetch, incomingColor(t), behind, L().BranchIncomingTip(behind))
+		item(iconFetch, incomingColor(t), behind, L().BranchIncoming(behind))
 	}
 	if ahead > 0 {
-		item(iconPush, p.sage, ahead, L().BranchOutgoingTip(ahead))
+		item(iconPush, p.sage, ahead, L().BranchOutgoing(ahead))
 	}
 }
 

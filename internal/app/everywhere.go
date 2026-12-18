@@ -442,7 +442,7 @@ func (a *app) quickDialog() {
 						})
 					}
 					if tab == quickSymbols {
-						toggleChip(m.QuickTypesOnly(), m.QuickTypesOnlyTip(), q.typesOnly).KeepFocus().OnClick(func() {
+						toggleChip(m.QuickTypesOnly(), "", q.typesOnly).KeepFocus().OnClick(func() {
 							q.typesOnly, q.sel = !q.typesOnly, 0
 							bumpQuick()
 						})
@@ -639,11 +639,9 @@ func (a *app) quickDialog() {
 				case q.tab == quickText && q.text.err != "":
 					ui.Text(q.text.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(4, 2))
 				case q.tab == quickText && strings.TrimSpace(q.query) == "":
-					ui.Text(m.QuickTextHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 				case q.tab == quickSymbols && q.sym.err != "":
 					ui.Text(q.sym.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.Padding(4, 2))
 				case q.tab == quickSymbols && strings.TrimSpace(q.query) == "":
-					ui.Text(m.QuickSymbolsHint()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 				case n == 0 && (q.sym.running && (q.tab == quickSymbols || q.tab == quickAll) || q.text.running && (q.tab == quickText || q.tab == quickAll)):
 					ui.Text(m.FilesSearching()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(4, 2))
 				case n == 0:

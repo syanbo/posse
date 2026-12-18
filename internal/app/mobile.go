@@ -367,7 +367,7 @@ func (a *app) mobileStatusPopover() {
 				ui.Text(m.MobileDeskViewing(viewer)).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Text), style.Grow(1), style.Shrink(1))
 				canStop := !a.remoteHost() || a.request().canWrite()
 				if canStop {
-					pressable(textButton(m.MobileDeskStop())).Tooltip(m.MobileDeskStopTip()).OnClick(func() {
+					pressable(textButton(m.MobileDeskStop())).OnClick(func() {
 						a.mobile.statusPopOpen = false
 						a.markDirty()
 						if a.remoteHost() {
@@ -460,7 +460,7 @@ func (a *app) mobileDeskCard() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Box().Style(style.Width(7), style.Height(7), style.Radius(full(7)), style.Background(colors(t).sage))
 					ui.Text(L().MobileDeskViewing(viewer)).Style(style.FontSize(fsBody), style.Grow(1))
-					pressable(textButton(L().MobileDeskStop())).Tooltip(L().MobileDeskStopTip()).OnClick(func() {
+					pressable(textButton(L().MobileDeskStop())).OnClick(func() {
 						go a.call("desk.stop", nil, nil, 10*time.Second)
 					})
 				})
@@ -496,17 +496,13 @@ func (a *app) mobilePairCard() {
 				}
 			})
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(12)).Children(func() {
-				ui.Column().Style(style.Gap(4)).Children(func() {
-					cardTitle(L().MobilePairTitle())
-					ui.Text(L().MobilePairNote()).
-						Style(style.FontSize(fsBody), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
-				})
+				cardTitle(L().MobilePairTitle())
 				if m.err != "" {
 					ui.Text(m.err).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.Danger), style.LineHeight(1.45))
 				}
 				if m.endpoint != "" {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						pressable(textButton(L().MobileCopyCode())).Tooltip(L().MobileCopyCodeTip()).OnClick(func() {
+						pressable(textButton(L().MobileCopyCode())).OnClick(func() {
 							c.WriteClipboard(m.code)
 						})
 						pressable(textButton(L().MobileNewCode())).Tooltip(L().MobileNewCodeTip()).OnClick(func() {

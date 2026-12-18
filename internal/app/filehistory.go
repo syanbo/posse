@@ -221,7 +221,7 @@ func (a *app) historyDiff(v *filesView, d *fileDoc) {
 		})
 		if hd.kind == docDiff {
 			split := df.state.Layout == editor.DiffSplit
-			toggleChip(L().GitSideBySide(), L().GitSideBySideTip(), split).OnClick(func() {
+			toggleChip(L().GitSideBySide(), "", split).OnClick(func() {
 				if df.state.Layout == editor.DiffSplit {
 					df.state.Layout = editor.DiffUnified
 				} else {
@@ -229,7 +229,7 @@ func (a *app) historyDiff(v *filesView, d *fileDoc) {
 				}
 				a.markDirty()
 			})
-			toggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace).OnClick(func() {
+			toggleChip(L().GitIgnoreWhitespace(), "", df.state.IgnoreWhitespace).OnClick(func() {
 				a.toggleIgnoreSpace(hd)
 				a.markDirty()
 			})

@@ -536,7 +536,7 @@ class _MemberPageState extends State<MemberPage> {
               FormBlock(label: l.discName, child: field(name)),
               FormBlock(
                 label: l.discRole,
-                child: field(role, hint: l.discRoleHint, lines: 5),
+                child: field(role, lines: 5),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),

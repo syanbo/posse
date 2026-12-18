@@ -421,7 +421,6 @@ func (a *app) projectIconDialog() {
 							a.markDirty()
 						})
 					})
-					ui.Text(m.ProjectIconCopyNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 			ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(8, 0, 0, 0), s.NoShrink(true)).Children(func() {

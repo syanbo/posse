@@ -155,7 +155,7 @@ func (a *app) makeInvite(m locales.Messages, name string) {
 // relayStates 是每种状态的标题后缀和说明。
 var relayStates = map[string]struct{ label, note func(locales.Messages) string }{
 	"ready":       {locales.Messages.RelayReady, locales.Messages.RelayReadyNote},
-	"denied":      {locales.Messages.RelayDenied, locales.Messages.RelayDeniedNote},
+	"denied":      {locales.Messages.RelayDenied, nil},
 	"revoked":     {locales.Messages.RelayRevoked, locales.Messages.RelayRevokedNote},
 	"clock":       {locales.Messages.RelayClock, locales.Messages.RelayClockNote},
 	"unreachable": {locales.Messages.RelayUnreachable, locales.Messages.RelayUnreachableNote},
@@ -194,7 +194,7 @@ func (a *app) mobileRelayCard() {
 					cardTitle(title)
 					ui.Spacer()
 					if st.Configured {
-						pressable(textButton(L().CommonRemove())).Tooltip(L().RelayRemoveTip()).OnClick(func() {
+						pressable(textButton(L().CommonRemove())).OnClick(func() {
 							a.removeRelay(L())
 						})
 					}
@@ -212,7 +212,7 @@ func (a *app) mobileRelayCard() {
 							a.useRelayCode(L(), r.code)
 						})
 					})
-				} else if known {
+				} else if known && state.note != nil {
 					ui.Text(state.note(L())).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 				}
 				if r.err != "" {

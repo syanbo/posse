@@ -559,7 +559,7 @@ func (a *app) guardRolesWindowLeave(proceed func()) {
 	larkEditing := owner.lark.editing || owner.lark.chatEditing
 	rw.confirming = true
 	rw.confirmTitle = m.BotsDiscardTitle()
-	rw.confirmBody = m.BotsDiscardBody()
+	rw.confirmBody = ""
 	rw.confirmVerb = m.BotsDiscardVerb()
 	rw.confirmDanger = true
 	rw.confirmBlocked = false
@@ -1537,7 +1537,6 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 						owner.markDirty()
 					},
 				})
-				mutedText(m.BotsAvatarHint(), style.LineHeight(1.45))
 			})
 		})
 		previewRef := f.avatar
@@ -1556,7 +1555,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 			})
 			ui.Column().Style(style.Gap(4), style.Grow(1), style.Basis(0)).Children(func() {
 				rolesFieldLabel(m.BotsSummaryLabel())
-				fieldInput(&f.desc, m.BotsSummaryPlaceholder()).Key("role-desc").OnChange(owner.rolesWin.bumpForm)
+				fieldInput(&f.desc, "").Key("role-desc").OnChange(owner.rolesWin.bumpForm)
 			})
 		})
 
@@ -1628,14 +1627,9 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 			if f.agent == "grok" && f.permIdx == 0 {
 				f.permIdx = 1
 			}
-			hint := m.BotsPermAskHint()
-			switch f.permIdx {
-			case 0:
-				hint = m.BotsPermReadOnlyHint()
-			case 2:
-				hint = m.BotsPermSkipHint()
+			if f.permIdx == 2 {
+				mutedText(m.BotsPermSkipHint(), style.LineHeight(1.5))
 			}
-			mutedText(hint, style.LineHeight(1.5))
 		})
 
 		ui.Column().Style(style.Gap(4)).Children(func() {

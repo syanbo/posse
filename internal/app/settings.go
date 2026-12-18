@@ -315,7 +315,7 @@ var permissionModes = []struct {
 	seg, tip func(locales.Messages) string
 }{
 	{agent.PermissionSkip, locales.Messages.SettingsPermissionSkip, locales.Messages.SettingsPermissionSkipTip},
-	{agent.PermissionAsk, locales.Messages.SettingsPermissionAsk, locales.Messages.SettingsPermissionAskTip},
+	{agent.PermissionAsk, locales.Messages.SettingsPermissionAsk, nil},
 }
 
 func (a *app) permissionSettings() {
@@ -329,7 +329,11 @@ func (a *app) permissionSettings() {
 		}
 	}
 	settingsSection(m.SettingsPermissionTitle(), m.SettingsPermissionNote(), nil, func() {
-		settingsFormRow(m.SettingsPermissionTitle(), permissionModes[sel].tip(m), func() {
+		tip := ""
+		if permissionModes[sel].tip != nil {
+			tip = permissionModes[sel].tip(m)
+		}
+		settingsFormRow(m.SettingsPermissionTitle(), tip, func() {
 			segmented(&sel, m.SettingsPermissionTitle(), labels...).Key("perm-seg").OnChange(func() {
 				a.setPermission(permissionModes[sel].mode)
 				a.markDirty()

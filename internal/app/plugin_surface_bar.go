@@ -1344,7 +1344,6 @@ func (a *app) drawPluginRebootConfirmDialogFor(hostWin *mygo.Window) {
 		innerW := responsiveDialogWidth(panel, sz(340))
 		ui.Column().Style(style.Width(innerW), style.Gap(12)).Children(func() {
 			titleText(m.DeviceRebootTitle(), fsTitle)
-			bodyText(m.DeviceRebootConfirm())
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
 				pressable(textButton(m.CommonCancel())).Key("reboot-cancel").OnClick(func() {
 					owner.pluginDev.rebootSess = nil

@@ -649,7 +649,6 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 
 			// 应用连接与默认单聊摘要卡
 			rolesSectionCard(8, func() {
-				mutedText(m.LarkNote())
 				kvRow := func(label string, val func()) {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						mutedText(label, style.NoShrink(true))

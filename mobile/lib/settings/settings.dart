@@ -110,11 +110,6 @@ class SettingsScreen extends StatelessWidget {
                         onChanged: (v) =>
                             model.updateSettings((s) => s.openMode = v),
                       ),
-                      _Note(
-                        s.openMode == 'chat'
-                            ? l.settingsOpenChatNote
-                            : l.settingsOpenTerminalNote,
-                      ),
                     ],
                   ),
                   Section(
@@ -182,11 +177,9 @@ class SettingsScreen extends StatelessWidget {
                       ),
                       RowTile(
                         title: Text(l.settingsKeys),
-                        subtitle: Text(
-                          s.customKeys.isEmpty
-                              ? l.settingsKeysNote
-                              : l.settingsKeysCustom(s.customKeys.length),
-                        ),
+                        subtitle: s.customKeys.isEmpty
+                            ? null
+                            : Text(l.settingsKeysCustom(s.customKeys.length)),
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute<void>(
                             builder: (_) => CustomKeysScreen(model: model),
@@ -200,7 +193,6 @@ class SettingsScreen extends StatelessWidget {
                           (s) => s.terminalDraftOpenByDefault = v,
                         ),
                       ),
-                      _Note(l.settingsTerminalDraftDefaultNote),
                     ],
                   ),
                   Section(
@@ -314,18 +306,20 @@ class SettingsScreen extends StatelessWidget {
                             },
                           ),
                         ],
-                        _Note(switch (model.pushStatus) {
-                          PushStatus.unsupportedRelay => l.settingsPushOldRelay,
-                          PushStatus.on => l.settingsPushOn,
-                          PushStatus.noRelay => l.settingsPushNoRelay,
-                          PushStatus.denied => l.settingsPushDenied,
-                          PushStatus.off => l.settingsPushOff,
-                          PushStatus.unsupportedComputer =>
-                            l.settingsPushOldComputer,
-                          PushStatus.failed => l.settingsPushFailed,
-                          PushStatus.unknown ||
-                          PushStatus.unsupported => l.settingsPushUnknown,
-                        }),
+                        if (model.pushStatus != PushStatus.off)
+                          _Note(switch (model.pushStatus) {
+                            PushStatus.unsupportedRelay =>
+                              l.settingsPushOldRelay,
+                            PushStatus.on => l.settingsPushOn,
+                            PushStatus.noRelay => l.settingsPushNoRelay,
+                            PushStatus.denied => l.settingsPushDenied,
+                            PushStatus.off => '',
+                            PushStatus.unsupportedComputer =>
+                              l.settingsPushOldComputer,
+                            PushStatus.failed => l.settingsPushFailed,
+                            PushStatus.unknown ||
+                            PushStatus.unsupported => l.settingsPushUnknown,
+                          }),
                         if (model.pushStatus == PushStatus.denied)
                           RowTile(
                             title: Text(l.settingsPushSystemSettings),

@@ -608,10 +608,7 @@ func (a *app) rolesEmptyState(m locales.Messages) {
 	t := currentTheme(c)
 	ui.Column().Style(s.Padding(24, 16), s.Gap(12), s.Align(s.Center)).Children(func() {
 		tile(iconRole, tileLarge(), colors(t).tint, s.Palette.Accent)
-		ui.Column().Style(s.Gap(6), s.Align(s.Center), s.MaxWidth(sz(380))).Children(func() {
-			titleText(m.BotsEmptyTitle(), fsTitle)
-			ui.Text(m.BotsEmptyNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.TextAlign(s.Center))
-		})
+		titleText(m.BotsEmptyTitle(), fsTitle)
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			pressable(accentButton(m.BotsImportPresets())).Disabled(owner.roles.busy || owner.roles.form.busy).OnClick(func() {
 				owner.importRolePresets(m)

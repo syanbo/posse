@@ -376,7 +376,6 @@ func (a *app) drawPluginAddDialog() {
 								})
 
 							case 1:
-								mutedText(m.PluginsAddURLNote())
 								urlIn := fieldBox(urlSig, &dlg.url, m.PluginsAddURLPlaceholder(), 0, 0, false, nil)
 								urlIn.Key("plugin-add-url").AutoFocus()
 								urlIn.OnChange(func() {
@@ -386,7 +385,6 @@ func (a *app) drawPluginAddDialog() {
 								urlIn.OnSubmit(submitURL)
 
 							case 2:
-								mutedText(m.PluginsAddTemplateNote())
 								segmentedSig(tmplKindSig, m.PluginsAddTabTemplate(),
 									m.PluginsAddTemplateTheme(), m.PluginsAddTemplateCLI()).Key("plugin-add-tmpl-kind").OnChange(func() {
 									dlg.tmplKind = tmplKindSig.Peek()

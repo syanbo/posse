@@ -1328,15 +1328,6 @@ class _UsageSheetState extends State<UsageSheet> {
               _antigravityCreditsRow(c, l, _creditBalanceText(l, u, now)),
             ],
           ],
-          const SizedBox(height: 20),
-          Text(
-            l.usageSheetNote,
-            style: TextStyle(
-              fontSize: Fs.small,
-              color: c.muted,
-              height: Lh.body,
-            ),
-          ),
         ],
       ),
     );

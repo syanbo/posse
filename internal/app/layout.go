@@ -1037,7 +1037,7 @@ func (a *app) splitNew(m locales.Messages, w *workspace, side dropSide) {
 		return
 	}
 	if len(a.cols) >= maxColumns {
-		a.warn(m.TabSplitMax(), m.TabSplitMaxBody())
+		a.warn(m.TabSplitMax(), "")
 		return
 	}
 	if size := a.cellSize[a.pane]; size != (ui.Point{}) && (side.axis() == splitH && size.X < 2*colMinWidth() || side.axis() == splitV && size.Y < 2*rowMinHeight()) {

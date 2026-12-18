@@ -2252,7 +2252,7 @@ func screenSaverAutoNote(m locales.Messages, mode string) string {
 	case screenSaverAutoDisplay:
 		return m.ScreenSaverAutoDisplayNote()
 	case screenSaverAutoAlways:
-		return m.ScreenSaverAutoAlwaysNote()
+		return ""
 	default:
 		return m.ScreenSaverAutoOffNote()
 	}
@@ -2273,7 +2273,7 @@ func (a *app) screenSaverControls() {
 		})
 		if remoteShield {
 			settingsDivider()
-			owner.settingsSwitchRow("ss-relock-disconnect", m.ScreenSaverRelockOnDisconnect(), m.ScreenSaverRelockOnDisconnectNote(), owner.state.ScreenSaverRelockOnDisconnect, func(on bool) {
+			owner.settingsSwitchRow("ss-relock-disconnect", m.ScreenSaverRelockOnDisconnect(), "", owner.state.ScreenSaverRelockOnDisconnect, func(on bool) {
 				owner.state.ScreenSaverRelockOnDisconnect = on
 				owner.saveState()
 			})

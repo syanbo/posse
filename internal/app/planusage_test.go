@@ -570,7 +570,7 @@ func TestPlanCompactModeAndToggles(t *testing.T) {
 	// 2. 打开浮层并点击顶栏「底栏简洁模式」按钮，立即切换到底栏紧凑双数（隐藏 5h/周/Grok/其他）
 	tt.ClickAt(fullPlan.Center())
 	settle(tt)
-	compactBtn, ok := tt.Find(L().UsageCompactTip())
+	compactBtn, ok := tt.Find(L().UsageCompactLabel())
 	if !ok {
 		t.Fatalf("compact toggle button missing in plan popover, texts=%v", tt.Texts())
 	}

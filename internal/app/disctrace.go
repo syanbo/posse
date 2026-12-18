@@ -526,11 +526,9 @@ func (a *app) discPermCard(perm discPerm) {
 					}
 				})
 			}
-			scopeText := m.DiscPermScopeOnce()
 			if perm.RuleLabel != "" {
-				scopeText = m.DiscPermScopeOnce() + " · " + m.DiscPermScopeSession(perm.RuleLabel)
+				ui.Text(m.DiscPermScopeSession(perm.RuleLabel)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.35))
 			}
-			ui.Text(scopeText).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.35))
 			if errMsg != "" {
 				ui.Text(m.DiscPermErrorRetry(errMsg)).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
 			}

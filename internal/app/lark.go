@@ -660,7 +660,6 @@ func (a *app) larkBotEditor() {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					bodyText(m.LarkFieldRole(), style.NoShrink(true))
-					mutedText(m.LarkFieldRoleHint(), style.Shrink(1))
 					ui.Spacer()
 					if strings.TrimSpace(d.Role) != "" {
 						pressable(textButton(m.LarkClear())).OnClick(func() { d.Role = ""; a.markDirty() })
@@ -906,8 +905,6 @@ func (a *app) larkChatEditor() {
 				mutedText(m.LarkChatGroupContextNoMentionHint())
 			}
 		})
-
-		mutedText(m.LarkChatEffectHint())
 
 		larkEditorFooter(m.LarkCancel(), func() { a.closeLarkChatEditor(); a.markDirty() },
 			strings.TrimSpace(d.ChatID) != "" && !l.saving && !l.chatWSPicking, m.LarkSave(), func() {

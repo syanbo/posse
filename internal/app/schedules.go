@@ -761,7 +761,9 @@ func scheduleEmptyCard(title, body string, padded bool, action func()) {
 			tile(iconSchedule, 48, p.tint, style.Palette.Accent)
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				titleText(title, fsPage)
-				bodyText(body, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+				if body != "" {
+					bodyText(body, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+				}
 			})
 			if action != nil {
 				action()
@@ -783,7 +785,7 @@ func (a *app) scheduleEmptyBoard() {
 			pressable(accentButton(m.SchedNewEllipsis())).OnClick(func() { a.openScheduleDialog(nil); a.markDirty() })
 		}
 	}
-	scheduleEmptyCard(m.SchedEmptyTitle(), m.SchedEmptyBody(), true, action)
+	scheduleEmptyCard(m.SchedEmptyTitle(), "", true, action)
 }
 
 func (a *app) scheduleOverviewCard() {
@@ -1326,9 +1328,6 @@ func (a *app) scheduleDialog() {
 					})
 				}
 			})
-			if s.editID == "" {
-				mutedText(m.SchedSavePausedHint(), style.NoShrink(true))
-			}
 			ui.Watch(a.sigs.track, func(_, _ uint64) {
 				if !s.editing {
 					return

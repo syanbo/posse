@@ -353,7 +353,6 @@ func (a *app) mcpDetail(sv skills.MCPServer) {
 	hline()
 	ui.Column().Style(style.Padding(cardPad), style.Gap(4), style.NoShrink(true)).Children(func() {
 		cardTitle(m.McpConfigTitle())
-		ui.Text(m.McpConfigNote()).Style(style.FontSize(fsSmall), style.TextColor(colors(t).faint))
 		for i, d := range sv.Defs {
 			if i > 0 {
 				hline()

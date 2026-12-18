@@ -1647,10 +1647,7 @@ func (a *app) sessionDetail() {
 		ui.Column().Style(style.Grow(1), style.Padding(pageGap), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			emptyCard().Style(style.MaxWidth(420), style.Padding(24), style.Gap(12)).Children(func() {
 				tile(iconHistory, 48, p.tint, style.Palette.Accent)
-				ui.Column().Style(style.Gap(6)).Children(func() {
-					titleText(L().HistoryIntroTitle(), fsPage)
-					bodyText(L().HistoryIntroBody(), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
-				})
+				titleText(L().HistoryIntroTitle(), fsPage)
 				if n := h.status.Sessions; n > 0 {
 					mutedText(L().HistoryIndexedCount(n), style.FontFeatures("tnum"))
 				}

@@ -108,17 +108,6 @@ class CustomKeysScreen extends StatelessWidget {
                     ),
                   ],
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                  child: Text(
-                    l.keysBarNote,
-                    style: TextStyle(
-                      fontSize: Fs.small,
-                      height: Lh.body,
-                      color: c.muted,
-                    ),
-                  ),
-                ),
                 Section(
                   children: [
                     RowTile(
@@ -129,7 +118,6 @@ class CustomKeysScreen extends StatelessWidget {
                         color: c.accent,
                       ),
                       title: Text(l.keysNew),
-                      subtitle: Text(l.keysNewNote),
                       onTap: () => _edit(context),
                     ),
                     if (_order(keys) != _order(reset))

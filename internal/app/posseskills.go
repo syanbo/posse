@@ -104,7 +104,7 @@ func (a *app) posseSkillsBar() {
 	m := L()
 	title, body, verb := m.SidebarPosseSkillsTitle(), m.SidebarPosseSkillsBody(), m.SkillsPosseInstall()
 	if p.st.Installed() {
-		title, body, verb = m.SidebarPosseSkillsUpdateTitle(), m.SidebarPosseSkillsUpdateBody(), m.SkillsUpdate()
+		title, body, verb = m.SidebarPosseSkillsUpdateTitle(), "", m.SkillsUpdate()
 	}
 	dismiss := func() {
 		a.state.PosseSkillsPrompted = version

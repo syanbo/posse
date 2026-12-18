@@ -596,7 +596,7 @@ func (a *app) tooLargeDiffView(v *filesView, d *fileDoc) {
 // diffLayoutToggle 在 diff 工具栏绘制「左右对照」与「忽略空白」两个开关芯片。
 func (a *app) diffLayoutToggle(d *fileDoc) {
 	df := d.diff
-	gitToggleChip(L().GitSideBySide(), L().GitSideBySideTip(), df.state.Layout == editor.DiffSplit, func() {
+	gitToggleChip(L().GitSideBySide(), "", df.state.Layout == editor.DiffSplit, func() {
 		if df.state.Layout == editor.DiffSplit {
 			df.state.Layout = editor.DiffUnified
 		} else {
@@ -605,7 +605,7 @@ func (a *app) diffLayoutToggle(d *fileDoc) {
 		df.state.Refresh()
 		a.markDirty()
 	})
-	gitToggleChip(L().GitIgnoreWhitespace(), L().GitIgnoreWhitespaceTip(), df.state.IgnoreWhitespace, func() {
+	gitToggleChip(L().GitIgnoreWhitespace(), "", df.state.IgnoreWhitespace, func() {
 		a.toggleIgnoreSpace(d)
 		a.markDirty()
 	})

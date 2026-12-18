@@ -1,5 +1,5 @@
 {
-  "pushUnknown": "The previous Push result is unknown. Query the original operation or refresh the repository state to check.",
+  "pushUnknown": "Previous Push result is unknown.",
   "@pushUnknown": {
     "description": "A lost Push response must be queried using its original operation reference."
   },
@@ -237,10 +237,6 @@
   "@hostSaveReconnect": {
     "description": "Primary button when editing connection details of the active host."
   },
-  "hostEditLiveNote": "Connection settings changed; saving will reconnect to apply them.",
-  "@hostEditLiveNote": {
-    "description": "Hint when editing connection parameters of a connected host."
-  },
   "hostRemove": "Remove host",
   "@hostRemove": {
     "description": "Button to remove a saved SSH host in the edit dialog."
@@ -313,7 +309,7 @@
       }
     }
   },
-  "hostDisconnectedBody": "The remote daemon and terminals are still running in the background. Reconnect anytime to resume.",
+  "hostDisconnectedBody": "The remote daemon and terminals are still running in the background.",
   "@hostDisconnectedBody": {
     "description": "Explanation on the disconnected remote host card reassuring the user that remote sessions keep running."
   },
@@ -369,7 +365,7 @@
   "@hostMobileReadOnlyNote": {
     "description": "Note shown in the Mobile tab when the window is in view-only mode."
   },
-  "hostMobilePairNote": "Scan with Posse Mobile over LAN, Tailscale, or a custom address to pair directly with this remote host.",
+  "hostMobilePairNote": "Scan with Posse Mobile to connect directly to this remote host.",
   "@hostMobilePairNote": {
     "description": "Description next to the QR code in the remote host Mobile pairing tab."
   },
@@ -511,7 +507,7 @@
   "@hostResTermsMem": {
     "description": "Label for remote running terminal process tree memory."
   },
-  "hostResTruncated": "Some deep process trees were truncated to keep the query responsive.",
+  "hostResTruncated": "Some deep process trees were truncated.",
   "@hostResTruncated": {
     "description": "Notice when daemon.memory hit its process or size budget."
   },
@@ -544,7 +540,7 @@
   "@hostOverviewSectionUpgrade": {
     "description": "Section title for headless server update check and hot upgrade in host details."
   },
-  "hostUpgradeHint": "Check for a newer headless server bundle and hot-upgrade without closing terminals.",
+  "hostUpgradeHint": "Hot upgrades preserve running terminals.",
   "@hostUpgradeHint": {
     "description": "Description under the Server Update section before an update check has run."
   },
@@ -677,7 +673,7 @@
   "@fetchManual": {
     "description": "Manually fetch all remotes on this host; automatic fetching is not available through this connection."
   },
-  "fetchUnknown": "The previous Fetch result is unknown. Query the original operation or refresh the current repository state.",
+  "fetchUnknown": "Previous Fetch result is unknown.",
   "@fetchUnknown": {
     "description": "Unknown Fetch outcome; current refs cannot prove whether it succeeded."
   },
@@ -1263,7 +1259,7 @@
   "@awakeOff": {
     "description": "Prevent Sleep mode: disables sleep prevention."
   },
-  "awakeOffTip": "Prevent Sleep is off. Your computer sleeps according to system settings.",
+  "awakeOffTip": "Prevent Sleep is off",
   "@awakeOffTip": {
     "description": "Prevent Sleep settings or status button: tooltip for OffTip."
   },
@@ -1342,18 +1338,6 @@
   "branchBaseNew": "{count, plural, one {# new commit} other {# new commits}} on {base}",
   "@branchBaseNew": {
     "description": "Line in the branch button tooltip of a worktree workspace: new commits on the base branch. base is the base branch name.",
-    "placeholders": {
-      "base": {
-        "type": "String"
-      },
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "branchBaseNewTip": "{count, plural, one {# new commit} other {# new commits}} on {base} not yet in this branch",
-  "@branchBaseNewTip": {
-    "description": "Tooltip of the incoming badge in the base row of the Changes view of a worktree workspace. base is the base branch name.",
     "placeholders": {
       "base": {
         "type": "String"
@@ -1536,15 +1520,6 @@
       }
     }
   },
-  "branchIncomingTip": "{count, plural, one {# incoming commit (on the remote, not yet pulled)} other {# incoming commits (on the remote, not yet pulled)}}",
-  "@branchIncomingTip": {
-    "description": "Tooltip of the incoming arrow badge next to a branch.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "branchLocal": "Local",
   "@branchLocal": {
     "description": "Group header for local branches in the branches popup and the branch list of the Git Log panel."
@@ -1638,7 +1613,7 @@
       }
     }
   },
-  "branchMergedBodyUntracked": "The worktree and branch {branch} still exist. Delete them if you no longer need them. Deleting also removes these uncommitted files: {files}.",
+  "branchMergedBodyUntracked": "The worktree and branch {branch} still exist. Deleting also removes these uncommitted files: {files}.",
   "@branchMergedBodyUntracked": {
     "description": "Same as branchMergedBody, when the worktree still has uncommitted files. files is a short file list.",
     "placeholders": {
@@ -1736,15 +1711,6 @@
   "branchOutgoing": "{count, plural, one {# outgoing commit} other {# outgoing commits}}",
   "@branchOutgoing": {
     "description": "Line in the branch button tooltip: local commits not yet pushed.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "branchOutgoingTip": "{count, plural, one {# outgoing commit (local, not yet pushed)} other {# outgoing commits (local, not yet pushed)}}",
-  "@branchOutgoingTip": {
-    "description": "Tooltip of the outgoing arrow badge next to a branch.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -3120,10 +3086,6 @@
       }
     }
   },
-  "filesTrashBody": "The file will be moved to the Trash, where you can recover it.",
-  "@filesTrashBody": {
-    "description": "Files: confirmation body for moving a file in the file tree to the Trash."
-  },
   "filesTrashConfirm": "Move {name} to the Trash?",
   "@filesTrashConfirm": {
     "description": "Files: confirmation title for moving a file or folder in the file tree to the Trash.",
@@ -3133,7 +3095,7 @@
       }
     }
   },
-  "filesTrashDirBody": "The folder and everything in it will be moved to the Trash, where you can recover them.",
+  "filesTrashDirBody": "Everything inside this folder will also be moved to the Trash.",
   "@filesTrashDirBody": {
     "description": "Files: confirmation body for moving a folder in the file tree to the Trash."
   },
@@ -3679,7 +3641,7 @@
   "@gitConsoleFailedCommands": {
     "description": "Tooltip and accessibility label of the red dot on the Console tab when some git commands failed."
   },
-  "gitConsoleInfo": "Git operations performed by Posse and their git commands, plus git commands that change repositories in Posse terminals. Consecutive identical operations with no output are grouped together.",
+  "gitConsoleInfo": "Records Git operations run by Posse and repository-modifying git commands from Posse terminals.",
   "@gitConsoleInfo": {
     "description": "Tooltip of the info icon at the top of the Console explaining what it lists."
   },
@@ -3841,10 +3803,6 @@
   "gitIgnoreWhitespace": "Ignore Whitespace",
   "@gitIgnoreWhitespace": {
     "description": "Toggle chip in diff toolbars (diff tab, Rollback, Push, file history)."
-  },
-  "gitIgnoreWhitespaceTip": "Ignore lines that differ only in whitespace",
-  "@gitIgnoreWhitespaceTip": {
-    "description": "Tooltip of the Ignore Whitespace toggle in diff toolbars."
   },
   "gitImageBefore": "Before",
   "@gitImageBefore": {
@@ -4041,7 +3999,7 @@
       }
     }
   },
-  "gitOperationReady": "{operation} in progress. No conflicts remain; you can continue.",
+  "gitOperationReady": "{operation} in progress. No conflicts remain.",
   "@gitOperationReady": {
     "description": "Banner in the Changes view while a rebase, merge and so on has no conflicts left. operation is gitOpRebase, gitMerge and so on.",
     "placeholders": {
@@ -4196,10 +4154,6 @@
   "@gitSideBySide": {
     "description": "Toggle chip in diff toolbars: side-by-side layout when on, unified when off."
   },
-  "gitSideBySideTip": "Compare side by side; turn off for unified view",
-  "@gitSideBySideTip": {
-    "description": "Tooltip of the Side-by-side toggle in diff toolbars."
-  },
   "gitSizeLines": "{size} · {count, plural, one {# line} other {# lines}}",
   "@gitSizeLines": {
     "description": "Size of one side of a file too large to compare. size is like 21.3 MB.",
@@ -4232,7 +4186,7 @@
   "@gitStashApplyOperation": {
     "description": "Operation name of applying a stash, shown in busy text, error messages and the Console."
   },
-  "gitStashBody": "Save all changes, including unversioned files, in git stash and leave the workspace clean.",
+  "gitStashBody": "Stashes all changes, including untracked files.",
   "@gitStashBody": {
     "description": "Body of the Stash Changes dialog."
   },
@@ -4416,7 +4370,7 @@
   "@historyAddAndContinue": {
     "description": "History: confirm button of the add-project confirmation."
   },
-  "historyAddProjectBody": "No workspace in Posse contains this folder yet. Once it’s added, the session continues in that project.",
+  "historyAddProjectBody": "No workspace in Posse contains this folder yet.",
   "@historyAddProjectBody": {
     "description": "History: body of the add-project confirmation."
   },
@@ -4578,10 +4532,6 @@
         "type": "String"
       }
     }
-  },
-  "historyIntroBody": "Find past conversations with agents here. Select one to continue it in Posse.",
-  "@historyIntroBody": {
-    "description": "History: body of the placeholder card when no session is selected."
   },
   "historyIntroTitle": "Session History",
   "@historyIntroTitle": {
@@ -4918,7 +4868,7 @@
   "@keysCloseSplitLabel": {
     "description": "Keyboard Shortcuts settings: label for CloseSplitLabel."
   },
-  "keysCloseSplitNote": "Merges all tabs into one pane without closing any.",
+  "keysCloseSplitNote": "Does not close any tabs.",
   "@keysCloseSplitNote": {
     "description": "Keyboard Shortcuts settings: explanation for CloseSplitNote."
   },
@@ -4926,17 +4876,9 @@
   "@keysCloseTabLabel": {
     "description": "Keyboard Shortcuts settings: label for CloseTabLabel."
   },
-  "keysCloseTabNote": "Also updates the File menu shortcut.",
-  "@keysCloseTabNote": {
-    "description": "Keyboard Shortcuts settings: explanation for CloseTabNote."
-  },
   "keysCloseWindowLabel": "Close Window",
   "@keysCloseWindowLabel": {
     "description": "Keyboard Shortcuts settings: label for CloseWindowLabel."
-  },
-  "keysCloseWindowNote": "Also updates the File menu shortcut.",
-  "@keysCloseWindowNote": {
-    "description": "Keyboard Shortcuts settings: explanation for CloseWindowNote."
   },
   "keysCommitLabel": "Commit",
   "@keysCommitLabel": {
@@ -5408,10 +5350,6 @@
   "@keysNewChatLabel": {
     "description": "Keyboard Shortcuts settings: label for NewChatLabel."
   },
-  "keysNewChatNote": "Opens Drafts and starts a session with the default draft model. If no default is available, opens the model picker.",
-  "@keysNewChatNote": {
-    "description": "Keyboard Shortcuts settings: explanation for NewChatNote."
-  },
   "keysNewTerminalLabel": "New Terminal",
   "@keysNewTerminalLabel": {
     "description": "Keyboard Shortcuts settings: label for NewTerminalLabel."
@@ -5536,10 +5474,6 @@
   "@quickSymbolKindVar": {
     "description": "Search Everywhere, Symbols tab: kind shown after a constant or variable declaration."
   },
-  "quickSymbolsHint": "Type a name to find its declarations",
-  "@quickSymbolsHint": {
-    "description": "Search Everywhere, Symbols tab: shown while the search field is empty."
-  },
   "quickTabSymbols": "Symbols",
   "@quickTabSymbols": {
     "description": "Search Everywhere: tab with declarations (classes, functions, methods) whose names match; also the group title on the All tab."
@@ -5548,17 +5482,9 @@
   "@quickTypesOnly": {
     "description": "Search Everywhere, Symbols tab: toggle that keeps only type declarations (classes, structs, interfaces, enums)."
   },
-  "quickTypesOnlyTip": "Only list classes, structs, interfaces, enums and other types",
-  "@quickTypesOnlyTip": {
-    "description": "Search Everywhere, Symbols tab: tooltip of the types only toggle."
-  },
   "quickTabText": "Text",
   "@quickTabText": {
     "description": "Search Everywhere: tab with full-text matches in the workspace files; also the group title on the All tab."
-  },
-  "quickTextHint": "Type text to find in files",
-  "@quickTextHint": {
-    "description": "Search Everywhere, Text tab: shown while the search field is empty."
   },
   "quickTextShowAll": "Show all in Files panel",
   "@quickTextShowAll": {
@@ -5625,10 +5551,6 @@
   "@keysSettingsLabel": {
     "description": "Keyboard Shortcuts settings: label for SettingsLabel."
   },
-  "keysSettingsNote": "Also updates the Posse menu shortcut.",
-  "@keysSettingsNote": {
-    "description": "Keyboard Shortcuts settings: explanation for SettingsNote."
-  },
   "keysSpaceKey": "Space",
   "@keysSpaceKey": {
     "description": "Name of the Space key when a shortcut is written out, as in menus and tooltips (⌃Space)."
@@ -5637,7 +5559,7 @@
   "@keysSplitDownLabel": {
     "description": "Keyboard Shortcuts settings: label for SplitDownLabel."
   },
-  "keysSplitDownNote": "Adds a new terminal pane below the focused pane, up to four panes.",
+  "keysSplitDownNote": "Up to four panes.",
   "@keysSplitDownNote": {
     "description": "Keyboard Shortcuts settings: explanation for SplitDownNote."
   },
@@ -5645,7 +5567,7 @@
   "@keysSplitRightLabel": {
     "description": "Keyboard Shortcuts settings: label for SplitRightLabel."
   },
-  "keysSplitRightNote": "Adds a new terminal pane to the right of the focused pane, up to four panes.",
+  "keysSplitRightNote": "Up to four panes.",
   "@keysSplitRightNote": {
     "description": "Keyboard Shortcuts settings: explanation for SplitRightNote."
   },
@@ -5688,10 +5610,6 @@
   "keysTermCopySingleLineLabel": "Copy Selection as Single Line",
   "@keysTermCopySingleLineLabel": {
     "description": "Keyboard Shortcuts settings: label for TermCopySingleLineLabel."
-  },
-  "keysTermCopySingleLineNote": "Joins wrapped lines in the terminal selection into one line.",
-  "@keysTermCopySingleLineNote": {
-    "description": "Keyboard Shortcuts settings: explanation for TermCopySingleLineNote."
   },
   "keysTermFindLabel": "Find in Terminal",
   "@keysTermFindLabel": {
@@ -5741,25 +5659,13 @@
   "@keysWebHardReloadLabel": {
     "description": "Keyboard Shortcuts settings: label for WebHardReloadLabel."
   },
-  "keysWebHardReloadNote": "Listed in the View menu.",
-  "@keysWebHardReloadNote": {
-    "description": "Keyboard Shortcuts settings: explanation for WebHardReloadNote."
-  },
   "keysWebMobileLabel": "Toggle Mobile Preview",
   "@keysWebMobileLabel": {
     "description": "Keyboard Shortcuts settings: label for WebMobileLabel."
   },
-  "keysWebMobileNote": "Listed in the View menu; uses the last selected device.",
-  "@keysWebMobileNote": {
-    "description": "Keyboard Shortcuts settings: explanation for WebMobileNote."
-  },
   "keysWebReloadLabel": "Reload Page",
   "@keysWebReloadLabel": {
     "description": "Keyboard Shortcuts settings: label for WebReloadLabel."
-  },
-  "keysWebReloadNote": "Listed in the View menu and works when the web page has focus. Only applies to web tabs.",
-  "@keysWebReloadNote": {
-    "description": "Keyboard Shortcuts settings: explanation for WebReloadNote."
   },
   "keysZoomInLabel": "Increase Font Size",
   "@keysZoomInLabel": {
@@ -6199,10 +6105,6 @@
       }
     }
   },
-  "mcpConfigNote": "Environment variables and headers show names only, not values",
-  "@mcpConfigNote": {
-    "description": "MCP details: note next to the Configuration title."
-  },
   "mcpConfigTitle": "Configuration",
   "@mcpConfigTitle": {
     "description": "MCP details: card title listing each config entry."
@@ -6345,17 +6247,13 @@
   "@memoryCounting": {
     "description": "Memory popover: shown while measuring."
   },
-  "memoryDaemon": "Daemon (hosts all terminals)",
+  "memoryDaemon": "Daemon",
   "@memoryDaemon": {
     "description": "Memory popover: row for the daemon."
   },
   "memoryNoTerminals": "No running terminals.",
   "@memoryNoTerminals": {
     "description": "Memory popover: empty state."
-  },
-  "memoryNote": "Terminals are measured by process tree: the shell, the agent and the child processes it starts (such as MCP servers), matching “Memory” in Activity Monitor.",
-  "@memoryNote": {
-    "description": "Memory popover: note at the bottom."
   },
   "memoryTermPrograms": "Programs in Terminals",
   "@memoryTermPrograms": {
@@ -6418,7 +6316,7 @@
   "@menuWindow": {
     "description": "Title of the Window menu."
   },
-  "mobileAddressAuto": "Automatic (the phone tries all of this Mac’s addresses)",
+  "mobileAddressAuto": "Automatic",
   "@mobileAddressAuto": {
     "description": "Mobile page: first item of the address picker."
   },
@@ -6468,17 +6366,9 @@
   "@mobileCopyCode": {
     "description": "Mobile page: button copying the pairing code."
   },
-  "mobileCopyCodeTip": "If you can’t scan the code, paste it on the app’s pairing page",
-  "@mobileCopyCodeTip": {
-    "description": "Mobile page: tooltip of Copy Pairing Code."
-  },
   "mobileDeskStop": "Stop",
   "@mobileDeskStop": {
     "description": "Mobile page, Remote Desktop card: button that stops the phone’s view."
-  },
-  "mobileDeskStopTip": "Disconnect this phone’s view and control",
-  "@mobileDeskStopTip": {
-    "description": "Mobile page, Remote Desktop card: tooltip of Stop."
   },
   "mobileDeskTitle": "Remote Desktop",
   "@mobileDeskTitle": {
@@ -6586,10 +6476,6 @@
       }
     }
   },
-  "mobilePairNote": "Scan with Posse Mobile, or copy and paste the pairing code.",
-  "@mobilePairNote": {
-    "description": "Mobile page: instructions in the pairing card."
-  },
   "mobilePairTitle": "Pair a New Phone",
   "@mobilePairTitle": {
     "description": "Mobile page: title of the pairing card."
@@ -6674,7 +6560,7 @@
   "@newWorkspaceFolderHint": {
     "description": "New Workspace dialog: note for a project that isn’t a git repository."
   },
-  "newWorkspaceGitHint": "Creates a git worktree and a branch of the same name, so changes don’t interfere.",
+  "newWorkspaceGitHint": "Creates a git worktree and a branch of the same name.",
   "@newWorkspaceGitHint": {
     "description": "New Workspace dialog: note for a git project."
   },
@@ -6736,10 +6622,6 @@
   "projectIconChoosing": "Choosing…",
   "@projectIconChoosing": {
     "description": "Project icon dialog: the Choose Image button while the file dialog is open."
-  },
-  "projectIconCopyNote": "The image is copied, so the original file can be deleted.",
-  "@projectIconCopyNote": {
-    "description": "Project icon dialog: note under the buttons."
   },
   "projectIconDone": "Done",
   "@projectIconDone": {
@@ -6821,10 +6703,6 @@
   "@relayDenied": {
     "description": "Mobile page, Relay card: state after the title."
   },
-  "relayDeniedNote": "The relay doesn’t accept this invite code. Ask whoever sent it for a new one.",
-  "@relayDeniedNote": {
-    "description": "Mobile page, Relay card: note for the Invalid Invite Code state."
-  },
   "relayInviteCreate": "Create Invite Code",
   "@relayInviteCreate": {
     "description": "Mobile page, Relay card: button creating an invite code."
@@ -6841,7 +6719,7 @@
   "@relayInviteTitle": {
     "description": "Mobile page, Relay card: label above the invite row (admin only)."
   },
-  "relayNote": "Connect across networks via relay. Paste an invite code to enable.",
+  "relayNote": "Connect back to this Mac across networks via relay.",
   "@relayNote": {
     "description": "Mobile page, Relay card: explanation when no relay is set."
   },
@@ -6868,10 +6746,6 @@
   "relayRemoveConfirm": "Stop Using the Relay?",
   "@relayRemoveConfirm": {
     "description": "Mobile page, Relay card: title of the confirmation removing the relay."
-  },
-  "relayRemoveTip": "Stop using the relay on this Mac",
-  "@relayRemoveTip": {
-    "description": "Mobile page, Relay card: tooltip of Remove."
   },
   "relayRevoked": "Revoked",
   "@relayRevoked": {
@@ -7198,10 +7072,6 @@
   "@settingsPermissionAsk": {
     "description": "Segment of the Agent Permissions card."
   },
-  "settingsPermissionAskTip": "Ask before editing files or running commands.",
-  "@settingsPermissionAskTip": {
-    "description": "Explains the Ask Each Time mode."
-  },
   "settingsPermissionNote": "Applies to newly started agents only.",
   "@settingsPermissionNote": {
     "description": "Note of the Agent Permissions card."
@@ -7247,7 +7117,7 @@
   "@settingsRestoreAll": {
     "description": "Switch of the Restore Terminals card."
   },
-  "settingsRestoreNote": "When off, terminals restore on demand after restart. Turning on increases startup memory.",
+  "settingsRestoreNote": "Restores on demand when off; increases startup memory when on.",
   "@settingsRestoreNote": {
     "description": "Note of the Restore Terminals card."
   },
@@ -7415,10 +7285,6 @@
       }
     }
   },
-  "sidebarFirstRunBody": "Posse organizes terminals and agents by project. Choose a folder as a project, then open terminals and agents in it.",
-  "@sidebarFirstRunBody": {
-    "description": "First-run page body."
-  },
   "sidebarFirstRunTitle": "Add Your First Project",
   "@sidebarFirstRunTitle": {
     "description": "First-run page title, shown when there are no projects."
@@ -7539,7 +7405,7 @@
       }
     }
   },
-  "sidebarUpdatedBody": "Reopen the window to apply. Until then, projects in Desktop and Documents may not be able to read files.",
+  "sidebarUpdatedBody": "Until you reopen the window, projects in Desktop and Documents may not be able to read files.",
   "@sidebarUpdatedBody": {
     "description": "Sidebar notice body under “Posse Updated”."
   },
@@ -7563,10 +7429,6 @@
   "@sidebarPosseSkillsBody": {
     "description": "Sidebar notice body explaining what Posse's built-in skills do and where they go."
   },
-  "sidebarPosseSkillsUpdateBody": "This version of Posse changed its built-in skills.",
-  "@sidebarPosseSkillsUpdateBody": {
-    "description": "Sidebar notice body when the installed Posse skills are outdated."
-  },
   "sidebarPosseSkillsView": "Details",
   "@sidebarPosseSkillsView": {
     "description": "Sidebar notice button: open the Skills page to see Posse's skills."
@@ -7574,15 +7436,6 @@
   "sidebarWorkspaces": "Workbench",
   "@sidebarWorkspaces": {
     "description": "Sidebar: accessibility label of the local workbench navigation button and scrolling sidebar list."
-  },
-  "skillsAgentCountTip": "Skills available to {agent}",
-  "@skillsAgentCountTip": {
-    "description": "Skills page: tooltip of an agent’s count at the top of the list.",
-    "placeholders": {
-      "agent": {
-        "type": "String"
-      }
-    }
   },
   "skillsAgentFilter": "Filter by Agent",
   "@skillsAgentFilter": {
@@ -7627,10 +7480,6 @@
   "skillsChecking": "Checking…",
   "@skillsChecking": {
     "description": "Skills page toolbar: the Check for Updates button while checking."
-  },
-  "skillsClaudeNote": "Codex and Grok read .agents/skills, so installing there works for them; Claude only reads its own folder and needs a separate link. Antigravity reads ~/.gemini/config/skills globally and .agents/skills in projects.",
-  "@skillsClaudeNote": {
-    "description": "Install dialog: note under the Also for Claude switch."
   },
   "skillsClauseSeparator": ", ",
   "@skillsClauseSeparator": {
@@ -7742,7 +7591,7 @@
       }
     }
   },
-  "skillsGoneNote": "It’s no longer in its source (deleted, renamed or moved upstream), so npx skills update can’t update it. Check the source page for what replaced it, install that, then delete this one.",
+  "skillsGoneNote": "No longer found in its upstream source; npx skills update can’t update it.",
   "@skillsGoneNote": {
     "description": "Skill details: warning for a skill that disappeared from its source."
   },
@@ -7774,10 +7623,6 @@
   "@skillsInstallNode": {
     "description": "Install dialog: primary button when npx is missing; also the title of the command dialog that installs Node.js."
   },
-  "skillsInstallNodeBody": "Installs Node.js with Homebrew; installing skills needs the npx that comes with it.",
-  "@skillsInstallNodeBody": {
-    "description": "Command dialog body when installing Node.js."
-  },
   "skillsInstallProjectNote": "Installs to .agents/skills in “{project}”, available only in this project.",
   "@skillsInstallProjectNote": {
     "description": "Install dialog: note under the title (project scope).",
@@ -7803,15 +7648,11 @@
   "@skillsIssueBrokenLink": {
     "description": "Skills health check: card title."
   },
-  "skillsIssueBrokenLinkNote": "The folder the link points to no longer exists, so no agent can see it.",
-  "@skillsIssueBrokenLinkNote": {
-    "description": "Skills health check: explanation under Broken Links."
-  },
   "skillsIssueDuplicate": "Name Conflicts",
   "@skillsIssueDuplicate": {
     "description": "Skills health check: card title."
   },
-  "skillsIssueDuplicateNote": "An agent sees two skills with the same name, and only the preferred one takes effect. You can merge them: the inactive one moves to the Trash and is replaced with a link to the active one, so every agent reads the same copy.",
+  "skillsIssueDuplicateNote": "An agent sees two skills with the same name, and only the preferred one takes effect.",
   "@skillsIssueDuplicateNote": {
     "description": "Skills health check: explanation under Name Conflicts."
   },
@@ -7819,7 +7660,7 @@
   "@skillsIssueLockMissing": {
     "description": "Skills health check: card title."
   },
-  "skillsIssueLockMissingNote": "The npx skills lock file lists it, but no agent’s skill folder has it (it was probably deleted by hand). If you don’t need it, remove it from the lock file; otherwise reinstall it.",
+  "skillsIssueLockMissingNote": "Listed in the npx skills lock file, but missing from all agent skill folders.",
   "@skillsIssueLockMissingNote": {
     "description": "Skills health check: explanation under Lock File Mismatch."
   },
@@ -7853,13 +7694,10 @@
       }
     }
   },
-  "skillsLinkBody": "Creates a link to it in a folder {agent} reads, without copying files:\n{link} → {target}\n\nUse this switch to turn it off later; to undo, move the link to the Trash.",
+  "skillsLinkBody": "Creates a symlink without copying files:\n{link} → {target}",
   "@skillsLinkBody": {
     "description": "Skills: confirmation body for linking a skill into a folder an agent reads.",
     "placeholders": {
-      "agent": {
-        "type": "String"
-      },
       "link": {
         "type": "String"
       },
@@ -7949,7 +7787,7 @@
       }
     }
   },
-  "skillsMergeDiffBody": "The two copies differ: after merging, the agents that read this one switch to the active copy. Its content can be recovered from the Trash.\n\nMove to Trash: {path}\nReplace with a link to: {target}",
+  "skillsMergeDiffBody": "The two copies differ; after merging, agents will use the active copy.\n\nMove to Trash: {path}\nReplace with a link to: {target}",
   "@skillsMergeDiffBody": {
     "description": "Skills health check: merge confirmation body when the copies differ.",
     "placeholders": {
@@ -8049,7 +7887,7 @@
   "@skillsNewNameRule": {
     "description": "New Project Skill dialog: error under an invalid name."
   },
-  "skillsNewNote": "Created in .agents/skills of “{project}”, with a link in .claude/skills for Claude, so all five agents can use it.",
+  "skillsNewNote": "Creates in .agents/skills of “{project}” with a symlink in .claude/skills.",
   "@skillsNewNote": {
     "description": "New Project Skill dialog: note under the title.",
     "placeholders": {
@@ -8078,11 +7916,11 @@
   "@skillsNoMatch": {
     "description": "Skills page: empty state of the list when the search or filter matches nothing."
   },
-  "skillsNoNPXBrew": "npx not found: installing skills needs the npx that comes with Node.js. Click “Install Node.js” to install it with Homebrew, then come back to install skills.",
+  "skillsNoNPXBrew": "npx (bundled with Node.js) not found. Install Node.js via Homebrew first.",
   "@skillsNoNPXBrew": {
     "description": "Install dialog: error when npx is missing and Homebrew is available. Install Node.js is skillsInstallNode."
   },
-  "skillsNoNPXDownload": "npx not found: installing skills needs the npx that comes with Node.js. Download it from nodejs.org, then click “Reload”.",
+  "skillsNoNPXDownload": "npx (bundled with Node.js) not found. Install Node.js from nodejs.org first.",
   "@skillsNoNPXDownload": {
     "description": "Install dialog: error when npx is missing and Homebrew is not available. Reload is skillsReload."
   },
@@ -8276,7 +8114,7 @@
   "@skillsPosseUpdateRunTitle": {
     "description": "Title of the command dialog that updates Posse's built-in skills."
   },
-  "skillsPosseRunBody": "npx skills installs {names} from Posse into ~/.agents/skills, which Codex and Grok read; Claude reads them through links in ~/.claude/skills.",
+  "skillsPosseRunBody": "Installs {names} into ~/.agents/skills.",
   "@skillsPosseRunBody": {
     "description": "Body of the dialog that installs or updates Posse's skills. names is joined with skillsListSeparator.",
     "placeholders": {
@@ -8370,10 +8208,6 @@
       }
     }
   },
-  "skillsSourceHint": "Enter a source and press Return to list its skills, then choose.",
-  "@skillsSourceHint": {
-    "description": "Install dialog: hint before listing."
-  },
   "skillsSourcePlaceholder": "Source: owner/repo, URL or local folder",
   "@skillsSourcePlaceholder": {
     "description": "Install dialog: source field placeholder."
@@ -8461,15 +8295,6 @@
       }
     }
   },
-  "skillsTrashBody": "These will be moved to the Trash, where you can recover them:\n{paths}",
-  "@skillsTrashBody": {
-    "description": "Skills: confirmation body for moving a skill to the Trash. paths is one path per line.",
-    "placeholders": {
-      "paths": {
-        "type": "String"
-      }
-    }
-  },
   "skillsTrashConfirm": "Move {name} to the Trash?",
   "@skillsTrashConfirm": {
     "description": "Skills: confirmation title for moving a user skill to the Trash.",
@@ -8487,7 +8312,7 @@
   "@skillsTrashLinkTip": {
     "description": "Skills health check: icon button tooltip on a broken or redundant link."
   },
-  "skillsTrashLinksBody": "Only the links themselves are moved; the folders they point to stay. You can recover them from the Trash:\n{paths}",
+  "skillsTrashLinksBody": "Only the links themselves are moved; the folders they point to stay:\n{paths}",
   "@skillsTrashLinksBody": {
     "description": "Skills health check: confirmation body for moving links. paths is one path per line.",
     "placeholders": {
@@ -8638,7 +8463,7 @@
   "@tabMergePanes": {
     "description": "Tab context menu item: merges all panes back into one, closing none."
   },
-  "tabMissingBody": "It may have been deleted, moved, or be on an external drive that isn’t connected. If it moved, locate the folder; if you don’t need it, remove it from Posse. Files on disk and branches are left alone.",
+  "tabMissingBody": "Removing it from Posse leaves files on disk and branches untouched.",
   "@tabMissingBody": {
     "description": "Empty workspace page: body of the card when the folder is gone."
   },
@@ -8774,10 +8599,6 @@
   "@tabSplitMax": {
     "description": "Warning toast title: a split was requested but the tab area already has four panes."
   },
-  "tabSplitMaxBody": "Drag the tab into an existing pane, or merge the panes first",
-  "@tabSplitMaxBody": {
-    "description": "Warning toast body under “Up to four panes”."
-  },
   "tabSplitMoveDown": "Split and Move Down",
   "@tabSplitMoveDown": {
     "description": "File tab context menu item: moves the current view into a new pane below."
@@ -8830,10 +8651,6 @@
   "@tailscaleDisableBind": {
     "description": "Mobile page, Built-in Tailscale card: switch label to disable binding sockets directly to physical interfaces."
   },
-  "tailscaleDisableBindNote": "Enable when Tailscale traffic must go through a proxy.",
-  "@tailscaleDisableBindNote": {
-    "description": "Mobile page, Built-in Tailscale card: helper note under the proxy routing switch."
-  },
   "tailscaleError": "Error",
   "@tailscaleError": {
     "description": "Mobile page, Built-in Tailscale card: state after the title when an error occurred."
@@ -8862,10 +8679,6 @@
   "@tailscaleNeedsLogin": {
     "description": "Mobile page, Built-in Tailscale card: state after the title when browser login is needed."
   },
-  "tailscaleNeedsLoginNote": "Sign in with your Tailscale account in the browser to join your tailnet.",
-  "@tailscaleNeedsLoginNote": {
-    "description": "Mobile page, Built-in Tailscale card: note for the Sign In Required state."
-  },
   "tailscaleNote": "Connect remotely without installing the Tailscale app.",
   "@tailscaleNote": {
     "description": "Mobile page, Built-in Tailscale card: explanation shown when built-in Tailscale is turned off."
@@ -8877,10 +8690,6 @@
   "tailscaleOpenLogin": "Open Login Page",
   "@tailscaleOpenLogin": {
     "description": "Mobile page, Built-in Tailscale card: primary button to open the Tailscale sign-in URL in the browser."
-  },
-  "tailscaleOpenLoginTip": "Open the Tailscale sign-in link in your default browser",
-  "@tailscaleOpenLoginTip": {
-    "description": "Mobile page, Built-in Tailscale card: tooltip for the Open Login Page button."
   },
   "tailscaleRefreshLogin": "Refresh Link",
   "@tailscaleRefreshLogin": {
@@ -8907,10 +8716,6 @@
       }
     }
   },
-  "tailscaleResetTip": "Sign out and clear local built-in Tailscale keys",
-  "@tailscaleResetTip": {
-    "description": "Mobile page, Built-in Tailscale card: tooltip for the Reset Identity button."
-  },
   "tailscaleRunning": "Connected",
   "@tailscaleRunning": {
     "description": "Mobile page, Built-in Tailscale card: state after the title when the node is connected."
@@ -8923,17 +8728,9 @@
   "@tailscaleStarting": {
     "description": "Mobile page, Built-in Tailscale card: state after the title while the node is starting."
   },
-  "tailscaleStartingNote": "Starting the built-in Tailscale node…",
-  "@tailscaleStartingNote": {
-    "description": "Mobile page, Built-in Tailscale card: note shown while the built-in Tailscale node is starting."
-  },
   "tailscaleStopped": "Stopped",
   "@tailscaleStopped": {
     "description": "Mobile page, Built-in Tailscale card: state after the title when the node is stopped."
-  },
-  "tailscaleStoppedNote": "The built-in Tailscale node is stopped.",
-  "@tailscaleStoppedNote": {
-    "description": "Mobile page, Built-in Tailscale card: note shown when the node is stopped."
   },
   "tailscaleTitle": "Built-in Tailscale",
   "@tailscaleTitle": {
@@ -9263,7 +9060,7 @@
       }
     }
   },
-  "trashSessionBody": "The session files will be moved to the Trash, where you can recover them. It will also disappear from {agent}’s own resume list.",
+  "trashSessionBody": "It will also disappear from {agent}’s own resume list.",
   "@trashSessionBody": {
     "description": "History: confirmation body for moving a session to the Trash.",
     "placeholders": {
@@ -9366,7 +9163,7 @@
   "@updatePermissionRequired": {
     "description": "About settings update card or sidebar update notice: label for PermissionRequired."
   },
-  "updateReadyNote": "{version} is ready. Restart to update; terminals will stay connected.",
+  "updateReadyNote": "{version} is ready",
   "@updateReadyNote": {
     "description": "About settings update card or sidebar update notice: explanation for ReadyNote. Values: version.",
     "placeholders": {
@@ -9463,10 +9260,6 @@
   "usageCompactLabel": "Compact Status Bar",
   "@usageCompactLabel": {
     "description": "Plan Usage settings: toggle label for compact bottom status bar mode."
-  },
-  "usageCompactTip": "Compact status bar: hide window labels and show compact ratios",
-  "@usageCompactTip": {
-    "description": "Plan Usage popover header: tooltip for compact bottom status bar toggle."
   },
   "usageDisplayLabel": "Plan Usage Display",
   "@usageDisplayLabel": {
@@ -9578,7 +9371,7 @@
       }
     }
   },
-  "usageRefreshNote": "Codex checks online when this panel opens. Refresh to check now. Claude only reads its own cache.",
+  "usageRefreshNote": "Claude reads its local cache only.",
   "@usageRefreshNote": {
     "description": "Plan Usage settings or status popover: explanation for RefreshNote."
   },
@@ -9663,10 +9456,6 @@
         "type": "int"
       }
     }
-  },
-  "usageSettingsNote": "When off, hides usage and stops polling. Updates from local logs or signed-in accounts.",
-  "@usageSettingsNote": {
-    "description": "Plan Usage settings or status popover: explanation for SettingsNote."
   },
   "usageShares": "This week’s usage: {shares}{stale}",
   "@usageShares": {
@@ -9981,25 +9770,13 @@
   "@keysWebDevToolsLabel": {
     "description": "Keyboard Shortcuts settings: label for WebDevToolsLabel."
   },
-  "keysWebDevToolsNote": "Listed in the View menu; opens or closes Web Inspector for the active web tab.",
-  "@keysWebDevToolsNote": {
-    "description": "Keyboard Shortcuts settings: explanation for WebDevToolsNote."
-  },
   "keysWebFindLabel": "Find in Web Page",
   "@keysWebFindLabel": {
     "description": "Keyboard Shortcuts settings: label for WebFindLabel."
   },
-  "keysWebFindNote": "Listed in the View menu when a web tab is active.",
-  "@keysWebFindNote": {
-    "description": "Keyboard Shortcuts settings: explanation for WebFindNote."
-  },
   "keysWebInspectLabel": "Pick Element in Web Page",
   "@keysWebInspectLabel": {
     "description": "Keyboard Shortcuts settings: label for WebInspectLabel."
-  },
-  "keysWebInspectNote": "Listed in the View menu; toggles element inspection in the active web tab.",
-  "@keysWebInspectNote": {
-    "description": "Keyboard Shortcuts settings: explanation for WebInspectNote."
   },
   "webMore": "More Actions",
   "@webMore": {
@@ -10021,10 +9798,6 @@
   "webCrashedTitle": "Page Crashed",
   "@webCrashedTitle": {
     "description": "Web tab: title shown when the WebKit content process terminates unexpectedly."
-  },
-  "webCrashedDesc": "The web content process terminated unexpectedly.",
-  "@webCrashedDesc": {
-    "description": "Web tab: description shown when the WebKit content process terminates unexpectedly."
   },
   "webAutoRetry": "Waiting for {addr} to start…",
   "@webAutoRetry": {
@@ -10182,10 +9955,6 @@
   "webInspectHint": "Hover and click any element to inspect. Up/Down steps parent/child, Esc cancels.",
   "@webInspectHint": {
     "description": "Web element picker banner hint."
-  },
-  "webInspectEmpty": "Click Pick Element to capture DOM, styles and screenshot.",
-  "@webInspectEmpty": {
-    "description": "Web developer drawer element tab: empty state before picking an element."
   },
   "webInspectParent": "Parent",
   "@webInspectParent": {
@@ -10407,7 +10176,7 @@
       }
     }
   },
-  "discArchiveBody": "It becomes read-only: no new messages, requests, members or key marks. History and attachments stay. Terminals are not closed. You can restore it later.",
+  "discArchiveBody": "The discussion becomes read-only. History, attachments, and terminals are kept, and you can restore it later.",
   "@discArchiveBody": {
     "description": "Archive confirmation body."
   },
@@ -10493,10 +10262,6 @@
   "@discCleanNothing": {
     "description": "Clean attachments: nothing to clean."
   },
-  "discCleanNothingBody": "This discussion has no attachment files left on disk.",
-  "@discCleanNothingBody": {
-    "description": "Clean attachments: body when nothing is left."
-  },
   "discColon": ": ",
   "@discColon": {
     "description": "Separator between author and text in a discussion preview line."
@@ -10538,10 +10303,6 @@
   "discDefaultWorkspace": "Default workspace for members",
   "@discDefaultWorkspace": {
     "description": "Discussion dialogs: label of the default workspace choice."
-  },
-  "discDefaultWorkspaceNote": "New members work here unless you pick another workspace or a new worktree.",
-  "@discDefaultWorkspaceNote": {
-    "description": "New Discussion dialog: note under the default workspace."
   },
   "discDescPlaceholder": "Description (optional): goal, background, constraints",
   "@discDescPlaceholder": {
@@ -10697,15 +10458,11 @@
   "@discNoMatches": {
     "description": "Discussion search: no results."
   },
-  "discNoMembers": "Add agents as members, then @ one of them to send it a request.",
-  "@discNoMembers": {
-    "description": "Discussion side panel: empty member list."
-  },
   "discNoMessages": "No messages yet",
   "@discNoMessages": {
     "description": "Discussion list row: preview of an empty discussion."
   },
-  "discNoMessagesHint": "Write a message below. A plain message wakes nobody; @ a member to send it a request.",
+  "discNoMessagesHint": "A plain message wakes nobody; @ a member to send it a request.",
   "@discNoMessagesHint": {
     "description": "Discussion: hint in an empty discussion."
   },
@@ -10839,10 +10596,6 @@
   "@discSend": {
     "description": "Discussion input: send button."
   },
-  "discSharedDirNote": "Members in the same directory may overwrite each other; Posse asks before running two at once there.",
-  "@discSharedDirNote": {
-    "description": "Member dialog note under the workspace choice."
-  },
   "discShowPanel": "Show Details",
   "@discShowPanel": {
     "description": "Discussion header button tooltip."
@@ -10915,10 +10668,6 @@
   "@discWorkDir": {
     "description": "Member dialog: label of the workspace choice."
   },
-  "discWorktreeNote": "A new git worktree in this project, kept for you to review and merge.",
-  "@discWorktreeNote": {
-    "description": "Member dialog note under the worktree name."
-  },
   "discYou": "You",
   "@discYou": {
     "description": "Discussion: the user's name on their messages."
@@ -10988,7 +10737,7 @@
   "@collabGuestLabel": {
     "description": "Discussion people list and join request: tag after a person's name who joined (or asks to join) as a read-only viewer."
   },
-  "collabGuestNote": "You joined as a viewer: you can read this discussion but not post.",
+  "collabGuestNote": "You joined as a viewer and can’t post.",
   "@collabGuestNote": {
     "description": "Discussion: note shown in place of the message input for a person who joined as a read-only viewer."
   },
@@ -11013,7 +10762,7 @@
   "@collabInviteGuestNote": {
     "description": "Invitation dialog: extra line shown when the invitation is for a read-only viewer."
   },
-  "collabInviteNote": "Single use, valid until {at, date, ::jm}. Posse does not send it: copy it and send it with your own chat tool. You still approve each request.",
+  "collabInviteNote": "Single use, valid until {at, date, ::jm}. You still approve each request.",
   "@collabInviteNote": {
     "description": "Invite dialog explanation. at is the expiry time.",
     "placeholders": {
@@ -11146,7 +10895,7 @@
   "@collabOffline": {
     "description": "Person/agent status."
   },
-  "collabOfflineBody": "You can read what was synced and keep drafts. Requests already running on this Mac finish; their results are sent when the connection is back.",
+  "collabOfflineBody": "Requests already running on this Mac finish; their results are sent when the connection is back.",
   "@collabOfflineBody": {
     "description": "Banner body when a joined discussion lost its connection."
   },
@@ -11260,7 +11009,7 @@
   "@collabRemovedNote": {
     "description": "Banner after removal."
   },
-  "collabRemovePersonBody": "They can no longer read new messages, download attachments or report results. Their agents leave the discussion and unfinished requests are marked access revoked; this does not stop anything already running on their computer. What they downloaded stays with them. Joining again needs a new invitation.",
+  "collabRemovePersonBody": "What they already downloaded stays with them, and processes already running on their computer won’t be stopped. Joining again needs a new invitation.",
   "@collabRemovePersonBody": {
     "description": "Remove person confirm body."
   },
@@ -11445,10 +11194,6 @@
   "settingsProfileImages": "Images",
   "@settingsProfileImages": {
     "description": "File type filter name in the avatar file dialog."
-  },
-  "settingsProfileCrop": "Cropped to a square from the center.",
-  "@settingsProfileCrop": {
-    "description": "Hint below the avatar preview after choosing an image, before saving."
   },
   "settingsProfilePending": "Not yet in “{title}”: {reason}",
   "@settingsProfilePending": {
@@ -11666,10 +11411,6 @@
   "@larkTitle": {
     "description": "Card title for Feishu multi-app gateway."
   },
-  "larkNote": "Connect local lark-cli apps to Posse bots (one app can route multiple group chats to different bots).",
-  "@larkNote": {
-    "description": "Card note explaining how Feishu apps work."
-  },
   "larkOwnerLabel": "Owner Open ID",
   "@larkOwnerLabel": {
     "description": "Label for the Feishu owner open_id used to authorize approvals and stop buttons."
@@ -11682,7 +11423,7 @@
   "@larkRefresh": {
     "description": "Button to reload Feishu app statuses and lark-cli profiles."
   },
-  "larkEmpty": "No Feishu apps configured yet. Add one using a local lark-cli profile.",
+  "larkEmpty": "No Feishu apps yet (uses a local lark-cli profile).",
   "@larkEmpty": {
     "description": "Empty state text in Feishu Apps."
   },
@@ -11799,10 +11540,6 @@
   "@larkFieldRolePlaceholder": {
     "description": "Placeholder text inside the multi-line role & instructions textarea for a Feishu bot."
   },
-  "larkFieldRoleHint": "Injected into the bot’s discussion prompt (supports multiple lines)",
-  "@larkFieldRoleHint": {
-    "description": "Helper hint under the Role & Instructions label."
-  },
   "larkClear": "Clear",
   "@larkClear": {
     "description": "Button to clear the role & instructions textarea."
@@ -11823,7 +11560,7 @@
   "@larkChatsHint": {
     "description": "Short explanation of per-group overrides under a Feishu bot."
   },
-  "larkChatsEmpty": "No group personas yet. Add one here, or run /mention off in a Feishu group.",
+  "larkChatsEmpty": "No group personas yet. You can also run /mention off in a Feishu group.",
   "@larkChatsEmpty": {
     "description": "Empty state text when a bot has no per-group overrides."
   },
@@ -11899,7 +11636,7 @@
   "@larkChatNoMentionHint": {
     "description": "Helper text under the Direct Mode setting."
   },
-  "larkChatNoMentionAllowlistHint": "Only you and the listed users/bots can trigger without @mention; other allowed members can still @mention the bot.",
+  "larkChatNoMentionAllowlistHint": "Other allowed members can still @mention the bot.",
   "@larkChatNoMentionAllowlistHint": {
     "description": "Helper hint shown when no-mention mode is set to allowlist only."
   },
@@ -11915,7 +11652,7 @@
   "@larkAllowlistAdd": {
     "description": "Button to add entered user or bot IDs to an allowlist."
   },
-  "larkAllowlistOwnerHint": "You are always allowed. Paste ou_… / cli_… IDs or pick from group members and bots.",
+  "larkAllowlistOwnerHint": "You are always allowed.",
   "@larkAllowlistOwnerHint": {
     "description": "Helper hint for a trigger or no-mention allowlist editor."
   },
@@ -11931,17 +11668,13 @@
   "@larkAllowlistLoadingSenders": {
     "description": "Loading text while fetching group members and bots."
   },
-  "larkAllowlistNoSenders": "No other members or bots found in this group. You can still enter IDs manually.",
+  "larkAllowlistNoSenders": "No other members or bots found in this group.",
   "@larkAllowlistNoSenders": {
     "description": "Empty state when recent group messages contain no other senders."
   },
   "larkAllowlistBotTag": "Bot",
   "@larkAllowlistBotTag": {
     "description": "Short tag marking a bot sender in the allowlist picker."
-  },
-  "larkChatEffectHint": "Changes take effect on the next message.",
-  "@larkChatEffectHint": {
-    "description": "Note explaining when group persona changes take effect."
   },
   "launchSearchModels": "Search {agent} models or enter ID…",
   "@launchSearchModels": {
@@ -12079,7 +11812,7 @@
   "@pluginsScriptsNote": {
     "description": "Card description for single-file user scripts."
   },
-  "pluginsScriptsEmpty": "No executable scripts yet. Click New Script… above to create one.",
+  "pluginsScriptsEmpty": "No executable scripts yet",
   "@pluginsScriptsEmpty": {
     "description": "Empty state text when no executable user scripts exist."
   },
@@ -12406,7 +12139,7 @@
   "@pluginsAddTabTemplate": {
     "description": "Tab in Add Plugin modal for scaffolding a new custom plugin."
   },
-  "pluginsAddLocalNote": "Choose an unpacked plugin folder (containing plugin.json) or a .zip / .tar.gz plugin archive.",
+  "pluginsAddLocalNote": "Plugin folders must contain plugin.json.",
   "@pluginsAddLocalNote": {
     "description": "Helper text for local plugin installation."
   },
@@ -12418,17 +12151,9 @@
   "@pluginsAddChooseArchive": {
     "description": "Button to pick a local plugin archive file to install."
   },
-  "pluginsAddURLNote": "Enter a GitHub repository (owner/repo) or a direct https:// link to a .zip or .tar.gz plugin archive.",
-  "@pluginsAddURLNote": {
-    "description": "Helper text for URL/GitHub plugin installation."
-  },
   "pluginsAddURLPlaceholder": "owner/repo or https://…/plugin.zip",
   "@pluginsAddURLPlaceholder": {
     "description": "Placeholder for plugin GitHub repo or archive URL."
-  },
-  "pluginsAddTemplateNote": "Create an editable starter plugin right inside $POSSE_HOME/plugins and open its folder.",
-  "@pluginsAddTemplateNote": {
-    "description": "Helper text for creating a plugin template."
   },
   "pluginsAddTemplateID": "Plugin ID (e.g. my-theme)",
   "@pluginsAddTemplateID": {
@@ -12482,10 +12207,6 @@
   "@botsEmptyTitle": {
     "description": "Empty state heading on the bots page."
   },
-  "botsEmptyNote": "Configure a bot once with its soul, memory, model, and boundaries, then chat 1:1, launch workspace terminals, or deploy it to Feishu.",
-  "@botsEmptyNote": {
-    "description": "Empty state description on the bots page."
-  },
   "botsPermReadOnly": "Read-only",
   "@botsPermReadOnly": {
     "description": "Permission badge and segmented option for a read-only role."
@@ -12501,14 +12222,6 @@
   "botsPermLabel": "Permissions",
   "@botsPermLabel": {
     "description": "Field label for role permission level."
-  },
-  "botsPermReadOnlyHint": "Only read-only inspection is allowed; never modifies files and runs concurrently without write conflicts.",
-  "@botsPermReadOnlyHint": {
-    "description": "Helper hint explaining the read-only role permission."
-  },
-  "botsPermAskHint": "Confirms file edits and risky commands before execution.",
-  "@botsPermAskHint": {
-    "description": "Helper hint explaining the ask role permission."
   },
   "botsPermSkipHint": "Runs commands and edits files without asking for approval.",
   "@botsPermSkipHint": {
@@ -12583,7 +12296,7 @@
       }
     }
   },
-  "botsDeleteConfirmBody": "This permanently removes the role from your global library. Existing discussions keep their history.",
+  "botsDeleteConfirmBody": "Existing discussions keep their history.",
   "@botsDeleteConfirmBody": {
     "description": "Confirmation dialog body when deleting a global role."
   },
@@ -12602,10 +12315,6 @@
   "botsAvatarPickTitle": "Choose a Role Avatar",
   "@botsAvatarPickTitle": {
     "description": "File chooser dialog title when picking a custom role avatar."
-  },
-  "botsAvatarHint": "PNG, JPEG, GIF, WebP, or SVG. Transparent backgrounds are kept and cropped to a circle.",
-  "@botsAvatarHint": {
-    "description": "Helper hint below the role avatar buttons."
   },
   "botsAvatarImageError": "Couldn’t use this image. Choose a PNG, JPEG, GIF, WebP, or SVG under 20 MB.",
   "@botsAvatarImageError": {
@@ -12636,7 +12345,7 @@
       }
     }
   },
-  "botsModalNoMatches": "No matching roles. Create one right here.",
+  "botsModalNoMatches": "No matching roles",
   "@botsModalNoMatches": {
     "description": "Empty search result text inside the unified role modal."
   },
@@ -12735,7 +12444,7 @@
   "@botsWritePathsReadOnlyHint": {
     "description": "Hint shown in place of write path controls when role permission is read-only."
   },
-  "botsWritePathsEmptyHint": "Leave empty to allow editing any file in the workspace. Enforced via PreToolUse hooks for Claude and Antigravity.",
+  "botsWritePathsEmptyHint": "Leave empty to allow editing any file in the workspace.",
   "@botsWritePathsEmptyHint": {
     "description": "Hint shown when no write path restrictions are configured."
   },
@@ -12775,7 +12484,7 @@
   "@botsMemoryPlaceholder": {
     "description": "Placeholder text inside the role long-term memory text area."
   },
-  "botsMemoryQuickPlaceholder": "Quickly append one note (Enter to add)…",
+  "botsMemoryQuickPlaceholder": "Append a note…",
   "@botsMemoryQuickPlaceholder": {
     "description": "Placeholder for the single-line quick note input in the role memory tab."
   },
@@ -12819,10 +12528,6 @@
   "@botsDiscardTitle": {
     "description": "Confirm dialog title when leaving a dirty role or squad form."
   },
-  "botsDiscardBody": "Your edits haven’t been saved yet. Discard them or save before leaving?",
-  "@botsDiscardBody": {
-    "description": "Confirm dialog body when leaving a dirty role or squad form."
-  },
   "botsDiscardVerb": "Discard",
   "@botsDiscardVerb": {
     "description": "Button to discard unsaved edits in the Roles window."
@@ -12831,7 +12536,7 @@
   "@botsUsageTitle": {
     "description": "Card title showing where the selected role is referenced."
   },
-  "botsUsageEmpty": "Not referenced by any chat, schedule, Feishu app, or running terminal.",
+  "botsUsageEmpty": "Not in use",
   "@botsUsageEmpty": {
     "description": "Text shown when a role has zero active references."
   },
@@ -12873,7 +12578,7 @@
       }
     }
   },
-  "botsDeleteImpactBody": "Removes bots/{id}/ (SOUL.md and MEMORY.md) and updates bot-policies.json. {impact}",
+  "botsDeleteImpactBody": "Permanently deletes bots/{id}/ (SOUL.md and MEMORY.md). {impact}",
   "@botsDeleteImpactBody": {
     "description": "Delete confirmation body explaining file cleanup and discussion/squad impact.",
     "placeholders": {
@@ -12893,7 +12598,7 @@
   "@botsMemoryTab": {
     "description": "Tab label for editing the role MEMORY.md long-term memory file."
   },
-  "botsSoulHint": "Defines persona, style, and working rules. Hard safety boundaries stay in WritePaths below.",
+  "botsSoulHint": "Hard safety boundaries are enforced by WritePaths below.",
   "@botsSoulHint": {
     "description": "Helper hint under the SOUL.md editor."
   },
@@ -12917,10 +12622,6 @@
   "botsSummaryLabel": "One-Line Summary",
   "@botsSummaryLabel": {
     "description": "Field label for the short single-line role summary displayed in lists and pickers."
-  },
-  "botsSummaryPlaceholder": "Short summary shown in lists and pickers…",
-  "@botsSummaryPlaceholder": {
-    "description": "Placeholder for the single-line role summary input."
   },
   "botsLegacyMigratedNotice": "Multi-line responsibilities were prefilled into SOUL.md — click Save to finish migrating.",
   "@botsLegacyMigratedNotice": {
@@ -13072,7 +12773,7 @@
   "@keysScreenSaverLabel": {
     "description": "Shortcuts list: action name for toggling the full-screen privacy screen saver."
   },
-  "keysScreenSaverNote": "Global shortcut to cover all displays with a privacy screen saver, and to unlock in shortcut mode.",
+  "keysScreenSaverNote": "Global shortcut; press again to unlock in shortcut mode.",
   "@keysScreenSaverNote": {
     "description": "Shortcuts list: tooltip explaining the privacy screen saver global shortcut."
   },
@@ -13084,7 +12785,7 @@
   "@screenSaverTitle": {
     "description": "Settings › Keep Awake: section title for the full-screen privacy screen saver."
   },
-  "screenSaverNote": "Full-screen cover for privacy while tasks run. Does not replace system lock; requires Posse window open.",
+  "screenSaverNote": "Does not replace system lock; requires the Posse window to stay open.",
   "@screenSaverNote": {
     "description": "Settings › Keep Awake: helper note explaining privacy screen saver scope and limits."
   },
@@ -13107,10 +12808,6 @@
   "screenSaverRelockOnDisconnect": "Re-Lock Mac on Disconnect",
   "@screenSaverRelockOnDisconnect": {
     "description": "Settings toggle label for automatically locking macOS again when the phone disconnects."
-  },
-  "screenSaverRelockOnDisconnectNote": "Lock macOS when the phone disconnects.",
-  "@screenSaverRelockOnDisconnectNote": {
-    "description": "Settings helper text explaining optional macOS re-lock when the phone disconnects."
   },
   "screenSaverStyle": "Display",
   "@screenSaverStyle": {
@@ -13148,10 +12845,6 @@
   "@screenSaverAutoDisplayNote": {
     "description": "Settings helper text when idle auto-start is limited to Keep Display On mode."
   },
-  "screenSaverAutoAlwaysNote": "Covers the screen after the idle timeout.",
-  "@screenSaverAutoAlwaysNote": {
-    "description": "Settings helper text when idle auto-start is always enabled."
-  },
   "screenSaverIdle": "After Idle",
   "@screenSaverIdle": {
     "description": "Settings label for idle duration before auto-starting the screen saver."
@@ -13185,7 +12878,7 @@
   "@screenSaverShortcutLabel": {
     "description": "Settings row label for the global shortcut that toggles or wakes the privacy screen saver."
   },
-  "screenSaverShortcutHint": "Current: {keys} (toggle shield on or off)",
+  "screenSaverShortcutHint": "Current: {keys}",
   "@screenSaverShortcutHint": {
     "description": "Settings helper text displaying the current global shortcut in shortcut unlock mode.",
     "placeholders": {
@@ -13306,11 +12999,7 @@
   "@schedEmptyTitle": {
     "description": "Empty state heading when no scheduled tasks exist."
   },
-  "schedEmptyBody": "Run recurring background checks in isolated git worktrees with zero-token prechecks, cross-run memory, and quiet inbox review.",
-  "@schedEmptyBody": {
-    "description": "Empty state description on the scheduled tasks page."
-  },
-  "schedHomeNote": "Select a scheduled task on the left to inspect its run inbox, memory, or trigger a test run.",
+  "schedHomeNote": "Select a scheduled task on the left",
   "@schedHomeNote": {
     "description": "Overview card body when schedules exist but none is selected."
   },
@@ -13409,7 +13098,7 @@
   "@schedSectionRuns": {
     "description": "Card heading for recent runs of a scheduled task."
   },
-  "schedRunsEmpty": "No runs yet. Click Run Now to test permissions and output before enabling.",
+  "schedRunsEmpty": "No runs yet.",
   "@schedRunsEmpty": {
     "description": "Placeholder text when a schedule has no recorded runs yet."
   },
@@ -13501,7 +13190,7 @@
   "@schedSessionReuse": {
     "description": "Checkbox label and summary badge to reuse the previous idle terminal across scheduled runs in an existing workspace."
   },
-  "schedSessionReuseHint": "Continues in the previous idle terminal; starts a fresh session if busy, after 6 runs, or above 70% context.",
+  "schedSessionReuseHint": "Starts a fresh session if busy, after 6 runs, or above 70% context.",
   "@schedSessionReuseHint": {
     "description": "Helper hint explaining automatic fallback and rotation for scheduled session reuse."
   },
@@ -13516,10 +13205,6 @@
   "schedLarkNone": "None",
   "@schedLarkNone": {
     "description": "Option label when no Lark push destination is selected."
-  },
-  "schedSavePausedHint": "New schedules start paused so you can test permissions and output first.",
-  "@schedSavePausedHint": {
-    "description": "Hint text at the bottom of the new schedule dialog."
   },
   "schedSavePaused": "Save (Paused)",
   "@schedSavePaused": {
@@ -13736,7 +13421,7 @@
       }
     }
   },
-  "openURLAddProjectBody": "Opened via a posse:// link. Posse will add this folder to your projects and switch to its main workspace.",
+  "openURLAddProjectBody": "Opened via a posse:// link.",
   "@openURLAddProjectBody": {
     "description": "Confirmation explanation before adding a folder opened via a posse:// URL."
   },
@@ -13873,18 +13558,6 @@
   "@themePickerEmpty": {
     "description": "Empty state text when no color themes match the search query."
   },
-  "themePickerHintPreview": "↑↓ Preview",
-  "@themePickerHintPreview": {
-    "description": "Footer keyboard hint for arrow-key live preview in the color theme switcher."
-  },
-  "themePickerHintApply": "Enter Apply",
-  "@themePickerHintApply": {
-    "description": "Footer keyboard hint for confirming the selected color theme."
-  },
-  "themePickerHintCancel": "Esc Cancel",
-  "@themePickerHintCancel": {
-    "description": "Footer keyboard hint for cancelling and restoring the previous color theme."
-  },
   "themePickerPluginTag": "Plugin",
   "@themePickerPluginTag": {
     "description": "Badge identifying a theme contributed by a plugin."
@@ -13892,38 +13565,6 @@
   "themePickerCurrentTag": "Current",
   "@themePickerCurrentTag": {
     "description": "Badge identifying the currently active theme in the theme picker."
-  },
-  "themeDescPosseWarm": "Warm grey with terracotta accent",
-  "@themeDescPosseWarm": {
-    "description": "Short description for the built-in Posse Default color theme."
-  },
-  "themeDescMerino": "Crisp graphite and cobalt blue",
-  "@themeDescMerino": {
-    "description": "Short description for the built-in Merino color theme."
-  },
-  "themeDescTokyoNight": "Midnight indigo and lavender",
-  "@themeDescTokyoNight": {
-    "description": "Short description for the built-in Tokyo Night color theme."
-  },
-  "themeDescClaude": "Ivory and near-black, with Claude’s orange",
-  "@themeDescClaude": {
-    "description": "Short description for the built-in Claude color theme."
-  },
-  "themeDescCoastalLinen": "Warm linen paper and sea teal",
-  "@themeDescCoastalLinen": {
-    "description": "Short description for the built-in Coastal Linen color theme."
-  },
-  "themeDescGrokBot": "Grok Bot’s Sand: monochrome, with its blue",
-  "@themeDescGrokBot": {
-    "description": "Short description for the built-in Grok Bot color theme."
-  },
-  "themeDescAbyssalTrench": "Deep ocean navy and cyan glow",
-  "@themeDescAbyssalTrench": {
-    "description": "Short description for the built-in Abyssal Trench color theme."
-  },
-  "themeDescCathodeAmber": "Warm phosphor amber terminal",
-  "@themeDescCathodeAmber": {
-    "description": "Short description for the built-in Cathode Amber color theme."
   },
   "settingsThemeImport": "Import…",
   "@settingsThemeImport": {
@@ -14088,7 +13729,7 @@
       }
     }
   },
-  "settingsThemeDeleteBody": "This removes the local theme plugin from disk. Built-in themes are unaffected.",
+  "settingsThemeDeleteBody": "This removes the local theme plugin from disk.",
   "@settingsThemeDeleteBody": {
     "description": "Confirmation dialog body when deleting a custom or imported theme."
   },
@@ -14300,10 +13941,6 @@
       }
     }
   },
-  "botsSidebarClickToStart": "Start chat",
-  "@botsSidebarClickToStart": {
-    "description": "Compact caption on a standby bot card with no chats yet inside the sidebar drawer."
-  },
   "avatarPresetChoose": "Built-in",
   "@avatarPresetChoose": {
     "description": "Button label to open the built-in Winkfold avatar picker."
@@ -14377,23 +14014,15 @@
   "@discSummaryPrompt": {
     "description": "Prompt sent to the bot when the user clicks Generate or Update summary."
   },
-  "discNewParallelNote": "Keep this chat intact and open a parallel thread.",
-  "@discNewParallelNote": {
-    "description": "Short explanation under Parallel Chat in the bot session inspector."
-  },
   "discNewParallelAction": "Parallel Chat",
   "@discNewParallelAction": {
     "description": "Action button in the bot session inspector to open a parallel chat while keeping the current one."
-  },
-  "discArchiveResetNote": "Archive this history and start fresh; SOUL.md and MEMORY.md are kept.",
-  "@discArchiveResetNote": {
-    "description": "Short explanation under Archive & Reset in the bot session inspector."
   },
   "discArchiveResetConfirmTitle": "Archive and Start Fresh?",
   "@discArchiveResetConfirmTitle": {
     "description": "Confirmation dialog title before archiving and resetting a bot direct chat."
   },
-  "discArchiveResetConfirmBody": "Current messages will be archived (still readable in history) and a clean new chat will open. Bot SOUL.md and long-term MEMORY.md are preserved.",
+  "discArchiveResetConfirmBody": "Archived history remains readable; SOUL.md and MEMORY.md are preserved.",
   "@discArchiveResetConfirmBody": {
     "description": "Confirmation dialog body explaining history and memory fate on Archive & Reset."
   },
@@ -14422,7 +14051,7 @@
       }
     }
   },
-  "discConfigSessionScope": "Applies to this session only (does not modify global bot defaults)",
+  "discConfigSessionScope": "Applies to this session only",
   "@discConfigSessionScope": {
     "description": "Tooltip noting that session composer pickers only affect the current session."
   },
@@ -14570,10 +14199,6 @@
   "@discPermWorkspaceLabel": {
     "description": "Label showing the working directory on a permission card."
   },
-  "discPermScopeOnce": "Single call only",
-  "@discPermScopeOnce": {
-    "description": "Hint explaining Allow once scope."
-  },
   "discPermScopeSession": "Session similar: {rule}",
   "@discPermScopeSession": {
     "description": "Hint explaining session-similar approval scope.",
@@ -14628,10 +14253,6 @@
       }
     }
   },
-  "discContinueSharedConfirmBody": "Another round is actively using this directory. Continuing without an isolated worktree may overwrite files or cause Git conflicts.",
-  "@discContinueSharedConfirmBody": {
-    "description": "Confirmation body explaining the risk of continuing in a shared workspace directory."
-  },
   "discRetrySideEffectTitle": "Retry This Round?",
   "@discRetrySideEffectTitle": {
     "description": "Confirmation title before retrying an interrupted or stopped execution."
@@ -14681,10 +14302,6 @@
   "discExtCardBadge": "Feishu Card (Read-only)",
   "@discExtCardBadge": {
     "description": "Badge header on a third-party read-only Feishu card."
-  },
-  "discExtCardSnapshotNote": "Read-only snapshot · third-party interactive callbacks disabled",
-  "@discExtCardSnapshotNote": {
-    "description": "Footer hint on a third-party read-only Feishu card."
   },
   "discExtCardOpenOriginal": "Open original message",
   "@discExtCardOpenOriginal": {
@@ -14760,8 +14377,6 @@
   "@deviceTouchDevice": { "description": "Toggle for Android developer show touches setting." },
   "deviceRebootTitle": "Restart device?",
   "@deviceRebootTitle": { "description": "Confirmation title before rebooting Android device." },
-  "deviceRebootConfirm": "The device will restart immediately and the mirror session will disconnect.",
-  "@deviceRebootConfirm": { "description": "Confirmation body before rebooting Android device." },
   "deviceRebootAction": "Restart device",
   "@deviceRebootAction": { "description": "Action button to reboot Android device." },
   "deviceScreenOffTitle": "Device screen is off",
@@ -14899,8 +14514,6 @@
   "@hostRemoteDesktop": { "description": "Menu item or button to open a detached Remote Desktop viewer window for a connected remote Mac." },
   "keysDeskReleaseKeysLabel": "Release captured keys",
   "@keysDeskReleaseKeysLabel": { "description": "Shortcut label for releasing keyboard passthrough in the Remote Desktop window." },
-  "keysDeskReleaseKeysNote": "Releases system shortcut passthrough in the Remote Desktop window.",
-  "@keysDeskReleaseKeysNote": { "description": "Shortcut tooltip for releasing keyboard passthrough in the Remote Desktop window." },
   "deskViewerTitle": "{name} · Remote Desktop",
   "@deskViewerTitle": {
     "description": "Window title of a detached Remote Desktop viewer.",
@@ -14910,8 +14523,6 @@
   "@deskViewerConnecting": { "description": "Status shown while establishing a Remote Desktop stream." },
   "deskViewerBusyTitle": "Screen is currently in use",
   "@deskViewerBusyTitle": { "description": "Heading shown when another viewer already holds the remote desktop session." },
-  "deskViewerBusyBody": "Another viewer is currently controlling this Mac. Take over the session?",
-  "@deskViewerBusyBody": { "description": "Body text prompting user to take over an active remote desktop session." },
   "deskViewerTakeOver": "Take over",
   "@deskViewerTakeOver": { "description": "Button to force take over an active remote desktop session." },
   "deskViewerTakenOver": "Session was taken over by another viewer.",
@@ -14966,9 +14577,9 @@
   "@deskViewerAudioUnmute": { "description": "Toolbar button tooltip to unmute remote Mac system audio." },
   "deskViewerClipboardSync": "Clipboard Sync",
   "@deskViewerClipboardSync": { "description": "Toolbar button label for bidirectional clipboard synchronization." },
-  "deskViewerClipboardOnTooltip": "Bidirectional clipboard sync enabled (click to pause)",
+  "deskViewerClipboardOnTooltip": "Bidirectional clipboard sync enabled",
   "@deskViewerClipboardOnTooltip": { "description": "Tooltip when bidirectional clipboard sync is active." },
-  "deskViewerClipboardOffTooltip": "Bidirectional clipboard sync paused (click to resume)",
+  "deskViewerClipboardOffTooltip": "Bidirectional clipboard sync paused",
   "@deskViewerClipboardOffTooltip": { "description": "Tooltip when bidirectional clipboard sync is paused." },
   "deskViewerPassthroughNeedPerm": "Grant Accessibility permission to Posse on this Mac to enable system shortcut passthrough.",
   "@deskViewerPassthroughNeedPerm": { "description": "Inline notice when local macOS Accessibility permission is missing for keyboard passthrough." },
@@ -15039,7 +14650,7 @@
   "@deskViewerUnsupportedPlatform": { "description": "Error message when attempting to open Remote Desktop on a non-macOS host." },
   "deskViewerLoopTitle": "Reverse Remote Desktop Loop Detected",
   "@deskViewerLoopTitle": { "description": "Title when opening Remote Desktop would create a reverse screen-sharing loop." },
-  "deskViewerLoopBody": "This Mac and the target Mac are already screen-sharing in reverse. Continue only if you intentionally want a mirrored loopback view.",
+  "deskViewerLoopBody": "This Mac and the target Mac are already screen-sharing in reverse; continuing may cause an infinite mirrored view.",
   "@deskViewerLoopBody": { "description": "Explanation when a reverse remote desktop loop is detected." },
   "deskViewerLoopConfirm": "Continue Anyway",
   "@deskViewerLoopConfirm": { "description": "Button to confirm opening Remote Desktop despite a reverse loop warning." },
@@ -15100,8 +14711,6 @@
   "@hostUpgradeDirectNote": { "description": "Note in host overview when connected via Direct QUIC instead of SSH." },
   "directCardTitle": "Mac-to-Mac Direct (SSH-Free)",
   "@directCardTitle": { "description": "Title of the direct QUIC host-side pairing card in settings." },
-  "directCardNote": "Allow authorized Macs to connect directly over multi-stream mTLS QUIC without enabling Remote Login (SSH).",
-  "@directCardNote": { "description": "Description of Mac-to-Mac direct QUIC pairing in settings." },
   "directCardFingerprint": "This Mac Ed25519 Fingerprint",
   "@directCardFingerprint": { "description": "Heading for the local Mac 64-char Ed25519 fingerprint." },
   "directCardCopyFP": "Copy fingerprint",
@@ -15125,7 +14734,7 @@
   "@directCardStopAdvertise": { "description": "Button to stop an active on-demand mDNS broadcast." },
   "directCardPeersHeading": "Authorized Macs",
   "@directCardPeersHeading": { "description": "Section title for authorized direct QUIC Mac peers." },
-  "directCardPeerEmpty": "No authorized Macs yet. Add another Mac's 64-character fingerprint below.",
+  "directCardPeerEmpty": "No authorized Macs yet.",
   "@directCardPeerEmpty": { "description": "Empty state when no direct QUIC desktop peers are paired." },
   "directCardPeerFPPlaceholder": "Remote Mac 64-char Ed25519 fingerprint",
   "@directCardPeerFPPlaceholder": { "description": "Placeholder for adding a remote Mac Ed25519 fingerprint." },

@@ -56,7 +56,7 @@ func TestScheduleHome(t *testing.T) {
 	if a.sched.sel != "" || !a.sched.home {
 		t.Fatalf("overview reselected %q home %v", a.sched.sel, a.sched.home)
 	}
-	if _, ok := tt.Find("在左侧选一个定时任务，查看运行收件箱、跨次记忆，或手动试跑验证。"); !ok {
+	if _, ok := tt.Find("在左侧选一个定时任务"); !ok {
 		t.Fatal("schedule overview hint missing")
 	}
 

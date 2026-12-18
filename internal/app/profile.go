@@ -220,9 +220,6 @@ func (a *app) profileSettings() {
 						a.markDirty()
 					},
 				})
-				if p.preview != nil {
-					ui.Text(m.SettingsProfileCrop()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted))
-				}
 			})
 		})
 		curRef := p.avatarRef

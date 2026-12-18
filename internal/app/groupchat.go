@@ -694,11 +694,9 @@ func (a *app) botStandbyCard(m locales.Messages, r store.Bot, chats, groups []di
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(r.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.MinWidth(0))
-			sub := m.BotsSidebarClickToStart()
 			if totalChats > 0 {
-				sub = m.BotsSidebarChatCount(totalChats)
+				smallText(m.BotsSidebarChatCount(totalChats), p.faint, style.SingleLine(true), style.MinWidth(0))
 			}
-			smallText(sub, p.faint, style.SingleLine(true), style.MinWidth(0))
 		})
 	})
 

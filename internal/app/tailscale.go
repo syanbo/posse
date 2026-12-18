@@ -394,12 +394,12 @@ func (a *app) openTailscaleAuthURL(m locales.Messages, raw string) {
 }
 
 var tailscaleStates = map[tslink.State]struct{ label, note func(locales.Messages) string }{
-	tslink.StateStarting:         {locales.Messages.TailscaleStarting, locales.Messages.TailscaleStartingNote},
-	tslink.StateNeedsLogin:       {locales.Messages.TailscaleNeedsLogin, locales.Messages.TailscaleNeedsLoginNote},
+	tslink.StateStarting:         {locales.Messages.TailscaleStarting, nil},
+	tslink.StateNeedsLogin:       {locales.Messages.TailscaleNeedsLogin, nil},
 	tslink.StateNeedsMachineAuth: {locales.Messages.TailscaleNeedsApproval, locales.Messages.TailscaleNeedsApprovalNote},
 	tslink.StateRunning:          {locales.Messages.TailscaleRunning, locales.Messages.TailscaleRunningNote},
-	tslink.StateStopped:          {locales.Messages.TailscaleStopped, locales.Messages.TailscaleStoppedNote},
-	tslink.StateError:            {locales.Messages.TailscaleError, locales.Messages.TailscaleStoppedNote},
+	tslink.StateStopped:          {locales.Messages.TailscaleStopped, nil},
+	tslink.StateError:            {locales.Messages.TailscaleError, nil},
 }
 
 // mobileTailscaleCard 是「内置 Tailscale」卡片：一键开关内置节点、引导浏览器登录、展示 100.x IP 与高级设置。
@@ -434,7 +434,9 @@ func (a *app) mobileTailscaleCard() {
 			// 标题行 + 总开关
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				title := m.TailscaleTitle()
-				if (st.Enabled || st.State != tslink.StateDisabled) && known {
+				if st.State == tslink.StateDisabled && st.Enabled {
+					title = m.TailscaleTitleState(m.TailscaleStarting())
+				} else if (st.Enabled || st.State != tslink.StateDisabled) && known {
 					title = m.TailscaleTitleState(stateInfo.label(m))
 				}
 				cardTitle(title)
@@ -472,10 +474,9 @@ func (a *app) mobileTailscaleCard() {
 				ui.Text(m.TailscaleRunningNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 
 			case tslink.StateNeedsLogin:
-				ui.Text(m.TailscaleNeedsLoginNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					if st.AuthURL != "" {
-						pressable(accentButton(m.TailscaleOpenLogin())).Tooltip(m.TailscaleOpenLoginTip()).OnClick(func() {
+						pressable(accentButton(m.TailscaleOpenLogin())).OnClick(func() {
 							a.openTailscaleAuthURL(m, st.AuthURL)
 							a.markDirty()
 						})
@@ -489,25 +490,24 @@ func (a *app) mobileTailscaleCard() {
 					})
 				})
 
-			case tslink.StateStarting, tslink.StateNeedsMachineAuth:
+			case tslink.StateNeedsMachineAuth:
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(full(7)), s.Background(colors(t).honey))
 					ui.Text(stateInfo.note(m)).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Grow(1), s.Shrink(1))
 				})
 
+			case tslink.StateStarting:
+
 			case tslink.StateDisabled:
-				if st.Enabled {
-					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(full(7)), s.Background(colors(t).honey))
-						ui.Text(m.TailscaleStartingNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5), s.Grow(1), s.Shrink(1))
-					})
-				} else {
+				if !st.Enabled {
 					ui.Text(m.TailscaleNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 				}
 
 			default:
 				if known {
-					ui.Text(stateInfo.note(m)).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
+					if stateInfo.note != nil {
+						ui.Text(stateInfo.note(m)).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
+					}
 				} else {
 					ui.Text(m.TailscaleNote()).Style(s.FontSize(fsBody), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
 				}
@@ -589,17 +589,14 @@ func (a *app) tailscaleAdvancedSection() {
 			ui.Text(m.TailscaleAuthKeyNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
 		})
 
-		ui.Column().Style(s.Gap(4)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(m.TailscaleDisableBind()).Style(s.FontSize(fsBody), s.Grow(1), s.Shrink(1))
-				bindSig := ptrSignal(&ts.disableBind, nil)
-				ui.Switch(bindSig, m.TailscaleDisableBind()).Key("ts-disable-bind").Disabled(ts.busy).OnChange(func() {
-					ts.draftDirty = true
-					ts.draftSeq++
-					a.markDirty()
-				})
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(m.TailscaleDisableBind()).Style(s.FontSize(fsBody), s.Grow(1), s.Shrink(1))
+			bindSig := ptrSignal(&ts.disableBind, nil)
+			ui.Switch(bindSig, m.TailscaleDisableBind()).Key("ts-disable-bind").Disabled(ts.busy).OnChange(func() {
+				ts.draftDirty = true
+				ts.draftSeq++
+				a.markDirty()
 			})
-			ui.Text(m.TailscaleDisableBindNote()).Style(s.FontSize(fsSmall), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.45))
 		})
 
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -608,7 +605,7 @@ func (a *app) tailscaleAdvancedSection() {
 				a.markDirty()
 			})
 			ui.Spacer()
-			pressable(textButton(m.TailscaleReset())).Tooltip(m.TailscaleResetTip()).Disabled(ts.busy).OnClick(func() {
+			pressable(textButton(m.TailscaleReset())).Disabled(ts.busy).OnClick(func() {
 				a.resetTailscale(m)
 				a.markDirty()
 			})

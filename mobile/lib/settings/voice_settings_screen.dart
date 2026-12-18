@@ -318,19 +318,18 @@ class _VoiceSettingsScreenState extends State<VoiceSettingsScreen> {
                               : null,
                           onTap: () => _selectEngine(item),
                         ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-                        child: Text(
-                          engine.isNative
-                              ? l.voiceNativeNote
-                              : l.voiceCloudNote,
-                          style: TextStyle(
-                            fontSize: Fs.small,
-                            height: Lh.body,
-                            color: c.muted,
+                      if (!engine.isNative)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                          child: Text(
+                            l.voiceCloudNote,
+                            style: TextStyle(
+                              fontSize: Fs.small,
+                              height: Lh.body,
+                              color: c.muted,
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                   if (!engine.isNative) ...[

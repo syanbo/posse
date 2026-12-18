@@ -486,7 +486,7 @@ func TestBranchPopupAndCompare(t *testing.T) {
 	v := a.files[w.ID]
 	until(t, tt, "branches", func() bool { return v.git.branches.list != nil && tt.HasText("本地") })
 	settle(tt)
-	for _, want := range []string{"更新项目", "Push…", "新建分支…", "feat", "agent", "worktree · agent-wt", "远端 origin", "origin/main", "1 个传出提交（本地有、还没推送）"} {
+	for _, want := range []string{"更新项目", "Push…", "新建分支…", "feat", "agent", "worktree · agent-wt", "远端 origin", "origin/main", "1 个传出提交"} {
 		if !tt.HasText(want) {
 			t.Fatalf("popup lacks %q: %v", want, tt.Texts())
 		}
@@ -1109,7 +1109,7 @@ func TestConflictBanner(t *testing.T) {
 		t.Fatal(ours, theirs)
 	}
 	a.gitDo(locales.In("zh-Hans"), v.git, "解决冲突", func(ctx context.Context, root string) error { return gitx.TakeSide(ctx, root, "main.go", false) })
-	until(t, tt, "resolved", func() bool { return tt.HasText("正在合并，没有冲突了，可以继续。") })
+	until(t, tt, "resolved", func() bool { return tt.HasText("正在合并，已无冲突。") })
 	if err := tt.Click("继续"); err != nil {
 		t.Fatal(err)
 	}

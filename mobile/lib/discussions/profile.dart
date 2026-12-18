@@ -437,15 +437,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                       ),
                     ),
-                    if (picked != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Text(
-                          l.profileCrop,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: Fs.small, color: c.muted),
-                        ),
-                      ),
                     Padding(
                       padding: const EdgeInsets.only(bottom: 24),
                       child: Center(

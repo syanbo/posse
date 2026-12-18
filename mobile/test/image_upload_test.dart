@@ -246,7 +246,7 @@ void main() {
 
     final chat = askImageSource(context);
     await tester.pumpAndSettle();
-    expect(find.text('从相册选择照片或视频，可以多选'), findsOneWidget);
+    expect(find.text('从相册选择照片或视频'), findsOneWidget);
     expect(find.text('从剪贴板粘贴'), findsOneWidget);
     expect(find.text('拍照'), findsOneWidget);
     expect(find.text('从「文件」选择'), findsOneWidget);

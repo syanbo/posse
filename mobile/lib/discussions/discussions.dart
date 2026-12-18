@@ -436,9 +436,7 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
         ? l.discWaiting
         : body.isNotEmpty
         ? body
-        : desc.isNotEmpty
-        ? desc
-        : l.botStartChat;
+        : desc;
 
     return InkWell(
       onTap: () => openBotDirect(item),
@@ -516,24 +514,27 @@ class _DiscussionsScreenState extends State<DiscussionsScreen>
                   ),
               ],
             ),
-            if (!multi) ...[
+            if (!multi && (preview.isNotEmpty || unread)) ...[
               const SizedBox(height: 4),
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: Row(
                   children: [
-                    Expanded(
-                      child: Text(
-                        preview,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: Fs.small,
-                          height: Lh.body,
-                          color: questions ? c.honey : c.muted,
+                    if (preview.isNotEmpty)
+                      Expanded(
+                        child: Text(
+                          preview,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: Fs.small,
+                            height: Lh.body,
+                            color: questions ? c.honey : c.muted,
+                          ),
                         ),
-                      ),
-                    ),
+                      )
+                    else
+                      const Spacer(),
                     if (unread)
                       Padding(
                         padding: const EdgeInsets.only(left: 8),

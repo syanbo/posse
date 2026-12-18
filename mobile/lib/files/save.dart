@@ -342,11 +342,10 @@ Future<void> showSaveSheet(
     builder: (sheet) {
       final c = PosseColors.of(sheet);
       final bottom = MediaQuery.paddingOf(sheet).bottom;
-      Widget row(SaveTo to, String subtitle) => RowTile(
+      Widget row(SaveTo to) => RowTile(
         chevron: false,
         leading: ReiconView(saveIcon(to), size: Ic.button, color: c.accent),
         title: Text(saveLabel(sheet.l10n, to)),
-        subtitle: Text(subtitle),
         onTap: () => Navigator.of(sheet).pop(to),
       );
       return SingleChildScrollView(
@@ -354,13 +353,8 @@ Future<void> showSaveSheet(
         child: Section(
           inset: 48,
           children: [
-            switch (to) {
-              SaveTo.album => row(to, sheet.l10n.filesSaveToAlbumNote),
-              SaveTo.downloads => row(to, sheet.l10n.filesSaveToDownloadsNote),
-              SaveTo.share => row(to, sheet.l10n.filesShareNote),
-            },
-            if (to != SaveTo.share)
-              row(SaveTo.share, sheet.l10n.filesShareOtherNote),
+            row(to),
+            if (to != SaveTo.share) row(SaveTo.share),
           ],
         ),
       );
