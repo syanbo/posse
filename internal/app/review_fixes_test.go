@@ -18,6 +18,7 @@ import (
 	"posse/internal/agent"
 	"posse/internal/plugin"
 	"posse/internal/remote"
+	"posse/internal/store"
 )
 
 // TestReviewContextMenuLoopNoRowZeroHijack 验证循环行未显式设 key 的右键菜单在外层重建时绝不劫持到第 0 行，
@@ -254,6 +255,81 @@ func TestReviewRolesConfirmDangerSingleButton(t *testing.T) {
 	tt.Frame()
 	if !clicked {
 		t.Fatal("confirm button OnClick did not run")
+	}
+	if rw.confirming {
+		t.Fatal("expected rw.confirming to be cleared after confirm click")
+	}
+}
+
+// TestRolesWindowConfirmDismissesAfterDeleteAction 验证机器人窗口删除确认弹窗点击确认后立即关闭，
+// 不会被同帧 markDirty()/rolesSig 重建重新挂出。
+func TestRolesWindowConfirmDismissesAfterDeleteAction(t *testing.T) {
+	a := previewApp(t)
+	a.roles.list = []store.Bot{
+		{ID: "bot_1", Name: "小R"},
+		{ID: "bot_2", Name: "架构师"},
+	}
+	a.rolesWin.selectedBotID = "bot_2"
+
+	deleted := false
+	confirmTitle := "删除机器人「架构师」？"
+	a.rolesWindowConfirm(confirmTitle, "删除后无法恢复", "ConfirmDeleteBotUnique", true, false, func() {
+		deleted = true
+		a.roles.list = a.roles.list[:1]
+		a.markDirty()
+	})
+
+	tt := newTester(func() {
+		a.rolesWindowView()
+	}, 1000, 700)
+	tt.Frame()
+
+	hasText := func(want string) bool {
+		for _, txt := range tt.Texts() {
+			if txt == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !hasText(confirmTitle) {
+		t.Fatalf("expected confirm dialog title %q to be visible, got texts=%v", confirmTitle, tt.Texts())
+	}
+	if err := tt.Click("ConfirmDeleteBotUnique"); err != nil {
+		t.Fatalf("click confirm delete button: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	if !deleted {
+		t.Fatal("delete action did not execute")
+	}
+	if a.rolesWin.confirming {
+		t.Fatal("expected rolesWin.confirming to be false after delete")
+	}
+	if hasText(confirmTitle) {
+		t.Fatalf("expected confirm dialog title %q to disappear after delete, still present in %v", confirmTitle, tt.Texts())
+	}
+
+	// 再次打开确认弹窗并点击取消，确认也能正常关闭。
+	a.rolesWindowConfirm("删除机器人「小R」？", "删除后无法恢复", "ConfirmDeleteBotUnique", true, false, func() {
+		t.Error("cancel should not run confirmDo")
+	})
+	tt.Frame()
+	if !hasText("删除机器人「小R」？") {
+		t.Fatalf("expected second confirm dialog to appear, got texts=%v", tt.Texts())
+	}
+	if err := tt.Click(L().CommonCancel()); err != nil {
+		t.Fatalf("click cancel button: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if a.rolesWin.confirming {
+		t.Fatal("expected rolesWin.confirming to be false after cancel")
+	}
+	if hasText("删除机器人「小R」？") {
+		t.Fatalf("expected second confirm dialog to disappear after cancel, still present in %v", tt.Texts())
 	}
 }
 

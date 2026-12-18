@@ -661,53 +661,59 @@ func rolesMasterRow(key string, active bool, body func()) ui.Element {
 func (a *app) rolesConfirmDialog() {
 	owner := a.rolesOwner()
 	rw := &owner.rolesWin
-	if !rw.confirming {
-		return
-	}
-	closeConfirm := func() {
+	clearConfirm := func() {
 		rw.confirming = false
 		rw.confirmDo = nil
 		rw.confirmSecondaryDo = nil
-		owner.markDirty()
 	}
-	openSig := ui.NewSignal(true)
-	ui.Watch(openSig.Get, func(on, _ bool) {
-		if !on && rw.confirming {
-			closeConfirm()
-		}
-	})
+	openSig := owner.dialogOpenCondSig(func() bool {
+		owner.sigs.rolesSig().Get()
+		return rw.confirming
+	}, clearConfirm)
 	ui.Dialog(openSig, func(panel ui.Element) {
 		panel.Key("roles-confirm")
-		m := L()
-		ui.Column().Style(style.Width(sz(400)), style.Gap(12)).Children(func() {
-			titleText(rw.confirmTitle, fsTitle)
-			if rw.confirmBody != "" {
-				bodyText(rw.confirmBody, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
+		owner.reactiveOn((*appSignals).rolesSig, func() {
+			if !rw.confirming {
+				return
 			}
-			cancelLbl := ""
-			if !rw.confirmBlocked {
-				cancelLbl = m.CommonCancel()
-			}
-			runAction := func(do func()) {
-				openSig.Set(false)
-				if do != nil {
-					do()
+			m := L()
+			ui.Column().Style(style.Width(sz(400)), style.Gap(12)).Children(func() {
+				titleText(rw.confirmTitle, fsTitle)
+				if rw.confirmBody != "" {
+					bodyText(rw.confirmBody, style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5))
 				}
-				owner.markDirty()
-			}
-			dialogFooter(cancelLbl, func() { openSig.Set(false) }, func() {
-				if rw.confirmSecondaryVerb != "" && rw.confirmSecondaryDo != nil {
-					do := rw.confirmSecondaryDo
-					pressable(accentButton(rw.confirmSecondaryVerb)).OnClick(func() { runAction(do) })
+				cancelLbl := ""
+				if !rw.confirmBlocked {
+					cancelLbl = m.CommonCancel()
 				}
-				var okBtn ui.Element
-				if rw.confirmDanger && !rw.confirmBlocked {
-					okBtn = pillDangerButton(rw.confirmVerb)
-				} else {
-					okBtn = accentButton(rw.confirmVerb)
+				dismiss := func() {
+					clearConfirm()
+					openSig.Set(false)
+					owner.invalidateRolesWindow()
 				}
-				do := rw.confirmDo
-				pressable(okBtn).OnClick(func() { runAction(do) })
+				runAction := func(do func()) {
+					clearConfirm()
+					openSig.Set(false)
+					owner.invalidateRolesWindow()
+					if do != nil {
+						do()
+					}
+					owner.markDirty()
+				}
+				dialogFooter(cancelLbl, dismiss, func() {
+					if rw.confirmSecondaryVerb != "" && rw.confirmSecondaryDo != nil {
+						do := rw.confirmSecondaryDo
+						pressable(accentButton(rw.confirmSecondaryVerb)).OnClick(func() { runAction(do) })
+					}
+					var okBtn ui.Element
+					if rw.confirmDanger && !rw.confirmBlocked {
+						okBtn = pillDangerButton(rw.confirmVerb)
+					} else {
+						okBtn = accentButton(rw.confirmVerb)
+					}
+					do := rw.confirmDo
+					pressable(okBtn).OnClick(func() { runAction(do) })
+				})
 			})
 		})
 	})
@@ -886,9 +892,9 @@ func (a *app) rolesWindowView() {
 				})
 			})
 		})
-
-		owner.rolesConfirmDialog()
 	})
+	// 确认弹窗挂在顶层，由 dialogOpenCondSig 自响应显隐，避免 rolesSig 重建时把刚关闭的弹窗重新挂出。
+	owner.rolesConfirmDialog()
 	owner.rolesSysMenuView()
 }
 
