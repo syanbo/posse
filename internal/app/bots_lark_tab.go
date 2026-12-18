@@ -667,21 +667,23 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 				if l.owner != "" {
 					kvRow(m.LarkOwnerLabel(), func() { mutedText(l.owner, style.Font(monoFont), style.Shrink(1)) })
 				}
-				boundRole := owner.findGlobalRole(bot.TargetBotID)
-				kvRow(m.LarkBindRole(), func() {
-					if boundRole != nil {
-						btn := ui.Row().Key("rw-lark-jump-dm-role").Style(style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Background(p.fill), style.Align(style.Center)).Role(ui.RoleButton).Focusable()
-						btn.Children(func() {
-							owner.roleAvatar(*boundRole, smallIcon())
-							smallText(boundRole.Name, style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
-						})
-						btn.OnClick(func() { owner.openRolesWindowToRole(boundRole.ID) })
-					} else {
-						smallText(m.LarkRoleUnbound(), p.faint)
+				if !bot.IsUserMode() {
+					boundRole := owner.findGlobalRole(bot.TargetBotID)
+					kvRow(m.LarkBindRole(), func() {
+						if boundRole != nil {
+							btn := ui.Row().Key("rw-lark-jump-dm-role").Style(style.Padding(4, 8), style.Gap(6), style.Radius(rSmall), style.Background(p.fill), style.Align(style.Center)).Role(ui.RoleButton).Focusable()
+							btn.Children(func() {
+								owner.roleAvatar(*boundRole, smallIcon())
+								smallText(boundRole.Name, style.Palette.Accent, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+							})
+							btn.OnClick(func() { owner.openRolesWindowToRole(boundRole.ID) })
+						} else {
+							smallText(m.LarkRoleUnbound(), p.faint)
+						}
+					})
+					if wl := owner.larkWorkspaceLabel(m, bot.WorkspaceID); wl != "" {
+						kvRow(m.LarkFieldWorkspace(), func() { smallText(wl, style.Palette.Text, style.SingleLine(true)) })
 					}
-				})
-				if wl := owner.larkWorkspaceLabel(m, bot.WorkspaceID); wl != "" {
-					kvRow(m.LarkFieldWorkspace(), func() { smallText(wl, style.Palette.Text, style.SingleLine(true)) })
 				}
 			})
 

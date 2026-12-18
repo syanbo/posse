@@ -127,6 +127,9 @@ func TestLarkChatEditorGroupContext(t *testing.T) {
 	}
 
 	tt := newRolesPreviewTesterSize(a, true, rolesWindowWidth, 1080)
+	if tt.HasText("继承默认") {
+		t.Fatal("group persona editor should not render opaque inherit-default labels")
+	}
 	if !tt.HasText("群聊近期上下文") || !tt.HasText("全群免 @ 默认自动跳过拉取群聊近期上下文") {
 		t.Fatal("expected group context control and no-mention skip hint in group persona editor")
 	}
