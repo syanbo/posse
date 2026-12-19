@@ -1337,6 +1337,8 @@
   "settingsThemeDark": "深色",
   "settingsTabKeys": "快捷键",
   "settingsTerminalFont": "终端字体",
+  "settingsTerminalInlineImages": "终端内联图片",
+  "settingsTerminalInlineImagesNote": "通过 Kitty 图形协议在终端内显示图片与图表，对新建或重启后的会话完全生效。",
   "settingsTerminalTitle": "终端",
   "settingsTitle": "设置",
   "settingsUpdateDaemon": "更新常驻进程",

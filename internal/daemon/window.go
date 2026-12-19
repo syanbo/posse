@@ -5,7 +5,9 @@ import (
 	"sync"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/host"
+	"posse/internal/term"
 )
 
 // windowFresh 内没收到窗口的轮询就当窗口关了：窗口每秒调一次 daemon.status
@@ -118,5 +120,121 @@ func (d *Daemon) windowReportedClient(clientID string, c host.Colors) {
 	d.mu.Unlock()
 	for _, s := range terms {
 		s.SetColors(c)
+	}
+}
+
+type clientInlineImages struct {
+	on bool
+	at time.Time
+}
+
+// windowInlineImages 记录窗口随 daemon.status 报来的终端内联图片开关，防多桌面并发轮询抖动。
+type windowInlineImages struct {
+	mu       sync.Mutex
+	on       *bool
+	at       time.Time
+	byClient map[string]clientInlineImages
+}
+
+func (w *windowInlineImages) reportClient(clientID string, on bool) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	now := time.Now()
+	stale := now.Sub(w.at) > windowFresh
+	w.at = now
+	if stale {
+		w.byClient = nil
+	}
+	if clientID != "" {
+		if w.byClient == nil {
+			w.byClient = map[string]clientInlineImages{}
+		}
+		for id, entry := range w.byClient {
+			if id != clientID && now.Sub(entry.at) > windowFresh {
+				delete(w.byClient, id)
+			}
+		}
+		prev, seen := w.byClient[clientID]
+		w.byClient[clientID] = clientInlineImages{on: on, at: now}
+		if seen && prev.on == on && w.on != nil && !stale {
+			return false
+		}
+		if w.on != nil && *w.on == on && !stale {
+			return false
+		}
+		if !seen && w.on != nil && !stale && len(w.byClient) > 1 {
+			return false
+		}
+		v := on
+		w.on = &v
+		return true
+	}
+	if w.on != nil && *w.on == on && !stale {
+		return false
+	}
+	v := on
+	w.on = &v
+	return true
+}
+
+func (w *windowInlineImages) forgetClient(clientID string) {
+	if clientID == "" {
+		return
+	}
+	w.mu.Lock()
+	delete(w.byClient, clientID)
+	w.mu.Unlock()
+}
+
+func (d *Daemon) kittyImageLimit() uint64 {
+	if agent.InlineImages(d.cfg.Home) {
+		return term.DefaultKittyImageLimit
+	}
+	return 0
+}
+
+func (d *Daemon) kittyImageLimitPtr() *uint64 {
+	v := d.kittyImageLimit()
+	return &v
+}
+
+// desktopInlineImagesReported 处理控制态桌面端随 daemon.status 报来的内联图片开关：
+// 落盘到当前宿主机 $POSSE_HOME/agents.json（同时覆盖本机与远端 SSH/QUIC 主机），并立即刷新全部运行中终端限额。
+func (d *Daemon) desktopInlineImagesReported(ctx context.Context, on bool) {
+	c := &d.desktop
+	c.mu.Lock()
+	c.expireLocked()
+	p, desktop := ctx.Value(desktopCallContext{}).(desktopRequestContext)
+	if c.blocked || desktop && !d.desktopValidLocked(&p.identity) || !desktop && (c.owner != "" || len(c.concurrent) > 0) {
+		c.mu.Unlock()
+		return
+	}
+	clientID := ""
+	if desktop {
+		clientID = p.identity.ClientID
+	}
+	c.mu.Unlock()
+	d.inlineImagesReportedClient(clientID, on)
+}
+
+func (d *Daemon) inlineImagesReportedClient(clientID string, on bool) {
+	if !d.inlineImages.reportClient(clientID, on) {
+		return
+	}
+	if agent.InlineImages(d.cfg.Home) != on {
+		_ = agent.SetInlineImages(d.cfg.Home, on)
+	}
+	limit := uint64(0)
+	if on {
+		limit = term.DefaultKittyImageLimit
+	}
+	d.mu.Lock()
+	terms := make([]*session, 0, len(d.terms))
+	for _, s := range d.terms {
+		terms = append(terms, s)
+	}
+	d.mu.Unlock()
+	for _, s := range terms {
+		s.SetImageLimit(limit)
 	}
 }

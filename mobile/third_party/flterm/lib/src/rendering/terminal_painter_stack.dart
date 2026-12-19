@@ -6,6 +6,7 @@ import 'atlas/atlas.dart';
 import 'atlas/sprite_buffer.dart';
 import 'kitty_image_cache.dart';
 import 'kitty_placement_cache.dart';
+import 'kitty_placeholders.dart'; // Posse
 import 'paint_state.dart';
 import 'painters/background_painter.dart';
 import 'painters/cursor_painter.dart';
@@ -97,8 +98,16 @@ final class TerminalPainterStack {
     _kittyAboveTextPainter.paint(canvas);
   }
 
-  void sync(Terminal terminal, {required bool geometryDirty}) {
-    if (!_kittyPlacementCache.sync(terminal, geometryDirty: geometryDirty)) {
+  void sync(
+    Terminal terminal, {
+    required bool geometryDirty,
+    RowKittyPlaceholders? placeholders, // Posse
+  }) {
+    if (!_kittyPlacementCache.sync(
+      terminal,
+      geometryDirty: geometryDirty,
+      placeholders: placeholders,
+    )) {
       return;
     }
     _rebuildKittyLayers();

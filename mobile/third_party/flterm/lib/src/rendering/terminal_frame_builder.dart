@@ -11,6 +11,7 @@ import '../links/link_snapshot.dart';
 import 'atlas/atlas.dart';
 import 'atlas/sprite_buffer.dart';
 import 'cell_content_resolver.dart';
+import 'kitty_placeholders.dart'; // Posse
 import 'paint_state.dart';
 
 const _italicOverhangFontSizeFactor = 0.15;
@@ -256,10 +257,14 @@ class TerminalFrameBuilder {
     _sprites.configure(rows, cols);
     _dirtyRows.resize(rows);
     _rowBuilder.edges.resize(rows);
+    _rowBuilder.placeholders.resize(rows); // Posse
   }
 
   /// Posse: 每行最左、最右一格的底色，给格子外面的内边距接着画。
   RowEdgeColors get edges => _rowBuilder.edges;
+
+  /// Posse: 可见区域每一行的 Kitty Unicode Placeholder 占位格运行段。
+  RowKittyPlaceholders get placeholders => _rowBuilder.placeholders;
 
   /// Releases the owned libghostty iterators.
   void dispose() {
@@ -983,6 +988,7 @@ final class _RowBuildState {
   var backgroundExplicit = false;
   var hidden = false;
   var hasDecoration = false;
+  var baseStyle = const Style(); // Posse: 保留链接高亮覆写前的原始样式，供 U+10EEEE 读取 SGR 58 placementId
   var style = const Style();
 
   var bgRunStart = 0;
@@ -1015,6 +1021,7 @@ final class _RowBuildState {
     backgroundExplicit = false;
     hidden = false;
     hasDecoration = false;
+    baseStyle = const Style(); // Posse
     style = const Style();
     bgRunStart = 0;
     bgRunArgb = frame.defaultBackgroundArgb;
@@ -1073,6 +1080,7 @@ final class _StyleResolver {
       row.baseBackground = bg;
       row.baseBackgroundExplicit = explicitBg;
       row.backgroundInverse = style.inverse;
+      row.baseStyle = style; // Posse
       row.style = style;
       row.hidden = style.invisible || (!_state.blinkVisible && style.blink);
       row.hasDecoration =
@@ -1224,6 +1232,8 @@ final class _TerminalRowBuilder {
   RowSelectionRange? _rowSelection; // Posse: 当前重建行收紧后的选区范围
   var _useTrimmedSelection = false; // Posse
   final edges = RowEdgeColors();
+  final placeholders = RowKittyPlaceholders(); // Posse: 按行缓存 U+10EEEE 占位运行段
+  final _rowPlaceholders = <KittyPlaceholderRun>[]; // Posse
 
   _TerminalRowBuilder({
     required this._atlas,
@@ -1248,6 +1258,7 @@ final class _TerminalRowBuilder {
     _sprites.beginRow(rowIndex);
     _row.reset(rowIndex, _frame);
     edges.clearRow(rowIndex);
+    _rowPlaceholders.clear(); // Posse
     // Posse: 非矩形选区所在行按有效文字边界收紧视觉高亮。
     final vis = selectionVisual;
     if (vis != null && !vis.rectangle) {
@@ -1276,6 +1287,7 @@ final class _TerminalRowBuilder {
 
     _foreground.flush(_row);
     _finishBackgroundRun(_row);
+    placeholders.setRow(rowIndex, _rowPlaceholders); // Posse
     _sprites.endRow();
   }
 
@@ -1535,7 +1547,15 @@ final class _TerminalRowBuilder {
       edges.setInk(row.row);
     }
 
-    if (!row.hidden) {
+    // Posse: 拦截 Kitty Unicode Placeholder（U+10EEEE），按原始样式前景色/下划线色/变音符合批，跳过字形与装饰绘制。
+    if (cell.hasText && cell.codepoint == kittyPlaceholderCodepoint) {
+      _foreground.flush(row);
+      addKittyPlaceholderRun(
+        _rowPlaceholders,
+        row.col,
+        readKittyPlaceholder(row.baseStyle, cell.content),
+      );
+    } else if (!row.hidden) {
       final x = row.spriteX;
       _foreground.emit(cell, row, span: span);
       if (row.hasDecoration) {

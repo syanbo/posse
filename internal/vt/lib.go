@@ -35,6 +35,10 @@ var (
 	// posse 的快照序列化另外用到的（snapshot.go）
 	fnGridRefStyle, fnGridRefRow, fnRowDataGet uintptr
 
+	// Kitty 图形协议与 PNG 解码回调（images.go）
+	fnKittyGet, fnKittyImage, fnKittyImageGet, fnPlacementIteratorNew, fnPlacementIteratorFree,
+	fnPlacementNext, fnPlacementGet, fnPlacementRenderInfo, fnSysSet, fnAlloc uintptr
+
 	// Bound with registerFunc below: they take structs or floats.
 	fnTerminalGridRef, fnFormatterTerminalNew uintptr
 )
@@ -70,6 +74,16 @@ var symbols = []struct {
 	{"ghostty_formatter_terminal_new", &fnFormatterTerminalNew},
 	{"ghostty_formatter_format_alloc", &fnFormatterFormatAlloc},
 	{"ghostty_formatter_free", &fnFormatterFree},
+	{"ghostty_kitty_graphics_get", &fnKittyGet},
+	{"ghostty_kitty_graphics_image", &fnKittyImage},
+	{"ghostty_kitty_graphics_image_get", &fnKittyImageGet},
+	{"ghostty_kitty_graphics_placement_iterator_new", &fnPlacementIteratorNew},
+	{"ghostty_kitty_graphics_placement_iterator_free", &fnPlacementIteratorFree},
+	{"ghostty_kitty_graphics_placement_next", &fnPlacementNext},
+	{"ghostty_kitty_graphics_placement_get", &fnPlacementGet},
+	{"ghostty_kitty_graphics_placement_render_info", &fnPlacementRenderInfo},
+	{"ghostty_sys_set", &fnSysSet},
+	{"ghostty_alloc", &fnAlloc},
 }
 
 // Load loads the library at path. Only the first call loads one: later
@@ -101,6 +115,7 @@ func load(path string) error {
 	registerFunc(&terminalGridRef, fnTerminalGridRef)
 	registerFunc(&formatterTerminalNew, fnFormatterTerminalNew)
 	makeCallbacks()
+	decodePNG()
 	return nil
 }
 
@@ -156,6 +171,10 @@ func result(r uintptr) error {
 // ok reports whether a function returning GhosttyResult succeeded.
 func ok(r uintptr) bool { return int32(r) == 0 }
 
+// cbool reads a C bool returned in a register, whose upper bits are
+// undefined.
+func cbool(r uintptr) bool { return byte(r) != 0 }
+
 // mem converts an address the library gave into a pointer.
 func mem(p uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&p)) }
 
@@ -210,6 +229,11 @@ var enums = []struct {
 	typ, name string
 	value     int64
 }{
+	{"GhosttyTerminalData", "KITTY_GRAPHICS", dataKittyGraphics},
+	{"GhosttyKittyGraphicsPlacementData", "Z", placementZ},
+	{"GhosttyKittyGraphicsImageData", "GENERATION", imageGeneration},
+	{"GhosttyKittyImageFormat", "GRAY", int64(ImageGray)},
+	{"GhosttySysOption", "DECODE_PNG", sysDecodePNG},
 	{"GhosttyCellWide", "SPACER_HEAD", int64(SpacerHead)},
 	{"GhosttyStyleColorTag", "RGB", colorRGB},
 	// 快照的 sgr 直接把下划线样式值写成 SGR 4:n 的参数

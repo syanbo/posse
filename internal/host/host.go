@@ -49,6 +49,7 @@ type StartOptions struct {
 	Scrollback  int
 	CreatedAt   time.Time // 空是现在
 	Colors      *Colors   // 起始配色，nil 时按系统外观选
+	ImageLimit  *uint64   // Kitty 图形存储上限，nil 为默认开启，指向 0 为禁用
 	OnTitle     func(id, title string)
 	// OnTitleMeta 可选：在 OnTitle 之前同步回调，带上回调瞬间的前台进程组 ID，供调用方核对发出者。
 	OnTitleMeta func(id, title string, fg int)
@@ -116,6 +117,9 @@ type Terminal interface {
 	// Colors 是程序查到的默认配色（窗口终端在用的那套），SetColors 由窗口报来
 	Colors() Colors
 	SetColors(c Colors)
+	// ImageLimit 是当前 Kitty 图形存储上限（0 为禁用），SetImageLimit 在切换设置时实时生效
+	ImageLimit() uint64
+	SetImageLimit(limit uint64)
 
 	Lines() []string
 	ContainsText(sub string) bool
@@ -170,6 +174,7 @@ func termOptions(o StartOptions) term.Options {
 	opts := term.Options{
 		ID: o.ID, WorkspaceID: o.WorkspaceID, Dir: o.Dir, Command: o.Command, Env: o.Env,
 		Cols: o.Cols, Rows: o.Rows, Scrollback: o.Scrollback, CreatedAt: o.CreatedAt, Colors: o.Colors,
+		ImageLimit: o.ImageLimit,
 	}
 	if o.OnTitle != nil || o.OnTitleMeta != nil {
 		opts.OnTitle = func(t *term.Terminal, title string) {
@@ -247,6 +252,8 @@ func (l *local) ClearContext(ctx context.Context, redraw bool) error {
 }
 func (l *local) Colors() Colors               { return l.t.Colors() }
 func (l *local) SetColors(c Colors)           { l.t.SetColors(c) }
+func (l *local) ImageLimit() uint64           { return l.t.ImageLimit() }
+func (l *local) SetImageLimit(limit uint64)   { l.t.SetImageLimit(limit) }
 func (l *local) Lines() []string              { return l.t.Lines() }
 func (l *local) ContainsText(sub string) bool { return l.t.ContainsText(sub) }
 func (l *local) Screen() []string             { return l.t.Screen() }

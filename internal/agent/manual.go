@@ -187,34 +187,51 @@ func isPassthrough(cmd string, args []string) bool {
 }
 
 // ManualEnv 返回手动运行 cmd 时需要叠加注入的环境变量（key=value）；不需注入时返回 nil。
-// 目前用于 OpenCode 经 OPENCODE_CONFIG_CONTENT 无侵入加载 Posse 插件与路径说明，并与用户已有值合并。
+// 目前用于：
+// - opencode：经 OPENCODE_CONFIG_CONTENT 无侵入加载 Posse 插件与路径说明，并与用户已有值合并；
+// - agy：在开启终端内联图片且用户未显式设置 AGY_CLI_GRAPHICS 时注入 AGY_CLI_GRAPHICS=kitty。
 func (l Launcher) ManualEnv(cmd string, args, baseEnv []string) ([]string, error) {
-	if cmd != "opencode" || isPassthrough(cmd, args) {
+	if isPassthrough(cmd, args) {
 		return nil, nil
 	}
-	// 用户显式连远程/共享 --server 时不覆盖其服务配置
-	if hasFlag(args, []string{"--server"}) {
-		return nil, nil
-	}
-	hookDir, err := l.writeOpenCodeHooks()
-	if err != nil {
-		return nil, err
-	}
-	var instructions []string
-	if notesPath, err := l.writeOpenCodeNotes(); err == nil && notesPath != "" {
-		instructions = append(instructions, notesPath)
-	}
-	var existing string
-	for _, kv := range baseEnv {
-		if v, ok := strings.CutPrefix(kv, "OPENCODE_CONFIG_CONTENT="); ok {
-			existing = v
+	switch cmd {
+	case "agy":
+		if !InlineImages(l.Home) {
+			return nil, nil
 		}
+		for _, kv := range baseEnv {
+			if strings.HasPrefix(kv, "AGY_CLI_GRAPHICS=") {
+				return nil, nil
+			}
+		}
+		return []string{"AGY_CLI_GRAPHICS=kitty"}, nil
+	case "opencode":
+		// 用户显式连远程/共享 --server 时不覆盖其服务配置
+		if hasFlag(args, []string{"--server"}) {
+			return nil, nil
+		}
+		hookDir, err := l.writeOpenCodeHooks()
+		if err != nil {
+			return nil, err
+		}
+		var instructions []string
+		if notesPath, err := l.writeOpenCodeNotes(); err == nil && notesPath != "" {
+			instructions = append(instructions, notesPath)
+		}
+		var existing string
+		for _, kv := range baseEnv {
+			if v, ok := strings.CutPrefix(kv, "OPENCODE_CONFIG_CONTENT="); ok {
+				existing = v
+			}
+		}
+		merged, err := BuildOpenCodeConfigContent(existing, hookDir, "", instructions)
+		if err != nil || merged == "" {
+			return nil, err
+		}
+		return []string{"OPENCODE_CONFIG_CONTENT=" + merged}, nil
+	default:
+		return nil, nil
 	}
-	merged, err := BuildOpenCodeConfigContent(existing, hookDir, "", instructions)
-	if err != nil || merged == "" {
-		return nil, err
-	}
-	return []string{"OPENCODE_CONFIG_CONTENT=" + merged}, nil
 }
 
 // hasFlag 报告 args 里有 flags 中的某个选项（含 --x=v 的写法），-- 之后的不算。

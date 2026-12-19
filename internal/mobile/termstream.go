@@ -93,11 +93,13 @@ func (c *conn) terminalStream(ctx context.Context, id string, t host.Terminal, k
 	// colors 是程序按它配色的那套（窗口终端在用的），手机照它画终端；变了推一条 colors。
 	// 只给声明了 posse.termcolors.v1 的手机：旧版客户端不认这条消息
 	colors, withColors := t.Colors(), c.hasCapability(termColorsCap)
+	inlineImages := t.ImageLimit() > 0
 	for {
 		snap, sub := t.Watch()
 		cols, rows := t.Size()
+		inlineImages = t.ImageLimit() > 0
 		if kind == "scrollback" {
-			msg := map[string]any{"type": "subscribed", "streamId": sid, "cols": cols, "rows": rows, "displayMode": "auto"}
+			msg := map[string]any{"type": "subscribed", "streamId": sid, "cols": cols, "rows": rows, "displayMode": "auto", "inlineImages": inlineImages}
 			if withColors {
 				msg["colors"] = colors
 			}
@@ -125,7 +127,7 @@ func (c *conn) terminalStream(ctx context.Context, id string, t host.Terminal, k
 		if withColors {
 			watch = &colors
 		}
-		switch c.pump(ctx, id, sid, &seq, t, sub, cols, rows, watch) {
+		switch c.pump(ctx, id, sid, &seq, t, sub, cols, rows, watch, &inlineImages) {
 		case pumpStop:
 			sub.Close()
 			return
@@ -148,7 +150,7 @@ const (
 const termColorsCap = "posse.termcolors.v1"
 
 // pump 转发输出直到流被取消、程序结束，或需要重发快照（尺寸变化、接入者跟不上被断开）。
-func (c *conn) pump(ctx context.Context, id string, sid uint32, seq *uint64, t host.Terminal, sub host.Subscription, cols, rows int, colors *host.Colors) int {
+func (c *conn) pump(ctx context.Context, id string, sid uint32, seq *uint64, t host.Terminal, sub host.Subscription, cols, rows int, colors *host.Colors, inlineImages *bool) int {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	var carry []byte
@@ -163,6 +165,12 @@ func (c *conn) pump(ctx context.Context, id string, sid uint32, seq *uint64, t h
 			if now := t.Colors(); colors != nil && now != *colors {
 				*colors = now
 				if c.stream(id, map[string]any{"type": "colors", "colors": now}) != nil {
+					return pumpStop
+				}
+			}
+			if nowImg := t.ImageLimit() > 0; inlineImages != nil && nowImg != *inlineImages {
+				*inlineImages = nowImg
+				if c.stream(id, map[string]any{"type": "inlineImages", "inlineImages": nowImg}) != nil {
 					return pumpStop
 				}
 			}

@@ -59,6 +59,8 @@ type agentSettings struct {
 	ChatDir string `json:"chatDir,omitempty"`
 	// WorkerIdleMinutes 是群聊空闲 Worker 自动回收阈值（分钟）；nil 表示默认 30 分钟，0 表示关闭自动回收。
 	WorkerIdleMinutes *int `json:"workerIdleMinutes,omitempty"`
+	// InlineImages 控制终端内联图片（Kitty 图形协议）与 agy 图形注入；nil 表示默认开启，确保旧配置升级后不静默关闭。
+	InlineImages *bool `json:"inlineImages,omitempty"`
 }
 
 // DefaultWorkerIdleTTL 是群聊空闲 Worker 的默认回收阈值（30 分钟）。
@@ -200,6 +202,24 @@ func RestoreAll(home string) bool { return loadSettings(home).RestoreAll }
 func SetRestoreAll(home string, on bool) error {
 	s := loadSettings(home)
 	s.RestoreAll = on
+	return saveSettings(home, s)
+}
+
+// InlineImages 报告是否开启终端内联图片（Kitty 图形协议）；未配置时默认开启。
+func InlineImages(home string) bool {
+	if home == "" {
+		return true
+	}
+	if v := loadSettings(home).InlineImages; v != nil {
+		return *v
+	}
+	return true
+}
+
+// SetInlineImages 持久化终端内联图片开关到 $POSSE_HOME/agents.json。
+func SetInlineImages(home string, on bool) error {
+	s := loadSettings(home)
+	s.InlineImages = &on
 	return saveSettings(home, s)
 }
 

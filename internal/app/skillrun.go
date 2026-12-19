@@ -112,7 +112,7 @@ func (a *app) startSkillRun(m locales.Messages) {
 			}
 			light, dark := terminalThemes()
 			conn := q.client.Attach(t.ID)
-			term, err := terminal.New(terminal.Options{Conn: conn, Font: a.termFont(), Theme: light, DarkTheme: dark, NoWheelZoom: true})
+			term, err := terminal.New(terminal.Options{Conn: conn, Font: a.termFont(), Theme: light, DarkTheme: dark, NoWheelZoom: true, ImageLimit: a.termImageLimitOption()})
 			if err != nil {
 				// 没藏起来：命令照跑，留在标签栏里
 				conn.Close()

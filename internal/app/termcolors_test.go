@@ -44,3 +44,28 @@ func TestThemeSource(t *testing.T) {
 		t.Fatal("unknown value should follow the system")
 	}
 }
+
+func TestInlineImagesPreferenceAndStatusParams(t *testing.T) {
+	home := t.TempDir()
+	a := &app{home: home}
+	a.syncInlineImagesAtom()
+	if !a.inlineImagesOn() || a.termImageLimitOption() != 0 || a.termImageLimitBytes() != 320<<20 {
+		t.Fatalf("default inline images unexpected: on=%v opt=%d bytes=%d", a.inlineImagesOn(), a.termImageLimitOption(), a.termImageLimitBytes())
+	}
+	if p, _ := a.statusParams().(map[string]any); p["inlineImages"] != true {
+		t.Fatalf("statusParams = %v, want inlineImages=true", p)
+	}
+
+	a.setInlineImages(false)
+	if a.inlineImagesOn() || a.termImageLimitOption() != -1 || a.termImageLimitBytes() != 0 {
+		t.Fatalf("disabled inline images unexpected: on=%v opt=%d bytes=%d", a.inlineImagesOn(), a.termImageLimitOption(), a.termImageLimitBytes())
+	}
+	if p, _ := a.statusParams().(map[string]any); p["inlineImages"] != false {
+		t.Fatalf("statusParams after off = %v, want inlineImages=false", p)
+	}
+	var dst uiState
+	copyWindowPreferences(&dst, a.state)
+	if !dst.TermInlineImagesOff {
+		t.Fatal("copyWindowPreferences did not propagate TermInlineImagesOff")
+	}
+}

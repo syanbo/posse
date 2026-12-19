@@ -39,6 +39,7 @@ func newHostApp(c *client.Client, home string) *app {
 		a.permission, a.disabled, a.agentOrder = agent.PermissionMode(c.Home), agent.Disabled(c.Home), agent.Order(c.Home)
 		a.restoreAll, a.chatDir = agent.RestoreAll(c.Home), agent.ChatDir(c.Home)
 	}
+	a.syncInlineImagesAtom()
 	return a
 }
 
@@ -265,6 +266,7 @@ func (v *hostViews) copyPreferences(a *app) {
 	a.keysVer++
 	a.applyTermFont()
 	a.applyCopyOnSelect()
+	a.applyInlineImages()
 }
 
 func (v *hostViews) dirtyDocs() []*fileDoc {
@@ -309,7 +311,7 @@ func copyWindowPreferences(dst *uiState, src uiState) {
 	dst.EditorWeight, dst.EditorBoldWeight, dst.EditorLineHeight, dst.EditorSmooth = src.EditorWeight, src.EditorBoldWeight, src.EditorLineHeight, src.EditorSmooth
 	dst.UIFontSize, dst.UIWeight, dst.UIBoldWeight, dst.UISmooth, dst.IconSize = src.UIFontSize, src.UIWeight, src.UIBoldWeight, src.UISmooth, src.IconSize
 	dst.ProjectMetaHidden, dst.WorkspaceMetaHidden, dst.FilesPanelShared = src.ProjectMetaHidden, src.WorkspaceMetaHidden, src.FilesPanelShared
-	dst.TermCopyOnSelect, dst.LinkClickOpens, dst.LinkSwapSystem = src.TermCopyOnSelect, src.LinkClickOpens, src.LinkSwapSystem
+	dst.TermCopyOnSelect, dst.TermInlineImagesOff, dst.LinkClickOpens, dst.LinkSwapSystem = src.TermCopyOnSelect, src.TermInlineImagesOff, src.LinkClickOpens, src.LinkSwapSystem
 	dst.NotifyOff, dst.BadgeOff, dst.CloseNoConfirm = src.NotifyOff, src.BadgeOff, src.CloseNoConfirm
 	dst.DoubleShift, dst.SessionButtonsHidden = src.DoubleShift, src.SessionButtonsHidden
 	dst.UsageRemaining, dst.UsageCompact, dst.ImageCheckerOff, dst.UsageSkillsOnly, dst.UsageWebOnly = src.UsageRemaining, src.UsageCompact, src.ImageCheckerOff, src.UsageSkillsOnly, src.UsageWebOnly

@@ -29,6 +29,9 @@ import (
 
 const DefaultScrollback = 4 << 20
 
+// 常驻进程单终端 Kitty 图形存储上限，兼顾内联图片与多终端 phys_footprint
+const DefaultKittyImageLimit = 32 << 20
+
 // 终端空闲这么久之后压缩回滚区
 const compressAfter = 5 * time.Second
 
@@ -50,6 +53,8 @@ type Options struct {
 	OnProgramStatus func(t *Terminal, st ProgramStatus)
 	// Colors 是起始的默认配色，nil 时按系统外观选
 	Colors *Colors
+	// ImageLimit 是 Kitty 图形存储字节上限；nil 表示 DefaultKittyImageLimit，指针指向 0 表示禁用内联图片。
+	ImageLimit *uint64
 }
 
 // AgentState 来自 agent 的 hooks 上报。
@@ -124,6 +129,8 @@ type Terminal struct {
 	answer atomic.Bool
 	// colors 是内核应答的默认配色：建终端时按系统外观选，窗口接入后换成窗口终端在用的（见 colors.go）
 	colors atomic.Pointer[Colors]
+	// imageLimit 是当前 Kitty 图形存储字节上限（0 为禁用）；Start、pullBack 与 Adopt 重建内核时统一读取。
+	imageLimit atomic.Uint64
 
 	exited   chan struct{}
 	exitCode atomic.Int64
@@ -297,6 +304,11 @@ func newTerminal(o Options) *Terminal {
 		t.colors.Store(&c)
 	}
 	t.answer.Store(true)
+	if o.ImageLimit != nil {
+		t.imageLimit.Store(*o.ImageLimit)
+	} else {
+		t.imageLimit.Store(DefaultKittyImageLimit)
+	}
 	t.lastOutput.Store(time.Now().UnixNano())
 	return t
 }
@@ -342,7 +354,23 @@ func (t *Terminal) newEmu(cols, rows, scrollback int) (*vt.Terminal, error) {
 	// 字素簇占其宽度的格数，与界面里的 MyGo 终端一致
 	emu.SetModeDefault(vt.ModeGraphemes, true)
 	emu.SetScrollback(scrollback)
+	emu.SetImageLimit(t.imageLimit.Load())
+	// 初始化单格像素尺寸，使启动阶段（窗口尚未 Resize 前）的 Kitty 放置与 CSI 14t/16t 尺寸计算一致
+	_ = emu.Resize(cols, rows, 8, 16)
 	return emu, nil
+}
+
+// ImageLimit 返回当前终端内核的 Kitty 图形存储上限（0 表示禁用）。
+func (t *Terminal) ImageLimit() uint64 { return t.imageLimit.Load() }
+
+// SetImageLimit 动态调整终端内核的 Kitty 图形存储上限；设为 0 时同时释放已存图片并拒绝后续 a=q 探测。
+func (t *Terminal) SetImageLimit(limit uint64) {
+	t.smu.Lock()
+	defer t.smu.Unlock()
+	t.imageLimit.Store(limit)
+	if t.emu != nil {
+		t.emu.SetImageLimit(limit)
+	}
 }
 
 // run 起读协程和应答写入协程。
@@ -452,15 +480,16 @@ func (t *Terminal) broadcast(data []byte) {
 			default:
 			}
 		}
-		// 跟不上的接入者直接断开，重新接入会拿到完整快照
+		// 跟不上的接入者直接断开，标记 kicked 让接入方立即重连取完整快照（避免空等退出宽限）
+		s.kicked.Store(true)
 		delete(t.subs, s)
 		close(s.C)
 	}
 	t.updateAnswer()
 }
 
-// clearSeq 清掉屏幕和回滚区，光标回到左上角。
-var clearSeq = []byte("\x1b[H\x1b[2J\x1b[3J")
+// clearSeq 清掉屏幕、回滚区与 Kitty 图形放置，光标回到左上角。
+var clearSeq = []byte("\x1b[H\x1b[2J\x1b[3J\x1b_Ga=d,d=A,q=2\x1b\\")
 
 // Clear 清屏并清空回滚区（界面的 ⌘K）：终端内核和各接入者都当作程序输出了一段清屏，
 // 之后接入拿到的快照也是空的。redraw 时再给程序发 Ctrl+L，让 shell 重画提示符、TUI 重画界面；
@@ -477,6 +506,11 @@ func (t *Terminal) ClearContext(ctx context.Context, redraw bool) error {
 	t.smu.Lock()
 	if t.emu != nil {
 		t.emu.Write(clearSeq)
+		// 彻底释放残留的 Kitty 图片存储（含 U=1 虚拟放置），随后恢复当前配额
+		if limit := t.imageLimit.Load(); limit > 0 {
+			t.emu.SetImageLimit(0)
+			t.emu.SetImageLimit(limit)
+		}
 	}
 	t.broadcast(clearSeq)
 	t.smu.Unlock()
@@ -1535,14 +1569,20 @@ func (t *Terminal) inputQueued() int {
 	return n
 }
 
-// isNonTypingInput 报告整段输入是否只含非键入控制报告（鼠标报告、窗口焦点报告 ESC[I / ESC[O），
-// 这类流量不应刷新 lastInput，以免影响任务提醒的安静窗口或误判为新一轮用户输入。
+var kittyGraphicsReplyRe = regexp.MustCompile(`^\x1b_G[^\x1b]*\x1b\\`)
+
+// isNonTypingInput 报告整段输入是否只含非键入控制报告（鼠标报告、窗口焦点报告 ESC[I / ESC[O、
+// Kitty 图形协议应答 ESC_G...ESC\），这类流量不应刷新 lastInput，以免影响任务提醒的安静窗口或误判为新一轮用户输入。
 func isNonTypingInput(data []byte) bool {
 	if len(data) == 0 {
 		return true
 	}
 	for len(data) > 0 {
 		if m := sgrReport.Find(data); m != nil {
+			data = data[len(m):]
+			continue
+		}
+		if m := kittyGraphicsReplyRe.Find(data); m != nil {
 			data = data[len(m):]
 			continue
 		}

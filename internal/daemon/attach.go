@@ -287,7 +287,7 @@ func (d *Daemon) terminalAttach(ctx context.Context, raw json.RawMessage, conn n
 	}
 }
 
-var terminalControlOrQueryTokenRe = regexp.MustCompile(`^(?:\x1b\[(?:<\d+;\d+;\d+[Mm]|[IO]|[\?>][\d;]*c|\??\d+;\d+R|\?(?:997;[12]|0)n|0n|\??\d+;\d+\$y|\?\d+u|[468];\d+;\d+t)|\x1b\](?:4;\d+|10|11|12);[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP(?:>\||[01][\+\$]r)[^\x1b]*\x1b\\)`)
+var terminalControlOrQueryTokenRe = regexp.MustCompile(`^(?:\x1b\[(?:<\d+;\d+;\d+[Mm]|[IO]|[\?>][\d;]*c|\??\d+;\d+R|\?(?:997;[12]|0)n|0n|\??\d+;\d+\$y|\?\d+u|[468];\d+;\d+t)|\x1b\](?:4;\d+|10|11|12);[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP(?:>\||[01][\+\$]r)[^\x1b]*\x1b\\|\x1b_G[^\x1b]*\x1b\\)`)
 
 // isTerminalQueryReply 报告整段终端输入是否仅由终端查询应答（DA/CPR/DSR/深浅色 997/DECRPM/XTGETTCAP/DECRQSS/OSC 颜色等）
 // 或同帧混入的鼠标、焦点控制报告组成，不含任何真实用户键入。

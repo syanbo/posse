@@ -309,6 +309,29 @@ void main() {
     await tester.pump();
     expect(find.byType(PosseLoader), findsNothing);
 
+    // >256 KiB 的含图大快照在首帧前遇到实时输出时不应触发清空丢弃（F-3 回归）
+    final largeSnap = 'X' * (300 * 1024);
+    rpc.pushSnapshot(rpc.latestSid, cols: 150, rows: 48, text: largeSnap);
+    rpc.pushOutput(rpc.latestSid, '\r\nafter-large');
+    await tester.pump();
+    await tester.pump();
+    final tv = tester.widget<TerminalView>(find.byType(TerminalView));
+    expect(tv.controller.config.kittyImageStorageLimit, greaterThan(0));
+
+    // inlineImages 推送帧可动态关闭与恢复 flterm 的 Kitty 图片存储上限（方案 B）
+    rpc._streams[rpc.latestSid]!.add({
+      'type': 'inlineImages',
+      'inlineImages': false,
+    });
+    await tester.pump();
+    expect(tv.controller.config.kittyImageStorageLimit, 0);
+    rpc._streams[rpc.latestSid]!.add({
+      'type': 'inlineImages',
+      'inlineImages': true,
+    });
+    await tester.pump();
+    expect(tv.controller.config.kittyImageStorageLimit, greaterThan(0));
+
     // 切后台后再收到不同尺寸快照不会抛错或卡死，回前台后重新订阅取新快照
     final beforeBgSubs = rpc.subscriptions.length;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);

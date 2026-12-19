@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"posse/internal/agent"
 	"posse/locales"
 )
 
@@ -116,6 +117,49 @@ func (a *app) setCopyOnSelect(on bool) {
 	a.state.TermCopyOnSelect = on
 	a.applyCopyOnSelect()
 	a.saveState()
+}
+
+func (a *app) inlineImagesOn() bool { return !a.state.TermInlineImagesOff }
+
+func (a *app) syncInlineImagesAtom() {
+	if a.state.TermInlineImagesOff {
+		a.inlineImages.Store(1)
+	} else {
+		a.inlineImages.Store(2)
+	}
+}
+
+func (a *app) termImageLimitOption() int64 {
+	if a.state.TermInlineImagesOff {
+		return -1
+	}
+	return 0 // MyGo 默认 320 MiB
+}
+
+func (a *app) termImageLimitBytes() uint64 {
+	if a.state.TermInlineImagesOff {
+		return 0
+	}
+	return 320 << 20
+}
+
+func (a *app) applyInlineImages() {
+	a.syncInlineImagesAtom()
+	limit := a.termImageLimitBytes()
+	a.eachPane(func(v *termView) { v.term.SetImageLimit(limit) })
+	if a.skillRun.term != nil {
+		a.skillRun.term.SetImageLimit(limit)
+	}
+}
+
+func (a *app) setInlineImages(on bool) {
+	a.state.TermInlineImagesOff = !on
+	if (a.c == nil || !a.c.Remote) && a.home != "" {
+		_ = agent.SetInlineImages(a.home, on)
+	}
+	a.applyInlineImages()
+	a.saveState()
+	a.wakePoll()
 }
 
 func (a *app) setEditorStyle(f func(s *uiState)) {

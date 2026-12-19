@@ -651,7 +651,8 @@ type Daemon struct {
 	terms   map[string]*session
 	pending map[string]*pendingResume // 正在校验启动回执的休眠恢复候选会话，仅供 hook 路由，未提交前不对外发布
 	// window 是窗口报来的终端配色，新终端按它起（见 windowColors）
-	window windowColors
+	window       windowColors
+	inlineImages windowInlineImages
 
 	tmu      sync.Mutex
 	waiting  map[string]int // 正阻塞在 task wait 里的派发方终端（同一终端可能同时有几次）
@@ -1467,14 +1468,18 @@ type statusResult struct {
 }
 
 func (d *Daemon) status(ctx context.Context, raw json.RawMessage) (any, error) {
-	// 窗口的轮询带着它的终端配色（见 windowColors）；CLI 不带
+	// 窗口的轮询带着它的终端配色（见 windowColors）与终端内联图片开关；CLI 不带
 	var p struct {
-		Colors  *host.Colors `json:"colors"`
-		History bool         `json:"history"`
+		Colors       *host.Colors `json:"colors"`
+		InlineImages *bool        `json:"inlineImages"`
+		History      bool         `json:"history"`
 	}
 	if rpc.Decode(raw, &p) == nil {
 		if p.Colors != nil {
 			d.desktopWindowReported(ctx, *p.Colors)
+		}
+		if p.InlineImages != nil {
+			d.desktopInlineImagesReported(ctx, *p.InlineImages)
 		}
 		// 历史页开着才监视会话目录。旧窗口不带这个字段，索引仍按查询时的 15 秒。
 		if p.History {

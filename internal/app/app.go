@@ -254,7 +254,8 @@ type app struct {
 	pollWake       chan struct{} // 切回本机或热交接后立刻唤醒轮询，不等下一个 1 秒周期
 	refreshQueued  atomic.Bool   // selectSchedule 排的那次轮询还没开始
 	// shade 是窗口上一帧的深浅：0 还没画过，1 浅色，2 深色；轮询报给常驻进程（statusParams）
-	shade atomic.Int32
+	shade        atomic.Int32
+	inlineImages atomic.Int32 // 0=未初始化，1=关闭，2=开启；供轮询线程无锁随 daemon.status 上报
 	// panes 是主区域每格接入的终端（下标同 cols，选中的不是终端的格为 nil）；pane 是焦点所在的格
 	panes [maxColumns]*termView
 	pane  int
@@ -777,6 +778,12 @@ func (a *app) statusParams() any {
 		p["colors"] = windowColors(false)
 	case 2:
 		p["colors"] = windowColors(true)
+	}
+	switch a.inlineImages.Load() {
+	case 1:
+		p["inlineImages"] = false
+	case 2:
+		p["inlineImages"] = true
 	}
 	if len(p) == 0 {
 		return nil
@@ -1978,6 +1985,7 @@ func (a *app) attachView(id string) *termView {
 		DarkTheme: dark,
 		// 回滚区与常驻进程一致，接入时的快照不会超出
 		Scrollback: 4 << 20,
+		ImageLimit: a.termImageLimitOption(),
 		// 按着 ⌘ 滑触控板（⌘ 点链接、⌘ 选区时常碰到）不缩放字号，照常滚动；⌘=、⌘- 仍可调
 		NoWheelZoom:  true,
 		CopyOnSelect: a.copyOnSelect(),

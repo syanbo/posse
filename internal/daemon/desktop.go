@@ -301,6 +301,7 @@ func (d *Daemon) desktopRelease(_ context.Context, raw json.RawMessage) (any, er
 	}
 	c.mu.Unlock()
 	d.window.forgetClient(id.ClientID)
+	d.inlineImages.forgetClient(id.ClientID)
 	return st, nil
 }
 

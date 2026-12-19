@@ -244,6 +244,16 @@ func (t *Terminal) BracketedPaste() bool {
 	return t.term != nil && t.term.Mode(vt.ModeBracketedPaste)
 }
 
+// Posse：SetImageLimit 运行时更新 Kitty 图形存储字节上限（0 表示禁用并清空已存图片），同时触发重绘。
+func (t *Terminal) SetImageLimit(bytes uint64) {
+	t.mu.Lock()
+	if t.term != nil {
+		t.term.SetImageLimit(bytes)
+	}
+	t.mu.Unlock()
+	t.redraw()
+}
+
 // imageTagPattern is an agent's placeholder for an image pasted into its
 // prompt, as Claude Code's "[Image #1]": plain text until the prompt is
 // sent, which Options.LinkUsable and LinkClick turn into the image's file.

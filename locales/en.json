@@ -7174,6 +7174,14 @@
   "@settingsTerminalFont": {
     "description": "Label of the terminal's font picker."
   },
+  "settingsTerminalInlineImages": "Inline images",
+  "@settingsTerminalInlineImages": {
+    "description": "Switch in the Terminal Selection & Links card enabling Kitty graphics inline images."
+  },
+  "settingsTerminalInlineImagesNote": "Show images and diagrams via Kitty graphics. Takes full effect for new or restarted sessions.",
+  "@settingsTerminalInlineImagesNote": {
+    "description": "Note under the Inline images switch in Terminal settings."
+  },
   "settingsTerminalTitle": "Terminal",
   "@settingsTerminalTitle": {
     "description": "Title of the Terminal card."

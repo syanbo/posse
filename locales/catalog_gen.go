@@ -22213,6 +22213,40 @@ func (msgs Messages) SettingsTerminalFont() string {
 	return Catalog.Format(msgs.locale, "settingsTerminalFont", nil)
 }
 
+// SettingsTerminalInlineImages says "Inline images"
+// in the language the app shows.
+//
+// Switch in the Terminal Selection & Links card enabling Kitty graphics
+// inline images.
+func SettingsTerminalInlineImages() string {
+	return Catalog.Say("settingsTerminalInlineImages", nil)
+}
+
+// SettingsTerminalInlineImages says "Inline images"
+// in the language of msgs.
+//
+// Switch in the Terminal Selection & Links card enabling Kitty graphics
+// inline images.
+func (msgs Messages) SettingsTerminalInlineImages() string {
+	return Catalog.Format(msgs.locale, "settingsTerminalInlineImages", nil)
+}
+
+// SettingsTerminalInlineImagesNote says "Show images and diagrams via Kitty graphics. Takes full effect for new or restarted sessions."
+// in the language the app shows.
+//
+// Note under the Inline images switch in Terminal settings.
+func SettingsTerminalInlineImagesNote() string {
+	return Catalog.Say("settingsTerminalInlineImagesNote", nil)
+}
+
+// SettingsTerminalInlineImagesNote says "Show images and diagrams via Kitty graphics. Takes full effect for new or restarted sessions."
+// in the language of msgs.
+//
+// Note under the Inline images switch in Terminal settings.
+func (msgs Messages) SettingsTerminalInlineImagesNote() string {
+	return Catalog.Format(msgs.locale, "settingsTerminalInlineImagesNote", nil)
+}
+
 // SettingsTerminalTitle says "Terminal"
 // in the language the app shows.
 //

@@ -211,6 +211,8 @@ func (a *app) terminalInteractionGrouped() {
 	settingsSection(m.SettingsTerminalInteractionTitle(), "", nil, func() {
 		a.settingsSwitchRow("termCopyOnSelect", m.SettingsCopyOnSelect(), "", a.state.TermCopyOnSelect, a.setCopyOnSelect)
 		settingsDivider()
+		a.settingsSwitchRow("termInlineImages", m.SettingsTerminalInlineImages(), m.SettingsTerminalInlineImagesNote(), a.inlineImagesOn(), a.setInlineImages)
+		settingsDivider()
 		a.settingsSwitchRow("linkClickOpens", m.SettingsLinkClickOpens(), m.SettingsLinkClickNote(), a.state.LinkClickOpens, func(on bool) {
 			a.state.LinkClickOpens = on
 			a.saveState()

@@ -352,7 +352,7 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 		}
 		parts = append(parts, workerTrust(m)...)
 	case "antigravity":
-		parts = []string{"agy"}
+		parts = l.antigravityCommandPrefix()
 	case "opencode":
 		sessionID = newOpenCodeSessionID()
 		var err error
@@ -384,6 +384,16 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 	}
 	cmd := strings.Join(parts, " ")
 	return Launch{Argv: ShellArgv(cmd), Command: cmd, SessionID: sessionID}, nil
+}
+
+// antigravityCommandPrefix 返回启动 agy 时的命令前缀。
+// 终端内联图片开启时使用命令级 POSIX 展开（无冒号 -），仅在用户未显式定义 AGY_CLI_GRAPHICS 时设为 kitty，
+// 且退出跌落到交互式 shell 后不污染后续环境。
+func (l Launcher) antigravityCommandPrefix() []string {
+	if InlineImages(l.Home) {
+		return []string{`AGY_CLI_GRAPHICS="${AGY_CLI_GRAPHICS-kitty}"`, "agy"}
+	}
+	return []string{"agy"}
 }
 
 // Resume 生成继续某个历史会话的启动命令，hooks 的注入方式与 Launch 相同。
@@ -433,7 +443,7 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 		parts = append(parts, workerTrust(m)...)
 		parts = append(parts, margs...)
 	case "antigravity":
-		parts = []string{"agy", "--conversation", Quote(sessionID)}
+		parts = append(l.antigravityCommandPrefix(), "--conversation", Quote(sessionID))
 		parts = append(parts, margs...)
 	case "opencode":
 		var err error

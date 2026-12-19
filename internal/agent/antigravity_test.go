@@ -15,12 +15,13 @@ func TestAntigravityLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := launch.Argv[len(launch.Argv)-1]
-	if !strings.HasPrefix(cmd, "agy --model 'model name' --effort 'high' --dangerously-skip-permissions") ||
+	wantPrefix := `AGY_CLI_GRAPHICS="${AGY_CLI_GRAPHICS-kitty}" agy --model 'model name' --effort 'high' --dangerously-skip-permissions`
+	if !strings.HasPrefix(cmd, wantPrefix) ||
 		!strings.Contains(cmd, " -i "+Quote("do 'this'\nnext")) {
 		t.Fatal(cmd)
 	}
 	resume, err := l.Resume("antigravity", "11111111-1111-4111-8111-111111111111", "/a b")
-	if err != nil || !strings.Contains(strings.Join(resume.Argv, " "), "cd '/a b' && agy --conversation '") {
+	if err != nil || !strings.Contains(strings.Join(resume.Argv, " "), `cd '/a b' && AGY_CLI_GRAPHICS="${AGY_CLI_GRAPHICS-kitty}" agy --conversation '`) {
 		t.Fatal(resume, err)
 	}
 	hookDir := AntigravityHookDir(l.Home)
@@ -47,6 +48,53 @@ func TestAntigravityLaunch(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(l.Home, "bin", "agy"))
 	if !strings.Contains(string(b), "agent exec agy --") {
 		t.Fatal(string(b))
+	}
+}
+
+func TestAntigravityInlineImagesToggleAndManualEnv(t *testing.T) {
+	home := t.TempDir()
+	l := Launcher{Exe: "/bin/posse", Home: home}
+
+	if !InlineImages(home) {
+		t.Fatal("InlineImages should default to true")
+	}
+	// 默认开启：ManualEnv 对交互启动注入 AGY_CLI_GRAPHICS=kitty，跳过 passthrough，保留用户显式设置（含空串）
+	if got, err := l.ManualEnv("agy", nil, []string{"PATH=/usr/bin"}); err != nil || !slices.Equal(got, []string{"AGY_CLI_GRAPHICS=kitty"}) {
+		t.Fatalf("ManualEnv(agy) = %q, %v", got, err)
+	}
+	if got, err := l.ManualEnv("agy", []string{"--version"}, nil); err != nil || got != nil {
+		t.Fatalf("ManualEnv(agy --version) = %q, %v, want nil", got, err)
+	}
+	if got, err := l.ManualEnv("agy", nil, []string{"AGY_CLI_GRAPHICS=off"}); err != nil || got != nil {
+		t.Fatalf("ManualEnv(agy with user off) = %q, %v, want nil", got, err)
+	}
+	if got, err := l.ManualEnv("agy", nil, []string{"AGY_CLI_GRAPHICS="}); err != nil || got != nil {
+		t.Fatalf("ManualEnv(agy with user empty) = %q, %v, want nil", got, err)
+	}
+
+	// 关闭开关：Launch、Resume 与 ManualEnv 均不再注入 AGY_CLI_GRAPHICS
+	if err := SetInlineImages(home, false); err != nil {
+		t.Fatal(err)
+	}
+	if InlineImages(home) {
+		t.Fatal("InlineImages should be false after SetInlineImages(false)")
+	}
+	launch, err := l.Launch("antigravity", Model{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(launch.Command, "AGY_CLI_GRAPHICS") {
+		t.Fatalf("disabled Launch still injected AGY_CLI_GRAPHICS: %s", launch.Command)
+	}
+	resume, err := l.Resume("antigravity", "conv-1", "/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(resume.Command, "AGY_CLI_GRAPHICS") {
+		t.Fatalf("disabled Resume still injected AGY_CLI_GRAPHICS: %s", resume.Command)
+	}
+	if got, err := l.ManualEnv("agy", nil, nil); err != nil || got != nil {
+		t.Fatalf("disabled ManualEnv = %q, %v, want nil", got, err)
 	}
 }
 

@@ -90,6 +90,10 @@ final class TerminalRenderPipeline {
       preeditText: preeditText,
       linkSnapshot: linkSnapshot,
     );
-    _painters.sync(terminal, geometryDirty: syncTerminal);
+    _painters.sync(
+      terminal,
+      geometryDirty: syncTerminal,
+      placeholders: _frameBuilder.placeholders,
+    );
   }
 }

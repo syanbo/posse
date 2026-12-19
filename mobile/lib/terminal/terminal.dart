@@ -668,6 +668,18 @@ class _TerminalScreenState extends State<TerminalScreen>
               setState(() => _colors = colors);
             }
           }
+          if (type == 'subscribed' || type == 'inlineImages') {
+            final raw = frame['inlineImages'];
+            final on = raw is bool ? raw : true;
+            if (type == 'subscribed' || raw is bool) {
+              final limit = on ? const TerminalConfig().kittyImageStorageLimit : 0;
+              if (_controller.config.kittyImageStorageLimit != limit) {
+                _controller.config = _controller.config.copyWith(
+                  kittyImageStorageLimit: limit,
+                );
+              }
+            }
+          }
           if (type == 'subscribed' && sid is num) {
             for (final piece in _asm.accept(sid.toInt())) {
               _applyPiece(piece);
@@ -1065,7 +1077,8 @@ class _TerminalScreenState extends State<TerminalScreen>
       final gen = _gen;
       final token = ++_pendingToken;
       _pendingPieces = [piece];
-      _pendingBytes = piece.bytes.length;
+      // Posse: 快照本身可能含大体积 PNG 图片，不计入后续增量输出配额，避免首帧前到达输出时误清快照。
+      _pendingBytes = 0;
       if (!deskMetaChanged) setState(() {});
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || gen != _gen || token != _pendingToken || !_desk) return;
@@ -1086,11 +1099,13 @@ class _TerminalScreenState extends State<TerminalScreen>
       }
       if (piece.snapshot) {
         _pendingPieces = [piece];
-        _pendingBytes = piece.bytes.length;
+        _pendingBytes = 0;
         return;
       }
       if (_pendingBytes + piece.bytes.length > _maxPendingBytes) {
         _clearPendingPieces();
+        // 增量积压超限时主动重取一份最新快照，避免静默清空待写快照造成白屏。
+        _schedule(fresh: true);
         return;
       }
       _pendingPieces!.add(piece);

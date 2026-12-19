@@ -428,6 +428,7 @@ func (d *Daemon) launchTerminalWithReceiptLocked(ctx context.Context, w store.Wo
 		ID: id, WorkspaceID: w.ID, Dir: dir, Command: argv, Env: env,
 		Cols: cols, Rows: rows, Scrollback: d.cfg.Scrollback, CreatedAt: revive.CreatedAt,
 		OnTitle: onStartTitle, OnTitleMeta: onTitleMeta, OnExit: onExit, OnProgramStatus: onProgramStatus, Colors: d.window.current(),
+		ImageLimit: d.kittyImageLimitPtr(),
 	})
 	if err != nil {
 		// 仅在目录本身于预检后失效时改写报错，避免把 shell 缺失误报成目录问题。

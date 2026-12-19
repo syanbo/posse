@@ -63,6 +63,7 @@ type uiState struct {
 	TermLineHeight       float32                    `json:"termLineHeight,omitempty"`       // 终端行高，字体自身行高的倍数，0 表示 1
 	TermSmooth           bool                       `json:"termSmooth,omitempty"`           // 终端用系统的字体平滑画字（更粗），默认不用
 	TermCopyOnSelect     bool                       `json:"termCopyOnSelect,omitempty"`     // 终端里选中文字松手就复制到剪贴板，默认不复制
+	TermInlineImagesOff  bool                       `json:"termInlineImagesOff,omitempty"`  // 关闭终端内联图片（Kitty 图形协议），默认开启
 	LinkClickOpens       bool                       `json:"linkClickOpens,omitempty"`       // 终端里单击链接直接打开、Cmd+点击弹卡片，默认反过来
 	LinkSwapSystem       bool                       `json:"linkSwapSystem,omitempty"`       // 终端链接直接打开（Posse 里）和交给系统（浏览器、默认程序）的按法互换
 	NotifyOff            bool                       `json:"notifyOff,omitempty"`            // 不发 agent 和任务的系统通知

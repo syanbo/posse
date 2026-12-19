@@ -4,6 +4,7 @@ import 'package:libghostty/libghostty.dart';
 import 'package:meta/meta.dart';
 
 import 'kitty_image_cache.dart';
+import 'kitty_placeholders.dart'; // Posse
 import 'paint_state.dart';
 
 /// Caches paint-safe snapshots of Kitty graphics placements.
@@ -30,7 +31,11 @@ final class KittyPlacementCache {
   /// placement render information without changing Kitty storage generation.
   ///
   /// Returns whether callers must rebuild their paint-order buckets.
-  bool sync(Terminal terminal, {required bool geometryDirty}) {
+  bool sync(
+    Terminal terminal, {
+    required bool geometryDirty,
+    RowKittyPlaceholders? placeholders, // Posse
+  }) {
     final graphics = KittyGraphics.of(terminal);
     if (graphics == null) {
       final changed = _key != null || _snapshots.isNotEmpty;
@@ -48,12 +53,38 @@ final class KittyPlacementCache {
       viewportOffset: _state.viewportOffset,
       rows: _state.rows,
       cols: _state.cols,
+      placeholderVersion: placeholders?.version ?? 0,
     );
     if (!geometryDirty && _key == key) return false;
 
     _clear();
+    // Posse: 仅采集虚拟放置（U=1）元数据；真正命中当前视口占位格时再解码纹理与纳入 _liveImageIds，
+    // 避免视口外历史虚拟图片提前占用 GPU 纹理内存且不回收。
+    final Map<int, List<KittyVirtualPlacement>>? virtualByImage =
+        (placeholders != null && placeholders.hasAny) ? {} : null;
+
     for (final placement in graphics.placements()) {
-      _liveImageIds.add(placement.imageId);
+      if (placement.isVirtual) {
+        if (virtualByImage == null) continue;
+        final image = graphics.image(placement.imageId);
+        if (image == null) continue;
+        (virtualByImage[placement.imageId] ??= []).add(
+          KittyVirtualPlacement(
+            imageId: placement.imageId,
+            placementId: placement.placementId,
+            imgWidth: image.width,
+            imgHeight: image.height,
+            cols: placement.columns,
+            rows: placement.rows,
+            z: placement.z,
+            srcX: placement.sourceX,
+            srcY: placement.sourceY,
+            srcW: placement.sourceWidth,
+            srcH: placement.sourceHeight,
+          ),
+        );
+        continue;
+      }
 
       final info = placement.renderInfo;
       if (!info.viewportVisible) continue;
@@ -62,6 +93,7 @@ final class KittyPlacementCache {
       final image = graphics.image(placement.imageId);
       if (image == null) continue;
 
+      _liveImageIds.add(placement.imageId);
       _images.lookup(image);
       _snapshots.add(
         KittyPlacementSnapshot(
@@ -83,6 +115,42 @@ final class KittyPlacementCache {
           z: placement.z,
         ),
       );
+    }
+
+    if (virtualByImage != null && virtualByImage.isNotEmpty) {
+      for (var row = 0; row < placeholders!.rows; row++) {
+        final runs = placeholders.rowRuns(row);
+        if (runs.isEmpty) continue;
+        for (final run in runs) {
+          final vp = lookupVirtualPlacement(
+            virtualByImage,
+            run.imageId,
+            run.placementId,
+          );
+          if (vp == null) continue;
+          final region = resolveKittyPlaceholderRegion(
+            run,
+            vp,
+            cellWidth: key.cellWidth,
+            cellHeight: key.cellHeight,
+            devicePixelRatio: key.devicePixelRatio,
+            viewportRow: row,
+          );
+          if (region == null) continue;
+          if (_liveImageIds.add(run.imageId)) {
+            final image = graphics.image(run.imageId);
+            if (image != null) _images.lookup(image);
+          }
+          _snapshots.add(
+            KittyPlacementSnapshot(
+              imageId: run.imageId,
+              dst: region.dst,
+              src: region.src,
+              z: vp.z,
+            ),
+          );
+        }
+      }
     }
 
     if (_snapshots.length > 1) _snapshots.sort(_compareZ);
@@ -134,6 +202,7 @@ final class _SnapshotKey {
   final int viewportOffset;
   final int rows;
   final int cols;
+  final int placeholderVersion; // Posse
 
   const _SnapshotKey({
     required this.generation,
@@ -143,6 +212,7 @@ final class _SnapshotKey {
     required this.viewportOffset,
     required this.rows,
     required this.cols,
+    required this.placeholderVersion,
   });
 
   @override
@@ -154,6 +224,7 @@ final class _SnapshotKey {
     viewportOffset,
     rows,
     cols,
+    placeholderVersion,
   );
 
   @override
@@ -165,6 +236,7 @@ final class _SnapshotKey {
         devicePixelRatio == other.devicePixelRatio &&
         viewportOffset == other.viewportOffset &&
         rows == other.rows &&
-        cols == other.cols;
+        cols == other.cols &&
+        placeholderVersion == other.placeholderVersion;
   }
 }

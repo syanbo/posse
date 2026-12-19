@@ -2,6 +2,7 @@ import 'package:libghostty/libghostty.dart';
 
 import 'atlas/atlas.dart';
 import 'codepoint_classification.dart';
+import 'kitty_placeholders.dart'; // Posse
 
 /// Resolves terminal cell content to the atlas entry that should paint it.
 ///
@@ -27,6 +28,8 @@ final class CellContentResolver {
     if (graphemeLength == 0) return null;
 
     final codepoint = cell.codepoint;
+    // Posse: U+10EEEE 为 Kitty Unicode Placeholder，由 KittyGraphicsPainter 绘制切片，不画字形。
+    if (codepoint == kittyPlaceholderCodepoint) return null;
     if (graphemeLength == 1) {
       if (codepoint == 0x20) return null;
       if (_usesCodepointEntry(
@@ -57,7 +60,7 @@ final class CellContentResolver {
     required Style style,
     required int span,
   }) {
-    if (content.isEmpty) return null;
+    if (content.isEmpty || codepoint == kittyPlaceholderCodepoint) return null;
 
     if (_usesCodepointEntry(
       codepoint: codepoint,

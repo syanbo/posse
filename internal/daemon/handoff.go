@@ -564,7 +564,7 @@ func (d *Daemon) adopt(in *incoming) error {
 			runGen = r.RunGen
 			pinned = r.Pinned
 		}
-		t, err := d.terminalHost().Adopt(host.StartOptions{Scrollback: d.cfg.Scrollback, OnTitle: d.onTitle, OnExit: func(tid string, code int) { d.onExitGen(tid, runGen, code) }, OnProgramStatus: d.onProgramStatus}, ht.Term, in.ptys[i])
+		t, err := d.terminalHost().Adopt(host.StartOptions{Scrollback: d.cfg.Scrollback, ImageLimit: d.kittyImageLimitPtr(), OnTitle: d.onTitle, OnExit: func(tid string, code int) { d.onExitGen(tid, runGen, code) }, OnProgramStatus: d.onProgramStatus}, ht.Term, in.ptys[i])
 		if err != nil {
 			return fmt.Errorf("terminal %s: %w", ht.Term.ID, err)
 		}
