@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.64
+
+- 配合桌面端 `0.1.92` 新增 OpenCode Agent 全链路支持：新建会话、模型选择、快捷命令、历史筛选与机器人配置均已支持 OpenCode，并同步接入精简 LobeHub AI 厂商标（模型选择列表按模型家族与提供商自动展示彩色/单色厂商标并适配深浅色主题）；将 Codex 主色块升级为官方紫蓝渐变彩标，将 OpenCode 主色块更新为极简方框标。
+- 新增 `.jsonl` / `.ndjson` 逐行语法高亮与文件图标：支持文件浏览与 Markdown 围栏代码块按行高亮，单行异常符号不跨行污染后续记录。
+- 优化日常浏览与连接体验：分支列表隐藏远端已删除且未检出的本地分支，精简多处页面冗余说明文案，并同步支持桌面端流式远程桌面 RPC 与隧道保活。
+
+### English
+
+- Paired with desktop `0.1.92` to add end-to-end OpenCode agent support across new sessions, model selection, quick commands, history filters, and Bots, alongside curated LobeHub AI brand icons in the model picker (color or theme-adaptive monochrome provider icons); upgraded the Codex tile to the official blue-violet gradient mark and updated OpenCode to the minimal frame mark.
+- Added per-line `.jsonl` / `.ndjson` syntax highlighting and file icons for file previews and Markdown code fences so malformed tokens on one line never bleed into following records.
+- Refined everyday navigation and remote connectivity: hid un-checked-out local branches already deleted on the remote, trimmed redundant UI copy, and aligned streaming Remote Desk RPC and tunnel keepalive with desktop.
+
 ## 0.1.63
 
 - 终端画面与底部草稿框支持点击顺滑切换焦点：草稿框聚焦且软键盘弹起时，点按终端区域直接将焦点交接给终端直输，软键盘保持不落不闪（反向切回草稿框同理）；键盘开关按钮同步记忆最近使用的输入框，不再强行抢回草稿框。
