@@ -1,0 +1,20 @@
+@lobehub/icons (@lobehub/icons-static-svg v1.107.0)
+Copyright (c) 2023 LobeHub
+Licensed under the MIT License (see LICENSE).
+
+Bundled subset (16 P0 AI brand icons, 25 SVG files):
+- Core agents: claude (mono+color), openai (mono), codex (mono+color),
+  grok (mono), antigravity (mono), gemini (mono+color), opencode (mono)
+- Foundation models: anthropic (mono), google (mono+color), deepseek (mono+color),
+  qwen (mono+color), kimi (mono+color), doubao (mono+color)
+- Gateways & protocol: openrouter (mono+color), ollama (mono), mcp (mono)
+
+Cleanup applied to upstream SVGs without altering paths or colors:
+- Replaced width="1em" / height="1em" with width="24" / height="24" and stripped
+  CSS style="flex:none;line-height:1" and <title> so MyGo internal/svg and
+  Flutter flutter_svg render all icons with zero unsupported features.
+- Antigravity color variant (uses <filter><feGaussianBlur>) is omitted; mono is
+  used for crisp rendering across desktop and mobile.
+- Codex color variant strips the outer white square background and crops
+  viewBox to 3 3 18 18 so the gradient emblem blends cleanly on both dark model
+  chips and Posse's white-bordered agent tile.

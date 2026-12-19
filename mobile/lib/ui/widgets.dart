@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../l10n/l10n.dart';
+import 'aibrands.dart';
 import 'brand_paths.dart';
 import 'loading.dart';
 import 'svg_path.dart';
@@ -64,7 +65,8 @@ class AgentTile extends StatelessWidget {
     final c = PosseColors.of(context);
     final (String? path, Color bg, Color fg) = switch (agent) {
       'claude' => (brandClaudePath, Brand.claude, Colors.white),
-      'codex' => (brandCodexPath, Colors.white, Colors.black),
+      // Codex 主标在下方直接渲染官方紫蓝渐变彩标（与桌面端 agentIcon 同步）。
+      'codex' => (null, Colors.white, Colors.black),
       'grok' => (brandGrokPath, c.text, c.card),
       'antigravity' => (brandAntigravityPath, Brand.antigravity, Colors.white),
       'opencode' => (brandOpenCodePath, Brand.opencode, Colors.white),
@@ -84,7 +86,13 @@ class AgentTile extends StatelessWidget {
                 : null,
       ),
       alignment: Alignment.center,
-      child: path == null
+      child: agent == 'codex'
+          ? SvgPicture.asset(
+              AiBrands.lookup('codex')!.assetPath(color: true),
+              width: size * 0.68,
+              height: size * 0.68,
+            )
+          : path == null
           ? ReiconView(Reicons.terminal, size: size * 0.72, color: fg)
           : CustomPaint(
               size: Size.square(size * 0.62),

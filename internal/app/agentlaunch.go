@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/aibrands"
 	"posse/internal/rpc"
 	"posse/locales"
 )
@@ -842,7 +843,7 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 									parentHint = strings.TrimSpace(opts.parentModel)
 								}
 							}
-							drawModelChip("inherit", m.LarkInherit(), parentHint, modelInheriting, func() {
+							drawModelChip("inherit", m.LarkInherit(), parentHint, "", modelInheriting, func() {
 								*opts.modelInherit = true
 								next := curPref()
 								next.Model, next.ModelLabel = "", ""
@@ -864,7 +865,7 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 						if opts.allowInherit {
 							defLabel = m.LarkModelAgentDefault()
 						}
-						drawModelChip("default", defLabel, defaultHint, !modelInheriting && selID == "", func() {
+						drawModelChip("default", defLabel, defaultHint, "", !modelInheriting && selID == "", func() {
 							if opts.modelInherit != nil {
 								*opts.modelInherit = false
 							}
@@ -891,14 +892,16 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 						if opt.Default && defaultHint == "" {
 							note = m.CommonDefault()
 						}
-						drawModelChip("model:"+opt.ID, opt.Label, note, selected, func() {
+						brand, _ := aibrands.MatchModel(name, opt.ID, opt.Label)
+						drawModelChip("model:"+opt.ID, opt.Label, note, brand.Slug, selected, func() {
 							selectOption(opt)
 						})
 					}
 					if query != "" && !exactMatch {
 						selected := !modelInheriting && strings.EqualFold(pref.Model, query)
 						qCopy := query
-						drawModelChip("custom:"+qCopy, m.LaunchUseCustomModel(qCopy), "", selected, func() {
+						brand, _ := aibrands.MatchModel(name, qCopy, "")
+						drawModelChip("custom:"+qCopy, m.LaunchUseCustomModel(qCopy), "", brand.Slug, selected, func() {
 							selectCustom(qCopy)
 						})
 					}
@@ -1086,7 +1089,7 @@ func (a *app) drawAgentLaunchContent(panel ui.Element, opts agentLaunchPanelOpts
 	return updateLocked()
 }
 
-func drawModelChip(key, label, note string, selected bool, onClick func()) {
+func drawModelChip(key, label, note, brandSlug string, selected bool, onClick func()) {
 	_, p := curPalette()
 	chip := ui.Row().Key("m-"+key).Style(
 		s.MaxWidth(s.Percent(100)), s.Padding(launchModelPadY, launchModelPadX), s.Gap(launchModelCheckGap), s.Radius(rRow), s.Align(s.Center),
@@ -1100,6 +1103,9 @@ func drawModelChip(key, label, note string, selected bool, onClick func()) {
 		chip.Style(s.Background(p.fill), s.Hover(s.Background(p.fillHi)))
 	}
 	pressable(chip).Children(func() {
+		if brandSlug != "" {
+			drawAIBrandModelIcon(brandSlug, fsSmall, fg)
+		}
 		var text ui.Element
 		if note == "" {
 			text = ui.Text(label)

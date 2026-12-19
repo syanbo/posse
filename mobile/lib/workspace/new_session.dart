@@ -7,6 +7,7 @@ import '../app_state.dart';
 import '../chat/transcript.dart' show chatWho;
 import '../l10n/l10n.dart';
 import '../protocol/rpc.dart';
+import '../ui/aibrands.dart';
 import '../ui/loading.dart';
 import '../ui/reicon.dart';
 import '../ui/theme.dart';
@@ -1207,6 +1208,14 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
                       for (final opt in filtered)
                         RowTile(
                           chevron: false,
+                          leading: switch (AiBrands.matchModel(
+                            norm,
+                            opt.id,
+                            opt.label,
+                          )) {
+                            final brand? => AiBrandIcon(brand, size: Ic.small),
+                            null => null,
+                          },
                           title: Text(opt.label),
                           subtitle: opt.id != opt.label
                               ? Text(
@@ -1224,6 +1233,10 @@ class _ModelPickerSheetState extends State<_ModelPickerSheet> {
                       if (query.isNotEmpty && !exactMatch)
                         RowTile(
                           chevron: false,
+                          leading: switch (AiBrands.matchModel(norm, query)) {
+                            final brand? => AiBrandIcon(brand, size: Ic.small),
+                            null => null,
+                          },
                           title: Text(l.sessionUseCustomModel(query)),
                           trailing: pref.model.trim().toLowerCase() == lowQ
                               ? ReiconView(Reicons.check, color: c.accent)

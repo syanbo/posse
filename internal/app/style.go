@@ -1898,12 +1898,25 @@ func larkIcon(size float32, label string) ui.Element {
 
 // agentIcon 是不带悬停提示的 agentTile，用在旁边已经写着名字或用不着提示的地方。
 func agentIcon(agent string, size float32) ui.Element {
+	if agent == "codex" {
+		// Codex 采用白底配官方紫蓝渐变花瓣彩标，白底在浅色卡片上描一圈细边。
+		return ui.Box().Style(
+			style.Width(size), style.Height(size), style.Radius(size*0.26),
+			style.Background(white), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+			style.Shadow(style.BoxShadow{Spread: hairline, Color: black.Alpha(0.12), Inset: true}),
+		).Children(func() {
+			if svg := aiBrandSVG("codex", true); svg != nil {
+				glyph := size * 0.68
+				ui.Image(svg).Fit(ui.Contain).Style(style.Width(glyph), style.Height(glyph))
+			} else {
+				ui.Icon(iconCodex).Style(style.FontSize(size*0.52), style.TextColor(black))
+			}
+		})
+	}
 	icon, bg, fg := iconTerminal, style.Palette.SurfacePressed, style.Palette.Text
 	switch agent {
 	case "claude":
 		icon, bg, fg = iconClaude, style.Hex("#D97757"), white
-	case "codex":
-		icon, bg, fg = iconCodex, white, black // ChatGPT 应用图标的白底黑标
 	case "grok":
 		icon, bg, fg = iconGrok, style.Palette.Text, style.Palette.Background
 	case "antigravity":
@@ -1912,10 +1925,7 @@ func agentIcon(agent string, size float32) ui.Element {
 		icon, bg, fg = iconOpenCode, style.Hex("#211E1E"), white
 	}
 	e := tile(icon, size, bg, fg)
-	if agent == "codex" {
-		// 白底在浅色卡片上会融掉，描一圈细边
-		e.Style(style.Shadow(style.BoxShadow{Spread: hairline, Color: black.Alpha(0.12), Inset: true}))
-	} else if agent == "opencode" {
+	if agent == "opencode" {
 		// 深色底在深色卡片上容易融掉，描一圈浅细边
 		e.Style(style.Shadow(style.BoxShadow{Spread: hairline, Color: white.Alpha(0.14), Inset: true}))
 	}
