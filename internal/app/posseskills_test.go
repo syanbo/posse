@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"posse/internal/client"
 	"posse/internal/rpc"
 	"posse/internal/skills"
@@ -264,5 +266,37 @@ func TestInstallPosseSkillsNoUsableWorkspaceCopiesDirectly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", skills.TasksSkill, "SKILL.md")); err != nil {
 		t.Fatalf("skill not copied directly: %v", err)
+	}
+}
+
+func TestSkillRunDialogNoHorizontalOverflow(t *testing.T) {
+	a := previewApp(t)
+	longCmd := "DISABLE_TELEMETRY=1 npx -y skills@1.7.4 add '/Users/test/Library/Application Support/Posse/skills' -g -a codex -a claude-code -s posse-tasks -s posse-rename -s posse-learn -y"
+	a.skillRun = skillRunView{
+		open:  true,
+		title: "更新 Posse 技能",
+		about: "将 posse-tasks、posse-rename、posse-learn 安装到 ~/.agents/skills。",
+		line:  longCmd,
+		ws:    "w1",
+	}
+	tt := newTester(a.skillRunDialog, 900, 700)
+	dlg, ok := tt.AccessByRole(ui.RoleDialog, "")
+	if !ok {
+		t.Fatal("dialog node not found")
+	}
+	cmdRect, ok := tt.Find(longCmd)
+	if !ok {
+		t.Fatal("command box not found")
+	}
+	runRect, ok := tt.Find(locales.In("zh-Hans").SkillsRunButton())
+	if !ok {
+		t.Fatal("run button not found")
+	}
+	dlgRight := dlg.Bounds.X + dlg.Bounds.W
+	if cmdRect.X+cmdRect.W > dlgRight-19 {
+		t.Fatalf("command box right %.1f overflows dialog inner right %.1f (dialog right %.1f)", cmdRect.X+cmdRect.W, dlgRight-20, dlgRight)
+	}
+	if runRect.X+runRect.W > dlgRight-19 {
+		t.Fatalf("run button right %.1f overflows dialog inner right %.1f (dialog right %.1f)", runRect.X+runRect.W, dlgRight-20, dlgRight)
 	}
 }

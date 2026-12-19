@@ -206,8 +206,9 @@ func (a *app) skillRunDialog() {
 			a.closeSkillRun()
 		}
 	})
-	ui.Dialog(openSig, func(_ ui.Element) {
-		ui.Column().Style(s.Width(560), s.Gap(12)).Children(func() {
+	ui.Dialog(openSig, func(panel ui.Element) {
+		panel.Style(s.MaxWidth(600))
+		ui.Column().Style(s.Width(560), s.MaxWidth(s.Percent(100)), s.Gap(12)).Children(func() {
 			a.reactive(func() {
 				_, p := curPalette()
 				titleText(r.title, fsTitle)
