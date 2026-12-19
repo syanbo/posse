@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.93
+
+- 新增三端 Kitty 终端内联图片支持：桌面端、Daemon 快照与移动端完整打通 Kitty 图形协议与 `U+10EEEE` 虚拟放置（适配 Claude Code、Antigravity、Codex 终端内联图片与图表渲染），并在桌面「设置 → 终端」提供「终端内联图片」开关。
+- 配合手机端 `0.1.65` 优化终端静态滑动流畅度：主屏支持亚行平滑滚动与越界回弹，备用屏合批滚轮并收敛惯性长尾，同时移除零连字收益的 `ShapedRun` 重绘开销。
+
+### English
+
+- Added cross-platform Kitty inline image support across desktop, daemon snapshots, and mobile: supports Kitty graphics and `U+10EEEE` virtual placements (used by Claude Code, Antigravity, and Codex for inline images and diagrams), along with an "Inline images" toggle under Settings → Terminal.
+- Paired with mobile `0.1.65` terminal scrolling improvements: sub-cell smooth scrolling and overscroll bounce on the primary screen, batched wheel pacing and bounded fling inertia on the alternate screen, and removal of zero-ligature `ShapedRun` paragraph overhead.
+
 ## 0.1.92
 
 - 新增 OpenCode Agent 全链路支持：打通终端启动、Hook 状态感知、多厂商模型与思考变体目录、会话历史索引与搜索、技能及项目级 MCP 扫描，并同步补齐桌面端与移动端界面；修复长会话增量同步越界、缓存锁保护、详情删除文案及技能工具 `id` 参数解析问题。
