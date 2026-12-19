@@ -242,7 +242,9 @@ class PosseColors extends ThemeExtension<PosseColors> {
 abstract final class Brand {
   static const claude = Color(0xFFD97757);
   static const antigravity = Color(0xFF4285F4);
+  static const opencode = Color(0xFF211E1E);
   static const codexEdge = Color(0x1F000000); // Codex 的白底在浅色卡片上会融掉，描一圈细边
+  static const opencodeDarkEdge = Color(0x24FFFFFF); // OpenCode 深色底在深色卡片上容易融掉，描一圈浅细边
 }
 
 /// 看桌面的画面区域不随主题变：画面是黑的，留空用很深的暖灰分开。

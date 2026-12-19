@@ -83,6 +83,9 @@ func (s *ImageScanner) ScanContext(ctx context.Context) ([]ToolImage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if db, id, ok := OpenCodeSource(s.path); ok {
+		return s.scanOpenCode(ctx, db, id)
+	}
 	stamp, zst := zstStampOf(s.path)
 	if zst && stamp == s.zst {
 		return s.images, nil
@@ -150,6 +153,9 @@ func (s *ImageScanner) ScanContext(ctx context.Context) ([]ToolImage, error) {
 func (s *VideoScanner) ScanContext(ctx context.Context) ([]ToolVideo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if db, id, ok := OpenCodeSource(s.path); ok {
+		return s.scanOpenCode(ctx, db, id)
 	}
 	stamp, zst := zstStampOf(s.path)
 	if zst && stamp == s.zst {

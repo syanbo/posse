@@ -62,7 +62,13 @@ func ScanTrace(agent, sessionID, reported string, startOffset, endOffset int64) 
 	agent = transcriptFormat(agent, path)
 	var msgs []ChatMessage
 	var next int64
-	if agent == "grok" {
+	if db, id, ok := OpenCodeSource(path); ok {
+		var err error
+		msgs, next, err = readOpenCodeChatNew(db, id, max(0, startOffset))
+		if err != nil {
+			return TraceSummary{}, 0, startOffset, err
+		}
+	} else if agent == "grok" {
 		var err error
 		msgs, next, err = readGrokNew(path, max(0, startOffset))
 		if err != nil {
@@ -138,7 +144,7 @@ func countTraceCalls(msgs []ChatMessage) int {
 }
 
 func agentEmitsToolResults(agent string) bool {
-	return agent == "claude" || agent == "codex" || agent == "grok"
+	return agent == "claude" || agent == "codex" || agent == "grok" || agent == "opencode"
 }
 
 func buildTraceSummary(agent string, msgs []ChatMessage) TraceSummary {

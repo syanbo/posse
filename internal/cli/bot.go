@@ -207,7 +207,7 @@ func cmdRoleAdd(e *env, args []string) error {
 	name := fs.String("name", "", "role display name")
 	desc := fs.String("desc", "", "role summary or responsibilities")
 	soul := fs.String("soul", "", "optional SOUL.md persona and instructions")
-	agentName := fs.String("agent", "", "agent name (claude|codex|antigravity|grok)")
+	agentName := fs.String("agent", "", "agent name (claude|codex|antigravity|grok|opencode)")
 	model := fs.String("model", "", "default model")
 	effort := fs.String("effort", "", "default reasoning effort")
 	perm := fs.String("permission", store.BotPermAsk, "permission mode (readonly|ask|skip)")

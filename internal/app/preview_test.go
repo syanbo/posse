@@ -1698,15 +1698,15 @@ func TestEmptyWorkspaceResize(t *testing.T) {
 	a.selected = "w2"
 	a.state.FilesPanels = map[string]bool{"p2": true}
 	tt := newPreviewTester(a, false)
-	for _, width := range []int{1000, 1500, 1000} {
+	for _, width := range []int{1000, 1680, 1000} {
 		tt.Resize(float32(width), 760)
 		for range 4 {
 			tt.Frame()
 		}
 		first, okFirst := tt.Find("Google")
-		last, okLast := tt.Find("xAI")
+		last, okLast := tt.Find("Anomaly")
 		if !okFirst || !okLast || (first.Y < last.Y) != (width == 1000) {
-			t.Fatalf("width %d: Google=%v xAI=%v", width, first, last)
+			t.Fatalf("width %d: Google=%v Anomaly=%v", width, first, last)
 		}
 	}
 }

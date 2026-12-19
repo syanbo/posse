@@ -872,6 +872,9 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := d.launcher.EnsureGrokHooks(); err != nil {
 		log.Printf("ensure grok hooks: %v", err)
 	}
+	if err := d.launcher.EnsureOpenCodeHooks(); err != nil {
+		log.Printf("ensure opencode hooks: %v", err)
+	}
 	botavatar.MigrateLegacy(cfg.Home)
 	d.migrateLegacyBotFiles()
 	d.syncRolePolicies()
@@ -924,6 +927,9 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		if herr := d.launcher.EnsureGrokHooks(); herr != nil {
 			log.Printf("ensure grok hooks: %v", herr)
+		}
+		if herr := d.launcher.EnsureOpenCodeHooks(); herr != nil {
+			log.Printf("ensure opencode hooks: %v", herr)
 		}
 		keep, ln = in.ids(), in.ln
 		// 回话成功才开始读 PTY：失败时旧进程恢复读，这边不能先读走输出

@@ -1,6 +1,6 @@
 import '../ui/widgets.dart';
 
-const chatAgents = {'claude', 'codex', 'grok', 'antigravity'};
+const chatAgents = {'claude', 'codex', 'grok', 'antigravity', 'opencode'};
 
 class WorktreeRow {
   const WorktreeRow({

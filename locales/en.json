@@ -4437,11 +4437,24 @@
       }
     }
   },
+  "historyDeleteOpenCodeBody": "This deletes the session from OpenCode’s database. It cannot be recovered. Other sessions are left as they are.",
+  "@historyDeleteOpenCodeBody": {
+    "description": "History: confirmation body for deleting one OpenCode session from opencode.db."
+  },
+  "historyDeleteOpenCodeConfirm": "Delete “{title}” from OpenCode?",
+  "@historyDeleteOpenCodeConfirm": {
+    "description": "History: confirmation title for deleting one OpenCode session.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
   "historyNoWorkspace": "Add a workspace in Posse to continue this session.",
   "@historyNoWorkspace": {
     "description": "History: empty state when there is no workspace for resuming a session."
   },
-  "historyEmptyBody": "Posse reads the sessions in ~/.claude, ~/.codex, ~/.cursor, ~/.grok and ~/.gemini/antigravity-cli, and never changes them.",
+  "historyEmptyBody": "Posse reads the sessions in ~/.claude, ~/.codex, ~/.cursor, ~/.grok, ~/.gemini/antigravity-cli and ~/.local/share/opencode, and never changes them.",
   "@historyEmptyBody": {
     "description": "History: empty list body."
   },
@@ -4811,7 +4824,7 @@
   "@imagesTitle": {
     "description": "Title of the Images panel on the right."
   },
-  "imagesUnsupported": "Only Claude, Codex, Grok and Antigravity sessions are supported for now.",
+  "imagesUnsupported": "Only Claude, Codex, Grok, Antigravity and OpenCode sessions are supported for now.",
   "@imagesUnsupported": {
     "description": "Images panel note for other agents."
   },
@@ -7425,7 +7438,7 @@
   "@sidebarPosseSkillsUpdateTitle": {
     "description": "Sidebar notice title: the installed Posse skills are older than this version of Posse."
   },
-  "sidebarPosseSkillsBody": "Lets Claude, Codex, Grok and Antigravity hand work to other agents and name sessions. Installed into your skills folders; they only take effect inside Posse.",
+  "sidebarPosseSkillsBody": "Lets Claude, Codex, Grok, Antigravity and OpenCode hand work to other agents and name sessions. Installed into your skills folders; they only take effect inside Posse.",
   "@sidebarPosseSkillsBody": {
     "description": "Sidebar notice body explaining what Posse's built-in skills do and where they go."
   },
@@ -8753,7 +8766,7 @@
   "@tasksBranchPlaceholder": {
     "description": "Placeholder of a git worktree branch field."
   },
-  "tasksNoAgents": "No Claude, Codex, Grok or Antigravity found on this Mac",
+  "tasksNoAgents": "No Claude, Codex, Grok, Antigravity or OpenCode found on this Mac",
   "@tasksNoAgents": {
     "description": "Shown instead of agent choices when no supported CLI agents are installed."
   },

@@ -131,7 +131,7 @@ List<(String, List<HistorySession>)> groupHistory(
 }
 
 /// 历史页的 agent 筛选默认顺序，和桌面端保持一致；空串是全部。
-const historyAgents = ['', 'antigravity', 'claude', 'codex', 'grok'];
+const historyAgents = ['', 'antigravity', 'claude', 'codex', 'grok', 'opencode'];
 
 /// 按电脑端下发的 agent 排序重排历史筛选标签（空串「全部」固定排第一，其余未列出项补在末尾）。
 List<String> orderedHistoryAgents(List<String> preferred) {

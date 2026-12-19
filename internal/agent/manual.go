@@ -21,7 +21,7 @@ const ShimEnv = "POSSE_AGENT_SHIM"
 
 // Shimmed 是会放同名脚本的命令和它对应的 agent。Cursor CLI 与 Grok CLI 合并后 cursor-agent、agent
 // 都是同一个 grok 程序的入口，由 ShimTarget 在启动时按实际找到的程序确认。
-var Shimmed = map[string]string{"claude": "claude", "codex": "codex", "cursor-agent": "grok", "grok": "grok", "agy": "antigravity", "agent": "grok"}
+var Shimmed = map[string]string{"claude": "claude", "codex": "codex", "cursor-agent": "grok", "grok": "grok", "agy": "antigravity", "agent": "grok", "opencode": "opencode"}
 
 // ShimTarget 是同名脚本 cmd 找到的程序 real 该按哪个命令补参数：cursor-agent、agent 指向 grok 时按 grok 补，
 // 指向别的程序（未升级的旧版 Cursor CLI）时返回空，原样运行。
@@ -96,6 +96,10 @@ var passthrough = map[string][]string{
 	"grok": {"about", "agent", "agent-host", "ah", "automations", "bedrock", "cloud", "dashboard", "env", "generate-rule", "persist", "rule", "team", "whoami", "clone", "completions", "doctor", "du", "disk-usage", "export", "help", "inspect", "leader",
 		"login", "logout", "mcp", "memory", "models", "plugin", "sessions", "setup", "trace", "update", "usage",
 		"version", "v", "worker", "worktree", "wrap", "-p", "--prompt-file", "--prompt-json", "--single", "-v", "--version", "-h", "--help"},
+	// 注意：opencode 顶层 -p 是 --prompt（TUI 初始提示词），不是非交互 print，不能放进 passthrough。
+	"opencode": {"acp", "api", "auth", "debug", "machine", "mcp", "mini", "models", "pair", "plugin", "reload", "run",
+		"serve", "service", "session", "stats", "uninstall", "update", "upgrade",
+		"--completions", "--wizard", "-v", "--version", "-h", "--help"},
 }
 
 // grokResumeFlags 说明用户自己指定了会话（继续哪个，或者新会话的 ID），不再补 --session-id。
@@ -150,11 +154,67 @@ func (l Launcher) ManualArgs(cmd string, args []string) ([]string, error) {
 				extra = append(extra, "--plugin-dir", dir)
 			}
 		}
+	case "opencode":
+		// 未显式指定 --server 时补 --standalone，保证每终端独立服务，防止 OPENCODE_CONFIG_CONTENT 与 POSSE_TERMINAL_ID 串台。
+		if !hasFlag(args, []string{"--standalone", "--server"}) {
+			extra = append(extra, "--standalone")
+		}
 	default:
 		return args, nil
 	}
 	extra = append(extra, l.manualPermissionArgs(Shimmed[cmd], args)...)
 	return append(extra, args...), nil
+}
+
+// isPassthrough 报告 cmd args 是否属于非交互或管理类子命令，不补 hooks 也不改环境变量。
+func isPassthrough(cmd string, args []string) bool {
+	skip := passthrough[cmd]
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if strings.HasPrefix(a, "-") {
+			flag, _, _ := strings.Cut(a, "=")
+			if slices.Contains(skip, flag) {
+				return true
+			}
+		}
+	}
+	if i := firstPositional(args); i >= 0 && slices.Contains(skip, args[i]) {
+		return true
+	}
+	return false
+}
+
+// ManualEnv 返回手动运行 cmd 时需要叠加注入的环境变量（key=value）；不需注入时返回 nil。
+// 目前用于 OpenCode 经 OPENCODE_CONFIG_CONTENT 无侵入加载 Posse 插件与路径说明，并与用户已有值合并。
+func (l Launcher) ManualEnv(cmd string, args, baseEnv []string) ([]string, error) {
+	if cmd != "opencode" || isPassthrough(cmd, args) {
+		return nil, nil
+	}
+	// 用户显式连远程/共享 --server 时不覆盖其服务配置
+	if hasFlag(args, []string{"--server"}) {
+		return nil, nil
+	}
+	hookDir, err := l.writeOpenCodeHooks()
+	if err != nil {
+		return nil, err
+	}
+	var instructions []string
+	if notesPath, err := l.writeOpenCodeNotes(); err == nil && notesPath != "" {
+		instructions = append(instructions, notesPath)
+	}
+	var existing string
+	for _, kv := range baseEnv {
+		if v, ok := strings.CutPrefix(kv, "OPENCODE_CONFIG_CONTENT="); ok {
+			existing = v
+		}
+	}
+	merged, err := BuildOpenCodeConfigContent(existing, hookDir, "", instructions)
+	if err != nil || merged == "" {
+		return nil, err
+	}
+	return []string{"OPENCODE_CONFIG_CONTENT=" + merged}, nil
 }
 
 // hasFlag 报告 args 里有 flags 中的某个选项（含 --x=v 的写法），-- 之后的不算。

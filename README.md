@@ -3,7 +3,7 @@
   <h1>Posse</h1>
   <p>
     <strong>面向 AI 编码 Agent 的 macOS 原生终端工作台</strong><br/>
-    Claude Code、Codex、Grok、Antigravity 并排协作，状态一处看清；离开电脑用手机或飞书接着管，还能穿透隐私屏保远程操控 Mac 桌面。
+    Claude Code、Codex、Grok、Antigravity、OpenCode 并排协作，状态一处看清；离开电脑用手机或飞书接着管，还能穿透隐私屏保远程操控 Mac 桌面。
   </p>
   <h3>
     下载 Posse：<a href="https://posse.shaoyan.uk/Posse.dmg">Apple 芯片</a> · <a href="https://posse.shaoyan.uk/Posse-Intel.dmg">Intel 芯片</a> · <a href="https://posse.shaoyan.uk/android/index.html">Android</a>
@@ -120,7 +120,7 @@
     <td width="38%" valign="middle">
       <h3>跨引擎会话历史</h3>
       <p>
-        对 Claude Code、Codex、Grok、Antigravity 与 Cursor IDE 的本地历史做增量全文检索，展示模型与思考深度；选中会话即可在新终端按原配置一键续聊。
+        对 Claude Code、Codex、Grok、Antigravity、OpenCode 与 Cursor IDE 的本地历史做增量全文检索，展示模型与思考深度；选中会话即可在新终端按原配置一键续聊。
       </p>
     </td>
     <td width="62%">
@@ -178,6 +178,7 @@
 | [Codex](https://github.com/openai/codex) | OSC 7501 + hooks | — |
 | [Grok](https://docs.x.ai/build/overview) | OSC 7501 + 终端标题 | — |
 | Antigravity (`agy`) | OSC 7501 + hooks | 飞书 |
+| [OpenCode](https://opencode.ai) | 插件 hooks | — |
 
 ---
 
@@ -218,7 +219,7 @@ brew install --cask syanbo/tap/posse
 ## 快速上手与常用 CLI
 
 1. 点击左下角 **+** 添加项目目录，创建工作区（主目录或独立 git worktree）。
-2. 新建 Agent 会话，或在任意 Posse 终端中直接运行 `claude`、`codex`、`grok`、`agy` 都会自动识别状态。
+2. 新建 Agent 会话，或在任意 Posse 终端中直接运行 `claude`、`codex`、`grok`、`agy`、`opencode` 都会自动识别状态。
 3. 终端内自带 `posse` 命令（人和 Agent 共用，运行 `posse --help` 查看全部）：
 
 ```sh

@@ -155,11 +155,11 @@ void main() {
   });
 
   test('orderedHistoryAgents defaults antigravity first and follows custom order', () {
-    expect(historyAgents, ['', 'antigravity', 'claude', 'codex', 'grok']);
+    expect(historyAgents, ['', 'antigravity', 'claude', 'codex', 'grok', 'opencode']);
     expect(orderedHistoryAgents(const []), historyAgents);
     expect(
       orderedHistoryAgents(const ['codex', 'antigravity', 'unknown', 'codex']),
-      ['', 'codex', 'antigravity', 'claude', 'grok'],
+      ['', 'codex', 'antigravity', 'claude', 'grok', 'opencode'],
     );
   });
 }

@@ -69,7 +69,7 @@ class _ContextMeterState extends State<ContextMeter> {
   var _unsupported = false;
 
   bool get _applies =>
-      const {'claude', 'codex', 'antigravity'}.contains(widget.tab.agent) &&
+      const {'claude', 'codex', 'antigravity', 'opencode'}.contains(widget.tab.agent) &&
       (widget.tab.sessionId?.isNotEmpty ?? false);
 
   @override

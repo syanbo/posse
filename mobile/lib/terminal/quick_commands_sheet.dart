@@ -121,6 +121,16 @@ const defaultQuickCommandPriority = <String, List<String>>{
     '/usage',
     '/skills',
   ],
+  'opencode': [
+    '/exit',
+    '/compact',
+    '/new',
+    '/models',
+    '/sessions',
+    '/undo',
+    '/redo',
+    '/init',
+  ],
 };
 
 String quickCommandOrderKey(String agent, {required bool skills}) =>
@@ -217,6 +227,13 @@ QuickCommandsData fallbackQuickCommands(String agent, AppLocalizations l) {
       cmd('/context', l.quickCmdContextDesc),
       cmd('/usage', l.quickCmdUsageDesc),
       cmd('/skills', l.quickCmdSkillsDesc),
+    ],
+    'opencode' => [
+      cmd('/exit', l.quickCmdExitDesc),
+      cmd('/compact', l.quickCmdCompactDesc),
+      cmd('/new', l.quickCmdNewDesc, warn: true),
+      cmd('/models', l.quickCmdModelDesc),
+      cmd('/sessions', l.quickCmdResumeDesc),
     ],
     _ => const <QuickCommandItem>[],
   };

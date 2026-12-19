@@ -31,6 +31,10 @@ func (a *app) askTrashSession(m locales.Messages, d *historyDetail) {
 		title = m.HistoryDeleteCursorConfirm(oneLine(s.Title))
 		body = m.HistoryDeleteCursorBody()
 		verb = m.CommonDelete()
+	} else if history.IsOpenCodeChat(s.Path) {
+		title = m.HistoryDeleteOpenCodeConfirm(oneLine(s.Title))
+		body = m.HistoryDeleteOpenCodeBody()
+		verb = m.CommonDelete()
 	}
 	a.confirm(title, body, verb, func() {
 		go func() {

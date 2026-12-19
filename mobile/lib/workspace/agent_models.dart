@@ -159,7 +159,7 @@ String normalizeAgentName(String? agent) {
 }
 
 /// 本版手机端支持的 agent 集合（兼容连接旧版电脑时过滤已下线或不支持的项）。
-const supportedAgents = {'claude', 'codex', 'grok', 'antigravity'};
+const supportedAgents = {'claude', 'codex', 'grok', 'antigravity', 'opencode'};
 
 bool isSupportedAgent(String? agent) =>
     supportedAgents.contains(normalizeAgentName(agent));
@@ -178,6 +178,8 @@ List<String> defaultEffortsFor(String agent) {
       return const ['low', 'medium', 'high', 'xhigh'];
     case 'antigravity':
       return const ['low', 'medium', 'high'];
+    case 'opencode':
+      return const ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     default:
       return const [];
   }
@@ -235,8 +237,8 @@ effectiveLaunchCapabilities(
       displayModels(catalog).isNotEmpty || catalog.efforts.isNotEmpty;
   if (capOpt != null) {
     efforts = capOpt.efforts;
-  } else if (!catalogLoaded) {
-    // 目录尚未返回时不拿静态默认档位替代目标主机能力，防止对无档位模型（如 Haiku）提前展示或发送 effort。
+  } else if (!catalogLoaded || norm == 'opencode') {
+    // 目录尚未返回，或 OpenCode 未确定具体模型时，不拿静态默认档位替代目标主机能力，防止发出无模型依托的变体。
     efforts = const [];
   } else {
     efforts = catalog.efforts.isNotEmpty
@@ -279,12 +281,18 @@ bool optionSupportsFast(
 ) {
   final name = normalizeAgentName(agentName);
   var id = selId.trim();
-  final eff = effort.trim().toLowerCase();
+  var eff = effort.trim().toLowerCase();
   var wantFast = fast;
   if (name == 'grok' && id.isEmpty && wantFast != null) {
     id = list.defaultModel.trim();
     if (id.isEmpty) {
       wantFast = null;
+    }
+  }
+  if (name == 'opencode' && id.isEmpty && eff.isNotEmpty) {
+    id = list.defaultModel.trim();
+    if (id.isEmpty) {
+      eff = '';
     }
   }
   return (model: id, effort: eff, fast: wantFast);

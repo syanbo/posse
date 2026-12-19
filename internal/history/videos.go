@@ -1,6 +1,7 @@
 package history
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -20,13 +21,14 @@ type ToolVideo struct {
 // VideoScanner 增量读 Claude、Codex 或 grok 的会话文件，从工具输出里找视频文件的路径（cursor 的会话文件不记工具输出）。
 // 只看工具输出：用户消息里提到的视频不是 agent 产出的。不是并发安全的。
 type VideoScanner struct {
-	agent  string
-	path   string
-	offset int64
-	tail   []byte // offset 前的最后几个字节，用来发现文件被改写
-	zst    zstStamp
-	videos []ToolVideo
-	seen   map[string]int // 路径 → 在 videos 里的位置
+	agent   string
+	path    string
+	offset  int64
+	tail    []byte // offset 前的最后几个字节，用来发现文件被改写
+	zst     zstStamp
+	dbStamp string
+	videos  []ToolVideo
+	seen    map[string]int // 路径 → 在 videos 里的位置
 }
 
 func NewVideoScanner(agent, path string) *VideoScanner {
@@ -44,6 +46,9 @@ var videoPathRe = regexp.MustCompile(`(?i)(?:^|[\s"'(\[<=,:])((?:~/|/)[^\s"'<>|*
 
 // Scan 读文件新增的完整行，返回到目前为止的视频，按第一次出现的顺序；文件变短说明被重写，从头再读。
 func (s *VideoScanner) Scan() ([]ToolVideo, error) {
+	if db, id, ok := OpenCodeSource(s.path); ok {
+		return s.scanOpenCode(context.Background(), db, id)
+	}
 	stamp, zst := zstStampOf(s.path)
 	if zst && stamp == s.zst {
 		return s.videos, nil

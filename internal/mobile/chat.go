@@ -235,6 +235,86 @@ func (c *conn) chatTick(reqID string, a *chatSub, path *string, pos *int64, inod
 		*path = watch
 		*cursor = history.ChatCursor{}
 	}
+	if dbPath, _, ok := history.OpenCodeSource(*path); ok {
+		fi, err := os.Stat(dbPath)
+		if err != nil || fi.IsDir() {
+			if !*announced {
+				frame := map[string]any{"type": "snapshot", "messages": []any{}, "hasMore": false, "beforeOffset": 0}
+				if a.Capabilities.TranscriptPending == 1 {
+					frame["pending"] = true
+				}
+				*announced = true
+				if c.stream(reqID, frame) != nil {
+					return false, 0
+				}
+			}
+			wait := *delay
+			*delay *= 2
+			if *delay > chatPollMax {
+				*delay = chatPollMax
+			}
+			if *delay < chatPoll {
+				*delay = chatPoll
+			}
+			return true, wait
+		}
+		*delay = chatPoll
+		ino := fileInode(fi)
+		if !*ready || ino != *inode {
+			page, err := history.ReadChatTail(a.Agent, a.SessionID, *path, a.Limit, 0)
+			if err != nil {
+				if errors.Is(err, history.ErrChatNotFound) {
+					if !*announced {
+						frame := map[string]any{"type": "snapshot", "messages": []any{}, "hasMore": false, "beforeOffset": 0}
+						if a.Capabilities.TranscriptPending == 1 {
+							frame["pending"] = true
+						}
+						*announced = true
+						if c.stream(reqID, frame) != nil {
+							return false, 0
+						}
+					}
+					return true, chatPoll
+				}
+				ok := c.stream(reqID, map[string]any{"type": "error", "message": errtext.TextIn(c.language(), err)}) == nil
+				return ok, chatPoll
+			}
+			if page.Messages == nil {
+				page.Messages = []history.ChatMessage{}
+			}
+			seen(page.Messages)
+			typ := "snapshot"
+			if *ready {
+				typ = "replacement"
+			}
+			if c.stream(reqID, map[string]any{
+				"type": typ, "messages": page.Messages, "hasMore": page.HasMore, "beforeOffset": page.BeforeOffset,
+			}) != nil {
+				return false, 0
+			}
+			*ready = true
+			*announced = true
+			*inode = ino
+			cursor.SeedOpenCode(*path, page.Messages)
+			if n := len(page.Messages); n > 0 {
+				*pos = page.Messages[n-1].Offset + 1
+			} else {
+				*pos = 0
+			}
+			return true, chatPoll
+		}
+		msgs, next, err := cursor.ReadNew(a.Agent, *path, *pos)
+		if err != nil {
+			ok := c.stream(reqID, map[string]any{"type": "error", "message": errtext.TextIn(c.language(), err)}) == nil
+			return ok, chatPoll
+		}
+		*pos = next
+		if len(msgs) == 0 {
+			return true, chatPoll
+		}
+		seen(msgs)
+		return c.stream(reqID, map[string]any{"type": "appended", "messages": msgs}) == nil, chatPoll
+	}
 	fi, err := os.Stat(*path)
 	if err != nil || fi.IsDir() {
 		if !*announced {

@@ -806,7 +806,7 @@ func (d *Daemon) terminalCreate(ctx context.Context, raw json.RawMessage) (any, 
 		case store.BotPermSkip:
 			model.Permission = agent.PermissionSkip
 		}
-		if ag == "grok" {
+		if ag == "grok" || ag == "opencode" {
 			model.RoleBrief = d.roleBrief(role.ID)
 		}
 		s, err = d.startUserAgentWithRole(w, ag, model, p.Prompt, p.Cols, p.Rows, role.ID, extraEnv...)

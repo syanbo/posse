@@ -12751,6 +12751,40 @@ func (msgs Messages) HistoryDeleteCursorConfirm(title string) string {
 	return Catalog.Format(msgs.locale, "historyDeleteCursorConfirm", map[string]any{"title": title})
 }
 
+// HistoryDeleteOpenCodeBody says "This deletes the session from OpenCode’s database. It cannot be recovered. Other sessions are left as they are."
+// in the language the app shows.
+//
+// History: confirmation body for deleting one OpenCode session from
+// opencode.db.
+func HistoryDeleteOpenCodeBody() string {
+	return Catalog.Say("historyDeleteOpenCodeBody", nil)
+}
+
+// HistoryDeleteOpenCodeBody says "This deletes the session from OpenCode’s database. It cannot be recovered. Other sessions are left as they are."
+// in the language of msgs.
+//
+// History: confirmation body for deleting one OpenCode session from
+// opencode.db.
+func (msgs Messages) HistoryDeleteOpenCodeBody() string {
+	return Catalog.Format(msgs.locale, "historyDeleteOpenCodeBody", nil)
+}
+
+// HistoryDeleteOpenCodeConfirm says "Delete “{title}” from OpenCode?"
+// in the language the app shows.
+//
+// History: confirmation title for deleting one OpenCode session.
+func HistoryDeleteOpenCodeConfirm(title string) string {
+	return Catalog.Say("historyDeleteOpenCodeConfirm", map[string]any{"title": title})
+}
+
+// HistoryDeleteOpenCodeConfirm says "Delete “{title}” from OpenCode?"
+// in the language of msgs.
+//
+// History: confirmation title for deleting one OpenCode session.
+func (msgs Messages) HistoryDeleteOpenCodeConfirm(title string) string {
+	return Catalog.Format(msgs.locale, "historyDeleteOpenCodeConfirm", map[string]any{"title": title})
+}
+
 // HistoryNoWorkspace says "Add a workspace in Posse to continue this session."
 // in the language the app shows.
 //
@@ -12767,7 +12801,7 @@ func (msgs Messages) HistoryNoWorkspace() string {
 	return Catalog.Format(msgs.locale, "historyNoWorkspace", nil)
 }
 
-// HistoryEmptyBody says "Posse reads the sessions in ~/.claude, ~/.codex, ~/.cursor, ~/.grok and ~/.gemini/antigravity-cli, and never changes …"
+// HistoryEmptyBody says "Posse reads the sessions in ~/.claude, ~/.codex, ~/.cursor, ~/.grok, ~/.gemini/antigravity-cli and ~/.local/share/ope…"
 // in the language the app shows.
 //
 // History: empty list body.
@@ -12775,7 +12809,7 @@ func HistoryEmptyBody() string {
 	return Catalog.Say("historyEmptyBody", nil)
 }
 
-// HistoryEmptyBody says "Posse reads the sessions in ~/.claude, ~/.codex, ~/.cursor, ~/.grok and ~/.gemini/antigravity-cli, and never changes …"
+// HistoryEmptyBody says "Posse reads the sessions in ~/.claude, ~/.codex, ~/.cursor, ~/.grok, ~/.gemini/antigravity-cli and ~/.local/share/ope…"
 // in the language of msgs.
 //
 // History: empty list body.
@@ -13853,7 +13887,7 @@ func (msgs Messages) ImagesTitle() string {
 	return Catalog.Format(msgs.locale, "imagesTitle", nil)
 }
 
-// ImagesUnsupported says "Only Claude, Codex, Grok and Antigravity sessions are supported for now."
+// ImagesUnsupported says "Only Claude, Codex, Grok, Antigravity and OpenCode sessions are supported for now."
 // in the language the app shows.
 //
 // Images panel note for other agents.
@@ -13861,7 +13895,7 @@ func ImagesUnsupported() string {
 	return Catalog.Say("imagesUnsupported", nil)
 }
 
-// ImagesUnsupported says "Only Claude, Codex, Grok and Antigravity sessions are supported for now."
+// ImagesUnsupported says "Only Claude, Codex, Grok, Antigravity and OpenCode sessions are supported for now."
 // in the language of msgs.
 //
 // Images panel note for other agents.
@@ -23009,7 +23043,7 @@ func (msgs Messages) SidebarPosseSkillsUpdateTitle() string {
 	return Catalog.Format(msgs.locale, "sidebarPosseSkillsUpdateTitle", nil)
 }
 
-// SidebarPosseSkillsBody says "Lets Claude, Codex, Grok and Antigravity hand work to other agents and name sessions. Installed into your skills fold…"
+// SidebarPosseSkillsBody says "Lets Claude, Codex, Grok, Antigravity and OpenCode hand work to other agents and name sessions. Installed into your s…"
 // in the language the app shows.
 //
 // Sidebar notice body explaining what Posse's built-in skills do and where
@@ -23018,7 +23052,7 @@ func SidebarPosseSkillsBody() string {
 	return Catalog.Say("sidebarPosseSkillsBody", nil)
 }
 
-// SidebarPosseSkillsBody says "Lets Claude, Codex, Grok and Antigravity hand work to other agents and name sessions. Installed into your skills fold…"
+// SidebarPosseSkillsBody says "Lets Claude, Codex, Grok, Antigravity and OpenCode hand work to other agents and name sessions. Installed into your s…"
 // in the language of msgs.
 //
 // Sidebar notice body explaining what Posse's built-in skills do and where
@@ -27091,7 +27125,7 @@ func (msgs Messages) TasksBranchPlaceholder() string {
 	return Catalog.Format(msgs.locale, "tasksBranchPlaceholder", nil)
 }
 
-// TasksNoAgents says "No Claude, Codex, Grok or Antigravity found on this Mac"
+// TasksNoAgents says "No Claude, Codex, Grok, Antigravity or OpenCode found on this Mac"
 // in the language the app shows.
 //
 // Shown instead of agent choices when no supported CLI agents are
@@ -27100,7 +27134,7 @@ func TasksNoAgents() string {
 	return Catalog.Say("tasksNoAgents", nil)
 }
 
-// TasksNoAgents says "No Claude, Codex, Grok or Antigravity found on this Mac"
+// TasksNoAgents says "No Claude, Codex, Grok, Antigravity or OpenCode found on this Mac"
 // in the language of msgs.
 //
 // Shown instead of agent choices when no supported CLI agents are

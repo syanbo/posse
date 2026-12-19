@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -200,6 +201,30 @@ func writeGrokHost(metaPath, title string) error {
 		return nil
 	}
 	_, _ = db.Exec(`UPDATE ItemTable SET value = ? WHERE key = 'agentHost:listingProjection'`, bytes.TrimRight(pbuf.Bytes(), "\n"))
+	return nil
+}
+
+// WriteOpenCode 将会话标题写回 opencode.db 的 session_v2 表。
+func WriteOpenCode(dbPath, sessionID, title string) error {
+	if dbPath == "" || sessionID == "" {
+		return fmt.Errorf("opencode db path and session id required")
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		return err
+	}
+	u := url.URL{Scheme: "file", Path: dbPath, RawQuery: "mode=rw&_pragma=busy_timeout(3000)"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	res, err := db.Exec(`UPDATE session_v2 SET title = ?, time_updated = ? WHERE id = ?`, title, time.Now().UnixMilli(), sessionID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return fmt.Errorf("opencode session %s not found in database", sessionID)
+	}
 	return nil
 }
 

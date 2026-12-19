@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/internal/namer"
 	"posse/internal/rpc"
@@ -84,6 +85,9 @@ func (d *Daemon) sessionTitle(ctx context.Context, raw json.RawMessage) (any, er
 			break
 		}
 		applies = "updated in Posse and Antigravity"
+	case "opencode":
+		err = namer.WriteOpenCode(agent.OpenCodeDBPath(d.agentDataHome()), sid, title)
+		applies = "updated in Posse and OpenCode"
 	default:
 		applies = fmt.Sprintf("shown in Posse only; %s keeps its own session name", name)
 	}

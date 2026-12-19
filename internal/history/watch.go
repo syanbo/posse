@@ -30,5 +30,6 @@ func WatchDirs(home string) []string {
 	for _, app := range antigravityApps {
 		add(filepath.Join(home, ".gemini", app, "brain"))
 	}
+	add(filepath.Dir(opencodeDBPathForHome(home)))
 	return out
 }

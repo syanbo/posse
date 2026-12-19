@@ -107,6 +107,22 @@ func ReadRoundReply(agentName, sessionID, reportedPath string, fromOffset int64)
 	if watchPath == "" {
 		return "", nil, ""
 	}
+	if db, _, ok := history.OpenCodeSource(watchPath); ok {
+		if _, err := os.Stat(db); err != nil {
+			return "", nil, watchPath
+		}
+		if fromOffset > 0 {
+			if delta, _, derr := history.ReadChatNew(agentName, watchPath, fromOffset); derr == nil {
+				return ExtractAssistantText(delta), delta, watchPath
+			}
+			return "", nil, watchPath
+		}
+		page, err := history.ReadChatTail(agentName, sessionID, watchPath, 40, 0)
+		if err != nil || len(page.Messages) == 0 {
+			return "", nil, watchPath
+		}
+		return ExtractAssistantText(page.Messages), page.Messages, watchPath
+	}
 	fi, err := os.Stat(watchPath)
 	if err != nil || fi.IsDir() {
 		return "", nil, watchPath

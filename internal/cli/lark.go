@@ -236,7 +236,7 @@ func cmdLarkEdit(e *env, args []string) error {
 	identity := fs.String("identity", "", "identity mode (bot|user)")
 	pollInterval := fs.Int("poll-interval", 0, "polling interval in seconds for user mode (5-120)")
 	ws := fs.String("workspace", "", "default Posse workspace ID or name")
-	agentName := fs.String("agent", "", "default agent (antigravity|claude|codex|grok)")
+	agentName := fs.String("agent", "", "default agent (antigravity|claude|codex|grok|opencode)")
 	model := fs.String("model", "", "optional model override")
 	effort := fs.String("effort", "", "optional reasoning effort")
 	perm := fs.String("permission", "", "permission mode (ask|skip)")

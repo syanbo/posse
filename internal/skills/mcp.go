@@ -109,6 +109,16 @@ func ScanMCP(ctx context.Context, o MCPOptions) MCPCatalog {
 		s.Agents[Claude] = Status{State: On, Via: claudeFile}
 	}
 
+	for name, d := range readOpenCodeMCP(o.Home) {
+		s := server(name)
+		s.Defs = append(s.Defs, d)
+		st := Status{State: On, Via: d.File, Inferred: true}
+		if d.Disabled {
+			st.State, st.Why = Off, "enabled = false in "+filepath.Base(d.File)
+		}
+		s.Agents[OpenCode] = st
+	}
+
 	codexDefs, live := codexMCP(ctx, o)
 	cat.Live[Codex] = live
 	for name, d := range codexDefs {

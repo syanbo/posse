@@ -121,6 +121,8 @@ String agentLabel(String? agent) {
       return 'Grok';
     case 'antigravity':
       return 'Antigravity';
+    case 'opencode':
+      return 'OpenCode';
     default:
       if (agent == null || agent.isEmpty) return 'Agent';
       return agent;

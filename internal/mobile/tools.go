@@ -80,9 +80,9 @@ func (c *conn) toolsMethod(req request, p json.RawMessage) bool {
 		return true
 	}
 	switch a.Agent {
-	case "claude", "codex", "grok", "antigravity":
+	case "claude", "codex", "grok", "antigravity", "opencode":
 	default:
-		c.fail(req.ID, "unsupported", "only Claude, Codex, Grok and Antigravity sessions are supported for now")
+		c.fail(req.ID, "unsupported", "only Claude, Codex, Grok, Antigravity and OpenCode sessions are supported for now")
 		return true
 	}
 	go func() {

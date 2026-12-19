@@ -742,7 +742,11 @@ func (d *Daemon) historyResume(ctx context.Context, raw json.RawMessage) (any, e
 	if history.IsCursorIDEChat(s.Path) {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "Cursor IDE chats can't be resumed in a terminal; open them in Cursor")
 	}
-	if _, err := os.Stat(s.Path); err != nil {
+	if db, _, ok := history.OpenCodeSource(s.Path); ok {
+		if _, err := os.Stat(db); err != nil {
+			return nil, err
+		}
+	} else if _, err := os.Stat(s.Path); err != nil {
 		return nil, err
 	}
 	if t := d.sessionRunning(s); t != nil {

@@ -26,6 +26,8 @@ func fromProcess(exe string, args []string) string {
 		return "codex"
 	case "grok":
 		return "grok"
+	case "opencode":
+		return "opencode"
 	case "cursor-agent":
 		// 合并后 cursor-agent 是指向 grok 的入口；未升级的旧版 Cursor CLI 不再支持
 		return agentEntry(exe)
@@ -52,13 +54,24 @@ func agentEntry(path string) string {
 	return ""
 }
 
-var uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var (
+	uuidRE            = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	opencodeSessionRE = regexp.MustCompile(`^ses_[A-Za-z0-9_-]{4,}$`)
+)
 
 // sessionFlags 是各家在参数里指定会话的选项：新会话的 ID，或继续的会话。
 var sessionFlags = map[string][]string{
 	"antigravity": {"--conversation"},
 	"claude":      {"--session-id", "-r", "--resume"},
 	"grok":        {"-s", "--session-id", "-r", "--resume"},
+	"opencode":    {"-s", "--session"},
+}
+
+func validSessionIDFor(name, value string) bool {
+	if name == "opencode" {
+		return opencodeSessionRE.MatchString(value)
+	}
+	return uuidRE.MatchString(value)
 }
 
 // SessionFromArgs 从 agent 进程的参数里取会话 ID：posse 的同名脚本补的 --session-id，或用户自己带的
@@ -86,7 +99,7 @@ func SessionFromArgs(name string, args []string) string {
 			if !inline && i+1 < len(args) {
 				value = args[i+1]
 			}
-			if uuidRE.MatchString(value) {
+			if validSessionIDFor(name, value) {
 				return value
 			}
 		}

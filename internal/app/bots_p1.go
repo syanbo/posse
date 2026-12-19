@@ -371,7 +371,7 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 			ui.Column().Style(style.Gap(6)).Children(func() {
 				roleChipListField(m, "role-wpath", m.BotsWritePathsLabel(), m.BotsWritePathsPlaceholder(), m.BotsWritePathsEmptyHint(), &f.writePaths, &f.newWritePath, owner.markRolesDirty)
 				hintCol := p.faint
-				if f.agent == "codex" || f.agent == "grok" {
+				if f.agent == "codex" || f.agent == "grok" || f.agent == "opencode" {
 					hintCol = p.honey
 				}
 				ui.Text(m.BotsWritePathsEngineHint()).Style(style.FontSize(fsSmall), style.TextColor(hintCol), style.LineHeight(1.4))

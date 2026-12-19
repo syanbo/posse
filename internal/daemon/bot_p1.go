@@ -148,6 +148,7 @@ func discoverRepoRoles(root string) []DiscoveredRole {
 		{"posse", []string{".posse", "roles"}},
 		{"claude", []string{".claude", "agents"}},
 		{"cursor", []string{".cursor", "agents"}},
+		{"opencode", []string{".opencode", "agents"}},
 	}
 	var out []DiscoveredRole
 	for _, src := range sources {
@@ -295,7 +296,7 @@ func parseRepoRoleFile(kind, fileName, content string) (store.Bot, string) {
 			}
 		}
 	}
-	if ag == "grok" && perm == store.BotPermReadOnly {
+	if ag != "" && !agent.SupportsHardReadOnly(ag) && perm == store.BotPermReadOnly {
 		perm = store.BotPermAsk
 	}
 	var writePaths []string
@@ -712,6 +713,8 @@ func runRoleGenCLI(ctx context.Context, agentName, exe, path, home, prompt strin
 		stdin = prompt
 	case "grok":
 		args = []string{"-p", "--disable-web-search", prompt}
+	case "opencode":
+		args = []string{"run", "--standalone", "--archived", prompt}
 	default:
 		return "", fmt.Errorf("unsupported generator %q", agentName)
 	}
@@ -799,7 +802,7 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) (
 	default:
 		perm = store.BotPermAsk
 	}
-	if ag == "grok" && perm == store.BotPermReadOnly {
+	if ag != "" && !agent.SupportsHardReadOnly(ag) && perm == store.BotPermReadOnly {
 		perm = store.BotPermAsk
 	}
 	var skillsOut []string

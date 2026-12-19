@@ -71,6 +71,18 @@ func (d *Daemon) moveHistoryToTrash(ctx context.Context, p historyTrashParams) e
 		}
 		return d.forgetHistoryPath(ctx, s.Path)
 	}
+	if dbPath, sid, ok := history.OpenCodeSource(s.Path); ok {
+		if sid != s.ID {
+			return rpc.Errorf(rpc.CodeConflict, "invalid OpenCode session id")
+		}
+		if err := history.DeleteOpenCodeChat(ctx, dbPath, s.ID); err != nil {
+			if errors.Is(err, history.ErrOpenCodeBusy) {
+				return rpc.Errorf(rpc.CodeConflict, "%s", history.ErrOpenCodeBusy.Error())
+			}
+			return rpc.Errorf(rpc.CodeInternal, "delete OpenCode session: %v", err)
+		}
+		return d.forgetHistoryPath(ctx, s.Path)
+	}
 	paths := history.TrashPaths(home, s)
 	if len(paths) == 0 {
 		return rpc.Errorf(rpc.CodeConflict, "session file is outside the supported history directories")

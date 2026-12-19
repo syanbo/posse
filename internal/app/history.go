@@ -736,7 +736,16 @@ func sessionMeta(s history.Session) {
 
 // sessionModelLabel 把会话的模型名和思考深度拼成紧凑展示文字；模型名已自带深度词（如 Antigravity 的 Medium/High）时不重复拼。
 func sessionModelLabel(m locales.Messages, s history.Session) string {
-	model := shortModel(s.Model)
+	raw := s.Model
+	if s.Agent == "opencode" {
+		if base, _, ok := agent.SplitOpenCodeModelVariant(raw); ok {
+			raw = base
+		}
+		if _, rest, ok := strings.Cut(raw, "/"); ok && rest != "" {
+			raw = rest
+		}
+	}
+	model := shortModel(raw)
 	eff := strings.TrimSpace(s.Effort)
 	if eff == "" {
 		return model
@@ -908,6 +917,8 @@ func resumeCommand(s history.Session) string {
 		cmd = "grok --resume " + id
 	case "antigravity":
 		cmd = "agy --conversation " + id
+	case "opencode":
+		cmd = "opencode --session " + id
 	default:
 		return ""
 	}
@@ -1590,7 +1601,7 @@ func (a *app) sessionRow(s history.Session, hit *history.Hit, depth int) {
 				})
 				if canWrite && slices.Contains(agent.Known, s.Agent) {
 					tip := m.CommonMoveToTrash()
-					if history.IsCursorIDEChat(s.Path) {
+					if history.IsCursorIDEChat(s.Path) || history.IsOpenCodeChat(s.Path) {
 						tip = m.CommonDelete()
 					}
 					ui.Show(rowHov.Get, func() {

@@ -56,12 +56,13 @@ func ClaudeListModelsArgs(strictMCP bool) []string {
 }
 
 var (
-	effortOrder    = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
-	agyEfforts     = []string{"low", "medium", "high", "xhigh", "max"}
-	claudeEfforts  = []string{"low", "medium", "high", "xhigh", "max"}
-	codexEfforts   = []string{"low", "medium", "high", "xhigh", "max", "ultra"}
-	grokEfforts    = []string{"low", "medium", "high", "xhigh"}
-	agyEffortLabel = map[string]string{
+	effortOrder     = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
+	agyEfforts      = []string{"low", "medium", "high", "xhigh", "max"}
+	claudeEfforts   = []string{"low", "medium", "high", "xhigh", "max"}
+	codexEfforts    = []string{"low", "medium", "high", "xhigh", "max", "ultra"}
+	grokEfforts     = []string{"low", "medium", "high", "xhigh"}
+	opencodeEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+	agyEffortLabel  = map[string]string{
 		"low":    "(low)",
 		"medium": "(medium)",
 		"high":   "(high)",
@@ -94,6 +95,8 @@ func DefaultEfforts(agentName string) []string {
 		return slices.Clone(codexEfforts)
 	case "grok":
 		return slices.Clone(grokEfforts)
+	case "opencode":
+		return slices.Clone(opencodeEfforts)
 	default:
 		return nil
 	}
@@ -860,6 +863,78 @@ func GrokModels(homeDir string) ModelList {
 	return list
 }
 
+// ParseOpenCodeModels 解析 `opencode models --standalone` 输出（每行一个 provider/model）。
+func ParseOpenCodeModels(out string) []ModelOption {
+	var models []ModelOption
+	seen := map[string]bool{}
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.ContainsAny(line, " \t") {
+			continue
+		}
+		prov, mid, ok := strings.Cut(line, "/")
+		if !ok || prov == "" || mid == "" {
+			continue
+		}
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		models = append(models, ModelOption{ID: line, Label: line})
+	}
+	return models
+}
+
+// EnrichOpenCodeModels 用 opencode.db 的 models-dev catalog 元信息与用户 opencode.json 默认配置
+// 补全 `opencode models` 返回的模型显示名、思考档位（variants）与默认标记。
+func EnrichOpenCodeModels(models []ModelOption, catalog map[string]OpenCodeModelMeta, configDir, source string) ModelList {
+	list := ModelList{Agent: "opencode", Efforts: DefaultEfforts("opencode"), Source: source}
+	defModel, defEffort := ReadOpenCodeDefaultModel(configDir)
+	list.DefaultModel = defModel
+	list.DefaultEffort = defEffort
+	out := make([]ModelOption, 0, len(models))
+	hasDef := false
+	for _, m := range models {
+		opt := m
+		if meta, ok := LookupOpenCodeCatalogMeta(catalog, opt.ID); ok {
+			if meta.Name != "" {
+				prov, _, _ := strings.Cut(opt.ID, "/")
+				if prov != "" && prov != "opencode" {
+					opt.Label = meta.Name + " (" + prov + ")"
+				} else {
+					opt.Label = meta.Name
+				}
+			}
+			if len(meta.Variants) > 0 {
+				opt.Efforts = slices.Clone(meta.Variants)
+			}
+		}
+		if defModel != "" && OptionMatchesID(opt, defModel) {
+			opt.Default = true
+			if defEffort != "" {
+				opt.DefaultEffort = defEffort
+			}
+			list.DefaultModel = opt.ID
+			hasDef = true
+		}
+		out = append(out, opt)
+	}
+	if defModel != "" && !hasDef {
+		opt := ModelOption{ID: defModel, Label: defModel, Default: true, DefaultEffort: defEffort}
+		if meta, ok := LookupOpenCodeCatalogMeta(catalog, defModel); ok {
+			if meta.Name != "" {
+				opt.Label = meta.Name
+			}
+			if len(meta.Variants) > 0 {
+				opt.Efforts = slices.Clone(meta.Variants)
+			}
+		}
+		out = append([]ModelOption{opt}, out...)
+	}
+	list.Models = out
+	return list
+}
+
 // DisplayModels 返回用于启动器展示的模型列表。
 func DisplayModels(list ModelList) []ModelOption {
 	return list.Models
@@ -914,6 +989,12 @@ func ResolveLaunchModel(agentName string, list ModelList, selID, effort string, 
 		selID = strings.TrimSpace(list.DefaultModel)
 		if selID == "" {
 			fast = nil
+		}
+	}
+	if NormalizeName(agentName) == "opencode" && selID == "" && effort != "" {
+		selID = strings.TrimSpace(list.DefaultModel)
+		if selID == "" {
+			effort = ""
 		}
 	}
 	m := Model{Name: selID, Effort: effort}

@@ -175,7 +175,7 @@ func IsSubagentEvent(payload json.RawMessage) bool {
 // IsExitEvent 报告原生的 hook 事件名是否为会话退出事件。
 func IsExitEvent(agentName, event string) bool {
 	switch agentName {
-	case "claude", "codex", "grok":
+	case "claude", "codex", "grok", "opencode":
 		return event == "SessionEnd"
 	}
 	return false
@@ -226,6 +226,8 @@ func MapEvent(agentName, event string, payload json.RawMessage) (term.AgentState
 		}
 	case "codex":
 		st.Status = codexStatus(event, p)
+	case "opencode":
+		st.Status = opencodeStatus(event, p)
 	}
 	if st.Status == "" {
 		return st, false
@@ -436,6 +438,32 @@ func codexStatus(event string, p hookPayload) string {
 	return ""
 }
 
+func opencodeStatus(event string, p hookPayload) string {
+	switch event {
+	case "SessionStart":
+		return StatusIdle
+	case "UserPromptSubmit", "SessionBusy":
+		return StatusWorking
+	case "PreToolUse":
+		if p.toolName() == claudeAskTool {
+			return StatusWaiting
+		}
+		return StatusWorking
+	case "PermissionRequest":
+		return StatusWaiting
+	case "Stop":
+		if isTeardownStop(p) {
+			return ""
+		}
+		return StatusIdle
+	case "StopFailure":
+		return StatusIdle
+	case "SessionEnd":
+		return StatusExited
+	}
+	return ""
+}
+
 // GrokName 从 grok 的终端标题里取会话名（去掉末尾的 " - grok"）。工作中、待处理时标题是状态
 // （"⠹ - Waiting for response… - grok"），不是名字，返回 false。
 func GrokName(title string) (string, bool) {
@@ -484,7 +512,7 @@ func TitleStatus(agentName, title, current string) (string, bool) {
 // Grok 1.x 与无 --plugin-dir 场景没有 hooks 且不会在冷启动误报 OSC working，保持 false 避免吞掉首轮 working。
 func HasHooks(agentName string) bool {
 	switch agentName {
-	case "claude", "codex", "antigravity":
+	case "claude", "codex", "antigravity", "opencode":
 		return true
 	}
 	return false

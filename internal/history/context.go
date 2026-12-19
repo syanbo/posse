@@ -36,6 +36,9 @@ const (
 // ReadContext 从会话文件末尾往前找最后一次请求的 token 用量。只有 claude 和 codex 的会话文件逐次记录了用量；
 // grok 只记每轮的累计用量，cursor 没有记录，都返回 false。
 func ReadContext(agent, path, model string) (Context, bool) {
+	if db, id, ok := OpenCodeSource(path); ok {
+		return readOpenCodeContext(db, id, model)
+	}
 	var parse func(line []byte) (Context, bool)
 	var marker []byte
 	switch agent {

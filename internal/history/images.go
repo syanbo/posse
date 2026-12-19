@@ -2,6 +2,7 @@ package history
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -39,14 +40,15 @@ type ToolImage struct {
 //   - grok：工具返回的，和粘贴的（存在会话目录的 assets 里，用户消息的 <image_files> 列出路径）
 //   - cursor：用户粘贴的（列在 <image_files>），以及助手 Read / ReadFile 查看的磁盘图片（工具输出不进 jsonl）
 type ImageScanner struct {
-	agent  string
-	path   string
-	offset int64
-	tail   []byte // offset 前的最后几个字节，用来发现文件被改写
-	zst    zstStamp
-	tools  map[string]toolRef // 工具调用的 ID → 工具名和读的文件
-	last   *toolRef           // grok：上一行是工具结果时是它的工具
-	images []ToolImage
+	agent   string
+	path    string
+	offset  int64
+	tail    []byte // offset 前的最后几个字节，用来发现文件被改写
+	zst     zstStamp
+	dbStamp string
+	tools   map[string]toolRef // 工具调用的 ID → 工具名和读的文件
+	last    *toolRef           // grok：上一行是工具结果时是它的工具
+	images  []ToolImage
 }
 
 type toolRef struct{ name, path string }
@@ -70,6 +72,9 @@ var imageMarkers = map[string][][]byte{
 // 文件变短，或 offset 前的字节和上次不一样（grok 压缩上下文时整个重写会话文件，
 // 不一定变短），说明被重写了，记下的偏移都作废，从头再读。
 func (s *ImageScanner) Scan() ([]ToolImage, error) {
+	if db, id, ok := OpenCodeSource(s.path); ok {
+		return s.scanOpenCode(context.Background(), db, id)
+	}
 	stamp, zst := zstStampOf(s.path)
 	if zst && stamp == s.zst {
 		return s.images, nil

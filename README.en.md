@@ -3,7 +3,7 @@
   <h1>Posse</h1>
   <p>
     <strong>A native macOS terminal workbench for AI coding agents</strong><br/>
-    Run Claude Code, Codex, Grok, and Antigravity side by side with clear status at a glance — keep managing them from your phone or Feishu/Lark, and even control your Mac desktop right through the Privacy Screen Saver.
+    Run Claude Code, Codex, Grok, Antigravity, and OpenCode side by side with clear status at a glance — keep managing them from your phone or Feishu/Lark, and even control your Mac desktop right through the Privacy Screen Saver.
   </p>
   <h3>
     Download Posse: <a href="https://posse.shaoyan.uk/Posse.dmg">Apple Silicon</a> · <a href="https://posse.shaoyan.uk/Posse-Intel.dmg">Intel Mac</a> · <a href="https://posse.shaoyan.uk/android/index.html">Android</a>
@@ -120,7 +120,7 @@
     <td width="38%" valign="middle">
       <h3>Cross-Agent Session History</h3>
       <p>
-        Incremental full-text search across Claude Code, Codex, Grok, Antigravity, and Cursor IDE transcripts with model and reasoning-effort badges; pick any session to resume it in a new terminal with its original settings.
+        Incremental full-text search across Claude Code, Codex, Grok, Antigravity, OpenCode, and Cursor IDE transcripts with model and reasoning-effort badges; pick any session to resume it in a new terminal with its original settings.
       </p>
     </td>
     <td width="62%">
@@ -178,6 +178,7 @@
 | [Codex](https://github.com/openai/codex) | OSC 7501 + hooks | — |
 | [Grok](https://docs.x.ai/build/overview) | OSC 7501 + terminal title | — |
 | Antigravity (`agy`) | OSC 7501 + hooks | Feishu |
+| [OpenCode](https://opencode.ai) | Plugin hooks | — |
 
 ---
 
@@ -218,7 +219,7 @@ Once installed, click **Mobile** in the Mac sidebar and scan the QR code to pair
 ## Quick Start & CLI
 
 1. Click **+** at the bottom left to add a project folder and create a workspace (main directory or a new git worktree).
-2. Start an agent session—or type `claude`, `codex`, `grok`, or `agy` in any Posse terminal to get automatic status tracking.
+2. Start an agent session—or type `claude`, `codex`, `grok`, `agy`, or `opencode` in any Posse terminal to get automatic status tracking.
 3. Every terminal includes `posse` in `PATH` for both humans and agents (`posse --help` lists all commands):
 
 ```sh

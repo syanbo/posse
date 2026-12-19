@@ -952,6 +952,7 @@ func (a *app) pollSkillsPanel(w *workspace) {
 func scanRemoteProjectSkills(ctx context.Context, r appRequest, wsPath string) (skills.Catalog, bool) {
 	roots := []string{
 		filepath.Join(wsPath, ".grok", "skills"),
+		filepath.Join(wsPath, ".opencode", "skills"),
 		filepath.Join(wsPath, ".agents", "skills"),
 		filepath.Join(wsPath, ".claude", "skills"),
 		filepath.Join(wsPath, ".cursor", "skills"),

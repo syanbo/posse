@@ -23,14 +23,15 @@ const (
 	Codex
 	Grok
 	Antigravity
+	OpenCode
 	NumAgents
 )
 
 // Agents 按界面上的顺序列出各家。
-var Agents = [NumAgents]Agent{Claude, Codex, Grok, Antigravity}
+var Agents = [NumAgents]Agent{Claude, Codex, Grok, Antigravity, OpenCode}
 
 func (a Agent) String() string {
-	return [...]string{"claude", "codex", "grok", "antigravity"}[a]
+	return [...]string{"claude", "codex", "grok", "antigravity", "opencode"}[a]
 }
 
 // Scope 是技能从哪一层来。
@@ -152,10 +153,13 @@ type root struct {
 	agySwitch func(string) (bool, string)
 }
 
-func prios(claude, codex, grok int, agy ...int) [NumAgents]int {
-	p := [NumAgents]int{claude, codex, grok, -1}
-	if len(agy) > 0 {
-		p[Antigravity] = agy[0]
+func prios(claude, codex, grok int, extra ...int) [NumAgents]int {
+	p := [NumAgents]int{claude, codex, grok, -1, -1}
+	if len(extra) > 0 {
+		p[Antigravity] = extra[0]
+	}
+	if len(extra) > 1 {
+		p[OpenCode] = extra[1]
 	}
 	return p
 }
@@ -172,10 +176,12 @@ func roots(o Options, cfg configs) []root {
 	if !cfg.grok.cursorSkills {
 		grokCursor = no
 	}
+	opencodeUser := filepath.Join(opencodeConfigDir(h), "skills")
 	rs := []root{
-		{dir: filepath.Join(h, ".claude", "skills"), scope: ScopeUser, prio: prios(10, no, grokClaude)},
-		{dir: filepath.Join(h, ".agents", "skills"), scope: ScopeUser, prio: prios(no, 10, 20)},
+		{dir: filepath.Join(h, ".claude", "skills"), scope: ScopeUser, prio: prios(10, no, grokClaude, no, 30)},
+		{dir: filepath.Join(h, ".agents", "skills"), scope: ScopeUser, prio: prios(no, 10, 20, no, 20)},
 		{dir: filepath.Join(h, ".grok", "skills"), scope: ScopeUser, prio: prios(no, no, 10)},
+		{dir: opencodeUser, scope: ScopeUser, prio: prios(no, no, no, no, 10)},
 		{dir: filepath.Join(h, ".cursor", "skills"), scope: ScopeUser, prio: prios(no, no, grokCursor)},
 		{dir: filepath.Join(h, ".codex", "skills", ".system"), scope: ScopeSystem, prio: prios(no, 50, no)},
 		// Grok 自带的技能：每次启动从程序里的技能包解到这里，同名时用户的优先
@@ -203,8 +209,9 @@ func roots(o Options, cfg configs) []root {
 			}
 			rs = append(rs,
 				root{dir: filepath.Join(d, ".grok", "skills"), scope: ScopeProject, prio: prios(no, no, p)},
-				root{dir: filepath.Join(d, ".agents", "skills"), scope: ScopeProject, prio: prios(no, p, p)},
-				root{dir: filepath.Join(d, ".claude", "skills"), scope: ScopeProject, prio: prios(claude, no, p)},
+				root{dir: filepath.Join(d, ".opencode", "skills"), scope: ScopeProject, prio: prios(no, no, no, no, p)},
+				root{dir: filepath.Join(d, ".agents", "skills"), scope: ScopeProject, prio: prios(no, p, p, no, p)},
+				root{dir: filepath.Join(d, ".claude", "skills"), scope: ScopeProject, prio: prios(claude, no, p, no, p)},
 				root{dir: filepath.Join(d, ".cursor", "skills"), scope: ScopeProject, prio: prios(no, no, p)},
 			)
 		}
@@ -594,6 +601,7 @@ func lockMissing(home string, lock map[string]lockEntry) []Issue {
 	for _, d := range []string{".claude", ".grok", ".cursor", ".codex"} {
 		dirs = append(dirs, filepath.Join(home, d, "skills"))
 	}
+	dirs = append(dirs, filepath.Join(opencodeConfigDir(home), "skills"))
 	var out []Issue
 	for name := range lock {
 		if !slices.ContainsFunc(dirs, func(d string) bool {

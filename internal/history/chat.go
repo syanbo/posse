@@ -63,9 +63,15 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 	if db, id, ok := cursorIDESource(path); ok {
 		return readCursorIDEChat(db, id, limit, beforeOffset)
 	}
+	if db, id, ok := OpenCodeSource(path); ok {
+		return readOpenCodeChat(db, id, limit, beforeOffset)
+	}
 	path, err := chatPath(agent, sessionID, path)
 	if err != nil {
 		return ChatPage{}, err
+	}
+	if db, id, ok := OpenCodeSource(path); ok {
+		return readOpenCodeChat(db, id, limit, beforeOffset)
 	}
 	agent = transcriptFormat(agent, path)
 	if limit <= 0 {
@@ -108,6 +114,9 @@ func ReadChatTail(agent, sessionID, path string, limit int, beforeOffset int64) 
 // ReadChatNew 读 path 里从 from 起新增的完整行。next 是下一次该从哪里继续；
 // 文件尾没有换行的半行留在 next 之前，等它写完。
 func ReadChatNew(agent, path string, from int64) (msgs []ChatMessage, next int64, err error) {
+	if db, id, ok := OpenCodeSource(path); ok {
+		return readOpenCodeChatNew(db, id, from)
+	}
 	agent = transcriptFormat(agent, path)
 	if agent == "grok" {
 		return readGrokNew(path, from)
@@ -180,6 +189,13 @@ func chatPath(agent, sessionID, path string) (string, error) {
 	}
 	if path == "" {
 		return "", ErrChatNotFound
+	}
+	if db, _, ok := OpenCodeSource(path); ok {
+		fi, err := os.Stat(db)
+		if err != nil || fi.IsDir() {
+			return "", ErrChatNotFound
+		}
+		return path, nil
 	}
 	fi, err := os.Stat(path)
 	if err != nil || fi.IsDir() {
@@ -297,7 +313,8 @@ func readGrokTail(path string, limit int, beforeOffset int64) (ChatPage, error) 
 // 没有流水时消息时间要从头对着 updates.jsonl 建，接着上一次的位置读时留着建好的时间表，
 // 只读两个文件新写的部分；结果和每次整份重读一样。
 type ChatCursor struct {
-	grok *grokCursor
+	grok     *grokCursor
+	opencode *opencodeCursor
 }
 
 type grokCursor struct {
@@ -356,6 +373,9 @@ func grokUpdatesPath(transcript string) string {
 
 // ReadNew 和 ReadChatNew 一样。
 func (c *ChatCursor) ReadNew(agent, path string, from int64) ([]ChatMessage, int64, error) {
+	if db, id, ok := OpenCodeSource(path); ok {
+		return c.readOpenCodeNew(db, id, path, from)
+	}
 	if agent != "grok" {
 		return ReadChatNew(agent, path, from)
 	}

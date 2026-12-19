@@ -58,7 +58,7 @@ type Item struct {
 
 // Supported 报告能不能列这个 agent 的图片。
 func Supported(agent string) bool {
-	return agent == "claude" || agent == "codex" || agent == "grok" || agent == "antigravity"
+	return agent == "claude" || agent == "codex" || agent == "grok" || agent == "antigravity" || agent == "opencode"
 }
 
 // Source 是图片从哪来：磁盘上的文件，或 agent 读的文件、返回它的工具。

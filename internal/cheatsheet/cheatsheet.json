@@ -1451,5 +1451,105 @@
         ]
       }
     ]
+  },
+  {
+    "agent": "opencode",
+    "version": "2.5.1",
+    "docs": "https://opencode.ai/docs/tui/",
+    "changelog": "https://github.com/anomalyco/opencode/releases",
+    "skillPrefix": "/",
+    "sections": [
+      {
+        "title": "对话与会话",
+        "titleEn": "Conversation & Sessions",
+        "kind": "command",
+        "items": [
+          {
+            "name": "/new",
+            "desc": "开始新会话",
+            "descEn": "Start a new session",
+            "warn": true
+          },
+          {
+            "name": "/compact",
+            "desc": "压缩上下文释放窗口",
+            "descEn": "Compact the conversation to free context"
+          },
+          {
+            "name": "/sessions",
+            "desc": "切换或继续历史会话",
+            "descEn": "Switch to or resume a past session"
+          },
+          {
+            "name": "/undo",
+            "desc": "撤回上一轮消息和代码改动",
+            "descEn": "Undo the last message and its file changes",
+            "warn": true
+          },
+          {
+            "name": "/redo",
+            "desc": "重做刚才撤回的改动",
+            "descEn": "Redo the previously undone message"
+          },
+          {
+            "name": "/init",
+            "desc": "生成或更新项目 AGENTS.md",
+            "descEn": "Create or update project AGENTS.md"
+          },
+          {
+            "name": "/share",
+            "desc": "分享当前会话链接",
+            "descEn": "Share a link to the current session"
+          },
+          {
+            "name": "/models",
+            "desc": "切换模型与思考档位",
+            "descEn": "Switch model and reasoning variant"
+          },
+          {
+            "name": "/exit",
+            "desc": "退出到 shell",
+            "descEn": "Return to the shell"
+          }
+        ]
+      },
+      {
+        "title": "快捷键",
+        "titleEn": "Shortcuts",
+        "kind": "key",
+        "items": [
+          {
+            "name": "Ctrl+X N",
+            "desc": "开始新会话",
+            "descEn": "Start a new session"
+          },
+          {
+            "name": "Ctrl+X L",
+            "desc": "打开历史会话列表",
+            "descEn": "Open the session list"
+          },
+          {
+            "name": "Ctrl+X M",
+            "desc": "打开模型选择列表",
+            "descEn": "Open the model picker"
+          },
+          {
+            "name": "Ctrl+X C",
+            "desc": "压缩当前会话上下文",
+            "descEn": "Compact the current session"
+          },
+          {
+            "name": "Ctrl+X U",
+            "desc": "撤回上一轮改动",
+            "descEn": "Undo the last turn"
+          },
+          {
+            "name": "Tab",
+            "desc": "切换 Agent 模式（Build / Plan）",
+            "descEn": "Cycle agent mode (Build / Plan)"
+          }
+        ]
+      }
+    ]
   }
 ]

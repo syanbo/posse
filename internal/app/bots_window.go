@@ -1613,7 +1613,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 						f.agent = ag
 						f.model, f.modelLabel, f.effort = pref.Model, pref.ModelLabel, pref.Effort
 						f.modelDirty = true
-						if ag == "grok" && f.permIdx == 0 {
+						if !agent.SupportsHardReadOnly(ag) && f.permIdx == 0 {
 							f.permIdx = 1
 						}
 						owner.markDirty()
@@ -1626,12 +1626,12 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 			rolesFieldLabel(m.BotsPermLabel())
 			segmented(&f.permIdx, m.BotsPermLabel(),
 				m.BotsPermReadOnly(), m.BotsPermAsk(), m.BotsPermSkip()).OnChange(func() {
-				if f.agent == "grok" && f.permIdx == 0 {
+				if !agent.SupportsHardReadOnly(f.agent) && f.permIdx == 0 {
 					f.permIdx = 1
 				}
 				owner.markDirty()
 			})
-			if f.agent == "grok" && f.permIdx == 0 {
+			if !agent.SupportsHardReadOnly(f.agent) && f.permIdx == 0 {
 				f.permIdx = 1
 			}
 			if f.permIdx == 2 {
@@ -1682,6 +1682,10 @@ func (a *app) populateRoleForm(r *store.Bot) {
 	dispModel, dispEffort := r.Model, r.Effort
 	if ag == "antigravity" && dispModel != "" && dispEffort == "" {
 		if base, ef, ok := agent.SplitAntigravityModelEffort(dispModel); ok {
+			dispModel, dispEffort = base, ef
+		}
+	} else if ag == "opencode" && dispModel != "" && dispEffort == "" {
+		if base, ef, ok := agent.SplitOpenCodeModelVariant(dispModel); ok {
 			dispModel, dispEffort = base, ef
 		}
 	}

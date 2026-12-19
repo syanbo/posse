@@ -1,6 +1,6 @@
 # Posse tasks: coordinate other agents
 
-`posse task` dispatches work to other agents (claude, codex, grok or antigravity), each in its own Posse terminal the user can watch, and brings their results back to you. Workers report through Posse; never scrape their terminals for results.
+`posse task` dispatches work to other agents (claude, codex, grok, antigravity or opencode), each in its own Posse terminal the user can watch, and brings their results back to you. Workers report through Posse; never scrape their terminals for results.
 
 **Done means:** every task you started has one explicit outcome, and your report to the user names, per task, the outcome, the evidence and anything unresolved.
 
@@ -32,6 +32,7 @@ A spec must stand on its own; the worker cannot see your conversation. Name:
 - codex: an OpenAI model ID such as `gpt-5.5`; effort as in codex's `model_reasoning_effort`, e.g. `low`, `medium`, `high`, `xhigh`; `--fast`/`--no-fast` sets `service_tier`.
 - grok: a model from `grok models`; effort as in grok's `--reasoning-effort`; `--fast`/`--no-fast` requires `--model` and writes `[fast=true|false]` onto the model ID.
 - antigravity: passes `--model` and `--effort` through to `agy` (no `--fast`).
+- opencode: a `provider/model` ID from `opencode models`; `--effort` sets the `#variant` suffix (requires `--model`, no `--fast`).
 
 A wrong name usually makes the worker fail at startup; `posse task show <task>` then shows the agent's error.
 

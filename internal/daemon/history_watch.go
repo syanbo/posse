@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"posse/internal/agent"
 	"posse/internal/history"
 )
 
@@ -203,6 +204,25 @@ func isAntigravityBrainRoot(walkRoot string) bool {
 	return false
 }
 
+func opencodeWatchDBFile(root, walkRoot string) (string, bool) {
+	home, _ := os.UserHomeDir()
+	dbPath := agent.OpenCodeDBPath(home)
+	if dbPath != "" {
+		dbDir := filepath.Clean(filepath.Dir(dbPath))
+		if filepath.Clean(root) == dbDir || filepath.Clean(walkRoot) == dbDir {
+			return filepath.Join(walkRoot, filepath.Base(dbPath)), true
+		}
+		if resolved, err := filepath.EvalSymlinks(dbDir); err == nil && filepath.Clean(walkRoot) == filepath.Clean(resolved) {
+			return filepath.Join(walkRoot, filepath.Base(dbPath)), true
+		}
+	}
+	cand := filepath.Join(walkRoot, "opencode.db")
+	if _, err := os.Stat(cand); err == nil {
+		return cand, true
+	}
+	return "", false
+}
+
 func isTranscriptProjectsRoot(walkRoot string) bool {
 	if filepath.Base(walkRoot) != "projects" {
 		return false
@@ -289,6 +309,16 @@ func historyRootsSignature(ctx context.Context, roots []string) (uint64, bool) {
 		if isAntigravityBrainRoot(walkRoot) || isAntigravityBrainRoot(root) {
 			if !hashAntigravityBrain(ctx, sum, &buf, root, walkRoot, &seenEntries) {
 				return 0, false
+			}
+			continue
+		}
+		if dbFile, ok := opencodeWatchDBFile(root, walkRoot); ok {
+			// 只监控 opencode.db 与 -wal，跳过 -shm（只读打开会改 -shm 的 mtime，避免无限触发索引）和 log/repos。
+			for _, f := range []string{dbFile, dbFile + "-wal"} {
+				if info, err := os.Stat(f); err == nil && seenEntries < historyWatchMaxEntries {
+					seenEntries++
+					hashPathInfo(sum, &buf, f, false, info)
+				}
 			}
 			continue
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 
+	"posse/internal/agent"
 	"posse/internal/botavatar"
 	"posse/internal/errtext"
 	"posse/internal/store"
@@ -265,7 +266,7 @@ func (a *app) saveRoleForm() {
 	}
 
 	perm := rolePermFromIndex(f.permIdx)
-	if f.agent == "grok" && perm == store.BotPermReadOnly {
+	if !agent.SupportsHardReadOnly(f.agent) && perm == store.BotPermReadOnly {
 		perm = store.BotPermAsk
 	}
 

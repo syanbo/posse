@@ -250,12 +250,12 @@ func TestAgentChoices(t *testing.T) {
 	if got := a2.agentChoices(); len(got) == 0 || got[0] != "antigravity" {
 		t.Fatalf("default agentChoices = %v, want antigravity first", got)
 	}
-	a2.daemon.Agents = []string{"antigravity", "claude", "codex", "grok"}
-	a2.setAgentOrder([]string{"codex", "antigravity", "claude", "grok"})
-	if got := a2.agentChoices(); !slices.Equal(got, []string{"codex", "antigravity", "claude", "grok"}) {
+	a2.daemon.Agents = []string{"antigravity", "claude", "codex", "grok", "opencode"}
+	a2.setAgentOrder([]string{"codex", "antigravity", "claude", "grok", "opencode"})
+	if got := a2.agentChoices(); !slices.Equal(got, []string{"codex", "antigravity", "claude", "grok", "opencode"}) {
 		t.Fatalf("reordered agentChoices = %v", got)
 	}
-	if saved := agent.Order(a2.home); !slices.Equal(saved, []string{"codex", "antigravity", "claude", "grok"}) {
+	if saved := agent.Order(a2.home); !slices.Equal(saved, []string{"codex", "antigravity", "claude", "grok", "opencode"}) {
 		t.Fatalf("persisted agent.Order = %v", saved)
 	}
 }

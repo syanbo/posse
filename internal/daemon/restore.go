@@ -1268,7 +1268,7 @@ func (d *Daemon) restoreLaunchOptions(t store.Terminal, w store.Workspace) (agen
 				default:
 					chosen.Permission = agent.PermissionAsk
 				}
-				if t.Agent == "grok" {
+				if t.Agent == "grok" || t.Agent == "opencode" {
 					chosen.RoleBrief = d.roleBrief(t.BotID)
 				}
 			} else {

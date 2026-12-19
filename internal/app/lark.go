@@ -486,9 +486,14 @@ func (a *app) openLarkBotEditor(bot lark.BotConfig) {
 	l.botEffortDirty = false
 	l.botAllowInput = ""
 	dispModel, dispEffort := l.draft.Model, l.draft.Effort
-	// 兼容旧配置：agy 带档位后缀的完整 ID 仅用于展示拆分为基础模型与档位，未改模型时不改写原值
+	// 兼容旧配置：agy/opencode 带档位后缀的完整 ID 仅用于展示拆分为基础模型与档位，未改模型时不改写原值
 	if l.draft.Agent == "antigravity" && dispModel != "" && dispEffort == "" {
 		if base, ef, ok := agent.SplitAntigravityModelEffort(dispModel); ok {
+			dispModel = base
+			dispEffort = ef
+		}
+	} else if l.draft.Agent == "opencode" && dispModel != "" && dispEffort == "" {
+		if base, ef, ok := agent.SplitOpenCodeModelVariant(dispModel); ok {
 			dispModel = base
 			dispEffort = ef
 		}
@@ -632,10 +637,17 @@ func (a *app) openLarkChatEditor(botID string, ov lark.ChatOverride, isNew bool)
 	}
 	dispModelPtr := cloneOptStr(l.chatDraft.Model)
 	dispEffortPtr := cloneOptStr(l.chatDraft.Effort)
-	// 兼容旧配置：agy 带档位后缀的完整 ID 仅用于展示拆分，未改模型时不改写原三态
+	// 兼容旧配置：agy/opencode 带档位后缀的完整 ID 仅用于展示拆分，未改模型时不改写原三态
 	if l.chatDraft.Agent == "antigravity" && dispModelPtr != nil && *dispModelPtr != "" &&
 		(dispEffortPtr == nil || *dispEffortPtr == "") {
 		if base, ef, ok := agent.SplitAntigravityModelEffort(*dispModelPtr); ok {
+			dispModelPtr = &base
+			dispEffortPtr = &ef
+			l.chatSplitSuffix = true
+		}
+	} else if l.chatDraft.Agent == "opencode" && dispModelPtr != nil && *dispModelPtr != "" &&
+		(dispEffortPtr == nil || *dispEffortPtr == "") {
+		if base, ef, ok := agent.SplitOpenCodeModelVariant(*dispModelPtr); ok {
 			dispModelPtr = &base
 			dispEffortPtr = &ef
 			l.chatSplitSuffix = true
@@ -1710,13 +1722,7 @@ func (a *app) larkAgentModelRow(
 		list := a.modelCatalogs[normAgent]
 		capPref := curPref
 		if modelInh && strings.TrimSpace(parentModel) != "" {
-			lookup := strings.TrimSpace(parentModel)
-			if normAgent == "antigravity" {
-				if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
-					lookup = base
-				}
-			}
-			capPref.Model = lookup
+			capPref.Model = parentModelLookup(normAgent, parentModel)
 		}
 		_, capOpt, availEfforts, _ := effectiveLaunchCap(normAgent, list, capPref)
 		inheritedConflict := canInherit && effortInh && parentEffort != "" &&

@@ -37,6 +37,9 @@ func CanToggle(a Agent, s Skill) bool {
 	if a == Claude && s.Scope == ScopeSynced {
 		return false
 	}
+	if a == OpenCode {
+		return false
+	}
 	if a == Antigravity {
 		st := s.Agents[a]
 		return st.agyToggle != "" && (st.State == On || st.State == Off)
@@ -757,7 +760,11 @@ func LinkFor(o Options, s Skill, a Agent) (link string, ok bool) {
 	var dir string
 	switch s.Scope {
 	case ScopeUser:
-		dir = filepath.Join(o.Home, [NumAgents]string{".claude", ".agents", ".grok", ".gemini/config"}[a], "skills")
+		if a == OpenCode {
+			dir = filepath.Join(opencodeConfigDir(o.Home), "skills")
+		} else {
+			dir = filepath.Join(o.Home, [NumAgents]string{".claude", ".agents", ".grok", ".gemini/config", ".config/opencode"}[a], "skills")
+		}
 	case ScopeProject:
 		if o.Dir == "" {
 			return "", false

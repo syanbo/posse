@@ -67,6 +67,7 @@ class AgentTile extends StatelessWidget {
       'codex' => (brandCodexPath, Colors.white, Colors.black),
       'grok' => (brandGrokPath, c.text, c.card),
       'antigravity' => (brandAntigravityPath, Brand.antigravity, Colors.white),
+      'opencode' => (brandOpenCodePath, Brand.opencode, Colors.white),
       _ => (null, c.fill, c.muted),
     };
     Widget tile = Container(
@@ -75,8 +76,12 @@ class AgentTile extends StatelessWidget {
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(size * 0.26),
-        // Codex 的白底在浅色卡片上会融掉，描一圈细边（和桌面端一致）
-        border: agent == 'codex' ? Border.all(color: Brand.codexEdge) : null,
+        // Codex 的白底在浅色卡片、OpenCode 的深底在深色卡片上容易融掉，各描一圈细边（和桌面端一致）
+        border: agent == 'codex'
+            ? Border.all(color: Brand.codexEdge)
+            : agent == 'opencode' && c.dark
+                ? Border.all(color: Brand.opencodeDarkEdge)
+                : null,
       ),
       alignment: Alignment.center,
       child: path == null

@@ -60,7 +60,15 @@ func SkillStats(ctx context.Context, roots Roots, cache string, progress func(do
 		}
 	}
 	sources := discover(roots)
-	seen := make(map[string]bool, len(sources))
+	ocDB := opencodeDBPathForHome(roots.Home)
+	var ocSessions []opencodeSkillSession
+	if ocDB != "" {
+		if list, err := listOpenCodeSkillSessions(ctx, ocDB); err == nil {
+			ocSessions = list
+		}
+	}
+	total := len(sources) + len(ocSessions)
+	seen := make(map[string]bool, total)
 	changed := false
 	for i, src := range sources {
 		if err := ctx.Err(); err != nil {
@@ -77,11 +85,27 @@ func SkillStats(ctx context.Context, roots Roots, cache string, progress func(do
 		}
 		f, ok := c.Files[path]
 		if !ok || f.Size != fi.Size() || f.Mtime != fi.ModTime().UnixMilli() {
-			c.Files[path] = scanSkillUses(src.agent, path, fi)
+			c.Files[path] = scanSkillUses(src.agent, path, fi.Size(), fi.ModTime().UnixMilli())
 			changed = true
 		}
-		if progress != nil && (i%50 == 0 || i == len(sources)-1) {
-			progress(i+1, len(sources))
+		if progress != nil && (i%50 == 0 || i == total-1) {
+			progress(i+1, total)
+		}
+	}
+	for j, sess := range ocSessions {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		vpath := OpenCodeSessionPath(ocDB, sess.id)
+		seen[vpath] = true
+		f, ok := c.Files[vpath]
+		if !ok || f.Size != sess.parts || f.Mtime != sess.updated {
+			c.Files[vpath] = scanSkillUses("opencode", vpath, sess.parts, sess.updated)
+			changed = true
+		}
+		idx := len(sources) + j
+		if progress != nil && (idx%50 == 0 || idx == total-1) {
+			progress(idx+1, total)
 		}
 	}
 	for path := range c.Files {
@@ -126,9 +150,9 @@ func SkillStats(ctx context.Context, roots Roots, cache string, progress func(do
 	return out, nil
 }
 
-// scanSkillUses 从头读一份会话文件，记下每个技能、每个 MCP 服务的次数和最后一次的时间。
-func scanSkillUses(agent, path string, fi os.FileInfo) skillCacheFile {
-	f := skillCacheFile{Agent: agent, Size: fi.Size(), Mtime: fi.ModTime().UnixMilli()}
+// scanSkillUses 从头读一份会话记录，记下每个技能、每个 MCP 服务的次数和最后一次的时间。
+func scanSkillUses(agent, path string, size, mtime int64) skillCacheFile {
+	f := skillCacheFile{Agent: agent, Size: size, Mtime: mtime}
 	u, err := NewUsageScanner(agent, path).Scan()
 	if err != nil || len(u.Skills)+len(u.MCP) == 0 {
 		return f

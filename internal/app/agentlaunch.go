@@ -208,7 +208,7 @@ func effectiveLaunchCap(name string, list agent.ModelList, pref agentLaunchPref)
 	}
 	if capOpt != nil {
 		efforts = capOpt.Efforts
-	} else {
+	} else if name != "opencode" {
 		efforts = list.Efforts
 		if len(efforts) == 0 {
 			efforts = agent.DefaultEfforts(name)
@@ -338,8 +338,16 @@ func drawLaunchSummaryValue(m locales.Messages, pref agentLaunchPref, canInh, mo
 
 func parentModelLookup(name, raw string) string {
 	lookup := strings.TrimSpace(raw)
-	if name == "antigravity" && lookup != "" {
+	if lookup == "" {
+		return ""
+	}
+	switch name {
+	case "antigravity":
 		if base, _, ok := agent.SplitAntigravityModelEffort(lookup); ok {
+			return base
+		}
+	case "opencode":
+		if base, _, ok := agent.SplitOpenCodeModelVariant(lookup); ok {
 			return base
 		}
 	}

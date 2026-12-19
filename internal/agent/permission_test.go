@@ -112,7 +112,7 @@ func TestAgentOrderDefaultAndCustom(t *testing.T) {
 	if err := SetOrder(home, []string{"codex", "antigravity", "unknown", "codex"}); err != nil {
 		t.Fatalf("SetOrder: %v", err)
 	}
-	want := []string{"codex", "antigravity", "claude", "grok"}
+	want := []string{"codex", "antigravity", "claude", "grok", "opencode"}
 	if got := Order(home); !slices.Equal(got, want) {
 		t.Fatalf("Order = %v, want %v", got, want)
 	}

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"posse/internal/agent"
 )
 
 type execModelSnap struct {
@@ -253,6 +255,12 @@ func readDefaultAgentModel(homeDir, agentName, explicitModel string) (model, eff
 			effort = strings.TrimSpace(cfg.EffortLevel)
 		}
 		return model, effort
+	case "opencode":
+		defModel, defEffort := agent.ReadOpenCodeDefaultModel(agent.OpenCodeConfigDir(homeDir))
+		if explicitModel != "" && defModel != "" && !strings.EqualFold(explicitModel, defModel) {
+			return defModel, ""
+		}
+		return defModel, defEffort
 	default:
 		return "", ""
 	}

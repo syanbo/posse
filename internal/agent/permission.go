@@ -34,6 +34,7 @@ var skipArgs = map[string][]string{
 	"claude":      {"--dangerously-skip-permissions"},
 	"codex":       {"--dangerously-bypass-approvals-and-sandbox"},
 	"grok":        {"--permission-mode", "bypassPermissions"},
+	"opencode":    {"--auto"},
 }
 
 // permissionFlags 是用户手动启动时自己指定权限的参数，带了就不再补：
@@ -42,7 +43,8 @@ var permissionFlags = map[string][]string{
 	"claude": {"--dangerously-skip-permissions", "--permission-mode"},
 	"codex":  {"--dangerously-bypass-approvals-and-sandbox", "--approve-for-me", "--yolo", "--full-auto", "-a", "--ask-for-approval", "-s", "--sandbox"},
 	// 合并 Cursor 后 grok 也认 Cursor 的 --yolo、--force
-	"grok": {"--permission-mode", "--always-approve", "--yolo", "-f", "--force"},
+	"grok":     {"--permission-mode", "--always-approve", "--yolo", "-f", "--force"},
+	"opencode": {"--auto"},
 }
 
 func settingsPath(home string) string { return filepath.Join(home, "agents.json") }

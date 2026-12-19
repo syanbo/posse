@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"posse/internal/agent"
@@ -28,6 +29,7 @@ func cmdAgentExec(e *env, args []string) error {
 		return fmt.Errorf("%s: command not found", cmd)
 	}
 	argv := rest
+	execEnv := os.Environ()
 	target := agent.ShimTarget(cmd, real)
 	if _, ok := agent.Shimmed[cmd]; ok && target != "" && os.Getenv("POSSE_TERMINAL_ID") != "" && os.Getenv(agent.ShimEnv) == "" {
 		exe, err := os.Executable()
@@ -41,14 +43,46 @@ func cmdAgentExec(e *env, args []string) error {
 		if link := daemon.PosseLink(e.home); exists(link) {
 			exe = link
 		}
-		if argv, err = (agent.Launcher{Exe: exe, Home: e.home}).ManualArgs(target, rest); err != nil {
+		launcher := agent.Launcher{Exe: exe, Home: e.home}
+		if argv, err = launcher.ManualArgs(target, rest); err != nil {
 			// 补不上 hooks 也照常启动，只是 posse 看不到它的状态
 			fmt.Fprintf(e.errOut, "posse: %v\n", err)
 			argv = rest
 		}
+		if extraEnv, err := launcher.ManualEnv(target, rest, execEnv); err != nil {
+			fmt.Fprintf(e.errOut, "posse: %v\n", err)
+		} else {
+			execEnv = mergeEnv(execEnv, extraEnv)
+		}
 	}
-	env := append(os.Environ(), agent.ShimEnv+"=1")
-	return syscall.Exec(real, append([]string{cmd}, argv...), env)
+	execEnv = mergeEnv(execEnv, []string{agent.ShimEnv + "=1"})
+	return syscall.Exec(real, append([]string{cmd}, argv...), execEnv)
+}
+
+func mergeEnv(base, overrides []string) []string {
+	if len(overrides) == 0 {
+		return base
+	}
+	out := append([]string(nil), base...)
+	for _, kv := range overrides {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		prefix := k + "="
+		replaced := false
+		for i, cur := range out {
+			if strings.HasPrefix(cur, prefix) {
+				out[i] = kv
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func exists(path string) bool {

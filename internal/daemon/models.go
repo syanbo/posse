@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"posse/internal/agent"
+	"posse/internal/history"
 	"posse/internal/rpc"
 	"posse/internal/term"
 )
@@ -405,6 +406,8 @@ func (d *Daemon) queryAgentModels(ctx context.Context, name string) agent.ModelL
 		return d.queryCLIModels(ctx, name)
 	case "antigravity":
 		return d.queryCLIModels(ctx, name)
+	case "opencode":
+		return d.queryCLIModels(ctx, name)
 	default:
 		return agent.ModelList{Agent: name}
 	}
@@ -461,7 +464,12 @@ func (d *Daemon) queryCLIModels(ctx context.Context, name string) agent.ModelLis
 		return list
 	}
 
-	out, stderr, err := runModelListCmd(ctx, exe, []string{"models"}, path, d.agentDataHome(), "")
+	cliArgs := []string{"models"}
+	if name == "opencode" {
+		// 避免查询模型时顺手拉起全局后台 opencode service
+		cliArgs = []string{"models", "--standalone"}
+	}
+	out, stderr, err := runModelListCmd(ctx, exe, cliArgs, path, d.agentDataHome(), "")
 	if err != nil {
 		if ctx.Err() != nil {
 			list.Error = ctx.Err().Error()
@@ -477,6 +485,10 @@ func (d *Daemon) queryCLIModels(ctx context.Context, name string) agent.ModelLis
 		list.Models = agent.ParseAntigravityModels(out)
 	case "grok":
 		list.Models = agent.ParseGrokModels(out)
+	case "opencode":
+		home := d.agentDataHome()
+		catalog := history.LoadOpenCodeCatalog(agent.OpenCodeDBPath(home))
+		list = agent.EnrichOpenCodeModels(agent.ParseOpenCodeModels(out), catalog, agent.OpenCodeConfigDir(home), "cli")
 	}
 	for _, m := range agent.DisplayModels(list) {
 		if m.Default {

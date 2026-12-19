@@ -155,7 +155,9 @@ func (d *Daemon) recordTraceStartWithFallback(execID, worker string, reuse bool,
 	path := history.TranscriptPath(agentName, sessionID, reported)
 	var offset int64
 	if reuse && path != "" {
-		if st, err := os.Stat(path); err == nil {
+		if db, sid, ok := history.OpenCodeSource(path); ok {
+			offset = history.OpenCodeEndOffset(db, sid)
+		} else if st, err := os.Stat(path); err == nil {
 			offset = st.Size()
 		}
 	}

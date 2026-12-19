@@ -168,6 +168,13 @@ func (x *Index) Update(ctx context.Context, roots Roots, progress func(Progress)
 	if !ideDone && redo["grok"] {
 		unsettled["grok"] = true
 	}
+	ocDone, err := x.updateOpenCodeDB(ctx, roots, known, seen, redo["opencode"])
+	if err != nil {
+		return err
+	}
+	if !ocDone && redo["opencode"] {
+		unsettled["opencode"] = true
+	}
 	// 先清掉已下线来源的缓存元键，再删其派生会话，避免用户回退旧版后因时间戳仍匹配而误判缓存命中。
 	if _, err := x.db.ExecContext(ctx, `DELETE FROM meta WHERE key = 'zcode-db' OR (key LIKE 'parser:%' AND substr(key, 8) NOT IN (`+supportedAgentsSQL+`))`); err != nil {
 		return err
@@ -215,6 +222,7 @@ var parserVersions = map[string]string{
 	"claude":      "6", // 记录思考深度与最后两条对话预览
 	"codex":       "5", // 兼容 turn_context 字符串 summary 并记录思考深度与最后两条对话预览
 	"grok":        "7", // 收录 Grok 2.x 的 agent-host 会话，Cursor CLI 与 Cursor IDE 的会话并入 grok
+	"opencode":    "1", // 从 opencode.db 的 session_v2 索引会话与消息
 }
 
 // staleParsers 返回解析规则比索引里记录的新的 agent。

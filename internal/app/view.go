@@ -4024,7 +4024,7 @@ func (a *app) emptyWorkspace(w *workspace) {
 		if vp.Width > 0 && vp.Height > 0 {
 			a.emptyHeight, a.emptyWidth = vp.Height, vp.Width
 		}
-		width := float32(600)
+		width := max(float32(600), float32(len(agents)+1)*(launchTileMin()+launchGap)-launchGap)
 		if a.emptyWidth > 0 {
 			width = max(min(width, a.emptyWidth-2*emptyPad), launchTileMin())
 		}
@@ -4731,6 +4731,8 @@ func agentTitle(agent string) string {
 		return "Grok"
 	case "antigravity":
 		return "Antigravity"
+	case "opencode":
+		return "OpenCode"
 	}
 	return agent
 }
@@ -4746,6 +4748,8 @@ func agentVendor(agent string) string {
 		return "xAI"
 	case "antigravity":
 		return "Google"
+	case "opencode":
+		return "Anomaly"
 	}
 	return ""
 }
@@ -4929,15 +4933,15 @@ func confirmButton(b ui.Element) ui.Element {
 func (a *app) newWorkspaceDialog() {
 	openSig := a.dialogOpenSig(&a.creating, func() { a.newLaunchOpen = false })
 	anchoredDialog(openSig, 0.11, func(panel ui.Element) {
-		panel.Key("new-workspace-dialog")
+		panel.Key("new-workspace-dialog").Style(style.MaxWidth(600))
 		needFocus := true
 		a.reactive(func() {
 			if !a.creating {
 				return
 			}
 			m := L()
-			// 英文的 agent 选择条（"Workspace Only" 加四家带图标 agent）在 440 里偏挤，给到 480
-			ui.Column().Style(style.Width(480), style.MaxWidth(style.Percent(100)), style.Gap(12), style.Shrink(1), style.MinHeight(0)).Children(func() {
+			// 英文的 agent 选择条（"Workspace Only" 加五家带图标 agent）在 480 里偏挤，给到 560
+			ui.Column().Style(style.Width(560), style.MaxWidth(style.Percent(100)), style.Gap(12), style.Shrink(1), style.MinHeight(0)).Children(func() {
 				titleText(m.NewWorkspaceTitle(), fsTitle).Style(style.NoShrink(true))
 				kind := ""
 				if p := a.projectByName(a.newProject); p != nil {

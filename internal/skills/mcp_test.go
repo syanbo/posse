@@ -33,17 +33,17 @@ func TestScanMCPFiles(t *testing.T) {
 		}
 		return out
 	}
-	if got := states(get("shared")); got != [NumAgents]State{On, On, On, Unseen} {
+	if got := states(get("shared")); got != [NumAgents]State{On, On, On, Unseen, Unseen} {
 		t.Errorf("shared %v", got)
 	}
 	// Grok 推算时用的是 Claude 那份（Claude 优先于 Cursor）
 	if via := get("shared").Agents[Grok].Via; via != filepath.Join(h, ".claude.json") || !get("shared").Agents[Grok].Inferred {
 		t.Errorf("Grok 读到 shared 的地方 %q", via)
 	}
-	if got := states(get("off")); got != [NumAgents]State{Unseen, Off, Unseen, Unseen} {
+	if got := states(get("off")); got != [NumAgents]State{Unseen, Off, Unseen, Unseen, Unseen} {
 		t.Errorf("off %v", got)
 	}
-	if got := states(get("remote")); got != [NumAgents]State{Unseen, Unseen, On, Unseen} {
+	if got := states(get("remote")); got != [NumAgents]State{Unseen, Unseen, On, Unseen, Unseen} {
 		t.Errorf("remote %v", got)
 	}
 	if d := get("remote").Defs[0]; d.Transport != "http" || !slices.Equal(d.HeaderKeys, []string{"Authorization"}) {

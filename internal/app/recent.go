@@ -537,7 +537,7 @@ func (a *app) recentSessionCard(w *workspace, s history.Session, hit *history.Hi
 			ui.Row().Style(style.Height(sz(20)), style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Row().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Align(style.Center)).Children(func() { sessionMeta(s) })
 				tip := m.CommonMoveToTrash()
-				if history.IsCursorIDEChat(s.Path) {
+				if history.IsCursorIDEChat(s.Path) || history.IsOpenCodeChat(s.Path) {
 					tip = m.CommonDelete()
 				}
 				if canWrite && slices.Contains(agent.Known, s.Agent) {

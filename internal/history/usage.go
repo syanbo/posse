@@ -101,6 +101,7 @@ type UsageScanner struct {
 	agent, path string
 	offset      int64
 	zst         zstStamp
+	dbStamp     string
 	skills      map[string]int
 	mcp         map[string]map[string]int
 	cli         map[string]int
@@ -147,6 +148,9 @@ func (s *UsageScanner) reset() {
 
 // Scan 读文件新增的完整行（末尾没写完的一行留到下次），返回到目前为止的统计；文件变短说明被重写，从头再读。
 func (s *UsageScanner) Scan() (Usage, error) {
+	if db, id, ok := OpenCodeSource(s.path); ok {
+		return s.scanOpenCode(db, id)
+	}
 	stamp, zst := zstStampOf(s.path)
 	if zst && stamp == s.zst {
 		return s.result(), nil
@@ -894,6 +898,11 @@ func TranscriptPath(agent, sessionID, reported string) string {
 		reported = grokSnapshot(reported)
 	}
 	if reported != "" {
+		if db, _, ok := OpenCodeSource(reported); ok {
+			if _, err := os.Stat(db); err == nil {
+				return reported
+			}
+		}
 		if _, err := os.Stat(reported); err == nil {
 			return reported
 		}
@@ -903,6 +912,13 @@ func TranscriptPath(agent, sessionID, reported string) string {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
+		return ""
+	}
+	if agent == "opencode" {
+		db := opencodeDBPathForHome(home)
+		if _, err := os.Stat(db); err == nil && opencodeSessionIDRe.MatchString(sessionID) {
+			return OpenCodeSessionPath(db, sessionID)
+		}
 		return ""
 	}
 	var patterns []string

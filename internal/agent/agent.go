@@ -19,7 +19,7 @@ import (
 )
 
 // Known 是支持一键启动的 agent（默认顺序：antigravity 优先，可在设置中拖动调整）。
-var Known = []string{"antigravity", "claude", "codex", "grok"}
+var Known = []string{"antigravity", "claude", "codex", "grok", "opencode"}
 
 // CanJoinDiscussion 要求讨论调度器能判断上一轮何时结束并领取下一轮。
 func CanJoinDiscussion(name string) bool { return slices.Contains(Known, name) }
@@ -96,6 +96,20 @@ func NormalizeResumeModel(agentName, model, effort string, fast *bool) Model {
 		if m == "" {
 			fastCopy = nil
 		}
+	case "opencode":
+		fastCopy = nil
+		if m != "" {
+			if base, vr, ok := SplitOpenCodeModelVariant(m); ok {
+				m = base
+				if ef == "" {
+					ef = vr
+				}
+			}
+		}
+		// 思考档位写在 OPENCODE_CONFIG_CONTENT.model 的 #variant 后缀里，没有模型时无处可写
+		if m == "" {
+			ef = ""
+		}
 	case "claude", "codex":
 	default:
 		return Model{}
@@ -125,6 +139,18 @@ func ValidateModel(agentName string, m Model) error {
 		if m.Fast != nil && strings.Contains(strings.ToLower(model), "fast=") {
 			return fmt.Errorf("model %q already sets fast mode; leave fast empty", model)
 		}
+	case "opencode":
+		if m.Fast != nil {
+			return fmt.Errorf("%s does not support fast mode", name)
+		}
+		if model == "" && effort != "" {
+			return fmt.Errorf("opencode sets effort on a model; choose a model")
+		}
+		if model != "" && effort != "" {
+			if _, vr, ok := SplitOpenCodeModelVariant(model); ok && !strings.EqualFold(vr, effort) {
+				return fmt.Errorf("model %q conflicts with effort %q", model, effort)
+			}
+		}
 	}
 	return nil
 }
@@ -148,8 +174,13 @@ func ValidateFastWithCatalog(agentName string, m Model, catalog *ModelList) erro
 		return nil
 	}
 	lookup := model
-	if NormalizeName(agentName) == "antigravity" {
+	switch NormalizeName(agentName) {
+	case "antigravity":
 		if base, _, ok := SplitAntigravityModelEffort(model); ok {
+			lookup = base
+		}
+	case "opencode":
+		if base, _, ok := SplitOpenCodeModelVariant(model); ok {
 			lookup = base
 		}
 	}
@@ -182,8 +213,13 @@ func ValidateModelWithCatalog(agentName string, m Model, catalog *ModelList) err
 		return nil
 	}
 	lookup := model
-	if NormalizeName(agentName) == "antigravity" {
+	switch NormalizeName(agentName) {
+	case "antigravity":
 		if base, _, ok := SplitAntigravityModelEffort(model); ok {
+			lookup = base
+		}
+	case "opencode":
+		if base, _, ok := SplitOpenCodeModelVariant(model); ok {
 			lookup = base
 		}
 	}
@@ -204,8 +240,14 @@ func ValidateModelWithCatalog(agentName string, m Model, catalog *ModelList) err
 }
 
 // args 是 agent 启动参数里的模型部分。Grok 的快速模式只能写进模型名的方括号，
-// 实测与 --reasoning-effort 同时生效。
+// 实测与 --reasoning-effort 同时生效。OpenCode 顶层 TUI 不接受 --model，模型与 variant 改经 OPENCODE_CONFIG_CONTENT 传递。
 func (m Model) args(agentName string) ([]string, error) {
+	if agentName == "opencode" {
+		if err := ValidateModel(agentName, m); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
 	var parts []string
 	model := m.Name
 	if m.Fast != nil {
@@ -265,7 +307,7 @@ func (l Launcher) ValidateLaunch(name string, m Model, prompt string) error {
 		return err
 	}
 	switch name {
-	case "claude", "codex", "grok", "antigravity":
+	case "claude", "codex", "grok", "antigravity", "opencode":
 		return nil
 	default:
 		return fmt.Errorf("unknown agent %q (known: %s)", name, strings.Join(Known, ", "))
@@ -311,6 +353,13 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 		parts = append(parts, workerTrust(m)...)
 	case "antigravity":
 		parts = []string{"agy"}
+	case "opencode":
+		sessionID = newOpenCodeSessionID()
+		var err error
+		parts, err = l.opencodeCommandParts(sessionID, m)
+		if err != nil {
+			return Launch{}, err
+		}
 	default:
 		return Launch{}, fmt.Errorf("unknown agent %q (known: %s)", name, strings.Join(Known, ", "))
 	}
@@ -325,8 +374,11 @@ func (l Launcher) Launch(name string, m Model, prompt string) (Launch, error) {
 		parts = append(parts, l.permissionArgsForModel(name, m)...)
 	}
 	if prompt != "" {
-		if name == "antigravity" {
+		switch name {
+		case "antigravity":
 			parts = append(parts, "-i")
+		case "opencode":
+			parts = append(parts, "--prompt")
 		}
 		parts = append(parts, Quote(prompt))
 	}
@@ -383,6 +435,12 @@ func (l Launcher) ResumeWithModel(name, sessionID, dir string, m Model) (Launch,
 	case "antigravity":
 		parts = []string{"agy", "--conversation", Quote(sessionID)}
 		parts = append(parts, margs...)
+	case "opencode":
+		var err error
+		parts, err = l.opencodeCommandParts(sessionID, m)
+		if err != nil {
+			return Launch{}, err
+		}
 	default:
 		return Launch{}, fmt.Errorf("cannot resume %q sessions", name)
 	}

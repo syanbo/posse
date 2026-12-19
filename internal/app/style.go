@@ -1908,11 +1908,16 @@ func agentIcon(agent string, size float32) ui.Element {
 		icon, bg, fg = iconGrok, style.Palette.Text, style.Palette.Background
 	case "antigravity":
 		icon, bg, fg = iconAntigravity, style.Hex("#4285F4"), white
+	case "opencode":
+		icon, bg, fg = iconOpenCode, style.Hex("#211E1E"), white
 	}
 	e := tile(icon, size, bg, fg)
 	if agent == "codex" {
 		// 白底在浅色卡片上会融掉，描一圈细边
 		e.Style(style.Shadow(style.BoxShadow{Spread: hairline, Color: black.Alpha(0.12), Inset: true}))
+	} else if agent == "opencode" {
+		// 深色底在深色卡片上容易融掉，描一圈浅细边
+		e.Style(style.Shadow(style.BoxShadow{Spread: hairline, Color: white.Alpha(0.14), Inset: true}))
 	}
 	return e
 }
