@@ -90,9 +90,11 @@ func (a *app) treeView(w *workspace, v *filesView) {
 					v.reveal = ""
 					if r.Dir {
 						a.toggleDir(v, r.Path)
-					} else {
-						a.previewFile(w, r.Path)
+						v.treeSel, v.treeSelDir, v.treeSelCur = r.Path, r.Dir, v.cur
+						a.markFilesUIDirty(v)
+						return
 					}
+					a.previewFile(w, r.Path)
 					// 点文件会换当前文件，选中行记在换过之后，免得马上被当成"当前文件换了"
 					v.treeSel, v.treeSelDir, v.treeSelCur = r.Path, r.Dir, v.cur
 					a.markDirty()
@@ -292,20 +294,20 @@ func (a *app) searchView(w *workspace, v *filesView) {
 			toggleChipPad("Aa", L().FilesMatchCase(), s.query.MatchCase, 5).OnClick(func() {
 				s.query.MatchCase = !s.query.MatchCase
 				a.startSearch(v, 0)
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 			toggleChipPad(".*", L().FilesRegex(), s.query.Regex, 5).OnClick(func() {
 				s.query.Regex = !s.query.Regex
 				a.startSearch(v, 0)
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 			toggleIconBox("search-filter", iconFilter, L().FilesFilterTip(), s.showFilter || filtered, sz(22), smallIcon(), rSmall).OnClick(func() {
 				s.showFilter = !s.showFilter
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 		}, func() {
 			a.startSearch(v, 0)
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		})
 		if s.focus {
 			in.Focus()
@@ -314,7 +316,7 @@ func (a *app) searchView(w *workspace, v *filesView) {
 		in.OnShortcut(0, ui.KeyEscape, func() {
 			if s.query.Text != "" {
 				a.clearSearch(v)
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			}
 		})
 		in.OnChange(func() {
@@ -326,11 +328,11 @@ func (a *app) searchView(w *workspace, v *filesView) {
 				delay = 0
 			}
 			a.startSearch(v, delay)
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		})
 		in.OnSubmit(func() {
 			a.startSearch(v, 0)
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		})
 		// 限定了目录时框下面一行是范围
 		if s.query.Dir != "" {
@@ -338,7 +340,7 @@ func (a *app) searchView(w *workspace, v *filesView) {
 				scopeChip(filepath.ToSlash(s.query.Dir), func() {
 					s.query.Dir = ""
 					a.startSearch(v, 0)
-					a.markDirty()
+					a.markFilesUIDirty(v)
 				})
 			})
 		}
@@ -347,13 +349,13 @@ func (a *app) searchView(w *workspace, v *filesView) {
 			inc.Element.Key("search-include")
 			inc.OnChange(func() {
 				a.startSearch(v, 300*time.Millisecond)
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 			exc := syncFieldBox(&s.query.Exclude, L().FilesExcludePlaceholder(), 0, false, nil)
 			exc.Element.Key("search-exclude")
 			exc.OnChange(func() {
 				a.startSearch(v, 300*time.Millisecond)
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 		}
 		if msg := searchStatus(L(), s); msg != "" {

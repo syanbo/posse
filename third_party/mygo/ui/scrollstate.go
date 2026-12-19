@@ -21,9 +21,10 @@ type ScrollState struct {
 	// el is the container it is bound to, if any.
 	el Element
 	// want is a ScrollTo for the container's next layout, as a says.
-	want   bool
-	wantAt [2]float32
-	wantA  []Animation
+	want        bool
+	wantAt      [2]float32
+	wantA       []Animation
+	wantRestore bool // Posse: TrackScroll 跨重建恢复原位置，静默回填不闪现滚动条
 	// row is the row of a virtual list at the top of its view, and
 	// how far into it, as the last frame showed it: bound to a list
 	// again, the state shows that row there (wantRow), as the offset
@@ -99,7 +100,7 @@ func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
 		panic("ui: ScrollTo to NaN")
 	}
 	s.ensure()
-	s.want, s.wantAt, s.wantA, s.wantRow = true, [2]float32{x, y}, a, false
+	s.want, s.wantAt, s.wantA, s.wantRow, s.wantRestore = true, [2]float32{x, y}, a, false, false
 	if id := s.el.node(); id != 0 {
 		s.el.c.e.mark(id, dirtyPaint)
 	}
@@ -122,6 +123,7 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 		if p := s.place.Peek(); p.x != 0 || p.y != 0 {
 			s.want, s.wantAt, s.wantA = true, [2]float32{p.x, p.y}, nil
 			s.wantRow = s.row.ok
+			s.wantRestore = true
 		}
 	}
 	t, _ := e.tracks.(*scrollTracks)
@@ -211,7 +213,7 @@ func (e *engine) scrollLimits(id nodeID) (x, y, maxX, maxY float32, rtl bool) {
 func (s *ScrollState) apply(e *engine, id nodeID) {
 	if rp, ok := e.x(id).virt.(rowPlacer); ok && s.wantRow && virtualList(e.x(id)) != nil {
 		// A list shown again: the row it showed at the top, where it was.
-		s.want, s.wantA, s.wantRow = false, nil, false
+		s.want, s.wantA, s.wantRow, s.wantRestore = false, nil, false, false
 		rp.setRowPlace(s.row.i, s.row.off)
 		e.layout()
 		return
@@ -227,8 +229,19 @@ func (s *ScrollState) apply(e *engine, id nodeID) {
 		x = maxX - x
 	}
 	a := s.wantA
-	s.want, s.wantA = false, nil
-	e.scrollTo(id, x, y, a)
+	restore := s.wantRestore
+	s.want, s.wantA, s.wantRestore = false, nil, false
+	if restore && len(a) == 0 {
+		// Posse: TrackScroll 跨重建恢复原滚动位置不触发覆盖式滚动条闪现。
+		func() {
+			prev := e.suppressBarFlash
+			e.suppressBarFlash = true
+			defer func() { e.suppressBarFlash = prev }()
+			e.scrollTo(id, x, y, nil)
+		}()
+	} else {
+		e.scrollTo(id, x, y, a)
+	}
 	if virtualList(e.x(id)) != nil && len(a) == 0 {
 		// Its rows are placed anew where it scrolled to.
 		e.layout()

@@ -608,6 +608,7 @@ type discBoard struct {
 	hits          []discMessage
 	searchQ       string // 已提交的搜索词
 	searchSeq     uint64
+	uiRev         uint64 // 讨论页本地交互代号（多选草稿、搜索等），后台轮询不推进
 
 	newOpen     bool
 	newTitle    string
@@ -1546,7 +1547,7 @@ func (a *app) discPanelGrip(drag *rightPanelDrag, dragRev *ui.Signal[uint64], bo
 				*drag = rightPanelDrag{}
 				dragRev.Update(func(n uint64) uint64 { return n + 1 })
 				grip.Repaint()
-				a.markDirty()
+				a.markDiscDirty()
 				return
 			}
 			dragRev.Update(func(n uint64) uint64 { return n + 1 })
@@ -1713,7 +1714,7 @@ func (a *app) discPanelButton() {
 	if panelOpen {
 		btn.Style(style.Background(p.tint))
 	}
-	btn.OnClick(func() { a.setDiscPanel(!b.panel); a.markDirty() })
+	btn.OnClick(func() { a.setDiscPanel(!b.panel) })
 }
 
 func (a *app) discHeaderActions(d *discDetail, rightReserve func() float32) {
@@ -1808,8 +1809,10 @@ func (a *app) setDiscPanel(open bool) {
 	a.saveState()
 	if open && a.filesPanelOpen() {
 		a.closeFilesPanel()
+		a.markDirty()
+		return
 	}
-	a.markDirty()
+	a.markDiscDirty()
 }
 
 func (a *app) discDetailUpper(d *discDetail, visible bool, col ui.Element) (hideComposer bool) {
@@ -2036,9 +2039,9 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 				withMenuHold(menuHold, func() {
 					switch it.kind {
 					case "older":
-						discLoadPageRow("older", m.DiscLoadOlder(), b.older, func() { a.loadOlder(d.key); a.markDirty() })
+						discLoadPageRow("older", m.DiscLoadOlder(), b.older, func() { a.loadOlder(d.key); a.markDiscDirty() })
 					case "newer":
-						discLoadPageRow("newer", m.DiscLoadNewer(), b.older, func() { a.loadNewer(d.key); a.markDirty() })
+						discLoadPageRow("newer", m.DiscLoadNewer(), b.older, func() { a.loadNewer(d.key); a.markDiscDirty() })
 					default:
 						a.discMessageRow(d, it.msg)
 					}
@@ -2115,7 +2118,7 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 		}
 		if d.moreAfter {
 			// 看着更早的一段：新消息没接上来，给回到最新的入口
-			discFloatingPill("latest-pill", m.DiscJumpLatest(), false, func() { a.jumpLatest(); a.markDirty() })
+			discFloatingPill("latest-pill", m.DiscJumpLatest(), false, func() { a.jumpLatest() })
 		} else {
 			ui.Show(func() bool {
 				y, my := s.Y(), s.MaxY()
@@ -2130,7 +2133,7 @@ func (a *app) discMessages(d *discDetail, visible bool) {
 					} else {
 						d.pendingScrollEnd = true
 					}
-					a.markDirty()
+					a.markDiscDirty()
 				})
 			})
 		}
@@ -2227,7 +2230,8 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 											cur := b.multiDraft(msg.Question, len(msg.Choices))
 											cur.selected[idx] = onSig.Peek()
 											b.setMultiDraft(msg.Question, cur)
-											a.markDirty()
+											b.uiRev++
+											a.markDiscDirty()
 										})
 									}
 								})
@@ -2252,7 +2256,8 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 										ans := store.FormatMultiAnswer(msg.Choices, cur.selected, cur.note)
 										b.setMultiDraft(msg.Question, cur)
 										a.sendDiscAnswer(msg.Question, ans, false)
-										a.markDirty()
+										b.uiRev++
+										a.markDiscDirty()
 									})
 								})
 							})
@@ -2273,7 +2278,7 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 								ans = ch + "\n\n" + note
 							}
 							a.sendDiscAnswer(msg.Question, ans, false)
-							a.markDirty()
+							a.markDiscDirty()
 						}
 						renderCustom := func() {
 							custom := ui.ButtonBase().Key("answer-"+msg.ID).Style(
@@ -2291,7 +2296,7 @@ func (a *app) discMessageRow(d *discDetail, msg discMessage) {
 								}
 								b.answerQ, b.quote = msg.Question, ""
 								b.clearRecipients()
-								a.markDirty()
+								a.markDiscDirty()
 							})
 						}
 						ui.Row().Style(style.Gap(8), style.Padding(8, 12), style.Radius(rCard), style.Background(p.wash), style.Align(style.Stretch)).Children(func() {
@@ -2460,6 +2465,10 @@ func (a *app) discStructHash(roomKey string) uint64 {
 	mixBool(d != nil)
 	mixBool(b.panel)
 	mixStr(b.rightTab)
+	mixU64(b.uiRev)
+	mixStr(b.searchQ)
+	mixBool(b.hits != nil)
+	mixU64(uint64(len(b.hits)))
 	mixBool(b.sending)
 	mixBool(b.older)
 	mixStr(b.reveal)
@@ -2759,6 +2768,7 @@ func (a *app) discComposerHash(roomKey string) uint64 {
 		a.sanitizeDiscComposerDraft(d, members, roles)
 	}
 	mixBool(focusedRoom)
+	mixBool(b.sending)
 	mixStr(d.info.Status)
 	mixStr(d.info.BotID)
 	mixStr(d.info.ProjectID)
@@ -3066,7 +3076,7 @@ func (a *app) quoteBlock(d *discDetail, id string, nested bool) {
 			mutedText(firstLineText(q.Body), style.MaxLines(2), style.LineHeight(1.35))
 		})
 	})
-	box.OnClick(func() { a.discJump(d, id, 0); a.markDirty() })
+	box.OnClick(func() { a.discJump(d, id, 0) })
 }
 
 // firstNonEmptyLine 返回首个非空行的去首尾空白文本，保留原字面符号（供已回答回显）。
@@ -3661,7 +3671,7 @@ func (a *app) discComposer(d *discDetail) {
 		if question != nil {
 			b.sending = true
 			a.sendDiscAnswer(question.Question, strings.TrimSpace(b.text), true)
-			a.markDirty()
+			a.markDiscDirty()
 			return
 		}
 		if b.clientID == "" {
@@ -3682,7 +3692,7 @@ func (a *app) discComposer(d *discDetail) {
 		}
 		params["attachments"] = atts
 		a.sendDiscMessage(d.key, params)
-		a.markDirty()
+		a.markDiscDirty()
 	}
 	if b.enterSendKey != "" {
 		if b.enterSendKey == d.key {
@@ -3705,7 +3715,7 @@ func (a *app) discComposer(d *discDetail) {
 				ui.Row().Style(style.Gap(8), style.Padding(6, 8), style.Radius(rControl), style.Background(soft(t, p.honey)), style.Align(style.Center)).Children(func() {
 					styledIcon(iconReply, fsSmall, p.honey)
 					smallText(m.DiscAnsweringTo(question.AuthorName), p.honey, style.FontWeight(style.Weight(fwMedium)), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-					pressable(iconButtonSized(iconClose, m.CommonCancel(), miniBox(), fsSmall)).OnClick(func() { b.answerQ = ""; a.markDirty() })
+					pressable(iconButtonSized(iconClose, m.CommonCancel(), miniBox(), fsSmall)).OnClick(func() { b.answerQ = ""; a.markDiscDirty() })
 				})
 			} else if b.quote != "" {
 				// 引用预览嵌入输入卡内，关闭按钮收在引用条内部右侧，避免悬空脱节
@@ -3719,7 +3729,7 @@ func (a *app) discComposer(d *discDetail) {
 							mutedText(firstLineText(q.Body), style.MaxLines(2), style.LineHeight(1.35))
 						}
 					})
-					pressable(iconButtonSized(iconClose, m.CommonCancel(), miniBox(), fsSmall)).OnClick(func() { a.clearDiscQuote(); a.markDirty() })
+					pressable(iconButtonSized(iconClose, m.CommonCancel(), miniBox(), fsSmall)).OnClick(func() { a.clearDiscQuote(); a.markDiscDirty() })
 				})
 			}
 			if question == nil && len(b.atts) > 0 {
@@ -3733,7 +3743,7 @@ func (a *app) discComposer(d *discDetail) {
 								if idx >= 0 && idx < len(b.atts) {
 									removePasted(b.atts[idx : idx+1])
 									b.atts = slices.Delete(slices.Clone(b.atts), idx, idx+1)
-									a.markDirty()
+									a.markDiscDirty()
 								}
 							})
 						})
@@ -3867,7 +3877,7 @@ func (a *app) discComposer(d *discDetail) {
 					if directBot != nil && d.info.BotID != "" {
 						a.discBotEnvBar(d, directBot, directBotRole)
 					}
-					a.discRenderTargetChips(d, b.targets, globalRoles, "target-chip-", func(id string) { b.removeTarget(id); a.markDirty() })
+					a.discRenderTargetChips(d, b.targets, globalRoles, "target-chip-", func(id string) { b.removeTarget(id); a.markDiscDirty() })
 					// 1:1 机器人直聊与单机器人飞书会话默认直达该机器人，隐藏多余的「所有人」切换菜单
 					if !(directBot != nil && d.collab == nil && len(b.targets) == 0 && b.mention == "") {
 						var btn ui.Element
@@ -3897,7 +3907,7 @@ func (a *app) discComposer(d *discDetail) {
 						menuButton(btn, func(pm *popMenu) {
 							if pm.Item(m.DiscEveryoneHint()).Checked(len(b.targets) == 0 && b.mention == "").Chosen() {
 								b.clearRecipients()
-								a.markDirty()
+								a.markDiscDirty()
 							}
 							if len(members) > 0 {
 								pm.Separator()
@@ -3911,7 +3921,7 @@ func (a *app) discComposer(d *discDetail) {
 								}
 								if pm.Item(label).Checked(b.hasTarget(mc.ID)).Lead(func() { a.memberRoleAvatar(mc.BotID, mc.Agent, smallIcon()) }).Disabled(!d.canUse(mc)).Chosen() {
 									b.toggleTarget(mc.ID, discMaxTargets)
-									a.markDirty()
+									a.markDiscDirty()
 								}
 							}
 							// 尚未入群的全局角色：仅在普通多人群聊中允许按需拉入；1:1 机器人直聊与飞书会话不提供拉人入口
@@ -3932,7 +3942,7 @@ func (a *app) discComposer(d *discDetail) {
 										rc := r
 										if pm.Item("@" + rc.Name).Checked(b.hasTarget(rc.ID)).Lead(func() { a.roleAvatar(rc, smallIcon()) }).Chosen() {
 											b.toggleTarget(rc.ID, discMaxTargets)
-											a.markDirty()
+											a.markDiscDirty()
 										}
 									}
 								}
@@ -3956,7 +3966,7 @@ func (a *app) discComposer(d *discDetail) {
 								for _, per := range people {
 									if pm.Item(m.CollabMentionPerson(per.Name)).Icon(iconAt).Checked(b.mention == per.FP).Chosen() {
 										b.setMention(per.FP)
-										a.markDirty()
+										a.markDiscDirty()
 									}
 								}
 							}
@@ -4363,7 +4373,7 @@ func (a *app) jumpLatest() {
 	if !a.refreshQueued.Swap(true) {
 		go a.discussionRequest().refresh()
 	}
-	a.markDirty()
+	a.markDiscDirty()
 }
 
 // discJump 定位到一条消息：读进来的窗口里有就滚过去；没有时取以它为中心的一页（不管多远）。
@@ -4373,7 +4383,7 @@ func (a *app) discJump(d *discDetail, id string, seq int64) {
 	d.holdPlace()
 	if d.msg(id) != nil {
 		b.reveal, b.flash, b.flashAt = id, id, time.Now()
-		a.markDirty()
+		a.markDiscDirty()
 		return
 	}
 	params := map[string]any{"message": id}
@@ -4381,7 +4391,7 @@ func (a *app) discJump(d *discDetail, id string, seq int64) {
 		params = map[string]any{"around": seq}
 	}
 	a.loadPage(d.key, "around", params, id)
-	a.markDirty()
+	a.markDiscDirty()
 }
 
 func (a *app) discArchive(key string, archived bool) {
@@ -4513,7 +4523,7 @@ func (a *app) discPanel(d *discDetail, compact bool) {
 	ui.Row().Style(style.Padding(8, 12, 4, 12), style.Gap(8), style.NoShrink(true)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() { a.discSearchField(d.key) })
 		if compact {
-			iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).OnClick(func() { a.setDiscPanel(false); a.markDirty() })
+			iconButtonSized(iconClose, m.CommonClose(), compactBox(), smallIcon()).OnClick(func() { a.setDiscPanel(false) })
 		}
 	})
 	if b.hits != nil {
@@ -4632,7 +4642,6 @@ func (a *app) discPanel(d *discDetail, compact bool) {
 							b.panel = false
 						}
 						a.discJump(d, km.ID, km.Seq)
-						a.markDirty()
 					})
 				}
 			})
@@ -5005,7 +5014,8 @@ func (a *app) discSearchField(key string) {
 			b.searchQ, b.hits = "", nil
 		}
 		if q == "" {
-			a.markDirty()
+			b.uiRev++
+			a.markDiscDirty()
 			return
 		}
 		b.searchQ = q
@@ -5022,18 +5032,21 @@ func (a *app) discSearchField(key string) {
 				})
 			}
 		}()
-		a.markDirty()
+		b.uiRev++
+		a.markDiscDirty()
 	}
 	in := searchField(&b.search, m.DiscSearchPlaceholder(), func() {
 		iconButtonSized(iconSearch, m.DiscSearch(), compactBox(), smallIcon()).OnClick(runSearch)
 	}, func() {
 		b.searchQ, b.hits = "", nil
-		a.markDirty()
+		b.uiRev++
+		a.markDiscDirty()
 	})
 	in.OnChange(func() {
 		if strings.TrimSpace(b.search) != b.searchQ && b.hits != nil {
 			b.searchQ, b.hits = "", nil
-			a.markDirty()
+			b.uiRev++
+			a.markDiscDirty()
 		}
 	})
 	in.OnSubmit(runSearch)
@@ -5041,7 +5054,8 @@ func (a *app) discSearchField(key string) {
 		if b.search != "" {
 			b.search = ""
 			b.searchQ, b.hits = "", nil
-			a.markDirty()
+			b.uiRev++
+			a.markDiscDirty()
 		}
 	})
 }
@@ -5076,7 +5090,6 @@ func (a *app) discSearchResults(d *discDetail, compact bool) {
 						b.panel = false
 					}
 					a.discJump(d, hit.ID, hit.Seq)
-					a.markDirty()
 				})
 			}
 		})

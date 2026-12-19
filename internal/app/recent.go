@@ -356,7 +356,7 @@ func (a *app) recentAgentMenu(w *workspace) {
 				if strings.TrimSpace(r.query) != "" {
 					a.searchRecent(w, 0)
 				}
-				a.markDirty()
+				a.markFilesDirty()
 			}
 		}
 	})
@@ -372,7 +372,7 @@ func (a *app) recentList(w *workspace) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 			sig := ui.NewSignal(r.query)
 			ui.Watch(func() string {
-				a.sigs.track()
+				a.sigs.filesSig().Get()
 				return r.query
 			}, func(v, _ string) {
 				if sig.Peek() != v {
@@ -381,11 +381,11 @@ func (a *app) recentList(w *workspace) {
 			})
 			in := fieldBox(sig, &r.query, m.HistorySearchLabel(), 0, 0, true, nil, func() {
 				a.searchRecent(w, 0)
-				a.markDirty()
+				a.markFilesDirty()
 			})
 			in.OnChange(func() {
 				a.searchRecent(w, 180*time.Millisecond)
-				a.markDirty()
+				a.markFilesDirty()
 			})
 			in.Element.Label(m.HistorySearchLabel())
 			in.OnShortcut(0, ui.KeyEscape, func() {
@@ -393,15 +393,15 @@ func (a *app) recentList(w *workspace) {
 					r.query = ""
 					sig.Set("")
 					a.searchRecent(w, 0)
-					a.markDirty()
+					a.markFilesDirty()
 				}
 			})
 		})
-		a.reactive(func() {
+		a.reactiveOn((*appSignals).filesSig, func() {
 			a.recentAgentMenu(w)
 		})
 	})
-	a.reactive(func() {
+	a.reactiveOn((*appSignals).filesSig, func() {
 		c := ui.Current()
 		m := L()
 		a.runPending()

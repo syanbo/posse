@@ -1262,6 +1262,7 @@ type agentModelPickerOpts struct {
 	parentModel   string
 	parentEffort  string
 	disabled      bool
+	onDirty       func() // 可选局部刷新回调（如独立角色窗用 markRolesDirty），默认回退到 a.markDirty
 	onSelect      func(agentName string, pref agentLaunchPref, modelInh, effortInh, modelChanged, effortChanged bool)
 }
 
@@ -1341,6 +1342,11 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 		styledIcon(iconDown, fsSmall, s.Palette.TextMuted)
 	})
 
+	dirty := opts.onDirty
+	if dirty == nil {
+		dirty = a.markDirty
+	}
+
 	b.OnClick(func() {
 		if opts.disabled {
 			return
@@ -1354,7 +1360,6 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 		} else {
 			st.close(false)
 		}
-		a.markDirty()
 	})
 	if opts.disabled {
 		st.open = false
@@ -1370,7 +1375,7 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 			it := pm.Item(m.LarkInherit()).Checked(normCur == "")
 			if it.Chosen() && opts.onSelect != nil && normCur != "" {
 				opts.onSelect("", agentLaunchPref{}, true, true, true, true)
-				a.markDirty()
+				dirty()
 			}
 			if len(opts.choices) > 0 {
 				pm.Separator()
@@ -1425,7 +1430,7 @@ func (a *app) agentModelPicker(opts agentModelPickerOpts) (consumedEsc bool) {
 			}
 			if it.Chosen() && opts.onSelect != nil && !isCur {
 				opts.onSelect(ag, itemPref, itemModelInh, itemEffortInh, true, true)
-				a.markDirty()
+				dirty()
 			}
 		}
 	})

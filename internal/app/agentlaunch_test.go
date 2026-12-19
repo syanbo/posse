@@ -1461,3 +1461,90 @@ func TestMenuPanelHoverSwitchFromOpenPanel(t *testing.T) {
 		t.Fatalf("panel failed to switch from Antigravity to Claude promptly: %v", tt.Texts())
 	}
 }
+
+func TestRolesWindowModelPickerDoesNotDirtyMainWindow(t *testing.T) {
+	a := previewApp(t)
+	a.daemon.Agents = []string{"claude", "antigravity"}
+	a.modelCatalogs = map[string]agent.ModelList{
+		"claude": sampleClaudeCatalog(),
+		"antigravity": {
+			Agent:  "antigravity",
+			Source: "cli",
+			Models: []agent.ModelOption{
+				{ID: "gemini-4-neon", Label: "Gemini 4 Neon", Efforts: []string{"low", "high"}},
+			},
+			Efforts: []string{"low", "high"},
+		},
+	}
+	a.roles.loaded = true
+	a.rolesWin.selectedBotID = roleDraftID
+	a.roles.form = roleFormState{
+		seq:     1,
+		name:    "Tester",
+		agent:   "claude",
+		permIdx: 1,
+	}
+	m := locales.In("zh-Hans")
+	tt := newTester(func() {
+		a.reactiveOn((*appSignals).rolesSig, func() {
+			ui.Column().Style(s.Width(600), s.Padding(16)).Children(func() {
+				a.roleEditorBasicFields(m, &a.roles.form)
+			})
+		})
+	}, 960, 720)
+	settle(tt)
+
+	mainRevBefore := a.sigs.ensure().Peek()
+	rolesRevBefore := a.sigs.rolesSig().Peek()
+
+	// 1. 点击模型选择器展开下拉：不触发主窗口 rev，也不重建角色窗表单
+	if err := tt.Click(m.BotsAgentLabel()); err != nil {
+		t.Fatalf("open roles model picker: %v", err)
+	}
+	settle(tt)
+	if got := a.sigs.ensure().Peek(); got != mainRevBefore {
+		t.Fatalf("opening roles model picker bumped main rev: %d -> %d", mainRevBefore, got)
+	}
+	if got := a.sigs.rolesSig().Peek(); got != rolesRevBefore {
+		t.Fatalf("opening roles model picker unexpectedly bumped rolesSig: %d -> %d", rolesRevBefore, got)
+	}
+
+	// 2. 悬停展开模型浮层并选择具体模型：仅推进 rolesSig，不触发主窗口 rev
+	rAgy, ok := tt.Find("Antigravity")
+	if !ok {
+		t.Fatalf("missing Antigravity menu item: %v", tt.Texts())
+	}
+	tt.MoveTo(ui.Point{X: rAgy.X + 20, Y: rAgy.Y - rAgy.H/2})
+	tt.Frame()
+	pass(tt, menuPanelOpenDelay+30*time.Millisecond)
+	settle(tt)
+	if err := tt.Click("Opus 5.5"); err != nil {
+		t.Fatalf("select model in roles picker: %v", err)
+	}
+	settle(tt)
+	if a.roles.form.model != "claude-opus-5-5" {
+		t.Fatalf("roles form model = %q, want claude-opus-5-5", a.roles.form.model)
+	}
+	if got := a.sigs.ensure().Peek(); got != mainRevBefore {
+		t.Fatalf("selecting model in roles window bumped main rev: %d -> %d", mainRevBefore, got)
+	}
+	rolesRevAfterModel := a.sigs.rolesSig().Peek()
+	if rolesRevAfterModel <= rolesRevBefore {
+		t.Fatalf("selecting model in roles window did not bump rolesSig: %d -> %d", rolesRevBefore, rolesRevAfterModel)
+	}
+
+	// 3. 直接点击另一 Agent 菜单项（走 it.Chosen -> opts.onDirty）：仅推进 rolesSig，不触发主窗口 rev
+	if err := tt.Click("Antigravity"); err != nil {
+		t.Fatalf("choose another agent in roles picker: %v", err)
+	}
+	settle(tt)
+	if a.roles.form.agent != "antigravity" {
+		t.Fatalf("roles form agent = %q, want antigravity", a.roles.form.agent)
+	}
+	if got := a.sigs.ensure().Peek(); got != mainRevBefore {
+		t.Fatalf("choosing agent in roles window bumped main rev: %d -> %d", mainRevBefore, got)
+	}
+	if got := a.sigs.rolesSig().Peek(); got <= rolesRevAfterModel {
+		t.Fatalf("choosing agent in roles window did not bump rolesSig: %d -> %d", rolesRevAfterModel, got)
+	}
+}

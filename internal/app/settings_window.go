@@ -398,7 +398,7 @@ func (a *app) settingsConfirmDialog() {
 					s.confirming = false
 					s.confirmDo = nil
 					openSig.Set(false)
-					owner.markDirty()
+					owner.markSettingsDirty()
 				}, func() {
 					pressable(accentButton(s.confirmVerb)).OnClick(func() {
 						do := s.confirmDo
@@ -846,7 +846,7 @@ func (a *app) settingsDetailHeader(route string) {
 			})
 			pressable(accentButton(m.PluginsAddBtn())).OnClick(func() {
 				a.plugins.addDlg = &pluginAddDialog{}
-				a.markDirty()
+				a.markSettingsDirty()
 			})
 		}
 	})

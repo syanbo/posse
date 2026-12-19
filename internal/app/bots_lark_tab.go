@@ -435,7 +435,7 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 					owner.openLarkChatEditor(l.bots[0].ID, lark.ChatOverride{
 						TargetBotID: roleID, WorkspaceID: defWS, TriggerPolicy: lark.TriggerGroup,
 					}, true)
-					owner.markDirty()
+					owner.markRolesDirty()
 				})
 			}
 		})
@@ -453,7 +453,7 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 					mutedText(bot.Profile, style.Font(monoFont), style.SingleLine(true))
 				})
 				pressable(textButton(m.BotsTabLarkApps())).OnClick(func() { owner.openRolesWindowToLark(bot.ID) })
-				pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.unbindRoleFromLarkDM(bot); owner.markDirty() })
+				pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.unbindRoleFromLarkDM(bot); owner.markRolesDirty() })
 			})
 		}
 
@@ -477,8 +477,8 @@ func (a *app) roleLarkDeployCard(m locales.Messages, roleID, roleName, roleMemor
 					}
 					mutedText(meta, style.SingleLine(true))
 				})
-				pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkChatEditor(bot.ID, ov, false); owner.markDirty() })
-				pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.deleteLarkChat(bot.ID, ov.ChatID); owner.markDirty() })
+				pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkChatEditor(bot.ID, ov, false); owner.markRolesDirty() })
+				pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.deleteLarkChat(bot.ID, ov.ChatID); owner.markRolesDirty() })
 			})
 		}
 	})
@@ -531,7 +531,7 @@ func (a *app) rolesMasterLarkList(m locales.Messages) {
 			l.selectedBotID = bot.ID
 			owner.closeLarkBotEditor()
 			owner.closeLarkChatEditor()
-			owner.markDirty()
+			owner.markRolesDirty()
 		})
 	}
 	if matched == 0 && !(l.editing && l.draft.ID == "") {
@@ -575,7 +575,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 
 	if cur == nil {
 		emptyStateKubai(kubai.MessagesSquare(), m.LarkTitle(), m.LarkEmpty(), func() {
-			pressable(accentButton(m.LarkAddBot())).OnClick(func() { owner.startNewLarkBot(); owner.markDirty() })
+			pressable(accentButton(m.LarkAddBot())).OnClick(func() { owner.startNewLarkBot(); owner.markRolesDirty() })
 		})
 		return
 	}
@@ -597,10 +597,10 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 		onSig := ui.NewSignal(bot.Enabled)
 		ui.Switch(onSig, "").Key("rw-lark-en-" + bot.ID).Label(bot.Name).OnChange(func() {
 			owner.toggleLarkBot(bot.ID, onSig.Peek())
-			owner.markDirty()
+			owner.markRolesDirty()
 		})
-		pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkBotEditor(bot); owner.markDirty() })
-		pressable(pillDangerButton(m.LarkDeleteBot())).OnClick(func() { owner.deleteLarkBot(bot.ID); owner.markDirty() })
+		pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkBotEditor(bot); owner.markRolesDirty() })
+		pressable(pillDangerButton(m.LarkDeleteBot())).OnClick(func() { owner.deleteLarkBot(bot.ID); owner.markRolesDirty() })
 	})
 
 	hline()
@@ -689,7 +689,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 									if paused {
 										pressable(textButton(m.LarkUserResumeLoop())).OnClick(func() {
 											owner.resumeLarkUserLoop(bot.ID, draft.ChatID)
-											owner.markDirty()
+											owner.markRolesDirty()
 										})
 									}
 									ui.Spacer()
@@ -698,7 +698,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 									if !busy {
 										pressable(skipBtn).OnClick(func() {
 											owner.skipLarkDraft(draft.ID)
-											owner.markDirty()
+											owner.markRolesDirty()
 										})
 									}
 									pressable(accentButton(m.LarkUserDraftSend())).Disabled(func() bool {
@@ -709,7 +709,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 											return
 										}
 										owner.approveLarkDraft(draft.ID, txt)
-										owner.markDirty()
+										owner.markRolesDirty()
 									})
 								})
 							})
@@ -730,7 +730,7 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 					ui.Spacer()
 					pressable(compactButton(addChatLabel)).OnClick(func() {
 						owner.openLarkChatEditor(bot.ID, lark.ChatOverride{}, true)
-						owner.markDirty()
+						owner.markRolesDirty()
 					})
 				})
 				if len(bot.Chats) == 0 {
@@ -771,11 +771,11 @@ func (a *app) rolesDetailLarkPane(m locales.Messages) {
 						if bot.IsUserMode() && isUserLoopPaused(st, ov.ChatID) {
 							pressable(textButton(m.LarkUserResumeLoop())).OnClick(func() {
 								owner.resumeLarkUserLoop(bot.ID, ov.ChatID)
-								owner.markDirty()
+								owner.markRolesDirty()
 							})
 						}
-						pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkChatEditor(bot.ID, ov, false); owner.markDirty() })
-						pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.deleteLarkChat(bot.ID, ov.ChatID); owner.markDirty() })
+						pressable(textButton(m.LarkEditBot())).OnClick(func() { owner.openLarkChatEditor(bot.ID, ov, false); owner.markRolesDirty() })
+						pressable(textButton(m.BotsUnbind())).OnClick(func() { owner.deleteLarkChat(bot.ID, ov.ChatID); owner.markRolesDirty() })
 					})
 				}
 			})

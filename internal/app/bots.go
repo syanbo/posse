@@ -595,11 +595,11 @@ func (a *app) rolesErrorBanner(m locales.Messages) {
 		pressable(textButton(m.CommonRetry())).Disabled(a.roles.loading).OnClick(func() {
 			a.roles.err = ""
 			a.loadRoles()
-			a.markDirty()
+			a.markRolesDirty()
 		})
 		iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall).OnClick(func() {
 			a.roles.err = ""
-			a.markDirty()
+			a.markRolesDirty()
 		})
 	})
 }
@@ -616,7 +616,7 @@ func (a *app) rolesEmptyState(m locales.Messages) {
 			})
 			pressable(textButton(m.BotsNew())).Disabled(owner.roles.form.busy).OnClick(func() {
 				owner.startNewRoleDraftInWindow()
-				owner.markDirty()
+				owner.markRolesDirty()
 			})
 		})
 	})

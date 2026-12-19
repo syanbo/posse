@@ -791,9 +791,9 @@ func (a *app) rolesWindowView() {
 							}
 						}
 						owner.ensureRolesSelection()
-						owner.markDirty()
+						owner.markRolesDirty()
 					})
-					owner.markDirty()
+					owner.markRolesDirty()
 				})
 
 				ui.Spacer().Style(style.Height(sz(48))).DragWindow()
@@ -809,17 +809,17 @@ func (a *app) rolesWindowView() {
 					pressable(accentButton(m.BotsNew())).Disabled(owner.roles.form.busy || owner.roles.form.aiBusy).OnClick(func() {
 						owner.guardRolesWindowLeave(func() {
 							owner.startNewRoleDraftInWindow()
-							owner.markDirty()
+							owner.markRolesDirty()
 						})
 					})
 				case 1:
 					iconButton(iconRefresh, m.LarkRefresh()).Tooltip(m.LarkRefresh()).OnClick(func() {
 						owner.loadLark()
-						owner.markDirty()
+						owner.markRolesDirty()
 					})
 					pressable(accentButton(m.LarkAddBot())).OnClick(func() {
 						owner.startNewLarkBot()
-						owner.markDirty()
+						owner.markRolesDirty()
 					})
 				}
 			})
@@ -914,7 +914,7 @@ func (a *app) rolesRepoScanBar(m locales.Messages) {
 	cur := owner.defaultRepoScanWorkspaceID()
 	ui.Column().Style(style.Gap(4)).Children(func() {
 		mutedText(m.BotsRepoScanLabel())
-		chooseWorkspaceTitle(&cur, choices, func() { owner.loadRepoRoles(cur, true); owner.markDirty() })
+		chooseWorkspaceTitle(&cur, choices, func() { owner.loadRepoRoles(cur, true); owner.markRolesDirty() })
 	})
 }
 
@@ -975,7 +975,7 @@ func (a *app) rolesMasterRoleList(m locales.Messages) {
 			targetID := r.ID
 			owner.guardRolesWindowLeave(func() {
 				owner.selectRoleInWindow(targetID)
-				owner.markDirty()
+				owner.markRolesDirty()
 			})
 		})
 	}
@@ -1011,7 +1011,7 @@ func (a *app) rolesMasterRepoList(m locales.Messages) {
 			})
 			rolePermBadge(m, dr.Role.Permission)
 		})
-		row.OnClick(func() { rw.selectedRepoPath = dr.SourcePath; owner.markDirty() })
+		row.OnClick(func() { rw.selectedRepoPath = dr.SourcePath; owner.markRolesDirty() })
 	}
 	if matched == 0 {
 		mutedText(m.BotsRepoEmpty(), style.Padding(12, 8))
@@ -1511,7 +1511,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 			}
 			winkfoldClickablePreview("role-avatar-preview", full(tileLarge()), m.AvatarPresetChoose(), f.busy, func() {
 				f.avatarPicker.toggle(previewRef, winkfold.DefaultPackBot)
-				owner.markDirty()
+				owner.markRolesDirty()
 			}, func() {
 				ui.DynamicOn(func() string {
 					owner.rolesWin.formSig().Get()
@@ -1524,7 +1524,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 				hasCustom := f.avatarPreview != nil || (f.avatar != "" && !f.avatarRemove)
 				setPresetAvatar := func(ref string) {
 					f.avatar, f.avatarData, f.avatarPreview, f.avatarRemove = ref, nil, nil, false
-					owner.markDirty()
+					owner.markRolesDirty()
 				}
 				winkfoldActionBar(winkfoldActionOpts{
 					key:         "role-avatar",
@@ -1538,10 +1538,10 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 					resetLabel:  m.BotsAvatarRemove(),
 					dangerReset: true,
 					onRandom:    setPresetAvatar,
-					onPickImage: func() { f.avatarPicking = true; owner.markDirty(); go owner.pickRoleAvatar(m, f.seq) },
+					onPickImage: func() { f.avatarPicking = true; owner.markRolesDirty(); go owner.pickRoleAvatar(m, f.seq) },
 					onReset: func() {
 						f.avatar, f.avatarData, f.avatarPreview, f.avatarRemove = "", nil, nil, true
-						owner.markDirty()
+						owner.markRolesDirty()
 					},
 				})
 			})
@@ -1552,7 +1552,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 		}
 		winkfoldPickerPanel("role-avatar-wf", &f.avatarPicker, previewRef, winkfold.DefaultPackBot, true, func(ref string) {
 			f.avatar, f.avatarData, f.avatarPreview, f.avatarRemove = ref, nil, nil, false
-			owner.markDirty()
+			owner.markRolesDirty()
 		})
 
 		ui.Row().Style(style.Gap(12)).Children(func() {
@@ -1575,7 +1575,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 					if store.NormalizeBotColor(f.color) == idx {
 						dot.Children(func() { styledIcon(iconCheck, fsSmall, white) })
 					}
-					dot.OnClick(func() { f.color = idx; owner.markDirty() })
+					dot.OnClick(func() { f.color = idx; owner.markRolesDirty() })
 				}
 			})
 		})
@@ -1593,7 +1593,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 					clearBtn.OnClick(func() {
 						f.agent, f.model, f.modelLabel, f.effort = "", "", "", ""
 						f.modelDirty = true
-						owner.markDirty()
+						owner.markRolesDirty()
 					})
 				}
 			})
@@ -1609,6 +1609,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 					fullWidth: true,
 					hideFast:  true,
 					disabled:  f.busy,
+					onDirty:   owner.markRolesDirty,
 					onSelect: func(ag string, pref agentLaunchPref, _, _, _, _ bool) {
 						f.agent = ag
 						f.model, f.modelLabel, f.effort = pref.Model, pref.ModelLabel, pref.Effort
@@ -1616,7 +1617,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 						if ag != "" && !agent.SupportsHardReadOnly(ag) && f.permIdx == 0 {
 							f.permIdx = 1
 						}
-						owner.markDirty()
+						owner.markRolesDirty()
 					},
 				})
 			}
@@ -1629,7 +1630,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 				if f.agent != "" && !agent.SupportsHardReadOnly(f.agent) && f.permIdx == 0 {
 					f.permIdx = 1
 				}
-				owner.markDirty()
+				owner.markRolesDirty()
 			})
 			if f.agent != "" && !agent.SupportsHardReadOnly(f.agent) && f.permIdx == 0 {
 				f.permIdx = 1
@@ -1647,7 +1648,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 					wsChoices = append(wsChoices, workspaceChoice{id: w.ID, value: w.ID, title: owner.workspaceLabel(m, w)})
 				}
 			}
-			chooseWorkspaceTitle(&f.wsID, wsChoices, owner.markDirty)
+			chooseWorkspaceTitle(&f.wsID, wsChoices, owner.markRolesDirty)
 		})
 	})
 }

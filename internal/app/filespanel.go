@@ -326,6 +326,7 @@ func (a *app) filesPanelContentHash(w *workspace, mainRev, filesRev uint64) uint
 		return h
 	}
 	mixU64(uint64(v.side))
+	mixU64(v.uiRev)
 	mixU64(uint64(v.changeCount()))
 	mixBool(v.transfer != nil)
 	if v.transfer != nil {
@@ -411,6 +412,14 @@ func (a *app) filesPanelContentHash(w *workspace, mainRev, filesRev uint64) uint
 	return h
 }
 
+// markFilesUIDirty 推进文件栏本地交互代次并仅刷新右侧文件/Git 面板与状态栏，不重建主侧栏/终端/标签栏。
+func (a *app) markFilesUIDirty(v *filesView) {
+	if v != nil {
+		v.uiRev++
+	}
+	a.markFilesDirty()
+}
+
 // filesPanel 画文件栏：顶上和标签栏一样高，放"历史""文件""技能"三个图标页签和开关按钮；文件下面一行是文件、检索、改动。
 // 左边缘拖动调宽（把手作为外层稳定 sibling 挂载，避免拖动触发刷新时自毁丢捕获）。
 func (a *app) filesPanel(w *workspace, opacity func() float32) {
@@ -440,19 +449,19 @@ func (a *app) filesPanel(w *workspace, opacity func() float32) {
 				panelTab(iconHistory, L().FilesPanelHistoryTab(), tab == tabHistory).OnClick(func() {
 					if tab != tabHistory {
 						a.setFilesPanelTab(tabHistory)
-						a.markDirty()
+						a.markFilesUIDirty(v)
 					}
 				})
 				panelTab(iconFile, L().FilesPanelFilesTab(), tab == "").OnClick(func() {
 					if tab != "" {
 						a.setFilesPanelTab("")
-						a.markDirty()
+						a.markFilesUIDirty(v)
 					}
 				})
 				panelTab(iconSkill, L().FilesPanelSkillsTab(), tab == tabSkills).OnClick(func() {
 					if tab != tabSkills {
 						a.setFilesPanelTab(tabSkills)
-						a.markDirty()
+						a.markFilesUIDirty(v)
 					}
 				})
 				ui.Spacer()
@@ -485,14 +494,14 @@ func (a *app) filesPanel(w *workspace, opacity func() float32) {
 					wrap.Children(func() {
 						iconButton(iconLocate, a.withKey(L().FilesRevealCurrent(), "revealFile")).Key("files-locate").OnClick(func() {
 							a.revealCurrent(w)
-							a.markDirty()
+							a.markFilesUIDirty(v)
 						})
 					})
 					iconButton(iconCollapse, L().FilesCollapseAll()).Key("files-collapse").OnClick(func() {
 						v.tree.CollapseAll()
 						v.reveal = ""
 						a.saveFilesState(v)
-						a.markDirty()
+						a.markFilesUIDirty(v)
 					})
 				}
 			})
@@ -546,7 +555,7 @@ func (a *app) filesSide(w *workspace, v *filesView) {
 		ui.Column().Style(style.Grow(1)).Children(func() {
 			badges := []int{0, v.changeCount()}
 			segmentedBadges(&v.side, L().FilesPanelTitle(), badges, L().FilesPanelFilesTab(), L().FilesPanelChangesTab()).OnChange(func() {
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 		})
 	})

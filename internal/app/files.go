@@ -328,6 +328,7 @@ type filesView struct {
 	realRoot   string
 	tree       *files.Tree
 	treeRev    uint64 // 目录树条目更新代号：供 filesPanelContentHash 响应 markFilesDirty 局部刷新
+	uiRev      uint64 // 面板本地交互代号：显式用户折叠/勾选/筛选时推进，后台无变更轮询不推进
 	treeScroll ui.ScrollState
 	recent     []string // 最近打开的文件（绝对路径，新的在前），随处搜索查询为空时先列
 	treeRef    ui.Element

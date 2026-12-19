@@ -159,9 +159,10 @@ type engine struct {
 	// barFlashes are overlay scroll bars held visible briefly after
 	// scrolling; barFlashStop cancels their shared hold timer, and
 	// barFading tells whether any is actively fading out.
-	barFlashes   []barFlash
-	barFlashStop func()
-	barFading    bool
+	barFlashes       []barFlash
+	barFlashStop     func()
+	barFading        bool
+	suppressBarFlash bool // Posse: TrackScroll 跨重建静默恢复位置时不闪现覆盖式滚动条
 	// under is the innermost node under the pointer within the scroll
 	// containers it is over, which show their bars, hitScroller where
 	// hitIn finds it.

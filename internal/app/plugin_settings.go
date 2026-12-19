@@ -181,7 +181,7 @@ func (a *app) pluginSettings() {
 					owner.plugins.scriptDlg = &pluginNewScriptDialog{
 						body: "#!/usr/bin/env bash\nset -euo pipefail\necho \"Hello from Posse script\"\n",
 					}
-					owner.markDirty()
+					owner.markSettingsDirty()
 				})
 			})
 		}, func() {
@@ -306,7 +306,7 @@ func (a *app) drawPluginAddDialog() {
 			closeAdd := func() {
 				owner.plugins.addDlg = nil
 				openSig.Set(false)
-				owner.markDirty()
+				owner.markSettingsDirty()
 			}
 			pickLocal := func(title string, isDir bool, filters []mygo.FileFilter) {
 				if dlg.busy {
@@ -507,7 +507,7 @@ func (a *app) drawPluginNewScriptDialog() {
 					pluginDialogFooter(dlg.err, "plugin-script-cancel", dlg.busy, func() {
 						owner.plugins.scriptDlg = nil
 						openSig.Set(false)
-						owner.markDirty()
+						owner.markSettingsDirty()
 					}, func() {
 						canSubmit := !dlg.busy && strings.TrimSpace(dlg.name) != ""
 						pressable(accentButton(m.PluginsAddCreate())).Key("plugin-script-create").Disabled(!canSubmit).OnClick(func() {

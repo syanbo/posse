@@ -29,7 +29,7 @@ func (a *app) changesView(w *workspace, v *filesView) {
 				smallText(v.repos.err, style.Palette.Danger)
 				pressable(textButton(L().CommonRefresh())).Disabled(v.repos.scanning || !a.targetGitReady()).OnClick(func() {
 					a.scanTargetRepos(v)
-					a.markDirty()
+					a.markFilesUIDirty(v)
 				})
 			})
 			return
@@ -99,7 +99,7 @@ func (a *app) changesView(w *workspace, v *filesView) {
 			gitToggleIconButton("by-dir", iconFolder, L().GitGroupByDirectory(), a.state.ChangesByDir, func() {
 				a.state.ChangesByDir = !a.state.ChangesByDir
 				a.saveState()
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 		}
 	})
@@ -179,7 +179,7 @@ func (a *app) changesKeys(w *workspace, v *filesView, list *ui.ListElement[chang
 		if cur := curIdx(); cur >= 0 {
 			r := rows[files[cur]]
 			r.g.setPicked(r.entry, !r.g.picked(r.entry))
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		}
 	})
 	list.OnShortcut(0, ui.KeyEnter, func() {
@@ -258,7 +258,7 @@ func (a *app) changesHeader(w *workspace, v *filesView) {
 		})
 		pressable(iconButtonSized(iconRefresh, L().CommonRefresh(), buttonBox(), iconSize)).OnClick(func() {
 			a.rescanRepos(v)
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		})
 		if a.pathsControls() && v.changeCount() > 0 {
 			pressable(iconButtonSized(iconRollback, a.withKey(L().GitRollbackEllipsis(), "rollback"), buttonBox(), iconSize)).OnClick(func() {
@@ -311,7 +311,7 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 			title := groupTitles[r.group](L())
 			a.gitDisclosure(fmt.Sprintf("grp:%s:%d", g.repo, r.group), *open, L().GitExpandGroup(title), L().GitCollapseGroup(title), func() {
 				*open = !*open
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 			// 改动和未跟踪的组标题能一键全选、全不选
 			if a.pathsControls() && (r.group == groupChanged || r.group == groupUntracked) {
@@ -324,7 +324,7 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 				state := g.pickState(in)
 				pickBox(fmt.Sprint("group-", r.group), title, state, func() {
 					g.setPickedAll(in, state != pickAll)
-					a.markDirty()
+					a.markFilesUIDirty(v)
 				})
 			}
 			row := ui.Row().Key("title").Style(style.Gap(6), style.Align(style.Center)).Role(ui.RoleButton).Label(title)
@@ -334,7 +334,7 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 			})
 			row.OnClick(func() {
 				*open = !*open
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 		})
 		return
@@ -375,7 +375,7 @@ func (a *app) changeRow(w *workspace, v *filesView, r changeRow) {
 		showPick:  a.pathsControls() && !e.Conflict,
 		pickKey:   "pick",
 		pickState: state,
-		onPick:    func() { g.setPicked(e, state != pickAll); a.markDirty() },
+		onPick:    func() { g.setPicked(e, state != pickAll); a.markFilesUIDirty(v) },
 		stat:      stat,
 	})
 	if letter != 'D' {
@@ -454,8 +454,8 @@ func (a *app) changeDirRow(v *filesView, r changeRow) {
 		folded:    folds,
 		showPick:  showPick,
 		pickState: state,
-		onPick:    func() { g.setPickedAll(r.files, state != pickAll); a.markDirty() },
-		onToggle:  a.markDirty,
+		onPick:    func() { g.setPickedAll(r.files, state != pickAll); a.markFilesUIDirty(v) },
+		onToggle:  func() { a.markFilesUIDirty(v) },
 	})
 	contextMenu(row, func(m *popMenu) {
 		if a.pathsControls() && r.group != groupConflict {
@@ -503,7 +503,7 @@ func (a *app) stashRow(v *filesView, g *gitState, s gitx.Stash) {
 	row.OnClick(func() {
 		a.selectStash(v, g, s)
 		v.ch.stashLstEl.Focus()
-		a.markDirty()
+		a.markFilesUIDirty(v)
 	})
 	if !a.pathsControls() {
 		return
@@ -661,7 +661,7 @@ func (a *app) autostashBanner(v *filesView, g *gitState) {
 			ui.Text(msg).Style(style.FontSize(fsSmall), style.LineHeight(1.45), style.Grow(1), style.Shrink(1))
 			iconButtonSized(iconClose, L().GitDismissHint(), compactBox(), smallIcon()).OnClick(func() {
 				g.autostash = ""
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 		})
 		ui.Row().Style(style.Gap(6)).Children(func() {
@@ -676,12 +676,17 @@ func (a *app) autostashBanner(v *filesView, g *gitState) {
 				})
 			}
 			pressable(textButton(L().GitViewStash())).OnClick(func() {
+				prevGit := v.git
 				a.useRepo(v, g)
 				v.ch.tab = 1
 				if idx := slices.IndexFunc(g.stashes, func(s gitx.Stash) bool { return s.Hash == hash }); idx >= 0 {
 					a.selectStash(v, g, g.stashes[idx])
 				}
-				a.markDirty()
+				if prevGit != v.git && len(v.logs) > 0 {
+					a.markDirty()
+				} else {
+					a.markFilesUIDirty(v)
+				}
 			})
 		})
 	})
@@ -711,7 +716,7 @@ func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
 	head.Children(func() {
 		a.gitDisclosure("repo:"+g.repo, !g.closed, L().GitExpandGroup(name), L().GitCollapseGroup(name), func() {
 			g.closed = !g.closed
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		})
 		var in []gitx.Entry
 		for _, e := range g.status.Entries {
@@ -723,7 +728,7 @@ func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
 			state := g.pickState(in)
 			pickBox("repo:"+g.repo, name, state, func() {
 				g.setPickedAll(in, state != pickAll)
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 		}
 		row := ui.Row().Key("title").Style(style.Gap(6), style.Align(style.Center), style.Shrink(1)).Role(ui.RoleButton).Label(name)
@@ -733,7 +738,7 @@ func (a *app) repoHeaderRow(w *workspace, v *filesView, r changeRow) {
 		})
 		row.OnClick(func() {
 			g.closed = !g.closed
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		})
 		ui.Spacer()
 		head := g.status.Head
@@ -842,7 +847,7 @@ func (a *app) commitBox(v *filesView) {
 			} else {
 				box.OnChange(func() {
 					a.setAmend(v, amendSig.Peek())
-					a.markDirty()
+					a.markFilesUIDirty(v)
 				})
 			}
 			ui.Spacer()

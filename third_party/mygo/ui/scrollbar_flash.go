@@ -35,7 +35,7 @@ func barFlashBlocked(xe *nodeExt) bool {
 // neither hidden nor kept. Continuous scrolls update the deadline in place
 // with zero allocations.
 func (e *engine) flashBars(id nodeID) {
-	if e.barDrag.id == id || e.prefs.AlwaysShowScrollbars || e.touch != nil && e.lastTouch {
+	if e.suppressBarFlash || e.barDrag.id == id || e.prefs.AlwaysShowScrollbars || e.touch != nil && e.lastTouch {
 		return
 	}
 	if barFlashBlocked(e.ext[id]) {

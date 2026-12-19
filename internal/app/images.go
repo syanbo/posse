@@ -452,7 +452,7 @@ func (a *app) imagesPanel(cur *terminalInfo) ui.Element {
 					segmentedBadges(&v.tab, L().ImagesSource(), []int{v.madeAll, len(v.pasted)}, L().ImagesGeneratedTab(), L().ImagesPastedTab()).OnChange(func() {
 						v.tabSet = true
 						v.hover = ""
-						a.markDirty()
+						a.markRightPanelDirty()
 					})
 				})
 			})

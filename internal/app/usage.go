@@ -177,7 +177,7 @@ func (a *app) usageFilter() {
 		segmented(&sel, m.UsageToolsFilter(), m.CommonAll(), m.UsageToolsSkillsMCP(), m.UsageToolsWeb()).OnChange(func() {
 			a.state.UsageSkillsOnly, a.state.UsageWebOnly = sel == int(usageSkills), sel == int(usageWeb)
 			a.saveState()
-			a.markDirty()
+			a.markRightPanelDirty()
 		})
 	})
 }

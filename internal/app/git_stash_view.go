@@ -381,7 +381,7 @@ func (a *app) stashListKeys(w *workspace, v *filesView, g *gitState, list *ui.Li
 			a.selectStash(v, g, stashes[j].stash)
 			list.ScrollTo(j, 0)
 			list.Focus()
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		}
 	}
 	list.OnShortcut(0, ui.KeyDown, func() { step(1) })
@@ -389,7 +389,7 @@ func (a *app) stashListKeys(w *workspace, v *filesView, g *gitState, list *ui.Li
 	list.OnShortcut(0, ui.KeyEscape, func() {
 		if v.ch.stash != nil {
 			v.ch.clearStash()
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		}
 	})
 	list.OnShortcut(0, ui.KeyEnter, func() {
@@ -402,7 +402,7 @@ func (a *app) stashListKeys(w *workspace, v *filesView, g *gitState, list *ui.Li
 			}
 		} else if cur := curIdx(); cur >= 0 {
 			a.selectStash(v, g, stashes[cur].stash)
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		}
 	})
 }
@@ -436,7 +436,7 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 				clear(sd.folded)
 				clear(sd.untrackedFolded)
 				sd.untrackedClosed = false
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 			pressable(iconButtonSized(iconUp, lm.GitCollapseAll(), compactBox(), smallIcon())).Key("stash-collapse").OnClick(func() {
 				if sd.folded == nil {
@@ -454,12 +454,12 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 				if len(sd.tracked) > 0 && len(sd.untracked) > 0 {
 					sd.untrackedClosed = true
 				}
-				a.markDirty()
+				a.markFilesUIDirty(v)
 			})
 		}
 		pressable(iconButtonSized(iconClose, lm.CommonClose(), compactBox(), smallIcon())).Key("stash-close").OnClick(func() {
 			v.ch.clearStash()
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		})
 	})
 
@@ -471,7 +471,7 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 				pressable(textButton(lm.CommonRefresh())).OnClick(func() {
 					sd.err = ""
 					a.selectStash(v, g, sd.stash)
-					a.markDirty()
+					a.markFilesUIDirty(v)
 				})
 			}
 		})
@@ -517,7 +517,7 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 		})
 		row.OnClick(func() {
 			sd.untrackedClosed = !sd.untrackedClosed
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		})
 		return
 
@@ -528,7 +528,7 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 		}
 		a.fileChangeDirRow(fmt.Sprint("dir:", r.untracked, ":", r.path), r.path, r.name, r.depth, r.count, !folded[r.path], true, func() {
 			folded[r.path] = !folded[r.path]
-			a.markDirty()
+			a.markFilesUIDirty(v)
 		})
 		return
 	}

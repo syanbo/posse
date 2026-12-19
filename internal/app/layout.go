@@ -1779,8 +1779,7 @@ func (a *app) columnBody(w *workspace, i int) {
 // columnStrip 是第 i 格的标签栏：这格的标签、新建终端的"+"；贴着顶边的在标题栏的位置（能拖窗口），
 // 右上角那一格右边还有分支、面板这些按钮。
 // 标签一段按内容宽度，放不下时收窄、左右滚动（切到哪个就滚到哪个）；"+"在滚动区外面，没放满时跟在最后一个标签后面，
-// 放满了停在右边。滚动区比标签栏高出一截、被标签栏裁掉：mygo 的滚动条压在标签下半截上，照浏览器的标签栏不显示，
-// 触控板和滚轮照常能滚。
+// 放满了停在右边。横向滚动区通过 Scrollbars(false) 隐藏滚动条、仅保留左右边缘渐隐，触控板和滚轮照常能滚。
 func (a *app) columnStrip(w *workspace, i int) {
 	a.columnStripWithHold(w, i, nil)
 }
@@ -1813,8 +1812,7 @@ func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState)
 	seg.Children(func() {
 		scroll := a.tabScrollState(w.ID + ":" + col.id)
 		strip := fadeHorizontalEdges(
-			ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Shrink(1), style.MinWidth(0), style.Height(titleHeight()+24), style.AlignSelf(style.Start), style.Align(style.Start)).Key("tabs").TrackScroll(scroll),
-
+			ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Shrink(1), style.MinWidth(0), style.Height(titleHeight()), style.AlignSelf(style.Start), style.Align(style.Start)).Key("tabs").TrackScroll(scroll).Scrollbars(false),
 			scroll, bandBg,
 		)
 		// 文件栏滑进来、窗口变窄之后，当前标签可能被挤到外面：监听真实布局宽度变化后直接滚回视野。

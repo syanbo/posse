@@ -120,7 +120,7 @@ func (a *app) cheatPanel(cur *terminalInfo) ui.Element {
 		tab := min(max(a.state.CheatTab, 0), len(cheatTabs)-1)
 		ui.Column().Style(style.Padding(0, 12, 8, 12), style.Gap(8)).Children(func() {
 			fieldInputSized(&v.query, m.CheatsheetSearchPlaceholder(), 0, 0).OnChange(func() {
-				a.markDirty()
+				a.markRightPanelDirty()
 			}).Element.Label(m.CheatsheetSearch())
 			a.cheatVersion(cur, sheet)
 			// 直接放在列里：被拉到和搜索框一样宽，各段平分
@@ -132,7 +132,7 @@ func (a *app) cheatPanel(cur *terminalInfo) ui.Element {
 				segmentedTight(&tab, m.CheatsheetCategory(), labels...).OnChange(func() {
 					a.state.CheatTab = tab
 					a.saveState()
-					a.markDirty()
+					a.markRightPanelDirty()
 				})
 			}
 		})
