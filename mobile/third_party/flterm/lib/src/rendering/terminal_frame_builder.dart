@@ -14,22 +14,6 @@ import 'cell_content_resolver.dart';
 import 'kitty_placeholders.dart'; // Posse
 import 'paint_state.dart';
 
-const _italicOverhangFontSizeFactor = 0.15;
-
-// Conservative context lets boundary-crossing ligatures shape correctly.
-const _operatorLigatureContextCells = 16;
-
-// Above common wide terminal columns; caps pathological operator animations.
-const _operatorRunChunkCells = 256;
-
-/// ASCII punctuation/operator: not digit, not uppercase, not lowercase.
-bool _isOperator(int cp) {
-  return cp < 0x30 ||
-      (cp > 0x39 && cp < 0x41) ||
-      (cp > 0x5A && cp < 0x61) ||
-      cp > 0x7A;
-}
-
 int _resolveColorArgb(
   TerminalPaintState state,
   CellColor color, {
@@ -236,6 +220,8 @@ class TerminalFrameBuilder {
   late final _TerminalRowBuilder _rowBuilder;
   late final _CursorFrameBuilder _cursorBuilder;
   PosseSelectionVisual? _selectionVisual; // Posse: 视觉选区收紧缓存
+  int? _extraScreenRow; // Posse: 主屏亚行平移时补画的底部绝对行号
+  var _extraRowPopulated = false;
 
   TerminalFrameBuilder(this._atlas, this._sprites, this._state)
     : _content = CellContentResolver(_atlas),
@@ -253,11 +239,14 @@ class TerminalFrameBuilder {
   }
 
   /// Reconfigures sprite storage for the current grid size.
+  /// Posse: 额外预留第 [rows] 槽给主屏亚行平滑滚动时的底部缓冲行，避免独立 drawCall。
   void configure(int rows, int cols) {
-    _sprites.configure(rows, cols);
+    _sprites.configure(rows + 1, cols);
     _dirtyRows.resize(rows);
-    _rowBuilder.edges.resize(rows);
+    _rowBuilder.edges.resize(rows, extraRow: true);
     _rowBuilder.placeholders.resize(rows); // Posse
+    _extraScreenRow = null;
+    _extraRowPopulated = false;
   }
 
   /// Posse: 每行最左、最右一格的底色，给格子外面的内边距接着画。
@@ -265,6 +254,9 @@ class TerminalFrameBuilder {
 
   /// Posse: 可见区域每一行的 Kitty Unicode Placeholder 占位格运行段。
   RowKittyPlaceholders get placeholders => _rowBuilder.placeholders;
+
+  /// Posse: 当前是否已填充第 [rows] 槽（主屏亚行平移底部缓冲行）。
+  bool get hasExtraRow => _extraRowPopulated;
 
   /// Releases the owned libghostty iterators.
   void dispose() {
@@ -293,6 +285,7 @@ class TerminalFrameBuilder {
     required bool terminalDirty,
     String preeditText = '',
     LinkSnapshot linkSnapshot = .empty,
+    int? extraScreenRow,
   }) {
     var dirty = DirtyState.clean;
 
@@ -340,17 +333,32 @@ class TerminalFrameBuilder {
     _state.preeditActive = _rowBuilder.hasPreedit;
 
     final hasDirtyRows = _dirtyRows.anyDirty;
-    if (terminalDirty) {
-      if (dirty != .clean || hasDirtyRows) {
-        _build(dirty == .clean ? .partial : dirty);
-        _renderState.dirty = .clean;
-      }
-    } else if (hasDirtyRows) {
-      _build(.partial);
+    final rebuildMain =
+        (terminalDirty && (dirty != .clean || hasDirtyRows)) ||
+        (!terminalDirty && hasDirtyRows);
+    final extraChanged =
+        extraScreenRow != _extraScreenRow ||
+        (extraScreenRow != null && (terminalDirty || rebuildMain));
+
+    if (rebuildMain) {
+      _build(
+        terminal,
+        terminalDirty && dirty != .clean ? dirty : .partial,
+        extraScreenRow: extraScreenRow,
+        updateExtra: extraChanged,
+      );
+      if (terminalDirty) _renderState.dirty = .clean;
+    } else if (extraChanged) {
+      _syncExtraRowOnly(terminal, extraScreenRow);
     }
   }
 
-  void _build(DirtyState dirty) {
+  void _build(
+    Terminal terminal,
+    DirtyState dirty, {
+    required int? extraScreenRow,
+    required bool updateExtra,
+  }) {
     _rowBuilder.beginFrame();
 
     final rebuildAll = dirty != DirtyState.partial;
@@ -366,34 +374,35 @@ class TerminalFrameBuilder {
       row++;
     }
 
+    if (updateExtra) {
+      _applyExtraRow(terminal, extraScreenRow);
+    }
+
     _dirtyRows._clear();
     _atlas.ensureImage();
     _sprites.seal();
   }
-}
 
-/// Batches consecutive ASCII operators so font ligatures can apply.
-final class _AsciiOperatorRun {
-  final _codepoints = <int>[];
-  var x = 0.0;
-
-  int get first => _codepoints.first;
-
-  bool get isEmpty => _codepoints.isEmpty;
-
-  int get length => _codepoints.length;
-
-  String get text => String.fromCharCodes(_codepoints);
-
-  void add(int codepoint, double cellX) {
-    if (_codepoints.isEmpty) x = cellX;
-    _codepoints.add(codepoint);
+  void _syncExtraRowOnly(Terminal terminal, int? extraScreenRow) {
+    if (_state.rows <= 0 || _state.cols <= 0) return;
+    _rowBuilder.beginFrame();
+    _applyExtraRow(terminal, extraScreenRow);
+    _atlas.ensureImage();
+    _sprites.seal();
   }
 
-  void clear() => _codepoints.clear();
-
-  String textSlice(int start, int end) {
-    return String.fromCharCodes(_codepoints, start, end);
+  void _applyExtraRow(Terminal terminal, int? extraScreenRow) {
+    final slot = _state.rows;
+    _extraScreenRow = extraScreenRow;
+    if (extraScreenRow == null) {
+      if (_extraRowPopulated) {
+        _rowBuilder.clearExtraRow(slot);
+        _extraRowPopulated = false;
+      }
+      return;
+    }
+    _rowBuilder.rebuildExtraScreenRow(terminal, slot, extraScreenRow);
+    _extraRowPopulated = true;
   }
 }
 
@@ -540,38 +549,51 @@ final class _ForegroundEmitter {
   final _FrameSnapshot _frame;
   final TerminalPaintState _state;
   final CellContentResolver _content;
-  final _AsciiOperatorRun _operators;
-  TerminalTheme? _lastTextStyleTheme;
-  TextStyle? _lastTextStyle;
-  var _lastTextStyleForeground = 0;
-  var _lastTextStyleBold = false;
-  var _lastTextStyleItalic = false;
 
-  _ForegroundEmitter(this._sprites, this._content, this._frame, this._state)
-    : _operators = _AsciiOperatorRun();
+  _ForegroundEmitter(this._sprites, this._content, this._frame, this._state);
 
   void emit(CellIterator cell, _RowBuildState row, {required int span}) {
-    if (!cell.hasText) {
-      flush(row);
-      return;
-    }
+    if (!cell.hasText) return;
 
     final codepoint = cell.codepoint;
     final style = row.style;
 
+    // Posse: 内置 GeistMono 无 liga/calt 连字，所有可打印 ASCII 运算符直接走 Atlas 逐格绘制，
+    // 省去每帧大量 ShapedRun Paragraph 重建与 clip/drawParagraph 开销。
     if (span == 1 && codepoint > 0x20 && codepoint < 0x7F) {
-      if (_isOperator(codepoint)) {
-        _operators.add(codepoint, row.spriteX);
-        return;
-      }
-
-      flush(row);
       _emitCodepoint(codepoint, row, style: style, x: row.spriteX);
       return;
     }
 
-    flush(row);
     final entry = _content.resolveCell(cell, style: style, span: span);
+    if (entry == null) return;
+    _emitEntry(entry, row, x: row.spriteX, wideText: span == 2);
+  }
+
+  /// Posse: 供主屏亚行平滑滚动的底部缓冲行复用同一套 Atlas 发射管线。
+  void emitText(
+    String content,
+    int firstCodepoint,
+    int graphemeLength,
+    _RowBuildState row, {
+    required int span,
+  }) {
+    if (content.isEmpty) return;
+    final style = row.style;
+    if (span == 1 &&
+        graphemeLength == 1 &&
+        firstCodepoint > 0x20 &&
+        firstCodepoint < 0x7F) {
+      _emitCodepoint(firstCodepoint, row, style: style, x: row.spriteX);
+      return;
+    }
+    final entry = _content.resolve(
+      content: content,
+      codepoint: firstCodepoint,
+      graphemeLength: graphemeLength,
+      style: style,
+      span: span,
+    );
     if (entry == null) return;
     _emitEntry(entry, row, x: row.spriteX, wideText: span == 2);
   }
@@ -598,17 +620,8 @@ final class _ForegroundEmitter {
     );
   }
 
-  void flush(_RowBuildState row) {
-    if (_operators.isEmpty) return;
-
-    final style = row.style;
-    if (_operators.length == 1) {
-      _emitCodepoint(_operators.first, row, style: style, x: _operators.x);
-    } else {
-      _emitShapedRun(_operators, row, style: style);
-    }
-    _operators.clear();
-  }
+  // Posse: 保留空 flush 以便与外部补丁调用保持兼容。
+  void flush(_RowBuildState row) {}
 
   void _emitCodepoint(
     int codepoint,
@@ -652,128 +665,10 @@ final class _ForegroundEmitter {
         throw StateError('Decoration atlas entries cannot paint cell content.');
     }
   }
-
-  void _emitShapedChunk(
-    String text,
-    _RowBuildState row, {
-    required Style style,
-    required double runX,
-    required int textStart,
-    required int coreStart,
-    required int coreEnd,
-  }) {
-    final theme = _state.theme;
-    final textX = runX + _frame.cellWidth * textStart;
-    final coreX = runX + _frame.cellWidth * coreStart;
-    final coreWidth = _frame.cellWidth * (coreEnd - coreStart);
-    final overhang = style.italic
-        ? math.max(
-            1.0,
-            (theme.fontSize * _italicOverhangFontSizeFactor).ceilToDouble(),
-          )
-        : 0.0;
-    final paragraph =
-        (ParagraphBuilder(_frame.paragraphStyle)
-              ..pushStyle(_textStyle(row.foreground, style))
-              ..addText(text)
-              ..pop())
-            .build()
-          ..layout(const ParagraphConstraints(width: .infinity));
-    // Posse: 格子宽度向上取整到设备像素，字号小时比字形本身的步进宽出一成多，
-    // 一长串符号按原宽画会比格子短，后面按格子定位的字就和它隔开一截。
-    final natural = paragraph.maxIntrinsicWidth;
-    final target = _frame.cellWidth * text.length;
-    var scaleX = natural > 0 ? target / natural : 1.0;
-    if ((scaleX - 1).abs() < 0.005) scaleX = 1;
-    _sprites.shaped.add(
-      ShapedRun(
-        paragraph: paragraph,
-        scaleX: scaleX,
-        offset: Offset(
-          textX,
-          row.rowY + _state.metrics.baseline - paragraph.alphabeticBaseline,
-        ),
-        clip: Rect.fromLTWH(
-          coreX,
-          row.rowY,
-          coreWidth + overhang,
-          _frame.cellHeight,
-        ),
-      ),
-    );
-  }
-
-  void _emitShapedRun(
-    _AsciiOperatorRun run,
-    _RowBuildState row, {
-    required Style style,
-  }) {
-    final length = run.length;
-    if (length <= _operatorRunChunkCells) {
-      _emitShapedChunk(
-        run.text,
-        row,
-        style: style,
-        runX: run.x,
-        textStart: 0,
-        coreStart: 0,
-        coreEnd: length,
-      );
-      return;
-    }
-
-    var coreStart = 0;
-    while (coreStart < length) {
-      final coreEnd = math.min(coreStart + _operatorRunChunkCells, length);
-      final textStart = math.max(0, coreStart - _operatorLigatureContextCells);
-      final textEnd = math.min(length, coreEnd + _operatorLigatureContextCells);
-      _emitShapedChunk(
-        run.textSlice(textStart, textEnd),
-        row,
-        style: style,
-        runX: run.x,
-        textStart: textStart,
-        coreStart: coreStart,
-        coreEnd: coreEnd,
-      );
-      coreStart = coreEnd;
-    }
-  }
-
-  TextStyle _textStyle(int foreground, Style style) {
-    final theme = _state.theme;
-    final bold = style.bold;
-    final italic = style.italic;
-    final cached = _lastTextStyle;
-    if (cached != null &&
-        identical(theme, _lastTextStyleTheme) &&
-        foreground == _lastTextStyleForeground &&
-        bold == _lastTextStyleBold &&
-        italic == _lastTextStyleItalic) {
-      return cached;
-    }
-
-    final textStyle = TextStyle(
-      color: Color(foreground),
-      fontSize: theme.fontSize,
-      fontFamily: theme.fontFamily,
-      decoration: TextDecoration.none,
-      fontWeight: bold ? .bold : theme.fontWeight,
-      fontStyle: italic ? .italic : .normal,
-      fontFamilyFallback: theme.fontFamilyFallback,
-    );
-    _lastTextStyleTheme = theme;
-    _lastTextStyleForeground = foreground;
-    _lastTextStyleBold = bold;
-    _lastTextStyleItalic = italic;
-    return _lastTextStyle = textStyle;
-  }
 }
 
 /// Frame-scoped metrics and theme values read by row emitters.
 final class _FrameSnapshot {
-  late ParagraphStyle paragraphStyle;
-  TerminalTheme? _paragraphStyleTheme;
   var cellWidth = 0.0;
   var cellHeight = 0.0;
   var underlinePosition = 0.0;
@@ -807,15 +702,6 @@ final class _FrameSnapshot {
     cols = state.cols;
 
     final theme = state.theme;
-    if (!identical(theme, _paragraphStyleTheme)) {
-      paragraphStyle = ParagraphStyle(
-        fontSize: theme.fontSize,
-        fontFamily: theme.fontFamily,
-        textAlign: .start,
-        textDirection: TextDirection.ltr,
-      );
-      _paragraphStyleTheme = theme;
-    }
     applyCellOpacity =
         theme.backgroundOpacityCells && theme.backgroundOpacity < 1.0;
     cellOpacityAlpha = theme.backgroundOpacityAlpha;
@@ -1571,22 +1457,124 @@ final class _TerminalRowBuilder {
     }
     row.advance(span, _frame.cellWidth);
   }
+
+  /// Posse: 清空主屏亚行平滑滚出的底部缓冲行槽位。
+  void clearExtraRow(int slotRow) {
+    _sprites.beginRow(slotRow);
+    edges.clearRow(slotRow);
+    _sprites.endRow();
+  }
+
+  /// Posse: 主屏亚行平移时，用 [GridRef] 补画视口下方露出的一行（绝对行号 [screenRow]），
+  /// 直接写入第 [slotRow] 槽与主画面合批提交。
+  void rebuildExtraScreenRow(Terminal terminal, int slotRow, int screenRow) {
+    _sprites.beginRow(slotRow);
+    _row.reset(slotRow, _frame);
+    edges.clearRow(slotRow);
+
+    final cols = _frame.cols;
+    final defaultFg = _state.terminalForegroundArgb;
+    final defaultBg = _state.terminalBackgroundArgb;
+    var col = 0;
+    while (col < cols) {
+      GridRef ref;
+      try {
+        ref = GridRef.at(
+          terminal,
+          Position(row: screenRow, col: col),
+          pointTag: .screen,
+        );
+      } on InvalidValueException {
+        break;
+      }
+
+      final wide = ref.wide;
+      if (wide == CellWidth.spacerTail || wide == CellWidth.spacerHead) {
+        _row.advance(1, _frame.cellWidth);
+        col++;
+        continue;
+      }
+
+      final span = wide == CellWidth.wide && col + 1 < cols ? 2 : 1;
+      final style = ref.style;
+      final (fg, bg) = _resolveStyleColors(
+        _state,
+        style,
+        defaultForeground: defaultFg,
+        defaultBackground: defaultBg,
+      );
+      final explicitBg = style.background is! DefaultColor || style.inverse;
+      _row
+        ..baseForeground = fg
+        ..baseBackground = bg
+        ..baseBackgroundExplicit = explicitBg
+        ..foreground = fg
+        ..background = bg
+        ..backgroundInverse = style.inverse
+        ..backgroundExplicit = explicitBg
+        ..style = style
+        ..hidden = style.invisible || (!_state.blinkVisible && style.blink)
+        ..hasDecoration =
+            style.underline != .none || style.strikethrough || style.overline;
+
+      _syncBackgroundRun(_row);
+      if (explicitBg) {
+        final baseArgb = _frame.resolveBgArgb(bg, inverse: style.inverse);
+        if (_row.col == 0) edges.setLeft(slotRow, baseArgb);
+        if (_row.col + span >= cols) edges.setRight(slotRow, baseArgb);
+      }
+
+      if (!_row.hidden) {
+        final content = ref.content;
+        if (content.isNotEmpty) {
+          final runes = content.runes;
+          final firstCp = runes.first;
+          // 跳过 Kitty Unicode Placeholder（U+10EEEE），避免补画行出现占位符乱码。
+          if (firstCp != 0x10EEEE) {
+            final x = _row.spriteX;
+            _foreground.emitText(
+              content,
+              firstCp,
+              runes.length,
+              _row,
+              span: span,
+            );
+            if (_row.hasDecoration) {
+              _emitDecorations(_row, x: x, span: span);
+            }
+          }
+        }
+      }
+
+      if (span == 2) _closeBackgroundSpan(_row, span);
+      _row.advance(span, _frame.cellWidth);
+      col += span;
+    }
+
+    _finishBackgroundRun(_row);
+    _sprites.endRow();
+  }
 }
 
 /// Posse: 可见区域每一行两端格子的底色，0 表示用的是终端默认底色。程序（比如 grok）自己铺了底色时，
 /// 格子外面的内边距和铺不满的零头按它接着画，不露出一圈主题色。
 final class RowEdgeColors {
+  var _visibleRows = 0;
   var _left = Int32List(0);
   var _right = Int32List(0);
   var _ink = Uint8List(0);
 
-  int get rows => _left.length;
+  int get rows => _visibleRows;
 
-  void resize(int rows) {
-    if (rows == _left.length) return;
-    _left = Int32List(rows);
-    _right = Int32List(rows);
-    _ink = Uint8List(rows);
+  int get capacity => _left.length;
+
+  void resize(int rows, {bool extraRow = false}) {
+    _visibleRows = rows;
+    final total = rows + (extraRow ? 1 : 0);
+    if (total == _left.length) return;
+    _left = Int32List(total);
+    _right = Int32List(total);
+    _ink = Uint8List(total);
   }
 
   void clearRow(int row) {
@@ -1597,12 +1585,13 @@ final class RowEdgeColors {
   }
 
   void setInk(int row) {
-    if (row >= 0 && row < _ink.length) _ink[row] = 1;
+    if (row >= 0 && row < _visibleRows) _ink[row] = 1;
   }
 
   /// Posse: 最后一行有内容（有字或铺了底色）的行号，整屏空白时为 -1。
+  /// 只扫描可见区 [0, rows)，不把亚行平滑的底部缓冲行计入内容高度。
   int get lastInkRow {
-    for (var row = _ink.length - 1; row >= 0; row--) {
+    for (var row = _visibleRows - 1; row >= 0; row--) {
       if (_ink[row] != 0) return row;
     }
     return -1;

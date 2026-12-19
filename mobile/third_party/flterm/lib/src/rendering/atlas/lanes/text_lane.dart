@@ -58,7 +58,17 @@ class TextLane extends ParagraphLane {
     );
 
     final textWidth = paragraph.maxIntrinsicWidth;
-    final widthScale = span > 1 && textWidth > pxCellWidth
+    // Posse: 水平连接符（- = _ ~）改走 Atlas 后，小字号下子像素步进短于 ceil 后的格宽，
+    // 光栅入 Atlas 时一次性横向拉伸对齐格宽，保持 ----| 视觉连贯且每帧零排字开销。
+    final stretchAsciiRule =
+        span == 1 &&
+        text.length == 1 &&
+        _isHorizontalRuleAscii(text.codeUnitAt(0)) &&
+        textWidth > 0.0 &&
+        pxCellWidth / textWidth > 1.005;
+    final widthScale = stretchAsciiRule
+        ? pxCellWidth / textWidth
+        : span > 1 && textWidth > pxCellWidth
         ? pxCellWidth / textWidth
         : 1.0;
     final bearingX = span > 1 && textWidth > 0.0 && textWidth < pxCellWidth
@@ -89,5 +99,12 @@ class TextLane extends ParagraphLane {
       paintOffset: paintOffset,
     );
     return entry;
+  }
+
+  static bool _isHorizontalRuleAscii(int codepoint) {
+    return codepoint == 0x2D || // -
+        codepoint == 0x3D || // =
+        codepoint == 0x5F || // _
+        codepoint == 0x7E; // ~
   }
 }

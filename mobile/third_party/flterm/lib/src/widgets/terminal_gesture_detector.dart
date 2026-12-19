@@ -33,6 +33,9 @@ class TerminalGestureDetector extends StatefulWidget {
   /// Posse: 设了就由外层决定点击后键盘怎么办，这里不再聚焦。
   final VoidCallback? onTap;
 
+  /// Posse: 主屏亚行平移/越界回弹时的画布纵移量，用于把点击与选区坐标换算回网格坐标。
+  final double Function()? scrollPaintOffsetY;
+
   const TerminalGestureDetector({
     super.key,
     required this.child,
@@ -44,6 +47,7 @@ class TerminalGestureDetector extends StatefulWidget {
     this.onHyperlinkLongPress,
     this.scrollController,
     this.onTap,
+    this.scrollPaintOffsetY,
     this.settings = const TerminalGestureSettings(),
   });
 
@@ -77,6 +81,15 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
   var _holdSelect = false;
 
   TerminalViewBinding get _binding => widget.binding;
+
+  Offset _gridPosition(Offset localPosition) {
+    final dy = widget.scrollPaintOffsetY?.call() ?? 0.0;
+    if (dy == 0.0) return localPosition;
+    return Offset(localPosition.dx, localPosition.dy - dy);
+  }
+
+  Position _cellAt(Offset localPosition) =>
+      widget.metrics.cellAt(_gridPosition(localPosition));
 
   @override
   Widget build(BuildContext context) {
@@ -303,14 +316,15 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
   void _confirmTap(_Finger finger) {
     final onTap = widget.onTap;
     if (onTap == null) _binding.requestFocus();
+    final gridPos = _gridPosition(finger.local);
     if (widget.links.handlePress(
-      localPosition: finger.local,
+      localPosition: gridPos,
       metrics: widget.metrics,
       pointerKind: finger.kind,
       virtualMods: _binding.virtualMods,
     )) {
       final link = widget.links.handleRelease(
-        localPosition: finger.local,
+        localPosition: gridPos,
         metrics: widget.metrics,
       );
       if (link != null) widget.onLinkActivate?.call(link);
@@ -333,7 +347,7 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
       if (!mounted || held == null || held.suppressSelect) return;
       final onHyperlink = widget.onHyperlinkLongPress;
       if (onHyperlink != null) {
-        final uri = widget.links.hyperlinkAt(widget.metrics.cellAt(held.local));
+        final uri = widget.links.hyperlinkAt(_cellAt(held.local));
         if (uri != null && uri.isNotEmpty) {
           held.suppressTap = true;
           onHyperlink(uri);
@@ -384,10 +398,11 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
   }
 
   void _handleSelectionPress(Offset position) {
-    final cell = widget.metrics.cellAt(position);
+    final gridPos = _gridPosition(position);
+    final cell = widget.metrics.cellAt(gridPos);
     _binding.handleSelectionPress(
       cell: cell,
-      localPosition: position,
+      localPosition: gridPos,
       settings: widget.settings,
     );
     _pressCell = cell;
@@ -398,8 +413,9 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
     if (!_isMouseKind(details.kind)) return;
     _binding.requestFocus();
     if (_isMouseTracked(HardwareKeyboard.instance.isShiftPressed)) return;
+    final gridPos = _gridPosition(details.localPosition);
     if (widget.links.handlePress(
-      localPosition: details.localPosition,
+      localPosition: gridPos,
       metrics: widget.metrics,
       pointerKind: details.kind ?? .mouse,
       virtualMods: _binding.virtualMods,
@@ -426,7 +442,7 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
     if (_linkPressActive) {
       _linkPressActive = false;
       final link = widget.links.handleRelease(
-        localPosition: details.localPosition,
+        localPosition: _gridPosition(details.localPosition),
         metrics: widget.metrics,
       );
       if (link != null) widget.onLinkActivate?.call(link);
@@ -437,7 +453,7 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
       return;
     }
     if (_pressCell == null) return;
-    _releaseSelectionPress(widget.metrics.cellAt(details.localPosition));
+    _releaseSelectionPress(_cellAt(details.localPosition));
   }
 
   void _handleTrackedDown(PointerDownEvent event) {
@@ -506,9 +522,10 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
     bool rectangle = false,
     bool beginPress = false,
   }) {
-    final cell = widget.metrics.cellAt(position);
+    final gridPos = _gridPosition(position);
+    final cell = widget.metrics.cellAt(gridPos);
     final block = rectangle || _isBlockModifierPressed();
-    _drag = _DragState(cell, position, baseRectangle: block);
+    _drag = _DragState(cell, gridPos, baseRectangle: block);
     if (beginPress) _handleSelectionPress(position);
   }
 
@@ -520,9 +537,10 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
   void _updateDrag(Offset position) {
     final drag = _drag;
     if (drag == null) return;
-    final cell = widget.metrics.cellAt(position);
+    final gridPos = _gridPosition(position);
+    final cell = widget.metrics.cellAt(gridPos);
     drag.cell = cell;
-    drag.localPosition = position;
+    drag.localPosition = gridPos;
 
     final visibleRows = widget.visibleRows;
     if (visibleRows > 0) {
@@ -548,7 +566,7 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
 
     _binding.updateSelectionDrag(
       cell: clampedCell,
-      localPosition: position,
+      localPosition: gridPos,
       rectangle: rectangle,
     );
   }

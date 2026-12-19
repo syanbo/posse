@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flterm/flterm.dart' hide Key, TerminalScreen;
+import 'package:flterm/flterm.dart' as flterm show TerminalScreen;
 // ignore: implementation_imports
 import 'package:flterm/src/foundation.dart' show CellMetrics;
 // ignore: implementation_imports
@@ -113,6 +114,9 @@ class _TerminalScreenState extends State<TerminalScreen>
   var _applying = false;
   var _gen = 0;
   Future<void> _gate = Future<void>.value();
+  var _userScrolling = false;
+  var _deferredFresh = false;
+  Timer? _deferredFreshTimer;
   String? _notice;
 
   /// 正在上传的图片传了多少，0 到 1；没在传时为空。
@@ -222,10 +226,13 @@ class _TerminalScreenState extends State<TerminalScreen>
     WidgetsBinding.instance.addObserver(this);
     _controller = TerminalController()
       ..onOutput = _onOutput
+      ..onScrollOutput = _onScrollOutput
       ..onResize = _onResize;
+    _scroll.addListener(_onScrollPositionChanged);
     _wasDraftPinned = _draftPinned;
     _draftOpen = _draftPinned;
     _preferDraftFocus = _draftPinned;
+    _agentState = agentStateOf(_liveTab.state);
     _focus.addListener(_syncPreferredFocus);
     _draftFocus.addListener(_syncPreferredFocus);
     _voice = VoiceController(
@@ -453,11 +460,13 @@ class _TerminalScreenState extends State<TerminalScreen>
   @override
   void dispose() {
     _resizeTimer?.cancel();
+    _deferredFreshTimer?.cancel();
     _entry?.removeStatusListener(_onEntry);
     _noticeTimer?.cancel();
     _gen++;
     WidgetsBinding.instance.removeObserver(this);
     widget.model.removeListener(_onModel);
+    _scroll.removeListener(_onScrollPositionChanged);
     unawaited(_detach());
     _controller.dispose();
     _scroll.dispose();
@@ -511,10 +520,18 @@ class _TerminalScreenState extends State<TerminalScreen>
     // agent 停下来（一轮做完、等人）时按电脑上的画面重来一遍：手机上偶尔会和电脑对不上，
     // agent 只重画变了的格子，错位的地方不会自己好；停下时重取，不打断它干活时的输出。
     final agentState = agentStateOf(tab.state);
-    if (!ended &&
+    if (!ended && agentState == AgentState.working) {
+      _deferredFresh = false;
+      _deferredFreshTimer?.cancel();
+    } else if (!ended &&
         _agentState == AgentState.working &&
         agentState != AgentState.working) {
-      _schedule(fresh: true);
+      if (_shouldDeferFresh()) {
+        _deferredFresh = true;
+      } else {
+        _deferredFresh = false;
+        _schedule(fresh: true);
+      }
     }
     _agentState = agentState;
     final pinned = _draftPinned;
@@ -757,6 +774,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     onCopy: () => unawaited(copyTerminalSelection(context, _controller)),
     onContentRows: _onContentRows,
     onTap: _showKeyboard,
+    alternateScrollStep: alternateScrollStepFor(_liveTab.agent),
   );
 
   void _onContentRows(int rows) => _contentRows.value = rows;
@@ -1148,6 +1166,79 @@ class _TerminalScreenState extends State<TerminalScreen>
     unawaited(_send(bytes));
   }
 
+  /// 备用屏滚轮/方向键高频发送：走静默模式，网络偶发抖动时不连弹错误提示条。
+  void _onScrollOutput(Uint8List bytes) {
+    if (_applying || bytes.isEmpty) return;
+    unawaited(_send(bytes, silent: true));
+  }
+
+  bool _shouldDeferFresh() {
+    final isAlternate =
+        _controller.activeScreen == flterm.TerminalScreen.alternate;
+    var hasScrollback = false;
+    var atBottom = true;
+    if (_scroll.hasClients) {
+      final pos = _scroll.position;
+      if (pos.hasContentDimensions &&
+          pos.hasPixels &&
+          pos.maxScrollExtent.isFinite) {
+        hasScrollback = pos.maxScrollExtent > 1.0;
+        atBottom = (pos.maxScrollExtent - pos.pixels) <= 2.0;
+      }
+    }
+    return shouldDeferFreshSnapshot(
+      scrolling: _userScrolling,
+      atBottom: atBottom,
+      isAlternate: isAlternate,
+      hasScrollback: hasScrollback,
+    );
+  }
+
+  void _onScrollPositionChanged() {
+    // 有选区时让复制条和两端把手跟随主屏亚行平移；无选区时零重建。
+    if (_controller.hasSelection) _pose.value++;
+    if (_deferredFresh && !_userScrolling && !_shouldDeferFresh()) {
+      _armDeferredFreshFlush();
+    }
+  }
+
+  void _armDeferredFreshFlush() {
+    _deferredFreshTimer?.cancel();
+    _deferredFreshTimer = Timer(const Duration(milliseconds: 800), () {
+      if (!mounted || !_deferredFresh || _ended) return;
+      if (_shouldDeferFresh()) return;
+      _deferredFresh = false;
+      _schedule(fresh: true);
+    });
+  }
+
+  /// 主屏亚行平移 + 越界回弹纵移量（与 TerminalRenderBox._scrollPaintOffsetY 一致），供选区浮层对齐。
+  double _scrollSubOffsetY(double cellHeight) {
+    if (cellHeight <= 0 ||
+        _controller.activeScreen == flterm.TerminalScreen.alternate ||
+        !_scroll.hasClients) {
+      return 0.0;
+    }
+    final pos = _scroll.position;
+    if (!pos.hasPixels ||
+        !pos.hasContentDimensions ||
+        !pos.maxScrollExtent.isFinite) {
+      return 0.0;
+    }
+    final maxExtent = pos.maxScrollExtent;
+    final rawPixels = pos.pixels;
+    final clamped = rawPixels.clamp(0.0, maxExtent);
+    final scrollbackRows = (maxExtent / cellHeight).round();
+    final targetRow = scrollbackRows > 0
+        ? (clamped / cellHeight).floor().clamp(0, scrollbackRows)
+        : 0;
+    final subY = scrollbackRows > 0 && targetRow < scrollbackRows
+        ? (clamped - targetRow * cellHeight).clamp(0.0, cellHeight)
+        : 0.0;
+    final overscroll = rawPixels - clamped;
+    return -(subY + overscroll);
+  }
+
   /// 快捷键栏的「发送文件」：相册里的照片或视频、拍照、「文件」App 里的，传到电脑上后把路径打进终端。
   Future<void> _sendFile() async {
     if (widget.model.rpc == null || _busy) return;
@@ -1356,6 +1447,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     List<int> bytes, {
     bool enter = false,
     List<List<int>>? keys,
+    bool silent = false,
   }) async {
     final rpc = widget.model.rpc;
     if (rpc == null || _ended || (bytes.isEmpty && keys == null)) return;
@@ -1366,7 +1458,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       keys: keys,
       enter: enter,
     );
-    if (!mounted) return;
+    if (!mounted || silent) return;
     final note = sendOutcomeText(context.l10n, outcome);
     if (note.isEmpty) return;
     _flash(note);
@@ -1527,9 +1619,18 @@ class _TerminalScreenState extends State<TerminalScreen>
                         child: child,
                       );
                     },
-                    child: NotificationListener<ScrollStartNotification>(
+                    child: NotificationListener<ScrollNotification>(
                       onNotification: (n) {
-                        if (n.dragDetails != null) _dismissKeyboardOnScroll();
+                        if (n is ScrollStartNotification) {
+                          _userScrolling = true;
+                          _deferredFreshTimer?.cancel();
+                          if (n.dragDetails != null) _dismissKeyboardOnScroll();
+                        } else if (n is ScrollEndNotification) {
+                          _userScrolling = false;
+                          if (_deferredFresh && !_shouldDeferFresh()) {
+                            _armDeferredFreshFlush();
+                          }
+                        }
                         return false;
                       },
                       child: _terminalArea(c),
@@ -1674,7 +1775,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       ),
       pinch: _desk ? _pinch : 1,
       panX: _desk ? _panX : 0,
-      panY: _desk ? _panY : 0,
+      panY: (_desk ? _panY : 0) + _scrollSubOffsetY(cell.cellHeight) * (_desk ? _pinch : 1),
       cropX: _cropGrok ? cell.cellWidth * _grokMargin : 0,
       onInsert: _ended ? null : _insertSelectionToDraft,
     );

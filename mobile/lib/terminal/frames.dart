@@ -176,6 +176,26 @@ List<int> clearLines([int lines = 20]) => [
 /// 要一个键一个键地送（电脑那边隔 20ms 写一个，见 `terminal.send` 的 `rawKeys`）。别的 agent 一次发完。
 bool sendsKeysOneByOne(String? agent) => agent == 'grok';
 
+/// 备用屏滚轮步长系数：每滑动多少格行高触发一次滚轮事件。
+/// OpenCode 默认一次滚轮滚动 3 行，按 3 格触发 1 次，使手指位移与画面滚动大致 1:1。
+double alternateScrollStepFor(String? agent) =>
+    agent == 'opencode' ? 3.0 : 1.0;
+
+/// 判断 `working → idle` 的整份快照重订阅是否应该推迟，避免用户正在滑动或翻看历史时撞上
+/// 同步快照回放和清屏冻帧：
+/// - 正在滚动（拖动/惯性）一律推迟；
+/// - 主屏有回滚且已滚离底部时推迟，直到回到最底部停稳再补刷。
+bool shouldDeferFreshSnapshot({
+  required bool scrolling,
+  required bool atBottom,
+  required bool isAlternate,
+  required bool hasScrollback,
+}) {
+  if (scrolling) return true;
+  if (!isAlternate && hasScrollback && !atBottom) return true;
+  return false;
+}
+
 /// 退出 agent 的旧键帽代号：保留用于把旧设置里的 Exit 原地迁移到 [quickCommandsKey]。
 const exitAgentLabel = 'Exit';
 

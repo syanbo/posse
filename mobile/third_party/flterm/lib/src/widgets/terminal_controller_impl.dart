@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
     show VoidCallback, defaultTargetPlatform, kIsWeb;
@@ -540,9 +541,12 @@ class TerminalControllerImpl extends TerminalController
   void handleScroll(int lines, {Offset? at}) {
     if (_activeScreen != .alternate || lines == 0) return;
 
+    // Posse: 单次滚轮批大小封顶，防止极端跳跃发出一长串过量事件。
+    final maxBurst = math.max(12, _lastRows);
+    final count = math.min(lines.abs(), maxBurst);
+
     if (_mouseTracking != .none) {
       final button = lines < 0 ? MouseButton.four : MouseButton.five;
-      final count = lines.abs();
 
       if (count > 0) _mouseEncoder.sync(terminal);
 
@@ -555,15 +559,24 @@ class TerminalControllerImpl extends TerminalController
       final y = at != null
           ? at.dy * dpr
           : _lastRows * _lastMetrics.cellHeight * dpr / 2;
-      for (var i = 0; i < count; i++) {
-        _mouseEvent
-          ..action = .press
-          ..button = button
-          ..mods = _currentMods()
-          ..setPosition(x: x, y: y);
-        final result = _mouseEncoder.encode(_mouseEvent);
-        if (result.isNotEmpty) _emitOutput(utf8.encode(result));
+      // Posse: 同批多条 SGR 滚轮合并成单次写入，避免每行各自触发一次独立网络 RPC。
+      _mouseEvent
+        ..action = .press
+        ..button = button
+        ..mods = _currentMods()
+        ..setPosition(x: x, y: y);
+      final encoded = _mouseEncoder.encode(_mouseEvent);
+      if (encoded.isEmpty) return;
+      final single = utf8.encode(encoded);
+      if (count == 1) {
+        _emitScrollOutput(Uint8List.fromList(single));
+        return;
       }
+      final bytes = Uint8List(single.length * count);
+      for (var i = 0; i < count; i++) {
+        bytes.setRange(i * single.length, (i + 1) * single.length, single);
+      }
+      _emitScrollOutput(bytes);
       return;
     }
 
@@ -574,12 +587,11 @@ class TerminalControllerImpl extends TerminalController
     final up = _cursorKeyApplication ? _appCursorUp : _cursorUp;
     final down = _cursorKeyApplication ? _appCursorDown : _cursorDown;
     final key = lines < 0 ? up : down;
-    final count = lines.abs();
     final bytes = Uint8List(key.length * count);
     for (var i = 0; i < count; i++) {
       bytes.setRange(i * key.length, (i + 1) * key.length, key);
     }
-    _emitOutput(bytes);
+    _emitScrollOutput(bytes);
   }
 
   @override
@@ -927,6 +939,9 @@ class TerminalControllerImpl extends TerminalController
   }
 
   void _emitOutput(Uint8List bytes) => onOutput?.call(bytes);
+
+  void _emitScrollOutput(Uint8List bytes) =>
+      (onScrollOutput ?? onOutput)?.call(bytes);
 
   void _ensureGridSize() {
     if (_lastRows > 0 && _lastCols > 0) return;

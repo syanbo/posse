@@ -267,6 +267,13 @@ class TerminalRenderBox extends RenderBox {
   EdgeInsets _bleed;
   var _available = Size.zero;
   final _bleedPaint = Paint();
+  // Posse: 主屏亚行平滑滚动与 iOS 越界回弹的画布纵移量（-(subY + overscroll)）。
+  var _scrollPaintOffsetY = 0.0;
+  // Posse: 主屏亚行平移时需要在底部额外补画的一行绝对行号。
+  int? _extraScreenRow;
+
+  /// Posse: 当前主屏亚行平移 + 越界回弹的画布纵移量，供点击、选区与 IME 坐标换算。
+  double get scrollPaintOffsetY => _scrollPaintOffsetY;
 
   ValueChanged<int>? _onContentRows;
   var _contentRows = -1;
@@ -349,7 +356,9 @@ class TerminalRenderBox extends RenderBox {
         ? cursor.position.col - 1
         : cursor.position.col;
     final col = rawCol.clamp(0, cols - 1);
-    return metrics.cellRect(Position(row: row, col: col), .zero);
+    return metrics
+        .cellRect(Position(row: row, col: col), .zero)
+        .shift(Offset(0, _scrollPaintOffsetY));
   }
 
   /// Current terminal composing rect in this render box's local coordinates.
@@ -514,6 +523,18 @@ class TerminalRenderBox extends RenderBox {
 
     canvas.save();
     canvas.translate(offset.dx, offset.dy);
+    if (_scrollPaintOffsetY != 0.0) {
+      // Posse: 主屏亚行平滑或越界回弹时裁剪在终端含 bleed 的区域内再平移，避免越出顶栏/底栏。
+      canvas.clipRect(
+        Rect.fromLTRB(
+          -_bleed.left,
+          -_bleed.top,
+          _available.width + _bleed.right,
+          _available.height + _bleed.bottom,
+        ),
+      );
+      canvas.translate(0, _scrollPaintOffsetY);
+    }
     _pipeline.paint(canvas);
     _paintBleed(canvas);
     canvas.restore();
@@ -602,20 +623,51 @@ class TerminalRenderBox extends RenderBox {
       canvas.drawRect(rect, _bleedPaint);
     }
 
-    for (var r = 0; r < rows; r++) {
-      final y = r * ch;
-      if (left > 0) {
-        fill(Rect.fromLTWH(-left, y, left, ch), pick(edges.left(r)));
+    // Posse: 相邻同色行合并成单次 drawRect，避免每帧逐行发上百次碎矩形。
+    final paintRows = _pipeline.hasExtraRow && edges.capacity > rows
+        ? rows + 1
+        : rows;
+    void paintEdgeRuns(
+      double x,
+      double width,
+      int Function(int row) colorAt,
+    ) {
+      if (width <= 0 || paintRows <= 0) return;
+      var runStart = 0;
+      var runColor = pick(colorAt(0));
+      for (var r = 1; r < paintRows; r++) {
+        final color = pick(colorAt(r));
+        if (color == runColor) continue;
+        fill(
+          Rect.fromLTWH(x, runStart * ch, width, (r - runStart) * ch),
+          runColor,
+        );
+        runStart = r;
+        runColor = color;
       }
-      if (right > 0) {
-        fill(Rect.fromLTWH(gridW, y, right, ch), pick(edges.right(r)));
-      }
-    }
-    if (top > 0) fill(Rect.fromLTRB(-left, -top, gridW + right, 0), across(0));
-    if (bottom > 0) {
       fill(
-        Rect.fromLTRB(-left, gridH, gridW + right, gridH + bottom),
-        across(rows - 1),
+        Rect.fromLTWH(x, runStart * ch, width, (paintRows - runStart) * ch),
+        runColor,
+      );
+    }
+
+    paintEdgeRuns(-left, left, edges.left);
+    paintEdgeRuns(gridW, right, edges.right);
+
+    if (top > 0) fill(Rect.fromLTRB(-left, -top, gridW + right, 0), across(0));
+    final bottomStartY = paintRows * ch;
+    final bottomFill =
+        (_available.height - bottomStartY).clamp(0.0, double.infinity) +
+        _bleed.bottom;
+    if (bottomFill > 0) {
+      fill(
+        Rect.fromLTRB(
+          -left,
+          bottomStartY,
+          gridW + right,
+          bottomStartY + bottomFill,
+        ),
+        across(paintRows - 1),
       );
     }
   }
@@ -681,22 +733,52 @@ class TerminalRenderBox extends RenderBox {
     if (_performingLayout) return;
     if (_paintState.rows == 0 || _paintState.metrics.cellHeight <= 0) return;
 
+    if (_terminal.activeScreen == .alternate) {
+      if (_scrollPaintOffsetY != 0.0 || _extraScreenRow != null) {
+        _scrollPaintOffsetY = 0.0;
+        _extraScreenRow = null;
+        markNeedsPaint();
+      }
+      return;
+    }
+
     final scrollbar = _terminal.scrollbar;
     final scrollbackLen = scrollbar.total - scrollbar.visible;
-    if (scrollbackLen <= 0) return;
-
     final cellHeight = _paintState.metrics.cellHeight;
-    final maxExtent = scrollbackLen * cellHeight;
-    final pixels = _offset.pixels.clamp(0.0, maxExtent);
+    final maxExtent = scrollbackLen > 0 ? scrollbackLen * cellHeight : 0.0;
+    final rawPixels = _offset.hasPixels ? _offset.pixels : maxExtent;
+    final pixels = rawPixels.clamp(0.0, maxExtent);
 
     _stickToBottom = maxExtent <= 0 || pixels >= maxExtent - cellHeight;
 
-    final targetRow = (pixels / cellHeight).floor();
-    if (targetRow == scrollbar.offset) return;
+    final targetRow = scrollbackLen > 0
+        ? (pixels / cellHeight).floor().clamp(0, scrollbackLen)
+        : 0;
+    final subY = scrollbackLen > 0 && targetRow < scrollbackLen
+        ? (pixels - targetRow * cellHeight).clamp(0.0, cellHeight)
+        : 0.0;
+    final overscroll = rawPixels - pixels;
+    final nextPaintOffsetY = -(subY + overscroll);
+    final nextExtraRow = subY > 0.01 && targetRow < scrollbackLen
+        ? targetRow + _paintState.rows
+        : null;
 
-    _terminal.scrollToRow(targetRow);
-    _onViewportChanged?.call();
-    _markFrameDirty();
+    var needsPaint = false;
+    if (scrollbackLen > 0 && targetRow != scrollbar.offset) {
+      _terminal.scrollToRow(targetRow);
+      _onViewportChanged?.call();
+      _needsFrameSync = true;
+      needsPaint = true;
+    }
+    if ((_scrollPaintOffsetY - nextPaintOffsetY).abs() > 0.01) {
+      _scrollPaintOffsetY = nextPaintOffsetY;
+      needsPaint = true;
+    }
+    if (_extraScreenRow != nextExtraRow) {
+      _extraScreenRow = nextExtraRow;
+      needsPaint = true;
+    }
+    if (needsPaint) markNeedsPaint();
   }
 
   // Handles terminal change notifications.
@@ -814,6 +896,8 @@ class TerminalRenderBox extends RenderBox {
       _offset.applyContentDimensions(0, 0);
       _lastScrollbackRows = 0;
       _stickToBottom = true;
+      _scrollPaintOffsetY = 0.0;
+      _extraScreenRow = null;
       return;
     }
 
@@ -840,6 +924,24 @@ class TerminalRenderBox extends RenderBox {
     _offset.applyContentDimensions(0, maxExtent);
     _lastScrollbackRows = scrollbackLen;
     _stickToBottom = maxExtent <= 0 || _offset.pixels >= maxExtent - cellHeight;
+    if (cellHeight > 0 && _offset.hasPixels) {
+      final rawPixels = _offset.pixels;
+      final clamped = rawPixels.clamp(0.0, maxExtent);
+      final targetRow = scrollbackLen > 0
+          ? (clamped / cellHeight).floor().clamp(0, scrollbackLen)
+          : 0;
+      final subY = scrollbackLen > 0 && targetRow < scrollbackLen
+          ? (clamped - targetRow * cellHeight).clamp(0.0, cellHeight)
+          : 0.0;
+      final overscroll = rawPixels - clamped;
+      _scrollPaintOffsetY = -(subY + overscroll);
+      _extraScreenRow = subY > 0.01 && targetRow < scrollbackLen
+          ? targetRow + _paintState.rows
+          : null;
+    } else {
+      _scrollPaintOffsetY = 0.0;
+      _extraScreenRow = null;
+    }
   }
 
   // Syncs terminal state into paint-ready frame buffers.
@@ -855,6 +957,7 @@ class TerminalRenderBox extends RenderBox {
       terminalDirty: terminalDirty,
       preeditText: _preeditText,
       linkSnapshot: _linkSnapshot,
+      extraScreenRow: held ? null : _extraScreenRow,
     );
   }
 }

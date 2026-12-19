@@ -63,5 +63,8 @@ export 'src/widgets/terminal_controller.dart'
     show SelectionAnchor, SelectionEnds, TerminalController, trimPastedNewlines;
 export 'src/widgets/terminal_scope.dart' show TerminalScope;
 export 'src/widgets/terminal_scroll_controller.dart'
-    show TerminalScrollController, TerminalScrollPosition;
+    show
+        TerminalAlternateScrollPhysics,
+        TerminalScrollController,
+        TerminalScrollPosition;
 export 'src/widgets/terminal_view.dart' show TerminalView;

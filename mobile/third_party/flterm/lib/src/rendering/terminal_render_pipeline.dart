@@ -68,6 +68,9 @@ final class TerminalRenderPipeline {
   /// Posse: 每行两端格子的底色，见 [RowEdgeColors]。
   RowEdgeColors get edges => _frameBuilder.edges;
 
+  /// Posse: 当前帧是否填充了主屏亚行平滑的底部缓冲行。
+  bool get hasExtraRow => _frameBuilder.hasExtraRow;
+
   void refreshCursorGlyph() => _frameBuilder.refreshCursorGlyph();
 
   /// Syncs terminal cells and render-only preedit state into paint buffers.
@@ -81,6 +84,7 @@ final class TerminalRenderPipeline {
     required bool terminalDirty,
     String preeditText = '',
     LinkSnapshot linkSnapshot = .empty,
+    int? extraScreenRow,
   }) {
     final syncTerminal = terminalDirty || _needsTerminalSync;
     _needsTerminalSync = false;
@@ -89,6 +93,7 @@ final class TerminalRenderPipeline {
       terminalDirty: syncTerminal,
       preeditText: preeditText,
       linkSnapshot: linkSnapshot,
+      extraScreenRow: extraScreenRow,
     );
     _painters.sync(
       terminal,

@@ -92,6 +92,10 @@ abstract class TerminalController extends ChangeNotifier
   /// [sendText], and [paste].
   ValueChanged<Uint8List>? onOutput;
 
+  /// Posse: 备用屏滚轮/方向键滚动专用输出回调；未设置时回退到 [onOutput]。
+  /// 允许外层对高频滚轮做静默发送（网络抖动时不反复弹出错误提示条）。
+  ValueChanged<Uint8List>? onScrollOutput;
+
   /// Called when the terminal receives a BEL character (0x07).
   VoidCallback? onBell;
 
