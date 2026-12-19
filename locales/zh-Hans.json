@@ -2359,7 +2359,7 @@
   "botsWritePathsPlaceholder": "例如：internal/app/** 或 docs/**",
   "botsWritePathsReadOnlyHint": "当前为只读权限，已禁止修改任何文件。",
   "botsWritePathsEmptyHint": "留空表示允许修改工作区内任意文件。",
-  "botsWritePathsEngineHint": "硬拦截仅对 Claude 与 Antigravity 的文件写工具生效；Codex 与 Grok 仅作提示词软约束。",
+  "botsWritePathsEngineHint": "硬拦截仅对 Claude 与 Antigravity 的文件写工具生效；Codex、Grok 与 OpenCode 仅作提示词软约束。",
   "botsReadOnlyHostsLabel": "只读主机白名单",
   "botsReadOnlyHostsPlaceholder": "例如：sentry.example.com",
   "botsTrustedScriptsLabel": "受信脚本",

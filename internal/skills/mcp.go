@@ -14,7 +14,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// MCP 服务按名字合并四家的用户级配置，算出每家用不用、从哪读到。只读，不改配置。
+// MCP 服务按名字合并各家的配置，算出每家用不用、从哪读到。只读，不改配置。
 //   - Claude 读 ~/.claude.json 的 mcpServers（按项目记的、项目里的 .mcp.json 不在这里）。
 //   - Codex 问 `codex mcp list --json`：带插件带的服务和开关，秒回、不启动服务。找不到 codex 时读 config.toml。
 //   - Grok 问 `grok inspect --json`：合并后实际用的服务，每项带来源。它默认也读 Claude 和 Cursor 的配置，
@@ -77,7 +77,7 @@ type MCPOptions struct {
 // mcpTimeout 是问一家要多久算失败。
 const mcpTimeout = 15 * time.Second
 
-// ScanMCP 扫描四家的用户级 MCP 配置。
+// ScanMCP 扫描各家的 MCP 配置。
 func ScanMCP(ctx context.Context, o MCPOptions) MCPCatalog {
 	var cat MCPCatalog
 	byName := map[string]*MCPServer{}

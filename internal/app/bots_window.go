@@ -1613,7 +1613,7 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 						f.agent = ag
 						f.model, f.modelLabel, f.effort = pref.Model, pref.ModelLabel, pref.Effort
 						f.modelDirty = true
-						if !agent.SupportsHardReadOnly(ag) && f.permIdx == 0 {
+						if ag != "" && !agent.SupportsHardReadOnly(ag) && f.permIdx == 0 {
 							f.permIdx = 1
 						}
 						owner.markDirty()
@@ -1626,12 +1626,12 @@ func (a *app) roleEditorBasicFields(m locales.Messages, f *roleFormState) {
 			rolesFieldLabel(m.BotsPermLabel())
 			segmented(&f.permIdx, m.BotsPermLabel(),
 				m.BotsPermReadOnly(), m.BotsPermAsk(), m.BotsPermSkip()).OnChange(func() {
-				if !agent.SupportsHardReadOnly(f.agent) && f.permIdx == 0 {
+				if f.agent != "" && !agent.SupportsHardReadOnly(f.agent) && f.permIdx == 0 {
 					f.permIdx = 1
 				}
 				owner.markDirty()
 			})
-			if !agent.SupportsHardReadOnly(f.agent) && f.permIdx == 0 {
+			if f.agent != "" && !agent.SupportsHardReadOnly(f.agent) && f.permIdx == 0 {
 				f.permIdx = 1
 			}
 			if f.permIdx == 2 {

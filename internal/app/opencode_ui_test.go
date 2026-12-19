@@ -14,24 +14,27 @@ import (
 )
 
 func TestOpenCodeDesktopUICoverage(t *testing.T) {
-	// TC-23: 新建工作区弹窗含 5 家 agent（共 6 项分段控件）时在 MaxWidth(600) 内不向右溢出
-	a := previewApp(t)
-	a.daemon.Agents = []string{"antigravity", "claude", "codex", "grok", "opencode"}
-	a.creating = true
-	a.newProject = a.projects[0].Name
-	ttNew := newTester(a.newWorkspaceDialog, 1000, 720)
-	dlg, ok := ttNew.AccessByRole(ui.RoleDialog, "")
-	if !ok {
-		t.Fatal("TC-23: new workspace dialog not found")
-	}
-	dlgRight := dlg.Bounds.X + dlg.Bounds.W
-	if r, ok := ttNew.Find(locales.In("zh-Hans").NewWorkspaceCreate()); !ok {
-		t.Fatal("TC-23: create button not found")
-	} else if r.X+r.W > dlgRight-19 {
-		t.Fatalf("TC-23: create button right %.1f overflows dialog inner right %.1f", r.X+r.W, dlgRight-20)
+	// 中英文新建工作区弹窗含 5 家 agent（共 6 项分段控件）时均不超出面板内边距
+	for _, lang := range []string{"zh-Hans", "en"} {
+		a := previewApp(t)
+		a.daemon.Agents = []string{"antigravity", "claude", "codex", "grok", "opencode"}
+		a.creating = true
+		a.newProject = a.projects[0].Name
+		ttNew := ui.NewTester(a.newWorkspaceDialog, 1000, 720)
+		ttNew.SetLocale(lang)
+		dlg, ok := ttNew.AccessByRole(ui.RoleDialog, "")
+		if !ok {
+			t.Fatalf("%s: new workspace dialog not found", lang)
+		}
+		dlgRight := dlg.Bounds.X + dlg.Bounds.W
+		if r, ok := ttNew.Find(locales.In(lang).NewWorkspaceCreate()); !ok {
+			t.Fatalf("%s: create button not found", lang)
+		} else if r.X+r.W > dlgRight-19 {
+			t.Fatalf("%s: create button right %.1f overflows dialog inner right %.1f", lang, r.X+r.W, dlgRight-20)
+		}
 	}
 
-	// TC-22: OpenCode 未选模型且无默认模型时不展示兜底档位；选中带 variants 的模型后精确展示对应档位
+	// OpenCode 未选模型且无默认模型时不展示兜底档位；选中带 variants 的模型后精确展示对应档位
 	ocCatalog := agent.ModelList{
 		Agent: "opencode",
 		Models: []agent.ModelOption{
@@ -40,38 +43,48 @@ func TestOpenCodeDesktopUICoverage(t *testing.T) {
 		},
 	}
 	if _, _, efforts, canFast := effectiveLaunchCap("opencode", ocCatalog, agentLaunchPref{}); len(efforts) != 0 || canFast {
-		t.Fatalf("TC-22: empty model should have no efforts/fast, got efforts=%v canFast=%v", efforts, canFast)
+		t.Fatalf("empty model should have no efforts/fast, got efforts=%v canFast=%v", efforts, canFast)
 	}
 	if _, _, efforts, canFast := effectiveLaunchCap("opencode", ocCatalog, agentLaunchPref{Model: "google-ai-plan/gemini-4-neon"}); len(efforts) != 4 || canFast {
-		t.Fatalf("TC-22: gemini-4-neon efforts=%v canFast=%v", efforts, canFast)
+		t.Fatalf("gemini-4-neon efforts=%v canFast=%v", efforts, canFast)
 	}
 
-	// TC-24: OpenCode 数据库会话触发永久删除确认框，按钮为「删除」而非「移到废纸篓」
+	// OpenCode 数据库会话在历史详情页顶栏显示「删除」而非「移到废纸篓」，点击后弹永久删除确认框
 	a2, _ := requestTestApp(t, "local")
 	takeRequestTestControl(t, a2)
 	m := locales.In("zh-Hans")
 	vpath := history.OpenCodeSessionPath(filepath.Join(t.TempDir(), "opencode.db"), "ses_qa12345678")
-	a2.askTrashSession(m, &historyDetail{
+	detail := &historyDetail{
 		Session: history.Session{
 			Agent: "opencode",
 			ID:    "ses_qa12345678",
 			Title: "1219｜调试｜OpenCode多轮实测",
 			Path:  vpath,
 		},
-	})
+	}
+	var showTools, placed bool
+	scroll := ui.NewScrollState()
+	ttHist := newTester(func() { a2.renderSessionDetail(detail, &showTools, scroll, &placed, -1, "", 0, nil, nil) }, 900, 600)
+	if !ttHist.HasText(m.CommonDelete()) {
+		t.Fatalf("history detail header missing %q button for OpenCode session", m.CommonDelete())
+	}
+	if ttHist.HasText(m.CommonMoveToTrash()) {
+		t.Fatalf("history detail header showed %q for OpenCode session", m.CommonMoveToTrash())
+	}
+	a2.askTrashSession(m, detail)
 	if !a2.confirming {
-		t.Fatal("TC-24: expected confirm dialog open")
+		t.Fatal("expected confirm dialog open")
 	}
 	if !strings.Contains(a2.confirmTitle, "OpenCode") || !strings.Contains(a2.confirmBody, "OpenCode") {
-		t.Fatalf("TC-24: unexpected confirm copy title=%q body=%q", a2.confirmTitle, a2.confirmBody)
+		t.Fatalf("unexpected confirm copy title=%q body=%q", a2.confirmTitle, a2.confirmBody)
 	}
 	if a2.confirmVerb != m.CommonDelete() {
-		t.Fatalf("TC-24: confirmVerb=%q, want %q", a2.confirmVerb, m.CommonDelete())
+		t.Fatalf("confirmVerb=%q, want %q", a2.confirmVerb, m.CommonDelete())
 	}
 
-	// TC-25: 速查表包含 OpenCode 区块与条目
+	// 速查表包含 OpenCode 区块与条目
 	sheet, ok := cheatsheet.For("opencode", "zh-Hans")
 	if !ok || len(sheet.Sections) == 0 {
-		t.Fatalf("TC-25: cheatsheet missing opencode section: ok=%v sections=%d", ok, len(sheet.Sections))
+		t.Fatalf("cheatsheet missing opencode section: ok=%v sections=%d", ok, len(sheet.Sections))
 	}
 }

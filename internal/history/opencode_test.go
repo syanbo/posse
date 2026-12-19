@@ -187,7 +187,7 @@ func TestOpenCodeIndexChatContextUsageAndDelete(t *testing.T) {
 	}
 }
 
-func TestOpenCodeReviewRegressions(t *testing.T) {
+func TestOpenCodeStreamingAttachmentsAndRecursiveDelete(t *testing.T) {
 	home := t.TempDir()
 	dbPath := filepath.Join(home, "opencode.db")
 	t.Setenv("OPENCODE_DB", dbPath)
@@ -204,7 +204,7 @@ func TestOpenCodeReviewRegressions(t *testing.T) {
 	}
 	defer db.Close()
 
-	// P1-11: 用户消息包含 source.uri (file://...) 附件
+	// 用户消息携带 source.uri (file://...) 图片附件
 	uFilesJSON, _ := json.Marshal(map[string]any{
 		"text": "look at this screenshot",
 		"files": []map[string]any{{
@@ -216,8 +216,7 @@ func TestOpenCodeReviewRegressions(t *testing.T) {
 			},
 		}},
 	})
-	// P0-3: 工具错误使用 v2 StructuredError JSON 对象；P1-7: 流式进行中的新 assistant 尚未写入 tokens（不能回退到 session_v2 累计值）
-	// P2: 孙子会话验证递归删除
+	// 覆盖 v2 StructuredError 工具错误对象、流式未写 tokens 的 assistant 消息以及多级子会话递归删除
 	if _, err := db.Exec(`
 		UPDATE session_v2 SET tokens_input = 999999, tokens_cache_read = 0 WHERE id = 'ses_alpha1234';
 		INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES
@@ -235,7 +234,7 @@ func TestOpenCodeReviewRegressions(t *testing.T) {
 
 	vpath := OpenCodeSessionPath(dbPath, "ses_alpha1234")
 
-	// P0-4: path 为空时 ReadChatTail 仍可按 OPENCODE_DB 解析
+	// path 为空时 ReadChatTail 仍可按 OPENCODE_DB 解析
 	page, err := ReadChatTail("opencode", "ses_alpha1234", "", 50, 0)
 	if err != nil {
 		t.Fatalf("ReadChatTail empty path: %v", err)
@@ -258,7 +257,7 @@ func TestOpenCodeReviewRegressions(t *testing.T) {
 		t.Fatalf("missing StructuredError tool-result in ReadChatTail")
 	}
 
-	// P1-11: ImageScanner 扫描磁盘图片附件
+	// ImageScanner 扫描磁盘图片附件
 	imgs, err := NewImageScanner("opencode", vpath).Scan()
 	if err != nil {
 		t.Fatalf("ImageScanner: %v", err)
@@ -273,25 +272,33 @@ func TestOpenCodeReviewRegressions(t *testing.T) {
 		t.Fatalf("ImageScanner missed source.uri image: %+v", imgs)
 	}
 
-	// P1-7: 最新 assistant 还没写 tokens 时，ReadContext 取上一条有 tokens 的 assistant (20000)，不能退回累计 999999
+	// 最新 assistant 尚未写 tokens 时，ReadContext 取上一条有 tokens 的 assistant (20000)，不回退累计 999999
 	c, ok := ReadContext("opencode", vpath, "")
 	if !ok || c.Used != 20000 || c.Window != 200000 {
 		t.Fatalf("ReadContext = %+v, %v; want Used=20000 Window=200000", c, ok)
 	}
 
-	// P0-6: OpenCodeEndOffset 返回 (maxSeq+1)*2 = (4+1)*2 = 10
+	// OpenCodeEndOffset 返回 (maxSeq+1)*2 = (4+1)*2 = 10
 	if off := OpenCodeEndOffset(dbPath, "ses_alpha1234"); off != 10 {
 		t.Fatalf("OpenCodeEndOffset = %d, want 10", off)
 	}
 
-	// P0-5: ChatCursor 追踪同一 seq 的原位流式新增 part
-	var cur ChatCursor
-	cur.SeedOpenCode(vpath, page.Messages)
-	nextOff := page.Messages[len(page.Messages)-1].Offset + 1
-	if msgs, _, err := cur.ReadNew("opencode", vpath, nextOff); err != nil || len(msgs) != 0 {
-		t.Fatalf("expected 0 unchanged messages, got %d, err=%v", len(msgs), err)
+	// 长会话首屏窗口（limit=2）后即便同库其它会话写入，ChatCursor.ReadNew 也不能把首屏之前的旧消息误当新增返回
+	tailPage, err := ReadChatTail("opencode", "ses_alpha1234", vpath, 2, 0)
+	if err != nil || len(tailPage.Messages) != 2 {
+		t.Fatalf("ReadChatTail(limit=2) = %d msgs, err=%v", len(tailPage.Messages), err)
 	}
-	// 同一 msg_a3 (seq=4) 追加 text part
+	var cur ChatCursor
+	cur.SeedOpenCode(vpath, tailPage.Messages)
+	nextOff := tailPage.Messages[len(tailPage.Messages)-1].Offset + 1
+	// 另一会话写入使 opencode.db 变更戳变化
+	if _, err := db.Exec(`UPDATE session_v2 SET time_updated = time_updated + 1000 WHERE id = 'ses_beta5678'`); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, _, err := cur.ReadNew("opencode", vpath, nextOff); err != nil || len(msgs) != 0 {
+		t.Fatalf("unrelated DB write leaked %d older messages outside tail window: %+v, err=%v", len(msgs), msgs, err)
+	}
+	// 同一 msg_a3 (seq=4) 追加 text part，应只返回这一条更新后的 assistant 消息
 	if _, err := db.Exec(`
 		INSERT INTO session_part(message_id,session_id,ordinal,type,call_id,time_created,time_updated,data)
 		VALUES ('msg_a3','ses_alpha1234',2,'text',NULL,1700000007600,1700000007600,'{"type":"text","text":"Final streamed answer"}');
@@ -312,7 +319,7 @@ func TestOpenCodeReviewRegressions(t *testing.T) {
 		t.Fatalf("updated assistant message missing streamed text: %+v", delta[0].Blocks)
 	}
 
-	// P2: 递归删除 alpha + child1 + grand1，保留 beta
+	// 递归删除 alpha + child1 + grand1（UNION 防止脏数据环引用无限递归），保留 beta
 	if err := DeleteOpenCodeChat(context.Background(), dbPath, "ses_alpha1234"); err != nil {
 		t.Fatalf("DeleteOpenCodeChat recursive: %v", err)
 	}

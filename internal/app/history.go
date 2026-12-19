@@ -1724,7 +1724,7 @@ func (a *app) renderSessionDetail(d *historyDetail, tools *bool, scroll *ui.Scro
 				c.WriteClipboard(handoffText(s))
 			})
 			label := L().CommonMoveToTrash()
-			if ide {
+			if ide || history.IsOpenCodeChat(s.Path) {
 				label = L().CommonDelete()
 			}
 			if canWrite && supported {

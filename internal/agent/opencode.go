@@ -22,17 +22,19 @@ const (
 	opencodeRolesDirName  = ".posse-opencode-roles"
 )
 
-// OpenCodeConfigDir 返回 OpenCode 的全局配置目录（优先遵循 XDG_CONFIG_HOME）。
+// OpenCodeConfigDir 返回 OpenCode 的全局配置目录（homeDir 为默认主目录时优先遵循 XDG_CONFIG_HOME）。
 func OpenCodeConfigDir(homeDir string) string {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+	userHome, _ := os.UserHomeDir()
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" && (homeDir == "" || filepath.Clean(homeDir) == filepath.Clean(userHome)) {
 		return filepath.Join(xdg, "opencode")
 	}
 	return filepath.Join(homeDir, ".config", "opencode")
 }
 
-// OpenCodeDataDir 返回 OpenCode 的本地数据目录（优先遵循 XDG_DATA_HOME）。
+// OpenCodeDataDir 返回 OpenCode 的本地数据目录（homeDir 为默认主目录时优先遵循 XDG_DATA_HOME）。
 func OpenCodeDataDir(homeDir string) string {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+	userHome, _ := os.UserHomeDir()
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" && (homeDir == "" || filepath.Clean(homeDir) == filepath.Clean(userHome)) {
 		return filepath.Join(xdg, "opencode")
 	}
 	return filepath.Join(homeDir, ".local", "share", "opencode")
@@ -346,12 +348,17 @@ func LookupOpenCodeCatalogMeta(catalog map[string]OpenCodeModelMeta, id string) 
 		return meta, true
 	}
 	prov, mid, hasSlash := strings.Cut(id, "/")
-	if !hasSlash || mid == "" {
+	if !hasSlash {
+		mid = strings.TrimSpace(id)
+	}
+	if mid == "" {
 		return OpenCodeModelMeta{}, false
 	}
-	if baseProv, _, ok := strings.Cut(prov, "-"); ok && baseProv != "" {
-		if meta, ok := catalog[baseProv+"/"+mid]; ok {
-			return meta, true
+	if hasSlash {
+		if baseProv, _, ok := strings.Cut(prov, "-"); ok && baseProv != "" {
+			if meta, ok := catalog[baseProv+"/"+mid]; ok {
+				return meta, true
+			}
 		}
 	}
 	for _, pref := range []string{"google", "anthropic", "openai", "opencode", "google-vertex"} {
@@ -657,8 +664,15 @@ async function setupV2(ctx) {
     return false;
   }
 
+  function clearRootBlockers(root) {
+    for (const [k, r] of pendingBlockers.entries()) {
+      if (r === root) pendingBlockers.delete(k);
+    }
+  }
+
   function clearRootText(root) {
     lastReplyByRoot.delete(root);
+    clearRootBlockers(root);
     if (textByMsg.size > 64) textByMsg.clear();
   }
 

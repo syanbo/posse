@@ -923,7 +923,12 @@ func EnrichOpenCodeModels(models []ModelOption, catalog map[string]OpenCodeModel
 		opt := ModelOption{ID: defModel, Label: defModel, Default: true, DefaultEffort: defEffort}
 		if meta, ok := LookupOpenCodeCatalogMeta(catalog, defModel); ok {
 			if meta.Name != "" {
-				opt.Label = meta.Name
+				prov, _, _ := strings.Cut(defModel, "/")
+				if prov != "" && prov != "opencode" {
+					opt.Label = meta.Name + " (" + prov + ")"
+				} else {
+					opt.Label = meta.Name
+				}
 			}
 			if len(meta.Variants) > 0 {
 				opt.Efforts = slices.Clone(meta.Variants)

@@ -45,13 +45,16 @@ func TestScanOpenCodeSkillsAndMCP(t *testing.T) {
 		},
 	}`)
 
-	// 项目级 opencode.jsonc MCP 配置
+	// 项目级 opencode.jsonc：新增项目 MCP，同时仅用 enabled=false 禁用用户级 playwright
 	write(t, filepath.Join(repo, "opencode.jsonc"), `{
 		// 项目 MCP
 		"mcp": {
 			"proj-mcp": {
 				"type": "local",
 				"command": ["echo", "ok"]
+			},
+			"playwright": {
+				"enabled": false
 			}
 		}
 	}`)
@@ -67,8 +70,8 @@ func TestScanOpenCodeSkillsAndMCP(t *testing.T) {
 		return MCPServer{}
 	}
 	pw := findSrv("playwright")
-	if pw.Agents[OpenCode].State != On || len(pw.Defs) != 1 || pw.Defs[0].Command != "npx" || !slices.Equal(pw.Defs[0].EnvKeys, []string{"HEADLESS"}) {
-		t.Fatalf("playwright = %+v", pw)
+	if pw.Agents[OpenCode].State != Off || len(pw.Defs) != 1 || pw.Defs[0].Command != "npx" || !slices.Equal(pw.Defs[0].EnvKeys, []string{"HEADLESS"}) {
+		t.Fatalf("playwright project disable override = %+v", pw)
 	}
 	rem := findSrv("disabled-remote")
 	if rem.Agents[OpenCode].State != Off || len(rem.Defs) != 1 || rem.Defs[0].URL != "https://mcp.example.com/sse" {

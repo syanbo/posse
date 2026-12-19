@@ -39205,7 +39205,7 @@ func (msgs Messages) BotsWritePathsEmptyHint() string {
 	return Catalog.Format(msgs.locale, "botsWritePathsEmptyHint", nil)
 }
 
-// BotsWritePathsEngineHint says "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt gu…"
+// BotsWritePathsEngineHint says "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex, Grok and OpenCode treat this list as…"
 // in the language the app shows.
 //
 // Hint explaining which engines enforce WritePaths at the hook layer versus
@@ -39214,7 +39214,7 @@ func BotsWritePathsEngineHint() string {
 	return Catalog.Say("botsWritePathsEngineHint", nil)
 }
 
-// BotsWritePathsEngineHint says "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex and Grok treat this list as prompt gu…"
+// BotsWritePathsEngineHint says "Hard hook enforcement applies to Claude and Antigravity file write tools; Codex, Grok and OpenCode treat this list as…"
 // in the language of msgs.
 //
 // Hint explaining which engines enforce WritePaths at the hook layer versus

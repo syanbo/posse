@@ -266,7 +266,7 @@ func (a *app) saveRoleForm() {
 	}
 
 	perm := rolePermFromIndex(f.permIdx)
-	if !agent.SupportsHardReadOnly(f.agent) && perm == store.BotPermReadOnly {
+	if f.agent != "" && !agent.SupportsHardReadOnly(f.agent) && perm == store.BotPermReadOnly {
 		perm = store.BotPermAsk
 	}
 

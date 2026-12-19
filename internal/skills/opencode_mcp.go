@@ -59,9 +59,14 @@ func readOpenCodeMCP(home, dir string) map[string]MCPDef {
 		}
 		entries := root.MCP
 		if srvRaw, ok := root.MCP["servers"]; ok {
-			var nested map[string]json.RawMessage
-			if json.Unmarshal(srvRaw, &nested) == nil && len(nested) > 0 {
-				entries = nested
+			var maybeEntry opencodeMCPEntry
+			isSingleEntry := json.Unmarshal(srvRaw, &maybeEntry) == nil &&
+				(len(maybeEntry.Command) > 0 || strings.TrimSpace(maybeEntry.URL) != "" || strings.TrimSpace(maybeEntry.Type) != "")
+			if !isSingleEntry {
+				var nested map[string]json.RawMessage
+				if json.Unmarshal(srvRaw, &nested) == nil && len(nested) > 0 {
+					entries = nested
+				}
 			}
 		}
 		if out == nil {
@@ -73,6 +78,17 @@ func readOpenCodeMCP(home, dir string) map[string]MCPDef {
 			}
 			var e opencodeMCPEntry
 			if json.Unmarshal(sraw, &e) != nil {
+				continue
+			}
+			if len(e.Command) == 0 && strings.TrimSpace(e.URL) == "" {
+				// 项目级仅覆写 enabled（例如 {"enabled": false}）时沿用上层定义
+				if e.Enabled != nil {
+					if prev, exists := out[sname]; exists {
+						prev.Disabled = !*e.Enabled
+						prev.File = file
+						out[sname] = prev
+					}
+				}
 				continue
 			}
 			d := MCPDef{Agent: OpenCode, File: file}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -62,13 +63,29 @@ func SkillStats(ctx context.Context, roots Roots, cache string, progress func(do
 	sources := discover(roots)
 	ocDB := opencodeDBPathForHome(roots.Home)
 	var ocSessions []opencodeSkillSession
+	ocReadFailed := false
 	if ocDB != "" {
-		if list, err := listOpenCodeSkillSessions(ctx, ocDB); err == nil {
+		list, err := listOpenCodeSkillSessions(ctx, ocDB)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			ocReadFailed = true
+		} else {
 			ocSessions = list
 		}
 	}
 	total := len(sources) + len(ocSessions)
 	seen := make(map[string]bool, total)
+	if ocReadFailed {
+		// opencode.db 瞬时被写锁占用时保留已有缓存，避免误清空
+		prefix := ocDB + "#"
+		for p := range c.Files {
+			if strings.HasPrefix(p, prefix) {
+				seen[p] = true
+			}
+		}
+	}
 	changed := false
 	for i, src := range sources {
 		if err := ctx.Err(); err != nil {

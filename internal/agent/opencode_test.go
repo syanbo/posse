@@ -59,7 +59,7 @@ func TestOpenCodeLaunchAndResume(t *testing.T) {
 		t.Fatalf("missing hook index.js: %v", err)
 	}
 	idxSrc := string(idxBytes)
-	for _, want := range []string{`{ sessionID: cur }`, `sendHook("SessionStart", {})`, `hasPendingBlocker`, `__posseOpencodeStarted`} {
+	for _, want := range []string{`{ sessionID: cur }`, `sendHook("SessionStart", {})`, `hasPendingBlocker`, `clearRootBlockers`, `__posseOpencodeStarted`} {
 		if !strings.Contains(idxSrc, want) {
 			t.Fatalf("opencode hook index.js missing %q", want)
 		}
@@ -187,9 +187,12 @@ func TestOpenCodeModelsAndCatalog(t *testing.T) {
 		t.Fatalf("Enriched model = %+v", list.Models[1])
 	}
 
-	// 订阅型 provider（如 google-ai-plan/*）应回退匹配基名 provider（google/*）元信息
+	// 订阅型 provider（如 google-ai-plan/*）与裸 modelID 均应回退匹配 catalog 元信息
 	planList := EnrichOpenCodeModels([]ModelOption{{ID: "google-ai-plan/gemini-2.5-pro", Label: "google-ai-plan/gemini-2.5-pro"}}, cat, "", "cli")
 	if len(planList.Models) != 1 || planList.Models[0].Label != "Gemini 2.5 Pro (google-ai-plan)" || !slices.Equal(planList.Models[0].Efforts, []string{"low", "high"}) {
 		t.Fatalf("plan fallback model = %+v", planList.Models)
+	}
+	if bare, ok := LookupOpenCodeCatalogMeta(cat, "gemini-2.5-pro"); !ok || bare.ContextLimit != 1048576 {
+		t.Fatalf("bare model lookup = %+v, %v", bare, ok)
 	}
 }

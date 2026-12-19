@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"posse/internal/agent"
@@ -73,7 +74,17 @@ func openOpenCodeWrite(path string) (*sql.DB, error) {
 	return sql.Open("sqlite", u.String())
 }
 
-// LoadOpenCodeCatalog 从 opencode.db 的 kv 表只读加载 models-dev:vN:catalog 模型元信息。
+type cachedOpenCodeCatalog struct {
+	updated int64
+	catalog map[string]agent.OpenCodeModelMeta
+}
+
+var (
+	opencodeCatalogMu    sync.Mutex
+	opencodeCatalogCache = map[string]cachedOpenCodeCatalog{}
+)
+
+// LoadOpenCodeCatalog 从 opencode.db 的 kv 表只读加载 models-dev:vN:catalog 模型元信息（按库路径与 time_updated 缓存）。
 func LoadOpenCodeCatalog(dbPath string) map[string]agent.OpenCodeModelMeta {
 	if strings.TrimSpace(dbPath) == "" {
 		return nil
@@ -83,12 +94,33 @@ func LoadOpenCodeCatalog(dbPath string) map[string]agent.OpenCodeModelMeta {
 		return nil
 	}
 	defer db.Close()
+	return loadOpenCodeCatalogFromDB(db, dbPath)
+}
+
+func loadOpenCodeCatalogFromDB(db *sql.DB, dbPath string) map[string]agent.OpenCodeModelMeta {
+	var updated int64
+	err := db.QueryRow(`SELECT time_updated FROM kv WHERE key LIKE 'models-dev:%:catalog' AND key NOT LIKE '%:meta' ORDER BY time_updated DESC LIMIT 1`).Scan(&updated)
+	if err != nil {
+		return nil
+	}
+	key := filepath.Clean(dbPath)
+	opencodeCatalogMu.Lock()
+	if cached, ok := opencodeCatalogCache[key]; ok && cached.updated == updated {
+		opencodeCatalogMu.Unlock()
+		return cached.catalog
+	}
+	opencodeCatalogMu.Unlock()
+
 	var raw string
 	err = db.QueryRow(`SELECT value FROM kv WHERE key LIKE 'models-dev:%:catalog' AND key NOT LIKE '%:meta' ORDER BY time_updated DESC LIMIT 1`).Scan(&raw)
 	if err != nil || raw == "" {
 		return nil
 	}
-	return agent.ParseOpenCodeCatalogKV([]byte(raw))
+	cat := agent.ParseOpenCodeCatalogKV([]byte(raw))
+	opencodeCatalogMu.Lock()
+	opencodeCatalogCache[key] = cachedOpenCodeCatalog{updated: updated, catalog: cat}
+	opencodeCatalogMu.Unlock()
+	return cat
 }
 
 func opencodeDBPathForHome(home string) string {
@@ -727,7 +759,7 @@ func readOpenCodeContext(dbPath, sessionID, modelHint string) (Context, bool) {
 	}
 	window := 0
 	if modelHint != "" {
-		if catalog := LoadOpenCodeCatalog(dbPath); len(catalog) > 0 {
+		if catalog := loadOpenCodeCatalogFromDB(db, dbPath); len(catalog) > 0 {
 			if meta, ok := agent.LookupOpenCodeCatalogMeta(catalog, modelHint); ok && meta.ContextLimit > 0 {
 				window = meta.ContextLimit
 			}
@@ -739,11 +771,13 @@ func readOpenCodeContext(dbPath, sessionID, modelHint string) (Context, bool) {
 	return Context{Used: used, Window: window}, true
 }
 
-// opencodeCursor 跟踪单个 OpenCode 会话已发往手机端的消息摘要，捕获同一 seq 原地流式追加的 text / tool-call / tool-result。
+// opencodeCursor 跟踪单个 OpenCode 会话已发往手机端的消息摘要，捕获同一 seq 原地流式追加的 text / tool-call / tool-result；
+// minOffset 记录首屏窗口左边界，避免长会话增量同步把首屏之前的旧消息误当新消息追加到底部。
 type opencodeCursor struct {
-	path   string
-	stamp  string
-	hashes map[string][sha256.Size]byte
+	path      string
+	stamp     string
+	minOffset int64
+	hashes    map[string][sha256.Size]byte
 }
 
 func opencodeMessageDigest(m ChatMessage) [sha256.Size]byte {
@@ -757,10 +791,14 @@ func (c *ChatCursor) SeedOpenCode(path string, msgs []ChatMessage) {
 		return
 	}
 	hashes := make(map[string][sha256.Size]byte, len(msgs))
+	var minOff int64
+	if len(msgs) > 0 {
+		minOff = msgs[0].Offset
+	}
 	for _, m := range msgs {
 		hashes[m.ID] = opencodeMessageDigest(m)
 	}
-	c.opencode = &opencodeCursor{path: path, stamp: cursorDBStamp(dbPath), hashes: hashes}
+	c.opencode = &opencodeCursor{path: path, stamp: cursorDBStamp(dbPath), minOffset: minOff, hashes: hashes}
 }
 
 func (c *ChatCursor) readOpenCodeNew(dbPath, sessionID, vpath string, from int64) ([]ChatMessage, int64, error) {
@@ -773,7 +811,13 @@ func (c *ChatCursor) readOpenCodeNew(dbPath, sessionID, vpath string, from int64
 		return nil, from, err
 	}
 	defer db.Close()
-	rows, err := loadOpenCodeMessages(context.Background(), db, sessionID, -1)
+	afterSeq := int64(-1)
+	if oc := c.opencode; oc != nil && oc.path == vpath && oc.minOffset > 0 {
+		afterSeq = oc.minOffset/2 - 1
+	} else if (c.opencode == nil || c.opencode.path != vpath) && from > 0 {
+		afterSeq = from/2 - 1
+	}
+	rows, err := loadOpenCodeMessages(context.Background(), db, sessionID, afterSeq)
 	if err != nil {
 		return nil, from, err
 	}
@@ -784,15 +828,16 @@ func (c *ChatCursor) readOpenCodeNew(dbPath, sessionID, vpath string, from int64
 		var out []ChatMessage
 		next := from
 		for _, m := range all {
+			if m.Offset < from {
+				continue
+			}
 			hashes[m.ID] = opencodeMessageDigest(m)
-			if m.Offset >= from {
-				out = append(out, m)
-				if m.Offset+1 > next {
-					next = m.Offset + 1
-				}
+			out = append(out, m)
+			if m.Offset+1 > next {
+				next = m.Offset + 1
 			}
 		}
-		c.opencode = &opencodeCursor{path: vpath, stamp: stamp, hashes: hashes}
+		c.opencode = &opencodeCursor{path: vpath, stamp: stamp, minOffset: from, hashes: hashes}
 		return out, next, nil
 	}
 	oc := c.opencode
@@ -800,6 +845,9 @@ func (c *ChatCursor) readOpenCodeNew(dbPath, sessionID, vpath string, from int64
 	var out []ChatMessage
 	next := from
 	for _, m := range all {
+		if m.Offset < oc.minOffset {
+			continue
+		}
 		d := opencodeMessageDigest(m)
 		if prev, seen := oc.hashes[m.ID]; !seen || prev != d {
 			oc.hashes[m.ID] = d
@@ -859,7 +907,7 @@ func listOpenCodeSkillSessions(ctx context.Context, dbPath string) ([]opencodeSk
 	return out, rows.Err()
 }
 
-// scanOpenCodeUsage 扫描 opencode.db 单个会话里用过的技能、MCP、CLI 命令与网址。
+// scanOpenCode 扫描 opencode.db 单个会话里用过的技能、MCP、CLI 命令与网址。
 func (s *UsageScanner) scanOpenCode(dbPath, sessionID string) (Usage, error) {
 	stamp := cursorDBStamp(dbPath)
 	if stamp == s.dbStamp && s.offset > 0 {
@@ -876,7 +924,11 @@ func (s *UsageScanner) scanOpenCode(dbPath, sessionID string) (Usage, error) {
 	}
 	s.reset()
 	for _, r := range rows {
-		s.at = time.UnixMilli(r.created)
+		if r.created > 0 {
+			s.at = time.UnixMilli(r.created)
+		} else {
+			s.at = time.Time{}
+		}
 		if r.typ == "user" {
 			var u struct {
 				Text string `json:"text"`
@@ -939,7 +991,7 @@ func (s *UsageScanner) opencodeTool(td opencodeToolPartData) {
 		q, _ := args["query"].(string)
 		s.addSearch(q, name)
 	default:
-		// OpenCode 的 MCP 工具名通常带双下划线或 server_tool 前缀
+		// OpenCode 的 MCP 工具名按双下划线分隔（mcp__server__tool 或 server__tool）
 		if srv, tool, ok := splitOpenCodeMCPTool(name); ok {
 			failed := td.State.Status == "error"
 			if failed {
@@ -1061,7 +1113,10 @@ func (s *VideoScanner) scanOpenCode(ctx context.Context, dbPath, sessionID strin
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		at := time.UnixMilli(r.created)
+		var at time.Time
+		if r.created > 0 {
+			at = time.UnixMilli(r.created)
+		}
 		for _, p := range r.parts {
 			if p.typ != "tool" {
 				continue
@@ -1120,7 +1175,7 @@ func DeleteOpenCodeChat(ctx context.Context, dbPath, sessionID string) error {
 	if _, err := tx.ExecContext(ctx, `
 		WITH RECURSIVE tree(id) AS (
 			SELECT id FROM session_v2 WHERE id = ?
-			UNION ALL
+			UNION
 			SELECT s.id FROM session_v2 s JOIN tree t ON s.parent_id = t.id
 		)
 		DELETE FROM session_v2 WHERE id IN (SELECT id FROM tree)
