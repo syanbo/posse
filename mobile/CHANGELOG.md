@@ -3,6 +3,16 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.65
+
+- 优化终端静态滑动与翻看体验：主屏支持亚行像素级平滑滚动、底部补画行与 iOS 越界回弹（点击、长按选区、链接与拖动手把均同步亚行对齐）；备用屏（OpenCode / Codex）收敛无限边界惯性长尾，校准 OpenCode 滚轮步长并按输出节拍合批静默发送；移除无连字收益的 `ShapedRun` 统一走 Atlas 绘制并一次性拉伸对齐 `- = _ ~`，滑动或翻看历史期间推迟 Agent 停稳全量快照重订阅。
+- 配合桌面端 `0.1.93` 支持 Kitty 终端内联图片与 `U+10EEEE` 虚拟放置渲染，覆盖 Claude Code、Antigravity 与 Codex 终端内联图片与图表显示。
+
+### English
+
+- Improved terminal scrolling smoothness across primary and alternate screens: added sub-cell smooth scrolling, bottom overscan row painting, and iOS overscroll bounce on the primary screen (with tap, selection, link, and handle hit-testing aligned to sub-cell offsets); bounded alternate-screen fling inertia, calibrated OpenCode wheel step, and added output-paced batched silent wheel sends; replaced zero-ligature `ShapedRun` paragraphs with direct Atlas rendering (with one-time horizontal stretch for `- = _ ~`) and deferred full snapshot resubscription while scrolling or reading scrollback.
+- Paired with desktop `0.1.93` to support Kitty inline images and `U+10EEEE` virtual placements for Claude Code, Antigravity, and Codex terminal sessions.
+
 ## 0.1.64
 
 - 配合桌面端 `0.1.92` 新增 OpenCode Agent 全链路支持：新建会话、模型选择、快捷命令、历史筛选与机器人配置均已支持 OpenCode，并同步接入精简 LobeHub AI 厂商标（模型选择列表按模型家族与提供商自动展示彩色/单色厂商标并适配深浅色主题）；将 Codex 主色块升级为官方紫蓝渐变彩标，将 OpenCode 主色块更新为极简方框标。
