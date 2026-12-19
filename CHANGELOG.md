@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.92
+
+- 新增 OpenCode Agent 全链路支持：打通终端启动、Hook 状态感知、多厂商模型与思考变体目录、会话历史索引与搜索、技能及项目级 MCP 扫描，并同步补齐桌面端与移动端界面；修复长会话增量同步越界、缓存锁保护、详情删除文案及技能工具 `id` 参数解析问题。
+- 接入精简 LobeHub AI 厂商标并升级主 Agent 图标：双端内置 16 枚常用 AI 厂商标，桌面与手机端模型选择器按模型家族与提供商自动匹配彩色/单色图标（支持浅/深色主题与选中态自适应）；将 Codex 主色块升级为官方紫蓝渐变终端花瓣彩标，将 OpenCode 主色块更新为极简方框标。
+- 修复桌面端界面细节并优化发布链路：修复滚动恢复闪条、隐藏会话顶栏滚动条、收敛多处局部信号刷新，修复技能执行弹窗内层宽度右溢；发布链路升级为桌面、无头服务端与官方插件全并发构建，支持无改动清单复用与 R2 S3 直传。
+
+### English
+
+- Added end-to-end OpenCode agent support: integrates terminal launch, hook status tracking, multi-provider model and variant catalogs, session history indexing and search, skills, and project-level MCP scanning across desktop and mobile; fixed incremental sync bounds for long sessions, cache lock protection, delete copy, and skill tool `id` parameter parsing.
+- Added curated LobeHub AI brand icons and updated primary agent tiles: bundled 16 P0 AI brand icons across desktop and mobile so model pickers automatically display color or theme-adaptive monochrome provider icons; upgraded the Codex tile to the official blue-violet gradient emblem and updated the OpenCode tile to the minimal frame mark.
+- Fixed desktop UI glitches and sped up releases: eliminated scroll-restore scrollbar flashes, hid the session header scrollbar, narrowed local reactive refreshes, and fixed right-edge overflow in the skill execution modal; parallelized desktop, headless server, and official plugin release lanes with unchanged-artifact reuse and direct R2 S3 uploads.
+
 ## 0.1.91
 
 - 升级内置设备插件（`posse.ios` 0.2.3、`posse.android` 0.2.1）：iOS USB 真机新增纯 Go `ConditionInducer` 内核级弱网模拟，优化模拟器输入、置前、手势反馈与诊断体验，修复真机 CoreMediaIO 开关 FourCC 与隐私 UUID 匹配及 Apple Silicon 连续 Vision OCR 报错；补齐模拟 AI 光标、息屏唤醒、录屏叠录、安卓 CLI 能力，并修复安卓开始录屏误弹截图卡片的问题。
