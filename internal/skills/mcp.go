@@ -109,7 +109,7 @@ func ScanMCP(ctx context.Context, o MCPOptions) MCPCatalog {
 		s.Agents[Claude] = Status{State: On, Via: claudeFile}
 	}
 
-	for name, d := range readOpenCodeMCP(o.Home) {
+	for name, d := range readOpenCodeMCP(o.Home, o.Dir) {
 		s := server(name)
 		s.Defs = append(s.Defs, d)
 		st := Status{State: On, Via: d.File, Inferred: true}

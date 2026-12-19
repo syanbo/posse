@@ -45,7 +45,18 @@ func TestScanOpenCodeSkillsAndMCP(t *testing.T) {
 		},
 	}`)
 
-	mcat := ScanMCP(context.Background(), MCPOptions{Home: h})
+	// 项目级 opencode.jsonc MCP 配置
+	write(t, filepath.Join(repo, "opencode.jsonc"), `{
+		// 项目 MCP
+		"mcp": {
+			"proj-mcp": {
+				"type": "local",
+				"command": ["echo", "ok"]
+			}
+		}
+	}`)
+
+	mcat := ScanMCP(context.Background(), MCPOptions{Home: h, Dir: repo})
 	findSrv := func(name string) MCPServer {
 		for _, s := range mcat.Servers {
 			if s.Name == name {
@@ -62,5 +73,9 @@ func TestScanOpenCodeSkillsAndMCP(t *testing.T) {
 	rem := findSrv("disabled-remote")
 	if rem.Agents[OpenCode].State != Off || len(rem.Defs) != 1 || rem.Defs[0].URL != "https://mcp.example.com/sse" {
 		t.Fatalf("disabled-remote = %+v", rem)
+	}
+	pm := findSrv("proj-mcp")
+	if pm.Agents[OpenCode].State != On || len(pm.Defs) != 1 || pm.Defs[0].Command != "echo" {
+		t.Fatalf("proj-mcp = %+v", pm)
 	}
 }

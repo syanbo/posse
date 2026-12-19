@@ -341,7 +341,7 @@ func TestOpenCodeSkillStats(t *testing.T) {
 	defer db.Close()
 	if _, err := db.Exec(`
 		INSERT INTO session_part(message_id,session_id,ordinal,type,call_id,time_created,time_updated,data) VALUES
-		('msg_a1','ses_alpha1234',4,'tool','call_skill',1700000004500,1700000004500,'{"type":"tool","id":"call_skill","name":"skill","state":{"status":"completed","input":{"name":"posse-tasks"},"output":"loaded"}}');
+		('msg_a1','ses_alpha1234',4,'tool','call_skill',1700000004500,1700000004500,'{"type":"tool","id":"call_skill","name":"skill","state":{"status":"completed","input":{"id":"posse-tasks"},"output":"loaded"}}');
 	`); err != nil {
 		t.Fatal(err)
 	}

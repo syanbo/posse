@@ -27,12 +27,26 @@ func opencodeConfigDir(home string) string {
 	return filepath.Join(home, ".config", "opencode")
 }
 
-// readOpenCodeMCP 读取用户全局 ~/.config/opencode/opencode.json(c) 中配置的 MCP 服务，
+// readOpenCodeMCP 读取用户全局 ~/.config/opencode/opencode.json(c) 及工作区 dir 下的
+// opencode.json(c) / .opencode/opencode.json(c) 中配置的 MCP 服务（项目级覆盖用户级），
 // 兼容 v2 的 mcp.servers 嵌套写法与 v1 的 mcp 直接映射写法。
-func readOpenCodeMCP(home string) map[string]MCPDef {
-	dir := opencodeConfigDir(home)
-	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-		file := filepath.Join(dir, name)
+func readOpenCodeMCP(home, dir string) map[string]MCPDef {
+	var files []string
+	cfgDir := opencodeConfigDir(home)
+	files = append(files,
+		filepath.Join(cfgDir, "opencode.json"),
+		filepath.Join(cfgDir, "opencode.jsonc"),
+	)
+	if dir = strings.TrimSpace(dir); dir != "" {
+		files = append(files,
+			filepath.Join(dir, "opencode.json"),
+			filepath.Join(dir, "opencode.jsonc"),
+			filepath.Join(dir, ".opencode", "opencode.json"),
+			filepath.Join(dir, ".opencode", "opencode.jsonc"),
+		)
+	}
+	var out map[string]MCPDef
+	for _, file := range files {
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			continue
@@ -50,7 +64,9 @@ func readOpenCodeMCP(home string) map[string]MCPDef {
 				entries = nested
 			}
 		}
-		out := make(map[string]MCPDef, len(entries))
+		if out == nil {
+			out = make(map[string]MCPDef, len(entries))
+		}
 		for sname, sraw := range entries {
 			if sname == "" {
 				continue
@@ -93,9 +109,8 @@ func readOpenCodeMCP(home string) map[string]MCPDef {
 			slices.Sort(d.HeaderKeys)
 			out[sname] = d
 		}
-		return out
 	}
-	return nil
+	return out
 }
 
 func stripOpenCodeJSONC(src []byte) []byte {

@@ -926,7 +926,9 @@ func (s *UsageScanner) opencodeTool(td opencodeToolPartData) {
 			}
 		}
 	case "skill":
-		if sn, _ := args["name"].(string); sn != "" {
+		if sn, _ := args["id"].(string); sn != "" {
+			s.addSkill(sn)
+		} else if sn, _ := args["name"].(string); sn != "" {
 			s.addSkill(sn)
 		}
 	case "webfetch", "web_fetch":
