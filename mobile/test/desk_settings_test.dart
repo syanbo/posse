@@ -13,6 +13,8 @@ Future<Future<bool?> Function()> _open(
   WidgetTester tester,
   PosseAppModel model, {
   Future<void> Function()? forget,
+  ValueNotifier<bool>? shielded,
+  Future<bool> Function(bool on)? onShieldChanged,
 }) async {
   late Future<bool?> result;
   await tester.pumpWidget(
@@ -26,6 +28,8 @@ Future<Future<bool?> Function()> _open(
                 context,
                 model,
                 forgetPasswords: forget ?? () async {},
+                shielded: shielded,
+                onShieldChanged: onShieldChanged,
               );
             },
             child: const Text('open'),
@@ -210,4 +214,54 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'privacy screen switch reflects live state, guards in-flight toggle, and shows errors',
+    (tester) async {
+      final shielded = ValueNotifier<bool>(false);
+      addTearDown(shielded.dispose);
+      final pending = Completer<bool>();
+      final calls = <bool>[];
+      var failNext = false;
+      await _open(
+        tester,
+        model,
+        shielded: shielded,
+        onShieldChanged: (on) async {
+          calls.add(on);
+          if (failNext) throw StateError('shield unavailable');
+          final next = await pending.future;
+          shielded.value = next;
+          return next;
+        },
+      );
+      final sw = find.byKey(const Key('desk-shield-switch'));
+      expect(sw, findsOneWidget);
+      expect(tester.widget<Switch>(sw).value, isFalse);
+
+      // 切换进行中禁用开关防止重复触发
+      await tester.tap(sw);
+      await tester.pump();
+      expect(calls, [true]);
+      expect(tester.widget<Switch>(sw).onChanged, isNull);
+      pending.complete(true);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(sw).value, isTrue);
+      expect(tester.widget<Switch>(sw).onChanged, isNotNull);
+
+      // Mac 侧外部状态变化时面板开关实时同步
+      shielded.value = false;
+      await tester.pump();
+      expect(tester.widget<Switch>(sw).value, isFalse);
+
+      // 切换失败时展示错误并保持原状态
+      failNext = true;
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+      expect(calls, [true, true]);
+      expect(tester.widget<Switch>(sw).value, isFalse);
+      expect(find.textContaining('shield unavailable'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

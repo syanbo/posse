@@ -14,6 +14,7 @@ import '../protocol/pairing.dart';
 import '../protocol/rpc.dart';
 import '../ui/loading.dart';
 import '../ui/theme.dart';
+import '../ui/widgets.dart' show ConfirmTone, showPosseConfirm;
 import 'chrome.dart';
 import 'display_picker.dart';
 import 'displays.dart';
@@ -219,6 +220,10 @@ class _DeskPageState extends State<DeskPage>
   // 电脑认手选帧率（ready 里带 fps）：画面面板里才有帧率一行
   bool _fpsChoice = false;
   bool _resolutionChoice = false;
+  // 电脑支持远程开关屏幕保护（ready 里带 shield）：设置面板里才展示屏幕保护开关
+  bool _shieldSupported = false;
+  bool _shieldBusy = false;
+  final _shieldState = ValueNotifier<bool>(false);
   final _resolution = DeskResolutionChoice();
   final _unlockGate = DeskUnlockGate();
   // 等待结束时重画胶囊，按钮从「正在解锁」变回来
@@ -351,6 +356,7 @@ class _DeskPageState extends State<DeskPage>
     if (_watchClosed case final closed?) unawaited(_closeWatch(closed));
     _closeTsBridge();
     _inputLine.dispose();
+    _shieldState.dispose();
     _keyboard.removeListener(_keyboardChanged);
     _input.removeListener(_onTyped);
     _keyboard.dispose();
@@ -995,6 +1001,8 @@ class _DeskPageState extends State<DeskPage>
       widget.model,
       observeOnly: _observeOnly,
       onObserveOnlyChanged: _setObserveOnly,
+      shielded: _shieldState,
+      onShieldChanged: _shieldSupported ? _setShield : null,
       onHideChrome: _hideChrome,
       forgetPasswords: () async {
         _pendingSave = null;
@@ -1008,6 +1016,72 @@ class _DeskPageState extends State<DeskPage>
       if (help == true) _hintOpen = true;
     });
     if (help != true) _focusStageIfIdle();
+  }
+
+  Future<bool> _setShield(bool on) async {
+    final rpc = _rpcNow;
+    if (rpc == null || !_up || !_shieldSupported) {
+      throw const PhoneError(PhoneError.notConnected);
+    }
+    if (_shieldBusy) return _shieldState.value;
+    final gen = _gen;
+    if (mounted) {
+      setState(() => _shieldBusy = true);
+    } else {
+      _shieldBusy = true;
+    }
+    try {
+      final result = await rpc.call('desk.shield', {'on': on});
+      final actual = result['shielded'] == true;
+      if (mounted && gen == _gen) {
+        _shieldState.value = actual;
+        setState(() {});
+      }
+      return actual;
+    } finally {
+      if (mounted) {
+        setState(() => _shieldBusy = false);
+      } else {
+        _shieldBusy = false;
+      }
+    }
+  }
+
+  /// 右上角胶囊快捷开关屏幕保护：未开启时一键立即开启，已开启时先二次确认防止误触暴露实体屏。
+  Future<void> _onPillShieldTap() async {
+    if (_shieldBusy || !_up || !_shieldSupported) return;
+    final gen = _gen;
+    final turningOff = _shieldState.value;
+    if (turningOff) {
+      _releaseHardwareKeys();
+      _keyboard.unfocus();
+      final l = context.l10n;
+      final confirmed = await showPosseConfirm(
+        context,
+        title: l.deskShieldOffConfirmTitle,
+        body: l.deskShieldOffConfirmBody,
+        confirm: l.deskShieldOffConfirmAction,
+        tone: ConfirmTone.warning,
+      );
+      if (!mounted) return;
+      _focusStageIfIdle();
+      if (!confirmed ||
+          gen != _gen ||
+          !_up ||
+          !_shieldSupported ||
+          !_shieldState.value) {
+        return;
+      }
+    }
+    try {
+      final actual = await _setShield(!turningOff);
+      if (!mounted || gen != _gen) return;
+      final l = context.l10n;
+      _note(actual ? l.deskShieldEnabledNote : l.deskShieldDisabledNote);
+    } on Object catch (error) {
+      if (!mounted || gen != _gen) return;
+      _note(friendlyError(error, context.l10n));
+    }
   }
 
   void _dismissHint() {
@@ -1197,6 +1271,8 @@ class _DeskPageState extends State<DeskPage>
         _endNote = null;
         _noAccess = false;
         _macLocked = false;
+        _shieldSupported = false;
+        _shieldState.value = false;
         _indirect = false;
         _up = false;
         _texture = null;
@@ -1229,6 +1305,8 @@ class _DeskPageState extends State<DeskPage>
       _endNote = null;
       _noAccess = false;
       _macLocked = false;
+      _shieldSupported = false;
+      _shieldState.value = false;
       _indirect = false;
       _up = false;
       _texture = null;
@@ -1318,6 +1396,12 @@ class _DeskPageState extends State<DeskPage>
             _unlockTick?.cancel();
             setState(() => _macLocked = false);
             unawaited(_savePending());
+          case 'shielded':
+            _shieldState.value = true;
+            setState(() {});
+          case 'unshielded':
+            _shieldState.value = false;
+            setState(() {});
           case 'password_typed':
             final pending = _pendingSave;
             if (pending != null) {
@@ -1474,6 +1558,8 @@ class _DeskPageState extends State<DeskPage>
     _passwordEvent = frame['password'] == true;
     _fpsChoice = frame['fps'] == true;
     _resolutionChoice = frame['resolution'] == true;
+    final shieldSupported = frame['shield'] == true;
+    final shielded = frame['shielded'] == true;
     _relayToken = null;
     if (_relay != null && relayTokenB64 is String) {
       try {
@@ -1496,9 +1582,17 @@ class _DeskPageState extends State<DeskPage>
         _relay == null &&
         tsLocalPort == null) {
       await _dropDesk(unsubscribe: true);
-      if (mounted && gen == _gen) setState(() => _indirect = true);
+      if (mounted && gen == _gen) {
+        setState(() {
+          _shieldSupported = false;
+          _shieldState.value = false;
+          _indirect = true;
+        });
+      }
       return;
     }
+    _shieldSupported = shieldSupported;
+    _shieldState.value = shielded;
     _keys = keys;
     _readyPort = port;
     try {
@@ -1566,6 +1660,8 @@ class _DeskPageState extends State<DeskPage>
       setState(() {
         _up = false;
         _texture = null;
+        _shieldSupported = false;
+        _shieldState.value = false;
         _fail = 'disconnected';
       });
       return;
@@ -1592,6 +1688,8 @@ class _DeskPageState extends State<DeskPage>
       _texture = null;
       _fail = null;
       _macLocked = false;
+      _shieldSupported = false;
+      _shieldState.value = false;
       _endNote = reason;
       if (reason == 'stopped') _stopped = true;
     });
@@ -1618,6 +1716,8 @@ class _DeskPageState extends State<DeskPage>
     setState(() {
       _fail = code;
       _endNote = null;
+      _shieldSupported = false;
+      _shieldState.value = false;
       _up = false;
       _texture = null;
     });
@@ -2768,7 +2868,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   Widget _statusPill() => ListenableBuilder(
-    listenable: widget.model,
+    listenable: Listenable.merge([widget.model, _shieldState]),
     builder: (context, _) => ValueListenableBuilder<DeskStats>(
       valueListenable: _statsTick,
       builder: (context, stats, _) => DeskStatusPill(
@@ -2781,6 +2881,12 @@ class _DeskPageState extends State<DeskPage>
         still: stats.still,
         path: stats.path,
         peerRoute: _tsPeerRoute,
+        shielded: _shieldState.value,
+        shieldSupported: _up && _shieldSupported,
+        shieldBusy: _shieldBusy,
+        onShieldTap: _up && _shieldSupported
+            ? () => unawaited(_onPillShieldTap())
+            : null,
         onTap: _toggleDebug,
       ),
     ),
@@ -3393,6 +3499,12 @@ class _DeskPageState extends State<DeskPage>
                     deskPathLabel(l, stats.path, peerRoute: _tsPeerRoute),
                   ),
                 ),
+                if (_shieldSupported || _shieldState.value)
+                  Text(
+                    _shieldState.value
+                        ? l.deskDebugShieldOn
+                        : l.deskDebugShieldOff,
+                  ),
                 ValueListenableBuilder<(int, int)>(
                   valueListenable: _inputLine,
                   builder: (context, line, _) =>

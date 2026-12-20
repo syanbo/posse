@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
@@ -13,6 +14,8 @@ Future<bool?> showDeskSettings(
   required Future<void> Function() forgetPasswords,
   bool observeOnly = false,
   ValueChanged<bool>? onObserveOnlyChanged,
+  ValueListenable<bool>? shielded,
+  Future<bool> Function(bool on)? onShieldChanged,
   VoidCallback? onHideChrome,
 }) => showModalBottomSheet<bool>(
   context: context,
@@ -24,6 +27,8 @@ Future<bool?> showDeskSettings(
     forgetPasswords: forgetPasswords,
     observeOnly: observeOnly,
     onObserveOnlyChanged: onObserveOnlyChanged,
+    shielded: shielded,
+    onShieldChanged: onShieldChanged,
     onHideChrome: onHideChrome,
   ),
 );
@@ -34,6 +39,8 @@ class _DeskSettings extends StatefulWidget {
     required this.forgetPasswords,
     required this.observeOnly,
     required this.onObserveOnlyChanged,
+    required this.shielded,
+    required this.onShieldChanged,
     required this.onHideChrome,
   });
 
@@ -41,6 +48,8 @@ class _DeskSettings extends StatefulWidget {
   final Future<void> Function() forgetPasswords;
   final bool observeOnly;
   final ValueChanged<bool>? onObserveOnlyChanged;
+  final ValueListenable<bool>? shielded;
+  final Future<bool> Function(bool on)? onShieldChanged;
   final VoidCallback? onHideChrome;
 
   @override
@@ -52,6 +61,9 @@ class _DeskSettingsState extends State<_DeskSettings> {
   int _count = 0;
   bool _forgetting = false;
   late bool _observeOnly = widget.observeOnly;
+  late bool _shieldFallback = widget.shielded?.value ?? false;
+  bool _togglingShield = false;
+  Object? _shieldError;
   Object? _error;
 
   @override
@@ -63,6 +75,23 @@ class _DeskSettingsState extends State<_DeskSettings> {
   Future<void> _load() async {
     final count = await _passwords.count();
     if (mounted) setState(() => _count = count);
+  }
+
+  Future<void> _toggleShield(bool next) async {
+    final handler = widget.onShieldChanged;
+    if (handler == null || _togglingShield) return;
+    setState(() {
+      _togglingShield = true;
+      _shieldError = null;
+    });
+    try {
+      final actual = await handler(next);
+      if (mounted) setState(() => _shieldFallback = actual);
+    } catch (error) {
+      if (mounted) setState(() => _shieldError = error);
+    } finally {
+      if (mounted) setState(() => _togglingShield = false);
+    }
   }
 
   Future<void> _forget() async {
@@ -203,6 +232,58 @@ class _DeskSettingsState extends State<_DeskSettings> {
                               widget.onObserveOnlyChanged!(value);
                             },
                           ),
+                        ),
+                      if (widget.onShieldChanged != null)
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (widget.shielded case final listenable?)
+                              ValueListenableBuilder<bool>(
+                                valueListenable: listenable,
+                                builder: (context, value, _) => RowTile(
+                                  chevron: false,
+                                  title: Text(l.deskShieldTitle),
+                                  subtitle: Text(l.deskShieldNote),
+                                  trailing: Switch.adaptive(
+                                    key: const Key('desk-shield-switch'),
+                                    value: value,
+                                    onChanged: _togglingShield
+                                        ? null
+                                        : _toggleShield,
+                                  ),
+                                ),
+                              )
+                            else
+                              RowTile(
+                                chevron: false,
+                                title: Text(l.deskShieldTitle),
+                                subtitle: Text(l.deskShieldNote),
+                                trailing: Switch.adaptive(
+                                  key: const Key('desk-shield-switch'),
+                                  value: _shieldFallback,
+                                  onChanged: _togglingShield
+                                      ? null
+                                      : _toggleShield,
+                                ),
+                              ),
+                            if (_shieldError case final error?)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  14,
+                                  0,
+                                  14,
+                                  14,
+                                ),
+                                child: Text(
+                                  friendlyError(error, l),
+                                  style: TextStyle(
+                                    fontSize: Fs.small,
+                                    color: c.danger,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       if (widget.onHideChrome != null)
                         RowTile(

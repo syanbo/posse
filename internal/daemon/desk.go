@@ -81,7 +81,8 @@ type deskState struct {
 	takenOver    bool   // 已被新观看端以 Force 抢占接管
 	cancel       context.CancelFunc
 	doneCh       chan struct{} // 当前代次清理协程退出时关闭
-	control      io.Writer     // 正在观看时的加锁控制管道，用于热更新排除窗口
+	notify       func(mobile.DeskEvent)
+	control      io.Writer // 正在观看时的加锁控制管道，用于热更新排除窗口
 	statsFn      func() desk.CastStats
 	congestion   desk.CongestionSnapshot // 实时远程桌面链路拥塞状态，供后台大文件上传协同退让
 	pacerOnce    sync.Once
@@ -98,8 +99,12 @@ type deskState struct {
 	sessionExclude     []uint32
 	excludeSeq         uint64
 	excludeAppliedSeq  uint64        // 最近一次已写入 control 管道（或空闲落盘）的 excludeSeq
+	excludeAckSeq      uint64        // 本机 GUI 已消费并回执的最新 deskLocalEvent.Seq，供拒绝切换时立即唤醒
 	excludeNotify      chan struct{} // 每次非空 excludeWindows 落管道后关闭重建，唤醒等待预垫遮罩的锁屏解锁
+	shieldNotify       chan struct{} // 每次 excludeWindows 落管道或 ackSeq 推进后关闭重建，唤醒远程开关等待
 	excludeWriteMu     sync.Mutex    // 串行按序向 control 下发最新排除列表，防并发倒序
+	shieldNotifyMu     sync.Mutex    // 串行向观看端推送 shielded/unshielded，杜绝并发倒序状态
+	notifiedShielded   bool          // 当前观看会话最近一次已推送给观看端的保护态
 	subs               map[*deskSubscriber]struct{}
 	outgoingWatchPeers map[string]int // 本机主动向外发起的桌面观看目标（instanceID 或 fingerprint），仅用于 desk.watch.open 防环（NH-4）
 	// 最近一次知道的缺失授权：screen（屏幕录制）、accessibility（辅助功能）。只有看过一次才知道。
@@ -187,6 +192,7 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 		d.desk.gen++
 		d.desk.cancel = nil
 		d.desk.doneCh = nil
+		d.desk.notify = nil
 		d.desk.control = nil
 		d.desk.statsFn = nil
 		d.desk.watch = nil
@@ -220,6 +226,7 @@ func (d *Daemon) deskStartEx(ctx context.Context, req deskStartRequest, notify f
 			d.desk.locked = false
 			d.desk.cancel = nil
 			d.desk.doneCh = nil
+			d.desk.notify = nil
 			d.desk.control = nil
 			d.desk.statsFn = nil
 			d.desk.watch = nil
@@ -349,6 +356,9 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 	d.desk.mu.Lock()
 	d.desk.cancel = cancel
 	d.desk.doneCh = doneCh
+	d.desk.notify = notify
+	initShielded := len(d.desk.excludeWindows) > 0
+	d.desk.notifiedShielded = initShielded
 	d.desk.locked = initLocked
 	d.desk.seq++
 	viewer := d.desk.viewer
@@ -490,7 +500,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		var endedWatch *deskWatchActive
 		if isCurrent {
 			endedWatch = d.desk.watch
-			d.desk.viewer, d.desk.locked, d.desk.cancel, d.desk.doneCh, d.desk.control, d.desk.statsFn, d.desk.watch, d.desk.sessionExclude, d.desk.stopped = "", false, nil, nil, nil, nil, nil, nil, false
+			d.desk.viewer, d.desk.locked, d.desk.cancel, d.desk.doneCh, d.desk.notify, d.desk.control, d.desk.statsFn, d.desk.watch, d.desk.sessionExclude, d.desk.stopped = "", false, nil, nil, nil, nil, nil, nil, nil, false
 			d.desk.congestion = desk.CongestionSnapshot{}
 			for id, ch := range d.desk.dropWaiters {
 				close(ch)
@@ -515,6 +525,7 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		notify(mobile.DeskEvent{Type: "end", Reason: reason})
 	}()
 	base := mobile.DeskReady{Port: port, Codec: codec, TSHost: tsHost, TSPort: conn.TSPort(), Relay: relay, RelayToken: relayToken,
+		Shielded: initShielded,
 		Display: func(id uint32) error {
 			return desk.WriteControl(control, desk.Control{Kind: desk.CtrlDisplay, Display: id})
 		},
@@ -573,6 +584,11 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 				return nil, mobile.DeskError("timeout", "the capture helper did not list windows")
 			}
 		},
+	}
+	if Edition != "headless" {
+		base.Shield = func(shieldCtx context.Context, on bool) (bool, error) {
+			return d.deskSetShield(shieldCtx, runCtx, on)
+		}
 	}
 	if relay != "" {
 		base.Punch = func(ctx context.Context, phone string) (string, error) {
@@ -807,10 +823,22 @@ func (d *Daemon) deskExcludeWindows() []uint32 {
 
 // deskUpdateExcludeWindows 更新需排除的窗口 ID；若正在看桌面，串行按最新版本（含会话私有排除窗）向控制管道热更新。
 func (d *Daemon) deskUpdateExcludeWindows(ids []uint32) {
+	d.deskUpdateExcludeWindowsAck(ids, 0)
+}
+
+func (d *Daemon) deskUpdateExcludeWindowsAck(ids []uint32, ackSeq uint64) {
 	norm := desk.NormalizeWindowIDs(ids)
 	d.desk.mu.Lock()
+	if ackSeq > d.desk.excludeAckSeq {
+		d.desk.excludeAckSeq = ackSeq
+	}
 	if slices.Equal(d.desk.excludeWindows, norm) && d.desk.excludeAppliedSeq == d.desk.excludeSeq {
+		if d.desk.shieldNotify != nil {
+			close(d.desk.shieldNotify)
+			d.desk.shieldNotify = nil
+		}
 		d.desk.mu.Unlock()
+		d.deskPushShieldState()
 		return
 	}
 	d.desk.excludeWindows = norm
@@ -818,7 +846,6 @@ func (d *Daemon) deskUpdateExcludeWindows(ids []uint32) {
 	d.desk.mu.Unlock()
 
 	d.desk.excludeWriteMu.Lock()
-	defer d.desk.excludeWriteMu.Unlock()
 	d.desk.mu.Lock()
 	ctrl := d.desk.control
 	latest := slices.Clone(d.desk.excludeWindows)
@@ -830,17 +857,108 @@ func (d *Daemon) deskUpdateExcludeWindows(ids []uint32) {
 	if ctrl != nil {
 		_ = desk.WriteControl(ctrl, desk.Control{Kind: desk.CtrlExcludeWindows, Windows: latest})
 	}
-	// 等 CtrlExcludeWindows 真正写进控制管道后再推进 excludeAppliedSeq 并唤醒解锁等待，
-	// 确保并发 deskOnInputEvents 不会在分段加锁窗口里抢先写入 CtrlInput。
+	// 等 CtrlExcludeWindows 真正写进控制管道后再推进 excludeAppliedSeq 并唤醒等待方，
+	// 确保并发 deskOnInputEvents / deskSetShield 不会抢跑未落管道的状态。
 	d.desk.mu.Lock()
 	if d.desk.excludeAppliedSeq < latestSeq {
 		d.desk.excludeAppliedSeq = latestSeq
 	}
-	if len(d.desk.excludeWindows) > 0 && d.desk.excludeAppliedSeq == d.desk.excludeSeq && d.desk.excludeNotify != nil {
-		close(d.desk.excludeNotify)
-		d.desk.excludeNotify = nil
+	if d.desk.excludeAppliedSeq == d.desk.excludeSeq {
+		if len(d.desk.excludeWindows) > 0 && d.desk.excludeNotify != nil {
+			close(d.desk.excludeNotify)
+			d.desk.excludeNotify = nil
+		}
+		if d.desk.shieldNotify != nil {
+			close(d.desk.shieldNotify)
+			d.desk.shieldNotify = nil
+		}
 	}
 	d.desk.mu.Unlock()
+	d.desk.excludeWriteMu.Unlock()
+
+	d.deskPushShieldState()
+}
+
+// deskPushShieldState 串行向当前观看会话推送最新的保护态，避免并发更新导致 shielded/unshielded 乱序到达手机。
+func (d *Daemon) deskPushShieldState() {
+	d.desk.shieldNotifyMu.Lock()
+	defer d.desk.shieldNotifyMu.Unlock()
+	for {
+		d.desk.mu.Lock()
+		notifyFn := d.desk.notify
+		applied := d.desk.excludeAppliedSeq == d.desk.excludeSeq
+		now := len(d.desk.excludeWindows) > 0
+		if notifyFn == nil || !applied || d.desk.notifiedShielded == now {
+			d.desk.mu.Unlock()
+			return
+		}
+		d.desk.notifiedShielded = now
+		d.desk.mu.Unlock()
+
+		state := "unshielded"
+		if now {
+			state = "shielded"
+		}
+		notifyFn(mobile.DeskEvent{Type: "state", State: state})
+	}
+}
+
+// deskSetShield 请求本机桌面窗口开启或关闭实体屏隐私黑屏保护，并等待遮罩窗口列表落管道确认。
+func (d *Daemon) deskSetShield(ctx, runCtx context.Context, on bool) (bool, error) {
+	d.desk.mu.Lock()
+	if len(d.desk.subs) == 0 {
+		d.desk.mu.Unlock()
+		return false, mobile.DeskError("unavailable", "desktop window is not running")
+	}
+	cur := len(d.desk.excludeWindows) > 0
+	if cur == on && d.desk.excludeAppliedSeq == d.desk.excludeSeq {
+		d.desk.mu.Unlock()
+		return cur, nil
+	}
+	if d.desk.shieldNotify == nil {
+		d.desk.shieldNotify = make(chan struct{})
+	}
+	waitCh := d.desk.shieldNotify
+	d.desk.seq++
+	viewer := ""
+	if d.desk.cancel != nil {
+		viewer = d.desk.viewer
+	}
+	locked := d.desk.locked
+	seq := d.desk.seq
+	d.desk.mu.Unlock()
+
+	ev := "shield_off"
+	if on {
+		ev = "shield_on"
+	}
+	d.deskBroadcast(deskLocalEvent{Event: ev, Viewer: viewer, Locked: locked, Seq: seq})
+
+	for {
+		select {
+		case <-waitCh:
+			d.desk.mu.Lock()
+			applied := d.desk.excludeAppliedSeq == d.desk.excludeSeq
+			now := len(d.desk.excludeWindows) > 0
+			if applied && now == on {
+				d.desk.mu.Unlock()
+				return now, nil
+			}
+			if applied && d.desk.excludeAckSeq >= seq {
+				d.desk.mu.Unlock()
+				return now, mobile.DeskError("unavailable", "desktop privacy shield cannot be changed right now")
+			}
+			if d.desk.shieldNotify == nil {
+				d.desk.shieldNotify = make(chan struct{})
+			}
+			waitCh = d.desk.shieldNotify
+			d.desk.mu.Unlock()
+		case <-ctx.Done():
+			return len(d.deskExcludeWindows()) > 0, ctx.Err()
+		case <-runCtx.Done():
+			return false, mobile.DeskError("unavailable", "not watching the desktop")
+		}
+	}
 }
 
 // allowLocalAdmin 要求调用必须来自本机 Unix Socket 非终端进程（无有效 PeerPID 一律 Fail-Closed 拒绝），
@@ -880,6 +998,7 @@ func (d *Daemon) deskSetExcludeWindows(ctx context.Context, raw json.RawMessage)
 	}
 	var p struct {
 		Windows []uint32 `json:"windows"`
+		AckSeq  uint64   `json:"ackSeq"`
 	}
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
@@ -888,7 +1007,7 @@ func (d *Daemon) deskSetExcludeWindows(ctx context.Context, raw json.RawMessage)
 	if len(norm) > desk.MaxExcludeWindows {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "too many excluded windows (max %d)", desk.MaxExcludeWindows)
 	}
-	d.deskUpdateExcludeWindows(norm)
+	d.deskUpdateExcludeWindowsAck(norm, p.AckSeq)
 	return map[string]bool{"ok": true}, nil
 }
 

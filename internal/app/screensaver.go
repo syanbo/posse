@@ -82,6 +82,7 @@ type shieldWindow interface {
 	SetBounds(mygo.Rectangle)
 	ShowInactive()
 	SetIgnoreMouseEvents(bool)
+	SetContentProtection(bool)
 	NativeWindowID() uint32
 	Close()
 }
@@ -143,6 +144,7 @@ type screenSaverState struct {
 	excludeWins             []uint32
 	excludeVer              uint64
 	excludeAcked            uint64
+	excludeDeskSeq          uint64
 	excludeSending          bool
 
 	// 点阵时钟按秒缓存，并记录上一秒亮度快照用于秒变化时的平滑过渡。
@@ -616,6 +618,28 @@ func (a *app) onDeskLocalEvent(ev deskLocalEvent) {
 		}
 	case "unlock_attempt":
 		owner.onDeskUnlockAttempt(ev.Viewer, ev.Locked)
+	case "shield_on":
+		if ev.Viewer != "" {
+			owner.syncScreenSaverDeskViewer(ev.Viewer)
+		}
+		if !owner.ssIsDarwin() || owner.ssHasModal() || s.systemLocked || s.deskLocked || ev.Locked || s.systemSuspended {
+			owner.forceSyncScreenSaverExcludedWindowsAck(ev.Seq)
+			return
+		}
+		if !s.active {
+			owner.startScreenSaver()
+		}
+		owner.forceSyncScreenSaverExcludedWindowsAck(ev.Seq)
+	case "shield_off":
+		if s.systemLocked || s.deskLocked || ev.Locked {
+			owner.forceSyncScreenSaverExcludedWindowsAck(ev.Seq)
+			return
+		}
+		if s.active && s.passthrough {
+			// 保留 remoteUnlockSession，避免远程会话中途关闭黑屏保护后破坏“断开自动锁回系统锁屏”策略。
+			owner.stopScreenSaverInternal(true)
+		}
+		owner.forceSyncScreenSaverExcludedWindowsAck(ev.Seq)
 	case "password_typed":
 		// 密码已按回车：绝不新建遮罩也不倒置 s.deskLocked，仅在仍在预垫等待期时将超时收紧为短确认窗口。
 		if s.active && s.remoteUnlockArmed {
@@ -840,7 +864,9 @@ func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 	s.passthrough = passthrough
 	s.localUnlocking = false
 	s.remoteUnlockArmed = remoteUnlock
-	s.remoteUnlockSession = remoteUnlock
+	if remoteUnlock {
+		s.remoteUnlockSession = true
+	}
 	if remoteUnlock {
 		s.remoteUnlockArmDeadline = owner.ssNow().Add(screenSaverRemoteUnlockArmTimeout)
 	} else {
@@ -892,6 +918,10 @@ func (a *app) startScreenSaverInternal(remoteUnlock bool) {
 
 // stopScreenSaver 幂等退出全屏隐私屏保，释放所有遮罩窗并恢复菜单、展示选项与空闲基准。
 func (a *app) stopScreenSaver() {
+	a.stopScreenSaverInternal(false)
+}
+
+func (a *app) stopScreenSaverInternal(keepRemoteUnlock bool) {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
 	if !s.active {
@@ -902,7 +932,9 @@ func (a *app) stopScreenSaver() {
 	s.localUnlocking = false
 	s.remoteUnlockArmed = false
 	s.remoteUnlockArmDeadline = time.Time{}
-	s.remoteUnlockSession = false
+	if !keepRemoteUnlock {
+		s.remoteUnlockSession = false
+	}
 	s.salt, s.hash = "", ""
 	s.input = ""
 	s.inputErr = ""
@@ -925,7 +957,7 @@ func (a *app) stopScreenSaver() {
 	owner.invalidateWin(owner.win)
 }
 
-func screenSaverWindowOptions(bounds mygo.Rectangle, level int) mygo.WindowOptions {
+func screenSaverWindowOptions(bounds mygo.Rectangle, level int, contentProtection bool) mygo.WindowOptions {
 	return mygo.WindowOptions{
 		Title:             appName(),
 		X:                 bounds.X,
@@ -941,6 +973,7 @@ func screenSaverWindowOptions(bounds mygo.Rectangle, level int) mygo.WindowOptio
 		DisableFullScreen: true,
 		DisableShadow:     true,
 		BackgroundColor:   "#000000",
+		ContentProtection: contentProtection,
 		ScreenShield:      true,
 		ScreenShieldLevel: level,
 	}
@@ -955,7 +988,7 @@ func (a *app) createShieldWindow(d screenSaverDisplay) shieldWindow {
 	if owner.screenSaver.newShieldFn != nil {
 		return owner.screenSaver.newShieldFn(d, onAct)
 	}
-	opts := screenSaverWindowOptions(d.Bounds, 0)
+	opts := screenSaverWindowOptions(d.Bounds, 0, owner.screenSaver.passthrough)
 	opts.Blank = true
 	opts.OnActivity = onAct
 	return mygo.NewWindow(opts)
@@ -971,6 +1004,7 @@ func (a *app) openScreenSaverWindows(displays []screenSaverDisplay) {
 		w := owner.createShieldWindow(d)
 		if w != nil {
 			w.SetIgnoreMouseEvents(s.passthrough)
+			w.SetContentProtection(s.passthrough)
 			w.ShowInactive()
 			s.shields[d.ID] = w
 		}
@@ -987,7 +1021,7 @@ func (a *app) openScreenSaverWindows(displays []screenSaverDisplay) {
 	}
 
 	// 全局唯一的紧凑 ui.View 浮窗承载时钟/提示/密码框，定位在指针所在屏居中。
-	opts := screenSaverWindowOptions(screenSaverPanelBounds(target.Bounds, s.clockDriftOffset()), 1)
+	opts := screenSaverWindowOptions(screenSaverPanelBounds(target.Bounds, s.clockDriftOffset()), 1, s.passthrough)
 	opts.Content = ui.View(owner.buildScreenSaverPanel)
 	panel := mygo.NewWindow(opts)
 	panel.OnClose(func(e *mygo.CloseEvent) {
@@ -1104,6 +1138,7 @@ func (a *app) onScreenSaverDisplaysChanged() {
 		}
 		if w := owner.createShieldWindow(d); w != nil {
 			w.SetIgnoreMouseEvents(s.passthrough && !s.localUnlocking)
+			w.SetContentProtection(s.passthrough)
 			w.ShowInactive()
 			s.shields[d.ID] = w
 		}
@@ -1259,20 +1294,22 @@ func (a *app) syncScreenSaverDeskViewer(viewer string) {
 		return
 	}
 	s.deskViewer = viewer
-	if !s.active {
-		return
-	}
 	want := viewer != ""
 	if !want {
-		if s.remoteUnlockArmed {
+		if s.active && s.remoteUnlockArmed {
 			owner.stopScreenSaver()
 			return
 		}
-		if s.remoteUnlockSession && owner.screenSaverRelockOnDisconnect() {
-			// 先保留黑屏遮罩并立即请求锁回 macOS：成功时等待 onSystemLockScreen(true) 零闪现收起遮罩，
+		relock := s.remoteUnlockSession
+		s.remoteUnlockSession = false
+		if relock && owner.screenSaverRelockOnDisconnect() {
+			// 先保留黑屏遮罩（若开启）并立即请求锁回 macOS：成功时等待 onSystemLockScreen(true) 零闪现收起遮罩，
 			// 失败时继续落入下方非穿透拦截态（Fail-Closed），避免暴露真实桌面。
 			_ = owner.ssLockSystemScreen()
 		}
+	}
+	if !s.active {
+		return
 	}
 	if s.passthrough == want {
 		return
@@ -1291,6 +1328,7 @@ func (a *app) onScreenSaverDaemonLost() {
 	s.deskSeq = 0
 	s.deskViewer = ""
 	s.deskLocked = false
+	s.remoteUnlockSession = false
 	if !s.active {
 		return
 	}
@@ -1318,10 +1356,28 @@ func (a *app) applyScreenSaverShieldMouse() {
 	}
 }
 
+func (a *app) applyScreenSaverContentProtection() {
+	owner := a.windowOwner()
+	s := &owner.screenSaver
+	// 远程穿透态下将遮罩与时钟浮窗设为 NSWindowSharingNone：
+	// 实体显示器保持纯黑防窥，同时飞书/微信/系统等截屏工具可直接穿透黑屏截取真实桌面；
+	// 退出穿透态退回本机锁屏时恢复默认，保持本地隐私 Fail-Closed。
+	protect := s.passthrough
+	for _, w := range s.shields {
+		if w != nil {
+			w.SetContentProtection(protect)
+		}
+	}
+	if s.panel != nil {
+		s.panel.SetContentProtection(protect)
+	}
+}
+
 func (a *app) applyScreenSaverPassthrough() {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
 	owner.applyScreenSaverShieldMouse()
+	owner.applyScreenSaverContentProtection()
 	if s.passthrough {
 		s.wakeUntil = time.Time{}
 		s.input = ""
@@ -1413,14 +1469,18 @@ func (a *app) collectScreenSaverWindowIDs() []uint32 {
 
 // syncScreenSaverExcludedWindows 把当前屏保窗口 ID 串行按序同步给本机常驻进程，确认后才去重，避免异步倒序或丢失。
 func (a *app) syncScreenSaverExcludedWindows() {
-	a.pushScreenSaverExcludedWindows(false)
+	a.pushScreenSaverExcludedWindowsAck(false, 0)
 }
 
 func (a *app) forceSyncScreenSaverExcludedWindows() {
-	a.pushScreenSaverExcludedWindows(true)
+	a.pushScreenSaverExcludedWindowsAck(true, 0)
 }
 
-func (a *app) pushScreenSaverExcludedWindows(force bool) {
+func (a *app) forceSyncScreenSaverExcludedWindowsAck(ackSeq uint64) {
+	a.pushScreenSaverExcludedWindowsAck(true, ackSeq)
+}
+
+func (a *app) pushScreenSaverExcludedWindowsAck(force bool, ackSeq uint64) {
 	owner := a.windowOwner()
 	s := &owner.screenSaver
 	ids := owner.collectScreenSaverWindowIDs()
@@ -1429,7 +1489,10 @@ func (a *app) pushScreenSaverExcludedWindows(force bool) {
 	if changed {
 		s.excludeWins = slices.Clone(ids)
 	}
-	if changed || force || s.excludeAcked != s.excludeVer {
+	if ackSeq > s.excludeDeskSeq {
+		s.excludeDeskSeq = ackSeq
+	}
+	if changed || force || ackSeq > 0 || s.excludeAcked != s.excludeVer {
 		s.excludeVer++
 	} else {
 		s.excludeMu.Unlock()
@@ -1469,12 +1532,14 @@ func (a *app) drainScreenSaverExcludedWindows() {
 		}
 		ver := s.excludeVer
 		snap := slices.Clone(s.excludeWins)
+		ackSeq := s.excludeDeskSeq
 		s.excludeMu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), screenSaverLocalProbeTimeout)
 		err := owner.c.Call(ctx, "desk.excludeWindows", struct {
 			Windows []uint32 `json:"windows"`
-		}{Windows: snap}, nil)
+			AckSeq  uint64   `json:"ackSeq,omitempty"`
+		}{Windows: snap, AckSeq: ackSeq}, nil)
 		cancel()
 
 		s.excludeMu.Lock()

@@ -12,9 +12,11 @@ import 'package:posse_mobile/desk/gestures.dart';
 import 'package:posse_mobile/desk/hint.dart';
 import 'package:posse_mobile/desk/key_bar.dart';
 import 'package:posse_mobile/desk/mods.dart';
+import 'package:posse_mobile/desk/keys.dart';
 import 'package:posse_mobile/desk/plugin.dart';
 import 'package:posse_mobile/desk/toolbar.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
+import 'package:posse_mobile/protocol/e2ee.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 
@@ -212,14 +214,21 @@ void main() {
   testWidgets('connection status shows compact fps and expands only on alert', (
     tester,
   ) async {
+    var taps = 0;
+    var shieldTaps = 0;
     Future<void> pump(
       int? latency, {
       bool unresponsive = false,
       bool reconnecting = false,
+      bool detailsOpen = false,
       double fps = 59.6,
       bool video = true,
       bool still = false,
       String? path = 'lan',
+      bool shielded = false,
+      bool shieldSupported = false,
+      bool shieldBusy = false,
+      bool bindShieldTap = false,
     }) => tester.pumpWidget(
       MaterialApp(
         theme: posseTheme(Brightness.dark),
@@ -228,12 +237,16 @@ void main() {
             latency: latency == null ? null : Duration(milliseconds: latency),
             unresponsive: unresponsive,
             reconnecting: reconnecting,
-            detailsOpen: false,
+            detailsOpen: detailsOpen,
             fps: fps,
             video: video,
             still: still,
             path: path,
-            onTap: () {},
+            shielded: shielded,
+            shieldSupported: shieldSupported,
+            shieldBusy: shieldBusy,
+            onShieldTap: bindShieldTap ? () => shieldTaps++ : null,
+            onTap: () => taps++,
           ),
         ),
       ),
@@ -242,13 +255,97 @@ void main() {
     await pump(299);
     expect(tester.getSize(status).height, deskControlExtent);
     expect(find.text('299ms'), findsOneWidget);
-    expect(find.text('60fps'), findsOneWidget);
     expect(find.text(zh.deskPathLan), findsNothing);
-    expect(find.text(zh.deskPathRelay), findsNothing);
-    await pump(48, fps: 30, path: 'relay');
+    expect(find.text('60fps'), findsOneWidget);
+    expect(find.byKey(const Key('desk-status-shield')), findsNothing);
+    // 轻点延迟位原位切换直连/中转，不触发外层详情面板，3 秒后自动回切
+    await tester.tap(find.byKey(const Key('desk-status-route')));
+    await tester.pumpAndSettle();
+    expect(taps, 0);
+    expect(find.text('299ms'), findsNothing);
+    expect(find.text(zh.deskPathLan), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('299ms'), findsOneWidget);
+    expect(find.text(zh.deskPathLan), findsNothing);
+
+    // 支持屏幕保护但未开启时：胶囊尾部仅显示精简图标，轻点触发快捷开关且不误开详情
+    await pump(
+      48,
+      fps: 30,
+      path: 'relay',
+      shieldSupported: true,
+      bindShieldTap: true,
+    );
+    expect(find.byKey(const Key('desk-status-shield')), findsOneWidget);
+    expect(find.text(zh.deskShieldBadge), findsNothing);
+    await tester.tap(find.byKey(const Key('desk-status-shield')));
+    await tester.pump();
+    expect(shieldTaps, 1);
+    expect(taps, 0);
+
+    // 切换进行中（shieldBusy）：连点被吞掉，既不重复触发也不误开连接详情
+    await pump(
+      48,
+      fps: 30,
+      path: 'relay',
+      shieldSupported: true,
+      shieldBusy: true,
+      bindShieldTap: true,
+    );
+    await tester.tap(find.byKey(const Key('desk-status-shield')));
+    await tester.pump();
+    expect(shieldTaps, 1);
+    expect(taps, 0);
+
+    // 中转线路默认藏在延迟位点击态里；保护开启时尾部槽位展示图标 + 保护文字，点它触发快捷关闭
+    await pump(
+      48,
+      fps: 30,
+      path: 'relay',
+      shielded: true,
+      shieldSupported: true,
+      bindShieldTap: true,
+    );
     expect(find.text('48ms'), findsOneWidget);
+    expect(find.text(zh.deskPathRelay), findsNothing);
     expect(find.text('30fps'), findsOneWidget);
+    expect(find.byKey(const Key('desk-status-shield')), findsOneWidget);
+    expect(find.text(zh.deskShieldBadge), findsOneWidget);
+    await tester.tap(find.byKey(const Key('desk-status-shield')));
+    await tester.pump();
+    expect(shieldTaps, 2);
+    expect(taps, 0);
+    await tester.tap(find.byKey(const Key('desk-status-route')));
+    await tester.pumpAndSettle();
+    expect(taps, 0);
     expect(find.text(zh.deskPathRelay), findsOneWidget);
+    await tester.tap(find.byKey(const Key('desk-status-route')));
+    await tester.pumpAndSettle();
+    expect(find.text('48ms'), findsOneWidget);
+    // 点中间帧率仍正常打开连接详情
+    await tester.tap(find.text('30fps'));
+    await tester.pump();
+    expect(taps, 1);
+
+    // 详情已展开时，点延迟位与保护位都直接收起详情面板，不触发内层快捷操作
+    await pump(
+      48,
+      fps: 30,
+      path: 'relay',
+      detailsOpen: true,
+      shielded: true,
+      shieldSupported: true,
+      bindShieldTap: true,
+    );
+    expect(find.byKey(const Key('desk-status-route')), findsNothing);
+    await tester.tap(find.text('48ms'));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('desk-status-shield')));
+    await tester.pump();
+    expect(taps, 3);
+    expect(shieldTaps, 2);
+
     await pump(299, fps: 0, still: true);
     expect(tester.getSize(status).height, deskControlExtent);
     expect(find.text(zh.deskFpsStill), findsOneWidget);
@@ -258,10 +355,12 @@ void main() {
     await pump(300);
     expect(find.text('300ms'), findsOneWidget);
     expect(find.text('60fps'), findsOneWidget);
-    await pump(300, unresponsive: true);
+    await pump(300, unresponsive: true, shielded: true);
     expect(find.text(zh.chatLatencyUnresponsive), findsOneWidget);
-    await pump(null, reconnecting: true);
+    expect(find.byKey(const Key('desk-status-shield')), findsNothing);
+    await pump(null, reconnecting: true, shielded: true);
     expect(find.text(zh.deskReconnecting), findsOneWidget);
+    expect(find.byKey(const Key('desk-status-shield')), findsNothing);
   });
 
   testWidgets('the toolbar starts collapsed and collapses after key controls', (
@@ -1139,6 +1238,8 @@ void main() {
               fps: 0,
               video: true,
               still: true,
+              path: 'relay',
+              shielded: true,
               onTap: () {},
             ),
           ),
@@ -1474,6 +1575,80 @@ void main() {
       await _flushStreamCleanup(tester);
     },
   );
+
+  testWidgets(
+    'status pill toggles privacy screen directly on and confirms before turning off',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _surface(tester, const Size(800, 400), FakeViewPadding.zero);
+      _mockDeskChannels(tester);
+      final rpc = _DeskRpc();
+      final receiver = _DeskReceiver();
+      final model = _DeskModel(
+        rpc,
+        latencyOverride: const Duration(milliseconds: 12),
+      );
+      addTearDown(model.dispose);
+      addTearDown(receiver.frames.close);
+      addTearDown(rpc.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      rpc.frames.add({
+        'type': 'ready',
+        'port': 50000,
+        'codec': 'hevc',
+        'nonceB64': base64.encode(Uint8List(16)),
+        'shield': true,
+        'shielded': false,
+      });
+      await _flushStreamCleanup(tester);
+      receiver.frames.add(
+        const DeskStats(video: true, width: 1600, height: 900, path: 'lan'),
+      );
+      await tester.pumpAndSettle();
+
+      // 未开启时胶囊尾部显示快捷图标（无「保护」文字），轻点直接开启且不弹确认窗
+      final shieldBtn = find.byKey(const Key('desk-status-shield'));
+      expect(shieldBtn, findsOneWidget);
+      expect(find.text(zh.deskShieldBadge), findsNothing);
+      await tester.tap(shieldBtn);
+      await tester.pumpAndSettle();
+      expect(rpc.shieldCalls, [true]);
+      expect(find.text(zh.deskShieldBadge), findsOneWidget);
+      expect(find.text(zh.deskShieldEnabledNote), findsOneWidget);
+      expect(find.byType(BottomSheet), findsNothing);
+
+      // 已开启时轻点先弹二次确认；点取消保持保护开启，不发关闭 RPC
+      await tester.tap(shieldBtn);
+      await tester.pumpAndSettle();
+      expect(find.text(zh.deskShieldOffConfirmTitle), findsOneWidget);
+      expect(find.text(zh.deskShieldOffConfirmBody), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(rpc.shieldCalls, [true]);
+      expect(find.text(zh.deskShieldBadge), findsOneWidget);
+
+      // 再次点击并确认「关闭保护」后才发出关闭 RPC 并移除徽章
+      await tester.tap(shieldBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(zh.deskShieldOffConfirmAction));
+      await tester.pumpAndSettle();
+      expect(rpc.shieldCalls, [true, false]);
+      expect(find.text(zh.deskShieldBadge), findsNothing);
+      expect(find.text(zh.deskShieldDisabledNote), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flushStreamCleanup(tester);
+    },
+  );
 }
 
 Future<void> _flushStreamCleanup(WidgetTester tester) async {
@@ -1520,6 +1695,20 @@ class _DeskReceiver extends DeskReceiver {
   var inputs = 0;
 
   @override
+  Future<int> start({
+    String? host,
+    int? port,
+    String? tsHost,
+    int? tsPort,
+    String? relay,
+    Uint8List? relayToken,
+    required Uint8List keyToPhone,
+    required Uint8List keyToMac,
+    DeskCodec codec = DeskCodec.hevc,
+    bool nack = false,
+  }) async => 1;
+
+  @override
   Stream<DeskStats> stats() => frames.stream;
 
   @override
@@ -1534,7 +1723,16 @@ class _DeskReceiver extends DeskReceiver {
 class _DeskRpc implements PhoneRpc {
   final frames = StreamController<Map<String, Object?>>.broadcast();
   final calls = <String>[];
+  final shieldCalls = <bool>[];
   var sendEndOnUnsubscribe = true;
+
+  @override
+  final E2eeSession session = E2eeSession(
+    id: Uint8List(16),
+    sendKey: Uint8List(32),
+    recvKey: Uint8List(32),
+    transcriptHash: Uint8List(32),
+  );
 
   @override
   Future<RpcStream> subscribe(
@@ -1552,6 +1750,11 @@ class _DeskRpc implements PhoneRpc {
     Duration? timeout,
   }) async {
     calls.add(method);
+    if (method == 'desk.shield') {
+      final on = params['on'] == true;
+      shieldCalls.add(on);
+      return {'shielded': on};
+    }
     if (method == 'desk.unsubscribe' && sendEndOnUnsubscribe) {
       frames.add({'type': 'end', 'reason': 'unsubscribed'});
     }

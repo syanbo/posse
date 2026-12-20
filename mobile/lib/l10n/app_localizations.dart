@@ -926,6 +926,18 @@ abstract class AppLocalizations {
   /// **'Bitrate {bitrate} ({bytes})  peak {peak}'**
   String deskDebugRate(String bitrate, String bytes, String peak);
 
+  /// Remote Desktop › debug panel: Mac privacy screen is off.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy screen: Off'**
+  String get deskDebugShieldOff;
+
+  /// Remote Desktop › debug panel: Mac privacy screen is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy screen: On'**
+  String get deskDebugShieldOn;
+
   /// Remote Desktop › debug panel: UDP video stream round-trip latency in milliseconds.
   ///
   /// In en, this message translates to:
@@ -1549,6 +1561,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'On the Mac, turn on Posse in System Settings › Privacy & Security › Screen & System Audio Recording, then retry.'**
   String get deskScreenPermissionHint;
+
+  /// Remote Desktop › top-right status pill: compact badge shown while the Mac privacy screen is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Shield'**
+  String get deskShieldBadge;
+
+  /// Remote Desktop: short toast after turning off the Mac privacy screen from the status pill.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy screen off'**
+  String get deskShieldDisabledNote;
+
+  /// Remote Desktop: short toast after turning on the Mac privacy screen from the status pill.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy screen on'**
+  String get deskShieldEnabledNote;
+
+  /// Remote Desktop › settings sheet: explanation for the Mac privacy screen switch.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the Mac display blacked out while viewing and controlling from this device.'**
+  String get deskShieldNote;
+
+  /// Remote Desktop › turn off privacy screen confirmation sheet: primary action button.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn Off'**
+  String get deskShieldOffConfirmAction;
+
+  /// Remote Desktop › turn off privacy screen confirmation sheet: warning explanation.
+  ///
+  /// In en, this message translates to:
+  /// **'The Mac’s physical display will immediately show your desktop again.'**
+  String get deskShieldOffConfirmBody;
+
+  /// Remote Desktop › turn off privacy screen confirmation sheet: title.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off Privacy Screen?'**
+  String get deskShieldOffConfirmTitle;
+
+  /// Remote Desktop › settings sheet: toggle label for the Mac privacy screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy Screen'**
+  String get deskShieldTitle;
 
   /// Remote Desktop: floating bar button tooltip that shows the shortcut key bar.
   ///

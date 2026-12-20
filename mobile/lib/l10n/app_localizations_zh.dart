@@ -508,6 +508,12 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get deskDebugShieldOff => '屏幕保护：未开启';
+
+  @override
+  String get deskDebugShieldOn => '屏幕保护：已开启';
+
+  @override
   String deskDebugStreamLatency(int ms) {
     return '画面延迟 $ms ms';
   }
@@ -847,6 +853,30 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get deskScreenPermissionHint =>
       'Mac 上打开「系统设置 › 隐私与安全性 › 录屏与系统录音」里的 Posse，再重试';
+
+  @override
+  String get deskShieldBadge => '保护';
+
+  @override
+  String get deskShieldDisabledNote => '已关闭屏幕保护';
+
+  @override
+  String get deskShieldEnabledNote => '已开启屏幕保护';
+
+  @override
+  String get deskShieldNote => '电脑实体屏保持黑屏防窥，手机正常查看和操作';
+
+  @override
+  String get deskShieldOffConfirmAction => '关闭保护';
+
+  @override
+  String get deskShieldOffConfirmBody => '关闭后，电脑实体屏幕会立刻恢复显示当前桌面内容。';
+
+  @override
+  String get deskShieldOffConfirmTitle => '关闭屏幕保护？';
+
+  @override
+  String get deskShieldTitle => '屏幕保护';
 
   @override
   String get deskShortcuts => '快捷键';

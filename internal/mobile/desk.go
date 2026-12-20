@@ -49,6 +49,9 @@ type DeskReady struct {
 	// FPS 换手选的帧率上限（desk.fps），0 是回到自动；不重开采集，立即生效
 	FPS        func(fps uint32) error              `json:"-"`
 	Resolution func(context.Context, uint32) error `json:"-"`
+	// Shielded 表示订阅开始时电脑实体屏已处于隐私黑屏遮罩中；Shield 支持从手机远程开关该遮罩（desk.shield）。
+	Shielded bool                                             `json:"-"`
+	Shield   func(ctx context.Context, on bool) (bool, error) `json:"-"`
 }
 
 // DeskEvent 是订阅期间推给手机的事件。Type 是 state 或 end；State、Reason 是固定的词，见 docs/features/mobile.md。
@@ -122,9 +125,13 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 		var nmu sync.Mutex
 		var held []DeskEvent
 		readySent := false
+		endedSent := false
 		notify := func(e DeskEvent) {
 			nmu.Lock()
 			defer nmu.Unlock()
+			if endedSent {
+				return
+			}
 			if !readySent && e.Type != "end" {
 				held = append(held, e)
 				return
@@ -133,6 +140,7 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 				c.stream(id, e)
 			}
 			if e.Type == "end" {
+				endedSent = true
 				close(ended)
 			}
 		}
@@ -151,6 +159,10 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 			// 认 subscribe 的 fps 和 desk.fps（手选帧率）：手机看到才显示入口
 			"fps":        true,
 			"resolution": true,
+			"shielded":   ready.Shielded,
+		}
+		if ready.Shield != nil {
+			frame["shield"] = true
 		}
 		if ready.TSHost != "" && ready.TSPort > 0 {
 			frame["tsHost"] = ready.TSHost
@@ -369,6 +381,53 @@ func (c *conn) deskResolutionRPC(id string, raw json.RawMessage) error {
 			c.fail(id, "timeout", "desktop resolution change timed out")
 		default:
 			c.replyOrFail(id, map[string]any{"resolution": resolution}, err)
+		}
+	}()
+	return nil
+}
+
+var deskShieldTimeout = 3 * time.Second
+
+// deskShieldRPC 是 desk.shield：正在看桌面时从手机开关电脑实体屏隐私黑屏保护。
+func (c *conn) deskShieldRPC(id string, raw json.RawMessage) error {
+	var p *struct {
+		On *bool `json:"on"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p == nil || p.On == nil {
+		return c.fail(id, "bad_params", "on is required")
+	}
+	want := *p.On
+	c.smu.Lock()
+	if c.desk == nil || c.deskCtx.Err() != nil {
+		c.smu.Unlock()
+		return c.fail(id, "unavailable", "not watching the desktop")
+	}
+	if c.desk.Shield == nil {
+		c.smu.Unlock()
+		return c.fail(id, "unavailable", "desktop privacy shield is unavailable")
+	}
+	if c.deskShieldBusy {
+		c.smu.Unlock()
+		return c.fail(id, "busy", "desktop privacy shield change is already in progress")
+	}
+	set, gen := c.desk.Shield, c.deskGen
+	ctx, cancel := context.WithTimeout(c.deskCtx, deskShieldTimeout)
+	c.deskShieldBusy = true
+	c.smu.Unlock()
+	go func() {
+		defer cancel()
+		shielded, err := set(ctx, want)
+		c.smu.Lock()
+		stale := c.deskGen != gen || c.streamGen["desk"] != gen
+		c.deskShieldBusy = false
+		c.smu.Unlock()
+		switch {
+		case stale || ctx.Err() == context.Canceled:
+			c.fail(id, "unavailable", "not watching the desktop")
+		case ctx.Err() == context.DeadlineExceeded:
+			c.fail(id, "timeout", "desktop privacy shield change timed out")
+		default:
+			c.replyOrFail(id, map[string]any{"shielded": shielded}, err)
 		}
 	}()
 	return nil

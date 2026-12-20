@@ -236,3 +236,77 @@ func TestDeskResolutionParam(t *testing.T) {
 		}
 	}
 }
+
+func TestDeskShieldRPC(t *testing.T) {
+	h := &fakeHost{terms: map[string]*term.Terminal{}}
+	shielded := true
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	var blockOnce bool
+	h.desk = func(ctx context.Context, req DeskRequest, notify func(DeskEvent)) (DeskReady, error) {
+		return DeskReady{
+			Port:     4321,
+			Codec:    "hevc",
+			Shielded: shielded,
+			Shield: func(ctx context.Context, on bool) (bool, error) {
+				if blockOnce {
+					blockOnce = false
+					close(inFlight)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return shielded, ctx.Err()
+					}
+				}
+				shielded = on
+				return shielded, nil
+			},
+		}, nil
+	}
+	_, p := newHostPhone(t, h)
+	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
+		"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.desk.v1"},
+	})))
+
+	// 未订阅看桌面时不能切屏幕保护
+	if m := p.next(p.call("desk.shield", map[string]any{"on": true})); m["ok"] != false {
+		t.Fatalf("desk.shield without watching: %v", m)
+	}
+
+	subID := p.call("desk.subscribe", map[string]any{"width": 1280, "height": 720, "codecs": []string{"hevc"}})
+	ready := result(t, p.next(subID))
+	if ready["shield"] != true || ready["shielded"] != true {
+		t.Fatalf("ready shield fields = (%v, %v), want (true, true)", ready["shield"], ready["shielded"])
+	}
+
+	// 参数非法应拒绝
+	for _, bad := range []any{map[string]any{}, map[string]any{"on": "true"}, []int{1}} {
+		if m := p.next(p.call("desk.shield", bad)); m["ok"] != false {
+			t.Fatalf("accepted malformed desk.shield params %v: %v", bad, m)
+		}
+	}
+
+	// 正常关/开切换
+	if r := result(t, p.next(p.call("desk.shield", map[string]any{"on": false}))); r["shielded"] != false {
+		t.Fatalf("desk.shield off = %v", r)
+	}
+	if r := result(t, p.next(p.call("desk.shield", map[string]any{"on": true}))); r["shielded"] != true {
+		t.Fatalf("desk.shield on = %v", r)
+	}
+
+	// 并发切换应返回 busy，不阻塞首个请求
+	blockOnce = true
+	firstID := p.call("desk.shield", map[string]any{"on": false})
+	<-inFlight
+	second := p.next(p.call("desk.shield", map[string]any{"on": true}))
+	if second["ok"] != false {
+		t.Fatalf("concurrent desk.shield should fail with busy: %v", second)
+	}
+	if e, _ := second["error"].(map[string]any); e["code"] != "busy" {
+		t.Fatalf("concurrent desk.shield error = %v, want busy", e)
+	}
+	close(release)
+	if r := result(t, p.next(firstID)); r["shielded"] != false {
+		t.Fatalf("first desk.shield after release = %v", r)
+	}
+}

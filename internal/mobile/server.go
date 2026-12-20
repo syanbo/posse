@@ -642,6 +642,7 @@ type conn struct {
 	deskGen            uint64
 	deskCtx            context.Context
 	deskResolutionBusy bool // 一条连接最多一个等待清晰度更新的协程
+	deskShieldBusy     bool // 一条连接最多一个等待隐私黑屏切换的协程
 
 	nextBlob atomic.Uint32 // 大块字段的编号（bulk.go）
 	lastRead atomic.Int64  // 最近一次收到手机的帧（UnixNano），判断写卡住时连接还活没活着

@@ -102,21 +102,25 @@ String deskPathLabel(
   };
 }
 
-/// 看桌面状态胶囊用的精简链路名：直连（局域网、打洞直连、Tailscale 直连）省字不写，仅中转或非直连时显示。
-String? deskNonDirectPathLabel(
+/// 看桌面状态胶囊延迟位点击切换用的精简链路名：直连、中转（Tailscale 尚未探出直连/中继时回退 Tailscale），
+/// 与会话页的 shortRouteLabel 保持一致，两字短文案与毫秒读数宽度接近。
+String? deskShortPathLabel(
   AppLocalizations l,
   String? path, {
   TailscalePeerRoute? peerRoute,
 }) {
-  if (path == 'relay') return l.deskPathRelay;
   if (path == 'tailscale') {
-    if (peerRoute?.isDerp == true) return l.deskPathTailscaleDerp;
+    if (peerRoute?.isDerp == true) return l.deskPathRelay;
     if (peerRoute?.isDirect == true || peerRoute?.isPeerRelay == true) {
-      return null;
+      return l.deskPathLan;
     }
     return l.deskPathTailscale;
   }
-  return null;
+  return switch (path) {
+    'lan' || 'punched' => l.deskPathLan,
+    'relay' => l.deskPathRelay,
+    _ => null,
+  };
 }
 
 /// 还没收到视频、还没满 1 秒的读数（fps 为负）时不写 0；画面没动、没有新帧时写「静止」，免得看成卡住了。

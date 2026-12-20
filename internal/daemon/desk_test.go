@@ -593,3 +593,172 @@ func TestDeskSubscribeAndRemoteUnlockOrder(t *testing.T) {
 	delete(d.desk.subs, sub2)
 	d.desk.mu.Unlock()
 }
+
+// 手机看桌面期间，Mac 开关屏幕保护（excludeWindows 非空/清空）应实时推送 shielded/unshielded，
+// 且手机通过 DeskReady.Shield 远程切换时会广播 shield_on/shield_off 并等待本机 GUI 确认。
+func TestDeskShieldStateAndToggle(t *testing.T) {
+	d := &Daemon{}
+	localCtx := rpc.WithPeerPID(context.Background(), os.Getpid())
+
+	withDeskSpawn(t, func(args []string) (deskProc, error) {
+		return newFakeDeskProc(t, []desk.Frame{configFrame()}, true), nil
+	})
+
+	events := make(chan mobile.DeskEvent, 8)
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	defer watchCancel()
+	ready, err := d.deskStart(watchCtx, deskRequest(), func(ev mobile.DeskEvent) {
+		events <- ev
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready.Shield == nil || ready.Shielded {
+		t.Fatalf("ready shield = (fn=%v, shielded=%v), want (non-nil, false)", ready.Shield != nil, ready.Shielded)
+	}
+
+	// 无本机桌面端订阅时，远程切换应快速返回 unavailable
+	if _, err := ready.Shield(context.Background(), true); err == nil {
+		t.Fatal("expected unavailable error when no local GUI subscriber")
+	}
+
+	// 接入本机桌面端订阅者，响应 shield_on / shield_off 并回报 excludeWindows
+	srvConn, cliConn := net.Pipe()
+	defer srvConn.Close()
+	defer cliConn.Close()
+	subCtx, subCancel := context.WithCancel(localCtx)
+	defer subCancel()
+	go func() {
+		_ = d.deskSubscribe(subCtx, nil, srvConn, bufio.NewReader(srvConn))
+	}()
+	r := bufio.NewReader(cliConn)
+	if _, err := r.ReadBytes('\n'); err != nil {
+		t.Fatalf("read ack: %v", err)
+	}
+	if _, err := r.ReadBytes('\n'); err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+
+	rejectNext := false
+	var rejectMu sync.Mutex
+	gotEvents := make(chan string, 4)
+	go func() {
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var ev deskLocalEvent
+			if json.Unmarshal(line, &ev) != nil {
+				continue
+			}
+			switch ev.Event {
+			case "shield_on":
+				gotEvents <- ev.Event
+				rejectMu.Lock()
+				reject := rejectNext
+				rejectNext = false
+				rejectMu.Unlock()
+				if reject {
+					raw, _ := json.Marshal(map[string]any{"windows": []uint32{}, "ackSeq": ev.Seq})
+					_, _ = d.deskSetExcludeWindows(localCtx, raw)
+				} else {
+					raw, _ := json.Marshal(map[string]any{"windows": []uint32{901}, "ackSeq": ev.Seq})
+					_, _ = d.deskSetExcludeWindows(localCtx, raw)
+				}
+			case "shield_off":
+				gotEvents <- ev.Event
+				raw, _ := json.Marshal(map[string]any{"windows": []uint32{}, "ackSeq": ev.Seq})
+				_, _ = d.deskSetExcludeWindows(localCtx, raw)
+			}
+		}
+	}()
+
+	waitState := func(want string) {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-events:
+				if ev.Type == "state" && ev.State == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for desk state %q", want)
+			}
+		}
+	}
+
+	// 开启保护
+	on, err := ready.Shield(context.Background(), true)
+	if err != nil || !on {
+		t.Fatalf("Shield(true) = (%v, %v), want (true, nil)", on, err)
+	}
+	if ev := <-gotEvents; ev != "shield_on" {
+		t.Fatalf("local event = %q, want shield_on", ev)
+	}
+	waitState("shielded")
+
+	// 已开启再次开启：幂等直接返回 true，不重复下发事件
+	on, err = ready.Shield(context.Background(), true)
+	if err != nil || !on {
+		t.Fatalf("idempotent Shield(true) = (%v, %v), want (true, nil)", on, err)
+	}
+
+	// 关闭保护
+	on, err = ready.Shield(context.Background(), false)
+	if err != nil || on {
+		t.Fatalf("Shield(false) = (%v, %v), want (false, nil)", on, err)
+	}
+	if ev := <-gotEvents; ev != "shield_off" {
+		t.Fatalf("local event = %q, want shield_off", ev)
+	}
+	waitState("unshielded")
+
+	// GUI 因锁屏/弹窗拒绝切换并回报 ackSeq：应立刻返回 unavailable，不卡满 3 秒超时
+	rejectMu.Lock()
+	rejectNext = true
+	rejectMu.Unlock()
+	start := time.Now()
+	on, err = ready.Shield(context.Background(), true)
+	if err == nil || on {
+		t.Fatalf("rejected Shield(true) = (%v, %v), want (false, error)", on, err)
+	}
+	if ev := <-gotEvents; ev != "shield_on" {
+		t.Fatalf("local event = %q, want shield_on", ev)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("rejected Shield(true) took too long: %v", elapsed)
+	}
+
+	// 并发切换 excludeWindows：最终推送给观看端的保护态必须收敛到实际状态
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(v int) {
+			defer wg.Done()
+			if v%2 == 0 {
+				d.deskUpdateExcludeWindows([]uint32{901})
+			} else {
+				d.deskUpdateExcludeWindows(nil)
+			}
+		}(i)
+	}
+	wg.Wait()
+	d.deskUpdateExcludeWindows(nil)
+	lastState := ""
+	drain := true
+	for drain {
+		select {
+		case ev := <-events:
+			if ev.Type == "state" && (ev.State == "shielded" || ev.State == "unshielded") {
+				lastState = ev.State
+			}
+		default:
+			drain = false
+		}
+	}
+	if lastState != "" && lastState != "unshielded" {
+		t.Fatalf("final pushed shield state = %q, want unshielded", lastState)
+	}
+}

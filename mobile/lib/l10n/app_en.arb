@@ -712,6 +712,14 @@
       }
     }
   },
+  "deskDebugShieldOff": "Privacy screen: Off",
+  "@deskDebugShieldOff": {
+    "description": "Remote Desktop › debug panel: Mac privacy screen is off."
+  },
+  "deskDebugShieldOn": "Privacy screen: On",
+  "@deskDebugShieldOn": {
+    "description": "Remote Desktop › debug panel: Mac privacy screen is active."
+  },
   "deskDebugStreamLatency": "Stream latency {ms} ms",
   "@deskDebugStreamLatency": {
     "description": "Remote Desktop › debug panel: UDP video stream round-trip latency in milliseconds.",
@@ -1215,6 +1223,38 @@
   "deskScreenPermissionHint": "On the Mac, turn on Posse in System Settings › Privacy & Security › Screen & System Audio Recording, then retry.",
   "@deskScreenPermissionHint": {
     "description": "Remote Desktop: hint under the screen recording permission banner."
+  },
+  "deskShieldBadge": "Shield",
+  "@deskShieldBadge": {
+    "description": "Remote Desktop › top-right status pill: compact badge shown while the Mac privacy screen is active."
+  },
+  "deskShieldDisabledNote": "Privacy screen off",
+  "@deskShieldDisabledNote": {
+    "description": "Remote Desktop: short toast after turning off the Mac privacy screen from the status pill."
+  },
+  "deskShieldEnabledNote": "Privacy screen on",
+  "@deskShieldEnabledNote": {
+    "description": "Remote Desktop: short toast after turning on the Mac privacy screen from the status pill."
+  },
+  "deskShieldNote": "Keep the Mac display blacked out while viewing and controlling from this device.",
+  "@deskShieldNote": {
+    "description": "Remote Desktop › settings sheet: explanation for the Mac privacy screen switch."
+  },
+  "deskShieldOffConfirmAction": "Turn Off",
+  "@deskShieldOffConfirmAction": {
+    "description": "Remote Desktop › turn off privacy screen confirmation sheet: primary action button."
+  },
+  "deskShieldOffConfirmBody": "The Mac’s physical display will immediately show your desktop again.",
+  "@deskShieldOffConfirmBody": {
+    "description": "Remote Desktop › turn off privacy screen confirmation sheet: warning explanation."
+  },
+  "deskShieldOffConfirmTitle": "Turn off Privacy Screen?",
+  "@deskShieldOffConfirmTitle": {
+    "description": "Remote Desktop › turn off privacy screen confirmation sheet: title."
+  },
+  "deskShieldTitle": "Privacy Screen",
+  "@deskShieldTitle": {
+    "description": "Remote Desktop › settings sheet: toggle label for the Mac privacy screen."
   },
   "deskShortcuts": "Shortcuts",
   "@deskShortcuts": {

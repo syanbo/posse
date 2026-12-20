@@ -19,18 +19,20 @@ import (
 )
 
 type fakeShield struct {
-	id          int64
-	nativeID    uint32
-	bounds      mygo.Rectangle
-	shown       int
-	ignoreMouse bool
-	closed      bool
-	onActivity  func(bool)
+	id                int64
+	nativeID          uint32
+	bounds            mygo.Rectangle
+	shown             int
+	ignoreMouse       bool
+	contentProtection bool
+	closed            bool
+	onActivity        func(bool)
 }
 
 func (f *fakeShield) SetBounds(r mygo.Rectangle)  { f.bounds = r }
 func (f *fakeShield) ShowInactive()               { f.shown++ }
 func (f *fakeShield) SetIgnoreMouseEvents(v bool) { f.ignoreMouse = v }
+func (f *fakeShield) SetContentProtection(v bool) { f.contentProtection = v }
 func (f *fakeShield) NativeWindowID() uint32      { return f.nativeID }
 func (f *fakeShield) Close()                      { f.closed = true }
 
@@ -1294,5 +1296,146 @@ func TestScreenSaverPassthroughAuxWindowsAndMenu(t *testing.T) {
 	}
 	if len(menuBlocking) != menuBefore+1 || !menuBlocking[len(menuBlocking)-1] {
 		t.Fatalf("daemon loss should restore blocking menu, got %v", menuBlocking[menuBefore:])
+	}
+}
+
+// 远程穿透态下遮罩窗必须开启 ContentProtection（NSWindowSharingNone），让飞书/微信/系统截图穿透黑屏采到真实桌面；
+// 退回纯本机锁屏时自动关闭，保证本地防窥 Fail-Closed。
+func TestScreenSaverContentProtectionFollowsPassthrough(t *testing.T) {
+	now := time.Date(2026, 12, 20, 19, 30, 0, 0, time.Local)
+	a := newTestScreenSaverApp(t, &now)
+	a.mainUpdate = func(fn func()) { fn() }
+
+	displays := []screenSaverDisplay{
+		{ID: 1, Bounds: mygo.Rectangle{Width: 1440, Height: 900}, ScaleFactor: 2, Primary: true},
+	}
+	a.screenSaver.displaysFn = func() []screenSaverDisplay { return displays }
+	shields := map[int64]*fakeShield{}
+	a.screenSaver.newShieldFn = func(d screenSaverDisplay, onActivity func(bool)) shieldWindow {
+		f := &fakeShield{id: d.ID, nativeID: uint32(100 + d.ID), bounds: d.Bounds, onActivity: onActivity}
+		shields[d.ID] = f
+		return f
+	}
+
+	// 1. 纯本机锁屏启动：不设 ContentProtection
+	a.startScreenSaver()
+	if shields[1] == nil || shields[1].contentProtection {
+		t.Fatalf("local screensaver should keep contentProtection=false, got %+v", shields[1])
+	}
+
+	// 2. 手机远程连入进入穿透态：动态开启 ContentProtection，允许第三方截图工具穿透黑屏
+	a.syncScreenSaverDeskViewer("iPad Pro")
+	if !shields[1].contentProtection {
+		t.Fatalf("passthrough mode must enable contentProtection=true on shields")
+	}
+
+	// 3. 穿透态下新接外接显示器：新创建的遮罩窗也同步开启 ContentProtection
+	displays = append(displays, screenSaverDisplay{ID: 2, Bounds: mygo.Rectangle{X: 1440, Width: 2560, Height: 1440}, ScaleFactor: 2})
+	a.onScreenSaverDisplaysChanged()
+	if shields[2] == nil || !shields[2].contentProtection {
+		t.Fatalf("newly plugged display shield in passthrough must enable contentProtection=true, got %+v", shields[2])
+	}
+
+	// 4. 手机断开退出穿透态：全部遮罩恢复 contentProtection=false
+	a.syncScreenSaverDeskViewer("")
+	if shields[1].contentProtection || shields[2].contentProtection {
+		t.Fatalf("exiting passthrough must restore contentProtection=false on all shields")
+	}
+	a.stopScreenSaver()
+
+	// 5. 手机解锁系统锁屏自动预垫黑窗：创建窗口初始参数即开启 ContentProtection
+	a.onSystemLockScreen(true)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPad Pro", Locked: true, Seq: 1})
+	if shields[1] == nil || !shields[1].contentProtection {
+		t.Fatalf("remote-unlock pre-armed shield must start with contentProtection=true")
+	}
+	if opts := screenSaverWindowOptions(displays[0].Bounds, 0, true); !opts.ContentProtection {
+		t.Fatalf("screenSaverWindowOptions(..., true) must set ContentProtection=true")
+	}
+	if opts := screenSaverWindowOptions(displays[0].Bounds, 0, false); opts.ContentProtection {
+		t.Fatalf("screenSaverWindowOptions(..., false) must set ContentProtection=false")
+	}
+}
+
+// 手机远程桌面开关屏幕保护：收到 shield_on 时直接进入穿透保护态并开启 ContentProtection，收到 shield_off 时关闭遮罩。
+func TestScreenSaverRemoteShieldEvents(t *testing.T) {
+	now := time.Date(2026, 12, 20, 20, 0, 0, 0, time.Local)
+	a := newTestScreenSaverApp(t, &now)
+	a.mainUpdate = func(fn func()) { fn() }
+
+	displays := []screenSaverDisplay{
+		{ID: 1, Bounds: mygo.Rectangle{Width: 1440, Height: 900}, ScaleFactor: 2, Primary: true},
+	}
+	a.screenSaver.displaysFn = func() []screenSaverDisplay { return displays }
+	var shield *fakeShield
+	a.screenSaver.newShieldFn = func(d screenSaverDisplay, onActivity func(bool)) shieldWindow {
+		shield = &fakeShield{id: d.ID, nativeID: 501, bounds: d.Bounds, onActivity: onActivity}
+		return shield
+	}
+	var synced [][]uint32
+	a.screenSaver.syncExcludeFn = func(ids []uint32) error {
+		synced = append(synced, slices.Clone(ids))
+		return nil
+	}
+
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "iPhone", Seq: 1})
+	a.onDeskLocalEvent(deskLocalEvent{Event: "shield_on", Viewer: "iPhone", Seq: 2})
+	if !a.screenSaverActive() || !a.screenSaver.passthrough {
+		t.Fatalf("shield_on must start screensaver in passthrough mode, active=%v passthrough=%v", a.screenSaverActive(), a.screenSaver.passthrough)
+	}
+	if shield == nil || !shield.contentProtection || !shield.ignoreMouse {
+		t.Fatalf("shield_on shield = %+v, want contentProtection=true ignoreMouse=true", shield)
+	}
+	if len(synced) == 0 || !slices.Equal(synced[len(synced)-1], []uint32{501}) {
+		t.Fatalf("shield_on synced windows = %v, want [501]", synced)
+	}
+
+	a.onDeskLocalEvent(deskLocalEvent{Event: "shield_off", Viewer: "iPhone", Seq: 3})
+	if a.screenSaverActive() {
+		t.Fatalf("shield_off must stop active screensaver")
+	}
+	if len(synced[len(synced)-1]) != 0 {
+		t.Fatalf("shield_off must clear excluded windows, got %v", synced[len(synced)-1])
+	}
+
+	// 系统锁屏期间收到 shield_on 不得误开遮罩
+	a.onSystemLockScreen(true)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "shield_on", Viewer: "iPhone", Locked: true, Seq: 4})
+	if a.screenSaverActive() {
+		t.Fatalf("shield_on while system locked must not activate screensaver")
+	}
+	a.onSystemLockScreen(false)
+
+	// 本机已处于非穿透屏保时收到 shield_on：必须切入穿透态并开启 ContentProtection
+	a.syncScreenSaverDeskViewer("")
+	a.startScreenSaver()
+	if !a.screenSaverActive() || a.screenSaver.passthrough || shield.contentProtection {
+		t.Fatalf("expected local non-passthrough saver before shield_on")
+	}
+	a.onDeskLocalEvent(deskLocalEvent{Event: "shield_on", Viewer: "iPhone", Seq: 5})
+	if !a.screenSaver.passthrough || !shield.contentProtection || !shield.ignoreMouse {
+		t.Fatalf("shield_on over local saver must enter passthrough with contentProtection=true, got passthrough=%v shield=%+v", a.screenSaver.passthrough, shield)
+	}
+	a.onDeskLocalEvent(deskLocalEvent{Event: "shield_off", Viewer: "iPhone", Seq: 6})
+
+	// 远程密码解锁会话中途关闭屏幕保护后断开连接，仍必须按 RelockOnDisconnect 锁回系统锁屏
+	lockCalls := 0
+	a.screenSaver.lockSystemFn = func() bool {
+		lockCalls++
+		return true
+	}
+	a.state.ScreenSaverRelockOnDisconnect = true
+	a.syncScreenSaverDeskViewer("")
+	a.onSystemLockScreen(true)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlock_attempt", Viewer: "iPhone", Locked: true, Seq: 7})
+	a.onSystemLockScreen(false)
+	a.onDeskLocalEvent(deskLocalEvent{Event: "unlocked", Viewer: "iPhone", Locked: false, Seq: 8})
+	a.onDeskLocalEvent(deskLocalEvent{Event: "shield_off", Viewer: "iPhone", Seq: 9})
+	if a.screenSaverActive() {
+		t.Fatalf("expected shield_off to turn off shield mid-session")
+	}
+	a.onDeskLocalEvent(deskLocalEvent{Event: "viewer", Viewer: "", Seq: 10})
+	if lockCalls != 1 {
+		t.Fatalf("disconnect after mid-session shield_off must still relock system, lockCalls=%d", lockCalls)
 	}
 }

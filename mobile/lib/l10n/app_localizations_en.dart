@@ -524,6 +524,12 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get deskDebugShieldOff => 'Privacy screen: Off';
+
+  @override
+  String get deskDebugShieldOn => 'Privacy screen: On';
+
+  @override
   String deskDebugStreamLatency(int ms) {
     return 'Stream latency $ms ms';
   }
@@ -876,6 +882,32 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get deskScreenPermissionHint =>
       'On the Mac, turn on Posse in System Settings › Privacy & Security › Screen & System Audio Recording, then retry.';
+
+  @override
+  String get deskShieldBadge => 'Shield';
+
+  @override
+  String get deskShieldDisabledNote => 'Privacy screen off';
+
+  @override
+  String get deskShieldEnabledNote => 'Privacy screen on';
+
+  @override
+  String get deskShieldNote =>
+      'Keep the Mac display blacked out while viewing and controlling from this device.';
+
+  @override
+  String get deskShieldOffConfirmAction => 'Turn Off';
+
+  @override
+  String get deskShieldOffConfirmBody =>
+      'The Mac’s physical display will immediately show your desktop again.';
+
+  @override
+  String get deskShieldOffConfirmTitle => 'Turn off Privacy Screen?';
+
+  @override
+  String get deskShieldTitle => 'Privacy Screen';
 
   @override
   String get deskShortcuts => 'Shortcuts';

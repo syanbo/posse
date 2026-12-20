@@ -9,7 +9,7 @@ import '../chat/latency_label.dart';
 import '../l10n/l10n.dart';
 import '../ui/theme.dart';
 import 'chrome.dart'
-    show deskBarTrack, deskFpsLabel, deskFpsValue, deskNonDirectPathLabel;
+    show deskBarTrack, deskFpsLabel, deskFpsValue, deskShortPathLabel;
 import '../ui/reicon.dart';
 
 const deskControlExtent = 40.0;
@@ -481,7 +481,7 @@ class DeskBackButton extends StatelessWidget {
   }
 }
 
-class DeskStatusPill extends StatelessWidget {
+class DeskStatusPill extends StatefulWidget {
   const DeskStatusPill({
     super.key,
     required this.latency,
@@ -494,6 +494,10 @@ class DeskStatusPill extends StatelessWidget {
     this.still = false,
     this.path,
     this.peerRoute,
+    this.shielded = false,
+    this.shieldSupported = false,
+    this.shieldBusy = false,
+    this.onShieldTap,
   });
 
   final Duration? latency;
@@ -506,44 +510,200 @@ class DeskStatusPill extends StatelessWidget {
   final bool still;
   final String? path;
   final TailscalePeerRoute? peerRoute;
+  final bool shielded;
+  final bool shieldSupported;
+  final bool shieldBusy;
+  final VoidCallback? onShieldTap;
+
+  @override
+  State<DeskStatusPill> createState() => _DeskStatusPillState();
+}
+
+class _DeskStatusPillState extends State<DeskStatusPill> {
+  static const _routeRevertDelay = Duration(seconds: 3);
+  bool _showRoute = false;
+  Timer? _revertTimer;
+
+  @override
+  void didUpdateWidget(DeskStatusPill oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.reconnecting ||
+        widget.unresponsive ||
+        widget.detailsOpen ||
+        widget.latency == null ||
+        widget.path == null) {
+      _revertTimer?.cancel();
+      _revertTimer = null;
+      _showRoute = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _revertTimer?.cancel();
+    super.dispose();
+  }
+
+  void _toggleRoute() {
+    _revertTimer?.cancel();
+    _revertTimer = null;
+    if (_showRoute) {
+      setState(() => _showRoute = false);
+      return;
+    }
+    setState(() => _showRoute = true);
+    _revertTimer = Timer(_routeRevertDelay, () {
+      _revertTimer = null;
+      if (mounted && _showRoute) {
+        setState(() => _showRoute = false);
+      }
+    });
+  }
+
+  Widget _buildLatencyRow(
+    ReiconData icon,
+    Color color,
+    String text, {
+    bool tabular = false,
+  }) {
+    final baseStyle = statusLineStyle(color);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ReiconView(icon, size: Ic.small, color: color),
+        const SizedBox(width: 4),
+        Text(
+          text,
+          maxLines: 1,
+          softWrap: false,
+          style: tabular
+              ? baseStyle.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                )
+              : baseStyle,
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
     final l = context.l10n;
-    final unknown = latency == null && !unresponsive;
-    final alert = reconnecting
+    final latency = widget.latency;
+    final unknown = latency == null && !widget.unresponsive;
+    final alert = widget.reconnecting
         ? l.deskReconnecting
-        : unresponsive
+        : widget.unresponsive
         ? l.chatLatencyUnresponsive
         : null;
-    final icon = reconnecting
+    final icon = widget.reconnecting
         ? latencyIcon(null, unresponsive: true)
-        : latencyIcon(latency, unresponsive: unresponsive);
-    final color = reconnecting
+        : latencyIcon(latency, unresponsive: widget.unresponsive);
+    final color = widget.reconnecting
         ? c.honey
         : unknown
         ? c.faint
-        : latencyColor(c, latency, unresponsive: unresponsive);
-    final fpsText = deskFpsValue(l, fps, video: video, still: still);
-    final fpsSemantic = deskFpsLabel(l, fps, video: video, still: still);
-    final route = alert == null
-        ? deskNonDirectPathLabel(l, path, peerRoute: peerRoute)
+        : latencyColor(c, latency, unresponsive: widget.unresponsive);
+    final fpsText = deskFpsValue(
+      l,
+      widget.fps,
+      video: widget.video,
+      still: widget.still,
+    );
+    final fpsSemantic = deskFpsLabel(
+      l,
+      widget.fps,
+      video: widget.video,
+      still: widget.still,
+    );
+    final shortRoute = alert == null && latency != null
+        ? deskShortPathLabel(l, widget.path, peerRoute: widget.peerRoute)
         : null;
+    final canToggleRoute = shortRoute != null && !widget.detailsOpen;
+    final showingRoute = _showRoute && canToggleRoute;
+    final showShieldSlot =
+        alert == null && (widget.shielded || widget.shieldSupported);
+    final shieldInteractive =
+        showShieldSlot && widget.onShieldTap != null && !widget.detailsOpen;
     final maxW = MediaQuery.sizeOf(context).width * 0.65;
+
+    final Widget leadingSlot;
+    if (alert != null) {
+      leadingSlot = _buildLatencyRow(icon, color, alert);
+    } else if (latency == null) {
+      leadingSlot = ReiconView(icon, size: Ic.small, color: color);
+    } else if (!canToggleRoute) {
+      leadingSlot = _buildLatencyRow(
+        icon,
+        color,
+        '${latency.inMilliseconds}ms',
+        tabular: true,
+      );
+    } else {
+      final activeRow = showingRoute
+          ? KeyedSubtree(
+              key: const ValueKey('route'),
+              child: _buildLatencyRow(icon, color, shortRoute),
+            )
+          : KeyedSubtree(
+              key: const ValueKey('ms'),
+              child: _buildLatencyRow(
+                icon,
+                color,
+                '${latency.inMilliseconds}ms',
+                tabular: true,
+              ),
+            );
+      leadingSlot = GestureDetector(
+        key: const Key('desk-status-route'),
+        behavior: HitTestBehavior.opaque,
+        onTap: _toggleRoute,
+        child: Padding(
+          // 扩充垂直可点区域；按当前分支动态收缩宽度，避免 Tailscale 隐藏态在胶囊中间留下空白死区
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOut,
+            alignment: AlignmentDirectional.centerStart,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 140),
+              switchInCurve: Curves.easeOut,
+              switchOutCurve: Curves.easeOut,
+              child: activeRow,
+            ),
+          ),
+        ),
+      );
+    }
+
+    final semanticParts = <String>[
+      if (alert != null)
+        alert
+      else ...[
+        if (latency != null) l.chatLatencyLabel(latency.inMilliseconds),
+        ?shortRoute,
+        fpsSemantic,
+        if (widget.shielded) l.deskShieldBadge,
+      ],
+    ];
+
     return Tooltip(
       message: l.deskConnectionDetails,
+      excludeFromSemantics: true,
       child: Semantics(
         button: true,
-        expanded: detailsOpen,
-        value: fpsSemantic,
+        expanded: widget.detailsOpen,
+        label: l.deskConnectionDetails,
+        value: semanticParts.join(' · '),
+        excludeSemantics: true,
         child: Material(
-          color: detailsOpen ? c.tint : c.glass,
+          color: widget.detailsOpen ? c.tint : c.glass,
           borderRadius: BorderRadius.circular(Rd.pill),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             key: const Key('desk-status'),
-            onTap: onTap,
+            onTap: widget.onTap,
             child: ConstrainedBox(
               constraints: BoxConstraints(
                 minHeight: deskControlExtent,
@@ -559,25 +719,8 @@ class DeskStatusPill extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      ReiconView(icon, size: Ic.small, color: color),
-                      if (alert != null) ...[
-                        const SizedBox(width: 4),
-                        Text(
-                          alert,
-                          maxLines: 1,
-                          softWrap: false,
-                          style: statusLineStyle(color),
-                        ),
-                      ] else ...[
-                        if (latency != null) ...[
-                          const SizedBox(width: 4),
-                          Text(
-                            '${latency!.inMilliseconds}ms',
-                            maxLines: 1,
-                            softWrap: false,
-                            style: statusLineStyle(color),
-                          ),
-                        ],
+                      leadingSlot,
+                      if (alert == null) ...[
                         const SizedBox(width: 8),
                         Text(
                           fpsText,
@@ -585,13 +728,51 @@ class DeskStatusPill extends StatelessWidget {
                           softWrap: false,
                           style: statusLineStyle(c.muted),
                         ),
-                        if (route != null) ...[
-                          const SizedBox(width: 8),
-                          Text(
-                            route,
-                            maxLines: 1,
-                            softWrap: false,
-                            style: statusLineStyle(c.faint),
+                        if (showShieldSlot) ...[
+                          const SizedBox(width: 4),
+                          GestureDetector(
+                            key: const Key('desk-status-shield'),
+                            behavior: HitTestBehavior.opaque,
+                            // 切换进行中吞掉连点，避免透传到外层 InkWell 误开连接详情
+                            onTap: shieldInteractive
+                                ? (widget.shieldBusy
+                                      ? () {}
+                                      : widget.onShieldTap)
+                                : null,
+                            child: Padding(
+                              // 适当留出左侧缓冲与垂直热区，单手点保护图标不误触中间帧率/连接详情
+                              padding: const EdgeInsets.fromLTRB(4, 8, 2, 8),
+                              child: AnimatedOpacity(
+                                opacity: widget.shieldBusy ? 0.45 : 1,
+                                duration: const Duration(milliseconds: 140),
+                                child: AnimatedSize(
+                                  duration: const Duration(milliseconds: 140),
+                                  curve: Curves.easeOut,
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      ReiconView(
+                                        Reicons.eyeOff,
+                                        size: Ic.inline,
+                                        color: widget.shielded
+                                            ? c.accent
+                                            : c.faint,
+                                      ),
+                                      if (widget.shielded) ...[
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          l.deskShieldBadge,
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          style: statusLineStyle(c.accent),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                         ],
                       ],
