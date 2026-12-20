@@ -6,6 +6,7 @@ import '../l10n/l10n.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'displays.dart';
+import 'virtual_display.dart';
 import '../ui/reicon.dart';
 
 /// 选好的画面：整块屏或一个窗口，[id] 是屏的 ID 或窗口的 ID。
@@ -23,6 +24,17 @@ Future<DeskPick?> pickDeskView(
   Future<void> Function(int)? onResolution,
   int? fps,
   ValueChanged<int>? onFps,
+  List<int>? fpsChoices,
+  bool virtualSupported = false,
+  bool virtualActive = false,
+  DeskVirtualDensity virtualDensity = DeskVirtualDensity.standard,
+  bool virtualPrimary = false,
+  ({int width, int height})? virtualSize,
+  int virtualFps = 60,
+  Future<void> Function(bool enabled)? onToggleVirtual,
+  Future<void> Function(DeskVirtualDensity density)? onVirtualDensity,
+  Future<void> Function(bool primary)? onVirtualPrimary,
+  Future<void> Function()? onMoveActiveWindow,
 }) async {
   BuildContext? sheetContext;
   final openedAt = generation?.value;
@@ -83,7 +95,8 @@ Future<DeskPick?> pickDeskView(
             displays.list.isEmpty &&
             windows == null &&
             resolution == null &&
-            fps == null) {
+            fps == null &&
+            !virtualSupported) {
           return Padding(
             padding: EdgeInsets.only(bottom: bottom),
             child: fitAction,
@@ -92,9 +105,9 @@ Future<DeskPick?> pickDeskView(
         // 只看窗口时屏上不打勾，排布图照样标出窗口所在的那块
         final watching = displays.window;
         // 面板高度固定、内容在里面滚：窗口列表常在弹出动画途中才到，跟着内容长高面板会跳一下
-        final height = (MediaQuery.sizeOf(sheet).height * 0.6).clamp(
-          200.0,
-          460.0,
+        final height = (MediaQuery.sizeOf(sheet).height * 0.68).clamp(
+          220.0,
+          520.0,
         );
         return SizedBox(
           height: height,
@@ -104,10 +117,23 @@ Future<DeskPick?> pickDeskView(
             onResolution: onResolution,
             fps: fps,
             onFps: onFps,
+            fpsChoices: fpsChoices,
             child: SingleChildScrollView(
               padding: EdgeInsets.only(bottom: bottom),
               child: Column(
                   children: [
+                    if (virtualSupported && onToggleVirtual != null)
+                      _VirtualDisplaySection(
+                        active: virtualActive,
+                        density: virtualDensity,
+                        primary: virtualPrimary,
+                        size: virtualSize,
+                        fps: virtualFps,
+                        onToggle: onToggleVirtual,
+                        onDensity: onVirtualDensity,
+                        onPrimary: onVirtualPrimary,
+                        onMoveActiveWindow: onMoveActiveWindow,
+                      ),
                     if (displays.list.isNotEmpty)
                       Section(
                         title: sheet.l10n.deskEntireScreen,
@@ -233,6 +259,7 @@ class _StreamChoices extends StatefulWidget {
     this.onResolution,
     this.fps,
     this.onFps,
+    this.fpsChoices,
   });
 
   final Widget child;
@@ -241,6 +268,7 @@ class _StreamChoices extends StatefulWidget {
   final Future<void> Function(int)? onResolution;
   final int? fps;
   final ValueChanged<int>? onFps;
+  final List<int>? fpsChoices;
 
   @override
   State<_StreamChoices> createState() => _StreamChoicesState();
@@ -278,9 +306,10 @@ class _StreamChoicesState extends State<_StreamChoices> {
       0: context.l10n.deskQualityAuto,
       for (final v in deskResolutionChoices) v: '${v}p',
     };
+    final fpsOptions = widget.fpsChoices ?? deskFpsChoices;
     final fpsLabels = {
       0: context.l10n.deskFrameRateAuto,
-      for (final v in deskFpsChoices) v: '$v',
+      for (final v in fpsOptions) v: '$v',
     };
     final c = PosseColors.of(context);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
@@ -716,6 +745,295 @@ class DeskDisplayMap extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _VirtualDisplaySection extends StatefulWidget {
+  const _VirtualDisplaySection({
+    required this.active,
+    required this.density,
+    required this.primary,
+    required this.size,
+    required this.fps,
+    required this.onToggle,
+    this.onDensity,
+    this.onPrimary,
+    this.onMoveActiveWindow,
+  });
+
+  final bool active;
+  final DeskVirtualDensity density;
+  final bool primary;
+  final ({int width, int height})? size;
+  final int fps;
+  final Future<void> Function(bool enabled) onToggle;
+  final Future<void> Function(DeskVirtualDensity density)? onDensity;
+  final Future<void> Function(bool primary)? onPrimary;
+  final Future<void> Function()? onMoveActiveWindow;
+
+  @override
+  State<_VirtualDisplaySection> createState() => _VirtualDisplaySectionState();
+}
+
+class _VirtualDisplaySectionState extends State<_VirtualDisplaySection> {
+  late bool _active = widget.active;
+  late DeskVirtualDensity _density = widget.density;
+  late bool _primary = widget.primary;
+  var _busy = false;
+  var _moved = false;
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final sz = widget.size;
+    final subtitle = _active && sz != null
+        ? l.deskVirtualSpec(sz.width, sz.height, widget.fps)
+        : l.deskVirtualOffHint;
+    return Section(
+      title: l.deskVirtualSection,
+      inset: 16,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  ReiconView(
+                    Reicons.sparkle,
+                    size: Ic.medium,
+                    color: _active ? c.accent : c.muted,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l.deskVirtualToggle,
+                          style: TextStyle(
+                            fontSize: Fs.body,
+                            fontWeight: Fw.medium,
+                            color: c.text,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          style: TextStyle(
+                            fontSize: Fs.small,
+                            color: _active ? c.accent : c.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch.adaptive(
+                    key: const Key('desk-virtual-switch'),
+                    value: _active,
+                    onChanged: _busy
+                        ? null
+                        : (next) => _run(() async {
+                            setState(() => _active = next);
+                            try {
+                              await widget.onToggle(next);
+                            } on Object {
+                              if (mounted) setState(() => _active = !next);
+                            }
+                          }),
+                  ),
+                ],
+              ),
+              if (_active) ...[
+                const SizedBox(height: 10),
+                if (widget.onDensity != null) ...[
+                  Text(
+                    l.deskVirtualDensity,
+                    style: TextStyle(fontSize: Fs.small, color: c.muted),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final option in DeskVirtualDensity.values)
+                        _DensityChip(
+                          key: Key('desk-virtual-density-${option.id}'),
+                          label: switch (option) {
+                            DeskVirtualDensity.compact =>
+                              l.deskVirtualDensityCompact,
+                            DeskVirtualDensity.standard =>
+                              l.deskVirtualDensityStandard,
+                            DeskVirtualDensity.wide => l.deskVirtualDensityWide,
+                          },
+                          selected: _density == option,
+                          onTap: _busy
+                              ? null
+                              : () => _run(() async {
+                                  if (_density == option) return;
+                                  final prev = _density;
+                                  setState(() => _density = option);
+                                  try {
+                                    await widget.onDensity!(option);
+                                  } on Object {
+                                    if (mounted) {
+                                      setState(() => _density = prev);
+                                    }
+                                  }
+                                }),
+                        ),
+                    ],
+                  ),
+                ],
+                if (widget.onPrimary != null) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              l.deskVirtualPrimary,
+                              style: TextStyle(
+                                fontSize: Fs.body,
+                                color: c.text,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              l.deskVirtualPrimaryHint,
+                              style: TextStyle(
+                                fontSize: Fs.small,
+                                color: c.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch.adaptive(
+                        key: const Key('desk-virtual-primary-switch'),
+                        value: _primary,
+                        onChanged: _busy
+                            ? null
+                            : (next) => _run(() async {
+                                setState(() => _primary = next);
+                                try {
+                                  await widget.onPrimary!(next);
+                                } on Object {
+                                  if (mounted) setState(() => _primary = !next);
+                                }
+                              }),
+                      ),
+                    ],
+                  ),
+                ],
+                if (widget.onMoveActiveWindow != null) ...[
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Material(
+                      color: _moved ? c.soft(c.sage) : c.fill,
+                      borderRadius: BorderRadius.circular(Rd.button),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const Key('desk-virtual-move-window'),
+                        onTap: _busy
+                            ? null
+                            : () => _run(() async {
+                                try {
+                                  await widget.onMoveActiveWindow!();
+                                  if (mounted) setState(() => _moved = true);
+                                } on Object {
+                                  if (mounted) setState(() => _moved = false);
+                                }
+                              }),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ReiconView(
+                                _moved ? Reicons.check : Reicons.window,
+                                size: Ic.small,
+                                color: _moved ? c.sage : c.accent,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                _moved
+                                    ? l.deskVirtualMoved
+                                    : l.deskVirtualMoveWindow,
+                                style: TextStyle(
+                                  fontSize: Fs.small,
+                                  fontWeight: Fw.medium,
+                                  color: _moved ? c.sage : c.accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DensityChip extends StatelessWidget {
+  const _DensityChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    return Material(
+      color: selected ? c.tint : c.fill,
+      borderRadius: BorderRadius.circular(Rd.pill),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: Fs.small,
+              fontWeight: selected ? Fw.bold : Fw.body,
+              color: selected ? c.accent : c.text,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

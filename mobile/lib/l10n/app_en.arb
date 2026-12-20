@@ -5391,5 +5391,126 @@
   "chatContextSheetHighWarn": "Context is nearly full. Compact soon to avoid losing details.",
   "@chatContextSheetHighWarn": {
     "description": "Warning note shown in the context meter sheet when usage reaches 90% or above."
+  },
+  "deskVirtualSection": "Phone virtual display",
+  "@deskVirtualSection": {
+    "description": "Section title for phone-ratio macOS virtual display in the display picker."
+  },
+  "deskVirtualToggle": "Match phone aspect ratio",
+  "@deskVirtualToggle": {
+    "description": "Switch title to create or destroy a phone-proportioned macOS virtual display."
+  },
+  "deskVirtualOffHint": "Off (using physical display)",
+  "@deskVirtualOffHint": {
+    "description": "Subtitle when phone virtual display is disabled."
+  },
+  "deskVirtualSpec": "{width} × {height} {fps}Hz",
+  "@deskVirtualSpec": {
+    "description": "Active virtual display logical size and refresh rate summary.",
+    "placeholders": {
+      "width": { "type": "int" },
+      "height": { "type": "int" },
+      "fps": { "type": "int" }
+    }
+  },
+  "deskVirtualDensity": "Scale density",
+  "@deskVirtualDensity": {
+    "description": "Label for logical viewport scale density presets on virtual display."
+  },
+  "deskVirtualDensityCompact": "Compact",
+  "@deskVirtualDensityCompact": {
+    "description": "Compact virtual display density preset (larger UI elements)."
+  },
+  "deskVirtualDensityStandard": "Standard",
+  "@deskVirtualDensityStandard": {
+    "description": "Standard recommended virtual display density preset."
+  },
+  "deskVirtualDensityWide": "Wide",
+  "@deskVirtualDensityWide": {
+    "description": "Wide virtual display density preset (more desktop content)."
+  },
+  "deskVirtualPrimary": "Temporary main display",
+  "@deskVirtualPrimary": {
+    "description": "Switch title to temporarily promote the virtual display as main display so Dock follows."
+  },
+  "deskVirtualPrimaryHint": "Restores physical main display on exit",
+  "@deskVirtualPrimaryHint": {
+    "description": "Subtitle explaining that main display is automatically restored when disconnecting."
+  },
+  "deskVirtualMoveWindow": "Move active window here",
+  "@deskVirtualMoveWindow": {
+    "description": "Action button to move the frontmost Mac window onto the virtual display."
+  },
+  "deskVirtualMoved": "Active window moved to virtual display",
+  "@deskVirtualMoved": {
+    "description": "Toast message shown after moving the frontmost window to the virtual display."
+  },
+  "deskVirtualAutoHint": "Switch to phone virtual display",
+  "@deskVirtualAutoHint": {
+    "description": "Floating pill hint shown in portrait mode when viewing a 16:9 physical screen."
+  },
+  "deskShrinkToPip": "Shrink to PiP",
+  "@deskShrinkToPip": {
+    "description": "Toolbar button tooltip to shrink fullscreen desktop into a terminal 2D PiP window."
+  },
+  "terminalGhostDeskPip": "Desk PiP",
+  "@terminalGhostDeskPip": {
+    "description": "Ghost rail button to open the 2D desktop PiP floating window inside terminal."
+  },
+  "terminalGhostDeskPipActive": "PiP active",
+  "@terminalGhostDeskPipActive": {
+    "description": "Ghost rail label when the 2D desktop PiP floating window is currently open."
+  },
+  "terminalGhostDeskFull": "Full desktop",
+  "@terminalGhostDeskFull": {
+    "description": "Ghost rail button to open fullscreen remote desktop."
+  },
+  "deskPipTitleVirtual": "Virtual",
+  "@deskPipTitleVirtual": {
+    "description": "Short PiP topbar label when streaming the phone virtual display."
+  },
+  "deskPipTitleDesktop": "Desk PiP",
+  "@deskPipTitleDesktop": {
+    "description": "Default PiP topbar title when streaming a desktop display."
+  },
+  "deskPipWatchMode": "Double-tap to control",
+  "@deskPipWatchMode": {
+    "description": "Compact badge inside PiP indicating watch-only mode."
+  },
+  "deskPipControlMode": "Interactive",
+  "@deskPipControlMode": {
+    "description": "Compact badge inside PiP indicating direct touch control mode."
+  },
+  "deskPipToggleControl": "Toggle watch / control",
+  "@deskPipToggleControl": {
+    "description": "Tooltip for PiP button toggling between watch mode and direct input control."
+  },
+  "deskPipSwitchSource": "Switch source",
+  "@deskPipSwitchSource": {
+    "description": "Tooltip for PiP button switching between virtual display, displays, and windows."
+  },
+  "deskPipDockEdge": "Dock to edge",
+  "@deskPipDockEdge": {
+    "description": "Tooltip for PiP button collapsing the floating window to the screen edge."
+  },
+  "deskPipExpandFull": "Expand fullscreen",
+  "@deskPipExpandFull": {
+    "description": "Tooltip for PiP button expanding seamlessly into fullscreen remote desktop."
+  },
+  "deskPipClose": "Close PiP",
+  "@deskPipClose": {
+    "description": "Tooltip for PiP close button."
+  },
+  "deskPipConnecting": "Connecting desktop…",
+  "@deskPipConnecting": {
+    "description": "Loading label shown inside the PiP window while establishing the stream."
+  },
+  "deskPipUnavailable": "Desk PiP unavailable",
+  "@deskPipUnavailable": {
+    "description": "Error label shown inside the PiP window when the desktop stream fails."
+  },
+  "deskPipRetry": "Retry",
+  "@deskPipRetry": {
+    "description": "Retry button label inside the PiP window."
   }
 }

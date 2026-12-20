@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:posse_quic/posse_quic.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'desk/pip_controller.dart';
 import 'discussions/api.dart';
 import 'discussions/models.dart';
 import 'files/file_cache.dart';
@@ -193,7 +194,7 @@ const deskVersion = 1;
 const deskFloatingVersion = 1;
 
 /// 看桌面能手选的帧率上限，和 Mac 认的一样；不在里面的是自动。
-const deskFpsChoices = [60, 30, 15];
+const deskFpsChoices = [120, 60, 30, 15];
 const deskResolutionChoices = [720, 1080, 1440];
 
 /// 手机上的偏好。存在 SharedPreferences 的 posse.settings 里，和配对分开。
@@ -244,6 +245,8 @@ class AppSettings {
     Map<String, int>? deskDisplays,
     Map<String, int>? deskFps,
     Map<String, int>? deskResolution,
+    Map<String, String>? deskVirtualDensity,
+    Map<String, bool>? deskVirtualPrimary,
     Map<String, AgentLaunchPref>? agentLaunchPrefs,
     List<BarKey>? barKeys,
     Map<String, List<String>>? quickCommandOrder,
@@ -252,6 +255,8 @@ class AppSettings {
        deskDisplays = deskDisplays ?? {},
        deskFps = deskFps ?? {},
        deskResolution = deskResolution ?? {},
+       deskVirtualDensity = deskVirtualDensity ?? {},
+       deskVirtualPrimary = deskVirtualPrimary ?? {},
        agentLaunchPrefs = agentLaunchPrefs ?? {};
 
   /// dark、light 或 system。默认深色。
@@ -320,6 +325,12 @@ class AppSettings {
 
   /// 按电脑公钥保存的清晰度，缺省为自动，与帧率独立。
   Map<String, int> deskResolution;
+
+  /// 每台电脑手机虚拟屏的逻辑密度偏好（compact / standard / wide），默认 standard。
+  Map<String, String> deskVirtualDensity;
+
+  /// 每台电脑手机虚拟屏是否临时设为主屏（Dock 随行），默认关。
+  Map<String, bool> deskVirtualPrimary;
 
   /// 按 agent 保存上次启动选中的模型、思考深度与快速模式偏好。
   Map<String, AgentLaunchPref> agentLaunchPrefs;
@@ -401,6 +412,8 @@ class AppSettings {
     'deskDisplays': deskDisplays,
     'deskFps': deskFps,
     'deskResolution': deskResolution,
+    if (deskVirtualDensity.isNotEmpty) 'deskVirtualDensity': deskVirtualDensity,
+    if (deskVirtualPrimary.isNotEmpty) 'deskVirtualPrimary': deskVirtualPrimary,
     if (agentLaunchPrefs.isNotEmpty)
       'agentLaunchPrefs': {
         for (final MapEntry(:key, :value) in agentLaunchPrefs.entries)
@@ -546,6 +559,23 @@ class AppSettings {
                 value is int &&
                 deskResolutionChoices.contains(value))
               key: value,
+        };
+      }
+      final vDensity = map['deskVirtualDensity'];
+      if (vDensity is Map) {
+        out.deskVirtualDensity = {
+          for (final MapEntry(:key, :value) in vDensity.entries)
+            if (key is String &&
+                value is String &&
+                const {'compact', 'standard', 'wide'}.contains(value))
+              key: value,
+        };
+      }
+      final vPrimary = map['deskVirtualPrimary'];
+      if (vPrimary is Map) {
+        out.deskVirtualPrimary = {
+          for (final MapEntry(:key, :value) in vPrimary.entries)
+            if (key is String && value is bool) key: value,
         };
       }
       final launchPrefs = map['agentLaunchPrefs'];
@@ -1053,6 +1083,11 @@ class PosseAppModel extends ChangeNotifier {
   final SocketConnector connect;
   final QuicPuncher? punch;
   final TailscaleController tailscale;
+
+  DeskPipController? _deskPip;
+
+  /// 终端内 2D 画中画桌面悬浮窗控制器（跨终端会话复用，连接断开或退出时自动清理）。
+  DeskPipController get deskPip => _deskPip ??= DeskPipController(this);
   final Stream<String>? networkSignatures;
 
   /// 文件树与文本文件的轻量内存缓存（按电脑隔离，带容量上限与内存警告清理）。
@@ -3019,6 +3054,8 @@ class PosseAppModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _deskPip?.dispose();
+    _deskPip = null;
     fileCache.clear();
     _resetModelCatalogs(null);
     _connectGen++;

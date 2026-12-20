@@ -6829,6 +6829,180 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Context is nearly full. Compact soon to avoid losing details.'**
   String get chatContextSheetHighWarn;
+
+  /// Section title for phone-ratio macOS virtual display in the display picker.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone virtual display'**
+  String get deskVirtualSection;
+
+  /// Switch title to create or destroy a phone-proportioned macOS virtual display.
+  ///
+  /// In en, this message translates to:
+  /// **'Match phone aspect ratio'**
+  String get deskVirtualToggle;
+
+  /// Subtitle when phone virtual display is disabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Off (using physical display)'**
+  String get deskVirtualOffHint;
+
+  /// Active virtual display logical size and refresh rate summary.
+  ///
+  /// In en, this message translates to:
+  /// **'{width} × {height} {fps}Hz'**
+  String deskVirtualSpec(int width, int height, int fps);
+
+  /// Label for logical viewport scale density presets on virtual display.
+  ///
+  /// In en, this message translates to:
+  /// **'Scale density'**
+  String get deskVirtualDensity;
+
+  /// Compact virtual display density preset (larger UI elements).
+  ///
+  /// In en, this message translates to:
+  /// **'Compact'**
+  String get deskVirtualDensityCompact;
+
+  /// Standard recommended virtual display density preset.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard'**
+  String get deskVirtualDensityStandard;
+
+  /// Wide virtual display density preset (more desktop content).
+  ///
+  /// In en, this message translates to:
+  /// **'Wide'**
+  String get deskVirtualDensityWide;
+
+  /// Switch title to temporarily promote the virtual display as main display so Dock follows.
+  ///
+  /// In en, this message translates to:
+  /// **'Temporary main display'**
+  String get deskVirtualPrimary;
+
+  /// Subtitle explaining that main display is automatically restored when disconnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Restores physical main display on exit'**
+  String get deskVirtualPrimaryHint;
+
+  /// Action button to move the frontmost Mac window onto the virtual display.
+  ///
+  /// In en, this message translates to:
+  /// **'Move active window here'**
+  String get deskVirtualMoveWindow;
+
+  /// Toast message shown after moving the frontmost window to the virtual display.
+  ///
+  /// In en, this message translates to:
+  /// **'Active window moved to virtual display'**
+  String get deskVirtualMoved;
+
+  /// Floating pill hint shown in portrait mode when viewing a 16:9 physical screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch to phone virtual display'**
+  String get deskVirtualAutoHint;
+
+  /// Toolbar button tooltip to shrink fullscreen desktop into a terminal 2D PiP window.
+  ///
+  /// In en, this message translates to:
+  /// **'Shrink to PiP'**
+  String get deskShrinkToPip;
+
+  /// Ghost rail button to open the 2D desktop PiP floating window inside terminal.
+  ///
+  /// In en, this message translates to:
+  /// **'Desk PiP'**
+  String get terminalGhostDeskPip;
+
+  /// Ghost rail label when the 2D desktop PiP floating window is currently open.
+  ///
+  /// In en, this message translates to:
+  /// **'PiP active'**
+  String get terminalGhostDeskPipActive;
+
+  /// Ghost rail button to open fullscreen remote desktop.
+  ///
+  /// In en, this message translates to:
+  /// **'Full desktop'**
+  String get terminalGhostDeskFull;
+
+  /// Short PiP topbar label when streaming the phone virtual display.
+  ///
+  /// In en, this message translates to:
+  /// **'Virtual'**
+  String get deskPipTitleVirtual;
+
+  /// Default PiP topbar title when streaming a desktop display.
+  ///
+  /// In en, this message translates to:
+  /// **'Desk PiP'**
+  String get deskPipTitleDesktop;
+
+  /// Compact badge inside PiP indicating watch-only mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Double-tap to control'**
+  String get deskPipWatchMode;
+
+  /// Compact badge inside PiP indicating direct touch control mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Interactive'**
+  String get deskPipControlMode;
+
+  /// Tooltip for PiP button toggling between watch mode and direct input control.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle watch / control'**
+  String get deskPipToggleControl;
+
+  /// Tooltip for PiP button switching between virtual display, displays, and windows.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch source'**
+  String get deskPipSwitchSource;
+
+  /// Tooltip for PiP button collapsing the floating window to the screen edge.
+  ///
+  /// In en, this message translates to:
+  /// **'Dock to edge'**
+  String get deskPipDockEdge;
+
+  /// Tooltip for PiP button expanding seamlessly into fullscreen remote desktop.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand fullscreen'**
+  String get deskPipExpandFull;
+
+  /// Tooltip for PiP close button.
+  ///
+  /// In en, this message translates to:
+  /// **'Close PiP'**
+  String get deskPipClose;
+
+  /// Loading label shown inside the PiP window while establishing the stream.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting desktop…'**
+  String get deskPipConnecting;
+
+  /// Error label shown inside the PiP window when the desktop stream fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Desk PiP unavailable'**
+  String get deskPipUnavailable;
+
+  /// Retry button label inside the PiP window.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get deskPipRetry;
 }
 
 class _AppLocalizationsDelegate

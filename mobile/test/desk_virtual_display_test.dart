@@ -1,0 +1,202 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:posse_mobile/app_state.dart';
+import 'package:posse_mobile/desk/display_picker.dart';
+import 'package:posse_mobile/desk/displays.dart';
+import 'package:posse_mobile/desk/virtual_display.dart';
+import 'package:posse_mobile/l10n/l10n.dart';
+import 'package:posse_mobile/ui/theme.dart';
+
+void main() {
+  test('computePhoneVirtualDisplaySize preserves aspect ratio with even bounds', () {
+    final compact = computePhoneVirtualDisplaySize(
+      const Size(393, 852),
+      density: DeskVirtualDensity.compact,
+    );
+    final standard = computePhoneVirtualDisplaySize(
+      const Size(393, 852),
+      density: DeskVirtualDensity.standard,
+    );
+    final wide = computePhoneVirtualDisplaySize(
+      const Size(393, 852),
+      density: DeskVirtualDensity.wide,
+    );
+    expect(compact.width.isEven, isTrue);
+    expect(compact.height.isEven, isTrue);
+    expect(standard.width, greaterThan(compact.width));
+    expect(wide.width, greaterThan(standard.width));
+    expect(standard.height, greaterThan(standard.width));
+
+    final landscape = computePhoneVirtualDisplaySize(
+      const Size(852, 393),
+      density: DeskVirtualDensity.standard,
+    );
+    expect(landscape.width, greaterThan(landscape.height));
+    expect(landscape.width.isEven, isTrue);
+    expect(landscape.height.isEven, isTrue);
+  });
+
+  test('computePipVirtualDisplaySize maps small 2D PiP to readable macOS size', () {
+    final tall = computePipVirtualDisplaySize(const Size(180, 260));
+    expect(tall.width, greaterThanOrEqualTo(380));
+    expect(tall.height, greaterThan(tall.width));
+    expect(tall.width.isEven, isTrue);
+    expect(tall.height.isEven, isTrue);
+
+    final wide = computePipVirtualDisplaySize(const Size(300, 150));
+    expect(wide.width, greaterThan(wide.height));
+    expect(wide.height, greaterThanOrEqualTo(380));
+  });
+
+  test('DeskVirtualDisplayDebouncer coalesces rapid resizes and deduplicates', () async {
+    final debouncer = DeskVirtualDisplayDebouncer(
+      delay: const Duration(milliseconds: 30),
+    );
+    final fired = <DeskVirtualDisplaySpec>[];
+    const s1 = DeskVirtualDisplaySpec(width: 480, height: 1040, refreshRate: 120);
+    const s2 = DeskVirtualDisplaySpec(width: 1040, height: 480, refreshRate: 120);
+    debouncer.schedule(s1, fired.add);
+    debouncer.schedule(s2, fired.add);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(fired, [s2]);
+
+    // 重复相同规格不再重复派发
+    debouncer.schedule(s2, fired.add);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(fired, [s2]);
+
+    // 销毁立即触发
+    debouncer.schedule(
+      const DeskVirtualDisplaySpec.destroy(),
+      fired.add,
+      immediate: true,
+    );
+    expect(fired.last.isDestroy, isTrue);
+    debouncer.dispose();
+  });
+
+  test('DeskDisplay parses isVirtual and refreshRate', () {
+    final parsed = DeskDisplays.parse({
+      'type': 'displays',
+      'current': 7,
+      'displays': [
+        {
+          'id': 1,
+          'name': 'Built-in Retina Display',
+          'x': 0,
+          'y': 0,
+          'w': 1512,
+          'h': 982,
+          'pw': 3024,
+          'ph': 1964,
+          'main': true,
+          'refreshRate': 120,
+        },
+        {
+          'id': 7,
+          'name': 'Posse Virtual Display',
+          'x': 1512,
+          'y': 0,
+          'w': 480,
+          'h': 1040,
+          'pw': 960,
+          'ph': 2080,
+          'isVirtual': true,
+          'refreshRate': 120,
+        },
+      ],
+    });
+    expect(parsed.watchingVirtual, isTrue);
+    expect(parsed.virtualDisplay?.id, 7);
+    expect(parsed.virtualDisplay?.refreshRate, 120);
+  });
+
+  test('AppSettings persists deskVirtualDensity, deskVirtualPrimary and 120fps', () {
+    final s = AppSettings()
+      ..deskFps['k1'] = 120
+      ..deskVirtualDensity['k1'] = 'wide'
+      ..deskVirtualPrimary['k1'] = true;
+    final restored = AppSettings.decode(jsonEncode(s.toJson()));
+    expect(restored.deskFps['k1'], 120);
+    expect(restored.deskVirtualDensity['k1'], 'wide');
+    expect(restored.deskVirtualPrimary['k1'], isTrue);
+  });
+
+  testWidgets('pickDeskView exposes virtual display card controls', (tester) async {
+    bool? toggled;
+    DeskVirtualDensity? density;
+    bool? primary;
+    var moved = false;
+
+    final displays = DeskDisplays.parse({
+      'type': 'displays',
+      'current': 1,
+      'displays': [
+        {
+          'id': 1,
+          'name': 'Built-in Retina Display',
+          'x': 0,
+          'y': 0,
+          'w': 1512,
+          'h': 982,
+          'pw': 3024,
+          'ph': 1964,
+          'main': true,
+        },
+      ],
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => pickDeskView(
+              context,
+              displays,
+              fps: 120,
+              fpsChoices: deskFpsChoices,
+              onFps: (_) {},
+              virtualSupported: true,
+              virtualActive: true,
+              virtualDensity: DeskVirtualDensity.standard,
+              virtualPrimary: false,
+              virtualSize: (width: 480, height: 1040),
+              virtualFps: 120,
+              onToggleVirtual: (v) async => toggled = v,
+              onVirtualDensity: (d) async => density = d,
+              onVirtualPrimary: (p) async => primary = p,
+              onMoveActiveWindow: () async => moved = true,
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('desk-virtual-switch')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('desk-virtual-density-wide')));
+    await tester.pumpAndSettle();
+    expect(density, DeskVirtualDensity.wide);
+
+    await tester.tap(find.byKey(const Key('desk-virtual-primary-switch')));
+    await tester.pumpAndSettle();
+    expect(primary, isTrue);
+
+    await tester.tap(find.byKey(const Key('desk-virtual-move-window')));
+    await tester.pumpAndSettle();
+    expect(moved, isTrue);
+
+    await tester.tap(find.byKey(const Key('desk-virtual-switch')));
+    await tester.pumpAndSettle();
+    expect(toggled, isFalse);
+  });
+}

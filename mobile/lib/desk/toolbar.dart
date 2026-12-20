@@ -809,6 +809,7 @@ class DeskToolbar extends StatelessWidget {
     required this.onShortcuts,
     required this.onSettings,
     this.onView,
+    this.onShrinkToPip,
   });
 
   final bool landscape;
@@ -827,6 +828,9 @@ class DeskToolbar extends StatelessWidget {
 
   /// 有屏幕可选或画面已放大时才显示入口。
   final VoidCallback? onView;
+
+  /// 将当前全屏远程桌面无缝缩为终端 2D 画中画小窗。
+  final VoidCallback? onShrinkToPip;
 
   @override
   Widget build(BuildContext context) {
@@ -872,6 +876,13 @@ class DeskToolbar extends StatelessWidget {
           icon: Reicons.desktop,
           tooltip: l.deskViewTip,
           onTap: pick,
+        ),
+      if (onShrinkToPip case final shrink?)
+        _DeskButton(
+          buttonKey: const Key('desk-toolbar-pip'),
+          icon: Reicons.window,
+          tooltip: l.deskShrinkToPip,
+          onTap: shrink,
         ),
       _DeskButton(
         buttonKey: const Key('desk-toolbar-orientation'),

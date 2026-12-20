@@ -3980,4 +3980,93 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get chatContextSheetHighWarn =>
       'Context is nearly full. Compact soon to avoid losing details.';
+
+  @override
+  String get deskVirtualSection => 'Phone virtual display';
+
+  @override
+  String get deskVirtualToggle => 'Match phone aspect ratio';
+
+  @override
+  String get deskVirtualOffHint => 'Off (using physical display)';
+
+  @override
+  String deskVirtualSpec(int width, int height, int fps) {
+    return '$width × $height ${fps}Hz';
+  }
+
+  @override
+  String get deskVirtualDensity => 'Scale density';
+
+  @override
+  String get deskVirtualDensityCompact => 'Compact';
+
+  @override
+  String get deskVirtualDensityStandard => 'Standard';
+
+  @override
+  String get deskVirtualDensityWide => 'Wide';
+
+  @override
+  String get deskVirtualPrimary => 'Temporary main display';
+
+  @override
+  String get deskVirtualPrimaryHint => 'Restores physical main display on exit';
+
+  @override
+  String get deskVirtualMoveWindow => 'Move active window here';
+
+  @override
+  String get deskVirtualMoved => 'Active window moved to virtual display';
+
+  @override
+  String get deskVirtualAutoHint => 'Switch to phone virtual display';
+
+  @override
+  String get deskShrinkToPip => 'Shrink to PiP';
+
+  @override
+  String get terminalGhostDeskPip => 'Desk PiP';
+
+  @override
+  String get terminalGhostDeskPipActive => 'PiP active';
+
+  @override
+  String get terminalGhostDeskFull => 'Full desktop';
+
+  @override
+  String get deskPipTitleVirtual => 'Virtual';
+
+  @override
+  String get deskPipTitleDesktop => 'Desk PiP';
+
+  @override
+  String get deskPipWatchMode => 'Double-tap to control';
+
+  @override
+  String get deskPipControlMode => 'Interactive';
+
+  @override
+  String get deskPipToggleControl => 'Toggle watch / control';
+
+  @override
+  String get deskPipSwitchSource => 'Switch source';
+
+  @override
+  String get deskPipDockEdge => 'Dock to edge';
+
+  @override
+  String get deskPipExpandFull => 'Expand fullscreen';
+
+  @override
+  String get deskPipClose => 'Close PiP';
+
+  @override
+  String get deskPipConnecting => 'Connecting desktop…';
+
+  @override
+  String get deskPipUnavailable => 'Desk PiP unavailable';
+
+  @override
+  String get deskPipRetry => 'Retry';
 }

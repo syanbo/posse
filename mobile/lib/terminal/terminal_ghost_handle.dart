@@ -60,6 +60,8 @@ class TerminalGhostHandle extends StatefulWidget {
     required this.rightOffset,
     required this.onSwitchSession,
     required this.onDesk,
+    this.onDeskPip,
+    this.pipActive = false,
     required this.onAttach,
     required this.onMedia,
     required this.onGit,
@@ -76,6 +78,8 @@ class TerminalGhostHandle extends StatefulWidget {
   final double rightOffset;
   final VoidCallback onSwitchSession;
   final VoidCallback onDesk;
+  final VoidCallback? onDeskPip;
+  final bool pipActive;
   final VoidCallback? onAttach;
   final VoidCallback onMedia;
   final VoidCallback onGit;
@@ -434,9 +438,23 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
                               _GhostRailItem(
                                 key: const Key('terminal-ghost-desk'),
                                 icon: Reicons.desktop,
-                                label: l.terminalGhostDesk,
+                                label: widget.onDeskPip != null
+                                    ? l.terminalGhostDeskFull
+                                    : l.terminalGhostDesk,
                                 onTap: () => _runAction(widget.onDesk),
                               ),
+                              if (widget.onDeskPip case final openPip?) ...[
+                                const SizedBox(height: 8),
+                                _GhostRailItem(
+                                  key: const Key('terminal-ghost-desk-pip'),
+                                  icon: Reicons.window,
+                                  label: widget.pipActive
+                                      ? l.terminalGhostDeskPipActive
+                                      : l.terminalGhostDeskPip,
+                                  highlighted: widget.pipActive,
+                                  onTap: () => _runAction(openPip),
+                                ),
+                              ],
                               const SizedBox(height: 8),
                               _GhostRailItem(
                                 key: const Key('terminal-ghost-sessions'),
@@ -516,17 +534,24 @@ class _GhostRailItem extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.enabled = true,
+    this.highlighted = false,
   });
 
   final ReiconData icon;
   final String label;
   final VoidCallback? onTap;
   final bool enabled;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
-    final fg = enabled ? c.text : c.faint;
+    final fg = !enabled
+        ? c.faint
+        : highlighted
+        ? c.accent
+        : c.text;
+    final bg = highlighted ? c.tint : c.raised;
     return Opacity(
       opacity: enabled ? 1.0 : 0.5,
       child: GestureDetector(
@@ -536,7 +561,7 @@ class _GhostRailItem extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Material(
-              color: c.raised,
+              color: bg,
               borderRadius: BorderRadius.circular(Rd.button),
               elevation: 3,
               shadowColor: c.shadow,
@@ -561,7 +586,7 @@ class _GhostRailItem extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             Material(
-              color: c.raised,
+              color: bg,
               shape: const CircleBorder(),
               elevation: 3,
               shadowColor: c.shadow,

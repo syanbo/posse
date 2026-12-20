@@ -29,6 +29,7 @@ import 'key_bar.dart';
 import 'keys.dart';
 import 'laptop_deck.dart';
 import 'mods.dart';
+import 'pip_handoff.dart';
 import 'plugin.dart';
 import 'posture.dart';
 import 'status.dart';
@@ -36,6 +37,7 @@ import 'toolbar.dart';
 import 'settings_sheet.dart';
 import 'unlock.dart';
 import 'viewport.dart';
+import 'virtual_display.dart';
 import 'typing.dart';
 import 'wire.dart';
 import '../ui/reicon.dart';
@@ -67,11 +69,19 @@ class DeskPage extends StatefulWidget {
     required this.model,
     this.receiver,
     this.postureChannel,
+    this.handoff,
+    this.onShrinkToPip,
   });
 
   final PosseAppModel model;
   final DeskReceiver? receiver;
   final DeskPostureChannel? postureChannel;
+
+  /// 从终端 2D PiP 无缝展开时传入的已连接桌面流；接管后零重连直接出画面。
+  final DeskLiveHandoff? handoff;
+
+  /// 从全屏工具条点击「缩为小窗」时回调，交接当前流后自动返回终端页。
+  final void Function(DeskLiveHandoff handoff)? onShrinkToPip;
 
   @override
   State<DeskPage> createState() => _DeskPageState();
@@ -88,10 +98,8 @@ class _Mark {
 
 class _DeskPageState extends State<DeskPage>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
-  // 退订按连接生效，原生接收器也只有一个。新页面要等旧页面完成清理再开始。
-  static Future<void>? _lastWatchClosed;
-
-  late final DeskReceiver _receiver = widget.receiver ?? DeskReceiver();
+  late final DeskReceiver _receiver =
+      widget.handoff?.receiver ?? widget.receiver ?? DeskReceiver();
   late final DeskPostureChannel _postureChannel =
       widget.postureChannel ?? DeskPostureChannel();
   late final DeskGestures _gestures;
@@ -220,7 +228,17 @@ class _DeskPageState extends State<DeskPage>
   bool _passwordEvent = false;
   // 电脑认手选帧率（ready 里带 fps）：画面面板里才有帧率一行
   bool _fpsChoice = false;
+  bool _fps120 = false;
   bool _resolutionChoice = false;
+  // 电脑支持手机比例虚拟屏（ready 里带 virtualDisplay）与移入活跃窗口（moveActiveWindow）
+  bool _virtualDisplaySupported = false;
+  bool _moveActiveWindowSupported = false;
+  bool _virtualActive = false;
+  bool _virtualHintDismissed = false;
+  bool _handedOff = false;
+  final _virtualDebouncer = DeskVirtualDisplayDebouncer();
+  Size? _lastVirtualViewport;
+  Size? _lastStageSize;
   // 电脑支持远程开关屏幕保护（ready 里带 shield）：设置面板里才展示屏幕保护开关
   bool _shieldSupported = false;
   bool _shieldBusy = false;
@@ -310,17 +328,87 @@ class _DeskPageState extends State<DeskPage>
     _moveFlusher = DeskMoveFlusher(_link);
     _keyboard.addListener(_keyboardChanged);
     _input.addListener(_onTyped);
-    if (_receiverAvailable) {
+    final adopted = _adoptHandoffIfAny();
+    if (_receiverAvailable && !adopted) {
       final closed = _watchClosed = Completer<void>();
-      _watchTail = _lastWatchClosed ?? _watchTail;
-      _lastWatchClosed = closed.future;
+      _watchTail = deskWatchBarrier.register(closed.future);
+    } else if (_receiverAvailable && adopted) {
+      final closed = _watchClosed = Completer<void>();
+      deskWatchBarrier.register(closed.future);
     }
     deskChromeLease.acquire(_lease);
     unawaited(lockDeskOrientation(widget.model.settings.deskLandscape));
     unawaited(_edges.set(true));
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_ensure());
+      if (!mounted) return;
+      if (adopted) {
+        if (_virtualActive && _virtualDisplaySupported) {
+          _scheduleVirtualSync(
+            _lastStageSize ?? MediaQuery.sizeOf(context),
+            immediate: true,
+          );
+        }
+      } else {
+        unawaited(_ensure());
+      }
     });
+  }
+
+  bool _adoptHandoffIfAny() {
+    final handoff = widget.handoff;
+    if (handoff == null || !handoff.consume()) return false;
+    final rpc = handoff.rpc;
+    final gen = ++_gen;
+    _rpcNow = rpc;
+    _hostNow = _autoHost;
+    _deskSub = handoff.deskSub;
+    _deskFrames = handoff.deskFrames;
+    _texture = handoff.textureId;
+    _keys = handoff.keys;
+    _displayState.value = handoff.displays;
+    _stats = handoff.stats;
+    _statsTick.value = handoff.stats;
+    _tsBridge = handoff.tsBridge;
+    _tsBridgeTarget = handoff.tsBridgeTarget;
+    _tsBridgeSessionGen = handoff.tsBridgeSessionGen;
+    _relay = handoff.relay;
+    _relayToken = handoff.relayToken;
+    _readyPort = handoff.readyPort;
+    _lanHost = handoff.lanHost;
+    _lastReadyFrame = handoff.lastReadyFrame;
+    _nack = handoff.nack;
+    _passwordEvent = handoff.passwordEvent;
+    _fpsChoice = handoff.fpsChoice;
+    _fps120 = handoff.fps120;
+    _resolutionChoice = handoff.resolutionChoice;
+    _shieldSupported = handoff.shieldSupported;
+    _shieldState.value = handoff.shielded;
+    _virtualDisplaySupported = handoff.virtualDisplaySupported;
+    _moveActiveWindowSupported = handoff.moveActiveWindowSupported;
+    _virtualActive = handoff.virtualActive || handoff.displays.watchingVirtual;
+    _up = true;
+
+    final ended = Completer<void>();
+    void signalEnd() {
+      if (!ended.isCompleted) ended.complete();
+    }
+
+    _deskEnded = ended.future;
+    _deskFrames!.onData((frame) {
+      if (frame['type'] == 'end') signalEnd();
+      if (mounted && gen == _gen) {
+        unawaited(_enqueue(() => _onDeskFrame(frame, gen, rpc)));
+      }
+    });
+    _deskFrames!.onError((Object error) {
+      signalEnd();
+      if (mounted && gen == _gen) {
+        unawaited(_enqueue(() => _onDeskError(error, gen)));
+      }
+    });
+    _deskFrames!.onDone(signalEnd);
+    _statsSub = _receiver.stats().listen(_onStats);
+    return true;
   }
 
   @override
@@ -330,6 +418,7 @@ class _DeskPageState extends State<DeskPage>
     widget.model.removeListener(_followComputer);
     unawaited(_postureSub?.cancel());
     _noteTimer?.cancel();
+    _virtualDebouncer.dispose();
     _chromeHideHintTimer?.cancel();
     _chromeHideHintTimer = null;
     _viewportHudTimer?.cancel();
@@ -354,8 +443,18 @@ class _DeskPageState extends State<DeskPage>
     _hardwareKeys.dispose();
     _link.release();
     _retry?.cancel();
-    if (_watchClosed case final closed?) unawaited(_closeWatch(closed));
-    _closeTsBridge();
+    if (_handedOff) {
+      unawaited(_statsSub?.cancel());
+      _statsSub = null;
+      final closed = _watchClosed;
+      if (closed != null) {
+        deskWatchBarrier.clear(closed.future);
+        if (!closed.isCompleted) closed.complete();
+      }
+    } else {
+      if (_watchClosed case final closed?) unawaited(_closeWatch(closed));
+      _closeTsBridge();
+    }
     _inputLine.dispose();
     _logTick.dispose();
     _shieldState.dispose();
@@ -1234,8 +1333,8 @@ class _DeskPageState extends State<DeskPage>
       await _stopReceiver();
       _closeTsBridge();
     } finally {
-      if (identical(_lastWatchClosed, closed.future)) _lastWatchClosed = null;
-      closed.complete();
+      deskWatchBarrier.clear(closed.future);
+      if (!closed.isCompleted) closed.complete();
     }
   }
 
@@ -1426,7 +1525,14 @@ class _DeskPageState extends State<DeskPage>
           _gestures.cursor = const DeskPoint(0.5, 0.5);
           _lastDirectTap = null;
         }
-        setState(() => _displayState.value = displays);
+        setState(() {
+          _displayState.value = displays;
+          _virtualActive =
+              displays.watchingVirtual ||
+              (displays.virtualDisplay != null &&
+                  displays.window != null &&
+                  displays.current == displays.virtualDisplay!.id);
+        });
         if (displays.gone) _note(context.l10n.deskWindowGone);
       case 'end':
         final reason = frame['reason'];
@@ -1440,7 +1546,180 @@ class _DeskPageState extends State<DeskPage>
   bool get _canFitScreen =>
       _stats.video && _gestures.viewport.zoom > deskMinZoom;
 
-  bool get _canPickView => _displays.list.isNotEmpty || _canFitScreen;
+  bool get _canPickView =>
+      _displays.list.isNotEmpty || _canFitScreen || _virtualDisplaySupported;
+
+  DeskVirtualDensity get _virtualDensity => parseDeskVirtualDensity(
+    widget.model.settings.deskVirtualDensity[_computerKey],
+  );
+
+  bool get _virtualPrimary =>
+      widget.model.settings.deskVirtualPrimary[_computerKey] ?? false;
+
+  int get _effectiveVirtualFps {
+    final saved = widget.model.settings.deskFps[_computerKey] ?? 0;
+    if (saved > 0) return saved;
+    return _fps120 ? 120 : 60;
+  }
+
+  ({int width, int height}) _virtualSizeForViewport(Size viewport) =>
+      computePhoneVirtualDisplaySize(
+        viewport,
+        density: _virtualDensity,
+        hiDPI: true,
+      );
+
+  DeskVirtualDisplaySpec _buildVirtualSpec(Size viewport) {
+    final sz = _virtualSizeForViewport(viewport);
+    return DeskVirtualDisplaySpec(
+      width: sz.width,
+      height: sz.height,
+      hiDPI: true,
+      refreshRate: _effectiveVirtualFps.toDouble(),
+      primary: _virtualPrimary,
+    );
+  }
+
+  void _scheduleVirtualSync(Size viewport, {bool immediate = false}) {
+    if (!_virtualDisplaySupported || !_virtualActive || !_up || _background) {
+      return;
+    }
+    if (viewport.width < 100 || viewport.height < 100) return;
+    _lastVirtualViewport = viewport;
+    final spec = _buildVirtualSpec(viewport);
+    _virtualDebouncer.schedule(
+      spec,
+      (next) => unawaited(_applyVirtualSpec(next)),
+      immediate: immediate,
+    );
+  }
+
+  Future<void> _applyVirtualSpec(DeskVirtualDisplaySpec spec) async {
+    final rpc = _rpcNow;
+    final gen = _gen;
+    if (rpc == null || !_up || !_virtualDisplaySupported) return;
+    try {
+      await rpc.call('desk.virtualDisplay', spec.toJson());
+      if (!mounted || gen != _gen) return;
+      _virtualDebouncer.markApplied(spec);
+      if (spec.isDestroy) {
+        setState(() => _virtualActive = false);
+      } else {
+        setState(() => _virtualActive = true);
+      }
+    } on Object catch (error) {
+      if (!mounted || gen != _gen) return;
+      _note(friendlyError(error, context.l10n));
+      rethrow;
+    }
+  }
+
+  Future<void> _setVirtualEnabled(bool enabled) async {
+    if (!enabled) {
+      _virtualDebouncer.cancel();
+      _lastVirtualViewport = null;
+      await _applyVirtualSpec(const DeskVirtualDisplaySpec.destroy());
+      return;
+    }
+    final viewport = _lastStageSize ?? MediaQuery.sizeOf(context);
+    _lastVirtualViewport = viewport;
+    _resetZoom();
+    await _applyVirtualSpec(_buildVirtualSpec(viewport));
+  }
+
+  Future<void> _setVirtualDensity(DeskVirtualDensity density) async {
+    final key = _computerKey;
+    if (key != null) {
+      widget.model.updateSettings((s) => s.deskVirtualDensity[key] = density.id);
+    }
+    if (_virtualActive) {
+      await _applyVirtualSpec(
+        _buildVirtualSpec(_lastStageSize ?? MediaQuery.sizeOf(context)),
+      );
+    }
+  }
+
+  Future<void> _setVirtualPrimary(bool primary) async {
+    final key = _computerKey;
+    if (key != null) {
+      widget.model.updateSettings((s) => s.deskVirtualPrimary[key] = primary);
+    }
+    if (_virtualActive) {
+      await _applyVirtualSpec(
+        _buildVirtualSpec(_lastStageSize ?? MediaQuery.sizeOf(context)),
+      );
+    }
+  }
+
+  Future<void> _moveActiveWindowToVirtual() async {
+    final rpc = _rpcNow;
+    final gen = _gen;
+    if (rpc == null || !_up || !_moveActiveWindowSupported) {
+      throw const PhoneError(PhoneError.notConnected);
+    }
+    if (_noAccess) {
+      _note(context.l10n.deskNoAccessibility);
+      throw StateError('no_accessibility');
+    }
+    await rpc.call('desk.moveActiveWindow', const {});
+    if (mounted && gen == _gen) {
+      _note(context.l10n.deskVirtualMoved);
+    }
+  }
+
+  bool get _canShrinkToPip =>
+      widget.onShrinkToPip != null &&
+      _up &&
+      _rpcNow != null &&
+      _deskSub != null &&
+      _deskFrames != null &&
+      _texture != null &&
+      _keys != null;
+
+  void _shrinkToPip() {
+    if (!_canShrinkToPip) return;
+    _releaseHardwareKeys();
+    _keyboard.unfocus();
+    _virtualDebouncer.cancel();
+    final handoff = DeskLiveHandoff(
+      rpc: _rpcNow!,
+      deskSub: _deskSub!,
+      deskFrames: _deskFrames!,
+      receiver: _receiver,
+      textureId: _texture!,
+      keys: _keys!,
+      displays: _displays,
+      stats: _stats,
+      nack: _nack,
+      passwordEvent: _passwordEvent,
+      fpsChoice: _fpsChoice,
+      fps120: _fps120,
+      resolutionChoice: _resolutionChoice,
+      shieldSupported: _shieldSupported,
+      shielded: _shieldState.value,
+      virtualDisplaySupported: _virtualDisplaySupported,
+      moveActiveWindowSupported: _moveActiveWindowSupported,
+      virtualActive: _virtualActive,
+      virtualDensity: _virtualDensity,
+      virtualPrimary: _virtualPrimary,
+      tsBridge: _tsBridge,
+      tsBridgeTarget: _tsBridgeTarget,
+      tsBridgeSessionGen: _tsBridgeSessionGen,
+      relay: _relay,
+      relayToken: _relayToken,
+      readyPort: _readyPort,
+      lanHost: _lanHost,
+      lastReadyFrame: _lastReadyFrame,
+    );
+    _handedOff = true;
+    _deskSub = null;
+    _deskFrames = null;
+    _tsBridge = null;
+    _tsBridgeTarget = null;
+    _tsBridgeSessionGen = -1;
+    widget.onShrinkToPip!(handoff);
+    Navigator.of(context).pop();
+  }
 
   /// 悬浮工具条的「画面」：选一块屏或一个窗口。选的屏记下来，窗口不记（关掉就没了）。让 Mac 切过去，
   /// 切好了 Mac 推新的 displays，画面也换过来；新画面的大小、比例和原来的不一样，缩放回到 1 倍。
@@ -1451,6 +1730,21 @@ class _DeskPageState extends State<DeskPage>
     _keyboard.unfocus();
     final key = _computerKey;
     final gen = _gen;
+    final viewport = _lastStageSize ?? MediaQuery.sizeOf(context);
+    final reportedVirt = _displays.virtualDisplay;
+    final displayedVirtSize =
+        reportedVirt != null &&
+            reportedVirt.rect.width > 0 &&
+            reportedVirt.rect.height > 0
+        ? (
+            width: reportedVirt.rect.width.round(),
+            height: reportedVirt.rect.height.round(),
+          )
+        : _virtualSizeForViewport(viewport);
+    final displayedVirtFps =
+        reportedVirt != null && reportedVirt.refreshRate > 0
+        ? reportedVirt.refreshRate.round()
+        : _effectiveVirtualFps;
     final pick = await pickDeskView(
       context,
       _displays,
@@ -1477,6 +1771,7 @@ class _DeskPageState extends State<DeskPage>
         },
       ),
       fps: deskFpsOffer(_fpsChoice, widget.model.settings, key),
+      fpsChoices: _fps120 ? deskFpsChoices : const [60, 30, 15],
       onFps: (fps) => unawaited(
         chooseDeskFps(
           widget.model,
@@ -1485,6 +1780,18 @@ class _DeskPageState extends State<DeskPage>
           call: identical(rpc, _rpcNow) && gen == _gen ? rpc.call : null,
         ),
       ),
+      virtualSupported: _virtualDisplaySupported,
+      virtualActive: _virtualActive || _displays.virtualDisplay != null,
+      virtualDensity: _virtualDensity,
+      virtualPrimary: _virtualPrimary,
+      virtualSize: displayedVirtSize,
+      virtualFps: displayedVirtFps,
+      onToggleVirtual: _virtualDisplaySupported ? _setVirtualEnabled : null,
+      onVirtualDensity: _virtualDisplaySupported ? _setVirtualDensity : null,
+      onVirtualPrimary: _virtualDisplaySupported ? _setVirtualPrimary : null,
+      onMoveActiveWindow: _moveActiveWindowSupported
+          ? _moveActiveWindowToVirtual
+          : null,
     );
     if (!mounted || pick == null || gen != _gen || !identical(rpc, _rpcNow)) {
       _focusStageIfIdle();
@@ -1495,7 +1802,24 @@ class _DeskPageState extends State<DeskPage>
       if (pick.id == _displays.window?.id) return;
     } else {
       if (pick.id == _displays.current && _displays.window == null) return;
-      if (key != null) {
+      final pickedVirtual =
+          _displays.virtualDisplay != null &&
+          pick.id == _displays.virtualDisplay!.id;
+      if (!pickedVirtual && _displays.virtualDisplay != null) {
+        // 切回物理屏时顺带销毁手机虚拟屏并交还物理主屏，避免主屏与 Dock 滞留在虚拟屏上。
+        _virtualDebouncer.cancel();
+        _lastVirtualViewport = null;
+        try {
+          await rpc.call(
+            'desk.virtualDisplay',
+            const DeskVirtualDisplaySpec.destroy().toJson(),
+          );
+          if (mounted && gen == _gen) setState(() => _virtualActive = false);
+        } on Object {
+          // 继续切向物理屏
+        }
+      }
+      if (!pickedVirtual && key != null) {
         widget.model.updateSettings((s) => s.deskDisplays[key] = pick.id);
       }
     }
@@ -1560,7 +1884,10 @@ class _DeskPageState extends State<DeskPage>
     _nack = frame['nack'] == true;
     _passwordEvent = frame['password'] == true;
     _fpsChoice = frame['fps'] == true;
+    _fps120 = frame['fps120'] == true;
     _resolutionChoice = frame['resolution'] == true;
+    _virtualDisplaySupported = frame['virtualDisplay'] == true;
+    _moveActiveWindowSupported = frame['moveActiveWindow'] == true;
     final shieldSupported = frame['shield'] == true;
     final shielded = frame['shielded'] == true;
     _relayToken = null;
@@ -2561,6 +2888,28 @@ class _DeskPageState extends State<DeskPage>
     required DeskPosture posture,
     required Size stageSize,
   }) {
+    _lastStageSize = stageSize;
+    if (_virtualActive &&
+        _virtualDisplaySupported &&
+        _up &&
+        !_background &&
+        _lastVirtualViewport != stageSize) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scheduleVirtualSync(stageSize);
+      });
+    }
+    final showVirtualAutoHint =
+        !_virtualActive &&
+        !_virtualHintDismissed &&
+        _virtualDisplaySupported &&
+        _up &&
+        _stats.video &&
+        !landscape &&
+        _stats.height > 0 &&
+        _stats.width > _stats.height * 1.25 &&
+        !_chromeHidden &&
+        !_keyboardUp &&
+        !_background;
     final banner = _banner();
     // 状态栏藏起来之后 padding 会变 0，刘海还在，用 viewPadding 把胶囊让开。
     final pad = MediaQuery.viewPaddingOf(context);
@@ -2751,6 +3100,66 @@ class _DeskPageState extends State<DeskPage>
                 ),
               ),
             ),
+          if (showVirtualAutoHint)
+            Positioned(
+              left: pad.left + 16,
+              right: pad.right + 16,
+              bottom: math.max(bottom, covered) + 16,
+              child: Center(
+                child: Material(
+                  key: const Key('desk-virtual-auto-hint'),
+                  color: colors.glass,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(Rd.pill),
+                    side: BorderSide(color: colors.line),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkWell(
+                        onTap: () => unawaited(_setVirtualEnabled(true)),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ReiconView(
+                                Reicons.sparkle,
+                                size: Ic.small,
+                                color: colors.accent,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                context.l10n.deskVirtualAutoHint,
+                                style: TextStyle(
+                                  fontSize: Fs.small,
+                                  fontWeight: Fw.medium,
+                                  color: colors.text,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      InkWell(
+                        key: const Key('desk-virtual-auto-hint-dismiss'),
+                        onTap: () =>
+                            setState(() => _virtualHintDismissed = true),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 8, 10, 8),
+                          child: ReiconView(
+                            Reicons.close,
+                            size: Ic.small,
+                            color: colors.muted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           if (_chromeHidden)
             Positioned(
               right: pad.right,
@@ -2913,6 +3322,7 @@ class _DeskPageState extends State<DeskPage>
     onShortcuts: _toolbarAction(_toggleShortcuts),
     onSettings: _toolbarAction(() => unawaited(_showSettings())),
     onView: _canPickView ? _toolbarAction(() => unawaited(_pickView())) : null,
+    onShrinkToPip: _canShrinkToPip ? _toolbarAction(_shrinkToPip) : null,
   );
 
   /// 隐藏控件后短暂显示的毛玻璃提示胶囊：在浅色/深色桌面上均清晰可读，并附带一键「恢复」防误触。

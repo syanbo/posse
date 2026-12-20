@@ -3795,4 +3795,93 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get chatContextSheetHighWarn => '上下文接近上限，建议尽快压缩，避免细节丢失。';
+
+  @override
+  String get deskVirtualSection => '手机虚拟屏';
+
+  @override
+  String get deskVirtualToggle => '按手机比例创建虚拟屏';
+
+  @override
+  String get deskVirtualOffHint => '已关闭（使用物理屏）';
+
+  @override
+  String deskVirtualSpec(int width, int height, int fps) {
+    return '$width × $height ${fps}Hz';
+  }
+
+  @override
+  String get deskVirtualDensity => '缩放密度';
+
+  @override
+  String get deskVirtualDensityCompact => '紧凑';
+
+  @override
+  String get deskVirtualDensityStandard => '标准';
+
+  @override
+  String get deskVirtualDensityWide => '宽阔';
+
+  @override
+  String get deskVirtualPrimary => '临时设为主屏（Dock 随行）';
+
+  @override
+  String get deskVirtualPrimaryHint => '断开后自动还原物理主屏';
+
+  @override
+  String get deskVirtualMoveWindow => '将活跃窗口移入虚拟屏';
+
+  @override
+  String get deskVirtualMoved => '已将活跃窗口移入虚拟屏';
+
+  @override
+  String get deskVirtualAutoHint => '切换为手机虚拟屏铺满画面';
+
+  @override
+  String get deskShrinkToPip => '缩为小窗';
+
+  @override
+  String get terminalGhostDeskPip => '桌面小窗';
+
+  @override
+  String get terminalGhostDeskPipActive => '小窗运行中';
+
+  @override
+  String get terminalGhostDeskFull => '全屏桌面';
+
+  @override
+  String get deskPipTitleVirtual => '虚拟屏';
+
+  @override
+  String get deskPipTitleDesktop => '桌面小窗';
+
+  @override
+  String get deskPipWatchMode => '双击直控';
+
+  @override
+  String get deskPipControlMode => '直控态';
+
+  @override
+  String get deskPipToggleControl => '切换观看 / 直控';
+
+  @override
+  String get deskPipSwitchSource => '切换画面源';
+
+  @override
+  String get deskPipDockEdge => '贴边收折';
+
+  @override
+  String get deskPipExpandFull => '全屏展开';
+
+  @override
+  String get deskPipClose => '关闭小窗';
+
+  @override
+  String get deskPipConnecting => '连接桌面中…';
+
+  @override
+  String get deskPipUnavailable => '桌面小窗暂不可用';
+
+  @override
+  String get deskPipRetry => '重试';
 }

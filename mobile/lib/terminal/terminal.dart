@@ -39,6 +39,7 @@ import 'terminal_scrollbar.dart';
 import '../chat/media.dart';
 import '../chat/tools.dart';
 import '../desk/desk_page.dart';
+import '../desk/pip_overlay.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_controller.dart';
@@ -301,6 +302,38 @@ class _TerminalScreenState extends State<TerminalScreen>
     );
   }
 
+  Future<void> _openDeskFullscreen() async {
+    _dismissKeyboard();
+    final pip = widget.model.deskPip;
+    final handoff = pip.takeHandoff();
+    if (handoff == null && pip.visible) {
+      // 小窗正处于连接中或报错态：先完整释放旧订阅，避免与全屏桌面流争抢单例解码器。
+      await pip.close();
+    }
+    if (!mounted) {
+      await handoff?.disposeIfUnused();
+      return;
+    }
+    final nav = Navigator.of(context);
+    final screenSize = MediaQuery.sizeOf(context);
+    unawaited(
+      nav.push(
+        DeskRoute(
+          builder: (_) => DeskPage(
+            model: widget.model,
+            handoff: handoff,
+            onShrinkToPip: (h) => pip.adoptHandoff(h, initialSize: screenSize),
+          ),
+        ),
+      ),
+    );
+    if (handoff != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!handoff.consumed) unawaited(handoff.disposeIfUnused());
+      });
+    }
+  }
+
   /// 收起系统键盘：同时清焦点、同步 flterm 状态并直接发 TextInput.hide。
   /// flterm 或草稿框在连接被平台关闭/切焦点竞态后，单靠 unfocus() 不会向平台发 hide，必须显式兜底。
   void _dismissKeyboard() {
@@ -377,6 +410,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.model.deskPip.attachTerminal();
     _controller = TerminalController()
       ..onOutput = _onOutput
       ..onScrollOutput = _onScrollOutput
@@ -624,6 +658,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     _noticeTimer?.cancel();
     _gen++;
     WidgetsBinding.instance.removeObserver(this);
+    widget.model.deskPip.detachTerminal();
     widget.model.removeListener(_onModel);
     _scroll.removeListener(_onScrollPositionChanged);
     unawaited(_detach());
@@ -2123,60 +2158,87 @@ class _TerminalScreenState extends State<TerminalScreen>
                   },
                 ),
               ),
-              // 右侧「小幽灵」双模手柄（短按 5 项专属轨 / 按住拖出 7 键上下文弧环）
+              // 终端内嵌 2D 画中画桌面悬浮窗（可自由拖动、2D 缩放、贴边收折与零重连切全屏）
               Positioned.fill(
-                child: TerminalGhostHandle(
-                  agent: _liveTab.agent,
-                  showMedia: hasMedia(_liveTab),
-                  canAttach: widget.model.rpc != null && !_busy && !_ended,
-                  bottomOffset: ghostBottom,
-                  rightOffset: ghostRight,
-                  wakeSignal: _ghostWake,
-                  onRailOpening: _dismissKeyboard,
-                  onExpandedChanged: (expanded) {
-                    if (_ghostExpanded == expanded || !mounted) return;
-                    setState(() => _ghostExpanded = expanded);
-                  },
-                  onSwitchSession: () => unawaited(
-                    showTerminalSessionSwitcherSheet(
-                      context,
-                      model: widget.model,
-                      current: _liveTab,
-                      onSelect: _switchToSession,
-                    ),
-                  ),
-                  onDesk: () {
-                    _dismissKeyboard();
-                    Navigator.of(context).push(
-                      DeskRoute(builder: (_) => DeskPage(model: widget.model)),
-                    );
-                  },
-                  onAttach: widget.model.rpc == null || _busy || _ended
-                      ? null
-                      : () => unawaited(_sendFile()),
-                  onMedia: () {
-                    _dismissKeyboard();
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) =>
-                            MediaScreen(model: widget.model, tab: _liveTab),
-                      ),
-                    );
-                  },
-                  onGit: () {
-                    _dismissKeyboard();
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => TerminalGitScreen(
+                child: DeskPipOverlay(
+                  controller: widget.model.deskPip,
+                  topSafe: 8,
+                  leftSafe: side.left,
+                  rightSafe: side.right,
+                  bottomInset: barBottom + activeDockHeight,
+                  onExpandFullscreen: () => unawaited(_openDeskFullscreen()),
+                ),
+              ),
+              // 右侧「小幽灵」双模手柄（短按专属轨 / 按住拖出 7 键上下文弧环）
+              Positioned.fill(
+                child: ListenableBuilder(
+                  listenable: widget.model.deskPip,
+                  builder: (context, _) {
+                    final pip = widget.model.deskPip;
+                    return TerminalGhostHandle(
+                      agent: _liveTab.agent,
+                      showMedia: hasMedia(_liveTab),
+                      canAttach: widget.model.rpc != null && !_busy && !_ended,
+                      bottomOffset: ghostBottom,
+                      rightOffset: ghostRight,
+                      wakeSignal: _ghostWake,
+                      pipActive: pip.visible,
+                      onRailOpening: _dismissKeyboard,
+                      onExpandedChanged: (expanded) {
+                        if (_ghostExpanded == expanded || !mounted) return;
+                        setState(() => _ghostExpanded = expanded);
+                      },
+                      onSwitchSession: () => unawaited(
+                        showTerminalSessionSwitcherSheet(
+                          context,
                           model: widget.model,
-                          worktreeId: widget.tab.worktreeId,
+                          current: _liveTab,
+                          onSelect: _switchToSession,
                         ),
                       ),
+                      onDeskPip: widget.model.rpc == null
+                          ? null
+                          : () {
+                              _dismissKeyboard();
+                              if (pip.visible && !pip.docked) {
+                                unawaited(pip.close());
+                              } else {
+                                unawaited(
+                                  pip.open(
+                                    initialSize: MediaQuery.sizeOf(context),
+                                  ),
+                                );
+                              }
+                            },
+                      onDesk: () => unawaited(_openDeskFullscreen()),
+                      onAttach: widget.model.rpc == null || _busy || _ended
+                          ? null
+                          : () => unawaited(_sendFile()),
+                      onMedia: () {
+                        _dismissKeyboard();
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                MediaScreen(model: widget.model, tab: _liveTab),
+                          ),
+                        );
+                      },
+                      onGit: () {
+                        _dismissKeyboard();
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => TerminalGitScreen(
+                              model: widget.model,
+                              worktreeId: widget.tab.worktreeId,
+                            ),
+                          ),
+                        );
+                      },
+                      onRadialKey: (key) {
+                        if (_ended) return;
+                        unawaited(_sendKey(key.bytes));
+                      },
                     );
-                  },
-                  onRadialKey: (key) {
-                    if (_ended) return;
-                    unawaited(_sendKey(key.bytes));
                   },
                 ),
               ),

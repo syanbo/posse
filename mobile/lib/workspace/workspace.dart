@@ -696,9 +696,31 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           _addComputer(context);
         },
         onDesk: () {
-          Navigator.of(context).pop();
-          Navigator.of(context)
-              .push(DeskRoute(builder: (_) => DeskPage(model: model)));
+          final nav = Navigator.of(context);
+          nav.pop();
+          unawaited(() async {
+            final pip = model.deskPip;
+            final handoff = pip.takeHandoff();
+            if (handoff == null && pip.visible) {
+              await pip.close();
+            }
+            if (!nav.mounted) {
+              await handoff?.disposeIfUnused();
+              return;
+            }
+            unawaited(
+              nav.push(
+                DeskRoute(
+                  builder: (_) => DeskPage(model: model, handoff: handoff),
+                ),
+              ),
+            );
+            if (handoff != null) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!handoff.consumed) unawaited(handoff.disposeIfUnused());
+              });
+            }
+          }());
         },
         onHostDetails: () {
           Navigator.of(context).pop();
