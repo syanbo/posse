@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.66
+
+- 新增移动端终端单手微交互套装：光标行热区防误弹键盘（±2 行保底 40pt 触控半径，自动避让鼠标跟踪 TUI 与回滚历史）及发送后 15 秒自动收起倒计时条；方案 2 智能焦点伴生底栏（常驻草稿默认单行多出 40px 视口，左侧 `⌘` 随时拉出快捷键栏，切入终端直输自动伴生快捷键栏并由 `✎` 无闪屏切回草稿）；光标行尾 24pt 毛玻璃自适应胶囊（`Enter ↵` / `Esc ⎋`）。
+- 新增右侧「小幽灵」双模单手手柄并升级 `ContextMeter` 面板：静置 3 秒淡隐，短按展开无边框 5 项专属轨（切换活跃会话、看桌面、发图文件、看图、Git 改动），长按拖出按 Agent 定制的 7 键上下文弧环（中轴固定 `⇧Tab`/`^C`，滑回圆心取消）；顶栏上下文圆环 ≥90% 呼吸提醒，点开面板同屏查看上下文进度条与 5h/7d 套餐额度。
+- 配合桌面端 `0.1.95` 支持远程桌面隐私屏保穿透与手机端保护标识快捷开关：状态胶囊显示保护状态，支持一键开启并在关闭前二次确认。
+
+### English
+
+- Added the mobile one-hand terminal micro-UX suite: cursor-row hotzone anti-mistap keyboard guard (±2 rows / 40pt touch floor, respecting mouse-tracking TUIs and scrollback) with a 15-second post-send auto-hide bar; Scheme 2 focus-companion bottom dock (single-row draft bar by default for +40px terminal height, leading `⌘` to toggle the key bar, automatic companion key bar on PTY focus with flicker-free `✎` back to draft); and a 24pt frosted inline adaptive pill (`Enter ↵` / `Esc ⎋`).
+- Added the dual-mode right-edge Ghost handle and upgraded the `ContextMeter` sheet: fades after 3s idle, tap opens a borderless 5-item rail (Switch session, Desktop, Attach, Media, Git changes), and hold-and-drag opens a 7-key per-agent contextual radial ring (anchored `⇧Tab`/`^C` axis with center cancel zone); `ContextMeter` pulses at ≥90% and displays both session context progress and 5h/7d plan quota bars.
+- Paired with desktop `0.1.95` to support remote desktop privacy screensaver passthrough with a mobile shield status badge and one-tap toggle.
+
 ## 0.1.65
 
 - 优化终端静态滑动与翻看体验：主屏支持亚行像素级平滑滚动、底部补画行与 iOS 越界回弹（点击、长按选区、链接与拖动手把均同步亚行对齐）；备用屏（OpenCode / Codex）收敛无限边界惯性长尾，校准 OpenCode 滚轮步长并按输出节拍合批静默发送；移除无连字收益的 `ShapedRun` 统一走 Atlas 绘制并一次性拉伸对齐 `- = _ ~`，滑动或翻看历史期间推迟 Agent 停稳全量快照重订阅。
