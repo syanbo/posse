@@ -63,6 +63,9 @@ func (a *app) termMenuSnapshot(lm locales.Messages, m *popMenu, v *termView, id 
 	}
 	if t != nil {
 		m.Separator()
+		if a.turnSnapshotMenuItems(lm, m, *t) {
+			m.Separator()
+		}
 		if m.Item(lm.TabRename()).Icon(iconPencil).Chosen() {
 			a.startRename(lm, *t)
 		}

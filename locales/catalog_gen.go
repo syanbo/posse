@@ -50908,3 +50908,281 @@ func SettingsUIFontSystem() string {
 func (msgs Messages) SettingsUIFontSystem() string {
 	return Catalog.Format(msgs.locale, "settingsUIFontSystem", nil)
 }
+
+// TurnUndo says "Undo last turn"
+// in the language the app shows.
+//
+// Context menu item to undo workspace changes from the last agent turn.
+func TurnUndo() string {
+	return Catalog.Say("turnUndo", nil)
+}
+
+// TurnUndo says "Undo last turn"
+// in the language of msgs.
+//
+// Context menu item to undo workspace changes from the last agent turn.
+func (msgs Messages) TurnUndo() string {
+	return Catalog.Format(msgs.locale, "turnUndo", nil)
+}
+
+// TurnUndoOneFile says "Undo last turn (1 file)"
+// in the language the app shows.
+//
+// Context menu item to undo workspace changes from the last agent turn
+// affecting one file.
+func TurnUndoOneFile() string {
+	return Catalog.Say("turnUndoOneFile", nil)
+}
+
+// TurnUndoOneFile says "Undo last turn (1 file)"
+// in the language of msgs.
+//
+// Context menu item to undo workspace changes from the last agent turn
+// affecting one file.
+func (msgs Messages) TurnUndoOneFile() string {
+	return Catalog.Format(msgs.locale, "turnUndoOneFile", nil)
+}
+
+// TurnUndoFiles says "Undo last turn ({count} files)"
+// in the language the app shows.
+//
+// Context menu item to undo workspace changes from the last agent turn
+// affecting multiple files.
+func TurnUndoFiles(count string) string {
+	return Catalog.Say("turnUndoFiles", map[string]any{"count": count})
+}
+
+// TurnUndoFiles says "Undo last turn ({count} files)"
+// in the language of msgs.
+//
+// Context menu item to undo workspace changes from the last agent turn
+// affecting multiple files.
+func (msgs Messages) TurnUndoFiles(count string) string {
+	return Catalog.Format(msgs.locale, "turnUndoFiles", map[string]any{"count": count})
+}
+
+// TurnRedo says "Redo last turn"
+// in the language the app shows.
+//
+// Context menu item to redo workspace changes from the last undone agent
+// turn.
+func TurnRedo() string {
+	return Catalog.Say("turnRedo", nil)
+}
+
+// TurnRedo says "Redo last turn"
+// in the language of msgs.
+//
+// Context menu item to redo workspace changes from the last undone agent
+// turn.
+func (msgs Messages) TurnRedo() string {
+	return Catalog.Format(msgs.locale, "turnRedo", nil)
+}
+
+// TurnRedoOneFile says "Redo last turn (1 file)"
+// in the language the app shows.
+//
+// Context menu item to redo workspace changes from the last undone agent
+// turn affecting one file.
+func TurnRedoOneFile() string {
+	return Catalog.Say("turnRedoOneFile", nil)
+}
+
+// TurnRedoOneFile says "Redo last turn (1 file)"
+// in the language of msgs.
+//
+// Context menu item to redo workspace changes from the last undone agent
+// turn affecting one file.
+func (msgs Messages) TurnRedoOneFile() string {
+	return Catalog.Format(msgs.locale, "turnRedoOneFile", nil)
+}
+
+// TurnRedoFiles says "Redo last turn ({count} files)"
+// in the language the app shows.
+//
+// Context menu item to redo workspace changes from the last undone agent
+// turn affecting multiple files.
+func TurnRedoFiles(count string) string {
+	return Catalog.Say("turnRedoFiles", map[string]any{"count": count})
+}
+
+// TurnRedoFiles says "Redo last turn ({count} files)"
+// in the language of msgs.
+//
+// Context menu item to redo workspace changes from the last undone agent
+// turn affecting multiple files.
+func (msgs Messages) TurnRedoFiles(count string) string {
+	return Catalog.Format(msgs.locale, "turnRedoFiles", map[string]any{"count": count})
+}
+
+// TurnUndoConflictTitle says "Force undo last turn?"
+// in the language the app shows.
+//
+// Confirmation dialog title when undoing a turn conflicts with manual
+// workspace edits.
+func TurnUndoConflictTitle() string {
+	return Catalog.Say("turnUndoConflictTitle", nil)
+}
+
+// TurnUndoConflictTitle says "Force undo last turn?"
+// in the language of msgs.
+//
+// Confirmation dialog title when undoing a turn conflicts with manual
+// workspace edits.
+func (msgs Messages) TurnUndoConflictTitle() string {
+	return Catalog.Format(msgs.locale, "turnUndoConflictTitle", nil)
+}
+
+// TurnRedoConflictTitle says "Force redo last turn?"
+// in the language the app shows.
+//
+// Confirmation dialog title when redoing a turn conflicts with manual
+// workspace edits.
+func TurnRedoConflictTitle() string {
+	return Catalog.Say("turnRedoConflictTitle", nil)
+}
+
+// TurnRedoConflictTitle says "Force redo last turn?"
+// in the language of msgs.
+//
+// Confirmation dialog title when redoing a turn conflicts with manual
+// workspace edits.
+func (msgs Messages) TurnRedoConflictTitle() string {
+	return Catalog.Format(msgs.locale, "turnRedoConflictTitle", nil)
+}
+
+// TurnRestoreConflictBody says "{reason}\n\nContinuing will overwrite manual changes made after that turn."
+// in the language the app shows.
+//
+// Confirmation dialog body warning that forcing a turn restore will
+// overwrite manual edits.
+func TurnRestoreConflictBody(reason string) string {
+	return Catalog.Say("turnRestoreConflictBody", map[string]any{"reason": reason})
+}
+
+// TurnRestoreConflictBody says "{reason}\n\nContinuing will overwrite manual changes made after that turn."
+// in the language of msgs.
+//
+// Confirmation dialog body warning that forcing a turn restore will
+// overwrite manual edits.
+func (msgs Messages) TurnRestoreConflictBody(reason string) string {
+	return Catalog.Format(msgs.locale, "turnRestoreConflictBody", map[string]any{"reason": reason})
+}
+
+// TurnRestoreConflictFilesBody says "{reason}\n\nModified files:\n{files}\n\nContinuing will overwrite manual changes made after that turn."
+// in the language the app shows.
+//
+// Confirmation dialog body listing manually modified files that will be
+// overwritten by forcing a turn restore.
+func TurnRestoreConflictFilesBody(reason string, files string) string {
+	return Catalog.Say("turnRestoreConflictFilesBody", map[string]any{"reason": reason, "files": files})
+}
+
+// TurnRestoreConflictFilesBody says "{reason}\n\nModified files:\n{files}\n\nContinuing will overwrite manual changes made after that turn."
+// in the language of msgs.
+//
+// Confirmation dialog body listing manually modified files that will be
+// overwritten by forcing a turn restore.
+func (msgs Messages) TurnRestoreConflictFilesBody(reason string, files string) string {
+	return Catalog.Format(msgs.locale, "turnRestoreConflictFilesBody", map[string]any{"reason": reason, "files": files})
+}
+
+// TurnRestoreConflictMore says "... and {count} more"
+// in the language the app shows.
+//
+// Summary line indicating additional manually modified files omitted from
+// the conflict dialog list.
+func TurnRestoreConflictMore(count string) string {
+	return Catalog.Say("turnRestoreConflictMore", map[string]any{"count": count})
+}
+
+// TurnRestoreConflictMore says "... and {count} more"
+// in the language of msgs.
+//
+// Summary line indicating additional manually modified files omitted from
+// the conflict dialog list.
+func (msgs Messages) TurnRestoreConflictMore(count string) string {
+	return Catalog.Format(msgs.locale, "turnRestoreConflictMore", map[string]any{"count": count})
+}
+
+// TurnForceRestore says "Force Restore"
+// in the language the app shows.
+//
+// Primary confirmation button to forcefully restore a turn snapshot over
+// manual edits.
+func TurnForceRestore() string {
+	return Catalog.Say("turnForceRestore", nil)
+}
+
+// TurnForceRestore says "Force Restore"
+// in the language of msgs.
+//
+// Primary confirmation button to forcefully restore a turn snapshot over
+// manual edits.
+func (msgs Messages) TurnForceRestore() string {
+	return Catalog.Format(msgs.locale, "turnForceRestore", nil)
+}
+
+// TurnUndoDoneOne says "Undid last turn (1 file)"
+// in the language the app shows.
+//
+// Toast notification after undoing a turn that affected one file.
+func TurnUndoDoneOne() string {
+	return Catalog.Say("turnUndoDoneOne", nil)
+}
+
+// TurnUndoDoneOne says "Undid last turn (1 file)"
+// in the language of msgs.
+//
+// Toast notification after undoing a turn that affected one file.
+func (msgs Messages) TurnUndoDoneOne() string {
+	return Catalog.Format(msgs.locale, "turnUndoDoneOne", nil)
+}
+
+// TurnUndoDone says "Undid last turn ({count} files)"
+// in the language the app shows.
+//
+// Toast notification after undoing a turn that affected multiple files.
+func TurnUndoDone(count string) string {
+	return Catalog.Say("turnUndoDone", map[string]any{"count": count})
+}
+
+// TurnUndoDone says "Undid last turn ({count} files)"
+// in the language of msgs.
+//
+// Toast notification after undoing a turn that affected multiple files.
+func (msgs Messages) TurnUndoDone(count string) string {
+	return Catalog.Format(msgs.locale, "turnUndoDone", map[string]any{"count": count})
+}
+
+// TurnRedoDoneOne says "Redid last turn (1 file)"
+// in the language the app shows.
+//
+// Toast notification after redoing a turn that affected one file.
+func TurnRedoDoneOne() string {
+	return Catalog.Say("turnRedoDoneOne", nil)
+}
+
+// TurnRedoDoneOne says "Redid last turn (1 file)"
+// in the language of msgs.
+//
+// Toast notification after redoing a turn that affected one file.
+func (msgs Messages) TurnRedoDoneOne() string {
+	return Catalog.Format(msgs.locale, "turnRedoDoneOne", nil)
+}
+
+// TurnRedoDone says "Redid last turn ({count} files)"
+// in the language the app shows.
+//
+// Toast notification after redoing a turn that affected multiple files.
+func TurnRedoDone(count string) string {
+	return Catalog.Say("turnRedoDone", map[string]any{"count": count})
+}
+
+// TurnRedoDone says "Redid last turn ({count} files)"
+// in the language of msgs.
+//
+// Toast notification after redoing a turn that affected multiple files.
+func (msgs Messages) TurnRedoDone(count string) string {
+	return Catalog.Format(msgs.locale, "turnRedoDone", map[string]any{"count": count})
+}

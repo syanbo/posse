@@ -83,6 +83,7 @@ var (
 	iconTag        = compactIcon(`<path d="M4.5 4.5h7l8 8-7 7-8-8z"/><circle cx="8.5" cy="8.5" r="1.25"/>`)
 	iconRevertHunk = compactIcon(`<path d="m6 7 5 5-5 5M13 7l5 5-5 5"/>`) // diff 里每处改动旁的 >>，照 WebStorm
 	iconRollback   = compactIcon(`<g transform="translate(0 -0.5)"><path d="M9 14 4.5 9.5 9 5"/><path d="M4.75 9.5h9.5a5.25 5.25 0 0 1 0 10.5H11"/></g>`)
+	iconRedo       = compactIcon(`<g transform="translate(0 -0.5)"><path d="M15 14 19.5 9.5 15 5"/><path d="M19.25 9.5h-9.5a5.25 5.25 0 0 0 0 10.5H13"/></g>`)
 	iconRefresh    = compactIcon(`<path d="M19.25 12a7.25 7.25 0 1 1-2.12-5.13"/><path d="M19.5 4.5v3.75h-3.75"/>`)
 	iconShelve     = compactIcon(`<rect x="4" y="4.5" width="16" height="5" rx="1.5"/><path d="M5.5 9.5v8.25c0 .97.78 1.75 1.75 1.75h9.5c.97 0 1.75-.78 1.75-1.75V9.5M10 13h4"/>`)
 	iconUp         = compactIcon(`<path d="m6.5 14.5 5.5-5.5 5.5 5.5"/>`)

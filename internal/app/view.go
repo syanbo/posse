@@ -4526,6 +4526,9 @@ func (a *app) sessionMenu(l locales.Messages, m *popMenu, term terminalInfo, rev
 	if topGroup {
 		m.Separator()
 	}
+	if a.turnSnapshotMenuItems(l, m, term) {
+		m.Separator()
+	}
 	if !term.Parked || canWrite {
 		if m.Item(l.TabRename()).Icon(iconPencil).Chosen() {
 			if reveal != nil {

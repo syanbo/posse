@@ -75,6 +75,7 @@ type session struct {
 
 	nameMu                  sync.Mutex // 改名写库单独串行，不能让数据库等待占住 PTY 回调用的 mu
 	resumeMu                sync.Mutex // 恢复记录写库单独串行，避免并发覆盖或持 mu 等 SQLite
+	turnSnapOpMu            sync.Mutex // 串行化同一终端的 Git 隐式快照与恢复 IO（锁序严格外于 mu）
 	mu                      sync.Mutex
 	agent                   string // 终端里的 agent：启动时指定的，或之后在前台认出来的
 	agentGen                uint64 // agent 实例代际，启动、切换或退出递增，用来挡住过期的退出和标题事件
@@ -151,6 +152,7 @@ type session struct {
 	turnAt           time.Time // 这一轮开始工作的时间，痕迹账本凭它判断文件是不是这一轮新建的
 	turnStartedAt    time.Time // 当前活跃轮次（working/waiting）开始时间，供侧栏展示实时耗时
 	turnDurationMs   int64     // 最近一轮完成时的耗时毫秒数（idle 态展示，下一轮开始或退出时清零）
+	turnSnap         turnSnapState
 	lastBusyAt       time.Time // 最近一次进入 working/waiting 的时间，供讨论 worker 退回空闲时核对是否已在本轮开始工作
 	lastIdleAt       time.Time // 最近一次进入 idle 的时间（不依赖外部调用方是否填充 AgentState.At）
 	lastInterruptAt  time.Time // 最近一次在终端内键入 Esc / Ctrl+C 的时间，用于区分主动中断与未汇报停下
@@ -448,6 +450,7 @@ type sessionView struct {
 	unread             bool
 	turnStartedAt      time.Time
 	turnDurationMs     int64
+	turnSnap           turnSnapSummary
 	agyDir             string
 	agyDirs            []string
 }
@@ -472,6 +475,7 @@ func (s *session) snapshotView() sessionView {
 		unread:             s.unread,
 		turnStartedAt:      s.turnStartedAt,
 		turnDurationMs:     s.turnDurationMs,
+		turnSnap:           s.turnSnap.summary(),
 		agyDir:             s.agyDir,
 		agyDirs:            slices.Clone(s.agyDirs),
 	}
@@ -1243,6 +1247,9 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("terminal.resize", d.terminalResize)
 	srv.Handle("terminal.clear", d.terminalClear)
 	srv.Handle("terminal.killPort", d.terminalKillPort)
+	srv.Handle("terminal.turnSnapshots", d.terminalTurnSnapshots)
+	srv.Handle("terminal.turnUndo", d.terminalTurnUndo)
+	srv.Handle("terminal.turnRedo", d.terminalTurnRedo)
 	srv.Handle("terminal.copyKey", d.terminalCopyKey)
 	srv.Handle("terminal.rename", d.terminalRename)
 	srv.Handle("terminal.pin", d.terminalPin)

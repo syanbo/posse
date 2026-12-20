@@ -18,7 +18,6 @@ import (
 // 桌面看着的那一刻常驻进程不知道，照样记上，窗口下一帧报看过，期间它自己不画铃铛。
 func (s *session) noteStatus(prev, next string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := time.Now()
 	if next == agent.StatusWorking && prev != agent.StatusWorking {
 		s.turnAt = now
@@ -50,6 +49,11 @@ func (s *session) noteStatus(prev, next string) {
 		s.unread = false
 	case prev == agent.StatusWorking && s.viewers == 0:
 		s.unread = true
+	}
+	startSnap := s.enqueueTurnSnapshotLocked(prev, next, now)
+	s.mu.Unlock()
+	if startSnap {
+		go s.runTurnSnapshotWorker()
 	}
 }
 

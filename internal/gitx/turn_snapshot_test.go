@@ -1,0 +1,318 @@
+package gitx
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func initSnapTestRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	runTestGit(t, dir, "init", "-b", "main")
+	runTestGit(t, dir, "config", "user.email", "test@posse.local")
+	runTestGit(t, dir, "config", "user.name", "Posse Test")
+	writeTestFile(t, dir, ".gitignore", "node_modules/\nbuild/\nbin/\n.env\n")
+	writeTestFile(t, dir, "keep.txt", "initial-keep\n")
+	writeTestFile(t, dir, "modify.txt", "v1\n")
+	writeTestFile(t, dir, "delete.txt", "will-be-deleted\n")
+	writeTestFile(t, dir, "prior-dirty.txt", "committed\n")
+	runTestGit(t, dir, "add", "-A")
+	runTestGit(t, dir, "commit", "-m", "initial")
+	return dir
+}
+
+func runTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = snapshotEnv(os.Environ(), "")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return string(out)
+}
+
+func writeTestFile(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	abs := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readTestFile(t *testing.T, dir, rel string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	return string(b)
+}
+
+func readRealIndex(t *testing.T, dir string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
+	if err != nil {
+		t.Fatalf("read .git/index: %v", err)
+	}
+	return b
+}
+
+func TestTurnSnapshotCaptureDiffRestoreAndSafety(t *testing.T) {
+	ctx := context.Background()
+	dir := initSnapTestRepo(t)
+
+	// 准备「本轮开始前」的用户已有工作区状态：
+	// 1. 已暂存的改动（验证真实 .git/index 绝不被污染）
+	writeTestFile(t, dir, "keep.txt", "staged-by-user\n")
+	runTestGit(t, dir, "add", "keep.txt")
+	// 2. 未暂存的已有改动（验证本轮撤回不会丢失先前未提交改动）
+	writeTestFile(t, dir, "prior-dirty.txt", "user-prior-uncommitted\n")
+	// 3. 先前已存在的未追踪文件
+	writeTestFile(t, dir, "prior-untracked.txt", "user-notes\n")
+	// 4. .gitignore 忽略的构建产物与敏感文件
+	writeTestFile(t, dir, ".env", "SECRET=keep-me\n")
+	writeTestFile(t, dir, "node_modules/pkg/index.js", "module.exports = 1;\n")
+	writeTestFile(t, dir, "build/out.bin", "binary-artifact")
+	writeTestFile(t, dir, "bin/posse", "compiled-binary")
+
+	headBefore := runTestGit(t, dir, "rev-parse", "HEAD")
+	indexBefore := readRealIndex(t, dir)
+
+	// 捕获本轮开始前快照
+	beforeTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatalf("CaptureWorktreeSnapshot(before): %v", err)
+	}
+	if !bytes.Equal(indexBefore, readRealIndex(t, dir)) {
+		t.Fatal("CaptureWorktreeSnapshot modified real .git/index")
+	}
+
+	// 模拟 Agent 在本轮中的改动：修改、删除、新建未追踪文件（含嵌套子目录），同时更新一个被忽略文件
+	writeTestFile(t, dir, "modify.txt", "v2-by-agent\n")
+	if err := os.Remove(filepath.Join(dir, "delete.txt")); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, dir, "added/sub/new.go", "package sub\n")
+	writeTestFile(t, dir, "added/root.txt", "new-root\n")
+	// 模拟构建工具写入被忽略目录，验证被忽略文件既不进快照也不在撤回时被删除
+	writeTestFile(t, dir, "build/fresh.o", "obj")
+
+	afterTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatalf("CaptureWorktreeSnapshot(after): %v", err)
+	}
+	if afterTree == beforeTree {
+		t.Fatal("expected afterTree != beforeTree")
+	}
+
+	// 校验 DiffSnapshots 准确列出增/删/改，且不包含被忽略文件
+	changes, err := DiffSnapshots(ctx, dir, beforeTree, afterTree)
+	if err != nil {
+		t.Fatalf("DiffSnapshots: %v", err)
+	}
+	want := map[string]string{
+		"added/root.txt":   "A",
+		"added/sub/new.go": "A",
+		"delete.txt":       "D",
+		"modify.txt":       "M",
+	}
+	if len(changes) != len(want) {
+		t.Fatalf("DiffSnapshots got %+v, want %v", changes, want)
+	}
+	for _, ch := range changes {
+		if want[ch.Path] != ch.Status {
+			t.Fatalf("unexpected diff item %+v, want status %q", ch, want[ch.Path])
+		}
+	}
+
+	// 执行 Undo：恢复到 beforeTree
+	if err := RestoreWorktreeSnapshot(ctx, dir, beforeTree, afterTree, false); err != nil {
+		t.Fatalf("RestoreWorktreeSnapshot(undo): %v", err)
+	}
+
+	// 验证本轮改动已完整撤回
+	if got := readTestFile(t, dir, "modify.txt"); got != "v1\n" {
+		t.Fatalf("modify.txt = %q, want v1", got)
+	}
+	if got := readTestFile(t, dir, "delete.txt"); got != "will-be-deleted\n" {
+		t.Fatalf("delete.txt = %q, want restored content", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "added/sub/new.go")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("added/sub/new.go should be removed, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "added")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty dir added/ should be pruned, err=%v", err)
+	}
+
+	// 验证先前未提交改动与先前未追踪文件完好保留
+	if got := readTestFile(t, dir, "keep.txt"); got != "staged-by-user\n" {
+		t.Fatalf("keep.txt = %q, want staged-by-user", got)
+	}
+	if got := readTestFile(t, dir, "prior-dirty.txt"); got != "user-prior-uncommitted\n" {
+		t.Fatalf("prior-dirty.txt = %q, want user-prior-uncommitted", got)
+	}
+	if got := readTestFile(t, dir, "prior-untracked.txt"); got != "user-notes\n" {
+		t.Fatalf("prior-untracked.txt = %q, want user-notes", got)
+	}
+
+	// 验证所有 .gitignore 忽略文件完好保留（含本轮期间产生的忽略文件）
+	for rel, expected := range map[string]string{
+		".env":                      "SECRET=keep-me\n",
+		"node_modules/pkg/index.js": "module.exports = 1;\n",
+		"build/out.bin":             "binary-artifact",
+		"build/fresh.o":             "obj",
+		"bin/posse":                 "compiled-binary",
+	} {
+		if got := readTestFile(t, dir, rel); got != expected {
+			t.Fatalf("ignored file %s = %q, want %q", rel, got, expected)
+		}
+	}
+
+	// 验证绝不污染真实 .git/index、git stash 与 HEAD
+	if !bytes.Equal(indexBefore, readRealIndex(t, dir)) {
+		t.Fatal("RestoreWorktreeSnapshot modified real .git/index")
+	}
+	if stashOut := runTestGit(t, dir, "stash", "list"); stashOut != "" {
+		t.Fatalf("unexpected git stash entries: %q", stashOut)
+	}
+	if headAfter := runTestGit(t, dir, "rev-parse", "HEAD"); headAfter != headBefore {
+		t.Fatalf("HEAD changed: %q -> %q", headBefore, headAfter)
+	}
+
+	// 执行 Redo：恢复到 afterTree
+	if err := RestoreWorktreeSnapshot(ctx, dir, afterTree, beforeTree, false); err != nil {
+		t.Fatalf("RestoreWorktreeSnapshot(redo): %v", err)
+	}
+	if got := readTestFile(t, dir, "modify.txt"); got != "v2-by-agent\n" {
+		t.Fatalf("redo modify.txt = %q, want v2-by-agent", got)
+	}
+	if got := readTestFile(t, dir, "added/sub/new.go"); got != "package sub\n" {
+		t.Fatalf("redo added/sub/new.go = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "delete.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("redo delete.txt should be deleted again, err=%v", err)
+	}
+	if !bytes.Equal(indexBefore, readRealIndex(t, dir)) {
+		t.Fatal("Redo modified real .git/index")
+	}
+}
+
+func TestTurnSnapshotConflictAndForceRestore(t *testing.T) {
+	ctx := context.Background()
+	dir := initSnapTestRepo(t)
+
+	beforeTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, dir, "modify.txt", "agent-change\n")
+	afterTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 用户在 Agent 停下后手工修改了文件
+	writeTestFile(t, dir, "modify.txt", "user-manual-edit\n")
+	writeTestFile(t, dir, "manual-extra.txt", "handwritten\n")
+
+	// force=false 必须返回结构化冲突错误，且绝不覆盖用户手改内容
+	err = RestoreWorktreeSnapshot(ctx, dir, beforeTree, afterTree, false)
+	if !errors.Is(err, ErrSnapshotConflict) {
+		t.Fatalf("expected ErrSnapshotConflict, got %v", err)
+	}
+	var conflictErr *SnapshotConflictError
+	if !errors.As(err, &conflictErr) {
+		t.Fatalf("expected *SnapshotConflictError, got %T", err)
+	}
+	if len(conflictErr.Changes) != 2 {
+		t.Fatalf("expected 2 conflicting files, got %+v", conflictErr.Changes)
+	}
+	if got := readTestFile(t, dir, "modify.txt"); got != "user-manual-edit\n" {
+		t.Fatalf("conflict must not overwrite modify.txt, got %q", got)
+	}
+	if got := readTestFile(t, dir, "manual-extra.txt"); got != "handwritten\n" {
+		t.Fatalf("conflict must not delete manual-extra.txt, got %q", got)
+	}
+
+	// force=true 强制恢复至 beforeTree
+	if err := RestoreWorktreeSnapshot(ctx, dir, beforeTree, afterTree, true); err != nil {
+		t.Fatalf("force restore failed: %v", err)
+	}
+	if got := readTestFile(t, dir, "modify.txt"); got != "v1\n" {
+		t.Fatalf("force restore modify.txt = %q, want v1", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "manual-extra.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("force restore should remove manual-extra.txt, err=%v", err)
+	}
+}
+
+func TestTurnSnapshotNonGitAndGuards(t *testing.T) {
+	ctx := context.Background()
+
+	// 非 git 目录返回 ErrNotGitRepo
+	nonGit := t.TempDir()
+	if _, err := CaptureWorktreeSnapshot(ctx, nonGit); !errors.Is(err, ErrNotGitRepo) {
+		t.Fatalf("non-git CaptureWorktreeSnapshot = %v, want ErrNotGitRepo", err)
+	}
+	if err := RestoreWorktreeSnapshot(ctx, nonGit, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "", false); !errors.Is(err, ErrNotGitRepo) {
+		t.Fatalf("non-git RestoreWorktreeSnapshot = %v, want ErrNotGitRepo", err)
+	}
+
+	// 存在 MERGE_HEAD 时跳过快照并拒绝恢复
+	dir := initSnapTestRepo(t)
+	mergeHead := filepath.Join(dir, ".git", "MERGE_HEAD")
+	if err := os.WriteFile(mergeHead, []byte("deadbeef\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CaptureWorktreeSnapshot(ctx, dir); !errors.Is(err, ErrSnapshotSkipped) {
+		t.Fatalf("during merge CaptureWorktreeSnapshot = %v, want ErrSnapshotSkipped", err)
+	}
+	if err := RestoreWorktreeSnapshot(ctx, dir, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "", true); !errors.Is(err, ErrGitOpInProgress) {
+		t.Fatalf("during merge RestoreWorktreeSnapshot = %v, want ErrGitOpInProgress", err)
+	}
+	_ = os.Remove(mergeHead)
+
+	// 超大仓库文件数上限保护
+	if _, err := captureWorktreeSnapshotWithLimit(ctx, dir, 2); !errors.Is(err, ErrSnapshotSkipped) {
+		t.Fatalf("over file limit CaptureWorktreeSnapshot = %v, want ErrSnapshotSkipped", err)
+	}
+}
+
+func TestTurnSnapshotIgnoredFileInsideNewDirPreserved(t *testing.T) {
+	ctx := context.Background()
+	dir := initSnapTestRepo(t)
+
+	beforeTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Agent 新建目录并在里面放了源码，同时该目录内也有一个 .gitignore 忽略文件
+	writeTestFile(t, dir, "gen/code.go", "package gen\n")
+	writeTestFile(t, dir, "gen/.env", "LOCAL=1\n")
+
+	afterTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RestoreWorktreeSnapshot(ctx, dir, beforeTree, afterTree, false); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "gen/code.go")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("gen/code.go should be removed, err=%v", err)
+	}
+	if got := readTestFile(t, dir, "gen/.env"); got != "LOCAL=1\n" {
+		t.Fatalf("gen/.env must be preserved, got %q", got)
+	}
+}

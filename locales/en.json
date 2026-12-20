@@ -15281,5 +15281,115 @@
   "settingsUIFontSystem": "System Default",
   "@settingsUIFontSystem": {
     "description": "Option label for falling back to the operating system's default interface font."
+  },
+  "turnUndo": "Undo last turn",
+  "@turnUndo": {
+    "description": "Context menu item to undo workspace changes from the last agent turn."
+  },
+  "turnUndoOneFile": "Undo last turn (1 file)",
+  "@turnUndoOneFile": {
+    "description": "Context menu item to undo workspace changes from the last agent turn affecting one file."
+  },
+  "turnUndoFiles": "Undo last turn ({count} files)",
+  "@turnUndoFiles": {
+    "description": "Context menu item to undo workspace changes from the last agent turn affecting multiple files.",
+    "placeholders": {
+      "count": {
+        "type": "String",
+        "example": "3"
+      }
+    }
+  },
+  "turnRedo": "Redo last turn",
+  "@turnRedo": {
+    "description": "Context menu item to redo workspace changes from the last undone agent turn."
+  },
+  "turnRedoOneFile": "Redo last turn (1 file)",
+  "@turnRedoOneFile": {
+    "description": "Context menu item to redo workspace changes from the last undone agent turn affecting one file."
+  },
+  "turnRedoFiles": "Redo last turn ({count} files)",
+  "@turnRedoFiles": {
+    "description": "Context menu item to redo workspace changes from the last undone agent turn affecting multiple files.",
+    "placeholders": {
+      "count": {
+        "type": "String",
+        "example": "3"
+      }
+    }
+  },
+  "turnUndoConflictTitle": "Force undo last turn?",
+  "@turnUndoConflictTitle": {
+    "description": "Confirmation dialog title when undoing a turn conflicts with manual workspace edits."
+  },
+  "turnRedoConflictTitle": "Force redo last turn?",
+  "@turnRedoConflictTitle": {
+    "description": "Confirmation dialog title when redoing a turn conflicts with manual workspace edits."
+  },
+  "turnRestoreConflictBody": "{reason}\n\nContinuing will overwrite manual changes made after that turn.",
+  "@turnRestoreConflictBody": {
+    "description": "Confirmation dialog body warning that forcing a turn restore will overwrite manual edits.",
+    "placeholders": {
+      "reason": {
+        "type": "String",
+        "example": "Worktree was modified after the last turn."
+      }
+    }
+  },
+  "turnRestoreConflictFilesBody": "{reason}\n\nModified files:\n{files}\n\nContinuing will overwrite manual changes made after that turn.",
+  "@turnRestoreConflictFilesBody": {
+    "description": "Confirmation dialog body listing manually modified files that will be overwritten by forcing a turn restore.",
+    "placeholders": {
+      "reason": {
+        "type": "String",
+        "example": "Worktree was modified after the last turn."
+      },
+      "files": {
+        "type": "String",
+        "example": "main.go"
+      }
+    }
+  },
+  "turnRestoreConflictMore": "... and {count} more",
+  "@turnRestoreConflictMore": {
+    "description": "Summary line indicating additional manually modified files omitted from the conflict dialog list.",
+    "placeholders": {
+      "count": {
+        "type": "String",
+        "example": "4"
+      }
+    }
+  },
+  "turnForceRestore": "Force Restore",
+  "@turnForceRestore": {
+    "description": "Primary confirmation button to forcefully restore a turn snapshot over manual edits."
+  },
+  "turnUndoDoneOne": "Undid last turn (1 file)",
+  "@turnUndoDoneOne": {
+    "description": "Toast notification after undoing a turn that affected one file."
+  },
+  "turnUndoDone": "Undid last turn ({count} files)",
+  "@turnUndoDone": {
+    "description": "Toast notification after undoing a turn that affected multiple files.",
+    "placeholders": {
+      "count": {
+        "type": "String",
+        "example": "3"
+      }
+    }
+  },
+  "turnRedoDoneOne": "Redid last turn (1 file)",
+  "@turnRedoDoneOne": {
+    "description": "Toast notification after redoing a turn that affected one file."
+  },
+  "turnRedoDone": "Redid last turn ({count} files)",
+  "@turnRedoDone": {
+    "description": "Toast notification after redoing a turn that affected multiple files.",
+    "placeholders": {
+      "count": {
+        "type": "String",
+        "example": "3"
+      }
+    }
   }
 }

@@ -80,6 +80,10 @@ type terminalInfo struct {
 	Unread                        bool       // 本轮完成了还没看，常驻进程记着（旧常驻进程没有这个字段）
 	TurnStartedAt                 *time.Time // 当前活跃轮次（working/waiting）开始时间（旧常驻进程无此字段）
 	TurnDurationMs                int64      // 最近一轮完成时的耗时毫秒数（旧常驻进程无此字段）
+	CanUndoTurn                   bool       // 存在可撤回的上一轮 Agent 工作区改动（旧常驻进程无此字段）
+	CanRedoTurn                   bool       // 存在可重做的已撤回轮次改动（旧常驻进程无此字段）
+	LastTurnFiles                 int        // 最近一轮可撤回改动涉及的文件数
+	RedoTurnFiles                 int        // 最近一轮可重做改动涉及的文件数
 	Lark                          bool       // 活跃飞书机器人/群分身绑定的讨论 worker（旧常驻进程没有这个字段）
 	DiscussionID                  string     // 托管该终端的群聊 ID（旧常驻进程没有这个字段）
 	DiscussionTitle               string     // 托管该终端的群聊标题
@@ -234,6 +238,7 @@ type app struct {
 	resumingSeq    uint64                // 显式唤醒请求序号
 	resumingParked map[string]parkResume // 正在显式唤醒（terminal.resume）的固定休眠会话，绑定请求身份防跨主机残留
 	restarting     map[string]bool       // 正在快速重启（terminal.restart）的终端 ID，防重复触发
+	turnRestoring  map[string]bool       // 正在执行轮次快照撤回/重做（terminal.turnUndo/turnRedo）的终端 ID，防重复触发
 	parkedPreview  parkedPreviewView     // 当前工作区主区域正在只读预览的固定休眠会话
 	sectionsOpen   map[string]*bool      // 项目 ID → 侧栏分组是否展开
 	workersOpen    map[string]*bool      // 派发方终端 ID → 侧栏里它的 worker 是否展开（默认展开，不记进 ui.json）

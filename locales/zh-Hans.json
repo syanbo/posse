@@ -3066,5 +3066,21 @@
   "settingsAutoSaveIdleSeconds": "{count, plural, other {# 秒}}",
   "settingsUIFont": "界面字体",
   "settingsUIFontGeist": "Geist（内置）",
-  "settingsUIFontSystem": "系统默认"
+  "settingsUIFontSystem": "系统默认",
+  "turnUndo": "撤回上一轮改动",
+  "turnUndoOneFile": "撤回上一轮改动（1 个文件）",
+  "turnUndoFiles": "撤回上一轮改动（{count} 个文件）",
+  "turnRedo": "重做上一轮改动",
+  "turnRedoOneFile": "重做上一轮改动（1 个文件）",
+  "turnRedoFiles": "重做上一轮改动（{count} 个文件）",
+  "turnUndoConflictTitle": "强制撤回上一轮改动？",
+  "turnRedoConflictTitle": "强制重做上一轮改动？",
+  "turnRestoreConflictBody": "{reason}\n\n继续强制恢复将覆盖该轮之后的手工改动。",
+  "turnRestoreConflictFilesBody": "{reason}\n\n检测到手工改动的文件：\n{files}\n\n继续强制恢复将覆盖这些手工改动。",
+  "turnRestoreConflictMore": "… 以及另外 {count} 个文件",
+  "turnForceRestore": "强制恢复",
+  "turnUndoDoneOne": "已撤回上一轮改动（1 个文件）",
+  "turnUndoDone": "已撤回上一轮改动（{count} 个文件）",
+  "turnRedoDoneOne": "已重做上一轮改动（1 个文件）",
+  "turnRedoDone": "已重做上一轮改动（{count} 个文件）"
 }
