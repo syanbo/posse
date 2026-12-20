@@ -760,7 +760,7 @@ class _DeskStatusPillState extends State<DeskStatusPill> {
                                             : c.faint,
                                       ),
                                       if (widget.shielded) ...[
-                                        const SizedBox(width: 3),
+                                        const SizedBox(width: 4),
                                         Text(
                                           l.deskShieldBadge,
                                           maxLines: 1,
