@@ -18,6 +18,7 @@ class InlineActionPill extends StatelessWidget {
     required this.visible,
     required this.top,
     required this.right,
+    this.extraRight = 0,
     required this.onPressed,
   });
 
@@ -25,6 +26,7 @@ class InlineActionPill extends StatelessWidget {
   final bool visible;
   final double top;
   final double right;
+  final double extraRight;
   final VoidCallback onPressed;
 
   static const height = 24.0;
@@ -41,54 +43,59 @@ class InlineActionPill extends StatelessWidget {
     final wash = isEsc ? c.tint : c.soft(c.sage);
     final label = isEsc ? 'Esc ⎋' : 'Enter ↵';
 
-    return AnimatedPositioned(
-      duration: duration,
-      curve: Curves.easeOutCubic,
+    // 纵向使用 Positioned 零滞后锁死在光标行尾（键盘 lift 与滚动回弹零拖尾）；
+    // 横向避让小幽灵的 extraRight 通过内部 AnimatedPadding 平滑过渡。
+    return Positioned(
       top: top,
       right: right,
-      child: IgnorePointer(
-        ignoring: !visible,
-        child: AnimatedOpacity(
-          duration: duration,
-          opacity: visible ? 1.0 : 0.0,
-          child: Semantics(
-            button: true,
-            label: isEsc ? l.terminalInlineEsc : l.terminalInlineEnter,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: radius,
-                boxShadow: [
-                  BoxShadow(
-                    color: c.shadow,
-                    blurRadius: 10,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: radius,
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-                  child: Material(
-                    key: const Key('terminal-inline-action-pill'),
-                    color: c.raised.withValues(alpha: 0.86),
-                    borderRadius: radius,
-                    child: InkWell(
+      child: AnimatedPadding(
+        duration: duration,
+        curve: Curves.easeOutCubic,
+        padding: EdgeInsets.only(right: extraRight),
+        child: IgnorePointer(
+          ignoring: !visible,
+          child: AnimatedOpacity(
+            duration: duration,
+            opacity: visible ? 1.0 : 0.0,
+            child: Semantics(
+              button: true,
+              label: isEsc ? l.terminalInlineEsc : l.terminalInlineEnter,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: radius,
+                  boxShadow: [
+                    BoxShadow(
+                      color: c.shadow,
+                      blurRadius: 10,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: radius,
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+                    child: Material(
+                      key: const Key('terminal-inline-action-pill'),
+                      color: c.raised.withValues(alpha: 0.86),
                       borderRadius: radius,
-                      onTap: () {
-                        HapticFeedback.lightImpact();
-                        onPressed();
-                      },
-                      child: Container(
-                        height: height,
-                        color: wash,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        alignment: Alignment.center,
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          style: mono(Fs.small, color: fg).copyWith(
-                            fontWeight: Fw.bold,
+                      child: InkWell(
+                        borderRadius: radius,
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          onPressed();
+                        },
+                        child: Container(
+                          height: height,
+                          color: wash,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          alignment: Alignment.center,
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            style: mono(Fs.small, color: fg).copyWith(
+                              fontWeight: Fw.bold,
+                            ),
                           ),
                         ),
                       ),

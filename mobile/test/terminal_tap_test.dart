@@ -189,7 +189,7 @@ void main() {
     final focus = FocusNode();
     addTearDown(controller.dispose);
     addTearDown(focus.dispose);
-    final cursorRows = <int>[];
+    final cursorEvents = <(int, bool)>[];
     final tapped = <Position>[];
     final theme = TerminalTheme.dark();
     await tester.pumpWidget(
@@ -200,7 +200,7 @@ void main() {
             controller: controller,
             focusNode: focus,
             theme: theme,
-            onCursorRow: cursorRows.add,
+            onCursorRow: (row, visible) => cursorEvents.add((row, visible)),
             onTapCell: tapped.add,
           ),
         ),
@@ -209,8 +209,14 @@ void main() {
     controller.write(utf8.encode('line0\r\nline1\r\nline2\r\nprompt> '));
     await tester.pump();
     await tester.pump();
-    expect(cursorRows, isNotEmpty);
-    expect(cursorRows.last, 3);
+    expect(cursorEvents, isNotEmpty);
+    expect(cursorEvents.last, (3, true));
+
+    // 隐藏光标时应透出 cursorVisible=false 供外层过滤重绘闪烁
+    controller.write(utf8.encode('\x1b[?25l'));
+    await tester.pump();
+    await tester.pump();
+    expect(cursorEvents.last, (3, false));
 
     final metrics = measureCellMetrics(
       fontSize: theme.fontSize,
@@ -224,5 +230,61 @@ void main() {
     await tester.pump();
     expect(tapped, [const Position(row: 3, col: 1)]);
     expect(focus.hasFocus, isFalse);
+  });
+
+  testWidgets('主屏精准向上滚整 1 行时不误报隐藏光标，滑回底部后恢复正常上报', (tester) async {
+    final controller = TerminalController();
+    final scroll = TerminalScrollController();
+    addTearDown(controller.dispose);
+    addTearDown(scroll.dispose);
+    final cursorEvents = <(int, bool)>[];
+    final theme = TerminalTheme.dark();
+    final metrics = measureCellMetrics(
+      fontSize: theme.fontSize,
+      fontFamily: theme.fontFamily,
+      fontFamilyFallback: theme.fontFamilyFallback,
+      devicePixelRatio: tester.view.devicePixelRatio,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 300,
+            height: metrics.cellHeight * 6,
+            child: TerminalView(
+              padding: EdgeInsets.zero,
+              controller: controller,
+              scrollController: scroll,
+              theme: theme,
+              onCursorRow: (row, visible) => cursorEvents.add((row, visible)),
+            ),
+          ),
+        ),
+      ),
+    );
+    final lines = [for (var i = 0; i < 20; i++) 'line-$i'].join('\r\n');
+    controller.write(utf8.encode(lines));
+    await tester.pump();
+    await tester.pump();
+    expect(cursorEvents, isNotEmpty);
+    expect(cursorEvents.last.$2, isTrue);
+
+    final beforeCount = cursorEvents.length;
+    final maxExtent = scroll.position.maxScrollExtent;
+    expect(maxExtent, greaterThan(metrics.cellHeight));
+
+    // 精准向上滚整 1 行：仍在 _stickToBottom 容差边缘但已离底，不得误报 cursorVisible=false
+    scroll.jumpTo(maxExtent - metrics.cellHeight);
+    await tester.pump();
+    await tester.pump();
+    expect(cursorEvents.length, beforeCount);
+
+    // 滑回底部后隐藏真实光标，应恢复上报 (row, false)
+    scroll.jumpTo(maxExtent);
+    await tester.pump();
+    controller.write(utf8.encode('\x1b[?25l'));
+    await tester.pump();
+    await tester.pump();
+    expect(cursorEvents.last.$2, isFalse);
   });
 }

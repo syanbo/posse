@@ -439,4 +439,142 @@ void main() {
       expect(resolveGhostBottomOffset(dockTop: 200, visibleHeight: 0), 200);
     });
   });
+
+  group('TerminalCursorAnchorTracker 跨全 Agent 锚点根本解', () {
+    testWidgets('Codex / Antigravity / Claude 工作态完全免疫画笔光标乱跳与持久隐藏，并随内容底边同步移动', (
+      tester,
+    ) async {
+      final emitted = <int>[];
+      final tracker = TerminalCursorAnchorTracker(onAnchorRow: emitted.add);
+      addTearDown(tracker.dispose);
+
+      // 1. 空闲态：总内容 29 行（lastInkRow=28），输入框光标在 26 行（自动学到 offsetFromBottom=2）
+      tracker.updateMode(agent: 'codex', working: false);
+      tracker.updateContentRows(29);
+      tracker.updateCursor(26, cursorVisible: true);
+      expect(tracker.anchorRow, 26);
+      expect(tracker.offsetFromBottom, 2);
+
+      // 2. 进入 Working 态（Codex / agy 刷 Working 流光动画、Claude/agy 持续隐藏光标）：
+      tracker.updateMode(agent: 'codex', working: true);
+      tracker.updateCursor(24, cursorVisible: true);
+      await tester.pump(const Duration(milliseconds: 500));
+      tracker.updateCursor(28, cursorVisible: false);
+      await tester.pump(const Duration(milliseconds: 500));
+      // 模拟 agy 流式输出时最后画笔停在思考区（18）且 cursorVisible=true：
+      tracker.updateCursor(18, cursorVisible: true);
+      await tester.pump(const Duration(seconds: 1));
+      expect(tracker.anchorRow, 26);
+
+      // 3. Working 期间流式输出把总内容从 29 行涨到 35 行（lastInkRow=34，输入框随底边下移到 32 行）：
+      tracker.updateContentRows(35);
+      expect(tracker.anchorRow, 32);
+      // 后台任务结束合并掉 1 行（35 -> 34，lastInkRow=33），同帧跟着上移 1 行到 31：
+      tracker.updateContentRows(34);
+      expect(tracker.anchorRow, 31);
+
+      // 4. 退出 Working 时绝不把工作期残留的脏画笔 row=18 重放出来跳位：
+      tracker.updateMode(agent: 'codex', working: false);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tracker.anchorRow, 31);
+
+      // 5. 退出 Working 后收到真实无光标确认卡（持续隐藏 >= 280ms）：回退末行 33
+      tracker.updateCursor(33, cursorVisible: false);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(tracker.anchorRow, 31);
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(tracker.anchorRow, 33);
+    });
+
+    testWidgets('进页即处于 Working 态时使用安全默认偏移，流式增长打断过期校准，稳定后自动校准', (
+      tester,
+    ) async {
+      final emitted = <int>[];
+      final tracker = TerminalCursorAnchorTracker(onAnchorRow: emitted.add);
+      addTearDown(tracker.dispose);
+
+      // 打开一个已经在 Working 的 Codex 会话（状态栏折成 3 行，输入框在 lastInkRow - 3）
+      tracker.updateMode(agent: 'codex', working: true);
+      tracker.updateContentRows(30); // lastInkRow = 29
+      expect(tracker.anchorRow, 27);
+
+      // 光标停在 26（candidateOffset=3），但 100ms 后内容增长到 32 行打断定时器：不得固化过期偏移
+      tracker.updateCursor(26, cursorVisible: true);
+      await tester.pump(const Duration(milliseconds: 100));
+      tracker.updateContentRows(32); // lastInkRow = 31，按默认 offset=2 落到 29
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(tracker.offsetFromBottom, 2);
+      expect(tracker.anchorRow, 29);
+
+      // 内容稳定在 32 行，真实输入框位于 28 行（距底 3 行）且稳定停留满 180ms：自动学到 offset=3 并校准
+      tracker.updateCursor(28, cursorVisible: true);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(tracker.offsetFromBottom, 3);
+      expect(tracker.anchorRow, 28);
+
+      // 校准后再次重绘闪到 24 行或隐藏，完全免疫不再抖动
+      tracker.updateCursor(24, cursorVisible: true);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tracker.anchorRow, 28);
+    });
+
+    testWidgets('Shell 切到 Agent 与多行输入发送后不沿用过时偏移', (tester) async {
+      final emitted = <int>[];
+      final tracker = TerminalCursorAnchorTracker(onAnchorRow: emitted.add);
+      addTearDown(tracker.dispose);
+
+      // 普通 Shell 运行后（offset=0），在同终端里启动 claude 进入 Working：
+      // Shell 阶段不得固化 offset=0，必须回退 Agent 默认安全偏移 2
+      tracker.updateMode(agent: null, working: false);
+      tracker.updateContentRows(20);
+      tracker.updateCursor(19, cursorVisible: true);
+      expect(tracker.anchorRow, 19);
+
+      tracker.updateMode(agent: 'claude', working: true);
+      expect(tracker.offsetFromBottom, 2);
+      expect(tracker.anchorRow, 17);
+
+      // Idle 态多行输入框编辑首行学到 offset=5，发送进入 Working 后自动放弃多行偏移回退安全默认 2
+      tracker.updateMode(agent: 'claude', working: false);
+      tracker.updateContentRows(30);
+      tracker.updateCursor(24, cursorVisible: true);
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(tracker.offsetFromBottom, 5);
+
+      tracker.updateMode(agent: 'claude', working: true);
+      expect(tracker.offsetFromBottom, 2);
+      expect(tracker.anchorRow, 27);
+    });
+
+    testWidgets('普通 Shell 过滤偶发重绘闪烁，保留真实换行与 dispose 清理', (tester) async {
+      final emitted = <int>[];
+      final tracker = TerminalCursorAnchorTracker(onAnchorRow: emitted.add);
+      addTearDown(tracker.dispose);
+
+      tracker.updateMode(agent: null, working: false);
+      tracker.updateContentRows(10);
+      tracker.updateCursor(9, cursorVisible: false);
+      expect(emitted, [9]);
+      tracker.updateCursor(8, cursorVisible: true);
+      expect(emitted, [9, 8]);
+
+      // 短暂借道 < 120ms 被吞掉
+      tracker.updateCursor(5, cursorVisible: true);
+      await tester.pump(const Duration(milliseconds: 80));
+      tracker.updateCursor(8, cursorVisible: true);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(emitted, [9, 8]);
+
+      // 真实换行稳定满 120ms 更新
+      tracker.updateCursor(9, cursorVisible: true);
+      await tester.pump(const Duration(milliseconds: 130));
+      expect(emitted, [9, 8, 9]);
+
+      // dispose 取消待提交计时器
+      tracker.updateCursor(4, cursorVisible: true);
+      tracker.dispose();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(emitted, [9, 8, 9]);
+    });
+  });
 }

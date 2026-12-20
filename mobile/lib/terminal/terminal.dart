@@ -115,8 +115,14 @@ class _TerminalScreenState extends State<TerminalScreen>
   /// 终端画面里到第几行为止有内容，弹键盘时按它算往上挪多少。
   final _contentRows = ValueNotifier<int>(0);
 
-  /// 终端当前光标所在视口行（光标隐藏时退化为最后有内容行），供防误弹键盘与行尾微按钮锚定。
+  /// 终端当前稳定输入锚点行（AI Agent 工作态按内容底边不变量锁定，其余按稳态防抖光标行），
+  /// 供防误弹键盘热区与行尾自适应微按钮共用。
   final _cursorRow = ValueNotifier<int>(0);
+  late final _cursorAnchor = TerminalCursorAnchorTracker(
+    onAnchorRow: (row) {
+      if (mounted) _cursorRow.value = row;
+    },
+  );
 
   /// 外部滚动/交互唤醒右侧「小幽灵」手柄。
   final _ghostWake = ValueNotifier<int>(0);
@@ -380,6 +386,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     _draftOpen = _draftPinned;
     _preferDraftFocus = _draftPinned;
     _agentState = agentStateOf(_liveTab.state);
+    _syncCursorAnchorMode(_liveTab, _agentState!);
     _focus.addListener(_syncPreferredFocus);
     _draftFocus.addListener(_syncPreferredFocus);
     _draftController.addListener(_onDraftTextChanged);
@@ -624,6 +631,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     _scroll.dispose();
     _pose.dispose();
     _contentRows.dispose();
+    _cursorAnchor.dispose();
     _cursorRow.dispose();
     _ghostWake.dispose();
     _autoHideRemain.dispose();
@@ -705,6 +713,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       _armDeferredFreshFlush();
     }
     _agentState = agentState;
+    _syncCursorAnchorMode(tab, agentState);
     final pinned = _draftPinned;
     if (pinned != _wasDraftPinned) {
       _wasDraftPinned = pinned;
@@ -744,6 +753,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       if (!mounted || _desk || !_resizes.report(cols, rows)) return;
       _cols = cols;
       _rows = rows;
+      _cursorAnchor.invalidateLearnedOffset();
       _schedule(fresh: true);
     });
   }
@@ -964,9 +974,20 @@ class _TerminalScreenState extends State<TerminalScreen>
     onTapCell: _onTapCell,
   );
 
-  void _onContentRows(int rows) => _contentRows.value = rows;
+  void _syncCursorAnchorMode(SessionTab tab, AgentState state) {
+    _cursorAnchor.updateMode(
+      agent: tab.agent,
+      working: state == AgentState.working,
+    );
+  }
 
-  void _onCursorRow(int row) => _cursorRow.value = row;
+  void _onContentRows(int rows) {
+    _contentRows.value = rows;
+    _cursorAnchor.updateContentRows(rows);
+  }
+
+  void _onCursorRow(int row, bool cursorVisible) =>
+      _cursorAnchor.updateCursor(row, cursorVisible: cursorVisible);
 
   /// 防误弹键盘：仅点在当前光标行热区内才弹起键盘；热区外若键盘已开则顺手收起，否则忽略。
   /// 热区行数在 [terminalTapHotzoneRadius] 基础上保底 40pt 物理触控半径，避免小字号或电脑缩放模式下拇指点不中提示行。
@@ -1369,6 +1390,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     // 先完全复位、清掉回滚，不然没盖到的格子留成碎片，回滚区也会重复一份
     if (piece.snapshot) {
       _controller.clearSelection();
+      _cursorAnchor.invalidateLearnedOffset();
       _apply(_resetBytes);
     }
     _apply(piece.bytes);
@@ -1483,6 +1505,22 @@ class _TerminalScreenState extends State<TerminalScreen>
         : 0.0;
     final overscroll = rawPixels - clamped;
     return -(subY + overscroll);
+  }
+
+  /// 主屏贴底坐标系下相对内容底边的实时纵移量（向下拉为正，底部越界回弹为负），
+  /// 供锚定在贴底视口行号 `_cursorRow` 上的行尾微按钮与画布 1:1 同步跟手。
+  double _scrollBottomOffsetY() {
+    if (_controller.activeScreen == flterm.TerminalScreen.alternate ||
+        !_scroll.hasClients) {
+      return 0.0;
+    }
+    final pos = _scroll.position;
+    if (!pos.hasPixels ||
+        !pos.hasContentDimensions ||
+        !pos.maxScrollExtent.isFinite) {
+      return 0.0;
+    }
+    return pos.maxScrollExtent - pos.pixels;
   }
 
   /// 快捷键栏的「发送文件」：相册里的照片或视频、拍照、「文件」App 里的，传到电脑上后把路径打进终端。
@@ -2038,9 +2076,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                         padTop +
                         (_cursorRow.value + 0.5) * cell.cellHeight * scale -
                         lift +
-                        (_desk
-                            ? _panY
-                            : _scrollSubOffsetY(cell.cellHeight) * scale) -
+                        (_desk ? _panY : _scrollBottomOffsetY() * scale) -
                         InlineActionPill.height / 2;
                     final maxTop = math.max(
                       8.0,
@@ -2053,16 +2089,17 @@ class _TerminalScreenState extends State<TerminalScreen>
                             ghostTopInBody +
                                 TerminalGhostHandle.handleSize +
                                 8);
-                    final right = nearGhost
-                        ? ghostRight + TerminalGhostHandle.handleSize + 8.0
-                        : ghostRight;
+                    final extraRight = nearGhost
+                        ? TerminalGhostHandle.handleSize + 8.0
+                        : 0.0;
                     return Stack(
                       children: [
                         InlineActionPill(
                           kind: kind,
                           visible: showInline,
                           top: top,
-                          right: right,
+                          right: ghostRight,
+                          extraRight: extraRight,
                           onPressed: () {
                             // 键盘刚收起的 300ms 内忽略误触，避免动画落位时误发 Enter/Esc。
                             final hiddenAt = _keyboardHiddenAt;

@@ -102,9 +102,9 @@ class TerminalRenderer extends LeafRenderObjectWidget {
   /// 变了在帧末报一次。手机弹键盘时按它决定终端往上挪多少。
   final ValueChanged<int>? onContentRows;
 
-  /// Posse: 光标所在视口行（从 0 算；隐藏光标 TUI 时回退到最后一行有内容的行），
-  /// 用于防误弹键盘热区与行尾自适应微按钮定位。
-  final ValueChanged<int>? onCursorRow;
+  /// Posse: 光标所在视口行（从 0 算；隐藏光标 TUI 时回退到最后一行有内容的行）及光标是否可见，
+  /// 用于防误弹键盘热区与行尾自适应微按钮定位（外层可据此区分隐藏重绘闪烁与持久无光标界面）。
+  final void Function(int row, bool cursorVisible)? onCursorRow;
 
   const TerminalRenderer({
     super.key,
@@ -280,6 +280,9 @@ class TerminalRenderBox extends RenderBox {
   var _scrollPaintOffsetY = 0.0;
   // Posse: 当前是否需要在主屏底部额外补画一行（绝对行号在 _syncFrameState 中按实时 scrollbar 现算，避免环形淘汰错位）。
   var _needsExtraRow = false;
+  // Posse: 记录最近一次真实同步（非 held）的帧是否处于贴底实时视口，与 TerminalFrameBuilder._CursorBuilder 精确同源。
+  var _lastSyncedAtBottom = true;
+  var _lastFrameHeld = false;
 
   /// Posse: 当前主屏亚行平移 + 越界回弹的画布纵移量，供点击、选区与 IME 坐标换算。
   double get scrollPaintOffsetY => _scrollPaintOffsetY;
@@ -294,21 +297,26 @@ class TerminalRenderBox extends RenderBox {
     markNeedsPaint();
   }
 
-  ValueChanged<int>? _onCursorRow;
+  void Function(int row, bool cursorVisible)? _onCursorRow;
   var _cursorRow = -1;
+  bool? _cursorVisible;
 
-  set onCursorRow(ValueChanged<int>? value) {
+  set onCursorRow(void Function(int row, bool cursorVisible)? value) {
     if (_onCursorRow == value) return;
     _onCursorRow = value;
     _cursorRow = -1;
+    _cursorVisible = null;
     markNeedsPaint();
   }
 
   /// Posse: 画完这一帧后看内容底边和光标行变了没有，变了在帧末报（画的途中不能让外面 setState）。
+  /// 仅在非 held 且真实贴底实时视口（与 TerminalFrameBuilder 同源）下上报，避免离底翻历史、
+  /// 精确向上滚整 1 行或同步更新挂起期间滑回底部把历史页末行/视口偏移误报为程序状态。
   void _reportContentRows() {
     final rowsCb = _onContentRows;
     final cursorCb = _onCursorRow;
     if (rowsCb == null && cursorCb == null) return;
+    if (_lastFrameHeld || !_lastSyncedAtBottom) return;
     final cursor = _paintState.cursor;
     var last = _pipeline.edges.lastInkRow;
     if (cursor.visible && cursor.position.row > last) {
@@ -324,13 +332,19 @@ class TerminalRenderBox extends RenderBox {
       }
     }
     if (cursorCb != null) {
-      final anchorRow = cursor.visible && cursor.position.row >= 0
+      final visible = cursor.visible && cursor.position.row >= 0;
+      final anchorRow = visible
           ? cursor.position.row
           : (last >= 0 ? last : 0);
-      if (anchorRow != _cursorRow) {
+      if (anchorRow != _cursorRow || visible != _cursorVisible) {
         _cursorRow = anchorRow;
+        _cursorVisible = visible;
         SchedulerBinding.instance.addPostFrameCallback((_) {
-          if (attached && _cursorRow == anchorRow) cursorCb(anchorRow);
+          if (attached &&
+              _cursorRow == anchorRow &&
+              _cursorVisible == visible) {
+            cursorCb(anchorRow, visible);
+          }
         });
       }
     }
@@ -989,8 +1003,17 @@ class TerminalRenderBox extends RenderBox {
 
     // 同步更新里别的原因（滚动、光标闪烁）要重画时，接着画上一帧的内容
     final held = _needsFrameSync && (_clearLimit != null || _syncHeld);
+    _lastFrameHeld = held;
     final terminalDirty = _needsFrameSync && !held;
     if (!held) _needsFrameSync = false;
+    if (terminalDirty) {
+      final sb = _terminal.scrollbar;
+      final scrollbackLen = sb.total - sb.visible;
+      _lastSyncedAtBottom =
+          _terminal.activeScreen == .alternate ||
+          scrollbackLen <= 0 ||
+          sb.offset >= scrollbackLen;
+    }
     // Posse: 实时按当前 scrollbar.offset 现算底部缓冲行号，防止回滚环形淘汰后与主画面错开一行。
     int? extraScreenRow;
     if (_needsExtraRow && !held && _terminal.activeScreen == .primary) {

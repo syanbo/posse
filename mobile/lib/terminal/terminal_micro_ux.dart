@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show Offset;
 
@@ -88,6 +89,221 @@ TerminalDockState resolveTerminalDock({
 
 /// 光标行尾自适应微按钮状态。
 enum InlineActionKind { esc, enter }
+
+/// 终端输入行锚点追踪器（跨全 Agent 根本解）：
+/// - AI Agent（Codex / Antigravity / Claude Code / OpenCode / Grok）在 `working` 态高频重绘
+///   spinner、流光动画、流式输出与状态栏时，PTY 光标被 TUI 当作画笔到处移动并伴随 `\x1b[?25l` 隐藏。
+/// - 本追踪器仅在 AI Agent 的空闲/等待态自动学习「输入框距内容底边行数」偏移 [offsetFromBottom]
+///   （不同 Agent、字号、折行自适应，无需硬编码），并在进入 `working` 态后屏蔽绘制光标跳动，
+///   改按 `lastInkRow - offsetFromBottom` 锁定输入框行（流式输出增减行时同步平滑跟随）；
+/// - 切 Agent（含 Shell → Agent）、终端尺寸/快照复位或多行输入发送（偏移 > 3）时自动失效旧偏移，
+///   退出 `working` 态不重放工作期脏画笔光标，非 `working` 态与普通 Shell 保持稳态防抖。
+class TerminalCursorAnchorTracker {
+  TerminalCursorAnchorTracker({
+    required this.onAnchorRow,
+    this.visibleDelay = const Duration(milliseconds: 120),
+    this.hiddenDelay = const Duration(milliseconds: 280),
+    this.workingLearnDelay = const Duration(milliseconds: 180),
+  });
+
+  final void Function(int row) onAnchorRow;
+  final Duration visibleDelay;
+  final Duration hiddenDelay;
+  final Duration workingLearnDelay;
+
+  static const _defaultAgentOffsetFromBottom = 2;
+  static const _maxSingleLineStatusOffset = 3;
+  static const _maxLearnedOffset = 6;
+
+  Timer? _timer;
+  String _agent = '';
+  var _working = false;
+  var _hasContentRows = false;
+  var _lastInkRow = 0;
+
+  var _hasLearnedOffset = false;
+  var _offsetFromBottom = 0;
+
+  int? _emittedRow;
+  var _hasSeenVisible = false;
+  int? _latestRawRow;
+  var _latestRawVisible = false;
+
+  bool get _isAgent => _agent.isNotEmpty;
+  int? get anchorRow => _emittedRow;
+  int get offsetFromBottom => _effectiveOffset;
+
+  bool get _lockToBottomOffset => _isAgent && _working;
+
+  int get _effectiveOffset => _hasLearnedOffset
+      ? _offsetFromBottom
+      : (_isAgent ? _defaultAgentOffsetFromBottom : 0);
+
+  int _workingAnchorRow() {
+    if (!_hasContentRows) {
+      return _emittedRow ?? _latestRawRow ?? 0;
+    }
+    return (_lastInkRow - _effectiveOffset).clamp(0, _lastInkRow);
+  }
+
+  /// 终端列宽变化、切布局或收到整屏快照复位时，清空先前学到的底部偏移以重新适应新折行高度。
+  void invalidateLearnedOffset() {
+    _hasLearnedOffset = false;
+    if (_lockToBottomOffset) _cancelTimer();
+  }
+
+  void updateMode({required String? agent, required bool working}) {
+    final normalized = agent ?? '';
+    final agentChanged = normalized != _agent;
+    final wasLocked = _lockToBottomOffset;
+    if (!agentChanged && _working == working) return;
+
+    if (agentChanged) {
+      _agent = normalized;
+      _hasLearnedOffset = false;
+      _offsetFromBottom = 0;
+      _cancelTimer();
+    }
+    _working = working;
+    final nowLocked = _lockToBottomOffset;
+
+    if (nowLocked && !wasLocked) {
+      // 多行输入发送后输入框通常会缩回单行：若此前学到偏移超过常规状态栏高度（> 3），
+      // 清除旧偏移并在新工作态回退默认安全偏移并允许稳定光标重新校准。
+      if (_hasLearnedOffset && _offsetFromBottom > _maxSingleLineStatusOffset) {
+        _hasLearnedOffset = false;
+      }
+      _cancelTimer();
+      if (_hasContentRows) {
+        _emit(_workingAnchorRow());
+      }
+      return;
+    }
+    if (!nowLocked && wasLocked) {
+      // 退出工作态时绝不直接重放工作期脏画笔光标（避免跳到思考区/工具行）；
+      // 等待退出工作态后的真实新光标或快照刷新对齐。仅当工作末期处于持续隐藏态且
+      // 渲染层可能因值相同去重不重发时，挂一个保守的 hiddenDelay 回退末行定时器。
+      _cancelTimer();
+      if (!_latestRawVisible && _hasContentRows && _emittedRow != _lastInkRow) {
+        _timer = Timer(hiddenDelay, () {
+          _timer = null;
+          if (_lockToBottomOffset || !_hasContentRows) return;
+          _emit(_lastInkRow);
+        });
+      }
+    }
+  }
+
+  void updateContentRows(int rows) {
+    final hadRows = _hasContentRows;
+    final nextLast = rows > 0 ? rows - 1 : 0;
+    _hasContentRows = rows > 0;
+    final changed = !hadRows || nextLast != _lastInkRow;
+    if (!changed && !_lockToBottomOffset) return;
+    _lastInkRow = nextLast;
+    if (_lockToBottomOffset) {
+      // 行数变动期间取消尚未到期的进页校准定时器，防止流式输出增长把过期偏移固化。
+      if (changed && !_hasLearnedOffset) _cancelTimer();
+      _emit(_hasContentRows ? _workingAnchorRow() : 0);
+    } else if (!_hasContentRows && _emittedRow != null && _emittedRow != 0) {
+      _cancelTimer();
+      _emit(0);
+    }
+  }
+
+  void updateCursor(int row, {required bool cursorVisible}) {
+    _latestRawRow = row;
+    _latestRawVisible = cursorVisible;
+
+    if (_lockToBottomOffset) {
+      // 工作态下屏蔽画笔光标乱跳；若进页即处于工作态尚未学到偏移，仅在光标于底部输入区
+      // （距底 1..5 行；故意排除 0 以免把重绘状态栏末行的假阳性光标误学为 0）稳定停留满
+      // workingLearnDelay 且行数未变时学习一次。
+      if (!_hasLearnedOffset && _hasContentRows && cursorVisible) {
+        final candidateOffset = _lastInkRow - row;
+        if (candidateOffset >= 1 && candidateOffset <= 5) {
+          _cancelTimer();
+          _timer = Timer(workingLearnDelay, () {
+            _timer = null;
+            if (!_lockToBottomOffset ||
+                _hasLearnedOffset ||
+                !_hasContentRows ||
+                !_latestRawVisible ||
+                _latestRawRow == null ||
+                (_lastInkRow - _latestRawRow!) != candidateOffset) {
+              return;
+            }
+            _offsetFromBottom = candidateOffset;
+            _hasLearnedOffset = true;
+            _emit(_workingAnchorRow());
+          });
+          return;
+        }
+      }
+      _cancelTimer();
+      if (_emittedRow == null && _hasContentRows) {
+        _emit(_workingAnchorRow());
+      }
+      return;
+    }
+
+    if (_emittedRow == null) {
+      _commitIdle(row, cursorVisible: cursorVisible);
+      return;
+    }
+    if (cursorVisible && !_hasSeenVisible) {
+      _commitIdle(row, cursorVisible: true);
+      return;
+    }
+    if (row == _emittedRow) {
+      if (cursorVisible) {
+        _hasSeenVisible = true;
+        _learnOffset(row);
+      }
+      _cancelTimer();
+      return;
+    }
+    _cancelTimer();
+    final delay = cursorVisible ? visibleDelay : hiddenDelay;
+    _timer = Timer(delay, () {
+      _timer = null;
+      if (_lockToBottomOffset) return;
+      _commitIdle(row, cursorVisible: cursorVisible);
+    });
+  }
+
+  void _commitIdle(int row, {required bool cursorVisible}) {
+    _cancelTimer();
+    if (cursorVisible) {
+      _hasSeenVisible = true;
+      _learnOffset(row);
+    }
+    _emit(row);
+  }
+
+  void _learnOffset(int visibleRow) {
+    // 仅在 AI Agent 下学习状态栏偏移，避免普通 Shell 把 offset=0 固化给后续启动的 Agent。
+    if (!_isAgent || !_hasContentRows || visibleRow > _lastInkRow) return;
+    final offset = _lastInkRow - visibleRow;
+    if (offset >= 0 && offset <= _maxLearnedOffset) {
+      _offsetFromBottom = offset;
+      _hasLearnedOffset = true;
+    }
+  }
+
+  void _emit(int row) {
+    if (_emittedRow == row) return;
+    _emittedRow = row;
+    onAnchorRow(row);
+  }
+
+  void _cancelTimer() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void dispose() => _cancelTimer();
+}
 
 InlineActionKind resolveInlineActionKind({
   required AgentState agentState,

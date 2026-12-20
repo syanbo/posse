@@ -88,8 +88,8 @@ class TerminalView extends StatefulWidget {
   /// Posse: 画面里到第几行为止有内容，见 [TerminalRenderer.onContentRows]。
   final ValueChanged<int>? onContentRows;
 
-  /// Posse: 光标所在视口行（隐藏光标时回退到末行），见 [TerminalRenderer.onCursorRow]。
-  final ValueChanged<int>? onCursorRow;
+  /// Posse: 光标所在视口行（隐藏光标时回退到末行）及可见态，见 [TerminalRenderer.onCursorRow]。
+  final void Function(int row, bool cursorVisible)? onCursorRow;
 
   /// Scroll physics for scrollback navigation.
   ///
