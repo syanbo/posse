@@ -698,7 +698,7 @@ fi
 
 if [ -n "$archs" ] && [ "$desktop_ok" -eq 1 ]; then
 	if [ "$arm64_only" -eq 1 ]; then
-		echo "本次为 --arm64-only 发布，跳过 Homebrew Cask 同步（补全 Intel 后再运行：scripts/release.sh && scripts/homebrew-cask.sh $version）"
+		echo "本次为 --arm64-only 发布，跳过 Homebrew Cask 同步（补全 Intel 后再运行：scripts/release.sh && scripts/homebrew-cask.sh ${version}）"
 	elif ! scripts/homebrew-cask.sh "$version"; then
 		echo "Homebrew Cask 同步失败，可稍后补跑：scripts/homebrew-cask.sh $version" >&2
 	fi
