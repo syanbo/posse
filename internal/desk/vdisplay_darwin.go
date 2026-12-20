@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +39,7 @@ type vdisplayAPI struct {
 	modeUsable   func(uintptr) bool
 	beginConfig  func(*uintptr) int32
 	configMode   func(uintptr, uint32, uintptr, uintptr) int32
+	configOrigin func(uintptr, uint32, int32, int32) int32
 	completeCfg  func(uintptr, uint32) int32
 	cancelCfg    func(uintptr) int32
 	setMode      func(uint32, uintptr, uintptr) int32
@@ -45,6 +48,10 @@ type vdisplayAPI struct {
 	cfStringLen  func(uintptr) int
 	cfStringUTF8 func(uintptr, *byte, int, uint32) bool
 	keyDupLowRes uintptr
+
+	// Accessibility 坐标/尺寸值构造与读取（将活跃窗口移入虚拟屏）
+	axValueCreate func(int32, unsafe.Pointer) uintptr
+	axValueGet    func(uintptr, int32, unsafe.Pointer) bool
 
 	// ObjC 消息调用器（避免 amd64 大结构返回问题，虚拟屏均仅传标量/cgSize）
 	setU32       func(objc.ID, objc.SEL, uint32)
@@ -66,6 +73,7 @@ func (v *vdisplayAPI) load() {
 
 		cg := softDl("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
 		cf := softDl("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+		hi := softDl("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
 		objcLib := softDl("/usr/lib/libobjc.A.dylib")
 		sendAddr := softSym(objcLib, "objc_msgSend")
 
@@ -80,6 +88,7 @@ func (v *vdisplayAPI) load() {
 		v.modeUsable = softFn[func(uintptr) bool](cg, "CGDisplayModeIsUsableForDesktopGUI")
 		v.beginConfig = softFn[func(*uintptr) int32](cg, "CGBeginDisplayConfiguration")
 		v.configMode = softFn[func(uintptr, uint32, uintptr, uintptr) int32](cg, "CGConfigureDisplayWithDisplayMode")
+		v.configOrigin = softFn[func(uintptr, uint32, int32, int32) int32](cg, "CGConfigureDisplayOrigin")
 		v.completeCfg = softFn[func(uintptr, uint32) int32](cg, "CGCompleteDisplayConfiguration")
 		v.cancelCfg = softFn[func(uintptr) int32](cg, "CGCancelDisplayConfiguration")
 		v.setMode = softFn[func(uint32, uintptr, uintptr) int32](cg, "CGDisplaySetDisplayMode")
@@ -88,6 +97,8 @@ func (v *vdisplayAPI) load() {
 		v.cfStringLen = softFn[func(uintptr) int](cf, "CFStringGetLength")
 		v.cfStringUTF8 = softFn[func(uintptr, *byte, int, uint32) bool](cf, "CFStringGetCString")
 		v.keyDupLowRes = softCF(cg, "kCGDisplayShowDuplicateLowResolutionModes")
+		v.axValueCreate = softFn[func(int32, unsafe.Pointer) uintptr](hi, "AXValueCreate")
+		v.axValueGet = softFn[func(uintptr, int32, unsafe.Pointer) bool](hi, "AXValueGetValue")
 
 		if sendAddr != 0 {
 			purego.RegisterFunc(&v.setU32, sendAddr)
@@ -234,19 +245,20 @@ type virtualMonitor struct {
 	id  uint32
 }
 
-func (m *macAPI) createOrResizeVirtual(prev *virtualMonitor, spec VirtualDisplaySpec) (*virtualMonitor, error) {
+func (m *macAPI) createOrResizeVirtual(prev *virtualMonitor, spec VirtualDisplaySpec) (*virtualMonitor, bool, error) {
 	if err := spec.Validate(); err != nil {
-		return prev, err
+		return prev, false, err
 	}
 	vdisp.load()
 	if vdisp.clsDesc == 0 || vdisp.clsMode == 0 || vdisp.clsSettings == 0 || vdisp.clsDisplay == 0 || vdisp.initWithDesc == nil || vdisp.applySett == nil {
-		return prev, errors.New("desk: CGVirtualDisplay is unavailable on this macOS version")
+		return prev, false, errors.New("desk: CGVirtualDisplay is unavailable on this macOS version")
 	}
+	created := prev == nil || prev.obj == 0
 	mon := prev
-	if mon == nil || mon.obj == 0 {
+	if created {
 		desc := m.init(m.alloc(vdisp.clsDesc, m.sel("alloc")), m.sel("init"))
 		if desc == 0 {
-			return nil, errors.New("desk: failed to allocate CGVirtualDisplayDescriptor")
+			return nil, false, errors.New("desk: failed to allocate CGVirtualDisplayDescriptor")
 		}
 		defer m.release(desc, m.sel("release"))
 		m.setPtr(desc, m.sel("setName:"), uintptr(m.string("Posse Virtual Display")))
@@ -258,33 +270,104 @@ func (m *macAPI) createOrResizeVirtual(prev *virtualMonitor, spec VirtualDisplay
 		vdisp.setSize(desc, m.sel("setSizeInMillimeters:"), cgPoint{X: 520, Y: 325})
 		obj := vdisp.initWithDesc(m.alloc(vdisp.clsDisplay, m.sel("alloc")), m.sel("initWithDescriptor:"), desc)
 		if obj == 0 {
-			return nil, errors.New("desk: macOS declined to create CGVirtualDisplay")
+			return nil, false, errors.New("desk: macOS declined to create CGVirtualDisplay")
 		}
 		mon = &virtualMonitor{obj: obj, id: vdisp.getU32(obj, m.sel("displayID"))}
 	}
-	settings := m.init(m.alloc(vdisp.clsSettings, m.sel("alloc")), m.sel("init"))
-	if settings == 0 {
-		return mon, errors.New("desk: failed to allocate CGVirtualDisplaySettings")
+	applyVirtualMode := func(hiDPI bool, rate float64) bool {
+		settings := m.init(m.alloc(vdisp.clsSettings, m.sel("alloc")), m.sel("init"))
+		if settings == 0 {
+			return false
+		}
+		defer m.release(settings, m.sel("release"))
+		hi := uint32(0)
+		if hiDPI {
+			hi = 1
+		}
+		vdisp.setU32(settings, m.sel("setHiDPI:"), hi)
+		mode := vdisp.initMode(m.alloc(vdisp.clsMode, m.sel("alloc")), m.sel("initWithWidth:height:refreshRate:"), uintptr(spec.Width), uintptr(spec.Height), rate)
+		if mode == 0 {
+			return false
+		}
+		defer m.release(mode, m.sel("release"))
+		modeID := uintptr(mode)
+		modesArr := m.arrayCount(m.clsArray, m.sel("arrayWithObjects:count:"), unsafe.Pointer(&modeID), 1)
+		m.setPtr(settings, m.sel("setModes:"), uintptr(modesArr))
+		return vdisp.applySett(mon.obj, m.sel("applySettings:"), settings)
 	}
-	defer m.release(settings, m.sel("release"))
-	hiDPI := uint32(0)
-	if spec.HiDPI {
-		hiDPI = 1
+	rate := spec.NormalizedRefreshRate()
+	appliedHiDPI := spec.HiDPI
+	applied := applyVirtualMode(spec.HiDPI, rate)
+	if !applied && rate > 60.0 {
+		applied = applyVirtualMode(spec.HiDPI, 60.0)
 	}
-	vdisp.setU32(settings, m.sel("setHiDPI:"), hiDPI)
-	mode := vdisp.initMode(m.alloc(vdisp.clsMode, m.sel("alloc")), m.sel("initWithWidth:height:refreshRate:"), uintptr(spec.Width), uintptr(spec.Height), 60.0)
-	if mode == 0 {
-		return mon, errors.New("desk: failed to allocate CGVirtualDisplayMode")
+	if !applied && spec.HiDPI {
+		appliedHiDPI = false
+		applied = applyVirtualMode(false, 60.0)
 	}
-	defer m.release(mode, m.sel("release"))
-	modeID := uintptr(mode)
-	modesArr := m.arrayCount(m.clsArray, m.sel("arrayWithObjects:count:"), unsafe.Pointer(&modeID), 1)
-	m.setPtr(settings, m.sel("setModes:"), uintptr(modesArr))
-	if !vdisp.applySett(mon.obj, m.sel("applySettings:"), settings) {
-		return mon, errors.New("desk: macOS could not apply virtual display settings")
+	if !applied {
+		// 首次新建但模式应用失败时必须立即销毁对象，避免系统残留幽灵虚拟显示器。
+		if created {
+			m.destroyVirtual(mon)
+			return nil, false, errors.New("desk: macOS could not apply virtual display settings")
+		}
+		return mon, false, errors.New("desk: macOS could not apply virtual display settings")
 	}
 	mon.id = vdisp.getU32(mon.obj, m.sel("displayID"))
-	return mon, nil
+	return mon, appliedHiDPI, nil
+}
+
+// snapshotPhysicalOrigins 记录当前所有在线物理显示器的原始全局坐标与逻辑宽度。
+func (m *macAPI) snapshotPhysicalOrigins(excludeID uint32) []DisplayOrigin {
+	if m.displayBounds == nil {
+		return nil
+	}
+	ids := m.displayIDs()
+	out := make([]DisplayOrigin, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 || id == excludeID {
+			continue
+		}
+		b := m.displayBounds(id)
+		out = append(out, DisplayOrigin{
+			ID:    id,
+			X:     int32(math.Round(b.X)),
+			Y:     int32(math.Round(b.Y)),
+			Width: int32(math.Round(b.W)),
+		})
+	}
+	return out
+}
+
+// applyDisplayOrigins 一次性原子提交一组显示器的全局原点排布，避免多屏与虚拟屏重叠。
+func (m *macAPI) applyDisplayOrigins(origins []DisplayOrigin) error {
+	if len(origins) == 0 {
+		return nil
+	}
+	vdisp.load()
+	if vdisp.beginConfig == nil || vdisp.configOrigin == nil || vdisp.completeCfg == nil {
+		return errors.New("desk: CGConfigureDisplayOrigin unavailable")
+	}
+	var cfg uintptr
+	if rc := vdisp.beginConfig(&cfg); rc != 0 {
+		return fmt.Errorf("desk: CGBeginDisplayConfiguration failed (%d)", rc)
+	}
+	for _, o := range origins {
+		if o.ID == 0 {
+			continue
+		}
+		if rc := vdisp.configOrigin(cfg, o.ID, o.X, o.Y); rc != 0 {
+			if vdisp.cancelCfg != nil {
+				vdisp.cancelCfg(cfg)
+			}
+			return fmt.Errorf("desk: CGConfigureDisplayOrigin(%d) failed (%d)", o.ID, rc)
+		}
+	}
+	// kCGConfigureForSession = 1；CGCompleteDisplayConfiguration 无论成败均会消费 cfg，无需再调 cancelCfg。
+	if rc := vdisp.completeCfg(cfg, 1); rc != 0 {
+		return fmt.Errorf("desk: CGCompleteDisplayConfiguration failed (%d)", rc)
+	}
+	return nil
 }
 
 func (m *macAPI) destroyVirtual(mon *virtualMonitor) {
@@ -296,6 +379,36 @@ func (m *macAPI) destroyVirtual(mon *virtualMonitor) {
 	mon.id = 0
 }
 
+// restorePhysicalOriginsLocked 还原所有仍在线物理屏的原始坐标；keepVirtualID 非 0 时将其放到全部物理屏最右侧。
+func (e *engine) restorePhysicalOriginsLocked(keepVirtualID uint32) {
+	if len(e.origDisplayOrigins) == 0 {
+		return
+	}
+	orig := e.origDisplayOrigins
+	e.origDisplayOrigins = nil
+	e.mac.withPool(func() {
+		online := e.mac.displayIDs()
+		var toApply []DisplayOrigin
+		var onlineOrig []DisplayOrigin
+		for _, o := range orig {
+			if slices.Contains(online, o.ID) {
+				toApply = append(toApply, o)
+				onlineOrig = append(onlineOrig, o)
+			}
+		}
+		if keepVirtualID != 0 && slices.Contains(online, keepVirtualID) {
+			toApply = append(toApply, DisplayOrigin{
+				ID: keepVirtualID,
+				X:  ComputeNonPrimaryVirtualX(onlineOrig),
+				Y:  0,
+			})
+		}
+		if err := e.mac.applyDisplayOrigins(toApply); err != nil {
+			e.logf("virtual display restore origins: %v", err)
+		}
+	})
+}
+
 // setVirtualDisplay 在采集子进程内创建、调整或销毁原生虚拟显示器，并在就绪后刷新列表。
 func (e *engine) setVirtualDisplay(spec VirtualDisplaySpec) error {
 	if err := spec.Validate(); err != nil {
@@ -304,6 +417,7 @@ func (e *engine) setVirtualDisplay(spec VirtualDisplaySpec) error {
 	e.vdispMu.Lock()
 	defer e.vdispMu.Unlock()
 	if spec.Width == 0 && spec.Height == 0 {
+		e.restorePhysicalOriginsLocked(0)
 		if e.vmon != nil {
 			oldID := e.vmon.id
 			e.mac.withPool(func() { e.mac.destroyVirtual(e.vmon) })
@@ -322,24 +436,170 @@ func (e *engine) setVirtualDisplay(spec VirtualDisplaySpec) error {
 	}
 	var err error
 	var mon *virtualMonitor
+	var appliedHiDPI bool
+	reused := e.vmon != nil && e.vmon.obj != 0
+	prevW, prevH := 0, 0
+	if reused {
+		e.mac.withPool(func() { prevW, prevH = e.mac.displayPixels(e.vmon.id) })
+	}
 	e.mac.withPool(func() {
-		mon, err = e.mac.createOrResizeVirtual(e.vmon, spec)
+		mon, appliedHiDPI, err = e.mac.createOrResizeVirtual(e.vmon, spec)
 	})
 	if err != nil {
 		return err
 	}
 	e.vmon = mon
 	e.vmonID.Store(mon.id)
-	// 等待 CoreGraphics 将虚拟屏发布进活跃显示器列表（响应停止信号及时退出）
-	deadline := time.Now().Add(2 * time.Second)
-	for !e.stopping.Load() && time.Now().Before(deadline) {
-		pw, ph := e.mac.displayPixels(mon.id)
-		if pw >= 2 && ph >= 2 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+	// 等待 CoreGraphics 按实际生效的 HiDPI 倍率发布新像素尺寸（避免 1x→2x 同逻辑尺寸提前跳出）
+	wantScale := 1
+	if appliedHiDPI {
+		wantScale = 2
 	}
-	e.logf("virtual display %d ready (%dx%d hiDPI=%v)", mon.id, spec.Width, spec.Height, spec.HiDPI)
+	wantPW, wantPH := spec.Width*wantScale, spec.Height*wantScale
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for !e.stopping.Load() && time.Now().Before(deadline) {
+		var pw, ph int
+		e.mac.withPool(func() { pw, ph = e.mac.displayPixels(mon.id) })
+		if pw >= 2 && ph >= 2 {
+			if (!reused && (pw == wantPW && ph == wantPH)) ||
+				(pw == wantPW && ph == wantPH) ||
+				(reused && (pw != prevW || ph != prevH)) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	// 可选：临时设为主屏（Dock 随行）。旋转/缩放改变宽度时同步平移全部物理屏防止重叠。
+	if spec.Primary {
+		e.mac.withPool(func() {
+			if len(e.origDisplayOrigins) == 0 {
+				e.origDisplayOrigins = e.mac.snapshotPhysicalOrigins(mon.id)
+			}
+			online := e.mac.displayIDs()
+			var onlineOrig []DisplayOrigin
+			for _, o := range e.origDisplayOrigins {
+				if slices.Contains(online, o.ID) {
+					onlineOrig = append(onlineOrig, o)
+				}
+			}
+			shifted := ComputePrimaryShiftOrigins(spec.Width, onlineOrig)
+			layout := make([]DisplayOrigin, 0, 1+len(shifted))
+			layout = append(layout, DisplayOrigin{ID: mon.id, X: 0, Y: 0})
+			layout = append(layout, shifted...)
+			if perr := e.mac.applyDisplayOrigins(layout); perr != nil {
+				e.logf("virtual display primary layout: %v", perr)
+			}
+		})
+	} else if len(e.origDisplayOrigins) > 0 {
+		e.restorePhysicalOriginsLocked(mon.id)
+	}
+	e.logf("virtual display %d ready (%dx%d hiDPI=%v rate=%.0f primary=%v)", mon.id, spec.Width, spec.Height, appliedHiDPI, spec.NormalizedRefreshRate(), spec.Primary)
+	return nil
+}
+
+// moveActiveWindowToVirtual 通过 Accessibility 将当前前台活跃应用窗口移入虚拟屏居中适配。
+func (e *engine) moveActiveWindowToVirtual() error {
+	vid := e.vmonID.Load()
+	if vid == 0 {
+		return errors.New("desk: no active virtual display")
+	}
+	vdisp.load()
+	if e.mac.axApp == nil || e.mac.axCopy == nil || e.mac.axSet == nil || vdisp.axValueCreate == nil || e.mac.displayBounds == nil {
+		return errors.New("desk: accessibility window move API unavailable")
+	}
+	var moveErr error
+	e.mac.withPool(func() {
+		bounds := e.mac.displayBounds(vid)
+		if bounds.W <= 0 || bounds.H <= 0 {
+			moveErr = errors.New("desk: virtual display bounds unavailable")
+			return
+		}
+		excluded := e.excludedWindowIDs()
+		inVirtual := func(w rawWindow) bool {
+			cx := w.X + w.W/2
+			cy := w.Y + w.H/2
+			return cx >= bounds.X && cx < bounds.X+bounds.W && cy >= bounds.Y && cy < bounds.Y+bounds.H
+		}
+		pid := e.mac.frontPID()
+		selfPID := int32(os.Getpid())
+		if pid == 0 || pid == selfPID {
+			// 若前台是自身采集进程，优先选物理屏上最顶层的非排除普通应用窗口
+			for _, w := range e.mac.windowInfos(cgListOnScreen|cgListExcludeDesktop, 0) {
+				if w.Layer == 0 && w.PID != 0 && w.PID != selfPID && !slices.Contains(excluded, w.ID) && !inVirtual(w) {
+					pid = w.PID
+					break
+				}
+			}
+		}
+		if pid == 0 {
+			moveErr = errors.New("desk: no frontmost application window")
+			return
+		}
+		app := e.mac.axApp(pid)
+		if app == 0 {
+			moveErr = fmt.Errorf("desk: AXUIElement unavailable for pid %d", pid)
+			return
+		}
+		defer e.mac.cfRelease(app)
+
+		var win uintptr
+		if rc := e.mac.axCopy(app, uintptr(e.mac.string("AXFocusedWindow")), &win); rc != 0 || win == 0 {
+			var wins uintptr
+			if rc2 := e.mac.axCopy(app, uintptr(e.mac.string("AXWindows")), &wins); rc2 == 0 && wins != 0 {
+				if e.mac.arrayCountCF(wins) > 0 {
+					win = e.mac.arrayGet(wins, 0)
+					if win != 0 {
+						e.mac.cfRetain(win)
+					}
+				}
+				e.mac.cfRelease(wins)
+			}
+		}
+		if win == 0 {
+			moveErr = errors.New("desk: active application has no movable window")
+			return
+		}
+		defer e.mac.cfRelease(win)
+
+		var curSize cgPoint
+		var sizeVal uintptr
+		// kAXValueCGSizeType = 2
+		if e.mac.axCopy(win, uintptr(e.mac.string("AXSize")), &sizeVal) == 0 && sizeVal != 0 {
+			if vdisp.axValueGet != nil {
+				vdisp.axValueGet(sizeVal, 2, unsafe.Pointer(&curSize))
+			}
+			e.mac.cfRelease(sizeVal)
+		}
+		nx, ny, nw, nh := ComputeMovedWindowFrame(bounds.X, bounds.Y, bounds.W, bounds.H, curSize.X, curSize.Y)
+		pos := cgPoint{X: nx, Y: ny}
+		sz := cgPoint{X: nw, Y: nh}
+		// 跨屏搬移采用 AXSize -> AXPosition -> AXSize 三步法，避免物理屏大窗口在移入窄小虚拟屏时被 WindowServer 钳回原屏。
+		// kAXValueCGPointType = 1, kAXValueCGSizeType = 2
+		if sv1 := vdisp.axValueCreate(2, unsafe.Pointer(&sz)); sv1 != 0 {
+			_ = e.mac.axSet(win, uintptr(e.mac.string("AXSize")), sv1)
+			e.mac.cfRelease(sv1)
+		}
+		if pv := vdisp.axValueCreate(1, unsafe.Pointer(&pos)); pv != 0 {
+			if rc := e.mac.axSet(win, uintptr(e.mac.string("AXPosition")), pv); rc != 0 {
+				moveErr = fmt.Errorf("desk: set AXPosition failed (%d)", rc)
+			}
+			e.mac.cfRelease(pv)
+		}
+		if sv2 := vdisp.axValueCreate(2, unsafe.Pointer(&sz)); sv2 != 0 {
+			if rc := e.mac.axSet(win, uintptr(e.mac.string("AXSize")), sv2); rc != 0 && moveErr == nil {
+				moveErr = fmt.Errorf("desk: set AXSize failed (%d)", rc)
+			}
+			e.mac.cfRelease(sv2)
+		}
+		if e.mac.axAction != nil {
+			_ = e.mac.axAction(win, uintptr(e.mac.string("AXRaise")))
+		}
+	})
+	if moveErr != nil {
+		e.logf("move active window: %v", moveErr)
+		return moveErr
+	}
+	e.logf("moved active window to virtual display %d", vid)
 	return nil
 }
 
@@ -482,6 +742,7 @@ func (e *engine) restoreDisplayModes(req RestoreModeRequest) error {
 func (e *engine) cleanupVirtualAndModes() {
 	_ = e.restoreDisplayModes(RestoreModeRequest{Display: 0, OnlyIfUnchanged: true})
 	e.vdispMu.Lock()
+	e.restorePhysicalOriginsLocked(0)
 	mon := e.vmon
 	e.vmon = nil
 	e.vmonID.Store(0)

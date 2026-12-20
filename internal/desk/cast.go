@@ -155,7 +155,7 @@ type ResolutionChange struct {
 // PinnedFPS 把对端报来的帧率规整成能手选的档位，别的值都当自动（0）。
 func PinnedFPS(v int64) uint32 {
 	switch v {
-	case 120, 60, 30, 15:
+	case 120, 60, 30, 15, 5:
 		return uint32(v)
 	}
 	return 0

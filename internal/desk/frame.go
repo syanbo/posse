@@ -220,21 +220,22 @@ const (
 	CtrlKeyframe byte = 1
 	CtrlBitrate  byte = 2
 	// 3 以前是停止（CtrlStop），父进程从来不发、子进程靠控制管道关闭停下：别再挪作他用
-	CtrlInput          byte = 4
-	CtrlDisplay        byte = 5
-	CtrlFPS            byte = 6
-	CtrlScale          byte = 7  // 画面长边除以几：1 原样，2 减半（码率低到 15 帧及以下时，关键帧小得多）
-	CtrlWindows        byte = 8  // 要窗口列表，子进程回一帧 KindWindows
-	CtrlWindow         byte = 9  // 只看这个窗口（CGWindowID）；CtrlDisplay 回到整块屏
-	CtrlResolution     byte = 10 // 清晰度和自动缩放一起更新，避免中间档位重建
-	CtrlAckFrame       byte = 11 // 负载 8 字节小端 uint64：手机连续无损送解的最大帧号
-	CtrlLTRRefresh     byte = 12 // 请求优先用已确认 LTR 编无花屏恢复帧，无可用 LTR 时回退强制 IDR
-	CtrlExcludeWindows byte = 13 // 负载 N 个小端 uint32：整屏采集时排除的 CGWindowID（如隐私屏保遮罩窗）
-	CtrlVirtualDisplay byte = 14 // 负载 JSON VirtualDisplaySpec：创建/调整/销毁原生虚拟显示器
-	CtrlMatchMode      byte = 15 // 负载 JSON MatchModeRequest：将物理屏或虚拟屏切到目标逻辑分辨率与 HiDPI
-	CtrlRestoreMode    byte = 16 // 负载 JSON RestoreModeRequest：还原已修改的显示器模式
-	CtrlCongestion     byte = 17 // 负载 1 字节 CongestionLevel：通知采集子进程当前链路拥塞档位以抑制静止补帧
-	CtrlDropFiles      byte = 18 // 负载 JSON DropRequest：在远端目标落点发起原生文件拖拽投递（Wave 3）
+	CtrlInput            byte = 4
+	CtrlDisplay          byte = 5
+	CtrlFPS              byte = 6
+	CtrlScale            byte = 7  // 画面长边除以几：1 原样，2 减半（码率低到 15 帧及以下时，关键帧小得多）
+	CtrlWindows          byte = 8  // 要窗口列表，子进程回一帧 KindWindows
+	CtrlWindow           byte = 9  // 只看这个窗口（CGWindowID）；CtrlDisplay 回到整块屏
+	CtrlResolution       byte = 10 // 清晰度和自动缩放一起更新，避免中间档位重建
+	CtrlAckFrame         byte = 11 // 负载 8 字节小端 uint64：手机连续无损送解的最大帧号
+	CtrlLTRRefresh       byte = 12 // 请求优先用已确认 LTR 编无花屏恢复帧，无可用 LTR 时回退强制 IDR
+	CtrlExcludeWindows   byte = 13 // 负载 N 个小端 uint32：整屏采集时排除的 CGWindowID（如隐私屏保遮罩窗）
+	CtrlVirtualDisplay   byte = 14 // 负载 JSON VirtualDisplaySpec：创建/调整/销毁原生虚拟显示器
+	CtrlMatchMode        byte = 15 // 负载 JSON MatchModeRequest：将物理屏或虚拟屏切到目标逻辑分辨率与 HiDPI
+	CtrlRestoreMode      byte = 16 // 负载 JSON RestoreModeRequest：还原已修改的显示器模式
+	CtrlCongestion       byte = 17 // 负载 1 字节 CongestionLevel：通知采集子进程当前链路拥塞档位以抑制静止补帧
+	CtrlDropFiles        byte = 18 // 负载 JSON DropRequest：在远端目标落点发起原生文件拖拽投递（Wave 3）
+	CtrlMoveActiveWindow byte = 19 // 将当前前台活跃窗口移入虚拟显示器居中适配
 )
 
 // Control 是父进程写给子进程的一条控制。码率只在 CtrlBitrate 时有意义，单位是比特每秒。

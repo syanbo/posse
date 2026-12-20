@@ -32,12 +32,28 @@ func (m DisplayModeSpec) Matches(other DisplayModeSpec) bool {
 // VirtualDisplaySpec 指定要创建或调整的原生虚拟显示器参数。
 // Width/Height 为 0 表示销毁虚拟显示器。
 type VirtualDisplaySpec struct {
-	Width  int  `json:"width"`
-	Height int  `json:"height"`
-	HiDPI  bool `json:"hiDPI"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	HiDPI       bool    `json:"hiDPI"`
+	RefreshRate float64 `json:"refreshRate,omitempty"`
+	Primary     bool    `json:"primary,omitempty"`
 }
 
-// Validate 检查虚拟显示器尺寸是否在 macOS CoreGraphics 合法范围内。
+// NormalizedRefreshRate 返回规范化后的虚拟屏刷新率（默认 60Hz，支持最高 120Hz）。
+func (v VirtualDisplaySpec) NormalizedRefreshRate() float64 {
+	if v.RefreshRate <= 0 {
+		return 60.0
+	}
+	if v.RefreshRate < 30 {
+		return 30.0
+	}
+	if v.RefreshRate > 120 {
+		return 120.0
+	}
+	return v.RefreshRate
+}
+
+// Validate 检查虚拟显示器尺寸与刷新率是否在 macOS CoreGraphics 合法范围内。
 func (v VirtualDisplaySpec) Validate() error {
 	if v.Width == 0 && v.Height == 0 {
 		return nil
@@ -49,7 +65,81 @@ func (v VirtualDisplaySpec) Validate() error {
 	if v.Width < 320 || v.Height < 200 || v.Width > limit || v.Height > limit {
 		return errors.New("desk: virtual display dimensions out of range")
 	}
+	if v.RefreshRate != 0 && (v.RefreshRate < 30 || v.RefreshRate > 120 || math.IsNaN(v.RefreshRate) || math.IsInf(v.RefreshRate, 0)) {
+		return errors.New("desk: virtual display refresh rate out of range")
+	}
 	return nil
+}
+
+// DisplayOrigin 记录一台物理显示器在临时提升虚拟屏为主屏前的原始全局坐标与逻辑宽度，
+// 供旋转重算无重叠平移量与关闭/退出时精确还原多屏排布。
+type DisplayOrigin struct {
+	ID    uint32
+	X     int32
+	Y     int32
+	Width int32
+}
+
+// ComputePrimaryShiftOrigins 计算将虚拟屏设为 (0,0) 主屏后，全部物理屏保持相对位置且不与虚拟屏重叠的新坐标。
+func ComputePrimaryShiftOrigins(virtualWidth int, orig []DisplayOrigin) []DisplayOrigin {
+	if len(orig) == 0 {
+		return nil
+	}
+	minX := orig[0].X
+	for _, d := range orig[1:] {
+		if d.X < minX {
+			minX = d.X
+		}
+	}
+	shift := int32(virtualWidth)
+	if shift < 320 {
+		shift = 320
+	}
+	out := make([]DisplayOrigin, len(orig))
+	for i, d := range orig {
+		out[i] = DisplayOrigin{
+			ID:    d.ID,
+			X:     d.X - minX + shift,
+			Y:     d.Y,
+			Width: d.Width,
+		}
+	}
+	return out
+}
+
+// ComputeNonPrimaryVirtualX 计算取消主屏、恢复物理屏原始坐标后，将虚拟屏摆放在全部物理屏最右侧的 X 坐标。
+func ComputeNonPrimaryVirtualX(orig []DisplayOrigin) int32 {
+	if len(orig) == 0 {
+		return 1920
+	}
+	maxRight := orig[0].X + orig[0].Width
+	for _, d := range orig[1:] {
+		if r := d.X + d.Width; r > maxRight {
+			maxRight = r
+		}
+	}
+	return maxRight
+}
+
+// ComputeMovedWindowFrame 计算将窗口移入目标虚拟屏后的合适位置与尺寸（保留顶部菜单栏与内边距，超宽超高自动收窄）。
+func ComputeMovedWindowFrame(dispX, dispY, dispW, dispH, winW, winH float64) (x, y, w, h float64) {
+	const (
+		menuBarTop = 28.0
+		inset      = 12.0
+	)
+	availW := math.Max(200, dispW-inset*2)
+	availH := math.Max(160, dispH-menuBarTop-inset*2)
+	w = winW
+	h = winH
+	if w <= 0 || w > availW {
+		w = availW
+	}
+	if h <= 0 || h > availH {
+		h = availH
+	}
+	x = dispX + math.Max(inset, (dispW-w)/2)
+	y = dispY + menuBarTop + math.Max(inset, (dispH-menuBarTop-h)/2)
+	return x, y, w, h
 }
 
 // MatchModeRequest 将指定物理屏或虚拟屏切换到目标逻辑分辨率与 HiDPI 比例。

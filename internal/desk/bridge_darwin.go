@@ -176,6 +176,10 @@ type macAPI struct {
 	axSet        func(uintptr, uintptr, uintptr) int32
 	axAction     func(uintptr, uintptr) int32
 	axWindowID   func(uintptr, *uint32) int32
+
+	// CoreVideo 像素缓冲尺寸读取（在启动期 loadMac 完成初始化，供采集回调无竞态读取）
+	pixBufWidth  func(uintptr) uintptr
+	pixBufHeight func(uintptr) uintptr
 }
 
 func loadMac() (*macAPI, error) {
@@ -297,6 +301,8 @@ func loadMac() (*macAPI, error) {
 	m.primaries709 = cfSym(cv, "kCVImageBufferColorPrimaries_ITU_R_709_2")
 	m.transfer709 = cfSym(cv, "kCVImageBufferTransferFunction_ITU_R_709_2")
 	m.matrix709 = cfSym(cv, "kCVImageBufferYCbCrMatrix_ITU_R_709_2")
+	m.pixBufWidth = softFn[func(uintptr) uintptr](cv, "CVPixelBufferGetWidth")
+	m.pixBufHeight = softFn[func(uintptr) uintptr](cv, "CVPixelBufferGetHeight")
 
 	cm := dl("/System/Library/Frameworks/CoreMedia.framework/CoreMedia")
 	m.sampleImage = mustFn[func(uintptr) uintptr](cm, "CMSampleBufferGetImageBuffer")

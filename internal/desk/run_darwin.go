@@ -141,11 +141,17 @@ type engine struct {
 	inMu sync.Mutex
 	in   *injector
 
-	vdispMu         sync.Mutex
-	vmon            *virtualMonitor
-	vmonID          atomic.Uint32
-	restoreStore    *DisplayRestoreStore
-	headlessRetried atomic.Bool
+	vdispMu            sync.Mutex
+	vmon               *virtualMonitor
+	vmonID             atomic.Uint32
+	origDisplayOrigins []DisplayOrigin
+	vdispQueueMu       sync.Mutex
+	vdispPending       *VirtualDisplaySpec
+	vdispRunning       bool
+	encWidth           atomic.Int32
+	encHeight          atomic.Int32
+	restoreStore       *DisplayRestoreStore
+	headlessRetried    atomic.Bool
 
 	audioEnc atomic.Pointer[OpusEncoder]
 	dropMu   sync.Mutex
@@ -742,6 +748,8 @@ func (e *engine) openEncoder(codec byte) error {
 	ltrOn := e.configure(session, codec)
 	e.encMu.Lock()
 	e.enc = session
+	e.encWidth.Store(int32(e.width))
+	e.encHeight.Store(int32(e.height))
 	e.codec = codec
 	e.lowLatency = low
 	e.ltrEnabled = ltrOn
@@ -1003,8 +1011,8 @@ func (e *engine) onSample(stream, sample uintptr) {
 	if img == 0 {
 		return
 	}
-	// 入口那次核对之后可能已经换了流：拿编码器时在 encMu 里再核对一次
-	session := e.holdEncoderFor(stream)
+	// 入口那次核对之后可能已经换了流或原地重配了尺寸：在 encMu 锁内同时核对 live 与像素尺寸，消除 ABA 竞态。
+	session := e.holdEncoderFor(stream, img)
 	if session == 0 {
 		return
 	}
@@ -1043,14 +1051,20 @@ func (e *engine) isCurrentEncoder(session uintptr) bool {
 	return current
 }
 
-// holdEncoderFor 和 holdEncoder 一样，只在 stream 还是现在的流时才给。换流时先清 live（stopStream）、
-// 再在 encMu 里换编码器（resizeLocked），所以在 encMu 里看到 live 还是 stream，拿到的就是给这个流的编码器；
-// 看到不是了就不给，旧尺寸的样本不会编进新会话。
-func (e *engine) holdEncoderFor(stream uintptr) uintptr {
+// holdEncoderFor 和 holdEncoder 一样，只在 stream 还是现在的流且样本像素尺寸与当前编码器一致时才给。
+// 这样即使原地重配复用同一个 SCStream 指针，也不会把重配前遗留的旧尺寸 CVPixelBuffer 送进新编码器。
+func (e *engine) holdEncoderFor(stream, img uintptr) uintptr {
 	e.encMu.Lock()
 	defer e.encMu.Unlock()
 	if e.enc == 0 || e.live.Load() != stream {
 		return 0
+	}
+	if img != 0 && e.mac.pixBufWidth != nil && e.mac.pixBufHeight != nil {
+		ew := int(e.encWidth.Load())
+		eh := int(e.encHeight.Load())
+		if ew > 0 && eh > 0 && (int(e.mac.pixBufWidth(img)) != ew || int(e.mac.pixBufHeight(img)) != eh) {
+			return 0
+		}
 	}
 	e.mac.cfRetain(e.enc)
 	return e.enc
@@ -1667,18 +1681,12 @@ func (e *engine) control() {
 			e.setExcludedWindows(c.Windows)
 		case CtrlVirtualDisplay:
 			if c.VirtualDisplay != nil {
-				spec := *c.VirtualDisplay
-				go func() {
-					if err := e.setVirtualDisplay(spec); err != nil {
-						e.logf("virtual display: %v", err)
-						return
-					}
-					if vid := e.vmonID.Load(); vid != 0 && spec.Width > 0 && spec.Height > 0 {
-						e.selectTarget(false, vid)
-					}
-					e.writeDisplays()
-				}()
+				e.queueVirtualDisplay(*c.VirtualDisplay)
 			}
+		case CtrlMoveActiveWindow:
+			go func() {
+				_ = e.moveActiveWindowToVirtual()
+			}()
 		case CtrlMatchMode:
 			if c.MatchMode != nil {
 				req := *c.MatchMode
@@ -2084,10 +2092,20 @@ func (e *engine) displayLocked(want uint32, force bool) error {
 		e.writeChangedConfig(pw, ph)
 		return nil
 	}
+	// 虚拟屏原地重配快路径：当前已在采集同一块 CGVirtualDisplay，仅分辨率/方向变化时直接
+	// updateConfiguration 更新抓帧尺寸并重开编码器，跳过约 1.5s 的 SCShareableContent 全量枚举。
+	inPlaceFallback := false
+	if !force && !windowed && e.stream != 0 && id == e.displayID && id != 0 && id == e.vmonID.Load() {
+		ok, err := e.reconfigureVirtualInPlaceLocked(id, tw, th)
+		if ok {
+			return err
+		}
+		inPlaceFallback = true
+	}
 	e.logf("display %d %dx%d -> %d %dx%d", e.displayID, e.width, e.height, id, tw, th)
 	display, content, err := e.fetchDisplay(id)
 	if err != nil {
-		if want != 0 && !force {
+		if want != 0 && !force && !inPlaceFallback {
 			// 旧的采集还没停，接着看现在的画面
 			e.logf("switch to display %d: %v", id, err)
 			return nil
@@ -2123,6 +2141,106 @@ func (e *engine) resizeLocked(tw, th int) error {
 	e.width, e.height = tw, th
 	e.closeEncoder()
 	return e.openEncoder(e.codec)
+}
+
+// queueVirtualDisplay 合并连续的虚拟屏旋转/拖拽缩放指令，串行应用最新目标，避免多协程竞争。
+func (e *engine) queueVirtualDisplay(spec VirtualDisplaySpec) {
+	e.vdispQueueMu.Lock()
+	cp := spec
+	e.vdispPending = &cp
+	if e.vdispRunning {
+		e.vdispQueueMu.Unlock()
+		return
+	}
+	e.vdispRunning = true
+	e.vdispQueueMu.Unlock()
+	go func() {
+		for {
+			e.vdispQueueMu.Lock()
+			next := e.vdispPending
+			e.vdispPending = nil
+			if next == nil || e.stopping.Load() {
+				e.vdispRunning = false
+				e.vdispQueueMu.Unlock()
+				return
+			}
+			e.vdispQueueMu.Unlock()
+
+			prevVID := e.vmonID.Load()
+			if err := e.setVirtualDisplay(*next); err != nil {
+				e.logf("virtual display: %v", err)
+				continue
+			}
+			if next.Width == 0 && next.Height == 0 {
+				if prevVID != 0 && e.shown.Load() == prevVID {
+					var mainID uint32
+					e.mac.withPool(func() { mainID = e.mac.mainDisplay() })
+					if mainID != 0 {
+						e.selectTarget(false, mainID)
+					}
+				}
+				e.writeDisplays()
+				continue
+			}
+			if vid := e.vmonID.Load(); vid != 0 {
+				e.selectTarget(false, vid)
+			}
+			e.writeDisplays()
+		}
+	}()
+}
+
+// reconfigureVirtualInPlaceLocked 原地更新虚拟屏的 SCStream 输出尺寸并重开编码器，
+// 跳过 SCShareableContent 全量枚举。返回 ok=false 时调用方回退至完整 displayLocked 重建。
+func (e *engine) reconfigureVirtualInPlaceLocked(id uint32, tw, th int) (bool, error) {
+	if e.stream == 0 || e.stopping.Load() {
+		return false, nil
+	}
+	started := time.Now()
+	prevW, prevH := e.width, e.height
+	stream := e.stream
+	// 先暂停接受样本，保证旧尺寸帧不会在切编码器窗口进入新会话
+	e.live.Store(0)
+	if err := e.resizeLocked(tw, th); err != nil {
+		e.live.Store(uintptr(stream))
+		return true, err
+	}
+	done := make(chan string, 1)
+	block := objc.NewBlock(func(_ objc.Block, err objc.ID) {
+		msg := ""
+		if err != 0 {
+			msg = e.mac.goString(e.mac.init(err, e.mac.sel("localizedDescription")))
+		}
+		done <- msg
+	})
+	e.mac.withPool(func() {
+		cfg := e.streamConfig()
+		e.mac.updateConfig(stream, e.mac.sel("updateConfiguration:completionHandler:"), cfg, uintptr(block))
+		e.mac.release(cfg, e.mac.sel("release"))
+	})
+	select {
+	case msg := <-done:
+		block.Release()
+		if msg != "" {
+			e.logf("virtual display %d in-place update failed (%s), falling back to full rebuild", id, msg)
+			// 直接保留新开的 (tw, th) 编码器由外层完整重建复用，不再无谓重建旧尺寸编码器
+			return false, nil
+		}
+	case <-time.After(2 * time.Second):
+		e.logf("virtual display %d in-place update timed out, falling back to full rebuild", id)
+		// 后台等待迟到的 ScreenCaptureKit 回调再释放 block，防止耗尽 purego callback 槽位
+		go func(b objc.Block, c <-chan string) {
+			<-c
+			b.Release()
+		}(block, done)
+		return false, nil
+	}
+	e.shown.Store(id)
+	e.writeConfig()
+	e.force.Store(true)
+	e.live.Store(uintptr(stream))
+	e.logf("virtual display %d reconfigured in-place %dx%d -> %dx%d (%s)", id, prevW, prevH, tw, th, time.Since(started).Round(time.Millisecond))
+	return true, nil
 }
 
 func (e *engine) fetchDisplay(id uint32) (objc.ID, objc.ID, error) {

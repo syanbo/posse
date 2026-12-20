@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"bytes"
 	"path/filepath"
 	"testing"
 )
@@ -61,5 +62,74 @@ func TestDisplayRestoreStoreAndOnlyIfUnchanged(t *testing.T) {
 	}
 	if _, _, ok := NewDisplayRestoreStore(filepath.Clean(dir)).Get("uuid-1"); ok {
 		t.Fatal("entry still present after Clear")
+	}
+}
+
+func TestVirtualDisplaySpecValidationAndMoveFrame(t *testing.T) {
+	if err := (VirtualDisplaySpec{}).Validate(); err != nil {
+		t.Fatalf("destroy spec should validate: %v", err)
+	}
+	spec := VirtualDisplaySpec{Width: 480, Height: 1040, HiDPI: true, RefreshRate: 120, Primary: true}
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("120Hz virtual spec should validate: %v", err)
+	}
+	if got := spec.NormalizedRefreshRate(); got != 120 {
+		t.Fatalf("NormalizedRefreshRate = %v, want 120", got)
+	}
+	if got := (VirtualDisplaySpec{Width: 480, Height: 1040}).NormalizedRefreshRate(); got != 60 {
+		t.Fatalf("default NormalizedRefreshRate = %v, want 60", got)
+	}
+	if err := (VirtualDisplaySpec{Width: 480, Height: 1040, RefreshRate: 240}).Validate(); err == nil {
+		t.Fatal("expected error for 240Hz refresh rate")
+	}
+	if err := (VirtualDisplaySpec{Width: 480, Height: 1040, RefreshRate: 15}).Validate(); err == nil {
+		t.Fatal("expected error for 15Hz refresh rate")
+	}
+
+	// Control 编码往返校验：CtrlVirtualDisplay（含 RefreshRate/Primary）与 CtrlMoveActiveWindow
+	var buf bytes.Buffer
+	if err := WriteControl(&buf, Control{Kind: CtrlVirtualDisplay, VirtualDisplay: &spec}); err != nil {
+		t.Fatalf("WriteControl virtual: %v", err)
+	}
+	if err := WriteControl(&buf, Control{Kind: CtrlMoveActiveWindow}); err != nil {
+		t.Fatalf("WriteControl moveActiveWindow: %v", err)
+	}
+	c1, err := ReadControl(&buf)
+	if err != nil || c1.Kind != CtrlVirtualDisplay || c1.VirtualDisplay == nil ||
+		c1.VirtualDisplay.RefreshRate != 120 || !c1.VirtualDisplay.Primary {
+		t.Fatalf("ReadControl virtual = (%+v, %v)", c1, err)
+	}
+	c2, err := ReadControl(&buf)
+	if err != nil || c2.Kind != CtrlMoveActiveWindow {
+		t.Fatalf("ReadControl moveActiveWindow = (%+v, %v)", c2, err)
+	}
+
+	// ComputeMovedWindowFrame：超宽超高窗口应收敛到虚拟屏内部并避开顶部菜单栏
+	x, y, w, h := ComputeMovedWindowFrame(1920, 0, 480, 1040, 1600, 1200)
+	if x < 1920 || y < 28 || w > 480 || h > 1040-28 {
+		t.Fatalf("clamped frame out of bounds: (%v, %v, %v, %v)", x, y, w, h)
+	}
+	// 小窗口应居中放置
+	cx, cy, cw, ch := ComputeMovedWindowFrame(0, 0, 500, 900, 300, 400)
+	if cw != 300 || ch != 400 || cx != 100 || cy < 28 {
+		t.Fatalf("centered frame unexpected: (%v, %v, %v, %v)", cx, cy, cw, ch)
+	}
+
+	// 多屏 Primary 排布：无论虚拟屏竖屏（480）还是横屏旋转（1040），所有物理屏均应整体平移不重叠
+	orig := []DisplayOrigin{
+		{ID: 1, X: 0, Y: 0, Width: 1512},
+		{ID: 2, X: -1920, Y: 100, Width: 1920},
+	}
+	shiftedPortrait := ComputePrimaryShiftOrigins(480, orig)
+	if shiftedPortrait[0].X != 480+1920 || shiftedPortrait[1].X != 480 || shiftedPortrait[1].Y != 100 {
+		t.Fatalf("shiftedPortrait = %+v", shiftedPortrait)
+	}
+	shiftedLandscape := ComputePrimaryShiftOrigins(1040, orig)
+	if shiftedLandscape[0].X != 1040+1920 || shiftedLandscape[1].X != 1040 {
+		t.Fatalf("shiftedLandscape = %+v", shiftedLandscape)
+	}
+	// 取消主屏时虚拟屏应放在全部物理屏最右侧，而非硬编码 1440
+	if rightX := ComputeNonPrimaryVirtualX(orig); rightX != 1512 {
+		t.Fatalf("ComputeNonPrimaryVirtualX = %d, want 1512", rightX)
 	}
 }
