@@ -98,6 +98,8 @@ type handoffTerm struct {
 	TurnStartedAt          time.Time          `json:"turnStartedAt,omitempty"`
 	TurnDurationMs         int64              `json:"turnDurationMs,omitempty"`
 	TurnSnapSeq            uint64             `json:"turnSnapSeq,omitempty"`
+	TurnActiveSeq          uint64             `json:"turnActiveSeq,omitempty"`
+	TurnPending            *pendingTurnSnap   `json:"turnPending,omitempty"`
 	TurnUndo               []rpc.TurnSnapshot `json:"turnUndo,omitempty"`
 	TurnRedo               []rpc.TurnSnapshot `json:"turnRedo,omitempty"`
 }
@@ -443,6 +445,10 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 	if err != nil {
 		return handoffTerm{}, nil, err
 	}
+	// 短超时排空在途快照，避免交接后旧进程残留 Git 子进程或丢失刚结束一轮的快照。
+	wctx, wcancel := context.WithTimeout(context.Background(), turnSnapshotHandoffWaitTimeout)
+	_ = s.waitTurnSnapshots(wctx)
+	wcancel()
 	s.mu.Lock()
 	rec.Agent = s.Agent()
 	ht := handoffTerm{
@@ -459,7 +465,8 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 		LastBusyAt: s.lastBusyAt, LastIdleAt: s.lastIdleAt, LastInterruptAt: s.lastInterruptAt, LastRoundAt: s.lastRoundAt,
 		LastStopReply: s.lastStopReply, LastStopReplyAt: s.lastStopReplyAt,
 		TurnStartedAt: s.turnStartedAt, TurnDurationMs: s.turnDurationMs,
-		TurnSnapSeq: s.turnSnap.seq, TurnUndo: cloneTurnSnapshots(s.turnSnap.undo), TurnRedo: cloneTurnSnapshots(s.turnSnap.redo),
+		TurnSnapSeq: s.turnSnap.seq, TurnActiveSeq: s.turnSnap.activeSeq, TurnPending: clonePendingTurnSnap(s.turnSnap.pending),
+		TurnUndo: cloneTurnSnapshots(s.turnSnap.undo), TurnRedo: cloneTurnSnapshots(s.turnSnap.redo),
 	}
 	s.mu.Unlock()
 	return ht, f, nil
@@ -660,8 +667,14 @@ func (d *Daemon) adopt(in *incoming) error {
 			lastBusyAt: lastBusyAt, lastIdleAt: lastIdleAt, lastInterruptAt: ht.LastInterruptAt, lastRoundAt: ht.LastRoundAt,
 			lastStopReply: ht.LastStopReply, lastStopReplyAt: ht.LastStopReplyAt,
 			turnStartedAt: ht.TurnStartedAt, turnDurationMs: ht.TurnDurationMs,
-			turnSnap: turnSnapState{seq: ht.TurnSnapSeq, undo: cloneTurnSnapshots(ht.TurnUndo), redo: cloneTurnSnapshots(ht.TurnRedo)},
-			osc:      osc, oscStatus: oscStatus, oscMsg: oscMsg, oscAt: oscAt, oscTurn: oscTurn,
+			turnSnap: turnSnapState{
+				seq:       ht.TurnSnapSeq,
+				activeSeq: ht.TurnActiveSeq,
+				pending:   clonePendingTurnSnap(ht.TurnPending),
+				undo:      cloneTurnSnapshots(ht.TurnUndo),
+				redo:      cloneTurnSnapshots(ht.TurnRedo),
+			},
+			osc: osc, oscStatus: oscStatus, oscMsg: oscMsg, oscAt: oscAt, oscTurn: oscTurn,
 			grokName: grokName, agentTitle: agentTitle, exitedAgent: exitedAgent, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
 		// 标签名和恢复信息不在交接记录里：两边共用一个数据库
 		if rerr == nil {

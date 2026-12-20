@@ -17,71 +17,128 @@ import (
 	"posse/locales"
 )
 
+// termMenuState 是打开终端右键菜单瞬间固定下来的单帧快照，
+// 保证 popMenu 同帧双遍构建（收集项与执行点击）的项数、位置与禁用态完全一致，不被后台轮询漂移错位。
+type termMenuState struct {
+	id         string
+	readOnly   bool
+	sel        string
+	w          *workspace
+	term       *terminalInfo
+	canWrite   bool
+	splitShown bool
+}
+
+func (a *app) captureTermMenuState(v *termView, id string) termMenuState {
+	readOnly, sel := false, ""
+	if v != nil && v.term != nil {
+		readOnly, sel = v.term.ReadOnly(), v.term.Selection()
+	}
+	w, t := a.findTerminal(id)
+	var wCopy *workspace
+	if w != nil {
+		wc := *w
+		wCopy = &wc
+	}
+	var tCopy *terminalInfo
+	if t != nil {
+		tc := *t
+		if t.AgentState != nil {
+			as := *t.AgentState
+			tc.AgentState = &as
+		}
+		tCopy = &tc
+	}
+	return termMenuState{
+		id:         id,
+		readOnly:   readOnly,
+		sel:        sel,
+		w:          wCopy,
+		term:       tCopy,
+		canWrite:   a.request().canWrite(),
+		splitShown: a.splitShown(),
+	}
+}
+
 // termMenu 是终端内容区的右键菜单（照 Orca 的终端菜单），换掉终端插件自带的英文菜单：
 // 清屏和 ⌘K 一样由常驻进程清，关闭和 ⌘W 一样先问；分栏和快捷键一样从右键的这一格分出去。
 func (a *app) termMenu(lm locales.Messages, m *popMenu, v *termView, id string) {
 	if v.term == nil {
 		return
 	}
-	a.termMenuSnapshot(lm, m, v, id, v.term.ReadOnly(), v.term.Selection())
+	a.termMenuWithState(lm, m, v, a.captureTermMenuState(v, id))
 }
 
-// termMenuSnapshot 使用单帧固定的 readOnly/sel 快照构建右键菜单，
-// 保证 popMenu 同一帧双遍构建（收集项与执行点击）项数和编号严格一致，不被并发输出打乱。
+// termMenuSnapshot 使用单帧固定的 readOnly/sel 快照构建右键菜单。
 func (a *app) termMenuSnapshot(lm locales.Messages, m *popMenu, v *termView, id string, readOnly bool, sel string) {
 	if v.term == nil {
 		return
 	}
-	if m.Item(lm.CommonCopy()).Icon(iconCopy).Shortcut(ui.Cmd, ui.KeyC).Disabled(sel == "").Chosen() {
-		writeTextClipboard(sel)
+	st := a.captureTermMenuState(v, id)
+	st.readOnly = readOnly
+	st.sel = sel
+	a.termMenuWithState(lm, m, v, st)
+}
+
+func (a *app) termMenuWithState(lm locales.Messages, m *popMenu, v *termView, st termMenuState) {
+	if v.term == nil {
+		return
+	}
+	if m.Item(lm.CommonCopy()).Icon(iconCopy).Shortcut(ui.Cmd, ui.KeyC).Disabled(st.sel == "").Chosen() {
+		writeTextClipboard(st.sel)
 		v.copySeq.Add(1)
 	}
-	if strings.Contains(sel, "\n") {
+	if strings.Contains(st.sel, "\n") {
 		if m.Item(lm.TermCopySingleLine()).Icon(iconCopy).Keys(a.keyText("termCopySingleLine")).Chosen() {
-			writeTextClipboard(joinSelectionSingleLine(sel))
+			writeTextClipboard(joinSelectionSingleLine(st.sel))
 			v.copySeq.Add(1)
 		}
 	}
-	if m.Item(lm.CommonPaste()).Icon(iconPaste).Shortcut(ui.Cmd, ui.KeyV).Disabled(readOnly).Chosen() {
+	if m.Item(lm.CommonPaste()).Icon(iconPaste).Shortcut(ui.Cmd, ui.KeyV).Disabled(st.readOnly).Chosen() {
 		v.term.PasteClipboard()
 	}
 	if m.Item(lm.CommonSelectAll()).Icon(iconSelectAll).Shortcut(ui.Cmd, ui.KeyA).Chosen() {
 		v.term.SelectAll()
 	}
-	w, t := a.findTerminal(id)
-	if w != nil {
+	if st.w != nil {
 		m.Separator()
 		if m.Item(lm.KeysSplitRightLabel()).Icon(iconSplitRight).Keys(a.keyText("splitRight")).Chosen() {
-			a.splitFrom(w, v, sideRight)
+			if w := a.workspace(st.w.ID); w != nil {
+				a.splitFrom(w, v, sideRight)
+			}
 		}
 		if m.Item(lm.KeysSplitDownLabel()).Icon(iconSplitDown).Keys(a.keyText("splitDown")).Chosen() {
-			a.splitFrom(w, v, sideBottom)
+			if w := a.workspace(st.w.ID); w != nil {
+				a.splitFrom(w, v, sideBottom)
+			}
 		}
-		if a.splitShown() && m.Item(lm.TabMergePanes()).Icon(iconPane).Keys(a.keyText("closeSplit")).Chosen() {
-			a.mergeColumns(w)
+		if st.splitShown && m.Item(lm.TabMergePanes()).Icon(iconPane).Keys(a.keyText("closeSplit")).Chosen() {
+			if w := a.workspace(st.w.ID); w != nil {
+				a.mergeColumns(w)
+			}
 		}
 	}
-	if t != nil {
+	if st.term != nil {
 		m.Separator()
-		if a.turnSnapshotMenuItems(lm, m, *t) {
+		if a.turnSnapshotMenuItemsWithAccess(lm, m, *st.term, st.canWrite) {
 			m.Separator()
 		}
 		if m.Item(lm.TabRename()).Icon(iconPencil).Chosen() {
-			a.startRename(lm, *t)
+			a.startRename(lm, *st.term)
 		}
-		menuCopyItem(m, lm.TabCopyTerminalId(), t.ID)
-		if sid := sessionID(*t); sid != "" {
+		menuCopyItem(m, lm.TabCopyTerminalId(), st.term.ID)
+		if sid := sessionID(*st.term); sid != "" {
 			menuCopyItem(m, lm.TermCopySessionId(), sid)
 		}
 	}
 	m.Separator()
-	if m.Item(lm.TermClear()).Icon(iconEraser).Disabled(readOnly).Keys(a.keyText("termClear")).Chosen() {
-		a.clearTerminal(lm, v, id)
+	if m.Item(lm.TermClear()).Icon(iconEraser).Disabled(st.readOnly).Keys(a.keyText("termClear")).Chosen() {
+		a.clearTerminal(lm, v, st.id)
 	}
-	if t != nil {
+	if st.term != nil {
 		m.Separator()
 		if m.Item(lm.TermClose()).Icon(iconClose).Danger().Keys(a.keyText("closeTab")).Chosen() {
-			a.askClose(lm, *t)
+			a.askClose(lm, *st.term)
 		}
 	}
 }

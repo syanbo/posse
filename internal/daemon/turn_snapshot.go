@@ -9,6 +9,7 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/gitx"
+	"posse/internal/procmem"
 	"posse/internal/rpc"
 )
 
@@ -23,8 +24,12 @@ const (
 	maxTurnConflictFiles = 20
 	// turnSnapshotCaptureTimeout 限制单次后台捕获快照的超时，避免大仓库长期占住串行队列。
 	turnSnapshotCaptureTimeout = 10 * time.Second
+	// turnSnapshotRestoreTimeout 限制单次恢复写盘的最长时间，避免经 desktop.call 继承过长 deadline。
+	turnSnapshotRestoreTimeout = 15 * time.Second
 	// turnSnapshotWaitTimeout 限制查询/撤回前等待在途快照排空的最长时间。
 	turnSnapshotWaitTimeout = 8 * time.Second
+	// turnSnapshotHandoffWaitTimeout 限制热交接与重启前排空在途快照的短超时。
+	turnSnapshotHandoffWaitTimeout = 2 * time.Second
 )
 
 type turnSnapKind uint8
@@ -42,10 +47,10 @@ type turnSnapTask struct {
 }
 
 type pendingTurnSnap struct {
-	seq       uint64
-	dir       string
-	before    string
-	startedAt time.Time
+	Seq       uint64    `json:"seq"`
+	Dir       string    `json:"dir"`
+	Before    string    `json:"before"`
+	StartedAt time.Time `json:"startedAt,omitempty"`
 }
 
 // turnSnapState 保存单个终端的 Turn 级隐式快照状态机与有界 undo/redo 栈（由 session.mu 保护）。
@@ -56,9 +61,11 @@ type turnSnapState struct {
 	undo      []rpc.TurnSnapshot
 	redo      []rpc.TurnSnapshot
 
-	queue   []turnSnapTask
-	running bool
-	idleCh  chan struct{}
+	queue      []turnSnapTask
+	running    bool
+	closed     bool
+	idleCh     chan struct{}
+	taskCancel context.CancelFunc
 }
 
 type turnSnapSummary struct {
@@ -66,6 +73,8 @@ type turnSnapSummary struct {
 	canRedo   bool
 	undoFiles int
 	redoFiles int
+	undoSeq   uint64
+	redoSeq   uint64
 }
 
 func (st *turnSnapState) summary() turnSnapSummary {
@@ -73,12 +82,22 @@ func (st *turnSnapState) summary() turnSnapSummary {
 	if n := len(st.undo); n > 0 {
 		out.canUndo = true
 		out.undoFiles = st.undo[n-1].FileCount
+		out.undoSeq = st.undo[n-1].Seq
 	}
 	if n := len(st.redo); n > 0 {
 		out.canRedo = true
 		out.redoFiles = st.redo[n-1].FileCount
+		out.redoSeq = st.redo[n-1].Seq
 	}
 	return out
+}
+
+func clonePendingTurnSnap(in *pendingTurnSnap) *pendingTurnSnap {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
 }
 
 func cloneTurnSnapshot(in rpc.TurnSnapshot) rpc.TurnSnapshot {
@@ -98,10 +117,46 @@ func cloneTurnSnapshots(in []rpc.TurnSnapshot) []rpc.TurnSnapshot {
 	return out
 }
 
+// resetActiveTurnSnapLocked 清除未完成轮次的挂起状态（用于 agent 崩溃或实例切换），不抹除历史 undo/redo 栈。
+func (s *session) resetActiveTurnSnapLocked() {
+	s.turnSnap.activeSeq = 0
+	s.turnSnap.pending = nil
+}
+
+// closeTurnSnapshots 标记终端已关闭：丢弃未执行的排队快照任务并取消在途 Git 子进程，防止关闭后继续访问目录。
+func (s *session) closeTurnSnapshots() {
+	s.mu.Lock()
+	s.turnSnap.closed = true
+	s.turnSnap.activeSeq = 0
+	s.turnSnap.pending = nil
+	s.turnSnap.queue = nil
+	cancel := s.turnSnap.taskCancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// exportTurnSnapHistory 导出已完成的历史快照栈，供 terminal.restart 迁移到新 session 实例。
+func (s *session) exportTurnSnapHistory() (seq uint64, undo, redo []rpc.TurnSnapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turnSnap.seq, cloneTurnSnapshots(s.turnSnap.undo), cloneTurnSnapshots(s.turnSnap.redo)
+}
+
+// importTurnSnapHistory 在重启后的新 session 上继承历史快照栈。
+func (s *session) importTurnSnapHistory(seq uint64, undo, redo []rpc.TurnSnapshot) {
+	s.mu.Lock()
+	s.turnSnap.seq = seq
+	s.turnSnap.undo = cloneTurnSnapshots(undo)
+	s.turnSnap.redo = cloneTurnSnapshots(redo)
+	s.mu.Unlock()
+}
+
 // enqueueTurnSnapshotLocked 在持有 s.mu 时根据 agent 状态迁移向串行队列排入 before/after 快照任务。
 // 返回 true 表示调用方应在释放 s.mu 后拉起该终端的串行快照 worker。
 func (s *session) enqueueTurnSnapshotLocked(prev, next string, now time.Time) bool {
-	if s.Dir == "" {
+	if s.Dir == "" || s.turnSnap.closed {
 		return false
 	}
 	prevActive := prev == agent.StatusWorking || prev == agent.StatusWaiting
@@ -121,7 +176,7 @@ func (s *session) enqueueTurnSnapshotLocked(prev, next string, now time.Time) bo
 		s.turnSnap.activeSeq = 0
 		task = turnSnapTask{kind: turnSnapAfter, seq: seq, dir: s.Dir, at: now}
 	case next == agent.StatusExited:
-		s.turnSnap.activeSeq = 0
+		s.resetActiveTurnSnapLocked()
 		return false
 	default:
 		return false
@@ -143,7 +198,8 @@ func (s *session) enqueueTurnSnapshotLocked(prev, next string, now time.Time) bo
 func (s *session) runTurnSnapshotWorker() {
 	for {
 		s.mu.Lock()
-		if len(s.turnSnap.queue) == 0 {
+		if s.turnSnap.closed || len(s.turnSnap.queue) == 0 {
+			s.turnSnap.queue = nil
 			s.turnSnap.running = false
 			if s.turnSnap.idleCh != nil {
 				close(s.turnSnap.idleCh)
@@ -154,10 +210,48 @@ func (s *session) runTurnSnapshotWorker() {
 		}
 		task := s.turnSnap.queue[0]
 		s.turnSnap.queue = s.turnSnap.queue[1:]
+		if len(s.turnSnap.queue) == 0 {
+			s.turnSnap.queue = nil
+		}
 		s.mu.Unlock()
 
 		s.execTurnSnapshotTask(task)
 	}
+}
+
+// resolveTurnSnapshotRepo 优先从终端当前前台/Agent 实时工作目录解析 Git 仓库根，
+// 支持多仓库文件夹工作区或用户在 shell 中 cd 到子仓库后再启动 Agent；若不可用则回退 s.Dir。
+func (s *session) resolveTurnSnapshotRepo(ctx context.Context, fallbackDir string) string {
+	candidates := make([]string, 0, 5)
+	addCand := func(d string) {
+		if d != "" && !slices.Contains(candidates, d) {
+			candidates = append(candidates, d)
+		}
+	}
+
+	s.mu.Lock()
+	agyDir := s.agyDir
+	savedCwd := s.saved.cwd
+	s.mu.Unlock()
+
+	addCand(agyDir)
+	if s.Terminal != nil {
+		if fg := s.Foreground(); fg > 0 {
+			addCand(procmem.Cwd(fg))
+		}
+		if pid := s.Pid(); pid > 0 {
+			addCand(procmem.Cwd(pid))
+		}
+	}
+	addCand(savedCwd)
+	addCand(fallbackDir)
+
+	for _, dir := range candidates {
+		if root := gitx.SnapshotRepoRoot(ctx, dir); root != "" {
+			return root
+		}
+	}
+	return ""
 }
 
 func (s *session) execTurnSnapshotTask(task turnSnapTask) {
@@ -166,11 +260,24 @@ func (s *session) execTurnSnapshotTask(task turnSnapTask) {
 	defer s.turnSnapOpMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), turnSnapshotCaptureTimeout)
-	defer cancel()
+	s.mu.Lock()
+	if s.turnSnap.closed {
+		s.mu.Unlock()
+		cancel()
+		return
+	}
+	s.turnSnap.taskCancel = cancel
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.turnSnap.taskCancel = nil
+		s.mu.Unlock()
+		cancel()
+	}()
 
 	switch task.kind {
 	case turnSnapBefore:
-		root := gitx.SnapshotRepoRoot(ctx, task.dir)
+		root := s.resolveTurnSnapshotRepo(ctx, task.dir)
 		if root == "" {
 			s.mu.Lock()
 			s.turnSnap.pending = nil
@@ -185,11 +292,13 @@ func (s *session) execTurnSnapshotTask(task turnSnapTask) {
 			return
 		}
 		s.mu.Lock()
-		s.turnSnap.pending = &pendingTurnSnap{
-			seq:       task.seq,
-			dir:       root,
-			before:    tree,
-			startedAt: task.at,
+		if !s.turnSnap.closed {
+			s.turnSnap.pending = &pendingTurnSnap{
+				Seq:       task.seq,
+				Dir:       root,
+				Before:    tree,
+				StartedAt: task.at,
+			}
 		}
 		s.mu.Unlock()
 
@@ -198,32 +307,34 @@ func (s *session) execTurnSnapshotTask(task turnSnapTask) {
 		pend := s.turnSnap.pending
 		s.turnSnap.pending = nil
 		s.mu.Unlock()
-		if pend == nil || pend.seq != task.seq || pend.before == "" || pend.dir == "" {
+		if pend == nil || pend.Seq != task.seq || pend.Before == "" || pend.Dir == "" {
 			return
 		}
-		afterTree, err := gitx.CaptureWorktreeSnapshot(ctx, pend.dir)
-		if err != nil || afterTree == "" || afterTree == pend.before {
+		afterTree, err := gitx.CaptureWorktreeSnapshot(ctx, pend.Dir)
+		if err != nil || afterTree == "" || afterTree == pend.Before {
 			return
 		}
-		changes, err := gitx.DiffSnapshots(ctx, pend.dir, pend.before, afterTree)
+		changes, err := gitx.DiffSnapshots(ctx, pend.Dir, pend.Before, afterTree)
 		if err != nil || len(changes) == 0 {
 			return
 		}
 		files := toRPCTurnFiles(changes, maxTurnSnapshotFiles)
 		snap := rpc.TurnSnapshot{
-			Seq:        pend.seq,
-			Dir:        pend.dir,
-			BeforeTree: pend.before,
+			Seq:        pend.Seq,
+			Dir:        pend.Dir,
+			BeforeTree: pend.Before,
 			AfterTree:  afterTree,
 			Files:      files,
 			FileCount:  len(changes),
-			StartedAt:  pend.startedAt,
+			StartedAt:  pend.StartedAt,
 			FinishedAt: task.at,
 		}
 		s.mu.Lock()
-		s.turnSnap.undo = appendBoundedTurnSnapshot(s.turnSnap.undo, snap)
-		// 新一轮产生真实改动后，旧的 redo 分支不再有效，立即清空。
-		s.turnSnap.redo = nil
+		if !s.turnSnap.closed {
+			s.turnSnap.undo = appendBoundedTurnSnapshot(s.turnSnap.undo, snap)
+			// 新一轮产生真实改动后，旧的 redo 分支不再有效，立即清空。
+			s.turnSnap.redo = nil
+		}
 		s.mu.Unlock()
 	}
 }
@@ -256,6 +367,9 @@ func toRPCTurnFiles(changes []gitx.SnapshotFileChange, limit int) []rpc.TurnSnap
 
 // waitTurnSnapshots 等待当前终端已排队的异步快照任务处理完毕，保证用户刚看到轮次完成即可查到/撤回。
 func (s *session) waitTurnSnapshots(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	wctx, cancel := context.WithTimeout(ctx, turnSnapshotWaitTimeout)
 	defer cancel()
 	for {
@@ -282,7 +396,7 @@ func (d *Daemon) terminalTurnSnapshots(ctx context.Context, raw json.RawMessage)
 	}
 	s := d.liveSession(p.Terminal)
 	if s == nil {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal not found: %s", p.Terminal)
+		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", p.Terminal)
 	}
 	_ = s.waitTurnSnapshots(ctx)
 
@@ -314,38 +428,95 @@ func (d *Daemon) terminalTurnRedo(ctx context.Context, raw json.RawMessage) (any
 	return d.terminalTurnRestore(ctx, raw, true)
 }
 
+func (s *session) isTurnActiveLocked() bool {
+	if s.turnSnap.activeSeq != 0 {
+		return true
+	}
+	if s.Terminal != nil {
+		st := s.Agent().Status
+		if st == agent.StatusWorking || st == agent.StatusWaiting {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *session) peekTurnSnapLocked(redo bool) (rpc.TurnSnapshot, bool) {
+	if !redo {
+		if len(s.turnSnap.undo) == 0 {
+			return rpc.TurnSnapshot{}, false
+		}
+		return cloneTurnSnapshot(s.turnSnap.undo[len(s.turnSnap.undo)-1]), true
+	}
+	if len(s.turnSnap.redo) == 0 {
+		return rpc.TurnSnapshot{}, false
+	}
+	return cloneTurnSnapshot(s.turnSnap.redo[len(s.turnSnap.redo)-1]), true
+}
+
 func (d *Daemon) terminalTurnRestore(ctx context.Context, raw json.RawMessage, redo bool) (any, error) {
 	var p rpc.TerminalTurnRestoreParams
 	if err := rpc.Decode(raw, &p); err != nil || p.Terminal == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid terminal turn snapshot parameters")
 	}
+	// 接入统一工作区写生命周期：拒绝只读上下文、参与热交接与退出门禁。
+	opCtx, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+
 	s := d.liveSession(p.Terminal)
 	if s == nil {
-		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal not found: %s", p.Terminal)
+		return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", p.Terminal)
 	}
-	if err := s.waitTurnSnapshots(ctx); err != nil {
+	if err := s.waitTurnSnapshots(opCtx); err != nil {
 		return nil, rpc.Errorf(rpc.CodeTimeout, "timed out waiting for turn snapshot to finish")
 	}
+
+	// 预读待恢复目录以便在锁外获取工作区写协调锁，避免与 files.save / git.* / 另一终端撤回并发撕裂同一工作区。
+	s.mu.Lock()
+	if s.isTurnActiveLocked() {
+		s.mu.Unlock()
+		return nil, rpc.Errorf(rpc.CodeBusy, "cannot restore worktree while an agent turn is in progress")
+	}
+	preSnap, ok := s.peekTurnSnapLocked(redo)
+	s.mu.Unlock()
+	if !ok {
+		if !redo {
+			return nil, rpc.Errorf(rpc.CodeNotFound, "no turn changes to undo")
+		}
+		return nil, rpc.Errorf(rpc.CodeNotFound, "no turn changes to redo")
+	}
+	if p.Seq != 0 && preSnap.Seq != p.Seq {
+		return nil, rpc.Errorf(rpc.CodeConflict, "turn snapshot changed; refresh and try again")
+	}
+
+	releasePaths, err := d.lockWritePaths(opCtx, []string{preSnap.Dir})
+	if err != nil {
+		return nil, err
+	}
+	defer releasePaths()
 
 	s.turnSnapOpMu.Lock()
 	defer s.turnSnapOpMu.Unlock()
 
 	s.mu.Lock()
-	var snap rpc.TurnSnapshot
-	if !redo {
-		if len(s.turnSnap.undo) == 0 {
-			s.mu.Unlock()
+	if s.isTurnActiveLocked() {
+		s.mu.Unlock()
+		return nil, rpc.Errorf(rpc.CodeBusy, "cannot restore worktree while an agent turn is in progress")
+	}
+	snap, ok := s.peekTurnSnapLocked(redo)
+	s.mu.Unlock()
+	if !ok {
+		if !redo {
 			return nil, rpc.Errorf(rpc.CodeNotFound, "no turn changes to undo")
 		}
-		snap = cloneTurnSnapshot(s.turnSnap.undo[len(s.turnSnap.undo)-1])
-	} else {
-		if len(s.turnSnap.redo) == 0 {
-			s.mu.Unlock()
-			return nil, rpc.Errorf(rpc.CodeNotFound, "no turn changes to redo")
-		}
-		snap = cloneTurnSnapshot(s.turnSnap.redo[len(s.turnSnap.redo)-1])
+		return nil, rpc.Errorf(rpc.CodeNotFound, "no turn changes to redo")
 	}
-	s.mu.Unlock()
+	if (p.Seq != 0 && snap.Seq != p.Seq) || snap.Seq != preSnap.Seq || snap.Dir != preSnap.Dir {
+		return nil, rpc.Errorf(rpc.CodeConflict, "turn snapshot changed; refresh and try again")
+	}
 
 	targetTree := snap.BeforeTree
 	expectedTree := snap.AfterTree
@@ -354,8 +525,25 @@ func (d *Daemon) terminalTurnRestore(ctx context.Context, raw json.RawMessage, r
 		expectedTree = snap.BeforeTree
 	}
 
-	if err := gitx.RestoreWorktreeSnapshot(ctx, snap.Dir, targetTree, expectedTree, p.Force); err != nil {
-		return nil, mapTurnRestoreError(err)
+	rctx, rcancel := context.WithTimeout(opCtx, turnSnapshotRestoreTimeout)
+	err = gitx.RestoreWorktreeSnapshot(rctx, snap.Dir, targetTree, expectedTree, p.Force)
+	rcancel()
+	if err != nil {
+		if errors.Is(err, gitx.ErrSnapshotMissing) {
+			// 对象已被外部 git gc 清除时自动弹出已失效的栈顶，防止后续操作永久死卡。
+			s.mu.Lock()
+			if !redo {
+				if n := len(s.turnSnap.undo); n > 0 && s.turnSnap.undo[n-1].Seq == snap.Seq {
+					s.turnSnap.undo = s.turnSnap.undo[:n-1]
+				}
+			} else {
+				if n := len(s.turnSnap.redo); n > 0 && s.turnSnap.redo[n-1].Seq == snap.Seq {
+					s.turnSnap.redo = s.turnSnap.redo[:n-1]
+				}
+			}
+			s.mu.Unlock()
+		}
+		return nil, mapTurnRestoreError(err, snap.Seq)
 	}
 
 	s.mu.Lock()
@@ -381,13 +569,17 @@ func (d *Daemon) terminalTurnRestore(ctx context.Context, raw json.RawMessage, r
 		CanRedoTurn:   sum.canRedo,
 		LastTurnFiles: sum.undoFiles,
 		RedoTurnFiles: sum.redoFiles,
+		UndoTurnSeq:   sum.undoSeq,
+		RedoTurnSeq:   sum.redoSeq,
 	}, nil
 }
 
-func mapTurnRestoreError(err error) error {
+func mapTurnRestoreError(err error, seq uint64) error {
 	var conflictErr *gitx.SnapshotConflictError
 	if errors.As(err, &conflictErr) {
 		data, _ := json.Marshal(rpc.TurnSnapshotConflictData{
+			Kind:  rpc.TurnConflictWorktreeModified,
+			Seq:   seq,
 			Files: toRPCTurnFiles(conflictErr.Changes, maxTurnConflictFiles),
 		})
 		return &rpc.Error{
@@ -395,6 +587,10 @@ func mapTurnRestoreError(err error) error {
 			Message: conflictErr.Error(),
 			Data:    data,
 		}
+	}
+	var blockedErr *gitx.RestorePathBlockedError
+	if errors.As(err, &blockedErr) {
+		return rpc.Errorf(rpc.CodeConflict, "%s", blockedErr.Error())
 	}
 	switch {
 	case errors.Is(err, gitx.ErrNotGitRepo):

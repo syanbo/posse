@@ -1013,6 +1013,11 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 			if rows <= 0 {
 				rows = curRows
 			}
+			// 先排空在途快照并保存已完成的历史撤回/重做栈，避免快速重启后丢失此前轮次的撤回能力。
+			wctx, wcancel := context.WithTimeout(context.Background(), turnSnapshotHandoffWaitTimeout)
+			_ = s.waitTurnSnapshots(wctx)
+			wcancel()
+			snapSeq, snapUndo, snapRedo := s.exportTurnSnapHistory()
 			// 先停掉旧进程树，让原 agent 落盘会话并释放会话锁和内存，再以递增 runGen 启动新进程。
 			s.restarting.Store(true)
 			s.Close(grace)
@@ -1021,6 +1026,7 @@ func (d *Daemon) restartTerminal(ctx context.Context, id string, cols, rows int,
 				s.restarting.Store(false)
 				return nil, err
 			}
+			ns.importTurnSnapHistory(snapSeq, snapUndo, snapRedo)
 			applyRestoredAgentState(ns, launchAgent, st)
 			log.Printf("terminal %s: restarted (agent %q, session %q)", id, launchAgent, revive.SessionID)
 			return ns, nil

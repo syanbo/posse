@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func initSnapTestRepo(t *testing.T) string {
@@ -314,5 +315,336 @@ func TestTurnSnapshotIgnoredFileInsideNewDirPreserved(t *testing.T) {
 	}
 	if got := readTestFile(t, dir, "gen/.env"); got != "LOCAL=1\n" {
 		t.Fatalf("gen/.env must be preserved, got %q", got)
+	}
+}
+
+func TestTurnSnapshotGitignoreChangePreservesIgnoredFiles(t *testing.T) {
+	ctx := context.Background()
+	dir := initSnapTestRepo(t)
+	writeTestFile(t, dir, ".env", "API_KEY=do-not-delete\n")
+
+	beforeTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 场景 1：本轮 Agent 删除了 .gitignore，导致 .env 进入 afterTree
+	if err := os.Remove(filepath.Join(dir, ".gitignore")); err != nil {
+		t.Fatal(err)
+	}
+	afterTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 撤回必须恢复 .gitignore，且绝不能物理删除用户原有的 .env
+	if err := RestoreWorktreeSnapshot(ctx, dir, beforeTree, afterTree, false); err != nil {
+		t.Fatalf("restore after deleting .gitignore: %v", err)
+	}
+	if got := readTestFile(t, dir, ".env"); got != "API_KEY=do-not-delete\n" {
+		t.Fatalf(".env was lost or altered: %q", got)
+	}
+	if got := readTestFile(t, dir, ".gitignore"); !bytes.Contains([]byte(got), []byte(".env")) {
+		t.Fatalf(".gitignore was not restored: %q", got)
+	}
+
+	// 场景 2：本轮 Agent 改坏 .gitignore（移除 .env 规则）并同时新建了普通文件 extra.txt
+	writeTestFile(t, dir, ".gitignore", "node_modules/\nbuild/\nbin/\n")
+	writeTestFile(t, dir, "extra.txt", "agent-created\n")
+	afterTree2, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreWorktreeSnapshot(ctx, dir, beforeTree, afterTree2, false); err != nil {
+		t.Fatalf("restore after editing .gitignore: %v", err)
+	}
+	if got := readTestFile(t, dir, ".env"); got != "API_KEY=do-not-delete\n" {
+		t.Fatalf(".env must survive .gitignore edit undo, got %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "extra.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("extra.txt should be deleted on undo, err=%v", err)
+	}
+}
+
+func TestTurnSnapshotDirFileConflicts(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("file replaced by empty directory tree", func(t *testing.T) {
+		dir := initSnapTestRepo(t)
+		writeTestFile(t, dir, "foo", "original-file\n")
+		beforeTree, err := CaptureWorktreeSnapshot(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// 删文件 foo 并创建空嵌套目录 foo/sub/
+		if err := os.Remove(filepath.Join(dir, "foo")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "foo", "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		afterTree, err := CaptureWorktreeSnapshot(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := RestoreWorktreeSnapshot(ctx, dir, beforeTree, afterTree, false); err != nil {
+			t.Fatalf("undo file->empty dir failed: %v", err)
+		}
+		if got := readTestFile(t, dir, "foo"); got != "original-file\n" {
+			t.Fatalf("foo = %q, want original-file", got)
+		}
+	})
+
+	t.Run("file replaced by directory with ignored file blocks cleanly before mutating disk", func(t *testing.T) {
+		dir := initSnapTestRepo(t)
+		writeTestFile(t, dir, ".gitignore", "node_modules/\nbuild/\nbin/\n.env\n*.o\n")
+		writeTestFile(t, dir, "foo", "original-file\n")
+		beforeTree, err := CaptureWorktreeSnapshot(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Remove(filepath.Join(dir, "foo")); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, dir, "foo/bar.go", "package foo\n")
+		writeTestFile(t, dir, "foo/cache.o", "ignored-obj")
+		afterTree, err := CaptureWorktreeSnapshot(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = RestoreWorktreeSnapshot(ctx, dir, beforeTree, afterTree, false)
+		if !errors.Is(err, ErrRestorePathBlocked) {
+			t.Fatalf("expected ErrRestorePathBlocked, got %v", err)
+		}
+		// 预检拦截必须发生在修改磁盘之前：foo/bar.go 和 foo/cache.o 均应完好保留
+		if got := readTestFile(t, dir, "foo/bar.go"); got != "package foo\n" {
+			t.Fatalf("preflight should not have deleted foo/bar.go: %q", got)
+		}
+		if got := readTestFile(t, dir, "foo/cache.o"); got != "ignored-obj" {
+			t.Fatalf("preflight should not have deleted foo/cache.o: %q", got)
+		}
+	})
+
+	t.Run("file and directory swap without ignored files", func(t *testing.T) {
+		dir := initSnapTestRepo(t)
+		writeTestFile(t, dir, "swap", "file-content\n")
+		beforeTree, err := CaptureWorktreeSnapshot(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Remove(filepath.Join(dir, "swap")); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, dir, "swap/nested.txt", "nested\n")
+		afterTree, err := CaptureWorktreeSnapshot(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := RestoreWorktreeSnapshot(ctx, dir, beforeTree, afterTree, false); err != nil {
+			t.Fatalf("undo swap failed: %v", err)
+		}
+		if got := readTestFile(t, dir, "swap"); got != "file-content\n" {
+			t.Fatalf("swap = %q, want file-content", got)
+		}
+		if err := RestoreWorktreeSnapshot(ctx, dir, afterTree, beforeTree, false); err != nil {
+			t.Fatalf("redo swap failed: %v", err)
+		}
+		if got := readTestFile(t, dir, "swap/nested.txt"); got != "nested\n" {
+			t.Fatalf("swap/nested.txt = %q, want nested", got)
+		}
+	})
+}
+
+func TestTurnSnapshotSymlinkExecModeAndSymlinkTraversalGuard(t *testing.T) {
+	ctx := context.Background()
+	dir := initSnapTestRepo(t)
+
+	// 准备普通文件与可执行脚本
+	writeTestFile(t, dir, "node.txt", "regular\n")
+	writeTestFile(t, dir, "run.sh", "#!/bin/sh\necho hi\n")
+	if err := os.Chmod(filepath.Join(dir, "run.sh"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beforeTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 普通文件 <-> 符号链接互换 + 权限位 0644 -> 0755
+	if err := os.Remove(filepath.Join(dir, "node.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("keep.txt", filepath.Join(dir, "node.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, "run.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	afterTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Undo 还原普通文件与 0644 权限
+	if err := RestoreWorktreeSnapshot(ctx, dir, beforeTree, afterTree, false); err != nil {
+		t.Fatalf("undo symlink/mode failed: %v", err)
+	}
+	info, err := os.Lstat(filepath.Join(dir, "node.txt"))
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("node.txt should be regular file again, info=%v err=%v", info, err)
+	}
+	if got := readTestFile(t, dir, "node.txt"); got != "regular\n" {
+		t.Fatalf("node.txt = %q, want regular", got)
+	}
+	shInfo, err := os.Stat(filepath.Join(dir, "run.sh"))
+	if err != nil || shInfo.Mode()&0o111 != 0 {
+		t.Fatalf("run.sh should be non-executable after undo, mode=%v err=%v", shInfo.Mode(), err)
+	}
+
+	// Redo 恢复符号链接与 0755 权限
+	if err := RestoreWorktreeSnapshot(ctx, dir, afterTree, beforeTree, false); err != nil {
+		t.Fatalf("redo symlink/mode failed: %v", err)
+	}
+	target, err := os.Readlink(filepath.Join(dir, "node.txt"))
+	if err != nil || target != "keep.txt" {
+		t.Fatalf("node.txt should be symlink to keep.txt, got %q err=%v", target, err)
+	}
+	shInfo, err = os.Stat(filepath.Join(dir, "run.sh"))
+	if err != nil || shInfo.Mode()&0o111 == 0 {
+		t.Fatalf("run.sh should be executable after redo, mode=%v err=%v", shInfo.Mode(), err)
+	}
+
+	// 2. 符号链接父目录防穿越删除校验
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(outsideFile, []byte("precious\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyNoSymlinkParent(dir, "escape/victim.txt"); !errors.Is(err, ErrRestorePathBlocked) {
+		t.Fatalf("verifyNoSymlinkParent should reject symlink parent, got %v", err)
+	}
+	if got, err := os.ReadFile(outsideFile); err != nil || string(got) != "precious\n" {
+		t.Fatalf("outside file must remain untouched, got %q err=%v", string(got), err)
+	}
+}
+
+func TestTurnSnapshotEmptyRepoForcedTrackedIgnoredAndSubmodule(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. 无 HEAD commit 的全新空仓库
+	emptyRepo := t.TempDir()
+	runTestGit(t, emptyRepo, "init", "-b", "main")
+	beforeEmpty, err := CaptureWorktreeSnapshot(ctx, emptyRepo)
+	if err != nil {
+		t.Fatalf("capture empty repo: %v", err)
+	}
+	writeTestFile(t, emptyRepo, "first.go", "package main\n")
+	afterEmpty, err := CaptureWorktreeSnapshot(ctx, emptyRepo)
+	if err != nil {
+		t.Fatalf("capture empty repo after add: %v", err)
+	}
+	if err := RestoreWorktreeSnapshot(ctx, emptyRepo, beforeEmpty, afterEmpty, false); err != nil {
+		t.Fatalf("undo in unborn repo: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(emptyRepo, "first.go")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first.go should be removed on undo, err=%v", err)
+	}
+	if err := RestoreWorktreeSnapshot(ctx, emptyRepo, afterEmpty, beforeEmpty, false); err != nil {
+		t.Fatalf("redo in unborn repo: %v", err)
+	}
+	if got := readTestFile(t, emptyRepo, "first.go"); got != "package main\n" {
+		t.Fatalf("first.go after redo = %q", got)
+	}
+
+	// 2. git add -f 已提交的被忽略文件 + 瞬时 index.lock 退避重试 + 无 index 时 HEAD 兜底
+	dir := initSnapTestRepo(t)
+	writeTestFile(t, dir, "build/forced.txt", "tracked-ignored\n")
+	runTestGit(t, dir, "add", "-f", "build/forced.txt")
+	runTestGit(t, dir, "commit", "-m", "add forced tracked ignored")
+
+	// 模拟短时 index.lock（30ms 后释放），验证退避重试成功而非直接跳过
+	lockFile := filepath.Join(dir, ".git", "index.lock")
+	if err := os.WriteFile(lockFile, []byte("lock"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_ = os.Remove(lockFile)
+	}()
+	beforeTracked, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatalf("expected transient index.lock backoff to succeed, got %v", err)
+	}
+	writeTestFile(t, dir, "modify.txt", "v-next\n")
+	afterTracked, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreWorktreeSnapshot(ctx, dir, beforeTracked, afterTracked, false); err != nil {
+		t.Fatalf("restore with forced tracked ignored file: %v", err)
+	}
+	if got := readTestFile(t, dir, "build/forced.txt"); got != "tracked-ignored\n" {
+		t.Fatalf("forced tracked ignored file must remain, got %q", got)
+	}
+
+	// 3. 嵌套空 Git 仓库（无 commit）优雅跳过，不报内部错
+	nestedEmpty := filepath.Join(dir, "nested-empty")
+	if err := os.MkdirAll(nestedEmpty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, nestedEmpty, "init", "-b", "main")
+	if _, err := CaptureWorktreeSnapshot(ctx, dir); !errors.Is(err, ErrSnapshotSkipped) {
+		t.Fatalf("nested unborn git repo should return ErrSnapshotSkipped, got %v", err)
+	}
+	_ = os.RemoveAll(nestedEmpty)
+
+	// 4. 嵌套有 commit 的子仓库（gitlink 160000）：过滤对称，Undo -> Redo 不误报冲突
+	sub := filepath.Join(dir, "subrepo")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, sub, "init", "-b", "main")
+	runTestGit(t, sub, "config", "user.email", "test@posse.local")
+	runTestGit(t, sub, "config", "user.name", "Posse Test")
+	writeTestFile(t, sub, "a.txt", "1\n")
+	runTestGit(t, sub, "add", "-A")
+	runTestGit(t, sub, "commit", "-m", "sub1")
+
+	bSub, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatalf("capture before with nested git repo: %v", err)
+	}
+	// 同时推进子仓库 commit 和修改主仓库文件
+	writeTestFile(t, sub, "a.txt", "2\n")
+	runTestGit(t, sub, "add", "-A")
+	runTestGit(t, sub, "commit", "-m", "sub2")
+	writeTestFile(t, dir, "modify.txt", "main-change\n")
+
+	aSub, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatalf("capture after with nested git repo: %v", err)
+	}
+	changes, err := DiffSnapshots(ctx, dir, bSub, aSub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 1 || changes[0].Path != "modify.txt" {
+		t.Fatalf("gitlink 160000 should be filtered out from DiffSnapshots, got %+v", changes)
+	}
+	if err := RestoreWorktreeSnapshot(ctx, dir, bSub, aSub, false); err != nil {
+		t.Fatalf("undo with gitlink change: %v", err)
+	}
+	// Redo 不应因为子仓库 gitlink 仍停留在 sub2 而误报冲突
+	if err := RestoreWorktreeSnapshot(ctx, dir, aSub, bSub, false); err != nil {
+		t.Fatalf("redo after undo with gitlink change must not false-conflict: %v", err)
 	}
 }

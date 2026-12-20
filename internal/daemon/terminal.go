@@ -67,10 +67,12 @@ type terminalInfo struct {
 	TurnStartedAt  *time.Time `json:"turnStartedAt,omitempty"`
 	TurnDurationMs int64      `json:"turnDurationMs,omitempty"`
 	// CanUndoTurn / CanRedoTurn 暴露该终端是否存在可撤回/可重做的 Agent 轮次隐式快照（兼容旧版客户端）。
-	CanUndoTurn   bool `json:"canUndoTurn,omitempty"`
-	CanRedoTurn   bool `json:"canRedoTurn,omitempty"`
-	LastTurnFiles int  `json:"lastTurnFiles,omitempty"`
-	RedoTurnFiles int  `json:"redoTurnFiles,omitempty"`
+	CanUndoTurn   bool   `json:"canUndoTurn,omitempty"`
+	CanRedoTurn   bool   `json:"canRedoTurn,omitempty"`
+	LastTurnFiles int    `json:"lastTurnFiles,omitempty"`
+	RedoTurnFiles int    `json:"redoTurnFiles,omitempty"`
+	UndoTurnSeq   uint64 `json:"undoTurnSeq,omitempty"`
+	RedoTurnSeq   uint64 `json:"redoTurnSeq,omitempty"`
 	// Lark 表示该终端属于当前活跃飞书绑定讨论的 worker
 	Lark bool `json:"lark,omitempty"`
 	// DiscussionID / DiscussionTitle / MemberName 标识该终端由哪个群聊（讨论）及成员托管，供工作区折叠与回跳。
@@ -130,6 +132,7 @@ func (d *Daemon) terminalInfoWithMeta(s *session, meta store.DiscussionTerminalM
 		Pinned: v.pinned, RunGen: s.runGen, Lark: meta.LarkActive,
 		CanUndoTurn: v.turnSnap.canUndo, CanRedoTurn: v.turnSnap.canRedo,
 		LastTurnFiles: v.turnSnap.undoFiles, RedoTurnFiles: v.turnSnap.redoFiles,
+		UndoTurnSeq: v.turnSnap.undoSeq, RedoTurnSeq: v.turnSnap.redoSeq,
 		DiscussionID: meta.DiscussionID, DiscussionTitle: meta.DiscussionTitle, MemberName: meta.MemberName,
 	}
 	// agent 退出后终端退回普通 shell，最后的状态和会话信息不再给出去，界面、手机都按 shell 显示。

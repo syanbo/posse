@@ -713,11 +713,8 @@ func (a *app) discTermSubTabBody(roomKey string, sub discSubTab) {
 			if a.termCtxID != tv.id || !a.termCtx.open {
 				return
 			}
-			readOnly, sel := false, ""
-			if tv.term != nil {
-				readOnly, sel = tv.term.ReadOnly(), tv.term.Selection()
-			}
-			contextMenuAt(&a.termCtx, func(pm *popMenu) { a.termMenuSnapshot(L(), pm, tv, tv.id, readOnly, sel) })
+			menuState := a.captureTermMenuState(tv, tv.id)
+			contextMenuAt(&a.termCtx, func(pm *popMenu) { a.termMenuWithState(L(), pm, tv, menuState) })
 		})
 		a.reactive(func() {
 			a.linkCardView(area, tv.id)

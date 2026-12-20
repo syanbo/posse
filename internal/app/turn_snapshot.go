@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"posse/internal/agent"
 	"posse/internal/errtext"
 	"posse/internal/rpc"
 	"posse/locales"
@@ -57,33 +57,45 @@ func turnRestoreToastTitle(l locales.Messages, redo bool, files int) string {
 	return l.TurnUndoDone(fmt.Sprint(files))
 }
 
-// turnSnapshotMenuItems 在侧栏会话右键菜单、标签右键菜单与终端右键菜单中按需渲染撤回/重做入口；
-// 无可用快照、只读查看态或休眠/未恢复终端时自动隐藏，返回是否展示了任意一项。
+func isTurnAgentActive(term terminalInfo) bool {
+	if term.AgentState == nil {
+		return false
+	}
+	return term.AgentState.Status == agent.StatusWorking || term.AgentState.Status == agent.StatusWaiting
+}
+
+// turnSnapshotMenuItems 在侧栏会话右键菜单与标签右键菜单中按需渲染撤回/重做入口。
 func (a *app) turnSnapshotMenuItems(l locales.Messages, m *popMenu, term terminalInfo) bool {
-	if term.Parked || term.Lost || !a.request().canWrite() {
+	return a.turnSnapshotMenuItemsWithAccess(l, m, term, a.request().canWrite())
+}
+
+// turnSnapshotMenuItemsWithAccess 使用调用方固定的 canWrite 快照渲染撤回/重做入口：
+// 无可用快照、只读查看态或休眠/未恢复终端时自动隐藏；Agent 运行中或正在恢复时置灰防误触。
+func (a *app) turnSnapshotMenuItemsWithAccess(l locales.Messages, m *popMenu, term terminalInfo, canWrite bool) bool {
+	if term.Parked || term.Lost || !canWrite {
 		return false
 	}
 	if !term.CanUndoTurn && !term.CanRedoTurn {
 		return false
 	}
-	busy := a.turnRestoring[term.ID]
+	disabled := a.turnRestoring[term.ID] || isTurnAgentActive(term)
 	shown := false
 	if term.CanUndoTurn {
-		if m.Item(turnUndoMenuLabel(l, term.LastTurnFiles)).Icon(iconRollback).Disabled(busy).Chosen() {
-			a.runTurnRestore(term, false, false)
+		if m.Item(turnUndoMenuLabel(l, term.LastTurnFiles)).Icon(iconRollback).Disabled(disabled).Chosen() {
+			a.runTurnRestore(term, false, false, term.UndoTurnSeq)
 		}
 		shown = true
 	}
 	if term.CanRedoTurn {
-		if m.Item(turnRedoMenuLabel(l, term.RedoTurnFiles)).Icon(iconRedo).Disabled(busy).Chosen() {
-			a.runTurnRestore(term, true, false)
+		if m.Item(turnRedoMenuLabel(l, term.RedoTurnFiles)).Icon(iconRedo).Disabled(disabled).Chosen() {
+			a.runTurnRestore(term, true, false, term.RedoTurnSeq)
 		}
 		shown = true
 	}
 	return shown
 }
 
-func (a *app) runTurnRestore(term terminalInfo, redo, force bool) {
+func (a *app) runTurnRestore(term terminalInfo, redo, force bool, seq uint64) {
 	q := a.request()
 	if !q.canWrite() || term.ID == "" {
 		return
@@ -107,15 +119,27 @@ func (a *app) runTurnRestore(term terminalInfo, redo, force bool) {
 		var res rpc.TerminalTurnRestoreResult
 		err := q.invoke(ctx, method, rpc.TerminalTurnRestoreParams{
 			Terminal: term.ID,
+			Seq:      seq,
 			Force:    force,
 		}, &res)
-		q.update(func() {
+		// 始终在主线程清理 turnRestoring，避免请求在途切换主机或控制换代导致永久置灰锁死。
+		a.update(func() {
 			delete(a.turnRestoring, term.ID)
+			if !q.current() {
+				return
+			}
 			if err != nil {
 				var re *rpc.Error
 				if !force && errors.As(err, &re) && re.Code == rpc.CodeConflict {
-					a.confirmTurnRestoreConflict(q, term, redo, re)
-					return
+					var data rpc.TurnSnapshotConflictData
+					if len(re.Data) > 0 && json.Unmarshal(re.Data, &data) == nil && data.Kind == rpc.TurnConflictWorktreeModified {
+						targetSeq := seq
+						if data.Seq != 0 {
+							targetSeq = data.Seq
+						}
+						a.confirmTurnRestoreConflict(q, term, redo, targetSeq, re, data)
+						return
+					}
 				}
 				a.err = errtext.Text(err)
 				return
@@ -125,7 +149,7 @@ func (a *app) runTurnRestore(term terminalInfo, redo, force bool) {
 	}()
 }
 
-func (a *app) confirmTurnRestoreConflict(q appRequest, term terminalInfo, redo bool, re *rpc.Error) {
+func (a *app) confirmTurnRestoreConflict(q appRequest, term terminalInfo, redo bool, seq uint64, re *rpc.Error, data rpc.TurnSnapshotConflictData) {
 	l := L()
 	title := l.TurnUndoConflictTitle()
 	if redo {
@@ -134,8 +158,7 @@ func (a *app) confirmTurnRestoreConflict(q appRequest, term terminalInfo, redo b
 	reason := errtext.Text(re)
 	body := l.TurnRestoreConflictBody(reason)
 
-	var data rpc.TurnSnapshotConflictData
-	if len(re.Data) > 0 && json.Unmarshal(re.Data, &data) == nil && len(data.Files) > 0 {
+	if len(data.Files) > 0 {
 		shown := min(len(data.Files), maxTurnConflictShownCnt)
 		lines := make([]string, 0, shown+1)
 		for _, f := range data.Files[:shown] {
@@ -149,7 +172,7 @@ func (a *app) confirmTurnRestoreConflict(q appRequest, term terminalInfo, redo b
 
 	a.confirm(title, body, l.TurnForceRestore(), func() {
 		q.update(func() {
-			a.runTurnRestore(term, redo, true)
+			a.runTurnRestore(term, redo, true, seq)
 		})
 	})
 }
@@ -164,11 +187,12 @@ func (a *app) applyTurnRestoreResult(wsID string, res rpc.TerminalTurnRestoreRes
 				t.CanRedoTurn = res.CanRedoTurn
 				t.LastTurnFiles = res.LastTurnFiles
 				t.RedoTurnFiles = res.RedoTurnFiles
+				t.UndoTurnSeq = res.UndoTurnSeq
+				t.RedoTurnSeq = res.RedoTurnSeq
 			}
 		}
 	}
-
-	a.refreshWorkspaceAfterTurnRestore(wsID, res.Snapshot.Dir, res.Files)
+	a.refreshWorkspaceAfterTurnRestore(wsID)
 	a.wakePoll()
 }
 
@@ -185,7 +209,7 @@ func (a *app) finishTurnRestoreSuccess(wsID string, redo bool, res rpc.TerminalT
 	})
 }
 
-func (a *app) refreshWorkspaceAfterTurnRestore(wsID, snapDir string, files []rpc.TurnSnapshotFile) {
+func (a *app) refreshWorkspaceAfterTurnRestore(wsID string) {
 	if wsID == "" || a.files == nil {
 		return
 	}
@@ -213,18 +237,13 @@ func (a *app) refreshWorkspaceAfterTurnRestore(wsID, snapDir string, files []rpc
 			a.loadDirs(v, dirs)
 		}
 	}
-	if snapDir != "" && len(files) > 0 {
-		affected := make(map[string]bool, len(files))
-		for _, f := range files {
-			affected[filepath.Clean(filepath.Join(snapDir, filepath.FromSlash(f.Path)))] = true
-		}
-		for _, d := range v.docs {
-			if d == nil || d.virtual() || d.needsSave() {
-				continue
-			}
-			if affected[filepath.Clean(d.path)] {
-				a.reloadDoc(d)
-			}
+	// 统一走 pollFiles / diskChanged 刷新全部已打开文档：
+	// 被删文件安全标记 d.deleted 保留缓冲区（不退化为 docError），干净文件重载，未保存文件标冲突，不受软链路径与文件数截断影响。
+	a.pollFiles(v)
+	// 同步刷新当前已打开的工作树 Diff 标签（兼顾本地与远端主机）。
+	for _, d := range v.docs {
+		if d != nil && d.diff != nil && d.diff.worktree() && d.kind != docLoading {
+			a.reloadDiff(v, d)
 		}
 	}
 }

@@ -333,3 +333,180 @@ func TestTurnSnapshotPreservedAcrossHandoff(t *testing.T) {
 		t.Fatalf("app.txt after post-handoff undo = %q, want v0", string(gotApp))
 	}
 }
+
+func TestTurnSnapshotGuardsActiveTurnHandoffReadOnlySeqAndWriteCoord(t *testing.T) {
+	d, w := newTestDaemonGitWorkspace(t, true)
+	s, err := d.launchTerminal(w, []string{"/bin/sh", "-c", "exec sleep 30"}, "claude", 80, 24, store.Terminal{Cwd: w.Path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(time.Second)
+
+	ctx := context.Background()
+
+	// 先完成第 1 轮有效改动
+	d.setAgent(s, host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	if err := s.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Path, "app.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.setAgent(s, host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	if err := s.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	info1 := d.terminalInfo(s)
+	if !info1.CanUndoTurn || info1.UndoTurnSeq == 0 {
+		t.Fatalf("expected UndoTurnSeq > 0, got %+v", info1)
+	}
+
+	// 1. Agent 处于 working 状态时拒绝撤回，返回 CodeBusy 且不改磁盘
+	d.setAgent(s, host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	if err := s.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(rpc.TerminalTurnRestoreParams{Terminal: s.ID, Seq: info1.UndoTurnSeq})
+	_, err = d.terminalTurnUndo(ctx, raw)
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != rpc.CodeBusy {
+		t.Fatalf("undo while working = %v, want CodeBusy", err)
+	}
+	// 回到 idle（无改动），第 1 轮快照仍完好
+	d.setAgent(s, host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	if err := s.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 只读桌面上下文拒绝撤回
+	roCtx := context.WithValue(ctx, desktopCallContext{}, desktopRequestContext{readOnly: true})
+	_, err = d.terminalTurnUndo(roCtx, raw)
+	if !errors.As(err, &re) || re.Code != rpc.CodeReadOnly {
+		t.Fatalf("undo with readOnly desktop context = %v, want CodeReadOnly", err)
+	}
+
+	// 3. 过期 Seq 即使 Force=true 也被拒绝，不误覆其他轮次
+	staleRaw, _ := json.Marshal(rpc.TerminalTurnRestoreParams{Terminal: s.ID, Seq: info1.UndoTurnSeq + 99, Force: true})
+	_, err = d.terminalTurnUndo(ctx, staleRaw)
+	if !errors.As(err, &re) || re.Code != rpc.CodeConflict {
+		t.Fatalf("undo with stale seq = %v, want CodeConflict", err)
+	}
+	if len(re.Data) != 0 {
+		t.Fatalf("stale seq conflict must not carry worktree_modified data, got %s", string(re.Data))
+	}
+
+	// 4. 工作区写路径锁（writecoord）互斥：外部持锁时 undo 等待直至释放或超时
+	release, err := d.lockWritePaths(ctx, []string{w.Path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortCtx, shortCancel := context.WithTimeout(ctx, 80*time.Millisecond)
+	_, err = d.terminalTurnUndo(shortCtx, raw)
+	shortCancel()
+	if err == nil {
+		release()
+		t.Fatal("expected undo to block while workspace path write lock is held")
+	}
+	release()
+
+	// 5. 热交接阻塞期（blockHandoff）拒绝撤回
+	if err := d.desktop.blockHandoff(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.terminalTurnUndo(ctx, raw)
+	d.desktop.unblock()
+	if !errors.As(err, &re) || re.Code != rpc.CodeBusy {
+		t.Fatalf("undo during handoff block = %v, want CodeBusy", err)
+	}
+}
+
+func TestTurnSnapshotActiveTurnSurvivesHandoffAndSubrepoDir(t *testing.T) {
+	ctx := context.Background()
+
+	// 场景 A：working 中途热交接，新 daemon 进入 idle 后仍能完成本轮快照捕获
+	d, w := newTestDaemonGitWorkspace(t, true)
+	s, err := d.launchTerminal(w, []string{"/bin/sh", "-c", "exec sleep 30"}, "claude", 80, 24, store.Terminal{Cwd: w.Path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(time.Second)
+
+	d.setAgent(s, host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	if err := s.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Path, "app.txt"), []byte("during-handoff\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ht, ptyFile, err := pauseForHandoff(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(handoffBatch{Version: handoffVersion, Terms: []handoffTerm{ht}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch handoffBatch
+	if err := json.Unmarshal(data, &batch); err != nil {
+		t.Fatal(err)
+	}
+	d2, _ := newTestDaemon(t)
+	if err := d2.adopt(&incoming{batch: batch, ptys: []*os.File{ptyFile}}); err != nil {
+		t.Fatal(err)
+	}
+	s2 := d2.terms[s.ID]
+	s2.Resume()
+	d.mu.Lock()
+	delete(d.terms, s.ID)
+	d.mu.Unlock()
+	defer s2.Close(time.Second)
+
+	d2.setAgent(s2, host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	if err := s2.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if info := d2.terminalInfo(s2); !info.CanUndoTurn || info.LastTurnFiles != 1 {
+		t.Fatalf("active turn across handoff should produce snapshot on idle: %+v", info)
+	}
+
+	// 场景 B：多仓库文件夹工作区（根非 Git，子目录 subrepo 为 Git，经 agyDir/saved.cwd 定位）
+	d3, w3 := newTestDaemonGitWorkspace(t, false)
+	subRepo := filepath.Join(w3.Path, "subrepo")
+	if err := os.MkdirAll(subRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initDaemonSnapGitRepo(t, subRepo)
+	s3, err := d3.launchTerminal(w3, []string{"/bin/sh", "-c", "exec sleep 30"}, "antigravity", 80, 24, store.Terminal{Cwd: w3.Path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s3.Close(time.Second)
+
+	s3.mu.Lock()
+	s3.agyDir = subRepo
+	s3.mu.Unlock()
+
+	d3.setAgent(s3, host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	if err := s3.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subRepo, "app.txt"), []byte("sub-v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d3.setAgent(s3, host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	if err := s3.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if info := d3.terminalInfo(s3); !info.CanUndoTurn || info.LastTurnFiles != 1 {
+		t.Fatalf("multi-repo workspace should capture subrepo via live dir: %+v", info)
+	}
+	undoRaw, _ := json.Marshal(rpc.TerminalTurnRestoreParams{Terminal: s3.ID})
+	if _, err := d3.terminalTurnUndo(ctx, undoRaw); err != nil {
+		t.Fatalf("undo in subrepo failed: %v", err)
+	}
+	got, _ := os.ReadFile(filepath.Join(subRepo, "app.txt"))
+	if string(got) != "v0\n" {
+		t.Fatalf("subrepo app.txt = %q, want v0", string(got))
+	}
+}

@@ -3925,11 +3925,8 @@ func (a *app) termPane(i int, cur *terminalInfo) {
 			if a.termCtxID != v.id || !a.termCtx.open {
 				return
 			}
-			readOnly, sel := false, ""
-			if v.term != nil {
-				readOnly, sel = v.term.ReadOnly(), v.term.Selection()
-			}
-			contextMenuAt(&a.termCtx, func(m *popMenu) { a.termMenuSnapshot(L(), m, v, v.id, readOnly, sel) })
+			menuState := a.captureTermMenuState(v, v.id)
+			contextMenuAt(&a.termCtx, func(m *popMenu) { a.termMenuWithState(L(), m, v, menuState) })
 		})
 		a.reactive(func() {
 			_, liveCur := a.findTerminal(v.id)

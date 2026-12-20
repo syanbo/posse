@@ -84,6 +84,8 @@ type terminalInfo struct {
 	CanRedoTurn                   bool       // 存在可重做的已撤回轮次改动（旧常驻进程无此字段）
 	LastTurnFiles                 int        // 最近一轮可撤回改动涉及的文件数
 	RedoTurnFiles                 int        // 最近一轮可重做改动涉及的文件数
+	UndoTurnSeq                   uint64     // 栈顶可撤回快照序号，供服务端防错轮次覆盖
+	RedoTurnSeq                   uint64     // 栈顶可重做快照序号，供服务端防错轮次覆盖
 	Lark                          bool       // 活跃飞书机器人/群分身绑定的讨论 worker（旧常驻进程没有这个字段）
 	DiscussionID                  string     // 托管该终端的群聊 ID（旧常驻进程没有这个字段）
 	DiscussionTitle               string     // 托管该终端的群聊标题

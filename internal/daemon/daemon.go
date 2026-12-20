@@ -163,6 +163,13 @@ type session struct {
 	pushAt           time.Time // 上次给手机推送这个终端的时间（push.go）
 }
 
+func (s *session) Close(grace time.Duration) {
+	s.closeTurnSnapshots()
+	if s.Terminal != nil {
+		s.Terminal.Close(grace)
+	}
+}
+
 func (s *session) noteBusy(at time.Time) {
 	if at.IsZero() {
 		at = time.Now()
@@ -356,6 +363,7 @@ func (s *session) markHooked(name, sessionID string) uint64 {
 		s.claudeSessionBGWait, s.claudeSessionBGWaitSID = false, ""
 		s.discussionTurn = discussionTurn{}
 		s.resetDiscTrackingLocked()
+		s.resetActiveTurnSnapLocked()
 		// 切到新 agent 实例时清空上个实例残留的退出态、会话 ID 与标题（session.mu → Terminal.mu）。
 		s.ResetAgent(host.AgentState{SessionID: sessionID, At: time.Now()})
 	} else if sessionID != "" {
@@ -402,6 +410,7 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	s.agentTitle, s.grokName = "", ""
 	s.agyDir, s.agyDirs = "", nil
 	s.turnStartedAt, s.turnDurationMs = time.Time{}, 0
+	s.resetActiveTurnSnapLocked()
 	s.resetAntigravityTransientLocked()
 	s.discussionTurn = discussionTurn{}
 	return s.UpdateAgent(func(host.AgentState) (host.AgentState, bool) { return st, true })
