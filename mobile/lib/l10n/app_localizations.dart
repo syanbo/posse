@@ -2318,6 +2318,18 @@ abstract class AppLocalizations {
   /// **'Continue on Mac'**
   String get historyContinueOnComputer;
 
+  /// History More sheet: copies session ID, directory, and posse history show command for handing off to another agent.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Handoff'**
+  String get historyCopyHandoff;
+
+  /// History More sheet: copies the CLI command to resume this session outside Posse.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Resume Command'**
+  String get historyCopyResumeCommand;
+
   /// History: empty state of all sessions on the computer.
   ///
   /// In en, this message translates to:
@@ -3319,6 +3331,108 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unpin Session'**
   String get sessionUnpin;
+
+  /// Session More sheet: restarts the session in place while preserving its ID and conversation.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick Restart Session'**
+  String get sessionQuickRestart;
+
+  /// Brief notice after quick restarting a session succeeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Session restarted'**
+  String get sessionRestarted;
+
+  /// Session More sheet: opens the rename dialog for the session.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename…'**
+  String get sessionRename;
+
+  /// Title of the dialog that renames a session.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename Session'**
+  String get sessionRenameTitle;
+
+  /// Placeholder text of the session rename text field.
+  ///
+  /// In en, this message translates to:
+  /// **'Session name'**
+  String get sessionRenameHint;
+
+  /// Helper text under the session rename text field.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave empty to use the default name.'**
+  String get sessionRenameHelper;
+
+  /// Session More sheet: clears the custom name and restores the default session title.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore Default Name'**
+  String get sessionResetName;
+
+  /// Session More sheet: copies a one-line session reference with terminal, task, and session IDs.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Reference'**
+  String get sessionCopyRef;
+
+  /// Session More sheet: copies the terminal ID.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Terminal ID'**
+  String get sessionCopyTerminalId;
+
+  /// Session More sheet: copies the associated task ID.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Task ID'**
+  String get sessionCopyTaskId;
+
+  /// Session More sheet: copies the agent provider session ID.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Session ID'**
+  String get sessionCopySessionId;
+
+  /// Copied session reference line combining session label and ID parts.
+  ///
+  /// In en, this message translates to:
+  /// **'{name}: {parts}'**
+  String sessionRefLine(String name, String parts);
+
+  /// Session label in copied reference when both agent name and custom/session title exist.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} “{title}”'**
+  String sessionRefNamed(String name, String title);
+
+  /// Separator between terminal, task, and session parts in a copied reference.
+  ///
+  /// In en, this message translates to:
+  /// **', '**
+  String get sessionRefSeparator;
+
+  /// Terminal ID fragment inside a copied session reference.
+  ///
+  /// In en, this message translates to:
+  /// **'terminal {id} (posse terminal read {id})'**
+  String sessionRefTerminal(String id);
+
+  /// Task ID fragment inside a copied session reference.
+  ///
+  /// In en, this message translates to:
+  /// **'task {id} (posse task show {id})'**
+  String sessionRefTask(String id);
+
+  /// Session ID fragment inside a copied session reference.
+  ///
+  /// In en, this message translates to:
+  /// **'session {id} (posse history show {id})'**
+  String sessionRefSession(String id);
 
   /// Compact swipe action button on a parked session row to resume and open it.
   ///

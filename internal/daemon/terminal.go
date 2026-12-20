@@ -1228,16 +1228,31 @@ func (d *Daemon) terminalRename(ctx context.Context, raw json.RawMessage) (any, 
 	if err := rpc.Decode(raw, &p); err != nil {
 		return nil, err
 	}
-	name := strings.TrimSpace(p.Name)
+	return d.renameTerminal(ctx, p.Terminal, p.Name)
+}
+
+func (d *Daemon) renameTerminal(ctx context.Context, id, rawName string) (any, error) {
+	if id == "" {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "terminal id required")
+	}
+	_, finish, err := d.beginWorkspaceOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	name := strings.TrimSpace(rawName)
 	// 和恢复/休眠/关闭串行，避免改名与恢复重建交错
-	unlock := d.lockTerminal(p.Terminal)
+	unlock := d.lockTerminal(id)
 	defer unlock()
-	s := d.liveSession(p.Terminal)
+	s := d.liveSession(id)
 	if s == nil {
 		// 还没恢复或已休眠的终端只改记录，不为改名拉起它
-		t, err := d.store.DormantTerminal(p.Terminal)
+		t, err := d.store.DormantTerminal(id)
 		if err != nil {
-			return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", p.Terminal)
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, rpc.Errorf(rpc.CodeNotFound, "terminal %s not found", id)
+			}
+			return nil, err
 		}
 		if err := d.store.SetTerminalTitle(t.ID, name); err != nil {
 			return nil, err

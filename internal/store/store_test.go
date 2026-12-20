@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -247,6 +248,53 @@ func TestWorkerTitlesDeterministicOrderAndEmpty(t *testing.T) {
 	all, err := s.Tasks(TaskFilter{Worker: "t1"})
 	if err != nil || len(all) != 3 || all[0].ID != "k1" || all[1].ID != "k2" || all[2].ID != "k3" {
 		t.Fatalf("Tasks order = %+v, %v", all, err)
+	}
+}
+
+func TestWorkerTaskMetaPriorityAndBatching(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "posse.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if titles, coords, ids, err := s.WorkerTaskMeta(nil); err != nil || titles != nil || coords != nil || ids != nil {
+		t.Fatalf("empty WorkerTaskMeta = %v %v %v %v", titles, coords, ids, err)
+	}
+	now := time.Now().Truncate(time.Millisecond)
+	if err := s.AddProject(Project{ID: "p1", Name: "p", Path: "/tmp/p", Kind: "folder", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddWorkspace(Workspace{ID: "w1", ProjectID: "p1", Name: "main", Path: "/tmp/p", Kind: "main", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range []Task{
+		// t_run：先有运行中任务 k_run1，后有另一运行中 k_run2 和已结束 k_done，口径与桌面 taskByWorker 一致取首条 running。
+		{ID: "k_run1", Title: "r1", Spec: "s", WorkspaceID: "w1", Coordinator: "t_coord", Worker: "t_run", Status: TaskRunning, CreatedAt: now},
+		{ID: "k_run2", Title: "r2", Spec: "s", WorkspaceID: "w1", Coordinator: "t_coord", Worker: "t_run", Status: TaskRunning, CreatedAt: now.Add(time.Second)},
+		{ID: "k_done", Title: "d1", Spec: "s", WorkspaceID: "w1", Coordinator: "t_coord", Worker: "t_run", Status: TaskDone, CreatedAt: now.Add(2 * time.Second)},
+		// t_ended：全已结束，取最后一条。
+		{ID: "k_e1", Title: "e1", Spec: "s", WorkspaceID: "w1", Worker: "t_ended", Status: TaskDone, CreatedAt: now},
+		{ID: "k_e2", Title: "e2", Spec: "s", WorkspaceID: "w1", Worker: "t_ended", Status: TaskFailed, CreatedAt: now.Add(time.Second)},
+	} {
+		if err := s.AddTask(tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 构造超过 500 个 ID 验证分批查询不漏项。
+	workers := make([]string, 0, 520)
+	for i := 0; i < 510; i++ {
+		workers = append(workers, fmt.Sprintf("t_pad_%d", i))
+	}
+	workers = append(workers, "t_run", "t_ended")
+	titles, coords, taskIDs, err := s.WorkerTaskMeta(workers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if taskIDs["t_run"] != "k_run1" || coords["t_run"] != "t_coord" || titles["t_run"] != "d1" {
+		t.Fatalf("t_run meta = title:%q coord:%q id:%q", titles["t_run"], coords["t_run"], taskIDs["t_run"])
+	}
+	if taskIDs["t_ended"] != "k_e2" || titles["t_ended"] != "e2" {
+		t.Fatalf("t_ended meta = title:%q id:%q", titles["t_ended"], taskIDs["t_ended"])
 	}
 }
 

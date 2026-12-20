@@ -61,9 +61,11 @@ class SessionTab {
     required this.worktreeId,
     required this.title,
     required this.terminalId,
+    this.customName,
     this.agent,
     this.state,
     this.sessionId,
+    this.taskId,
     this.transcriptPath,
     this.toolName,
     this.prompt,
@@ -77,9 +79,15 @@ class SessionTab {
   final String worktreeId;
   final String title;
   final String terminalId;
+
+  /// 用户手动给会话起的自定义名称（仅在用户改过名且未恢复默认时非空，同桌面端 term.Name）。
+  final String? customName;
   final String? agent;
   final String? state;
   final String? sessionId;
+
+  /// 关联的任务 ID（同桌面端 taskByWorker，非任务 worker 或旧常驻进程为空）。
+  final String? taskId;
   final String? transcriptPath;
   final String? toolName;
   final String? prompt;
@@ -100,6 +108,7 @@ class SessionTab {
 
   bool get eligible =>
       !parked &&
+      posse != 'lost' &&
       agent != null &&
       chatAgents.contains(agent) &&
       (sessionId?.isNotEmpty ?? false);
@@ -184,14 +193,25 @@ List<SessionTab> parseTabs(String worktreeId, Object? raw) {
       }
     }
     sessionId ??= item['sessionId'] as String?;
+    sessionId ??= item['lostSessionId'] as String?;
+    final customName = switch (item['customName']) {
+      final String s when s.isNotEmpty => s,
+      _ => null,
+    };
+    final taskId = switch (item['taskId']) {
+      final String s when s.isNotEmpty => s,
+      _ => null,
+    };
     out.add(
       SessionTab(
         worktreeId: worktreeId,
         title: item['title'] as String? ?? agent ?? 'shell',
         terminalId: terminal,
+        customName: customName,
         agent: agent,
         state: state,
         sessionId: sessionId,
+        taskId: taskId,
         transcriptPath: transcriptPath,
         toolName: toolName,
         prompt: prompt,

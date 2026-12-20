@@ -398,16 +398,18 @@ func TestParkedCacheInvalidationDedupAndHandoffGuards(t *testing.T) {
 		t.Fatalf("terminalInfos duplicated same ID: got %d entries", len(dup))
 	}
 
-	// 3. 交接封锁期（desktop.blocked=true），手机端 pin/park/close/resume 全部返回 CodeBusy
+	// 3. 交接封锁期（desktop.blocked=true），手机端 pin/park/close/resume/rename/restart 全部返回 CodeBusy
 	d.desktop.mu.Lock()
 	d.desktop.blocked = true
 	d.desktop.mu.Unlock()
 	mh := mobileHost{d: d}
 	for name, opErr := range map[string]error{
-		"PinTerminal":    mh.PinTerminal(s.ID, true, false),
-		"ParkTerminal":   mh.ParkTerminal(s.ID),
-		"CloseTerminal":  mh.CloseTerminal(s.ID),
-		"ResumeTerminal": mh.ResumeTerminal(s.ID),
+		"PinTerminal":     mh.PinTerminal(s.ID, true, false),
+		"ParkTerminal":    mh.ParkTerminal(s.ID),
+		"CloseTerminal":   mh.CloseTerminal(s.ID),
+		"ResumeTerminal":  mh.ResumeTerminal(s.ID),
+		"RenameTerminal":  mh.RenameTerminal(s.ID, "New Name"),
+		"RestartTerminal": mh.RestartTerminal(t.Context(), s.ID),
 	} {
 		var re *rpc.Error
 		if !rpcErrorCode(opErr, rpc.CodeBusy, &re) {

@@ -1267,6 +1267,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get historyContinueOnComputer => '在电脑上继续';
 
   @override
+  String get historyCopyHandoff => '复制交接';
+
+  @override
+  String get historyCopyResumeCommand => '复制恢复命令';
+
+  @override
   String get historyEmptyComputer => '电脑上还没有会话历史';
 
   @override
@@ -1830,6 +1836,67 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionUnpin => '取消固定';
+
+  @override
+  String get sessionQuickRestart => '快速重启会话';
+
+  @override
+  String get sessionRestarted => '已快速重启会话';
+
+  @override
+  String get sessionRename => '重命名…';
+
+  @override
+  String get sessionRenameTitle => '重命名会话';
+
+  @override
+  String get sessionRenameHint => '会话名称';
+
+  @override
+  String get sessionRenameHelper => '留空可恢复默认名称。';
+
+  @override
+  String get sessionResetName => '恢复默认名称';
+
+  @override
+  String get sessionCopyRef => '复制引用';
+
+  @override
+  String get sessionCopyTerminalId => '复制终端 ID';
+
+  @override
+  String get sessionCopyTaskId => '复制任务 ID';
+
+  @override
+  String get sessionCopySessionId => '复制会话 ID';
+
+  @override
+  String sessionRefLine(String name, String parts) {
+    return '$name：$parts';
+  }
+
+  @override
+  String sessionRefNamed(String name, String title) {
+    return '$name「$title」';
+  }
+
+  @override
+  String get sessionRefSeparator => '，';
+
+  @override
+  String sessionRefTerminal(String id) {
+    return '终端 $id（posse terminal read $id）';
+  }
+
+  @override
+  String sessionRefTask(String id) {
+    return '任务 $id（posse task show $id）';
+  }
+
+  @override
+  String sessionRefSession(String id) {
+    return '会话 $id（posse history show $id）';
+  }
 
   @override
   String get sessionSwipeOpen => '打开';

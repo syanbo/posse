@@ -44,6 +44,9 @@ type fakeHost struct {
 	working string
 	// extra 是 w1 之外的工作区
 	extra []Workspace
+	// renameFn / restartFn 可选回调，供测试校验 terminal.rename / terminal.restart 参数与错误透传。
+	renameFn  func(id, name string) error
+	restartFn func(ctx context.Context, id string) error
 }
 
 func (h *fakeHost) Desk(ctx context.Context, req DeskRequest, notify func(DeskEvent)) (DeskReady, error) {
@@ -131,6 +134,18 @@ func (h *fakeHost) CloseTerminal(id string) error                         { retu
 func (h *fakeHost) ParkTerminal(id string) error                          { return nil }
 func (h *fakeHost) ResumeTerminal(id string) error                        { return nil }
 func (h *fakeHost) PinTerminal(id string, pinned, ifNotParked bool) error { return nil }
+func (h *fakeHost) RenameTerminal(id, name string) error {
+	if h.renameFn != nil {
+		return h.renameFn(id, name)
+	}
+	return nil
+}
+func (h *fakeHost) RestartTerminal(ctx context.Context, id string) error {
+	if h.restartFn != nil {
+		return h.restartFn(ctx, id)
+	}
+	return nil
+}
 func (h *fakeHost) RecordGit(r GitRecord) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -917,5 +932,58 @@ func TestPosseStatusBackgroundWait(t *testing.T) {
 	term.Tasks, term.Unread, term.BackgroundWait = false, false, false
 	if got := posseStatus(term); got != "idle" {
 		t.Fatalf("posseStatus(idle) = %q, want idle", got)
+	}
+}
+
+func TestTerminalRenameAndRestartRPC(t *testing.T) {
+	var renamedID, renamedName, restartedID string
+	h := &fakeHost{
+		terms: map[string]*term.Terminal{},
+		renameFn: func(id, name string) error {
+			if id == "missing" {
+				return &rpc.Error{Code: rpc.CodeNotFound, Message: "not found"}
+			}
+			renamedID, renamedName = id, name
+			return nil
+		},
+		restartFn: func(_ context.Context, id string) error {
+			if id == "busy" {
+				return &rpc.Error{Code: rpc.CodeBusy, Message: "daemon busy"}
+			}
+			restartedID = id
+			return nil
+		},
+	}
+	_, p := newHostPhone(t, h)
+	defer p.ws.CloseNow()
+
+	// 1. terminal.rename 正常重命名与恢复默认名
+	r1 := result(t, p.next(p.call("terminal.rename", map[string]any{"terminal": "t1", "name": "  新名称  "})))
+	if r1["renamed"] != true || r1["name"] != "新名称" || renamedID != "t1" || renamedName != "  新名称  " {
+		t.Fatalf("rename result = %+v (got %q/%q)", r1, renamedID, renamedName)
+	}
+	rReset := result(t, p.next(p.call("terminal.rename", map[string]any{"terminal": "t1", "name": ""})))
+	if rReset["renamed"] != true || rReset["name"] != "" || renamedName != "" {
+		t.Fatalf("reset rename result = %+v (got %q)", rReset, renamedName)
+	}
+
+	// 2. 缺 terminal 参数返回 invalid_params，宿主 *rpc.Error 错误码透传
+	errResp := p.next(p.call("terminal.rename", map[string]any{"name": "x"}))
+	if errObj, _ := errResp["error"].(map[string]any); errObj == nil || errObj["code"] != "invalid_params" {
+		t.Fatalf("expected invalid_params, got %+v", errResp)
+	}
+	notFoundResp := p.next(p.call("terminal.rename", map[string]any{"terminal": "missing", "name": "x"}))
+	if errObj, _ := notFoundResp["error"].(map[string]any); errObj == nil || errObj["code"] != rpc.CodeNotFound {
+		t.Fatalf("expected not_found, got %+v", notFoundResp)
+	}
+
+	// 3. terminal.restart 正常异步执行与错误码透传
+	rRestart := result(t, p.next(p.call("terminal.restart", map[string]any{"terminal": "t1"})))
+	if rRestart["terminal"] != "t1" || rRestart["restarted"] != true || restartedID != "t1" {
+		t.Fatalf("restart result = %+v (got %q)", rRestart, restartedID)
+	}
+	busyResp := p.next(p.call("terminal.restart", map[string]any{"terminal": "busy"}))
+	if errObj, _ := busyResp["error"].(map[string]any); errObj == nil || errObj["code"] != rpc.CodeBusy {
+		t.Fatalf("expected busy, got %+v", busyResp)
 	}
 }

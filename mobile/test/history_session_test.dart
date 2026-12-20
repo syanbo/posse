@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/history/history.dart';
 import 'package:posse_mobile/history/models.dart';
+import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
+import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/workspace/models.dart';
 
 import 'chat_scroll_test.dart' show FakeRpc, FakeModel, text, para;
@@ -101,6 +104,62 @@ void main() {
     expect(pages, [null, 200]);
     expect(find.text('更早的消息'), findsNothing);
     expect(find.textContaining('最开始的提示', findRichText: true), findsWidgets);
+  });
+
+  testWidgets('历史会话详情页右上角更多菜单可复制会话 ID、恢复命令与交接信息', (tester) async {
+    String? copied;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    final fake = FakeRpc();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.light),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: HistorySessionScreen(
+          model: FakeModel(fake),
+          session: const HistorySession(
+            agent: 'claude',
+            id: 'hist-sid-42',
+            title: '历史标题',
+            cwd: '/Users/demo/repo',
+            branch: '',
+            updatedAt: null,
+            messages: 1,
+            path: '/Users/demo/repo/hist-sid-42.jsonl',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('复制会话 ID'), findsOneWidget);
+    expect(find.text('hist-sid-42'), findsOneWidget);
+    expect(find.text('复制恢复命令'), findsOneWidget);
+    expect(find.text('复制交接'), findsOneWidget);
+
+    await tester.tap(find.text('复制会话 ID'));
+    await tester.pumpAndSettle();
+    expect(copied, 'hist-sid-42');
+
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('复制恢复命令'));
+    await tester.pumpAndSettle();
+    expect(copied, "cd '/Users/demo/repo' && claude --resume 'hist-sid-42'");
   });
 }
 

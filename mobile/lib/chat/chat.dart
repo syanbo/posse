@@ -919,42 +919,56 @@ class _ChatScreenState extends State<ChatScreen> {
                 switchIcon: Reicons.terminal,
                 media: hasMedia(tab),
                 supportsPin: widget.model.supportsPin,
+                supportsRename: widget.model.supportsRename,
+                supportsRestart: widget.model.supportsRestart,
+                ended: _ended,
+                restarting: widget.model.isRestarting(tab.terminalId),
                 tools: hasTools(tab),
               );
-              if (!mounted || !identical(openedRpc, widget.model.rpc)) return;
+              if (action == null || !mounted) return;
+              final current = _tab ?? tab;
+              if (action == 'copySessionId' ||
+                  action == 'copyRef' ||
+                  action == 'copyTerminalId' ||
+                  action == 'copyTaskId') {
+                await handleSessionMoreAction(
+                  this.context,
+                  widget.model,
+                  current,
+                  action,
+                );
+                return;
+              }
+              if (!identical(openedRpc, widget.model.rpc)) return;
               if (action == 'media') {
                 nav.push(
                   MaterialPageRoute<void>(
-                    builder: (_) => MediaScreen(model: widget.model, tab: tab),
+                    builder: (_) =>
+                        MediaScreen(model: widget.model, tab: current),
                   ),
                 );
+                return;
               }
               if (action == 'tools') {
                 nav.push(
                   MaterialPageRoute<void>(
-                    builder: (_) => ToolsScreen(model: widget.model, tab: tab),
+                    builder: (_) =>
+                        ToolsScreen(model: widget.model, tab: current),
                   ),
                 );
+                return;
               }
-              if (action == 'switch') widget.onOpenTerminal?.call(tab);
-              final current = _tab ?? tab;
-              if (action == 'pin') {
-                await pinSession(
-                  this.context,
-                  widget.model,
-                  current,
-                  pinned: true,
-                );
-              } else if (action == 'unpin' && !current.parked) {
-                await pinSession(
-                  this.context,
-                  widget.model,
-                  current,
-                  pinned: false,
-                  ifNotParked: true,
-                );
-              } else if (action == 'close' &&
-                  await closeSession(this.context, widget.model, current)) {
+              if (action == 'switch') {
+                widget.onOpenTerminal?.call(current);
+                return;
+              }
+              if (await handleSessionMoreAction(
+                    this.context,
+                    widget.model,
+                    current,
+                    action,
+                  ) &&
+                  mounted) {
                 nav.pop();
               }
             },

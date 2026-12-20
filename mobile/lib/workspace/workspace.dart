@@ -19,6 +19,8 @@ import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../chat/chat.dart';
+import '../chat/media.dart';
+import '../chat/tools.dart';
 import '../desk/desk_page.dart';
 import '../desk/plugin.dart';
 import '../files/files.dart';
@@ -2354,9 +2356,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   ) {
     if (model.rpc == null) return const [];
     final l = context.l10n;
+    final moreAction = SwipeAction(
+      id: 'more',
+      label: l.commonMore,
+      icon: Reicons.more,
+      neutral: true,
+      onTap: () => unawaited(_openSessionMoreFromRow(context, tab)),
+    );
     if (tab.parked) {
-      if (!model.supportsPin) return const [];
+      if (!model.supportsPin) return [moreAction];
       return [
+        moreAction,
         SwipeAction(
           id: 'open',
           label: l.sessionSwipeOpen,
@@ -2373,8 +2383,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       ];
     }
     return [
+      moreAction,
       // 仅在当前连接已确认支持 pin 能力时展示固定/取消固定，避免重连接管窗口向旧主机误发 terminal.pin。
-      if (tab.agent != null && model.supportsPin)
+      // 已固定但退回普通 shell 的会话（agent == null && pinned == true）也需保留取消固定入口。
+      if ((tab.agent != null || tab.pinned) && model.supportsPin)
         SwipeAction(
           id: tab.pinned ? 'unpin' : 'pin',
           label: tab.pinned ? l.sessionSwipeUnpin : l.sessionSwipePin,
@@ -2396,6 +2408,66 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         onTap: () => unawaited(closeSession(context, model, tab)),
       ),
     ];
+  }
+
+  Future<void> _openSessionMoreFromRow(
+    BuildContext context,
+    SessionTab tab,
+  ) async {
+    final nav = Navigator.of(context);
+    final openedRpc = model.rpc;
+    final latest =
+        model.tabs[tab.worktreeId]
+            ?.where((t) => t.terminalId == tab.terminalId)
+            .firstOrNull ??
+        tab;
+    final action = await showSessionMore(
+      context,
+      tab: latest,
+      showOpen: latest.parked,
+      media: !latest.parked && hasMedia(latest),
+      tools: !latest.parked && hasTools(latest),
+      supportsPin: model.supportsPin,
+      supportsRename: model.supportsRename,
+      supportsRestart: model.supportsRestart,
+      restarting: model.isRestarting(latest.terminalId),
+    );
+    if (action == null || !context.mounted) return;
+    final current =
+        model.tabs[latest.worktreeId]
+            ?.where((t) => t.terminalId == latest.terminalId)
+            .firstOrNull ??
+        latest;
+    if (action == 'copySessionId' ||
+        action == 'copyRef' ||
+        action == 'copyTerminalId' ||
+        action == 'copyTaskId') {
+      await handleSessionMoreAction(context, model, current, action);
+      return;
+    }
+    if (!identical(openedRpc, model.rpc)) return;
+    if (action == 'open') {
+      await _resumeParked(context, current);
+      return;
+    }
+    if (action == 'media') {
+      nav.push(
+        MaterialPageRoute<void>(
+          builder: (_) => MediaScreen(model: model, tab: current),
+        ),
+      );
+      return;
+    }
+    if (action == 'tools') {
+      nav.push(
+        MaterialPageRoute<void>(
+          builder: (_) => ToolsScreen(model: model, tab: current),
+        ),
+      );
+      return;
+    }
+    if (action == 'unpin' && !latest.parked && current.parked) return;
+    await handleSessionMoreAction(context, model, current, action);
   }
 
   Future<void> _resumeParked(BuildContext context, SessionTab tab) async {

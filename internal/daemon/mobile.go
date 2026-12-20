@@ -133,7 +133,7 @@ func (h mobileHost) TerminalCheatsheet(ctx context.Context, terminalID, agentNam
 func buildMobileHostMeta(goos, goarch, edition string, managed bool, version, commit string) mobile.HostMeta {
 	isManaged := edition == "headless" && managed
 	features := rpc.RemoteFeatures(goos, edition)
-	caps := make([]string, 0, 5)
+	caps := make([]string, 0, 8)
 	if slices.Contains(features, "desk.v1") {
 		caps = append(caps, "desk")
 	}
@@ -145,6 +145,10 @@ func buildMobileHostMeta(goos, goarch, edition string, managed bool, version, co
 	}
 	if slices.Contains(features, "terminal.pin.v1") {
 		caps = append(caps, "pin")
+	}
+	caps = append(caps, "rename")
+	if slices.Contains(features, "terminal.restart.v1") {
+		caps = append(caps, "restart")
 	}
 	if slices.Contains(features, "autostart.v1") {
 		caps = append(caps, "autostart")
@@ -232,7 +236,7 @@ func (h mobileHost) State() mobile.State {
 			termIDs = append(termIDs, t.ID)
 		}
 	}
-	workerTitles, workerCoords, _ := d.store.WorkerMeta(termIDs)
+	workerTitles, workerCoords, workerTasks, _ := d.store.WorkerTaskMeta(termIDs)
 	discMeta := d.discussionTerminals()
 	larkIDs := d.larkTerminalIDs()
 	// 和桌面侧栏一样：有进行中的任务、又阻塞在 posse task wait 上或停着，是在等派出去的任务
@@ -276,19 +280,31 @@ func (h mobileHost) State() mobile.State {
 			v := s.snapshotView()
 			a := v.state
 			title := mobileTerminalTitle(v, workerTitles[s.ID])
-			mw.Terminals = append(mw.Terminals, mobile.Terminal{
-				ID: s.ID, Title: title, Agent: v.agent, Status: a.Status, StatusAt: a.At, Message: a.Message,
-				SessionID: a.SessionID, TranscriptPath: a.TranscriptPath,
-				ToolName: a.ToolName, ToolInput: a.ToolInput, Prompt: a.Prompt,
+			term := mobile.Terminal{
+				ID: s.ID, Title: title, CustomName: v.name, Agent: v.agent,
 				Running: true, CreatedAt: s.CreatedAt, LastOutput: s.LastOutput(),
-				Tasks:          coordinating[s.ID] && (d.waitingTasks(s.ID) || a.Status == agent.StatusIdle),
-				Unread:         a.Status == agent.StatusIdle && v.agent != "" && v.unread,
-				BackgroundWait: a.Status == agent.StatusIdle && v.agent != "" && a.BackgroundWait,
-				Pinned:         v.pinned,
-				Lark:           larkIDs[s.ID],
-				Coordinator:    workerCoords[s.ID],
-				DiscussionID:   discMeta[s.ID].DiscussionID,
-			})
+				Tasks:        coordinating[s.ID] && (d.waitingTasks(s.ID) || (v.agent != "" && a.Status == agent.StatusIdle)),
+				Pinned:       v.pinned,
+				Lark:         larkIDs[s.ID],
+				Coordinator:  workerCoords[s.ID],
+				TaskID:       workerTasks[s.ID],
+				DiscussionID: discMeta[s.ID].DiscussionID,
+			}
+			// 与桌面 terminalInfoWithMeta 对齐：仅在终端仍运行 agent 时透出状态与会话 ID，
+			// 避免 agent 退出回普通 shell 后继续暴露上一轮的残留 SessionID。
+			if v.agent != "" {
+				term.Status = a.Status
+				term.StatusAt = a.At
+				term.Message = a.Message
+				term.SessionID = a.SessionID
+				term.TranscriptPath = a.TranscriptPath
+				term.ToolName = a.ToolName
+				term.ToolInput = a.ToolInput
+				term.Prompt = a.Prompt
+				term.Unread = a.Status == agent.StatusIdle && v.unread
+				term.BackgroundWait = a.Status == agent.StatusIdle && a.BackgroundWait
+			}
+			mw.Terminals = append(mw.Terminals, term)
 		}
 		// 还没恢复或已固定休眠的终端也列出来，按 ID 去重；lost 点开时拉起，parked 须经 terminal.resume 显式唤醒。
 		for _, t := range lost[w.ID] {
@@ -298,9 +314,9 @@ func (h mobileHost) State() mobile.State {
 			seen[t.ID] = true
 			title := cmp.Or(t.Title, t.SessionTitle, workerTitles[t.ID], lostFallback(t), t.Agent, "shell")
 			mw.Terminals = append(mw.Terminals, mobile.Terminal{
-				ID: t.ID, Title: title, Agent: t.Agent, SessionID: t.SessionID, CreatedAt: t.CreatedAt,
+				ID: t.ID, Title: title, CustomName: t.Title, Agent: t.Agent, SessionID: t.SessionID, CreatedAt: t.CreatedAt,
 				Lost: t.State == "lost", Pinned: t.Pinned, Parked: t.State == "parked", Lark: larkIDs[t.ID],
-				Coordinator: workerCoords[t.ID], DiscussionID: discMeta[t.ID].DiscussionID,
+				Coordinator: workerCoords[t.ID], TaskID: workerTasks[t.ID], DiscussionID: discMeta[t.ID].DiscussionID,
 			})
 		}
 		if len(lost[w.ID]) > 0 {
@@ -478,6 +494,16 @@ func (h mobileHost) ResumeTerminal(id string) error {
 
 func (h mobileHost) PinTerminal(id string, pinned, ifNotParked bool) error {
 	_, err := h.d.pinTerminal(context.Background(), id, pinned, ifNotParked)
+	return err
+}
+
+func (h mobileHost) RenameTerminal(id, name string) error {
+	_, err := h.d.renameTerminal(context.Background(), id, name)
+	return err
+}
+
+func (h mobileHost) RestartTerminal(ctx context.Context, id string) error {
+	_, err := h.d.restartTerminal(ctx, id, 0, 0, 2*time.Second)
 	return err
 }
 

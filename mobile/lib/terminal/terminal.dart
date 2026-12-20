@@ -72,6 +72,9 @@ class _TerminalScreenState extends State<TerminalScreen>
   StreamSubscription<Uint8List>? _binary;
   RpcStream? _stream;
   PhoneRpc? _bound;
+  // 收到 end 帧的同一连接上最多借一次刷新自动重订（承接电脑端快速重启），避免真正退出后反复重订。
+  PhoneRpc? _endOnRpc;
+  var _reattachAfterEnd = false;
   var _cols = 0;
   var _rows = 0;
   /// 本地 flterm 最近一次完成布局并同步 resize 后的格子尺寸。
@@ -513,7 +516,16 @@ class _TerminalScreenState extends State<TerminalScreen>
       _resizeTimer?.cancel();
       if (_stream != null) unawaited(_detach());
     } else if (widget.model.rpc != _bound) {
-      _schedule();
+      final rpc = widget.model.rpc;
+      if (_endOnRpc == null || !identical(_endOnRpc, rpc)) {
+        _endOnRpc = null;
+        _reattachAfterEnd = false;
+        _schedule();
+      } else if (_reattachAfterEnd &&
+          !widget.model.isRestarting(widget.tab.terminalId)) {
+        _reattachAfterEnd = false;
+        _schedule(fresh: true);
+      }
     }
     // 标题或状态变了才重建，轮询没变化时不动终端视图
     final tab = _liveTab;
@@ -698,12 +710,23 @@ class _TerminalScreenState extends State<TerminalScreen>
             }
           }
           if (type == 'subscribed' && sid is num) {
+            _endOnRpc = null;
+            _reattachAfterEnd = false;
+            if (_notice == context.l10n.terminalExited) {
+              setState(() => _notice = null);
+            }
             for (final piece in _asm.accept(sid.toInt())) {
               _applyPiece(piece);
             }
           }
           if (frame['type'] == 'end') {
-            setState(() => _notice = context.l10n.terminalExited);
+            _stream = null;
+            _bound = null;
+            _endOnRpc = rpc;
+            _reattachAfterEnd = true;
+            if (!widget.model.isRestarting(widget.tab.terminalId)) {
+              setState(() => _notice = context.l10n.terminalExited);
+            }
           }
         },
         onError: (Object error) {
@@ -1519,6 +1542,10 @@ class _TerminalScreenState extends State<TerminalScreen>
                 media: hasMedia(_liveTab),
                 tools: hasTools(_liveTab),
                 supportsPin: widget.model.supportsPin,
+                supportsRename: widget.model.supportsRename,
+                supportsRestart: widget.model.supportsRestart,
+                ended: _ended,
+                restarting: widget.model.isRestarting(_liveTab.terminalId),
                 // 打开时终端保持电脑的尺寸，手机左右滑着看；关着时按手机屏幕重排
                 desk: _desk,
                 onDesk: (value) {
@@ -1529,43 +1556,63 @@ class _TerminalScreenState extends State<TerminalScreen>
                   _schedule();
                 },
               );
-              if (!mounted || !identical(openedRpc, widget.model.rpc)) return;
+              if (action == null || !mounted) return;
+              final current = _liveTab;
+              if (action == 'copySessionId' ||
+                  action == 'copyRef' ||
+                  action == 'copyTerminalId' ||
+                  action == 'copyTaskId') {
+                await handleSessionMoreAction(
+                  this.context,
+                  widget.model,
+                  current,
+                  action,
+                );
+                return;
+              }
+              if (!identical(openedRpc, widget.model.rpc)) return;
               if (action == 'media') {
                 nav.push(
                   MaterialPageRoute<void>(
                     builder: (_) =>
-                        MediaScreen(model: widget.model, tab: _liveTab),
+                        MediaScreen(model: widget.model, tab: current),
                   ),
                 );
+                return;
               }
               if (action == 'tools') {
                 nav.push(
                   MaterialPageRoute<void>(
                     builder: (_) =>
-                        ToolsScreen(model: widget.model, tab: _liveTab),
+                        ToolsScreen(model: widget.model, tab: current),
                   ),
                 );
+                return;
               }
-              if (action == 'switch' && _liveTab.eligible) {
-                widget.onOpenChat?.call(_liveTab);
+              if (action == 'switch' && current.eligible) {
+                widget.onOpenChat?.call(current);
+                return;
               }
-              if (action == 'pin') {
-                await pinSession(
-                  this.context,
-                  widget.model,
-                  _liveTab,
-                  pinned: true,
-                );
-              } else if (action == 'unpin' && !_liveTab.parked) {
-                await pinSession(
-                  this.context,
-                  widget.model,
-                  _liveTab,
-                  pinned: false,
-                  ifNotParked: true,
-                );
-              } else if (action == 'close' &&
-                  await closeSession(this.context, widget.model, _liveTab)) {
+              if (action == 'restart') {
+                if (await restartSession(this.context, widget.model, current) &&
+                    mounted &&
+                    identical(openedRpc, widget.model.rpc)) {
+                  _endOnRpc = null;
+                  _reattachAfterEnd = false;
+                  if (_notice == this.context.l10n.terminalExited) {
+                    setState(() => _notice = null);
+                  }
+                  _schedule(fresh: true);
+                }
+                return;
+              }
+              if (await handleSessionMoreAction(
+                    this.context,
+                    widget.model,
+                    current,
+                    action,
+                  ) &&
+                  mounted) {
                 nav.pop();
               }
             },

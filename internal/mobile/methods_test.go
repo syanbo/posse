@@ -177,3 +177,50 @@ func TestDiscussionWorkerHiddenUnlessPinned(t *testing.T) {
 		}
 	}
 }
+
+// 运行前未报状态的续接会话透出 sessionId，未恢复(lost)会话走 lostSessionId 防旧版手机误判 eligible，
+// 退回普通 shell 的终端不泄露旧 sessionId；customName 与 taskId 变更时递增快照版本。
+func TestSessionTabsSessionIDCustomNameAndTaskID(t *testing.T) {
+	srv := &Server{tabs: map[string]*tabState{}}
+	w := Workspace{ID: "w1", ProjectID: "p1", Terminals: []Terminal{
+		{ID: "t_live", Title: "Codex", Agent: "codex", Running: true, SessionID: "sid-live"},
+		{ID: "t_lost", Title: "Lost Claude", Agent: "claude", Lost: true, SessionID: "sid-lost"},
+		{ID: "t_shell", Title: "Exited Shell", Agent: "", Running: true, SessionID: "sid-stale"},
+	}}
+	res1 := srv.sessionTabs(State{}, w)
+	v1 := res1["snapshotVersion"].(int)
+	tabs1 := res1["tabs"].([]map[string]any)
+	if tabs1[0]["sessionId"] != "sid-live" {
+		t.Fatalf("live(no-status) tab missing sessionId: %+v", tabs1[0])
+	}
+	if tabs1[1]["lostSessionId"] != "sid-lost" || tabs1[1]["sessionId"] != nil {
+		t.Fatalf("lost tab must emit lostSessionId only (got %+v)", tabs1[1])
+	}
+	if tabs1[2]["sessionId"] != nil || tabs1[2]["lostSessionId"] != nil {
+		t.Fatalf("exited shell tab must not leak stale sessionId: %+v", tabs1[2])
+	}
+	if tabs1[0]["customName"] != nil || tabs1[0]["taskId"] != nil {
+		t.Fatalf("expected customName/taskId omitted when empty: %+v", tabs1[0])
+	}
+
+	w.Terminals[0].CustomName = "My Tab"
+	w.Terminals[0].Title = "My Tab"
+	res2 := srv.sessionTabs(State{}, w)
+	v2 := res2["snapshotVersion"].(int)
+	if v2 == v1 {
+		t.Fatalf("snapshotVersion did not change on customName set: v1=%d v2=%d", v1, v2)
+	}
+	if res2["tabs"].([]map[string]any)[0]["customName"] != "My Tab" {
+		t.Fatalf("customName not emitted: %+v", res2["tabs"])
+	}
+
+	w.Terminals[0].TaskID = "k_12345"
+	res3 := srv.sessionTabs(State{}, w)
+	v3 := res3["snapshotVersion"].(int)
+	if v3 == v2 {
+		t.Fatalf("snapshotVersion did not change on taskId set: v2=%d v3=%d", v2, v3)
+	}
+	if res3["tabs"].([]map[string]any)[0]["taskId"] != "k_12345" {
+		t.Fatalf("taskId not emitted: %+v", res3["tabs"])
+	}
+}

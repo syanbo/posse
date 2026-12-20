@@ -43,6 +43,8 @@ type Host interface {
 	ParkTerminal(id string) error
 	ResumeTerminal(id string) error
 	PinTerminal(id string, pinned, ifNotParked bool) error
+	RenameTerminal(id, name string) error
+	RestartTerminal(ctx context.Context, id string) error
 	Agents() []string
 	// AgentModels 查询电脑上某家 agent 的可用模型、档位与快速模式目录（走常驻进程缓存）。
 	AgentModels(ctx context.Context, agentName string, refresh bool) agent.ModelList
@@ -125,21 +127,23 @@ type Workspace struct {
 }
 
 type Terminal struct {
-	ID, Title, Agent      string
-	Status                string // agent 状态：starting | working | waiting | idle | exited，普通终端为空
-	StatusAt              time.Time
-	Message               string
-	SessionID             string
-	TranscriptPath        string
-	ToolName              string
-	ToolInput             string
-	Prompt                string // interactivePrompt
-	Running               bool
-	CreatedAt, LastOutput time.Time
+	ID, Title, CustomName, Agent string
+	Status                       string // agent 状态：starting | working | waiting | idle | exited，普通终端为空
+	StatusAt                     time.Time
+	Message                      string
+	SessionID                    string
+	TranscriptPath               string
+	ToolName                     string
+	ToolInput                    string
+	Prompt                       string // interactivePrompt
+	Running                      bool
+	CreatedAt, LastOutput        time.Time
 	// 下面七个照桌面侧栏：等它派出去的任务、本轮完成了还没看、后台等待、重启待恢复、已固定、已固定休眠（Running 为假）、飞书分身绑定终端
 	Tasks, Unread, BackgroundWait, Lost, Pinned, Parked, Lark bool
 	// Coordinator 是派发这个 worker 的终端 ID（与桌面 coordOf 同源），非 agent 派发为空。
 	Coordinator string
+	// TaskID 是该终端当前关联的任务 ID（与桌面 taskByWorker 同源），非任务 worker 为空。
+	TaskID string
 	// DiscussionID 是该终端归属的机器人/讨论会话键；未固定（!Pinned）的后台 worker 不在项目工作区列表中重复露出。
 	DiscussionID string
 }
@@ -411,9 +415,21 @@ func (s *Server) sessionTabs(st State, w Workspace) map[string]any {
 		}
 		if t.Parked {
 			tab["parked"] = true
-			if t.SessionID != "" {
+		}
+		if t.SessionID != "" {
+			// 未恢复(lost)会话单独走 lostSessionId，避免未升级的旧版手机把顶层 sessionId 误判成
+			// eligible 并跳过 TerminalScreen 的 Restore 自动恢复。
+			if t.Lost && !t.Parked && !t.Running {
+				tab["lostSessionId"] = t.SessionID
+			} else if t.Parked || (t.Running && t.Agent != "") {
 				tab["sessionId"] = t.SessionID
 			}
+		}
+		if t.CustomName != "" {
+			tab["customName"] = t.CustomName
+		}
+		if t.TaskID != "" {
+			tab["taskId"] = t.TaskID
 		}
 		if t.Lark {
 			tab["lark"] = true
@@ -477,7 +493,7 @@ func tabsKey(w Workspace) []string {
 		if t.Lark {
 			flags += "L"
 		}
-		out = append(out, t.ID+"\x00"+t.Agent+"\x00"+tabTitle(t)+"\x00"+state+"\x00"+posseStatus(t)+"\x00"+flags+"\x00"+t.SessionID+"\x00"+t.ToolName+"\x00"+t.Prompt+"\x00"+t.Coordinator)
+		out = append(out, t.ID+"\x00"+t.Agent+"\x00"+tabTitle(t)+"\x00"+t.CustomName+"\x00"+state+"\x00"+posseStatus(t)+"\x00"+flags+"\x00"+t.SessionID+"\x00"+t.ToolName+"\x00"+t.Prompt+"\x00"+t.Coordinator+"\x00"+t.TaskID)
 	}
 	return out
 }
@@ -914,6 +930,36 @@ func (c *conn) dispatch(req request) error {
 			}
 			return c.reply(req.ID, map[string]any{"worktree": row})
 		})
+	case "terminal.rename":
+		var a struct {
+			termParams
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(p, &a); err != nil {
+			return errorf("invalid_params", "invalid params: %v", err)
+		}
+		if a.Terminal == "" {
+			return errorf("invalid_params", "terminal is required")
+		}
+		err := s.host.RenameTerminal(a.Terminal, a.Name)
+		c.replyOrFail(req.ID, map[string]any{"renamed": true, "name": strings.TrimSpace(a.Name)}, err)
+		return nil
+	case "terminal.restart":
+		var a termParams
+		if err := json.Unmarshal(p, &a); err != nil {
+			return errorf("invalid_params", "invalid params: %v", err)
+		}
+		if a.Terminal == "" {
+			return errorf("invalid_params", "terminal is required")
+		}
+		return c.async(req.ID, func() error {
+			ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
+			defer cancel()
+			if err := s.host.RestartTerminal(ctx, a.Terminal); err != nil {
+				return err
+			}
+			return c.reply(req.ID, map[string]any{"terminal": a.Terminal, "restarted": true})
+		})
 	case "terminal.pin":
 		var a struct {
 			termParams
@@ -1060,12 +1106,9 @@ func (c *conn) eventsStream(ctx contextDone, id string) {
 		var b strings.Builder
 		for _, w := range st.Workspaces {
 			b.WriteString(w.ID)
-			for _, t := range w.Terminals {
-				st := ""
-				if t.Running {
-					st = agentState(t)
-				}
-				b.WriteString("|" + t.ID + ":" + t.Agent + ":" + st + ":" + posseStatus(t) + ":" + tabTitle(t) + ":" + t.SessionID + ":" + t.Prompt + ":" + t.Coordinator)
+			for _, tk := range tabsKey(w) {
+				b.WriteByte('|')
+				b.WriteString(tk)
 			}
 			b.WriteByte('\n')
 		}

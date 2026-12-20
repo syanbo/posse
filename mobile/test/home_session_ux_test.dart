@@ -7,6 +7,7 @@ import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 import 'package:posse_mobile/ui/widgets.dart';
 import 'package:posse_mobile/workspace/models.dart';
+import 'package:posse_mobile/workspace/swipe_action_row.dart';
 import 'package:posse_mobile/workspace/workspace.dart';
 
 class _FakeRpc implements PhoneRpc {
@@ -349,13 +350,20 @@ void main() {
     expect(find.byKey(const ValueKey('swipe-action-close')), findsNothing);
     expect(find.byKey(const ValueKey('swipe-action-pin')), findsNothing);
 
-    // 1. 活跃未固定 Agent 会话：露出「固定」「关闭」
+    // 1. 活跃未固定 Agent 会话：露出「更多」「固定」「关闭」
     await _swipeLeft(tester, find.text('Active Agent'));
+    expect(find.byKey(const ValueKey('swipe-action-more')), findsOneWidget);
     expect(find.byKey(const ValueKey('swipe-action-pin')), findsOneWidget);
     expect(find.byKey(const ValueKey('swipe-action-close')), findsOneWidget);
 
     // 轻点已展开行的前景仅收起，不打开会话页面
-    await tester.tapAt(tester.getCenter(find.text('Active Agent')));
+    final activeRow = tester.getRect(
+      find.ancestor(
+        of: find.text('Active Agent'),
+        matching: find.byType(SwipeActionRow),
+      ),
+    );
+    await tester.tapAt(Offset(activeRow.left + 40, activeRow.center.dy));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('swipe-action-pin')), findsNothing);
     expect(find.text('posse'), findsOneWidget);

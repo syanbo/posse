@@ -1328,6 +1328,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get historyContinueOnComputer => 'Continue on Mac';
 
   @override
+  String get historyCopyHandoff => 'Copy Handoff';
+
+  @override
+  String get historyCopyResumeCommand => 'Copy Resume Command';
+
+  @override
   String get historyEmptyComputer => 'No session history on the Mac yet';
 
   @override
@@ -1906,6 +1912,67 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionUnpin => 'Unpin Session';
+
+  @override
+  String get sessionQuickRestart => 'Quick Restart Session';
+
+  @override
+  String get sessionRestarted => 'Session restarted';
+
+  @override
+  String get sessionRename => 'Rename…';
+
+  @override
+  String get sessionRenameTitle => 'Rename Session';
+
+  @override
+  String get sessionRenameHint => 'Session name';
+
+  @override
+  String get sessionRenameHelper => 'Leave empty to use the default name.';
+
+  @override
+  String get sessionResetName => 'Restore Default Name';
+
+  @override
+  String get sessionCopyRef => 'Copy Reference';
+
+  @override
+  String get sessionCopyTerminalId => 'Copy Terminal ID';
+
+  @override
+  String get sessionCopyTaskId => 'Copy Task ID';
+
+  @override
+  String get sessionCopySessionId => 'Copy Session ID';
+
+  @override
+  String sessionRefLine(String name, String parts) {
+    return '$name: $parts';
+  }
+
+  @override
+  String sessionRefNamed(String name, String title) {
+    return '$name “$title”';
+  }
+
+  @override
+  String get sessionRefSeparator => ', ';
+
+  @override
+  String sessionRefTerminal(String id) {
+    return 'terminal $id (posse terminal read $id)';
+  }
+
+  @override
+  String sessionRefTask(String id) {
+    return 'task $id (posse task show $id)';
+  }
+
+  @override
+  String sessionRefSession(String id) {
+    return 'session $id (posse history show $id)';
+  }
 
   @override
   String get sessionSwipeOpen => 'Open';

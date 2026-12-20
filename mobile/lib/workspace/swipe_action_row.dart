@@ -11,6 +11,7 @@ class SwipeAction {
     required this.icon,
     required this.onTap,
     this.danger = false,
+    this.neutral = false,
   });
 
   final String id;
@@ -18,10 +19,12 @@ class SwipeAction {
   final ReiconData icon;
   final VoidCallback onTap;
   final bool danger;
+  final bool neutral;
 }
 
-/// 单个操作按钮的宽度；两颗按钮共 152，单手左滑即可轻松完全展开。
+/// 单个操作按钮的宽度：1~2 颗时 76，3 颗及以上收紧到 68（共 204），在窄屏手机上仍留出足够前景区域。
 const _actionButtonWidth = 76.0;
+const _compactActionButtonWidth = 68.0;
 
 /// 支持向左滑动露出操作按钮的列表行，由 [openKey] 保证列表内同一时间最多展开一行。
 ///
@@ -59,7 +62,11 @@ class _SwipeActionRowState extends State<SwipeActionRow>
   Animation<double>? _tween;
   double _offset = 0;
 
-  double get _maxExtent => widget.actions.length * _actionButtonWidth;
+  double get _buttonWidth => widget.actions.length >= 3
+      ? _compactActionButtonWidth
+      : _actionButtonWidth;
+
+  double get _maxExtent => widget.actions.length * _buttonWidth;
 
   bool get _hasActions => widget.actions.isNotEmpty;
 
@@ -246,6 +253,7 @@ class _SwipeActionRowState extends State<SwipeActionRow>
                         for (final action in widget.actions)
                           _SwipeActionButton(
                             action: action,
+                            width: _buttonWidth,
                             onPressed: () {
                               _close();
                               action.onTap();
@@ -275,23 +283,36 @@ class _SwipeActionRowState extends State<SwipeActionRow>
 }
 
 class _SwipeActionButton extends StatelessWidget {
-  const _SwipeActionButton({required this.action, required this.onPressed});
+  const _SwipeActionButton({
+    required this.action,
+    required this.width,
+    required this.onPressed,
+  });
 
   final SwipeAction action;
+  final double width;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
-    final bg = action.danger ? c.danger : c.tint;
-    final fg = action.danger ? Colors.white : c.accent;
+    final bg = action.danger
+        ? c.danger
+        : action.neutral
+        ? c.fill
+        : c.tint;
+    final fg = action.danger
+        ? Colors.white
+        : action.neutral
+        ? c.text
+        : c.accent;
     return Material(
       color: bg,
       child: InkWell(
         key: ValueKey('swipe-action-${action.id}'),
         onTap: onPressed,
         child: Container(
-          width: _actionButtonWidth,
+          width: width,
           padding: const EdgeInsets.symmetric(horizontal: 6),
           alignment: Alignment.center,
           child: Column(

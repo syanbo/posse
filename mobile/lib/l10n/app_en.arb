@@ -1801,6 +1801,14 @@
   "@historyContinueOnComputer": {
     "description": "History: button at the bottom of a session that resumes it on the computer."
   },
+  "historyCopyHandoff": "Copy Handoff",
+  "@historyCopyHandoff": {
+    "description": "History More sheet: copies session ID, directory, and posse history show command for handing off to another agent."
+  },
+  "historyCopyResumeCommand": "Copy Resume Command",
+  "@historyCopyResumeCommand": {
+    "description": "History More sheet: copies the CLI command to resume this session outside Posse."
+  },
   "historyEmptyComputer": "No session history on the Mac yet",
   "@historyEmptyComputer": {
     "description": "History: empty state of all sessions on the computer."
@@ -2624,6 +2632,105 @@
   "sessionUnpin": "Unpin Session",
   "@sessionUnpin": {
     "description": "Session actions sheet: unpins a pinned agent session."
+  },
+  "sessionQuickRestart": "Quick Restart Session",
+  "@sessionQuickRestart": {
+    "description": "Session More sheet: restarts the session in place while preserving its ID and conversation."
+  },
+  "sessionRestarted": "Session restarted",
+  "@sessionRestarted": {
+    "description": "Brief notice after quick restarting a session succeeded."
+  },
+  "sessionRename": "Rename…",
+  "@sessionRename": {
+    "description": "Session More sheet: opens the rename dialog for the session."
+  },
+  "sessionRenameTitle": "Rename Session",
+  "@sessionRenameTitle": {
+    "description": "Title of the dialog that renames a session."
+  },
+  "sessionRenameHint": "Session name",
+  "@sessionRenameHint": {
+    "description": "Placeholder text of the session rename text field."
+  },
+  "sessionRenameHelper": "Leave empty to use the default name.",
+  "@sessionRenameHelper": {
+    "description": "Helper text under the session rename text field."
+  },
+  "sessionResetName": "Restore Default Name",
+  "@sessionResetName": {
+    "description": "Session More sheet: clears the custom name and restores the default session title."
+  },
+  "sessionCopyRef": "Copy Reference",
+  "@sessionCopyRef": {
+    "description": "Session More sheet: copies a one-line session reference with terminal, task, and session IDs."
+  },
+  "sessionCopyTerminalId": "Copy Terminal ID",
+  "@sessionCopyTerminalId": {
+    "description": "Session More sheet: copies the terminal ID."
+  },
+  "sessionCopyTaskId": "Copy Task ID",
+  "@sessionCopyTaskId": {
+    "description": "Session More sheet: copies the associated task ID."
+  },
+  "sessionCopySessionId": "Copy Session ID",
+  "@sessionCopySessionId": {
+    "description": "Session More sheet: copies the agent provider session ID."
+  },
+  "sessionRefLine": "{name}: {parts}",
+  "@sessionRefLine": {
+    "description": "Copied session reference line combining session label and ID parts.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "parts": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionRefNamed": "{name} “{title}”",
+  "@sessionRefNamed": {
+    "description": "Session label in copied reference when both agent name and custom/session title exist.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionRefSeparator": ", ",
+  "@sessionRefSeparator": {
+    "description": "Separator between terminal, task, and session parts in a copied reference."
+  },
+  "sessionRefTerminal": "terminal {id} (posse terminal read {id})",
+  "@sessionRefTerminal": {
+    "description": "Terminal ID fragment inside a copied session reference.",
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionRefTask": "task {id} (posse task show {id})",
+  "@sessionRefTask": {
+    "description": "Task ID fragment inside a copied session reference.",
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionRefSession": "session {id} (posse history show {id})",
+  "@sessionRefSession": {
+    "description": "Session ID fragment inside a copied session reference.",
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
   },
   "sessionSwipeOpen": "Open",
   "@sessionSwipeOpen": {

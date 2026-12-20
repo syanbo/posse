@@ -223,11 +223,20 @@ func (s *Store) WorkerTitles(workers []string) (map[string]string, error) {
 // WorkerMeta 一次查出给定 worker 终端的最新非空任务标题与派发方终端 ID（与桌面 indexTasks 口径一致：
 // 同终端后续无派发方的新任务会覆盖清掉旧派发方）。
 func (s *Store) WorkerMeta(workers []string) (titles map[string]string, coords map[string]string, err error) {
+	titles, coords, _, err = s.WorkerTaskMeta(workers)
+	return titles, coords, err
+}
+
+// WorkerTaskMeta 一次查出给定 worker 终端的最新非空任务标题、派发方终端 ID 与关联任务 ID
+// （关联任务 ID 口径与桌面 taskByWorker 一致：有进行中的取进行中任务，否则取最后一条任务）。
+func (s *Store) WorkerTaskMeta(workers []string) (titles map[string]string, coords map[string]string, taskIDs map[string]string, err error) {
 	if len(workers) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	titles = make(map[string]string, len(workers))
 	coords = make(map[string]string, len(workers))
+	taskIDs = make(map[string]string, len(workers))
+	runningTask := make(map[string]string, len(workers))
 	for start := 0; start < len(workers); start += 500 {
 		batch := workers[start:min(start+500, len(workers))]
 		args := make([]any, len(batch))
@@ -235,17 +244,23 @@ func (s *Store) WorkerMeta(workers []string) (titles map[string]string, coords m
 			args[i] = id
 		}
 		rows, qerr := s.reader().Query(
-			`SELECT worker, title, coordinator FROM tasks WHERE worker IN (?`+strings.Repeat(",?", len(batch)-1)+`) ORDER BY created_at, rowid`,
+			`SELECT worker, id, status, title, coordinator FROM tasks WHERE worker IN (?`+strings.Repeat(",?", len(batch)-1)+`) ORDER BY created_at, rowid`,
 			args...,
 		)
 		if qerr != nil {
-			return nil, nil, qerr
+			return nil, nil, nil, qerr
 		}
 		for rows.Next() {
-			var worker, title, coord string
-			if serr := rows.Scan(&worker, &title, &coord); serr != nil {
+			var worker, id, status, title, coord string
+			if serr := rows.Scan(&worker, &id, &status, &title, &coord); serr != nil {
 				rows.Close()
-				return nil, nil, serr
+				return nil, nil, nil, serr
+			}
+			if id != "" {
+				taskIDs[worker] = id
+				if status == string(TaskRunning) && runningTask[worker] == "" {
+					runningTask[worker] = id
+				}
 			}
 			if title != "" {
 				titles[worker] = title
@@ -258,11 +273,14 @@ func (s *Store) WorkerMeta(workers []string) (titles map[string]string, coords m
 		}
 		if rerr := rows.Err(); rerr != nil {
 			rows.Close()
-			return nil, nil, rerr
+			return nil, nil, nil, rerr
 		}
 		rows.Close()
 	}
-	return titles, coords, nil
+	for worker, id := range runningTask {
+		taskIDs[worker] = id
+	}
+	return titles, coords, taskIDs, nil
 }
 
 // FinishTask 只结束仍在运行的任务，返回是否真的改了状态；重复汇报因此不会覆盖第一次的结果。

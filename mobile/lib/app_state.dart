@@ -722,6 +722,10 @@ class HostStatusInfo {
 
   bool get pinSupported => capabilities?.contains('pin') ?? false;
 
+  bool get renameSupported => capabilities?.contains('rename') ?? false;
+
+  bool get restartSupported => capabilities?.contains('restart') ?? false;
+
   bool get chatSupported =>
       serverCapabilities?.contains('posse.chat.v1') ?? false;
 
@@ -2494,6 +2498,35 @@ class PosseAppModel extends ChangeNotifier {
   bool get supportsPin {
     if (_disposed || rpc == null) return false;
     return hostStatus?.pinSupported ?? false;
+  }
+
+  /// 当前连接的服务端是否支持远程重命名会话（terminal.rename）。
+  bool get supportsRename {
+    if (_disposed || rpc == null) return false;
+    return hostStatus?.renameSupported ?? false;
+  }
+
+  /// 当前连接的服务端是否支持原地快速重启会话（terminal.restart）。
+  bool get supportsRestart {
+    if (_disposed || rpc == null) return false;
+    return hostStatus?.restartSupported ?? false;
+  }
+
+  final _restartingTerminals = <String>{};
+
+  bool isRestarting(String terminalId) =>
+      _restartingTerminals.contains(terminalId);
+
+  bool beginRestart(String terminalId) {
+    if (!_restartingTerminals.add(terminalId)) return false;
+    notifyListeners();
+    return true;
+  }
+
+  void endRestart(String terminalId) {
+    if (_restartingTerminals.remove(terminalId)) {
+      notifyListeners();
+    }
   }
 
   bool get supportsChat {

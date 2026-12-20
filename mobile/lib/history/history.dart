@@ -454,15 +454,52 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
   var _resuming = false;
   String? _error;
 
+  /// 查找休眠项在最新工作区列表里的实时记录；工作区已加载且该终端已不存在时返回 null（已被取消固定或关闭）。
+  SessionTab? get _liveParkedTab {
+    final parked = widget.parkedTab;
+    if (parked == null) return null;
+    final list = widget.model.tabs[parked.worktreeId];
+    if (list == null) return parked;
+    for (final tab in list) {
+      if (tab.terminalId == parked.terminalId) return tab;
+    }
+    return null;
+  }
+
+  bool get _parkedRemoved => widget.parkedTab != null && _liveParkedTab == null;
+
+  void _onModelChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    if (widget.parkedTab != null) {
+      widget.model.addListener(_onModelChanged);
+    }
     _scroll.addListener(_onScroll);
     unawaited(_page(initial: true));
   }
 
   @override
+  void didUpdateWidget(HistorySessionScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldListening = oldWidget.parkedTab != null;
+    final newListening = widget.parkedTab != null;
+    if (oldListening && (!newListening || oldWidget.model != widget.model)) {
+      oldWidget.model.removeListener(_onModelChanged);
+    }
+    if (newListening && (!oldListening || oldWidget.model != widget.model)) {
+      widget.model.addListener(_onModelChanged);
+    }
+  }
+
+  @override
   void dispose() {
+    if (widget.parkedTab != null) {
+      widget.model.removeListener(_onModelChanged);
+    }
     _scroll.dispose();
     super.dispose();
   }
@@ -518,14 +555,20 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
   Future<void> _resume() async {
     final parked = widget.parkedTab;
     if (parked != null) {
-      if (_resuming) return;
+      final liveNow = _liveParkedTab;
+      // 另一端已唤醒该会话时直接打开运行中的会话，不再重复发 terminal.resume。
+      if (liveNow != null && !liveNow.parked) {
+        openSession(context, widget.model, liveNow, direct: true, replace: true);
+        return;
+      }
+      if (liveNow == null || _resuming) return;
       setState(() {
         _resuming = true;
         _error = null;
       });
       final err = await resumeParkedSession(
         widget.model,
-        parked,
+        liveNow,
         context.l10n,
       );
       if (!mounted) return;
@@ -534,11 +577,7 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
         setState(() => _error = err);
         return;
       }
-      final live =
-          widget.model.tabs[parked.worktreeId]
-              ?.where((t) => t.terminalId == parked.terminalId)
-              .firstOrNull ??
-          parked;
+      final live = _liveParkedTab ?? liveNow;
       openSession(context, widget.model, live, direct: true, replace: true);
       return;
     }
@@ -622,6 +661,12 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
   Widget build(BuildContext context) {
     final c = PosseColors.of(context);
     final s = widget.session;
+    final liveTab = _liveParkedTab;
+    final displayTab = liveTab ?? widget.parkedTab;
+    final isParked = liveTab?.parked ?? false;
+    final titleText = displayTab != null
+        ? cleanTitle(displayTab.title)
+        : (s.title.isEmpty ? context.l10n.historyUntitled : s.title);
     final entries = _foldThinking(foldTranscript(_window.messages).toList());
     final entryKeys = transcriptKeys(entries);
     // 和对话页一样按身份认行：读进更早的一页时，展开着的工具组不会错配到别的行上
@@ -643,14 +688,14 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
                 AgentTile(
                   agent: s.agent,
                   size: Ic.medium,
-                  pinned: widget.parkedTab?.pinned == true,
-                  parked: widget.parkedTab != null,
-                  lark: widget.parkedTab?.lark == true,
+                  pinned: displayTab?.pinned == true,
+                  parked: isParked,
+                  lark: displayTab?.lark == true,
                 ),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    s.title.isEmpty ? context.l10n.historyUntitled : s.title,
+                    titleText,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: Fs.title,
@@ -670,22 +715,75 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
           ],
         ),
         actions: [
-          if (widget.parkedTab != null)
+          if (displayTab != null)
             IconButton(
-              tooltip: context.l10n.sessionUnpin,
-              icon: const ReiconView(Reicons.pin),
+              tooltip: context.l10n.commonMore,
+              icon: const ReiconView(Reicons.more),
               onPressed: () async {
                 final nav = Navigator.of(context);
-                if (await pinSession(
-                      context,
+                final openedRpc = widget.model.rpc;
+                final opened = _liveParkedTab ?? displayTab;
+                final openedRemoved = _parkedRemoved;
+                final resumeCmd = historyResumeCommand(s);
+                final action = await showSessionMore(
+                  context,
+                  tab: opened,
+                  showOpen: opened.parked,
+                  ended: openedRemoved,
+                  supportsPin: widget.model.supportsPin,
+                  supportsRename: widget.model.supportsRename,
+                  supportsRestart:
+                      !opened.parked && widget.model.supportsRestart,
+                  restarting: widget.model.isRestarting(opened.terminalId),
+                  resumeCommand: resumeCmd,
+                );
+                if (action == null || !mounted) return;
+                final current = _liveParkedTab ?? opened;
+                if (action == 'copyResume') {
+                  if (resumeCmd != null) {
+                    await copySessionText(this.context, resumeCmd);
+                  }
+                  return;
+                }
+                if (action == 'copySessionId' ||
+                    action == 'copyRef' ||
+                    action == 'copyTerminalId' ||
+                    action == 'copyTaskId') {
+                  await handleSessionMoreAction(
+                    this.context,
+                    widget.model,
+                    current,
+                    action,
+                  );
+                  return;
+                }
+                if (!identical(openedRpc, widget.model.rpc) || _parkedRemoved) {
+                  return;
+                }
+                if (action == 'open') {
+                  await _resume();
+                  return;
+                }
+                // 弹窗期间休眠状态发生跳变时拒绝执行原菜单的取消固定，防止误删或误改已唤醒会话。
+                if (action == 'unpin' && opened.parked != current.parked) {
+                  return;
+                }
+                if (await handleSessionMoreAction(
+                      this.context,
                       widget.model,
-                      widget.parkedTab!,
-                      pinned: false,
+                      current,
+                      action,
                     ) &&
                     mounted) {
                   nav.pop();
                 }
               },
+            )
+          else if (s.id.isNotEmpty)
+            IconButton(
+              tooltip: context.l10n.commonMore,
+              icon: const ReiconView(Reicons.more),
+              onPressed: () => unawaited(showHistoryMore(context, s)),
             ),
         ],
         bottom: PreferredSize(
@@ -742,7 +840,9 @@ class _HistorySessionScreenState extends State<HistorySessionScreen> {
                 child: SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    onPressed: _resuming || widget.model.rpc == null
+                    onPressed: _resuming ||
+                            widget.model.rpc == null ||
+                            _parkedRemoved
                         ? null
                         : _resume,
                     icon: ReiconView(
