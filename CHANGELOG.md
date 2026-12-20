@@ -3,6 +3,20 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.94
+
+- 新增桌面端 PTY 终端与结构化卡片流一键双面翻转（`⇧⌘J`）：统一历史会话与实时卡片流的极简阅读样式，将翻转入口置于右侧会话胶囊，切换时不中断底层 PTY 进程。
+- 新增 Agent Turn 级隐式 Git 快照与一键撤回/重做：常驻进程自动记录每轮文件变更快照并补齐 `posse terminal snapshots/undo/redo` CLI 子命令，同时修复临时索引 racy-git 漏检与并发安全问题。
+- 桌面端内置 Geist 与 Geist Mono 字体并调优小尺寸图标线宽：仅在窗口启动时按需注册（常驻进程零内存开销），外观设置支持一键切回系统默认字体；14–16px 侧栏与工具栏图标线宽调优至 `1.7` 并补齐筛选按钮激活填充态。
+- 新增侧栏本地监听端口胶囊监控、Agent 单轮实时耗时与编辑器文件自动保存：侧栏自动显示项目本地监听端口（支持一键打开、复制地址与终止进程）及本轮运行耗时；编辑器支持失焦与空闲静默安全写入，保留撤销历史并防磁盘冲突覆盖。
+
+### English
+
+- Added one-key dual-face flipping (`⇧⌘J`) between the desktop PTY terminal and a structured session card stream: unified minimal reading layout across history and live cards with a right-side session pill toggle, without interrupting the underlying PTY process.
+- Added Agent turn-level implicit Git snapshots with one-click Undo/Redo: the daemon automatically captures per-turn workspace snapshots, exposes `posse terminal snapshots/undo/redo` CLI subcommands, and fixes temporary-index racy-git detection and concurrency issues.
+- Bundled Geist and Geist Mono fonts on desktop and refined small icon stroke weights: fonts register on demand at window startup (zero daemon memory overhead) with a Settings → Appearance toggle to fall back to the system default; 14–16px sidebar and toolbar icons now use a `1.7` optical stroke with filled active filter icons.
+- Added sidebar local listening port capsules, live per-turn Agent elapsed timers, and editor auto-save: projects surface active local dev ports (open in browser, copy URL, or kill process) alongside live turn timers; the editor supports safe silent saving on blur/idle while preserving undo history and preventing silent disk-conflict overwrites.
+
 ## 0.1.93
 
 - 新增三端 Kitty 终端内联图片支持：桌面端、Daemon 快照与移动端完整打通 Kitty 图形协议与 `U+10EEEE` 虚拟放置（适配 Claude Code、Antigravity、Codex 终端内联图片与图表渲染），并在桌面「设置 → 终端」提供「终端内联图片」开关。
