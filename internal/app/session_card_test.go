@@ -442,7 +442,7 @@ func TestSessionCardCleanupOnExitAndClose(t *testing.T) {
 		t.Fatalf("statusParams while B-side visible = %#v, want history=true", a.statusParams())
 	}
 	cv := a.cardViews["t1"]
-	if !cv.polling || cv.pollStop == nil {
+	if cv.pollStop == nil {
 		t.Fatal("expected active poll timer while B-side is visible")
 	}
 	imgs := cv.detail.imgs
@@ -454,8 +454,8 @@ func TestSessionCardCleanupOnExitAndClose(t *testing.T) {
 	if a.cardOpen.Load() != 0 {
 		t.Fatalf("cardOpen after exit = %d, want 0", a.cardOpen.Load())
 	}
-	if cv.polling || cv.pollStop != nil || cv.detail != nil {
-		t.Fatalf("exit B-side leaked state: polling=%v pollStop=%v detail=%v", cv.polling, cv.pollStop != nil, cv.detail != nil)
+	if cv.pollStop != nil || cv.detail != nil {
+		t.Fatalf("exit B-side leaked state: pollStop=%v detail=%v", cv.pollStop != nil, cv.detail != nil)
 	}
 	if imgs.ctx.Err() == nil {
 		t.Fatal("exit B-side did not close image cache loader")

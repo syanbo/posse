@@ -247,12 +247,12 @@ func (a *app) markRightPanelDirty() {
 	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.panelSig()) })
 }
 
-// markCardModeDirty 仅刷新活跃终端 A/B 双面切换（PTY ↔ 结构化卡片流）及对应顶栏按钮，不重建外层窗口或侧栏。
+// markCardModeDirty 仅刷新活跃终端 A/B 双面切换（PTY ↔ 结构化阅读）及右侧会话胶囊翻转按钮，不重建外层窗口或侧栏。
 func (a *app) markCardModeDirty() {
 	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.cardModeSig()) })
 }
 
-// markCardViewDirty 仅刷新 B 面结构化卡片流内容与折叠态，不触发外层窗口、侧栏或输入框重建。
+// markCardViewDirty 仅刷新 B 面结构化阅读内容与折叠态，不触发外层窗口或侧栏重建。
 func (a *app) markCardViewDirty() {
 	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.cardViewSig()) })
 }

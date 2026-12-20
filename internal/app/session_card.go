@@ -36,7 +36,6 @@ type sessionCardView struct {
 	req      uint64
 	cancel   context.CancelFunc
 	pollStop func()
-	polling  bool
 	mounted  int // 当前屏幕上挂载的 B 面实例数，与数据释放（closeTargetPreviews）解耦
 	loading  bool
 	err      string
@@ -46,7 +45,6 @@ type sessionCardView struct {
 	transcriptPath  string
 	historyGen      uint64
 	lastStatus      string
-	lastFetch       time.Time
 	lastFingerprint uint64
 
 	detail   *historyDetail
@@ -222,7 +220,6 @@ func (a *app) releaseCardViewData(termID string) {
 		cv.pollStop()
 		cv.pollStop = nil
 	}
-	cv.polling = false
 	if cv.cancel != nil {
 		cv.cancel()
 		cv.cancel = nil
@@ -411,7 +408,6 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 	type capsuleKey struct {
 		agent          string
 		status         string
-		running        bool
 		turnStarted    int64
 		turnDurationMs int64
 		hasMessages    bool
@@ -431,7 +427,6 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 			return k
 		}
 		k.agent = t.Agent
-		k.running = t.Running
 		k.status = a.cardDisplayStatus(*t)
 		if t.TurnStartedAt != nil {
 			k.turnStarted = t.TurnStartedAt.UnixNano()
@@ -932,11 +927,9 @@ func (a *app) scheduleCardPoll(termID string) {
 	if c == nil {
 		return
 	}
-	cv.polling = true
 	cv.pollStop = c.After(cardPollInterval, func() {
 		cv.pollStop = nil
 		if cv.mounted <= 0 || !a.isCardMode(termID) {
-			cv.polling = false
 			return
 		}
 		if a.cardPollNeeded(cv, true) {
@@ -963,7 +956,6 @@ func (a *app) fetchSessionCard(termID string, keepView bool) {
 		status = term.AgentState.Status
 	}
 	fetchGen := a.daemon.HistoryGen
-	cv.lastFetch = time.Now()
 
 	if sid == "" && tpath == "" {
 		changed := !cv.notFound || cv.loading || cv.err != "" || cv.detail != nil
