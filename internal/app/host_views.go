@@ -199,6 +199,7 @@ func (v *hostViews) show(id string) bool {
 			go lease.release(context.Background())
 		}
 	}
+	old.autoSaveDirtyOnBlur()
 	if old.selected != chatVirtualID && !isDiscKey(old.selected) {
 		old.state.Selected = old.selected
 	}
@@ -309,6 +310,7 @@ func copyWindowPreferences(dst *uiState, src uiState) {
 	dst.FontSize, dst.TermFont, dst.EditorFont, dst.EditorFontSize = src.FontSize, src.TermFont, src.EditorFont, src.EditorFontSize
 	dst.TermWeight, dst.TermBoldWeight, dst.TermLineHeight, dst.TermSmooth = src.TermWeight, src.TermBoldWeight, src.TermLineHeight, src.TermSmooth
 	dst.EditorWeight, dst.EditorBoldWeight, dst.EditorLineHeight, dst.EditorSmooth = src.EditorWeight, src.EditorBoldWeight, src.EditorLineHeight, src.EditorSmooth
+	dst.AutoSave, dst.AutoSaveBlurOff, dst.AutoSaveIdleOff, dst.AutoSaveIdleSec = src.AutoSave, src.AutoSaveBlurOff, src.AutoSaveIdleOff, src.AutoSaveIdleSec
 	dst.UIFontSize, dst.UIWeight, dst.UIBoldWeight, dst.UISmooth, dst.IconSize = src.UIFontSize, src.UIWeight, src.UIBoldWeight, src.UISmooth, src.IconSize
 	dst.ProjectMetaHidden, dst.WorkspaceMetaHidden, dst.FilesPanelShared = src.ProjectMetaHidden, src.WorkspaceMetaHidden, src.FilesPanelShared
 	dst.TermCopyOnSelect, dst.TermInlineImagesOff, dst.LinkClickOpens, dst.LinkSwapSystem = src.TermCopyOnSelect, src.TermInlineImagesOff, src.LinkClickOpens, src.LinkSwapSystem

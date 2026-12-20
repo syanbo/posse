@@ -15227,5 +15227,47 @@
         "example": "42s"
       }
     }
+  },
+  "settingsAutoSaveTitle": "Auto Save",
+  "@settingsAutoSaveTitle": {
+    "description": "Section title for automatic file saving settings under Terminal & Editor."
+  },
+  "settingsAutoSaveNote": "Safely writes modified files in the background while keeping undo history. Conflicting disk changes are never overwritten silently.",
+  "@settingsAutoSaveNote": {
+    "description": "Footnote explaining how automatic file saving behaves and handles disk conflicts."
+  },
+  "settingsAutoSaveEnable": "Auto save files",
+  "@settingsAutoSaveEnable": {
+    "description": "Master switch label to enable automatic file saving."
+  },
+  "settingsAutoSaveEnableNote": "Also saves modified files automatically when closing tabs or the window.",
+  "@settingsAutoSaveEnableNote": {
+    "description": "Subtitle under the master auto save switch describing tab and window close behavior."
+  },
+  "settingsAutoSaveOnBlur": "Save when leaving editor or switching apps",
+  "@settingsAutoSaveOnBlur": {
+    "description": "Switch label for saving modified files when focus leaves the editor or switches to another app."
+  },
+  "settingsAutoSaveOnBlurNote": "Saves immediately when moving focus to a terminal, another tab, or another application.",
+  "@settingsAutoSaveOnBlurNote": {
+    "description": "Subtitle explaining focus-leave and app-switch automatic saving."
+  },
+  "settingsAutoSaveOnIdle": "Save after editing stops",
+  "@settingsAutoSaveOnIdle": {
+    "description": "Switch label for saving modified files after editing has been idle for a delay."
+  },
+  "settingsAutoSaveIdleDelay": "Idle delay",
+  "@settingsAutoSaveIdleDelay": {
+    "description": "Label for selecting the idle delay before auto saving."
+  },
+  "settingsAutoSaveIdleSeconds": "{count, plural, one {# s} other {# s}}",
+  "@settingsAutoSaveIdleSeconds": {
+    "description": "Idle delay option in seconds for auto saving edited files.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "3"
+      }
+    }
   }
 }

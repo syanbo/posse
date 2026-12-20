@@ -3054,5 +3054,14 @@
   "sidebarPortStop": "停止服务 (PID {pid})",
   "sidebarPortMore": "另有 {count} 个监听端口",
   "sidebarTurnRunningTip": "本轮已运行 {duration}",
-  "sidebarTurnDoneTip": "上一轮用时 {duration}"
+  "sidebarTurnDoneTip": "上一轮用时 {duration}",
+  "settingsAutoSaveTitle": "自动保存",
+  "settingsAutoSaveNote": "后台安全写入已修改的文件，并保留撤销历史；检测到磁盘冲突时不会静默覆盖。",
+  "settingsAutoSaveEnable": "自动保存文件",
+  "settingsAutoSaveEnableNote": "关闭标签或窗口时也会先静默保存，仅在冲突或失败时提示。",
+  "settingsAutoSaveOnBlur": "离开编辑器或切换应用时保存",
+  "settingsAutoSaveOnBlurNote": "焦点切回终端、其他标签或切换到其他应用时立即写入磁盘。",
+  "settingsAutoSaveOnIdle": "停止编辑后保存",
+  "settingsAutoSaveIdleDelay": "延迟时间",
+  "settingsAutoSaveIdleSeconds": "{count, plural, other {# 秒}}"
 }

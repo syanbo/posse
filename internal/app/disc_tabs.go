@@ -202,6 +202,14 @@ func (a *app) setDiscActiveTab(st *discTabState, nextActive string) {
 		if !a.discTermActiveElsewhere(prevTermID) {
 			a.releaseDiscTermView(prevTermID)
 		}
+	} else if prevActive != nextActive && isDocKey(prevActive) {
+		if idx := slices.IndexFunc(st.tabs, func(t discSubTab) bool { return t.key == prevActive }); idx >= 0 {
+			if w := a.workspace(st.tabs[idx].wsID); w != nil {
+				if d := a.docByKey(w, prevActive); d != nil {
+					a.autoSaveDocOnBlur(d)
+				}
+			}
+		}
 	}
 }
 

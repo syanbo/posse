@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui/editor"
@@ -18,6 +19,10 @@ import (
 	"posse/internal/rpc"
 	"posse/locales"
 )
+
+const autoSaveDefaultIdleSec = 3
+
+var autoSaveIdleOptions = []int{1, 3, 5, 15}
 
 // 一份提交从检查到结果核对始终绑定原文档及快照；后来的编辑不改变这份提交。
 type fileSave struct {
@@ -29,6 +34,7 @@ type fileSave struct {
 	hash     string
 	ref      *rpc.DesktopOperationRef
 	busy     bool
+	waiters  []func(bool)
 }
 
 func (s *fileSave) matches(d *fileDoc) bool {
@@ -38,6 +44,227 @@ func (s *fileSave) matches(d *fileDoc) bool {
 func saveDone(done func(bool), ok bool) {
 	if done != nil {
 		done(ok)
+	}
+}
+
+func finishSave(s *fileSave, done func(bool), ok bool) {
+	saveDone(done, ok)
+	if s != nil && len(s.waiters) > 0 {
+		waiters := s.waiters
+		s.waiters = nil
+		for _, w := range waiters {
+			saveDone(w, ok)
+		}
+	}
+}
+
+func (a *app) autoSaveEnabled() bool {
+	return a != nil && a.state.AutoSave
+}
+
+func (a *app) autoSaveBlurEnabled() bool {
+	return a.autoSaveEnabled() && !a.state.AutoSaveBlurOff
+}
+
+func (a *app) autoSaveIdleEnabled() bool {
+	return a.autoSaveEnabled() && !a.state.AutoSaveIdleOff
+}
+
+func (a *app) autoSaveIdleSeconds() int {
+	if a != nil && slices.Contains(autoSaveIdleOptions, a.state.AutoSaveIdleSec) {
+		return a.state.AutoSaveIdleSec
+	}
+	return autoSaveDefaultIdleSec
+}
+
+func (a *app) autoSaveIdleDelay() time.Duration {
+	if a != nil && a.autoSaveDelayOverride > 0 {
+		return a.autoSaveDelayOverride
+	}
+	return time.Duration(a.autoSaveIdleSeconds()) * time.Second
+}
+
+func (d *fileDocument) cancelAutoSave() {
+	if d == nil {
+		return
+	}
+	d.autoSaveSeq++
+	if d.autoSaveTimer != nil {
+		d.autoSaveTimer.Stop()
+		d.autoSaveTimer = nil
+	}
+}
+
+func (a *app) hasOpenDoc(target *fileDocument) bool {
+	if a == nil || target == nil {
+		return false
+	}
+	check := func(v *filesView) bool {
+		if v == nil {
+			return false
+		}
+		for _, d := range v.docs {
+			if d.fileDocument == target {
+				return true
+			}
+		}
+		return false
+	}
+	if check(a.preview) {
+		return true
+	}
+	for _, v := range a.files {
+		if check(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// scheduleAutoSave 为已修改的文本文件重置停止编辑后的自动保存防抖计时器。
+func (a *app) scheduleAutoSave(d *fileDoc) {
+	if a == nil || d == nil || d.fileDocument == nil || !a.autoSaveIdleEnabled() {
+		return
+	}
+	if d.kind != docText || d.ed.Buffer == nil || d.virtual() || d.readOnly || d.conflict || d.deleted {
+		return
+	}
+	if !d.isModified() {
+		d.cancelAutoSave()
+		return
+	}
+	if !a.request().saveAllowed() {
+		return
+	}
+	d.cancelAutoSave()
+	seq := d.autoSaveSeq
+	doc := d
+	r := a.request()
+	delay := a.autoSaveIdleDelay()
+	d.autoSaveTimer = time.AfterFunc(delay, func() {
+		a.update(func() {
+			if doc.autoSaveSeq != seq {
+				return
+			}
+			doc.autoSaveTimer = nil
+			if !a.autoSaveIdleEnabled() || !r.current() || !a.hasOpenDoc(doc.fileDocument) {
+				return
+			}
+			r.autoSaveDoc(appL(), doc, nil)
+		})
+	})
+}
+
+// syncAutoSaveTimers 在自动保存设置变更后同步各主机已打开文档的空闲计时器。
+func (a *app) syncAutoSaveTimers() {
+	owner := a.windowOwner()
+	if owner == nil {
+		return
+	}
+	syncHost := func(h *app) {
+		if h == nil {
+			return
+		}
+		seen := make(map[*fileDocument]bool)
+		visit := func(v *filesView) {
+			if v == nil {
+				return
+			}
+			for _, d := range v.docs {
+				if d == nil || d.fileDocument == nil || seen[d.fileDocument] {
+					continue
+				}
+				seen[d.fileDocument] = true
+				if !h.autoSaveIdleEnabled() {
+					d.cancelAutoSave()
+				} else if d.save == nil && d.isModified() {
+					h.scheduleAutoSave(d)
+				}
+			}
+		}
+		visit(h.preview)
+		for _, v := range h.files {
+			visit(v)
+		}
+	}
+	if owner.views != nil {
+		for _, id := range owner.views.order {
+			syncHost(owner.views.all[id])
+		}
+		return
+	}
+	syncHost(owner)
+}
+
+func (a *app) autoSaveDocOnBlur(d *fileDoc) {
+	if a == nil || d == nil || d.fileDocument == nil || !a.autoSaveBlurEnabled() {
+		return
+	}
+	if !a.hasOpenDoc(d.fileDocument) {
+		return
+	}
+	a.request().autoSaveDoc(appL(), d, nil)
+}
+
+func (a *app) autoSaveDirtyOnBlur() {
+	if a == nil || !a.autoSaveBlurEnabled() {
+		return
+	}
+	r := a.request()
+	m := appL()
+	for _, d := range a.dirtyDocs() {
+		r.autoSaveDoc(m, d, nil)
+	}
+}
+
+func (a *app) autoSaveOnBlur() {
+	owner := a.windowOwner()
+	if owner == nil || !owner.autoSaveBlurEnabled() {
+		return
+	}
+	if owner.views != nil {
+		for _, id := range owner.views.order {
+			if h := owner.views.all[id]; h != nil {
+				h.autoSaveDirtyOnBlur()
+			}
+		}
+		return
+	}
+	owner.autoSaveDirtyOnBlur()
+}
+
+// autoSaveDocs 静默尝试保存一批文档（可跨主机），全部结束（成功或跳过/冲突）后回调 done。
+func (a *app) autoSaveDocs(docs []*fileDoc, done func()) {
+	seen := make(map[*fileDocument]bool, len(docs))
+	var list []*fileDoc
+	for _, d := range docs {
+		if d == nil || d.fileDocument == nil || seen[d.fileDocument] {
+			continue
+		}
+		seen[d.fileDocument] = true
+		list = append(list, d)
+	}
+	if len(list) == 0 {
+		if done != nil {
+			done()
+		}
+		return
+	}
+	remaining := len(list)
+	stepDone := func(bool) {
+		remaining--
+		if remaining == 0 && done != nil {
+			done()
+		}
+	}
+	m := appL()
+	for _, d := range list {
+		owner := a.documentOwner(d)
+		if owner == nil {
+			stepDone(false)
+			continue
+		}
+		owner.request().autoSaveDoc(m, d, stepDone)
 	}
 }
 
@@ -70,13 +297,38 @@ func (r appRequest) saveVersion(ctx context.Context, path string) (files.Version
 }
 
 func (r appRequest) saveDoc(m locales.Messages, d *fileDoc, done func(bool)) {
-	if !r.bound() || d.kind != docText || d.ed.Buffer == nil {
-		r.saveError(m, d, rpc.Errorf(rpc.CodeReadOnly, "desktop control is no longer held"))
+	r.saveDocWithMode(m, d, false, done)
+}
+
+func (r appRequest) autoSaveDoc(m locales.Messages, d *fileDoc, done func(bool)) {
+	r.saveDocWithMode(m, d, true, done)
+}
+
+func (r appRequest) saveDocWithMode(m locales.Messages, d *fileDoc, auto bool, done func(bool)) {
+	if !r.bound() || d == nil || d.kind != docText || d.ed.Buffer == nil {
+		if !auto && d != nil {
+			r.saveError(m, d, rpc.Errorf(rpc.CodeReadOnly, "desktop control is no longer held"))
+		}
+		saveDone(done, false)
+		return
+	}
+	if auto && d.virtual() {
 		saveDone(done, false)
 		return
 	}
 	d.syncEditorFromLive()
 	if s := d.save; s != nil {
+		if auto {
+			if s.busy {
+				// 正在保存时合并等待回调，避免关闭标签/窗口因并发保存误弹确认框。
+				if done != nil {
+					s.waiters = append(s.waiters, done)
+				}
+				return
+			}
+			saveDone(done, false)
+			return
+		}
 		if s.busy {
 			r.saveError(m, d, errors.New("file save is still running"))
 			saveDone(done, false)
@@ -85,11 +337,22 @@ func (r appRequest) saveDoc(m locales.Messages, d *fileDoc, done func(bool)) {
 		}
 		return
 	}
-	if !r.saveAllowed() || d.readOnly {
+	if auto {
+		if !d.isModified() {
+			d.cancelAutoSave()
+			saveDone(done, true)
+			return
+		}
+		if !r.saveAllowed() || d.readOnly || d.conflict || d.deleted {
+			saveDone(done, false)
+			return
+		}
+	} else if !r.saveAllowed() || d.readOnly {
 		r.saveError(m, d, rpc.Errorf(rpc.CodeReadOnly, "desktop control is no longer held"))
 		saveDone(done, false)
 		return
 	}
+	d.cancelAutoSave()
 	d.cancelLoad()
 	s := &fileSave{path: d.path, buffer: d.ed.Buffer, snapshot: d.ed.Buffer.Snapshot(), seq: d.loadSeq, expected: d.baseVersion, busy: true}
 	d.save, d.transient = s, false
@@ -103,13 +366,15 @@ func (r appRequest) saveDoc(m locales.Messages, d *fileDoc, done func(bool)) {
 				if d.save == s {
 					d.save = nil
 				}
-				saveDone(done, false)
+				finishSave(s, done, false)
 				return
 			}
 			if err != nil {
 				d.save = nil
-				r.saveError(m, d, err)
-				saveDone(done, false)
+				if !auto {
+					r.saveError(m, d, err)
+				}
+				finishSave(s, done, false)
 				return
 			}
 			same := s.expected.Same(version)
@@ -120,11 +385,21 @@ func (r appRequest) saveDoc(m locales.Messages, d *fileDoc, done func(bool)) {
 			s.expected = version
 			if !same {
 				d.save = nil
+				if auto {
+					if version.Stamp.Missing && !base.Missing {
+						d.deleted = true
+					} else {
+						d.conflict = true
+					}
+					finishSave(s, done, false)
+					return
+				}
 				d.conflict = true
+				finishSave(s, nil, false)
 				r.confirmSave(m, d, s, done)
 				return
 			}
-			r.writeSave(m, d, s, done)
+			r.writeSave(m, d, s, auto, done)
 		})
 	}()
 }
@@ -149,7 +424,7 @@ func (r appRequest) confirmSave(m locales.Messages, d *fileDoc, s *fileSave, don
 				return
 			}
 			d.save, s.busy = s, true
-			r.writeSave(m, d, s, done)
+			r.writeSave(m, d, s, false, done)
 		})
 	})
 	shown.confirmCancel = func() {
@@ -162,7 +437,7 @@ func (r appRequest) confirmSave(m locales.Messages, d *fileDoc, s *fileSave, don
 
 // 未建立主机会话的测试保留直接写路径，同样使用完整版本的条件替换。
 // 生产窗口只经目标执行器保存，不回退到直接写盘。
-func (r appRequest) writeSave(m locales.Messages, d *fileDoc, s *fileSave, done func(bool)) {
+func (r appRequest) writeSave(m locales.Messages, d *fileDoc, s *fileSave, auto bool, done func(bool)) {
 	go func() {
 		ctx, cancel := context.WithTimeout(r.app.windowContext(), 30*time.Second)
 		defer cancel()
@@ -189,7 +464,7 @@ func (r appRequest) writeSave(m locales.Messages, d *fileDoc, s *fileSave, done 
 		}
 		r.app.update(func() {
 			if d.save != s {
-				saveDone(done, false)
+				finishSave(s, done, false)
 				return
 			}
 			s.busy, s.hash = false, hash
@@ -210,10 +485,14 @@ func (r appRequest) writeSave(m locales.Messages, d *fileDoc, s *fileSave, done 
 			} else if r.bound() && s.matches(d) {
 				d.savedSnapshot(s, out.Version)
 			}
-			if err != nil {
+			if err != nil && !auto {
 				r.saveError(m, d, err)
 			}
-			saveDone(done, err == nil && r.bound() && d.save == nil && !d.isModified())
+			stillMod := r.bound() && d.save == nil && d.isModified()
+			if err == nil && stillMod && r.app.autoSaveIdleEnabled() {
+				r.app.scheduleAutoSave(d)
+			}
+			finishSave(s, done, err == nil && r.bound() && d.save == nil && !d.isModified())
 		})
 	}()
 }

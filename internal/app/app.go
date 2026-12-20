@@ -412,11 +412,13 @@ type app struct {
 	promptDlg           *promptState
 	push                *pushState
 	// 关窗口和退出的钩子里要读，用原子量
-	dirtyCount atomic.Int32 // 有未保存改动的文件数，每帧更新
-	closeOK    atomic.Bool  // 用户处理完未保存的改动，放行这次关闭
-	quitting   atomic.Bool  // 这次关窗口是退出引起的
-	pendingMu  sync.Mutex
-	pending    []func() // 测试里没有窗口时，update 交来的函数
+	dirtyCount            atomic.Int32  // 有未保存改动的文件数，每帧更新
+	closeOK               atomic.Bool   // 用户处理完未保存的改动，放行这次关闭
+	quitting              atomic.Bool   // 这次关窗口是退出引起的
+	closeAutoSaveSeq      uint64        // 关窗自动保存的序号，屏蔽重复触发的旧回调
+	autoSaveDelayOverride time.Duration // 仅单测覆盖停止编辑后的自动保存防抖时长
+	pendingMu             sync.Mutex
+	pending               []func() // 测试里没有窗口时，update 交来的函数
 	// imagesDrawn 是这一帧画没画图片面板，没画就放掉它的位图
 	imagesDrawn bool
 	// linkCard 是终端里点击文件链接或路径后弹出的卡片
@@ -693,8 +695,14 @@ func Run(c *client.Client) error {
 		mygo.App.OnQuit(a.closeAllDeskViewers)
 		mygo.App.OnQuit(a.closeSettingsWindow)
 		mygo.App.OnQuit(a.closeRolesWindowForce)
-		a.win.OnHide(a.closeDockedPluginSurface)
-		a.win.OnMinimize(a.closeDockedPluginSurface)
+		a.win.OnHide(func() {
+			a.closeDockedPluginSurface()
+			a.autoSaveOnBlur()
+		})
+		a.win.OnMinimize(func() {
+			a.closeDockedPluginSurface()
+			a.autoSaveOnBlur()
+		})
 		a.win.OnClosed(a.stopScreenSaver)
 		a.win.OnClosed(a.closeAllPluginSurfaces)
 		a.win.OnClosed(a.closeAllDeskViewers)

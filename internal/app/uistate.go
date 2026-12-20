@@ -73,6 +73,10 @@ type uiState struct {
 	EditorBoldWeight     int                        `json:"editorBoldWeight,omitempty"`     // 编辑器粗体（Markdown 标题、加粗）的字重，规则同终端
 	EditorLineHeight     float32                    `json:"editorLineHeight,omitempty"`     // 编辑器行高，字号的倍数，0 表示 1.5
 	EditorSmooth         bool                       `json:"editorSmooth,omitempty"`         // 编辑器用系统的字体平滑画字（更粗），默认不用
+	AutoSave             bool                       `json:"autoSave,omitempty"`             // 自动保存打开的文本文件，默认关闭
+	AutoSaveBlurOff      bool                       `json:"autoSaveBlurOff,omitempty"`      // 关闭离开编辑器或切换应用时自动保存（开启自动保存时默认生效）
+	AutoSaveIdleOff      bool                       `json:"autoSaveIdleOff,omitempty"`      // 关闭停止编辑后自动保存（开启自动保存时默认生效）
+	AutoSaveIdleSec      int                        `json:"autoSaveIdleSec,omitempty"`      // 停止编辑后自动保存的秒数，0 表示默认 3 秒
 	UsageRemaining       bool                       `json:"usageRemaining,omitempty"`       // 底栏的套餐用量显示剩余，而不是已用
 	UsageCompact         bool                       `json:"usageCompact,omitempty"`         // 底栏的套餐用量简洁模式：隐藏窗口标签，紧凑并排显示比例
 	UsageOrder           []string                   `json:"usageOrder,omitempty"`           // 套餐用量里各家 agent 的显示顺序（底栏和浮层共用），拖动调整

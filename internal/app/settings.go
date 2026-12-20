@@ -198,12 +198,54 @@ func (a *app) settingsAppearancePage() {
 	a.windowLayoutSettings()
 }
 
-// --- 5. 终端与编辑器（终端 4 列排版+预览、选区与链接、编辑器 4 列排版+预览）
+// --- 5. 终端与编辑器（终端 4 列排版+预览、选区与链接、编辑器 4 列排版+预览、自动保存）
 
 func (a *app) settingsTerminalPage() {
 	a.termFontSettings()
 	a.terminalInteractionGrouped()
 	a.editorFontSettings()
+	a.autoSaveSettings()
+}
+
+func (a *app) autoSaveSettings() {
+	m := L()
+	settingsSection(m.SettingsAutoSaveTitle(), m.SettingsAutoSaveNote(), nil, func() {
+		a.settingsSwitchRow("autoSave", m.SettingsAutoSaveEnable(), m.SettingsAutoSaveEnableNote(), a.autoSaveEnabled(), func(on bool) {
+			a.state.AutoSave = on
+			a.saveState()
+			a.syncAutoSaveTimers()
+		})
+		if !a.autoSaveEnabled() {
+			return
+		}
+		settingsDivider()
+		a.settingsSwitchRow("autoSaveBlur", m.SettingsAutoSaveOnBlur(), m.SettingsAutoSaveOnBlurNote(), !a.state.AutoSaveBlurOff, func(on bool) {
+			a.state.AutoSaveBlurOff = !on
+			a.saveState()
+		})
+		settingsDivider()
+		a.settingsSwitchRow("autoSaveIdle", m.SettingsAutoSaveOnIdle(), "", !a.state.AutoSaveIdleOff, func(on bool) {
+			a.state.AutoSaveIdleOff = !on
+			a.saveState()
+			a.syncAutoSaveTimers()
+		})
+		if !a.state.AutoSaveIdleOff {
+			settingsDivider()
+			settingsFormRow(m.SettingsAutoSaveIdleDelay(), "", func() {
+				sel := max(slices.Index(autoSaveIdleOptions, a.autoSaveIdleSeconds()), 0)
+				labels := make([]string, len(autoSaveIdleOptions))
+				for i, sec := range autoSaveIdleOptions {
+					labels[i] = m.SettingsAutoSaveIdleSeconds(sec)
+				}
+				segmented(&sel, m.SettingsAutoSaveIdleDelay(), labels...).Key("autoSaveIdleSec").OnChange(func() {
+					a.state.AutoSaveIdleSec = autoSaveIdleOptions[sel]
+					a.saveState()
+					a.syncAutoSaveTimers()
+					a.markDirty()
+				})
+			})
+		}
+	})
 }
 
 func (a *app) terminalInteractionGrouped() {

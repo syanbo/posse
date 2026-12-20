@@ -931,7 +931,7 @@ func (a *app) docPaneViewWith(scope ui.Element, isFocusedPane func() bool, resol
 		syncEditorOpts(curW, v)
 		a.watchDocEditorVersion(c, d)
 		var el ui.Element
-		ui.Box().Style(style.Grow(1)).Children(func() {
+		ui.Box().Style(style.Grow(1)).OnFocusLeave(func() { a.autoSaveDocOnBlur(d) }).Children(func() {
 			el = editor.View(&d.ed).Key("ed:"+d.path).Ref(&d.edRef).Style(style.Width(style.Fill), style.Height(style.Fill))
 			if d.shown == 0 && isFocusedPane() && !ui.Untrack(c.ModalOpen) && !ui.Untrack(a.filesPanelRef.FocusWithin) && !v.search.focus && !d.find.open {
 				el.AutoFocus()
@@ -1020,6 +1020,11 @@ func (a *app) watchDocEditorVersion(c *ui.Context, d *fileDoc) {
 		if nowMod != d.reportedMod || nowPreview != lastPreview || d.change != nil {
 			d.reportedMod, lastPreview = nowMod, nowPreview
 			c.Post(a.markDirty)
+		}
+		if nowMod {
+			a.scheduleAutoSave(d)
+		} else {
+			d.cancelAutoSave()
 		}
 	})
 }
@@ -1134,7 +1139,7 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 		d.ed.LinkAt = func(off int) (int, int) { return linkRange(d, off) }
 		d.ed.Refresh()
 		// 包一层：改动卡片按行的位置浮在编辑器上面
-		ui.Box().Style(style.Grow(1)).Children(func() {
+		ui.Box().Style(style.Grow(1)).OnFocusLeave(func() { a.autoSaveDocOnBlur(d) }).Children(func() {
 			el := editor.View(&d.ed).Key("ed:"+d.path).Ref(&d.edRef).Style(style.Width(style.Fill), style.Height(style.Fill))
 			// 分栏时只有焦点格首次出现时自动拿焦点：别的格的编辑器一出现就拿走焦点，焦点格会跟着换过去；
 			// 有模态对话框盖在上面或焦点在文件栏/查找栏时绝不抢回焦点（1.0 保留式下每次 markDirty 都会重建此处）。

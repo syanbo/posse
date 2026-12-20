@@ -182,6 +182,11 @@ func (a *app) currentKey(w *workspace) string {
 
 // selectKey 选中一个标签。focus 表示把键盘焦点也给它（点标签、切换格），只是跟着焦点格换时不给。
 func (a *app) selectKey(w *workspace, key string, focus bool) {
+	if w != nil {
+		if v := a.files[w.ID]; v != nil && v.cur != nil && docKey(v.cur) != key {
+			a.autoSaveDocOnBlur(v.cur)
+		}
+	}
 	// 键盘焦点只给看得见的工作区：在侧栏关掉别的工作区的会话时不把焦点拉到当前终端上
 	focus = focus && w.ID == a.selected
 	if focus {

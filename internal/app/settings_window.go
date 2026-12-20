@@ -465,6 +465,8 @@ func settingsSearchCatalog(m locales.Messages) []settingsSearchEntry {
 			kw(en.SettingsTerminalInteractionTitle(), zh.SettingsTerminalInteractionTitle(), en.SettingsCopyOnSelect(), zh.SettingsCopyOnSelect(), en.SettingsTerminalInlineImages(), zh.SettingsTerminalInlineImages(), en.SettingsLinkTitle(), zh.SettingsLinkTitle(), "kitty image graphics 内联图片")},
 		{settingsRouteTerminal, "editorfont", m.SettingsEditorTitle(), m.SettingsEditorNote(),
 			kw(en.SettingsEditorTitle(), zh.SettingsEditorTitle(), en.SettingsEditorFont(), zh.SettingsEditorFont(), "markdown diff")},
+		{settingsRouteTerminal, "autosave", m.SettingsAutoSaveTitle(), m.SettingsAutoSaveEnableNote(),
+			kw(en.SettingsAutoSaveTitle(), zh.SettingsAutoSaveTitle(), en.SettingsAutoSaveEnable(), zh.SettingsAutoSaveEnable(), en.SettingsAutoSaveOnBlur(), zh.SettingsAutoSaveOnBlur(), en.SettingsAutoSaveOnIdle(), zh.SettingsAutoSaveOnIdle(), "autosave auto save delay idle")},
 		{settingsRouteAgent, "agents", m.SettingsAgentsTitle(), m.SettingsAgentsNote(),
 			kw(en.SettingsAgentsTitle(), zh.SettingsAgentsTitle(), "claude codex antigravity grok agy opencode")},
 		{settingsRouteAgent, "permission", m.SettingsPermissionTitle(), m.SettingsPermissionNote(),

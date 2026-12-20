@@ -50704,3 +50704,155 @@ func SidebarTurnDoneTip(duration string) string {
 func (msgs Messages) SidebarTurnDoneTip(duration string) string {
 	return Catalog.Format(msgs.locale, "sidebarTurnDoneTip", map[string]any{"duration": duration})
 }
+
+// SettingsAutoSaveTitle says "Auto Save"
+// in the language the app shows.
+//
+// Section title for automatic file saving settings under Terminal & Editor.
+func SettingsAutoSaveTitle() string {
+	return Catalog.Say("settingsAutoSaveTitle", nil)
+}
+
+// SettingsAutoSaveTitle says "Auto Save"
+// in the language of msgs.
+//
+// Section title for automatic file saving settings under Terminal & Editor.
+func (msgs Messages) SettingsAutoSaveTitle() string {
+	return Catalog.Format(msgs.locale, "settingsAutoSaveTitle", nil)
+}
+
+// SettingsAutoSaveNote says "Safely writes modified files in the background while keeping undo history. Conflicting disk changes are never overwri…"
+// in the language the app shows.
+//
+// Footnote explaining how automatic file saving behaves and handles disk
+// conflicts.
+func SettingsAutoSaveNote() string {
+	return Catalog.Say("settingsAutoSaveNote", nil)
+}
+
+// SettingsAutoSaveNote says "Safely writes modified files in the background while keeping undo history. Conflicting disk changes are never overwri…"
+// in the language of msgs.
+//
+// Footnote explaining how automatic file saving behaves and handles disk
+// conflicts.
+func (msgs Messages) SettingsAutoSaveNote() string {
+	return Catalog.Format(msgs.locale, "settingsAutoSaveNote", nil)
+}
+
+// SettingsAutoSaveEnable says "Auto save files"
+// in the language the app shows.
+//
+// Master switch label to enable automatic file saving.
+func SettingsAutoSaveEnable() string {
+	return Catalog.Say("settingsAutoSaveEnable", nil)
+}
+
+// SettingsAutoSaveEnable says "Auto save files"
+// in the language of msgs.
+//
+// Master switch label to enable automatic file saving.
+func (msgs Messages) SettingsAutoSaveEnable() string {
+	return Catalog.Format(msgs.locale, "settingsAutoSaveEnable", nil)
+}
+
+// SettingsAutoSaveEnableNote says "Also saves modified files automatically when closing tabs or the window."
+// in the language the app shows.
+//
+// Subtitle under the master auto save switch describing tab and window
+// close behavior.
+func SettingsAutoSaveEnableNote() string {
+	return Catalog.Say("settingsAutoSaveEnableNote", nil)
+}
+
+// SettingsAutoSaveEnableNote says "Also saves modified files automatically when closing tabs or the window."
+// in the language of msgs.
+//
+// Subtitle under the master auto save switch describing tab and window
+// close behavior.
+func (msgs Messages) SettingsAutoSaveEnableNote() string {
+	return Catalog.Format(msgs.locale, "settingsAutoSaveEnableNote", nil)
+}
+
+// SettingsAutoSaveOnBlur says "Save when leaving editor or switching apps"
+// in the language the app shows.
+//
+// Switch label for saving modified files when focus leaves the editor or
+// switches to another app.
+func SettingsAutoSaveOnBlur() string {
+	return Catalog.Say("settingsAutoSaveOnBlur", nil)
+}
+
+// SettingsAutoSaveOnBlur says "Save when leaving editor or switching apps"
+// in the language of msgs.
+//
+// Switch label for saving modified files when focus leaves the editor or
+// switches to another app.
+func (msgs Messages) SettingsAutoSaveOnBlur() string {
+	return Catalog.Format(msgs.locale, "settingsAutoSaveOnBlur", nil)
+}
+
+// SettingsAutoSaveOnBlurNote says "Saves immediately when moving focus to a terminal, another tab, or another application."
+// in the language the app shows.
+//
+// Subtitle explaining focus-leave and app-switch automatic saving.
+func SettingsAutoSaveOnBlurNote() string {
+	return Catalog.Say("settingsAutoSaveOnBlurNote", nil)
+}
+
+// SettingsAutoSaveOnBlurNote says "Saves immediately when moving focus to a terminal, another tab, or another application."
+// in the language of msgs.
+//
+// Subtitle explaining focus-leave and app-switch automatic saving.
+func (msgs Messages) SettingsAutoSaveOnBlurNote() string {
+	return Catalog.Format(msgs.locale, "settingsAutoSaveOnBlurNote", nil)
+}
+
+// SettingsAutoSaveOnIdle says "Save after editing stops"
+// in the language the app shows.
+//
+// Switch label for saving modified files after editing has been idle for a
+// delay.
+func SettingsAutoSaveOnIdle() string {
+	return Catalog.Say("settingsAutoSaveOnIdle", nil)
+}
+
+// SettingsAutoSaveOnIdle says "Save after editing stops"
+// in the language of msgs.
+//
+// Switch label for saving modified files after editing has been idle for a
+// delay.
+func (msgs Messages) SettingsAutoSaveOnIdle() string {
+	return Catalog.Format(msgs.locale, "settingsAutoSaveOnIdle", nil)
+}
+
+// SettingsAutoSaveIdleDelay says "Idle delay"
+// in the language the app shows.
+//
+// Label for selecting the idle delay before auto saving.
+func SettingsAutoSaveIdleDelay() string {
+	return Catalog.Say("settingsAutoSaveIdleDelay", nil)
+}
+
+// SettingsAutoSaveIdleDelay says "Idle delay"
+// in the language of msgs.
+//
+// Label for selecting the idle delay before auto saving.
+func (msgs Messages) SettingsAutoSaveIdleDelay() string {
+	return Catalog.Format(msgs.locale, "settingsAutoSaveIdleDelay", nil)
+}
+
+// SettingsAutoSaveIdleSeconds says "{count, plural, one {# s} other {# s}}"
+// in the language the app shows.
+//
+// Idle delay option in seconds for auto saving edited files.
+func SettingsAutoSaveIdleSeconds(count int) string {
+	return Catalog.Say("settingsAutoSaveIdleSeconds", map[string]any{"count": count})
+}
+
+// SettingsAutoSaveIdleSeconds says "{count, plural, one {# s} other {# s}}"
+// in the language of msgs.
+//
+// Idle delay option in seconds for auto saving edited files.
+func (msgs Messages) SettingsAutoSaveIdleSeconds(count int) string {
+	return Catalog.Format(msgs.locale, "settingsAutoSaveIdleSeconds", map[string]any{"count": count})
+}

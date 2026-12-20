@@ -212,7 +212,9 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 	edTheme := editorTheme(t.Dark)
 
 	// 依据外层容器宽度居中版心（最大 820 按字号缩放），最小左右留白与预览模式同为 24。
-	wrap := ui.Box().Style(s.Grow(1), s.MinHeight(0)).Focusable().FocusRing(false)
+	wrap := ui.Box().Style(s.Grow(1), s.MinHeight(0)).Focusable().FocusRing(false).OnFocusLeave(func() {
+		a.autoSaveDocOnBlur(d)
+	})
 	wrapSize := wrap.Size()
 	// 查找快捷键挂在 wrap（随视图卸载释放，不向持久外层 scope 链式叠加）与独立窗口级 DynamicOn 槽内。
 	wrap.OnKey(func(k ui.KeyEvent) bool {
@@ -893,6 +895,11 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 					d.reportedMod = nowMod
 					a.markDirty()
 				}
+				if nowMod {
+					a.scheduleAutoSave(d)
+				} else {
+					d.cancelAutoSave()
+				}
 			} else {
 				bump()
 			}
@@ -957,6 +964,11 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 				if nowMod != wasMod {
 					d.reportedMod = nowMod
 					a.markDirty()
+				}
+				if nowMod {
+					a.scheduleAutoSave(d)
+				} else {
+					d.cancelAutoSave()
 				}
 			} else if ui.Current().Modifiers()&ui.Cmd != 0 {
 				a.handleLiveLinkClick(m, w, d, curDoc, lv, cx, ta)

@@ -92,12 +92,14 @@ type fileDocument struct {
 	liveDoc        *mdLiveDoc
 	liveDocVer     uint64
 	// 未保存判断按缓冲区版本缓存：Modified 在有改动时要整份比较文本
-	modVer      uint64
-	modStale    bool
-	modified    bool
-	reportedMod bool       // 最近一次通知主界面刷新时的未保存态；保存或重载时清零，防止二次编辑漏发脏标与关窗提醒
-	started     bool       // 已经开始读文件
-	views       []*fileDoc // 只有拆出额外的视图时才登记，从此跟踪仍然打开的视图。
+	modVer        uint64
+	modStale      bool
+	modified      bool
+	reportedMod   bool        // 最近一次通知主界面刷新时的未保存态；保存或重载时清零，防止二次编辑漏发脏标与关窗提醒
+	autoSaveTimer *time.Timer // 停止编辑后的自动保存防抖计时器
+	autoSaveSeq   uint64      // 防抖序号，停表或新编辑时递增以屏蔽过期回调
+	started       bool        // 已经开始读文件
+	views         []*fileDoc  // 只有拆出额外的视图时才登记，从此跟踪仍然打开的视图。
 }
 
 type fileDoc struct {
@@ -191,6 +193,7 @@ func (d *fileDoc) releaseView() {
 		d.views = slices.DeleteFunc(d.views, func(view *fileDoc) bool { return view == d })
 	}
 	if len(d.views) == 0 {
+		d.cancelAutoSave()
 		closeWeb(d)
 		closeHistoryDoc(d)
 	} else {
@@ -1120,6 +1123,7 @@ func decodeDocImageBytes(b []byte) (media.PreviewImage, *animPlayer, error) {
 
 // applyContent 把读到的内容放进文档：第一次打开，或磁盘上变了、自己没有未保存的改动时重载。
 func (a *app) applyContent(d *fileDoc, c files.Content, err error) {
+	d.cancelAutoSave()
 	closeVideo(d)
 	d.baseVersion = files.Version{}
 	d.base, d.seen, d.conflict, d.deleted = c.Stamp, c.Stamp, false, false
@@ -1264,6 +1268,37 @@ func (a *app) closeDocsKeeping(v *filesView, docs []*fileDoc, keepDoc *fileDoc) 
 		a.dropDocsKeeping(v, docs, keepDoc)
 	}
 	if len(dirty) > 0 {
+		if a.autoSaveEnabled() {
+			r := a.request()
+			a.autoSaveDocs(dirty, func() {
+				if !r.current() {
+					return
+				}
+				var openTargets []*fileDoc
+				for _, d := range docs {
+					if slices.Contains(v.docs, d) {
+						openTargets = append(openTargets, d)
+					}
+				}
+				if len(openTargets) == 0 {
+					return
+				}
+				var remDirty []*fileDoc
+				for _, d := range lastViews {
+					if slices.Contains(v.docs, d) && d.needsSave() {
+						remDirty = append(remDirty, d)
+					}
+				}
+				if len(remDirty) == 0 {
+					a.dropDocsKeeping(v, openTargets, keepDoc)
+					a.markDirty()
+					return
+				}
+				a.askUnsaved(remDirty, func() { a.dropDocsKeeping(v, openTargets, keepDoc) })
+				a.unsaved.checkDocs = lastViews
+			})
+			return
+		}
 		a.askUnsaved(dirty, drop)
 		a.unsaved.checkDocs = lastViews
 		return
@@ -1793,18 +1828,41 @@ func (a *app) watchClose() {
 			return
 		}
 		e.PreventDefault()
-		a.win.Update(func() {
-			docs := a.allDirtyDocs()
-			if len(docs) == 0 {
+		a.win.Update(a.handleWindowCloseDirty)
+	})
+}
+
+// handleWindowCloseDirty 处理关窗口或退出时仍有未保存文档的场景：
+// 开启自动保存时先静默落盘，全部成功后直接关闭；若有冲突、删除或保存失败则回退到确认对话框。
+func (a *app) handleWindowCloseDirty() {
+	docs := a.allDirtyDocs()
+	if len(docs) == 0 {
+		a.finishClose()
+		return
+	}
+	ask := func(rem []*fileDoc) {
+		shown := a.displayed()
+		shown.askUnsaved(rem, a.finishClose)
+		shown.unsaved.windowClose = true
+		shown.markDirty()
+	}
+	if a.autoSaveEnabled() {
+		a.closeAutoSaveSeq++
+		seq := a.closeAutoSaveSeq
+		a.autoSaveDocs(docs, func() {
+			if a.closeAutoSaveSeq != seq || a.closeOK.Load() {
+				return
+			}
+			rem := a.allDirtyDocs()
+			if len(rem) == 0 {
 				a.finishClose()
 				return
 			}
-			shown := a.displayed()
-			shown.askUnsaved(docs, a.finishClose)
-			shown.unsaved.windowClose = true
-			shown.markDirty()
+			ask(rem)
 		})
-	})
+		return
+	}
+	ask(docs)
 }
 
 // finishClose 在用户处理完未保存的改动后，接着关窗口或退出。
@@ -1814,7 +1872,9 @@ func (a *app) finishClose() {
 		mygo.App.Quit()
 		return
 	}
-	a.win.Close()
+	if a.win != nil {
+		a.win.Close()
+	}
 }
 
 // relInside 是 path 相对 root 的路径；不在 root 下（别的工作区、工作区外的文件）时 ok 为 false。
