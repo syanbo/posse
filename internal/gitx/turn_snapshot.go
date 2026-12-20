@@ -262,6 +262,7 @@ func copyRealIndex(ctx context.Context, gitDir, tmpIdx string) (copied bool, loc
 		return false, false
 	}
 	defer src.Close()
+	srcInfo, statErr := src.Stat()
 	dst, err := os.OpenFile(tmpIdx, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return false, false
@@ -271,6 +272,13 @@ func copyRealIndex(ctx context.Context, gitDir, tmpIdx string) (copied bool, loc
 	if copyErr != nil || closeErr != nil {
 		_ = os.Remove(tmpIdx)
 		return false, false
+	}
+	// 必须保留真实 .git/index 的原始 mtime；否则新创建临时索引更新的 mtime 会绕过 Git 的 racy-git 检测，
+	// 导致同一秒内修改的同字节数文件跳过重新 hash。
+	if statErr == nil {
+		_ = os.Chtimes(tmpIdx, srcInfo.ModTime(), srcInfo.ModTime())
+	} else {
+		_ = os.Chtimes(tmpIdx, time.Unix(0, 0), time.Unix(0, 0))
 	}
 	return true, false
 }

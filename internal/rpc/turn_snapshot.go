@@ -28,19 +28,32 @@ type TerminalTurnSnapshotsParams struct {
 	Terminal string `json:"terminal"`
 }
 
+// TurnSnapshotActive 描述当前正在进行中的轮次快照摘要，供 Agent 在本轮内预览已改动文件或决定 --current 撤回。
+type TurnSnapshotActive struct {
+	Seq       uint64             `json:"seq"`
+	Dir       string             `json:"dir"`
+	Files     []TurnSnapshotFile `json:"files,omitempty"`
+	FileCount int                `json:"fileCount"`
+	StartedAt time.Time          `json:"startedAt,omitempty"`
+}
+
 // TerminalTurnSnapshotsResult 是 terminal.turnSnapshots 的返回结果。
 type TerminalTurnSnapshotsResult struct {
-	Terminal string         `json:"terminal"`
-	Undo     []TurnSnapshot `json:"undo"`
-	Redo     []TurnSnapshot `json:"redo"`
+	Terminal   string              `json:"terminal"`
+	ActiveTurn *TurnSnapshotActive `json:"activeTurn,omitempty"`
+	Undo       []TurnSnapshot      `json:"undo"`
+	Redo       []TurnSnapshot      `json:"redo"`
 }
 
 // TerminalTurnRestoreParams 是 terminal.turnUndo 与 terminal.turnRedo 的请求参数。
 // Seq 非零时要求服务端当前栈顶快照序号与之匹配，避免并发或新轮次完成后强制覆盖错误轮次。
+// Current 仅限本终端内运行中的 Agent（AllowActiveSelf=true）将工作区撤回至本轮开始前状态。
 type TerminalTurnRestoreParams struct {
-	Terminal string `json:"terminal"`
-	Seq      uint64 `json:"seq,omitempty"`
-	Force    bool   `json:"force,omitempty"`
+	Terminal        string `json:"terminal"`
+	Seq             uint64 `json:"seq,omitempty"`
+	Force           bool   `json:"force,omitempty"`
+	Current         bool   `json:"current,omitempty"`
+	AllowActiveSelf bool   `json:"allowActiveSelf,omitempty"`
 }
 
 // TerminalTurnRestoreResult 是 terminal.turnUndo 与 terminal.turnRedo 的返回结果。

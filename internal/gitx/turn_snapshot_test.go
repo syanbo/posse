@@ -648,3 +648,34 @@ func TestTurnSnapshotEmptyRepoForcedTrackedIgnoredAndSubmodule(t *testing.T) {
 		t.Fatalf("redo after undo with gitlink change must not false-conflict: %v", err)
 	}
 }
+
+func TestTurnSnapshotSameSizeRapidRewriteRacyGit(t *testing.T) {
+	ctx := context.Background()
+	dir := initSnapTestRepo(t)
+	// 在同一秒内连续将 modify.txt 重写为相同字节长度（3 字节）的新内容，验证绝不被 racy-git stat cache 漏检。
+	vals := []string{"v1\n", "v2\n", "v3\n", "v4\n", "v5\n"}
+	prevTree, err := CaptureWorktreeSnapshot(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < len(vals); i++ {
+		writeTestFile(t, dir, "modify.txt", vals[i])
+		nextTree, err := CaptureWorktreeSnapshot(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nextTree == prevTree {
+			t.Fatalf("racy-git missed same-size rapid edit #%d (%q)", i, vals[i])
+		}
+		if err := RestoreWorktreeSnapshot(ctx, dir, prevTree, nextTree, false); err != nil {
+			t.Fatalf("undo edit #%d failed: %v", i, err)
+		}
+		if got := readTestFile(t, dir, "modify.txt"); got != vals[i-1] {
+			t.Fatalf("after undo edit #%d got %q, want %q", i, got, vals[i-1])
+		}
+		if err := RestoreWorktreeSnapshot(ctx, dir, nextTree, prevTree, false); err != nil {
+			t.Fatalf("redo edit #%d failed: %v", i, err)
+		}
+		prevTree = nextTree
+	}
+}

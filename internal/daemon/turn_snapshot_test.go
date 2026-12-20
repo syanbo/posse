@@ -510,3 +510,103 @@ func TestTurnSnapshotActiveTurnSurvivesHandoffAndSubrepoDir(t *testing.T) {
 		t.Fatalf("subrepo app.txt = %q, want v0", string(got))
 	}
 }
+
+func TestTurnSnapshotActiveSelfUndoCurrentAndPreviousTurn(t *testing.T) {
+	d, w := newTestDaemonGitWorkspace(t, true)
+	s, err := d.launchTerminal(w, []string{"/bin/sh", "-c", "exec sleep 30"}, "claude", 80, 24, store.Terminal{Cwd: w.Path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(time.Second)
+
+	ctx := context.Background()
+
+	// 1. 先完成 Turn 1：app.txt v0 -> v1
+	d.setAgent(s, host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	if err := s.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Path, "app.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.setAgent(s, host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	if err := s.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t1Seq := d.terminalInfo(s).UndoTurnSeq
+
+	// 2. 开启 Turn 2（working），Agent 在本轮中改坏了文件
+	d.setAgent(s, host.AgentState{Status: agent.StatusWorking, At: time.Now()})
+	if err := s.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Path, "app.txt"), []byte("v2-broken\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Path, "broken.txt"), []byte("oops\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// terminal.turnSnapshots 应暴露 ActiveTurn 与 2 个已改文件
+	snapsRaw, _ := json.Marshal(rpc.TerminalTurnSnapshotsParams{Terminal: s.ID})
+	snapsAny, err := d.terminalTurnSnapshots(ctx, snapsRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snaps := snapsAny.(rpc.TerminalTurnSnapshotsResult)
+	if snaps.ActiveTurn == nil || snaps.ActiveTurn.FileCount != 2 {
+		t.Fatalf("expected ActiveTurn with 2 files, got %+v", snaps.ActiveTurn)
+	}
+
+	// 3. 桌面通道绝不能通过 AllowActiveSelf / Current 绕过运行中保护
+	deskCtx := context.WithValue(ctx, desktopCallContext{}, desktopRequestContext{readOnly: false})
+	curRaw, _ := json.Marshal(rpc.TerminalTurnRestoreParams{Terminal: s.ID, Current: true, AllowActiveSelf: true})
+	_, err = d.terminalTurnUndo(deskCtx, curRaw)
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != rpc.CodeBusy {
+		t.Fatalf("desktop context must ignore AllowActiveSelf/Current, got %v", err)
+	}
+
+	// 4. 本终端 Agent 执行 undo --current：精准回到 Turn 2 开始前（v1），移除 broken.txt，且把放弃的尝试压入 redo 栈
+	resAny, err := d.terminalTurnUndo(ctx, curRaw)
+	if err != nil {
+		t.Fatalf("undo --current failed: %v", err)
+	}
+	res := resAny.(rpc.TerminalTurnRestoreResult)
+	if !res.CanUndoTurn || !res.CanRedoTurn || res.Snapshot.FileCount != 2 {
+		t.Fatalf("unexpected undo --current result: %+v", res)
+	}
+	got, _ := os.ReadFile(filepath.Join(w.Path, "app.txt"))
+	if string(got) != "v1\n" {
+		t.Fatalf("app.txt after undo --current = %q, want v1", string(got))
+	}
+	if _, err := os.Stat(filepath.Join(w.Path, "broken.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("broken.txt should be deleted after undo --current, err=%v", err)
+	}
+
+	// 5. Agent 在同一活跃轮次中再执行 undo（撤回 Turn 1）：同步推进 pending.Before 至 v0，
+	//    本轮直接结束进入 idle 时不会产生重复快照也不会抹掉 redo 栈
+	prevRaw, _ := json.Marshal(rpc.TerminalTurnRestoreParams{Terminal: s.ID, Seq: t1Seq, AllowActiveSelf: true})
+	resAny, err = d.terminalTurnUndo(ctx, prevRaw)
+	if err != nil {
+		t.Fatalf("active self undo previous turn failed: %v", err)
+	}
+	res = resAny.(rpc.TerminalTurnRestoreResult)
+	if res.CanUndoTurn || !res.CanRedoTurn {
+		t.Fatalf("unexpected active self undo result: %+v", res)
+	}
+	got, _ = os.ReadFile(filepath.Join(w.Path, "app.txt"))
+	if string(got) != "v0\n" {
+		t.Fatalf("app.txt after active self undo = %q, want v0", string(got))
+	}
+
+	// 结束 Turn 2（无后续改动）：应保持 CanUndoTurn=false 且 CanRedoTurn=true（redo 栈完好）
+	d.setAgent(s, host.AgentState{Status: agent.StatusIdle, At: time.Now()})
+	if err := s.waitTurnSnapshots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	finalInfo := d.terminalInfo(s)
+	if finalInfo.CanUndoTurn || !finalInfo.CanRedoTurn {
+		t.Fatalf("idle after active self undo should keep redo stack intact and not push duplicate snapshot: %+v", finalInfo)
+	}
+}

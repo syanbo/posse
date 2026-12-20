@@ -704,8 +704,14 @@ func cmdTerminalShow(e *env, args []string) error {
 	}
 	var t struct {
 		terminalInfo
-		Workspace string
-		Screen    []string
+		Workspace     string
+		Screen        []string
+		CanUndoTurn   bool
+		CanRedoTurn   bool
+		LastTurnFiles int
+		RedoTurnFiles int
+		UndoTurnSeq   uint64
+		RedoTurnSeq   uint64
 	}
 	return e.do("terminal.show", map[string]any{"terminal": termArg(pos)}, &t, func() {
 		fmt.Fprintf(e.out, "%s  %s  %s  %dx%d  pid %d\n", t.ID, t.Workspace, terminalState(t.terminalInfo), t.Cols, t.Rows, t.Pid)
@@ -714,6 +720,16 @@ func cmdTerminalShow(e *env, args []string) error {
 		}
 		if t.AgentState != nil && t.AgentState.Message != "" {
 			fmt.Fprintf(e.out, "agent: %s\n", t.AgentState.Message)
+		}
+		if t.CanUndoTurn || t.CanRedoTurn {
+			var parts []string
+			if t.CanUndoTurn {
+				parts = append(parts, fmt.Sprintf("undo %d file(s) (seq %d)", t.LastTurnFiles, t.UndoTurnSeq))
+			}
+			if t.CanRedoTurn {
+				parts = append(parts, fmt.Sprintf("redo %d file(s) (seq %d)", t.RedoTurnFiles, t.RedoTurnSeq))
+			}
+			fmt.Fprintf(e.out, "snapshots: %s\n", strings.Join(parts, ", "))
 		}
 		fmt.Fprintln(e.out, strings.Repeat("─", max(min(t.Cols, 120), 10)))
 		fmt.Fprintln(e.out, strings.Join(trimTrailingEmpty(t.Screen), "\n"))

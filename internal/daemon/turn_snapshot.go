@@ -403,7 +403,29 @@ func (d *Daemon) terminalTurnSnapshots(ctx context.Context, raw json.RawMessage)
 	s.mu.Lock()
 	undo := cloneTurnSnapshots(s.turnSnap.undo)
 	redo := cloneTurnSnapshots(s.turnSnap.redo)
+	var pend *pendingTurnSnap
+	if s.turnSnap.activeSeq != 0 && s.turnSnap.pending != nil && s.turnSnap.pending.Seq == s.turnSnap.activeSeq {
+		pend = clonePendingTurnSnap(s.turnSnap.pending)
+	}
 	s.mu.Unlock()
+
+	var active *rpc.TurnSnapshotActive
+	if pend != nil && pend.Dir != "" && pend.Before != "" {
+		qctx, qcancel := context.WithTimeout(ctx, turnSnapshotCaptureTimeout)
+		curTree, err := gitx.CaptureWorktreeSnapshot(qctx, pend.Dir)
+		var changes []gitx.SnapshotFileChange
+		if err == nil && curTree != "" && curTree != pend.Before {
+			changes, _ = gitx.DiffSnapshots(qctx, pend.Dir, pend.Before, curTree)
+		}
+		qcancel()
+		active = &rpc.TurnSnapshotActive{
+			Seq:       pend.Seq,
+			Dir:       pend.Dir,
+			Files:     toRPCTurnFiles(changes, maxTurnSnapshotFiles),
+			FileCount: len(changes),
+			StartedAt: pend.StartedAt,
+		}
+	}
 
 	if undo == nil {
 		undo = []rpc.TurnSnapshot{}
@@ -412,9 +434,10 @@ func (d *Daemon) terminalTurnSnapshots(ctx context.Context, raw json.RawMessage)
 		redo = []rpc.TurnSnapshot{}
 	}
 	return rpc.TerminalTurnSnapshotsResult{
-		Terminal: s.ID,
-		Undo:     undo,
-		Redo:     redo,
+		Terminal:   s.ID,
+		ActiveTurn: active,
+		Undo:       undo,
+		Redo:       redo,
 	}, nil
 }
 
@@ -459,6 +482,14 @@ func (d *Daemon) terminalTurnRestore(ctx context.Context, raw json.RawMessage, r
 	if err := rpc.Decode(raw, &p); err != nil || p.Terminal == "" {
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid terminal turn snapshot parameters")
 	}
+	// 桌面/远端代理通道严禁绕过运行中 Agent 保护，仅允许本机终端内 Agent 经 CLI 传入 AllowActiveSelf/Current。
+	if _, isDesktop := ctx.Value(desktopCallContext{}).(desktopRequestContext); isDesktop {
+		p.AllowActiveSelf = false
+		p.Current = false
+	}
+	if redo && p.Current {
+		return nil, rpc.Errorf(rpc.CodeBadRequest, "invalid terminal turn snapshot parameters")
+	}
 	// 接入统一工作区写生命周期：拒绝只读上下文、参与热交接与退出门禁。
 	opCtx, finish, err := d.beginWorkspaceOperation(ctx)
 	if err != nil {
@@ -474,9 +505,13 @@ func (d *Daemon) terminalTurnRestore(ctx context.Context, raw json.RawMessage, r
 		return nil, rpc.Errorf(rpc.CodeTimeout, "timed out waiting for turn snapshot to finish")
 	}
 
+	if !redo && p.Current {
+		return d.terminalTurnUndoCurrent(opCtx, s, p)
+	}
+
 	// 预读待恢复目录以便在锁外获取工作区写协调锁，避免与 files.save / git.* / 另一终端撤回并发撕裂同一工作区。
 	s.mu.Lock()
-	if s.isTurnActiveLocked() {
+	if !p.AllowActiveSelf && s.isTurnActiveLocked() {
 		s.mu.Unlock()
 		return nil, rpc.Errorf(rpc.CodeBusy, "cannot restore worktree while an agent turn is in progress")
 	}
@@ -502,7 +537,7 @@ func (d *Daemon) terminalTurnRestore(ctx context.Context, raw json.RawMessage, r
 	defer s.turnSnapOpMu.Unlock()
 
 	s.mu.Lock()
-	if s.isTurnActiveLocked() {
+	if !p.AllowActiveSelf && s.isTurnActiveLocked() {
 		s.mu.Unlock()
 		return nil, rpc.Errorf(rpc.CodeBusy, "cannot restore worktree while an agent turn is in progress")
 	}
@@ -558,6 +593,11 @@ func (d *Daemon) terminalTurnRestore(ctx context.Context, raw json.RawMessage, r
 			s.turnSnap.undo = appendBoundedTurnSnapshot(s.turnSnap.undo, snap)
 		}
 	}
+	// Agent 在当前活跃轮次中主动撤回/重做历史轮次后，同步推进本轮 beforeTree 基准，
+	// 确保本轮若就此结束不会把本次撤回误算作新改动入栈，也不会清空刚刚生成的 redo 栈。
+	if p.AllowActiveSelf && s.turnSnap.pending != nil && s.turnSnap.pending.Dir == snap.Dir {
+		s.turnSnap.pending.Before = targetTree
+	}
 	sum := s.turnSnap.summary()
 	s.mu.Unlock()
 
@@ -565,6 +605,90 @@ func (d *Daemon) terminalTurnRestore(ctx context.Context, raw json.RawMessage, r
 		Terminal:      s.ID,
 		Snapshot:      snap,
 		Files:         slices.Clone(snap.Files),
+		CanUndoTurn:   sum.canUndo,
+		CanRedoTurn:   sum.canRedo,
+		LastTurnFiles: sum.undoFiles,
+		RedoTurnFiles: sum.redoFiles,
+		UndoTurnSeq:   sum.undoSeq,
+		RedoTurnSeq:   sum.redoSeq,
+	}, nil
+}
+
+// terminalTurnUndoCurrent 允许本终端内运行中的 Agent 一键撤回「本轮进行中」改坏的工作区改动，
+// 精确恢复至本轮开始前的 pending.Before，并将放弃的尝试压入 redo 栈以便随时反悔；pending.Before 原值保持不变。
+func (d *Daemon) terminalTurnUndoCurrent(opCtx context.Context, s *session, p rpc.TerminalTurnRestoreParams) (any, error) {
+	if !p.AllowActiveSelf {
+		return nil, rpc.Errorf(rpc.CodeBusy, "current turn undo is only allowed from the active terminal itself")
+	}
+	s.mu.Lock()
+	var pend *pendingTurnSnap
+	if s.turnSnap.activeSeq != 0 && s.turnSnap.pending != nil && s.turnSnap.pending.Seq == s.turnSnap.activeSeq {
+		pend = clonePendingTurnSnap(s.turnSnap.pending)
+	}
+	s.mu.Unlock()
+	if pend == nil || pend.Dir == "" || pend.Before == "" {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "no active turn snapshot available")
+	}
+
+	releasePaths, err := d.lockWritePaths(opCtx, []string{pend.Dir})
+	if err != nil {
+		return nil, err
+	}
+	defer releasePaths()
+
+	s.turnSnapOpMu.Lock()
+	defer s.turnSnapOpMu.Unlock()
+
+	s.mu.Lock()
+	var livePend *pendingTurnSnap
+	if s.turnSnap.activeSeq != 0 && s.turnSnap.pending != nil && s.turnSnap.pending.Seq == s.turnSnap.activeSeq {
+		livePend = clonePendingTurnSnap(s.turnSnap.pending)
+	}
+	s.mu.Unlock()
+	if livePend == nil || livePend.Seq != pend.Seq || livePend.Dir != pend.Dir || livePend.Before != pend.Before {
+		return nil, rpc.Errorf(rpc.CodeConflict, "turn snapshot changed; refresh and try again")
+	}
+
+	rctx, rcancel := context.WithTimeout(opCtx, turnSnapshotRestoreTimeout)
+	defer rcancel()
+
+	curTree, err := gitx.CaptureWorktreeSnapshot(rctx, livePend.Dir)
+	if err != nil {
+		return nil, mapTurnRestoreError(err, livePend.Seq)
+	}
+	changes, err := gitx.DiffSnapshots(rctx, livePend.Dir, livePend.Before, curTree)
+	if err != nil {
+		return nil, mapTurnRestoreError(err, livePend.Seq)
+	}
+	if len(changes) == 0 {
+		return nil, rpc.Errorf(rpc.CodeNotFound, "no changes in the current turn to undo")
+	}
+	if err := gitx.RestoreWorktreeSnapshot(rctx, livePend.Dir, livePend.Before, curTree, true); err != nil {
+		return nil, mapTurnRestoreError(err, livePend.Seq)
+	}
+
+	now := time.Now()
+	files := toRPCTurnFiles(changes, maxTurnSnapshotFiles)
+	s.mu.Lock()
+	s.turnSnap.seq++
+	redoSnap := rpc.TurnSnapshot{
+		Seq:        s.turnSnap.seq,
+		Dir:        livePend.Dir,
+		BeforeTree: livePend.Before,
+		AfterTree:  curTree,
+		Files:      files,
+		FileCount:  len(changes),
+		StartedAt:  livePend.StartedAt,
+		FinishedAt: now,
+	}
+	s.turnSnap.redo = appendBoundedTurnSnapshot(s.turnSnap.redo, redoSnap)
+	sum := s.turnSnap.summary()
+	s.mu.Unlock()
+
+	return rpc.TerminalTurnRestoreResult{
+		Terminal:      s.ID,
+		Snapshot:      redoSnap,
+		Files:         slices.Clone(files),
 		CanUndoTurn:   sum.canUndo,
 		CanRedoTurn:   sum.canRedo,
 		LastTurnFiles: sum.undoFiles,
