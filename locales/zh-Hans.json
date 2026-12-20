@@ -3045,5 +3045,14 @@
   "larkUserChatsHint": "按群或指定同事私聊独立指定接待角色与出站策略",
   "larkUserAddChat": "添加会话",
   "larkUserEditChat": "编辑会话",
-  "larkUserChatsEmpty": "还没有绑定会话。点「添加会话」选择飞书群或指定同事私聊。"
+  "larkUserChatsEmpty": "还没有绑定会话。点「添加会话」选择飞书群或指定同事私聊。",
+  "sidebarPortTip": "{proc} · {addr}:{port}（点击在内置网页打开，右键管理）",
+  "sidebarPortRemoteTip": "{proc} · {addr}:{port}（点击复制地址，右键管理）",
+  "sidebarPortOpenWeb": "在内置网页中打开",
+  "sidebarPortOpenBrowser": "在浏览器中打开",
+  "sidebarPortCopyURL": "复制地址",
+  "sidebarPortStop": "停止服务 (PID {pid})",
+  "sidebarPortMore": "另有 {count} 个监听端口",
+  "sidebarTurnRunningTip": "本轮已运行 {duration}",
+  "sidebarTurnDoneTip": "上一轮用时 {duration}"
 }

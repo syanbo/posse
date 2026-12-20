@@ -95,6 +95,8 @@ type handoffTerm struct {
 	LastRoundAt            time.Time `json:"lastRoundAt,omitempty"`
 	LastStopReply          string    `json:"lastStopReply,omitempty"`
 	LastStopReplyAt        time.Time `json:"lastStopReplyAt,omitempty"`
+	TurnStartedAt          time.Time `json:"turnStartedAt,omitempty"`
+	TurnDurationMs         int64     `json:"turnDurationMs,omitempty"`
 }
 
 // handoffBatch 之后依次跟着监听描述符和每个没结束的终端的 PTY 描述符。
@@ -453,6 +455,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 		ClaudeSessionBGWait: s.claudeSessionBGWait, ClaudeSessionBGWaitSID: s.claudeSessionBGWaitSID,
 		LastBusyAt: s.lastBusyAt, LastIdleAt: s.lastIdleAt, LastInterruptAt: s.lastInterruptAt, LastRoundAt: s.lastRoundAt,
 		LastStopReply: s.lastStopReply, LastStopReplyAt: s.lastStopReplyAt,
+		TurnStartedAt: s.turnStartedAt, TurnDurationMs: s.turnDurationMs,
 	}
 	s.mu.Unlock()
 	return ht, f, nil
@@ -652,6 +655,7 @@ func (d *Daemon) adopt(in *incoming) error {
 			claudeSessionBGWait: ht.ClaudeSessionBGWait, claudeSessionBGWaitSID: ht.ClaudeSessionBGWaitSID,
 			lastBusyAt: lastBusyAt, lastIdleAt: lastIdleAt, lastInterruptAt: ht.LastInterruptAt, lastRoundAt: ht.LastRoundAt,
 			lastStopReply: ht.LastStopReply, lastStopReplyAt: ht.LastStopReplyAt,
+			turnStartedAt: ht.TurnStartedAt, turnDurationMs: ht.TurnDurationMs,
 			osc: osc, oscStatus: oscStatus, oscMsg: oscMsg, oscAt: oscAt, oscTurn: oscTurn,
 			grokName: grokName, agentTitle: agentTitle, exitedAgent: exitedAgent, exitedSessionTitle: ht.ExitedSessionTitle, exitedTitle: ht.ExitedTitle}
 		// 标签名和恢复信息不在交接记录里：两边共用一个数据库

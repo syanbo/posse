@@ -63,6 +63,9 @@ type terminalInfo struct {
 	RunGen int64 `json:"runGen,omitempty"`
 	// Unread 是本轮完成了还没看（unread.go）
 	Unread bool `json:"unread,omitempty"`
+	// TurnStartedAt 是当前活跃轮次（working/waiting）的起始时间；TurnDurationMs 是刚完成一轮的耗时毫秒数。
+	TurnStartedAt  *time.Time `json:"turnStartedAt,omitempty"`
+	TurnDurationMs int64      `json:"turnDurationMs,omitempty"`
 	// Lark 表示该终端属于当前活跃飞书绑定讨论的 worker
 	Lark bool `json:"lark,omitempty"`
 	// DiscussionID / DiscussionTitle / MemberName 标识该终端由哪个群聊（讨论）及成员托管，供工作区折叠与回跳。
@@ -128,6 +131,12 @@ func (d *Daemon) terminalInfoWithMeta(s *session, meta store.DiscussionTerminalM
 		st := v.state
 		info.AgentState = &st
 		info.Unread = st.Status == agent.StatusIdle && v.unread
+		if (st.Status == agent.StatusWorking || st.Status == agent.StatusWaiting) && !v.turnStartedAt.IsZero() {
+			started := v.turnStartedAt
+			info.TurnStartedAt = &started
+		} else if st.Status == agent.StatusIdle && v.turnDurationMs > 0 {
+			info.TurnDurationMs = v.turnDurationMs
+		}
 	}
 	if info.Agent == "" {
 		info.ExitedAgent = v.exitedAgent

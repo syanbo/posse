@@ -1635,6 +1635,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 					a.markDirty()
 				})
 			}
+			a.workspacePortsBar(head, false)
 			a.collapsible("proj:"+p.ID, *open, 180*time.Millisecond, func() { a.workspaceSessionRows(head, sessions, nil) }, style.Padding(2, 0, 0, 0))
 			return
 		}
@@ -1649,6 +1650,7 @@ func (a *app) projectItem(p project, ws []workspace, reveal bool) {
 						label = L().SidebarMainWorkspace()
 					}
 					a.sidebarItem(w, label, true, false, nil)
+					a.workspacePortsBar(w, true)
 					a.workspaceSessionRows(w, sidebarSessions(w.Terminals), links)
 				}
 			})
@@ -2171,9 +2173,13 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 			}
 		}
 	}
+	hasTimer := sessionHasTurnTimer(term, status)
 	var trailing func()
-	if status == agent.StatusWaiting || status == statusUnread || folded {
+	if status == agent.StatusWaiting || status == statusUnread || folded || hasTimer {
 		trailing = func() {
+			if hasTimer {
+				a.sessionTurnTrailing(term, status)
+			}
 			switch status {
 			case agent.StatusWaiting:
 				pendingLabel()

@@ -66,22 +66,24 @@ type terminalInfo struct {
 	AntigravityDirs               []string
 	Running                       bool
 	ExitCode                      *int
-	Pid                           int    // 终端里 shell 的进程，底栏的内存浮窗按它的进程树统计
-	WaitingTasks                  bool   // 里面的 agent 正阻塞在 posse task wait 上（旧常驻进程没有这个字段）
-	PhoneSized                    bool   // 手机正看着，终端按手机的尺寸排版（旧常驻进程没有这个字段）
-	SizeOwnerKind                 string // 当前控制尺寸的一方类型：phone | desktop
-	SizeOwnerID                   string // 当前控制尺寸的一方标识（桌面为 ClientID）
-	SizeOwnerLabel                string // 当前控制尺寸的一方展示名（如主机名）
-	Name                          string // 用户改的标签名，常驻进程记着（terminal.rename），手机也用它
-	Lost                          bool   // 上一个常驻进程留下、还没恢复：接入时常驻进程才拉起它
-	Pinned                        bool   // 已固定在侧栏的 Agent 会话
-	Parked                        bool   // 已固定且关闭标签后的休眠态：只留在侧栏，点击再拉起
-	RunGen                        int64  // 终端运行代次：同 ID 原地恢复出新进程时递增，界面据此断开旧连接重连
-	Unread                        bool   // 本轮完成了还没看，常驻进程记着（旧常驻进程没有这个字段）
-	Lark                          bool   // 活跃飞书机器人/群分身绑定的讨论 worker（旧常驻进程没有这个字段）
-	DiscussionID                  string // 托管该终端的群聊 ID（旧常驻进程没有这个字段）
-	DiscussionTitle               string // 托管该终端的群聊标题
-	MemberName                    string // 托管该终端的群聊成员名
+	Pid                           int        // 终端里 shell 的进程，底栏的内存浮窗按它的进程树统计
+	WaitingTasks                  bool       // 里面的 agent 正阻塞在 posse task wait 上（旧常驻进程没有这个字段）
+	PhoneSized                    bool       // 手机正看着，终端按手机的尺寸排版（旧常驻进程没有这个字段）
+	SizeOwnerKind                 string     // 当前控制尺寸的一方类型：phone | desktop
+	SizeOwnerID                   string     // 当前控制尺寸的一方标识（桌面为 ClientID）
+	SizeOwnerLabel                string     // 当前控制尺寸的一方展示名（如主机名）
+	Name                          string     // 用户改的标签名，常驻进程记着（terminal.rename），手机也用它
+	Lost                          bool       // 上一个常驻进程留下、还没恢复：接入时常驻进程才拉起它
+	Pinned                        bool       // 已固定在侧栏的 Agent 会话
+	Parked                        bool       // 已固定且关闭标签后的休眠态：只留在侧栏，点击再拉起
+	RunGen                        int64      // 终端运行代次：同 ID 原地恢复出新进程时递增，界面据此断开旧连接重连
+	Unread                        bool       // 本轮完成了还没看，常驻进程记着（旧常驻进程没有这个字段）
+	TurnStartedAt                 *time.Time // 当前活跃轮次（working/waiting）开始时间（旧常驻进程无此字段）
+	TurnDurationMs                int64      // 最近一轮完成时的耗时毫秒数（旧常驻进程无此字段）
+	Lark                          bool       // 活跃飞书机器人/群分身绑定的讨论 worker（旧常驻进程没有这个字段）
+	DiscussionID                  string     // 托管该终端的群聊 ID（旧常驻进程没有这个字段）
+	DiscussionTitle               string     // 托管该终端的群聊标题
+	MemberName                    string     // 托管该终端的群聊成员名
 }
 
 // navTarget 是侧栏一行选中的东西：工作区，或其中的一个 agent 会话（term 非空）。
@@ -250,9 +252,13 @@ type app struct {
 	paneDue        atomic.Bool          // paneGone 里有等着到期的：轮询结果没变、不走 apply 时轮询也在界面线程上跑一次 prunePanes
 	termAt         time.Time            // 上次统计终端内存的时间（轮询协程里用）
 	lastTerm       int64
-	pollForce      atomic.Bool   // 下一次轮询无论有没有变化都交给界面
-	pollWake       chan struct{} // 切回本机或热交接后立刻唤醒轮询，不等下一个 1 秒周期
-	refreshQueued  atomic.Bool   // selectSchedule 排的那次轮询还没开始
+	portsAt        time.Time                      // 上次扫描监听端口的时间（轮询协程里用）
+	portsMu        sync.RWMutex                   // 保护 portsByWS 在轮询协程与主线程间读写
+	portsByWS      map[string][]rpc.ListeningPort // 工作区 ID → 该工作区终端监听中的 TCP 端口
+	portsUnsupHost string                         // 已确认不支持 daemon.ports 的远端实例 ID
+	pollForce      atomic.Bool                    // 下一次轮询无论有没有变化都交给界面
+	pollWake       chan struct{}                  // 切回本机或热交接后立刻唤醒轮询，不等下一个 1 秒周期
+	refreshQueued  atomic.Bool                    // selectSchedule 排的那次轮询还没开始
 	// shade 是窗口上一帧的深浅：0 还没画过，1 浅色，2 深色；轮询报给常驻进程（statusParams）
 	shade        atomic.Int32
 	inlineImages atomic.Int32 // 0=未初始化，1=关闭，2=开启；供轮询线程无锁随 daemon.status 上报
@@ -901,6 +907,8 @@ func (a *app) refreshRequest(q appRequest) {
 	changed := a.lastPollClient != q.client
 	if changed {
 		a.traceSeq, a.traceLoaded = 0, false
+		a.portsAt = time.Time{}
+		a.clearWorkspacePorts(q)
 	}
 	ctx, cancel := context.WithTimeout(a.windowContext(), 5*time.Second)
 	defer cancel()
@@ -981,6 +989,15 @@ func (a *app) refreshRequest(q appRequest) {
 			a.termAt = time.Now()
 			if !q.client.Remote && a.windowShown() {
 				a.lastTerm = terminalsFootprint(r.workspaces)
+			}
+		}
+		if a.windowShown() {
+			if time.Since(a.portsAt) >= portsRefresh {
+				a.portsAt = time.Now()
+				a.refreshWorkspacePorts(ctx, q, r.workspaces)
+			}
+			if hasActiveTurnTimer(r.workspaces) {
+				q.updateScoped(a.markTurnTickDirty, func() {})
 			}
 		}
 		r.running, r.daemonKB, r.selfKB, r.termKB, r.awake = st.Running, st.FootprintKB, self, a.lastTerm, st.Awake
