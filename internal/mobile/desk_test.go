@@ -310,3 +310,85 @@ func TestDeskShieldRPC(t *testing.T) {
 		t.Fatalf("first desk.shield after release = %v", r)
 	}
 }
+
+func TestDeskVirtualDisplayAndMoveActiveWindowRPC(t *testing.T) {
+	h := &fakeHost{terms: map[string]*term.Terminal{}}
+	gotSpec := make(chan DeskVirtualDisplaySpec, 4)
+	moved := make(chan struct{}, 2)
+	pinned := make(chan uint32, 4)
+	h.desk = func(ctx context.Context, req DeskRequest, notify func(DeskEvent)) (DeskReady, error) {
+		return DeskReady{
+			Port:  55000,
+			Codec: "hevc",
+			FPS:   func(v uint32) error { pinned <- v; return nil },
+			VirtualDisplay: func(spec DeskVirtualDisplaySpec) error {
+				gotSpec <- spec
+				return nil
+			},
+			MoveActiveWindow: func() error {
+				moved <- struct{}{}
+				return nil
+			},
+		}, nil
+	}
+	_, p := newHostPhone(t, h)
+	result(t, p.next(p.call("runtime.clientCapabilities.update", map[string]any{
+		"client": "posse-flutter", "version": 1, "capabilities": []string{"posse.desk.v1"},
+	})))
+
+	if m := p.next(p.call("desk.virtualDisplay", map[string]any{"width": 480, "height": 1040})); m["ok"] != false {
+		t.Fatalf("desk.virtualDisplay without watching: %v", m)
+	}
+	if m := p.next(p.call("desk.moveActiveWindow", map[string]any{})); m["ok"] != false {
+		t.Fatalf("desk.moveActiveWindow without watching: %v", m)
+	}
+
+	subID := p.call("desk.subscribe", map[string]any{"width": 1170, "height": 2532, "codecs": []string{"hevc"}})
+	ready := result(t, p.next(subID))
+	if ready["virtualDisplay"] != true || ready["moveActiveWindow"] != true || ready["fps120"] != true {
+		t.Fatalf("ready caps = (%v, %v, %v), want all true", ready["virtualDisplay"], ready["moveActiveWindow"], ready["fps120"])
+	}
+
+	// 单边为 0 或负数拒绝
+	for _, bad := range []any{
+		map[string]any{"width": 480, "height": 0},
+		map[string]any{"width": -10, "height": 500},
+		[]int{1, 2},
+	} {
+		if m := p.next(p.call("desk.virtualDisplay", bad)); m["ok"] != false {
+			t.Fatalf("accepted malformed desk.virtualDisplay %v: %v", bad, m)
+		}
+	}
+
+	// 创建 120Hz 手机比例虚拟屏
+	r := result(t, p.next(p.call("desk.virtualDisplay", map[string]any{
+		"width": 480, "height": 1040, "hiDPI": true, "refreshRate": 120, "primary": true,
+	})))
+	if r["width"] != float64(480) || r["height"] != float64(1040) || r["primary"] != true {
+		t.Fatalf("desk.virtualDisplay reply = %v", r)
+	}
+	spec := <-gotSpec
+	if spec.Width != 480 || spec.Height != 1040 || !spec.HiDPI || spec.RefreshRate != 120 || !spec.Primary {
+		t.Fatalf("received spec = %+v", spec)
+	}
+
+	// 销毁虚拟屏（0x0）
+	result(t, p.next(p.call("desk.virtualDisplay", map[string]any{"width": 0, "height": 0})))
+	if s := <-gotSpec; s.Width != 0 || s.Height != 0 {
+		t.Fatalf("destroy spec = %+v", s)
+	}
+
+	// 移入活跃窗口
+	if r := result(t, p.next(p.call("desk.moveActiveWindow", map[string]any{}))); r["moved"] != true {
+		t.Fatalf("desk.moveActiveWindow reply = %v", r)
+	}
+	<-moved
+
+	// desk.fps 支持 120 与小窗省电 5
+	for _, want := range []uint32{120, 5} {
+		fr := result(t, p.next(p.call("desk.fps", map[string]any{"fps": want})))
+		if fr["fps"] != float64(want) || <-pinned != want {
+			t.Fatalf("desk.fps(%d) failed: %v", want, fr)
+		}
+	}
+}

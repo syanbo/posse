@@ -820,6 +820,10 @@ func (c *conn) dispatch(req request) error {
 		return c.deskResolutionRPC(req.ID, p)
 	case "desk.shield":
 		return c.deskShieldRPC(req.ID, p)
+	case "desk.virtualDisplay":
+		return c.deskVirtualDisplayRPC(req.ID, p)
+	case "desk.moveActiveWindow":
+		return c.deskMoveActiveWindowRPC(req.ID)
 	case "terminal.unsubscribe":
 		var a struct {
 			SubscriptionID string `json:"subscriptionId"`

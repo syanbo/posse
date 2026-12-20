@@ -27,6 +27,15 @@ type DeskRequest struct {
 	Resolution uint32   // 720、1080、1440，0 是自动
 }
 
+// DeskVirtualDisplaySpec 是手机端请求创建、原地重配或销毁（宽高为 0）Mac 虚拟屏的参数。
+type DeskVirtualDisplaySpec struct {
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	HiDPI       bool    `json:"hiDPI"`
+	RefreshRate float64 `json:"refreshRate,omitempty"`
+	Primary     bool    `json:"primary,omitempty"`
+}
+
 // DeskReady 是采集已经开始、UDP 已经在听。
 type DeskReady struct {
 	Port  int    `json:"port"`
@@ -52,6 +61,10 @@ type DeskReady struct {
 	// Shielded 表示订阅开始时电脑实体屏已处于隐私黑屏遮罩中；Shield 支持从手机远程开关该遮罩（desk.shield）。
 	Shielded bool                                             `json:"-"`
 	Shield   func(ctx context.Context, on bool) (bool, error) `json:"-"`
+	// VirtualDisplay 支持从手机按设备比例创建、原地重配或销毁原生虚拟显示器（desk.virtualDisplay）。
+	VirtualDisplay func(spec DeskVirtualDisplaySpec) error `json:"-"`
+	// MoveActiveWindow 将当前前台活跃窗口移入虚拟屏居中适配（desk.moveActiveWindow）。
+	MoveActiveWindow func() error `json:"-"`
 }
 
 // DeskEvent 是订阅期间推给手机的事件。Type 是 state 或 end；State、Reason 是固定的词，见 docs/features/mobile.md。
@@ -158,11 +171,18 @@ func (c *conn) deskSubscribe(id string, raw json.RawMessage) error {
 			"password": true,
 			// 认 subscribe 的 fps 和 desk.fps（手选帧率）：手机看到才显示入口
 			"fps":        true,
+			"fps120":     true,
 			"resolution": true,
 			"shielded":   ready.Shielded,
 		}
 		if ready.Shield != nil {
 			frame["shield"] = true
+		}
+		if ready.VirtualDisplay != nil {
+			frame["virtualDisplay"] = true
+		}
+		if ready.MoveActiveWindow != nil {
+			frame["moveActiveWindow"] = true
 		}
 		if ready.TSHost != "" && ready.TSPort > 0 {
 			frame["tsHost"] = ready.TSHost
@@ -292,14 +312,14 @@ func (c *conn) deskWindowRPC(id string, raw json.RawMessage) error {
 	return c.reply(id, map[string]any{"requested": p.ID})
 }
 
-// deskFPS 把手机报的帧率规整成能手选的档位（60、30、15），缺省、别的数、不是数字都当自动（0）。
+// deskFPS 把手机报的帧率规整成能手选的档位（120、60、30、15 及小窗贴边省电 5），缺省、别的数、不是数字都当自动（0）。
 func deskFPS(raw json.RawMessage) uint32 {
 	var v float64
 	if json.Unmarshal(raw, &v) != nil {
 		return 0
 	}
 	switch v {
-	case 60, 30, 15:
+	case 120, 60, 30, 15, 5:
 		return uint32(v)
 	}
 	return 0
@@ -431,6 +451,55 @@ func (c *conn) deskShieldRPC(id string, raw json.RawMessage) error {
 		}
 	}()
 	return nil
+}
+
+// deskVirtualDisplayRPC 是 desk.virtualDisplay：按手机比例创建、原地重配或销毁（宽高为 0）Mac 原生虚拟屏。
+func (c *conn) deskVirtualDisplayRPC(id string, raw json.RawMessage) error {
+	var p *DeskVirtualDisplaySpec
+	if json.Unmarshal(raw, &p) != nil || p == nil {
+		return c.fail(id, "bad_params", "params must be an object")
+	}
+	if p.Width < 0 || p.Height < 0 || (p.Width == 0) != (p.Height == 0) {
+		return c.fail(id, "bad_params", "width and height must both be zero or positive")
+	}
+	c.smu.Lock()
+	var fn func(DeskVirtualDisplaySpec) error
+	if c.desk != nil && c.deskCtx.Err() == nil {
+		fn = c.desk.VirtualDisplay
+	}
+	c.smu.Unlock()
+	if fn == nil {
+		return c.fail(id, "unavailable", "virtual display is unavailable")
+	}
+	if err := fn(*p); err != nil {
+		c.replyOrFail(id, nil, err)
+		return nil
+	}
+	return c.reply(id, map[string]any{
+		"width":       p.Width,
+		"height":      p.Height,
+		"hiDPI":       p.HiDPI,
+		"refreshRate": p.RefreshRate,
+		"primary":     p.Primary,
+	})
+}
+
+// deskMoveActiveWindowRPC 是 desk.moveActiveWindow：将当前前台活跃窗口移入虚拟屏居中适配。
+func (c *conn) deskMoveActiveWindowRPC(id string) error {
+	c.smu.Lock()
+	var fn func() error
+	if c.desk != nil && c.deskCtx.Err() == nil {
+		fn = c.desk.MoveActiveWindow
+	}
+	c.smu.Unlock()
+	if fn == nil {
+		return c.fail(id, "unavailable", "move active window is unavailable")
+	}
+	if err := fn(); err != nil {
+		c.replyOrFail(id, nil, err)
+		return nil
+	}
+	return c.reply(id, map[string]any{"moved": true})
 }
 
 func (c *conn) deskUnsubscribe(id string) error {

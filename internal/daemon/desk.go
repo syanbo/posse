@@ -378,16 +378,30 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 		return p, h, st, e
 	}, proc, req.Display, out)
 	control := desk.LockWriter(helper)
-	// 子进程意外重启后在切换到新管道前立即重放当前最新的排除窗口集合，避免重启空档采到黑屏。
+	var virtualMu sync.Mutex
+	var activeVirtual *desk.VirtualDisplaySpec
+	// 子进程意外重启后在切换到新管道前立即重放排除窗口集合与活跃虚拟屏，避免重启空档采到黑屏或丢失虚拟屏。
 	helper.onRestart = func(w io.Writer) error {
 		cur := mergedExclude()
 		lastSpawnMu.Lock()
 		same := slices.Equal(cur, lastSpawnExclude)
 		lastSpawnMu.Unlock()
-		if same {
-			return nil
+		if !same {
+			if err := desk.WriteControl(w, desk.Control{Kind: desk.CtrlExcludeWindows, Windows: cur}); err != nil {
+				return err
+			}
 		}
-		return desk.WriteControl(w, desk.Control{Kind: desk.CtrlExcludeWindows, Windows: cur})
+		virtualMu.Lock()
+		var vspec *desk.VirtualDisplaySpec
+		if activeVirtual != nil {
+			cp := *activeVirtual
+			vspec = &cp
+		}
+		virtualMu.Unlock()
+		if vspec != nil {
+			return desk.WriteControl(w, desk.Control{Kind: desk.CtrlVirtualDisplay, VirtualDisplay: vspec})
+		}
+		return nil
 	}
 	// 注册控制管道并补齐子进程拉起空档内变化的排除窗口集合，串行按序写入避免倒序。
 	d.desk.excludeWriteMu.Lock()
@@ -588,6 +602,41 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 	if Edition != "headless" {
 		base.Shield = func(shieldCtx context.Context, on bool) (bool, error) {
 			return d.deskSetShield(shieldCtx, runCtx, on)
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		base.VirtualDisplay = func(spec mobile.DeskVirtualDisplaySpec) error {
+			ds := desk.VirtualDisplaySpec{
+				Width:       spec.Width,
+				Height:      spec.Height,
+				HiDPI:       spec.HiDPI,
+				RefreshRate: spec.RefreshRate,
+				Primary:     spec.Primary,
+			}
+			if err := ds.Validate(); err != nil {
+				return mobile.DeskError("bad_params", err.Error())
+			}
+			if err := desk.WriteControl(control, desk.Control{Kind: desk.CtrlVirtualDisplay, VirtualDisplay: &ds}); err != nil {
+				return err
+			}
+			virtualMu.Lock()
+			if ds.Width == 0 && ds.Height == 0 {
+				activeVirtual = nil
+			} else {
+				cp := ds
+				activeVirtual = &cp
+			}
+			virtualMu.Unlock()
+			return nil
+		}
+		base.MoveActiveWindow = func() error {
+			virtualMu.Lock()
+			hasVirtual := activeVirtual != nil
+			virtualMu.Unlock()
+			if !hasVirtual {
+				return mobile.DeskError("unavailable", "no active virtual display")
+			}
+			return desk.WriteControl(control, desk.Control{Kind: desk.CtrlMoveActiveWindow})
 		}
 	}
 	if relay != "" {
