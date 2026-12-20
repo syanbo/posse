@@ -143,6 +143,7 @@ var posseKeys = []keyAction{
 	{id: "closeSplit", group: keyGroupTerminal, groupLabel: locales.Messages.KeysGroupTerminal, label: locales.Messages.KeysCloseSplitLabel, scope: scopeTerminal, def: []keyCombo{k(ui.Cmd|ui.Ctrl, ui.KeyD)}, note: locales.Messages.KeysCloseSplitNote},
 	{id: "switchPane", group: keyGroupTerminal, groupLabel: locales.Messages.KeysGroupTerminal, label: locales.Messages.KeysSwitchPaneLabel, scope: scopeTerminal, def: []keyCombo{k(ui.Cmd, ui.KeyBracketRight), k(ui.Cmd, ui.KeyBracketLeft)}, note: locales.Messages.KeysSwitchPaneNote},
 	{id: "termNewline", group: keyGroupTerminal, groupLabel: locales.Messages.KeysGroupTerminal, label: locales.Messages.KeysTermNewlineLabel, scope: scopeTerminal, def: []keyCombo{k(ui.Shift, ui.KeyEnter)}},
+	{id: "toggleCardView", group: keyGroupTerminal, groupLabel: locales.Messages.KeysGroupTerminal, label: locales.Messages.KeysToggleCardViewLabel, def: []keyCombo{k(ui.Cmd|ui.Shift, ui.KeyJ)}, note: locales.Messages.KeysToggleCardViewNote},
 
 	{id: "sendMessage", group: keyGroupOther, groupLabel: locales.Messages.CommonOther, label: locales.Messages.KeysSendMessageLabel, def: []keyCombo{k(ui.Cmd, ui.KeyEnter)}, fixed: true},
 	{id: "sysQuit", group: keyGroupOther, groupLabel: locales.Messages.CommonOther, label: locales.Messages.KeysSysQuitLabel, scope: scopeSystem, def: []keyCombo{k(ui.Cmd, ui.KeyQ)}, fixed: true},
@@ -268,6 +269,14 @@ func (a *app) keysFor(id string) []keyCombo {
 
 // bindShortcut 为窗口级快捷键 id 绑定 1.0 回调（录新快捷键时自动忽略，改键后自动重绑）。
 func (a *app) bindShortcut(id string, fn func()) {
+	a.bindScopedShortcut(id, func() {
+		fn()
+		a.markDirty()
+	})
+}
+
+// bindScopedShortcut 与 bindShortcut 相同，但由回调自行推进局部信号，避免触发无关全局子树重建。
+func (a *app) bindScopedShortcut(id string, fn func()) {
 	ui.DynamicOn(func() int {
 		a.sigs.track()
 		return a.keysVer
@@ -281,7 +290,6 @@ func (a *app) bindShortcut(id string, fn func()) {
 					return
 				}
 				fn()
-				a.markDirty()
 			})
 		}
 	})

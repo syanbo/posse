@@ -76,6 +76,7 @@ type historyDetail struct {
 	itemsKey string
 	opened   map[int]bool // 展开了的工具组，键是组里第一条的序号
 	openedV  int          // opened 每变一次加一
+	onChange func()       // 折叠态变化后的局部刷新回调；为空时退回 a.markDirty
 }
 
 // transcriptItem 是对话里的一行：一条消息，或折成一行的一串连续工具调用。
@@ -1820,7 +1821,11 @@ func (a *app) historyFoldButton(d *historyDetail, key string, seq int, rotated b
 			d.opened[seq] = true
 		}
 		d.openedV++
-		a.markDirty()
+		if d.onChange != nil {
+			d.onChange()
+		} else {
+			a.markDirty()
+		}
 	})
 	return row
 }

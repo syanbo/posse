@@ -30,6 +30,8 @@ type appSignals struct {
 	panelRev        *ui.Signal[uint64]
 	portsRev        *ui.Signal[uint64]
 	turnTickRev     *ui.Signal[uint64]
+	cardModeRev     *ui.Signal[uint64]
+	cardViewRev     *ui.Signal[uint64]
 	inBuild         int
 	postCtx         atomic.Pointer[ui.Context]
 }
@@ -73,6 +75,8 @@ func (g *appSignals) init() {
 		g.panelRev = ui.NewSignal(uint64(1))
 		g.portsRev = ui.NewSignal(uint64(1))
 		g.turnTickRev = ui.NewSignal(uint64(1))
+		g.cardModeRev = ui.NewSignal(uint64(1))
+		g.cardViewRev = ui.NewSignal(uint64(1))
 	})
 }
 
@@ -91,6 +95,8 @@ func (g *appSignals) deviceSig() *ui.Signal[uint64]       { g.init(); return g.d
 func (g *appSignals) panelSig() *ui.Signal[uint64]        { g.init(); return g.panelRev }
 func (g *appSignals) portsSig() *ui.Signal[uint64]        { g.init(); return g.portsRev }
 func (g *appSignals) turnTickSig() *ui.Signal[uint64]     { g.init(); return g.turnTickRev }
+func (g *appSignals) cardModeSig() *ui.Signal[uint64]     { g.init(); return g.cardModeRev }
+func (g *appSignals) cardViewSig() *ui.Signal[uint64]     { g.init(); return g.cardViewRev }
 
 func (g *appSignals) bumpOne(sig *ui.Signal[uint64]) {
 	if g.inBuild > 0 {
@@ -239,6 +245,16 @@ func (a *app) markDeviceDirty() {
 // markRightPanelDirty 仅刷新终端右侧抽屉面板（技能与工具/图片），不触发主工作区重建。
 func (a *app) markRightPanelDirty() {
 	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.panelSig()) })
+}
+
+// markCardModeDirty 仅刷新活跃终端 A/B 双面切换（PTY ↔ 结构化卡片流）及对应顶栏按钮，不重建外层窗口或侧栏。
+func (a *app) markCardModeDirty() {
+	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.cardModeSig()) })
+}
+
+// markCardViewDirty 仅刷新 B 面结构化卡片流内容与折叠态，不触发外层窗口、侧栏或输入框重建。
+func (a *app) markCardViewDirty() {
+	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.cardViewSig()) })
 }
 
 // invalidateWin 同时推进对应窗口的保留式信号并触发窗口重绘（用于替代 1.0 中仅重绘的 win.Invalidate）。

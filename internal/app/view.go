@@ -933,6 +933,9 @@ func (a *app) bindWindowShortcuts() {
 	a.bindShortcut("switchTheme", guard(func() {
 		a.windowOwner().openThemePicker(themePickerHostMain)
 	}))
+	a.bindScopedShortcut("toggleCardView", guard(func() {
+		a.toggleActiveCardMode()
+	}))
 	a.bindShortcut("newTerminal", guard(func() {
 		if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
 			return

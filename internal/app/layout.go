@@ -1779,7 +1779,16 @@ func (a *app) columnBody(w *workspace, i int) {
 				a.discTerminalBar(curW, *liveTerm)
 			}
 		})
-		a.termPane(i, term)
+		ui.DynamicOn(func() bool {
+			a.sigs.cardModeSig().Get()
+			return a.isCardMode(termID)
+		}, func(cardOn bool) {
+			if cardOn {
+				a.sessionCardPane(wsID, i, termID)
+				return
+			}
+			a.termPane(i, term)
+		})
 	}
 }
 
@@ -1900,6 +1909,7 @@ func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState)
 				a.markDirty()
 			}
 		})
+		a.cardFlipButton(w, i, previewing)
 		if corner {
 			ui.Row().Style(style.NoShrink(true), style.Align(style.Center)).Children(func() { a.tabBarButtons(w) })
 		}

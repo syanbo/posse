@@ -51186,3 +51186,363 @@ func TurnRedoDone(count string) string {
 func (msgs Messages) TurnRedoDone(count string) string {
 	return Catalog.Format(msgs.locale, "turnRedoDone", map[string]any{"count": count})
 }
+
+// KeysToggleCardViewLabel says "Toggle Card View"
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings: label for flipping the active Agent terminal
+// between PTY and structured card stream.
+func KeysToggleCardViewLabel() string {
+	return Catalog.Say("keysToggleCardViewLabel", nil)
+}
+
+// KeysToggleCardViewLabel says "Toggle Card View"
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings: label for flipping the active Agent terminal
+// between PTY and structured card stream.
+func (msgs Messages) KeysToggleCardViewLabel() string {
+	return Catalog.Format(msgs.locale, "keysToggleCardViewLabel", nil)
+}
+
+// KeysToggleCardViewNote says "Switch the active Agent terminal between native PTY and structured card stream without restarting."
+// in the language the app shows.
+//
+// Keyboard Shortcuts settings: hover note explaining the card view flip
+// shortcut.
+func KeysToggleCardViewNote() string {
+	return Catalog.Say("keysToggleCardViewNote", nil)
+}
+
+// KeysToggleCardViewNote says "Switch the active Agent terminal between native PTY and structured card stream without restarting."
+// in the language of msgs.
+//
+// Keyboard Shortcuts settings: hover note explaining the card view flip
+// shortcut.
+func (msgs Messages) KeysToggleCardViewNote() string {
+	return Catalog.Format(msgs.locale, "keysToggleCardViewNote", nil)
+}
+
+// CardFlipToCards says "Switch to Card View"
+// in the language the app shows.
+//
+// Terminal toolbar button tooltip and accessibility label to flip to the
+// structured card view.
+func CardFlipToCards() string {
+	return Catalog.Say("cardFlipToCards", nil)
+}
+
+// CardFlipToCards says "Switch to Card View"
+// in the language of msgs.
+//
+// Terminal toolbar button tooltip and accessibility label to flip to the
+// structured card view.
+func (msgs Messages) CardFlipToCards() string {
+	return Catalog.Format(msgs.locale, "cardFlipToCards", nil)
+}
+
+// CardFlipToTerminal says "Back to Terminal"
+// in the language the app shows.
+//
+// Card view header button and toolbar tooltip to flip back to the native
+// PTY terminal.
+func CardFlipToTerminal() string {
+	return Catalog.Say("cardFlipToTerminal", nil)
+}
+
+// CardFlipToTerminal says "Back to Terminal"
+// in the language of msgs.
+//
+// Card view header button and toolbar tooltip to flip back to the native
+// PTY terminal.
+func (msgs Messages) CardFlipToTerminal() string {
+	return Catalog.Format(msgs.locale, "cardFlipToTerminal", nil)
+}
+
+// CardFlipShellDisabled says "Card view is only available for Agent sessions"
+// in the language the app shows.
+//
+// Disabled toolbar button tooltip shown on plain shell terminals where card
+// view is unavailable.
+func CardFlipShellDisabled() string {
+	return Catalog.Say("cardFlipShellDisabled", nil)
+}
+
+// CardFlipShellDisabled says "Card view is only available for Agent sessions"
+// in the language of msgs.
+//
+// Disabled toolbar button tooltip shown on plain shell terminals where card
+// view is unavailable.
+func (msgs Messages) CardFlipShellDisabled() string {
+	return Catalog.Format(msgs.locale, "cardFlipShellDisabled", nil)
+}
+
+// CardStatusWorking says "Working"
+// in the language the app shows.
+//
+// Card view status label when the active Agent is currently generating or
+// running tools.
+func CardStatusWorking() string {
+	return Catalog.Say("cardStatusWorking", nil)
+}
+
+// CardStatusWorking says "Working"
+// in the language of msgs.
+//
+// Card view status label when the active Agent is currently generating or
+// running tools.
+func (msgs Messages) CardStatusWorking() string {
+	return Catalog.Format(msgs.locale, "cardStatusWorking", nil)
+}
+
+// CardStatusDone says "Done"
+// in the language the app shows.
+//
+// Card view status label when the active Agent has finished the current
+// turn.
+func CardStatusDone() string {
+	return Catalog.Say("cardStatusDone", nil)
+}
+
+// CardStatusDone says "Done"
+// in the language of msgs.
+//
+// Card view status label when the active Agent has finished the current
+// turn.
+func (msgs Messages) CardStatusDone() string {
+	return Catalog.Format(msgs.locale, "cardStatusDone", nil)
+}
+
+// CardStatusWaitingTasks says "Waiting for Tasks"
+// in the language the app shows.
+//
+// Card view status label when the Agent is waiting on dispatched subagent
+// tasks.
+func CardStatusWaitingTasks() string {
+	return Catalog.Say("cardStatusWaitingTasks", nil)
+}
+
+// CardStatusWaitingTasks says "Waiting for Tasks"
+// in the language of msgs.
+//
+// Card view status label when the Agent is waiting on dispatched subagent
+// tasks.
+func (msgs Messages) CardStatusWaitingTasks() string {
+	return Catalog.Format(msgs.locale, "cardStatusWaitingTasks", nil)
+}
+
+// CardStatusBackground says "Background Task"
+// in the language the app shows.
+//
+// Card view status label when the Agent is idle with background tasks still
+// running.
+func CardStatusBackground() string {
+	return Catalog.Say("cardStatusBackground", nil)
+}
+
+// CardStatusBackground says "Background Task"
+// in the language of msgs.
+//
+// Card view status label when the Agent is idle with background tasks still
+// running.
+func (msgs Messages) CardStatusBackground() string {
+	return Catalog.Format(msgs.locale, "cardStatusBackground", nil)
+}
+
+// CardStatusExited says "Exited"
+// in the language the app shows.
+//
+// Card view status label when the underlying Agent terminal process has
+// exited.
+func CardStatusExited() string {
+	return Catalog.Say("cardStatusExited", nil)
+}
+
+// CardStatusExited says "Exited"
+// in the language of msgs.
+//
+// Card view status label when the underlying Agent terminal process has
+// exited.
+func (msgs Messages) CardStatusExited() string {
+	return Catalog.Format(msgs.locale, "cardStatusExited", nil)
+}
+
+// CardWaitingSessionTitle says "Waiting for the first turn"
+// in the language the app shows.
+//
+// Card view empty state title before the Agent produces its first
+// transcript record.
+func CardWaitingSessionTitle() string {
+	return Catalog.Say("cardWaitingSessionTitle", nil)
+}
+
+// CardWaitingSessionTitle says "Waiting for the first turn"
+// in the language of msgs.
+//
+// Card view empty state title before the Agent produces its first
+// transcript record.
+func (msgs Messages) CardWaitingSessionTitle() string {
+	return Catalog.Format(msgs.locale, "cardWaitingSessionTitle", nil)
+}
+
+// CardWaitingSessionBody says "Send a message below or switch back to the terminal. Structured cards will appear automatically once the session starts."
+// in the language the app shows.
+//
+// Card view empty state body explaining that structured cards sync once the
+// first turn starts.
+func CardWaitingSessionBody() string {
+	return Catalog.Say("cardWaitingSessionBody", nil)
+}
+
+// CardWaitingSessionBody says "Send a message below or switch back to the terminal. Structured cards will appear automatically once the session starts."
+// in the language of msgs.
+//
+// Card view empty state body explaining that structured cards sync once the
+// first turn starts.
+func (msgs Messages) CardWaitingSessionBody() string {
+	return Catalog.Format(msgs.locale, "cardWaitingSessionBody", nil)
+}
+
+// CardWaitingNotice says "Waiting for your approval or input in the terminal"
+// in the language the app shows.
+//
+// Card view banner shown when the Agent is blocked waiting for interactive
+// approval or input.
+func CardWaitingNotice() string {
+	return Catalog.Say("cardWaitingNotice", nil)
+}
+
+// CardWaitingNotice says "Waiting for your approval or input in the terminal"
+// in the language of msgs.
+//
+// Card view banner shown when the Agent is blocked waiting for interactive
+// approval or input.
+func (msgs Messages) CardWaitingNotice() string {
+	return Catalog.Format(msgs.locale, "cardWaitingNotice", nil)
+}
+
+// CardHandleInTerminal says "Handle in Terminal"
+// in the language the app shows.
+//
+// Action button in the card view waiting banner to switch back to the PTY
+// terminal.
+func CardHandleInTerminal() string {
+	return Catalog.Say("cardHandleInTerminal", nil)
+}
+
+// CardHandleInTerminal says "Handle in Terminal"
+// in the language of msgs.
+//
+// Action button in the card view waiting banner to switch back to the PTY
+// terminal.
+func (msgs Messages) CardHandleInTerminal() string {
+	return Catalog.Format(msgs.locale, "cardHandleInTerminal", nil)
+}
+
+// CardInputPlaceholder says "Send a follow-up message (Enter to send)…"
+// in the language the app shows.
+//
+// Placeholder text for the quick follow-up input bar at the bottom of the
+// card view.
+func CardInputPlaceholder() string {
+	return Catalog.Say("cardInputPlaceholder", nil)
+}
+
+// CardInputPlaceholder says "Send a follow-up message (Enter to send)…"
+// in the language of msgs.
+//
+// Placeholder text for the quick follow-up input bar at the bottom of the
+// card view.
+func (msgs Messages) CardInputPlaceholder() string {
+	return Catalog.Format(msgs.locale, "cardInputPlaceholder", nil)
+}
+
+// CardInputReadOnly says "Read-only view — take control to send messages"
+// in the language the app shows.
+//
+// Placeholder text for the card view composer when connected in read-only
+// mode.
+func CardInputReadOnly() string {
+	return Catalog.Say("cardInputReadOnly", nil)
+}
+
+// CardInputReadOnly says "Read-only view — take control to send messages"
+// in the language of msgs.
+//
+// Placeholder text for the card view composer when connected in read-only
+// mode.
+func (msgs Messages) CardInputReadOnly() string {
+	return Catalog.Format(msgs.locale, "cardInputReadOnly", nil)
+}
+
+// CardInputExited says "Session has exited"
+// in the language the app shows.
+//
+// Placeholder text for the card view composer when the Agent terminal is no
+// longer running.
+func CardInputExited() string {
+	return Catalog.Say("cardInputExited", nil)
+}
+
+// CardInputExited says "Session has exited"
+// in the language of msgs.
+//
+// Placeholder text for the card view composer when the Agent terminal is no
+// longer running.
+func (msgs Messages) CardInputExited() string {
+	return Catalog.Format(msgs.locale, "cardInputExited", nil)
+}
+
+// CardSend says "Send"
+// in the language the app shows.
+//
+// Submit button label for sending a follow-up message from the card view
+// composer.
+func CardSend() string {
+	return Catalog.Say("cardSend", nil)
+}
+
+// CardSend says "Send"
+// in the language of msgs.
+//
+// Submit button label for sending a follow-up message from the card view
+// composer.
+func (msgs Messages) CardSend() string {
+	return Catalog.Format(msgs.locale, "cardSend", nil)
+}
+
+// CardJumpLatest says "Jump to Latest"
+// in the language the app shows.
+//
+// Floating pill button label in card view to scroll back to the latest
+// message.
+func CardJumpLatest() string {
+	return Catalog.Say("cardJumpLatest", nil)
+}
+
+// CardJumpLatest says "Jump to Latest"
+// in the language of msgs.
+//
+// Floating pill button label in card view to scroll back to the latest
+// message.
+func (msgs Messages) CardJumpLatest() string {
+	return Catalog.Format(msgs.locale, "cardJumpLatest", nil)
+}
+
+// CardRefreshFailed says "Failed to load conversation: {error}"
+// in the language the app shows.
+//
+// Error message shown in card view when loading the session transcript
+// fails.
+func CardRefreshFailed(error string) string {
+	return Catalog.Say("cardRefreshFailed", map[string]any{"error": error})
+}
+
+// CardRefreshFailed says "Failed to load conversation: {error}"
+// in the language of msgs.
+//
+// Error message shown in card view when loading the session transcript
+// fails.
+func (msgs Messages) CardRefreshFailed(error string) string {
+	return Catalog.Format(msgs.locale, "cardRefreshFailed", map[string]any{"error": error})
+}

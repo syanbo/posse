@@ -102,4 +102,5 @@ func (a *app) dropPaneState(id string) {
 	if a.hoverTerm == id {
 		a.hoverImage, a.hoverTerm, a.previews, a.hoverInfo = "", "", nil, nil
 	}
+	a.pauseCardView(id)
 }

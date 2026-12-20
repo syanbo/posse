@@ -88,6 +88,7 @@ func (a *app) closeTargetPreviews() {
 	}
 	a.history.detail.closeImages()
 	a.clearParkedPreview()
+	a.closeAllCardViews()
 	a.resumingParked = nil
 	a.markDirty()
 }

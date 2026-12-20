@@ -242,15 +242,18 @@ type app struct {
 	restarting     map[string]bool       // 正在快速重启（terminal.restart）的终端 ID，防重复触发
 	turnRestoring  map[string]bool       // 正在执行轮次快照撤回/重做（terminal.turnUndo/turnRedo）的终端 ID，防重复触发
 	parkedPreview  parkedPreviewView     // 当前工作区主区域正在只读预览的固定休眠会话
-	sectionsOpen   map[string]*bool      // 项目 ID → 侧栏分组是否展开
-	workersOpen    map[string]*bool      // 派发方终端 ID → 侧栏里它的 worker 是否展开（默认展开，不记进 ui.json）
-	runOrder       []string              // 侧栏「运行中」里会话的顺序（终端 ID），nil 表示下一帧按状态重排
-	pollDown       bool                  // 最近一次轮询连不上常驻进程，侧栏的会话列表是旧的
-	navOrder       []navTarget           // 侧栏看得见、可选中的行，按显示顺序，供方向键移动
-	navCur         int                   // navOrder 里当前选中的行，没有时为 -1
-	lastStatus     map[string]string     // 终端 ID → 上次看到的 agent 状态，用于通知
-	badge          int                   // Dock 角标现在显示的数，只由窗口 owner 持有
-	setBadge       func(int)             // 测试替换系统角标输出，nil 时调用 MyGo
+	cardMode       map[string]bool       // 终端 ID → 是否显示 B 面结构化卡片流
+	cardViews      map[string]*sessionCardView
+	cardOpen       atomic.Int32      // 当前可见的 B 面卡片流挂载计数，供状态轮询通知常驻进程开启历史目录监视
+	sectionsOpen   map[string]*bool  // 项目 ID → 侧栏分组是否展开
+	workersOpen    map[string]*bool  // 派发方终端 ID → 侧栏里它的 worker 是否展开（默认展开，不记进 ui.json）
+	runOrder       []string          // 侧栏「运行中」里会话的顺序（终端 ID），nil 表示下一帧按状态重排
+	pollDown       bool              // 最近一次轮询连不上常驻进程，侧栏的会话列表是旧的
+	navOrder       []navTarget       // 侧栏看得见、可选中的行，按显示顺序，供方向键移动
+	navCur         int               // navOrder 里当前选中的行，没有时为 -1
+	lastStatus     map[string]string // 终端 ID → 上次看到的 agent 状态，用于通知
+	badge          int               // Dock 角标现在显示的数，只由窗口 owner 持有
+	setBadge       func(int)         // 测试替换系统角标输出，nil 时调用 MyGo
 	// 轮询上次交给界面的数据，没变就不更新界面；refreshMu 保护
 	workspaceHeads workspaceHeadCache
 	lastPoll       *pollResult
@@ -794,7 +797,7 @@ func (a *app) statusParams() any {
 	open := a.history.visible
 	a.history.mu.Unlock()
 	if !open {
-		open = a.recentOpen.Load() > 0
+		open = a.recentOpen.Load() > 0 || a.cardOpen.Load() > 0
 	}
 	p := map[string]any{}
 	if open {
@@ -1208,6 +1211,7 @@ func (a *app) apply(ps []project, ws []workspace) {
 		}
 	}
 	a.prunePanes(time.Now())
+	a.pruneCardViews()
 	if len(ps) > 0 && len(a.state.CollapsedSections) > 0 {
 		valid := make(map[string]bool, len(ps))
 		for _, p := range ps {
@@ -2337,6 +2341,7 @@ func (r appRequest) closeTerminal(id string) {
 			if w, _ := a.findTerminal(id); w != nil {
 				a.dropColumnKey(w, id)
 			}
+			a.dropCardView(id)
 		})
 	}
 	r.call("terminal.close", map[string]any{"terminal": id}, nil, 10*time.Second)
@@ -2387,6 +2392,7 @@ func (r appRequest) parkTerminal(id string) {
 			if w, _ := a.findTerminal(id); w != nil {
 				a.dropColumnKey(w, id)
 			}
+			a.dropCardView(id)
 		})
 	}
 	r.refresh()

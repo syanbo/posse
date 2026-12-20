@@ -45,11 +45,13 @@ const hexPath = `M12 2.75 20 7.375v9.25L12 21.25 4 16.625v-9.25z`
 var iconAntigravity = brandIcon(`M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z`)
 
 var (
-	iconPlus        = compactIcon(`<path d="M12 4v16M4 12h16"/>`)
-	iconClose       = compactIcon(`<path d="M17 7 7 17M7 7l10 10"/>`)
-	iconSearch      = compactIcon(`<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>`)
-	iconTerminal    = compactIcon(terminalShape)
-	iconHost        = compactIcon(`<rect x="3.5" y="4.25" width="17" height="11.75" rx="2"/><path d="M8.5 19.75h7M12 16v3.75"/>`)
+	iconPlus     = compactIcon(`<path d="M12 4v16M4 12h16"/>`)
+	iconClose    = compactIcon(`<path d="M17 7 7 17M7 7l10 10"/>`)
+	iconSearch   = compactIcon(`<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>`)
+	iconTerminal = compactIcon(terminalShape)
+	// 卡片流视图：上下叠放的结构化对话卡片，与终端符号区分开
+	iconCardView = compactIcon(`<rect x="4" y="4.5" width="16" height="6.25" rx="1.75"/><rect x="4" y="13.25" width="16" height="6.25" rx="1.75"/><path d="M7.5 7.625h5M7.5 16.375h8"/>`)
+	iconHost     = compactIcon(`<rect x="3.5" y="4.25" width="17" height="11.75" rx="2"/><path d="M8.5 19.75h7M12 16v3.75"/>`)
 	iconFolder      = icon(folderShape)
 	iconBranch      = compactIcon(branchShape)
 	iconHome        = compactIcon(`<g transform="translate(0 0.5)"><path d="M4 10.4a1.5 1.5 0 0 1 .55-1.16l6.5-5.3a1.5 1.5 0 0 1 1.9 0l6.5 5.3a1.5 1.5 0 0 1 .55 1.16V18a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18z"/><path d="M9.75 19.5v-4.75a1 1 0 0 1 1-1h2.5a1 1 0 0 1 1 1v4.75"/></g>`) // 项目下的主工作区，和项目行的文件夹区分开
