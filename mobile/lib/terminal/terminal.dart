@@ -544,6 +544,12 @@ class _TerminalScreenState extends State<TerminalScreen>
         _deferredFresh = false;
         _schedule(fresh: true);
       }
+    } else if (!ended &&
+        _deferredFresh &&
+        !_userScrolling &&
+        !_shouldDeferFresh()) {
+      // 渲染层 correctBy 吸底时不发 scroll 通知，轮询回调时兜底触发补刷。
+      _armDeferredFreshFlush();
     }
     _agentState = agentState;
     final pinned = _draftPinned;
@@ -645,6 +651,11 @@ class _TerminalScreenState extends State<TerminalScreen>
         _heldDesk == desk &&
         (desk || (_cols == _heldCols && _rows == _heldRows))) {
       return;
+    }
+    if (fresh) {
+      // 已经因回前台、resize 等原因触发了全量重订，清掉旧的推迟补刷避免重复拉快照。
+      _deferredFresh = false;
+      _deferredFreshTimer?.cancel();
     }
     final gen = ++_gen;
     _clearPendingPieces();
@@ -1205,7 +1216,12 @@ class _TerminalScreenState extends State<TerminalScreen>
           pos.hasPixels &&
           pos.maxScrollExtent.isFinite) {
         hasScrollback = pos.maxScrollExtent > 1.0;
-        atBottom = (pos.maxScrollExtent - pos.pixels) <= 2.0;
+        // 贴底阈值与渲染层 _stickToBottom（一格行高）对齐，避免停在距底 3px..1 行间漏刷。
+        final cellHeight = mounted
+            ? _cellMetrics(widget.model.settings.terminalFontSize).cellHeight
+            : 0.0;
+        final bottomSlop = math.max(2.0, cellHeight);
+        atBottom = (pos.maxScrollExtent - pos.pixels) <= bottomSlop;
       }
     }
     return shouldDeferFreshSnapshot(
@@ -1551,6 +1567,8 @@ class _TerminalScreenState extends State<TerminalScreen>
                 onDesk: (value) {
                   widget.model.updateSettings((s) => s.deskLayout = value);
                   _clearPendingPieces();
+                  // 切换布局时 Scrollable 物理属性变化可能中断拖动通知，显式复位防卡住。
+                  _userScrolling = false;
                   if (!mounted) return;
                   setState(() {});
                   _schedule();
@@ -1821,7 +1839,9 @@ class _TerminalScreenState extends State<TerminalScreen>
       ),
       pinch: _desk ? _pinch : 1,
       panX: _desk ? _panX : 0,
-      panY: (_desk ? _panY : 0) + _scrollSubOffsetY(cell.cellHeight) * (_desk ? _pinch : 1),
+      panY:
+          (_desk ? _panY : 0) +
+          _scrollSubOffsetY(cell.cellHeight) * (_desk ? _pinch : 1),
       cropX: _cropGrok ? cell.cellWidth * _grokMargin : 0,
       onInsert: _ended ? null : _insertSelectionToDraft,
     );

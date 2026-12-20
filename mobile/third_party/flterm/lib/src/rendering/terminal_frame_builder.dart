@@ -221,6 +221,7 @@ class TerminalFrameBuilder {
   late final _CursorFrameBuilder _cursorBuilder;
   PosseSelectionVisual? _selectionVisual; // Posse: 视觉选区收紧缓存
   int? _extraScreenRow; // Posse: 主屏亚行平移时补画的底部绝对行号
+  var _extraScrollbackRows = -1;
   var _extraRowPopulated = false;
 
   TerminalFrameBuilder(this._atlas, this._sprites, this._state)
@@ -246,6 +247,7 @@ class TerminalFrameBuilder {
     _rowBuilder.edges.resize(rows, extraRow: true);
     _rowBuilder.placeholders.resize(rows); // Posse
     _extraScreenRow = null;
+    _extraScrollbackRows = -1;
     _extraRowPopulated = false;
   }
 
@@ -336,20 +338,32 @@ class TerminalFrameBuilder {
     final rebuildMain =
         (terminalDirty && (dirty != .clean || hasDirtyRows)) ||
         (!terminalDirty && hasDirtyRows);
+    final scrollbackRows = extraScreenRow != null ? terminal.scrollbackRows : -1;
+    // Posse: 仅当补画行号变化、全屏重建、回滚行数变化，或补画行位于活跃区（可能被新输出改写）时
+    // 才重建底部缓冲行；停在历史半行且后台流式输出时不重复遍历历史页。
     final extraChanged =
         extraScreenRow != _extraScreenRow ||
-        (extraScreenRow != null && (terminalDirty || rebuildMain));
+        (extraScreenRow != null &&
+            (dirty == .full ||
+                hasDirtyRows ||
+                scrollbackRows != _extraScrollbackRows ||
+                (terminalDirty && extraScreenRow >= scrollbackRows)));
 
     if (rebuildMain) {
       _build(
         terminal,
         terminalDirty && dirty != .clean ? dirty : .partial,
         extraScreenRow: extraScreenRow,
+        scrollbackRows: scrollbackRows,
         updateExtra: extraChanged,
       );
       if (terminalDirty) _renderState.dirty = .clean;
     } else if (extraChanged) {
-      _syncExtraRowOnly(terminal, extraScreenRow);
+      _syncExtraRowOnly(
+        terminal,
+        extraScreenRow,
+        scrollbackRows: scrollbackRows,
+      );
     }
   }
 
@@ -357,6 +371,7 @@ class TerminalFrameBuilder {
     Terminal terminal,
     DirtyState dirty, {
     required int? extraScreenRow,
+    required int scrollbackRows,
     required bool updateExtra,
   }) {
     _rowBuilder.beginFrame();
@@ -375,7 +390,7 @@ class TerminalFrameBuilder {
     }
 
     if (updateExtra) {
-      _applyExtraRow(terminal, extraScreenRow);
+      _applyExtraRow(terminal, extraScreenRow, scrollbackRows: scrollbackRows);
     }
 
     _dirtyRows._clear();
@@ -383,17 +398,26 @@ class TerminalFrameBuilder {
     _sprites.seal();
   }
 
-  void _syncExtraRowOnly(Terminal terminal, int? extraScreenRow) {
+  void _syncExtraRowOnly(
+    Terminal terminal,
+    int? extraScreenRow, {
+    required int scrollbackRows,
+  }) {
     if (_state.rows <= 0 || _state.cols <= 0) return;
     _rowBuilder.beginFrame();
-    _applyExtraRow(terminal, extraScreenRow);
+    _applyExtraRow(terminal, extraScreenRow, scrollbackRows: scrollbackRows);
     _atlas.ensureImage();
     _sprites.seal();
   }
 
-  void _applyExtraRow(Terminal terminal, int? extraScreenRow) {
+  void _applyExtraRow(
+    Terminal terminal,
+    int? extraScreenRow, {
+    required int scrollbackRows,
+  }) {
     final slot = _state.rows;
     _extraScreenRow = extraScreenRow;
+    _extraScrollbackRows = scrollbackRows;
     if (extraScreenRow == null) {
       if (_extraRowPopulated) {
         _rowBuilder.clearExtraRow(slot);
@@ -401,7 +425,12 @@ class TerminalFrameBuilder {
       }
       return;
     }
-    _rowBuilder.rebuildExtraScreenRow(terminal, slot, extraScreenRow);
+    _rowBuilder.rebuildExtraScreenRow(
+      terminal,
+      slot,
+      extraScreenRow,
+      scrollbackRows: scrollbackRows,
+    );
     _extraRowPopulated = true;
   }
 }
@@ -1467,7 +1496,14 @@ final class _TerminalRowBuilder {
 
   /// Posse: 主屏亚行平移时，用 [GridRef] 补画视口下方露出的一行（绝对行号 [screenRow]），
   /// 直接写入第 [slotRow] 槽与主画面合批提交。
-  void rebuildExtraScreenRow(Terminal terminal, int slotRow, int screenRow) {
+  /// 位于活跃区时走 [PointTag.active] 快查避免遍历回滚页链；同步渲染选区高亮与空闲链接样式
+  /// （注：libghostty 公开的 GridRef 暂不暴露纯底色内容标签，普通 style.background 与反显均正常还原）。
+  void rebuildExtraScreenRow(
+    Terminal terminal,
+    int slotRow,
+    int screenRow, {
+    required int scrollbackRows,
+  }) {
     _sprites.beginRow(slotRow);
     _row.reset(slotRow, _frame);
     edges.clearRow(slotRow);
@@ -1475,14 +1511,24 @@ final class _TerminalRowBuilder {
     final cols = _frame.cols;
     final defaultFg = _state.terminalForegroundArgb;
     final defaultBg = _state.terminalBackgroundArgb;
+    final inActive = scrollbackRows >= 0 && screenRow >= scrollbackRows;
+    final lookupRow = inActive ? screenRow - scrollbackRows : screenRow;
+    final lookupTag = inActive ? PointTag.active : PointTag.screen;
+    final selRange = _extraRowSelectionRange(terminal, screenRow, cols);
+    final idleLink = _state.theme.hyperlink.idle;
+    final hasIdleLinkStyle =
+        idleLink.underline != .none ||
+        idleLink.underlineColor != null ||
+        idleLink.textColor != null;
+
     var col = 0;
     while (col < cols) {
       GridRef ref;
       try {
         ref = GridRef.at(
           terminal,
-          Position(row: screenRow, col: col),
-          pointTag: .screen,
+          Position(row: lookupRow, col: col),
+          pointTag: lookupTag,
         );
       } on InvalidValueException {
         break;
@@ -1496,30 +1542,75 @@ final class _TerminalRowBuilder {
       }
 
       final span = wide == CellWidth.wide && col + 1 < cols ? 2 : 1;
-      final style = ref.style;
-      final (fg, bg) = _resolveStyleColors(
+      var style = ref.style;
+      final (baseFg, baseBg) = _resolveStyleColors(
         _state,
         style,
         defaultForeground: defaultFg,
         defaultBackground: defaultBg,
       );
-      final explicitBg = style.background is! DefaultColor || style.inverse;
+      final baseExplicitBg = style.background is! DefaultColor || style.inverse;
+      final selected =
+          selRange != null && col >= selRange.startCol && col <= selRange.endCol;
+
+      var fg = baseFg;
+      var bg = baseBg;
+      var explicitBg = baseExplicitBg;
       _row
-        ..baseForeground = fg
-        ..baseBackground = bg
-        ..baseBackgroundExplicit = explicitBg
+        ..baseForeground = baseFg
+        ..baseBackground = baseBg
+        ..baseBackgroundExplicit = baseExplicitBg;
+      if (selected) {
+        final selection = _state.theme.selection;
+        fg = _styles._resolveSelectionColor(
+          _row,
+          selection.foreground,
+          _state.terminalBackgroundArgb,
+        );
+        bg = _styles._resolveSelectionColor(
+          _row,
+          selection.background,
+          _state.terminalForegroundArgb,
+        );
+        explicitBg = true;
+      }
+
+      var hasDecoration =
+          style.underline != .none || style.strikethrough || style.overline;
+      if (hasIdleLinkStyle && ref.hyperlinkUri != null) {
+        final textColor = idleLink.textColor;
+        if (textColor != null) fg = textColor.toARGB32();
+        if (idleLink.underline != .none) {
+          style = Style(
+            bold: style.bold,
+            italic: style.italic,
+            faint: style.faint,
+            blink: style.blink,
+            inverse: style.inverse,
+            invisible: style.invisible,
+            overline: style.overline,
+            strikethrough: style.strikethrough,
+            foreground: style.foreground,
+            background: style.background,
+            underline: style.underline == .none ? idleLink.underline : .double,
+            underlineColor: _rgbColor(idleLink.underlineColor),
+          );
+          hasDecoration = true;
+        }
+      }
+
+      _row
         ..foreground = fg
         ..background = bg
         ..backgroundInverse = style.inverse
         ..backgroundExplicit = explicitBg
         ..style = style
         ..hidden = style.invisible || (!_state.blinkVisible && style.blink)
-        ..hasDecoration =
-            style.underline != .none || style.strikethrough || style.overline;
+        ..hasDecoration = hasDecoration;
 
       _syncBackgroundRun(_row);
-      if (explicitBg) {
-        final baseArgb = _frame.resolveBgArgb(bg, inverse: style.inverse);
+      if (baseExplicitBg) {
+        final baseArgb = _frame.resolveBgArgb(baseBg, inverse: style.inverse);
         if (_row.col == 0) edges.setLeft(slotRow, baseArgb);
         if (_row.col + span >= cols) edges.setRight(slotRow, baseArgb);
       }
@@ -1530,7 +1621,7 @@ final class _TerminalRowBuilder {
           final runes = content.runes;
           final firstCp = runes.first;
           // 跳过 Kitty Unicode Placeholder（U+10EEEE），避免补画行出现占位符乱码。
-          if (firstCp != 0x10EEEE) {
+          if (firstCp != kittyPlaceholderCodepoint) {
             final x = _row.spriteX;
             _foreground.emitText(
               content,
@@ -1553,6 +1644,34 @@ final class _TerminalRowBuilder {
 
     _finishBackgroundRun(_row);
     _sprites.endRow();
+  }
+
+  /// Posse: 计算绝对行 [screenRow] 在当前终端选区内的列范围（无选区或不在范围内返回 null）。
+  ({int startCol, int endCol})? _extraRowSelectionRange(
+    Terminal terminal,
+    int screenRow,
+    int cols,
+  ) {
+    final selection = terminal.selection;
+    if (selection == null || cols <= 0) return null;
+    final a = selection.start.positionIn(.screen);
+    final b = selection.end.positionIn(.screen);
+    if (a == null || b == null) return null;
+    final aFirst = a.row < b.row || (a.row == b.row && a.col <= b.col);
+    final start = aFirst ? a : b;
+    final end = aFirst ? b : a;
+    if (screenRow < start.row || screenRow > end.row) return null;
+    if (selection.rectangle) {
+      final lo = math.min(start.col, end.col).clamp(0, cols - 1);
+      final hi = math.max(start.col, end.col).clamp(0, cols - 1);
+      return (startCol: lo, endCol: hi);
+    }
+    final startCol = screenRow == start.row ? start.col.clamp(0, cols - 1) : 0;
+    final endCol = screenRow == end.row
+        ? end.col.clamp(0, cols - 1)
+        : cols - 1;
+    if (startCol > endCol) return null;
+    return (startCol: startCol, endCol: endCol);
   }
 }
 

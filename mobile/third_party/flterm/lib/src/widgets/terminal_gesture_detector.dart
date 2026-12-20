@@ -461,17 +461,17 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
         event.buttons & kSecondaryButton != 0 ||
         HardwareKeyboard.instance.isShiftPressed;
     if (!_isMouseTracked(shift)) return;
-    _sendMouseEvent(.press, event.localPosition);
+    _sendMouseEvent(.press, _gridPosition(event.localPosition));
   }
 
   void _handleTrackedMove(PointerMoveEvent event) {
     if (!_isMouseTracked(HardwareKeyboard.instance.isShiftPressed)) return;
-    _sendMouseEvent(.motion, event.localPosition);
+    _sendMouseEvent(.motion, _gridPosition(event.localPosition));
   }
 
   void _handleTrackedUp(PointerUpEvent event) {
     if (!_isMouseTracked(HardwareKeyboard.instance.isShiftPressed)) return;
-    _sendMouseEvent(.release, event.localPosition);
+    _sendMouseEvent(.release, _gridPosition(event.localPosition));
   }
 
   bool _isBlockModifierPressed() {
