@@ -278,6 +278,8 @@ void main() {
       bindShieldTap: true,
     );
     expect(find.byKey(const Key('desk-status-shield')), findsOneWidget);
+    expect(find.byReicon(Reicons.shieldOff), findsOneWidget);
+    expect(find.byReicon(Reicons.shieldCheck), findsNothing);
     expect(find.text(zh.deskShieldBadge), findsNothing);
     await tester.tap(find.byKey(const Key('desk-status-shield')));
     await tester.pump();
@@ -311,6 +313,8 @@ void main() {
     expect(find.text(zh.deskPathRelay), findsNothing);
     expect(find.text('30fps'), findsOneWidget);
     expect(find.byKey(const Key('desk-status-shield')), findsOneWidget);
+    expect(find.byReicon(Reicons.shieldCheck), findsOneWidget);
+    expect(find.byReicon(Reicons.shieldOff), findsNothing);
     expect(find.text(zh.deskShieldBadge), findsOneWidget);
     await tester.tap(find.byKey(const Key('desk-status-shield')));
     await tester.pump();
@@ -1647,6 +1651,52 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await _flushStreamCleanup(tester);
+    },
+  );
+
+  testWidgets(
+    'DeskFloatingLayer relayouts defaultPosition when layoutKey changes',
+    (tester) async {
+      final anchor = ValueNotifier<Offset?>(null);
+      addTearDown(anchor.dispose);
+      Future<void> pumpWithPad(double padLeft) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 200,
+              child: DeskFloatingLayer(
+                layoutKey: padLeft,
+                items: [
+                  DeskFloatingItem(
+                    id: 'back',
+                    anchor: anchor,
+                    onDragEnd: () {},
+                    defaultPosition: (_, _) => Offset(padLeft + 8, 8),
+                    child: const SizedBox(
+                      key: Key('floating-test-item'),
+                      width: 40,
+                      height: 40,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await pumpWithPad(0);
+      expect(
+        tester.getTopLeft(find.byKey(const Key('floating-test-item'))).dx,
+        8,
+      );
+      // 模拟横屏 180° 翻转：容器尺寸不变，仅安全区左内边距变化
+      await pumpWithPad(44);
+      expect(
+        tester.getTopLeft(find.byKey(const Key('floating-test-item'))).dx,
+        52,
+      );
     },
   );
 }

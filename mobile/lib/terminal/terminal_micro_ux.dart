@@ -298,6 +298,29 @@ const radialCancelRadius = 34.0;
 /// 7 键弧环扇形展开半径（与 168° 弧角配合，保证 7 颗键帽互不重叠）。
 const radialRingRadius = 138.0;
 
+/// 小幽灵手柄默认抬离底栏的垂直高度：越过 CLI 底部输入区与光标行尾微按钮，
+/// 并与 7 键弧环展开时的底部安全圆心高度自然对齐，减少避让与跳位。
+const ghostHandleDefaultAboveDock = 148.0;
+
+/// 计算小幽灵手柄距 body 底部的偏移量：
+/// - 竖屏常规高度下停在底栏上方 [ghostHandleDefaultAboveDock]，避开底部输入区、状态栏与行尾微按钮；
+/// - 弹键盘或横屏导致 [visibleHeight] 变矮时按比例收敛并保留顶部余量，防止顶出可视区。
+double resolveGhostBottomOffset({
+  required double dockTop,
+  required double visibleHeight,
+  double handleSize = 40.0,
+}) {
+  // 极矮视口（visibleHeight < handleSize + 16）收敛下限至可见区剩余高度，保证手柄不顶出 body 顶部。
+  final floorAbove = math.min(16.0, math.max(0.0, visibleHeight - handleSize));
+  final maxAbove = math.max(floorAbove, visibleHeight - handleSize - 24.0);
+  final proportional = math.max(
+    floorAbove,
+    (visibleHeight - handleSize) * 0.42,
+  );
+  final above = math.min(ghostHandleDefaultAboveDock, proportional);
+  return dockTop + above.clamp(floorAbove, maxAbove);
+}
+
 /// 计算第 [index] 颗键相对圆心的偏移坐标（索引 0 在上方、索引 count-1 在下方，向屏幕内侧展开）。
 Offset radialKeyOffset({
   required int index,

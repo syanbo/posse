@@ -3,7 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/chat/context_meter.dart';
 import 'package:posse_mobile/chat/send.dart';
+import 'package:posse_mobile/l10n/l10n.dart';
 import 'package:posse_mobile/terminal/frames.dart';
+import 'package:posse_mobile/usage/usage.dart';
 import 'package:posse_mobile/workspace/models.dart';
 
 SessionTab _tab(String agent, String state) => SessionTab(
@@ -147,5 +149,59 @@ void main() {
       '/compact'.codeUnits,
       [0x0d],
     ]);
+  });
+
+  test('resolveContextQuotaDisplay 共享模型池提至标题行，避免同池双窗重名', () {
+    final l = lookupAppLocalizations(const Locale('zh'));
+
+    // Antigravity：两个窗口均为 Gemini Models（5h + 每周）
+    final agy = resolveContextQuotaDisplay(l, const [
+      UsageWindow(name: 'Gemini Models', minutes: 300, percent: 6),
+      UsageWindow(name: 'Gemini Models', minutes: 10080, percent: 8),
+    ]);
+    expect(agy.poolTitle, 'Gemini Models');
+    expect(agy.rows.map((r) => r.label).toList(), [
+      l.usageWindowFiveHours,
+      l.usageWindowWeek,
+    ]);
+
+    // Claude / Codex：无名总额度窗口直接按周期展示
+    final claude = resolveContextQuotaDisplay(l, const [
+      UsageWindow(minutes: 300, percent: 12),
+      UsageWindow(minutes: 10080, percent: 34),
+    ]);
+    expect(claude.poolTitle, isEmpty);
+    expect(claude.rows.map((r) => r.label).toList(), [
+      l.usageWindowFiveHours,
+      l.usageWindowWeek,
+    ]);
+
+    // Grok：Auto / API 分池经 windowName 映射为本地化池名
+    final grok = resolveContextQuotaDisplay(l, const [
+      UsageWindow(name: 'Auto', percent: 100),
+      UsageWindow(name: 'API', percent: 20),
+    ]);
+    expect(grok.poolTitle, isEmpty);
+    expect(grok.rows.map((r) => r.label).toList(), [
+      l.usageGrokModels,
+      l.usageOtherModels,
+    ]);
+
+    // 英文 locale 与单窗场景（不提 poolTitle，走 windowName 带池名 + 周期）
+    final en = lookupAppLocalizations(const Locale('en'));
+    final agyEn = resolveContextQuotaDisplay(en, const [
+      UsageWindow(name: 'Gemini Models', minutes: 300, percent: 6),
+      UsageWindow(name: 'Gemini Models', minutes: 10080, percent: 8),
+    ]);
+    expect(agyEn.poolTitle, 'Gemini Models');
+    expect(agyEn.rows.map((r) => r.label).toList(), [
+      en.usageWindowFiveHours,
+      en.usageWindowWeek,
+    ]);
+    final single = resolveContextQuotaDisplay(en, const [
+      UsageWindow(name: 'Gemini Models', minutes: 300, percent: 6),
+    ]);
+    expect(single.poolTitle, isEmpty);
+    expect(single.rows.single.label, 'Gemini Models 5 Hours');
   });
 }

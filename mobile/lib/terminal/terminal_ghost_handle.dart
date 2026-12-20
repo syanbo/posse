@@ -356,7 +356,7 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxRailHeight = math.max(
-          80.0,
+          0.0,
           constraints.maxHeight -
               widget.bottomOffset -
               TerminalGhostHandle.handleSize -

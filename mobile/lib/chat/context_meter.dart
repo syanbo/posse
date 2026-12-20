@@ -363,6 +363,7 @@ class _ContextMeterSheetState extends State<_ContextMeterSheet> {
   @override
   void initState() {
     super.initState();
+    unawaited(loadUsageMode());
     unawaited(_loadUsage());
   }
 
@@ -392,16 +393,25 @@ class _ContextMeterSheetState extends State<_ContextMeterSheet> {
 
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: usageRemaining,
+      builder: (context, remaining, _) => _buildSheet(context, remaining),
+    );
+  }
+
+  Widget _buildSheet(BuildContext context, bool remaining) {
     final c = PosseColors.of(context);
     final l = context.l10n;
     final percent = widget.percent;
     final tokens = widget.tokens;
     final now = DateTime.now();
+    final h24 = use24Hour(context);
     final windows = <UsageWindow>[
       if (_usage case final u? when !u.stale(now))
         for (final w in u.headWindows)
           if (!u.windowUnknown(w, now)) w,
     ];
+    final quotaDisplay = resolveContextQuotaDisplay(l, windows);
 
     return SafeArea(
       top: false,
@@ -495,7 +505,7 @@ class _ContextMeterSheetState extends State<_ContextMeterSheet> {
               ),
               const SizedBox(height: 12),
             ],
-            if (windows.isNotEmpty) ...[
+            if (quotaDisplay.rows.isNotEmpty) ...[
               Container(
                 key: const Key('context-meter-sheet-quota'),
                 padding: const EdgeInsets.all(12),
@@ -506,23 +516,44 @@ class _ContextMeterSheetState extends State<_ContextMeterSheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      l.chatContextSheetQuota,
-                      style: TextStyle(
-                        fontSize: Fs.small,
-                        fontWeight: Fw.medium,
-                        color: c.muted,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            l.chatContextSheetQuota,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: Fs.small,
+                              fontWeight: Fw.medium,
+                              color: c.muted,
+                            ),
+                          ),
+                        ),
+                        if (quotaDisplay.poolTitle.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              quotaDisplay.poolTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: Fs.small,
+                                fontWeight: Fw.medium,
+                                color: c.muted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                    for (final w in windows) ...[
+                    for (final row in quotaDisplay.rows) ...[
                       const SizedBox(height: 8),
                       Row(
                         children: [
                           Expanded(
                             child: Text(
-                              w.name.isNotEmpty
-                                  ? w.name
-                                  : windowLabel(l, w.minutes),
+                              row.label,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -531,33 +562,65 @@ class _ContextMeterSheetState extends State<_ContextMeterSheet> {
                               ),
                             ),
                           ),
+                          if (resetText(
+                                l,
+                                row.window.resetsAt,
+                                now,
+                                h24: h24,
+                              )
+                              case final reset when reset.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                reset,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.end,
+                                style: TextStyle(
+                                  fontSize: Fs.small,
+                                  color: c.muted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(Rd.pill),
+                              child: LinearProgressIndicator(
+                                value: (shownPercent(row.window, remaining) /
+                                        100)
+                                    .clamp(0.0, 1.0),
+                                minHeight: 4,
+                                color: _levelColor(
+                                  c,
+                                  row.window.percent,
+                                  normal: c.accent,
+                                ),
+                                backgroundColor: c.fill,
+                              ),
+                            ),
+                          ),
                           const SizedBox(width: 8),
                           Text(
-                            '${w.percent.round()}%',
+                            l.usageShownPercent(
+                              remaining ? l.usageRemaining : l.usageUsed,
+                              '${shownPercent(row.window, remaining).round()}%',
+                            ),
                             style: mono(
                               Fs.small,
                               color: _levelColor(
                                 c,
-                                w.percent,
-                                normal: c.muted,
+                                row.window.percent,
+                                normal: c.text,
                               ),
                             ).copyWith(fontWeight: Fw.medium),
                           ),
                         ],
-                      ),
-                      const SizedBox(height: 4),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(Rd.pill),
-                        child: LinearProgressIndicator(
-                          value: (w.percent / 100).clamp(0.0, 1.0),
-                          minHeight: 4,
-                          color: _levelColor(
-                            c,
-                            w.percent,
-                            normal: c.accent,
-                          ),
-                          backgroundColor: c.fill,
-                        ),
                       ),
                     ],
                   ],
@@ -602,4 +665,52 @@ class _ContextMeterSheetState extends State<_ContextMeterSheet> {
       ),
     );
   }
+}
+
+class ContextQuotaRow {
+  const ContextQuotaRow({required this.label, required this.window});
+
+  final String label;
+  final UsageWindow window;
+}
+
+class ContextQuotaDisplay {
+  const ContextQuotaDisplay({required this.poolTitle, required this.rows});
+
+  final String poolTitle;
+  final List<ContextQuotaRow> rows;
+}
+
+/// 将同 agent 的套餐额度窗口整理为紧凑展示模型：
+/// - 多个窗口共享同一命名模型池（如 Antigravity 的 `Gemini Models` 5 小时 + 每周）时，
+///   将池名提升至区块标题行右侧，各行直接显示时间窗口，避免两条重复显示相同池名；
+/// - 其余情况统一委托 [windowName] 生成本地化标签（含 Grok 分池与 Claude/Codex 周期）。
+ContextQuotaDisplay resolveContextQuotaDisplay(
+  AppLocalizations l,
+  List<UsageWindow> windows,
+) {
+  if (windows.isEmpty) {
+    return const ContextQuotaDisplay(poolTitle: '', rows: []);
+  }
+  final firstName = windows.first.name;
+  final sharedPool =
+      windows.length > 1 &&
+      firstName.isNotEmpty &&
+      windows.every((w) => w.name == firstName && w.minutes > 0);
+  if (sharedPool) {
+    return ContextQuotaDisplay(
+      poolTitle: firstName,
+      rows: [
+        for (final w in windows)
+          ContextQuotaRow(label: windowLabel(l, w.minutes), window: w),
+      ],
+    );
+  }
+  return ContextQuotaDisplay(
+    poolTitle: '',
+    rows: [
+      for (final w in windows)
+        ContextQuotaRow(label: windowName(l, w), window: w),
+    ],
+  );
 }

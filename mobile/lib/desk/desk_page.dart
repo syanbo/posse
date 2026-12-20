@@ -152,6 +152,7 @@ class _DeskPageState extends State<DeskPage>
   final _packets = <Uint8List>[];
   var _sendTail = Future<void>.value();
   final _inputLine = ValueNotifier<(int, int)>((0, 0));
+  final _logTick = ValueNotifier<int>(0);
   List<int> _dragExtraMods = const [];
   late final DeskMoveFlusher _moveFlusher;
   late final Ticker _ticker;
@@ -356,6 +357,7 @@ class _DeskPageState extends State<DeskPage>
     if (_watchClosed case final closed?) unawaited(_closeWatch(closed));
     _closeTsBridge();
     _inputLine.dispose();
+    _logTick.dispose();
     _shieldState.dispose();
     _keyboard.removeListener(_keyboardChanged);
     _input.removeListener(_onTyped);
@@ -710,7 +712,8 @@ class _DeskPageState extends State<DeskPage>
 
   void _noteInput() {
     _syncInputLine();
-    if (_debugOpen && mounted) setState(() {});
+    // 仅局部刷新调试面板的事件列表，避免打开连接状态后每次滑动/触控触发整页 setState 掉帧。
+    if (_debugOpen) _logTick.value++;
   }
 
   void _kickSend() {
@@ -968,7 +971,7 @@ class _DeskPageState extends State<DeskPage>
     });
     if (_debugOpen) {
       _releaseHardwareKeys();
-      _keyboard.unfocus();
+      if (_keyboard.hasFocus) _keyboard.unfocus();
     } else {
       _focusStageIfIdle();
     }
@@ -2153,7 +2156,7 @@ class _DeskPageState extends State<DeskPage>
     if (hid == null) return;
     const mods = {DeskMod.control};
     _sendChordKey(hid, mods);
-    setState(() => _log.add(DeskKeyEvent(deskChord(mods, key))));
+    _log.add(DeskKeyEvent(deskChord(mods, key)));
     _noteInput();
   }
 
@@ -2164,7 +2167,7 @@ class _DeskPageState extends State<DeskPage>
       final hid = deskKeyHid[combo.key];
       if (hid == null) return;
       _sendChordKey(hid, combo.mods);
-      setState(() => _log.add(DeskKeyEvent(deskChord(combo.mods, combo.key))));
+      _log.add(DeskKeyEvent(deskChord(combo.mods, combo.key)));
       _noteInput();
       return;
     }
@@ -2629,12 +2632,14 @@ class _DeskPageState extends State<DeskPage>
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      AnimatedBuilder(
-                        animation: _frame,
-                        builder: (context, _) => _pictureLayer(
-                          colors,
-                          constraints.biggest,
-                          showLaptopCursor: showLaptopCursor,
+                      RepaintBoundary(
+                        child: AnimatedBuilder(
+                          animation: _frame,
+                          builder: (context, _) => _pictureLayer(
+                            colors,
+                            constraints.biggest,
+                            showLaptopCursor: showLaptopCursor,
+                          ),
                         ),
                       ),
                       Listener(
@@ -2729,14 +2734,16 @@ class _DeskPageState extends State<DeskPage>
                         if (locked) _lockPill(colors),
                         if (locked && _debugOpen) const SizedBox(height: 8),
                         if (_debugOpen)
-                          ListenableBuilder(
-                            listenable: widget.model,
-                            builder: (context, _) =>
-                                ValueListenableBuilder<DeskStats>(
-                                  valueListenable: _statsTick,
-                                  builder: (context, stats, _) =>
-                                      _debugPanel(colors, stats),
-                                ),
+                          RepaintBoundary(
+                            child: ListenableBuilder(
+                              listenable: widget.model,
+                              builder: (context, _) =>
+                                  ValueListenableBuilder<DeskStats>(
+                                    valueListenable: _statsTick,
+                                    builder: (context, stats, _) =>
+                                        _debugPanel(colors, stats),
+                                  ),
+                            ),
                           ),
                       ],
                     ),
@@ -2780,6 +2787,7 @@ class _DeskPageState extends State<DeskPage>
                 key: ValueKey(landscape),
                 bottomInset: covered > 0 ? covered + 8 : 0,
                 avoidBounds: stageAvoidBounds,
+                layoutKey: (pad, top, controlsTop),
                 items: [
                   DeskFloatingItem(
                     id: 'back',
@@ -3500,10 +3508,11 @@ class _DeskPageState extends State<DeskPage>
                   ),
                 ),
                 if (_shieldSupported || _shieldState.value)
-                  Text(
-                    _shieldState.value
-                        ? l.deskDebugShieldOn
-                        : l.deskDebugShieldOff,
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _shieldState,
+                    builder: (context, shielded, _) => Text(
+                      shielded ? l.deskDebugShieldOn : l.deskDebugShieldOff,
+                    ),
                   ),
                 ValueListenableBuilder<(int, int)>(
                   valueListenable: _inputLine,
@@ -3519,12 +3528,21 @@ class _DeskPageState extends State<DeskPage>
                     view.panY.toStringAsFixed(2),
                   ),
                 ),
-                for (final event in _log.events)
-                  Text(
-                    deskEventLine(l, event),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                ValueListenableBuilder<int>(
+                  valueListenable: _logTick,
+                  builder: (context, _, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final event in _log.events)
+                        Text(
+                          deskEventLine(l, event),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    ],
                   ),
+                ),
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(

@@ -248,11 +248,16 @@ class DeskFloatingLayer extends StatefulWidget {
     required this.items,
     this.bottomInset = 0,
     this.avoidBounds = const [],
+    this.layoutKey,
   });
 
   final List<DeskFloatingItem> items;
   final double bottomInset;
   final List<Rect> avoidBounds;
+
+  /// `defaultPosition` 依赖的外部布局签名（如安全区 `viewPadding` 与顶栏偏移），
+  /// 供 `_FloatingLayout.shouldRelayout` 在横屏 180° 翻转等安全区变更时准确触发重排。
+  final Object? layoutKey;
 
   @override
   State<DeskFloatingLayer> createState() => _DeskFloatingLayerState();
@@ -298,66 +303,70 @@ class _DeskFloatingLayerState extends State<DeskFloatingLayer> {
           widget.items,
           widget.bottomInset,
           widget.avoidBounds,
+          widget.layoutKey,
         ),
         children: [
           for (final item in widget.items)
             LayoutId(
               id: item.id,
-              child: GestureDetector(
-                key: _keyOf(item.id),
-                behavior: HitTestBehavior.opaque,
-                onPanStart: (_) {
-                  final layer =
-                      _layerKey.currentContext!.findRenderObject()!
-                          as RenderBox;
-                  final box =
-                      _keyOf(item.id).currentContext!.findRenderObject()!
-                          as RenderBox;
-                  _dragAt[item.id] = box.localToGlobal(
-                    Offset.zero,
-                    ancestor: layer,
-                  );
-                  _dragEnd[item.id] = item.onDragEnd;
-                },
-                onPanUpdate: (details) {
-                  final layer =
-                      _layerKey.currentContext!.findRenderObject()!
-                          as RenderBox;
-                  final box =
-                      _keyOf(item.id).currentContext!.findRenderObject()!
-                          as RenderBox;
-                  final from = _dragAt[item.id]!;
-                  final layout = _BarLayout(
-                    item.anchor.value,
-                    item.defaultPosition,
-                    widget.bottomInset,
-                    item.toggleAlignment,
-                    widget.avoidBounds,
-                  );
-                  final rawAt = layout.clampToBounds(
-                    layer.size,
-                    box.size,
-                    from + details.delta,
-                  );
-                  final at = layout.constrainPosition(
-                    layer.size,
-                    box.size,
-                    rawAt,
-                  );
-                  _dragAt[item.id] = rawAt;
-                  item.anchor.value = layout.anchorAfterDrag(
-                    layer.size,
-                    box.size,
-                    from,
-                    at,
-                  );
-                },
-                onPanEnd: (_) => _finishDrag(item.id),
-                onPanCancel: () => _finishDrag(item.id),
-                child: TooltipTheme(
-                  data: TooltipTheme.of(context)
-                      .copyWith(triggerMode: TooltipTriggerMode.manual),
-                  child: item.child,
+              child: RepaintBoundary(
+                child: GestureDetector(
+                  key: _keyOf(item.id),
+                  behavior: HitTestBehavior.opaque,
+                  onPanStart: (_) {
+                    final layer =
+                        _layerKey.currentContext!.findRenderObject()!
+                            as RenderBox;
+                    final box =
+                        _keyOf(item.id).currentContext!.findRenderObject()!
+                            as RenderBox;
+                    _dragAt[item.id] = box.localToGlobal(
+                      Offset.zero,
+                      ancestor: layer,
+                    );
+                    _dragEnd[item.id] = item.onDragEnd;
+                  },
+                  onPanUpdate: (details) {
+                    final layer =
+                        _layerKey.currentContext!.findRenderObject()!
+                            as RenderBox;
+                    final box =
+                        _keyOf(item.id).currentContext!.findRenderObject()!
+                            as RenderBox;
+                    final from = _dragAt[item.id]!;
+                    final layout = _BarLayout(
+                      item.anchor.value,
+                      item.defaultPosition,
+                      widget.bottomInset,
+                      item.toggleAlignment,
+                      widget.avoidBounds,
+                    );
+                    final rawAt = layout.clampToBounds(
+                      layer.size,
+                      box.size,
+                      from + details.delta,
+                    );
+                    final at = layout.constrainPosition(
+                      layer.size,
+                      box.size,
+                      rawAt,
+                    );
+                    _dragAt[item.id] = rawAt;
+                    item.anchor.value = layout.anchorAfterDrag(
+                      layer.size,
+                      box.size,
+                      from,
+                      at,
+                    );
+                  },
+                  onPanEnd: (_) => _finishDrag(item.id),
+                  onPanCancel: () => _finishDrag(item.id),
+                  child: TooltipTheme(
+                    data: TooltipTheme.of(context).copyWith(
+                      triggerMode: TooltipTriggerMode.manual,
+                    ),
+                    child: item.child,
+                  ),
                 ),
               ),
             ),
@@ -368,11 +377,23 @@ class _DeskFloatingLayerState extends State<DeskFloatingLayer> {
 }
 
 class _FloatingLayout extends MultiChildLayoutDelegate {
-  _FloatingLayout(this.items, this.bottomInset, [this.avoidBounds = const []]);
+  _FloatingLayout(
+    this.items,
+    this.bottomInset, [
+    List<Rect> avoidBounds = const [],
+    this.layoutKey,
+  ]) : avoidBounds = List.of(avoidBounds),
+       _ids = [for (final item in items) item.id],
+       _anchors = [for (final item in items) item.anchor.value],
+       _toggleAlignments = [for (final item in items) item.toggleAlignment];
 
   final List<DeskFloatingItem> items;
   final double bottomInset;
   final List<Rect> avoidBounds;
+  final Object? layoutKey;
+  final List<Object> _ids;
+  final List<Offset?> _anchors;
+  final List<Alignment?> _toggleAlignments;
 
   @override
   void performLayout(Size size) {
@@ -403,7 +424,13 @@ class _FloatingLayout extends MultiChildLayoutDelegate {
   }
 
   @override
-  bool shouldRelayout(_FloatingLayout oldDelegate) => true;
+  bool shouldRelayout(_FloatingLayout oldDelegate) =>
+      bottomInset != oldDelegate.bottomInset ||
+      layoutKey != oldDelegate.layoutKey ||
+      !listEquals(avoidBounds, oldDelegate.avoidBounds) ||
+      !listEquals(_ids, oldDelegate._ids) ||
+      !listEquals(_anchors, oldDelegate._anchors) ||
+      !listEquals(_toggleAlignments, oldDelegate._toggleAlignments);
 }
 
 Offset _resolveNonOverlapping({
@@ -641,37 +668,19 @@ class _DeskStatusPillState extends State<DeskStatusPill> {
         tabular: true,
       );
     } else {
-      final activeRow = showingRoute
-          ? KeyedSubtree(
-              key: const ValueKey('route'),
-              child: _buildLatencyRow(icon, color, shortRoute),
-            )
-          : KeyedSubtree(
-              key: const ValueKey('ms'),
-              child: _buildLatencyRow(
-                icon,
-                color,
-                '${latency.inMilliseconds}ms',
-                tabular: true,
-              ),
-            );
+      // 不包 KeyedSubtree，点击切换时原地复用 Row 与 SvgPicture，仅更新文本避免多余重建。
       leadingSlot = GestureDetector(
         key: const Key('desk-status-route'),
         behavior: HitTestBehavior.opaque,
         onTap: _toggleRoute,
         child: Padding(
-          // 扩充垂直可点区域；按当前分支动态收缩宽度，避免 Tailscale 隐藏态在胶囊中间留下空白死区
+          // 扩充垂直可点区域；直接切换避免在 FittedBox + CustomMultiChildLayout 里逐帧触发布局重排造成卡顿
           padding: const EdgeInsets.symmetric(vertical: 8),
-          child: AnimatedSize(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOut,
-            alignment: AlignmentDirectional.centerStart,
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 140),
-              switchInCurve: Curves.easeOut,
-              switchOutCurve: Curves.easeOut,
-              child: activeRow,
-            ),
+          child: _buildLatencyRow(
+            icon,
+            color,
+            showingRoute ? shortRoute : '${latency.inMilliseconds}ms',
+            tabular: !showingRoute,
           ),
         ),
       );
@@ -745,31 +754,28 @@ class _DeskStatusPillState extends State<DeskStatusPill> {
                               child: AnimatedOpacity(
                                 opacity: widget.shieldBusy ? 0.45 : 1,
                                 duration: const Duration(milliseconds: 140),
-                                child: AnimatedSize(
-                                  duration: const Duration(milliseconds: 140),
-                                  curve: Curves.easeOut,
-                                  alignment: AlignmentDirectional.centerStart,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      ReiconView(
-                                        Reicons.eyeOff,
-                                        size: Ic.inline,
-                                        color: widget.shielded
-                                            ? c.accent
-                                            : c.faint,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ReiconView(
+                                      widget.shielded
+                                          ? Reicons.shieldCheck
+                                          : Reicons.shieldOff,
+                                      size: Ic.inline,
+                                      color: widget.shielded
+                                          ? c.accent
+                                          : c.faint,
+                                    ),
+                                    if (widget.shielded) ...[
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        l.deskShieldBadge,
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: statusLineStyle(c.accent),
                                       ),
-                                      if (widget.shielded) ...[
-                                        const SizedBox(width: 4),
-                                        Text(
-                                          l.deskShieldBadge,
-                                          maxLines: 1,
-                                          softWrap: false,
-                                          style: statusLineStyle(c.accent),
-                                        ),
-                                      ],
                                     ],
-                                  ),
+                                  ],
                                 ),
                               ),
                             ),

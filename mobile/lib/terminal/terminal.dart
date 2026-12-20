@@ -1897,7 +1897,11 @@ class _TerminalScreenState extends State<TerminalScreen>
           final visibleHeight = math.max(0.0, height - covered);
           final gestureRight = MediaQuery.systemGestureInsetsOf(context).right;
           final ghostRight = side.right + math.max(16.0, gestureRight + 4.0);
-          final ghostBottom = barBottom + activeDockHeight + 16.0;
+          final ghostBottom = resolveGhostBottomOffset(
+            dockTop: barBottom + activeDockHeight,
+            visibleHeight: visibleHeight,
+            handleSize: TerminalGhostHandle.handleSize,
+          );
           final ghostTopInBody =
               body.maxHeight - ghostBottom - TerminalGhostHandle.handleSize;
           final agentState = _agentState ?? agentStateOf(_liveTab.state);

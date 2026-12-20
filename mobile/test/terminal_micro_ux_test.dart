@@ -416,5 +416,27 @@ void main() {
       await tester.pump();
       expect(sent.length, 1);
     });
+
+    test('resolveGhostBottomOffset 常规视口抬离底栏避开输入区，矮视口按比例收敛', () {
+      // 常规竖屏（无键盘，可见区 600pt）：抬高 148pt 越过底部 CLI 输入框与行尾按钮
+      expect(
+        resolveGhostBottomOffset(dockTop: 130, visibleHeight: 600),
+        130 + ghostHandleDefaultAboveDock,
+      );
+      // 弹键盘/小屏（可见区 280pt）：按比例收敛并保持距离顶部至少 24pt
+      final keyboardOffset = resolveGhostBottomOffset(
+        dockTop: 320,
+        visibleHeight: 280,
+      );
+      final above = keyboardOffset - 320;
+      expect(above, greaterThan(60));
+      expect(above, lessThan(ghostHandleDefaultAboveDock));
+      expect(280 - above - 40, greaterThanOrEqualTo(24));
+
+      // 极矮横屏视口：visibleHeight < 56pt 时收敛下限不顶出 body 顶部
+      expect(resolveGhostBottomOffset(dockTop: 200, visibleHeight: 60), 216);
+      expect(resolveGhostBottomOffset(dockTop: 200, visibleHeight: 48), 208);
+      expect(resolveGhostBottomOffset(dockTop: 200, visibleHeight: 0), 200);
+    });
   });
 }
