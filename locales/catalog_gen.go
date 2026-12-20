@@ -51226,8 +51226,8 @@ func (msgs Messages) KeysToggleCardViewNote() string {
 // CardFlipToCards says "Switch to Card View"
 // in the language the app shows.
 //
-// Terminal toolbar button tooltip and accessibility label to flip to the
-// structured card view.
+// Session capsule button label to flip an active Agent terminal to the
+// structured card reading view.
 func CardFlipToCards() string {
 	return Catalog.Say("cardFlipToCards", nil)
 }
@@ -51235,8 +51235,8 @@ func CardFlipToCards() string {
 // CardFlipToCards says "Switch to Card View"
 // in the language of msgs.
 //
-// Terminal toolbar button tooltip and accessibility label to flip to the
-// structured card view.
+// Session capsule button label to flip an active Agent terminal to the
+// structured card reading view.
 func (msgs Messages) CardFlipToCards() string {
 	return Catalog.Format(msgs.locale, "cardFlipToCards", nil)
 }
@@ -51244,7 +51244,7 @@ func (msgs Messages) CardFlipToCards() string {
 // CardFlipToTerminal says "Back to Terminal"
 // in the language the app shows.
 //
-// Card view header button and toolbar tooltip to flip back to the native
+// Session capsule and empty-state button label to flip back to the native
 // PTY terminal.
 func CardFlipToTerminal() string {
 	return Catalog.Say("cardFlipToTerminal", nil)
@@ -51253,28 +51253,46 @@ func CardFlipToTerminal() string {
 // CardFlipToTerminal says "Back to Terminal"
 // in the language of msgs.
 //
-// Card view header button and toolbar tooltip to flip back to the native
+// Session capsule and empty-state button label to flip back to the native
 // PTY terminal.
 func (msgs Messages) CardFlipToTerminal() string {
 	return Catalog.Format(msgs.locale, "cardFlipToTerminal", nil)
 }
 
-// CardFlipShellDisabled says "Card view is only available for Agent sessions"
+// CardExpandTools says "Expand Tools"
 // in the language the app shows.
 //
-// Disabled toolbar button tooltip shown on plain shell terminals where card
-// view is unavailable.
-func CardFlipShellDisabled() string {
-	return Catalog.Say("cardFlipShellDisabled", nil)
+// Compact toggle button in the floating card status capsule to expand all
+// tool calls.
+func CardExpandTools() string {
+	return Catalog.Say("cardExpandTools", nil)
 }
 
-// CardFlipShellDisabled says "Card view is only available for Agent sessions"
+// CardExpandTools says "Expand Tools"
 // in the language of msgs.
 //
-// Disabled toolbar button tooltip shown on plain shell terminals where card
-// view is unavailable.
-func (msgs Messages) CardFlipShellDisabled() string {
-	return Catalog.Format(msgs.locale, "cardFlipShellDisabled", nil)
+// Compact toggle button in the floating card status capsule to expand all
+// tool calls.
+func (msgs Messages) CardExpandTools() string {
+	return Catalog.Format(msgs.locale, "cardExpandTools", nil)
+}
+
+// CardCollapseTools says "Hide Tools"
+// in the language the app shows.
+//
+// Compact toggle button in the floating card status capsule to collapse all
+// tool calls.
+func CardCollapseTools() string {
+	return Catalog.Say("cardCollapseTools", nil)
+}
+
+// CardCollapseTools says "Hide Tools"
+// in the language of msgs.
+//
+// Compact toggle button in the floating card status capsule to collapse all
+// tool calls.
+func (msgs Messages) CardCollapseTools() string {
+	return Catalog.Format(msgs.locale, "cardCollapseTools", nil)
 }
 
 // CardStatusWorking says "Working"
@@ -51385,7 +51403,7 @@ func (msgs Messages) CardWaitingSessionTitle() string {
 	return Catalog.Format(msgs.locale, "cardWaitingSessionTitle", nil)
 }
 
-// CardWaitingSessionBody says "Send a message below or switch back to the terminal. Structured cards will appear automatically once the session starts."
+// CardWaitingSessionBody says "Send the first prompt in the terminal and the structured card view will sync here automatically."
 // in the language the app shows.
 //
 // Card view empty state body explaining that structured cards sync once the
@@ -51394,7 +51412,7 @@ func CardWaitingSessionBody() string {
 	return Catalog.Say("cardWaitingSessionBody", nil)
 }
 
-// CardWaitingSessionBody says "Send a message below or switch back to the terminal. Structured cards will appear automatically once the session starts."
+// CardWaitingSessionBody says "Send the first prompt in the terminal and the structured card view will sync here automatically."
 // in the language of msgs.
 //
 // Card view empty state body explaining that structured cards sync once the
@@ -51406,8 +51424,8 @@ func (msgs Messages) CardWaitingSessionBody() string {
 // CardWaitingNotice says "Waiting for your approval or input in the terminal"
 // in the language the app shows.
 //
-// Card view banner shown when the Agent is blocked waiting for interactive
-// approval or input.
+// Card view floating banner shown when the Agent is blocked waiting for
+// interactive approval or input.
 func CardWaitingNotice() string {
 	return Catalog.Say("cardWaitingNotice", nil)
 }
@@ -51415,8 +51433,8 @@ func CardWaitingNotice() string {
 // CardWaitingNotice says "Waiting for your approval or input in the terminal"
 // in the language of msgs.
 //
-// Card view banner shown when the Agent is blocked waiting for interactive
-// approval or input.
+// Card view floating banner shown when the Agent is blocked waiting for
+// interactive approval or input.
 func (msgs Messages) CardWaitingNotice() string {
 	return Catalog.Format(msgs.locale, "cardWaitingNotice", nil)
 }
@@ -51424,8 +51442,8 @@ func (msgs Messages) CardWaitingNotice() string {
 // CardHandleInTerminal says "Handle in Terminal"
 // in the language the app shows.
 //
-// Action button in the card view waiting banner to switch back to the PTY
-// terminal.
+// Action button in the card view floating waiting banner to switch back to
+// the PTY terminal.
 func CardHandleInTerminal() string {
 	return Catalog.Say("cardHandleInTerminal", nil)
 }
@@ -51433,82 +51451,10 @@ func CardHandleInTerminal() string {
 // CardHandleInTerminal says "Handle in Terminal"
 // in the language of msgs.
 //
-// Action button in the card view waiting banner to switch back to the PTY
-// terminal.
+// Action button in the card view floating waiting banner to switch back to
+// the PTY terminal.
 func (msgs Messages) CardHandleInTerminal() string {
 	return Catalog.Format(msgs.locale, "cardHandleInTerminal", nil)
-}
-
-// CardInputPlaceholder says "Send a follow-up message (Enter to send)…"
-// in the language the app shows.
-//
-// Placeholder text for the quick follow-up input bar at the bottom of the
-// card view.
-func CardInputPlaceholder() string {
-	return Catalog.Say("cardInputPlaceholder", nil)
-}
-
-// CardInputPlaceholder says "Send a follow-up message (Enter to send)…"
-// in the language of msgs.
-//
-// Placeholder text for the quick follow-up input bar at the bottom of the
-// card view.
-func (msgs Messages) CardInputPlaceholder() string {
-	return Catalog.Format(msgs.locale, "cardInputPlaceholder", nil)
-}
-
-// CardInputReadOnly says "Read-only view — take control to send messages"
-// in the language the app shows.
-//
-// Placeholder text for the card view composer when connected in read-only
-// mode.
-func CardInputReadOnly() string {
-	return Catalog.Say("cardInputReadOnly", nil)
-}
-
-// CardInputReadOnly says "Read-only view — take control to send messages"
-// in the language of msgs.
-//
-// Placeholder text for the card view composer when connected in read-only
-// mode.
-func (msgs Messages) CardInputReadOnly() string {
-	return Catalog.Format(msgs.locale, "cardInputReadOnly", nil)
-}
-
-// CardInputExited says "Session has exited"
-// in the language the app shows.
-//
-// Placeholder text for the card view composer when the Agent terminal is no
-// longer running.
-func CardInputExited() string {
-	return Catalog.Say("cardInputExited", nil)
-}
-
-// CardInputExited says "Session has exited"
-// in the language of msgs.
-//
-// Placeholder text for the card view composer when the Agent terminal is no
-// longer running.
-func (msgs Messages) CardInputExited() string {
-	return Catalog.Format(msgs.locale, "cardInputExited", nil)
-}
-
-// CardSend says "Send"
-// in the language the app shows.
-//
-// Submit button label for sending a follow-up message from the card view
-// composer.
-func CardSend() string {
-	return Catalog.Say("cardSend", nil)
-}
-
-// CardSend says "Send"
-// in the language of msgs.
-//
-// Submit button label for sending a follow-up message from the card view
-// composer.
-func (msgs Messages) CardSend() string {
-	return Catalog.Format(msgs.locale, "cardSend", nil)
 }
 
 // CardJumpLatest says "Jump to Latest"

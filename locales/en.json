@@ -15402,15 +15402,19 @@
   },
   "cardFlipToCards": "Switch to Card View",
   "@cardFlipToCards": {
-    "description": "Terminal toolbar button tooltip and accessibility label to flip to the structured card view."
+    "description": "Session capsule button label to flip an active Agent terminal to the structured card reading view."
   },
   "cardFlipToTerminal": "Back to Terminal",
   "@cardFlipToTerminal": {
-    "description": "Card view header button and toolbar tooltip to flip back to the native PTY terminal."
+    "description": "Session capsule and empty-state button label to flip back to the native PTY terminal."
   },
-  "cardFlipShellDisabled": "Card view is only available for Agent sessions",
-  "@cardFlipShellDisabled": {
-    "description": "Disabled toolbar button tooltip shown on plain shell terminals where card view is unavailable."
+  "cardExpandTools": "Expand Tools",
+  "@cardExpandTools": {
+    "description": "Compact toggle button in the floating card status capsule to expand all tool calls."
+  },
+  "cardCollapseTools": "Hide Tools",
+  "@cardCollapseTools": {
+    "description": "Compact toggle button in the floating card status capsule to collapse all tool calls."
   },
   "cardStatusWorking": "Working",
   "@cardStatusWorking": {
@@ -15436,33 +15440,17 @@
   "@cardWaitingSessionTitle": {
     "description": "Card view empty state title before the Agent produces its first transcript record."
   },
-  "cardWaitingSessionBody": "Send a message below or switch back to the terminal. Structured cards will appear automatically once the session starts.",
+  "cardWaitingSessionBody": "Send the first prompt in the terminal and the structured card view will sync here automatically.",
   "@cardWaitingSessionBody": {
     "description": "Card view empty state body explaining that structured cards sync once the first turn starts."
   },
   "cardWaitingNotice": "Waiting for your approval or input in the terminal",
   "@cardWaitingNotice": {
-    "description": "Card view banner shown when the Agent is blocked waiting for interactive approval or input."
+    "description": "Card view floating banner shown when the Agent is blocked waiting for interactive approval or input."
   },
   "cardHandleInTerminal": "Handle in Terminal",
   "@cardHandleInTerminal": {
-    "description": "Action button in the card view waiting banner to switch back to the PTY terminal."
-  },
-  "cardInputPlaceholder": "Send a follow-up message (Enter to send)…",
-  "@cardInputPlaceholder": {
-    "description": "Placeholder text for the quick follow-up input bar at the bottom of the card view."
-  },
-  "cardInputReadOnly": "Read-only view — take control to send messages",
-  "@cardInputReadOnly": {
-    "description": "Placeholder text for the card view composer when connected in read-only mode."
-  },
-  "cardInputExited": "Session has exited",
-  "@cardInputExited": {
-    "description": "Placeholder text for the card view composer when the Agent terminal is no longer running."
-  },
-  "cardSend": "Send",
-  "@cardSend": {
-    "description": "Submit button label for sending a follow-up message from the card view composer."
+    "description": "Action button in the card view floating waiting banner to switch back to the PTY terminal."
   },
   "cardJumpLatest": "Jump to Latest",
   "@cardJumpLatest": {

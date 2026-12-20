@@ -1778,7 +1778,7 @@ func (a *app) renderTranscript(pane ui.Element, d *historyDetail, tools bool, sc
 				return
 			}
 			a.messageViewOf(d, s, it.msg, ns, it.msg.Seq == hitSeq, imageReq)
-		}).Style(style.Grow(1), style.Padding(cardPad-8, 0, 32, 0), style.Gap(6)) // 第一条消息自身的上内边距为 8，两者合计 cardPad。
+		}).Style(style.Grow(1), style.Padding(12, 0, 32, 0), style.Gap(8))
 		if scroll != nil {
 			transcript.TrackScroll(scroll)
 		}
@@ -1797,18 +1797,42 @@ func (a *app) renderTranscript(pane ui.Element, d *historyDetail, tools bool, sc
 	})
 }
 
-// 消息框自身有 12 的内边距，两者相加让文字和会话信息对齐。
-const transcriptInset = cardPad - 12
+// transcriptWidth 是对话的居中阅读版心宽度：默认字号下 760pt，随 Markdown 字号等比缩放。
+func (a *app) transcriptWidth() float32 { return 760 * a.mdSize() / defaultEditorFontSize }
 
-// transcriptWidth 是对话的版心宽度：默认字号下一行四十几个汉字，随 Markdown 字号等比放宽。
-func (a *app) transcriptWidth() float32 { return 680 * a.mdSize() / defaultEditorFontSize }
+// transcriptColumn 把历史详情、休眠预览与活跃终端 B 面统一约束在同一居中阅读版心里，宽屏居中、分屏自适应铺满。
+func (a *app) transcriptColumn(fn func()) {
+	ui.Box().Style(
+		style.Width(style.Fill),
+		style.Align(style.Center),
+		style.Padding(0, 24),
+	).Children(func() {
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.MaxWidth(a.transcriptWidth()),
+			style.MinWidth(0),
+		).Children(fn)
+	})
+}
 
-func (a *app) historyFoldButton(d *historyDetail, key string, seq int, rotated bool, label string) ui.Element {
-	row := ui.Row().Key(key).Style(style.Height(sz(26)), style.Padding(0, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton)
-	selectedBg(row, false)
+func (a *app) historyFoldButton(d *historyDetail, key string, seq int, rotated bool, lead *ui.SVG, label string) ui.Element {
+	_, p := curPalette()
+	row := ui.Row().Key(key).Style(
+		style.Height(sz(26)),
+		style.Padding(0, 8),
+		style.Gap(6),
+		style.Radius(rRow),
+		style.Align(style.Center),
+		style.Background(style.Transparent),
+		style.Hover(style.Background(p.wash)),
+		hoverColorTransition,
+	).Role(ui.RoleButton).Label(label)
 	row.Children(func() {
-		a.chevronIcon("hist-fold:"+key, rotated, fsSmall, style.Palette.TextMuted)
-		mutedText(label)
+		if lead != nil {
+			styledIcon(lead, fsSmall, p.faint)
+		}
+		mutedText(label, style.FontWeight(style.Weight(fwMedium)))
+		a.chevronIcon("hist-fold:"+key, rotated, fsSmall, p.faint)
 	})
 	row.OnClick(func() {
 		if d.opened == nil {
@@ -1831,17 +1855,21 @@ func (a *app) historyFoldButton(d *historyDetail, key string, seq int, rotated b
 
 // thinkRun 是折起来的一段思考：点一下展开或收起。不跟着「显示工具调用」开关。
 func (a *app) thinkRun(d *historyDetail, run []history.Message, expanded bool) {
-	a.historyFoldButton(d, "think", run[0].Seq, d.opened[run[0].Seq] || expanded, L().HistoryRoleReasoning()).
-		Style(style.Margin(0, transcriptInset), style.AlignSelf(style.Start))
+	a.transcriptColumn(func() {
+		a.historyFoldButton(d, "think", run[0].Seq, d.opened[run[0].Seq] || expanded, iconSparkles, L().HistoryRoleReasoning()).
+			Style(style.AlignSelf(style.Start))
+	})
 }
 
 // toolRun 是折起来的一串工具调用：点一下展开或收起。打开子会话的按钮在这一行旁边，不放进可点的折叠条里。
 func (a *app) toolRun(d *historyDetail, run []history.Message, expanded bool) {
-	ui.Row().Key("tools-line").Style(style.Margin(0, transcriptInset), style.Gap(6), style.Align(style.Center), style.AlignSelf(style.Start)).Children(func() {
-		a.historyFoldButton(d, "tools", run[0].Seq, d.opened[run[0].Seq], L().HistoryToolCalls(len(run)))
-		if !expanded {
-			a.subagentButtons(d.Session, run)
-		}
+	a.transcriptColumn(func() {
+		ui.Row().Key("tools-line").Style(style.Gap(6), style.Align(style.Center), style.AlignSelf(style.Start)).Children(func() {
+			a.historyFoldButton(d, "tools", run[0].Seq, d.opened[run[0].Seq], iconTerminal, L().HistoryToolCalls(len(run)))
+			if !expanded {
+				a.subagentButtons(d.Session, run)
+			}
+		})
 	})
 }
 
@@ -1867,41 +1895,103 @@ func (a *app) subagentButtons(parent history.Session, msgs []history.Message) {
 
 func (a *app) messageViewOf(d *historyDetail, s history.Session, m history.Message, ns []string, hit bool, imageReq uint64) {
 	t, p := curPalette()
-	who := roleName(L(), m.Role, s.Agent)
-	whoColor := style.Palette.TextMuted
-	if m.Role == "user" {
-		whoColor = style.Palette.Accent
-	}
-	// agent 的回复不装框，直接铺开；命中搜索的那条铺一层琥珀淡底
-	box := ui.Column().Style(style.Margin(0, transcriptInset), style.Padding(8, 12), style.Gap(6), style.Radius(rCard))
-	switch {
-	case hit:
-		box.Style(style.Background(soft(t, p.honey)))
-	case m.Role == "user":
-		// 自己说的话靠右、强调色淡底，一眼和 agent 的回复分开
-		box.Style(style.Background(p.tint), style.AlignSelf(style.End), style.MaxWidth(a.transcriptWidth()*0.8))
-	}
-	box.Children(func() {
-		ui.Row().Style(style.Gap(8)).Children(func() {
-			smallText(who, whoColor, style.FontWeight(style.Weight(fwMedium)))
-			if !m.At.IsZero() {
-				mutedText(L().AppDateTime(m.At.Local()), style.FontFeatures("tnum"))
-			}
-		})
-		text := strings.TrimSpace(m.Text)
+	text := strings.TrimSpace(m.Text)
+	a.transcriptColumn(func() {
 		switch m.Role {
-		case "reasoning":
-			highlighted(text, ns).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.5)).Selectable()
-		case "tool":
-			highlighted(text, ns).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(8), style.LineHeight(1.5)).Selectable()
-			a.subagentButtons(s, []history.Message{m})
-		case "assistant":
-			// agent 的回复按 Markdown 显示；用户自己打的字原样显示
-			ui.Column().Selectable().Children(func() {
-				mdView{words: ns, size: a.mdSize(), imgs: a.historyImagesFor(d, s, imageReq)}.page(markdownOf(d, m))
+		case "user":
+			// 自己说的话在居中版心内靠右、采用与机器人会话一致的中性柔底气泡；命中搜索时铺琥珀淡底。
+			bg := p.band
+			if t.Dark {
+				bg = p.raised
+			}
+			if hit {
+				bg = soft(t, p.honey)
+			}
+			box := ui.Column().Style(
+				style.AlignSelf(style.End),
+				style.MaxWidth(a.transcriptWidth()*0.8),
+				style.Padding(12, 16),
+				style.Radius(rCard),
+				style.Background(bg),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+			)
+			if !m.At.IsZero() {
+				box.Tooltip(L().AppDateTime(m.At.Local()))
+			}
+			box.Children(func() {
+				highlighted(text, ns).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
 			})
+
+		case "reasoning":
+			// 思考过程展开时用左侧细引导线静音呈现，弱于正文、不喧宾夺主。
+			row := ui.Row().Style(style.Padding(6, 12), style.Gap(12), style.Radius(rControl), style.Align(style.Stretch))
+			if hit {
+				row.Style(style.Background(soft(t, p.honey)))
+			}
+			row.Children(func() {
+				accentBar(2, p.line)
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					highlighted(text, ns).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.LineHeight(1.55)).Selectable()
+				})
+			})
+
+		case "tool":
+			// 工具调用展开时收进紧凑的深色终端子卡，限制最大行数避免日志墙撑爆阅读流。
+			bg := p.code
+			if hit {
+				bg = soft(t, p.honey)
+			}
+			card := ui.Column().Style(
+				style.Padding(8, 12),
+				style.Gap(6),
+				style.Radius(rControl),
+				style.Background(bg),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+			)
+			card.Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					styledIcon(iconTerminal, fsSmall, p.faint)
+					smallText(L().HistoryRoleTool(), style.Palette.TextMuted, style.FontWeight(style.Weight(fwMedium)))
+					ui.Spacer()
+					if !m.At.IsZero() {
+						smallText(L().AppDateTime(m.At.Local()), p.faint, style.FontFeatures("tnum"))
+					}
+				})
+				highlighted(text, ns).Style(style.FontSize(fsSmall), style.Font(monoFont), style.TextColor(style.Palette.TextMuted), style.MaxLines(6), style.LineHeight(1.45)).Selectable()
+				a.subagentButtons(s, []history.Message{m})
+			})
+
+		case "assistant":
+			// Agent 回复在居中版心里清爽铺开，文末附一行极淡的品牌身份注脚。
+			box := ui.Column().Style(style.Padding(8, 4), style.Gap(8), style.Radius(rCard))
+			if hit {
+				box.Style(style.Padding(12, 16), style.Background(soft(t, p.honey)))
+			}
+			box.Children(func() {
+				ui.Column().Selectable().Children(func() {
+					mdView{words: ns, size: a.mdSize(), imgs: a.historyImagesFor(d, s, imageReq)}.page(markdownOf(d, m))
+				})
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					if s.Agent != "" {
+						agentTile(s.Agent, smallIcon())
+					}
+					smallText(roleName(L(), m.Role, s.Agent), p.faint, style.FontWeight(style.Weight(fwMedium)))
+					if !m.At.IsZero() {
+						smallText(L().AppDateTime(m.At.Local()), p.faint, style.FontFeatures("tnum"))
+					}
+				})
+			})
+
 		default:
-			highlighted(text, ns).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
+			box := ui.Column().Style(style.Padding(8, 12), style.Gap(6), style.Radius(rCard))
+			if hit {
+				box.Style(style.Background(soft(t, p.honey)))
+			}
+			box.Children(func() {
+				highlighted(text, ns).Style(style.FontSize(a.mdSize()), style.LineHeight(1.55)).Selectable()
+			})
 		}
 	})
 }

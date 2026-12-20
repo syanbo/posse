@@ -1913,7 +1913,6 @@ func (a *app) columnStripWithHold(w *workspace, i int, stripHold *dragHoldState)
 				a.markDirty()
 			}
 		})
-		a.cardFlipButton(w, i, previewing)
 		if corner {
 			ui.Row().Style(style.NoShrink(true), style.Align(style.Center)).Children(func() { a.tabBarButtons(w) })
 		}

@@ -3607,6 +3607,35 @@ func (a *app) sessionButtons(cur *terminalInfo, rightmost bool) {
 	col.OnHover(func(in bool) { hovered.Set(in) })
 	col.Children(func() {
 		// 这一列的按钮不带悬停提示：它们贴着终端内容，提示会盖住旁边的字
+		// 第一颗为活跃 Agent 会话的 A 面（PTY）↔ B 面（结构化阅读）原位双面翻转入口。
+		if canFlipCardMode(cur) {
+			termID := cur.ID
+			ui.DynamicOn(func() bool {
+				a.sigs.cardModeSig().Get()
+				return a.isCardMode(termID)
+			}, func(inCard bool) {
+				ico := iconCardView
+				label := a.withKey(L().CardFlipToCards(), "toggleCardView")
+				if inCard {
+					ico = iconTerminal
+					label = a.withKey(L().CardFlipToTerminal(), "toggleCardView")
+				}
+				b := quietIconButton(ico, label, buttonBox(), iconSize)
+				b.Key("card-flip:" + termID)
+				if inCard {
+					_, p := curPalette()
+					b.Style(style.Background(p.tint), style.TextColor(style.Palette.Accent))
+				}
+				b.OnClick(func() {
+					if col := a.colOf(termID); col >= 0 && len(a.cols) >= 2 && col != a.pane {
+						if curW := a.workspace(a.selected); curW != nil {
+							a.focusColumn(curW, col, false)
+						}
+					}
+					a.toggleCardMode(termID)
+				})
+			})
+		}
 		// worker 按来源返回：agent 派发的回到派发方会话，群聊成员回到群聊，定时任务回到对应定时任务
 		if task != nil {
 			if w, coord := a.coordinatorTerminal(task); coord != nil {
@@ -3931,6 +3960,7 @@ func (a *app) termPane(i int, cur *terminalInfo) {
 			menuState := a.captureTermMenuState(v, v.id)
 			contextMenuAt(&a.termCtx, func(m *popMenu) { a.termMenuWithState(L(), m, v, menuState) })
 		})
+		a.startingHint(v, cur)
 		a.reactive(func() {
 			_, liveCur := a.findTerminal(v.id)
 			if liveCur == nil {
@@ -3943,7 +3973,6 @@ func (a *app) termPane(i int, cur *terminalInfo) {
 		ui.DynamicOn(a.sigs.hoverPreviewSig().Get, func(uint64) {
 			a.hoverPreviewView(area, v.id)
 		})
-		a.startingHint(v, cur)
 		a.termFindBar(v, cur)
 	})
 	ui.Watch(a.sigs.track, func(_, _ uint64) {

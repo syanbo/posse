@@ -7,15 +7,12 @@ import (
 	"errors"
 	"hash/fnv"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
-	"posse/internal/client"
 	"posse/internal/errtext"
 	"posse/internal/history"
 	"posse/internal/rpc"
@@ -24,24 +21,16 @@ import (
 var (
 	// cardPollInterval 是 B 面可见且会话活跃时的后台节流刷新周期，测试可按需调短。
 	cardPollInterval = 1500 * time.Millisecond
-	// cardSubmitEnterDelay 匹配 daemon.terminalSend：文本粘贴与回车提交分批发送，防止 TUI 把回车吞进粘贴块。
-	cardSubmitEnterDelay = 120 * time.Millisecond
-	// cardRecentSendWindow 是用户在 B 面刚发消息后的积极轮询窗口，即使状态尚未切到 working 也及时拉取首条回显。
-	cardRecentSendWindow = 15 * time.Second
-	// cardHandshakePollInterval 是 B 面接入真实 client.Conn 握手解除只读时的探测周期。
-	cardHandshakePollInterval = 50 * time.Millisecond
 )
 
-// cardPendingEnter 跟踪 B 面发送追问后尚未发出的延迟回车：
-// 若用户在 120ms 内仅切走标签/工作区，待回车落盘后再关闭旧 termView；若终端关闭或休眠则直接取消。
-type cardPendingEnter struct {
-	term     *terminal.Terminal
-	conn     *client.Conn
-	stop     func()
-	detached bool
-}
+const (
+	// cardStreamTopPad 为顶部居中浮动状态胶囊让出呼吸空间，避免首条消息被遮挡。
+	cardStreamTopPad = 56
+	// cardStreamBottomPad 为纯阅读流底部保留舒适留白，并在等待浮卡出现时避让不压文字。
+	cardStreamBottomPad = 56
+)
 
-// sessionCardView 持有单个活跃 Agent 终端的 B 面结构化卡片流运行时状态与缓存。
+// sessionCardView 持有单个活跃 Agent 终端的 B 面纯阅读结构化卡片流运行时状态与缓存。
 type sessionCardView struct {
 	termID   string
 	req      uint64
@@ -59,17 +48,12 @@ type sessionCardView struct {
 	lastStatus      string
 	lastFetch       time.Time
 	lastFingerprint uint64
-	recentSendAt    time.Time
-	kickedConn      *client.Conn // 已主动触发过 Resize(0,0) 握手的连接，避免重复派发
 
 	detail   *historyDetail
 	tools    bool
 	toolsSig *ui.Signal[bool]
 	scroll   *ui.ScrollState
 	listEl   *ui.ListElement[cardTranscriptRow, cardTranscriptKey]
-
-	draft    string
-	draftSig *ui.Signal[string]
 }
 
 type cardTranscriptKey struct {
@@ -108,12 +92,12 @@ const (
 	cardBodyList
 )
 
-// canFlipCardMode 报告终端是否支持 A 面（PTY）↔ B 面（结构化卡片流）双面翻转。
+// canFlipCardMode 报告终端是否支持 A 面（PTY）↔ B 面（结构化阅读视图）双面翻转。
 func canFlipCardMode(t *terminalInfo) bool {
 	return t != nil && t.Agent != "" && !t.Parked && !t.Lost
 }
 
-// isCardMode 报告指定终端当前是否处于 B 面结构化卡片流。
+// isCardMode 报告指定终端当前是否处于 B 面结构化阅读视图。
 func (a *app) isCardMode(termID string) bool {
 	if a == nil || termID == "" || !a.cardMode[termID] {
 		return false
@@ -122,7 +106,7 @@ func (a *app) isCardMode(termID string) bool {
 	return canFlipCardMode(t)
 }
 
-// focusedCardMode 报告工作区 w 当前焦点分栏格是否正停留在 B 面结构化卡片流（供 ⌘+/⌘-/⌘0 缩放路由使用）。
+// focusedCardMode 报告工作区 w 当前焦点分栏格是否正停留在 B 面结构化阅读视图（供 ⌘+/⌘-/⌘0 缩放路由使用）。
 func (a *app) focusedCardMode(w *workspace) bool {
 	if w == nil || a.parkedPreviewFocused(w) {
 		return false
@@ -140,16 +124,12 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 		cv = &sessionCardView{
 			termID:   termID,
 			scroll:   ui.NewScrollState(),
-			draftSig: ui.NewSignal(""),
 			toolsSig: ui.NewSignal(false),
 		}
 		a.cardViews[termID] = cv
 	}
 	if cv.scroll == nil {
 		cv.scroll = ui.NewScrollState()
-	}
-	if cv.draftSig == nil {
-		cv.draftSig = ui.NewSignal(cv.draft)
 	}
 	if cv.toolsSig == nil {
 		cv.toolsSig = ui.NewSignal(cv.tools)
@@ -195,12 +175,12 @@ func (a *app) toggleActiveCardMode() {
 	a.toggleCardMode(term.ID)
 }
 
-// toggleCardMode 在指定 Agent 终端的 A 面（PTY）与 B 面（结构化卡片流）之间切换。
+// toggleCardMode 在指定 Agent 终端的 A 面（PTY）与 B 面（结构化阅读视图）之间切换。
 func (a *app) toggleCardMode(termID string) {
 	a.setCardMode(termID, !a.isCardMode(termID))
 }
 
-// setCardMode 显式设置终端的 B 面卡片流开关；不销毁或重启底层 PTY 进程与 termView。
+// setCardMode 显式设置终端的 B 面阅读视图开关；不销毁或重启底层 PTY 进程与 termView。
 func (a *app) setCardMode(termID string, on bool) {
 	if termID == "" {
 		return
@@ -254,7 +234,6 @@ func (a *app) releaseCardViewData(termID string) {
 	cv.listEl = nil
 	cv.lastFingerprint = 0
 	cv.historyGen = 0
-	cv.kickedConn = nil
 }
 
 // pauseCardView 在切走标签/分栏时暂停后台轮询并释放图片缓存，同时保留 cardMode 记忆状态。
@@ -262,10 +241,9 @@ func (a *app) pauseCardView(termID string) {
 	a.releaseCardViewData(termID)
 }
 
-// dropCardView 在终端关闭、休眠或退回纯 shell 时彻底清理 B 面状态、待发回车、轮询与图片缓存。
+// dropCardView 在终端关闭、休眠或退回纯 shell 时彻底清理 B 面状态、轮询与图片缓存。
 func (a *app) dropCardView(termID string) {
 	hadMode := a.cardMode[termID]
-	a.cancelPendingCardEnter(termID)
 	delete(a.cardMode, termID)
 	a.releaseCardViewData(termID)
 	delete(a.cardViews, termID)
@@ -290,19 +268,11 @@ func (a *app) pruneCardViews() {
 			a.dropCardView(id)
 		}
 	}
-	for id := range a.cardPendingEnter {
-		if _, t := a.findTerminal(id); t == nil || !t.Running || t.Parked || t.Lost {
-			a.cancelPendingCardEnter(id)
-		}
-	}
 }
 
 // closeAllCardViews 在切换目标主机或控制身份变更时取消全部 B 面轮询并释放图片缓存；
 // 对仍在屏幕上挂载的 B 面视图重排轮询，以便新身份就绪后自动自愈重载。
 func (a *app) closeAllCardViews() {
-	for id := range a.cardPendingEnter {
-		a.cancelPendingCardEnter(id)
-	}
 	for id, cv := range a.cardViews {
 		a.releaseCardViewData(id)
 		if cv.mounted > 0 && a.isCardMode(id) {
@@ -315,97 +285,8 @@ func (a *app) closeAllCardViews() {
 	}
 }
 
-// deferDetachForCardEnter 在 ensurePanes 仅因切标签/切工作区断开 termView 时保留待提交回车的底层连接，
-// 待延迟回车写出后再关闭，防止切标签过快丢失提交。
-func (a *app) deferDetachForCardEnter(v *termView) bool {
-	if a == nil || v == nil || v.term == nil {
-		return false
-	}
-	pe := a.cardPendingEnter[v.id]
-	if pe == nil || pe.term != v.term {
-		return false
-	}
-	if _, t := a.findTerminal(v.id); t == nil || !t.Running || t.Parked || t.Lost {
-		a.cancelPendingCardEnter(v.id)
-		return false
-	}
-	pe.detached = true
-	return true
-}
-
-func (a *app) cancelPendingCardEnter(termID string) {
-	pe := a.cardPendingEnter[termID]
-	if pe == nil {
-		return
-	}
-	delete(a.cardPendingEnter, termID)
-	if pe.stop != nil {
-		pe.stop()
-		pe.stop = nil
-	}
-	if pe.detached && pe.term != nil {
-		pe.term.Close()
-	}
-}
-
-// cardFlipButton 渲染第 i 格标签栏右侧的 A/B 面翻转按钮（Agent 终端可切换，纯 shell 优雅禁用）。
-func (a *app) cardFlipButton(w *workspace, i int, previewing bool) {
-	if previewing || w == nil || i < 0 || i >= len(a.cols) {
-		return
-	}
-	active := a.cols[i].active
-	if !isTermKey(active) {
-		return
-	}
-	_, term := a.findTerminal(active)
-	if term == nil || term.Parked || term.Lost {
-		return
-	}
-	wsID := w.ID
-	termID := term.ID
-	isAgent := term.Agent != ""
-	c := ui.Current()
-	type flipBtnKey struct {
-		termID  string
-		isAgent bool
-		on      bool
-		hk      string
-		theme   *ui.Theme
-		locale  string
-	}
-	ui.DynamicOn(func() flipBtnKey {
-		a.sigs.cardModeSig().Get()
-		return flipBtnKey{
-			termID:  termID,
-			isAgent: isAgent,
-			on:      isAgent && a.isCardMode(termID),
-			hk:      a.keyText("toggleCardView"),
-			theme:   currentTheme(c),
-			locale:  c.Locale(),
-		}
-	}, func(k flipBtnKey) {
-		m := L()
-		if !k.isAgent {
-			b := iconButton(iconCardView, m.CardFlipShellDisabled())
-			b.Key("card-flip:" + k.termID).Disabled(true).Style(style.Disabled(style.Opacity(0.4)))
-			return
-		}
-		tip := a.withKey(m.CardFlipToCards(), "toggleCardView")
-		if k.on {
-			tip = a.withKey(m.CardFlipToTerminal(), "toggleCardView")
-		}
-		b := toggleIconBox("card-flip:"+k.termID, iconCardView, tip, k.on, buttonBox(), iconSize, rControl)
-		b.OnClick(func() {
-			if curW := a.workspace(wsID); curW != nil && len(a.cols) >= 2 && i != a.pane {
-				a.focusColumn(curW, i, false)
-			}
-			a.toggleCardMode(k.termID)
-		})
-	})
-}
-
-// sessionCardPane 渲染单个活跃 Agent 终端的 B 面结构化卡片流：
-// 顶部状态与快捷控制栏 + 中部增量刷新卡片流 + 底部快捷续发输入栏。
+// sessionCardPane 渲染单个活跃 Agent 终端的 B 面纯阅读结构化卡片流（无固定顶栏、无底部输入框）：
+// 满屏居中阅读流 + 顶部轻量浮动状态胶囊 + 右上角原生 sessionButtons 胶囊 + 仅等待确认态浮出的琥珀操作卡。
 func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 	c := ui.Current()
 	cv := a.ensureCardView(termID)
@@ -421,31 +302,37 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 		}
 	})
 
-	// 若该终端是切回 B 面新建的 client.Conn（无 terminal.View 触发首次 Resize），主动按现尺寸握手避免等待 1s 兜底。
-	a.kickCardTermHandshake(cv, termID)
-
 	// 挂载后立刻拉取一次并启动节流轮询；daemon.HistoryGen、会话元数据或连接身份变化时及时跟进。
 	a.fetchSessionCard(termID, cv.detail != nil)
 	a.scheduleCardPoll(termID)
 
-	box := ui.Column().Key("session-card:"+termID).Style(
+	box := ui.Box().Key("session-card:"+termID).Style(
 		style.Grow(1),
 		style.MinHeight(0),
 		style.Background(func() style.Color {
 			_, p := curPalette()
 			return p.card
 		}),
+		style.Overflow(style.Clip),
 	).Focusable().FocusRing(false)
 	box.OnKey(func(ev ui.KeyEvent) bool {
 		return a.cardPaneKey(wsID, termID, ev)
 	})
 	box.Children(func() {
-		a.cardHeader(termID, cv)
-		hline()
 		a.cardTranscriptBody(c, termID, cv)
+		a.cardFloatingCapsule(c, termID, cv)
 		a.cardWaitingBanner(termID)
-		hline()
-		a.cardComposer(c, termID, cv)
+		a.reactive(func() {
+			_, liveCur := a.findTerminal(termID)
+			if liveCur == nil {
+				return
+			}
+			rightmost := paneIdx >= 0 && paneIdx < len(a.cols) && a.cols[paneIdx].right
+			if col := a.colOf(termID); col >= 0 && col < len(a.cols) {
+				rightmost = a.cols[col].right
+			}
+			a.sessionButtons(liveCur, rightmost)
+		})
 	})
 
 	inFocusedPane := func() bool {
@@ -467,7 +354,6 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 		if cv.mounted <= 0 || !a.isCardMode(termID) {
 			return
 		}
-		a.kickCardTermHandshake(cv, termID)
 		if a.focusTerm && inFocusedPane() {
 			a.focusTerm = false
 			if a.renaming == "" {
@@ -481,7 +367,7 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 	})
 }
 
-// cardPaneKey 在焦点位于 B 面卡片流时接管分栏快捷键（⌘]/⌘[/⌘D/⇧⌘D/⌃⌘D），与 A 面 PTY 保持一致体验。
+// cardPaneKey 在 B 面获焦时承接与 A 面终端对等的分栏管理快捷键（⌘D / ⇧⌘D / ⌘W / ⌘[ / ⌘]）。
 func (a *app) cardPaneKey(wsID, termID string, ev ui.KeyEvent) bool {
 	if a.keyRec != nil || a.screenSaverBlocking() {
 		return false
@@ -519,48 +405,27 @@ func (a *app) cardPaneKey(wsID, termID string, ev ui.KeyEvent) bool {
 	return true
 }
 
-// kickCardTermHandshake 在 B 面未挂载 terminal.View 的情况下主动发起 client.Conn.Resize(0, 0) 握手，
-// 使底层 PTY 连接按服务端现有尺寸立即解除只读等待态。
-func (a *app) kickCardTermHandshake(cv *sessionCardView, termID string) {
-	if cv == nil {
-		return
-	}
-	tv := a.paneViewByTermID(termID)
-	if tv == nil || tv.conn == nil || tv.term == nil || !tv.term.ReadOnly() {
-		return
-	}
-	if cv.kickedConn == tv.conn {
-		return
-	}
-	cv.kickedConn = tv.conn
-	conn := tv.conn
-	go func() {
-		_ = conn.Resize(0, 0)
-	}()
-}
-
-// cardHeader 绘制 B 面顶部状态栏：Agent 图标、标题、状态与本轮耗时、工具开关与返回终端按钮。
-func (a *app) cardHeader(termID string, cv *sessionCardView) {
-	c := ui.Current()
-	type headerKey struct {
+// cardFloatingCapsule 在 B 面顶部居中浮出一枚轻量圆角胶囊：
+// 展示实时状态、本轮耗时、Agent 名称及一键展开/收起工具开关，不占固定顶栏高度。
+func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardView) {
+	type capsuleKey struct {
 		agent          string
-		title          string
 		status         string
 		running        bool
 		turnStarted    int64
 		turnDurationMs int64
-		hk             string
+		hasMessages    bool
 		theme          *ui.Theme
 		locale         string
 	}
-	ui.DynamicOn(func() headerKey {
+	ui.DynamicOn(func() capsuleKey {
 		a.sigs.track()
 		a.sigs.cardViewSig().Get()
 		_, t := a.findTerminal(termID)
-		k := headerKey{
-			hk:     a.keyText("toggleCardView"),
-			theme:  currentTheme(c),
-			locale: c.Locale(),
+		k := capsuleKey{
+			hasMessages: cv.detail != nil && len(cv.detail.Messages) > 0,
+			theme:       currentTheme(c),
+			locale:      c.Locale(),
 		}
 		if t == nil {
 			return k
@@ -568,56 +433,89 @@ func (a *app) cardHeader(termID string, cv *sessionCardView) {
 		k.agent = t.Agent
 		k.running = t.Running
 		k.status = a.cardDisplayStatus(*t)
-		name, detail := a.terminalDisplay(L(), *t)
-		k.title = oneLine(cmp.Or(detail, name, agentTitle(t.Agent)))
-		if cv.detail != nil && cv.detail.Session.Title != "" && (k.title == "" || strings.EqualFold(k.title, agentTitle(t.Agent))) {
-			k.title = oneLine(cv.detail.Session.Title)
-		}
 		if t.TurnStartedAt != nil {
 			k.turnStarted = t.TurnStartedAt.UnixNano()
 		}
 		k.turnDurationMs = t.TurnDurationMs
 		return k
-	}, func(k headerKey) {
+	}, func(k capsuleKey) {
+		if k.agent == "" || !k.hasMessages {
+			return
+		}
 		_, p := curPalette()
-		m := L()
 		_, liveTerm := a.findTerminal(termID)
 		if liveTerm == nil {
 			return
 		}
-		ui.Row().Key("card-header").Style(
-			style.Background(p.card),
-			style.Padding(8, cardPad),
-			style.Gap(8),
-			style.Align(style.Center),
-			style.NoShrink(true),
-		).Children(func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				agentTile(liveTerm.Agent, iconSize)
-				if k.title != "" {
-					bodyText(k.title, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(k.title)
-				}
+		ui.Watch(cv.toolsSig.Get, func(on, _ bool) {
+			if cv.tools == on {
+				return
+			}
+			cv.tools = on
+			if cv.listEl != nil && cv.listEl.Valid() {
+				cv.listEl.HoldPlace()
+			}
+			a.markCardViewDirty()
+		})
+		ui.Row().Key("card-capsule-wrap").Style(
+			style.Position(style.Absolute),
+			style.Top(12),
+			style.Left(0),
+			style.Right(0),
+			style.Justify(style.Center),
+		).PassThrough(true).Children(func() {
+			h := sz(28)
+			pill := ui.Row().Key("card-status-capsule").Style(
+				style.Height(h),
+				style.Padding(0, 12),
+				style.Gap(8),
+				style.Radius(full(h)),
+				style.Background(p.raised),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+				style.Align(style.Center),
+				style.NoShrink(true),
+			)
+			elevFloat(pill)
+			pill.Children(func() {
 				a.cardStatusChip(*liveTerm, k.status)
 				a.sessionTurnTrailing(*liveTerm, a.sessionStatus(*liveTerm))
+				smallText("·", p.faint)
+				smallText(agentTitle(liveTerm.Agent), style.Palette.TextMuted, style.SingleLine(true), style.NoShrink(true))
+				smallText("·", p.faint)
+				a.cardToolsCapsuleToggle(cv)
 			})
-			ui.Row().Style(style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				// 复用持久化在 sessionCardView 上的 toolsSig 且不把 tools 放进 headerKey，勾选时不重建顶栏也不丢焦点。
-				ui.Watch(cv.toolsSig.Get, func(on, _ bool) {
-					if cv.tools == on {
-						return
-					}
-					cv.tools = on
-					if cv.listEl != nil && cv.listEl.Valid() {
-						cv.listEl.HoldPlace()
-					}
-					a.markCardViewDirty()
-				})
-				ui.Checkbox(cv.toolsSig, m.HistoryShowToolCalls())
-				backLabel := a.withKey(m.CardFlipToTerminal(), "toggleCardView")
-				pressable(compactTintButton(backLabel)).Key("card-back-terminal").Tooltip(backLabel).OnClick(func() {
-					a.setCardMode(termID, false)
-				})
-			})
+		})
+	})
+}
+
+func (a *app) cardToolsCapsuleToggle(cv *sessionCardView) {
+	ui.DynamicOn(func() bool {
+		return cv.toolsSig.Get()
+	}, func(on bool) {
+		_, p := curPalette()
+		m := L()
+		label := m.CardExpandTools()
+		col := style.Palette.TextMuted
+		if on {
+			label = m.CardCollapseTools()
+			col = style.Palette.Accent
+		}
+		btn := ui.Row().Key("card-tools-toggle").Style(
+			style.Height(sz(20)),
+			style.Padding(0, 6),
+			style.Radius(rSmall),
+			style.Align(style.Center),
+			style.Background(style.Transparent),
+			style.Hover(style.Background(p.wash)),
+			hoverColorTransition,
+		).Role(ui.RoleButton).Label(label).Tooltip(m.HistoryShowToolCalls())
+		pressable(btn)
+		btn.Children(func() {
+			smallText(label, col, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
+		})
+		btn.OnClick(func() {
+			cv.toolsSig.Set(!cv.toolsSig.Peek())
 		})
 	})
 }
@@ -667,18 +565,27 @@ func (a *app) cardStatusChip(term terminalInfo, status string) {
 	})
 }
 
-// cardTranscriptBody 渲染中部结构化卡片流：
+// cardTranscriptBody 渲染满屏居中结构化阅读流：
 // 列表挂载后由局部 cardViewSig 增量驱动行变化，零整树重建且不抢占用户滚动位置。
 func (a *app) cardTranscriptBody(c *ui.Context, termID string, cv *sessionCardView) {
 	type bodyModeKey struct {
 		kind   cardBodyKind
 		errMsg string
+		agent  string
+		hk     string
 		theme  *ui.Theme
 		locale string
 	}
 	ui.DynamicOn(func() bodyModeKey {
 		a.sigs.cardViewSig().Get()
+		_, t := a.findTerminal(termID)
+		ag := ""
+		if t != nil {
+			ag = t.Agent
+		}
 		k := bodyModeKey{
+			agent:  ag,
+			hk:     a.keyText("toggleCardView"),
 			theme:  currentTheme(c),
 			locale: c.Locale(),
 		}
@@ -697,21 +604,29 @@ func (a *app) cardTranscriptBody(c *ui.Context, termID string, cv *sessionCardVi
 	}, func(k bodyModeKey) {
 		_, p := curPalette()
 		m := L()
-		pane := ui.Box().Key("card-body").Style(style.Grow(1), style.MinHeight(0), style.Background(p.card), style.Overflow(style.Clip))
+		pane := ui.Box().Key("card-body").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.card), style.Overflow(style.Clip))
 		switch k.kind {
 		case cardBodyLoading:
 			pane.Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				posseLoader(tileLarge(), style.Palette.Accent, reduceMotion(c))
 			})
 		case cardBodyWaiting:
-			pane.Children(func() {
-				ui.Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-					a.historyEmpty(m.CardWaitingSessionTitle(), m.CardWaitingSessionBody())
+			pane.Style(style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
+				ui.Column().Style(style.Align(style.Center), style.Gap(12), style.MaxWidth(380)).Children(func() {
+					if k.agent != "" {
+						agentTile(k.agent, tileLarge())
+					}
+					titleText(m.CardWaitingSessionTitle(), fsTitle)
+					mutedText(m.CardWaitingSessionBody(), style.LineHeight(1.55))
+					backLabel := a.withKey(m.CardFlipToTerminal(), "toggleCardView")
+					pressable(textButton(backLabel)).Key("card-empty-back").OnClick(func() {
+						a.setCardMode(termID, false)
+					})
 				})
 			})
 		case cardBodyError:
-			pane.Children(func() {
-				ui.Column().Style(style.Padding(24, 20), style.Gap(12), style.Align(style.Start)).Children(func() {
+			pane.Style(style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
+				ui.Column().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 					bodyText(m.CardRefreshFailed(k.errMsg), style.FontWeight(style.Weight(fwMedium)))
 					pressable(textButton(m.CommonRetry())).OnClick(func() {
 						cv.err = ""
@@ -770,8 +685,8 @@ func (a *app) cardTranscriptList(c *ui.Context, cv *sessionCardView) {
 	}).Style(
 		style.Width(style.Fill),
 		style.Height(style.Fill),
-		style.Padding(cardPad-8, 0, 32, 0),
-		style.Gap(6),
+		style.Padding(cardStreamTopPad, 0, cardStreamBottomPad, 0),
+		style.Gap(12),
 	)
 	list.FollowEnd()
 	list.TrackScroll(cv.scroll)
@@ -783,15 +698,34 @@ func (a *app) cardTranscriptList(c *ui.Context, cv *sessionCardView) {
 		}
 	})
 
-	// 用户手动上滚回看旧消息时浮出「回到底部」胶囊，一键恢复贴底跟随。
+	// 用户手动上滚回看旧消息时底部居中浮出「回到底部」胶囊，一键恢复贴底跟随。
 	ui.Show(func() bool { return !list.AtEnd() }, func() {
 		ui.Row().Key("card-jump-wrap").Style(
 			style.Position(style.Absolute),
-			style.Bottom(12),
-			style.Right(cardPad),
-		).Children(func() {
-			btn := pressable(compactTintButton(L().CardJumpLatest())).Key("card-jump-latest")
+			style.Bottom(16),
+			style.Left(0),
+			style.Right(0),
+			style.Justify(style.Center),
+		).PassThrough(true).Children(func() {
+			h := sz(28)
+			btn := ui.Row().Key("card-jump-latest").Style(
+				style.Height(h),
+				style.Padding(0, 12),
+				style.Gap(6),
+				style.Radius(full(h)),
+				style.Background(p.raised),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+				style.Align(style.Center),
+				style.Hover(style.Background(p.fillHi)),
+				hoverColorTransition,
+			).Role(ui.RoleButton).Label(L().CardJumpLatest())
+			pressable(btn)
 			elevFloat(btn)
+			btn.Children(func() {
+				styledIcon(iconArrowDown, fsSmall, style.Palette.TextMuted)
+				smallText(L().CardJumpLatest(), style.Palette.Text, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+			})
 			btn.OnClick(func() {
 				list.ScrollToEnd()
 			})
@@ -877,12 +811,13 @@ func findTranscriptRun(d *historyDetail, startSeq int, role string) []history.Me
 	return d.Messages[idx:end]
 }
 
-// cardWaitingBanner 在 Agent 等待确认或交互输入时展示提示条，支持一键切回 PTY 终端处理。
+// cardWaitingBanner 仅在 Agent 等待确认或交互输入时于底部居中浮出琥珀操作卡，平时完全不占画面。
 func (a *app) cardWaitingBanner(termID string) {
 	c := ui.Current()
 	type waitKey struct {
 		waiting bool
 		msg     string
+		hk      string
 		theme   *ui.Theme
 		locale  string
 	}
@@ -890,6 +825,7 @@ func (a *app) cardWaitingBanner(termID string) {
 		a.sigs.track()
 		_, t := a.findTerminal(termID)
 		k := waitKey{
+			hk:     a.keyText("toggleCardView"),
 			theme:  currentTheme(c),
 			locale: c.Locale(),
 		}
@@ -902,206 +838,40 @@ func (a *app) cardWaitingBanner(termID string) {
 		if !k.waiting {
 			return
 		}
-		t, p := curPalette()
-		m := L()
-		msg := cmp.Or(k.msg, m.CardWaitingNotice())
-		hline()
-		ui.Row().Key("card-waiting-banner").Style(
-			style.Background(soft(t, p.honey)),
-			style.Padding(8, cardPad),
-			style.Gap(8),
-			style.Align(style.Center),
-			style.NoShrink(true),
-		).Children(func() {
-			styledIcon(iconHexAlert, smallIcon(), p.honey)
-			smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(msg)
-			pressable(compactTintButton(m.CardHandleInTerminal())).Key("card-handle-terminal").OnClick(func() {
-				a.setCardMode(termID, false)
-			})
-		})
-	})
-}
-
-// cardComposer 渲染底部快捷续发输入栏：独立于卡片流信号，刷新消息时不打断焦点与输入法；
-// 真实 client.Conn 处于握手只读过渡期时通过局部 handshakeSig 短周期探测并在就绪瞬间自动解锁。
-func (a *app) cardComposer(c *ui.Context, termID string, cv *sessionCardView) {
-	handshakeSig := ui.NewSignal(uint64(0))
-	type composerKey struct {
-		running     bool
-		canControl  bool
-		termReady   bool
-		handshaking bool
-		theme       *ui.Theme
-		locale      string
-	}
-	ui.DynamicOn(func() composerKey {
-		a.sigs.track()
-		handshakeSig.Get()
-		_, t := a.findTerminal(termID)
-		running := t != nil && t.Running
-		canControl := a.request().canWrite()
-		tv := a.paneViewByTermID(termID)
-		termReady := tv != nil && tv.term != nil && !tv.term.ReadOnly()
-		handshaking := running && canControl && !termReady && tv != nil && tv.term != nil
-		return composerKey{
-			running:     running,
-			canControl:  canControl,
-			termReady:   termReady,
-			handshaking: handshaking,
-			theme:       currentTheme(c),
-			locale:      c.Locale(),
-		}
-	}, func(k composerKey) {
-		if k.handshaking {
-			a.kickCardTermHandshake(cv, termID)
-			if c != nil {
-				ui.OnCleanup(c.After(cardHandshakePollInterval, func() {
-					handshakeSig.Update(func(n uint64) uint64 { return n + 1 })
-				}))
-			}
-		}
 		_, p := curPalette()
 		m := L()
-		canSend := k.running && k.canControl && k.termReady
-		placeholder := m.CardInputPlaceholder()
-		if !k.running {
-			placeholder = m.CardInputExited()
-		} else if !k.canControl {
-			placeholder = m.CardInputReadOnly()
-		}
-		ui.Row().Key("card-composer").Style(
-			style.Background(p.card),
-			style.Padding(8, cardPad),
-			style.Gap(8),
+		msg := cmp.Or(k.msg, m.CardWaitingNotice())
+		ui.Box().Key("card-waiting-wrap").Style(
+			style.Position(style.Absolute),
+			style.Bottom(16),
+			style.Left(0),
+			style.Right(0),
 			style.Align(style.Center),
-			style.NoShrink(true),
-		).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-				in := fieldInputSig(cv.draftSig, placeholder)
-				in.Element.Key("card-input:" + termID)
-				in.ReadOnly(!canSend)
-				in.OnChange(func() {
-					cv.draft = cv.draftSig.Peek()
+			style.Padding(0, 24),
+		).PassThrough(true).Children(func() {
+			card := ui.Row().Key("card-waiting-banner").Style(
+				style.Width(style.Fill),
+				style.MaxWidth(a.transcriptWidth()),
+				style.Background(p.raised),
+				style.BorderWidth(hairline),
+				style.BorderColor(p.line),
+				style.Radius(rCard),
+				style.Padding(8, 12),
+				style.Gap(8),
+				style.Align(style.Center),
+			)
+			elevFloat(card)
+			card.Children(func() {
+				accentBar(3, p.honey)
+				styledIcon(iconHexAlert, smallIcon(), p.honey)
+				smallText(msg, style.Palette.Text, style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(msg)
+				tip := a.withKey(m.CardHandleInTerminal(), "toggleCardView")
+				pressable(accentButton(m.CardHandleInTerminal())).Key("card-handle-terminal").Tooltip(tip).OnClick(func() {
+					a.setCardMode(termID, false)
 				})
-				in.OnSubmit(func() {
-					if canSend {
-						a.sendCardMessage(termID)
-					}
-				})
-			})
-			sendBtn := pressable(accentButton(m.CardSend())).Key("card-send:" + termID)
-			sendBtn.Disabled(func() bool {
-				return !canSend || strings.TrimSpace(cv.draftSig.Get()) == ""
-			})
-			sendBtn.OnClick(func() {
-				if canSend {
-					a.sendCardMessage(termID)
-				}
 			})
 		})
 	})
-}
-
-func (a *app) paneViewByTermID(termID string) *termView {
-	for _, v := range a.panes {
-		if v != nil && v.id == termID {
-			return v
-		}
-	}
-	return nil
-}
-
-// sendCardMessage 将 B 面底部输入框的追问经现有 PTY 通道直接投递到当前终端并触发提交。
-func (a *app) sendCardMessage(termID string) bool {
-	cv := a.cardViews[termID]
-	if cv == nil {
-		return false
-	}
-	text := strings.TrimSpace(cv.draftSig.Peek())
-	if text == "" {
-		text = strings.TrimSpace(cv.draft)
-	}
-	if text == "" {
-		return false
-	}
-	_, term := a.findTerminal(termID)
-	if term == nil || !term.Running || !a.request().mayWrite() {
-		return false
-	}
-	tv := a.paneViewByTermID(termID)
-	if tv == nil || tv.term == nil || tv.term.ReadOnly() {
-		return false
-	}
-	payload := sanitizeForTerminal(text)
-	if payload == "" {
-		return false
-	}
-	if !tv.term.BracketedPaste() && strings.Contains(payload, "\n") {
-		payload = flattenTerminalLine(payload)
-	}
-	tv.term.Paste(payload)
-
-	a.cancelPendingCardEnter(termID)
-	pe := &cardPendingEnter{term: tv.term, conn: tv.conn}
-	sendEnter := func() {
-		if a.cardPendingEnter[termID] != pe {
-			return
-		}
-		delete(a.cardPendingEnter, termID)
-		pe.stop = nil
-		if pe.term == nil || pe.term.ReadOnly() {
-			if pe.detached && pe.term != nil {
-				pe.term.Close()
-			}
-			return
-		}
-		if pe.detached {
-			// 切标签已将 termView 从 panes 移出：先确保回车帧写出再关闭连接与终端实例。
-			if pe.conn != nil {
-				conn, trm := pe.conn, pe.term
-				go func() {
-					_, _ = conn.Write([]byte{'\r'})
-					trm.Close()
-				}()
-				return
-			}
-			pe.term.Send([]byte{'\r'})
-			trm := pe.term
-			time.AfterFunc(15*time.Millisecond, func() { trm.Close() })
-			return
-		}
-		if a.live(tv) {
-			pe.term.Send([]byte{'\r'})
-		}
-	}
-	if cardSubmitEnterDelay <= 0 {
-		if a.cardPendingEnter == nil {
-			a.cardPendingEnter = map[string]*cardPendingEnter{}
-		}
-		a.cardPendingEnter[termID] = pe
-		sendEnter()
-	} else {
-		if a.cardPendingEnter == nil {
-			a.cardPendingEnter = map[string]*cardPendingEnter{}
-		}
-		a.cardPendingEnter[termID] = pe
-		if c := a.uiContext(); c != nil {
-			pe.stop = c.After(cardSubmitEnterDelay, sendEnter)
-		} else {
-			timer := time.AfterFunc(cardSubmitEnterDelay, func() {
-				a.updateScoped(nil, sendEnter)
-			})
-			pe.stop = func() { timer.Stop() }
-		}
-	}
-	cv.draft = ""
-	cv.draftSig.Set("")
-	cv.recentSendAt = time.Now()
-	if cv.listEl != nil && cv.listEl.Valid() {
-		cv.listEl.ScrollToEnd()
-	}
-	a.scheduleCardPoll(termID)
-	return true
 }
 
 // --- 后台增量拉取与节流轮询
@@ -1144,8 +914,7 @@ func (a *app) cardPollNeeded(cv *sessionCardView, fromTimer bool) bool {
 		return false
 	}
 	active := status == agent.StatusWorking || status == agent.StatusWaiting
-	recentSend := !cv.recentSendAt.IsZero() && time.Since(cv.recentSendAt) < cardRecentSendWindow
-	if active || recentSend || cv.notFound {
+	if active || cv.notFound {
 		return true
 	}
 	return false

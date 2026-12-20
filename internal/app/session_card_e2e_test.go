@@ -19,18 +19,12 @@ import (
 )
 
 // TestSessionCardRealDaemonE2E 在完全隔离的临时目录里拉起真实 daemon.Run、真实 PTY、真实 SQLite history.Index
-// 与真实 *client.Conn，端到端验收 A/B 面双面翻转、切标签握手解锁、真实 JSONL 增量刷新、折叠展开与 PTY 追问闭环。
+// 与真实 *client.Conn，端到端验收 A/B 面双面翻转、右侧会话胶囊入口、真实 JSONL 增量刷新、折叠展开与等待浮卡闭环。
 func TestSessionCardRealDaemonE2E(t *testing.T) {
 	prevPoll := cardPollInterval
-	prevHandshake := cardHandshakePollInterval
-	prevDelay := cardSubmitEnterDelay
 	cardPollInterval = 80 * time.Millisecond
-	cardHandshakePollInterval = 20 * time.Millisecond
-	cardSubmitEnterDelay = 30 * time.Millisecond
 	t.Cleanup(func() {
 		cardPollInterval = prevPoll
-		cardHandshakePollInterval = prevHandshake
-		cardSubmitEnterDelay = prevDelay
 	})
 
 	// macOS Unix socket 路径受 104 字节限制，在 /tmp 建短路径隔离目录（绝不触碰 ~/.posse）
@@ -209,9 +203,9 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 	settle(tt)
 
 	m := locales.In("zh-Hans")
-	// 3. 纯 shell 终端验证：顶栏翻转按钮禁用，按 ⇧⌘J 停留在 A 面
-	if _, ok := tt.Find(m.CardFlipShellDisabled()); !ok {
-		t.Fatalf("expected disabled flip button on pure shell tab, texts=%v", tt.Texts())
+	// 3. 纯 shell 终端验证：无右侧会话胶囊翻转按钮，按 ⇧⌘J 停留在 A 面
+	if _, ok := tt.Find(a.withKey(m.CardFlipToCards(), "toggleCardView")); ok {
+		t.Fatal("pure shell terminal should not render session capsule flip button")
 	}
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyJ)
 	settle(tt)
@@ -219,7 +213,7 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 		t.Fatal("pure shell terminal must not flip to card mode")
 	}
 
-	// 4. 切到真实 Agent 终端并按 ⇧⌘J 翻到 B 面，验证真实 SQLite 索引的 Markdown + 折叠工具渲染
+	// 4. 切到真实 Agent 终端并点击右侧会话胶囊第一颗按钮翻到 B 面，验证真实 SQLite 索引的 Markdown + 折叠工具渲染
 	a.selectKey(w, agentTerm.ID, true)
 	a.markDirty()
 	settle(tt)
@@ -232,7 +226,10 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 		saveCardPNG(t, tt, filepath.Join(shotDir, "01_a_side_pty.png"))
 	}
 
-	tt.Key(ui.Cmd|ui.Shift, ui.KeyJ)
+	flipToCardLabel := a.withKey(m.CardFlipToCards(), "toggleCardView")
+	if err := tt.Click(flipToCardLabel); err != nil {
+		t.Fatalf("click right-side session capsule flip button: %v", err)
+	}
 	waitCard(t, a, tt, "real daemon B-side loaded", func() bool {
 		return a.isCardMode(agentTerm.ID) &&
 			tt.HasText("请分析 session_card 渲染性能并给出结论") &&
@@ -242,25 +239,22 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 	if a.panes[0] != origView {
 		t.Fatal("flipping to B-side recreated real termView")
 	}
+	if _, ok := tt.Find(a.withKey(m.CardFlipToTerminal(), "toggleCardView")); !ok {
+		t.Fatal("B-side right-side session capsule should show back-to-terminal button")
+	}
 	if shotDir != "" {
 		saveCardPNG(t, tt, filepath.Join(shotDir, "02_b_side_collapsed.png"))
 	}
 
-	// 5. 切到纯 shell 再切回 B 面：验证真实 *client.Conn 主动握手快速解除只读态（回归 P0-1）
+	// 5. 切到纯 shell 再切回 B 面：验证 B 面卡片记忆保持且恢复渲染
 	a.selectKey(w, shellTerm.ID, true)
 	a.markDirty()
 	settle(tt)
 	a.selectKey(w, agentTerm.ID, true)
 	a.markDirty()
-	t0 := time.Now()
-	waitCard(t, a, tt, "real conn unlocked after returning to B-side", func() bool {
-		tt.Advance(25 * time.Millisecond)
-		tv := a.paneViewByTermID(agentTerm.ID)
-		return tv != nil && tv.term != nil && !tv.term.ReadOnly() && tt.HasText("func flipCardMode(ok bool) bool { return ok }")
+	waitCard(t, a, tt, "B-side restored after tab switch", func() bool {
+		return a.isCardMode(agentTerm.ID) && tt.HasText("func flipCardMode(ok bool) bool { return ok }")
 	})
-	if d := time.Since(t0); d >= 900*time.Millisecond {
-		t.Fatalf("real daemon B-side handshake waited too long: %v", d)
-	}
 
 	// 6. 向真实 JSONL 文件追加新一轮助手消息并推进真实索引，验证增量刷新保留旧行点击折叠能力（回归 P0-2）
 	appendLine := `{"timestamp":"2026-12-20T08:01:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"真实磁盘增量消息：E2E 自动刷新验证通过。"}]}}` + "\n"
@@ -317,7 +311,7 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 	}
 
 	// 7. 模拟真实 waiting 审批/提问态（真实 hook 协程在服务端挂起等待用户处理）：
-	// 验证琥珀色等待提示条、底部快捷追问投递到真实 PTY（/bin/cat 回显）以及一键切回终端。
+	// 验证底部居中琥珀等待浮卡及一键切回终端处理。
 	go func() {
 		err := c.Call(dctx, "hook.event", map[string]any{
 			"terminalId": agentTerm.ID,
@@ -350,30 +344,6 @@ func TestSessionCardRealDaemonE2E(t *testing.T) {
 	})
 	if shotDir != "" {
 		saveCardPNG(t, tt, filepath.Join(shotDir, "05_b_side_waiting_banner.png"))
-	}
-
-	// 从 B 面底部输入框发出真实追问并验证真实 PTY 收到文本 + 回车，且底层进程 PID 未变
-	cv := a.cardViews[agentTerm.ID]
-	cv.draftSig.Set("posse-card-e2e-ping")
-	cv.draft = "posse-card-e2e-ping"
-	tt.Frame()
-	if err := tt.Click(m.CardSend()); err != nil {
-		t.Fatalf("click B-side send: %v", err)
-	}
-	tt.Advance(cardSubmitEnterDelay + 30*time.Millisecond)
-	var readOut struct {
-		Lines []string `json:"lines"`
-	}
-	echoDeadline := time.Now().Add(3 * time.Second)
-	for {
-		if err := c.Call(rpcCtx, "terminal.read", map[string]any{"terminal": agentTerm.ID, "lines": 50}, &readOut); err == nil &&
-			strings.Contains(strings.Join(readOut.Lines, "\n"), "posse-card-e2e-ping") {
-			break
-		}
-		if time.Now().After(echoDeadline) {
-			t.Fatalf("real PTY did not echo follow-up input, got %q", strings.Join(readOut.Lines, "\n"))
-		}
-		time.Sleep(30 * time.Millisecond)
 	}
 
 	// 8. 点「切回终端处理」返回 A 面：确认底层进程 PID 完全未变且资源计数归零

@@ -1,10 +1,8 @@
 package app
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,16 +120,29 @@ func TestSessionCardToggleShortcutAndButtonKeepsTermView(t *testing.T) {
 		t.Fatalf("window ⇧⌘J flip back bumped global rev: %d -> %d", beforeRev, got)
 	}
 
-	// 3. 点顶栏切换按钮翻到 B 面，再点 B 面顶栏「返回终端 ⇧⌘J」主按钮回到 A 面
+	// 3. 点右侧会话胶囊第一颗按钮翻到 B 面，再点同位置胶囊「返回终端 ⇧⌘J」回到 A 面
 	m := locales.In("zh-Hans")
-	if err := tt.Click(a.withKey(m.CardFlipToCards(), "toggleCardView")); err != nil {
-		t.Fatalf("click topbar flip button: %v (texts=%v)", err, tt.Texts())
+	flipToCardLabel := a.withKey(m.CardFlipToCards(), "toggleCardView")
+	rCardBtn, ok := tt.Find(flipToCardLabel)
+	if !ok {
+		t.Fatalf("right-side session capsule flip button missing on A-side (texts=%v)", tt.Texts())
 	}
-	waitCard(t, a, tt, "B-side loaded via topbar button", func() bool {
+	if rCardBtn.X < 900 || rCardBtn.Y > 120 {
+		t.Fatalf("flip button should sit in top-right session capsule, got %+v", rCardBtn)
+	}
+	if err := tt.Click(flipToCardLabel); err != nil {
+		t.Fatalf("click session capsule flip button: %v (texts=%v)", err, tt.Texts())
+	}
+	waitCard(t, a, tt, "B-side loaded via session capsule button", func() bool {
 		return a.isCardMode("t1") && tt.HasText("帮我检查构建状态")
 	})
 	if a.panes[0] != origView || a.panes[0].term != origTerm {
-		t.Fatal("topbar button flip replaced termView")
+		t.Fatal("session capsule button flip replaced termView")
+	}
+	flipBackLabel := a.withKey(m.CardFlipToTerminal(), "toggleCardView")
+	rBackBtn, ok := tt.Find(flipBackLabel)
+	if !ok || rBackBtn.X < 900 || rBackBtn.Y > 120 {
+		t.Fatalf("B-side return button should sit in same top-right session capsule, ok=%v rect=%+v", ok, rBackBtn)
 	}
 
 	// 切到 t2 后，t1 的 B 面记忆仍保留，t2 默认仍在 A 面
@@ -145,14 +156,14 @@ func TestSessionCardToggleShortcutAndButtonKeepsTermView(t *testing.T) {
 		t.Fatal("t1 cardMode memory should survive tab switch")
 	}
 
-	// 切回 t1 自动恢复 B 面，再点「返回终端 ⇧⌘J」主按钮回到 A 面
+	// 切回 t1 自动恢复 B 面，再点右侧胶囊「返回终端 ⇧⌘J」回到 A 面
 	a.selectKey(w, "t1", true)
 	a.markDirty()
 	waitCard(t, a, tt, "t1 restored to B-side", func() bool {
 		return tt.HasText("构建全部通过。")
 	})
-	if err := tt.Click(a.withKey(m.CardFlipToTerminal(), "toggleCardView")); err != nil {
-		t.Fatalf("click back-to-terminal button: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click(flipBackLabel); err != nil {
+		t.Fatalf("click back-to-terminal capsule button: %v (texts=%v)", err, tt.Texts())
 	}
 	settle(tt)
 	if a.isCardMode("t1") {
@@ -278,25 +289,25 @@ func TestSessionCardTranscriptFoldRefreshAndScroll(t *testing.T) {
 		t.Fatalf("clicking fold button did not bump cardViewSig: %d -> %d", beforeCard, got)
 	}
 
-	// 切换「显示工具调用」复选框同样仅推进局部 cardViewSig，不触发全局 rev 增长
+	// 切换顶部浮动胶囊「展开工具 / 收起工具」同样仅推进局部 cardViewSig，不触发全局 rev 增长
 	beforeRev = a.sigs.ensure().Peek()
 	beforeCard = a.sigs.cardViewSig().Peek()
-	if err := tt.Click(m.HistoryShowToolCalls()); err != nil {
-		t.Fatalf("click show tool calls checkbox: %v", err)
+	if err := tt.Click(m.CardExpandTools()); err != nil {
+		t.Fatalf("click expand tools toggle: %v", err)
 	}
 	settle(tt)
 	if !cv.tools {
-		t.Fatal("show tool calls checkbox did not enable tools")
+		t.Fatal("expand tools toggle did not enable tools")
 	}
 	if got := a.sigs.ensure().Peek(); got != beforeRev {
-		t.Fatalf("toggling show tool calls bumped global rev: %d -> %d", beforeRev, got)
+		t.Fatalf("toggling expand tools bumped global rev: %d -> %d", beforeRev, got)
 	}
 	if got := a.sigs.cardViewSig().Peek(); got <= beforeCard {
-		t.Fatalf("toggling show tool calls did not bump cardViewSig: %d -> %d", beforeCard, got)
+		t.Fatalf("toggling expand tools did not bump cardViewSig: %d -> %d", beforeCard, got)
 	}
-	// 恢复关闭工具全显，验证单独展开的组仍保持展开态
-	if err := tt.Click(m.HistoryShowToolCalls()); err != nil {
-		t.Fatalf("uncheck show tool calls checkbox: %v", err)
+	// 恢复收起工具全显，验证单独展开的组仍保持展开态
+	if err := tt.Click(m.CardCollapseTools()); err != nil {
+		t.Fatalf("click collapse tools toggle: %v", err)
 	}
 	settle(tt)
 	if cv.tools || !cv.detail.opened[2] {
@@ -469,16 +480,12 @@ func TestSessionCardCleanupOnExitAndClose(t *testing.T) {
 	}
 }
 
-// TestSessionCardQuickSendAndWaitingBanner 验证：
-// 1. waiting 审批态展示等待提示条与「切回终端处理」按钮，点击后立即回到 A 面；
-// 2. 底部快捷输入栏发送追问经 PTY 通道粘贴并提交回车，清空草稿且不销毁 termView。
-func TestSessionCardQuickSendAndWaitingBanner(t *testing.T) {
-	prevDelay := cardSubmitEnterDelay
-	cardSubmitEnterDelay = 0
-	t.Cleanup(func() { cardSubmitEnterDelay = prevDelay })
-
+// TestSessionCardWaitingBanner 验证：
+// 1. waiting 审批态在底部居中浮出琥珀操作卡与「切回终端处理」按钮，无多余底部输入框；
+// 2. 点击「切回终端处理」立即回到 A 面且不销毁 termView。
+func TestSessionCardWaitingBanner(t *testing.T) {
 	now := time.Now()
-	sess := history.Session{Agent: "claude", ID: "sess-send", Path: "/tmp/sess-send.jsonl", UpdatedAt: now, Messages: 1}
+	sess := history.Session{Agent: "claude", ID: "sess-wait", Path: "/tmp/sess-wait.jsonl", UpdatedAt: now, Messages: 1}
 	_, c := startFakeDaemon(t, map[string]rpc.Handler{
 		"history.show": func(ctx context.Context, raw json.RawMessage) (any, error) {
 			return map[string]any{
@@ -497,7 +504,7 @@ func TestSessionCardQuickSendAndWaitingBanner(t *testing.T) {
 	a.indexWorkspaces()
 	a.selected = w.ID
 	a.activeTerm[w.ID] = "t1"
-	v1, conn := recTerminal(t, a)
+	v1, _ := recTerminal(t, a)
 
 	tt := newTester(func() {
 		a.runPending()
@@ -511,42 +518,16 @@ func TestSessionCardQuickSendAndWaitingBanner(t *testing.T) {
 		return tt.HasText("Allow Bash(go test ./...)?") && tt.HasText(m.CardHandleInTerminal())
 	})
 
-	// 通过底部快捷输入框续发追问：经现有 PTY 通道投递文本与回车
-	cv := a.cardViews["t1"]
-	cv.draftSig.Set("继续跑完整测试")
-	cv.draft = "继续跑完整测试"
-	tt.Frame()
-	if err := tt.Click(m.CardSend()); err != nil {
-		t.Fatalf("click send button: %v (texts=%v)", err, tt.Texts())
-	}
-	settle(tt)
-	var received strings.Builder
-	deadline := time.After(2 * time.Second)
-	for !strings.Contains(received.String(), "\r") {
-		select {
-		case b := <-conn.in:
-			received.Write(b)
-		case <-deadline:
-			t.Fatalf("timed out waiting for PTY send, got %q", received.String())
-		}
-	}
-	if !strings.Contains(received.String(), "继续跑完整测试") || !strings.HasSuffix(received.String(), "\r") {
-		t.Fatalf("unexpected PTY payload: %q", received.String())
-	}
-	if cv.draft != "" || cv.draftSig.Peek() != "" {
-		t.Fatalf("draft not cleared after send: %q / %q", cv.draft, cv.draftSig.Peek())
-	}
-	if a.panes[0] != v1 {
-		t.Fatal("quick send replaced termView")
-	}
-
-	// 点击「切回终端处理」立即翻回 A 面 PTY
+	// 点击「切回终端处理」立即翻回 A 面 PTY 且不重建底层 termView
 	if err := tt.Click(m.CardHandleInTerminal()); err != nil {
 		t.Fatalf("click handle-in-terminal: %v", err)
 	}
 	settle(tt)
 	if a.isCardMode("t1") {
 		t.Fatal("handle-in-terminal did not return to A-side")
+	}
+	if a.panes[0] != v1 {
+		t.Fatal("handle-in-terminal replaced termView")
 	}
 }
 
@@ -593,10 +574,10 @@ func TestSessionCardEmptyAndShellDegradation(t *testing.T) {
 	}, 1200, 760)
 	settle(tt)
 
-	// 1. 纯 shell 终端：按 ⇧⌘J 不进入 B 面，顶栏禁用提示可见
+	// 1. 纯 shell 终端：不渲染右侧会话胶囊与翻转按钮，按 ⇧⌘J 保持 A 面
 	m := locales.In("zh-Hans")
-	if _, ok := tt.Find(m.CardFlipShellDisabled()); !ok {
-		t.Fatalf("expected disabled shell flip button, texts=%v", tt.Texts())
+	if _, ok := tt.Find(a.withKey(m.CardFlipToCards(), "toggleCardView")); ok {
+		t.Fatal("plain shell terminal should not render session card flip button")
 	}
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyJ)
 	settle(tt)
@@ -698,140 +679,6 @@ func TestSessionCardRemoteHostRPC(t *testing.T) {
 	}
 	if cv.mounted != 1 {
 		t.Fatalf("closeTargetPreviews clobbered mounted count: got %d, want 1", cv.mounted)
-	}
-}
-
-// TestSessionCardRealConnHandshakeUnlocksComposer 回归验证 P0-1：
-// 真实 *client.Conn（实现 stateConn）下将 t1 翻到 B 面后切去 t2 再切回 t1（无 terminal.View 触发 Resize），
-// 应立即触发握手并在完成后自动解除底部输入框只读态且成功投递追问与回车。
-func TestSessionCardRealConnHandshakeUnlocksComposer(t *testing.T) {
-	prevHandshake := cardHandshakePollInterval
-	prevDelay := cardSubmitEnterDelay
-	cardHandshakePollInterval = 20 * time.Millisecond
-	cardSubmitEnterDelay = 20 * time.Millisecond
-	t.Cleanup(func() {
-		cardHandshakePollInterval = prevHandshake
-		cardSubmitEnterDelay = prevDelay
-	})
-
-	a, f := requestTestApp(t, "local")
-	takeRequestTestControl(t, a)
-	a.loaded = true
-	a.roles.loaded = true
-	a.lark.loaded = true
-	a.activeTerm = map[string]string{}
-	a.sectionsOpen = map[string]*bool{}
-	a.lastStatus = map[string]string{}
-	a.fontSize = defaultFontSize
-	a.editorSize = defaultEditorFontSize
-
-	now := time.Now()
-	sess := history.Session{Agent: "claude", ID: "sess-real-conn", Path: "/tmp/real-conn.jsonl", UpdatedAt: now, Messages: 1}
-	inputCh := make(chan string, 16)
-	var attachCount atomic.Int32
-	wsDir := t.TempDir()
-	wsList := []workspace{{
-		ID: "w1", ProjectID: "p1", Name: "main", Kind: "main", Path: wsDir,
-		Terminals: []terminalInfo{
-			{ID: "t1", WorkspaceID: "w1", Agent: "claude", Title: "Claude", Running: true, AgentState: &agentState{Status: agent.StatusIdle, SessionID: sess.ID}},
-			{ID: "t2", WorkspaceID: "w1", Agent: "codex", Title: "Codex", Running: true, AgentState: &agentState{Status: agent.StatusIdle, SessionID: "s2"}},
-		},
-	}}
-	projList := []project{{ID: "p1", Name: "Posse", Path: wsDir}}
-
-	f.mu.Lock()
-	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
-		switch p.Method {
-		case "history.show":
-			return historyDetail{
-				Session:  sess,
-				Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "真实连接握手验证", At: now}},
-			}, nil
-		case "project.list":
-			return projList, nil
-		case "workspace.list":
-			return wsList, nil
-		}
-		return nil, nil
-	}
-	f.attach = func(ctx context.Context, raw json.RawMessage, conn net.Conn, reader *bufio.Reader) error {
-		attachCount.Add(1)
-		rpc.WriteResult(conn, map[string]any{"cols": 100, "rows": 32, "readOnly": false})
-		if err := rpc.WriteFrame(conn, rpc.FrameSnapshot, []byte("ready\r\n")); err != nil {
-			return err
-		}
-		for {
-			kind, payload, err := rpc.ReadFrame(reader)
-			if err != nil {
-				return err
-			}
-			if kind == rpc.FrameInput {
-				inputCh <- string(payload)
-			}
-		}
-	}
-	f.mu.Unlock()
-
-	a.projects = projList
-	a.workspaces = wsList
-	a.indexWorkspaces()
-	a.selected = "w1"
-	a.activeTerm["w1"] = "t1"
-
-	tt := newTester(func() {
-		a.runPending()
-		a.build()
-	}, 1200, 760)
-	settle(tt)
-
-	// 1. t1 翻到 B 面
-	a.setCardMode("t1", true)
-	waitCard(t, a, tt, "t1 B-side initial load", func() bool { return tt.HasText("真实连接握手验证") })
-
-	// 2. 切到 t2（t1 断开连接），再切回 t1（此时 t1 处于 B 面，新建真实 client.Conn，无 terminal.View 挂载）
-	a.selectKey(&a.workspaces[0], "t2", true)
-	a.markDirty()
-	settle(tt)
-	beforeAttach := attachCount.Load()
-	a.selectKey(&a.workspaces[0], "t1", true)
-	a.markDirty()
-
-	// 应在远小于 1s 内主动握手完成，自动解锁只读态并支持底部发送
-	start := time.Now()
-	waitCard(t, a, tt, "real client.Conn unlocked on B-side", func() bool {
-		tt.Advance(25 * time.Millisecond)
-		tv := a.paneViewByTermID("t1")
-		return attachCount.Load() > beforeAttach && tv != nil && tv.term != nil && !tv.term.ReadOnly() && tt.HasText("真实连接握手验证")
-	})
-	if elapsed := time.Since(start); elapsed >= 900*time.Millisecond {
-		t.Fatalf("B-side handshake waited too long (%v), expected immediate Resize(0,0) kick", elapsed)
-	}
-	m := locales.In("zh-Hans")
-	if tt.HasText(m.CardInputReadOnly()) {
-		t.Fatal("B-side composer stayed in read-only placeholder after handshake completed")
-	}
-	cv := a.cardViews["t1"]
-	cv.draftSig.Set("验证切回后发送")
-	cv.draft = "验证切回后发送"
-	tt.Frame()
-	if err := tt.Click(m.CardSend()); err != nil {
-		t.Fatalf("click send after returning to B-side: %v", err)
-	}
-	var got strings.Builder
-	deadline := time.After(2 * time.Second)
-	for !strings.Contains(got.String(), "\r") {
-		tt.Advance(25 * time.Millisecond)
-		select {
-		case chunk := <-inputCh:
-			got.WriteString(chunk)
-		case <-deadline:
-			t.Fatalf("timeout waiting for FrameInput after returning to B-side, got %q", got.String())
-		default:
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	if !strings.Contains(got.String(), "验证切回后发送") || !strings.HasSuffix(got.String(), "\r") {
-		t.Fatalf("unexpected PTY FrameInput: %q", got.String())
 	}
 }
 
@@ -1039,87 +886,6 @@ func TestSessionCardGenerationChangeTransientErrorAndSelfHeal(t *testing.T) {
 	}
 	tt.Advance(cardPollInterval + 20*time.Millisecond)
 	waitCard(t, a, tt, "self-healed after closeTargetPreviews", func() bool { return tt.HasText("重试补拉成功") })
-}
-
-// TestSessionCardDelayedEnterSurvivesTabSwitchAndCancelsOnClose 回归验证 P1-5：
-// 发送追问后 120ms 内切去别的标签仍完整发出提交回车 \r；若终端被关闭则取消而不发回车。
-func TestSessionCardDelayedEnterSurvivesTabSwitchAndCancelsOnClose(t *testing.T) {
-	prevDelay := cardSubmitEnterDelay
-	cardSubmitEnterDelay = 40 * time.Millisecond
-	t.Cleanup(func() { cardSubmitEnterDelay = prevDelay })
-
-	a := previewApp(t)
-	a.roles.loaded = true
-	a.lark.loaded = true
-	a.state.SidebarHidden = true
-	w := &a.workspaces[0]
-	w.Path = t.TempDir()
-	w.Terminals = []terminalInfo{
-		{ID: "t1", WorkspaceID: w.ID, Agent: "claude", Title: "Claude", Running: true, AgentState: &agentState{Status: agent.StatusIdle}},
-		{ID: "t2", WorkspaceID: w.ID, Agent: "codex", Title: "Codex", Running: true, AgentState: &agentState{Status: agent.StatusIdle}},
-	}
-	a.indexWorkspaces()
-	a.selected = w.ID
-	a.activeTerm[w.ID] = "t1"
-	v1, conn1 := recTerminal(t, a)
-
-	tt := newTester(func() {
-		a.runPending()
-		a.build()
-	}, 1200, 760)
-	settle(tt)
-
-	a.setCardMode("t1", true)
-	tt.Frame()
-	cv := a.cardViews["t1"]
-	cv.draftSig.Set("快切标签别丢回车")
-	cv.draft = "快切标签别丢回车"
-	if !a.sendCardMessage("t1") {
-		t.Fatal("sendCardMessage failed")
-	}
-	// 立刻切到 t2，触发 ensurePanes 将 v1 从 a.panes 移出
-	a.selectKey(w, "t2", true)
-	a.ensurePanes([maxColumns]string{"t2"})
-	if a.panes[0] == v1 {
-		t.Fatal("expected v1 detached after switching to t2")
-	}
-	// 推进定时器超过 40ms，验证 v1 仍收到提交回车 \r
-	tt.Advance(cardSubmitEnterDelay + 20*time.Millisecond)
-	var got strings.Builder
-	deadline := time.After(2 * time.Second)
-	for !strings.Contains(got.String(), "\r") {
-		select {
-		case b := <-conn1.in:
-			got.Write(b)
-		case <-deadline:
-			t.Fatalf("delayed Enter dropped after tab switch, got %q", got.String())
-		}
-	}
-	if !strings.Contains(got.String(), "快切标签别丢回车") || !strings.HasSuffix(got.String(), "\r") {
-		t.Fatalf("unexpected PTY payload after tab switch: %q", got.String())
-	}
-
-	// 场景 2：发送后立刻关闭终端（dropCardView），待发回车必须取消，不向已关终端发 \r
-	v1b, conn1b := recTerminal(t, a)
-	v1b.id = "t1"
-	a.selectKey(w, "t1", true)
-	a.setCardMode("t1", true)
-	tt.Frame()
-	cv = a.cardViews["t1"]
-	cv.draftSig.Set("关终端取消回车")
-	cv.draft = "关终端取消回车"
-	if !a.sendCardMessage("t1") {
-		t.Fatal("second sendCardMessage failed")
-	}
-	// 读走立即发出的 Paste 文本，再立刻关闭终端
-	_ = sent(t, conn1b)
-	a.dropCardView("t1")
-	tt.Advance(cardSubmitEnterDelay + 50*time.Millisecond)
-	select {
-	case extra := <-conn1b.in:
-		t.Fatalf("expected no Enter after dropCardView, got %q", string(extra))
-	case <-time.After(80 * time.Millisecond):
-	}
 }
 
 // TestSessionCardSplitPaneFocusShortcutsAndZoom 回归验证 P1-6、P1-7 与 P2-8：
