@@ -6,11 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"posse/internal/files"
@@ -823,5 +825,402 @@ func TestAutoSaveNavigationPathsAndTerminalSwitch(t *testing.T) {
 	pumpSaves(t, []*app{a3}, func() bool { return len(v3.docs) == 0 })
 	if got, _ := os.ReadFile(p3); string(got) != "disc v2\n" {
 		t.Fatalf("closeDiscSubTab did not auto-save doc: %q", got)
+	}
+}
+
+func TestAutoSaveMarkdownLiveEditCheckboxIMEAndFocusLeave(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "TODO.md")
+	initial := "# 清单\n\n- [ ] 第一项\n- [x] 第二项\n"
+	if err := os.WriteFile(mdPath, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	a.home = ""
+	a.state.AutoSave = true
+	a.autoSaveDelayOverride = 30 * time.Millisecond
+	w := &a.workspaces[0]
+	w.Path = root
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+
+	tt := newTester(a.build, 1100, 760)
+	v := a.filesFor(w)
+	v.cur.mdReadOnly = false
+	a.markDirty()
+	until(t, tt, "md live ready", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.ed.Buffer != nil && len(v.cur.mdLive.checkboxes) == 2 && v.cur.mdLive.ref.Bounds().W > 0 && v.cur.mdLive.ta != nil
+	})
+	d := v.cur
+
+	// 1. 点击任务复选框后，经空闲自动保存直接落盘
+	elRect := d.mdLive.ref.Bounds()
+	cb := d.mdLive.checkboxes[0]
+	ox, oy, _ := d.mdLive.lines.ContentOrigin()
+	tt.ClickAt(ui.Point{X: elRect.X + ox + cb.rect.X + cb.rect.W/2, Y: elRect.Y + oy - d.mdLive.lines.Scroll() + cb.rect.Y + cb.rect.H/2})
+	until(t, tt, "checkbox auto save", func() bool {
+		return d.save == nil && !d.isModified()
+	})
+	if got, _ := os.ReadFile(mdPath); !strings.Contains(string(got), "- [x] 第一项") {
+		t.Fatalf("disk after checkbox auto-save = %q", got)
+	}
+
+	// 2. Markdown 实时编辑下打字经空闲防抖落盘
+	d.mdLive.ref.Focus()
+	tt.Frame()
+	tt.Type("LIVE_")
+	until(t, tt, "mdlive typing auto save", func() bool {
+		return d.save == nil && !d.isModified()
+	})
+	afterType, _ := os.ReadFile(mdPath)
+	if !strings.Contains(string(afterType), "LIVE_") {
+		t.Fatalf("disk after mdlive typing = %q", afterType)
+	}
+
+	// 3. Markdown 实时编辑处于 IME 组合态时，空闲与失焦自动保存都不得将未上屏拼音写盘
+	tt.Compose("ceshi", 5)
+	if !d.anyViewComposing() {
+		t.Fatal("expected mdlive TextArea to report composing")
+	}
+	a.autoSaveDocOnBlur(d)
+	pass(tt, 80*time.Millisecond)
+	if got, _ := os.ReadFile(mdPath); string(got) != string(afterType) {
+		t.Fatalf("mdlive IME composing leaked to disk: %q", got)
+	}
+	tt.Type("测试")
+	until(t, tt, "mdlive save after IME commit", func() bool {
+		return !d.anyViewComposing() && d.save == nil && !d.isModified()
+	})
+	if got, _ := os.ReadFile(mdPath); !strings.Contains(string(got), "测试") {
+		t.Fatalf("disk after mdlive IME commit = %q", got)
+	}
+
+	// 4. 关闭空闲保存后，编辑并移走焦点（OnFocusLeave）立即触发失焦自动保存
+	a.state.AutoSaveIdleOff = true
+	d.mdLive.ref.Focus()
+	tt.Frame()
+	tt.Type("BLUR_")
+	tt.Frame()
+	if !d.isModified() {
+		t.Fatal("expected dirty doc before blur")
+	}
+	if err := tt.Click("工作台"); err != nil {
+		t.Fatalf("click outside mdlive to blur: %v", err)
+	}
+	until(t, tt, "mdlive focus-leave blur save", func() bool {
+		return d.save == nil && !d.isModified()
+	})
+	if got, _ := os.ReadFile(mdPath); !strings.Contains(string(got), "BLUR_") {
+		t.Fatalf("disk after mdlive OnFocusLeave = %q", got)
+	}
+}
+
+func TestAutoSaveConflictKeepMineBanner(t *testing.T) {
+	t.Run("autoSave enabled resolves conflict via explicit overwrite", func(t *testing.T) {
+		a := previewApp(t)
+		a.home = ""
+		a.state.AutoSave = true
+		a.autoSaveDelayOverride = 30 * time.Millisecond
+		root := filesWorkspace(t, a)
+		tt := newTester(a.build, 1200, 760)
+		tt.Frame()
+
+		w := a.workspace(a.selected)
+		path := filepath.Join(root, "main.go")
+		a.openDoc(w, path, 0, [2]int{}, false)
+		v := a.files[w.ID]
+		until(t, tt, "doc loaded", func() bool {
+			d := v.doc(path)
+			return d != nil && d.kind == docText
+		})
+		d := v.doc(path)
+		d.ed.Select(0, 0)
+		d.ed.Insert("// mine\n")
+		if err := os.WriteFile(path, []byte("// agent change\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a.request().autoSaveDoc(appL(), d, nil)
+		until(t, tt, "conflict banner", func() bool { return d.conflict && tt.HasText("保留我的") })
+
+		// 开启自动保存时点「保留我的」应触发显式覆盖确认，确认后更新基线且后续自动保存不再弹回冲突
+		if err := tt.Click("保留我的"); err != nil {
+			t.Fatalf("click keep mine: %v", err)
+		}
+		until(t, tt, "overwrite confirm", func() bool { return a.confirming })
+		a.confirmDo()
+		until(t, tt, "overwrite saved", func() bool { return d.save == nil && !d.conflict && !d.isModified() })
+		if got, _ := os.ReadFile(path); string(got) != "// mine\n"+sampleGo {
+			t.Fatalf("disk after keep mine = %q", got)
+		}
+
+		d.ed.Insert("// second\n")
+		until(t, tt, "follow-up auto save clean", func() bool { return d.save == nil && !d.conflict && !d.isModified() })
+		if got, _ := os.ReadFile(path); !strings.HasPrefix(string(got), "// mine\n// second\n") && !strings.HasPrefix(string(got), "// second\n// mine\n") {
+			t.Fatalf("disk after second auto save = %q", got)
+		}
+	})
+
+	t.Run("autoSave disabled keeps legacy dismiss-banner behavior", func(t *testing.T) {
+		a := previewApp(t)
+		a.home = ""
+		root := filesWorkspace(t, a)
+		tt := newTester(a.build, 1200, 760)
+		tt.Frame()
+
+		w := a.workspace(a.selected)
+		path := filepath.Join(root, "main.go")
+		a.openDoc(w, path, 0, [2]int{}, false)
+		v := a.files[w.ID]
+		until(t, tt, "doc loaded", func() bool {
+			d := v.doc(path)
+			return d != nil && d.kind == docText
+		})
+		d := v.doc(path)
+		d.ed.Select(0, 0)
+		d.ed.Insert("// mine\n")
+		d.conflict = true
+		a.markDirty()
+		until(t, tt, "conflict banner", func() bool { return tt.HasText("保留我的") })
+
+		if err := tt.Click("保留我的"); err != nil {
+			t.Fatalf("click keep mine: %v", err)
+		}
+		tt.Frame()
+		if d.conflict || a.confirming || !d.isModified() {
+			t.Fatalf("disabled keep mine: conflict=%v confirming=%v modified=%v", d.conflict, a.confirming, d.isModified())
+		}
+	})
+}
+
+func TestAutoSaveExtraNavigationPaths(t *testing.T) {
+	// 1. openDocFrom 切到另一文件时立即保存原脏文件
+	t.Run("openDocFrom", func(t *testing.T) {
+		a, w, _, d1, p1 := localAutoSaveFixture(t, "doc1 v1\n")
+		a.state.AutoSave = true
+		a.state.AutoSaveIdleOff = true
+		p2 := filepath.Join(filepath.Dir(p1), "other.txt")
+		if err := os.WriteFile(p2, []byte("doc2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d1.ed.Buffer.Set("doc1 v2\n")
+		a.openDoc(w, p2, 0, [2]int{}, false)
+		pumpSaves(t, []*app{a}, func() bool { return d1.save == nil && !d1.isModified() })
+		if got, _ := os.ReadFile(p1); string(got) != "doc1 v2\n" {
+			t.Fatalf("openDocFrom did not save previous doc: %q", got)
+		}
+	})
+
+	// 2. stepTab 跨工作区切标签时立即保存原工作区激活文档
+	t.Run("stepTab across workspaces", func(t *testing.T) {
+		a, w1, _, d1, p1 := localAutoSaveFixture(t, "ws1 v1\n")
+		a.state.AutoSave = true
+		a.state.AutoSaveIdleOff = true
+		w2Dir := t.TempDir()
+		a.workspaces = append(a.workspaces, workspace{
+			ID:        "w2",
+			ProjectID: "p1",
+			Path:      w2Dir,
+			Terminals: []terminalInfo{{ID: "t_w2", WorkspaceID: "w2", Running: true}},
+		})
+		a.workspaces[0].ProjectID = "p1"
+		a.projects = []project{{ID: "p1", Name: "p1"}}
+		a.indexWorkspaces()
+		w1 = a.workspace("w1")
+		a.activeTerm["w2"] = "t_w2"
+
+		d1.ed.Buffer.Set("ws1 v2\n")
+		a.stepTab(w1, 1)
+		pumpSaves(t, []*app{a}, func() bool { return d1.save == nil && !d1.isModified() })
+		if a.selected != "w2" {
+			t.Fatalf("selected = %q, want w2", a.selected)
+		}
+		if got, _ := os.ReadFile(p1); string(got) != "ws1 v2\n" {
+			t.Fatalf("stepTab across workspace did not save doc: %q", got)
+		}
+	})
+
+	// 3. openTerminal 与 openWebTabFrom / reuseWebTabFrom 离开文档时立即保存
+	t.Run("openTerminal and openWebTab", func(t *testing.T) {
+		a, w, _, d, p := localAutoSaveFixture(t, "v1\n")
+		a.state.AutoSave = true
+		a.state.AutoSaveIdleOff = true
+		d.ed.Buffer.Set("before openTerminal\n")
+		a.openTerminal(w.ID, "t_new")
+		pumpSaves(t, []*app{a}, func() bool { return d.save == nil && !d.isModified() })
+		if got, _ := os.ReadFile(p); string(got) != "before openTerminal\n" {
+			t.Fatalf("openTerminal did not save active doc: %q", got)
+		}
+
+		// 切回文档，再打开网页标签
+		a.selectKey(w, docKey(d), true)
+		d.ed.Buffer.Set("before openWebTab\n")
+		_, wd := a.openWebTab(w, "", true)
+		pumpSaves(t, []*app{a}, func() bool { return d.save == nil && !d.isModified() })
+		if got, _ := os.ReadFile(p); string(got) != "before openWebTab\n" {
+			t.Fatalf("openWebTab did not save active doc: %q", got)
+		}
+
+		// 切回文档，再复用已有网页标签
+		a.selectKey(w, docKey(d), true)
+		d.ed.Buffer.Set("before reuseWebTab\n")
+		a.reuseWebTabFrom(w, wd, "", "", true)
+		pumpSaves(t, []*app{a}, func() bool { return d.save == nil && !d.isModified() })
+		if got, _ := os.ReadFile(p); string(got) != "before reuseWebTab\n" {
+			t.Fatalf("reuseWebTabFrom did not save active doc: %q", got)
+		}
+	})
+
+	// 4. 讨论页 setDiscActiveTab 切回对话、及多讨论共用文件关闭其一时触发自动保存
+	t.Run("disc tab switch and shared doc close", func(t *testing.T) {
+		a, w, v, d, p := localAutoSaveFixture(t, "disc v1\n")
+		a.state.AutoSave = true
+		a.state.AutoSaveIdleOff = true
+		dk := docKey(d)
+		st1 := a.discTabsFor("room-1")
+		st1.tabs = []discSubTab{{key: dk, wsID: w.ID}}
+		st1.active = dk
+		st2 := a.discTabsFor("room-2")
+		st2.tabs = []discSubTab{{key: dk, wsID: w.ID}}
+		st2.active = dk
+
+		// 从文件子标签切回对话主标签
+		d.ed.Buffer.Set("disc switch\n")
+		a.setDiscActiveTab(st1, "")
+		pumpSaves(t, []*app{a}, func() bool { return d.save == nil && !d.isModified() })
+		if got, _ := os.ReadFile(p); string(got) != "disc switch\n" {
+			t.Fatalf("setDiscActiveTab did not save doc: %q", got)
+		}
+
+		// 两个讨论共用同一文件，关闭 room-1 的子标签时文件保留在 v.docs 但仍触发失焦自动保存
+		a.setDiscActiveTab(st1, dk)
+		d.ed.Buffer.Set("disc shared close\n")
+		a.closeDiscSubTab("room-1", dk)
+		pumpSaves(t, []*app{a}, func() bool { return d.save == nil && !d.isModified() })
+		if len(v.docs) != 1 {
+			t.Fatalf("shared doc should remain in filesView, docs=%d", len(v.docs))
+		}
+		if got, _ := os.ReadFile(p); string(got) != "disc shared close\n" {
+			t.Fatalf("closeDiscSubTab on shared doc did not save: %q", got)
+		}
+	})
+}
+
+func TestAutoSaveSettingsSubSwitchesAndCancelTimer(t *testing.T) {
+	a := previewApp(t)
+	a.home = ""
+	a.autoSaveDelayOverride = 200 * time.Millisecond
+	root := t.TempDir()
+	path := filepath.Join(root, "draft.txt")
+	if err := os.WriteFile(path, []byte("orig\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ver, err := files.ReadVersion(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &fileDoc{
+		fileDocument: &fileDocument{path: path, kind: docText, base: ver.Stamp, seen: ver.Stamp, baseVersion: ver},
+		ed:           editor.State{Buffer: editor.NewBuffer("orig\n")},
+	}
+	a.files = map[string]*filesView{a.workspaces[0].ID: {wsID: a.workspaces[0].ID, root: root, docs: []*fileDoc{d}, cur: d}}
+
+	a.openSettingsRoute(settingsRouteTerminal)
+	tt := newTester(a.settingsWindowView, settingsWindowWidth, 1200)
+	tt.Frame()
+	a.settings.bodyScroll.state.ScrollTo(0, 600)
+	settle(tt)
+
+	// 开启总开关并滚动到子开关可见区域
+	if err := tt.Click("自动保存文件"); err != nil {
+		t.Fatalf("enable autoSave: %v", err)
+	}
+	tt.Frame()
+	a.settings.bodyScroll.state.ScrollTo(0, 1200)
+	settle(tt)
+
+	// 关闭「离开编辑器或切换应用时保存」
+	if err := tt.Click("离开编辑器或切换应用时保存"); err != nil {
+		t.Fatalf("toggle blur switch: %v", err)
+	}
+	tt.Frame()
+	if !a.state.AutoSaveBlurOff {
+		t.Fatal("expected AutoSaveBlurOff=true after clicking blur switch")
+	}
+
+	// 挂起空闲计时器后立刻关闭「停止编辑后保存」，计时器应立即取消且不落盘
+	d.ed.Buffer.Set("dirty 1\n")
+	a.scheduleAutoSave(d)
+	if d.autoSaveTimer == nil {
+		t.Fatal("expected pending idle timer")
+	}
+	if err := tt.Click("停止编辑后保存"); err != nil {
+		t.Fatalf("toggle idle switch: %v", err)
+	}
+	tt.Frame()
+	if !a.state.AutoSaveIdleOff || d.autoSaveTimer != nil || tt.HasText("延迟时间") {
+		t.Fatalf("after disabling idle: idleOff=%v timer=%v hasDelay=%v", a.state.AutoSaveIdleOff, d.autoSaveTimer, tt.HasText("延迟时间"))
+	}
+	time.Sleep(240 * time.Millisecond)
+	a.runPending()
+	if got, _ := os.ReadFile(path); string(got) != "orig\n" {
+		t.Fatalf("cancelled idle timer still wrote disk: %q", got)
+	}
+
+	// 重新打开空闲保存会立即重排计时器；再关总开关应再次立即停表不落盘
+	if err := tt.Click("停止编辑后保存"); err != nil {
+		t.Fatalf("re-enable idle switch: %v", err)
+	}
+	tt.Frame()
+	if d.autoSaveTimer == nil {
+		t.Fatal("expected timer rescheduled on re-enabling idle save")
+	}
+	if err := tt.Click("自动保存文件"); err != nil {
+		t.Fatalf("disable master autoSave: %v", err)
+	}
+	tt.Frame()
+	if a.state.AutoSave || d.autoSaveTimer != nil {
+		t.Fatalf("after disabling master: autoSave=%v timer=%v", a.state.AutoSave, d.autoSaveTimer)
+	}
+	time.Sleep(240 * time.Millisecond)
+	a.runPending()
+	if got, _ := os.ReadFile(path); string(got) != "orig\n" {
+		t.Fatalf("disabled master autoSave still wrote disk: %q", got)
+	}
+}
+
+func TestAutoSaveSplitViewsSameDocument(t *testing.T) {
+	a, _, v, d1, path := localAutoSaveFixture(t, "split v1\n")
+	a.state.AutoSave = true
+	a.autoSaveDelayOverride = 5 * time.Second
+	d2 := d1.addView(1)
+	v.docs = append(v.docs, d2)
+
+	// 同一文档双分栏：只关闭第一个视图不应触发保存，也不应取消共享文档的计时器
+	d1.ed.Buffer.Set("split v2\n")
+	a.scheduleAutoSave(d1)
+	if d1.autoSaveTimer == nil {
+		t.Fatal("expected shared timer scheduled")
+	}
+	a.closeDoc(v, d1)
+	if len(v.docs) != 1 || v.docs[0] != d2 {
+		t.Fatalf("expected d2 to remain open, docs=%d", len(v.docs))
+	}
+	if d2.autoSaveTimer == nil {
+		t.Fatal("closing non-last split view cancelled shared autoSaveTimer")
+	}
+	if got, _ := os.ReadFile(path); string(got) != "split v1\n" {
+		t.Fatalf("closing non-last split view unexpectedly saved: %q", got)
+	}
+
+	// 关闭最后一个视图时自动落盘并清空计时器
+	a.closeDoc(v, d2)
+	pumpSaves(t, []*app{a}, func() bool { return len(v.docs) == 0 })
+	if d2.autoSaveTimer != nil {
+		t.Fatal("last view close left autoSaveTimer running")
+	}
+	if got, _ := os.ReadFile(path); string(got) != "split v2\n" {
+		t.Fatalf("closing last split view did not save: %q", got)
 	}
 }

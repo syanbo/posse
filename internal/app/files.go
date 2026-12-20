@@ -889,6 +889,7 @@ func (a *app) openDocFrom(w *workspace, path string, line int, span [2]int, prev
 			break
 		}
 	}
+	prevCur := v.cur
 	replaceable := func(x *fileDoc) bool {
 		return x.isPreview() && inFocus(x)
 	}
@@ -931,8 +932,8 @@ func (a *app) openDocFrom(w *workspace, path string, line int, span [2]int, prev
 	if w.ID == a.selected {
 		a.blurVisibleWebView(w, docKey(d))
 	}
-	if v.cur != nil && v.cur != d {
-		a.autoSaveDocOnBlur(v.cur)
+	if prevCur != nil && prevCur != d {
+		a.autoSaveDocOnBlur(prevCur)
 	}
 	v.cur = d
 	d.focus = true
