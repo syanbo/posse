@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.95
+
+- 修复远程桌面屏幕保护穿透截图并支持手机端保护标识与快捷开关：Mac 开启隐私屏保遮蔽时远端仍可正常捕捉桌面画面，手机端状态胶囊同步展示保护标识并支持一键开启与确认关闭。
+- 配合手机端 `0.1.66` 推出终端单手微交互套装：支持光标行热区防误弹键盘与发送后 15 秒自动收起、方案 2 智能焦点伴生底栏、光标行尾自适应 `Enter ↵`/`Esc ⎋` 胶囊、右侧小幽灵双模手柄（短按 5 项专属轨 / 长按 7 键上下文弧环）以及集成套餐额度的 `ContextMeter` 面板。
+- 修复 OpenCode 插件模板内中文注释导致的多语言守卫测试问题。
+
+### English
+
+- Fixed remote desktop capture passthrough while the privacy screensaver shield is active, and added a mobile shield status badge with one-tap enable and confirmed disable.
+- Paired with mobile `0.1.66` to ship the one-hand terminal micro-UX suite: cursor-row hotzone anti-mistap keyboard guard with 15s post-send auto-hide, Scheme 2 focus-companion bottom dock, adaptive inline `Enter ↵` / `Esc ⎋` pill, dual-mode right-edge Ghost handle (5-item action rail on tap / 7-key contextual radial ring on hold), and an upgraded `ContextMeter` sheet with plan quota bars.
+- Fixed Chinese comments in the OpenCode plugin template to keep localization guard tests passing.
+
 ## 0.1.94
 
 - 新增桌面端 PTY 终端与结构化卡片流一键双面翻转（`⇧⌘J`）：统一历史会话与实时卡片流的极简阅读样式，将翻转入口置于右侧会话胶囊，切换时不中断底层 PTY 进程。
