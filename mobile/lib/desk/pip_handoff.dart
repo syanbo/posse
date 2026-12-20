@@ -1,0 +1,138 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:posse_quic/posse_quic.dart' show TailscaleUdpBridge;
+
+import '../protocol/rpc.dart';
+import 'direct.dart';
+import 'displays.dart';
+import 'keys.dart';
+import 'plugin.dart';
+import 'virtual_display.dart';
+
+/// [DeskPage] 与 [DeskPipController] 共用的桌面流退出串行栅栏：
+/// 原生解码器（`posse/desk`）与单连接 `desk` 订阅均为单例，新的启动必须等待上一轮退订与停播完成，
+/// 防止延迟执行的 `desk.unsubscribe` / `receiver.stop` 误杀刚开启的新流。
+class DeskWatchBarrier {
+  Future<void>? _tail;
+
+  /// 返回当前在途清理任务（供调用方等待）。
+  Future<void> waitPrevious() => _tail ?? Future<void>.value();
+
+  /// 注册一个新的清理收尾 Future，返回它在队列中排在前面要等待的旧任务。
+  /// 直接保存原始 [closing] 而不附加 wrapper Future，确保跨 Zone/测试收尾时立即可见。
+  Future<void> register(Future<void> closing) {
+    final prev = _tail ?? Future<void>.value();
+    _tail = closing;
+    return prev;
+  }
+
+  void clear(Future<void> closing) {
+    if (identical(_tail, closing)) _tail = null;
+  }
+}
+
+final deskWatchBarrier = DeskWatchBarrier();
+
+/// 全屏 [DeskPage] 与终端内 2D PiP 小窗之间的零重连流交接载荷。
+/// 交接后原持有方不得再调用 `desk.unsubscribe` 或 `receiver.stop`，由接收方接管生命周期。
+class DeskLiveHandoff {
+  DeskLiveHandoff({
+    required this.rpc,
+    required this.deskSub,
+    required this.deskFrames,
+    required this.receiver,
+    required this.textureId,
+    required this.keys,
+    required this.displays,
+    required this.stats,
+    required this.nack,
+    required this.passwordEvent,
+    required this.fpsChoice,
+    required this.fps120,
+    required this.resolutionChoice,
+    required this.shieldSupported,
+    required this.shielded,
+    required this.virtualDisplaySupported,
+    required this.moveActiveWindowSupported,
+    required this.virtualActive,
+    required this.virtualDensity,
+    required this.virtualPrimary,
+    this.tsBridge,
+    this.tsBridgeTarget,
+    this.tsBridgeSessionGen = -1,
+    this.relay,
+    this.relayToken,
+    this.readyPort,
+    this.lanHost,
+    this.lastReadyFrame,
+  });
+
+  final PhoneRpc rpc;
+  final RpcStream deskSub;
+
+  /// 已建立监听的单订阅流句柄；接收方通过 `onData`/`onError`/`onDone` 热切换回调，避免重复 listen。
+  final StreamSubscription<Map<String, Object?>> deskFrames;
+  final DeskReceiver receiver;
+  final int textureId;
+  final DeskTrafficKeys keys;
+  final DeskDisplays displays;
+  final DeskStats stats;
+  final bool nack;
+  final bool passwordEvent;
+  final bool fpsChoice;
+  final bool fps120;
+  final bool resolutionChoice;
+  final bool shieldSupported;
+  final bool shielded;
+  final bool virtualDisplaySupported;
+  final bool moveActiveWindowSupported;
+  final bool virtualActive;
+  final DeskVirtualDensity virtualDensity;
+  final bool virtualPrimary;
+  final TailscaleUdpBridge? tsBridge;
+  final DeskTailscaleTarget? tsBridgeTarget;
+  final int tsBridgeSessionGen;
+  final String? relay;
+  final Uint8List? relayToken;
+  final int? readyPort;
+  final String? lanHost;
+  final Map<String, Object?>? lastReadyFrame;
+
+  bool _consumed = false;
+  bool get consumed => _consumed;
+
+  /// 标记已被目标页面接管；防止被重复消费或误清理。
+  bool consume() {
+    if (_consumed) return false;
+    _consumed = true;
+    return true;
+  }
+
+  /// 若交接无人接管（例如路由未挂载或中途取消），兜底释放资源避免泄漏采集子进程与虚拟屏。
+  Future<void> disposeIfUnused() async {
+    if (_consumed) return;
+    _consumed = true;
+    final done = Completer<void>();
+    final prev = deskWatchBarrier.register(done.future);
+    try {
+      await prev.catchError((Object _) {});
+      await deskFrames.cancel();
+      await deskSub.cancel();
+      try {
+        await rpc.call('desk.unsubscribe', const {});
+      } on Object {
+        // 连接已断开时忽略
+      }
+      try {
+        await receiver.stop();
+      } on Object {
+        // 忽略停止异常
+      }
+      tsBridge?.close();
+    } finally {
+      deskWatchBarrier.clear(done.future);
+      if (!done.isCompleted) done.complete();
+    }
+  }
+}

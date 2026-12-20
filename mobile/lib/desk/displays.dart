@@ -13,6 +13,8 @@ class DeskDisplay {
     required this.pixelWidth,
     required this.pixelHeight,
     required this.main,
+    this.isVirtual = false,
+    this.refreshRate = 0,
   });
 
   final int id;
@@ -21,6 +23,8 @@ class DeskDisplay {
   final int pixelWidth;
   final int pixelHeight;
   final bool main;
+  final bool isVirtual;
+  final double refreshRate;
 
   static DeskDisplay? parse(Object? raw) {
     if (raw is! Map) return null;
@@ -36,6 +40,8 @@ class DeskDisplay {
       pixelWidth: i(raw['pw']),
       pixelHeight: i(raw['ph']),
       main: raw['main'] == true,
+      isVirtual: raw['isVirtual'] == true,
+      refreshRate: n(raw['refreshRate']),
     );
   }
 }
@@ -118,6 +124,24 @@ class DeskDisplays {
   final bool gone;
 
   bool get several => list.length > 1;
+
+  /// 当前正在观看且标记为 Mac 虚拟屏的显示器对象；未看虚拟屏时为 null。
+  DeskDisplay? get currentDisplay {
+    for (final d in list) {
+      if (d.id == current) return d;
+    }
+    return null;
+  }
+
+  /// 列表中存在的虚拟屏（如果有）。
+  DeskDisplay? get virtualDisplay {
+    for (final d in list) {
+      if (d.isVirtual) return d;
+    }
+    return null;
+  }
+
+  bool get watchingVirtual => window == null && currentDisplay?.isVirtual == true;
 
   static DeskDisplays parse(Map<String, Object?> frame) {
     final raw = frame['displays'];
