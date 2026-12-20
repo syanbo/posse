@@ -313,13 +313,13 @@ func (a *app) reactiveOn(sel func(*appSignals) *ui.Signal[uint64], fn func()) {
 
 // measureText 用 1.0 的 ui.ShapeText 测量纯文本宽高（替代已移除的 c.MeasureText / p.MeasureText）。
 func measureText(text string, attr s.Attr, maxWidth float32) (float32, float32) {
-	l := ui.ShapeText(text, attr, maxWidth)
+	l := ui.ShapeText(text, withUIFont(attr), maxWidth)
 	return l.Width, l.Height
 }
 
 // measureSpans 用 1.0 的 ui.ShapeRichText 测量富文本段宽高（替代 c.MeasureText(w, spans...)）。
 func measureSpans(maxWidth float32, spans ...ui.Span) (float32, float32) {
-	l := ui.ShapeRichText(spans, s.Attr{}, maxWidth)
+	l := ui.ShapeRichText(spans, withUIFont(s.Attr{}), maxWidth)
 	return l.Width, l.Height
 }
 

@@ -836,9 +836,9 @@ func (r mdView) measure(b mdBlock, cols int) {
 	cjk := map[uint16]float32{}
 	baseAttr := func(header bool) mygostyle.Attr {
 		if header {
-			return mygostyle.Of(mygostyle.FontSize(r.body()), mygostyle.FontWeight(mygostyle.Weight(fwBold)))
+			return withUIFont(mygostyle.Of(mygostyle.FontSize(r.body()), mygostyle.FontWeight(mygostyle.Weight(fwBold))))
 		}
-		return mygostyle.FontSize(r.body())
+		return withUIFont(mygostyle.FontSize(r.body()))
 	}
 	for ri, row := range b.rows {
 		header := ri == 0

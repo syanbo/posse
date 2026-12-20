@@ -15269,5 +15269,17 @@
         "example": "3"
       }
     }
+  },
+  "settingsUIFont": "Interface Font",
+  "@settingsUIFont": {
+    "description": "Label for selecting between bundled Geist and the system default interface font in Appearance settings."
+  },
+  "settingsUIFontGeist": "Geist (Built-in)",
+  "@settingsUIFontGeist": {
+    "description": "Option label for Posse's built-in Geist interface font."
+  },
+  "settingsUIFontSystem": "System Default",
+  "@settingsUIFontSystem": {
+    "description": "Option label for falling back to the operating system's default interface font."
   }
 }

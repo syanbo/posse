@@ -98,7 +98,11 @@ func (a *app) skillsFilterMenu(filter *int, agents []skills.Agent) {
 	if *filter > 0 && *filter < len(labels) {
 		tip = labels[*filter]
 	}
-	b := toggleIconBox("skills-filter", iconFilter, tip, *filter > 0, compactBox(), smallIcon(), rRow)
+	ic := iconFilter
+	if *filter > 0 {
+		ic = iconFilterFilled
+	}
+	b := toggleIconBox("skills-filter", ic, tip, *filter > 0, compactBox(), smallIcon(), rRow)
 	menuButton(b, func(menu *popMenu) {
 		counts := make([]int, len(labels))
 		if a.skills.page == 0 {

@@ -112,5 +112,5 @@ func (a *app) block(label string, fn func()) {
 	})
 }
 
-// monoFont 用于路径和命令；系统的 monospace 在部分环境下会落到 Courier
-const monoFont = "SF Mono, Menlo, monospace"
+// monoFont 用于路径、分支、端口号和命令；优先使用桌面端内置 Geist Mono，未注册时回退 SF Mono / Menlo。
+const monoFont = bundledMonoFontName + ", SF Mono, Menlo, PingFang SC, monospace"

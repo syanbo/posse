@@ -933,7 +933,8 @@ func TestGroupChatCollapsedCountMatchesDraftStyle(t *testing.T) {
 	if !ok {
 		t.Fatal("group chat unread count '3' missing")
 	}
-	if draftCount.X != gcCount.X || draftCount.W != gcCount.W || draftCount.H != gcCount.H {
+	near := func(a, b float32) bool { return a-b <= 0.01 && b-a <= 0.01 }
+	if !near(draftCount.X, gcCount.X) || !near(draftCount.W, gcCount.W) || !near(draftCount.H, gcCount.H) {
 		t.Fatalf("group chat count rect %v does not match draft count rect %v", gcCount, draftCount)
 	}
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {

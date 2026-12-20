@@ -50856,3 +50856,55 @@ func SettingsAutoSaveIdleSeconds(count int) string {
 func (msgs Messages) SettingsAutoSaveIdleSeconds(count int) string {
 	return Catalog.Format(msgs.locale, "settingsAutoSaveIdleSeconds", map[string]any{"count": count})
 }
+
+// SettingsUIFont says "Interface Font"
+// in the language the app shows.
+//
+// Label for selecting between bundled Geist and the system default
+// interface font in Appearance settings.
+func SettingsUIFont() string {
+	return Catalog.Say("settingsUIFont", nil)
+}
+
+// SettingsUIFont says "Interface Font"
+// in the language of msgs.
+//
+// Label for selecting between bundled Geist and the system default
+// interface font in Appearance settings.
+func (msgs Messages) SettingsUIFont() string {
+	return Catalog.Format(msgs.locale, "settingsUIFont", nil)
+}
+
+// SettingsUIFontGeist says "Geist (Built-in)"
+// in the language the app shows.
+//
+// Option label for Posse's built-in Geist interface font.
+func SettingsUIFontGeist() string {
+	return Catalog.Say("settingsUIFontGeist", nil)
+}
+
+// SettingsUIFontGeist says "Geist (Built-in)"
+// in the language of msgs.
+//
+// Option label for Posse's built-in Geist interface font.
+func (msgs Messages) SettingsUIFontGeist() string {
+	return Catalog.Format(msgs.locale, "settingsUIFontGeist", nil)
+}
+
+// SettingsUIFontSystem says "System Default"
+// in the language the app shows.
+//
+// Option label for falling back to the operating system's default interface
+// font.
+func SettingsUIFontSystem() string {
+	return Catalog.Say("settingsUIFontSystem", nil)
+}
+
+// SettingsUIFontSystem says "System Default"
+// in the language of msgs.
+//
+// Option label for falling back to the operating system's default interface
+// font.
+func (msgs Messages) SettingsUIFontSystem() string {
+	return Catalog.Format(msgs.locale, "settingsUIFontSystem", nil)
+}

@@ -21,12 +21,12 @@ import (
 // Git 日志里的 diff、改动卡片。字体为空表示使用各自的默认字体栈。
 
 const (
-	defaultTermFontName   = "Menlo"
-	defaultEditorFontName = "JetBrains Mono"
+	defaultTermFontName   = bundledMonoFontName
+	defaultEditorFontName = bundledMonoFontName
 	nerdFontFamily        = "JetBrainsMono Nerd Font Mono"
-	// 终端以等宽字体定列宽，苹方补足中文和两格宽的全角标点。
-	termFontFamily   = defaultTermFontName + ", PingFang SC, " + nerdFontFamily + ", monospace"
-	editorFontFamily = nerdFontFamily + ", " + defaultEditorFontName + ", PingFang SC, monospace"
+	// 终端与编辑器默认使用内置 Geist Mono（与手机端统一），按需回退 Nerd Font、系统等宽与苹方。
+	termFontFamily   = defaultTermFontName + ", " + nerdFontFamily + ", Menlo, PingFang SC, monospace"
+	editorFontFamily = defaultEditorFontName + ", " + nerdFontFamily + ", JetBrains Mono, PingFang SC, monospace"
 )
 
 // defaultEditorFontSize 比终端默认小一号：同样的字号下编辑器显得比终端挤。

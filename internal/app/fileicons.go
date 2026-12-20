@@ -51,6 +51,14 @@ var (
 	iconDirAppIcon   = icon(`<rect x="4.5" y="4.5" width="15" height="15" rx="4.25"/><path d="m12 8.5 1 2.25 2.5.25-1.9 1.65.6 2.45L12 13.8l-2.2 1.3.6-2.45L8.5 11l2.5-.25z"/>`)
 	iconDirBundle    = icon(`<path d="M12 3.5 19.5 7.75v8.5L12 20.5l-7.5-4.25v-8.5z"/><path d="M4.5 7.75 12 12l7.5-4.25M12 12v8.5"/>`)
 	iconFileBox      = icon(`<path d="M3.5 12.5h17c-.5 4.25-3.9 7.25-8.5 7.25s-8-3-8.5-7.25z"/><path d="M6 12.5v-4h9v4M9 8.5v4M12 8.5v4M9 8.5v-4h3v4"/>`)
+	// 文件树复用部分侧栏轮廓，但统一保持 1.5 描边，与其余文件类型图标及手机端生成表一致。
+	iconFileCode   = icon(codeShape)
+	iconFileShell  = icon(terminalShape)
+	iconFileData   = icon(bracesShape)
+	iconFileImg    = icon(imageShape)
+	iconFileGit    = icon(branchShape)
+	iconFileJava   = icon(coffeeShape)
+	iconFileLocale = icon(globeShape)
 )
 
 type fileKind int
@@ -106,14 +114,14 @@ var fileKinds = [...]struct {
 	kindTS:             {iconFileTS, 1},
 	kindJS:             {iconFileJS, 4},
 	kindGo:             {iconFileGo, 5},
-	kindCode:           {iconCode, 1},
-	kindShell:          {iconTerminal, 2},
+	kindCode:           {iconFileCode, 1},
+	kindShell:          {iconFileShell, 2},
 	kindMarkup:         {iconFileMark, 0},
 	kindStyle:          {iconFileCSS, 3},
-	kindData:           {iconBraces, 4},
+	kindData:           {iconFileData, 4},
 	kindMarkdown:       {iconFileMD, 1},
 	kindText:           {iconFileText, -1},
-	kindImage:          {iconImage, 2},
+	kindImage:          {iconFileImg, 2},
 	kindVideo:          {iconFileVid, 3},
 	kindAudio:          {iconFileAud, 3},
 	kindTable:          {iconFileGrid, 2},
@@ -121,13 +129,13 @@ var fileKinds = [...]struct {
 	kindArchive:        {iconFileZip, 4},
 	kindPDF:            {iconFilePDF, 0},
 	kindLock:           {iconFileLock, -1},
-	kindGit:            {iconBranch, 0},
+	kindGit:            {iconFileGit, 0},
 	kindDocker:         {iconFileBox, 1},
 	kindDart:           {iconFileDart, 1},
 	kindFlutter:        {iconFileFlutter, 1},
 	kindSwift:          {iconFileSwift, 0},
 	kindKotlin:         {iconFileKotlin, 3},
-	kindJava:           {iconCoffee, 0},
+	kindJava:           {iconFileJava, 0},
 	kindVue:            {iconFileVue, 2},
 	kindAndroid:        {iconFileDroid, 2},
 	kindGradle:         {iconFileGradle, 5},
@@ -139,7 +147,7 @@ var fileKinds = [...]struct {
 	kindXcodeWorkspace: {iconDirWorkspace, 1},
 	kindAssets:         {iconDirAssets, 2},
 	kindAppIcon:        {iconDirAppIcon, 2},
-	kindLocale:         {iconGlobe, 1},
+	kindLocale:         {iconFileLocale, 1},
 	kindBundle:         {iconDirBundle, 4},
 }
 

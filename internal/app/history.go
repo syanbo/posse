@@ -1129,7 +1129,11 @@ func (a *app) historyAgentMenu() {
 	if h.agent > 0 && h.agent < len(historyAgents) {
 		tip = historyAgentLabel(m, historyAgents[h.agent])
 	}
-	b := toggleIconBox("history-agent", iconFilter, tip, h.agent > 0, compactBox(), fsBody, rRow)
+	ic := iconFilter
+	if h.agent > 0 {
+		ic = iconFilterFilled
+	}
+	b := toggleIconBox("history-agent", ic, tip, h.agent > 0, compactBox(), fsBody, rRow)
 	menuButton(b, func(menu *popMenu) {
 		ordered := append([]string{""}, a.historyAgentOrder()...)
 		for _, ag := range ordered {

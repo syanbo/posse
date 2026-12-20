@@ -929,6 +929,7 @@ func editorTheme(dark bool) *editor.Theme {
 var posseThemePairCache struct {
 	set      *resolvedThemeSet
 	uiSmooth bool
+	uiFont   string
 	fsBody   float32
 	fwBody   int
 	fwBold   int
@@ -941,6 +942,7 @@ func posseThemePair() (light, dark *ui.Theme) {
 	s := currentThemeSet()
 	if posseThemePairCache.set == s &&
 		posseThemePairCache.uiSmooth == uiSmooth &&
+		posseThemePairCache.uiFont == uiFontFamily &&
 		posseThemePairCache.fsBody == fsBody &&
 		posseThemePairCache.fwBody == fwBody &&
 		posseThemePairCache.fwBold == fwBold &&
@@ -948,11 +950,12 @@ func posseThemePair() (light, dark *ui.Theme) {
 		return posseThemePairCache.lt, posseThemePairCache.dt
 	}
 	lcp := *s.light
-	lcp.FlatText, lcp.FontSize, lcp.FontWeight = !uiSmooth, fsBody, fwBody
+	lcp.FlatText, lcp.Font, lcp.FontSize, lcp.FontWeight = !uiSmooth, uiFontFamily, fsBody, fwBody
 	dcp := *s.dark
-	dcp.FlatText, dcp.FontSize, dcp.FontWeight = !uiSmooth, fsBody, fwBody
+	dcp.FlatText, dcp.Font, dcp.FontSize, dcp.FontWeight = !uiSmooth, uiFontFamily, fsBody, fwBody
 	posseThemePairCache.set = s
 	posseThemePairCache.uiSmooth = uiSmooth
+	posseThemePairCache.uiFont = uiFontFamily
 	posseThemePairCache.fsBody = fsBody
 	posseThemePairCache.fwBody = fwBody
 	posseThemePairCache.fwBold = fwBold
@@ -2366,8 +2369,9 @@ func discSendButton(label, tip string, disabled bool) ui.Element {
 
 func liftButton(b ui.Element) ui.Element {
 	t := curTheme()
-	v, h := t.Space(1.5), t.Space(3.5) // mygo 按钮的默认内边距
-	return b.Style(style.Padding(v-cjkLift, h, v+cjkLift, h))
+	h := t.Space(3.5)
+	// 锁定与 textButton 相同的高度，避免不同界面字体的自然行高差异导致主按钮与次按钮同行错位。
+	return b.Style(style.Height(sz(28)), style.Padding(0, h, 2*cjkLift, h))
 }
 
 // segmented 是分段选择：轨道是一层淡底，选中的一段填强调色；通过返回元素的 OnChange 监听选择变化。

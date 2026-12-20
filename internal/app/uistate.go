@@ -97,6 +97,7 @@ type uiState struct {
 	InactivePaneDim      bool                       `json:"inactivePaneDim,omitempty"`      // 分栏时柔和压暗非聚焦窗格
 	ThemeSyncClaude      bool                       `json:"themeSyncClaude,omitempty"`      // 是否将明暗主题自动同步到 Claude Code CLI（dark-ansi / light-ansi）
 	UISmooth             bool                       `json:"uiSmooth,omitempty"`             // 界面文字用系统的字体平滑（更粗），默认不用
+	UIFont               string                     `json:"uiFont,omitempty"`               // 界面字体预设：空为内置 Geist + 苹方，"system" 退回系统默认字体
 	UIFontSize           float32                    `json:"uiFontSize,omitempty"`           // 界面正文字号，0 表示默认
 	UIWeight             int                        `json:"uiWeight,omitempty"`             // 界面正文字重，0 表示默认
 	UIBoldWeight         int                        `json:"uiBoldWeight,omitempty"`         // 界面标题的字重，0 表示默认

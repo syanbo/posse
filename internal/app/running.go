@@ -26,7 +26,11 @@ func (a *app) sidebarGroupSwitch() {
 		if len(a.projects) == 0 && !on {
 			return
 		}
-		toggleIconButton("sidebar-group", iconFilter, L().RunningFilterTip(), on).OnClick(func() {
+		ic := iconFilter
+		if on {
+			ic = iconFilterFilled
+		}
+		toggleIconButton("sidebar-group", ic, L().RunningFilterTip(), on).OnClick(func() {
 			a.state.SidebarGroup = ""
 			if !on {
 				a.state.SidebarGroup = sidebarByStatus

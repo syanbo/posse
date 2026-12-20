@@ -3063,5 +3063,8 @@
   "settingsAutoSaveOnBlurNote": "焦点切回终端、其他标签或切换到其他应用时立即写入磁盘。",
   "settingsAutoSaveOnIdle": "停止编辑后保存",
   "settingsAutoSaveIdleDelay": "延迟时间",
-  "settingsAutoSaveIdleSeconds": "{count, plural, other {# 秒}}"
+  "settingsAutoSaveIdleSeconds": "{count, plural, other {# 秒}}",
+  "settingsUIFont": "界面字体",
+  "settingsUIFontGeist": "Geist（内置）",
+  "settingsUIFontSystem": "系统默认"
 }

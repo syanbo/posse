@@ -97,7 +97,7 @@ type mdLiveText struct {
 }
 
 func shapeMDLiveText(text string, attr s.Attr, width float32) *mdLiveText {
-	l := ui.ShapeText(text, attr, width)
+	l := ui.ShapeText(text, withUIFont(attr), width)
 	return &mdLiveText{
 		w: l.Width,
 		h: l.Height,
@@ -108,7 +108,7 @@ func shapeMDLiveText(text string, attr s.Attr, width float32) *mdLiveText {
 }
 
 func shapeMDLiveRichText(spans []ui.Span, attr s.Attr, width float32) *mdLiveText {
-	l := ui.ShapeRichText(spans, attr, width)
+	l := ui.ShapeRichText(spans, withUIFont(attr), width)
 	return &mdLiveText{
 		w: l.Width,
 		h: l.Height,
@@ -1336,7 +1336,7 @@ func drawLiveBackgrounds(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *
 				painter.Border(box, p.line, hairline, rRow)
 			}
 			if card.errMsg != "" {
-				tl := ui.ShapeText(card.errMsg, s.FontSize(mt.smallSize), max(cw-2*mt.codePadX, 80))
+				tl := ui.ShapeText(card.errMsg, withUIFont(s.FontSize(mt.smallSize)), max(cw-2*mt.codePadX, 80))
 				painter.Text(tl, baseX+mt.codePadX, y0+mt.codePadY, t.Danger)
 			}
 		}
@@ -1495,7 +1495,7 @@ func drawLiveOverlays(painter *ui.Painter, rect ui.Rect, doc *mdLiveDoc, lv *mdL
 				painter.Fill(dot, t.TextMuted, 1)
 			}
 		} else if info.listOrdText != "" {
-			tl := ui.ShapeText(info.listOrdText, s.Of(s.FontSize(mt.size), s.LineHeight(1.5), s.FontFeatures("tnum")), 0)
+			tl := ui.ShapeText(info.listOrdText, withUIFont(s.Of(s.FontSize(mt.size), s.LineHeight(1.5), s.FontFeatures("tnum"))), 0)
 			painter.Text(tl, wx+r.W-mt.gapEm(6)-tl.Width, baseY+pr.Y, t.TextMuted)
 		}
 	}
@@ -1553,7 +1553,7 @@ func layoutLiveTable(t *ui.Theme, b *mdBlock, availW float32, mt mdLiveMetrics) 
 	cellPad := 2*padX + 1
 	minW := make([]float32, cols)
 	maxW := make([]float32, cols)
-	baseAttr := s.Of(s.FontSize(mt.size), s.LineHeight(1.5))
+	baseAttr := withUIFont(s.Of(s.FontSize(mt.size), s.LineHeight(1.5)))
 	cjk := map[uint16]float32{}
 	for ri, row := range b.rows {
 		header := ri == 0
@@ -1795,7 +1795,7 @@ func drawLiveImage(painter *ui.Painter, box ui.Rect, entry mdImgEntry, alt strin
 		if label == "" {
 			label = "..."
 		}
-		tl := ui.ShapeText(label, s.FontSize(mt.smallSize), max(box.W-2*mt.gapEm(8), 40))
+		tl := ui.ShapeText(label, withUIFont(s.FontSize(mt.smallSize)), max(box.W-2*mt.gapEm(8), 40))
 		tw, th := tl.Width, tl.Height
 		padX, padY := mt.gapEm(8), mt.gapEm(2)
 		pill := ui.Rect{X: box.X, Y: box.Y, W: min(tw+2*padX, box.W), H: th + 2*padY}

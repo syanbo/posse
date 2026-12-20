@@ -7,10 +7,15 @@ func brandIcon(d string) *ui.SVG {
 	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" fill-rule="evenodd" d="` + d + `"/></svg>`))
 }
 
-// icon 解析 24×24 的描边图标，用 currentColor 绘制。描边 1.5 与旁边常规字重的文字匹配。
+// icon 解析 24×24 的描边图标，用 currentColor 绘制。描边 1.5 用于文件类型与线条较密的图标，避免小尺寸下细节糊在一起。
 // 图形的外框要在 24 格里居中：图标和文字、勾选框按中心对齐，偏了的用外层 translate 挪回来。
 func icon(shapes string) *ui.SVG {
 	return svgOf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">` + shapes + `</svg>`)
+}
+
+// compactIcon 用于 14–16px 的侧栏、工具栏与紧凑操作图标；1.7 描边在缩小到 ~0.625× 时约 1.06px，刚好压住像素网格而不发虚。
+func compactIcon(shapes string) *ui.SVG {
+	return svgOf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">` + shapes + `</svg>`)
 }
 
 // svgSource 记着每个图标的 SVG 源码：手机端的文件类型图标由测试照它生成（TestMobileFileIcons）。
@@ -23,9 +28,15 @@ func svgOf(src string) *ui.SVG {
 }
 
 const (
-	folderShape = `<path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2h7.4a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>`
-	fileShape   = `<path d="M6.75 3.75h6.5l4 4v11.5c0 .55-.45 1-1 1h-9.5c-.55 0-1-.45-1-1V4.75c0-.55.45-1 1-1z"/><path d="M13.25 3.75v4h4"/>`
-	branchShape = `<circle cx="7" cy="6" r="2.25"/><circle cx="7" cy="18" r="2.25"/><circle cx="17" cy="7.5" r="2.25"/><path d="M7 8.25v7.5M17 9.75c0 3.75-3.25 5.25-7.5 6"/>`
+	folderShape   = `<path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2h7.4a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>`
+	fileShape     = `<path d="M6.75 3.75h6.5l4 4v11.5c0 .55-.45 1-1 1h-9.5c-.55 0-1-.45-1-1V4.75c0-.55.45-1 1-1z"/><path d="M13.25 3.75v4h4"/>`
+	branchShape   = `<circle cx="7" cy="6" r="2.25"/><circle cx="7" cy="18" r="2.25"/><circle cx="17" cy="7.5" r="2.25"/><path d="M7 8.25v7.5M17 9.75c0 3.75-3.25 5.25-7.5 6"/>`
+	terminalShape = `<g transform="translate(0 -0.5)"><path d="m5 16 5-4-5-4M12 17h7"/></g>`
+	imageShape    = `<rect x="3.75" y="5" width="16.5" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m20.25 15.5-4.5-4.5-8.5 8"/>`
+	globeShape    = `<circle cx="12" cy="12" r="8.25"/><path d="M3.75 12h16.5M12 3.75c2.2 2.3 3.25 5.05 3.25 8.25S14.2 17.95 12 20.25C9.8 17.95 8.75 15.2 8.75 12S9.8 6.05 12 3.75z"/>`
+	coffeeShape   = `<g transform="translate(-0.5 0.5)"><path d="M17 8.5h1a3 3 0 0 1 0 6h-1"/><path d="M4 8.5h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M8 3.5v2M12 3.5v2"/></g>`
+	codeShape     = `<path d="m8.5 7.5-4.5 4.5 4.5 4.5M15.5 7.5l4.5 4.5-4.5 4.5M13.25 5.5l-2.5 13"/>`
+	bracesShape   = `<path d="M8.5 4H8a2 2 0 0 0-2 2v3.5a2.5 2.5 0 0 1-2.5 2.5A2.5 2.5 0 0 1 6 14.5V18a2 2 0 0 0 2 2h.5"/><path d="M15.5 4h.5a2 2 0 0 1 2 2v3.5a2.5 2.5 0 0 0 2.5 2.5 2.5 2.5 0 0 0-2.5 2.5V18a2 2 0 0 1-2 2h-.5"/>`
 )
 
 const hexPath = `M12 2.75 20 7.375v9.25L12 21.25 4 16.625v-9.25z`
@@ -34,104 +45,105 @@ const hexPath = `M12 2.75 20 7.375v9.25L12 21.25 4 16.625v-9.25z`
 var iconAntigravity = brandIcon(`M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z`)
 
 var (
-	iconPlus        = icon(`<path d="M12 4v16M4 12h16"/>`)
-	iconClose       = icon(`<path d="M17 7 7 17M7 7l10 10"/>`)
-	iconSearch      = icon(`<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>`)
-	iconTerminal    = icon(`<g transform="translate(0 -0.5)"><path d="m5 16 5-4-5-4M12 17h7"/></g>`)
-	iconHost        = icon(`<rect x="3.5" y="4.25" width="17" height="11.75" rx="2"/><path d="M8.5 19.75h7M12 16v3.75"/>`)
+	iconPlus        = compactIcon(`<path d="M12 4v16M4 12h16"/>`)
+	iconClose       = compactIcon(`<path d="M17 7 7 17M7 7l10 10"/>`)
+	iconSearch      = compactIcon(`<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>`)
+	iconTerminal    = compactIcon(terminalShape)
+	iconHost        = compactIcon(`<rect x="3.5" y="4.25" width="17" height="11.75" rx="2"/><path d="M8.5 19.75h7M12 16v3.75"/>`)
 	iconFolder      = icon(folderShape)
-	iconBranch      = icon(branchShape)
-	iconHome        = icon(`<g transform="translate(0 0.5)"><path d="M4 10.4a1.5 1.5 0 0 1 .55-1.16l6.5-5.3a1.5 1.5 0 0 1 1.9 0l6.5 5.3a1.5 1.5 0 0 1 .55 1.16V18a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18z"/><path d="M9.75 19.5v-4.75a1 1 0 0 1 1-1h2.5a1 1 0 0 1 1 1v4.75"/></g>`) // 项目下的主工作区，和项目行的文件夹区分开
-	iconExtensions  = icon(`<rect x="4" y="4" width="7" height="7" rx="1.75"/><rect x="13" y="4" width="7" height="7" rx="1.75"/><rect x="4" y="13" width="7" height="7" rx="1.75"/><path d="M16.5 13.5v6M13.5 16.5h6"/>`)
+	iconBranch      = compactIcon(branchShape)
+	iconHome        = compactIcon(`<g transform="translate(0 0.5)"><path d="M4 10.4a1.5 1.5 0 0 1 .55-1.16l6.5-5.3a1.5 1.5 0 0 1 1.9 0l6.5 5.3a1.5 1.5 0 0 1 .55 1.16V18a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18z"/><path d="M9.75 19.5v-4.75a1 1 0 0 1 1-1h2.5a1 1 0 0 1 1 1v4.75"/></g>`) // 项目下的主工作区，和项目行的文件夹区分开
+	iconExtensions  = compactIcon(`<rect x="4" y="4" width="7" height="7" rx="1.75"/><rect x="13" y="4" width="7" height="7" rx="1.75"/><rect x="4" y="13" width="7" height="7" rx="1.75"/><path d="M16.5 13.5v6M13.5 16.5h6"/>`)
 	iconPlay        = icon(`<path d="M8.5 6.2v11.6a.6.6 0 0 0 .92.5l9.1-5.8a.6.6 0 0 0 0-1L9.42 5.7a.6.6 0 0 0-.92.5z" fill="currentColor"/>`)
 	iconPause       = icon(`<rect x="7" y="5.5" width="3.5" height="13" rx="0.8" fill="currentColor"/><rect x="13.5" y="5.5" width="3.5" height="13" rx="0.8" fill="currentColor"/>`)
-	iconLoop        = icon(`<path d="m17 4.5 2.75 2.75L17 10"/><path d="M4.25 11.5v-1.25a3 3 0 0 1 3-3h12.5"/><path d="m7 19.5-2.75-2.75L7 14"/><path d="M19.75 12.5v1.25a3 3 0 0 1-3 3H4.25"/>`)
-	iconVolume      = icon(`<path d="M4.5 9.5h3.5l4.75-4v13l-4.75-4H4.5z"/><path d="M16 9a4.25 4.25 0 0 1 0 6M18.75 6.5a7.75 7.75 0 0 1 0 11"/>`)
-	iconMute        = icon(`<path d="M4.5 9.5h3.5l4.75-4v13l-4.75-4H4.5z"/><path d="m16.25 9.5 4.5 5M20.75 9.5l-4.5 5"/>`)
-	iconImage       = icon(`<rect x="3.75" y="5" width="16.5" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m20.25 15.5-4.5-4.5-8.5 8"/>`)
+	iconLoop        = compactIcon(`<path d="m17 4.5 2.75 2.75L17 10"/><path d="M4.25 11.5v-1.25a3 3 0 0 1 3-3h12.5"/><path d="m7 19.5-2.75-2.75L7 14"/><path d="M19.75 12.5v1.25a3 3 0 0 1-3 3H4.25"/>`)
+	iconVolume      = compactIcon(`<path d="M4.5 9.5h3.5l4.75-4v13l-4.75-4H4.5z"/><path d="M16 9a4.25 4.25 0 0 1 0 6M18.75 6.5a7.75 7.75 0 0 1 0 11"/>`)
+	iconMute        = compactIcon(`<path d="M4.5 9.5h3.5l4.75-4v13l-4.75-4H4.5z"/><path d="m16.25 9.5 4.5 5M20.75 9.5l-4.5 5"/>`)
+	iconImage       = compactIcon(imageShape)
 	iconChecker     = icon(`<rect x="4.5" y="4.5" width="15" height="15" rx="2"/><path d="M4.5 4.5h7.5v7.5H4.5zM12 12h7.5v7.5H12z" fill="currentColor" stroke="none"/>`)
-	iconCopy        = icon(`<rect x="8.5" y="8.5" width="11" height="11" rx="2.25"/><path d="M15.5 8.5V6.25a1.75 1.75 0 0 0-1.75-1.75h-7.5A1.75 1.75 0 0 0 4.5 6.25v7.5c0 .97.78 1.75 1.75 1.75H8.5"/>`)
-	iconOpen        = icon(`<path d="M13.5 4.5h6v6M19.5 4.5 11 13M18 14v4.25c0 .97-.78 1.75-1.75 1.75h-10.5c-.97 0-1.75-.78-1.75-1.75V7.75C4 6.78 4.78 6 5.75 6H10"/>`)
-	iconPhone       = icon(`<rect x="6.5" y="3" width="11" height="18" rx="2.5"/><path d="M10.5 17.75h3"/>`)
-	iconWifi        = icon(`<path d="M5 12.55a11 11 0 0 1 14 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"/>`)
-	iconArrowUp     = icon(`<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>`)
-	iconArrowDown   = icon(`<path d="M12 5v14"/><path d="m6 13 6 6 6-6"/>`)
-	iconArrowRight  = icon(`<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>`)
-	iconCheck       = icon(`<path d="m5 12.5 4.5 4.5L19 7.5"/>`)
-	iconChevron     = icon(`<path d="m9.5 6.5 5.5 5.5-5.5 5.5"/>`)
-	iconChevronLeft = icon(`<path d="m14.5 6.5-5.5 5.5 5.5 5.5"/>`)
-	iconBellOutline = icon(`<path d="M5.75 15.5h12.5l-1.3-2.2V9.75a4.95 4.95 0 1 0-9.9 0v3.55L5.75 15.5z"/><path d="M9.75 18.25a2.4 2.4 0 0 0 4.5 0"/>`)
-	iconBack        = icon(`<path d="M19 12H5M11 6l-6 6 6 6"/>`)
-	iconForward     = icon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
-	iconGlobe       = icon(`<circle cx="12" cy="12" r="8.25"/><path d="M3.75 12h16.5M12 3.75c2.2 2.3 3.25 5.05 3.25 8.25S14.2 17.95 12 20.25C9.8 17.95 8.75 15.2 8.75 12S9.8 6.05 12 3.75z"/>`)
+	iconCopy        = compactIcon(`<rect x="8.5" y="8.5" width="11" height="11" rx="2.25"/><path d="M15.5 8.5V6.25a1.75 1.75 0 0 0-1.75-1.75h-7.5A1.75 1.75 0 0 0 4.5 6.25v7.5c0 .97.78 1.75 1.75 1.75H8.5"/>`)
+	iconOpen        = compactIcon(`<path d="M13.5 4.5h6v6M19.5 4.5 11 13M18 14v4.25c0 .97-.78 1.75-1.75 1.75h-10.5c-.97 0-1.75-.78-1.75-1.75V7.75C4 6.78 4.78 6 5.75 6H10"/>`)
+	iconPhone       = compactIcon(`<rect x="6.5" y="3" width="11" height="18" rx="2.5"/><path d="M10.5 17.75h3"/>`)
+	iconWifi        = compactIcon(`<path d="M5 12.55a11 11 0 0 1 14 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"/>`)
+	iconArrowUp     = compactIcon(`<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>`)
+	iconArrowDown   = compactIcon(`<path d="M12 5v14"/><path d="m6 13 6 6 6-6"/>`)
+	iconArrowRight  = compactIcon(`<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>`)
+	iconCheck       = compactIcon(`<path d="m5 12.5 4.5 4.5L19 7.5"/>`)
+	iconChevron     = compactIcon(`<path d="m9.5 6.5 5.5 5.5-5.5 5.5"/>`)
+	iconChevronLeft = compactIcon(`<path d="m14.5 6.5-5.5 5.5 5.5 5.5"/>`)
+	iconBellOutline = compactIcon(`<path d="M5.75 15.5h12.5l-1.3-2.2V9.75a4.95 4.95 0 1 0-9.9 0v3.55L5.75 15.5z"/><path d="M9.75 18.25a2.4 2.4 0 0 0 4.5 0"/>`)
+	iconBack        = compactIcon(`<path d="M19 12H5M11 6l-6 6 6 6"/>`)
+	iconForward     = compactIcon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
+	iconGlobe       = compactIcon(globeShape)
 	// 文件夹、文件里一个拐弯的箭头：符号链接（访达替身的样子）
 	iconFolderLink = icon(folderShape + `<path d="M9.5 16.25v-1a2.25 2.25 0 0 1 2.25-2.25h3.75"/><path d="m13.75 11 2 2-2 2"/>`)
 	iconFileLink   = icon(fileShape + `<path d="M9 17v-.75A2.25 2.25 0 0 1 11.25 14h3"/><path d="m12.75 12 2 2-2 2"/>`)
 	iconFile       = icon(fileShape)
 	iconChanges    = icon(fileShape + `<path d="M11.5 9.75v4M9.5 11.75h4M9.5 16.5h4"/>`) // 文件加减号：工作区改动文件数
-	iconTag        = icon(`<path d="M4.5 4.5h7l8 8-7 7-8-8z"/><circle cx="8.5" cy="8.5" r="1.25"/>`)
-	iconRevertHunk = icon(`<path d="m6 7 5 5-5 5M13 7l5 5-5 5"/>`) // diff 里每处改动旁的 >>，照 WebStorm
-	iconRollback   = icon(`<g transform="translate(0 -0.5)"><path d="M9 14 4.5 9.5 9 5"/><path d="M4.75 9.5h9.5a5.25 5.25 0 0 1 0 10.5H11"/></g>`)
-	iconRefresh    = icon(`<path d="M19.25 12a7.25 7.25 0 1 1-2.12-5.13"/><path d="M19.5 4.5v3.75h-3.75"/>`)
-	iconShelve     = icon(`<rect x="4" y="4.5" width="16" height="5" rx="1.5"/><path d="M5.5 9.5v8.25c0 .97.78 1.75 1.75 1.75h9.5c.97 0 1.75-.78 1.75-1.75V9.5M10 13h4"/>`)
-	iconUp         = icon(`<path d="m6.5 14.5 5.5-5.5 5.5 5.5"/>`)
-	iconDown       = icon(`<path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>`)
-	iconFetch      = icon(`<path d="M17.5 6.5 7 17M7 9.5V17h7.5"/>`)
-	iconPush       = icon(`<path d="M6.5 17.5 17 7M9.5 7H17v7.5"/>`)
-	iconCommit     = icon(`<circle cx="12" cy="12" r="3.25"/><path d="M3.5 12h5.25M15.25 12h5.25"/>`)
+	iconTag        = compactIcon(`<path d="M4.5 4.5h7l8 8-7 7-8-8z"/><circle cx="8.5" cy="8.5" r="1.25"/>`)
+	iconRevertHunk = compactIcon(`<path d="m6 7 5 5-5 5M13 7l5 5-5 5"/>`) // diff 里每处改动旁的 >>，照 WebStorm
+	iconRollback   = compactIcon(`<g transform="translate(0 -0.5)"><path d="M9 14 4.5 9.5 9 5"/><path d="M4.75 9.5h9.5a5.25 5.25 0 0 1 0 10.5H11"/></g>`)
+	iconRefresh    = compactIcon(`<path d="M19.25 12a7.25 7.25 0 1 1-2.12-5.13"/><path d="M19.5 4.5v3.75h-3.75"/>`)
+	iconShelve     = compactIcon(`<rect x="4" y="4.5" width="16" height="5" rx="1.5"/><path d="M5.5 9.5v8.25c0 .97.78 1.75 1.75 1.75h9.5c.97 0 1.75-.78 1.75-1.75V9.5M10 13h4"/>`)
+	iconUp         = compactIcon(`<path d="m6.5 14.5 5.5-5.5 5.5 5.5"/>`)
+	iconDown       = compactIcon(`<path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>`)
+	iconFetch      = compactIcon(`<path d="M17.5 6.5 7 17M7 9.5V17h7.5"/>`)
+	iconPush       = compactIcon(`<path d="M6.5 17.5 17 7M9.5 7H17v7.5"/>`)
+	iconCommit     = compactIcon(`<circle cx="12" cy="12" r="3.25"/><path d="M3.5 12h5.25M15.25 12h5.25"/>`)
 	iconBlame      = icon(`<path d="M4.5 6h4M4.5 10h4M4.5 14h4M4.5 18h4M11.5 6h8M11.5 10h6M11.5 14h8M11.5 18h5"/>`)
 	// 樱桃：两颗果子挂在一根分叉的梗上，WebStorm 的 cherry-pick 也用它
 	iconCherryPick = icon(`<g transform="translate(0 0.5)"><circle cx="7.5" cy="16.75" r="3.25"/><circle cx="16.75" cy="15.25" r="3.25"/><path d="M7.5 13.5c.6-4 2.6-7.2 5.75-9.25M16.75 12c-1.4-2.6-2.6-5.2-3.5-7.75"/><path d="M13.25 4.25c1.6-1.4 4.1-1.6 6-.6-1.6 1.5-4.1 1.7-6 .6z"/></g>`)
-	iconDiff       = icon(`<path d="M4 8h13M13.5 4.5 17 8l-3.5 3.5"/><path d="M20 16H7M10.5 12.5 7 16l3.5 3.5"/>`)
+	iconDiff       = compactIcon(`<path d="M4 8h13M13.5 4.5 17 8l-3.5 3.5"/><path d="M20 16H7M10.5 12.5 7 16l3.5 3.5"/>`)
 	// 一上一下两个箭头：对调上下两栏
-	iconSwap       = icon(`<path d="M8 19.5v-15M4.5 8 8 4.5 11.5 8"/><path d="M16 4.5v15M12.5 16 16 19.5 19.5 16"/>`)
-	iconTrash      = icon(`<g transform="translate(0 -0.75)"><path d="M4 7h16M10 11v6M14 11v6M5.5 7l1 12.1a2 2 0 0 0 2 1.9h7a2 2 0 0 0 2-1.9l1-12.1M9 7V4.5h6V7"/></g>`)
-	iconGitLog     = icon(`<path d="M6.5 3.75v16.5"/><circle cx="6.5" cy="7" r="2.25" fill="currentColor"/><circle cx="6.5" cy="17" r="2.25" fill="currentColor"/><path d="M11.5 7h8M11.5 12h6M11.5 17h8"/>`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        // 提交时间线，和分支、"历史会话"的时钟区分开
-	iconOpLog      = icon(`<rect x="8.5" y="2.75" width="7" height="3.5" rx="1"/><path d="M15.5 4.5h1.75A1.75 1.75 0 0 1 19 6.25v13A1.75 1.75 0 0 1 17.25 21H6.75A1.75 1.75 0 0 1 5 19.25v-13A1.75 1.75 0 0 1 6.75 4.5H8.5"/><path d="m8.25 11.5 1.25 1.25 2-2M8.25 16.5l1.25 1.25 2-2M13.75 12h2.5M13.75 17h2.5"/>`)                                                                                                                                                                                                                                                                                                                                                                                                                                // 操作记录：一张做过的操作清单
-	iconSettings   = icon(`<g transform="translate(12 12) scale(0.82) translate(-12 -12)" stroke-width="1.83"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g>`) // 原图形占满 20，缩到和侧栏开关一样大；线宽放大抵消缩放
-	iconCoffee     = icon(`<g transform="translate(-0.5 0.5)"><path d="M17 8.5h1a3 3 0 0 1 0 6h-1"/><path d="M4 8.5h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M8 3.5v2M12 3.5v2"/></g>`)
-	iconMemory     = icon(`<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 9.5h5v5h-5z"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/>`)
-	iconSkill      = icon(`<path d="M12 4.5 13.8 9l4.7 1.8-4.7 1.8L12 17.2l-1.8-4.6-4.7-1.8L10.2 9z"/><path d="M18 15.5v4M16 17.5h4"/>`)
-	iconAppearance = icon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/>`)
-	iconDice       = icon(`<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="8.5" cy="8.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.1" fill="currentColor" stroke="none"/>`)
-	iconPalette    = icon(`<circle cx="13.5" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="17.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="8.5" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="6.5" cy="12.5" r="1" fill="currentColor" stroke="none"/><path d="M12 2.5a9.5 9.5 0 0 0 0 19 1.6 1.6 0 0 0 1.6-1.6c0-.4-.15-.78-.4-1.06a1.55 1.55 0 0 1 1.15-2.59h1.9a5.25 5.25 0 0 0 5.25-5.25c0-4.7-4.25-8.5-9.5-8.5Z"/>`)
-	iconSun        = icon(`<circle cx="12" cy="12" r="4"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M18 6l-1.4 1.4M7.4 16.6 6 18"/>`)
-	iconMoon       = icon(`<path d="M19 14.5A7.5 7.5 0 1 1 9.5 5a6 6 0 0 0 9.5 9.5z"/>`)
-	iconSlash      = icon(`<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M14.5 7.5 9.5 16.5"/>`)
-	iconKeyboard   = icon(`<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M10.33 10h.01M13.67 10h.01M17 10h.01M7 14h.01M17 14h.01M10 14h4"/>`)
-	iconInfo       = icon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.75v.01"/>`)
-	iconLocate     = icon(`<circle cx="12" cy="12" r="6.75"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><path d="M12 2.75v3.5M12 17.75v3.5M2.75 12h3.5M17.75 12h3.5"/>`) // 定位当前文件，照 WebStorm 的准星
-	iconCollapse   = icon(`<path d="m7.5 4.5 4.5 4.5 4.5-4.5M7.5 19.5l4.5-4.5 4.5 4.5"/>`)
-	iconCompact    = icon(`<path d="M3.5 12h6M6.5 9l3 3-3 3M20.5 12h-6M17.5 9l-3 3 3 3"/>`)
-	iconCode       = icon(`<path d="m8.5 7.5-4.5 4.5 4.5 4.5M15.5 7.5l4.5 4.5-4.5 4.5M13.25 5.5l-2.5 13"/>`)
-	iconEye        = icon(`<path d="M2.75 12S6 5.75 12 5.75 21.25 12 21.25 12 18 18.25 12 18.25 2.75 12 2.75 12z"/><circle cx="12" cy="12" r="2.75"/>`)
-	iconLock       = icon(`<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>`)
-	iconMinus      = icon(`<path d="M6 12h12"/>`)
-	iconFilter     = icon(`<g transform="translate(0 -0.875)"><path d="M4.25 5.75h15.5l-6 7.25v5.25l-3.5 1.75v-7z"/></g>`) // 侧栏项目列表的「只看运行中」筛选
-	iconPanelLeft  = icon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/><path d="M9.25 4.5v15"/>`)
-	iconPanelRight = icon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/><path d="M14.75 4.5v15"/>`)
-	iconBraces     = icon(`<path d="M8.5 4H8a2 2 0 0 0-2 2v3.5a2.5 2.5 0 0 1-2.5 2.5A2.5 2.5 0 0 1 6 14.5V18a2 2 0 0 0 2 2h.5"/><path d="M15.5 4h.5a2 2 0 0 1 2 2v3.5a2.5 2.5 0 0 0 2.5 2.5 2.5 2.5 0 0 0-2.5 2.5V18a2 2 0 0 1-2 2h-.5"/>`)
+	iconSwap         = compactIcon(`<path d="M8 19.5v-15M4.5 8 8 4.5 11.5 8"/><path d="M16 4.5v15M12.5 16 16 19.5 19.5 16"/>`)
+	iconTrash        = compactIcon(`<g transform="translate(0 -0.75)"><path d="M4 7h16M10 11v6M14 11v6M5.5 7l1 12.1a2 2 0 0 0 2 1.9h7a2 2 0 0 0 2-1.9l1-12.1M9 7V4.5h6V7"/></g>`)
+	iconGitLog       = compactIcon(`<path d="M6.5 3.75v16.5"/><circle cx="6.5" cy="7" r="2.25" fill="currentColor"/><circle cx="6.5" cy="17" r="2.25" fill="currentColor"/><path d="M11.5 7h8M11.5 12h6M11.5 17h8"/>`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 // 提交时间线，和分支、"历史会话"的时钟区分开
+	iconOpLog        = icon(`<rect x="8.5" y="2.75" width="7" height="3.5" rx="1"/><path d="M15.5 4.5h1.75A1.75 1.75 0 0 1 19 6.25v13A1.75 1.75 0 0 1 17.25 21H6.75A1.75 1.75 0 0 1 5 19.25v-13A1.75 1.75 0 0 1 6.75 4.5H8.5"/><path d="m8.25 11.5 1.25 1.25 2-2M8.25 16.5l1.25 1.25 2-2M13.75 12h2.5M13.75 17h2.5"/>`)                                                                                                                                                                                                                                                                                                                                                                                                                                // 操作记录：一张做过的操作清单
+	iconSettings     = icon(`<g transform="translate(12 12) scale(0.82) translate(-12 -12)" stroke-width="1.83"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g>`) // 原图形占满 20，缩到和侧栏开关一样大；线宽放大抵消缩放
+	iconCoffee       = compactIcon(coffeeShape)
+	iconMemory       = icon(`<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 9.5h5v5h-5z"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/>`)
+	iconSkill        = compactIcon(`<path d="M12 4.5 13.8 9l4.7 1.8-4.7 1.8L12 17.2l-1.8-4.6-4.7-1.8L10.2 9z"/><path d="M18 15.5v4M16 17.5h4"/>`)
+	iconAppearance   = compactIcon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/>`)
+	iconDice         = icon(`<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="8.5" cy="8.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.1" fill="currentColor" stroke="none"/>`)
+	iconPalette      = compactIcon(`<circle cx="13.5" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="17.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="8.5" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="6.5" cy="12.5" r="1" fill="currentColor" stroke="none"/><path d="M12 2.5a9.5 9.5 0 0 0 0 19 1.6 1.6 0 0 0 1.6-1.6c0-.4-.15-.78-.4-1.06a1.55 1.55 0 0 1 1.15-2.59h1.9a5.25 5.25 0 0 0 5.25-5.25c0-4.7-4.25-8.5-9.5-8.5Z"/>`)
+	iconSun          = compactIcon(`<circle cx="12" cy="12" r="4"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M18 6l-1.4 1.4M7.4 16.6 6 18"/>`)
+	iconMoon         = compactIcon(`<path d="M19 14.5A7.5 7.5 0 1 1 9.5 5a6 6 0 0 0 9.5 9.5z"/>`)
+	iconSlash        = compactIcon(`<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M14.5 7.5 9.5 16.5"/>`)
+	iconKeyboard     = icon(`<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M10.33 10h.01M13.67 10h.01M17 10h.01M7 14h.01M17 14h.01M10 14h4"/>`)
+	iconInfo         = compactIcon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.75v.01"/>`)
+	iconLocate       = compactIcon(`<circle cx="12" cy="12" r="6.75"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><path d="M12 2.75v3.5M12 17.75v3.5M2.75 12h3.5M17.75 12h3.5"/>`) // 定位当前文件，照 WebStorm 的准星
+	iconCollapse     = compactIcon(`<path d="m7.5 4.5 4.5 4.5 4.5-4.5M7.5 19.5l4.5-4.5 4.5 4.5"/>`)
+	iconCompact      = compactIcon(`<path d="M3.5 12h6M6.5 9l3 3-3 3M20.5 12h-6M17.5 9l-3 3 3 3"/>`)
+	iconCode         = compactIcon(codeShape)
+	iconEye          = compactIcon(`<path d="M2.75 12S6 5.75 12 5.75 21.25 12 21.25 12 18 18.25 12 18.25 2.75 12 2.75 12z"/><circle cx="12" cy="12" r="2.75"/>`)
+	iconLock         = compactIcon(`<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>`)
+	iconMinus        = compactIcon(`<path d="M6 12h12"/>`)
+	iconFilter       = compactIcon(`<g transform="translate(0 -0.875)"><path d="M4.25 5.75h15.5l-6 7.25v5.25l-3.5 1.75v-7z"/></g>`) // 侧栏项目列表的「只看运行中」筛选
+	iconFilterFilled = svgOf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(0 -0.875)"><path d="M4.25 5.75h15.5l-6 7.25v5.25l-3.5 1.75v-7z"/></g></svg>`)
+	iconPanelLeft    = compactIcon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/><path d="M9.25 4.5v15"/>`)
+	iconPanelRight   = compactIcon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/><path d="M14.75 4.5v15"/>`)
+	iconBraces       = compactIcon(bracesShape)
 	// 右键菜单：粘贴是剪贴板，全选是四角的选框，向右、向下分栏是从中间分开的窗格，单格的窗格是合并分栏，合并是两条分支汇到一起
 	iconPaste      = icon(`<rect x="8.5" y="2.75" width="7" height="3.5" rx="1"/><path d="M15.5 4.5h1.75A1.75 1.75 0 0 1 19 6.25v13A1.75 1.75 0 0 1 17.25 21H6.75A1.75 1.75 0 0 1 5 19.25v-13A1.75 1.75 0 0 1 6.75 4.5H8.5"/>`)
 	iconSelectAll  = icon(`<path d="M4.5 8.5v-2a2 2 0 0 1 2-2h2M15.5 4.5h2a2 2 0 0 1 2 2v2M19.5 15.5v2a2 2 0 0 1-2 2h-2M8.5 19.5h-2a2 2 0 0 1-2-2v-2"/><path d="M8.5 9.5h7M8.5 12h7M8.5 14.5h4.5"/>`)
-	iconSplitRight = icon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/><path d="M12 4.5v15"/>`)
-	iconSplitDown  = icon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/><path d="M3.75 12h16.5"/>`)
-	iconPane       = icon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/>`)
-	iconMerge      = icon(`<circle cx="7" cy="6" r="2.25"/><circle cx="7" cy="18" r="2.25"/><circle cx="17" cy="15" r="2.25"/><path d="M7 8.25v7.5M7 8.25c0 4 3.5 6.75 7.75 6.75"/>`)
-	iconPencil     = icon(`<path d="M15.25 5.25a2.12 2.12 0 0 1 3 3L8.5 18l-4 1 1-4z"/><path d="m13.75 6.75 3 3"/>`)
-	iconEraser     = icon(`<path d="M8.5 19.5 4.6 15.6a1.5 1.5 0 0 1 0-2.1l8.9-8.9a1.5 1.5 0 0 1 2.1 0l3.8 3.8a1.5 1.5 0 0 1 0 2.1L11 19.5z"/><path d="M8.5 19.5h11M9.25 8.75l6 6"/>`)
-	iconSave       = icon(`<path d="M5.75 4.5h10l3.75 3.75v10a1.25 1.25 0 0 1-1.25 1.25H5.75A1.25 1.25 0 0 1 4.5 18.25V5.75c0-.69.56-1.25 1.25-1.25z"/><path d="M8.5 4.5v4h6v-4M8 19.5v-5.25h8v5.25"/>`)
+	iconSplitRight = compactIcon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/><path d="M12 4.5v15"/>`)
+	iconSplitDown  = compactIcon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/><path d="M3.75 12h16.5"/>`)
+	iconPane       = compactIcon(`<rect x="3.75" y="4.5" width="16.5" height="15" rx="2.5"/>`)
+	iconMerge      = compactIcon(`<circle cx="7" cy="6" r="2.25"/><circle cx="7" cy="18" r="2.25"/><circle cx="17" cy="15" r="2.25"/><path d="M7 8.25v7.5M7 8.25c0 4 3.5 6.75 7.75 6.75"/>`)
+	iconPencil     = compactIcon(`<path d="M15.25 5.25a2.12 2.12 0 0 1 3 3L8.5 18l-4 1 1-4z"/><path d="m13.75 6.75 3 3"/>`)
+	iconEraser     = compactIcon(`<path d="M8.5 19.5 4.6 15.6a1.5 1.5 0 0 1 0-2.1l8.9-8.9a1.5 1.5 0 0 1 2.1 0l3.8 3.8a1.5 1.5 0 0 1 0 2.1L11 19.5z"/><path d="M8.5 19.5h11M9.25 8.75l6 6"/>`)
+	iconSave       = compactIcon(`<path d="M5.75 4.5h10l3.75 3.75v10a1.25 1.25 0 0 1-1.25 1.25H5.75A1.25 1.25 0 0 1 4.5 18.25V5.75c0-.69.56-1.25 1.25-1.25z"/><path d="M8.5 4.5v4h6v-4M8 19.5v-5.25h8v5.25"/>`)
 	// 草稿：写字笔与底线，同手机端 Reicons.edit
-	iconScratch = icon(`<path d="M15.25 4.5a2.12 2.12 0 0 1 3 3L8.75 17l-4 1 1-4z"/><path d="m13.75 6 3 3"/><path d="M4.5 20h15"/>`)
+	iconScratch = compactIcon(`<path d="M15.25 4.5a2.12 2.12 0 0 1 3 3L8.75 17l-4 1 1-4z"/><path d="m13.75 6 3 3"/><path d="M4.5 20h15"/>`)
 	// 机器人：带天线、双耳与双眼轮廓的机器人头像
-	iconRole = icon(`<circle cx="12" cy="4.75" r="1"/><path d="M12 5.75V8.5"/><rect x="4.5" y="8.5" width="15" height="11.25" rx="2.5"/><path d="M2.5 14.15h2M19.5 14.15h2M9.25 13.15v2M14.75 13.15v2"/>`)
+	iconRole = compactIcon(`<circle cx="12" cy="4.75" r="1"/><path d="M12 5.75V8.5"/><rect x="4.5" y="8.5" width="15" height="11.25" rx="2.5"/><path d="M2.5 14.15h2M19.5 14.15h2M9.25 13.15v2M14.75 13.15v2"/>`)
 	// 对话：紧凑满幅实心圆角对话气泡（含三点镂空），与飞书标志在 14px 下保持一致的视觉体量
 	iconChat = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="2 2.5 20 19.2"><path fill="currentColor" fill-rule="evenodd" d="M12 2.5C6.477 2.5 2 6.53 2 11.5c0 2.09.79 4.01 2.11 5.54-.21 1.46-.95 2.74-1.86 3.74a.5.5 0 0 0 .37.84c1.99 0 3.79-.67 5.08-1.56 1.33.41 2.78.64 4.3.64 5.523 0 10-4.03 10-9.2S17.523 2.5 12 2.5zM8 10.25a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5zm4 0a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5zm4 0a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5z"/></svg>`))
 	// 讨论：前后两个对话气泡，和聊天的单个气泡区分开
-	iconDiscussion = icon(`<path d="M4.75 5.75a1.5 1.5 0 0 1 1.5-1.5h8a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5h-4.5l-3 2.5v-2.5h-.5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M18.75 9.25a1.5 1.5 0 0 1 .5 1.12v5.13a1.5 1.5 0 0 1-1.5 1.5h-.5v2.5l-3-2.5h-3.5a1.5 1.5 0 0 1-1.38-.9"/>`)
-	iconStar       = icon(`<path d="m12 4.25 2.35 4.76 5.25.77-3.8 3.7.9 5.22L12 16.24l-4.7 2.46.9-5.22-3.8-3.7 5.25-.77z"/>`)
+	iconDiscussion = compactIcon(`<path d="M4.75 5.75a1.5 1.5 0 0 1 1.5-1.5h8a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5h-4.5l-3 2.5v-2.5h-.5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M18.75 9.25a1.5 1.5 0 0 1 .5 1.12v5.13a1.5 1.5 0 0 1-1.5 1.5h-.5v2.5l-3-2.5h-3.5a1.5 1.5 0 0 1-1.38-.9"/>`)
+	iconStar       = compactIcon(`<path d="m12 4.25 2.35 4.76 5.25.77-3.8 3.7.9 5.22L12 16.24l-4.7 2.46.9-5.22-3.8-3.7 5.25-.77z"/>`)
 	iconStarFilled = svgOf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 4.25 2.35 4.76 5.25.77-3.8 3.7.9 5.22L12 16.24l-4.7 2.46.9-5.22-3.8-3.7 5.25-.77z"/></svg>`)
-	iconPin        = icon(`<path d="M14.5 4.5 19.5 9.5l-2.2 2.2-1.8-.3-3.2 3.2.5 2.4-1.5 1.5-3.3-3.3-3.5 3.5M14.5 4.5 12.3 6.7l.3 1.8-3.2 3.2-2.4-.5L5.5 12.7l3.3 3.3"/>`)
+	iconPin        = compactIcon(`<path d="M14.5 4.5 19.5 9.5l-2.2 2.2-1.8-.3-3.2 3.2.5 2.4-1.5 1.5-3.3-3.3-3.5 3.5M14.5 4.5 12.3 6.7l.3 1.8-3.2 3.2-2.4-.5L5.5 12.7l3.3 3.3"/>`)
 	iconPinBadge   = brandIcon(`M14.7 3.3a1 1 0 0 1 1.4 0l4.6 4.6a1 1 0 0 1 0 1.4l-2 2a1 1 0 0 1-.86.28l-1.3-.2-2.6 2.6.38 1.9a1 1 0 0 1-.27.9l-1.2 1.2a1 1 0 0 1-1.42 0l-2.72-2.72-3.7 3.7a1 1 0 1 1-1.42-1.42l3.7-3.7-2.72-2.72a1 1 0 0 1 0-1.42l1.2-1.2a1 1 0 0 1 .9-.27l1.9.38 2.6-2.6-.2-1.3a1 1 0 0 1 .28-.86z`)
 	// 飞书（Lark）官方三色标志，取自 https://github.com/homarr-labs/dashboard-icons（svg/lark.svg，经 ui.Image 按原色绘制）。
 	iconLarkBadge = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="62.16 94.5 407.87 324.19">` +
@@ -139,27 +151,27 @@ var (
 		`<path fill="#3370FF" d="M204.79 418.691c90.288 0 169.03-49.828 210.058-123.543 1.488-2.628 2.859-5.257 4.23-7.882q-3.087 6-6.86 11.312l-2.741 3.77c-1.141 1.488-2.399 2.972-3.657 4.457-1.03 1.144-2.058 2.285-3.086 3.316-2.058 2.172-4.343 4.227-6.629 6.172a53 53 0 0 1-3.886 3.2c-1.598 1.144-3.086 2.284-4.684 3.429-1.031.683-2.058 1.371-3.086 1.941-1.144.684-2.172 1.258-3.316 1.942a131 131 0 0 1-6.969 3.543c-2.059.918-4.117 1.828-6.289 2.515-2.285.801-4.57 1.602-6.969 2.285-3.543.914-7.086 1.715-10.742 2.286-2.629.457-5.258.687-8 .914-2.86.23-5.601.23-8.457.23-3.086 0-6.289-.23-9.488-.57a83 83 0 0 1-7.086-1.031c-2.055-.34-4.113-.801-6.168-1.258-1.031-.227-2.176-.57-3.203-.797-2.973-.8-6.055-1.602-9.028-2.516-1.488-.457-2.972-.914-4.457-1.258-2.172-.683-4.457-1.37-6.629-2.058-1.828-.57-3.656-1.14-5.37-1.711q-2.573-.86-5.145-1.715c-1.14-.344-2.285-.8-3.543-1.144-1.371-.457-2.856-1.028-4.227-1.485-1.027-.344-2.058-.687-2.972-1.027-1.942-.688-4-1.488-5.942-2.172-1.144-.457-2.285-.914-3.43-1.258-1.484-.57-3.085-1.144-4.57-1.828-1.601-.687-3.203-1.258-4.8-1.945-1.028-.457-2.06-.797-3.087-1.258-1.257-.57-2.628-1.027-3.886-1.598-1.028-.457-1.942-.8-2.969-1.258l-3.086-1.37c-.914-.344-1.832-.801-2.746-1.145a44 44 0 0 1-2.512-1.14c-.8-.345-1.715-.802-2.515-1.145-.914-.344-1.715-.801-2.512-1.141-1.031-.457-2.172-1.031-3.203-1.484-1.14-.575-2.285-1.032-3.426-1.602-1.258-.574-2.402-1.144-3.66-1.715-1.027-.457-2.055-1.027-3.082-1.484-54.172-26.973-102.172-63.086-143.09-106.746-2.055-2.172-5.71-.684-5.71 2.289l.112 154.398v12.57c0 7.317 3.543 14.06 9.598 18.172 38.172 24.801 83.773 39.543 132.914 39.543z"/>` +
 		`<path fill="#133C9A" d="M470.035 201.121c-18.285-9.031-38.86-14.059-60.687-14.059-12.914 0-25.485 1.829-37.371 5.141-1.372.344-2.743.8-4.114 1.258-.914.344-1.941.574-2.855.914-1.945.688-3.774 1.375-5.602 2.059-3.316 1.257-6.629 2.742-9.828 4.23-3.43 1.598-6.742 3.426-10.058 5.371a128 128 0 0 0-9.715 6.285c-2.285 1.602-4.457 3.2-6.512 4.914a154 154 0 0 0-6.86 5.828c-1.14 1.141-2.398 2.172-3.542 3.313l-6.055 6.059-4.344 4.343-4.8 4.684-4.57 4.46-4.802 4.798-11.086 11.086c-.687.687-1.37 1.37-2.058 1.945l-1.028 1.027c-.457.457-1.027 1.028-1.601 1.485-.57.57-1.14 1.031-1.711 1.601a244.4 244.4 0 0 1-49.828 35.313c1.027.457 2.168 1.027 3.199 1.488.8.34 1.715.797 2.512 1.14.8.344 1.715.801 2.515 1.145.801.344 1.602.684 2.516 1.14.914.345 1.828.802 2.742 1.145l3.086 1.371c1.027.457 1.942.801 2.969 1.258 1.258.57 2.629 1.028 3.887 1.598 1.03.46 2.058.8 3.086 1.258 1.601.687 3.199 1.258 4.8 1.945 1.485.57 3.086 1.14 4.57 1.828 1.145.457 2.286.914 3.43 1.258 1.946.684 4 1.484 5.946 2.172a81 81 0 0 1 2.968 1.027c1.371.457 2.856 1.028 4.23 1.485 1.141.343 2.286.8 3.544 1.14q2.567.86 5.14 1.719c1.829.57 3.657 1.14 5.372 1.71 2.171.688 4.457 1.376 6.628 2.06 1.489.457 2.973.914 4.457 1.257 2.973.914 5.942 1.715 9.032 2.512 1.027.344 2.168.574 3.199.8 2.055.458 4.113.915 6.172 1.259 2.398.457 4.683.8 7.082 1.03 3.203.34 6.402.571 9.488.571 2.856 0 5.715 0 8.457-.23 2.63-.227 5.371-.457 8-.914 3.656-.57 7.2-1.371 10.742-2.286 2.399-.683 4.688-1.37 6.973-2.285 2.172-.8 4.227-1.601 6.285-2.515 2.399-1.028 4.684-2.285 6.973-3.543 1.14-.57 2.168-1.258 3.312-1.942 1.028-.687 2.059-1.257 3.086-1.945 1.602-1.027 3.2-2.168 4.684-3.426a52 52 0 0 0 3.887-3.203c2.289-1.941 4.457-4 6.628-6.168 1.032-1.031 2.06-2.172 3.086-3.316 1.258-1.485 2.516-2.969 3.657-4.457.918-1.258 1.828-2.512 2.742-3.77 2.515-3.543 4.8-7.316 6.86-11.199l2.284-4.688 21.145-42.171v.113c6.742-14.742 16.226-28.113 27.656-39.426z"/>` +
 		`</svg>`))
-	iconPaperclip = icon(`<path d="m18.5 11.25-6.6 6.6a4 4 0 0 1-5.66-5.66l6.95-6.95a2.65 2.65 0 0 1 3.75 3.75l-6.6 6.6a1.32 1.32 0 0 1-1.87-1.87l6.1-6.1"/>`)
+	iconPaperclip = compactIcon(`<path d="m18.5 11.25-6.6 6.6a4 4 0 0 1-5.66-5.66l6.95-6.95a2.65 2.65 0 0 1 3.75 3.75l-6.6 6.6a1.32 1.32 0 0 1-1.87-1.87l6.1-6.1"/>`)
 	// 两个人：讨论里参与的人（局域网协作）
-	iconPeople = icon(`<circle cx="9" cy="8.5" r="3"/><path d="M3.75 19.25a5.25 5.25 0 0 1 10.5 0"/><path d="M15.25 5.6a3 3 0 0 1 0 5.8M17.25 14.3a5.25 5.25 0 0 1 3 4.95"/>`)
+	iconPeople = compactIcon(`<circle cx="9" cy="8.5" r="3"/><path d="M3.75 19.25a5.25 5.25 0 0 1 10.5 0"/><path d="M15.25 5.6a3 3 0 0 1 0 5.8M17.25 14.3a5.25 5.25 0 0 1 3 4.95"/>`)
 	// 向两边发出的波：在局域网分享
-	iconShare = icon(`<circle cx="12" cy="12" r="1.75"/><path d="M8.6 8.6a4.8 4.8 0 0 0 0 6.8M15.4 8.6a4.8 4.8 0 0 1 0 6.8M5.8 5.8a8.75 8.75 0 0 0 0 12.4M18.2 5.8a8.75 8.75 0 0 1 0 12.4"/>`)
+	iconShare = compactIcon(`<circle cx="12" cy="12" r="1.75"/><path d="M8.6 8.6a4.8 4.8 0 0 0 0 6.8M15.4 8.6a4.8 4.8 0 0 1 0 6.8M5.8 5.8a8.75 8.75 0 0 0 0 12.4M18.2 5.8a8.75 8.75 0 0 1 0 12.4"/>`)
 	// 两节链：邀请
-	iconLink = icon(`<path d="M10.25 13.75a3.5 3.5 0 0 0 5 0l3-3a3.54 3.54 0 0 0-5-5l-1 1"/><path d="M13.75 10.25a3.5 3.5 0 0 0-5 0l-3 3a3.54 3.54 0 0 0 5 5l1-1"/>`)
+	iconLink = compactIcon(`<path d="M10.25 13.75a3.5 3.5 0 0 0 5 0l3-3a3.54 3.54 0 0 0-5-5l-1 1"/><path d="M13.75 10.25a3.5 3.5 0 0 0-5 0l-3 3a3.54 3.54 0 0 0 5 5l1-1"/>`)
 	// 门和向外的箭头：退出讨论
-	iconLeave   = icon(`<path d="M13.75 4.75h-7a1.5 1.5 0 0 0-1.5 1.5v11.5a1.5 1.5 0 0 0 1.5 1.5h7"/><path d="M15.75 8.25 19.5 12l-3.75 3.75M19.25 12h-9.5"/>`)
-	iconAt      = icon(`<circle cx="12" cy="12" r="3.25"/><path d="M15.25 8.75v4.5a2.25 2.25 0 0 0 4.5 0V12a7.75 7.75 0 1 0-3.04 6.15"/>`)
+	iconLeave   = compactIcon(`<path d="M13.75 4.75h-7a1.5 1.5 0 0 0-1.5 1.5v11.5a1.5 1.5 0 0 0 1.5 1.5h7"/><path d="M15.75 8.25 19.5 12l-3.75 3.75M19.25 12h-9.5"/>`)
+	iconAt      = compactIcon(`<circle cx="12" cy="12" r="3.25"/><path d="M15.25 8.75v4.5a2.25 2.25 0 0 0 4.5 0V12a7.75 7.75 0 1 0-3.04 6.15"/>`)
 	iconMore    = icon(`<circle cx="6" cy="12" r=".9" fill="currentColor"/><circle cx="12" cy="12" r=".9" fill="currentColor"/><circle cx="18" cy="12" r=".9" fill="currentColor"/>`)
 	iconGrip    = icon(`<circle cx="9" cy="6.5" r="1" fill="currentColor"/><circle cx="15" cy="6.5" r="1" fill="currentColor"/><circle cx="9" cy="12" r="1" fill="currentColor"/><circle cx="15" cy="12" r="1" fill="currentColor"/><circle cx="9" cy="17.5" r="1" fill="currentColor"/><circle cx="15" cy="17.5" r="1" fill="currentColor"/>`)
-	iconArchive = icon(`<path d="M4.25 5.75h15.5v3.5H4.25zM5.75 9.25v8.5a1.5 1.5 0 0 0 1.5 1.5h9.5a1.5 1.5 0 0 0 1.5-1.5v-8.5M10 12.75h4"/>`)
-	iconReply   = icon(`<path d="M9.75 7.25 5 12l4.75 4.75M5.5 12h8.75a4.75 4.75 0 0 1 4.75 4.75v.5"/>`)
+	iconArchive = compactIcon(`<path d="M4.25 5.75h15.5v3.5H4.25zM5.75 9.25v8.5a1.5 1.5 0 0 0 1.5 1.5h9.5a1.5 1.5 0 0 0 1.5-1.5v-8.5M10 12.75h4"/>`)
+	iconReply   = compactIcon(`<path d="M9.75 7.25 5 12l4.75 4.75M5.5 12h8.75a4.75 4.75 0 0 1 4.75 4.75v.5"/>`)
 	// 时钟加一圈回溯的箭头：以前的会话
-	iconHistory = icon(`<path d="M3.75 12a8.25 8.25 0 1 0 2.4-5.8"/><path d="M3.5 4v3.25h3.25"/><path d="M12 7.75V12l2.75 1.75"/>`)
+	iconHistory = compactIcon(`<path d="M3.75 12a8.25 8.25 0 1 0 2.4-5.8"/><path d="M3.5 4v3.25h3.25"/><path d="M12 7.75V12l2.75 1.75"/>`)
 	// 日历加勾选：定时任务，用方形轮廓和「历史」的圆形时钟拉开区分
-	iconSchedule = icon(`<rect x="4" y="5.25" width="16" height="15" rx="2.25"/><path d="M8.25 3.75v2.75M15.75 3.75v2.75M4 9.75h16"/><path d="m9.25 15 2 2 3.75-4"/>`)
+	iconSchedule = compactIcon(`<rect x="4" y="5.25" width="16" height="15" rx="2.25"/><path d="M8.25 3.75v2.75M15.75 3.75v2.75M4 9.75h16"/><path d="m9.25 15 2 2 3.75-4"/>`)
 	// 一个节点分出两个：派发给 worker
-	iconTasks   = icon(`<circle cx="6" cy="12" r="2.25"/><circle cx="18" cy="6" r="2.25"/><circle cx="18" cy="18" r="2.25"/><path d="M8.25 12h2.75M11 12V8.5a2.5 2.5 0 0 1 2.5-2.5h2.25M11 12v3.5a2.5 2.5 0 0 0 2.5 2.5h2.25"/>`)
-	iconBolt    = icon(`<path d="M13 3.75 5.75 13h5.25l-.75 7.25L18.25 11H13z"/>`)
+	iconTasks   = compactIcon(`<circle cx="6" cy="12" r="2.25"/><circle cx="18" cy="6" r="2.25"/><circle cx="18" cy="18" r="2.25"/><path d="M8.25 12h2.75M11 12V8.5a2.5 2.5 0 0 1 2.5-2.5h2.25M11 12v3.5a2.5 2.5 0 0 0 2.5 2.5h2.25"/>`)
+	iconBolt    = compactIcon(`<path d="M13 3.75 5.75 13h5.25l-.75 7.25L18.25 11H13z"/>`)
 	iconSliders = icon(`<path d="M4.5 7h15M4.5 12h15M4.5 17h15"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="10.5" cy="17" r="2" fill="currentColor"/>`)
 
 	// agent 色块里的图案，描边加粗才压得住色块
@@ -179,17 +191,17 @@ var (
 	// 实心铃铛照 Orca 标签上的"有没看过的完成"：本轮完成时你不在看这个会话
 	iconBell = brandIcon(`M5.25 9A6.75 6.75 0 0 1 12 2.25 6.75 6.75 0 0 1 18.75 9v3.75c0 .526.214 1.03.594 1.407l.53.532a.75.75 0 0 1-.53 1.28H4.656a.75.75 0 0 1-.53-1.28l.53-.532A1.989 1.989 0 0 0 5.25 12.75V9Zm6.75 12a3 3 0 0 0 2.996-2.825.75.75 0 0 0-.748-.8h-4.5a.75.75 0 0 0-.748.8A3 3 0 0 0 12 21Z`)
 	// 静止时钟表盘表示后台等待：主会话已空闲，仍有定时或后台任务挂起
-	iconClock = icon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.75"/>`)
+	iconClock = compactIcon(`<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.75"/>`)
 	// 速度仪表盘：Android 弱网模拟与限速开关
-	iconGauge = icon(`<path d="M4.25 16.5a8.5 8.5 0 1 1 15.5 0"/><path d="M12 13.5 16 9.5"/><circle cx="12" cy="14" r="1.5"/>`)
+	iconGauge = compactIcon(`<path d="M4.25 16.5a8.5 8.5 0 1 1 15.5 0"/><path d="M12 13.5 16 9.5"/><circle cx="12" cy="14" r="1.5"/>`)
 	// 设备投屏右侧竖栏专用图标（语义直白、与 macOS 原生工具条观感统一）
-	iconRecents      = icon(`<rect x="4.5" y="9" width="15" height="10.5" rx="2"/><path d="M7 6.5h10M9 4h6"/>`)
-	iconCamera       = icon(`<path d="M4.25 8.75a2 2 0 0 1 2-2h2l1.25-2h5l1.25 2h2a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6.25a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.75" r="3"/>`)
-	iconVideoCamera  = icon(`<rect x="3.75" y="6.75" width="12" height="10.5" rx="2"/><path d="m15.75 10.5 4.5-2.5v8l-4.5-2.5z"/>`)
-	iconPower        = icon(`<path d="M12 4.25v7.25"/><path d="M7.35 6.85a7 7 0 1 0 9.3 0"/>`)
-	iconPhoneLock    = icon(`<rect x="6.5" y="3.5" width="11" height="17" rx="2"/><rect x="9.75" y="11" width="4.5" height="3.75" rx=".75"/><path d="M10.75 11v-1.25a1.25 1.25 0 0 1 2.5 0V11"/>`)
-	iconRotateScreen = icon(`<rect x="7" y="7.25" width="12.25" height="12.25" rx="2"/><path d="M4.75 11.25V8.25a3.5 3.5 0 0 1 3.5-3.5h2"/><path d="m8.5 3 2 1.75-2 1.75"/>`)
-	iconFitWindow    = icon(`<rect x="3.75" y="5.25" width="16.5" height="13.5" rx="2"/><path d="M10.5 11.25 7.25 8m0 0h2.5m-2.5 0v2.5M13.5 12.75 16.75 16m0 0h-2.5m2.5 0v-2.5"/>`)
+	iconRecents      = compactIcon(`<rect x="4.5" y="9" width="15" height="10.5" rx="2"/><path d="M7 6.5h10M9 4h6"/>`)
+	iconCamera       = compactIcon(`<path d="M4.25 8.75a2 2 0 0 1 2-2h2l1.25-2h5l1.25 2h2a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6.25a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.75" r="3"/>`)
+	iconVideoCamera  = compactIcon(`<rect x="3.75" y="6.75" width="12" height="10.5" rx="2"/><path d="m15.75 10.5 4.5-2.5v8l-4.5-2.5z"/>`)
+	iconPower        = compactIcon(`<path d="M12 4.25v7.25"/><path d="M7.35 6.85a7 7 0 1 0 9.3 0"/>`)
+	iconPhoneLock    = compactIcon(`<rect x="6.5" y="3.5" width="11" height="17" rx="2"/><rect x="9.75" y="11" width="4.5" height="3.75" rx=".75"/><path d="M10.75 11v-1.25a1.25 1.25 0 0 1 2.5 0V11"/>`)
+	iconRotateScreen = compactIcon(`<rect x="7" y="7.25" width="12.25" height="12.25" rx="2"/><path d="M4.75 11.25V8.25a3.5 3.5 0 0 1 3.5-3.5h2"/><path d="m8.5 3 2 1.75-2 1.75"/>`)
+	iconFitWindow    = compactIcon(`<rect x="3.75" y="5.25" width="16.5" height="13.5" rx="2"/><path d="M10.5 11.25 7.25 8m0 0h2.5m-2.5 0v2.5M13.5 12.75 16.75 16m0 0h-2.5m2.5 0v-2.5"/>`)
 	iconMoreCircle   = icon(`<circle cx="12" cy="12" r="8.25"/><circle cx="8.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="12" r="1" fill="currentColor" stroke="none"/>`)
 	// 息屏休眠图标：实心弯月配休眠 Zz 符号
 	iconMoonZzz = brandIcon(`M11.6 7.5a6.4 6.4 0 1 0 6.6 8.3 5.1 5.1 0 0 1-6.6-8.3ZM15 4.5h3.8v.9l-2.4 2.7h2.5v1H15v-.9l2.4-2.7H15v-1Zm3.6 5.1h2.9v.8l-1.7 1.9h1.8v.8h-3v-.8l1.7-1.9h-1.7v-.8Z`)

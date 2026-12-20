@@ -35,10 +35,10 @@ func TestEditorSizeOf(t *testing.T) {
 
 func TestFontStack(t *testing.T) {
 	a := &app{}
-	if got := a.termFont().Family; !strings.HasPrefix(got, "Menlo, PingFang SC, ") {
+	if got := a.termFont().Family; !strings.HasPrefix(got, "Geist Mono, JetBrainsMono Nerd Font Mono, Menlo, PingFang SC, ") {
 		t.Errorf("default terminal font stack = %q", got)
 	}
-	if got := a.editorFont().Family; !strings.HasPrefix(got, "JetBrainsMono Nerd Font Mono, JetBrains Mono, ") {
+	if got := a.editorFont().Family; !strings.HasPrefix(got, "Geist Mono, JetBrainsMono Nerd Font Mono, JetBrains Mono, ") {
 		t.Errorf("default editor font stack = %q", got)
 	}
 	a.termFamily = "JetBrains Mono"
@@ -49,8 +49,9 @@ func TestFontStack(t *testing.T) {
 
 func TestDefaultTerminalFontGrid(t *testing.T) {
 	if runtime.GOOS != "darwin" {
-		t.Skip("Menlo is a macOS system font")
+		t.Skip("PingFang SC fallback check targets macOS")
 	}
+	registerBundledFonts()
 	a := &app{fontSize: defaultFontSize}
 	done := make(chan struct{})
 	t.Cleanup(func() { close(done) })
@@ -83,7 +84,7 @@ func TestFontRows(t *testing.T) {
 	for _, r := range rows {
 		got = append(got, r.header+r.label)
 	}
-	want := []string{"默认（Menlo）", "等宽字体", "Menlo", "Monaco", "其他字体", "Helvetica", "苹方-简"}
+	want := []string{"默认（Geist Mono）", "等宽字体", "Menlo", "Monaco", "其他字体", "Helvetica", "苹方-简"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("fontRows = %q", got)
 	}
@@ -125,7 +126,7 @@ func TestFontPickerSearchEnter(t *testing.T) {
 	if err := tt.Click("终端字体"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("默认（Menlo）"); err != nil {
+	if err := tt.Click("默认（Geist Mono）"); err != nil {
 		t.Fatal(err)
 	}
 	if a.termFamily != "" || a.state.TermFont != "" || a.termPick.open {
@@ -197,6 +198,94 @@ func TestSetUIType(t *testing.T) {
 	setUIType(30, 300, 700)
 	if fsBody != maxUIFontSize || fwMedium != 500 {
 		t.Fatalf("上限或中间字重不对：%v %d", fsBody, fwMedium)
+	}
+}
+
+func TestBundledFontsRegistered(t *testing.T) {
+	registerBundledFonts()
+	totalBytes := len(geistRegularTTF) + len(geistMediumTTF) + len(geistSemiBoldTTF) +
+		len(geistMonoRegularTTF) + len(geistMonoMediumTTF) + len(geistMonoSemiBoldTTF)
+	if totalBytes == 0 || totalBytes > 1024*1024 {
+		t.Fatalf("embedded font payload = %d bytes, want (0, 1 MiB]", totalBytes)
+	}
+	var foundGeist, foundMono bool
+	var monoIsMonospaced bool
+	for _, f := range ui.FontFamilies() {
+		if f.Name == bundledUIFontName && f.Registered {
+			foundGeist = true
+		}
+		if f.Name == bundledMonoFontName && f.Registered {
+			foundMono = true
+			monoIsMonospaced = f.Monospaced
+		}
+	}
+	if !foundGeist {
+		t.Fatalf("%q not found as registered font in ui.FontFamilies()", bundledUIFontName)
+	}
+	if !foundMono || !monoIsMonospaced {
+		t.Fatalf("%q registered=%v monospaced=%v, want true/true", bundledMonoFontName, foundMono, monoIsMonospaced)
+	}
+}
+
+func TestUIFontSwitch(t *testing.T) {
+	defer setUIFont(uiFontChoiceGeist)
+	setUIFont(uiFontChoiceGeist)
+	lt, dt := posseThemePair()
+	if lt.Font != defaultUIFontFamily || dt.Font != defaultUIFontFamily {
+		t.Fatalf("default theme fonts = (%q, %q), want %q", lt.Font, dt.Font, defaultUIFontFamily)
+	}
+	setUIFont(uiFontChoiceSystem)
+	lt, dt = posseThemePair()
+	if lt.Font != "" || dt.Font != "" {
+		t.Fatalf("system theme fonts = (%q, %q), want empty", lt.Font, dt.Font)
+	}
+
+	a := previewApp(t)
+	a.home = ""
+	a.openSettingsRoute(settingsRouteAppearance)
+	tt := newTester(a.settingsWindowView, settingsWindowWidth, 1200)
+	tt.Frame()
+	if err := tt.Click("系统默认"); err != nil {
+		t.Fatal(err)
+	}
+	if a.state.UIFont != uiFontChoiceSystem || uiFontFamily != "" {
+		t.Fatalf("after clicking system: state=%q family=%q", a.state.UIFont, uiFontFamily)
+	}
+	if err := tt.Click("Geist（内置）"); err != nil {
+		t.Fatal(err)
+	}
+	if a.state.UIFont != uiFontChoiceGeist || uiFontFamily != defaultUIFontFamily {
+		t.Fatalf("after clicking Geist: state=%q family=%q", a.state.UIFont, uiFontFamily)
+	}
+}
+
+func TestCompactIconsOpticalStroke(t *testing.T) {
+	for name, ic := range map[string]*ui.SVG{
+		"iconTerminal": iconTerminal,
+		"iconBranch":   iconBranch,
+		"iconGlobe":    iconGlobe,
+		"iconSearch":   iconSearch,
+		"iconFilter":   iconFilter,
+		"iconPlus":     iconPlus,
+	} {
+		src := svgSource[ic]
+		if !strings.Contains(src, `stroke-width="1.7"`) {
+			t.Errorf("%s should use compact 1.7 stroke, got %s", name, src)
+		}
+	}
+	for name, ic := range map[string]*ui.SVG{
+		"iconFolder":   iconFolder,
+		"iconFile":     iconFile,
+		"iconFileCode": iconFileCode,
+		"iconFileGit":  iconFileGit,
+	} {
+		src := svgSource[ic]
+		if !strings.Contains(src, `stroke-width="1.5"`) {
+			t.Errorf("%s should keep 1.5 stroke, got %s", name, src)
+		}
+	}
+	if src := svgSource[iconFilterFilled]; !strings.Contains(src, `fill="currentColor"`) || !strings.Contains(src, `stroke-width="1.35"`) {
+		t.Errorf("iconFilterFilled = %s", src)
 	}
 }
 

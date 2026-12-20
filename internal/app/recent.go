@@ -336,7 +336,11 @@ func (a *app) recentAgentMenu(w *workspace) {
 	if r.agent > 0 && r.agent < len(historyAgents) {
 		tip = historyAgentLabel(m, historyAgents[r.agent])
 	}
-	b := toggleIconBox("recent-agent", iconFilter, tip, r.agent > 0, compactBox(), fsBody, rRow)
+	ic := iconFilter
+	if r.agent > 0 {
+		ic = iconFilterFilled
+	}
+	b := toggleIconBox("recent-agent", ic, tip, r.agent > 0, compactBox(), fsBody, rRow)
 	menuButton(b, func(menu *popMenu) {
 		ordered := append([]string{""}, a.historyAgentOrder()...)
 		for _, ag := range ordered {

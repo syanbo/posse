@@ -301,7 +301,11 @@ func (a *app) searchView(w *workspace, v *filesView) {
 				a.startSearch(v, 0)
 				a.markFilesUIDirty(v)
 			})
-			toggleIconBox("search-filter", iconFilter, L().FilesFilterTip(), s.showFilter || filtered, sz(22), smallIcon(), rSmall).OnClick(func() {
+			ic := iconFilter
+			if s.showFilter || filtered {
+				ic = iconFilterFilled
+			}
+			toggleIconBox("search-filter", ic, L().FilesFilterTip(), s.showFilter || filtered, sz(22), smallIcon(), rSmall).OnClick(func() {
 				s.showFilter = !s.showFilter
 				a.markFilesUIDirty(v)
 			})

@@ -926,6 +926,26 @@ func (a *app) interfaceSettings() {
 				func() { setType(func(s *uiState) { s.UIBoldWeight = 0 }) })
 		})
 		settingsDivider()
+		settingsFormRow(m.SettingsUIFont(), "", func() {
+			sel := 0
+			if a.state.UIFont == uiFontChoiceSystem {
+				sel = 1
+			}
+			segmented(&sel, m.SettingsUIFont(), m.SettingsUIFontGeist(), m.SettingsUIFontSystem()).OnChange(func() {
+				next := uiFontChoiceGeist
+				if sel == 1 {
+					next = uiFontChoiceSystem
+				}
+				if a.state.UIFont == next {
+					return
+				}
+				a.state.UIFont = next
+				setUIFont(next)
+				a.saveState()
+				a.markDirty()
+			})
+		})
+		settingsDivider()
 		settingsFormRow(m.SettingsIconSize(), "", func() {
 			sel := 0
 			var labels []string
