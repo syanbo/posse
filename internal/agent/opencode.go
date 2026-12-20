@@ -794,8 +794,8 @@ async function setupV2(ctx) {
     }
   })().catch(() => {});
 
-  // 恢复已有会话（--session）时不会触发 session.created，首次加载主动发 SessionStart 将 StatusStarting 转为就绪态；
-  // 用 globalThis 去重，避免热重载把正在运行的回合重置为空闲。
+  // Resuming an existing session (--session) does not emit session.created; send SessionStart on first load so StatusStarting transitions to ready.
+  // Deduplicate on globalThis so hot reloads do not reset an in-flight turn to idle.
   if (!globalThis.__posseOpencodeStarted) {
     globalThis.__posseOpencodeStarted = true;
     void sendHook("SessionStart", {});
