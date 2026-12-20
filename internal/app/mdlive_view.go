@@ -291,6 +291,7 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 	// 先构建 TextAreaBufferBase，拿到本帧焦点与选区，再叠加 TextRanges / TextGaps / TextBlocks。
 	wrap.Children(func() {
 		ta := ui.TextAreaBufferBase(d.liveBuf)
+		lv.ta = ta
 		linesReader := ta.TrackLines()
 		ta.Element.Key("mdlive:"+d.path).
 			Style(
@@ -895,7 +896,9 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 					d.reportedMod = nowMod
 					a.markDirty()
 				}
-				if nowMod {
+				if d.anyViewComposing() {
+					d.cancelAutoSave()
+				} else if nowMod {
 					a.scheduleAutoSave(d)
 				} else {
 					d.cancelAutoSave()
@@ -924,6 +927,9 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 		// 卸载时若指针仍处于按下态（如拖拽/按住途中被外部重建），重置 pressed 避免卡在抑制折叠态。
 		ui.OnCleanup(func() {
 			lv.pressed = false
+			if lv.ta == ta {
+				lv.ta = nil
+			}
 		})
 
 		// 点击交互：追踪按下态与指针位置；点击复选框原地翻转（走 ReplaceText 保留撤销栈），⌘+点击链接校验行宽后跳转。

@@ -242,6 +242,7 @@ func (a *app) openWebTabFrom(w *workspace, link, sourceKey string, focus bool) (
 	wd := &webDoc{id: webSeq, url: link, addr: link, loading: link != "", pageZoom: 1}
 	d := &fileDoc{fileDocument: &fileDocument{path: "web:" + strconv.Itoa(webSeq), started: true}, web: wd, focus: focus, returnKey: prev}
 	if focus && w != nil && w.ID == a.selected {
+		a.autoSaveActiveDoc(w)
 		a.blurVisibleWebView(w, docKey(d))
 	}
 	v.insertDoc(d)
@@ -622,6 +623,7 @@ func (a *app) reuseWebTabFrom(w *workspace, d *fileDoc, link, sourceKey string, 
 	a.clearParkedPreviewForKey(w, docKey(d))
 	a.activateExistingTabInLayout(w, docKey(d))
 	if focus && w != nil && w.ID == a.selected {
+		a.autoSaveActiveDoc(w)
 		a.blurVisibleWebView(w, docKey(d))
 	}
 	v := a.showFiles(w)

@@ -416,6 +416,7 @@ type app struct {
 	closeOK               atomic.Bool   // 用户处理完未保存的改动，放行这次关闭
 	quitting              atomic.Bool   // 这次关窗口是退出引起的
 	closeAutoSaveSeq      uint64        // 关窗自动保存的序号，屏蔽重复触发的旧回调
+	windowClosingAutoSave bool          // 正在执行关窗前的自动保存，防止标签级关闭回退覆盖关窗确认框
 	autoSaveDelayOverride time.Duration // 仅单测覆盖停止编辑后的自动保存防抖时长
 	pendingMu             sync.Mutex
 	pending               []func() // 测试里没有窗口时，update 交来的函数
@@ -695,6 +696,9 @@ func Run(c *client.Client) error {
 		mygo.App.OnQuit(a.closeAllDeskViewers)
 		mygo.App.OnQuit(a.closeSettingsWindow)
 		mygo.App.OnQuit(a.closeRolesWindowForce)
+		mygo.App.OnDidResignActive(func() {
+			a.update(a.autoSaveOnBlur)
+		})
 		a.win.OnHide(func() {
 			a.closeDockedPluginSurface()
 			a.autoSaveOnBlur()
@@ -1444,6 +1448,9 @@ func (a *app) openTerminal(workspaceID, terminalID string) {
 			owner.openDiscTabTerm(term.DiscussionID, wsID, terminalID)
 			return
 		}
+	}
+	if prevW := a.workspace(a.selected); prevW != nil {
+		a.autoSaveActiveDoc(prevW)
 	}
 	w := a.workspace(workspaceID)
 	if workspaceID == a.selected {

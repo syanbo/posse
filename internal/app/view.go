@@ -1074,6 +1074,9 @@ func (a *app) bindWindowShortcuts() {
 				}
 				if a.selected == previewBoardID && a.preview != nil && len(a.preview.docs) > 0 {
 					if i < len(a.preview.docs) {
+						if a.preview.cur != nil && a.preview.cur != a.preview.docs[i] {
+							a.autoSaveDocOnBlur(a.preview.cur)
+						}
 						a.preview.cur = a.preview.docs[i]
 						a.preview.cur.focus = true
 						a.markDirty()

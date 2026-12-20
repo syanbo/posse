@@ -931,6 +931,9 @@ func (a *app) openDocFrom(w *workspace, path string, line int, span [2]int, prev
 	if w.ID == a.selected {
 		a.blurVisibleWebView(w, docKey(d))
 	}
+	if v.cur != nil && v.cur != d {
+		a.autoSaveDocOnBlur(v.cur)
+	}
 	v.cur = d
 	d.focus = true
 	v.recent = slices.Insert(slices.DeleteFunc(v.recent, func(p string) bool { return p == path }), 0, path)
@@ -1271,7 +1274,7 @@ func (a *app) closeDocsKeeping(v *filesView, docs []*fileDoc, keepDoc *fileDoc) 
 		if a.autoSaveEnabled() {
 			r := a.request()
 			a.autoSaveDocs(dirty, func() {
-				if !r.current() {
+				if !r.hostBound() || !a.hasFilesView(v) {
 					return
 				}
 				var openTargets []*fileDoc
@@ -1292,6 +1295,10 @@ func (a *app) closeDocsKeeping(v *filesView, docs []*fileDoc, keepDoc *fileDoc) 
 				if len(remDirty) == 0 {
 					a.dropDocsKeeping(v, openTargets, keepDoc)
 					a.markDirty()
+					return
+				}
+				// 正在执行关窗自动保存或已弹出关窗确认框时，不得用标签级确认框覆盖关窗流程。
+				if owner := a.windowOwner(); owner != nil && (owner.windowClosingAutoSave || (owner.displayed().unsaved != nil && owner.displayed().unsaved.windowClose)) {
 					return
 				}
 				a.askUnsaved(remDirty, func() { a.dropDocsKeeping(v, openTargets, keepDoc) })
@@ -1849,8 +1856,13 @@ func (a *app) handleWindowCloseDirty() {
 	if a.autoSaveEnabled() {
 		a.closeAutoSaveSeq++
 		seq := a.closeAutoSaveSeq
+		a.windowClosingAutoSave = true
 		a.autoSaveDocs(docs, func() {
-			if a.closeAutoSaveSeq != seq || a.closeOK.Load() {
+			if a.closeAutoSaveSeq != seq {
+				return
+			}
+			a.windowClosingAutoSave = false
+			if a.closeOK.Load() {
 				return
 			}
 			rem := a.allDirtyDocs()

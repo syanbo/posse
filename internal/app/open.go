@@ -180,6 +180,9 @@ func (a *app) stepPreviewTab(delta int) {
 		i = 0
 	}
 	next := (i + delta + len(a.preview.docs)) % len(a.preview.docs)
+	if a.preview.cur != nil && a.preview.cur != a.preview.docs[next] {
+		a.autoSaveDocOnBlur(a.preview.cur)
+	}
 	a.preview.cur = a.preview.docs[next]
 	a.preview.cur.focus = true
 	a.markDirty()

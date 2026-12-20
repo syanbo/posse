@@ -29,6 +29,7 @@ type mdLiveWideTableHit struct {
 type mdLiveView struct {
 	lines      ui.TextLines
 	ref        ui.Element
+	ta         *ui.TextAreaElement
 	boxW       float32 // 缓存最近一次有效容器宽，切回标签首帧即对齐版心与滚动位置
 	checkboxes []mdLiveCheckboxHit
 	wideTables []mdLiveWideTableHit

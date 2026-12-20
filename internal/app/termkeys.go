@@ -189,6 +189,7 @@ func (a *app) stepTab(w *workspace, dir int) {
 		return
 	}
 	if next := a.stepWorkspace(w, dir); next != nil {
+		a.autoSaveActiveDoc(w)
 		tabs := a.tabOrder(next)
 		i := 0
 		if dir < 0 {

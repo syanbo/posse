@@ -288,23 +288,27 @@ func (a *app) closeDiscSubTab(roomKey, subKey string) {
 	} else if sub.wsID != "" {
 		if w := a.workspace(sub.wsID); w != nil {
 			if v := a.files[w.ID]; v != nil {
-				if doc := a.docByKey(w, sub.key); doc != nil && !doc.isModified() {
-					// 仅当该文件未在其他会话 Tab 中引用时同步从 filesView 关闭，避免堆积未用文档。
-					if !a.discDocReferencedElsewhere(w.ID, sub.key) {
-						a.closeDoc(v, doc)
+				if doc := a.docByKey(w, sub.key); doc != nil {
+					if !doc.isModified() || a.autoSaveEnabled() {
+						// 仅当该文件未在其他会话 Tab 中引用时同步从 filesView 关闭，避免堆积未用文档。
+						if !a.discDocReferencedElsewhere(w.ID, sub.key) {
+							a.closeDoc(v, doc)
+						} else if a.autoSaveEnabled() {
+							a.autoSaveDocOnBlur(doc)
+						}
 					}
 				}
 			}
 		}
 	}
 	if st.active == subKey {
+		nextActive := ""
 		if idx < len(st.tabs) {
-			st.active = st.tabs[idx].key
+			nextActive = st.tabs[idx].key
 		} else if len(st.tabs) > 0 {
-			st.active = st.tabs[len(st.tabs)-1].key
-		} else {
-			st.active = ""
+			nextActive = st.tabs[len(st.tabs)-1].key
 		}
+		a.setDiscActiveTab(st, nextActive)
 	}
 }
 

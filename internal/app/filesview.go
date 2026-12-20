@@ -1021,7 +1021,9 @@ func (a *app) watchDocEditorVersion(c *ui.Context, d *fileDoc) {
 			d.reportedMod, lastPreview = nowMod, nowPreview
 			c.Post(a.markDirty)
 		}
-		if nowMod {
+		if d.anyViewComposing() {
+			d.cancelAutoSave()
+		} else if nowMod {
 			a.scheduleAutoSave(d)
 		} else {
 			d.cancelAutoSave()
@@ -1508,7 +1510,11 @@ func (a *app) docBanner(d *fileDoc) {
 		msg = L().FilesConflictBanner()
 		actions = func() {
 			pressable(textButton(L().FilesKeepMine())).OnClick(func() {
-				d.conflict = false
+				if a.autoSaveEnabled() {
+					a.saveDoc(L(), d, nil)
+				} else {
+					d.conflict = false
+				}
 				a.markDirty()
 			})
 			pressable(accentButton(L().FilesUseDisk())).OnClick(func() {
