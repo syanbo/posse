@@ -117,13 +117,6 @@ class _TestModel extends PosseAppModel {
 
 void main() {
   group('pure helpers', () {
-    test('alternateScrollStepFor 仅对 OpenCode 设 3 格步长', () {
-      expect(alternateScrollStepFor('opencode'), 3.0);
-      expect(alternateScrollStepFor('codex'), 1.0);
-      expect(alternateScrollStepFor('claude'), 1.0);
-      expect(alternateScrollStepFor(null), 1.0);
-    });
-
     test('shouldDeferFreshSnapshot 在滑动中或主屏翻看历史时推迟刷新', () {
       expect(
         shouldDeferFreshSnapshot(
@@ -164,10 +157,8 @@ void main() {
     });
   });
 
-  group('alternate screen scroll batching, pacing & bounded inertia', () {
-    testWidgets('备用屏按步长触发、同批合并成单次写入，并走 onScrollOutput 且受输出节拍背压', (
-      tester,
-    ) async {
+  group('alternate screen scroll batching & pipeline dispatch', () {
+    testWidgets('备用屏同批多行合并成单次写入、走 onScrollOutput 且流水线直发不阻塞', (tester) async {
       final controller = TerminalController();
       final scroll = TerminalScrollController();
       addTearDown(controller.dispose);
@@ -190,7 +181,6 @@ void main() {
                 controller: controller,
                 scrollController: scroll,
                 theme: theme,
-                alternateScrollStep: 3.0,
               ),
             ),
           ),
@@ -212,110 +202,32 @@ void main() {
       final ch = metrics.cellHeight;
       final start = scroll.position.pixels;
 
-      // 1. 滑动不足 3 格行高（2 格）：不发滚轮
-      scroll.jumpTo(start + ch * 2.0);
-      await tester.pump();
-      expect(scrollOutputs, isEmpty);
-      expect(normalOutputs, isEmpty);
-
-      // 2. 一次性跨 9 格行高（等于 3 次滚轮）：首批 0ms 立即发出，且合并为单次回调
-      scroll.jumpTo(start + ch * 9.0);
+      // 1. 一次性跨 3 格行高：合并为单次回调且仅走 onScrollOutput
+      scroll.jumpTo(start + ch * 3.0);
       await tester.pump();
       expect(normalOutputs, isEmpty);
       expect(scrollOutputs.length, 1);
-      final firstPacket = scrollOutputs.single;
-      // 3 条 SGR 滚轮（button 65 = 向下滚轮）拼接在同一个包里
-      expect(RegExp(r'\x1b\[<65;\d+;\d+M').allMatches(firstPacket).length, 3);
+      expect(
+        RegExp(r'\x1b\[<65;\d+;\d+M').allMatches(scrollOutputs.single).length,
+        3,
+      );
 
-      // 3. 在途期间（远端输出未到、未超 60ms）继续同方向滑 2 次，应攒在 pending 不立刻发出
-      scroll.jumpTo(start + ch * 12.0);
-      scroll.jumpTo(start + ch * 15.0);
-      await tester.pump(const Duration(milliseconds: 10));
-      expect(scrollOutputs.length, 1);
-
-      // 4. 远端输出一到，立即一次性合发攒好的 2 次滚轮
-      controller.write(utf8.encode('frame'));
+      // 2. 紧接着继续滑 1 格：流水线立即直发，不停等远端回帧
+      scroll.jumpTo(start + ch * 4.0);
       await tester.pump();
       expect(scrollOutputs.length, 2);
       expect(
         RegExp(r'\x1b\[<65;\d+;\d+M').allMatches(scrollOutputs.last).length,
-        2,
+        1,
       );
 
-      // 5. 反向刹车：在途期间先攒正向 +1 再立刻反向 -1，超 60ms 兜底时只发反向（button 64）
-      scroll.jumpTo(start + ch * 18.0);
-      scroll.jumpTo(start + ch * 15.0);
-      await tester.pump(const Duration(milliseconds: 20));
-      expect(scrollOutputs.length, 2);
-      await tester.pump(const Duration(milliseconds: 50));
+      // 3. 反向滑 2 格：立刻发向上滚轮（button 64）
+      scroll.jumpTo(start + ch * 2.0);
+      await tester.pump();
       expect(scrollOutputs.length, 3);
       expect(
         RegExp(r'\x1b\[<64;\d+;\d+M').allMatches(scrollOutputs.last).length,
-        1,
-      );
-    });
-
-    testWidgets('TerminalAlternateScrollPhysics 在备用屏抑制慢拖惯性并封顶快甩距离，主屏不限制', (
-      tester,
-    ) async {
-      final controller = TerminalController();
-      final scroll = TerminalScrollController();
-      addTearDown(controller.dispose);
-      addTearDown(scroll.dispose);
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SizedBox(
-              width: 360,
-              height: 600,
-              child: TerminalView(
-                padding: EdgeInsets.zero,
-                controller: controller,
-                scrollController: scroll,
-                scrollPhysics: const BouncingScrollPhysics(
-                  parent: AlwaysScrollableScrollPhysics(),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-
-      const physics = TerminalAlternateScrollPhysics(
-        parent: BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-      );
-
-      // 主屏下透传父级惯性，大速度产生较长滑行
-      controller.write(
-        utf8.encode(List.generate(200, (i) => 'line $i').join('\r\n')),
-      );
-      await tester.pump();
-      final primaryPos = scroll.position as TerminalScrollPosition;
-      scroll.jumpTo(primaryPos.maxScrollExtent / 2);
-      await tester.pump();
-      final primarySim = physics.createBallisticSimulation(primaryPos, -3000);
-      expect(primarySim, isNotNull);
-      final primaryTravel = (primarySim!.x(2.0) - primaryPos.pixels).abs();
-      expect(primaryTravel, greaterThan(400));
-
-      // 切到备用屏：慢拖抬手直接停住，快甩封顶到 <= 240pt
-      controller.write(utf8.encode('\x1b[?1049h\x1b[?1000h\x1b[?1006h'));
-      await tester.pump();
-      final altPos = scroll.position as TerminalScrollPosition;
-      expect(altPos.activeScreen, flterm.TerminalScreen.alternate);
-
-      expect(physics.createBallisticSimulation(altPos, 200), isNull);
-      final fastSim = physics.createBallisticSimulation(altPos, 5000);
-      expect(fastSim, isNotNull);
-      final altTravel = (fastSim!.x(5.0) - altPos.pixels).abs();
-      expect(altTravel, greaterThan(0));
-      expect(
-        altTravel,
-        lessThanOrEqualTo(
-          TerminalAlternateScrollPhysics.alternateMaxFlingDistance + 1.0,
-        ),
+        2,
       );
     });
 
@@ -353,7 +265,6 @@ void main() {
       await tester.pump();
       expect(controller.activeScreen, flterm.TerminalScreen.alternate);
 
-      // 慢拖向上（产生正向像素增量 → button 65）
       await tester.drag(find.byType(TerminalView), const Offset(0, -120));
       await tester.pump(const Duration(milliseconds: 65));
       final totalEvents = scrollOutputs.fold<int>(
@@ -363,7 +274,6 @@ void main() {
       );
       expect(totalEvents, greaterThanOrEqualTo(4));
 
-      // 猛甩：Android ClampingScrollPhysics 下同样正常触发滚轮并封顶惯性
       scrollOutputs.clear();
       await tester.fling(find.byType(TerminalView), const Offset(0, -250), 2500);
       await tester.pump(const Duration(milliseconds: 65));
@@ -373,7 +283,6 @@ void main() {
             sum + RegExp(r'\x1b\[<(64|65);\d+;\d+M').allMatches(s).length,
       );
       expect(flingEvents, greaterThan(5));
-      expect(flingEvents, lessThan(40));
     });
   });
 

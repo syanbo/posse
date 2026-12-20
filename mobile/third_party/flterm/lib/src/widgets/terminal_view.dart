@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -124,9 +123,6 @@ class TerminalView extends StatefulWidget {
   /// Posse: 手指点击（不是链接）时调用，设了就不再自己聚焦，弹不弹键盘交给外层。
   final VoidCallback? onTap;
 
-  /// Posse: 备用屏下每滑动多少格行高触发一次滚轮事件（例如 OpenCode 默认一次滚轮滚 3 行，设 3.0）。
-  final double alternateScrollStep;
-
   const TerminalView({
     super.key,
     required this.controller,
@@ -147,7 +143,6 @@ class TerminalView extends StatefulWidget {
     this.onHyperlinkLongPress,
     this.gestureSettings = const TerminalGestureSettings(),
     this.onTap,
-    this.alternateScrollStep = 1.0,
   });
 
   @override
@@ -170,13 +165,6 @@ class _TerminalViewState extends State<TerminalView> {
   var _lastAlternatePixels = 0.0;
   // Posse: 手指最近一次按下、移动的位置，全屏程序跟踪鼠标时滚轮报在这里。抬手后的惯性滚动沿用它。
   Offset? _scrollAnchor;
-  // Posse: 备用屏按远端输出节拍背压：首批立即发出，在途期间新产生的行偏移合并到 pending，
-  // 等下一帧终端输出到达或兜底超时后一次性合发，避免远端重绘不及造成积压。
-  static const _altScrollPaceTimeout = Duration(milliseconds: 60);
-  var _pendingAltScrollLines = 0;
-  Offset? _pendingAltAnchor;
-  var _altScrollInFlight = false;
-  Timer? _altScrollPaceTimer;
   var _visibleCols = 0;
   var _visibleRows = 0;
   var _devicePixelRatio = 1.0;
@@ -235,13 +223,10 @@ class _TerminalViewState extends State<TerminalView> {
 
     if (widget.controller != oldWidget.controller) {
       oldWidget.controller.removeListener(_onControllerChanged);
-      _binding.terminal.removeListener(_onTerminalOutputForScrollPace);
-      _resetAltScrollPace();
       _binding.detach();
       _binding = _asBinding(_controller);
       _binding.brightness = _themeBrightness;
       _binding.attach(_focusNode, _scrollController, viewId: _viewId!);
-      _binding.terminal.addListener(_onTerminalOutputForScrollPace);
       _controller.addListener(_onControllerChanged);
       _links.invalidateContent();
     }
@@ -294,8 +279,6 @@ class _TerminalViewState extends State<TerminalView> {
   @override
   void dispose() {
     _blinkTimer?.cancel();
-    _resetAltScrollPace();
-    _binding.terminal.removeListener(_onTerminalOutputForScrollPace);
     _controller.removeListener(_onControllerChanged);
     _binding.detach();
     if (_ownsFocusNode) _focusNode.dispose();
@@ -329,7 +312,6 @@ class _TerminalViewState extends State<TerminalView> {
     _scrollController.addListener(_onScrollChanged);
 
     _binding.brightness = _themeBrightness;
-    _binding.terminal.addListener(_onTerminalOutputForScrollPace);
     _controller.addListener(_onControllerChanged);
     _syncLinkInteraction();
   }
@@ -376,9 +358,7 @@ class _TerminalViewState extends State<TerminalView> {
                     onPointerMove: (e) => _scrollAnchor = e.localPosition,
                     child: Scrollable(
                       controller: _scrollController,
-                      physics: TerminalAlternateScrollPhysics(
-                        parent: widget.scrollPhysics,
-                      ),
+                      physics: widget.scrollPhysics,
                       viewportBuilder: (_, offset) => TerminalRenderer(
                         key: _rendererKey,
                         theme: _theme,
@@ -500,12 +480,10 @@ class _TerminalViewState extends State<TerminalView> {
   void _onControllerChanged() {
     _links.invalidateContent();
     _syncLinkInteraction();
-    if (_scrollController.activeScreen != _controller.activeScreen) {
-      _resetAltScrollPace();
-      if (_scrollController.hasClients) {
-        // Posse: 换屏时滚动换算的基准对齐当前位置，不然第一次滑动按主屏幕的偏移算出一大串滚轮
-        _lastAlternatePixels = _scrollController.position.pixels;
-      }
+    if (_scrollController.activeScreen != _controller.activeScreen &&
+        _scrollController.hasClients) {
+      // Posse: 换屏时滚动换算的基准对齐当前位置，不然第一次滑动按主屏幕的偏移算出一大串滚轮
+      _lastAlternatePixels = _scrollController.position.pixels;
     }
     _scrollController.activeScreen = _controller.activeScreen;
     _updateTextInputGeometry();
@@ -536,16 +514,12 @@ class _TerminalViewState extends State<TerminalView> {
     final cellHeight = _metrics.cellHeight;
     if (cellHeight <= 0) return;
     final pixels = _scrollController.position.pixels;
-    final isAlternate = _controller.activeScreen == .alternate;
-    final step = isAlternate && widget.alternateScrollStep > 0
-        ? cellHeight * widget.alternateScrollStep
-        : cellHeight;
     final delta = pixels - _lastAlternatePixels;
-    final lines = (delta / step).truncate();
+    final lines = (delta / cellHeight).truncate();
     if (lines == 0) return;
-    _lastAlternatePixels += lines * step;
-    if (isAlternate) {
-      _queueAltScroll(lines, _scrollAnchor);
+    _lastAlternatePixels += lines * cellHeight;
+    if (_controller.activeScreen == .alternate) {
+      _binding.handleScroll(lines, at: _scrollAnchor);
     }
     _links.invalidateContent();
     _syncLinkInteraction();
@@ -558,64 +532,6 @@ class _TerminalViewState extends State<TerminalView> {
       return renderObject.scrollPaintOffsetY;
     }
     return 0.0;
-  }
-
-  void _queueAltScroll(int lines, Offset? anchor) {
-    final maxPending = math.max(12, _visibleRows);
-    if (!_altScrollInFlight) {
-      final batch = lines.clamp(-maxPending, maxPending);
-      _binding.handleScroll(batch, at: anchor);
-      _altScrollInFlight = true;
-      _altScrollPaceTimer?.cancel();
-      _altScrollPaceTimer = Timer(_altScrollPaceTimeout, _releaseAltScrollPace);
-      return;
-    }
-    // 方向反转时立刻丢弃旧方向残余，避免反向刹车拖尾。
-    if (_pendingAltScrollLines != 0 &&
-        _pendingAltScrollLines.sign != lines.sign) {
-      _pendingAltScrollLines = lines.clamp(-maxPending, maxPending);
-    } else {
-      _pendingAltScrollLines = (_pendingAltScrollLines + lines).clamp(
-        -maxPending,
-        maxPending,
-      );
-    }
-    _pendingAltAnchor = anchor;
-  }
-
-  void _onTerminalOutputForScrollPace() {
-    if (!_altScrollInFlight) return;
-    _releaseAltScrollPace();
-  }
-
-  void _releaseAltScrollPace() {
-    _altScrollPaceTimer?.cancel();
-    _altScrollPaceTimer = null;
-    if (!mounted || _controller.activeScreen != .alternate) {
-      _altScrollInFlight = false;
-      _pendingAltScrollLines = 0;
-      _pendingAltAnchor = null;
-      return;
-    }
-    final pending = _pendingAltScrollLines;
-    if (pending == 0) {
-      _altScrollInFlight = false;
-      _pendingAltAnchor = null;
-      return;
-    }
-    final anchor = _pendingAltAnchor;
-    _pendingAltScrollLines = 0;
-    _pendingAltAnchor = null;
-    _binding.handleScroll(pending, at: anchor);
-    _altScrollPaceTimer = Timer(_altScrollPaceTimeout, _releaseAltScrollPace);
-  }
-
-  void _resetAltScrollPace() {
-    _altScrollPaceTimer?.cancel();
-    _altScrollPaceTimer = null;
-    _altScrollInFlight = false;
-    _pendingAltScrollLines = 0;
-    _pendingAltAnchor = null;
   }
 
   void _updateTextInputGeometry() {

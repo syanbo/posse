@@ -774,7 +774,6 @@ class _TerminalScreenState extends State<TerminalScreen>
     onCopy: () => unawaited(copyTerminalSelection(context, _controller)),
     onContentRows: _onContentRows,
     onTap: _showKeyboard,
-    alternateScrollStep: alternateScrollStepFor(_liveTab.agent),
   );
 
   void _onContentRows(int rows) => _contentRows.value = rows;

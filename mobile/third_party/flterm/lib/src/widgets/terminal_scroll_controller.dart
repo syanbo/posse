@@ -1,6 +1,3 @@
-import 'dart:math' as math;
-
-import 'package:flutter/physics.dart';
 import 'package:flutter/widgets.dart';
 import 'package:libghostty/libghostty.dart' show TerminalScreen;
 import 'package:meta/meta.dart';
@@ -97,64 +94,5 @@ class TerminalScrollPosition extends ScrollPositionWithSingleContext {
       );
     }
     return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
-  }
-}
-
-/// Posse: 备用屏下限制 iOS/Android 惯性滚动长尾，主屏完全透传父级物理特性。
-///
-/// 备用屏滚动边界是 ±∞，若沿用原生 ballistic 模拟，一次轻甩会持续发几十次鼠标滚轮
-/// 导致 OpenCode / Codex 松手后继续猛跳。慢拖抬手直接停稳，快甩封顶到约半屏距离平滑刹停。
-class TerminalAlternateScrollPhysics extends ScrollPhysics {
-  /// 低于此抬手速度（pt/s）时不触发惯性，实现微调指哪停哪。
-  static const double alternateMinFlingVelocity = 350.0;
-
-  /// 备用屏单次惯性滑行的最大像素上限。
-  static const double alternateMaxFlingDistance = 240.0;
-
-  const TerminalAlternateScrollPhysics({super.parent});
-
-  @override
-  TerminalAlternateScrollPhysics applyTo(ScrollPhysics? ancestor) {
-    return TerminalAlternateScrollPhysics(parent: buildParent(ancestor));
-  }
-
-  @override
-  Simulation? createBallisticSimulation(
-    ScrollMetrics position,
-    double velocity,
-  ) {
-    if (position is! TerminalScrollPosition ||
-        position.activeScreen != TerminalScreen.alternate) {
-      return super.createBallisticSimulation(position, velocity);
-    }
-
-    // 父级禁止滚动（如 NeverScrollableScrollPhysics）时直接返回 null。
-    final base = super.createBallisticSimulation(position, velocity);
-    if (base == null) return null;
-
-    final absVelocity = velocity.abs();
-    if (absVelocity < alternateMinFlingVelocity) return null;
-
-    final viewportCap = position.viewportDimension > 0
-        ? position.viewportDimension * 0.45
-        : alternateMaxFlingDistance;
-    final cap = math.min(viewportCap, alternateMaxFlingDistance);
-    final distance = ((absVelocity - alternateMinFlingVelocity) * 0.12).clamp(
-      0.0,
-      cap,
-    );
-    final tolerance = toleranceFor(position);
-    if (distance < tolerance.distance || distance <= 0.0) return null;
-
-    final endVelocity = math.min(
-      math.max(tolerance.velocity, 1.0),
-      absVelocity * 0.5,
-    );
-    return FrictionSimulation.through(
-      position.pixels,
-      position.pixels + velocity.sign * distance,
-      velocity,
-      velocity.sign * endVelocity,
-    );
   }
 }
