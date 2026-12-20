@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -691,8 +693,531 @@ func TestSessionCardRemoteHostRPC(t *testing.T) {
 	// 切换主机调用 closeTargetPreviews：停止轮询并清理详情缓存
 	cv := a.cardViews["rt1"]
 	a.closeTargetPreviews()
-	if cv.polling || cv.pollStop != nil || cv.detail != nil {
-		t.Fatalf("closeTargetPreviews did not release remote card view: polling=%v pollStop=%v detail=%v",
-			cv.polling, cv.pollStop != nil, cv.detail != nil)
+	if cv.detail != nil {
+		t.Fatalf("closeTargetPreviews did not release remote card detail: detail=%v", cv.detail != nil)
+	}
+	if cv.mounted != 1 {
+		t.Fatalf("closeTargetPreviews clobbered mounted count: got %d, want 1", cv.mounted)
+	}
+}
+
+// TestSessionCardRealConnHandshakeUnlocksComposer 回归验证 P0-1：
+// 真实 *client.Conn（实现 stateConn）下将 t1 翻到 B 面后切去 t2 再切回 t1（无 terminal.View 触发 Resize），
+// 应立即触发握手并在完成后自动解除底部输入框只读态且成功投递追问与回车。
+func TestSessionCardRealConnHandshakeUnlocksComposer(t *testing.T) {
+	prevHandshake := cardHandshakePollInterval
+	prevDelay := cardSubmitEnterDelay
+	cardHandshakePollInterval = 20 * time.Millisecond
+	cardSubmitEnterDelay = 20 * time.Millisecond
+	t.Cleanup(func() {
+		cardHandshakePollInterval = prevHandshake
+		cardSubmitEnterDelay = prevDelay
+	})
+
+	a, f := requestTestApp(t, "local")
+	takeRequestTestControl(t, a)
+	a.loaded = true
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.activeTerm = map[string]string{}
+	a.sectionsOpen = map[string]*bool{}
+	a.lastStatus = map[string]string{}
+	a.fontSize = defaultFontSize
+	a.editorSize = defaultEditorFontSize
+
+	now := time.Now()
+	sess := history.Session{Agent: "claude", ID: "sess-real-conn", Path: "/tmp/real-conn.jsonl", UpdatedAt: now, Messages: 1}
+	inputCh := make(chan string, 16)
+	var attachCount atomic.Int32
+	wsDir := t.TempDir()
+	wsList := []workspace{{
+		ID: "w1", ProjectID: "p1", Name: "main", Kind: "main", Path: wsDir,
+		Terminals: []terminalInfo{
+			{ID: "t1", WorkspaceID: "w1", Agent: "claude", Title: "Claude", Running: true, AgentState: &agentState{Status: agent.StatusIdle, SessionID: sess.ID}},
+			{ID: "t2", WorkspaceID: "w1", Agent: "codex", Title: "Codex", Running: true, AgentState: &agentState{Status: agent.StatusIdle, SessionID: "s2"}},
+		},
+	}}
+	projList := []project{{ID: "p1", Name: "Posse", Path: wsDir}}
+
+	f.mu.Lock()
+	f.desktopCall = func(ctx context.Context, p rpc.DesktopCall) (any, error) {
+		switch p.Method {
+		case "history.show":
+			return historyDetail{
+				Session:  sess,
+				Messages: []history.Message{{Seq: 0, Role: "assistant", Text: "真实连接握手验证", At: now}},
+			}, nil
+		case "project.list":
+			return projList, nil
+		case "workspace.list":
+			return wsList, nil
+		}
+		return nil, nil
+	}
+	f.attach = func(ctx context.Context, raw json.RawMessage, conn net.Conn, reader *bufio.Reader) error {
+		attachCount.Add(1)
+		rpc.WriteResult(conn, map[string]any{"cols": 100, "rows": 32, "readOnly": false})
+		if err := rpc.WriteFrame(conn, rpc.FrameSnapshot, []byte("ready\r\n")); err != nil {
+			return err
+		}
+		for {
+			kind, payload, err := rpc.ReadFrame(reader)
+			if err != nil {
+				return err
+			}
+			if kind == rpc.FrameInput {
+				inputCh <- string(payload)
+			}
+		}
+	}
+	f.mu.Unlock()
+
+	a.projects = projList
+	a.workspaces = wsList
+	a.indexWorkspaces()
+	a.selected = "w1"
+	a.activeTerm["w1"] = "t1"
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1200, 760)
+	settle(tt)
+
+	// 1. t1 翻到 B 面
+	a.setCardMode("t1", true)
+	waitCard(t, a, tt, "t1 B-side initial load", func() bool { return tt.HasText("真实连接握手验证") })
+
+	// 2. 切到 t2（t1 断开连接），再切回 t1（此时 t1 处于 B 面，新建真实 client.Conn，无 terminal.View 挂载）
+	a.selectKey(&a.workspaces[0], "t2", true)
+	a.markDirty()
+	settle(tt)
+	beforeAttach := attachCount.Load()
+	a.selectKey(&a.workspaces[0], "t1", true)
+	a.markDirty()
+
+	// 应在远小于 1s 内主动握手完成，自动解锁只读态并支持底部发送
+	start := time.Now()
+	waitCard(t, a, tt, "real client.Conn unlocked on B-side", func() bool {
+		tt.Advance(25 * time.Millisecond)
+		tv := a.paneViewByTermID("t1")
+		return attachCount.Load() > beforeAttach && tv != nil && tv.term != nil && !tv.term.ReadOnly() && tt.HasText("真实连接握手验证")
+	})
+	if elapsed := time.Since(start); elapsed >= 900*time.Millisecond {
+		t.Fatalf("B-side handshake waited too long (%v), expected immediate Resize(0,0) kick", elapsed)
+	}
+	m := locales.In("zh-Hans")
+	if tt.HasText(m.CardInputReadOnly()) {
+		t.Fatal("B-side composer stayed in read-only placeholder after handshake completed")
+	}
+	cv := a.cardViews["t1"]
+	cv.draftSig.Set("验证切回后发送")
+	cv.draft = "验证切回后发送"
+	tt.Frame()
+	if err := tt.Click(m.CardSend()); err != nil {
+		t.Fatalf("click send after returning to B-side: %v", err)
+	}
+	var got strings.Builder
+	deadline := time.After(2 * time.Second)
+	for !strings.Contains(got.String(), "\r") {
+		tt.Advance(25 * time.Millisecond)
+		select {
+		case chunk := <-inputCh:
+			got.WriteString(chunk)
+		case <-deadline:
+			t.Fatalf("timeout waiting for FrameInput after returning to B-side, got %q", got.String())
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if !strings.Contains(got.String(), "验证切回后发送") || !strings.HasSuffix(got.String(), "\r") {
+		t.Fatalf("unexpected PTY FrameInput: %q", got.String())
+	}
+}
+
+// TestSessionCardFoldClickWorksAfterIncrementalRefresh 回归验证 P0-2 与 P2-10：
+// 1. 首次拉取未点过折叠条 -> 后台增量刷新新增消息 -> 点击旧思考/工具折叠条仍能正常展开与收起；
+// 2. 同一终端内切换为全新 SessionID（如 /clear）时自动清空旧折叠态。
+func TestSessionCardFoldClickWorksAfterIncrementalRefresh(t *testing.T) {
+	prevPoll := cardPollInterval
+	cardPollInterval = 60 * time.Millisecond
+	t.Cleanup(func() { cardPollInterval = prevPoll })
+
+	now := time.Now()
+	var mu sync.Mutex
+	curSess := history.Session{Agent: "claude", ID: "sess-a", Path: "/tmp/sess-a.jsonl", UpdatedAt: now}
+	msgs := []history.Message{
+		{Seq: 0, Role: "user", Text: "第一轮提问", At: now},
+		{Seq: 1, Role: "reasoning", Text: "第一轮内部思考内容", At: now},
+		{Seq: 2, Role: "tool", Text: "ls -la internal/app", At: now},
+		{Seq: 3, Role: "tool", Text: "cat go.mod", At: now},
+		{Seq: 4, Role: "assistant", Text: "第一轮回答完毕。", At: now},
+	}
+	_, c := startFakeDaemon(t, map[string]rpc.Handler{
+		"history.show": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			mu.Lock()
+			s := curSess
+			snap := append([]history.Message(nil), msgs...)
+			s.Messages = len(snap)
+			mu.Unlock()
+			return map[string]any{"session": s, "messages": snap}, nil
+		},
+	})
+
+	a := previewApp(t)
+	a.c = c
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = t.TempDir()
+	w.Terminals = []terminalInfo{{
+		ID: "t1", WorkspaceID: w.ID, Agent: "claude", Title: "Claude", Running: true,
+		AgentState: &agentState{Status: agent.StatusWorking, SessionID: "sess-a", TranscriptPath: "/tmp/sess-a.jsonl"},
+	}}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = "t1"
+	recTerminal(t, a)
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1200, 760)
+	settle(tt)
+
+	a.setCardMode("t1", true)
+	waitCard(t, a, tt, "initial transcript", func() bool { return tt.HasText("第一轮回答完毕。") })
+	cv := a.cardViews["t1"]
+	origDetailPtr := cv.detail
+
+	// 先触发一次后台增量消息刷新（此前从未点击过任何折叠条）
+	mu.Lock()
+	msgs = append(msgs, history.Message{Seq: 5, Role: "assistant", Text: "增量补充段落。", At: time.Now()})
+	mu.Unlock()
+	tt.Advance(cardPollInterval + 20*time.Millisecond)
+	waitCard(t, a, tt, "incremental append applied", func() bool { return tt.HasText("增量补充段落。") })
+	if cv.detail != origDetailPtr {
+		t.Fatal("incremental refresh replaced *historyDetail pointer instead of updating in place")
+	}
+
+	// 现在点击此前已挂载的旧工具调用折叠条与思考折叠条，验证均可正常展开与收起
+	m := locales.In("zh-Hans")
+	if err := tt.Click(m.HistoryToolCalls(2)); err != nil {
+		t.Fatalf("click old tool fold after refresh: %v", err)
+	}
+	waitCard(t, a, tt, "tool run expanded after refresh", func() bool {
+		return cv.detail.opened[2] && tt.HasText("ls -la internal/app")
+	})
+	if err := tt.Click(m.HistoryRoleReasoning()); err != nil {
+		t.Fatalf("click old reasoning fold after refresh: %v", err)
+	}
+	waitCard(t, a, tt, "reasoning expanded after refresh", func() bool {
+		return cv.detail.opened[1] && tt.HasText("第一轮内部思考内容")
+	})
+
+	// 再追加一条增量消息后点击收起工具组
+	mu.Lock()
+	msgs = append(msgs, history.Message{Seq: 6, Role: "assistant", Text: "二次增量。", At: time.Now()})
+	mu.Unlock()
+	tt.Advance(cardPollInterval + 20*time.Millisecond)
+	waitCard(t, a, tt, "second incremental append", func() bool { return tt.HasText("二次增量。") })
+	if err := tt.Click(m.HistoryToolCalls(2)); err != nil {
+		t.Fatalf("collapse tool fold after second refresh: %v", err)
+	}
+	waitCard(t, a, tt, "tool run collapsed again", func() bool {
+		return !cv.detail.opened[2] && !tt.HasText("ls -la internal/app")
+	})
+
+	// 同终端切到全新会话（模拟 /clear）：旧折叠态应清空，不误展开新会话同 Seq 组
+	mu.Lock()
+	curSess = history.Session{Agent: "claude", ID: "sess-b", Path: "/tmp/sess-b.jsonl", UpdatedAt: time.Now()}
+	msgs = []history.Message{
+		{Seq: 0, Role: "user", Text: "全新对话", At: time.Now()},
+		{Seq: 1, Role: "reasoning", Text: "新会话思考不应继承展开态", At: time.Now()},
+		{Seq: 2, Role: "assistant", Text: "新会话首条回复", At: time.Now()},
+	}
+	mu.Unlock()
+	w.Terminals[0].AgentState = &agentState{Status: agent.StatusWorking, SessionID: "sess-b", TranscriptPath: "/tmp/sess-b.jsonl"}
+	a.markDirty()
+	tt.Advance(cardPollInterval + 20*time.Millisecond)
+	waitCard(t, a, tt, "switched to new session", func() bool { return tt.HasText("新会话首条回复") })
+	if cv.detail.opened[1] || tt.HasText("新会话思考不应继承展开态") {
+		t.Fatal("cross-session switch leaked previous session's opened fold state")
+	}
+}
+
+// TestSessionCardGenerationChangeTransientErrorAndSelfHeal 回归验证 P1-3 与 P1-4：
+// 1. 首次拉取在途发生 viewGeneration 换代时不卡死 loading；
+// 2. keepView 瞬时报错时不提前推进 historyGen，下一轮询自动补拉；
+// 3. B 面保持挂载时触发 closeTargetPreviews（如远端接管控制）后能自动自愈重载。
+func TestSessionCardGenerationChangeTransientErrorAndSelfHeal(t *testing.T) {
+	prevPoll := cardPollInterval
+	cardPollInterval = 60 * time.Millisecond
+	t.Cleanup(func() { cardPollInterval = prevPoll })
+
+	now := time.Now()
+	sess := history.Session{Agent: "claude", ID: "sess-heal", Path: "/tmp/heal.jsonl", UpdatedAt: now}
+	gate := make(chan struct{})
+	var stage atomic.Int32 // 0=阻塞等待换代, 1=返回首条, 2=瞬时失败, 3=返回第二条
+	_, c := startFakeDaemon(t, map[string]rpc.Handler{
+		"history.show": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			switch stage.Load() {
+			case 0:
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return map[string]any{"session": sess, "messages": []history.Message{{Seq: 0, Role: "assistant", Text: "过期请求结果", At: now}}}, nil
+			case 1:
+				return map[string]any{"session": sess, "messages": []history.Message{{Seq: 0, Role: "assistant", Text: "第一版内容", At: now}}}, nil
+			case 2:
+				return nil, rpc.Errorf(rpc.CodeInternal, "temporary failure")
+			default:
+				return map[string]any{"session": sess, "messages": []history.Message{
+					{Seq: 0, Role: "assistant", Text: "第一版内容", At: now},
+					{Seq: 1, Role: "assistant", Text: "重试补拉成功", At: now},
+				}}, nil
+			}
+		},
+	})
+	a := previewApp(t)
+	a.c = c
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = t.TempDir()
+	w.Terminals = []terminalInfo{{
+		ID: "t1", WorkspaceID: w.ID, Agent: "claude", Title: "Claude", Running: true,
+		AgentState: &agentState{Status: agent.StatusIdle, SessionID: sess.ID},
+	}}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = "t1"
+	recTerminal(t, a)
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1200, 760)
+	settle(tt)
+
+	// 1. 首次加载在途发生 viewGeneration 换代：放行后 cv.loading 必须复位而非卡死转圈
+	a.setCardMode("t1", true)
+	tt.Frame()
+	cv := a.cardViews["t1"]
+	if !cv.loading {
+		t.Fatal("expected initial fetch in flight")
+	}
+	a.viewGeneration.Add(1)
+	close(gate)
+	waitCard(t, a, tt, "loading cleared after generation bump", func() bool { return !cv.loading })
+
+	// 2. 正常加载第一版内容，随后 HistoryGen 递增且首次 keepView RPC 瞬时失败 -> 下次轮询应自动补拉
+	stage.Store(1)
+	a.daemon.HistoryGen = 10
+	a.markDirty()
+	waitCard(t, a, tt, "first version loaded", func() bool { return tt.HasText("第一版内容") })
+
+	stage.Store(2)
+	a.daemon.HistoryGen = 11
+	a.markDirty()
+	waitCard(t, a, tt, "transient failure finished", func() bool { return cv.cancel == nil })
+	if cv.historyGen == 11 {
+		t.Fatal("failed keepView RPC must not advance cv.historyGen")
+	}
+	stage.Store(3)
+	tt.Advance(cardPollInterval + 20*time.Millisecond)
+	waitCard(t, a, tt, "retried and fetched second version", func() bool { return tt.HasText("重试补拉成功") })
+
+	// 3. 在屏挂载状态下触发 closeTargetPreviews（模拟远端接管控制）：自动自愈重拉恢复卡片流
+	a.closeTargetPreviews()
+	if cv.mounted != 1 {
+		t.Fatalf("expected cv.mounted=1 after closeTargetPreviews, got %d", cv.mounted)
+	}
+	tt.Advance(cardPollInterval + 20*time.Millisecond)
+	waitCard(t, a, tt, "self-healed after closeTargetPreviews", func() bool { return tt.HasText("重试补拉成功") })
+}
+
+// TestSessionCardDelayedEnterSurvivesTabSwitchAndCancelsOnClose 回归验证 P1-5：
+// 发送追问后 120ms 内切去别的标签仍完整发出提交回车 \r；若终端被关闭则取消而不发回车。
+func TestSessionCardDelayedEnterSurvivesTabSwitchAndCancelsOnClose(t *testing.T) {
+	prevDelay := cardSubmitEnterDelay
+	cardSubmitEnterDelay = 40 * time.Millisecond
+	t.Cleanup(func() { cardSubmitEnterDelay = prevDelay })
+
+	a := previewApp(t)
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = t.TempDir()
+	w.Terminals = []terminalInfo{
+		{ID: "t1", WorkspaceID: w.ID, Agent: "claude", Title: "Claude", Running: true, AgentState: &agentState{Status: agent.StatusIdle}},
+		{ID: "t2", WorkspaceID: w.ID, Agent: "codex", Title: "Codex", Running: true, AgentState: &agentState{Status: agent.StatusIdle}},
+	}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = "t1"
+	v1, conn1 := recTerminal(t, a)
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1200, 760)
+	settle(tt)
+
+	a.setCardMode("t1", true)
+	tt.Frame()
+	cv := a.cardViews["t1"]
+	cv.draftSig.Set("快切标签别丢回车")
+	cv.draft = "快切标签别丢回车"
+	if !a.sendCardMessage("t1") {
+		t.Fatal("sendCardMessage failed")
+	}
+	// 立刻切到 t2，触发 ensurePanes 将 v1 从 a.panes 移出
+	a.selectKey(w, "t2", true)
+	a.ensurePanes([maxColumns]string{"t2"})
+	if a.panes[0] == v1 {
+		t.Fatal("expected v1 detached after switching to t2")
+	}
+	// 推进定时器超过 40ms，验证 v1 仍收到提交回车 \r
+	tt.Advance(cardSubmitEnterDelay + 20*time.Millisecond)
+	var got strings.Builder
+	deadline := time.After(2 * time.Second)
+	for !strings.Contains(got.String(), "\r") {
+		select {
+		case b := <-conn1.in:
+			got.Write(b)
+		case <-deadline:
+			t.Fatalf("delayed Enter dropped after tab switch, got %q", got.String())
+		}
+	}
+	if !strings.Contains(got.String(), "快切标签别丢回车") || !strings.HasSuffix(got.String(), "\r") {
+		t.Fatalf("unexpected PTY payload after tab switch: %q", got.String())
+	}
+
+	// 场景 2：发送后立刻关闭终端（dropCardView），待发回车必须取消，不向已关终端发 \r
+	v1b, conn1b := recTerminal(t, a)
+	v1b.id = "t1"
+	a.selectKey(w, "t1", true)
+	a.setCardMode("t1", true)
+	tt.Frame()
+	cv = a.cardViews["t1"]
+	cv.draftSig.Set("关终端取消回车")
+	cv.draft = "关终端取消回车"
+	if !a.sendCardMessage("t1") {
+		t.Fatal("second sendCardMessage failed")
+	}
+	// 读走立即发出的 Paste 文本，再立刻关闭终端
+	_ = sent(t, conn1b)
+	a.dropCardView("t1")
+	tt.Advance(cardSubmitEnterDelay + 50*time.Millisecond)
+	select {
+	case extra := <-conn1b.in:
+		t.Fatalf("expected no Enter after dropCardView, got %q", string(extra))
+	case <-time.After(80 * time.Millisecond):
+	}
+}
+
+// TestSessionCardSplitPaneFocusShortcutsAndZoom 回归验证 P1-6、P1-7 与 P2-8：
+// 1. 双分栏（左 A 面、右 B 面）：⌘] 切到右格 B 面后消费 a.focusTerm，右格按 ⌘[ 可切回左格 A 面；
+// 2. 焦点在 B 面时 ⌘+ 缩放的是 editorSize（Markdown 字号）而非终端 fontSize，且同步刷新卡片流；
+// 3. 纯 shell 终端下 termKey 收到 ⇧⌘J 返回 false 不吞键。
+func TestSessionCardSplitPaneFocusShortcutsAndZoom(t *testing.T) {
+	now := time.Now()
+	sess := history.Session{Agent: "codex", ID: "sess-split", Path: "/tmp/split.jsonl", UpdatedAt: now, Messages: 1}
+	_, c := startFakeDaemon(t, map[string]rpc.Handler{
+		"history.show": func(ctx context.Context, raw json.RawMessage) (any, error) {
+			return map[string]any{
+				"session":  sess,
+				"messages": []history.Message{{Seq: 0, Role: "assistant", Text: "右格 B 面内容", At: now}},
+			}, nil
+		},
+	})
+	a := previewApp(t)
+	a.c = c
+	a.roles.loaded = true
+	a.lark.loaded = true
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = t.TempDir()
+	w.Terminals = []terminalInfo{
+		{ID: "t1", WorkspaceID: w.ID, Agent: "claude", Title: "Claude", Running: true, AgentState: &agentState{Status: agent.StatusIdle}},
+		{ID: "t2", WorkspaceID: w.ID, Agent: "codex", Title: "Codex", Running: true, AgentState: &agentState{Status: agent.StatusIdle, SessionID: sess.ID}},
+		{ID: "sh", WorkspaceID: w.ID, Agent: "", Title: "zsh", Running: true},
+	}
+	a.indexWorkspaces()
+	a.selected = w.ID
+	a.activeTerm[w.ID] = "t1"
+	a.state.Panes = map[string]layoutState{
+		w.ID: {
+			Focus: "p1",
+			Root: paneNode{
+				Split: splitH,
+				Kids: []paneNode{
+					{ID: "p1", Tabs: []string{"t1", "sh"}, Active: "t1"},
+					{ID: "p2", Tabs: []string{"t2"}, Active: "t2"},
+				},
+			},
+		},
+	}
+	v1, _ := recTerminal(t, a)
+	v1.id = "t1"
+	v2, _ := recTerminal(t, a)
+	v2.id = "t2"
+	a.panes[0], a.panes[1] = v1, v2
+
+	// 纯 shell 终端下 termKey 不吞 ⇧⌘J
+	if a.termKey(v1, "sh", ui.Cmd|ui.Shift, ui.KeyJ) {
+		t.Fatal("termKey must return false for ⇧⌘J on a plain shell terminal")
+	}
+
+	tt := newTester(func() {
+		a.runPending()
+		a.build()
+	}, 1280, 760)
+	settle(tt)
+
+	// 右格 t2 切到 B 面，左格 t1 保持 A 面
+	a.setCardMode("t2", true)
+	waitCard(t, a, tt, "right pane B-side loaded", func() bool { return tt.HasText("右格 B 面内容") })
+
+	// 在左格按 ⌘] 切往右格 B 面：pane 切到 1，且 a.focusTerm 被 B 面消费清零
+	if !a.termKey(v1, "t1", ui.Cmd, ui.KeyBracketRight) {
+		t.Fatal("⌘] in left pane should switch column")
+	}
+	a.markDirty()
+	settle(tt)
+	if a.pane != 1 {
+		t.Fatalf("expected focus pane=1 (right B-side), got %d", a.pane)
+	}
+	if a.focusTerm {
+		t.Fatal("switching into B-side pane left a.focusTerm dangling true")
+	}
+
+	// 焦点在右格 B 面时，按 ⌘+ 应放大 editorSize（不改终端 fontSize）并推进 cardViewSig
+	origTermFont := a.fontSize
+	origEdFont := a.editorSize
+	beforeCardSig := a.sigs.cardViewSig().Peek()
+	tt.Key(ui.Cmd, ui.KeyEqual)
+	settle(tt)
+	if a.fontSize != origTermFont {
+		t.Fatalf("zooming in B-side changed terminal fontSize: %v -> %v", origTermFont, a.fontSize)
+	}
+	if a.editorSize <= origEdFont {
+		t.Fatalf("zooming in B-side did not increase editorSize: %v -> %v", origEdFont, a.editorSize)
+	}
+	if a.sigs.cardViewSig().Peek() <= beforeCardSig {
+		t.Fatal("zooming editorSize did not bump cardViewSig")
+	}
+
+	// 焦点在右格 B 面时，按 ⌘[ 应能切回左格 A 面
+	tt.Key(ui.Cmd, ui.KeyBracketLeft)
+	settle(tt)
+	if a.pane != 0 {
+		t.Fatalf("⌘[ inside B-side pane did not switch back to pane 0, got %d", a.pane)
 	}
 }

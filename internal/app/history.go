@@ -1804,7 +1804,6 @@ const transcriptInset = cardPad - 12
 func (a *app) transcriptWidth() float32 { return 680 * a.mdSize() / defaultEditorFontSize }
 
 func (a *app) historyFoldButton(d *historyDetail, key string, seq int, rotated bool, label string) ui.Element {
-	open := d.opened[seq]
 	row := ui.Row().Key(key).Style(style.Height(sz(26)), style.Padding(0, 12), style.Gap(6), style.Radius(rControl), style.Align(style.Center)).Role(ui.RoleButton)
 	selectedBg(row, false)
 	row.Children(func() {
@@ -1815,7 +1814,7 @@ func (a *app) historyFoldButton(d *historyDetail, key string, seq int, rotated b
 		if d.opened == nil {
 			d.opened = map[int]bool{}
 		}
-		if open {
+		if d.opened[seq] {
 			delete(d.opened, seq)
 		} else {
 			d.opened[seq] = true

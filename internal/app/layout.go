@@ -1787,7 +1787,11 @@ func (a *app) columnBody(w *workspace, i int) {
 				a.sessionCardPane(wsID, i, termID)
 				return
 			}
-			a.termPane(i, term)
+			_, liveTerm := a.findTerminal(termID)
+			if liveTerm == nil {
+				liveTerm = term
+			}
+			a.termPane(i, liveTerm)
 		})
 	}
 }

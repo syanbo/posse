@@ -233,27 +233,28 @@ type app struct {
 	themeEdit   themeEditorState  // 可视化自定义主题编辑器弹框（只由 windowOwner 持有）
 	screenSaver screenSaverState  // 本机全屏隐私屏保运行时状态（只由 windowOwner 持有）
 
-	selected       string                // 侧栏选中的工作区 ID
-	revealSel      bool                  // 下一帧把选中项滚进可见区
-	revealKeepWS   string                // 启动恢复滚动的目标工作区：仅对该工作区保留已收起的侧栏分组，不吞掉后续显式跳转
-	activeTerm     map[string]string     // 工作区 ID → 选中的终端 ID
-	resumingSeq    uint64                // 显式唤醒请求序号
-	resumingParked map[string]parkResume // 正在显式唤醒（terminal.resume）的固定休眠会话，绑定请求身份防跨主机残留
-	restarting     map[string]bool       // 正在快速重启（terminal.restart）的终端 ID，防重复触发
-	turnRestoring  map[string]bool       // 正在执行轮次快照撤回/重做（terminal.turnUndo/turnRedo）的终端 ID，防重复触发
-	parkedPreview  parkedPreviewView     // 当前工作区主区域正在只读预览的固定休眠会话
-	cardMode       map[string]bool       // 终端 ID → 是否显示 B 面结构化卡片流
-	cardViews      map[string]*sessionCardView
-	cardOpen       atomic.Int32      // 当前可见的 B 面卡片流挂载计数，供状态轮询通知常驻进程开启历史目录监视
-	sectionsOpen   map[string]*bool  // 项目 ID → 侧栏分组是否展开
-	workersOpen    map[string]*bool  // 派发方终端 ID → 侧栏里它的 worker 是否展开（默认展开，不记进 ui.json）
-	runOrder       []string          // 侧栏「运行中」里会话的顺序（终端 ID），nil 表示下一帧按状态重排
-	pollDown       bool              // 最近一次轮询连不上常驻进程，侧栏的会话列表是旧的
-	navOrder       []navTarget       // 侧栏看得见、可选中的行，按显示顺序，供方向键移动
-	navCur         int               // navOrder 里当前选中的行，没有时为 -1
-	lastStatus     map[string]string // 终端 ID → 上次看到的 agent 状态，用于通知
-	badge          int               // Dock 角标现在显示的数，只由窗口 owner 持有
-	setBadge       func(int)         // 测试替换系统角标输出，nil 时调用 MyGo
+	selected         string                // 侧栏选中的工作区 ID
+	revealSel        bool                  // 下一帧把选中项滚进可见区
+	revealKeepWS     string                // 启动恢复滚动的目标工作区：仅对该工作区保留已收起的侧栏分组，不吞掉后续显式跳转
+	activeTerm       map[string]string     // 工作区 ID → 选中的终端 ID
+	resumingSeq      uint64                // 显式唤醒请求序号
+	resumingParked   map[string]parkResume // 正在显式唤醒（terminal.resume）的固定休眠会话，绑定请求身份防跨主机残留
+	restarting       map[string]bool       // 正在快速重启（terminal.restart）的终端 ID，防重复触发
+	turnRestoring    map[string]bool       // 正在执行轮次快照撤回/重做（terminal.turnUndo/turnRedo）的终端 ID，防重复触发
+	parkedPreview    parkedPreviewView     // 当前工作区主区域正在只读预览的固定休眠会话
+	cardMode         map[string]bool       // 终端 ID → 是否显示 B 面结构化卡片流
+	cardViews        map[string]*sessionCardView
+	cardPendingEnter map[string]*cardPendingEnter // B 面延迟回车提交记录，切标签不断流、关终端即取消
+	cardOpen         atomic.Int32                 // 当前可见的 B 面卡片流挂载计数，供状态轮询通知常驻进程开启历史目录监视
+	sectionsOpen     map[string]*bool             // 项目 ID → 侧栏分组是否展开
+	workersOpen      map[string]*bool             // 派发方终端 ID → 侧栏里它的 worker 是否展开（默认展开，不记进 ui.json）
+	runOrder         []string                     // 侧栏「运行中」里会话的顺序（终端 ID），nil 表示下一帧按状态重排
+	pollDown         bool                         // 最近一次轮询连不上常驻进程，侧栏的会话列表是旧的
+	navOrder         []navTarget                  // 侧栏看得见、可选中的行，按显示顺序，供方向键移动
+	navCur           int                          // navOrder 里当前选中的行，没有时为 -1
+	lastStatus       map[string]string            // 终端 ID → 上次看到的 agent 状态，用于通知
+	badge            int                          // Dock 角标现在显示的数，只由窗口 owner 持有
+	setBadge         func(int)                    // 测试替换系统角标输出，nil 时调用 MyGo
 	// 轮询上次交给界面的数据，没变就不更新界面；refreshMu 保护
 	workspaceHeads workspaceHeadCache
 	lastPoll       *pollResult

@@ -54,15 +54,17 @@ func (a *app) termKey(v *termView, id string, mods ui.Modifiers, key ui.Key) boo
 		return true
 	}
 	if a.keyIs("toggleCardView", mods, key) {
-		if !a.screenSaverBlocking() {
-			if w, term := a.findTerminal(id); w != nil && canFlipCardMode(term) {
-				if !a.focusTerm {
-					a.focusPaneOf(w, v)
-				}
-				a.toggleCardMode(id)
-			}
+		if a.screenSaverBlocking() {
+			return true
 		}
-		return true
+		if w, term := a.findTerminal(id); w != nil && canFlipCardMode(term) {
+			if !a.focusTerm {
+				a.focusPaneOf(w, v)
+			}
+			a.toggleCardMode(id)
+			return true
+		}
+		return false
 	}
 	if a.keyIs("termCopySingleLine", mods, key) {
 		if sel := t.Selection(); sel != "" {

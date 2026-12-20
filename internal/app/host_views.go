@@ -262,12 +262,16 @@ func (v *hostViews) copyPreferences(a *app) {
 		a.fontSize = defaultFontSize
 	}
 	a.termFamily, a.editorFamily = a.state.TermFont, a.state.EditorFont
+	prevEditorSize := a.editorSize
 	a.editorSize = editorSizeOf(a.state)
 	a.locale = v.local.locale
 	a.keysVer++
 	a.applyTermFont()
 	a.applyCopyOnSelect()
 	a.applyInlineImages()
+	if a.editorSize != prevEditorSize && len(a.cardViews) > 0 {
+		a.markCardViewDirty()
+	}
 }
 
 func (v *hostViews) dirtyDocs() []*fileDoc {

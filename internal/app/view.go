@@ -1162,7 +1162,7 @@ func (a *app) zoomActiveView(w *workspace, step float32) {
 		}
 	}
 	size, def, setSize := a.fontSize, float32(defaultFontSize), a.setFontSize
-	if a.activeFilesView(w) != nil || a.skillFileActive() || a.selected == historyBoardID && a.history.detail != nil || a.parkedPreviewFocused(w) && a.parkedPreview.detail != nil {
+	if a.activeFilesView(w) != nil || a.skillFileActive() || a.selected == historyBoardID && a.history.detail != nil || a.parkedPreviewFocused(w) && a.parkedPreview.detail != nil || a.focusedCardMode(w) {
 		size, def, setSize = a.editorSize, defaultEditorFontSize, a.setEditorFontSize
 	}
 	if step == 0 {

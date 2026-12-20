@@ -80,7 +80,9 @@ func (a *app) ensurePanes(ids [maxColumns]string) {
 			if (!v.current() || !a.paneMatchesGen(v, v.id)) && slices.Contains(ids[:], v.id) {
 				a.rememberFind(v)
 			}
-			v.term.Close()
+			if !a.deferDetachForCardEnter(v) {
+				v.term.Close()
+			}
 			a.dropPaneState(v.id)
 		}
 	}

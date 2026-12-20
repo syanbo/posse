@@ -195,10 +195,14 @@ func (a *app) setEditorFamily(family string) {
 func (a *app) mdSize() float32 { return a.editorSize }
 
 func (a *app) setEditorFontSize(size float32) {
+	prev := a.editorSize
 	a.editorSize = min(max(size, minFontSize), maxFontSize)
 	if a.state.EditorFontSize != a.editorSize {
 		a.state.EditorFontSize = a.editorSize
 		a.saveState()
+	}
+	if a.editorSize != prev && len(a.cardViews) > 0 {
+		a.markCardViewDirty()
 	}
 }
 

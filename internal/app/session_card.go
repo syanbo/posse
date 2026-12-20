@@ -3,16 +3,19 @@ package app
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
-	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"posse/internal/agent"
+	"posse/internal/client"
 	"posse/internal/errtext"
 	"posse/internal/history"
 	"posse/internal/rpc"
@@ -25,7 +28,18 @@ var (
 	cardSubmitEnterDelay = 120 * time.Millisecond
 	// cardRecentSendWindow 是用户在 B 面刚发消息后的积极轮询窗口，即使状态尚未切到 working 也及时拉取首条回显。
 	cardRecentSendWindow = 15 * time.Second
+	// cardHandshakePollInterval 是 B 面接入真实 client.Conn 握手解除只读时的探测周期。
+	cardHandshakePollInterval = 50 * time.Millisecond
 )
+
+// cardPendingEnter 跟踪 B 面发送追问后尚未发出的延迟回车：
+// 若用户在 120ms 内仅切走标签/工作区，待回车落盘后再关闭旧 termView；若终端关闭或休眠则直接取消。
+type cardPendingEnter struct {
+	term     *terminal.Terminal
+	conn     *client.Conn
+	stop     func()
+	detached bool
+}
 
 // sessionCardView 持有单个活跃 Agent 终端的 B 面结构化卡片流运行时状态与缓存。
 type sessionCardView struct {
@@ -34,7 +48,7 @@ type sessionCardView struct {
 	cancel   context.CancelFunc
 	pollStop func()
 	polling  bool
-	visible  bool
+	mounted  int // 当前屏幕上挂载的 B 面实例数，与数据释放（closeTargetPreviews）解耦
 	loading  bool
 	err      string
 	notFound bool
@@ -44,13 +58,15 @@ type sessionCardView struct {
 	historyGen      uint64
 	lastStatus      string
 	lastFetch       time.Time
-	lastFingerprint string
+	lastFingerprint uint64
 	recentSendAt    time.Time
+	kickedConn      *client.Conn // 已主动触发过 Resize(0,0) 握手的连接，避免重复派发
 
-	detail *historyDetail
-	tools  bool
-	scroll *ui.ScrollState
-	listEl *ui.ListElement[cardTranscriptRow, cardTranscriptKey]
+	detail   *historyDetail
+	tools    bool
+	toolsSig *ui.Signal[bool]
+	scroll   *ui.ScrollState
+	listEl   *ui.ListElement[cardTranscriptRow, cardTranscriptKey]
 
 	draft    string
 	draftSig *ui.Signal[string]
@@ -106,6 +122,15 @@ func (a *app) isCardMode(termID string) bool {
 	return canFlipCardMode(t)
 }
 
+// focusedCardMode 报告工作区 w 当前焦点分栏格是否正停留在 B 面结构化卡片流（供 ⌘+/⌘-/⌘0 缩放路由使用）。
+func (a *app) focusedCardMode(w *workspace) bool {
+	if w == nil || a.parkedPreviewFocused(w) {
+		return false
+	}
+	term := a.focusedPaneTerminal(w)
+	return term != nil && a.isCardMode(term.ID)
+}
+
 func (a *app) ensureCardView(termID string) *sessionCardView {
 	if a.cardViews == nil {
 		a.cardViews = map[string]*sessionCardView{}
@@ -116,6 +141,7 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 			termID:   termID,
 			scroll:   ui.NewScrollState(),
 			draftSig: ui.NewSignal(""),
+			toolsSig: ui.NewSignal(false),
 		}
 		a.cardViews[termID] = cv
 	}
@@ -124,6 +150,9 @@ func (a *app) ensureCardView(termID string) *sessionCardView {
 	}
 	if cv.draftSig == nil {
 		cv.draftSig = ui.NewSignal(cv.draft)
+	}
+	if cv.toolsSig == nil {
+		cv.toolsSig = ui.NewSignal(cv.tools)
 	}
 	return cv
 }
@@ -149,7 +178,10 @@ func (a *app) focusedPaneTerminal(w *workspace) *terminalInfo {
 
 // toggleActiveCardMode 响应全局快捷键 ⇧⌘J，切换当前焦点工作区激活 Agent 终端的 A/B 视图面。
 func (a *app) toggleActiveCardMode() {
-	if a.selected == previewBoardID || isBoard(a.selected) || isDiscKey(a.selected) {
+	if a.quick.open || a.selected == previewBoardID || isBoard(a.selected) || isDiscKey(a.selected) {
+		return
+	}
+	if c := a.uiContext(); c != nil && c.ModalOpen() {
 		return
 	}
 	w := a.workspace(a.selected)
@@ -200,6 +232,7 @@ func (a *app) setCardMode(termID string, on bool) {
 }
 
 // releaseCardViewData 停止指定终端的 B 面轮询、取消在途请求并释放详情与图片缓存。
+// 注意：不修改 cv.mounted，挂载计数仅由 sessionCardPane 生命周期配对维护，避免 closeTargetPreviews 使在屏 B 面永久假死。
 func (a *app) releaseCardViewData(termID string) {
 	cv := a.cardViews[termID]
 	if cv == nil {
@@ -210,7 +243,6 @@ func (a *app) releaseCardViewData(termID string) {
 		cv.pollStop = nil
 	}
 	cv.polling = false
-	cv.visible = false
 	if cv.cancel != nil {
 		cv.cancel()
 		cv.cancel = nil
@@ -220,7 +252,9 @@ func (a *app) releaseCardViewData(termID string) {
 	cv.detail.closeImages()
 	cv.detail = nil
 	cv.listEl = nil
-	cv.lastFingerprint = ""
+	cv.lastFingerprint = 0
+	cv.historyGen = 0
+	cv.kickedConn = nil
 }
 
 // pauseCardView 在切走标签/分栏时暂停后台轮询并释放图片缓存，同时保留 cardMode 记忆状态。
@@ -228,13 +262,18 @@ func (a *app) pauseCardView(termID string) {
 	a.releaseCardViewData(termID)
 }
 
-// dropCardView 在终端关闭或失效时彻底清理 B 面状态、轮询与图片缓存。
+// dropCardView 在终端关闭、休眠或退回纯 shell 时彻底清理 B 面状态、待发回车、轮询与图片缓存。
 func (a *app) dropCardView(termID string) {
 	hadMode := a.cardMode[termID]
+	a.cancelPendingCardEnter(termID)
 	delete(a.cardMode, termID)
 	a.releaseCardViewData(termID)
 	delete(a.cardViews, termID)
 	if hadMode {
+		// 若终端本身仍打开（例如 Agent 退出回到纯 shell）且位于当前焦点格，把焦点归还给 A 面 PTY。
+		if _, t := a.findTerminal(termID); t != nil && a.isOpenTab(*t) && a.colOf(termID) == a.pane {
+			a.focusTerm = true
+		}
 		a.markCardModeDirty()
 	}
 }
@@ -251,16 +290,61 @@ func (a *app) pruneCardViews() {
 			a.dropCardView(id)
 		}
 	}
+	for id := range a.cardPendingEnter {
+		if _, t := a.findTerminal(id); t == nil || !t.Running || t.Parked || t.Lost {
+			a.cancelPendingCardEnter(id)
+		}
+	}
 }
 
-// closeAllCardViews 在切换目标主机时取消全部 B 面轮询并释放图片缓存。
+// closeAllCardViews 在切换目标主机或控制身份变更时取消全部 B 面轮询并释放图片缓存；
+// 对仍在屏幕上挂载的 B 面视图重排轮询，以便新身份就绪后自动自愈重载。
 func (a *app) closeAllCardViews() {
-	for id := range a.cardViews {
+	for id := range a.cardPendingEnter {
+		a.cancelPendingCardEnter(id)
+	}
+	for id, cv := range a.cardViews {
 		a.releaseCardViewData(id)
+		if cv.mounted > 0 && a.isCardMode(id) {
+			a.scheduleCardPoll(id)
+		}
 	}
 	if len(a.cardMode) > 0 {
 		a.markCardModeDirty()
 		a.markCardViewDirty()
+	}
+}
+
+// deferDetachForCardEnter 在 ensurePanes 仅因切标签/切工作区断开 termView 时保留待提交回车的底层连接，
+// 待延迟回车写出后再关闭，防止切标签过快丢失提交。
+func (a *app) deferDetachForCardEnter(v *termView) bool {
+	if a == nil || v == nil || v.term == nil {
+		return false
+	}
+	pe := a.cardPendingEnter[v.id]
+	if pe == nil || pe.term != v.term {
+		return false
+	}
+	if _, t := a.findTerminal(v.id); t == nil || !t.Running || t.Parked || t.Lost {
+		a.cancelPendingCardEnter(v.id)
+		return false
+	}
+	pe.detached = true
+	return true
+}
+
+func (a *app) cancelPendingCardEnter(termID string) {
+	pe := a.cardPendingEnter[termID]
+	if pe == nil {
+		return
+	}
+	delete(a.cardPendingEnter, termID)
+	if pe.stop != nil {
+		pe.stop()
+		pe.stop = nil
+	}
+	if pe.detached && pe.term != nil {
+		pe.term.Close()
 	}
 }
 
@@ -325,25 +409,24 @@ func (a *app) cardFlipButton(w *workspace, i int, previewing bool) {
 func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 	c := ui.Current()
 	cv := a.ensureCardView(termID)
-	cv.visible = true
+	cv.mounted++
 	a.cardOpen.Add(1)
 	ui.OnCleanup(func() {
 		a.cardOpen.Add(-1)
-		a.pauseCardView(termID)
+		if cv.mounted > 0 {
+			cv.mounted--
+		}
+		if cv.mounted == 0 {
+			a.pauseCardView(termID)
+		}
 	})
 
-	// 挂载后立刻拉取一次并启动节流轮询；daemon.HistoryGen 或终端会话元数据更新时及时跟进。
+	// 若该终端是切回 B 面新建的 client.Conn（无 terminal.View 触发首次 Resize），主动按现尺寸握手避免等待 1s 兜底。
+	a.kickCardTermHandshake(cv, termID)
+
+	// 挂载后立刻拉取一次并启动节流轮询；daemon.HistoryGen、会话元数据或连接身份变化时及时跟进。
 	a.fetchSessionCard(termID, cv.detail != nil)
 	a.scheduleCardPoll(termID)
-	ui.Watch(a.sigs.track, func(_, _ uint64) {
-		if !cv.visible || !a.isCardMode(termID) {
-			return
-		}
-		if a.cardPollNeeded(cv, false) {
-			a.fetchSessionCard(termID, cv.detail != nil)
-		}
-		a.scheduleCardPoll(termID)
-	})
 
 	box := ui.Column().Key("session-card:"+termID).Style(
 		style.Grow(1),
@@ -353,21 +436,111 @@ func (a *app) sessionCardPane(wsID string, paneIdx int, termID string) {
 			return p.card
 		}),
 	).Focusable().FocusRing(false)
+	box.OnKey(func(ev ui.KeyEvent) bool {
+		return a.cardPaneKey(wsID, termID, ev)
+	})
 	box.Children(func() {
-		a.cardHeader(wsID, termID, cv)
+		a.cardHeader(termID, cv)
 		hline()
 		a.cardTranscriptBody(c, termID, cv)
 		a.cardWaitingBanner(termID)
 		hline()
 		a.cardComposer(c, termID, cv)
 	})
-	if paneIdx == a.pane {
-		box.AutoFocus()
+
+	inFocusedPane := func() bool {
+		if col := a.colOf(termID); col >= 0 {
+			return col == a.pane
+		}
+		return paneIdx == a.pane
 	}
+	if inFocusedPane() {
+		box.AutoFocus()
+		if a.focusTerm {
+			a.focusTerm = false
+			if a.renaming == "" {
+				box.Focus()
+			}
+		}
+	}
+	ui.Watch(a.sigs.track, func(_, _ uint64) {
+		if cv.mounted <= 0 || !a.isCardMode(termID) {
+			return
+		}
+		a.kickCardTermHandshake(cv, termID)
+		if a.focusTerm && inFocusedPane() {
+			a.focusTerm = false
+			if a.renaming == "" {
+				box.Focus()
+			}
+		}
+		if a.cardPollNeeded(cv, false) {
+			a.fetchSessionCard(termID, cv.detail != nil)
+		}
+		a.scheduleCardPoll(termID)
+	})
 }
 
-// cardHeader 绘制 B 面顶部状态栏：Agent 图标、标题、状态与本轮耗时、工具开关与返回终端主按钮。
-func (a *app) cardHeader(wsID, termID string, cv *sessionCardView) {
+// cardPaneKey 在焦点位于 B 面卡片流时接管分栏快捷键（⌘]/⌘[/⌘D/⇧⌘D/⌃⌘D），与 A 面 PTY 保持一致体验。
+func (a *app) cardPaneKey(wsID, termID string, ev ui.KeyEvent) bool {
+	if a.keyRec != nil || a.screenSaverBlocking() {
+		return false
+	}
+	w := a.workspace(wsID)
+	if w == nil {
+		return false
+	}
+	if col := a.colOf(termID); col >= 0 && col != a.pane && a.splitShown() && !a.focusTerm {
+		a.focusColumn(w, col, false)
+	}
+	switch {
+	case a.keyIs("splitRight", ev.Mods, ev.Key):
+		a.splitNew(appL(), w, sideRight)
+	case a.keyIs("splitDown", ev.Mods, ev.Key):
+		a.splitNew(appL(), w, sideBottom)
+	case a.keyIs("closeSplit", ev.Mods, ev.Key):
+		if !a.splitShown() {
+			return false
+		}
+		a.mergeColumns(w)
+	case a.keyIs("switchPane", ev.Mods, ev.Key):
+		if !a.splitShown() {
+			return false
+		}
+		dir := 1
+		if ev.Key == ui.KeyBracketLeft {
+			dir = -1
+		}
+		a.switchColumn(w, dir)
+	default:
+		return false
+	}
+	a.markDirty()
+	return true
+}
+
+// kickCardTermHandshake 在 B 面未挂载 terminal.View 的情况下主动发起 client.Conn.Resize(0, 0) 握手，
+// 使底层 PTY 连接按服务端现有尺寸立即解除只读等待态。
+func (a *app) kickCardTermHandshake(cv *sessionCardView, termID string) {
+	if cv == nil {
+		return
+	}
+	tv := a.paneViewByTermID(termID)
+	if tv == nil || tv.conn == nil || tv.term == nil || !tv.term.ReadOnly() {
+		return
+	}
+	if cv.kickedConn == tv.conn {
+		return
+	}
+	cv.kickedConn = tv.conn
+	conn := tv.conn
+	go func() {
+		_ = conn.Resize(0, 0)
+	}()
+}
+
+// cardHeader 绘制 B 面顶部状态栏：Agent 图标、标题、状态与本轮耗时、工具开关与返回终端按钮。
+func (a *app) cardHeader(termID string, cv *sessionCardView) {
 	c := ui.Current()
 	type headerKey struct {
 		agent          string
@@ -376,7 +549,6 @@ func (a *app) cardHeader(wsID, termID string, cv *sessionCardView) {
 		running        bool
 		turnStarted    int64
 		turnDurationMs int64
-		tools          bool
 		hk             string
 		theme          *ui.Theme
 		locale         string
@@ -386,7 +558,6 @@ func (a *app) cardHeader(wsID, termID string, cv *sessionCardView) {
 		a.sigs.cardViewSig().Get()
 		_, t := a.findTerminal(termID)
 		k := headerKey{
-			tools:  cv.tools,
 			hk:     a.keyText("toggleCardView"),
 			theme:  currentTheme(c),
 			locale: c.Locale(),
@@ -430,8 +601,8 @@ func (a *app) cardHeader(wsID, termID string, cv *sessionCardView) {
 				a.sessionTurnTrailing(*liveTerm, a.sessionStatus(*liveTerm))
 			})
 			ui.Row().Style(style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				toolsSig := ui.NewSignal(cv.tools)
-				ui.Watch(toolsSig.Get, func(on, _ bool) {
+				// 复用持久化在 sessionCardView 上的 toolsSig 且不把 tools 放进 headerKey，勾选时不重建顶栏也不丢焦点。
+				ui.Watch(cv.toolsSig.Get, func(on, _ bool) {
 					if cv.tools == on {
 						return
 					}
@@ -441,9 +612,9 @@ func (a *app) cardHeader(wsID, termID string, cv *sessionCardView) {
 					}
 					a.markCardViewDirty()
 				})
-				ui.Checkbox(toolsSig, m.HistoryShowToolCalls())
+				ui.Checkbox(cv.toolsSig, m.HistoryShowToolCalls())
 				backLabel := a.withKey(m.CardFlipToTerminal(), "toggleCardView")
-				pressable(compactAccentButton(backLabel)).Key("card-back-terminal").Tooltip(backLabel).OnClick(func() {
+				pressable(compactTintButton(backLabel)).Key("card-back-terminal").Tooltip(backLabel).OnClick(func() {
 					a.setCardMode(termID, false)
 				})
 			})
@@ -455,7 +626,7 @@ func (a *app) cardDisplayStatus(term terminalInfo) string {
 	if !term.Running {
 		return "exited"
 	}
-	if st := a.sessionStatus(term); st != "" {
+	if st := a.sessionStatus(term); st != "" && st != statusUnread {
 		return st
 	}
 	if term.AgentState != nil && term.AgentState.Status != "" {
@@ -484,11 +655,12 @@ func (a *app) cardStatusChip(term terminalInfo, status string) {
 		label, col = m.CardStatusDone(), p.sage
 	}
 	ui.Row().Key("card-status").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		if st := a.sessionStatus(term); st != "" {
-			a.statusIcon("card:"+term.ID, st, smallIcon())
-		} else if status == "exited" {
+		switch status {
+		case agent.StatusWorking, agent.StatusWaiting, statusTasks, statusBackground:
+			a.statusIcon(term.ID, status, smallIcon())
+		case "exited":
 			styledIcon(iconHexLost, smallIcon(), style.Palette.TextMuted)
-		} else {
+		default:
 			styledIcon(iconHexOutline, smallIcon(), p.sage)
 		}
 		smallText(label, col, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.NoShrink(true))
@@ -750,36 +922,51 @@ func (a *app) cardWaitingBanner(termID string) {
 	})
 }
 
-// cardComposer 渲染底部快捷续发输入栏：独立于卡片流信号，刷新消息时不打断焦点与输入法。
+// cardComposer 渲染底部快捷续发输入栏：独立于卡片流信号，刷新消息时不打断焦点与输入法；
+// 真实 client.Conn 处于握手只读过渡期时通过局部 handshakeSig 短周期探测并在就绪瞬间自动解锁。
 func (a *app) cardComposer(c *ui.Context, termID string, cv *sessionCardView) {
+	handshakeSig := ui.NewSignal(uint64(0))
 	type composerKey struct {
-		running  bool
-		writable bool
-		theme    *ui.Theme
-		locale   string
+		running     bool
+		canControl  bool
+		termReady   bool
+		handshaking bool
+		theme       *ui.Theme
+		locale      string
 	}
 	ui.DynamicOn(func() composerKey {
 		a.sigs.track()
+		handshakeSig.Get()
 		_, t := a.findTerminal(termID)
 		running := t != nil && t.Running
-		writable := a.request().canWrite()
-		if tv := a.paneViewByTermID(termID); tv != nil && tv.term != nil && tv.term.ReadOnly() {
-			writable = false
-		}
+		canControl := a.request().canWrite()
+		tv := a.paneViewByTermID(termID)
+		termReady := tv != nil && tv.term != nil && !tv.term.ReadOnly()
+		handshaking := running && canControl && !termReady && tv != nil && tv.term != nil
 		return composerKey{
-			running:  running,
-			writable: writable,
-			theme:    currentTheme(c),
-			locale:   c.Locale(),
+			running:     running,
+			canControl:  canControl,
+			termReady:   termReady,
+			handshaking: handshaking,
+			theme:       currentTheme(c),
+			locale:      c.Locale(),
 		}
 	}, func(k composerKey) {
+		if k.handshaking {
+			a.kickCardTermHandshake(cv, termID)
+			if c != nil {
+				ui.OnCleanup(c.After(cardHandshakePollInterval, func() {
+					handshakeSig.Update(func(n uint64) uint64 { return n + 1 })
+				}))
+			}
+		}
 		_, p := curPalette()
 		m := L()
-		canSend := k.running && k.writable
+		canSend := k.running && k.canControl && k.termReady
 		placeholder := m.CardInputPlaceholder()
 		if !k.running {
 			placeholder = m.CardInputExited()
-		} else if !k.writable {
+		} else if !k.canControl {
 			placeholder = m.CardInputReadOnly()
 		}
 		ui.Row().Key("card-composer").Style(
@@ -853,19 +1040,59 @@ func (a *app) sendCardMessage(termID string) bool {
 		payload = flattenTerminalLine(payload)
 	}
 	tv.term.Paste(payload)
+
+	a.cancelPendingCardEnter(termID)
+	pe := &cardPendingEnter{term: tv.term, conn: tv.conn}
 	sendEnter := func() {
-		if a.live(tv) && tv.term != nil && !tv.term.ReadOnly() {
-			tv.term.Send([]byte{'\r'})
+		if a.cardPendingEnter[termID] != pe {
+			return
+		}
+		delete(a.cardPendingEnter, termID)
+		pe.stop = nil
+		if pe.term == nil || pe.term.ReadOnly() {
+			if pe.detached && pe.term != nil {
+				pe.term.Close()
+			}
+			return
+		}
+		if pe.detached {
+			// 切标签已将 termView 从 panes 移出：先确保回车帧写出再关闭连接与终端实例。
+			if pe.conn != nil {
+				conn, trm := pe.conn, pe.term
+				go func() {
+					_, _ = conn.Write([]byte{'\r'})
+					trm.Close()
+				}()
+				return
+			}
+			pe.term.Send([]byte{'\r'})
+			trm := pe.term
+			time.AfterFunc(15*time.Millisecond, func() { trm.Close() })
+			return
+		}
+		if a.live(tv) {
+			pe.term.Send([]byte{'\r'})
 		}
 	}
 	if cardSubmitEnterDelay <= 0 {
+		if a.cardPendingEnter == nil {
+			a.cardPendingEnter = map[string]*cardPendingEnter{}
+		}
+		a.cardPendingEnter[termID] = pe
 		sendEnter()
-	} else if c := a.uiContext(); c != nil {
-		c.After(cardSubmitEnterDelay, sendEnter)
 	} else {
-		time.AfterFunc(cardSubmitEnterDelay, func() {
-			a.updateScoped(nil, sendEnter)
-		})
+		if a.cardPendingEnter == nil {
+			a.cardPendingEnter = map[string]*cardPendingEnter{}
+		}
+		a.cardPendingEnter[termID] = pe
+		if c := a.uiContext(); c != nil {
+			pe.stop = c.After(cardSubmitEnterDelay, sendEnter)
+		} else {
+			timer := time.AfterFunc(cardSubmitEnterDelay, func() {
+				a.updateScoped(nil, sendEnter)
+			})
+			pe.stop = func() { timer.Stop() }
+		}
 	}
 	cv.draft = ""
 	cv.draftSig.Set("")
@@ -880,7 +1107,7 @@ func (a *app) sendCardMessage(termID string) bool {
 // --- 后台增量拉取与节流轮询
 
 func (a *app) cardPollNeeded(cv *sessionCardView, fromTimer bool) bool {
-	if cv == nil || !cv.visible || !a.isCardMode(cv.termID) {
+	if cv == nil || cv.mounted <= 0 || !a.isCardMode(cv.termID) {
 		return false
 	}
 	_, term := a.findTerminal(cv.termID)
@@ -893,6 +1120,13 @@ func (a *app) cardPollNeeded(cv *sessionCardView, fromTimer bool) bool {
 	if term.AgentState != nil {
 		tpath = term.AgentState.TranscriptPath
 		status = term.AgentState.Status
+	}
+	// 已有在途请求且目标会话未切换时，不重复并发打断当前请求。
+	if cv.cancel != nil && sid == cv.sessionID && tpath == cv.transcriptPath {
+		return false
+	}
+	if cv.detail != nil && cv.detail.request.app != nil && !cv.detail.request.current() {
+		return true
 	}
 	if cv.detail == nil && !cv.loading && !cv.notFound && cv.err == "" {
 		return true
@@ -919,7 +1153,7 @@ func (a *app) cardPollNeeded(cv *sessionCardView, fromTimer bool) bool {
 
 func (a *app) scheduleCardPoll(termID string) {
 	cv := a.cardViews[termID]
-	if cv == nil || !cv.visible || !a.isCardMode(termID) {
+	if cv == nil || cv.mounted <= 0 || !a.isCardMode(termID) {
 		return
 	}
 	if cv.pollStop != nil {
@@ -932,7 +1166,7 @@ func (a *app) scheduleCardPoll(termID string) {
 	cv.polling = true
 	cv.pollStop = c.After(cardPollInterval, func() {
 		cv.pollStop = nil
-		if !cv.visible || !a.isCardMode(termID) {
+		if cv.mounted <= 0 || !a.isCardMode(termID) {
 			cv.polling = false
 			return
 		}
@@ -945,7 +1179,7 @@ func (a *app) scheduleCardPoll(termID string) {
 
 func (a *app) fetchSessionCard(termID string, keepView bool) {
 	cv := a.cardViews[termID]
-	if cv == nil || !cv.visible || !a.isCardMode(termID) {
+	if cv == nil || cv.mounted <= 0 || !a.isCardMode(termID) {
 		return
 	}
 	_, term := a.findTerminal(termID)
@@ -959,21 +1193,22 @@ func (a *app) fetchSessionCard(termID string, keepView bool) {
 		tpath = term.AgentState.TranscriptPath
 		status = term.AgentState.Status
 	}
-	cv.sessionID = sid
-	cv.transcriptPath = tpath
-	cv.historyGen = a.daemon.HistoryGen
-	cv.lastStatus = status
+	fetchGen := a.daemon.HistoryGen
 	cv.lastFetch = time.Now()
 
 	if sid == "" && tpath == "" {
 		changed := !cv.notFound || cv.loading || cv.err != "" || cv.detail != nil
+		cv.sessionID = sid
+		cv.transcriptPath = tpath
+		cv.historyGen = fetchGen
+		cv.lastStatus = status
 		cv.loading = false
 		cv.notFound = true
 		cv.err = ""
 		if cv.detail != nil {
 			cv.detail.closeImages()
 			cv.detail = nil
-			cv.lastFingerprint = ""
+			cv.lastFingerprint = 0
 		}
 		if changed {
 			a.markCardViewDirty()
@@ -1006,14 +1241,22 @@ func (a *app) fetchSessionCard(termID string, keepView bool) {
 			}
 		}
 		cancel()
-		r.updateScoped(nil, func() {
-			if cv.req != req || !cv.visible || !a.isCardMode(termID) {
+		// 走 a.updateScoped 而非 r.updateScoped：在途换代时仍必须先复位 cv.loading 与 cv.cancel，防止卡死转圈。
+		a.updateScoped(nil, func() {
+			if cv.req != req {
 				detail.closeImages()
 				return
 			}
 			cv.cancel = nil
 			wasLoading := cv.loading
 			cv.loading = false
+			if !r.current() || cv.mounted <= 0 || !a.isCardMode(termID) {
+				detail.closeImages()
+				if wasLoading {
+					a.markCardViewDirty()
+				}
+				return
+			}
 			if err != nil {
 				detail.closeImages()
 				if errors.Is(err, context.Canceled) {
@@ -1024,10 +1267,14 @@ func (a *app) fetchSessionCard(termID string, keepView bool) {
 				}
 				var re *rpc.Error
 				if errors.As(err, &re) && re.Code == rpc.CodeNotFound {
+					cv.sessionID = sid
+					cv.transcriptPath = tpath
+					cv.historyGen = fetchGen
+					cv.lastStatus = status
 					changed := wasLoading || !cv.notFound || cv.err != "" || cv.detail != nil
 					cv.detail.closeImages()
 					cv.detail = nil
-					cv.lastFingerprint = ""
+					cv.lastFingerprint = 0
 					cv.notFound = true
 					cv.err = ""
 					if changed {
@@ -1035,6 +1282,7 @@ func (a *app) fetchSessionCard(termID string, keepView bool) {
 					}
 					return
 				}
+				// keepView 瞬时失败时不推进 historyGen/lastStatus，保证下一轮询自动补拉新消息。
 				if keepView && cv.detail != nil {
 					if wasLoading {
 						a.markCardViewDirty()
@@ -1047,62 +1295,95 @@ func (a *app) fetchSessionCard(termID string, keepView bool) {
 				return
 			}
 
+			cv.sessionID = sid
+			cv.transcriptPath = tpath
+			cv.historyGen = fetchGen
+			cv.lastStatus = status
+
 			fp := transcriptFingerprint(detail)
-			if cv.detail != nil && fp == cv.lastFingerprint {
+			reqStale := cv.detail != nil && cv.detail.request.app != nil && !cv.detail.request.current()
+			if cv.detail != nil && fp == cv.lastFingerprint && !reqStale {
 				detail.closeImages()
 				if wasLoading {
 					a.markCardViewDirty()
 				}
 				return
 			}
-			// 增量更新：保留用户手动展开的思考/工具折叠态、未变化消息的 Markdown 缓存及同会话图片缓存。
-			if old := cv.detail; old != nil {
-				detail.opened, detail.openedV = old.opened, old.openedV
-				detail.md = carryParsedMarkdown(old, detail.Messages)
-				if sessionKey(old.Session) == sessionKey(detail.Session) && old.imgs != nil && old.request.current() {
-					detail.imgs = old.imgs
-					detail.request = old.request
-					detail.imageReq = old.imageReq
-					old.imgs = nil
-				} else {
-					old.closeImages()
-					detail.request, detail.imageReq = r, req
-				}
+
+			// 原地更新 *historyDetail，保证 ui.List 复用行里 historyFoldButton 的 OnClick 闭包始终指向当前活跃详情。
+			scrollToEnd := false
+			if cv.detail == nil {
+				cv.detail = &historyDetail{}
+				cv.detail.request, cv.detail.imageReq = r, req
 			} else {
-				detail.request, detail.imageReq = r, req
+				sameSession := sessionKey(cv.detail.Session) == sessionKey(detail.Session)
+				if sameSession {
+					cv.detail.md = carryParsedMarkdown(cv.detail, detail.Messages)
+					if cv.detail.imgs == nil || !cv.detail.request.current() {
+						cv.detail.closeImages()
+						cv.detail.request, cv.detail.imageReq = r, req
+					}
+				} else {
+					// 同终端内 /clear 或 /resume 切到新会话时重置折叠态与缓存，并滚到底部。
+					cv.detail.closeImages()
+					cv.detail.opened = nil
+					cv.detail.openedV = 0
+					cv.detail.md = nil
+					cv.detail.request, cv.detail.imageReq = r, req
+					scrollToEnd = true
+				}
 			}
-			detail.onChange = func() {
+			cv.detail.Session = detail.Session
+			cv.detail.Messages = detail.Messages
+			cv.detail.Terminal = detail.Terminal
+			cv.detail.Context = detail.Context
+			cv.detail.items = nil
+			cv.detail.itemsKey = ""
+			cv.detail.onChange = func() {
 				if cv.listEl != nil && cv.listEl.Valid() {
 					cv.listEl.HoldPlace()
 				}
 				a.markCardViewDirty()
 			}
-			cv.detail = &detail
 			cv.lastFingerprint = fp
 			cv.notFound = false
 			cv.err = ""
 			a.markCardViewDirty()
+			if scrollToEnd && cv.listEl != nil && cv.listEl.Valid() {
+				cv.listEl.ScrollToEnd()
+			}
 		})
 	}()
 }
 
-// transcriptFingerprint 生成 transcript 内容指纹，无变化时跳过重复渲染与图片重建。
-func transcriptFingerprint(d historyDetail) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%s|%d|%d", sessionKey(d.Session), d.Session.Title, d.Session.UpdatedAt.UnixNano(), len(d.Messages))
-	for _, m := range d.Messages {
-		fmt.Fprintf(&b, "|%d:%s:%d:%s:%s", m.Seq, m.Role, len(m.Text), m.Child, m.ChildPath)
-		if len(m.Text) <= 64 {
-			b.WriteByte('=')
-			b.WriteString(m.Text)
-		} else {
-			b.WriteByte('=')
-			b.WriteString(m.Text[:32])
-			b.WriteByte('~')
-			b.WriteString(m.Text[len(m.Text)-32:])
-		}
+// transcriptFingerprint 对 transcript 全量内容计算 64 位 FNV-1a 哈希：
+// 定长零常驻堆分配，覆盖完整正文与时间戳，避免中段等长变更漏刷。
+func transcriptFingerprint(d historyDetail) uint64 {
+	h := fnv.New64a()
+	writeStr := func(s string) {
+		var lenBuf [8]byte
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(s)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write([]byte(s))
 	}
-	return b.String()
+	writeInt := func(v int64) {
+		var buf [8]byte
+		binary.LittleEndian.PutUint64(buf[:], uint64(v))
+		_, _ = h.Write(buf[:])
+	}
+	writeStr(sessionKey(d.Session))
+	writeStr(d.Session.Title)
+	writeInt(d.Session.UpdatedAt.UnixNano())
+	writeInt(int64(len(d.Messages)))
+	for _, m := range d.Messages {
+		writeInt(int64(m.Seq))
+		writeStr(m.Role)
+		writeInt(m.At.UnixNano())
+		writeStr(m.Child)
+		writeStr(m.ChildPath)
+		writeStr(m.Text)
+	}
+	return h.Sum64()
 }
 
 // carryParsedMarkdown 在增量刷新时复用正文未变化消息已解析的 Markdown AST，避免全量重解析。
