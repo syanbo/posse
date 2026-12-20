@@ -33,6 +33,9 @@ class TerminalGestureDetector extends StatefulWidget {
   /// Posse: 设了就由外层决定点击后键盘怎么办，这里不再聚焦。
   final VoidCallback? onTap;
 
+  /// Posse: 设了则在非链接点击时回调命中的终端网格位置（已含亚行滚动偏移），同样不自己聚焦。
+  final ValueChanged<Position>? onTapCell;
+
   /// Posse: 主屏亚行平移/越界回弹时的画布纵移量，用于把点击与选区坐标换算回网格坐标。
   final double Function()? scrollPaintOffsetY;
 
@@ -47,6 +50,7 @@ class TerminalGestureDetector extends StatefulWidget {
     this.onHyperlinkLongPress,
     this.scrollController,
     this.onTap,
+    this.onTapCell,
     this.scrollPaintOffsetY,
     this.settings = const TerminalGestureSettings(),
   });
@@ -315,7 +319,8 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
   /// Posse: 点击成立后才聚焦、开链接，或给正在跟踪鼠标的程序发一次点击。
   void _confirmTap(_Finger finger) {
     final onTap = widget.onTap;
-    if (onTap == null) _binding.requestFocus();
+    final onTapCell = widget.onTapCell;
+    if (onTap == null && onTapCell == null) _binding.requestFocus();
     final gridPos = _gridPosition(finger.local);
     if (widget.links.handlePress(
       localPosition: gridPos,
@@ -330,6 +335,7 @@ class _TerminalGestureDetectorState extends State<TerminalGestureDetector> {
       if (link != null) widget.onLinkActivate?.call(link);
       return;
     }
+    if (onTapCell != null) onTapCell(_cellAt(finger.local));
     onTap?.call();
     if (!_isMouseTracked(HardwareKeyboard.instance.isShiftPressed)) return;
     _sendMouseEvent(.press, finger.local);

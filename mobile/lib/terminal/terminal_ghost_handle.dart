@@ -1,0 +1,1052 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../app_state.dart';
+import '../files/files.dart';
+import '../git/branches.dart';
+import '../git/git.dart';
+import '../l10n/l10n.dart';
+import '../protocol/rpc.dart';
+import '../ui/reicon.dart';
+import '../ui/theme.dart';
+import '../ui/widgets.dart';
+import '../workspace/models.dart';
+import 'terminal_micro_ux.dart';
+
+/// 按 [hintId] 解析弧环按键的本地化短提示。
+String radialHintLabel(AppLocalizations l, String hintId) {
+  return switch (hintId) {
+    'tasks' => l.terminalRadialTasks,
+    'expand' => l.terminalRadialExpand,
+    'sendNow' => l.terminalRadialSendNow,
+    'mode' => l.terminalRadialMode,
+    'interrupt' => l.terminalRadialInterrupt,
+    'search' => l.terminalRadialSearch,
+    'rewind' => l.terminalRadialRewind,
+    'transcript' => l.terminalRadialTranscript,
+    'plan' => l.terminalRadialPlan,
+    'prevOption' => l.terminalRadialPrevOption,
+    'nextOption' => l.terminalRadialNextOption,
+    'answer' => l.terminalRadialAnswer,
+    'subagent' => l.terminalRadialSubagent,
+    'prompt' => l.terminalRadialPrompt,
+    'clear' => l.terminalRadialClear,
+    'commands' => l.terminalRadialCommands,
+    'timeline' => l.terminalRadialTimeline,
+    'model' => l.terminalRadialModel,
+    'sessions' => l.terminalRadialSessions,
+    'complete' => l.terminalRadialComplete,
+    'lineStart' => l.terminalRadialLineStart,
+    'lineEnd' => l.terminalRadialLineEnd,
+    'eof' => l.terminalRadialEof,
+    _ => hintId,
+  };
+}
+
+/// 终端右侧「小幽灵」双模单手手柄：
+/// - 静止 3 秒后自动淡隐，交互或外部 [wakeSignal] 触发时立刻唤醒；
+/// - 短按：在手柄上方展开 Posse 专属 5 项纵向快捷轨（零重复：切换会话 / 看桌面 / 发图文件 / 看图 / Git 改动）；
+/// - 按住（≥160ms）或按住向左滑出：在全屏 Overlay 展开 7 键上下文弧环，滑回中心安全区松手取消。
+class TerminalGhostHandle extends StatefulWidget {
+  const TerminalGhostHandle({
+    super.key,
+    required this.agent,
+    required this.showMedia,
+    required this.canAttach,
+    required this.bottomOffset,
+    required this.rightOffset,
+    required this.onSwitchSession,
+    required this.onDesk,
+    required this.onAttach,
+    required this.onMedia,
+    required this.onGit,
+    required this.onRadialKey,
+    this.onRailOpening,
+    this.onExpandedChanged,
+    this.wakeSignal,
+  });
+
+  final String? agent;
+  final bool showMedia;
+  final bool canAttach;
+  final double bottomOffset;
+  final double rightOffset;
+  final VoidCallback onSwitchSession;
+  final VoidCallback onDesk;
+  final VoidCallback? onAttach;
+  final VoidCallback onMedia;
+  final VoidCallback onGit;
+  final ValueChanged<RadialShortcutKey> onRadialKey;
+
+  /// 短按展开 5 项专属轨前回调（用于收起软键盘，避免小屏/横屏下菜单被裁切）。
+  final VoidCallback? onRailOpening;
+
+  /// 展开轨或 7 键弧环开启/关闭时通知外层（便于隐藏相邻浮层避免叠压）。
+  final ValueChanged<bool>? onExpandedChanged;
+  final Listenable? wakeSignal;
+
+  static const handleSize = 40.0;
+  static const holdDelay = Duration(milliseconds: 300);
+  static const idleDelay = Duration(seconds: 3);
+
+  @override
+  State<TerminalGhostHandle> createState() => _TerminalGhostHandleState();
+}
+
+class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
+  final _anchorKey = GlobalKey();
+  Timer? _idleTimer;
+  Timer? _holdTimer;
+  var _dimmed = false;
+  var _railOpen = false;
+  var _radialOpen = false;
+  var _lastExpanded = false;
+
+  void _notifyExpanded() {
+    final expanded = _railOpen || _radialOpen;
+    if (expanded == _lastExpanded) return;
+    _lastExpanded = expanded;
+    widget.onExpandedChanged?.call(expanded);
+  }
+  var _hoveredIdx = -1;
+  var _everLeftCancel = false;
+  int? _activePointer;
+  DateTime? _downAt;
+  Offset _downGlobal = Offset.zero;
+  Offset _ringCenter = Offset.zero;
+  OverlayEntry? _radialOverlay;
+
+  List<RadialShortcutKey> get _radialKeys =>
+      radialShortcutsForAgent(widget.agent);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.wakeSignal?.addListener(_wake);
+    _armIdle();
+  }
+
+  @override
+  void didUpdateWidget(TerminalGhostHandle old) {
+    super.didUpdateWidget(old);
+    if (old.wakeSignal != widget.wakeSignal) {
+      old.wakeSignal?.removeListener(_wake);
+      widget.wakeSignal?.addListener(_wake);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.wakeSignal?.removeListener(_wake);
+    _idleTimer?.cancel();
+    _holdTimer?.cancel();
+    _removeRadialOverlay();
+    super.dispose();
+  }
+
+  void _armIdle() {
+    _idleTimer?.cancel();
+    if (_railOpen || _radialOpen) return;
+    _idleTimer = Timer(TerminalGhostHandle.idleDelay, () {
+      if (mounted && !_railOpen && !_radialOpen && !_dimmed) {
+        setState(() => _dimmed = true);
+      }
+    });
+  }
+
+  void _wake() {
+    if (!mounted) return;
+    if (_dimmed) setState(() => _dimmed = false);
+    _armIdle();
+  }
+
+  void _closeRail() {
+    if (!_railOpen) return;
+    setState(() => _railOpen = false);
+    _notifyExpanded();
+    _armIdle();
+  }
+
+  Offset _resolveClampedRingCenter(Offset fallback) {
+    final box = _anchorKey.currentContext?.findRenderObject();
+    final raw = (box is RenderBox && box.hasSize)
+        ? box.localToGlobal(box.size.center(Offset.zero))
+        : fallback;
+    final screen = MediaQuery.sizeOf(context);
+    final safe = MediaQuery.paddingOf(context);
+    final minY =
+        safe.top + radialRingRadius + _RadialRingOverlay.nodeHeight * 0.6 + 8.0;
+    // 底部预留单行底栏高度，确保最下方键帽不压到草稿栏或安全区。
+    final maxY =
+        screen.height -
+        safe.bottom -
+        radialRingRadius -
+        _RadialRingOverlay.nodeHeight * 0.6 -
+        64.0;
+    final minX = radialRingRadius + _RadialRingOverlay.nodeWidth * 0.6;
+    final maxX = math.max(minX, screen.width - 48.0);
+    return Offset(
+      raw.dx.clamp(minX, maxX),
+      maxY > minY ? raw.dy.clamp(minY, maxY) : raw.dy,
+    );
+  }
+
+  void _openRadial(Offset pointerGlobal) {
+    if (!mounted || _radialOpen) return;
+    _holdTimer?.cancel();
+    _idleTimer?.cancel();
+    // 绘制中心与命中计算共用同一个 clamp 后的 _ringCenter，确保手指所指即高亮与松手所发按键。
+    _ringCenter = _resolveClampedRingCenter(pointerGlobal);
+    final keys = _radialKeys;
+    _hoveredIdx = hitTestRadialRing(
+      delta: pointerGlobal - _ringCenter,
+      count: keys.length,
+      onRightEdge: true,
+    );
+    _everLeftCancel = _hoveredIdx >= 0;
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _dimmed = false;
+      _railOpen = false;
+      _radialOpen = true;
+    });
+    _notifyExpanded();
+    _insertRadialOverlay();
+  }
+
+  void _insertRadialOverlay() {
+    _removeRadialOverlay();
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+    _radialOverlay = OverlayEntry(
+      builder: (ctx) => _RadialRingOverlay(
+        center: _ringCenter,
+        keys: _radialKeys,
+        hoveredIndex: _hoveredIdx,
+      ),
+    );
+    overlay.insert(_radialOverlay!);
+  }
+
+  void _removeRadialOverlay() {
+    final entry = _radialOverlay;
+    _radialOverlay = null;
+    entry?.remove();
+    entry?.dispose();
+  }
+
+  void _toggleRail() {
+    HapticFeedback.selectionClick();
+    final next = !_railOpen;
+    if (next) widget.onRailOpening?.call();
+    setState(() {
+      _dimmed = false;
+      _railOpen = next;
+    });
+    _notifyExpanded();
+    if (!next) _armIdle();
+  }
+
+  void _onPointerDown(PointerDownEvent e) {
+    if (_activePointer != null) return;
+    _activePointer = e.pointer;
+    _downGlobal = e.position;
+    _downAt = DateTime.now();
+    _everLeftCancel = false;
+    _wake();
+    _holdTimer?.cancel();
+    _holdTimer = Timer(TerminalGhostHandle.holdDelay, () {
+      if (mounted && _activePointer == e.pointer && !_radialOpen) {
+        _openRadial(_downGlobal);
+      }
+    });
+  }
+
+  void _onPointerMove(PointerMoveEvent e) {
+    if (e.pointer != _activePointer) return;
+    final moved = e.position - _downGlobal;
+    if (!_radialOpen) {
+      // Android 全面屏边缘左滑容易与系统返回手势竞争，要求先长按达标再展开；iOS 支持顺手左滑速开。
+      final isAndroid = Theme.of(context).platform == TargetPlatform.android;
+      if (!isAndroid && (moved.dx < -14 || moved.distance > 18)) {
+        _openRadial(e.position);
+      }
+      return;
+    }
+    final next = hitTestRadialRing(
+      delta: e.position - _ringCenter,
+      count: _radialKeys.length,
+      onRightEdge: true,
+    );
+    if (next >= 0) _everLeftCancel = true;
+    if (next != _hoveredIdx) {
+      _hoveredIdx = next;
+      HapticFeedback.selectionClick();
+      _radialOverlay?.markNeedsBuild();
+    }
+  }
+
+  void _onPointerUp(PointerUpEvent e) {
+    if (e.pointer != _activePointer) return;
+    _activePointer = null;
+    _holdTimer?.cancel();
+    final elapsed = _downAt == null
+        ? Duration.zero
+        : DateTime.now().difference(_downAt!);
+    _downAt = null;
+    if (_radialOpen) {
+      final idx = _hoveredIdx;
+      final everLeft = _everLeftCancel;
+      final keys = _radialKeys;
+      _removeRadialOverlay();
+      setState(() {
+        _radialOpen = false;
+        _hoveredIdx = -1;
+      });
+      _notifyExpanded();
+      if (idx >= 0 && idx < keys.length) {
+        _armIdle();
+        HapticFeedback.mediumImpact();
+        widget.onRadialKey(keys[idx]);
+      } else if (!everLeft && elapsed.inMilliseconds < 380) {
+        // 刚刚越过阈值但手指从未离开圆心，仍按短按处理展开快捷轨，避免真机轻点失灵。
+        _toggleRail();
+      } else {
+        _armIdle();
+      }
+      return;
+    }
+    if ((e.position - _downGlobal).distance <= 14) {
+      _toggleRail();
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent e) {
+    if (e.pointer != _activePointer) return;
+    _activePointer = null;
+    _holdTimer?.cancel();
+    if (_radialOpen) {
+      _removeRadialOverlay();
+      setState(() {
+        _radialOpen = false;
+        _hoveredIdx = -1;
+      });
+      _notifyExpanded();
+    }
+    _armIdle();
+  }
+
+  void _runAction(VoidCallback? action) {
+    _closeRail();
+    action?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final reduced = reduceMotionOf(context);
+    final fadeDuration = reduced
+        ? Duration.zero
+        : const Duration(milliseconds: 220);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxRailHeight = math.max(
+          80.0,
+          constraints.maxHeight -
+              widget.bottomOffset -
+              TerminalGhostHandle.handleSize -
+              20.0,
+        );
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (_railOpen)
+              Positioned.fill(
+                child: GestureDetector(
+                  key: const Key('terminal-ghost-scrim'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _closeRail,
+                  child: ColoredBox(color: c.band.withValues(alpha: 0.42)),
+                ),
+              ),
+            Positioned(
+              right: widget.rightOffset,
+              bottom: widget.bottomOffset,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (_railOpen) ...[
+                    TweenAnimationBuilder<double>(
+                      tween: Tween(begin: 0.0, end: 1.0),
+                      duration: reduced
+                          ? Duration.zero
+                          : const Duration(milliseconds: 150),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, t, child) => Opacity(
+                        opacity: t,
+                        child: Transform.translate(
+                          offset: Offset(0, 8 * (1 - t)),
+                          child: child,
+                        ),
+                      ),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: maxRailHeight),
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              _GhostRailItem(
+                                key: const Key('terminal-ghost-git'),
+                                icon: Reicons.branch,
+                                label: l.terminalGhostGit,
+                                onTap: () => _runAction(widget.onGit),
+                              ),
+                              const SizedBox(height: 8),
+                              if (widget.showMedia) ...[
+                                _GhostRailItem(
+                                  key: const Key('terminal-ghost-media'),
+                                  icon: Reicons.photoLibrary,
+                                  label: l.terminalGhostMedia,
+                                  onTap: () => _runAction(widget.onMedia),
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                              _GhostRailItem(
+                                key: const Key('terminal-ghost-attach'),
+                                icon: Reicons.attach,
+                                label: l.terminalGhostAttach,
+                                enabled:
+                                    widget.canAttach && widget.onAttach != null,
+                                onTap:
+                                    widget.canAttach && widget.onAttach != null
+                                    ? () => _runAction(widget.onAttach)
+                                    : null,
+                              ),
+                              const SizedBox(height: 8),
+                              _GhostRailItem(
+                                key: const Key('terminal-ghost-desk'),
+                                icon: Reicons.desktop,
+                                label: l.terminalGhostDesk,
+                                onTap: () => _runAction(widget.onDesk),
+                              ),
+                              const SizedBox(height: 8),
+                              _GhostRailItem(
+                                key: const Key('terminal-ghost-sessions'),
+                                icon: Reicons.swapHorizontal,
+                                label: l.terminalGhostSessions,
+                                onTap: () => _runAction(widget.onSwitchSession),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  AnimatedOpacity(
+                    duration: fadeDuration,
+                    // 弧环展开时隐去底层手柄，仅保留弧环圆心「滑回取消」按钮，避免上下出现双圆叠加。
+                    opacity: _radialOpen
+                        ? 0.0
+                        : (_railOpen || !_dimmed)
+                        ? 1.0
+                        : 0.34,
+                    child: Semantics(
+                      button: true,
+                      label: l.terminalGhostTooltip,
+                      onTap: _toggleRail,
+                      child: Listener(
+                        key: const Key('terminal-ghost-handle'),
+                        behavior: HitTestBehavior.opaque,
+                        onPointerDown: _onPointerDown,
+                        onPointerMove: _onPointerMove,
+                        onPointerUp: _onPointerUp,
+                        onPointerCancel: _onPointerCancel,
+                        child: Container(
+                          key: _anchorKey,
+                          width: TerminalGhostHandle.handleSize,
+                          height: TerminalGhostHandle.handleSize,
+                          decoration: BoxDecoration(
+                            color: (_railOpen || _radialOpen)
+                                ? c.accent
+                                : c.raised.withValues(alpha: 0.94),
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: c.shadow,
+                                blurRadius: 10,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          alignment: Alignment.center,
+                          child: ReiconView(
+                            _railOpen ? Reicons.close : Reicons.sparkle,
+                            size: Ic.medium,
+                            color: (_railOpen || _radialOpen)
+                                ? Colors.white
+                                : c.text,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _GhostRailItem extends StatelessWidget {
+  const _GhostRailItem({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.enabled = true,
+  });
+
+  final ReiconData icon;
+  final String label;
+  final VoidCallback? onTap;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final fg = enabled ? c.text : c.faint;
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.5,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Material(
+              color: c.raised,
+              borderRadius: BorderRadius.circular(Rd.button),
+              elevation: 3,
+              shadowColor: c.shadow,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(Rd.button),
+                onTap: onTap,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: Fs.small,
+                      fontWeight: Fw.medium,
+                      color: fg,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Material(
+              color: c.raised,
+              shape: const CircleBorder(),
+              elevation: 3,
+              shadowColor: c.shadow,
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onTap,
+                child: SizedBox(
+                  width: TerminalGhostHandle.handleSize,
+                  height: TerminalGhostHandle.handleSize,
+                  child: Center(
+                    child: ReiconView(icon, size: Ic.small, color: fg),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 7 键上下文弧环 Overlay：跟随按住位置展开，滑回圆心安全区自动提示取消。
+class _RadialRingOverlay extends StatelessWidget {
+  const _RadialRingOverlay({
+    required this.center,
+    required this.keys,
+    required this.hoveredIndex,
+  });
+
+  final Offset center;
+  final List<RadialShortcutKey> keys;
+  final int hoveredIndex;
+
+  static const nodeWidth = 58.0;
+  static const nodeHeight = 40.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final cancelActive = hoveredIndex < 0;
+    final activeOffset = (hoveredIndex >= 0 && hoveredIndex < keys.length)
+        ? radialKeyOffset(
+            index: hoveredIndex,
+            count: keys.length,
+            onRightEdge: true,
+          )
+        : null;
+    final activeColor = (hoveredIndex >= 0 &&
+            hoveredIndex < keys.length &&
+            keys[hoveredIndex].hintId == 'interrupt')
+        ? c.danger
+        : c.accent;
+
+    return IgnorePointer(
+      child: Material(
+        key: const Key('terminal-radial-overlay'),
+        color: c.band.withValues(alpha: 0.48),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _RadialTrackPainter(
+                  center: center,
+                  trackColor: c.line.withValues(alpha: 0.65),
+                  beamColor: activeColor.withValues(alpha: 0.55),
+                  activeOffset: activeOffset,
+                ),
+              ),
+            ),
+            // 中心防误触取消区
+            Positioned(
+              left: center.dx - radialCancelRadius,
+              top: center.dy - radialCancelRadius,
+              child: Container(
+                width: radialCancelRadius * 2,
+                height: radialCancelRadius * 2,
+                decoration: BoxDecoration(
+                  color: cancelActive
+                      ? c.raised
+                      : c.raised.withValues(alpha: 0.92),
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                      color: c.shadow,
+                      blurRadius: 12,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                alignment: Alignment.center,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ReiconView(
+                      Reicons.close,
+                      size: Ic.inline,
+                      color: cancelActive ? c.accent : c.muted,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      l.terminalRadialCancel,
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: Fs.tiny,
+                        fontWeight: Fw.medium,
+                        color: cancelActive ? c.accent : c.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // 7 键弧环扇区节点
+            for (var i = 0; i < keys.length; i++)
+              _buildNode(context, c, l, center, i),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNode(
+    BuildContext context,
+    PosseColors c,
+    AppLocalizations l,
+    Offset center,
+    int index,
+  ) {
+    final item = keys[index];
+    final offset = radialKeyOffset(
+      index: index,
+      count: keys.length,
+      onRightEdge: true,
+    );
+    final active = hoveredIndex == index;
+    final isDanger = item.hintId == 'interrupt';
+    final accent = isDanger ? c.danger : c.accent;
+    // 无边框设计：普通键用 c.raised，中轴地标（⇧Tab / ^C）靠柔和底色 tint 区分，悬停时翻转为纯强调底。
+    final bg = active ? accent : c.raised;
+    final wash = active
+        ? Colors.transparent
+        : item.isPrimaryAxis
+        ? c.soft(accent)
+        : Colors.transparent;
+    final fg = active
+        ? Colors.white
+        : item.isPrimaryAxis
+        ? accent
+        : c.text;
+    final hintColor = active ? Colors.white : c.muted;
+
+    final left = center.dx + offset.dx - nodeWidth / 2;
+    final top = center.dy + offset.dy - nodeHeight / 2;
+    final reduced = reduceMotionOf(context);
+
+    return Positioned(
+      left: left,
+      top: top,
+      child: AnimatedScale(
+        scale: active ? 1.12 : 1.0,
+        duration: reduced ? Duration.zero : const Duration(milliseconds: 90),
+        curve: Curves.easeOutCubic,
+        child: Container(
+          key: Key('terminal-radial-key-$index'),
+          width: nodeWidth,
+          height: nodeHeight,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(Rd.button),
+            boxShadow: [
+              BoxShadow(
+                color: c.shadow,
+                blurRadius: active ? 12 : 6,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: ColoredBox(
+            color: wash,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    item.keyLabel,
+                    maxLines: 1,
+                    style: mono(Fs.small, color: fg)
+                        .copyWith(fontWeight: Fw.bold),
+                  ),
+                  Text(
+                    radialHintLabel(l, item.hintId),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: Fs.tiny, color: hintColor),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 弧环轨道与指向当前高亮键的细引导线，强化 7 键的整体感与瞄准反馈。
+class _RadialTrackPainter extends CustomPainter {
+  const _RadialTrackPainter({
+    required this.center,
+    required this.trackColor,
+    required this.beamColor,
+    required this.activeOffset,
+  });
+
+  final Offset center;
+  final Color trackColor;
+  final Color beamColor;
+  final Offset? activeOffset;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final trackPaint = Paint()
+      ..color = trackColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.25;
+    final rect = Rect.fromCircle(center: center, radius: radialRingRadius);
+    const startAngle = 96.0 * math.pi / 180.0;
+    const sweepAngle = 168.0 * math.pi / 180.0;
+    canvas.drawArc(rect, startAngle, sweepAngle, false, trackPaint);
+
+    if (activeOffset case final target?) {
+      final len = target.distance;
+      if (len > radialCancelRadius + 6) {
+        final dir = target / len;
+        final p1 = center + dir * (radialCancelRadius + 2);
+        final p2 = center + dir * math.max(radialCancelRadius + 4, len - 28);
+        final beamPaint = Paint()
+          ..color = beamColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..strokeCap = StrokeCap.round;
+        canvas.drawLine(p1, p2, beamPaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RadialTrackPainter old) =>
+      old.center != center ||
+      old.trackColor != trackColor ||
+      old.beamColor != beamColor ||
+      old.activeOffset != activeOffset;
+}
+
+/// 活跃会话快速切换底部面板：跨工作区列出所有运行中会话，一点原地切换终端。
+String _worktreeTitle(WorktreeRow row, AppLocalizations l) {
+  if (row.isChat) return l.homeDrafts;
+  if (row.repo.isEmpty || row.name == row.repo) return row.name;
+  return '${row.repo} / ${row.name}';
+}
+
+Future<void> showTerminalSessionSwitcherSheet(
+  BuildContext context, {
+  required PosseAppModel model,
+  required SessionTab current,
+  required ValueChanged<SessionTab> onSelect,
+}) async {
+  final c = PosseColors.of(context);
+  final l = context.l10n;
+  final items = <(WorktreeRow, SessionTab)>[];
+  for (final wt in model.worktrees) {
+    final tabs = model.tabs[wt.id] ?? const <SessionTab>[];
+    for (final t in tabs) {
+      // 仅列出仍在运行的活跃会话，过滤休眠（parked）及已断开失联（lost）的旧终端。
+      if (t.parked || t.shown == AgentState.lost) continue;
+      items.add((wt, t));
+    }
+  }
+  final hasOtherSessions = items.any(
+    (e) => e.$2.terminalId != current.terminalId,
+  );
+  await showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    constraints: BoxConstraints(
+      maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+    ),
+    builder: (sheetCtx) => SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              l.terminalGhostSessions,
+              style: TextStyle(
+                fontSize: Fs.title,
+                fontWeight: Fw.bold,
+                color: c.text,
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (!hasOtherSessions)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Center(
+                  child: Text(
+                    l.terminalGhostSessionsEmpty,
+                    style: TextStyle(fontSize: Fs.body, color: c.muted),
+                  ),
+                ),
+              )
+            else
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: items.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 6),
+                  itemBuilder: (context, i) {
+                    final (wt, tab) = items[i];
+                    final isCurrent = tab.terminalId == current.terminalId;
+                    final title = cleanTitle(tab.title).isEmpty
+                        ? (tab.agent ?? l.sessionTerminal)
+                        : cleanTitle(tab.title);
+                    final subtitle = _worktreeTitle(wt, l);
+                    return Material(
+                      color: isCurrent ? c.tint : c.fill,
+                      borderRadius: BorderRadius.circular(Rd.card),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(Rd.card),
+                        onTap: () {
+                          Navigator.of(sheetCtx).pop();
+                          if (!isCurrent) onSelect(tab);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          child: Row(
+                            children: [
+                              AgentTile(
+                                agent: tab.agent,
+                                size: Ic.large,
+                                pinned: tab.pinned,
+                                lark: tab.lark,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: Fs.body,
+                                        fontWeight: Fw.medium,
+                                        color: isCurrent ? c.accent : c.text,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: Fs.small,
+                                        color: c.muted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              StatusHex(state: tab.shown),
+                              if (isCurrent) ...[
+                                const SizedBox(width: 8),
+                                ReiconView(
+                                  Reicons.check,
+                                  size: Ic.small,
+                                  color: c.accent,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// 终端内快捷打开当前工作区 Git 改动的轻量路由页（复用 [GitPane]）。
+class TerminalGitScreen extends StatelessWidget {
+  const TerminalGitScreen({
+    super.key,
+    required this.model,
+    required this.worktreeId,
+  });
+
+  final PosseAppModel model;
+  final String worktreeId;
+
+  Future<T> _git<T>(Future<T> Function(PhoneRpc rpc) fn) {
+    final rpc = model.rpc;
+    if (rpc == null) {
+      return Future.error(RpcException('closed', 'disconnected'));
+    }
+    return fn(rpc);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    WorktreeRow? row;
+    for (final w in model.worktrees) {
+      if (w.id == worktreeId) {
+        row = w;
+        break;
+      }
+    }
+    final title = row == null ? l.terminalGhostGit : _worktreeTitle(row, l);
+    final path = row == null ? null : tildePath(row.path);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(l.terminalGhostGit),
+      ),
+      body: SideSafe(
+        child: GitPane(
+          active: true,
+          title: title,
+          path: path,
+          loadStatus: () => _git((rpc) => loadGitStatus(rpc, worktreeId)),
+          loadDiff: (file) => _git((rpc) => loadGitDiff(rpc, worktreeId, file)),
+          branches: GitBranchActions(
+            load: (repo) => _git((rpc) => loadGitBranches(rpc, worktreeId, repo)),
+            checkout: (repo, branch, force) => _git(
+              (rpc) => gitCheckout(
+                rpc,
+                worktreeId,
+                repo,
+                branch,
+                force: force,
+              ),
+            ),
+            workspaceName: (id) {
+              for (final w in model.worktrees) {
+                if (w.id == id) return _worktreeTitle(w, l);
+              }
+              return null;
+            },
+            onSwitched: () => unawaited(model.refreshWorktrees()),
+          ),
+          onOpenFile: (filePath) => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => FileViewer(
+                model: model,
+                worktree: worktreeId,
+                path: filePath,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

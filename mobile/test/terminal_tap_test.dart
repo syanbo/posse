@@ -181,4 +181,48 @@ void main() {
     await tester.pump();
     expect(opened, ['local/beadsnap-bg-candidates/backgrounds']);
   });
+
+  testWidgets('TerminalView 回报光标行并透出 onTapCell 格子坐标而不自行聚焦', (
+    tester,
+  ) async {
+    final controller = TerminalController();
+    final focus = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focus.dispose);
+    final cursorRows = <int>[];
+    final tapped = <Position>[];
+    final theme = TerminalTheme.dark();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TerminalView(
+            padding: EdgeInsets.zero,
+            controller: controller,
+            focusNode: focus,
+            theme: theme,
+            onCursorRow: cursorRows.add,
+            onTapCell: tapped.add,
+          ),
+        ),
+      ),
+    );
+    controller.write(utf8.encode('line0\r\nline1\r\nline2\r\nprompt> '));
+    await tester.pump();
+    await tester.pump();
+    expect(cursorRows, isNotEmpty);
+    expect(cursorRows.last, 3);
+
+    final metrics = measureCellMetrics(
+      fontSize: theme.fontSize,
+      fontFamily: theme.fontFamily,
+      fontFamilyFallback: theme.fontFamilyFallback,
+      devicePixelRatio: tester.view.devicePixelRatio,
+    );
+    await tester.tapAt(
+      Offset(metrics.cellWidth * 1.5, metrics.cellHeight * 3.5),
+    );
+    await tester.pump();
+    expect(tapped, [const Position(row: 3, col: 1)]);
+    expect(focus.hasFocus, isFalse);
+  });
 }

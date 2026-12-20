@@ -38,10 +38,14 @@ import 'terminal_draft_bar.dart';
 import 'terminal_scrollbar.dart';
 import '../chat/media.dart';
 import '../chat/tools.dart';
+import '../desk/desk_page.dart';
 import '../voice/voice_bar.dart';
 import '../voice/voice_config.dart';
 import '../voice/voice_controller.dart';
 import '../ui/reicon.dart';
+import 'inline_action_pill.dart';
+import 'terminal_ghost_handle.dart';
+import 'terminal_micro_ux.dart';
 
 /// 完全复位（RIS）并清掉回滚。
 final _resetBytes = Uint8List.fromList('\x1bc\x1b[3J'.codeUnits);
@@ -110,7 +114,18 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   /// 终端画面里到第几行为止有内容，弹键盘时按它算往上挪多少。
   final _contentRows = ValueNotifier<int>(0);
-  late final Listenable _moving = Listenable.merge([_pose, _contentRows]);
+
+  /// 终端当前光标所在视口行（光标隐藏时退化为最后有内容行），供防误弹键盘与行尾微按钮锚定。
+  final _cursorRow = ValueNotifier<int>(0);
+
+  /// 外部滚动/交互唤醒右侧「小幽灵」手柄。
+  final _ghostWake = ValueNotifier<int>(0);
+
+  late final Listenable _moving = Listenable.merge([
+    _pose,
+    _contentRows,
+    _cursorRow,
+  ]);
   var _pinching = false;
   var _pinchScale0 = 1.0;
   Offset _focalContent = Offset.zero;
@@ -150,13 +165,140 @@ class _TerminalScreenState extends State<TerminalScreen>
   var _draftHeight = 0.0;
   var _draftSending = false;
   var _busy = false;
+  var _manualKeyBarOpen = false;
+  var _draftSwitchPending = false;
+  var _typingActive = false;
+  var _ghostExpanded = false;
+  Timer? _typingIdleTimer;
+  final _autoHideRemain = ValueNotifier<int?>(null);
+  Timer? _autoHideTimer;
+  var _lastDraftText = '';
+  var _wasKeyboardUp = false;
+  DateTime? _keyboardHiddenAt;
 
   bool get _draftPinned => widget.model.settings.terminalDraftOpenByDefault;
   bool get _draftVisible => _draftPinned || _draftOpen;
 
+  void _wakeGhost() => _ghostWake.value++;
+
+  bool _isAtBottom() {
+    if (_controller.activeScreen == flterm.TerminalScreen.alternate ||
+        !_scroll.hasClients) {
+      return true;
+    }
+    final pos = _scroll.position;
+    if (!pos.hasContentDimensions ||
+        !pos.hasPixels ||
+        !pos.maxScrollExtent.isFinite) {
+      return true;
+    }
+    if (pos.maxScrollExtent <= 1.0) return true;
+    final cellHeight = mounted
+        ? _cellMetrics(widget.model.settings.terminalFontSize).cellHeight
+        : 0.0;
+    final bottomSlop = math.max(2.0, cellHeight);
+    return (pos.maxScrollExtent - pos.pixels) <= bottomSlop;
+  }
+
+  void _markTypingActive() {
+    _typingIdleTimer?.cancel();
+    if (!_typingActive && mounted) {
+      setState(() => _typingActive = true);
+    } else {
+      _typingActive = true;
+    }
+    _typingIdleTimer = Timer(inlineActionIdleDelay, () {
+      if (mounted && _typingActive) {
+        setState(() => _typingActive = false);
+      } else {
+        _typingActive = false;
+      }
+    });
+  }
+
+  void _onDraftTextChanged() {
+    final text = _draftController.text;
+    if (text == _lastDraftText) return;
+    _lastDraftText = text;
+    if (text.isNotEmpty) {
+      _cancelAutoHideKeyboard();
+      _markTypingActive();
+    }
+  }
+
+  void _armAutoHideKeyboard() {
+    if (!mounted) return;
+    if (!_focus.hasFocus && !_draftFocus.hasFocus) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    _autoHideTimer?.cancel();
+    var remain = terminalAutoHideKeyboardDelay.inSeconds;
+    final wasShown = _autoHideRemain.value != null;
+    _autoHideRemain.value = remain;
+    if (!wasShown) setState(() {});
+    _autoHideTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+      if (!isCurrent || (!_focus.hasFocus && !_draftFocus.hasFocus)) {
+        timer.cancel();
+        _cancelAutoHideKeyboard();
+        return;
+      }
+      remain--;
+      if (remain <= 0) {
+        timer.cancel();
+        _autoHideRemain.value = null;
+        setState(() {});
+        _dismissKeyboard();
+        return;
+      }
+      _autoHideRemain.value = remain;
+    });
+  }
+
+  void _cancelAutoHideKeyboard() {
+    _autoHideTimer?.cancel();
+    _autoHideTimer = null;
+    if (_autoHideRemain.value != null) {
+      _autoHideRemain.value = null;
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// 方案 2：在 PTY 焦点伴生快捷键栏点「✎」切回草稿栏，先挂载草稿框再交接焦点，不触发 TextInput.hide。
+  void _switchToDraftFromKeyBar() {
+    _cancelAutoHideKeyboard();
+    _preferDraftFocus = true;
+    setState(() => _draftSwitchPending = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _draftFocus.requestFocus();
+      if (_draftSwitchPending) {
+        setState(() => _draftSwitchPending = false);
+      }
+    });
+  }
+
+  void _switchToSession(SessionTab target) {
+    if (!mounted || target.terminalId == widget.tab.terminalId) return;
+    _dismissKeyboard();
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => TerminalScreen(
+          model: widget.model,
+          tab: target,
+          onOpenChat: widget.onOpenChat,
+        ),
+      ),
+    );
+  }
+
   /// 收起系统键盘：同时清焦点、同步 flterm 状态并直接发 TextInput.hide。
   /// flterm 或草稿框在连接被平台关闭/切焦点竞态后，单靠 unfocus() 不会向平台发 hide，必须显式兜底。
   void _dismissKeyboard() {
+    _cancelAutoHideKeyboard();
     final termFocused = _focus.hasFocus;
     _focus.unfocus();
     _draftFocus.unfocus();
@@ -180,9 +322,11 @@ class _TerminalScreenState extends State<TerminalScreen>
   void _syncPreferredFocus() {
     if (_focus.hasFocus) {
       _preferDraftFocus = false;
+      _manualKeyBarOpen = false;
     } else if (_draftFocus.hasFocus) {
       _preferDraftFocus = true;
     }
+    if (mounted) setState(() {});
   }
 
   /// 点快捷键栏的键盘键走这里：键盘弹着就放下，收着就弹出来。
@@ -238,6 +382,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     _agentState = agentStateOf(_liveTab.state);
     _focus.addListener(_syncPreferredFocus);
     _draftFocus.addListener(_syncPreferredFocus);
+    _draftController.addListener(_onDraftTextChanged);
     _voice = VoiceController(
       readConfig: () => VoiceConfig.fromSettings(widget.model.settings),
       readContextTerms: _voiceContextTerms,
@@ -435,6 +580,8 @@ class _TerminalScreenState extends State<TerminalScreen>
             _draftOpen = false;
             _draftHeight = 0;
           });
+        } else {
+          _armAutoHideKeyboard();
         }
       }
     } finally {
@@ -464,6 +611,8 @@ class _TerminalScreenState extends State<TerminalScreen>
   void dispose() {
     _resizeTimer?.cancel();
     _deferredFreshTimer?.cancel();
+    _typingIdleTimer?.cancel();
+    _autoHideTimer?.cancel();
     _entry?.removeStatusListener(_onEntry);
     _noticeTimer?.cancel();
     _gen++;
@@ -475,8 +624,12 @@ class _TerminalScreenState extends State<TerminalScreen>
     _scroll.dispose();
     _pose.dispose();
     _contentRows.dispose();
+    _cursorRow.dispose();
+    _ghostWake.dispose();
+    _autoHideRemain.dispose();
     _focus.removeListener(_syncPreferredFocus);
     _draftFocus.removeListener(_syncPreferredFocus);
+    _draftController.removeListener(_onDraftTextChanged);
     _focus.dispose();
     _draftController.dispose();
     _draftFocus.dispose();
@@ -807,10 +960,55 @@ class _TerminalScreenState extends State<TerminalScreen>
     onHyperlinkLongPress: (uri) => unawaited(_copyLink(uri)),
     onCopy: () => unawaited(copyTerminalSelection(context, _controller)),
     onContentRows: _onContentRows,
-    onTap: _showKeyboard,
+    onCursorRow: _onCursorRow,
+    onTapCell: _onTapCell,
   );
 
   void _onContentRows(int rows) => _contentRows.value = rows;
+
+  void _onCursorRow(int row) => _cursorRow.value = row;
+
+  /// 防误弹键盘：仅点在当前光标行热区内才弹起键盘；热区外若键盘已开则顺手收起，否则忽略。
+  /// 热区行数在 [terminalTapHotzoneRadius] 基础上保底 40pt 物理触控半径，避免小字号或电脑缩放模式下拇指点不中提示行。
+  /// 鼠标跟踪类 TUI（opencode/vim/lazygit 等）点热区外不收键盘；翻看回滚历史时点历史行不误弹键盘。
+  void _onTapCell(Position cell) {
+    _wakeGhost();
+    final keyboardUp = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final mouseTracked = _controller.mouseTracking != MouseTracking.none;
+    if (!_isAtBottom()) {
+      if (keyboardUp && !mouseTracked) _dismissKeyboard();
+      return;
+    }
+    final fontSize = _desk && _deskCols > 0
+        ? _deskFont(_deskBox?.size.width ?? MediaQuery.sizeOf(context).width)
+        : widget.model.settings.terminalFontSize;
+    final cellHeight = _cellMetrics(fontSize).cellHeight * (_desk ? _pinch : 1);
+    final radius = cellHeight > 0
+        ? math.max(terminalTapHotzoneRadius, (40.0 / cellHeight).ceil())
+        : terminalTapHotzoneRadius;
+    switch (decideTerminalTap(
+      tapRow: cell.row,
+      anchorRow: _cursorRow.value,
+      keyboardUp: keyboardUp,
+      radius: radius,
+      dismissOutsideWhenKeyboardUp: !mouseTracked,
+    )) {
+      case TerminalTapDecision.showKeyboard:
+        _cancelAutoHideKeyboard();
+        _showKeyboard();
+      case TerminalTapDecision.dismissKeyboard:
+        _dismissKeyboard();
+      case TerminalTapDecision.ignore:
+        break;
+    }
+  }
+
+  void _onTapDeskOutside() {
+    _wakeGhost();
+    if (MediaQuery.viewInsetsOf(context).bottom > 0) {
+      _dismissKeyboard();
+    }
+  }
 
   Future<void> _copyLink(String uri) async {
     await Clipboard.setData(ClipboardData(text: uri));
@@ -899,7 +1097,7 @@ class _TerminalScreenState extends State<TerminalScreen>
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           // 点在格子外面的空白处：格子里的点击由 flterm 先认领，到不了这里
-          onTap: _showKeyboard,
+          onTap: _onTapDeskOutside,
           onScaleStart: _scaleStart,
           onScaleUpdate: (d) => _scaleUpdate(d, gridW, gridH, box),
           onScaleEnd: (d) => _scaleEnd(gridW, gridH, box),
@@ -1196,6 +1394,16 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   void _onOutput(Uint8List bytes) {
     if (_applying || bytes.isEmpty) return;
+    // ESC 开头的控制序列（如 1004 焦点上报 ESC[I/O、鼠标上报）不算用户输入，避免误闪 Esc 或取消倒计时。
+    if (bytes.first != 0x1b) {
+      final hasReturn = bytes.contains(0x0d) || bytes.contains(0x0a);
+      if (hasReturn) {
+        _armAutoHideKeyboard();
+      } else {
+        _cancelAutoHideKeyboard();
+        _markTypingActive();
+      }
+    }
     unawaited(_send(bytes));
   }
 
@@ -1233,8 +1441,8 @@ class _TerminalScreenState extends State<TerminalScreen>
   }
 
   void _onScrollPositionChanged() {
-    // 有选区时让复制条和两端把手跟随主屏亚行平移；无选区时零重建。
-    if (_controller.hasSelection) _pose.value++;
+    // 选区跟手及行尾微按钮/热区贴底判定同步刷新。
+    if (_controller.hasSelection || _painted) _pose.value++;
     if (_deferredFresh && !_userScrolling && !_shouldDeferFresh()) {
       _armDeferredFreshFlush();
     }
@@ -1383,6 +1591,12 @@ class _TerminalScreenState extends State<TerminalScreen>
   /// Android 开启输入法联想后，未确认的英文单词可能停留在本地组合态：
   /// Ctrl+C 丢弃未提交预编辑，其余功能键（Tab/Enter/方向键等）先取出预编辑拼在前面按序发出。
   Future<void> _sendKey(List<int> bytes, {bool enter = false}) {
+    final isEnter = enter || (bytes.length == 1 && bytes[0] == 0x0d);
+    if (isEnter) {
+      _armAutoHideKeyboard();
+    } else {
+      _cancelAutoHideKeyboard();
+    }
     final encoded = _controller.modeGet(const TerminalMode.cursorKeys())
         ? cursorKeysApp(bytes)
         : bytes;
@@ -1645,23 +1859,48 @@ class _TerminalScreenState extends State<TerminalScreen>
         builder: (context, body) {
           final keyboard = MediaQuery.viewInsetsOf(context).bottom;
           final safe = MediaQuery.viewPaddingOf(context).bottom;
-          // 常驻模式把单行语音/草稿条高度直接从终端可视区扣掉，首帧即不遮挡底部会话也不裁切顶部；
-          // 多行输入、实时预览或重试条多出的高度仍并入 covered 走 keyboardLift，不触发 PTY resize。
-          final pinnedBase = _draftPinned ? terminalDraftBarBaseHeight : 0.0;
-          final height = math.max(
-            0.0,
-            body.maxHeight - _keyBarHeight - pinnedBase - safe,
+          final keyboardUp = keyboard > 0;
+          if (_wasKeyboardUp && !keyboardUp) {
+            _keyboardHiddenAt = DateTime.now();
+          }
+          _wasKeyboardUp = keyboardUp;
+          final dock = resolveTerminalDock(
+            draftPinned: _draftPinned,
+            draftOpen: _draftOpen,
+            keyboardUp: keyboardUp,
+            terminalFocused: _focus.hasFocus,
+            manualKeyBarOpen: _manualKeyBarOpen,
           );
+          final showDraft = dock.showDraft || _draftSwitchPending;
+          final showKeyBar = dock.showKeyBar;
+          final showAutoHide = _autoHideRemain.value != null && keyboardUp;
+          // 方案 2 常驻草稿模式以单行草稿栏（56px）为终端静态基准，较双栏常驻多出 40px 终端高度；
+          // 焦点切换至快捷键栏或临时拉出快捷键栏均通过 covered 走 keyboardLift，不触发 PTY resize。
+          final baseDock = _draftPinned
+              ? terminalDraftBarBaseHeight
+              : _keyBarHeight;
+          final height = math.max(0.0, body.maxHeight - baseDock - safe);
           // 横屏时刘海和圆角那侧让开：终端只占中间，两边露出的是同色的页面底，快捷键栏自己让
           final side = MediaQuery.paddingOf(context);
           final width = body.maxWidth - side.horizontal;
-          // 键盘与草稿栏超出预留区盖住的终端高度：快捷键内容底边统一取 max(safe, keyboard)，
-          // 键盘收起时 barBottom == safe、covered == draftPad，过渡期也不与安全区重叠。
+          // 底部底栏总占用高度（不含键盘/安全区）：用于计算 keyboardLift 与浮层避让。
           final barBottom = math.max(keyboard, safe);
-          final draftPad = _draftVisible
-              ? math.max(0.0, _draftHeight - pinnedBase)
+          final draftEffectiveH = showDraft
+              ? (_draftHeight > 0 ? _draftHeight : terminalDraftBarBaseHeight)
               : 0.0;
-          final covered = (barBottom - safe + draftPad).clamp(0.0, height);
+          final activeDockHeight =
+              (showKeyBar ? _keyBarHeight : 0.0) +
+              draftEffectiveH +
+              (showAutoHide ? _autoHideBarHeight : 0.0);
+          final covered = ((barBottom + activeDockHeight) - (safe + baseDock))
+              .clamp(0.0, height);
+          final visibleHeight = math.max(0.0, height - covered);
+          final gestureRight = MediaQuery.systemGestureInsetsOf(context).right;
+          final ghostRight = side.right + math.max(16.0, gestureRight + 4.0);
+          final ghostBottom = barBottom + activeDockHeight + 16.0;
+          final ghostTopInBody =
+              body.maxHeight - ghostBottom - TerminalGhostHandle.handleSize;
+          final agentState = _agentState ?? agentStateOf(_liveTab.state);
           return Stack(
             children: [
               Positioned(
@@ -1675,7 +1914,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                     builder: (context, child) {
                       final lift = keyboardLift(
                         contentBottom: _contentBottom(width),
-                        visible: height - covered,
+                        visible: visibleHeight,
                         covered: covered,
                       );
                       return Transform.translate(
@@ -1688,6 +1927,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                         if (n is ScrollStartNotification) {
                           _userScrolling = true;
                           _deferredFreshTimer?.cancel();
+                          _wakeGhost();
                           if (n.dragDetails != null) _dismissKeyboardOnScroll();
                         } else if (n is ScrollEndNotification) {
                           _userScrolling = false;
@@ -1718,7 +1958,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                 Positioned(
                   left: side.left,
                   right: side.right,
-                  bottom: body.maxHeight - height + covered + 12,
+                  bottom: barBottom + activeDockHeight + 12,
                   child: UploadBar(
                     index: 0,
                     count: 1,
@@ -1751,7 +1991,7 @@ class _TerminalScreenState extends State<TerminalScreen>
               Positioned(
                 top: 0,
                 right: side.right,
-                height: math.max(0.0, height - covered),
+                height: visibleHeight,
                 child: TerminalScrollbar(
                   controller: _scroll,
                   metricsListenable: _controller,
@@ -1759,57 +1999,234 @@ class _TerminalScreenState extends State<TerminalScreen>
                   isDisabled: () => _controller.hasSelection,
                 ),
               ),
-              if (_draftVisible)
+              // 光标行尾自适应微按钮（Esc / ↵），跟随光标行并避开滚动条与小幽灵手柄
+              Positioned.fill(
+                child: ListenableBuilder(
+                  listenable: Listenable.merge([_moving, _controller]),
+                  builder: (context, _) {
+                    final showInline =
+                        !_ghostExpanded &&
+                        shouldShowInlineAction(
+                          keyboardUp: keyboardUp,
+                          agentState: agentState,
+                          ended: _ended,
+                          hasSelection: _controller.hasSelection,
+                          painted: _painted,
+                          atBottom: _isAtBottom(),
+                        );
+                    final kind = resolveInlineActionKind(
+                      agentState: agentState,
+                      typingActive: _typingActive,
+                    );
+                    final cell = _cellMetrics(
+                      _desk && _deskCols > 0
+                          ? _deskFont(width - _termPadding.horizontal)
+                          : widget.model.settings.terminalFontSize,
+                    );
+                    final scale = _desk ? _pinch : 1.0;
+                    final lift = keyboardLift(
+                      contentBottom: _contentBottom(width),
+                      visible: visibleHeight,
+                      covered: covered,
+                    );
+                    final padTop = _cropGrok ? 0.0 : _termPadding.top;
+                    final rawY =
+                        padTop +
+                        (_cursorRow.value + 0.5) * cell.cellHeight * scale -
+                        lift +
+                        (_desk
+                            ? _panY
+                            : _scrollSubOffsetY(cell.cellHeight) * scale) -
+                        InlineActionPill.height / 2;
+                    final maxTop = math.max(
+                      8.0,
+                      visibleHeight - InlineActionPill.height - 8.0,
+                    );
+                    final top = rawY.clamp(8.0, maxTop);
+                    final nearGhost =
+                        (top + InlineActionPill.height > ghostTopInBody - 8) &&
+                        (top <
+                            ghostTopInBody +
+                                TerminalGhostHandle.handleSize +
+                                8);
+                    final right = nearGhost
+                        ? ghostRight + TerminalGhostHandle.handleSize + 8.0
+                        : ghostRight;
+                    return Stack(
+                      children: [
+                        InlineActionPill(
+                          kind: kind,
+                          visible: showInline,
+                          top: top,
+                          right: right,
+                          onPressed: () {
+                            // 键盘刚收起的 300ms 内忽略误触，避免动画落位时误发 Enter/Esc。
+                            final hiddenAt = _keyboardHiddenAt;
+                            if (hiddenAt != null &&
+                                DateTime.now().difference(hiddenAt) <
+                                    const Duration(milliseconds: 300)) {
+                              return;
+                            }
+                            _wakeGhost();
+                            unawaited(
+                              _sendKey(
+                                kind == InlineActionKind.esc
+                                    ? const [0x1b]
+                                    : const [0x0d],
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+              // 右侧「小幽灵」双模手柄（短按 5 项专属轨 / 按住拖出 7 键上下文弧环）
+              Positioned.fill(
+                child: TerminalGhostHandle(
+                  agent: _liveTab.agent,
+                  showMedia: hasMedia(_liveTab),
+                  canAttach: widget.model.rpc != null && !_busy && !_ended,
+                  bottomOffset: ghostBottom,
+                  rightOffset: ghostRight,
+                  wakeSignal: _ghostWake,
+                  onRailOpening: _dismissKeyboard,
+                  onExpandedChanged: (expanded) {
+                    if (_ghostExpanded == expanded || !mounted) return;
+                    setState(() => _ghostExpanded = expanded);
+                  },
+                  onSwitchSession: () => unawaited(
+                    showTerminalSessionSwitcherSheet(
+                      context,
+                      model: widget.model,
+                      current: _liveTab,
+                      onSelect: _switchToSession,
+                    ),
+                  ),
+                  onDesk: () {
+                    _dismissKeyboard();
+                    Navigator.of(context).push(
+                      DeskRoute(builder: (_) => DeskPage(model: widget.model)),
+                    );
+                  },
+                  onAttach: widget.model.rpc == null || _busy || _ended
+                      ? null
+                      : () => unawaited(_sendFile()),
+                  onMedia: () {
+                    _dismissKeyboard();
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            MediaScreen(model: widget.model, tab: _liveTab),
+                      ),
+                    );
+                  },
+                  onGit: () {
+                    _dismissKeyboard();
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => TerminalGitScreen(
+                          model: widget.model,
+                          worktreeId: widget.tab.worktreeId,
+                        ),
+                      ),
+                    );
+                  },
+                  onRadialKey: (key) {
+                    if (_ended) return;
+                    unawaited(_sendKey(key.bytes));
+                  },
+                ),
+              ),
+              if (showAutoHide)
                 Positioned(
                   left: 0,
                   right: 0,
-                  bottom: barBottom + _keyBarHeight,
-                  child: TerminalDraftBar(
-                    controller: _draftController,
-                    focusNode: _draftFocus,
-                    voice: _voice,
-                    canSend: widget.model.rpc != null && !_ended,
-                    sending: _draftSending,
-                    onSend: () => unawaited(_sendDraftToTerminal()),
-                    onPasteOnly: () => unawaited(_pasteDraftToTerminal()),
-                    onCollapse: _draftPinned ? null : _collapseDraft,
-                    animate: !_draftPinned,
-                    onHeightChanged: (h) {
-                      if (!mounted || (_draftHeight - h).abs() < 0.5) return;
-                      setState(() => _draftHeight = h);
-                    },
+                  bottom:
+                      barBottom +
+                      (showKeyBar ? _keyBarHeight : 0.0) +
+                      draftEffectiveH,
+                  child: ValueListenableBuilder<int?>(
+                    valueListenable: _autoHideRemain,
+                    builder: (context, remain, _) => remain == null
+                        ? const SizedBox.shrink()
+                        : _AutoHideBanner(
+                            seconds: remain,
+                            onKeep: _cancelAutoHideKeyboard,
+                          ),
                   ),
                 ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: keyboard,
-                child: ListenableBuilder(
-                  listenable: Listenable.merge([_draftController, _voice]),
-                  builder: (context, _) => TerminalKeyBar(
-                    model: widget.model,
-                    onKey: _sendKey,
-                    onQuickCommands: () => unawaited(_openQuickCommands()),
-                    showQuickCommands:
-                        (_liveTab.agent?.isNotEmpty ?? false) && !_ended,
-                    onClear: _onClearKey,
-                    onCustom: (key) => _sendKey(key.bytes, enter: key.enter),
-                    onImage: widget.model.rpc == null || _busy
-                        ? null
-                        : _sendFile,
-                    onPaste: widget.model.rpc == null || _busy
-                        ? null
-                        : _pasteClipboard,
-                    onVoice: _onVoiceKey,
-                    draftOpen: _draftOpen,
-                    hasDraft: _draftController.text.trim().isNotEmpty,
-                    voicePending: _voice.hasFailedRetry,
-                    voiceActive: _voice.isBusy,
-                    keyboardUp: keyboard > 0,
-                    onKeyboard: _toggleKeyboard,
+              if (showDraft)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: showKeyBar ? barBottom + _keyBarHeight : keyboard,
+                  child: Container(
+                    color: c.band,
+                    child: SafeArea(
+                      top: false,
+                      bottom: !showKeyBar,
+                      child: TerminalDraftBar(
+                        controller: _draftController,
+                        focusNode: _draftFocus,
+                        voice: _voice,
+                        canSend: widget.model.rpc != null && !_ended,
+                        sending: _draftSending,
+                        onSend: () => unawaited(_sendDraftToTerminal()),
+                        onPasteOnly: () => unawaited(_pasteDraftToTerminal()),
+                        onCollapse: _draftPinned ? null : _collapseDraft,
+                        onToggleKeyBar: dock.showExpandKeysInDraft
+                            ? () => setState(
+                                () => _manualKeyBarOpen = !_manualKeyBarOpen,
+                              )
+                            : null,
+                        keyBarOpen: _manualKeyBarOpen,
+                        animate: !_draftPinned,
+                        onHeightChanged: (h) {
+                          if (!mounted || (_draftHeight - h).abs() < 0.5) {
+                            return;
+                          }
+                          setState(() => _draftHeight = h);
+                        },
+                      ),
+                    ),
                   ),
                 ),
-              ),
+              if (showKeyBar)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: keyboard,
+                  child: ListenableBuilder(
+                    listenable: Listenable.merge([_draftController, _voice]),
+                    builder: (context, _) => TerminalKeyBar(
+                      model: widget.model,
+                      onKey: _sendKey,
+                      onQuickCommands: () => unawaited(_openQuickCommands()),
+                      showQuickCommands:
+                          (_liveTab.agent?.isNotEmpty ?? false) && !_ended,
+                      onClear: _onClearKey,
+                      onCustom: (key) => _sendKey(key.bytes, enter: key.enter),
+                      onImage: widget.model.rpc == null || _busy
+                          ? null
+                          : _sendFile,
+                      onPaste: widget.model.rpc == null || _busy
+                          ? null
+                          : _pasteClipboard,
+                      onVoice: _onVoiceKey,
+                      onSwitchToDraft: dock.showSwitchToDraft
+                          ? _switchToDraftFromKeyBar
+                          : null,
+                      draftOpen: _draftOpen,
+                      hasDraft: _draftController.text.trim().isNotEmpty,
+                      voicePending: _voice.hasFailedRetry,
+                      voiceActive: _voice.isBusy,
+                      keyboardUp: keyboardUp,
+                      onKeyboard: _toggleKeyboard,
+                    ),
+                  ),
+                ),
             ],
           );
         },
@@ -1915,6 +2332,85 @@ const _termPadding = EdgeInsets.fromLTRB(4, 4, 4, 0);
 /// 快捷键栏不算底部安全区的高度：40 的按键行。
 const _keyBarHeight = 40.0;
 
+/// 发送后 15s 自动收起键盘倒计时提示条高度。
+const _autoHideBarHeight = 32.0;
+
+class _AutoHideBanner extends StatelessWidget {
+  const _AutoHideBanner({required this.seconds, required this.onKeep});
+
+  final int seconds;
+  final VoidCallback onKeep;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final total = terminalAutoHideKeyboardDelay.inSeconds;
+    final progress = total > 0 ? (seconds / total).clamp(0.0, 1.0) : 0.0;
+    return Container(
+      key: const Key('terminal-auto-hide-banner'),
+      height: _autoHideBarHeight,
+      color: c.band,
+      child: Column(
+        children: [
+          LinearProgressIndicator(
+            value: progress,
+            minHeight: 2,
+            color: c.accent.withValues(alpha: 0.55),
+            backgroundColor: c.line,
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  ReiconView(
+                    Reicons.keyboardHide,
+                    size: Ic.inline,
+                    color: c.muted,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      l.terminalAutoHideIn(seconds),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: Fs.small,
+                        color: c.muted,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    key: const Key('terminal-auto-hide-keep'),
+                    borderRadius: BorderRadius.circular(Rd.button),
+                    onTap: onKeep,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        l.terminalAutoHideKeep,
+                        style: TextStyle(
+                          fontSize: Fs.small,
+                          fontWeight: Fw.medium,
+                          color: c.accent,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// grok 左右各自留的空白列数（46 列宽时实测）。
 const _grokMargin = 2;
 
@@ -1933,6 +2429,7 @@ class TerminalKeyBar extends StatelessWidget {
     this.showQuickCommands = false,
     required this.onClear,
     this.onVoice,
+    this.onSwitchToDraft,
     this.draftOpen = false,
     this.hasDraft = false,
     this.voicePending = false,
@@ -1962,6 +2459,7 @@ class TerminalKeyBar extends StatelessWidget {
   final VoidCallback? onImage;
   final VoidCallback? onPaste;
   final VoidCallback? onVoice;
+  final VoidCallback? onSwitchToDraft;
   final bool draftOpen;
   final bool hasDraft;
 
@@ -2164,6 +2662,48 @@ class TerminalKeyBar extends StatelessWidget {
     );
   }
 
+  /// 方案 2 进入 PTY 伴生态时，快捷键栏最左提供「✎」一键切回草稿栏（草稿有未发内容时带强调色圆点）。
+  Widget _switchToDraftButton(BuildContext context, PosseColors c) {
+    return Semantics(
+      button: true,
+      label: context.l10n.terminalSwitchToDraft,
+      child: Material(
+        color: c.fill,
+        borderRadius: BorderRadius.circular(Rd.button),
+        child: InkWell(
+          key: const Key('terminal-switch-to-draft'),
+          borderRadius: BorderRadius.circular(Rd.button),
+          onTap: onSwitchToDraft,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Container(
+                constraints: const BoxConstraints(minWidth: 40),
+                alignment: Alignment.center,
+                child: ReiconView(Reicons.edit, size: Ic.medium, color: c.text),
+              ),
+              if (hasDraft || voicePending)
+                Positioned(
+                  top: 2,
+                  right: 2,
+                  child: Container(
+                    key: const Key('terminal-switch-to-draft-dot'),
+                    width: 10,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      color: voicePending ? c.honey : c.accent,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: c.band, width: 2),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     // 设置改顺序时只刷新工具条，不重建终端视图。
@@ -2184,9 +2724,17 @@ class TerminalKeyBar extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             buildDefaultDragHandles: false,
-            header: Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: _hideKeyboard(c),
+            header: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (onSwitchToDraft != null) ...[
+                  _switchToDraftButton(context, c),
+                  const SizedBox(width: 6),
+                ],
+                _hideKeyboard(c),
+                const SizedBox(width: 6),
+              ],
             ),
             itemCount: shown.length,
             onReorderItem: (from, to) {

@@ -6,7 +6,7 @@ import '../app_state.dart';
 import '../l10n/l10n.dart';
 import '../protocol/rpc.dart';
 import '../ui/theme.dart';
-import '../ui/widgets.dart';
+import '../usage/usage.dart';
 import '../workspace/models.dart';
 import 'send.dart';
 import 'transcript.dart' show chatWho;
@@ -156,15 +156,20 @@ class _ContextMeterState extends State<ContextMeter> {
     final tab = widget.tab;
     final l = context.l10n;
     final who = chatWho(l, 'assistant', tab.agent);
-    final ok = await showPosseConfirm(
-      context,
-      title: l.chatCompactConfirm,
-      body: percent == null
-          ? l.chatCompactBodyGeneral(who)
-          : l.chatCompactBody(percent, who),
-      confirm: l.chatCompactButton,
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _ContextMeterSheet(
+        model: widget.model,
+        agent: tab.agent ?? '',
+        who: who,
+        percent: percent,
+        tokens: _tokens,
+      ),
     );
-    if (!ok || !mounted) return;
+    if (ok != true || !mounted) return;
     final rpc = widget.model.rpc;
     final send =
         widget.send ??
@@ -238,20 +243,360 @@ class _ContextMeterState extends State<ContextMeter> {
             SizedBox.square(
               dimension: Ic.glyph,
               child: Center(
-                child: SizedBox.square(
-                  dimension: _contextRingDiameter,
-                  child: CircularProgressIndicator(
-                    value: percent / 100,
-                    strokeWidth: _contextRingStroke,
-                    strokeCap: StrokeCap.round,
-                    color: color,
-                    backgroundColor: c.fill,
-                  ),
+                child: _ContextRing(
+                  percent: percent,
+                  color: color,
+                  backgroundColor: c.fill,
                 ),
               ),
             ),
             const SizedBox(width: 2),
             Text('$percent%', style: statusLineStyle(color)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 上下文小圆环；达到 90% 及以上时轻柔呼吸提醒，尊重系统减少动态设置。
+class _ContextRing extends StatefulWidget {
+  const _ContextRing({
+    required this.percent,
+    required this.color,
+    required this.backgroundColor,
+  });
+
+  final int percent;
+  final Color color;
+  final Color backgroundColor;
+
+  @override
+  State<_ContextRing> createState() => _ContextRingState();
+}
+
+class _ContextRingState extends State<_ContextRing>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _pulse;
+
+  bool get _shouldPulse => widget.percent >= 90;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncPulse();
+  }
+
+  @override
+  void didUpdateWidget(_ContextRing old) {
+    super.didUpdateWidget(old);
+    if ((old.percent >= 90) != _shouldPulse) _syncPulse();
+  }
+
+  void _syncPulse() {
+    final active = _shouldPulse && !reduceMotionOf(context);
+    if (active && _pulse == null) {
+      _pulse = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1600),
+      )..repeat(reverse: true);
+    } else if (!active && _pulse != null) {
+      _pulse!.dispose();
+      _pulse = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ring = SizedBox.square(
+      dimension: _contextRingDiameter,
+      child: CircularProgressIndicator(
+        value: (widget.percent / 100).clamp(0.0, 1.0),
+        strokeWidth: _contextRingStroke,
+        strokeCap: StrokeCap.round,
+        color: widget.color,
+        backgroundColor: widget.backgroundColor,
+      ),
+    );
+    final pulse = _pulse;
+    if (pulse == null) return ring;
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: pulse,
+        builder: (_, child) =>
+            Opacity(opacity: 0.55 + 0.45 * pulse.value, child: child),
+        child: ring,
+      ),
+    );
+  }
+}
+
+/// 上下文用量与套餐额度汇总面板：展示当前会话上下文进度条、同 agent 的 5h/7d 套餐额度以及一键压缩按钮。
+class _ContextMeterSheet extends StatefulWidget {
+  const _ContextMeterSheet({
+    required this.model,
+    required this.agent,
+    required this.who,
+    required this.percent,
+    required this.tokens,
+  });
+
+  final PosseAppModel model;
+  final String agent;
+  final String who;
+  final int? percent;
+  final int? tokens;
+
+  @override
+  State<_ContextMeterSheet> createState() => _ContextMeterSheetState();
+}
+
+class _ContextMeterSheetState extends State<_ContextMeterSheet> {
+  AgentUsage? _usage;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadUsage());
+  }
+
+  Future<void> _loadUsage() async {
+    final rpc = widget.model.rpc;
+    if (rpc == null || widget.agent.isEmpty) return;
+    try {
+      final res = await rpc.call('usage.get', {});
+      if (!mounted) return;
+      final status = UsageStatus.fromJson(res);
+      for (final u in status.usages) {
+        if (u.agent == widget.agent) {
+          setState(() => _usage = u);
+          break;
+        }
+      }
+    } catch (_) {
+      // 旧版电脑端不支持或断线时静默省略套餐额度块，不影响压缩操作
+    }
+  }
+
+  Color _levelColor(PosseColors c, double percent, {required Color normal}) {
+    if (percent >= 90) return c.danger;
+    if (percent >= 75) return c.honey;
+    return normal;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PosseColors.of(context);
+    final l = context.l10n;
+    final percent = widget.percent;
+    final tokens = widget.tokens;
+    final now = DateTime.now();
+    final windows = <UsageWindow>[
+      if (_usage case final u? when !u.stale(now))
+        for (final w in u.headWindows)
+          if (!u.windowUnknown(w, now)) w,
+    ];
+
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              l.chatCompactConfirm,
+              style: TextStyle(
+                fontSize: Fs.title,
+                fontWeight: Fw.bold,
+                color: c.text,
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (percent != null || tokens != null) ...[
+              Container(
+                key: const Key('context-meter-sheet-progress'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: c.fill,
+                  borderRadius: BorderRadius.circular(Rd.card),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            l.chatContextSheetCurrent,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: Fs.small,
+                              fontWeight: Fw.medium,
+                              color: c.muted,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          percent != null
+                              ? '$percent%'
+                              : l.chatContextTokens(tokens!),
+                          style: mono(
+                            Fs.body,
+                            color: percent != null
+                                ? _levelColor(
+                                    c,
+                                    percent.toDouble(),
+                                    normal: c.text,
+                                  )
+                                : c.text,
+                          ).copyWith(fontWeight: Fw.bold),
+                        ),
+                      ],
+                    ),
+                    if (percent != null) ...[
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(Rd.pill),
+                        child: LinearProgressIndicator(
+                          value: (percent / 100).clamp(0.0, 1.0),
+                          minHeight: 6,
+                          color: _levelColor(
+                            c,
+                            percent.toDouble(),
+                            normal: c.accent,
+                          ),
+                          backgroundColor: c.fill,
+                        ),
+                      ),
+                      if (percent >= 90) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          l.chatContextSheetHighWarn,
+                          style: TextStyle(
+                            fontSize: Fs.small,
+                            color: c.danger,
+                            height: Lh.body,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (windows.isNotEmpty) ...[
+              Container(
+                key: const Key('context-meter-sheet-quota'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: c.fill,
+                  borderRadius: BorderRadius.circular(Rd.card),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l.chatContextSheetQuota,
+                      style: TextStyle(
+                        fontSize: Fs.small,
+                        fontWeight: Fw.medium,
+                        color: c.muted,
+                      ),
+                    ),
+                    for (final w in windows) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              w.name.isNotEmpty
+                                  ? w.name
+                                  : windowLabel(l, w.minutes),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: Fs.small,
+                                color: c.text,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${w.percent.round()}%',
+                            style: mono(
+                              Fs.small,
+                              color: _levelColor(
+                                c,
+                                w.percent,
+                                normal: c.muted,
+                              ),
+                            ).copyWith(fontWeight: Fw.medium),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(Rd.pill),
+                        child: LinearProgressIndicator(
+                          value: (w.percent / 100).clamp(0.0, 1.0),
+                          minHeight: 4,
+                          color: _levelColor(
+                            c,
+                            w.percent,
+                            normal: c.accent,
+                          ),
+                          backgroundColor: c.fill,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            Text(
+              percent == null
+                  ? l.chatCompactBodyGeneral(widget.who)
+                  : l.chatCompactBody(percent, widget.who),
+              style: TextStyle(
+                fontSize: Fs.body,
+                color: c.muted,
+                height: Lh.body,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: c.fill,
+                      foregroundColor: c.text,
+                    ),
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: Text(l.commonCancel),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.of(context).pop(true),
+                    child: Text(l.chatCompactButton),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),

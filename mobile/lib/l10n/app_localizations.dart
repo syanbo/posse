@@ -6589,6 +6589,246 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Card ID: {id}'**
   String discExtCardEntityRef(String id);
+
+  /// Terminal auto-hide countdown strip label shown after submitting.
+  ///
+  /// In en, this message translates to:
+  /// **'Keyboard hides in {seconds}s'**
+  String terminalAutoHideIn(int seconds);
+
+  /// Button on the terminal auto-hide strip that cancels automatic keyboard dismissal.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep'**
+  String get terminalAutoHideKeep;
+
+  /// Tooltip for the leading command button on the draft bar that toggles the terminal key bar.
+  ///
+  /// In en, this message translates to:
+  /// **'Shortcut key bar'**
+  String get terminalToggleKeyBar;
+
+  /// Tooltip for the leading edit button on the key bar that switches back to the draft input bar.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch to draft'**
+  String get terminalSwitchToDraft;
+
+  /// Accessibility label for the inline Esc micro-button aligned to the terminal cursor row.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupt (Esc)'**
+  String get terminalInlineEsc;
+
+  /// Accessibility label for the inline Enter micro-button aligned to the terminal cursor row.
+  ///
+  /// In en, this message translates to:
+  /// **'Send Enter'**
+  String get terminalInlineEnter;
+
+  /// Accessibility label for the floating right-edge ghost handle in the terminal.
+  ///
+  /// In en, this message translates to:
+  /// **'One-hand menu: tap for actions, hold and drag for shortcuts'**
+  String get terminalGhostTooltip;
+
+  /// Ghost quick rail item to switch between active sessions.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch session'**
+  String get terminalGhostSessions;
+
+  /// Empty state text inside the active session switcher sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'No other active sessions'**
+  String get terminalGhostSessionsEmpty;
+
+  /// Ghost quick rail item to open the remote desktop view.
+  ///
+  /// In en, this message translates to:
+  /// **'Desktop'**
+  String get terminalGhostDesk;
+
+  /// Ghost quick rail item to upload a photo or file into the terminal.
+  ///
+  /// In en, this message translates to:
+  /// **'Attach file'**
+  String get terminalGhostAttach;
+
+  /// Ghost quick rail item to view generated images and media for this session.
+  ///
+  /// In en, this message translates to:
+  /// **'Media'**
+  String get terminalGhostMedia;
+
+  /// Ghost quick rail item to inspect Git status and diffs for the current worktree.
+  ///
+  /// In en, this message translates to:
+  /// **'Git changes'**
+  String get terminalGhostGit;
+
+  /// Center cancel zone hint when dragging inside the contextual radial shortcut ring.
+  ///
+  /// In en, this message translates to:
+  /// **'Release to cancel'**
+  String get terminalRadialCancel;
+
+  /// Radial shortcut hint: background tasks.
+  ///
+  /// In en, this message translates to:
+  /// **'Tasks'**
+  String get terminalRadialTasks;
+
+  /// Radial shortcut hint: expand details.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand'**
+  String get terminalRadialExpand;
+
+  /// Radial shortcut hint: send queued message immediately.
+  ///
+  /// In en, this message translates to:
+  /// **'Send now'**
+  String get terminalRadialSendNow;
+
+  /// Radial shortcut hint: cycle agent mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Mode'**
+  String get terminalRadialMode;
+
+  /// Radial shortcut hint: send Ctrl+C.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupt'**
+  String get terminalRadialInterrupt;
+
+  /// Radial shortcut hint: reverse history search.
+  ///
+  /// In en, this message translates to:
+  /// **'History'**
+  String get terminalRadialSearch;
+
+  /// Radial shortcut hint: rewind conversation with double Esc.
+  ///
+  /// In en, this message translates to:
+  /// **'Rewind'**
+  String get terminalRadialRewind;
+
+  /// Radial shortcut hint: toggle Codex transcript.
+  ///
+  /// In en, this message translates to:
+  /// **'Transcript'**
+  String get terminalRadialTranscript;
+
+  /// Radial shortcut hint: switch plan mode.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan'**
+  String get terminalRadialPlan;
+
+  /// Radial shortcut hint: previous option.
+  ///
+  /// In en, this message translates to:
+  /// **'Prev'**
+  String get terminalRadialPrevOption;
+
+  /// Radial shortcut hint: next option.
+  ///
+  /// In en, this message translates to:
+  /// **'Next'**
+  String get terminalRadialNextOption;
+
+  /// Radial shortcut hint: answer prompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Answer'**
+  String get terminalRadialAnswer;
+
+  /// Radial shortcut hint: switch subagent.
+  ///
+  /// In en, this message translates to:
+  /// **'Subagents'**
+  String get terminalRadialSubagent;
+
+  /// Radial shortcut hint: open prompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Prompt'**
+  String get terminalRadialPrompt;
+
+  /// Radial shortcut hint: clear terminal screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get terminalRadialClear;
+
+  /// Radial shortcut hint: command palette.
+  ///
+  /// In en, this message translates to:
+  /// **'Commands'**
+  String get terminalRadialCommands;
+
+  /// Radial shortcut hint: session timeline.
+  ///
+  /// In en, this message translates to:
+  /// **'Timeline'**
+  String get terminalRadialTimeline;
+
+  /// Radial shortcut hint: switch model.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get terminalRadialModel;
+
+  /// Radial shortcut hint: session list.
+  ///
+  /// In en, this message translates to:
+  /// **'Sessions'**
+  String get terminalRadialSessions;
+
+  /// Radial shortcut hint: shell Tab completion.
+  ///
+  /// In en, this message translates to:
+  /// **'Complete'**
+  String get terminalRadialComplete;
+
+  /// Radial shortcut hint: jump to line start.
+  ///
+  /// In en, this message translates to:
+  /// **'Start'**
+  String get terminalRadialLineStart;
+
+  /// Radial shortcut hint: jump to line end.
+  ///
+  /// In en, this message translates to:
+  /// **'End'**
+  String get terminalRadialLineEnd;
+
+  /// Radial shortcut hint: send Ctrl+D EOF.
+  ///
+  /// In en, this message translates to:
+  /// **'EOF'**
+  String get terminalRadialEof;
+
+  /// Section title for current session context bar inside the context meter sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Session context'**
+  String get chatContextSheetCurrent;
+
+  /// Section title for 5h/7d agent plan quota inside the context meter sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan quota'**
+  String get chatContextSheetQuota;
+
+  /// Warning note shown in the context meter sheet when usage reaches 90% or above.
+  ///
+  /// In en, this message translates to:
+  /// **'Context is nearly full. Compact soon to avoid losing details.'**
+  String get chatContextSheetHighWarn;
 }
 
 class _AppLocalizationsDelegate

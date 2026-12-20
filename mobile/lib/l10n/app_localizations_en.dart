@@ -3856,4 +3856,128 @@ class AppLocalizationsEn extends AppLocalizations {
   String discExtCardEntityRef(String id) {
     return 'Card ID: $id';
   }
+
+  @override
+  String terminalAutoHideIn(int seconds) {
+    return 'Keyboard hides in ${seconds}s';
+  }
+
+  @override
+  String get terminalAutoHideKeep => 'Keep';
+
+  @override
+  String get terminalToggleKeyBar => 'Shortcut key bar';
+
+  @override
+  String get terminalSwitchToDraft => 'Switch to draft';
+
+  @override
+  String get terminalInlineEsc => 'Interrupt (Esc)';
+
+  @override
+  String get terminalInlineEnter => 'Send Enter';
+
+  @override
+  String get terminalGhostTooltip =>
+      'One-hand menu: tap for actions, hold and drag for shortcuts';
+
+  @override
+  String get terminalGhostSessions => 'Switch session';
+
+  @override
+  String get terminalGhostSessionsEmpty => 'No other active sessions';
+
+  @override
+  String get terminalGhostDesk => 'Desktop';
+
+  @override
+  String get terminalGhostAttach => 'Attach file';
+
+  @override
+  String get terminalGhostMedia => 'Media';
+
+  @override
+  String get terminalGhostGit => 'Git changes';
+
+  @override
+  String get terminalRadialCancel => 'Release to cancel';
+
+  @override
+  String get terminalRadialTasks => 'Tasks';
+
+  @override
+  String get terminalRadialExpand => 'Expand';
+
+  @override
+  String get terminalRadialSendNow => 'Send now';
+
+  @override
+  String get terminalRadialMode => 'Mode';
+
+  @override
+  String get terminalRadialInterrupt => 'Interrupt';
+
+  @override
+  String get terminalRadialSearch => 'History';
+
+  @override
+  String get terminalRadialRewind => 'Rewind';
+
+  @override
+  String get terminalRadialTranscript => 'Transcript';
+
+  @override
+  String get terminalRadialPlan => 'Plan';
+
+  @override
+  String get terminalRadialPrevOption => 'Prev';
+
+  @override
+  String get terminalRadialNextOption => 'Next';
+
+  @override
+  String get terminalRadialAnswer => 'Answer';
+
+  @override
+  String get terminalRadialSubagent => 'Subagents';
+
+  @override
+  String get terminalRadialPrompt => 'Prompt';
+
+  @override
+  String get terminalRadialClear => 'Clear';
+
+  @override
+  String get terminalRadialCommands => 'Commands';
+
+  @override
+  String get terminalRadialTimeline => 'Timeline';
+
+  @override
+  String get terminalRadialModel => 'Model';
+
+  @override
+  String get terminalRadialSessions => 'Sessions';
+
+  @override
+  String get terminalRadialComplete => 'Complete';
+
+  @override
+  String get terminalRadialLineStart => 'Start';
+
+  @override
+  String get terminalRadialLineEnd => 'End';
+
+  @override
+  String get terminalRadialEof => 'EOF';
+
+  @override
+  String get chatContextSheetCurrent => 'Session context';
+
+  @override
+  String get chatContextSheetQuota => 'Plan quota';
+
+  @override
+  String get chatContextSheetHighWarn =>
+      'Context is nearly full. Compact soon to avoid losing details.';
 }

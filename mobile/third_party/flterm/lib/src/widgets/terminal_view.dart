@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:libghostty/libghostty.dart'
-    show RgbColor, colorPerceivedLuminance;
+    show Position, RgbColor, colorPerceivedLuminance;
 
 import '../foundation.dart';
 import '../links/link_settings.dart';
@@ -88,6 +88,9 @@ class TerminalView extends StatefulWidget {
   /// Posse: 画面里到第几行为止有内容，见 [TerminalRenderer.onContentRows]。
   final ValueChanged<int>? onContentRows;
 
+  /// Posse: 光标所在视口行（隐藏光标时回退到末行），见 [TerminalRenderer.onCursorRow]。
+  final ValueChanged<int>? onCursorRow;
+
   /// Scroll physics for scrollback navigation.
   ///
   /// Disabled automatically when the terminal program requests mouse
@@ -123,6 +126,9 @@ class TerminalView extends StatefulWidget {
   /// Posse: 手指点击（不是链接）时调用，设了就不再自己聚焦，弹不弹键盘交给外层。
   final VoidCallback? onTap;
 
+  /// Posse: 手指点击（不是链接）时上报命中的网格坐标，设了同样不再自己聚焦。
+  final ValueChanged<Position>? onTapCell;
+
   const TerminalView({
     super.key,
     required this.controller,
@@ -138,11 +144,13 @@ class TerminalView extends StatefulWidget {
     this.padding = const .all(8),
     this.backgroundBleed = EdgeInsets.zero,
     this.onContentRows,
+    this.onCursorRow,
     this.mouseAutoHide = .onInput,
     this.linkSettings = const LinkSettings(),
     this.onHyperlinkLongPress,
     this.gestureSettings = const TerminalGestureSettings(),
     this.onTap,
+    this.onTapCell,
   });
 
   @override
@@ -352,6 +360,7 @@ class _TerminalViewState extends State<TerminalView> {
                   onLinkActivate: widget.linkSettings.onActivate,
                   onHyperlinkLongPress: widget.onHyperlinkLongPress,
                   onTap: widget.onTap,
+                  onTapCell: widget.onTapCell,
                   scrollPaintOffsetY: _scrollPaintOffsetY,
                   child: Listener(
                     onPointerDown: (e) => _scrollAnchor = e.localPosition,
@@ -374,6 +383,7 @@ class _TerminalViewState extends State<TerminalView> {
                         onViewportChanged: _binding.handleViewportChanged,
                         backgroundBleed: widget.backgroundBleed,
                         onContentRows: widget.onContentRows,
+                        onCursorRow: widget.onCursorRow,
                       ),
                     ),
                   ),

@@ -3673,4 +3673,126 @@ class AppLocalizationsZh extends AppLocalizations {
   String discExtCardEntityRef(String id) {
     return '卡片实体：$id';
   }
+
+  @override
+  String terminalAutoHideIn(int seconds) {
+    return '${seconds}s 后收起键盘';
+  }
+
+  @override
+  String get terminalAutoHideKeep => '保持';
+
+  @override
+  String get terminalToggleKeyBar => '快捷按键栏';
+
+  @override
+  String get terminalSwitchToDraft => '切回草稿栏';
+
+  @override
+  String get terminalInlineEsc => '中断当前操作 (Esc)';
+
+  @override
+  String get terminalInlineEnter => '确认发送 (Enter)';
+
+  @override
+  String get terminalGhostTooltip => '单手快捷菜单（短按展开，按住拖出快捷键环）';
+
+  @override
+  String get terminalGhostSessions => '切换会话';
+
+  @override
+  String get terminalGhostSessionsEmpty => '暂无其他活跃会话';
+
+  @override
+  String get terminalGhostDesk => '看桌面';
+
+  @override
+  String get terminalGhostAttach => '发图 / 文件';
+
+  @override
+  String get terminalGhostMedia => '看图';
+
+  @override
+  String get terminalGhostGit => 'Git 改动';
+
+  @override
+  String get terminalRadialCancel => '滑回取消';
+
+  @override
+  String get terminalRadialTasks => '后台任务';
+
+  @override
+  String get terminalRadialExpand => '展开详情';
+
+  @override
+  String get terminalRadialSendNow => '立即插队';
+
+  @override
+  String get terminalRadialMode => '切换模式';
+
+  @override
+  String get terminalRadialInterrupt => '中断任务';
+
+  @override
+  String get terminalRadialSearch => '历史搜索';
+
+  @override
+  String get terminalRadialRewind => '回退消息';
+
+  @override
+  String get terminalRadialTranscript => '查看记录';
+
+  @override
+  String get terminalRadialPlan => '计划模式';
+
+  @override
+  String get terminalRadialPrevOption => '上一选项';
+
+  @override
+  String get terminalRadialNextOption => '下一选项';
+
+  @override
+  String get terminalRadialAnswer => '回答问题';
+
+  @override
+  String get terminalRadialSubagent => '子代理';
+
+  @override
+  String get terminalRadialPrompt => '提示词';
+
+  @override
+  String get terminalRadialClear => '清屏';
+
+  @override
+  String get terminalRadialCommands => '命令面板';
+
+  @override
+  String get terminalRadialTimeline => '时间线';
+
+  @override
+  String get terminalRadialModel => '切模型';
+
+  @override
+  String get terminalRadialSessions => '会话列表';
+
+  @override
+  String get terminalRadialComplete => '补全';
+
+  @override
+  String get terminalRadialLineStart => '行首';
+
+  @override
+  String get terminalRadialLineEnd => '行尾';
+
+  @override
+  String get terminalRadialEof => '退出/EOF';
+
+  @override
+  String get chatContextSheetCurrent => '当前会话上下文';
+
+  @override
+  String get chatContextSheetQuota => '套餐额度';
+
+  @override
+  String get chatContextSheetHighWarn => '上下文接近上限，建议尽快压缩，避免细节丢失。';
 }

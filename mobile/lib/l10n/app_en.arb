@@ -5226,5 +5226,170 @@
         "type": "String"
       }
     }
+  },
+  "terminalAutoHideIn": "Keyboard hides in {seconds}s",
+  "@terminalAutoHideIn": {
+    "description": "Terminal auto-hide countdown strip label shown after submitting.",
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "terminalAutoHideKeep": "Keep",
+  "@terminalAutoHideKeep": {
+    "description": "Button on the terminal auto-hide strip that cancels automatic keyboard dismissal."
+  },
+  "terminalToggleKeyBar": "Shortcut key bar",
+  "@terminalToggleKeyBar": {
+    "description": "Tooltip for the leading command button on the draft bar that toggles the terminal key bar."
+  },
+  "terminalSwitchToDraft": "Switch to draft",
+  "@terminalSwitchToDraft": {
+    "description": "Tooltip for the leading edit button on the key bar that switches back to the draft input bar."
+  },
+  "terminalInlineEsc": "Interrupt (Esc)",
+  "@terminalInlineEsc": {
+    "description": "Accessibility label for the inline Esc micro-button aligned to the terminal cursor row."
+  },
+  "terminalInlineEnter": "Send Enter",
+  "@terminalInlineEnter": {
+    "description": "Accessibility label for the inline Enter micro-button aligned to the terminal cursor row."
+  },
+  "terminalGhostTooltip": "One-hand menu: tap for actions, hold and drag for shortcuts",
+  "@terminalGhostTooltip": {
+    "description": "Accessibility label for the floating right-edge ghost handle in the terminal."
+  },
+  "terminalGhostSessions": "Switch session",
+  "@terminalGhostSessions": {
+    "description": "Ghost quick rail item to switch between active sessions."
+  },
+  "terminalGhostSessionsEmpty": "No other active sessions",
+  "@terminalGhostSessionsEmpty": {
+    "description": "Empty state text inside the active session switcher sheet."
+  },
+  "terminalGhostDesk": "Desktop",
+  "@terminalGhostDesk": {
+    "description": "Ghost quick rail item to open the remote desktop view."
+  },
+  "terminalGhostAttach": "Attach file",
+  "@terminalGhostAttach": {
+    "description": "Ghost quick rail item to upload a photo or file into the terminal."
+  },
+  "terminalGhostMedia": "Media",
+  "@terminalGhostMedia": {
+    "description": "Ghost quick rail item to view generated images and media for this session."
+  },
+  "terminalGhostGit": "Git changes",
+  "@terminalGhostGit": {
+    "description": "Ghost quick rail item to inspect Git status and diffs for the current worktree."
+  },
+  "terminalRadialCancel": "Release to cancel",
+  "@terminalRadialCancel": {
+    "description": "Center cancel zone hint when dragging inside the contextual radial shortcut ring."
+  },
+  "terminalRadialTasks": "Tasks",
+  "@terminalRadialTasks": {
+    "description": "Radial shortcut hint: background tasks."
+  },
+  "terminalRadialExpand": "Expand",
+  "@terminalRadialExpand": {
+    "description": "Radial shortcut hint: expand details."
+  },
+  "terminalRadialSendNow": "Send now",
+  "@terminalRadialSendNow": {
+    "description": "Radial shortcut hint: send queued message immediately."
+  },
+  "terminalRadialMode": "Mode",
+  "@terminalRadialMode": {
+    "description": "Radial shortcut hint: cycle agent mode."
+  },
+  "terminalRadialInterrupt": "Interrupt",
+  "@terminalRadialInterrupt": {
+    "description": "Radial shortcut hint: send Ctrl+C."
+  },
+  "terminalRadialSearch": "History",
+  "@terminalRadialSearch": {
+    "description": "Radial shortcut hint: reverse history search."
+  },
+  "terminalRadialRewind": "Rewind",
+  "@terminalRadialRewind": {
+    "description": "Radial shortcut hint: rewind conversation with double Esc."
+  },
+  "terminalRadialTranscript": "Transcript",
+  "@terminalRadialTranscript": {
+    "description": "Radial shortcut hint: toggle Codex transcript."
+  },
+  "terminalRadialPlan": "Plan",
+  "@terminalRadialPlan": {
+    "description": "Radial shortcut hint: switch plan mode."
+  },
+  "terminalRadialPrevOption": "Prev",
+  "@terminalRadialPrevOption": {
+    "description": "Radial shortcut hint: previous option."
+  },
+  "terminalRadialNextOption": "Next",
+  "@terminalRadialNextOption": {
+    "description": "Radial shortcut hint: next option."
+  },
+  "terminalRadialAnswer": "Answer",
+  "@terminalRadialAnswer": {
+    "description": "Radial shortcut hint: answer prompt."
+  },
+  "terminalRadialSubagent": "Subagents",
+  "@terminalRadialSubagent": {
+    "description": "Radial shortcut hint: switch subagent."
+  },
+  "terminalRadialPrompt": "Prompt",
+  "@terminalRadialPrompt": {
+    "description": "Radial shortcut hint: open prompt."
+  },
+  "terminalRadialClear": "Clear",
+  "@terminalRadialClear": {
+    "description": "Radial shortcut hint: clear terminal screen."
+  },
+  "terminalRadialCommands": "Commands",
+  "@terminalRadialCommands": {
+    "description": "Radial shortcut hint: command palette."
+  },
+  "terminalRadialTimeline": "Timeline",
+  "@terminalRadialTimeline": {
+    "description": "Radial shortcut hint: session timeline."
+  },
+  "terminalRadialModel": "Model",
+  "@terminalRadialModel": {
+    "description": "Radial shortcut hint: switch model."
+  },
+  "terminalRadialSessions": "Sessions",
+  "@terminalRadialSessions": {
+    "description": "Radial shortcut hint: session list."
+  },
+  "terminalRadialComplete": "Complete",
+  "@terminalRadialComplete": {
+    "description": "Radial shortcut hint: shell Tab completion."
+  },
+  "terminalRadialLineStart": "Start",
+  "@terminalRadialLineStart": {
+    "description": "Radial shortcut hint: jump to line start."
+  },
+  "terminalRadialLineEnd": "End",
+  "@terminalRadialLineEnd": {
+    "description": "Radial shortcut hint: jump to line end."
+  },
+  "terminalRadialEof": "EOF",
+  "@terminalRadialEof": {
+    "description": "Radial shortcut hint: send Ctrl+D EOF."
+  },
+  "chatContextSheetCurrent": "Session context",
+  "@chatContextSheetCurrent": {
+    "description": "Section title for current session context bar inside the context meter sheet."
+  },
+  "chatContextSheetQuota": "Plan quota",
+  "@chatContextSheetQuota": {
+    "description": "Section title for 5h/7d agent plan quota inside the context meter sheet."
+  },
+  "chatContextSheetHighWarn": "Context is nearly full. Compact soon to avoid losing details.",
+  "@chatContextSheetHighWarn": {
+    "description": "Warning note shown in the context meter sheet when usage reaches 90% or above."
   }
 }

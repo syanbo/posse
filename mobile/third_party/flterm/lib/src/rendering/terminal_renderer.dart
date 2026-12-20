@@ -102,6 +102,10 @@ class TerminalRenderer extends LeafRenderObjectWidget {
   /// 变了在帧末报一次。手机弹键盘时按它决定终端往上挪多少。
   final ValueChanged<int>? onContentRows;
 
+  /// Posse: 光标所在视口行（从 0 算；隐藏光标 TUI 时回退到最后一行有内容的行），
+  /// 用于防误弹键盘热区与行尾自适应微按钮定位。
+  final ValueChanged<int>? onCursorRow;
+
   const TerminalRenderer({
     super.key,
     required this.terminal,
@@ -117,6 +121,7 @@ class TerminalRenderer extends LeafRenderObjectWidget {
     this.onViewportChanged,
     this.backgroundBleed = EdgeInsets.zero,
     this.onContentRows,
+    this.onCursorRow,
   });
 
   @override
@@ -135,6 +140,7 @@ class TerminalRenderer extends LeafRenderObjectWidget {
       renderObserver: renderObserver,
       backgroundBleed: backgroundBleed,
       onContentRows: onContentRows,
+      onCursorRow: onCursorRow,
     );
   }
 
@@ -174,7 +180,8 @@ class TerminalRenderer extends LeafRenderObjectWidget {
       ..preeditText = preeditText
       ..linkSnapshot = linkSnapshot
       ..backgroundBleed = backgroundBleed
-      ..onContentRows = onContentRows;
+      ..onContentRows = onContentRows
+      ..onCursorRow = onCursorRow;
   }
 }
 
@@ -244,6 +251,7 @@ class TerminalRenderBox extends RenderBox {
     this._onViewportChanged,
     EdgeInsets backgroundBleed = EdgeInsets.zero,
     this._onContentRows,
+    this._onCursorRow,
   }) : _bleed = backgroundBleed,
        _paintState = TerminalPaintState(theme, metrics)
          ..blinkVisible = blinkVisible
@@ -286,21 +294,46 @@ class TerminalRenderBox extends RenderBox {
     markNeedsPaint();
   }
 
-  /// Posse: 画完这一帧后看内容底边变了没有，变了在帧末报（画的途中不能让外面 setState）。
+  ValueChanged<int>? _onCursorRow;
+  var _cursorRow = -1;
+
+  set onCursorRow(ValueChanged<int>? value) {
+    if (_onCursorRow == value) return;
+    _onCursorRow = value;
+    _cursorRow = -1;
+    markNeedsPaint();
+  }
+
+  /// Posse: 画完这一帧后看内容底边和光标行变了没有，变了在帧末报（画的途中不能让外面 setState）。
   void _reportContentRows() {
-    final callback = _onContentRows;
-    if (callback == null) return;
+    final rowsCb = _onContentRows;
+    final cursorCb = _onCursorRow;
+    if (rowsCb == null && cursorCb == null) return;
     final cursor = _paintState.cursor;
     var last = _pipeline.edges.lastInkRow;
     if (cursor.visible && cursor.position.row > last) {
       last = cursor.position.row;
     }
-    final rows = last + 1;
-    if (rows == _contentRows) return;
-    _contentRows = rows;
-    SchedulerBinding.instance.addPostFrameCallback((_) {
-      if (attached && _contentRows == rows) callback(rows);
-    });
+    if (rowsCb != null) {
+      final rows = last + 1;
+      if (rows != _contentRows) {
+        _contentRows = rows;
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (attached && _contentRows == rows) rowsCb(rows);
+        });
+      }
+    }
+    if (cursorCb != null) {
+      final anchorRow = cursor.visible && cursor.position.row >= 0
+          ? cursor.position.row
+          : (last >= 0 ? last : 0);
+      if (anchorRow != _cursorRow) {
+        _cursorRow = anchorRow;
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (attached && _cursorRow == anchorRow) cursorCb(anchorRow);
+        });
+      }
+    }
   }
 
   set backgroundBleed(EdgeInsets value) {

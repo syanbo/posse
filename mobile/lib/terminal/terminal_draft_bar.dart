@@ -71,6 +71,8 @@ class TerminalDraftBar extends StatefulWidget {
     required this.onSend,
     required this.onPasteOnly,
     this.onCollapse,
+    this.onToggleKeyBar,
+    this.keyBarOpen = false,
     this.animate = true,
     required this.onHeightChanged,
   });
@@ -83,6 +85,8 @@ class TerminalDraftBar extends StatefulWidget {
   final VoidCallback onSend;
   final VoidCallback onPasteOnly;
   final VoidCallback? onCollapse;
+  final VoidCallback? onToggleKeyBar;
+  final bool keyBarOpen;
   final bool animate;
   final ValueChanged<double> onHeightChanged;
 
@@ -194,6 +198,14 @@ class _TerminalDraftBarState extends State<TerminalDraftBar> {
                         icon: Reicons.chevronDown,
                         tooltip: l.terminalDraftHide,
                         onPressed: busyVoice ? null : onCollapse,
+                      )
+                    else if (widget.onToggleKeyBar case final onToggleKeyBar?)
+                      ComposerIconButton(
+                        key: const Key('terminal-toggle-keybar'),
+                        icon: Reicons.command,
+                        tooltip: l.terminalToggleKeyBar,
+                        color: widget.keyBarOpen ? c.accent : null,
+                        onPressed: busyVoice ? null : onToggleKeyBar,
                       )
                     else
                       const SizedBox(width: 4),
