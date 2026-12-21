@@ -934,26 +934,21 @@ func (a *app) syncDiffState(v *filesView, d *fileDoc, dark bool) {
 func (a *app) diffView(v *filesView, d *fileDoc) {
 	df := d.diff
 	a.syncDiffState(v, d, curTheme().Dark)
-	editor.DiffView(&df.state).Key(d.path).Style(style.Grow(1))
+	el := editor.DiffView(&df.state).Key(d.path).Style(style.Grow(1))
 	if s := df.state.Split; !df.state.SplitDragging && s != 0 && s != a.state.DiffSplit {
 		a.state.DiffSplit = s
 		a.saveState()
 	}
 	d.shown++
-	if !df.jumped {
-		// 第一帧还没有尺寸，跳到改动要等排过版
-		if d.shown < 2 {
-			cancel := afterUI(16*time.Millisecond, func() {
-				if !df.jumped {
-					diffJump(df)
-					a.markDirty()
-				}
-			})
-			ui.OnCleanup(cancel)
-		} else {
+	elSize := el.Size()
+	if !df.jumped && elSize.Peek().Height > 0 {
+		diffJump(df)
+	}
+	ui.Watch(elSize.Get, func(sz, _ ui.Size) {
+		if sz.Height > 0 && !df.jumped {
 			diffJump(df)
 		}
-	}
+	})
 }
 
 // 组标题左边留 groupHeadPad，依次是展开箭头（miniBox）、勾选框（14）和组名，间隔 6；

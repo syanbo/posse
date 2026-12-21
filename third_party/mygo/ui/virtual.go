@@ -156,6 +156,10 @@ type virtual[T any, K comparable] struct {
 	// keepOffset keeps the anchor row's index, rather than its item, as
 	// the items change (ListElement.KeepOffset).
 	keepOffset bool
+	// appScrolled records that the app explicitly scrolled this list
+	// (ScrollTo/ScrollToEnd/Reveal/ScrollBy) so TrackScroll's automatic
+	// wantRestore does not clobber it back to the pre-rebuild row. (Posse)
+	appScrolled bool
 	// want is a row to show, at align (0 for as little scrolling as
 	// shows it), -1 for none.
 	want      int
@@ -392,6 +396,10 @@ func (v *virtual[T, K]) moveTo(y float64) {
 // the view starts, which a ScrollState keeps.
 func (v *virtual[T, K]) rowPlace() (int, float64) { return v.anchor, v.off }
 
+func (v *virtual[T, K]) rowTakenOver() bool { return v.appScrolled || v.want >= 0 || v.land != nil }
+
+func (v *virtual[T, K]) resetRowTakenOver() { v.appScrolled = false }
+
 // setRowPlace shows row i at the top of the view, off DIPs into it.
 func (v *virtual[T, K]) setRowPlace(i int, off float64) {
 	v.anchor, v.off, v.keyed = max(i, 0), max(off, 0), false
@@ -623,6 +631,7 @@ func (v *virtual[T, K]) show(i int, align style.Alignment) {
 // the app or the keys scroll at once, as setting scrollTop stops a smooth
 // scroll.
 func (v *virtual[T, K]) takeOver() {
+	v.appScrolled = true
 	v.e.stopWheel(v.id)
 	v.e.stopScroll(v.id)
 	v.land = nil

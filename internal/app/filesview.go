@@ -1145,8 +1145,9 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 		d.ed.LinkAt = func(off int) (int, int) { return linkRange(d, off) }
 		d.ed.Refresh()
 		// 包一层：改动卡片按行的位置浮在编辑器上面
+		var el ui.Element
 		ui.Box().Style(style.Grow(1)).OnFocusLeave(func() { a.autoSaveDocOnBlur(d) }).Children(func() {
-			el := editor.View(&d.ed).Key("ed:"+d.path).Ref(&d.edRef).Style(style.Width(style.Fill), style.Height(style.Fill))
+			el = editor.View(&d.ed).Key("ed:"+d.path).Ref(&d.edRef).Style(style.Width(style.Fill), style.Height(style.Fill))
 			// 分栏时只有焦点格首次出现时自动拿焦点：别的格的编辑器一出现就拿走焦点，焦点格会跟着换过去；
 			// 有模态对话框盖在上面或焦点在文件栏/查找栏时绝不抢回焦点（1.0 保留式下每次 markDirty 都会重建此处）。
 			if d.shown == 0 && a.docFocusPane && !ui.Untrack(c.ModalOpen) && !ui.Untrack(a.filesPanelRef.FocusWithin) && !v.search.focus && !d.find.open {
@@ -1166,15 +1167,17 @@ func (a *app) docArea(w *workspace, v *filesView, d *fileDoc, scope ui.Element) 
 			}
 		})
 		d.shown++
-		if d.gotoLine > 0 {
-			// 编辑器第一帧还没有尺寸，跳行要等它排过版
-			if d.shown < 2 {
-				c.Post(a.markDirty)
-			} else {
+		elSize := el.Size()
+		if d.gotoLine > 0 && elSize.Peek().Height > 0 {
+			gotoLine(d)
+			d.ed.Refresh()
+		}
+		ui.Watch(elSize.Get, func(sz, _ ui.Size) {
+			if sz.Height > 0 && d.gotoLine > 0 {
 				gotoLine(d)
 				d.ed.Refresh()
 			}
-		}
+		})
 	case docImage:
 		a.imageDocView(d)
 	case docVideo:

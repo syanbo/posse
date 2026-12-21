@@ -419,8 +419,10 @@ type engine struct {
 	rtl  bool
 	dirs int
 	// instant says the changes until the next frame is laid out go to
-	// their targets at once (Context.DisableAnimations).
-	instant bool
+	// their targets at once (Context.DisableAnimations); frameResized keeps
+	// window-resize transition suppression across settleSizes re-layouts. (Posse)
+	instant      bool
+	frameResized bool
 	// themeFades are the elements whose colors the theme's change began
 	// cross-fading since the last frame, which DisableAnimations settles.
 	themeFades []nodeID
@@ -1110,7 +1112,14 @@ func (e *engine) frame(now time.Time) {
 		e.moved++
 	}
 	e.restack = false
+	frameResized := e.width != e.laidW || e.height != e.laidH
 	e.layout()
+	if e.closing {
+		return
+	}
+	// Posse: converge Element.Size watches before ScrollState restore and paint
+	// so newly mounted or resized views never flash a 0×0 or stale-width frame.
+	e.settleSizes(frameResized)
 	if e.closing {
 		return
 	}
@@ -1168,6 +1177,10 @@ func (e *engine) frame(now time.Time) {
 			e.rehover()
 		}
 		e.layout()
+	}
+	e.settleSizes(frameResized)
+	if e.closing {
+		return
 	}
 	e.paint()
 	if e.closing {

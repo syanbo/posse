@@ -183,6 +183,9 @@ type textEdit struct {
 	// last draw for TextLines.Visible and TextLines.Ready. (Posse)
 	visFirst, visLast int
 	laidOnce          bool
+	// drawUnder paints custom backgrounds under text/selection/caret after this
+	// frame's layout and visible-line resolution. (Posse)
+	drawUnder func(p *Painter, r Rect)
 }
 
 // editPara is a paragraph of a textEdit's text: its layout, with ok while

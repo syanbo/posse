@@ -916,11 +916,10 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 			}
 			bump()
 		})
-		// 文档状态或文本行布局变化时触发背景与前景覆盖层重绘，Draw 内部用 Peek 避免在绘制期订阅信号。
+		// 文档状态或文本行布局变化时触发实时编辑器底层背景与前景覆盖层重绘，Draw 内部用 Peek 避免在绘制期订阅信号。
 		ui.Effect(func() {
 			state.Get()
 			lv.lines = linesReader.Get()
-			wrap.Repaint()
 			ta.Element.Repaint()
 		})
 
@@ -1063,8 +1062,9 @@ func (a *app) markdownLiveViewWith(w *workspace, d *fileDoc, scope ui.Element, t
 			return false
 		})
 
-		// 背景装饰层画在父容器 wrap 上（在子元素 TextArea 文字之前），避免覆盖 TextArea 自身的 Draw 回调。
-		wrap.Draw(func(painter *ui.Painter, rect ui.Rect) {
+		// 背景装饰层通过 DrawUnder 在 TextArea 完成当帧排版并解析可见行后、文字与选区绘制前同帧绘出，
+		// 避免父容器 Draw 先于子 TextArea 排版导致首帧缺背景及缩窗/展开块时背景滞后一帧闪动。
+		ta.DrawUnder(func(painter *ui.Painter, rect ui.Rect) {
 			lv.lines = linesReader.Peek().Live()
 			fr := state.Peek()
 			if fr.doc == nil {

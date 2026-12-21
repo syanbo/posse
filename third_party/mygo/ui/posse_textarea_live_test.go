@@ -424,6 +424,96 @@ func TestTextLinesLiveReadyOnFirstDrawOver(t *testing.T) {
 	}
 }
 
+// TestTextAreaDrawUnderReadyOnFirstFrame verifies TextAreaElement.DrawUnder runs
+// on the very first frame after layout/visible-line resolution and before DrawOver. (Posse)
+func TestTextAreaDrawUnderReadyOnFirstFrame(t *testing.T) {
+	buf := NewTextBuffer("# heading\n\n```go\nprintln(1)\n```\n")
+	var order []string
+	var underReady bool
+	var underLo, underHi int
+	var underCW float32
+	tt := NewTester(func() {
+		el := TextAreaBufferBase(buf)
+		el.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12, 20))
+		lines := el.TrackLines()
+		el.DrawUnder(func(_ *Painter, _ Rect) {
+			if len(order) == 0 {
+				live := lines.Peek().Live()
+				underReady = live.Ready()
+				underLo, underHi = live.Visible()
+				_, _, underCW = live.ContentOrigin()
+			}
+			order = append(order, "under")
+		})
+		el.Element.DrawOver(func(_ *Painter, _ Rect) {
+			order = append(order, "over")
+		})
+	}, 260, 140)
+	tt.Frame()
+	if !underReady || underHi < underLo || underCW <= 0 {
+		t.Fatalf("first DrawUnder Live() = (ready=%v, vis=%d..%d, cw=%v), want ready=true, non-empty visible range and cw>0", underReady, underLo, underHi, underCW)
+	}
+	if len(order) < 2 || order[0] != "under" || order[1] != "over" {
+		t.Fatalf("paint order = %v, want [under over ...]", order)
+	}
+}
+
+// TestElementSizeSettlesBeforeFirstPaint verifies Element.Size delivers the
+// laid-out size and re-runs layout before the very first frame is painted so
+// size-dependent styles never flash a 0×0 frame. (Posse)
+func TestElementSizeSettlesBeforeFirstPaint(t *testing.T) {
+	var firstPaintedPad float32 = -1
+	var firstPaintedW float32 = -1
+	_ = NewTester(func() {
+		wrap := Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+		ws := wrap.Size()
+		wrap.Children(func() {
+			child := Box().Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.PaddingX(func() float32 {
+					w := ws.Get().Width
+					if w > 100 {
+						return (w - 100) / 2
+					}
+					return 0
+				}),
+			)
+			child.Draw(func(_ *Painter, r Rect) {
+				if firstPaintedW < 0 {
+					firstPaintedW = r.W
+					firstPaintedPad = ws.Peek().Width
+				}
+			})
+		})
+	}, 300, 120)
+	// First paint happened inside NewTester's initial Frame().
+	if firstPaintedW != 300 || firstPaintedPad != 300 {
+		t.Fatalf("first painted size = (w=%v, ws=%v), want (300, 300) on frame 1", firstPaintedW, firstPaintedPad)
+	}
+	// Resize must also settle in the same frame before paint.
+	var lastPaintedPad float32
+	tt2 := NewTester(func() {
+		wrap := Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+		ws := wrap.Size()
+		wrap.Children(func() {
+			child := Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.PaddingX(func() float32 {
+				return ws.Get().Width / 4
+			}))
+			child.Draw(func(_ *Painter, _ Rect) {
+				lastPaintedPad = ws.Peek().Width / 4
+			})
+		})
+	}, 200, 100)
+	if lastPaintedPad != 50 {
+		t.Fatalf("initial pad = %v, want 50", lastPaintedPad)
+	}
+	tt2.Resize(400, 100)
+	if lastPaintedPad != 100 {
+		t.Fatalf("resized first-frame pad = %v, want 100", lastPaintedPad)
+	}
+}
+
 // TestDynamicCarryBeforeFocusNotification verifies rebuilding a focused
 // TextArea via Dynamic carries its caret/selection before firing OnFocus. (Posse)
 func TestDynamicCarryBeforeFocusNotification(t *testing.T) {

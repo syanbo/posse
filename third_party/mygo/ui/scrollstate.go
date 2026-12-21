@@ -46,6 +46,8 @@ type rowPlace struct {
 type rowPlacer interface {
 	rowPlace() (i int, off float64)
 	setRowPlace(i int, off float64)
+	rowTakenOver() bool
+	resetRowTakenOver()
 }
 
 // scrollPlace is where a container scrolls, as ScrollState reads it.
@@ -124,6 +126,11 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 			s.want, s.wantAt, s.wantA = true, [2]float32{p.x, p.y}, nil
 			s.wantRow = s.row.ok
 			s.wantRestore = true
+			if rp, ok := e.x(id).virt.(rowPlacer); ok {
+				// Posse: clear stale appScrolled from an earlier bind cycle while
+				// preserving any pending ScrollTo/glide (want >= 0 || land != nil).
+				rp.resetRowTakenOver()
+			}
 		}
 	}
 	t, _ := e.tracks.(*scrollTracks)
@@ -212,8 +219,13 @@ func (e *engine) scrollLimits(id nodeID) (x, y, maxX, maxY float32, rtl bool) {
 // apply scrolls the container as ScrollTo asked.
 func (s *ScrollState) apply(e *engine, id nodeID) {
 	if rp, ok := e.x(id).virt.(rowPlacer); ok && s.wantRow && virtualList(e.x(id)) != nil {
-		// A list shown again: the row it showed at the top, where it was.
+		// A list shown again: the row it showed at the top, where it was,
+		// unless this list already took over scrolling via ScrollTo/ScrollToEnd/Reveal. (Posse)
+		restore := s.wantRestore
 		s.want, s.wantA, s.wantRow, s.wantRestore = false, nil, false, false
+		if restore && rp.rowTakenOver() {
+			return
+		}
 		rp.setRowPlace(s.row.i, s.row.off)
 		e.layout()
 		return

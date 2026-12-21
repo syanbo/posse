@@ -12,9 +12,10 @@ type sizeWatches struct {
 }
 
 type sizeWatch struct {
-	id   nodeID
-	gen  uint32
-	size *Signal[Size]
+	id      nodeID
+	gen     uint32
+	size    *Signal[Size]
+	settled bool // Posse: true once the watch has received its first non-zero size
 }
 
 // Size returns the size of the element's box, in DIPs, as the window's
@@ -57,15 +58,23 @@ func (el Element) Size() Reader[Size] {
 }
 
 // checkSizes tells the elements their sizes, after a frame that moved
-// boxes.
-func (e *engine) checkSizes(v *sizeWatches) {
+// boxes, and reports whether any watched size changed and whether any
+// newly-mounted watch received its first real size.
+func (e *engine) checkSizes(v *sizeWatches) (changed, snap bool) {
 	if !v.first && v.moved == e.moved {
-		return
+		return false, false
 	}
 	v.first, v.moved = false, e.moved
 	// What a handler makes as it hears appends to the list, after those
 	// looked through, which keeps them.
 	n, live := len(v.list), 0
+	type sizeUpdate struct {
+		w     *sizeWatch
+		s     Size
+		first bool
+	}
+	var updates []sizeUpdate
+	hasFirst, hasResize := false, false
 	for i := range n {
 		w := v.list[i]
 		nd := e.n(w.id)
@@ -77,9 +86,76 @@ func (e *engine) checkSizes(v *sizeWatches) {
 		}
 		v.list[live] = w
 		live++
-		if s := (Size{nd.w, nd.h}); s != w.size.Peek() {
-			e.handle(func() { w.size.Set(s) })
+		prev := w.size.Peek()
+		if s := (Size{nd.w, nd.h}); s != prev {
+			first := !w.settled
+			if s != (Size{}) {
+				w.settled = true
+			}
+			updates = append(updates, sizeUpdate{w: w, s: s, first: first})
+			if first {
+				hasFirst = true
+			} else {
+				hasResize = true
+			}
 		}
 	}
 	v.list = compact(v.list, n, live)
+	if len(updates) == 0 {
+		return false, false
+	}
+	if hasFirst {
+		// Posse: snapping newly-mounted elements from unlaid 0×0 to their first
+		// laid-out size before paint avoids spurious transitions from zero.
+		e.handle(func() {
+			saved := e.instant
+			e.instant = true
+			defer func() { e.instant = saved }()
+			for _, u := range updates {
+				if u.first {
+					u.w.size.Set(u.s)
+				}
+			}
+		})
+	}
+	if hasResize {
+		e.handle(func() {
+			for _, u := range updates {
+				if !u.first {
+					u.w.size.Set(u.s)
+				}
+			}
+		})
+	}
+	return true, hasFirst
+}
+
+// settleSizes delivers laid-out Element.Size updates before painting and
+// re-runs layout up to 2 passes so newly mounted and resized elements
+// depending on Element.Size converge on the very first frame without flashing. (Posse)
+func (e *engine) settleSizes(frameResized bool) {
+	v, _ := e.sizes.(*sizeWatches)
+	if v == nil {
+		return
+	}
+	for range 2 {
+		changed, snap := e.checkSizes(v)
+		if !changed || e.closing {
+			return
+		}
+		savedInstant := e.instant
+		savedFrameResized := e.frameResized
+		if snap {
+			e.instant = true
+		}
+		if frameResized {
+			e.frameResized = true
+		}
+		e.layout()
+		e.instant = savedInstant
+		e.frameResized = savedFrameResized
+		if e.closing {
+			return
+		}
+	}
 }

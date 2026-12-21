@@ -347,6 +347,30 @@ func (ed *textEdit) draw(p *Painter, r Rect) {
 		return past
 	}
 	p.Clip(inner, max(st.Radius-bw, 0), func() {
+		if ed.drawUnder != nil {
+			if len(ed.paras) == 0 {
+				ed.visFirst, ed.visLast = 0, -1
+			} else {
+				first := 0
+				if ed.multi {
+					first = min(ed.top, ed.paraAt(ed.scrollY-ed.padT))
+				}
+				visLast := first - 1
+				for k := first; k < len(ed.paras); k++ {
+					if ed.paraTop(k) > ed.scrollY+h+ed.padB {
+						break
+					}
+					ed.paraHeight(k)
+					visLast = k
+				}
+				if visLast < first {
+					ed.visFirst, ed.visLast = 0, -1
+				} else {
+					ed.visFirst, ed.visLast = first, visLast
+				}
+			}
+			ed.drawUnder(p, r)
+		}
 		ox, oy := x0-ed.scrollX, y0-ed.scrollY
 		if ed.n() == 0 && ed.composing == "" && ed.placeholder != "" {
 			pp, px, py := ed.params(ed.placeholder), ox, oy

@@ -173,3 +173,14 @@ func (t *TextAreaElement) TextBlocks[V ListValue[TextBlock]](v V) *TextAreaEleme
 	t.ed.bindBlocks(v)
 	return t
 }
+
+// DrawUnder paints fn inside the TextArea after this frame's paragraphs are
+// laid out and visible lines are resolved, and before text, selection, caret
+// and scrollbars are painted. (Posse)
+func (t *TextAreaElement) DrawUnder(fn func(p *Painter, r Rect)) *TextAreaElement {
+	if t.ed.alive() {
+		t.ed.drawUnder = fn
+		t.ed.e.mark(t.ed.id, dirtyPaint)
+	}
+	return t
+}

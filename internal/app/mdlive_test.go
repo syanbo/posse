@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1429,4 +1430,385 @@ func TestSkillReaderMarkdownPreviewNoRebuildOnMarkDirty(t *testing.T) {
 			t.Fatalf("unexpected untracked read in skill reader markdown preview: %s", loc)
 		}
 	}
+}
+
+// TestMDLiveFirstSwitchFromPreviewNoFlash 回归测试：
+// 首次预览 Markdown 文档时点击「实时编辑」，第 1 帧即应以正确容器宽度排版并同步绘出背景层
+// （代码块底色、H1/H2 底部细线、引用竖条、Callout 卡片），不得出现先贴边/缺背景再跳回居中的闪动。
+func TestMDLiveFirstSwitchFromPreviewNoFlash(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "FIRST_SWITCH.md")
+	sample := strings.Join([]string{
+		"---",
+		"title: 首次切换防闪动",
+		"owner: posse",
+		"---",
+		"",
+		"# 一级标题与下划线",
+		"",
+		"这是一段足够长以在窄窗口下产生折行的 Markdown 正文，包含 **加粗**、`inline` 与说明文字，用于验证首帧版心和折行宽度与稳态完全一致。",
+		"",
+		"> 普通引用内容，需要首帧直接绘制左侧竖条。",
+		"",
+		"> [!NOTE]",
+		"> 提示卡片内容，需要首帧直接绘制圆角淡底与左侧色条。",
+		"",
+		"| 列一 | 列二 | 说明 |",
+		"| --- | --- | --- |",
+		"| alpha | beta | 表格单元格在首帧就应按真实容器宽度对齐排版，避免第二帧重排闪跳 |",
+		"",
+		"```go",
+		"func main() {",
+		"\tprintln(\"hello\")",
+		"}",
+		"```",
+		"",
+		"## 二级标题与更多内容",
+		"",
+		strings.Repeat("- 列表条目用于撑开滚动高度并验证滚动后首次切换实时编辑首帧无闪动。\n", 25),
+	}, "\n")
+	if err := os.WriteFile(mdPath, []byte(sample), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	diffContent := func(aImg, bImg *image.RGBA, crop image.Rectangle) (diffPx, totalPx int) {
+		for y := crop.Min.Y; y < crop.Max.Y; y++ {
+			for x := crop.Min.X; x < crop.Max.X; x++ {
+				totalPx++
+				c1 := aImg.RGBAAt(x, y)
+				c2 := bImg.RGBAAt(x, y)
+				dr := int(c1.R) - int(c2.R)
+				dg := int(c1.G) - int(c2.G)
+				db := int(c1.B) - int(c2.B)
+				if dr < 0 {
+					dr = -dr
+				}
+				if dg < 0 {
+					dg = -dg
+				}
+				if db < 0 {
+					db = -db
+				}
+				if dr+dg+db > 15 {
+					diffPx++
+				}
+			}
+		}
+		return diffPx, totalPx
+	}
+
+	cases := []struct {
+		name         string
+		winW         int
+		scrollY      float32
+		previewBoard bool
+	}{
+		{name: "wide-top-click", winW: 1280, scrollY: 0},
+		{name: "narrow-top-click", winW: 640, scrollY: 0},
+		{name: "wide-scrolled-click", winW: 1280, scrollY: 180},
+		{name: "preview-board-wide-click", winW: 1280, scrollY: 0, previewBoard: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := previewApp(t)
+			a.state.SidebarHidden = true
+			w := &a.workspaces[0]
+			w.Path = root
+			if tc.previewBoard {
+				a.openPreviewFile(mdPath, 0, [2]int{})
+			} else {
+				a.selected = w.ID
+				a.openFile(w, mdPath, 0, [2]int{})
+			}
+
+			tt := newTester(func() { a.build() }, tc.winW, 860)
+			tt.SetScale(1)
+			tt.SetDark(true)
+			curDoc := func() *fileDoc {
+				if tc.previewBoard {
+					if a.preview == nil {
+						return nil
+					}
+					return a.preview.cur
+				}
+				return a.filesFor(w).cur
+			}
+			until(t, tt, "md preview loaded", func() bool {
+				d := curDoc()
+				return d != nil && d.kind == docText && d.mdReadOnly && d.mdPreviewRef != (ui.Element{})
+			})
+			settle(tt)
+
+			d := curDoc()
+			if tc.scrollY > 0 {
+				d.mdScroll.ScrollTo(0, tc.scrollY)
+				settle(tt)
+				if d.mdScroll.PeekY() <= 0 {
+					t.Fatalf("expected preview scrollY > 0, got %v", d.mdScroll.PeekY())
+				}
+			}
+
+			if d.mdLive.boxW != 0 {
+				t.Fatalf("expected fresh mdLive.boxW == 0 before first switch, got %v", d.mdLive.boxW)
+			}
+
+			// 点击顶栏「实时编辑」按钮（复现首次预览 -> 实时编辑的真实交互）
+			// 注意 tt.Release 内部已执行切换后的第 1 帧，直接取图即为真正的第 1 帧。
+			liveBtn, ok := tt.Find(L().FilesLiveEdit())
+			if !ok {
+				t.Fatalf("live edit button %q not found", L().FilesLiveEdit())
+			}
+			tt.Press(ui.Point{X: liveBtn.X + liveBtn.W/2, Y: liveBtn.Y + liveBtn.H/2}, 0)
+			tt.Release(ui.Point{X: liveBtn.X + liveBtn.W/2, Y: liveBtn.Y + liveBtn.H/2})
+
+			// 捕获切换后的真正第 1 帧、第 2 帧、第 3 帧与稳态帧
+			frame1 := cloneRGBA(tt.Image())
+			tt.Frame()
+			frame2 := cloneRGBA(tt.Image())
+			tt.Frame()
+			frame3 := cloneRGBA(tt.Image())
+			settle(tt)
+			steady := cloneRGBA(tt.Image())
+
+			// 完整文档内容区域（含右侧滚动条区域），验证首帧像素与稳态完全一致。
+			rect := d.mdLive.ref.LayoutBounds()
+			crop := image.Rect(int(rect.X), int(rect.Y), int(rect.X+rect.W), int(rect.Y+rect.H))
+			crop = crop.Intersect(steady.Bounds())
+			if crop.Empty() {
+				t.Fatalf("empty live editor bounds: %+v", rect)
+			}
+
+			d1, total := diffContent(frame1, steady, crop)
+			d2, _ := diffContent(frame2, steady, crop)
+			d3, _ := diffContent(frame3, steady, crop)
+			t.Logf("bounds=%+v frame1_diff=%d/%d (%.3f%%) frame2_diff=%d/%d (%.3f%%) frame3_diff=%d/%d (%.3f%%)",
+				rect, d1, total, float64(d1)*100/float64(total), d2, total, float64(d2)*100/float64(total), d3, total, float64(d3)*100/float64(total))
+			if d1 != 0 {
+				t.Errorf("frame 1 flashed compared to steady frame: %d/%d pixels differ (%.3f%%)", d1, total, float64(d1)*100/float64(total))
+			}
+			if d2 != 0 {
+				t.Errorf("frame 2 still unstable compared to steady frame: %d/%d pixels differ (%.3f%%)", d2, total, float64(d2)*100/float64(total))
+			}
+			if d3 != 0 {
+				t.Errorf("frame 3 still unstable compared to steady frame: %d/%d pixels differ (%.3f%%)", d3, total, float64(d3)*100/float64(total))
+			}
+			for _, loc := range tt.Untracked() {
+				if strings.Contains(loc, "mdlive") || strings.Contains(loc, "filesview.go") {
+					t.Errorf("unexpected untracked read during first switch to live edit: %s", loc)
+				}
+			}
+		})
+	}
+}
+
+func cloneRGBA(src image.Image) *image.RGBA {
+	b := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			dst.Set(x-b.Min.X, y-b.Min.Y, src.At(x, y))
+		}
+	}
+	return dst
+}
+
+// TestMarkdownPreviewFirstOpenTableNoFlash 回归测试：
+// 首次打开包含宽/中等表格的只读 Markdown 文件时（d.mdColW == 0），
+// 表格列宽在首帧绘制前即完成收敛，第 1 帧表格与下方正文坐标和稳态完全一致，无折行跳动。
+func TestMarkdownPreviewFirstOpenTableNoFlash(t *testing.T) {
+	root := t.TempDir()
+	mdPath := filepath.Join(root, "FIRST_TABLE.md")
+	sample := strings.Join([]string{
+		"# 首次打开表格防闪跳",
+		"",
+		"| 模块 | 负责人 | 详细说明（长度超过 360px 门槛但整体能在版心内按比例折行排开） |",
+		"| --- | --- | --- |",
+		"| markdown | posse | 首次打开时如果首帧 scrollSize 为 0 会先走 360px 猜宽，第二帧再重算比例把下方标题整块上下顶跳 |",
+		"| editor | posse | 通过引擎层 settleSizes 在首帧绘制前收敛 Element.Size，首帧即呈现稳态列宽与行高 |",
+		"",
+		"## 表格下方锚点标题",
+		"",
+		"确认表格下方的标题与正文在首次打开第 1 帧就落在最终位置。",
+	}, "\n")
+	if err := os.WriteFile(mdPath, []byte(sample), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, mdPath, 0, [2]int{})
+	tt := newTester(func() { a.build() }, 1040, 760)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	v := a.filesFor(w)
+	// 等待文件加载完成后的第一个渲染帧（不做额外 settle，直接抓首帧图）
+	until(t, tt, "first md table preview frame", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.mdReadOnly && v.cur.mdPreviewRef != (ui.Element{})
+	})
+	firstRect, ok := tt.Find("表格下方锚点标题")
+	if !ok {
+		t.Fatal("anchor heading missing on first preview frame")
+	}
+	frame1 := cloneRGBA(tt.Image())
+	settle(tt)
+	steadyRect, ok := tt.Find("表格下方锚点标题")
+	if !ok {
+		t.Fatal("anchor heading missing on steady frame")
+	}
+	steady := cloneRGBA(tt.Image())
+	if firstRect != steadyRect {
+		t.Fatalf("heading jumped after first open frame: first=%+v steady=%+v", firstRect, steadyRect)
+	}
+	bounds := v.cur.mdPreviewRef.LayoutBounds()
+	crop := image.Rect(int(bounds.X), int(bounds.Y), int(bounds.X+bounds.W), int(bounds.Y+bounds.H)).Intersect(steady.Bounds())
+	diffPx := 0
+	for y := crop.Min.Y; y < crop.Max.Y; y++ {
+		for x := crop.Min.X; x < crop.Max.X; x++ {
+			c1, c2 := frame1.RGBAAt(x, y), steady.RGBAAt(x, y)
+			if absDiffU8(c1.R, c2.R)+absDiffU8(c1.G, c2.G)+absDiffU8(c1.B, c2.B) > 15 {
+				diffPx++
+			}
+		}
+	}
+	if diffPx != 0 {
+		t.Fatalf("first preview open frame differed from steady frame: %d pixels differ", diffPx)
+	}
+}
+
+// TestCodeEditorGotoLineFirstFrameNoFlash 回归测试：
+// 打开代码文件并指定跳行（如搜索结果/定义跳转/CLI 传行号）时，
+// 第 1 帧渲染前即完成跳行定位，不会先闪一帧第 1 行再跳到目标行。
+func TestCodeEditorGotoLineFirstFrameNoFlash(t *testing.T) {
+	root := t.TempDir()
+	codePath := filepath.Join(root, "main.go")
+	var b strings.Builder
+	b.WriteString("package main\n\n")
+	for i := 1; i <= 220; i++ {
+		b.WriteString("func line_")
+		b.WriteString(strings.Repeat("x", 12))
+		b.WriteString("() {}\n")
+	}
+	if err := os.WriteFile(codePath, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = root
+	a.selected = w.ID
+	a.openFile(w, codePath, 160, [2]int{5, 17})
+	tt := newTester(func() { a.build() }, 1040, 640)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	v := a.filesFor(w)
+	until(t, tt, "first code editor frame", func() bool {
+		return v.cur != nil && v.cur.kind == docText && v.cur.edRef != (ui.Element{})
+	})
+	// 首帧即已消费 gotoLine 且滚动到目标行附近，而非停在文件顶部 scrollY == 0
+	if v.cur.gotoLine != 0 {
+		t.Fatalf("gotoLine not consumed on first frame: remaining=%d", v.cur.gotoLine)
+	}
+	firstScroll := v.cur.ed.ScrollY()
+	if firstScroll <= 0 {
+		t.Fatalf("code editor rendered top of file on first frame: scrollY=%v, want > 0", firstScroll)
+	}
+	settle(tt)
+	steadyScroll := v.cur.ed.ScrollY()
+	if firstScroll != steadyScroll {
+		t.Fatalf("code editor scroll jumped after first frame: first=%v steady=%v", firstScroll, steadyScroll)
+	}
+}
+
+// TestDiffViewFirstJumpNoFlash 回归测试：
+// 首次打开改动位于较后行号的 Diff 视图时，第 1 帧绘制前即跳至首个改动块，不先闪第 1 行。
+func TestDiffViewFirstJumpNoFlash(t *testing.T) {
+	a := previewApp(t)
+	a.state.SidebarHidden = true
+	w := &a.workspaces[0]
+	w.Path = t.TempDir()
+	a.selected = w.ID
+
+	var oldB, newB strings.Builder
+	for i := 1; i <= 200; i++ {
+		if i == 150 {
+			oldB.WriteString("old value on line 150\n")
+			newB.WriteString("new value on line 150\n")
+		} else {
+			oldB.WriteString("unchanged context line\n")
+			newB.WriteString("unchanged context line\n")
+		}
+	}
+	d := newFileDoc("diff:test.go")
+	d.kind = docDiff
+	d.diff = &diffDoc{
+		first:  true,
+		loaded: true,
+		state: editor.DiffState{
+			ExpandUnchanged: true,
+			Old:             editor.NewBuffer(oldB.String()),
+			New:             editor.NewBuffer(newB.String()),
+		},
+	}
+	v := a.filesFor(w)
+	v.docs = append(v.docs, d)
+	v.cur = d
+	a.selectKey(w, docKey(d), true)
+
+	tt := newTester(func() { a.build() }, 1100, 640)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	if !d.diff.jumped {
+		t.Fatal("diff did not jump to first hunk on first frame")
+	}
+	firstScroll := d.diff.state.ScrollY()
+	if firstScroll <= 0 {
+		t.Fatalf("diff rendered top of file on first frame: scrollY=%v, want > 0", firstScroll)
+	}
+	settle(tt)
+	steadyScroll := d.diff.state.ScrollY()
+	if firstScroll != steadyScroll {
+		t.Fatalf("diff scroll jumped after first frame: first=%v steady=%v", firstScroll, steadyScroll)
+	}
+
+	// 直接覆盖 gitpanel.go:diffView 路径（文件历史 Diff / diffContentBody 调用）：首帧同样完成跳块，不依赖 16ms 定时器和 d.shown < 2。
+	d2 := newFileDoc("diff:history-test.go")
+	d2.kind = docDiff
+	d2.diff = &diffDoc{
+		first:  true,
+		loaded: true,
+		state: editor.DiffState{
+			ExpandUnchanged: true,
+			Old:             editor.NewBuffer(oldB.String()),
+			New:             editor.NewBuffer(newB.String()),
+		},
+	}
+	tt2 := newTester(func() {
+		a.reactive(func() {
+			a.diffView(v, d2)
+		})
+	}, 1100, 640)
+	if !d2.diff.jumped {
+		t.Fatal("diffView did not jump to first hunk on first frame")
+	}
+	first2 := d2.diff.state.ScrollY()
+	if first2 <= 0 {
+		t.Fatalf("diffView rendered top of file on first frame: scrollY=%v, want > 0", first2)
+	}
+	settle(tt2)
+	if steady2 := d2.diff.state.ScrollY(); first2 != steady2 {
+		t.Fatalf("diffView scroll jumped after first frame: first=%v steady=%v", first2, steady2)
+	}
+}
+
+func absDiffU8(a, b uint8) int {
+	d := int(a) - int(b)
+	if d < 0 {
+		return -d
+	}
+	return d
 }
