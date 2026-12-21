@@ -27,6 +27,17 @@ const (
 	rateQueueSamples = 3
 	// 样本不够时每一条都排了这么久才算堵：慢链路上一秒只挤得过一两帧，不能因此不判断
 	rateQueueStuck = 200 * time.Millisecond
+	// 5G TDD/DRX 锯齿抖动豁免参数：
+	// 排队中位数处于 (40ms, 120ms] 且无真实高丢包（<=1%）时，若剔除 ownDelay 掩码样本后仍至少有 6 个样本、
+	// 其中 >=25% 回落至 <=20ms（周期性排空）且四分位距 p75-p25 >= 20ms，则视为瞬时锯齿抖动，
+	// 最多连续豁免 2 个 1s 窗口（期间冻结码率上爬）；发生真实降码率后 5s 冷却期内禁止豁免，防振荡拥塞退让变慢。
+	rateQueueHardLate       = 120 * time.Millisecond
+	rateSawtoothMinSamples  = 6
+	rateSawtoothLowQueue    = 20 * time.Millisecond
+	rateSawtoothLowPct      = 25
+	rateSawtoothMinIQR      = 20 * time.Millisecond
+	rateSawtoothMaxStreak   = 2
+	rateSawtoothCutCooldown = 5 * time.Second
 )
 
 // 码率降到这个画面满码率（PictureBitrate）的这些比例以下时，把采集帧率降到对应值（RustDesk 也是
@@ -78,8 +89,9 @@ type rateState struct {
 	queues []queueSample
 	// peak 是这一轮降码率之前的水平。好转后不到它的一半就每次加 25%、加到一半为止，快快回去（RustDesk 也是
 	// 先回到拥堵前的水平）；快速加上去 5 秒内又堵了，说明链路真变差了，目标降到当时的码率。fastAt 是最近一次快速加的时刻
-	peak   uint32
-	fastAt time.Time
+	peak           uint32
+	fastAt         time.Time
+	sawtoothStreak int
 }
 
 const (
@@ -108,6 +120,7 @@ type rateDecision struct {
 	changed   bool
 	evaluated bool
 	congested bool
+	sawtooth  bool
 	loss      float64
 	packets   uint32
 	late      bool
@@ -188,6 +201,17 @@ func (r *rateState) add(now time.Time, loss, packets uint32, gap, sendGap time.D
 		d.late = queueLate(r.gaps, sendGap)
 	}
 	over := lossClearlyOver(r.loss, r.packets)
+	// 5G 锯齿抖动豁免：仅在排队超 40ms 但未超硬顶 120ms、低丢包（<=1%）、非降码率 5s 冷却期且连续豁免未超上限时判定。
+	if d.late && !over && len(r.queues) >= rateSawtoothMinSamples && d.queue <= rateQueueHardLate &&
+		r.loss*100 <= r.packets && r.sawtoothStreak < rateSawtoothMaxStreak &&
+		(r.lastCut.IsZero() || now.Sub(r.lastCut) >= rateSawtoothCutCooldown) &&
+		isSawtoothJitter(r.queues) {
+		d.sawtooth = true
+		d.late = false
+		r.sawtoothStreak++
+		// 锯齿豁免期间仅免于降码率，同时冻结上爬，避免在抖动链路继续推高码率
+		r.stable = now
+	}
 	d.congested = over || d.late
 	next := r.bitrate
 	if d.congested {
@@ -203,19 +227,25 @@ func (r *rateState) add(now time.Time, loss, packets uint32, gap, sendGap time.D
 			r.lastCut = now
 			r.stable = now
 			r.lastUp = time.Time{}
+			r.sawtoothStreak = 0
 		}
-	} else if now.Sub(r.stable) >= rateStable && r.bitrate < r.maxBit && (r.lastUp.IsZero() || now.Sub(r.lastUp) >= time.Second) &&
-		carried(r.packets, now.Sub(r.winAt))*4 >= uint64(r.bitrate) {
-		next = r.bitrate + r.bitrate/20
-		// 只在不到目标一半时快加、最多加到一半：普通的一次砍四分之一不触发，剩下的照常 5% 一步步试
-		if half := r.peak / 2; r.bitrate < half {
-			next = min(r.bitrate+r.bitrate/4, half)
-			r.fastAt = now
+	} else {
+		if !d.sawtooth {
+			r.sawtoothStreak = 0
 		}
-		if next > r.maxBit {
-			next = r.maxBit
+		if now.Sub(r.stable) >= rateStable && r.bitrate < r.maxBit && (r.lastUp.IsZero() || now.Sub(r.lastUp) >= time.Second) &&
+			carried(r.packets, now.Sub(r.winAt))*4 >= uint64(r.bitrate) {
+			next = r.bitrate + r.bitrate/20
+			// 只在不到目标一半时快加、最多加到一半：普通的一次砍四分之一不触发，剩下的照常 5% 一步步试
+			if half := r.peak / 2; r.bitrate < half {
+				next = min(r.bitrate+r.bitrate/4, half)
+				r.fastAt = now
+			}
+			if next > r.maxBit {
+				next = r.maxBit
+			}
+			r.lastUp = now
 		}
-		r.lastUp = now
 	}
 	if next < rateFloor {
 		next = rateFloor
@@ -266,6 +296,33 @@ func queueLate(gaps []time.Duration, sendGap time.Duration) bool {
 		sendGap = 17 * time.Millisecond
 	}
 	return medianGap(gaps) > sendGap+15*time.Millisecond
+}
+
+// isSawtoothJitter 判断非 ownDelay 掩码样本是否呈现周期性排空且宽幅振荡特征（5G TDD/DRX 锯齿抖动）。
+// 剔除 ownDelay > 20ms 期间被压零的样本，避免真实持续拥塞在关键帧后被误判为排空。
+func isSawtoothJitter(samples []queueSample) bool {
+	valid := make([]time.Duration, 0, len(samples))
+	low := 0
+	for _, s := range samples {
+		if s.ownMask {
+			continue
+		}
+		valid = append(valid, s.q)
+		if s.q <= rateSawtoothLowQueue {
+			low++
+		}
+	}
+	n := len(valid)
+	if n < rateSawtoothMinSamples {
+		return false
+	}
+	if low*100 < n*rateSawtoothLowPct {
+		return false
+	}
+	slices.Sort(valid)
+	p25 := valid[n/4]
+	p75 := valid[(n*3)/4]
+	return p75-p25 >= rateSawtoothMinIQR
 }
 
 func summarizeQueueDist(samples []queueSample) queueDist {

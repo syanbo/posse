@@ -49,11 +49,12 @@ const (
 )
 
 // EvaluateCongestion 根据单秒码率控制评估结果和最近一次降码率距今时长判定拥塞档位。
+// 5G 锯齿抖动豁免窗口（d.sawtooth=true）不因排队延迟 >= 20ms 升入轻度拥塞，仍保留丢包与近期降码率判据。
 func EvaluateCongestion(d rateDecision, lastCutAge time.Duration) CongestionLevel {
 	if d.congested {
 		return CongestionSevere
 	}
-	if d.loss >= mildLossThreshold || d.queue >= mildQueueThreshold || (lastCutAge > 0 && lastCutAge < mildCutHoldWindow) {
+	if d.loss >= mildLossThreshold || (!d.sawtooth && d.queue >= mildQueueThreshold) || (lastCutAge > 0 && lastCutAge < mildCutHoldWindow) {
 		return CongestionMild
 	}
 	return CongestionNone

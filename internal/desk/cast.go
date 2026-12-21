@@ -146,6 +146,7 @@ type CastStats struct {
 	QueueDrops      int             `json:"queueDrops"`
 	MaxQueued       int             `json:"maxQueued"`
 	AckedFrame      uint64          `json:"ackedFrame,omitempty"`
+	SawtoothExempts uint64          `json:"sawtoothExempts,omitempty"`
 }
 
 // ResolutionChange 的结果只表示控制管道写入结果，采集重建失败仍由观看流报告。
@@ -359,6 +360,7 @@ type caster struct {
 	beatCount          uint64
 	curW, curH         int // 当前输出尺寸（经缩放后），mu 保护
 	lastLoss           float64
+	sawtoothExempts    uint64
 	congestion         CongestionSnapshot
 	haveConfig         bool
 	direct             bool   // 手机直连（不经中转）：起始码率和上限放开到 DirectBitrate、rateCeil；mu 保护
@@ -1071,6 +1073,7 @@ func (c *caster) stats() CastStats {
 		QueueDrops:      c.dropped,
 		MaxQueued:       c.maxQueued,
 		AckedFrame:      c.ackedFrame,
+		SawtoothExempts: c.sawtoothExempts,
 	}
 	c.mu.Unlock()
 	c.peerMu.Lock()
@@ -1221,6 +1224,9 @@ func (c *caster) onReport(plain []byte) {
 	)
 	if d.evaluated {
 		c.lastLoss = d.loss
+		if d.sawtooth {
+			c.sawtoothExempts++
+		}
 		var cutAge time.Duration
 		if !c.rate.lastCut.IsZero() {
 			cutAge = now.Sub(c.rate.lastCut)
@@ -1264,8 +1270,8 @@ func (c *caster) onReport(plain []byte) {
 	if !d.changed && !c.verbose {
 		return
 	}
-	log.Printf("desk: rate %s loss=%.3f packets=%d late=%v gap=%s queue=%s qdist=n:%d,own:%d,min:%s,p25:%s,p50:%s,p75:%s,max:%s bitrate=%d congested=%v",
-		action, d.loss, d.packets, d.late, d.gap, d.queue,
+	log.Printf("desk: rate %s loss=%.3f packets=%d late=%v sawtooth=%v gap=%s queue=%s qdist=n:%d,own:%d,min:%s,p25:%s,p50:%s,p75:%s,max:%s bitrate=%d congested=%v",
+		action, d.loss, d.packets, d.late, d.sawtooth, d.gap, d.queue,
 		d.qdist.n, d.qdist.own, d.qdist.min, d.qdist.p25, d.qdist.p50, d.qdist.p75, d.qdist.max,
 		d.bitrate, d.congested)
 	if !d.changed {

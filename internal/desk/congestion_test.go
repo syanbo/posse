@@ -22,6 +22,16 @@ func TestEvaluateCongestionAndRateLimits(t *testing.T) {
 	if got := EvaluateCongestion(rateDecision{loss: 0.002, queue: 5 * time.Millisecond}, 5*time.Second); got != CongestionNone {
 		t.Fatalf("healthy link = %v, want none", got)
 	}
+	// 5G 锯齿抖动豁免窗口：不因 queue >= 20ms 误升为 Mild，但丢包 >= 1% 或 2s 内刚降过码率仍保持 Mild
+	if got := EvaluateCongestion(rateDecision{sawtooth: true, loss: 0.005, queue: 65 * time.Millisecond}, 10*time.Second); got != CongestionNone {
+		t.Fatalf("sawtooth exempt link = %v, want none", got)
+	}
+	if got := EvaluateCongestion(rateDecision{sawtooth: true, loss: 0.012, queue: 65 * time.Millisecond}, 10*time.Second); got != CongestionMild {
+		t.Fatalf("sawtooth with >=1%% loss = %v, want mild", got)
+	}
+	if got := EvaluateCongestion(rateDecision{sawtooth: true, loss: 0.0, queue: 65 * time.Millisecond}, time.Second); got != CongestionMild {
+		t.Fatalf("sawtooth with recent cut = %v, want mild", got)
+	}
 
 	none := CongestionSnapshot{Level: CongestionNone, Bitrate: 20_000_000}
 	if got := none.BulkTransferRateLimit(); got != 0 {

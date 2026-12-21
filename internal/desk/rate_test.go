@@ -354,3 +354,128 @@ func TestRateQueueDistributionStats(t *testing.T) {
 		t.Fatalf("queue %s != p50 %s", last.queue, last.qdist.p50)
 	}
 }
+
+// feedQueueWindow 按 100ms 步进喂入一组队列样本并触发 1 个完整 1s 评估窗口。
+func feedQueueWindow(r *rateState, now time.Time, loss uint32, packets uint32, samples []queueSample) (time.Time, rateDecision) {
+	var d rateDecision
+	perPkt := packets / uint32(len(samples))
+	remPkt := packets % uint32(len(samples))
+	for i, s := range samples {
+		now = now.Add(100 * time.Millisecond)
+		r.addQueueWithOwn(s.q, s.ownMaskDuration())
+		l := uint32(0)
+		if i == 0 {
+			l = loss
+		}
+		p := perPkt
+		if i == 0 {
+			p += remPkt
+		}
+		if res := r.add(now, l, p, 16*time.Millisecond, 16*time.Millisecond); res.evaluated {
+			d = res
+		}
+	}
+	return now, d
+}
+
+func (s queueSample) ownMaskDuration() time.Duration {
+	if s.ownMask {
+		return 30 * time.Millisecond
+	}
+	return 0
+}
+
+func sawtoothWindowSamples() []queueSample {
+	return []queueSample{
+		{q: 6 * time.Millisecond},
+		{q: 10 * time.Millisecond},
+		{q: 14 * time.Millisecond},
+		{q: 60 * time.Millisecond},
+		{q: 72 * time.Millisecond},
+		{q: 68 * time.Millisecond},
+		{q: 78 * time.Millisecond},
+		{q: 12 * time.Millisecond},
+		{q: 70 * time.Millisecond},
+		{q: 65 * time.Millisecond},
+	}
+}
+
+func TestSawtoothJitterExemptsAndFreezesRampUp(t *testing.T) {
+	var r rateState
+	t0 := time.Unix(1_700_000_000, 0)
+	r.reset(t0.Add(-5*time.Second), 8_000_000, rateCeil)
+	r.winAt = t0
+	// 窗 1：锯齿抖动 + 0.5% 偶发丢包 -> 豁免不降码率，且冻结上爬
+	now, d1 := feedQueueWindow(&r, t0, 2, 400, sawtoothWindowSamples())
+	if !d1.sawtooth || d1.congested || d1.changed || d1.bitrate != 8_000_000 {
+		t.Fatalf("window 1 should exempt sawtooth and freeze bitrate: %+v", d1)
+	}
+	// 窗 2：连续第 2 次豁免 -> 仍豁免不降
+	now, d2 := feedQueueWindow(&r, now, 0, 400, sawtoothWindowSamples())
+	if !d2.sawtooth || d2.congested || d2.changed || d2.bitrate != 8_000_000 {
+		t.Fatalf("window 2 should still exempt sawtooth: %+v", d2)
+	}
+	// 窗 3：连续第 3 次超上限 -> 不再豁免，触发真实降码率，并进入 5s 冷却期
+	now, d3 := feedQueueWindow(&r, now, 0, 400, sawtoothWindowSamples())
+	if d3.sawtooth || !d3.congested || !d3.changed || d3.bitrate != 6_000_000 {
+		t.Fatalf("window 3 should break streak and cut: %+v", d3)
+	}
+	// 窗 4（距上次降码率仅 1s，仍在 5s 冷却期内）：不再立刻重新豁免，继续退让
+	_, d4 := feedQueueWindow(&r, now, 0, 400, sawtoothWindowSamples())
+	if d4.sawtooth || !d4.congested || !d4.changed || d4.bitrate != 4_500_000 {
+		t.Fatalf("window 4 inside 5s cooldown must not exempt: %+v", d4)
+	}
+}
+
+func TestOwnDelayZeroedSamplesDoNotTriggerSawtoothExemption(t *testing.T) {
+	var r rateState
+	t0 := time.Unix(1_700_000_000, 0)
+	r.reset(t0, 8_000_000, rateCeil)
+	// 真实持续拥塞（60-70ms），但 3 个样本被 ownDelay > 20ms 压成 0ms：必须剔除掩码样本后判定为真拥塞
+	samples := []queueSample{
+		{q: 0, ownMask: true},
+		{q: 0, ownMask: true},
+		{q: 0, ownMask: true},
+		{q: 62 * time.Millisecond},
+		{q: 65 * time.Millisecond},
+		{q: 68 * time.Millisecond},
+		{q: 64 * time.Millisecond},
+		{q: 66 * time.Millisecond},
+		{q: 70 * time.Millisecond},
+		{q: 63 * time.Millisecond},
+	}
+	_, d := feedQueueWindow(&r, t0, 0, 400, samples)
+	if d.sawtooth || !d.congested || !d.changed || d.bitrate != 6_000_000 {
+		t.Fatalf("ownDelay-zeroed congestion must cut bitrate, got %+v", d)
+	}
+}
+
+func TestSawtoothRejectsHardLateAndRealLoss(t *testing.T) {
+	var r rateState
+	t0 := time.Unix(1_700_000_000, 0)
+	r.reset(t0, 8_000_000, rateCeil)
+	// 中位数 > 120ms 硬顶 -> 不豁免
+	hardLate := []queueSample{
+		{q: 5 * time.Millisecond},
+		{q: 8 * time.Millisecond},
+		{q: 10 * time.Millisecond},
+		{q: 140 * time.Millisecond},
+		{q: 150 * time.Millisecond},
+		{q: 145 * time.Millisecond},
+		{q: 160 * time.Millisecond},
+		{q: 12 * time.Millisecond},
+		{q: 155 * time.Millisecond},
+		{q: 135 * time.Millisecond},
+	}
+	_, d := feedQueueWindow(&r, t0, 0, 400, hardLate)
+	if d.sawtooth || !d.congested || !d.changed {
+		t.Fatalf("hard-late median >120ms must not exempt: %+v", d)
+	}
+
+	// 丢包 > 1% -> 不豁免
+	r.reset(t0, 8_000_000, rateCeil)
+	_, dLoss := feedQueueWindow(&r, t0, 6, 400, sawtoothWindowSamples())
+	if dLoss.sawtooth || !dLoss.congested || !dLoss.changed {
+		t.Fatalf("loss >1%% must not exempt sawtooth: %+v", dLoss)
+	}
+}
