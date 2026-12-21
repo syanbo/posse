@@ -51,6 +51,15 @@ android {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
+
+    testOptions {
+        unitTests.all {
+            it.systemProperty(
+                "deskGolden",
+                rootProject.file("../../testdata/desk/golden_vectors.json").absolutePath,
+            )
+        }
+    }
 }
 
 kotlin {
@@ -71,4 +80,7 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     // 应用内更新把下载的 APK 经 FileProvider 交给安装器
     implementation("androidx.core:core:1.13.1")
+    // 纯 JVM Golden Vectors 与接收状态机单测（引入真实 org.json 规避 android.jar stub）
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

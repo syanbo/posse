@@ -404,8 +404,46 @@ internal fun deskParseRelayProbeReply(buf: ByteArray, len: Int = buf.size): Stri
     }
     if (len == 23) {
         val port = deskBeU16(buf, 21)
-        val addr = java.net.InetAddress.getByAddress(buf.copyOfRange(5, 21)).hostAddress
+        val addr = deskFormatIPv6(buf, 5)
         return "[$addr]:$port"
     }
     return null
+}
+
+/// 按 RFC 5952 规范压缩格式输出 IPv6 地址，与 Go netip.Addr / POSIX inet_ntop 一致。
+private fun deskFormatIPv6(buf: ByteArray, off: Int): String {
+    val g = IntArray(8) { i -> deskBeU16(buf, off + i * 2) }
+    var bestStart = -1
+    var bestLen = 0
+    var curStart = -1
+    var curLen = 0
+    for (i in 0 until 8) {
+        if (g[i] == 0) {
+            if (curStart == -1) curStart = i
+            curLen++
+            if (curLen > bestLen) {
+                bestStart = curStart
+                bestLen = curLen
+            }
+        } else {
+            curStart = -1
+            curLen = 0
+        }
+    }
+    if (bestLen < 2) {
+        return g.joinToString(":") { it.toString(16) }
+    }
+    val sb = StringBuilder()
+    var i = 0
+    while (i < 8) {
+        if (i == bestStart) {
+            sb.append("::")
+            i += bestLen
+            continue
+        }
+        if (sb.isNotEmpty() && sb.last() != ':') sb.append(':')
+        sb.append(g[i].toString(16))
+        i++
+    }
+    return sb.toString()
 }
