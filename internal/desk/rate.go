@@ -74,15 +74,33 @@ type rateState struct {
 	loss    uint32
 	packets uint32
 	gaps    []time.Duration
-	// 手机报的排队延迟。有它就按它判断排队，不再看帧间隔
-	queues []time.Duration
+	// 手机报的排队延迟（含是否处于本端关键帧 ownDelay > 20ms 期间的标记）。有它就按它判断排队，不再看帧间隔
+	queues []queueSample
 	// peak 是这一轮降码率之前的水平。好转后不到它的一半就每次加 25%、加到一半为止，快快回去（RustDesk 也是
 	// 先回到拥堵前的水平）；快速加上去 5 秒内又堵了，说明链路真变差了，目标降到当时的码率。fastAt 是最近一次快速加的时刻
 	peak   uint32
 	fastAt time.Time
 }
 
-const rateFastGuard = 5 * time.Second
+const (
+	rateFastGuard        = 5 * time.Second
+	rateOwnDelayMaskEdge = 20 * time.Millisecond
+)
+
+type queueSample struct {
+	q       time.Duration
+	ownMask bool
+}
+
+type queueDist struct {
+	n   int
+	own int
+	min time.Duration
+	p25 time.Duration
+	p50 time.Duration
+	p75 time.Duration
+	max time.Duration
+}
 
 type rateDecision struct {
 	bitrate   uint32
@@ -95,11 +113,17 @@ type rateDecision struct {
 	late      bool
 	gap       time.Duration
 	queue     time.Duration
+	qdist     queueDist
 }
 
 // addQueue 收进一条报告里的排队延迟：每帧到达减采集，比最近 10 秒最顺的时候多出来的部分。
 func (r *rateState) addQueue(q time.Duration) {
-	r.queues = append(r.queues, q)
+	r.addQueueWithOwn(q, 0)
+}
+
+// addQueueWithOwn 收进扣减本端 ownDelay 后的排队延迟，并标记是否处于 ownDelay > 20ms 窗口内。
+func (r *rateState) addQueueWithOwn(q, own time.Duration) {
+	r.queues = append(r.queues, queueSample{q: q, ownMask: own > rateOwnDelayMaskEdge})
 }
 
 // setCeiling 换上限（换了线路），码率超过新上限就压下来，其余记录不动。
@@ -153,11 +177,12 @@ func (r *rateState) add(now time.Time, loss, packets uint32, gap, sendGap time.D
 	}
 	d.gap = medianGap(r.gaps)
 	if len(r.queues) > 0 {
-		d.queue = medianGap(r.queues)
+		d.qdist = summarizeQueueDist(r.queues)
+		d.queue = d.qdist.p50
 		if len(r.queues) >= rateQueueSamples {
 			d.late = d.queue > rateQueueLate
 		} else {
-			d.late = slices.Min(r.queues) > rateQueueStuck
+			d.late = d.qdist.min > rateQueueStuck
 		}
 	} else {
 		d.late = queueLate(r.gaps, sendGap)
@@ -241,6 +266,31 @@ func queueLate(gaps []time.Duration, sendGap time.Duration) bool {
 		sendGap = 17 * time.Millisecond
 	}
 	return medianGap(gaps) > sendGap+15*time.Millisecond
+}
+
+func summarizeQueueDist(samples []queueSample) queueDist {
+	if len(samples) == 0 {
+		return queueDist{}
+	}
+	vals := make([]time.Duration, len(samples))
+	own := 0
+	for i, s := range samples {
+		vals[i] = s.q
+		if s.ownMask {
+			own++
+		}
+	}
+	slices.Sort(vals)
+	n := len(vals)
+	return queueDist{
+		n:   n,
+		own: own,
+		min: vals[0],
+		p25: vals[n/4],
+		p50: vals[n/2],
+		p75: vals[(n*3)/4],
+		max: vals[n-1],
+	}
 }
 
 func medianGap(gaps []time.Duration) time.Duration {

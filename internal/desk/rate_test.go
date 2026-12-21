@@ -313,3 +313,44 @@ func TestFewStuckFramesAreCongestion(t *testing.T) {
 	}
 	t.Fatal("no decision")
 }
+
+func TestRateQueueDistributionStats(t *testing.T) {
+	var r rateState
+	t0 := time.Unix(1_700_000_000, 0)
+	r.reset(t0, 8_000_000, rateCeil)
+	samples := []struct {
+		q, own time.Duration
+	}{
+		{80 * time.Millisecond, 0},
+		{10 * time.Millisecond, 0},
+		{50 * time.Millisecond, 0},
+		{0, 35 * time.Millisecond},
+		{60 * time.Millisecond, 0},
+		{20 * time.Millisecond, 0},
+		{70 * time.Millisecond, 0},
+		{30 * time.Millisecond, 25 * time.Millisecond},
+	}
+	now := t0
+	var last rateDecision
+	for i, s := range samples {
+		now = t0.Add(time.Duration(i+1) * 150 * time.Millisecond)
+		r.addQueueWithOwn(s.q, s.own)
+		if d := r.add(now, 0, 60, 16*time.Millisecond, 16*time.Millisecond); d.evaluated {
+			last = d
+		}
+	}
+	if !last.evaluated {
+		t.Fatal("expected evaluated decision")
+	}
+	// 8 个样本中前 7 个落在 1.05s 评估窗内（t=150..1050ms）：[0, 10, 20, 50, 60, 70, 80]ms，其中 own>20ms 有 1 个
+	if last.qdist.n != 7 || last.qdist.own != 1 {
+		t.Fatalf("unexpected qdist count: %+v", last.qdist)
+	}
+	if last.qdist.min != 0 || last.qdist.p25 != 10*time.Millisecond || last.qdist.p50 != 50*time.Millisecond ||
+		last.qdist.p75 != 70*time.Millisecond || last.qdist.max != 80*time.Millisecond {
+		t.Fatalf("unexpected qdist quantiles: %+v", last.qdist)
+	}
+	if last.queue != last.qdist.p50 {
+		t.Fatalf("queue %s != p50 %s", last.queue, last.qdist.p50)
+	}
+}

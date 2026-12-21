@@ -1209,7 +1209,8 @@ func (c *caster) onReport(plain []byte) {
 	}
 	if binary.BigEndian.Uint64(plain[24:32]) == 1 {
 		q := time.Duration(binary.BigEndian.Uint64(plain[16:24])) * time.Microsecond
-		c.rate.addQueue(max(q-c.ownDelay(now), 0))
+		own := c.ownDelay(now)
+		c.rate.addQueueWithOwn(max(q-own, 0), own)
 	}
 	// 帧率上限降下来以后帧间隔本来就长，和采集节奏的估计比要按上限算，不然把降帧当成排队
 	base := max(c.sendGap, time.Second/time.Duration(max(c.fps, 1)))
@@ -1263,7 +1264,10 @@ func (c *caster) onReport(plain []byte) {
 	if !d.changed && !c.verbose {
 		return
 	}
-	log.Printf("desk: rate %s loss=%.3f packets=%d late=%v gap=%s queue=%s bitrate=%d congested=%v", action, d.loss, d.packets, d.late, d.gap, d.queue, d.bitrate, d.congested)
+	log.Printf("desk: rate %s loss=%.3f packets=%d late=%v gap=%s queue=%s qdist=n:%d,own:%d,min:%s,p25:%s,p50:%s,p75:%s,max:%s bitrate=%d congested=%v",
+		action, d.loss, d.packets, d.late, d.gap, d.queue,
+		d.qdist.n, d.qdist.own, d.qdist.min, d.qdist.p25, d.qdist.p50, d.qdist.p75, d.qdist.max,
+		d.bitrate, d.congested)
 	if !d.changed {
 		return
 	}
