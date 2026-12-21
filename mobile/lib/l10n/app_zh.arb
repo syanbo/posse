@@ -1131,7 +1131,7 @@
   "deskVirtualDensityStandard": "标准",
   "deskVirtualDensityWide": "宽阔",
   "deskVirtualPrimary": "临时设为主屏（Dock 随行）",
-  "deskVirtualPrimaryHint": "断开后自动还原物理主屏",
+  "deskVirtualPrimaryHint": "会临时接管 Dock 与菜单栏，关闭后自动还原",
   "deskVirtualMoveWindow": "将活跃窗口移入虚拟屏",
   "deskVirtualMoved": "已将活跃窗口移入虚拟屏",
   "deskVirtualAutoHint": "切换为手机虚拟屏铺满画面",
@@ -1151,5 +1151,10 @@
   "deskPipConnecting": "连接桌面中…",
   "deskPipUnavailable": "桌面小窗暂不可用",
   "deskPipRetry": "重试",
-  "deskSwitchDisplay": "切换显示器"
+  "deskSwitchDisplay": "切换显示器",
+  "deskVirtualQuickMoveActive": "移入当前",
+  "deskVirtualQuickPickWindow": "挑窗口",
+  "deskVirtualQuickSpotlight": "聚焦",
+  "deskVirtualPickWindowTitle": "移入窗口到虚拟屏",
+  "deskVirtualMovedNamed": "已将「{name}」移入虚拟屏"
 }

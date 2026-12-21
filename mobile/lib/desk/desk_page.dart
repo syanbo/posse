@@ -235,6 +235,7 @@ class _DeskPageState extends State<DeskPage>
   bool _moveActiveWindowSupported = false;
   bool _virtualActive = false;
   bool _virtualHintDismissed = false;
+  bool _virtualActionsDismissed = false;
   bool _handedOff = false;
   final _virtualDebouncer = DeskVirtualDisplayDebouncer();
   Size? _lastVirtualViewport;
@@ -1622,6 +1623,7 @@ class _DeskPageState extends State<DeskPage>
     }
     final viewport = _lastStageSize ?? MediaQuery.sizeOf(context);
     _lastVirtualViewport = viewport;
+    _virtualActionsDismissed = false;
     _resetZoom();
     await _applyVirtualSpec(_buildVirtualSpec(viewport));
   }
@@ -1652,7 +1654,10 @@ class _DeskPageState extends State<DeskPage>
     }
   }
 
-  Future<void> _moveActiveWindowToVirtual() async {
+  Future<void> _moveActiveWindowToVirtual({
+    int? windowId,
+    String? label,
+  }) async {
     final rpc = _rpcNow;
     final gen = _gen;
     if (rpc == null || !_up || !_moveActiveWindowSupported) {
@@ -1662,9 +1667,63 @@ class _DeskPageState extends State<DeskPage>
       _note(context.l10n.deskNoAccessibility);
       throw StateError('no_accessibility');
     }
-    await rpc.call('desk.moveActiveWindow', const {});
+    await rpc.call(
+      'desk.moveActiveWindow',
+      windowId != null && windowId > 0 ? {'id': windowId} : const {},
+    );
     if (mounted && gen == _gen) {
-      _note(context.l10n.deskVirtualMoved);
+      _note(
+        label != null && label.isNotEmpty
+            ? context.l10n.deskVirtualMovedNamed(label)
+            : context.l10n.deskVirtualMoved,
+      );
+    }
+  }
+
+  Future<void> _pickWindowToVirtual() async {
+    final rpc = _rpcNow;
+    final gen = _gen;
+    if (rpc == null || !_up || !_moveActiveWindowSupported) return;
+    if (_noAccess) {
+      _note(context.l10n.deskNoAccessibility);
+      return;
+    }
+    _releaseHardwareKeys();
+    _keyboard.unfocus();
+    final picked = await pickWindowToMoveToVirtual(
+      context,
+      windows: rpc.call('desk.windows', const {}).then(DeskWindow.parseList),
+    );
+    if (!mounted || picked == null || gen != _gen || !identical(rpc, _rpcNow)) {
+      _focusStageIfIdle();
+      return;
+    }
+    _focusStageIfIdle();
+    try {
+      await _moveActiveWindowToVirtual(
+        windowId: picked.id,
+        label: picked.label,
+      );
+    } on Object catch (error) {
+      if (mounted && gen == _gen) {
+        _note(friendlyError(error, context.l10n));
+      }
+    }
+  }
+
+  /// 在虚拟屏内快捷呼出 Mac 聚焦搜索（⌘Space）并拉起手机键盘，空屏时可直接搜并启动 App。
+  void _triggerSpotlight() {
+    if (!_up || _observeOnly) return;
+    if (_noAccess) {
+      _note(context.l10n.deskNoAccessibility);
+      return;
+    }
+    final hid = deskKeyHid['Space'];
+    if (hid == null) return;
+    _sendChordKey(hid, const {DeskMod.command});
+    _noteInput();
+    if (!_systemKeyboardActive) {
+      _toggleKeyboard();
     }
   }
 
@@ -2964,6 +3023,16 @@ class _DeskPageState extends State<DeskPage>
         !_chromeHidden &&
         !_keyboardUp &&
         !_background;
+    final showVirtualQuickActions =
+        _displays.watchingVirtual &&
+        !_virtualActionsDismissed &&
+        _moveActiveWindowSupported &&
+        _up &&
+        _stats.video &&
+        !_chromeHidden &&
+        !_keyboardUp &&
+        !_background &&
+        !_observeOnly;
     final banner = _banner();
     // 状态栏藏起来之后 padding 会变 0，刘海还在，用 viewPadding 把胶囊让开。
     final pad = MediaQuery.viewPaddingOf(context);
@@ -3214,6 +3283,13 @@ class _DeskPageState extends State<DeskPage>
                 ),
               ),
             ),
+          if (showVirtualQuickActions)
+            Positioned(
+              left: pad.left + 16,
+              right: pad.right + 16,
+              bottom: math.max(bottom, covered) + 16,
+              child: Center(child: _virtualQuickActionsPill(colors)),
+            ),
           if (_chromeHidden)
             Positioned(
               right: pad.right,
@@ -3380,6 +3456,103 @@ class _DeskPageState extends State<DeskPage>
         : null,
     onShrinkToPip: _canShrinkToPip ? _toolbarAction(_shrinkToPip) : null,
   );
+
+  /// 虚拟屏底部轻量快捷操作胶囊：不抢主屏/Dock 时提供移入当前窗口、挑任意窗口移入、呼出聚焦搜索。
+  Widget _virtualQuickActionsPill(PosseColors colors) {
+    final l = context.l10n;
+    Widget divider() => SizedBox(
+      height: 16,
+      child: VerticalDivider(width: 1, thickness: 1, color: colors.line),
+    );
+    Widget action({
+      required Key key,
+      required ReiconData icon,
+      required String label,
+      required VoidCallback onTap,
+      bool accent = false,
+    }) {
+      return InkWell(
+        key: key,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ReiconView(
+                icon,
+                size: Ic.small,
+                color: accent ? colors.accent : colors.muted,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: Fs.small,
+                  fontWeight: Fw.medium,
+                  color: colors.text,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Material(
+      key: const Key('desk-virtual-quick-actions'),
+      color: colors.glass,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Rd.pill),
+        side: BorderSide(color: colors.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            action(
+              key: const Key('desk-virtual-pill-move-active'),
+              icon: Reicons.sparkle,
+              label: l.deskVirtualQuickMoveActive,
+              accent: true,
+              onTap: () => unawaited(
+                _moveActiveWindowToVirtual().catchError((Object _) {}),
+              ),
+            ),
+            divider(),
+            action(
+              key: const Key('desk-virtual-pill-pick-window'),
+              icon: Reicons.window,
+              label: l.deskVirtualQuickPickWindow,
+              onTap: () => unawaited(_pickWindowToVirtual()),
+            ),
+            divider(),
+            action(
+              key: const Key('desk-virtual-pill-spotlight'),
+              icon: Reicons.search,
+              label: l.deskVirtualQuickSpotlight,
+              onTap: _triggerSpotlight,
+            ),
+            divider(),
+            InkWell(
+              key: const Key('desk-virtual-pill-dismiss'),
+              onTap: () => setState(() => _virtualActionsDismissed = true),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 8, 10, 8),
+                child: ReiconView(
+                  Reicons.close,
+                  size: Ic.small,
+                  color: colors.muted,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   /// 隐藏控件后短暂显示的毛玻璃提示胶囊：在浅色/深色桌面上均清晰可读，并附带一键「恢复」防误触。
   Widget _chromeHiddenPill(PosseColors colors) {

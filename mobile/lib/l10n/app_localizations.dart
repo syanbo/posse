@@ -6887,7 +6887,7 @@ abstract class AppLocalizations {
   /// Subtitle explaining that main display is automatically restored when disconnecting.
   ///
   /// In en, this message translates to:
-  /// **'Restores physical main display on exit'**
+  /// **'Moves Dock & menu bar here; restores on exit'**
   String get deskVirtualPrimaryHint;
 
   /// Action button to move the frontmost Mac window onto the virtual display.
@@ -7009,6 +7009,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Switch display'**
   String get deskSwitchDisplay;
+
+  /// Quick pill button on the virtual display to pull the frontmost macOS window onto the virtual display.
+  ///
+  /// In en, this message translates to:
+  /// **'Move active'**
+  String get deskVirtualQuickMoveActive;
+
+  /// Quick pill button on the virtual display to choose any running macOS window to move onto the virtual display.
+  ///
+  /// In en, this message translates to:
+  /// **'Pick window'**
+  String get deskVirtualQuickPickWindow;
+
+  /// Quick pill button on the virtual display to trigger macOS Spotlight (Cmd+Space) and open the keyboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Spotlight'**
+  String get deskVirtualQuickSpotlight;
+
+  /// Bottom sheet section title listing running macOS windows that can be moved onto the phone virtual display.
+  ///
+  /// In en, this message translates to:
+  /// **'Move window to virtual display'**
+  String get deskVirtualPickWindowTitle;
+
+  /// Toast shown after moving a specific macOS window onto the phone virtual display.
+  ///
+  /// In en, this message translates to:
+  /// **'Moved \"{name}\" to virtual display'**
+  String deskVirtualMovedNamed(String name);
 }
 
 class _AppLocalizationsDelegate

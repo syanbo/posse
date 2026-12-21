@@ -9,6 +9,79 @@ import 'displays.dart';
 import 'virtual_display.dart';
 import '../ui/reicon.dart';
 
+/// 从当前 Mac 运行的窗口中挑一个直接移入手机虚拟屏并适配竖屏尺寸。
+Future<DeskWindow?> pickWindowToMoveToVirtual(
+  BuildContext context, {
+  required Future<List<DeskWindow>> windows,
+}) {
+  return showModalBottomSheet<DeskWindow>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheet) {
+      final c = PosseColors.of(sheet);
+      final bottom = MediaQuery.paddingOf(sheet).bottom;
+      final height = (MediaQuery.sizeOf(sheet).height * 0.6).clamp(
+        220.0,
+        480.0,
+      );
+      return SizedBox(
+        height: height,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.only(bottom: bottom),
+          child: FutureBuilder<List<DeskWindow>>(
+            future: windows,
+            builder: (context, snap) {
+              final list = snap.data;
+              return Section(
+                title: context.l10n.deskVirtualPickWindowTitle,
+                inset: 48,
+                children: [
+                  if (snap.connectionState != ConnectionState.done)
+                    _Note(
+                      key: const Key('desk-move-windows-loading'),
+                      context.l10n.deskListingWindows,
+                    )
+                  else if (snap.hasError)
+                    _Note(context.l10n.deskWindowsError)
+                  else if (list == null || list.isEmpty)
+                    _Note(context.l10n.deskWindowsEmpty)
+                  else
+                    for (final w in list)
+                      RowTile(
+                        key: Key('desk-move-window-${w.id}'),
+                        leading: _AppIcon(w, color: c.muted),
+                        title: Text(
+                          w.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          w.title.isNotEmpty
+                              ? w.app
+                              : '${w.width.round()} × ${w.height.round()}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: ReiconView(
+                          Reicons.sparkle,
+                          size: Ic.small,
+                          color: c.accent,
+                        ),
+                        chevron: false,
+                        onTap: () => Navigator.of(sheet).pop(w),
+                      ),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+    },
+  );
+}
+
 /// 选好的画面：整块屏或一个窗口，[id] 是屏的 ID 或窗口的 ID。
 typedef DeskPick = ({bool window, int id});
 

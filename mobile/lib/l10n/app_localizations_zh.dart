@@ -3826,7 +3826,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskVirtualPrimary => '临时设为主屏（Dock 随行）';
 
   @override
-  String get deskVirtualPrimaryHint => '断开后自动还原物理主屏';
+  String get deskVirtualPrimaryHint => '会临时接管 Dock 与菜单栏，关闭后自动还原';
 
   @override
   String get deskVirtualMoveWindow => '将活跃窗口移入虚拟屏';
@@ -3887,4 +3887,21 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get deskSwitchDisplay => '切换显示器';
+
+  @override
+  String get deskVirtualQuickMoveActive => '移入当前';
+
+  @override
+  String get deskVirtualQuickPickWindow => '挑窗口';
+
+  @override
+  String get deskVirtualQuickSpotlight => '聚焦';
+
+  @override
+  String get deskVirtualPickWindowTitle => '移入窗口到虚拟屏';
+
+  @override
+  String deskVirtualMovedNamed(String name) {
+    return '已将「$name」移入虚拟屏';
+  }
 }

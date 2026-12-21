@@ -325,4 +325,41 @@ void main() {
       expect(picked, (window: false, id: 2));
     },
   );
+
+  testWidgets('pickWindowToMoveToVirtual returns chosen window', (
+    tester,
+  ) async {
+    DeskWindow? chosen;
+    final list = const [
+      DeskWindow(id: 101, app: 'Google Chrome', title: 'Posse Docs'),
+      DeskWindow(id: 202, app: 'Feishu', title: '工作台'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: posseTheme(Brightness.dark),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              chosen = await pickWindowToMoveToVirtual(
+                context,
+                windows: Future.value(list),
+              );
+            },
+            child: const Text('pick'),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('pick'));
+    await tester.pumpAndSettle();
+    expect(find.text('移入窗口到虚拟屏'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('desk-move-window-202')));
+    await tester.pumpAndSettle();
+    expect(chosen?.id, 202);
+    expect(chosen?.app, 'Feishu');
+  });
 }

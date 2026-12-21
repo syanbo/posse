@@ -5433,7 +5433,7 @@
   "@deskVirtualPrimary": {
     "description": "Switch title to temporarily promote the virtual display as main display so Dock follows."
   },
-  "deskVirtualPrimaryHint": "Restores physical main display on exit",
+  "deskVirtualPrimaryHint": "Moves Dock & menu bar here; restores on exit",
   "@deskVirtualPrimaryHint": {
     "description": "Subtitle explaining that main display is automatically restored when disconnecting."
   },
@@ -5516,5 +5516,30 @@
   "deskSwitchDisplay": "Switch display",
   "@deskSwitchDisplay": {
     "description": "Toolbar button tooltip to cycle between connected physical and virtual displays."
+  },
+  "deskVirtualQuickMoveActive": "Move active",
+  "@deskVirtualQuickMoveActive": {
+    "description": "Quick pill button on the virtual display to pull the frontmost macOS window onto the virtual display."
+  },
+  "deskVirtualQuickPickWindow": "Pick window",
+  "@deskVirtualQuickPickWindow": {
+    "description": "Quick pill button on the virtual display to choose any running macOS window to move onto the virtual display."
+  },
+  "deskVirtualQuickSpotlight": "Spotlight",
+  "@deskVirtualQuickSpotlight": {
+    "description": "Quick pill button on the virtual display to trigger macOS Spotlight (Cmd+Space) and open the keyboard."
+  },
+  "deskVirtualPickWindowTitle": "Move window to virtual display",
+  "@deskVirtualPickWindowTitle": {
+    "description": "Bottom sheet section title listing running macOS windows that can be moved onto the phone virtual display."
+  },
+  "deskVirtualMovedNamed": "Moved \"{name}\" to virtual display",
+  "@deskVirtualMovedNamed": {
+    "description": "Toast shown after moving a specific macOS window onto the phone virtual display.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
   }
 }

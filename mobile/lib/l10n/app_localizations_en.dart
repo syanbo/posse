@@ -4011,7 +4011,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskVirtualPrimary => 'Temporary main display';
 
   @override
-  String get deskVirtualPrimaryHint => 'Restores physical main display on exit';
+  String get deskVirtualPrimaryHint =>
+      'Moves Dock & menu bar here; restores on exit';
 
   @override
   String get deskVirtualMoveWindow => 'Move active window here';
@@ -4072,4 +4073,21 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deskSwitchDisplay => 'Switch display';
+
+  @override
+  String get deskVirtualQuickMoveActive => 'Move active';
+
+  @override
+  String get deskVirtualQuickPickWindow => 'Pick window';
+
+  @override
+  String get deskVirtualQuickSpotlight => 'Spotlight';
+
+  @override
+  String get deskVirtualPickWindowTitle => 'Move window to virtual display';
+
+  @override
+  String deskVirtualMovedNamed(String name) {
+    return 'Moved \"$name\" to virtual display';
+  }
 }
