@@ -584,6 +584,46 @@ func buildGoldenVectors(t *testing.T) goldenVectors {
 				DeliveredFrames: []uint64{1, 2, 3, 4},
 				LossTotal:       1,
 				ParityRecovered: 1,
+				NackCount:       0,
+			},
+		},
+		{
+			Name: "reorder_within_grace_zero_loss",
+			Nack: true,
+			Steps: []goldenTraceStep{
+				{Op: "video", T: 1.000, Plain: hex.EncodeToString(traceKeyPkt[0])},
+				{Op: "video", T: 1.001, Plain: hex.EncodeToString(traceKeyPkt[1])},
+				{Op: "video", T: 1.002, Plain: hex.EncodeToString(traceKeyPkt[2])},
+				{Op: "video", T: 1.003, Plain: hex.EncodeToString(traceKeyPkt[3])},
+				{Op: "video", T: 1.016, Plain: hex.EncodeToString(traceP2)},
+				// 乱序：seq 16 先到（gap=1，3ms 乱序宽限），2ms 后 seq 15 自然到达 -> 零丢包、零 NACK
+				{Op: "video", T: 1.033, Plain: hex.EncodeToString(traceP4)},
+				{Op: "service", T: 1.034},
+				{Op: "video", T: 1.035, Plain: hex.EncodeToString(traceP3)},
+			},
+			Expect: goldenTraceExpect{
+				DeliveredFrames: []uint64{1, 2, 3, 4},
+				LossTotal:       0,
+				NackCount:       0,
+			},
+		},
+		{
+			Name: "reorder_past_grace_triggers_nack_and_loss",
+			Nack: true,
+			Steps: []goldenTraceStep{
+				{Op: "video", T: 1.000, Plain: hex.EncodeToString(traceKeyPkt[0])},
+				{Op: "video", T: 1.001, Plain: hex.EncodeToString(traceKeyPkt[1])},
+				{Op: "video", T: 1.002, Plain: hex.EncodeToString(traceKeyPkt[2])},
+				{Op: "video", T: 1.003, Plain: hex.EncodeToString(traceKeyPkt[3])},
+				{Op: "video", T: 1.016, Plain: hex.EncodeToString(traceP2)},
+				// seq 16 先到，超过 3ms 宽限仍未见 seq 15 -> 首轮 NACK 触发并记丢包 1 次
+				{Op: "video", T: 1.033, Plain: hex.EncodeToString(traceP4)},
+				{Op: "service", T: 1.037},
+				{Op: "video", T: 1.045, Plain: hex.EncodeToString(traceP3)},
+			},
+			Expect: goldenTraceExpect{
+				DeliveredFrames: []uint64{1, 2, 3, 4},
+				LossTotal:       1,
 				NackCount:       1,
 			},
 		},
@@ -603,6 +643,43 @@ func buildGoldenVectors(t *testing.T) goldenVectors {
 				DeliveredFrames: []uint64{1, 2, 3},
 				LossTotal:       1,
 				NackCount:       1,
+			},
+		},
+		{
+			Name: "parity_rescues_unseen_tail_packet",
+			Nack: true,
+			Steps: []goldenTraceStep{
+				{Op: "video", T: 1.000, Plain: hex.EncodeToString(traceKeyPkt[0])},
+				{Op: "video", T: 1.001, Plain: hex.EncodeToString(traceKeyPkt[1])},
+				{Op: "video", T: 1.002, Plain: hex.EncodeToString(traceKeyPkt[2])},
+				{Op: "video", T: 1.003, Plain: hex.EncodeToString(traceKeyPkt[3])},
+				{Op: "video", T: 1.016, Plain: hex.EncodeToString(traceP2)},
+				{Op: "video", T: 1.033, Plain: hex.EncodeToString(traceP3)},
+				// 尾包 seq 16 丢失，在任何后续包或 Tail 到达前由 parity(14..16) 救回 -> 丢包精确记 1 次
+				{Op: "parity", T: 1.035, Plain: hex.EncodeToString(traceParity234)},
+			},
+			Expect: goldenTraceExpect{
+				DeliveredFrames: []uint64{1, 2, 3, 4},
+				LossTotal:       1,
+				ParityRecovered: 1,
+				NackCount:       0,
+			},
+		},
+		{
+			Name: "no_nack_legacy_immediate_loss",
+			Nack: false,
+			Steps: []goldenTraceStep{
+				{Op: "video", T: 1.000, Plain: hex.EncodeToString(traceKeyPkt[0])},
+				{Op: "video", T: 1.001, Plain: hex.EncodeToString(traceKeyPkt[1])},
+				{Op: "video", T: 1.002, Plain: hex.EncodeToString(traceKeyPkt[2])},
+				{Op: "video", T: 1.003, Plain: hex.EncodeToString(traceKeyPkt[3])},
+				{Op: "video", T: 1.016, Plain: hex.EncodeToString(traceP2)},
+				{Op: "video", T: 1.033, Plain: hex.EncodeToString(traceP4)},
+			},
+			Expect: goldenTraceExpect{
+				DeliveredFrames: []uint64{1, 2},
+				LossTotal:       1,
+				NackCount:       0,
 			},
 		},
 		{

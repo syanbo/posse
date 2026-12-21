@@ -30,6 +30,7 @@ internal const val DESK_NACK_WINDOW = 512
 internal const val DESK_PARITY_CACHE_SIZE = 512
 internal const val DESK_PARITY_BLOCK_CAP = 32
 internal const val DESK_PARITY_GRACE = 0.002
+internal const val DESK_REORDER_GRACE = 0.003
 internal const val DESK_BACKUP_NACK_DELAY = 0.003
 internal const val DESK_REFRESH_GAP = 0.035
 const val DESK_RELAY_TOKEN_LEN = 16

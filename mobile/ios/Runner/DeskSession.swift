@@ -5,11 +5,11 @@ import Foundation
 import VideoToolbox
 
 private final class DecodeStamp {
-  let started: CFAbsoluteTime
+  let started: Double
   let silent: Bool
   let frame: UInt64
   let ltr: Bool
-  init(_ started: CFAbsoluteTime, silent: Bool, frame: UInt64, ltr: Bool) {
+  init(_ started: Double, silent: Bool, frame: UInt64, ltr: Bool) {
     self.started = started
     self.silent = silent
     self.frame = frame
@@ -87,7 +87,7 @@ private final class DeskDecoder {
     }
     guard !slices.isEmpty, let sample = sampleBuffer(slices, format: format) else { return }
     let stamp = DecodeStamp(
-      CFAbsoluteTimeGetCurrent(),
+      deskMonoSeconds(),
       silent: unit.silent,
       frame: unit.frame,
       ltr: unit.ltr
@@ -131,7 +131,7 @@ private func deskOutputCallback(
     decoder.onDecodedLTR?(stamp.frame)
   }
   if stamp?.silent == true { return }
-  let ms = stamp.map { (CFAbsoluteTimeGetCurrent() - $0.started) * 1000 } ?? 0
+  let ms = stamp.map { (deskMonoSeconds() - $0.started) * 1000 } ?? 0
   guard let image else { return }
   decoder.onImage?(image, ms)
 }
@@ -261,7 +261,7 @@ final class DeskSession {
   private let relayToken: Data
   /// Mac 最近一次发包来的地址，ioLock 保护。Mac 优先直连，手机跟着它走
   private var active: sockaddr_in?
-  private var activeAt: CFAbsoluteTime = 0
+  private var activeAt: Double = 0
   private let decoder = DeskDecoder()
   private let replay = DeskReplay()
   private var core: DeskReceiverCore!
@@ -280,16 +280,16 @@ final class DeskSession {
   private var decodeErrors = 0
   private var decoderBroken = false
   /// 最近一次解开 Mac 的包（画面或每秒一次的 beat）的时刻，只在收包线程读写
-  private var heardAt: CFAbsoluteTime = 0
+  private var heardAt: Double = 0
   private var gotVideo = false
   private var videoRate = DeskRate()
   /// 拼成整帧交给解码器的时刻和解码出来的时刻：两个帧率差得多说明解码跟不上
-  private var receivedAt: [CFAbsoluteTime] = []
-  private var decodedAt: [CFAbsoluteTime] = []
-  private var decodeMs: [(CFAbsoluteTime, Double)] = []
+  private var receivedAt: [Double] = []
+  private var decodedAt: [Double] = []
+  private var decodeMs: [(Double, Double)] = []
   /// 显示的读数照 Moonlight 每满 1 秒换一次，统计还是按 0.2 秒推（输入确认号、路径要及时）。
   /// shownAt 从第一帧解出来算起，为零时还没有一整秒的数，帧率给 -1
-  private var shownAt: CFAbsoluteTime = 0
+  private var shownAt: Double = 0
   private var shown = DeskShown()
   private var pictureWidth = 0
   private var pictureHeight = 0
@@ -300,7 +300,7 @@ final class DeskSession {
   private var socketFd: Int32 = -1
   /// 打洞的目标（Mac 出口的公网地址），ioLock 保护。punchUntil 之前 hello、report 也抄送一份过去
   private var punchPeer: sockaddr_in?
-  private var punchUntil: CFAbsoluteTime = 0
+  private var punchUntil: Double = 0
 
   /// 两把密钥由 Dart 用会话密钥派生好。这里不再做 HKDF。
   init(
@@ -339,7 +339,7 @@ final class DeskSession {
         self?.flushUnits(units)
       },
       monoUsFn: deskMonoUs,
-      wallSecondsFn: { Date().timeIntervalSince1970 }
+      monoSecondsFn: deskMonoSeconds
     )
     self.core.onFrameRollback = { [weak self] frame in
       guard let self else { return false }
@@ -372,7 +372,7 @@ final class DeskSession {
   func punch(_ peer: sockaddr_in) {
     ioLock.lock()
     punchPeer = peer
-    punchUntil = CFAbsoluteTimeGetCurrent() + 4
+    punchUntil = deskMonoSeconds() + 4
     ioLock.unlock()
   }
 
@@ -455,13 +455,13 @@ final class DeskSession {
       if open >= 0 { close(open) }
       joined.signal()
     }
-    var nextHello: CFAbsoluteTime = 0
-    var nextRegister: CFAbsoluteTime = 0
-    var nextReport: CFAbsoluteTime = 0
-    var nextKey: CFAbsoluteTime = 0
-    var nextStats: CFAbsoluteTime = 0
-    var nextProbe: CFAbsoluteTime = 0
-    var nextPunch: CFAbsoluteTime = 0
+    var nextHello: Double = 0
+    var nextRegister: Double = 0
+    var nextReport: Double = 0
+    var nextKey: Double = 0
+    var nextStats: Double = 0
+    var nextProbe: Double = 0
+    var nextPunch: Double = 0
     var buf = [UInt8](repeating: 0, count: 2048)
     while true {
       let state = takeFlags()
@@ -483,14 +483,14 @@ final class DeskSession {
         }
         adoptSocket(fd)
         prepareForPeer()
-        let now = CFAbsoluteTimeGetCurrent()
+        let now = deskMonoSeconds()
         nextHello = now
         nextRegister = now
         nextReport = now
         nextKey = now
         nextStats = now
       }
-      let now = CFAbsoluteTimeGetCurrent()
+      let now = deskMonoSeconds()
       if takeDecoderBroken() {
         core.markDecoderBroken()
       }
@@ -546,7 +546,7 @@ final class DeskSession {
           let addr = deskParseRelayProbeReply(Data(buf[0 ..< n]))
         {
           publicAddr = addr
-          emitStats(CFAbsoluteTimeGetCurrent())
+          emitStats(deskMonoSeconds())
         }
         continue
       }
@@ -556,25 +556,26 @@ final class DeskSession {
       }
       guard let opened else { continue }
       if !replay.accept(opened.1) { continue }
-      heardAt = CFAbsoluteTimeGetCurrent()
+      let rxNow = deskMonoSeconds()
+      heardAt = rxNow
       noteActive(from)
       if opened.0 == deskKindBeat {
         core.noteBeat(opened.2)
-        emitStats(CFAbsoluteTimeGetCurrent())
+        emitStats(rxNow)
         continue
       }
       if opened.0 == deskKindTail {
-        core.noteTail(opened.2, at: CFAbsoluteTimeGetCurrent())
+        core.noteTail(opened.2, at: rxNow)
         continue
       }
       if opened.0 == deskKindParity {
-        core.noteParity(opened.2, at: CFAbsoluteTimeGetCurrent())
+        core.noteParity(opened.2, at: rxNow)
         continue
       }
       if opened.0 != deskKindVideo { continue }
       gotVideo = true
       guard opened.2.count >= 29 else { continue }
-      core.receive(opened.2, at: CFAbsoluteTimeGetCurrent())
+      core.receive(opened.2, at: rxNow)
     }
   }
 
@@ -582,7 +583,7 @@ final class DeskSession {
   private func flushUnits(_ ready: [DeskAccessUnit]) {
     guard !ready.isEmpty else { return }
     var units = ready
-    let now = CFAbsoluteTimeGetCurrent()
+    let now = deskMonoSeconds()
     let lastIndex = units.count - 1
     for i in 0 ..< units.count {
       if i < lastIndex {
@@ -607,7 +608,7 @@ final class DeskSession {
     sendN += 1
     guard let packet = try? deskSeal(keys.toMac, deskDirToMac, kind, sendN, plain) else { return }
     // 2 秒没收到 Mac 的包就当路断了，重新发给全部候选，Mac 从哪条收到就从哪条回
-    let now = CFAbsoluteTimeGetCurrent()
+    let now = deskMonoSeconds()
     if let active, now - activeAt < 2 {
       sendRaw(packet, to: active)
     } else {
@@ -619,7 +620,7 @@ final class DeskSession {
   }
 
   /// 还在打洞期间返回目标。
-  private func punchTarget(_ now: CFAbsoluteTime) -> sockaddr_in? {
+  private func punchTarget(_ now: Double) -> sockaddr_in? {
     ioLock.lock()
     defer { ioLock.unlock() }
     guard let peer = punchPeer, now < punchUntil else { return nil }
@@ -630,7 +631,7 @@ final class DeskSession {
   private func path() -> String? {
     ioLock.lock()
     defer { ioLock.unlock() }
-    guard let active, CFAbsoluteTimeGetCurrent() - activeAt < 2 else { return nil }
+    guard let active, deskMonoSeconds() - activeAt < 2 else { return nil }
     if let relay, deskSameAddr(active, relay) { return "relay" }
     if let tailscale, deskSameAddr(active, tailscale) { return "tailscale" }
     if let peer = punchPeer, deskSameAddr(active, peer) { return "punched" }
@@ -674,7 +675,7 @@ final class DeskSession {
     let punched = punchPeer.map { deskSameAddr($0, from) } ?? false
     guard punched || candidates.contains(where: { deskSameAddr($0, from) }) else { return }
     active = from
-    activeAt = CFAbsoluteTimeGetCurrent()
+    activeAt = deskMonoSeconds()
   }
 
   private func adoptSocket(_ fd: Int32) {
@@ -701,7 +702,7 @@ final class DeskSession {
   }
 
   /// 码率只算视频本身：RTP 头、加密开销、重复的补发都不算，和 Moonlight 一样按帧的长度记。
-  private func noteVideo(_ unit: DeskAccessUnit, now: CFAbsoluteTime) {
+  private func noteVideo(_ unit: DeskAccessUnit, now: Double) {
     let bytes = unit.nals.reduce(0) { $0 + $1.count }
     statsLock.lock()
     videoRate.add(bytes, at: now)
@@ -747,7 +748,7 @@ final class DeskSession {
   }
 
   private func noteDecoded(_ image: CVPixelBuffer, ms: Double) {
-    let now = CFAbsoluteTimeGetCurrent()
+    let now = deskMonoSeconds()
     statsLock.lock()
     if shownAt == 0 { shownAt = now }
     decodedAt.append(now)
@@ -760,7 +761,7 @@ final class DeskSession {
     onFrame?(image)
   }
 
-  private func emitStats(_ now: CFAbsoluteTime) {
+  private func emitStats(_ now: Double) {
     statsLock.lock()
     if shownAt > 0, now - shownAt >= 1 {
       shownAt = now

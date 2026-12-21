@@ -163,7 +163,7 @@ do {
         for u in units { delivered.append(u.frame) }
       },
       monoUsFn: { 1_000_000 },
-      wallSecondsFn: { 100.0 }
+      monoSecondsFn: { 100.0 }
     )
     core.receive(primePkt, at: 0.999)
     for (idx, pkt) in pkts.enumerated() where idx != drop {
@@ -256,6 +256,7 @@ do {
     var nackCount = 0
     var refreshCount = 0
     var curMonoUs: UInt64 = 1_000_000
+    var curMonoSec: Double = 100.0
     let core = DeskReceiverCore(
       depacketizer: HevcDepacketizer(),
       nack: tc["nack"] as! Bool,
@@ -267,10 +268,11 @@ do {
         for u in units { delivered.append(u.frame) }
       },
       monoUsFn: { curMonoUs },
-      wallSecondsFn: { 1000.0 }
+      monoSecondsFn: { curMonoSec }
     )
     for st in tc["steps"] as! [[String: Any]] {
       let t = (st["t"] as! NSNumber).doubleValue
+      curMonoSec = t
       if let m = st["mono_us"] as? String, !m.isEmpty, let v = UInt64(m) {
         curMonoUs = v
       }
@@ -295,6 +297,53 @@ do {
     check(refreshCount == (exp["refresh_count"] as! Int), "\(name) refresh_count: got \(refreshCount)")
   }
 }
+
+    // 9. Monotonic queue delay (independent of wall clock)
+    do {
+      var reports: [Data] = []
+      var monoSec: Double = 50.0
+      let core = DeskReceiverCore(
+        depacketizer: HevcDepacketizer(),
+        nack: true,
+        sendPacket: { kind, plain in
+          if kind == deskKindReport { reports.append(plain) }
+        },
+        deliverUnits: { _, _ in },
+        monoUsFn: { UInt64(monoSec * 1_000_000.0) },
+        monoSecondsFn: { monoSec }
+      )
+      let prime = hexData((root["parity_fec"] as! [String: Any])["prime_packet"] as! String)
+      let baseCapture = beU64(prime, 9)
+      func makeFramePkt(frame: UInt64, seq: UInt16, captureNs: UInt64) -> Data {
+        var pkt = prime
+        pkt[0] = frame == 1 ? 0x09 : 0x08
+        var f = frame.bigEndian
+        withUnsafeBytes(of: &f) { pkt.replaceSubrange(1 ..< 9, with: $0) }
+        var c = captureNs.bigEndian
+        withUnsafeBytes(of: &c) { pkt.replaceSubrange(9 ..< 17, with: $0) }
+        pkt[19] = UInt8(seq >> 8)
+        pkt[20] = UInt8(seq & 0xff)
+        return pkt
+      }
+      for i in 0 ..< 3 {
+        monoSec = 50.0 + Double(i) * 0.016
+        core.receive(makeFramePkt(frame: UInt64(1 + i), seq: UInt16(10 + i), captureNs: baseCapture + UInt64(i) * 16_000_000), at: monoSec)
+      }
+      core.buildAndSendReport()
+      for i in 3 ..< 6 {
+        monoSec = 50.0 + Double(i) * 0.016 + 0.025
+        core.receive(makeFramePkt(frame: UInt64(1 + i), seq: UInt16(10 + i), captureNs: baseCapture + UInt64(i) * 16_000_000), at: monoSec)
+      }
+      core.buildAndSendReport()
+      check(reports.count == 2, "expected 2 reports")
+      let q0 = beU64(reports[0], 16)
+      let flag0 = beU64(reports[0], 24)
+      let q1 = beU64(reports[1], 16)
+      let flag1 = beU64(reports[1], 24)
+      check(flag0 == 1 && flag1 == 1, "report queue flag mismatch")
+      check(q0 < 50, "baseline queue should be ~0us, got \(q0)")
+      check(q1 >= 24_900 && q1 <= 25_100, "queued report should be ~25000us, got \(q1)")
+    }
 
     print("PASS: Swift desk golden vectors (all 8 groups)")
   }

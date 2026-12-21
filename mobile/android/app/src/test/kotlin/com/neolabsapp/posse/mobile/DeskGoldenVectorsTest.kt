@@ -149,7 +149,7 @@ class DeskGoldenVectorsTest {
                 sendPacket = { _, _ -> },
                 deliverUnits = { units, _ -> delivered.addAll(units) },
                 monoUsFn = { 1_000_000L },
-                wallSecondsFn = { 100.0 },
+                monoSecondsFn = { 100.0 },
             )
             core.receive(primePkt, 0.999)
             for (i in pkts.indices) {
@@ -245,6 +245,7 @@ class DeskGoldenVectorsTest {
             var nackCount = 0
             var refreshCount = 0
             var curMonoUs = 1_000_000L
+            var curMonoSec = 100.0
             val core = DeskReceiverCore(
                 nack = tc.getBoolean("nack"),
                 sendPacket = { kind, plain ->
@@ -255,12 +256,13 @@ class DeskGoldenVectorsTest {
                     for (u in units) delivered.add(u.frame)
                 },
                 monoUsFn = { curMonoUs },
-                wallSecondsFn = { 1000.0 },
+                monoSecondsFn = { curMonoSec },
             )
             val steps = tc.getJSONArray("steps")
             for (j in 0 until steps.length()) {
                 val st = steps.getJSONObject(j)
                 val t = st.getDouble("t")
+                curMonoSec = t
                 if (st.has("mono_us") && st.getString("mono_us").isNotEmpty()) {
                     curMonoUs = st.getString("mono_us").toLong()
                 }
@@ -283,6 +285,53 @@ class DeskGoldenVectorsTest {
             assertEquals("$name nack_count", exp.getInt("nack_count"), nackCount)
             assertEquals("$name refresh_count", exp.getInt("refresh_count"), refreshCount)
         }
+    }
+
+    @Test
+    fun monotonicQueueDelayIndependentOfWallClock() {
+        val reports = ArrayList<ByteArray>()
+        var monoSec = 50.0
+        val core = DeskReceiverCore(
+            nack = true,
+            sendPacket = { kind, plain ->
+                if (kind == DESK_KIND_REPORT) reports.add(plain)
+            },
+            deliverUnits = { _, _ -> },
+            monoUsFn = { (monoSec * 1_000_000.0).toLong() },
+            monoSecondsFn = { monoSec },
+        )
+        val prime = hex(root.getJSONObject("parity_fec").getString("prime_packet"))
+        val baseCapture = deskBeU64(prime, 9)
+        fun makeFramePkt(frame: Long, seq: Int, captureNs: Long): ByteArray {
+            val pkt = prime.copyOf()
+            pkt[0] = (if (frame == 1L) 0x09 else 0x08).toByte()
+            for (i in 0 until 8) pkt[1 + i] = (frame ushr (56 - 8 * i)).toByte()
+            for (i in 0 until 8) pkt[9 + i] = (captureNs ushr (56 - 8 * i)).toByte()
+            pkt[19] = (seq shr 8).toByte()
+            pkt[20] = seq.toByte()
+            return pkt
+        }
+        // 前 3 帧零额外排队，建立基线 floor
+        for (i in 0 until 3) {
+            monoSec = 50.0 + i * 0.016
+            core.receive(makeFramePkt(1L + i, 10 + i, baseCapture + i * 16_000_000L), monoSec)
+        }
+        core.buildAndSendReport()
+        // 后 3 帧增加 25ms 排队延迟
+        for (i in 3 until 6) {
+            monoSec = 50.0 + i * 0.016 + 0.025
+            core.receive(makeFramePkt(1L + i, 10 + i, baseCapture + i * 16_000_000L), monoSec)
+        }
+        core.buildAndSendReport()
+        assertEquals(2, reports.size)
+        val q0 = deskBeU64(reports[0], 16)
+        val flag0 = deskBeU64(reports[0], 24)
+        val q1 = deskBeU64(reports[1], 16)
+        val flag1 = deskBeU64(reports[1], 24)
+        assertEquals(1L, flag0)
+        assertEquals(1L, flag1)
+        assertTrue("baseline queue should be ~0us, got $q0", q0 < 50L)
+        assertTrue("queued report should be ~25000us, got $q1", q1 in 24_900L..25_100L)
     }
 
     private fun jsonLongList(arr: JSONArray): List<Long> =

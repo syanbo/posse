@@ -7,7 +7,7 @@ internal class DeskReceiverCore(
     private val sendPacket: (kind: Int, plain: ByteArray) -> Unit,
     private val deliverUnits: (units: List<AccessUnit>, arrival: Double) -> Unit,
     private val monoUsFn: () -> Long,
-    private val wallSecondsFn: () -> Double,
+    private val monoSecondsFn: () -> Double,
 ) {
     private val depacketizer = HevcDepacketizer()
     private val held = HashMap<Int, Pair<ByteArray, Double>>()
@@ -116,8 +116,23 @@ internal class DeskReceiverCore(
         return if (parityCacheSeq[idx] == seq) parityCacheData[idx] else null
     }
 
+    private fun recordLoss(n: Long) {
+        if (n <= 0) return
+        lossInterval += n
+        lossTotal += n
+    }
+
+    private fun countUncountedMissing(): Long {
+        var n = 0L
+        for (m in missing.values) {
+            if (m.asked == 0) n++
+        }
+        return n
+    }
+
     /// 一个视频包按 RTP 序号排进来。正好是下一个就交给拆包，再把排在后面已经到了的接着交；
-    /// 跳过了几个就记成丢包：Mac 认补发时先存着、点名要缺的，不认时照旧跳过去、要关键帧。
+    /// 跳过了几个先记入 missing：仅在真正发 NACK、奇偶还原、跳帧/放弃或 !nack 时计入丢包，避免 UDP 轻度乱序误记丢包。
+    /// 注：重传包与重复到达包仍按既有口径计入 packetsInterval。
     fun receive(plain: ByteArray, arrival: Double, fromParity: Boolean = false) {
         if (plain.size < 29) return
         val seq = deskBeU16(plain, 19)
@@ -137,6 +152,10 @@ internal class DeskReceiverCore(
         val miss = missing.remove(seq)
         if (miss != null) {
             filled = true
+            if (fromParity && miss.asked == 0) {
+                // 奇偶 0-RTT 还原在首轮 NACK 之前救回，补记真实丢包 1 次
+                recordLoss(1)
+            }
             if (!fromParity && !hasMeasuredRtt && miss.asked > 0) {
                 // 仅在连旧 Mac 尚未收到单调时钟回显时兜底估算 RTT
                 rtt = rtt * 0.8 + maxOf(arrival - miss.firstAsk, 0.005) * 0.2
@@ -149,15 +168,20 @@ internal class DeskReceiverCore(
         var burstMiss = false
         // highest 比 expect 还小一个（前面的都交了）时 far 是 -1
         val far = ((highest - expect) and 0xffff).toShort().toInt()
+        if (fromParity && miss == null && ahead > far) {
+            // 块尾包丢失且奇偶包先于后续包/Tail 到达，missing 尚未建表，显式补记 1 次丢包
+            recordLoss(1)
+        }
         if (ahead > far) {
             val gap = ahead - far - 1
-            if (gap > 0) {
-                lossInterval += gap
-                lossTotal += gap
-            }
             if (nack && gap > 0 && gap <= DESK_NACK_WINDOW) {
-                val useGrace = parityActive && gap == 1
-                val grace = if (useGrace) arrival + DESK_PARITY_GRACE else 0.0
+                // 单包缺口给予微宽限（奇偶激活 2ms / 纯乱序 3ms），规避 5G/Wi-Fi 轻度乱序误发 NACK 与误记丢包
+                val useGrace = gap == 1
+                val grace = when {
+                    !useGrace -> 0.0
+                    parityActive -> arrival + DESK_PARITY_GRACE
+                    else -> arrival + DESK_REORDER_GRACE
+                }
                 var s = (highest + 1) and 0xffff
                 while (s != seq) {
                     if (!missing.containsKey(s) && !held.containsKey(s)) {
@@ -169,7 +193,8 @@ internal class DeskReceiverCore(
                 if (!useGrace) immediateNack = true
                 if (gap >= 3) burstMiss = true
             } else if (gap > 0) {
-                // 不能补，或者一下断了太多（补也来不及）：跳过缺的，拆包看到序号断了会丢掉这一帧，接着等关键帧
+                // 不能补（!nack），或者一下断了太多（gap > NACK_WINDOW）：结清未计账的缺口与本次断档
+                recordLoss(countUncountedMissing() + gap.toLong())
                 held.clear()
                 missing.clear()
                 depacketizer.clearFrame()
@@ -307,8 +332,6 @@ internal class DeskReceiverCore(
         val far = ((highest - expect) and 0xffff).toShort().toInt()
         val gap = ahead - far
         if (gap <= 0) return
-        lossInterval += gap
-        lossTotal += gap
         if (nack && gap <= DESK_NACK_WINDOW) {
             var s = (highest + 1) and 0xffff
             repeat(gap) {
@@ -321,8 +344,10 @@ internal class DeskReceiverCore(
             if (gap >= 3) {
                 maybeRequestRefresh(t)
             }
+            // 由 serviceMissing 在首轮 NACK 时统一记账，避免与 noteTail 重复累加
             serviceMissing(t)
         } else {
+            recordLoss(countUncountedMissing() + gap.toLong())
             held.clear()
             missing.clear()
             depacketizer.clearFrame()
@@ -389,7 +414,7 @@ internal class DeskReceiverCore(
     private fun skipToRecovery(recoveryStartSeq: Int, isLTR: Boolean, t: Double) {
         var s = expect
         while (s != recoveryStartSeq) {
-            missing.remove(s)
+            missing.remove(s)?.let { if (it.asked == 0) recordLoss(1) }
             held.remove(s)
             s = (s + 1) and 0xffff
         }
@@ -403,7 +428,7 @@ internal class DeskReceiverCore(
         if (ready.isNotEmpty()) deliverUnits(ready, t)
     }
 
-    /// 点名要缺的包：新缺的马上要（带奇偶宽限的到期再要），3ms 后跟发 1 次轻量备份 NACK 抵御上行单包丢包，
+    /// 点名要缺的包：新缺的马上要（带微宽限的到期再要），3ms 后跟发 1 次轻量备份 NACK 抵御上行单包丢包，
     /// 后续按紧凑重试间隔跨 RTT 再要，最多四次。最前缺包达短预算且 held 已有完整恢复帧时直接无花屏跳帧。
     fun serviceMissing(t: Double) {
         if (!nack || missing.isEmpty()) return
@@ -419,7 +444,10 @@ internal class DeskReceiverCore(
                 if (ready) {
                     ask.add(seq)
                     miss.lastAsk = t
-                    if (miss.asked == 0) miss.firstAsk = t
+                    if (miss.asked == 0) {
+                        miss.firstAsk = t
+                        recordLoss(1)
+                    }
                     miss.asked++
                 }
             }
@@ -453,6 +481,7 @@ internal class DeskReceiverCore(
         if (!(t - first.found > giveUp || held.size > 2048)) return
         val resume = held.keys.minByOrNull { (it - expect) and 0xffff }
         if (resume == null) {
+            recordLoss(countUncountedMissing())
             missing.clear()
             expect = (highest + 1) and 0xffff
             markLost()
@@ -460,7 +489,7 @@ internal class DeskReceiverCore(
         }
         var s = expect
         while (s != resume) {
-            missing.remove(s)
+            missing.remove(s)?.let { if (it.asked == 0) recordLoss(1) }
             s = (s + 1) and 0xffff
         }
         depacketizer.clearFrame()
@@ -533,12 +562,13 @@ internal class DeskReceiverCore(
         sendPacket(DESK_KIND_REPORT, raw)
     }
 
+    /// 单调时钟与 Mac 采集时刻做差，常数钟差在 median - floor 时自动抵消；手机 NTP 校时不再污染延迟基线。
     private fun noteDelay(capture: Long) {
         if (capture <= 0) return
-        val wall = wallSecondsFn()
-        val delay = wall - capture / 1e9
+        val mono = monoSecondsFn()
+        val delay = mono - capture / 1e9
         delays.add(delay)
-        val second = wall.toLong()
+        val second = kotlin.math.floor(mono).toLong()
         val last = delayFloor.lastOrNull()
         if (last != null && last.first == second) {
             delayFloor[delayFloor.size - 1] = second to minOf(last.second, delay)

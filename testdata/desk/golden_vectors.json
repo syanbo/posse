@@ -596,6 +596,124 @@
         "parity_recovered": 1,
         "recoveries": 0,
         "ltr_recoveries": 0,
+        "nack_count": 0,
+        "refresh_count": 0
+      }
+    },
+    {
+      "name": "reorder_within_grace_zero_loss",
+      "nack": true,
+      "steps": [
+        {
+          "op": "video",
+          "t": 1,
+          "plain": "0b000000000000000117979d008a35e4008060000a000005dc483400014001102132435465768899aabbccddee0011"
+        },
+        {
+          "op": "video",
+          "t": 1.001,
+          "plain": "03000000000000000117979d008a35e4008060000b000005dc4834000142012031425364758698a9bacbdcedfe102132435465768899aa"
+        },
+        {
+          "op": "video",
+          "t": 1.002,
+          "plain": "03000000000000000117979d008a35e4008060000c000005dc48340001440130415263748596a8b9cadbec"
+        },
+        {
+          "op": "video",
+          "t": 1.003,
+          "plain": "03000000000000000117979d008a35e40080e0000d000005dc4834000126012132435465768799aabbccddeeff11223344556677899aabbccddeef01122334"
+        },
+        {
+          "op": "video",
+          "t": 1.016,
+          "plain": "08000000000000000217979d008b2a080080e0000e00000bb8483400010201223344556677889aabbccddeef00122334455667788a9bacbdcedff002132435"
+        },
+        {
+          "op": "video",
+          "t": 1.033,
+          "plain": "08000000000000000417979d008d30d48080e00010000017704834000102012435465768798a9cadbecfe0f1021425364758697a8c9daebfd0e1f20415263748596a7c8d9eafc0d1e2f40516273849"
+        },
+        {
+          "op": "service",
+          "t": 1.034
+        },
+        {
+          "op": "video",
+          "t": 1.035,
+          "plain": "08000000000000000317979d008c2d6e4080e0000f00001194483400010201233445566778899bacbdcedff001132435465768798b9cadbecfe0f1031425364758697b8c9daebf"
+        }
+      ],
+      "expect": {
+        "delivered_frames": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "loss_total": 0,
+        "parity_recovered": 0,
+        "recoveries": 0,
+        "ltr_recoveries": 0,
+        "nack_count": 0,
+        "refresh_count": 0
+      }
+    },
+    {
+      "name": "reorder_past_grace_triggers_nack_and_loss",
+      "nack": true,
+      "steps": [
+        {
+          "op": "video",
+          "t": 1,
+          "plain": "0b000000000000000117979d008a35e4008060000a000005dc483400014001102132435465768899aabbccddee0011"
+        },
+        {
+          "op": "video",
+          "t": 1.001,
+          "plain": "03000000000000000117979d008a35e4008060000b000005dc4834000142012031425364758698a9bacbdcedfe102132435465768899aa"
+        },
+        {
+          "op": "video",
+          "t": 1.002,
+          "plain": "03000000000000000117979d008a35e4008060000c000005dc48340001440130415263748596a8b9cadbec"
+        },
+        {
+          "op": "video",
+          "t": 1.003,
+          "plain": "03000000000000000117979d008a35e40080e0000d000005dc4834000126012132435465768799aabbccddeeff11223344556677899aabbccddeef01122334"
+        },
+        {
+          "op": "video",
+          "t": 1.016,
+          "plain": "08000000000000000217979d008b2a080080e0000e00000bb8483400010201223344556677889aabbccddeef00122334455667788a9bacbdcedff002132435"
+        },
+        {
+          "op": "video",
+          "t": 1.033,
+          "plain": "08000000000000000417979d008d30d48080e00010000017704834000102012435465768798a9cadbecfe0f1021425364758697a8c9daebfd0e1f20415263748596a7c8d9eafc0d1e2f40516273849"
+        },
+        {
+          "op": "service",
+          "t": 1.037
+        },
+        {
+          "op": "video",
+          "t": 1.045,
+          "plain": "08000000000000000317979d008c2d6e4080e0000f00001194483400010201233445566778899bacbdcedff001132435465768798b9cadbecfe0f1031425364758697b8c9daebf"
+        }
+      ],
+      "expect": {
+        "delivered_frames": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "loss_total": 1,
+        "parity_recovered": 0,
+        "recoveries": 0,
+        "ltr_recoveries": 0,
         "nack_count": 1,
         "refresh_count": 0
       }
@@ -651,6 +769,109 @@
         "recoveries": 0,
         "ltr_recoveries": 0,
         "nack_count": 1,
+        "refresh_count": 0
+      }
+    },
+    {
+      "name": "parity_rescues_unseen_tail_packet",
+      "nack": true,
+      "steps": [
+        {
+          "op": "video",
+          "t": 1,
+          "plain": "0b000000000000000117979d008a35e4008060000a000005dc483400014001102132435465768899aabbccddee0011"
+        },
+        {
+          "op": "video",
+          "t": 1.001,
+          "plain": "03000000000000000117979d008a35e4008060000b000005dc4834000142012031425364758698a9bacbdcedfe102132435465768899aa"
+        },
+        {
+          "op": "video",
+          "t": 1.002,
+          "plain": "03000000000000000117979d008a35e4008060000c000005dc48340001440130415263748596a8b9cadbec"
+        },
+        {
+          "op": "video",
+          "t": 1.003,
+          "plain": "03000000000000000117979d008a35e40080e0000d000005dc4834000126012132435465768799aabbccddeeff11223344556677899aabbccddeef01122334"
+        },
+        {
+          "op": "video",
+          "t": 1.016,
+          "plain": "08000000000000000217979d008b2a080080e0000e00000bb8483400010201223344556677889aabbccddeef00122334455667788a9bacbdcedff002132435"
+        },
+        {
+          "op": "video",
+          "t": 1.033,
+          "plain": "08000000000000000317979d008c2d6e4080e0000f00001194483400010201233445566778899bacbdcedff001132435465768798b9cadbecfe0f1031425364758697b8c9daebf"
+        },
+        {
+          "op": "parity",
+          "t": 1.035,
+          "plain": "000e0300003708000000000000000517979d008a37b2c080e0001100000d5c4834000102012532475469768b9daabfcce1ee031522374459667b8d9aafbcd1def3051227340f0103070103017fd1e2f40516273849"
+        }
+      ],
+      "expect": {
+        "delivered_frames": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "loss_total": 1,
+        "parity_recovered": 1,
+        "recoveries": 0,
+        "ltr_recoveries": 0,
+        "nack_count": 0,
+        "refresh_count": 0
+      }
+    },
+    {
+      "name": "no_nack_legacy_immediate_loss",
+      "nack": false,
+      "steps": [
+        {
+          "op": "video",
+          "t": 1,
+          "plain": "0b000000000000000117979d008a35e4008060000a000005dc483400014001102132435465768899aabbccddee0011"
+        },
+        {
+          "op": "video",
+          "t": 1.001,
+          "plain": "03000000000000000117979d008a35e4008060000b000005dc4834000142012031425364758698a9bacbdcedfe102132435465768899aa"
+        },
+        {
+          "op": "video",
+          "t": 1.002,
+          "plain": "03000000000000000117979d008a35e4008060000c000005dc48340001440130415263748596a8b9cadbec"
+        },
+        {
+          "op": "video",
+          "t": 1.003,
+          "plain": "03000000000000000117979d008a35e40080e0000d000005dc4834000126012132435465768799aabbccddeeff11223344556677899aabbccddeef01122334"
+        },
+        {
+          "op": "video",
+          "t": 1.016,
+          "plain": "08000000000000000217979d008b2a080080e0000e00000bb8483400010201223344556677889aabbccddeef00122334455667788a9bacbdcedff002132435"
+        },
+        {
+          "op": "video",
+          "t": 1.033,
+          "plain": "08000000000000000417979d008d30d48080e00010000017704834000102012435465768798a9cadbecfe0f1021425364758697a8c9daebfd0e1f20415263748596a7c8d9eafc0d1e2f40516273849"
+        }
+      ],
+      "expect": {
+        "delivered_frames": [
+          1,
+          2
+        ],
+        "loss_total": 1,
+        "parity_recovered": 0,
+        "recoveries": 0,
+        "ltr_recoveries": 0,
+        "nack_count": 0,
         "refresh_count": 0
       }
     },

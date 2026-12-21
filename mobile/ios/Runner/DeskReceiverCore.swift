@@ -8,7 +8,7 @@ final class DeskReceiverCore {
   private let sendPacket: (UInt8, Data) -> Void
   private let deliverUnits: ([DeskAccessUnit], Double) -> Void
   private let monoUsFn: () -> UInt64
-  private let wallSecondsFn: () -> Double
+  private let monoSecondsFn: () -> Double
 
   private var held: [UInt16: (Data, Double)] = [:]
   private var missing: [UInt16: DeskMiss] = [:]
@@ -50,14 +50,14 @@ final class DeskReceiverCore {
     sendPacket: @escaping (UInt8, Data) -> Void,
     deliverUnits: @escaping ([DeskAccessUnit], Double) -> Void,
     monoUsFn: @escaping () -> UInt64 = deskMonoUs,
-    wallSecondsFn: @escaping () -> Double = { Date().timeIntervalSince1970 }
+    monoSecondsFn: @escaping () -> Double = deskMonoSeconds
   ) {
     self.depacketizer = depacketizer
     self.nack = nack
     self.sendPacket = sendPacket
     self.deliverUnits = deliverUnits
     self.monoUsFn = monoUsFn
-    self.wallSecondsFn = wallSecondsFn
+    self.monoSecondsFn = monoSecondsFn
   }
 
   func reset() {
@@ -115,6 +115,24 @@ final class DeskReceiverCore {
     return nil
   }
 
+  private func recordLoss(_ n: Int) {
+    guard n > 0 else { return }
+    let delta = UInt32(n)
+    lossInterval += delta
+    lossTotal += delta
+  }
+
+  private func countUncountedMissing() -> Int {
+    var n = 0
+    for m in missing.values where m.asked == 0 {
+      n += 1
+    }
+    return n
+  }
+
+  /// 一个视频包按 RTP 序号排进来。跳过了几个先记入 missing：仅在真正发 NACK、奇偶还原、
+  /// 跳帧/放弃或 !nack 时计入丢包，避免 UDP 轻度乱序误记丢包。
+  /// 注：重传包与重复到达包仍按既有口径计入 packetsInterval。
   func receive(_ plain: Data, at arrival: Double, fromParity: Bool = false) {
     guard plain.count >= 29 else { return }
     let seq = beU16(plain, 19)
@@ -130,8 +148,13 @@ final class DeskReceiverCore {
     if ahead >= 32768 { return }
     cacheVideo(seq: seq, plain: plain)
     var filled = fromParity
-    if let miss = missing.removeValue(forKey: seq) {
+    let miss = missing.removeValue(forKey: seq)
+    if let miss {
       filled = true
+      if fromParity && miss.asked == 0 {
+        // 奇偶 0-RTT 还原在首轮 NACK 之前救回，补记真实丢包 1 次
+        recordLoss(1)
+      }
       if !fromParity, !hasMeasuredRtt, miss.asked > 0 {
         rtt = rtt * 0.8 + max(arrival - miss.firstAsk, 0.005) * 0.2
       }
@@ -142,15 +165,23 @@ final class DeskReceiverCore {
     var immediateNack = false
     var burstMiss = false
     let far = Int(Int16(bitPattern: highest &- expect))
+    if fromParity && miss == nil && Int(ahead) > far {
+      // 块尾包丢失且奇偶包先于后续包/Tail 到达，missing 尚未建表，显式补记 1 次丢包
+      recordLoss(1)
+    }
     if Int(ahead) > far {
       let gap = Int(ahead) - far - 1
-      if gap > 0 {
-        lossInterval += UInt32(gap)
-        lossTotal += UInt32(gap)
-      }
       if nack, gap > 0, gap <= deskNackWindow {
-        let useGrace = parityActive && gap == 1
-        let grace = useGrace ? arrival + deskParityGrace : 0
+        // 单包缺口给予微宽限（奇偶激活 2ms / 纯乱序 3ms），规避 5G/Wi-Fi 轻度乱序误发 NACK 与误记丢包
+        let useGrace = gap == 1
+        let grace: Double
+        if !useGrace {
+          grace = 0
+        } else if parityActive {
+          grace = arrival + deskParityGrace
+        } else {
+          grace = arrival + deskReorderGrace
+        }
         var s = highest &+ 1
         while s != seq {
           if missing[s] == nil && held[s] == nil {
@@ -166,6 +197,7 @@ final class DeskReceiverCore {
           burstMiss = true
         }
       } else if gap > 0 {
+        recordLoss(countUncountedMissing() + gap)
         held.removeAll()
         missing.removeAll()
         depacketizer.clearFrame()
@@ -306,8 +338,6 @@ final class DeskReceiverCore {
     let far = Int(Int16(bitPattern: highest &- expect))
     let gap = Int(ahead) - far
     guard gap > 0 else { return }
-    lossInterval += UInt32(gap)
-    lossTotal += UInt32(gap)
     if nack, gap <= deskNackWindow {
       var s = highest &+ 1
       for _ in 0 ..< gap {
@@ -320,8 +350,10 @@ final class DeskReceiverCore {
       if gap >= 3 {
         maybeRequestRefresh(now)
       }
+      // 由 serviceMissing 在首轮 NACK 时统一记账，避免与 noteTail 重复累加
       serviceMissing(now)
     } else {
+      recordLoss(countUncountedMissing() + gap)
       held.removeAll()
       missing.removeAll()
       depacketizer.clearFrame()
@@ -385,7 +417,9 @@ final class DeskReceiverCore {
   private func skipToRecovery(_ recoveryStartSeq: UInt16, isLTR: Bool, at now: Double) {
     var s = expect
     while s != recoveryStartSeq {
-      missing.removeValue(forKey: s)
+      if let m = missing.removeValue(forKey: s), m.asked == 0 {
+        recordLoss(1)
+      }
       held.removeValue(forKey: s)
       s = s &+ 1
     }
@@ -419,7 +453,10 @@ final class DeskReceiverCore {
       if ready {
         ask.append(seq)
         missing[seq]!.lastAsk = now
-        if miss.asked == 0 { missing[seq]!.firstAsk = now }
+        if miss.asked == 0 {
+          missing[seq]!.firstAsk = now
+          recordLoss(1)
+        }
         missing[seq]!.asked += 1
       }
     }
@@ -450,6 +487,7 @@ final class DeskReceiverCore {
     let giveUp = min(max(rtt * 3 + 0.1, 0.25), 1.0)
     guard now - first.found > giveUp || held.count > 2048 else { return }
     guard let resume = held.keys.min(by: { ($0 &- expect) < ($1 &- expect) }) else {
+      recordLoss(countUncountedMissing())
       missing.removeAll()
       expect = highest &+ 1
       markLost()
@@ -457,7 +495,9 @@ final class DeskReceiverCore {
     }
     var s = expect
     while s != resume {
-      missing.removeValue(forKey: s)
+      if let m = missing.removeValue(forKey: s), m.asked == 0 {
+        recordLoss(1)
+      }
       s = s &+ 1
     }
     depacketizer.clearFrame()
@@ -537,12 +577,13 @@ final class DeskReceiverCore {
     sendPacket(deskKindReport, raw)
   }
 
+  /// 单调时钟与 Mac 采集时刻做差，常数钟差在 median - floor 时自动抵消；手机 NTP 校时不再污染延迟基线。
   private func noteDelay(capture: UInt64) {
     guard capture > 0 else { return }
-    let now = wallSecondsFn()
-    let delay = now - Double(capture) / 1e9
+    let mono = monoSecondsFn()
+    let delay = mono - Double(capture) / 1e9
     delays.append(delay)
-    let second = Int(now)
+    let second = Int(floor(mono))
     if let last = delayFloor.last, last.0 == second {
       delayFloor[delayFloor.count - 1].1 = min(last.1, delay)
     } else {

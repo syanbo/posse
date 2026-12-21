@@ -24,6 +24,7 @@ let deskNackWindow = 512
 let deskParityCacheSize = 512
 let deskParityBlockCap = 32
 let deskParityGrace: Double = 0.002
+let deskReorderGrace: Double = 0.003
 let deskBackupNackDelay: Double = 0.003
 let deskRefreshGap: Double = 0.035
 let deskRelayTokenLen = 16

@@ -472,7 +472,7 @@ class DeskSession(
             sendPacket = { kind, plain -> send(kind, plain) },
             deliverUnits = { units, _ -> flushUnits(units) },
             monoUsFn = ::monoUs,
-            wallSecondsFn = { System.currentTimeMillis() / 1000.0 },
+            monoSecondsFn = ::now,
         )
         core.onFrameRollback = { frame ->
             synchronized(statsLock) {
