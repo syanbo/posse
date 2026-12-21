@@ -2750,13 +2750,17 @@ class _DeskPageState extends State<DeskPage>
     SystemChrome.setEnabledSystemUIMode(wanted);
   }
 
-  /// 在退栈动画开始前立刻恢复边到边系统栏，避免等到 dispose() 才恢复导致下层主页二次跳动。
+  /// 在退栈动画开始前立刻恢复边到边系统栏，并在安卓 SurfaceView 模式下立即卸载平台视图，
+  /// 避免等到 dispose() 才恢复/拆解导致下层主页跳动或闪出残留桌面帧。
   void _beginExitSystemUi() {
     if (_leaving) return;
     _leaving = true;
     if (_ui != SystemUiMode.edgeToEdge) {
       _ui = SystemUiMode.edgeToEdge;
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    if (_stats.view && mounted) {
+      setState(() {});
     }
   }
 
@@ -3634,7 +3638,7 @@ class _DeskPageState extends State<DeskPage>
             color: DeskColors.picture,
           ),
         ),
-        if (_texture != null)
+        if (_texture != null && !(_leaving && _stats.view))
           Positioned(
             left: image.left,
             top: image.top,
@@ -3653,6 +3657,7 @@ class _DeskPageState extends State<DeskPage>
 
   /// 画面上的提示：waiting 是在等（转圈），failed 是连不上（红色图标）。
   _Banner? _banner() {
+    if (_leaving) return null;
     final l = context.l10n;
     if (_background) return _Banner(l.deskPaused);
     if (_viewNote != null) return _Banner(_viewNote!);

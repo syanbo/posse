@@ -70,13 +70,23 @@ class DeskPlugin(
                 override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {}
 
                 override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
-                    viewSurface = null
-                    current()?.setViewSurface(null)
+                    if (viewSurface === holder.surface) {
+                        viewSurface = null
+                        current()?.setViewSurface(null)
+                    }
                 }
             })
             return object : io.flutter.plugin.platform.PlatformView {
                 override fun getView(): android.view.View = surfaceView
-                override fun dispose() {}
+                override fun dispose() {
+                    // 退页拆解 Hybrid Composition 时立刻隐藏 SurfaceView，
+                    // 避免 SurfaceFlinger 在切换回 FlutterSurfaceView 的瞬间把上一帧桌面画面闪到主页上。
+                    surfaceView.visibility = android.view.View.GONE
+                    if (viewSurface === surfaceView.holder.surface) {
+                        viewSurface = null
+                        current()?.setViewSurface(null)
+                    }
+                }
             }
         }
     }
