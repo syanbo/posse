@@ -1684,8 +1684,9 @@ func (e *engine) control() {
 				e.queueVirtualDisplay(*c.VirtualDisplay)
 			}
 		case CtrlMoveActiveWindow:
+			wid := c.Window
 			go func() {
-				_ = e.moveActiveWindowToVirtual()
+				_ = e.moveActiveWindowToVirtual(wid)
 			}()
 		case CtrlMatchMode:
 			if c.MatchMode != nil {

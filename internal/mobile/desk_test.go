@@ -314,7 +314,7 @@ func TestDeskShieldRPC(t *testing.T) {
 func TestDeskVirtualDisplayAndMoveActiveWindowRPC(t *testing.T) {
 	h := &fakeHost{terms: map[string]*term.Terminal{}}
 	gotSpec := make(chan DeskVirtualDisplaySpec, 4)
-	moved := make(chan struct{}, 2)
+	moved := make(chan uint32, 4)
 	pinned := make(chan uint32, 4)
 	h.desk = func(ctx context.Context, req DeskRequest, notify func(DeskEvent)) (DeskReady, error) {
 		return DeskReady{
@@ -325,8 +325,8 @@ func TestDeskVirtualDisplayAndMoveActiveWindowRPC(t *testing.T) {
 				gotSpec <- spec
 				return nil
 			},
-			MoveActiveWindow: func() error {
-				moved <- struct{}{}
+			MoveActiveWindow: func(windowID uint32) error {
+				moved <- windowID
 				return nil
 			},
 		}, nil
@@ -378,11 +378,19 @@ func TestDeskVirtualDisplayAndMoveActiveWindowRPC(t *testing.T) {
 		t.Fatalf("destroy spec = %+v", s)
 	}
 
-	// 移入活跃窗口
+	// 移入活跃窗口（未指定 id -> 0）以及指定窗口 ID
 	if r := result(t, p.next(p.call("desk.moveActiveWindow", map[string]any{}))); r["moved"] != true {
 		t.Fatalf("desk.moveActiveWindow reply = %v", r)
 	}
-	<-moved
+	if got := <-moved; got != 0 {
+		t.Fatalf("desk.moveActiveWindow({}) windowID = %d, want 0", got)
+	}
+	if r := result(t, p.next(p.call("desk.moveActiveWindow", map[string]any{"id": 4242}))); r["moved"] != true || r["id"] != float64(4242) {
+		t.Fatalf("desk.moveActiveWindow(4242) reply = %v", r)
+	}
+	if got := <-moved; got != 4242 {
+		t.Fatalf("desk.moveActiveWindow(4242) windowID = %d, want 4242", got)
+	}
 
 	// desk.fps 支持 120 与小窗省电 5
 	for _, want := range []uint32{120, 5} {

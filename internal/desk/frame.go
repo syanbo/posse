@@ -339,6 +339,12 @@ func WriteControl(w io.Writer, c Control) error {
 			return err
 		}
 		body = append([]byte{c.Kind}, raw...)
+	case CtrlMoveActiveWindow:
+		if c.Window != 0 {
+			body = controlU32(c.Kind, c.Window)
+		} else {
+			body = []byte{c.Kind}
+		}
 	default:
 		body = []byte{c.Kind}
 	}
@@ -457,6 +463,15 @@ func ReadControl(r io.Reader) (Control, error) {
 			return Control{}, err
 		}
 		c.Drop = &req
+	case CtrlMoveActiveWindow:
+		switch len(buf) {
+		case 1:
+			c.Window = 0
+		case 5:
+			c.Window = binary.LittleEndian.Uint32(buf[1:5])
+		default:
+			return Control{}, fmt.Errorf("desk: control %d has %d bytes, want 1 or 5", c.Kind, len(buf))
+		}
 	}
 	return c, nil
 }

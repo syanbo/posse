@@ -823,7 +823,7 @@ func (c *conn) dispatch(req request) error {
 	case "desk.virtualDisplay":
 		return c.deskVirtualDisplayRPC(req.ID, p)
 	case "desk.moveActiveWindow":
-		return c.deskMoveActiveWindowRPC(req.ID)
+		return c.deskMoveActiveWindowRPC(req.ID, p)
 	case "terminal.unsubscribe":
 		var a struct {
 			SubscriptionID string `json:"subscriptionId"`

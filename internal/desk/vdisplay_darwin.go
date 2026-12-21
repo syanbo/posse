@@ -49,9 +49,10 @@ type vdisplayAPI struct {
 	cfStringUTF8 func(uintptr, *byte, int, uint32) bool
 	keyDupLowRes uintptr
 
-	// Accessibility 坐标/尺寸值构造与读取（将活跃窗口移入虚拟屏）
+	// Accessibility 坐标/尺寸值构造与读取（将活跃或指定窗口移入虚拟屏）
 	axValueCreate func(int32, unsafe.Pointer) uintptr
 	axValueGet    func(uintptr, int32, unsafe.Pointer) bool
+	axGetWindow   func(uintptr, *uint32) int32
 
 	// ObjC 消息调用器（避免 amd64 大结构返回问题，虚拟屏均仅传标量/cgSize）
 	setU32       func(objc.ID, objc.SEL, uint32)
@@ -99,6 +100,7 @@ func (v *vdisplayAPI) load() {
 		v.keyDupLowRes = softCF(cg, "kCGDisplayShowDuplicateLowResolutionModes")
 		v.axValueCreate = softFn[func(int32, unsafe.Pointer) uintptr](hi, "AXValueCreate")
 		v.axValueGet = softFn[func(uintptr, int32, unsafe.Pointer) bool](hi, "AXValueGetValue")
+		v.axGetWindow = softFn[func(uintptr, *uint32) int32](hi, "_AXUIElementGetWindow")
 
 		if sendAddr != 0 {
 			purego.RegisterFunc(&v.setU32, sendAddr)
@@ -497,8 +499,8 @@ func (e *engine) setVirtualDisplay(spec VirtualDisplaySpec) error {
 	return nil
 }
 
-// moveActiveWindowToVirtual 通过 Accessibility 将当前前台活跃应用窗口移入虚拟屏居中适配。
-func (e *engine) moveActiveWindowToVirtual() error {
+// moveActiveWindowToVirtual 通过 Accessibility 将指定窗口（targetWID > 0）或当前前台活跃窗口（targetWID == 0）移入虚拟屏居中适配。
+func (e *engine) moveActiveWindowToVirtual(targetWID uint32) error {
 	vid := e.vmonID.Load()
 	if vid == 0 {
 		return errors.New("desk: no active virtual display")
@@ -520,14 +522,31 @@ func (e *engine) moveActiveWindowToVirtual() error {
 			cy := w.Y + w.H/2
 			return cx >= bounds.X && cx < bounds.X+bounds.W && cy >= bounds.Y && cy < bounds.Y+bounds.H
 		}
-		pid := e.mac.frontPID()
+		var pid int32
+		var targetRaw *rawWindow
 		selfPID := int32(os.Getpid())
-		if pid == 0 || pid == selfPID {
-			// 若前台是自身采集进程，优先选物理屏上最顶层的非排除普通应用窗口
+		if targetWID != 0 {
 			for _, w := range e.mac.windowInfos(cgListOnScreen|cgListExcludeDesktop, 0) {
-				if w.Layer == 0 && w.PID != 0 && w.PID != selfPID && !slices.Contains(excluded, w.ID) && !inVirtual(w) {
+				if w.ID == targetWID && w.PID != 0 && w.PID != selfPID {
+					cp := w
+					targetRaw = &cp
 					pid = w.PID
 					break
+				}
+			}
+			if pid == 0 {
+				moveErr = fmt.Errorf("desk: target window %d not found", targetWID)
+				return
+			}
+		} else {
+			pid = e.mac.frontPID()
+			if pid == 0 || pid == selfPID {
+				// 若前台是自身采集进程，优先选物理屏上最顶层的非排除普通应用窗口
+				for _, w := range e.mac.windowInfos(cgListOnScreen|cgListExcludeDesktop, 0) {
+					if w.Layer == 0 && w.PID != 0 && w.PID != selfPID && !slices.Contains(excluded, w.ID) && !inVirtual(w) {
+						pid = w.PID
+						break
+					}
 				}
 			}
 		}
@@ -543,16 +562,60 @@ func (e *engine) moveActiveWindowToVirtual() error {
 		defer e.mac.cfRelease(app)
 
 		var win uintptr
-		if rc := e.mac.axCopy(app, uintptr(e.mac.string("AXFocusedWindow")), &win); rc != 0 || win == 0 {
+		if targetWID != 0 {
+			// 多窗口 App（如浏览器 / IDE）按 CGWindowID 精确匹配目标窗口，缺失私有符号时按坐标与尺寸兜底。
 			var wins uintptr
 			if rc2 := e.mac.axCopy(app, uintptr(e.mac.string("AXWindows")), &wins); rc2 == 0 && wins != 0 {
-				if e.mac.arrayCountCF(wins) > 0 {
-					win = e.mac.arrayGet(wins, 0)
-					if win != 0 {
-						e.mac.cfRetain(win)
+				n := int(e.mac.arrayCountCF(wins))
+				bestScore := math.MaxFloat64
+				for i := range n {
+					cand := e.mac.arrayGet(wins, uintptr(i))
+					if cand == 0 {
+						continue
+					}
+					if vdisp.axGetWindow != nil {
+						var cid uint32
+						if vdisp.axGetWindow(cand, &cid) == 0 && cid == targetWID {
+							win = cand
+							break
+						}
+					}
+					if targetRaw != nil && vdisp.axValueGet != nil {
+						var p, s cgPoint
+						var pv, sv uintptr
+						if e.mac.axCopy(cand, uintptr(e.mac.string("AXPosition")), &pv) == 0 && pv != 0 {
+							vdisp.axValueGet(pv, 1, unsafe.Pointer(&p))
+							e.mac.cfRelease(pv)
+						}
+						if e.mac.axCopy(cand, uintptr(e.mac.string("AXSize")), &sv) == 0 && sv != 0 {
+							vdisp.axValueGet(sv, 2, unsafe.Pointer(&s))
+							e.mac.cfRelease(sv)
+						}
+						score := math.Abs(p.X-targetRaw.X) + math.Abs(p.Y-targetRaw.Y) + math.Abs(s.X-targetRaw.W) + math.Abs(s.Y-targetRaw.H)
+						if score < bestScore {
+							bestScore = score
+							win = cand
+						}
 					}
 				}
+				if win != 0 {
+					e.mac.cfRetain(win)
+				}
 				e.mac.cfRelease(wins)
+			}
+		}
+		if win == 0 {
+			if rc := e.mac.axCopy(app, uintptr(e.mac.string("AXFocusedWindow")), &win); rc != 0 || win == 0 {
+				var wins uintptr
+				if rc2 := e.mac.axCopy(app, uintptr(e.mac.string("AXWindows")), &wins); rc2 == 0 && wins != 0 {
+					if e.mac.arrayCountCF(wins) > 0 {
+						win = e.mac.arrayGet(wins, 0)
+						if win != 0 {
+							e.mac.cfRetain(win)
+						}
+					}
+					e.mac.cfRelease(wins)
+				}
 			}
 		}
 		if win == 0 {

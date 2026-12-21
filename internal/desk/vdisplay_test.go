@@ -100,8 +100,15 @@ func TestVirtualDisplaySpecValidationAndMoveFrame(t *testing.T) {
 		t.Fatalf("ReadControl virtual = (%+v, %v)", c1, err)
 	}
 	c2, err := ReadControl(&buf)
-	if err != nil || c2.Kind != CtrlMoveActiveWindow {
+	if err != nil || c2.Kind != CtrlMoveActiveWindow || c2.Window != 0 {
 		t.Fatalf("ReadControl moveActiveWindow = (%+v, %v)", c2, err)
+	}
+	if err := WriteControl(&buf, Control{Kind: CtrlMoveActiveWindow, Window: 8899}); err != nil {
+		t.Fatalf("WriteControl moveActiveWindow(8899): %v", err)
+	}
+	c3, err := ReadControl(&buf)
+	if err != nil || c3.Kind != CtrlMoveActiveWindow || c3.Window != 8899 {
+		t.Fatalf("ReadControl moveActiveWindow(8899) = (%+v, %v)", c3, err)
 	}
 
 	// ComputeMovedWindowFrame：超宽超高窗口应收敛到虚拟屏内部并避开顶部菜单栏

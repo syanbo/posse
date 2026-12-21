@@ -63,8 +63,8 @@ type DeskReady struct {
 	Shield   func(ctx context.Context, on bool) (bool, error) `json:"-"`
 	// VirtualDisplay 支持从手机按设备比例创建、原地重配或销毁原生虚拟显示器（desk.virtualDisplay）。
 	VirtualDisplay func(spec DeskVirtualDisplaySpec) error `json:"-"`
-	// MoveActiveWindow 将当前前台活跃窗口移入虚拟屏居中适配（desk.moveActiveWindow）。
-	MoveActiveWindow func() error `json:"-"`
+	// MoveActiveWindow 将指定窗口（id > 0）或当前前台活跃窗口（id == 0）移入虚拟屏居中适配（desk.moveActiveWindow）。
+	MoveActiveWindow func(windowID uint32) error `json:"-"`
 }
 
 // DeskEvent 是订阅期间推给手机的事件。Type 是 state 或 end；State、Reason 是固定的词，见 docs/features/mobile.md。
@@ -484,10 +484,18 @@ func (c *conn) deskVirtualDisplayRPC(id string, raw json.RawMessage) error {
 	})
 }
 
-// deskMoveActiveWindowRPC 是 desk.moveActiveWindow：将当前前台活跃窗口移入虚拟屏居中适配。
-func (c *conn) deskMoveActiveWindowRPC(id string) error {
+// deskMoveActiveWindowRPC 是 desk.moveActiveWindow：将指定窗口（可选 id）或当前前台活跃窗口移入虚拟屏居中适配。
+func (c *conn) deskMoveActiveWindowRPC(id string, raw json.RawMessage) error {
+	var p struct {
+		ID uint32 `json:"id"`
+	}
+	if len(raw) > 0 && string(raw) != "null" {
+		if json.Unmarshal(raw, &p) != nil {
+			return c.fail(id, "bad_params", "params must be an object")
+		}
+	}
 	c.smu.Lock()
-	var fn func() error
+	var fn func(uint32) error
 	if c.desk != nil && c.deskCtx.Err() == nil {
 		fn = c.desk.MoveActiveWindow
 	}
@@ -495,11 +503,11 @@ func (c *conn) deskMoveActiveWindowRPC(id string) error {
 	if fn == nil {
 		return c.fail(id, "unavailable", "move active window is unavailable")
 	}
-	if err := fn(); err != nil {
+	if err := fn(p.ID); err != nil {
 		c.replyOrFail(id, nil, err)
 		return nil
 	}
-	return c.reply(id, map[string]any{"moved": true})
+	return c.reply(id, map[string]any{"moved": true, "id": p.ID})
 }
 
 func (c *conn) deskUnsubscribe(id string) error {

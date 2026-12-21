@@ -629,14 +629,14 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 			virtualMu.Unlock()
 			return nil
 		}
-		base.MoveActiveWindow = func() error {
+		base.MoveActiveWindow = func(windowID uint32) error {
 			virtualMu.Lock()
 			hasVirtual := activeVirtual != nil
 			virtualMu.Unlock()
 			if !hasVirtual {
 				return mobile.DeskError("unavailable", "no active virtual display")
 			}
-			return desk.WriteControl(control, desk.Control{Kind: desk.CtrlMoveActiveWindow})
+			return desk.WriteControl(control, desk.Control{Kind: desk.CtrlMoveActiveWindow, Window: windowID})
 		}
 	}
 	if relay != "" {
