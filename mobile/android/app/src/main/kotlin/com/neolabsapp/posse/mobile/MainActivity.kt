@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.view.View
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import androidx.core.view.WindowCompat
@@ -34,29 +35,55 @@ class MainActivity : FlutterActivity() {
     private var update: AppUpdate? = null
     private var desk: DeskPlugin? = null
     private var voice: VoicePlugin? = null
+    private var initialEdgeToEdgeApplied = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 全局启用边到边并允许延伸进挖孔区：远程桌面切换沉浸式时窗口尺寸保持恒定，
-        // 既避免顶部出现黑边，也消除返回主页时的窗口重排抖动。
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        applyEdgeToEdgeWindow()
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        // FlutterActivity.onPostResume -> PlatformPlugin.updateSystemUiOverlays 会在首帧到达前
+        // 重置回旧版 LAYOUT_FULLSCREEN（缺少底部边到边），仅在首次冷启动时同步覆盖一次，避免闪屏底部出黑条。
+        if (!initialEdgeToEdgeApplied) {
+            initialEdgeToEdgeApplied = true
+            applyEdgeToEdgeWindow()
+        }
+    }
+
+    private fun applyEdgeToEdgeWindow() {
+        // 先清掉旧版 systemUiVisibility 再调用 setDecorFitsSystemWindows(false)，
+        // 避免 Android 11/12 兼容桥接层在旧标志写入后重新给底部导航栏留黑边。
         @Suppress("DEPRECATION")
         window.statusBarColor = Color.TRANSPARENT
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                    } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    }
+                }
             }
         }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
