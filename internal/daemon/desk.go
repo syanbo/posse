@@ -72,27 +72,28 @@ type deskSubscriber struct {
 type deskState struct {
 	takeoverMu sync.Mutex // 串行化启动与 Force 抢占，防并发互相踩踏
 
-	mu           sync.Mutex
-	viewer       string // 正在看的设备名字，空是没人在看
-	locked       bool   // 采集子进程最近报告的 macOS 锁屏状态
-	seq          uint64 // viewer/locked 变更及广播单调序号，供本机 GUI 过滤旧轮询快照
-	gen          uint64 // 活跃观看会话代次，用于 Force 抢占时隔离旧清理协程
-	stopped      bool   // 是桌面手机页点了停止
-	takenOver    bool   // 已被新观看端以 Force 抢占接管
-	cancel       context.CancelFunc
-	doneCh       chan struct{} // 当前代次清理协程退出时关闭
-	notify       func(mobile.DeskEvent)
-	control      io.Writer // 正在观看时的加锁控制管道，用于热更新排除窗口
-	statsFn      func() desk.CastStats
-	congestion   desk.CongestionSnapshot // 实时远程桌面链路拥塞状态，供后台大文件上传协同退让
-	pacerOnce    sync.Once
-	pacer        *desk.CongestionPacer
-	dropDir      string                    // 仅测试可注入隔离拖拽落盘目录，空时走 ~/Downloads/Posse Drop
-	revealDropFn func(args []string) error // 仅测试可注入替代 open 命令，nil 时调用系统 open -R
-	dropWaiters  map[string]chan desk.DropResult
-	watch        *deskWatchActive           // 当前桌面观看端句柄（手机观看时为 nil）
-	clipboard    desk.ClipboardBackend      // 仅测试可注入隔离剪贴板后端，nil 时走系统剪贴板
-	dragPB       desk.DragPasteboardBackend // 仅测试可注入隔离拖拽剪贴板后端，nil 时走系统 NSPasteboardNameDrag
+	mu             sync.Mutex
+	viewer         string // 正在看的设备名字，空是没人在看
+	locked         bool   // 采集子进程最近报告的 macOS 锁屏状态
+	seq            uint64 // viewer/locked 变更及广播单调序号，供本机 GUI 过滤旧轮询快照
+	gen            uint64 // 活跃观看会话代次，用于 Force 抢占时隔离旧清理协程
+	stopped        bool   // 是桌面手机页点了停止
+	takenOver      bool   // 已被新观看端以 Force 抢占接管
+	cancel         context.CancelFunc
+	doneCh         chan struct{} // 当前代次清理协程退出时关闭
+	notify         func(mobile.DeskEvent)
+	control        io.Writer // 正在观看时的加锁控制管道，用于热更新排除窗口
+	statsFn        func() desk.CastStats
+	congestion     desk.CongestionSnapshot // 实时远程桌面链路拥塞状态，供后台大文件上传协同退让
+	pacerOnce      sync.Once
+	pacer          *desk.CongestionPacer
+	dropDir        string                    // 仅测试可注入隔离拖拽落盘目录，空时走 ~/Downloads/Posse Drop
+	revealDropFn   func(args []string) error // 仅测试可注入替代 open 命令，nil 时调用系统 open -R
+	dropWaiters    map[string]chan desk.DropResult
+	moveWinWaiters []chan desk.MoveWindowResult
+	watch          *deskWatchActive           // 当前桌面观看端句柄（手机观看时为 nil）
+	clipboard      desk.ClipboardBackend      // 仅测试可注入隔离剪贴板后端，nil 时走系统剪贴板
+	dragPB         desk.DragPasteboardBackend // 仅测试可注入隔离拖拽剪贴板后端，nil 时走系统 NSPasteboardNameDrag
 	// excludeWindows 是本机隐私屏保等需在整屏采集时排除的 CGWindowID，跨重启保留至窗口清除；
 	// sessionExclude 是当前观看会话私有排除列表（如本机环回观看窗），随会话结束/抢占清空。
 	excludeWindows     []uint32
@@ -456,6 +457,21 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 					}
 				}
 			},
+			OnMoveWindowResult: func(res desk.MoveWindowResult) {
+				d.desk.mu.Lock()
+				var ch chan desk.MoveWindowResult
+				if d.desk.gen == myGen && len(d.desk.moveWinWaiters) > 0 {
+					ch = d.desk.moveWinWaiters[0]
+					d.desk.moveWinWaiters = d.desk.moveWinWaiters[1:]
+				}
+				d.desk.mu.Unlock()
+				if ch != nil {
+					select {
+					case ch <- res:
+					default:
+					}
+				}
+			},
 			OnInput: desk.NewInputForwarderWithHook(control, d.deskOnInputEvents),
 			OnDisplays: func(ds desk.Displays) {
 				notify(mobile.DeskEvent{Type: "displays", Current: ds.Current, Displays: ds.List, Window: ds.Window, Gone: ds.Gone})
@@ -520,6 +536,10 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 				close(ch)
 				delete(d.desk.dropWaiters, id)
 			}
+			for _, ch := range d.desk.moveWinWaiters {
+				close(ch)
+			}
+			d.desk.moveWinWaiters = nil
 			d.desk.seq++
 			endSeq = d.desk.seq
 		}
@@ -630,13 +650,50 @@ func (d *Daemon) deskLaunch(ctx context.Context, req deskStartRequest, codec str
 			return nil
 		}
 		base.MoveActiveWindow = func(windowID uint32) error {
-			virtualMu.Lock()
-			hasVirtual := activeVirtual != nil
-			virtualMu.Unlock()
-			if !hasVirtual {
-				return mobile.DeskError("unavailable", "no active virtual display")
+			ch := make(chan desk.MoveWindowResult, 1)
+			d.desk.mu.Lock()
+			if d.desk.gen != myGen {
+				d.desk.mu.Unlock()
+				return mobile.DeskError("session_ended", "desk session ended")
 			}
-			return desk.WriteControl(control, desk.Control{Kind: desk.CtrlMoveActiveWindow, Window: windowID})
+			d.desk.moveWinWaiters = append(d.desk.moveWinWaiters, ch)
+			d.desk.mu.Unlock()
+			removeWaiter := func() {
+				d.desk.mu.Lock()
+				for i, w := range d.desk.moveWinWaiters {
+					if w == ch {
+						d.desk.moveWinWaiters = append(d.desk.moveWinWaiters[:i], d.desk.moveWinWaiters[i+1:]...)
+						break
+					}
+				}
+				d.desk.mu.Unlock()
+			}
+			if err := desk.WriteControl(control, desk.Control{Kind: desk.CtrlMoveActiveWindow, Window: windowID}); err != nil {
+				removeWaiter()
+				return err
+			}
+			timer := time.NewTimer(3 * time.Second)
+			defer timer.Stop()
+			select {
+			case res, ok := <-ch:
+				if !ok {
+					return mobile.DeskError("session_ended", "desk session ended")
+				}
+				if !res.OK {
+					code := "move_failed"
+					if strings.Contains(res.Error, "no active virtual display") {
+						code = "unavailable"
+					}
+					return mobile.DeskError(code, res.Error)
+				}
+				return nil
+			case <-timer.C:
+				removeWaiter()
+				return mobile.DeskError("timeout", "move window timed out")
+			case <-runCtx.Done():
+				removeWaiter()
+				return mobile.DeskError("session_ended", "desk session ended")
+			}
 		}
 	}
 	if relay != "" {

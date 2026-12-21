@@ -1685,9 +1685,7 @@ func (e *engine) control() {
 			}
 		case CtrlMoveActiveWindow:
 			wid := c.Window
-			go func() {
-				_ = e.moveActiveWindowToVirtual(wid)
-			}()
+			go e.performMoveActiveWindow(wid)
 		case CtrlMatchMode:
 			if c.MatchMode != nil {
 				req := *c.MatchMode

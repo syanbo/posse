@@ -15,15 +15,16 @@ const (
 	frameMagic      = "HDF1"
 	frameHeaderSize = 32
 
-	KindVideo      byte = 1
-	KindHeartbeat  byte = 2
-	KindConfig     byte = 3
-	KindStatus     byte = 4
-	KindDisplays   byte = 5 // 负载是 Displays 的 JSON：开始时、切屏后、拔插或改分辨率后各发一次
-	KindWindows    byte = 6 // 负载是 Windows 的 JSON：回 CtrlWindows
-	KindAudio      byte = 7 // Opus 音频帧（Wave 2B）
-	KindCursor     byte = 8 // 系统光标形态/位图变更（Wave 2B）
-	KindDropResult byte = 9 // 负载是 DropResult 的 JSON：远端原生文件拖拽投递结果（Wave 3）
+	KindVideo            byte = 1
+	KindHeartbeat        byte = 2
+	KindConfig           byte = 3
+	KindStatus           byte = 4
+	KindDisplays         byte = 5  // 负载是 Displays 的 JSON：开始时、切屏后、拔插或改分辨率后各发一次
+	KindWindows          byte = 6  // 负载是 Windows 的 JSON：回 CtrlWindows
+	KindAudio            byte = 7  // Opus 音频帧（Wave 2B）
+	KindCursor           byte = 8  // 系统光标形态/位图变更（Wave 2B）
+	KindDropResult       byte = 9  // 负载是 DropResult 的 JSON：远端原生文件拖拽投递结果（Wave 3）
+	KindMoveWindowResult byte = 10 // 负载是 MoveWindowResult 的 JSON：移入虚拟屏结果
 
 	flagKeyframe byte = 1
 	flagLTR      byte = 2
@@ -51,6 +52,14 @@ type Frame struct {
 	Number          uint64
 	CaptureUnixNano int64
 	Payload         []byte
+}
+
+// MoveWindowResult 是采集子进程通过 KindMoveWindowResult 回报的窗口移入虚拟屏结果。
+type MoveWindowResult struct {
+	OK     bool   `json:"ok"`
+	Error  string `json:"error,omitempty"`
+	Window uint32 `json:"window,omitempty"`
+	App    string `json:"app,omitempty"`
 }
 
 // Config 是 KindConfig 负载：编码和输出像素尺寸。FullWidth、FullHeight 是不降分辨率时的尺寸
@@ -118,7 +127,7 @@ func ReadFrame(r io.Reader) (Frame, error) {
 		CaptureUnixNano: int64(binary.LittleEndian.Uint64(hdr[16:24])),
 	}
 	switch f.Kind {
-	case KindVideo, KindHeartbeat, KindConfig, KindStatus, KindDisplays, KindWindows, KindAudio, KindCursor, KindDropResult:
+	case KindVideo, KindHeartbeat, KindConfig, KindStatus, KindDisplays, KindWindows, KindAudio, KindCursor, KindDropResult, KindMoveWindowResult:
 	default:
 		return Frame{}, errKind
 	}

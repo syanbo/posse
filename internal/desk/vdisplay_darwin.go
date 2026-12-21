@@ -3,6 +3,7 @@
 package desk
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -436,6 +437,10 @@ func (e *engine) setVirtualDisplay(spec VirtualDisplaySpec) error {
 		}
 		return nil
 	}
+	// 退出清理阶段（cleanupVirtualAndModes 释放 vdispMu 后）不得再新建虚拟屏或平移物理屏原点。
+	if e.stopping.Load() {
+		return errors.New("desk: stopping")
+	}
 	var err error
 	var mon *virtualMonitor
 	var appliedHiDPI bool
@@ -463,13 +468,14 @@ func (e *engine) setVirtualDisplay(spec VirtualDisplaySpec) error {
 		var pw, ph int
 		e.mac.withPool(func() { pw, ph = e.mac.displayPixels(mon.id) })
 		if pw >= 2 && ph >= 2 {
-			if (!reused && (pw == wantPW && ph == wantPH)) ||
-				(pw == wantPW && ph == wantPH) ||
-				(reused && (pw != prevW || ph != prevH)) {
+			if (pw == wantPW && ph == wantPH) || (reused && (pw != prevW || ph != prevH)) {
 				break
 			}
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+	if e.stopping.Load() {
+		return errors.New("desk: stopping")
 	}
 	// 可选：临时设为主屏（Dock 随行）。旋转/缩放改变宽度时同步平移全部物理屏防止重叠。
 	if spec.Primary {
@@ -499,15 +505,29 @@ func (e *engine) setVirtualDisplay(spec VirtualDisplaySpec) error {
 	return nil
 }
 
+// performMoveActiveWindow 执行窗口移入虚拟屏并通过 KindMoveWindowResult 回传结果给常驻进程。
+func (e *engine) performMoveActiveWindow(targetWID uint32) {
+	res := e.moveActiveWindowToVirtual(targetWID)
+	payload, err := json.Marshal(res)
+	if err != nil {
+		return
+	}
+	e.write(Frame{
+		Kind:            KindMoveWindowResult,
+		CaptureUnixNano: time.Now().UnixNano(),
+		Payload:         payload,
+	})
+}
+
 // moveActiveWindowToVirtual 通过 Accessibility 将指定窗口（targetWID > 0）或物理屏上最顶层的活跃窗口（targetWID == 0）移入虚拟屏居中适配。
-func (e *engine) moveActiveWindowToVirtual(targetWID uint32) error {
+func (e *engine) moveActiveWindowToVirtual(targetWID uint32) MoveWindowResult {
 	vid := e.vmonID.Load()
 	if vid == 0 {
-		return errors.New("desk: no active virtual display")
+		return MoveWindowResult{Error: "desk: no active virtual display"}
 	}
 	vdisp.load()
 	if e.mac.axApp == nil || e.mac.axCopy == nil || e.mac.axSet == nil || vdisp.axValueCreate == nil || e.mac.displayBounds == nil {
-		return errors.New("desk: accessibility window move API unavailable")
+		return MoveWindowResult{Error: "desk: accessibility window move API unavailable"}
 	}
 	var moveErr error
 	var movedWID uint32
@@ -587,9 +607,13 @@ func (e *engine) moveActiveWindowToVirtual(targetWID uint32) error {
 					}
 					if vdisp.axGetWindow != nil {
 						var cid uint32
-						if vdisp.axGetWindow(cand, &cid) == 0 && cid == target.ID {
-							exact = cand
-							break
+						if vdisp.axGetWindow(cand, &cid) == 0 && cid != 0 {
+							if cid == target.ID {
+								exact = cand
+								break
+							}
+							// 已明确拿到真实 CGWindowID 且与目标不符，禁止落入坐标打分误搬同进程其他窗口。
+							continue
 						}
 					}
 					if vdisp.axValueGet != nil {
@@ -614,13 +638,24 @@ func (e *engine) moveActiveWindowToVirtual(targetWID uint32) error {
 					e.mac.cfRetain(exact)
 					return exact
 				}
-				if best != 0 {
+				if best != 0 && bestScore < 64 {
 					e.mac.cfRetain(best)
 					return best
 				}
 			}
+			// 明确指定窗口 ID 时不回退到任意 AXFocusedWindow，避免目标在其它 Space/已最小化时误搬同应用其他窗口。
+			if targetWID != 0 {
+				return 0
+			}
 			var focused uintptr
 			if rc := e.mac.axCopy(app, uintptr(e.mac.string("AXFocusedWindow")), &focused); rc == 0 && focused != 0 {
+				if vdisp.axGetWindow != nil {
+					var cid uint32
+					if vdisp.axGetWindow(focused, &cid) == 0 && cid != 0 && cid != target.ID {
+						e.mac.cfRelease(focused)
+						return 0
+					}
+				}
 				return focused
 			}
 			return 0
@@ -693,10 +728,10 @@ func (e *engine) moveActiveWindowToVirtual(targetWID uint32) error {
 	})
 	if moveErr != nil {
 		e.logf("move active window: %v", moveErr)
-		return moveErr
+		return MoveWindowResult{Error: moveErr.Error()}
 	}
 	e.logf("moved window %d (%s) to virtual display %d", movedWID, movedApp, vid)
-	return nil
+	return MoveWindowResult{OK: true, Window: movedWID, App: movedApp}
 }
 
 // matchDisplayMode 按客户端分辨率匹配物理屏或虚拟屏，并持久化原始模式以便断连安全还原。

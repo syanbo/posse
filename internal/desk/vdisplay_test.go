@@ -2,6 +2,7 @@ package desk
 
 import (
 	"bytes"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 )
@@ -109,6 +110,22 @@ func TestVirtualDisplaySpecValidationAndMoveFrame(t *testing.T) {
 	c3, err := ReadControl(&buf)
 	if err != nil || c3.Kind != CtrlMoveActiveWindow || c3.Window != 8899 {
 		t.Fatalf("ReadControl moveActiveWindow(8899) = (%+v, %v)", c3, err)
+	}
+
+	// KindMoveWindowResult 帧往返校验
+	var fbuf bytes.Buffer
+	wantRes := MoveWindowResult{OK: true, Window: 8899, App: "Simulator"}
+	rawRes, _ := json.Marshal(wantRes)
+	if err := WriteFrame(&fbuf, Frame{Kind: KindMoveWindowResult, Payload: rawRes}); err != nil {
+		t.Fatalf("WriteFrame moveWindowResult: %v", err)
+	}
+	gotFrame, err := ReadFrame(&fbuf)
+	if err != nil || gotFrame.Kind != KindMoveWindowResult {
+		t.Fatalf("ReadFrame moveWindowResult = (%+v, %v)", gotFrame, err)
+	}
+	var gotRes MoveWindowResult
+	if err := json.Unmarshal(gotFrame.Payload, &gotRes); err != nil || gotRes != wantRes {
+		t.Fatalf("Unmarshal moveWindowResult = (%+v, %v), want %+v", gotRes, err, wantRes)
 	}
 
 	// ComputeMovedWindowFrame：超宽超高窗口应收敛到虚拟屏内部并避开顶部菜单栏
