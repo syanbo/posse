@@ -216,7 +216,6 @@ class DeskPlugin(
         producer.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
             override fun onSurfaceAvailable() {
                 created.setTextureSurface(producer.surface)
-        viewSurface?.let { created.setViewSurface(it) }
             }
 
             override fun onSurfaceCleanup() {
@@ -224,6 +223,7 @@ class DeskPlugin(
             }
         })
         created.setTextureSurface(producer.surface)
+        viewSurface?.let { created.setViewSurface(it) }
         synchronized(lock) {
             if (generation != gen) {
                 producer.release()
@@ -233,6 +233,7 @@ class DeskPlugin(
             }
             session = created
         }
+        texture?.release()
         texture = producer
         created.start()
         result.success(producer.id())

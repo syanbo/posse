@@ -45,10 +45,18 @@ class MainActivity : FlutterActivity() {
     override fun onPostResume() {
         super.onPostResume()
         // FlutterActivity.onPostResume -> PlatformPlugin.updateSystemUiOverlays 会在首帧到达前
-        // 重置回旧版 LAYOUT_FULLSCREEN（缺少底部边到边），仅在首次冷启动时同步覆盖一次，避免闪屏底部出黑条。
+        // 重置回旧版 LAYOUT_FULLSCREEN（缺少底部边到边），首次冷启动时同步覆盖一次避免闪屏底部出黑条；
+        // API < 29 下 Flutter 的 SystemUiMode.edgeToEdge 为空操作，回前台时需保留底部边到边标志。
         if (!initialEdgeToEdgeApplied) {
             initialEdgeToEdgeApplied = true
             applyEdgeToEdgeWindow()
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                window.decorView.systemUiVisibility or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         }
     }
 
