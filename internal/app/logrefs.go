@@ -190,13 +190,14 @@ func (ld *logDoc) toggleGroup(it refItem) {
 }
 
 // refKeys 是分支树的方向键，照 WebStorm 的树：↑↓ 换行，停在分支、标签上就只看它的提交；
-// → 展开组、在展开的组上进到第一项、在分支上到右边的提交列表；← 收起组、回到上一层组；回车在组上展开或收起，在分支上和单击一样：只看它，已经只看它时回到全部分支。
+// → 展开组、在展开的组上进到第一项（叶节点不跨栏）；← 收起组、回到上一层组；Tab 切到右边的提交列表；
+// 回车在组上展开或收起，在分支上和单击一样：只看它，已经只看它时回到全部分支。
 func (a *app) refKeys(v *filesView, d *fileDoc, list *ui.ListElement[refItem, string], items []refItem) {
 	ld := d.log
 	curIdx := func() int {
 		cur := slices.IndexFunc(items, func(it refItem) bool { return it.key == ld.refCursor })
 		if cur < 0 && len(ld.filter.Branches) > 0 {
-			// 还没用键盘走过（比如从提交列表按 ← 过来）：从正在看的那个分支起步
+			// 还没用键盘走过（比如从提交列表按 ⇧Tab 过来）：从正在看的那个分支起步
 			cur = slices.IndexFunc(items, func(it refItem) bool { return it.ref == ld.filter.Branches[0] })
 		}
 		return cur
@@ -236,9 +237,6 @@ func (a *app) refKeys(v *filesView, d *fileDoc, list *ui.ListElement[refItem, st
 			if cur+1 < len(items) && items[cur+1].parent == cur {
 				move(cur + 1)
 			}
-		default:
-			ld.focusList = true
-			a.markDirty()
 		}
 	})
 	list.OnShortcut(0, ui.KeyLeft, func() {
@@ -257,6 +255,14 @@ func (a *app) refKeys(v *filesView, d *fileDoc, list *ui.ListElement[refItem, st
 			list.ScrollTo(it.parent, 0)
 			a.markDirty()
 		}
+	})
+	list.OnKey(func(k ui.KeyEvent) bool {
+		if k.Mods != 0 || k.Key != ui.KeyTab || len(ld.commits) == 0 {
+			return false
+		}
+		ld.focusList = true
+		a.markDirty()
+		return true
 	})
 	list.OnShortcut(0, ui.KeyEnter, func() {
 		cur := curIdx()

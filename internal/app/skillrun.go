@@ -228,7 +228,7 @@ func (a *app) skillRunDialog() {
 					return
 				}
 				// 留一点内边距，文字不贴边；底色和终端一致
-				ui.Box().Style(s.Height(sz(280)), s.Radius(rCard), s.Overflow(s.Clip), s.Background(s.Palette.Background), s.Padding(6, 4, 2, 12)).Children(func() {
+				ui.Box().Style(s.Height(sz(280)), s.Radius(rCard), s.Overflow(s.Clip), s.Background(s.Palette.Background), s.Padding(6, 0, 2, 12)).Children(func() {
 					terminal.View(r.term).Key(id).Style(s.Width(s.Fill), s.Height(s.Fill)).AutoFocus()
 				})
 			})

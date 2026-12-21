@@ -272,6 +272,202 @@ func (a *app) roleFormWorkspacePath(wsID string) string {
 	return ""
 }
 
+// roleSkillOptionsMerged 合并本机扫描技能与当前角色已保存但暂未扫到的技能，避免编辑时静默丢失，
+// 并返回按小写名称索引的描述表，供内联胶囊与选择弹窗共用。
+func (a *app) roleSkillOptionsMerged(f *roleFormState) ([]roleSkillOption, map[string]string) {
+	owner := a.rolesOwner()
+	opts := make([]roleSkillOption, 0, len(owner.roles.skillOptions)+len(f.skills))
+	descByName := make(map[string]string, len(owner.roles.skillOptions))
+	seen := make(map[string]bool, len(owner.roles.skillOptions)+len(f.skills))
+	for _, sk := range owner.roles.skillOptions {
+		low := strings.ToLower(sk.Name)
+		seen[low] = true
+		descByName[low] = sk.Desc
+		opts = append(opts, sk)
+	}
+	for _, mounted := range f.skills {
+		low := strings.ToLower(mounted)
+		if !seen[low] {
+			seen[low] = true
+			opts = append(opts, roleSkillOption{Name: mounted})
+		}
+	}
+	return opts, descByName
+}
+
+// openRoleSkillPicker 打开角色技能多选弹窗，清空上次搜索词并聚焦搜索框。
+func (a *app) openRoleSkillPicker() {
+	owner := a.rolesOwner()
+	if owner == nil {
+		return
+	}
+	owner.ensureRoleSkillOptions(owner.roleFormWorkspacePath(owner.roles.form.wsID))
+	owner.roles.form.skillSearch = ""
+	owner.rolesWin.skillPickerOpen = true
+	owner.rolesWin.skillPickerFocus = true
+	// 打开弹窗时固定置顶快照，勾选或取消勾选时列表项不再原地跳行。
+	owner.rolesWin.skillPickerInitial = slices.Clone(owner.roles.form.skills)
+	owner.markRolesDirty()
+	owner.invalidateRolesWindow()
+}
+
+// roleSkillPickerDialog 渲染独立角色窗口的技能多选浮层（顶部搜索 + 已挂载置顶单列滚动列表 + 清空/完成底栏）。
+func (a *app) roleSkillPickerDialog() {
+	c := ui.Current()
+	owner := a.rolesOwner()
+	rw := &owner.rolesWin
+	f := &owner.roles.form
+	openSig := owner.dialogOpenCondSig(func() bool {
+		owner.sigs.rolesSig().Get()
+		return rw.skillPickerOpen
+	}, func() {
+		rw.skillPickerOpen = false
+		rw.skillPickerFocus = false
+	})
+	anchoredDialog(openSig, 0.11, func(panel ui.Element) {
+		panel.Key("role-skill-picker")
+		listScroll := ui.NewScrollState()
+		searchSig := ui.NewSignal(f.skillSearch)
+		searchRev := ui.NewSignal(uint64(0))
+		bumpSearch := func() { searchRev.Update(func(n uint64) uint64 { return n + 1 }) }
+		var in *ui.TextInputElement
+
+		ui.Watch(owner.sigs.rolesSig().Get, func(_, _ uint64) {
+			if !rw.skillPickerOpen {
+				return
+			}
+			if searchSig.Peek() != f.skillSearch {
+				searchSig.Set(f.skillSearch)
+				bumpSearch()
+			}
+			if rw.skillPickerFocus && in != nil {
+				rw.skillPickerFocus = false
+				in.Focus()
+			}
+		})
+
+		m := L()
+		ui.Column().Style(style.Width(sz(460)), style.MaxWidth(style.Percent(100)), style.Shrink(1), style.MinHeight(0), style.Gap(12)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				titleText(m.BotsSkillsLabel(), fsTitle)
+				ui.Spacer()
+				iconButtonSized(iconClose, m.CommonClose(), miniBox(), fsSmall).OnClick(func() {
+					openSig.Set(false)
+				})
+			})
+
+			in = fieldBox(searchSig, &f.skillSearch, m.BotsSkillsSearchPlaceholder(), 0, 0, false, nil)
+			in.Key("role-skill-search")
+			in.OnChange(func() {
+				f.skillSearch = searchSig.Peek()
+				bumpSearch()
+			})
+			in.AutoFocus()
+			rw.skillPickerFocus = false
+
+			ui.Dynamic(func() {
+				owner.sigs.rolesSig().Get()
+				searchRev.Get()
+				if !rw.skillPickerOpen {
+					return
+				}
+				p, m := colors(currentTheme(c)), L()
+				opts, _ := owner.roleSkillOptionsMerged(f)
+				q := strings.ToLower(strings.TrimSpace(f.skillSearch))
+				filtered := make([]roleSkillOption, 0, len(opts))
+				for _, opt := range opts {
+					if q != "" && !strings.Contains(strings.ToLower(opt.Name), q) && !strings.Contains(strings.ToLower(opt.Desc), q) {
+						continue
+					}
+					filtered = append(filtered, opt)
+				}
+				// 未输入筛选词时按打开弹窗时的已挂载快照置顶，避免点击勾选时行跳动。
+				if q == "" && len(rw.skillPickerInitial) > 0 {
+					slices.SortStableFunc(filtered, func(a, b roleSkillOption) int {
+						am := slices.ContainsFunc(rw.skillPickerInitial, func(s string) bool { return strings.EqualFold(s, a.Name) })
+						bm := slices.ContainsFunc(rw.skillPickerInitial, func(s string) bool { return strings.EqualFold(s, b.Name) })
+						if am != bm {
+							if am {
+								return -1
+							}
+							return 1
+						}
+						return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+					})
+				}
+
+				ui.ScrollView().Key("role-skill-picker-list").TrackScroll(listScroll).Style(style.Shrink(1), style.MinHeight(0), style.MaxHeight(func() float32 {
+					wh := c.Size().Get().Height
+					return max(sz(160), min(sz(340), wh-sz(240)))
+				})).Children(func() {
+					ui.Column().Style(style.Gap(4)).Children(func() {
+						if len(opts) == 0 {
+							ui.Text(m.BotsSkillsEmpty()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 8))
+							return
+						}
+						if len(filtered) == 0 {
+							ui.Text(m.BotsSkillsNoMatches()).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 8))
+							return
+						}
+						for _, opt := range filtered {
+							opt := opt
+							mounted := slices.ContainsFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
+							atLimit := !mounted && len(f.skills) >= maxRoleSkillsUI
+							row := ui.Row().Key("role-sk-"+opt.Name).Style(style.Padding(6, 8), style.Gap(8), style.Radius(rControl), style.Align(style.Center), hoverColorTransition).Role(ui.RoleCheckBox).Label(opt.Name).Checked(mounted).Disabled(atLimit).Focusable()
+							if mounted {
+								row.Style(style.Background(p.tint))
+							} else {
+								row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)))
+							}
+							row.Children(func() {
+								boxBg := p.fill
+								if mounted {
+									boxBg = style.Palette.Accent
+								}
+								ui.Box().Style(style.Width(sz(16)), style.Height(sz(16)), style.Radius(rSmall), style.Background(boxBg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+									if mounted {
+										ui.Icon(iconCheck).Style(style.FontSize(fsSmall), style.TextColor(white))
+									}
+								})
+								ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+									ui.Text(opt.Name).Style(style.FontSize(fsBody), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+									if desc := strings.TrimSpace(opt.Desc); desc != "" {
+										ui.Text(desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true)).Tooltip(desc)
+									}
+								})
+							})
+							row.OnClick(func() {
+								if mounted {
+									f.skills = slices.DeleteFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
+								} else if len(f.skills) < maxRoleSkillsUI {
+									f.skills = append(f.skills, opt.Name)
+								}
+								owner.markRolesDirty()
+								owner.invalidateRolesWindow()
+							})
+						}
+					})
+				})
+
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 0, 0, 0), style.NoShrink(true)).Children(func() {
+					if len(f.skills) > 0 {
+						pressable(textButton(m.BotsSkillsClear())).OnClick(func() {
+							f.skills = nil
+							owner.markRolesDirty()
+							owner.invalidateRolesWindow()
+						})
+					}
+					ui.Spacer()
+					ui.Text(m.BotsSkillsSelectedCount(len(f.skills))).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"), style.SingleLine(true))
+					pressable(accentButton(m.BotsSkillsDone())).OnClick(func() {
+						openSig.Set(false)
+					})
+				})
+			})
+		})
+	})
+}
+
 // roleEditorCapabilitiesTab 渲染角色编辑器「能力与边界」页：挂载 Skills、文件可写路径、只读主机与受信脚本。
 func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 	c := ui.Current()
@@ -280,83 +476,49 @@ func (a *app) roleEditorCapabilitiesTab(m locales.Messages, f *roleFormState) {
 	owner.ensureRoleSkillOptions(owner.roleFormWorkspacePath(f.wsID))
 
 	ui.Column().Style(style.Gap(16)).Disabled(f.busy || f.aiBusy).Children(func() {
-		// 1. 挂载本机技能
+		// 1. 挂载本机技能：表单内仅展示已挂载胶囊（支持一键移除），点「选择技能」在紧凑多选浮层中搜索勾选。
 		ui.Column().Style(style.Gap(6)).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Text(m.BotsSkillsLabel()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.TextColor(style.Palette.TextMuted))
+				if len(f.skills) > 0 {
+					ui.Text(m.BotsSkillsSelectedCount(len(f.skills))).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.FontFeatures("tnum"))
+				}
 				ui.Spacer()
-				ui.Text(m.BotsSkillsSelectedCount(len(f.skills))).Style(style.FontSize(fsSmall), style.TextColor(p.faint), style.FontFeatures("tnum"))
+				pickBtn := ui.Row().Key("role-skills-pick").Style(
+					style.Padding(4, 8), style.Gap(4), style.Radius(rControl), style.Align(style.Center),
+					style.Background(p.fill), style.Hover(style.Background(p.fillHi)), hoverColorTransition,
+				).Role(ui.RoleButton).Label(m.BotsSkillsPick()).Focusable()
+				pressable(pickBtn)
+				pickBtn.Children(func() {
+					ui.Icon(iconPlus).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+					ui.Text(m.BotsSkillsPick()).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true))
+				})
+				pickBtn.OnClick(func() {
+					owner.openRoleSkillPicker()
+				})
 			})
 
-			// 合并已安装技能与当前角色已保存但本机暂未扫到的技能，避免编辑时静默丢失
-			opts := make([]roleSkillOption, 0, len(owner.roles.skillOptions)+len(f.skills))
-			seen := map[string]bool{}
-			for _, sk := range owner.roles.skillOptions {
-				seen[strings.ToLower(sk.Name)] = true
-				opts = append(opts, sk)
-			}
-			for _, mounted := range f.skills {
-				if !seen[strings.ToLower(mounted)] {
-					seen[strings.ToLower(mounted)] = true
-					opts = append(opts, roleSkillOption{Name: mounted})
-				}
-			}
-
-			skillSearchRev := ui.NewSignal(uint64(0))
-			if len(opts) > 6 || f.skillSearch != "" {
-				fieldInput(&f.skillSearch, m.BotsSkillsSearchPlaceholder()).Key("role-skill-search").OnChange(func() {
-					skillSearchRev.Update(func(n uint64) uint64 { return n + 1 })
-				})
-			}
-
-			ui.DynamicOn(skillSearchRev.Get, func(uint64) {
-				q := strings.ToLower(strings.TrimSpace(f.skillSearch))
-				var filtered []roleSkillOption
-				for _, opt := range opts {
-					if q != "" && !strings.Contains(strings.ToLower(opt.Name), q) && !strings.Contains(strings.ToLower(opt.Desc), q) {
-						continue
-					}
-					filtered = append(filtered, opt)
-				}
-
-				if len(filtered) == 0 {
-					ui.Box().Style(style.Padding(8, 12), style.Radius(rControl), style.Background(p.fill)).Children(func() {
-						ui.Text(m.BotsSkillsEmpty()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
-					})
-				} else {
-					ui.Box().Key("role-skills-grid").Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8), style.Align(style.Stretch)).Children(func() {
-						for _, opt := range filtered {
-							mounted := slices.ContainsFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
-							atLimit := !mounted && len(f.skills) >= maxRoleSkillsUI
-							bg := p.fill
-							if mounted {
-								bg = p.tint
-							}
-							cell := ui.Row().Key("role-sk-"+opt.Name).Style(style.MinWidth(0), style.Padding(8, 12), style.Gap(8), style.Radius(rControl), style.Align(style.Center), style.Background(bg), hoverColorTransition).Role(ui.RoleCheckBox).Label(opt.Name).Checked(mounted).Disabled(atLimit).Focusable()
-							if !mounted && !atLimit {
-								cell.Style(style.Hover(style.Background(p.fillHi)))
-							}
-							cell.Children(func() {
-								roleSelectDot(mounted)
-								ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-									ui.Text(opt.Name).Style(style.FontSize(fsSmall), style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-									if opt.Desc != "" {
-										ui.Text(opt.Desc).Style(style.FontSize(fsSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(opt.Desc)
-									}
-								})
-							})
-							cell.OnClick(func() {
-								if mounted {
-									f.skills = slices.DeleteFunc(f.skills, func(s string) bool { return strings.EqualFold(s, opt.Name) })
-								} else if len(f.skills) < maxRoleSkillsUI {
-									f.skills = append(f.skills, opt.Name)
-								}
+			_, descByName := owner.roleSkillOptionsMerged(f)
+			if len(f.skills) > 0 {
+				ui.Row().Key("role-skills-chips").Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+					for i, name := range f.skills {
+						idx, skillName := i, name
+						tip := skillName
+						if d := strings.TrimSpace(descByName[strings.ToLower(skillName)]); d != "" {
+							tip = skillName + "\n" + d
+						}
+						ui.Row().Key("role-sk-chip-"+skillName).Style(style.Padding(2, 4, 2, 8), style.Gap(4), style.Radius(rSmall), style.Background(p.fill), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Tooltip(tip).Children(func() {
+							ui.Text(skillName).Style(style.FontSize(fsSmall), style.Font(monoFont), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+							iconButtonSized(iconClose, m.BotsChipRemove(), miniBox(), fsSmall).Style(style.NoShrink(true)).OnClick(func() {
+								f.skills = slices.Delete(f.skills, idx, idx+1)
 								owner.markRolesDirty()
 							})
-						}
-					})
-				}
-			})
+						})
+					}
+				})
+			} else {
+				ui.Text(m.BotsSkillsEmptyHint()).Style(style.FontSize(fsSmall), style.TextColor(p.faint))
+			}
 		})
 
 		// 2. 文件可写范围（仅非只读模式生效）

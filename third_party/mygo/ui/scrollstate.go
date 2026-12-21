@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/egoist/mygo/internal/reactive"
+	"github.com/egoist/mygo/style"
 )
 
 // ScrollState is where a scroll container shows its content, kept by the
@@ -31,6 +32,12 @@ type ScrollState struct {
 	// alone, estimated over rows not measured, would not.
 	row     rowPlace
 	wantRow bool
+	// Posse: List.ScrollTo 在单帧重建前调用时经 ScrollState 接力给新 List，
+	// 避免事件回调先调 ScrollTo 再重建时丢失滚动目标。
+	pendingRow      int
+	pendingRowSet   bool
+	pendingRowAlign style.Alignment
+	pendingRowAnim  []Animation
 }
 
 // rowPlace is where a virtual list shows its rows: row i at the top of
@@ -46,6 +53,9 @@ type rowPlace struct {
 type rowPlacer interface {
 	rowPlace() (i int, off float64)
 	setRowPlace(i int, off float64)
+	seedRowPlace(i int, off float64)
+	bindScrollState(s *ScrollState)
+	glideToRow(i int, align style.Alignment, a []Animation)
 	rowTakenOver() bool
 	resetRowTakenOver()
 }
@@ -103,6 +113,7 @@ func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
 	}
 	s.ensure()
 	s.want, s.wantAt, s.wantA, s.wantRow, s.wantRestore = true, [2]float32{x, y}, a, false, false
+	s.pendingRowSet, s.pendingRowAnim = false, nil
 	if id := s.el.node(); id != 0 {
 		s.el.c.e.mark(id, dirtyPaint)
 	}
@@ -121,16 +132,33 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 	s.ensure()
 	e := el.c.e
 	s.el = el
-	if !s.want {
-		if p := s.place.Peek(); p.x != 0 || p.y != 0 {
-			s.want, s.wantAt, s.wantA = true, [2]float32{p.x, p.y}, nil
-			s.wantRow = s.row.ok
-			s.wantRestore = true
-			if rp, ok := e.x(id).virt.(rowPlacer); ok {
+	if rp, ok := e.x(id).virt.(rowPlacer); ok {
+		rp.bindScrollState(s)
+		if !s.want {
+			if p := s.place.Peek(); p.x != 0 || p.y != 0 {
+				s.want, s.wantAt, s.wantA = true, [2]float32{p.x, p.y}, nil
+				s.wantRow = s.row.ok
+				s.wantRestore = true
 				// Posse: clear stale appScrolled from an earlier bind cycle while
 				// preserving any pending ScrollTo/glide (want >= 0 || land != nil).
 				rp.resetRowTakenOver()
 			}
+			if s.row.ok {
+				// Posse: 同步预填上次锚点行，使同帧紧随其后的 List.ScrollTo(i, 0)
+				// 相对原视口做最小滚动，而非从第 0 行起算。
+				rp.seedRowPlace(s.row.i, s.row.off)
+			}
+		}
+		if s.pendingRowSet {
+			row, align, anim := s.pendingRow, s.pendingRowAlign, s.pendingRowAnim
+			s.pendingRowSet, s.pendingRowAnim = false, nil
+			rp.glideToRow(row, align, anim)
+		}
+	} else if !s.want {
+		if p := s.place.Peek(); p.x != 0 || p.y != 0 {
+			s.want, s.wantAt, s.wantA = true, [2]float32{p.x, p.y}, nil
+			s.wantRow = s.row.ok
+			s.wantRestore = true
 		}
 	}
 	t, _ := e.tracks.(*scrollTracks)
@@ -260,6 +288,12 @@ func (s *ScrollState) apply(e *engine, id nodeID) {
 	}
 }
 
+func (s *ScrollState) clearPendingRow() {
+	if s != nil {
+		s.pendingRowSet, s.pendingRowAnim = false, nil
+	}
+}
+
 // write sets the state to where the container is.
 func (s *ScrollState) write(e *engine, id nodeID) {
 	x, y, maxX, maxY, rtl := e.scrollLimits(id)
@@ -269,6 +303,10 @@ func (s *ScrollState) write(e *engine, id nodeID) {
 	if rp, ok := e.ext[id].virt.(rowPlacer); ok {
 		s.row.i, s.row.off = rp.rowPlace()
 		s.row.ok = true
+		if !rp.rowTakenOver() {
+			// Posse: 列表当前已无待执行的跳转或补滚动画时清理接力标记，防重建误跳旧行。
+			s.clearPendingRow()
+		}
 	} else {
 		s.row = rowPlace{}
 	}

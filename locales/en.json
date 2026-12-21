@@ -12432,6 +12432,14 @@
   "@botsSkillsLabel": {
     "description": "Field label for selecting installed skills to mount on a role."
   },
+  "botsSkillsPick": "Select Skills",
+  "@botsSkillsPick": {
+    "description": "Button label that opens the skill multi-select dialog in the role editor."
+  },
+  "botsSkillsEmptyHint": "No skills mounted. Click \"Select Skills\" to add.",
+  "@botsSkillsEmptyHint": {
+    "description": "Compact empty-state hint shown under Mounted Skills when no skills are selected."
+  },
   "botsSkillsSearchPlaceholder": "Filter installed skills…",
   "@botsSkillsSearchPlaceholder": {
     "description": "Placeholder for filtering installed skills inside the role editor."
@@ -12439,6 +12447,10 @@
   "botsSkillsEmpty": "No installed skills found on this Mac.",
   "@botsSkillsEmpty": {
     "description": "Empty state text when no installed skills are available to mount."
+  },
+  "botsSkillsNoMatches": "No matching skills.",
+  "@botsSkillsNoMatches": {
+    "description": "Empty state text when filtering skills in the picker yields no matches."
   },
   "botsSkillsSelectedCount": "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}",
   "@botsSkillsSelectedCount": {
@@ -12448,6 +12460,14 @@
         "type": "int"
       }
     }
+  },
+  "botsSkillsClear": "Clear",
+  "@botsSkillsClear": {
+    "description": "Button label to unmount all selected skills in the skill picker dialog."
+  },
+  "botsSkillsDone": "Done",
+  "@botsSkillsDone": {
+    "description": "Button label to close the skill picker dialog."
   },
   "botsWritePathsLabel": "Allowed Write Paths",
   "@botsWritePathsLabel": {

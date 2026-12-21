@@ -160,6 +160,9 @@ type virtual[T any, K comparable] struct {
 	// (ScrollTo/ScrollToEnd/Reveal/ScrollBy) so TrackScroll's automatic
 	// wantRestore does not clobber it back to the pre-rebuild row. (Posse)
 	appScrolled bool
+	// track is the ScrollState bound via TrackScroll, used to relay a
+	// pending List.ScrollTo across same-frame rebuilds. (Posse)
+	track *ScrollState
 	// want is a row to show, at align (0 for as little scrolling as
 	// shows it), -1 for none.
 	want      int
@@ -400,6 +403,21 @@ func (v *virtual[T, K]) rowTakenOver() bool { return v.appScrolled || v.want >= 
 
 func (v *virtual[T, K]) resetRowTakenOver() { v.appScrolled = false }
 
+func (v *virtual[T, K]) bindScrollState(s *ScrollState) { v.track = s }
+
+func (v *virtual[T, K]) seedRowPlace(i int, off float64) {
+	if v.appScrolled || v.want >= 0 || v.land != nil {
+		return
+	}
+	v.anchor, v.off, v.keyed = max(i, 0), max(off, 0), false
+	v.upLeft = 0
+}
+
+func (v *virtual[T, K]) glideToRow(i int, align style.Alignment, a []Animation) {
+	// Posse: TrackScroll 回放接力时不再把 pendingRowSet 写回 ScrollState。
+	v.glideToInner(i, align, a, false)
+}
+
 // setRowPlace shows row i at the top of the view, off DIPs into it.
 func (v *virtual[T, K]) setRowPlace(i int, off float64) {
 	v.anchor, v.off, v.keyed = max(i, 0), max(off, 0), false
@@ -574,6 +592,18 @@ func (v *virtual[T, K]) reveal(y, h float32) {
 // says: to where the heights known put it, the row landing where its own
 // put it as the glide ends.
 func (v *virtual[T, K]) glideTo(i int, align style.Alignment, a []Animation) {
+	v.glideToInner(i, align, a, true)
+}
+
+func (v *virtual[T, K]) glideToInner(i int, align style.Alignment, a []Animation, recordTrack bool) {
+	if recordTrack && v.track != nil {
+		if i >= 0 && i < v.n {
+			// Posse: 若本帧紧接着重建列表，经 ScrollState 将该行跳转接力到新 List。
+			v.track.pendingRow, v.track.pendingRowAlign, v.track.pendingRowAnim, v.track.pendingRowSet = i, align, a, true
+		} else {
+			v.track.clearPendingRow()
+		}
+	}
 	e := v.e
 	if len(a) == 0 || e.reduceMotion || e.instant || !v.laid || i < 0 || i >= v.n {
 		v.show(i, align)
@@ -596,6 +626,7 @@ func (v *virtual[T, K]) glideTo(i int, align style.Alignment, a []Animation) {
 		case top+h > off+view:
 			y = min(top+h-view, top)
 		default:
+			v.track.clearPendingRow()
 			return
 		}
 	}
@@ -603,6 +634,8 @@ func (v *virtual[T, K]) glideTo(i int, align style.Alignment, a []Animation) {
 	e.scrollTo(v.id, 0, float32(y), a)
 	if m := e.ext[v.id].motion; m != nil && m.tracks[propScroll] != nil {
 		v.land, v.landRow, v.landKey, v.landAlign = m.tracks[propScroll], i, v.keyOf(v.at(i)), align
+	} else {
+		v.track.clearPendingRow()
 	}
 }
 
@@ -614,6 +647,8 @@ func (v *virtual[T, K]) landed() {
 	}
 	if !v.land.moving && !v.land.pending && v.landRow < v.n {
 		v.want, v.wantAlign, v.wantPart, v.wantFrames = v.landRow, v.landAlign, false, 0
+	} else {
+		v.track.clearPendingRow()
 	}
 	v.land = nil
 }
@@ -1104,10 +1139,17 @@ func (v *virtual[T, K]) layout(full bool) {
 		v.landed()
 	}
 	if v.want >= 0 && v.want < v.n {
+		prevAnchor, prevOff := v.anchor, v.off
 		if v.wantPart {
 			capped = v.showPart(v.want, v.wantY, v.wantH, t)
 		} else {
 			capped = v.scrollTo(v.want, v.wantAlign, l, t)
+		}
+		if v.track != nil {
+			v.track.clearPendingRow()
+		}
+		if v.anchor != prevAnchor || v.off != prevOff {
+			v.e.flashBars(v.id)
 		}
 		if capped && v.wantFrames < v.n/virtualMaxRows+16 {
 			// Estimates stood in for measured rows: re-aim next
@@ -1121,6 +1163,7 @@ func (v *virtual[T, K]) layout(full bool) {
 			v.want, v.wantPart, v.wantFrames = -1, false, 0
 		}
 	} else {
+		v.track.clearPendingRow()
 		v.want, v.wantPart, v.wantFrames = -1, false, 0
 	}
 	v.pass++
@@ -1673,9 +1716,19 @@ func (v *virtual[T, K]) scrollTo(i int, align style.Alignment, l, t float32) boo
 	}
 	if align == 0 {
 		// As little as shows it.
-		y := v.top(i) - v.top(v.anchor) - v.off
+		var y float64
 		if row := v.rows[v.keyOf(v.at(i))]; row != nil && row.pass != 0 && v.fixed == 0 {
 			y = float64(v.e.n(row.node).y - t)
+		} else if v.fixed == 0 && i >= v.anchor {
+			// Posse: 重建后的新 List 尚无已测量行高时，沿视口向下实际测量至超出 H 为止，
+			// 避免默认估算行高（~24px）偏小导致误判目标行仍在视口内而拒绝滚动。
+			acc := -v.off
+			for j := v.anchor; j < i && acc <= H; j++ {
+				acc += measure(j) + gap
+			}
+			y = acc
+		} else {
+			y = v.top(i) - v.top(v.anchor) - v.off
 		}
 		hi := measure(i)
 		switch {

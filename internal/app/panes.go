@@ -41,7 +41,11 @@ func (a *app) eachPane(fn func(v *termView)) {
 // paneMatchesGen 核对已接入视图的运行代次是否仍与当前终端列表一致；
 // 同 ID 的自然退出固定终端被手机或另一端原地恢复出新代次时返回 false，促使桌面断开旧连接并重新接入。
 func (a *app) paneMatchesGen(v *termView, id string) bool {
-	_, t := a.findTerminal(id)
+	w, t := a.findTerminal(id)
+	if v.conn != nil && v.conn.OpenErr() != nil {
+		// 目录仍缺失时复用失败视图静默占位；一旦目录重定位或恢复，放行重建连接。
+		return w != nil && w.Missing
+	}
 	if t == nil {
 		return true
 	}

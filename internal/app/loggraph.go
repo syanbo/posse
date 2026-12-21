@@ -520,6 +520,9 @@ func (a *app) jumpToCommit(v *filesView, d *fileDoc, hash string) {
 		return
 	}
 	if !ld.more {
+		if ld.jump != "" && len(ld.navTrail) > 0 {
+			ld.navTrail = ld.navTrail[:len(ld.navTrail)-1]
+		}
 		ld.jump = ""
 		return
 	}

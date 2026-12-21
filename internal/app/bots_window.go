@@ -98,6 +98,10 @@ type rolesWindowState struct {
 	confirmDo            func()
 	confirmSecondaryDo   func()
 
+	skillPickerOpen    bool
+	skillPickerFocus   bool
+	skillPickerInitial []string
+
 	masterScroll keyedScroll
 	detailScroll keyedScroll
 
@@ -319,6 +323,9 @@ func (a *app) resetRolesWindowClosedState() {
 	rw.confirming = false
 	rw.confirmDo = nil
 	rw.confirmSecondaryDo = nil
+	rw.skillPickerOpen = false
+	rw.skillPickerFocus = false
+	rw.skillPickerInitial = nil
 	rw.sysMenu.close()
 }
 
@@ -377,6 +384,7 @@ func (a *app) selectRoleInWindow(roleID string) {
 		return
 	}
 	owner.rolesWin.selectedBotID = r.ID
+	owner.rolesWin.skillPickerOpen = false
 	owner.populateRoleForm(r)
 	owner.loadRoleDetail(r.ID, owner.roles.form.seq)
 }
@@ -392,6 +400,7 @@ func (a *app) startNewRoleDraftWithPrefill(prefill *store.Bot, soul string) {
 	}
 	owner.rolesWin.tab = 0
 	owner.rolesWin.selectedBotID = roleDraftID
+	owner.rolesWin.skillPickerOpen = false
 	owner.rolesWin.docTab = 0
 	owner.rolesWin.usage = roleUsageSnapshot{}
 	owner.rolesWin.detailLoading = false
@@ -894,6 +903,7 @@ func (a *app) rolesWindowView() {
 		})
 	})
 	owner.larkChatEditorDialog()
+	owner.roleSkillPickerDialog()
 	// 确认弹窗挂在顶层，由 dialogOpenCondSig 自响应显隐，避免 rolesSig 重建时把刚关闭的弹窗重新挂出。
 	owner.rolesConfirmDialog()
 	owner.rolesSysMenuView()

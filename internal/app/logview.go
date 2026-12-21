@@ -55,9 +55,10 @@ type logDoc struct {
 	refQuery      string
 	refList       *ui.ScrollState
 	refListEl     ui.Element
-	refCursor     string // 分支树里键盘停在的行（refItem.key）
-	focusList     bool   // 在分支树里按了 →：提交列表建出来时拿焦点
-	scrollPending bool   // jumpToCommit 找到目标行后待列表构建时滚到居中
+	refCursor     string   // 分支树里键盘停在的行（refItem.key）
+	focusList     bool     // 在分支树里按了 Tab：提交列表建出来时拿焦点
+	navTrail      []string // 沿提交图 → 跳父提交时记录的来源子提交栈，供 ← 在分叉点原路退回
+	scrollPending bool     // jumpToCommit 找到目标行后待列表构建时滚到居中
 	scrollTarget  int
 	err           string       // 上一次读日志的错误（筛选写错、选中的分支被删了），写在列表里
 	notRepo       bool         // 不是 git 仓库：整页报错（d.kind 是 docError）
@@ -675,7 +676,7 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 					return
 				}
 				a.logRow(w, v, d, it.commit, r.Index())
-			}).Style(style.Grow(1))
+			}).RowHeight(logRowH()).Style(style.Grow(1))
 			list.Focusable()
 			list.TrackScroll(ld.ensureList())
 			ld.listEl = list.Element
@@ -687,10 +688,17 @@ func (a *app) logList(w *workspace, v *filesView, d *fileDoc) {
 				list.Focus()
 				ld.focusList = false
 			}
-			// 焦点在列表里（点过一行）时 ↑↓ 单选换提交，⇧+↑↓ 扩展/收缩多选，→ 到右边它改的文件，← 回左边的分支树，照 WebStorm 的日志
-			a.commitListKeys(ld.root, list.Element, func(j int) { list.ScrollTo(j, 0) }, commits, &ld.commit, &ld.picked, &ld.anchor)
-			list.OnShortcut(0, ui.KeyLeft, func() {
+			// 焦点在列表里（点过一行）时 ↑↓ 单选换提交，⇧+↑↓ 扩展/收缩多选，→/← 沿父子提交跳转，Tab/⇧Tab 在三栏间切焦点
+			a.commitListKeys(ld.root, list.Element, func(j int) { list.ScrollTo(j, 0) }, commits, &ld.commit, &ld.picked, &ld.anchor, &ld.navTrail, func(parentHash string) bool {
+				if !ld.more {
+					return false
+				}
+				a.jumpToCommit(v, d, parentHash)
+				return true
+			})
+			list.OnShortcut(ui.Shift, ui.KeyTab, func() {
 				ld.refListEl.Focus()
+				a.markDirty()
 			})
 		})
 		if ld.commit != nil {
@@ -716,6 +724,7 @@ func (ld *logDoc) selected() []string {
 
 // clickLogCommit 按 WebStorm Git 日志交互处理提交点选：单击单选，⌘ 加减选，⇧ 区间多选。
 func (a *app) clickLogCommit(ld *logDoc, ci gitx.CommitInfo, mods ui.Modifiers) {
+	ld.navTrail = nil
 	curFocus := ""
 	if ld.commit != nil {
 		curFocus = ld.commit.info.Hash
@@ -735,15 +744,99 @@ func (a *app) clickLogCommit(ld *logDoc, ci gitx.CommitInfo, mods ui.Modifiers) 
 	}
 }
 
-// commitListKeys 是提交列表的方向键：↑↓ 单选换提交，⇧+↑↓ 扩展/收缩区间多选，→ 让右边的文件列表拿焦点。
-func (a *app) commitListKeys(root string, list ui.Element, scrollTo func(int), commits []gitx.CommitInfo, holder **commitView, picked *[]string, anchor *string) {
+// pushNavTrail 记录沿 → 跳去父提交前的来源子提交，供 ← 在分支分叉点原路退回。
+func pushNavTrail(trail *[]string, hash string) {
+	if trail == nil || hash == "" {
+		return
+	}
+	if n := len(*trail); n > 0 && (*trail)[n-1] == hash {
+		return
+	}
+	*trail = append(*trail, hash)
+	if len(*trail) > 128 {
+		*trail = (*trail)[len(*trail)-128:]
+	}
+}
+
+// commitParentTarget 沿提交血缘找当前提交在列表中可见的第一个父提交下标（照 WebStorm Vcs.Log.GoToParent）。
+func commitParentTarget(commits []gitx.CommitInfo, cur int) int {
+	if cur < 0 || cur >= len(commits) {
+		return -1
+	}
+	for _, p := range commits[cur].Parents {
+		if j := slices.IndexFunc(commits, func(x gitx.CommitInfo) bool { return x.Hash == p }); j >= 0 {
+			return j
+		}
+	}
+	return -1
+}
+
+// commitChildTarget 沿提交血缘找当前提交的子提交下标（照 WebStorm Vcs.Log.GoToChild）：
+// 优先退回 trail 栈顶记录的来源子提交，否则在列表中找最近的主线子提交（再回退到任意合并子提交）。
+func commitChildTarget(commits []gitx.CommitInfo, cur int, trail *[]string) int {
+	if cur < 0 || cur >= len(commits) {
+		return -1
+	}
+	h := commits[cur].Hash
+	if trail != nil && len(*trail) > 0 {
+		prev := (*trail)[len(*trail)-1]
+		if j := slices.IndexFunc(commits, func(x gitx.CommitInfo) bool { return x.Hash == prev }); j >= 0 && slices.Contains(commits[j].Parents, h) {
+			*trail = (*trail)[:len(*trail)-1]
+			return j
+		}
+		*trail = nil
+	}
+	fallback := -1
+	for j := cur - 1; j >= 0; j-- {
+		ps := commits[j].Parents
+		if len(ps) > 0 && ps[0] == h {
+			return j
+		}
+		if fallback < 0 && slices.Contains(ps, h) {
+			fallback = j
+		}
+	}
+	if fallback >= 0 {
+		return fallback
+	}
+	for j := cur + 1; j < len(commits); j++ {
+		if slices.Contains(commits[j].Parents, h) {
+			return j
+		}
+	}
+	return -1
+}
+
+// commitListKeys 是提交列表的方向键：↑↓ 单选换提交，⇧+↑↓ 扩展/收缩区间多选，
+// →/← 沿父子提交血缘跳转（照 WebStorm），Tab 显式切焦点到右边文件树（方向键不跨栏）。
+func (a *app) commitListKeys(root string, list ui.Element, scrollTo func(int), commits []gitx.CommitInfo, holder **commitView, picked *[]string, anchor *string, trail *[]string, onMissingParent func(string) bool) {
+	curIdx := func() int {
+		cv := *holder
+		if cv == nil {
+			return -1
+		}
+		return slices.IndexFunc(commits, func(ci gitx.CommitInfo) bool { return ci.Hash == cv.info.Hash })
+	}
+	selectSingle := func(j int) {
+		if picked != nil {
+			*picked = nil
+		}
+		if anchor != nil {
+			*anchor = commits[j].Hash
+		}
+		a.selectCommit(root, holder, commits[j])
+		if scrollTo != nil {
+			scrollTo(j)
+		}
+		a.markDirty()
+	}
 	step := func(delta int, mods ui.Modifiers) {
 		cv := *holder
-		i := -1
-		if cv != nil {
-			i = slices.IndexFunc(commits, func(ci gitx.CommitInfo) bool { return ci.Hash == cv.info.Hash })
-		}
+		i := curIdx()
 		if j := i + delta; j >= 0 && j < len(commits) {
+			if trail != nil {
+				*trail = nil
+			}
 			if mods&ui.Shift != 0 && picked != nil && anchor != nil {
 				curSel := *picked
 				curFocus := ""
@@ -766,19 +859,13 @@ func (a *app) commitListKeys(root string, list ui.Element, scrollTo func(int), c
 				default:
 					a.selectCommits(root, holder, ordered, focus)
 				}
+				if scrollTo != nil {
+					scrollTo(j)
+				}
+				a.markDirty()
 			} else {
-				if picked != nil {
-					*picked = nil
-				}
-				if anchor != nil {
-					*anchor = commits[j].Hash
-				}
-				a.selectCommit(root, holder, commits[j])
+				selectSingle(j)
 			}
-			if scrollTo != nil {
-				scrollTo(j)
-			}
-			a.markDirty()
 		}
 	}
 	list.OnShortcut(0, ui.KeyDown, func() { step(1, 0) })
@@ -786,10 +873,39 @@ func (a *app) commitListKeys(root string, list ui.Element, scrollTo func(int), c
 	list.OnShortcut(ui.Shift, ui.KeyDown, func() { step(1, ui.Shift) })
 	list.OnShortcut(ui.Shift, ui.KeyUp, func() { step(-1, ui.Shift) })
 	list.OnShortcut(0, ui.KeyRight, func() {
-		if cv := *holder; cv != nil {
-			cv.focus = true
+		cur := curIdx()
+		if cur < 0 {
+			return
+		}
+		if j := commitParentTarget(commits, cur); j >= 0 {
+			pushNavTrail(trail, commits[cur].Hash)
+			selectSingle(j)
+			return
+		}
+		if onMissingParent != nil && len(commits[cur].Parents) > 0 && onMissingParent(commits[cur].Parents[0]) {
+			pushNavTrail(trail, commits[cur].Hash)
 			a.markDirty()
 		}
+	})
+	list.OnShortcut(0, ui.KeyLeft, func() {
+		cur := curIdx()
+		if cur < 0 {
+			return
+		}
+		if j := commitChildTarget(commits, cur, trail); j >= 0 {
+			selectSingle(j)
+		}
+	})
+	list.OnKey(func(k ui.KeyEvent) bool {
+		if k.Mods != 0 || k.Key != ui.KeyTab {
+			return false
+		}
+		if cv := *holder; cv != nil && cv.err == "" && len(cv.files) > 0 {
+			cv.focus = true
+			a.markDirty()
+			return true
+		}
+		return false
 	})
 }
 

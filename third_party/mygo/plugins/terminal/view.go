@@ -351,8 +351,12 @@ type view struct {
 	// shows after a second if it does not end.
 	heldAt time.Time
 	// The timers the view waits on: the cursor's blink, a synchronized
-	// update's second, the autoscroll's tick and the search's next step.
-	blinkTimer, holdTimer, tickTimer, searchTimer func()
+	// update's second, the autoscroll's tick, the search's next step and
+	// the overlay scroll bar's fade.
+	blinkTimer, holdTimer, tickTimer, searchTimer, barFlashTimer func()
+	// Posse: 终端滚动条仅在滚动后短暂闪现并在停留后淡出。
+	barFlashUntil time.Time
+	barAlpha      float32
 	// selecting tells that the primary button selects; reporting that a
 	// press went to the program, which gets the release too.
 	selecting, reporting bool
@@ -452,6 +456,7 @@ func (v *view) resetPointer() {
 	v.reporting = false
 	v.linkDown = nil
 	v.inView, v.overBar, v.barHover = false, false, false
+	v.barFlashUntil, v.barAlpha = time.Time{}, 0
 	v.shownHover = linkSpan{}
 	v.t.mu.Lock()
 	v.setHover("", false, linkSpan{})
@@ -460,7 +465,7 @@ func (v *view) resetPointer() {
 
 // stopTimers stops what the view waits on.
 func (v *view) stopTimers() {
-	for _, stop := range []*func(){&v.blinkTimer, &v.holdTimer, &v.tickTimer, &v.searchTimer} {
+	for _, stop := range []*func(){&v.blinkTimer, &v.holdTimer, &v.tickTimer, &v.searchTimer, &v.barFlashTimer} {
 		if *stop != nil {
 			(*stop)()
 			*stop = nil
@@ -512,8 +517,20 @@ func (v *view) hovered(in bool) {
 	v.inView = in
 	if !in {
 		v.overBar = false
+		v.barHover = false
 	}
 	v.invalidate()
+}
+
+// Posse: 与 ui/scrollbar_flash.go 保持一致的覆盖式滚动条停留与淡出时长。
+const (
+	barFlashHold = 700 * time.Millisecond
+	barFlashFade = 250 * time.Millisecond
+)
+
+// flashScrollbar 在滚动终端回滚区后短暂显示覆盖式滚动条。 (Posse)
+func (v *view) flashScrollbar() {
+	v.barFlashUntil = v.now().Add(barFlashHold)
 }
 
 // paintRoot paints the background and the padding, and notices a new
@@ -652,6 +669,7 @@ type overlayLook struct {
 	cursor                  [2]int
 	bar                     vt.Scrollbar
 	show, hovered, dragging bool
+	barAlpha                uint8
 	fg, bg                  vt.RGB
 	cellW, cellH            int
 }
@@ -845,9 +863,36 @@ func (v *view) update(now time.Time, all bool) {
 		v.shownImages = append(v.shownImages[:0], v.images...)
 		v.shownVirtual = nv
 	}
+	// Posse: 终端滚动条默认隐藏；指针移入终端区域、拖拽滑块或系统设为始终显示时可见，
+	// 区域外触发滚动或松手离开后短暂停留并淡出。
+	var prefs ui.Preferences
+	if v.c != nil {
+		prefs = v.c.Preferences()
+	}
+	barShown := v.inView || v.barHeld || prefs.AlwaysShowScrollbars
+	v.barAlpha = 0
+	if barShown {
+		v.barAlpha = 1
+		v.cancel(&v.barFlashTimer)
+	} else if !v.barFlashUntil.IsZero() && v.scrollbar.Total > v.scrollbar.Len {
+		switch {
+		case now.Before(v.barFlashUntil):
+			v.barAlpha = 1
+			v.after(&v.barFlashTimer, v.barFlashUntil.Sub(now))
+		case !prefs.ReduceMotion && now.Before(v.barFlashUntil.Add(barFlashFade)):
+			v.barAlpha = max(0, 1-float32(now.Sub(v.barFlashUntil))/float32(barFlashFade))
+			v.after(&v.barFlashTimer, 16*time.Millisecond)
+		default:
+			v.barFlashUntil = time.Time{}
+			v.cancel(&v.barFlashTimer)
+		}
+	} else {
+		v.barFlashUntil = time.Time{}
+		v.cancel(&v.barFlashTimer)
+	}
 	ol := overlayLook{
 		preedit: v.preedit, caret: v.preeditCaret, cursor: [2]int{v.cursor.X, v.cursor.Y}, bar: v.scrollbar,
-		show: v.inView || v.barHeld, hovered: v.barHover, dragging: v.barHeld,
+		show: barShown, hovered: v.barHover, dragging: v.barHeld, barAlpha: uint8(v.barAlpha*255 + 0.5),
 		fg: v.colors.Foreground, bg: v.colors.Background, cellW: v.cellW, cellH: v.cellH,
 	}
 	if !v.focused {
@@ -1520,6 +1565,7 @@ func (v *view) scrollBack(a Action) bool {
 	}
 	_, rows := t.term.Size()
 	page := max(rows-1, 1)
+	prev := t.term.Scrollbar().Offset
 	switch a {
 	case ActionScrollPageUp:
 		t.term.ScrollBy(-page)
@@ -1529,6 +1575,9 @@ func (v *view) scrollBack(a Action) bool {
 		t.term.ScrollToTop()
 	case ActionScrollToBottom:
 		t.term.ScrollToBottom()
+	}
+	if sb := t.term.Scrollbar(); sb.Total > sb.Len && sb.Offset != prev {
+		v.flashScrollbar()
 	}
 	v.invalidate()
 	return true
@@ -2190,6 +2239,9 @@ func (v *view) scrollbarEvent(ev ptrEvent) bool {
 	switch {
 	case v.barHeld && ev.kind == ui.PointerRelease && ev.button == 0:
 		v.barHeld = false
+		if sb := v.t.term.Scrollbar(); sb.Total > sb.Len {
+			v.flashScrollbar()
+		}
 		v.invalidate()
 	case v.barHeld:
 		v.dragScrollbar(ev.y)
@@ -2418,7 +2470,11 @@ func (v *view) autoscroll() {
 		v.ticking = false
 		return
 	}
+	prev := t.term.Scrollbar().Offset
 	t.term.ScrollBy(dir)
+	if sb := t.term.Scrollbar(); sb.Total > sb.Len && sb.Offset != prev {
+		v.flashScrollbar()
+	}
 	col, row := v.cellAt(v.pointer[0], v.pointer[1])
 	if v.extending {
 		if ref, ok := t.term.CellAt(col, row); ok {
@@ -2613,7 +2669,11 @@ func (v *view) scroll(ev ui.ScrollEvent) bool {
 			t.in.push(append([]byte(nil), v.keys.Encode(vt.KeyEvent{Action: vt.KeyPress, Key: key})...))
 		}
 	default:
+		prev := t.term.Scrollbar().Offset
 		t.term.ScrollBy(rows)
+		if sb := t.term.Scrollbar(); sb.Total > sb.Len && sb.Offset != prev {
+			v.flashScrollbar()
+		}
 	}
 	return true
 }

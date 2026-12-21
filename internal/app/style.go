@@ -1734,6 +1734,21 @@ func selectedBg(row ui.Element, selected bool) ui.Element {
 	return row.Style(style.Background(style.Transparent), style.Hover(style.Background(p.wash)), hoverColorTransition)
 }
 
+// selectedFocusBg 为随列表焦点显隐的键盘光标行绑定响应式背景色：
+// 借助 list.FocusWithin() 自身的焦点信号仅原地刷新该行底色，不重建列表也不打断外部点击/拖拽。
+func selectedFocusBg(row ui.Element, pinned, isCursor bool, list ui.Element) ui.Element {
+	if pinned || !isCursor {
+		return selectedBg(row, pinned)
+	}
+	_, p := curPalette()
+	return row.Style(style.Background(func() style.Color {
+		if list.FocusWithin() {
+			return p.tint
+		}
+		return style.Transparent
+	}), style.Hover(style.Background(p.wash)), hoverColorTransition)
+}
+
 // selectedColor 返回选中/静息态对应的列表行底色；需要随悬停动画自绘底色时用 selectedColorAnim。
 func selectedColor(row ui.Element, selected bool) style.Color {
 	_, p := curPalette()

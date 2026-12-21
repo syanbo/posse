@@ -239,6 +239,9 @@ func TestTerminalStateHandshakeFailure(t *testing.T) {
 		if !errors.As(err, &re) || re.Code != rpc.CodeNotFound {
 			t.Fatalf("TerminalState error = %v, want not found", err)
 		}
+		if openErr := k.OpenErr(); !errors.As(openErr, &re) || re.Code != rpc.CodeNotFound {
+			t.Fatalf("OpenErr() = %v, want not found", openErr)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("TerminalState hung after handshake failure")
 	}

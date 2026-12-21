@@ -368,9 +368,12 @@ func (t theme) Preferences() platform.Preferences {
 		p.ReduceMotion = sendBool(ws, "accessibilityDisplayShouldReduceMotion")
 		p.ReduceTransparency = sendBool(ws, "accessibilityDisplayShouldReduceTransparency")
 		p.HighContrast = sendBool(ws, "accessibilityDisplayShouldIncreaseContrast")
-		// NSScrollerStyleLegacy (0) keeps scroll bars visible;
-		// NSScrollerStyleOverlay (1) shows them while scrolling.
-		p.AlwaysShowScrollbars = sendInt(class("NSScroller"), "preferredScrollerStyle") == 0
+		// Posse: macOS 默认“自动根据鼠标或触控板”在连接外接鼠标时会把
+		// NSScroller.preferredScrollerStyle 切成 Legacy (0)，导致覆盖式滚动条常驻不隐藏；
+		// 仅在用户显式将系统 AppleShowScrollBars 设为 "Always" 时常驻，其余情况按滚动闪现隐藏。
+		defaults := send(class("NSUserDefaults"), "standardUserDefaults")
+		pref := goString(send(defaults, "stringForKey:", uintptr(nsString("AppleShowScrollBars"))))
+		p.AlwaysShowScrollbars = pref == "Always"
 		// The accent, as the app's appearance draws it.
 		var c id
 		appearance := class("NSAppearance")

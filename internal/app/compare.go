@@ -42,6 +42,7 @@ type compareDoc struct {
 	commit                         *commitView // 右边看着的提交
 	picked                         []string    // ⌘、⇧ 点选的多个提交，都在同一边；空时选中的就是 commit
 	anchor                         string      // ⇧ 点选范围的起点
+	navTrail                       []string    // 沿 → 跳父提交时记录的来源子提交栈，供 ← 原路退回
 	queryOther                     string      // 两栏各自的搜索词，只筛这一栏显示的提交
 	queryCur                       string
 	list                           *ui.ScrollState
@@ -66,8 +67,8 @@ type commitView struct {
 	err        string
 	list       *ui.ScrollState
 	folded     map[string]bool // 文件树里收起的目录
-	focus      bool            // 在提交列表里按了 →：文件列表建出来时拿焦点
-	cursor     string          // 键盘停在的文件（diff 会挡住列表时才用）
+	focus      bool            // 在提交列表里按了 Tab：文件列表建出来时拿焦点
+	cursor     string          // 键盘停在的行（目录 "dir:<path>" 或文件路径）
 }
 
 func compareKey(root, other, cur string, files bool) string {
@@ -1215,6 +1216,7 @@ func (a *app) commitPane(v *filesView, cd *compareDoc, scroll **ui.ScrollState, 
 		i := r.Index()
 		row := commitRow(ci, slices.Contains(sel, ci.Hash), i == 0, i == len(commits)-1, lane)
 		row.OnClick(func() {
+			cd.navTrail = nil
 			a.clickCommit(v, cd, all, commits, ci, ui.Current().Modifiers())
 			// 行是按钮、不拿焦点；焦点给列表，方向键才能接着用
 			list.Focus()
@@ -1224,30 +1226,50 @@ func (a *app) commitPane(v *filesView, cd *compareDoc, scroll **ui.ScrollState, 
 	list.Focusable()
 	list.TrackScroll(*scroll)
 	*listEl = list.Element
-	// ↑↓ 单选移动，⇧+↑↓ 扩展/收缩连续多选，→ 到右边它改的文件
+	// ↑↓ 单选移动，⇧+↑↓ 扩展/收缩连续多选，→/← 沿父子提交跳转（照 WebStorm），Tab 显式切焦点到右边文件树（方向键不跨栏）
 	curIdx := func() int {
 		if cd.commit != nil {
 			return slices.IndexFunc(commits, func(x gitx.CommitInfo) bool { return x.Hash == cd.commit.info.Hash })
 		}
 		return -1
 	}
-	move := func(j int, mods ui.Modifiers) {
+	move := func(j int, mods ui.Modifiers, clearTrail bool) {
 		cur := curIdx()
 		if j >= 0 && j < len(commits) && j != cur {
+			if clearTrail {
+				cd.navTrail = nil
+			}
 			a.clickCommit(v, cd, all, commits, commits[j], mods)
 			list.ScrollTo(j, 0)
 			a.markDirty()
 		}
 	}
-	list.OnShortcut(0, ui.KeyDown, func() { move(curIdx()+1, 0) })
-	list.OnShortcut(0, ui.KeyUp, func() { move(max(curIdx()-1, 0), 0) })
-	list.OnShortcut(ui.Shift, ui.KeyDown, func() { move(curIdx()+1, ui.Shift) })
-	list.OnShortcut(ui.Shift, ui.KeyUp, func() { move(max(curIdx()-1, 0), ui.Shift) })
+	list.OnShortcut(0, ui.KeyDown, func() { move(curIdx()+1, 0, true) })
+	list.OnShortcut(0, ui.KeyUp, func() { move(max(curIdx()-1, 0), 0, true) })
+	list.OnShortcut(ui.Shift, ui.KeyDown, func() { move(curIdx()+1, ui.Shift, true) })
+	list.OnShortcut(ui.Shift, ui.KeyUp, func() { move(max(curIdx()-1, 0), ui.Shift, true) })
 	list.OnShortcut(0, ui.KeyRight, func() {
-		if curIdx() >= 0 && cd.commit != nil {
+		cur := curIdx()
+		if j := commitParentTarget(commits, cur); j >= 0 {
+			pushNavTrail(&cd.navTrail, commits[cur].Hash)
+			move(j, 0, false)
+		}
+	})
+	list.OnShortcut(0, ui.KeyLeft, func() {
+		if j := commitChildTarget(commits, curIdx(), &cd.navTrail); j >= 0 {
+			move(j, 0, false)
+		}
+	})
+	list.OnKey(func(k ui.KeyEvent) bool {
+		if k.Mods != 0 || k.Key != ui.KeyTab {
+			return false
+		}
+		if curIdx() >= 0 && cd.commit != nil && cd.commit.err == "" && len(cd.commit.files) > 0 {
 			cd.commit.focus = true
 			a.markDirty()
+			return true
 		}
+		return false
 	})
 }
 
@@ -1395,10 +1417,7 @@ func (a *app) commitDetail(w *workspace, v *filesView, cv *commitView, live bool
 		mutedText(m.CompareNoDifference(), style.Padding(6, 16))
 	} else {
 		selected, open := a.tabDiffs(w, v, cv.diffSpecs())
-		nav := fileListNav{focus: &cv.focus, back: back}
-		if !live {
-			nav.cursor = &cv.cursor
-		}
+		nav := fileListNav{focus: &cv.focus, cursor: &cv.cursor, live: live, back: back}
 		a.fileChangeList(&cv.list, &cv.folded, cv.files, selected, open, nav)
 	}
 }
@@ -1471,14 +1490,26 @@ func (a *app) fileChangeList(scroll **ui.ScrollState, folded *map[string]bool, f
 	var list *ui.ListElement[treeRow, string]
 	list = ui.List(rows, func(r treeRow) string { return r.path }, func(r treeRow, _ ui.ListRow) {
 		if r.dir {
-			a.fileChangeDirRow(r.path, r.path, r.name, r.depth, len(r.files), !(*folded)[r.path], false, func() {
+			dirKey := "dir:" + r.path
+			isCursor := nav.cursor != nil && *nav.cursor == dirKey
+			row := a.fileChangeDirRow(r.path, r.path, r.name, r.depth, len(r.files), !(*folded)[r.path], false, func() {
+				if nav.cursor != nil {
+					*nav.cursor = dirKey
+				}
 				(*folded)[r.path] = !(*folded)[r.path]
+				list.Focus()
 				a.markDirty()
 			})
+			selectedFocusBg(row, false, isCursor, list.Element)
 			return
 		}
 		f := files[r.entry]
-		row := fileChangeRow(r.path, r.name, r.depth, f, selected(r.entry) || nav.cursor != nil && *nav.cursor == f.Path && list.FocusWithin())
+		pinned := selected(r.entry)
+		isCursor := nav.cursor != nil && *nav.cursor == f.Path
+		row := fileChangeRow(r.path, r.name, r.depth, f, pinned)
+		if !pinned && isCursor {
+			selectedFocusBg(row, false, true, list.Element)
+		}
 		row.OnClick(func() {
 			if nav.cursor != nil {
 				*nav.cursor = f.Path
@@ -1491,42 +1522,53 @@ func (a *app) fileChangeList(scroll **ui.ScrollState, folded *map[string]bool, f
 	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
 	list.Focusable()
 	list.TrackScroll(*scroll)
-	nav.keys(a, list, rows, files, selected, open)
+	nav.keys(a, list, *folded, rows, files, selected, open)
 }
 
-// fileListNav 是文件树的方向键，照 WebStorm：↑↓ 在展开着的文件之间换（跳过目录），← 交给 back。
+// fileListNav 是文件树的方向键，照 WebStorm 的树交互：
+// ↑↓ 在目录与文件间移动，→ 展开目录或进首子项，← 收起目录或回父目录，Enter 展开/收起目录或打开文件 diff；
+// 方向键绝不跨栏，⇧Tab 交给 back 返回左侧列表。
 type fileListNav struct {
-	focus *bool // 为 true 时列表拿焦点，没选中的文件就选第一个
-	// cursor 非 nil 时 ↑↓ 只移动它、回车才打开：打开的 diff 会换掉列表所在的标签（比较页），
-	// 直接打开的话列表一下就看不见了。nil 时 ↑↓ 直接打开 diff（日志浮层、推送对话框）。
-	cursor *string
+	focus  *bool   // 为 true 时列表拿焦点并定位首行光标，不自动强开 diff
+	cursor *string // 当前光标行键：目录为 "dir:<path>"，文件为文件路径
+	live   bool    // 为 true 时 ↑↓ 落到文件行即实时预览 diff（日志浮层、推送预览）
 	back   func()
 }
 
-func (nav fileListNav) keys(a *app, list *ui.ListElement[treeRow, string], rows []treeRow, files []gitx.FileChange, selected func(int) bool, open func(int)) {
-	var order []int // 文件所在的行
-	for i, r := range rows {
-		if !r.dir {
-			order = append(order, i)
+func (nav fileListNav) keys(a *app, list *ui.ListElement[treeRow, string], folded map[string]bool, rows []treeRow, files []gitx.FileChange, selected func(int) bool, open func(int)) {
+	rowKey := func(r treeRow) string {
+		if r.dir {
+			return "dir:" + r.path
 		}
+		return files[r.entry].Path
 	}
-	curIdx := func() int {
-		for idx, i := range order {
-			r := rows[i]
-			if nav.cursor != nil && *nav.cursor == files[r.entry].Path || nav.cursor == nil && selected(r.entry) {
-				return idx
+	curRow := func() int {
+		if nav.cursor != nil && *nav.cursor != "" {
+			for i, r := range rows {
+				if rowKey(r) == *nav.cursor {
+					return i
+				}
+			}
+		}
+		for i, r := range rows {
+			if !r.dir && selected(r.entry) {
+				return i
 			}
 		}
 		return -1
 	}
-	pick := func(j int) {
-		r := rows[order[j]]
+	moveTo := func(idx int, openIfLive bool) {
+		if idx < 0 || idx >= len(rows) {
+			return
+		}
+		r := rows[idx]
 		if nav.cursor != nil {
-			*nav.cursor = files[r.entry].Path
-		} else {
+			*nav.cursor = rowKey(r)
+		}
+		if openIfLive && nav.live && !r.dir {
 			open(r.entry)
 		}
-		list.ScrollTo(order[j], 0)
+		list.ScrollTo(idx, 0)
 		// 打开 diff 不该把焦点从列表拿走，接着按 ↑↓
 		list.Focus()
 		a.markDirty()
@@ -1534,34 +1576,85 @@ func (nav fileListNav) keys(a *app, list *ui.ListElement[treeRow, string], rows 
 	if nav.focus != nil && *nav.focus {
 		list.Focus()
 		*nav.focus = false
-		if curIdx() < 0 && len(order) > 0 {
-			pick(0)
+		if curRow() < 0 && len(rows) > 0 && nav.cursor != nil {
+			*nav.cursor = rowKey(rows[0])
 		}
+		a.markDirty()
 	}
 	list.OnShortcut(0, ui.KeyDown, func() {
-		if j := curIdx() + 1; j < len(order) {
-			pick(j)
+		cur := curRow()
+		if cur < 0 {
+			moveTo(0, true)
+			return
+		}
+		if cur+1 < len(rows) {
+			moveTo(cur+1, true)
 		}
 	})
 	list.OnShortcut(0, ui.KeyUp, func() {
-		cur := curIdx()
+		cur := curRow()
+		if cur < 0 {
+			if len(rows) > 0 {
+				moveTo(0, true)
+			}
+			return
+		}
 		if cur > 0 {
-			pick(cur - 1)
-		} else if cur < 0 && len(order) > 0 {
-			pick(0)
+			moveTo(cur-1, true)
 		}
 	})
-	if nav.cursor != nil {
-		list.OnShortcut(0, ui.KeyEnter, func() {
-			if cur := curIdx(); cur >= 0 {
-				open(rows[order[cur]].entry)
-				a.markDirty()
+	list.OnShortcut(0, ui.KeyRight, func() {
+		cur := curRow()
+		if cur < 0 || !rows[cur].dir {
+			return
+		}
+		r := rows[cur]
+		if folded[r.path] {
+			folded[r.path] = false
+			a.markDirty()
+			return
+		}
+		if cur+1 < len(rows) && rows[cur+1].depth > r.depth {
+			moveTo(cur+1, true)
+		}
+	})
+	list.OnShortcut(0, ui.KeyLeft, func() {
+		cur := curRow()
+		if cur < 0 {
+			return
+		}
+		r := rows[cur]
+		if r.dir && !folded[r.path] {
+			folded[r.path] = true
+			a.markDirty()
+			return
+		}
+		for p := cur - 1; p >= 0; p-- {
+			if rows[p].dir && rows[p].depth < r.depth {
+				moveTo(p, false)
+				return
 			}
-		})
-	}
+		}
+	})
+	list.OnShortcut(0, ui.KeyEnter, func() {
+		cur := curRow()
+		if cur < 0 {
+			return
+		}
+		r := rows[cur]
+		if r.dir {
+			folded[r.path] = !folded[r.path]
+			a.markDirty()
+			return
+		}
+		open(r.entry)
+		list.Focus()
+		a.markDirty()
+	})
 	if nav.back != nil {
-		list.OnShortcut(0, ui.KeyLeft, func() {
+		list.OnShortcut(ui.Shift, ui.KeyTab, func() {
 			nav.back()
+			a.markDirty()
 		})
 	}
 }
@@ -1585,6 +1678,7 @@ type pushState struct {
 	commit                                       *commitView
 	picked                                       []string // ⌘、⇧ 或点击分支行多选的多个提交；空时选中的就是 commit
 	anchor                                       string   // ⇧ 点选或 ⇧+↑↓ 区间多选的锚点
+	navTrail                                     []string // 沿 → 跳父提交时记录的来源子提交栈，供 ← 原路退回
 	listEl                                       ui.Element
 	detail                                       *fileDoc // 右边看着的文件 diff，不在文档区里（文档区的 diff 会被对话框挡住）
 	tags                                         bool
@@ -1974,6 +2068,7 @@ func (a *app) pushDialog() {
 					list = ui.List(commits, func(ci gitx.CommitInfo) string { return ci.Hash }, func(ci gitx.CommitInfo, r ui.ListRow) {
 						i := r.Index()
 						commitRow(ci, slices.Contains(sel, ci.Hash), i == 0, i == len(commits)-1, laneColor(t, 0)).OnClick(func() {
+							ps.navTrail = nil
 							a.clickPushCommit(ps, ci, ui.Current().Modifiers())
 							list.Focus()
 							a.markDirty()
@@ -1989,27 +2084,47 @@ func (a *app) pushDialog() {
 						}
 						return -1
 					}
-					move := func(j int, mods ui.Modifiers) {
+					move := func(j int, mods ui.Modifiers, clearTrail bool) {
 						cur := curIdx()
 						if j >= 0 && j < len(commits) && j != cur {
+							if clearTrail {
+								ps.navTrail = nil
+							}
 							a.clickPushCommit(ps, commits[j], mods)
 							list.ScrollTo(j, 0)
 							a.markDirty()
 						}
 					}
-					list.OnShortcut(0, ui.KeyDown, func() { move(curIdx()+1, 0) })
-					list.OnShortcut(0, ui.KeyUp, func() { move(max(curIdx()-1, 0), 0) })
-					list.OnShortcut(ui.Shift, ui.KeyDown, func() { move(curIdx()+1, ui.Shift) })
-					list.OnShortcut(ui.Shift, ui.KeyUp, func() { move(max(curIdx()-1, 0), ui.Shift) })
+					list.OnShortcut(0, ui.KeyDown, func() { move(curIdx()+1, 0, true) })
+					list.OnShortcut(0, ui.KeyUp, func() { move(max(curIdx()-1, 0), 0, true) })
+					list.OnShortcut(ui.Shift, ui.KeyDown, func() { move(curIdx()+1, ui.Shift, true) })
+					list.OnShortcut(ui.Shift, ui.KeyUp, func() { move(max(curIdx()-1, 0), ui.Shift, true) })
+					list.OnShortcut(0, ui.KeyRight, func() {
+						cur := curIdx()
+						if j := commitParentTarget(commits, cur); j >= 0 {
+							pushNavTrail(&ps.navTrail, commits[cur].Hash)
+							move(j, 0, false)
+						}
+					})
+					list.OnShortcut(0, ui.KeyLeft, func() {
+						if j := commitChildTarget(commits, curIdx(), &ps.navTrail); j >= 0 {
+							move(j, 0, false)
+						}
+					})
 					list.OnShortcut(ui.Cmd, ui.KeyA, func() {
 						a.selectAllPushCommits(ps)
 						a.markDirty()
 					})
-					list.OnShortcut(0, ui.KeyRight, func() {
-						if ps.commit != nil {
+					list.OnKey(func(k ui.KeyEvent) bool {
+						if k.Mods != 0 || k.Key != ui.KeyTab {
+							return false
+						}
+						if ps.commit != nil && ps.commit.err == "" && len(ps.commit.files) > 0 {
 							ps.commit.focus = true
 							a.markDirty()
+							return true
 						}
+						return false
 					})
 				})
 				a.paneDivider("push-list-grip", &a.state.PushListWidth, pushListPane, 1)
@@ -2054,7 +2169,7 @@ func (a *app) pushDialog() {
 						mutedText(L().CompareNoDifference(), style.Padding(6, 16))
 					} else {
 						selected := func(i int) bool { return ps.detail != nil && ps.detail.diff.rel == cv.files[i].Path }
-						a.fileChangeList(&cv.list, &cv.folded, cv.files, selected, func(i int) { a.pushShow(v, ps, i, true) }, fileListNav{focus: &cv.focus, back: func() { ps.listEl.Focus() }})
+						a.fileChangeList(&cv.list, &cv.folded, cv.files, selected, func(i int) { a.pushShow(v, ps, i, true) }, fileListNav{focus: &cv.focus, cursor: &cv.cursor, live: true, back: func() { ps.listEl.Focus() }})
 					}
 				})
 				if ps.detail != nil {

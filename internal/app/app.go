@@ -2078,21 +2078,45 @@ func (a *app) attachView(id string) *termView {
 			a.pasteImage(v, png)
 			return true
 		},
-		// 连接结束：程序退出时刷新列表；程序仍在运行（被判定跟不上而断开）时重新接入
+		// 连接结束：程序退出时刷新列表；程序仍在运行（被判定跟不上而断开）时重新接入；
+		// 接入握手本身失败时，目录缺失的工作区不再重连，其余情况退避后重试，避免紧循环打爆 UI 与 daemon。
 		OnExit: func(int) {
+			openErr := conn.OpenErr()
 			r.update(func() {
 				i := slices.Index(a.panes[:], v)
 				if i < 0 {
 					return
 				}
 				if exited, _ := conn.Exited(); !exited {
+					if openErr != nil {
+						if w, _ := a.findTerminal(id); w != nil && w.Missing {
+							return
+						}
+						time.AfterFunc(time.Second, func() {
+							r.update(func() {
+								idx := slices.Index(a.panes[:], v)
+								if idx < 0 || !v.current() {
+									return
+								}
+								if w, _ := a.findTerminal(id); w != nil && w.Missing {
+									return
+								}
+								a.rememberFind(v)
+								v.term.Close()
+								a.panes[idx] = nil
+							})
+						})
+						return
+					}
 					// 重新接入的是同一个终端：查找栏照旧（开着的由 termFindBar 按原来的词再搜，关着的留着上次的词）
 					a.rememberFind(v)
 					v.term.Close()
 					a.panes[i] = nil
 				}
 			})
-			go r.refresh()
+			if openErr == nil {
+				go r.refresh()
+			}
 		},
 	})
 	if err != nil {

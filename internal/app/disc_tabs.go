@@ -696,9 +696,9 @@ func (a *app) discTermSubTabBody(roomKey string, sub discSubTab) {
 	}
 	area := ui.Box().Key("disc-term-area-"+sub.termID).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Background(s.Palette.Background))
 	if normalizePaneDensity(a.windowOwner().state.PaneDensity) == paneDensityComfortable {
-		area.Style(s.Padding(8, 8, 6, 12))
+		area.Style(s.Padding(8, 0, 6, 12))
 	} else {
-		area.Style(s.Padding(6, 4, 2, 12))
+		area.Style(s.Padding(6, 0, 2, 12))
 	}
 	tv.dir = tv.term.Dir()
 	tv.area = area

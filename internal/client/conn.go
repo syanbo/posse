@@ -254,3 +254,13 @@ func (k *Conn) Close() error {
 // Exited 报告程序是否已结束（收到了退出帧），以及退出码；
 // 连接断开但程序仍在运行时返回 false，调用方应重新接入。
 func (k *Conn) Exited() (bool, int) { return k.exited.Load(), int(k.exitCode.Load()) }
+
+// OpenErr 返回接入握手阶段（terminal.attach RPC）的错误；握手成功或尚未结束时为 nil。
+func (k *Conn) OpenErr() error {
+	select {
+	case <-k.ready:
+		return k.err
+	default:
+		return nil
+	}
+}

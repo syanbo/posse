@@ -25,8 +25,16 @@ type fileHistory struct {
 	sel               string   // 选中的提交
 	diff              *fileDoc // 选中提交里这个文件的 diff，和 diff 标签共用 loadDiff、diffView
 	// 换提交时沿用的排版和忽略空白
-	layout   editor.DiffLayout
-	ignoreWS bool
+	layout     editor.DiffLayout
+	ignoreWS   bool
+	listScroll *ui.ScrollState
+}
+
+func (h *fileHistory) ensureList() *ui.ScrollState {
+	if h.listScroll == nil {
+		h.listScroll = ui.NewScrollState()
+	}
+	return h.listScroll
 }
 
 func (a *app) fileHistoryView(w *workspace, v *filesView, d *fileDoc) {
@@ -167,6 +175,7 @@ func (a *app) historyList(w *workspace, v *filesView, d *fileDoc) {
 		contextMenu(row, func(m *popMenu) { a.commitMenu(m, w, v, d, ci) })
 	}).Style(s.Grow(1))
 	list.Focusable()
+	list.TrackScroll(h.ensureList())
 	// ↑↓ 换选中的提交，右边跟着换成它的 diff
 	stepCommit := func(delta int) {
 		cur := slices.IndexFunc(ld.commits, func(x gitx.CommitInfo) bool { return x.Hash == h.sel })

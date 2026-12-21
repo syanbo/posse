@@ -990,17 +990,29 @@ func (v *view) drawPreedit(p *ui.Painter, ox, oy, cw, ch, base float32) {
 }
 
 // drawScrollbar shows where the viewport is in the scrollback, as a
-// scroll container's bar does (ui.Scrollbar), while the pointer is over
-// the terminal or drags the thumb, or always where the desktop keeps
-// scroll bars showing (ui.Preferences); in the terminal's text color, as
-// its colors are its own.
+// scroll container's bar does (ui.Scrollbar), while the pointer hovers
+// the view or drags the thumb, during an off-hover scroll flash, or
+// always where the desktop keeps scroll bars showing (ui.Preferences);
+// in the terminal's text color, as its colors are its own. (Posse)
 func (v *view) drawScrollbar(p *ui.Painter, r ui.Rect) {
 	v.barStyle = ui.ScrollbarStyle{}.Resolve(p.Theme())
-	if !v.inView && !v.barHeld && !p.Preferences().AlwaysShowScrollbars {
-		return
+	shown := v.inView || v.barHeld || p.Preferences().AlwaysShowScrollbars
+	alpha := float32(1)
+	if !shown {
+		alpha = v.barAlpha
+		if alpha <= 0 {
+			return
+		}
 	}
 	b := bar(v.scrollbar, r)
-	b.Style = v.barStyle
+	st := v.barStyle
+	if !shown && alpha < 1 {
+		st.Track = st.Track.Alpha(alpha)
+		st.Thumb = st.Thumb.Alpha(alpha)
+		st.Hover = st.Hover.Alpha(alpha)
+		st.Active = st.Active.Alpha(alpha)
+	}
+	b.Style = st
 	p.Scrollbar(b, ui.ScrollbarState{Hovered: v.barHover, Dragging: v.barHeld, Color: color(v.colors.Foreground)})
 }
 

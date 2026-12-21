@@ -540,21 +540,29 @@ func TestBranchPopupAndCompare(t *testing.T) {
 		t.Fatal(err)
 	}
 	until(t, tt, "commit files", func() bool { return cd.commit != nil && cd.commit.files != nil && tt.HasText("feat.txt") })
-	// 方向键：→ 到右边的文件，只移动高亮、不打开（打开的 diff 会换掉比较页）；← 回到提交，回车不再打开文件
+	// 方向键不跨栏：提交列表按 → 不会跳到文件栏或打开 diff；Tab 到右边文件树只移动高亮、不打开（打开 diff 会换掉比较页）；
+	// 文件树按 ← 不跳回提交列表，⇧Tab 回到提交列表后回车不再打开文件
 	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if cd.commit.cursor != "" || v.cur.comp != cd {
+		t.Fatalf("→ on commit list should stay in commit list: cursor %q, compare still current %v", cd.commit.cursor, v.cur.comp == cd)
+	}
+	tt.Key(0, ui.KeyTab)
 	tt.Frame()
 	tt.Frame()
 	if cd.commit.cursor != "feat.txt" || v.cur.comp != cd {
-		t.Fatalf("→: cursor %q, compare still current %v", cd.commit.cursor, v.cur.comp == cd)
+		t.Fatalf("Tab: cursor %q, compare still current %v", cd.commit.cursor, v.cur.comp == cd)
 	}
 	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	tt.Key(ui.Shift, ui.KeyTab)
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if v.cur.comp != cd {
-		t.Fatal("← did not leave the file list: Enter opened a diff")
+		t.Fatal("Shift+Tab did not leave the file list: Enter opened a diff")
 	}
-	tt.Key(0, ui.KeyRight)
+	tt.Key(0, ui.KeyTab)
 	tt.Frame()
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
@@ -1267,18 +1275,35 @@ func TestLogRefTree(t *testing.T) {
 		t.Fatalf("→ →: open %v cursor %q", ld.refsOpen["local"], ld.refCursor)
 	}
 	until(t, tt, "loaded", func() bool { return !ld.loading })
-	key(ui.KeyRight)
+	// 分支叶子上按 → 不跨栏到提交列表，按 Tab 才进入提交列表
+	beforeLeaf := ld.refCursor
 	ld.commit = nil
+	key(ui.KeyRight)
+	if ld.focusList || ld.refCursor != beforeLeaf {
+		t.Fatalf("→ on a branch leaf should stay in ref tree: focusList=%v cursor=%q", ld.focusList, ld.refCursor)
+	}
+	key(ui.KeyTab)
 	key(ui.KeyDown)
 	if ld.commit == nil || ld.commit.info.Hash != ld.commits[0].Hash {
-		t.Fatal("→ on a branch did not move to the commit list")
+		t.Fatal("Tab on a branch did not move to the commit list")
 	}
-	// 提交列表里 ← 回到分支树
+	// 提交列表里 ← / → 不跨栏（既不回分支树也不自动打开 diff）
+	beforeRef := ld.refCursor
 	key(ui.KeyLeft)
+	if ld.refCursor != beforeRef {
+		t.Fatalf("← in commit list moved ref cursor: %q -> %q", beforeRef, ld.refCursor)
+	}
+	key(ui.KeyRight)
+	if v.cur != nil && v.cur.kind == docDiff {
+		t.Fatal("→ in commit list should not open a diff")
+	}
+	// 提交列表里 ⇧Tab 回到分支树
+	tt.Key(ui.Shift, ui.KeyTab)
+	tt.Frame()
 	before := ld.refCursor
 	key(ui.KeyDown)
 	if ld.refCursor == before {
-		t.Fatal("← in the commit list did not go back to the ref tree")
+		t.Fatal("Shift+Tab in the commit list did not go back to the ref tree")
 	}
 	// 分支上回车和单击一样：正只看它时回到全部分支，再回车又只看它
 	until(t, tt, "loaded", func() bool { return !ld.loading })
@@ -2271,7 +2296,16 @@ func TestBranchPopupKeyboard(t *testing.T) {
 // Git 日志：点一个提交后 ↑↓ 换选中。
 func TestLogKeyboard(t *testing.T) {
 	a := previewApp(t)
-	branchWorkspace(t, a)
+	root := branchWorkspace(t, a)
+	if err := os.MkdirAll(filepath.Join(root, "pkg", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pkg", "sub", "item.go"), []byte("package sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, root, "add", "pkg/sub/item.go")
+	gitRun(t, root, "commit", "-q", "-m", "chore: nested file")
+
 	tt := newTester(a.build, 1200, 760)
 	openLogWait(t, a, tt, &a.workspaces[0], "")
 	v := a.files["w1"]
@@ -2281,7 +2315,61 @@ func TestLogKeyboard(t *testing.T) {
 	if err := tt.Click(ld.commits[0].Subject); err != nil {
 		t.Fatal(err)
 	}
-	until(t, tt, "selected", func() bool { return ld.commit != nil && ld.commit.info.Hash == ld.commits[0].Hash })
+	until(t, tt, "selected", func() bool {
+		return ld.commit != nil && ld.commit.info.Hash == ld.commits[0].Hash && len(ld.commit.files) > 0
+	})
+	// 提交列表按 → 沿父提交向下跳转（不跨栏、不开 diff），按 ← 沿子提交向上返回
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if v.cur != nil && v.cur.kind == docDiff {
+		t.Fatal("→ in log commit list should not open diff")
+	}
+	if ld.commit.info.Hash != ld.commits[0].Parents[0] {
+		t.Fatalf("→ in log commit list = %s, want parent %s", ld.commit.info.Hash, ld.commits[0].Parents[0])
+	}
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if ld.commit.info.Hash != ld.commits[0].Hash {
+		t.Fatalf("← in log commit list = %s, want child %s", ld.commit.info.Hash, ld.commits[0].Hash)
+	}
+	until(t, tt, "back to head files", func() bool {
+		return ld.commit != nil && ld.commit.info.Hash == ld.commits[0].Hash && len(ld.commit.files) > 0
+	})
+	// Tab 进入右侧文件树，定位首行目录但不强开 diff
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	tt.Frame()
+	if ld.commit.cursor != "dir:pkg/sub" {
+		t.Fatalf("Tab to file tree cursor = %q, want dir:pkg/sub", ld.commit.cursor)
+	}
+	if v.cur != nil && v.cur.kind == docDiff {
+		t.Fatal("Tab to file tree should not auto-open diff")
+	}
+	// ← 收起目录、→ 展开目录、→ 进入子文件、← 回到父目录（不离开文件树）
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if !ld.commit.folded["pkg/sub"] {
+		t.Fatal("← on expanded dir should fold it")
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if ld.commit.folded["pkg/sub"] {
+		t.Fatal("→ on folded dir should unfold it")
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if ld.commit.cursor != "pkg/sub/item.go" {
+		t.Fatalf("→ on unfolded dir should move to first child, got %q", ld.commit.cursor)
+	}
+	until(t, tt, "live diff opened on file", func() bool { return v.cur != nil && v.cur.kind == docDiff && v.cur.diff.rel == "pkg/sub/item.go" })
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if ld.commit.cursor != "dir:pkg/sub" {
+		t.Fatalf("← on file should jump to parent dir, got %q", ld.commit.cursor)
+	}
+	// ⇧Tab 回到提交列表，再 ↑↓ 切提交
+	tt.Key(ui.Shift, ui.KeyTab)
+	tt.Frame()
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
@@ -2292,6 +2380,54 @@ func TestLogKeyboard(t *testing.T) {
 	tt.Frame()
 	if ld.commit.info.Hash != ld.commits[1].Hash {
 		t.Fatalf("up: %s", ld.commit.info.Subject)
+	}
+}
+
+// 验证提交列表的 →/← 沿父子血缘跳转（对齐 WebStorm）：跳过穿插分支，并在分叉点按 trail 原路退回。
+func TestCommitGraphLeftRightNavigation(t *testing.T) {
+	commits := []gitx.CommitInfo{
+		{Hash: "merge", Parents: []string{"main2", "feat2"}},
+		{Hash: "feat2", Parents: []string{"feat1"}},
+		{Hash: "main2", Parents: []string{"main1"}},
+		{Hash: "feat1", Parents: []string{"base"}},
+		{Hash: "main1", Parents: []string{"base"}},
+		{Hash: "base"},
+	}
+	var trail []string
+
+	// 从 feat2(1) 按 →：跳过穿插的 main2(2)，直接落到 feat1(3)
+	j := commitParentTarget(commits, 1)
+	if j != 3 {
+		t.Fatalf("parent of feat2 = %d, want 3 (feat1)", j)
+	}
+	pushNavTrail(&trail, commits[1].Hash)
+
+	// 从 feat1(3) 按 →：跳过 main1(4)，直接落到分叉点 base(5)
+	j = commitParentTarget(commits, 3)
+	if j != 5 {
+		t.Fatalf("parent of feat1 = %d, want 5 (base)", j)
+	}
+	pushNavTrail(&trail, commits[3].Hash)
+
+	// 在分叉点 base(5) 按 ←：优先沿 trail 原路退回 feat1(3)，而不是最近行 main1(4)
+	if back := commitChildTarget(commits, 5, &trail); back != 3 {
+		t.Fatalf("child of base with trail = %d, want 3 (feat1)", back)
+	}
+	if back := commitChildTarget(commits, 3, &trail); back != 1 {
+		t.Fatalf("child of feat1 with trail = %d, want 1 (feat2)", back)
+	}
+
+	// trail 耗尽后，在 feat2(1) 继续按 ←：跳到以 feat2 为第二父提交的 merge(0)
+	if up := commitChildTarget(commits, 1, &trail); up != 0 {
+		t.Fatalf("child of feat2 = %d, want 0 (merge)", up)
+	}
+	// merge(0) 已无 child：停在原地 (-1)
+	if up := commitChildTarget(commits, 0, &trail); up != -1 {
+		t.Fatalf("child of merge = %d, want -1", up)
+	}
+	// base(5) 已无 parent：停在原地 (-1)
+	if down := commitParentTarget(commits, 5); down != -1 {
+		t.Fatalf("parent of base = %d, want -1", down)
 	}
 }
 
@@ -2522,7 +2658,8 @@ func TestStashTab(t *testing.T) {
 		return loadUIState(a.home).StashSplit == a.state.StashSplit
 	})
 
-	// 键盘焦点流转：在储藏列表按 Enter 打开首个文件 diff 并将焦点交给下方文件列表，↓ 切到下一个文件，← 回到储藏列表（Esc 仅在储藏列表聚焦时收起下栏）
+	// 键盘焦点流转（照 WebStorm）：储藏列表按 Enter 打开首个文件 diff 并将焦点交给下方文件树；
+	// 文件树内 ↑↓/←/→ 遍历与折叠分组/目录、不跨栏离开；⇧Tab 回到储藏列表后 Esc 才收起下栏
 	if err := tt.Click("On main: 试一下储藏"); err != nil {
 		t.Fatal(err)
 	}
@@ -2531,15 +2668,41 @@ func TestStashTab(t *testing.T) {
 	tt.Frame()
 	until(t, tt, "enter opened first stash diff", func() bool { return v.cur != nil && v.cur.diff != nil && v.cur.kind == docDiff })
 	firstRel := v.cur.diff.rel
+	// ↓ 切到下一个已跟踪文件
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
 	until(t, tt, "down moved in stash files list", func() bool { return v.cur != nil && v.cur.diff != nil && v.cur.diff.rel != firstRel })
+	// 再 ↓ 落到“未跟踪”分组头：← 收起、→ 展开、→ 进子目录 shell、← 收起 shell 并留在树内，Esc 不收起储藏下栏
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
 	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if tt.HasText("helper.sh") {
+		t.Fatal("left arrow on untracked header should collapse untracked group")
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if !tt.HasText("helper.sh") {
+		t.Fatal("right arrow on collapsed untracked header should expand it")
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if tt.HasText("helper.sh") {
+		t.Fatal("left arrow on expanded shell dir should collapse it")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if v.ch.stash == nil {
+		t.Fatal("left arrow in stash files should stay inside tree, not return focus to stash list")
+	}
+	tt.Key(ui.Shift, ui.KeyTab)
 	tt.Frame()
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if v.ch.stash != nil {
-		t.Fatal("left arrow in stash files should return focus to stash list so Esc collapses detail")
+		t.Fatal("Shift+Tab in stash files should return focus to stash list so Esc collapses detail")
 	}
 	// 重新展开供下方工具栏测试继续使用
 	if err := tt.Click("On main: 试一下储藏"); err != nil {

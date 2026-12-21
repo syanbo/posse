@@ -1168,6 +1168,7 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 	}
 	if d := e.barDrag.id; d != 0 {
 		e.endBarDrag(d)
+		e.flashBars(d) // Posse: 拖拽滑块松手后短暂停留再淡出，避免直接突兀消失
 		e.rehover()
 		e.overBars(p)
 		return

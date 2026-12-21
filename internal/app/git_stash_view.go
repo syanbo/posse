@@ -30,7 +30,8 @@ type stashDetailView struct {
 	folded          map[string]bool
 	untrackedFolded map[string]bool
 	untrackedClosed bool
-	focusFiles      bool // 回车后在下栏列表本帧建好时再交焦点
+	focusFiles      bool   // Tab / 回车后在下栏列表本帧建好时再交焦点
+	cursor          string // 当前光标行键（stashRowKey）
 	list            *ui.ScrollState
 	listEl          ui.Element
 }
@@ -386,6 +387,17 @@ func (a *app) stashListKeys(w *workspace, v *filesView, g *gitState, list *ui.Li
 	}
 	list.OnShortcut(0, ui.KeyDown, func() { step(1) })
 	list.OnShortcut(0, ui.KeyUp, func() { step(-1) })
+	list.OnKey(func(k ui.KeyEvent) bool {
+		if k.Mods != 0 || k.Key != ui.KeyTab {
+			return false
+		}
+		if sd := v.ch.stash; sd != nil && sd.loaded && sd.err == "" && sd.totalFiles() > 0 {
+			sd.focusFiles = true
+			a.markDirty()
+			return true
+		}
+		return false
+	})
 	list.OnShortcut(0, ui.KeyEscape, func() {
 		if v.ch.stash != nil {
 			v.ch.clearStash()
@@ -396,7 +408,8 @@ func (a *app) stashListKeys(w *workspace, v *filesView, g *gitState, list *ui.Li
 		if sd := v.ch.stash; sd != nil && sd.loaded {
 			if specs := sd.diffSpecs(); len(specs) > 0 {
 				a.openDiff(w, specs[0], specs, true)
-				// 下方文件列表在本帧后面才构建，延到建完后消费焦点请求
+				// 下方文件列表在本帧后面才构建，清空旧光标让其对齐到首文件，并延到建完后消费焦点请求
+				sd.cursor = ""
 				sd.focusFiles = true
 				a.markDirty()
 			}
@@ -486,37 +499,42 @@ func (a *app) stashDetailPane(w *workspace, v *filesView, g *gitState, sd *stash
 
 	rows := stashDisplayRows(sd)
 	menuHold := activeMenuHold()
-	list := ui.List(rows, func(r stashDisplayRow) [3]any {
+	var list *ui.ListElement[stashDisplayRow, [3]any]
+	list = ui.List(rows, func(r stashDisplayRow) [3]any {
 		return [3]any{r.kind, r.untracked, r.path}
 	}, func(r stashDisplayRow, _ ui.ListRow) {
 		withMenuHold(menuHold, func() {
-			a.stashDetailRow(w, v, g, sd, r, specs)
+			a.stashDetailRow(w, v, g, sd, list, r, specs)
 		})
 	}).Style(style.Grow(1), style.Padding(0, 0, 8, 0))
 	list.Focusable()
 	list.TrackScroll(sd.ensureList())
 	sd.listEl = list.Element
-	if sd.focusFiles {
-		list.Focus()
-		sd.focusFiles = false
-	}
-	a.stashFilesKeys(w, v, list, rows, specs)
+	a.stashFilesKeys(w, v, sd, list, rows, specs)
 }
 
-func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashDetailView, r stashDisplayRow, specs []diffSpec) {
+func stashRowKey(r stashDisplayRow) string {
+	return fmt.Sprintf("%d:%t:%s", r.kind, r.untracked, r.path)
+}
+
+func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashDetailView, list *ui.ListElement[stashDisplayRow, [3]any], r stashDisplayRow, specs []diffSpec) {
 	lm := L()
+	rk := stashRowKey(r)
+	isCursor := sd.cursor == rk
 	switch r.kind {
 	case stashRowUntrackedHeader:
 		title := lm.GitUnversioned()
 		row := ui.Row().Key("stash-untracked-head").Style(style.Height(sz(26)), style.Margin(2, 6, 0, 6), style.Padding(0, 8, 0, 4), style.Gap(6), style.Radius(rRow), style.Align(style.Center)).Role(ui.RoleButton).Label(title)
-		selectedBg(row, false)
+		selectedFocusBg(row, false, isCursor, list.Element)
 		row.Children(func() {
 			a.treeChevron("stash-untracked", !sd.untrackedClosed)
 			mutedText(title, style.FontWeight(style.Weight(fwMedium)), style.SingleLine(true), style.Shrink(1))
 			mutedText(fmt.Sprint(r.count), style.FontFeatures("tnum"), style.NoShrink(true))
 		})
 		row.OnClick(func() {
+			sd.cursor = rk
 			sd.untrackedClosed = !sd.untrackedClosed
+			list.Focus()
 			a.markFilesUIDirty(v)
 		})
 		return
@@ -526,18 +544,25 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 		if r.untracked {
 			folded = sd.untrackedFolded
 		}
-		a.fileChangeDirRow(fmt.Sprint("dir:", r.untracked, ":", r.path), r.path, r.name, r.depth, r.count, !folded[r.path], true, func() {
+		row := a.fileChangeDirRow(fmt.Sprint("dir:", r.untracked, ":", r.path), r.path, r.name, r.depth, r.count, !folded[r.path], false, func() {
+			sd.cursor = rk
 			folded[r.path] = !folded[r.path]
+			list.Focus()
 			a.markFilesUIDirty(v)
 		})
+		selectedFocusBg(row, false, isCursor, list.Element)
 		return
 	}
 
 	f := r.file
 	spec := specs[r.specIdx]
-	selected := v.cur != nil && v.cur.path == diffKey(spec.abs(), spec)
-	row := fileChangeRow(fmt.Sprint("file:", r.untracked, ":", f.Path), r.name, r.depth, f, selected)
+	pinned := v.cur != nil && v.cur.path == diffKey(spec.abs(), spec)
+	row := fileChangeRow(fmt.Sprint("file:", r.untracked, ":", f.Path), r.name, r.depth, f, pinned)
+	if !pinned && isCursor {
+		selectedFocusBg(row, false, true, list.Element)
+	}
 	row.OnClick(func() {
+		sd.cursor = rk
 		a.openDiff(w, spec, specs, true)
 		sd.listEl.Focus()
 		a.markDirty()
@@ -556,45 +581,156 @@ func (a *app) stashDetailRow(w *workspace, v *filesView, g *gitState, sd *stashD
 	})
 }
 
-func (a *app) stashFilesKeys(w *workspace, v *filesView, list *ui.ListElement[stashDisplayRow, [3]any], rows []stashDisplayRow, specs []diffSpec) {
-	var order []int
-	for i, r := range rows {
-		if r.kind == stashRowFile {
-			order = append(order, i)
-		}
-	}
-	if len(order) == 0 {
+// stashFilesKeys 是储藏改动树的键盘导航（照 WebStorm）：
+// ↑↓ 在分组头、目录与文件间移动，→ 展开或进首子项，← 收起或回父目录，Enter 切换展开或开 diff，⇧Tab 回到储藏列表。
+func (a *app) stashFilesKeys(w *workspace, v *filesView, sd *stashDetailView, list *ui.ListElement[stashDisplayRow, [3]any], rows []stashDisplayRow, specs []diffSpec) {
+	if len(rows) == 0 {
 		return
 	}
-	curIdx := func() int {
-		for idx, i := range order {
-			spec := specs[rows[i].specIdx]
+	curRow := func() int {
+		if sd.cursor != "" {
+			for i, r := range rows {
+				if stashRowKey(r) == sd.cursor {
+					return i
+				}
+			}
+		}
+		for i, r := range rows {
+			if r.kind != stashRowFile {
+				continue
+			}
+			spec := specs[r.specIdx]
 			if v.cur != nil && v.cur.path == diffKey(spec.abs(), spec) {
-				return idx
+				return i
 			}
 		}
 		return -1
 	}
-	step := func(delta int) {
-		cur := curIdx()
-		j := cur + delta
+	moveTo := func(idx int, openFile bool) {
+		if idx < 0 || idx >= len(rows) {
+			return
+		}
+		r := rows[idx]
+		sd.cursor = stashRowKey(r)
+		if openFile && r.kind == stashRowFile {
+			a.openDiff(w, specs[r.specIdx], specs, true)
+		}
+		list.ScrollTo(idx, 0)
+		list.Focus()
+		a.markDirty()
+	}
+	if sd.focusFiles {
+		list.Focus()
+		sd.focusFiles = false
+		if curRow() < 0 {
+			sd.cursor = stashRowKey(rows[0])
+		}
+		a.markDirty()
+	}
+	dirFolded := func(r stashDisplayRow) map[string]bool {
+		if r.untracked {
+			return sd.untrackedFolded
+		}
+		return sd.folded
+	}
+	list.OnShortcut(0, ui.KeyDown, func() {
+		cur := curRow()
 		if cur < 0 {
-			j = 0
-			if delta < 0 {
-				j = len(order) - 1
+			moveTo(0, true)
+			return
+		}
+		if cur+1 < len(rows) {
+			moveTo(cur+1, true)
+		}
+	})
+	list.OnShortcut(0, ui.KeyUp, func() {
+		cur := curRow()
+		if cur < 0 {
+			moveTo(len(rows)-1, true)
+			return
+		}
+		if cur > 0 {
+			moveTo(cur-1, true)
+		}
+	})
+	list.OnShortcut(0, ui.KeyRight, func() {
+		cur := curRow()
+		if cur < 0 {
+			return
+		}
+		r := rows[cur]
+		switch r.kind {
+		case stashRowUntrackedHeader:
+			if sd.untrackedClosed {
+				sd.untrackedClosed = false
+				a.markFilesUIDirty(v)
+				return
+			}
+			if cur+1 < len(rows) && rows[cur+1].untracked && rows[cur+1].depth > r.depth {
+				moveTo(cur+1, true)
+			}
+		case stashRowDir:
+			folded := dirFolded(r)
+			if folded[r.path] {
+				folded[r.path] = false
+				a.markFilesUIDirty(v)
+				return
+			}
+			if cur+1 < len(rows) && rows[cur+1].untracked == r.untracked && rows[cur+1].depth > r.depth {
+				moveTo(cur+1, true)
 			}
 		}
-		if j >= 0 && j < len(order) {
-			r := rows[order[j]]
+	})
+	list.OnShortcut(0, ui.KeyLeft, func() {
+		cur := curRow()
+		if cur < 0 {
+			return
+		}
+		r := rows[cur]
+		switch r.kind {
+		case stashRowUntrackedHeader:
+			if !sd.untrackedClosed {
+				sd.untrackedClosed = true
+				a.markFilesUIDirty(v)
+			}
+			return
+		case stashRowDir:
+			folded := dirFolded(r)
+			if !folded[r.path] {
+				folded[r.path] = true
+				a.markFilesUIDirty(v)
+				return
+			}
+		}
+		for p := cur - 1; p >= 0; p-- {
+			if rows[p].kind != stashRowFile && rows[p].untracked == r.untracked && rows[p].depth < r.depth {
+				moveTo(p, false)
+				return
+			}
+		}
+	})
+	list.OnShortcut(0, ui.KeyEnter, func() {
+		cur := curRow()
+		if cur < 0 {
+			return
+		}
+		r := rows[cur]
+		switch r.kind {
+		case stashRowUntrackedHeader:
+			sd.untrackedClosed = !sd.untrackedClosed
+			a.markFilesUIDirty(v)
+		case stashRowDir:
+			folded := dirFolded(r)
+			folded[r.path] = !folded[r.path]
+			a.markFilesUIDirty(v)
+		case stashRowFile:
 			a.openDiff(w, specs[r.specIdx], specs, true)
-			list.ScrollTo(order[j], 0)
 			list.Focus()
 			a.markDirty()
 		}
-	}
-	list.OnShortcut(0, ui.KeyDown, func() { step(1) })
-	list.OnShortcut(0, ui.KeyUp, func() { step(-1) })
-	list.OnShortcut(0, ui.KeyLeft, func() {
+	})
+	list.OnShortcut(ui.Shift, ui.KeyTab, func() {
 		v.ch.stashLstEl.Focus()
+		a.markDirty()
 	})
 }

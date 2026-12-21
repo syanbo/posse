@@ -137,3 +137,219 @@ func TestListTrackScrollDoesNotClobberExplicitScrollTo(t *testing.T) {
 		t.Fatalf("rebound TrackScroll on reused list failed to restore after earlier ScrollTo: got y=%v", other.PeekY())
 	}
 }
+
+// TestOverlayScrollbarHoverAndScrollFlash 验证覆盖式滚动条默认隐藏：
+// 指针在容器外时隐藏，移入可滚动区域立即显示并支持拖拽，移出后隐藏；
+// 拖拽松手移出后短暂闪现并淡出。 (Posse)
+func TestOverlayScrollbarHoverAndScrollFlash(t *testing.T) {
+	st := NewScrollState()
+	var sc Element
+	tt := NewTester(func() {
+		Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			sc = ScrollView().Style(s.Width(200), s.Height(s.Fill)).TrackScroll(st).Children(func() {
+				Column().Children(func() {
+					for range 40 {
+						Box().Style(s.Height(40))
+					}
+				})
+			})
+			Box().Style(s.Grow(1), s.Height(s.Fill))
+		})
+	}, 300, 400)
+	tt.Frame()
+
+	id := sc.node()
+	xe := tt.e.ext[id]
+	if id == 0 || xe == nil {
+		t.Fatal("expected mounted ScrollView node")
+	}
+
+	// 1. 指针在可滚动区域外：滚动条隐藏。
+	tt.MoveTo(Point{260, 200})
+	tt.Frame()
+	if tt.e.barsShown(id, xe) || tt.e.barFlashAlpha(id) > 0 {
+		t.Fatalf("expected scrollbar hidden outside scroll view, shown=%v flash=%v", tt.e.barsShown(id, xe), tt.e.barFlashAlpha(id))
+	}
+
+	// 2. 指针移入可滚动内容区：滚动条立即显示；移出后恢复隐藏。
+	tt.MoveTo(Point{100, 200})
+	tt.Frame()
+	if !tt.e.barsShown(id, xe) {
+		t.Fatal("expected scrollbar visible when hovering scrollable area")
+	}
+	tt.MoveTo(Point{260, 200})
+	tt.Frame()
+	if tt.e.barsShown(id, xe) {
+		t.Fatal("expected scrollbar hidden after leaving scrollable area")
+	}
+
+	// 3. 移到右侧滚动条轨道可拖拽，拖拽后移出容器松手短暂闪现并淡出。
+	tt.MoveTo(Point{196, 40})
+	tt.Frame()
+	if !tt.e.barsShown(id, xe) {
+		t.Fatal("expected scrollbar visible when hovering track strip")
+	}
+	before := st.PeekY()
+	tt.Press(Point{196, 40}, 0)
+	tt.MoveTo(Point{196, 220})
+	tt.Frame()
+	if st.PeekY() <= before {
+		t.Fatalf("expected dragging scrollbar to scroll down: before=%v after=%v", before, st.PeekY())
+	}
+	tt.MoveTo(Point{260, 220})
+	tt.Release(Point{260, 220})
+	tt.Frame()
+	if tt.e.barFlashAlpha(id) < 0.99 {
+		t.Fatalf("expected brief flash after off-view drag release, got alpha=%v", tt.e.barFlashAlpha(id))
+	}
+	tt.Advance(barFlashHold + barFlashFade + 100*time.Millisecond)
+	tt.Frame()
+	if tt.e.barsShown(id, xe) || tt.e.barFlashAlpha(id) > 0 {
+		t.Fatalf("expected scrollbar hidden after drag release fade, shown=%v flash=%v", tt.e.barsShown(id, xe), tt.e.barFlashAlpha(id))
+	}
+}
+
+// TestListScrollToRelayedAcrossSameFrameRebuild 验证虚拟列表在事件回调里先调
+// list.ScrollTo(i, 0) 再触发同帧 Dynamic 重建时，滚动目标经 ScrollState 接力给新 List，
+// 且相对原视口做最小滚动（上下键盘导航跟随滚动且不跳回顶部）。 (Posse)
+func TestListScrollToRelayedAcrossSameFrameRebuild(t *testing.T) {
+	items := make([]int, 80)
+	for i := range items {
+		items[i] = i
+	}
+	rev := NewSignal(0)
+	cur := 0
+	st := NewScrollState()
+	tt := NewTester(func() {
+		Dynamic(func() {
+			_ = rev.Get()
+			l := List(items, func(v int) int { return v }, func(v int, _ ListRow) {
+				Box().Style(s.Height(30)).Children(func() { Text("row") })
+			}).Style(s.Width(s.Fill), s.Height(s.Fill))
+			l.Focusable()
+			l.TrackScroll(st)
+			l.OnShortcut(0, KeyDown, func() {
+				if cur+1 < len(items) {
+					cur++
+					l.ScrollTo(cur, 0)
+					rev.Set(rev.Peek() + 1)
+				}
+			})
+			l.OnShortcut(0, KeyUp, func() {
+				if cur > 0 {
+					cur--
+					l.ScrollTo(cur, 0)
+					rev.Set(rev.Peek() + 1)
+				}
+			})
+			l.AutoFocus()
+		})
+	}, 240, 180) // 180px 高可完整容纳 6 行（每行 30px）
+	tt.Frame()
+
+	// 1. 连续按 ↓ 走出首屏（第 0..5 行可见，走到第 10 行应向下滚动约 5 行 = 150px）。
+	for range 10 {
+		tt.Key(0, KeyDown)
+		tt.Frame()
+	}
+	if cur != 10 {
+		t.Fatalf("cur = %d, want 10", cur)
+	}
+	yDown := st.PeekY()
+	if yDown < 120 || yDown > 180 {
+		t.Fatalf("expected list scrolled down to follow KeyDown (row 10), got y=%v", yDown)
+	}
+
+	// 2. 往回按 ↑ 移动到仍在视口内的行（第 8 行）：不应发生跳动。
+	tt.Key(0, KeyUp)
+	tt.Frame()
+	tt.Key(0, KeyUp)
+	tt.Frame()
+	if st.PeekY() != yDown {
+		t.Fatalf("KeyUp within visible viewport jumped scroll: before=%v after=%v", yDown, st.PeekY())
+	}
+
+	// 3. 继续按 ↑ 走出视口上沿（走到第 3 行）：应向上滚动使第 3 行贴顶（约 90px）。
+	for range 5 {
+		tt.Key(0, KeyUp)
+		tt.Frame()
+	}
+	if cur != 3 {
+		t.Fatalf("cur = %d, want 3", cur)
+	}
+	yUp := st.PeekY()
+	if yUp < 80 || yUp > 100 {
+		t.Fatalf("expected list scrolled up to follow KeyUp (row 3), got y=%v", yUp)
+	}
+
+	// 4. 变高列表（行高 70px 远大于默认估算行高 24px）首次越过视口底边（第 5 行）即应立刻向下滚动，不得被估算值误判在屏内。
+	revTall := NewSignal(0)
+	curTall := 0
+	stTall := NewScrollState()
+	ttTall := NewTester(func() {
+		Dynamic(func() {
+			_ = revTall.Get()
+			l := List(items, func(v int) int { return v }, func(v int, _ ListRow) {
+				Box().Style(s.Height(70)).Children(func() { Text("tall") })
+			}).Style(s.Width(s.Fill), s.Height(s.Fill))
+			l.Focusable()
+			l.TrackScroll(stTall)
+			l.OnShortcut(0, KeyDown, func() {
+				if curTall+1 < len(items) {
+					curTall++
+					l.ScrollTo(curTall, 0)
+					revTall.Set(revTall.Peek() + 1)
+				}
+			})
+			l.AutoFocus()
+		})
+	}, 240, 350) // 350px 刚好容纳 5 行（0..4）
+	ttTall.Frame()
+	for range 5 {
+		ttTall.Key(0, KeyDown)
+		ttTall.Frame()
+	}
+	if curTall != 5 {
+		t.Fatalf("curTall = %d, want 5", curTall)
+	}
+	if y := stTall.PeekY(); y < 60 || y > 80 {
+		t.Fatalf("expected tall rebuilt list to scroll 1 row (70px) on row 5, got y=%v", y)
+	}
+}
+
+// TestPendingRowClearedOnOutOfBoundsRebuild 验证 ScrollTo 越界或被同帧缩短的列表忽略后，
+// pendingRowSet 会被彻底清理，不会在后续恢复列表长度重建时误跳回旧行。 (Posse)
+func TestPendingRowClearedOnOutOfBoundsRebuild(t *testing.T) {
+	full := make([]int, 60)
+	for i := range full {
+		full[i] = i
+	}
+	count := NewSignal(len(full))
+	st := NewScrollState()
+	var list *ListElement[int, int]
+	tt := NewTester(func() {
+		Dynamic(func() {
+			n := count.Get()
+			list = List(full[:n], func(v int) int { return v }, func(v int, _ ListRow) {
+				Box().Style(s.Height(24)).Children(func() { Text("row") })
+			}).RowHeight(24).Style(s.Width(s.Fill), s.Height(s.Fill))
+			list.TrackScroll(st)
+		})
+	}, 240, 240)
+	tt.Frame()
+
+	// 先请求跳到第 40 行，紧接着同帧将列表缩短到 5 行（40 越界），该接力应被丢弃而非残留。
+	list.ScrollTo(40, 0)
+	count.Set(5)
+	tt.Frame()
+	if st.pendingRowSet {
+		t.Fatal("expected pendingRowSet cleared when target row is out of bounds after rebuild")
+	}
+
+	// 随后恢复到 60 行：不应被旧的 pendingRow=40 拉走，应留在顶部。
+	count.Set(len(full))
+	tt.Frame()
+	if y := st.PeekY(); y != 0 {
+		t.Fatalf("expected list to remain at top after restoring length, got y=%v", y)
+	}
+}

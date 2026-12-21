@@ -186,6 +186,8 @@ func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 	for _, name := range []string{"AppleLanguagePreferencesChangedNotification", "AppleTimePreferencesChangedNotification", "AppleDatePreferencesChangedNotification"} {
 		send(distributed, "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("localeChanged:")), uintptr(nsString(name)), 0)
 	}
+	// Posse: 连接外接鼠标时 Automatic ↔ Always 切换不发 NSPreferredScrollerStyleDidChangeNotification，需监听分布式通知。
+	send(distributed, "addObserver:selector:name:object:", uintptr(b.delegate), uintptr(sel("preferencesChanged:")), uintptr(nsString("AppleShowScrollBarsChangedNotification")), 0)
 	return nil
 }
 

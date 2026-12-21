@@ -1530,6 +1530,7 @@ func (a *app) sidebarKeys(nav ui.Element) {
 		} else {
 			a.clearParkedPreview()
 		}
+		a.revealSel = true
 		a.markDirty()
 	}
 	nav.OnShortcut(0, ui.KeyDown, func() { step(1) })
@@ -2267,6 +2268,10 @@ func (a *app) navSession(w workspace, term terminalInfo, selected bool, workers 
 			})
 		} else {
 			content = a.navRowSizedMuted(term.ID, false, icon, detail, fsSmall, where, "", trailing, term.Parked).Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.Background(style.Transparent)).Role(ui.RoleNone)
+			// 有状态图标或已选中时由外层整行承载底色与悬停态，清掉内层默认 Hover 底色避免叠出双层圆角框
+			if status != "" || selected {
+				content.Style(style.Hover(style.Background(style.Transparent)))
+			}
 		}
 		if shadow {
 			slot.Style(ui.LiveOpacity(shadowDim))
@@ -3927,12 +3932,12 @@ func (a *app) mainBody(wsID string, ensureSynced func() uint64, panelAnim *ui.An
 // 右键菜单、启动提示、会话按钮、查找栏、链接卡片放进独立响应式叠层。
 func (a *app) termPane(i int, cur *terminalInfo) {
 	v := a.panes[i]
-	// 留一点内边距，文字不贴边；舒展模式下略放宽内边距提升呼吸感
+	// 留一点内边距，文字不贴边；右侧不额外留内边距，让终端滚动条贴近右边缘（终端视图本身保留 padX 文字边距）
 	area := ui.Box().Key(i).Style(style.Grow(1), style.Background(style.Palette.Background)).Ref(&a.termAreaRef[i])
 	if normalizePaneDensity(a.windowOwner().state.PaneDensity) == paneDensityComfortable {
-		area.Style(style.Padding(8, 8, 6, 12))
+		area.Style(style.Padding(8, 0, 6, 12))
 	} else {
-		area.Style(style.Padding(6, 4, 2, 12))
+		area.Style(style.Padding(6, 0, 2, 12))
 	}
 	v.dir = v.term.Dir()
 	v.area = area

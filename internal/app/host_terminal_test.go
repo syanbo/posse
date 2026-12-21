@@ -438,3 +438,80 @@ func TestHostTerminalRemoteDarwinCopyKey(t *testing.T) {
 		}
 	})
 }
+
+func TestMissingWorkspaceOpenErrStopsLoopAndRecoversOnRelocate(t *testing.T) {
+	a, f := requestTestApp(t, "local")
+	var attempts atomic.Int32
+	fail := atomic.Bool{}
+	fail.Store(true)
+	attached := make(chan struct{}, 4)
+
+	f.mu.Lock()
+	f.attach = func(ctx context.Context, raw json.RawMessage, conn net.Conn, reader *bufio.Reader) error {
+		attempts.Add(1)
+		if fail.Load() {
+			return rpc.Errorf(rpc.CodeNotFound, "terminal not found")
+		}
+		rpc.WriteResult(conn, map[string]any{"cols": 80, "rows": 24, "readOnly": false})
+		if err := rpc.WriteFrame(conn, rpc.FrameSnapshot, []byte("recovered")); err != nil {
+			return err
+		}
+		attached <- struct{}{}
+		_, err := io.Copy(io.Discard, reader)
+		return err
+	}
+	f.mu.Unlock()
+
+	// 模拟目录缺失的工作区：握手失败后保持失败视图占位，不得循环重连。
+	a.workspaces = []workspace{{
+		ID:        "w1",
+		Name:      "missing-ws",
+		Missing:   true,
+		Terminals: []terminalInfo{{ID: "same-t", Running: true}},
+	}}
+	w := &a.workspaces[0]
+	ids := [maxColumns]string{"same-t"}
+	a.ensurePanes(ids)
+	t.Cleanup(func() { a.ensurePanes([maxColumns]string{}) })
+	first := a.panes[0]
+	if first == nil {
+		t.Fatal("expected initial pane view")
+	}
+	first.term.Resize(80, 24)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for first.conn.OpenErr() == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if first.conn.OpenErr() == nil {
+		t.Fatal("expected handshake OpenErr on missing workspace terminal")
+	}
+	// 执行 OnExit 排队的 UI 回调：应保留占位视图且不触发重连。
+	time.Sleep(30 * time.Millisecond)
+	a.runPending()
+	if a.panes[0] != first {
+		t.Fatal("missing workspace OnExit should keep dead view instead of tight reconnect loop")
+	}
+	a.ensurePanes(ids)
+	if a.panes[0] != first || attempts.Load() != 1 {
+		t.Fatalf("missing workspace ensurePanes should reuse view without reconnecting: same=%v attempts=%d", a.panes[0] == first, attempts.Load())
+	}
+
+	// 目录重定位/恢复后：ensurePanes 应立刻淘汰 OpenErr 死视图并重新建立连接。
+	fail.Store(false)
+	w.Missing = false
+	a.ensurePanes(ids)
+	second := a.panes[0]
+	if second == nil || second == first {
+		t.Fatal("recovered workspace should replace OpenErr dead view with a new pane")
+	}
+	second.term.Resize(80, 24)
+	select {
+	case <-attached:
+	case <-time.After(2 * time.Second):
+		t.Fatal("recovered workspace did not reconnect")
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("reconnect attempts = %d, want 2", attempts.Load())
+	}
+}
