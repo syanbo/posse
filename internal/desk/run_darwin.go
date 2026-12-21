@@ -112,13 +112,17 @@ type engine struct {
 	lastAt          time.Time
 	refineLeft      int
 	refinePass      int
+	stillGen        uint64
+	stillTinyStreak int
 	wake            chan struct{}
+	lastInputNs     atomic.Int64  // 最近一次非 Move 实质输入事件的 UnixNano，供 refine 防争抢让路
 	congestionLevel atomic.Uint32 // 链路拥塞档位（CtrlCongestion），严重拥塞时跳过静止补帧
-	// 采集回调和 refine 都交帧，编号、时间戳与静止/运动编码配置切换均由 encodeMu 串行保护
-	encodeMu     sync.Mutex
-	stillApplied bool
-	stillSession uintptr
-	fpsDirty     atomic.Bool
+	// 采集回调和 refine 都交帧，编号、时间戳与 (appliedBits, stillApplied) 编码配置切换均由 encodeMu 串行保护
+	encodeMu       sync.Mutex
+	stillApplied   bool
+	appliedSession uintptr
+	appliedBits    uint32
+	fpsDirty       atomic.Bool
 
 	statMu  sync.Mutex
 	samples []time.Duration
@@ -177,6 +181,10 @@ type stamp struct {
 	number     uint64
 	pts        int64 // 编码时间戳，距 born 的纳秒
 	ltrRefresh bool
+	still      bool
+	stillGen   uint64
+	stillBits  uint32
+	stillFPS   uint32
 	returned   atomic.Bool
 }
 
@@ -974,31 +982,46 @@ func (e *engine) applyBitrateMode(session uintptr, bits uint32, still bool) {
 	})
 }
 
-// applyStillProfile 在 encodeMu 内切换 VideoToolbox 的静止文字收敛配置与正常低延迟运动配置。
-func (e *engine) applyStillProfile(session uintptr, still bool) {
-	if e.stillSession != session {
-		e.stillSession = session
+// applyEncoderProfile 在 encodeMu 内统一管理 VideoToolbox 的 (appliedBits, stillApplied) 状态切换，
+// 确保峰值清晰帧（stillPeakPass）临时拉升的码率在下一帧（无论运动帧或后续静止帧）100% 恢复。
+func (e *engine) applyEncoderProfile(session uintptr, bits uint32, still bool) {
+	if e.appliedSession != session {
+		e.appliedSession = session
 		e.stillApplied = false
+		e.appliedBits = 0
+	}
+	// 消费外部码率更新标记；最新目标值已通过 bits 传入并与 appliedBits 比对
+	e.bitrateSet.Swap(false)
+	if bits < rateFloor {
+		bits = rateFloor
+	}
+	if bits > desktopRateCeil {
+		bits = desktopRateCeil
 	}
 	dirty := e.fpsDirty.Swap(false)
-	if still == e.stillApplied && !dirty {
+	if still != e.stillApplied || dirty {
+		fps := e.fpsCap.Load()
+		if fps == 0 {
+			fps = 60
+		}
+		targetFPS := fps
+		if still {
+			targetFPS = stillRefineFPS(fps)
+		}
+		m := e.mac
+		m.withPool(func() {
+			n := m.numLong(m.clsNumber, m.sel("numberWithLongLong:"), int64(targetFPS))
+			m.vtSet(session, m.keyFPS, uintptr(n))
+		})
+		e.applyBitrateMode(session, bits, still)
+		e.stillApplied = still
+		e.appliedBits = bits
 		return
 	}
-	fps := e.fpsCap.Load()
-	if fps == 0 {
-		fps = 60
+	if bits != e.appliedBits {
+		e.applyBitrateMode(session, bits, still)
+		e.appliedBits = bits
 	}
-	targetFPS := fps
-	if still {
-		targetFPS = stillRefineFPS(fps)
-	}
-	m := e.mac
-	m.withPool(func() {
-		n := m.numLong(m.clsNumber, m.sel("numberWithLongLong:"), int64(targetFPS))
-		m.vtSet(session, m.keyFPS, uintptr(n))
-	})
-	e.applyBitrateMode(session, e.currentBitrate(), still)
-	e.stillApplied = still
 }
 
 // onSample 收一个样本。stream 是交来样本的流：不是现在这个流的（换屏、缩放后旧流队列里还没跑完的）不编，
@@ -1086,9 +1109,12 @@ func (e *engine) refineWait() time.Duration {
 func (e *engine) keepLast(img, session uintptr) {
 	e.mac.cfRetain(img)
 	e.mac.cfRetain(session)
+	budget := stillRefineBudgetFor(e.currentBitrate())
 	e.lastMu.Lock()
 	oldImg, oldSession := e.last, e.lastSession
-	e.last, e.lastSession, e.lastAt, e.refineLeft, e.refinePass = img, session, time.Now(), stillRefineBudget, 0
+	e.stillGen++
+	e.stillTinyStreak = 0
+	e.last, e.lastSession, e.lastAt, e.refineLeft, e.refinePass = img, session, time.Now(), budget, 0
 	e.lastMu.Unlock()
 	e.dropLast(oldImg, oldSession)
 	select {
@@ -1163,7 +1189,12 @@ func (e *engine) refineOnce() bool {
 		e.lastMu.Unlock()
 		return false
 	}
-	if time.Since(e.lastAt) < e.refineWait() {
+	now := time.Now()
+	if now.Sub(e.lastAt) < e.refineWait() {
+		e.lastMu.Unlock()
+		return true
+	}
+	if ns := e.lastInputNs.Load(); ns > 0 && shouldDeferRefineForInput(now, time.Unix(0, ns), e.lastAt) {
 		e.lastMu.Unlock()
 		return true
 	}
@@ -1173,11 +1204,13 @@ func (e *engine) refineOnce() bool {
 		e.lastMu.Unlock()
 		return false
 	}
+	curPass := e.refinePass
+	gen := e.stillGen
 	e.refineLeft--
 	e.refinePass++
 	e.mac.cfRetain(img)
 	e.lastMu.Unlock()
-	e.encodeFrame(img, session, true)
+	e.encodeStillFrame(img, session, curPass, gen)
 	e.mac.cfRelease(img)
 	return true
 }
@@ -1204,15 +1237,42 @@ func (e *engine) encode(img, session uintptr) {
 // encodeFrame 在 encodeMu 保护下将一帧交给编码器；still=true 时临时切入静止文字收敛档，
 // 运动帧到来时立刻切回低延迟运动档。
 func (e *engine) encodeFrame(img, session uintptr, still bool) {
+	e.encodeFrameWithPass(img, session, still, -1, 0)
+}
+
+func (e *engine) encodeStillFrame(img, session uintptr, pass int, gen uint64) {
+	e.encodeFrameWithPass(img, session, true, pass, gen)
+}
+
+func (e *engine) encodeFrameWithPass(img, session uintptr, still bool, pass int, gen uint64) {
 	e.encodeMu.Lock()
 	defer e.encodeMu.Unlock()
-	e.applyStillProfile(session, still)
-	if e.bitrateSet.CompareAndSwap(true, false) {
-		e.applyBitrateMode(session, e.bitrate.Load(), still)
+	bits := e.currentBitrate()
+	if still && pass >= 0 {
+		bits = stillRefineBitrate(bits, PictureBitrate(e.width, e.height), pass, CongestionLevel(e.congestionLevel.Load()))
+	}
+	e.applyEncoderProfile(session, bits, still)
+	fps := e.fpsCap.Load()
+	if fps == 0 {
+		fps = 60
+	}
+	frameFPS := fps
+	if still {
+		frameFPS = stillRefineFPS(fps)
 	}
 	now := time.Now()
 	e.lastPTS = nextPTS(e.lastPTS, now.Sub(e.born).Nanoseconds())
-	st := &stamp{session: session, capture: now.UnixNano(), start: now, number: atomic.AddUint64(&e.frameNumber, 1), pts: e.lastPTS}
+	st := &stamp{
+		session:   session,
+		capture:   now.UnixNano(),
+		start:     now,
+		number:    atomic.AddUint64(&e.frameNumber, 1),
+		pts:       e.lastPTS,
+		still:     still,
+		stillGen:  gen,
+		stillBits: bits,
+		stillFPS:  frameFPS,
+	}
 	wantKey := e.force.CompareAndSwap(true, false)
 	wantLTR := e.forceLTR.CompareAndSwap(true, false)
 	acked, hasAcked := e.takeAckedLTRTokens(session)
@@ -1239,14 +1299,6 @@ func (e *engine) encodeFrame(img, session uintptr, still bool) {
 	e.pendMu.Unlock()
 	// 码率控制和 DataRateLimits 按时间戳算：按帧号当 60 帧标的话，帧率上限 10 时实际码率只有目标的
 	// 1/4 到 3/5（TestEncoderHoldsRateAtLowFPS）。按采到的真实时间标；换编码器、refine 补编都接着这条时间轴
-	fps := e.fpsCap.Load()
-	if fps == 0 {
-		fps = 60
-	}
-	frameFPS := fps
-	if still {
-		frameFPS = stillRefineFPS(fps)
-	}
 	var flags uint32
 	var status int32
 	// 时长无效时 DataRateLimits 不生效，第一帧关键帧会远超窗口上限。
@@ -1353,6 +1405,21 @@ func vtOut(_, source uintptr, status int32, _ uint32, sample uintptr) {
 	}
 	if len(payload) == 0 {
 		return
+	}
+	if st.still && st.stillGen != 0 {
+		converged := isStillFrameConverged(len(payload), st.stillBits, st.stillFPS)
+		e.lastMu.Lock()
+		if e.stillGen == st.stillGen {
+			if converged {
+				e.stillTinyStreak++
+				if e.stillTinyStreak >= stillTinyStopStreak {
+					e.refineLeft = 0
+				}
+			} else {
+				e.stillTinyStreak = 0
+			}
+		}
+		e.lastMu.Unlock()
 	}
 	e.write(Frame{Kind: KindVideo, Keyframe: key, LTR: isLTR, Recovery: recovery, Number: st.number, CaptureUnixNano: st.capture, Payload: payload})
 	if e.got != nil {

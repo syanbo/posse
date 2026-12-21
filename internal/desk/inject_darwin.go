@@ -127,6 +127,9 @@ func (e *engine) applyInput(events []Event) {
 	if len(events) == 0 {
 		return
 	}
+	if hasActiveInputEvents(events) {
+		e.lastInputNs.Store(time.Now().UnixNano())
+	}
 	in := e.injector()
 	if in.missing {
 		return

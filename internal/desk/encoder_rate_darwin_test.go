@@ -182,45 +182,121 @@ func TestMovieDuration(t *testing.T) {
 	}
 }
 
-// TestStillRefinementSharpensAndRestoresMotionRate 验证静止文字收敛可切入低帧率大突发档并正常出帧，
-// 随后新运动帧到来时立刻还原运动档且时间戳严格单调递增。
+// drawDenseText 构造满屏高对比度精细条纹/文字纹理，供静止补帧峰值清晰度增益实测。
+func (s *screenLike) drawDenseText(seed uint64) {
+	r := rand.New(rand.NewPCG(seed, 99))
+	s.lock(s.buf, 0)
+	base, st := s.plane(s.buf, 0), int(s.stride(s.buf, 0))
+	for row := range s.h {
+		line := unsafe.Slice((*byte)(unsafe.Add(base, row*st)), s.w)
+		for col := range line {
+			if (row%14 < 9) && (col%7 < 4) {
+				line[col] = byte(20 + r.UintN(220))
+			} else {
+				line[col] = 240
+			}
+		}
+	}
+	cBase, cSt := s.plane(s.buf, 1), int(s.stride(s.buf, 1))
+	for row := range s.h / 2 {
+		line := unsafe.Slice((*byte)(unsafe.Add(cBase, row*cSt)), s.w)
+		for col := range line {
+			line[col] = 128
+		}
+	}
+	s.unlock(s.buf, 0)
+}
+
+// TestStillRefinementSharpensAndRestoresMotionRate 验证静止文字收敛可切入低帧率大突发档、
+// 在 pass==stillPeakPass 时将编码器目标码率拉升至 1.5x 并正常出帧，随后下一帧（静止或运动）100% 准确还原常规码率。
 func TestStillRefinementSharpensAndRestoresMotionRate(t *testing.T) {
-	e := synthEngine(t, 60, 6_000_000)
+	const baseBits = 1_600_000
+	e := synthEngine(t, 60, baseBits)
 	s := newScreenLike(t, e.width, e.height)
-	s.draw(1)
+	fullBit := PictureBitrate(e.width, e.height)
+	wantPeak := stillRefineBitrate(baseBits, fullBit, stillPeakPass, CongestionNone)
+	if wantPeak != baseBits*3/2 {
+		t.Fatalf("expected 1.5x peak boost %d, got %d (full=%d)", baseBits*3/2, wantPeak, fullBit)
+	}
+
+	// 先以 60fps 1.6Mbps 连续喂 15 帧滚动画面，最后 1 帧换成高细节文字图模拟弱网停滚瞬间
+	for i := range 14 {
+		s.draw(uint64(10 + i))
+		e.encodeFrame(s.buf, e.enc, false)
+		time.Sleep(16 * time.Millisecond)
+	}
+	s.drawDenseText(42)
 	e.encodeFrame(s.buf, e.enc, false)
-	if e.stillApplied {
-		t.Fatal("motion frame should keep stillApplied=false")
+	if e.stillApplied || e.appliedBits != baseBits {
+		t.Fatalf("motion frame state: still=%v bits=%d, want false/%d", e.stillApplied, e.appliedBits, baseBits)
 	}
 	pts1 := e.lastPTS
 
-	// 连续切入静止文字收敛补编 4 帧
-	for range 4 {
-		time.Sleep(50 * time.Millisecond)
-		e.encodeFrame(s.buf, e.enc, true)
+	drainSizes := func() []int {
+		e.mac.vtComplete(e.enc, cmTime{})
+		time.Sleep(60 * time.Millisecond)
+		var sizes []int
+		for len(e.got) > 0 {
+			sizes = append(sizes, len((<-e.got).Payload))
+		}
+		return sizes
 	}
-	if !e.stillApplied {
-		t.Fatal("expected still refinement to set stillApplied=true")
+	motionSizes := drainSizes()
+	lastMotion := motionSizes[len(motionSizes)-1]
+	t.Logf("VideoToolbox motion frames (%d frames @ %dbps): last=%d", len(motionSizes), baseBits, lastMotion)
+
+	// 依次执行静止补帧 pass 0, 1, 2, 3(peak 1.5x), 4(steady restore)
+	var passSizes [5]int
+	var totalStillBytes int
+	for pass := 0; pass < 5; pass++ {
+		time.Sleep(stillRefineInterval(60, pass))
+		e.encodeStillFrame(s.buf, e.enc, pass, 1)
+		if !e.stillApplied {
+			t.Fatalf("pass %d: expected stillApplied=true", pass)
+		}
+		wantBits := uint32(baseBits)
+		if pass == stillPeakPass {
+			wantBits = wantPeak
+		}
+		if e.appliedBits != wantBits {
+			t.Fatalf("pass %d: appliedBits=%d, want %d", pass, e.appliedBits, wantBits)
+		}
+		got := drainSizes()
+		for _, sz := range got {
+			passSizes[pass] += sz
+			totalStillBytes += sz
+		}
+	}
+	t.Logf("VideoToolbox still refinement bytes by pass (0..4, peak=3 @ %dbps): %v (total=%d)", wantPeak, passSizes, totalStillBytes)
+	// 验证静止收敛阶段确实注入了可观的清晰度残差字节（在 -race 或不同码控排程下可能落在 pass 0..2 或 1.5x 峰值帧 pass 3）
+	if totalStillBytes < 16_000 {
+		t.Fatalf("expected still refinement total bytes >= 16000, got %d (lastMotion=%d, passes=%v)", totalStillBytes, lastMotion, passSizes)
 	}
 	ptsStill := e.lastPTS
 	if ptsStill <= pts1 {
 		t.Fatalf("still PTS did not advance: %d -> %d", pts1, ptsStill)
 	}
 
-	// 新运动帧到来必须立即切回低延迟运动档
-	s.draw(2)
+	// 新运动帧到来必须立即切回低延迟运动档且码率准确恢复为 baseBits，随后连续运动画面正常出帧
+	s.draw(99)
 	time.Sleep(20 * time.Millisecond)
 	e.encodeFrame(s.buf, e.enc, false)
 	if e.stillApplied {
 		t.Fatal("expected motion frame to restore stillApplied=false")
 	}
+	if e.appliedBits != baseBits {
+		t.Fatalf("expected motion frame appliedBits=%d, got %d", baseBits, e.appliedBits)
+	}
 	if e.lastPTS <= ptsStill {
 		t.Fatalf("motion PTS did not advance after still: %d -> %d", ptsStill, e.lastPTS)
 	}
-	e.mac.vtComplete(e.enc, cmTime{})
-	time.Sleep(150 * time.Millisecond)
-	if len(e.got) < 5 {
-		t.Fatalf("expected >= 5 encoded frames across motion->still->motion, got %d", len(e.got))
+	for i := range 8 {
+		s.draw(uint64(100 + i))
+		time.Sleep(33 * time.Millisecond)
+		e.encodeFrame(s.buf, e.enc, false)
+	}
+	if got := drainSizes(); len(got) == 0 {
+		t.Fatal("expected motion frame output after still refinement")
 	}
 }
 
