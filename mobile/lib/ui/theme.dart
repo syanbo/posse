@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'reicon.dart';
 
@@ -42,7 +43,8 @@ abstract final class Ic {
   static const inline = 14.0; // 跟在小字旁
   static const small = 16.0; // 跟在正文旁、行尾的小按钮、卡片里的紧凑按钮
   static const medium = 20.0; // 列表行首、菜单项、输入区里的按钮（20px 透明外框 → 15px 本体）
-  static const button = 24.0; // 顶栏和工具栏的图标按钮、两行列表行首的图标（24px 透明外框 → 18px 本体、1.5px 线宽）
+  static const button =
+      24.0; // 顶栏和工具栏的图标按钮、两行列表行首的图标（24px 透明外框 → 18px 本体、1.5px 线宽）
   static const large = 28.0; // 单独的大图标、列表行首的 agent 色块
   static const hero = 36.0; // 整页加载动画、空状态的图标、视频的播放键
 }
@@ -244,7 +246,9 @@ abstract final class Brand {
   static const antigravity = Color(0xFF4285F4);
   static const opencode = Color(0xFF211E1E);
   static const codexEdge = Color(0x1F000000); // Codex 的白底在浅色卡片上会融掉，描一圈细边
-  static const opencodeDarkEdge = Color(0x24FFFFFF); // OpenCode 深色底在深色卡片上容易融掉，描一圈浅细边
+  static const opencodeDarkEdge = Color(
+    0x24FFFFFF,
+  ); // OpenCode 深色底在深色卡片上容易融掉，描一圈浅细边
 }
 
 /// 看桌面的画面区域不随主题变：画面是黑的，留空用很深的暖灰分开。
@@ -252,6 +256,22 @@ abstract final class DeskColors {
   static const letterbox = Color(0xFF2A2926);
   static const picture = Color(0xFF000000);
   static const onPicture = Color(0xFFC8C6C1);
+}
+
+/// 全应用统一的透明边到边系统栏样式（状态栏与底部导航栏均透明，图标按明暗主题自适应）。
+SystemUiOverlayStyle posseSystemOverlayStyle(Brightness brightness) {
+  final dark = brightness == Brightness.dark;
+  return SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+    statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+    systemNavigationBarColor: Colors.transparent,
+    systemNavigationBarDividerColor: Colors.transparent,
+    systemNavigationBarIconBrightness: dark
+        ? Brightness.light
+        : Brightness.dark,
+    systemNavigationBarContrastEnforced: false,
+  );
 }
 
 ThemeData posseTheme(Brightness brightness) {
@@ -297,6 +317,7 @@ ThemeData posseTheme(Brightness brightness) {
     appBarTheme: AppBarTheme(
       backgroundColor: c.canvas,
       foregroundColor: c.text,
+      systemOverlayStyle: posseSystemOverlayStyle(brightness),
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,

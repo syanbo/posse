@@ -194,7 +194,7 @@ class _PosseSplashState extends State<PosseSplash>
   @override
   Widget build(BuildContext context) {
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
+      value: posseSystemOverlayStyle(Brightness.dark),
       child: FadeTransition(
         opacity: _fade,
         child: ColoredBox(

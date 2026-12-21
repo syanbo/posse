@@ -2825,10 +2825,7 @@ class _DeskPageState extends State<DeskPage>
         if (didPop) _beginExitSystemUi();
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light.copyWith(
-          statusBarColor: Colors.transparent,
-          systemNavigationBarColor: Colors.transparent,
-        ),
+        value: posseSystemOverlayStyle(Brightness.dark),
         child: Focus(
           focusNode: _stageFocus,
           autofocus: true,

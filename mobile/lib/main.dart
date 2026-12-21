@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'app_state.dart';
 import 'background.dart';
@@ -16,6 +17,9 @@ import 'workspace/workspace.dart';
 final _navigator = GlobalKey<NavigatorState>();
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  // 启动即启用边到边模式，使冷启动首页与从远程桌面返回后的状态栏/导航栏表现完全一致。
+  unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
   runApp(PosseApp(model: PosseAppModel()));
 }
 
@@ -113,15 +117,18 @@ class _PosseAppState extends State<PosseApp> with WidgetsBindingObserver {
             (_) => widget.model.localeChanged(),
           );
         }
-        return Stack(
-          children: [
-            child!,
-            if (_splash)
-              PosseSplash(
-                ready: widget.model.restored,
-                onDone: () => setState(() => _splash = false),
-              ),
-          ],
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: posseSystemOverlayStyle(Theme.of(context).brightness),
+          child: Stack(
+            children: [
+              child!,
+              if (_splash)
+                PosseSplash(
+                  ready: widget.model.restored,
+                  onDone: () => setState(() => _splash = false),
+                ),
+            ],
+          ),
         );
       },
       theme: _light,
