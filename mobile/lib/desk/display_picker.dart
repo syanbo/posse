@@ -127,8 +127,8 @@ Future<DeskPick?> pickDeskView(
                       title: sheet.l10n.deskEntireScreen,
                       inset: 48,
                       children: [
-                        // 多块屏先画排布图；存在虚拟屏时补充大号选屏胶囊，方便在多块物理屏与窄竖虚拟屏间直点切换。
-                        if (displays.several) ...[
+                        // 多块屏只画排布图，名字和分辨率写在各块里；排布图置顶，方便开启虚拟屏后直接切屏。
+                        if (displays.several)
                           Padding(
                             padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                             child: SizedBox(
@@ -138,17 +138,8 @@ Future<DeskPick?> pickDeskView(
                                 onPick: (id) => pick((window: false, id: id)),
                               ),
                             ),
-                          ),
-                          if (displays.virtualDisplay != null)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                              child: _DisplayQuickChips(
-                                displays: displays,
-                                watchingWindow: watching != null,
-                                onPick: (id) => pick((window: false, id: id)),
-                              ),
-                            ),
-                        ] else
+                          )
+                        else
                           for (final d in displays.list)
                             RowTile(
                               key: Key('desk-display-${d.id}'),
@@ -749,89 +740,6 @@ class DeskDisplayMap extends StatelessWidget {
           ],
         );
       },
-    );
-  }
-}
-
-/// 存在虚拟屏时的快速选屏胶囊行：排布图中窄竖虚拟屏旁边有双大物理屏时，胶囊更易单手精准切换。
-class _DisplayQuickChips extends StatelessWidget {
-  const _DisplayQuickChips({
-    required this.displays,
-    required this.watchingWindow,
-    required this.onPick,
-  });
-
-  final DeskDisplays displays;
-  final bool watchingWindow;
-  final ValueChanged<int> onPick;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = PosseColors.of(context);
-    final l = context.l10n;
-    final ordered = [...displays.list]
-      ..sort((a, b) {
-        final cmp = a.rect.left.compareTo(b.rect.left);
-        return cmp != 0 ? cmp : a.id.compareTo(b.id);
-      });
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        for (final d in ordered)
-          Builder(
-            builder: (_) {
-              final selected = !watchingWindow && d.id == displays.current;
-              final label = deskDisplayName(l, displays, d);
-              return Semantics(
-                button: true,
-                selected: selected,
-                child: Material(
-                  key: Key('desk-display-chip-${d.id}'),
-                  color: selected ? c.tint : c.fill,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(Rd.pill),
-                    side: BorderSide(color: selected ? c.accent : c.line),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () => onPick(d.id),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ReiconView(
-                            d.isVirtual ? Reicons.sparkle : Reicons.desktop,
-                            size: Ic.small,
-                            color: selected ? c.accent : c.muted,
-                          ),
-                          const SizedBox(width: 6),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 160),
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: Fs.small,
-                                fontWeight: selected ? Fw.medium : Fw.body,
-                                color: selected ? c.accent : c.text,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-      ],
     );
   }
 }

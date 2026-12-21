@@ -1529,11 +1529,8 @@ class _DeskPageState extends State<DeskPage>
         }
         setState(() {
           _displayState.value = displays;
-          _virtualActive =
-              displays.watchingVirtual ||
-              (displays.virtualDisplay != null &&
-                  displays.window != null &&
-                  displays.current == displays.virtualDisplay!.id);
+          // 只要 Mac 侧虚拟屏仍存在就保持开关为开启态，避免切看物理屏时开关误显示为已关闭。
+          _virtualActive = displays.virtualDisplay != null;
         });
         if (displays.gone) _note(context.l10n.deskWindowGone);
       case 'end':

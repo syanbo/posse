@@ -234,7 +234,7 @@ void main() {
   });
 
   testWidgets(
-    'pickDeskView puts display switcher above virtual settings with quick chips',
+    'pickDeskView puts display map above virtual settings without duplicate chips',
     (tester) async {
       DeskPick? picked;
       final zh = lookupAppLocalizations(const Locale('zh'));
@@ -310,20 +310,17 @@ void main() {
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
 
-      // 整块屏幕与快捷选屏胶囊在虚拟屏设置卡之上，打开即见无需滚动。
+      // 整块屏幕排布图位于虚拟屏设置卡之上，打开即见无需滚动，且不重复渲染选屏胶囊。
       final mapTop = tester
           .getTopLeft(find.byKey(const Key('desk-display-map-1')))
-          .dy;
-      final chipTop = tester
-          .getTopLeft(find.byKey(const Key('desk-display-chip-2')))
           .dy;
       final switchTop = tester
           .getTopLeft(find.byKey(const Key('desk-virtual-switch')))
           .dy;
-      expect(mapTop, lessThan(chipTop));
-      expect(chipTop, lessThan(switchTop));
+      expect(mapTop, lessThan(switchTop));
+      expect(find.byKey(const Key('desk-display-chip-2')), findsNothing);
 
-      await tester.tap(find.byKey(const Key('desk-display-chip-2')));
+      await tester.tap(find.byKey(const Key('desk-display-map-2')));
       await tester.pumpAndSettle();
       expect(picked, (window: false, id: 2));
     },
