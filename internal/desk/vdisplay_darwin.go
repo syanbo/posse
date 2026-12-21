@@ -499,7 +499,7 @@ func (e *engine) setVirtualDisplay(spec VirtualDisplaySpec) error {
 	return nil
 }
 
-// moveActiveWindowToVirtual 通过 Accessibility 将指定窗口（targetWID > 0）或当前前台活跃窗口（targetWID == 0）移入虚拟屏居中适配。
+// moveActiveWindowToVirtual 通过 Accessibility 将指定窗口（targetWID > 0）或物理屏上最顶层的活跃窗口（targetWID == 0）移入虚拟屏居中适配。
 func (e *engine) moveActiveWindowToVirtual(targetWID uint32) error {
 	vid := e.vmonID.Load()
 	if vid == 0 {
@@ -510,6 +510,8 @@ func (e *engine) moveActiveWindowToVirtual(targetWID uint32) error {
 		return errors.New("desk: accessibility window move API unavailable")
 	}
 	var moveErr error
+	var movedWID uint32
+	var movedApp string
 	e.mac.withPool(func() {
 		bounds := e.mac.displayBounds(vid)
 		if bounds.W <= 0 || bounds.H <= 0 {
@@ -522,51 +524,61 @@ func (e *engine) moveActiveWindowToVirtual(targetWID uint32) error {
 			cy := w.Y + w.H/2
 			return cx >= bounds.X && cx < bounds.X+bounds.W && cy >= bounds.Y && cy < bounds.Y+bounds.H
 		}
-		var pid int32
-		var targetRaw *rawWindow
 		selfPID := int32(os.Getpid())
+		allWins := e.mac.windowInfos(cgListOnScreen|cgListExcludeDesktop, 0)
+
+		// 构造按优先级排序的候选窗口：指定 ID 精确匹配；未指定 ID 时跳过已在虚拟屏内、桌面、浮层及排除窗口，
+		// 优先选择前台 App 位于物理屏的窗口，若前台是空桌面（如 Finder）或已在虚拟屏，则顺延至物理屏最顶层普通窗口。
+		var candidates []rawWindow
 		if targetWID != 0 {
-			for _, w := range e.mac.windowInfos(cgListOnScreen|cgListExcludeDesktop, 0) {
+			for _, w := range allWins {
 				if w.ID == targetWID && w.PID != 0 && w.PID != selfPID {
-					cp := w
-					targetRaw = &cp
-					pid = w.PID
+					candidates = append(candidates, w)
 					break
 				}
 			}
-			if pid == 0 {
+			if len(candidates) == 0 {
 				moveErr = fmt.Errorf("desk: target window %d not found", targetWID)
 				return
 			}
 		} else {
-			pid = e.mac.frontPID()
-			if pid == 0 || pid == selfPID {
-				// 若前台是自身采集进程，优先选物理屏上最顶层的非排除普通应用窗口
-				for _, w := range e.mac.windowInfos(cgListOnScreen|cgListExcludeDesktop, 0) {
-					if w.Layer == 0 && w.PID != 0 && w.PID != selfPID && !slices.Contains(excluded, w.ID) && !inVirtual(w) {
-						pid = w.PID
-						break
-					}
+			front := e.mac.frontPID()
+			var frontWins, otherWins []rawWindow
+			for _, w := range allWins {
+				appName := cleanName(w.App)
+				if w.Layer != 0 || w.Alpha <= 0 || w.PID == 0 || w.PID == selfPID || appName == "" {
+					continue
+				}
+				if w.W < windowMinW || w.H < windowMinH {
+					continue
+				}
+				if slices.Contains(excluded, w.ID) || inVirtual(w) {
+					continue
+				}
+				// Finder 桌面背景窗无标题且占满整块屏幕，跳过以免误把桌面当作可移动窗口
+				if appName == "Finder" && cleanName(w.Title) == "" {
+					continue
+				}
+				if front != 0 && w.PID == front {
+					frontWins = append(frontWins, w)
+				} else {
+					otherWins = append(otherWins, w)
 				}
 			}
+			candidates = append(frontWins, otherWins...)
+			if len(candidates) == 0 {
+				moveErr = errors.New("desk: no movable window on physical displays")
+				return
+			}
 		}
-		if pid == 0 {
-			moveErr = errors.New("desk: no frontmost application window")
-			return
-		}
-		app := e.mac.axApp(pid)
-		if app == 0 {
-			moveErr = fmt.Errorf("desk: AXUIElement unavailable for pid %d", pid)
-			return
-		}
-		defer e.mac.cfRelease(app)
 
-		var win uintptr
-		if targetWID != 0 {
-			// 多窗口 App（如浏览器 / IDE）按 CGWindowID 精确匹配目标窗口，缺失私有符号时按坐标与尺寸兜底。
+		findAXWindow := func(app uintptr, target rawWindow) uintptr {
 			var wins uintptr
-			if rc2 := e.mac.axCopy(app, uintptr(e.mac.string("AXWindows")), &wins); rc2 == 0 && wins != 0 {
+			if rc := e.mac.axCopy(app, uintptr(e.mac.string("AXWindows")), &wins); rc == 0 && wins != 0 {
+				defer e.mac.cfRelease(wins)
 				n := int(e.mac.arrayCountCF(wins))
+				var exact uintptr
+				var best uintptr
 				bestScore := math.MaxFloat64
 				for i := range n {
 					cand := e.mac.arrayGet(wins, uintptr(i))
@@ -575,12 +587,12 @@ func (e *engine) moveActiveWindowToVirtual(targetWID uint32) error {
 					}
 					if vdisp.axGetWindow != nil {
 						var cid uint32
-						if vdisp.axGetWindow(cand, &cid) == 0 && cid == targetWID {
-							win = cand
+						if vdisp.axGetWindow(cand, &cid) == 0 && cid == target.ID {
+							exact = cand
 							break
 						}
 					}
-					if targetRaw != nil && vdisp.axValueGet != nil {
+					if vdisp.axValueGet != nil {
 						var p, s cgPoint
 						var pv, sv uintptr
 						if e.mac.axCopy(cand, uintptr(e.mac.string("AXPosition")), &pv) == 0 && pv != 0 {
@@ -591,78 +603,99 @@ func (e *engine) moveActiveWindowToVirtual(targetWID uint32) error {
 							vdisp.axValueGet(sv, 2, unsafe.Pointer(&s))
 							e.mac.cfRelease(sv)
 						}
-						score := math.Abs(p.X-targetRaw.X) + math.Abs(p.Y-targetRaw.Y) + math.Abs(s.X-targetRaw.W) + math.Abs(s.Y-targetRaw.H)
+						score := math.Abs(p.X-target.X) + math.Abs(p.Y-target.Y) + math.Abs(s.X-target.W) + math.Abs(s.Y-target.H)
 						if score < bestScore {
 							bestScore = score
-							win = cand
+							best = cand
 						}
 					}
 				}
-				if win != 0 {
-					e.mac.cfRetain(win)
+				if exact != 0 {
+					e.mac.cfRetain(exact)
+					return exact
 				}
-				e.mac.cfRelease(wins)
-			}
-		}
-		if win == 0 {
-			if rc := e.mac.axCopy(app, uintptr(e.mac.string("AXFocusedWindow")), &win); rc != 0 || win == 0 {
-				var wins uintptr
-				if rc2 := e.mac.axCopy(app, uintptr(e.mac.string("AXWindows")), &wins); rc2 == 0 && wins != 0 {
-					if e.mac.arrayCountCF(wins) > 0 {
-						win = e.mac.arrayGet(wins, 0)
-						if win != 0 {
-							e.mac.cfRetain(win)
-						}
-					}
-					e.mac.cfRelease(wins)
+				if best != 0 {
+					e.mac.cfRetain(best)
+					return best
 				}
 			}
+			var focused uintptr
+			if rc := e.mac.axCopy(app, uintptr(e.mac.string("AXFocusedWindow")), &focused); rc == 0 && focused != 0 {
+				return focused
+			}
+			return 0
 		}
-		if win == 0 {
-			moveErr = errors.New("desk: active application has no movable window")
-			return
-		}
-		defer e.mac.cfRelease(win)
 
-		var curSize cgPoint
-		var sizeVal uintptr
-		// kAXValueCGSizeType = 2
-		if e.mac.axCopy(win, uintptr(e.mac.string("AXSize")), &sizeVal) == 0 && sizeVal != 0 {
-			if vdisp.axValueGet != nil {
-				vdisp.axValueGet(sizeVal, 2, unsafe.Pointer(&curSize))
+		var lastErr error
+		for _, cand := range candidates {
+			app := e.mac.axApp(cand.PID)
+			if app == 0 {
+				lastErr = fmt.Errorf("desk: AXUIElement unavailable for pid %d", cand.PID)
+				continue
 			}
-			e.mac.cfRelease(sizeVal)
-		}
-		nx, ny, nw, nh := ComputeMovedWindowFrame(bounds.X, bounds.Y, bounds.W, bounds.H, curSize.X, curSize.Y)
-		pos := cgPoint{X: nx, Y: ny}
-		sz := cgPoint{X: nw, Y: nh}
-		// 跨屏搬移采用 AXSize -> AXPosition -> AXSize 三步法，避免物理屏大窗口在移入窄小虚拟屏时被 WindowServer 钳回原屏。
-		// kAXValueCGPointType = 1, kAXValueCGSizeType = 2
-		if sv1 := vdisp.axValueCreate(2, unsafe.Pointer(&sz)); sv1 != 0 {
-			_ = e.mac.axSet(win, uintptr(e.mac.string("AXSize")), sv1)
-			e.mac.cfRelease(sv1)
-		}
-		if pv := vdisp.axValueCreate(1, unsafe.Pointer(&pos)); pv != 0 {
-			if rc := e.mac.axSet(win, uintptr(e.mac.string("AXPosition")), pv); rc != 0 {
-				moveErr = fmt.Errorf("desk: set AXPosition failed (%d)", rc)
+			win := findAXWindow(app, cand)
+			if win == 0 {
+				e.mac.cfRelease(app)
+				lastErr = fmt.Errorf("desk: app %q has no movable AX window", cleanName(cand.App))
+				continue
 			}
-			e.mac.cfRelease(pv)
-		}
-		if sv2 := vdisp.axValueCreate(2, unsafe.Pointer(&sz)); sv2 != 0 {
-			if rc := e.mac.axSet(win, uintptr(e.mac.string("AXSize")), sv2); rc != 0 && moveErr == nil {
-				moveErr = fmt.Errorf("desk: set AXSize failed (%d)", rc)
+
+			curSize := cgPoint{X: cand.W, Y: cand.H}
+			var sizeVal uintptr
+			// kAXValueCGSizeType = 2
+			if e.mac.axCopy(win, uintptr(e.mac.string("AXSize")), &sizeVal) == 0 && sizeVal != 0 {
+				if vdisp.axValueGet != nil {
+					vdisp.axValueGet(sizeVal, 2, unsafe.Pointer(&curSize))
+				}
+				e.mac.cfRelease(sizeVal)
 			}
-			e.mac.cfRelease(sv2)
+			nx, ny, nw, nh := ComputeMovedWindowFrame(bounds.X, bounds.Y, bounds.W, bounds.H, curSize.X, curSize.Y)
+			pos := cgPoint{X: nx, Y: ny}
+			sz := cgPoint{X: nw, Y: nh}
+			// 跨屏搬移采用 AXSize -> AXPosition -> AXSize 三步法：
+			// 部分桌面 App 最小宽度大于竖屏宽度，AXSize 可能返回 -25200 或被钳到最小宽，
+			// 因此 AXSize 仅做尽力适配，以 AXPosition 成功移入虚拟屏为准。
+			if sv1 := vdisp.axValueCreate(2, unsafe.Pointer(&sz)); sv1 != 0 {
+				_ = e.mac.axSet(win, uintptr(e.mac.string("AXSize")), sv1)
+				e.mac.cfRelease(sv1)
+			}
+			var posRC int32 = -1
+			if pv := vdisp.axValueCreate(1, unsafe.Pointer(&pos)); pv != 0 {
+				posRC = e.mac.axSet(win, uintptr(e.mac.string("AXPosition")), pv)
+				e.mac.cfRelease(pv)
+			}
+			if sv2 := vdisp.axValueCreate(2, unsafe.Pointer(&sz)); sv2 != 0 {
+				_ = e.mac.axSet(win, uintptr(e.mac.string("AXSize")), sv2)
+				e.mac.cfRelease(sv2)
+			}
+			if posRC != 0 {
+				e.mac.cfRelease(win)
+				e.mac.cfRelease(app)
+				lastErr = fmt.Errorf("desk: set AXPosition failed (%d) for %q", posRC, cleanName(cand.App))
+				continue
+			}
+			// 移入后置顶并设为活跃主窗，确保立即可见且可接收键盘输入
+			if e.mac.cfTrue != 0 {
+				_ = e.mac.axSet(win, uintptr(e.mac.string("AXMain")), e.mac.cfTrue)
+				_ = e.mac.axSet(app, uintptr(e.mac.string("AXFrontmost")), e.mac.cfTrue)
+			}
+			if e.mac.axAction != nil {
+				_ = e.mac.axAction(win, uintptr(e.mac.string("AXRaise")))
+			}
+			e.mac.cfRelease(win)
+			e.mac.cfRelease(app)
+			movedWID = cand.ID
+			movedApp = cleanName(cand.App)
+			lastErr = nil
+			break
 		}
-		if e.mac.axAction != nil {
-			_ = e.mac.axAction(win, uintptr(e.mac.string("AXRaise")))
-		}
+		moveErr = lastErr
 	})
 	if moveErr != nil {
 		e.logf("move active window: %v", moveErr)
 		return moveErr
 	}
-	e.logf("moved active window to virtual display %d", vid)
+	e.logf("moved window %d (%s) to virtual display %d", movedWID, movedApp, vid)
 	return nil
 }
 
