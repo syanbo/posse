@@ -21,6 +21,7 @@ import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
 
 import 'package:posse_mobile/ui/reicon.dart';
+
 import 'reicon_finder.dart';
 
 final zh = lookupAppLocalizations(const Locale('zh'));
@@ -726,6 +727,41 @@ void main() {
       expect(find.byType(DeskPage), findsNothing);
       expect(orientations.last, isEmpty);
       expect(edges.last, isFalse);
+    },
+  );
+
+  testWidgets(
+    'desk enters immersive mode and restores edgeToEdge before pop finishes',
+    (tester) async {
+      final uiModes = <String>[];
+      _mockDeskChannels(tester, uiModes: uiModes);
+      final model = PosseAppModel(
+        store: MemoryPairingStore(),
+        settingsStore: MemorySettingsStore(),
+      );
+      addTearDown(model.dispose);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: const SizedBox.shrink(),
+        ),
+      );
+      final nav = tester.state<NavigatorState>(find.byType(Navigator));
+      nav.push(DeskRoute(builder: (_) => DeskPage(model: model)));
+      await tester.pumpAndSettle();
+      expect(uiModes, isNotEmpty);
+      expect(uiModes.last, 'SystemUiMode.immersiveSticky');
+
+      await tester.tap(find.byKey(const Key('desk-toolbar-back')));
+      // 仅推进一帧（退栈动画尚未结束、DeskPage 尚未 dispose），系统栏就必须已恢复 edgeToEdge。
+      await tester.pump();
+      expect(find.byType(DeskPage), findsOneWidget);
+      expect(uiModes.last, 'SystemUiMode.edgeToEdge');
+
+      await tester.pumpAndSettle();
+      expect(find.byType(DeskPage), findsNothing);
     },
   );
 
@@ -1861,6 +1897,7 @@ void _mockDeskChannels(
   WidgetTester tester, {
   List<List<String>>? orientations,
   List<bool>? edges,
+  List<String>? uiModes,
 }) {
   tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
     SystemChannels.platform,
@@ -1869,6 +1906,9 @@ void _mockDeskChannels(
           orientations != null) {
         final args = call.arguments as List<dynamic>;
         orientations.add([for (final item in args) '$item']);
+      } else if (call.method == 'SystemChrome.setEnabledSystemUIMode' &&
+          uiModes != null) {
+        uiModes.add('${call.arguments}');
       }
       return null;
     },

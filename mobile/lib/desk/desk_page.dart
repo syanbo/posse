@@ -270,6 +270,7 @@ class _DeskPageState extends State<DeskPage>
   var _hintOpen = false;
   var _keyboardUp = false;
   var _stopped = false;
+  var _leaving = false;
   final _watchGeneration = ValueNotifier<int>(0);
   int get _gen => _watchGeneration.value;
   set _gen(int value) {
@@ -463,7 +464,8 @@ class _DeskPageState extends State<DeskPage>
     _keyboard.dispose();
     _stageFocus.dispose();
     _input.dispose();
-    if (_ui != null) {
+    if (_ui != null && _ui != SystemUiMode.edgeToEdge) {
+      _ui = SystemUiMode.edgeToEdge;
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
     if (deskChromeLease.release(_lease)) {
@@ -693,7 +695,7 @@ class _DeskPageState extends State<DeskPage>
 
   bool get _custom => _customHost != null || _customPort != null;
 
-  bool get _immersive => _stats.video && !_background;
+  bool get _immersive => !_leaving && !_background;
 
   void _onGesture(DeskEvent event, {bool fromPad = false}) {
     if (_observeOnly) return;
@@ -1630,7 +1632,9 @@ class _DeskPageState extends State<DeskPage>
   Future<void> _setVirtualDensity(DeskVirtualDensity density) async {
     final key = _computerKey;
     if (key != null) {
-      widget.model.updateSettings((s) => s.deskVirtualDensity[key] = density.id);
+      widget.model.updateSettings(
+        (s) => s.deskVirtualDensity[key] = density.id,
+      );
     }
     if (_virtualActive) {
       await _applyVirtualSpec(
@@ -1717,6 +1721,7 @@ class _DeskPageState extends State<DeskPage>
     _tsBridge = null;
     _tsBridgeTarget = null;
     _tsBridgeSessionGen = -1;
+    _beginExitSystemUi();
     widget.onShrinkToPip!(handoff);
     Navigator.of(context).pop();
   }
@@ -2745,6 +2750,21 @@ class _DeskPageState extends State<DeskPage>
     SystemChrome.setEnabledSystemUIMode(wanted);
   }
 
+  /// 在退栈动画开始前立刻恢复边到边系统栏，避免等到 dispose() 才恢复导致下层主页二次跳动。
+  void _beginExitSystemUi() {
+    if (_leaving) return;
+    _leaving = true;
+    if (_ui != SystemUiMode.edgeToEdge) {
+      _ui = SystemUiMode.edgeToEdge;
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+  }
+
+  void _leavePage() {
+    _beginExitSystemUi();
+    Navigator.maybePop(context);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = PosseColors.of(context);
@@ -2796,86 +2816,98 @@ class _DeskPageState extends State<DeskPage>
                         1 +
                         MediaQuery.paddingOf(context).bottom
                   : 0);
-    return Focus(
-      focusNode: _stageFocus,
-      autofocus: true,
-      onKeyEvent: _onStageKeyEvent,
-      child: Scaffold(
-        backgroundColor: DeskColors.letterbox,
-        resizeToAvoidBottomInset: false,
-        body: Stack(
-          children: [
-            Positioned(
-              left: 0,
-              top: 0,
-              right: 0,
-              bottom: stageBottomOffset,
-              child: _stage(
-                colors,
-                landscape,
-                covered,
-                posture: posture,
-                stageSize: Size(screenSize.width, stageHeight),
-              ),
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _beginExitSystemUi();
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light.copyWith(
+          statusBarColor: Colors.transparent,
+          systemNavigationBarColor: Colors.transparent,
+        ),
+        child: Focus(
+          focusNode: _stageFocus,
+          autofocus: true,
+          onKeyEvent: _onStageKeyEvent,
+          child: Scaffold(
+            backgroundColor: DeskColors.letterbox,
+            resizeToAvoidBottomInset: false,
+            body: Stack(
+              children: [
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  right: 0,
+                  bottom: stageBottomOffset,
+                  child: _stage(
+                    colors,
+                    landscape,
+                    covered,
+                    posture: posture,
+                    stageSize: Size(screenSize.width, stageHeight),
+                  ),
+                ),
+                if (!isLaptop)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: keyboard,
+                    child: AnimatedSize(
+                      duration: const Duration(milliseconds: 160),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.bottomCenter,
+                      child: keys
+                          ? DeskKeyBar(
+                              mods: _mods,
+                              keyboardUp: systemKeyboardActive,
+                              dense: landscape,
+                              onKeyboard: _toggleKeyboard,
+                              onKey: _press,
+                              onModTap: (mod) => setState(() => _mods.tap(mod)),
+                              onModLock: (mod) =>
+                                  setState(() => _mods.lock(mod)),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+                if (isLaptop && bottomBounds != null)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: bottomBounds.top,
+                    bottom: keyboard > 0
+                        ? math.min(
+                            keyboard,
+                            math.max(
+                              0.0,
+                              screenSize.height - bottomBounds.top - 44,
+                            ),
+                          )
+                        : 0,
+                    child: DeskLaptopDeck(
+                      mods: _mods,
+                      systemKeyboardUp: systemKeyboardActive,
+                      systemKeyboardVisible: _keyboardVisible,
+                      padOnly: _padOnly,
+                      bottomSafePadding: keyboard > 0
+                          ? 0
+                          : MediaQuery.paddingOf(context).bottom,
+                      onToggleSystemKeyboard: _toggleKeyboard,
+                      onTogglePadOnly: _togglePadOnly,
+                      onKey: _press,
+                      onBackspace: _pressBackspace,
+                      onChar: _typeDeckChar,
+                      onModTap: (mod) => setState(() => _mods.tap(mod)),
+                      onModLock: (mod) => setState(() => _mods.lock(mod)),
+                      onPadDown: _padDown,
+                      onPadMove: _padMove,
+                      onPadUp: _padUp,
+                      onPadCancel: _padCancel,
+                    ),
+                  ),
+              ],
             ),
-            if (!isLaptop)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: keyboard,
-                child: AnimatedSize(
-                  duration: const Duration(milliseconds: 160),
-                  curve: Curves.easeOutCubic,
-                  alignment: Alignment.bottomCenter,
-                  child: keys
-                      ? DeskKeyBar(
-                          mods: _mods,
-                          keyboardUp: systemKeyboardActive,
-                          dense: landscape,
-                          onKeyboard: _toggleKeyboard,
-                          onKey: _press,
-                          onModTap: (mod) => setState(() => _mods.tap(mod)),
-                          onModLock: (mod) => setState(() => _mods.lock(mod)),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-              ),
-            if (isLaptop && bottomBounds != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                top: bottomBounds.top,
-                bottom: keyboard > 0
-                    ? math.min(
-                        keyboard,
-                        math.max(
-                          0.0,
-                          screenSize.height - bottomBounds.top - 44,
-                        ),
-                      )
-                    : 0,
-                child: DeskLaptopDeck(
-                  mods: _mods,
-                  systemKeyboardUp: systemKeyboardActive,
-                  systemKeyboardVisible: _keyboardVisible,
-                  padOnly: _padOnly,
-                  bottomSafePadding: keyboard > 0
-                      ? 0
-                      : MediaQuery.paddingOf(context).bottom,
-                  onToggleSystemKeyboard: _toggleKeyboard,
-                  onTogglePadOnly: _togglePadOnly,
-                  onKey: _press,
-                  onBackspace: _pressBackspace,
-                  onChar: _typeDeckChar,
-                  onModTap: (mod) => setState(() => _mods.tap(mod)),
-                  onModLock: (mod) => setState(() => _mods.lock(mod)),
-                  onPadDown: _padDown,
-                  onPadMove: _padMove,
-                  onPadUp: _padUp,
-                  onPadCancel: _padCancel,
-                ),
-              ),
-          ],
+          ),
         ),
       ),
     );
@@ -3179,7 +3211,7 @@ class _DeskPageState extends State<DeskPage>
               right: pad.right + 8,
               child: Row(
                 children: [
-                  DeskBackButton(onBack: () => Navigator.maybePop(context)),
+                  DeskBackButton(onBack: _leavePage),
                   Expanded(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -3203,9 +3235,7 @@ class _DeskPageState extends State<DeskPage>
                     anchor: landscape ? _backSide : _backTop,
                     defaultPosition: (_, _) => Offset(pad.left + 8, top),
                     onDragEnd: () => _saveBackPosition(landscape),
-                    child: DeskBackButton(
-                      onBack: () => Navigator.maybePop(context),
-                    ),
+                    child: DeskBackButton(onBack: _leavePage),
                   ),
                   DeskFloatingItem(
                     id: 'status',

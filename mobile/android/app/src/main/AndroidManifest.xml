@@ -54,6 +54,10 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- 允许华为 EMUI / 鸿蒙在全屏沉浸式时延伸绘制到挖孔/刘海区域，避免顶部出现黑条和返回时窗口高度跳变 -->
+        <meta-data
+            android:name="android.notch_support"
+            android:value="true" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and
