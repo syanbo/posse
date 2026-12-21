@@ -54,14 +54,20 @@ func performSimTap(ctx context.Context, sess simFillSession, pt image.Point, w, 
 	if hold <= 0 {
 		hold = 40 * time.Millisecond
 	}
-	if err := sess.Touch(iossim.TouchDown, pt.X, pt.Y, w, h); err != nil {
+	touch := sess.Touch
+	if uiToucher, ok := sess.(interface {
+		TouchUI(action iossim.TouchAction, x, y, w, h int) error
+	}); ok {
+		touch = uiToucher.TouchUI
+	}
+	if err := touch(iossim.TouchDown, pt.X, pt.Y, w, h); err != nil {
 		return err
 	}
 	if err := sleepCtx(ctx, hold); err != nil {
-		_ = sess.Touch(iossim.TouchUp, pt.X, pt.Y, w, h)
+		_ = touch(iossim.TouchUp, pt.X, pt.Y, w, h)
 		return err
 	}
-	return sess.Touch(iossim.TouchUp, pt.X, pt.Y, w, h)
+	return touch(iossim.TouchUp, pt.X, pt.Y, w, h)
 }
 
 func isEditableNode(n deviceui.Node) bool {

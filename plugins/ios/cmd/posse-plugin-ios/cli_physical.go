@@ -370,8 +370,21 @@ func (s *iosPluginServer) runPhysicalKey(ctx context.Context, dev iosdevice.Devi
 	if err != nil {
 		return fail(err)
 	}
-	if err := sess.Client.Key(ctx, keyName, ""); err != nil {
-		return fail(wrapPhysicalWriteErr(ctx, err))
+	switch strings.ToLower(strings.TrimSpace(keyName)) {
+	case "recent", "app_switcher", "switcher":
+		sw, sh := physicalLogicalScreen(s.findSurfaceByUDID(dev.UDID), sess)
+		pts := []iosrunner.PathPoint{
+			{X: sw * 0.5, Y: sh - 6, TMs: 0},
+			{X: sw * 0.5, Y: sh * 0.62, TMs: 240},
+			{X: sw * 0.5, Y: sh * 0.62, TMs: 540},
+		}
+		if err := sess.Client.DragPath(ctx, pts); err != nil {
+			return fail(wrapPhysicalWriteErr(ctx, err))
+		}
+	default:
+		if err := sess.Client.Key(ctx, keyName, ""); err != nil {
+			return fail(wrapPhysicalWriteErr(ctx, err))
+		}
 	}
 	obs := s.postObservePhysical(ctx, dev, useOCR, noObserve, false, settle)
 	return emit(map[string]any{"key": keyName, "observation": obs}, func() {

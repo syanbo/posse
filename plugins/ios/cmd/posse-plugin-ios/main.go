@@ -76,12 +76,18 @@ type iosSurface struct {
 	lastH             int
 	lastFrame         *image.RGBA
 	frameCount        atomic.Uint64
+
+	tapMu    sync.Mutex
+	tapID    string
+	frameTap func(*image.RGBA, int64, int64)
+	tapEOF   func(string)
 }
 
 type iosPluginServer struct {
-	conn   *plugin.Conn
-	runner *iosrunner.Manager
-	cond   *ioscond.Manager
+	conn    *plugin.Conn
+	runner  *iosrunner.Manager
+	cond    *ioscond.Manager
+	dataDir string
 
 	mu         sync.Mutex
 	logOpMu    sync.Mutex
@@ -92,6 +98,10 @@ type iosPluginServer struct {
 	nextSeq    uint64
 	fps        int
 	accurate   bool
+
+	recMu     sync.Mutex
+	recorders map[string]*iosRecorder
+	recByID   map[string]*iosRecorder
 }
 
 func (s *iosPluginServer) isOCRAccurate() bool {
@@ -121,15 +131,19 @@ func main() {
 	srv := &iosPluginServer{
 		conn:       conn,
 		runner:     iosrunner.NewManager(iosrunner.DefaultDataDir()),
+		dataDir:    os.Getenv("POSSE_PLUGIN_DATA"),
 		surfaces:   map[string]*iosSurface{},
 		snaps:      map[string]*deviceui.SnapshotStore{},
 		logStreams: map[string]logStreamHandle{},
 		simEnv:     map[string]simEnvState{},
+		recorders:  map[string]*iosRecorder{},
+		recByID:    map[string]*iosRecorder{},
 		fps:        60,
 		accurate:   true,
 	}
 	srv.runner.SetOnSessionStopped(srv.onRunnerSessionStopped)
 	srv.cond = ioscond.NewManager(srv.onThrottleChanged)
+	srv.initRecordings()
 	srv.registerHandlers()
 
 	if err := conn.SendHello(plugin.HelloMessage{
@@ -145,6 +159,7 @@ func main() {
 	done := make(chan struct{})
 	go func() {
 		<-conn.Done()
+		srv.stopAllRecorders()
 		srv.closeAllSurfaces()
 		srv.stopAllLogStreams()
 		if srv.cond != nil {
@@ -201,6 +216,7 @@ func (s *iosPluginServer) handleInit(_ context.Context, raw json.RawMessage) (an
 }
 
 func (s *iosPluginServer) handleShutdown(_ context.Context, _ json.RawMessage) (any, error) {
+	s.stopAllRecorders()
 	s.closeAllSurfaces()
 	s.stopAllLogStreams()
 	if s.cond != nil {
@@ -375,6 +391,7 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 		ClipboardMode: surf.clipboardMode,
 		Toolbar: []plugin.ToolbarItem{
 			{ID: "home", Title: "Home", Icon: "home", Group: "nav"},
+			{ID: "recent", Title: "App Switcher", Icon: "recent", Group: "nav"},
 			{ID: "screenshot", Title: "Screenshot", Icon: "camera", Group: "primary"},
 			{ID: "record", Title: "Record", Icon: "record", Group: "primary"},
 			{ID: "lock", Title: "Lock", Icon: "lock", Group: "primary"},
@@ -506,6 +523,7 @@ func (s *iosPluginServer) deliverSurfaceFrame(surf *iosSurface, img *image.RGBA,
 	surf.lastFrame = img
 	surf.frameMu.Unlock()
 	surf.frameCount.Add(1)
+	surf.dispatchFrame(img, nowNs/1000, time.Now().UnixNano())
 	if surf.media != nil {
 		surf.media.Frame(img, nowNs/1000)
 	}
@@ -1004,10 +1022,26 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 	switch p.ActionID {
 	case "home":
 		return map[string]bool{"ok": true}, surf.sess.Button(iossim.ButtonHome)
+	case "recent":
+		return map[string]bool{"ok": true}, surf.sess.AppSwitcher()
 	case "lock":
 		return map[string]bool{"ok": true}, surf.sess.Button(iossim.ButtonLock)
 	case "rotate":
-		return map[string]bool{"ok": true}, tc.Rotate(ctx, surf.udid, "right")
+		if err := tc.Rotate(ctx, surf.udid, "right"); err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
+		// 旋转后主动刷新方向并重推当前帧（Home 屏等锁竖屏界面不会触发 IOSurface 重绘，
+		// 须立即按物理设备方向重绘画面，同时补刷一次以承接应用旋转动画结束后的界面方向）。
+		surf.sess.RefreshDisplays()
+		go func() {
+			select {
+			case <-surf.ctx.Done():
+				return
+			case <-time.After(350 * time.Millisecond):
+				surf.sess.RefreshDisplays()
+			}
+		}()
+		return map[string]bool{"ok": true}, nil
 	case "shake":
 		return map[string]bool{"ok": true}, tc.Shake(ctx, surf.udid)
 	case "biometrics.match":
@@ -1272,6 +1306,10 @@ func (s *iosPluginServer) handleAudioAction(ctx context.Context, surf *iosSurfac
 	return map[string]any{"audio": playing, "volume": vol}, nil
 }
 
+func iosGUIRecordTxID(surfaceID string) string {
+	return "gui-rec:" + surfaceID
+}
+
 func (s *iosPluginServer) handleRecordAction(surf *iosSurface) (any, error) {
 	_, recording := surf.media.Status()
 	if recording {
@@ -1279,14 +1317,16 @@ func (s *iosPluginServer) handleRecordAction(surf *iosSurface) (any, error) {
 		outPath := surf.recordPath
 		surf.recordPath = ""
 		surf.stateMu.Unlock()
-		if err := surf.media.StopRecording(); err != nil {
-			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
-		}
+		err := surf.media.StopRecording()
+		s.conn.EndTransaction(iosGUIRecordTxID(surf.id))
 		rec := false
 		s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
 			st.Recording = &rec
 			st.RecordingElapsedSec = 0
 		})
+		if err != nil {
+			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
+		}
 		surf.frameMu.RLock()
 		w, h := surf.lastW, surf.lastH
 		surf.frameMu.RUnlock()
@@ -1309,6 +1349,7 @@ func (s *iosPluginServer) handleRecordAction(surf *iosSurface) (any, error) {
 	surf.stateMu.Lock()
 	surf.recordPath = outPath
 	surf.stateMu.Unlock()
+	s.conn.BeginTransaction(iosGUIRecordTxID(surf.id), "recording")
 	rec := true
 	s.pushSurfaceState(surf, func(st *plugin.SurfaceState) {
 		st.Recording = &rec
@@ -1411,12 +1452,13 @@ func (s *iosPluginServer) handleCLIExec(ctx context.Context, raw json.RawMessage
 		Args  []string `json:"args"`
 		JSON  bool     `json:"json"`
 		Stdin string   `json:"stdin,omitempty"`
+		Cwd   string   `json:"cwd,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 	}
 	var outBuf, errBuf bytes.Buffer
-	code := s.runIOSCLI(ctx, p.Args, p.JSON, p.Stdin, &outBuf, &errBuf)
+	code := s.runIOSCLI(ctx, p.Args, p.JSON, p.Stdin, p.Cwd, &outBuf, &errBuf)
 	return map[string]any{
 		"stdout":   outBuf.String(),
 		"stderr":   errBuf.String(),
@@ -1519,6 +1561,8 @@ func (s *iosPluginServer) closeSurface(id string) {
 	if !ok || surf == nil {
 		return
 	}
+	surf.closeFrameTap("mirror_closed")
+	s.conn.EndTransaction(iosGUIRecordTxID(surf.id))
 	surf.cancel()
 	s.stopLogStream(surf.udid)
 	if surf.physGest != nil {
@@ -1556,6 +1600,8 @@ func (s *iosPluginServer) closeAllSurfaces() {
 	}
 	s.mu.Unlock()
 	for _, surf := range list {
+		surf.closeFrameTap("mirror_closed")
+		s.conn.EndTransaction(iosGUIRecordTxID(surf.id))
 		surf.cancel()
 		if surf.physical && s.cond != nil {
 			dctx, dcancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)

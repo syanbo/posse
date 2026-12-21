@@ -24,9 +24,11 @@ func (s *Session) Displays() []DisplayInfo                                  { re
 func (s *Session) RefreshDisplays()                                         {}
 func (s *Session) LastFrame() *image.RGBA                                   { return nil }
 func (s *Session) Touch(TouchAction, int, int, int, int) error              { return ErrUnavailable }
+func (s *Session) TouchUI(TouchAction, int, int, int, int) error            { return ErrUnavailable }
 func (s *Session) TouchTwo(TouchAction, int, int, int, int, int, int) error { return ErrUnavailable }
 func (s *Session) Scroll(float64, float64) error                            { return ErrUnavailable }
 func (s *Session) Button(ButtonKind) error                                  { return ErrUnavailable }
+func (s *Session) AppSwitcher() error                                       { return ErrUnavailable }
 func (s *Session) Key(uint32) error                                         { return ErrUnavailable }
 func (s *Session) KeyChord([]uint32, uint32) error                          { return ErrUnavailable }
 func (s *Session) CopyPasteboard(context.Context, string) error             { return ErrUnavailable }

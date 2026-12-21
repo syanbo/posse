@@ -36,15 +36,44 @@ func (d Device) DisplayName() string {
 
 // DisplayInfo 描述模拟器的单块屏幕状态（支持 iPhone Duo 双屏与旋转）。
 type DisplayInfo struct {
-	DisplayID   uint32  `json:"displayId"`
-	UniqueID    string  `json:"uniqueId"`
-	Name        string  `json:"name"`
-	Width       int     `json:"width"`
-	Height      int     `json:"height"`
-	Scale       float64 `json:"scale"`
-	Primary     bool    `json:"primary"`
-	Active      bool    `json:"active"`
-	Orientation string  `json:"orientation"`
+	DisplayID         uint32  `json:"displayId"`
+	UniqueID          string  `json:"uniqueId"`
+	Name              string  `json:"name"`
+	Width             int     `json:"width"`
+	Height            int     `json:"height"`
+	Scale             float64 `json:"scale"`
+	Primary           bool    `json:"primary"`
+	Active            bool    `json:"active"`
+	Orientation       string  `json:"orientation"`
+	DeviceOrientation string  `json:"deviceOrientation,omitempty"`
+}
+
+func deviceOrientationToRot(orient string) string {
+	switch strings.ToLower(strings.TrimSpace(orient)) {
+	case "portrait":
+		return "rot0"
+	case "landscaperight":
+		return "rot90"
+	case "portraitupsidedown":
+		return "rot180"
+	case "landscapeleft":
+		return "rot270"
+	default:
+		return ""
+	}
+}
+
+// RenderOrientation 返回画面渲染与投屏窗口触控应遵循的旋转角度。
+// 优先采用物理设备方向（与 Apple Simulator.app 一致，保证 Home 屏等锁竖屏界面点击旋转也有即时视觉反馈），
+// 无物理方向信息或非主屏自带硬件旋转时回退到单屏 currentOrientation。
+func (d DisplayInfo) RenderOrientation() string {
+	if rot := deviceOrientationToRot(d.DeviceOrientation); rot != "" {
+		if rot == "rot0" && !d.Primary && d.Orientation != "" && d.Orientation != "rot0" {
+			return d.Orientation
+		}
+		return rot
+	}
+	return d.Orientation
 }
 
 func (d DisplayInfo) IsRotated90() bool {
@@ -246,15 +275,24 @@ func parseDevicectlDisplays(raw []byte) ([]DisplayInfo, error) {
 				Name               string          `json:"name"`
 				Primary            bool            `json:"primary"`
 				Active             bool            `json:"active"`
+				BacklightState     string          `json:"backlightState"`
 				PointScale         float64         `json:"pointScale"`
 				CurrentOrientation string          `json:"currentOrientation"`
 				NativeSize         json.RawMessage `json:"nativeSize"`
 				Bounds             json.RawMessage `json:"bounds"`
 			} `json:"displays"`
+			Orientation struct {
+				CurrentDeviceOrientation        string `json:"currentDeviceOrientation"`
+				CurrentDeviceNonFlatOrientation string `json:"currentDeviceNonFlatOrientation"`
+			} `json:"orientation"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, fmt.Errorf("parse devicectl displays: %w", err)
+	}
+	devOrient := strings.TrimSpace(payload.Result.Orientation.CurrentDeviceOrientation)
+	if deviceOrientationToRot(devOrient) == "" {
+		devOrient = strings.TrimSpace(payload.Result.Orientation.CurrentDeviceNonFlatOrientation)
 	}
 	out := make([]DisplayInfo, 0, len(payload.Result.Displays))
 	for _, d := range payload.Result.Displays {
@@ -267,15 +305,16 @@ func parseDevicectlDisplays(raw []byte) ([]DisplayInfo, error) {
 			scale = 3
 		}
 		out = append(out, DisplayInfo{
-			DisplayID:   d.DisplayID,
-			UniqueID:    d.UniqueID,
-			Name:        d.Name,
-			Width:       w,
-			Height:      h,
-			Scale:       scale,
-			Primary:     d.Primary,
-			Active:      d.Active,
-			Orientation: d.CurrentOrientation,
+			DisplayID:         d.DisplayID,
+			UniqueID:          d.UniqueID,
+			Name:              d.Name,
+			Width:             w,
+			Height:            h,
+			Scale:             scale,
+			Primary:           d.Primary,
+			Active:            d.Active || strings.EqualFold(d.BacklightState, "activeOn"),
+			Orientation:       d.CurrentOrientation,
+			DeviceOrientation: devOrient,
 		})
 	}
 	return out, nil

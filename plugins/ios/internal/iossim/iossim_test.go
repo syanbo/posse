@@ -56,8 +56,37 @@ func TestParseDevicectlDisplays(t *testing.T) {
 		t.Fatalf("parseDevicectlDisplays: %v", err)
 	}
 	act, ok := ActiveDisplay(list)
-	if !ok || act.DisplayID != 3 || act.Width != 2007 || act.Orientation != "rot180" {
+	if !ok || act.DisplayID != 3 || act.Width != 2007 || act.Orientation != "rot180" || act.RenderOrientation() != "rot180" {
 		t.Fatalf("unexpected active display: %+v", act)
+	}
+}
+
+func TestParseDevicectlDisplaysDeviceOrientation(t *testing.T) {
+	raw := []byte(`{
+  "result": {
+    "displays": [
+      {"displayId":1,"uniqueId":"u-lcd","name":"LCD","primary":true,"backlightState":"activeOn","pointScale":3,"currentOrientation":"rot0","nativeSize":[1206,2622]}
+    ],
+    "orientation": {
+      "currentDeviceOrientation": "landscapeRight",
+      "currentDeviceNonFlatOrientation": "landscapeRight"
+    }
+  }
+}`)
+	list, err := parseDevicectlDisplays(raw)
+	if err != nil {
+		t.Fatalf("parseDevicectlDisplays: %v", err)
+	}
+	act, ok := ActiveDisplay(list)
+	if !ok || !act.Active || act.Orientation != "rot0" || act.DeviceOrientation != "landscapeRight" {
+		t.Fatalf("unexpected display: %+v", act)
+	}
+	if got := act.RenderOrientation(); got != "rot90" {
+		t.Fatalf("RenderOrientation() = %q, want rot90", got)
+	}
+	// 无障碍树坐标空间仍保持界面方向（Home 屏竖屏），避免错位。
+	if act.OrientedWidth() != 1206 || act.OrientedHeight() != 2622 {
+		t.Fatalf("Oriented size = %dx%d, want 1206x2622", act.OrientedWidth(), act.OrientedHeight())
 	}
 }
 
@@ -89,6 +118,27 @@ func TestMapTouchPointAndScaleDims(t *testing.T) {
 	w, h := scaleDims(2007, 2853, 1280)
 	if h != 1280 || w != 900 {
 		t.Fatalf("unexpected scaled dims: %dx%d", w, h)
+	}
+}
+
+func TestButtonSourceCode(t *testing.T) {
+	cases := []struct {
+		kind ButtonKind
+		want uint32
+	}{
+		{ButtonHome, 0},
+		{ButtonLock, 1},
+		{ButtonSide, 1},
+		{ButtonSiri, 0xbb8},
+	}
+	for _, tc := range cases {
+		got, err := buttonSourceCode(tc.kind)
+		if err != nil || got != tc.want {
+			t.Fatalf("buttonSourceCode(%q) = (%d, %v), want (%d, nil)", tc.kind, got, err, tc.want)
+		}
+	}
+	if _, err := buttonSourceCode("unknown"); err == nil {
+		t.Fatalf("expected error for unknown button kind")
 	}
 }
 

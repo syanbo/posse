@@ -1,6 +1,7 @@
 package iossim
 
 import (
+	"fmt"
 	"image"
 	"strings"
 )
@@ -56,6 +57,26 @@ func mapTouchPoint(x, y, w, h int, logW, logH float64, orientation string) cgPoi
 		nx, ny = 1-ny, nx
 	}
 	return cgPoint{X: nx * logW, Y: ny * logH}
+}
+
+func buttonSourceCode(kind ButtonKind) (uint32, error) {
+	switch kind {
+	case ButtonHome:
+		// SimulatorKit 中 Consumer Menu(0x40) 对应 0，Power(0x30) 对应 1，Help/Siri(0x95) 对应 0xbb8。
+		return 0, nil
+	case ButtonLock:
+		return 1, nil
+	case ButtonSiri:
+		return 0xbb8, nil
+	case ButtonSide:
+		return 1, nil
+	case ButtonVolumeDown:
+		return 5, nil
+	case ButtonVolumeUp:
+		return 6, nil
+	default:
+		return 0, fmt.Errorf("unsupported simulator button %q", kind)
+	}
 }
 
 func scaleDims(w, h, maxLong int) (int, int) {

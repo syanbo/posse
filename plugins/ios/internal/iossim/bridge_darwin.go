@@ -389,6 +389,7 @@ type Session struct {
 	rotBuf             []byte
 	closedAtomic       atomic.Bool
 	refreshingDisplays atomic.Bool
+	refreshPending     atomic.Bool
 }
 
 // retainHID 在锁内安全拷贝并 retain HID 句柄，防止与 Close() 并发触发 UAF。
@@ -571,10 +572,24 @@ func (s *Session) captureInitialFrame() {
 }
 
 func (s *Session) refreshDisplays() {
-	if s.closedAtomic.Load() || !s.refreshingDisplays.CompareAndSwap(false, true) {
+	if s.closedAtomic.Load() {
+		return
+	}
+	if !s.refreshingDisplays.CompareAndSwap(false, true) {
+		s.refreshPending.Store(true)
 		return
 	}
 	defer s.refreshingDisplays.Store(false)
+	for !s.closedAtomic.Load() {
+		s.refreshPending.Store(false)
+		s.refreshDisplaysOnce()
+		if !s.refreshPending.Swap(false) {
+			break
+		}
+	}
+}
+
+func (s *Session) refreshDisplaysOnce() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	list, err := s.tc.ListDisplays(ctx, s.udid)
@@ -586,7 +601,11 @@ func (s *Session) refreshDisplays() {
 	s.mu.Lock()
 	s.displays = list
 	if ok {
-		if s.active.DisplayID != act.DisplayID || s.active.Orientation != act.Orientation || s.active.Width != act.Width || s.active.Height != act.Height {
+		if s.active.DisplayID != act.DisplayID ||
+			s.active.Orientation != act.Orientation ||
+			s.active.DeviceOrientation != act.DeviceOrientation ||
+			s.active.Width != act.Width ||
+			s.active.Height != act.Height {
 			changed = true
 		}
 		s.active = act
@@ -639,11 +658,14 @@ func (s *Session) handleSurfaceUpdate(desc objc.ID) {
 				scale = 3
 			}
 			disp = DisplayInfo{
-				DisplayID: act.DisplayID,
-				Width:     w,
-				Height:    h,
-				Scale:     scale,
-				Active:    true,
+				DisplayID:         act.DisplayID,
+				Width:             w,
+				Height:            h,
+				Scale:             scale,
+				Primary:           act.Primary,
+				Active:            true,
+				Orientation:       act.Orientation,
+				DeviceOrientation: act.DeviceOrientation,
 			}
 		}
 
@@ -664,7 +686,7 @@ func (s *Session) handleSurfaceUpdate(desc objc.ID) {
 				dst := vImageBuffer{data: unsafe.Pointer(&rgba.Pix[0]), height: uintptr(dstH), width: uintptr(dstW), rowBytes: uintptr(rgba.Stride)}
 				perm := [4]byte{2, 1, 0, 3} // BGRA -> RGBA
 				s.api.vPermute(&mid, &dst, &perm, 0)
-				frame = s.applyOrientationLocked(rgba, disp.Orientation)
+				frame = s.applyOrientationLocked(rgba, disp.RenderOrientation())
 			}
 			s.api.surfUnlock(surf, 1, nil)
 		}
@@ -777,13 +799,22 @@ func (s *Session) LastFrame() *image.RGBA {
 	return s.lastFrame
 }
 
-// Touch 发送单指触摸事件（坐标为 [0..w, 0..h] 空间，自动换算为当前活跃屏逻辑坐标与目标 displayID）。
+// Touch 发送单指触摸事件（坐标为投屏渲染画面 [0..w, 0..h] 空间，按 RenderOrientation 换算回物理坐标）。
 func (s *Session) Touch(action TouchAction, x, y, w, h int) error {
-	return s.TouchTwo(action, x, y, -1, -1, w, h)
+	return s.touchInternal(action, x, y, -1, -1, w, h, true)
+}
+
+// TouchUI 发送来自无障碍 UI 树坐标空间（disp.Orientation）的单指触摸事件，供 CLI tap/swipe/fill 使用。
+func (s *Session) TouchUI(action TouchAction, x, y, w, h int) error {
+	return s.touchInternal(action, x, y, -1, -1, w, h, false)
 }
 
 // TouchTwo 发送单指或双指触摸事件（当 x2>=0 && y2>=0 时为双指，用于捏合缩放）。
 func (s *Session) TouchTwo(action TouchAction, x1, y1, x2, y2, w, h int) error {
+	return s.touchInternal(action, x1, y1, x2, y2, w, h, true)
+}
+
+func (s *Session) touchInternal(action TouchAction, x1, y1, x2, y2, w, h int, useRenderOrient bool) error {
 	if s.closedAtomic.Load() {
 		return errors.New("simulator session is closed")
 	}
@@ -819,10 +850,14 @@ func (s *Session) TouchTwo(action TouchAction, x1, y1, x2, y2, w, h int) error {
 	if logW <= 0 || logH <= 0 {
 		logW, logH = float64(w), float64(h)
 	}
-	p0 := mapTouchPoint(x1, y1, w, h, logW, logH, disp.Orientation)
+	orient := disp.Orientation
+	if useRenderOrient {
+		orient = disp.RenderOrientation()
+	}
+	p0 := mapTouchPoint(x1, y1, w, h, logW, logH, orient)
 	var p1Ptr *cgPoint
 	if x2 >= 0 && y2 >= 0 {
-		p1 := mapTouchPoint(x2, y2, w, h, logW, logH, disp.Orientation)
+		p1 := mapTouchPoint(x2, y2, w, h, logW, logH, orient)
 		p1Ptr = &p1
 	}
 
@@ -861,28 +896,24 @@ func (s *Session) TouchTwo(action TouchAction, x1, y1, x2, y2, w, h int) error {
 
 // Button 发送物理按键事件（home / lock / siri / side / volumeUp / volumeDown）。
 func (s *Session) Button(kind ButtonKind) error {
+	src, err := buttonSourceCode(kind)
+	if err != nil {
+		return err
+	}
+	return s.sendButtonPresses(src, 1)
+}
+
+// AppSwitcher 唤出模拟器多任务切换器（双按 IndigoHID Home 键，在全面屏与 Home 键机型、竖屏与横屏下均可触发）。
+func (s *Session) AppSwitcher() error {
+	return s.sendButtonPresses(0 /* IndigoButtonEventSourceHomeButton */, 2)
+}
+
+func (s *Session) sendButtonPresses(src uint32, count int) error {
 	if s.closedAtomic.Load() {
 		return errors.New("simulator session is closed")
 	}
 	if s.api.mkButton == nil {
 		return errors.New("simulator HID client unavailable")
-	}
-	var src uint32
-	switch kind {
-	case ButtonHome:
-		src = 1
-	case ButtonLock:
-		src = 2
-	case ButtonSiri:
-		src = 3
-	case ButtonSide:
-		src = 4
-	case ButtonVolumeDown:
-		src = 5
-	case ButtonVolumeUp:
-		src = 6
-	default:
-		return fmt.Errorf("unsupported simulator button %q", kind)
 	}
 	hid := s.retainHID()
 	if hid == 0 {
@@ -891,12 +922,17 @@ func (s *Session) Button(kind ButtonKind) error {
 	s.api.withPool(func() {
 		defer objc.Send[uintptr](hid, objc.RegisterName("release"))
 		sel := objc.RegisterName("sendWithMessage:freeWhenDone:completionQueue:completion:")
-		if m1 := s.api.mkButton(src, 1, 0x32); m1 != 0 {
-			objc.Send[uintptr](hid, sel, m1, true, uintptr(0), uintptr(0))
-		}
-		time.Sleep(40 * time.Millisecond)
-		if m2 := s.api.mkButton(src, 2, 0x32); m2 != 0 {
-			objc.Send[uintptr](hid, sel, m2, true, uintptr(0), uintptr(0))
+		for i := range count {
+			if i > 0 {
+				time.Sleep(60 * time.Millisecond)
+			}
+			if m1 := s.api.mkButton(src, 1, 0x32); m1 != 0 {
+				objc.Send[uintptr](hid, sel, m1, true, uintptr(0), uintptr(0))
+			}
+			time.Sleep(35 * time.Millisecond)
+			if m2 := s.api.mkButton(src, 2, 0x32); m2 != 0 {
+				objc.Send[uintptr](hid, sel, m2, true, uintptr(0), uintptr(0))
+			}
 		}
 	})
 	return nil

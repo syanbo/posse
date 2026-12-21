@@ -38,6 +38,9 @@ posse ios throttle off [-u <udid>]                        # restore normal netwo
 posse ios logs [-u <udid>]                                # read simulator unified logs or USB iPhone live syslog
 posse ios crashes [-u <udid>]                             # list USB iPhone crash logs (/crashes/...)
 posse ios pull /crashes/Foo.ips [-o dest]                 # pull crash log or dev app container file from USB iPhone
+posse ios record start [-u <udid>] --out /tmp/repro.mp4   # lossless 60fps MP4 recording (USB CoreMediaIO or Simulator IOSurface)
+posse ios record stop --json                              # finalize MP4 + frames.json timeline & action markers
+posse ios record frames rec_xxx --from 0.2s --to 1.5s --only-changed  # export PNG/JPG frames via AVAssetReader (no ffmpeg)
 posse ios screenshot [-u <udid>] [-o path] [--annotate]   # capture screenshot (with optional [eN] boxes)
 ```
 
@@ -58,7 +61,7 @@ posse ios screenshot [-u <udid>] [-o path] [--annotate]   # capture screenshot (
 | `drag <x1 y1 x2 y2> [--ms 400] [--settle 300ms] [-u UDID]` | Drag smoothly from `(x1, y1)` to `(x2, y2)`. |
 | `pinch <scale> [cx cy] [--ms 300] [--settle 300ms] [-u UDID]` | Two-finger pinch zoom on USB physical iPhone (`>1` zoom in, `<1` zoom out). |
 | `fill [eN \| x y] <text> [--clear] [--enter] [--settle 300ms] [-u UDID]` | Focus input, optionally clear, inject UTF-8/CJK text (with native paste-menu fallback and read-back verification on simulator so silent drops fail loudly instead of pressing Enter on an empty field), and optionally press Enter. |
-| `key <home\|volumeUp\|volumeDown\|enter\|backspace\|tab\|space\|escape\|up\|down\|left\|right> [--settle 300ms] [-u UDID]` | Send an iOS hardware or keyboard key (`lock` is simulator-only; `volumeUp`/`volumeDown` are USB iPhone Runner keys). |
+| `key <home\|recent\|volumeUp\|volumeDown\|enter\|backspace\|tab\|space\|escape\|up\|down\|left\|right> [--settle 300ms] [-u UDID]` | Send an iOS hardware or keyboard key (`recent` opens App Switcher; `lock` is simulator-only; `volumeUp`/`volumeDown` are USB iPhone Runner keys). |
 | `alert <buttons\|accept\|dismiss\|tap> [label] [-u UDID]` | List buttons or accept/dismiss/tap an active iOS system or app alert (USB iPhone). |
 | `perform <toggle\|adjust> <eN \| x y> [--value 0..1] [-u UDID]` | Toggle a Switch or adjust a Slider to normalized value `0..1` (USB iPhone). |
 | `wait [--present C \| --absent C \| --absent-after-present C] [--ocr] [--timeout 10s] [--poll 300ms] [-u UDID]` | Poll UI tree (or Vision OCR with `--ocr`) until the condition matches. |
@@ -68,6 +71,8 @@ posse ios screenshot [-u <udid>] [-o path] [--annotate]   # capture screenshot (
 | `crashes [-u UDID] [subDir]` | List crash logs on the connected USB physical iPhone (`systemCrashLogs`). |
 | `pull [-u UDID] </crashes/... \| /containers/<bundleId>/...> [-o dest]` | Copy a crash log or developer-signed app sandbox file from USB physical iPhone to Mac (read-only). |
 | `screenshot [-u UDID] [-o path] [--annotate] [--ocr]` | Save the current frame from USB iPhone or simulator to `$TMPDIR` (or `-o`). `--annotate` overlays `[eN]` boxes. |
+| `record start [--out PATH] [--max-duration 60s] [-u UDID]` / `record stop [ID] [-u UDID]` / `record status [ID]` / `record --duration 4s [--out PATH] [-u UDID]` | Lossless 60fps MP4 recording (reuses open mirror stream or runs headless via `CoreMediaIO` on USB iPhone / `IOSurface` on Simulator; splits segments on rotation; writes `frames.json` with `diffRatio`, `nearBlack`, and same-process action `markers`). Pass `ID` to `record stop` to retrieve an auto-stopped recording. |
+| `record frames <ID> [--from 1.2s] [--to 2.0s] [--out-dir DIR] [--only-changed] [--threshold 0.005] [--format jpg\|png] [--scale 1.0] [--max 120]` | Export PNG/JPG frames for a time window from a finalized recording using macOS `AVAssetReader` (no `ffmpeg` required). |
 | `boot <udid>` / `shutdown <udid>` / `open-url <uri>` | Boot/shut down a simulator or open a URL/deep link on simulator. |
 | `sim rotate\|shake\|biometrics\|appearance\|location\|privacy\|status-bar\|cert\|addmedia\|container` | Manage simulator orientation, shake, Face ID (`enroll\|unenroll\|match\|fail`), appearance, GPS, privacy, status bar, trusted root CA certs (`cert`), media import (`addmedia`), and app container paths (`container`). |
 

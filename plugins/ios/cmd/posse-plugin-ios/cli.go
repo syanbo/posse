@@ -402,14 +402,14 @@ func performIOSTap(ctx context.Context, sess *iossim.Session, pt image.Point, w,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := sess.Touch(iossim.TouchDown, pt.X, pt.Y, w, h); err != nil {
+		if err := sess.TouchUI(iossim.TouchDown, pt.X, pt.Y, w, h); err != nil {
 			return err
 		}
 		if err := sleepCtx(ctx, hold); err != nil {
-			_ = sess.Touch(iossim.TouchUp, pt.X, pt.Y, w, h)
+			_ = sess.TouchUI(iossim.TouchUp, pt.X, pt.Y, w, h)
 			return err
 		}
-		return sess.Touch(iossim.TouchUp, pt.X, pt.Y, w, h)
+		return sess.TouchUI(iossim.TouchUp, pt.X, pt.Y, w, h)
 	}
 	if longPress {
 		return tapOnce(650 * time.Millisecond)
@@ -438,31 +438,31 @@ func performIOSSwipe(ctx context.Context, sess *iossim.Session, x1, y1, x2, y2, 
 		steps = 40
 	}
 	stepDelay := time.Duration(ms/steps) * time.Millisecond
-	if err := sess.Touch(iossim.TouchDown, x1, y1, w, h); err != nil {
+	if err := sess.TouchUI(iossim.TouchDown, x1, y1, w, h); err != nil {
 		return err
 	}
 	lastX, lastY := x1, y1
 	for i := 1; i <= steps; i++ {
 		if err := ctx.Err(); err != nil {
-			_ = sess.Touch(iossim.TouchUp, lastX, lastY, w, h)
+			_ = sess.TouchUI(iossim.TouchUp, lastX, lastY, w, h)
 			return err
 		}
 		tx := x1 + (x2-x1)*i/steps
 		ty := y1 + (y2-y1)*i/steps
-		if err := sess.Touch(iossim.TouchMove, tx, ty, w, h); err != nil {
+		if err := sess.TouchUI(iossim.TouchMove, tx, ty, w, h); err != nil {
 			return err
 		}
 		lastX, lastY = tx, ty
 		if err := sleepCtx(ctx, stepDelay); err != nil {
-			_ = sess.Touch(iossim.TouchUp, lastX, lastY, w, h)
+			_ = sess.TouchUI(iossim.TouchUp, lastX, lastY, w, h)
 			return err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		_ = sess.Touch(iossim.TouchUp, lastX, lastY, w, h)
+		_ = sess.TouchUI(iossim.TouchUp, lastX, lastY, w, h)
 		return err
 	}
-	return sess.Touch(iossim.TouchUp, x2, y2, w, h)
+	return sess.TouchUI(iossim.TouchUp, x2, y2, w, h)
 }
 
 func performIOSKey(ctx context.Context, sess *iossim.Session, keyName string) error {
@@ -472,6 +472,8 @@ func performIOSKey(ctx context.Context, sess *iossim.Session, keyName string) er
 	switch strings.ToLower(strings.TrimSpace(keyName)) {
 	case "home":
 		return sess.Button(iossim.ButtonHome)
+	case "recent", "app_switcher", "switcher":
+		return sess.AppSwitcher()
 	case "lock", "power":
 		return sess.Button(iossim.ButtonLock)
 	default:
@@ -483,7 +485,7 @@ func performIOSKey(ctx context.Context, sess *iossim.Session, keyName string) er
 	}
 }
 
-func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON bool, stdin string, out, errOut *bytes.Buffer) int {
+func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON bool, stdin, cwd string, out, errOut *bytes.Buffer) int {
 	var clean []string
 	for _, a := range args {
 		if a == "--json" {
@@ -493,7 +495,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		clean = append(clean, a)
 	}
 	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
-		fmt.Fprintln(out, "Usage: posse ios <guide|devices|apps|runner|open|observe|screenshot|tap|tap-text|swipe|drag|pinch|fill|key|alert|perform|wait|batch|boot|shutdown|install|uninstall|launch|stop|open-url|sim|throttle|logs|crashes|pull> [options]")
+		fmt.Fprintln(out, "Usage: posse ios <guide|devices|apps|runner|open|observe|screenshot|record|tap|tap-text|swipe|drag|pinch|fill|key|alert|perform|wait|batch|boot|shutdown|install|uninstall|launch|stop|open-url|sim|throttle|logs|crashes|pull> [options]")
 		return 0
 	}
 	sub := clean[0]
@@ -769,24 +771,25 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if len(pos) < 1 {
 			return fail(errors.New("usage: posse ios install [udid] <app-or-ipa-path> [-u UDID]"))
 		}
+		pkgPath := resolveIOSLocalPath(cwd, pos[0])
 		dev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
 		if dev.Physical {
-			if err := iosdevice.NewClient("").InstallApp(ctx, dev.UDID, pos[0]); err != nil {
+			if err := iosdevice.NewClient("").InstallApp(ctx, dev.UDID, pkgPath); err != nil {
 				return fail(err)
 			}
 		} else {
 			if !requireSimToolchain() {
 				return fail(tcErr)
 			}
-			if err := tc.Install(ctx, dev.UDID, pos[0]); err != nil {
+			if err := tc.Install(ctx, dev.UDID, pkgPath); err != nil {
 				return fail(err)
 			}
 		}
 		return emit(map[string]any{"installed": true, "udid": dev.UDID}, func() {
-			fmt.Fprintf(out, "Installed %s on %s\n", pos[0], dev.UDID)
+			fmt.Fprintf(out, "Installed %s on %s\n", pkgPath, dev.UDID)
 		})
 
 	case "uninstall":
@@ -826,13 +829,17 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err != nil {
 			return fail(err)
 		}
+		startNs := time.Now().UnixNano()
+		via := "simctl"
 		var pid string
 		if dev.Physical {
+			via = "devicectl"
 			pid, err = iosdevice.NewClient("").LaunchApp(ctx, dev.UDID, pos[0], pos[1:]...)
 			// App Store 等非开发签名包 devicectl launch 可能失败，若 Runner 已就绪则降级用 XCUIApplication.activate 拉起。
 			if err != nil && s.runner != nil {
 				if sess := s.runner.ActiveSession(dev.UDID); sess != nil {
 					if aerr := sess.Client.Activate(ctx, pos[0]); aerr == nil {
+						via = "runner"
 						err = nil
 					}
 				}
@@ -846,6 +853,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err != nil {
 			return fail(err)
 		}
+		s.recordActionMarker(dev.UDID, "launch", pos[0], via, startNs, time.Now().UnixNano())
 		return emit(map[string]string{"pid": pid, "udid": dev.UDID}, func() {
 			fmt.Fprintf(out, "Launched %s (%s)\n", pos[0], pid)
 		})
@@ -859,7 +867,10 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err != nil {
 			return fail(err)
 		}
+		startNs := time.Now().UnixNano()
+		via := "simctl"
 		if dev.Physical {
+			via = "devicectl"
 			err = iosdevice.NewClient("").TerminateApp(ctx, dev.UDID, pos[0])
 		} else {
 			if !requireSimToolchain() {
@@ -870,6 +881,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err != nil {
 			return fail(err)
 		}
+		s.recordActionMarker(dev.UDID, "stop", pos[0], via, startNs, time.Now().UnixNano())
 		return emit(map[string]any{"stopped": true, "udid": dev.UDID}, func() {
 			fmt.Fprintf(out, "Stopped %s on %s\n", pos[0], dev.UDID)
 		})
@@ -886,9 +898,11 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err != nil {
 			return fail(err)
 		}
+		startNs := time.Now().UnixNano()
 		if err := tc.OpenURL(ctx, dev.UDID, pos[0]); err != nil {
 			return fail(err)
 		}
+		s.recordActionMarker(dev.UDID, "open-url", pos[0], "simctl", startNs, time.Now().UnixNano())
 		return emit(map[string]any{"opened": true, "udid": dev.UDID}, func() {
 			fmt.Fprintf(out, "Opened %s on %s\n", pos[0], dev.UDID)
 		})
@@ -951,6 +965,8 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}
 		if outPath == "" {
 			outPath = filepath.Join(os.TempDir(), fmt.Sprintf("posse-ios-%d.png", time.Now().UnixMilli()))
+		} else {
+			outPath = resolveIOSLocalPath(cwd, outPath)
 		}
 		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 			return fail(err)
@@ -1118,6 +1134,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			}
 		}
 
+		startNs := time.Now().UnixNano()
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
 			if rw > 0 && rh > 0 {
 				w, h = rw, rh
@@ -1128,6 +1145,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}); err != nil {
 			return fail(err)
 		}
+		s.recordActionMarker(dev.UDID, "tap", fmt.Sprintf("%d,%d", pt.X, pt.Y), "iossim", startNs, time.Now().UnixNano())
 		obs := postObserve(dev.UDID, useOCR, noObserve, settle)
 		return emit(map[string]any{"tapped": true, "query": query, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
@@ -1136,6 +1154,230 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				fmt.Fprintf(out, "Tapped %q at %d,%d\n", query, pt.X, pt.Y)
 			}
 		})
+
+	case "record":
+		var udid, outPath, outDir, format string
+		var duration, maxDur time.Duration
+		var fromSpec, toSpec string
+		var onlyChanged bool
+		var threshold, scale float64
+		var maxFrames int
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-u", "--udid":
+				if i+1 < len(rest) {
+					i++
+					udid = rest[i]
+				}
+			case "-o", "--out":
+				if i+1 < len(rest) {
+					i++
+					outPath = rest[i]
+				}
+			case "--out-dir", "--frames-dir":
+				if i+1 < len(rest) {
+					i++
+					outDir = rest[i]
+				}
+			case "--duration", "-d":
+				if i+1 < len(rest) {
+					i++
+					d, derr := time.ParseDuration(rest[i])
+					if derr != nil || d <= 0 {
+						return fail(fmt.Errorf("invalid --duration %q", rest[i]))
+					}
+					duration = d
+				}
+			case "--max-duration":
+				if i+1 < len(rest) {
+					i++
+					d, derr := time.ParseDuration(rest[i])
+					if derr != nil || d <= 0 {
+						return fail(fmt.Errorf("invalid --max-duration %q", rest[i]))
+					}
+					maxDur = d
+				}
+			case "--from":
+				if i+1 < len(rest) {
+					i++
+					fromSpec = rest[i]
+				}
+			case "--to":
+				if i+1 < len(rest) {
+					i++
+					toSpec = rest[i]
+				}
+			case "--only-changed":
+				onlyChanged = true
+			case "--threshold":
+				if i+1 < len(rest) {
+					i++
+					threshold, _ = strconv.ParseFloat(rest[i], 64)
+				}
+			case "--format":
+				if i+1 < len(rest) {
+					i++
+					format = rest[i]
+				}
+			case "--scale":
+				if i+1 < len(rest) {
+					i++
+					scale, _ = strconv.ParseFloat(rest[i], 64)
+				}
+			case "--max":
+				if i+1 < len(rest) {
+					i++
+					maxFrames, _ = strconv.Atoi(rest[i])
+				}
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		if outPath != "" {
+			outPath = resolveIOSLocalPath(cwd, outPath)
+		}
+		if outDir != "" {
+			outDir = resolveIOSLocalPath(cwd, outDir)
+		}
+		action := ""
+		if len(pos) > 0 {
+			action = strings.ToLower(strings.TrimSpace(pos[0]))
+		}
+		switch {
+		case action == "start":
+			dev, err := s.resolveAnyIOSDevice(ctx, udid)
+			if err != nil {
+				return fail(err)
+			}
+			_ = requireSimToolchain()
+			rc, err := s.startRecording(ctx, dev, tc, tcErr, outPath, maxDur)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(rc, func() {
+				fmt.Fprintf(out, "Recording started: %s -> %s (kind=%s, reusedMirror=%v)\n", rc.ID, rc.OutPath, rc.Kind, rc.ReusedMirror)
+			})
+		case action == "stop":
+			recID := ""
+			if len(pos) > 1 {
+				recID = strings.TrimSpace(pos[1])
+			}
+			targetUDID := udid
+			if recID == "" && targetUDID == "" {
+				if dev, err := s.resolveAnyIOSDevice(ctx, ""); err == nil {
+					targetUDID = dev.UDID
+				}
+			}
+			rc, err := s.stopRecording(context.WithoutCancel(ctx), recID, targetUDID, "stopped")
+			if err != nil {
+				return fail(err)
+			}
+			return emit(rc, func() {
+				fmt.Fprintf(out, "Saved %s (%d frames, %dms, %d segments, frames.json: %s)\n",
+					rc.OutPath, rc.FrameCount, rc.DurationMs, rc.Segments, rc.FramesJSONPath)
+				for _, w := range rc.Warnings {
+					fmt.Fprintf(errOut, "warning: %s\n", w)
+				}
+			})
+		case action == "status":
+			recID := ""
+			if len(pos) > 1 {
+				recID = strings.TrimSpace(pos[1])
+			}
+			list, err := s.recordingStatus(recID, udid)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(map[string]any{"recordings": list}, func() {
+				if len(list) == 0 {
+					fmt.Fprintln(out, "No active recording.")
+					return
+				}
+				for _, rc := range list {
+					fmt.Fprintf(out, "%s\t%s\t%s\t%dms\t%s\n", rc.ID, rc.UDID, rc.State, rc.DurationMs, rc.OutPath)
+				}
+			})
+		case action == "frames":
+			if len(pos) < 2 {
+				return fail(errors.New("usage: posse ios record frames <recordingId> [--from 1.2s] [--to 2.0s] [--out-dir DIR] [--only-changed] [--format jpg|png] [--scale 0.5] [--max 120]"))
+			}
+			recID := strings.TrimSpace(pos[1])
+			opts := iosExportFramesOptions{
+				OutDir:        outDir,
+				OnlyChanged:   onlyChanged,
+				DiffThreshold: threshold,
+				Format:        format,
+				Scale:         scale,
+				MaxFrames:     maxFrames,
+			}
+			if fromSpec != "" {
+				v, perr := parseIOSTimeOffsetMs(fromSpec)
+				if perr != nil {
+					return fail(perr)
+				}
+				opts.FromMs = &v
+			}
+			if toSpec != "" {
+				v, perr := parseIOSTimeOffsetMs(toSpec)
+				if perr != nil {
+					return fail(perr)
+				}
+				opts.ToMs = &v
+			}
+			res, err := s.exportRecordingFrames(recID, opts)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(res, func() {
+				fmt.Fprintf(out, "Exported %d frame(s) -> %s\n", res.Count, res.OutDir)
+				for _, f := range res.Frames {
+					fmt.Fprintf(out, "  #%d host=%+dms pts=%dms delta=%.1fms diff=%.3f %s\n",
+						f.Index, f.HostRelMs, f.PTSRelMs, f.DeltaMs, f.DiffRatio, f.File)
+				}
+				if res.Truncated {
+					fmt.Fprintf(errOut, "[truncated at --max limit; narrow --from/--to or raise --max]\n")
+				}
+			})
+		case action == "" && duration > 0:
+			if duration > iosHardRecordMaxDur {
+				duration = iosHardRecordMaxDur
+			}
+			dev, err := s.resolveAnyIOSDevice(ctx, udid)
+			if err != nil {
+				return fail(err)
+			}
+			_ = requireSimToolchain()
+			capMax := maxDur
+			if capMax < duration+5*time.Second {
+				capMax = min(iosHardRecordMaxDur, duration+5*time.Second)
+			}
+			started, err := s.startRecording(ctx, dev, tc, tcErr, outPath, capMax)
+			if err != nil {
+				return fail(err)
+			}
+			reason := "duration"
+			timer := time.NewTimer(duration)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				reason = "canceled"
+			case <-timer.C:
+			}
+			rc, err := s.stopRecording(context.WithoutCancel(ctx), started.ID, dev.UDID, reason)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(rc, func() {
+				fmt.Fprintf(out, "Saved %s (%d frames, %dms, %d segments, id=%s, frames.json: %s)\n",
+					rc.OutPath, rc.FrameCount, rc.DurationMs, rc.Segments, rc.ID, rc.FramesJSONPath)
+				for _, w := range rc.Warnings {
+					fmt.Fprintf(errOut, "warning: %s\n", w)
+				}
+			})
+		default:
+			return fail(errors.New("usage: posse ios record <start|stop [id]|status [id]|frames <id>|--duration 4s> [options]"))
+		}
 
 	case "tap":
 		var udid string
@@ -1183,6 +1425,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err != nil {
 			return fail(err)
 		}
+		startNs := time.Now().UnixNano()
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, w, h int) error {
 			if rw > 0 && rh > 0 {
 				w, h = rw, rh
@@ -1193,6 +1436,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		}); err != nil {
 			return fail(err)
 		}
+		s.recordActionMarker(dev.UDID, "tap", fmt.Sprintf("%d,%d", pt.X, pt.Y), "iossim", startNs, time.Now().UnixNano())
 		obs := postObserve(dev.UDID, useOCR, noObserve, settle)
 		return emit(map[string]any{"tapped": true, "x": pt.X, "y": pt.Y, "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
@@ -1662,7 +1906,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			}
 		}
 		if len(pos) == 0 {
-			return fail(errors.New("usage: posse ios key <home|lock|enter|escape|backspace|tab|space|up|down|left|right> [--settle 300ms]"))
+			return fail(errors.New("usage: posse ios key <home|recent|lock|enter|escape|backspace|tab|space|up|down|left|right> [--settle 300ms]"))
 		}
 		anyDev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
@@ -1675,11 +1919,13 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			return fail(tcErr)
 		}
 		dev := anyDev.SimDev
+		startNs := time.Now().UnixNano()
 		if err := s.withIOSSession(ctx, tc, dev.UDID, func(sess *iossim.Session, _, _ int) error {
 			return performIOSKey(ctx, sess, pos[0])
 		}); err != nil {
 			return fail(err)
 		}
+		s.recordActionMarker(dev.UDID, "key", pos[0], "iossim", startNs, time.Now().UnixNano())
 		obs := postObserve(dev.UDID, useOCR, noObserve, settle)
 		return emit(map[string]any{"key": pos[0], "observation": obs}, func() {
 			if f, ok := obs.(deviceui.FilteredObservation); ok {
@@ -2057,6 +2303,9 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			}
 			if err := tc.Rotate(ctx, dev.UDID, dir); err != nil {
 				return fail(err)
+			}
+			if surf := s.findSurfaceByUDID(dev.UDID); surf != nil && surf.sess != nil {
+				surf.sess.RefreshDisplays()
 			}
 		case "shake":
 			if err := tc.Shake(ctx, dev.UDID); err != nil {
@@ -2450,6 +2699,8 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			outDir := filepath.Join(homeDir, "Downloads", "Posse")
 			_ = os.MkdirAll(outDir, 0o755)
 			outPath = uniqueLocalDownloadPath(outDir, filepath.Base(rel))
+		} else {
+			outPath = resolveIOSLocalPath(cwd, outPath)
 		}
 		if err := iosdevice.NewClient("").CopyFromDomain(ctx, physDev.UDID, domainType, domainID, rel, outPath); err != nil {
 			return fail(err)
