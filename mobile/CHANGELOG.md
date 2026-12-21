@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布 iOS、安卓安装包时这一节写进 latest.json 和安装页，App 首页提示更新时显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：中文条目写进 latest.json 的 `notes` 和安装页，英文条目写进 `notes_en`。
 
+## 0.1.67
+
+- 配合桌面端 `0.1.96` 新增手机比例虚拟屏面板与终端 2D 桌面小窗悬浮：支持零重连全屏/小窗交接、5/120fps 动态帧率、底部「移窗」与「聚焦搜索」快捷胶囊及开启虚拟屏后的多显示器切换保留策略；修复全屏/小窗交接序号、关闭栅栏竞态、面板状态同步及聚焦拉起软键盘闪退问题。
+- 优化安卓全屏沉浸与远程桌面渲染体验：启动闪屏与主题全面对齐 `edgeToEdge` 透明系统栏，退页即时卸载 `SurfaceView` 消除返回主页残留闪帧，修复远程桌面挖孔区黑边、返回主页抖动、`SurfaceView` 首次绑定与低版本边到边恢复。
+- 优化终端小幽灵位置、上下文配额展示、远程桌面状态胶囊性能及首页机器人图标轮廓与视觉尺寸规范，并按内容底边不变量与实时贴底门控根治各 Agent 行尾微按钮跳动。
+
+### English
+
+- Paired with desktop `0.1.96` to introduce the phone-aspect virtual display panel and floating 2D desktop PiP in terminal: supports zero-reconnect fullscreen/PiP handoff, 5/120fps dynamic streaming, bottom Move Window and Focus Search quick capsules, and multi-display switch retention; fixed handoff sequencing, close-barrier races, panel state sync, and soft-keyboard crash on virtual display focus.
+- Refined Android edge-to-edge visuals and Remote Desk rendering: aligned splash screen and theme with transparent `edgeToEdge` system bars, unmounted `SurfaceView` immediately on exit to eliminate home flash frames, and fixed notch-area letterboxing, back-to-home jitter, initial `SurfaceView` binding, and legacy Android edge-to-edge restoration.
+- Improved Ghost handle positioning, context quota display, Remote Desk status pill performance, and Home bot icon consistency, and eliminated Agent inline action pill jitter using a content-bottom invariant with live bottom-pin gating.
+
 ## 0.1.66
 
 - 新增移动端终端单手微交互套装：光标行热区防误弹键盘（±2 行保底 40pt 触控半径，自动避让鼠标跟踪 TUI 与回滚历史）及发送后 15 秒自动收起倒计时条；方案 2 智能焦点伴生底栏（常驻草稿默认单行多出 40px 视口，左侧 `⌘` 随时拉出快捷键栏，切入终端直输自动伴生快捷键栏并由 `✎` 无闪屏切回草稿）；光标行尾 24pt 毛玻璃自适应胶囊（`Enter ↵` / `Esc ⎋`）。
