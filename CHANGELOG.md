@@ -3,6 +3,18 @@
 每个版本一节，标题是 `## <版本>`：发布时这一节写进更新清单，Posse 在设置「关于」里显示它。
 一节里先写中文条目，再在 `### English` 小节里写对应的英文条目：界面是中文时只显示中文条目，其余语言只显示英文小节（没写英文小节的旧版本整节照旧显示）。
 
+## 0.1.96
+
+- 新增手机比例虚拟显示器与远程桌面体验升级（配合手机端 `0.1.67`）：支持 120Hz 虚拟屏、原地快旋重配、按窗口 ID 精准移入 Mac 虚拟屏与 AX 窗口匹配，修复移入空桌面、最小宽度报错与退出竞态；配合移动端新增虚拟屏面板、终端 2D 桌面小窗悬浮、底部移窗/聚焦搜索胶囊与多显示器切换保留策略。
+- 升级官方设备插件（`posse.android` 0.2.2、`posse.ios` 0.2.4）与长事务保护：新增共享设备录屏编解码，Android 支持无重编码录屏、只读诊断命令并修复 ADB 冷启与路径解析；iOS 支持 CLI 录屏、模拟器多任务入口并修复旋转与硬件键映射。
+- 优化桌面端日常交互细节：为 HTML 预览顶栏新增左侧刷新按钮并优化未提交文件 Annotate 提示，消除 Markdown 实时编辑与文件视图首帧闪动，修复机器人详情表单与列表名称脱节、滚动条、终端重连、技能选择、列表跟滚及 Git 键盘导航问题。
+
+### English
+
+- Added phone-aspect virtual display and Remote Desk upgrades (paired with mobile `0.1.67`): supports 120Hz virtual displays, in-place rotation reconfiguration, moving specific windows by ID with accurate AX window matching, and fixes empty-desktop moves, minimum-width errors, and exit races; paired with the mobile virtual-display panel, floating 2D terminal desktop PiP, bottom move-window/focus-search capsules, and multi-display switch retention.
+- Upgraded official device plugins (`posse.android` 0.2.2, `posse.ios` 0.2.4) with long-transaction guards and shared recording codecs: Android adds zero-reencode recording, read-only diagnostics, and ADB cold-start/path fixes; iOS adds CLI recording, simulator multitasking controls, and rotation/hardware-key mapping fixes.
+- Polished desktop UI and reliability: added a left-side refresh button to HTML preview and improved Annotate hints for uncommitted files, eliminated first-frame flashes in live Markdown and file views, and fixed bot detail form sync, scrollbars, terminal reconnects, skill selection, list follow-scroll, and Git keyboard navigation.
+
 ## 0.1.95
 
 - 修复远程桌面屏幕保护穿透截图并支持手机端保护标识与快捷开关：Mac 开启隐私屏保遮蔽时远端仍可正常捕捉桌面画面，手机端状态胶囊同步展示保护标识并支持一键开启与确认关闭。
