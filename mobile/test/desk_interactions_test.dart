@@ -1316,6 +1316,21 @@ void main() {
         (deskEventKeyUp, 0xE3),
       ]);
 
+      // 外接物理键盘在隐藏 TextField 占焦点时按方向键/Esc 应自动退焦并直通 Mac，避免锁死 Spotlight 操作。
+      receiver.timeline.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await _flush(tester);
+      expect(after.widget.focusNode.hasFocus, isFalse);
+      expect(
+        receiver.timeline
+            .where(
+              (e) => e.kind == deskEventKeyDown || e.kind == deskEventKeyUp,
+            )
+            .map((e) => (e.kind, e.hid))
+            .toList(),
+        [(deskEventKeyDown, 0x51), (deskEventKeyUp, 0x51)],
+      );
+
       await tester.pumpWidget(const SizedBox.shrink());
       await _flush(tester);
     },

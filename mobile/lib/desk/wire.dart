@@ -604,6 +604,23 @@ String? _utf8Decode(Uint8List bytes) {
   return String.fromCharCodes(codes);
 }
 
+/// 全屏与 2D 小窗零重连交接时保留的输入序号快照：
+/// 同一条 `desk.subscribe` 会话内 Mac 端 `InputOrder.next` 单调递增，若交接后归 1，
+/// 新发的必达事件会被 Mac 当成重复旧包丢弃。
+class DeskInputLinkState {
+  const DeskInputLinkState({
+    required this.next,
+    required this.sent,
+    required this.confirmed,
+    required this.unacked,
+  });
+
+  final int next;
+  final int sent;
+  final int confirmed;
+  final List<DeskWireEvent> unacked;
+}
+
 /// 一次观看里的输入。必达事件序号从 1 递增。
 /// 还没被确认的，之后每个包都重带。移动按调用方的刷新合并，只留最新的一笔，确认前不重发。
 class DeskInputLink {
@@ -625,6 +642,28 @@ class DeskInputLink {
 
   bool get needsRetry => _unacked.isNotEmpty;
   bool get hasFreshMove => _moveFresh;
+
+  DeskInputLinkState exportState() => DeskInputLinkState(
+    next: _next,
+    sent: sent,
+    confirmed: confirmed,
+    unacked: List<DeskWireEvent>.of(_unacked),
+  );
+
+  void restoreState(DeskInputLinkState state) {
+    _unacked
+      ..clear()
+      ..addAll(state.unacked);
+    _buttons.clear();
+    _keys.clear();
+    _move = null;
+    _moveAfter = 0;
+    _moveFresh = false;
+    _next = state.next < 1 ? 1 : state.next;
+    sent = state.sent;
+    confirmed = state.confirmed;
+    _hold = 0;
+  }
 
   void reset() {
     _unacked.clear();

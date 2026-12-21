@@ -235,6 +235,7 @@ class _DeskPageState extends State<DeskPage>
   bool _virtualDisplaySupported = false;
   bool _moveActiveWindowSupported = false;
   bool _virtualActive = false;
+  bool _restoreVirtualOnResume = false;
   bool _virtualActionsDismissed = false;
   bool _handedOff = false;
   final _virtualDebouncer = DeskVirtualDisplayDebouncer();
@@ -344,7 +345,8 @@ class _DeskPageState extends State<DeskPage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (adopted) {
-        if (_virtualActive && _virtualDisplaySupported) {
+        // 仅在当前正观看虚拟屏时按全屏尺寸原地重配，避免用户从物理屏/窗口展开全屏被强切回虚拟屏。
+        if (_displays.watchingVirtual && _virtualDisplaySupported) {
           _scheduleVirtualSync(
             _lastStageSize ?? MediaQuery.sizeOf(context),
             immediate: true,
@@ -387,12 +389,29 @@ class _DeskPageState extends State<DeskPage>
     _shieldState.value = handoff.shielded;
     _virtualDisplaySupported = handoff.virtualDisplaySupported;
     _moveActiveWindowSupported = handoff.moveActiveWindowSupported;
-    _virtualActive = handoff.virtualActive || handoff.displays.watchingVirtual;
+    _virtualActive =
+        handoff.virtualActive ||
+        handoff.displays.watchingVirtual ||
+        handoff.displays.virtualDisplay != null;
+    _macLocked = handoff.macLocked;
+    _noAccess = handoff.noAccess;
+    if (handoff.inputState case final inputState?) {
+      _link.restoreState(inputState);
+    }
     _up = true;
 
     final ended = Completer<void>();
     void signalEnd() {
       if (!ended.isCompleted) ended.complete();
+    }
+
+    if (handoff.deskEnded != null) {
+      unawaited(
+        handoff.deskEnded!.then(
+          (_) => signalEnd(),
+          onError: (_) => signalEnd(),
+        ),
+      );
     }
 
     _deskEnded = ended.future;
@@ -410,6 +429,12 @@ class _DeskPageState extends State<DeskPage>
     });
     _deskFrames!.onDone(signalEnd);
     _statsSub = _receiver.stats().listen(_onStats);
+    if (_link.needsRetry) {
+      _link.retransmit();
+    }
+    if (_macLocked) {
+      unawaited(_checkSaved());
+    }
     return true;
   }
 
@@ -951,14 +976,37 @@ class _DeskPageState extends State<DeskPage>
     });
   }
 
-  bool get _canForwardHardwareKeys {
+  bool get _canForwardHardwareKeysBase {
     if (!mounted || _stopped || _background || _inactive) return false;
     if (_observeOnly || _debugOpen || _macLocked) return false;
     if (_hintOpen || !widget.model.settings.deskGesturesSeen) return false;
-    if (_keyboard.hasFocus) return false;
     if (!_stats.video) return false;
     if (ModalRoute.of(context)?.isCurrent == false) return false;
     return true;
+  }
+
+  bool get _canForwardHardwareKeys =>
+      _canForwardHardwareKeysBase && !_keyboard.hasFocus;
+
+  /// 外接物理键盘在隐藏 TextField 占焦点期间（如点虚拟屏「聚焦」后）按下 Esc、方向键、功能键或带修饰键组合键时，
+  /// 这些按键不会经 IME 生成文本，主动交还焦点并走原生 HID 直通以免锁死物理键盘操控。
+  bool _shouldBypassImeForHardwareKey(KeyEvent event) {
+    final hw = HardwareKeyboard.instance;
+    if (hw.isControlPressed || hw.isAltPressed || hw.isMetaPressed) {
+      return true;
+    }
+    final key = event.logicalKey;
+    return key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.home ||
+        key == LogicalKeyboardKey.end ||
+        key == LogicalKeyboardKey.pageUp ||
+        key == LogicalKeyboardKey.pageDown ||
+        (key.keyId >= LogicalKeyboardKey.f1.keyId &&
+            key.keyId <= LogicalKeyboardKey.f12.keyId);
   }
 
   void _focusStageIfIdle() {
@@ -1016,7 +1064,15 @@ class _DeskPageState extends State<DeskPage>
         return true;
       }
     }
-    if (!_canForwardHardwareKeys) return false;
+    if (!_canForwardHardwareKeys) {
+      if (_keyboard.hasFocus &&
+          _canForwardHardwareKeysBase &&
+          _shouldBypassImeForHardwareKey(event)) {
+        _keyboard.unfocus();
+      } else {
+        return false;
+      }
+    }
     final hadOnceMods = DeskMod.values.any(
       (mod) => _mods.mode(mod) == DeskModMode.once,
     );
@@ -1199,7 +1255,7 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _followComputer() {
-    if (!mounted || _stopped || _background) return;
+    if (!mounted || _handedOff || _stopped || _background) return;
     final rpc = widget.model.rpc;
     final host = _autoHost;
     if (identical(rpc, _rpcNow) && host == _hostNow) return;
@@ -1224,11 +1280,13 @@ class _DeskPageState extends State<DeskPage>
   }
 
   void _setBackground(bool background) {
-    if (_background == background) return;
+    if (_handedOff || _background == background) return;
     _background = background;
     if (background) {
       _lockRetry?.cancel();
       _lockRetry = null;
+      _spotlightTimer?.cancel();
+      _spotlightTimer = null;
       unawaited(_enqueue(_pauseBody));
     } else if (!_stopped) {
       unawaited(_enqueue(() => _ensureBody(force: true)));
@@ -1237,6 +1295,10 @@ class _DeskPageState extends State<DeskPage>
   }
 
   Future<void> _pauseBody() async {
+    if (_handedOff) return;
+    _restoreVirtualOnResume = _displays.watchingVirtual;
+    _virtualDebouncer.reset();
+    _lastVirtualViewport = null;
     _gen++;
     _tsPeerRouteEpoch++;
     await _releaseHeld();
@@ -1347,12 +1409,15 @@ class _DeskPageState extends State<DeskPage>
   }
 
   Future<void> _ensureBody({required bool force}) async {
+    if (_handedOff) return;
     if (_stopped && !force) return;
     if (force) {
       _stopped = false;
       _lockRetry?.cancel();
       _lockRetry = null;
     }
+    _virtualDebouncer.reset();
+    _lastVirtualViewport = null;
     // 没有桌面插件（测试）时先返回，不会去解析域名。
     if (!_receiverAvailable) {
       setState(() => _fail = 'no_plugin');
@@ -1694,6 +1759,7 @@ class _DeskPageState extends State<DeskPage>
     final picked = await pickWindowToMoveToVirtual(
       context,
       windows: rpc.call('desk.windows', const {}).then(DeskWindow.parseList),
+      generation: _watchGeneration,
     );
     if (!mounted || picked == null || gen != _gen || !identical(rpc, _rpcNow)) {
       _focusStageIfIdle();
@@ -1727,9 +1793,18 @@ class _DeskPageState extends State<DeskPage>
     if (!_systemKeyboardActive) {
       _toggleKeyboard();
     }
+    final gen = _gen;
     _spotlightTimer?.cancel();
     _spotlightTimer = Timer(const Duration(milliseconds: 80), () {
-      if (!mounted || !_up || _observeOnly) return;
+      if (!mounted ||
+          !_up ||
+          _observeOnly ||
+          _background ||
+          _macLocked ||
+          _handedOff ||
+          gen != _gen) {
+        return;
+      }
       _sendChordKey(hid, const {DeskMod.command});
       _noteInput();
     });
@@ -1748,11 +1823,30 @@ class _DeskPageState extends State<DeskPage>
     if (!_canShrinkToPip) return;
     _releaseHardwareKeys();
     _keyboard.unfocus();
-    _virtualDebouncer.cancel();
+    _virtualDebouncer.reset();
+    _lastVirtualViewport = null;
+    _retry?.cancel();
+    _retry = null;
+    _lockRetry?.cancel();
+    _lockRetry = null;
+    _lanCheck?.cancel();
+    _lanCheck = null;
+    _spotlightTimer?.cancel();
+    _spotlightTimer = null;
+    _moveFlusher.cancel();
+    // 交接前松开可能按住的键鼠并导出序号状态，保证接收方续接同一条订阅流的 InputOrder 序号。
+    _link.release();
+    final inputState = _link.exportState();
+    _packets.clear();
+    _link.reset();
+    unawaited(_statsSub?.cancel());
+    _statsSub = null;
+
     final handoff = DeskLiveHandoff(
       rpc: _rpcNow!,
       deskSub: _deskSub!,
       deskFrames: _deskFrames!,
+      deskEnded: _deskEnded,
       receiver: _receiver,
       textureId: _texture!,
       keys: _keys!,
@@ -1768,8 +1862,9 @@ class _DeskPageState extends State<DeskPage>
       virtualDisplaySupported: _virtualDisplaySupported,
       moveActiveWindowSupported: _moveActiveWindowSupported,
       virtualActive: _virtualActive,
-      virtualDensity: _virtualDensity,
-      virtualPrimary: _virtualPrimary,
+      macLocked: _macLocked,
+      noAccess: _noAccess,
+      inputState: inputState,
       tsBridge: _tsBridge,
       tsBridgeTarget: _tsBridgeTarget,
       tsBridgeSessionGen: _tsBridgeSessionGen,
@@ -1780,11 +1875,22 @@ class _DeskPageState extends State<DeskPage>
       lastReadyFrame: _lastReadyFrame,
     );
     _handedOff = true;
+    _gen++;
+    _up = false;
+    _texture = null;
     _deskSub = null;
     _deskFrames = null;
+    _deskEnded = null;
     _tsBridge = null;
     _tsBridgeTarget = null;
     _tsBridgeSessionGen = -1;
+    // 立刻释放关闭栅栏，防止退栈动画期间切后台/锁屏导致 PiP._teardownStream 永久卡在 prev 上。
+    final closed = _watchClosed;
+    _watchClosed = null;
+    if (closed != null) {
+      deskWatchBarrier.clear(closed.future);
+      if (!closed.isCompleted) closed.complete();
+    }
     _beginExitSystemUi();
     widget.onShrinkToPip!(handoff);
     Navigator.of(context).pop();
@@ -2045,6 +2151,16 @@ class _DeskPageState extends State<DeskPage>
         _fail = null;
         _endNote = null;
       });
+      if (_restoreVirtualOnResume && _virtualDisplaySupported) {
+        _restoreVirtualOnResume = false;
+        _virtualActive = true;
+        _scheduleVirtualSync(
+          _lastStageSize ?? MediaQuery.sizeOf(context),
+          immediate: true,
+        );
+      } else {
+        _restoreVirtualOnResume = false;
+      }
       // 局域网地址是猜的、中转或 Tailscale 也可能不通：hello 到不了时 Mac 要等 60 秒才放弃，这里早点说
       _lanCheck?.cancel();
       final guessed = _lanHost != null && _customHost == null;
@@ -2095,6 +2211,8 @@ class _DeskPageState extends State<DeskPage>
   Future<void> _finishWatch(int gen, String reason) async {
     if (!mounted || gen != _gen) return;
     _gen++;
+    _virtualDebouncer.reset();
+    _lastVirtualViewport = null;
     _lockRetry?.cancel();
     _lockRetry = null;
     await _releaseHeld();
@@ -2121,6 +2239,8 @@ class _DeskPageState extends State<DeskPage>
   Future<void> _applyFail(String code, int gen) async {
     if (!mounted || gen != _gen) return;
     _gen++;
+    _virtualDebouncer.reset();
+    _lastVirtualViewport = null;
     _lockRetry?.cancel();
     _lockRetry = null;
     // ready 之后失败时采集已经在跑，要退订才会停。
@@ -3492,15 +3612,22 @@ class _DeskPageState extends State<DeskPage>
               onTap: _triggerSpotlight,
             ),
             divider(),
-            InkWell(
-              key: const Key('desk-virtual-pill-dismiss'),
-              onTap: () => setState(() => _virtualActionsDismissed = true),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 10, 8),
-                child: ReiconView(
-                  Reicons.close,
-                  size: Ic.small,
-                  color: colors.muted,
+            Tooltip(
+              message: MaterialLocalizations.of(context).closeButtonTooltip,
+              child: Semantics(
+                button: true,
+                label: MaterialLocalizations.of(context).closeButtonTooltip,
+                child: InkWell(
+                  key: const Key('desk-virtual-pill-dismiss'),
+                  onTap: () => setState(() => _virtualActionsDismissed = true),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 8, 10, 8),
+                    child: ReiconView(
+                      Reicons.close,
+                      size: Ic.small,
+                      color: colors.muted,
+                    ),
+                  ),
                 ),
               ),
             ),

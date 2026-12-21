@@ -42,6 +42,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   PhoneRpc? _rpc;
   RpcStream? _deskSub;
   StreamSubscription<Map<String, Object?>>? _deskFrames;
+  Completer<void>? _deskEnded;
   StreamSubscription<DeskStats>? _statsSub;
   TailscaleUdpBridge? _tsBridge;
   DeskTailscaleTarget? _tsBridgeTarget;
@@ -77,6 +78,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   var _virtualDisplaySupported = false;
   var _moveActiveWindowSupported = false;
   var _virtualActive = false;
+  var _macLocked = false;
+  var _noAccess = false;
+  var _disposed = false;
   var _punchAsked = false;
   var _gen = 0;
 
@@ -122,11 +126,12 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
 
   String? get _computerKey => model.offer?.publicKeyB64;
 
-  DeskVirtualDensity get _virtualDensity =>
-      parseDeskVirtualDensity(model.settings.deskVirtualDensity[_computerKey]);
-
   bool get _virtualPrimary =>
       model.settings.deskVirtualPrimary[_computerKey] ?? false;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
 
   /// 记录活跃终端页挂载数：切终端会话期间保持 PiP，全部终端页退出返回首页时自动关闭，避免不可见后台推流。
   void attachTerminal() {
@@ -147,7 +152,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       case AppLifecycleState.hidden:
         if (_visible && !_pausedForBackground) {
           _pausedForBackground = true;
-          _resumeVirtualAfterBackground = virtualActive;
+          _resumeVirtualAfterBackground = _displays.watchingVirtual;
           unawaited(_pauseForBackground());
         }
         break;
@@ -198,7 +203,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _schedulePipVirtualSync(Size pipSize) {
-    if (!virtualActive || !_virtualDisplaySupported || !_up) return;
+    if (!_displays.watchingVirtual || !_virtualDisplaySupported || !_up) return;
     final sz = computePipVirtualDisplaySize(pipSize, hiDPI: true);
     final spec = DeskVirtualDisplaySpec(
       width: sz.width,
@@ -282,6 +287,11 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _interactive = false;
     _displays = DeskDisplays.none;
     _stats = const DeskStats();
+    _macLocked = false;
+    _noAccess = false;
+    _cachedWindows = const [];
+    _sourceCursor = 0;
+    _virtualDebouncer.reset();
     _rpc = rpc;
     _receiver = receiverOverride ?? DeskReceiver();
     _punchAsked = false;
@@ -289,7 +299,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     if (initialSize != null && _rect == null) {
       _rect = defaultPipRect(initialSize);
     }
-    notifyListeners();
+    _notify();
 
     // 等待上一轮全屏或小窗的退订与原生解码器停止完成，杜绝双流互踩
     await deskWatchBarrier.waitPrevious();
@@ -329,21 +339,30 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     _deskSub = stream;
+    final ended = _deskEnded = Completer<void>();
+    void signalEnd() {
+      if (!ended.isCompleted) ended.complete();
+    }
+
     _deskFrames = stream.frames.listen(
-      (frame) =>
-          unawaited(_onFrame(frame, gen, rpc, preferVirtual: preferVirtual)),
+      (frame) {
+        if (frame['type'] == 'end') signalEnd();
+        unawaited(_onFrame(frame, gen, rpc, preferVirtual: preferVirtual));
+      },
       onError: (_) {
-        if (gen != _gen) return;
+        signalEnd();
+        if (_disposed || gen != _gen) return;
         _connecting = false;
         _up = false;
         _errorCode = 'disconnected';
-        notifyListeners();
+        _notify();
       },
       onDone: () {
-        if (gen != _gen) return;
+        signalEnd();
+        if (_disposed || gen != _gen) return;
         _connecting = false;
         _up = false;
-        notifyListeners();
+        _notify();
       },
     );
   }
@@ -353,11 +372,17 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     if (!handoff.consume()) return;
     _pausedForBackground = false;
     final gen = ++_gen;
-    _virtualDebouncer.cancel();
+    _virtualDebouncer.reset();
     _retryTimer?.cancel();
     _retryTimer = null;
     _packets.clear();
-    _link.reset();
+    _cachedWindows = const [];
+    _sourceCursor = 0;
+    if (handoff.inputState case final inputState?) {
+      _link.restoreState(inputState);
+    } else {
+      _link.reset();
+    }
 
     _rpc = handoff.rpc;
     _deskSub = handoff.deskSub;
@@ -384,7 +409,12 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _shielded = handoff.shielded;
     _virtualDisplaySupported = handoff.virtualDisplaySupported;
     _moveActiveWindowSupported = handoff.moveActiveWindowSupported;
-    _virtualActive = handoff.virtualActive || handoff.displays.watchingVirtual;
+    _virtualActive =
+        handoff.virtualActive ||
+        handoff.displays.watchingVirtual ||
+        handoff.displays.virtualDisplay != null;
+    _macLocked = handoff.macLocked;
+    _noAccess = handoff.noAccess;
 
     _visible = true;
     _connecting = false;
@@ -397,24 +427,48 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       _rect = defaultPipRect(initialSize);
     }
 
-    _deskFrames!.onData((frame) => unawaited(_onFrame(frame, gen, _rpc!)));
+    final ended = _deskEnded = Completer<void>();
+    void signalEnd() {
+      if (!ended.isCompleted) ended.complete();
+    }
+
+    if (handoff.deskEnded != null) {
+      unawaited(
+        handoff.deskEnded!.then(
+          (_) => signalEnd(),
+          onError: (_) => signalEnd(),
+        ),
+      );
+    }
+
+    _deskFrames!.onData((frame) {
+      if (frame['type'] == 'end') signalEnd();
+      unawaited(_onFrame(frame, gen, _rpc!));
+    });
     _deskFrames!.onError((Object _) {
-      if (gen != _gen) return;
+      signalEnd();
+      if (_disposed || gen != _gen) return;
       _up = false;
       _errorCode = 'disconnected';
-      notifyListeners();
+      _notify();
     });
     _deskFrames!.onDone(() {
-      if (gen != _gen) return;
+      signalEnd();
+      if (_disposed || gen != _gen) return;
       _up = false;
-      notifyListeners();
+      _notify();
     });
     unawaited(_statsSub?.cancel());
     _statsSub = _receiver!.stats().listen(_onStats);
-    notifyListeners();
+    if (_link.needsRetry) {
+      _link.retransmit();
+    }
+    _notify();
 
-    // 从全屏缩为小窗时，若虚拟屏激活则自动按小窗当前 2D 比例重配，消除狭长留白黑边
-    if (_virtualActive && _virtualDisplaySupported && _rect != null) {
+    // 仅在当前正观看虚拟屏时按小窗 2D 比例重配，避免用户切看物理屏/单窗口后缩为小窗被强行劫持回虚拟屏。
+    if (_displays.watchingVirtual &&
+        _virtualDisplaySupported &&
+        _rect != null) {
       _schedulePipVirtualSync(_rect!.size);
     }
   }
@@ -427,9 +481,12 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _pausedForBackground = false;
     _gen++;
-    _virtualDebouncer.cancel();
+    _virtualDebouncer.reset();
     _retryTimer?.cancel();
     _retryTimer = null;
+    // 交接前松开可能按住的键鼠并导出输入序号状态，确保同一条订阅流交接后 Mac InputOrder 不丢必达事件。
+    _link.release();
+    final inputState = _link.exportState();
     _packets.clear();
     _link.reset();
     unawaited(_statsSub?.cancel());
@@ -439,6 +496,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       rpc: _rpc!,
       deskSub: _deskSub!,
       deskFrames: _deskFrames!,
+      deskEnded: _deskEnded?.future,
       receiver: _receiver!,
       textureId: _textureId!,
       keys: _keys!,
@@ -454,8 +512,9 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       virtualDisplaySupported: _virtualDisplaySupported,
       moveActiveWindowSupported: _moveActiveWindowSupported,
       virtualActive: _virtualActive,
-      virtualDensity: _virtualDensity,
-      virtualPrimary: _virtualPrimary,
+      macLocked: _macLocked,
+      noAccess: _noAccess,
+      inputState: inputState,
       tsBridge: _tsBridge,
       tsBridgeTarget: _tsBridgeTarget,
       tsBridgeSessionGen: _tsBridgeSessionGen,
@@ -469,18 +528,23 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _rpc = null;
     _deskSub = null;
     _deskFrames = null;
+    _deskEnded = null;
     _receiver = null;
     _textureId = null;
     _keys = null;
     _tsBridge = null;
     _tsBridgeTarget = null;
     _tsBridgeSessionGen = -1;
+    _cachedWindows = const [];
+    _sourceCursor = 0;
+    _macLocked = false;
+    _noAccess = false;
     _visible = false;
     _connecting = false;
     _up = false;
     _dockSide = null;
     _interactive = false;
-    notifyListeners();
+    _notify();
     return handoff;
   }
 
@@ -491,9 +555,12 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     await _teardownStream(keepVisibleFlag: false);
   }
 
-  Future<void> _teardownStream({required bool keepVisibleFlag}) async {
+  Future<void> _teardownStream({
+    required bool keepVisibleFlag,
+    String? errorCode,
+  }) async {
     _gen++;
-    _virtualDebouncer.cancel();
+    _virtualDebouncer.reset();
     _retryTimer?.cancel();
     _retryTimer = null;
     _packets.clear();
@@ -501,6 +568,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
 
     final frames = _deskFrames;
     final sub = _deskSub;
+    final ended = _deskEnded;
     final rpc = _rpc;
     final receiver = _receiver;
     final statsSub = _statsSub;
@@ -510,6 +578,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
 
     _deskFrames = null;
     _deskSub = null;
+    _deskEnded = null;
     _rpc = null;
     _receiver = null;
     _statsSub = null;
@@ -518,15 +587,19 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     _tsBridgeSessionGen = -1;
     _keys = null;
     _textureId = null;
+    _cachedWindows = const [];
+    _sourceCursor = 0;
+    _macLocked = false;
+    _noAccess = false;
     if (!keepVisibleFlag) _visible = false;
     _connecting = false;
     _up = false;
-    _errorCode = null;
+    _errorCode = errorCode;
     _dockSide = null;
     _interactive = false;
     _virtualActive = false;
     _fpsBeforeDock = null;
-    notifyListeners();
+    _notify();
 
     if (!hadStream) return;
     final done = Completer<void>();
@@ -534,15 +607,23 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await prev.catchError((Object _) {});
       await statsSub?.cancel();
-      await frames?.cancel();
-      await sub?.cancel();
       if (rpc != null) {
         try {
-          await rpc.call('desk.unsubscribe', const {});
+          await rpc.call(
+            'desk.unsubscribe',
+            const {},
+            timeout: const Duration(seconds: 2),
+          );
+          // 等 Mac 采集子进程释放 viewer 并回发 end，避免紧随其后的新 subscribe 报 busy。
+          if (ended != null) {
+            await ended.future.timeout(const Duration(seconds: 2));
+          }
         } on Object {
-          // 忽略断连时的退订错误
+          // 忽略断连或对端超时时的退订错误
         }
       }
+      await frames?.cancel();
+      await sub?.cancel();
       if (receiver != null) {
         try {
           await receiver.stop();
@@ -560,12 +641,15 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
   /// 在「虚拟屏 ↔ 物理屏 ↔ 前台可见窗口」之间快速切换小窗画面源。
   Future<void> cycleSource() async {
     final rpc = _rpc;
-    if (rpc == null || !_up) return;
+    final gen = _gen;
+    if (_disposed || rpc == null || !_up) return;
     if (_cachedWindows.isEmpty && _displays.list.isNotEmpty) {
       try {
         final raw = await rpc.call('desk.windows', const {});
+        if (_disposed || gen != _gen || !identical(rpc, _rpc) || !_up) return;
         _cachedWindows = DeskWindow.parseList(raw);
       } on Object {
+        if (_disposed || gen != _gen || !identical(rpc, _rpc) || !_up) return;
         _cachedWindows = const [];
       }
     }
@@ -636,12 +720,14 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _sendVirtualDisplay(DeskVirtualDisplaySpec spec) async {
     final rpc = _rpc;
-    if (rpc == null || !_up || !_virtualDisplaySupported) return;
+    final gen = _gen;
+    if (_disposed || rpc == null || !_up || !_virtualDisplaySupported) return;
     try {
       await rpc.call('desk.virtualDisplay', spec.toJson());
+      if (_disposed || gen != _gen || !identical(rpc, _rpc)) return;
       _virtualDebouncer.markApplied(spec);
       _virtualActive = !spec.isDestroy;
-      notifyListeners();
+      _notify();
     } on Object {
       // 忽略弱网或旧主机报错
     }
@@ -653,7 +739,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     PhoneRpc rpc, {
     bool preferVirtual = false,
   }) async {
-    if (gen != _gen) return;
+    if (_disposed || gen != _gen) return;
     switch (frame['type']) {
       case 'ready':
         await _onReady(frame, gen, rpc, preferVirtual: preferVirtual);
@@ -661,26 +747,38 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
         switch (frame['state']) {
           case 'shielded':
             _shielded = true;
-            notifyListeners();
+            _notify();
           case 'unshielded':
             _shielded = false;
-            notifyListeners();
+            _notify();
+          case 'locked':
+            _macLocked = true;
+            _notify();
+          case 'unlocked':
+            _macLocked = false;
+            _notify();
+          case 'no_accessibility':
+            _noAccess = true;
+            _notify();
+          case 'accessibility':
+            _noAccess = false;
+            _notify();
         }
       case 'displays':
         _displays = DeskDisplays.parse(frame);
-        _virtualActive =
-            _displays.watchingVirtual ||
-            (_displays.virtualDisplay != null &&
-                _displays.window != null &&
-                _displays.current == _displays.virtualDisplay!.id);
-        notifyListeners();
+        if (_displays.gone) {
+          _cachedWindows = const [];
+          _sourceCursor = 0;
+        }
+        _virtualActive = _displays.virtualDisplay != null;
+        _notify();
       case 'end':
         _connecting = false;
         _up = false;
         _errorCode = frame['reason'] is String
             ? frame['reason']! as String
             : 'ended';
-        notifyListeners();
+        _notify();
     }
   }
 
@@ -698,18 +796,14 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
         port > 65535 ||
         codec != 'hevc' ||
         nonceB64 is! String) {
-      _connecting = false;
-      _errorCode = 'capture_failed';
-      notifyListeners();
+      await _teardownStream(keepVisibleFlag: true, errorCode: 'capture_failed');
       return;
     }
     final Uint8List nonce;
     try {
       nonce = base64.decode(nonceB64);
     } on Object {
-      _connecting = false;
-      _errorCode = 'capture_failed';
-      notifyListeners();
+      await _teardownStream(keepVisibleFlag: true, errorCode: 'capture_failed');
       return;
     }
     final keys = deriveDeskKeys(
@@ -761,7 +855,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       if (_relay != null && _relayToken != null) {
         try {
           final route = await model.tailscale.peerRoute(tsTarget.host);
-          if (gen != _gen) return;
+          if (_disposed || gen != _gen) return;
           if (route.isDerp) skipDerp = true;
         } on Object {
           // 探测失败继续尝试直连桥
@@ -774,7 +868,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
             tsTarget.host,
             tsTarget.port,
           );
-          if (gen != _gen) {
+          if (_disposed || gen != _gen) {
             bridge.close();
             return;
           }
@@ -792,9 +886,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     if ((host == null || host.isEmpty) &&
         _relay == null &&
         tsLocalPort == null) {
-      _connecting = false;
-      _errorCode = 'no_route';
-      notifyListeners();
+      await _teardownStream(keepVisibleFlag: true, errorCode: 'no_route');
       return;
     }
 
@@ -812,7 +904,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
         codec: DeskCodec.hevc,
         nack: _nack,
       );
-      if (gen != _gen) {
+      if (_disposed || gen != _gen) {
         await receiver.stop();
         return;
       }
@@ -823,7 +915,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       _link.reset();
       unawaited(_statsSub?.cancel());
       _statsSub = receiver.stats().listen(_onStats);
-      notifyListeners();
+      _notify();
 
       // 若连接期间已被用户拖去贴边收折，建联后立刻切 5fps 省电
       if (_dockSide != null) {
@@ -848,11 +940,8 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
     } on Object {
-      if (gen != _gen) return;
-      _connecting = false;
-      _up = false;
-      _errorCode = 'capture_failed';
-      notifyListeners();
+      if (_disposed || gen != _gen) return;
+      await _teardownStream(keepVisibleFlag: true, errorCode: 'capture_failed');
     }
   }
 
@@ -932,6 +1021,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     model.removeListener(_onModelChanged);
     unawaited(close());

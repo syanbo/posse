@@ -13,73 +13,96 @@ import '../ui/reicon.dart';
 Future<DeskWindow?> pickWindowToMoveToVirtual(
   BuildContext context, {
   required Future<List<DeskWindow>> windows,
-}) {
-  return showModalBottomSheet<DeskWindow>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    useSafeArea: true,
-    builder: (sheet) {
-      final c = PosseColors.of(sheet);
-      final bottom = MediaQuery.paddingOf(sheet).bottom;
-      final height = (MediaQuery.sizeOf(sheet).height * 0.6).clamp(
-        220.0,
-        480.0,
-      );
-      return SizedBox(
-        height: height,
-        child: SingleChildScrollView(
-          padding: EdgeInsets.only(bottom: bottom),
-          child: FutureBuilder<List<DeskWindow>>(
-            future: windows,
-            builder: (context, snap) {
-              final list = snap.data;
-              return Section(
-                title: context.l10n.deskVirtualPickWindowTitle,
-                inset: 48,
-                children: [
-                  if (snap.connectionState != ConnectionState.done)
-                    _Note(
-                      key: const Key('desk-move-windows-loading'),
-                      context.l10n.deskListingWindows,
-                    )
-                  else if (snap.hasError)
-                    _Note(context.l10n.deskWindowsError)
-                  else if (list == null || list.isEmpty)
-                    _Note(context.l10n.deskWindowsEmpty)
-                  else
-                    for (final w in list)
-                      RowTile(
-                        key: Key('desk-move-window-${w.id}'),
-                        leading: _AppIcon(w, color: c.muted),
-                        title: Text(
-                          w.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+  ValueListenable<int>? generation,
+}) async {
+  BuildContext? sheetContext;
+  final openedAt = generation?.value;
+  void invalidate() {
+    if (generation?.value == openedAt) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final sheet = sheetContext;
+      if (sheet == null || !sheet.mounted) return;
+      final route = ModalRoute.of(sheet);
+      if (route != null && route.isActive) {
+        Navigator.of(sheet).removeRoute(route);
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  generation?.addListener(invalidate);
+  try {
+    return await showModalBottomSheet<DeskWindow>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) {
+        sheetContext = sheet;
+        invalidate();
+        final c = PosseColors.of(sheet);
+        final bottom = MediaQuery.paddingOf(sheet).bottom;
+        final height = (MediaQuery.sizeOf(sheet).height * 0.6).clamp(
+          220.0,
+          480.0,
+        );
+        return SizedBox(
+          height: height,
+          child: SingleChildScrollView(
+            padding: EdgeInsets.only(bottom: bottom),
+            child: FutureBuilder<List<DeskWindow>>(
+              future: windows,
+              builder: (context, snap) {
+                final list = snap.data;
+                return Section(
+                  title: context.l10n.deskVirtualPickWindowTitle,
+                  inset: 48,
+                  children: [
+                    if (snap.connectionState != ConnectionState.done)
+                      _Note(
+                        key: const Key('desk-move-windows-loading'),
+                        context.l10n.deskListingWindows,
+                      )
+                    else if (snap.hasError)
+                      _Note(context.l10n.deskWindowsError)
+                    else if (list == null || list.isEmpty)
+                      _Note(context.l10n.deskWindowsEmpty)
+                    else
+                      for (final w in list)
+                        RowTile(
+                          key: Key('desk-move-window-${w.id}'),
+                          leading: _AppIcon(w, color: c.muted),
+                          title: Text(
+                            w.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            w.title.isNotEmpty
+                                ? w.app
+                                : '${w.width.round()} × ${w.height.round()}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: ReiconView(
+                            Reicons.sparkle,
+                            size: Ic.small,
+                            color: c.accent,
+                          ),
+                          chevron: false,
+                          onTap: () => Navigator.of(sheet).pop(w),
                         ),
-                        subtitle: Text(
-                          w.title.isNotEmpty
-                              ? w.app
-                              : '${w.width.round()} × ${w.height.round()}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: ReiconView(
-                          Reicons.sparkle,
-                          size: Ic.small,
-                          color: c.accent,
-                        ),
-                        chevron: false,
-                        onTap: () => Navigator.of(sheet).pop(w),
-                      ),
-                ],
-              );
-            },
+                  ],
+                );
+              },
+            ),
           ),
-        ),
-      );
-    },
-  );
+        );
+      },
+    );
+  } finally {
+    generation?.removeListener(invalidate);
+  }
 }
 
 /// 选好的画面：整块屏或一个窗口，[id] 是屏的 ID 或窗口的 ID。
@@ -113,9 +136,14 @@ Future<DeskPick?> pickDeskView(
   final openedAt = generation?.value;
   bool isCurrent() {
     final current = target?.value ?? displays;
-    return generation?.value == openedAt &&
-        current.current == displays.current &&
-        current.window?.id == displays.window?.id;
+    if (generation?.value != openedAt) return false;
+    if (current.gone) return false;
+    if (current.window?.id != displays.window?.id) return false;
+    // 在面板内开关虚拟屏时会切到/切出虚拟屏，保持面板不收起以便继续调整密度、主屏与移窗。
+    if (virtualSupported && onToggleVirtual != null) {
+      return true;
+    }
+    return current.current == displays.current;
   }
 
   void invalidate() {
@@ -175,8 +203,135 @@ Future<DeskPick?> pickDeskView(
             child: fitAction,
           );
         }
-        // 只看窗口时屏上不打勾，排布图照样标出窗口所在的那块
-        final watching = displays.window;
+        Widget buildBody(DeskDisplays live) {
+          final liveWatching = live.window;
+          final liveVirt = live.virtualDisplay;
+          final liveVirtSize =
+              liveVirt != null &&
+                  liveVirt.rect.width > 0 &&
+                  liveVirt.rect.height > 0
+              ? (
+                  width: liveVirt.rect.width.round(),
+                  height: liveVirt.rect.height.round(),
+                )
+              : virtualSize;
+          final liveVirtFps = liveVirt != null && liveVirt.refreshRate > 0
+              ? liveVirt.refreshRate.round()
+              : virtualFps;
+          return Column(
+            children: [
+              if (live.list.isNotEmpty)
+                Section(
+                  title: sheet.l10n.deskEntireScreen,
+                  inset: 48,
+                  children: [
+                    // 多块屏只画排布图，名字和分辨率写在各块里；排布图置顶，方便开启虚拟屏后直接切屏。
+                    if (live.several)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                        child: SizedBox(
+                          height: 150,
+                          child: DeskDisplayMap(
+                            displays: live,
+                            onPick: (id) => pick((window: false, id: id)),
+                          ),
+                        ),
+                      )
+                    else
+                      for (final d in live.list)
+                        RowTile(
+                          key: Key('desk-display-${d.id}'),
+                          leading: ReiconView(
+                            d.isVirtual ? Reicons.sparkle : Reicons.desktop,
+                            size: Ic.medium,
+                            color: d.id == live.current ? c.accent : c.muted,
+                          ),
+                          title: Text(deskDisplayName(sheet.l10n, live, d)),
+                          subtitle: Text(_resolution(sheet.l10n, d)),
+                          trailing: liveWatching == null && d.id == live.current
+                              ? ReiconView(
+                                  Reicons.check,
+                                  size: Ic.medium,
+                                  color: c.accent,
+                                )
+                              : null,
+                          chevron: false,
+                          onTap: () => pick((window: false, id: d.id)),
+                        ),
+                  ],
+                ),
+              if (virtualSupported && onToggleVirtual != null)
+                _VirtualDisplaySection(
+                  active: target != null
+                      ? (liveVirt != null || virtualActive)
+                      : virtualActive,
+                  density: virtualDensity,
+                  primary: virtualPrimary,
+                  size: liveVirtSize,
+                  fps: liveVirtFps,
+                  onToggle: onToggleVirtual,
+                  onDensity: onVirtualDensity,
+                  onPrimary: onVirtualPrimary,
+                  onMoveActiveWindow: onMoveActiveWindow,
+                ),
+              if (windows != null)
+                FutureBuilder<List<DeskWindow>>(
+                  future: windows,
+                  builder: (context, snap) {
+                    final list = snap.data;
+                    return Section(
+                      title: context.l10n.deskWindows,
+                      inset: 48,
+                      children: [
+                        if (snap.connectionState != ConnectionState.done)
+                          _Note(
+                            key: const Key('desk-windows-loading'),
+                            context.l10n.deskListingWindows,
+                          )
+                        else if (snap.hasError)
+                          _Note(context.l10n.deskWindowsError)
+                        else if (list == null || list.isEmpty)
+                          _Note(context.l10n.deskWindowsEmpty)
+                        else
+                          for (final w in list)
+                            RowTile(
+                              key: Key('desk-window-${w.id}'),
+                              leading: _AppIcon(
+                                w,
+                                color: w.id == liveWatching?.id
+                                    ? c.accent
+                                    : c.muted,
+                              ),
+                              title: Text(
+                                w.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                w.title.isNotEmpty
+                                    ? w.app
+                                    : '${w.width.round()} × ${w.height.round()}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: w.id == liveWatching?.id
+                                  ? ReiconView(
+                                      Reicons.check,
+                                      size: Ic.medium,
+                                      color: c.accent,
+                                    )
+                                  : null,
+                              chevron: false,
+                              onTap: () => pick((window: true, id: w.id)),
+                            ),
+                      ],
+                    );
+                  },
+                ),
+            ],
+          );
+        }
+
         // 面板高度固定、内容在里面滚：窗口列表常在弹出动画途中才到，跟着内容长高面板会跳一下
         final height = (MediaQuery.sizeOf(sheet).height * 0.68).clamp(
           220.0,
@@ -193,121 +348,12 @@ Future<DeskPick?> pickDeskView(
             fpsChoices: fpsChoices,
             child: SingleChildScrollView(
               padding: EdgeInsets.only(bottom: bottom),
-              child: Column(
-                children: [
-                  if (displays.list.isNotEmpty)
-                    Section(
-                      title: sheet.l10n.deskEntireScreen,
-                      inset: 48,
-                      children: [
-                        // 多块屏只画排布图，名字和分辨率写在各块里；排布图置顶，方便开启虚拟屏后直接切屏。
-                        if (displays.several)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                            child: SizedBox(
-                              height: 150,
-                              child: DeskDisplayMap(
-                                displays: displays,
-                                onPick: (id) => pick((window: false, id: id)),
-                              ),
-                            ),
-                          )
-                        else
-                          for (final d in displays.list)
-                            RowTile(
-                              key: Key('desk-display-${d.id}'),
-                              leading: ReiconView(
-                                d.isVirtual ? Reicons.sparkle : Reicons.desktop,
-                                size: Ic.medium,
-                                color: d.id == displays.current
-                                    ? c.accent
-                                    : c.muted,
-                              ),
-                              title: Text(
-                                deskDisplayName(sheet.l10n, displays, d),
-                              ),
-                              subtitle: Text(_resolution(sheet.l10n, d)),
-                              trailing:
-                                  watching == null && d.id == displays.current
-                                  ? ReiconView(
-                                      Reicons.check,
-                                      size: Ic.medium,
-                                      color: c.accent,
-                                    )
-                                  : null,
-                              chevron: false,
-                              onTap: () => pick((window: false, id: d.id)),
-                            ),
-                      ],
-                    ),
-                  if (virtualSupported && onToggleVirtual != null)
-                    _VirtualDisplaySection(
-                      active: virtualActive,
-                      density: virtualDensity,
-                      primary: virtualPrimary,
-                      size: virtualSize,
-                      fps: virtualFps,
-                      onToggle: onToggleVirtual,
-                      onDensity: onVirtualDensity,
-                      onPrimary: onVirtualPrimary,
-                      onMoveActiveWindow: onMoveActiveWindow,
-                    ),
-                  if (windows != null)
-                    FutureBuilder<List<DeskWindow>>(
-                      future: windows,
-                      builder: (context, snap) {
-                        final list = snap.data;
-                        return Section(
-                          title: context.l10n.deskWindows,
-                          inset: 48,
-                          children: [
-                            if (snap.connectionState != ConnectionState.done)
-                              _Note(
-                                key: const Key('desk-windows-loading'),
-                                context.l10n.deskListingWindows,
-                              )
-                            else if (snap.hasError)
-                              _Note(context.l10n.deskWindowsError)
-                            else if (list == null || list.isEmpty)
-                              _Note(context.l10n.deskWindowsEmpty)
-                            else
-                              for (final w in list)
-                                RowTile(
-                                  key: Key('desk-window-${w.id}'),
-                                  leading: _AppIcon(
-                                    w,
-                                    color: w.id == watching?.id
-                                        ? c.accent
-                                        : c.muted,
-                                  ),
-                                  title: Text(
-                                    w.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  subtitle: Text(
-                                    w.title.isNotEmpty
-                                        ? w.app
-                                        : '${w.width.round()} × ${w.height.round()}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  trailing: w.id == watching?.id
-                                      ? ReiconView(
-                                          Reicons.check,
-                                          size: Ic.medium,
-                                          color: c.accent,
-                                        )
-                                      : null,
-                                  chevron: false,
-                                  onTap: () => pick((window: true, id: w.id)),
-                                ),
-                          ],
-                        );
-                      },
-                    ),
-                ],
-              ),
+              child: target != null
+                  ? ValueListenableBuilder<DeskDisplays>(
+                      valueListenable: target,
+                      builder: (_, live, _) => buildBody(live),
+                    )
+                  : buildBody(displays),
             ),
           ),
         );

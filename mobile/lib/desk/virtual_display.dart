@@ -147,9 +147,7 @@ int _even(double v) => math.max(2, (v / 2).round() * 2);
 
 /// 合并旋转或 2D PiP 拖拽缩放产生的连续虚拟屏重配请求，避免短时间触发多次 CGVirtualDisplay 重排。
 class DeskVirtualDisplayDebouncer {
-  DeskVirtualDisplayDebouncer({
-    this.delay = const Duration(milliseconds: 280),
-  });
+  DeskVirtualDisplayDebouncer({this.delay = const Duration(milliseconds: 280)});
 
   final Duration delay;
   Timer? _timer;
@@ -185,8 +183,12 @@ class DeskVirtualDisplayDebouncer {
     _timer = null;
   }
 
-  void dispose() {
+  void reset() {
     cancel();
     _lastDispatched = null;
+  }
+
+  void dispose() {
+    reset();
   }
 }

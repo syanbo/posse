@@ -218,10 +218,7 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
                     top: widget.topSafe + 32,
                     left: left ? widget.leftSafe : null,
                     right: left ? null : widget.rightSafe,
-                    child: _EdgeDockTab(
-                      left: left,
-                      onTap: ctrl.undock,
-                    ),
+                    child: _EdgeDockTab(left: left, onTap: ctrl.undock),
                   ),
                 ],
               );
@@ -309,12 +306,13 @@ class _DeskPipOverlayState extends State<DeskPipOverlay> {
                                   onTap: () => unawaited(ctrl.cycleSource()),
                                 ),
                                 _PipIconButton(
-                                  buttonKey: const Key('terminal-desk-pip-dock'),
+                                  buttonKey: const Key(
+                                    'terminal-desk-pip-dock',
+                                  ),
                                   icon: Reicons.chevronRight,
                                   tooltip: l.deskPipDockEdge,
-                                  onTap: () => ctrl.dockToEdge(
-                                    DeskPipDockSide.right,
-                                  ),
+                                  onTap: () =>
+                                      ctrl.dockToEdge(DeskPipDockSide.right),
                                 ),
                                 _PipIconButton(
                                   buttonKey: const Key(
@@ -544,11 +542,7 @@ class _PipSurface extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ReiconView(
-                  Reicons.desktopOff,
-                  size: Ic.medium,
-                  color: c.muted,
-                ),
+                ReiconView(Reicons.desktopOff, size: Ic.medium, color: c.muted),
                 const SizedBox(height: 6),
                 Text(
                   l.deskPipUnavailable,
@@ -561,7 +555,9 @@ class _PipSurface extends StatelessWidget {
                 const SizedBox(height: 8),
                 TextButton(
                   onPressed: () {
-                    unawaited(controller.close().then((_) => controller.open()));
+                    unawaited(
+                      controller.close().then((_) => controller.open()),
+                    );
                   },
                   child: Text(
                     l.deskPipRetry,
@@ -583,18 +579,12 @@ class _PipSurface extends StatelessWidget {
             SizedBox(
               width: 16,
               height: 16,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: c.accent,
-              ),
+              child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
             ),
             const SizedBox(height: 8),
             Text(
               l.deskPipConnecting,
-              style: TextStyle(
-                fontSize: Fs.small,
-                color: DeskColors.onPicture,
-              ),
+              style: TextStyle(fontSize: Fs.small, color: DeskColors.onPicture),
             ),
           ],
         ),
@@ -627,17 +617,22 @@ class _PipIconButton extends StatelessWidget {
         key: buttonKey,
         borderRadius: BorderRadius.circular(Rd.small),
         onTap: onTap,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: active ? c.tint : null,
-            borderRadius: BorderRadius.circular(Rd.small),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: ReiconView(
-              icon,
-              size: Ic.inline,
-              color: active ? c.accent : c.muted,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: active ? c.tint : null,
+              borderRadius: BorderRadius.circular(Rd.small),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Center(
+                child: ReiconView(
+                  icon,
+                  size: Ic.inline,
+                  color: active ? c.accent : c.muted,
+                ),
+              ),
             ),
           ),
         ),
@@ -664,32 +659,35 @@ class _EdgeDockTab extends StatelessWidget {
             topLeft: Radius.circular(Rd.card),
             bottomLeft: Radius.circular(Rd.card),
           );
-    return Material(
-      key: const Key('terminal-desk-pip-edge'),
-      color: c.accent,
-      elevation: 6,
-      shadowColor: c.shadow,
-      borderRadius: radius,
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ReiconView(
-                Reicons.window,
-                size: Ic.inline,
-                color: c.card,
+    return Tooltip(
+      message: context.l10n.deskPipTitleDesktop,
+      child: Semantics(
+        button: true,
+        label: context.l10n.deskPipTitleDesktop,
+        child: Material(
+          key: const Key('terminal-desk-pip-edge'),
+          color: c.accent,
+          elevation: 6,
+          shadowColor: c.shadow,
+          borderRadius: radius,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ReiconView(Reicons.window, size: Ic.inline, color: c.card),
+                  const SizedBox(height: 4),
+                  ReiconView(
+                    left ? Reicons.chevronRight : Reicons.chevronLeft,
+                    size: Ic.inline,
+                    color: c.card,
+                  ),
+                ],
               ),
-              const SizedBox(height: 4),
-              ReiconView(
-                left ? Reicons.chevronRight : Reicons.chevronLeft,
-                size: Ic.inline,
-                color: c.card,
-              ),
-            ],
+            ),
           ),
         ),
       ),

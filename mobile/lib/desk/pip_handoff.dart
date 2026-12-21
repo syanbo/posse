@@ -8,7 +8,7 @@ import 'direct.dart';
 import 'displays.dart';
 import 'keys.dart';
 import 'plugin.dart';
-import 'virtual_display.dart';
+import 'wire.dart';
 
 /// [DeskPage] 与 [DeskPipController] 共用的桌面流退出串行栅栏：
 /// 原生解码器（`posse/desk`）与单连接 `desk` 订阅均为单例，新的启动必须等待上一轮退订与停播完成，
@@ -41,6 +41,7 @@ class DeskLiveHandoff {
     required this.rpc,
     required this.deskSub,
     required this.deskFrames,
+    this.deskEnded,
     required this.receiver,
     required this.textureId,
     required this.keys,
@@ -56,8 +57,9 @@ class DeskLiveHandoff {
     required this.virtualDisplaySupported,
     required this.moveActiveWindowSupported,
     required this.virtualActive,
-    required this.virtualDensity,
-    required this.virtualPrimary,
+    this.macLocked = false,
+    this.noAccess = false,
+    this.inputState,
     this.tsBridge,
     this.tsBridgeTarget,
     this.tsBridgeSessionGen = -1,
@@ -73,6 +75,9 @@ class DeskLiveHandoff {
 
   /// 已建立监听的单订阅流句柄；接收方通过 `onData`/`onError`/`onDone` 热切换回调，避免重复 listen。
   final StreamSubscription<Map<String, Object?>> deskFrames;
+
+  /// 收到 `end` 帧或流关闭时完成的信号，供未消费兜底释放时等待 Mac 侧清理完毕。
+  final Future<void>? deskEnded;
   final DeskReceiver receiver;
   final int textureId;
   final DeskTrafficKeys keys;
@@ -88,8 +93,9 @@ class DeskLiveHandoff {
   final bool virtualDisplaySupported;
   final bool moveActiveWindowSupported;
   final bool virtualActive;
-  final DeskVirtualDensity virtualDensity;
-  final bool virtualPrimary;
+  final bool macLocked;
+  final bool noAccess;
+  final DeskInputLinkState? inputState;
   final TailscaleUdpBridge? tsBridge;
   final DeskTailscaleTarget? tsBridgeTarget;
   final int tsBridgeSessionGen;
@@ -117,13 +123,33 @@ class DeskLiveHandoff {
     final prev = deskWatchBarrier.register(done.future);
     try {
       await prev.catchError((Object _) {});
+      final ended = Completer<void>();
+      void signalEnd() {
+        if (!ended.isCompleted) ended.complete();
+      }
+
+      if (deskEnded != null) {
+        unawaited(
+          deskEnded!.then((_) => signalEnd(), onError: (_) => signalEnd()),
+        );
+      }
+      deskFrames.onData((frame) {
+        if (frame['type'] == 'end') signalEnd();
+      });
+      deskFrames.onError((Object _) => signalEnd());
+      deskFrames.onDone(signalEnd);
+      try {
+        await rpc.call(
+          'desk.unsubscribe',
+          const {},
+          timeout: const Duration(seconds: 2),
+        );
+        await ended.future.timeout(const Duration(seconds: 2));
+      } on Object {
+        // 连接已断开或对端超时时忽略
+      }
       await deskFrames.cancel();
       await deskSub.cancel();
-      try {
-        await rpc.call('desk.unsubscribe', const {});
-      } on Object {
-        // 连接已断开时忽略
-      }
       try {
         await receiver.stop();
       } on Object {
