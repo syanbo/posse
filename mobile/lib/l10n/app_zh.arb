@@ -1150,5 +1150,6 @@
   "deskPipClose": "关闭小窗",
   "deskPipConnecting": "连接桌面中…",
   "deskPipUnavailable": "桌面小窗暂不可用",
-  "deskPipRetry": "重试"
+  "deskPipRetry": "重试",
+  "deskSwitchDisplay": "切换显示器"
 }

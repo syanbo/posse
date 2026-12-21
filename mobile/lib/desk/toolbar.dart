@@ -362,9 +362,8 @@ class _DeskFloatingLayerState extends State<DeskFloatingLayer> {
                   onPanEnd: (_) => _finishDrag(item.id),
                   onPanCancel: () => _finishDrag(item.id),
                   child: TooltipTheme(
-                    data: TooltipTheme.of(context).copyWith(
-                      triggerMode: TooltipTriggerMode.manual,
-                    ),
+                    data: TooltipTheme.of(context)
+                        .copyWith(triggerMode: TooltipTriggerMode.manual),
                     child: item.child,
                   ),
                 ),
@@ -809,6 +808,7 @@ class DeskToolbar extends StatelessWidget {
     required this.onShortcuts,
     required this.onSettings,
     this.onView,
+    this.onCycleDisplay,
     this.onShrinkToPip,
   });
 
@@ -828,6 +828,9 @@ class DeskToolbar extends StatelessWidget {
 
   /// 有屏幕可选或画面已放大时才显示入口。
   final VoidCallback? onView;
+
+  /// 多块屏（含已开启的手机虚拟屏）时一键轮切下一块显示器。
+  final VoidCallback? onCycleDisplay;
 
   /// 将当前全屏远程桌面无缝缩为终端 2D 画中画小窗。
   final VoidCallback? onShrinkToPip;
@@ -877,6 +880,13 @@ class DeskToolbar extends StatelessWidget {
           tooltip: l.deskViewTip,
           onTap: pick,
         ),
+      if (onCycleDisplay case final cycle?)
+        _DeskButton(
+          buttonKey: const Key('desk-toolbar-cycle-display'),
+          icon: Reicons.swapHorizontal,
+          tooltip: l.deskSwitchDisplay,
+          onTap: cycle,
+        ),
       if (onShrinkToPip case final shrink?)
         _DeskButton(
           buttonKey: const Key('desk-toolbar-pip'),
@@ -886,9 +896,7 @@ class DeskToolbar extends StatelessWidget {
         ),
       _DeskButton(
         buttonKey: const Key('desk-toolbar-orientation'),
-        icon: landscape
-            ? Reicons.landscape
-            : Reicons.portrait,
+        icon: landscape ? Reicons.landscape : Reicons.portrait,
         tooltip: landscape ? l.deskToPortrait : l.deskToLandscape,
         onTap: onOrientation,
       ),

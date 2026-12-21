@@ -3884,4 +3884,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get deskPipRetry => '重试';
+
+  @override
+  String get deskSwitchDisplay => '切换显示器';
 }

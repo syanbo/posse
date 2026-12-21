@@ -141,7 +141,8 @@ class DeskDisplays {
     return null;
   }
 
-  bool get watchingVirtual => window == null && currentDisplay?.isVirtual == true;
+  bool get watchingVirtual =>
+      window == null && currentDisplay?.isVirtual == true;
 
   static DeskDisplays parse(Map<String, Object?> frame) {
     final raw = frame['displays'];
@@ -159,12 +160,13 @@ class DeskDisplays {
   }
 }
 
-/// 屏的名字：系统给的，没有时主屏写主显示器，其余按排布从左到右编号。
+/// 屏的名字：虚拟屏固定标出，其余优先用系统名，没有时主屏写主显示器，其余按排布从左到右编号。
 String deskDisplayName(
   AppLocalizations l,
   DeskDisplays displays,
   DeskDisplay d,
 ) {
+  if (d.isVirtual) return l.deskVirtualSection;
   if (d.name.isNotEmpty) return d.name;
   if (d.main) return l.deskMainDisplay;
   final order = [...displays.list]

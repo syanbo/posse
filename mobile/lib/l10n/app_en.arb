@@ -5512,5 +5512,9 @@
   "deskPipRetry": "Retry",
   "@deskPipRetry": {
     "description": "Retry button label inside the PiP window."
+  },
+  "deskSwitchDisplay": "Switch display",
+  "@deskSwitchDisplay": {
+    "description": "Toolbar button tooltip to cycle between connected physical and virtual displays."
   }
 }

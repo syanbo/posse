@@ -122,9 +122,8 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
 
   String? get _computerKey => model.offer?.publicKeyB64;
 
-  DeskVirtualDensity get _virtualDensity => parseDeskVirtualDensity(
-    model.settings.deskVirtualDensity[_computerKey],
-  );
+  DeskVirtualDensity get _virtualDensity =>
+      parseDeskVirtualDensity(model.settings.deskVirtualDensity[_computerKey]);
 
   bool get _virtualPrimary =>
       model.settings.deskVirtualPrimary[_computerKey] ?? false;
@@ -208,10 +207,7 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
       refreshRate: 60,
       primary: _virtualPrimary,
     );
-    _virtualDebouncer.schedule(
-      spec,
-      (s) => unawaited(_sendVirtualDisplay(s)),
-    );
+    _virtualDebouncer.schedule(spec, (s) => unawaited(_sendVirtualDisplay(s)));
   }
 
   void setInteractive(bool on) {
@@ -334,7 +330,8 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _deskSub = stream;
     _deskFrames = stream.frames.listen(
-      (frame) => unawaited(_onFrame(frame, gen, rpc, preferVirtual: preferVirtual)),
+      (frame) =>
+          unawaited(_onFrame(frame, gen, rpc, preferVirtual: preferVirtual)),
       onError: (_) {
         if (gen != _gen) return;
         _connecting = false;
@@ -508,7 +505,8 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     final receiver = _receiver;
     final statsSub = _statsSub;
     final bridge = _tsBridge;
-    final hadStream = frames != null || sub != null || receiver != null || bridge != null;
+    final hadStream =
+        frames != null || sub != null || receiver != null || bridge != null;
 
     _deskFrames = null;
     _deskSub = null;
@@ -582,21 +580,23 @@ class DeskPipController extends ChangeNotifier with WidgetsBindingObserver {
     final next = candidates[_sourceCursor];
     try {
       if (next.kind == 'virtual') {
-        final size = _rect?.size ?? const Size(200, 240);
-        final sz = computePipVirtualDisplaySize(size, hiDPI: true);
-        await _sendVirtualDisplay(
-          DeskVirtualDisplaySpec(
-            width: sz.width,
-            height: sz.height,
-            hiDPI: true,
-            refreshRate: 60,
-            primary: _virtualPrimary,
-          ),
-        );
-      } else if (next.kind == 'display') {
-        if (_displays.virtualDisplay != null) {
-          await _sendVirtualDisplay(const DeskVirtualDisplaySpec.destroy());
+        final existingVirt = _displays.virtualDisplay;
+        if (existingVirt != null) {
+          await rpc.call('desk.display', {'id': existingVirt.id});
+        } else {
+          final size = _rect?.size ?? const Size(200, 240);
+          final sz = computePipVirtualDisplaySize(size, hiDPI: true);
+          await _sendVirtualDisplay(
+            DeskVirtualDisplaySpec(
+              width: sz.width,
+              height: sz.height,
+              hiDPI: true,
+              refreshRate: 60,
+              primary: _virtualPrimary,
+            ),
+          );
         }
+      } else if (next.kind == 'display') {
         await rpc.call('desk.display', {'id': next.id});
       } else {
         await rpc.call('desk.window', {'id': next.id});

@@ -1810,22 +1810,13 @@ class _DeskPageState extends State<DeskPage>
       final pickedVirtual =
           _displays.virtualDisplay != null &&
           pick.id == _displays.virtualDisplay!.id;
-      if (!pickedVirtual && _displays.virtualDisplay != null) {
-        // 切回物理屏时顺带销毁手机虚拟屏并交还物理主屏，避免主屏与 Dock 滞留在虚拟屏上。
-        _virtualDebouncer.cancel();
-        _lastVirtualViewport = null;
-        try {
-          await rpc.call(
-            'desk.virtualDisplay',
-            const DeskVirtualDisplaySpec.destroy().toJson(),
-          );
-          if (mounted && gen == _gen) setState(() => _virtualActive = false);
-        } on Object {
-          // 继续切向物理屏
-        }
-      }
+      // 切到物理屏时保留已开启的虚拟屏，便于在多块物理屏与手机虚拟屏间自由往返；
+      // 仅在显式关闭虚拟屏开关或退出远程桌面时才销毁虚拟屏。
       if (!pickedVirtual && key != null) {
         widget.model.updateSettings((s) => s.deskDisplays[key] = pick.id);
+      }
+      if (pickedVirtual && _lastStageSize != null) {
+        _scheduleVirtualSync(_lastStageSize!, immediate: true);
       }
     }
     _resetZoom();
@@ -1835,6 +1826,38 @@ class _DeskPageState extends State<DeskPage>
       });
     } on Object {
       // 没在看了、连接断了：下次订阅照记下的屏开始
+    }
+  }
+
+  /// 一键按从左到右顺序轮切下一块显示器（支持多物理屏与已开启的虚拟屏之间无缝往返）。
+  Future<void> _cycleDisplay() async {
+    final rpc = _rpcNow;
+    final gen = _gen;
+    if (rpc == null || !_up || !_displays.several) return;
+    final ordered = [..._displays.list]
+      ..sort((a, b) {
+        final cmp = a.rect.left.compareTo(b.rect.left);
+        return cmp != 0 ? cmp : a.id.compareTo(b.id);
+      });
+    if (ordered.length < 2) return;
+    final currentIdx = ordered.indexWhere((d) => d.id == _displays.current);
+    final next = ordered[(currentIdx + 1) % ordered.length];
+    final key = _computerKey;
+    if (!next.isVirtual && key != null) {
+      widget.model.updateSettings((s) => s.deskDisplays[key] = next.id);
+    }
+    _resetZoom();
+    try {
+      await rpc.call('desk.display', {'id': next.id});
+      if (!mounted || gen != _gen) return;
+      _note(deskDisplayName(context.l10n, _displays, next));
+      if (next.isVirtual &&
+          _lastStageSize != null &&
+          _lastVirtualViewport != _lastStageSize) {
+        _scheduleVirtualSync(_lastStageSize!, immediate: true);
+      }
+    } on Object {
+      // 忽略单次切屏失败
     }
   }
 
@@ -2923,6 +2946,7 @@ class _DeskPageState extends State<DeskPage>
   }) {
     _lastStageSize = stageSize;
     if (_virtualActive &&
+        _displays.watchingVirtual &&
         _virtualDisplaySupported &&
         _up &&
         !_background &&
@@ -3353,6 +3377,10 @@ class _DeskPageState extends State<DeskPage>
     onShortcuts: _toolbarAction(_toggleShortcuts),
     onSettings: _toolbarAction(() => unawaited(_showSettings())),
     onView: _canPickView ? _toolbarAction(() => unawaited(_pickView())) : null,
+    // 多屏轮切不自动收起工具条，便于连按切过 3 块以上显示器（如双物理屏 + 手机虚拟屏）。
+    onCycleDisplay: _up && _displays.several
+        ? () => unawaited(_cycleDisplay())
+        : null,
     onShrinkToPip: _canShrinkToPip ? _toolbarAction(_shrinkToPip) : null,
   );
 

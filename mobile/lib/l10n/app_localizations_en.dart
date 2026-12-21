@@ -4069,4 +4069,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get deskPipRetry => 'Retry';
+
+  @override
+  String get deskSwitchDisplay => 'Switch display';
 }

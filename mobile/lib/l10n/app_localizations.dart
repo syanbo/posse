@@ -7003,6 +7003,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Retry'**
   String get deskPipRetry;
+
+  /// Toolbar button tooltip to cycle between connected physical and virtual displays.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch display'**
+  String get deskSwitchDisplay;
 }
 
 class _AppLocalizationsDelegate
