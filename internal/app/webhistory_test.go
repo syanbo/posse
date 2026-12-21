@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -378,6 +379,40 @@ func TestWebAndHTMLToolbarStarButtons(t *testing.T) {
 	ttHTML.Frame()
 	if !a.isLocalHTMLStarred(htmlPath) {
 		t.Fatal("expected html docBar star button to star local HTML")
+	}
+
+	// HTML 预览顶栏应提供刷新按钮，点击时重载预览页；切到源码视图后隐藏刷新按钮
+	htmlTab.page = &htmlPage{view: &mygo.WebView{}}
+	var reloaded int
+	prevReload := reloadHTMLPage
+	reloadHTMLPage = func(wv *mygo.WebView, hard bool) {
+		if wv != htmlTab.page.view || hard {
+			t.Fatalf("unexpected reloadHTMLPage call: sameView=%v hard=%v", wv == htmlTab.page.view, hard)
+		}
+		reloaded++
+	}
+	t.Cleanup(func() { reloadHTMLPage = prevReload })
+	refreshLabel := a.withKey(L().CommonRefresh(), "webReload")
+	refreshRect, ok := ttHTML.Find(refreshLabel)
+	if !ok {
+		t.Fatalf("missing html docBar refresh button %q", refreshLabel)
+	}
+	if starRect, ok := ttHTML.Find("取消星标"); ok && refreshRect.X >= starRect.X {
+		t.Fatalf("expected refresh button on left before path/star: refresh.X=%v star.X=%v", refreshRect.X, starRect.X)
+	}
+	if err := ttHTML.Click(refreshLabel); err != nil {
+		t.Fatalf("click html docBar refresh (%q): %v", refreshLabel, err)
+	}
+	ttHTML.Frame()
+	if reloaded != 1 {
+		t.Fatalf("html refresh clicks = %d, want 1", reloaded)
+	}
+	if err := ttHTML.Click("查看源码"); err != nil {
+		t.Fatalf("switch html to source: %v", err)
+	}
+	ttHTML.Frame()
+	if _, ok := ttHTML.Find(refreshLabel); ok {
+		t.Fatal("expected html refresh button hidden in source view")
 	}
 }
 

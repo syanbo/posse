@@ -1411,7 +1411,17 @@ func (a *app) docBar(w *workspace, v *filesView, d *fileDoc) {
 			rel = r
 		}
 	}
-	ui.Row().Style(style.Height(sz(30)), style.NoShrink(true), style.Padding(0, 8, 0, 16), style.Gap(4), style.Align(style.Center)).Children(func() {
+	padLeft := float32(16)
+	if d.htmlPreview() {
+		padLeft = 8
+	}
+	ui.Row().Style(style.Height(sz(30)), style.NoShrink(true), style.Padding(0, 8, 0, padLeft), style.Gap(4), style.Align(style.Center)).Children(func() {
+		if d.htmlPreview() {
+			pressable(iconButtonSized(iconRefresh, a.withKey(L().CommonRefresh(), "webReload"), compactBox(), smallIcon())).Key("html-reload").OnClick(func() {
+				a.reloadHTMLPreview(w, v, d, false)
+				a.markDirty()
+			})
+		}
 		mutedText(rel, style.Font(monoFont), style.SingleLine(true), style.Shrink(1)).Selectable()
 		if d.readOnly {
 			mutedText(L().FilesReadOnly(), style.Padding(2, 6), style.Radius(rSmall), style.Background(style.Palette.Surface), style.NoShrink(true)).

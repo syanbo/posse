@@ -373,6 +373,7 @@ var zh = [][2]string{
 	{"Git blame inputs changed; reload before trying again", "Git 逐行追溯的文件或版本已变化，请重新加载"},
 	{"Git blame requires a regular UTF-8 text file without NUL", "Git 逐行追溯需要不含空字符的普通 UTF-8 文本文件"},
 	{"Git blame requires an existing HEAD commit", "Git 逐行追溯需要已有 HEAD 提交"},
+	{"this file has not been committed to Git yet", "该文件尚未提交到 Git，暂无 Annotate 记录"},
 	{"Git blame does not support the %s attribute", "Git 逐行追溯不支持 {1} 属性"},
 	{"Git blame file exceeds %d bytes", "Git 逐行追溯的文件超过 {1} 字节"},
 	{"Git blame file exceeds %d lines", "Git 逐行追溯的文件超过 {1} 行"},

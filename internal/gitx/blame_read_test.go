@@ -126,8 +126,11 @@ func TestBlameReadUnavailableFiles(t *testing.T) {
 	gitIn(t, root, "add", "a")
 	gitIn(t, root, "commit", "-qm", "initial")
 	write(t, filepath.Join(root, "untracked"), "file\n")
-	if _, err := blameReadTest(t, root, "untracked"); err == nil {
-		t.Fatal("untracked accepted")
+	if _, err := blameReadTest(t, root, "untracked"); !errors.Is(err, ErrBlameUntracked) {
+		t.Fatalf("untracked checked = %v, want ErrBlameUntracked", err)
+	}
+	if _, err := Blame(t.Context(), root, "untracked"); !errors.Is(err, ErrBlameUntracked) {
+		t.Fatalf("untracked blame = %v, want ErrBlameUntracked", err)
 	}
 	if err := os.Symlink("a", filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)

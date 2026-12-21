@@ -36,6 +36,50 @@ func (p *htmlPage) destroy() {
 	}
 }
 
+// reloadHTMLPage 在测试里可替换，用于观测本地 HTML 预览页是否触发重载。
+var reloadHTMLPage = func(wv *mygo.WebView, hard bool) {
+	if wv == nil || wv.IsDestroyed() {
+		return
+	}
+	if hard {
+		wv.Page().ReloadIgnoringCache()
+		return
+	}
+	wv.Page().Reload()
+}
+
+// reloadHTMLPreview 重新载入当前 HTML 预览页：本地正常页直接重载 WebView，
+// 远端或此前载入失败的页面重新拉取并构建页面；未修改源码时同步刷新文件内容。
+func (a *app) reloadHTMLPreview(w *workspace, v *filesView, d *fileDoc, hard bool) {
+	if d == nil {
+		return
+	}
+	if !d.needsSave() && !a.remoteHost() {
+		a.reloadDoc(d)
+	}
+	pg := d.page
+	if pg == nil {
+		d.page = a.newHTMLPageIn(w, v, d)
+		return
+	}
+	if pg.remote {
+		if !pg.request.current() {
+			pg.destroy()
+			d.page = a.newHTMLPageIn(w, v, d)
+			return
+		}
+		a.reloadRemoteHTML(w, d, pg)
+		return
+	}
+	if pg.view == nil || pg.view.IsDestroyed() || pg.err != "" {
+		pg.destroy()
+		d.page = a.newHTMLPageIn(w, v, d)
+		return
+	}
+	pg.seen = d.seen
+	reloadHTMLPage(pg.view, hard)
+}
+
 // htmlPreview 画网页预览，第一次显示时建页面。
 func (a *app) htmlPreview(w *workspace, v *filesView, d *fileDoc) {
 	c := ui.Current()

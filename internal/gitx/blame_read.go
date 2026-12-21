@@ -22,12 +22,29 @@ const (
 )
 
 var (
-	ErrBlameQuery   = errors.New("invalid Git blame query")
-	ErrBlameOutput  = errors.New("invalid Git blame output")
-	ErrBlameChanged = errors.New("Git blame inputs changed; reload before trying again")
-	ErrBlameNotText = errors.New("Git blame requires a regular UTF-8 text file without NUL")
-	ErrBlameNoHead  = errors.New("Git blame requires an existing HEAD commit")
+	ErrBlameQuery     = errors.New("invalid Git blame query")
+	ErrBlameOutput    = errors.New("invalid Git blame output")
+	ErrBlameChanged   = errors.New("Git blame inputs changed; reload before trying again")
+	ErrBlameNotText   = errors.New("Git blame requires a regular UTF-8 text file without NUL")
+	ErrBlameNoHead    = errors.New("Git blame requires an existing HEAD commit")
+	ErrBlameUntracked = errors.New("this file has not been committed to Git yet")
 )
+
+// normalizeBlameErr 把 git blame 针对未提交文件或空仓库的原始英文 stderr 归并为固定错误，
+// 供本地与远端界面统一翻译展示。
+func normalizeBlameErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "no such path") && strings.Contains(msg, "in HEAD") {
+		return ErrBlameUntracked
+	}
+	if strings.Contains(msg, "bad revision 'HEAD'") || strings.Contains(msg, "does not have any commits yet") {
+		return ErrBlameNoHead
+	}
+	return err
+}
 
 type BlameRead struct {
 	Head    string
@@ -313,7 +330,7 @@ func ReadBlameChecked(ctx context.Context, id RepositoryIdentity, name string) (
 		return result, ErrBlameChanged
 	}
 	if readErr != nil {
-		return result, readErr
+		return result, normalizeBlameErr(readErr)
 	}
 	lines, err := parseBlameChecked(out, len(state.head))
 	if err != nil {

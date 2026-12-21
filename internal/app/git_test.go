@@ -1016,6 +1016,28 @@ func TestLogBlameAndReword(t *testing.T) {
 	if d.blame != nil || v.cur != d || len(v.docs) != tabs {
 		t.Fatal("closing annotate should go back to the editor in the same tab")
 	}
+	// 未提交的文件点 Annotate：展示友好中文提示与「关闭 Annotate」按钮，不出现「用默认应用打开」
+	untracked := filepath.Join(root, "untracked.txt")
+	if err := os.WriteFile(untracked, []byte("draft\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.openBlame(locales.In("zh-Hans"), w, v, untracked)
+	ud := v.cur
+	until(t, tt, "untracked blame err", func() bool { return ud.blame != nil && !ud.blame.loading && ud.blame.err != "" })
+	tt.Frame()
+	if !tt.HasText("该文件尚未提交到 Git，暂无 Annotate 记录") {
+		t.Fatalf("expected friendly untranslated blame hint, got %q", ud.blame.err)
+	}
+	if tt.HasText("用默认应用打开") {
+		t.Fatal("blame error view should not show open-with-default-app button")
+	}
+	if err := tt.Click("关闭 Annotate"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if ud.blame != nil {
+		t.Fatal("closing untracked blame should return to file view")
+	}
 	// 日志、Annotate 不记进 ui.json
 	for _, p := range a.state.Files[w.ID].Open {
 		if strings.HasPrefix(p, "log:") || strings.HasPrefix(p, "blame:") {

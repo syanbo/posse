@@ -207,17 +207,26 @@ func (a *app) currentWebDoc() *webDoc {
 	return v.cur.web
 }
 
-// currentHTMLPage 是选中的工作区当前显示的网页预览，没有时为 nil。
-func (a *app) currentHTMLPage() *htmlPage {
+// currentHTMLDoc 返回选中工作区当前显示的 HTML 预览文档，没有时返回 nil。
+func (a *app) currentHTMLDoc() (*workspace, *filesView, *fileDoc) {
 	w := a.workspace(a.selected)
 	if w == nil || !a.filesActive(w) {
-		return nil
+		return nil, nil, nil
 	}
 	v := a.files[w.ID]
-	if v == nil || v.cur == nil || !v.cur.htmlPreview() || v.cur.page == nil || v.cur.page.view == nil || v.cur.page.view.IsDestroyed() {
+	if v == nil || v.cur == nil || !v.cur.htmlPreview() {
+		return nil, nil, nil
+	}
+	return w, v, v.cur
+}
+
+// currentHTMLPage 是选中的工作区当前显示的网页预览，没有时为 nil。
+func (a *app) currentHTMLPage() *htmlPage {
+	_, _, d := a.currentHTMLDoc()
+	if d == nil || d.page == nil || d.page.view == nil || d.page.view.IsDestroyed() {
 		return nil
 	}
-	return v.cur.page
+	return d.page
 }
 
 // blurWebView 在测试里可替换，用于观测可见原生 WebView 是否按预期失焦。
@@ -268,12 +277,14 @@ func (a *app) menuWeb(action string) {
 	wd := a.currentWebDoc()
 	if wd == nil {
 		// 网页预览只有重新载入
-		if pg := a.currentHTMLPage(); pg != nil {
+		if w, v, d := a.currentHTMLDoc(); d != nil {
 			switch action {
 			case "reload":
-				pg.view.Page().Reload()
+				a.reloadHTMLPreview(w, v, d, false)
+				a.markDirty()
 			case "hardReload":
-				pg.view.Page().ReloadIgnoringCache()
+				a.reloadHTMLPreview(w, v, d, true)
+				a.markDirty()
 			}
 		}
 		return

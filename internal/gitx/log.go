@@ -279,7 +279,7 @@ type BlameLine struct {
 func Blame(ctx context.Context, dir, path string) ([]BlameLine, error) {
 	out, err := runRaw(ctx, dir, nil, nil, "blame", "--porcelain", "--", path)
 	if err != nil {
-		return nil, err
+		return nil, normalizeBlameErr(err)
 	}
 	type meta struct {
 		author, summary string

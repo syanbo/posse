@@ -1380,12 +1380,18 @@ func (a *app) blameView(w *workspace, v *filesView, d *fileDoc, scope ui.Element
 		})
 	}
 	lines := bd.lines
-	if v.remote && bd.err != "" {
+	if v.remote && bd.err != "" && bd.loaded {
 		smallText(bd.err, style.Palette.Danger, style.Padding(6, 16))
 	}
 	switch {
-	case !v.remote && bd.err != "":
-		a.docMessage(v, d, bd.err)
+	case (!v.remote || !bd.loaded) && bd.err != "":
+		ui.Column().Style(style.Grow(1), style.AlignSelf(style.Stretch), style.Align(style.Center), style.Justify(style.Center), style.Gap(12), style.Padding(16, 24)).Children(func() {
+			bodyText(bd.err, style.TextColor(style.Palette.TextMuted))
+			pressable(textButton(L().FilesCloseAnnotate())).OnClick(func() {
+				d.closeBlame()
+				a.markDirty()
+			})
+		})
 		return
 	case bd.loading && (!v.remote || !bd.loaded):
 		mutedText(L().CommonLoading(), style.Padding(16, 16))
