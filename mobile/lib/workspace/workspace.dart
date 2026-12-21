@@ -1465,7 +1465,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return [
       _ProjectHeader(
         name: l.discTitle,
-        icon: ReiconView(Reicons.bot, size: Ic.button, color: c.accent),
+        icon: _projectIcon(c, null, fallback: Reicons.bot),
         count: count,
         expandable: rows.isNotEmpty,
         collapsed: collapsed,
