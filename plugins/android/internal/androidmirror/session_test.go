@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -86,8 +87,12 @@ func fakeBridgeVersion(t *testing.T, version string) int {
 func TestIncompatibleBridgeIsLeftRunning(t *testing.T) {
 	c, logPath := fakeADB(t, 6154)
 	c.bridgePort = fakeBridgeVersion(t, "002a")
-	if _, err := c.Devices(context.Background()); err == nil {
+	_, err := c.Devices(context.Background())
+	if err == nil {
 		t.Fatal("ran bundled adb against an incompatible server")
+	}
+	if !errors.Is(err, errIncompatibleBridge) || !strings.Contains(err.Error(), "OKAY0004002a") {
+		t.Fatalf("expected wrapped errIncompatibleBridge with actual version, got: %v", err)
 	}
 	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("ran adb after version mismatch (%v)", err)
@@ -271,5 +276,172 @@ func TestAudioOnlySession(t *testing.T) {
 		if !strings.Contains(string(cmd), arg) {
 			t.Fatalf("audio server missing %s in %s", arg, cmd)
 		}
+	}
+}
+
+func freeLocalPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func fakeBridgeOn(t *testing.T, network, host string, port int, version string) (net.Listener, func()) {
+	t.Helper()
+	ln, err := net.Listen(network, net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return nil, nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.SetDeadline(time.Now().Add(time.Second))
+			var req [16]byte
+			if _, err := io.ReadFull(c, req[:]); err == nil && string(req[:]) == "000chost:version" {
+				_, _ = io.WriteString(c, "OKAY0004"+version)
+			}
+			c.Close()
+		}
+	}()
+	return ln, func() { ln.Close(); <-done }
+}
+
+func TestEnsureServerAutoStartsOnceOnColdStart(t *testing.T) {
+	port := freeLocalPort(t)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "start.log")
+	adbPath := filepath.Join(dir, "adb")
+	// 模拟 start-server 仅在收到 -L tcp:localhost:<port> start-server 时写日志并启动监听（用 python3 占住 127.0.0.1:<port> 返回协议 0029）。
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+echo "$*" >> %q
+if [ "$1" = "-L" ] && [ "$2" = "tcp:localhost:%d" ] && [ "$3" = "start-server" ]; then
+  python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", %d))
+s.listen(16)
+s.settimeout(5)
+try:
+    while True:
+        c, _ = s.accept()
+        req = c.recv(16)
+        if req == b"000chost:version":
+            c.sendall(b"OKAY00040029")
+        c.close()
+except Exception:
+    pass
+' >/dev/null 2>&1 &
+  echo $! > %q
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if nc -z 127.0.0.1 %d 2>/dev/null; then exit 0; fi
+    sleep 0.05
+  done
+  exit 0
+fi
+if [ "$1" = "-L" ] && [ "$2" = "tcp:127.0.0.1:%d" ] && [ "$3" = "devices" ]; then
+  printf 'List of devices attached\nusb1\tdevice model:Huawei_Test\n'
+  exit 0
+fi
+exit 1
+`, logPath, port, port, filepath.Join(dir, "srv.pid"), port, port)
+	if err := os.WriteFile(adbPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if raw, err := os.ReadFile(filepath.Join(dir, "srv.pid")); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
+				if p, err := os.FindProcess(pid); err == nil {
+					_ = p.Kill()
+				}
+			}
+		}
+	})
+
+	cli := Client{ADBPath: adbPath, bridgePort: port}
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			devs, err := cli.Devices(context.Background())
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(devs) != 1 || devs[0].ID != "usb1" {
+				errs <- fmt.Errorf("unexpected devices: %+v", devs)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	rawLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
+	startCount := 0
+	for _, l := range lines {
+		if strings.Contains(l, "start-server") {
+			startCount++
+			if !strings.Contains(l, fmt.Sprintf("-L tcp:localhost:%d start-server", port)) {
+				t.Fatalf("unexpected start-server args: %q", l)
+			}
+		}
+	}
+	if startCount != 1 {
+		t.Fatalf("expected start-server to run exactly once across concurrent calls, got %d:\n%s", startCount, rawLog)
+	}
+}
+
+func TestEnsureServerRejectsIPv6OnlyAndIncompatibleBridges(t *testing.T) {
+	port := freeLocalPort(t)
+	ln, stop := fakeBridgeOn(t, "tcp6", "::1", port, "0029")
+	if ln == nil {
+		t.Skip("IPv6 loopback ::1 unavailable on this host")
+	}
+	defer stop()
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "adb.log")
+	adbPath := filepath.Join(dir, "adb")
+	_ = os.WriteFile(adbPath, []byte("#!/bin/sh\necho ran >> "+logPath+"\n"), 0o700)
+	cli := Client{ADBPath: adbPath, bridgePort: port}
+	if _, err := cli.Devices(context.Background()); err == nil {
+		t.Fatal("expected IPv6-only bridge to fail instead of spawning a second server")
+	}
+	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("adb should not have been invoked when ::1 bridge is active")
+	}
+}
+
+func TestADBNoStartDoesNotLaunchServer(t *testing.T) {
+	port := freeLocalPort(t)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "adb.log")
+	adbPath := filepath.Join(dir, "adb")
+	_ = os.WriteFile(adbPath, []byte("#!/bin/sh\necho ran >> "+logPath+"\n"), 0o700)
+	cli := Client{ADBPath: adbPath, bridgePort: port}
+	if _, err := cli.adbNoStart(context.Background(), "forward", "--list"); err == nil {
+		t.Fatal("expected adbNoStart to fail when bridge is stopped")
+	}
+	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("adbNoStart should not invoke adb when server is not running")
 	}
 }

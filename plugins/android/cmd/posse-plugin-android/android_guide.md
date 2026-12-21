@@ -19,6 +19,11 @@ posse android fill e1 "search text" --enter                # focuses, pastes UTF
 posse android wait --present text="Results" --timeout 8s   # polls UI tree until condition matches
 posse android read /sdcard/app.log --tail 80 --grep ERROR  # filter/tail logs on device (warns on truncation)
 posse android logcat --pkg com.demo.app --level E          # read recent error logs
+posse android dumpsys window windows --grep "mFrame|Insets" --regex  # read-only window/display/gfxinfo inspection
+posse android prop --prefix hw_sc.                         # read-only getprop lookup
+posse android record start --out /tmp/repro.mp4            # zero-reencode H.264 passthrough recording (reuses live mirror or runs headless)
+posse android record stop --json                           # finalize MP4 + frames.json timeline & action markers
+posse android record frames rec_xxx --from 0.2s --to 1.0s --only-changed  # export frames on demand without ffmpeg
 posse android screenshot --annotate                        # visual fallback with [eN] boxes when needed
 ```
 
@@ -30,6 +35,8 @@ posse android screenshot --annotate                        # visual fallback wit
 | `unlock` | Wake display (with HarmonyOS/power-key fallback) and dismiss/swipe up non-PIN lockscreen; reports `stillLocked` if PIN/biometric is required. |
 | `observe [--query Q] [--limit N] [--ocr]` | Read the current UI tree via UiAutomation (with uiautomator fallback), or run local Vision OCR (`--ocr`) for Canvas/WebView/game screens. Prints compact lines with `[eN]` refs, text, label, compact `id`, physical `bounds`, and traits. |
 | `screenshot [-o path] [--annotate]` | Save the latest decoded mirror frame as JPEG to `$TMPDIR` (or `-o`) and print its path and size. `--annotate` overlays `[eN]` markers on clickable/editable elements. |
+| `record start [--out PATH] [--max-duration 60s]` / `record stop [ID]` / `record status [ID]` / `record --duration 4s [--out PATH]` | Record screen via H.264 passthrough (reuses the open mirror stream with bounded GOP cache, or opens a temporary read-only headless `scrcpy-server` with `max_fps=0`). Writes `stream.h264` + `index.jsonl` first, then offline-muxes per-segment `.mp4` (rotation-safe) and writes lightweight `frames.json` with `diffRatio`, `nearBlack`, and same-process action `markers`. Pass `ID` to `record stop` to retrieve or finalize an auto-stopped / interrupted recording. |
+| `record frames <ID> [--from 1.2s] [--to 2.0s] [--out-dir DIR] [--only-changed] [--threshold 0.005] [--format jpg\|png] [--scale 1.0] [--max 120]` | Offline-decode and export images for a time window from a finalized recording using Posse's built-in VideoToolbox decoder (no `ffmpeg` required). |
 | `tap <eN \| x y \| selector> [--text T] [--label L] [--id ID] [--type T] [--trait T] [--where SPEC] [--index N] [--timeout 3s] [--long \| --double] [--settle 300ms] [--no-observe]` | Tap an element ref, physical pixel coordinates, or live UI selector (no hardcoded coordinates across resolutions). Returns the updated UI tree by default (auto-settles sparse transition frames). |
 | `tap-text <query> [--index N] [--ocr] [--long \| --double] [--settle 300ms] [--no-observe]` | Tap visible text. Uses UI tree for short controls; automatically switches to local Vision OCR substring bounding boxes (with 2-frame stability check) for rich-text `ClickableSpan` links inside long `TextView`s or Canvas/WebView UI. |
 | `swipe <x1 y1 x2 y2 \| up\|down\|left\|right> [--ms 300] [--settle 300ms] [--no-observe]` | Swipe by physical coordinates or screen direction. Returns the updated UI tree by default. |
@@ -43,6 +50,8 @@ posse android screenshot --annotate                        # visual fallback wit
 | `open-url <uri>` | Open a URL or app deep link (`ACTION_VIEW`). |
 | `top` | Print the current foreground package and Activity. |
 | `logcat [--pkg P] [--level V\|D\|I\|W\|E\|F] [--tag T] [--lines 100] [--since 30s] [--clear]` | Read recent logcat lines (or clear the buffer). |
+| `dumpsys <service> [args...] [--grep PAT] [--regex] [--tail N] [--max-bytes N]` | Run read-only whitelisted `dumpsys` queries with on-device filtering and truncation (`window [windows\|displays\|policy\|visible]`, `display`, `input`, `power`, `battery`, `SurfaceFlinger [--list \| --latency <layer>]`, `gfxinfo <pkg> [framestats]`, `activity <activities\|top\|processes\|recents\|lastanr\|exit-info [pkg]>`, `meminfo [pkg\|pid]`, `package <pkg>`). |
+| `prop [key \| --prefix P]` | Read-only `getprop` lookup for a single property key or prefix-filtered list. |
 | `info` / `network` / `crashes [lines]` | Inspect device hardware/OS/battery + QA state (`screenOn`, `locked`, `darkMode`), Wi-Fi/proxy/cellular/SIM (`cellularData`, `simState`, `operator`), or recent crash logs. |
 | `clear-data <pkg>` / `uninstall <pkg>` / `rotate` | Clear app data (`pm clear`), uninstall third-party app, or rotate active mirror via scrcpy. |
 | `throttle [status\|off\|4g_weak\|3g\|2g\|jitter\|offline] [--down KB/s] [--up KB/s] [--latency ms] [--jitter ms] [--drop %] [--upstream host:port] [--bypass host1,host2]` | Simulate weak network or blackhole offline mode for this Android device only via local HTTP/HTTPS proxy + `adb reverse` (auto-restores original proxy and exclusion list on off/exit). `--bypass` sets `global_http_proxy_exclusion_list` and passes matching hosts through unthrottled. |
@@ -74,8 +83,25 @@ Supported step fields:
 - `wait`: `present` or `absent` condition string, `timeoutMs`.
 - `sleep`: `sleepMs`.
 
+## Transient flicker / cold-start debugging recipe
+
+```bash
+posse android record start --out /tmp/splash.mp4 --json
+posse android stop com.demo.app
+posse android launch --no-wait com.demo.app
+posse android dumpsys window windows --grep "mFrame|SystemUi|Insets" --regex
+sleep 2
+posse android record stop --json        # read framesJsonPath -> locate spike by hostRelMs / diffRatio / markers
+posse android record frames <recordingId> --from 0.1s --to 1.2s --only-changed --format png
+```
+
+Cross-check virtual-display captures with `posse android dumpsys gfxinfo <pkg> framestats` or `posse android dumpsys SurfaceFlinger --latency <layer>` when investigating 8ms/16ms panel glitches.
+
 ## Rules & Limits
 
+- **Stay inside `posse android`**: Use `posse android` end-to-end for device listing, touch/key input, screenshots, recording/frame export, install/launch/stop, `logcat`, `dumpsys`, and `prop`. Do **not** launch standalone `scrcpy` (contends with Posse's mirror encoder), do **not** call `adb shell screenrecord` (absent on HarmonyOS), and do **not** fall back to raw `adb` after a single diagnostic check.
+- **Recording & timing semantics**: Recording captures the virtual-display H.264 stream (zero host-side frame drops, but device-side encoder/BufferQueue or lower mirror FPS presets can still skip frames; virtual display output is not identical to physical panel scanout). Same-process action `markers` record exact host start/end timestamps (`hostRelMs`) and `via` (`scrcpy` vs `adb-input`), plus a lower-envelope approximation on the device PTS axis (`ptsRelMsApprox`, `"alignment": "approx"`). `--duration` / `--max-duration` control capture length independently of `--timeout`.
+- **HarmonyOS scope**: HarmonyOS 2–4 (AOSP compatibility layer) is supported via bundled ADB + scrcpy-server. HarmonyOS NEXT (hdc-only) is outside this plugin's scope.
 - **Coordinate space**: All `bounds` and `x y` arguments use **physical screen pixels** reported by `observe`. Posse converts them to the scrcpy stream coordinates automatically.
 - **Ref safety**: `[eN]` refs belong to the latest `observe` snapshot and screen generation. In multi-step flows across page transitions, prefer `tap --text/--id/--label` or `batch` selectors instead of stale `[eN]` refs or hardcoded pixel coordinates.
 - **Rich-text / Canvas fallback**: Use `tap-text <substring>` (or `observe --ocr`) when clicking a `ClickableSpan` link inside a long `TextView` or custom-drawn Canvas/WebView/game elements.

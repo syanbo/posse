@@ -61,6 +61,7 @@ type androidPluginServer struct {
 	conn     *plugin.Conn
 	rt       *androidruntime.Runtime
 	throttle *androidthrottle.Manager
+	dataDir  string
 
 	mu       sync.Mutex
 	surfaces map[string]*androidSurface
@@ -71,17 +72,24 @@ type androidPluginServer struct {
 	fps      int
 	bitrate  float64
 	audio    bool
+
+	recMu     sync.Mutex
+	recorders map[string]*androidRecorder
+	recByID   map[string]*androidRecorder
 }
 
 func newAndroidPluginServer(conn *plugin.Conn, dataDir string) *androidPluginServer {
 	srv := &androidPluginServer{
-		conn:     conn,
-		surfaces: map[string]*androidSurface{},
-		snaps:    map[string]*deviceui.SnapshotStore{},
-		hds:      map[string]*androiddevice.HierarchyDaemon{},
-		maxSize:  1280,
-		fps:      60,
-		bitrate:  8,
+		conn:      conn,
+		dataDir:   dataDir,
+		surfaces:  map[string]*androidSurface{},
+		snaps:     map[string]*deviceui.SnapshotStore{},
+		hds:       map[string]*androiddevice.HierarchyDaemon{},
+		recorders: map[string]*androidRecorder{},
+		recByID:   map[string]*androidRecorder{},
+		maxSize:   1280,
+		fps:       60,
+		bitrate:   8,
 	}
 	srv.rt = androidruntime.NewRuntime(dataDir, srv.bridge, func() {
 		if srv.conn != nil {
@@ -91,6 +99,7 @@ func newAndroidPluginServer(conn *plugin.Conn, dataDir string) *androidPluginSer
 	srv.throttle = androidthrottle.NewManager(throttleStoreAdapter{store: srv.rt.Store})
 	def := srv.rt.Store.Defaults()
 	srv.maxSize, srv.fps, srv.bitrate, srv.audio = def.MaxSize, def.FPS, def.BitrateMbps, def.Audio
+	srv.initRecordings()
 	return srv
 }
 
@@ -127,6 +136,7 @@ func main() {
 	conn.StartLoop()
 	<-conn.Done()
 	srv.rt.Stop()
+	srv.stopAllRecorders()
 	srv.stopAllThrottles()
 	srv.closeAllSurfaces()
 }
@@ -275,6 +285,7 @@ func (s *androidPluginServer) handleShutdown(_ context.Context, _ json.RawMessag
 	if s.rt != nil {
 		s.rt.Stop()
 	}
+	s.stopAllRecorders()
 	s.stopAllThrottles()
 	s.closeAllSurfaces()
 	go func() {
@@ -412,12 +423,13 @@ func (s *androidPluginServer) handleCLIExec(ctx context.Context, raw json.RawMes
 		Args  []string `json:"args"`
 		JSON  bool     `json:"json"`
 		Stdin string   `json:"stdin,omitempty"`
+		Cwd   string   `json:"cwd,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &plugin.RPCError{Code: "bad_request", Message: err.Error()}
 	}
 	var outBuf, errBuf bytes.Buffer
-	code := s.runAndroidCLI(ctx, p.Args, p.JSON, p.Stdin, &outBuf, &errBuf)
+	code := s.runAndroidCLI(ctx, p.Args, p.JSON, p.Stdin, p.Cwd, &outBuf, &errBuf)
 	return map[string]any{
 		"stdout":   outBuf.String(),
 		"stderr":   errBuf.String(),

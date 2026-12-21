@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -495,9 +496,25 @@ func (s *androidPluginServer) performAndroidTap(ctx context.Context, cli android
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	startNs := time.Now().UnixNano()
+	via := "adb-input"
+	detail := fmt.Sprintf("%d,%d", pt.X, pt.Y)
+	if longPress {
+		detail += " long"
+	} else if doubleTap {
+		detail += " double"
+	}
+	var retErr error
+	defer func() {
+		if retErr == nil {
+			s.recordActionMarker(dev.Serial, "tap", detail, via, startNs, time.Now().UnixNano())
+		}
+	}()
 	if surf := s.findSurfaceBySerial(dev.Serial); surf != nil {
 		if sx, sy, sw, sh, ok := s.mapPhysicalToSurface(ctx, dev, surf, pt.X, pt.Y); ok {
+			via = "scrcpy"
 			if err := ctx.Err(); err != nil {
+				retErr = err
 				return err
 			}
 			kind := "tap"
@@ -523,40 +540,48 @@ func (s *androidPluginServer) performAndroidTap(ctx context.Context, cli android
 				return surf.sess.Touch(androidmirror.Up, sx, sy, sw, sh)
 			}
 			if longPress {
-				return tapOnce(650 * time.Millisecond)
+				retErr = tapOnce(650 * time.Millisecond)
+				return retErr
 			}
 			if doubleTap {
 				if err := tapOnce(35 * time.Millisecond); err != nil {
+					retErr = err
 					return err
 				}
 				if err := sleepCtx(ctx, 80*time.Millisecond); err != nil {
+					retErr = err
 					return err
 				}
-				return tapOnce(35 * time.Millisecond)
+				retErr = tapOnce(35 * time.Millisecond)
+				return retErr
 			}
-			return tapOnce(35 * time.Millisecond)
+			retErr = tapOnce(35 * time.Millisecond)
+			return retErr
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		retErr = err
 		return err
 	}
 	if longPress {
-		_, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "swipe",
+		_, retErr = cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "swipe",
 			strconv.Itoa(pt.X), strconv.Itoa(pt.Y), strconv.Itoa(pt.X), strconv.Itoa(pt.Y), "650")
-		return err
+		return retErr
 	}
 	if doubleTap {
 		if _, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "tap", strconv.Itoa(pt.X), strconv.Itoa(pt.Y)); err != nil {
+			retErr = err
 			return err
 		}
 		if err := sleepCtx(ctx, 80*time.Millisecond); err != nil {
+			retErr = err
 			return err
 		}
-		_, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "tap", strconv.Itoa(pt.X), strconv.Itoa(pt.Y))
-		return err
+		_, retErr = cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "tap", strconv.Itoa(pt.X), strconv.Itoa(pt.Y))
+		return retErr
 	}
-	_, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "tap", strconv.Itoa(pt.X), strconv.Itoa(pt.Y))
-	return err
+	_, retErr = cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "tap", strconv.Itoa(pt.X), strconv.Itoa(pt.Y))
+	return retErr
 }
 
 func (s *androidPluginServer) performAndroidSwipe(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, x1, y1, x2, y2, ms int) error {
@@ -566,15 +591,27 @@ func (s *androidPluginServer) performAndroidSwipe(ctx context.Context, cli andro
 	if ms < 50 || ms > 3000 {
 		ms = 300
 	}
+	startNs := time.Now().UnixNano()
+	via := "adb-input"
+	detail := fmt.Sprintf("%d,%d->%d,%d (%dms)", x1, y1, x2, y2, ms)
+	var retErr error
+	defer func() {
+		if retErr == nil {
+			s.recordActionMarker(dev.Serial, "swipe", detail, via, startNs, time.Now().UnixNano())
+		}
+	}()
 	if surf := s.findSurfaceBySerial(dev.Serial); surf != nil {
 		sx1, sy1, sw, sh, ok1 := s.mapPhysicalToSurface(ctx, dev, surf, x1, y1)
 		sx2, sy2, _, _, ok2 := s.mapPhysicalToSurface(ctx, dev, surf, x2, y2)
 		if ok1 && ok2 {
+			via = "scrcpy"
 			if err := ctx.Err(); err != nil {
+				retErr = err
 				return err
 			}
 			s.notifyCursor(plugin.SurfaceCursor{SessionID: surf.id, Kind: "swipe", X1: sx1, Y1: sy1, X2: sx2, Y2: sy2, Width: sw, Height: sh, DurationMs: ms})
 			if err := surf.sess.Touch(androidmirror.Down, sx1, sy1, sw, sh); err != nil {
+				retErr = err
 				return err
 			}
 			steps := max(4, min(24, ms/16))
@@ -582,24 +619,28 @@ func (s *androidPluginServer) performAndroidSwipe(ctx context.Context, cli andro
 			for i := 1; i <= steps; i++ {
 				if err := sleepCtx(ctx, stepDur); err != nil {
 					_ = surf.sess.Touch(androidmirror.Cancel, sx1, sy1, sw, sh)
+					retErr = err
 					return err
 				}
 				cx := sx1 + ((sx2 - sx1) * i / steps)
 				cy := sy1 + ((sy2 - sy1) * i / steps)
 				if err := surf.sess.Touch(androidmirror.Move, cx, cy, sw, sh); err != nil {
+					retErr = err
 					return err
 				}
 			}
 			if err := ctx.Err(); err != nil {
 				_ = surf.sess.Touch(androidmirror.Cancel, sx2, sy2, sw, sh)
+				retErr = err
 				return err
 			}
-			return surf.sess.Touch(androidmirror.Up, sx2, sy2, sw, sh)
+			retErr = surf.sess.Touch(androidmirror.Up, sx2, sy2, sw, sh)
+			return retErr
 		}
 	}
-	_, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "swipe",
+	_, retErr = cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "swipe",
 		strconv.Itoa(x1), strconv.Itoa(y1), strconv.Itoa(x2), strconv.Itoa(y2), strconv.Itoa(ms))
-	return err
+	return retErr
 }
 
 func (s *androidPluginServer) performAndroidKey(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, keyName string) error {
@@ -610,16 +651,29 @@ func (s *androidPluginServer) performAndroidKey(ctx context.Context, cli android
 	if !ok {
 		return fmt.Errorf("unknown Android key %q", keyName)
 	}
+	startNs := time.Now().UnixNano()
+	via := "adb-input"
+	var retErr error
+	defer func() {
+		if retErr == nil {
+			s.recordActionMarker(dev.Serial, "key", keyName, via, startNs, time.Now().UnixNano())
+		}
+	}()
 	if code == 224 {
-		return s.wakeAndroidDevice(ctx, cli, dev.Serial, s.findSurfaceBySerial(dev.Serial))
+		if s.findSurfaceBySerial(dev.Serial) != nil {
+			via = "scrcpy"
+		}
+		retErr = s.wakeAndroidDevice(ctx, cli, dev.Serial, s.findSurfaceBySerial(dev.Serial))
+		return retErr
 	}
 	if surf := s.findSurfaceBySerial(dev.Serial); surf != nil && surf.sess != nil {
 		if err := surf.sess.Key(code); err == nil {
+			via = "scrcpy"
 			return nil
 		}
 	}
-	_, err := cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "keyevent", strconv.Itoa(code))
-	return err
+	_, retErr = cli.DeviceCommand(ctx, dev.Serial, "shell", "input", "keyevent", strconv.Itoa(code))
+	return retErr
 }
 
 func (s *androidPluginServer) performAndroidFill(ctx context.Context, cli androidmirror.Client, dev androiddevice.Device, target *image.Point, text string, clearFirst, pressEnter bool) error {
@@ -776,7 +830,27 @@ func (s *androidPluginServer) captureAndroidScreenshot(ctx context.Context, cli 
 	return outPath, b.Dx(), b.Dy(), nil
 }
 
-func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, asJSON bool, stdin string, out, errOut *bytes.Buffer) int {
+// resolveLocalPath 按调用方 cwd 解析相对本地路径，避免落入插件安装目录。
+func resolveLocalPath(cwd, p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	if filepath.IsAbs(p) || strings.TrimSpace(cwd) == "" {
+		return p
+	}
+	return filepath.Join(cwd, p)
+}
+
+func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, asJSON bool, stdin, cwd string, out, errOut *bytes.Buffer) int {
 	var clean []string
 	for _, a := range args {
 		if a == "--json" {
@@ -786,7 +860,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		clean = append(clean, a)
 	}
 	if len(clean) == 0 || clean[0] == "-h" || clean[0] == "--help" || clean[0] == "help" {
-		fmt.Fprintln(out, "Usage: posse android <guide|devices|connect|pair|disconnect|observe|screenshot|tap|tap-text|swipe|fill|key|unlock|wait|batch|install|launch|stop|clear-data|uninstall|open-url|top|logcat|info|network|crashes|rotate|throttle|push|pull|ls|mkdir|rm|mv|find|read> [options]")
+		fmt.Fprintln(out, "Usage: posse android <guide|devices|connect|pair|disconnect|observe|screenshot|record|tap|tap-text|swipe|fill|key|unlock|wait|batch|install|launch|stop|clear-data|uninstall|open-url|top|logcat|dumpsys|prop|info|network|crashes|rotate|throttle|push|pull|ls|mkdir|rm|mv|find|read> [options]")
 		return 0
 	}
 	sub := clean[0]
@@ -990,6 +1064,9 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err != nil {
 			return fail(err)
 		}
+		if outPath != "" {
+			outPath = resolveLocalPath(cwd, outPath)
+		}
 		saved, w, h, err := s.captureAndroidScreenshot(ctx, cli, dev, outPath, annotate)
 		if err != nil {
 			return fail(err)
@@ -997,6 +1074,228 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		return emit(map[string]any{"path": saved, "width": w, "height": h, "annotated": annotate}, func() {
 			fmt.Fprintln(out, saved)
 		})
+
+	case "record":
+		var serial, outPath, outDir, format string
+		var duration, maxDur time.Duration
+		var fromSpec, toSpec string
+		var onlyChanged, includePreRoll bool
+		var threshold, scale float64
+		var maxFrames int
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-s", "--serial":
+				if i+1 < len(rest) {
+					i++
+					serial = rest[i]
+				}
+			case "-o", "--out":
+				if i+1 < len(rest) {
+					i++
+					outPath = rest[i]
+				}
+			case "--out-dir", "--frames-dir":
+				if i+1 < len(rest) {
+					i++
+					outDir = rest[i]
+				}
+			case "--duration", "-d":
+				if i+1 < len(rest) {
+					i++
+					d, derr := time.ParseDuration(rest[i])
+					if derr != nil || d <= 0 {
+						return fail(fmt.Errorf("invalid --duration %q", rest[i]))
+					}
+					duration = d
+				}
+			case "--max-duration":
+				if i+1 < len(rest) {
+					i++
+					d, derr := time.ParseDuration(rest[i])
+					if derr != nil || d <= 0 {
+						return fail(fmt.Errorf("invalid --max-duration %q", rest[i]))
+					}
+					maxDur = d
+				}
+			case "--from":
+				if i+1 < len(rest) {
+					i++
+					fromSpec = rest[i]
+				}
+			case "--to":
+				if i+1 < len(rest) {
+					i++
+					toSpec = rest[i]
+				}
+			case "--only-changed":
+				onlyChanged = true
+			case "--include-preroll":
+				includePreRoll = true
+			case "--threshold":
+				if i+1 < len(rest) {
+					i++
+					threshold, _ = strconv.ParseFloat(rest[i], 64)
+				}
+			case "--format":
+				if i+1 < len(rest) {
+					i++
+					format = rest[i]
+				}
+			case "--scale":
+				if i+1 < len(rest) {
+					i++
+					scale, _ = strconv.ParseFloat(rest[i], 64)
+				}
+			case "--max":
+				if i+1 < len(rest) {
+					i++
+					maxFrames, _ = strconv.Atoi(rest[i])
+				}
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		if outPath != "" {
+			outPath = resolveLocalPath(cwd, outPath)
+		}
+		if outDir != "" {
+			outDir = resolveLocalPath(cwd, outDir)
+		}
+		action := ""
+		if len(pos) > 0 {
+			action = strings.ToLower(strings.TrimSpace(pos[0]))
+		}
+		switch {
+		case action == "start":
+			dev, err := resolveDevice(serial)
+			if err != nil {
+				return fail(err)
+			}
+			rc, err := s.startRecording(ctx, cli, dev.Serial, outPath, maxDur)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(rc, func() {
+				fmt.Fprintf(out, "Recording started: %s -> %s (reusedMirror=%v, gopCache=%v)\n", rc.ID, rc.OutPath, rc.ReusedMirror, rc.UsedGOPCache)
+			})
+		case action == "stop":
+			recID := ""
+			if len(pos) > 1 {
+				recID = strings.TrimSpace(pos[1])
+			}
+			targetSerial := serial
+			if recID == "" && targetSerial == "" {
+				if dev, err := resolveDevice(""); err == nil {
+					targetSerial = dev.Serial
+				}
+			}
+			rc, err := s.stopRecording(context.WithoutCancel(ctx), recID, targetSerial, "stopped")
+			if err != nil {
+				return fail(err)
+			}
+			return emit(rc, func() {
+				fmt.Fprintf(out, "Saved %s (%d frames, %dms, %d segments, frames.json: %s)\n",
+					rc.OutPath, rc.FrameCount, rc.DurationMs, rc.Segments, rc.FramesJSONPath)
+				for _, w := range rc.Warnings {
+					fmt.Fprintf(errOut, "warning: %s\n", w)
+				}
+			})
+		case action == "status":
+			recID := ""
+			if len(pos) > 1 {
+				recID = strings.TrimSpace(pos[1])
+			}
+			list, err := s.recordingStatus(recID, serial)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(map[string]any{"recordings": list}, func() {
+				if len(list) == 0 {
+					fmt.Fprintln(out, "No active recording.")
+					return
+				}
+				for _, rc := range list {
+					fmt.Fprintf(out, "%s\t%s\t%s\t%dms\t%s\n", rc.ID, rc.Serial, rc.State, rc.DurationMs, rc.OutPath)
+				}
+			})
+		case action == "frames":
+			if len(pos) < 2 {
+				return fail(errors.New("usage: posse android record frames <recordingId> [--from 1.2s] [--to 2.0s] [--out-dir DIR] [--only-changed] [--format jpg|png] [--scale 0.5] [--max 120]"))
+			}
+			recID := strings.TrimSpace(pos[1])
+			opts := exportFramesOptions{
+				OutDir:         outDir,
+				OnlyChanged:    onlyChanged,
+				DiffThreshold:  threshold,
+				Format:         format,
+				Scale:          scale,
+				MaxFrames:      maxFrames,
+				IncludePreRoll: includePreRoll,
+			}
+			if fromSpec != "" {
+				v, perr := parseTimeOffsetMs(fromSpec)
+				if perr != nil {
+					return fail(perr)
+				}
+				opts.FromMs = &v
+			}
+			if toSpec != "" {
+				v, perr := parseTimeOffsetMs(toSpec)
+				if perr != nil {
+					return fail(perr)
+				}
+				opts.ToMs = &v
+			}
+			res, err := s.exportRecordingFrames(recID, opts)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(res, func() {
+				fmt.Fprintf(out, "Exported %d frame(s) -> %s\n", res.Count, res.OutDir)
+				for _, f := range res.Frames {
+					fmt.Fprintf(out, "  #%d host=%+dms pts=%dms delta=%.1fms diff=%.3f %s\n",
+						f.Index, f.HostRelMs, f.PTSRelMs, f.DeltaMs, f.DiffRatio, f.File)
+				}
+				if res.Truncated {
+					fmt.Fprintf(errOut, "[truncated at --max limit; narrow --from/--to or raise --max]\n")
+				}
+			})
+		case action == "" && duration > 0:
+			if duration > hardRecordMaxDur {
+				duration = hardRecordMaxDur
+			}
+			dev, err := resolveDevice(serial)
+			if err != nil {
+				return fail(err)
+			}
+			capMax := maxDur
+			if capMax < duration+5*time.Second {
+				capMax = min(hardRecordMaxDur, duration+5*time.Second)
+			}
+			started, err := s.startRecording(ctx, cli, dev.Serial, outPath, capMax)
+			if err != nil {
+				return fail(err)
+			}
+			reason := "duration"
+			if serr := sleepCtx(ctx, duration); serr != nil {
+				reason = "canceled"
+			}
+			// 即便 Ctrl-C/断连，仍用 WithoutCancel 完成落盘与回执保存，不丢现场。
+			rc, err := s.stopRecording(context.WithoutCancel(ctx), started.ID, dev.Serial, reason)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(rc, func() {
+				fmt.Fprintf(out, "Saved %s (%d frames, %dms, %d segments, id=%s, frames.json: %s)\n",
+					rc.OutPath, rc.FrameCount, rc.DurationMs, rc.Segments, rc.ID, rc.FramesJSONPath)
+				for _, w := range rc.Warnings {
+					fmt.Fprintf(errOut, "warning: %s\n", w)
+				}
+			})
+		default:
+			return fail(errors.New("usage: posse android record <start|stop [id]|status [id]|frames <id>|--duration 4s> [options]"))
+		}
 
 	case "tap":
 		var serial, whereSpec string
@@ -1708,14 +2007,15 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err != nil {
 			return fail(err)
 		}
+		localSrc := resolveLocalPath(cwd, pos[0])
 		if err := dev.EnsureDir(ctx, pos[1]); err != nil {
 			return fail(err)
 		}
-		if err := dev.Upload(ctx, pos[0], pos[1]); err != nil {
+		if err := dev.Upload(ctx, localSrc, pos[1]); err != nil {
 			return fail(err)
 		}
-		return emit(map[string]any{"pushed": true, "source": pos[0], "dir": pos[1]}, func() {
-			fmt.Fprintf(out, "Pushed %s -> %s\n", pos[0], pos[1])
+		return emit(map[string]any{"pushed": true, "source": localSrc, "dir": pos[1]}, func() {
+			fmt.Fprintf(out, "Pushed %s -> %s\n", localSrc, pos[1])
 		})
 
 	case "pull":
@@ -1727,7 +2027,7 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err != nil {
 			return fail(err)
 		}
-		dst := pos[1]
+		dst := resolveLocalPath(cwd, pos[1])
 		if st, err := os.Stat(dst); err == nil && st.IsDir() {
 			dst = filepath.Join(dst, filepath.Base(pos[0]))
 		}
@@ -1775,9 +2075,11 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err != nil {
 			return fail(err)
 		}
+		startNs := time.Now().UnixNano()
 		if err := dev.LaunchTargetWithOptions(ctx, pos[0], noWait); err != nil {
 			return fail(err)
 		}
+		s.recordActionMarker(dev.Serial, "launch", pos[0], "adb-am", startNs, time.Now().UnixNano())
 		return emit(map[string]any{"launched": true, "noWait": noWait}, func() {
 			fmt.Fprintf(out, "Launched %s\n", pos[0])
 		})
@@ -1791,9 +2093,11 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err != nil {
 			return fail(err)
 		}
+		startNs := time.Now().UnixNano()
 		if err := dev.StopApp(ctx, pos[0]); err != nil {
 			return fail(err)
 		}
+		s.recordActionMarker(dev.Serial, "stop", pos[0], "adb-am", startNs, time.Now().UnixNano())
 		return emit(map[string]bool{"stopped": true}, func() {
 			fmt.Fprintf(out, "Stopped %s\n", pos[0])
 		})
@@ -1807,9 +2111,11 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err != nil {
 			return fail(err)
 		}
+		startNs := time.Now().UnixNano()
 		if err := dev.OpenURL(ctx, pos[0]); err != nil {
 			return fail(err)
 		}
+		s.recordActionMarker(dev.Serial, "open-url", pos[0], "adb-am", startNs, time.Now().UnixNano())
 		return emit(map[string]bool{"opened": true}, func() {
 			fmt.Fprintf(out, "Opened %s\n", pos[0])
 		})
@@ -1823,8 +2129,12 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		if err != nil {
 			return fail(err)
 		}
+		paths := make([]string, len(pos))
+		for i, p := range pos {
+			paths[i] = resolveLocalPath(cwd, p)
+		}
 		var results []androiddevice.InstallResult
-		err = dev.InstallPackages(ctx, pos, func(r androiddevice.InstallResult) {
+		err = dev.InstallPackages(ctx, paths, func(r androiddevice.InstallResult) {
 			results = append(results, r)
 		})
 		if err != nil {
@@ -1885,6 +2195,112 @@ func (s *androidPluginServer) runAndroidCLI(ctx context.Context, args []string, 
 		}
 		return emit(map[string]string{"logcat": text}, func() {
 			fmt.Fprintln(out, text)
+		})
+
+	case "dumpsys":
+		var serial, grepPat string
+		var tailLines, maxBytes int
+		var useRegex bool
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-s", "--serial":
+				if i+1 < len(rest) {
+					i++
+					serial = rest[i]
+				}
+			case "--grep":
+				if i+1 < len(rest) {
+					i++
+					grepPat = rest[i]
+				}
+			case "--regex", "-E":
+				useRegex = true
+			case "--tail", "-n":
+				if i+1 < len(rest) {
+					i++
+					tailLines, _ = strconv.Atoi(rest[i])
+				}
+			case "--max-bytes":
+				if i+1 < len(rest) {
+					i++
+					maxBytes, _ = strconv.Atoi(rest[i])
+				}
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		if len(pos) == 0 {
+			return fail(errors.New("usage: posse android dumpsys <window|display|input|power|battery|SurfaceFlinger|gfxinfo|activity|meminfo|package> [args...] [--grep PAT] [--regex] [--tail N] [--max-bytes N] [-s SERIAL]"))
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		res, err := dev.Dumpsys(ctx, pos[0], pos[1:], androiddevice.DumpsysOptions{
+			Grep:      grepPat,
+			Regex:     useRegex,
+			TailLines: tailLines,
+			MaxBytes:  maxBytes,
+		})
+		if err != nil {
+			return fail(err)
+		}
+		return emit(res, func() {
+			_, _ = out.WriteString(res.Content)
+			if !strings.HasSuffix(res.Content, "\n") && res.Content != "" {
+				fmt.Fprintln(out)
+			}
+			if res.Truncated {
+				fmt.Fprintf(errOut, "\n[truncated: showing %d bytes — use --grep <pat>, --tail N, or --max-bytes N]\n", res.ShownBytes)
+			}
+		})
+
+	case "prop":
+		var serial, prefix string
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "-s", "--serial":
+				if i+1 < len(rest) {
+					i++
+					serial = rest[i]
+				}
+			case "--prefix":
+				if i+1 < len(rest) {
+					i++
+					prefix = rest[i]
+				}
+			default:
+				pos = append(pos, rest[i])
+			}
+		}
+		dev, err := resolveDevice(serial)
+		if err != nil {
+			return fail(err)
+		}
+		if len(pos) > 0 && prefix == "" {
+			val, err := dev.PropValue(ctx, pos[0])
+			if err != nil {
+				return fail(err)
+			}
+			return emit(map[string]string{"key": pos[0], "value": val}, func() {
+				fmt.Fprintln(out, val)
+			})
+		}
+		props, err := dev.Props(ctx, prefix)
+		if err != nil {
+			return fail(err)
+		}
+		keys := make([]string, 0, len(props))
+		for k := range props {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		return emit(map[string]any{"prefix": prefix, "props": props}, func() {
+			for _, k := range keys {
+				fmt.Fprintf(out, "%s=%s\n", k, props[k])
+			}
 		})
 
 	case "info":

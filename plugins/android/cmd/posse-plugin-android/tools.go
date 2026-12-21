@@ -579,6 +579,10 @@ func (s *androidPluginServer) toggleSurfaceAudio(surf *androidSurface) (bool, er
 	return want, nil
 }
 
+func guiRecordTxID(surfaceID string) string {
+	return "gui-rec:" + surfaceID
+}
+
 func (s *androidPluginServer) toggleSurfaceRecord(surf *androidSurface) (any, error) {
 	if surf == nil || surf.media == nil {
 		return nil, fmt.Errorf("recording engine unavailable")
@@ -588,14 +592,16 @@ func (s *androidPluginServer) toggleSurfaceRecord(surf *androidSurface) (any, er
 		surf.stateMu.Lock()
 		path := surf.recordPath
 		surf.stateMu.Unlock()
-		if err := surf.media.StopRecording(); err != nil {
-			return nil, err
-		}
+		err := surf.media.StopRecording()
 		surf.stateMu.Lock()
 		surf.recordPath = ""
 		surf.recordAt = time.Time{}
 		surf.stateMu.Unlock()
+		s.conn.EndTransaction(guiRecordTxID(surf.id))
 		s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, Recording: boolPtr(false), RecordingElapsedSec: 0})
+		if err != nil {
+			return nil, err
+		}
 		return plugin.CaptureResult{
 			SessionID: surf.id,
 			Kind:      "recording",
@@ -613,6 +619,7 @@ func (s *androidPluginServer) toggleSurfaceRecord(surf *androidSurface) (any, er
 	surf.recordPath = outPath
 	surf.recordAt = time.Now()
 	surf.stateMu.Unlock()
+	s.conn.BeginTransaction(guiRecordTxID(surf.id), "recording")
 	s.notifyState(plugin.SurfaceState{SessionID: surf.id, Ready: true, Recording: boolPtr(true), RecordingElapsedSec: 1})
 	return map[string]any{"recording": true}, nil
 }

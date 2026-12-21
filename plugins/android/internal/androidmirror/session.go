@@ -48,43 +48,171 @@ func (c Client) Devices(ctx context.Context) ([]Device, error) {
 	return parseDevices(out), nil
 }
 
+var bridgeStartMu sync.Mutex
+
+type bridgeProbeStatus int
+
+const (
+	bridgeProbeAbsent bridgeProbeStatus = iota
+	bridgeProbeCompatible
+	bridgeProbeIncompatible
+)
+
 func (c Client) command(setup, lifetime context.Context, args ...string) (*exec.Cmd, error) {
+	return c.commandWithOptions(setup, lifetime, true, args...)
+}
+
+func (c Client) commandWithOptions(setup, lifetime context.Context, autoStart bool, args ...string) (*exec.Cmd, error) {
 	port := c.bridgePort
 	if port == 0 {
 		port = 5037
 	}
-	if err := checkLocalBridge(setup, port); err != nil {
-		return nil, err
+	if autoStart {
+		if err := c.ensureServer(setup, port); err != nil {
+			return nil, err
+		}
+	} else {
+		running, err := checkLocalBridge(setup, port)
+		if err != nil {
+			return nil, err
+		}
+		if !running {
+			return nil, errors.New("local Android bridge is not running")
+		}
 	}
-	// -L 固定本机服务端，且与 checkLocalBridge 一致使用 IPv4 127.0.0.1，避免误连 ::1 杀掉外部 adb server。
+	// 普通命令始终固定 IPv4 127.0.0.1，避免绕过锁自动拉起或误连 ::1 杀掉外部不兼容 adb server。
 	args = append([]string{"-L", "tcp:127.0.0.1:" + strconv.Itoa(port)}, args...)
 	cmd := exec.CommandContext(lifetime, c.ADBPath, args...)
 	cmd.WaitDelay = time.Second
 	return cmd, nil
 }
 
-func checkLocalBridge(ctx context.Context, port int) error {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return nil // 此时允许随包 adb 启动本机服务。
-	}
+func isIPv6AbsentErr(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EADDRNOTAVAIL) ||
+		errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EAFNOSUPPORT) ||
+		errors.Is(err, syscall.EHOSTUNREACH)
+}
+
+func probeBridgeEndpoint(ctx context.Context, network, addr string) (bridgeProbeStatus, string, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(dialCtx, network, addr)
 	if err != nil {
-		return err
+		if network == "tcp4" && errors.Is(err, syscall.ECONNREFUSED) {
+			return bridgeProbeAbsent, "", nil
+		}
+		if network == "tcp6" && isIPv6AbsentErr(err) {
+			return bridgeProbeAbsent, "", nil
+		}
+		return bridgeProbeAbsent, "", err
 	}
 	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	stop := context.AfterFunc(dialCtx, func() { conn.Close() })
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(time.Second))
 	// ADB CLI 遇到不同的 server 协议号会自动杀掉它，影响其他正在调试的应用。
 	// 先直接读取 host:version。随包 platform-tools 35.0.2 对应 ADB server 协议 41 (0x29)。
 	if _, err := io.WriteString(conn, "000chost:version"); err != nil {
-		return err
+		return bridgeProbeIncompatible, "", nil
 	}
 	var reply [12]byte
-	if _, err := io.ReadFull(conn, reply[:]); err != nil || string(reply[:]) != "OKAY00040029" {
-		return errors.New("existing local Android bridge is incompatible with the bundled tools")
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return bridgeProbeIncompatible, "", nil
 	}
-	return nil
+	got := string(reply[:])
+	if got != "OKAY00040029" {
+		return bridgeProbeIncompatible, got, nil
+	}
+	return bridgeProbeCompatible, got, nil
+}
+
+var errIncompatibleBridge = errors.New("existing local Android bridge is incompatible with the bundled tools")
+
+func checkLocalBridge(ctx context.Context, port int) (bool, error) {
+	portStr := strconv.Itoa(port)
+	v4, v4Ver, err := probeBridgeEndpoint(ctx, "tcp4", net.JoinHostPort("127.0.0.1", portStr))
+	if err != nil {
+		return false, err
+	}
+	if v4 == bridgeProbeIncompatible {
+		return false, fmt.Errorf("%w (127.0.0.1:%d got %q, expected OKAY00040029)", errIncompatibleBridge, port, v4Ver)
+	}
+	v6, v6Ver, err := probeBridgeEndpoint(ctx, "tcp6", net.JoinHostPort("::1", portStr))
+	if err != nil {
+		return false, err
+	}
+	if v6 == bridgeProbeIncompatible {
+		return false, fmt.Errorf("%w ([::1]:%d got %q, expected OKAY00040029)", errIncompatibleBridge, port, v6Ver)
+	}
+	if v4 == bridgeProbeCompatible {
+		return true, nil
+	}
+	if v6 == bridgeProbeCompatible {
+		return false, fmt.Errorf("existing local Android bridge is only listening on [::1]:%d; stop it or bind 127.0.0.1:%d instead of starting a second server", port, port)
+	}
+	return false, nil
+}
+
+// ensureServer 在本机无 ADB 守护进程时，通过唯一受锁保护的入口使用 -L tcp:localhost:<port> start-server 拉起。
+// platform-tools 35.0.2 将 tcp:127.0.0.1:<port> 视为远端 host 并拒绝自动启动，因此只有这里使用 localhost。
+func (c Client) ensureServer(ctx context.Context, port int) error {
+	if running, err := checkLocalBridge(ctx, port); err != nil || running {
+		return err
+	}
+	if c.ADBPath == "" {
+		return errors.New("bundled Android bridge executable is not configured")
+	}
+
+	bridgeStartMu.Lock()
+	defer bridgeStartMu.Unlock()
+
+	if running, err := checkLocalBridge(ctx, port); err != nil || running {
+		return err
+	}
+
+	startCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(startCtx, c.ADBPath, "-L", "tcp:localhost:"+strconv.Itoa(port), "start-server")
+	cmd.WaitDelay = time.Second
+	out, startErr := cmd.CombinedOutput()
+
+	// 无论 start-server 成功或因外部并发绑定失败，先复探一次端口状态再决定是否报错。
+	if running, probeErr := checkLocalBridge(startCtx, port); probeErr != nil {
+		return probeErr
+	} else if running {
+		return nil
+	}
+	if startErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if msg := bytes.TrimSpace(out); len(msg) > 0 {
+			return fmt.Errorf("Android bridge start-server: %s", msg)
+		}
+		return fmt.Errorf("Android bridge start-server: %w", startErr)
+	}
+	return fmt.Errorf("Android bridge did not start listening on 127.0.0.1:%d", port)
+}
+
+func (c Client) adbNoStart(ctx context.Context, args ...string) (string, error) {
+	cmd, err := c.commandWithOptions(ctx, ctx, false, args...)
+	if err != nil {
+		return "", err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0 {
+			return "", fmt.Errorf("Android bridge: %s", bytes.TrimSpace(exit.Stderr))
+		}
+		return "", fmt.Errorf("Android bridge: %w", err)
+	}
+	return string(out), nil
 }
 
 func (c Client) adb(ctx context.Context, args ...string) (string, error) {
@@ -343,6 +471,10 @@ func checkServer(path string) error {
 	return nil
 }
 
+func (s *Session) adbNoStart(ctx context.Context, args ...string) (string, error) {
+	return s.client.adbNoStart(ctx, append([]string{"-s", s.serial}, args...)...)
+}
+
 func (s *Session) adb(ctx context.Context, args ...string) (string, error) {
 	return s.client.adb(ctx, append([]string{"-s", s.serial}, args...)...)
 }
@@ -414,16 +546,17 @@ func (s *Session) Close() {
 		defer stop()
 		if s.forwardPending {
 			// tcp:0 分配成功但回复丢失时，只能按专属 socket 找回并撤销那条转发。
-			lines, _ := s.adb(ctx, "forward", "--list")
+			// 关闭清理路径不触发自动拉起已退出的 adb server。
+			lines, _ := s.adbNoStart(ctx, "forward", "--list")
 			for _, line := range strings.Split(lines, "\n") {
 				p := strings.Fields(line)
 				if len(p) == 3 && p[0] == s.serial && p[2] == s.socket {
-					_, _ = s.adb(ctx, "forward", "--remove", p[1])
+					_, _ = s.adbNoStart(ctx, "forward", "--remove", p[1])
 				}
 			}
 		}
 		// 服务正常启动后会自行 unlink；未完成握手或 push 失败时也要回收此会话的文件。
-		_, _ = s.adb(ctx, "shell", "rm", "-f", s.jar)
+		_, _ = s.adbNoStart(ctx, "shell", "rm", "-f", s.jar)
 	})
 }
 

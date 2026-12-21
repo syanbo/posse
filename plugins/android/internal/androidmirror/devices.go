@@ -9,7 +9,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -75,23 +74,11 @@ func (c Client) TrackDevices(ctx context.Context, onUpdate func([]Device)) error
 	if port == 0 {
 		port = 5037
 	}
-	if err := checkLocalBridge(ctx, port); err != nil {
+	if err := c.ensureServer(ctx, port); err != nil {
 		return err
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
-	if errors.Is(err, syscall.ECONNREFUSED) && c.ADBPath != "" {
-		startCtx, cancelStart := context.WithTimeout(ctx, 10*time.Second)
-		_, startErr := c.adb(startCtx, "start-server")
-		cancelStart()
-		if startErr != nil {
-			return startErr
-		}
-		if err := checkLocalBridge(ctx, port); err != nil {
-			return err
-		}
-		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
-	}
 	if err != nil {
 		return err
 	}

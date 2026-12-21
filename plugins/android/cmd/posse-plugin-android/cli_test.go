@@ -39,6 +39,15 @@ func TestAndroidCLIFlagHelpers(t *testing.T) {
 	if got := escapeADBInputText("hi there & $1"); got != `hi%sthere%s\&%s\$1` {
 		t.Fatalf("escapeADBInputText = %q", got)
 	}
+	if got := resolveLocalPath("/tmp/work", "out/a.mp4"); got != "/tmp/work/out/a.mp4" {
+		t.Fatalf("resolveLocalPath relative = %q", got)
+	}
+	if got := resolveLocalPath("/tmp/work", "/var/tmp/b.mp4"); got != "/var/tmp/b.mp4" {
+		t.Fatalf("resolveLocalPath abs = %q", got)
+	}
+	if got := resolveLocalPath("", "out/a.mp4"); got != "out/a.mp4" {
+		t.Fatalf("resolveLocalPath empty cwd = %q", got)
+	}
 }
 
 func TestAndroidPrefsTool(t *testing.T) {

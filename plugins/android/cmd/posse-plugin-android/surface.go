@@ -70,6 +70,12 @@ type androidSurface struct {
 	frameW       int
 	frameH       int
 	firstFrameAt atomic.Int64
+
+	tapMu     sync.Mutex
+	tapID     string
+	packetTap func(androidmirror.Packet, int64)
+	tapEOF    func(string)
+	gopCache  surfaceGOPCache
 }
 
 func float64Ptr(v float64) *float64 { return &v }
@@ -343,6 +349,9 @@ func (s *androidPluginServer) pumpMediaNotices(ctx context.Context, surf *androi
 			}
 			if err != nil {
 				playing, recording := surf.media.Status()
+				if !recording {
+					s.conn.EndTransaction(guiRecordTxID(surf.id))
+				}
 				s.notifyState(plugin.SurfaceState{
 					SessionID:  surf.id,
 					Ready:      true,
@@ -466,6 +475,8 @@ func (s *androidPluginServer) pumpVideo(ctx context.Context, cli androidmirror.C
 			disconnectErr = err
 			return
 		}
+		// 解码之前先把原始 H.264 包与会话头包同步给有界 GOP 缓存与在途录制 tap，避免漏包或被解码错误拦截。
+		surf.dispatchPacket(pkt, time.Now().UnixNano())
 		if len(pkt.Data) == 0 {
 			// scrcpy 4.1 尺寸变更/旋转包：主动重置 VideoToolbox 参数集与会话。
 			surf.dec.Reset()
@@ -1339,6 +1350,7 @@ func destroySurface(surf *androidSurface) {
 	if surf == nil {
 		return
 	}
+	surf.closePacketTapAndGOP("mirror_closed")
 	surf.stateMu.Lock()
 	busyCancel := surf.busyCancel
 	surf.busyCancel = nil
@@ -1371,6 +1383,7 @@ func (s *androidPluginServer) closeSurface(id string) {
 	if !ok {
 		return
 	}
+	s.conn.EndTransaction(guiRecordTxID(id))
 	// 关闭投屏时自动停止由界面开启的弱网模拟，避免遗忘导致手机断网/变慢
 	if s.throttle != nil && surf != nil {
 		if cli, err := s.bridge(); err == nil {
@@ -1399,6 +1412,9 @@ func (s *androidPluginServer) closeAllSurfaces() {
 		}
 	}
 	for _, surf := range list {
+		if surf != nil {
+			s.conn.EndTransaction(guiRecordTxID(surf.id))
+		}
 		if s.throttle != nil && surf != nil {
 			if cli, err := s.bridge(); err == nil {
 				_ = s.throttle.Stop(context.Background(), cli, surf.serial, true)
