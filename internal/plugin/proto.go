@@ -18,6 +18,32 @@ import (
 // MaxFrameBytes 限制单行 NDJSON 帧大小，防止恶意或异常插件撑爆 possed 64 MiB 堆上限。
 const MaxFrameBytes = 4 << 20
 
+// EventTransaction 是插件向宿主汇报长事务起止（如录屏）的事件名，用于阻止空闲回收与 daemon 交接打断。
+const EventTransaction = "plugin.transaction"
+
+// TransactionEvent 描述插件上报的有状态事务边界。
+type TransactionEvent struct {
+	ID     string `json:"id"`
+	Action string `json:"action"` // "begin" | "end"
+	Kind   string `json:"kind,omitempty"`
+}
+
+// BeginTransaction 通知宿主开始一项不可被自动交接或空闲回收打断的事务（按 txID 幂等去重）。
+func (c *Conn) BeginTransaction(txID, kind string) {
+	if c == nil || txID == "" {
+		return
+	}
+	_ = c.Notify(EventTransaction, TransactionEvent{ID: txID, Action: "begin", Kind: kind})
+}
+
+// EndTransaction 通知宿主结束指定事务。
+func (c *Conn) EndTransaction(txID string) {
+	if c == nil || txID == "" {
+		return
+	}
+	_ = c.Notify(EventTransaction, TransactionEvent{ID: txID, Action: "end"})
+}
+
 // RPCError 是跨进程结构化错误。
 type RPCError struct {
 	Code    string `json:"code"`

@@ -52,8 +52,47 @@ type runningPlugin struct {
 	idleTimeout    time.Duration
 	lastUsedUnix   atomic.Int64
 	activeTx       atomic.Int64
+	txMu           sync.Mutex
+	hostTx         int64
+	pluginTxIDs    map[string]struct{}
 	surfaceViewers atomic.Int64
 	exited         chan struct{}
+}
+
+func (rp *runningPlugin) applyTransactionEvent(ev TransactionEvent) (becameZero bool) {
+	if ev.ID == "" {
+		return false
+	}
+	rp.txMu.Lock()
+	defer rp.txMu.Unlock()
+	if rp.pluginTxIDs == nil {
+		rp.pluginTxIDs = map[string]struct{}{}
+	}
+	prev := rp.hostTx + int64(len(rp.pluginTxIDs))
+	switch ev.Action {
+	case "begin":
+		rp.pluginTxIDs[ev.ID] = struct{}{}
+	case "end":
+		delete(rp.pluginTxIDs, ev.ID)
+	default:
+		return false
+	}
+	next := rp.hostTx + int64(len(rp.pluginTxIDs))
+	rp.activeTx.Store(next)
+	return prev > 0 && next == 0
+}
+
+func (rp *runningPlugin) addHostTx(delta int64) (becameZero bool) {
+	rp.txMu.Lock()
+	defer rp.txMu.Unlock()
+	prev := rp.hostTx + int64(len(rp.pluginTxIDs))
+	rp.hostTx += delta
+	if rp.hostTx < 0 {
+		rp.hostTx = 0
+	}
+	next := rp.hostTx + int64(len(rp.pluginTxIDs))
+	rp.activeTx.Store(next)
+	return prev > 0 && next == 0
 }
 
 // Manager 负责 possed 侧所有 RPC 插件的按需拉起、空闲休眠、优雅停止、内存聚合与交接锁门禁。
@@ -251,10 +290,18 @@ func (m *Manager) startOne(ctx context.Context, id string) (*runningPlugin, erro
 
 	conn.OnEvent(func(event string, params json.RawMessage) {
 		rp.lastUsedUnix.Store(time.Now().UnixNano())
-		if event == "surface.frame" {
+		switch event {
+		case "surface.frame":
 			var sig FrameSignal
 			if json.Unmarshal(params, &sig) == nil && sig.SessionID != "" {
 				m.frames.Push(sig)
+			}
+		case EventTransaction:
+			var ev TransactionEvent
+			if json.Unmarshal(params, &ev) == nil && rp.applyTransactionEvent(ev) {
+				if rp.surfaceViewers.Load() == 0 && rp.conn != nil {
+					_ = rp.conn.Notify("surface.stopAllStreams", nil)
+				}
 			}
 		}
 		if m.opts.OnEvent != nil {
@@ -306,10 +353,14 @@ func (m *Manager) BeginTransaction(id string) func() {
 	if rp == nil {
 		return func() {}
 	}
-	rp.activeTx.Add(1)
+	rp.addHostTx(1)
 	var once sync.Once
 	return func() {
-		once.Do(func() { rp.activeTx.Add(-1) })
+		once.Do(func() {
+			if rp.addHostTx(-1) && rp.surfaceViewers.Load() == 0 && rp.conn != nil {
+				_ = rp.conn.Notify("surface.stopAllStreams", nil)
+			}
+		})
 	}
 }
 

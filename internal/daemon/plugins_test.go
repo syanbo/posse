@@ -112,6 +112,10 @@ func TestPluginCLIIsMutatingAndActiveCancel(t *testing.T) {
 		{"logs", "-u", "UDID1"},
 		{"throttle"},
 		{"throttle", "status", "-s", "SER1"},
+		{"record", "start", "-s", "SER1"},
+		{"record", "--duration", "4s"},
+		{"dumpsys", "window", "windows", "--grep", "mFrame"},
+		{"prop", "--prefix", "hw_sc."},
 	}
 	for _, args := range readOnly {
 		if mut, _ := pluginCLIIsMutating(plugin.OfficialAndroid, args); mut {

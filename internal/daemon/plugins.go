@@ -466,6 +466,7 @@ func pluginCLIIsMutating(pluginID string, args []string) (mutating bool, deviceI
 	}
 	switch sub {
 	case "", "guide", "help", "devices", "observe", "top", "logs", "screenshot",
+		"record", "dumpsys", "prop",
 		"info", "network", "crashes", "find", "read", "ls", "list", "status", "apps", "pull":
 		return false, deviceID
 	case "logcat":

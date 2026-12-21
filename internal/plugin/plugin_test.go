@@ -858,3 +858,122 @@ func TestCompareVersionsAndCheckOfficialUpdates(t *testing.T) {
 		t.Fatalf("expected link/symlink plugin skipped, got updates=%+v err=%v", updatesLinked, err)
 	}
 }
+
+func TestPluginTransactionEventLifecycle(t *testing.T) {
+	rp := &runningPlugin{id: OfficialAndroid}
+	m := &Manager{running: map[string]*runningPlugin{OfficialAndroid: rp}}
+
+	if m.HasActiveTransactions() {
+		t.Fatal("expected no active transactions initially")
+	}
+	// 重复 begin 同一 ID 幂等去重
+	if rp.applyTransactionEvent(TransactionEvent{ID: "rec-1", Action: "begin", Kind: "recording"}) {
+		t.Fatal("begin should not report becameZero")
+	}
+	if rp.applyTransactionEvent(TransactionEvent{ID: "rec-1", Action: "begin", Kind: "recording"}) {
+		t.Fatal("duplicate begin should not report becameZero")
+	}
+	if got := rp.activeTx.Load(); got != 1 || !m.HasActiveTransactions() {
+		t.Fatalf("activeTx = %d, HasActiveTransactions = %v", got, m.HasActiveTransactions())
+	}
+
+	// 与宿主侧 BeginTransaction 叠加计数互不干扰
+	endHost := m.BeginTransaction(OfficialAndroid)
+	if got := rp.activeTx.Load(); got != 2 {
+		t.Fatalf("expected activeTx=2 with host+plugin tx, got %d", got)
+	}
+	if rp.applyTransactionEvent(TransactionEvent{ID: "rec-1", Action: "end"}) {
+		t.Fatal("ending plugin tx while host tx remains should not report becameZero")
+	}
+	if got := rp.activeTx.Load(); got != 1 {
+		t.Fatalf("expected activeTx=1 after plugin tx ended, got %d", got)
+	}
+	// 重复 end 不会下溢
+	if rp.applyTransactionEvent(TransactionEvent{ID: "rec-1", Action: "end"}) {
+		t.Fatal("duplicate end should not report becameZero")
+	}
+	endHost()
+	if got := rp.activeTx.Load(); got != 0 || m.HasActiveTransactions() {
+		t.Fatalf("expected activeTx=0 after all ended, got %d", got)
+	}
+
+	// 仅插件事务从 1 归 0 时应返回 becameZero=true
+	rp.applyTransactionEvent(TransactionEvent{ID: "rec-2", Action: "begin", Kind: "recording"})
+	if !rp.applyTransactionEvent(TransactionEvent{ID: "rec-2", Action: "end"}) {
+		t.Fatal("expected becameZero=true when last plugin tx ends")
+	}
+}
+
+func TestPluginTransactionWireRoundTrip(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	hostConn := NewConn(c1)
+	pluginConn := NewConn(c2)
+
+	rp := &runningPlugin{id: OfficialAndroid, conn: hostConn}
+	m := &Manager{running: map[string]*runningPlugin{OfficialAndroid: rp}}
+
+	gotStopAll := make(chan struct{}, 1)
+	pluginConn.OnEvent(func(event string, _ json.RawMessage) {
+		if event == "surface.stopAllStreams" {
+			select {
+			case gotStopAll <- struct{}{}:
+			default:
+			}
+		}
+	})
+	gotBegin := make(chan struct{}, 1)
+	hostConn.OnEvent(func(event string, params json.RawMessage) {
+		if event != EventTransaction {
+			return
+		}
+		var ev TransactionEvent
+		if json.Unmarshal(params, &ev) == nil {
+			becameZero := rp.applyTransactionEvent(ev)
+			if ev.Action == "begin" {
+				select {
+				case gotBegin <- struct{}{}:
+				default:
+				}
+			}
+			if becameZero && rp.surfaceViewers.Load() == 0 {
+				_ = rp.conn.Notify("surface.stopAllStreams", nil)
+			}
+		}
+	})
+
+	hostConn.StartLoop()
+	pluginConn.StartLoop()
+	defer hostConn.Close()
+	defer pluginConn.Close()
+
+	// 模拟关窗后无观看者但有活跃录屏：BeginTransaction 后 activeTx=1，EndTransaction 后归 0 并收到 stopAllStreams。
+	pluginConn.BeginTransaction("cli-rec:rec_wire_1", "recording")
+	select {
+	case <-gotBegin:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for BeginTransaction wire event")
+	}
+	if !m.HasActiveTransactions() {
+		t.Fatal("expected HasActiveTransactions=true after BeginTransaction")
+	}
+	// 观看者为 0 时调用 SetSurfaceViewers(0) 不应提前发 stopAllStreams
+	m.SetSurfaceViewers(OfficialAndroid, 0)
+	select {
+	case <-gotStopAll:
+		t.Fatal("unexpected surface.stopAllStreams while transaction is active")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	pluginConn.EndTransaction("cli-rec:rec_wire_1")
+	select {
+	case <-gotStopAll:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected surface.stopAllStreams once last transaction ended with 0 viewers")
+	}
+	if m.HasActiveTransactions() {
+		t.Fatal("expected HasActiveTransactions=false after EndTransaction")
+	}
+}
