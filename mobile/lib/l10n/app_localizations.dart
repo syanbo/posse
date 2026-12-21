@@ -6902,12 +6902,6 @@ abstract class AppLocalizations {
   /// **'Active window moved to virtual display'**
   String get deskVirtualMoved;
 
-  /// Floating pill hint shown in portrait mode when viewing a 16:9 physical screen.
-  ///
-  /// In en, this message translates to:
-  /// **'Switch to phone virtual display'**
-  String get deskVirtualAutoHint;
-
   /// Toolbar button tooltip to shrink fullscreen desktop into a terminal 2D PiP window.
   ///
   /// In en, this message translates to:

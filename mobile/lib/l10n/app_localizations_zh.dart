@@ -3835,9 +3835,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deskVirtualMoved => '已将活跃窗口移入虚拟屏';
 
   @override
-  String get deskVirtualAutoHint => '切换为手机虚拟屏铺满画面';
-
-  @override
   String get deskShrinkToPip => '缩为小窗';
 
   @override

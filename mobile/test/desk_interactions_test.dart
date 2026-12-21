@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -6,10 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posse_mobile/app_state.dart';
 import 'package:posse_mobile/desk/desk_page.dart';
+import 'package:posse_mobile/desk/keys.dart';
 import 'package:posse_mobile/desk/mods.dart';
 import 'package:posse_mobile/desk/plugin.dart';
 import 'package:posse_mobile/desk/wire.dart';
 import 'package:posse_mobile/l10n/l10n.dart';
+import 'package:posse_mobile/protocol/e2ee.dart';
 import 'package:posse_mobile/protocol/pairing.dart';
 import 'package:posse_mobile/protocol/rpc.dart';
 import 'package:posse_mobile/ui/theme.dart';
@@ -1208,6 +1211,115 @@ void main() {
       await _flush(tester);
     },
   );
+
+  testWidgets(
+    'virtual spotlight keeps hidden TextField alive when quick pill hides and resists nav-bar inset flicker',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      _mockChannels(tester);
+      _setSurface(tester, const Size(400, 840));
+
+      final rpc = _FakeRpc();
+      final receiver = _FakeReceiver();
+      final model = _FakeModel(
+        rpc,
+        keyB64: base64Encode(List<int>.filled(32, 7)),
+      );
+      addTearDown(model.dispose);
+      addTearDown(rpc.frames.close);
+      addTearDown(receiver.frames.close);
+      model.updateSettings((s) => s.deskGesturesSeen = true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: posseTheme(Brightness.dark),
+          home: DeskPage(model: model, receiver: receiver),
+        ),
+      );
+      await _waitSubscribed(tester, rpc);
+      rpc.frames.add({
+        'type': 'ready',
+        'port': 50000,
+        'codec': 'hevc',
+        'nonceB64': base64Encode(List<int>.filled(16, 7)),
+        'virtualDisplay': true,
+        'moveActiveWindow': true,
+      });
+      rpc.frames.add({
+        'type': 'displays',
+        'current': 9,
+        'displays': [
+          {
+            'id': 1,
+            'name': 'DELL P24',
+            'x': 0,
+            'y': 0,
+            'w': 1920,
+            'h': 1080,
+            'pw': 3840,
+            'ph': 2160,
+            'main': true,
+          },
+          {
+            'id': 9,
+            'name': 'Posse Virtual',
+            'x': 1920,
+            'y': 0,
+            'w': 456,
+            'h': 964,
+            'pw': 912,
+            'ph': 1928,
+            'main': false,
+            'isVirtual': true,
+            'refreshRate': 120,
+          },
+        ],
+      });
+      await _flush(tester);
+      receiver.emitVideo();
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('desk-virtual-auto-hint')), findsNothing);
+      expect(
+        find.byKey(const Key('desk-virtual-quick-actions')),
+        findsOneWidget,
+      );
+
+      final before = tester.state<EditableTextState>(find.byType(EditableText));
+      receiver.timeline.clear();
+      await tester.tap(find.byKey(const Key('desk-virtual-pill-spotlight')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 快捷胶囊随键盘收起时，隐藏 TextField 必须保持同一实例不被误拆，避免触发 TextInput.hide。
+      final after = tester.state<EditableTextState>(find.byType(EditableText));
+      expect(identical(before, after), isTrue);
+      expect(after.widget.focusNode.hasFocus, isTrue);
+      expect(find.byKey(const Key('desk-virtual-quick-actions')), findsNothing);
+
+      // Android 12+ 沉浸式动画途中的 40dp 导航栏 inset 闪动不得误判为外部收起输入法。
+      tester.view.viewInsets = const FakeViewPadding(bottom: 40);
+      await tester.pump();
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pump();
+      expect(after.widget.focusNode.hasFocus, isTrue);
+
+      // 80ms 后应发送 ⌘Space 唤起 Mac 聚焦搜索。
+      final keyEvents = receiver.timeline
+          .where((e) => e.kind == deskEventKeyDown || e.kind == deskEventKeyUp)
+          .map((e) => (e.kind, e.hid))
+          .toList();
+      expect(keyEvents, [
+        (deskEventKeyDown, 0xE3),
+        (deskEventKeyDown, 0x2C),
+        (deskEventKeyUp, 0x2C),
+        (deskEventKeyUp, 0xE3),
+      ]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+  );
 }
 
 void _setSurface(WidgetTester tester, Size size) {
@@ -1264,6 +1376,20 @@ class _FakeReceiver extends DeskReceiver {
   }
 
   @override
+  Future<int> start({
+    String? host,
+    int? port,
+    String? tsHost,
+    int? tsPort,
+    String? relay,
+    Uint8List? relayToken,
+    required Uint8List keyToPhone,
+    required Uint8List keyToMac,
+    DeskCodec codec = DeskCodec.hevc,
+    bool nack = false,
+  }) async => 1;
+
+  @override
   Stream<DeskStats> stats() => frames.stream;
 
   @override
@@ -1293,6 +1419,14 @@ class _FakeRpc implements PhoneRpc {
   final frames = StreamController<Map<String, Object?>>.broadcast();
   var failSubscribe = false;
   var subscribeCount = 0;
+
+  @override
+  final E2eeSession session = E2eeSession(
+    id: Uint8List(16),
+    sendKey: Uint8List(32),
+    recvKey: Uint8List(32),
+    transcriptHash: Uint8List(32),
+  );
 
   @override
   Future<RpcStream> subscribe(

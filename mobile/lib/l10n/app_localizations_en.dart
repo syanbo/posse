@@ -4021,9 +4021,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deskVirtualMoved => 'Active window moved to virtual display';
 
   @override
-  String get deskVirtualAutoHint => 'Switch to phone virtual display';
-
-  @override
   String get deskShrinkToPip => 'Shrink to PiP';
 
   @override

@@ -5445,10 +5445,6 @@
   "@deskVirtualMoved": {
     "description": "Toast message shown after moving the frontmost window to the virtual display."
   },
-  "deskVirtualAutoHint": "Switch to phone virtual display",
-  "@deskVirtualAutoHint": {
-    "description": "Floating pill hint shown in portrait mode when viewing a 16:9 physical screen."
-  },
   "deskShrinkToPip": "Shrink to PiP",
   "@deskShrinkToPip": {
     "description": "Toolbar button tooltip to shrink fullscreen desktop into a terminal 2D PiP window."

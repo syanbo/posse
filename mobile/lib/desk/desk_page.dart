@@ -145,6 +145,7 @@ class _DeskPageState extends State<DeskPage>
   var _keyboardVisible = false;
   var _hadSystemKeyboard = false;
   var _unfocusingDismissedKeyboard = false;
+  Timer? _spotlightTimer;
   var _inactive = false;
 
   StreamSubscription<DeskStats>? _statsSub;
@@ -234,7 +235,6 @@ class _DeskPageState extends State<DeskPage>
   bool _virtualDisplaySupported = false;
   bool _moveActiveWindowSupported = false;
   bool _virtualActive = false;
-  bool _virtualHintDismissed = false;
   bool _virtualActionsDismissed = false;
   bool _handedOff = false;
   final _virtualDebouncer = DeskVirtualDisplayDebouncer();
@@ -420,6 +420,7 @@ class _DeskPageState extends State<DeskPage>
     widget.model.removeListener(_followComputer);
     unawaited(_postureSub?.cancel());
     _noteTimer?.cancel();
+    _spotlightTimer?.cancel();
     _virtualDebouncer.dispose();
     _chromeHideHintTimer?.cancel();
     _chromeHideHintTimer = null;
@@ -1720,11 +1721,18 @@ class _DeskPageState extends State<DeskPage>
     }
     final hid = deskKeyHid['Space'];
     if (hid == null) return;
-    _sendChordKey(hid, const {DeskMod.command});
-    _noteInput();
+    // 先把鼠标移到虚拟屏中央以指向当前屏，再拉起手机输入法，最后延迟一帧发 ⌘Space，
+    // 避免 _keyboardChanged 里的硬件键释放和系统聚焦快捷键相撞。
+    _link.move(deskAxis(0.5), deskAxis(0.5));
     if (!_systemKeyboardActive) {
       _toggleKeyboard();
     }
+    _spotlightTimer?.cancel();
+    _spotlightTimer = Timer(const Duration(milliseconds: 80), () {
+      if (!mounted || !_up || _observeOnly) return;
+      _sendChordKey(hid, const {DeskMod.command});
+      _noteInput();
+    });
   }
 
   bool get _canShrinkToPip =>
@@ -2809,13 +2817,21 @@ class _DeskPageState extends State<DeskPage>
       FocusManager.instance.primaryFocus?.unfocus();
       unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
     } else {
+      _hadSystemKeyboard = false;
       final hadFocus = _keyboard.hasFocus;
       _keyboard.requestFocus();
-      // 焦点仍在但系统键盘已被外部收起时，主动请系统重新拉起输入法。
+      // 焦点仍在或 Android 沉浸式下首次 requestFocus 未主动弹起时，在帧后显式请求拉起输入法。
       if (hadFocus) {
         unawaited(
           SystemChannels.textInput.invokeMethod<void>('TextInput.show'),
         );
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_keyboard.hasFocus || _keyboardVisible) return;
+          unawaited(
+            SystemChannels.textInput.invokeMethod<void>('TextInput.show'),
+          );
+        });
       }
     }
   }
@@ -2869,10 +2885,14 @@ class _DeskPageState extends State<DeskPage>
     final keys = _chrome.keysVisible(_keyboardUp);
     // 键盘和快捷键栏盖在画面上，画面不跟着缩：缩了整张桌面变小，字更难看清
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    // Android 12+ 沉浸式拉起输入法期间，导航栏/insets 动画会先闪出约 40dp 再回 0，
+    // 只有达到软键盘高度（>= 100dp）才记为已弹起，避免动画中途误判收起把刚拉起的输入法杀掉。
+    const minImeHeight = 100.0;
     _keyboardVisible = keyboard > 0;
-    if (_keyboardVisible) {
+    if (keyboard >= minImeHeight) {
       _hadSystemKeyboard = true;
     } else if (_hadSystemKeyboard &&
+        keyboard == 0 &&
         _keyboard.hasFocus &&
         !_unfocusingDismissedKeyboard) {
       // 软键盘曾弹出、被系统返回键等外部收起但焦点残留时，退回舞台焦点恢复硬件键盘直通。
@@ -3011,18 +3031,6 @@ class _DeskPageState extends State<DeskPage>
         if (mounted) _scheduleVirtualSync(stageSize);
       });
     }
-    final showVirtualAutoHint =
-        !_virtualActive &&
-        !_virtualHintDismissed &&
-        _virtualDisplaySupported &&
-        _up &&
-        _stats.video &&
-        !landscape &&
-        _stats.height > 0 &&
-        _stats.width > _stats.height * 1.25 &&
-        !_chromeHidden &&
-        !_keyboardUp &&
-        !_background;
     final showVirtualQuickActions =
         _displays.watchingVirtual &&
         !_virtualActionsDismissed &&
@@ -3167,6 +3175,7 @@ class _DeskPageState extends State<DeskPage>
           // 临时面板与顶部非阻塞状态胶囊避开默认工具条；竖向半折时限制在左半屏内避免压折痕。
           if (showTopStack)
             Positioned(
+              key: const ValueKey('desk-top-stack'),
               top: panelTop,
               left: bookLeft != null
                   ? math.max(16.0, pad.left + 16)
@@ -3223,68 +3232,9 @@ class _DeskPageState extends State<DeskPage>
                 ),
               ),
             ),
-          if (showVirtualAutoHint)
-            Positioned(
-              left: pad.left + 16,
-              right: pad.right + 16,
-              bottom: math.max(bottom, covered) + 16,
-              child: Center(
-                child: Material(
-                  key: const Key('desk-virtual-auto-hint'),
-                  color: colors.glass,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(Rd.pill),
-                    side: BorderSide(color: colors.line),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      InkWell(
-                        onTap: () => unawaited(_setVirtualEnabled(true)),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ReiconView(
-                                Reicons.sparkle,
-                                size: Ic.small,
-                                color: colors.accent,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                context.l10n.deskVirtualAutoHint,
-                                style: TextStyle(
-                                  fontSize: Fs.small,
-                                  fontWeight: Fw.medium,
-                                  color: colors.text,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      InkWell(
-                        key: const Key('desk-virtual-auto-hint-dismiss'),
-                        onTap: () =>
-                            setState(() => _virtualHintDismissed = true),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(4, 8, 10, 8),
-                          child: ReiconView(
-                            Reicons.close,
-                            size: Ic.small,
-                            color: colors.muted,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
           if (showVirtualQuickActions)
             Positioned(
+              key: const ValueKey('desk-virtual-quick-actions-slot'),
               left: pad.left + 16,
               right: pad.right + 16,
               bottom: math.max(bottom, covered) + 16,
@@ -3292,6 +3242,7 @@ class _DeskPageState extends State<DeskPage>
             ),
           if (_chromeHidden)
             Positioned(
+              key: const ValueKey('desk-chrome-restore-slot'),
               right: pad.right,
               top: top,
               bottom: math.max(bottom, covered + 8),
@@ -3304,6 +3255,7 @@ class _DeskPageState extends State<DeskPage>
             )
           else if (compactToolbar)
             Positioned(
+              key: const ValueKey('desk-chrome-compact'),
               top: top,
               left: pad.left + 8,
               right: pad.right + 8,
@@ -3322,6 +3274,7 @@ class _DeskPageState extends State<DeskPage>
             )
           else
             Positioned.fill(
+              key: const ValueKey('desk-chrome-floating'),
               child: DeskFloatingLayer(
                 key: ValueKey(landscape),
                 bottomInset: covered > 0 ? covered + 8 : 0,
@@ -3359,7 +3312,10 @@ class _DeskPageState extends State<DeskPage>
                 ],
               ),
             ),
+          // 固定 key：防止上方条件 Positioned（如顶部提示、虚拟屏快捷胶囊）显隐导致
+          // 隐藏输入框被误拆重建，进而触发 EditableTextState.dispose 把刚拉起的软键盘杀掉。
           Positioned(
+            key: const ValueKey('desk-keyboard-input'),
             left: -200,
             top: 0,
             width: 80,

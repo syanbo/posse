@@ -1134,7 +1134,6 @@
   "deskVirtualPrimaryHint": "会临时接管 Dock 与菜单栏，关闭后自动还原",
   "deskVirtualMoveWindow": "将活跃窗口移入虚拟屏",
   "deskVirtualMoved": "已将活跃窗口移入虚拟屏",
-  "deskVirtualAutoHint": "切换为手机虚拟屏铺满画面",
   "deskShrinkToPip": "缩为小窗",
   "terminalGhostDeskPip": "桌面小窗",
   "terminalGhostDeskPipActive": "小窗运行中",
