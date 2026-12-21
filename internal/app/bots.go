@@ -68,6 +68,7 @@ type roleFormState struct {
 	aiBusy         bool
 	aiNotice       string
 	savedSnap      string
+	syncedDigest   string
 	err            string
 }
 
@@ -180,7 +181,7 @@ func (a *app) loadRoles() {
 				}
 				owner.roles.list = list
 				if owner.rolesWindowOpen() {
-					owner.ensureRolesSelection()
+					owner.syncRolesSelectionFromList()
 				}
 			}
 			owner.invalidateAllWindows()
@@ -317,6 +318,8 @@ func (a *app) saveRoleForm() {
 			}
 			owner.roles.form.err = ""
 			owner.roles.form.id = saved.ID
+			owner.roles.form.name = saved.Name
+			owner.roles.form.desc = saved.Description
 			owner.roles.form.avatar = saved.Avatar
 			owner.roles.form.avatarData = nil
 			owner.roles.form.avatarPreview = nil
@@ -329,6 +332,7 @@ func (a *app) saveRoleForm() {
 			owner.roles.form.origModel = saved.Model
 			owner.roles.form.origEffort = saved.Effort
 			owner.roles.form.modelDirty = false
+			owner.roles.form.syncedDigest = roleBotDigest(saved)
 			owner.roles.form.savedSnap = snapshotRoleForm(&owner.roles.form)
 
 			if saved.ID != "" {
@@ -432,7 +436,7 @@ func (a *app) deleteRole(id string) {
 			owner.roles.multiPicker.selected = slices.DeleteFunc(owner.roles.multiPicker.selected, func(x string) bool { return x == id })
 			if owner.rolesWin.selectedBotID == id {
 				owner.rolesWin.selectedBotID = ""
-				owner.roles.form.savedSnap = ""
+				owner.roles.form = roleFormState{seq: owner.roles.form.seq + 1}
 				owner.ensureRolesSelection()
 			}
 			owner.loadRoles()

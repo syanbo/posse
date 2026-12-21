@@ -902,3 +902,184 @@ func TestRoleSkillPickerDialogAndChips(t *testing.T) {
 		t.Fatalf("expected only mounted skill chips inline, texts=%v", tt.Texts())
 	}
 }
+
+// TestRolesWindowNameStaysInSyncAcrossDiscardDetailAndReload 覆盖机器人详情与左侧列表名称失步的 3 条路径：
+// 1. 修改名字后切 Tab/关闭点「放弃」，返回机器人 Tab 不应残留旧输入也不应丢失 savedSnap；
+// 2. bot.detail 异步返回前已开始改名，detail 返回不能把未保存改名吞成已保存态；
+// 3. bot.list 外部刷新带来新名字时，未脏表单同步更新，已脏表单不覆盖用户编辑。
+func TestRolesWindowNameStaysInSyncAcrossDiscardDetailAndReload(t *testing.T) {
+	t.Run("DiscardResetsFormAndKeepsSaveWorking", func(t *testing.T) {
+		a := previewApp(t)
+		a.roles.loaded = true
+		a.roles.list = []store.Bot{{ID: "role_feishu", Name: "飞书机器人", Agent: "antigravity", Permission: store.BotPermReadOnly}}
+		a.openRolesWindow()
+
+		tt := newRolesPreviewTesterSize(a, false, rolesWindowWidth, rolesWindowHeight)
+		a.roles.form.name = "我的飞书"
+		a.rolesWin.bumpForm()
+		tt.Frame()
+		if !a.rolesFormHasUnsaved() {
+			t.Fatal("expected form to be marked unsaved after renaming")
+		}
+
+		// 切到飞书 Tab 触发未保存拦截，点击「放弃」后切回机器人 Tab
+		if err := tt.Click("飞书 (0)"); err != nil {
+			t.Fatalf("click lark tab: %v", err)
+		}
+		settle(tt)
+		if !a.rolesWin.confirming {
+			t.Fatal("expected discard confirmation dialog when leaving dirty role form")
+		}
+		if err := tt.Click(locales.In("zh-Hans").BotsDiscardVerb()); err != nil {
+			t.Fatalf("click discard button: %v", err)
+		}
+		settle(tt)
+		if err := tt.Click("机器人 (1)"); err != nil {
+			t.Fatalf("click back to roles tab: %v", err)
+		}
+		settle(tt)
+
+		if a.roles.form.name != "飞书机器人" {
+			t.Fatalf("form.name after discard = %q, want %q", a.roles.form.name, "飞书机器人")
+		}
+		if a.rolesFormHasUnsaved() {
+			t.Fatal("expected clean form after discarding edits")
+		}
+		if tt.HasText("我的飞书") {
+			t.Fatalf("stale discarded name still rendered: texts=%v", tt.Texts())
+		}
+
+		// 再次编辑时，savedSnap 必须仍然有效，「保存」按钮必须重新出现
+		a.roles.form.name = "我的飞书"
+		a.rolesWin.bumpForm()
+		tt.Frame()
+		if !a.rolesFormHasUnsaved() {
+			t.Fatal("expected form to detect unsaved changes again after discard")
+		}
+		if !tt.HasText(locales.In("zh-Hans").CommonSave()) {
+			t.Fatalf("expected save button visible after re-editing, texts=%v", tt.Texts())
+		}
+	})
+
+	t.Run("DetailLoadDoesNotSwallowInFlightEdit", func(t *testing.T) {
+		release := make(chan struct{})
+		srv := rpc.NewServer()
+		srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"bots": []store.Bot{{ID: "role_feishu", Name: "飞书机器人", Agent: "antigravity", Permission: store.BotPermReadOnly}}}, nil
+		})
+		srv.Handle("bot.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
+			<-release
+			return map[string]any{
+				"role":   store.Bot{ID: "role_feishu", Name: "飞书机器人", Agent: "antigravity", Permission: store.BotPermReadOnly},
+				"soul":   "# 飞书机器人",
+				"memory": "- 记住项目",
+				"usage":  roleUsageSnapshot{BotID: "role_feishu"},
+			}, nil
+		})
+		sock := startAppTestRPC(t, srv)
+
+		a := previewApp(t)
+		a.c = &client.Client{Socket: sock}
+		a.roles.loaded = true
+		a.roles.list = []store.Bot{{ID: "role_feishu", Name: "飞书机器人", Agent: "antigravity", Permission: store.BotPermReadOnly}}
+		a.openRolesWindow()
+
+		// detail 返回前用户已改名
+		a.roles.form.name = "我的飞书"
+		if !a.rolesFormHasUnsaved() {
+			t.Fatal("expected dirty form before detail finishes")
+		}
+		close(release)
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a.runPending()
+			if a.roles.form.soulLoaded {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !a.roles.form.soulLoaded {
+			t.Fatal("bot.detail did not finish")
+		}
+		if !a.rolesFormHasUnsaved() {
+			t.Fatal("bot.detail completion swallowed unsaved name edit")
+		}
+		if a.roles.form.soul != "# 飞书机器人" || a.roles.form.memory != "- 记住项目" {
+			t.Fatalf("unexpected docs after detail load: soul=%q memory=%q", a.roles.form.soul, a.roles.form.memory)
+		}
+		// 用户把名字改回原值后应自动恢复干净态
+		a.roles.form.name = "飞书机器人"
+		if a.rolesFormHasUnsaved() {
+			t.Fatal("expected clean form after reverting name back to saved value")
+		}
+	})
+
+	t.Run("ListReloadSyncsCleanFormOnly", func(t *testing.T) {
+		var mu sync.Mutex
+		currentName := "我的飞书"
+		srv := rpc.NewServer()
+		srv.Handle("bot.list", func(_ context.Context, _ json.RawMessage) (any, error) {
+			mu.Lock()
+			name := currentName
+			mu.Unlock()
+			return map[string]any{"bots": []store.Bot{{ID: "role_feishu", Name: name, Agent: "antigravity", Permission: store.BotPermReadOnly}}}, nil
+		})
+		srv.Handle("bot.detail", func(_ context.Context, _ json.RawMessage) (any, error) {
+			mu.Lock()
+			name := currentName
+			mu.Unlock()
+			return map[string]any{
+				"role":  store.Bot{ID: "role_feishu", Name: name, Agent: "antigravity", Permission: store.BotPermReadOnly},
+				"usage": roleUsageSnapshot{BotID: "role_feishu"},
+			}, nil
+		})
+		sock := startAppTestRPC(t, srv)
+
+		a := previewApp(t)
+		a.c = &client.Client{Socket: sock}
+		a.roles.loaded = true
+		a.roles.list = []store.Bot{{ID: "role_feishu", Name: "我的飞书", Agent: "antigravity", Permission: store.BotPermReadOnly}}
+		a.openRolesWindow()
+		for range 50 {
+			a.runPending()
+			if !a.roles.loading && a.roles.form.soulLoaded {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		// 1) 表单干净时，后端列表名称变化应同步到右侧表单
+		mu.Lock()
+		currentName = "飞书机器人"
+		mu.Unlock()
+		a.loadRoles()
+		for range 50 {
+			a.runPending()
+			if !a.roles.loading && a.roles.form.name == "飞书机器人" {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if a.roles.form.name != "飞书机器人" {
+			t.Fatalf("clean form did not sync from reloaded bot.list: got %q, want %q", a.roles.form.name, "飞书机器人")
+		}
+
+		// 2) 表单有未保存编辑时，外部列表刷新不能覆盖用户输入
+		a.roles.form.name = "用户编辑中"
+		mu.Lock()
+		currentName = "服务端再改名"
+		mu.Unlock()
+		a.loadRoles()
+		for range 50 {
+			a.runPending()
+			if !a.roles.loading && len(a.roles.list) == 1 && a.roles.list[0].Name == "服务端再改名" {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if a.roles.form.name != "用户编辑中" || !a.rolesFormHasUnsaved() {
+			t.Fatalf("dirty form was clobbered by bot.list reload: name=%q dirty=%v", a.roles.form.name, a.rolesFormHasUnsaved())
+		}
+	})
+}

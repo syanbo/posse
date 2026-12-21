@@ -327,6 +327,7 @@ func (a *app) resetRolesWindowClosedState() {
 	rw.skillPickerFocus = false
 	rw.skillPickerInitial = nil
 	rw.sysMenu.close()
+	owner.roles.form = roleFormState{seq: owner.roles.form.seq + 1}
 }
 
 func (a *app) defaultRepoScanWorkspaceID() string {
@@ -371,6 +372,26 @@ func (a *app) ensureRolesSelection() {
 		}
 	} else {
 		rw.selectedRepoPath = ""
+	}
+}
+
+// syncRolesSelectionFromList 在 bot.list 刷新后同步当前未脏表单，避免左侧列表与右侧详情名字/配置脱节。
+func (a *app) syncRolesSelectionFromList() {
+	owner := a.rolesOwner()
+	if owner == nil {
+		return
+	}
+	owner.ensureRolesSelection()
+	rw := &owner.rolesWin
+	f := &owner.roles.form
+	if rw.selectedBotID == "" || rw.selectedBotID == roleDraftID || f.id != rw.selectedBotID {
+		return
+	}
+	if f.busy || f.legacyMigrated || owner.rolesFormHasUnsaved() {
+		return
+	}
+	if r := owner.findGlobalRole(rw.selectedBotID); r != nil && f.syncedDigest != "" && roleBotDigest(*r) != f.syncedDigest {
+		owner.selectRoleInWindow(r.ID)
 	}
 }
 
@@ -447,6 +468,7 @@ func (a *app) loadRoleDetail(roleID string, formSeq uint64) {
 				return
 			}
 			owner.rolesWin.usage = out.Usage
+			wasClean := f.savedSnap != "" && snapshotRoleForm(f) == f.savedSnap
 			f.soulLoaded = true
 			f.memoryLoaded = true
 			if !f.memoryDirty {
@@ -455,7 +477,7 @@ func (a *app) loadRoleDetail(roleID string, formSeq uint64) {
 			if !f.soulDirty {
 				soul := out.Soul
 				// 未迁移老角色（SOUL.md 为空且 Description 为多行或超长）：自动预填到 SOUL.md 并提取首行作简介
-				if strings.TrimSpace(soul) == "" && isLegacyMultilineRoleDesc(f.desc) {
+				if wasClean && strings.TrimSpace(soul) == "" && isLegacyMultilineRoleDesc(f.desc) {
 					f.soul = f.desc
 					f.desc = firstRoleSummaryForUI(f.desc)
 					f.legacyMigrated = true
@@ -464,7 +486,12 @@ func (a *app) loadRoleDetail(roleID string, formSeq uint64) {
 					f.legacyMigrated = false
 				}
 			}
-			f.savedSnap = snapshotRoleForm(f)
+			if wasClean {
+				f.savedSnap = snapshotRoleForm(f)
+			} else if f.savedSnap != "" {
+				// 用户在 detail 返回前已开始编辑表单：只更新基线里的 soul/memory，避免把未保存改动吞成已保存态。
+				f.savedSnap = replaceRoleFormSnapDocs(f.savedSnap, out.Soul, out.Memory)
+			}
 			owner.invalidateRolesWindow()
 		})
 	}()
@@ -531,6 +558,28 @@ func snapshotRoleForm(f *roleFormState) string {
 	}, "\x1e")
 }
 
+func replaceRoleFormSnapDocs(snap, soul, memory string) string {
+	parts := strings.SplitN(snap, "\x1e", 13)
+	if len(parts) < 12 {
+		return snap
+	}
+	out := make([]string, 0, 14)
+	out = append(out, parts[:12]...)
+	out = append(out, soul, memory)
+	return strings.Join(out, "\x1e")
+}
+
+func roleBotDigest(b store.Bot) string {
+	return strings.Join([]string{
+		b.ID, b.Name, b.Description, b.Agent, b.Model, b.Effort, b.Permission,
+		fmt.Sprintf("%d:%s:%s", store.NormalizeBotColor(b.Color), b.Avatar, b.DefaultWorkspaceID),
+		strings.Join(b.Skills, "\x1f"),
+		strings.Join(b.WritePaths, "\x1f"),
+		strings.Join(b.ReadOnlyHosts, "\x1f"),
+		strings.Join(b.TrustedScripts, "\x1f"),
+	}, "\x1e")
+}
+
 func (a *app) rolesFormHasUnsaved() bool {
 	owner := a.rolesOwner()
 	if owner == nil {
@@ -584,10 +633,12 @@ func (a *app) guardRolesWindowLeave(proceed func()) {
 		}
 	}
 	rw.confirmDo = func() {
-		if rw.selectedBotID == roleDraftID {
-			rw.selectedBotID = ""
+		if rw.tab == 0 {
+			if rw.selectedBotID == roleDraftID {
+				rw.selectedBotID = ""
+			}
+			owner.roles.form = roleFormState{seq: owner.roles.form.seq + 1}
 		}
-		owner.roles.form.savedSnap = ""
 		owner.closeLarkBotEditor()
 		owner.closeLarkChatEditor()
 		if proceed != nil {
@@ -1733,6 +1784,7 @@ func (a *app) populateRoleForm(r *store.Bot) {
 		trustedScripts: slices.Clone(r.TrustedScripts),
 		skills:         slices.Clone(r.Skills),
 		writePaths:     slices.Clone(r.WritePaths),
+		syncedDigest:   roleBotDigest(*r),
 	}
 	owner.roles.form.savedSnap = snapshotRoleForm(&owner.roles.form)
 	if ag != "" {
