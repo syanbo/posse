@@ -21,7 +21,10 @@
     "minimumSystemVersion": "13.0",
     "signingIdentity": "AA5D5665F2707C1752F4B05DD20A1AA59CE17125",
     "icon": "design/Posse.icon",
+    "entitlements": "entitlements.plist",
     "infoPlist": {
+      "NSCameraUsageDescription": "Posse requests camera access so applications and tools launched from your terminals can use the camera.",
+      "NSMicrophoneUsageDescription": "Posse requests microphone access so applications and tools launched from your terminals can use the microphone.",
       "CFBundleDocumentTypes": [
         {
           "CFBundleTypeName": "Folder",

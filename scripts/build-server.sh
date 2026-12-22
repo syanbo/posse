@@ -211,12 +211,21 @@ for os_t in $os_targets; do
 		find_or_fetch_native "$os_t" "$arch" "$stage/$lib_name"
 
 		if [ "$os_t" = "darwin" ]; then
+			entitlements=$(plutil -extract macos.entitlements raw mygo.json 2>/dev/null || true)
 			if [ "$use_dev_id" -eq 1 ]; then
 				codesign --force --sign "$identity" --timestamp "$stage/$lib_name"
-				codesign --force --sign "$identity" --options runtime --timestamp --identifier com.dengbo.posse.server "$stage/posse"
+				if [ -n "$entitlements" ] && [ -f "$entitlements" ]; then
+					codesign --force --sign "$identity" --options runtime --timestamp --entitlements "$entitlements" --identifier com.dengbo.posse.server "$stage/posse"
+				else
+					codesign --force --sign "$identity" --options runtime --timestamp --identifier com.dengbo.posse.server "$stage/posse"
+				fi
 			else
 				codesign --force --sign - "$stage/$lib_name"
-				codesign --force --sign - --identifier com.dengbo.posse.server "$stage/posse"
+				if [ -n "$entitlements" ] && [ -f "$entitlements" ]; then
+					codesign --force --sign - --entitlements "$entitlements" --identifier com.dengbo.posse.server "$stage/posse"
+				else
+					codesign --force --sign - --identifier com.dengbo.posse.server "$stage/posse"
+				fi
 			fi
 
 			# 签后逐项核验签名与目标架构，避免打包损坏或错架构产物

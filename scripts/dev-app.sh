@@ -130,13 +130,30 @@ plutil -replace CFBundleDisplayName -string "Posse Dev" "$plist"
 # 开发包隔离使用 posse-dev://，避免抢占日常 Posse.app 的 posse:// 注册；整块写入兼容旧增量底包缺键场景
 plutil -replace CFBundleURLTypes -json '[{"CFBundleURLName":"com.dengbo.posse.dev","CFBundleURLSchemes":["posse-dev"]}]' "$plist"
 plutil -replace CFBundleDocumentTypes -json '[{"CFBundleTypeName":"Folder","CFBundleTypeRole":"Viewer","LSHandlerRank":"Alternate","LSItemContentTypes":["public.folder"]},{"CFBundleTypeName":"File","CFBundleTypeRole":"Editor","LSHandlerRank":"Alternate","LSItemContentTypes":["public.item"]}]' "$plist"
+# 与 mygo.json 同步摄像头/麦克风权限说明，确保从 Posse Dev 终端拉起的音视频开发应用能正常向系统申请 TCC 授权
+for key in NSCameraUsageDescription NSMicrophoneUsageDescription; do
+	desc=$(plutil -extract "macos.infoPlist.${key}" raw mygo.json 2>/dev/null || true)
+	if [ -n "$desc" ]; then
+		plutil -replace "$key" -string "$desc" "$plist"
+	fi
+done
+
+entitlements=$(plutil -extract macos.entitlements raw mygo.json 2>/dev/null || true)
+if [ -n "$entitlements" ] && [ ! -f "$entitlements" ]; then
+	echo "找不到 mygo.json 指定的 entitlements 文件：$entitlements" >&2
+	exit 1
+fi
 
 # 复制来的 dylib 是日常包打包时签的，证书换过团队后强化运行时不让加载，要一起重签
 for lib in "$new"/Contents/Resources/*.dylib; do
 	[ -f "$lib" ] || continue
 	codesign --force --sign "$identity" --options runtime --timestamp=none "$lib"
 done
-codesign --force --sign "$identity" --options runtime --timestamp=none "$new"
+if [ -n "$entitlements" ]; then
+	codesign --force --sign "$identity" --options runtime --timestamp=none --entitlements "$entitlements" "$new"
+else
+	codesign --force --sign "$identity" --options runtime --timestamp=none "$new"
+fi
 codesign --verify --strict "$new"
 
 # 只向精确匹配的 Posse Dev 窗口进程发送一次 SIGTERM（MyGo 收到第二次 TERM 会跳过保存直接退出）。
