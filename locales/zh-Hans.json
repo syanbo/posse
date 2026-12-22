@@ -2673,8 +2673,6 @@
   "botsWorkspaceSwitchedPending": "已切换工作项目，当前轮次结束后生效",
   "discPanelInfoTab": "会话",
   "discTabChat": "对话",
-  "botsSidebarOtherDrawer": "其他 {count} 个机器人",
-  "botsSidebarChatCount": "{count} 条会话",
   "avatarPresetChoose": "内置头像",
   "avatarPresetRandom": "随机",
   "avatarPresetTitle": "选择内置头像",

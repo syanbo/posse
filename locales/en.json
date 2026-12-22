@@ -13919,24 +13919,6 @@
   "@discTabChat": {
     "description": "Main conversation tab label inside a bot chat workspace."
   },
-  "botsSidebarOtherDrawer": "{count, plural, one {1 other bot} other {# other bots}}",
-  "@botsSidebarOtherDrawer": {
-    "description": "Collapsed drawer label for inactive bots in the workspace sidebar.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "botsSidebarChatCount": "{count, plural, one {1 chat} other {# chats}}",
-  "@botsSidebarChatCount": {
-    "description": "Compact session count caption on a standby bot card inside the sidebar drawer.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
   "avatarPresetChoose": "Built-in",
   "@avatarPresetChoose": {
     "description": "Button label to open the built-in Winkfold avatar picker."

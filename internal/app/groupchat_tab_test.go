@@ -89,9 +89,9 @@ func TestGroupChatSidebarPlacementAndTabLifecycle(t *testing.T) {
 			titles++
 		}
 	}
-	// 侧栏群聊行（行标签 + 文字）2 份 + 主区单顶栏 1 份，共 3 份（若存在双顶栏则是 4 份）
-	if titles != 3 {
-		t.Fatalf("found %d copies of title in window, want 3 (sidebar row + single header)", titles)
+	// 侧栏单行群聊行（行标签与唯一文字同名会被 Tester.labelShown 去重）1 份 + 主区单顶栏 1 份，共 2 份（若存在双顶栏则是 3 份）
+	if titles != 2 {
+		t.Fatalf("found %d copies of title in window, want 2 (sidebar row + single header)", titles)
 	}
 
 	// ⌘W 关闭群聊视图，回到之前的工作区，列表里的群聊仍为 active
@@ -399,11 +399,11 @@ func TestGroupChatAtGlobalRolesAndLarkBadge(t *testing.T) {
 	if !ok {
 		t.Fatal("feishu chat card missing")
 	}
-	if got, want := cardRect.X, headRect.X+navIndent; got != want {
-		t.Fatalf("bot card X = %g, want %g (head=%g + navIndent=%d)", got, want, headRect.X, navIndent)
+	if got, want := cardRect.X, headRect.X; got != want {
+		t.Fatalf("orphan lark row X = %g, want %g (aligned with header)", got, want)
 	}
 	if got, want := cardRect.X+cardRect.W, headRect.X+headRect.W; got != want {
-		t.Fatalf("bot card right edge = %g, want %g", got, want)
+		t.Fatalf("orphan lark row right edge = %g, want %g", got, want)
 	}
 	if tt.HasText("机器人后台终端 (1)") {
 		t.Fatal("workspace sidebar should not render redundant bot background workers row")
@@ -1033,12 +1033,11 @@ func TestBotParallelChatTreeAndWorkspaceHeader(t *testing.T) {
 	}
 }
 
-// TestBotSidebarActivePartitionDrawerAndHoverMenu 验证侧栏活跃分区与折叠抽屉核心行为：
-// 1. 超过 3 个机器人时，按活跃信号（未读/工作中/当前选中/展开）直接展示在上方，其余收进「其他 N 个机器人」抽屉（不额外渲染「正在活跃」小标题）；
-// 2. 侧栏静止态不铺满「自动/只读/需审批」权限色块，悬停分组头显露「新建并行会话」与「更多」菜单且移入菜单不闪退；
-// 3. 展开抽屉后以 2 列紧凑卡片展示其余机器人，点击已有会话的卡片自动置入活跃区并打开会话；
-// 4. 所有机器人均静默时，兜底保留最近活跃的前 3 个在上方，其余留在抽屉。
-func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
+// TestBotSidebarFlatListAndHoverMenu 验证侧栏所有机器人平铺展示与悬停菜单核心行为：
+// 1. 所有机器人直接按顺序平铺，不折叠进「其他 N 个机器人」抽屉，也不渲染「正在活跃」小标题或静态权限色块；
+// 2. 悬停机器人分组头显露「新建并行会话」与「更多」按钮且与「机器人」头部的「+ / 收起箭头」像素对齐，移入菜单项不闪退；
+// 3. 点击任意已有会话的机器人可直接展开子树并打开对应会话。
+func TestBotSidebarFlatListAndHoverMenu(t *testing.T) {
 	a := previewApp(t)
 	offlineClient(t, a)
 	previewDiscussion(a)
@@ -1086,18 +1085,14 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	}, 300, 760)
 	settle(tt)
 
-	// 1. 活跃区直接展示未读(AI 万宝箱)、工作中(Posse 迭代)、当前选中(荷光者)共 3 个，不渲染冗余的「正在活跃」微标题；其余 4 个收进折叠抽屉
-	if tt.HasText("正在活跃 (3)") {
-		t.Fatalf("unexpected redundant active header in sidebar, texts=%v", tt.Texts())
+	// 1. 全部 7 个机器人直接平铺展示，不再出现「其他 N 个机器人」抽屉或冗余微标题
+	if tt.HasText("正在活跃") || tt.HasText("其他") {
+		t.Fatalf("unexpected partition header or standby drawer in sidebar, texts=%v", tt.Texts())
 	}
-	if !tt.HasText("AI 万宝箱") || !tt.HasText("Posse 迭代") || !tt.HasText("荷光者") {
-		t.Fatalf("expected active bots directly visible in sidebar, texts=%v", tt.Texts())
-	}
-	if !tt.HasText("其他 4 个机器人") {
-		t.Fatalf("expected standby drawer '其他 4 个机器人', texts=%v", tt.Texts())
-	}
-	if tt.HasText("前端") || tt.HasText("后端") {
-		t.Fatal("standby bots should stay folded inside drawer before expanding")
+	for _, name := range []string{"Keke", "AI 万宝箱", "Posse 迭代", "架构师", "前端", "后端", "荷光者"} {
+		if !tt.HasText(name) {
+			t.Fatalf("expected bot %q directly visible in sidebar, texts=%v", name, tt.Texts())
+		}
 	}
 	// 静止态不应再铺满彩色权限徽章文字
 	if tt.HasText("只读") || tt.HasText("需审批") || tt.HasText("自动") {
@@ -1105,13 +1100,13 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	}
 
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
-		savePNG(t, tt, "bot-sidebar-plan-c-collapsed.png")
+		savePNG(t, tt, "bot-sidebar-flat-light.png")
 	}
 
-	// 2. 悬停活跃机器人分组头，显露「新建并行会话」与「更多」按钮，且点击更多后移入菜单项不消失
+	// 2. 悬停机器人分组头，显露「新建并行会话」与「更多」按钮，且点击更多后移入菜单项不消失
 	iterRect, ok := tt.Find("Posse 迭代")
 	if !ok {
-		t.Fatal("active bot row 'Posse 迭代' missing")
+		t.Fatal("bot row 'Posse 迭代' missing")
 	}
 	tt.MoveTo(iterRect.Center())
 	settle(tt)
@@ -1145,50 +1140,20 @@ func TestBotSidebarActivePartitionDrawerAndHoverMenu(t *testing.T) {
 	tt.ClickAt(ui.Point{X: 4, Y: 4})
 	settle(tt)
 
-	// 3. 展开底部抽屉，显示 2 列紧凑卡片（含「1 条会话」和无会话机器人卡片）
-	if err := tt.Click("其他 4 个机器人"); err != nil {
-		t.Fatalf("click standby drawer failed: %v", err)
+	// 3. 点击「架构师」展开其并行会话树并点击会话打开
+	if err := tt.Click("架构师"); err != nil {
+		t.Fatalf("click bot '架构师' failed: %v", err)
 	}
 	settle(tt)
-	if !tt.HasText("架构师") || !tt.HasText("前端") || !tt.HasText("1 条会话") {
-		t.Fatalf("expanded drawer cards missing expected content, texts=%v", tt.Texts())
+	if !tt.HasText("架构评审") {
+		t.Fatalf("expected expanded chat '架构评审' under '架构师', texts=%v", tt.Texts())
 	}
-	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
-		savePNG(t, tt, "bot-sidebar-plan-c-expanded.png")
-	}
-
-	// 点击抽屉里已有会话的「架构师」，应自动置入活跃区并打开其会话
-	if err := tt.Click("架构师"); err != nil {
-		t.Fatalf("click standby bot card '架构师' failed: %v", err)
+	if err := tt.Click("架构评审"); err != nil {
+		t.Fatalf("click chat '架构评审' failed: %v", err)
 	}
 	settle(tt)
 	if a.activeDiscKey() != "fp/c_arch" {
-		t.Fatalf("clicking standby bot with chats should open its chat, got activeDiscKey=%q", a.activeDiscKey())
-	}
-	if !tt.HasText("其他 3 个机器人") || !tt.HasText("架构师") {
-		t.Fatalf("expected '架构师' promoted to active section, texts=%v", tt.Texts())
-	}
-
-	// 4. 全静默兜底分流测试：全部已读、无运行、未选中、未展开时，取最近活跃的前 3 个进活跃区
-	a2 := previewApp(t)
-	a2.state.DiscRead = map[string]int64{"fp/c_keke": 1, "fp/c_box": 3, "fp/c_iter": 2, "fp/c_arch": 1, "fp/c_hg": 1}
-	roleChats := map[string][]discSummary{
-		"b_keke": {a.disc.list[0]},
-		"b_box":  {a.disc.list[1]},
-		"b_iter": {a.disc.list[2]},
-		"b_arch": {a.disc.list[3]},
-		"b_hg":   {a.disc.list[4]},
-	}
-	roleChats["b_iter"][0].Active = 0
-	hot, standby := a2.partitionSidebarRoles(a.roles.list, roleChats, nil, "")
-	if len(hot) != 3 || len(standby) != 4 {
-		t.Fatalf("quiet fallback partition = (%d, %d), want (3, 4)", len(hot), len(standby))
-	}
-	// 最近活跃的 3 个应为 b_iter (-5m), b_box (-15m), b_hg (-36m)，并保持原始角色顺序
-	gotHot := []string{hot[0].ID, hot[1].ID, hot[2].ID}
-	wantHot := []string{"b_box", "b_iter", "b_hg"}
-	if !slices.Equal(gotHot, wantHot) {
-		t.Fatalf("quiet fallback hot IDs = %v, want %v", gotHot, wantHot)
+		t.Fatalf("clicking bot chat should open it, got activeDiscKey=%q", a.activeDiscKey())
 	}
 }
 
@@ -1333,39 +1298,6 @@ func TestBotMainChatDisplayTitle(t *testing.T) {
 	}
 }
 
-func TestPartitionSidebarRolesKeepsTopThreeStableWhenOneExpanded(t *testing.T) {
-	a := previewApp(t)
-	now := time.Now()
-	roles := []store.Bot{
-		{ID: "b1", Name: "Architect"},
-		{ID: "b2", Name: "Backend"},
-		{ID: "b3", Name: "Reviewer"},
-		{ID: "b4", Name: "Frontend"},
-	}
-	roleChats := map[string][]discSummary{
-		"b1": {{Key: "fp/c1", Title: "Architect", BotID: "b1", MsgSeq: 1, CreatedAt: now.Add(-10 * time.Minute)}},
-		"b2": {{Key: "fp/c2", Title: "Backend", BotID: "b2", MsgSeq: 1, CreatedAt: now.Add(-20 * time.Minute)}},
-		"b3": {{Key: "fp/c3", Title: "Reviewer", BotID: "b3", MsgSeq: 1, CreatedAt: now.Add(-30 * time.Minute)}},
-		"b4": {{Key: "fp/c4", Title: "Frontend", BotID: "b4", MsgSeq: 1, CreatedAt: now.Add(-40 * time.Minute)}},
-	}
-	a.state.DiscRead = map[string]int64{"fp/c1": 1, "fp/c2": 1, "fp/c3": 1, "fp/c4": 1}
-
-	hotBefore, standbyBefore := a.partitionSidebarRoles(roles, roleChats, nil, "")
-	if len(hotBefore) != 3 || len(standbyBefore) != 1 {
-		t.Fatalf("before expand = (%d, %d), want (3, 1)", len(hotBefore), len(standbyBefore))
-	}
-
-	// 展开或选中其中一个静默机器人时，活跃区仍应稳定保留 3 个，不把另 2 个吸回抽屉造成抖动
-	*a.botTreeOpenPtr("b3") = true
-	hotAfter, standbyAfter := a.partitionSidebarRoles(roles, roleChats, nil, "fp/c3")
-	if len(hotAfter) != 3 || len(standbyAfter) != 1 {
-		t.Fatalf("after expand = (%d, %d), want (3, 1)", len(hotAfter), len(standbyAfter))
-	}
-	if hotAfter[0].ID != "b1" || hotAfter[1].ID != "b2" || hotAfter[2].ID != "b3" {
-		t.Fatalf("hot order shifted unexpectedly: %+v", hotAfter)
-	}
-}
-
 // TestBotSidebarUnreadCountMatchesDraftStyle 验证机器人行与子会话行的未读数与「草稿」数量使用一致的纯等宽文字样式，
 // 同时验证 1:1 子会话保持单行（与飞书群子行等高）且飞书群会话优先展示飞书群名称。
 func TestBotSidebarUnreadCountMatchesDraftStyle(t *testing.T) {
@@ -1424,7 +1356,9 @@ func TestBotSidebarUnreadCountMatchesDraftStyle(t *testing.T) {
 			Last:      &discMessage{Kind: "reply", AuthorName: "荷光者", Body: "已完成增量审查", CreatedAt: now.Add(-49 * time.Minute)},
 		},
 	}
-	a.state.DiscRead = map[string]int64{}
+	a.state.DiscRead = map[string]int64{
+		"fp/b2": 5, // 主聊天已读，验证仅显示相对耗时；Hybrid bibi 未读，验证仅显示未读数避免「49 分钟 7」粘连
+	}
 
 	tt := newTester(func() {
 		a.reactive(func() {
@@ -1441,10 +1375,6 @@ func TestBotSidebarUnreadCountMatchesDraftStyle(t *testing.T) {
 	if !ok {
 		t.Fatal("collapsed bot unread count '8' missing")
 	}
-	subRect, ok := tt.Find("5")
-	if !ok {
-		t.Fatal("expanded bot sub-row unread count '5' missing")
-	}
 	larkUnreadRect, ok := tt.Find("7")
 	if !ok {
 		t.Fatal("expanded lark sub-row unread count '7' missing")
@@ -1453,19 +1383,15 @@ func TestBotSidebarUnreadCountMatchesDraftStyle(t *testing.T) {
 	if botRect.W != draftRect.W || botRect.H != draftRect.H {
 		t.Fatalf("collapsed bot count rect %v does not match draft count size %v", botRect, draftRect)
 	}
-	if subRect.W != draftRect.W || subRect.H != draftRect.H {
-		t.Fatalf("expanded bot sub-row count rect %v does not match draft count size %v", subRect, draftRect)
-	}
 	if larkUnreadRect.W != draftRect.W || larkUnreadRect.H != draftRect.H {
 		t.Fatalf("expanded lark sub-row count rect %v does not match draft count size %v", larkUnreadRect, draftRect)
 	}
-	// 子会话行中相对耗时在左、未读数在右，避免两个数字相邻粘连
-	elapsedRect, ok := tt.Find("6 分钟")
-	if !ok {
-		t.Fatalf("expanded bot sub-row elapsed text missing, texts=%v", tt.Texts())
+	// 已读子会话显示相对耗时，有未读的子会话仅显示未读数（不再把相对耗时与未读数并排粘连）
+	if !tt.HasText("6 分钟") {
+		t.Fatalf("read sub-row should show relative elapsed time, texts=%v", tt.Texts())
 	}
-	if elapsedRect.X+elapsedRect.W > subRect.X {
-		t.Fatalf("expected elapsed %v to sit before unread count %v", elapsedRect, subRect)
+	if tt.HasText("49 分钟") {
+		t.Fatalf("unread sub-row should not clutter tail with elapsed time next to unread count, texts=%v", tt.Texts())
 	}
 	// 主聊天保持单行，不渲染第二行消息预览，且标题与飞书群子行左侧严格对齐
 	if tt.HasText("不应渲染的第二行预览正文") {
@@ -1488,5 +1414,254 @@ func TestBotSidebarUnreadCountMatchesDraftStyle(t *testing.T) {
 	}
 	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
 		savePNG(t, tt, "bot-sidebar-unread-count-light.png")
+	}
+}
+
+// TestBotSidebarUnifiedGridAndOrphanLark 验证侧栏机器人分组重构后的三列对齐网格、
+// 应用默认 TargetBotID 归属回退，以及未归属独立飞书群在全字号/图标档位下的视觉一致性。
+func TestBotSidebarUnifiedGridAndOrphanLark(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.chatDir = "/Users/x/Chat"
+	a.indexWorkspaces()
+	a.setGroupChatsOpen(true)
+	a.roles.loaded = true
+	a.lark.loaded = true
+	now := time.Now()
+	a.roles.list = []store.Bot{
+		{ID: "b_keke", Name: "Keke", Agent: "claude", Color: 0},
+		{ID: "b_box", Name: "AI 万宝箱", Agent: "claude", Color: 1},
+		{ID: "b_iter", Name: "Posse 迭代", Agent: "claude", Color: 2},
+		{ID: "b_qa", Name: "对外代码答疑", Agent: "claude", Color: 3},
+		{ID: "b_scav", Name: "猎荒者", Agent: "claude", Color: 4},
+		{ID: "b_hyb", Name: "荷光者 · Hybrid", Agent: "codex", Color: 5},
+		{ID: "b_web", Name: "荷光者 · Web", Agent: "codex", Color: 6},
+		{ID: "b_flt", Name: "荷光者 · Flutter", Agent: "codex", Color: 1},
+	}
+	a.lark.bots = []lark.BotConfig{
+		{ID: "lb_scav", Name: "猎荒者", TargetBotID: "b_scav", Enabled: true},
+		{
+			ID: "lb_hyb", Name: "荷光者", TargetBotID: "b_hyb", Enabled: true,
+			Chats: []lark.ChatOverride{{ChatID: "oc_hyb", Name: "Hybrid bibi", TargetBotID: "b_hyb"}},
+		},
+	}
+	*a.botTreeOpenPtr("b_scav") = true
+	*a.botTreeOpenPtr("b_hyb") = true
+	lastReply := func(name string, at time.Time) *discMessage {
+		return &discMessage{Kind: "reply", AuthorName: name, Body: "已更新", CreatedAt: at}
+	}
+	a.disc.list = []discSummary{
+		{Key: "fp/keke", Title: "Keke", Status: "active", BotID: "b_keke", MsgSeq: 25, Members: 1, CreatedAt: now.Add(-time.Hour), Last: lastReply("Keke", now.Add(-time.Hour))},
+		{Key: "fp/box", Title: "AI 万宝箱", Status: "active", BotID: "b_box", MsgSeq: 22, Members: 1, CreatedAt: now.Add(-2 * time.Hour), Last: lastReply("AI 万宝箱", now.Add(-2*time.Hour))},
+		{Key: "fp/iter", Title: "Posse 迭代", Status: "active", BotID: "b_iter", Active: 1, MsgSeq: 19, Members: 1, CreatedAt: now.Add(-5 * time.Minute), Last: lastReply("Posse 迭代", now.Add(-5*time.Minute))},
+		{Key: "fp/qa", Title: "对外代码答疑", Status: "active", BotID: "b_qa", MsgSeq: 3, Members: 1, CreatedAt: now.Add(-3 * time.Hour), Last: lastReply("对外代码答疑", now.Add(-3*time.Hour))},
+		{Key: "fp/scav_dm", Title: "猎荒者", Status: "active", BotID: "b_scav", MsgSeq: 1, Members: 1, CreatedAt: now.Add(-8 * 24 * time.Hour), Last: lastReply("猎荒者", now.Add(-8*24*time.Hour))},
+		// 未显式配置在 lb_scav.Chats 中的飞书群应回退到应用默认 TargetBotID (b_scav)
+		{Key: "fp/scav_grp", Title: "报障排查", Status: "active", Lark: true, LarkBotID: "lb_scav", LarkChatID: "oc_not_in_chats", LarkChatType: "group", LarkChatName: "报障排查", MsgSeq: 17, Members: 1, CreatedAt: now.Add(-15 * time.Hour), Last: lastReply("猎荒者", now.Add(-15*time.Hour))},
+		{Key: "fp/hyb_dm", Title: "检查一下什么原因", Status: "active", BotID: "b_hyb", MsgSeq: 1, Members: 1, CreatedAt: now.Add(-11 * 24 * time.Hour), Last: lastReply("荷光者 · Hybrid", now.Add(-11*24*time.Hour))},
+		{Key: "fp/hyb_grp", Title: "Hybrid bibi", Status: "active", Lark: true, LarkBotID: "lb_hyb", LarkChatID: "oc_hyb", LarkChatType: "group", MsgSeq: 3, Members: 1, CreatedAt: now.Add(-4 * 24 * time.Hour), Last: lastReply("荷光者 · Hybrid", now.Add(-4*24*time.Hour))},
+		// 未绑定任何机器人的独立飞书群
+		{Key: "fp/coffee", Title: "☕ 咖啡", Status: "active", Lark: true, LarkChatID: "oc_coffee", LarkChatType: "group", LarkChatName: "☕ 咖啡", ProjectID: "p1", ProjectName: "Works", MsgSeq: 24, Members: 1, CreatedAt: now.Add(-21 * time.Minute), Last: &discMessage{Kind: "reply", AuthorName: "☕ 咖啡", Body: "NO_REPLY", CreatedAt: now.Add(-21 * time.Minute)}},
+	}
+	a.state.DiscRead = map[string]int64{
+		"fp/scav_dm": 1,
+		"fp/hyb_dm":  1,
+	}
+
+	tt := newTester(func() {
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		})
+	}, 300, 760)
+	tt.SetScale(2)
+	tt.SetDark(true)
+	settle(tt)
+	if os.Getenv("POSSE_PREVIEW_DIR") != "" {
+		savePNG(t, tt, "bot-sidebar-unified-dark.png")
+	}
+
+	// 1. 「报障排查」通过应用默认 TargetBotID 归入「猎荒者」子树下（位于「猎荒者」与「荷光者 · Hybrid」之间）
+	scavHead, ok1 := tt.Find("猎荒者")
+	triageRow, ok2 := tt.Find("报障排查")
+	hybHead, ok3 := tt.Find("荷光者 · Hybrid")
+	if !ok1 || !ok2 || !ok3 || triageRow.Y <= scavHead.Y || triageRow.Y >= hybHead.Y {
+		t.Fatalf("expected '报障排查' nested under '猎荒者' via app TargetBotID fallback: scav=%v triage=%v hyb=%v, texts=%v", scavHead, triageRow, hybHead, tt.Texts())
+	}
+	// 2. 全部机器人直接平铺（无「其他 N 个机器人」抽屉），独立飞书群「☕ 咖啡」单行展示且有未读时隐藏相对耗时
+	if tt.HasText("其他") {
+		t.Fatalf("unexpected standby drawer in flattened bot sidebar, texts=%v", tt.Texts())
+	}
+	if tt.HasText("NO_REPLY") || tt.HasText("21 分钟") {
+		t.Fatalf("orphan lark row should stay single-line and hide elapsed time when unread > 0, texts=%v", tt.Texts())
+	}
+	kekeRow, okK := tt.Find("Keke")
+	webRow, okW := tt.Find("荷光者 · Web")
+	fltRow, okF := tt.Find("荷光者 · Flutter")
+	coffeeRow, okC := tt.Find("☕ 咖啡")
+	if !okK || !okW || !okF || !okC {
+		t.Fatalf("missing expected rows: keke=%v web=%v flt=%v coffee=%v", okK, okW, okF, okC)
+	}
+	// 3. 所有一级行左右边界全部严格对齐，子行右边缘同样与一级行齐平
+	if kekeRow.X != webRow.X || kekeRow.X != fltRow.X || kekeRow.X != coffeeRow.X {
+		t.Fatalf("left edges misaligned: keke=%v web=%v flt=%v coffee=%v", kekeRow, webRow, fltRow, coffeeRow)
+	}
+	if kekeRow.X+kekeRow.W != coffeeRow.X+coffeeRow.W || kekeRow.X+kekeRow.W != triageRow.X+triageRow.W {
+		t.Fatalf("right edges misaligned: keke=%v coffee=%v triage=%v", kekeRow, coffeeRow, triageRow)
+	}
+	if !(webRow.Y < fltRow.Y && fltRow.Y < coffeeRow.Y) {
+		t.Fatalf("expected flat vertical order web < flt < coffee: web=%v flt=%v coffee=%v", webRow, fltRow, coffeeRow)
+	}
+
+	// 4. 在最小/默认/最大字号 × 图标档位组合下，子行飞书图标中线应与独立飞书群（父级头像列）0px 严丝合缝
+	origBody, origIcon := fsBody, iconSize
+	t.Cleanup(func() {
+		setUIType(origBody, 0, 0)
+		iconSize = origIcon
+	})
+	for _, tc := range []struct {
+		body float32
+		icon float32
+	}{{12, 14}, {14, 16}, {18, 18}, {12, 18}, {18, 14}} {
+		setUIType(tc.body, 0, 0)
+		iconSize = tc.icon
+		a.markDirty()
+		settle(tt)
+		orphanIcon, okO := tt.Find("飞书")
+		subIcon, okS := tt.Find("飞书群")
+		if !okO || !okS {
+			t.Fatalf("body=%g icon=%g missing icons: orphan=%v sub=%v", tc.body, tc.icon, okO, okS)
+		}
+		orphanCX := orphanIcon.X + orphanIcon.W/2
+		subCX := subIcon.X + subIcon.W/2
+		if diff := orphanCX - subCX; diff < -0.01 || diff > 0.01 {
+			t.Fatalf("body=%g icon=%g sub-row icon center=%g drifted from parent column center=%g (orphan=%v sub=%v)", tc.body, tc.icon, subCX, orphanCX, orphanIcon, subIcon)
+		}
+	}
+}
+
+// TestBotSidebarLarkOwnershipAndMenuCleanupGuards 验证侧栏飞书归属边界与悬停菜单卸载恢复：
+// 1. openDiscTab 打开仅通过应用默认 TargetBotID 归属的飞书群时，自动展开对应机器人子树；
+// 2. 配置侧 TargetBotID 已删除时回退至 MemberList 首个存活机器人；个人分身（UserMode）不继承残留应用级 TargetBotID；禁用应用保留历史群归属；
+// 3. 个人分身按群覆写出来的 p2p 会话显示「飞书私聊」而非「飞书群」；
+// 4. 展开悬停菜单期间折叠分组卸载后重新展开，botMenuOpen 应自动纠偏释放悬停锁死态。
+func TestBotSidebarLarkOwnershipAndMenuCleanupGuards(t *testing.T) {
+	a := previewApp(t)
+	offlineClient(t, a)
+	previewDiscussion(a)
+	a.chatDir = "/Users/x/Chat"
+	a.indexWorkspaces()
+	a.setGroupChatsOpen(true)
+	a.roles.loaded = true
+	a.lark.loaded = true
+	now := time.Now()
+	a.roles.list = []store.Bot{
+		{ID: "b_default", Name: "默认接待", Agent: "claude", Color: 0},
+		{ID: "b_fallback", Name: "存活兜底", Agent: "codex", Color: 1},
+		{ID: "b_disabled", Name: "历史归属", Agent: "claude", Color: 2},
+		{ID: "b_user_ov", Name: "分身覆写", Agent: "codex", Color: 3},
+	}
+	a.lark.bots = []lark.BotConfig{
+		{ID: "lb_default", Name: "应用A", TargetBotID: "b_default", Enabled: true},
+		{ID: "lb_dangling", Name: "应用B", TargetBotID: "b_deleted", Enabled: true},
+		{ID: "lb_disabled", Name: "应用C", TargetBotID: "b_disabled", Enabled: false},
+		{
+			ID: "lb_user", Name: "个人分身", IdentityMode: lark.IdentityUser, TargetBotID: "b_default", Enabled: true,
+			Chats: []lark.ChatOverride{{ChatID: "oc_user_p2p", TargetBotID: "b_user_ov"}},
+		},
+	}
+	lastMsg := func(at time.Time) *discMessage {
+		return &discMessage{Kind: "reply", AuthorName: "bot", Body: "ok", CreatedAt: at}
+	}
+	a.disc.list = []discSummary{
+		// 仅由 lb_default 应用级 TargetBotID 归属（MemberList 无 BotID）
+		{Key: "fp/g_default", Title: "默认归属群", Status: "active", Lark: true, LarkBotID: "lb_default", LarkChatID: "oc_any", LarkChatType: "group", LarkChatName: "默认归属群", MsgSeq: 2, Members: 1, CreatedAt: now.Add(-5 * time.Minute), Last: lastMsg(now.Add(-5 * time.Minute))},
+		// 应用级 TargetBotID 已删除，MemberList[0] 也已删除，应回退到 MemberList[1] (b_fallback)
+		{
+			Key: "fp/g_dangling", Title: "删号回退群", Status: "active", Lark: true, LarkBotID: "lb_dangling", LarkChatID: "oc_dangling", LarkChatType: "group", LarkChatName: "删号回退群",
+			MsgSeq: 1, Members: 2, CreatedAt: now.Add(-10 * time.Minute), Last: lastMsg(now.Add(-10 * time.Minute)),
+			MemberList: []discMemberBrief{{ID: "m1", BotID: "b_deleted_2"}, {ID: "m2", BotID: "b_fallback"}},
+		},
+		// 禁用飞书应用仍保留历史群归属
+		{Key: "fp/g_disabled", Title: "停用历史群", Status: "active", Lark: true, LarkBotID: "lb_disabled", LarkChatID: "oc_dis", LarkChatType: "group", LarkChatName: "停用历史群", MsgSeq: 1, Members: 1, CreatedAt: now.Add(-15 * time.Minute), Last: lastMsg(now.Add(-15 * time.Minute))},
+		// UserMode 未覆写群不应继承残留 b.TargetBotID (b_default)，应落入独立飞书群
+		{Key: "fp/g_user_orphan", Title: "分身未覆写群", Status: "active", Lark: true, LarkBotID: "lb_user", LarkChatID: "oc_user_other", LarkChatType: "group", LarkChatName: "分身未覆写群", MsgSeq: 1, Members: 1, CreatedAt: now.Add(-20 * time.Minute), Last: lastMsg(now.Add(-20 * time.Minute))},
+		// UserMode 显式覆写的 p2p 会话应归入 b_user_ov 且图标标签为「飞书私聊」
+		{Key: "fp/g_user_p2p", Title: "分身单聊", Status: "active", Lark: true, LarkBotID: "lb_user", LarkChatID: "oc_user_p2p", LarkChatType: "p2p", MsgSeq: 1, Members: 1, CreatedAt: now.Add(-25 * time.Minute), Last: lastMsg(now.Add(-25 * time.Minute))},
+	}
+	a.disc.details = map[string]*discDetail{
+		"fp/g_default": {key: "fp/g_default", info: a.disc.list[0], md: map[string][]mdBlock{}},
+	}
+	a.state.DiscRead = map[string]int64{}
+
+	// 1. 验证 larkSessionOwnerBotID 各种归属边界
+	if got := a.larkSessionOwnerBotID(a.disc.list[0]); got != "b_default" {
+		t.Fatalf("app default owner = %q, want b_default", got)
+	}
+	if got := a.larkSessionOwnerBotID(a.disc.list[1]); got != "b_fallback" {
+		t.Fatalf("dangling TargetBotID fallback = %q, want b_fallback", got)
+	}
+	if got := a.larkSessionOwnerBotID(a.disc.list[2]); got != "b_disabled" {
+		t.Fatalf("disabled lark app owner = %q, want b_disabled", got)
+	}
+	if got := a.larkSessionOwnerBotID(a.disc.list[3]); got != "" {
+		t.Fatalf("user-mode unoverridden chat should not inherit stale TargetBotID, got %q", got)
+	}
+	if got := a.larkSessionOwnerBotID(a.disc.list[4]); got != "b_user_ov" {
+		t.Fatalf("user-mode explicit override owner = %q, want b_user_ov", got)
+	}
+
+	// 2. openDiscTab 打开仅通过应用默认 TargetBotID 归属的飞书群应自动展开对应机器人子树
+	if *a.botTreeOpenPtr("b_default") {
+		t.Fatal("expected b_default tree initially collapsed")
+	}
+	a.openDiscTab("fp/g_default")
+	if !*a.botTreeOpenPtr("b_default") {
+		t.Fatal("openDiscTab should expand b_default tree for app-default TargetBotID group")
+	}
+
+	// 3. 验证 UserMode p2p 覆写子行显示「飞书单聊」而非「飞书群」
+	*a.botTreeOpenPtr("b_user_ov") = true
+	tt := newTester(func() {
+		a.reactive(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { a.sidebar() })
+		})
+	}, 300, 760)
+	settle(tt)
+	if _, ok := tt.Find("飞书单聊"); !ok {
+		t.Fatalf("expected p2p lark sub-row to use '飞书单聊' badge, texts=%v", tt.Texts())
+	}
+
+	// 4. 悬停并打开「存活兜底」的「更多」菜单后，折叠整个「机器人」分组触发卸载，再重新展开并移走鼠标：
+	// botMenuOpen 应自动纠偏清零，行不应卡死在悬停按钮态。
+	fbRect, ok := tt.Find("存活兜底")
+	if !ok {
+		t.Fatal("bot row '存活兜底' missing")
+	}
+	tt.MoveTo(fbRect.Center())
+	settle(tt)
+	moreRect, ok := tt.Find("更多")
+	if !ok {
+		t.Fatal("expected hover '···' button on '存活兜底'")
+	}
+	tt.ClickAt(moreRect.Center())
+	settle(tt)
+	if !a.disc.botMenuOpen["bot-sb-more:b_fallback"] {
+		t.Fatal("expected botMenuOpen recorded while menu is open")
+	}
+	// 将光标移出区域并收起「机器人」分组触发卸载
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	a.setGroupChatsOpen(false)
+	a.markDirty()
+	settle(tt)
+	// 重新展开分组：应自动清理残留 botMenuOpen，不再锁死悬停态
+	a.setGroupChatsOpen(true)
+	a.markDirty()
+	settle(tt)
+	if a.disc.botMenuOpen["bot-sb-more:b_fallback"] {
+		t.Fatalf("stale botMenuOpen leaked across unmount/remount: %+v", a.disc.botMenuOpen)
+	}
+	if _, ok := tt.Find("更多"); ok {
+		t.Fatal("bot row remained stuck in hover action state after remount")
 	}
 }

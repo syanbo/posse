@@ -132,7 +132,6 @@ func (a *app) createBotChat(roleID, workspaceID string) {
 		params["workspaceId"] = ws
 	}
 	a.callBotChatOpen(roleID+"\x00"+ws, "bot.chat.create", params, func(owner *app, _ string) {
-		owner.pinHotBot(roleID)
 		*owner.botTreeOpenPtr(roleID) = true
 	})
 }
@@ -183,24 +182,6 @@ func (a *app) botTreeOpenPtr(roleID string) *bool {
 		a.botTreeOpen[roleID] = open
 	}
 	return open
-}
-
-func (a *app) botDrawerOpenPtr() *bool {
-	if a.botDrawerOpen == nil {
-		v := false
-		a.botDrawerOpen = &v
-	}
-	return a.botDrawerOpen
-}
-
-func (a *app) pinHotBot(roleID string) {
-	if roleID == "" {
-		return
-	}
-	if a.botHotPinned == nil {
-		a.botHotPinned = map[string]bool{}
-	}
-	a.botHotPinned[roleID] = true
 }
 
 // botWorkspaceOptionLabel 返回工作项目菜单里单个工作区的展示名称（单工作区项目只写项目名，多工作区写「项目 · 分支」）。

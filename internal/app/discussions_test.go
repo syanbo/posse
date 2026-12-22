@@ -150,9 +150,9 @@ func TestDiscussionTitleBar(t *testing.T) {
 				titles++
 			}
 		}
-		// 侧栏群聊行（行标签 + 文字）占 2 份，右侧主区单顶栏只应出现 1 份标题。
-		if titles != 3 {
-			t.Fatalf("found %d copies of the selected title in the window, want 3", titles)
+		// 侧栏单行群聊行（行标签与唯一文字同名会被 Tester.labelShown 去重）占 1 份，右侧主区单顶栏只应出现 1 份标题。
+		if titles != 2 {
+			t.Fatalf("found %d copies of the selected title in the window, want 2", titles)
 		}
 		detailButton := center(t, tt, "显示详情")
 		if count, ok := tt.Find("2 个成员"); !ok || count.W < countSize.W || count.Y+count.H > 2*detailButton.Y {

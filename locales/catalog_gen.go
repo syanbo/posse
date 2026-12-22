@@ -44435,40 +44435,6 @@ func (msgs Messages) DiscTabChat() string {
 	return Catalog.Format(msgs.locale, "discTabChat", nil)
 }
 
-// BotsSidebarOtherDrawer says "{count, plural, one {1 other bot} other {# other bots}}"
-// in the language the app shows.
-//
-// Collapsed drawer label for inactive bots in the workspace sidebar.
-func BotsSidebarOtherDrawer(count int) string {
-	return Catalog.Say("botsSidebarOtherDrawer", map[string]any{"count": count})
-}
-
-// BotsSidebarOtherDrawer says "{count, plural, one {1 other bot} other {# other bots}}"
-// in the language of msgs.
-//
-// Collapsed drawer label for inactive bots in the workspace sidebar.
-func (msgs Messages) BotsSidebarOtherDrawer(count int) string {
-	return Catalog.Format(msgs.locale, "botsSidebarOtherDrawer", map[string]any{"count": count})
-}
-
-// BotsSidebarChatCount says "{count, plural, one {1 chat} other {# chats}}"
-// in the language the app shows.
-//
-// Compact session count caption on a standby bot card inside the sidebar
-// drawer.
-func BotsSidebarChatCount(count int) string {
-	return Catalog.Say("botsSidebarChatCount", map[string]any{"count": count})
-}
-
-// BotsSidebarChatCount says "{count, plural, one {1 chat} other {# chats}}"
-// in the language of msgs.
-//
-// Compact session count caption on a standby bot card inside the sidebar
-// drawer.
-func (msgs Messages) BotsSidebarChatCount(count int) string {
-	return Catalog.Format(msgs.locale, "botsSidebarChatCount", map[string]any{"count": count})
-}
-
 // AvatarPresetChoose says "Built-in"
 // in the language the app shows.
 //

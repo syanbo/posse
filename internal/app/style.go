@@ -49,10 +49,9 @@ var iconSizes = []struct {
 // 按钮框 buttonBox；列表行内、卡片和浮层里的紧凑按钮是 smallIcon 配 compactBox，标签和文件行里的小按钮是 miniBox；
 // agent 色块另有多行列表用的 tileMedium 和大图 tileLarge。
 // 文字旁的跟着界面字号，其余跟着设置里的图标大小，不写数字（视频上的播放键这种单独的大图标除外）。
-func smallIcon() float32       { return iconSize - 2 }
-func memberStackTile() float32 { return iconSize }
-func buttonBox() float32       { return iconSize + 12 }
-func compactBox() float32      { return iconSize + 8 }
+func smallIcon() float32  { return iconSize - 2 }
+func buttonBox() float32  { return iconSize + 12 }
+func compactBox() float32 { return iconSize + 8 }
 
 // 全局导航保持窄栏，图标比普通工具按钮大一档。
 func navigationWidth() float32             { return sz(41) }
@@ -1774,58 +1773,6 @@ func selectedColorAnim(row ui.Element, selected bool) *ui.AnimatedColor {
 	})
 	ui.Watch(col.Get, func(_, _ style.Color) { row.Repaint() })
 	return col
-}
-
-// sidebarCardColor 是侧栏群聊列表项的底色与对应不透明抠边色：
-// 与侧栏项目、会话及归档项一致——静息透明无底色、悬停 wash、选中强调色淡底 tint。
-func sidebarCardColor(row ui.Element, selected bool) (bg, ring style.Color) {
-	_, p := curPalette()
-	bg = selectedColor(row, selected)
-	return bg, bg.Over(p.side)
-}
-
-// memberAvatarStack 画 Orca 风格的叠放成员/角色头像组（图标尺寸与侧栏会话 iconSize 一致，最多展示 4 个，外圈抠边，超出显示 +N）。
-func (a *app) memberAvatarStack(members []discMemberBrief, total int, ringBg style.Color) {
-	_, p := curPalette()
-	if len(members) == 0 {
-		styledIcon(iconDiscussion, fsSmall, p.faint)
-		return
-	}
-	const maxShown = 4
-	shown := min(len(members), maxShown)
-	tileSz := memberStackTile()
-	ringPad := float32(1.5)
-	outer := tileSz + 2*ringPad
-	step := tileSz - 4
-	stackW := outer + float32(shown-1)*step
-	overflow := max(total, len(members)) - shown
-
-	ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		ui.Box().Style(style.Width(stackW), style.Height(outer), style.NoShrink(true)).Children(func() {
-			for i := range shown {
-				mb := members[i]
-				// 绑定全局角色或无引擎时画圆形角色头像与圆形外圈抠边；普通成员保留 Agent 色块
-				useRole := mb.BotID != "" || mb.Agent == ""
-				outerRadius := outer * 0.3
-				if useRole {
-					outerRadius = full(outer)
-				}
-				// 按顺序向右错开叠放，外圈用 ringBg 抠边，头像紧挨也不糊成一团
-				ui.Box().Key(fmt.Sprint("ms-", i, "-", mb.ID)).Style(style.Position(style.Absolute), style.Top(0), style.Left(float32(i)*step), style.Width(outer), style.Height(outer), style.Radius(outerRadius), style.Background(ringBg), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					if useRole {
-						a.roleAvatarView(nil, mb.Avatar, cmp.Or(mb.BotID, mb.ID), mb.Name, mb.Color, tileSz, &ringBg)
-					} else {
-						agentIcon(mb.Agent, tileSz)
-					}
-				})
-			}
-		})
-		if overflow > 0 {
-			ui.Box().Style(style.Height(tileSz), style.MinWidth(tileSz), style.Padding(0, 4), style.Radius(full(tileSz)), style.Background(p.fill), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-				ui.Textf("+%d", overflow).Style(style.FontSize(fsSmall), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-			})
-		}
-	})
 }
 
 // tile 是带底色的方形图标，用在卡片标题旁边。

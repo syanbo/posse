@@ -336,8 +336,6 @@ type app struct {
 	groupChatsOpen     *bool                     // 工作区侧栏置顶「群聊」分组是否展开
 	discArchivedOpen   bool                      // 群聊分组内「已归档」子项是否展开
 	botTreeOpen        map[string]*bool          // 侧栏各机器人并行会话树的展开状态（默认收起，打开/新建会话时自动展开）
-	botDrawerOpen      *bool                     // 侧栏「其他 N 个机器人」折叠抽屉是否展开
-	botHotPinned       map[string]bool           // 本次窗口生命周期内由用户从抽屉点开或新建过会话的机器人（保留在活跃区）
 	skillsTab          skillsPanelView           // 文件栏的「技能」页签
 	skillChange        skillChangeView           // 开关技能的确认框
 	skillInstall       skillInstallView          // 安装技能的对话框
