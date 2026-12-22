@@ -403,16 +403,14 @@ func (a *app) cardPaneKey(wsID, termID string, ev ui.KeyEvent) bool {
 }
 
 // cardFloatingCapsule 在 B 面顶部居中浮出一枚轻量圆角胶囊：
-// 展示实时状态、本轮耗时、Agent 名称及一键展开/收起工具开关，不占固定顶栏高度。
+// 展示实时状态、Agent 名称及一键展开/收起工具开关，不占固定顶栏高度。
 func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardView) {
 	type capsuleKey struct {
-		agent          string
-		status         string
-		turnStarted    int64
-		turnDurationMs int64
-		hasMessages    bool
-		theme          *ui.Theme
-		locale         string
+		agent       string
+		status      string
+		hasMessages bool
+		theme       *ui.Theme
+		locale      string
 	}
 	ui.DynamicOn(func() capsuleKey {
 		a.sigs.track()
@@ -428,10 +426,6 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 		}
 		k.agent = t.Agent
 		k.status = a.cardDisplayStatus(*t)
-		if t.TurnStartedAt != nil {
-			k.turnStarted = t.TurnStartedAt.UnixNano()
-		}
-		k.turnDurationMs = t.TurnDurationMs
 		return k
 	}, func(k capsuleKey) {
 		if k.agent == "" || !k.hasMessages {
@@ -474,7 +468,6 @@ func (a *app) cardFloatingCapsule(c *ui.Context, termID string, cv *sessionCardV
 			elevFloat(pill)
 			pill.Children(func() {
 				a.cardStatusChip(*liveTerm, k.status)
-				a.sessionTurnTrailing(*liveTerm, a.sessionStatus(*liveTerm))
 				smallText("·", p.faint)
 				smallText(agentTitle(liveTerm.Agent), style.Palette.TextMuted, style.SingleLine(true), style.NoShrink(true))
 				smallText("·", p.faint)

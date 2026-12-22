@@ -28,8 +28,6 @@ type appSignals struct {
 	gitConsoleRev   *ui.Signal[uint64]
 	deviceRev       *ui.Signal[uint64]
 	panelRev        *ui.Signal[uint64]
-	portsRev        *ui.Signal[uint64]
-	turnTickRev     *ui.Signal[uint64]
 	cardModeRev     *ui.Signal[uint64]
 	cardViewRev     *ui.Signal[uint64]
 	inBuild         int
@@ -73,8 +71,6 @@ func (g *appSignals) init() {
 		g.gitConsoleRev = ui.NewSignal(uint64(1))
 		g.deviceRev = ui.NewSignal(uint64(1))
 		g.panelRev = ui.NewSignal(uint64(1))
-		g.portsRev = ui.NewSignal(uint64(1))
-		g.turnTickRev = ui.NewSignal(uint64(1))
 		g.cardModeRev = ui.NewSignal(uint64(1))
 		g.cardViewRev = ui.NewSignal(uint64(1))
 	})
@@ -93,8 +89,6 @@ func (g *appSignals) hoverPreviewSig() *ui.Signal[uint64] { g.init(); return g.h
 func (g *appSignals) gitConsoleSig() *ui.Signal[uint64]   { g.init(); return g.gitConsoleRev }
 func (g *appSignals) deviceSig() *ui.Signal[uint64]       { g.init(); return g.deviceRev }
 func (g *appSignals) panelSig() *ui.Signal[uint64]        { g.init(); return g.panelRev }
-func (g *appSignals) portsSig() *ui.Signal[uint64]        { g.init(); return g.portsRev }
-func (g *appSignals) turnTickSig() *ui.Signal[uint64]     { g.init(); return g.turnTickRev }
 func (g *appSignals) cardModeSig() *ui.Signal[uint64]     { g.init(); return g.cardModeRev }
 func (g *appSignals) cardViewSig() *ui.Signal[uint64]     { g.init(); return g.cardViewRev }
 
@@ -123,7 +117,6 @@ func (g *appSignals) bump() {
 	g.gitConsoleRev.Update(inc)
 	g.deviceRev.Update(inc)
 	g.panelRev.Update(inc)
-	g.portsRev.Update(inc)
 }
 
 func (g *appSignals) track() uint64    { return g.ensure().Get() }
@@ -165,16 +158,6 @@ func (a *app) markDirty() {
 // markMemoryDirty 仅刷新底栏内存/运行终端数字段及已打开的内存浮窗，零子树重建。
 func (a *app) markMemoryDirty() {
 	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.memSig()) })
-}
-
-// markPortsDirty 仅刷新侧栏工作区的本地端口胶囊，不重建侧栏或终端。
-func (a *app) markPortsDirty() {
-	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.portsSig()) })
-}
-
-// markTurnTickDirty 仅刷新侧栏活跃会话行尾的实时计时文本，不重建侧栏或终端。
-func (a *app) markTurnTickDirty() {
-	a.bumpScoped(func(g *appSignals) { g.bumpOne(g.turnTickSig()) })
 }
 
 // markStatusDirty 仅刷新底栏状态区（用量、防休眠、分支统计与内存），不重建侧栏/导航/文件/独立窗。

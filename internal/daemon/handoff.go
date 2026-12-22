@@ -95,8 +95,6 @@ type handoffTerm struct {
 	LastRoundAt            time.Time          `json:"lastRoundAt,omitempty"`
 	LastStopReply          string             `json:"lastStopReply,omitempty"`
 	LastStopReplyAt        time.Time          `json:"lastStopReplyAt,omitempty"`
-	TurnStartedAt          time.Time          `json:"turnStartedAt,omitempty"`
-	TurnDurationMs         int64              `json:"turnDurationMs,omitempty"`
 	TurnSnapSeq            uint64             `json:"turnSnapSeq,omitempty"`
 	TurnActiveSeq          uint64             `json:"turnActiveSeq,omitempty"`
 	TurnPending            *pendingTurnSnap   `json:"turnPending,omitempty"`
@@ -464,7 +462,6 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 		ClaudeSessionBGWait: s.claudeSessionBGWait, ClaudeSessionBGWaitSID: s.claudeSessionBGWaitSID,
 		LastBusyAt: s.lastBusyAt, LastIdleAt: s.lastIdleAt, LastInterruptAt: s.lastInterruptAt, LastRoundAt: s.lastRoundAt,
 		LastStopReply: s.lastStopReply, LastStopReplyAt: s.lastStopReplyAt,
-		TurnStartedAt: s.turnStartedAt, TurnDurationMs: s.turnDurationMs,
 		TurnSnapSeq: s.turnSnap.seq, TurnActiveSeq: s.turnSnap.activeSeq, TurnPending: clonePendingTurnSnap(s.turnSnap.pending),
 		TurnUndo: cloneTurnSnapshots(s.turnSnap.undo), TurnRedo: cloneTurnSnapshots(s.turnSnap.redo),
 	}
@@ -666,7 +663,6 @@ func (d *Daemon) adopt(in *incoming) error {
 			claudeSessionBGWait: ht.ClaudeSessionBGWait, claudeSessionBGWaitSID: ht.ClaudeSessionBGWaitSID,
 			lastBusyAt: lastBusyAt, lastIdleAt: lastIdleAt, lastInterruptAt: ht.LastInterruptAt, lastRoundAt: ht.LastRoundAt,
 			lastStopReply: ht.LastStopReply, lastStopReplyAt: ht.LastStopReplyAt,
-			turnStartedAt: ht.TurnStartedAt, turnDurationMs: ht.TurnDurationMs,
 			turnSnap: turnSnapState{
 				seq:       ht.TurnSnapSeq,
 				activeSeq: ht.TurnActiveSeq,

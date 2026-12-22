@@ -63,9 +63,6 @@ type terminalInfo struct {
 	RunGen int64 `json:"runGen,omitempty"`
 	// Unread 是本轮完成了还没看（unread.go）
 	Unread bool `json:"unread,omitempty"`
-	// TurnStartedAt 是当前活跃轮次（working/waiting）的起始时间；TurnDurationMs 是刚完成一轮的耗时毫秒数。
-	TurnStartedAt  *time.Time `json:"turnStartedAt,omitempty"`
-	TurnDurationMs int64      `json:"turnDurationMs,omitempty"`
 	// CanUndoTurn / CanRedoTurn 暴露该终端是否存在可撤回/可重做的 Agent 轮次隐式快照（兼容旧版客户端）。
 	CanUndoTurn   bool   `json:"canUndoTurn,omitempty"`
 	CanRedoTurn   bool   `json:"canRedoTurn,omitempty"`
@@ -141,12 +138,6 @@ func (d *Daemon) terminalInfoWithMeta(s *session, meta store.DiscussionTerminalM
 		st := v.state
 		info.AgentState = &st
 		info.Unread = st.Status == agent.StatusIdle && v.unread
-		if (st.Status == agent.StatusWorking || st.Status == agent.StatusWaiting) && !v.turnStartedAt.IsZero() {
-			started := v.turnStartedAt
-			info.TurnStartedAt = &started
-		} else if st.Status == agent.StatusIdle && v.turnDurationMs > 0 {
-			info.TurnDurationMs = v.turnDurationMs
-		}
 	}
 	if info.Agent == "" {
 		info.ExitedAgent = v.exitedAgent

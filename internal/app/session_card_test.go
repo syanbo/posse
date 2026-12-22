@@ -227,13 +227,11 @@ func TestSessionCardTranscriptFoldRefreshAndScroll(t *testing.T) {
 	a.roles.loaded = true
 	a.lark.loaded = true
 	a.state.SidebarHidden = false
-	started := now.Add(-12 * time.Second)
 	w := &a.workspaces[0]
 	w.Path = root
 	w.Terminals = []terminalInfo{{
 		ID: "t1", WorkspaceID: w.ID, Agent: "claude", Title: "Claude", Running: true,
-		TurnStartedAt: &started,
-		AgentState:    &agentState{Status: agent.StatusWorking, SessionID: sess.ID, TranscriptPath: sess.Path},
+		AgentState: &agentState{Status: agent.StatusWorking, SessionID: sess.ID, TranscriptPath: sess.Path},
 	}}
 	a.indexWorkspaces()
 	a.selected = w.ID

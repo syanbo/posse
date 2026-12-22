@@ -13,36 +13,13 @@ import (
 // 本轮完成了还没看：桌面的标签、侧栏和手机首页都画铃铛。记在常驻进程里，桌面和手机看过一处就都不再提醒。
 // 桌面窗口有焦点、选中这个会话时经 terminal.seen 报看过；手机开着它的终端页或会话页时算一直在看。
 
-// noteStatus 在 agent 状态变化后调用：从工作中停下、没有手机看着时记成没看，离开本轮完成就清掉；
-// 同时维护当前活跃轮次起点 turnStartedAt 与上一轮完成耗时 turnDurationMs。
+// noteStatus 在 agent 状态变化后调用：从工作中停下、没有手机看着时记成没看，离开本轮完成就清掉。
 // 桌面看着的那一刻常驻进程不知道，照样记上，窗口下一帧报看过，期间它自己不画铃铛。
 func (s *session) noteStatus(prev, next string) {
 	s.mu.Lock()
 	now := time.Now()
 	if next == agent.StatusWorking && prev != agent.StatusWorking {
 		s.turnAt = now
-	}
-	prevActive := prev == agent.StatusWorking || prev == agent.StatusWaiting
-	nextActive := next == agent.StatusWorking || next == agent.StatusWaiting
-	switch {
-	case nextActive && !prevActive:
-		s.turnStartedAt = now
-		s.turnDurationMs = 0
-	case nextActive && s.turnStartedAt.IsZero():
-		s.turnStartedAt = now
-		s.turnDurationMs = 0
-	case next == agent.StatusIdle && prevActive:
-		if !s.turnStartedAt.IsZero() {
-			if dur := now.Sub(s.turnStartedAt).Milliseconds(); dur > 0 {
-				s.turnDurationMs = dur
-			} else {
-				s.turnDurationMs = 1
-			}
-			s.turnStartedAt = time.Time{}
-		}
-	case next == agent.StatusExited:
-		s.turnStartedAt = time.Time{}
-		s.turnDurationMs = 0
 	}
 	switch {
 	case next != agent.StatusIdle:

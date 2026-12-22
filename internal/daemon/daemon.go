@@ -150,8 +150,6 @@ type session struct {
 
 	hookSeq          uint64    // 收到的 hook 事件计数：本轮结束时交了提醒，靠它看 agent 之后有没有接着做
 	turnAt           time.Time // 这一轮开始工作的时间，痕迹账本凭它判断文件是不是这一轮新建的
-	turnStartedAt    time.Time // 当前活跃轮次（working/waiting）开始时间，供侧栏展示实时耗时
-	turnDurationMs   int64     // 最近一轮完成时的耗时毫秒数（idle 态展示，下一轮开始或退出时清零）
 	turnSnap         turnSnapState
 	lastBusyAt       time.Time // 最近一次进入 working/waiting 的时间，供讨论 worker 退回空闲时核对是否已在本轮开始工作
 	lastIdleAt       time.Time // 最近一次进入 idle 的时间（不依赖外部调用方是否填充 AgentState.At）
@@ -409,7 +407,6 @@ func (s *session) clearAgentWithState(pg int, wantGen uint64, wantSessionID stri
 	s.model, s.effort, s.fast = "", "", nil
 	s.agentTitle, s.grokName = "", ""
 	s.agyDir, s.agyDirs = "", nil
-	s.turnStartedAt, s.turnDurationMs = time.Time{}, 0
 	s.resetActiveTurnSnapLocked()
 	s.resetAntigravityTransientLocked()
 	s.discussionTurn = discussionTurn{}
@@ -457,8 +454,6 @@ type sessionView struct {
 	ptyTitle           string
 	pinned             bool
 	unread             bool
-	turnStartedAt      time.Time
-	turnDurationMs     int64
 	turnSnap           turnSnapSummary
 	agyDir             string
 	agyDirs            []string
@@ -482,8 +477,6 @@ func (s *session) snapshotView() sessionView {
 		exitedTitle:        s.exitedTitle,
 		pinned:             s.pinned,
 		unread:             s.unread,
-		turnStartedAt:      s.turnStartedAt,
-		turnDurationMs:     s.turnDurationMs,
 		turnSnap:           s.turnSnap.summary(),
 		agyDir:             s.agyDir,
 		agyDirs:            slices.Clone(s.agyDirs),
@@ -727,7 +720,6 @@ type Daemon struct {
 	perms            permissionHub                                            // 手机与飞书共用的权限审批协调（permission.go）
 	lark             larkState                                                // 飞书多机器人网关（lark.go）
 	mem              daemonMemoryState                                        // daemon.memory 的 singleflight 与短缓存（server_manage.go）
-	ports            daemonPortsState                                         // daemon.ports 的短缓存与并发节流（ports.go）
 	autostart        func(context.Context) (rpc.AutostartStatus, error)       // 测试替换自启状态查询
 	setAutostart     func(context.Context, bool) (rpc.AutostartStatus, error) // 测试替换自启开关写入
 	clipChangeCount  func() (int64, bool)                                     // 测试替换系统剪贴板版本号读取
@@ -1197,7 +1189,6 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	d.registerPlugins(srv)
 	srv.Handle("daemon.status", d.status)
 	srv.Handle("daemon.memory", d.daemonMemory)
-	srv.Handle("daemon.ports", d.daemonPorts)
 	srv.Handle("server.autostart.status", d.serverAutostartStatus)
 	srv.Handle("server.autostart.set", d.serverAutostartSet)
 	srv.Handle("desk.stop", d.deskStop)
@@ -1255,7 +1246,6 @@ func (d *Daemon) register(srv *rpc.Server, stop context.CancelFunc) {
 	srv.Handle("terminal.wait", d.terminalWait)
 	srv.Handle("terminal.resize", d.terminalResize)
 	srv.Handle("terminal.clear", d.terminalClear)
-	srv.Handle("terminal.killPort", d.terminalKillPort)
 	srv.Handle("terminal.turnSnapshots", d.terminalTurnSnapshots)
 	srv.Handle("terminal.turnUndo", d.terminalTurnUndo)
 	srv.Handle("terminal.turnRedo", d.terminalTurnRedo)
