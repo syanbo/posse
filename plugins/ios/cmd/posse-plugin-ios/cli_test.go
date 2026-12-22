@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"posse/internal/deviceui"
 	"posse/plugins/ios/internal/iosrunner"
@@ -197,5 +198,32 @@ func TestParsePhysicalVirtualPath(t *testing.T) {
 	}
 	if _, _, _, _, err := parsePhysicalVirtualPath("/unknown/foo"); err == nil {
 		t.Fatal("expected error for unsupported virtual path")
+	}
+}
+
+func TestParseCrashArgs(t *testing.T) {
+	opts, err := parseCrashArgs([]string{"-u", "SIM-UDID", "--latest", "-p", "DemoApp", "--since", "2h", "--frames", "25", "--all-threads"})
+	if err != nil {
+		t.Fatalf("parseCrashArgs: %v", err)
+	}
+	if opts.UDID != "SIM-UDID" || !opts.Latest || opts.Process != "DemoApp" || opts.Since != 2*time.Hour || opts.Frames != 25 || !opts.AllThreads {
+		t.Fatalf("unexpected opts: %+v", opts)
+	}
+
+	// 兼容旧式位置 40-hex UDID + subDir
+	hex40 := "0123456789abcdef0123456789abcdef01234567"
+	opts, err = parseCrashArgs([]string{hex40, "Retired"})
+	if err != nil || opts.UDID != hex40 || opts.Target != "Retired" {
+		t.Fatalf("positional udid + subdir = (%+v, %v)", opts, err)
+	}
+
+	// 支持按天 --since 7d 与序号目标
+	opts, err = parseCrashArgs([]string{"--since", "7d", "1"})
+	if err != nil || opts.Since != 7*24*time.Hour || opts.Target != "1" {
+		t.Fatalf("days + index = (%+v, %v)", opts, err)
+	}
+
+	if _, err := parseCrashArgs([]string{"--unknown"}); err == nil {
+		t.Fatal("expected error for unknown crashes flag")
 	}
 }

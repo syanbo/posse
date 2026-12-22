@@ -72,7 +72,7 @@ func (s *iosPluginServer) resolveAnyIOSDevice(ctx context.Context, want string) 
 	return resolvedIOSDevice{}, errors.New("no booted iOS simulator or USB iPhone found")
 }
 
-// resolvePhysicalIOSDevice 专用于物理真机专属命令（如 crashes / pull），避免本地存在已启动模拟器时未传 -u 误路由到模拟器。
+// resolvePhysicalIOSDevice 专用于物理真机专属命令（如仅限真机的操作），避免本地存在已启动模拟器时未传 -u 误路由到模拟器。
 func (s *iosPluginServer) resolvePhysicalIOSDevice(ctx context.Context, want string) (iosdevice.Device, error) {
 	physList, err := iosdevice.NewClient("").ListUSBDevices(ctx)
 	if err != nil {

@@ -2658,20 +2658,93 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		})
 
 	case "crashes":
-		udid, pos := parseDeviceAndPosArgs(rest, 1)
-		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		opts, err := parseCrashArgs(rest)
 		if err != nil {
 			return fail(err)
 		}
-		subDir := ""
-		if len(pos) > 0 {
-			subDir = pos[0]
-		}
-		files, err := iosdevice.NewClient("").ListDomainFiles(ctx, physDev.UDID, "systemCrashLogs", "", subDir)
+		dev, err := s.resolveAnyIOSDevice(ctx, opts.UDID)
 		if err != nil {
 			return fail(err)
 		}
-		return emit(map[string]any{"udid": physDev.UDID, "files": files}, func() {
+		if !dev.Physical {
+			listOpts := iossim.CrashListOptions{
+				Process:        opts.Process,
+				Since:          opts.Since,
+				Limit:          opts.Limit,
+				IncludeRetired: opts.IncludeRetired,
+			}
+			readOpts := iossim.CrashReadOptions{
+				MaxFrames:  opts.Frames,
+				AllThreads: opts.AllThreads,
+				IncludeRaw: opts.Raw,
+			}
+			if opts.Latest || (opts.Target != "" && !strings.EqualFold(opts.Target, "Retired")) {
+				target := opts.Target
+				if opts.Latest && target == "" {
+					target = "latest"
+				}
+				rep, err := iossim.ResolveSimulatorCrash(dev.UDID, target, listOpts, readOpts)
+				if err != nil {
+					return fail(err)
+				}
+				return emit(map[string]any{"udid": dev.UDID, "kind": "simulator", "crash": rep}, func() {
+					fmt.Fprintln(out, iossim.FormatCrashReport(rep))
+				})
+			}
+			if strings.EqualFold(opts.Target, "Retired") {
+				listOpts.IncludeRetired = true
+			}
+			items, err := iossim.ListSimulatorCrashes(dev.UDID, listOpts)
+			if err != nil {
+				return fail(err)
+			}
+			return emit(map[string]any{"udid": dev.UDID, "kind": "simulator", "crashes": items}, func() {
+				fmt.Fprintln(out, iossim.FormatCrashList(items))
+			})
+		}
+
+		// USB 物理真机：保留原有列表输出，并新增 --latest / 单文件堆栈解析支持。
+		cli := iosdevice.NewClient("")
+		if opts.Latest || isCrashFileTarget(opts.Target) {
+			relPath := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(opts.Target), "/crashes/"), "crashes/")
+			if opts.Latest || relPath == "" {
+				files, err := cli.ListDomainFiles(ctx, dev.UDID, "systemCrashLogs", "", "")
+				if err != nil {
+					return fail(err)
+				}
+				relPath, err = pickLatestPhysicalCrash(files, opts.Process)
+				if err != nil {
+					return fail(err)
+				}
+			}
+			tmpDir, err := os.MkdirTemp("", "posse-ios-crash-*")
+			if err != nil {
+				return fail(err)
+			}
+			defer os.RemoveAll(tmpDir)
+			localFile := filepath.Join(tmpDir, filepath.Base(relPath))
+			if err := cli.CopyFromDomain(ctx, dev.UDID, "systemCrashLogs", "", relPath, localFile); err != nil {
+				return fail(err)
+			}
+			rep, err := iossim.ReadCrashReport(localFile, iossim.CrashReadOptions{
+				MaxFrames:  opts.Frames,
+				AllThreads: opts.AllThreads,
+				IncludeRaw: opts.Raw,
+			})
+			if err != nil {
+				return fail(err)
+			}
+			rep.VirtualPath = "/crashes/" + strings.TrimLeft(relPath, "/")
+			rep.Path = rep.VirtualPath
+			return emit(map[string]any{"udid": dev.UDID, "kind": "usb", "crash": rep}, func() {
+				fmt.Fprintln(out, iossim.FormatCrashReport(rep))
+			})
+		}
+		files, err := cli.ListDomainFiles(ctx, dev.UDID, "systemCrashLogs", "", opts.Target)
+		if err != nil {
+			return fail(err)
+		}
+		return emit(map[string]any{"udid": dev.UDID, "files": files}, func() {
 			for _, f := range files {
 				typ := "file"
 				if f.IsDir {
@@ -2703,7 +2776,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if len(pos) == 0 {
 			return fail(errors.New("usage: posse ios pull [-u UDID] </crashes/... | /containers/<bundleId>/...> [-o dest]"))
 		}
-		physDev, err := s.resolvePhysicalIOSDevice(ctx, udid)
+		dev, err := s.resolveAnyIOSDevice(ctx, udid)
 		if err != nil {
 			return fail(err)
 		}
@@ -2719,10 +2792,25 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		} else {
 			outPath = resolveIOSLocalPath(cwd, outPath)
 		}
-		if err := iosdevice.NewClient("").CopyFromDomain(ctx, physDev.UDID, domainType, domainID, rel, outPath); err != nil {
+		if !dev.Physical {
+			if domainType != "systemCrashLogs" {
+				return fail(errors.New("simulator pull only supports /crashes/... (use `posse ios sim container <bundleId>` for app containers)"))
+			}
+			rep, err := iossim.ResolveSimulatorCrash(dev.UDID, pos[0], iossim.CrashListOptions{IncludeRetired: true}, iossim.CrashReadOptions{MaxFrames: 1})
+			if err != nil {
+				return fail(err)
+			}
+			if err := copyLocalFile(rep.Path, outPath); err != nil {
+				return fail(err)
+			}
+			return emit(map[string]any{"udid": dev.UDID, "source": pos[0], "destination": outPath}, func() {
+				fmt.Fprintln(out, outPath)
+			})
+		}
+		if err := iosdevice.NewClient("").CopyFromDomain(ctx, dev.UDID, domainType, domainID, rel, outPath); err != nil {
 			return fail(err)
 		}
-		return emit(map[string]any{"udid": physDev.UDID, "source": pos[0], "destination": outPath}, func() {
+		return emit(map[string]any{"udid": dev.UDID, "source": pos[0], "destination": outPath}, func() {
 			fmt.Fprintln(out, outPath)
 		})
 

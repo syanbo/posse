@@ -2,7 +2,7 @@
 
 Posse connects natively to local iOS simulators (CoreSimulator, SimulatorKit, AXPTranslator, Vision OCR) and USB-connected physical iPhones (CoreMediaIO 60fps video + 48kHz audio, `devicectl`, `usbmuxd`/`lockdownd` syslog, and Posse's embedded self-developed Swift `PosseIOSRunner` for L2 touch & AX control).
 
-- **Simulators (zero-signing)**: Full interactive UI automation, screenshots, `.app` install/launch/stop, deep links, logs, and simulator state controls.
+- **Simulators (zero-signing)**: Full interactive UI automation, screenshots, `.app` install/launch/stop, deep links, unified logs, crash log listing & stacktrace parsing (`crashes`), and simulator state controls.
 - **USB Physical iPhones (L1 zero-signing)**: Instant 60fps mirror + audio + `.mov` recording, kernel-level weak-network throttling (`throttle` via `ConditionInducer`, zero proxy & zero `sudo`), `.ipa`/`.app` install, uninstall, launch, stop, live USB syslog (`logs`), crash logs (`crashes`), read-only container/crash file pull (`pull`), and screenshots (`screenshot`).
 - **USB Physical iPhones (L2 touch & AX via `PosseIOSRunner`)**: Configure your Apple signing Team once (`posse ios runner setup --team <TEAM_ID>` or the Runner Setup dialog in Posse), and unlock full interactive UI control (`observe`, `tap`, `tap-text`, `swipe`, `drag`, `pinch`, `fill`, `key`, `alert`, `perform`, `wait`, `batch`, and annotated screenshots) with automatic on-demand startup and 180s idle teardown.
 
@@ -36,8 +36,10 @@ posse ios throttle list [-u <udid>]                       # list built-in preset
 posse ios throttle 3g [-u <udid>]                         # kernel-level weak network on USB iPhone (4g_weak|3g|edge|2g|jitter|dns|offline|SlowNetwork*)
 posse ios throttle off [-u <udid>]                        # restore normal network on USB iPhone
 posse ios logs [-u <udid>]                                # read simulator unified logs or USB iPhone live syslog
-posse ios crashes [-u <udid>]                             # list USB iPhone crash logs (/crashes/...)
-posse ios pull /crashes/Foo.ips [-o dest]                 # pull crash log or dev app container file from USB iPhone
+posse ios crashes [-u <udid>] [--process <name>] [--since 1h] # list simulator or USB iPhone crash logs
+posse ios crashes --latest [-u <udid>] [--process <name>]     # parse & print latest crash summary + faulting thread stacktrace
+posse ios crashes <1|Foo.ips> [-u <udid>] [--all-threads]     # inspect a specific crash report by list index or filename
+posse ios pull /crashes/Foo.ips [-o dest]                     # pull crash log (simulator/USB) or dev app container file (USB)
 posse ios record start [-u <udid>] --out /tmp/repro.mp4   # lossless 60fps MP4 recording (USB CoreMediaIO or Simulator IOSurface)
 posse ios record stop --json                              # finalize MP4 + frames.json timeline & action markers
 posse ios record frames rec_xxx --from 0.2s --to 1.5s --only-changed  # export PNG/JPG frames via AVAssetReader (no ffmpeg)
@@ -68,8 +70,8 @@ posse ios screenshot [-u <udid>] [-o path] [--annotate]   # capture screenshot (
 | `batch [--no-observe] [-u UDID]` | Read a JSON array of steps (`tap`, `swipe`, `fill`, `key`, `sleep`, `wait`; supports `settleMs`) from stdin and run sequentially. |
 | `throttle <status\|list\|off\|4g_weak\|3g\|edge\|2g\|jitter\|dns\|offline\|SlowNetwork...> [-u UDID]` | Kernel-level weak-network simulation on USB physical iPhones via iOS `ConditionInducer` (no HTTP proxy, no `sudo`; covers TCP/UDP/DNS/QUIC on that device only; auto-restores on `off`, plugin exit, or USB disconnect). |
 | `logs [-u UDID]` | Read live USB iPhone syslog (`syslog_relay`) or simulator unified logs. |
-| `crashes [-u UDID] [subDir]` | List crash logs on the connected USB physical iPhone (`systemCrashLogs`). |
-| `pull [-u UDID] </crashes/... \| /containers/<bundleId>/...> [-o dest]` | Copy a crash log or developer-signed app sandbox file from USB physical iPhone to Mac (read-only). |
+| `crashes [-u UDID] [--latest \| <index\|file\|subDir>] [--process P] [--since 1h] [--limit N] [--frames N] [--all-threads] [--raw]` | List simulator crashes (scoped by UDID from macOS DiagnosticReports) or USB iPhone `systemCrashLogs`, or parse and display crash summary, ASI, `Last Exception Backtrace`, and faulting thread stacktrace. |
+| `pull [-u UDID] </crashes/... \| /containers/<bundleId>/...> [-o dest]` | Copy a crash log (simulator or USB iPhone) or developer-signed app sandbox file (USB iPhone) to Mac (read-only). |
 | `screenshot [-u UDID] [-o path] [--annotate] [--ocr]` | Save the current frame from USB iPhone or simulator to `$TMPDIR` (or `-o`). `--annotate` overlays `[eN]` boxes. |
 | `record start [--out PATH] [--max-duration 60s] [-u UDID]` / `record stop [ID] [-u UDID]` / `record status [ID]` / `record --duration 4s [--out PATH] [-u UDID]` | Lossless 60fps MP4 recording (reuses open mirror stream or runs headless via `CoreMediaIO` on USB iPhone / `IOSurface` on Simulator; splits segments on rotation; writes `frames.json` with `diffRatio`, `nearBlack`, and same-process action `markers`). Pass `ID` to `record stop` to retrieve an auto-stopped recording. |
 | `record frames <ID> [--from 1.2s] [--to 2.0s] [--out-dir DIR] [--only-changed] [--threshold 0.005] [--format jpg\|png] [--scale 1.0] [--max 120]` | Export PNG/JPG frames for a time window from a finalized recording using macOS `AVAssetReader` (no `ffmpeg` required). |
