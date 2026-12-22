@@ -530,17 +530,52 @@ func (c Client) UninstallApp(ctx context.Context, udid, bundleID string) error {
 	return err
 }
 
-func (c Client) LaunchApp(ctx context.Context, udid, bundleID string, args ...string) (string, error) {
+// LaunchOptions 控制真机应用启动时的进程重启与环境变量注入。
+type LaunchOptions struct {
+	Args      []string
+	Env       map[string]string
+	Terminate bool // 对应 devicectl device process launch --terminate-existing
+}
+
+func buildDevicectlLaunchArgs(udid, bundleID string, opts LaunchOptions) ([]string, error) {
 	if err := validateNoLeadingDash("udid", udid); err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := validateNoLeadingDash("bundle id", bundleID); err != nil {
-		return "", err
+		return nil, err
 	}
-	cmdArgs := []string{"device", "process", "launch", "--device", udid, bundleID}
-	if len(args) > 0 {
+	cmdArgs := []string{"device", "process", "launch", "--device", udid}
+	if opts.Terminate {
+		cmdArgs = append(cmdArgs, "--terminate-existing")
+	}
+	if len(opts.Env) > 0 {
+		for k, v := range opts.Env {
+			if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
+				return nil, fmt.Errorf("invalid environment variable %q", k)
+			}
+		}
+		rawEnv, err := json.Marshal(opts.Env)
+		if err != nil {
+			return nil, fmt.Errorf("encode launch environment variables: %w", err)
+		}
+		cmdArgs = append(cmdArgs, "--environment-variables", string(rawEnv))
+	}
+	cmdArgs = append(cmdArgs, bundleID)
+	if len(opts.Args) > 0 {
 		cmdArgs = append(cmdArgs, "--")
-		cmdArgs = append(cmdArgs, args...)
+		cmdArgs = append(cmdArgs, opts.Args...)
+	}
+	return cmdArgs, nil
+}
+
+func (c Client) LaunchApp(ctx context.Context, udid, bundleID string, args ...string) (string, error) {
+	return c.LaunchAppWithOptions(ctx, udid, bundleID, LaunchOptions{Args: args})
+}
+
+func (c Client) LaunchAppWithOptions(ctx context.Context, udid, bundleID string, opts LaunchOptions) (string, error) {
+	cmdArgs, err := buildDevicectlLaunchArgs(udid, bundleID, opts)
+	if err != nil {
+		return "", err
 	}
 	raw, err := c.runJSON(ctx, cmdArgs...)
 	if err != nil {

@@ -227,3 +227,36 @@ func TestParseCrashArgs(t *testing.T) {
 		t.Fatal("expected error for unknown crashes flag")
 	}
 }
+
+func TestParseLaunchArgs(t *testing.T) {
+	opts, err := parseLaunchArgs([]string{
+		"com.example.myapp",
+		"--restart",
+		"--env", "API_BASE_URL=http://127.0.0.1:8080?x=1&y=2",
+		"-e=FEATURE_X=true",
+		"-u", "B5FE03A4-8473-4725-87ED-3A03895C5F9E",
+		"--", "-reset-onboarding", "-e", "app-arg",
+	})
+	if err != nil {
+		t.Fatalf("parseLaunchArgs: %v", err)
+	}
+	if opts.UDID != "B5FE03A4-8473-4725-87ED-3A03895C5F9E" || opts.BundleID != "com.example.myapp" || !opts.Restart {
+		t.Fatalf("unexpected launch opts: %+v", opts)
+	}
+	if opts.Env["API_BASE_URL"] != "http://127.0.0.1:8080?x=1&y=2" || opts.Env["FEATURE_X"] != "true" {
+		t.Fatalf("unexpected env map: %+v", opts.Env)
+	}
+	if !slices.Equal(opts.Args, []string{"-reset-onboarding", "-e", "app-arg"}) {
+		t.Fatalf("unexpected passthrough args: %v", opts.Args)
+	}
+
+	// 兼容旧式位置参数与无 -- 的 App 启动参数
+	opts, err = parseLaunchArgs([]string{"B5FE03A4-8473-4725-87ED-3A03895C5F9E", "com.example.myapp", "-AppleLanguages", "(en)"})
+	if err != nil || opts.UDID != "B5FE03A4-8473-4725-87ED-3A03895C5F9E" || opts.BundleID != "com.example.myapp" || !slices.Equal(opts.Args, []string{"-AppleLanguages", "(en)"}) {
+		t.Fatalf("legacy positional launch = (%+v, %v)", opts, err)
+	}
+
+	if _, err := parseLaunchArgs([]string{"com.example.myapp", "--env", "NO_EQUALS"}); err == nil {
+		t.Fatal("expected error for --env without =")
+	}
+}

@@ -837,11 +837,14 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		return s.runRunnerCLI(ctx, rest, emit, fail, out)
 
 	case "launch":
-		udid, pos := parseDeviceAndPosArgs(rest, 2)
-		if len(pos) < 1 {
-			return fail(errors.New("usage: posse ios launch [udid] <bundle-id> [args...] [-u UDID]"))
+		lopts, err := parseLaunchArgs(rest)
+		if err != nil {
+			return fail(err)
 		}
-		dev, err := s.resolveAnyIOSDevice(ctx, udid)
+		if lopts.BundleID == "" {
+			return fail(errors.New("usage: posse ios launch [udid] <bundle-id> [--restart] [--env K=V]... [-u UDID] [-- args...]"))
+		}
+		dev, err := s.resolveAnyIOSDevice(ctx, lopts.UDID)
 		if err != nil {
 			return fail(err)
 		}
@@ -850,11 +853,15 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		var pid string
 		if dev.Physical {
 			via = "devicectl"
-			pid, err = iosdevice.NewClient("").LaunchApp(ctx, dev.UDID, pos[0], pos[1:]...)
-			// App Store 等非开发签名包 devicectl launch 可能失败，若 Runner 已就绪则降级用 XCUIApplication.activate 拉起。
-			if err != nil && s.runner != nil {
+			pid, err = iosdevice.NewClient("").LaunchAppWithOptions(ctx, dev.UDID, lopts.BundleID, iosdevice.LaunchOptions{
+				Args:      lopts.Args,
+				Env:       lopts.Env,
+				Terminate: lopts.Restart,
+			})
+			// App Store 等非开发签名包 devicectl launch 可能失败，仅在未指定 --env/--restart 时降级用 Runner activate，避免静默丢弃环境变量或重启语义。
+			if err != nil && !lopts.Restart && len(lopts.Env) == 0 && s.runner != nil {
 				if sess := s.runner.ActiveSession(dev.UDID); sess != nil {
-					if aerr := sess.Client.Activate(ctx, pos[0]); aerr == nil {
+					if aerr := sess.Client.Activate(ctx, lopts.BundleID); aerr == nil {
 						via = "runner"
 						err = nil
 					}
@@ -864,14 +871,25 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			if !requireSimToolchain() {
 				return fail(tcErr)
 			}
-			pid, err = tc.Launch(ctx, dev.UDID, pos[0], pos[1:]...)
+			pid, err = tc.LaunchWithOptions(ctx, dev.UDID, lopts.BundleID, iossim.LaunchOptions{
+				Args:      lopts.Args,
+				Env:       lopts.Env,
+				Terminate: lopts.Restart,
+			})
 		}
 		if err != nil {
 			return fail(err)
 		}
-		s.recordActionMarker(dev.UDID, "launch", pos[0], via, startNs, time.Now().UnixNano())
-		return emit(map[string]string{"pid": pid, "udid": dev.UDID}, func() {
-			fmt.Fprintf(out, "Launched %s (%s)\n", pos[0], pid)
+		s.recordActionMarker(dev.UDID, "launch", lopts.BundleID, via, startNs, time.Now().UnixNano())
+		res := map[string]any{"pid": pid, "udid": dev.UDID, "bundleId": lopts.BundleID}
+		if lopts.Restart {
+			res["restarted"] = true
+		}
+		if len(lopts.Env) > 0 {
+			res["env"] = lopts.Env
+		}
+		return emit(res, func() {
+			fmt.Fprintf(out, "Launched %s (%s)\n", lopts.BundleID, pid)
 		})
 
 	case "stop":

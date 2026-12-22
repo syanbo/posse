@@ -269,3 +269,36 @@ func TestParseSimctlRuntimes(t *testing.T) {
 		t.Fatalf("unexpected runtime order: %+v", rts)
 	}
 }
+
+func TestBuildSimctlLaunchCmd(t *testing.T) {
+	args, env, err := buildSimctlLaunchCmd("UDID-1", "com.example.app", LaunchOptions{
+		Terminate: true,
+		Env: map[string]string{
+			"Z_FLAG":   "1",
+			"API_HOST": "http://127.0.0.1:8080/v1?a=1&b=2",
+		},
+		Args: []string{"-reset", "foo"},
+	})
+	if err != nil {
+		t.Fatalf("buildSimctlLaunchCmd: %v", err)
+	}
+	wantArgs := []string{"launch", "--terminate-running-process", "UDID-1", "com.example.app", "-reset", "foo"}
+	if len(args) != len(wantArgs) {
+		t.Fatalf("args = %v, want %v", args, wantArgs)
+	}
+	for i := range wantArgs {
+		if args[i] != wantArgs[i] {
+			t.Fatalf("args[%d] = %q, want %q", i, args[i], wantArgs[i])
+		}
+	}
+	wantEnv := []string{
+		"SIMCTL_CHILD_API_HOST=http://127.0.0.1:8080/v1?a=1&b=2",
+		"SIMCTL_CHILD_Z_FLAG=1",
+	}
+	if len(env) != len(wantEnv) || env[0] != wantEnv[0] || env[1] != wantEnv[1] {
+		t.Fatalf("env = %v, want %v", env, wantEnv)
+	}
+	if _, _, err := buildSimctlLaunchCmd("UDID-1", "com.example.app", LaunchOptions{Env: map[string]string{"BAD=KEY": "1"}}); err == nil {
+		t.Fatal("expected invalid env key to fail")
+	}
+}

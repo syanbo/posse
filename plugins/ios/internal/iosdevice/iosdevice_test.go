@@ -292,3 +292,23 @@ func TestDevicectlArgsAndPathSafety(t *testing.T) {
 		t.Fatalf("normalizeDeviceFileURL = %q", got)
 	}
 }
+
+func TestBuildDevicectlLaunchArgs(t *testing.T) {
+	got, err := buildDevicectlLaunchArgs("U1", "com.demo", LaunchOptions{
+		Terminate: true,
+		Env:       map[string]string{"API_HOST": "http://127.0.0.1:8080"},
+		Args:      []string{"-reset", "1"},
+	})
+	if err != nil {
+		t.Fatalf("buildDevicectlLaunchArgs: %v", err)
+	}
+	want := []string{
+		"device", "process", "launch", "--device", "U1",
+		"--terminate-existing",
+		"--environment-variables", `{"API_HOST":"http://127.0.0.1:8080"}`,
+		"com.demo", "--", "-reset", "1",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}

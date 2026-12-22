@@ -19,7 +19,7 @@ posse ios runner teams                                    # list Xcode Apple Tea
 posse ios runner setup --team <TEAM_ID>                   # save signing Team & default bundle ID (once)
 posse ios apps [-u <udid>]                                # list installed apps (simulator or USB iPhone)
 posse ios install ./build/MyApp.ipa -u <udid>             # install .ipa/.app on USB iPhone (or .app on simulator)
-posse ios launch com.example.myapp [-u <udid>] [args...]  # launch app (devicectl with Runner activate fallback)
+posse ios launch com.example.myapp [--restart] [--env K=V]... [-u <udid>] [-- args...]  # launch app (inject SIMCTL_CHILD_* / devicectl env)
 posse ios stop com.example.myapp [-u <udid>]              # terminate app
 posse ios observe [-u <udid>]                             # default for native & Flutter (AX tree with [eN] refs; auto-merges OCR when sparse)
 posse ios observe --ocr [-u <udid>]                       # force Vision OCR ONLY when AX tree misses elements (canvas/games/images)
@@ -55,7 +55,7 @@ posse ios screenshot [-u <udid>] [-o path] [--annotate]   # capture screenshot (
 | `runner <doctor\|init\|status\|teams\|setup\|build\|start\|stop>` | Run preflight diagnostics (`doctor`, including active Xcode / `DEVELOPER_DIR` & Simulator Runtimes), one-command guided setup/sign/launch (`init`), inspect Xcode & Keychain Apple Teams, or manage `PosseIOSRunner` lifecycle. |
 | `apps [-u UDID]` | List installed apps on the target USB iPhone or simulator. |
 | `install <path> [-u UDID]` / `uninstall <bundleId> [-u UDID]` | Install `.ipa`/`.app` on USB iPhone or `.app` on simulator; uninstall by bundle ID. |
-| `launch <bundleId> [args...] [-u UDID]` / `stop <bundleId> [-u UDID]` | Launch or terminate an app on USB iPhone or simulator. |
+| `launch <bundleId> [--restart] [--env K=V]... [-u UDID] [-- args...]` / `stop <bundleId> [-u UDID]` | Launch or terminate an app on USB iPhone or simulator (`--restart` terminates any existing instance first; repeatable `--env K=V` injects `SIMCTL_CHILD_*` on simulator or `--environment-variables` on USB iPhone). |
 | `observe [-u UDID] [--query Q] [--limit N] [--ocr]` | Read the current UI tree via AXPTranslator (simulator) or `PosseIOSRunner` (USB iPhone), auto-merging Vision OCR when sparse and never OCRing focused password fields. **Prefer default `observe` for both native and Flutter apps**; only pass `--ocr` when the AX tree lacks the target element (e.g. raw Canvas/games/image text). |
 | `tap <eN \| x y> [-u UDID] [--long \| --double] [--settle 300ms] [--no-observe]` | Tap an element ref or physical pixel coordinates. |
 | `tap-text <text> [-u UDID] [--index N] [--ocr] [--long \| --double] [--settle 300ms] [--no-observe]` | Locate matching text via AX/OCR, verify stability across two frames, and tap its center. |

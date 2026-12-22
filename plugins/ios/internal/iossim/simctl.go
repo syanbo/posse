@@ -132,13 +132,21 @@ type AppInfo struct {
 }
 
 func (tc Toolchain) runSimctl(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	return tc.runSimctlWithEnv(ctx, stdin, nil, args...)
+}
+
+func (tc Toolchain) runSimctlWithEnv(ctx context.Context, stdin []byte, extraEnv []string, args ...string) ([]byte, error) {
 	var cmd *exec.Cmd
 	if tc.SimctlPath != "" {
 		cmd = exec.CommandContext(ctx, tc.SimctlPath, args...)
 	} else {
 		cmd = exec.CommandContext(ctx, "xcrun", append([]string{"simctl"}, args...)...)
 	}
-	cmd.Env = tc.envWithDeveloperDir()
+	env := tc.envWithDeveloperDir()
+	if len(extraEnv) > 0 {
+		env = append(env, extraEnv...)
+	}
+	cmd.Env = env
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -407,9 +415,52 @@ func (tc Toolchain) Uninstall(ctx context.Context, udid, bundleID string) error 
 	return err
 }
 
+// LaunchOptions 控制模拟器应用启动时的进程重启与环境变量注入。
+type LaunchOptions struct {
+	Args      []string
+	Env       map[string]string
+	Terminate bool // 对应 simctl launch --terminate-running-process
+}
+
+func buildSimctlLaunchCmd(udid, bundleID string, opts LaunchOptions) (cmdArgs []string, extraEnv []string, err error) {
+	cmdArgs = []string{"launch"}
+	if opts.Terminate {
+		cmdArgs = append(cmdArgs, "--terminate-running-process")
+	}
+	cmdArgs = append(cmdArgs, udid, bundleID)
+	cmdArgs = append(cmdArgs, opts.Args...)
+
+	if len(opts.Env) > 0 {
+		keys := make([]string, 0, len(opts.Env))
+		for k := range opts.Env {
+			if k == "" || strings.ContainsAny(k, "=\x00") {
+				return nil, nil, fmt.Errorf("invalid environment variable name %q", k)
+			}
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		extraEnv = make([]string, 0, len(keys))
+		for _, k := range keys {
+			v := opts.Env[k]
+			if strings.ContainsRune(v, 0) {
+				return nil, nil, fmt.Errorf("invalid NUL byte in environment variable %q", k)
+			}
+			extraEnv = append(extraEnv, "SIMCTL_CHILD_"+k+"="+v)
+		}
+	}
+	return cmdArgs, extraEnv, nil
+}
+
 func (tc Toolchain) Launch(ctx context.Context, udid, bundleID string, args ...string) (string, error) {
-	cmdArgs := append([]string{"launch", udid, bundleID}, args...)
-	out, err := tc.runSimctl(ctx, nil, cmdArgs...)
+	return tc.LaunchWithOptions(ctx, udid, bundleID, LaunchOptions{Args: args})
+}
+
+func (tc Toolchain) LaunchWithOptions(ctx context.Context, udid, bundleID string, opts LaunchOptions) (string, error) {
+	cmdArgs, extraEnv, err := buildSimctlLaunchCmd(udid, bundleID, opts)
+	if err != nil {
+		return "", err
+	}
+	out, err := tc.runSimctlWithEnv(ctx, nil, extraEnv, cmdArgs...)
 	return strings.TrimSpace(string(out)), err
 }
 
