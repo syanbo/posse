@@ -389,6 +389,7 @@ type Session struct {
 	rotBuf             []byte
 	closedAtomic       atomic.Bool
 	closing            atomic.Bool
+	lastFrameNs        atomic.Int64
 	refreshingDisplays atomic.Bool
 	refreshPending     atomic.Bool
 
@@ -631,6 +632,7 @@ func (s *Session) handleSurfaceUpdate(desc objc.ID) {
 	if s.closedAtomic.Load() || desc == 0 {
 		return
 	}
+	s.lastFrameNs.Store(time.Now().UnixNano())
 	var (
 		frame         *image.RGBA
 		disp          DisplayInfo
@@ -1448,6 +1450,7 @@ func walkAXTree(root objc.ID, maxDepth, maxNodes int) []RawAXNode {
 	selIdent := objc.RegisterName("accessibilityIdentifier")
 	selVal := objc.RegisterName("accessibilityValue")
 	selFrame := objc.RegisterName("accessibilityFrame")
+	selHidden := objc.RegisterName("isAccessibilityHidden")
 	selEnabled := objc.RegisterName("isAccessibilityEnabled")
 	selFocused := objc.RegisterName("isAccessibilityFocused")
 	selSelected := objc.RegisterName("isAccessibilitySelected")
@@ -1461,6 +1464,9 @@ func walkAXTree(root objc.ID, maxDepth, maxNodes int) []RawAXNode {
 	var visit func(e objc.ID, depth int)
 	visit = func(e objc.ID, depth int) {
 		if e == 0 || depth > maxDepth || len(out) >= maxNodes {
+			return
+		}
+		if objc.Send[bool](e, selResp, selHidden) && objc.Send[bool](e, selHidden) {
 			return
 		}
 		var n RawAXNode

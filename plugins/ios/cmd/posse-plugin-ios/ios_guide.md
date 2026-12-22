@@ -23,12 +23,13 @@ posse ios launch com.example.myapp [--restart] [--env K=V]... [-u <udid>] [-- ar
 posse ios stop com.example.myapp [-u <udid>]              # terminate app
 posse ios observe [-u <udid>]                             # default for native & Flutter (AX tree with [eN] refs; auto-merges OCR when sparse)
 posse ios observe --ocr [-u <udid>]                       # force Vision OCR ONLY when AX tree misses elements (canvas/games/images)
-posse ios tap e4 [-u <udid>] [--settle 300ms]             # tap e4, optionally wait for transition settle, and return fresh UI tree
-posse ios tap-text "Continue" [-u <udid>]                 # find text (AX/OCR), verify 2 frames, and tap
-posse ios swipe up [-u <udid>] [--settle 300ms]           # swipe up/down/left/right or x1 y1 x2 y2
-posse ios pinch 1.8 [-u <udid>]                           # two-finger pinch zoom (USB physical iPhone)
-posse ios fill e1 "你好 text" --enter [-u <udid>]         # focus, inject UTF-8/CJK text with read-back check, optionally press Enter
-posse ios alert accept [-u <udid>]                        # inspect/accept/dismiss iOS system alerts (USB iPhone)
+posse ios tap e4 [-u <udid>]                                  # tap e4, auto-settle transitions, and return fresh UI tree
+posse ios tap-text "Continue" [-u <udid>]                     # find text (AX/OCR), verify stability, and tap
+posse ios scroll-to "Developer" [--tap] [-u <udid>]           # deterministically scroll until visible (optional --tap)
+posse ios swipe up [-u <udid>]                                # swipe up/down/left/right or x1 y1 x2 y2
+posse ios pinch 1.8 [-u <udid>]                               # two-finger pinch zoom (USB physical iPhone)
+posse ios fill e1 "你好 text" --enter [-u <udid>]             # focus, inject UTF-8/CJK text with read-back check, optionally press Enter
+posse ios alert accept [-u <udid>]                            # inspect/accept/dismiss active iOS system or app alerts (simulator & USB iPhone)
 posse ios perform toggle e5 [-u <udid>]                   # toggle Switch or adjust Slider (--value 0..1)
 posse ios wait --present text="Results" --timeout 8s      # poll UI tree until condition matches
 posse ios wait --absent-after-present "Loading"           # wait until transient spinner appears and disappears
@@ -57,17 +58,18 @@ posse ios screenshot [-u <udid>] [-o path] [--annotate]   # capture screenshot (
 | `install <path> [-u UDID]` / `uninstall <bundleId> [-u UDID]` | Install `.ipa`/`.app` on USB iPhone or `.app` on simulator; uninstall by bundle ID. |
 | `launch <bundleId> [--restart] [--env K=V]... [-u UDID] [-- args...]` / `stop <bundleId> [-u UDID]` | Launch or terminate an app on USB iPhone or simulator (`--restart` terminates any existing instance first; repeatable `--env K=V` injects `SIMCTL_CHILD_*` on simulator or `--environment-variables` on USB iPhone). |
 | `observe [-u UDID] [--query Q] [--limit N] [--ocr]` | Read the current UI tree via AXPTranslator (simulator) or `PosseIOSRunner` (USB iPhone), auto-merging Vision OCR when sparse and never OCRing focused password fields. **Prefer default `observe` for both native and Flutter apps**; only pass `--ocr` when the AX tree lacks the target element (e.g. raw Canvas/games/image text). |
-| `tap <eN \| x y> [-u UDID] [--long \| --double] [--settle 300ms] [--no-observe]` | Tap an element ref or physical pixel coordinates. |
-| `tap-text <text> [-u UDID] [--index N] [--ocr] [--long \| --double] [--settle 300ms] [--no-observe]` | Locate matching text via AX/OCR, verify stability across two frames, and tap its center. |
-| `swipe <x1 y1 x2 y2 \| up\|down\|left\|right> [--ms 300] [--settle 300ms] [-u UDID]` | Swipe by physical coordinates or screen direction. |
-| `drag <x1 y1 x2 y2> [--ms 400] [--settle 300ms] [-u UDID]` | Drag smoothly from `(x1, y1)` to `(x2, y2)`. |
-| `pinch <scale> [cx cy] [--ms 300] [--settle 300ms] [-u UDID]` | Two-finger pinch zoom on USB physical iPhone (`>1` zoom in, `<1` zoom out). |
-| `fill [eN \| x y] <text> [--clear] [--enter] [--settle 300ms] [-u UDID]` | Focus input, optionally clear, inject UTF-8/CJK text (with native paste-menu fallback and read-back verification on simulator so silent drops fail loudly instead of pressing Enter on an empty field), and optionally press Enter. |
-| `key <home\|recent\|volumeUp\|volumeDown\|enter\|backspace\|tab\|space\|escape\|up\|down\|left\|right> [--settle 300ms] [-u UDID]` | Send an iOS hardware or keyboard key (`recent` opens App Switcher; `lock` is simulator-only; `volumeUp`/`volumeDown` are USB iPhone Runner keys). |
-| `alert <buttons\|accept\|dismiss\|tap> [label] [-u UDID]` | List buttons or accept/dismiss/tap an active iOS system or app alert (USB iPhone). |
+| `tap <eN \| x y> [-u UDID] [--long \| --double] [--no-observe]` | Tap an element ref or physical pixel coordinates (auto-settles animations before returning fresh UI tree; optional `--settle <dur>` overrides max budget, `--settle 0` skips waiting). |
+| `tap-text <text> [-u UDID] [--index N] [--ocr] [--long \| --double] [--no-observe]` | Locate matching text via AX/OCR (preferring unobstructed, enabled controls), verify stability across two frames, and tap its center. |
+| `scroll-to <text \| condition> [-u UDID] [--direction down\|up\|left\|right] [--max-scrolls 8] [--tap] [--index 0] [--ocr]` | Scroll deterministically (native `AXScroll*ByPage` on simulator with zero-velocity drag fallback; deterministic drag on USB iPhone) until target is visible, stopping automatically at list end. `--direction down` browses further down (finger swipes up); prefer plain text or `text=...` across Simulator & iPhone. |
+| `swipe <x1 y1 x2 y2 \| up\|down\|left\|right> [--ms 300] [-u UDID]` | Swipe by physical coordinates or finger direction (`swipe up` moves finger upward). |
+| `drag <x1 y1 x2 y2> [--ms 400] [-u UDID]` | Drag smoothly from `(x1, y1)` to `(x2, y2)`. |
+| `pinch <scale> [cx cy] [--ms 300] [-u UDID]` | Two-finger pinch zoom on USB physical iPhone (`>1` zoom in, `<1` zoom out). |
+| `fill [eN \| x y] <text> [--clear] [--enter] [-u UDID]` | Focus input, optionally clear, inject UTF-8/CJK text (with native paste-menu fallback and read-back verification on simulator so silent drops fail loudly instead of pressing Enter on an empty field), and optionally press Enter. |
+| `key <home\|recent\|volumeUp\|volumeDown\|enter\|backspace\|tab\|space\|escape\|up\|down\|left\|right> [-u UDID]` | Send an iOS hardware or keyboard key (`recent` opens App Switcher; `lock` is simulator-only; `volumeUp`/`volumeDown` are USB iPhone Runner keys). |
+| `alert <buttons\|accept\|dismiss\|tap> [label] [-u UDID]` | List buttons or accept/dismiss/tap an active iOS system (SpringBoard) or app alert on simulator or USB iPhone. |
 | `perform <toggle\|adjust> <eN \| x y> [--value 0..1] [-u UDID]` | Toggle a Switch or adjust a Slider to normalized value `0..1` (USB iPhone). |
-| `wait [--present C \| --absent C \| --absent-after-present C] [--ocr] [--timeout 10s] [--poll 300ms] [-u UDID]` | Poll UI tree (or Vision OCR with `--ocr`) until the condition matches. |
-| `batch [--no-observe] [-u UDID]` | Read a JSON array of steps (`tap`, `swipe`, `fill`, `key`, `sleep`, `wait`; supports `settleMs`) from stdin and run sequentially. |
+| `wait [--present C \| --absent C \| --absent-after-present C] [--ocr] [--timeout 10s] [--poll 300ms] [-u UDID]` | Poll UI tree (`AllNodes`, including occluded nodes; or Vision OCR with `--ocr`) until the condition matches. Use `wait` for slow network loading beyond Auto-Settle. |
+| `batch [--no-observe] [-u UDID]` | Read a JSON array of steps (`tap`, `swipe`, `scroll_to`, `fill`, `key`, `sleep`, `wait`; supports `"settle":"auto"` or `settleMs`) from stdin and run sequentially. |
 | `throttle <status\|list\|off\|4g_weak\|3g\|edge\|2g\|jitter\|dns\|offline\|SlowNetwork...> [-u UDID]` | Kernel-level weak-network simulation on USB physical iPhones via iOS `ConditionInducer` (no HTTP proxy, no `sudo`; covers TCP/UDP/DNS/QUIC on that device only; auto-restores on `off`, plugin exit, or USB disconnect). |
 | `logs [-u UDID]` | Read live USB iPhone syslog (`syslog_relay`) or simulator unified logs. |
 | `crashes [-u UDID] [--latest \| <index\|file\|subDir>] [--process P] [--since 1h] [--limit N] [--frames N] [--all-threads] [--raw]` | List simulator crashes (scoped by UDID from macOS DiagnosticReports) or USB iPhone `systemCrashLogs`, or parse and display crash summary, ASI, `Last Exception Backtrace`, and faulting thread stacktrace. |

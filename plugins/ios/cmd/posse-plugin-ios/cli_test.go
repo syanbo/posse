@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"image"
+	"image/color"
 	"os"
 	"path/filepath"
 	"slices"
@@ -258,5 +260,140 @@ func TestParseLaunchArgs(t *testing.T) {
 
 	if _, err := parseLaunchArgs([]string{"com.example.myapp", "--env", "NO_EQUALS"}); err == nil {
 		t.Fatal("expected error for --env without =")
+	}
+}
+
+func TestParseSettleSpecThreeState(t *testing.T) {
+	cases := []struct {
+		args    []string
+		wantSet bool
+		wantDur time.Duration
+		wantErr bool
+	}{
+		{[]string{"--settle", "0"}, true, 0, false},
+		{[]string{"--settle=0"}, true, 0, false},
+		{[]string{"--settle", "auto"}, false, 0, false},
+		{[]string{"--settle=AUTO"}, false, 0, false},
+		{[]string{"--settle", "450ms"}, true, 450 * time.Millisecond, false},
+		{[]string{"--settle=1.5s"}, true, 1500 * time.Millisecond, false},
+		{[]string{"--settle", "-100ms"}, false, 0, true},
+		{[]string{"--settle", "bad"}, false, 0, true},
+		{[]string{"--settle"}, false, 0, true},
+	}
+	for _, tc := range cases {
+		i := 0
+		sp, ok, err := parseSettleSpec(tc.args, &i)
+		if !ok {
+			t.Fatalf("parseSettleSpec(%v) ok=false", tc.args)
+		}
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("parseSettleSpec(%v) err=%v wantErr=%v", tc.args, err, tc.wantErr)
+		}
+		if err == nil && (sp.Set != tc.wantSet || sp.Duration != tc.wantDur) {
+			t.Fatalf("parseSettleSpec(%v) = %+v, want Set=%v Dur=%v", tc.args, sp, tc.wantSet, tc.wantDur)
+		}
+	}
+}
+
+func TestParseScrollToArgsAndSegment(t *testing.T) {
+	opts, err := parseScrollToArgs([]string{"开发者", "--direction", "up", "--max-scrolls", "12", "--tap", "--settle", "0"})
+	if err != nil {
+		t.Fatalf("parseScrollToArgs: %v", err)
+	}
+	if opts.Query != "开发者" || opts.Direction != "up" || opts.MaxScrolls != 12 || !opts.Tap || !opts.Settle.Set || opts.Settle.Duration != 0 {
+		t.Fatalf("unexpected opts: %+v", opts)
+	}
+	if opts.Condition != nil {
+		t.Fatalf("plain text should not set Condition: %+v", opts.Condition)
+	}
+
+	condOpts, err := parseScrollToArgs([]string{"text=Privacy,type=button", "--toward", "down"})
+	if err != nil {
+		t.Fatalf("parseScrollToArgs condition: %v", err)
+	}
+	if condOpts.Condition == nil || condOpts.Condition.Text != "Privacy" || condOpts.Condition.Type != "button" {
+		t.Fatalf("unexpected condition: %+v", condOpts.Condition)
+	}
+
+	if _, err := parseScrollToArgs([]string{"目标", "--direction", "diagonal"}); err == nil {
+		t.Fatal("expected error for invalid direction")
+	}
+	if _, err := parseScrollToArgs([]string{"--tap"}); err == nil {
+		t.Fatal("expected error when target is missing")
+	}
+
+	// 验证确定性滚动安全区：down 向上拖（y1 > y2），且起止点远离顶部下拉刷新区（>20%）和底部手势条（<80%）。
+	x1, y1, x2, y2 := deterministicScrollSegment(nil, 1206, 2622, "down")
+	if x1 != 603 || x2 != 603 || y1 <= y2 {
+		t.Fatalf("down segment unexpected: (%d,%d)->(%d,%d)", x1, y1, x2, y2)
+	}
+	if y2 < 2622*20/100 || y1 > 2622*80/100 {
+		t.Fatalf("down segment outside safe zone: y1=%d y2=%d", y1, y2)
+	}
+	// up 向下拖（y1 < y2），且起点远离顶部避免误触发下拉刷新。
+	_, uy1, _, uy2 := deterministicScrollSegment(nil, 1206, 2622, "up")
+	if uy1 >= uy2 || uy1 < 2622*12/100 {
+		t.Fatalf("up segment unsafe: y1=%d y2=%d", uy1, uy2)
+	}
+
+	// 底部半屏 Sheet 列表容器：起止点必须严格留在容器 [1800, 2622] 内，绝不得跳回全屏中心。
+	bottomSheetObs := &deviceui.Observation{
+		Width: 1206, Height: 2622,
+		AllNodes: []deviceui.Node{
+			{Type: "list", Traits: []string{"scrollable"}, Bounds: deviceui.Rect{Left: 0, Top: 1800, Right: 1206, Bottom: 2622}},
+		},
+	}
+	_, sy1, _, sy2 := deterministicScrollSegment(bottomSheetObs, 1206, 2622, "down")
+	if sy1 <= sy2 || sy2 < 1800 || sy1 > 2622 {
+		t.Fatalf("bottom sheet segment escaped container [1800..2622]: y1=%d y2=%d", sy1, sy2)
+	}
+
+	// 右侧分栏列表容器：横向滚动不得产生负 span 或拖出容器 [800..1206]。
+	rightPaneObs := &deviceui.Observation{
+		Width: 1206, Height: 2622,
+		AllNodes: []deviceui.Node{
+			{Type: "list", Traits: []string{"scrollable"}, Bounds: deviceui.Rect{Left: 800, Top: 200, Right: 1206, Bottom: 2400}},
+		},
+	}
+	rx1, _, rx2, _ := deterministicScrollSegment(rightPaneObs, 1206, 2622, "right")
+	if rx1 <= rx2 || rx2 < 800 || rx1 > 1206 {
+		t.Fatalf("right pane horizontal segment invalid for [800..1206]: x1=%d x2=%d", rx1, rx2)
+	}
+}
+
+func TestPhysicalSurfaceVisualQuietAndFrameHash(t *testing.T) {
+	img1 := image.NewRGBA(image.Rect(0, 0, 160, 320))
+	img2 := image.NewRGBA(image.Rect(0, 0, 160, 320))
+	for y := 0; y < 320; y++ {
+		for x := 0; x < 160; x++ {
+			img1.SetRGBA(x, y, color.RGBA{R: 32, G: 64, B: 96, A: 255})
+			img2.SetRGBA(x, y, color.RGBA{R: 200, G: 64, B: 96, A: 255})
+		}
+	}
+	if frameSampleHash(img1) == frameSampleHash(img2) {
+		t.Fatal("distinct frames must produce different sample hashes")
+	}
+	surf := &iosSurface{physical: true, lastFrame: img1}
+	if !waitPhysicalSurfaceVisualQuiet(context.Background(), surf, 60*time.Millisecond, 400*time.Millisecond) {
+		t.Fatal("static physical frame should converge as visually quiet")
+	}
+}
+
+func TestFindTextMatchNodesDeranksOccludedAndDisabled(t *testing.T) {
+	obs := &deviceui.Observation{
+		Width:  1206,
+		Height: 2622,
+		Nodes: []deviceui.Node{
+			{Ref: "e1", Type: "button", Text: "通用", Bounds: deviceui.Rect{Left: 40, Top: 2200, Right: 1160, Bottom: 2320}, Traits: []string{"clickable", "occluded"}},
+			{Ref: "e2", Type: "button", Text: "通用", Bounds: deviceui.Rect{Left: 40, Top: 1200, Right: 1160, Bottom: 1320}, Traits: []string{"clickable", "disabled"}},
+			{Ref: "e3", Type: "button", Text: "通用", Bounds: deviceui.Rect{Left: 40, Top: 800, Right: 1160, Bottom: 920}, Traits: []string{"clickable"}},
+		},
+	}
+	matches := findTextMatchNodes(obs, "通用")
+	if len(matches) != 3 {
+		t.Fatalf("expected 3 matches, got %d", len(matches))
+	}
+	if matches[0].Ref != "e3" || matches[1].Ref != "e2" || matches[2].Ref != "e1" {
+		t.Fatalf("expected order [e3 visible, e2 disabled, e1 occluded], got [%s, %s, %s]", matches[0].Ref, matches[1].Ref, matches[2].Ref)
 	}
 }

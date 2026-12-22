@@ -5,6 +5,7 @@ package iossim
 import (
 	"context"
 	"image"
+	"time"
 
 	"posse/internal/deviceui"
 )
@@ -19,10 +20,27 @@ func ObserveHeadless(context.Context, Toolchain, string) (*deviceui.Observation,
 	return nil, ErrUnavailable
 }
 
-func (s *Session) ActiveDisplayInfo() DisplayInfo                           { return DisplayInfo{} }
-func (s *Session) Displays() []DisplayInfo                                  { return nil }
-func (s *Session) RefreshDisplays()                                         {}
-func (s *Session) LastFrame() *image.RGBA                                   { return nil }
+func WaitVisualQuietHeadless(context.Context, Toolchain, string, time.Duration, time.Duration) bool {
+	return false
+}
+
+func (s *Session) ActiveDisplayInfo() DisplayInfo { return DisplayInfo{} }
+func (s *Session) Displays() []DisplayInfo        { return nil }
+func (s *Session) RefreshDisplays()               {}
+func (s *Session) LastFrame() *image.RGBA         { return nil }
+func (s *Session) LastFrameTime() time.Time       { return time.Time{} }
+func (s *Session) WaitVisualQuiet(context.Context, time.Duration, time.Duration) bool {
+	return false
+}
+func (s *Session) ScrollPageAX(context.Context, string) (bool, bool, error) {
+	return false, false, ErrUnavailable
+}
+func (s *Session) DeterministicDragUI(context.Context, int, int, int, int, int, int, int) error {
+	return ErrUnavailable
+}
+func (s *Session) SimAlert(context.Context, string, string) (AlertResult, error) {
+	return AlertResult{}, ErrUnavailable
+}
 func (s *Session) Touch(TouchAction, int, int, int, int) error              { return ErrUnavailable }
 func (s *Session) TouchUI(TouchAction, int, int, int, int) error            { return ErrUnavailable }
 func (s *Session) TouchTwo(TouchAction, int, int, int, int, int, int) error { return ErrUnavailable }
