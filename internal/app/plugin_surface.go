@@ -3005,6 +3005,17 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 		if !inside {
 			pt = image.Pt(size.X/2, size.Y/2)
 		}
+		var phase string
+		switch ev.Phase {
+		case ui.ScrollBegan:
+			phase = "began"
+		case ui.ScrollMoved:
+			phase = "changed"
+		case ui.ScrollEnded:
+			phase = "ended"
+		case ui.ScrollCanceled:
+			phase = "canceled"
+		}
 		owner.sendSurfaceInput(s, plugin.SurfaceInput{
 			Kind:     "scroll",
 			X:        pt.X,
@@ -3015,6 +3026,7 @@ func (a *app) drawPluginSurfaceCanvas(s *pluginSurfaceSession, res plugin.Surfac
 			DeltaY:   float64(ev.DY),
 			Precise:  ev.Precise,
 			Momentum: ev.Momentum,
+			Phase:    phase,
 		})
 		return true
 	})
@@ -3232,10 +3244,11 @@ func (a *app) sendSurfaceTouch(s *pluginSurfaceSession, action string, pt, size 
 			Height:    size.Y,
 		})
 	}
-	send(1, pt)
 	if mode != surfaceGestureSingle {
+		// 先发第二指再发第一指，让接收端在收到第一指时能直接合成完整双指帧，避免单指起手与半帧抖动。
 		send(2, mirrorSurfacePoint(pt, size, mode))
 	}
+	send(1, pt)
 }
 
 func (a *app) sendSurfaceInput(s *pluginSurfaceSession, in plugin.SurfaceInput) {

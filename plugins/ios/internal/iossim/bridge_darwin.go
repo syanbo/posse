@@ -366,16 +366,17 @@ type registeredPort struct {
 }
 
 // Session 代表一条已连接到本机已启动 iOS 模拟器的原生画面 + HID + AX 会话（零 XCTest Runner）。
+// 当 OnFrame == nil 时处于无帧模式，跳过 IOSurface 注册并按需懒加载 HID 连接。
 type Session struct {
 	tc          Toolchain
 	udid        string
 	api         *simAPI
 	maxLongSide int
+	hidPool     *HIDPool
 	onFrame     func(*image.RGBA, DisplayInfo)
 	onError     func(error)
 
 	simDev objc.ID
-	hid    objc.ID
 	queue  uintptr
 
 	mu                 sync.Mutex
@@ -384,23 +385,23 @@ type Session struct {
 	displays           []DisplayInfo
 	active             DisplayInfo
 	lastFrame          *image.RGBA
-	lastMoveAt         time.Time
 	scaledBuf          []byte
 	rotBuf             []byte
 	closedAtomic       atomic.Bool
+	closing            atomic.Bool
 	refreshingDisplays atomic.Bool
 	refreshPending     atomic.Bool
-}
 
-// retainHID 在锁内安全拷贝并 retain HID 句柄，防止与 Close() 并发触发 UAF。
-func (s *Session) retainHID() objc.ID {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.hid == 0 {
-		return 0
-	}
-	objc.Send[objc.ID](s.hid, objc.RegisterName("retain"))
-	return s.hid
+	hidMu         sync.Mutex
+	hidLease      *HIDLease
+	ownedPrimary  hidSender
+	ownedLegacy   hidSender
+	hidStatus     HIDStatus
+	scrollAgg     *ScrollAggregator
+	pointerMerger TouchPointerMerger
+	scrollEpoch   atomic.Uint64
+	canvasEpoch   atomic.Uint64
+	cliEpoch      atomic.Uint64
 }
 
 // retainSimDev 在锁内安全拷贝并 retain SimDevice 句柄，防止与 Close() 并发触发 UAF。
@@ -414,7 +415,9 @@ func (s *Session) retainSimDev() objc.ID {
 	return s.simDev
 }
 
-// OpenSession 连接到一台已启动的 iOS 模拟器，注册所有可用屏幕的 IOSurface 变化回调并建立 HID 客户端。
+// OpenSession 连接到一台已启动的 iOS 模拟器。
+// 若 opts.OnFrame != nil，注册所有可用屏幕的 IOSurface 回调并抓初始帧；
+// 若 opts.OnFrame == nil，则以轻量无帧模式打开（供无头 CLI 复用 HIDPool）。
 func OpenSession(ctx context.Context, tc Toolchain, udid string, opts SessionOptions) (*Session, error) {
 	api, err := loadSimAPI()
 	if err != nil {
@@ -423,23 +426,31 @@ func OpenSession(ctx context.Context, tc Toolchain, udid string, opts SessionOpt
 	if opts.MaxLongSide <= 0 {
 		opts.MaxLongSide = 1280
 	}
-	if tc.SimulatorKitPath != "" {
-		if err := api.ensureSimulatorKit(tc.SimulatorKitPath); err != nil {
-			return nil, err
-		}
-	}
 
 	var displays []DisplayInfo
-	if list, derr := tc.ListDisplays(ctx, udid); derr == nil {
-		displays = list
+	var active DisplayInfo
+	if opts.OnFrame == nil && opts.HIDPool != nil {
+		if cached, ok := opts.HIDPool.CachedDisplay(udid, 2*time.Second); ok {
+			active = cached
+			displays = []DisplayInfo{cached}
+		}
 	}
-	active, _ := ActiveDisplay(displays)
+	if active.Width <= 0 || active.Height <= 0 {
+		if list, derr := tc.ListDisplays(ctx, udid); derr == nil {
+			displays = list
+			active, _ = ActiveDisplay(displays)
+			if opts.HIDPool != nil && active.Width > 0 && active.Height > 0 {
+				opts.HIDPool.UpdateDisplay(udid, active)
+			}
+		}
+	}
 
 	s := &Session{
 		tc:          tc,
 		udid:        udid,
 		api:         api,
 		maxLongSide: opts.MaxLongSide,
+		hidPool:     opts.HIDPool,
 		onFrame:     opts.OnFrame,
 		onError:     opts.OnError,
 		displays:    displays,
@@ -455,13 +466,8 @@ func OpenSession(ctx context.Context, tc Toolchain, udid string, opts SessionOpt
 		}
 		s.simDev = dev
 
-		if api.clsHID != 0 {
-			var nsErr objc.ID
-			alloc := objc.Send[objc.ID](objc.ID(api.clsHID), objc.RegisterName("alloc"))
-			hid := objc.Send[objc.ID](alloc, objc.RegisterName("initWithDevice:error:"), dev, unsafe.Pointer(&nsErr))
-			if hid != 0 {
-				s.hid = hid
-			}
+		if opts.OnFrame == nil {
+			return
 		}
 
 		qName := append([]byte("posse.iossim.frame"), 0)
@@ -536,8 +542,10 @@ func OpenSession(ctx context.Context, tc Toolchain, udid string, opts SessionOpt
 		return nil, openErr
 	}
 
-	// 立即拉取一帧初始画面，确保打开停靠栏 100ms 内可见，无需等待下次画面变动。
-	s.captureInitialFrame()
+	// 有帧模式下立即拉取一帧初始画面，确保打开停靠栏 100ms 内可见。
+	if opts.OnFrame != nil {
+		s.captureInitialFrame()
+	}
 	return s, nil
 }
 
@@ -609,9 +617,12 @@ func (s *Session) refreshDisplaysOnce() {
 			changed = true
 		}
 		s.active = act
+		if s.hidPool != nil && act.Width > 0 && act.Height > 0 {
+			s.hidPool.UpdateDisplay(s.udid, act)
+		}
 	}
 	s.mu.Unlock()
-	if changed && !s.closedAtomic.Load() {
+	if changed && !s.closedAtomic.Load() && s.onFrame != nil {
 		s.captureInitialFrame()
 	}
 }
@@ -762,32 +773,276 @@ func (s *Session) RefreshDisplays() {
 	s.refreshDisplays()
 }
 
-// Scroll 发送原生 IndigoHID 滚轮事件，相比拖拽模拟更跟手流畅。
-func (s *Session) Scroll(dx, dy float64) error {
+// ensureHIDSender 按需懒加载当前会话的 HID 发送器（优先复用 HIDPool 租约）。
+// 若当前连接已失效，触发重连并在单次调用内返回可用发送器；不持 Session.mu 执行任何 IO。
+func (s *Session) ensureHIDSender(ctx context.Context, disp DisplayInfo) (hidSender, *digitizerArbiter, error) {
 	if s.closedAtomic.Load() {
+		return nil, nil, errors.New("simulator session is closed")
+	}
+	s.hidMu.Lock()
+	if s.hidPool != nil {
+		if s.hidLease != nil {
+			if s.hidLease.Valid() {
+				sender := s.hidLease.SenderForDisplay(disp)
+				if sender != nil && sender.Healthy() {
+					arb := s.hidLease.Arbiter()
+					s.hidMu.Unlock()
+					return sender, arb, nil
+				}
+			}
+			old := s.hidLease
+			s.hidLease = nil
+			s.hidMu.Unlock()
+			old.Release()
+		} else {
+			s.hidMu.Unlock()
+		}
+		lease, err := s.hidPool.Acquire(ctx, s.tc, s.udid)
+		if err != nil {
+			return nil, nil, err
+		}
+		s.hidMu.Lock()
+		if s.closedAtomic.Load() {
+			s.hidMu.Unlock()
+			lease.Release()
+			return nil, nil, errors.New("simulator session is closed")
+		}
+		if s.hidLease != nil {
+			old := s.hidLease
+			s.hidLease = lease
+			s.hidStatus = lease.Status()
+			sender := lease.SenderForDisplay(disp)
+			arb := lease.Arbiter()
+			s.hidMu.Unlock()
+			old.Release()
+			return sender, arb, nil
+		}
+		s.hidLease = lease
+		s.hidStatus = lease.Status()
+		sender := lease.SenderForDisplay(disp)
+		arb := lease.Arbiter()
+		s.hidMu.Unlock()
+		return sender, arb, nil
+	}
+
+	// 无外部 HIDPool 时，会话自持有连接（保持独立调用方兼容）。
+	if s.ownedPrimary != nil && s.ownedPrimary.Healthy() {
+		sender := s.ownedPrimary
+		needLazyLegacy := disp.DisplayID > 0 && !disp.Primary && sender.Kind() == HIDTransportDTUHID && s.ownedLegacy == nil
+		if disp.DisplayID > 0 && !disp.Primary && sender.Kind() == HIDTransportDTUHID && s.ownedLegacy != nil {
+			sender = s.ownedLegacy
+		}
+		s.hidMu.Unlock()
+		if needLazyLegacy {
+			if leg, lerr := openLegacyIndigoForDevice(s.tc, s.udid); lerr == nil && leg != nil {
+				s.hidMu.Lock()
+				if s.closedAtomic.Load() {
+					s.hidMu.Unlock()
+					_ = leg.Close()
+					return nil, nil, errors.New("simulator session is closed")
+				}
+				if s.ownedLegacy == nil {
+					s.ownedLegacy = leg
+				} else {
+					_ = leg.Close()
+				}
+				sender = s.ownedLegacy
+				s.hidMu.Unlock()
+			}
+		}
+		return sender, nil, nil
+	}
+	oldP, oldL := s.ownedPrimary, s.ownedLegacy
+	s.ownedPrimary, s.ownedLegacy = nil, nil
+	s.hidMu.Unlock()
+	closeSenders(oldP, oldL)
+
+	primary, legacy, st, err := openHIDTransport(ctx, s.tc, s.udid, EffectiveHIDTransportMode(HIDModeAuto))
+	if err != nil {
+		return nil, nil, err
+	}
+	if disp.DisplayID > 0 && !disp.Primary && primary.Kind() == HIDTransportDTUHID && legacy == nil {
+		legacy, _ = openLegacyIndigoForDevice(s.tc, s.udid)
+	}
+	s.hidMu.Lock()
+	if s.closedAtomic.Load() {
+		s.hidMu.Unlock()
+		closeSenders(primary, legacy)
+		return nil, nil, errors.New("simulator session is closed")
+	}
+	s.ownedPrimary = primary
+	s.ownedLegacy = legacy
+	s.hidStatus = st
+	sender := primary
+	if disp.DisplayID > 0 && !disp.Primary && sender.Kind() == HIDTransportDTUHID && legacy != nil {
+		sender = legacy
+	}
+	s.hidMu.Unlock()
+	return sender, nil, nil
+}
+
+// HIDTransportKind 返回当前会话活跃的 HID 通道类型（"dtuhid" / "indigo" / ""）。
+func (s *Session) HIDTransportKind() HIDTransportKind {
+	s.hidMu.Lock()
+	defer s.hidMu.Unlock()
+	if s.hidLease != nil {
+		return s.hidLease.Kind()
+	}
+	if s.ownedPrimary != nil {
+		return s.ownedPrimary.Kind()
+	}
+	if s.hidPool != nil {
+		return s.hidPool.Status(s.udid).Transport
+	}
+	return HIDTransportNone
+}
+
+// HIDStatus 返回当前会话对应的 HID 通道诊断信息。
+func (s *Session) HIDStatus() HIDStatus {
+	s.hidMu.Lock()
+	st := s.hidStatus
+	pool := s.hidPool
+	s.hidMu.Unlock()
+	if pool != nil {
+		if ps := pool.Status(s.udid); ps.Transport != "" || ps.LastError != "" || ps.FallbackReason != "" {
+			return ps
+		}
+	}
+	return st
+}
+
+func (s *Session) currentArbiter() *digitizerArbiter {
+	s.hidMu.Lock()
+	lease := s.hidLease
+	s.hidMu.Unlock()
+	if lease == nil {
+		return nil
+	}
+	return lease.Arbiter()
+}
+
+// ScrollAt 将画布滚轮/触控板滚动事件经 ScrollAggregator 转换为平滑的连续触摸流。
+func (s *Session) ScrollAt(in ScrollInput) {
+	if s.closedAtomic.Load() || s.closing.Load() {
+		return
+	}
+	// 在 ScrollAggregator 锁外预热 HID 租约，避免首次滚动建连阻塞 PreemptScroll。
+	_, _, _ = s.ensureHIDSender(context.Background(), s.ActiveDisplayInfo())
+	s.hidMu.Lock()
+	agg := s.scrollAgg
+	if agg == nil {
+		agg = NewScrollAggregator(func(action TouchAction, x, y, w, h int) error {
+			return s.touchOwned(action, ownerScroll, s.scrollEpoch.Load(), x, y, -1, -1, w, h, true)
+		}, func() float64 {
+			d := s.ActiveDisplayInfo()
+			logShort := min(d.LogicalWidth(), d.LogicalHeight())
+			s.mu.Lock()
+			lf := s.lastFrame
+			s.mu.Unlock()
+			if logShort > 0 && lf != nil {
+				b := lf.Bounds()
+				viewShort := float64(min(b.Dx(), b.Dy()))
+				if viewShort > 0 {
+					return viewShort / logShort
+				}
+			}
+			return 0
+		})
+		agg.SetLifecycleHooks(func() bool {
+			_, arb, err := s.ensureHIDSender(context.Background(), s.ActiveDisplayInfo())
+			if err != nil {
+				return false
+			}
+			if arb == nil {
+				return true
+			}
+			ep, _, ok := arb.Claim(context.Background(), ownerScroll, 0)
+			if !ok {
+				return false
+			}
+			s.scrollEpoch.Store(ep)
+			return true
+		}, func() {
+			if arb := s.currentArbiter(); arb != nil {
+				arb.ReleaseEpoch(ownerScroll, s.scrollEpoch.Swap(0))
+			}
+		})
+		s.scrollAgg = agg
+	}
+	s.hidMu.Unlock()
+	agg.Handle(in)
+}
+
+// PreemptScroll 立即安全终止正在进行的滚轮触摸流（人工手指按下、CLI 抢占或关闭前调用）。
+func (s *Session) PreemptScroll() {
+	s.hidMu.Lock()
+	agg := s.scrollAgg
+	s.hidMu.Unlock()
+	if agg != nil {
+		agg.Preempt()
+	}
+	if arb := s.currentArbiter(); arb != nil {
+		arb.ReleaseEpoch(ownerScroll, s.scrollEpoch.Swap(0))
+	}
+}
+
+// HandlePointerTouch 处理来自宿主画布的带 PointerID 触摸输入（自动合并双指捏合与仲裁）。
+func (s *Session) HandlePointerTouch(pointerID int, action TouchAction, x, y, w, h int) error {
+	if s.closedAtomic.Load() || s.closing.Load() {
 		return errors.New("simulator session is closed")
 	}
-	if s.api.mkScroll == nil {
-		return errors.New("simulator scroll HID unavailable")
+	if action == TouchDown {
+		s.PreemptScroll()
 	}
-	hid := s.retainHID()
-	if hid == 0 {
-		return errors.New("simulator HID client unavailable")
+	// 先确保 HID 租约就绪，保证首个画布手势就纳入 digitizerArbiter 仲裁。
+	_, arb, err := s.ensureHIDSender(context.Background(), s.ActiveDisplayInfo())
+	if err != nil {
+		return err
 	}
-	s.mu.Lock()
-	target := indigoTargetForDisplay(s.active.DisplayID)
-	s.mu.Unlock()
-	s.api.withPool(func() {
-		defer objc.Send[uintptr](hid, objc.RegisterName("release"))
-		msg := s.api.mkScroll(target, dx, dy, 0, 1)
-		if msg == 0 {
-			return
+	if arb != nil && action == TouchDown {
+		ep, _, _ := arb.Claim(context.Background(), ownerCanvas, 0)
+		s.canvasEpoch.Store(ep)
+	}
+	err = s.pointerMerger.Handle(pointerID, action, x, y, w, h, PointerTouchSink{
+		Touch: func(act TouchAction, tx, ty, tw, th int) error {
+			return s.touchOwned(act, ownerCanvas, s.canvasEpoch.Load(), tx, ty, -1, -1, tw, th, true)
+		},
+		TouchTwo: func(act TouchAction, x1, y1, x2, y2, tw, th int) error {
+			return s.touchOwned(act, ownerCanvas, s.canvasEpoch.Load(), x1, y1, x2, y2, tw, th, true)
+		},
+	})
+	if err != nil && action == TouchDown {
+		s.pointerMerger.Reset()
+		if arb != nil {
+			arb.ReleaseEpoch(ownerCanvas, s.canvasEpoch.Swap(0))
 		}
-		objc.Send[uintptr](
-			hid,
-			objc.RegisterName("sendWithMessage:freeWhenDone:completionQueue:completion:"),
-			msg, true, uintptr(0), uintptr(0),
-		)
+		return err
+	}
+	if action == TouchUp && !s.pointerMerger.Active() && arb != nil {
+		arb.ReleaseEpoch(ownerCanvas, s.canvasEpoch.Swap(0))
+	}
+	return err
+}
+
+// Scroll 兼容保留旧签名，转发到 ScrollAt。
+func (s *Session) Scroll(dx, dy float64) error {
+	s.mu.Lock()
+	lf := s.lastFrame
+	s.mu.Unlock()
+	w, h := 390, 844
+	if lf != nil {
+		b := lf.Bounds()
+		if b.Dx() > 0 && b.Dy() > 0 {
+			w, h = b.Dx(), b.Dy()
+		}
+	}
+	s.ScrollAt(ScrollInput{
+		X:      w / 2,
+		Y:      h / 2,
+		Width:  w,
+		Height: h,
+		DeltaX: dx,
+		DeltaY: dy,
 	})
 	return nil
 }
@@ -801,50 +1056,70 @@ func (s *Session) LastFrame() *image.RGBA {
 
 // Touch 发送单指触摸事件（坐标为投屏渲染画面 [0..w, 0..h] 空间，按 RenderOrientation 换算回物理坐标）。
 func (s *Session) Touch(action TouchAction, x, y, w, h int) error {
-	return s.touchInternal(action, x, y, -1, -1, w, h, true)
+	return s.touchOwned(action, ownerCanvas, 0, x, y, -1, -1, w, h, true)
 }
 
 // TouchUI 发送来自无障碍 UI 树坐标空间（disp.Orientation）的单指触摸事件，供 CLI tap/swipe/fill 使用。
 func (s *Session) TouchUI(action TouchAction, x, y, w, h int) error {
-	return s.touchInternal(action, x, y, -1, -1, w, h, false)
+	return s.touchOwned(action, ownerCLI, 0, x, y, -1, -1, w, h, false)
 }
 
 // TouchTwo 发送单指或双指触摸事件（当 x2>=0 && y2>=0 时为双指，用于捏合缩放）。
 func (s *Session) TouchTwo(action TouchAction, x1, y1, x2, y2, w, h int) error {
-	return s.touchInternal(action, x1, y1, x2, y2, w, h, true)
+	return s.touchOwned(action, ownerCanvas, 0, x1, y1, x2, y2, w, h, true)
 }
 
-func (s *Session) touchInternal(action TouchAction, x1, y1, x2, y2, w, h int, useRenderOrient bool) error {
+func (s *Session) touchOwned(action TouchAction, owner digitizerOwner, epoch uint64, x1, y1, x2, y2, w, h int, useRenderOrient bool) error {
 	if s.closedAtomic.Load() {
 		return errors.New("simulator session is closed")
-	}
-	if s.api.mkMouse == nil {
-		return errors.New("simulator HID client unavailable")
 	}
 	if w <= 0 || h <= 0 {
 		return errors.New("invalid touch viewport size")
 	}
 
 	s.mu.Lock()
-	if s.closed || s.hid == 0 {
+	if s.closed {
 		s.mu.Unlock()
-		return errors.New("simulator HID client unavailable")
-	}
-	useFast := x2 < 0 && y2 < 0 && s.api.fastTouch.ready
-	// 仅在未命中 60Hz 原始报文快路径（或双指走 mkMouse）时应用 17ms 拖动限流避免返回 NULL。
-	if !useFast && action == TouchMove && time.Since(s.lastMoveAt) < 17*time.Millisecond {
-		s.mu.Unlock()
-		return nil
-	}
-	if action == TouchMove {
-		s.lastMoveAt = time.Now()
-	} else {
-		s.lastMoveAt = time.Time{}
+		return errors.New("simulator session is closed")
 	}
 	disp := s.active
-	hid := s.hid
-	objc.Send[objc.ID](hid, objc.RegisterName("retain"))
 	s.mu.Unlock()
+
+	sender, arb, err := s.ensureHIDSender(context.Background(), disp)
+	if err != nil {
+		return err
+	}
+	if arb != nil {
+		switch owner {
+		case ownerCLI:
+			switch action {
+			case TouchDown:
+				ep, prev, ok := arb.Claim(context.Background(), ownerCLI, 500*time.Millisecond)
+				if !ok {
+					return errors.New("simulator touch is currently held by user interaction")
+				}
+				if prev == ownerScroll {
+					// CLI 优先级高于滚轮：先停止滚轮聚合器，避免其继续发帧。
+					s.PreemptScroll()
+				}
+				s.cliEpoch.Store(ep)
+			case TouchMove:
+				if !arb.Owns(ownerCLI, s.cliEpoch.Load()) {
+					return nil
+				}
+			case TouchUp:
+				ep := s.cliEpoch.Swap(0)
+				if !arb.Owns(ownerCLI, ep) {
+					return nil
+				}
+				defer arb.ReleaseEpoch(ownerCLI, ep)
+			}
+		case ownerScroll, ownerCanvas:
+			if epoch != 0 && !arb.Owns(owner, epoch) {
+				return nil
+			}
+		}
+	}
 
 	logW, logH := disp.LogicalWidth(), disp.LogicalHeight()
 	if logW <= 0 || logH <= 0 {
@@ -855,87 +1130,36 @@ func (s *Session) touchInternal(action TouchAction, x1, y1, x2, y2, w, h int, us
 		orient = disp.RenderOrientation()
 	}
 	p0 := mapTouchPoint(x1, y1, w, h, logW, logH, orient)
-	var p1Ptr *cgPoint
+	n1 := NormPoint{X: clampNorm(p0.X / logW), Y: clampNorm(p0.Y / logH)}
+	var n2Ptr *NormPoint
 	if x2 >= 0 && y2 >= 0 {
 		p1 := mapTouchPoint(x2, y2, w, h, logW, logH, orient)
-		p1Ptr = &p1
+		n2 := NormPoint{X: clampNorm(p1.X / logW), Y: clampNorm(p1.Y / logH)}
+		n2Ptr = &n2
 	}
-
-	var evType uint32
-	switch action {
-	case TouchDown:
-		evType = 1 // NSEventTypeLeftMouseDown
-	case TouchUp:
-		evType = 2 // NSEventTypeLeftMouseUp
-	default:
-		evType = 6 // NSEventTypeLeftMouseDragged
-	}
-	target := indigoTargetForDisplay(disp.DisplayID)
-
-	var sendErr error
-	s.api.withPool(func() {
-		defer objc.Send[uintptr](hid, objc.RegisterName("release"))
-		var msg unsafe.Pointer
-		if useFast {
-			msg = s.api.buildFastTouchMessage(action, p0.X/logW, p0.Y/logH, target)
-		}
-		if msg == nil {
-			msg = s.api.mkMouse(&p0, p1Ptr, target, evType, 0, logW, logH)
-		}
-		if msg == nil {
-			return
-		}
-		objc.Send[uintptr](
-			hid,
-			objc.RegisterName("sendWithMessage:freeWhenDone:completionQueue:completion:"),
-			uintptr(msg), true, uintptr(0), uintptr(0),
-		)
-	})
-	return sendErr
+	return sender.Touch(action, owner, n1, n2Ptr, disp)
 }
 
 // Button 发送物理按键事件（home / lock / siri / side / volumeUp / volumeDown）。
 func (s *Session) Button(kind ButtonKind) error {
-	src, err := buttonSourceCode(kind)
-	if err != nil {
-		return err
-	}
-	return s.sendButtonPresses(src, 1)
+	return s.sendButtonPresses(kind, 1)
 }
 
-// AppSwitcher 唤出模拟器多任务切换器（双按 IndigoHID Home 键，在全面屏与 Home 键机型、竖屏与横屏下均可触发）。
+// AppSwitcher 唤出模拟器多任务切换器（双按 Home 键，在全面屏与 Home 键机型、竖屏与横屏下均可触发）。
 func (s *Session) AppSwitcher() error {
-	return s.sendButtonPresses(0 /* IndigoButtonEventSourceHomeButton */, 2)
+	return s.sendButtonPresses(ButtonHome, 2)
 }
 
-func (s *Session) sendButtonPresses(src uint32, count int) error {
+func (s *Session) sendButtonPresses(kind ButtonKind, count int) error {
 	if s.closedAtomic.Load() {
 		return errors.New("simulator session is closed")
 	}
-	if s.api.mkButton == nil {
-		return errors.New("simulator HID client unavailable")
+	disp := s.ActiveDisplayInfo()
+	sender, _, err := s.ensureHIDSender(context.Background(), disp)
+	if err != nil {
+		return err
 	}
-	hid := s.retainHID()
-	if hid == 0 {
-		return errors.New("simulator HID client unavailable")
-	}
-	s.api.withPool(func() {
-		defer objc.Send[uintptr](hid, objc.RegisterName("release"))
-		sel := objc.RegisterName("sendWithMessage:freeWhenDone:completionQueue:completion:")
-		for i := range count {
-			if i > 0 {
-				time.Sleep(60 * time.Millisecond)
-			}
-			if m1 := s.api.mkButton(src, 1, 0x32); m1 != 0 {
-				objc.Send[uintptr](hid, sel, m1, true, uintptr(0), uintptr(0))
-			}
-			time.Sleep(35 * time.Millisecond)
-			if m2 := s.api.mkButton(src, 2, 0x32); m2 != 0 {
-				objc.Send[uintptr](hid, sel, m2, true, uintptr(0), uintptr(0))
-			}
-		}
-	})
-	return nil
+	return sender.Button(context.Background(), kind, count)
 }
 
 // Key 发送单次 USB HID 键盘按键（down 后延迟抬起）。
@@ -948,34 +1172,12 @@ func (s *Session) KeyChord(mods []uint32, usage uint32) error {
 	if s.closedAtomic.Load() {
 		return errors.New("simulator session is closed")
 	}
-	if s.api.mkKey == nil {
-		return errors.New("simulator HID client unavailable")
+	disp := s.ActiveDisplayInfo()
+	sender, _, err := s.ensureHIDSender(context.Background(), disp)
+	if err != nil {
+		return err
 	}
-	hid := s.retainHID()
-	if hid == 0 {
-		return errors.New("simulator HID client unavailable")
-	}
-	s.api.withPool(func() {
-		defer objc.Send[uintptr](hid, objc.RegisterName("release"))
-		sel := objc.RegisterName("sendWithMessage:freeWhenDone:completionQueue:completion:")
-		send := func(code, op uint32) {
-			if m := s.api.mkKey(code, op); m != 0 {
-				objc.Send[uintptr](hid, sel, m, true, uintptr(0), uintptr(0))
-			}
-		}
-		for _, m := range mods {
-			send(m, 1)
-			time.Sleep(15 * time.Millisecond)
-		}
-		send(usage, 1)
-		time.Sleep(25 * time.Millisecond)
-		send(usage, 2)
-		for i := len(mods) - 1; i >= 0; i-- {
-			time.Sleep(15 * time.Millisecond)
-			send(mods[i], 2)
-		}
-	})
-	return nil
+	return sender.KeyChord(context.Background(), mods, usage)
 }
 
 // CopyPasteboard 将 UTF-8 文本写入模拟器剪贴板，不触发粘贴按键。
@@ -1316,17 +1518,64 @@ func walkAXTree(root objc.ID, maxDepth, maxNodes int) []RawAXNode {
 	return out
 }
 
-// Close 反注册所有屏幕回调，排空串行队列后再安全释放 CoreSimulator / HID 对象。
+// Close 终止滚轮聚合、抬起残留触点、归还/关闭 HID 租约、反注册屏幕回调并排空队列后安全释放 CoreSimulator 对象。
 func (s *Session) Close() error {
-	if s.closedAtomic.Swap(true) {
+	if s.closing.Swap(true) {
 		return nil
 	}
+	// 记录本会话是否确实持有活跃触控，避免并发无头 CLI 会话关闭时误抬其他会话正在进行的手势。
+	hadOwnedTouch := s.pointerMerger.Active() ||
+		s.canvasEpoch.Load() != 0 ||
+		s.scrollEpoch.Load() != 0 ||
+		s.cliEpoch.Load() != 0
+
+	// 先在 closedAtomic 置位前终止滚轮并抬起本会话的残留触点，确保最后的 TouchUp 真正经由传输层发出。
+	s.PreemptScroll()
+	s.pointerMerger.Reset()
+
+	disp := s.ActiveDisplayInfo()
+	s.hidMu.Lock()
+	lease := s.hidLease
+	ownedP, ownedL := s.ownedPrimary, s.ownedLegacy
+	s.hidMu.Unlock()
+
+	if lease != nil {
+		if sender := lease.SenderForDisplay(disp); sender != nil {
+			if hadOwnedTouch {
+				_ = sender.ReleaseActive()
+			}
+			_ = sender.Flush()
+		}
+		if arb := lease.Arbiter(); arb != nil {
+			arb.ReleaseEpoch(ownerCanvas, s.canvasEpoch.Swap(0))
+			arb.ReleaseEpoch(ownerScroll, s.scrollEpoch.Swap(0))
+			arb.ReleaseEpoch(ownerCLI, s.cliEpoch.Swap(0))
+		}
+	} else if ownedP != nil {
+		if hadOwnedTouch {
+			_ = ownedP.ReleaseActive()
+		}
+		_ = ownedP.Flush()
+	}
+
+	s.closedAtomic.Store(true)
+
+	s.hidMu.Lock()
+	lease = s.hidLease
+	s.hidLease = nil
+	ownedP, ownedL = s.ownedPrimary, s.ownedLegacy
+	s.ownedPrimary, s.ownedLegacy = nil, nil
+	s.hidMu.Unlock()
+
+	if lease != nil {
+		lease.Release()
+	}
+	closeSenders(ownedP, ownedL)
+
 	s.mu.Lock()
 	s.closed = true
 	ports := s.ports
 	s.ports = nil
-	hid := s.hid
-	s.hid = 0
 	simDev := s.simDev
 	s.simDev = 0
 	q := s.queue
@@ -1361,9 +1610,6 @@ func (s *Session) Close() error {
 			rp.frmBlock.Release()
 			rp.sfcBlock.Release()
 			rp.prpBlock.Release()
-		}
-		if hid != 0 {
-			objc.Send[uintptr](hid, selRel)
 		}
 		if simDev != 0 {
 			objc.Send[uintptr](simDev, selRel)

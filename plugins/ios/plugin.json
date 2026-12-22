@@ -55,6 +55,14 @@
         "titleZh": "高精度 OCR（支持中文）",
         "type": "bool",
         "default": true
+      },
+      {
+        "key": "hidTransport",
+        "title": "Simulator HID Transport",
+        "titleZh": "模拟器 HID 通道",
+        "type": "select",
+        "options": ["auto", "dtuhid", "indigo"],
+        "default": "auto"
       }
     ]
   }

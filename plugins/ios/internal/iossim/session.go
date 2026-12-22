@@ -18,8 +18,10 @@ const (
 )
 
 // SessionOptions 配置模拟器原生会话参数。
+// 当 OnFrame == nil 时进入无帧模式（不注册 IOSurface 回调、不抓初始帧），供无头 CLI 复用 HIDPool。
 type SessionOptions struct {
 	MaxLongSide int
+	HIDPool     *HIDPool
 	OnFrame     func(frame *image.RGBA, disp DisplayInfo)
 	OnError     func(err error)
 }

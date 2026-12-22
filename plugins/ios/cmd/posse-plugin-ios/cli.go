@@ -96,13 +96,16 @@ func (s *iosPluginServer) resolveSimulatorPhysicalSize(udid string, sess *iossim
 	return 1179, 2556
 }
 
-// withIOSSession 优先复用已打开的投屏会话，否则打开短暂的 IndigoHID 会话并在回调结束后关闭。
+// withIOSSession 优先复用已打开的投屏会话；无头模式下以无帧模式打开轻量会话并复用 HIDPool 长连接（不注册 IOSurface 回调）。
 func (s *iosPluginServer) withIOSSession(ctx context.Context, tc iossim.Toolchain, udid string, fn func(*iossim.Session, int, int) error) error {
 	if surf := s.findSurfaceByUDID(udid); surf != nil && surf.sess != nil {
 		w, h := s.resolveSimulatorPhysicalSize(udid, surf.sess, surf)
 		return fn(surf.sess, w, h)
 	}
-	sess, err := iossim.OpenSession(ctx, tc, udid, iossim.SessionOptions{MaxLongSide: 1280})
+	sess, err := iossim.OpenSession(ctx, tc, udid, iossim.SessionOptions{
+		MaxLongSide: 1280,
+		HIDPool:     s.hidPool,
+	})
 	if err != nil {
 		return err
 	}
@@ -586,11 +589,14 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			}
 		}
 		type devRow struct {
-			UDID    string `json:"udid"`
-			Name    string `json:"name"`
-			Runtime string `json:"runtime"`
-			State   string `json:"state"`
-			Kind    string `json:"kind"`
+			UDID              string                  `json:"udid"`
+			Name              string                  `json:"name"`
+			Runtime           string                  `json:"runtime"`
+			State             string                  `json:"state"`
+			Kind              string                  `json:"kind"`
+			HIDTransport      iossim.HIDTransportKind `json:"hidTransport,omitempty"`
+			HIDFallbackReason string                  `json:"hidFallbackReason,omitempty"`
+			LastHIDError      string                  `json:"lastHidError,omitempty"`
 		}
 		rows := make([]devRow, 0, len(physList)+len(sims))
 		for _, d := range physList {
@@ -601,7 +607,14 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			rows = append(rows, devRow{UDID: d.UDID, Name: d.DisplayName(), Runtime: rt, State: "Online", Kind: "usb"})
 		}
 		for _, d := range sims {
-			rows = append(rows, devRow{UDID: d.UDID, Name: d.Name, Runtime: d.Runtime, State: d.State, Kind: "simulator"})
+			row := devRow{UDID: d.UDID, Name: d.Name, Runtime: d.Runtime, State: d.State, Kind: "simulator"}
+			if s.hidPool != nil {
+				st := s.hidPool.Status(d.UDID)
+				row.HIDTransport = st.Transport
+				row.HIDFallbackReason = st.FallbackReason
+				row.LastHIDError = st.LastError
+			}
+			rows = append(rows, row)
 		}
 		payload := map[string]any{"devices": rows}
 		if tcSummary != nil {
@@ -650,6 +663,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 				if err := tc.Boot(ctx, dev.UDID); err != nil {
 					return fail(err)
 				}
+				s.hidPool.Evict(dev.UDID)
 				// 冷启动模拟器后等待显示端口就绪并通知宿主刷新设备列表，避免 surface.open 立刻撞上未就绪的 framebuffer。
 				readyDeadline := time.Now().Add(8 * time.Second)
 				for time.Now().Before(readyDeadline) {
@@ -748,6 +762,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err := tc.Boot(ctx, rest[0]); err != nil {
 			return fail(err)
 		}
+		s.hidPool.Evict(rest[0])
 		return emit(map[string]string{"udid": rest[0], "state": "Booted"}, func() {
 			fmt.Fprintf(out, "Booted simulator %s\n", rest[0])
 		})
@@ -762,6 +777,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 		if err := tc.Shutdown(ctx, rest[0]); err != nil {
 			return fail(err)
 		}
+		s.hidPool.Evict(rest[0])
 		return emit(map[string]string{"udid": rest[0], "state": "Shutdown"}, func() {
 			fmt.Fprintf(out, "Shut down simulator %s\n", rest[0])
 		})
@@ -2304,6 +2320,7 @@ func (s *iosPluginServer) runIOSCLI(ctx context.Context, args []string, asJSON b
 			if err := tc.Rotate(ctx, dev.UDID, dir); err != nil {
 				return fail(err)
 			}
+			s.hidPool.InvalidateDisplay(dev.UDID)
 			if surf := s.findSurfaceByUDID(dev.UDID); surf != nil && surf.sess != nil {
 				surf.sess.RefreshDisplays()
 			}

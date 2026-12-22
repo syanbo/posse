@@ -15,10 +15,11 @@ import (
 
 const (
 	// SystemDevicectlPath 直接指向系统级 CoreDevice 二进制，避免旧 Xcode 包装脚本反复触发 xcodebuild -runFirstLaunch。
-	SystemDevicectlPath = "/Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Resources/bin/devicectl"
-	CoreSimulatorPath   = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator"
-	CoreSimDeviceIOPath = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Frameworks/CoreSimDeviceIO.framework/CoreSimDeviceIO"
-	AXPFrameworkPath    = "/System/Library/PrivateFrameworks/AccessibilityPlatformTranslation.framework/AccessibilityPlatformTranslation"
+	SystemDevicectlPath    = "/Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Resources/bin/devicectl"
+	CoreSimulatorPath      = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator"
+	CoreSimulatorPlistPath = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/Info.plist"
+	CoreSimDeviceIOPath    = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Frameworks/CoreSimDeviceIO.framework/CoreSimDeviceIO"
+	AXPFrameworkPath       = "/System/Library/PrivateFrameworks/AccessibilityPlatformTranslation.framework/AccessibilityPlatformTranslation"
 )
 
 var (
@@ -28,12 +29,13 @@ var (
 
 // Toolchain 描述选中的 Xcode 开发者目录与各核心工具/框架路径。
 type Toolchain struct {
-	DeveloperDir     string `json:"developerDir"`
-	XcodeApp         string `json:"xcodeApp,omitempty"`
-	XcodeVersion     string `json:"xcodeVersion,omitempty"`
-	SimulatorKitPath string `json:"simulatorKitPath,omitempty"`
-	DevicectlPath    string `json:"devicectlPath,omitempty"`
-	SimctlPath       string `json:"simctlPath,omitempty"`
+	DeveloperDir         string `json:"developerDir"`
+	XcodeApp             string `json:"xcodeApp,omitempty"`
+	XcodeVersion         string `json:"xcodeVersion,omitempty"`
+	CoreSimulatorVersion string `json:"coreSimulatorVersion,omitempty"`
+	SimulatorKitPath     string `json:"simulatorKitPath,omitempty"`
+	DevicectlPath        string `json:"devicectlPath,omitempty"`
+	SimctlPath           string `json:"simctlPath,omitempty"`
 }
 
 // XcodeInfo 描述本机单个已安装 Xcode 实例的版本与激活状态。
@@ -57,13 +59,14 @@ type RuntimeInfo struct {
 
 // ToolchainSummary 汇总本机激活 Xcode、DEVELOPER_DIR 与已安装 Simulator Runtime，便于排查多 Xcode 编译错配。
 type ToolchainSummary struct {
-	DeveloperDir    string        `json:"developerDir,omitempty"`
-	XcodeSelectDir  string        `json:"xcodeSelectDir,omitempty"`
-	EnvDeveloperDir string        `json:"envDeveloperDir,omitempty"`
-	XcodeApp        string        `json:"xcodeApp,omitempty"`
-	XcodeVersion    string        `json:"xcodeVersion,omitempty"`
-	InstalledXcodes []XcodeInfo   `json:"installedXcodes,omitempty"`
-	Runtimes        []RuntimeInfo `json:"runtimes,omitempty"`
+	DeveloperDir         string        `json:"developerDir,omitempty"`
+	XcodeSelectDir       string        `json:"xcodeSelectDir,omitempty"`
+	EnvDeveloperDir      string        `json:"envDeveloperDir,omitempty"`
+	XcodeApp             string        `json:"xcodeApp,omitempty"`
+	XcodeVersion         string        `json:"xcodeVersion,omitempty"`
+	CoreSimulatorVersion string        `json:"coreSimulatorVersion,omitempty"`
+	InstalledXcodes      []XcodeInfo   `json:"installedXcodes,omitempty"`
+	Runtimes             []RuntimeInfo `json:"runtimes,omitempty"`
 }
 
 type xcodeCandidate struct {
@@ -136,13 +139,25 @@ func buildToolchain(c xcodeCandidate) Toolchain {
 		simctl = ""
 	}
 	return Toolchain{
-		DeveloperDir:     c.developerDir,
-		XcodeApp:         c.appPath,
-		XcodeVersion:     c.version,
-		SimulatorKitPath: c.simKitPath,
-		DevicectlPath:    devicectl,
-		SimctlPath:       simctl,
+		DeveloperDir:         c.developerDir,
+		XcodeApp:             c.appPath,
+		XcodeVersion:         c.version,
+		CoreSimulatorVersion: readCoreSimulatorVersion(),
+		SimulatorKitPath:     c.simKitPath,
+		DevicectlPath:        devicectl,
+		SimctlPath:           simctl,
 	}
+}
+
+func readCoreSimulatorVersion() string {
+	data, err := os.ReadFile(CoreSimulatorPlistPath)
+	if err != nil {
+		return ""
+	}
+	if v := extractPlistString(string(data), "CFBundleVersion"); v != "" {
+		return v
+	}
+	return extractPlistString(string(data), "CFBundleShortVersionString")
 }
 
 func normalizeDeveloperDir(p string) string {
@@ -339,12 +354,13 @@ func listInstalledXcodesWithSelected(activeDeveloperDir, selDir string) []XcodeI
 func (tc Toolchain) InspectSummary(ctx context.Context) ToolchainSummary {
 	selDir := SelectedDeveloperDir()
 	sum := ToolchainSummary{
-		DeveloperDir:    tc.DeveloperDir,
-		XcodeSelectDir:  selDir,
-		EnvDeveloperDir: strings.TrimSpace(os.Getenv("DEVELOPER_DIR")),
-		XcodeApp:        tc.XcodeApp,
-		XcodeVersion:    tc.XcodeVersion,
-		InstalledXcodes: listInstalledXcodesWithSelected(tc.DeveloperDir, selDir),
+		DeveloperDir:         tc.DeveloperDir,
+		XcodeSelectDir:       selDir,
+		EnvDeveloperDir:      strings.TrimSpace(os.Getenv("DEVELOPER_DIR")),
+		XcodeApp:             tc.XcodeApp,
+		XcodeVersion:         tc.XcodeVersion,
+		CoreSimulatorVersion: tc.CoreSimulatorVersion,
+		InstalledXcodes:      listInstalledXcodesWithSelected(tc.DeveloperDir, selDir),
 	}
 	if rts, err := tc.ListRuntimes(ctx); err == nil {
 		sum.Runtimes = rts

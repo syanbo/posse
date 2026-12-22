@@ -69,8 +69,6 @@ type iosSurface struct {
 	lastLocked        int8 // -1=unknown, 0=unlocked, 1=locked
 	lockCheckInFlight atomic.Bool
 	stateMu           sync.Mutex
-	scrollMu          sync.Mutex
-	scrollGen         uint64
 	frameMu           sync.RWMutex
 	lastW             int
 	lastH             int
@@ -87,6 +85,7 @@ type iosPluginServer struct {
 	conn    *plugin.Conn
 	runner  *iosrunner.Manager
 	cond    *ioscond.Manager
+	hidPool *iossim.HIDPool
 	dataDir string
 
 	mu         sync.Mutex
@@ -131,6 +130,7 @@ func main() {
 	srv := &iosPluginServer{
 		conn:       conn,
 		runner:     iosrunner.NewManager(iosrunner.DefaultDataDir()),
+		hidPool:    iossim.NewHIDPool(),
 		dataDir:    os.Getenv("POSSE_PLUGIN_DATA"),
 		surfaces:   map[string]*iosSurface{},
 		snaps:      map[string]*deviceui.SnapshotStore{},
@@ -166,6 +166,7 @@ func main() {
 			srv.cond.StopAll(context.Background())
 		}
 		srv.runner.CloseAll()
+		srv.hidPool.CloseAll(150 * time.Millisecond)
 		close(stopCh)
 		stopMainRunLoop()
 		close(done)
@@ -194,6 +195,7 @@ func (s *iosPluginServer) registerHandlers() {
 			s.closeAllSurfaces()
 			s.stopAllLogStreams()
 			s.runner.CloseAll()
+			s.hidPool.EvictIdle()
 		}
 	})
 }
@@ -203,6 +205,7 @@ func (s *iosPluginServer) handleInit(_ context.Context, raw json.RawMessage) (an
 		Settings map[string]any `json:"settings"`
 	}
 	if len(raw) > 0 && json.Unmarshal(raw, &p) == nil && p.Settings != nil {
+		var hidMode *iossim.HIDTransportMode
 		s.mu.Lock()
 		if v, ok := p.Settings["captureFps"].(float64); ok && v > 0 {
 			s.fps = int(v)
@@ -210,7 +213,14 @@ func (s *iosPluginServer) handleInit(_ context.Context, raw json.RawMessage) (an
 		if v, ok := p.Settings["ocrAccurate"].(bool); ok {
 			s.accurate = v
 		}
+		if v, ok := p.Settings["hidTransport"].(string); ok {
+			m := iossim.ParseHIDTransportMode(v)
+			hidMode = &m
+		}
 		s.mu.Unlock()
+		if hidMode != nil && s.hidPool != nil {
+			s.hidPool.SetMode(*hidMode)
+		}
 	}
 	return map[string]bool{"ok": true}, nil
 }
@@ -223,6 +233,7 @@ func (s *iosPluginServer) handleShutdown(_ context.Context, _ json.RawMessage) (
 		s.cond.StopAll(context.Background())
 	}
 	s.runner.CloseAll()
+	s.hidPool.CloseAll(150 * time.Millisecond)
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		os.Exit(0)
@@ -294,6 +305,7 @@ func (s *iosPluginServer) handleDeviceBoot(ctx context.Context, raw json.RawMess
 	if err := tc.Boot(ctx, p.DeviceID); err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
+	s.hidPool.Evict(p.DeviceID)
 	return map[string]bool{"ok": true}, nil
 }
 
@@ -311,6 +323,7 @@ func (s *iosPluginServer) handleDeviceShutdown(ctx context.Context, raw json.Raw
 	if err := tc.Shutdown(ctx, p.DeviceID); err != nil {
 		return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 	}
+	s.hidPool.Evict(p.DeviceID)
 	return map[string]bool{"ok": true}, nil
 }
 
@@ -365,6 +378,7 @@ func (s *iosPluginServer) handleSurfaceOpen(ctx context.Context, raw json.RawMes
 
 	sess, err := iossim.OpenSession(ctx, tc, p.DeviceID, iossim.SessionOptions{
 		MaxLongSide: maxSide,
+		HIDPool:     s.hidPool,
 		OnFrame: func(img *image.RGBA, _ iossim.DisplayInfo) {
 			s.deliverSurfaceFrame(surf, img, time.Now().UnixNano())
 		},
@@ -784,11 +798,6 @@ func (s *iosPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMe
 
 	switch in.Kind {
 	case "touch":
-		if in.Action == "down" {
-			surf.scrollMu.Lock()
-			surf.scrollGen++
-			surf.scrollMu.Unlock()
-		}
 		var act iossim.TouchAction
 		switch in.Action {
 		case "down":
@@ -798,47 +807,22 @@ func (s *iosPluginServer) handleSurfaceInput(ctx context.Context, raw json.RawMe
 		default:
 			act = iossim.TouchMove
 		}
-		if err := surf.sess.Touch(act, in.X, in.Y, in.Width, in.Height); err != nil {
+		if err := surf.sess.HandlePointerTouch(in.PointerID, act, in.X, in.Y, in.Width, in.Height); err != nil {
 			return nil, &plugin.RPCError{Code: "internal", Message: err.Error()}
 		}
 
 	case "scroll":
-		if in.Momentum {
-			return map[string]bool{"ok": true}, nil
-		}
-		surf.scrollMu.Lock()
-		surf.scrollGen++
-		gen := surf.scrollGen
-		surf.scrollMu.Unlock()
-		steps := 3
-		if in.Precise {
-			steps = 2
-		}
-		dx := int(in.DeltaX * 4)
-		dy := int(in.DeltaY * 4)
-		go func() {
-			x0, y0 := in.X, in.Y
-			if x0 <= 0 {
-				x0 = in.Width / 2
-			}
-			if y0 <= 0 {
-				y0 = in.Height / 2
-			}
-			_ = surf.sess.Touch(iossim.TouchDown, x0, y0, in.Width, in.Height)
-			for i := 1; i <= steps; i++ {
-				surf.scrollMu.Lock()
-				stale := surf.scrollGen != gen
-				surf.scrollMu.Unlock()
-				if stale {
-					break
-				}
-				tx := x0 + dx*i/steps
-				ty := y0 + dy*i/steps
-				_ = surf.sess.Touch(iossim.TouchMove, tx, ty, in.Width, in.Height)
-				time.Sleep(12 * time.Millisecond)
-			}
-			_ = surf.sess.Touch(iossim.TouchUp, x0+dx, y0+dy, in.Width, in.Height)
-		}()
+		surf.sess.ScrollAt(iossim.ScrollInput{
+			X:        in.X,
+			Y:        in.Y,
+			Width:    in.Width,
+			Height:   in.Height,
+			DeltaX:   in.DeltaX,
+			DeltaY:   in.DeltaY,
+			Precise:  in.Precise,
+			Momentum: in.Momentum,
+			Phase:    in.Phase,
+		})
 
 	case "text":
 		usedHID, err := surf.sess.TypeTextFast(in.Text)
@@ -1032,6 +1016,7 @@ func (s *iosPluginServer) handleToolbarAction(ctx context.Context, raw json.RawM
 		}
 		// 旋转后主动刷新方向并重推当前帧（Home 屏等锁竖屏界面不会触发 IOSurface 重绘，
 		// 须立即按物理设备方向重绘画面，同时补刷一次以承接应用旋转动画结束后的界面方向）。
+		s.hidPool.InvalidateDisplay(surf.udid)
 		surf.sess.RefreshDisplays()
 		go func() {
 			select {

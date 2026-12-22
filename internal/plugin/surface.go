@@ -159,6 +159,7 @@ type SurfaceInput struct {
 	DeltaY      float64  `json:"deltaY,omitempty"`
 	Precise     bool     `json:"precise,omitempty"`
 	Momentum    bool     `json:"momentum,omitempty"`
+	Phase       string   `json:"phase,omitempty"` // "", "began", "changed", "ended", "canceled"
 	Key         string   `json:"key,omitempty"`
 	Mods        uint32   `json:"mods,omitempty"`
 	Repeat      bool     `json:"repeat,omitempty"`
