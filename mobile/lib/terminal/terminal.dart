@@ -177,8 +177,6 @@ class _TerminalScreenState extends State<TerminalScreen>
   var _typingActive = false;
   var _ghostExpanded = false;
   Timer? _typingIdleTimer;
-  final _autoHideRemain = ValueNotifier<int?>(null);
-  Timer? _autoHideTimer;
   var _lastDraftText = '';
   var _wasKeyboardUp = false;
   DateTime? _keyboardHiddenAt;
@@ -228,55 +226,12 @@ class _TerminalScreenState extends State<TerminalScreen>
     if (text == _lastDraftText) return;
     _lastDraftText = text;
     if (text.isNotEmpty) {
-      _cancelAutoHideKeyboard();
       _markTypingActive();
-    }
-  }
-
-  void _armAutoHideKeyboard() {
-    if (!mounted) return;
-    if (!_focus.hasFocus && !_draftFocus.hasFocus) return;
-    if (ModalRoute.of(context)?.isCurrent == false) return;
-    _autoHideTimer?.cancel();
-    var remain = terminalAutoHideKeyboardDelay.inSeconds;
-    final wasShown = _autoHideRemain.value != null;
-    _autoHideRemain.value = remain;
-    if (!wasShown) setState(() {});
-    _autoHideTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
-      if (!isCurrent || (!_focus.hasFocus && !_draftFocus.hasFocus)) {
-        timer.cancel();
-        _cancelAutoHideKeyboard();
-        return;
-      }
-      remain--;
-      if (remain <= 0) {
-        timer.cancel();
-        _autoHideRemain.value = null;
-        setState(() {});
-        _dismissKeyboard();
-        return;
-      }
-      _autoHideRemain.value = remain;
-    });
-  }
-
-  void _cancelAutoHideKeyboard() {
-    _autoHideTimer?.cancel();
-    _autoHideTimer = null;
-    if (_autoHideRemain.value != null) {
-      _autoHideRemain.value = null;
-      if (mounted) setState(() {});
     }
   }
 
   /// 方案 2：在 PTY 焦点伴生快捷键栏点「✎」切回草稿栏，先挂载草稿框再交接焦点，不触发 TextInput.hide。
   void _switchToDraftFromKeyBar() {
-    _cancelAutoHideKeyboard();
     _preferDraftFocus = true;
     setState(() => _draftSwitchPending = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -337,7 +292,6 @@ class _TerminalScreenState extends State<TerminalScreen>
   /// 收起系统键盘：同时清焦点、同步 flterm 状态并直接发 TextInput.hide。
   /// flterm 或草稿框在连接被平台关闭/切焦点竞态后，单靠 unfocus() 不会向平台发 hide，必须显式兜底。
   void _dismissKeyboard() {
-    _cancelAutoHideKeyboard();
     final termFocused = _focus.hasFocus;
     _focus.unfocus();
     _draftFocus.unfocus();
@@ -621,8 +575,6 @@ class _TerminalScreenState extends State<TerminalScreen>
             _draftOpen = false;
             _draftHeight = 0;
           });
-        } else {
-          _armAutoHideKeyboard();
         }
       }
     } finally {
@@ -653,7 +605,6 @@ class _TerminalScreenState extends State<TerminalScreen>
     _resizeTimer?.cancel();
     _deferredFreshTimer?.cancel();
     _typingIdleTimer?.cancel();
-    _autoHideTimer?.cancel();
     _entry?.removeStatusListener(_onEntry);
     _noticeTimer?.cancel();
     _gen++;
@@ -669,7 +620,6 @@ class _TerminalScreenState extends State<TerminalScreen>
     _cursorAnchor.dispose();
     _cursorRow.dispose();
     _ghostWake.dispose();
-    _autoHideRemain.dispose();
     _focus.removeListener(_syncPreferredFocus);
     _draftFocus.removeListener(_syncPreferredFocus);
     _draftController.removeListener(_onDraftTextChanged);
@@ -1050,7 +1000,6 @@ class _TerminalScreenState extends State<TerminalScreen>
       dismissOutsideWhenKeyboardUp: !mouseTracked,
     )) {
       case TerminalTapDecision.showKeyboard:
-        _cancelAutoHideKeyboard();
         _showKeyboard();
       case TerminalTapDecision.dismissKeyboard:
         _dismissKeyboard();
@@ -1451,13 +1400,10 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   void _onOutput(Uint8List bytes) {
     if (_applying || bytes.isEmpty) return;
-    // ESC 开头的控制序列（如 1004 焦点上报 ESC[I/O、鼠标上报）不算用户输入，避免误闪 Esc 或取消倒计时。
+    // ESC 开头的控制序列（如 1004 焦点上报 ESC[I/O、鼠标上报）不算用户输入，避免误闪 Esc。
     if (bytes.first != 0x1b) {
       final hasReturn = bytes.contains(0x0d) || bytes.contains(0x0a);
-      if (hasReturn) {
-        _armAutoHideKeyboard();
-      } else {
-        _cancelAutoHideKeyboard();
+      if (!hasReturn) {
         _markTypingActive();
       }
     }
@@ -1664,12 +1610,6 @@ class _TerminalScreenState extends State<TerminalScreen>
   /// Android 开启输入法联想后，未确认的英文单词可能停留在本地组合态：
   /// Ctrl+C 丢弃未提交预编辑，其余功能键（Tab/Enter/方向键等）先取出预编辑拼在前面按序发出。
   Future<void> _sendKey(List<int> bytes, {bool enter = false}) {
-    final isEnter = enter || (bytes.length == 1 && bytes[0] == 0x0d);
-    if (isEnter) {
-      _armAutoHideKeyboard();
-    } else {
-      _cancelAutoHideKeyboard();
-    }
     final encoded = _controller.modeGet(const TerminalMode.cursorKeys())
         ? cursorKeysApp(bytes)
         : bytes;
@@ -1946,7 +1886,6 @@ class _TerminalScreenState extends State<TerminalScreen>
           );
           final showDraft = dock.showDraft || _draftSwitchPending;
           final showKeyBar = dock.showKeyBar;
-          final showAutoHide = _autoHideRemain.value != null && keyboardUp;
           // 方案 2 常驻草稿模式以单行草稿栏（56px）为终端静态基准，较双栏常驻多出 40px 终端高度；
           // 焦点切换至快捷键栏或临时拉出快捷键栏均通过 covered 走 keyboardLift，不触发 PTY resize。
           final baseDock = _draftPinned
@@ -1962,9 +1901,7 @@ class _TerminalScreenState extends State<TerminalScreen>
               ? (_draftHeight > 0 ? _draftHeight : terminalDraftBarBaseHeight)
               : 0.0;
           final activeDockHeight =
-              (showKeyBar ? _keyBarHeight : 0.0) +
-              draftEffectiveH +
-              (showAutoHide ? _autoHideBarHeight : 0.0);
+              (showKeyBar ? _keyBarHeight : 0.0) + draftEffectiveH;
           final covered = ((barBottom + activeDockHeight) - (safe + baseDock))
               .clamp(0.0, height);
           final visibleHeight = math.max(0.0, height - covered);
@@ -1981,6 +1918,7 @@ class _TerminalScreenState extends State<TerminalScreen>
           return Stack(
             children: [
               Positioned(
+                key: const ValueKey('terminal-slot-surface'),
                 top: 0,
                 left: side.left,
                 right: side.right,
@@ -2021,6 +1959,7 @@ class _TerminalScreenState extends State<TerminalScreen>
               ),
               if (!_painted && _notice == null && !_ended)
                 Positioned(
+                  key: const ValueKey('terminal-slot-loader'),
                   top: 0,
                   left: side.left,
                   right: side.right,
@@ -2033,6 +1972,7 @@ class _TerminalScreenState extends State<TerminalScreen>
               // 占布局的话终端会变矮，agent 跟着重排。复制按钮贴着选区，跟着画面挪。
               if (_upload case final done?)
                 Positioned(
+                  key: const ValueKey('terminal-slot-upload'),
                   left: side.left,
                   right: side.right,
                   bottom: barBottom + activeDockHeight + 12,
@@ -2045,6 +1985,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                 ),
               if (_notice != null)
                 Positioned(
+                  key: const ValueKey('terminal-slot-notice'),
                   top: 12,
                   left: side.left + 4,
                   right: side.right + 4,
@@ -2055,6 +1996,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                   ),
                 ),
               Positioned(
+                key: const ValueKey('terminal-slot-selection'),
                 top: 0,
                 bottom: 0,
                 left: side.left,
@@ -2066,6 +2008,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                 ),
               ),
               Positioned(
+                key: const ValueKey('terminal-slot-scrollbar'),
                 top: 0,
                 right: side.right,
                 height: visibleHeight,
@@ -2078,6 +2021,7 @@ class _TerminalScreenState extends State<TerminalScreen>
               ),
               // 光标行尾自适应微按钮（Esc / ↵），跟随光标行并避开滚动条与小幽灵手柄
               Positioned.fill(
+                key: const ValueKey('terminal-slot-inline-action'),
                 child: ListenableBuilder(
                   listenable: Listenable.merge([_moving, _controller]),
                   builder: (context, _) {
@@ -2160,6 +2104,7 @@ class _TerminalScreenState extends State<TerminalScreen>
               ),
               // 终端内嵌 2D 画中画桌面悬浮窗（可自由拖动、2D 缩放、贴边收折与零重连切全屏）
               Positioned.fill(
+                key: const ValueKey('terminal-slot-desk-pip'),
                 child: DeskPipOverlay(
                   controller: widget.model.deskPip,
                   topSafe: 8,
@@ -2171,6 +2116,7 @@ class _TerminalScreenState extends State<TerminalScreen>
               ),
               // 右侧「小幽灵」双模手柄（短按专属轨 / 按住拖出 7 键上下文弧环）
               Positioned.fill(
+                key: const ValueKey('terminal-slot-ghost'),
                 child: ListenableBuilder(
                   listenable: widget.model.deskPip,
                   builder: (context, _) {
@@ -2242,26 +2188,11 @@ class _TerminalScreenState extends State<TerminalScreen>
                   },
                 ),
               ),
-              if (showAutoHide)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom:
-                      barBottom +
-                      (showKeyBar ? _keyBarHeight : 0.0) +
-                      draftEffectiveH,
-                  child: ValueListenableBuilder<int?>(
-                    valueListenable: _autoHideRemain,
-                    builder: (context, remain, _) => remain == null
-                        ? const SizedBox.shrink()
-                        : _AutoHideBanner(
-                            seconds: remain,
-                            onKeep: _cancelAutoHideKeyboard,
-                          ),
-                  ),
-                ),
+              // 所有条件 Positioned 均带稳定 ValueKey，避免提示条/上传条/底栏显隐切换时
+              // Flutter 错位复用节点并销毁重建草稿输入框（EditableTextState.dispose 会直接杀掉键盘）。
               if (showDraft)
                 Positioned(
+                  key: const ValueKey('terminal-slot-draft'),
                   left: 0,
                   right: 0,
                   bottom: showKeyBar ? barBottom + _keyBarHeight : keyboard,
@@ -2298,6 +2229,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                 ),
               if (showKeyBar)
                 Positioned(
+                  key: const ValueKey('terminal-slot-keybar'),
                   left: 0,
                   right: 0,
                   bottom: keyboard,
@@ -2434,85 +2366,6 @@ const _termPadding = EdgeInsets.fromLTRB(4, 4, 4, 0);
 
 /// 快捷键栏不算底部安全区的高度：40 的按键行。
 const _keyBarHeight = 40.0;
-
-/// 发送后 15s 自动收起键盘倒计时提示条高度。
-const _autoHideBarHeight = 32.0;
-
-class _AutoHideBanner extends StatelessWidget {
-  const _AutoHideBanner({required this.seconds, required this.onKeep});
-
-  final int seconds;
-  final VoidCallback onKeep;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = PosseColors.of(context);
-    final l = context.l10n;
-    final total = terminalAutoHideKeyboardDelay.inSeconds;
-    final progress = total > 0 ? (seconds / total).clamp(0.0, 1.0) : 0.0;
-    return Container(
-      key: const Key('terminal-auto-hide-banner'),
-      height: _autoHideBarHeight,
-      color: c.band,
-      child: Column(
-        children: [
-          LinearProgressIndicator(
-            value: progress,
-            minHeight: 2,
-            color: c.accent.withValues(alpha: 0.55),
-            backgroundColor: c.line,
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                children: [
-                  ReiconView(
-                    Reicons.keyboardHide,
-                    size: Ic.inline,
-                    color: c.muted,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      l.terminalAutoHideIn(seconds),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: Fs.small,
-                        color: c.muted,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                  InkWell(
-                    key: const Key('terminal-auto-hide-keep'),
-                    borderRadius: BorderRadius.circular(Rd.button),
-                    onTap: onKeep,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      child: Text(
-                        l.terminalAutoHideKeep,
-                        style: TextStyle(
-                          fontSize: Fs.small,
-                          fontWeight: Fw.medium,
-                          color: c.accent,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
 
 /// grok 左右各自留的空白列数（46 列宽时实测）。
 const _grokMargin = 2;

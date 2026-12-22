@@ -371,6 +371,7 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
           children: [
             if (_railOpen)
               Positioned.fill(
+                key: const ValueKey('terminal-ghost-scrim-slot'),
                 child: GestureDetector(
                   key: const Key('terminal-ghost-scrim'),
                   behavior: HitTestBehavior.opaque,
@@ -379,6 +380,7 @@ class _TerminalGhostHandleState extends State<TerminalGhostHandle> {
                 ),
               ),
             Positioned(
+              key: const ValueKey('terminal-ghost-anchor-slot'),
               right: widget.rightOffset,
               bottom: widget.bottomOffset,
               child: Column(

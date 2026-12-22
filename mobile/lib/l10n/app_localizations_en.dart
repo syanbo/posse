@@ -3858,14 +3858,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String terminalAutoHideIn(int seconds) {
-    return 'Keyboard hides in ${seconds}s';
-  }
-
-  @override
-  String get terminalAutoHideKeep => 'Keep';
-
-  @override
   String get terminalToggleKeyBar => 'Shortcut key bar';
 
   @override

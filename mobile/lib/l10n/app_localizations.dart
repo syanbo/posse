@@ -6590,18 +6590,6 @@ abstract class AppLocalizations {
   /// **'Card ID: {id}'**
   String discExtCardEntityRef(String id);
 
-  /// Terminal auto-hide countdown strip label shown after submitting.
-  ///
-  /// In en, this message translates to:
-  /// **'Keyboard hides in {seconds}s'**
-  String terminalAutoHideIn(int seconds);
-
-  /// Button on the terminal auto-hide strip that cancels automatic keyboard dismissal.
-  ///
-  /// In en, this message translates to:
-  /// **'Keep'**
-  String get terminalAutoHideKeep;
-
   /// Tooltip for the leading command button on the draft bar that toggles the terminal key bar.
   ///
   /// In en, this message translates to:

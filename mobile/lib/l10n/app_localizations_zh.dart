@@ -3675,14 +3675,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String terminalAutoHideIn(int seconds) {
-    return '${seconds}s 后收起键盘';
-  }
-
-  @override
-  String get terminalAutoHideKeep => '保持';
-
-  @override
   String get terminalToggleKeyBar => '快捷按键栏';
 
   @override

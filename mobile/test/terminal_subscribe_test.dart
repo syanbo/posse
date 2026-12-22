@@ -126,7 +126,17 @@ class _LiveRpc implements PhoneRpc {
     String method,
     Map<String, Object?> params, {
     Duration? timeout,
-  }) async => {};
+  }) async {
+    if (method == 'terminal.send') {
+      return {
+        'send': {
+          'accepted': true,
+          'writeSettlement': {'outcome': 'accepted'},
+        },
+      };
+    }
+    return {};
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
@@ -604,6 +614,184 @@ void main() {
     await tester.pump();
     expect(termNode().hasFocus, isTrue);
     expect(draftNode().hasFocus, isFalse);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('草稿发送后与弹出浮动提示条时均不重建输入框也不中断键盘连接', (tester) async {
+    final rpc = _LiveRpc();
+    final model = _Model(rpc);
+    model.settings.terminalDraftOpenByDefault = true;
+    const tab = SessionTab(
+      worktreeId: 'w',
+      title: 'Antigravity',
+      terminalId: 't1',
+      agent: 'antigravity',
+      state: 'idle',
+    );
+    model.bind(tab);
+
+    final keyboardInset = ValueNotifier<double>(0);
+    addTearDown(keyboardInset.dispose);
+
+    final textInputCalls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.textInput,
+      (call) async {
+        textInputCalls.add(call.method);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.textInput,
+        null,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<double>(
+          valueListenable: keyboardInset,
+          builder: (context, inset, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(viewInsets: EdgeInsets.only(bottom: inset)),
+            child: child!,
+          ),
+          child: TerminalScreen(model: model, tab: tab),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 在首帧快照到达前先聚焦草稿框（此时 terminal-slot-loader 仍在树上）
+    final draftFinder = find.byKey(const Key('terminal-draft-field'));
+    await tester.tap(draftFinder);
+    await tester.pump();
+    keyboardInset.value = 300;
+    await tester.pump();
+
+    final editableBefore = tester.state<EditableTextState>(
+      find.descendant(of: draftFinder, matching: find.byType(EditableText)),
+    );
+    final draftField = tester.widget<TextField>(draftFinder);
+    final draftController = draftField.controller!;
+    final draftNode = draftField.focusNode!;
+    expect(draftNode.hasFocus, isTrue);
+
+    // 1. 首帧快照到达使 terminal-slot-loader 退场时，不得重建草稿框或杀掉键盘
+    textInputCalls.clear();
+    rpc.pushSnapshot(rpc.latestSid, cols: 45, rows: 30, text: 'ready');
+    await tester.pump();
+    expect(find.byType(PosseLoader), findsNothing);
+    expect(draftNode.hasFocus, isTrue);
+    expect(textInputCalls, isNot(contains('TextInput.hide')));
+    expect(textInputCalls, isNot(contains('TextInput.clearClient')));
+    expect(
+      identical(
+        editableBefore,
+        tester.state<EditableTextState>(
+          find.descendant(of: draftFinder, matching: find.byType(EditableText)),
+        ),
+      ),
+      isTrue,
+    );
+
+    // 2. 草稿发送后保持焦点，不重建输入框也不发 TextInput.hide/clearClient
+    draftController.text = '提交';
+    await tester.pump();
+    textInputCalls.clear();
+    await tester.tap(find.byKey(const Key('terminal-draft-send')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(draftController.text, isEmpty);
+    expect(draftNode.hasFocus, isTrue);
+    expect(textInputCalls, isNot(contains('TextInput.hide')));
+    expect(textInputCalls, isNot(contains('TextInput.clearClient')));
+    expect(
+      identical(
+        editableBefore,
+        tester.state<EditableTextState>(
+          find.descendant(of: draftFinder, matching: find.byType(EditableText)),
+        ),
+      ),
+      isTrue,
+    );
+
+    // 3. 触发浮动 NoticeBar 显隐（点「仅填入」提交含换行草稿）：
+    //    前面条件 Positioned 增删不得错位销毁草稿框或杀掉键盘
+    draftController.text = 'line1\nline2';
+    await tester.pump();
+    textInputCalls.clear();
+    await tester.tap(find.byKey(const Key('terminal-draft-paste')));
+    await tester.pump();
+    expect(find.byType(NoticeBar), findsOneWidget);
+    expect(draftNode.hasFocus, isTrue);
+    expect(textInputCalls, isNot(contains('TextInput.hide')));
+    expect(textInputCalls, isNot(contains('TextInput.clearClient')));
+    expect(
+      identical(
+        editableBefore,
+        tester.state<EditableTextState>(
+          find.descendant(of: draftFinder, matching: find.byType(EditableText)),
+        ),
+      ),
+      isTrue,
+    );
+
+    // 关闭 NoticeBar 后仍为同一个 EditableTextState
+    await tester.tap(find.byType(NoticeBar));
+    await tester.pump();
+    expect(find.byType(NoticeBar), findsNothing);
+    expect(draftNode.hasFocus, isTrue);
+    expect(textInputCalls, isNot(contains('TextInput.hide')));
+    expect(textInputCalls, isNot(contains('TextInput.clearClient')));
+    expect(
+      identical(
+        editableBefore,
+        tester.state<EditableTextState>(
+          find.descendant(of: draftFinder, matching: find.byType(EditableText)),
+        ),
+      ),
+      isTrue,
+    );
+
+    // 4. 展开与收起底部快捷键栏（terminal-slot-keybar）也不得销毁草稿框或中断键盘
+    textInputCalls.clear();
+    await tester.tap(find.byKey(const Key('terminal-toggle-keybar')));
+    await tester.pump();
+    expect(find.byType(TerminalKeyBar), findsOneWidget);
+    expect(draftNode.hasFocus, isTrue);
+    expect(textInputCalls, isNot(contains('TextInput.hide')));
+    expect(textInputCalls, isNot(contains('TextInput.clearClient')));
+    expect(
+      identical(
+        editableBefore,
+        tester.state<EditableTextState>(
+          find.descendant(of: draftFinder, matching: find.byType(EditableText)),
+        ),
+      ),
+      isTrue,
+    );
+
+    await tester.tap(find.byKey(const Key('terminal-toggle-keybar')));
+    await tester.pump();
+    expect(find.byType(TerminalKeyBar), findsNothing);
+    expect(draftNode.hasFocus, isTrue);
+    expect(textInputCalls, isNot(contains('TextInput.hide')));
+    expect(textInputCalls, isNot(contains('TextInput.clearClient')));
+    expect(
+      identical(
+        editableBefore,
+        tester.state<EditableTextState>(
+          find.descendant(of: draftFinder, matching: find.byType(EditableText)),
+        ),
+      ),
+      isTrue,
+    );
 
     await tester.pumpWidget(const SizedBox());
   });

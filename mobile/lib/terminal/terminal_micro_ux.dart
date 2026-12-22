@@ -11,9 +11,6 @@ enum TerminalTapDecision { showKeyboard, dismissKeyboard, ignore }
 /// 移动端单手防误弹键盘热区半径（光标行上下各 2 行）。
 const terminalTapHotzoneRadius = 2;
 
-/// 回车发送后无新输入的软键盘自动收起时长。
-const terminalAutoHideKeyboardDelay = Duration(seconds: 15);
-
 /// 输入停顿后行尾自适应微按钮从 Esc 切回 Enter 的延时。
 const inlineActionIdleDelay = Duration(milliseconds: 800);
 

@@ -432,6 +432,7 @@ extension _ComposerViews on _DiscussionRoomState {
               atPicker(),
               if (locked)
                 Padding(
+                  key: const ValueKey('room-composer-locked-slot'),
                   padding: const EdgeInsets.fromLTRB(16, 0, 8, 2),
                   child: Row(
                     children: [
@@ -449,6 +450,7 @@ extension _ComposerViews on _DiscussionRoomState {
                   ),
                 ),
               Padding(
+                key: const ValueKey('room-composer-input-slot'),
                 padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,

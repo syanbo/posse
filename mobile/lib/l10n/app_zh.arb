@@ -1082,8 +1082,6 @@
   "discExtCardOpenOriginal": "查看原消息",
   "discExtCardTemplateRef": "模板：{id}",
   "discExtCardEntityRef": "卡片实体：{id}",
-  "terminalAutoHideIn": "{seconds}s 后收起键盘",
-  "terminalAutoHideKeep": "保持",
   "terminalToggleKeyBar": "快捷按键栏",
   "terminalSwitchToDraft": "切回草稿栏",
   "terminalInlineEsc": "中断当前操作 (Esc)",
