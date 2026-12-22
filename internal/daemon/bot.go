@@ -43,7 +43,6 @@ type roleSaveParams struct {
 	DefaultWorkspaceID string   `json:"defaultWorkspaceId,omitempty"`
 	ReadOnlyHosts      []string `json:"readOnlyHosts,omitempty"`
 	TrustedScripts     []string `json:"trustedScripts,omitempty"`
-	Skills             []string `json:"skills,omitempty"`
 	WritePaths         []string `json:"writePaths,omitempty"`
 	Soul               *string  `json:"soul,omitempty"`
 	Memory             *string  `json:"memory,omitempty"`
@@ -169,15 +168,6 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Bot, error) {
 	if err := lark.ValidateBotPolicy(hosts, scripts); err != nil {
 		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "%v", err)
 	}
-	skillsList := cleanStringSlice(p.Skills)
-	if len(skillsList) > maxRoleSkills {
-		return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "role has too many skills")
-	}
-	for _, sk := range skillsList {
-		if !validRoleSkill(sk) {
-			return store.Bot{}, rpc.Errorf(rpc.CodeBadRequest, "invalid role skill %q", sk)
-		}
-	}
 	var writePaths []string
 	if perm != store.BotPermReadOnly {
 		writePaths = cleanStringSlice(p.WritePaths)
@@ -224,7 +214,6 @@ func (d *Daemon) normalizeRoleParams(p roleSaveParams) (store.Bot, error) {
 		DefaultWorkspaceID: wsID,
 		ReadOnlyHosts:      hosts,
 		TrustedScripts:     scripts,
-		Skills:             skillsList,
 		WritePaths:         writePaths,
 	}, nil
 }

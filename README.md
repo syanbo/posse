@@ -79,14 +79,14 @@
     <td width="38%" valign="middle">
       <h3>全局角色库与小队群聊</h3>
       <p>
-        <strong>全局角色库</strong>支持自定义圆形头像、只读/审批/自动权限、长期记忆、挂载技能、文件可写范围、仓库角色发现与一句话 AI 生成，并可一键直启终端或绑定飞书机器人。
+        <strong>全局角色库</strong>支持自定义圆形头像、只读/审批/自动权限、长期记忆、文件可写范围、仓库角色发现与一句话 AI 生成，并可一键直启终端或绑定飞书机器人。
       </p>
       <p>
         支持<strong>小队模板一键拉群</strong>、工作区侧栏群聊标签页、成员互相 @ 接力、右侧摘要与关键消息面板，以及局域网多人协作。
       </p>
     </td>
     <td width="62%">
-      <img src="docs/assets/readme/roles.png" alt="全局角色弹框：自定义头像、权限档位、挂载技能与飞书机器人绑定" width="100%" /><br/>
+      <img src="docs/assets/readme/roles.png" alt="全局角色弹框：自定义头像、权限档位、文件可写范围与飞书机器人绑定" width="100%" /><br/>
       <img src="docs/assets/readme/groupchat.png" alt="工作区群聊视图：多角色协作讨论与右侧详情摘要面板" width="100%" />
     </td>
   </tr>

@@ -26,11 +26,6 @@ func (a *app) openRolesWindowTab(tab int, after func(*app)) {
 	owner.openRolesWindow()
 	owner.guardRolesWindowLeave(func() {
 		owner.rolesWin.tab = tab
-		if tab != 0 {
-			owner.rolesWin.skillPickerOpen = false
-			owner.rolesWin.skillPickerFocus = false
-			owner.rolesWin.skillPickerInitial = nil
-		}
 		if after != nil {
 			after(owner)
 		}

@@ -322,7 +322,6 @@ func TestClaimExecutionPrefetchConcurrentCAS(t *testing.T) {
 		Name:       "Reviewer",
 		Agent:      "claude",
 		Permission: store.BotPermReadOnly,
-		Skills:     []string{"go-test"},
 		Memory:     &mem,
 	})
 	res, err := d.roleSave(ctx, raw)

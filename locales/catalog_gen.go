@@ -39028,8 +39028,7 @@ func (msgs Messages) BotsEditTabBase() string {
 // BotsEditTabCaps says "Capabilities"
 // in the language the app shows.
 //
-// Second tab in the role editor for skills, write paths, hosts, and
-// scripts.
+// Second tab in the role editor for write paths, hosts, and scripts.
 func BotsEditTabCaps() string {
 	return Catalog.Say("botsEditTabCaps", nil)
 }
@@ -39037,8 +39036,7 @@ func BotsEditTabCaps() string {
 // BotsEditTabCaps says "Capabilities"
 // in the language of msgs.
 //
-// Second tab in the role editor for skills, write paths, hosts, and
-// scripts.
+// Second tab in the role editor for write paths, hosts, and scripts.
 func (msgs Messages) BotsEditTabCaps() string {
 	return Catalog.Format(msgs.locale, "botsEditTabCaps", nil)
 }
@@ -39107,152 +39105,6 @@ func BotsAIGenDone() string {
 // Confirmation text shown after AI role generation fills the form.
 func (msgs Messages) BotsAIGenDone() string {
 	return Catalog.Format(msgs.locale, "botsAIGenDone", nil)
-}
-
-// BotsSkillsLabel says "Mounted Skills"
-// in the language the app shows.
-//
-// Field label for selecting installed skills to mount on a role.
-func BotsSkillsLabel() string {
-	return Catalog.Say("botsSkillsLabel", nil)
-}
-
-// BotsSkillsLabel says "Mounted Skills"
-// in the language of msgs.
-//
-// Field label for selecting installed skills to mount on a role.
-func (msgs Messages) BotsSkillsLabel() string {
-	return Catalog.Format(msgs.locale, "botsSkillsLabel", nil)
-}
-
-// BotsSkillsPick says "Select Skills"
-// in the language the app shows.
-//
-// Button label that opens the skill multi-select dialog in the role editor.
-func BotsSkillsPick() string {
-	return Catalog.Say("botsSkillsPick", nil)
-}
-
-// BotsSkillsPick says "Select Skills"
-// in the language of msgs.
-//
-// Button label that opens the skill multi-select dialog in the role editor.
-func (msgs Messages) BotsSkillsPick() string {
-	return Catalog.Format(msgs.locale, "botsSkillsPick", nil)
-}
-
-// BotsSkillsEmptyHint says "No skills mounted. Click \"Select Skills\" to add."
-// in the language the app shows.
-//
-// Compact empty-state hint shown under Mounted Skills when no skills are
-// selected.
-func BotsSkillsEmptyHint() string {
-	return Catalog.Say("botsSkillsEmptyHint", nil)
-}
-
-// BotsSkillsEmptyHint says "No skills mounted. Click \"Select Skills\" to add."
-// in the language of msgs.
-//
-// Compact empty-state hint shown under Mounted Skills when no skills are
-// selected.
-func (msgs Messages) BotsSkillsEmptyHint() string {
-	return Catalog.Format(msgs.locale, "botsSkillsEmptyHint", nil)
-}
-
-// BotsSkillsSearchPlaceholder says "Filter installed skills…"
-// in the language the app shows.
-//
-// Placeholder for filtering installed skills inside the role editor.
-func BotsSkillsSearchPlaceholder() string {
-	return Catalog.Say("botsSkillsSearchPlaceholder", nil)
-}
-
-// BotsSkillsSearchPlaceholder says "Filter installed skills…"
-// in the language of msgs.
-//
-// Placeholder for filtering installed skills inside the role editor.
-func (msgs Messages) BotsSkillsSearchPlaceholder() string {
-	return Catalog.Format(msgs.locale, "botsSkillsSearchPlaceholder", nil)
-}
-
-// BotsSkillsEmpty says "No installed skills found on this Mac."
-// in the language the app shows.
-//
-// Empty state text when no installed skills are available to mount.
-func BotsSkillsEmpty() string {
-	return Catalog.Say("botsSkillsEmpty", nil)
-}
-
-// BotsSkillsEmpty says "No installed skills found on this Mac."
-// in the language of msgs.
-//
-// Empty state text when no installed skills are available to mount.
-func (msgs Messages) BotsSkillsEmpty() string {
-	return Catalog.Format(msgs.locale, "botsSkillsEmpty", nil)
-}
-
-// BotsSkillsNoMatches says "No matching skills."
-// in the language the app shows.
-//
-// Empty state text when filtering skills in the picker yields no matches.
-func BotsSkillsNoMatches() string {
-	return Catalog.Say("botsSkillsNoMatches", nil)
-}
-
-// BotsSkillsNoMatches says "No matching skills."
-// in the language of msgs.
-//
-// Empty state text when filtering skills in the picker yields no matches.
-func (msgs Messages) BotsSkillsNoMatches() string {
-	return Catalog.Format(msgs.locale, "botsSkillsNoMatches", nil)
-}
-
-// BotsSkillsSelectedCount says "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}"
-// in the language the app shows.
-//
-// Summary count of skills mounted on the role.
-func BotsSkillsSelectedCount(count int) string {
-	return Catalog.Say("botsSkillsSelectedCount", map[string]any{"count": count})
-}
-
-// BotsSkillsSelectedCount says "{count, plural, =0 {None mounted} one {# mounted} other {# mounted}}"
-// in the language of msgs.
-//
-// Summary count of skills mounted on the role.
-func (msgs Messages) BotsSkillsSelectedCount(count int) string {
-	return Catalog.Format(msgs.locale, "botsSkillsSelectedCount", map[string]any{"count": count})
-}
-
-// BotsSkillsClear says "Clear"
-// in the language the app shows.
-//
-// Button label to unmount all selected skills in the skill picker dialog.
-func BotsSkillsClear() string {
-	return Catalog.Say("botsSkillsClear", nil)
-}
-
-// BotsSkillsClear says "Clear"
-// in the language of msgs.
-//
-// Button label to unmount all selected skills in the skill picker dialog.
-func (msgs Messages) BotsSkillsClear() string {
-	return Catalog.Format(msgs.locale, "botsSkillsClear", nil)
-}
-
-// BotsSkillsDone says "Done"
-// in the language the app shows.
-//
-// Button label to close the skill picker dialog.
-func BotsSkillsDone() string {
-	return Catalog.Say("botsSkillsDone", nil)
-}
-
-// BotsSkillsDone says "Done"
-// in the language of msgs.
-//
-// Button label to close the skill picker dialog.
-func (msgs Messages) BotsSkillsDone() string {
-	return Catalog.Format(msgs.locale, "botsSkillsDone", nil)
 }
 
 // BotsWritePathsLabel says "Allowed Write Paths"

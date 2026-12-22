@@ -1151,8 +1151,6 @@ var zh = [][2]string{
 	{"role and command are exclusive", "角色和命令只能选一个"},
 	{"no enabled agent available for role", "没有可用于该角色的已启用引擎"},
 	{"load role: %v", "读取角色失败：{1}"},
-	{"role has too many skills", "角色挂载的技能数量超过上限"},
-	{"invalid role skill %q", "无效的角色技能名「{1}」"},
 	{"role has too many write paths", "角色可写路径数量超过上限"},
 	{"invalid role write path %q", "无效的角色可写路径「{1}」"},
 	{"role prompt is required", "请先输入一句话描述要生成的角色"},

@@ -242,7 +242,6 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 	}
 
 	canSwitchWS := !archived && d.hostRole() && botID != "" && len(a.workspaces) > 0
-	hasSkills := role != nil && len(role.Skills) > 0
 	hasWritePaths := role != nil && len(role.WritePaths) > 0 && perm != store.BotPermReadOnly
 	hasHosts := role != nil && len(role.ReadOnlyHosts) > 0
 	hasScripts := role != nil && len(role.TrustedScripts) > 0
@@ -362,9 +361,6 @@ func (a *app) discBotInspectorEnv(d *discDetail, primary *discMember, role *stor
 						smallText(larkLabel, style.Palette.Text, style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 					})
 				})
-			}
-			if hasSkills {
-				expandableTags("skills", m.BotsSkillsLabel(), role.Skills, false)
 			}
 			if hasWritePaths {
 				expandableTags("writePaths", m.BotsWritePathsLabel(), role.WritePaths, true)

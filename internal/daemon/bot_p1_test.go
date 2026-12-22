@@ -14,18 +14,17 @@ import (
 	"posse/internal/store"
 )
 
-func TestRoleSkillsWritePathsAndPromptInjection(t *testing.T) {
+func TestRoleWritePathsAndPromptInjection(t *testing.T) {
 	d, _ := newTestDaemon(t)
 	ctx := context.Background()
 
-	// 1. 保存带 Skills 与 WritePaths 的角色并校验持久化
+	// 1. 保存带 WritePaths 的角色并校验持久化
 	raw, _ := json.Marshal(roleSaveParams{
 		Name:           "UI Builder",
 		Description:    "Build desktop UI cleanly.",
 		Agent:          "claude",
 		Permission:     store.BotPermAsk,
 		Color:          1,
-		Skills:         []string{"ui-design", "go-test", "ui-design"},
 		WritePaths:     []string{"internal/app/**", "locales/**"},
 		ReadOnlyHosts:  []string{"docs.example.com"},
 		TrustedScripts: []string{"/usr/local/bin/check.sh"},
@@ -35,24 +34,21 @@ func TestRoleSkillsWritePathsAndPromptInjection(t *testing.T) {
 		t.Fatalf("roleSave: %v", err)
 	}
 	saved := res.(roleSaveResult).Bot
-	if !slices.Equal(saved.Skills, []string{"ui-design", "go-test"}) {
-		t.Fatalf("saved.Skills = %v, want [ui-design go-test]", saved.Skills)
-	}
 	if !slices.Equal(saved.WritePaths, []string{"internal/app/**", "locales/**"}) {
 		t.Fatalf("saved.WritePaths = %v", saved.WritePaths)
 	}
 	loaded, err := d.store.Bot(saved.ID)
-	if err != nil || !slices.Equal(loaded.Skills, saved.Skills) || !slices.Equal(loaded.WritePaths, saved.WritePaths) {
+	if err != nil || !slices.Equal(loaded.WritePaths, saved.WritePaths) {
 		t.Fatalf("loaded role = %+v, err=%v", loaded, err)
 	}
 
-	// 2. SessionStart roleBrief 与讨论 worker prompt 均注入挂载技能与可写路径
+	// 2. SessionStart roleBrief 与讨论 worker prompt 均注入可写路径
 	brief := d.roleBrief(saved.ID)
-	if !strings.Contains(brief, "Mounted Skills") || !strings.Contains(brief, "ui-design, go-test") || !strings.Contains(brief, "Allowed Write Paths: internal/app/**, locales/**") {
+	if !strings.Contains(brief, "Allowed Write Paths: internal/app/**, locales/**") {
 		t.Fatalf("roleBrief missing capabilities: %q", brief)
 	}
 	discPrompt := discWorkerPrompt(store.Discussion{Key: "d1", Title: "UI"}, store.Member{ID: "m1", Name: "UI Builder", Role: saved.Description, BotID: saved.ID}, store.Task{ID: "k1"}, store.Execution{ID: "x1"}, store.Workspace{Kind: "main"}, &loaded, "")
-	if !strings.Contains(discPrompt, "Mounted Skills") || !strings.Contains(discPrompt, "Allowed Write Paths: internal/app/**, locales/**") {
+	if !strings.Contains(discPrompt, "Allowed Write Paths: internal/app/**, locales/**") {
 		t.Fatalf("discWorkerPrompt missing capabilities: %q", discPrompt)
 	}
 
@@ -155,8 +151,8 @@ Inspect logs without modifying files.
 	if sec.SourcePath != ".claude/agents/sec-auditor.md" || sec.Role.Name != "Security Auditor" || sec.Role.Agent != "claude" || sec.Role.Permission != store.BotPermReadOnly {
 		t.Fatalf("unexpected claude discovered role: %+v", sec)
 	}
-	if !slices.Equal(sec.Role.Skills, []string{"code-review", "go-test"}) || !strings.Contains(sec.Role.Description, "Audit concurrency") || !strings.Contains(sec.Soul, "Always cite file paths") {
-		t.Fatalf("unexpected claude skills/desc/soul: role=%+v soul=%q", sec.Role, sec.Soul)
+	if !strings.Contains(sec.Role.Description, "Audit concurrency") || !strings.Contains(sec.Soul, "Always cite file paths") {
+		t.Fatalf("unexpected claude desc/soul: role=%+v soul=%q", sec.Role, sec.Soul)
 	}
 
 	cur := byKind["cursor"]
@@ -180,26 +176,21 @@ func TestRoleGenerateWithRunner(t *testing.T) {
 		t.Fatalf("expected prompt required error, got %v", err)
 	}
 
-	// 注入测试 runner：返回带 markdown 围栏的 JSON，且包含未安装技能名与只读角色的 writePaths
+	// 注入测试 runner：返回带 markdown 围栏的 JSON，且包含只读角色的 writePaths
 	d.roleGenRunner = func(_ context.Context, ag, prompt string) (string, error) {
-		if !strings.Contains(prompt, "ui-design") {
-			t.Fatalf("prompt missing available skills: %q", prompt)
-		}
 		return "```json\n" + `{
 			"name": "并发审查官",
 			"description": "检查 Go goroutine 与锁序安全，只提结论不改文件。",
 			"agent": "codex",
 			"permission": "readonly",
 			"color": 3,
-			"skills": ["code-review", "invented-skill"],
 			"writePaths": ["internal/**"]
 		}` + "\n```", nil
 	}
 
 	raw, _ := json.Marshal(roleGenerateParams{
-		Prompt:          "专注 Go 并发与锁安全的代码审查官",
-		AvailableSkills: []string{"ui-design", "code-review"},
-		Locale:          "zh-Hans",
+		Prompt: "专注 Go 并发与锁安全的代码审查官",
+		Locale: "zh-Hans",
 	})
 	res, err := d.roleGenerate(ctx, raw)
 	if err != nil {
@@ -209,10 +200,7 @@ func TestRoleGenerateWithRunner(t *testing.T) {
 	if got.Role.Name != "并发审查官" || got.Role.Permission != store.BotPermReadOnly || got.Role.Color != 3 {
 		t.Fatalf("unexpected generated role: %+v", got)
 	}
-	// 未安装的技能必须被过滤，只读角色的 writePaths 必须被清空
-	if !slices.Equal(got.Role.Skills, []string{"code-review"}) {
-		t.Fatalf("skills not filtered to installed set: %v", got.Role.Skills)
-	}
+	// 只读角色的 writePaths 必须被清空
 	if len(got.Role.WritePaths) != 0 {
 		t.Fatalf("readonly role should drop writePaths, got %v", got.Role.WritePaths)
 	}
@@ -296,7 +284,6 @@ func TestDiscussionRenderContextInjectsRoleCapabilities(t *testing.T) {
 		Name:       "Docs Writer",
 		Agent:      "claude",
 		Permission: store.BotPermAsk,
-		Skills:     []string{"archify"},
 		WritePaths: []string{"docs/**"},
 	})
 	res, err := d.roleSave(ctx, raw)
@@ -312,7 +299,7 @@ func TestDiscussionRenderContextInjectsRoleCapabilities(t *testing.T) {
 		Members:    []store.Member{{ID: "m_1", Name: "Docs Writer", Agent: "claude", Role: "Write docs", BotID: saved.ID}},
 		Bots:       []store.Bot{saved},
 	})
-	if !strings.Contains(text, "Mounted Skills") || !strings.Contains(text, "archify") || !strings.Contains(text, "Allowed Write Paths: docs/**") {
+	if !strings.Contains(text, "Allowed Write Paths: docs/**") {
 		t.Fatalf("renderContext missing role capabilities: %q", text)
 	}
 }
@@ -326,7 +313,6 @@ func TestClaimExecutionRenderContextWithRoleNoDeadlock(t *testing.T) {
 		Name:       "Docs Writer",
 		Agent:      "claude",
 		Permission: store.BotPermAsk,
-		Skills:     []string{"archify"},
 		WritePaths: []string{"docs/**"},
 		Memory:     &mem,
 	})
@@ -361,7 +347,7 @@ func TestClaimExecutionRenderContextWithRoleNoDeadlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadContext: %v", err)
 	}
-	if !strings.Contains(page.Text, "Mounted Skills") || !strings.Contains(page.Text, "Allowed Write Paths: docs/**") || !strings.Contains(page.Text, "事务回调内禁止再查 d.store") {
+	if !strings.Contains(page.Text, "Allowed Write Paths: docs/**") || !strings.Contains(page.Text, "事务回调内禁止再查 d.store") {
 		t.Fatalf("claimed context missing role capability or memory: %q", page.Text)
 	}
 

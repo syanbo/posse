@@ -211,7 +211,7 @@ func TestRoleUsageDetailAndGenerateGrokDowngrade(t *testing.T) {
 
 	// 1. role.generate 拆出 soul 且自动把 grok + readonly 降级为 ask
 	d.roleGenRunner = func(_ context.Context, _ string, _ string) (string, error) {
-		return `{"name":"Grok Guard","description":"One-line audit summary","soul":"# Soul: Grok Guard\n- Concise.","agent":"grok","permission":"readonly","color":1,"skills":[],"writePaths":["docs/**"]}`, nil
+		return `{"name":"Grok Guard","description":"One-line audit summary","soul":"# Soul: Grok Guard\n- Concise.","agent":"grok","permission":"readonly","color":1,"writePaths":["docs/**"]}`, nil
 	}
 	genAny, err := d.roleGenerate(ctx, roleStage1JSON(t, roleGenerateParams{Prompt: "grok audit"}))
 	if err != nil {

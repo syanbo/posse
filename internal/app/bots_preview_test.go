@@ -607,7 +607,6 @@ func TestRolesP1AIGenerateAndRepoImport(t *testing.T) {
 				Agent:       "claude",
 				Permission:  store.BotPermReadOnly,
 				Color:       3,
-				Skills:      []string{"security-audit"},
 			},
 			"soul": "# 安全审查官\n重点核查越权、注入与敏感凭证泄露。",
 		}, nil
@@ -839,67 +838,6 @@ func TestPreviewRoles(t *testing.T) {
 
 		a.startNewRoleDraftInWindow()
 		savePNG(t, newRolesPreviewTesterSize(a, dark, rolesWindowWidth, rolesWindowHeight), "roles-window-draft-"+suffix+".png")
-	}
-}
-
-func TestRoleSkillPickerDialogAndChips(t *testing.T) {
-	a := previewApp(t)
-	a.selected = "w1"
-	a.roles.loaded = true
-	a.roles.list = samplePreviewRoles()
-	a.roles.skillsLoaded = true
-	a.roles.skillsDir = a.roleFormWorkspacePath("")
-	a.roles.skillOptions = []roleSkillOption{
-		{Name: "archify", Desc: "Visualize architecture diagrams"},
-		{Name: "code-review", Desc: "Strict code review checklist"},
-		{Name: "security-audit", Desc: "Security hardening review"},
-	}
-	a.openRolesWindow()
-	a.roles.form.skills = nil
-	a.roles.form.savedSnap = snapshotRoleForm(&a.roles.form)
-
-	tt := newRolesPreviewTesterSize(a, true, rolesWindowWidth, rolesWindowHeight)
-	// 默认不平铺所有已安装技能，仅展示紧凑空提示与「选择技能」按钮。
-	if tt.HasText("archify") || tt.HasText("code-review") {
-		t.Fatalf("expected unmounted skills not flattened inline, texts=%v", tt.Texts())
-	}
-	if !tt.HasText("选择技能") {
-		t.Fatalf("missing 选择技能 button, texts=%v", tt.Texts())
-	}
-
-	// 滚动右栏详情到「能力与边界」区块，打开技能多选浮层，勾选 archify 与 code-review，再点「完成」关闭。
-	for range 12 {
-		tt.Wheel(ui.Point{X: rolesWindowWidth * 0.7, Y: rolesWindowHeight * 0.5}, 0, 240, false, 0)
-	}
-	tt.Frame()
-	if err := tt.Click("选择技能"); err != nil {
-		t.Fatalf("open skill picker: %v", err)
-	}
-	settle(tt)
-	if !a.rolesWin.skillPickerOpen || !tt.HasText("archify") || !tt.HasText("code-review") {
-		t.Fatalf("expected skill picker dialog listing installed skills, open=%v texts=%v", a.rolesWin.skillPickerOpen, tt.Texts())
-	}
-	if err := tt.Click("archify"); err != nil {
-		t.Fatalf("select archify: %v", err)
-	}
-	settle(tt)
-	if err := tt.Click("code-review"); err != nil {
-		t.Fatalf("select code-review: %v", err)
-	}
-	settle(tt)
-	if len(a.roles.form.skills) != 2 {
-		t.Fatalf("expected 2 mounted skills, got %v", a.roles.form.skills)
-	}
-	if err := tt.Click("完成"); err != nil {
-		t.Fatalf("close skill picker: %v", err)
-	}
-	settle(tt)
-	if a.rolesWin.skillPickerOpen {
-		t.Fatal("expected skill picker closed after clicking 完成")
-	}
-	// 关闭后仅内联展示已挂载胶囊，未挂载技能仍不平铺。
-	if !tt.HasText("archify") || !tt.HasText("code-review") || tt.HasText("security-audit") {
-		t.Fatalf("expected only mounted skill chips inline, texts=%v", tt.Texts())
 	}
 }
 

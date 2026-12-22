@@ -50,9 +50,7 @@ type roleFormState struct {
 	wsID           string
 	readOnlyHosts  []string
 	trustedScripts []string
-	skills         []string
 	writePaths     []string
-	skillSearch    string
 	newWritePath   string
 	newHost        string
 	newScript      string
@@ -89,11 +87,6 @@ type rolesView struct {
 	repoWSID      string
 	repoLoaded    bool
 	repoSeq       uint64
-	skillOptions  []roleSkillOption
-	skillsDir     string
-	skillsLoaded  bool
-	skillsLoading bool
-	skillsSeq     uint64
 	aiSeq         uint64
 }
 
@@ -283,7 +276,6 @@ func (a *app) saveRoleForm() {
 		"defaultWorkspaceId": f.wsID,
 		"readOnlyHosts":      slices.Clone(f.readOnlyHosts),
 		"trustedScripts":     slices.Clone(f.trustedScripts),
-		"skills":             slices.Clone(f.skills),
 		"writePaths":         slices.Clone(f.writePaths),
 	}
 	if f.soulLoaded || f.soulDirty || f.legacyMigrated || f.id == "" {

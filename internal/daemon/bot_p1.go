@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,14 +20,11 @@ import (
 
 	"posse/internal/agent"
 	"posse/internal/rpc"
-	"posse/internal/skills"
 	"posse/internal/store"
 	"posse/internal/term"
 )
 
 const (
-	maxRoleSkills       = 32
-	maxRoleSkillBytes   = 80
 	maxRoleWritePaths   = 32
 	maxRoleWritePathLen = 200
 	maxRoleDiscoverFile = 64 << 10 // 单个仓库角色定义文件上限 64 KiB
@@ -47,10 +43,6 @@ func hasControlChar(s string) bool {
 		}
 	}
 	return false
-}
-
-func validRoleSkill(s string) bool {
-	return s != "" && len(s) <= maxRoleSkillBytes && !hasControlChar(s)
 }
 
 // validRoleWritePath 限制文件可写范围为工作区内的相对路径/glob，拒绝控制字符、绝对路径与上级目录穿越。
@@ -287,15 +279,6 @@ func parseRepoRoleFile(kind, fileName, content string) (store.Bot, string) {
 		perm = inferRepoRolePermission(fields, lists)
 	}
 
-	var skillsList []string
-	for _, sk := range cleanStringSlice(collectFrontmatterList(fields, lists, "skills")) {
-		if validRoleSkill(sk) {
-			skillsList = append(skillsList, sk)
-			if len(skillsList) >= maxRoleSkills {
-				break
-			}
-		}
-	}
 	if ag != "" && !agent.SupportsHardReadOnly(ag) && perm == store.BotPermReadOnly {
 		perm = store.BotPermAsk
 	}
@@ -320,7 +303,6 @@ func parseRepoRoleFile(kind, fileName, content string) (store.Bot, string) {
 		Effort:      effort,
 		Permission:  perm,
 		Color:       hashRoleColor(name),
-		Skills:      skillsList,
 		WritePaths:  writePaths,
 	}, soul
 }
@@ -496,9 +478,8 @@ func trimUTF8Bytes(s string, maxBytes int) string {
 // --- role.generate：一句话 AI 生成角色草稿
 
 type roleGenerateParams struct {
-	Prompt          string   `json:"prompt"`
-	AvailableSkills []string `json:"availableSkills,omitempty"`
-	Locale          string   `json:"locale,omitempty"`
+	Prompt string `json:"prompt"`
+	Locale string `json:"locale,omitempty"`
 }
 
 type roleGenerateResult struct {
@@ -514,7 +495,6 @@ type roleGenerateDraft struct {
 	Agent       string   `json:"agent"`
 	Permission  string   `json:"permission"`
 	Color       int      `json:"color"`
-	Skills      []string `json:"skills"`
 	WritePaths  []string `json:"writePaths"`
 }
 
@@ -539,15 +519,7 @@ func (d *Daemon) roleGenerate(ctx context.Context, raw json.RawMessage) (any, er
 		return nil, rpc.Errorf(rpc.CodeBadRequest, "no enabled agent available to generate role")
 	}
 
-	availSkills := cleanStringSlice(p.AvailableSkills)
-	if len(availSkills) == 0 && d.roleGenRunner == nil {
-		// 界面首帧异步扫描尚未完成时，常驻进程侧兜底扫描本机已安装技能
-		availSkills = d.scanInstalledSkillNames()
-	}
-	if len(availSkills) > 80 {
-		availSkills = availSkills[:80]
-	}
-	fullPrompt := buildRoleGeneratePrompt(prompt, enabled, availSkills, strings.TrimSpace(p.Locale))
+	fullPrompt := buildRoleGeneratePrompt(prompt, enabled, strings.TrimSpace(p.Locale))
 
 	runCtx, cancel := context.WithTimeout(ctx, roleGenTimeout)
 	defer cancel()
@@ -591,7 +563,7 @@ func (d *Daemon) roleGenerate(ctx context.Context, raw json.RawMessage) (any, er
 			lastParsed = true
 			continue
 		}
-		role, soul := sanitizeGeneratedRole(draft, enabled, availSkills)
+		role, soul := sanitizeGeneratedRole(draft, enabled)
 		if role.Name == "" {
 			log.Printf("role.generate via %s returned empty name", cand.agent)
 			lastErr = errors.New("empty name")
@@ -613,32 +585,6 @@ type roleGenCandidate struct {
 	agent string
 	exe   string
 	path  string
-}
-
-func (d *Daemon) scanInstalledSkillNames() []string {
-	home := d.agentDataHome()
-	if home == "" {
-		return nil
-	}
-	cat := skills.Scan(skills.Options{Home: home})
-	seen := map[string]bool{}
-	out := make([]string, 0, len(cat.Skills))
-	for _, sk := range cat.Skills {
-		name := strings.TrimSpace(sk.Name)
-		if !validRoleSkill(name) {
-			continue
-		}
-		key := strings.ToLower(name)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, name)
-	}
-	slices.SortFunc(out, func(a, b string) int {
-		return cmp.Compare(strings.ToLower(a), strings.ToLower(b))
-	})
-	return out
 }
 
 func (d *Daemon) pickRoleGenerators(enabled []string) []roleGenCandidate {
@@ -671,7 +617,7 @@ func (d *Daemon) pickRoleGenerators(enabled []string) []roleGenCandidate {
 	return out
 }
 
-func buildRoleGeneratePrompt(userPrompt string, enabled, availSkills []string, locale string) string {
+func buildRoleGeneratePrompt(userPrompt string, enabled []string, locale string) string {
 	langHint := "Match the language of the user's request."
 	if strings.HasPrefix(strings.ToLower(locale), "zh") {
 		langHint = "Write name and description in Simplified Chinese unless the user explicitly wrote in English."
@@ -681,16 +627,11 @@ func buildRoleGeneratePrompt(userPrompt string, enabled, availSkills []string, l
 	var b strings.Builder
 	b.WriteString("You generate a structured Posse AI coding agent role configuration.\n")
 	b.WriteString("Return ONLY a single raw JSON object (no markdown fences, no commentary) with these exact keys:\n")
-	b.WriteString(`{"name":"short role name (<=20 chars)","description":"one-line summary for list/picker display","soul":"concise Markdown persona, communication style, principles, and workflow (SOUL.md)","agent":"one of enabled agents or empty string","permission":"readonly | ask | skip","color":0,"skills":[],"writePaths":[]}` + "\n")
+	b.WriteString(`{"name":"short role name (<=20 chars)","description":"one-line summary for list/picker display","soul":"concise Markdown persona, communication style, principles, and workflow (SOUL.md)","agent":"one of enabled agents or empty string","permission":"readonly | ask | skip","color":0,"writePaths":[]}` + "\n")
 	fmt.Fprintf(&b, "Rules:\n- %s\n", langHint)
 	fmt.Fprintf(&b, "- Enabled agents: %s\n", strings.Join(enabled, ", "))
 	b.WriteString("- Use permission=\"readonly\" for reviewers, architects, auditors, triage/ops helpers that should not edit files (never pair grok with readonly; use ask for grok); use \"ask\" for implementers; rarely use \"skip\".\n")
 	b.WriteString("- color is an integer 0..5.\n")
-	if len(availSkills) > 0 {
-		fmt.Fprintf(&b, "- Pick 0 to 4 strictly matching skill names from this installed list (do not invent names): %s\n", strings.Join(availSkills, ", "))
-	} else {
-		b.WriteString("- Leave skills as [].\n")
-	}
 	b.WriteString("- Only fill writePaths (glob patterns like \"internal/app/**\", \"docs/**\") when permission != \"readonly\" and the request clearly scopes editable paths; otherwise [].\n")
 	fmt.Fprintf(&b, "\nUser request: %s\n", userPrompt)
 	return b.String()
@@ -782,7 +723,7 @@ func parseRoleGenerateJSON(raw string) (roleGenerateDraft, error) {
 	return roleGenerateDraft{}, errors.New("no JSON object found in output")
 }
 
-func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) (store.Bot, string) {
+func sanitizeGeneratedRole(d roleGenerateDraft, enabled []string) (store.Bot, string) {
 	name := trimRunes(strings.TrimSpace(d.Name), maxRoleNameRunes)
 	desc := strings.TrimSpace(d.Description)
 	if len(desc) > maxRoleDescBytes {
@@ -805,18 +746,6 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) (
 	if ag != "" && !agent.SupportsHardReadOnly(ag) && perm == store.BotPermReadOnly {
 		perm = store.BotPermAsk
 	}
-	var skillsOut []string
-	if len(availSkills) > 0 {
-		allowed := map[string]string{}
-		for _, s := range availSkills {
-			allowed[strings.ToLower(s)] = s
-		}
-		for _, s := range cleanStringSlice(d.Skills) {
-			if exact, ok := allowed[strings.ToLower(s)]; ok && validRoleSkill(exact) && !slices.Contains(skillsOut, exact) {
-				skillsOut = append(skillsOut, exact)
-			}
-		}
-	}
 	var writePaths []string
 	if perm != store.BotPermReadOnly {
 		for _, p := range cleanStringSlice(d.WritePaths) {
@@ -834,7 +763,6 @@ func sanitizeGeneratedRole(d roleGenerateDraft, enabled, availSkills []string) (
 		Agent:       ag,
 		Permission:  perm,
 		Color:       store.NormalizeBotColor(d.Color),
-		Skills:      skillsOut,
 		WritePaths:  writePaths,
 	}, soul
 }

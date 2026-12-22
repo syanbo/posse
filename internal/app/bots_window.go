@@ -98,10 +98,6 @@ type rolesWindowState struct {
 	confirmDo            func()
 	confirmSecondaryDo   func()
 
-	skillPickerOpen    bool
-	skillPickerFocus   bool
-	skillPickerInitial []string
-
 	masterScroll keyedScroll
 	detailScroll keyedScroll
 
@@ -181,11 +177,6 @@ func (a *app) openRolesWindow() {
 	if wsID != "" {
 		owner.loadRepoRoles(wsID, false)
 	}
-	wsPath := ""
-	if w := owner.workspace(owner.selected); w != nil {
-		wsPath = w.Path
-	}
-	owner.ensureRoleSkillOptions(wsPath)
 	owner.ensureRolesSelection()
 
 	if owner.win == nil {
@@ -323,9 +314,6 @@ func (a *app) resetRolesWindowClosedState() {
 	rw.confirming = false
 	rw.confirmDo = nil
 	rw.confirmSecondaryDo = nil
-	rw.skillPickerOpen = false
-	rw.skillPickerFocus = false
-	rw.skillPickerInitial = nil
 	rw.sysMenu.close()
 	owner.roles.form = roleFormState{seq: owner.roles.form.seq + 1}
 }
@@ -405,7 +393,6 @@ func (a *app) selectRoleInWindow(roleID string) {
 		return
 	}
 	owner.rolesWin.selectedBotID = r.ID
-	owner.rolesWin.skillPickerOpen = false
 	owner.populateRoleForm(r)
 	owner.loadRoleDetail(r.ID, owner.roles.form.seq)
 }
@@ -421,7 +408,6 @@ func (a *app) startNewRoleDraftWithPrefill(prefill *store.Bot, soul string) {
 	}
 	owner.rolesWin.tab = 0
 	owner.rolesWin.selectedBotID = roleDraftID
-	owner.rolesWin.skillPickerOpen = false
 	owner.rolesWin.docTab = 0
 	owner.rolesWin.usage = roleUsageSnapshot{}
 	owner.rolesWin.detailLoading = false
@@ -549,7 +535,6 @@ func snapshotRoleForm(f *roleFormState) string {
 		f.id, f.name, f.desc, f.agent, f.model, f.effort,
 		fmt.Sprintf("%d:%d:%t:%d:%s", f.permIdx, f.color, f.avatarRemove, len(f.avatarData), f.avatar),
 		f.wsID,
-		strings.Join(f.skills, "\x1f"),
 		strings.Join(f.writePaths, "\x1f"),
 		strings.Join(f.readOnlyHosts, "\x1f"),
 		strings.Join(f.trustedScripts, "\x1f"),
@@ -559,12 +544,12 @@ func snapshotRoleForm(f *roleFormState) string {
 }
 
 func replaceRoleFormSnapDocs(snap, soul, memory string) string {
-	parts := strings.SplitN(snap, "\x1e", 13)
-	if len(parts) < 12 {
+	parts := strings.SplitN(snap, "\x1e", 12)
+	if len(parts) < 11 {
 		return snap
 	}
-	out := make([]string, 0, 14)
-	out = append(out, parts[:12]...)
+	out := make([]string, 0, 13)
+	out = append(out, parts[:11]...)
 	out = append(out, soul, memory)
 	return strings.Join(out, "\x1e")
 }
@@ -573,7 +558,6 @@ func roleBotDigest(b store.Bot) string {
 	return strings.Join([]string{
 		b.ID, b.Name, b.Description, b.Agent, b.Model, b.Effort, b.Permission,
 		fmt.Sprintf("%d:%s:%s", store.NormalizeBotColor(b.Color), b.Avatar, b.DefaultWorkspaceID),
-		strings.Join(b.Skills, "\x1f"),
 		strings.Join(b.WritePaths, "\x1f"),
 		strings.Join(b.ReadOnlyHosts, "\x1f"),
 		strings.Join(b.TrustedScripts, "\x1f"),
@@ -954,7 +938,6 @@ func (a *app) rolesWindowView() {
 		})
 	})
 	owner.larkChatEditorDialog()
-	owner.roleSkillPickerDialog()
 	// 确认弹窗挂在顶层，由 dialogOpenCondSig 自响应显隐，避免 rolesSig 重建时把刚关闭的弹窗重新挂出。
 	owner.rolesConfirmDialog()
 	owner.rolesSysMenuView()
@@ -1180,7 +1163,7 @@ func (a *app) rolesDetailRolePane(m locales.Messages) {
 			// 4. 角色双文件档案卡片（SOUL.md | MEMORY.md）
 			owner.rolesDocsCard(m, f)
 
-			// 5. 能力与安全边界卡片（Skills / WritePaths / ReadOnlyHosts / TrustedScripts）
+			// 5. 能力与安全边界卡片（WritePaths / ReadOnlyHosts / TrustedScripts）
 			rolesSectionCard(12, func() {
 				rolesFieldLabel(m.BotsEditTabCaps())
 				owner.roleEditorCapabilitiesTab(m, f)
@@ -1782,7 +1765,6 @@ func (a *app) populateRoleForm(r *store.Bot) {
 		wsID:           wsID,
 		readOnlyHosts:  slices.Clone(r.ReadOnlyHosts),
 		trustedScripts: slices.Clone(r.TrustedScripts),
-		skills:         slices.Clone(r.Skills),
 		writePaths:     slices.Clone(r.WritePaths),
 		syncedDigest:   roleBotDigest(*r),
 	}

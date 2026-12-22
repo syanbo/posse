@@ -79,14 +79,14 @@
     <td width="38%" valign="middle">
       <h3>Global Roles &amp; Team Group Chats</h3>
       <p>
-        <strong>Global Roles</strong> feature custom circular avatars, read-only/ask/auto permissions, persistent role memory, mounted skills, writable file scopes, repo role discovery, one-line AI generation, direct terminal launch, and Feishu/Lark bot bindings.
+        <strong>Global Roles</strong> feature custom circular avatars, read-only/ask/auto permissions, persistent role memory, writable file scopes, repo role discovery, one-line AI generation, direct terminal launch, and Feishu/Lark bot bindings.
       </p>
       <p>
         Spin up <strong>one-click Team group chats</strong> right inside the workspace sidebar with member-to-member @mentions, a live summary &amp; key-messages drawer, and LAN collaboration.
       </p>
     </td>
     <td width="62%">
-      <img src="docs/assets/readme/roles.png" alt="Global Roles modal with custom avatars, permissions, skills, and Feishu bindings" width="100%" /><br/>
+      <img src="docs/assets/readme/roles.png" alt="Global Roles modal with custom avatars, permissions, write paths, and Feishu bindings" width="100%" /><br/>
       <img src="docs/assets/readme/groupchat.png" alt="Workspace Group Chat view with multi-agent discussion and details drawer" width="100%" />
     </td>
   </tr>

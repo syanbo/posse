@@ -4890,12 +4890,11 @@ func (a *app) discBasicInfoSection(d *discDetail, members []discMember, archived
 		}
 	}
 	canSwitchWS := !archived && d.hostRole() && d.info.BotID != "" && len(a.workspaces) > 0
-	hasSkills := role != nil && len(role.Skills) > 0
 	hasWritePaths := role != nil && len(role.WritePaths) > 0 && perm != store.BotPermReadOnly
 	hasHosts := role != nil && len(role.ReadOnlyHosts) > 0
 	hasScripts := role != nil && len(role.TrustedScripts) > 0
 
-	if agentName == "" && perm == "" && wsLabel == "" && larkLabel == "" && !hasSkills && !hasWritePaths && !hasHosts && !hasScripts {
+	if agentName == "" && perm == "" && wsLabel == "" && larkLabel == "" && !hasWritePaths && !hasHosts && !hasScripts {
 		return
 	}
 
@@ -4989,9 +4988,6 @@ func (a *app) discBasicInfoSection(d *discDetail, members []discMember, archived
 						smallText(larkLabel, style.Palette.Text, style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 					})
 				})
-			}
-			if hasSkills {
-				tagBlock(m.BotsSkillsLabel(), role.Skills, false)
 			}
 			if hasWritePaths {
 				tagBlock(m.BotsWritePathsLabel(), role.WritePaths, true)

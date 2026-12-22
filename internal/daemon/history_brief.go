@@ -28,7 +28,7 @@ func wantSessionBrief(agentName, event string, payload json.RawMessage, command 
 	return !commandResumes(command)
 }
 
-// wantRoleBrief 决定是否在该 hook 事件注入角色档案（SOUL.md / MEMORY.md / 技能 / 可写路径）。
+// wantRoleBrief 决定是否在该 hook 事件注入角色档案（SOUL.md / MEMORY.md / 可写路径）。
 // Claude 在新开、/compact 与 /clear 后都重新注入，避免压缩或清空上下文后丢失角色人设与记忆；
 // Codex 仅在新会话 SessionStart 注入（恢复会话已包含原上下文）。
 func wantRoleBrief(agentName, event string, payload json.RawMessage, command []string) bool {
@@ -54,12 +54,9 @@ func commandResumes(cmd []string) bool {
 	return strings.Contains(text, "--resume") || strings.Contains(text, " resume '")
 }
 
-// roleCapabilityNote 生成角色挂载技能与文件可写路径约束的统一提示，供独立角色终端与群聊成员共用。
+// roleCapabilityNote 生成角色文件可写路径约束的统一提示，供独立角色终端与群聊成员共用。
 func roleCapabilityNote(r store.Bot) string {
 	var b strings.Builder
-	if len(r.Skills) > 0 {
-		fmt.Fprintf(&b, "Mounted Skills (load and follow their SKILL.md when relevant): %s\n", strings.Join(r.Skills, ", "))
-	}
 	if r.Permission != store.BotPermReadOnly && len(r.WritePaths) > 0 {
 		fmt.Fprintf(&b, "Allowed Write Paths: %s. Do not modify files outside these paths without explicit user confirmation.\n", strings.Join(r.WritePaths, ", "))
 	}

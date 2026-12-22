@@ -50,7 +50,6 @@ func buildBotCardsFixture(t *testing.T) (*app, *ui.Tester, *fakeDaemon) {
 		Effort:             "medium",
 		Permission:         store.BotPermAsk,
 		DefaultWorkspaceID: "w5",
-		Skills:             []string{"code-review", "go-test", "git-bisect", "perf-trace", "sql-audit", "i18n-check", "sec-scan", "release-note"},
 		WritePaths:         []string{"internal/app", "internal/daemon", "internal/store", "internal/lark", "locales", "mobile/lib", "docs"},
 	}
 	a.roles.loaded = true
@@ -199,19 +198,19 @@ func buildBotCardsFixture(t *testing.T) (*app, *ui.Tester, *fakeDaemon) {
 func TestBotSessionCardsAndInteractionsGuard(t *testing.T) {
 	a, tt, f := buildBotCardsFixture(t)
 
-	// 1. 右侧栏（目标 1）：不重复「成员」，呈现执行环境/摘要/关键消息/会话信息，长技能列表可展开
+	// 1. 右侧栏（目标 1）：不重复「成员」，呈现执行环境/摘要/关键消息/会话信息，长可写路径列表可展开
 	if !tt.HasText("执行环境") || !tt.HasText("会话信息") || !tt.HasText("并行开新") || !tt.HasText("归档换新") {
 		t.Fatalf("missing bot inspector sections; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("展开全部（8）") {
-		t.Fatalf("expected expandable skills button, texts=%v", tt.Texts())
+	if !tt.HasText("展开全部（7）") {
+		t.Fatalf("expected expandable writePaths button, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("展开全部（8）"); err != nil {
+	if err := tt.Click("展开全部（7）"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
-	if !tt.HasText("release-note") || !tt.HasText("收起") {
-		t.Fatalf("expected expanded skills list after click")
+	if !tt.HasText("docs") || !tt.HasText("收起") {
+		t.Fatalf("expected expanded writePaths list after click")
 	}
 
 	// 2. 目标 2：忙时排队按钮、待生效对比横幅、动态任务条、队列真实点击下移触发重排 RPC
@@ -421,7 +420,6 @@ func TestDiscCardsReviewGuards(t *testing.T) {
 	t.Run("archive_reset_single_confirm_and_rpc", func(t *testing.T) {
 		a, tt, f := buildBotCardsFixture(t)
 		// 收缩上方长列表使右侧栏底部的「归档换新」按钮位于可视区域内
-		a.roles.list[0].Skills = nil
 		a.roles.list[0].WritePaths = nil
 		a.disc.d.keyMsgs = nil
 		a.markDirty()
