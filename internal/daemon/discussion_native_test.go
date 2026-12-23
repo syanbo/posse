@@ -1035,6 +1035,101 @@ func TestNativeBotGrokStopHookAndFallback(t *testing.T) {
 		t.Fatalf("round 4 replies = %#v, want %q (must not short-circuit on PostToolUse preamble)", replies, finalToolReply)
 	}
 
+	// 第 5 轮：Grok Thinking 模型导出 .jsonl 时会把英文 reasoning 拍平塞进 type="text"（含工具中间步和终态后缀），
+	// 而 Stop hook 的 last_assistant_message 仅含纯中文终态回复；未截断时必须优先采用 Stop 正文，不漏出英文思考。
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "甲乙丙三人赛跑排名？",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": sid},
+	})
+	if err := os.WriteFile(transcript, []byte(
+		`{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\n甲乙丙三人赛跑排名？\n</user_query>"}]}}`+"\n"+
+			`{"role":"assistant","message":{"content":[{"type":"text","text":"I'm checking the constraints first."},{"type":"tool_use","id":"tu-2","name":"Read","input":{"path":"notes.txt"}}]}}`+"\n"+
+			`{"role":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu-2","content":"ok"}]}}`+"\n"+
+			`{"role":"assistant","message":{"content":[{"type":"text","text":"乙第一，丙第二，甲第三。\n\nI'm checking the candidate orders against the constraints..."}]}}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const cleanThinkingReply = "乙第一，丙第二，甲第三。"
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "Stop",
+		"payload": map[string]any{
+			"session_id":             sid,
+			"transcript_path":        transcript,
+			"reason":                 "end_turn",
+			"last_assistant_message": cleanThinkingReply,
+		},
+	})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	msgs, _ = d.store.DiscMessages(disc.Key, 0, 20)
+	replies = nil
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			replies = append(replies, msg.Body)
+		}
+	}
+	if len(replies) != 4 || replies[3] != cleanThinkingReply {
+		t.Fatalf("round 5 replies = %#v, want clean Stop reply %q without English reasoning", replies, cleanThinkingReply)
+	}
+
+	// 第 6 轮：当 Stop hook 标记 last_assistant_message_truncated=true（超过 32KB 载荷上限）时，
+	// 不得直接截断短路，应回退读 .jsonl 提取完整正文。
+	if _, err := d.discPost(context.Background(), mustJSON(map[string]any{
+		"discussion": disc.Key,
+		"body":       "输出完整长报告",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatchAll()
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "UserPromptSubmit",
+		"payload": map[string]any{"session_id": sid},
+	})
+	const fullLongTranscriptReply = "完整长报告第一段……以及超过32KB后的最终结论段。"
+	f, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(
+		`{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\n输出完整长报告\n</user_query>"}]}}` + "\n" +
+			`{"role":"assistant","message":{"content":[{"type":"text","text":"` + fullLongTranscriptReply + `"}]}}` + "\n",
+	)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(t, d.hookEvent, map[string]any{
+		"terminalId": s.ID, "agent": "grok", "event": "Stop",
+		"payload": map[string]any{
+			"session_id":                       sid,
+			"transcript_path":                  transcript,
+			"reason":                           "end_turn",
+			"last_assistant_message":           "完整长报告第一段……",
+			"last_assistant_message_truncated": true,
+		},
+	})
+	time.Sleep(discIdleInterruptGrace + 30*time.Millisecond)
+	d.sweepIdleRunningExecutions()
+
+	msgs, _ = d.store.DiscMessages(disc.Key, 0, 20)
+	replies = nil
+	for _, msg := range msgs {
+		if msg.Kind == store.DiscReply {
+			replies = append(replies, msg.Body)
+		}
+	}
+	if len(replies) != 5 || replies[4] != fullLongTranscriptReply {
+		t.Fatalf("round 6 replies = %#v, want full transcript reply %q when Stop payload is truncated", replies, fullLongTranscriptReply)
+	}
+
 	// 验证 SessionEnd 后迟到的 Stop(reason="channel_closed") 不会假复活已退出终端
 	call(t, d.hookEvent, map[string]any{
 		"terminalId": s.ID, "agent": "grok", "event": "SessionEnd",

@@ -358,15 +358,41 @@ func (d *Daemon) syncMemberNativeSessionFor(m store.Member, s *session) {
 	_ = d.store.UpdateMemberNativeSession(m.ID, agentName, sid, path, cwd)
 }
 
-// readNativeRoundReply 在原生回合结束后从本轮会话日志增量提取最终回复；
-// 若日志尚在落盘或仍停留在中间工具调用步则短暂重试，仍未终态落盘时依次回退本轮 Stop 回复与屏幕草稿。
-func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execution) string {
+func roundStartFor(s *session, x store.Execution) time.Time {
 	var roundStart time.Time
 	if x.StartedAt != nil {
 		roundStart = *x.StartedAt
 	}
 	if r := s.lastRoundStart(); !r.IsZero() && (roundStart.IsZero() || !r.Before(roundStart)) {
 		roundStart = r
+	}
+	return roundStart
+}
+
+// grokCleanStopReply 在 Grok 2.x 本轮 Stop hook 已带回未截断的 last_assistant_message 时直接返回该正文。
+// Grok 2.x 导出 agent-transcripts/*.jsonl 时会把 Thinking 模型的英文 reasoning 拍平拼进 type="text"，
+// 而 Stop hook 的 last_assistant_message 仅含纯最终回复；优先采用它可彻底隔离思考污染并省去落盘等待。
+func grokCleanStopReply(s *session, agentName string, roundStart time.Time) string {
+	if agentName != "grok" {
+		return ""
+	}
+	stopReply, truncated := s.roundStopReplyInfo(roundStart)
+	if stopReply == "" || truncated {
+		return ""
+	}
+	return strings.TrimSpace(stopReply)
+}
+
+// readNativeRoundReply 在原生回合结束后从本轮会话日志增量提取最终回复；
+// 若日志尚在落盘或仍停留在中间工具调用步则短暂重试，仍未终态落盘时依次回退本轮 Stop 回复与屏幕草稿。
+func (d *Daemon) readNativeRoundReply(s *session, m store.Member, x store.Execution) string {
+	roundStart := roundStartFor(s, x)
+	var traceAgent string
+	if t, err := d.store.ExecTrace(x.ID); err == nil {
+		traceAgent = t.Agent
+	}
+	if clean := grokCleanStopReply(s, agent.NormalizeName(cmp.Or(s.agentName(), traceAgent, m.NativeAgent, m.Agent)), roundStart); clean != "" {
+		return clean
 	}
 	var partialReply string
 	readOnce := func() string {
@@ -451,6 +477,9 @@ func (d *Daemon) completeNativeBotRoundFromTranscript(s *session, disc store.Dis
 	}
 	a := s.Agent()
 	agentName := agent.NormalizeName(cmp.Or(s.agentName(), traceAgent, m.NativeAgent, m.Agent))
+	if clean := grokCleanStopReply(s, agentName, roundStartFor(s, x)); clean != "" {
+		return d.finalizeNativeBotRound(s, disc, t, x, clean)
+	}
 	sid := cmp.Or(a.SessionID, traceSID, m.NativeSessionID)
 	reported := cmp.Or(a.TranscriptPath, tracePath, m.NativeTranscriptPath)
 	if agentName == "antigravity" && sid == "" {

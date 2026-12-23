@@ -71,6 +71,17 @@ func TestGrokHookEventMapping(t *testing.T) {
 	if got := LastAssistantMessage(stopPayload); got != "完整回复正文" {
 		t.Fatalf("LastAssistantMessage = %q", got)
 	}
+	if got, trunc := LastAssistantMessageInfo(stopPayload); got != "完整回复正文" || trunc {
+		t.Fatalf("LastAssistantMessageInfo(untruncated) = (%q, %v)", got, trunc)
+	}
+	for _, raw := range []string{
+		`{"session_id":"sid-g1","last_assistant_message":"前半段","last_assistant_message_truncated":true}`,
+		`{"sessionId":"sid-g1","lastAssistantMessage":"前半段","lastAssistantMessageTruncated":true}`,
+	} {
+		if got, trunc := LastAssistantMessageInfo(json.RawMessage(raw)); got != "前半段" || !trunc {
+			t.Fatalf("LastAssistantMessageInfo(%s) = (%q, %v), want (前半段, true)", raw, got, trunc)
+		}
+	}
 	if !HasBackgroundWork("grok", "Stop", stopPayload) {
 		t.Fatal("HasBackgroundWork(grok Stop) = false, want true")
 	}

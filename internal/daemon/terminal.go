@@ -1681,8 +1681,8 @@ func (d *Daemon) hookEvent(ctx context.Context, raw json.RawMessage) (any, error
 		case p.Event == "UserPromptSubmit" || p.Event == "SessionStart" || (p.Event == "Stop" && continued):
 			s.clearStopReplyLocked()
 		case p.Event == "Stop" && !continued && len(st.Subagents) == 0:
-			if lastMsg := agent.LastAssistantMessage(p.Payload); lastMsg != "" {
-				s.noteStopReplyLocked(lastMsg, st.At)
+			if lastMsg, truncated := agent.LastAssistantMessageInfo(p.Payload); lastMsg != "" {
+				s.noteStopReplyLocked(lastMsg, truncated, st.At)
 			}
 		}
 		if continued {

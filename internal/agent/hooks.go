@@ -20,32 +20,34 @@ const (
 
 // hookPayload 是 Claude Code、Codex、Grok hooks 输入里 posse 用到的字段（兼容 Grok 同时附带的 camelCase 字段）。
 type hookPayload struct {
-	SessionID           string          `json:"session_id"`
-	SessionIDCamel      string          `json:"sessionId"`
-	TranscriptPath      string          `json:"transcript_path"`
-	TranscriptPathCamel string          `json:"transcriptPath"`
-	AgentID             string          `json:"agent_id"`
-	SubagentID          string          `json:"subagent_id"`
-	SubagentIDCamel     string          `json:"subagentId"`
-	SubagentType        string          `json:"subagent_type"`
-	SubagentTypeCamel   string          `json:"subagentType"`
-	IsInterrupt         bool            `json:"is_interrupt"` // 工具失败是因为用户中断了这一轮
-	IsInterruptCamel    bool            `json:"isInterrupt"`
-	Source              string          `json:"source"`
-	Reason              string          `json:"reason"`
-	Trigger             string          `json:"trigger"`
-	ToolName            string          `json:"tool_name"`
-	ToolNameCamel       string          `json:"toolName"`
-	ToolInput           json.RawMessage `json:"tool_input"`
-	ToolInputCamel      json.RawMessage `json:"toolInput"`
-	NotificationType    string          `json:"notification_type"`
-	NotificationCamel   string          `json:"notificationType"`
-	Message             string          `json:"message"`
-	LastMessage         string          `json:"last_assistant_message"`
-	LastMessageCamel    string          `json:"lastAssistantMessage"`
-	Error               string          `json:"error"`
-	ErrorDetails        string          `json:"error_details"`
-	ErrorDetailsCamel   string          `json:"errorDetails"`
+	SessionID                 string          `json:"session_id"`
+	SessionIDCamel            string          `json:"sessionId"`
+	TranscriptPath            string          `json:"transcript_path"`
+	TranscriptPathCamel       string          `json:"transcriptPath"`
+	AgentID                   string          `json:"agent_id"`
+	SubagentID                string          `json:"subagent_id"`
+	SubagentIDCamel           string          `json:"subagentId"`
+	SubagentType              string          `json:"subagent_type"`
+	SubagentTypeCamel         string          `json:"subagentType"`
+	IsInterrupt               bool            `json:"is_interrupt"` // 工具失败是因为用户中断了这一轮
+	IsInterruptCamel          bool            `json:"isInterrupt"`
+	Source                    string          `json:"source"`
+	Reason                    string          `json:"reason"`
+	Trigger                   string          `json:"trigger"`
+	ToolName                  string          `json:"tool_name"`
+	ToolNameCamel             string          `json:"toolName"`
+	ToolInput                 json.RawMessage `json:"tool_input"`
+	ToolInputCamel            json.RawMessage `json:"toolInput"`
+	NotificationType          string          `json:"notification_type"`
+	NotificationCamel         string          `json:"notificationType"`
+	Message                   string          `json:"message"`
+	LastMessage               string          `json:"last_assistant_message"`
+	LastMessageCamel          string          `json:"lastAssistantMessage"`
+	LastMessageTruncated      bool            `json:"last_assistant_message_truncated"`
+	LastMessageTruncatedCamel bool            `json:"lastAssistantMessageTruncated"`
+	Error                     string          `json:"error"`
+	ErrorDetails              string          `json:"error_details"`
+	ErrorDetailsCamel         string          `json:"errorDetails"`
 	// BackgroundTasks 是 Claude/Grok 的 Stop 带的、这一轮结束时还在跑的后台任务
 	BackgroundTasks      []backgroundTask `json:"background_tasks"`
 	BackgroundTasksCamel []backgroundTask `json:"backgroundTasks"`
@@ -72,6 +74,9 @@ func (p hookPayload) notificationType() string {
 	return cmp.Or(p.NotificationType, p.NotificationCamel)
 }
 func (p hookPayload) lastMessage() string { return cmp.Or(p.LastMessage, p.LastMessageCamel) }
+func (p hookPayload) lastMessageTruncated() bool {
+	return p.LastMessageTruncated || p.LastMessageTruncatedCamel
+}
 func (p hookPayload) errorMessage() string {
 	return cmp.Or(p.ErrorDetails, p.ErrorDetailsCamel, p.Error)
 }
@@ -140,17 +145,24 @@ func HasBackgroundWork(agentName, event string, payload json.RawMessage) bool {
 	return hasClaudeBackgroundWait(p)
 }
 
-// LastAssistantMessage 提取 Stop hook 载荷中未按状态摘要二次截断的最后一条助手回复正文（受 Grok 32KB 载荷上限约束）；
-// 关闭会话时的 shutdown/channel_closed Stop 或子 agent 事件返回空，避免污染正常回合回复兜底。
-func LastAssistantMessage(payload json.RawMessage) string {
+// LastAssistantMessageInfo 提取 Stop hook 载荷中未按状态摘要二次截断的最后一条助手回复正文与截断标记；
+// 关闭会话时的 shutdown/channel_closed Stop 或子 agent 事件返回空，避免污染正常回合回复。
+func LastAssistantMessageInfo(payload json.RawMessage) (string, bool) {
 	if len(payload) == 0 {
-		return ""
+		return "", false
 	}
 	var p hookPayload
 	if json.Unmarshal(payload, &p) != nil || p.isSubagent() || isTeardownStop(p) {
-		return ""
+		return "", false
 	}
-	return strings.TrimSpace(p.lastMessage())
+	return strings.TrimSpace(p.lastMessage()), p.lastMessageTruncated()
+}
+
+// LastAssistantMessage 提取 Stop hook 载荷中未按状态摘要二次截断的最后一条助手回复正文（受 Grok 32KB 载荷上限约束）；
+// 关闭会话时的 shutdown/channel_closed Stop 或子 agent 事件返回空，避免污染正常回合回复兜底。
+func LastAssistantMessage(payload json.RawMessage) string {
+	msg, _ := LastAssistantMessageInfo(payload)
+	return msg
 }
 
 // SessionOf 取 hook 事件里的会话 ID，没带时为空。

@@ -148,17 +148,18 @@ type session struct {
 
 	discussionTurn discussionTurn
 
-	hookSeq          uint64    // 收到的 hook 事件计数：本轮结束时交了提醒，靠它看 agent 之后有没有接着做
-	turnAt           time.Time // 这一轮开始工作的时间，痕迹账本凭它判断文件是不是这一轮新建的
-	turnSnap         turnSnapState
-	lastBusyAt       time.Time // 最近一次进入 working/waiting 的时间，供讨论 worker 退回空闲时核对是否已在本轮开始工作
-	lastIdleAt       time.Time // 最近一次进入 idle 的时间（不依赖外部调用方是否填充 AgentState.At）
-	lastInterruptAt  time.Time // 最近一次在终端内键入 Esc / Ctrl+C 的时间，用于区分主动中断与未汇报停下
-	lastUserTypingAt time.Time // 最近一次真实键盘打字输入的时间（排除鼠标、焦点、终端查询应答）
-	lastRoundAt      time.Time // 最近一次向该 worker 派发讨论轮次的内存单调时间，避免与 SQLite 毫秒截断竞态
-	lastStopReply    string    // 本轮 Stop hook 携带的最后一条助手回复（未按状态摘要二次截断，受 Grok 32KB 载荷上限约束），作原生机器人日志缺失/滞后时的兜底
-	lastStopReplyAt  time.Time
-	pushAt           time.Time // 上次给手机推送这个终端的时间（push.go）
+	hookSeq                uint64    // 收到的 hook 事件计数：本轮结束时交了提醒，靠它看 agent 之后有没有接着做
+	turnAt                 time.Time // 这一轮开始工作的时间，痕迹账本凭它判断文件是不是这一轮新建的
+	turnSnap               turnSnapState
+	lastBusyAt             time.Time // 最近一次进入 working/waiting 的时间，供讨论 worker 退回空闲时核对是否已在本轮开始工作
+	lastIdleAt             time.Time // 最近一次进入 idle 的时间（不依赖外部调用方是否填充 AgentState.At）
+	lastInterruptAt        time.Time // 最近一次在终端内键入 Esc / Ctrl+C 的时间，用于区分主动中断与未汇报停下
+	lastUserTypingAt       time.Time // 最近一次真实键盘打字输入的时间（排除鼠标、焦点、终端查询应答）
+	lastRoundAt            time.Time // 最近一次向该 worker 派发讨论轮次的内存单调时间，避免与 SQLite 毫秒截断竞态
+	lastStopReply          string    // 本轮 Stop hook 携带的最后一条助手回复（未按状态摘要二次截断，受 Grok 32KB 载荷上限约束）
+	lastStopReplyTruncated bool      // Stop hook 是否标记 last_assistant_message_truncated=true
+	lastStopReplyAt        time.Time
+	pushAt                 time.Time // 上次给手机推送这个终端的时间（push.go）
 }
 
 func (s *session) Close(grace time.Duration) {
@@ -260,7 +261,7 @@ func (s *session) lastRoundStart() time.Time {
 	return s.lastRoundAt
 }
 
-func (s *session) noteStopReplyLocked(reply string, at time.Time) {
+func (s *session) noteStopReplyLocked(reply string, truncated bool, at time.Time) {
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
 		return
@@ -269,23 +270,29 @@ func (s *session) noteStopReplyLocked(reply string, at time.Time) {
 		at = time.Now()
 	}
 	s.lastStopReply = reply
+	s.lastStopReplyTruncated = truncated
 	s.lastStopReplyAt = at
 }
 
 func (s *session) clearStopReplyLocked() {
-	s.lastStopReply, s.lastStopReplyAt = "", time.Time{}
+	s.lastStopReply, s.lastStopReplyTruncated, s.lastStopReplyAt = "", false, time.Time{}
 }
 
 func (s *session) roundStopReply(roundStart time.Time) string {
+	reply, _ := s.roundStopReplyInfo(roundStart)
+	return reply
+}
+
+func (s *session) roundStopReplyInfo(roundStart time.Time) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lastStopReply == "" || s.lastStopReplyAt.IsZero() {
-		return ""
+		return "", false
 	}
 	if !roundStart.IsZero() && s.lastStopReplyAt.Before(roundStart) {
-		return ""
+		return "", false
 	}
-	return s.lastStopReply
+	return s.lastStopReply, s.lastStopReplyTruncated
 }
 
 func (s *session) antigravityBusy() bool {
@@ -297,7 +304,7 @@ func (s *session) antigravityBusy() bool {
 func (s *session) resetDiscTrackingLocked() {
 	s.lastBusyAt, s.lastIdleAt = time.Time{}, time.Time{}
 	s.lastInterruptAt, s.lastUserTypingAt, s.lastRoundAt = time.Time{}, time.Time{}, time.Time{}
-	s.lastStopReply, s.lastStopReplyAt = "", time.Time{}
+	s.lastStopReply, s.lastStopReplyTruncated, s.lastStopReplyAt = "", false, time.Time{}
 }
 
 func (s *session) userName() string {

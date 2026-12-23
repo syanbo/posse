@@ -94,6 +94,7 @@ type handoffTerm struct {
 	LastInterruptAt        time.Time          `json:"lastInterruptAt,omitempty"`
 	LastRoundAt            time.Time          `json:"lastRoundAt,omitempty"`
 	LastStopReply          string             `json:"lastStopReply,omitempty"`
+	LastStopReplyTruncated bool               `json:"lastStopReplyTruncated,omitempty"`
 	LastStopReplyAt        time.Time          `json:"lastStopReplyAt,omitempty"`
 	TurnSnapSeq            uint64             `json:"turnSnapSeq,omitempty"`
 	TurnActiveSeq          uint64             `json:"turnActiveSeq,omitempty"`
@@ -461,7 +462,7 @@ func pauseForHandoff(s *session) (handoffTerm, *os.File, error) {
 		ClaudeParkedBGWait: s.claudeParkedBGWait, ClaudeParkedBGWaitSID: s.claudeParkedBGWaitSID,
 		ClaudeSessionBGWait: s.claudeSessionBGWait, ClaudeSessionBGWaitSID: s.claudeSessionBGWaitSID,
 		LastBusyAt: s.lastBusyAt, LastIdleAt: s.lastIdleAt, LastInterruptAt: s.lastInterruptAt, LastRoundAt: s.lastRoundAt,
-		LastStopReply: s.lastStopReply, LastStopReplyAt: s.lastStopReplyAt,
+		LastStopReply: s.lastStopReply, LastStopReplyTruncated: s.lastStopReplyTruncated, LastStopReplyAt: s.lastStopReplyAt,
 		TurnSnapSeq: s.turnSnap.seq, TurnActiveSeq: s.turnSnap.activeSeq, TurnPending: clonePendingTurnSnap(s.turnSnap.pending),
 		TurnUndo: cloneTurnSnapshots(s.turnSnap.undo), TurnRedo: cloneTurnSnapshots(s.turnSnap.redo),
 	}
@@ -662,7 +663,7 @@ func (d *Daemon) adopt(in *incoming) error {
 			claudeParkedBGWait: ht.ClaudeParkedBGWait, claudeParkedBGWaitSID: ht.ClaudeParkedBGWaitSID,
 			claudeSessionBGWait: ht.ClaudeSessionBGWait, claudeSessionBGWaitSID: ht.ClaudeSessionBGWaitSID,
 			lastBusyAt: lastBusyAt, lastIdleAt: lastIdleAt, lastInterruptAt: ht.LastInterruptAt, lastRoundAt: ht.LastRoundAt,
-			lastStopReply: ht.LastStopReply, lastStopReplyAt: ht.LastStopReplyAt,
+			lastStopReply: ht.LastStopReply, lastStopReplyTruncated: ht.LastStopReplyTruncated, lastStopReplyAt: ht.LastStopReplyAt,
 			turnSnap: turnSnapState{
 				seq:       ht.TurnSnapSeq,
 				activeSeq: ht.TurnActiveSeq,
